@@ -340,7 +340,12 @@ class BusinessSocket:
                 await self.invoke(body)
             await self.redis.sadd(PREFIX + "workers:" + sid, self.worker)
             await self.redis.expire(PREFIX + "workers:" + sid, LEASE_SECONDS)
-            return {"generation": self.generation}
+            session = dict(self.sessions[sid])
+            if session.get("access_host") is not None:
+                from dataclasses import asdict
+
+                session["access_host"] = asdict(session["access_host"])
+            return {"generation": self.generation, "session": session}
 
         @router.post("/attach")
         async def attach(request: Request):

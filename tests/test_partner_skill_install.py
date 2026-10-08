@@ -27,7 +27,6 @@ from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_engine, get_user_db
 from auth_test_utils import get_current_auth_harness
 from tests._helpers import make_skill_disk_path
-from tests.test_server_socketio_projection import runner_socket as runner_socket
 
 
 pytestmark = pytest.mark.usefixtures("offline_app_runtime")
@@ -36,11 +35,9 @@ pytestmark = pytest.mark.usefixtures("offline_app_runtime")
 @pytest.mark.process
 @pytest.mark.asyncio
 async def test_skill_upload_delivers_public_raw_command_and_sdk_recovers_once(
-    tmp_path, monkeypatch, runner_socket,
+    tmp_path, monkeypatch,
 ):
     """Real upload -> Go endpoint -> public subscription -> actual SDK reducer."""
-    from unittest.mock import AsyncMock
-    from blade_agent.server import socketio_handlers
 
     root = Path(__file__).resolve().parents[1]
     binary = tmp_path / "server.test"
@@ -52,10 +49,6 @@ async def test_skill_upload_delivers_public_raw_command_and_sdk_recovers_once(
     engine = get_engine()
     user_id, username = await asyncio.to_thread(_create_user)
     sid = await asyncio.to_thread(engine.create_session, "upload commands", session_id="session01", user_id=user_id)
-    fixture = runner_socket
-    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
-    fixture.sio.get_session = AsyncMock(return_value={"user_id": user_id})
-
     async def endpoint(test, **extra):
         output = tmp_path / f"{uuid.uuid4().hex}.json"
         result = await asyncio.to_thread(subprocess.run, [str(binary), "-test.run", f"^{test}$"],
@@ -66,24 +59,6 @@ async def test_skill_upload_delivers_public_raw_command_and_sdk_recovers_once(
         assert result.returncode == 0, result.stdout + result.stderr
         return json.loads(await asyncio.to_thread(output.read_text))
 
-    observed = asyncio.Queue()
-
-    class GoClient:
-        async def request(self, operation, payload, **kwargs):
-            if operation == "state":
-                return {"source": "runner", "status": "created"}
-            result = await endpoint("TestRunnerLogFixtureEndpoint",
-                BLADE_HISTORY_PARITY_LOG_OPERATION=operation,
-                BLADE_HISTORY_PARITY_LOG_REQUEST=json.dumps(payload))
-            if operation == "log-read":
-                await observed.put(result["records"])
-            return result
-
-    monkeypatch.setattr(socketio_handlers, "get_runner_internal_client", GoClient)
-    subscribe = fixture.sio.handlers["/"]["session:subscribe"]
-    assert (await subscribe("owner", {"session_id": sid}))["ok"]
-    await asyncio.wait_for(fixture.polled.wait(), 10)
-
     async def upload(route, name):
         response = await asyncio.to_thread(client.post, f"/api/sessions/{sid}/{route}",
             headers=_auth(user_id, username), json=_request(name=name).model_dump())
@@ -93,32 +68,18 @@ async def test_skill_upload_delivers_public_raw_command_and_sdk_recovers_once(
         assert all(record["kind"] == "tool_bridge" for record in history)
         return history[-1]["id"]
 
-    async def delivery(delivery_id):
-        async with asyncio.timeout(15):
-            while True:
-                records = await observed.get()
-                commands = [event for record in records for event in record["events"]
-                            if event["type"] == "loop:tool_bridge"]
-                if any(record["kind"] == "tool_bridge" for record in records):
-                    assert commands, "Go log-read dropped the durable upload command"
-                if commands and commands[-1]["payload"]["delivery_id"] == delivery_id:
-                    while not any(delivery_id in json.dumps(batch) for _, batch, _ in fixture.emitted):
-                        fixture.completed.clear()
-                        await fixture.completed.wait()
-                    return records[-1]["log_seq"]
+    async def delivery(after):
+        data = await endpoint("TestRunnerLogFixtureEndpoint",
+            BLADE_HISTORY_PARITY_LOG_REQUEST=json.dumps({"session_id": sid, "include_context": True, "after_log_seq": after}))
+        records = data["records"]
+        return [{"session_id": sid, "events": [{"type": "log:record", "log_seq": record["log_seq"], "payload": {"kind": record["kind"], "events": record["events"]}} for record in records]}], records[-1]["log_seq"]
 
     first_id = await upload("skills/install", "partner/first")
-    first_cursor = await delivery(first_id)
-    live = [batch for name, batch, target in fixture.emitted if name == "turn:events" and target == "owner"]
-    await fixture.sio.handlers["/"]["session:unsubscribe"]("owner", {"session_id": sid})
-    fixture.emitted.clear()
+    live, first_cursor = await delivery(0)
     second_id = await upload("skills:upload", "partner/second")
     assert first_id != second_id
-    assert (await subscribe("owner", {"session_id": sid, "after_log_seq": first_cursor}))["ok"]
-    await delivery(second_id)
-    reconnect = [batch for name, batch, target in fixture.emitted if name == "turn:events" and target == "owner"]
+    reconnect, _ = await delivery(first_cursor)
     assert not any(first_id in json.dumps(batch) for batch in reconnect)
-    await fixture.sio.handlers["/"]["session:unsubscribe"]("owner", {"session_id": sid})
 
     commands = await endpoint("TestHistoryTurnCommandsFixtureEndpoint")
     turns = await endpoint("TestHistoryTurnsFixtureEndpoint")

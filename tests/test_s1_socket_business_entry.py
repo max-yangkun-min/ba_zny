@@ -275,15 +275,12 @@ async def test_payload_cannot_supply_internal_queue_command_id(entry, queue_id):
 async def test_internal_queue_dispatch_never_proxies_as_client_when_owner_changed(entry, monkeypatch):
     monkeypatch.setattr(handlers, "_is_session_owned_by_current_service",
                         AsyncMock(return_value=(False, "http://other-owner")))
-    proxy = Mock(side_effect=AssertionError("server queue dispatch cannot become a client proxy"))
-    monkeypatch.setattr(handlers, "get_socket_session_route_proxy", proxy)
     entry.engine._chat = AsyncMock()
     reply = await entry.handle(None, {
         "session_id": "s", "message": "work", "queue_item_id": "owned-queue-id",
     })
-    assert reply == {"status": "error", "message": "Session owner service mismatch"}
+    assert reply == {"status": "error", "message": "会话暂时无法连接，请稍后重试。"}
     entry.engine._chat.assert_not_called()
-    proxy.assert_not_called()
     assert entry.background == {}
 
 

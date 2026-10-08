@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -43,6 +44,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
+	"github.com/blade-hq/blade-agent/ba/internal/runnerstream"
 	"github.com/blade-hq/blade-agent/ba/internal/socketiogateway"
 	"github.com/blade-hq/blade-agent/ba/internal/visits"
 	"github.com/redis/go-redis/v9"
@@ -1346,7 +1348,7 @@ func Run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("socket gateway: %w", err)
 	}
-	defer socketGateway.Close()
+
 	for i := range activeRoutes {
 		if activeRoutes[i].path == "/socket.io" || activeRoutes[i].path == "/socket.io/" {
 			activeRoutes[i].handler = socketGateway.Handler()
@@ -1354,7 +1356,19 @@ func Run(args []string) error {
 	}
 	runnerQueue := runner.NewRedisClient(*redisOptions)
 	defer runnerQueue.Client.Close()
+	defer socketGateway.Close()
 	runnerWrites := runner.HistoryWrites{Workspace: configuration.Workspace, Queue: runnerQueue}
+	timingSlots := make(chan struct{}, 128)
+	socketGateway.ConfigureSession(func(id string) runnerstream.Source {
+		return &runnerStreamSource{reader: RunnerLogReader{Workspace: configuration.Workspace, SessionID: id}, db: database, postgres: driver == sessions.PostgreSQL, timing: &streamTimings{writes: runnerWrites, slots: timingSlots}}
+	}, runnerStreamAccess(sessionReader), func(ctx context.Context, id string) (string, error) {
+		var url string
+		err := database.QueryRowContext(ctx, "SELECT service_url FROM session_service_routes WHERE session_id="+sqlBind(driver == sessions.PostgreSQL, 1), id).Scan(&url)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", nil
+		}
+		return url, err
+	}, redisOptions)
 	runnerConsumer := WithRunnerQueueSettlement(NewRunnerConsumer(database, configuration.Workspace, driver == sessions.PostgreSQL))
 	runnerMux := http.NewServeMux()
 	runnerMux.Handle("POST /api/internal/runner/plugins/{operation}", pluginInternal)
@@ -1366,7 +1380,6 @@ func Run(args []string) error {
 	maintenanceQuery := routedRunnerMaintenance{DB: database, Postgres: driver == sessions.PostgreSQL, Fallback: authBaseURL, Key: serviceKey}
 	RegisterRunnerHistoryHandlers(runnerMux, runnerWrites, runnerConsumer, maintenanceQuery)
 	RegisterRunnerReplayHandlers(runnerMux, runnerWrites, maintenanceQuery, runnerConsumer)
-	RegisterRunnerLogHandlers(runnerMux, configuration.Workspace)
 	runnerFinalizer := NewRunnerFinalizerWithQuery(runnerConsumer, runnerWrites, runnerQuery)
 	RegisterRunnerMaintenanceHandlers(runnerMux, runnerConsumer, runnerWrites, runnerFinalizer)
 	registerRunnerStateHandler(runnerMux, configuration.Workspace, database, driver == sessions.PostgreSQL)

@@ -74,26 +74,8 @@ func registerRunnerStateHandler(mux *http.ServeMux, workspace string, db *sql.DB
 			writeRunnerError(w, err)
 			return
 		}
-		var playback struct {
-			Status          string `json:"status"`
-			SourceSessionID string `json:"source_session_id"`
-		}
-		if replay.Valid {
-			_ = json.Unmarshal([]byte(replay.String), &playback)
-		}
-		latestMessage := uint64(0)
-		for _, entry := range history.ActiveBranchEntries() {
-			if entry.Kind == "message" && (entry.LoopName == "" || entry.LoopName == "root") && entry.LogSeq > latestMessage {
-				latestMessage = entry.LogSeq
-			}
-		}
-		// Playback writes the existing SQL running status while the same Go
-		// holder owns the log. Before its first message there is no new cursor.
-		playbackStarting := playback.Status == "replay" && dbStatus == "running" && result.Status != "running"
-		if result.Status != "running" && playback.SourceSessionID != "" && dbStatus != "" && (result.RunID == "" || latestMessage > result.LogSeq || playbackStarting) {
-			result.Source = "replay"
-			result.RunID = "replay"
-			result.Status = dbStatus
+		if replayOwnsState(history, dbStatus, replay, result.RunID, result.Status, result.LogSeq) {
+			result.Source, result.RunID, result.Status = "replay", "replay", dbStatus
 		}
 
 		// Reuse the answer validator's branch/run-control decision. Idless
@@ -151,4 +133,25 @@ func activeManualCompaction(history sessions.History) string {
 		return ""
 	}
 	return ""
+}
+
+// replayOwnsState keeps reconnect playback and ordinary runner state consistent.
+func replayOwnsState(history sessions.History, dbStatus string, replay sql.NullString, runID, status string, seq uint64) bool {
+	var playback struct {
+		Status          string `json:"status"`
+		SourceSessionID string `json:"source_session_id"`
+	}
+	if replay.Valid {
+		_ = json.Unmarshal([]byte(replay.String), &playback)
+	}
+	latestMessage := uint64(0)
+	for _, entry := range history.ActiveBranchEntries() {
+		if entry.Kind == "message" && (entry.LoopName == "" || entry.LoopName == "root") && entry.LogSeq > latestMessage {
+			latestMessage = entry.LogSeq
+		}
+	}
+	// Playback writes the existing SQL running status while the same Go
+	// holder owns the log. Before its first message there is no new cursor.
+	playbackStarting := playback.Status == "replay" && dbStatus == "running" && status != "running"
+	return status != "running" && playback.SourceSessionID != "" && dbStatus != "" && (runID == "" || latestMessage > seq || playbackStarting)
 }

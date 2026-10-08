@@ -75,7 +75,9 @@ async def replay_public(tmp_path, monkeypatch, replay_public_binary, request):
     monkeypatch.setattr(chat, "_emit_workspace_files_changed", AsyncMock(), raising=False)
     service_auth.configure(manager.workspace)
     service_auth._load_or_create_key()
-    sio = socketio.AsyncServer(async_mode="asgi", ping_interval=1, ping_timeout=1)
+    from blade_agent.server.socketio_bridge import BusinessSocket
+
+    sio = BusinessSocket()
     handlers.register_handlers(sio)
 
     @sio.on("connect")
@@ -83,7 +85,7 @@ async def replay_public(tmp_path, monkeypatch, replay_public_binary, request):
         await sio.save_session(sid, {"user_id": "u"})
         return True
 
-    sio.on("disconnect", lambda sid, reason=None: None)
+    sio.on("disconnect", AsyncMock())
     app = FastAPI()
     callback_gate = SimpleNamespace(enabled=False, entered=asyncio.Event(), release=asyncio.Event())
 
@@ -96,6 +98,7 @@ async def replay_public(tmp_path, monkeypatch, replay_public_binary, request):
                 await callback_gate.release.wait()
         return await call_next(request)
 
+    app.include_router(sio.router())
     app.include_router(sessions.router)
     app.include_router(runner_maintenance.router)
     app.dependency_overrides[sessions.get_current_user_id] = lambda: "u"
@@ -105,7 +108,7 @@ async def replay_public(tmp_path, monkeypatch, replay_public_binary, request):
     listener.bind(("127.0.0.1", 0))
     listener.listen()
     url = f"http://127.0.0.1:{listener.getsockname()[1]}"
-    server = uvicorn.Server(uvicorn.Config(socketio.ASGIApp(sio, app), log_level="error", lifespan="off", ws="none"))
+    server = uvicorn.Server(uvicorn.Config(app, log_level="error", lifespan="off", ws="none"))
     serving = asyncio.create_task(server.serve(sockets=[listener]))
     process = client = redis = wire = None
     try:
@@ -129,26 +132,28 @@ async def replay_public(tmp_path, monkeypatch, replay_public_binary, request):
         queue.set_run_active_resolver(lambda sid: engine.has_running_chat(sid))
         for module in (deps, handlers):
             monkeypatch.setattr(module, "get_runner_adapter", lambda: adapter)
-            monkeypatch.setattr(module, "get_runner_internal_client", lambda: client)
-            monkeypatch.setattr(module, "get_runner_redis", lambda: redis)
+            if module is deps:
+                monkeypatch.setattr(module, "get_runner_internal_client", lambda: client)
+            if module is deps:
+                monkeypatch.setattr(module, "get_runner_redis", lambda: redis)
+        await sio.start()
+        sio.worker = url
         wire = socketio.AsyncClient()
         events = []
         wire.on("turn:events", lambda data: events.extend(data.get("events", [])))
-        await wire.connect(url, transports=["polling"])
+        await wire.connect(config["socket"], transports=["polling"])
         await wire.call("session:subscribe", {"session_id": replay_id}, timeout=3)
         async with httpx.AsyncClient(base_url=url) as public:
-            yield SimpleNamespace(engine=engine, manager=manager, sid=replay_id, sio=sio, wire=wire, public=public, adapter=adapter, background=background, events=events, url=url, callback_gate=callback_gate)
+            yield SimpleNamespace(engine=engine, manager=manager, sid=replay_id, sio=sio, wire=wire, public=public, adapter=adapter, background=background, events=events, url=config["socket"], callback_gate=callback_gate)
     finally:
         callback_gate.release.set()
         for task in tuple(background.values()):
             task.cancel()
         if background:
             await asyncio.wait_for(asyncio.gather(*tuple(background.values()), return_exceptions=True), 5)
-        await handlers.close_runner_log_subscriptions()
-        await sio.eio.disconnect()
         if wire is not None and wire.connected:
             await wire.disconnect()
-        await sio.shutdown()
+        await sio.close()
         if process is not None:
             out, err = await asyncio.wait_for(process.communicate(), 10)
             assert process.returncode == 0, out.decode() + err.decode()

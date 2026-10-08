@@ -16,18 +16,8 @@ from blade_agent.server import socketio_handlers as handlers
 async def test_runner_subscribe_authorization_cursor_and_state(monkeypatch, batch):
     sio = BusinessSocketStub(async_mode="asgi")
 
-    class Registry:
-        subscribe = AsyncMock()
-        disconnect = AsyncMock()
-        unsubscribe = AsyncMock()
-        close = AsyncMock()
-
-    registry = Registry()
-    monkeypatch.setattr(
-        handlers, "RunnerLogSubscriptions", lambda *args, **kwargs: registry
-    )
-    monkeypatch.setattr(handlers, "get_runner_internal_client", lambda: object())
-    monkeypatch.setattr(handlers, "get_runner_redis", lambda: object())
+    control = AsyncMock(return_value=True)
+    sio.control = control
     adapter = SimpleNamespace(
         state=AsyncMock(return_value=RunState("session01", "run1", "running", 42)),
         stop=AsyncMock(),
@@ -63,14 +53,15 @@ async def test_runner_subscribe_authorization_cursor_and_state(monkeypatch, batc
     data = {"sessions": [item]} if batch else item
     await sio.handlers["/"][name]("socket1", data)
     adapter.state.assert_not_awaited()
-    registry.subscribe.assert_not_awaited()
+    control.assert_not_awaited()
     authorize.return_value = "viewer"
     result = await sio.handlers["/"][name]("socket1", data)
     entry = result["results"][0] if batch else result
     assert entry["ok"] and entry["is_running"]
-    registry.subscribe.assert_awaited_once_with(
+    control.assert_awaited_once_with(
+        "runner_subscribe",
         "socket1",
-        "session01",
+        session_id="session01",
         after_log_seq=41,
         include_context=False,
         mode="full",
@@ -93,17 +84,17 @@ async def test_runner_subscribe_authorization_cursor_and_state(monkeypatch, batc
             },
         )
         assert [
-            call.kwargs["mode"] for call in registry.subscribe.await_args_list[-2:]
+            call.kwargs["mode"] for call in control.await_args_list[-2:]
         ] == ["status", "full"]
         assert [
             call.kwargs["after_log_seq"]
-            for call in registry.subscribe.await_args_list[-2:]
+            for call in control.await_args_list[-2:]
         ] == [41, 42]
-        assert registry.subscribe.await_args_list[-1].kwargs["stream_tokens"] is False
+        assert control.await_args_list[-1].kwargs["stream_tokens"] is False
     await sio.handlers["/"]["session:unsubscribe"](
         "socket1", {"session_id": "session01"}
     )
-    registry.unsubscribe.assert_awaited_once_with("socket1", "session01")
+    assert control.await_args.args == ("runner_unsubscribe", "socket1")
     entered, release = asyncio.Event(), asyncio.Event()
 
     async def delayed_state(session_id):
@@ -112,7 +103,7 @@ async def test_runner_subscribe_authorization_cursor_and_state(monkeypatch, batc
         return RunState(session_id, "run1", "running", 42)
 
     adapter.state.side_effect = delayed_state
-    count = registry.subscribe.await_count
+    count = len([c for c in control.await_args_list if c.args[0] == "runner_subscribe"])
     pending = asyncio.create_task(sio.handlers["/"][name]("socket1", data))
     await asyncio.wait_for(entered.wait(), 1)
     await sio.handlers["/"]["session:unsubscribe"](
@@ -122,11 +113,8 @@ async def test_runner_subscribe_authorization_cursor_and_state(monkeypatch, batc
     late = await pending
     late_entry = late["results"][0] if batch else late
     assert not late_entry["ok"]
-    assert registry.subscribe.await_count == count
+    assert len([c for c in control.await_args_list if c.args[0] == "runner_subscribe"]) == count
     await sio.handlers["/"]["disconnect"]("socket1")
-    registry.disconnect.assert_awaited_once_with("socket1")
-    await handlers.close_runner_log_subscriptions()
-    registry.close.assert_awaited_once()
     adapter.stop.assert_not_awaited()
 
 
@@ -415,7 +403,7 @@ async def test_sdk_stop_uses_requested_run_without_touching_queue_or_observer(mo
 
 
 @pytest.mark.asyncio
-async def test_sdk_targeted_stop_requires_owner_and_preserves_proxy_send(monkeypatch):
+async def test_sdk_targeted_stop_requires_owner(monkeypatch):
     sio = BusinessSocketStub(async_mode="asgi")
     sio.emit = AsyncMock()
     adapter = SimpleNamespace(stop=AsyncMock())
@@ -423,19 +411,12 @@ async def test_sdk_targeted_stop_requires_owner_and_preserves_proxy_send(monkeyp
     route = AsyncMock(return_value=(True, None))
     monkeypatch.setattr(handlers, "_is_session_owned_by_current_service", route)
     monkeypatch.setattr(handlers, "_require_session_owner", AsyncMock(return_value=False))
-    cancel_sends = AsyncMock()
-    monkeypatch.setattr(handlers, "_cancel_pending_proxied_chat_sends", cancel_sends)
-    proxy = SimpleNamespace(chat_stop=AsyncMock(return_value={"status": "stopping"}))
-    monkeypatch.setattr(handlers, "_socket_session_route_proxy", proxy)
     handlers.register_handlers(sio)
     request = {"session_id": "session01", "chat_run_id": "old"}
     reply = await sio.handlers["/"]["chat:stop"]("socket1", request)
     assert reply["status"] == "error"
     adapter.stop.assert_not_awaited()
-    route.return_value = (False, "http://owner")
-    await sio.handlers["/"]["chat:stop"]("socket1", request)
-    assert proxy.chat_stop.await_args.kwargs["payload"] == request
-    cancel_sends.assert_not_awaited()
+
 
 
 @pytest.mark.asyncio

@@ -53,8 +53,8 @@ uv run --no-sync pytest -q -n 0 --timeout=30 \
 # 跨语言校验启动真实 Node/Go 子进程（含冷编译），标记 process 以保留快速门禁
 # 的 30 秒预算；串行阶段补跑 Context、turns 定位和运行环境加密互通。
 uv run --no-sync pytest -q -n 0 --timeout=120 --run-process \
-  tests/test_socketio_session_route_proxy.py::test_routed_context_raw_event_matches_history_projection \
-  tests/test_socketio_session_route_proxy.py::test_turns_locate_window_matches_python_handler \
+  tests/test_runner_history_parity.py::test_routed_context_raw_event_matches_history_projection \
+  tests/test_runner_history_parity.py::test_turns_locate_window_matches_python_handler \
   tests/test_partner_skill_install.py::test_skill_upload_delivers_public_raw_command_and_sdk_recovers_once \
   tests/test_runtime_env_crypto.py::test_runtime_env_interop
 # 插件 MCP 入口脚本的 SDK 代次判定/1.x 通道注入靠真实子进程验证；该文件整体

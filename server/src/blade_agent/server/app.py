@@ -1004,9 +1004,6 @@ def create_app(
             if trends_rollup_task is not None:
                 await _cancel_and_await(trends_rollup_task)
             await _cancel_and_await(flush_task)
-            from .socketio_handlers import close_runner_log_subscriptions
-
-            await close_runner_log_subscriptions()
             await get_runner_adapter().client.close()
             await get_runner_redis().aclose()
             await close_license_client()

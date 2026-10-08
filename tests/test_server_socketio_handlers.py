@@ -25,7 +25,6 @@ from blade_agent.server.bridge import (
 from blade_agent.server import socketio_handlers
 from blade_agent.server import deps as deps_module
 from blade_agent.server import socketio_chat_handlers
-from blade_agent.server import socket_session_route_proxy
 from blade_agent.server.deps import RuntimeEnvStore
 from blade_agent.server.session_message_queue import (
     active_chat_run_id,
@@ -433,27 +432,7 @@ async def _runner_boundary(monkeypatch, tmp_path):
     monkeypatch.setattr(_FakeEngine, "_test_db", db, raising=False)
     monkeypatch.setattr(socketio_handlers, "get_runner_adapter", lambda: socketio_handlers.get_engine().runner)
 
-    class Client:
-        async def request(self, operation, payload, **kwargs):
-            if operation == "state":
-                return {"source": "runner", "status": "created"}
-            if operation == "log-read":
-                return {"records": []}
-            if operation == "log-project":
-                return {"events": []}
-            return {"ok": True}
-
-    class Redis:
-        async def xrevrange(self, *args, **kwargs):
-            return []
-
-        async def xread(self, *args, **kwargs):
-            return []
-
-    monkeypatch.setattr(socketio_handlers, "get_runner_internal_client", Client)
-    monkeypatch.setattr(socketio_handlers, "get_runner_redis", Redis)
     yield
-    await socketio_handlers.close_runner_log_subscriptions()
     db.dispose()
 
 
@@ -2634,173 +2613,8 @@ async def test_core_socket_handlers_emit_system_error_for_invalid_payload(
         ]
 
 
-@pytest.mark.asyncio
-async def test_chat_stop_proxies_to_session_owner(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    sio = BusinessSocketStub(async_mode="asgi")
-    socketio_handlers.register_handlers(sio)
-    calls: list[dict[str, object]] = []
-
-    class FakeSocketSessionRouteProxy:
-        async def chat_stop(
-            self,
-            *,
-            sio: socketio.AsyncServer,
-            sid: str,
-            payload: dict[str, Any],
-            session_id: str,
-            service_url: str,
-        ) -> dict[str, str]:
-            calls.append(
-                {
-                    "sid": sid,
-                    "payload": payload,
-                    "session_id": session_id,
-                    "service_url": service_url,
-                }
-            )
-            return {"status": "interrupted"}
-
-    monkeypatch.setattr(
-        socketio_handlers,
-        "_is_session_owned_by_current_service",
-        _owned_remotely,
-    )
-    monkeypatch.setattr(
-        socketio_handlers,
-        "_socket_session_route_proxy",
-        FakeSocketSessionRouteProxy(),
-    )
-
-    result = await sio.handlers["/"]["chat:stop"]("sid-first-hop", {"session_id": "session01"})
-
-    assert result == {"status": "interrupted"}
-    assert calls == [
-        {
-            "sid": "sid-first-hop",
-            "payload": {"session_id": "session01"},
-            "session_id": "session01",
-            "service_url": "http://localhost:8022",
-        }
-    ]
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("stop_sid", ["sid-1", "sid-2"])
-async def test_chat_stop_cancels_same_user_send_before_proxy_forwarding(
-    monkeypatch: pytest.MonkeyPatch,
-    stop_sid: str,
-) -> None:
-    sio = BusinessSocketStub(async_mode="asgi")
-    socketio_handlers.register_handlers(sio)
-    send_started = asyncio.Event()
-    send_cancelled = asyncio.Event()
-    release_send = asyncio.Event()
-    forwarded: list[dict[str, Any]] = []
-    stop_calls: list[str] = []
-    socketio_handlers._queued_chat_send_tasks.clear()
-    socketio_handlers._pending_chat_send_ownership.clear()
-
-    class FakeSocketSessionRouteProxy:
-        async def chat_send(
-            self,
-            *,
-            sio: socketio.AsyncServer,
-            sid: str,
-            payload: dict[str, Any],
-            session_id: str,
-            service_url: str,
-        ) -> None:
-            del sio, sid, session_id, service_url
-            send_started.set()
-            try:
-                await release_send.wait()
-            except asyncio.CancelledError:
-                send_cancelled.set()
-                raise
-            forwarded.append(payload)
-
-        async def chat_stop(
-            self,
-            *,
-            sio: socketio.AsyncServer,
-            sid: str,
-            payload: dict[str, Any],
-            session_id: str,
-            service_url: str,
-        ) -> dict[str, str]:
-            del sio, payload, service_url
-            await asyncio.sleep(0)
-            stop_calls.append(f"{sid}:{session_id}")
-            return {"status": "idle"}
-
-    proxy = FakeSocketSessionRouteProxy()
-
-    async def remote_route(_session_id: str) -> tuple[bool, str]:
-        return False, "http://localhost:8022"
-
-    async def allow_owner_check(*_args: object, **_kwargs: object) -> bool:
-        return True
-
-    monkeypatch.setattr(
-        socketio_chat_handlers,
-        "_is_session_owned_by_current_service",
-        remote_route,
-    )
-    monkeypatch.setattr(
-        socketio_chat_handlers,
-        "_require_session_owner",
-        allow_owner_check,
-    )
-    monkeypatch.setattr(
-        socketio_handlers,
-        "_is_session_owned_by_current_service",
-        remote_route,
-    )
-    monkeypatch.setattr(
-        socketio_handlers,
-        "_socket_session_route_proxy",
-        proxy,
-    )
-
-    async def fake_emit(
-        event: str,
-        data: dict[str, object],
-        to: str | None = None,
-        room: str | None = None,
-    ) -> None:
-        del event, data, to, room
-
-    sio.emit = fake_emit  # type: ignore[method-assign]
-
-    async def fake_get_session(_sid: str) -> dict[str, str]:
-        return {"user_id": "user-1"}
-
-    sio.get_session = fake_get_session  # type: ignore[method-assign]
-
-    send_task = asyncio.create_task(
-        sio.handlers["/"]["chat:send"](
-            "sid-1",
-            {"session_id": "session01", "message": "must not forward"},
-        )
-    )
-    await asyncio.wait_for(send_started.wait(), timeout=1)
-
-    stop_result = await sio.handlers["/"]["chat:stop"](
-        stop_sid,
-        {"session_id": "session01"},
-    )
-
-    with pytest.raises(asyncio.CancelledError):
-        await send_task
-    await asyncio.sleep(0)
-    assert stop_result == {"status": "idle"}
-    assert send_cancelled.is_set()
-    assert forwarded == []
-    assert stop_calls == [f"{stop_sid}:session01"]
-    assert socketio_handlers._queued_chat_send_tasks == {}
-    assert socketio_handlers._pending_chat_send_ownership == {}
 
 
 @pytest.mark.asyncio
@@ -3347,119 +3161,10 @@ async def test_status_and_full_subscriptions_are_exclusive(monkeypatch, batch):
     assert status_room("session01") in rooms
 
 
-async def _chat_send_with_failing_route(
-    monkeypatch: pytest.MonkeyPatch,
-    reason: str,
-) -> tuple[dict[str, Any], list[tuple[str, dict[str, Any]]]]:
-    """drive chat:send 走到会话路由分支并让转发失败，返回 (ack, emitted)。"""
-    sio = BusinessSocketStub(async_mode="asgi")
-    socketio_handlers.register_handlers(sio)
-    socketio_handlers._queued_chat_send_tasks.clear()
-    socketio_handlers._pending_chat_send_ownership.clear()
-    emitted: list[tuple[str, dict[str, Any]]] = []
-
-    class FailingProxy:
-        async def chat_send(self, **_kwargs: Any) -> dict[str, Any]:
-            raise socket_session_route_proxy.SessionRouteError(reason, "boom")
-
-    async def fake_emit(
-        event: str,
-        data: dict[str, Any],
-        to: str | None = None,
-        room: str | None = None,
-        callback: Any = None,
-    ) -> None:
-        del to, room, callback
-        emitted.append((event, data))
-
-    async def allow(*_args: object, **_kwargs: object) -> bool:
-        return True
-
-    async def fake_get_session(_sid: str) -> dict[str, str]:
-        return {"user_id": "user-1"}
-
-    monkeypatch.setattr(
-        socketio_chat_handlers,
-        "_is_session_owned_by_current_service",
-        _owned_remotely,
-    )
-    monkeypatch.setattr(socketio_chat_handlers, "_require_session_owner", allow)
-    monkeypatch.setattr(
-        socketio_handlers,
-        "_is_session_owned_by_current_service",
-        _owned_remotely,
-    )
-    monkeypatch.setattr(socketio_handlers, "_socket_session_route_proxy", FailingProxy())
-    sio.emit = fake_emit  # type: ignore[method-assign]
-    sio.get_session = fake_get_session  # type: ignore[method-assign]
-
-    ack = await sio.handlers["/"]["chat:send"](
-        "sid-1",
-        {"session_id": "session01", "message": "hello"},
-    )
-    return ack, emitted
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("reason", "expected_code", "expected_message"),
-    [
-        (
-            socket_session_route_proxy.REASON_OWNER_TIMEOUT,
-            "owner_timeout",
-            "本次操作超时，请重试。",
-        ),
-        (
-            socket_session_route_proxy.REASON_OWNER_UNREACHABLE,
-            "owner_unreachable",
-            "会话暂时无法连接，请稍后重试。",
-        ),
-        (
-            socket_session_route_proxy.REASON_MISSING_AUTH_TOKEN,
-            "missing_auth_token",
-            "登录状态已失效，请刷新页面后重试。",
-        ),
-    ],
-)
-async def test_chat_send_route_failure_ack_carries_reason(
-    monkeypatch: pytest.MonkeyPatch,
-    reason: str,
-    expected_code: str,
-    expected_message: str,
-) -> None:
-    """③ 不同失败原因在 ack 与 system:error 里可分辨，不再共用一句文案。"""
-    ack, emitted = await _chat_send_with_failing_route(monkeypatch, reason)
-
-    assert ack["status"] == "error"
-    assert ack["code"] == expected_code
-    # 用户可见文案是业务语言，排障细节只在 code 与日志里。
-    assert ack["message"] == expected_message
-    assert [event for event, _ in emitted] == ["system:error"]
-    assert emitted[0][1]["message"] == expected_message
-    assert emitted[0][1]["code"] == expected_code
-    assert emitted[0][1]["session_id"] == "session01"
 
 
-@pytest.mark.asyncio
-async def test_chat_send_socket_closed_is_silent(
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """③ 浏览器已经断开：没有人可通知，不 emit、不记 WARNING。"""
-    with caplog.at_level(
-        logging.WARNING, logger="blade_agent.server.socketio_chat_handlers"
-    ):
-        ack, emitted = await _chat_send_with_failing_route(
-            monkeypatch, socket_session_route_proxy.REASON_SOCKET_CLOSED
-        )
-
-    assert ack["code"] == "socket_closed"
-    assert emitted == []
-    assert not [
-        record
-        for record in caplog.records
-        if record.levelno >= logging.WARNING and "chat_send" in record.getMessage()
-    ]
 
 
 @pytest.mark.asyncio

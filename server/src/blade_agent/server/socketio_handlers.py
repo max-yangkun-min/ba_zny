@@ -66,15 +66,12 @@ from blade_agent.server.deps import (
     get_engine,
     get_registry_pat_for_user,
     get_runner_adapter,
-    get_runner_internal_client,
-    get_runner_redis,
     get_session_access_host_store,
     get_session_message_queue,
     get_session_runtime_index,
     get_session_service_route_store,
     get_user_db,
 )
-from blade_agent.server.log_subscription import RunnerLogSubscriptions
 from blade_agent.server.env_validation import coerce_runtime_env
 from blade_agent.server.session_access import extract_session_access_host
 from blade_agent.server.routes._agent_board_task_runs import (
@@ -85,11 +82,6 @@ from blade_agent.server.session_message_queue import PAUSE_REASON_USER_STOP
 from blade_agent.server.session_message_queue import active_chat_run_id
 from blade_agent.server.search_index_runtime import (
     schedule_search_index_rebuild_async,
-)
-from blade_agent.server.socket_session_route_proxy import (
-    SocketSessionRouteProxy,
-    is_route_socket_closed,
-    route_failure_reply,
 )
 from blade_agent.server.routes.sessions_helpers import (
     _is_session_project_member,
@@ -128,16 +120,6 @@ _pending_chat_stop_tokens: dict[str, object] = {}
 _SESSION_ID_RE = re.compile(r"^[a-z0-9-]{8,64}$")
 _SECRET_VALUE_RE = re.compile(r"\b(sk-[A-Za-z0-9_-]{8,}|pk-[A-Za-z0-9_-]{8,})\b")
 _BATCH_SUBSCRIBE_MAX_CONCURRENCY = 8
-_runner_log_registries: set[RunnerLogSubscriptions] = set()
-
-
-async def close_runner_log_subscriptions() -> None:
-    """Cancel this worker's observers before closing the internal HTTP client."""
-    registries = tuple(_runner_log_registries)
-    _runner_log_registries.clear()
-    await asyncio.gather(*(registry.close() for registry in registries))
-
-
 async def _is_native_session(session_id: str) -> bool:
     binding = await asyncio.to_thread(get_session_runtime_index().get, session_id)
     return binding is not None and binding.runtime_type == "native"
@@ -342,54 +324,6 @@ def _invalidate_pending_chat_stop_verification(session_id: str) -> None:
     _pending_chat_stop_tokens.pop(session_id, None)
 
 
-async def _cancel_pending_proxied_chat_sends(
-    sio: BusinessSocket,
-    session_id: str,
-    sid: str,
-) -> None:
-    queued_tasks = tuple(_queued_chat_send_tasks.get(session_id, ()))
-    if not queued_tasks:
-        return
-
-    other_socket_tasks: list[tuple[asyncio.Task[Any], str]] = []
-    for queued_task in queued_tasks:
-        pending_owner = _pending_chat_send_ownership.get(queued_task)
-        if pending_owner is None or queued_task.done():
-            continue
-        requester_sid = pending_owner[0]
-        if requester_sid == sid:
-            queued_task.cancel()
-        else:
-            other_socket_tasks.append((queued_task, requester_sid))
-
-    if not other_socket_tasks:
-        return
-    try:
-        stop_socket_session = await sio.get_session(sid)
-    except KeyError:
-        return
-    stop_user_id = (
-        stop_socket_session.get("user_id")
-        if isinstance(stop_socket_session, dict)
-        else None
-    )
-    if not isinstance(stop_user_id, str):
-        return
-    for queued_task, requester_sid in other_socket_tasks:
-        try:
-            requester_session = await sio.get_session(requester_sid)
-        except KeyError:
-            continue
-        requester_user_id = (
-            requester_session.get("user_id")
-            if isinstance(requester_session, dict)
-            else None
-        )
-        if requester_user_id == stop_user_id and not queued_task.done():
-            queued_task.cancel()
-
-
-_socket_session_route_proxy = SocketSessionRouteProxy()
 # 会话结束后短暂保留最近 N 个 session 的 projection 终态重放缓存，覆盖
 # 「断线期间刚好结束」——重连订阅带 after_sequence 时可补发 chat:end 等
 # 终态事件。有界 LRU，避免无限增长。
@@ -397,10 +331,6 @@ _recent_projection_replays: OrderedDict[str, list[tuple[str, dict[str, Any]]]] =
     OrderedDict()
 )
 _RECENT_PROJECTION_REPLAY_LIMIT = 32
-
-
-def get_socket_session_route_proxy() -> SocketSessionRouteProxy:
-    return _socket_session_route_proxy
 
 
 def update_active_bridge_shared(session_id: str, shared: bool) -> None:
@@ -721,23 +651,7 @@ def register_handlers(sio: BusinessSocket) -> None:
         ),
     )
     set_active_workspace_watcher_registry(workspace_watchers)
-    log_subscriptions: RunnerLogSubscriptions | None = None
     log_subscription_generations: dict[tuple[str, str], object] = {}
-
-    async def runner_access(sid: str, session_id: str) -> str | None:
-        return await _resolve_session_access_level(sio, sid, session_id)
-
-    def runner_logs() -> RunnerLogSubscriptions:
-        nonlocal log_subscriptions
-        if log_subscriptions is None:
-            log_subscriptions = RunnerLogSubscriptions(
-                sio,
-                get_runner_internal_client(),
-                get_runner_redis(),
-                authorize=runner_access,
-            )
-            _runner_log_registries.add(log_subscriptions)
-        return log_subscriptions
 
     async def subscribe_runner(
         sid: str,
@@ -754,7 +668,6 @@ def register_handlers(sio: BusinessSocket) -> None:
         key = (sid, session_id)
         generation = object()
         log_subscription_generations[key] = generation
-        logs = runner_logs()
         state = await get_runner_adapter().state(session_id)
         if log_subscription_generations.get(key) is not generation:
             return {
@@ -796,9 +709,10 @@ def register_handlers(sio: BusinessSocket) -> None:
                 "session_id": session_id,
                 "message": "Subscription replaced or closed",
             }
-        await logs.subscribe(
+        await sio.control(
+            "runner_subscribe",
             sid,
-            session_id,
+            session_id=session_id,
             after_log_seq=item.after_log_seq or 0,
             include_context=access_level == "owner",
             mode=item.mode,
@@ -886,9 +800,6 @@ def register_handlers(sio: BusinessSocket) -> None:
         for key in tuple(log_subscription_generations):
             if key[0] == sid:
                 log_subscription_generations.pop(key, None)
-        if log_subscriptions is not None:
-            await log_subscriptions.disconnect(sid)
-        await _socket_session_route_proxy.disconnect(sid)
         await workspace_watchers.disconnect(sid)
         entry = _asr_bridges.pop(sid, None)
         _asr_pending.pop(sid, None)
@@ -910,59 +821,8 @@ def register_handlers(sio: BusinessSocket) -> None:
         owned_here, owner_service_url = await _is_session_owned_by_current_service(
             session_id
         )
-        if not owned_here:
-            log_subscription_generations.pop((sid, session_id), None)
-            if log_subscriptions is not None:
-                await log_subscriptions.unsubscribe(sid, session_id)
-            log_socket_session_route(
-                event="session:subscribe",
-                session_id=session_id,
-                owner_service_url=owner_service_url,
-                action="proxy",
-                sid=sid,
-            )
-            if owner_service_url is None:
-                return {
-                    "ok": False,
-                    "message": "Session route owner is unknown",
-                    "route": {
-                        "session_id": session_id,
-                        "service_url": owner_service_url,
-                    },
-                }
-            try:
-                return await _socket_session_route_proxy.subscribe(
-                    sio=sio,
-                    sid=sid,
-                    payload=payload.model_dump(mode="python", exclude_none=True),
-                    session_id=session_id,
-                    service_url=owner_service_url,
-                )
-            except Exception as exc:
-                if is_route_socket_closed(exc):
-                    log.debug(
-                        "socket session route subscribe skipped: sid=%s session=%s socket already closed",
-                        sid,
-                        session_id,
-                    )
-                else:
-                    log.warning(
-                        "socket session route subscribe failed: sid=%s session=%s owner=%s reason=%s error=%s",
-                        sid,
-                        session_id,
-                        owner_service_url,
-                        getattr(exc, "reason", "unexpected"),
-                        exc,
-                        exc_info=True,
-                    )
-                return {
-                    "ok": False,
-                    **route_failure_reply(exc),
-                    "route": {
-                        "session_id": session_id,
-                        "service_url": owner_service_url,
-                    },
-                }
+        if owned_here is False:
+            return {"ok": False, "status": "error", "message": "会话暂时无法连接，请稍后重试。"}
         log_socket_session_route(
             event="session:subscribe",
             session_id=session_id,
@@ -1203,59 +1063,7 @@ def register_handlers(sio: BusinessSocket) -> None:
                 session_id
             )
             if not owned_here:
-                log_subscription_generations.pop((sid, session_id), None)
-                if log_subscriptions is not None:
-                    await log_subscriptions.unsubscribe(sid, session_id)
-                log_socket_session_route(
-                    event="session:subscribe_batch",
-                    session_id=session_id,
-                    owner_service_url=owner_service_url,
-                    action="proxy",
-                    sid=sid,
-                )
-                if owner_service_url is None:
-                    results[index] = {
-                        "session_id": session_id,
-                        "ok": False,
-                        "message": "Session route owner is unknown",
-                    }
-                    continue
-                try:
-                    result = await _socket_session_route_proxy.subscribe(
-                        sio=sio,
-                        sid=sid,
-                        payload=item.model_dump(mode="python", exclude_none=True),
-                        session_id=session_id,
-                        service_url=owner_service_url,
-                    )
-                except Exception as exc:
-                    if is_route_socket_closed(exc):
-                        log.debug(
-                            "socket session route subscribe_batch skipped: sid=%s session=%s socket already closed",
-                            sid,
-                            session_id,
-                        )
-                    else:
-                        log.warning(
-                            "socket session route subscribe_batch failed: sid=%s session=%s owner=%s reason=%s error=%s",
-                            sid,
-                            session_id,
-                            owner_service_url,
-                            getattr(exc, "reason", "unexpected"),
-                            exc,
-                            exc_info=True,
-                        )
-                    results[index] = {
-                        "session_id": session_id,
-                        "ok": False,
-                        **route_failure_reply(exc),
-                    }
-                else:
-                    results[index] = (
-                        result
-                        if isinstance(result, dict)
-                        else {"session_id": session_id, "ok": True}
-                    )
+                results[index] = {"session_id": session_id, "ok": False, "message": "会话暂时无法连接，请稍后重试。"}
                 continue
 
             previous_task = local_task_tails.get(session_id)
@@ -1287,14 +1095,12 @@ def register_handlers(sio: BusinessSocket) -> None:
             return
         session_id = payload.session_id
         log_subscription_generations.pop((sid, session_id), None)
-        if log_subscriptions is not None:
-            await log_subscriptions.unsubscribe(sid, session_id)
+        await sio.control("runner_unsubscribe", sid, session_id=session_id)
         await sio.leave_room(sid, session_id)
         await sio.leave_room(sid, shared_viewer_room(session_id))
         await sio.leave_room(sid, token_room(session_id))
         await sio.leave_room(sid, shared_viewer_token_room(session_id))
         await sio.leave_room(sid, status_room(session_id))
-        await _socket_session_route_proxy.unsubscribe(sid=sid, session_id=session_id)
         await workspace_watchers.unsubscribe(sid, session_id)
 
     register_agent_board_socket_handlers(sio, validate_socket_payload)
@@ -1416,55 +1222,8 @@ def register_handlers(sio: BusinessSocket) -> None:
         owned_here, owner_service_url = await _is_session_owned_by_current_service(
             session_id
         )
-        if not owned_here:
-            if payload.chat_run_id is None:
-                await _cancel_pending_proxied_chat_sends(sio, session_id, sid)
-            log_socket_session_route(
-                event="chat:stop",
-                session_id=session_id,
-                owner_service_url=owner_service_url,
-                action="proxy",
-                sid=sid,
-            )
-            if owner_service_url is None:
-                await sio.emit(
-                    "system:error",
-                    {"message": "Session route owner is unknown"},
-                    to=sid,
-                )
-                return {"status": "error", "message": "Session route owner is unknown"}
-            try:
-                return await _socket_session_route_proxy.chat_stop(
-                    sio=sio,
-                    sid=sid,
-                    payload=payload.model_dump(mode="python", exclude_none=True),
-                    session_id=session_id,
-                    service_url=owner_service_url,
-                )
-            except Exception as exc:
-                reply = route_failure_reply(exc)
-                if is_route_socket_closed(exc):
-                    log.debug(
-                        "socket session route stop skipped: sid=%s session=%s socket already closed",
-                        sid,
-                        session_id,
-                    )
-                else:
-                    log.warning(
-                        "socket session route stop failed: sid=%s session=%s owner=%s reason=%s error=%s",
-                        sid,
-                        session_id,
-                        owner_service_url,
-                        getattr(exc, "reason", "unexpected"),
-                        exc,
-                        exc_info=True,
-                    )
-                    await sio.emit(
-                        "system:error",
-                        {**reply, "session_id": session_id},
-                        to=sid,
-                    )
-                return {"status": "error", **reply}
+        if owned_here is False:
+            return {"ok": False, "status": "error", "message": "会话暂时无法连接，请稍后重试。"}
         log_socket_session_route(
             event="chat:stop",
             session_id=session_id,

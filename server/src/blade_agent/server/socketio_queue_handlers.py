@@ -16,10 +16,6 @@ from blade_agent.host.runner_port import RunTicket
 
 from blade_agent.server.deps import get_session_message_queue
 from blade_agent.server.session_message_queue import QueueConflict, QueueSnapshot
-from blade_agent.server.socket_session_route_proxy import (
-    is_route_socket_closed,
-    route_failure_reply,
-)
 from blade_agent.server.socket_schemas import (
     ChatAppend,
     ChatQueueCancel,
@@ -102,97 +98,6 @@ def register_queue_handlers(
             return _error_ack("证书校验失败：证书无效或已过期")
         return None
 
-    async def _route_to_owner(
-        *,
-        sid: str,
-        event: str,
-        session_id: str,
-        payload: dict[str, Any],
-    ) -> dict[str, Any] | None:
-        """非本实例拥有的会话转发给 owner；本地会话返回 None 继续本地执行。"""
-        owned_here, owner_service_url = (
-            await socketio_handlers._is_session_owned_by_current_service(session_id)
-        )
-        if owned_here:
-            socketio_handlers.log_socket_session_route(
-                event=event,
-                session_id=session_id,
-                owner_service_url=owner_service_url,
-                action="local",
-                sid=sid,
-            )
-            return None
-        socketio_handlers.log_socket_session_route(
-            event=event,
-            session_id=session_id,
-            owner_service_url=owner_service_url,
-            action="proxy",
-            sid=sid,
-        )
-        if owner_service_url is None:
-            await sio.emit(
-                "system:error",
-                {
-                    "message": "Session route owner is unknown",
-                    "session_id": session_id,
-                    "route": {
-                        "session_id": session_id,
-                        "service_url": owner_service_url,
-                    },
-                },
-                to=sid,
-            )
-            return _error_ack("Session route owner is unknown")
-        try:
-            result = (
-                await socketio_handlers.get_socket_session_route_proxy().queue_command(
-                    sio=sio,
-                    sid=sid,
-                    event=event,
-                    payload=payload,
-                    session_id=session_id,
-                    service_url=owner_service_url,
-                )
-            )
-        except Exception as exc:
-            reply = route_failure_reply(exc)
-            if is_route_socket_closed(exc):
-                log.debug(
-                    "socket session route %s skipped: sid=%s session=%s socket already closed",
-                    event,
-                    sid,
-                    session_id,
-                )
-            else:
-                log.warning(
-                    "socket session route %s failed: sid=%s session=%s owner=%s reason=%s error=%s",
-                    event,
-                    sid,
-                    session_id,
-                    owner_service_url,
-                    getattr(exc, "reason", "unexpected"),
-                    exc,
-                    exc_info=True,
-                )
-                await sio.emit(
-                    "system:error",
-                    {
-                        **reply,
-                        "session_id": session_id,
-                        "route": {
-                            "session_id": session_id,
-                            "service_url": owner_service_url,
-                        },
-                    },
-                    to=sid,
-                )
-            return {"status": "error", **reply}
-        return (
-            result
-            if isinstance(result, dict)
-            else _error_ack("未收到会话服务确认，请重试")
-        )
-
     async def _run_command(
         sid: str,
         data: dict[str, Any],
@@ -202,7 +107,7 @@ def register_queue_handlers(
         payload_data: dict[str, Any] | None = None,
         action: Any = None,
     ) -> dict[str, Any]:
-        """校验 → 鉴权 → 路由 → 委托服务，四步对所有队列命令都一致。"""
+        """校验、鉴权后委托服务；会话归属由 Go 入站路由处理。"""
         payload = await validate_socket_payload(sio, sid, model, data)
         if payload is None:
             return _error_ack("Invalid payload")
@@ -210,14 +115,6 @@ def register_queue_handlers(
         denied = await _guard(sid, session_id)
         if denied is not None:
             return denied
-        routed = await _route_to_owner(
-            sid=sid,
-            event=event,
-            session_id=session_id,
-            payload=payload_data if payload_data is not None else data,
-        )
-        if routed is not None:
-            return routed
         try:
             if action is None:
                 return _ack(queue_service.snapshot(session_id))

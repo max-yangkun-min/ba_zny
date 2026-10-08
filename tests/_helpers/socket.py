@@ -3,6 +3,9 @@ import socketio
 
 
 class BusinessSocketStub(socketio.AsyncServer):
+    async def control(self, op, sid=None, **fields):
+        return True
+
     async def rooms(self, sid, namespace=None):
         return super().rooms(sid, namespace)
 

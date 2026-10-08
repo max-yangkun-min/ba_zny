@@ -18,6 +18,7 @@ import (
 
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
+	"github.com/blade-hq/blade-agent/ba/internal/runnerstream"
 	"github.com/redis/go-redis/v9"
 	"github.com/zishang520/socket.io/parsers/engine/v3/packet"
 	"github.com/zishang520/socket.io/servers/socket/v3"
@@ -40,9 +41,13 @@ type Authenticate func(context.Context, *http.Request) (Identity, error)
 // Nil membership means an ordinary transport room with no additional ACL.
 type RoomMembers func(context.Context, string) (map[string]bool, error)
 type peer struct {
-	socket       *socket.Socket
-	worker, user string
-	generation   atomic.Value
+	socket          *socket.Socket
+	worker, user    string
+	generation      atomic.Value
+	deliveryPending atomic.Bool
+	runnerWrite     sync.Mutex
+	session         map[string]any
+	owners          map[string]string // owner URL -> business generation; guarded by g.mu
 }
 type Gateway struct {
 	ctx         context.Context
@@ -67,6 +72,8 @@ type Gateway struct {
 	wg          sync.WaitGroup
 	stopping    atomic.Bool
 	closeOnce   sync.Once
+	runner      *runnerstream.Manager
+	route       func(context.Context, string) (string, error)
 }
 
 // Keep the previous AsyncServer's cross-origin SDK support. Credential
@@ -187,7 +194,7 @@ func (g *Gateway) authenticate(s *socket.Socket, next func(*socket.ExtendedError
 	}
 	sid := string(s.Id())
 	worker := g.workers[(g.nextWorker.Add(1)-1)%uint64(len(g.workers))]
-	p := &peer{socket: s, worker: worker, user: identity.UserID}
+	p := &peer{socket: s, worker: worker, user: identity.UserID, owners: map[string]string{}}
 	// Bound Engine.IO's pending output while a polling or WS client is slow.
 	var pending atomic.Int64
 	size := func(frame *packet.Packet) int64 {
@@ -223,7 +230,8 @@ func (g *Gateway) authenticate(s *socket.Socket, next func(*socket.ExtendedError
 	body := map[string]any{"sid": sid, "event": "connect", "args": encode([]any{map[string]any{"blade_identity": map[string]any{"user_id": identity.UserID, "username": identity.Username, "name": identity.Name, "token": identity.Token}, "HTTP_HOST": req.Host, "HTTP_X_FORWARDED_HOST": req.Header.Get("X-Forwarded-Host"), "HTTP_X_FORWARDED_PROTO": req.Header.Get("X-Forwarded-Proto")}, nil})}
 	ctx, cancel = context.WithTimeout(g.ctx, 5*time.Second)
 	var result struct {
-		Generation string `json:"generation"`
+		Generation string         `json:"generation"`
+		Session    map[string]any `json:"session"`
 	}
 	err = g.call(ctx, worker, "connect", body, &result)
 	cancel()
@@ -234,6 +242,7 @@ func (g *Gateway) authenticate(s *socket.Socket, next func(*socket.ExtendedError
 		return
 	}
 	p.generation.Store(result.Generation)
+	p.session = result.Session
 	s.SetData(p)
 	next(nil)
 }
@@ -282,12 +291,19 @@ func (g *Gateway) connection(a ...any) {
 				budget = 5 * time.Second
 			}
 			ctx, cancel := context.WithTimeout(g.ctx, budget)
+			worker, err := g.eventWorker(ctx, sid, p, event, args)
+			if err != nil {
+				cancel()
+				release()
+				reply(nil, err)
+				return
+			}
 			body := map[string]any{"sid": sid, "event": event, "args": encode(args), "request_id": fmt.Sprintf("%s-%d", g.instance, g.sequence.Add(1)), "budget": budget.Seconds()}
 			finish := func(op string, b any) {
 				defer cancel()
 				defer release()
 				var result wireValue
-				err := g.call(ctx, p.worker, op, b, &result)
+				err := g.call(ctx, worker, op, b, &result)
 				if err != nil {
 					reply(nil, err)
 					return
@@ -308,8 +324,26 @@ func (g *Gateway) connection(a ...any) {
 				finish("call", body)
 				return
 			}
+			if event == "session:subscribe_batch" {
+				wait, err := g.beginBatch(ctx, sid, p, args)
+				if err != nil {
+					cancel()
+					release()
+					reply(nil, err)
+					return
+				}
+				g.wg.Add(1)
+				go func() {
+					defer g.wg.Done()
+					defer cancel()
+					defer release()
+					values, err := wait()
+					reply(values, err)
+				}()
+				return
+			}
 			var accepted map[string]any
-			if err := g.call(ctx, p.worker, "begin", body, &accepted); err != nil {
+			if err := g.call(ctx, worker, "begin", body, &accepted); err != nil {
 				cancel()
 				release()
 				reply(nil, err)
@@ -323,9 +357,23 @@ func (g *Gateway) connection(a ...any) {
 		g.mu.Lock()
 		delete(g.peers, sid)
 		g.mu.Unlock()
+		if g.runner != nil {
+			g.runner.Unsubscribe(sid, "")
+		}
 		go func() {
 			g.redis.Del(context.Background(), prefix+"sid:"+sid, prefix+"workers:"+sid)
 			g.disconnectBusiness(sid, p.worker)
+			g.mu.RLock()
+			owners := make([]string, 0, len(p.owners))
+			for owner := range p.owners {
+				owners = append(owners, owner)
+			}
+			g.mu.RUnlock()
+			for _, owner := range owners {
+				if owner != p.worker {
+					g.disconnectBusiness(sid, owner)
+				}
+			}
 		}()
 	})
 }
@@ -355,6 +403,9 @@ func (g *Gateway) Close() {
 			time.Sleep(10 * time.Millisecond)
 		}
 		g.resync()
+		if g.runner != nil {
+			g.runner.Close()
+		}
 		g.cancel()
 		g.wg.Wait()
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

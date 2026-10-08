@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/blade-hq/blade-agent/ba/internal/runnerstream"
 	"github.com/redis/go-redis/v9"
 	"github.com/zishang520/socket.io/servers/socket/v3"
 	"log"
@@ -25,6 +26,11 @@ type record struct {
 	Skip        any       `json:"skip_sid"`
 	Correlation string    `json:"correlation"`
 	Worker      string    `json:"worker"`
+	SessionID   string    `json:"session_id"`
+	After       uint64    `json:"after_log_seq"`
+	Context     bool      `json:"include_context"`
+	Mode        string    `json:"mode"`
+	Tokens      bool      `json:"stream_tokens"`
 }
 type streamRow struct {
 	id, prev string
@@ -229,6 +235,20 @@ func (g *Gateway) control(r record) {
 	var data any
 	ok := true
 	switch r.Op {
+	case "runner_subscribe":
+		if p == nil || g.runner == nil {
+			ok = false
+		} else {
+			ctx, cancel := context.WithTimeout(g.ctx, 4*time.Second)
+			ok = g.runner.Subscribe(ctx, r.SID, p.user, r.SessionID, runnerstream.Scope{Context: r.Context, Status: r.Mode == "status", Tokens: r.Tokens}, r.After) == nil
+			cancel()
+			data = ok
+		}
+	case "runner_unsubscribe":
+		if g.runner != nil {
+			g.runner.Unsubscribe(r.SID, r.SessionID)
+		}
+		data = true
 	case "participants":
 		members := []map[string]string{}
 		g.mu.RLock()
@@ -368,8 +388,13 @@ func (g *Gateway) heartbeat() {
 				response.Missing = sids
 			}
 			for _, sid := range sids {
-				if p := peers[sid]; p != nil && p.worker == worker && p.generation.Load() != nil && p.generation.Load() != response.Generation {
-					p.socket.Conn().Close(true)
+				if p := peers[sid]; p != nil {
+					g.mu.RLock()
+					ownerGeneration := p.owners[worker]
+					g.mu.RUnlock()
+					if (p.worker == worker && p.generation.Load() != nil && p.generation.Load() != response.Generation) || (ownerGeneration != "" && ownerGeneration != response.Generation) {
+						p.socket.Conn().Close(true)
+					}
 				}
 			}
 			for _, sid := range response.Missing {

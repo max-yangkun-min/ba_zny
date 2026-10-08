@@ -1,0 +1,333 @@
+package runnerstream
+
+import (
+	"context"
+	"encoding/json"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/alicebob/miniredis/v2"
+	"github.com/redis/go-redis/v9"
+)
+
+type testSource struct {
+	mu      sync.Mutex
+	records []Wire
+	reads   int
+}
+
+func (f *testSource) Refresh(context.Context) (bool, error) { return false, nil }
+func (f *testSource) Read(_ context.Context, after uint64, scope Scope) ([]Wire, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reads++
+	var out []Wire
+	for _, r := range f.records {
+		if number(r["log_seq"]) > after {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+func (f *testSource) Project(e Wire, scope Scope) ([]Wire, error) {
+	if scope.Status || !scope.Tokens {
+		return nil, nil
+	}
+	return []Wire{{"type": "llm:content:delta", "payload": e["payload"]}}, nil
+}
+func (f *testSource) State(context.Context) (Wire, error) { return Wire{"source": "runner"}, nil }
+func receive(t *testing.T, ch <-chan []Wire) []Wire {
+	t.Helper()
+	select {
+	case w := <-ch:
+		return w
+	case <-time.After(2 * time.Second):
+		t.Fatal("delivery deadline")
+		return nil
+	}
+}
+func TestLateJoinCatchupGapAndUnpublishedTerminal(t *testing.T) {
+	mini := miniredis.RunT(t)
+	ctx := context.Background()
+	opts := &redis.Options{Addr: mini.Addr()}
+	r := redis.NewClient(opts)
+	defer r.Close()
+	source := &testSource{records: []Wire{{"kind": "step_start", "log_seq": uint64(1), "events": []Wire{}}}}
+	add := func(n uint64) {
+		b, _ := json.Marshal(Wire{"session_id": "s1", "kind": "llm_delta", "step_log_seq": 1, "delta_seq": n, "payload": Wire{"content": "x"}})
+		if err := r.XAdd(ctx, &redis.XAddArgs{Stream: key("s1"), Values: map[string]any{"payload": string(b)}}).Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for n := uint64(1); n <= 300; n++ {
+		add(n)
+	}
+	ch := make(chan []Wire, 512)
+	m := New(ctx, opts, func(string) Source { return source }, func(context.Context, string, string) (string, error) { return "owner", nil }, func(_ context.Context, _, _ string, e []Wire, _ bool, _ func(bool)) error {
+		for _, event := range e {
+			ch <- []Wire{event}
+		}
+		return nil
+	}, func(string) {})
+	defer m.Close()
+	if err := m.Subscribe(ctx, "a", "u", "s1", Scope{Context: true, Tokens: true}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if receive(t, ch)[0]["type"] != "log:retract" {
+		t.Fatal("no reset")
+	}
+	receive(t, ch)
+	for n := uint64(1); n <= 300; n++ {
+		w := receive(t, ch)[0]
+		if w["type"] != "log:delta" || number(w["delta_seq"]) != n {
+			t.Fatal(w)
+		}
+	}
+	// Skip a temporary frame: do not concatenate an incomplete answer.
+	add(302)
+	m.mu.Lock()
+	s := m.sessions["s1"]
+	m.mu.Unlock()
+	s.wake <- struct{}{}
+	if receive(t, ch)[0]["type"] != "log:retract" {
+		t.Fatal("gap kept an incomplete overlay")
+	}
+	// fsync succeeded but both XADD and PubSub were lost. The repair uses JSONL.
+	source.mu.Lock()
+	source.records = append(source.records, Wire{"kind": "run_end", "log_seq": uint64(5), "events": []Wire{{"type": "chat:end", "payload": Wire{"status": "completed"}}}})
+	source.mu.Unlock()
+	s.wake <- struct{}{}
+	w := receive(t, ch)[0]
+	if w["type"] != "log:record" || number(w["log_seq"]) != 5 {
+		t.Fatal(w)
+	}
+	m.Unsubscribe("a", "s1")
+}
+func TestRevocationAndSlowSubscriberDoNotBlockAnotherViewer(t *testing.T) {
+	mini := miniredis.RunT(t)
+	ctx := context.Background()
+	source := &testSource{}
+	var mu sync.Mutex
+	allowed := true
+	good := make(chan []Wire, 10)
+	entered := make(chan struct{}, 1)
+	dropped := make(chan string, 10)
+	m := New(ctx, &redis.Options{Addr: mini.Addr()}, func(string) Source { return source }, func(_ context.Context, user, _ string) (string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if user == "bad" && !allowed {
+			return "", nil
+		}
+		return "owner", nil
+	}, func(ctx context.Context, sid, _ string, e []Wire, _ bool, _ func(bool)) error {
+		if sid == "slow" {
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		good <- e
+		return nil
+	}, func(sid string) { dropped <- sid })
+	defer m.Close()
+	if err := m.Subscribe(ctx, "slow", "bad", "s1", Scope{Context: true}, 0); err != nil {
+		t.Fatal(err)
+	}
+	<-entered
+	if err := m.Subscribe(ctx, "good", "u", "s1", Scope{Context: true}, 0); err != nil {
+		t.Fatal(err)
+	}
+	receive(t, good)
+	m.mu.Lock()
+	s := m.sessions["s1"]
+	m.mu.Unlock()
+	// Actor queues are bounded in bytes and messages, independent of sender IO.
+	slow := s.subs["slow"]
+	for i := 0; i < 129; i++ {
+		if err := s.enqueue(slow, []Wire{{"type": "progress", "payload": Wire{}}}); err != nil {
+			break
+		}
+	}
+	select {
+	case sid := <-dropped:
+		if sid != "slow" {
+			t.Fatal(sid)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("slow queue unbounded")
+	}
+	m.Unsubscribe("slow", "s1")
+	mu.Lock()
+	allowed = false
+	mu.Unlock()
+	if err := m.Subscribe(ctx, "revoked", "bad", "s1", Scope{Context: true}, 0); err != nil {
+		t.Fatal(err)
+	}
+	m.Unsubscribe("revoked", "s1")
+}
+
+func TestReplacementIgnoresCancelledSenderCleanup(t *testing.T) {
+	mini := miniredis.RunT(t)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	delivered := make(chan string, 10)
+	source := &testSource{}
+	dropped := make(chan string, 10)
+	var once sync.Once
+	m := New(context.Background(), &redis.Options{Addr: mini.Addr()}, func(string) Source { return source }, func(context.Context, string, string) (string, error) { return "owner", nil }, func(ctx context.Context, sid, _ string, e []Wire, _ bool, _ func(bool)) error {
+		first := false
+		once.Do(func() { first = true; close(entered) })
+		if first {
+			<-ctx.Done()
+			<-release
+			return ctx.Err()
+		}
+		delivered <- sid
+		return nil
+	}, func(sid string) { dropped <- sid })
+	defer m.Close()
+	scope := Scope{Context: true}
+	if err := m.Subscribe(context.Background(), "same", "u", "s1", scope, 0); err != nil {
+		t.Fatal(err)
+	}
+	<-entered
+	if err := m.Subscribe(context.Background(), "same", "u", "s1", scope, 0); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-delivered:
+	case <-time.After(time.Second):
+		t.Fatal("replacement did not send")
+	}
+	close(release)
+	m.mu.Lock()
+	s := m.sessions["s1"]
+	m.mu.Unlock()
+	// Force stale cleanup before the barrier, independent of sender scheduling.
+	s.remove(&subscription{sid: "same"}, true)
+	// A subsequent subscription command acts as a barrier after the stale cleanup.
+	if err := m.Subscribe(context.Background(), "barrier", "u", "s1", scope, 0); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case sid := <-dropped:
+		t.Fatalf("replacement socket dropped: %s", sid)
+	default:
+	}
+	// Drain the barrier subscriber bootstrap, then verify the replacement is live.
+	select {
+	case <-delivered:
+	case <-time.After(time.Second):
+		t.Fatal("barrier did not send")
+	}
+	source.mu.Lock()
+	source.records = []Wire{{"kind": "run_end", "log_seq": uint64(1), "events": []Wire{}}}
+	source.mu.Unlock()
+	s.wake <- struct{}{}
+	for {
+		select {
+		case sid := <-delivered:
+			if sid == "same" {
+				return
+			}
+		case <-time.After(time.Second):
+			t.Fatal("replacement subscription removed")
+		}
+	}
+}
+
+func TestQueuedFramesShareFreshAccessCheck(t *testing.T) {
+	mini := miniredis.RunT(t)
+	entered, release := make(chan struct{}), make(chan struct{})
+	delivered := make(chan int, 10)
+	var mu sync.Mutex
+	checks := 0
+	var once sync.Once
+	m := New(context.Background(), &redis.Options{Addr: mini.Addr()}, func(string) Source { return &testSource{} }, func(context.Context, string, string) (string, error) {
+		mu.Lock()
+		checks++
+		mu.Unlock()
+		return "owner", nil
+	}, func(_ context.Context, _, _ string, events []Wire, _ bool, _ func(bool)) error {
+		once.Do(func() { close(entered); <-release })
+		delivered <- len(events)
+		return nil
+	}, func(string) {})
+	defer m.Close()
+	if err := m.Subscribe(context.Background(), "a", "u", "s", Scope{Context: true}, 0); err != nil {
+		t.Fatal(err)
+	}
+	<-entered
+	m.mu.Lock()
+	s := m.sessions["s"]
+	m.mu.Unlock()
+	// Sender is blocked, so this setup does not race actor-owned queue accounting.
+	// These frames model the token rows accumulated before the next authorized send.
+	sub := &subscription{sid: "a", user: "u", scope: Scope{Context: true}, queue: make(chan batch, 128), consumed: make(chan int64, 128), cancel: func() {}}
+	for i := 0; i < 100; i++ {
+		sub.queue <- batch{events: []Wire{{"type": "log:delta"}}, size: 1}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m.wg.Add(1)
+	go s.sender(ctx, sub)
+	close(release)
+	total := 0
+	for total < 101 {
+		select {
+		case n := <-delivered:
+			total += n
+		case <-time.After(time.Second):
+			t.Fatal("frames missing")
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if checks != 2 {
+		t.Fatalf("100 queued frames used %d ACL checks, want one plus bootstrap", checks)
+	}
+}
+
+type blockedInitialSource struct {
+	testSource
+	once             sync.Once
+	entered, release chan struct{}
+}
+
+func (f *blockedInitialSource) Refresh(context.Context) (bool, error) {
+	f.once.Do(func() { close(f.entered); <-f.release })
+	return false, nil
+}
+func TestCancelledInitialReadDoesNotInstallSender(t *testing.T) {
+	mini := miniredis.RunT(t)
+	source := &blockedInitialSource{entered: make(chan struct{}), release: make(chan struct{})}
+	delivered := make(chan string, 10)
+	m := New(context.Background(), &redis.Options{Addr: mini.Addr()}, func(string) Source { return source }, func(context.Context, string, string) (string, error) { return "owner", nil }, func(_ context.Context, sid, _ string, _ []Wire, _ bool, _ func(bool)) error {
+		delivered <- sid
+		return nil
+	}, func(string) {})
+	defer m.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	result := make(chan error, 1)
+	go func() { result <- m.Subscribe(ctx, "cancelled", "u", "s", Scope{Context: true}, 0) }()
+	<-source.entered
+	cancel()
+	if err := <-result; err != context.Canceled {
+		t.Fatal(err)
+	}
+	close(source.release)
+	if err := m.Subscribe(context.Background(), "good", "u", "s", Scope{Context: true}, 0); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case sid := <-delivered:
+		if sid != "good" {
+			t.Fatalf("cancelled subscription sent: %s", sid)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("valid subscription did not send")
+	}
+}

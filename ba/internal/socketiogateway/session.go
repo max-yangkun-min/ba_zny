@@ -1,0 +1,185 @@
+package socketiogateway
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"github.com/redis/go-redis/v9"
+	"github.com/zishang520/socket.io/servers/socket/v3"
+	"strings"
+	"time"
+
+	"github.com/blade-hq/blade-agent/ba/internal/runnerstream"
+)
+
+// ConfigureSession installs existing owner routing and Go runner projections
+// before the gateway accepts clients. It changes neither public wire nor auth.
+func (g *Gateway) ConfigureSession(options runnerstream.Factory, access runnerstream.Access, route func(context.Context, string) (string, error), redisOptions *redis.Options) {
+	g.route = route
+	g.runner = runnerstream.New(g.ctx, redisOptions, options, access, func(ctx context.Context, sid, id string, events []map[string]any, replayed bool, delivered func(bool)) error {
+		g.mu.RLock()
+		p := g.peers[sid]
+		g.mu.RUnlock()
+		if p == nil {
+			return errors.New("socket closed")
+		}
+		p.runnerWrite.Lock()
+		defer p.runnerWrite.Unlock()
+		// Do not drain our bounded queue into Engine.IO's unbounded write buffer.
+		deadline := time.NewTimer(5 * time.Second)
+		defer deadline.Stop()
+		tick := time.NewTicker(20 * time.Millisecond)
+		defer tick.Stop()
+		for !p.socket.Conn().Transport().Writable() {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-deadline.C:
+				return errors.New("slow socket")
+			case <-tick.C:
+			}
+		}
+		payload := map[string]any{"session_id": id, "events": events, "replayed": replayed}
+		if delivered == nil || !p.deliveryPending.CompareAndSwap(false, true) {
+			return p.socket.Emit("turn:events", payload)
+		}
+		return p.socket.Timeout(30*time.Second).Emit("turn:events", payload, socket.Ack(func(values []any, err error) {
+			p.deliveryPending.Store(false)
+			if err != nil {
+				return
+			}
+			if len(values) > 0 {
+				if result, ok := values[0].(map[string]any); ok && result["delivered"] == false {
+					return
+				}
+			}
+			go func() {
+				ctx, cancel := context.WithTimeout(g.ctx, 5*time.Second)
+				defer cancel()
+				level, err := access(ctx, p.user, id)
+				if err == nil && level == "owner" {
+					delivered(true)
+				}
+			}()
+		}))
+	}, func(sid string) {
+		g.mu.RLock()
+		p := g.peers[sid]
+		g.mu.RUnlock()
+		if p != nil {
+			p.socket.Conn().Close(true)
+		}
+	})
+}
+func sessionID(event string, args []any) string {
+	if !(strings.HasPrefix(event, "chat:") || strings.HasPrefix(event, "session:")) {
+		return ""
+	}
+	if len(args) == 0 {
+		return ""
+	}
+	p, _ := args[0].(map[string]any)
+	id, _ := p["session_id"].(string)
+	return id
+}
+func (g *Gateway) eventWorker(ctx context.Context, sid string, p *peer, event string, args []any) (string, error) {
+	id := sessionID(event, args)
+	if id == "" || g.route == nil {
+		return p.worker, nil
+	}
+	worker, err := g.route(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	if worker == "" || worker == p.worker {
+		return p.worker, nil
+	}
+	g.mu.RLock()
+	_, attached := p.owners[worker]
+	g.mu.RUnlock()
+	if !attached {
+		var result struct {
+			Generation string `json:"generation"`
+		}
+		if err := g.call(ctx, worker, "attach", map[string]any{"sid": sid, "session": p.session}, &result); err != nil {
+			return "", err
+		}
+		g.mu.Lock()
+		p.owners[worker] = result.Generation
+		g.mu.Unlock()
+	}
+	return worker, nil
+}
+
+// Begin every owner group before returning to the next ordered socket event.
+// Result waits remain independent, so stop can interrupt a long request.
+func (g *Gateway) beginBatch(ctx context.Context, sid string, p *peer, args []any) (func() ([]any, error), error) {
+	if len(args) == 0 {
+		return nil, errors.New("missing batch")
+	}
+	payload, _ := args[0].(map[string]any)
+	items, ok := payload["sessions"].([]any)
+	if !ok || len(items) > 200 {
+		return nil, errors.New("invalid batch")
+	}
+	type group struct {
+		worker, id string
+		items      []any
+		indices    []int
+	}
+	groups := []*group{}
+	byWorker := map[string]*group{}
+	for i, item := range items {
+		data, ok := item.(map[string]any)
+		if !ok {
+			return nil, errors.New("invalid subscription")
+		}
+		worker, err := g.eventWorker(ctx, sid, p, "session:subscribe", []any{data})
+		if err != nil {
+			return nil, err
+		}
+		if byWorker[worker] == nil {
+			current := &group{worker: worker, id: fmt.Sprintf("%s-%d", g.instance, g.sequence.Add(1))}
+			byWorker[worker] = current
+			groups = append(groups, current)
+		}
+		current := byWorker[worker]
+		current.items = append(current.items, data)
+		current.indices = append(current.indices, i)
+	}
+	for _, group := range groups {
+		var accepted map[string]any
+		if err := g.call(ctx, group.worker, "begin", map[string]any{"sid": sid, "event": "session:subscribe_batch", "args": encode([]any{map[string]any{"sessions": group.items}}), "request_id": group.id, "budget": 5}, &accepted); err != nil {
+			return nil, err
+		}
+	}
+	return func() ([]any, error) {
+		results := make([]any, len(items))
+		for _, group := range groups {
+			var result wireValue
+			if err := g.call(ctx, group.worker, "result", map[string]any{"request_id": group.id}, &result); err != nil {
+				return nil, err
+			}
+			decoded, err := decode(result)
+			if err != nil {
+				return nil, err
+			}
+			values, ok := decoded.([]any)
+			if !ok || len(values) != 1 {
+				return nil, errors.New("invalid batch ACK")
+			}
+			data, ok := values[0].(map[string]any)
+			if !ok {
+				return nil, errors.New("invalid batch ACK")
+			}
+			entries, ok := data["results"].([]any)
+			if !ok || len(entries) != len(group.indices) {
+				return nil, errors.New("invalid batch results")
+			}
+			for i, r := range entries {
+				results[group.indices[i]] = r
+			}
+		}
+		return []any{map[string]any{"ok": true, "results": results}}, nil
+	}, nil
+}

@@ -3,119 +3,18 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import subprocess
 import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
 import pytest
-import socketio
 
 from blade_agent.core.events import Event
 from blade_agent.server.bridge import SocketBridge
-from blade_agent.server import socketio_handlers
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_engine, get_user_db
 from tests._helpers.history import bind_offline_history
-from blade_agent.server import deps as deps_module
-
-
-@pytest.mark.asyncio
-async def test_chat_append_proxies_to_session_owner_before_local_enqueue(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    sio = socketio.AsyncServer(async_mode="asgi")
-    socketio_handlers.register_handlers(sio)
-    queue_service = deps_module.get_session_message_queue()
-
-    background_sessions: dict[str, object] = {}
-    emitted: list[tuple[str, dict[str, object]]] = []
-    calls: list[dict[str, object]] = []
-
-    class FakeSocketSessionRouteProxy:
-        async def queue_command(
-            self,
-            *,
-            sio: socketio.AsyncServer,
-            sid: str,
-            event: str,
-            payload: dict[str, Any],
-            session_id: str,
-            service_url: str,
-        ) -> dict[str, Any]:
-            calls.append(
-                {
-                    "sid": sid,
-                    "event": event,
-                    "payload": payload,
-                    "session_id": session_id,
-                    "service_url": service_url,
-                }
-            )
-            return {
-                "status": "ok",
-                "session_id": session_id,
-                "revision": 1,
-                "items": [],
-            }
-
-    monkeypatch.setattr(socketio_handlers, "_require_session_owner", _return_true)
-    monkeypatch.setattr(socketio_handlers, "_license_ok", _return_true)
-    monkeypatch.setattr(
-        socketio_handlers,
-        "get_background_sessions",
-        lambda: background_sessions,
-    )
-
-    async def owned_remotely(_session_id: str) -> tuple[bool, str]:
-        return False, "http://localhost:8022"
-
-    monkeypatch.setattr(
-        socketio_handlers,
-        "_is_session_owned_by_current_service",
-        owned_remotely,
-    )
-    monkeypatch.setattr(
-        socketio_handlers,
-        "_socket_session_route_proxy",
-        FakeSocketSessionRouteProxy(),
-    )
-
-    async def fake_emit(
-        event: str,
-        data: dict[str, object],
-        to: str | None = None,
-        room: str | None = None,
-        callback: object = None,
-    ) -> None:
-        del to, room, callback
-        emitted.append((event, data))
-
-    sio.emit = fake_emit  # type: ignore[method-assign]
-
-    ack = await sio.handlers["/"]["chat:append"](
-        "sid-1",
-        {"session_id": "session01", "message": "补充说明"},
-    )
-
-    assert calls == [
-        {
-            "sid": "sid-1",
-            "event": "chat:append",
-            "payload": {"session_id": "session01", "message": "补充说明"},
-            "session_id": "session01",
-            "service_url": "http://localhost:8022",
-        }
-    ]
-    # 会话不归本实例：没有本地入队、没有本地运行，ack 直接回传 owner 的结果。
-    assert background_sessions == {}
-    assert queue_service.snapshot("session01").items == []
-    assert isinstance(ack, dict) and ack["status"] == "ok"
-    assert not any(event == "system:error" for event, _ in emitted)
-
-
-async def _return_true(*_args: object, **_kwargs: object) -> bool:
-    return True
 
 
 def _context_parity_entries() -> list[dict[str, Any]]:
@@ -212,96 +111,6 @@ def _context_parity_entries() -> list[dict[str, Any]]:
             "message": {"role": "user", "content": "继续处理"},
         },
     ]
-
-
-@pytest.mark.asyncio
-async def test_http_owner_stop_does_not_wait_for_send_and_disconnect_releases_owner():
-    from blade_agent.server.socketio_bridge import encode
-    from blade_agent.server.session_access import SessionAccessHost
-    from blade_agent.server.socket_session_route_proxy import SocketSessionRouteProxy
-
-    started, stopped = asyncio.Event(), asyncio.Event()
-    calls = []
-
-    class Business:
-        async def get_session(self, sid):
-            return {
-                "user_id": "alice",
-                "auth_token": "private",
-                "access_host": SessionAccessHost("https", "example.com", 443),
-            }
-
-        async def request(self, worker, op, body, timeout=30):
-            json.dumps(body)  # The real HTTP boundary must accept initialized metadata.
-            calls.append((worker, op, body))
-            if op == "attach":
-                return {"generation": "one"}
-            if op == "begin":
-                if body["event"] == "chat:send":
-                    started.set()
-                if body["event"] == "chat:stop":
-                    stopped.set()
-                return {"accepted": True}
-            if op == "result":
-                event = next(
-                    b["event"]
-                    for _, o, b in calls
-                    if o == "begin" and b["request_id"] == body["request_id"]
-                )
-                if event == "chat:send":
-                    await stopped.wait()
-                return encode([{"ok": True}])
-            return encode([])
-
-    proxy = SocketSessionRouteProxy()
-    args = dict(
-        sio=Business(),
-        sid="browser",
-        payload={"session_id": "session01"},
-        session_id="session01",
-        service_url="http://owner",
-    )
-    send = asyncio.create_task(proxy.chat_send(**args))
-    await asyncio.wait_for(started.wait(), 1)
-    await asyncio.wait_for(proxy.chat_stop(**args), 1)
-    assert await asyncio.wait_for(send, 1) == {"ok": True}
-    await proxy.disconnect("browser")
-    assert calls[-1][2]["event"] == "disconnect"
-    assert all(b.get("sid", "browser") == "browser" for _, _, b in calls)
-
-
-@pytest.mark.asyncio
-async def test_http_owner_uncertain_send_is_not_replayed():
-    import httpx
-    from blade_agent.server.socket_session_route_proxy import (
-        SocketSessionRouteProxy,
-        SessionRouteError,
-    )
-
-    calls = []
-
-    class Business:
-        async def get_session(self, sid):
-            return {"user_id": "alice"}
-
-        async def request(self, worker, op, body, timeout=30):
-            calls.append(op)
-            if op == "attach":
-                return {}
-            if op == "begin":
-                return {"accepted": True}
-            raise httpx.ReadTimeout("result lost")
-
-    proxy = SocketSessionRouteProxy()
-    with pytest.raises(SessionRouteError):
-        await proxy.chat_stop(
-            sio=Business(),
-            sid="browser",
-            payload={},
-            session_id="session01",
-            service_url="http://owner",
-        )
-    assert calls == ["attach", "begin", "result"]
 
 
 def _prepare_parity_history(

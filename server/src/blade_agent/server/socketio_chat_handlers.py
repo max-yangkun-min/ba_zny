@@ -59,10 +59,6 @@ from blade_agent.server.session_message_queue import (
 )
 from blade_agent.server.socket_schemas import ChatSend
 from blade_agent.server import socketio_handlers
-from blade_agent.server.socket_session_route_proxy import (
-    is_route_socket_closed,
-    route_failure_reply,
-)
 from blade_agent.server.socketio_handlers import (
     _SOCKET_TRACE_ENABLED,
     _active_socket_bridges,
@@ -81,7 +77,6 @@ from blade_agent.server.socketio_handlers import (
     _is_session_owned_by_current_service,
     _recent_raw_terminal_events,
     remember_raw_terminal_event,
-    get_socket_session_route_proxy,
     log_socket_session_route,
 )
 from blade_agent.server.socketio_daemon import (
@@ -575,75 +570,7 @@ def register_chat_send_handler(sio: BusinessSocket):
             return
         owned_here, owner_service_url = await _is_session_owned_by_current_service(session_id)
         if not owned_here:
-            if sid is None:
-                # 服务端发起的运行只在会话 owner 上调度，这里没有连接可以转发出去。
-                # 宁可明确失败，也不要用空 sid 伪造一次客户端转发。
-                log.warning(
-                    "server-initiated chat:send for session %s is not owned here (owner=%s)",
-                    session_id,
-                    owner_service_url,
-                )
-                return {"status": "error", "message": "Session owner service mismatch"}
-            log_socket_session_route(
-                event="chat:send",
-                session_id=session_id,
-                owner_service_url=owner_service_url,
-                action="proxy",
-                sid=sid,
-            )
-            if owner_service_url is None:
-                await _reply(sio,
-                    "system:error",
-                    {
-                        "message": "Session route owner is unknown",
-                        "session_id": err_sid,
-                        "route": {
-                            "session_id": session_id,
-                            "service_url": owner_service_url,
-                        },
-                    },
-                    to=sid,
-                )
-                return
-            try:
-                return await get_socket_session_route_proxy().chat_send(
-                    sio=sio,
-                    sid=sid,
-                    payload=data,
-                    session_id=session_id,
-                    service_url=owner_service_url,
-                )
-            except Exception as exc:
-                route_reply = route_failure_reply(exc)
-                if is_route_socket_closed(exc):
-                    log.debug(
-                        "socket session route chat_send skipped: sid=%s session=%s socket already closed",
-                        sid,
-                        session_id,
-                    )
-                else:
-                    log.warning(
-                        "socket session route chat_send failed: sid=%s session=%s owner=%s reason=%s error=%s",
-                        sid,
-                        session_id,
-                        owner_service_url,
-                        getattr(exc, "reason", "unexpected"),
-                        exc,
-                        exc_info=True,
-                    )
-                    await _reply(sio,
-                        "system:error",
-                        {
-                            **route_reply,
-                            "session_id": err_sid,
-                            "route": {
-                                "session_id": session_id,
-                                "service_url": owner_service_url,
-                            },
-                        },
-                        to=sid,
-                    )
-                return {"status": "error", **route_reply}
+            return {"status": "error", "message": "会话暂时无法连接，请稍后重试。"}
         log_socket_session_route(
             event="chat:send",
             session_id=session_id,

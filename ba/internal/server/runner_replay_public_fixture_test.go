@@ -4,20 +4,26 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"github.com/blade-hq/blade-agent/ba/internal/host/projections"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/llm"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/loop"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
+	"github.com/blade-hq/blade-agent/ba/internal/runnerstream"
+	"github.com/blade-hq/blade-agent/ba/internal/socketiogateway"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -76,7 +82,6 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 	RegisterRunnerHistoryHandlers(mux, writes, c, maintenance)
 	RegisterRunnerReplayHandlers(mux, writes, maintenance, c)
 	registerRunnerStateHandler(mux, workspace, db, false)
-	RegisterRunnerLogHandlers(mux, workspace)
 	api := httptest.NewServer(runnerServiceAuth(key, mux))
 	defer api.Close()
 	engine := loop.Engine{NewTools: func(context.Context, serverapi.RunSpec, serverapi.Credential, map[string]string) (loop.Tool, error) {
@@ -102,7 +107,50 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 			time.Sleep(5 * time.Millisecond)
 		}
 	}()
-	data, _ := json.Marshal(map[string]string{"url": api.URL, "redis": mini.Addr()})
+	gateway, err := socketiogateway.New(ctx, &redis.Options{Addr: mini.Addr()}, []string{pythonURL}, key, func(context.Context, *http.Request) (socketiogateway.Identity, error) {
+		return socketiogateway.Identity{UserID: "u", Token: "fixture"}, nil
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gateway.ConfigureSession(func(id string) runnerstream.Source {
+		return &runnerStreamSource{reader: RunnerLogReader{Workspace: workspace, SessionID: id}, db: db}
+	}, runnerStreamAccess(sessions.NewReader(db, sessions.SQLite)), nil, &redis.Options{Addr: mini.Addr()})
+	defer gateway.Close()
+	public := http.NewServeMux()
+	public.Handle("/socket.io/", gateway.Handler())
+	target, _ := url.Parse(pythonURL)
+	public.Handle("/", httputil.NewSingleHostReverseProxy(target))
+	factory, err := NewBuilderProjectorFactory(func() *projections.ProjectionBuilder {
+		return projections.NewBuilder(projections.BuilderOptions{DisplayNameResolver: projections.DefaultToolDisplayName})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	public.HandleFunc("GET /api/sessions/{session_id}", func(w http.ResponseWriter, r *http.Request) {
+		row, err := sessions.NewReader(db, sessions.SQLite).Get(r.Context(), r.PathValue("session_id"))
+		if err != nil || row == nil {
+			http.Error(w, "missing", 404)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"session_id": row.ID, "status": row.Status, "replay_state": row.ReplayState, "viewer_role": "owner", "runtime_type": "daemon"})
+	})
+	public.HandleFunc("GET /api/sessions/{session_id}/turns", func(w http.ResponseWriter, r *http.Request) {
+		history, err := sessions.ReadHistoryAt(workspace, r.PathValue("session_id"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		snapshot := snapshotFromEntries(history.Entries)
+		snapshot.Subagents = history.Subagents
+		turns, err := factory.ProjectHistorySnapshot(r.Context(), snapshot, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"turns": turns, "has_more": false})
+	})
+	transport := httptest.NewServer(public)
+	defer transport.Close()
+	data, _ := json.Marshal(map[string]string{"url": api.URL, "redis": mini.Addr(), "socket": transport.URL})
 	if err = os.WriteFile(ready, data, 0600); err != nil {
 		t.Fatal(err)
 	}

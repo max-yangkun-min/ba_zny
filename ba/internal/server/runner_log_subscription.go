@@ -28,21 +28,31 @@ type RunnerLogReader struct {
 // migrates images or modifies the log. Full projections use the REST reducer;
 // unchanged polls only read bytes appended since the previous poll.
 func (r *RunnerLogReader) Read(ctx context.Context, after uint64) ([]map[string]any, error) {
-	entries, offset, line, identity, err := sessions.ReadRootEntriesAfterAt(r.Workspace, r.SessionID, r.offset, r.line, r.identity)
-	if err != nil {
+	if _, err := r.Refresh(); err != nil {
 		return nil, err
 	}
-	if len(entries) == 0 && identity == r.identity && (len(r.entries) == 0 || r.entries[len(r.entries)-1].LogSeq <= after) {
-		r.offset, r.line = offset, line
-		return nil, nil
+	return r.ReadCached(ctx, after)
+}
+
+// Refresh reads appended bytes once for a shared source. Projection scopes
+// copy this immutable batch; no socket performs its own filesystem read.
+func (r *RunnerLogReader) Refresh() (bool, error) {
+	entries, offset, line, identity, err := sessions.ReadRootEntriesAfterAt(r.Workspace, r.SessionID, r.offset, r.line, r.identity)
+	if err != nil {
+		return false, err
 	}
-	all := append([]sessions.Entry(nil), r.entries...)
-	if r.identity != "" && identity != r.identity {
-		all = nil
+	replaced := r.identity != "" && (identity != r.identity || offset < r.offset || line < r.line)
+	if replaced {
+		r.entries = nil
 	}
-	all = append(all, entries...)
-	if len(entries) == 0 && (len(all) == 0 || all[len(all)-1].LogSeq <= after) {
-		r.offset, r.line, r.identity = offset, line, identity
+	r.entries = append(r.entries, entries...)
+	r.offset, r.line, r.identity = offset, line, identity
+	return replaced, nil
+}
+
+func (r *RunnerLogReader) ReadCached(ctx context.Context, after uint64) ([]map[string]any, error) {
+	all := r.entries
+	if len(all) == 0 || all[len(all)-1].LogSeq <= after {
 		return nil, nil
 	}
 	records := make([]map[string]any, 0, len(all))
@@ -229,7 +239,6 @@ func (r *RunnerLogReader) Read(ctx context.Context, after uint64) ([]map[string]
 	}
 	// Commit read state only after conversion succeeds; delivery failures retry
 	// from the caller's unchanged after cursor using the cached durable records.
-	r.entries, r.offset, r.line, r.identity = all, offset, line, identity
 	return pending, nil
 }
 

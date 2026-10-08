@@ -1,7 +1,7 @@
 package server
 
 import (
-	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"io"
@@ -48,8 +48,8 @@ func TestHistoryTurnCommandsFixtureEndpoint(t *testing.T) {
 	runHistoryFixtureEndpoint(t, "/turn-commands")
 }
 
-// The upload parity test passes real subscription requests to the same Go
-// endpoint used by Python's public Socket.IO adapter. No projection is mocked.
+// The upload parity test reads real JSONL through the shared Go reader.
+// No projection is mocked.
 func TestRunnerLogFixtureEndpoint(t *testing.T) {
 	workspace := os.Getenv("BLADE_HISTORY_PARITY_WORKSPACE")
 	output := os.Getenv("BLADE_HISTORY_PARITY_OUTPUT")
@@ -57,16 +57,24 @@ func TestRunnerLogFixtureEndpoint(t *testing.T) {
 	if workspace == "" || output == "" || body == "" {
 		t.Skip("enabled by the cross-language upload parity test")
 	}
-	operation := os.Getenv("BLADE_HISTORY_PARITY_LOG_OPERATION")
-	mux := http.NewServeMux()
-	RegisterRunnerLogHandlers(mux, workspace)
-	response := httptest.NewRecorder()
-	mux.ServeHTTP(response, httptest.NewRequest(http.MethodPost,
-		"/api/internal/runner/"+operation, bytes.NewBufferString(body)))
-	if response.Code != http.StatusOK {
-		t.Fatalf("log endpoint status=%d body=%s", response.Code, response.Body.String())
+	var input struct {
+		SessionID string `json:"session_id"`
+		Context   bool   `json:"include_context"`
+		After     uint64 `json:"after_log_seq"`
 	}
-	if err := os.WriteFile(output, response.Body.Bytes(), 0600); err != nil {
+	if err := json.Unmarshal([]byte(body), &input); err != nil {
+		t.Fatal(err)
+	}
+	reader := RunnerLogReader{Workspace: workspace, SessionID: input.SessionID, IncludeContext: input.Context}
+	records, err := reader.Read(context.Background(), input.After)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(map[string]any{"records": records})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(output, raw, 0600); err != nil {
 		t.Fatal(err)
 	}
 }
