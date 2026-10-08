@@ -81,7 +81,7 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 	maintenance := routedRunnerMaintenance{DB: db, Fallback: pythonURL, Key: key}
 	RegisterRunnerHistoryHandlers(mux, writes, c, maintenance)
 	RegisterRunnerReplayHandlers(mux, writes, maintenance, c)
-	registerRunnerStateHandler(mux, workspace, db, false)
+	registerRunnerStateHandler(mux, workspace, testRootMetadataReader(workspace), db, false)
 	api := httptest.NewServer(runnerServiceAuth(key, mux))
 	defer api.Close()
 	engine := loop.Engine{NewTools: func(context.Context, serverapi.RunSpec, serverapi.Credential, map[string]string) (loop.Tool, error) {

@@ -15,6 +15,7 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
 	"github.com/blade-hq/blade-agent/ba/internal/host/projections"
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
 	"github.com/redis/go-redis/v9"
@@ -49,7 +50,7 @@ func TestCheckpointFixtureServer(t *testing.T) {
 	maintenance := routedRunnerMaintenance{DB: database, Fallback: pythonURL, Key: key}
 	internal := http.NewServeMux()
 	RegisterRunnerHistoryHandlers(internal, writes, consumer, maintenance)
-	registerRunnerStateHandler(internal, workspace, database, false)
+	registerRunnerStateHandler(internal, workspace, testRootMetadataReader(workspace), database, false)
 	mux := http.NewServeMux()
 	mux.Handle("/api/internal/runner/", runnerServiceAuth(key, internal))
 	authClient, err := auth.NewClient("http://fixture.invalid", &http.Client{Transport: fixtureRoundTrip(func(r *http.Request) (*http.Response, error) {
@@ -74,4 +75,10 @@ func TestCheckpointFixtureServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, _ = io.Copy(io.Discard, os.Stdin)
+}
+
+func testRootMetadataReader(workspace string) func(context.Context, string) (sessions.History, error) {
+	return func(_ context.Context, id string) (sessions.History, error) {
+		return sessions.ReadRootMetadataAt(workspace, id)
+	}
 }

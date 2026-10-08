@@ -52,3 +52,12 @@ func MaterializeRootEntriesAt(workspace, sessionID string, entries []Entry) erro
 	defer root.Close()
 	return materializeExternalEntriesWithOpener(root.Open, entries)
 }
+
+// ReadRootMetadataEntriesAfterAt shares the P3 cursor/parser without reopening
+// external tool files. The caller owns the returned raw batch.
+func ReadRootMetadataEntriesAfterAt(workspace, sessionID string, offset int64, line uint64, identity string) ([]Entry, int64, uint64, string, error) {
+	if err := validateHistorySessionID(sessionID); err != nil {
+		return nil, 0, 0, "", err
+	}
+	return readRootEntriesAfterAt(workspace, sessionID, offset, line, identity, false)
+}

@@ -222,10 +222,11 @@ func (w *Writer) entriesLocked() ([]Entry, error) {
 	}
 	w.entries = append(w.entries, entries...)
 	w.offset, w.line, w.identity = offset, line, identity
-	return cloneHistoryEntries(w.entries), nil
+	return CloneEntries(w.entries), nil
 }
 
-func cloneHistoryEntries(entries []Entry) []Entry {
+// CloneEntries detaches messages, fields and pointers before materialization or mutation.
+func CloneEntries(entries []Entry) []Entry {
 	out := make([]Entry, len(entries))
 	copy(out, entries)
 	for i := range out {

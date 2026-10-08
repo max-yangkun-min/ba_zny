@@ -429,3 +429,48 @@ func TestDeliveryObserverOnlyForLiveOwner(t *testing.T) {
 		}
 	}
 }
+
+func TestQuerySharesActorAndPreservesViewerRepair(t *testing.T) {
+	mini := miniredis.RunT(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	source := &testSource{}
+	created := 0
+	m := New(ctx, &redis.Options{Addr: mini.Addr()}, func(string) Source { created++; return source }, func(context.Context, string, string) (string, error) { return "owner", nil }, func(context.Context, string, string, []Wire, bool, func(bool)) error { return nil }, func(string) {})
+	defer m.Close()
+	value, err := m.Query(ctx, "s1", func(s Source) (any, bool, error) { return s == source, false, nil })
+	if err != nil || value != true {
+		t.Fatal(value, err)
+	}
+	if err := m.Subscribe(ctx, "viewer", "user", "s1", Scope{Context: true}, 0); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	actor := m.sessions["s1"]
+	m.mu.Unlock()
+	_, err = m.Query(ctx, "s1", func(s Source) (any, bool, error) {
+		if created != 1 || s != source || len(actor.subs) != 1 {
+			t.Errorf("query changed source/viewer: created=%d same=%v viewers=%d", created, s == source, len(actor.subs))
+			return nil, false, context.Canceled
+		}
+		actor.subs["viewer"].position = "old-position"
+		return nil, true, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = m.Query(ctx, "s1", func(Source) (any, bool, error) {
+		if len(actor.subs) != 1 || actor.subs["viewer"].position == "old-position" {
+			t.Error("metadata rewrite did not reset the existing viewer")
+		}
+		return nil, false, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancelled, stop := context.WithCancel(ctx)
+	stop()
+	if _, err := m.Query(cancelled, "s1", func(Source) (any, bool, error) { t.Error("cancelled query ran"); return nil, false, nil }); err == nil {
+		t.Fatal("cancelled query succeeded")
+	}
+}

@@ -196,3 +196,9 @@ func (g *Gateway) beginBatch(ctx context.Context, sid string, p *peer, args []an
 		return []any{map[string]any{"ok": true, "results": results}}, nil
 	}, nil
 }
+
+// QuerySession uses the existing local runner source; service authentication is
+// enforced by the internal HTTP handler that owns this query.
+func (g *Gateway) QuerySession(ctx context.Context, id string, query func(runnerstream.Source) (any, bool, error)) (any, error) {
+	return g.runner.Query(ctx, id, query)
+}

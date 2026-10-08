@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/hmac"
 	"database/sql"
 	"encoding/json"
@@ -25,7 +26,7 @@ func runnerServiceAuth(key []byte, next http.Handler) http.Handler {
 	})
 }
 
-func registerRunnerStateHandler(mux *http.ServeMux, workspace string, db *sql.DB, postgres bool) {
+func registerRunnerStateHandler(mux *http.ServeMux, workspace string, readRoot func(context.Context, string) (sessions.History, error), db *sql.DB, postgres bool) {
 	mux.HandleFunc("POST /api/internal/runner/state", func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
 			SessionID      string  `json:"session_id"`
@@ -36,7 +37,7 @@ func registerRunnerStateHandler(mux *http.ServeMux, workspace string, db *sql.DB
 			http.Error(w, "session_id is required", http.StatusBadRequest)
 			return
 		}
-		history, err := sessions.ReadRootMetadataAt(workspace, request.SessionID)
+		history, err := readRoot(r.Context(), request.SessionID)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			http.Error(w, "cannot read session state", http.StatusBadRequest)
 			return
@@ -56,6 +57,10 @@ func registerRunnerStateHandler(mux *http.ServeMux, workspace string, db *sql.DB
 			result.Busy = errors.Is(guardErr, sessions.ErrHistoryBusy)
 			if guard != nil {
 				guard.Close()
+			}
+			// A newly indexed session can precede history-directory preparation.
+			if errors.Is(guardErr, os.ErrNotExist) && len(history.Entries) == 0 {
+				guardErr = nil
 			}
 			if guardErr != nil && !result.Busy {
 				writeRunnerError(w, guardErr)

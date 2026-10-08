@@ -45,6 +45,8 @@ type command struct {
 	expected  *subscription
 	drop      bool
 	done      chan error
+	query     func(Source) (any, bool, error)
+	result    chan queryResult
 }
 type session struct {
 	manager     *Manager
@@ -125,13 +127,7 @@ func (m *Manager) Subscribe(ctx context.Context, sid, user, id string, scope Sco
 		m.mu.Unlock()
 		return m.ctx.Err()
 	}
-	s := m.sessions[id]
-	if s == nil {
-		s = &session{manager: m, id: id, source: m.factory(id), commands: make(chan command, 32), wake: make(chan struct{}, 1), subs: map[string]*subscription{}, done: make(chan struct{})}
-		m.sessions[id] = s
-		m.wg.Add(1)
-		go s.run()
-	}
+	s := m.sessionLocked(id)
 	done := make(chan error, 1)
 	// Enqueue under the registry lock so the last unsubscribe cannot retire the
 	// source between lookup and registration.
@@ -185,6 +181,24 @@ func (s *session) run() {
 		case <-s.manager.ctx.Done():
 			return
 		case cmd := <-s.commands:
+			if cmd.query != nil {
+				if err := cmd.ctx.Err(); err != nil {
+					cmd.result <- queryResult{err: err}
+				} else {
+					value, rebuilt, err := cmd.query(s.source)
+					if rebuilt {
+						for _, sub := range s.subs {
+							sub.position = ""
+						}
+					}
+					cmd.result <- queryResult{value: value, err: err}
+				}
+				s.idleSince = time.Time{}
+				if s.retireIfIdle(time.Now()) {
+					return
+				}
+				continue
+			}
 			if cmd.ctx != nil && cmd.ctx.Err() != nil {
 				cmd.done <- cmd.ctx.Err()
 				continue
@@ -670,4 +684,52 @@ func (s *session) readStream(ctx context.Context, op, position string) ([]redis.
 	}
 	s.streamCache[k] = r
 	return r.rows, r.err
+}
+
+// sessionLocked retains one serialized source for both subscriptions and queries.
+func (m *Manager) sessionLocked(id string) *session {
+	s := m.sessions[id]
+	if s == nil {
+		s = &session{manager: m, id: id, source: m.factory(id), commands: make(chan command, 32), wake: make(chan struct{}, 1), subs: map[string]*subscription{}, done: make(chan struct{})}
+		m.sessions[id] = s
+		m.wg.Add(1)
+		go s.run()
+	}
+	return s
+}
+
+type queryResult struct {
+	value any
+	err   error
+}
+
+// Query reads the same actor-owned source without creating a viewer or cursor.
+// The query returns detached/immutable values and whether its root refresh
+// rebuilt history, so existing viewers reset the same Redis repair position.
+func (m *Manager) Query(ctx context.Context, id string, query func(Source) (any, bool, error)) (any, error) {
+	if id == "" {
+		return nil, errors.New("missing session")
+	}
+	m.mu.Lock()
+	if m.ctx.Err() != nil {
+		m.mu.Unlock()
+		return nil, m.ctx.Err()
+	}
+	s := m.sessionLocked(id)
+	done := make(chan queryResult, 1)
+	select {
+	case s.commands <- command{ctx: ctx, query: query, result: done}:
+		m.mu.Unlock()
+	default:
+		m.mu.Unlock()
+		return nil, errors.New("session query busy")
+	}
+	select {
+	case result := <-done:
+		return result.value, result.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-m.ctx.Done():
+		return nil, m.ctx.Err()
+	}
 }

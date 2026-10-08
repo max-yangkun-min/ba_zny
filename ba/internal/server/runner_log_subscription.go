@@ -46,7 +46,7 @@ func (r *RunnerLogReader) Read(ctx context.Context, after uint64) ([]map[string]
 // Refresh reads appended bytes once for a shared source. Projection scopes
 // copy this immutable batch; no socket performs its own filesystem read.
 func (r *RunnerLogReader) Refresh() (bool, error) {
-	entries, offset, line, identity, err := sessions.ReadRootEntriesAfterAt(r.Workspace, r.SessionID, r.offset, r.line, r.identity)
+	entries, offset, line, identity, err := sessions.ReadRootMetadataEntriesAfterAt(r.Workspace, r.SessionID, r.offset, r.line, r.identity)
 	if err != nil {
 		return false, err
 	}
@@ -168,7 +168,11 @@ func (r *RunnerLogReader) ReadCached(ctx context.Context, after uint64) ([]map[s
 		projector, _ := NewBuilderProjectorFactory(func() *projections.ProjectionBuilder {
 			return projections.NewBuilder(projections.BuilderOptions{DisplayNameResolver: projections.DefaultToolDisplayName})
 		})
-		baseline, err := projector.ProjectHistorySnapshot(ctx, snapshotFromEntries(r.entries[:end]), r.IncludeContext)
+		entries, err := r.materialized(r.entries[:end])
+		if err != nil {
+			return nil, err
+		}
+		baseline, err := projector.ProjectHistorySnapshot(ctx, snapshotFromEntries(entries), r.IncludeContext)
 		if err != nil {
 			return nil, err
 		}
@@ -203,8 +207,16 @@ func (r *RunnerLogReader) updateProjection(ctx context.Context, p *durableProjec
 	nodes, annotations := []map[string]any{}, []map[string]any{}
 	visibleIDs := map[string]bool{}
 	initial := p.processed == 0
+	entries := r.entries[p.processed:]
+	if !r.StatusOnly {
+		var err error
+		entries, err = r.materialized(entries)
+		if err != nil {
+			return err
+		}
+	}
 	if initial && !r.StatusOnly {
-		full, err := sessions.ReadHistoryWithRootAt(r.Workspace, r.SessionID, r.entries)
+		full, err := sessions.ReadHistoryWithRootAt(r.Workspace, r.SessionID, entries)
 		if err != nil {
 			return err
 		}
@@ -216,7 +228,7 @@ func (r *RunnerLogReader) updateProjection(ctx context.Context, p *durableProjec
 				}
 			}
 		}
-		snapshot := snapshotFromEntries(r.entries)
+		snapshot := snapshotFromEntries(entries)
 		snapshot.Subagents = full.Subagents
 		store, err := newSnapshotProjectionStore(snapshot, r.IncludeContext)
 		if err != nil {
@@ -235,7 +247,7 @@ func (r *RunnerLogReader) updateProjection(ctx context.Context, p *durableProjec
 			visibleIDs[id] = true
 		}
 	}
-	for _, entry := range r.entries[p.processed:] {
+	for _, entry := range entries {
 		raw, err := displayHistoryEntry(entry).MarshalJSON()
 		if err != nil {
 			return err
@@ -516,4 +528,12 @@ func (r *RunnerLogReader) projectReplayPlayback(event map[string]any) ([]map[str
 	}
 	events = append(events, map[string]any{"type": name, "payload": payload})
 	return events, nil
+}
+
+func (r *RunnerLogReader) materialized(entries []sessions.Entry) ([]sessions.Entry, error) {
+	entries = sessions.CloneEntries(entries)
+	if err := sessions.MaterializeRootEntriesAt(r.Workspace, r.SessionID, entries); err != nil {
+		return nil, err
+	}
+	return entries, nil
 }

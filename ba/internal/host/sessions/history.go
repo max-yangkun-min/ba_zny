@@ -448,11 +448,7 @@ func ReadRootEntriesAfterAt(workspace, sessionID string, offset int64, line uint
 	if err := validateHistorySessionID(sessionID); err != nil {
 		return nil, 0, 0, "", err
 	}
-	return readRootEntriesAfterAt(workspace, sessionID, offset, line, identity)
-}
-
-func readRootEntriesAfter(open historyOpenFunc, offset int64, line uint64, identity string) ([]Entry, int64, uint64, string, error) {
-	return readRootEntriesAfterWithOptions(open, offset, line, identity, true)
+	return readRootEntriesAfterAt(workspace, sessionID, offset, line, identity, true)
 }
 
 func readRootEntriesAfterWithOptions(open historyOpenFunc, offset int64, line uint64, identity string, materialize bool) ([]Entry, int64, uint64, string, error) {
@@ -475,6 +471,9 @@ func readRootEntriesAfterWithOptions(open historyOpenFunc, offset int64, line ui
 	reset := identity != "" && (identity != fileIdentity || offset > info.Size())
 	if reset {
 		offset, line = 0, 0
+	}
+	if offset == info.Size() {
+		return nil, offset, line, fileIdentity, nil
 	}
 	if _, err = f.Seek(offset, io.SeekStart); err != nil {
 		return nil, 0, 0, "", err

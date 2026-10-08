@@ -1382,7 +1382,15 @@ func Run(args []string) error {
 	RegisterRunnerReplayHandlers(runnerMux, runnerWrites, maintenanceQuery, runnerConsumer)
 	runnerFinalizer := NewRunnerFinalizerWithQuery(runnerConsumer, runnerWrites, runnerQuery)
 	RegisterRunnerMaintenanceHandlers(runnerMux, runnerConsumer, runnerWrites, runnerFinalizer)
-	registerRunnerStateHandler(runnerMux, configuration.Workspace, database, driver == sessions.PostgreSQL)
+	registerRunnerStateHandler(runnerMux, configuration.Workspace, func(ctx context.Context, id string) (sessions.History, error) {
+		value, err := socketGateway.QuerySession(ctx, id, func(source runnerstream.Source) (any, bool, error) {
+			return source.(*runnerStreamSource).RootMetadata()
+		})
+		if err != nil {
+			return sessions.History{}, err
+		}
+		return value.(sessions.History), nil
+	}, database, driver == sessions.PostgreSQL)
 	internalMux := http.NewServeMux()
 	internalMux.HandleFunc("/api/internal/plugin-config/state", pluginConfigHTTP.activation)
 	internalMux.Handle("/api/internal/session-mcp/", sessionmcp.Handler())

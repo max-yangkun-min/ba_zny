@@ -42,7 +42,7 @@ func readHistoryAtWithOptions(workspace, sessionID string, includeSubagents bool
 	return readHistoryWithOpenersWithOptions(open, listSubagents, includeSubagents, rootEntries, userOnly...)
 }
 
-func readRootEntriesAfterAt(workspace, sessionID string, offset int64, line uint64, identity string) ([]Entry, int64, uint64, string, error) {
+func readRootEntriesAfterAt(workspace, sessionID string, offset int64, line uint64, identity string, materialize bool) ([]Entry, int64, uint64, string, error) {
 	fd, err := openSessionHistoryDirectory(workspace, sessionID)
 	if errors.Is(err, errHistoryNotCreated) {
 		return nil, 0, 0, "", nil
@@ -51,7 +51,7 @@ func readRootEntriesAfterAt(workspace, sessionID string, offset int64, line uint
 		return nil, 0, 0, "", err
 	}
 	defer unix.Close(fd)
-	return readRootEntriesAfter(func(relative string) (*os.File, error) { return openRelativeAt(fd, relative) }, offset, line, identity)
+	return readRootEntriesAfterWithOptions(func(relative string) (*os.File, error) { return openRelativeAt(fd, relative) }, offset, line, identity, materialize)
 }
 
 // openSessionHistoryDirectory is shared by history reads and the writer. Every

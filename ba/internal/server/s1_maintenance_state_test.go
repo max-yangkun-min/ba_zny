@@ -32,7 +32,7 @@ func TestS1RunnerStateReportsOwnedPreparationWithoutMutatingHistory(t *testing.T
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	registerRunnerStateHandler(mux, c.Workspace, c.DB, c.Postgres)
+	registerRunnerStateHandler(mux, c.Workspace, testRootMetadataReader(c.Workspace), c.DB, c.Postgres)
 	read := func() map[string]any {
 		response := httptest.NewRecorder()
 		mux.ServeHTTP(response, httptest.NewRequest("POST", "/api/internal/runner/state", bytes.NewBufferString(`{"session_id":"s1"}`)))

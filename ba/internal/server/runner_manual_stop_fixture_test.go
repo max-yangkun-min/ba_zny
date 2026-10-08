@@ -106,7 +106,7 @@ func TestManualPublicStopFixture(t *testing.T) {
 		t.Fatal(ctx.Err())
 	}
 	mux := http.NewServeMux()
-	registerRunnerStateHandler(mux, c.Workspace, c.DB, false)
+	registerRunnerStateHandler(mux, c.Workspace, testRootMetadataReader(c.Workspace), c.DB, false)
 	api := httptest.NewServer(runnerServiceAuth([]byte("kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"), mux))
 	defer api.Close()
 	data, _ := json.Marshal(map[string]string{"url": api.URL, "redis": writes.Queue.Client.(*redis.Client).Options().Addr})

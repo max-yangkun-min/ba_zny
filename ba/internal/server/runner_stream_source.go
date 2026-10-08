@@ -27,7 +27,7 @@ type runnerStreamSource struct {
 	timing   *streamTimings
 }
 
-func (s *runnerStreamSource) Refresh(ctx context.Context) (bool, error) {
+func (s *runnerStreamSource) refreshRoot() (bool, error) {
 	previous := len(s.reader.entries)
 	replaced, err := s.reader.Refresh()
 	if err != nil {
@@ -45,6 +45,24 @@ func (s *runnerStreamSource) Refresh(ctx context.Context) (bool, error) {
 	// the catch-up cached before those records were consumed.
 	if s.cache == nil || len(s.reader.entries) != previous || replaced {
 		s.cache = map[streamProjectionKey][]map[string]any{}
+	}
+	return replaced, nil
+}
+
+// RootMetadata returns an immutable snapshot. Projection materializes detached
+// batches, so concurrent HTTP state checks never observe mutated tool contents.
+func (s *runnerStreamSource) RootMetadata() (sessions.History, bool, error) {
+	rebuilt, err := s.refreshRoot()
+	if err != nil {
+		return sessions.History{}, false, err
+	}
+	return sessions.HistoryFromEntries(s.reader.entries), rebuilt, nil
+}
+
+func (s *runnerStreamSource) Refresh(ctx context.Context) (bool, error) {
+	replaced, err := s.refreshRoot()
+	if err != nil {
+		return false, err
 	}
 	// Stat child logs even when no root record or Redis notification was added.
 	// WalkDir never follows links; actual reads retain the descriptor-safe reader.

@@ -44,7 +44,7 @@ func TestRunnerStateUsesAuthoritativeIdlessChildQuestions(t *testing.T) {
 	}
 	writer.Close()
 	mux := http.NewServeMux()
-	registerRunnerStateHandler(mux, c.Workspace, c.DB, c.Postgres)
+	registerRunnerStateHandler(mux, c.Workspace, testRootMetadataReader(c.Workspace), c.DB, c.Postgres)
 	read := func(branch *string) (int, map[string]any) {
 		payload := map[string]any{"session_id": "s1", "include_pending": true}
 		if branch != nil {
