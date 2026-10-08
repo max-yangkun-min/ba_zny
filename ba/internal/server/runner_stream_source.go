@@ -70,6 +70,9 @@ func (s *runnerStreamSource) Refresh(ctx context.Context) (bool, error) {
 	if s.cache != nil && s.children != children {
 		changed = true
 	}
+	if changed {
+		s.reader.projections = nil
+	}
 	s.children = children
 	s.cache = map[streamProjectionKey][]map[string]any{}
 	return replaced || changed, nil
@@ -79,9 +82,8 @@ func (s *runnerStreamSource) Read(ctx context.Context, after uint64, scope runne
 	if records, ok := s.cache[key]; ok {
 		return records, nil
 	}
-	reader := s.reader
-	reader.IncludeContext, reader.StatusOnly = scope.Context, scope.Status
-	records, err := reader.ReadCached(ctx, after)
+	s.reader.IncludeContext, s.reader.StatusOnly = scope.Context, scope.Status
+	records, err := s.reader.ReadCached(ctx, after)
 	if err == nil {
 		if scope.Status {
 			for _, r := range records {

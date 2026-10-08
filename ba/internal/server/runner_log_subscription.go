@@ -3,24 +3,33 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"sort"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/projections"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 )
 
 type RunnerLogReader struct {
-	IncludeContext bool
-	StatusOnly     bool
-	Workspace      string
-	SessionID      string
-	offset         int64
-	line           uint64
-	identity       string
-	entries        []sessions.Entry
+	IncludeContext   bool
+	StatusOnly       bool
+	Workspace        string
+	SessionID        string
+	offset           int64
+	line             uint64
+	identity         string
+	entries          []sessions.Entry
+	projections      map[readerScope]*durableProjection
+	steps            map[uint64]sessions.Entry
+	messages         map[string]bool
+	closed           uint64
+	businessStart    uint64
+	branchTip        string
+	trailingChildren bool
 }
 
 // Read returns complete durable records, with one group of derived events per
@@ -44,158 +53,273 @@ func (r *RunnerLogReader) Refresh() (bool, error) {
 	replaced := r.identity != "" && (identity != r.identity || offset < r.offset || line < r.line)
 	if replaced {
 		r.entries = nil
+		r.steps = nil
+		r.messages = nil
+		r.closed = 0
+		r.businessStart = 0
+		r.branchTip = ""
+	}
+	if r.steps == nil {
+		r.steps = map[uint64]sessions.Entry{}
+		r.messages = map[string]bool{}
+	}
+	for _, entry := range entries {
+		switch entry.Kind {
+		case "step_start":
+			r.steps[entry.LogSeq] = entry
+		case "step_end", "run_end", "truncate":
+			r.closed = entry.LogSeq
+		case "message":
+			r.messages[entry.ID] = true
+		}
+		if entry.Kind == "run_start" && sessions.BusinessRunStatus(entry) == "running" {
+			r.businessStart = entry.LogSeq
+		}
+		switch entry.Kind {
+		case "rewind_marker", "truncate", "compaction", "tool_result_archive":
+			replaced = true
+		}
+		if entry.ActivateBranch != nil && !*entry.ActivateBranch {
+			replaced = true
+		}
+		isNode := !sessions.IsDetachedAnnotation(entry.Kind)
+		switch entry.Kind {
+		case "session_header", "run_start", "step_start", "step_end", "loop_started", "loop_ended", "run_end", "truncate", "rewind_marker":
+			isNode = false
+		}
+		// Rootless child files are displayed after every root node. A new
+		// node changes that existing tail's sequence, so this is an order
+		// rewrite rather than an append to the visible projection.
+		if r.trailingChildren && (isNode || entry.Kind == "loop_started" || entry.Kind == "loop_ended") {
+			replaced = true
+		}
+		if isNode && entry.ID != "" {
+			// A different parent selects another chain, even without a marker.
+			if r.branchTip != "" && entry.ParentID != r.branchTip {
+				replaced = true
+			}
+			r.branchTip = entry.ID
+		}
+		if entry.Kind == "rewind_marker" {
+			r.branchTip = entry.TargetID
+		}
+	}
+	if replaced {
+		r.projections = nil
 	}
 	r.entries = append(r.entries, entries...)
 	r.offset, r.line, r.identity = offset, line, identity
 	return replaced, nil
 }
 
+type readerScope struct{ context, status bool }
+type durableProjection struct {
+	reducer                     *projections.HistoryReducer
+	records                     []map[string]any
+	processed                   int
+	manualRuns, manualTerminals map[string]bool
+	activeManualRun             string
+}
+
 func (r *RunnerLogReader) ReadCached(ctx context.Context, after uint64) ([]map[string]any, error) {
-	all := r.entries
-	if len(all) == 0 || all[len(all)-1].LogSeq <= after {
+	if len(r.entries) == 0 || r.entries[len(r.entries)-1].LogSeq <= after {
 		return nil, nil
 	}
-	records := make([]map[string]any, 0, len(all))
-	pending := make([]map[string]any, 0)
-	controls := map[uint64]map[string]any{}
-	manualRuns := map[string]bool{}
-	manualTerminals := map[string]bool{}
-	activeManualRun := ""
-	notification := func(kind string, payload map[string]any) map[string]any {
-		return map[string]any{"type": "log:notification", "payload": map[string]any{
-			"event": map[string]any{"type": kind, "payload": payload},
-		}}
+	scope := readerScope{r.IncludeContext, r.StatusOnly}
+	if r.projections == nil {
+		r.projections = map[readerScope]*durableProjection{}
 	}
-	for _, entry := range all {
-		data, err := displayHistoryEntry(entry).MarshalJSON()
+	p := r.projections[scope]
+	initial := p == nil
+	if p == nil {
+		p = &durableProjection{manualRuns: map[string]bool{}, manualTerminals: map[string]bool{}}
+		r.projections[scope] = p
+	}
+	if err := r.updateProjection(ctx, p); err != nil {
+		delete(r.projections, scope)
+		return nil, err
+	}
+	first := sort.Search(len(p.records), func(i int) bool { return p.records[i]["log_seq"].(uint64) > after })
+	// Only the requested suffix is copied. Wire snapshots are already detached
+	// from the reducer; sharing immutable nested values cannot cross scopes.
+	pending := make([]map[string]any, 0, len(p.records)-first)
+	snapshots := map[string]projections.TurnProjection{}
+	for _, record := range p.records[first:] {
+		copy := make(map[string]any, len(record))
+		for k, v := range record {
+			copy[k] = v
+		}
+		events := []map[string]any{}
+		for _, event := range record["events"].([]map[string]any) {
+			if event["type"] == "turn:snapshot" {
+				turn := event["payload"].(map[string]any)["turn"].(projections.TurnProjection)
+				snapshots[turn.TurnID] = turn
+			} else {
+				events = append(events, event)
+			}
+		}
+		copy["events"] = events
+		pending = append(pending, copy)
+	}
+	if initial && after > 0 && !r.StatusOnly {
+		// Bootstrap/reconnect may start inside old history. This one-time
+		// baseline is not used on ordinary appends or temporary tokens.
+		end := sort.Search(len(r.entries), func(i int) bool { return r.entries[i].LogSeq > after })
+		projector, _ := NewBuilderProjectorFactory(func() *projections.ProjectionBuilder {
+			return projections.NewBuilder(projections.BuilderOptions{DisplayNameResolver: projections.DefaultToolDisplayName})
+		})
+		baseline, err := projector.ProjectHistorySnapshot(ctx, snapshotFromEntries(r.entries[:end]), r.IncludeContext)
 		if err != nil {
 			return nil, err
 		}
-		var record map[string]any
-		if err = json.Unmarshal(data, &record); err != nil {
-			return nil, err
+		for _, turn := range baseline {
+			if current, ok := snapshots[turn.TurnID]; ok && reflect.DeepEqual(turn, current) {
+				delete(snapshots, turn.TurnID)
+			}
 		}
-		// Marshal intentionally omits synthetic sequence numbers in old logs.
+	}
+	if len(pending) > 0 {
+		turns := make([]projections.TurnProjection, 0, len(snapshots))
+		for _, turn := range snapshots {
+			turns = append(turns, turn)
+		}
+		sort.Slice(turns, func(i, j int) bool { return turns[i].Sequence < turns[j].Sequence })
+		events := make([]map[string]any, 0, len(turns))
+		for _, turn := range turns {
+			events = append(events, map[string]any{"type": "turn:snapshot", "payload": map[string]any{"turn": turn}})
+		}
+		pending[0]["events"] = append(events, pending[0]["events"].([]map[string]any)...)
+	}
+	return pending, nil
+}
+func (r *RunnerLogReader) updateProjection(ctx context.Context, p *durableProjection) error {
+	if p.processed == len(r.entries) {
+		return nil
+	}
+	notification := func(kind string, payload map[string]any) map[string]any {
+		return map[string]any{"type": "log:notification", "payload": map[string]any{"event": map[string]any{"type": kind, "payload": payload}}}
+	}
+	records := []map[string]any{}
+	nodes, annotations := []map[string]any{}, []map[string]any{}
+	visibleIDs := map[string]bool{}
+	initial := p.processed == 0
+	if initial && !r.StatusOnly {
+		full, err := sessions.ReadHistoryWithRootAt(r.Workspace, r.SessionID, r.entries)
+		if err != nil {
+			return err
+		}
+		r.trailingChildren = false
+		for _, children := range full.Subagents {
+			for _, child := range children {
+				if child.ParentID == "" {
+					r.trailingChildren = true
+				}
+			}
+		}
+		snapshot := snapshotFromEntries(r.entries)
+		snapshot.Subagents = full.Subagents
+		store, err := newSnapshotProjectionStore(snapshot, r.IncludeContext)
+		if err != nil {
+			return err
+		}
+		p.reducer, err = projections.NewBuilder(projections.BuilderOptions{DisplayNameResolver: projections.DefaultToolDisplayName}).NewHistoryReducer(store)
+		if err != nil {
+			return err
+		}
+		visible, err := projections.VisibleHistoryEntries(store.allEntries, nil)
+		if err != nil {
+			return err
+		}
+		for _, record := range visible {
+			id, _ := record["id"].(string)
+			visibleIDs[id] = true
+		}
+	}
+	for _, entry := range r.entries[p.processed:] {
+		raw, err := displayHistoryEntry(entry).MarshalJSON()
+		if err != nil {
+			return err
+		}
+		var record map[string]any
+		if err = json.Unmarshal(raw, &record); err != nil {
+			return err
+		}
+		// Preserve numeric spelling for the REST reducer; public record/control
+		// envelopes retain their existing JSON decoder and Go value shapes.
+		var reducerRecord map[string]any
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.UseNumber()
+		if err = decoder.Decode(&reducerRecord); err != nil {
+			return err
+		}
 		record["log_seq"] = entry.LogSeq
-		records = append(records, record)
+		var control map[string]any
 		runID, _ := record["run_id"].(string)
 		if entry.Kind == "run_start" {
-			activeManualRun = ""
+			p.activeManualRun = ""
 			var spec struct {
 				StartReason string `json:"start_reason"`
 			}
 			_ = json.Unmarshal(entry.Extra["run_spec"], &spec)
 			if spec.StartReason == "manual-compaction" {
-				manualRuns[runID] = true
-				activeManualRun = runID
+				p.manualRuns[runID] = true
+				p.activeManualRun = runID
 			}
 		}
-		if (entry.Kind == "compaction" || entry.Kind == "tool_result_archive") && activeManualRun != "" {
+		if (entry.Kind == "compaction" || entry.Kind == "tool_result_archive") && p.activeManualRun != "" {
 			for _, event := range projections.EventsFromRecord(record) {
 				if event.Type == "compaction:end" || event.Type == "compaction:error" || event.Type == "compaction:abort" {
-					event.Payload["run_id"] = activeManualRun
-					manualTerminals[activeManualRun] = true
-					if entry.LogSeq > after {
-						controls[entry.LogSeq] = notification(event.Type, event.Payload)
-					}
+					event.Payload["run_id"] = p.activeManualRun
+					p.manualTerminals[p.activeManualRun] = true
+					control = notification(event.Type, event.Payload)
 				}
 			}
 		}
-		if entry.Kind == "run_end" && runID == activeManualRun {
-			activeManualRun = ""
+		if entry.Kind == "run_end" && runID == p.activeManualRun {
+			p.activeManualRun = ""
 		}
-		if entry.LogSeq > after {
-			// Admission rejection never creates a business run. Both this receipt
-			// and an admitted manual run's durable end settle the accepted ticket,
-			// including runner loss before a compaction record could be written.
-			if entry.Kind == "run_rejected" && record["start_reason"] == "manual-compaction" {
-				controls[entry.LogSeq] = notification("compaction:error", map[string]any{
-					"run_id": runID, "trigger": "manual", "reason": record["reason"], "admitted": false,
-				})
-			} else if entry.Kind == "run_end" && manualRuns[runID] && !manualTerminals[runID] {
-				kind := "compaction:end"
-				if record["status"] == "failed" {
-					kind = "compaction:error"
-				}
-				if record["status"] == "interrupted" {
-					kind = "compaction:abort"
-				}
-				controls[entry.LogSeq] = notification(kind, map[string]any{
-					"run_id": runID, "trigger": "manual", "reason": record["finish_reason"],
-				})
+		// Admission rejection never creates a business run. Both this receipt
+		// and an admitted manual run's durable end settle the accepted ticket,
+		// including runner loss before a compaction record could be written.
+		if entry.Kind == "run_rejected" && record["start_reason"] == "manual-compaction" {
+			control = notification("compaction:error", map[string]any{
+				"run_id": runID, "trigger": "manual", "reason": record["reason"], "admitted": false,
+			})
+		} else if entry.Kind == "run_end" && p.manualRuns[runID] && !p.manualTerminals[runID] {
+			kind := "compaction:end"
+			if record["status"] == "failed" {
+				kind = "compaction:error"
 			}
-			if status := sessions.BusinessRunStatus(entry); status != "" {
-				if status == "invalid" {
-					return nil, fmt.Errorf("invalid business control at log_seq %d", entry.LogSeq)
-				}
-				name := "chat:end"
-				if status == "running" {
-					name = "chat:start"
-				}
-				if status == "waiting_for_input" {
-					status = "paused"
-				}
-				controls[entry.LogSeq] = map[string]any{"type": name, "payload": map[string]any{
-					"status": status, "chat_run_id": record["run_id"], "pause_tool_data": record["pause_tool_data"],
-					"result": record["structured_result"], "finish_reason": record["finish_reason"],
-					"output": record["output"], "duration_ms": record["duration_ms"],
-				}}
+			if record["status"] == "interrupted" {
+				kind = "compaction:abort"
 			}
-			pending = append(pending, record)
+			control = notification(kind, map[string]any{
+				"run_id": runID, "trigger": "manual", "reason": record["finish_reason"],
+			})
 		}
-	}
-	for _, record := range pending {
-		events := make([]map[string]any, 0, 1)
-		if control := controls[record["log_seq"].(uint64)]; control != nil {
-			events = append(events, control)
-		}
-		record["events"] = events
-	}
-	if len(pending) > 0 && !r.StatusOnly {
-		projector, err := NewBuilderProjectorFactory(func() *projections.ProjectionBuilder {
-			return projections.NewBuilder(projections.BuilderOptions{DisplayNameResolver: projections.DefaultToolDisplayName})
-		})
-		if err != nil {
-			return nil, err
-		}
-		// Child logs are part of the REST projection. Child records carry no root
-		// log_seq, so the baseline omits them and catch-up always resends child
-		// turns; this runs only on reconnect.
-		full, err := sessions.ReadHistoryWithRootAt(r.Workspace, r.SessionID, all)
-		if err != nil {
-			return nil, err
-		}
-		current := snapshotFromEntries(all)
-		current.Subagents = full.Subagents
-		turns, err := projector.ProjectHistorySnapshot(ctx, current, r.IncludeContext)
-		if err != nil {
-			return nil, err
-		}
-		baselineEntries := make([]sessions.Entry, 0)
-		for _, entry := range all {
-			if entry.LogSeq <= after {
-				baselineEntries = append(baselineEntries, entry)
+		if status := sessions.BusinessRunStatus(entry); status != "" {
+			if status == "invalid" {
+				return fmt.Errorf("invalid business control at log_seq %d", entry.LogSeq)
 			}
+			name := "chat:end"
+			if status == "running" {
+				name = "chat:start"
+			}
+			if status == "waiting_for_input" {
+				status = "paused"
+			}
+			control = map[string]any{"type": name, "payload": map[string]any{
+				"status": status, "chat_run_id": record["run_id"], "pause_tool_data": record["pause_tool_data"],
+				"result": record["structured_result"], "finish_reason": record["finish_reason"],
+				"output": record["output"], "duration_ms": record["duration_ms"],
+			}}
 		}
-		baseline, err := projector.ProjectHistorySnapshot(ctx, snapshotFromEntries(baselineEntries), r.IncludeContext)
-		if err != nil {
-			return nil, err
-		}
-		previous := map[string]projections.TurnProjection{}
-		for _, turn := range baseline {
-			previous[turn.TurnID] = turn
-		}
-		visible, err := projections.VisibleHistoryEntries(records, nil)
-		if err != nil {
-			return nil, err
-		}
-		visibleSequences := map[any]bool{}
-		for _, record := range visible {
-			visibleSequences[record["log_seq"]] = true
-		}
-		for _, record := range pending {
-			events := make([]map[string]any, 0)
-			if visibleSequences[record["log_seq"]] {
+
+		events := []map[string]any{}
+		id, _ := record["id"].(string)
+		visible := !initial || visibleIDs[id]
+		if !r.StatusOnly {
+			if visible {
 				for _, event := range projections.EventsFromRecord(record) {
 					// Turn snapshots carry everything shown inside turns. Forward only
 					// events whose client effects live outside them.
@@ -211,35 +335,44 @@ func (r *RunnerLogReader) ReadCached(ctx context.Context, after uint64) ([]map[s
 						"compaction:end", "compaction:error", "compaction:abort", "workspace:changed", "artifact:created":
 						// Manual terminals are control notifications, including on
 						// archived branches and status-only subscriptions.
-						if (record["kind"] == "compaction" || record["kind"] == "tool_result_archive") && controls[record["log_seq"].(uint64)] != nil {
+						if (record["kind"] == "compaction" || record["kind"] == "tool_result_archive") && control != nil {
 							continue
 						}
 						events = append(events, notification(event.Type, event.Payload))
 					}
 				}
 			}
-			if control := controls[record["log_seq"].(uint64)]; control != nil {
-				events = append(events, control)
-			}
-			record["events"] = events
 		}
-		// Snapshots carry all REST fields, including child, answer, compaction and
-		// timing annotations. They replace matching turns rather than replay tokens.
-		// They ride on the first envelope: every later cursor then already covers
-		// them, so a retry after a partial delivery cannot skip them.
-		first := pending[0]
-		events := make([]map[string]any, 0, len(turns))
-		for _, turn := range turns {
-			if old, ok := previous[turn.TurnID]; ok && reflect.DeepEqual(old, turn) {
-				continue
-			}
+		if control != nil {
+			events = append(events, control)
+		}
+		record["events"] = events
+		// Redact a fresh map before it enters the scope-owned reducer.
+		redactContext(record, r.IncludeContext)
+		redactContext(reducerRecord, r.IncludeContext)
+		records = append(records, record)
+		if sessions.IsDetachedAnnotation(entry.Kind) {
+			annotations = append(annotations, reducerRecord)
+		} else {
+			nodes = append(nodes, reducerRecord)
+		}
+	}
+	if !initial && !r.StatusOnly {
+		if err := p.reducer.Append(nodes, annotations); err != nil {
+			return err
+		}
+	}
+	if !r.StatusOnly && len(records) > 0 {
+		events := []map[string]any{}
+		for _, turn := range p.reducer.Changed() {
 			events = append(events, map[string]any{"type": "turn:snapshot", "payload": map[string]any{"turn": turn}})
 		}
-		first["events"] = append(events, first["events"].([]map[string]any)...)
+		last := records[len(records)-1]
+		last["events"] = append(events, last["events"].([]map[string]any)...)
 	}
-	// Commit read state only after conversion succeeds; delivery failures retry
-	// from the caller's unchanged after cursor using the cached durable records.
-	return pending, nil
+	p.records = append(p.records, records...)
+	p.processed = len(r.entries)
+	return ctx.Err()
 }
 
 // ProjectTemporary converts runner overlays into the existing raw event wire
@@ -270,29 +403,13 @@ func (r *RunnerLogReader) ProjectTemporary(event map[string]any) ([]map[string]a
 	if !ok || step <= 0 || step != float64(uint64(step)) {
 		return nil, fmt.Errorf("invalid temporary step cursor")
 	}
-	var boundary *sessions.Entry
-	persistedTurns := map[string]bool{}
-	for i := len(r.entries) - 1; i >= 0; i-- {
-		entry := &r.entries[i]
-		if entry.Kind == "message" {
-			persistedTurns[entry.ID] = true
-		}
-		if entry.LogSeq > uint64(step) && (entry.Kind == "step_end" || entry.Kind == "run_end" || entry.Kind == "truncate") {
-			return events, nil
-		}
-		if entry.LogSeq == uint64(step) && entry.Kind == "step_start" {
-			boundary = entry
-			break
-		}
-	}
-	if boundary == nil {
+	boundary, found := r.steps[uint64(step)]
+	if !found || r.closed > uint64(step) {
 		return events, nil
 	}
 	var turnID string
 	_ = json.Unmarshal(boundary.Extra["turn_id"], &turnID)
-	// The assistant message is durable before tools finish/step_end. Delayed
-	// Redis deltas must not overwrite that authoritative snapshot meanwhile.
-	if persistedTurns[turnID] {
+	if r.messages[turnID] {
 		return events, nil
 	}
 	loop := boundary.LoopName
@@ -373,15 +490,10 @@ func (r *RunnerLogReader) projectReplayPlayback(event map[string]any) ([]map[str
 		return nil, fmt.Errorf("invalid replay control boundary")
 	}
 	turnID, _ := payload["turn_id"].(string)
-	persisted := false
-	for _, entry := range r.entries {
-		if entry.LogSeq > uint64(boundary) && entry.Kind == "run_start" && sessions.BusinessRunStatus(entry) == "running" {
-			return events, nil
-		}
-		if turnID != "" && entry.Kind == "message" && entry.ID == turnID {
-			persisted = true
-		}
+	if r.businessStart > uint64(boundary) {
+		return events, nil
 	}
+	persisted := r.messages[turnID]
 	lifecycle := name == "replay:start" || name == "replay:end" || name == "replay:state" || name == "workspace:changed"
 	if !lifecycle {
 		if turnID == "" || persisted {
