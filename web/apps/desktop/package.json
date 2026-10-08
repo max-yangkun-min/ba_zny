@@ -1,0 +1,22 @@
+{
+  "name": "@agent/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Blade Windows 桌面客户端（Electron 壳 + 内置 daemon）",
+  "main": "dist/main/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node scripts/copy-renderer.mjs",
+    "start": "pnpm run build && electron .",
+    "dev": "pnpm run build && electron .",
+    "pack": "node scripts/build-installer.mjs",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.test.json --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^25.6.0",
+    "electron": "^33.4.11",
+    "electron-builder": "^26.15.3",
+    "typescript": "^5.9.3",
+    "vitest": "3.2.4"
+  }
+}

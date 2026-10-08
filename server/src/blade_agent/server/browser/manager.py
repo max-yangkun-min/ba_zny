@@ -64,6 +64,8 @@ class BrowserClient:
     user_id: str
     send: SendFn
     connected_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    # 插件上报的构建标识（EXTENSION_BUILD_ID），只用于「更新已生效」状态展示。
+    build_id: str | None = None
 
 
 @dataclass
@@ -97,8 +99,10 @@ class BrowserChannelManager:
 
     # ---------- 连接生命周期 ----------
 
-    def register_client(self, user_id: str, client_id: str, send: SendFn) -> BrowserClient:
-        client = BrowserClient(client_id=client_id, user_id=user_id, send=send)
+    def register_client(
+        self, user_id: str, client_id: str, send: SendFn, build_id: str | None = None
+    ) -> BrowserClient:
+        client = BrowserClient(client_id=client_id, user_id=user_id, send=send, build_id=build_id)
         self._clients.setdefault(user_id, {})[client_id] = client
         return client
 
@@ -358,6 +362,7 @@ class BrowserChannelManager:
             {
                 "client_id": c.client_id,
                 "connected_at": c.connected_at.isoformat(),
+                "build_id": c.build_id,
             }
             for c in self._clients.get(user_id, {}).values()
         ]
@@ -371,6 +376,22 @@ class BrowserChannelManager:
                 "title": binding.title,
             }
         return {"online": bool(clients), "clients": clients, "bound_tab": bound_tab}
+
+    def clients_status(self, *, user_id: str) -> dict[str, Any]:
+        """返回当前用户的插件连接状态，供设置页展示安装/连接/升级三态。
+
+        这里只暴露当前用户自己的连接和构建标识，不返回 tab 或其他会话信息；
+        浏览器命令仍必须通过带 session_id 的 ``/api/browser/status`` 校验归属。
+        """
+        clients = [
+            {
+                "client_id": client.client_id,
+                "connected_at": client.connected_at.isoformat(),
+                "build_id": client.build_id,
+            }
+            for client in self._clients.get(user_id, {}).values()
+        ]
+        return {"online": bool(clients), "clients": clients}
 
 
 def _opt_str(value: Any) -> str | None:

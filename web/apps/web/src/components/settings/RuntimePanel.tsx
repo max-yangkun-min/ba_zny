@@ -7,6 +7,7 @@ import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tansta
 import { Bot, Loader2, Monitor, Terminal } from "lucide-react"
 import { type ReactNode, useEffect, useState } from "react"
 import { toast } from "sonner"
+import { getDesktopMachineStatus, isDesktopClient } from "@/agent/lib/desktop-bridge"
 import { DefaultRuntimePicker } from "./DefaultRuntimePicker"
 import { PlatformInstructions } from "./PlatformInstructions"
 import { DaemonCard, SandboxCard } from "./RuntimeComputerCards"
@@ -48,6 +49,13 @@ export function RuntimePanel({ children }: { children?: ReactNode }) {
     queryFn: () => apiFetch<DaemonListResponse>("/api/daemon/instances"),
     // 后端没有设备上下线的推送，只能轮询（会话顶栏读的也是这份缓存）。
     refetchInterval: 5000,
+  })
+
+  const desktopStatusQuery = useQuery({
+    queryKey: ["desktop-machine-status"],
+    queryFn: getDesktopMachineStatus,
+    enabled: isDesktopClient(),
+    refetchInterval: 1000,
   })
 
   const defaultQuery = useQuery({
@@ -108,6 +116,11 @@ export function RuntimePanel({ children }: { children?: ReactNode }) {
       ? "加载中…"
       : null
   const currentComputerOnline = currentDaemon ? currentDaemon.online : defaultRuntime === "sandbox"
+  const localStatus = desktopStatusQuery.data
+  const currentComputerStatus = currentComputerLoading ? "正在连接" : currentComputerOnline ? "已连接" : "已断开"
+  const localConnectionStatus = localStatus?.state === "failed" ? "连接失败"
+    : localStatus?.state === "connecting" ? "连接已启动"
+      : localStatus?.state === "disconnected" || localStatus?.state === "idle" ? "已断开" : "查询中…"
   const currentAgentAvailable = currentDaemon
     ? currentDaemon.online &&
       (!currentNativeRuntime || currentNativeRuntime.status === "ready")
@@ -207,7 +220,7 @@ export function RuntimePanel({ children }: { children?: ReactNode }) {
                 {currentComputerName}
               </span>
               <AvailabilityBadge available={currentComputerOnline} loading={currentComputerLoading}>
-                {currentComputerOnline ? "电脑在线" : "电脑离线"}
+                {currentComputerStatus}
               </AvailabilityBadge>
             </div>
             <div className="mt-0.5 truncate text-xs text-muted-foreground">
@@ -260,6 +273,18 @@ export function RuntimePanel({ children }: { children?: ReactNode }) {
         </>
         )}
       </div>
+
+      {isDesktopClient() ? (
+        <div className="rounded-lg border border-border bg-card px-4 py-3 text-sm">
+          <div className="flex items-center justify-between gap-3">
+            <span>客户端本机连接</span>
+            <span className="text-xs text-muted-foreground">{localConnectionStatus}</span>
+          </div>
+          <div className="mt-1 text-xs text-muted-foreground">
+            {localStatus?.detail || "电脑是否在线请查看下方列表；使用时在会话里选择电脑。"}
+          </div>
+        </div>
+      ) : null}
 
       {/* 我的电脑 */}
       <div className="text-[11px] font-medium tracking-wide text-muted-foreground">

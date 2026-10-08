@@ -1,0 +1,47 @@
+# Windows 桌面客户端打包配置。
+#
+# 本期只交付 Windows x64，其它架构不宣称支持。未签名（内部试用包），签名条件在
+# 交付记录里另行明确，不得把未签名产物描述成已完成正式发行签名。
+
+appId: com.bladeai.desktop
+productName: Blade
+directories:
+  output: release
+  buildResources: assets
+
+files:
+  - dist/**
+  - package.json
+
+# 内置 daemon 随安装包分发。构建脚本先把 blade.exe 放到 resources/daemon/。
+extraResources:
+  - from: resources/daemon
+    to: daemon
+    filter:
+      - "blade.exe"
+
+win:
+  # 内部测试包不做 Windows 代码签名；显式关闭所有签名路径，避免构建时
+  # 下载 winCodeSign 工具，也避免离线构建被卡住。
+  signExecutable: false
+  target:
+    - target: nsis
+      arch:
+        - x64
+  # 无签名：内部试用包。显式关掉签名，否则 electron-builder 默认会拉 winCodeSign
+  # 尝试 signtool（离线环境直接卡死在下载）。
+  signAndEditExecutable: false
+  # 覆盖升级保留服务器设置与插件路径：设置与插件在 LOCALAPPDATA，不在安装目录，
+  # NSIS 覆盖安装替换程序文件、不碰用户数据。
+
+nsis:
+  include: installer.nsh
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  # 卸载只移除程序文件；用户工作文件、独立 CLI 与浏览器扩展由用户另行处理。
+  deleteAppDataOnUninstall: false
+
+# 无签名：不做 code signing。signAndEditExecutable: false 已在上方显式关闭。
+# 交付记录须明确「未签名试用包」，不得描述为已完成正式发行签名。

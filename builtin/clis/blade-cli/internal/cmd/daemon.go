@@ -100,6 +100,8 @@ func newDaemonConnectCmd() *cobra.Command {
 	var key string
 	var workspace string
 	var detach bool
+	var managed bool
+	var managedParentPID int
 
 	cmd := &cobra.Command{
 		Use:   "connect",
@@ -114,10 +116,12 @@ func newDaemonConnectCmd() *cobra.Command {
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return daemon.RunClient(context.Background(), daemon.ClientConfig{
-				Backend:   backend,
-				Key:       key,
-				Workspace: workspace,
-				Detach:    detach,
+				Backend:          backend,
+				Key:              key,
+				Workspace:        workspace,
+				Detach:           detach,
+				Managed:          managed,
+				ManagedParentPID: managedParentPID,
 			})
 		},
 	}
@@ -125,6 +129,10 @@ func newDaemonConnectCmd() *cobra.Command {
 	cmd.Flags().StringVar(&key, "key", "", "daemon 连接密钥 (dk_xxx)")
 	cmd.Flags().StringVar(&workspace, "workspace", "", "工作区根目录，默认当前目录")
 	cmd.Flags().BoolVarP(&detach, "detach", "d", false, "后台运行")
+	// 桌面客户端托管模式：只接管自己托管的实例，拒绝原地自升级。供客户端主进程
+	// 使用，不是给终端用户的命令。
+	cmd.Flags().BoolVar(&managed, "managed", false, "作为桌面客户端托管的实例运行")
+	cmd.Flags().IntVar(&managedParentPID, "managed-parent-pid", 0, "桌面客户端主进程 PID")
 	_ = cmd.MarkFlagRequired("backend")
 	_ = cmd.MarkFlagRequired("key")
 	return cmd

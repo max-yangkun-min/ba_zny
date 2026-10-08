@@ -612,12 +612,13 @@ BROWSER_CHANNEL_LOCATIONS = (
     "/api/browser/ws",
     "/api/browser/command",
     "/api/browser/status",
+    "/api/browser/clients",
 )
 
 
 @pytest.mark.parametrize("path", BROWSER_CHANNEL_LOCATIONS)
 def test_runtime_nginx_pins_the_browser_channel_to_one_worker(path: str) -> None:
-    """插件连接表是进程内状态，三个入口必须落在同一个 worker 上。
+    """插件连接表是进程内状态，所有入口必须落在同一个 worker 上。
 
     插件的 WebSocket 与沙盒里 blade browser 发来的命令都不带 blade_token，
     hash key 落到 $remote_addr——一个是用户浏览器公网 IP，一个是沙盒容器 IP，
@@ -635,7 +636,7 @@ def test_runtime_nginx_pins_the_browser_channel_to_one_worker(path: str) -> None
 
 
 def test_browser_channel_and_daemon_ws_share_one_upstream() -> None:
-    """三个插件入口与 /ws/daemon 必须解析到同一个 upstream 变量。
+    """插件入口与 /ws/daemon 必须解析到同一个 upstream 变量。
 
     分别钉到不同 worker 等于没钉：连接表还是跨不过进程。
     """

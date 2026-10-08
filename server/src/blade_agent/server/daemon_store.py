@@ -158,6 +158,29 @@ class DaemonStore:
     def get_key(self, user_id: str) -> str | None:
         return self._user_db.get_preference(user_id, PREF_KEY)
 
+    def get_or_create_key(self, user_id: str) -> str:
+        """已有 key 原样返回；没有则原子创建，并发下复用同一个值。
+
+        与 ``generate_key`` 的区别是绝不轮换、绝不主动作废旧 key——桌面客户端
+        每次身份确认后都要取 key 连接本机，如果走 generate_key 会把用户其它已
+        连接的机器全部踢下线。这里的语义是「缺了才补一个」，不是「重新生成」。
+
+        分两步 CAS 处理三种行状态：
+          1. 行不存在 -> 插入新 key（insert-if-absent）；
+          2. 行存在但值为空（revoke 过）-> 把空值原子替换成新 key；
+          3. 并发下别人先写好了 -> 读回赢家写的值，保证多调用方收敛到同一个。
+        """
+        existing = self.get_key(user_id)
+        if existing:
+            return existing
+        plaintext = f"{KEY_PREFIX}{secrets.token_hex(KEY_HEX_LEN)}"
+        if self._user_db.compare_and_set_preference(user_id, PREF_KEY, None, plaintext):
+            return plaintext
+        if self._user_db.compare_and_set_preference(user_id, PREF_KEY, "", plaintext):
+            return plaintext
+        winner = self.get_key(user_id)
+        return winner or plaintext
+
     def revoke_key(self, user_id: str) -> None:
         self._user_db.set_preference(user_id, PREF_KEY, "")
 

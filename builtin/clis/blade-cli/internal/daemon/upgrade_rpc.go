@@ -73,6 +73,12 @@ func (s *Server) applyUpgrade(params upgradeApplyParams) (upgradeApplyResult, er
 		return upgradeApplyResult{}, fmt.Errorf(
 			"这个 daemon 不是通过 connect 启动的，不能自我升级")
 	}
+	if cfg.Managed {
+		// 托管实例归桌面客户端安装包管理：原地自升级会换掉客户端正在管理的二进制，
+		// 让客户端之后停止/升级时找不到自己的进程。给可理解的提示，不靠前端藏按钮。
+		return upgradeApplyResult{}, fmt.Errorf(
+			"这台电脑的连接程序由桌面客户端管理，请通过客户端安装包更新")
+	}
 
 	// 下载、校验、确认新二进制能执行。这些都可能失败，必须在应答之前做完——
 	// 一旦进入交接阶段，我们就没有可靠的渠道把失败报回去了。

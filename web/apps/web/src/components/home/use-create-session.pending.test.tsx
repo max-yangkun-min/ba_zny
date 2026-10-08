@@ -235,6 +235,13 @@ describe("首页待选插件在首条消息前落地", () => {
     })
 
     expect(outcome).toEqual({ status: "sent", sessionId: "s-new" })
+    expect(apiFetch).toHaveBeenCalledWith(
+      "/api/sessions",
+      expect.objectContaining({
+        method: "POST",
+        body: expect.stringContaining('"runtime_type":"sandbox"'),
+      }),
+    )
     expect(prepareSessionPluginConfig).toHaveBeenCalledWith("s-new", "demo-login")
     expect(setSessionPluginActivation).toHaveBeenCalledWith("s-new", "demo-login", true)
     expect(prepareSessionPluginConfig.mock.invocationCallOrder[0]).toBeLessThan(

@@ -26,6 +26,7 @@ import { startAppBootstrap } from "./lib/bootstrap-app"
 import { registerStaleChunkReload } from "./lib/stale-chunk-reload"
 import { APP_VERSION } from "./lib/app-version"
 import { setupNativeShell } from "./lib/native-shell"
+import { isDesktopClient } from "./agent/lib/desktop-bridge"
 import { initializePlatformEndpoints } from "./lib/platform-endpoints"
 import { queryKeys } from "./lib/query-keys"
 import { useRenderModeStore } from "./stores/render-mode-store"
@@ -35,6 +36,12 @@ registerStaleChunkReload()
 
 // 原生壳内：长时间后台后回前台重载，避免一直挂在旧版前端。浏览器里是空操作
 setupNativeShell()
+
+// 桌面客户端内给 <html> 加 data-desktop：app.css 据此给自绘标题栏让出顶部留白。
+// 在首次渲染前同步判定，避免普通浏览器/桌面客户端两种形态之间出现一帧闪烁。
+if (isDesktopClient()) {
+  document.documentElement.setAttribute("data-desktop", "")
+}
 
 // 内置 Web 固定连接当前站点的后端：地址就是同源，没有可选、可覆盖的入口。
 // 开发者要换代理目标在 Vite 进程侧决定（见 vite.config.ts），浏览器始终请求同源。
@@ -154,11 +161,16 @@ function AppToaster() {
   const theme = useUiStore((state) => state.theme)
   const effectiveTheme = resolveEffectiveTheme(theme)
 
+  // 桌面客户端里 sonner 默认贴顶，会被 36px 自绘标题栏盖住；下移一条标题栏高度。
+  const desktop = isDesktopClient()
+  const offset = desktop ? { top: 52 } : undefined
+
   return (
     <>
       <Toaster
         closeButton
         position="top-right"
+        offset={offset}
         richColors
         theme={effectiveTheme}
       />

@@ -34,6 +34,11 @@ type ClientConfig struct {
 	BladeHome string
 	MachineID string
 	Detach    bool
+	// Managed 标记这个 daemon 是桌面客户端拉起的托管实例。托管实例拒绝原地自升级
+	// （改由客户端安装包更新），单例逻辑也只接管自己托管的实例，不杀用户独立启动
+	// 的 daemon。
+	Managed          bool
+	ManagedParentPID int
 }
 
 type Client struct {
@@ -56,6 +61,12 @@ type daemonPIDInfo struct {
 	Commit string `json:"commit,omitempty"`
 	// Workspace 是重启时要还原的配置。不记的话 start/restart 只能猜。
 	Workspace string `json:"workspace,omitempty"`
+	// Managed 标记这条记录是桌面客户端托管的实例。
+	Managed bool `json:"managed,omitempty"`
+	// ManagedParentPID 是拉起这个托管 daemon 的桌面客户端主进程 PID。托管实例
+	// 靠它监控父进程：父进程退出就跟着退，避免成为孤儿继续接受任务。start/restart
+	// 时必须恢复，否则重启出来的托管实例会失去这层回收保护。
+	ManagedParentPID int `json:"managed_parent_pid,omitempty"`
 	// Exe 是这个进程当初从哪个二进制起来的。重启一律用当前二进制（这样更新过
 	// 就自动生效），记下来是为了能看出"现在跑的还是不是那一个"。
 	Exe string `json:"exe,omitempty"`
@@ -111,6 +122,10 @@ type ClientStatus struct {
 	Commit    string
 	Workspace string
 	Exe       string
+	// Managed 标记这条记录是桌面客户端托管的实例。
+	Managed bool
+	// ManagedParentPID 是托管实例的父进程 PID，restart/start 时要原样恢复。
+	ManagedParentPID int
 	// State 是 StateConnecting / StateRunning / StateDead 之一。
 	State string
 }
@@ -204,6 +219,9 @@ func RunClient(ctx context.Context, cfg ClientConfig) error {
 
 	stopCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if cfg.ManagedParentPID > 0 {
+		go watchManagedParent(stopCtx, cfg.ManagedParentPID, stop)
+	}
 
 	fmt.Fprintf(os.Stderr, "blade daemon connect: workspace=%s machine_id=%s\n", workspace, cfg.MachineID)
 	fmt.Fprintf(os.Stderr, "connecting to %s ...\n", cfg.Backend)
@@ -686,11 +704,13 @@ func RelaunchClient(bladeHome string, record ClientStatus) (int, error) {
 		return 0, fmt.Errorf("这条记录缺少 backend 或 key，没法按原配置重启")
 	}
 	cfg := ClientConfig{
-		Backend:   record.Backend,
-		Key:       record.Key,
-		Workspace: record.Workspace,
-		BladeHome: bladeHome,
-		MachineID: record.MachineID,
+		Backend:          record.Backend,
+		Key:              record.Key,
+		Workspace:        record.Workspace,
+		BladeHome:        bladeHome,
+		MachineID:        record.MachineID,
+		Managed:          record.Managed,
+		ManagedParentPID: record.ManagedParentPID,
 	}
 
 	logPath := daemonLogPath(cfg)
@@ -710,6 +730,16 @@ func RelaunchClient(bladeHome string, record ClientStatus) (int, error) {
 	args := []string{"daemon", "connect", "--backend", cfg.Backend, "--key", cfg.Key}
 	if strings.TrimSpace(cfg.Workspace) != "" {
 		args = append(args, "--workspace", cfg.Workspace)
+	}
+	// 托管实例 restart/start 之后仍是托管：丢了 --managed 会让接起来的进程变回
+	// 「非托管」，服务端又能对它做原地自升级，绕过「走客户端安装包更新」的门。
+	if cfg.Managed {
+		args = append(args, "--managed")
+	}
+	// 同时恢复父进程监控参数：丢了 --managed-parent-pid，重启出来的托管实例就
+	// 不会 watchManagedParent，桌面客户端退出后它会成为孤儿 daemon 继续接受任务。
+	if cfg.ManagedParentPID > 0 {
+		args = append(args, "--managed-parent-pid", strconv.Itoa(cfg.ManagedParentPID))
 	}
 	cmd := exec.Command(exe, args...)
 	// 子进程标记：不让它再走一次 detach 分支，否则会无限套娃。
@@ -740,17 +770,19 @@ func RelaunchClient(bladeHome string, record ClientStatus) (int, error) {
 // 配置我们手里就有，直接写。
 func writeRecordAt(path string, pid int, record ClientStatus) error {
 	info := daemonPIDInfo{
-		PID:       pid,
-		Backend:   record.Backend,
-		Key:       record.Key,
-		MachineID: record.MachineID,
-		Workspace: record.Workspace,
-		Version:   Version,
-		Commit:    Commit,
-		Exe:       currentExecutable(),
-		Linked:    StateConnecting,
-		LinkedAt:  time.Now().Unix(),
-		AliveAt:   time.Now().Unix(),
+		PID:              pid,
+		Backend:          record.Backend,
+		Key:              record.Key,
+		MachineID:        record.MachineID,
+		Workspace:        record.Workspace,
+		Managed:          record.Managed,
+		ManagedParentPID: record.ManagedParentPID,
+		Version:          Version,
+		Commit:           Commit,
+		Exe:              currentExecutable(),
+		Linked:           StateConnecting,
+		LinkedAt:         time.Now().Unix(),
+		AliveAt:          time.Now().Unix(),
 	}
 	data, err := json.Marshal(info)
 	if err != nil {
@@ -818,6 +850,15 @@ func stopExistingClient(cfg ClientConfig) error {
 			_ = os.Remove(path)
 		}
 		return nil
+	}
+	// 同一条记录上已有实例：只有托管实例接管托管实例。桌面客户端不杀用户
+	// 独立启动的 daemon——那是用户自己的连接，客户端只能提示「已有连接」。
+	// 非托管实例（CLI 手动 connect）仍按原行为杀掉同记录的旧实例。
+	if cfg.Managed && !info.Managed {
+		return fmt.Errorf(
+			"本机已有同服务器、同账号的非托管 daemon 在运行（pid=%d），请先用 blade daemon kill 停掉它",
+			info.PID,
+		)
 	}
 	// 和 kill 走同一道守卫：PID 存在不等于它还是我们的 daemon。进程异常退出后
 	// PID 会被系统回收给别的程序，无条件 terminate 会打死无关进程（SIGTERM 还会
@@ -895,10 +936,12 @@ func writePIDFile(cfg ClientConfig, pid int) error {
 	}
 	info := daemonPIDInfo{
 		PID: pid, Backend: cfg.Backend, Key: cfg.Key, MachineID: cfg.MachineID,
-		Version:   Version,
-		Commit:    Commit,
-		Workspace: cfg.Workspace,
-		Exe:       currentExecutable(),
+		Version:          Version,
+		Commit:           Commit,
+		Workspace:        cfg.Workspace,
+		Managed:          cfg.Managed,
+		ManagedParentPID: cfg.ManagedParentPID,
+		Exe:              currentExecutable(),
 		// 刚落地时还没连上，先记连接中；连上之后再翻成运行中。
 		Linked: StateConnecting, LinkedAt: time.Now().Unix(),
 		AliveAt: time.Now().Unix(),
@@ -969,17 +1012,19 @@ func ListClients(bladeHome string) []ClientStatus {
 			continue
 		}
 		result = append(result, ClientStatus{
-			ID:        recordID(info.MachineID, info.Key),
-			Path:      path,
-			PID:       info.PID,
-			Backend:   info.Backend,
-			Key:       info.Key,
-			MachineID: info.MachineID,
-			Version:   info.Version,
-			Commit:    info.Commit,
-			Workspace: info.Workspace,
-			Exe:       info.Exe,
-			State:     deriveClientState(info, processAlive(info.PID), time.Now()),
+			ID:               recordID(info.MachineID, info.Key),
+			Path:             path,
+			PID:              info.PID,
+			Backend:          info.Backend,
+			Key:              info.Key,
+			MachineID:        info.MachineID,
+			Version:          info.Version,
+			Commit:           info.Commit,
+			Workspace:        info.Workspace,
+			Exe:              info.Exe,
+			Managed:          info.Managed,
+			ManagedParentPID: info.ManagedParentPID,
+			State:            deriveClientState(info, processAlive(info.PID), time.Now()),
 		})
 	}
 	return result

@@ -1,0 +1,4 @@
+# 桌面壳构建产物
+dist/
+release/
+resources/

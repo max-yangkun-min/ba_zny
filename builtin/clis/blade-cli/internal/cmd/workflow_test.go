@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -63,6 +63,9 @@ func TestRunWorkflowShellCapsOutput(t *testing.T) {
 }
 
 func TestGroupReaperKillsSurvivorsOnParentDeath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("process-group reaper test requires POSIX process groups")
+	}
 	// 模拟 CLI 被 SIGKILL:起一个自成一组、带后台子孙的 shell,给看门狗的写端
 	// 直接 EOF(不发 disarm 的 "done" 行,等价于持有写端的 CLI 死亡),整组必须被补刀。
 	// 无法真杀本测试进程,故用与 armGroupReaper 相同的脚本+管道直接驱动 EOF 路径。
@@ -84,7 +87,7 @@ func TestGroupReaperKillsSurvivorsOnParentDeath(t *testing.T) {
 	// Start() 返回时子进程可能还没执行完 setpgid;等组可探测再触发 EOF,
 	// 否则看门狗的 kill 撞 ESRCH 空放(生产无此竞态:看门狗只在 CLI 死亡时才触发)。
 	for i := 0; i < 200; i++ {
-		if syscall.Kill(-proc.Process.Pid, 0) == nil {
+		if processGroupAliveForTest(proc.Process.Pid) {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)

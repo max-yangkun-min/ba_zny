@@ -137,11 +137,14 @@ async def browser_ws(websocket: WebSocket) -> None:
             websocket, code=_WS_POLICY_VIOLATION, reason="client_id required"
         )
         return
+    build_id = first.get("build_id")
+    if not isinstance(build_id, str):
+        build_id = None
 
     user_id = str(getattr(user, "id", ""))
     username = getattr(user, "username", None) or getattr(user, "name", None) or user_id
     manager = _manager(websocket)
-    client = manager.register_client(user_id, client_id, websocket.send_json)
+    client = manager.register_client(user_id, client_id, websocket.send_json, build_id)
 
     try:
         await websocket.send_json({"type": "auth_ok", "user": username})
@@ -305,12 +308,23 @@ async def get_browser_status(
     return manager.status(user_id=user_id, session_id=session_id)
 
 
+@router.get("/api/browser/clients")
+async def get_browser_clients(
+    request: Request,
+    user_id: str = Depends(get_current_user_id),
+) -> dict[str, Any]:
+    """返回当前用户的插件连接状态，供桌面端安装引导使用。"""
+    manager: BrowserChannelManager = request.app.state.browser_manager
+    return manager.clients_status(user_id=user_id)
+
+
 # ---------------------------------------------------------------------------
 # 插件分发：设置页「高级」区域的下载入口
 # ---------------------------------------------------------------------------
 
 _EXTENSION_IMAGE_DIR = Path("/app/browser-extension")  # release 镜像内的固定路径
 _CONFIG_JS_NAME = "config.js"
+_BUILD_ID_LEN = 8
 
 
 def _extension_dir() -> Path | None:
@@ -324,7 +338,7 @@ def _extension_dir() -> Path | None:
     return None
 
 
-def _build_extension_zip(source: Path, server_url: str) -> bytes:
+def _build_extension_zip(source: Path, server_url: str, build_id: str) -> bytes:
     """打包插件目录。**调用方必须放进线程池**：遍历加 DEFLATE 都是阻塞的。"""
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
@@ -334,7 +348,7 @@ def _build_extension_zip(source: Path, server_url: str) -> bytes:
             relative_path = path.relative_to(source)
             archive_path = f"blade-browser-extension/{relative_path}"
             if relative_path.as_posix() == _CONFIG_JS_NAME:
-                archive.writestr(archive_path, _packaged_extension_config(path, server_url))
+                archive.writestr(archive_path, _packaged_extension_config(path, server_url, build_id))
             else:
                 archive.write(path, archive_path)
     return buffer.getvalue()
@@ -349,8 +363,10 @@ async def download_extension(
     if source is None:
         raise HTTPException(404, "插件目录不存在，请检查部署")
     server_url = _public_server_url(request)
+    # 派生构建标识要遍历整棵插件目录，和打包一样是阻塞 IO，必须放进线程池。
+    build_id = await asyncio.to_thread(_extension_build_id, source)
     # 目录很小，每次现场打包，不做缓存
-    content = await asyncio.to_thread(_build_extension_zip, source, server_url)
+    content = await asyncio.to_thread(_build_extension_zip, source, server_url, build_id)
     return Response(
         content=content,
         media_type="application/zip",
@@ -368,11 +384,51 @@ def _public_server_url(request: Request) -> str:
     return str(request.base_url).rstrip("/")
 
 
-def _packaged_extension_config(config_path: Path, server_url: str) -> str:
+def _packaged_extension_config(config_path: Path, server_url: str, build_id: str) -> str:
     source = config_path.read_text(encoding="utf-8")
-    return re.sub(
+    source = re.sub(
         r'export const DEFAULT_BA_URL = ".*?";',
         f"export const DEFAULT_BA_URL = {json.dumps(server_url)};",
         source,
         count=1,
     )
+    # 注入构建标识：只用于状态展示（「更新已生效」的比对证据），不做版本准入。
+    return re.sub(
+        r'export const EXTENSION_BUILD_ID = ".*?";',
+        f"export const EXTENSION_BUILD_ID = {json.dumps(build_id)};",
+        source,
+        count=1,
+    )
+
+
+def _extension_build_id(source: Path) -> str:
+    """由插件包全部内容派生的稳定构建标识。
+
+    对整个插件目录（排除 node_modules 等构建中间产物）做 sha256 前 8 位：任何
+    代码或资源变化都会改变 id，诚实回答「浏览器加载的还是不是刚准备的那一份」。
+    只对 manifest.json 取 hash 会在只改代码/资源、manifest 不变时给出相同的 id，
+    客户端就会把「加载了旧扩展」误报成「更新已生效」。
+
+    注意这个遍历会随目录规模变慢，调用方必须放进线程池（见 download_extension）。
+    """
+    import hashlib
+
+    digest = hashlib.sha256()
+    files: list[Path] = []
+    for path in sorted(source.rglob("*")):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(source)
+        if relative.parts and relative.parts[0] == "node_modules":
+            continue
+        files.append(path)
+    if not files:
+        return ""
+    for path in files:
+        digest.update(path.relative_to(source).as_posix().encode("utf-8"))
+        digest.update(b"\0")
+        with path.open("rb") as handle:
+            for block in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(block)
+        digest.update(b"\0")
+    return digest.hexdigest()[: _BUILD_ID_LEN]

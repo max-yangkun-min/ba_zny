@@ -18,8 +18,7 @@ from typing import Any, TypedDict
 from .socketio_bridge import BusinessSocket
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import Headers
 from starlette.websockets import WebSocket
@@ -194,6 +193,12 @@ PUBLISHED_APP_RECONCILE_INTERVAL_SECONDS = float(
 )
 APP_DEV_PORT_RECONCILE_INTERVAL_SECONDS = 60.0
 PAT_ENSURE_INTERVAL_SECONDS = 3600.0
+
+
+def _is_invalid_oauth_state_detail(detail: object) -> bool:
+    normalized = str(detail or "").strip().lower().replace("_", " ")
+    return normalized == "invalid state" or normalized.startswith("invalid state:")
+
 
 
 async def _shutdown_active_chats(engine: Any) -> None:
@@ -1041,6 +1046,34 @@ def create_app(
     )
     app.include_router(sio.router())
     app.state.session_route_proxy = SessionRouteProxy(get_session_service_route_store())
+
+    @app.exception_handler(HTTPException)
+    async def handle_http_exception(request: Request, exc: HTTPException) -> Response:
+        """让浏览器 OAuth 回调失败时显示可操作的中文页面。
+
+        blade-auth-client 的状态令牌只在一次登录流程内有效；用户刷新旧回调页、
+        服务重启或回调落到另一进程时会返回 ``Invalid state``。直接把 FastAPI
+        默认 JSON 展示给插件用户既不友好，也无法提示正确的恢复动作。
+        API 请求仍保持 JSON 语义，普通浏览器导航则返回中文重试页面。
+        """
+        # blade-auth-client 在不同版本中曾返回 ``Invalid state``、
+        # ``invalid_state`` 或带额外上下文的同类错误；这些都属于同一个
+        # 一次性 OAuth 回调失效场景，不能把内部英文原样泄露给用户。
+        if _is_invalid_oauth_state_detail(exc.detail):
+            accepts = request.headers.get("accept", "")
+            # 网关转发时可能会去掉 `/api/auth` 前缀，回调路径只要以
+            # `/callback` 结尾即可按浏览器页面处理。
+            is_oauth_callback = request.url.path.endswith("/callback")
+            if "text/html" in accepts or is_oauth_callback:
+                return HTMLResponse(
+                    """<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\">
+<title>登录状态已失效</title><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">
+<style>body{font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",sans-serif;background:#f7f8fa;color:#202124;display:grid;place-items:center;min-height:100vh;margin:0}.card{max-width:420px;margin:24px;padding:32px;border:1px solid #e5e7eb;border-radius:16px;background:#fff;box-shadow:0 8px 30px #00000012}h1{font-size:20px;margin:0 0 12px}p{line-height:1.7;color:#5f6368}a{display:inline-block;margin-top:12px;padding:10px 16px;border-radius:8px;background:#2563eb;color:#fff;text-decoration:none}</style>
+<main class=\"card\"><h1>登录状态已失效</h1><p>这次授权链接已经过期，或登录服务刚刚重启。请关闭此页面，在插件中重新点击“登录”，不要使用旧的回调页面。</p><a href=\"/\">返回首页</a></main></html>""",
+                    status_code=400,
+                )
+            return JSONResponse(status_code=400, content={"detail": "登录状态已失效，请重新登录"})
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail}, headers=exc.headers)
 
     @app.middleware("http")
     async def route_session_to_owner(request: Request, call_next):

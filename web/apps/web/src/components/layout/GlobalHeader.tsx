@@ -149,7 +149,7 @@ export function GlobalHeader() {
 
   return (
     <>
-      <header className="flex h-14 items-center justify-between border-b border-border bg-header-bg px-5">
+      <header className="relative flex h-14 items-center justify-between border-b border-[hsl(var(--border)/0.72)] bg-[hsl(var(--background)/0.84)] px-5 shadow-[0_1px_0_hsl(var(--background)/0.8),0_8px_24px_hsl(var(--background)/0.16)] backdrop-blur-xl before:pointer-events-none before:absolute before:inset-x-0 before:top-0 before:h-px before:bg-gradient-to-r before:from-transparent before:via-[hsl(var(--primary)/0.6)] before:to-transparent">
         <div className="flex items-center gap-2.5">
           {scene.id === "assistant" ? (
             <>

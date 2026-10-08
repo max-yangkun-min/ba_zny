@@ -1,0 +1,85 @@
+name: desktop-windows
+
+# Windows 桌面客户端构建：与 Web/镜像发布解耦，手动触发（或 PR 触达相关路径时
+# 只做构建验证）。正式发版走 release Skill 另行接，本 workflow 不挂 GitHub Release。
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'web/apps/desktop/**'
+      - 'web/pnpm-workspace.yaml'
+      - 'web/pnpm-lock.yaml'
+      - 'builtin/clis/blade-cli/**'
+      - '.github/workflows/desktop-windows.yml'
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: "24"
+
+jobs:
+  build-installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure private Go dependencies
+        uses: ./.github/actions/private-go
+        with:
+          ssh-private-key: ${{ secrets.BLADE_OAUTH_READ_SSH_KEY }}
+
+      - name: Install Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: builtin/clis/blade-cli/go.mod
+          cache-dependency-path: builtin/clis/blade-cli/go.sum
+
+      - name: Build daemon for windows/amd64
+        working-directory: builtin/clis/blade-cli
+        # windows-latest 默认用 pwsh，`VAR=... cmd` 的 bash 写法会报「不是 cmdlet」。
+        # 显式指定 bash，让 go build 走 sh 语义。
+        shell: bash
+        env:
+          cli_version: "desktop-${{ github.sha }}"
+        run: |
+          cli_ldflags="-s -w -X github.com/so2liu/blade-agent/cli/internal/cmd.Version=${cli_version} -X github.com/so2liu/blade-agent/cli/internal/daemon.Version=${cli_version} -X github.com/so2liu/blade-agent/cli/internal/cmd.Commit=${{ github.sha }} -X github.com/so2liu/blade-agent/cli/internal/daemon.Commit=${{ github.sha }}"
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "${cli_ldflags}" -o dist/blade.exe .
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          package_json_file: web/package.json
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Install dependencies
+        working-directory: web
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck desktop
+        working-directory: web
+        run: pnpm --filter @agent/desktop typecheck
+
+      - name: Test desktop
+        working-directory: web
+        run: pnpm --filter @agent/desktop test
+
+      - name: Build installer
+        working-directory: web/apps/desktop
+        env:
+          BLADE_DAEMON_BIN: ${{ github.workspace }}/builtin/clis/blade-cli/dist/blade.exe
+        run: pnpm run pack
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: blade-windows-x64
+          path: web/apps/desktop/release/*.exe
+          if-no-files-found: error

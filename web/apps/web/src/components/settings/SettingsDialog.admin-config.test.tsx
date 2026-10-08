@@ -5,6 +5,24 @@ import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+// 设置弹窗在桌面端经 desktop-bridge 拉到 bootstrap/ui-store 的系统主题监听，
+// jsdom 默认没有 matchMedia；这段要在任何 import 解析之前跑。
+vi.hoisted(() => {
+  if (typeof window !== "undefined" && !window.matchMedia) {
+    // biome-ignore lint/suspicious/noExplicitAny: 测试用的最小 stub，不需要完整类型
+    ;(window as any).matchMedia = (query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    })
+  }
+})
+
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   saveConfig: vi.fn(),
@@ -140,7 +158,7 @@ afterEach(() => {
 
 describe("普通设置的配置归属", () => {
   it("按普通用户能理解的归属展示设置目录", () => {
-    for (const label of ["偏好", "我的资料", "设备与连接", "环境变量", "API Keys", "关于"]) {
+    for (const label of ["偏好", "我的资料", "设备与连接", "环境变量", "API 密钥", "关于"]) {
       expect(findTab(label)).toBeDefined()
     }
 

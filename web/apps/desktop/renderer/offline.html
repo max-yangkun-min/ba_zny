@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>无法连接服务器</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+      }
+      body {
+        margin: 0;
+        font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+        background: #f5f5f7;
+        color: #1d1d1f;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 100vh;
+      }
+      @media (prefers-color-scheme: dark) {
+        body {
+          background: #1c1c1e;
+          color: #f5f5f7;
+        }
+      }
+      .card {
+        width: 100%;
+        max-width: 420px;
+        padding: 24px;
+        box-sizing: border-box;
+        text-align: center;
+      }
+      h1 {
+        font-size: 18px;
+        font-weight: 600;
+        margin: 0 0 8px;
+      }
+      .server {
+        font-size: 13px;
+        opacity: 0.6;
+        margin: 0 0 24px;
+        word-break: break-all;
+      }
+      .row {
+        display: flex;
+        gap: 8px;
+        justify-content: center;
+      }
+      button {
+        padding: 10px 16px;
+        font-size: 14px;
+        border: none;
+        border-radius: 8px;
+        cursor: pointer;
+        background: #0a84ff;
+        color: #fff;
+      }
+      button.secondary {
+        background: rgba(128, 128, 128, 0.2);
+        color: inherit;
+      }
+      p.hint {
+        font-size: 13px;
+        opacity: 0.7;
+        margin-top: 20px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <h1>无法连接服务器</h1>
+      <p class="server" id="serverUrl"></p>
+      <div class="row">
+        <button id="retry" type="button">重试</button>
+        <button id="settings" type="button" class="secondary">修改服务器地址</button>
+      </div>
+      <p class="hint">请检查网络连接，或修改服务器地址后重试。</p>
+    </div>
+    <script>
+      const retryBtn = document.getElementById("retry")
+      const settingsBtn = document.getElementById("settings")
+
+      async function init() {
+        const { url } = await window.desktop.getServer()
+        document.getElementById("serverUrl").textContent = url
+      }
+
+      retryBtn.addEventListener("click", async () => {
+        await window.desktop.retryLoad()
+      })
+
+      settingsBtn.addEventListener("click", async () => {
+        await window.desktop.openSettings()
+      })
+
+      init()
+    </script>
+  </body>
+</html>

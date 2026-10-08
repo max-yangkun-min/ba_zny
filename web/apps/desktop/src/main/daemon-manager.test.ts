@@ -1,0 +1,51 @@
+import { EventEmitter } from "node:events"
+import { beforeEach, describe, expect, it, vi } from "vitest"
+
+const mocks = vi.hoisted(() => ({ spawn: vi.fn() }))
+vi.mock("electron", () => ({ app: { getAppPath: () => "/desktop", getPath: () => "/profile" } }))
+vi.mock("node:fs", () => ({ existsSync: () => true, mkdirSync: vi.fn() }))
+vi.mock("node:child_process", () => ({ spawn: mocks.spawn }))
+import { DaemonManager } from "./daemon-manager"
+
+describe("managed daemon startup", () => {
+  beforeEach(() => mocks.spawn.mockReset())
+
+  it("keeps the client running and allows retry after a spawn error", async () => {
+    const failed = Object.assign(new EventEmitter(), { stderr: new EventEmitter(), pid: undefined })
+    const retry = Object.assign(new EventEmitter(), { stderr: new EventEmitter(), pid: 1234 })
+    mocks.spawn.mockReturnValueOnce(failed).mockReturnValueOnce(retry)
+    const manager = new DaemonManager()
+    await manager.connect("https://blade.example", { userId: "test", daemonKey: "test-key" })
+    expect(() => failed.emit("error", new Error("EACCES"))).not.toThrow()
+    expect(manager.getStatus()).toMatchObject({ state: "failed", pid: null })
+    await manager.reconnect()
+    expect(manager.getStatus()).toMatchObject({ state: "connecting", pid: 1234 })
+    failed.emit("exit", 1)
+    expect(manager.getStatus()).toMatchObject({ state: "connecting", pid: 1234 })
+  })
+
+  it("keeps a manual disconnect across refreshes and uses fresh credentials on explicit reconnect", async () => {
+    const events = new EventEmitter()
+    const child = Object.assign(events, {
+      stderr: new EventEmitter(), pid: 1234, killed: false,
+      kill() { this.killed = true; events.emit("exit", 0); return true },
+    })
+    mocks.spawn.mockReturnValue(child)
+    const manager = new DaemonManager()
+    const identity = { userId: "test", daemonKey: "old-key" }
+    await manager.connect("https://blade.example", identity)
+    await manager.disconnectManually()
+    await manager.connect("https://blade.example", identity)
+    await manager.disconnectForAuthChange()
+    await manager.connect("https://blade.example", { userId: "next", daemonKey: "new-key" })
+    expect(mocks.spawn).toHaveBeenCalledTimes(1)
+    expect(manager.getStatus()).toMatchObject({ state: "disconnected", pid: null })
+    const retry = Object.assign(new EventEmitter(), { stderr: new EventEmitter(), pid: 4321 })
+    mocks.spawn.mockReturnValue(retry)
+    await manager.reconnect()
+    expect(mocks.spawn).toHaveBeenCalledTimes(2)
+    expect(mocks.spawn.mock.calls[1][1]).toContain("new-key")
+    expect(manager.getStatus()).toMatchObject({ state: "connecting", pid: 4321 })
+  })
+
+})

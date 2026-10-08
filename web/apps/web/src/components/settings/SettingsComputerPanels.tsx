@@ -1,9 +1,21 @@
 import { userPreferencesApi } from "@/agent"
+import {
+  copyExtensionFolder,
+  extensionReadyState,
+  getBrowserExtensionConnection,
+  getExtensionStatus,
+  isDesktopClient,
+  openExtensionFolder,
+  openExtensionBrowser,
+  prepareExtensionPackage,
+} from "@/agent/lib/desktop-bridge"
 import { queryKeys } from "@/lib/query-keys"
 import { Button } from "@blade-hq/ui/composites/button"
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@blade-hq/ui/composites/dialog"
 import { useQuery } from "@tanstack/react-query"
 import { Loader2, MonitorX, RotateCcw, Settings } from "lucide-react"
+import { useEffect, useState } from "react"
+import { toast } from "sonner"
 
 // 「设备与连接」页里设置弹窗自己提供的部分：云电脑维护（重启 / 升级 / 重置及其确认框）
 // 和浏览器插件下载入口。电脑列表本身在 RuntimePanel。
@@ -308,8 +320,132 @@ export function ConnectionPanel() {
           <a href="/api/browser/extension.zip" download className="shrink-0 rounded-md border border-border px-3 py-1.5 text-xs">下载插件</a>
         </div>
         <div className="mt-2 text-xs leading-5 text-muted-foreground">
-          下载后解压，在 Chrome 打开 <code>chrome://extensions</code>，开启“开发者模式”，选择“加载已解压的扩展程序”，再在插件中填入本站地址和 API key。
+          下载后解压，在 Chrome 或 Edge 打开扩展管理页，开启“开发者模式”，选择“加载已解压的扩展程序”。插件会沿用当前服务器地址，首次使用时按插件页面提示登录。
         </div>
+      </div>
+      <DesktopExtensionPanel />
+    </div>
+  )
+}
+
+function DesktopExtensionPanel() {
+  const desktop = isDesktopClient()
+  const [status, setStatus] = useState<{ state: string; buildId?: string; detail?: string } | null>(null)
+  const [installing, setInstalling] = useState(false)
+  const [connection, setConnection] = useState<{
+    online: boolean
+    clients: Array<{ build_id?: string | null }>
+  } | null>(null)
+
+  useEffect(() => {
+    if (!desktop) return
+    void Promise.all([getExtensionStatus(), getBrowserExtensionConnection()]).then(([nextStatus, nextConnection]) => {
+      setStatus(nextStatus)
+      setConnection(nextConnection)
+    })
+    const timer = window.setInterval(() => {
+      void getExtensionStatus().then(setStatus).catch(() => setStatus(null))
+      void getBrowserExtensionConnection().then(setConnection).catch(() => setConnection(null))
+    }, 5000)
+    return () => window.clearInterval(timer)
+  }, [desktop])
+
+  if (!desktop) return null
+
+  // 仍需用户确认一次「加载已解压的扩展程序」，客户端无法代劳。
+  const install = async () => {
+    setInstalling(true)
+    try {
+      const nextStatus = await prepareExtensionPackage()
+      if (nextStatus) setStatus(nextStatus)
+      if (!nextStatus || nextStatus.state !== "prepared") {
+        throw new Error(nextStatus?.detail || "插件文件尚未准备完成，请重试")
+      }
+      toast.success("插件文件已准备，请按下方步骤加载")
+    } catch (error) {
+      setStatus(await getExtensionStatus())
+      toast.error(error instanceof Error ? error.message : "浏览器插件准备失败")
+    } finally {
+      setInstalling(false)
+    }
+  }
+
+  const preparing = installing || status?.state === "updating"
+  const readiness = extensionReadyState({
+    preparedBuildId: status?.buildId,
+    online: Boolean(connection?.online),
+    connectedBuildId: connection?.clients.find((client) => client.build_id === status?.buildId)?.build_id
+      ?? connection?.clients.find((client) => client.build_id)?.build_id
+      ?? null,
+  })
+  const readinessLabel = status?.state === "failed"
+    ? "更新失败"
+    : status?.state === "updating" || installing
+      ? "更新中"
+      : status?.state === "prepared"
+        ? readiness === "updated"
+          ? "更新已生效"
+          : readiness === "connected"
+            ? "插件已连接"
+            : "文件已准备"
+      : readiness === "updated"
+        ? "更新已生效"
+        : readiness === "connected"
+          ? "插件已连接"
+          : readiness === "prepared"
+            ? "文件已准备"
+            : "未准备"
+
+  return (
+    <div className="mt-3 rounded-lg border border-border bg-[hsl(var(--muted))/0.25] px-3 py-2">
+      <div className="flex items-center justify-between gap-2">
+        <div>
+          <div className="text-sm">桌面端浏览器插件</div>
+          <div className="mt-0.5 text-xs text-muted-foreground">
+            按下面三步加载插件，浏览器只需首次确认一次。
+          </div>
+        </div>
+        <span className="text-xs text-muted-foreground">{readinessLabel}</span>
+      </div>
+      {status?.detail ? <div className="mt-1 text-xs text-destructive">{status.detail}</div> : null}
+      <div className="mt-2 space-y-1.5 text-xs leading-5 text-muted-foreground">
+        <div className="rounded-md bg-background px-2 py-1.5">
+          <div className="font-medium text-foreground">1. 准备插件文件</div>
+          <div>点击“准备插件文件”，等待状态变为“文件已准备”。然后点击“打开目录”，或点击“复制目录”备用。</div>
+        </div>
+        <div className="rounded-md bg-background px-2 py-1.5">
+          <div className="font-medium text-foreground">2. 在浏览器加载插件</div>
+          <ol className="mt-1 list-decimal space-y-0.5 pl-4">
+            <li>点击下方“在 Chrome 中加载”或“在 Edge 中加载”，打开扩展管理页。客户端会复制插件目录，方便下一步选择。</li>
+            <li>在扩展管理页右上角找到“开发者模式”开关并开启。</li>
+            <li>点击页面左上角出现的“加载已解压的扩展程序”。</li>
+            <li>在文件夹选择窗口中选择上一步显示的实际目录，确认选择该目录本身（不要选择 Downloads 中的旧插件压缩包）。</li>
+          </ol>
+        </div>
+        <div className="rounded-md bg-background px-2 py-1.5">
+          <div className="font-medium text-foreground">3. 登录并完成验证</div>
+          <ol className="mt-1 list-decimal space-y-0.5 pl-4">
+            <li>在扩展卡片上确认 Blade Browser Agent 已启用。</li>
+            <li>点击浏览器工具栏中的 Blade 插件图标，在插件页面点击“登录”。</li>
+            <li>回到客户端，状态显示“插件已连接”后即可使用。</li>
+            <li>以后更新插件文件时，先点击“准备插件文件”，再回到扩展管理页，在 Blade 扩展卡片上点击“重新加载”；无需重新选择目录。</li>
+          </ol>
+        </div>
+      </div>
+      <div className="mt-2 flex flex-wrap gap-1.5">
+        <button type="button" onClick={() => void install()} disabled={preparing} className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50">
+          {preparing ? "准备中…" : "准备插件文件"}
+        </button>
+        {(["chrome", "edge"] as const).map((browser) => (
+          <button key={browser} type="button" disabled={preparing || !status?.buildId} onClick={() => void openExtensionBrowser(browser).catch((error) => toast.error(error instanceof Error ? error.message : "打开浏览器失败"))} className="rounded-md border border-border px-3 py-1.5 text-xs disabled:opacity-50">
+            在 {browser === "chrome" ? "Chrome" : "Edge"} 中加载
+          </button>
+        ))}
+        <button type="button" onClick={() => void copyExtensionFolder().then(() => toast.success("插件目录已复制")).catch(() => toast.error("复制目录失败"))} className="rounded-md border border-border px-3 py-1.5 text-xs">复制目录</button>
+        <button type="button" onClick={() => void openExtensionFolder().catch(() => toast.error("打开插件目录失败"))} className="rounded-md border border-border px-3 py-1.5 text-xs">打开目录</button>
+      </div>
+      <div className="mt-2 text-xs leading-5 text-muted-foreground">
+        切换服务器后，请在插件自己的设置中修改服务器地址并重新登录；客户端不会覆盖插件已经保存的服务器和登录状态。
       </div>
     </div>
   )

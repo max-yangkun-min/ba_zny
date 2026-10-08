@@ -78,7 +78,7 @@ const SETTINGS_TABS: ReadonlyArray<{ value: SettingsTab; label: string; icon: Lu
   { value: "profile", label: "我的资料", icon: UserRound },
   { value: "runtime", label: "设备与连接", icon: Monitor },
   { value: "env-buckets", label: "环境变量", icon: Variable },
-  { value: "api-keys", label: "API Keys", icon: KeyRound },
+  { value: "api-keys", label: "API 密钥", icon: KeyRound },
   { value: "advanced", label: "关于", icon: Wrench },
 ]
 

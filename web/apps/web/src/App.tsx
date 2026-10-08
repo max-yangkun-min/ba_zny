@@ -12,6 +12,7 @@ import { useQuery } from "@tanstack/react-query"
 import { useEffect, useMemo, } from "react"
 import { Redirect, Route, Switch, useLocation, useParams, useSearch } from "wouter"
 import { WeChatBrowserGuide } from "./components/browser-guard/WeChatBrowserGuide"
+import { DesktopTitleBar } from "./components/desktop/DesktopTitleBar"
 import { ChatRouteBridge } from "./components/layout/ChatRouteBridge"
 import { PageLoadingSkeleton } from "./components/layout/PageLoadingSkeleton"
 import { BrandingThemeProvider } from "./components/layout/BrandingThemeProvider"
@@ -164,6 +165,8 @@ export function App() {
       <ConnectorActionsProvider value={connectorActions}>
         {/* 挂在路由外层,分享页等所有入口都能提示换用 Chrome / Edge */}
         <WeChatBrowserGuide />
+        {/* 桌面客户端自绘标题栏：常驻 overlay，覆盖登录页/设置弹窗等无 GlobalHeader 的页面 */}
+        <DesktopTitleBar />
         {appReady ? (
           <RouteTransition loaders={routeLoaders}>
             <Switch>

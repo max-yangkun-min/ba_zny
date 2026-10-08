@@ -1592,3 +1592,29 @@ html[data-panel-resize-active] body::before {
     background-color: transparent;
   }
 }
+
+/* ------------------------------------------------------------ 桌面客户端标题栏 */
+
+/* 桌面客户端主窗口是 frame:false，自绘标题栏由 DesktopTitleBar 提供。这里只做
+   顶部留白：内容整体下移一条标题栏高度，避免 h-screen/min-h-screen 根容器顶到
+   标题栏底下。规则故意不放进 @layer，优先级高于 Tailwind v4 的 layered utility，
+   无需逐文件改写那 20+ 处 h-screen 根容器。 */
+:root {
+  --desktop-titlebar-height: 0px;
+}
+
+[data-desktop] {
+  --desktop-titlebar-height: 42px;
+}
+
+[data-desktop] #root {
+  margin-top: var(--desktop-titlebar-height);
+}
+
+[data-desktop] .h-screen {
+  height: calc(100vh - var(--desktop-titlebar-height));
+}
+
+[data-desktop] .min-h-screen {
+  min-height: calc(100vh - var(--desktop-titlebar-height));
+}

@@ -10,7 +10,7 @@
 
 import { sendSocketCommand } from "./dist/socket-command.js";
 import { assertControlAllowed, setControlPaused, runWithControl, drainControl, releaseControl } from "./src/bg/control.js";
-import { DEFAULT_BA_URL, EXTENSION_AUTH_CLIENT_ID, FEATURE_FLAGS } from "./config.js";
+import { DEFAULT_BA_URL, EXTENSION_AUTH_CLIENT_ID, EXTENSION_BUILD_ID, FEATURE_FLAGS } from "./config.js";
 import { TokenProvider, createExtensionBaClient } from "./ba-client.js";
 import { sleep, parseFrameRef, isControllableUrl } from "./src/bg/util.js";
 import { debuggerAttached, attachDebugger, detachDebugger, cdp } from "./src/bg/cdp.js";
@@ -72,6 +72,10 @@ let authedUser = null;
 let reconnectDelay = RECONNECT_MIN_MS;
 let heartbeatTimer = null;
 let reconnectTimer = null;
+// Chrome 可能同时从弹窗、侧栏或恢复流程触发登录。OAuth state 是一次性的，
+// 并发 launchWebAuthFlow 会让后返回的回调看起来像“Invalid state”。全局复用同一
+// 次登录请求，避免重复弹窗和互相覆盖状态。
+let loginInFlight = null;
 
 let bindings = {}; // tabId(number) -> sessionId(string)
 let groupAssistantContexts = {}; // groupId(number|string) -> { groupId, tabIds, activeTabId, url, title, openedAt, sessionId? }
@@ -169,6 +173,16 @@ chrome.tabGroups.onRemoved?.addListener((group) => {
 // ===== 配置与本地状态 =====
 
 async function loginWithBA() {
+  if (loginInFlight) return loginInFlight;
+  loginInFlight = loginWithBAOnce();
+  try {
+    return await loginInFlight;
+  } finally {
+    loginInFlight = null;
+  }
+}
+
+async function loginWithBAOnce() {
   authRefreshCoordinator.invalidate();
   const config = await getConfig();
   const redirectUri = chrome.identity.getRedirectURL("ba");
@@ -177,9 +191,28 @@ async function loginWithBA() {
   url.searchParams.set("redirect_uri", redirectUri);
   url.searchParams.set("client_id", EXTENSION_AUTH_CLIENT_ID);
   url.searchParams.set("state", state);
-  const redirectUrl = await launchWebAuthFlow({ url: url.toString(), interactive: true });
+  let redirectUrl;
+  try {
+    redirectUrl = await launchWebAuthFlow({ url: url.toString(), interactive: true });
+  } catch (error) {
+    const message = String(error?.message || error || "");
+    if (/Invalid state|登录状态已失效/i.test(message)) {
+      throw new Error("登录授权已失效，请关闭旧页面后重新点击“登录”");
+    }
+    if (/cancel|canceled|取消/i.test(message)) {
+      throw new Error("已取消登录");
+    }
+    throw new Error(`登录未完成：${message || "请稍后重试"}`);
+  }
   const returned = new URL(redirectUrl);
   const params = new URLSearchParams(returned.hash.replace(/^#/, "") || returned.search.replace(/^\?/, ""));
+  const returnedError = params.get("error") || params.get("detail");
+  if (returnedError) {
+    if (/Invalid state|登录状态已失效/i.test(returnedError)) {
+      throw new Error("登录授权已失效，请关闭旧页面后重新点击“登录”");
+    }
+    throw new Error(`登录未完成：${returnedError}`);
+  }
   if (params.get("state") !== state) {
     throw new Error("Blade Agent 授权状态校验失败");
   }
@@ -707,7 +740,7 @@ async function connect() {
   ws = socket;
 
   socket.onopen = () => {
-    socket.send(JSON.stringify({ type: "auth", token: config.apiKey, client_id: config.clientId }));
+    socket.send(JSON.stringify({ type: "auth", token: config.apiKey, client_id: config.clientId, build_id: EXTENSION_BUILD_ID }));
   };
 
   socket.onmessage = async (event) => {

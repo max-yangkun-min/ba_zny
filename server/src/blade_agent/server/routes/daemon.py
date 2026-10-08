@@ -72,6 +72,8 @@ class UpgradeCheckResponse(BaseModel):
     busy: bool = False
     busy_reason: str = ""
     writable: bool = True
+    #: 桌面客户端托管实例不原地自升级，改走客户端安装包。
+    managed: bool = False
     reason: str = ""
 
 
@@ -214,6 +216,21 @@ async def generate_key(
     except asyncio.CancelledError:
         key = await asyncio.shield(mutation)
     await registry.disconnect_user_daemons(user_id, reason="daemon key rotated")
+    return KeyResponse(key=key)
+
+
+@router.post("/key/ensure")
+async def ensure_key(
+    user_id: str = Depends(deps.get_current_user_id),
+    store: DaemonStore = Depends(deps.get_daemon_store),
+) -> KeyResponse:
+    """已有 key 原样返回，没有则补一个；绝不轮换、绝不踢下线。
+
+    桌面客户端每次身份确认后都要取 key 连本机，走 generate_key 会把用户其它
+    已连接机器全踢下线。这里只补缺口。DB 同步写挪进线程，保持与改前相同的
+    event loop 隔离。
+    """
+    key = await asyncio.to_thread(store.get_or_create_key, user_id)
     return KeyResponse(key=key)
 
 
@@ -844,7 +861,11 @@ async def check_upgrade(
         busy=bool(_busy_reason(probe)),
         busy_reason=_busy_reason(probe),
         writable=bool(probe.get("writable", True)),
+        managed=bool(probe.get("managed", False)),
     )
+    if response.managed:
+        response.reason = "这台电脑的连接程序由桌面客户端管理，请通过客户端安装包更新"
+        return response
     if available_checksum is None:
         response.reason = f"服务端没有为 {platform or '这个平台'} 构建连接程序"
         return response

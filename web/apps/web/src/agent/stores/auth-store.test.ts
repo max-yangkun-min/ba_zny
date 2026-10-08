@@ -4,10 +4,12 @@ import { QueryClient, QueryObserver } from "@tanstack/react-query"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { getActiveQueryClient } from "../lib/auth-query-cache"
 
-const { getMeApi, logoutApi, resetSessions } = vi.hoisted(() => ({
+const { getMeApi, logoutApi, resetSessions, disconnectMachine, connectMachine } = vi.hoisted(() => ({
   getMeApi: vi.fn(),
   logoutApi: vi.fn(),
   resetSessions: vi.fn(),
+  disconnectMachine: vi.fn(),
+  connectMachine: vi.fn(),
 }))
 
 vi.mock("../api/auth", () => ({
@@ -23,6 +25,11 @@ vi.mock("./session-store", () => ({
   useSessionStore: { getState: () => ({ reset: resetSessions }) },
 }))
 
+vi.mock("../lib/desktop-bridge", () => ({
+  connectMachineAfterAuth: connectMachine,
+  disconnectMachineForAuth: disconnectMachine,
+}))
+
 import { useAuthStore } from "./auth-store"
 
 describe("logout", () => {
@@ -36,6 +43,8 @@ describe("logout", () => {
     ;(globalThis as { __agentQueryClient?: QueryClient }).__agentQueryClient = queryClient
     logoutApi.mockReset()
     getMeApi.mockReset()
+    disconnectMachine.mockReset()
+    disconnectMachine.mockResolvedValue(undefined)
     logoutApi.mockImplementation(
       () =>
         new Promise((resolve) => {
@@ -64,6 +73,7 @@ describe("logout", () => {
     expect(queryClient.getQueryData(preferenceKey)).toBeUndefined()
     expect(queryClient.getQueryData(runtimeConfigKey)).toEqual({ gisMapUrl: "/map" })
 
+    await vi.waitFor(() => expect(logoutApi).toHaveBeenCalledOnce())
     resolveLogout({ logout_url: "" })
     await vi.waitFor(() => expect(useAuthStore.getState().user).toBeNull())
     expect(useAuthStore.getState().loggingOut).toBe(false)
@@ -120,7 +130,8 @@ describe("logout", () => {
   })
 
   it("旧 token 失效后仍能用当前 cookie 恢复身份", async () => {
-    getMeApi.mockRejectedValueOnce(new Error("old token expired"))
+    const { BladeApiError } = await import("@blade-hq/agent-client")
+    getMeApi.mockRejectedValueOnce(new BladeApiError(new Response(null, { status: 401 }), "expired"))
     getMeApi.mockResolvedValueOnce({
       token: "cookie-token", id: "user-b", username: "user-b", avatar_url: null,
     })
@@ -131,4 +142,40 @@ describe("logout", () => {
     expect(useAuthStore.getState().socketAuthToken).toBe("cookie-token")
     expect(useAuthStore.getState().loading).toBe(false)
   })
+})
+
+describe("登录状态确认", () => {
+  it("临时网络失败不清空已有身份", async () => {
+    disconnectMachine.mockReset()
+    getMeApi.mockReset()
+    useAuthStore.setState({ token: "token-a", user: { id: "user-a", username: "a", avatar_url: null } })
+    getMeApi.mockRejectedValue(new TypeError("network down"))
+    await useAuthStore.getState().checkAuth()
+    expect(useAuthStore.getState().token).toBe("token-a")
+    expect(useAuthStore.getState().user?.id).toBe("user-a")
+    expect(disconnectMachine).not.toHaveBeenCalled()
+  })
+
+  it("401 才清空身份并断开本机", async () => {
+    disconnectMachine.mockReset()
+    getMeApi.mockReset()
+    const { BladeApiError } = await import("@blade-hq/agent-client")
+    getMeApi.mockRejectedValue(new BladeApiError(new Response(null, { status: 401 }), "expired"))
+    useAuthStore.setState({ token: "token-a", user: { id: "user-a", username: "a", avatar_url: null } })
+    await useAuthStore.getState().checkAuth()
+    expect(useAuthStore.getState().token).toBeNull()
+    expect(disconnectMachine).toHaveBeenCalledOnce()
+  })
+
+  it.each(["checkAuth", "hydrateFromCookie"] as const)("%s binds the desktop request to the current auth epoch", async (action) => {
+    connectMachine.mockReset().mockResolvedValue(undefined)
+    getMeApi.mockResolvedValue({ id: "user-a", username: "a", avatar_url: null, token: "fresh-token" })
+    useAuthStore.setState({ token: action === "checkAuth" ? "token-a" : null, socketAuthToken: null, user: null, loggingOut: false, authEpoch: 100 })
+    await useAuthStore.getState()[action]()
+    const isCurrentIdentity = connectMachine.mock.calls[0][1] as () => boolean
+    expect(isCurrentIdentity()).toBe(true)
+    useAuthStore.setState({ authEpoch: useAuthStore.getState().authEpoch + 1 })
+    expect(isCurrentIdentity()).toBe(false)
+  })
+
 })

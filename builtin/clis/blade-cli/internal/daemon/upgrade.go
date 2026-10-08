@@ -42,6 +42,8 @@ type UpgradeProbe struct {
 	// Writable 为 false 说明二进制装在当前用户改不动的地方（系统目录、属于 root），
 	// 这时候必须明确失败，不能升级到一半。
 	Writable bool `json:"writable"`
+	// Managed 为 true 说明这是桌面客户端托管的实例，原地自升级被禁用。
+	Managed bool `json:"managed"`
 	// 手头正在进行的活。升级要重启进程，这些都会被打断。
 	RunningCommands  int `json:"running_commands"`
 	TerminalSessions int `json:"terminal_sessions"`
@@ -84,6 +86,7 @@ func (s *Server) Probe() UpgradeProbe {
 		Commit:   Commit,
 		Platform: runtime.GOOS + "-" + runtime.GOARCH,
 		Writable: pathWritable(exe),
+		Managed:  s.clientCfg.Managed,
 	}
 	if sum, err := fileChecksum(exe); err == nil {
 		probe.Checksum = sum

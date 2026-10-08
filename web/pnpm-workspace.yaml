@@ -8,3 +8,5 @@ packages:
 onlyBuiltDependencies:
   - '@biomejs/biome'
   - esbuild
+  - electron
+  - electron-winstaller

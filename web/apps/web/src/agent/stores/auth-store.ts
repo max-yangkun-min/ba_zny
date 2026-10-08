@@ -1,11 +1,17 @@
 import { create } from "zustand"
 import { createJSONStorage, persist } from "zustand/middleware"
 import * as authApi from "../api/auth"
+import { BladeApiError } from "@blade-hq/agent-client"
 import {
   clearAuthenticatedQueryCache,
   replaceAuthenticatedQueryClient,
 } from "../lib/auth-query-cache"
 import { agentSocket } from "../sockets/socket-state"
+import {
+  connectMachineAfterAuth,
+  disconnectMachineForAuth,
+  prepareExtensionPackage,
+} from "../lib/desktop-bridge"
 import { createClientActions, type ClientAwareState } from "./client-aware"
 import { useSessionStore } from "./session-store"
 
@@ -69,6 +75,31 @@ const authStorage = createJSONStorage<PersistedAuthState>(() => {
   }
 })
 
+let extensionPreparedFor: string | null = null
+
+function prepareExtensionAfterAuth(userId: string): void {
+  const origin = typeof window === "undefined" ? "unknown" : window.location.origin
+  const key = `${origin}:${userId}`
+  if (extensionPreparedFor === key || typeof prepareExtensionPackage !== "function") return
+  extensionPreparedFor = key
+  void prepareExtensionPackage().catch((error) => {
+    extensionPreparedFor = null
+    console.warn("Blade browser extension preparation failed", error)
+  })
+}
+
+function connectDesktopAfterAuth(get: () => AuthState, userId: string): void {
+  const epoch = get().authEpoch
+  void connectMachineAfterAuth(userId, () => {
+    const state = get()
+    return !state.loggingOut && state.authEpoch === epoch && state.user?.id === userId
+      && Boolean(state.token || state.socketAuthToken)
+  }).catch((error) => {
+    // Connection failure must not clear an already confirmed Web identity.
+    console.warn("Blade 本机连接失败", error)
+  })
+}
+
 function finishAuth(
   set: (partial: Partial<AuthState>) => void,
   get: () => AuthState,
@@ -84,6 +115,10 @@ function finishAuth(
     authEpoch: get().authEpoch + (get().user?.id === payload.user.id ? 0 : 1),
   })
   agentSocket?.reconnect()
+  // 桌面客户端：身份确认成功后自动连接本机。这里不根据持久化的 user 直接启动，
+  // 只在服务端确认（getMe 成功）之后才请求主进程连本机。
+  connectDesktopAfterAuth(get, payload.user.id)
+  prepareExtensionAfterAuth(payload.user.id)
 }
 
 function finishCookieHydration(
@@ -101,6 +136,9 @@ function finishCookieHydration(
     authEpoch: get().authEpoch + (get().user?.id === payload.user.id ? 0 : 1),
   })
   agentSocket?.reconnect()
+  // cookie/SSO 恢复同样只有确认成功后才连本机。
+  connectDesktopAfterAuth(get, payload.user.id)
+  prepareExtensionAfterAuth(payload.user.id)
 }
 
 function toUser(info: authApi.UserInfo): User {
@@ -113,7 +151,12 @@ function toUser(info: authApi.UserInfo): User {
   }
 }
 
+function isCredentialRejected(error: unknown): boolean {
+  return error instanceof BladeApiError && (error.status === 401 || error.status === 403)
+}
+
 function finishLocalLogout(set: (partial: Partial<AuthState>) => void) {
+  extensionPreparedFor = null
   set({ token: null, socketAuthToken: null, user: null, loading: false, error: null, loggingOut: false })
   // 旧 mutation 无法取消；更换 client 后，它们的回调只能写入已脱离 Provider 的旧缓存。
   replaceAuthenticatedQueryClient()
@@ -137,22 +180,38 @@ export const useAuthStore = create<AuthState>()(
         agentSocket?.disconnect()
         useSessionStore.getState().reset()
         clearAuthenticatedQueryCache()
-        // 先调后端清本地 session + 拿 OAuth logout URL，再跳转清 SSO cookie
-        // 不提前 set token=null，避免 LoginPage 渲染后自动跳 OAuth 和 logout 跳转竞争
-        void authApi
-          .logout()
-          .then(({ logout_url }) => {
+        // 桌面客户端：先尽力断开客户端自己托管的 daemon，再完成退出。
+        // 断开必须有超时，不能因为 daemon 卡死而让用户一直保持登录态。
+        void (async () => {
+          try {
+            await Promise.race([
+              disconnectMachineForAuth(),
+              new Promise<void>((resolve) => window.setTimeout(resolve, 5000)),
+            ])
+          } catch {
+            // 即使断开请求失败，也继续清理 Web 登录态；主进程退出时会再次回收。
+          }
+          let logoutUrl = ""
+          try {
+            // 先调用后端清本地 session，并取得 OAuth logout URL。
+            const result = await Promise.race([
+              authApi.logout(),
+              new Promise<{ logout_url?: string | null }>((resolve) =>
+                window.setTimeout(() => resolve({ logout_url: "" }), 8000),
+              ),
+            ])
+            logoutUrl = result.logout_url || ""
+          } catch {
+            // 网络异常时仍然必须清理本地 token、持久化身份和查询缓存。
+          } finally {
             finishLocalLogout(set)
-            if (logout_url) {
-              const redirect = encodeURIComponent(window.location.origin)
-              const sep = logout_url.includes("?") ? "&" : "?"
-              window.location.href = `${logout_url}${sep}redirect=${redirect}`
-            }
-          })
-          .catch(() => {
-            // 即使后端调用失败也要清本地状态
-            finishLocalLogout(set)
-          })
+          }
+          if (logoutUrl) {
+            const redirect = encodeURIComponent(window.location.origin)
+            const sep = logoutUrl.includes("?") ? "&" : "?"
+            window.location.href = `${logoutUrl}${sep}redirect=${redirect}`
+          }
+        })()
       },
 
       checkAuth: async () => {
@@ -163,10 +222,16 @@ export const useAuthStore = create<AuthState>()(
           const auth = await authApi.getMe()
           if (get().authEpoch !== epoch) return
           finishAuth(set, get, { token: auth.token, user: toUser(auth) })
-        } catch {
+        } catch (error) {
           if (get().loggingOut || get().authEpoch !== epoch) return
+          if (!isCredentialRejected(error)) {
+            set({ loading: false, error: "暂时无法确认登录状态，请检查网络后重试" })
+            return
+          }
           set({ token: null, socketAuthToken: null, user: null, error: null, authEpoch: get().authEpoch + 1 })
           useSessionStore.getState().reset()
+          // 凭据失效：停止使用旧身份，断开本机连接。
+          void disconnectMachineForAuth()
         }
       },
 
@@ -181,11 +246,16 @@ export const useAuthStore = create<AuthState>()(
             if (get().authEpoch !== epoch) return
             finishAuth(set, get, { token: auth.token, user: toUser(auth) })
             return
-          } catch {
+          } catch (error) {
             if (get().loggingOut || get().authEpoch !== epoch) return
+            if (!isCredentialRejected(error)) {
+              set({ loading: false, error: "暂时无法确认登录状态，请检查网络后重试" })
+              return
+            }
             set({ token: null, socketAuthToken: null, user: null, error: null, authEpoch: get().authEpoch + 1 })
             useSessionStore.getState().reset()
             epoch = get().authEpoch
+            void disconnectMachineForAuth()
           }
         }
 
@@ -193,8 +263,12 @@ export const useAuthStore = create<AuthState>()(
           const auth = await authApi.getMe()
           if (get().authEpoch !== epoch) return
           finishCookieHydration(set, get, { token: auth.token, user: toUser(auth) })
-        } catch {
+        } catch (error) {
           if (get().loggingOut || get().authEpoch !== epoch) return
+          if (!isCredentialRejected(error)) {
+            set({ loading: false, error: "暂时无法恢复登录状态，请检查网络后重试" })
+            return
+          }
           set({
             token: null,
             socketAuthToken: null,
@@ -204,6 +278,7 @@ export const useAuthStore = create<AuthState>()(
             authEpoch: get().authEpoch + 1,
           })
           useSessionStore.getState().reset()
+          void disconnectMachineForAuth()
         }
       },
     }),
