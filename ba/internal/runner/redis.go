@@ -480,6 +480,13 @@ func (h *RunHandle) Entries() ([]sessions.Entry, error) {
 	return h.writer.Entries()
 }
 
+func (h *RunHandle) History() (sessions.History, error) {
+	if h == nil || h.writer == nil {
+		return sessions.History{}, errors.New("session is not owned")
+	}
+	return h.writer.History()
+}
+
 func (h *RunHandle) Append(ctx context.Context, entry sessions.Entry) (sessions.Entry, error) {
 	if h == nil || h.writer == nil {
 		return sessions.Entry{}, errors.New("session is not owned")

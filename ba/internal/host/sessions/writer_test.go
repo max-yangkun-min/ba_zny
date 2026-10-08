@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -364,6 +365,107 @@ func TestWriterRejectsBrokenSequenceBeforeAppend(t *testing.T) {
 		if w, err := openTestWriter(root, nil); err == nil {
 			w.Close()
 			t.Fatalf("accepted broken sequence %s", data)
+		}
+	}
+}
+
+func TestWriterCachedHistoryTracksAppendsAndReplacement(t *testing.T) {
+	root := writerTestRoot(t)
+	path := filepath.Join(root, "session.jsonl")
+	initial := `{"kind":"message","id":"u1","activate_branch":true,"message":{"role":"user","content":"question"},"future":{"x":1}}`
+	if err := os.WriteFile(path, []byte("\n"+initial+"\n\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	w, err := openTestWriter(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	check := func() []Entry {
+		t.Helper()
+		got, err := w.Entries()
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := Read(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("cached history differs from file: got=%+v want=%+v", got, want)
+		}
+		return got
+	}
+	got := check()
+	got[0].Message[0] = 'x'
+	got[0].Extra["future"][0] = 'x'
+	got[0].rawKnown["kind"][0] = 'x'
+	*got[0].ActivateBranch = false
+	check()
+	if _, err := w.Append(context.Background(), Entry{Kind: "message", ID: "u2", ParentID: "u1", Message: json.RawMessage(`{"role":"assistant","content":"answer"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	if _, err := w.TruncateTo(context.Background(), "u1"); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	if _, err := w.Append(context.Background(), Entry{Kind: "message", ID: "u3", ParentID: "u1", Message: json.RawMessage(`{"role":"user","content":"again"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	held := root + "-held"
+	if err := os.Rename(root, held); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "session.jsonl"), []byte(`{"kind":"message","id":"other"}`+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path = filepath.Join(held, "session.jsonl")
+	check()
+}
+
+func TestWriterHistoryMaterializationKeepsRawCache(t *testing.T) {
+	root := writerTestRoot(t)
+	if err := os.Mkdir(filepath.Join(root, "tool-results"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	result := filepath.Join(root, "tool-results", "r.txt")
+	if err := os.WriteFile(result, []byte("first"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "session.jsonl"), []byte(`{"kind":"message","id":"tool","message":{"role":"tool","content":"__FILE__:r.txt"}}`+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	w, err := openTestWriter(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	for _, value := range []string{"first", "changed"} {
+		if err := os.WriteFile(result, []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+		history, err := w.History()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var message map[string]any
+		if err := json.Unmarshal(history.Entries[0].Message, &message); err != nil {
+			t.Fatal(err)
+		}
+		if message["content"] != value {
+			t.Fatalf("stale materialization: %v", message)
+		}
+		raw, err := w.Entries()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(raw[0].Message, []byte("__FILE__:r.txt")) {
+			t.Fatal("materialization polluted raw cache")
 		}
 	}
 }

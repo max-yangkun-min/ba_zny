@@ -616,7 +616,7 @@ func appendTaskInput(ctx context.Context, writer *sessions.Writer, workspace str
 				return nil, fmt.Errorf("%w: %v", ErrBackgroundPending, err)
 			}
 		}
-		history, err := sessions.ReadRootHistoryAt(workspace, task.SessionID)
+		history, err := writer.History()
 		if err != nil {
 			return nil, err
 		}
@@ -678,7 +678,7 @@ func (h *RunHandle) TakeBackgroundNotifications(ctx context.Context, workspace, 
 		pending = append(pending, task)
 	}
 	if len(completions) > 0 {
-		history, err := sessions.ReadRootHistoryAt(workspace, sessionID)
+		history, err := h.History()
 		if err != nil {
 			return nil, err
 		}

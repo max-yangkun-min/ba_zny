@@ -152,10 +152,8 @@ func (r *runState) drainInputs() (int, bool, error) {
 }
 
 func (r *runState) rehydrateAfterCompaction(compactTip string) error {
-	e := r.e
-
 	r.branchTip = compactTip
-	fresh, err := sessions.ReadRootHistoryAt(e.Workspace, r.lookup.SessionID)
+	fresh, err := r.handle.History()
 	if err != nil {
 		return err
 	}

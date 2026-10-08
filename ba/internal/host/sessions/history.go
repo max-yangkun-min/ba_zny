@@ -452,6 +452,10 @@ func ReadRootEntriesAfterAt(workspace, sessionID string, offset int64, line uint
 }
 
 func readRootEntriesAfter(open historyOpenFunc, offset int64, line uint64, identity string) ([]Entry, int64, uint64, string, error) {
+	return readRootEntriesAfterWithOptions(open, offset, line, identity, true)
+}
+
+func readRootEntriesAfterWithOptions(open historyOpenFunc, offset int64, line uint64, identity string, materialize bool) ([]Entry, int64, uint64, string, error) {
 	f, err := open("session.jsonl")
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, 0, 0, "", nil
@@ -500,8 +504,10 @@ func readRootEntriesAfter(open historyOpenFunc, offset int64, line uint64, ident
 			entries[i].LogSeq += line
 		}
 	}
-	if err := materializeExternalEntriesWithOpener(open, entries); err != nil {
-		return nil, 0, 0, "", err
+	if materialize {
+		if err := materializeExternalEntriesWithOpener(open, entries); err != nil {
+			return nil, 0, 0, "", err
+		}
 	}
 	return entries, offset + int64(lastEnd), line + lastLine, fileIdentity, nil
 }

@@ -27,26 +27,35 @@ func ActiveBusinessRun(history History) *Entry {
 	}
 	for i := len(history.Entries) - 1; i >= 0; i-- {
 		e := history.Entries[i]
-		if e.Kind != "run_start" || BusinessRunStatus(e) == "" {
+		if e.Kind != "run_start" {
 			continue
 		}
 		var rid string
-		var spec struct {
-			BranchTip string `json:"branch_tip"`
-		}
 		_ = json.Unmarshal(e.Extra["run_id"], &rid)
-		_ = json.Unmarshal(e.Extra["run_spec"], &spec)
-		if rid == "" || (spec.BranchTip != "" && !ids[spec.BranchTip]) {
+		if rid == "" {
 			continue
 		}
+		candidate := e
 		if end, ok := ended[rid]; ok {
 			if e.LogSeq <= selection || BusinessRunStatus(end) == "" {
 				continue
 			}
-			e = end
+			candidate = end
 		}
-		if latest == nil || e.LogSeq > latest.LogSeq {
-			return &e
+		// Older controls cannot replace the selected result. Their frozen spec
+		// can contain large prompts, so only decode a possible replacement.
+		if latest != nil && candidate.LogSeq <= latest.LogSeq {
+			continue
+		}
+		if BusinessRunStatus(e) == "" {
+			continue
+		}
+		var spec struct {
+			BranchTip string `json:"branch_tip"`
+		}
+		_ = json.Unmarshal(e.Extra["run_spec"], &spec)
+		if spec.BranchTip == "" || ids[spec.BranchTip] {
+			return &candidate
 		}
 	}
 	return latest

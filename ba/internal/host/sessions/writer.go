@@ -35,6 +35,10 @@ type Writer struct {
 	publish   Publisher
 	closed    bool
 	failed    bool
+	entries   []Entry
+	offset    int64
+	line      uint64
+	identity  string
 }
 
 // OpenWriter takes the session's sidecar lock for the writer's whole lifetime.
@@ -107,12 +111,14 @@ func (w *Writer) repairAndLoad() error {
 	}
 	lines := bytes.Split(b, []byte{'\n'})
 	var last uint64
+	var skipped uint64
 	for i, raw := range lines[:len(lines)-1] {
 		// Legacy entries use physical line numbers, including lines ReadFrom skips.
 		if seq := uint64(i + 1); seq > w.next {
 			w.next = seq
 		}
 		if len(bytes.TrimSpace(raw)) == 0 {
+			skipped++
 			continue
 		}
 		entries, e := ReadFrom(bytes.NewReader(append(bytes.Clone(raw), '\n')))
@@ -120,12 +126,17 @@ func (w *Writer) repairAndLoad() error {
 			return fmt.Errorf("history line %d is invalid: %w", i+1, errors.Join(e, ErrNonFinite))
 		}
 		if len(entries) == 0 {
+			skipped++
 			continue
 		}
 		entry := entries[0]
 		if entry.syntheticLogSeq {
 			entry.LogSeq = uint64(i + 1)
 		}
+		entry.physicalLine = uint64(i + 1)
+		entry.skippedLinesBefore = skipped
+		skipped = 0
+		w.entries = append(w.entries, entry)
 		if entry.LogSeq < uint64(i+1) {
 			return fmt.Errorf("history line %d has log_seq below its physical line number", i+1)
 		}
@@ -152,24 +163,98 @@ func (w *Writer) repairAndLoad() error {
 			}
 		}
 	}
-	return nil
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	w.identity, err = historyFileIdentity(f, info)
+	if len(w.entries) > 0 {
+		w.line = w.entries[len(w.entries)-1].physicalLine
+		for i := uint64(0); i < w.line; i++ {
+			w.offset += int64(bytes.IndexByte(b[w.offset:], '\n') + 1)
+		}
+	}
+	return err
 }
 
 func readAll(f *os.File) ([]byte, error) { return io.ReadAll(f) }
 
-// Entries reads through the same rooted directory held by this writer.
+// Entries reads appended records through the same rooted directory held by
+// this writer. Returned records are detached from the writer's raw cache.
 func (w *Writer) Entries() ([]Entry, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	return w.entriesLocked()
+}
+
+// History resolves external results without reopening a possibly replaced
+// session directory. Materialization never changes the raw writer cache.
+func (w *Writer) History() (History, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	entries, err := w.entriesLocked()
+	if err != nil {
+		return History{}, err
+	}
+	if err = materializeExternalEntriesWithOpener(w.root.Open, entries); err != nil {
+		return History{}, err
+	}
+	return HistoryFromEntries(entries), nil
+}
+
+func (w *Writer) entriesLocked() ([]Entry, error) {
 	if w.closed || w.failed {
 		return nil, os.ErrClosed
 	}
-	f, err := w.root.Open("session.jsonl")
+	entries, offset, line, identity, err := readRootEntriesAfterWithOptions(w.root.Open, w.offset, w.line, w.identity, false)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
-	return ReadFrom(f)
+	if identity == "" {
+		return nil, os.ErrNotExist
+	}
+	if identity != w.identity || offset < w.offset || line < w.line {
+		w.entries = nil
+	} else {
+		for i := range entries {
+			entries[i].physicalLine += w.line
+		}
+	}
+	w.entries = append(w.entries, entries...)
+	w.offset, w.line, w.identity = offset, line, identity
+	return cloneHistoryEntries(w.entries), nil
+}
+
+func cloneHistoryEntries(entries []Entry) []Entry {
+	out := make([]Entry, len(entries))
+	copy(out, entries)
+	for i := range out {
+		e := &out[i]
+		e.Message = bytes.Clone(e.Message)
+		if e.EntryIDs != nil {
+			e.EntryIDs = append([]string{}, e.EntryIDs...)
+		}
+		if e.ActivateBranch != nil {
+			value := *e.ActivateBranch
+			e.ActivateBranch = &value
+		}
+		if e.EnableThinking != nil {
+			value := *e.EnableThinking
+			e.EnableThinking = &value
+		}
+		clone := func(fields map[string]json.RawMessage) map[string]json.RawMessage {
+			if fields == nil {
+				return nil
+			}
+			out := make(map[string]json.RawMessage, len(fields))
+			for k, v := range fields {
+				out[k] = bytes.Clone(v)
+			}
+			return out
+		}
+		e.Extra, e.rawKnown = clone(e.Extra), clone(e.rawKnown)
+	}
+	return out
 }
 func (w *Writer) Append(ctx context.Context, entry Entry) (Entry, error) {
 	w.mu.Lock()
@@ -335,6 +420,9 @@ func (w *Writer) TruncateWithCommand(ctx context.Context, target, commandID stri
 	}
 	w.next++
 	w.epoch++
+	// The inode was atomically replaced. Rebuild through the same tail parser
+	// on the next read; no old branch records survive this replacement.
+	w.entries, w.offset, w.line, w.identity = nil, 0, 0, ""
 	entry := Entry{Kind: "truncate", LogSeq: w.next, TargetID: target, Extra: map[string]json.RawMessage{}}
 	if commandID != "" {
 		entry.Extra["command_id"], _ = json.Marshal(commandID)
@@ -356,6 +444,7 @@ func (w *Writer) Close() error {
 		return nil
 	}
 	w.closed = true
+	w.entries = nil
 	a := w.lock.Close()
 	b := w.root.Close()
 	return errors.Join(a, b)

@@ -141,7 +141,7 @@ func (r *runState) resumeOrPause() (bool, error) {
 			}
 			return true, err
 		}
-		r.history, err = sessions.ReadRootHistoryAt(e.Workspace, r.lookup.SessionID)
+		r.history, err = r.handle.History()
 		if err != nil {
 			return true, err
 		}

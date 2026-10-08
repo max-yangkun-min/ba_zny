@@ -526,7 +526,7 @@ func TestInlineArchiveStillOverThresholdDoesNotClaimSuccess(t *testing.T) {
 	}
 }
 
-type rejectingCompactionWriter struct{}
+type rejectingCompactionWriter struct{ *sessions.Writer }
 
 func (rejectingCompactionWriter) Append(context.Context, sessions.Entry) (sessions.Entry, error) {
 	return sessions.Entry{}, errors.New("append failed")
@@ -559,15 +559,13 @@ func TestFailedInlineArchiveTerminatesTransientStart(t *testing.T) {
 		}
 		parent = item.id
 	}
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
-	}
+	defer writer.Close()
 	redisServer := miniredis.RunT(t)
 	queue := runner.Redis{Client: redis.NewClient(&redis.Options{Addr: redisServer.Addr()})}
 	defer queue.Client.Close()
 	_, err = Run(ctx, workspace, "s1", parent, "auto", serverapi.RunSpec{CompactionRatio: 0.75,
 		Provider: serverapi.Provider{ContextWindow: 5000}, ArtifactsDir: t.TempDir(), ArtifactsDisplay: ".agent/artifacts"},
-		serverapi.Credential{}, &summaryModel{}, rejectingCompactionWriter{}, queue)
+		serverapi.Credential{}, &summaryModel{}, rejectingCompactionWriter{writer}, queue)
 	if err == nil {
 		t.Fatal("inline append unexpectedly succeeded")
 	}

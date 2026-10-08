@@ -194,7 +194,7 @@ func (r *runState) admit() error {
 	}
 	r.started = true
 	r.handle.PrepareInput = r.prepareInput
-	r.history, err = sessions.ReadRootHistoryAt(e.Workspace, r.lookup.SessionID)
+	r.history, err = r.handle.History()
 	if err != nil {
 		return err
 	}
@@ -216,7 +216,7 @@ func (r *runState) admit() error {
 		if err := applyStartTransition(r.ctx, r.handle, e.Server, &r.lookup, &r.spec); err != nil {
 			return err
 		}
-		r.history, err = sessions.ReadRootHistoryAt(e.Workspace, r.lookup.SessionID)
+		r.history, err = r.handle.History()
 		if err != nil {
 			return err
 		}

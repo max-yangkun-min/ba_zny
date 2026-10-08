@@ -35,6 +35,7 @@ type Model interface {
 
 type Writer interface {
 	Append(context.Context, sessions.Entry) (sessions.Entry, error)
+	History() (sessions.History, error)
 }
 
 type item struct {
@@ -139,7 +140,7 @@ func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 	if spec.CompactionRatio <= 0 || spec.CompactionRatio >= 1 {
 		return "", ErrSkipped
 	}
-	history, err := sessions.ReadRootHistoryAt(workspace, sessionID)
+	history, err := writer.History()
 	if err != nil {
 		return "", err
 	}
