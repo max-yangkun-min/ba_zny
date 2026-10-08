@@ -217,7 +217,7 @@ export function resolveCollapsedContent({
   return decodeCollapsedContent(dataRawAttribute) || extractText(children).trim()
 }
 
-function CodeBlockPre({ children, ...props }: PreProps) {
+export function CodeBlockPre({ children, ...props }: PreProps) {
   const preRef = useRef<HTMLPreElement>(null)
   const [copied, setCopied] = useState(false)
 

@@ -97,6 +97,9 @@ interface HomeInputProps {
   isAppDevMode?: boolean
   onClearAppDevMode?: () => void
   lite?: boolean
+  fixedTopicId?: string
+  insertion?: { text?: string; asset?: TopicAssetRef } | null
+  onInsertionConsumed?: () => void
 }
 
 type FileAttachment = {
@@ -168,6 +171,9 @@ export function HomeInput({
   isAppDevMode = false,
   onClearAppDevMode,
   lite = false,
+  fixedTopicId,
+  insertion,
+  onInsertionConsumed,
 }: HomeInputProps) {
   const [uncontrolledValue, setUncontrolledValue] = useState("")
   const [attachments, setAttachments] = useState<HomeAttachment[]>([])
@@ -175,8 +181,8 @@ export function HomeInput({
   const [isPlanningMode, setIsPlanningMode] = useState(false)
   const client = useBladeClient()
   const [selectedTopicId, setSelectedTopicId] = useState("")
-  const topicId = isAppDevMode ? "" : selectedTopicId
-  const topics = useQuery({ queryKey: ["chat-groups"], refetchOnWindowFocus: true, queryFn: () => client.chatGroups.list(), enabled: !isAppDevMode })
+  const topicId = isAppDevMode ? "" : (fixedTopicId ?? selectedTopicId)
+  const topics = useQuery({ queryKey: ["chat-groups"], refetchOnWindowFocus: true, queryFn: () => client.chatGroups.list(), enabled: !isAppDevMode && fixedTopicId === undefined })
   const getTopicSuggestions = useEffectEvent((query: string) => getTopicAssetSuggestionItems(client, topicId, query))
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [uploadProgress, setUploadProgress] = useState<number | null>(null)
@@ -631,6 +637,23 @@ export function HomeInput({
     }
   }, [editor, isControlled, value])
 
+  const consumedInsertion = useRef<typeof insertion>(null)
+  useEffect(() => {
+    if (!editor || !insertion || consumedInsertion.current === insertion) return
+    consumedInsertion.current = insertion
+    if (insertion.asset && collectTopicAssetMentions(editor.getJSON()).some((ref) => ref.topic_id === insertion.asset?.topic_id && ref.path === insertion.asset?.path)) {
+      editor.commands.focus("end")
+      onInsertionConsumed?.()
+      return
+    }
+    const content = insertion.asset
+      ? [{ type: "topicAssetMention", attrs: insertion.asset }, { type: "text", text: " " }]
+      : [{ type: "paragraph", content: [{ type: "text", text: insertion.text || "" }] }]
+    editor.chain().focus("end").insertContent(content).run()
+    onInsertionConsumed?.()
+  }, [editor, insertion, onInsertionConsumed])
+
+  // `?kb=<id>` 预填：blade-os「用智能助手问这个」会带着库 id 跳过来，输入框开门就
   // 摆好「@库名」药丸。只有带参数时才拉列表；列表里没有就强制刷新一次（可能是刚
   // 建/刚分享的库还在一分钟缓存外），再没有就放弃。按参数值记账，参数变了会重来。
   // 必须放在上面「受控 value 同步」effect 之后：同一轮 commit 里先插药丸再跑同步，
@@ -834,7 +857,7 @@ export function HomeInput({
           </div>
         )}
 
-        {!isAppDevMode ? <div className="mb-2 flex items-center gap-2 text-xs text-muted-foreground">
+        {!isAppDevMode && fixedTopicId === undefined ? <div className="mb-2 flex items-center gap-2 text-xs text-muted-foreground">
           <label htmlFor="home-topic-select">主题</label>
           <select id="home-topic-select" aria-label="选择主题" value={selectedTopicId} disabled={isSubmitting || topics.isLoading} onChange={(event) => setSelectedTopicId(event.target.value)} className="max-w-60 rounded-md border border-border bg-background px-2 py-1 text-foreground">
             <option value="">不关联主题</option>

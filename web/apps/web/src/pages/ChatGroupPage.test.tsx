@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
-import { act } from "react"
+import { act, useEffect } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-const mocks = vi.hoisted(() => ({ listChatGroups: vi.fn(), listSessionsPaginated: vi.fn(), listAssets: vi.fn(), queue: vi.fn(), create: vi.fn(), navigate: vi.fn(), identity: { user: { id: "me" }, authEpoch: 1, loggingOut: false }, activeId: "own-two" }))
+const mocks = vi.hoisted(() => ({ listChatGroups: vi.fn(), listSessionsPaginated: vi.fn(), listAssets: vi.fn(), queue: vi.fn(), create: vi.fn(), navigate: vi.fn(), insert: vi.fn(), identity: { user: { id: "me" }, authEpoch: 1, loggingOut: false }, activeId: "own-two" }))
 vi.mock("@/agent", () => ({
   chatGroupsApi: { listChatGroups: mocks.listChatGroups, listAssets: mocks.listAssets },
   sessionsApi: { listSessionsPaginated: mocks.listSessionsPaginated },
@@ -16,11 +16,16 @@ vi.mock("@/agent", () => ({
 vi.mock("wouter", () => ({ useLocation: () => ["/chat/groups/topic", mocks.navigate], useParams: () => ({ groupId: "topic" }) }))
 vi.mock("@blade-hq/agent-react", () => ({ MarkdownContent: ({ children }: { children: string }) => <p>{children}</p> }))
 vi.mock("@blade-hq/agent-react/rich-input", () => ({ queueTopicAssetReference: mocks.queue }))
-vi.mock("../components/home/use-create-session", () => ({ createSessionInGroup: mocks.create, createSessionInGroupAndEnter: vi.fn() }))
+vi.mock("../components/home/use-create-session", () => ({ useCreateSession: () => mocks.create, createSessionInGroupAndEnter: vi.fn() }))
 vi.mock("../components/home/HomeSessionItem", () => ({ HomeSessionItem: ({ session }: { session: { id: string } }) => <p>{session.id}</p> }))
 vi.mock("../components/chat-groups/TopicTasks", () => ({ TopicTasks: () => <p>共享任务</p> }))
 vi.mock("../components/chat-groups/TopicMembers", () => ({ TopicMembers: () => <p>协作者</p> }))
 vi.mock("../components/chat-groups/TopicAssets", () => ({ TopicAssets: ({ onOpen }: { onOpen: (asset: unknown) => void }) => <button type="button" onClick={() => onOpen({ path: "report.md" })}>打开资产</button>, TopicAssetPreview: ({ onReference }: { onReference: () => void }) => <button type="button" onClick={onReference}>在对话中引用</button> }))
+vi.mock("../components/home/HomeInput", () => ({ HomeInput: ({ insertion, onInsertionConsumed }: { insertion: unknown; onInsertionConsumed: () => void }) => {
+  useEffect(() => { if (insertion) { mocks.insert(insertion); onInsertionConsumed() } }, [insertion, onInsertionConsumed])
+  return <div>主题输入框</div>
+} }))
+vi.mock("../components/chat-groups/TopicAddToChat", () => ({ TopicAddToChat: ({ onAdd }: { onAdd: () => void }) => <button type="button" onClick={onAdd}>添加到对话</button> }))
 import { ChatGroupPage } from "./ChatGroupPage"
 
 let root: Root
@@ -65,34 +70,32 @@ describe("主题资产预览引用目标", () => {
     expect(lastSession.compareDocumentPosition(create) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
   })
 
-  it("从自己的主题会话列表选择当前会话并在导航前排入药丸", async () => {
+  it("资产添加到当前主题输入框，不打开旧会话或新建会话", async () => {
     await render()
     await click("打开资产")
     await click("在对话中引用")
-    expect(mocks.listSessionsPaginated).toHaveBeenLastCalledWith({ limit: 50, offset: 0, chat_group_id: "topic" })
-    expect(mocks.queue).toHaveBeenCalledWith("own-two", { topic_id: "topic", path: "report.md" })
-    expect(mocks.navigate).toHaveBeenCalledWith("/chat/own-two")
+    expect(mocks.insert).toHaveBeenCalledWith({ asset: { topic_id: "topic", path: "report.md" } })
+    expect(mocks.listSessionsPaginated).toHaveBeenCalledTimes(1)
+    expect(mocks.navigate).not.toHaveBeenCalled()
     expect(mocks.create).not.toHaveBeenCalled()
   })
-  it("没有自己的会话时新建自己的主题会话，不使用协作者的任务会话", async () => {
+  it("没有自己的会话时仍先插入引用，不使用协作者或提前创建会话", async () => {
     mocks.listSessionsPaginated.mockResolvedValue({ items: [], total: 0 })
     await render()
     await click("打开资产")
     await click("在对话中引用")
-    expect(mocks.create).toHaveBeenCalledWith("topic")
-    expect(mocks.queue).toHaveBeenCalledWith("new-own-session", { topic_id: "topic", path: "report.md" })
-    expect(mocks.navigate).toHaveBeenCalledWith("/chat/new-own-session")
-  })
-  it("请求途中账号变化时不把旧账号的会话和引用带到新账号", async () => {
-    await render()
-    await click("打开资产")
-    let resolve!: (value: unknown) => void
-    mocks.listSessionsPaginated.mockReturnValueOnce(new Promise((done) => { resolve = done }))
-    await click("在对话中引用")
-    mocks.identity = { user: { id: "other" }, authEpoch: 2, loggingOut: false }
-    await act(async () => { resolve({ items: sessions, total: 2 }) })
-    expect(mocks.queue).not.toHaveBeenCalled()
-    expect(mocks.navigate).not.toHaveBeenCalled()
+    expect(mocks.insert).toHaveBeenCalledWith({ asset: { topic_id: "topic", path: "report.md" } })
     expect(mocks.create).not.toHaveBeenCalled()
+    expect(mocks.navigate).not.toHaveBeenCalled()
+  })
+  it("介绍可直接加入输入草稿", async () => {
+    mocks.listChatGroups.mockResolvedValue([{ id: "topic", name: "测试主题", instructions: "共同完成这个主题", role: "owner", member_count: 3 }])
+    await render()
+    await click("添加到对话")
+    expect(mocks.insert).toHaveBeenCalledWith({ text: "共同完成这个主题" })
+    const mainColumn = container.querySelector('section[aria-label="我的对话"]')!.parentElement!
+    expect(mainColumn.textContent).toContain("主题输入框")
+    expect(mainColumn.textContent).not.toContain("共享任务")
+    expect(container.querySelector("aside")?.textContent).toContain("共享任务")
   })
 })

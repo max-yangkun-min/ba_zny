@@ -6,12 +6,11 @@ import {
   reconcileSidebarSessionPage,
   sessionsApi,
   useAuthStore,
-  useSessionStore,
   type SessionInfo,
 } from "@/agent"
+import type { TopicAssetRef } from "@blade-hq/agent-client"
 import type { ChatGroupAsset } from "@blade-hq/agent-client/internal"
 import { MarkdownContent } from "@blade-hq/agent-react"
-import { queueTopicAssetReference } from "@blade-hq/agent-react/rich-input"
 import { Button } from "@blade-hq/ui/composites/button"
 import {
   Dialog,
@@ -29,11 +28,13 @@ import {
 } from "@blade-hq/ui/composites/dropdown-menu"
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Folder, Loader2, LogOut, MessageSquarePlus, MoreHorizontal, Pencil, Trash2 } from "lucide-react"
-import { useState } from "react"
+import { useCallback, useState } from "react"
 import { toast } from "sonner"
 import { useLocation, useParams } from "wouter"
 import { TopicAssets, TopicAssetPreview } from "../components/chat-groups/TopicAssets"
 import { TopicMembers } from "../components/chat-groups/TopicMembers"
+import { HomeInput } from "../components/home/HomeInput"
+import { TopicAddToChat } from "../components/chat-groups/TopicAddToChat"
 import { TopicTasks } from "../components/chat-groups/TopicTasks"
 import {
   topicAssetsKey,
@@ -42,7 +43,7 @@ import {
   topicRoleName,
 } from "../components/chat-groups/topic-utils"
 import { HomeSessionItem } from "../components/home/HomeSessionItem"
-import { createSessionInGroup, createSessionInGroupAndEnter } from "../components/home/use-create-session"
+import { useCreateSession, createSessionInGroupAndEnter } from "../components/home/use-create-session"
 
 export function ChatGroupPage() {
   const { groupId = "" } = useParams<{ groupId: string }>()
@@ -95,7 +96,11 @@ function ChatGroupContent({ groupId }: { groupId: string }) {
   const [leaving, setLeaving] = useState(false)
   const [creating, setCreating] = useState(false)
   const [selectedAsset, setSelectedAsset] = useState<ChatGroupAsset | null>(null)
-  const [referencing, setReferencing] = useState(false)
+  const createSession = useCreateSession()
+  const [insertion, setInsertion] = useState<{ text?: string; asset?: TopicAssetRef } | null>(null)
+  const consumeInsertion = useCallback(() => setInsertion(null), [])
+  const addText = (text: string) => setInsertion({ text })
+  const addAsset = (asset: ChatGroupAsset) => setInsertion({ asset: { topic_id: groupId, path: asset.path } })
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null)
   const [titleDraft, setTitleDraft] = useState("")
   const [titleSavingId, setTitleSavingId] = useState<string | null>(null)
@@ -165,35 +170,6 @@ function ChatGroupContent({ groupId }: { groupId: string }) {
       setCreating(false)
     }
   }
-  async function referenceAsset() {
-    if (!preview || referencing) return
-    setReferencing(true)
-    const startedPath = window.location.pathname
-    const identity = useAuthStore.getState()
-    const stillCurrent = () => {
-      const current = useAuthStore.getState()
-      return current.user?.id === identity.user?.id && current.authEpoch === identity.authEpoch && !current.loggingOut
-    }
-    try {
-      // Only the owner's list is consulted; collaborator task sessions are never targets.
-      const ownPage = await sessionsApi.listSessionsPaginated({
-        limit: 50,
-        offset: 0,
-        chat_group_id: groupId,
-      })
-      if (!stillCurrent()) return
-      const activeId = useSessionStore.getState().activeSessionId
-      const recent = ownPage.items.find((session) => session.id === activeId) ?? ownPage.items[0]
-      const sessionId = recent?.id ?? (await createSessionInGroup(groupId))
-      if (!sessionId || !stillCurrent() || window.location.pathname !== startedPath) return
-      queueTopicAssetReference(sessionId, { topic_id: groupId, path: preview.path })
-      navigate(`/chat/${sessionId}`)
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "打开对话失败，请重试")
-    } finally {
-      setReferencing(false)
-    }
-  }
   async function saveSessionTitle(session: SessionInfo) {
     if (titleSavingId) return
     setTitleSavingId(session.id)
@@ -244,9 +220,9 @@ function ChatGroupContent({ groupId }: { groupId: string }) {
     <>
       <main className="h-full min-w-0 flex-1 overflow-y-auto bg-background p-4 md:p-6 xl:p-8">
         <div
-          className={`mx-auto grid w-full gap-6 ${preview ? "max-w-[1600px] xl:grid-cols-[minmax(0,1fr)_18rem_minmax(20rem,1fr)]" : "max-w-6xl lg:grid-cols-[minmax(0,1fr)_20rem]"}`}
+          className={`mx-auto grid min-h-full w-full gap-6 ${preview ? "max-w-[1600px] xl:grid-cols-[minmax(0,1fr)_18rem_minmax(20rem,1fr)]" : "max-w-6xl lg:grid-cols-[minmax(0,1fr)_20rem]"}`}
         >
-          <div className="min-w-0 space-y-8">
+          <div className="flex min-w-0 flex-col gap-8">
             <header className="flex items-center gap-3">
               <span className="grid size-10 shrink-0 place-items-center rounded-xl border border-border bg-card">
                 <Folder size={20} />
@@ -334,7 +310,8 @@ function ChatGroupContent({ groupId }: { groupId: string }) {
                 </DropdownMenuContent>
               </DropdownMenu>
             </header>
-            <section className="space-y-3" aria-label="主题介绍">
+            <section className="hover-row space-y-3 [--hover-row-surface:hsl(var(--background))]" aria-label="主题介绍">
+              {group.instructions && !editingIntro ? <TopicAddToChat onAdd={() => addText(group.instructions!)} /> : null}
               <h2 className="text-base font-semibold">介绍</h2>
               {canEdit && editingIntro ? (
                 <div className="space-y-2">
@@ -403,12 +380,8 @@ function ChatGroupContent({ groupId }: { groupId: string }) {
                 </div>
               ) : null}
             </section>
-            <TopicTasks groupId={groupId} memberRole={group.role} />
-          </div>
-          <aside className="min-w-0 space-y-5">
-            <TopicMembers groupId={groupId} memberRole={group.role} memberCount={group.member_count} />
-            <section className="space-y-3 rounded-xl border border-border bg-card p-4" aria-label="我的对话">
-              <h2 className="font-semibold">我的对话</h2>
+            <section className="flex-1 space-y-3 rounded-xl border border-border bg-card p-4" aria-label="我的对话">
+              <h2 className="font-semibold">#{group.name}的会话</h2>
               <p className="text-xs text-muted-foreground">只有你能看到这里的对话</p>
               {sessionsQuery.isPending ? (
                 <Loader2 className="animate-spin" size={16} />
@@ -450,6 +423,7 @@ function ChatGroupContent({ groupId }: { groupId: string }) {
                       }}
                       currentGroupId={groupId}
                       onMove={(target) => moveSession(session, target)}
+                      onReference={() => addText(`${session.intent?.trim() || "新会话"} (/chat/${session.id})`)}
                     />
                   ))}
                   {sessionsQuery.hasNextPage ? (
@@ -474,11 +448,20 @@ function ChatGroupContent({ groupId }: { groupId: string }) {
                 在本主题下新建对话
               </Button>
             </section>
+            <div className="sticky bottom-0 z-10 bg-background pt-4">
+              <HomeInput fixedTopicId={groupId} insertion={insertion} onInsertionConsumed={consumeInsertion}
+                onSend={(text, attachments, isPlanningMode, isAppDevMode, model, thinkingEnabled, reasoningLevel, onUploadProgress, extras) => createSession({ text, attachments, isPlanningMode, isAppDevMode, model, thinkingEnabled, reasoningLevel, onUploadProgress, ...extras, chatGroupId: groupId })} />
+            </div>
+          </div>
+          <aside className="min-w-0 space-y-5">
+            <TopicMembers groupId={groupId} memberRole={group.role} memberCount={group.member_count} />
+            <TopicTasks groupId={groupId} memberRole={group.role} onReference={(task) => addText(`#${task.number} ${task.title}\n${task.description || ""}`.trim())} />
             <TopicAssets
               groupId={groupId}
               memberRole={group.role}
               selectedPath={preview?.path ?? null}
               onOpen={setSelectedAsset}
+              onReference={addAsset}
             />
           </aside>
           {preview ? (
@@ -487,8 +470,9 @@ function ChatGroupContent({ groupId }: { groupId: string }) {
               groupId={groupId}
               asset={preview}
               onClose={() => setSelectedAsset(null)}
-              onReference={() => void referenceAsset()}
-              referencing={referencing}
+              onReference={() => addAsset(preview)}
+              onReferenceText={addText}
+              referencing={false}
             />
           ) : null}
         </div>

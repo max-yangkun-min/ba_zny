@@ -121,3 +121,5 @@ export { BackgroundWakeNotice } from "./components/BackgroundWakeNotice"
 
 export { TopicAssetSubmitDialog, useTopicAssetSubmissionAccess } from "./components/TopicAssetSubmitDialog"
 export type { TopicAssetSubmitDialogProps } from "./components/TopicAssetSubmitDialog"
+
+export { CodeBlockPre } from "./chat/markdown/MarkdownContent"

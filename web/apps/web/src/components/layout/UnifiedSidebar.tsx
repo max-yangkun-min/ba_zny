@@ -26,6 +26,7 @@ import {
   Search,
   ShieldCheck,
   Folder,
+  FolderOpen,
 } from "lucide-react"
 import { useNavEntries } from "@/lib/nav-tabs"
 import { useEffect, useMemo, useState, type ReactNode } from "react"
@@ -151,7 +152,7 @@ function GroupSidebarItem({ group, expanded, onToggle, onDropSession, creatingGr
           aria-label={`${expanded ? "收起" : "展开"}主题 ${group.name}，并查看主题详情`}
           className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-1 text-left hover:bg-sidebar-item-active"
         >
-          <Folder size={15} className="shrink-0" />
+          {expanded ? <FolderOpen size={15} className="shrink-0" /> : <Folder size={15} className="shrink-0" />}
           <span className="min-w-0 flex-1 truncate">{group.name}</span>
           <span className="shrink-0 pr-1 text-[11px] text-muted-foreground">{group.member_count} 人</span>
         </button>
@@ -304,7 +305,6 @@ export function UnifiedSidebar({
       if (view.display === "time") return buckets
       const pinned = buckets.filter((group) => group.key === "pinned")
       const recent = buckets.filter((group) => group.key !== "pinned").flatMap((group) => group.sessions)
-        .filter((session) => view.display !== "groups" || !session.chat_group_id)
       return [...pinned, ...(recent.length ? [{ key: "recent", label: view.display === "groups" ? "最近" : "", sessions: recent }] : [])]
     },
     [sessions, view.display],
@@ -445,7 +445,7 @@ export function UnifiedSidebar({
   const conversationList = (
       <section className="group/history flex min-h-0 flex-1 flex-col">
         <div className="flex h-9 shrink-0 items-center justify-between px-2 text-[14px] font-medium text-sidebar-foreground">
-          <span>我的会话</span>
+          <span>最近</span>
           {isVisible ? <SidebarViewMenu view={view} onChange={updateView}
             allExpanded={chatGroups.length > 0 && chatGroups.every((group) => expandedGroupIds.has(group.id))}
             onToggleGroups={() => setExpandedGroupIds(chatGroups.every((group) => expandedGroupIds.has(group.id)) ? new Set() : new Set(chatGroups.map((group) => group.id)))}
@@ -499,7 +499,7 @@ export function UnifiedSidebar({
             <div className="space-y-2">
               {visibleSessionCount === 0 ? (
                 <div className={`px-2 py-2 text-muted-foreground ${SIDEBAR_PRIMARY_TEXT_CLASS}`}>
-                  {view.display === "groups" ? "暂无未关联主题会话" : "当前筛选下暂无会话"}
+                  {view.display === "groups" ? "暂无会话" : "当前筛选下暂无会话"}
                 </div>
               ) : (
                 <>
@@ -524,7 +524,7 @@ export function UnifiedSidebar({
               ) : null}
             </div>
           ) : (
-            <div className={`px-2 py-2 text-muted-foreground ${SIDEBAR_PRIMARY_TEXT_CLASS}`}>{view.display === "groups" ? "暂无未关联主题会话" : "当前筛选下暂无会话"}</div>
+            <div className={`px-2 py-2 text-muted-foreground ${SIDEBAR_PRIMARY_TEXT_CLASS}`}>{view.display === "groups" ? "暂无会话" : "当前筛选下暂无会话"}</div>
           )}
         </div>
       </section>

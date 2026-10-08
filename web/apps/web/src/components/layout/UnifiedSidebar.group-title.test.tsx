@@ -255,15 +255,15 @@ it("统一列表过滤 SDK 并在不同显示方式中保留主题与置顶会�
   ]
   await renderSidebar()
   const ids = () => [...host!.querySelectorAll("[data-session-id]")].map((node) => node.getAttribute("data-session-id"))
-  expect(ids()).toEqual(["pin", "recent"])
+  expect(ids()).toEqual(["pin", "group-ui", "recent"])
   await act(async () => {
     groupTitleButton("BA 开发")?.click()
     await new Promise((resolve) => setTimeout(resolve, 0))
   })
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
-  expect(ids()).toEqual(["pin", "group-ui", "recent"])
+  expect(ids()).toEqual(["pin", "group-ui", "group-ui", "recent"])
   act(() => useSidebarViewStore.getState().update("user-1", { showSdk: true }))
-  expect(ids()).toEqual(["pin", "group-ui", "group-sdk", "recent", "sdk"])
+  expect(ids()).toEqual(["pin", "group-ui", "group-sdk", "group-ui", "group-sdk", "recent", "sdk"])
   act(() => useSidebarViewStore.getState().update("user-1", { display: "flat" }))
   expect(ids()).toEqual(["pin", "group-ui", "group-sdk", "recent", "sdk"])
   expect(groupTitleButton("BA 开发")).toBeUndefined()

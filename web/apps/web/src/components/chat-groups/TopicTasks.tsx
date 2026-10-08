@@ -30,7 +30,10 @@ import {
   topicTasksKey,
 } from "./topic-utils"
 
-export function TopicTasks({ groupId, memberRole }: { groupId: string; memberRole: ChatGroupRole }) {
+import { HoverRowActions } from "../common/HoverRowActions"
+import { TopicAddButton } from "./TopicAddToChat"
+
+export function TopicTasks({ groupId, memberRole, onReference }: { groupId: string; memberRole: ChatGroupRole; onReference?: (task: ChatGroupTask) => void }) {
   const queryClient = useQueryClient()
   const tasks = useQuery({
     queryKey: topicTasksKey(groupId),
@@ -83,11 +86,18 @@ export function TopicTasks({ groupId, memberRole }: { groupId: string; memberRol
           </Button>
         </div>
       ) : tasks.data.length ? (
-        <ul className="divide-y divide-border rounded-xl border border-border bg-card">
+        <ul className="divide-y divide-border rounded-xl border border-border bg-card [--hover-row-surface:hsl(var(--card))]">
           {sortTopicTasks(tasks.data).map((task) => {
             const pending = change.isPending && change.variables.task.id === task.id
             return (
-              <li key={task.id} className="flex items-start gap-3 p-4">
+              <li key={task.id} className="hover-row flex items-start gap-3 p-3">
+                {onReference || canEdit ? <HoverRowActions className="pr-2">
+                  {onReference ? <TopicAddButton onAdd={() => onReference(task)} /> : null}
+                  {canEdit ? <>
+                    <Button aria-label={`编辑任务 ${task.title}`} title="编辑任务" disabled={change.isPending} onClick={() => setEditing(task)} className="rounded p-1.5 text-muted-foreground hover:bg-accent"><Pencil size={14} /></Button>
+                    <Button aria-label={`删除任务 ${task.title}`} title="删除任务" disabled={change.isPending} onClick={() => setDeleting(task)} className="rounded p-1.5 text-muted-foreground hover:bg-accent"><Trash2 size={14} /></Button>
+                  </> : null}
+                </HoverRowActions> : null}
                 <div className="mt-1 grid size-5 shrink-0 place-items-center">
                   {pending ? (
                     <Loader2 size={16} className="animate-spin" aria-label="更新任务中" />
@@ -145,28 +155,6 @@ export function TopicTasks({ groupId, memberRole }: { groupId: string; memberRol
                 </div>
                 <div className="flex shrink-0 flex-col items-end gap-2">
                   <span className="text-xs text-muted-foreground">{taskStatusName[task.status]}</span>
-                  {canEdit ? (
-                    <div className="flex gap-1">
-                      <Button
-                        aria-label={`编辑任务 ${task.title}`}
-                        title="编辑任务"
-                        disabled={change.isPending}
-                        onClick={() => setEditing(task)}
-                        className="rounded p-1.5 text-muted-foreground hover:bg-accent"
-                      >
-                        <Pencil size={14} />
-                      </Button>
-                      <Button
-                        aria-label={`删除任务 ${task.title}`}
-                        title="删除任务"
-                        disabled={change.isPending}
-                        onClick={() => setDeleting(task)}
-                        className="rounded p-1.5 text-muted-foreground hover:bg-accent"
-                      >
-                        <Trash2 size={14} />
-                      </Button>
-                    </div>
-                  ) : null}
                 </div>
               </li>
             )

@@ -1,7 +1,7 @@
 import type { Editor } from "@tiptap/react"
 // @vitest-environment jsdom
 
-import { act, useState } from "react"
+import { act, type ComponentProps, useState } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { MODEL_LOADING_SEND_HINT } from "@blade-hq/agent-react/rich-input"
@@ -75,6 +75,14 @@ let container: HTMLDivElement
 let root: Root
 
 beforeEach(() => {
+  // jsdom does not implement text range measurements used by Tiptap's focus scroll.
+  const createRange = document.createRange.bind(document)
+  vi.spyOn(document, "createRange").mockImplementation(() => {
+    const range = createRange()
+    range.getClientRects = () => ({ length: 0, item: () => null, [Symbol.iterator]: () => [][Symbol.iterator]() })
+    range.getBoundingClientRect = () => new DOMRect()
+    return range
+  })
   window.sessionStorage.clear()
   modelState.loading = false
   vi.spyOn(testClient.chatGroups, "list").mockResolvedValue([{ id: "g1", name: "季度计划", instructions: "", created_at: "", updated_at: "", session_count: 0, member_count: 1, role: "viewer", initiator: "ui", workspace_path: "" }])
@@ -91,18 +99,18 @@ afterEach(() => {
 
 type OnSend = (text: string, ...rest: unknown[]) => Promise<undefined>
 
-function ControlledInput({ onSend }: { onSend: OnSend }) {
+function ControlledInput({ onSend, ...props }: { onSend: OnSend } & Partial<Omit<ComponentProps<typeof HomeInput>, "onSend">>) {
   const [value, setValue] = useState("帮我整理本周的报销单")
-  return <HomeInput onSend={onSend} value={value} onValueChange={setValue} />
+  return <HomeInput onSend={onSend} value={value} onValueChange={setValue} {...props} />
 }
 
-async function renderInput(onSend: OnSend) {
+async function renderInput(onSend: OnSend, props: Partial<Omit<ComponentProps<typeof HomeInput>, "onSend">> = {}) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   await act(async () => {
     root.render(
       <BladeClientProvider>
         <QueryClientProvider client={queryClient}>
-          <ControlledInput onSend={onSend} />
+          <ControlledInput onSend={onSend} {...props} />
         </QueryClientProvider>
       </BladeClientProvider>,
     )
@@ -167,6 +175,25 @@ it("the home composer sends selected topic pills once and allows removing them",
   act(() => editor.commands.setContent({ type: "doc", content: [{ type: "paragraph", content: [{ type: "topicAssetMention", attrs: ref }] }] }))
   act(() => editor.commands.deleteRange({ from: 1, to: 2 }))
   expect(element.querySelector(".topic-asset-mention-pill")).toBeNull()
+})
+
+it("主题页插入资产时保留草稿和原药丸，固定主题发送且不重复插入", async () => {
+  const onSend = vi.fn<OnSend>(async () => undefined)
+  const ref = { topic_id: "g1", path: "报告.md" }
+  const consume = vi.fn()
+  const element = await renderInput(onSend, { fixedTopicId: "g1", insertion: { asset: ref }, onInsertionConsumed: consume })
+  expect(container.querySelector('[aria-label="选择主题"]')).toBeNull()
+  expect(element.textContent).toContain("帮我整理本周的报销单")
+  expect(element.querySelectorAll(".topic-asset-mention-pill")).toHaveLength(1)
+  expect(consume).toHaveBeenCalledTimes(1)
+  await renderInput(onSend, { fixedTopicId: "g1", insertion: { asset: ref }, onInsertionConsumed: consume })
+  expect(element.querySelectorAll(".topic-asset-mention-pill")).toHaveLength(1)
+  await renderInput(onSend, { fixedTopicId: "g1", insertion: { text: "请检查这段内容" }, onInsertionConsumed: consume })
+  expect(element.textContent).toContain("帮我整理本周的报销单")
+  expect(element.textContent).toContain("请检查这段内容")
+  expect(element.querySelectorAll(".topic-asset-mention-pill")).toHaveLength(1)
+  await pressEnter(element)
+  expect(onSend.mock.calls[0]?.[8]).toMatchObject({ chatGroupId: "g1", topicAssetRefs: [ref] })
 })
 
 it("home @ queries the shared fixed sources and retains mixed candidate identities", async () => {

@@ -1,5 +1,9 @@
+import { TopicTextPreview } from "./TopicTextPreview"
+import { HoverRowActions } from "../common/HoverRowActions"
+import { TopicAddButton, TopicAddToChat } from "./TopicAddToChat"
 import { chatGroupsApi } from "@/agent"
 import type { ChatGroupAsset, ChatGroupRole } from "@blade-hq/agent-client/internal"
+import { CodeBlockPre } from "@blade-hq/agent-react/internal"
 import { MarkdownContent } from "@blade-hq/agent-react"
 import { Button } from "@blade-hq/ui/composites/button"
 import {
@@ -26,7 +30,7 @@ import {
   Upload,
   X,
 } from "lucide-react"
-import { useEffect, useRef, useState, type FormEvent } from "react"
+import { createContext, useContext, useEffect, useRef, useState, type FormEvent } from "react"
 import { toast } from "sonner"
 import {
   buildTopicAssetTree,
@@ -51,10 +55,12 @@ export function TopicAssets({
   memberRole,
   selectedPath,
   onOpen,
+  onReference,
 }: {
   groupId: string
   memberRole: ChatGroupRole
   selectedPath: string | null
+  onReference?: (asset: ChatGroupAsset) => void
   onOpen: (asset: ChatGroupAsset) => void
 }) {
   const queryClient = useQueryClient()
@@ -88,7 +94,7 @@ export function TopicAssets({
     return nodes.map((node) => (
       <li key={node.path}>
         <div
-          className={`flex min-w-0 items-center gap-1 rounded-md py-1 ${selectedPath === node.path ? "bg-accent" : "hover:bg-accent"}`}
+          className={`hover-row flex min-w-0 items-center gap-1 rounded-md py-1 ${selectedPath === node.path ? "bg-accent" : "hover:bg-accent"}`}
           style={{ paddingLeft: depth * 12 }}
         >
           <button
@@ -128,13 +134,15 @@ export function TopicAssets({
                 <AssetIcon path={node.path} />
               </span>
             )}
-            <span className="min-w-0 flex-1 truncate" title={node.path}>
+            <span className="min-w-0 truncate" title={node.path}>
               {node.name}
             </span>
             {node.isDirectory ? (
-              <span className="shrink-0 text-[11px] text-muted-foreground">{node.fileCount}</span>
+              <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">{node.fileCount}</span>
             ) : null}
           </button>
+          {(!node.isDirectory && node.asset && onReference) || (canEdit && (!node.isDirectory || node.fileCount === 0)) ? <HoverRowActions className="gap-1 pr-1">
+          {node.asset && !node.isDirectory && onReference ? <TopicAddButton onAdd={() => onReference(node.asset!)} /> : null}
           {canEdit && (!node.isDirectory || node.fileCount === 0) ? (
             <Button
               className="shrink-0 rounded p-1.5 text-muted-foreground hover:text-destructive"
@@ -146,6 +154,7 @@ export function TopicAssets({
               <Trash2 size={13} />
             </Button>
           ) : null}
+          </HoverRowActions> : null}
         </div>
         {node.isDirectory && expanded.has(node.path) ? (
           node.children.length ? (
@@ -163,7 +172,7 @@ export function TopicAssets({
     ))
   }
   return (
-    <section className="space-y-3 rounded-xl border border-border bg-card p-4" aria-label="主题资产">
+    <section className="space-y-3 rounded-xl border border-border bg-card p-4" aria-label="主题资产" style={{ "--hover-row-surface": "hsl(var(--card))" } as React.CSSProperties}>
       <div className="flex items-center justify-between gap-2">
         <h2 className="flex items-center gap-2 font-semibold">
           <FolderOpen size={17} />
@@ -407,12 +416,14 @@ export function TopicAssetPreview({
   onClose,
   onReference,
   referencing,
+  onReferenceText,
 }: {
   groupId: string
   asset: ChatGroupAsset
   onClose: () => void
   onReference: () => void
   referencing: boolean
+  onReferenceText?: (text: string) => void
 }) {
   const [loaded, setLoaded] = useState<{ url: string | null; text: string | null; truncated: boolean } | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -507,7 +518,7 @@ export function TopicAssetPreview({
         <div className="flex flex-wrap gap-2">
           <Button className={topicButtonClass} disabled={referencing || Boolean(error)} onClick={onReference}>
             {referencing ? <Loader2 size={14} className="animate-spin" /> : <MessageSquarePlus size={14} />}
-            在对话中引用
+            添加到对话
           </Button>
           {loaded?.url ? (
             <a href={loaded.url} download={asset.path.split("/").pop()} className={topicButtonClass}>
@@ -536,9 +547,22 @@ export function TopicAssetPreview({
             加载预览中…
           </p>
         ) : markdown ? (
-          <MarkdownContent>{loaded.text ?? ""}</MarkdownContent>
+          <div className="[--hover-row-surface:hsl(var(--card))]">
+            <MarkdownContent components={onReferenceText ? {
+              p: ({ children }) => <PreviewBlock onReference={onReferenceText}><p>{children}</p></PreviewBlock>,
+              h1: ({ children }) => <PreviewBlock onReference={onReferenceText}><h1>{children}</h1></PreviewBlock>,
+              h2: ({ children }) => <PreviewBlock onReference={onReferenceText}><h2>{children}</h2></PreviewBlock>,
+              h3: ({ children }) => <PreviewBlock onReference={onReferenceText}><h3>{children}</h3></PreviewBlock>,
+              h4: ({ children, ...props }) => <PreviewBlock onReference={onReferenceText}><h4 {...props}>{children}</h4></PreviewBlock>,
+              h5: ({ children, ...props }) => <PreviewBlock onReference={onReferenceText}><h5 {...props}>{children}</h5></PreviewBlock>,
+              h6: ({ children, ...props }) => <PreviewBlock onReference={onReferenceText}><h6 {...props}>{children}</h6></PreviewBlock>,
+              li: ({ children, ...props }) => <li {...props} className="hover-row"><PreviewListItem onReference={onReferenceText}>{children}</PreviewListItem></li>,
+              pre: (props) => <PreviewBlock onReference={onReferenceText}><CodeBlockPre {...props} /></PreviewBlock>,
+              table: ({ children }) => <PreviewBlock onReference={onReferenceText}><table>{children}</table></PreviewBlock>,
+            } : undefined}>{loaded.text ?? ""}</MarkdownContent>
+          </div>
         ) : textFile ? (
-          <pre className="whitespace-pre-wrap break-words text-xs">{loaded.text}</pre>
+          <TopicTextPreview key={`${asset.path}:${asset.updated_at}`} text={loaded.text ?? ""} onReference={onReferenceText} />
         ) : image ? (
           <img
             src={loaded.url ?? undefined}
@@ -558,4 +582,22 @@ export function TopicAssetPreview({
       </div>
     </aside>
   )
+}
+
+const PreviewBlockContext = createContext(false)
+
+function PreviewBlock({ children, onReference }: { children: React.ReactNode; onReference: (text: string) => void }) {
+  const nested = useContext(PreviewBlockContext)
+  const content = useRef<HTMLDivElement>(null)
+  if (nested) return <>{children}</>
+  return <PreviewBlockContext.Provider value={true}><div className="hover-row"><div ref={content}>{children}</div><TopicAddToChat onAdd={() => {
+    const code = content.current?.querySelector("pre")
+    onReference((code || content.current)?.textContent || "")
+  }} /></div></PreviewBlockContext.Provider>
+}
+
+function PreviewListItem({ children, onReference }: { children: React.ReactNode; onReference: (text: string) => void }) {
+  const nested = useContext(PreviewBlockContext)
+  const content = useRef<HTMLDivElement>(null)
+  return <PreviewBlockContext.Provider value={true}><div ref={content} className="contents">{children}</div>{!nested ? <TopicAddToChat onAdd={() => onReference(content.current?.textContent || "")} /> : null}</PreviewBlockContext.Provider>
 }

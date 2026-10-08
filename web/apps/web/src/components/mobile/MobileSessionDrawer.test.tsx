@@ -50,7 +50,10 @@ vi.mock("@/agent", () => ({
     selector({ activeSessionId: null }),
   useSessionDetail: () => undefined,
   patchSessionCaches: vi.fn(),
-  sessionsApi: { listSessionsPaginated: async () => ({ items: [], total: 0 }) },
+  sessionsApi: { listSessionsPaginated: async (params: { chat_group_id?: string }) => ({ items: params.chat_group_id === "g1" ? [
+    { id: "topic-ui", intent: "主题 UI 会话", chat_group_id: "g1", initiator: "ui" },
+    { id: "topic-sdk", intent: "主题 SDK 会话", chat_group_id: "g1", initiator: "sdk" },
+  ] : [], total: params.chat_group_id === "g1" ? 2 : 0 }) },
   chatGroupsApi: { listChatGroups: async () => groups },
   reconcileSidebarSessionPage: (page: unknown) => page,
 }))
@@ -181,8 +184,14 @@ it("移动端文件夹沿用桌面的 SDK 显示偏好", async () => {
   await renderDrawer()
   expect(button("在主题 SDK 文件夹 中新建会话")).toBeUndefined()
   expect(button("在主题 BA 开发 中新建会话")).toBeDefined()
+  await act(async () => { button("展开主题 BA 开发")?.click(); await new Promise((resolve) => setTimeout(resolve, 0)) })
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+  expect(document.body.textContent).toContain("主题 UI 会话")
+  expect(document.body.textContent).not.toContain("主题 SDK 会话")
   act(() => useSidebarViewStore.getState().update("user-1", { showSdk: true }))
   expect(button("在主题 SDK 文件夹 中新建会话")).toBeDefined()
+  expect(document.body.textContent).toContain("主题 SDK 会话")
   act(() => useSidebarViewStore.getState().update("user-1", { showSdk: false }))
   expect(button("在主题 SDK 文件夹 中新建会话")).toBeUndefined()
+  expect(document.body.textContent).not.toContain("主题 SDK 会话")
 })

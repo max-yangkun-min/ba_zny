@@ -1,3 +1,4 @@
+import { TopicAddButton } from "../chat-groups/TopicAddToChat"
 import { HoverRowActions } from "@/components/common/HoverRowActions"
 import { SessionBranchesButton } from "@/agent/components/session/SessionBranchesButton"
 import { cn } from "@/lib/utils"
@@ -59,6 +60,7 @@ export interface HomeSessionItemProps {
   onConfirmDelete: (deleteWorkspace: boolean) => Promise<void>
   moveOptions?: { id: string; name: string }[]
   currentGroupId?: string | null
+  onReference?: () => void
   onMove?: (projectId: string | null) => Promise<void>
 }
 
@@ -79,7 +81,7 @@ export function HomeSessionItem({
   onSaveTitle,
   onTogglePin,
   onConfirmDelete,
-  moveOptions = [], currentGroupId = null, onMove,
+  moveOptions = [], currentGroupId = null, onMove, onReference,
 }: HomeSessionItemProps) {
   const [pinning, setPinning] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
@@ -255,6 +257,7 @@ export function HomeSessionItem({
           </div>
           {/* 操作条浮在标题上，不占据未悬停时的宽度。 */}
           <HoverRowActions className="gap-0.5 rounded-md" visible={pinning || deleteOpen}>
+            {onReference ? <TopicAddButton onAdd={onReference} /> : null}
             {session.viewer_role !== "viewer" ? <SessionBranchesButton session={session} sessionId={session.id} onCheckout={onNavigate} /> : null}
             {onMove ? <Popover open={moveOpen} onOpenChange={setMoveOpen}><PopoverTrigger asChild><button type="button" onClick={(event) => event.stopPropagation()} disabled={moving} className="rounded-md p-1 text-muted-foreground hover:bg-accent" aria-label="移动对话" title="移动对话"><FolderInput size={14} /></button></PopoverTrigger><PopoverContent align="end" sideOffset={6} className="w-48 p-1"><p className="px-2 py-1 text-xs text-muted-foreground">移动到主题</p>{currentGroupId ? <button type="button" className="w-full rounded px-2 py-1.5 text-left text-sm hover:bg-accent" onClick={async () => { setMoving(true); try { await onMove(null); setMoveOpen(false) } catch (error) { toast.error(`移动失败：${error instanceof Error ? error.message : "请稍后再试"}`) } finally { setMoving(false) } }}>移出主题</button> : null}{moveOptions.filter((item) => item.id !== currentGroupId).map((item) => <button key={item.id} type="button" className="w-full truncate rounded px-2 py-1.5 text-left text-sm hover:bg-accent" onClick={async () => { setMoving(true); try { await onMove(item.id); setMoveOpen(false) } catch (error) { toast.error(`移动失败：${error instanceof Error ? error.message : "请稍后再试"}`) } finally { setMoving(false) } }}>{item.name}</button>)}</PopoverContent></Popover> : null}
             <button
