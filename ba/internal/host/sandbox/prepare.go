@@ -45,9 +45,15 @@ func Prepare(ctx context.Context, spec Spec, user, session, workspace string, to
 	if err != nil {
 		return Binding{}, err
 	}
-	if c.Config.Labels["blade.host_id"] != spec.HostID || c.Config.Labels["blade.user_id"] != user || c.Config.Labels["blade.sandbox_type"] != "default" ||
+	if c.Config.Labels["blade.user_id"] != user || c.Config.Labels["blade.sandbox_type"] != "default" ||
 		c.Config.Labels["blade.persistent"] != fmt.Sprint(spec.Persistent) || (!spec.Persistent && c.Config.Labels["blade.session_id"] != session) {
 		return Binding{}, errors.New("沙盒身份与当前用户不一致")
+	}
+	if c.Config.Labels["blade.host_id"] != spec.HostID {
+		if c.Config.Labels["blade.host_id"] == "" {
+			return Binding{}, errors.New("旧运行环境缺少节点归属标识，无法安全复用；请联系管理员核验归属、保留数据后恢复，不要反复重试")
+		}
+		return Binding{}, errors.New("沙盒所属节点与当前服务不一致，请联系管理员核验运行环境归属")
 	}
 	for _, desired := range mounts {
 		found := false

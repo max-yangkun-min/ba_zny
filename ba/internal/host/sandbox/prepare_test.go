@@ -148,6 +148,67 @@ func TestPrepareRejectsDifferentTemporaryIdentity(t *testing.T) {
 			spec := Spec{Name: "batch", HostID: "host", Mounts: []Mount{{Source: root, Target: "/root"}}}
 			if _, err := Prepare(context.Background(), spec, "alice", "batch", root, func(string) (string, error) { t.Fatal("issued token for wrong container"); return "", nil }, func(context.Context, Binding, string) error { t.Fatal("probed wrong container"); return nil }); err == nil {
 				t.Fatal("adopted another identity")
+			} else if field == "blade.host_id" && !strings.Contains(err.Error(), "所属节点与当前服务不一致") {
+				t.Fatalf("wrong node was reported as a user mismatch: %v", err)
+			}
+		})
+	}
+}
+
+func TestPrepareRejectsMissingNodeWithoutChangingContainer(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		persistent bool
+		running    bool
+		different  string
+	}{
+		{name: "persistent_stopped", persistent: true},
+		{name: "persistent_running", persistent: true, running: true},
+		{name: "temporary_stopped"},
+		{name: "temporary_running", running: true},
+		{name: "other_user", persistent: true, different: "blade.user_id"},
+		{name: "other_type", persistent: true, different: "blade.sandbox_type"},
+		{name: "other_lifecycle", persistent: true, different: "blade.persistent"},
+		{name: "other_session", different: "blade.session_id"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			labels := map[string]string{"blade.user_id": "alice", "blade.sandbox_type": "default", "blade.persistent": fmt.Sprint(tc.persistent), "blade.session_id": "batch"}
+			if tc.different != "" {
+				labels[tc.different] = "different"
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "GET" {
+					t.Errorf("identity rejection changed Docker: %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(500)
+					return
+				}
+				if r.URL.Path != "/containers/fixture/json" {
+					// Host mount mapping probes whether this process itself is in Docker.
+					w.WriteHeader(404)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"Id": "container", "Config": map[string]any{"Labels": labels}, "State": map[string]bool{"Running": tc.running}})
+			}))
+			defer server.Close()
+			t.Setenv("DOCKER_HOST", strings.Replace(server.URL, "http://", "tcp://", 1))
+			t.Setenv("DOCKER_TLS_VERIFY", "")
+			spec := Spec{Name: "fixture", HostID: "host", Persistent: tc.persistent}
+			binding, err := Prepare(context.Background(), spec, "alice", "batch", root,
+				func(string) (string, error) { t.Fatal("issued token for unverified container"); return "", nil },
+				func(context.Context, Binding, string) error { t.Fatal("probed unverified container"); return nil })
+			if err == nil || binding != (Binding{}) {
+				t.Fatalf("adopted unverified container: %+v, %v", binding, err)
+			}
+			if tc.different != "" {
+				if err.Error() != "沙盒身份与当前用户不一致" {
+					t.Fatalf("missing node masked another identity mismatch: %v", err)
+				}
+			} else if !strings.Contains(err.Error(), "缺少节点归属标识") || !strings.Contains(err.Error(), "保留数据") {
+				t.Fatalf("missing recovery guidance: %v", err)
 			}
 		})
 	}
