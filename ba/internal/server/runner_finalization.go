@@ -20,7 +20,7 @@ import (
 // persisted in SQL. The internal runner service installs this transaction.
 func NewRunnerConsumer(db *sql.DB, workspace string, postgres bool) consumer.Consumer {
 	c := consumer.Consumer{DB: db, Workspace: workspace, Postgres: postgres}
-	c.ApplyTx = func(ctx context.Context, tx *sql.Tx, sid string, entry sessions.Entry) error {
+	c.ApplyTx = func(ctx context.Context, tx *sql.Tx, sid string, entry sessions.Entry, readMetadata func() (sessions.History, error)) error {
 		if entry.Kind == "step_start" {
 			var ids []int64
 			if raw := entry.Extra["memory_hit_ids"]; len(raw) > 0 {
@@ -73,7 +73,7 @@ func NewRunnerConsumer(db *sql.DB, workspace string, postgres bool) consumer.Con
 		if entry.Kind != "rewind_marker" && entry.Kind != "run_end" {
 			return nil
 		}
-		history, err := sessions.ReadRootMetadataAt(workspace, sid)
+		history, err := readMetadata()
 		if err != nil {
 			return err
 		}

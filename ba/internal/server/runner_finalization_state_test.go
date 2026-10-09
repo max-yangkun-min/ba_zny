@@ -283,8 +283,8 @@ func TestRunnerInitiatorAndMemoryHitsCommitOnlyWithConsumption(t *testing.T) {
 			}
 			writer.Close()
 			apply := c.ApplyTx
-			c.ApplyTx = func(ctx context.Context, tx *sql.Tx, sid string, entry sessions.Entry) error {
-				if err := apply(ctx, tx, sid, entry); err != nil {
+			c.ApplyTx = func(ctx context.Context, tx *sql.Tx, sid string, entry sessions.Entry, readMetadata func() (sessions.History, error)) error {
+				if err := apply(ctx, tx, sid, entry, readMetadata); err != nil {
 					return err
 				}
 				if entry.Kind == "step_start" {

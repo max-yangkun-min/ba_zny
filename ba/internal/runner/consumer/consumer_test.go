@@ -154,7 +154,7 @@ func TestConsumerRollsBackBusinessStateWithCursor(t *testing.T) {
 	}
 	appendRecord(t, w, "run_start", nil)
 	w.Close()
-	c.ApplyTx = func(context.Context, *sql.Tx, string, sessions.Entry) error {
+	c.ApplyTx = func(context.Context, *sql.Tx, string, sessions.Entry, func() (sessions.History, error)) error {
 		return errors.New("business update failed")
 	}
 	if err = c.Consume(ctx, "s1"); err == nil {
@@ -468,5 +468,51 @@ func TestConsumerIncrementalLegacyPhysicalLine(t *testing.T) {
 	}
 	if seq, err := c.ReadProgress(ctx, "s1"); err != nil || seq != 3 {
 		t.Fatalf("legacy cursor=%d err=%v", seq, err)
+	}
+}
+
+func TestMetadataSnapshotIsSharedWithinBatchAndRefreshedForNextBatch(t *testing.T) {
+	ctx := context.Background()
+	c, _ := fixture(t)
+	appendMessage := func(text string) {
+		t.Helper()
+		w, err := sessions.OpenWriter(c.Workspace, "s1", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		message, _ := json.Marshal(map[string]string{"role": "assistant", "content": text})
+		if _, err = w.Append(ctx, sessions.Entry{Kind: "message", Message: message}); err != nil {
+			t.Fatal(err)
+		}
+		if err = w.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	appendMessage("one")
+	appendMessage("two")
+	var lengths []int
+	c.ApplyTx = func(_ context.Context, _ *sql.Tx, _ string, _ sessions.Entry, readMetadata func() (sessions.History, error)) error {
+		history, err := readMetadata()
+		if err != nil {
+			return err
+		}
+		lengths = append(lengths, len(history.Entries))
+		if len(lengths) == 1 {
+			// A live append must not change the snapshot midway through catch-up.
+			appendMessage("three")
+		}
+		again, err := readMetadata()
+		if err == nil && len(again.Entries) != len(history.Entries) {
+			t.Fatalf("metadata was reopened within one batch: %d -> %d", len(history.Entries), len(again.Entries))
+		}
+		return err
+	}
+	for range 2 {
+		if err := c.Consume(ctx, "s1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(lengths) != 3 || lengths[0] != 2 || lengths[1] != 2 || lengths[2] != 3 {
+		t.Fatalf("metadata snapshots = %v, want [2 2 3]", lengths)
 	}
 }

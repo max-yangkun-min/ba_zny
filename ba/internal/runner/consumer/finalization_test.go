@@ -42,7 +42,7 @@ func TestFinalizationTransactionRecoveryAndWaiterExclusion(t *testing.T) {
 	c, _ := fixture(t)
 	ctx := context.Background()
 	endedRun(t, c, "r1")
-	c.ApplyTx = func(context.Context, *sql.Tx, string, sessions.Entry) error {
+	c.ApplyTx = func(context.Context, *sql.Tx, string, sessions.Entry, func() (sessions.History, error)) error {
 		return errors.New("crash before progress commit")
 	}
 	if err := c.Consume(ctx, "s1"); err == nil {

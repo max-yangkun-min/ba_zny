@@ -19,7 +19,7 @@ from fastapi.testclient import TestClient
 from auth_test_utils import get_current_auth_harness
 from blade_agent.host.runner_port import RunState
 from blade_agent.server.app import create_app
-from blade_agent.server.deps import get_chat_room_store, get_user_db
+from blade_agent.server.deps import get_agent_biz_role_store, get_chat_room_store, get_user_db
 from tests._helpers.chat_room import room_wake_model as room_wake_model
 
 
@@ -551,7 +551,7 @@ def test_candidates_only_list_your_own_agents(client: TestClient) -> None:
     room_id = _create_room(client, "alice")
     _add_user(client, room_id, "alice", "bob")
     mine = _make_agent("alice", "小财")
-    _make_agent("bob", "小法")
+    theirs = _make_agent("bob", "小法")
 
     items = client.get(
         f"/api/rooms/{room_id}/candidates/agents", headers=_auth("alice")
@@ -559,7 +559,9 @@ def test_candidates_only_list_your_own_agents(client: TestClient) -> None:
 
     # 通用助手人人可加，不算"自己名下的"；bob 的智能体不该出现。
     own = [c["agent_ref"] for c in items if c["agent_ref"] != "bladeai-general-assistant"]
-    assert own == [mine]
+    assert mine in own
+    assert theirs not in own
+    assert set(own) == {r.id for r in get_agent_biz_role_store().list_for_user("alice")}
 
 
 def test_adding_someone_elses_agent_is_refused(client: TestClient) -> None:

@@ -15,9 +15,9 @@ import (
 // terminal release. The existing queue tables remain the only business state.
 func WithRunnerQueueSettlement(c consumer.Consumer) consumer.Consumer {
 	apply := c.ApplyTx
-	c.ApplyTx = func(ctx context.Context, tx *sql.Tx, sid string, entry sessions.Entry) error {
+	c.ApplyTx = func(ctx context.Context, tx *sql.Tx, sid string, entry sessions.Entry, readMetadata func() (sessions.History, error)) error {
 		if apply != nil {
-			if err := apply(ctx, tx, sid, entry); err != nil {
+			if err := apply(ctx, tx, sid, entry, readMetadata); err != nil {
 				return err
 			}
 		}

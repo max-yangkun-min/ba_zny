@@ -77,6 +77,7 @@ from .deps import (
     init_deps,
     revoke_stale_mock_keys,
 )
+from . import prod_agent_roles
 from .routes import (
     admin_dashboard,
     admin_asr,
@@ -811,13 +812,9 @@ def create_app(
         mark_lifespan_stage("tokenizer_warmup")
 
         try:
-            user_ids = get_user_db().list_user_ids()
-            for user_id in user_ids:
-                prod_agents._sync_builtin_prod_agents_for_user(user_id)
-            if user_ids:
-                logger.info(
-                    "builtin prod agents sync finished for %d user(s)", len(user_ids)
-                )
+            # User role lists prepare builtin roles on demand.
+            # Startup only prepares the shared catalog, independent of user count.
+            await asyncio.to_thread(prod_agent_roles.prepare_builtin_solutions)
         except Exception:
             logger.warning(
                 "builtin prod agents sync at startup failed (non-fatal)", exc_info=True

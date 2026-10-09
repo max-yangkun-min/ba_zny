@@ -24,7 +24,7 @@ type Consumer struct {
 	DB        *sql.DB
 	Workspace string
 	Postgres  bool
-	ApplyTx   func(context.Context, *sql.Tx, string, sessions.Entry) error
+	ApplyTx   func(context.Context, *sql.Tx, string, sessions.Entry, func() (sessions.History, error)) error
 	RebuildTx func(context.Context, *sql.Tx, string, sessions.History) error
 	OnError   func(error)
 }
@@ -139,6 +139,18 @@ func (c Consumer) Consume(ctx context.Context, sid string) error {
 		}
 		current = int64(truncate) - 1
 	}
+	// One metadata snapshot for this transaction, shared by finalization and
+	// business projection. Catch-up can contain many old run ends.
+	var metadata sessions.History
+	var metadataErr error
+	metadataRead := false
+	readMetadata := func() (sessions.History, error) {
+		if !metadataRead {
+			metadata, metadataErr = sessions.ReadRootMetadataAt(c.Workspace, sid)
+			metadataRead = true
+		}
+		return metadata, metadataErr
+	}
 	for _, entry := range entries {
 		if entry.LogSeq <= uint64(current) {
 			continue
@@ -155,11 +167,11 @@ func (c Consumer) Consume(ctx context.Context, sid string) error {
 				return fmt.Errorf("%w: session %s expected %d got %d", ErrLogGap, sid, current+1, entry.LogSeq)
 			}
 		}
-		if err = c.apply(ctx, tx, sid, entry); err != nil {
+		if err = c.apply(ctx, tx, sid, entry, readMetadata); err != nil {
 			return err
 		}
 		if c.ApplyTx != nil {
-			if err = c.ApplyTx(ctx, tx, sid, entry); err != nil {
+			if err = c.ApplyTx(ctx, tx, sid, entry, readMetadata); err != nil {
 				return err
 			}
 		}
@@ -170,12 +182,12 @@ func (c Consumer) Consume(ctx context.Context, sid string) error {
 	}
 	return tx.Commit()
 }
-func (c Consumer) apply(ctx context.Context, tx *sql.Tx, sid string, e sessions.Entry) error {
+func (c Consumer) apply(ctx context.Context, tx *sql.Tx, sid string, e sessions.Entry, readMetadata func() (sessions.History, error)) error {
 	if err := c.applyState(ctx, tx, sid, e); err != nil {
 		return err
 	}
 	if e.Kind == "run_end" && sessions.BusinessRunStatus(e) != "" {
-		return c.enqueueFinalization(ctx, tx, sid, e)
+		return c.enqueueFinalization(ctx, tx, sid, e, readMetadata)
 	}
 	return nil
 }

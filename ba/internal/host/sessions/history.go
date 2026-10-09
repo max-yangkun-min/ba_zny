@@ -124,6 +124,14 @@ func (e *Entry) UnmarshalJSON(data []byte) error {
 		if !ok {
 			return nil
 		}
+		if name == "message" {
+			// The enclosing object already validated this raw JSON. Keep the
+			// two independent copies without decoding the largest field again.
+			e.Message = append(json.RawMessage(nil), raw...)
+			e.rawKnown[name] = append(json.RawMessage(nil), raw...)
+			delete(fields, name)
+			return nil
+		}
 		// Decode into a temporary value first: encoding/json may partially
 		// mutate slices/pointers before reporting a type error.
 		tmp := reflect.New(reflect.TypeOf(dst).Elem()).Interface()
@@ -724,12 +732,14 @@ func ReadFrom(r io.Reader) ([]Entry, error) {
 		}
 		var entry Entry
 		lineBytes := []byte(text)
-		if err := json.Unmarshal(lineBytes, &entry); err != nil {
+		// Entry's decoder validates the complete object itself. Calling it
+		// directly avoids encoding/json scanning the same large line twice.
+		if err := entry.UnmarshalJSON(lineBytes); err != nil {
 			// Python's json module accepts these non-standard constants. Parse a
 			// normalized copy for typed fields, but retain the original raw value
 			// so round-tripping does not silently turn a number into a string.
 			if normalized := normalizeNonFinite(lineBytes); string(normalized) != text {
-				if json.Unmarshal(normalized, &entry) != nil {
+				if entry.UnmarshalJSON(normalized) != nil {
 					if isTopLevelNonFinite(text) {
 						return nil, fmt.Errorf("history line %d: %w", line+1, ErrNonFinite)
 					}

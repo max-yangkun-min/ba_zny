@@ -29,6 +29,7 @@ from blade_agent.host.chat_rooms.views import (
     build_room_view,
     resolve_mentions,
 )
+from blade_agent.server import prod_agent_roles
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.deps import (
     get_agent_biz_role_store,
@@ -380,7 +381,7 @@ def list_agent_candidates(
     ]
     items.extend(
         {"agent_ref": r.id, "name": r.name, "icon": r.icon}
-        for r in get_agent_biz_role_store().list_for_user(user_id)
+        for r in prod_agent_roles.list_user_roles(user_id)
     )
     return {"items": items}
 

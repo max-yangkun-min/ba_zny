@@ -27,7 +27,7 @@ type Finalization struct {
 	Entries        []sessions.Entry `json:"entries"`
 }
 
-func (c Consumer) enqueueFinalization(ctx context.Context, tx *sql.Tx, sid string, end sessions.Entry) error {
+func (c Consumer) enqueueFinalization(ctx context.Context, tx *sql.Tx, sid string, end sessions.Entry, readMetadata func() (sessions.History, error)) error {
 	var runID string
 	_ = json.Unmarshal(end.Extra["run_id"], &runID)
 	// Legacy malformed controls still update state, but have no source run to finalize.
@@ -41,7 +41,7 @@ func (c Consumer) enqueueFinalization(ctx context.Context, tx *sql.Tx, sid strin
 	if waited > 0 {
 		return nil
 	}
-	history, err := sessions.ReadRootMetadataAt(c.Workspace, sid)
+	history, err := readMetadata()
 	if err != nil {
 		return err
 	}
