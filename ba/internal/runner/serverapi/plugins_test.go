@@ -92,3 +92,39 @@ func TestPluginCatalogUsesGoAndRootChildShareFixedTools(t *testing.T) {
 		t.Fatalf("direct Go call failed: %+v %v", result, err)
 	}
 }
+
+// 上游模型（如 deepseek）要求 function.parameters.required 必须是数组；
+// nil 切片会被 json.Marshal 序列化成 null 并让整个请求 400。
+func TestPluginDefinitionsAlwaysEmitRequiredArray(t *testing.T) {
+	tools, names := pluginDefinitions("executing")
+	if len(tools) == 0 {
+		t.Fatal("executing mode must expose plugin tools")
+	}
+	if names["plugin_list"] != "plugin:list" {
+		t.Fatalf("plugin_list missing from %v", names)
+	}
+	for _, raw := range tools {
+		var decoded struct {
+			Function struct {
+				Name       string `json:"name"`
+				Parameters struct {
+					Properties map[string]any   `json:"properties"`
+					Required   *json.RawMessage `json:"required"`
+				} `json:"parameters"`
+			} `json:"function"`
+		}
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			t.Fatalf("decode %s: %v", raw, err)
+		}
+		// required 必须存在且是 JSON 数组，既不能缺失也不能是 null。
+		if decoded.Function.Parameters.Required == nil {
+			t.Fatalf("%s: required is missing", decoded.Function.Name)
+		}
+		if string(*decoded.Function.Parameters.Required) == "null" {
+			t.Fatalf("%s: required must not be null", decoded.Function.Name)
+		}
+		if !strings.HasPrefix(string(*decoded.Function.Parameters.Required), "[") {
+			t.Fatalf("%s: required is not an array: %s", decoded.Function.Name, *decoded.Function.Parameters.Required)
+		}
+	}
+}

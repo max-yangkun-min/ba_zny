@@ -66,7 +66,7 @@ func pluginDefinitions(mode string) ([]json.RawMessage, map[string]string) {
 		properties        map[string]any
 		required          []string
 	}{
-		{"list", "List currently available plugin and session MCP sources and their login status.", map[string]any{}, nil},
+		{"list", "List currently available plugin and session MCP sources and their login status.", map[string]any{}, []string{}},
 		{"inspect", "Read the tool schemas for a source from the current plugin list.", map[string]any{"source": map[string]any{"type": "string"}}, []string{"source"}},
 		{"run", "Call an inspected plugin tool. Cite only the supplied evidence labels [n] in your answer; keep their numbers unchanged, including when forwarding a child answer. Arguments contain business parameters only. To transfer files, use files.read for session-relative input paths and files.write for an output filename.", map[string]any{"source": map[string]any{"type": "string"}, "tool": map[string]any{"type": "string"}, "arguments": map[string]any{"type": "object"}, "files": map[string]any{"type": "object", "properties": map[string]any{"read": map[string]any{"type": "array", "maxItems": 8, "items": map[string]any{"type": "string"}}, "write": map[string]any{"type": "string"}}, "additionalProperties": false}}, []string{"source", "tool", "arguments"}},
 	}
@@ -74,7 +74,13 @@ func pluginDefinitions(mode string) ([]json.RawMessage, map[string]string) {
 	var tools []json.RawMessage
 	for _, definition := range definitions {
 		llmName := "plugin_" + definition.name
-		encoded, _ := json.Marshal(map[string]any{"type": "function", "function": map[string]any{"name": llmName, "description": definition.description, "parameters": map[string]any{"type": "object", "properties": definition.properties, "required": definition.required, "additionalProperties": false}}})
+		// required 必须是数组：nil 切片会被 json.Marshal 写成 null，而部分上游
+		//（如 deepseek）拒绝 null，整个请求 400。无必填参数时也要发 []。
+		required := definition.required
+		if required == nil {
+			required = []string{}
+		}
+		encoded, _ := json.Marshal(map[string]any{"type": "function", "function": map[string]any{"name": llmName, "description": definition.description, "parameters": map[string]any{"type": "object", "properties": definition.properties, "required": required, "additionalProperties": false}}})
 		tools = append(tools, encoded)
 		names[llmName] = "plugin:" + definition.name
 	}
