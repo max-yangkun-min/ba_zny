@@ -119,13 +119,23 @@ func (m *Manager) listen() {
 	}
 }
 func (m *Manager) Subscribe(ctx context.Context, sid, user, id string, scope Scope, after uint64) error {
+	wait, err := m.BeginSubscribe(ctx, sid, user, id, scope, after)
+	if err != nil {
+		return err
+	}
+	return wait()
+}
+
+// BeginSubscribe preserves command order while letting callers wait outside a
+// shared control loop. The session actor owns catchup and authorization.
+func (m *Manager) BeginSubscribe(ctx context.Context, sid, user, id string, scope Scope, after uint64) (func() error, error) {
 	if id == "" {
-		return errors.New("missing session")
+		return nil, errors.New("missing session")
 	}
 	m.mu.Lock()
 	if m.ctx.Err() != nil {
 		m.mu.Unlock()
-		return m.ctx.Err()
+		return nil, m.ctx.Err()
 	}
 	s := m.sessionLocked(id)
 	done := make(chan error, 1)
@@ -136,17 +146,19 @@ func (m *Manager) Subscribe(ctx context.Context, sid, user, id string, scope Sco
 		m.mu.Unlock()
 	default:
 		m.mu.Unlock()
-		return errors.New("subscription busy")
+		return nil, errors.New("subscription busy")
 	}
 
-	select {
-	case err := <-done:
-		return err
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-m.ctx.Done():
-		return m.ctx.Err()
-	}
+	return func() error {
+		select {
+		case err := <-done:
+			return err
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-m.ctx.Done():
+			return m.ctx.Err()
+		}
+	}, nil
 }
 func (m *Manager) Unsubscribe(sid, id string) {
 	m.mu.Lock()

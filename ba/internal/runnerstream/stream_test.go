@@ -474,3 +474,32 @@ func TestQuerySharesActorAndPreservesViewerRepair(t *testing.T) {
 		t.Fatal("cancelled query succeeded")
 	}
 }
+
+func TestBeginSubscribeKeepsUnsubscribeOrder(t *testing.T) {
+	mini := miniredis.RunT(t)
+	source := &blockedInitialSource{entered: make(chan struct{}), release: make(chan struct{})}
+	m := New(context.Background(), &redis.Options{Addr: mini.Addr()}, func(string) Source { return source }, func(context.Context, string, string) (string, error) { return "owner", nil }, func(context.Context, string, string, []Wire, bool, func(bool)) error { return nil }, func(string) {})
+	defer m.Close()
+	wait, err := m.BeginSubscribe(context.Background(), "viewer", "owner", "session", Scope{Context: true}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-source.entered
+	m.Unsubscribe("viewer", "session")
+	close(source.release)
+	if err := wait(); err != nil {
+		t.Fatal(err)
+	}
+	_, err = m.Query(context.Background(), "session", func(Source) (any, bool, error) {
+		// Query runs behind unsubscribe on the same actor.
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if len(m.sessions["session"].subs) != 0 {
+			t.Error("unsubscribe ran before subscription was registered")
+		}
+		return nil, false, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

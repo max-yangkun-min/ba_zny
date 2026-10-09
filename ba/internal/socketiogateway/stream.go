@@ -240,9 +240,20 @@ func (g *Gateway) control(r record) {
 			ok = false
 		} else {
 			ctx, cancel := context.WithTimeout(g.ctx, 4*time.Second)
-			ok = g.runner.Subscribe(ctx, r.SID, p.user, r.SessionID, runnerstream.Scope{Context: r.Context, Status: r.Mode == "status", Tokens: r.Tokens}, r.After) == nil
+			wait, err := g.runner.BeginSubscribe(ctx, r.SID, p.user, r.SessionID, runnerstream.Scope{Context: r.Context, Status: r.Mode == "status", Tokens: r.Tokens}, r.After)
+			if err == nil {
+				// Enqueue in relay order; only completion waits independently.
+				g.wg.Add(1)
+				go func() {
+					defer g.wg.Done()
+					defer cancel()
+					ok := wait() == nil
+					g.replyControl(r, ok, ok)
+				}()
+				return
+			}
 			cancel()
-			data = ok
+			ok, data = false, false
 		}
 	case "runner_unsubscribe":
 		if g.runner != nil {
@@ -314,6 +325,10 @@ func (g *Gateway) control(r record) {
 	default:
 		ok = false
 	}
+	g.replyControl(r, ok, data)
+}
+
+func (g *Gateway) replyControl(r record, ok bool, data any) {
 	if r.RequestID != "" {
 		reply, _ := json.Marshal(map[string]any{"ok": ok, "data": data})
 		ctx, cancel := context.WithTimeout(g.ctx, 2*time.Second)
