@@ -86,9 +86,13 @@ type subscription struct {
 func New(ctx context.Context, options *redis.Options, factory Factory, access Access, send Send, drop func(string)) *Manager {
 	ctx, cancel := context.WithCancel(ctx)
 	opts := *options
-	opts.PoolSize, opts.MinIdleConns = 2, 0
+	opts.MinIdleConns = 0
 	opts.ContextTimeoutEnabled = true
-	m := &Manager{ctx: ctx, cancel: cancel, redis: redis.NewClient(&opts), notify: redis.NewClient(&opts), factory: factory, access: access, send: send, drop: drop, sessions: map[string]*session{}}
+	// Nonblocking stream reads share the normal CPU-scaled pool. Restrict only
+	// the independent notification client, not all session actors to two slots.
+	notifyOpts := opts
+	notifyOpts.PoolSize = 2
+	m := &Manager{ctx: ctx, cancel: cancel, redis: redis.NewClient(&opts), notify: redis.NewClient(&notifyOpts), factory: factory, access: access, send: send, drop: drop, sessions: map[string]*session{}}
 	m.wg.Add(1)
 	go m.listen()
 	return m
