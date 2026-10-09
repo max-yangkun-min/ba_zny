@@ -40,6 +40,7 @@ type ToolCall struct {
 }
 
 type Message struct {
+	FinishReason     string           `json:"-"`
 	Role             string           `json:"role"`
 	Content          string           `json:"content"`
 	ToolCalls        []ToolCall       `json:"tool_calls,omitempty"`
@@ -503,6 +504,7 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 		finished = finished || frame.Choices[0].FinishReason != ""
 		if frame.Choices[0].FinishReason != "" {
 			captured.finishReason = frame.Choices[0].FinishReason
+			stream.message.FinishReason = frame.Choices[0].FinishReason
 		}
 		delta := frame.Choices[0].Delta
 		stream.appendReasoning(delta.values(), delta.ReasoningDetails)

@@ -254,18 +254,15 @@ func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 			archive.discard()
 		}
 	}()
-	var text strings.Builder
-	text.WriteString("<conversation>\n")
-	text.WriteString(serializeConversation(summaryEntries))
-	text.WriteString("\n</conversation>\n\n")
-	text.WriteString(summaryInstructions)
+	conversationText := serializeConversation(summaryEntries)
+	var instructions strings.Builder
+	instructions.WriteString(summaryInstructions)
 	if len(archive.files) > 0 {
-		text.WriteString("\n归档文件：\n")
+		instructions.WriteString("\n归档文件：\n")
 		for _, file := range archive.files {
-			text.WriteString("- " + file.RelativePath + "\n")
+			instructions.WriteString("- " + file.RelativePath + "\n")
 		}
 	}
-	var summary string
 	statePath := failureStatePath(workspace, sessionID)
 	summaryFailed := func(cause error) (string, error) {
 		if ctx.Err() != nil {
@@ -290,31 +287,16 @@ func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 		}
 		return "", cause
 	}
-	summaryMessages, err := llm.NormalizeMessages([]any{
-		map[string]any{"role": "system", "content": summarySystem},
-		map[string]any{"role": "user", "content": text.String()},
-	}, llm.MessageOptions{})
-	if err != nil {
-		return "", err
-	}
 	headers := make(map[string]string, len(credential.LLMHeaders)+3)
 	for key, value := range credential.LLMHeaders {
 		headers[key] = value
 	}
-	for attempts := 0; attempts < 3; attempts++ {
-		answer, err := model.Complete(ctx, spec.Provider.Request(llm.Request{
-			URL: credential.LLMAPIBase, APIKey: credential.LLMAPIKey,
-			Messages: summaryMessages, Headers: headers, ExtraBody: credential.LLMExtraBody}), nil)
-		if err != nil {
-			return summaryFailed(err)
-		}
-		summary = strings.TrimSpace(answer.Content)
-		if summary != "" {
-			break
-		}
-	}
-	if summary == "" {
-		return summaryFailed(errors.New("模型返回了空摘要"))
+	request := spec.Provider.Request(llm.Request{
+		URL: credential.LLMAPIBase, APIKey: credential.LLMAPIKey,
+		Headers: headers, ExtraBody: credential.LLMExtraBody})
+	summary, err := summarize(ctx, model, request, conversationText, instructions.String(), window, 0)
+	if err != nil {
+		return summaryFailed(err)
 	}
 	content := "<compaction-summary>\n" + summary + "\n</compaction-summary>"
 	postHistory := append([]item{{message: map[string]any{"role": "user", "content": content}}}, conversation[keep:]...)

@@ -55,6 +55,7 @@ func readCompletion(reader io.Reader, req Request, started time.Time, onDelta fu
 	if len(response.Choices) > 0 {
 		choice := response.Choices[0]
 		captured.finishReason = choice.FinishReason
+		stream.message.FinishReason = choice.FinishReason
 		message := choice.Message
 		// Match the streaming boundary: reasoning alone is not a usable answer.
 		if message.Content != "" || len(message.ToolCalls) > 0 {
