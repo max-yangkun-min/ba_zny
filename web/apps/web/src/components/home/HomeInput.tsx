@@ -210,10 +210,11 @@ export function HomeInput({
   // 仅在成功连接技能商店后才在输入区展示提示，未登录时不占位。
   const skillStoreConnected =
     !skillStatsLoading && !skillStatsError && skillStats.remote_connected
+  const pendingPlugins = usePendingConnectorsStore((state) => state.pendingPlugins)
   const referenceCandidates = useReferenceCandidates(
-    () => [client, client.token, null, topicId],
+    () => [client, client.token, usePendingConnectorsStore.getState().pendingPlugins, topicId],
     {
-      plugins: isAppDevMode ? undefined : (query) => getPluginSuggestionItems(client, null, query),
+      plugins: isAppDevMode ? undefined : (query) => getPluginSuggestionItems(client, null, query, usePendingConnectorsStore.getState().pendingPlugins.map((plugin) => plugin.name)),
       topics: getTopicSuggestions,
       files: (query) => getUserHomeSuggestionItems(client, query),
     },
@@ -700,7 +701,6 @@ export function HomeInput({
   // ASR 语音输入
   const viteEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {}
   const asrEnabled = useRuntimeFeaturesStore((s) => s.asrEnabled)
-  const pendingPlugins = usePendingConnectorsStore((state) => state.pendingPlugins)
   const setPendingPlugins = usePendingConnectorsStore((state) => state.setPendingPlugins)
   const pendingComputers = usePendingConnectorsStore((state) => state.pendingComputers)
   const setPendingComputers = usePendingConnectorsStore((state) => state.setPendingComputers)

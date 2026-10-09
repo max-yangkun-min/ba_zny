@@ -17,11 +17,30 @@ describe("plugin selection send semantics", () => {
   it("prepares a new cookie identity after the host resets input caches", async () => {
     const catalog = vi.fn().mockResolvedValue({ plugins: [] })
     const client = { token: null, plugins: { catalog }, json: vi.fn().mockResolvedValue({ items: [], errors: [] }) } as unknown as BladeClient
-    await getPluginSuggestionItems(client, null, "a")
-    await getPluginSuggestionItems(client, null, "ab")
+    await getPluginSuggestionItems(client, null, "a", ["directory"])
+    await getPluginSuggestionItems(client, null, "ab", ["directory"])
     expect(catalog).toHaveBeenCalledTimes(1)
     resetInputCaches(client)
-    await getPluginSuggestionItems(client, null, "a")
+    await getPluginSuggestionItems(client, null, "a", ["directory"])
     expect(catalog).toHaveBeenCalledTimes(2)
+  })
+})
+
+
+it("searches only the new conversation draft and leaves existing sessions authoritative", async () => {
+  const catalog = vi.fn().mockResolvedValue({ plugins: [] })
+  const json = vi.fn().mockResolvedValue({ items: [], errors: [] })
+  const client = { plugins: { catalog }, json } as unknown as BladeClient
+  expect(await getPluginSuggestionItems(client, null, "张")).toEqual([])
+  expect(await getPluginSuggestionItems(client, null, "张", [])).toEqual([])
+  expect(catalog).not.toHaveBeenCalled()
+  expect(json).not.toHaveBeenCalled()
+  await getPluginSuggestionItems(client, null, "张", ["directory"])
+  expect(json).toHaveBeenLastCalledWith("POST", "/api/plugin-mentions/mentions", {
+    arguments: { query: "张", cursor: "" }, plugin_selection: ["directory"],
+  })
+  await getPluginSuggestionItems(client, "conversation", "张", ["other"])
+  expect(json).toHaveBeenLastCalledWith("POST", "/api/sessions/conversation/plugin-tools/mentions", {
+    arguments: { query: "张", cursor: "" },
   })
 })

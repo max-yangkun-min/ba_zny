@@ -27,12 +27,13 @@ type pluginDispatchHandler struct {
 	Notify     func()
 }
 type pluginRequest struct {
-	SessionID string                 `json:"session_id"`
-	Source    string                 `json:"source"`
-	Tool      string                 `json:"tool"`
-	Arguments map[string]any         `json:"arguments"`
-	Refs      []sessionmcp.EntityRef `json:"refs,omitempty"`
-	Files     sessionmcp.FileRequest `json:"files,omitempty"`
+	PluginSelection []string               `json:"plugin_selection,omitempty"`
+	SessionID       string                 `json:"session_id"`
+	Source          string                 `json:"source"`
+	Tool            string                 `json:"tool"`
+	Arguments       map[string]any         `json:"arguments"`
+	Refs            []sessionmcp.EntityRef `json:"refs,omitempty"`
+	Files           sessionmcp.FileRequest `json:"files,omitempty"`
 }
 
 func (h *pluginDispatchHandler) owner(ctx context.Context, session string) (sessionmcp.Identity, error) {
@@ -83,6 +84,9 @@ func (h *pluginDispatchHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 	var output any
 	switch r.PathValue("operation") {
 	case "mentions":
+		if identity.SessionID == "user:"+identity.UserID {
+			ctx = sessionmcp.WithPendingPluginSelection(ctx, input.PluginSelection)
+		}
 		query, _ := input.Arguments["query"].(string)
 		cursor, _ := input.Arguments["cursor"].(string)
 		output, err = h.Dispatcher.Mentions(ctx, identity, query, cursor)

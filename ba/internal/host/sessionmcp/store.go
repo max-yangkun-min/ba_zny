@@ -46,11 +46,23 @@ func (s *Store) bind(n int) string {
 	}
 	return "?"
 }
+
+type pendingPluginSelectionKey struct{}
+
+// WithPendingPluginSelection scopes account mention searches to the new conversation
+// draft. Installation and configuration checks still run in pluginSources.
+func WithPendingPluginSelection(ctx context.Context, plugins []string) context.Context {
+	return context.WithValue(ctx, pendingPluginSelectionKey{}, append([]string{}, plugins...))
+}
+
 func (s *Store) owner(ctx context.Context, id Identity) (string, []string, error) {
 	if id.SessionID == "user:"+id.UserID {
 		var org sql.NullString
 		if err := s.DB.QueryRowContext(ctx, `SELECT org_id FROM users WHERE id=`+s.bind(1), id.UserID).Scan(&org); err != nil {
 			return "", nil, err
+		}
+		if selected, ok := ctx.Value(pendingPluginSelectionKey{}).([]string); ok {
+			return org.String, selected, nil
 		}
 		rows, err := s.DB.QueryContext(ctx, `SELECT plugin_id FROM plugin_installation WHERE org_id=`+s.bind(1)+` AND owner_id=`+s.bind(2), org.String, id.UserID)
 		if err != nil {

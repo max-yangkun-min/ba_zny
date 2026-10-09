@@ -25,12 +25,12 @@ it("prepares Home packages once before prefixes and retries preparation failure"
   const catalog = vi.fn(async () => { order.push("catalog"); return { plugins: [] } })
   const json = vi.fn(async () => { order.push("mentions"); return { items: [], errors: [] } })
   const client = { token: "alice", plugins: { catalog }, json } as unknown as import("@blade-hq/agent-client").BladeClient
-  await getPluginSuggestionItems(client, null, "差")
-  await getPluginSuggestionItems(client, null, "差旅")
+  await getPluginSuggestionItems(client, null, "差", ["directory"])
+  await getPluginSuggestionItems(client, null, "差旅", ["directory"])
   expect(order).toEqual(["catalog", "mentions", "mentions"])
   catalog.mockRejectedValueOnce(new Error("unavailable"))
   const other = { ...client, token: "bob", plugins: { catalog } } as unknown as typeof client
-  expect(await getPluginSuggestionItems(other, null, "张")).toEqual([{ kind: "pluginError", message: "插件条目暂时无法加载，请重新输入 @ 重试" }])
-  await getPluginSuggestionItems(other, null, "张")
+  expect(await getPluginSuggestionItems(other, null, "张", ["directory"])).toEqual([{ kind: "pluginError", message: "插件条目暂时无法加载，请重新输入 @ 重试" }])
+  await getPluginSuggestionItems(other, null, "张", ["directory"])
   expect(catalog).toHaveBeenCalledTimes(3)
 })

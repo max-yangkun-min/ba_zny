@@ -27,11 +27,12 @@ function prepareAccount(client: BladeClient): Promise<unknown> {
   return ready
 }
 
-export async function getPluginSuggestionItems(client: BladeClient, session: string | null | undefined, query: string): Promise<Array<PluginSuggestionItem | PluginSuggestionError>> {
+export async function getPluginSuggestionItems(client: BladeClient, session: string | null | undefined, query: string, pendingPlugins: readonly string[] = []): Promise<Array<PluginSuggestionItem | PluginSuggestionError>> {
+  if (!session && pendingPlugins.length === 0) return []
   const path = session ? `/api/sessions/${encodeURIComponent(session)}/plugin-tools/mentions` : "/api/plugin-mentions/mentions"
   try {
   if (!session) await prepareAccount(client)
-  const data = await client.json<{ items: Omit<PluginSuggestionItem, "kind" | "name">[]; errors: string[] }>("POST", path, { arguments: { query, cursor: "" } })
+  const data = await client.json<{ items: Omit<PluginSuggestionItem, "kind" | "name">[]; errors: string[] }>("POST", path, { arguments: { query, cursor: "" }, ...(!session ? { plugin_selection: pendingPlugins } : {}) })
   return [...data.items.map((item) => ({ ...item, kind: "plugin" as const, name: item.label })), ...data.errors.map((message) => ({ kind: "pluginError" as const, message }))]
   } catch { return [{ kind: "pluginError", message: "插件条目暂时无法加载，请重新输入 @ 重试" }] }
 }
