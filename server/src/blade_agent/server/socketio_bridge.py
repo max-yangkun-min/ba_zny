@@ -368,11 +368,13 @@ class BusinessSocket:
         @router.post("/begin")
         async def begin(request: Request):
             body = await request.json()
+            request_id = body["request_id"]
+            # The gateway may lose the acceptance response on a reused HTTP
+            # connection. Keep the original task; it has not fetched result yet.
+            if request_id in self.jobs:
+                return {"accepted": True}
             if self.stopping or len(self.jobs) >= 512:
                 raise HTTPException(503, "暂时不可用")
-            request_id = body["request_id"]
-            if request_id in self.jobs:
-                raise HTTPException(409, "Operation already accepted")
 
             async def run():
                 async with asyncio.timeout(min(30, float(body.get("budget", 30)))):

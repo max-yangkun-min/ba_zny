@@ -124,26 +124,45 @@ func New(ctx context.Context, options *redis.Options, workers []string, key []by
 	return g, nil
 }
 func (g *Gateway) Handler() http.Handler { return g.io.ServeHandler(nil) }
-func (g *Gateway) call(ctx context.Context, worker, op string, body any, out any) error {
+func (g *Gateway) call(ctx context.Context, worker, op string, body any, out any) (err error) {
+	stage, status := "request_encode", 0
+	defer func() {
+		if err != nil {
+			err = &workerCallError{stage: stage, worker: worker, op: op, status: status, cause: err}
+		}
+	}()
 	b, err := json.Marshal(body)
 	if err != nil {
 		return err
 	}
+	stage = "request_build"
 	req, err := http.NewRequestWithContext(ctx, "POST", worker+"/api/internal/socket/"+op, bytes.NewReader(b))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Authorization", serviceauth.Bearer(g.key))
 	req.Header.Set("Content-Type", "application/json")
+	// Only begin is deduplicated by the worker. Other POSTs must not replay.
+	if op == "begin" {
+		if b, ok := body.(map[string]any); ok {
+			if id, ok := b["request_id"].(string); ok && id != "" {
+				req.Header.Set("Idempotency-Key", id)
+			}
+		}
+	}
+	stage = "worker_http"
 	resp, err := g.http.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
+	status = resp.StatusCode
+	if status != 200 {
+		stage = "worker_status"
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		return fmt.Errorf("socket business status %d", resp.StatusCode)
 	}
+	stage = "response_json"
 	return json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(out)
 }
 func (g *Gateway) authenticate(s *socket.Socket, next func(*socket.ExtendedError)) {
@@ -264,8 +283,11 @@ func (g *Gateway) connection(a ...any) {
 					args = args[:len(args)-1]
 				}
 			}
+			started := time.Now()
+			stage := "stopping"
 			reply := func(v []any, err error) {
 				if err != nil {
+					g.logFailure(event, sid, sessionID(event, args), stage, started, err)
 					v = []any{map[string]any{"ok": false, "status": "error", "code": "service_unavailable", "message": "本次操作结果暂时无法确认，请查看当前状态。"}}
 				}
 				if ack != nil {
@@ -278,6 +300,7 @@ func (g *Gateway) connection(a ...any) {
 				reply(nil, errors.New("stopping"))
 				return
 			}
+			stage = "admission"
 			release, admitted := g.admit(p.user, event)
 			if !admitted {
 				reply(nil, errors.New("business busy"))
@@ -291,6 +314,7 @@ func (g *Gateway) connection(a ...any) {
 				budget = 5 * time.Second
 			}
 			ctx, cancel := context.WithTimeout(g.ctx, budget)
+			stage = "owner_route"
 			worker, err := g.eventWorker(ctx, sid, p, event, args)
 			if err != nil {
 				cancel()
@@ -308,11 +332,13 @@ func (g *Gateway) connection(a ...any) {
 					reply(nil, err)
 					return
 				}
+				stage = "response_wire"
 				value, err := decode(result)
 				if err != nil {
 					reply(nil, err)
 					return
 				}
+				stage = "response_ack"
 				values, ok := value.([]any)
 				if !ok {
 					reply(nil, errors.New("invalid business ACK"))
@@ -324,6 +350,7 @@ func (g *Gateway) connection(a ...any) {
 				finish("call", body)
 				return
 			}
+			stage = "batch"
 			if event == "session:subscribe_batch" {
 				wait, err := g.beginBatch(ctx, sid, p, args)
 				if err != nil {

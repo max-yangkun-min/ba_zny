@@ -160,3 +160,45 @@ async def test_empty_targets_stay_empty_and_expired_callback_cannot_finish(monke
     assert not bridge.callbacks
     callback.assert_not_awaited()
     await bridge.client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_begin_retry_keeps_original_task_and_result(monkeypatch):
+    monkeypatch.setattr(deps, "get_runner_redis", lambda: AsyncMock())
+    bridge = BusinessSocket()
+    bridge.sessions["sid"] = {"user_id": "alice"}
+    finish = asyncio.Event()
+    calls = []
+
+    @bridge.on("chat:send")
+    async def send(sid, payload):
+        calls.append(payload)
+        await finish.wait()
+        return {"ok": True, "run_id": "original"}
+
+    app = FastAPI()
+    app.include_router(bridge.router())
+    app.dependency_overrides[require_service_auth] = lambda: None
+    body = {"sid": "sid", "event": "chat:send", "request_id": "one", "args": encode([{"text": "hello"}])}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://worker") as client:
+        first = await client.post("/api/internal/socket/begin", json=body)
+        assert first.json() == {"accepted": True}
+        original = bridge.jobs["one"][1]
+        # Response loss must not turn an already accepted operation into a
+        # rejection even if admission has filled or shutdown has started.
+        bridge.stopping = True
+        bridge.jobs.update({f"other-{i}": ("other", original) for i in range(511)})
+        repeated = await client.post("/api/internal/socket/begin", json=body)
+        assert repeated.json() == {"accepted": True}
+        finish.set()
+        await original
+        completed = await client.post("/api/internal/socket/begin", json=body)
+        assert completed.json() == {"accepted": True}
+        assert bridge.jobs["one"][1] is original
+        result = await client.post("/api/internal/socket/result", json={"request_id": "one"})
+        assert decode(result.json()) == [{"ok": True, "run_id": "original"}]
+        assert calls == [{"text": "hello"}]
+        assert "one" not in bridge.jobs
+        new = await client.post("/api/internal/socket/begin", json={**body, "request_id": "new"})
+        assert new.status_code == 503
+    await bridge.client.aclose()
