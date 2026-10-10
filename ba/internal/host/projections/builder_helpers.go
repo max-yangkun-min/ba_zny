@@ -1255,3 +1255,39 @@ func cloneAny(value any) any {
 		return value
 	}
 }
+
+// attachWorkflowStep appends one workflow_step record to the matching tool
+// call of an assistant turn (Python _history_dispatch._attach_workflow_step).
+func attachWorkflowStep(turn *TurnProjection, data map[string]any) {
+	toolCallID := asString(data["tool_call_id"])
+	for i := range turn.ToolCalls {
+		if turn.ToolCalls[i].ID != toolCallID {
+			continue
+		}
+		turn.ToolCalls[i].WorkflowSteps = append(turn.ToolCalls[i].WorkflowSteps, WorkflowStepProjection{
+			StepID:   asString(data["step_id"]),
+			Desc:     asString(data["desc"]),
+			StepKind: stringOrDefault(data["step_kind"], "step"),
+			Status:   stringOrDefault(data["status"], "done"),
+			Output:   asString(data["output"]),
+			Seq:      workflowOrder(data["seq"]),
+			LogSeq:   workflowOrder(data["log_seq"]),
+		})
+		return
+	}
+}
+
+// workflowOrder accepts only an integer, like Python's isinstance(v, int).
+func workflowOrder(value any) *int {
+	switch value.(type) {
+	case json.Number, float64, float32, int, int64, int32:
+	default:
+		return nil // bool, string, null: not an order
+	}
+	n, ok := numberFloat(value)
+	if !ok || n != math.Trunc(n) || math.IsInf(n, 0) {
+		return nil
+	}
+	v := int(n)
+	return &v
+}

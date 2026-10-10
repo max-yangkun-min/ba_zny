@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 103 个公开声明。
+共 104 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -1074,6 +1074,7 @@ name: string
 pending_question_ref: PendingQuestionRef | null | undefined
 result: unknown
 status: "done" | "error" | "cancelled" | "awaiting_answer" | "pending" | undefined
+workflow_steps: WorkflowStepInfo[] | null | undefined
 ```
 
 ## `ToolEvidence` (interface)
@@ -1159,8 +1160,10 @@ username: string
 
 ```ts
 export type WorkflowRunEntry =
-  | { kind: "step"; stepId: string; desc: string; stepKind: string }
-  | { kind: "log"; text: string }
+  /** status:步骤终态(done / error / cancelled);落史与直播的终态更新都会带上。 */
+  | { kind: "step"; stepId: string; desc: string; stepKind: string; status?: string }
+  /** stepId:这行属于哪一步。并行分支的输出不按宣告顺序到达,不能按位置归到上一步。 */
+  | { kind: "log"; text: string; stepId?: string }
 ```
 
 ## `WorkflowRunState` (interface)
@@ -1170,5 +1173,17 @@ entries: WorkflowRunEntry[]
 name: string
 status: "running" | "done" | "error" | "cancelled"
 toolCallId: string
+```
+
+## `WorkflowStepInfo` (interface)
+
+```ts
+desc: string | undefined
+log_seq: number | undefined
+output: string | undefined
+seq: number | undefined
+status: string | undefined
+step_id: string
+step_kind: string | undefined
 ```
 

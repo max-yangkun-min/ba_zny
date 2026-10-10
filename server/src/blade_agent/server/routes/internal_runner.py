@@ -6,9 +6,6 @@ import asyncio
 import errno
 import hashlib
 import json
-import shlex
-import shutil
-import uuid
 from contextlib import ExitStack
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -39,9 +36,6 @@ from blade_agent.host.prompting.types import Absent, ContextLoadContext, Context
 from blade_agent.host.sessions import ContextBuilder
 from blade_agent.host.solutions import build_biz_role_owner, solution_ref_manifest_id
 from blade_agent.core.runtime.types import ToolCallContext, ToolSpec, LLMRequestConfig
-from blade_agent.host.resources.limits import LIMITS
-from blade_agent.host.resources.runtime import _drain
-from blade_agent.host.resources.workflow import HARNESS_FILENAME, HARNESS_SOURCE, discover_workflows, read_flow_inputs
 from blade_agent.host.llm.client import _profile_supports_image_input_fast, _reasoning_decision, _resolve_dialect_for
 from blade_agent.host.llm.compat import REASONING_LEVELS, OpenAICompat, ReasoningLevel, normalize_reasoning_level
 from blade_agent.host.llm.config import USER_ID_HEADER, LLMProfile, get_ssl_verify
@@ -681,8 +675,17 @@ async def get_child_spec(
             meta = next((item for item in skill_registry.get_session_skills(root)
                          if lookup.skill_id in item.aliases()), None) if skill_registry else None
             if meta is None:
+                # 固定流程起跑前认内置技能,派步骤子智能体时也要认,口径一致
+                builtins = (runtime_services._builtin_skills_resolver(lookup.session_id)
+                            if runtime_services._builtin_skills_resolver else runtime_services._builtin_skills)
+                meta = next((item for item in builtins or () if lookup.skill_id in item.aliases()), None)
+            if meta is None:
                 raise HTTPException(404, f"skill '{lookup.skill_id}' is not available in this solution")
-            skill_layer = f"<skill-context>\n{Path(meta.md_path).read_text(encoding='utf-8')}\n</skill-context>"
+            # 内置技能的 md_path 是容器内路径,正文读它随包带的宿主目录
+            body_path = (Path(meta.source_dir) / "SKILL.md"
+                         if getattr(meta, "source_kind", "host") == "container" and meta.source_dir
+                         else Path(meta.md_path))
+            skill_layer = f"<skill-context>\n{body_path.read_text(encoding='utf-8')}\n</skill-context>"
             active_skill_id, aliases = meta.skill_id, meta.aliases()
         prompt = runtime_services._build_prompt(
             message=lookup.prompt, template=None, solution=solution,
@@ -714,111 +717,61 @@ async def get_child_spec(
                 "context_atoms": [_serialize_atom(item) for item in assembly.contexts]}
 
 
-class WorkflowPrepare(RunLookup):
-    name: str = Field(min_length=1)
+class FlowPrepare(RunLookup):
+    skill_id: str = Field(min_length=1)
+    flow: str = "main"
     inputs: dict[str, Any] | None = None
+
+
+def _flow_step_wire(step: Any) -> dict[str, Any]:
+    """FlowStep → Go runner 用的 JSON。命令的 ``{{id}}`` 展开(引号上下文 → 环境变量)在这里做好,
+    Go 端只按 refs 填环境变量,不再实现一遍 shell 引号规则。"""
+    from blade_agent.host.resources.flow import shell_command
+
+    item: dict[str, Any] = {"id": step.id, "type": step.type, "description": step.description}
+    if step.type == "agent":
+        item.update(prompt=step.prompt, skill=step.skill)
+    elif step.type == "end":
+        item["output"] = step.output
+    elif step.type == "parallel":
+        item["branches"] = [[_flow_step_wire(sub) for sub in branch] for branch in step.branches]
+    if step.type in ("command", "choice") and step.command.strip():
+        text, refs = shell_command(step.command)
+        item.update(command=step.command, shell=text, refs=refs)
+    if step.type == "choice":
+        item.update(
+            prompt=step.prompt,
+            then=[_flow_step_wire(sub) for sub in step.then],
+            **{"else": [_flow_step_wire(sub) for sub in step.else_]},
+            else_stop=step.else_stop,
+            else_output=step.else_output,
+        )
+    return item
 
 
 @router.post("/workflow-prepare")
 async def prepare_workflow(
-    request: WorkflowPrepare,
+    request: FlowPrepare,
     _service: None = Depends(service_auth.require_service_auth),
     engine: Any = Depends(deps.get_engine),
 ) -> dict[str, Any]:
+    """Go runner 跑技能固定流程前的准备:``prepare_flow`` 定位技能、
+    校验流程、让绑定的技能就位、校验输入、组环境变量;流程校验只有 Python 一份。"""
     await asyncio.to_thread(_owned_session, engine, request)
-    resources = engine.resources
-    if resources._is_daemon_session(request.session_id):
-        raise HTTPException(422, "工作流暂不支持在本地电脑(daemon)会话里运行,请在沙盒会话里使用")
-    store = resources.store_for(request.session_id)
-    info = await asyncio.to_thread(
-        lambda: next((w for w in discover_workflows(store) if w.name == request.name), None)
+    plan = await engine.resources.prepare_flow(
+        request.session_id, request.skill_id, request.flow, request.inputs
     )
-    if info is None:
-        try:
-            await asyncio.wait_for(asyncio.shield(resources._ensure_synced(request.session_id)), timeout=5)
-        except asyncio.TimeoutError:
-            pass
-        info = await asyncio.to_thread(
-            lambda: next((w for w in discover_workflows(store) if w.name == request.name), None)
-        )
-    if info is None:
-        names = await asyncio.to_thread(lambda: ", ".join(w.name for w in discover_workflows(store)) or "(无)")
-        raise HTTPException(404, f"工作流「{request.name}」尚未同步到本地。已安装: {names}。若刚在 Hub 安装,请稍候几秒重试。")
-    declared = await asyncio.to_thread(read_flow_inputs, info.path)
-    provided = {
-        key: value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
-        for key, value in (request.inputs or {}).items() if value is not None
+    if isinstance(plan, str):
+        raise HTTPException(422, plan)
+    return {
+        "label": plan.label,
+        # 命令展开逐字符扫,大流程能扫上百万次:放线程里,不卡事件循环
+        "steps": await asyncio.to_thread(lambda: [_flow_step_wire(step) for step in plan.flow.steps]),
+        "ctx": plan.ctx,
+        "note": plan.note,
+        "env": plan.env,
+        "result": plan.flow.result,
     }
-    missing = [item for item in declared if item.get("required") and item.get("default") is None
-               and item["name"] not in provided]
-    if missing:
-        listing = "、".join(f"{item['name']}({item.get('description') or '无说明'})" for item in missing)
-        raise HTTPException(422, f"工作流「{request.name}」缺少必填输入: {listing}。请通过 inputs 参数提供后重试。")
-    inputs_blob = json.dumps(provided, ensure_ascii=False) if declared or provided else ""
-    if len(inputs_blob.encode("utf-8")) > LIMITS.workflow_env_value_bytes:
-        raise HTTPException(422, f"工作流「{request.name}」输入过大")
-    run_id = "go-" + uuid.uuid4().hex
-    snapshot = info.path.parent / f".run-{run_id}"
-
-    def copy() -> None:
-        def no_links(src: str, names: list[str]) -> list[str]:
-            return [name for name in names if (Path(src) / name).is_symlink()]
-
-        shutil.copytree(info.path, snapshot, symlinks=False, ignore=no_links)
-        (snapshot / HARNESS_FILENAME).write_text(HARNESS_SOURCE, "utf-8")
-
-    async def copy_locked() -> None:
-        async with resources.sync.state(request.session_id).store_lock:
-            await asyncio.to_thread(copy)
-
-    copy_task = asyncio.create_task(copy_locked())
-    try:
-        await asyncio.shield(copy_task)
-    except asyncio.CancelledError:
-        await _drain(copy_task)
-        await asyncio.to_thread(shutil.rmtree, snapshot, True)
-        raise
-    except OSError as exc:
-        await asyncio.to_thread(shutil.rmtree, snapshot, True)
-        raise HTTPException(422, f"工作流「{request.name}」快照失败: {exc}") from exc
-    try:
-        display = resources._display_path(request.session_id) / "workflows" / snapshot.name
-        env = await asyncio.to_thread(resources._env_for, request.session_id)
-        env["BLADE_WORKFLOW_RUN_ID"] = run_id
-        if inputs_blob:
-            env["BLADE_WORKFLOW_INPUTS"] = inputs_blob
-        configured = env.get("PYTHONPATH")
-        env["PYTHONPATH"] = str(display) + (f":{configured}" if configured else "")
-        unprovided = [f"{item['name']}({item.get('description') or '无说明'})"
-                      for item in declared if item["name"] not in provided]
-        return {"run_id": run_id, "command": f"cd {shlex.quote(str(display))} && python3 main.py",
-                "env": env, "unprovided": unprovided}
-    except BaseException:
-        await _drain(asyncio.create_task(asyncio.to_thread(shutil.rmtree, snapshot, True)))
-        raise
-
-
-class WorkflowFinish(RunLookup):
-    run_id: str = Field(pattern=r"^go-[0-9a-f]{32}$")
-
-
-@router.post("/workflow-finish")
-async def finish_workflow(
-    request: WorkflowFinish,
-    _service: None = Depends(service_auth.require_service_auth),
-    engine: Any = Depends(deps.get_engine),
-) -> dict[str, bool]:
-    await asyncio.to_thread(_owned_session, engine, request)
-    resources = engine.resources
-    root = resources.store_for(request.session_id).root / "workflows"
-    snapshot = root / f".run-{request.run_id}"
-    cleanup = asyncio.create_task(asyncio.to_thread(shutil.rmtree, snapshot, True))
-    try:
-        await asyncio.shield(cleanup)
-    except asyncio.CancelledError:
-        await _drain(cleanup)
-        raise
-    return {"ok": True}
 
 
 class SystemSectionsRequest(RunLookup):

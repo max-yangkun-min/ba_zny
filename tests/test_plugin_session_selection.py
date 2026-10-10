@@ -11,7 +11,6 @@ from pathlib import Path
 
 import pytest
 
-from blade_agent.core.runtime.types import ToolResult
 from blade_agent.host.resources.hub import HubError, InstalledItem
 from blade_agent.host.resources.runtime import ResourceRuntime
 from blade_agent.host.sandbox import SandboxCreateError
@@ -58,7 +57,6 @@ def runtime_for(tmp_path: Path, index: SessionIndex, hub: Hub, *, prepare_mcp=No
         execution_runtime=None,
         token_for=lambda sid: asyncio.sleep(0, result="user-bh-token"),
         env_for=lambda sid: {},
-        spawn_fork=lambda request: asyncio.sleep(0, result=ToolResult(output="")),
         plugin_selection=index.get_plugin_selection,
         select_plugin=index.set_plugin_selected,
         plugin_mutation=index.run_plugin_mutation,

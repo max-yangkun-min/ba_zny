@@ -11,7 +11,7 @@ from pydantic import BaseModel
 from blade_agent.host.skills import parse_skill_markdown
 from blade_agent.host.skills.mcp_runtime import native_mcp2cli_command
 from blade_agent.host.solutions import SolutionLoadError, SolutionNotFound, load_manifest
-from blade_agent.host.tool_host._plan_skill_validators import validate_skill_md
+from blade_agent.host.tool_host._plan_skill_validators import validate_skill_flow, validate_skill_md
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.deps import get_current_auth, get_engine
 
@@ -113,6 +113,10 @@ def _validate_skill_dir(
         if error is not None:
             raise HTTPException(422, error)
 
+    error = _flows_dir_error(skill_dir / "flows")
+    if error is not None:
+        raise HTTPException(422, error)
+
     mcp_manifest = skill_dir / "mcp.json"
     if mcp_manifest.is_file():
         try:
@@ -123,6 +127,121 @@ def _validate_skill_dir(
         except (OSError, UnicodeError, ValueError) as exc:
             raise HTTPException(422, f"mcp.json 运行配置无效：{exc}") from exc
     return name.strip()
+
+
+def _read_flow(flow_file: Path) -> tuple[str | None, str | None]:
+    """(内容, 错误)。读不出内容(超限/非 UTF-8)时内容为 None;读得出但不合法时两者都有。"""
+    from blade_agent.host.resources.limits import LIMITS
+
+    from blade_agent.host.resources.fetch import read_manifest_nofollow
+
+    cap = LIMITS.flow_file_bytes
+    # 沙盒可在检查之后把 skill_data / flows / 文件换成链接:逐级 O_NOFOLLOW 打开、有上限地读,
+    # 与运行时 load_flow 同一条路
+    raw = read_manifest_nofollow(flow_file, cap)
+    if raw is None:
+        return None, f"{flow_file.name} 不是普通文件、路径里有链接或超过 {cap // 1024} KiB"
+    try:
+        content = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None, f"{flow_file.name} 必须使用 UTF-8 编码"
+    return content, validate_skill_flow(flow_file, content)[1]
+
+
+_MAX_FLOW_FILES = 64
+
+
+def _flows_dir_error(flows_dir: Path) -> str | None:
+    """逐个校验 flows/ 下的流程文件。目录逐级 O_NOFOLLOW 打开、在同一个描述符上列目录和读文件:
+    沙盒在预检之后把 flows 换成链接,也列不到宿主目录。flows_dir 须是规范路径。"""
+    import errno
+    import os
+    import stat
+
+    from blade_agent.host.resources.fetch import read_manifest_bytes
+    from blade_agent.host.resources.limits import LIMITS
+
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(flows_dir.anchor, flags)
+    try:
+        for part in flows_dir.parts[1:]:
+            try:
+                child = os.open(part, flags, dir_fd=fd)
+            except OSError as exc:
+                if exc.errno == errno.ENOENT:
+                    return None  # 没有 flows/,不是流程技能
+                if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
+                    return "flows 路径里不能有链接,flows 必须是目录"
+                raise
+            os.close(fd)
+            fd = child
+        names = sorted(os.listdir(fd))
+        if len(names) > _MAX_FLOW_FILES:
+            return f"flows 目录里最多 {_MAX_FLOW_FILES} 个文件"
+        cap = LIMITS.flow_file_bytes
+        for name in names:
+            mode = os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode
+            if stat.S_ISDIR(mode):
+                continue
+            raw = read_manifest_bytes(name, cap, dir_fd=fd) if stat.S_ISREG(mode) else None
+            if raw is None:
+                return f"{name} 不是普通文件、是链接或超过 {cap // 1024} KiB"
+            try:
+                content = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                return f"{name} 必须使用 UTF-8 编码"
+            error = validate_skill_flow(Path(name), content)[1]
+            if error is not None:
+                return error
+        return None
+    finally:
+        os.close(fd)
+
+
+@router.get("/{session_id}/skill-flow-check")
+def check_skill_flow(
+    session_id: str,
+    name: str,
+    auth_user: AuthenticatedUser = Depends(get_current_auth),
+    engine: Any = Depends(get_engine),
+) -> dict[str, str | None]:
+    """技能编辑器「可视化」用:skill_data/flows/<name>.yaml 的内容(有上限,不走通用文件读取)
+    与按运行时规则的结论(不合法给原因)。文件不存在时两者都为 None。"""
+    from blade_agent.host.resources.flow import FLOW_NAME_RE
+
+    if not FLOW_NAME_RE.match(name):
+        raise HTTPException(400, "流程名不合法")
+    _get_owned_session(engine, session_id, auth_user.user_id)
+    flow_file = engine.get_session_sandbox(session_id).resolve()
+    for part in ("skill_data", "flows", f"{name}.yaml"):
+        flow_file /= part
+        if flow_file.is_symlink():
+            return {"error": "流程文件路径里不能有符号链接", "content": None}
+    if not flow_file.is_file():
+        return {"error": None, "content": None}
+    content, error = _read_flow(flow_file)
+    return {"error": error, "content": content}
+
+
+class FlowCheckRequest(BaseModel):
+    name: str
+    content: str
+
+
+@router.post("/{session_id}/skill-flow-check")
+def check_skill_flow_content(
+    session_id: str,
+    body: FlowCheckRequest,
+    auth_user: AuthenticatedUser = Depends(get_current_auth),
+    engine: Any = Depends(get_engine),
+) -> dict[str, str | None]:
+    """人工编辑写回前先过一遍运行时规则:文件写入接口本身不校验流程。"""
+    from blade_agent.host.resources.flow import FLOW_NAME_RE
+
+    if not FLOW_NAME_RE.match(body.name):
+        raise HTTPException(400, "流程名不合法")
+    _get_owned_session(engine, session_id, auth_user.user_id)
+    return {"error": validate_skill_flow(Path(f"{body.name}.yaml"), body.content)[1]}
 
 
 @router.post("/{session_id}/skill-validate")

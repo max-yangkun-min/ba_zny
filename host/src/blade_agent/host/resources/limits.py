@@ -27,12 +27,12 @@ class Limits:
     hook_event_budget_seconds: float = 300.0
     hook_payload_bytes: int = 96 * 1024
     hook_output_bytes: int = 128 * 1024
-    workflow_timeout_seconds: float = 3600.0
-    workflow_forks_concurrent: int = 8
-    workflow_forks_total: int = 500
-    workflow_env_value_bytes: int = 64 * 1024
-    workflow_events_per_run: int = 2000  # 一次运行最多向前端推的步骤/日志事件数(沙盒 stdout 不可信,防刷屏)
-    workflow_event_text_bytes: int = 4 * 1024  # 单条步骤描述/日志文本上限(沙盒来的内容)
+    workflow_env_value_bytes: int = 64 * 1024  # 单个输入参数;执行时的上限在 Go runner
+    # skill 里的固定流程(flows/*.yaml):文件在沙盒可写树上,读之前先封顶
+    flow_file_bytes: int = 256 * 1024
+    flow_steps: int = 64  # 含分支内步骤
+    flow_parallel_branches: int = 8
+    flow_text_chars: int = 100_000  # 单个 prompt / command 上限
     sync_debounce_seconds: float = 5.0
     sync_backoff_max_seconds: float = 300.0
 

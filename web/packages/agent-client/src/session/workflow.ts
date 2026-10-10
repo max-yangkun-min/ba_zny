@@ -1,4 +1,5 @@
 import type { TurnProjection } from "../schemas/projection"
+import { workflowEntriesFromSteps, workflowRunCancelled } from "../shared/projection/workflow"
 
 /**
  * 「工作流运行」的时间线：一次 workflow:run 工具调用执行过程中的步骤与日志。
@@ -10,8 +11,10 @@ import type { TurnProjection } from "../schemas/projection"
  * 这样实时、历史、重连、回放在运行结束后得到同一份时间线。
  */
 export type WorkflowRunEntry =
-  | { kind: "step"; stepId: string; desc: string; stepKind: string }
-  | { kind: "log"; text: string }
+  /** status:步骤终态(done / error / cancelled);落史与直播的终态更新都会带上。 */
+  | { kind: "step"; stepId: string; desc: string; stepKind: string; status?: string }
+  /** stepId:这行属于哪一步。并行分支的输出不按宣告顺序到达,不能按位置归到上一步。 */
+  | { kind: "log"; text: string; stepId?: string }
 
 export interface WorkflowRunState {
   /** 触发它的 workflow:run 工具调用 id。 */
@@ -67,10 +70,17 @@ export function workflowEntriesFromOutput(output: string): WorkflowRunEntry[] {
   return entries
 }
 
-/** 工作流名只从工具参数取：历史没有实时事件，两条路径都用这一个来源。 */
+/** 运行的标题只从工具参数取：历史没有实时事件，两条路径都用这一个来源。
+ * 与 host 起跑时发的 label 同款:「技能「org/x」」,非 main 流程再带「 · 流程 x」。 */
 export function workflowNameFromArguments(argumentsJson: string): string {
   try {
-    const name = JSON.parse(argumentsJson)?.name
+    const args = JSON.parse(argumentsJson)
+    const skillId = typeof args?.skill_id === "string" ? args.skill_id.trim() : ""
+    if (skillId) {
+      const flow = typeof args?.flow === "string" ? args.flow.trim() : ""
+      return `技能「${skillId}」${flow && flow !== "main" ? ` · 流程 ${flow}` : ""}`
+    }
+    const name = args?.name
     return typeof name === "string" ? name : ""
   } catch {
     // 参数流式到一半时不是完整 JSON
@@ -111,6 +121,16 @@ export function applyWorkflowEvent(
   }
   const base: WorkflowRunState = current ?? { toolCallId, name: "", status: "running", entries: [] }
   if (type === "workflow:step") {
+    // 步骤落史后 runner 再发一次带终态的 workflow:step:更新已有那一步,不新开一张卡
+    const settled = asText(payload.status)
+    const stepId = asText(payload.step_id)
+    if (stepId && isFinished(settled)) {
+      const index = base.entries.findIndex((entry) => entry.kind === "step" && entry.stepId === stepId)
+      if (index === -1) return null
+      const entries = [...base.entries]
+      entries[index] = { ...(entries[index] as Extract<WorkflowRunEntry, { kind: "step" }>), status: settled }
+      return { ...base, entries }
+    }
     return {
       ...base,
       entries: [
@@ -125,7 +145,11 @@ export function applyWorkflowEvent(
     }
   }
   if (type === "workflow:log") {
-    return { ...base, entries: [...base.entries, { kind: "log", text: asText(payload.text) }] }
+    const stepId = asText(payload.step_id)
+    const entry: WorkflowRunEntry = stepId
+      ? { kind: "log", text: asText(payload.text), stepId }
+      : { kind: "log", text: asText(payload.text) }
+    return { ...base, entries: [...base.entries, entry] }
   }
   if (type === "workflow:run:end") {
     const status = asText(payload.status)
@@ -158,16 +182,21 @@ export function rebuildWorkflowRuns(
       const name = workflowNameFromArguments(toolCall.arguments)
       const prior = previous[toolCall.id]
       if (isFinished(toolCall.status)) {
-        const entries = workflowEntriesFromOutput(
-          typeof toolCall.result === "string" ? toolCall.result.trim() : "",
-        )
+        // 结构化的 workflow_step 条目是真相源;没有条目(旧记录)才退回工具结果里的 [workflow] 行
+        const steps = toolCall.workflow_steps ?? []
+        const entries =
+          steps.length > 0
+            ? workflowEntriesFromSteps(steps)
+            : workflowEntriesFromOutput(typeof toolCall.result === "string" ? toolCall.result.trim() : "")
+        const status: WorkflowRunState["status"] =
+          toolCall.status === "error" && workflowRunCancelled(steps) ? "cancelled" : toolCall.status
         runs[toolCall.id] =
           prior &&
-          prior.status === toolCall.status &&
+          prior.status === status &&
           prior.name === name &&
           JSON.stringify(prior.entries) === JSON.stringify(entries)
             ? prior
-            : { toolCallId: toolCall.id, name, status: toolCall.status, entries }
+            : { toolCallId: toolCall.id, name, status, entries }
         continue
       }
       runs[toolCall.id] =

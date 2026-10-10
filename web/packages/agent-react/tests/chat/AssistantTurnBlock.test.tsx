@@ -1472,6 +1472,37 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
     expect(toolList?.parentElement?.children.length).toBe(1)
   })
 
+  it("固定流程调用只由流程块渲染，不交给自定义工具组件", () => {
+    const seen: string[] = []
+    renderChatStatic(
+      <AssistantTurnBlock
+        turnKey="flow-custom-tool"
+        sessionId="flow-custom-tool"
+        messages={[{
+          ...completedMessages[0],
+          content: "",
+          reasoning: undefined,
+          status: "streaming",
+          tool_calls: [
+            { id: "wf-1", name: "workflow:run", arguments: '{"skill_id":"org/x"}', status: "pending" },
+            { id: "sh-1", name: "Bash", arguments: '{"command":"ls"}', status: "pending" },
+          ],
+        }]}
+        isStreaming
+        customization={{
+          components: {
+            ToolCall: ({ toolCall }: { toolCall: { name: string } }) => {
+              seen.push(toolCall.name)
+              return <div>工具</div>
+            },
+          },
+        }}
+      />,
+    )
+    expect(seen).toContain("Bash")
+    expect(seen).not.toContain("workflow:run")
+  })
+
   it("运行中显示进行中和已用时，不冒充执行完成", () => {
     const html = renderChatStatic(
       <AssistantTurnBlock

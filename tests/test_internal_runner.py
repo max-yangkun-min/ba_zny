@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import os
 from pathlib import Path
 import json
-import time
 from types import SimpleNamespace
 from unittest.mock import Mock, AsyncMock
 
@@ -27,12 +25,8 @@ from blade_agent.server.routes import internal_runner
 from blade_agent.server import headless_validators, runner_validators
 from blade_agent.host.sessions import SessionIndex, SessionManager
 from blade_agent.host.tool_host.workspace import WorkspaceToolProvider
-from blade_agent.host.resources.workflow import WorkflowInfo, WorkflowRuns
-from blade_agent.host.resources.runtime import ResourceRuntime
-from blade_agent.host.resources import runtime as runtime_module
 from blade_agent.core.runtime.types import ToolSpec
 from blade_agent.host.prompting.builtin.runtime import available_web_tools, build_web_capabilities
-from blade_agent.server.routes import resources as resources_route
 
 
 @pytest.mark.usefixtures("offline_model_metadata")
@@ -284,150 +278,6 @@ async def test_operations_validator_rebuilds_from_session_and_preserves_result(t
     assert headless_validators.validate({}, {"type": "unknown", "params": {}}) == "提交结果校验配置无效"
 
 
-@pytest.mark.asyncio
-async def test_workflow_snapshot_ignores_symlinks_and_keeps_inputs(monkeypatch, tmp_path) -> None:
-    workflow = tmp_path / "workflows" / "demo"
-    workflow.mkdir(parents=True)
-    (workflow / "main.py").write_text("print('ok')", encoding="utf-8")
-    secret = tmp_path / "secret"
-    secret.write_text("do not copy", encoding="utf-8")
-    (workflow / "linked-secret").symlink_to(secret)
-    old = time.time() - 25 * 60 * 60
-    os.utime(workflow, (old, old))
-    info = WorkflowInfo("demo", "demo", "", "workflow", workflow)
-    monkeypatch.setattr(internal_runner, "discover_workflows", lambda _store: [info])
-    monkeypatch.setattr(internal_runner, "read_flow_inputs", lambda _path: [
-        {"name": "topic", "required": True}, {"name": "optional", "description": "extra"},
-    ])
-    resources = SimpleNamespace(
-        _is_daemon_session=lambda _: False,
-        store_for=lambda _: SimpleNamespace(root=tmp_path),
-        sync=SimpleNamespace(state=lambda _: SimpleNamespace(store_lock=asyncio.Lock())),
-        _display_path=lambda _: Path("/var/blade/runtime/s1"),
-        _env_for=lambda _: {"PYTHONPATH": "/existing"},
-        runs=WorkflowRuns(),
-    )
-    engine = SimpleNamespace(get_session=lambda _: SimpleNamespace(user_id="alice"), resources=resources)
-    prepared = await internal_runner.prepare_workflow(
-        internal_runner.WorkflowPrepare(session_id="s1", user_id="alice", name="demo", inputs={"topic": 42}),
-        engine=engine,
-    )
-    snapshot = tmp_path / "workflows" / f".run-{prepared['run_id']}"
-    assert snapshot.stat().st_ctime > time.time() - 60
-    assert (snapshot / "main.py").read_text(encoding="utf-8") == "print('ok')"
-    assert (snapshot / "blade_workflow.py").exists()
-    assert not (snapshot / "linked-secret").exists()
-    assert prepared["env"]["BLADE_WORKFLOW_INPUTS"] == '{"topic": "42"}'
-    assert prepared["env"]["PYTHONPATH"].endswith(":/existing")
-    assert prepared["unprovided"] == ["optional(extra)"]
-    second = await internal_runner.prepare_workflow(
-        internal_runner.WorkflowPrepare(session_id="s1", user_id="alice", name="demo", inputs={"topic": 43}),
-        engine=engine,
-    )
-    second_snapshot = tmp_path / "workflows" / f".run-{second['run_id']}"
-    # A different uvicorn worker has an empty in-memory registry.
-    assert resources.runs.for_session("s1") == []
-    await ResourceRuntime.reap_orphan_snapshots(resources, "s1")
-    assert snapshot.exists() and second_snapshot.exists()
-    await internal_runner.finish_workflow(
-        internal_runner.WorkflowFinish(session_id="s1", user_id="alice", run_id=prepared["run_id"]),
-        engine=engine,
-    )
-    assert not snapshot.exists()
-    await internal_runner.finish_workflow(
-        internal_runner.WorkflowFinish(session_id="s1", user_id="alice", run_id=second["run_id"]), engine=engine,
-    )
-    assert not second_snapshot.exists()
-    stale = tmp_path / "workflows" / ".run-go-ffffffffffffffffffffffffffffffff"
-    stale.mkdir()
-    monkeypatch.setattr(runtime_module, "time", SimpleNamespace(time=lambda: time.time() + 25 * 60 * 60))
-    await ResourceRuntime.reap_orphan_snapshots(resources, "s1")
-    assert not stale.exists()
-
-
-@pytest.mark.asyncio
-async def test_go_workflow_agent_callback_uses_session_command(monkeypatch, tmp_path) -> None:
-    import redis.asyncio as redis
-
-    sent: list[tuple[str, dict]] = []
-
-    class FakeRedis:
-        async def eval(self, _script, _count, key, payload):
-            sent.append((key, json.loads(payload)))
-
-        async def blpop(self, key, *, timeout):
-            assert timeout == 3600
-            return key, json.dumps({"output": "child done", "is_error": False})
-
-        async def aclose(self):
-            pass
-
-    monkeypatch.setenv("BLADE_RUNNER_REDIS_URL", "redis://localhost/0")
-    monkeypatch.setattr(redis, "from_url", lambda *_args, **_kwargs: FakeRedis())
-    snapshot = tmp_path / "workflows" / ".run-go-0123456789abcdef0123456789abcdef"
-    snapshot.mkdir(parents=True)
-    engine = SimpleNamespace(
-        get_session=lambda _: SimpleNamespace(user_id="alice"),
-        resources=SimpleNamespace(store_for=lambda _: SimpleNamespace(root=tmp_path)),
-    )
-    monkeypatch.setattr(resources_route, "get_engine", lambda: engine)
-    result = await resources_route.run_workflow_agent(
-        "s1", resources_route.AgentRunRequest(prompt="do work", description="step"),
-        auth=SimpleNamespace(user_id="alice"),
-        x_blade_workflow_run_id="go-0123456789abcdef0123456789abcdef",
-    )
-    assert result == {"output": "child done"}
-    assert sent[0][0] == "sess:{s1}:cmd"
-    assert sent[0][1]["kind"] == "workflow_agent"
-    assert sent[0][1]["payload"]["workflow_run_id"].startswith("go-")
-
-
-@pytest.mark.asyncio
-async def test_go_workflow_agent_callback_rejects_missing_snapshot_before_queue(monkeypatch, tmp_path) -> None:
-    import redis.asyncio as redis
-
-    monkeypatch.setenv("BLADE_RUNNER_REDIS_URL", "redis://localhost/0")
-    monkeypatch.setattr(redis, "from_url", lambda *_args, **_kwargs: pytest.fail("unexpected Redis connection"))
-    (tmp_path / "s2" / "workflows" / ".run-go-0123456789abcdef0123456789abcdef").mkdir(parents=True)
-    engine = SimpleNamespace(
-        get_session=lambda _: SimpleNamespace(user_id="alice"),
-        resources=SimpleNamespace(store_for=lambda sid: SimpleNamespace(root=tmp_path / sid)),
-    )
-    monkeypatch.setattr(resources_route, "get_engine", lambda: engine)
-    body = resources_route.AgentRunRequest(prompt="do work")
-    for run_id in ("go-invalid", "go-0123456789abcdef0123456789abcdef"):
-        with pytest.raises(HTTPException) as error:
-            await resources_route.run_workflow_agent(
-                "s1", body, auth=SimpleNamespace(user_id="alice"), x_blade_workflow_run_id=run_id,
-            )
-        assert error.value.status_code == 422
-
-
-@pytest.mark.asyncio
-async def test_unconfigured_runner_redis_leaves_existing_workflow_path_alone(monkeypatch, tmp_path) -> None:
-    monkeypatch.delenv("BLADE_RUNNER_REDIS_URL", raising=False)
-    import redis.asyncio as redis
-    monkeypatch.setattr(redis, "from_url", lambda *_args, **_kwargs: pytest.fail("unexpected Redis connection"))
-    (tmp_path / "workflows" / ".run-go-0123456789abcdef0123456789abcdef").mkdir(parents=True)
-    resources = SimpleNamespace(
-        run_workflow_agent=lambda *_args, **_kwargs: asyncio.sleep(0, result=ToolResult(output="legacy result")),
-        store_for=lambda _: SimpleNamespace(root=tmp_path),
-    )
-    engine = SimpleNamespace(get_session=lambda _: SimpleNamespace(user_id="alice"), resources=resources)
-    monkeypatch.setattr(resources_route, "get_engine", lambda: engine)
-    body = resources_route.AgentRunRequest(prompt="do work", description="step")
-    result = await resources_route.run_workflow_agent(
-        "s1", body, auth=SimpleNamespace(user_id="alice"), x_blade_workflow_run_id="legacy-run",
-    )
-    assert result == {"output": "legacy result"}
-    with pytest.raises(HTTPException) as error:
-        await resources_route.run_workflow_agent(
-            "s1", body, auth=SimpleNamespace(user_id="alice"),
-            x_blade_workflow_run_id="go-0123456789abcdef0123456789abcdef",
-        )
-    assert error.value.status_code == 503
-
-
 def test_runner_routes_require_service_key_and_owned_session(tmp_path) -> None:
     service_auth.configure(tmp_path)
     engine = SimpleNamespace(get_session=lambda _: SimpleNamespace(user_id="alice"))
@@ -590,6 +440,18 @@ async def test_child_spec_loads_skill_and_child_context_without_root_spec(monkey
     assert "context_messages" not in result and "context_records" not in result
     with pytest.raises(HTTPException, match="not available"):
         await internal_runner.get_child_spec(request.model_copy(update={"skill_id": "missing"}), None, engine)
+
+    # 固定流程步骤绑内置技能:会话技能根里没有,正文从随包目录读(md_path 是容器内路径)
+    bundled = tmp_path / "builtin" / "develop-skill"
+    bundled.mkdir(parents=True)
+    (bundled / "SKILL.md").write_text("Write skills", encoding="utf-8")
+    orchestrator._builtin_skills = [SimpleNamespace(
+        skill_id="develop-skill", md_path="/opt/blade/builtin/develop-skill/SKILL.md", source_dir=str(bundled),
+        source_kind="container", aliases=lambda: ("develop-skill",),
+    )]
+    await internal_runner.get_child_spec(request.model_copy(update={"skill_id": "develop-skill"}), None, engine)
+    assert seen["child_skill_layer"] == "<skill-context>\nWrite skills\n</skill-context>"
+    assert seen["active_skill_id"] == "develop-skill"
 
 
 @pytest.mark.asyncio
@@ -1072,3 +934,51 @@ async def test_runner_lookup_reuses_session_but_refreshes_next_request(tmp_path,
         assert error.value.status_code == 404
     finally:
         event.remove(database, "before_cursor_execute", count_sql)
+@pytest.mark.asyncio
+async def test_flow_prepare_hands_go_a_validated_expanded_plan(monkeypatch) -> None:
+    from blade_agent.host.resources.flow import parse_flow
+    from blade_agent.host.resources.runtime import FlowPlan
+
+    flow = parse_flow({"steps": [
+        {"id": "git", "type": "command", "command": "git log '{{topic}}'"},
+        {"id": "gate", "type": "choice", "prompt": "有 {{git}} 吗", "then": [{"id": "t", "type": "agent", "prompt": "写", "skill": "org/w"}], "else_stop": True, "else_output": "无"},
+    ], "inputs": [{"name": "topic", "default": "x"}], "result": "{{gate}}"}, name="main")
+    calls: list = []
+
+    async def prepare_flow(session_id, skill_id, flow_name, inputs):
+        calls.append((session_id, skill_id, flow_name, inputs))
+        if skill_id == "org/none":
+            return "技能「org/none」未安装或无权访问,无法运行它的固定流程"
+        return FlowPlan(flow=flow, label="技能「org/x」", ctx={"topic": "x"}, note="", env={"BLADE_SKILL_DIR": "/s"})
+
+    engine = SimpleNamespace(
+        get_session=lambda _: SimpleNamespace(user_id="alice"),
+        resources=SimpleNamespace(prepare_flow=prepare_flow),
+    )
+    import threading
+
+    loop_thread = threading.get_ident()
+    real_wire = internal_runner._flow_step_wire
+
+    def wire(step):
+        # 命令展开逐字符扫,不能在事件循环线程上做
+        assert threading.get_ident() != loop_thread, "wire expansion ran on the event loop"
+        return real_wire(step)
+
+    monkeypatch.setattr(internal_runner, "_flow_step_wire", wire)
+    plan = await internal_runner.prepare_workflow(
+        internal_runner.FlowPrepare(session_id="s1", user_id="alice", skill_id="org/x", inputs={"topic": "x"}),
+        engine=engine,
+    )
+    assert calls == [("s1", "org/x", "main", {"topic": "x"})]
+    git, gate = plan["steps"]
+    assert git["shell"] == "git log ''\"${BLADE_STEP_topic}\"''" and git["refs"] == ["topic"]
+    assert gate["prompt"] == "有 {{git}} 吗" and "shell" not in gate
+    assert gate["then"][0] == {"id": "t", "type": "agent", "description": "写", "prompt": "写", "skill": "org/w"}
+    assert gate["else"] == [] and gate["else_stop"] is True and gate["else_output"] == "无"
+    assert plan["result"] == "{{gate}}" and plan["env"] == {"BLADE_SKILL_DIR": "/s"}
+    with pytest.raises(internal_runner.HTTPException) as refused:
+        await internal_runner.prepare_workflow(
+            internal_runner.FlowPrepare(session_id="s1", user_id="alice", skill_id="org/none"), engine=engine,
+        )
+    assert refused.value.status_code == 422 and "未安装" in refused.value.detail

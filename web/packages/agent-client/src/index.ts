@@ -93,6 +93,7 @@ export type {
   MessageContentPart,
   TextContentPart,
   ToolCallInfo,
+  WorkflowStepInfo,
 } from "./schemas/message"
 export {
   chatErrorForDisplay,

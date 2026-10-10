@@ -256,3 +256,83 @@ def test_authoring_validate_rejects_symlinked_input(tmp_path: Path) -> None:
     assert response.json() == {
         "detail": "校验内容不允许符号链接：skill_data/SKILL.md"
     }
+
+
+def test_skill_validate_checks_flow_files(tmp_path: Path) -> None:
+    skill = tmp_path / "skill_data"
+    _write_skill(skill)
+    (skill / "flows").mkdir()
+    (skill / "flows" / "main.yaml").write_text("steps:\n  - type: agent\n", encoding="utf-8")
+    response = _client(tmp_path).post("/api/sessions/session-1/skill-validate", json={"path": "skill_data"})
+    assert response.status_code == 422
+    assert "main.yaml" in response.json()["detail"]
+
+    (skill / "flows" / "main.yaml").write_text("steps:\n  - type: command\n    command: date\n", encoding="utf-8")
+    assert _client(tmp_path).post("/api/sessions/session-1/skill-validate", json={"path": "skill_data"}).status_code == 200
+
+
+def test_skill_flow_check_reports_runtime_rule_errors(tmp_path: Path) -> None:
+    flows = tmp_path / "skill_data" / "flows"
+    flows.mkdir(parents=True)
+    client = _client(tmp_path)
+    url = "/api/sessions/session-1/skill-flow-check"
+    assert client.get(url, params={"name": "main"}).json() == {"error": None, "content": None}  # 还没有文件
+    (flows / "main.yaml").write_text(
+        "steps:\n  - type: agent\n    prompt: 用 {{nope}}\n", encoding="utf-8"
+    )
+    assert "nope" in client.get(url, params={"name": "main"}).json()["error"]
+    (flows / "ok.yaml").write_text("steps:\n  - type: command\n    command: date\n", encoding="utf-8")
+    ok = "steps:\n  - type: command\n    command: date\n"
+    assert client.get(url, params={"name": "ok"}).json() == {"error": None, "content": ok}
+    assert client.get(url, params={"name": "../x"}).status_code == 400
+    outside = tmp_path / "secret.yaml"
+    outside.write_text("steps: [\n", encoding="utf-8")
+    (flows / "link.yaml").symlink_to(outside)
+    assert "符号链接" in client.get(url, params={"name": "link"}).json()["error"]
+
+
+def test_skill_flow_check_rejects_oversized_file_without_reading_it_all(tmp_path: Path) -> None:
+    from blade_agent.host.resources.limits import LIMITS
+
+    flows = tmp_path / "skill_data" / "flows"
+    flows.mkdir(parents=True)
+    (flows / "main.yaml").write_bytes(b"#" * (LIMITS.flow_file_bytes * 4))
+    body = _client(tmp_path).get("/api/sessions/session-1/skill-flow-check", params={"name": "main"}).json()
+    assert "KiB" in body["error"] and body["content"] is None
+
+
+def test_skill_flow_check_never_follows_a_link_swapped_in_after_the_checks(tmp_path: Path, monkeypatch) -> None:
+    # 沙盒能在路由的预检之后把文件换成链接:预检看不到(这里让 is_symlink 一律说不是),
+    # 读取本身也必须不跟链接,不能把宿主上的文件内容带出去
+    flows = tmp_path / "skill_data" / "flows"
+    flows.mkdir(parents=True)
+    outside = tmp_path / "host-secret.yaml"
+    outside.write_text("steps:\n  - type: command\n    command: echo host-secret\n", encoding="utf-8")
+    (flows / "main.yaml").symlink_to(outside)
+    monkeypatch.setattr(Path, "is_symlink", lambda self: False)
+    body = _client(tmp_path).get("/api/sessions/session-1/skill-flow-check", params={"name": "main"}).json()
+    assert body["content"] is None and "链接" in body["error"]
+
+
+def test_skill_validate_does_not_list_a_flows_dir_swapped_for_a_link(tmp_path: Path, monkeypatch) -> None:
+    # 预检之后 flows 被换成指向宿主目录的链接:不能列出、更不能把文件名带进报错
+    skill = tmp_path / "skill_data"
+    _write_skill(skill)
+    host_dir = tmp_path / "host-dir"
+    host_dir.mkdir()
+    (host_dir / "secret-name.yaml").write_text("steps: [\n", encoding="utf-8")
+    (skill / "flows").symlink_to(host_dir, target_is_directory=True)
+    from blade_agent.server.routes import authoring_validation
+
+    monkeypatch.setattr(authoring_validation, "_validate_tree_paths", lambda *a, **k: None, raising=False)
+    response = _client(tmp_path).post("/api/sessions/session-1/skill-validate", json={"path": "skill_data"})
+    assert "secret-name" not in response.text
+    assert response.status_code == 422 and "链接" in response.json()["detail"]
+def test_skill_flow_check_validates_unsaved_content(tmp_path: Path) -> None:
+    client = _client(tmp_path)
+    url = "/api/sessions/session-1/skill-flow-check"
+    ok = client.post(url, json={"name": "main", "content": "steps:\n  - type: command\n    command: date\n"})
+    assert ok.json() == {"error": None}
+    bad = client.post(url, json={"name": "main", "content": "steps:\n  - type: command\n    command: echo don't\n"})
+    assert "main.yaml" in bad.json()["error"]
+    assert client.post(url, json={"name": "../x", "content": ""}).status_code == 400

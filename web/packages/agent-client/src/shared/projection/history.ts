@@ -281,6 +281,36 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
       continue
     }
 
+    if (kind === "workflow_step") {
+      // 固定流程解释执行落史的一步:挂到发起 workflow:run 的 tool_call 上,
+      // 与服务端投影(_history_dispatch._attach_workflow_step)保持同构。
+      const data = entry.data ?? {}
+      const toolCallId = String(data.tool_call_id ?? "")
+      const owner = toolOwners.get(toolCallId) ?? findLatestAssistant(turns, loopId)
+      if (owner && toolCallId) {
+        const index = owner.tool_calls.findIndex((call) => call.id === toolCallId)
+        if (index >= 0) {
+          const call = owner.tool_calls[index]
+          owner.tool_calls[index] = {
+            ...call,
+            workflow_steps: [
+              ...(call.workflow_steps ?? []),
+              {
+                step_id: String(data.step_id ?? ""),
+                desc: String(data.desc ?? ""),
+                step_kind: String(data.step_kind ?? "step"),
+                status: String(data.status ?? "done"),
+                output: String(data.output ?? ""),
+                ...(typeof data.seq === "number" ? { seq: data.seq } : {}),
+                ...(typeof data.log_seq === "number" ? { log_seq: data.log_seq } : {}),
+              },
+            ],
+          }
+        }
+      }
+      continue
+    }
+
     if (kind === "mode_change") {
       turns.push(markerTurn(id, ++sequence, loopId, "mode_change", entry.data ?? {}))
     } else if (kind === "workspace_change") {

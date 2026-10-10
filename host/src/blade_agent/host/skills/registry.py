@@ -82,6 +82,8 @@ class SkillMeta:
     # Hub search metadata. ``None`` means the item did not come from Hub search.
     installed: bool | None = None
     score: float = 0.0
+    # 主体是固定流程(flows/main.yaml)。Hub 结果按 Hub 报的;本地技能为 None,按目录现查。
+    has_flow: bool | None = None
 
     def aliases(self) -> tuple[str, ...]:
         seen: set[str] = set()
@@ -502,6 +504,8 @@ class SkillRegistry:
             source_dir=dir_path.resolve(),
             stages=stages,
             parallel_modes=parallel_modes,
+            # 扫目录时顺手记下(结果进会话目录缓存),/ 菜单取列表不必再逐个 stat
+            has_flow=(dir_path / "flows" / "main.yaml").is_file(),
         )
 
     def search(
@@ -607,6 +611,7 @@ class SkillRegistry:
                     _parsed_name=str(item.get("name") or "").strip(),
                     installed=installed,
                     score=score,
+                    has_flow=bool(item.get("has_flow")),
                 )
             )
         results.sort(key=lambda item: item.installed is not True)

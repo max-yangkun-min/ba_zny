@@ -69,11 +69,16 @@ def _write_skill_test_agents_md(test_sandbox: Path, *, skill_id: str) -> None:
     )
 
 
+_UNDER_TEST_MARKER = ".skill-under-test"
+
+
 def _sync_skill_data_to_test_session(
     *,
     source_sandbox: Path,
     test_sandbox: Path,
+    skill_root: Path,
 ) -> str | None:
+    """把待测技能放进测试会话的技能根(<available_skills> 与 workflow:run 都从这里找)。"""
     from blade_agent.host.skills import (
         _extract_skill_meta_from_content,
         canonical_to_disk,
@@ -93,12 +98,39 @@ def _sync_skill_data_to_test_session(
         content, fallback_name="skill_data"
     )
     skill_id = resolve_skill_id(source_skill, skill_name) or skill_name
-    test_skill_dest = test_sandbox / ".agents" / "skills" / canonical_to_disk(skill_id)
+    test_skill_dest = skill_root / canonical_to_disk(skill_id)
+    # 名字来自 frontmatter,不校验就可能 rmtree 到技能根外
+    dest, root = test_skill_dest.resolve(), skill_root.resolve()
+    if dest == root or not dest.is_relative_to(root):
+        raise HTTPException(400, f"技能名不合法: {skill_id}")
 
+    # 上一次的待测技能:改名或首次发布(加了 .skill_id)后目标路径变了,旧副本不删就会和新的
+    # 同时出现在 <available_skills> 里。只删技能根内、记录在案的那一个目录
+    marker = skill_root / _UNDER_TEST_MARKER
+    try:
+        previous = marker.read_text(encoding="utf-8").strip()
+    except OSError:
+        previous = ""
+    if previous:
+        old_dest = (skill_root / previous).resolve()
+        if old_dest != dest and old_dest != root and old_dest.is_relative_to(root) and old_dest.is_dir():
+            shutil.rmtree(old_dest)
     if test_skill_dest.exists():
         shutil.rmtree(test_skill_dest)
     shutil.copytree(source_skill, test_skill_dest)
+    marker.write_text(dest.relative_to(root).as_posix(), encoding="utf-8")
     _write_skill_test_agents_md(test_sandbox, skill_id=skill_id)
+    return skill_id
+
+
+def _sync_test_skill(engine: Any, source_sandbox: Path, test_session_id: str) -> str | None:
+    skill_root = engine.session_manager.sandbox_skill_root(test_session_id)
+    skill_id = _sync_skill_data_to_test_session(
+        source_sandbox=source_sandbox,
+        test_sandbox=engine.get_session_sandbox(test_session_id).resolve(),
+        skill_root=skill_root,
+    )
+    engine.skill_registry.invalidate_session_skills(skill_root)
     return skill_id
 
 
@@ -315,11 +347,7 @@ def create_skill_test_session(
         )
         assert isinstance(test_session_id, str)
 
-        test_sandbox = engine.get_session_sandbox(test_session_id).resolve()
-        skill_id = _sync_skill_data_to_test_session(
-            source_sandbox=source_sandbox,
-            test_sandbox=test_sandbox,
-        )
+        skill_id = _sync_test_skill(engine, source_sandbox, test_session_id)
         if not skill_id:
             raise HTTPException(400, "skill_data/SKILL.md not found in source session")
 
@@ -358,12 +386,7 @@ def reset_skill_test(
     success = engine.reset_skill_test(session_id)
     if success and source_session_id:
         source_sandbox = engine.get_session_sandbox(source_session_id).resolve()
-        test_sandbox = engine.get_session_sandbox(session_id).resolve()
-        skill_id = _sync_skill_data_to_test_session(
-            source_sandbox=source_sandbox,
-            test_sandbox=test_sandbox,
-        )
-        success = bool(skill_id)
+        success = bool(_sync_test_skill(engine, source_sandbox, session_id))
     return {"success": success}
 
 

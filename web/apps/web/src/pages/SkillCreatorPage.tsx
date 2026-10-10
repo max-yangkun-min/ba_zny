@@ -36,9 +36,11 @@ import { PanelSeparator, useCollapsiblePanel } from "@/components/layout/ResizeH
 import { GlobalHeader } from "../components/layout/GlobalHeader"
 import { SkillCreatorPanel } from "../components/layout/SkillCreatorPanel"
 import { CenterPanel } from "../components/layout/CenterPanel"
+import { SkillFlowEditPanel } from "../components/skill-editor/SkillFlowEditPanel"
 import { SkillCreatorLeftPanel } from "../components/skill-editor/SkillCreatorLeftPanel"
 import { SkillRewindPicker } from "../components/skill-editor/SkillRewindPicker"
 import { useSkillInfo } from "../components/skill-editor/skill-info-query"
+import { useSkillCreatorStore } from "@/stores/workbench-store"
 
 function appendDiffText(content: MessageContent, diffText: string): MessageContent {
   if (!diffText) {
@@ -289,6 +291,8 @@ export function SkillCreatorWorkspace({
   }, [diffStatus, pendingDiffs, pendingQuotes, removeDiff, removeQuote])
 
   const onBeforeSend = useCallback((content: MessageContent): MessageContent => {
+    // 可视化预填的那句话发出去就用完了：之后重新挂载对话框不该再把它填回来
+    useSkillCreatorStore.setState({ chatDraft: null })
     const coEditStore = useCoEditStore.getState()
     const diffText = coEditStore.serializeDiffsForAgent()
     const quotesText = coEditStore.serializeQuotesForAgent()
@@ -300,7 +304,6 @@ export function SkillCreatorWorkspace({
     if (diffText || quotesText) {
       coEditStore.markSending()
     }
-
     return appendDiffText(appendDiffText(content, quotesText), diffText)
   }, [])
 
@@ -314,6 +317,11 @@ export function SkillCreatorWorkspace({
     onOpenChange: (open) => setRightPanelCollapsed(!open),
   })
   const checkpointsEnabled = useRuntimeFeaturesStore((s) => s.checkpointsEnabled)
+  // 可视化里「让助手改这一步」往对话框预填的一句话
+  const storedDraft = useSkillCreatorStore((s) => s.chatDraft)
+  const chatDraft = storedDraft?.sessionId === sessionId ? storedDraft : null
+  // 可视化「人工编辑」时右栏换成节点表单；对话组件保持挂载，只是收起
+  const flowEditing = useSkillCreatorStore((s) => s.flowEdit !== null && s.flowEdit.sessionId === sessionId)
   const [rewindOpen, setRewindOpen] = useState(false)
   const [rewindAnchor, setRewindAnchor] = useState<DOMRect | null>(null)
 
@@ -384,20 +392,25 @@ export function SkillCreatorWorkspace({
             onDragging={setIsMiddlePanelResizing}
           />
           <ResizablePanel style={{ overflow: "hidden" }} defaultSize="40%" minSize="28%">
-            <CenterPanel
-              renderAttachments={renderAttachments}
-              onBeforeSend={onBeforeSend}
-              chatInputLabel="技能编辑对话输入框"
-              {...(checkpointsEnabled
-                ? {
-                    onDoubleEscape: (rect: DOMRect | null) => {
-                      setRewindAnchor(rect)
-                      setRewindOpen(true)
-                    },
-                    composerHint: "连按两次 Esc，回到之前的某一步",
-                  }
-                : {})}
-            />
+            {flowEditing && sessionId ? <SkillFlowEditPanel sessionId={sessionId} /> : null}
+            <div className={flowEditing ? "hidden" : "h-full"}>
+              <CenterPanel
+                renderAttachments={renderAttachments}
+                onBeforeSend={onBeforeSend}
+                chatInputLabel="技能编辑对话输入框"
+                initialDraft={chatDraft?.text}
+                initialDraftKey={chatDraft?.key}
+                {...(checkpointsEnabled
+                  ? {
+                      onDoubleEscape: (rect: DOMRect | null) => {
+                        setRewindAnchor(rect)
+                        setRewindOpen(true)
+                      },
+                      composerHint: "连按两次 Esc，回到之前的某一步",
+                    }
+                  : {})}
+              />
+            </div>
           </ResizablePanel>
         </ResizablePanelGroup>
       </div>

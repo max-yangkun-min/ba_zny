@@ -39,6 +39,18 @@ export interface RunTiming {
   status: "completed" | "failed" | "cancelled" | "paused" | "incomplete"
 }
 
+/** 固定流程解释执行时落史的一步:刷新/重启后时间线的真相源。 */
+export interface WorkflowStepProjection {
+  step_id: string
+  desc?: string
+  step_kind?: string // agent | step | parallel | choice | end
+  status?: string // done | error | cancelled
+  output?: string
+  /** 直播时的先后:步骤宣告与它的输出/失败行(条目按终态落盘,重建按这两个值排回去) */
+  seq?: number
+  log_seq?: number
+}
+
 export interface ToolEvidence {
   n: number
   id: string
@@ -71,6 +83,7 @@ export interface ToolCallProjection {
   /** 该工具派生的子智能体运行区间，仅作外层展示。 */
   subagent_runs?: RunTiming[]
   pending_question_ref?: PendingQuestionRef | null
+  workflow_steps?: WorkflowStepProjection[] | null
 }
 
 export interface MemoryRef {

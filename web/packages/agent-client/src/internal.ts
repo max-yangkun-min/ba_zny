@@ -162,6 +162,7 @@ export type {
   PostChatFollowup,
   RunTiming,
   ToolCallProjection,
+  WorkflowStepProjection,
   TurnProjection,
 } from "./schemas/projection"
 export { latestPostChatFollowup } from "./schemas/projection-utils"

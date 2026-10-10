@@ -319,19 +319,6 @@ func (r Redis) ReadCommandsAfter(ctx context.Context, sid, after string) ([]Pend
 	return out, nil
 }
 
-func (r Redis) ReplyWorkflowAgent(ctx context.Context, commandID string, output string, isError bool) error {
-	key := "workflow:agent:" + commandID
-	encoded, err := json.Marshal(map[string]any{"output": output, "is_error": isError})
-	if err != nil {
-		return err
-	}
-	pipe := r.Client.TxPipeline()
-	pipe.LPush(ctx, key, encoded)
-	pipe.Expire(ctx, key, time.Hour)
-	_, err = pipe.Exec(ctx)
-	return err
-}
-
 // AckCommand is called only after the command was applied or logged. Replayed
 // command IDs are checked against the durable log by the run owner.
 func (r Redis) AckCommand(ctx context.Context, sid, id string) error {

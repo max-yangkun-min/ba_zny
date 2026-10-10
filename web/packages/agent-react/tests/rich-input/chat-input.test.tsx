@@ -325,3 +325,26 @@ it("chat @ queries the shared fixed sources with its own session services", asyn
     expect(client.json).toHaveBeenCalledWith("POST", "/api/sessions/s-candidates/plugin-tools/mentions", { arguments: { query: "report", cursor: "" } })
   } finally { fake.dispose() }
 })
+
+describe("外部预填", () => {
+  it("框里还是上一次预填时，新的预填替换它", async () => {
+    const draft = (text: string, key: string) => (
+      <ChatInput
+        onSend={() => true}
+        onStop={() => {}}
+        isStreaming={false}
+        initialDraft={text}
+        initialDraftKey={key}
+        inputLabel="输入消息"
+      />
+    )
+    render(draft("改第一步：", "1"))
+    const editor = () => container.querySelector('[data-testid="chat-message-input"]')?.textContent
+    await vi.waitFor(() => expect(editor()).toBe("改第一步："))
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    render(draft("改第二步：", "2"))
+    await vi.waitFor(() => expect(editor()).toBe("改第二步："))
+  })
+})

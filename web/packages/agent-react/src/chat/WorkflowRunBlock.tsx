@@ -1,4 +1,4 @@
-import { ChevronRight, Loader2, Workflow } from "lucide-react"
+import { Check, ChevronRight, CircleSlash, Loader2, X, Zap } from "lucide-react"
 import { useMemo, useState, type ReactNode } from "react"
 import { cn } from "../lib/utils"
 import type { AgentLoopInfo, WorkflowRunEntry } from "@blade-hq/agent-client"
@@ -44,35 +44,60 @@ type StepGroup = {
   desc: string
   stepId: string
   stepKind: string
+  /** 落史的终态(刷新重建时有);实时运行中没有,由运行状态推断。 */
+  status?: string
   logs: string[]
 }
 
 const LOG_PREFIX = "[workflow] "
 
-/** 事件流 → 步骤分组:每个 step 事件开一张卡,其后的 log 行归并进该步。 */
-function groupEntries(entries: readonly WorkflowRunEntry[]): {
+/** 事件流 → 步骤分组:每个 step 事件开一张卡。log 行带所属步骤 id 时归到那一步
+ * (并行分支的输出不按宣告顺序到达,按位置归会挂错卡);旧记录没有 id 才归到上一步。 */
+export function groupWorkflowEntries(entries: readonly WorkflowRunEntry[]): {
   prelude: string[]
   groups: StepGroup[]
 } {
   const prelude: string[] = []
   const groups: StepGroup[] = []
+  const byStep = new Map<string, StepGroup>()
   entries.forEach((entry, index) => {
     if (entry.kind === "log") {
-      const target = groups[groups.length - 1]
+      const target = (entry.stepId && byStep.get(entry.stepId)) || groups[groups.length - 1]
       if (target) target.logs.push(entry.text)
       else prelude.push(entry.text)
       return
     }
-    groups.push({
+    const group: StepGroup = {
       key: `step-${index}`,
       desc: entry.desc,
       stepId: entry.stepId,
       stepKind: entry.stepKind,
+      status: entry.status,
       logs: [],
-    })
+    }
+    groups.push(group)
+    if (entry.stepId) byStep.set(entry.stepId, group)
   })
   return { prelude, groups }
 }
+
+/** 一张步骤卡的状态:有落史终态用它;运行中有输出的命令步骤已完成、其余在跑;
+ * 整次运行跑完则都算完成;失败/取消的运行里没有终态的步骤不下结论。 */
+function stepStatus(group: StepGroup, runStatus: string): string | undefined {
+  if (group.status) return group.status
+  if (runStatus === "running") return group.stepKind === "step" && group.logs.length > 0 ? "done" : "running"
+  return runStatus === "done" ? "done" : undefined
+}
+
+function StatusIcon({ status }: { status?: string }) {
+  if (status === "done") return <Check size={13} className="shrink-0 text-emerald-600" aria-label="完成" />
+  if (status === "running") return <Loader2 size={13} className="shrink-0 animate-spin text-[hsl(var(--muted-foreground))]" aria-label="进行中" />
+  if (status === "error") return <X size={13} className="shrink-0 text-red-600" aria-label="失败" />
+  if (status === "cancelled") return <CircleSlash size={13} className="shrink-0 text-[hsl(var(--muted-foreground))]" aria-label="已取消" />
+  return null
+}
+
+const CONTAINER_LABEL: Record<string, string> = { parallel: "并行", choice: "条件", end: "结束" }
 
 const EMPTY_OUTPUT_LOG_RE = /输出[:：]\s*[（(]空[)）]\s*$/
 // 编译器发的两种终止行原文(flow.py):裸「结束流程」与 else_stop 的
@@ -155,9 +180,9 @@ function RefTokenText({ text, refs }: { text: string; refs: Map<string, RefInfo>
 }
 
 /**
- * 「工作流运行」块:一次 workflow:run 的执行呈现——每个步骤一张卡顺序铺开
- * (agent 步骤=完整子智能体卡,命令/条件步骤=描述+输出的小卡),头部可整体折叠。
- * 渲染在触发它的回合内部(思考折叠区之后、总结之前),随回合持久。
+ * 「固定流程」块:一次 workflow:run(跑某个技能的 flows/*.yaml)的执行呈现——每个步骤
+ * 一张卡顺序铺开(agent 步骤=完整子智能体卡,命令/条件步骤=描述+输出的小卡),头部可整体折叠。
+ * 渲染在触发它的回合的「执行过程」折叠区里,和普通技能的工具调用同一个位置。
  */
 export function WorkflowRunBlock({ toolCall, sessionId }: Props) {
   // SDK 按工具调用 id 给出这次运行:运行中是实时事件累积的时间线,工具调用结束后按工具结果里的
@@ -176,7 +201,7 @@ export function WorkflowRunBlock({ toolCall, sessionId }: Props) {
   )
 
   const output = resultText(toolCall.result)
-  const { prelude, groups } = useMemo(() => groupEntries(run?.entries ?? EMPTY_ENTRIES), [run?.entries])
+  const { prelude, groups } = useMemo(() => groupWorkflowEntries(run?.entries ?? EMPTY_ENTRIES), [run?.entries])
 
   // 每个 step 组配它的子智能体卡:描述匹配优先(编译器把同一 desc 同时打进
   // wf.log 行与 fork description);描述失配时(刷新后 fork 描述不落史,统一回落
@@ -243,7 +268,7 @@ export function WorkflowRunBlock({ toolCall, sessionId }: Props) {
   const status = run?.status ?? "running"
   const running = status === "running"
   const stepCount = groups.length || stepLoops.length
-  const title = run?.name || "工作流"
+  const title = run?.name || "技能"
 
   const statusSummary = running
     ? `进行中 · ${stepCount} 步`
@@ -263,9 +288,9 @@ export function WorkflowRunBlock({ toolCall, sessionId }: Props) {
         aria-expanded={!collapsed}
         className="flex w-full items-center gap-2 border-b border-[hsl(var(--border))] bg-[hsl(var(--primary)/0.06)] px-4 py-2.5 text-left transition-colors hover:bg-[hsl(var(--primary)/0.1)] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
       >
-        <Workflow size={15} className="shrink-0 text-[hsl(var(--primary))]" />
+        <Zap size={15} className="shrink-0 text-violet-600" />
         <span className="min-w-0 truncate text-sm font-semibold text-[hsl(var(--foreground))]">
-          工作流运行 · {title}
+          固定流程 · {title}
         </span>
         <span className="ml-auto flex shrink-0 items-center gap-1.5 text-xs text-[hsl(var(--muted-foreground))]">
           {running ? <Loader2 size={12} className="animate-spin" /> : null}
@@ -298,16 +323,24 @@ export function WorkflowRunBlock({ toolCall, sessionId }: Props) {
                 </div>
               )
             }
-            // 没配到子智能体卡的步骤组:只有带真实输出时才值得占一张小卡,
-            // 「条件/命令 + 输出:(空)」这类纯描述占位是噪音,整个不渲染
-            if (logs.length === 0) return null
+            // 每一步都画出来(并行组、条件、还没出输出的命令也是流程的一部分),带状态
+            const container = CONTAINER_LABEL[group.stepKind]
             return (
               <div
                 key={group.key}
-                className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2"
+                className={cn(
+                  "rounded-lg px-3 py-2",
+                  container
+                    ? "border border-dashed border-violet-400/50 bg-violet-500/5"
+                    : "border border-[hsl(var(--border))] bg-[hsl(var(--card))]",
+                )}
               >
-                <div className="text-sm text-[hsl(var(--foreground))]">
-                  {renderRefText(group.desc || group.stepId)}
+                <div className="flex items-center gap-1.5 text-sm text-[hsl(var(--foreground))]">
+                  <StatusIcon status={stepStatus(group, status)} />
+                  {container ? (
+                    <span className="text-[11px] font-semibold text-violet-600">{container}</span>
+                  ) : null}
+                  <span className="min-w-0 truncate">{renderRefText(group.desc || group.stepId)}</span>
                 </div>
                 <LogLines logs={logs} />
               </div>

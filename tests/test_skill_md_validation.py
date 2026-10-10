@@ -17,7 +17,7 @@ from blade_agent.core.protocols.execution import (
 from blade_agent.core.runtime.types import ToolCallContext
 from blade_agent.host.tool_host import FileToolProvider
 from blade_agent.host.tool_host.file_ops import _validate_skill_md
-from blade_agent.host.tool_host._plan_skill_validators import validate_mermaid_flowchart_block
+from blade_agent.host.tool_host._plan_skill_validators import validate_mermaid_flowchart_block, validate_skill_flow
 
 
 # ---------------------------------------------------------------------------
@@ -259,3 +259,44 @@ def test_app_dev_skills_stay_within_the_file_read_threshold() -> None:
         # Read 比较的是加了行号前缀之后的输出，每行多 7 个字符。
         numbered = len(text) + 7 * len(text.splitlines())
         assert numbered < _LARGE_TEXT_THRESHOLD, f"{path} 已超标：{numbered}"
+@pytest.mark.asyncio
+async def test_rejects_invalid_flow_yaml_write(tmp_path: Path) -> None:
+    provider = FileToolProvider(_FakeFileSystem())
+    result = await provider.call_tool(
+        "Write",
+        {"file_path": "skill_data/flows/main.yaml", "content": "steps:\n  - type: agent\n    prompt: 问用户 {{later}}\n"},
+        context=_context(tmp_path),
+    )
+    assert result.is_error is True
+    assert "main.yaml 不合法" in json.loads(result.output)["error"]
+    bad_name = await provider.call_tool(
+        "Write",
+        {"file_path": "skill_data/flows/Main.yaml", "content": "steps: []\n"},
+        context=_context(tmp_path),
+    )
+    assert bad_name.is_error is True and "流程文件名不合法" in json.loads(bad_name.output)["error"]
+
+
+@pytest.mark.asyncio
+async def test_appends_flow_feedback_on_write(tmp_path: Path) -> None:
+    provider = FileToolProvider(_LocalPathFileSystem())
+    result = await provider.call_tool(
+        "Write",
+        {
+            "file_path": "skill_data/flows/main.yaml",
+            "content": "steps:\n  - type: command\n    command: date\n  - type: agent\n    prompt: '用 {{s1}} 写周报'\n",
+        },
+        context=_context(tmp_path),
+    )
+    assert result.is_error is False
+    assert "流程校验通过: main.yaml 是技能主体" in result.output and "共 2 步" in result.output
+
+
+def test_flow_validator_survives_deep_nesting_and_size_cap() -> None:
+    from blade_agent.host.resources.limits import LIMITS
+
+    deep = "steps: " + "[" * 3000 + "]" * 3000
+    _, error = validate_skill_flow(Path("skill_data/flows/main.yaml"), deep)
+    assert error is not None and "YAML" in error
+    _, error = validate_skill_flow(Path("skill_data/flows/main.yaml"), "#" * (LIMITS.flow_file_bytes + 1))
+    assert error is not None and "KiB" in error

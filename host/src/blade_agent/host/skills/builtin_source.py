@@ -82,4 +82,5 @@ def _builtin_meta(skill_dir: Path) -> SkillMeta:
         stages=stages,
         parallel_modes=parallel_modes,
         source_dir=skill_dir,
+        has_flow=(skill_dir / "flows" / "main.yaml").is_file(),
     )

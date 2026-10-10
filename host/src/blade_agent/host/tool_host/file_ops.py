@@ -45,9 +45,11 @@ from ._file_read_guidance import (
 )
 from ._plan_skill_validators import (
     format_plan_parse_feedback,
+    is_skill_flow_path,
     is_skill_md_path,
     normalize_plan_yaml,
     validate_planning_write_path,
+    validate_skill_flow,
     validate_skill_md,
 )
 from ._util import activation_scope, json_error, scrub_host_path
@@ -1030,6 +1032,10 @@ class FileToolProvider:
                 skill_feedback, error = validate_skill_md(content)
                 if error is not None:
                     return json_error(error)
+            elif is_skill_flow_path(resolved_host_path):
+                skill_feedback, error = validate_skill_flow(resolved_host_path, content)
+                if error is not None:
+                    return json_error(error)
             try:
                 with activation_scope(self._file_system, context.session_id):
                     result = await _write_runtime_file(
@@ -1205,6 +1211,10 @@ class FileToolProvider:
                     )
             elif is_skill_md_path(resolved_host_path):
                 skill_feedback, error = validate_skill_md(updated.content)
+                if error is not None:
+                    return await _rollback_edit(error)
+            elif is_skill_flow_path(resolved_host_path):
+                skill_feedback, error = validate_skill_flow(resolved_host_path, updated.content)
                 if error is not None:
                     return await _rollback_edit(error)
 

@@ -27,6 +27,12 @@ class ForkRequest:
     include_providers: frozenset[str] | None = None
     exclude_tools: frozenset[str] = frozenset()
     skill_id: str | None = None
+    # 固定流程的步骤只按自己的提示词干活:父对话里还挂着没出结果的 workflow:run,
+    # 摘要给它只会让它误判(「父智能体的流程被中止了」)并去重复读技能
+    inherit_parent_history: bool = True
+    # 附在任务后的一句身份说明(固定流程步骤用):不说清楚,子智能体在技能目录里看到
+    # 描述一样的流程技能本身,会去找它、读它(226 上实测),而不是直接干这一步
+    task_note: str = ""
 
 
 SpawnAgentFn = Callable[[ForkRequest], Awaitable[ToolResult] | ToolResult | str]

@@ -25,6 +25,18 @@ export interface FileContentPart {
 export type MessageContentPart = TextContentPart | ImageUrlContentPart | FileContentPart
 export type MessageContent = string | MessageContentPart[]
 
+/** 固定流程解释执行落史的一步(workflow:run 专用):刷新后时间线从这里重建。 */
+export interface WorkflowStepInfo {
+  step_id: string
+  desc?: string
+  step_kind?: string // agent | step | parallel | choice | end
+  status?: string // done | error | cancelled
+  output?: string
+  /** 直播时的先后:步骤宣告与它的输出/失败行(条目按终态落盘,重建按这两个值排回去) */
+  seq?: number
+  log_seq?: number
+}
+
 export interface ToolCallInfo {
   evidence?: ToolEvidence[]
   id: string
@@ -35,6 +47,7 @@ export interface ToolCallInfo {
   status?: "pending" | "done" | "error" | "cancelled" | "awaiting_answer"
   duration_ms?: number | null
   pending_question_ref?: PendingQuestionRef | null
+  workflow_steps?: WorkflowStepInfo[] | null
 }
 
 export type { ToolBridgeContent }

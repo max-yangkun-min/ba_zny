@@ -265,6 +265,7 @@ async def run_replay_slice(
                 "mode_change",
                 "plan_status",
                 "ask_user_answer",
+                "workflow_step",
             }:
                 appended_entry_id = await _complete_replay_write(history.append, _copy_history_entry(entry))
                 _emit_replayed_entry(session_id, entry, event_handler, entry_id=appended_entry_id)

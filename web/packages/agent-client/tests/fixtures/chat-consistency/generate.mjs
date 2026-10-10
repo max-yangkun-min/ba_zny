@@ -36,7 +36,7 @@ const DISPLAY_NAMES = {
   Bash: "执行命令",
   Read: "读取文件",
   update_plan: "更新任务进度",
-  workflow__run: "运行工作流",
+  workflow__run: "运行固定流程",
 }
 
 // 服务端工具注册表解析出来的 provider 名（tool:result:done 的 function.name 与 tool 条目的 name）。

@@ -60,13 +60,13 @@ def read_package_json(package: Path, relative: str, *, cap: int) -> object:
         raise PackageError("配置文件不是合法 JSON") from exc
 
 
-def read_manifest_bytes(path: Path, cap: int) -> bytes | None:
+def read_manifest_bytes(path: Path | str, cap: int, *, dir_fd: int | None = None) -> bytes | None:
     """安全读沙盒可写树里的 manifest:O_NOFOLLOW(拒符号链接)+ 必须是普通文件
     + 读满 cap+1 判超限。沙盒代码若把 hook.json 换成 /dev/zero 的软链,普通
     open 会从 host 命名空间跟进去无 EOF 读爆内存——这里从源头堵死。
     None = 不存在/非普通文件/超限/是链接,调用方按缺失处理。"""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0))
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0), dir_fd=dir_fd)
     except OSError as exc:
         if exc.errno in {errno.ENOENT, errno.ELOOP}:
             return None
@@ -80,6 +80,27 @@ def read_manifest_bytes(path: Path, cap: int) -> bytes | None:
     finally:
         os.close(fd)
 
+
+
+def read_manifest_nofollow(path: Path, cap: int) -> bytes | None:
+    """同 read_manifest_bytes,但绝对路径逐级 O_NOFOLLOW 打开:沙盒把中间目录
+    (如 flows/)换成软链也跟不出去。path 须是 resolve() 过的规范路径——规范路径
+    本来不含链接,事后被换进来的链接才会被拒。"""
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(path.anchor, flags)
+    try:
+        for part in path.parts[1:-1]:
+            try:
+                child = os.open(part, flags, dir_fd=fd)
+            except OSError as exc:
+                if exc.errno in {errno.ENOENT, errno.ELOOP, errno.ENOTDIR}:
+                    return None
+                raise
+            os.close(fd)
+            fd = child
+        return read_manifest_bytes(path.name, cap, dir_fd=fd)
+    finally:
+        os.close(fd)
 
 def extract_package(raw: bytes, dest: Path) -> None:
     """解包到 ``dest``(必须不存在)。任何不合法 → PackageError,dest 不留半成品。"""

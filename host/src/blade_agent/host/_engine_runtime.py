@@ -26,7 +26,8 @@ from .container_paths import AGENT_WORKSPACE_DIR_NAME
 from .sessions import is_daemon_backed
 from .paths import register_user_home_path
 
-from ._engine_helpers import build_sandbox_config
+from ._engine_helpers import _find_session_skill, build_sandbox_config
+from .skills.use_service import SkillUseError
 from .orchestrator.port_context import build_access_origin
 from .service_endpoints import optional_service_url, public_service_url
 from .sandbox import DockerSandboxProvider, SandboxCreateError, SandboxProvider
@@ -604,10 +605,8 @@ class EngineRuntimeMixin:
                 get_plan_tracker=self._get_plan_tracker,
             )
         )
-        # 工作流:主智能体前台跑已安装工作流(子智能体看不到,见 fork._child_registry_scope)
-        self._tool_registry.register(
-            WorkflowToolProvider(self._resources.run_workflow, self._resources.list_workflows)
-        )
+        # 固定流程:主智能体前台跑某个 skill 的 flows/*.yaml(子智能体看不到,见 fork._child_registry_scope)
+        self._tool_registry.register(WorkflowToolProvider())
         # 联网检索的两个工具由运行时配置决定有没有，见 apply_web_access_config()。
 
     def apply_web_access_config(self, config: WebAccessConfig) -> None:
@@ -826,6 +825,54 @@ class EngineRuntimeMixin:
                 and current.runtime_generation == binding.runtime_generation
             ),
         )
+
+    async def _resolve_flow_skill_dir(
+        self, session_id: str, skill_id: str
+    ) -> tuple[Path, str] | None:
+        """固定流程用:定位技能目录(宿主路径 + 沙盒里的路径)。
+
+        会话技能根 → 内置技能 → 按需从 Hub 拉一次(installed_only:未安装/无权访问即 None)。
+        """
+        root = self._session_manager.sandbox_skill_root(session_id)
+
+        def _locate() -> Any | None:
+            meta = _find_session_skill(self._skill_registry, root, skill_id)
+            if meta is not None:
+                return meta
+            # 与 child-spec 同一份会话可用的内置技能:起跑前认的,派步骤时也认
+            return next(
+                (m for m in self._builtin_skills_for_session(session_id) if skill_id in m.aliases()),
+                None,
+            )
+
+        meta = await asyncio.to_thread(_locate)
+        if meta is None:
+            try:
+                await self._skill_use_service.use_hub_skill(session_id, skill_id)
+            except SkillUseError:
+                return None
+            meta = await asyncio.to_thread(_locate)
+            if meta is None:
+                return None
+        def _paths() -> tuple[Path, str] | None:
+            # 规范路径:load_flow 逐级不跟链接,事后换进来的软链读不出去。resolve 会逐级
+            # 访问文件系统,放在线程里做,慢存储上也不卡事件循环。
+            host_dir = (
+                Path(meta.source_dir) if meta.source_dir else Path(meta.md_path).parent
+            ).resolve()
+            if getattr(meta, "source_kind", "host") == "container":
+                # 内置技能:md_path 已经是容器内路径
+                return host_dir, str(Path(meta.md_path).parent)
+            state_root = self._session_manager.runtime_state_dir(session_id)
+            try:
+                rel = host_dir.relative_to(state_root.resolve())
+            except ValueError:
+                return None  # 不在会话运行时目录下的技能没有沙盒里的对应路径
+            return host_dir, str(
+                self._session_manager.runtime_state_display_path(session_id) / rel
+            )
+
+        return await asyncio.to_thread(_paths)
 
     async def _spawn_fork_agent(self, request: ForkRequest) -> ToolResult:
         # This provider retains the tool schema for RunSpec. The runner executes

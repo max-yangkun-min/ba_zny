@@ -8,13 +8,8 @@ from __future__ import annotations
 from typing import Any
 import asyncio
 import json
-import os
-import re
-import uuid
-from urllib.parse import quote
 
-import httpx
-from fastapi import APIRouter, Depends, HTTPException, Header, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from blade_agent.host.resources.fetch import PackageError
@@ -27,12 +22,10 @@ from blade_agent.host.resources.mcp_apps import MCPAppCallbackError
 
 from blade_agent.host.resources.plugin_display import PluginDisplayError
 from blade_agent.host.resources.plugin_errors import PluginMCPUnsupportedRuntimeError
-from blade_agent.host.skills.registry_url import normalized_registry_url, registry_enabled
 from blade_agent.server.auth import AuthenticatedUser
-from blade_agent.server.deps import get_current_auth, get_engine, get_registry_pat_for_user_async, get_socketio_server
+from blade_agent.server.deps import get_current_auth, get_engine, get_socketio_server
 
 from .registry import _proxy, _registry_token
-from blade_agent.server.http_metrics import mark_upstream_status
 from .sessions_helpers import _get_owned_session
 
 router = APIRouter(tags=["resources"])
@@ -226,80 +219,11 @@ async def get_session_plugin_icon(
     )
 
 
-class AgentRunRequest(BaseModel):
-    # prompt 来自已安装工作流的编译产物(外部内容):必须封顶,否则一个坏包能让
-    # 服务端缓冲接近代理体限的请求再灌进子智能体上下文
-    prompt: str = Field(..., min_length=1, max_length=256 * 1024)
-    description: str = Field("", max_length=2000)
-    skill: str | None = Field(None, max_length=128)
-    max_turns: int = Field(60, ge=1, le=300)
-
-
-@router.post("/api/sessions/{session_id}/agents:run")
-async def run_workflow_agent(
-    session_id: str,
-    body: AgentRunRequest,
-    auth: AuthenticatedUser = Depends(get_current_auth),
-    x_blade_workflow_run_id: str = Header(..., alias="X-Blade-Workflow-Run-Id"),
-):
-    """工作流 harness(``blade agent run``)的回调:派一个子智能体并等它完成。"""
-    engine = get_engine()
-    await asyncio.to_thread(_get_owned_session, engine, session_id, auth.user_id)
-    if x_blade_workflow_run_id.startswith("go-"):
-        if not re.fullmatch(r"go-[0-9a-f]{32}", x_blade_workflow_run_id):
-            raise HTTPException(422, "工作流运行 ID 无效")
-        snapshot = engine.resources.store_for(session_id).root / "workflows" / f".run-{x_blade_workflow_run_id}"
-        if not await asyncio.to_thread(snapshot.is_dir):
-            raise HTTPException(422, "工作流已结束，无法继续运行子智能体")
-        url = os.environ.get("BLADE_RUNNER_REDIS_URL")
-        if not url:
-            raise HTTPException(503, "工作流子智能体服务暂不可用")
-        import redis.asyncio as redis
-        command_id = uuid.uuid4().hex
-        response_key = f"workflow:agent:{command_id}"
-        command = {"id": command_id, "kind": "workflow_agent", "payload": {
-            "workflow_run_id": x_blade_workflow_run_id,
-            "session_id": session_id, "user_id": auth.user_id,
-            "prompt": body.prompt, "description": body.description,
-            "skill": body.skill, "max_turns": body.max_turns,
-        }}
-        client = redis.from_url(url, decode_responses=True)
-        try:
-            await client.eval(
-                "if redis.call('XLEN',KEYS[1]) >= 1000 then "
-                "return redis.error_reply('runner queue full') end "
-                "return redis.call('XADD',KEYS[1],'*','payload',ARGV[1])",
-                1, f"sess:{{{session_id}}}:cmd", json.dumps(command),
-            )
-            response = await client.blpop(response_key, timeout=3600)
-        except redis.RedisError as exc:
-            raise HTTPException(503, "工作流子智能体服务暂不可用") from exc
-        finally:
-            await client.aclose()
-        if response is None:
-            raise HTTPException(504, "工作流子智能体等待超时")
-        result = json.loads(response[1])
-        if result.get("is_error"):
-            raise HTTPException(422, result.get("output", "工作流步骤失败"))
-        return {"output": result.get("output", "")}
-    result = await engine.resources.run_workflow_agent(
-        x_blade_workflow_run_id,
-        session_id=session_id,
-        prompt=body.prompt,
-        description=body.description,
-        skill=body.skill,
-        max_turns=body.max_turns,
-    )
-    if result.is_error:
-        raise HTTPException(422, result.output)
-    return {"output": result.output}
-
-
 @router.get("/api/workflows")
 async def list_installed_workflows(auth: AuthenticatedUser = Depends(get_current_auth)):
-    """首页 / 菜单(无会话):直接问 Hub 已安装的工作流。"""
-    data = await _proxy("registry/installed", registry_token=await _registry_token(auth))
-    return {"workflows": data.get("workflows") or []}
+    """首页 / 菜单(无会话)。工作流已并入 skill,同会话路由一样按空列表兼容,随后拆除。"""
+    del auth
+    return {"workflows": []}
 
 
 @router.get("/api/registry/installed")
@@ -312,68 +236,11 @@ async def registry_installed_skills(auth: AuthenticatedUser = Depends(get_curren
     return await _proxy("registry/installed/skills", registry_token=await _registry_token(auth))
 
 
-class WorkflowPublishRequest(BaseModel):
-    name: str = Field(..., pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")
-    description: str = ""
-    flow: dict[str, Any]
-
-
 @router.post("/api/workflows:publish")
-async def publish_workflow(body: WorkflowPublishRequest, auth: AuthenticatedUser = Depends(get_current_auth)):
-    """develop-workflow 技能的发布代理:flow.json → Hub 个人空间(同名覆盖 = 迭代)。"""
-    registry_url = normalized_registry_url()
-    if not registry_enabled(registry_url):
-        raise HTTPException(503, "skill registry disabled")
-    token = await get_registry_pat_for_user_async(auth.user_id, bearer_token=auth.token) or auth.token
-    import json
-
-    files = {
-        "workflow.json": json.dumps(
-            {"name": body.name, "version": "0.1.0", "description": body.description, "kind": "dsl"},
-            ensure_ascii=False, indent=2,
-        ) + "\n",
-        "flow.json": json.dumps(body.flow, ensure_ascii=False, indent=2) + "\n",
-    }
-    try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(30)) as client:
-            resp = await client.post(
-                f"{registry_url}/api/workflows/create",
-                params={"name": body.name},
-                headers={"Authorization": f"Bearer {token}"},
-                json={"files": files, "overwrite": True},
-            )
-    except httpx.RequestError as exc:
-        raise HTTPException(502, f"Hub 不可达: {exc}") from exc
-    if resp.status_code != 200:
-        mark_upstream_status()
-        detail = resp.text
-        try:
-            detail = resp.json().get("detail", detail)
-        except ValueError:
-            pass
-        raise HTTPException(resp.status_code, f"发布失败: {detail}")
-    item = resp.json()
-    # 对话里造出来的工作流默认就要能跑:发布后顺手打开安装开关,ba 下轮同步即物化。
-    # 安装失败不算发布失败,但必须如实上报——否则技能告诉用户"已就绪"而 / 菜单永远不出现。
-    installed = False
-    try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(10)) as client:
-            install_resp = await client.post(
-                f"{registry_url}/api/workflows/{quote(body.name)}/install",
-                headers={"Authorization": f"Bearer {token}"},
-            )
-        installed = install_resp.status_code == 200
-    except httpx.RequestError:
-        pass
-    out: dict[str, Any] = {
-        "name": item.get("name"),
-        "installed": installed,
-        "url": f"{registry_url}/workflows/{quote(body.name)}",
-    }
-    if not installed:
-        out["message"] = "发布成功但自动安装失败,请到 Hub 手动安装后再运行"
-    return out
-
+async def publish_workflow(auth: AuthenticatedUser = Depends(get_current_auth)):
+    """独立工作流已并入技能(flows/*.yaml)。路由随后拆除;先如实拒绝,免得发布出 workflow:run 跑不了的东西。"""
+    del auth
+    raise HTTPException(410, "独立工作流已并入技能:在技能目录里写 flows/main.yaml(见内置技能 develop-skill)")
 
 
 class MCPAppContextUpdateRequest(BaseModel):

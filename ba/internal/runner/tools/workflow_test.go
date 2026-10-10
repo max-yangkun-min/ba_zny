@@ -2,38 +2,54 @@ package tools
 
 import (
 	"context"
-	"strings"
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/runner/execution"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/loop"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 )
 
-type workflowExecution struct{ backgroundExecution }
+type flowExecution struct {
+	backgroundExecution
+	got execution.Command
+}
 
-func (*workflowExecution) Execute(_ context.Context, _ execution.Command, output func([]byte)) (execution.CommandResult, error) {
-	output([]byte("[workflow] 步骤 s1:写报告(子智能体)\n"))
-	output([]byte("[workflow]  └ 输出: 完成\n"))
-	output([]byte(strings.Repeat("ordinary output\n", 1000)))
-	code := 0
+func (e *flowExecution) Execute(_ context.Context, cmd execution.Command, output func([]byte)) (execution.CommandResult, error) {
+	e.got = cmd
+	output([]byte("out\n"))
+	output([]byte("warn\n"))
+	code := 2
 	return execution.CommandResult{ExitCode: &code}, nil
 }
 
-func TestWorkflowLiveStepsMatchArchivedResult(t *testing.T) {
-	d := &Dispatcher{spec: serverapi.RunSpec{RuntimeType: "sandbox", CWD: "/root/workspace"}, execution: &workflowExecution{}}
-	var events []map[string]any
-	result := d.ExecuteWorkflow(context.Background(), serverapi.WorkflowRun{RunID: "go-test", Command: "python3 main.py"},
-		"demo", func(event map[string]any) { events = append(events, event) })
-	if result.IsError || len(events) != 2 {
-		t.Fatalf("result=%+v events=%+v", result, events)
+func TestRunFlowCommandUsesWorkspaceEnvAndCombinedOutput(t *testing.T) {
+	exec := &flowExecution{}
+	d := &Dispatcher{spec: serverapi.RunSpec{RuntimeType: "sandbox", CWD: "/root/workspace"}, execution: exec}
+	output, code, timedOut, err := d.RunFlowCommand(context.Background(), "(ls\n)", map[string]string{"BLADE_STEP_a": "1"}, time.Minute)
+	if err != nil || timedOut || code == nil || *code != 2 || output != "out\nwarn\n" {
+		t.Fatalf("output=%q code=%v timedOut=%v err=%v", output, code, timedOut, err)
 	}
-	if events[0]["event"] != "step" || events[0]["step_id"] != "s1" || events[0]["desc"] != "写报告" || events[0]["kind"] != "agent" {
-		t.Fatalf("step event=%+v", events[0])
+	if exec.got.CWD != "/root/workspace" || exec.got.Env["BLADE_STEP_a"] != "1" || exec.got.Timeout != time.Minute || exec.got.Text != "(ls\n)" {
+		t.Fatalf("command=%+v", exec.got)
 	}
-	if events[1]["event"] != "log" || events[1]["text"] != " └ 输出: 完成" {
-		t.Fatalf("log event=%+v", events[1])
-	}
-	if !strings.Contains(result.Output, "[workflow] 步骤 s1:写报告(子智能体)\n[workflow]  └ 输出: 完成") {
-		t.Fatalf("archived workflow lines missing: %q", result.Output)
+}
+
+type lostExecution struct {
+	backgroundExecution
+	err error
+}
+
+func (e *lostExecution) Execute(context.Context, execution.Command, func([]byte)) (execution.CommandResult, error) {
+	return execution.CommandResult{}, e.err
+}
+
+func TestRunFlowCommandUnknownOutcomeIsAnInterruption(t *testing.T) {
+	for _, cause := range []error{execution.ErrDisconnected, execution.ErrStopUnconfirmed} {
+		d := &Dispatcher{spec: serverapi.RunSpec{RuntimeType: "sandbox", CWD: "/root/workspace"}, execution: &lostExecution{err: cause}}
+		if _, _, _, err := d.RunFlowCommand(context.Background(), "(ls\n)", nil, time.Minute); !errors.Is(err, loop.ErrFlowInterrupted) {
+			t.Fatalf("%v -> %v", cause, err)
+		}
 	}
 }

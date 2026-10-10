@@ -156,9 +156,6 @@ export {
   useInputHistory,
   useTiptapVoiceInput,
   VoiceWaveform,
-  WorkflowMention,
-  workflowParamsTail,
-  workflowRunText,
 } from "@blade-hq/agent-react/rich-input"
 export type {
   ChatSendOptions,

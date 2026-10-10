@@ -32,8 +32,6 @@ import {
   type SkillSuggestionItem,
   useGlobalSkillStats,
   useInputHistory,
-  workflowParamsTail,
-  WorkflowMention,
   useModelConfig,
   usePreferredModel,
   useReasoningLevelPreference,
@@ -390,7 +388,6 @@ export function HomeInput({
           },
         },
       }),
-      WorkflowMention,
       PluginMention,
       TopicAssetMention,
       SkillMention.configure({
@@ -406,13 +403,6 @@ export function HomeInput({
             }),
           command: ({ editor: suggestionEditor, props, range }) => {
             const item = props as unknown as SkillSuggestionItem
-            if (item.type === "workflow") {
-              suggestionEditor.chain().focus().insertContentAt(range, [
-                { type: "workflowMention", attrs: { name: item.name } },
-                { type: "text", text: workflowParamsTail(item) },
-              ]).run()
-              return
-            }
             if (item.type !== "skill") {
               return
             }

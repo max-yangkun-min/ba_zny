@@ -204,7 +204,8 @@
         "started_at": null,
         "status": "pending",
         "subagent_runs": [],
-        "tool_name": "Bash"
+        "tool_name": "Bash",
+        "workflow_steps": null
       }
     ],
     "topic_asset_refs": null,

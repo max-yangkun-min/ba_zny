@@ -54,7 +54,7 @@ func TestRunCredentialReachesChildContextAndPlatformWithoutPersisting(t *testing
 	if _, err = client.PrepareRun(ctx, lookup); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = client.PrepareWorkflow(ctx, lookup, "flow", nil); err != nil {
+	if _, err = client.PrepareFlow(ctx, lookup, "org/flow", "main", nil); err != nil {
 		t.Fatal(err)
 	}
 	_, err = client.CallPlatformTool(ctx, lookup, "agent:one", "skill:ReadSkill", "call", nil)

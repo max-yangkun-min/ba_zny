@@ -20,7 +20,7 @@ _GUARDED = [
     routes.get_mcp_app, routes.call_mcp_app, routes.list_session_workflows,
     routes.list_session_plugins, routes.set_session_plugin_activation,
     routes.get_session_plugin_icon,
-    routes.run_workflow_agent, routes.get_mcp_app_context, routes.update_mcp_app_context,
+    routes.get_mcp_app_context, routes.update_mcp_app_context,
 ]
 
 

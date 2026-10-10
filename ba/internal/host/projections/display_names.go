@@ -27,8 +27,8 @@ var defaultToolDisplayNames = map[string]string{
 	"headless:submit_result":  "提交结果",
 	"headless__submit_result": "提交结果",
 	"update_plan":             "更新任务进度",
-	"workflow:run":            "运行工作流",
-	"workflow__run":           "运行工作流",
+	"workflow:run":            "运行固定流程",
+	"workflow__run":           "运行固定流程",
 	// Runtime spellings for registered providers.  Keep these explicit: an
 	// unknown tool under a known provider must still use Python's plain-name
 	// fallback rather than borrowing an unrelated tool's label.

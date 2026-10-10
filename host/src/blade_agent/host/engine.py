@@ -279,7 +279,7 @@ class Engine(
                 publisher=self._go_plugins,
             ),
             env_for=lambda session_id: self._resolve_tool_env(session_id, None),
-            spawn_fork=self._spawn_fork_agent,
+            resolve_skill_dir=self._resolve_flow_skill_dir,
             invalidate_skills=self._skill_registry.invalidate_session_skills,
             is_daemon_session=self._is_daemon_session,
             session_skill_mutation=self.run_session_skill_mutation,

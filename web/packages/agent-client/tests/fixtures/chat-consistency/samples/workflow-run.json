@@ -57,7 +57,7 @@
               "function": {
                 "name": "workflow__run"
               },
-              "display_name": "运行工作流"
+              "display_name": "运行固定流程"
             }
           },
           {
@@ -66,7 +66,7 @@
               "loop_name": "root",
               "id": "call_wf_1",
               "arguments_delta": "{\"name\": \"月度汇总\"}",
-              "display_name": "运行工作流"
+              "display_name": "运行固定流程"
             }
           },
           {
@@ -83,7 +83,7 @@
                     "name": "workflow__run",
                     "arguments": "{\"name\": \"月度汇总\"}"
                   },
-                  "display_name": "运行工作流"
+                  "display_name": "运行固定流程"
                 }
               ],
               "response_blocks": [
@@ -353,7 +353,7 @@
                 "name": "workflow__run",
                 "arguments": "{\"name\": \"月度汇总\"}"
               },
-              "display_name": "运行工作流"
+              "display_name": "运行固定流程"
             }
           ],
           "_blocks": [
@@ -563,7 +563,7 @@
                 {
                   "content": "{\"name\": \"月度汇总\"}",
                   "delivery_id": null,
-                  "display_name": "运行工作流",
+                  "display_name": "运行固定流程",
                   "tool_call_id": "call_wf_1",
                   "tool_name": "workflow__run",
                   "type": "tool_use"
@@ -609,7 +609,7 @@
               "tool_calls": [
                 {
                   "arguments": "{\"name\": \"月度汇总\"}",
-                  "display_name": "运行工作流",
+                  "display_name": "运行固定流程",
                   "duration_ms": null,
                   "id": "call_wf_1",
                   "pending_question_ref": null,
@@ -699,7 +699,7 @@
                 {
                   "content": "{\"name\": \"月度汇总\"}",
                   "delivery_id": null,
-                  "display_name": "运行工作流",
+                  "display_name": "运行固定流程",
                   "tool_call_id": "call_wf_1",
                   "tool_name": "workflow__run",
                   "type": "tool_use"
@@ -707,7 +707,7 @@
                 {
                   "content": "工作流「月度汇总」已完成。\n[workflow] 步骤 s1:读取销售表\n[workflow]   └ 共 12 行\n[workflow] 步骤 s2:撰写摘要(子智能体)",
                   "delivery_id": null,
-                  "display_name": "运行工作流",
+                  "display_name": "运行固定流程",
                   "tool_call_id": "call_wf_1",
                   "tool_name": "workflow__run",
                   "type": "tool_result"
@@ -753,7 +753,7 @@
               "tool_calls": [
                 {
                   "arguments": "{\"name\": \"月度汇总\"}",
-                  "display_name": "运行工作流",
+                  "display_name": "运行固定流程",
                   "duration_ms": 5200,
                   "id": "call_wf_1",
                   "pending_question_ref": null,
@@ -899,7 +899,7 @@
                 {
                   "content": "{\"name\": \"月度汇总\"}",
                   "delivery_id": null,
-                  "display_name": "运行工作流",
+                  "display_name": "运行固定流程",
                   "tool_call_id": "call_wf_1",
                   "tool_name": "workflow__run",
                   "type": "tool_use"
@@ -907,7 +907,7 @@
                 {
                   "content": "工作流「月度汇总」已完成。\n[workflow] 步骤 s1:读取销售表\n[workflow]   └ 共 12 行\n[workflow] 步骤 s2:撰写摘要(子智能体)",
                   "delivery_id": null,
-                  "display_name": "运行工作流",
+                  "display_name": "运行固定流程",
                   "tool_call_id": "call_wf_1",
                   "tool_name": "workflow__run",
                   "type": "tool_result"
@@ -953,7 +953,7 @@
               "tool_calls": [
                 {
                   "arguments": "{\"name\": \"月度汇总\"}",
-                  "display_name": "运行工作流",
+                  "display_name": "运行固定流程",
                   "duration_ms": 5200,
                   "id": "call_wf_1",
                   "pending_question_ref": null,

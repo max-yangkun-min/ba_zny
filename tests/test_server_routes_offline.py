@@ -152,11 +152,32 @@ def test_skill_zip_entry_clamps_pre_1980_mtime(tmp_path: Path) -> None:
         assert zip_file.read("SKILL.md") == b"content"
 
 
+def test_resyncing_a_renamed_test_skill_removes_the_previous_copy(tmp_path: Path) -> None:
+    source = tmp_path / "source" / "skill_data"
+    source.mkdir(parents=True)
+    (tmp_path / "test").mkdir()
+    root = tmp_path / "runtime" / "skills"
+    (root / "builtin-x").mkdir(parents=True)  # 与待测技能无关的技能原样保留
+    md = "---\nname: {name}\ndescription: 演示\n---\n"
+
+    def sync(name: str) -> str | None:
+        (source / "SKILL.md").write_text(md.format(name=name), encoding="utf-8")
+        return _sync_skill_data_to_test_session(
+            source_sandbox=tmp_path / "source", test_sandbox=tmp_path / "test", skill_root=root,
+        )
+
+    assert sync("旧名") == "旧名"
+    assert sync("新名") == "新名"
+    assert not (root / "旧名").exists() and (root / "新名" / "SKILL.md").is_file()
+    assert (root / "builtin-x").is_dir()
+
+
 def test_sync_skill_data_to_test_session_writes_test_agents_md(tmp_path: Path) -> None:
     source_sandbox = tmp_path / "source"
     test_sandbox = tmp_path / "test"
     skill_data = source_sandbox / "skill_data"
     skill_data.mkdir(parents=True)
+    test_sandbox.mkdir()
     (skill_data / "SKILL.md").write_text(
         (
             "---\n"
@@ -178,10 +199,11 @@ def test_sync_skill_data_to_test_session_writes_test_agents_md(tmp_path: Path) -
     skill_id = _sync_skill_data_to_test_session(
         source_sandbox=source_sandbox,
         test_sandbox=test_sandbox,
+        skill_root=tmp_path / "runtime" / "skills",
     )
 
     assert skill_id == "发票核对"
-    assert (test_sandbox / ".agents" / "skills" / "发票核对" / "SKILL.md").is_file()
+    assert (tmp_path / "runtime" / "skills" / "发票核对" / "SKILL.md").is_file()
     agents_path = test_sandbox / "AGENTS.md"
     agents_md = agents_path.read_text(encoding="utf-8")
     assert "当前会话用于测试技能 `发票核对`" in agents_md
@@ -211,6 +233,12 @@ class _SkillTestEngine:
         self.sessions = {"source": SimpleNamespace(user_id="user-1")}
         self.deleted: list[str] = []
         self.reset: list[str] = []
+        # 技能根在会话运行时目录,不在工作区(与真 SessionManager 一致)
+        self.session_manager = SimpleNamespace(
+            sandbox_skill_root=lambda session_id: root / "runtime" / session_id / "skills"
+        )
+        self.invalidated: list[Path] = []
+        self.skill_registry = SimpleNamespace(invalidate_session_skills=self.invalidated.append)
 
     def get_session(self, session_id: str):
         return self.sessions.get(session_id)
@@ -232,7 +260,7 @@ class _SkillTestEngine:
 
     def reset_skill_test(self, session_id: str) -> bool:
         self.reset.append(session_id)
-        skills = self.get_session_sandbox(session_id) / ".agents" / "skills"
+        skills = self.session_manager.sandbox_skill_root(session_id)
         if skills.exists():
             shutil.rmtree(skills)
         skills.mkdir(parents=True)
@@ -256,7 +284,8 @@ def test_create_skill_test_session_is_atomic(tmp_path: Path, monkeypatch) -> Non
 
     assert result == {"test_session_id": "test"}
     assert len(background_tasks.tasks) == 1
-    assert (tmp_path / "test" / ".agents" / "skills" / "发票核对" / "SKILL.md").is_file()
+    assert (tmp_path / "runtime" / "test" / "skills" / "发票核对" / "SKILL.md").is_file()
+    assert engine.invalidated == [tmp_path / "runtime" / "test" / "skills"]
     assert (tmp_path / "source" / ".agent" / "SKILL_TEST_SESSION_ID").read_text(
         encoding="utf-8"
     ) == "test"
@@ -280,7 +309,7 @@ def test_reset_skill_test_uses_the_single_sync_path(tmp_path: Path, monkeypatch)
 
     assert result == {"success": True}
     assert engine.reset == ["test"]
-    assert (tmp_path / "test" / ".agents" / "skills" / "合同检查" / "SKILL.md").is_file()
+    assert (tmp_path / "runtime" / "test" / "skills" / "合同检查" / "SKILL.md").is_file()
 
 
 def test_create_skill_test_session_removes_partial_session(

@@ -30,6 +30,7 @@ type HistoryReducer struct {
 	latestRootMessage     int
 	dirty                 map[int]bool
 	toolTurns             map[string]int
+	workflowCalls         map[string]string // workflow_run_id → its workflow:run tool call
 	savedAnnotations      map[int][]map[string]any
 	RecordsProcessed      uint64
 }
@@ -38,7 +39,7 @@ func NewHistoryReducer(b *ProjectionBuilder) *HistoryReducer {
 	return &HistoryReducer{builder: b, projections: []TurnProjection{}, lastAssistant: map[string]int{}, pendingMemory: map[string]MemoryInjectPending{},
 		pendingChild: make(PendingChildPauseMap), answeredChild: map[string]bool{}, childPauseSourceLoops: map[string]map[string]string{},
 		nativeToolTurns: map[string]struct{}{}, aliases: map[string]int{}, latestRootMessage: -1,
-		toolTurns: map[string]int{}, savedAnnotations: map[int][]map[string]any{}}
+		toolTurns: map[string]int{}, workflowCalls: map[string]string{}, savedAnnotations: map[int][]map[string]any{}}
 }
 func (r *HistoryReducer) touch(i int) *TurnProjection { r.dirty[i] = true; return &r.projections[i] }
 func (r *HistoryReducer) Turns() []TurnProjection     { return r.projections }
@@ -264,6 +265,38 @@ func (r *HistoryReducer) Append(entries, annotations []map[string]any) error {
 				standalone := []TurnProjection{}
 				ApplyHistoryToolUIEntry(&standalone, entry, b.nextSequence)
 				r.projections = append(r.projections, standalone...)
+			}
+			continue
+		}
+		if kind == "workflow_run_started" || kind == "workflow_run_ended" {
+			// An interrupted flow writes its end record but no tool result:
+			// settle the call from the end record, as the live run:end did.
+			data := mapValue(entry["data"])
+			runID := asString(data["workflow_run_id"])
+			if kind == "workflow_run_started" {
+				if runID != "" {
+					r.workflowCalls[runID] = asString(data["tool_call_id"])
+				}
+			} else if asString(data["status"]) == "cancelled" {
+				callID := r.workflowCalls[runID]
+				if i, ok := r.toolTurns[callID]; ok && callID != "" {
+					turn := r.touch(i)
+					for j := range turn.ToolCalls {
+						if turn.ToolCalls[j].ID == callID && turn.ToolCalls[j].Status == ToolPending {
+							turn.ToolCalls[j].Status = ToolCancelled
+						}
+					}
+				}
+			}
+			continue
+		}
+		if kind == "workflow_step" {
+			// A fixed-flow step: attach it to the workflow:run call it belongs to.
+			if data := mapValue(entry["data"]); data != nil {
+				toolID := asString(data["tool_call_id"])
+				if i, ok := r.toolTurns[toolID]; ok && r.projections[i].LoopID == stringOrDefault(entry["loop_name"], "root") {
+					attachWorkflowStep(r.touch(i), data)
+				}
 			}
 			continue
 		}

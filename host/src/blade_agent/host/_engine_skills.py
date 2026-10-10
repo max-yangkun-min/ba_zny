@@ -25,6 +25,13 @@ logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
 
 
+
+def _skill_has_flow(meta: SkillMeta) -> bool:
+    """主体是固定流程(flows/main.yaml)。扫目录时就记在 meta 上(会话目录有缓存),
+    Hub 搜索结果按 Hub 报的字段——这里不碰文件系统,/ 菜单的请求在事件循环上。"""
+    return bool(meta.has_flow)
+
+
 class EngineSkillMixin:
     _SKILL_REF_RE = re.compile(r"\[\[([^\]]+)\]\]")
 
@@ -120,7 +127,11 @@ class EngineSkillMixin:
         # ——换成丢弃 Hub 那份，用户就会搜不到本地描述没覆盖到的那些词。
         hub_matches = [
             replace(
-                meta, local=True, source_kind=local_by_id[meta.skill_id].source_kind
+                meta,
+                local=True,
+                source_kind=local_by_id[meta.skill_id].source_kind,
+                # ⚡ 按本地那份算:旧 Hub 不报 has_flow,本地扫描时已记下
+                has_flow=local_by_id[meta.skill_id].has_flow,
             )
             if meta.skill_id in local_by_id
             else meta
@@ -272,6 +283,7 @@ class EngineSkillMixin:
             "references": [],
             "local": meta.local,
             "builtin": meta.source_kind == "container",
+            "has_flow": _skill_has_flow(meta),
         }
 
     def reset_skill_test(
@@ -310,6 +322,7 @@ class EngineSkillMixin:
             # 本地技能天然可用；Hub 结果按 Hub 报的安装状态。前端据此决定是
             # 直接使用，还是先让智能体 install / use。
             "installed": True if meta.local else bool(meta.installed),
+            "has_flow": _skill_has_flow(meta),
         }
 
     def _skill_summary(
@@ -333,6 +346,7 @@ class EngineSkillMixin:
             "references": self._extract_skill_references(content),
             "local": meta.local,
             "builtin": meta.source_kind == "container",
+            "has_flow": _skill_has_flow(meta),
         }
 
     def _skill_detail(self, meta: SkillMeta, content: str) -> dict[str, Any]:

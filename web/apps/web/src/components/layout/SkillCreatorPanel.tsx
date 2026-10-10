@@ -10,8 +10,8 @@ import {
 } from "@/agent"
 import { extractLatestPlanMessages, PlanVisualization, type SkillCatalogItem } from "@/agent/components/plan"
 import type { AskUserAnswerData } from "@blade-hq/agent-react/internal"
-import { FileText, GitBranch, PanelRightOpen, TestTube2 } from "lucide-react"
-import { useCallback, useEffect, useMemo } from "react"
+import { FileText, GitBranch, Loader2, PanelRightOpen, TestTube2 } from "lucide-react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { SkillExistingResources } from "../skill-editor/SkillExistingResources"
 import { DetailPanel } from "../skill-editor/DetailPanel"
 import { FlowView as SkillVisualization } from "../skill-editor/FlowView"
@@ -20,6 +20,7 @@ import { PanelTabBar } from "./PanelTabBar"
 import { SkillTestPanel } from "./SkillTestPanel"
 import { useSkillCreatorStore } from "@/stores/workbench-store"
 import { useSkillInfo } from "../skill-editor/skill-info-query"
+import { SkillFlowView, useSkillFlowNames } from "../skill-editor/SkillFlowView"
 
 
 function TabBar(
@@ -122,7 +123,7 @@ export function SkillCreatorPanel() {
             description="选择左侧文件进行编辑。"
           />
         ) : effectiveTab === "visualization" ? activeSessionId ? (
-          <SkillVisualization sessionId={activeSessionId} onSelectResource={handleSelectResource} />
+          <VisualizationTab key={activeSessionId} sessionId={activeSessionId} onSelectResource={handleSelectResource} />
         ) : (
           <EmptyState
             icon={PanelRightOpen}
@@ -151,6 +152,89 @@ export function SkillCreatorPanel() {
           }}
         />
       ) : null}
+    </div>
+  )
+}
+
+/**
+ * 可视化页签：技能主体是固定流程（flows/main.yaml）时画流程；只有内部流程的混合型技能
+ * 照旧画 SKILL.md，顶上列出内部流程，点开进流程图；没有流程时与原来一样。
+ */
+function VisualizationTab({
+  sessionId,
+  onSelectResource,
+}: {
+  sessionId: string
+  onSelectResource: (resource: ResourceBase) => void
+}) {
+  const { names, loading, error, retry } = useSkillFlowNames(sessionId)
+  const [openInternal, setOpenInternal] = useState<string | null>(null)
+  // 有未完成的人工编辑就一直显示那条流程（文件没了也一样），直到完成或放弃；
+  // 编辑的是内部流程时，完成后也停在它上面
+  const pendingName = useSkillCreatorStore((state) =>
+    state.flowEdit?.sessionId === sessionId ? state.flowEdit.name : null,
+  )
+  useEffect(() => {
+    if (pendingName && pendingName !== "main") setOpenInternal(pendingName)
+  }, [pendingName])
+  if (pendingName) {
+    return (
+      <SkillFlowView
+        sessionId={sessionId}
+        names={names.includes(pendingName) ? names : [pendingName, ...names]}
+        onBack={pendingName === "main" ? undefined : () => setOpenInternal(null)}
+      />
+    )
+  }
+  // 先知道有没有流程再画：否则固定流程技能会先闪一下 SKILL.md 视图
+  if (loading) {
+    return (
+      <div className="flex h-full items-center justify-center text-muted-foreground">
+        <Loader2 size={16} className="animate-spin" />
+      </div>
+    )
+  }
+  if (error) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-2 text-sm text-muted-foreground">
+        读不到技能的流程目录：{error.message}
+        <button type="button" onClick={retry} className="rounded-md border border-border px-3 py-1 text-xs">
+          重试
+        </button>
+      </div>
+    )
+  }
+  if (names.includes("main")) return <SkillFlowView sessionId={sessionId} names={names} />
+  if (openInternal && names.includes(openInternal)) {
+    return (
+      <SkillFlowView
+        key={openInternal}
+        sessionId={sessionId}
+        names={[openInternal, ...names.filter((name) => name !== openInternal)]}
+        onBack={() => setOpenInternal(null)}
+      />
+    )
+  }
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      {names.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2 text-xs">
+          <span className="text-muted-foreground">正文按需调用的内部流程（运行时不问人）：</span>
+          {names.map((name) => (
+            <button
+              key={name}
+              type="button"
+              onClick={() => setOpenInternal(name)}
+              className="rounded-full border border-violet-300 bg-violet-500/10 px-2 py-0.5 font-medium text-violet-700"
+            >
+              ⚡ {name}
+            </button>
+          ))}
+        </div>
+      ) : null}
+      <div className="min-h-0 flex-1">
+        <SkillVisualization sessionId={sessionId} onSelectResource={onSelectResource} />
+      </div>
     </div>
   )
 }

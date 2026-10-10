@@ -117,11 +117,11 @@ func (s *parentHookServer) GetHookConfigs(context.Context, serverapi.Lookup) ([]
 	return []json.RawMessage{json.RawMessage(config)}, nil
 }
 
-func (s *parentHookServer) PrepareWorkflow(_ context.Context, _ serverapi.Lookup, name string, _ map[string]any) (serverapi.WorkflowRun, error) {
-	s.prepared = append(s.prepared, name)
-	return serverapi.WorkflowRun{RunID: "workflow-test"}, nil
+func (s *parentHookServer) PrepareFlow(_ context.Context, _ serverapi.Lookup, skillID, _ string, _ map[string]any) (serverapi.FlowPlan, error) {
+	s.prepared = append(s.prepared, skillID)
+	return serverapi.FlowPlan{Label: "技能「" + skillID + "」", Steps: []serverapi.FlowStep{
+		{ID: "s1", Type: "command", Shell: "echo done", Command: "echo done"}}}, nil
 }
-func (*parentHookServer) FinishWorkflow(context.Context, serverapi.Lookup, string) error { return nil }
 
 type parentHookModel struct {
 	name        string
@@ -139,7 +139,7 @@ func (m *parentHookModel) Complete(_ context.Context, req llm.Request, _ func(ll
 		if m.name == "Agent" {
 			call.Function.Arguments = `{"description":"research","prompt":"original child"}`
 		} else {
-			call.Function.Arguments = `{"name":"original workflow"}`
+			call.Function.Arguments = `{"skill_id":"original/flow"}`
 		}
 		return llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{call}}, nil
 	}
@@ -157,9 +157,10 @@ func (t *parentHookTool) Close() error { return nil }
 func (t *parentHookTool) Call(context.Context, string, string, string, map[string]any) ToolResult {
 	return ToolResult{}
 }
-func (t *parentHookTool) ExecuteWorkflow(context.Context, serverapi.WorkflowRun, string, func(map[string]any)) ToolResult {
+func (t *parentHookTool) RunFlowCommand(context.Context, string, map[string]string, time.Duration) (string, *int, bool, error) {
 	t.workflowCalls++
-	return ToolResult{Output: "workflow done"}
+	code := 0
+	return "workflow done", &code, false, nil
 }
 func (t *parentHookTool) ExecuteHook(_ context.Context, command, payload string, _ time.Duration) (int, string, error) {
 	t.events = append(t.events, command+":"+payload)
@@ -170,7 +171,7 @@ func (t *parentHookTool) ExecuteHook(_ context.Context, command, payload string,
 		if t.kind == "fork:Agent" {
 			return 0, `{"tool_input":{"description":"research","prompt":"rewritten child"}}`, nil
 		}
-		return 0, `{"tool_input":{"name":"rewritten workflow"}}`, nil
+		return 0, `{"tool_input":{"skill_id":"rewritten/flow"}}`, nil
 	}
 	return 0, `{"tool_result":"rewritten result"}`, nil
 }
@@ -220,7 +221,7 @@ func TestParentSpecialToolsUseHooks(t *testing.T) {
 						t.Fatalf("special hooks missing: started=%v events=%v output=%s", started, tool.events, output)
 					}
 					if kind == "workflow:run" {
-						if len(server.prepared) != 1 || server.prepared[0] != "rewritten workflow" || tool.workflowCalls != 1 {
+						if len(server.prepared) != 1 || server.prepared[0] != "rewritten/flow" || tool.workflowCalls != 1 {
 							t.Fatalf("workflow args/calls: %v %d", server.prepared, tool.workflowCalls)
 						}
 					} else {

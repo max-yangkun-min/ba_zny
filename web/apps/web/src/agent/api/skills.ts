@@ -14,10 +14,8 @@ export const listStoreSkills = (...args: Parameters<SkillsResource["listStoreSki
   r().listStoreSkills(...args)
 export const installStoreSkill = (...args: Parameters<SkillsResource["installStoreSkill"]>) =>
   r().installStoreSkill(...args)
-export const listSessionWorkflows = (...args: Parameters<SkillsResource["listSessionWorkflows"]>) => r().listSessionWorkflows(...args)
 export const listSessionPlugins = (...args: Parameters<SkillsResource["listSessionPlugins"]>) => r().listSessionPlugins(...args)
 export const setSessionPluginActivation = (...args: Parameters<SkillsResource["setSessionPluginActivation"]>) => r().setSessionPluginActivation(...args)
-export const listWorkflows = (...args: Parameters<SkillsResource["listWorkflows"]>) => r().listWorkflows(...args)
 export const listSessionSkills = (...args: Parameters<SkillsResource["listSessionSkills"]>) => r().listSessionSkills(...args)
 export const searchSkills = (...args: Parameters<SkillsResource["searchSkills"]>) => r().searchSkills(...args)
 export const getSkillStats = (...args: Parameters<SkillsResource["getSkillStats"]>) => r().getSkillStats(...args)

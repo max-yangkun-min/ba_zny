@@ -467,8 +467,8 @@ function AssistantTurnBlockBase({
     () => collectPreviewToolUiCards(assistantTurnMessages),
     [assistantTurnMessages],
   )
-  // 本轮触发的工作流运行:块渲染在执行过程折叠区之后、总结文本之前——
-  // 「思考(折叠)→工作流卡→总结在卡下方」,且随回合持久。
+  // 本轮触发的固定流程运行:块渲染在「执行过程」折叠区里、工具行之后——
+  // 固定流程技能和普通技能一样,执行轨迹都在折叠区,总结在外面。
   const workflowRunToolCalls = useMemo(
     () =>
       messages
@@ -516,6 +516,7 @@ function AssistantTurnBlockBase({
   )
   const hasExecutionProcess =
     detailToolCalls.length > 0 ||
+    workflowRunToolCalls.length > 0 ||
     persistentAskUserQuestions.length > 0 ||
     messages.some((message) => Boolean(message.reasoning)) ||
     resourceBlocks.length > 0
@@ -630,10 +631,6 @@ function AssistantTurnBlockBase({
             hideMessageContentFor={finalMessage}
             customization={customization}
           />
-        </div>
-      ) : null}
-      {workflowRunToolCalls.length > 0 ? (
-        <div className="ml-10 flex flex-col gap-3">
           {workflowRunToolCalls.map((workflowToolCall) => (
             <WorkflowRunBlock
               key={workflowToolCall.id}
@@ -847,6 +844,8 @@ function DetailedToolCallList({
           )
         }
         const { toolCall } = item
+        // 固定流程由 WorkflowRunBlock 独占渲染:自定义工具组件也不能再画一遍
+        if (isWorkflowRunToolName(toolCall.name)) return null
         return customization?.components?.ToolCall ? (
           <customization.components.ToolCall
             key={toolCall.id}
@@ -1067,6 +1066,7 @@ function CompactToolGroupBlock({
   return (
     <div className="flex flex-col gap-1">
       {toolCalls.map((toolCall) => {
+        if (isWorkflowRunToolName(toolCall.name)) return null
         const CustomToolCall = customization?.components?.ToolCall
         return CustomToolCall ? (
           <CustomToolCall

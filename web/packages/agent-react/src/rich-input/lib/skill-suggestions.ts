@@ -1,11 +1,6 @@
 import type { BladeClient } from "@blade-hq/agent-client"
 import type { ChatRenderMode } from "../../chat/runtime/environment"
-import type {
-  SkillSuggestionItem,
-  SkillSuggestionSkillItem,
-  SkillWorkflowSuggestionItem,
-  WorkflowInputSummary,
-} from "../extensions/skill-mention"
+import type { SkillSuggestionItem, SkillSuggestionSkillItem } from "../extensions/skill-mention"
 import { visibleSkills } from "../../chat/lib/skill-visibility"
 import { onInputCachesReset } from "../../chat/runtime/input-cache-reset"
 
@@ -15,18 +10,21 @@ interface SkillSummary {
   description: string
   builtin?: boolean
   local: boolean
+  /** 主体是固定流程(flows/main.yaml)。旧后端不返回时为 undefined。 */
+  has_flow?: boolean
+}
+
+/** 该账号在 Hub 已安装的技能（`/api/skills/installed`，透传 Hub 列表）。 */
+interface InstalledSkill {
+  id: string
+  display_name?: string | null
+  description?: string | null
+  has_flow?: boolean
 }
 
 interface SkillSearchResult extends SkillSummary {
   /** 本地技能恒为 true；Hub 结果为该账号是否已安装。 */
   installed: boolean
-}
-
-interface WorkflowSummary {
-  name: string
-  display_name?: string | null
-  description?: string | null
-  inputs?: WorkflowInputSummary[]
 }
 
 const sessionPath = (sessionId: string, rest: string) => `/api/sessions/${encodeURIComponent(sessionId)}/${rest}`
@@ -53,6 +51,7 @@ function toItem(skill: SkillSearchResult | SkillSummary): SkillSuggestionSkillIt
     // 本地技能天然可用。搜索结果带后端算好的安装状态，列表接口没有这个字段
     // 时按 local 推断。
     installed: "installed" in skill ? skill.installed : skill.local,
+    hasFlow: skill.has_flow === true,
   }
 }
 
@@ -69,14 +68,6 @@ const CACHE_TTL_MS = 15_000
  */
 interface SuggestionCaches {
   requests: Map<string, { at: number; request: Promise<unknown> }>
-  // 上次成功的工作流结果(按 会话/首页 分键):有缓存时本地技能零等待,
-  // 刷新在后台走——离线部署里 / 菜单的本地部分不该对网络可见地依赖
-  workflows: Map<string, SkillWorkflowSuggestionItem[]>
-  // 上次刷新工作流的时间：有缓存且还新鲜时，逐键输入不再触发后台刷新
-  workflowsRefreshedAt: Map<string, number>
-  // 新的 / 查询作废上一发在飞的工作流请求:Hub 不可达时逐键敲字不能堆一摞
-  // 各自等满代理超时的孤儿请求(浏览器/服务端/Hub 三层都在白烧)
-  workflowsAbort: AbortController | null
   searchSeq: number
 }
 
@@ -85,16 +76,9 @@ const cachesByClient = new WeakMap<BladeClient, SuggestionCaches>()
 function cachesFor(client: BladeClient): SuggestionCaches {
   const existing = cachesByClient.get(client)
   if (existing) return existing
-  const caches: SuggestionCaches = {
-    requests: new Map(),
-    workflows: new Map(),
-    workflowsRefreshedAt: new Map(),
-    workflowsAbort: null,
-    searchSeq: 0,
-  }
+  const caches: SuggestionCaches = { requests: new Map(), searchSeq: 0 }
   cachesByClient.set(client, caches)
   onInputCachesReset(client, () => {
-    caches.workflowsAbort?.abort()
     if (cachesByClient.get(client) === caches) cachesByClient.delete(client)
   })
   return caches
@@ -114,9 +98,7 @@ function cached<T>(client: BladeClient, key: string, load: () => Promise<T>): Pr
 
 /** 会话的技能变了（连接器开关插件等）：下一次 `/` 菜单重新取。 */
 export function invalidateSlashSuggestions(client: BladeClient, sessionId: string | null): void {
-  const caches = cachesFor(client)
-  caches.requests.delete(`session-skills:${sessionId ?? ""}`)
-  caches.workflows.delete(sessionId ?? "__home__")
+  cachesFor(client).requests.delete(`session-skills:${sessionId ?? ""}`)
 }
 
 async function loadSessionSkills({ client, sessionId, renderMode }: SkillSuggestionOptions) {
@@ -131,95 +113,60 @@ async function loadSessionSkills({ client, sessionId, renderMode }: SkillSuggest
   }
 }
 
+/** 首页空词补全最多等 Hub 已装列表多久（毫秒）。 */
+const HUB_WAIT_MS = 600
+
 /** 空搜索词时最多列出多少个技能。菜单可滚动，这只是防极端情况的上限。 */
 const DEFAULT_SUGGESTION_LIMIT = 50
 
 /**
  * 空搜索词时给什么。会话内是「这个会话已经加载的技能」；首页没有会话，
- * 给的是本机全部可用技能，让用户先看见有哪些能选，再继续输入过滤——而不是
- * 像以前那样，因为空查询恒定匹配，把本地技能目录里的头 10 个随机吐出来。
+ * 给的是本机可用技能加上这个账号在 Hub 装过的技能（固定流程技能多半从 Hub 装来，
+ * 以前靠单独的「工作流」一组露出），让用户先看见有哪些能选，再继续输入过滤。
  */
 async function getDefaultSuggestions(options: SkillSuggestionOptions): Promise<SkillSuggestionSkillItem[]> {
   if (options.sessionId) {
     return (await loadSessionSkills(options)).map(toItem)
   }
+  const { client, renderMode } = options
+  // Hub 不通时失败也缓存成空列表（TTL 内不反复等）；本地技能不等 Hub，最多等一小会儿，
+  // 没回来就先给本地，请求在缓存里继续，下次打开菜单就有
+  const installedRequest = cached(client, "installed-skills", () =>
+    client.json<InstalledSkill[]>("GET", "/api/skills/installed").catch(() => [] as InstalledSkill[]),
+  )
   try {
-    const skills = await cached(options.client, "skills", () => options.client.json<SkillSummary[]>("GET", "/api/skills"))
-    return visibleSkills(skills, options.renderMode)
-      .slice(0, DEFAULT_SUGGESTION_LIMIT)
-      .map(toItem)
+    const local = await cached(client, "skills", () => client.json<SkillSummary[]>("GET", "/api/skills"))
+    const installed = await Promise.race([
+      installedRequest,
+      new Promise<InstalledSkill[]>((resolve) => setTimeout(() => resolve([]), HUB_WAIT_MS)),
+    ])
+    const seen = new Set(local.map((skill) => skill.skill_id))
+    const hub: SkillSearchResult[] = (Array.isArray(installed) ? installed : [])
+      .filter((skill) => skill.id && !seen.has(skill.id))
+      .map((skill) => ({
+        skill_id: skill.id,
+        display_name: skill.display_name ?? "",
+        description: skill.description ?? "",
+        local: false,
+        installed: true,
+        has_flow: skill.has_flow,
+      }))
+    // 各自封顶再拼：本地技能多也不能把 Hub 装的（常是固定流程）挤出菜单
+    return [
+      ...visibleSkills(local, renderMode).slice(0, DEFAULT_SUGGESTION_LIMIT),
+      ...visibleSkills(hub, renderMode).slice(0, DEFAULT_SUGGESTION_LIMIT),
+    ].map(toItem)
   } catch {
     return []
   }
 }
 
-async function loadWorkflows(client: BladeClient, sessionId: string | null): Promise<SkillWorkflowSuggestionItem[]> {
-  const caches = cachesFor(client)
-  caches.workflowsAbort?.abort()
-  const ac = new AbortController()
-  caches.workflowsAbort = ac
-  // 1.5s 预算由本次请求自己的 controller 承担:定时器只 abort 自己这发,
-  // 不碰模块全局引用——过期定时器不能反过来掐掉后来者的请求
-  let timedOut = false
-  const timer = setTimeout(() => {
-    timedOut = true
-    ac.abort()
-  }, 1500)
-  try {
-    const res = await client.jsonFromInit<{ workflows: WorkflowSummary[] }>(
-      sessionId ? sessionPath(sessionId, "workflows") : "/api/workflows",
-      { signal: ac.signal },
-    )
-    const items: SkillWorkflowSuggestionItem[] = res.workflows.map((w) => ({
-      type: "workflow",
-      name: w.name,
-      displayName: w.display_name || w.name,
-      description: w.description || "",
-      inputs: w.inputs ?? [],
-    }))
-    caches.workflows.set(sessionId ?? "__home__", items)
-    caches.workflowsRefreshedAt.set(sessionId ?? "__home__", Date.now())
-    return items
-  } catch (err) {
-    // 被新击键接管的 abort ≠ 失败,不写负缓存(否则菜单拿空列表且不随后台
-    // 刷新重渲染,工作流凭空消失);但自己的 1.5s 超时 abort 是真失败——
-    // 后端挂起(而非快速拒绝)时必须进负缓存,不然每次击键都白等 1.5s,
-    // 还把 Promise.all 里的技能建议一并拖住。
-    if (timedOut || (err as Error)?.name !== "AbortError") {
-      caches.workflows.set(sessionId ?? "__home__", [])
-    }
-    return caches.workflows.get(sessionId ?? "__home__") ?? []
-  } finally {
-    clearTimeout(timer)
-    if (caches.workflowsAbort === ac) caches.workflowsAbort = null
-  }
-}
-
-/** 技能 + 工作流两类候选;工作流排在技能前面(数量少、意图明确)。 */
+/** `/` 菜单的全部候选:只有技能——固定流程也是技能(带 hasFlow),没有单独的一组。 */
 export async function getSlashSuggestions(
   query: string,
   options: SkillSuggestionOptions,
 ): Promise<SkillSuggestionItem[]> {
-  const q = query.trim().toLowerCase()
-  // 有缓存 → 立即用缓存出菜单,刷新在后台走(本地建议不等网络);
-  // 无缓存 → 首次才等 loadWorkflows 自持的 1.5s 预算。
-  const cacheKey = options.sessionId ?? "__home__"
-  const caches = cachesFor(options.client)
-  const cachedWorkflows = caches.workflows.get(cacheKey)
-  let workflowsP: Promise<SkillWorkflowSuggestionItem[]>
-  if (cachedWorkflows) {
-    if (Date.now() - (caches.workflowsRefreshedAt.get(cacheKey) ?? 0) >= CACHE_TTL_MS) {
-      void loadWorkflows(options.client, options.sessionId)
-    }
-    workflowsP = Promise.resolve(cachedWorkflows)
-  } else {
-    workflowsP = loadWorkflows(options.client, options.sessionId)
-  }
-  const [workflows, skills] = await Promise.all([workflowsP, getSkillSuggestions(query, options)])
-  const matched = workflows.filter(
-    (w) => !q || w.name.toLowerCase().includes(q) || w.displayName.toLowerCase().includes(q) || w.description.toLowerCase().includes(q),
-  )
-  return [...matched, ...skills]
+  return getSkillSuggestions(query, options)
 }
 
 /** 搜索词停顿多久才问服务端。 */

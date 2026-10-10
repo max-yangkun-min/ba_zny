@@ -1,4 +1,4 @@
-"""插件 / 工作流 / Hook 运行时:store 投影、账号对账、hook 执行器、WorkflowRun 终态。
+"""插件 / 工作流 / Hook 运行时:store 投影、账号对账、hook 执行器。
 
 设计文档:blade_hub/docs/插件工作流Hook重写设计.md §3。
 """
@@ -12,65 +12,17 @@ import json
 import os
 import zipfile
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 from blade_agent.core.hooks import HookContext, HookEntry, HookRunner
 from blade_agent.core.protocols.execution import ExecuteResult
-from blade_agent.core.runtime.types import ToolResult
 from blade_agent.host.resources.fetch import PackageError, extract_package
 from blade_agent.host.resources.hooks import SandboxHookExecutor, bounded_payload, discover_hook_files
 from blade_agent.host.resources.hub import InstalledItem
 from blade_agent.host.resources.runtime import ResourceRuntime
 from blade_agent.host.resources.store import ResourceStore
 from blade_agent.host.resources.sync import AccountSync
-from blade_agent.host.resources.workflow import (
-    HARNESS_SOURCE,
-    WorkflowRun,
-    discover_workflows,
-    parse_workflow_log_line,
-)
-
-
-def test_parse_workflow_log_line_classifies_step_kinds():
-    """与 bh flow.py::_emit 的 wf.log 词表锁步:步骤行按后缀分 kind,其余归 log,
-    非 [workflow] 前缀不上报。词表若漂移最坏退化成 log(不抛)。"""
-    # agent:带 (子智能体) 后缀
-    assert parse_workflow_log_line("[workflow] 步骤 s1:随便生成一个数(子智能体)") == {
-        "event": "step",
-        "step_id": "s1",
-        "desc": "随便生成一个数",
-        "kind": "agent",
-    }
-    # command / 旧词表 agent:无后缀,退化为 step
-    assert parse_workflow_log_line("[workflow] 步骤 s1:随便生成一个数") == {
-        "event": "step",
-        "step_id": "s1",
-        "desc": "随便生成一个数",
-        "kind": "step",
-    }
-    # choice
-    assert parse_workflow_log_line("[workflow] 步骤 s2:判断大小(条件判断)") == {
-        "event": "step",
-        "step_id": "s2",
-        "desc": "判断大小",
-        "kind": "choice",
-    }
-    # parallel
-    assert parse_workflow_log_line("[workflow] 步骤 p1:两路出诗(并行 2 分支)") == {
-        "event": "step",
-        "step_id": "p1",
-        "desc": "两路出诗",
-        "kind": "parallel",
-    }
-    # sh 输出 / 失败提示 → log
-    assert parse_workflow_log_line("[workflow]   └ 输出: 42") == {"event": "log", "text": "  └ 输出: 42"}
-    assert parse_workflow_log_line("[workflow] 失败: sh 步骤失败") == {"event": "log", "text": "失败: sh 步骤失败"}
-    # 用户程序自己的输出:不上报
-    assert parse_workflow_log_line("hello from my agent") is None
-    assert parse_workflow_log_line("") is None
-
 
 def _zip(files: dict[str, str]) -> bytes:
     buf = io.BytesIO()
@@ -144,18 +96,6 @@ def test_read_manifest_bytes_preserves_infrastructure_errors(tmp_path: Path, mon
     monkeypatch.setattr(fetch.os, "open", lambda *args, **kwargs: (_ for _ in ()).throw(OSError(errno.EIO, "I/O error")))
     with pytest.raises(OSError, match="I/O error"):
         fetch.read_manifest_bytes(tmp_path / "manifest.json", 1024)
-
-
-def test_read_flow_inputs_degrades_on_io_error(tmp_path: Path, monkeypatch):
-    import blade_agent.host.resources.workflow as workflow_module
-
-    monkeypatch.setattr(
-        workflow_module,
-        "read_manifest_bytes",
-        lambda *args, **kwargs: (_ for _ in ()).throw(OSError(errno.EIO, "I/O error")),
-    )
-    assert workflow_module.read_flow_inputs(tmp_path) == []
-
 
 def test_store_publishes_plugin_with_host_record_and_never_replaces_visible_targets(store: ResourceStore):
     pkg = store.cache_put("plugins", "demo", "d1", _zip(PLUGIN))
@@ -991,225 +931,6 @@ async def test_hook_runner_drops_python_entries_for_installed_packages(store: Re
     assert result.decision == "deny" and len(runner_rt.calls) == 1
 
 
-# ------------------------------------------------------------ workflow
-
-
-def test_discover_workflows_requires_main_py(store: ResourceStore):
-    store.install("workflows", "flow", "w", store.cache_put("workflows", "flow", "w", _zip(WORKFLOW)))
-    broken = store.dir("workflows", "broken")
-    broken.mkdir(parents=True)
-    (broken / "workflow.json").write_text(json.dumps({"name": "broken"}))
-    # 合法 JSON 但顶层不是对象:必须像不可读一样跳过,不能 AttributeError 炸掉整个发现
-    toplist = store.dir("workflows", "toplist")
-    toplist.mkdir(parents=True)
-    (toplist / "workflow.json").write_text("[]")
-    (toplist / "main.py").write_text("print(1)")
-    found = discover_workflows(store)
-    assert [w.name for w in found] == ["flow"] and found[0].display_name == "演示"
-
-
-def test_harness_caps_env_values_by_encoded_bytes():
-    # harness 的 env 封顶必须按 UTF-8 字节算:中文按字符切会超限 ~3 倍,/bin/sh E2BIG
-    ns: dict = {}
-    exec(compile(HARNESS_SOURCE, "blade_workflow.py", "exec"), ns)
-    capped = ns["_cap_env"]("汉" * 65536)
-    assert len(capped.encode("utf-8")) <= 65536
-
-
-def test_harness_source_is_valid_python():
-    compile(HARNESS_SOURCE, "blade_workflow.py", "exec")
-    assert "def agent(" in HARNESS_SOURCE and "def sh(" in HARNESS_SOURCE and "def run(" in HARNESS_SOURCE
-
-
-@pytest.mark.asyncio
-async def test_run_workflow_rejects_daemon_sessions_cleanly(tmp_path: Path):
-    # daemon 会话跑在用户自己电脑上,没有沙盒容器那套 CONTAINER_AGENT_HOME 挂载;harness 的
-    # cd 目标物化到 daemon 是后续工作(设计 §3.6),现在必须提前拒绝,而不是让用户看到一句
-    # 内部路径泄漏的 "cd: /root/.blade/runtime/...: No such file or directory"。
-    runtime = ResourceRuntime(
-        runtime_state_dir=lambda sid: tmp_path / sid,
-        runtime_state_display_path=lambda sid: tmp_path / sid,
-        execution_runtime=None,
-        token_for=_token_none,
-        env_for=lambda sid: {},
-        spawn_fork=lambda req: (_ for _ in ()).throw(AssertionError("不该走到派 fork")),
-        is_daemon_session=lambda sid: sid == "daemon-session",
-    )
-    result = await runtime.run_workflow(
-        "flow", SimpleNamespace(session_id="daemon-session", cwd=".", tool_call_id="tc1")
-    )
-    assert result.is_error and "本地电脑" in result.output
-
-
-@pytest.mark.asyncio
-async def test_run_workflow_missing_required_input_lists_names(tmp_path: Path, monkeypatch):
-    # 契约:必填输入缺失时起跑前报错并列出「参数名(说明)」——模型靠这段文案补参重试
-    wf_dir = tmp_path / "workflows" / "f"
-    wf_dir.mkdir(parents=True)
-    (wf_dir / "flow.json").write_text(json.dumps({
-        "version": 1,
-        "inputs": [{"name": "topic", "description": "诗的主题", "required": True}],
-        "steps": [{"id": "a", "type": "agent", "prompt": "x"}],
-    }), "utf-8")
-    from blade_agent.host.resources import runtime as rt_module
-
-    monkeypatch.setattr(
-        rt_module, "discover_workflows",
-        lambda store: [SimpleNamespace(name="f", path=wf_dir)],
-    )
-    runtime = ResourceRuntime(
-        runtime_state_dir=lambda sid: tmp_path / sid,
-        runtime_state_display_path=lambda sid: tmp_path / sid,
-        execution_runtime=RecordingRunner(),
-        token_for=_token_none,
-        env_for=lambda sid: {},
-        spawn_fork=lambda req: (_ for _ in ()).throw(AssertionError("不该派 fork")),
-        is_daemon_session=lambda sid: False,
-    )
-    ctx = SimpleNamespace(session_id="s", cwd=".", tool_call_id="tc1", event_handler=None)
-    result = await runtime.run_workflow("f", ctx)
-    assert result.is_error and "topic" in result.output and "诗的主题" in result.output
-    # 补上必填后不再被输入校验拦:走进执行路径(RecordingRunner 的 stream 未实现,
-    # 被 run_workflow 的收尾兜底转成"执行异常"结果——正好证明已越过校验)
-    result2 = await runtime.run_workflow("f", ctx, inputs={"topic": "猫"})
-    assert result2.is_error and "执行异常" in result2.output
-
-
-@pytest.mark.asyncio
-async def test_run_workflow_required_input_with_falsy_default_not_missing(tmp_path: Path, monkeypatch):
-    # 契约:default 是 0/false/"" 也算「有默认值」,必填但可省——按字段在不在判断,
-    # 不看真值,否则这些工作流不传参就永远起不来
-    wf_dir = tmp_path / "workflows" / "f"
-    wf_dir.mkdir(parents=True)
-    (wf_dir / "flow.json").write_text(json.dumps({
-        "version": 1,
-        "inputs": [{"name": "n", "description": "条数", "required": True, "default": 0}],
-        "steps": [{"id": "a", "type": "agent", "prompt": "x"}],
-    }), "utf-8")
-    from blade_agent.host.resources import runtime as rt_module
-
-    monkeypatch.setattr(
-        rt_module, "discover_workflows",
-        lambda store: [SimpleNamespace(name="f", path=wf_dir)],
-    )
-    runtime = ResourceRuntime(
-        runtime_state_dir=lambda sid: tmp_path / sid,
-        runtime_state_display_path=lambda sid: tmp_path / sid,
-        execution_runtime=RecordingRunner(),
-        token_for=_token_none,
-        env_for=lambda sid: {},
-        spawn_fork=lambda req: (_ for _ in ()).throw(AssertionError("不该派 fork")),
-        is_daemon_session=lambda sid: False,
-    )
-    ctx = SimpleNamespace(session_id="s", cwd=".", tool_call_id="tc1", event_handler=None)
-    result = await runtime.run_workflow("f", ctx)
-    # 越过输入校验进了执行路径(RecordingRunner 无 stream,收尾兜底成"执行异常")
-    assert "缺少必填输入" not in result.output and "执行异常" in result.output
-
-
-@pytest.mark.asyncio
-async def test_workflow_run_finalize_cancels_forks():
-    run = WorkflowRun(session_id="s", name="flow", tool_call_id="tc1")
-    started = asyncio.Event()
-
-    async def fork():
-        started.set()
-        await asyncio.sleep(10)
-
-    task = asyncio.create_task(fork())
-    run.register_fork(task)
-    await started.wait()
-    await run.finalize("error")
-    assert task.cancelled() and run.status == "error" and not run.forks
-
-
-@pytest.mark.asyncio
-async def test_run_workflow_agent_rejects_cross_session_run_id(tmp_path: Path):
-    spawned: list[str] = []
-
-    async def spawn_fork(request):
-        spawned.append(request.prompt)
-        return ToolResult(output="fork ran")
-
-    runtime = ResourceRuntime(
-        runtime_state_dir=lambda sid: tmp_path / sid,
-        runtime_state_display_path=lambda sid: tmp_path / sid,
-        execution_runtime=None,
-        token_for=_token_none,
-        env_for=lambda sid: {},
-        spawn_fork=spawn_fork,
-    )
-    owner_run = runtime.runs.start("owner-session", "flow", "tc1")
-    owner_run.context = SimpleNamespace(tool_registry=None)  # type: ignore[assignment]
-
-    # 另一个会话(哪怕是同一用户名下)拿到了这个 run_id,也不能借它派 fork。
-    result = await runtime.run_workflow_agent(
-        owner_run.run_id,
-        session_id="attacker-session",
-        prompt="run as someone else",
-        description="",
-        skill=None,
-        max_turns=10,
-    )
-    assert result.is_error and "不存在或已结束" in result.output
-    assert spawned == []
-
-    ok = await runtime.run_workflow_agent(
-        owner_run.run_id,
-        session_id="owner-session",
-        prompt="hi",
-        description="",
-        skill=None,
-        max_turns=10,
-    )
-    assert not ok.is_error and spawned == ["hi"]
-
-
-def _runtime_with_spawn(tmp_path: Path, spawn_fork):
-    return ResourceRuntime(
-        runtime_state_dir=lambda sid: tmp_path / sid,
-        runtime_state_display_path=lambda sid: tmp_path / sid,
-        execution_runtime=None,
-        token_for=_token_none,
-        env_for=lambda sid: {},
-        spawn_fork=spawn_fork,
-    )
-
-
-@pytest.mark.asyncio
-async def test_run_workflow_agent_bails_after_finalize(tmp_path: Path):
-    # 还在等信号量的回调不在 forks 里,finalize 的 cancel 够不着——取到号后必须复查终态
-    async def spawn_fork(request):
-        raise AssertionError("run 已结束,不该再派 fork")
-
-    runtime = _runtime_with_spawn(tmp_path, spawn_fork)
-    run = runtime.runs.start("s1", "flow", "tc1")
-    run.context = SimpleNamespace(tool_registry=None)  # type: ignore[assignment]
-    await run.finalize("cancelled")
-
-    result = await runtime.run_workflow_agent(
-        run.run_id, session_id="s1", prompt="late", description="", skill=None, max_turns=10
-    )
-    assert result.is_error and "已结束" in result.output
-
-
-@pytest.mark.asyncio
-async def test_run_workflow_agent_treats_pause_as_error(tmp_path: Path):
-    # 工作流步骤无人值守:paused 不能被当成功回给 harness(工具已排除,这是兜底)
-    async def spawn_fork(request):
-        assert "builtin:AskUserQuestion" in request.exclude_tools
-        return ToolResult(output="waiting", pause={"tool_call_id": "x"})
-
-    runtime = _runtime_with_spawn(tmp_path, spawn_fork)
-    run = runtime.runs.start("s1", "flow", "tc1")
-    run.context = SimpleNamespace(tool_registry=None)  # type: ignore[assignment]
-
-    result = await runtime.run_workflow_agent(
-        run.run_id, session_id="s1", prompt="ask", description="", skill=None, max_turns=10
-    )
-    assert result.is_error and "暂停" in result.output
-
-
 def test_store_skips_colliding_plugin_projection(store: ResourceStore):
     # 内嵌 Skill 与合成 MCP 目录冲突时跳过合成项,不阻断整个插件安装
     ok_pkg = store.cache_put("plugins", "demo", "v1", _zip(PLUGIN))
@@ -1289,7 +1010,7 @@ async def test_background_sync_restores_enabled_plugin_authorization_without_rep
         runtime_state_dir=lambda sid: tmp_path / sid,
         runtime_state_display_path=lambda sid: tmp_path / sid,
         execution_runtime=None, token_for=_token_tok, env_for=lambda sid: {},
-        spawn_fork=lambda req: None, plugin_selection=lambda sid: {"demo"},
+        plugin_selection=lambda sid: {"demo"},
         plugin_mutation=lambda sid, operation: operation(), go_plugins=publisher,
     )
     store = runtime.store_for("session")

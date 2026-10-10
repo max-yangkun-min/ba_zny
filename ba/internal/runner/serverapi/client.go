@@ -136,11 +136,35 @@ type ChildSpec struct {
 	ContextAtoms    []Atom            `json:"context_atoms"`
 }
 
-type WorkflowRun struct {
-	RunID      string            `json:"run_id"`
-	Command    string            `json:"command"`
-	Env        map[string]string `json:"env"`
-	Unprovided []string          `json:"unprovided"`
+// FlowStep is one step of a skill's fixed flow (flows/<name>.yaml) as
+// validated and expanded by the Python prepare route: command text already
+// has its {{id}} references turned into ${BLADE_STEP_id} for Shell, Refs
+// names the variables to fill.
+type FlowStep struct {
+	ID          string       `json:"id"`
+	Type        string       `json:"type"`
+	Description string       `json:"description"`
+	Prompt      string       `json:"prompt"`
+	Skill       string       `json:"skill"`
+	Command     string       `json:"command"`
+	Shell       string       `json:"shell"`
+	Refs        []string     `json:"refs"`
+	Branches    [][]FlowStep `json:"branches"`
+	Then        []FlowStep   `json:"then"`
+	Else        []FlowStep   `json:"else"`
+	ElseStop    bool         `json:"else_stop"`
+	ElseOutput  string       `json:"else_output"`
+	Output      string       `json:"output"`
+}
+
+// FlowPlan is everything one fixed-flow run needs; Python owns validation.
+type FlowPlan struct {
+	Label  string            `json:"label"`
+	Steps  []FlowStep        `json:"steps"`
+	Ctx    map[string]string `json:"ctx"`
+	Note   string            `json:"note"`
+	Env    map[string]string `json:"env"`
+	Result string            `json:"result"`
 }
 
 type Provider struct {
@@ -413,21 +437,17 @@ func (c *Client) GetChildSpec(ctx context.Context, lookup Lookup, loopName, prom
 	return spec, err
 }
 
-func (c *Client) PrepareWorkflow(ctx context.Context, lookup Lookup, name string, inputs map[string]any) (WorkflowRun, error) {
-	var run WorkflowRun
-	callCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+func (c *Client) PrepareFlow(ctx context.Context, lookup Lookup, skillID, flow string, inputs map[string]any) (FlowPlan, error) {
+	var plan FlowPlan
+	// Preparing may download the skill and, one after another, every skill its
+	// steps bind to (the Python runner awaits the same work uncapped): allow for
+	// several downloads, not one snapshot.
+	callCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	err := c.post(callCtx, "/internal/runner/workflow-prepare", map[string]any{
-		"session_id": lookup.SessionID, "user_id": lookup.UserID, "name": name, "inputs": inputs,
-	}, &run)
-	return run, err
-}
-
-func (c *Client) FinishWorkflow(ctx context.Context, lookup Lookup, runID string) error {
-	var result struct{}
-	return c.call(ctx, "workflow-finish", map[string]any{
-		"session_id": lookup.SessionID, "user_id": lookup.UserID, "run_id": runID,
-	}, &result)
+		"session_id": lookup.SessionID, "user_id": lookup.UserID, "skill_id": skillID, "flow": flow, "inputs": inputs,
+	}, &plan)
+	return plan, err
 }
 
 func (c *Client) RenderSystemSections(ctx context.Context, lookup Lookup, spec RunSpec) (string, error) {

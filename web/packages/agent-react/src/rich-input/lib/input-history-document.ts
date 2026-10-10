@@ -8,7 +8,6 @@ export function copyEditorDocument(value: unknown): EditorJSON | null {
     fileMention: { path: "string", name: "string" },
     topicAssetMention: { topic_id: "string", path: "string" },
     skillMention: { skillId: "string", displayName: "string", description: "string", local: "boolean", installed: "boolean" },
-    workflowMention: { name: "string" },
   }
   const copy = (input: unknown, parent: string | null): EditorJSON | null => {
     if (!input || typeof input !== "object" || Array.isArray(input)) return null

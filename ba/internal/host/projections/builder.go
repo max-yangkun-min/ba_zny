@@ -2139,7 +2139,7 @@ func associatedRuntimeRecord(entry map[string]any, primaryIDs, rootForkCalls map
 	case "child_pause":
 		parentTip = asString(entry["parent_tip"])
 		parentCall = asString(mapValue(entry["data"])["parent_fork_tool_call_id"])
-	case "workflow_run_started", "workflow_run_ended":
+	case "workflow_run_started", "workflow_run_ended", "workflow_step":
 		parentTip = asString(entry["parent_tip"])
 	default:
 		return false

@@ -8,6 +8,8 @@ export interface SkillSummary {
   /** Platform-provided skill; hidden outside developer view. */
   builtin?: boolean
   local: boolean
+  /** 主体是固定流程(flows/main.yaml)。旧后端不返回时为 undefined。 */
+  has_flow?: boolean
 }
 
 export interface SkillSearchResult {

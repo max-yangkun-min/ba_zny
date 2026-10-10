@@ -119,9 +119,7 @@ import {
   SkillMention,
   type SkillSuggestionItem,
   skillMentionSuggestionKey,
-  workflowParamsTail,
 } from "./extensions/skill-mention"
-import { WorkflowMention } from "./extensions/workflow-mention"
 import { ReasoningModeSelect } from "./ReasoningModeSelect"
 import { PlanningToggle } from "./PlanningToggle"
 import {
@@ -971,6 +969,7 @@ export function ChatInput({
   const inputRef = useRef(input)
   inputRef.current = input
   const appliedInitialDraftKeyRef = useRef<string | null>(null)
+  const appliedInitialDraftRef = useRef<string | null>(null)
   useEffect(() => {
     if (externalDraftValue == null) return
     // inputRef 读当前 internal 值；updater callback 里做 diff 是 render-phase
@@ -985,13 +984,16 @@ export function ChatInput({
   useEffect(() => {
     const key = initialDraftKey ?? initialDraft ?? ""
     if (!initialDraft || !key || appliedInitialDraftKeyRef.current === key) return
-    if (inputRef.current.trim()) {
+    // 用户自己打的字不覆盖；框里还是上一次预填、没动过时，换成新的
+    if (inputRef.current === initialDraft) appliedInitialDraftRef.current = initialDraft
+    if (inputRef.current.trim() && inputRef.current !== appliedInitialDraftRef.current) {
       appliedInitialDraftKeyRef.current = key
       return
     }
     replaceEditorText(editorRef.current, initialDraft)
     setInput(initialDraft)
     appliedInitialDraftKeyRef.current = key
+    appliedInitialDraftRef.current = initialDraft
   }, [initialDraft, initialDraftKey, setInput])
 
   const [composerAttachments, setComposerAttachmentsInternal] = useState<ComposerAttachment[]>(
@@ -1280,7 +1282,6 @@ export function ChatInput({
           },
         },
       }),
-      WorkflowMention,
       PluginMention,
       TopicAssetMention,
       SkillMention.configure({
@@ -1293,14 +1294,6 @@ export function ChatInput({
             if (item.type === "command") {
               suggestionEditor.chain().focus().deleteRange(range).run()
               void handleSlashCommand(item.id)
-              return
-            }
-            if (item.type === "workflow") {
-              // 工作流胶囊(高亮)+参数模板文本:序列化回「运行工作流 X k=v」纯文本
-              suggestionEditor.chain().focus().insertContentAt(range, [
-                { type: "workflowMention", attrs: { name: item.name } },
-                { type: "text", text: workflowParamsTail(item) },
-              ]).run()
               return
             }
             suggestionEditor

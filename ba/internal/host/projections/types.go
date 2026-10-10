@@ -192,6 +192,22 @@ type ToolCallProjection struct {
 	// and never feed model/tool sampling.
 	SubagentRuns       []RunTiming         `json:"subagent_runs"`
 	PendingQuestionRef *PendingQuestionRef `json:"pending_question_ref"`
+	// WorkflowSteps are the persisted workflow_step records of a workflow:run
+	// call (a skill's fixed flow); refresh rebuilds its timeline from them.
+	WorkflowSteps []WorkflowStepProjection `json:"workflow_steps"`
+}
+
+// WorkflowStepProjection mirrors Python projections.types.WorkflowStepProjection.
+type WorkflowStepProjection struct {
+	StepID   string `json:"step_id"`
+	Desc     string `json:"desc"`
+	StepKind string `json:"step_kind"`
+	Status   string `json:"status"`
+	Output   string `json:"output"`
+	// Seq / LogSeq are the live order of the step's announcement and of its
+	// output/failure line; records persist at terminal time, rebuild sorts.
+	Seq    *int `json:"seq"`
+	LogSeq *int `json:"log_seq"`
 }
 
 func (t ToolCallProjection) MarshalJSON() ([]byte, error) {

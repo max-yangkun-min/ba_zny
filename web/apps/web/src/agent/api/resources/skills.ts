@@ -28,20 +28,6 @@ export interface InstalledRegistrySkill {
   has_tools?: boolean
 }
 
-export interface WorkflowSummary {
-  name: string
-  display_name?: string | null
-  description?: string | null
-  kind?: string
-  inputs?: {
-    name: string
-    description?: string | null
-    required?: boolean
-    /** flow.json 原样的 JSON 默认值(0 / false / "" 都合法) */
-    default?: unknown
-  }[]
-}
-
 export class SkillsResource {
   constructor(private client: BladeClient) {}
 
@@ -71,11 +57,6 @@ export class SkillsResource {
     })
   }
 
-  /** 会话已安装的工作流(本地资源仓,不等 Hub);供 / 菜单。 */
-  listSessionWorkflows(sessionId: string, init?: RequestInit): Promise<{ workflows: WorkflowSummary[] }> {
-    return this.client.jsonFromInit(`/api/sessions/${encodeURIComponent(sessionId)}/workflows`, init)
-  }
-
   listSessionPlugins(sessionId: string, init?: RequestInit): Promise<{ plugins: SessionPlugin[]; sync_version: number; sync_pending: boolean }> {
     return this.client.sessions.listSessionPlugins(sessionId, init)
   }
@@ -87,11 +68,6 @@ export class SkillsResource {
     init?: RequestInit,
   ): Promise<{ plugin: SessionPluginActivation; sync_version: number }> {
     return this.client.sessions.setSessionPluginActivation(sessionId, name, active, init)
-  }
-
-  /** 首页(无会话):Hub 上已安装的工作流。 */
-  listWorkflows(init?: RequestInit): Promise<{ workflows: WorkflowSummary[] }> {
-    return this.client.jsonFromInit("/api/workflows", init)
   }
 
   listSessionSkills(sessionId: string, init?: RequestInit): Promise<SkillSummary[]> {
