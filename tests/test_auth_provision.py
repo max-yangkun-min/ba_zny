@@ -402,6 +402,28 @@ async def test_mock_login_does_not_restore_revoked_pat(user_db, monkeypatch):
     assert provisioner._api_key_store.is_revoked_plaintext(token)
 
 
+@pytest.mark.parametrize("existing_name", [None, "旧姓名"], ids=["new", "existing"])
+def test_roster_persists_display_name_without_login(user_db, existing_name):
+    from blade_agent.server.routes._org_directory import provision_roster_users
+
+    if existing_name:
+        user_db.ensure_casdoor_user("colleague", "fs_on_2bbbb42f9", display_name=existing_name)
+    member = SimpleNamespace(id="colleague", username="fs_on_2bbbb42f9", avatar_url=None, display_name="郑宇")
+    roster = SimpleNamespace(org_id="company", items=[member])
+    assert provision_roster_users(user_db, roster) == {"colleague": "colleague"}
+    assert user_db.get_by_id("colleague").display_name == "郑宇"
+
+    # Unchanged or incomplete rosters must not write or erase the saved name.
+    engine = user_db._sessionmaker.kw["bind"]
+    with engine.connect() as lock:
+        lock.exec_driver_sql("BEGIN IMMEDIATE")
+        assert provision_roster_users(user_db, roster) == {"colleague": "colleague"}
+        member.display_name = " "
+        assert provision_roster_users(user_db, roster) == {"colleague": "colleague"}
+        lock.rollback()
+    assert user_db.get_by_id("colleague").display_name == "郑宇"
+
+
 def test_roster_org_sync_busy_is_bounded_and_retryable(user_db):
     import time
     from fastapi import HTTPException

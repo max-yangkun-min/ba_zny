@@ -1145,6 +1145,7 @@ class UserDB:
 
     def ensure_casdoor_user(
         self, casdoor_sub: str, username: str, avatar_url: str | None = None, *,
+        display_name: str | None | object = _UNSET,
         deadline: float | None = None,
         cancelled: threading.Event | None = None,
         budget_seconds: float | None = None,
@@ -1153,6 +1154,7 @@ class UserDB:
             casdoor_sub,
             username,
             avatar_url,
+            display_name=display_name,
             deadline=deadline,
             cancelled=cancelled,
             budget_seconds=budget_seconds,

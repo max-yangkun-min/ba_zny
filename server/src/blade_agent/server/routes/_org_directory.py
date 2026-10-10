@@ -170,7 +170,8 @@ def provision_roster_users(
     允许这种绑定），返回的是那个既有本地 id。此时若还按花名册 id 去写 org、去暴露给
     成员接口，那个 id 在本地根本不存在，选中的人依旧加不进来。成员接口一律用本地 id。
 
-    幂等：已存在的人只刷新 org_id。
+    花名册中的非空姓名一并落库，供主题、项目成员和资产提交者显示；缺失姓名不覆盖
+    登录时保存的姓名。相同资料不重复写入。
     """
     if roster is None or not getattr(roster, "org_id", ""):
         return {}
@@ -182,8 +183,11 @@ def provision_roster_users(
         # 本地可能存在一行 id 恰好等于这个 sub、却绑着别人的记录，抄近路会把两个人
         # 认成同一个。权威是 oauth_accounts 上的绑定，不是主键长得像。
         try:
+            display_name = (getattr(m, "display_name", None) or "").strip()
+            name_fields: dict[str, Any] = {"display_name": display_name} if display_name else {}
             user = user_db.ensure_casdoor_user(
                 m.id, m.username or m.id, m.avatar_url or None,
+                **name_fields,
                 deadline=deadline, cancelled=cancelled,
             )
         except UserProvisionBusy as exc:
