@@ -144,11 +144,46 @@ func contains(root, path string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
 }
 
+// containerIDFromMountinfo finds the 64-hex ID in the /etc/hostname-style bind
+// mounts Docker adds (…/containers/<id>/hostname). Empty if absent.
+func containerIDFromMountinfo(mountinfo string) string {
+	const marker = "/containers/"
+	for _, line := range strings.Split(mountinfo, "\n") {
+		for rest := line; ; {
+			i := strings.Index(rest, marker)
+			if i < 0 {
+				break
+			}
+			rest = rest[i+len(marker):]
+			if len(rest) > 64 && rest[64] == '/' && isHex(rest[:64]) {
+				return rest[:64]
+			}
+		}
+	}
+	return ""
+}
+func isHex(s string) bool {
+	for _, c := range s {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 // Translate through the runner's real mounts at command time. No Docker lookup
 // is needed to begin a chat, and container paths never become arbitrary host paths.
 func (d *docker) mounts(ctx context.Context, spec Spec) ([]Mount, error) {
 	hostname, _ := os.Hostname()
 	self, err := d.inspect(ctx, hostname)
+	// host 网络下主机名是宿主机名，按它查不到自己；改用 mountinfo 里的容器 ID。
+	if isMissing(err) {
+		if raw, readErr := os.ReadFile("/proc/self/mountinfo"); readErr == nil {
+			if id := containerIDFromMountinfo(string(raw)); id != "" {
+				self, err = d.inspect(ctx, id)
+			}
+		}
+	}
 	inContainer := false
 	if _, statErr := os.Stat("/.dockerenv"); statErr == nil {
 		inContainer = true
