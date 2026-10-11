@@ -608,8 +608,10 @@ def test_agent_task_saves_owner_credential_before_queuing_imported_skill(
             raise agent_board_routes.SolutionNotFound(_id)
         return solution
 
-    def resolve_solution(_id: str) -> tuple[SimpleNamespace, bool]:
+    def resolve_solution(_id: str, *, viewer_token: str | None) -> tuple[SimpleNamespace, bool]:
         assert _id == solution_id
+        # 远端方案按发起人自己的 Hub 凭证判可见
+        assert viewer_token == "hub-pat"
         return solution, False
 
     def release_solution(staged: SimpleNamespace) -> None:
@@ -657,7 +659,7 @@ def test_agent_task_saves_owner_credential_before_queuing_imported_skill(
 
     assert response.status_code == 200
     assert events == (
-        (["release"] if solution_id.startswith("org/") else [])
+        (["pat", "release"] if solution_id.startswith("org/") else [])
         + (["pat"] if imported_skills else [])
         + ["dispatch"]
     )

@@ -47,6 +47,15 @@ _SOLUTION_YAML = "\n".join(
 )
 
 
+@pytest.fixture(autouse=True)
+def _visible_to_viewer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """这些用例测包内容；可见性检查另有专门用例。"""
+    monkeypatch.setattr(
+        "blade_agent.host.solutions.remote_sync.ensure_solution_visible",
+        lambda *args, **kwargs: None,
+    )
+
+
 def _auth(user_id: str = "user-1") -> AuthenticatedUser:
     return AuthenticatedUser(user_id=user_id, username=user_id, avatar_url=None)
 
@@ -168,6 +177,7 @@ def test_download_rejects_invalid_manifest_as_content_error(
         download_and_unpack(
             "yanbingzheng/fpv-mission-planner",
             user_solutions_root=tmp_path,
+            viewer_token="viewer",
             registry_url="https://hub.example.com",
             service_token="token",
         )
@@ -198,6 +208,7 @@ def test_download_reports_missing_manifest_as_content_error(
         download_and_unpack(
             "yanbingzheng/fpv-mission-planner",
             user_solutions_root=tmp_path,
+            viewer_token="viewer",
             registry_url="https://hub.example.com",
             service_token="token",
         )
@@ -221,6 +232,7 @@ def test_download_rejects_manifest_id_different_from_hub_package_name(
         download_and_unpack(
             "yanbingzheng/fpv-mission-planner",
             user_solutions_root=tmp_path,
+            viewer_token="viewer",
             registry_url="https://hub.example.com",
             service_token="token",
         )
@@ -248,6 +260,7 @@ def test_invalid_solution_update_keeps_installed_package(
         download_and_unpack(
             "yanbingzheng/fpv-mission-planner",
             user_solutions_root=tmp_path,
+            viewer_token="viewer",
             registry_url="https://hub.example.com",
             service_token="token",
         )
@@ -274,6 +287,7 @@ def test_valid_solution_update_replaces_installed_package(
     assert download_and_unpack(
         "yanbingzheng/fpv-mission-planner",
         user_solutions_root=tmp_path,
+        viewer_token="viewer",
         registry_url="https://hub.example.com",
         service_token="token",
     ) == "fpv-mission-planner"
@@ -310,6 +324,7 @@ def test_solution_update_restores_old_package_when_swap_fails(
         download_and_unpack(
             "yanbingzheng/fpv-mission-planner",
             user_solutions_root=tmp_path,
+            viewer_token="viewer",
             registry_url="https://hub.example.com",
             service_token="token",
         )
@@ -372,7 +387,7 @@ def test_new_session_solution_refreshes_remote_into_isolated_directories(
     engine.reload_solution_registry = lambda: engine._solution_registry
     refreshes: list[str] = []
 
-    def _download(ref: HubSolutionRef, *, user_solutions_root: Path) -> str:
+    def _download(ref: HubSolutionRef, *, user_solutions_root: Path, viewer_token=None) -> str:
         refreshes.append(solution_ref_manifest_id(ref))
         source = user_solutions_root / "fpv-mission-planner"
         source.mkdir()
@@ -384,12 +399,12 @@ def test_new_session_solution_refreshes_remote_into_isolated_directories(
         _download,
     )
 
-    assert engine.solution_for_new_session("general_chat") == (builtin, True)
+    assert engine.solution_for_new_session("general_chat", viewer_token=None) == (builtin, True)
     first, first_is_builtin = engine.solution_for_new_session(
-        "yanbingzheng/fpv-mission-planner"
+        "yanbingzheng/fpv-mission-planner", viewer_token="viewer"
     )
     second, second_is_builtin = engine.solution_for_new_session(
-        "yanbingzheng/fpv-mission-planner"
+        "yanbingzheng/fpv-mission-planner", viewer_token="viewer"
     )
 
     assert not first_is_builtin
@@ -413,7 +428,7 @@ def test_new_session_solution_refreshes_remote_into_isolated_directories(
 
 
 def _registry_app(error: Exception) -> FastAPI:
-    def _raise(registry_id: str):
+    def _raise(registry_id: str, **_kwargs):
         raise error
 
     app = FastAPI()
@@ -439,7 +454,7 @@ def test_ensure_from_registry_returns_full_hub_coordinate(
     )
     released: list[object] = []
     app.state.fake_engine = SimpleNamespace(
-        solution_for_new_session=lambda registry_id: (staged, False),
+        solution_for_new_session=lambda registry_id, **_kwargs: (staged, False),
         release_staged_solution=released.append,
     )
     monkeypatch.setattr(solutions, "get_engine", lambda: app.state.fake_engine)
@@ -535,3 +550,20 @@ def test_ensure_from_registry_keeps_502_for_transport_failure(
         )
 
     assert response.status_code == 502
+
+
+def test_ensure_from_registry_returns_404_for_solution_user_cannot_see(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from blade_agent.host.solutions import SolutionNotFound
+
+    app = _registry_app(SolutionNotFound("找不到 Solution：rival/secret"))
+    monkeypatch.setattr(solutions, "get_engine", lambda: app.state.fake_engine)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/solutions/ensure-from-registry",
+            json={"registry_id": "rival/secret"},
+        )
+
+    assert response.status_code == 404

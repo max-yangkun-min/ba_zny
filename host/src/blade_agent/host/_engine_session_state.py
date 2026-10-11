@@ -201,11 +201,18 @@ class EngineSessionStateMixin:
     def solution_for_new_session(
         self,
         solution_ref: SolutionRef | str,
+        *,
+        viewer_token: str | None,
     ) -> tuple[Solution, bool]:
-        """解析新会话使用的 Solution；远端方案下载到请求独占的临时目录。"""
+        """解析新会话使用的 Solution；远端方案下载到请求独占的临时目录。
+
+        ``viewer_token`` 是当前用户的 Hub 凭证（必填，没有就显式传 None）：远端方案
+        先确认这个用户看得到才下载，看不到按「不存在」处理。
+        """
         from .solutions.remote_sync import (
             InvalidSolutionRefError,
             RemoteSolutionManifestError,
+            SolutionNotVisibleError,
             download_and_unpack,
             strip_package_path,
         )
@@ -230,12 +237,16 @@ class EngineSessionStateMixin:
             local_id = download_and_unpack(
                 ref,
                 user_solutions_root=staging_root,
+                viewer_token=viewer_token,
             )
             solution = registry.load_from_dir(
                 staging_root / local_id,
                 skill_registry=self._skill_registry,
                 solution_ref=ref,
             )
+        except SolutionNotVisibleError as exc:
+            shutil.rmtree(staging_root, ignore_errors=True)
+            raise SolutionNotFound(str(exc)) from exc
         except SolutionLoadError as exc:
             shutil.rmtree(staging_root, ignore_errors=True)
             raise RemoteSolutionManifestError(

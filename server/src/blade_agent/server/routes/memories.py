@@ -18,7 +18,14 @@ from blade_agent.host.solutions.remote_sync import (
     RemoteSolutionError,
     RemoteSolutionManifestError,
 )
-from blade_agent.server.deps import get_current_user_id, get_engine, get_user_db
+from blade_agent.server.auth import AuthenticatedUser
+from blade_agent.server.deps import (
+    get_current_auth,
+    get_current_user_id,
+    get_engine,
+    get_registry_pat_for_user,
+    get_user_db,
+)
 
 router = APIRouter(prefix="/api/memories", tags=["memories"])
 
@@ -149,7 +156,10 @@ def _get_memory_service():
     return getattr(engine, "memory_service", None)
 
 
-def _validate_biz_role_owner(*, user_id: str, scope: str, owner: str | None) -> str | None:
+def _validate_biz_role_owner(
+    *, auth: AuthenticatedUser, scope: str, owner: str | None
+) -> str | None:
+    user_id = auth.user_id
     if scope != "biz_role":
         return owner
     if not owner:
@@ -163,7 +173,15 @@ def _validate_biz_role_owner(*, user_id: str, scope: str, owner: str | None) -> 
     engine = get_engine()
     staged_solution = None
     try:
-        solution, is_builtin = engine.solution_for_new_session(solution_id)
+        # 只有 Hub 方案（坐标总是 org/name）按当前用户判可见；内置方案不取凭证
+        viewer_token = (
+            get_registry_pat_for_user(auth.user_id, bearer_token=auth.token) or auth.token
+            if "/" in solution_id
+            else None
+        )
+        solution, is_builtin = engine.solution_for_new_session(
+            solution_id, viewer_token=viewer_token
+        )
         if not is_builtin:
             staged_solution = solution
     except (KeyError, SolutionNotFound) as exc:
@@ -203,8 +221,9 @@ def _validate_biz_role_owner(*, user_id: str, scope: str, owner: str | None) -> 
 @router.post("", response_model=MemoryResponse, status_code=201)
 def create_memory(
     body: MemoryCreateBody,
-    user_id: str = Depends(get_current_user_id),
+    auth: AuthenticatedUser = Depends(get_current_auth),
 ):
+    user_id = auth.user_id
     store = _get_memory_store()
     skill_name = body.skill_name.strip() if body.skill_name else None
     record_type = body.record_type or ("skill_comment" if skill_name else "memory")
@@ -221,7 +240,7 @@ def create_memory(
             if body.owner not in (None, "", user_id):
                 raise HTTPException(400, "User memory owner must match current user")
             owner = user_id
-        owner = _validate_biz_role_owner(user_id=user_id, scope=scope, owner=owner)
+        owner = _validate_biz_role_owner(auth=auth, scope=scope, owner=owner)
     service = _get_memory_service()
     try:
         if record_type == "skill_comment":
@@ -342,8 +361,9 @@ def get_memory(
 def update_memory(
     memory_id: int,
     body: MemoryUpdateBody,
-    user_id: str = Depends(get_current_user_id),
+    auth: AuthenticatedUser = Depends(get_current_auth),
 ):
+    user_id = auth.user_id
     store = _get_memory_store()
     # Build update kwargs — only include explicitly provided fields.
     # Use model_fields_set to distinguish "not sent" from "sent as null".
@@ -388,7 +408,7 @@ def update_memory(
             update_kwargs["owner"] = user_id
             next_owner = user_id
         next_owner = _validate_biz_role_owner(
-            user_id=user_id,
+            auth=auth,
             scope=str(next_scope or ""),
             owner=str(next_owner or "") if next_owner is not None else None,
         )

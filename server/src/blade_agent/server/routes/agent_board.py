@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import base64
 import json
 import logging
@@ -2619,9 +2620,20 @@ async def _ensure_board_task_skill_credentials(
         if "/" not in solution_id:
             return
         # 与创建会话使用同一解析入口，远端 Solution 不进入全局注册表。
-        staged_solution, _ = await asyncio.to_thread(
-            engine.solution_for_new_session, solution_id
-        )
+        # 任务以项目 owner 的身份执行，按 owner 判可见：看不到的方案在这里就拒，
+        # 不能等到后台建会话时才失败。
+        owner_bearer = auth.token if auth.user_id == project.user_id else None
+        viewer_token = await get_registry_pat_for_user_async(
+            project.user_id, bearer_token=owner_bearer
+        ) or owner_bearer
+        try:
+            staged_solution, _ = await asyncio.to_thread(
+                functools.partial(
+                    engine.solution_for_new_session, solution_id, viewer_token=viewer_token
+                )
+            )
+        except SolutionNotFound as exc:
+            raise HTTPException(404, f"找不到 Solution：{solution_id}") from exc
         solution = staged_solution
     try:
         if not solution.imported_skills and not any(

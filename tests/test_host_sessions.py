@@ -394,7 +394,7 @@ def test_home_resolution_failure_releases_staged_solution(
     monkeypatch.setattr(
         engine,
         "solution_for_new_session",
-        lambda _ref: (solution, False),
+        lambda _ref, **_kwargs: (solution, False),
     )
     monkeypatch.setattr(engine, "release_staged_solution", released.append)
 
@@ -413,6 +413,36 @@ def test_home_resolution_failure_releases_staged_solution(
         )
 
     assert released == [solution]
+
+
+def test_latest_solution_create_only_resolves_viewer_token_for_hub_refs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = _make_engine(tmp_path)
+    seen: list[tuple[object, object]] = []
+    resolved: list[str] = []
+
+    def resolve(ref, *, viewer_token):
+        seen.append((ref, viewer_token))
+        raise RuntimeError("stop after resolution")
+
+    monkeypatch.setattr(engine, "solution_for_new_session", resolve)
+    engine.set_solution_import_token_resolver(
+        lambda user_id: resolved.append(user_id) or "user-token"
+    )
+
+    for ref in (BuiltinSolutionRef(name="general_chat"), HubSolutionRef(org="blade", name="r")):
+        with pytest.raises(RuntimeError, match="stop after resolution"):
+            engine.create_session(
+                "intent", user_id="user-1", solution_input=CreateWithLatestSolution(ref)
+            )
+
+    # 内置方案不取凭证；Hub 方案按当前用户的凭证判可见
+    assert seen == [
+        (BuiltinSolutionRef(name="general_chat"), None),
+        (HubSolutionRef(org="blade", name="r"), "user-token"),
+    ]
+    assert resolved == ["user-1"]
 
 
 @pytest.mark.asyncio
@@ -1004,7 +1034,7 @@ def test_engine_refreshes_nonbuiltin_solution_for_every_new_session(
     downloads: list[str] = []
     staging_roots: list[Path] = []
 
-    def _download(coord, *, user_solutions_root: Path) -> str:
+    def _download(coord, *, user_solutions_root: Path, viewer_token=None) -> str:
         downloads.append(f"{coord.org}/{coord.name}")
         staging_roots.append(user_solutions_root)
         version = next(versions)

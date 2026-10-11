@@ -322,7 +322,7 @@ async def test_rejected_hub_role_releases_staged_solution(
     )
     released: list[object] = []
     engine = SimpleNamespace(
-        solution_for_new_session=lambda _ref: (staged_solution, False),
+        solution_for_new_session=lambda _ref, **_kwargs: (staged_solution, False),
         release_staged_solution=released.append,
     )
     monkeypatch.setattr(
@@ -331,6 +331,10 @@ async def test_rejected_hub_role_releases_staged_solution(
         lambda: SimpleNamespace(get_biz_role_whitelist=lambda *_args: None),
     )
 
+    async def fake_token(_auth):
+        return "viewer"
+
+    monkeypatch.setattr(sessions, "_registry_token", fake_token)
     with pytest.raises(HTTPException, match="必须填写 biz_role_id"):
         await sessions._resolve_session_solution_input(
             engine,
@@ -342,6 +346,7 @@ async def test_rejected_hub_role_releases_staged_solution(
                 }
             ),
             "user-1",
+            auth=SimpleNamespace(user_id="user-1", token="t"),
         )
 
     assert released == [staged_solution]
@@ -487,7 +492,7 @@ def test_list_hub_solution_roles_uses_registry_coordinate_for_whitelist(
     )
     released: list[object] = []
     engine = SimpleNamespace(
-        solution_for_new_session=lambda solution_id: (solution, False),
+        solution_for_new_session=lambda solution_id, **_kwargs: (solution, False),
         release_staged_solution=released.append,
     )
     whitelist_calls: list[tuple[str, str]] = []
@@ -569,7 +574,7 @@ def test_read_latest_solution_file_stages_and_releases_hub_package(
     released = []
 
     class Engine:
-        def solution_for_new_session(self, solution_ref):
+        def solution_for_new_session(self, solution_ref, *, viewer_token=None):
             resolved_refs.append(solution_ref)
             return solution, False
 

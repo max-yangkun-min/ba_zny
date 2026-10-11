@@ -63,7 +63,7 @@ class _FakeEngine:
     async def ensure_user_home_async(self, _user_id: str) -> Path:
         return Path("workspace/users/user-1")
 
-    def solution_for_new_session(self, solution_ref):
+    def solution_for_new_session(self, solution_ref, *, viewer_token=None):
         solution_id = solution_ref.name
         self.solution_events.append(("refresh", solution_ref_manifest_id(solution_ref)))
         solution = self.solution_registry.get(solution_id)
@@ -511,8 +511,8 @@ def test_create_session_passes_user_hub_token_for_imports(monkeypatch) -> None:
     engine = _FakeEngine()
     resolve = engine.solution_for_new_session
 
-    def with_imported_skill(ref):
-        solution, builtin = resolve(ref)
+    def with_imported_skill(ref, **kwargs):
+        solution, builtin = resolve(ref, **kwargs)
         solution.imported_skills = ("org/ppt",)
         return solution, builtin
 
@@ -532,23 +532,57 @@ def test_create_session_passes_user_hub_token_for_imports(monkeypatch) -> None:
     assert engine.create_kwargs[0]["registry_token"] == "user-hub-token"
 
 
+def test_create_session_reuses_viewer_token_for_imports(monkeypatch) -> None:
+    engine = _FakeEngine()
+    resolve = engine.solution_for_new_session
+
+    def with_imported_skill(ref, **kwargs):
+        solution, builtin = resolve(ref, **kwargs)
+        solution.imported_skills = ("org/ppt",)
+        return solution, builtin
+
+    calls: list[object] = []
+
+    async def counting_token(auth):
+        calls.append(auth)
+        return "user-hub-token"
+
+    monkeypatch.setattr(engine, "solution_for_new_session", with_imported_skill)
+    monkeypatch.setattr(sessions, "_registry_token", counting_token)
+
+    with _client(engine, monkeypatch) as client:
+        response = client.post(
+            "/api/sessions",
+            json={"solution_ref": {"source": "hub", "org": "blade", "name": "remote-demo"}},
+        )
+
+    assert response.status_code == 200
+    # 判可见取过一次，导入 skill 时复用，不再取第二次
+    assert len(calls) == 1
+    assert engine.create_kwargs[0]["registry_token"] == "user-hub-token"
+
+
 def test_create_session_skips_token_when_only_other_role_imports(monkeypatch) -> None:
     engine = _FakeEngine()
     resolve = engine.solution_for_new_session
 
-    def with_other_role_import(ref):
-        solution, builtin = resolve(ref)
+    def with_other_role_import(ref, **kwargs):
+        solution, builtin = resolve(ref, **kwargs)
         solution.roles = (
             SimpleNamespace(id="default", imported_skills=()),
             SimpleNamespace(id="other", imported_skills=("org/ppt",)),
         )
         return solution, builtin
 
-    async def unexpected_token(_auth):
-        pytest.fail("selected role has no imported Skill")
+    token_calls: list[object] = []
+
+    async def viewer_token_only(auth):
+        # 只用于判方案可见；选中的角色不导入 Skill，不能把凭证再交给 create_session
+        token_calls.append(auth)
+        return "user-hub-token"
 
     monkeypatch.setattr(engine, "solution_for_new_session", with_other_role_import)
-    monkeypatch.setattr(sessions, "_registry_token", unexpected_token)
+    monkeypatch.setattr(sessions, "_registry_token", viewer_token_only)
 
     with _client(engine, monkeypatch) as client:
         response = client.post(
@@ -564,6 +598,7 @@ def test_create_session_skips_token_when_only_other_role_imports(monkeypatch) ->
         )
 
     assert response.status_code == 200
+    assert len(token_calls) == 1
     assert "registry_token" not in engine.create_kwargs[0]
 
 
@@ -585,7 +620,7 @@ def test_create_session_reports_invalid_remote_update_as_content_error(
 ) -> None:
     engine = _FakeEngine()
 
-    def _raise(_solution_id: str) -> str:
+    def _raise(_solution_id: str, **_kwargs) -> str:
         raise RemoteSolutionManifestError(
             "下载包缺 solution.yaml",
             registry_id="blade/remote-demo",
@@ -631,7 +666,7 @@ def test_create_session_does_not_use_stale_solution_when_hub_is_unavailable(
 ) -> None:
     engine = _FakeEngine()
 
-    def _raise(_solution_id: str) -> str:
+    def _raise(_solution_id: str, **_kwargs) -> str:
         raise RemoteSolutionError("blade_hub 不可达: timeout")
 
     engine.solution_for_new_session = _raise

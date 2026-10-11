@@ -17,6 +17,7 @@ import shutil
 import tempfile
 import zipfile
 from pathlib import Path
+from urllib.parse import quote
 
 import httpx
 
@@ -32,6 +33,10 @@ from ..skills.registry_url import normalized_registry_url
 
 class RemoteSolutionError(RuntimeError):
     """下载 / 解包 / 注册远端 solution 失败。"""
+
+
+class SolutionNotVisibleError(RemoteSolutionError):
+    """当前用户在 Blade Hub 上看不到这个 Solution（不存在或无权读取，不区分）。"""
 
 
 class InvalidSolutionRefError(RemoteSolutionError):
@@ -163,10 +168,83 @@ def _unpack_zip(data: bytes, dest: Path) -> None:
         target.write_bytes(zf.read(info))
 
 
+def ensure_solution_visible(
+    registry_url: str,
+    org: str,
+    name: str,
+    *,
+    viewer_token: str | None,
+    timeout: float = 15.0,
+) -> None:
+    """确认当前用户在 Hub 上看得到 ``org/name``，看不到就抛 SolutionNotVisibleError。
+
+    下载归档走服务令牌（Hub 只给 owner 开下载口），服务令牌能读任意私有方案，
+    所以必须先用用户自己的凭证确认可见：
+    ① 详情能读到——自己的、所在组织的、预置的；
+    ② 否则在用户可见的列表里——Hub 的「已上线方案」对所有登录用户可见，但用户 PAT
+       读不到别人 namespace 的仓库，只有列表接口把它们并进来。
+    Hub 不可达等非权限错误照常报错，不能当成「可见」放行。
+    """
+    base = registry_url.rstrip("/")
+    headers = {"Authorization": f"Bearer {viewer_token}"} if viewer_token else {}
+    try:
+        detail = httpx.get(
+            f"{base}/api/solutions/{quote(org, safe='')}/{quote(name, safe='')}",
+            headers=headers,
+            timeout=timeout,
+            trust_env=False,
+        )
+    except httpx.HTTPError as exc:
+        raise RemoteSolutionError("无法连接 Blade Hub") from exc
+    if detail.status_code == 200:
+        return
+    if detail.status_code not in (401, 403, 404):
+        raise RemoteSolutionError(f"查询 Solution 失败（HTTP {detail.status_code}）")
+    if not viewer_token:
+        raise SolutionNotVisibleError(f"找不到 Solution：{org}/{name}")
+    # ponytail: 已上线方案只能从全量列表里认；列表每项要读 solution.yaml，方案多了会慢，
+    # 届时让 Hub 详情接口直接认已上线方案即可去掉这段。
+    offset, limit = 0, 200
+    while True:
+        try:
+            resp = httpx.get(
+                f"{base}/api/solutions",
+                params={"offset": str(offset), "limit": str(limit)},
+                headers=headers,
+                timeout=timeout,
+                trust_env=False,
+            )
+        except httpx.HTTPError as exc:
+            raise RemoteSolutionError("无法连接 Blade Hub") from exc
+        if resp.status_code != 200:
+            raise RemoteSolutionError(f"查询 Solution 列表失败（HTTP {resp.status_code}）")
+        try:
+            payload = resp.json() if resp.content else {}
+        except ValueError as exc:
+            raise RemoteSolutionError("Blade Hub 返回的 Solution 列表不是合法 JSON") from exc
+        items = payload.get("solutions") if isinstance(payload, dict) else None
+        if not isinstance(items, list):
+            raise RemoteSolutionError("Blade Hub 返回的 Solution 列表格式不对")
+        for item in items:
+            # Gitea 的 org / 仓库名不分大小写
+            if (
+                isinstance(item, dict)
+                and str(item.get("org") or "").lower() == org.lower()
+                and str(item.get("id") or "").lower() == name.lower()
+            ):
+                return
+        total = payload.get("total")
+        offset += len(items)
+        if not items or not isinstance(total, int) or offset >= total:
+            break
+    raise SolutionNotVisibleError(f"找不到 Solution：{org}/{name}")
+
+
 def download_and_unpack(
     registry_id: str | HubSolutionRef,
     *,
     user_solutions_root: Path,
+    viewer_token: str | None,
     registry_url: str | None = None,
     service_token: str | None = None,
 ) -> str:
@@ -184,6 +262,8 @@ def download_and_unpack(
     url = (registry_url or normalized_registry_url()).rstrip("/")
     if not url:
         raise RemoteSolutionError("未配置 Blade Hub 服务地址，无法下载 Solution")
+    # 服务令牌能读任意私有方案：先用当前用户自己的凭证确认他看得到
+    ensure_solution_visible(url, org, name, viewer_token=viewer_token)
     token = service_token if service_token is not None else _service_token()
     data = fetch_solution_archive(url, org, name, service_token=token)
 

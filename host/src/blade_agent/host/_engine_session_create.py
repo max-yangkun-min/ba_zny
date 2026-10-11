@@ -225,8 +225,18 @@ class EngineSessionCreateMixin:
             solution = solution_input.solution
             solution_identity = solution_input.solution_identity
         elif isinstance(solution_input, CreateWithLatestSolution):
+            # 只有 Hub 方案要按当前用户判可见；内置方案不提前取凭证
+            if (
+                registry_token is None
+                and user_id
+                and not isinstance(solution_input.solution_ref, BuiltinSolutionRef)
+            ):
+                token_resolver = getattr(self, "_solution_import_token_resolver", None)
+                if callable(token_resolver):
+                    registry_token = token_resolver(user_id)
             solution, is_builtin_solution = self.solution_for_new_session(
-                solution_input.solution_ref
+                solution_input.solution_ref,
+                viewer_token=registry_token,
             )
             solution_identity = SessionSolutionIdentity.from_source_ref(
                 solution_input.solution_ref

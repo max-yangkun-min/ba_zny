@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import shutil
 import urllib.request
@@ -659,6 +660,8 @@ class _ResolvedSessionSolution:
     session_input: SessionSolutionInput | None
     biz_role_id: str | None
     staged_solution: Solution | None = None
+    # 判 Hub 方案可见时已经取过的当前用户凭证，导入 skill 时复用，不再取第二次
+    viewer_token: str | None = None
 
 
 def _session_solution_imports_skills(resolved: _ResolvedSessionSolution) -> bool:
@@ -729,6 +732,8 @@ async def _resolve_session_solution_input(
     engine: Any,
     body: CreateSessionRequest,
     user_id: str,
+    *,
+    auth: AuthenticatedUser,
 ) -> _ResolvedSessionSolution:
     """Resolve one explicit Engine input and the BizRole validated for that input."""
     solution_ref = _create_request_solution_ref(
@@ -775,10 +780,17 @@ async def _resolve_session_solution_input(
         return _ResolvedSessionSolution(None, requested_role_id)
 
     resolve_latest = getattr(engine, "solution_for_new_session", None)
+    viewer_token: str | None = None
     if callable(resolve_latest):
+        # 只有 Hub 方案要按当前用户判可见；内置方案不去取凭证
+        viewer_token = (
+            None if isinstance(solution_ref, BuiltinSolutionRef) else await _registry_token(auth)
+        )
         solution, is_builtin_solution = cast(
             tuple[Solution, bool],
-            await asyncio.to_thread(resolve_latest, solution_ref),
+            await asyncio.to_thread(
+                functools.partial(resolve_latest, solution_ref, viewer_token=viewer_token)
+            ),
         )
         should_resolve_in_engine = is_builtin_solution
     else:
@@ -799,6 +811,7 @@ async def _resolve_session_solution_input(
             return _ResolvedSessionSolution(
                 CreateWithLatestSolution(solution_ref),
                 role_id,
+                viewer_token=viewer_token,
             )
         return _ResolvedSessionSolution(
             CreateWithSolutionPackage(
@@ -807,6 +820,7 @@ async def _resolve_session_solution_input(
             ),
             role_id,
             staged_solution=staged_solution,
+            viewer_token=viewer_token,
         )
     except Exception:
         await _release_staged_solution(engine, staged_solution)
@@ -899,6 +913,7 @@ async def create_session(
             engine,
             body,
             user_id,
+            auth=auth,
         )
         staged_solution = resolved_solution.staged_solution
         template_id = body.template_id
@@ -906,7 +921,9 @@ async def create_session(
         if resolved_solution.session_input is not None:
             create_kwargs["solution_input"] = resolved_solution.session_input
         if _session_solution_imports_skills(resolved_solution):
-            create_kwargs["registry_token"] = await _registry_token(auth)
+            create_kwargs["registry_token"] = (
+                resolved_solution.viewer_token or await _registry_token(auth)
+            )
         memory_enabled = body.memory_enabled
         if memory_enabled is None:
             pref = await asyncio.to_thread(

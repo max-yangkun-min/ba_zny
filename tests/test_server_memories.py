@@ -66,7 +66,7 @@ def _install_solution_with_roles() -> None:
 
     engine = get_engine()
     engine._solution_registry = SimpleNamespace(get=get_solution)
-    engine.solution_for_new_session = lambda solution_id: (get_solution(solution_id), True)
+    engine.solution_for_new_session = lambda solution_id, **_kwargs: (get_solution(solution_id), True)
 
 
 class TestListMemories:
@@ -655,7 +655,7 @@ class TestCreateMemory:
             roles=(SimpleNamespace(id="frontend"),),
         )
         engine = get_engine()
-        engine.solution_for_new_session = lambda _solution_id: (solution, False)
+        engine.solution_for_new_session = lambda _solution_id, **_kwargs: (solution, False)
         engine.release_staged_solution = lambda _solution: None
         get_user_db().set_biz_role_whitelist(
             "u1",

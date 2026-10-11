@@ -127,6 +127,9 @@ def _is_skipped_skill_dir(name: str) -> bool:
     return name == "_common" or name.startswith(".")
 
 
+_STORE_MAX_PAGES = 10
+
+
 class SkillRegistry:
     """Discover session snapshots and bridge Hub lookup."""
 
@@ -363,26 +366,49 @@ class SkillRegistry:
         failed: dict[str, object] = {"skills": [], "total": 0, "ok": False}
         if not registry_enabled(self._registry_url) or not token:
             return failed
+        # Hub 给组织管理员的列表会并进「管理员可见」的本公司 skill（只读代管视图，
+        # 他的 PAT 装不了也下不了）；商店里只放他自己能装的。过滤后不够 limit
+        # 就接着往后翻，别让这些行占掉一页名额。
+        # ponytail: 最多翻 _STORE_MAX_PAGES 页，翻不完时 total 是上界；Hub 若支持按请求
+        # 排除 admin_view 可去掉翻页。
         try:
-            response = httpx.get(
-                f"{self._registry_url}/api/skills",
-                params={"limit": str(limit)},
-                headers={"Authorization": f"Bearer {token}"},
-                timeout=10,
-                verify=get_ssl_verify(),
-            )
-            response.raise_for_status()
-            data = response.json()
-            if not isinstance(data, dict):
-                return failed
-            skills = data.get("skills")
-            if not isinstance(skills, list):
-                return failed
-            items = [item for item in skills if isinstance(item, dict)]
-            total = data.get("total")
+            visible: list[dict] = []
+            hidden = 0
+            offset = 0
+            total = 0
+            for _ in range(_STORE_MAX_PAGES):
+                response = httpx.get(
+                    f"{self._registry_url}/api/skills",
+                    params={"limit": str(limit), "offset": str(offset)},
+                    headers={"Authorization": f"Bearer {token}"},
+                    timeout=10,
+                    verify=get_ssl_verify(),
+                )
+                response.raise_for_status()
+                data = response.json()
+                if not isinstance(data, dict):
+                    return failed
+                skills = data.get("skills")
+                if not isinstance(skills, list):
+                    return failed
+                items = [item for item in skills if isinstance(item, dict)]
+                page_visible = [item for item in items if not item.get("admin_view")]
+                hidden += len(items) - len(page_visible)
+                visible.extend(page_visible)
+                raw_total = data.get("total")
+                total = (
+                    raw_total
+                    if isinstance(raw_total, int) and raw_total >= 0
+                    else offset + len(skills)
+                )
+                offset += len(skills)
+                # 凑够 limit 也接着翻完，把后面的只读行从 total 里扣掉，免得前端误报
+                # 「还有技能没显示」；目录超过 limit 才会多翻页
+                if not skills or offset >= total:
+                    break
             return {
-                "skills": items,
-                "total": total if isinstance(total, int) and total >= 0 else len(items),
+                "skills": visible[:limit],
+                "total": max(len(visible[:limit]), total - hidden),
                 "ok": True,
             }
         except Exception as exc:

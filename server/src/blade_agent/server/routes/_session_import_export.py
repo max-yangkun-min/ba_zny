@@ -465,6 +465,7 @@ def import_session_archive(
     solution_id: str | None = None,
     solution_snapshot: CreateFromSessionSnapshot | None = None,
     solution_snapshot_biz_role_id: str | None = None,
+    registry_token: str | None = None,
 ) -> dict[str, str]:
     try:
         zf = zipfile.ZipFile(file.file)
@@ -479,6 +480,7 @@ def import_session_archive(
             solution_id=solution_id,
             solution_snapshot=solution_snapshot,
             solution_snapshot_biz_role_id=solution_snapshot_biz_role_id,
+            registry_token=registry_token,
         )
     except Exception:
         zf.close()
@@ -494,6 +496,7 @@ def import_session_zip(
     solution_id: str | None = None,
     solution_snapshot: CreateFromSessionSnapshot | None = None,
     solution_snapshot_biz_role_id: str | None = None,
+    registry_token: str | None = None,
 ) -> dict[str, str]:
     try:
         zf = zipfile.ZipFile(zip_path)
@@ -508,6 +511,7 @@ def import_session_zip(
             solution_id=solution_id,
             solution_snapshot=solution_snapshot,
             solution_snapshot_biz_role_id=solution_snapshot_biz_role_id,
+            registry_token=registry_token,
         )
     except Exception:
         zf.close()
@@ -523,6 +527,7 @@ def _import_session_zip_file(
     solution_id: str | None = None,
     solution_snapshot: CreateFromSessionSnapshot | None = None,
     solution_snapshot_biz_role_id: str | None = None,
+    registry_token: str | None = None,
 ) -> dict[str, str]:
     if solution_id is not None and solution_snapshot is not None:
         raise HTTPException(422, "导入时不能同时指定正式 Solution 和会话快照")
@@ -631,6 +636,8 @@ def _import_session_zip_file(
             biz_role_id=imported_biz_role_id,
             solution_input=restored_solution_input,
             defer_solution_init=restored_solution_input is not None,
+            # 请求者的 Hub 凭证：Hub 方案按他判可见，新用户还没存过 PAT 时也不会被误拒
+            registry_token=registry_token,
         )
         if (
             restored_solution_input is None

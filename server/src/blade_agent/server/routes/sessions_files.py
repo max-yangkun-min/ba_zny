@@ -15,11 +15,14 @@ from blade_agent.host.solutions import (
     solution_ref_from_dict,
     solution_ref_manifest_id,
 )
+from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.bridge import broadcast_session_created
 from blade_agent.server.deps import (
+    get_current_auth,
     get_current_user_id,
     get_current_user_id_with_query_token,
     get_engine,
+    get_registry_pat_for_user,
     get_socketio_server,
 )
 from blade_agent.server.routes._session_import_export import (
@@ -80,9 +83,10 @@ def import_session(
     solution_id: str | None = Form(None),
     solution_ref: str | None = Form(None),
     solution_snapshot_session_id: str | None = Form(None),
-    user_id: str = Depends(get_current_user_id),
+    auth: AuthenticatedUser = Depends(get_current_auth),
 ):
     """从导出的 zip 创建新 session。"""
+    user_id = auth.user_id
     selected_sources = sum(
         bool(value) for value in (solution_id, solution_ref, solution_snapshot_session_id)
     )
@@ -115,6 +119,12 @@ def import_session(
         solution_id=requested_solution_id,
         solution_snapshot=solution_snapshot,
         solution_snapshot_biz_role_id=solution_snapshot_biz_role_id,
+        # Hub 方案（坐标总是 org/name）按请求者判可见；内置方案不取凭证
+        registry_token=(
+            get_registry_pat_for_user(user_id, bearer_token=auth.token) or auth.token
+            if requested_solution_id and "/" in requested_solution_id
+            else None
+        ),
     )
     background_tasks.add_task(
         broadcast_session_created,
