@@ -82,11 +82,10 @@
 
 ### 需求 5 - 动态 skill tool 必须保留现有 skill 执行语义与下游识别能力
 
-**用户故事：** 作为平台开发者，我希望动态 skill tool 虽然改成了“直接 function call”，但它在 skill 绑定、依赖安装、运行注入、归档和统计上的行为仍与 `RunSkillTool` 保持一致。
+**用户故事：** 作为平台开发者，我希望动态 skill tool 虽然改成了“直接 function call”，但它在 依赖安装、运行注入、归档和统计上的行为仍与 `RunSkillTool` 保持一致。
 
 #### 验收标准
 
-1. 动态 skill tool 首次真正执行时，应像当前 `RunSkillTool` 一样触发 skill 绑定 / first-skill-use 逻辑，且参数校验失败的空调用不应触发绑定。
 2. 动态 skill tool 执行时，应继续使用当前 skill 执行链路已有的 sandbox_type、`session_dir`、`skill_state_dir`、依赖安装与适配器调用逻辑。
 3. 动态 skill tool 的结果中应包含结构化的 `skill_origin` 信息，至少能标识 `skill_id`、实际 `tool_name` 与调用模式。
 4. 历史压缩、归档、autotune、plan progress、UI 工具展示等依赖 skill 工具识别的逻辑，应能继续把动态 skill tool 当作“来自 skill 的工具调用”处理，而不是退化成普通匿名工具。

@@ -50,7 +50,6 @@
   - `agent-client`：新增 `groupAdjacentContextRuns()` 与 `getContextGroupDisplayState()`，同步 `public-api.md`
   - `apps/web`：`DeveloperMessageList` 与 `message-list-blocks` 消费分组
   - `agent-react`：新增导出 `ContextGroupCard`
-  - 不改各展示面展开后的内容契约；ship-attack 的 6 个调用点不动（理由见 design.md 第 12 节 R3、R4）
   - _需求：5_
 
 - [x] 7. 测试与既有断言更新
@@ -75,5 +74,4 @@
 - `tests/test_appmirrord_ensure.py::test_restart_command_does_not_kill_its_own_invoking_shell`
 - `tests/test_windows_compat.py::test_resolve_path_unix_absolute_outside_root_is_preserved`
 - `tests/test_browserd_binary_restart.py::test_restart_command_does_not_kill_its_own_invoking_shell`
-- `web/apps/web/src/components/ship-attack/context-rendering.test.tsx`（2 个）——
   这个文件不在 `pnpm test` 的清单里，所以一直没人发现

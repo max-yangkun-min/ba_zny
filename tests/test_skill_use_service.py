@@ -75,7 +75,6 @@ def _service(
     registry: SkillRegistry,
     runner: _FakeSkillRunner | None = None,
     *,
-    on_first_skill_use=None,
     builtin_skills: list[SkillMeta] | None = None,
     **kwargs: Any,
 ) -> SkillUseService:
@@ -84,7 +83,6 @@ def _service(
         runner or _FakeSkillRunner(),
         session_workspace_resolver=lambda _sid: tmp_path,
         session_skill_root_resolver=lambda _sid: tmp_path / ".agents" / "skills",
-        on_first_skill_use=on_first_skill_use,
         builtin_skills=builtin_skills,
         **kwargs,
     )
@@ -710,19 +708,16 @@ async def test_use_skill_by_id_returns_content_tree_memory_and_static_tools(
     skills_dir = tmp_path / ".agents" / "skills"
     _write_skill(skills_dir, "demo", "demo")
     registry = SkillRegistry(registry_url="")
-    calls: list[tuple[str, str]] = []
 
     payload = await _service(
         tmp_path,
         registry,
-        on_first_skill_use=lambda sid, skill_id: calls.append((sid, skill_id)),
     ).use_skill("s1", "demo")
 
     assert payload["skill_id"] == "demo"
     assert "body" in payload["content"]
     assert payload["tools"][0]["name"] == "demo_tool"
     assert payload["tools"][0]["signature"]["properties"]["city"]["type"] == "string"
-    assert calls == [("s1", "demo")]
 
 
 @pytest.mark.asyncio

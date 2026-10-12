@@ -28,7 +28,6 @@ from ..prompting.types import (
 )
 from ..sessions import (
     ModeSpec,
-    SessionTemplate,
     SessionManager,
 )
 from ..sessions.channel_context import ChannelContext
@@ -456,7 +455,6 @@ class RuntimeQueryServices:
         self,
         *,
         message: Any | None,
-        template: SessionTemplate | None,
         solution: Solution | None,
         session_id: str,
         biz_role_id: str | None = None,
@@ -543,7 +541,6 @@ class RuntimeQueryServices:
             ),
         )
         prompt = self._prompt_builder.build_prompt(
-            template=template,
             solution=solution,
             biz_role_id=biz_role_id,
             session_id=session_id,

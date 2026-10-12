@@ -9,7 +9,7 @@
   - **关联决策**: D-03, D-05, Codex #3/#7
 
 - [ ] 2. 集中常量 + 会话级 `.agent/skills`→`.agents/skills` + 去 builtin 层
-  - **文件**: `host/.../container_paths.py`、新增 `host/.../skills/builtin_source.py`、`host/.../_engine_helpers.py`、`_engine_session_create.py`、`_engine_bound_skill.py`、`_engine_primary_skill.py`、`engine.py`、`sessions/manager.py`、`solutions/skill_sync.py`、`solutions/init_runner.py`、`skills/installer.py`、`skills/info.py`、`tool_host/mcp.py`、`execution/local.py`
+  - **文件**: `host/.../container_paths.py`、新增 `host/.../skills/builtin_source.py`、`host/.../_engine_helpers.py`、`_engine_session_create.py`、`engine.py`、`sessions/manager.py`、`solutions/skill_sync.py`、`solutions/init_runner.py`、`skills/installer.py`、`skills/info.py`、`tool_host/mcp.py`、`execution/local.py`
   - **做什么**: 集中 `.agents` 常量；`iter_builtin_skill_dirs()`；所有 skill 源路径 `.agent/skills`→`.agents/skills`；`_skill_state_dir`→`.agent/skill-state`；停用 `sync_builtin_skills` 并移除调用；`.agent/runner` 等内部目录不动
   - **完成标准**: 全仓「skill 源路径」零残留（`rg ".agent/skills"` 为空）；ruff/pytest 通过
   - **关联决策**: D-01, D-02, D-06, Codex #5/#6

@@ -28,7 +28,6 @@ from blade_agent.host.orchestrator import (
     WorkspaceRuntimeContext,
 )
 from blade_agent.host.orchestrator.tool_registry_setup import build_mode_tool_registry
-from blade_agent.host.sessions import TemplateId
 from blade_agent.host.sessions.modes import EXECUTING_MODE
 from blade_agent.host.skills import SkillRegistry
 from blade_agent.host.user_profile import UserProfileProvider
@@ -92,7 +91,6 @@ class _RecordingTracingProvider:
         return self._flushed.wait(timeout)
 
 
-
 @pytest.fixture(autouse=True)
 def _offline_engine_history(monkeypatch, offline_model_metadata):
     """Keep model catalogs and history writes local; execution clients stay real."""
@@ -118,7 +116,6 @@ def _attach_runner(engine, *, result=None):
     engine.set_runner(runner)
     engine.ensure_user_home_async = AsyncMock()
     return runner
-
 
 
 def _new_engine(tmp_path, *, runtime=None, memory=False):
@@ -1438,7 +1435,7 @@ def test_root_prompt_keeps_session_setup_without_runtime_discovery(
 
     prompt = engine.runtime_services._build_prompt(
         message="hello",
-        template=None,
+
         solution=None,
         session_id=session_id,
         mode=EXECUTING_MODE,
@@ -1640,18 +1637,17 @@ async def test_engine_skill_stats_and_session_skills_use_skill_id(
         llm_client=_StubLLM(),
         skill_registry=SkillRegistry(registry_url=""),
     )
-    session_id = engine.create_session("intent", template_id=TemplateId.SHIP_ATTACK)
+    session_id = engine.create_session("intent")
     _write_skill_doc(engine.session_manager.sandbox_skill_root(session_id), make_skill_disk_path("finance", "close"), "finance/close", "月结技能")
     builtin_ids = {meta.skill_id for meta in engine._builtin_skills}
     stats = await engine.get_skill_stats(session_id)
-    assert set(stats["loaded_skill_names"]) == {"finance/close", *builtin_ids}
-    assert stats["loaded_skill_count"] == len(builtin_ids) + 1
+    # Ordinary chat also installs its Solution-owned background task skill.
+    expected_ids = {"finance/close", "background_tasks", *builtin_ids}
+    assert set(stats["loaded_skill_names"]) == expected_ids
+    assert stats["loaded_skill_count"] == len(expected_ids)
 
     session_skills = await engine.list_session_skills(session_id)
-    assert {item["skill_id"] for item in session_skills} == {
-        "finance/close",
-        *builtin_ids,
-    }
+    assert {item["skill_id"] for item in session_skills} == expected_ids
     assert next(
         item for item in session_skills if item["skill_id"] == "finance/close"
     )["path"] == (

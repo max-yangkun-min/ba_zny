@@ -234,7 +234,7 @@ git config core.hooksPath .githooks
 - **Namespace packages**: `blade_agent/` 目录下无 `__init__.py`，各模块路径如 `core/src/blade_agent/core/`
 - **环境变量**: `.env` 从项目根目录加载
 - **Build backend**: Hatchling
-- **SessionTemplate / ModeSpec**: session 创建后持久化 `template_id`，mode 切换统一写入 `mode_change` 历史事件
+- **Solution / ModeSpec**: session 使用 Solution 身份，mode 切换统一写入 `mode_change` 历史事件
 - **历史兼容**: 旧 `planning_enter/planning_exit` 与旧 SQLite `entry_type` 数据会在读取/迁移时兼容处理
 - **前端代码风格**: Biome (line width 100, double quotes, no semicolons)
 - **Python 发布保护**: 正式镜像将 `core/src/`、`host/src/`、`server/src/` 的常规模块编译为原生扩展；按源码路径动态加载的资源由共享构建规则显式保留

@@ -2,14 +2,7 @@
 
 from __future__ import annotations
 
-from ._types import SessionTemplate, TemplateId
-from .ship_attack import SHIP_ATTACK_TEMPLATE
-
-_REGISTERED_TEMPLATES: tuple[SessionTemplate, ...] = (SHIP_ATTACK_TEMPLATE,)
-
-TEMPLATES: dict[TemplateId, SessionTemplate] = {
-    template.id: template for template in _REGISTERED_TEMPLATES
-}
+from ._types import TemplateId
 
 
 def coerce_template_id(value: TemplateId | str | None) -> TemplateId:

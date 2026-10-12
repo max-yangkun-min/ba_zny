@@ -114,4 +114,3 @@ sequenceDiagram
 - 不支持附件/图片的 append（仅纯文本）
 - 不修改 planning 模式行为（planning 模式工具白名单有限，append 仍然生效）
 - 不修改 headless 模式行为（headless 通常由程序驱动，append 仍然可用但非典型场景）
-- ship-attack 等次要视图暂不接入 `onAppend`

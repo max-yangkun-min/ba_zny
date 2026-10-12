@@ -59,7 +59,7 @@
 
 - [x] 16.（不做）`web/apps/web/package.json` 的 `streamdown`/`@streamdown/cjk`/`@streamdown/math` 三个依赖**不能移除**——`reasoning.tsx`（两份）、`MarkdownPreview.tsx` 还在直接用真实 `<Streamdown>`，这几个组件不在本次迁移范围内，移除依赖会直接破坏构建。
 
-- [x] 17. 跑现有 `MarkdownContent.test.ts`（确认三个纯函数单测不受影响）、`MarkdownContent.links.test.tsx`（外链行为）、`AssistantTurnBlock.test.tsx` 及其它引用 `MarkdownContent` 的既有测试（`UserMessageBubble`、`AskUserQuestionBlock`、`LiteMessageList`、`DeveloperMessageList`、ship-attack 相关组件等，见覆盖面自查列出的完整引用列表），确认全部通过
+- [x] 17. 跑现有 `MarkdownContent.test.ts`（确认三个纯函数单测不受影响）、`MarkdownContent.links.test.tsx`（外链行为）、`AssistantTurnBlock.test.tsx` 及其它引用 `MarkdownContent` 的既有测试（`UserMessageBubble`、`AskUserQuestionBlock`、`LiteMessageList`、`DeveloperMessageList`等，见覆盖面自查列出的完整引用列表），确认全部通过
   - _需求：5.1, 5.2_
 
 - [x] 18. 全仓库 `pnpm typecheck` + `apps/web` 全量测试套件通过（1089/1099，10 个既有基线失败与迁移前一致）；真实部署环境（Docker + 真实 LLM）多会话并发压测验证过端到端可用性

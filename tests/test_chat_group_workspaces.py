@@ -401,10 +401,10 @@ def test_rest_create_rejects_template_in_group(tmp_path):
     client = _make_client(tmp_path)
     group = _group(client)
     response = client.post("/api/sessions", headers=_auth(), json={
-        "chat_group_id": group["id"], "template_id": "ship_attack", "runtime_type": "sandbox"
+        "chat_group_id": group["id"], "template_id": "skill_editor", "runtime_type": "sandbox"
     })
     assert response.status_code == 422, response.text
-    assert "不能加入主题" in response.json()["detail"]
+    assert "unknown template_id" in response.json()["detail"]
     assert not get_engine().session_manager.index.list(user_id="u1", chat_group_id=group["id"])
 
 

@@ -84,7 +84,6 @@ export type SessionUpdatedEvent = {
   intent?: string
   status?: string
   model?: string | null
-  bound_skill_id?: string | null
   replay_state?: Record<string, unknown> | null
   chat_group_id?: string | null
   project_id?: number
@@ -160,14 +159,9 @@ function applySessionUpdated(event: SessionHubEvents["sessionUpdated"]) {
   if (typeof data.intent === "string") patch.intent = data.intent
   if (data.status) patch.status = data.status as SessionStatus
   if ("model" in data) patch.model = data.model
-  if ("bound_skill_id" in data) patch.bound_skill_id = data.bound_skill_id
   if ("replay_state" in data) patch.replay_state = data.replay_state as SessionInfo["replay_state"]
   if (typeof data.workspace_path === "string") patch.workspace_path = data.workspace_path
   if (Object.keys(patch).length > 0) patchSessionCaches(event.sessionId, patch)
-  if ("bound_skill_id" in data) {
-    // 绑定技能后详情里的 primary_skill_snapshot 从 null 变成技能快照，事件里没有，需要重取一次。
-    void getSessionQueryClient()?.invalidateQueries({ queryKey: queryKeys.sessions.detail(event.sessionId) })
-  }
 }
 
 function mirrorConnection(status: ConnectionStatus) {

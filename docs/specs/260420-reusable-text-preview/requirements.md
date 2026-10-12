@@ -11,7 +11,7 @@
 
 ## 关键决策
 
-- **D-01 作用范围**：仅替换右侧 `PreviewPanel` 的文本类分支（`type: "file"` 与 `type: "markdown"`）。聊天中的 `FilePreviewDialog`（ship-attack）本次不动。
+- **D-01 作用范围**：仅替换右侧 `PreviewPanel` 的文本类分支（`type: "file"` 与 `type: "markdown"`）。
 - **D-02 默认只读**：打开时进入 `readOnly` 预览模式；头部提供"编辑"按钮切换到可编辑状态。避免误修改工作区。
 - **D-03 保存语义**：可编辑态下，用户显式触发保存（按钮 + `⌘/Ctrl+S`）才写回工作区原文件。未保存时 tab 标题显示 dirty 标记。
 - **D-04 引用整文件**：提供"引用到对话"按钮，将当前文件作为一条 `PendingContextSignal` 推入 `ui-bridge-store.pendingContexts[sessionId]`，label 用文件名，content 用当前（可能已编辑未保存的）文本。

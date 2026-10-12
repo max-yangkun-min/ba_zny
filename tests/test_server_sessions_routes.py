@@ -95,14 +95,10 @@ def test_session_to_dict_hides_owner_user_id_from_shared_viewer() -> None:
     assert payload["workspace_path"] is None
 
 
-# ---------------------------------------------------------------------------
-# PR8 · ship-attack v2：bound_skill_id 在 API 序列化层的透传
-# ---------------------------------------------------------------------------
 
 
 def _make_session(**overrides) -> SimpleNamespace:
-    """构造一个模拟 SessionInfo——覆盖 v1 primary_skill_id 和 v2 bound_skill_id
-    两个字段的默认值，供 _session_to_dict 序列化使用。"""
+    """构造 API 序列化使用的模拟 SessionInfo。"""
     defaults = dict(
         id="session-1",
         intent="demo",
@@ -111,28 +107,11 @@ def _make_session(**overrides) -> SimpleNamespace:
         updated_at="2026-04-10T00:00:00Z",
         plan_summary=None,
         user_id="user-1",
-        template_id="ship_attack",
+        template_id="retired_template",
         shared=False,
-        primary_skill_id=None,
-        bound_skill_id=None,
     )
     defaults.update(overrides)
     return SimpleNamespace(**defaults)
-
-
-def test_session_to_dict_exposes_bound_skill_id_when_set() -> None:
-    session = _make_session(bound_skill_id="demo/skill")
-
-    payload = _session_to_dict(session, "user-1")
-
-    assert payload["bound_skill_id"] == "demo/skill"
-    assert payload["primary_skill_id"] is None
-
-
-
-
-
-
 
 
 @pytest.mark.asyncio
@@ -221,15 +200,6 @@ def test_solution_package_uses_package_name_for_canonical_hub_id(
     assert archive_roots == ["expense-review"]
 
 
-def test_session_to_dict_defaults_bound_skill_id_to_none() -> None:
-    session = _make_session()
-
-    payload = _session_to_dict(session, "user-1")
-
-    assert "bound_skill_id" in payload
-    assert payload["bound_skill_id"] is None
-
-
 def test_session_to_dict_includes_enable_thinking(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -261,17 +231,6 @@ def test_session_to_dict_ignores_missing_engine(
     payload = _session_to_dict(session, "user-1")
 
     assert payload["enable_thinking"] is None
-
-
-def test_session_to_dict_bound_skill_id_visible_to_shared_viewer() -> None:
-    """shared session 被第三方查看时，bound_skill_id 仍应返回（它不是敏感信息，
-    与 primary_skill_id 的可见性保持一致）。"""
-    session = _make_session(shared=True, bound_skill_id="demo/skill")
-
-    payload = _session_to_dict(session, "user-2")
-
-    assert payload["viewer_role"] == "viewer"
-    assert payload["bound_skill_id"] == "demo/skill"
 
 
 def test_session_host_port_map_includes_shared_user_ports(
@@ -1151,22 +1110,6 @@ def test_probe_local_host_port_falls_back_to_get_when_head_is_not_supported() ->
         thread.join(timeout=2)
 
 
-def test_session_to_dict_v1_primary_and_v2_bound_coexist() -> None:
-    """v1 老 session 可能同时有 primary_skill_id（创建时绑定）；v2 新 session
-    通过延后绑定路径写 bound_skill_id。序列化层应该两个字段独立透传，不做
-    互斥覆盖。"""
-    session = _make_session(
-        template_id="default",
-        primary_skill_id="legacy/skill",
-        bound_skill_id=None,
-    )
-
-    payload = _session_to_dict(session, "user-1")
-
-    assert payload["primary_skill_id"] == "legacy/skill"
-    assert payload["bound_skill_id"] is None
-
-
 def test_resolve_import_target_accepts_path_inside_session_root(tmp_path: Path) -> None:
     session_root = (tmp_path / "session-root").resolve()
     session_root.mkdir(parents=True)
@@ -1314,38 +1257,6 @@ def test_replay_preview_rejects_unsupported_source(monkeypatch) -> None:
 # ---------------------------------------------------------------------------
 # 消息导航：GET /api/sessions/{id}/turn-index 与 /turns?from_entry_id=
 # ---------------------------------------------------------------------------
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 @pytest.mark.asyncio

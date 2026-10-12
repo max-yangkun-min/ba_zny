@@ -249,7 +249,6 @@ async def _instruction_blocks(context: AssembleContext):
 | `apps/web/.../DeveloperMessageList.tsx::ContextEvent` | 一条一行 `<details>`，展开显示正文 | 改 |
 | `apps/web/.../ContextCard.tsx`（经 `message-list-blocks.ts` / `LiteMessageList`） | 一条一张卡片，展开显示摘要 | 改 |
 | `packages/agent-react/.../ContextCard.tsx` | 一条一张卡片 | 改（新增 `ContextGroupCard` 导出） |
-| `apps/web/src/components/ship-attack/ShipAttackRootMessage.tsx:31` → `SteppedMessageView` / `FullscreenSteppedView` | 一条一张卡片，共 6 个调用点 | **不改**，见第 12 节 R3 |
 
 主聊天 `MessageList.tsx:187` 是 `showContexts: false`，不受影响。`agent-react/MessageList.tsx:124` 直接过滤掉 context，也不受影响。
 
@@ -347,7 +346,6 @@ export function getContextGroupDisplayState(
 
 ## 12. 评审意见与处置
 
-2026-08-27 由 Codex 对本套文档做了一轮对抗性评审，共 10 条。其中 3 条抓到了本文档的**事实错误**（内置模板确实插值 `workspace_dir`、replay 不走装配链路、遗漏了 ship-attack 展示面），已直接改正。下面记录**被拒绝或只部分采纳**的意见及理由，避免后续重复讨论。
 
 ### R1 · 部分采纳 — 「共享 instruction 管线的失败传播违反原子隔离」
 
@@ -369,13 +367,10 @@ export function getContextGroupDisplayState(
 
 保留全局预算，在 7.2 标注这个已知取舍。
 
-### R3 · 部分采纳 — 「遗漏了 ship-attack 展示面」
 
-**意见**：`ShipAttackRootMessage` 直接渲染 `ContextCard`，被 `SteppedMessageView` 与 `FullscreenSteppedView` 使用，共 6 个调用点，应纳入分组改造。
 
 **处置**：**事实采纳**——文档第 8.1 节已补上这个展示面，之前写"三个展示面"是错的。
 
-**拒绝改造它**：`SessionTemplate` 在本仓库已废弃，只保留 `ship_attack` 一条且禁止新增条目。为一个废弃形态改 6 个调用点的 map 逻辑，会把前端改动扩大近一倍，收益是让一个正在退场的页面少几行。分组判定放在 `agent-client` 里，将来真要接，改这 6 处随时可以。写进 PR 的"本 PR 不做什么"。
 
 ### R4 · 拒绝 — 「展开后应该逐条显示正文，`ContextCard` 只显示摘要」
 

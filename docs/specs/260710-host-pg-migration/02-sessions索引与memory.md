@@ -26,7 +26,6 @@ class SessionIndex:
 ```
 
 - 原 `_ensure_schema/_ensure_column/_ensure_share_schema/_ensure_extra_info_schema` 的 CREATE 部分删除（01 的 create_all/Alembic 接管）；`ALTER ADD COLUMN` 补列清单 + `_migrate_entry_type_to_template_id` + task_index 回填保留进 `_ensure_sqlite_legacy_columns`（`INSERT OR IGNORE` → `dialect_insert(...).on_conflict_do_nothing()`）。
-- 补列清单（从 index.py 的 `_ensure_column` 调用逐条抄）：model, shared, primary_skill_id, bound_skill_id, replay_state, last_sequence, is_pinned, pinned_at, is_example, memory_enabled, is_persistent, is_headless, session_env, compaction_ratio, workspace_id, disable_tools_json（+ 现网还有的其它列，以代码为准）。
 
 ### 2.2 方法逐个翻译
 
@@ -37,7 +36,6 @@ class SessionIndex:
 | 单行 SELECT（get :503）| `s.execute(sa.select(*COLS).where(Session.id==sid)).first()` |
 | 列表+过滤（list :556, _build_filters :509-541）| 过滤条件转 `sa.and_/or_`，LIKE 保留 `Column.like(pattern, escape='\\')`，`ORDER BY is_pinned DESC, pinned_at DESC, created_at DESC` 照抄 |
 | 各 update_xxx 单列 UPDATE | `sa.update(Session).where(...).values(...)`，注意 `set_pinned`（:425）**不动 updated_at** 的语义保留 |
-| `bind_skill_once`（:470-474）条件更新 | `sa.update(...).where(Session.id==sid, Session.bound_skill_id.is_(None))` + `db.rowcount(result)` 判定；`release_bound_skill`（:493-497）同构回滚路径**必须保留**（DB 胜出但 primary-skill.json 文件写失败时回滚） |
 | `delete`（:861-876）删 4 表 | 同一 session 内 4 条 delete + 一次 commit（保持原子）；不改用 FK 级联（sessions 与子表间现网无 FK，维持现状） |
 | `create_share`（:669-682）IntegrityError 重试循环 | try 包 `s.execute(insert)`（**不是包 commit**），捕 `sqlalchemy.exc.IntegrityError` → `s.rollback()` → 换 token 重试，≤5 次 |
 | `upsert_extra_info`（:730-759）跨 2 表 | 同一 session：`dialect_insert(s)(ExtraInfo).on_conflict_do_update(index_elements=['session_id'], set_=...)` → `delete(TaskIndex).where(...)` → 批量 insert → commit |
@@ -125,6 +123,6 @@ class MemoryStore:
 ## 7. 本包验收
 
 - [ ] 全部既有 sessions/memory/搜索/分享相关测试通过（SQLite）
-- [ ] 新增 PG 冒烟（并入 tests/test_pg_portability.py）：会话 CRUD 往返；`bind_skill_once` 竞态（两次调用只一次成功）+ `release_bound_skill` 回滚；`upsert_extra_info` 跨表原子性；`create_share` token 撞车重试；`next_sequence` 连续取号 1100 次跨 3 个块不重号（PG 上）；memory add/query/evict 排序与 SQLite 一致
+- [ ] 新增 PG 冒烟（并入 tests/test_pg_portability.py）：会话 CRUD 往返；`upsert_extra_info` 跨表原子性；`create_share` token 撞车重试；`next_sequence` 连续取号 1100 次跨 3 个块不重号（PG 上）；memory add/query/evict 排序与 SQLite 一致
 - [ ] 打分函数新旧一致性单测
 - [ ] pyright / ruff 全绿；`grep -n "_conn\|_lock" host/src/blade_agent/host/sessions/_session_search.py` 无私有句柄残留

@@ -2,7 +2,6 @@ import { apiFetchText, type ActiveRightTab, useUiStore } from "@/agent"
 import { WorkspaceFilesPanel as WorkspaceFilesPanelCore } from "@/agent/components/workspace"
 import { useEditorStore } from "@/stores/editor-store"
 import { openFileInPreview } from "../preview/open-file"
-import { PhaseProgressPanel } from "./PhaseProgressPanel"
 
 interface WorkspaceFilesPanelProps {
   sessionId: string | null
@@ -30,7 +29,6 @@ export function WorkspaceFilesPanel({
     <WorkspaceFilesPanelCore
       sessionId={sessionId}
       enableEditor={enableEditor}
-      topSlot={<PhaseProgressPanel sessionId={sessionId} className="mb-0" />}
       onOpenFile={
         !sessionId
           ? undefined

@@ -21,7 +21,7 @@ from blade_agent.host.sandbox.docker import (
     persistent_container_lock,
 )
 from blade_agent.host.sandbox.port_lifecycle_lock import user_port_lifecycle_lock
-from blade_agent.host.sessions import PayloadRecord, TemplateId
+from blade_agent.host.sessions import PayloadRecord
 from blade_agent.services.sandbox_port_pool import DEFAULT_USER_BLOCK_SIZE, SandboxPortPool
 
 
@@ -49,8 +49,6 @@ def _bind_delete_owner(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
     # real history sidecar around the retained deletion/SQL/files callback.
     engine.set_runner(RunnerAdapter(engine, redis=None, client=None, db=None))
     bind_offline_maintenance_port(engine, monkeypatch)
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -319,7 +317,6 @@ async def test_create_session_rollback_works_under_event_loop(tmp_path: Path) ->
             engine.create_session(
                 "will-fail",
                 user_id="user-1",
-                template_id=TemplateId.SHIP_ATTACK,
             )
 
     # The partially created session should have been cleaned up

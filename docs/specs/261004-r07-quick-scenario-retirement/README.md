@@ -8,7 +8,7 @@ Related to #2670; implements #3247 in BIG #3240. The newer R07 contract keeps us
 - Web agent API exports and browser-extension alias consumers: remove private QuickScenario resource; no SDK chat UI custom scenario consumer exists.
 - ChatRouteBridge: stop config GET and preview URL projection, preserve unrelated localStorage bridge payloads.
 - REST app/deps: unregister `/api/scenarios`, remove store construction/accessor and host store. Retain ORM and applied migration as archival schema, without an execution/storage-service consumer.
-- Normal Socket.IO chat and independent GIS background chat: remove script execution, hash/runtime state, failure notification producer and obsolete timing. Solution role `init/run.sh`, AgentBizRole init scripts, ship_attack and session history are unchanged.
+- Normal Socket.IO chat and independent GIS background chat: remove script execution, hash/runtime state, failure notification producer and obsolete timing. Solution role `init/run.sh`, AgentBizRole init scripts, session history are unchanged.
 - Import preview: old archive files stay ordinary archive content and are not read as configuration. `scenario` remains present as null; TS SDK and Web retain legacy decode shapes with non-executing documentation. Python SDK decodes preview as a dictionary and has no scenario-specific execution path. No init_script moves to another host.
 - Public BladeHub `/api/skills/scenario-resources` remains independent and unchanged.
 

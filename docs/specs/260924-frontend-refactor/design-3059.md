@@ -4,8 +4,6 @@
 
 ## 1. 删除
 
-- 路由与页面：`/ship-attack`、`/agent-board`、`/env`、`/p/:pid/agent_monitor`、`/studio/solution-generate`（落到 `/studio/*` 兜底重定向）。旧 `/agent-board/:pid/*` 重定向保留。`lib/site-visits.ts` 白名单同步去掉。
-- `task-store` / `runtime-store`：删除 ship-attack 与孤儿 `components/task`、`components/runtime` 后已无读者。写入方（bootstrap、event-bridge、session-store 历史加载里附带的 `GET /api/sessions/:id/tasks`）一并删除——这次请求只喂给已无读者的 store，删掉后请求基线里会少这一项。#3060 的「历史附带任务」差集随之失效。
 - 布局 `blade-coa` / `chat-preview` / `chat-only`：前端组件、`SolutionRuntimeLayout` 分支、studio 布局目录与 `LayoutType` 枚举（含死值 `solution-editor2`，agent-client 与 apps/web 两处）删除。
 - 孤儿文件、`web/packages/core`、`collab-editor/src/poc`、插件 `popup.*` / 旧 `sidepanel.*` 与 background 中只服务 popup 的分支，删除前逐个 grep 复核零引用。
 

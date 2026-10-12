@@ -13,7 +13,6 @@ from .orchestrator.chat_solution_setup import (
 from .orchestrator.port_context import build_access_origin, build_sandbox_port_mappings
 from .orchestrator.prompt import DEFAULT_BASE_PROMPT
 from .paths import with_home_alias
-from .sessions import TEMPLATES, TemplateId
 from .solutions import resolve_for_db
 from .tokenize.client import TokenizerClient, TokenizerClientConfig
 
@@ -148,7 +147,6 @@ class EngineTokenCountMixin:
             solution_id=getattr(session_info, "solution_id", None),
             template_id=getattr(session_info, "template_id", None),
         )
-        template = None
         solution = None
         if resolved.kind == "solution":
             solution = self.get_session_solution(session_id)
@@ -161,8 +159,6 @@ class EngineTokenCountMixin:
                 session_id,
                 solution,
             )
-        else:
-            template = TEMPLATES[TemplateId(resolved.id)]
         virtual_solution, virtual_biz_role_id = (
             build_virtual_solution_from_session_setup_snapshot(
                 self._session_manager,
@@ -170,7 +166,6 @@ class EngineTokenCountMixin:
             )
         )
         if virtual_solution is not None:
-            template = None
             solution = virtual_solution
 
         mode_id = self._session_manager.get_mode(session_id)
@@ -191,7 +186,6 @@ class EngineTokenCountMixin:
         )
         workspace_context = self._workspace_context_for_session(session_id)
         prompt = self._prompt_builder.build_prompt(
-            template=template,
             solution=solution,
             biz_role_id=virtual_biz_role_id
             or getattr(session_info, "biz_role_id", None),

@@ -33,7 +33,6 @@ from blade_agent.host.prompting.types import (
     PriorContext,
 )
 from blade_agent.host.sessions.modes import ModeSpec
-from blade_agent.host.sessions.templates import SessionTemplate
 from blade_agent.host.solutions import PortMapping, Solution
 
 if TYPE_CHECKING:
@@ -236,7 +235,6 @@ class PromptBuilder:
         self,
         *,
         mode: ModeSpec,
-        template: SessionTemplate | None = None,
         solution: Solution | None = None,
         biz_role_id: str | None = None,
         session_id: str | None = None,
@@ -284,7 +282,6 @@ class PromptBuilder:
             mode=mode,
             solution=solution,
             biz_role_id=biz_role_id,
-            template=template,
             base_prompt=base_prompt,
             tools=cast(tuple[ToolSpec, ...], tuple(tools)),
             skills=tuple(skills),

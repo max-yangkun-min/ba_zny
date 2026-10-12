@@ -337,7 +337,6 @@ def test_replay_session_preserves_source_biz_role_and_solution_snapshot(
                 solution_identity=SessionSolutionIdentity.from_source_ref(source_ref),
                 biz_role_id="frontend",
                 template_id=None,
-                primary_skill_id=None,
             )
 
         def get_session(self, session_id: str):
@@ -430,7 +429,6 @@ def test_replay_builtin_solution_preserves_source_skill_snapshot(
                 solution_identity=SessionSolutionIdentity.from_source_ref(source_ref),
                 biz_role_id="default",
                 template_id=None,
-                primary_skill_id=None,
             )
 
         def get_session(self, session_id: str):

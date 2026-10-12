@@ -30,7 +30,7 @@ func fixture(t *testing.T) *sql.DB {
 func TestReaderSQLiteQueries(t *testing.T) {
 	db := fixture(t)
 	defer db.Close()
-	if _, err := db.Exec(`UPDATE sessions SET template_id='ship_attack', solution_identity_json='{"solution_id":"modern","source_ref":null}', solution_id=NULL WHERE id='s2'`); err != nil {
+	if _, err := db.Exec(`UPDATE sessions SET template_id='retired_template', solution_identity_json='{"solution_id":"modern","source_ref":null}', solution_id=NULL WHERE id='s2'`); err != nil {
 		t.Fatal(err)
 	}
 	r := NewReader(db, SQLite)
@@ -59,7 +59,7 @@ func TestReaderSQLiteQueries(t *testing.T) {
 	if err := r.RequireMigration(ctx, "m", 1); !errors.Is(err, ErrWorkspaceVersionTooNew) {
 		t.Fatalf("version err=%v", err)
 	}
-	template := "ship_attack"
+	template := "retired_template"
 	modern := "modern"
 	rows, err = r.List(ctx, ListOptions{TemplatePrefix: &template, SolutionID: &modern, LiveSessionIDs: []string{"s2"}})
 	if err != nil || len(rows) != 1 || rows[0].ID != "s2" {

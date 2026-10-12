@@ -45,9 +45,10 @@ class SessionRow(Base):
     entry_type = sa.Column(sa.Text, nullable=True)  # 遗留列，已被 template_id 取代
     last_sequence = sa.Column(sa.Integer, nullable=False, server_default=sa.text("0"))
     model = sa.Column(sa.Text, nullable=True)
-    shared = sa.Column(sa.Boolean, nullable=False, server_default=sa.false())
+    # Archival columns from applied migrations; no runtime or API consumer.
     primary_skill_id = sa.Column(sa.Text, nullable=True)
     bound_skill_id = sa.Column(sa.Text, nullable=True)
+    shared = sa.Column(sa.Boolean, nullable=False, server_default=sa.false())
     replay_state = sa.Column(sa.Text, nullable=True)  # JSON-as-text
     is_pinned = sa.Column(sa.Boolean, nullable=False, server_default=sa.false())
     pinned_at = sa.Column(sa.Text, nullable=True)

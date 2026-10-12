@@ -382,29 +382,6 @@ def test_installed_hub_validation_distinguishes_unavailable_catalog(monkeypatch)
         registry.list_installed_skills("token", require_success=True)
 
 
-def test_primary_skill_prevalidation_uses_current_user_catalog(
-    tmp_path, monkeypatch, offline_model_metadata
-):
-    from blade_agent.host.engine import Engine
-    from blade_agent.host.llm import EngineConfig
-
-    engine = Engine(workspace_path=tmp_path, config=EngineConfig(model="test-model"))
-    tokens = []
-    engine.set_solution_import_token_resolver(lambda user: f"token-{user}")
-
-    def installed(token, **kwargs):
-        tokens.append((token, kwargs))
-        return []
-
-    monkeypatch.setattr(engine.skill_registry, "list_installed_skills", installed)
-    with pytest.raises(ValueError, match="找不到已安装的主技能"):
-        engine.create_session(
-            "primary", user_id="user-1", primary_skill_id="org/unknown"
-        )
-    assert tokens == [("token-user-1", {"require_success": True})]
-    assert engine.session_manager.index.list_all() == []
-
-
 @pytest.mark.asyncio
 async def test_refresh_invalidates_catalog_without_rewriting_snapshot(tmp_path):
     from blade_agent.server.routes import sessions
@@ -452,31 +429,3 @@ def test_incomplete_installed_catalog_cannot_reject_omitted_skill(monkeypatch):
     assert registry.list_installed_skills("token") == [{"id": "org/one"}]
     with pytest.raises(ValueError, match="Hub 请求失败"):
         registry.list_installed_skills("token", require_success=True)
-
-
-def test_primary_builtin_alias_uses_existing_builtin_metadata(tmp_path):
-    from blade_agent.host._engine_bound_skill import ensure_primary_skill_ready
-    from blade_agent.host.skills.registry import SkillMeta
-
-    snapshots = []
-    manager = SimpleNamespace(
-        sandbox_skill_root=lambda session_id: tmp_path,
-        write_primary_skill_snapshot=lambda session_id, snapshot: snapshots.append(
-            snapshot
-        ),
-    )
-
-    def reject(*args, **kwargs):
-        raise AssertionError("builtin selection must not download from Hub")
-
-    ensure_primary_skill_ready(
-        session_id="s1",
-        primary_skill_id="builtin alias",
-        user_workspace=tmp_path,
-        session_manager=manager,
-        skill_registry=SimpleNamespace(resolve_skill=reject),
-        builtin_skills=(
-            SkillMeta(skill_id="builtin/demo", display_name="builtin alias"),
-        ),
-    )
-    assert snapshots[0]["skill_id"] == "builtin/demo"

@@ -36,7 +36,6 @@ host
 │   └── builtin/
 │       ├── default/{solution.yaml}
 │       └── skill_editor/{solution.yaml, AGENTS.md.j2, skills/...}
-├── sessions/templates/_registry.py             移除 DEFAULT、SKILL_EDITOR；保留 VIBE_CODING、SHIP_ATTACK
 ├── sessions/index.py                           ALTER TABLE 新增 solution_id；读写带列；写入校验互斥
 ├── sessions/manager.py                         create / load 分两路径；调 sync_solution_skills + InitRunner
 ├── orchestrator/prompt.py                      Solution 分支：仅替换 template.prompt 部分（其余拼接保留）
@@ -63,7 +62,7 @@ web
 前端点击 Solution 卡片
   ↓ POST /api/sessions { solution_id: "skill_editor" }
 server.routes.sessions.create_session
-  ↓ pydantic 互斥校验（solution_id × template_id × primary_skill_id）
+  ↓ pydantic 互斥校验（solution_id × template_id）
   ↓ engine.create_session(solution_id=...)
 Engine.create_session
   ├─ 防御性互斥校验（再做一次，因为 TUI / 内部调用可绕过 server）
@@ -115,7 +114,6 @@ SessionManager.load_session(session_id)
       solution_id=default, template_id 空             → kind=template(default)（兼容旧数据）
       solution_id 空,   template_id=default           → kind=template(default)
       solution_id 空,   template_id=skill_editor      → kind=solution(skill_editor)
-      solution_id 空,   template_id ∈ TEMPLATES（vibe_coding / ship_attack）→ kind=template
       solution_id 空,   template_id 是其他陌生值                → kind=template(default), 记录 warning
       solution_id 空,   template_id 空                          → kind=template(default)
       solution_id 非空, template_id 非空                        → raise CorruptedSessionError
@@ -231,7 +229,7 @@ def sync_solution_skills(
         seen.add(leaf)
 ```
 
-复用现有 `copy_skill_common` / `SkillMeta.source_dir` / `canonical_to_disk` 等原语。**注意 skill 目录是 `<workspace>/.agent/skills/`，不是 `.blade/skills/`**（参见现有 `_engine_primary_skill.py` 与 `_engine_helpers.sync_session_skills`）。
+复用现有 `copy_skill_common` / `SkillMeta.source_dir` / `canonical_to_disk` 等原语。**注意 skill 目录是 `<workspace>/.agent/skills/`，不是 `.blade/skills/`**（参见现有 `_engine_helpers.sync_session_skills`）。
 
 ### 3.5 InitRunner（D-06）
 
@@ -285,7 +283,6 @@ def resolve_for_db(*, solution_id: str | None, template_id: str | None) -> Resol
     if template_id:
         if template_id in LEGACY_TEMPLATE_TO_SOLUTION:
             return ResolvedTopLevel("solution", LEGACY_TEMPLATE_TO_SOLUTION[template_id])
-        if template_id in TEMPLATES:           # 从注册表判断而非硬编码 {vibe_coding, ship_attack}
             return ResolvedTopLevel("template", template_id)
         logger.warning("unknown template_id=%s, falling back to default solution", template_id)
         return ResolvedTopLevel("solution", "default")
@@ -348,7 +345,7 @@ class SessionInfo:
 
 | 层 | 校验内容 |
 |---|---|
-| `server.routes.sessions.CreateSessionRequest` | pydantic `model_validator`：`solution_id ⊥ template_id`、`solution_id ⊥ primary_skill_id` |
+| `server.routes.sessions.CreateSessionRequest` | pydantic `model_validator`：`solution_id ⊥ template_id` |
 | `Engine.create_session` | 同上，作为防御性 assertion，TUI 与内部调用直接到 Engine 时也能挡住 |
 | `SessionIndex.create` | `assert not (solution_id and template_id)`，写库前最后一道闸 |
 | `SessionIndex._row_to_info` | 读出来发现两者非空 → `raise CorruptedSessionError` |
@@ -374,7 +371,6 @@ def _migrate_add_solution_id(conn: sqlite3.Connection) -> None:
 // apps/web/src/App.tsx
 <Route path="/" component={HomePage} />                               // 改造：加 Launcher 卡片区
 <Route path="/sol/:solutionId/sess/:sessionId" component={SolutionShell} />  // 新增
-<Route path="/chat/:sessionId" component={ChatRouteBridge} />         // 不动（vibe_coding / ship_attack 仍走这里）
 ```
 
 ### 4.2 HomePage 改造
@@ -383,7 +379,6 @@ def _migrate_add_solution_id(conn: sqlite3.Connection) -> None:
 
 **改造**：保留输入框入口（首屏体验不变），在输入框下方新增 Launcher 区块，分两组：
 - **工作环境**（Solution 卡片）：`default`、`skill_editor`
-- **经典模板**（SessionTemplate 卡片，弱视觉提示）：`vibe_coding`、`ship_attack`
 
 数据源：
 ```typescript
@@ -456,7 +451,6 @@ export interface CreateSessionRequest {
   intent?: string
   solution_id?: string
   template_id?: string
-  primary_skill_id?: string
 }
 ```
 
@@ -476,7 +470,6 @@ export interface CreateSessionRequest {
 - `tests/host/test_session_index_migration.py`：ALTER 幂等；CREATE TABLE 字段；create 写入互斥校验
 - `tests/host/test_chat_orchestrator_solution.py`：Solution 路径不取 TEMPLATES；`extra_tools` 空集合
 - `tests/host/test_prompt_builder_solution.py`：Solution 路径下 base_prompt / mode.prompt / skills_prompt / memory / cwd / date 仍正确拼接
-- `tests/server/test_create_session_route.py`：互斥校验、`primary_skill_id + solution_id` 互斥、未知 solution_id 4xx、不传任何 ID 创建普通 chat（`solution_id=NULL`）
 - `tests/server/test_resume_session_route.py`：四种持久化状态都能恢复；`template_id=default` 历史 session 不触发 KeyError
 - `tests/server/test_init_failure_cleanup.py`：init/run.sh 失败后 session row / workspace 是否清理（行为以现有清理逻辑为准，测试只断言）
 - `tests/server/test_solutions_route.py`：`GET /api/solutions` 返回有效 Solution 列表
@@ -521,7 +514,6 @@ export interface CreateSessionRequest {
 - `web/apps/web/src/components/chat/ChatInput.tsx`（或对应判断处）：`solution_id === "skill_editor" || template_id === "skill_editor"`
 
 **修改（文档）**：
-- 项目根 `CLAUDE.md`：在"关键约定"块中加入"`SessionTemplate` 已废弃，仅保留 `vibe_coding` / `ship_attack`；禁止再新增 `SessionTemplate`，新顶层包必须以 Solution 形态实现"
 - 项目根 `AGENTS.md`：同上
 - `docs/specs/260506-solution-architecture/{requirements,design,tasks,review}.md`：本期产出
 
@@ -536,13 +528,11 @@ export interface CreateSessionRequest {
 | `init/run.sh` 不限网，可能出意外 | 当前 Solution 全部内置且开发者可信；下一版引入沙盒前先靠 review 把关 |
 | Jinja2 StrictUndefined 在匿名用户场景炸 | `user` 对象始终注入完整结构（`{email: "", name: ""}`），不缺 key |
 | 互斥约束被内部调用绕过 | server / Engine / SessionManager / SessionIndex 四层防御 |
-| 前端 Launcher 同时展示两类卡片让用户混淆 | 视觉分组 + legacy 弱化提示；后续 vibe_coding / ship_attack 完成 Solution 化后此组消失 |
 
 ## 8. 不在本期实施
 
 - `BLADE_SOLUTION_PATHS` 外部源目录注入
 - Solution Registry 远程下载 / 签名 / `.blade_sol.zip` 打包
-- vibe_coding / ship_attack 的 Solution 化迁移
 - `allow_skill_search` 字段
 - Solution 整目录镜像快照到 `.blade/solution/`
 - 多 Solution 切换 UI

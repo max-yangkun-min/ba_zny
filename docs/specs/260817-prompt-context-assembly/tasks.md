@@ -133,7 +133,7 @@
 - [ ] 10. 兼容验证、清理与全量回归
   - **主要文件**: `host/orchestrator/{prompt.py,replay.py,whatif_rerun.py}`, 冻结 fixture, `docs/specs/260524-agents-md-injection/*`, `docs/specs/260506-solution-architecture/*`, `docs/manual-test-plan.md`
   - **做什么**:
-    - **冻结迁移前会话 fixture**（DB + JSONL）作为发版门禁：general chat、遗留 `ship_attack` SessionTemplate、builtin/hub/session-snapshot 三种 Solution 来源、虚拟 setup snapshot、已压缩历史、rewind 后的分支、`message=None` fork 续跑。每个通过真实 `SessionManager` 打开并继续一轮，断言旧条目逐字节不变。
+    - **冻结迁移前会话 fixture**（DB + JSONL）作为发版门禁：general chat、builtin/hub/session-snapshot 三种 Solution 来源、虚拟 setup snapshot、已压缩历史、rewind 后的分支、`message=None` fork 续跑。每个通过真实 `SessionManager` 打开并继续一轮，断言旧条目逐字节不变。
     - Replay 确认不复制 `kind: context`，转自主后第一次请求发布 baseline。
     - Rewind 后按 branch tip 和权威文件系统重投影。
     - 删除旧 AGENTS.md system wrapper、固定 `_join_parts()` 和已迁移的动态 system 段；保留必要兼容导出后在单独提交移除。

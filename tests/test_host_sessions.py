@@ -68,8 +68,6 @@ def _make_engine(tmp_path: Path) -> Engine:
     )
 
 
-
-
 def test_engine_create_session_persists_enable_thinking(tmp_path: Path) -> None:
     engine = _make_engine(tmp_path)
 
@@ -615,7 +613,7 @@ def test_engine_create_session_rejects_solution_and_non_default_template(
         engine.create_session(
             "skill editor",
             solution_id=TemplateId.SKILL_EDITOR.value,
-            template_id=TemplateId.SHIP_ATTACK,
+            template_id=TemplateId.SKILL_EDITOR,
         )
 
 
@@ -1593,94 +1591,8 @@ def test_normalize_template_prefix_only_trims_values() -> None:
     assert normalize_template_prefix("") is None
 
 
-# ---------------------------------------------------------------------------
-# ship-attack v2：bound_skill_id 字段与 bind_skill_once 原子 UPDATE
-# ---------------------------------------------------------------------------
 
 
-def test_session_index_adds_bound_skill_id_column_on_old_schema(tmp_path: Path) -> None:
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    db_path = workspace / ".sessions.db"
-
-    conn = sqlite3.connect(str(db_path))
-    conn.execute(
-        """
-        CREATE TABLE sessions (
-            id TEXT PRIMARY KEY,
-            intent TEXT NOT NULL,
-            status TEXT NOT NULL DEFAULT 'created',
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            plan_summary TEXT
-        )
-        """
-    )
-    conn.execute(
-        "INSERT INTO sessions (id, intent, status, created_at, updated_at, plan_summary) "
-        "VALUES (?, ?, ?, ?, ?, ?)",
-        (
-            "legacy-session",
-            "legacy",
-            "created",
-            "2026-04-05T00:00:00+00:00",
-            "2026-04-05T00:00:00+00:00",
-            None,
-        ),
-    )
-    conn.commit()
-    conn.close()
-
-    index = SessionIndex(workspace)
-    raw = sqlite3.connect(str(db_path))
-    cols = {row[1] for row in raw.execute("PRAGMA table_info(sessions)").fetchall()}
-    raw.close()
-    assert "bound_skill_id" in cols
-
-    legacy = index.get("legacy-session")
-    assert legacy is not None
-    assert legacy.bound_skill_id is None
-
-
-def test_session_index_bind_skill_once_is_atomic_and_idempotent(tmp_path: Path) -> None:
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    index = SessionIndex(workspace)
-
-    index.create("s1", "placeholder intent", user_id="u1")
-    assert index.get("s1").bound_skill_id is None
-
-    first = index.bind_skill_once("s1", "skill-a", intent="Skill A 显示名")
-    assert first is True
-    fetched = index.get("s1")
-    assert fetched.bound_skill_id == "skill-a"
-    assert fetched.intent == "Skill A 显示名"
-
-    # 二次调用不同 skill_id：被 WHERE bound_skill_id IS NULL 过滤，返回 False 不覆盖
-    second = index.bind_skill_once("s1", "skill-b", intent="Skill B 显示名")
-    assert second is False
-    fetched2 = index.get("s1")
-    assert fetched2.bound_skill_id == "skill-a"
-    assert fetched2.intent == "Skill A 显示名"
-
-
-def test_session_index_create_default_leaves_bound_skill_id_null(
-    tmp_path: Path,
-) -> None:
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    index = SessionIndex(workspace)
-
-    info = index.create("s1", "intent", user_id="u1")
-    assert info.bound_skill_id is None
-    fetched = index.get("s1")
-    assert fetched is not None
-    assert fetched.bound_skill_id is None
-
-
-# ---------------------------------------------------------------------------
-# Engine.set_bound_skill：写 snapshot + 原子 UPDATE + 幂等
-# ---------------------------------------------------------------------------
 
 
 def _write_demo_skill(
@@ -1730,21 +1642,6 @@ def _build_engine(tmp_path: Path) -> tuple[object, Path]:
         llm_client=_StubLLM(),
     )
     return engine, workspace
-
-
-def test_engine_create_session_without_primary_skill_writes_no_snapshot(
-    tmp_path: Path,
-) -> None:
-    engine, workspace = _build_engine(tmp_path)
-
-    session_id = engine.create_session("intent", user_id="u1")
-
-    info = engine.get_session(session_id)
-    assert info is not None
-    assert info.primary_skill_id is None
-    assert info.bound_skill_id is None
-    snapshot_path = workspace / session_id / ".blade" / "primary-skill.json"
-    assert not snapshot_path.exists()
 
 
 def test_engine_default_session_uses_general_chat_solution(tmp_path: Path) -> None:
@@ -1799,175 +1696,6 @@ def test_engine_default_template_alias_uses_general_chat_solution(
     assert info.solution_id == "general_chat"
     assert info.biz_role_id == "default"
     assert info.template_id is None
-
-
-def test_session_index_create_primary_skill_uses_general_chat_solution(
-    tmp_path: Path,
-) -> None:
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    index = SessionIndex(workspace)
-
-    created = index.create("primary-session", "intent", primary_skill_id="demo/skill")
-
-    assert created.solution_id == "general_chat"
-    assert created.biz_role_id == "default"
-    assert created.template_id is None
-    assert created.primary_skill_id == "demo/skill"
-
-
-def test_engine_set_bound_skill_writes_snapshot_and_updates_intent(
-    tmp_path: Path,
-) -> None:
-    engine, workspace = _build_engine(tmp_path)
-
-    session_id = engine.create_session("placeholder", user_id="u1")
-    _write_demo_skill(engine.session_manager.sandbox_skill_root(session_id))
-    assert engine.set_bound_skill(session_id, "demo/skill") is True
-
-    info = engine.get_session(session_id)
-    assert info.bound_skill_id == "demo/skill"
-    assert info.intent == "demo/skill"  # display_name or skill_id
-
-    snapshot_path = workspace / session_id / ".blade" / "primary-skill.json"
-    assert snapshot_path.is_file()
-    import json as _json
-
-    snapshot = _json.loads(snapshot_path.read_text(encoding="utf-8"))
-    assert snapshot["skill_id"] == "demo/skill"
-    assert [stage["id"] for stage in snapshot["stages"]] == ["planning"]
-
-
-def test_engine_set_bound_skill_stores_canonical_id(tmp_path: Path) -> None:
-    """bound_skill_id 必须写入 SkillRegistry 解析后的 canonical skill id。"""
-    engine, _workspace = _build_engine(tmp_path)
-    session_id = engine.create_session("placeholder", user_id="u1")
-    _write_demo_skill(engine.session_manager.sandbox_skill_root(session_id))
-
-    assert engine.set_bound_skill(session_id, "demo/skill") is True
-    info = engine.get_session(session_id)
-    assert info.bound_skill_id == "demo/skill", (
-        f"DB 里必须是 canonical 'demo/skill'，实际 {info.bound_skill_id!r}"
-    )
-
-
-def test_engine_set_bound_skill_is_idempotent(tmp_path: Path) -> None:
-    engine, _workspace = _build_engine(tmp_path)
-
-    session_id = engine.create_session("placeholder", user_id="u1")
-    _write_demo_skill(engine.session_manager.sandbox_skill_root(session_id))
-    assert engine.set_bound_skill(session_id, "demo/skill") is True
-
-    # 二次调：已绑定分支返回 False，不覆盖 intent 和 bound_skill_id
-    # 即便传入一个不存在的 skill_id，也会在"已绑定"分支先返回而不触发 skill 查找
-    assert engine.set_bound_skill(session_id, "does/not-exist") is False
-
-    info = engine.get_session(session_id)
-    assert info.bound_skill_id == "demo/skill"
-    assert info.intent == "demo/skill"
-
-
-def test_engine_set_bound_skill_raises_for_unknown_skill(tmp_path: Path) -> None:
-    import pytest
-
-    engine, _workspace = _build_engine(tmp_path)
-    session_id = engine.create_session("placeholder", user_id="u1")
-    _write_demo_skill(engine.session_manager.sandbox_skill_root(session_id))
-    with pytest.raises(ValueError, match="not found"):
-        engine.set_bound_skill(session_id, "does/not-exist")
-
-
-def test_engine_set_bound_skill_rolls_back_db_when_snapshot_write_fails(
-    tmp_path: Path,
-) -> None:
-    """Winner 场景：DB 原子 UPDATE 成功后，若 primary-skill.json 落盘失败，
-    DB 应该原子回滚（bound_skill_id 归 NULL、intent 恢复）；否则 ship-attack
-    页面会读不到 snapshot 骨架但 DB 又显示已绑定，陷入半完成状态。
-    """
-    import pytest
-
-    engine, workspace = _build_engine(tmp_path)
-    session_id = engine.create_session("placeholder", user_id="u1")
-    _write_demo_skill(engine.session_manager.sandbox_skill_root(session_id))
-
-    # 让 write_primary_skill_snapshot 抛错，模拟磁盘故障
-    def _write_fail(*_args, **_kwargs) -> None:
-        raise OSError("disk full")
-
-    engine._session_manager.write_primary_skill_snapshot = _write_fail  # type: ignore[method-assign]
-
-    with pytest.raises(OSError, match="disk full"):
-        engine.set_bound_skill(session_id, "demo/skill")
-
-    # 关键断言：DB 没有残留"已绑定"，intent 回到原值，primary-skill.json 也不存在
-    info = engine.get_session(session_id)
-    assert info.bound_skill_id is None
-    assert info.intent == "placeholder"
-    snapshot_path = workspace / session_id / ".blade" / "primary-skill.json"
-    assert not snapshot_path.exists()
-
-
-
-
-
-
-def test_engine_set_bound_skill_loser_does_not_delete_winner_snapshot(
-    tmp_path: Path,
-) -> None:
-    """并发竞态：本调用 info 读到 None 但 UPDATE 阶段被对手抢先（WHERE 不命中）。
-    这种情况下本调用不得触碰 primary-skill.json 最终路径——否则会删掉赢方的落盘。
-    """
-    engine, workspace = _build_engine(tmp_path)
-
-    # 场景准备：为同一 session 手动模拟"本调用已经过 info 检查（看到 None），
-    # 然后在 bind_skill_once 调用的瞬间被另一个并发 winner 先占上"。
-    session_id = engine.create_session("placeholder", user_id="u1")
-    _write_demo_skill(engine.session_manager.sandbox_skill_root(session_id))
-    snapshot_path = workspace / session_id / ".blade" / "primary-skill.json"
-    assert not snapshot_path.exists()
-
-    # monkey-patch bind_skill_once：模拟 UPDATE 恰好被对手抢先的情况
-    # （WHERE bound_skill_id IS NULL 未命中），返回 False。
-    # 同时在调用后主动写一份"赢方 snapshot"到最终路径，模拟 winner 已落盘。
-    import json as _json
-
-    original = engine._session_manager.index.bind_skill_once
-    winner_snapshot_written = {"written": False}
-
-    def _racey_bind_skill_once(session_id: str, skill_id: str, intent: str) -> bool:
-        # 模拟 winner 先写了 DB 和文件（在本 loser 尚未落盘之前）
-        # 这里我们直接改 DB 让 "WHERE bound_skill_id IS NULL" 条件不再成立
-        raw = sqlite3.connect(str(engine._session_manager.index._db_path))
-        raw.execute(
-            "UPDATE sessions SET bound_skill_id=?, intent=? WHERE id=?",
-            ("winner/skill", "winner display", session_id),
-        )
-        raw.commit()
-        raw.close()
-        # 模拟 winner 落盘的文件（代表赢方的真实 snapshot）
-        snapshot_path.parent.mkdir(parents=True, exist_ok=True)
-        snapshot_path.write_text(
-            _json.dumps({"skill_id": "winner/skill", "version": 1}),
-            encoding="utf-8",
-        )
-        winner_snapshot_written["written"] = True
-        # 现在调用真实 bind_skill_once：WHERE 不命中，返回 False
-        return original(session_id=session_id, skill_id=skill_id, intent=intent)
-
-    engine._session_manager.index.bind_skill_once = _racey_bind_skill_once  # type: ignore[method-assign]
-
-    # loser 调用：此时 UPDATE 不命中，应直接返回 False 且不得删除或覆盖 winner 的 snapshot
-    result = engine.set_bound_skill(session_id, "demo/skill")
-
-    assert result is False
-    assert winner_snapshot_written["written"] is True
-    # 关键断言：winner 的 snapshot 文件仍然存在，内容未被 loser 干扰
-    assert snapshot_path.exists(), "loser 不应该删除 winner 的 snapshot 文件"
-    payload = _json.loads(snapshot_path.read_text(encoding="utf-8"))
-    assert payload["skill_id"] == "winner/skill"
-    # DB 里的绑定仍然是 winner 的
-    info = engine.get_session(session_id)
-    assert info.bound_skill_id == "winner/skill"
 
 
 # ---------------------------------------------------------------------------
@@ -2030,38 +1758,6 @@ def test_engine_get_tasks_flattens_plan_yaml_from_history(tmp_path: Path) -> Non
     assert tasks[2]["goal"] == "second"
 
 
-# ---------------------------------------------------------------------------
-# PR3 · _session_to_dict 暴露 bound_skill_id
-# ---------------------------------------------------------------------------
-
-
-def test_session_to_dict_includes_bound_skill_id_field(tmp_path: Path) -> None:
-    """API 序列化包含 bound_skill_id，默认 None；set_bound_skill 后反映新值。
-
-    绕开 FastAPI / UserDB 栈，直接测 `_session_to_dict`——REST 层只做 dict
-    透传，序列化这一环是关键改动点。
-    """
-    from blade_agent.server.routes.sessions import _session_to_dict
-    from blade_agent.host.sessions import TemplateId
-
-    engine, _workspace = _build_engine(tmp_path)
-    session_id = engine.create_session(
-        "intent",
-        user_id="u1",
-        template_id=TemplateId.SHIP_ATTACK,
-    )
-
-    info = engine.get_session(session_id)
-    payload = _session_to_dict(info, viewer_user_id="u1")
-    assert "bound_skill_id" in payload
-    assert payload["bound_skill_id"] is None
-
-    # 绑定后再 dump
-    _write_demo_skill(engine.session_manager.sandbox_skill_root(session_id))
-    assert engine.set_bound_skill(session_id, "demo/skill") is True
-    info2 = engine.get_session(session_id)
-    payload2 = _session_to_dict(info2, viewer_user_id="u1")
-    assert payload2["bound_skill_id"] == "demo/skill"
 
 
 @pytest.fixture(autouse=True)

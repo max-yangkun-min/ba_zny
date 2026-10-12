@@ -175,15 +175,15 @@ function planExit(delay: number): MockEvent {
 }
 
 const PLAN_YAML = [
-  "title: 敌方舰队多轴打击方案",
-  "objective: 制定针对敌方舰队的多轴饱和打击方案",
+  "title: 季度销售改进方案",
+  "objective: 制定本季度销售分析与改进方案",
   "steps:",
-  "  - label: 第一阶段：态势感知与威胁评估",
-  "    skill: 航母编队多轴反舰饱和打击",
-  "  - label: 第二阶段：弱点分析与目标优先级",
-  "    skill: 敌弱点要害分析",
-  "  - label: 第三阶段：火力打击规划",
-  "    skill: 火力支援计划",
+  "  - label: 第一阶段：销售数据收集与评估",
+  "    skill: 销售数据分析",
+  "  - label: 第二阶段：渠道分析与改进优先级",
+  "    skill: 渠道问题分析",
+  "  - label: 第三阶段：销售改进规划",
+  "    skill: 销售改进计划",
 ].join("\n")
 
 /**
@@ -200,51 +200,51 @@ const scenarioPlanToExec: MockScenarioDefinition = {
   group: "comprehensive",
   events: [
     // ── 第一轮：用户提问，进入规划模式 ──
-    user(0, "帮我制定一个打击敌方舰队的多轴打击方案"),
+    user(0, "帮我制定一个本季度销售分析与改进方案"),
     planEnter(80),
     start(160),
 
     // 搜索技能
-    delta(240, "我来帮你制定打击方案。先搜索相关技能。"),
-    tool(360, "p_search", 0, "search_skills", { query: "航母编队 反舰 打击" }),
+    delta(240, "我来帮你制定销售改进方案。先搜索相关技能。"),
+    tool(360, "p_search", 0, "search_skills", { query: "季度 销售 分析" }),
     done(460, {
-      content: "我来帮你制定打击方案。先搜索相关技能。",
-      toolCalls: [toolCall("p_search", "search_skills", { query: "航母编队 反舰 打击" })],
+      content: "我来帮你制定销售改进方案。先搜索相关技能。",
+      toolCalls: [toolCall("p_search", "search_skills", { query: "季度 销售 分析" })],
     }),
     result(
       560,
       "p_search",
       "search_skills",
       json([
-        { name: "航母编队多轴反舰饱和打击", description: "模拟航母编队对敌水面舰艇编队实施多方向同时到达饱和打击" },
-        { name: "敌弱点要害分析", description: "分析敌方编队结构性和能力性弱点" },
-        { name: "火力支援计划", description: "制定火力支援计划" },
+        { name: "销售数据分析", description: "分析季度销售数据和各渠道表现" },
+        { name: "渠道问题分析", description: "分析渠道结构和转化率问题" },
+        { name: "销售改进计划", description: "制定销售改进计划" },
       ]),
     ),
 
     // 读取技能内容
     delta(660, "找到 3 个相关技能，读取详细内容。"),
-    tool(760, "p_get_1", 0, "get_skill_content", { skill_name: "航母编队多轴反舰饱和打击" }),
-    tool(820, "p_get_2", 1, "get_skill_content", { skill_name: "敌弱点要害分析" }),
-    tool(880, "p_get_3", 2, "get_skill_content", { skill_name: "火力支援计划" }),
+    tool(760, "p_get_1", 0, "get_skill_content", { skill_name: "销售数据分析" }),
+    tool(820, "p_get_2", 1, "get_skill_content", { skill_name: "渠道问题分析" }),
+    tool(880, "p_get_3", 2, "get_skill_content", { skill_name: "销售改进计划" }),
     done(960, {
       content: "找到 3 个相关技能，读取详细内容。",
       toolCalls: [
-        toolCall("p_get_1", "get_skill_content", { skill_name: "航母编队多轴反舰饱和打击" }),
-        toolCall("p_get_2", "get_skill_content", { skill_name: "敌弱点要害分析" }),
-        toolCall("p_get_3", "get_skill_content", { skill_name: "火力支援计划" }),
+        toolCall("p_get_1", "get_skill_content", { skill_name: "销售数据分析" }),
+        toolCall("p_get_2", "get_skill_content", { skill_name: "渠道问题分析" }),
+        toolCall("p_get_3", "get_skill_content", { skill_name: "销售改进计划" }),
       ],
     }),
-    result(1060, "p_get_1", "get_skill_content", json({ name: "航母编队多轴反舰饱和打击", content: "# 航母编队多轴反舰饱和打击\n\n9个步骤形成严格的计算链" })),
-    result(1120, "p_get_2", "get_skill_content", json({ name: "敌弱点要害分析", content: "# 敌弱点要害分析\n\n1. 结构性弱点\n2. 能力性弱点\n3. 打击优先级" })),
-    result(1180, "p_get_3", "get_skill_content", json({ name: "火力支援计划", content: "# 火力支援计划\n\n1. 目标清单\n2. 武器-目标分配\n3. 时间窗口" })),
+    result(1060, "p_get_1", "get_skill_content", json({ name: "销售数据分析", content: "# 销售数据分析\n\n9个步骤形成严格的计算链" })),
+    result(1120, "p_get_2", "get_skill_content", json({ name: "渠道问题分析", content: "# 渠道问题分析\n\n1. 渠道结构问题\n2. 转化率问题\n3. 改进优先级" })),
+    result(1180, "p_get_3", "get_skill_content", json({ name: "销售改进计划", content: "# 销售改进计划\n\n1. 目标清单\n2. 渠道-预算分配\n3. 时间窗口" })),
 
     // 写入计划 + 退出规划
-    delta(1280, "基于技能分析，已制定打击方案计划。"),
+    delta(1280, "基于技能分析，已制定销售改进方案计划。"),
     tool(1380, "p_write", 0, "Write", { file_path: "PLAN.yaml", content: PLAN_YAML }),
     tool(1440, "p_exit", 1, "ExitPlanMode", {}),
     done(1540, {
-      content: "基于技能分析，已制定打击方案计划。",
+      content: "基于技能分析，已制定销售改进方案计划。",
       toolCalls: [
         toolCall("p_write", "Write", { file_path: "PLAN.yaml", content: PLAN_YAML }),
         toolCall("p_exit", "ExitPlanMode", {}),
@@ -260,50 +260,50 @@ const scenarioPlanToExec: MockScenarioDefinition = {
     start(2300),
 
     // 主智能体说明
-    delta(2400, "开始执行打击方案。我会派子智能体完成第一阶段。"),
+    delta(2400, "开始执行销售改进方案。我会派子智能体完成第一阶段。"),
     tool(2520, "e_agent_root", 0, "Agent", {
-      prompt: "执行第一阶段：态势感知与威胁评估",
-      description: "第一阶段：态势感知与威胁评估",
+      prompt: "执行第一阶段：销售数据收集与评估",
+      description: "第一阶段：销售数据收集与评估",
     }),
     done(2620, {
-      content: "开始执行打击方案。我会派子智能体完成第一阶段。",
-      toolCalls: [toolCall("e_agent_root", "Agent", { prompt: "执行第一阶段", description: "第一阶段：态势感知与威胁评估" })],
+      content: "开始执行销售改进方案。我会派子智能体完成第一阶段。",
+      toolCalls: [toolCall("e_agent_root", "Agent", { prompt: "执行第一阶段", description: "第一阶段：销售数据收集与评估" })],
     }),
 
     // 子智能体启动
-    agentStart(2720, "exec-loop", "e_agent_root", "第一阶段：态势感知与威胁评估"),
+    agentStart(2720, "exec-loop", "e_agent_root", "第一阶段：销售数据收集与评估"),
 
     // 子智能体内部：run_skill_tool
-    delta(2840, "开始获取战场态势数据。", "exec-loop"),
-    tool(2940, "e_run_1", 0, "run_skill_tool", { tool_name: "collect_battlefield_data", display_name: "采集战场态势数据", args: { area: "东海" } }, "exec-loop"),
-    done(3040, { loopName: "exec-loop", content: "开始获取战场态势数据。", toolCalls: [toolCall("e_run_1", "run_skill_tool", { tool_name: "collect_battlefield_data", display_name: "采集战场态势数据" })] }),
-    result(3140, "e_run_1", "run_skill_tool", json({ result: "态势数据已采集" }), "exec-loop"),
+    delta(2840, "开始获取季度销售数据。", "exec-loop"),
+    tool(2940, "e_run_1", 0, "run_skill_tool", { tool_name: "collect_sales_data", display_name: "采集季度销售数据", args: { area: "华东" } }, "exec-loop"),
+    done(3040, { loopName: "exec-loop", content: "开始获取季度销售数据。", toolCalls: [toolCall("e_run_1", "run_skill_tool", { tool_name: "collect_sales_data", display_name: "采集季度销售数据" })] }),
+    result(3140, "e_run_1", "run_skill_tool", json({ result: "销售数据已采集" }), "exec-loop"),
 
     // 子智能体内部：Bash
-    delta(3240, "生成威胁评估报表。", "exec-loop"),
-    tool(3340, "e_bash_1", 0, "Bash", { command: "python3 threat_eval.py --area east-sea", description: "运行威胁评估脚本" }, "exec-loop"),
-    done(3440, { loopName: "exec-loop", content: "生成威胁评估报表。", toolCalls: [toolCall("e_bash_1", "Bash", { command: "python3 threat_eval.py", description: "运行威胁评估脚本" })] }),
-    result(3540, "e_bash_1", "Bash", json({ exit_code: 0, output: "威胁评估完成，已生成报表" }), "exec-loop"),
+    delta(3240, "生成销售评估报表。", "exec-loop"),
+    tool(3340, "e_bash_1", 0, "Bash", { command: "python3 sales_eval.py --region east", description: "运行销售评估脚本" }, "exec-loop"),
+    done(3440, { loopName: "exec-loop", content: "生成销售评估报表。", toolCalls: [toolCall("e_bash_1", "Bash", { command: "python3 sales_eval.py --region east", description: "运行销售评估脚本" })] }),
+    result(3540, "e_bash_1", "Bash", json({ exit_code: 0, output: "销售评估完成，已生成报表" }), "exec-loop"),
 
     // 子智能体内部：run_skill_tool + Write
-    delta(3640, "生成态势图并写入报告。", "exec-loop"),
-    tool(3740, "e_run_2", 0, "run_skill_tool", { tool_name: "generate_situation_map", display_name: "生成态势图", args: { data: "east-sea" } }, "exec-loop"),
-    tool(3800, "e_write_1", 1, "Write", { file_path: "态势评估报告.md", content: "# 态势评估报告" }, "exec-loop"),
-    done(3900, { loopName: "exec-loop", content: "生成态势图并写入报告。", toolCalls: [toolCall("e_run_2", "run_skill_tool", { tool_name: "generate_situation_map", display_name: "生成态势图" }), toolCall("e_write_1", "Write", { file_path: "态势评估报告.md" })] }),
-    result(4000, "e_run_2", "run_skill_tool", json({ output_file: "态势图.png" }), "exec-loop"),
-    result(4060, "e_write_1", "Write", "态势评估报告.md", "exec-loop"),
+    delta(3640, "生成销售趋势图并写入报告。", "exec-loop"),
+    tool(3740, "e_run_2", 0, "run_skill_tool", { tool_name: "generate_sales_chart", display_name: "生成销售趋势图", args: { data: "east-sea" } }, "exec-loop"),
+    tool(3800, "e_write_1", 1, "Write", { file_path: "销售评估报告.md", content: "# 销售评估报告" }, "exec-loop"),
+    done(3900, { loopName: "exec-loop", content: "生成销售趋势图并写入报告。", toolCalls: [toolCall("e_run_2", "run_skill_tool", { tool_name: "generate_sales_chart", display_name: "生成销售趋势图" }), toolCall("e_write_1", "Write", { file_path: "销售评估报告.md" })] }),
+    result(4000, "e_run_2", "run_skill_tool", json({ output_file: "销售趋势图.png" }), "exec-loop"),
+    result(4060, "e_write_1", "Write", "销售评估报告.md", "exec-loop"),
 
     // 子智能体完成
     delta(4160, "第一阶段完成。", "exec-loop"),
-    tool(4260, "e_finish", 0, "FinishTask", { title: "态势评估已完成" }, "exec-loop"),
-    done(4360, { loopName: "exec-loop", content: "第一阶段完成。", toolCalls: [toolCall("e_finish", "FinishTask", { title: "态势评估已完成" })] }),
+    tool(4260, "e_finish", 0, "FinishTask", { title: "销售评估已完成" }, "exec-loop"),
+    done(4360, { loopName: "exec-loop", content: "第一阶段完成。", toolCalls: [toolCall("e_finish", "FinishTask", { title: "销售评估已完成" })] }),
     result(4460, "e_finish", "FinishTask", "ok", "exec-loop"),
     agentEnd(4560, "exec-loop", true),
-    result(4660, "e_agent_root", "Agent", "第一阶段执行完成，态势评估报告已生成。"),
+    result(4660, "e_agent_root", "Agent", "第一阶段执行完成，销售评估报告已生成。"),
 
     // 主智能体总结
-    delta(4760, "第一阶段已完成。态势评估报告显示：\n\n1. 敌方舰队在东海海域部署了两个航母战斗群\n2. 主要威胁来自反舰导弹覆盖区域\n3. 建议从西南和东北两个方向同时发起打击\n\n下一步将进入第二阶段：弱点分析与目标优先级排序。"),
-    done(4960, { content: "第一阶段已完成。态势评估报告显示：\n\n1. 敌方舰队在东海海域部署了两个航母战斗群\n2. 主要威胁来自反舰导弹覆盖区域\n3. 建议从西南和东北两个方向同时发起打击\n\n下一步将进入第二阶段：弱点分析与目标优先级排序。" }),
+    delta(4760, "第一阶段已完成。销售评估报告显示：\n\n1. 华东区域销售覆盖了两个主要渠道\n2. 主要问题来自线上渠道的转化率下降\n3. 建议同时优化线上渠道和华南区域的销售策略\n\n下一步将进入第二阶段：渠道分析与改进优先级排序。"),
+    done(4960, { content: "第一阶段已完成。销售评估报告显示：\n\n1. 华东区域销售覆盖了两个主要渠道\n2. 主要问题来自线上渠道的转化率下降\n3. 建议同时优化线上渠道和华南区域的销售策略\n\n下一步将进入第二阶段：渠道分析与改进优先级排序。" }),
     stop(5060),
   ],
 }

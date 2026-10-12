@@ -17,9 +17,7 @@ from ._engine_helpers import (
     short_session_id,
     write_session_skill_sources_manifest,
 )
-from ._engine_bound_skill import ensure_primary_skill_ready
-from .sessions import ModeId, TEMPLATES, TemplateId
-from .solutions.constants import GENERAL_CHAT_SOLUTION_ID
+from .sessions import ModeId, TemplateId
 from .solutions import (
     BuiltinSolutionRef,
     builtin_solution_skill_generation,
@@ -113,7 +111,6 @@ class EngineSessionCreateMixin:
         solution_ref: SolutionRef | None = None,
         solution_id: str | None = None,
         biz_role_id: str | None = None,
-        primary_skill_id: str | None = None,
         memory_enabled: bool = True,
         is_headless: bool = False,
         session_env: dict[str, str] | None = None,
@@ -221,7 +218,6 @@ class EngineSessionCreateMixin:
         if isinstance(
             solution_input, (CreateWithSolutionPackage, CreateFromSessionSnapshot)
         ):
-            template = None
             solution = solution_input.solution
             solution_identity = solution_input.solution_identity
         elif isinstance(solution_input, CreateWithLatestSolution):
@@ -241,7 +237,6 @@ class EngineSessionCreateMixin:
             solution_identity = SessionSolutionIdentity.from_source_ref(
                 solution_input.solution_ref
             )
-            template = None
             persist_session_solution = not is_builtin_solution
         else:
             solution_registry = self.reload_solution_registry()
@@ -250,10 +245,6 @@ class EngineSessionCreateMixin:
                 template_id=template_id_value,
                 solution_ids=solution_registry.ids(),
             )
-            if resolved_top_level.kind == "template":
-                template = TEMPLATES[TemplateId(resolved_top_level.id)]
-            else:
-                template = None
             solution = (
                 solution_registry.get(resolved_top_level.id)
                 if resolved_top_level.kind == "solution"
@@ -272,28 +263,7 @@ class EngineSessionCreateMixin:
                 resolved_biz_role_id = self._resolve_solution_biz_role(
                     solution, biz_role_id
                 )
-            if (
-                solution is not None
-                and solution.id != GENERAL_CHAT_SOLUTION_ID
-                and primary_skill_id is not None
-            ):
-                raise ValueError(
-                    "solution_id 和 primary_skill_id 不能同时填写"
-                )
             # Validate against the existing builtin catalog or the user's installed Hub skill.
-            if primary_skill_id is not None and not any(
-                primary_skill_id in meta.aliases() for meta in self._builtin_skills
-            ):
-                if registry_token is None and user_id:
-                    token_resolver = getattr(self, "_solution_import_token_resolver", None)
-                    if callable(token_resolver):
-                        registry_token = token_resolver(user_id)
-                installed = self._skill_registry.list_installed_skills(
-                    registry_token, require_success=True
-                )
-                installed_ids = {item.get("id") or item.get("name") for item in installed}
-                if primary_skill_id not in installed_ids:
-                    raise ValueError(f"找不到已安装的主技能 {primary_skill_id!r}")
             if materialize_workspace and user_id:
                 # Select the authoritative home before SessionManager can
                 # materialize any workspace. Keep this inside the staged
@@ -323,8 +293,7 @@ class EngineSessionCreateMixin:
                         enable_thinking=enable_thinking,
                         solution_identity=solution_identity,
                         biz_role_id=resolved_biz_role_id,
-                        template_id=template.id.value if template is not None else None,
-                        primary_skill_id=primary_skill_id,
+                        template_id=None,
                         memory_enabled=memory_enabled,
                         is_headless=is_headless,
                         session_env=session_env,
@@ -459,20 +428,6 @@ class EngineSessionCreateMixin:
                         solution,
                         resolved_biz_role_id,
                     )
-            if template is not None and template.init_session is not None:
-                template.init_session(user_workspace)
-            if template is not None:
-                self._sync_template_skills(skill_root, template.skill_ids)
-            if primary_skill_id is not None:
-                ensure_primary_skill_ready(
-                    session_id=session_id,
-                    primary_skill_id=primary_skill_id,
-                    user_workspace=user_workspace,
-                    session_manager=self._session_manager,
-                    skill_registry=self._skill_registry,
-                    builtin_skills=tuple(self._builtin_skills),
-                    registry_token=registry_token,
-                )
             if persist_session_solution and solution is not None:
                 self._persist_session_solution(
                     session_id,
@@ -489,9 +444,7 @@ class EngineSessionCreateMixin:
             default_mode = (
                 ModeId(str(solution_initial_mode))
                 if solution_initial_mode
-                else (
-                    template.default_mode if template is not None else ModeId.EXECUTING
-                )
+                else ModeId.EXECUTING
             )
             if default_mode != ModeId.EXECUTING:
                 history.append(

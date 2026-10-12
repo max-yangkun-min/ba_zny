@@ -103,7 +103,7 @@ builtin/clis/blade-cli (Go CLI，编译进沙盒镜像，智能体在沙盒里�
 - **`host/src/blade_agent/host/tool_host/` 下禁止直接 IO 和进程调用**：不要 `import subprocess`、内建 `open()`、`Path.read_*/write_*`、`asyncio.create_subprocess_*`。路径解析用 `host/src/blade_agent/host/paths.py` 的 `resolve_tool_path()`，文件读写用 `ctx.runtime.file_system`，命令执行用 `ctx.runtime.command_runner`。注意这是**分层约束不是路径白名单**——智能体的运行时路径限制已在 #1446 取消，它可以访问进程权限范围内的任意绝对路径。`_document_readers.py` 因调用 LibreOffice/antiword 是临时例外。
 - **「调试日志」（`/debug/:sessionId`）是内部工具**，相关 REST client 和 schema 必须留在 `web/apps/web/src/` 内，禁止进 `web/packages/` 下的 SDK 包（`agent-client` / `agent-react`），否则会泄露给第三方接入方。后端 endpoint 也不对外宣传。
 - **`/plan-dev` 和 `/chat-dev` 是独立开发调试页，不要删**。它们看起来像废弃页面，实际是迭代和 debug 用的。
-- **`SessionTemplate` 已废弃**，只保留 `ship_attack`，禁止再往注册表加条目。新顶层包一律用 Solution 形态实现（见 `host/src/blade_agent/host/solutions/` 与 `docs/specs/260506-solution-architecture/`）。
+- **旧会话模板已退役**，禁止再往注册表加条目。新顶层包一律用 Solution 形态实现（见 `host/src/blade_agent/host/solutions/` 与 `docs/specs/260506-solution-architecture/`）。
 - **LLM 工具参数里的长度限制写"词数"不写"字数"**。模型通过 tokenizer 理解文本，没有字数概念。写"5 词以内"，不写"10 字以内"。
 - **术语**：`rewind` 是历史回溯/检查点恢复，`replay` 是按历史会话回放，两者不是一个功能。
 - **正式镜像会把 Python 源码编译成原生扩展**。`core/src`、`host/src`、`server/src` 的常规模块都会编译；依赖源码路径、AST 或子进程复制的文件由 `scripts/build_native_extensions.py` 显式保留——不要在这些保留文件里放核心算法或密钥。

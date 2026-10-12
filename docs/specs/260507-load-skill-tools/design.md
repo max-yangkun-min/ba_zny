@@ -303,7 +303,6 @@ current_tool_specs = (
 | 文件 | 变更 | 说明 |
 |------|------|------|
 | `tests/test_skill_tool_provider_errors.py` | 修改 | 覆盖 `LoadSkillTools` 的错误、loop 隔离与 legacy gate |
-| `tests/test_skill_binding.py` | 修改 | 覆盖动态 skill tool 的 first-use 绑定语义 |
 | `tests/test_tool_registry.py` | 修改/新增 | 覆盖动态 registry 的合并、冲突与解析 |
 | `tests/test_core_loop.py` | 修改/新增 | 覆盖 loop 每轮动态刷新 tools 的行为 |
 | `tests/compaction/test_archive.py` | 修改/新增 | 覆盖动态 skill tool 的归档识别 |
@@ -394,7 +393,6 @@ current_tool_specs = (
 2. `LoadSkillTools` 能按全部 / 子集成功加载工具
 3. 名称冲突时整体失败，不发生部分注册
 4. 父 loop 与 fork loop 的动态加载相互隔离
-5. 动态 skill tool 首次成功执行时触发绑定；参数校验失败不触发绑定
 6. `RunSkillTool` 兼容路径仍保留原 gate
 
 ### 集成测试

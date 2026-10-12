@@ -16,13 +16,11 @@
 - 完成 Solution 概念建模、目录结构、`solution.yaml` manifest、Jinja2 系统提示词渲染
 - DB 仅 `ALTER TABLE sessions ADD COLUMN solution_id TEXT`，不回填、不双写
 - 完整迁移到 Solution 形态的内置项：`default`（默认入口，无需手动选择即直达）、`skill_editor`
-- `vibe_coding`、`ship_attack` 维持现状，继续以 `SessionTemplate` 存在
 - 前端引入 `layout_type` 概念与 `/sol/<id>/sess/<id>` 路由；首期实现 `skill-editor` 与 `default` 两个 layout
 - Launcher 同时展示 Solution 卡片与现有 SessionTemplate 卡片
 
 **非目标（本 PR 不做）：**
 - Solution Registry 远程下载、签名、版本管理、`.blade_sol.zip` 打包
-- vibe-coding-editor / ship-attack 的 Solution 化迁移
 - `SessionTemplate` 删除与数据库 `template_id` 列的清理
 - `BLADE_SOLUTION_PATHS` 等外部源目录注入（Solution 全部内置在 blade-agent 仓库）
 - Skill `scope` 字段、私有命名空间、ID 冲突校验等隔离机制（参见决策 D-07）
@@ -32,7 +30,6 @@
 
 > 编号化的关键决策，便于在 design.md / tasks.md / Codex 审查中引用。
 
-- **D-01 并存而非替换**：`Solution` 与 `SessionTemplate` 在代码层面并存。`SessionTemplate` 标记为 deprecated；SKILL_EDITOR 在本期被 Solution 实现替代后从 `SessionTemplate` 注册表中移除；DEFAULT 继续作为普通 chat 的兼容模板概念，不注册为 Solution；VIBE_CODING、SHIP_ATTACK 保留。禁止再向 `SessionTemplate` 注册表新增条目。
 - **D-02 不可切换**：session 与 `solution_id`（或 `template_id`）一对一绑定，两者互斥；session 创建后不可修改。无 `solution_id` 也无 `template_id` 的 session 表示普通默认 chat。
 - **D-03 默认入口**：默认入口承担"原裸会话默认体验"，不绑定 Solution，以保留 SearchSkills、auto-search、全局 skill 快照同步和 resync 能力。用户不指定 Solution 时，后端创建普通 chat。
 - **D-04 Jinja2 系统提示词**：`AGENTS.md.j2` 是可选文件；存在时在 Solution 注册时**编译一次**，运行期每次构建 LLM 上下文用当前变量 `render()`（缓存编译产物，不缓存渲染结果，因为 mode/current_date/session/user 等变量会变）；不存在时按空模板处理。失败直接报错并暴露到前端，无静默回退。仅 Solution 路径走 Jinja2；SessionTemplate 路径继续用现有字符串拼接。`{% include %}` 通过空 `BaseLoader` 实现禁用。
@@ -43,8 +40,6 @@
 - **D-08a v3 角色技能引用**：`docs/specs/260526-solution-role-manifest-v3/` 已将新结构升级为 Solution 级 `skills/` + BizRole `local_skills` 引用；v3 不再支持把 skill 放在 `roles/<role_id>/skills/`。
 - **D-09 Skill 工具可配置**：Solution 路径默认向 Agent 暴露 Skill 工具链；manifest 可通过 `skill_tools_enabled: false` 禁用 `SearchSkills`、`GetSkillContent`、`LoadSkillTools`、`RunSkillTool` 以及已加载的 `skill_dynamic:*` 工具。SessionTemplate 路径行为不变。
 - **D-10 数据库简化迁移**：仅 `ALTER TABLE sessions ADD COLUMN solution_id TEXT`，**不回填、不双写**。读取时按 `solution_id != null` 且不是 `default` 走 Solution 路径；`solution_id=default`、`template_id=default`、两者均空都视为普通默认 chat；`template_id=skill_editor` 通过 LegacyResolver 映射到 `skill_editor` Solution；其余非空 `template_id` 走 SessionTemplate 路径；两者同时非空视为数据损坏并报错。
-- **D-11 内置 Solution 注册**：`skill_editor` 完整迁移到 Solution 形态（必含 `solution.yaml`，可选 `AGENTS.md.j2`），并从 `SessionTemplate` 注册表中移除同名条目；不注册 `default` Solution；`vibe_coding`、`ship_attack` 留在 `SessionTemplate` 不动。Solution 内置目录定为 `host/src/blade_agent/host/solutions/builtin/<id>/`（具体路径在 design.md 中确认）。
-- **D-12 primary skill 仅 legacy 路径使用**：`.blade/primary-skill.json` 与 `primary_skill_id` 字段保留行为不变，**但仅在 SessionTemplate 路径（特别是 `ship_attack`）下生效**。`POST /api/sessions` 在收到 `solution_id` 同时收到 `primary_skill_id` 时应当返回 4xx，避免语义污染。
 - **D-13 不做完整目录快照**：本期内置 Solution 跟随 blade-agent 版本走，**不需要把 Solution 整个目录镜像到 `.blade/solution/`**。session 仅持久化 `solution_id`，运行期通过 SolutionRegistry 直接读源目录（`host/.../solutions/builtin/<id>/`）。`init/run.sh` 的 `SOLUTION_DIR` 直接指向源目录。未来引入外部 Solution 包时再补完整快照。
 - **D-14 前端入口**：首页改为 Launcher，同时展示 Solution 卡片与现有 SessionTemplate 卡片；选中 Solution 后跳到 `/sol/<solution_id>/sess/<session_id>`；选中 SessionTemplate 跳现有 `/chat/<session_id>` 路由（行为不变）。
 - **D-15 不提供切换**：UI 上不出现"切换到其他 Solution / Template"操作；换顶层包 = 回到 Launcher 新建 session。
@@ -130,7 +125,6 @@ imported_skills:                        # 可选；除私有 skills/ 外额外�
 
 1. 当 Solution 路径下 session 创建时，引擎应当把 Solution 的 `skills/<skill_id>/` 与 `imported_skills` 列出的全局 skill 一并复制到该 session 的 skill 快照目录，复制后的目录结构与现有 skill 快照机制一致。
 2. 当 Solution 路径下运行时，系统应当不向 Agent 暴露 skill 搜索工具。
-3. 当 SessionTemplate 路径或 vibe_coding / ship_attack session 运行时，skill 装配与可见性应当沿用现有逻辑，不被本期改动影响。
 4. 系统应当不向 SkillRegistry 引入 `scope` 字段或 `solution:<id>/<skill_id>` 命名空间。
 5. _关联决策：D-07, D-08, D-09_
 
@@ -166,8 +160,6 @@ imported_skills:                        # 可选；除私有 skills/ 外额外�
 
 #### 验收标准
 
-1. 当系统启动时，应当注册内置 Solution `skill_editor`，不注册 `default` Solution，并从 `SessionTemplate` 注册表中移除 `skill_editor` 同名条目，保留 `vibe_coding` / `ship_attack`。
-2. 当数据库已有 `template_id=ship_attack` 或 `template_id=vibe_coding` 的 session 在升级后被打开时，系统应当沿用现有 `SessionTemplate` 路径，行为完全不变。
 3. 当数据库已有 `template_id=default` 的 session 在升级后被打开时，系统应当兼容为普通默认 chat；当数据库已有 `template_id=skill_editor` 的 session 被打开时，系统应当通过显式的 **legacy resolver**（白名单映射表 `{"skill_editor": "skill_editor"}`）转换为 `skill_editor` Solution 并按 Solution 路径加载。
 4. 当 legacy resolver 未命中（如未来出现陌生的 template_id）时，系统应当回退到普通默认 chat，并在日志中记录 warning。
 4. _关联决策：D-01, D-11_
@@ -191,5 +183,4 @@ imported_skills:                        # 可选；除私有 skills/ 外额外�
 
 #### 验收标准
 
-1. 当任何贡献者读取项目根 `CLAUDE.md` 或 `AGENTS.md` 时，应当在显著位置看到："`SessionTemplate` 已废弃，仅保留现有 `vibe_coding` 与 `ship_attack` 两个条目；禁止再新增 `SessionTemplate`，所有新顶层包必须以 Solution 形态实现。"
 2. _关联决策：D-17_

@@ -248,7 +248,7 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
     solution = engine.get_session_solution(lookup.session_id)
     tool_specs = tool_registry.list_tools()
     prompt = runtime_services._build_prompt(
-        message=message, template=None, solution=solution,
+        message=message, solution=solution,
         session_id=lookup.session_id,
         biz_role_id=getattr(session, "biz_role_id", None), mode=mode,
         session_user_id=lookup.user_id,
@@ -688,7 +688,7 @@ async def get_child_spec(
             skill_layer = f"<skill-context>\n{body_path.read_text(encoding='utf-8')}\n</skill-context>"
             active_skill_id, aliases = meta.skill_id, meta.aliases()
         prompt = runtime_services._build_prompt(
-            message=lookup.prompt, template=None, solution=solution,
+            message=lookup.prompt, solution=solution,
             session_id=lookup.session_id,
             biz_role_id=getattr(session, "biz_role_id", None), mode=mode,
             session_user_id=lookup.user_id,
@@ -788,7 +788,7 @@ def _read_render_system_sections(lookup: SystemSectionsRequest, engine: Any) -> 
     runtime_services = engine.runtime_services
     solution = engine.get_session_solution(lookup.session_id)
     prompt = runtime_services._build_prompt(
-        message=lookup.message, template=None, solution=solution,
+        message=lookup.message, solution=solution,
         session_id=lookup.session_id, biz_role_id=getattr(session, "biz_role_id", None),
         mode=mode, session_user_id=lookup.user_id,
         session_dir=runtime_services._workspace_context(lookup.session_id).host_path,

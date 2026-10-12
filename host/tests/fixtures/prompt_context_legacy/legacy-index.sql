@@ -39,7 +39,6 @@ INSERT INTO sessions (
   solution_id, biz_role_id, template_id, model
 ) VALUES
   ('legacy-general', '旧通用对话', 'completed', '2026-08-16T00:00:00+00:00', '2026-08-16T00:00:02+00:00', NULL, NULL, NULL, 'fixture-model'),
-  ('legacy-ship-attack', '旧作战推演', 'completed', '2026-08-16T00:01:00+00:00', '2026-08-16T00:01:02+00:00', NULL, NULL, 'ship_attack', 'fixture-model'),
   ('legacy-builtin', '旧内置方案', 'completed', '2026-08-16T00:02:00+00:00', '2026-08-16T00:02:02+00:00', 'skill_editor', 'default', NULL, 'fixture-model'),
   ('legacy-hub', '旧 Hub 方案', 'completed', '2026-08-16T00:03:00+00:00', '2026-08-16T00:03:02+00:00', 'expense-review', 'default', NULL, 'fixture-model'),
   ('legacy-snapshot', '旧临时方案', 'completed', '2026-08-16T00:04:00+00:00', '2026-08-16T00:04:02+00:00', 'private-draft', 'default', NULL, 'fixture-model'),

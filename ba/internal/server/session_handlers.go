@@ -581,8 +581,6 @@ func (h *SessionHandler) sessionPayload(ctx context.Context, session sessions.Se
 		"is_persistent":    boolPtrValue(session.IsPersistent),
 		"initiator":        stringPtrAny(session.Initiator),
 		"is_headless":      session.IsHeadless,
-		"primary_skill_id": stringPtrAny(session.PrimarySkillID),
-		"bound_skill_id":   stringPtrAny(session.BoundSkillID),
 		"replay_state":     rawJSONValue(session.ReplayState),
 		"is_pinned":        session.IsPinned,
 		"pinned_at":        timePtrAny(session.PinnedAt),
@@ -633,7 +631,6 @@ func (h *SessionHandler) addDetailMetadata(ctx context.Context, payload map[stri
 		return err
 	}
 	payload["solution"] = solution
-	payload["primary_skill_snapshot"] = h.readSessionJSON(session.ID, "primary-skill.json")
 	if isOwner {
 		payload["session_setup"] = h.readSessionJSON(session.ID, "session-setup.json")
 		effectiveSolution, _ := sessionIdentity(session)

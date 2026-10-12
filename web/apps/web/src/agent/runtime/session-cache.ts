@@ -183,8 +183,7 @@ function changesListTime(sessionId: string, patch: Partial<SessionInfo>): boolea
     (patch.status !== undefined && patch.status !== current.status) ||
     (patch.intent !== undefined && patch.intent !== current.intent) ||
     (patch.workspace_path !== undefined && patch.workspace_path !== current.workspace_path) ||
-    (patch.model !== undefined && patch.model !== current.model) ||
-    (patch.bound_skill_id !== undefined && patch.bound_skill_id !== current.bound_skill_id)
+    (patch.model !== undefined && patch.model !== current.model)
   )
 }
 

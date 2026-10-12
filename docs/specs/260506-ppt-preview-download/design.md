@@ -190,8 +190,6 @@ GET /api/sessions/{session_id}/previews/presentation/{file_path:path}
 | `web/apps/web/src/components/preview/open-file.ts` | 修改 | 继续复用 core helper |
 | `web/apps/web/src/components/preview/PreviewPanel.tsx` | 修改 | `case "ppt"` → `PptPreview` |
 | `web/apps/web/src/components/preview/PptPreview.tsx` | 修改 | 浏览器内解析 `.pptx` 并顺序渲染全部 slide，提供下载 |
-| `web/apps/web/src/components/ship-attack/right/FileCard.tsx` | 修改 | 通用文件卡片复用共享 helper |
-| `web/apps/web/src/components/ship-attack/center/FilePreviewDialog.tsx` | 修改 | 与正式 `PptPreview` 组件对齐 |
 
 ## 协议与数据契约
 

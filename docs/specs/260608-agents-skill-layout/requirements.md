@@ -57,7 +57,7 @@
 
 #### 验收标准
 
-1. 当 host 为会话准备 skill 目录（registry 同步、solution skill、主 skill 快照、resync 等）时，路径应该统一为 `<workspace>/.agents/skills/`（原 `.agent` → `.agents`）。
+1. 当 host 为会话准备 skill 目录（registry 同步、solution skill、resync 等）时，路径应该统一为 `<workspace>/.agents/skills/`（原 `.agent` → `.agents`）。
 2. 当容器内工具解析 skill 路径（`container_skill_location` 等）时，应该映射到 `.agents/skills/`。
 3. 当运行时 skill 发现执行时，应该同时覆盖全局 `$HOME/.agents/skills` 与会话级 `<workspace>/.agents/skills` 两层。
 4. 当 `.sources.json` 写入/读取、resync 区分同步 skill 与用户自定义 skill 时，逻辑应该照常工作，仅目录名变化。

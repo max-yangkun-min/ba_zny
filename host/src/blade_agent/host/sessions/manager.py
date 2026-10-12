@@ -985,7 +985,6 @@ class SessionManager:
         solution_identity: SessionSolutionIdentity | None = None,
         biz_role_id: str | None = None,
         template_id: str | None = None,
-        primary_skill_id: str | None = None,
         memory_enabled: bool = True,
         is_headless: bool = False,
         session_env: dict[str, str] | None = None,
@@ -1012,7 +1011,6 @@ class SessionManager:
             biz_role_id=biz_role_id,
             template_id=template_id,
             model=model or self._default_model or None,
-            primary_skill_id=primary_skill_id,
             memory_enabled=memory_enabled,
             is_persistent=True,
             is_headless=is_headless,
@@ -1172,61 +1170,6 @@ class SessionManager:
             return None
         return loaded if isinstance(loaded, dict) else None
 
-    # ------------------------------------------------------------------
-    # v2: 主 skill 配置快照（ship-attack 页面骨架的真相源）
-    # ------------------------------------------------------------------
-    def _primary_skill_snapshot_path(self, session_id: str) -> Path:
-        return self.blade_meta_dir(session_id) / "primary-skill.json"
-
-    def write_primary_skill_snapshot(
-        self,
-        session_id: str,
-        snapshot: dict[str, Any],
-    ) -> None:
-        """把主 skill 配置快照持久化到 session_root/.blade/primary-skill.json。
-
-        不存在路径会被 mkdir 创建；已存在时覆盖。json 采用 UTF-8 + indent=2
-        方便人工查看，性能不敏感（每个 session 只写一次）。
-        """
-        import json as _json
-
-        path = self._primary_skill_snapshot_path(session_id)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path: Path | None = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                dir=path.parent,
-                prefix=f".{path.name}.",
-                suffix=".tmp",
-                delete=False,
-            ) as tmp_file:
-                tmp_path = Path(tmp_file.name)
-                tmp_file.write(_json.dumps(snapshot, ensure_ascii=False, indent=2))
-                tmp_file.flush()
-                os.fsync(tmp_file.fileno())
-            os.replace(tmp_path, path)
-        except Exception:
-            if tmp_path is not None and tmp_path.exists():
-                try:
-                    tmp_path.unlink()
-                except OSError:
-                    pass
-            raise
-
-    def read_primary_skill_snapshot(self, session_id: str) -> dict[str, Any] | None:
-        """读取 session 的主 skill 快照；不存在或损坏返回 None（由调用方回退）。"""
-        import json as _json
-
-        path = self._primary_skill_snapshot_path(session_id)
-        if not path.exists():
-            return None
-        try:
-            loaded = _json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return None
-        return loaded if isinstance(loaded, dict) else None
 
     def get_mode(self, session_id: str, *, branch_tip: str | None = None) -> str:
         return self._mode_manager.get_mode(self.history_store(session_id), branch_tip)

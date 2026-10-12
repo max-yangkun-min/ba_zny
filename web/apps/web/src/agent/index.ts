@@ -276,10 +276,6 @@ export type {
 export { SessionInfo, SessionStatus } from "./schemas/session"
 export type {
   ModeId,
-  PrimarySkillParallelMode,
-  PrimarySkillSnapshot,
-  PrimarySkillStageSpec,
-  PrimarySkillStepSpec,
   SessionDetail,
   SessionPortMapping,
   PublishedSolutionRef,

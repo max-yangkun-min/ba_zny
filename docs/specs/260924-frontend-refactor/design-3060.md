@@ -1,6 +1,5 @@
 # 子项 3（#3060）：内置 Web 会话运行时切到 AgentSession
 
-跟踪：#3060（父项 #3057）。需求与验收表以 issue 正文为准；本文件记录落点、差集去向、状态归属、时序与退出清单。基线：main `b68cb92be`；#3059（清场与地基）并行开发，合并后本项在其上继续（task-store、runtime-store 与 ship-attack 消费方由 #3059 删除，不在本项迁移范围）。
 
 ## 1. 结果
 
@@ -90,7 +89,7 @@ queryKey：本项新增的 key 先集中在 `runtime/session-cache.ts`，#3059 �
 2. 运行时层：`runtime/` 四个模块、`event-bridge.ts` 瘦身为产品事件路由、`bootstrap.ts`、`main.tsx`、`connection-store` 镜像、任务通知。
 3. 聊天主链路：`ChatView`、`use-chat`（删除）、`MessageList` / `LiteMessageList` / `DeveloperMessageList`、`AssistantTurnBlock`、`AgentLoopBlock`、`WorkflowRunBlock`、`ToolCallBlock`、`CompactionCard`、`CurrentPlanPanel`、`ChatInput`、`SessionReplayBar`、`SessionStatsSlot`、`BackgroundTasksPill`、`UserMessageBubble`、`FileCompletionMenu`、`ResourceIframe` 及 `use-resource-iframe-bridge`。
 4. 外壳与路由：`ChatRouteBridge`、`AppShell`、`CenterPanel`、`RightPanel`、`GlobalHeader`、`UnifiedHeader`、`UnifiedSidebar`、`SessionTitleBar`、`SessionGroupBreadcrumb`、`MobileChatPage`、`MobileSessionDrawer`、`MobileHomePage`、`MobileFilePreview`、`HomePage`、`App.tsx`、`use-create-session`、`use-open-session-file-query`、`SessionSettingsMenu`、预览组件、`FileTree`、`WorkspaceFilesPanel`、`BrowserMirror`、`SessionBranchesDialog`、`SkillRewindPicker`。
-5. 业务页面：看板（`AgentBoardProjectPage`、`AgentBoardPanel`、`FactoryWorkspaceSidebar`、`StudioFactorySidebar`）、Studio / 技能 / Solution（`AppDevPage`、`AppDevPreviewPanel`、`AppDevDraftLayout`、`SkillsPage`、`SkillCreatorPage`、`SkillCreatorPanel`、`SkillTestPage/Panel`、`SolutionGenerate*`、`SolutionsPage`、`SolutionShell`、`DynamicSolutionLayout`、`SolutionApp*`）、其余页面（`ChatGroupPage`、`EliteDesignStudioPage`、`GisPage`、`EmbedView`、`SharePage`、`ChatDevPage`、`FloatingAgentChat`、`PhaseProgressPanel`、`mock-event-player`）。
+5. 业务页面：看板（`AgentBoardProjectPage`、`AgentBoardPanel`、`FactoryWorkspaceSidebar`、`StudioFactorySidebar`）、Studio / 技能 / Solution（`AppDevPage`、`AppDevPreviewPanel`、`AppDevDraftLayout`、`SkillsPage`、`SkillCreatorPage`、`SkillCreatorPanel`、`SkillTestPage/Panel`、`SolutionGenerate*`、`SolutionsPage`、`SolutionShell`、`DynamicSolutionLayout`、`SolutionApp*`）、其余页面（`ChatGroupPage`、`EliteDesignStudioPage`、`GisPage`、`EmbedView`、`SharePage`、`ChatDevPage`、`FloatingAgentChat`、`mock-event-player`）。
 6. 插件侧栏 `SidePanelApp.tsx`；删除 `chat-store`、`session-store` 运行时部分、`use-chat.ts`、`use-session-replay.ts` 的 store 依赖、`use-session.ts`、重复 schema；一致性夹具内置 Web 一侧改为 AgentSession + 渲染计划。
 
 ## 7. 退出清单
@@ -112,7 +111,7 @@ queryKey：本项新增的 key 先集中在 `runtime/session-cache.ts`，#3059 �
 
 ## 9. 实现中的取舍（与旧行为的差异）
 
-- 会话状态事件（运行开始 / 结束 / 出错、`session:updated`）只就地改写详情与列表缓存，`updated_at` 取本地时间，不再为「校准服务端时间」每次回拉一次详情（旧实现每个终态、每次改名都多一次 `GET /api/sessions/:id`）。`updated_at` 只用于侧栏按日分组，本地时间足够；列表页请求晚于事件返回时仍以事件为准（按事件先后，不比较时间）。绑定技能（`bound_skill_id` 变化）仍失效一次详情，因为 `primary_skill_snapshot` 不在事件里。
+- 会话状态事件（运行开始 / 结束 / 出错、`session:updated`）只就地改写详情与列表缓存，`updated_at` 取本地时间，不再为「校准服务端时间」每次回拉一次详情（旧实现每个终态、每次改名都多一次 `GET /api/sessions/:id`）。`updated_at` 只用于侧栏按日分组，本地时间足够；列表页请求晚于事件返回时仍以事件为准（按事件先后，不比较时间）。
 - `session:created` 带会话对象时直接插进已加载的列表首页（模板前缀、分组能判定时），判定不了才失效；首次连接 / 重连只刷新连接前已取完的列表，不打断在途请求。
 - 没有全量会话列表后，「删除当前会话后切到下一个」改为从页面已加载的列表里挑，挑不到就清空当前会话。
 - 精简模式的 token 订阅、状态订阅、连接门控、历史指令开关都是 Hub 的能力，内置 Web 只做配置。

@@ -10,7 +10,6 @@ from fastapi.testclient import TestClient
 
 from blade_agent.host.solutions import (
     BuiltinSolutionRef,
-    CreateWithLatestSolution,
     CreateWithSolutionPackage,
     HubSolutionRef,
     SessionSolutionIdentity,
@@ -83,7 +82,6 @@ class _FakeEngine:
         solution_ref=None,
         solution_id=None,
         template_id=None,
-        primary_skill_id=None,
         memory_enabled=None,
         **kwargs,
     ):
@@ -95,7 +93,6 @@ class _FakeEngine:
                 "model": model,
                 "solution_ref": solution_ref,
                 "template_id": template_id,
-                "primary_skill_id": primary_skill_id,
                 "memory_enabled": memory_enabled,
             }
         )
@@ -173,7 +170,6 @@ def test_create_session_delegates_unspecified_top_level_to_engine(monkeypatch) -
             "model": None,
             "solution_ref": None,
             "template_id": None,
-            "primary_skill_id": None,
             "memory_enabled": True,
         }
     ]
@@ -435,26 +431,6 @@ def test_create_session_rejects_solution_and_template(monkeypatch) -> None:
     assert engine.calls == []
 
 
-def test_create_session_accepts_general_chat_alias_and_primary_skill(
-    monkeypatch,
-) -> None:
-    engine = _FakeEngine()
-
-    with _client(engine, monkeypatch) as client:
-        response = client.post(
-            "/api/sessions",
-            json={"solution_id": "default", "primary_skill_id": "demo/skill"},
-        )
-
-    assert response.status_code == 200
-    solution_input = engine.create_kwargs[0]["solution_input"]
-    assert solution_input == CreateWithLatestSolution(
-        BuiltinSolutionRef("general_chat")
-    )
-    assert engine.calls[0]["primary_skill_id"] == "demo/skill"
-    assert "session_solution" not in engine.create_kwargs[0]
-
-
 def test_create_session_refreshes_remote_solution_before_reading_roles(
     monkeypatch,
 ) -> None:
@@ -678,28 +654,6 @@ def test_create_session_does_not_use_stale_solution_when_hub_is_unavailable(
     assert response.status_code == 502
     assert "blade_hub 不可达" in response.json()["detail"]
     assert engine.calls == []
-
-
-def test_create_session_primary_skill_delegates_default_solution_to_engine(
-    monkeypatch,
-) -> None:
-    engine = _FakeEngine()
-
-    with _client(engine, monkeypatch) as client:
-        response = client.post("/api/sessions", json={"primary_skill_id": "demo/skill"})
-
-    assert response.status_code == 200
-    assert engine.calls == [
-        {
-            "intent": "",
-            "user_id": "user-1",
-            "model": None,
-            "solution_ref": None,
-            "template_id": None,
-            "primary_skill_id": "demo/skill",
-            "memory_enabled": True,
-        }
-    ]
 
 
 def test_create_session_maps_unknown_solution_to_4xx(monkeypatch) -> None:

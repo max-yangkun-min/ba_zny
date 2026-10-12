@@ -1697,7 +1697,6 @@ export class AgentSession {
     intent?: string
     status?: SessionStatus
     model?: string | null
-    bound_skill_id?: string | null
     replay_state?: Record<string, unknown> | null
   }): void {
     if (data.status) {
@@ -1714,7 +1713,6 @@ export class AgentSession {
       intent: data.intent,
       status: data.status,
       model: data.model,
-      boundSkillId: data.bound_skill_id,
       replayState: data.replay_state,
     })
   }

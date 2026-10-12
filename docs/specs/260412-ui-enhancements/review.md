@@ -8,7 +8,7 @@
 
 3. `D-02` 的工具名映射和现有代码不一致。`display-utils.ts` 当前只标准化 `Bash`、`BgBash`、`Read`、`Write`、`Edit`、`Ls`、`Grep` 等名称，见 `web/packages/core/src/components/chat/display-utils.ts:3-40`；后端真实搜索工具是 `WebSearch` / `WebFetch`，文件系统工具是 `Ls` 而不是 `Glob`，见 `host/src/blade_agent/host/tool_host/file_ops.py:332-415`、`host/src/blade_agent/host/tool_host/search.py:119-149`。`design.md` 已补成“标准化名称 + 真实后端名称”双层 lookup，并把 `WebSearch` / `WebFetch` 纳入映射。
 
-4. `D-03` 原本把 `MessageList` 外层改成 rail + 消息区横向 flex，这和现有 `StickToBottom` 结构不兼容。当前 `MessageList` 的根节点就是滚动容器，`ScrollToBottomButton` 和自动吸底都依赖这层，见 `web/packages/core/src/components/chat/MessageList.tsx:143-217`。另外项目里已有一处明确说明：嵌套滚动容器下不能直接按 viewport 做可见性判断，见 `web/apps/web/src/components/ship-attack/center/SteppedMessageView.tsx:103-140`。`design.md` 已改为保留 `StickToBottom` 根结构，在内容区内部做双列布局，并复用滚动容器探测 + rAF 节流的高亮方案。
+4. `D-03` 原本把 `MessageList` 外层改成 rail + 消息区横向 flex，这和现有 `StickToBottom` 结构不兼容。当前 `MessageList` 的根节点就是滚动容器，`ScrollToBottomButton` 和自动吸底都依赖这层，见 `web/packages/core/src/components/chat/MessageList.tsx:143-217`。嵌套滚动容器下不能直接按 viewport 做可见性判断。`design.md` 已改为保留 `StickToBottom` 根结构，在内容区内部做双列布局，并复用滚动容器探测 + rAF 节流的高亮方案。
 
 5. `D-04` 不能直接把输入历史 hook 同时接到 `ChatInput` 和 `HomeInput`。`ChatInput` 具备稳定 `sessionId`，而 `HomeInput` 只有本地草稿和发送回调，没有会话隔离条件，见 `web/packages/core/src/components/chat/ChatInput.tsx:749-777`、`web/apps/web/src/components/home/HomeInput.tsx:427-445`。`design.md` 已收敛为“仅在 `ChatInput` 接入会话级输入历史”，避免违反“按会话隔离”的设计决策。
 
@@ -98,7 +98,6 @@
 1. `pnpm build` 仍有 Vite 的大 chunk 提示（`index`、`markdown-renderer`、`syntax-highlighter`、`ExcelPreview` 等），这是既有体积问题，不是本轮修复引入；后续如果继续做前端性能专项，建议按页面或渲染器拆 chunk。
 
 2. `pnpm lint` 现存 7 个 warning 位于：
-   - `web/apps/web/src/components/ship-attack/right/FileCard.tsx`
    - `web/apps/web/src/fixtures/chat-mock.ts`
    - `web/packages/collab-editor/src/components/CollabEditor.tsx`
    - `web/packages/collab-editor/src/stores/co-edit-store.ts`

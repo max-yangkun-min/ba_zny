@@ -123,8 +123,6 @@ def row_to_info(
         template_id,
         model,
         shared,
-        primary_skill_id,
-        bound_skill_id,
         replay_state,
         is_pinned,
         pinned_at,
@@ -185,7 +183,7 @@ def row_to_info(
                 solution_id=clean_solution_id,
                 template_id=clean_template_id,
             )
-            clean_solution_id = resolved.id if resolved.kind == "solution" else None
+            clean_solution_id = resolved.id
             if clean_solution_id is not None:
                 try:
                     solution_ref = solution_ref_from_external_id(
@@ -196,12 +194,7 @@ def row_to_info(
                     # Before the one-time filesystem-aware migration runs, an
                     # unqualified legacy ID is intentionally snapshot-only.
                     solution_ref = None
-            clean_template_id = (
-                resolved.id
-                if resolved.kind == "template"
-                and resolved.id != TemplateId.DEFAULT.value
-                else None
-            )
+            clean_template_id = None
         if solution_ref is not None:
             solution_identity = SessionSolutionIdentity.from_source_ref(solution_ref)
         elif clean_solution_id is not None:
@@ -220,8 +213,6 @@ def row_to_info(
         model=None if model is None else str(model),
         shared=bool(shared) if shared is not None else False,
         legacy=legacy_checker(session_id) if legacy_checker is not None else False,
-        primary_skill_id=None if primary_skill_id is None else str(primary_skill_id),
-        bound_skill_id=None if bound_skill_id is None else str(bound_skill_id),
         replay_state=load_replay_state(replay_state),
         is_pinned=bool(is_pinned) if is_pinned is not None else False,
         pinned_at=(

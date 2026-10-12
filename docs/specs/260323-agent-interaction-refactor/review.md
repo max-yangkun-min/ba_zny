@@ -76,7 +76,6 @@
 ### AD-3 [高] 删除 TaskManager 后没有给执行态 UI 提供替代的进度模型
 
 - 设计在 [design.md:151](/Users/yangliu35/code-space/blade-agent/.claude/worktrees/unified-swinging-ullman/docs/specs/260323-agent-interaction-refactor/design.md#L151) 直接删除 `TaskTracker`、task tools、task route、task events。
-- 但当前 Web 端仍用 task store 作为执行进度骨架，`TaskPanel`、`ship-attack` 的 step sync、`session-store` 初始化都会读取 `/api/sessions/{id}/tasks` 和 `task:*` 事件。
 - 方案没有说明替代数据源是什么：
   - 由 `PLAN.yaml` 直接驱动执行进度？
   - 由 loop/agent 事件推导进度？
@@ -106,7 +105,6 @@
 
 ### CR-2 [高] 当前执行态 UI 会因为 task store 失去数据源而退化
 
-- `web/apps/web/src/components/task/TaskPanel.tsx` 和 `web/apps/web/src/components/ship-attack/hooks/use-step-sync.ts` 都以 task store 作为主要状态来源。
 - 即便后端不再报错、只是返回空数组，执行进度面板和基于任务的步骤同步也会静默失效。
 - 如果产品上仍需要“执行中有哪些步骤、当前做到哪一步”的可视化，这属于功能回退，不是内部重构。
 

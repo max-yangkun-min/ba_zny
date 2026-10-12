@@ -16,7 +16,6 @@
 4. 记忆系统 skill 归因（`memory/store.py:745`、`coordinator.py:230`）同样靠扫描工具名 → 改读「已使用技能」记录（与问题 1 共用数据源）。
 5. `blade skill search` 不能直接复用全局 `/api/skills/search`（丢会话本地技能与 solution 的 `session_only` 约束）→ 改为 session-scoped 搜索端点。
 6. 提示词/模板引用远不止一处：`prompt.py` 另有 3 处、5 个 solution 的 `AGENTS.md.j2`、4 个 builtin SKILL.md、`routes/skill_data.py:60` → 删除清单补全。
-7. ship-attack 步骤进度（`step-ranges.ts`）与 compaction 大结果归档依赖旧工具调用 → 决策：历史回放不变、新会话步骤进度退化（ship-attack 模板已废弃，仅兼容历史）；`run` 大结果落盘 workspace 返回路径，规避 Bash 输出截断。
 8. 测试影响面是 17 个文件（含 `tests/conftest.py:278` fixture 级引用），不是 2 个 → 任务拆分按全量清单。
 9. web 清理遗漏 `AssistantTurnBlock.tsx:119`、`parse-plan-messages.ts`、`step-ranges.ts`、`schemas/message.ts:47` 注释与 `ToolCallBlock.test.tsx`；**SkillStatusBar 数据源是 REST，与工具名无关，不需要动**。
 10. solution manifest 的 `skill_tools_enabled` 旋钮会被 REST 绕过 → 新路由检查该字段，false 时拒绝。

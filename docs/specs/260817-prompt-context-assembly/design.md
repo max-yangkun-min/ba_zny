@@ -135,7 +135,6 @@ class AssembleContext:
     mode: ModeSpec
     solution: Solution | None
     biz_role_id: str | None
-    template: SessionTemplate | None       # 仅存量 ship_attack 会话仍用到
 
     # 能力
     base_prompt: str | None                # root / child 用不同的平台基座
@@ -166,7 +165,6 @@ class AssembleContext:
 - **应用级配置**（`agent_name`、`agent_identity`）由领域 registrar 在构建 Registry 时闭包捕获，不随请求变化；
 - **每轮重新召回、不去重的内容**（memory、auto-search 提醒）继续走现有 `user_message_injections` 路径拼进当前用户消息，明确不属于本次 Context 体系。
 
-`template` 必须保留：`PromptBuilder` 目前仍接受并渲染 `SessionTemplate.prompt`，虽然唯一注册项 `ship_attack` 的 prompt 为空，遗漏它会让存量会话的提示词静默消失。
 
 Registry 在应用 composition 时构建一次并 `freeze()`，**不是每次 `build_prompt()` 重建**。每请求重建会让"注册"退化成一次性拼装，重复 name 校验和 freeze 也就失去意义。
 
@@ -610,7 +608,7 @@ Context projection 字段：`context_kind`、`context_key`、`context_name`、`c
 
 旧 system prompt 曾出现过 AGENTS.md 不影响判断，因为 Projector 不搜索文本。
 
-"能打开、能继续聊"不能只靠"不改写历史"来证明。发布前必须用**冻结的迁移前会话 fixture**（DB + JSONL）实测，覆盖：general chat、`ship_attack` 遗留 SessionTemplate、builtin/hub/session-snapshot 三种 Solution 来源、虚拟 setup snapshot、已压缩历史、rewind 后的分支、`message=None` 的 fork 续跑。每个 fixture 通过真实 `SessionManager` 打开、继续一轮，断言旧条目逐字节不变。
+"能打开、能继续聊"不能只靠"不改写历史"来证明。发布前必须用**冻结的迁移前会话 fixture**（DB + JSONL）实测，覆盖：general chat、builtin/hub/session-snapshot 三种 Solution 来源、虚拟 setup snapshot、已压缩历史、rewind 后的分支、`message=None` 的 fork 续跑。每个 fixture 通过真实 `SessionManager` 打开、继续一轮，断言旧条目逐字节不变。
 
 ### 14.2 旧 SDK
 

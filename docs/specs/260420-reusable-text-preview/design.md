@@ -71,7 +71,6 @@ PreviewPanel
 
 ## 边界与非目标
 
-- 不改 `FilePreviewDialog`（ship-attack）。
 - 不改 `DiffPreview` / `HtmlPreview` / 其它非文本类型分支。
 - 不为 `key` 缺失的 artifact 新造文件存储机制——直接禁用保存。
 - 不实现跨 tab 共享草稿；切换 tab 草稿仍保留在 `TextArtifactView` 组件 state 中（按 key 区分），关闭 tab 即丢弃。

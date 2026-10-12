@@ -38,7 +38,6 @@ from blade_agent.host.sessions.channel_context import ChannelContext
 from blade_agent.host.sessions.runtime_index import RuntimeLifecycleError
 from blade_agent.host.solutions.constants import (
     BUILTIN_SOLUTION_IDS,
-    GENERAL_CHAT_SOLUTION_ID,
 )
 from blade_agent.host.orchestrator.replay import ReplayModeError, validate_replay_source
 from blade_agent.host.session_asset_store import SessionAssetError
@@ -121,16 +120,6 @@ log = logging.getLogger(__name__)
 _resolve_import_target = _session_import_target
 
 
-
-
-
-
-
-
-
-
-
-
 async def _registry_token(auth: AuthenticatedUser) -> str | None:
     return (
         await get_registry_pat_for_user_async(
@@ -211,7 +200,6 @@ class CreateSessionRequest(BaseModel):
     solution_snapshot_session_id: str | None = None
     biz_role_id: str | None = None
     template_id: TemplateId | None = None
-    primary_skill_id: str | None = None
     model: str | None = None
     enable_thinking: bool | None = None
     memory_enabled: bool | None = None
@@ -237,13 +225,6 @@ class CreateSessionRequest(BaseModel):
             raise ValueError("solution_id 和 template_id 不能同时填写")
         if self.solution_ref and self.template_id:
             raise ValueError("solution_ref 和 template_id 不能同时填写")
-        if (
-            self.solution_id
-            and self.solution_id
-            not in (GENERAL_CHAT_SOLUTION_ID, TemplateId.DEFAULT.value)
-            and self.primary_skill_id
-        ):
-            raise ValueError("solution_id 和 primary_skill_id 不能同时填写")
         if self.session_solution_asset_id:
             if (
                 self.solution_id
@@ -257,10 +238,6 @@ class CreateSessionRequest(BaseModel):
                 raise ValueError(
                     "session_solution_asset_id 和 template_id 不能同时填写"
                 )
-            if self.primary_skill_id:
-                raise ValueError(
-                    "session_solution_asset_id 和 primary_skill_id 不能同时填写"
-                )
         if self.solution_snapshot_session_id:
             if self.solution_id or self.solution_ref:
                 raise ValueError(
@@ -269,10 +246,6 @@ class CreateSessionRequest(BaseModel):
             if self.template_id:
                 raise ValueError(
                     "solution_snapshot_session_id 和 template_id 不能同时填写"
-                )
-            if self.primary_skill_id:
-                raise ValueError(
-                    "solution_snapshot_session_id 和 primary_skill_id 不能同时填写"
                 )
         if self.biz_role_id and not (
             self.solution_id
@@ -609,16 +582,6 @@ def _probe_local_host_port(host_port: int, path: str = "/") -> bool:
             return False
 
 
-
-
-
-
-
-
-
-
-
-
 def _solution_scope_id(engine: Any, solution: Solution) -> str:
     del engine
     if solution.ref is not None:
@@ -846,7 +809,6 @@ def _base_create_kwargs(body: CreateSessionRequest, user_id: str, model: Any) ->
         "user_id": user_id,
         "model": model,
         "enable_thinking": body.enable_thinking,
-        "primary_skill_id": body.primary_skill_id,
         "session_env": _validate_session_env(body.env) if body.env is not None else None,
         "disable_tools": body.disable_tools,
         "mcp_sources": [source.model_dump() for source in body.mcp_sources],
@@ -1099,7 +1061,6 @@ async def create_session(
     except SandboxPortPoolExhausted as exc:
         raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
-        # engine 抛 ValueError 主要场景：primary_skill_id 不在 registry
         raise HTTPException(422, str(exc)) from exc
     finally:
         await _release_staged_solution(engine, staged_solution)
@@ -1291,8 +1252,6 @@ async def stop_session_rest(
         sio=get_socketio_server(),
     )
     return result
-
-
 
 
 @router.get("/{session_id}/mcp-sources")
@@ -2186,10 +2145,6 @@ async def _close_session_browser_tabs(session_id: str, user_id: str) -> None:
         log.debug("close session browser tabs failed (non-fatal)", exc_info=True)
 
 
-
-
-
-
 def _result_feedback_to_dict(feedback: Any) -> dict[str, Any]:
     return {
         "session_id": feedback.session_id,
@@ -2363,8 +2318,6 @@ def get_session_stats(session_id: str, user_id: str = Depends(get_current_user_i
     engine = get_engine()
     _get_readable_session(engine, session_id, user_id)
     return engine.get_session_stats(session_id)
-
-
 
 
 @router.post("/tokenize/prompt")

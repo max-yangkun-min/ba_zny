@@ -44,7 +44,6 @@ class EngineReplayMixin:
             solution_input=solution_input,
             biz_role_id=getattr(source, "biz_role_id", None),
             template_id=source.template_id,
-            primary_skill_id=source.primary_skill_id,
             chat_group_id=getattr(source, "chat_group_id", None),
         )
         self._session_manager.update_replay_state(session_id, replay_state)

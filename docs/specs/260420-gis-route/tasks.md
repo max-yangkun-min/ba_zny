@@ -32,7 +32,7 @@
     - `web/apps/web/src/App.tsx`（加路由）
     - `web/packages/core/src/api/socket.ts`（`_applyProjectionSideEffects` 扩展 action 分发）
   - **做什么**:
-    - 布局参考 `components/ship-attack/ShipAttackShell.tsx`，左/中/右三列；左列内部再用 `PanelGroup direction="vertical"` 三分段；中列内部 vertical 二分段
+    - 布局采用左/中/右三列；左列内部再用 `PanelGroup direction="vertical"` 三分段；中列内部 vertical 二分段
     - `GoalsPanel` / `ResourcesPanel` 纯渲染列表（title + status badge + priority），空态有引导文案"让 AI 帮你添加第一个目标"
     - `MapFrame` iframe src 从后端 `/api/config` 或 `BLADE_GIS_MAP_URL` 读（若该机制不存在，本任务增加最小 `/api/config` endpoint 暴露该字段），src 为空时渲染占位卡片；订阅 `gis-store.pendingMapCmds`，via `useEffect` 一一 postMessage 后 consume
     - `gis-store` 按 sessionId 分组，`setGoals` / `setResources` / `pushMapCommand` / `consumeMapCommand`，原子 selector

@@ -48,7 +48,7 @@ async def test_engine_reload_solution_registry_updates_chat(monkeypatch, tmp_pat
         registries.append(current)
         assert engine.solution_registry is current
         prompt = query._build_prompt(
-            message="show current rules", template=None,
+            message="show current rules",
             solution=engine.solution_registry.get("hot"), biz_role_id="default",
             session_id="s1", mode=MODES[ModeId.EXECUTING], session_user_id="alice",
             session_dir=manager.sandbox_workspace_for_session("s1"), tools=[],

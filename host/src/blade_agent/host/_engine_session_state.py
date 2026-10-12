@@ -325,28 +325,6 @@ class EngineSessionStateMixin:
         self._solution_registry_generation += 1
         return self._solution_registry
 
-    def set_bound_skill(self, session_id: str, skill_id: str) -> bool:
-        """ship-attack v2：首次绑定 skill 的原子写入入口。"""
-        from ._engine_bound_skill import set_bound_skill
-
-        return set_bound_skill(self, session_id, skill_id)
-
-    def _maybe_bind_first_skill(self, session_id: str, skill_id: str) -> str | None:
-        """供 SkillToolProvider.on_first_skill_use 回调调用的 best-effort 包装。"""
-        from ._engine_bound_skill import maybe_bind_first_skill
-
-        return maybe_bind_first_skill(self, session_id, skill_id)
-
-    def _sync_template_skills(
-        self, skills_dir: Path, skill_ids: tuple[str, ...]
-    ) -> None:
-        if not skill_ids:
-            return
-        skills_dir.mkdir(parents=True, exist_ok=True)
-        for skill_id in skill_ids:
-            meta = self._skill_registry.resolve_skill(skill_id, skills_dir)
-            if meta is None:
-                raise ValueError(f"未找到模板预加载技能: {skill_id}")
 
     def get_session(self, session_id: str) -> SessionInfo | None:
         return self._session_manager.index.get(session_id)

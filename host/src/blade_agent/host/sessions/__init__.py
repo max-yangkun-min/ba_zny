@@ -23,8 +23,6 @@ _EXPORTS = {
     "PayloadResponseSummary": (".payload_log_store", "PayloadResponseSummary"),
     "SessionActivityLeaseStore": (".activity_lease", "SessionActivityLeaseStore"),
     "ResultFeedback": ("._index_models", "ResultFeedback"),
-    "SessionTemplate": (".templates", "SessionTemplate"),
-    "TEMPLATES": (".templates", "TEMPLATES"),
     "TemplateId": (".templates", "TemplateId"),
     "WorkspaceVersionTooNewError": (".manager", "WorkspaceVersionTooNewError"),
     "is_daemon_backed": (".runtime_index", "is_daemon_backed"),

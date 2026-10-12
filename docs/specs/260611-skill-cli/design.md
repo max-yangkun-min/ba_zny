@@ -18,7 +18,6 @@ sequenceDiagram
     C->>S: POST /api/sessions/{sid}/skills:use {skill}
     S->>E: use_skill(session_id, skill)
     E->>E: 三层回源 resolve（必要时 registry 下载）
-    E->>E: ship-attack 首次绑定 + emit
     E->>E: AST 静态提取工具摘要（零依赖安装，秒回）
     E-->>A: SKILL.md 全文 + 工具摘要
 
@@ -141,14 +140,13 @@ POST /api/sessions/{session_id}/skills:run-tool body {"skill", "tool", "args": {
 - `AgentLoopBlock.tsx`：`COLLAPSED_SUMMARY_HIDDEN_TOOLS` 移除 4 个名字
 - `ToolCallBlock.tsx` / `CompactionCard.tsx` / `AssistantTurnBlock.tsx:119`：删相关 case/特判
 - `parse-plan-messages.ts`：SearchSkills/GetSkillContent 解析改为 ReadSkill（`/plan-dev` 验证）
-- `step-ranges.ts`：保留（历史 ship-attack 会话回放仍有旧工具数据）；新会话步骤进度退化为不显示——ship-attack 模板已废弃仅兼容历史，**接受此退化**
 - `schemas/message.ts:47` 注释、`ToolCallBlock.test.tsx` 同步更新
 - **SkillStatusBar 不动**（数据源是 REST stats，与工具名无关）
 
 ## 测试策略
 
-- **host**：`SkillUseService` 单测（use 四态：id 命中/query 唯一/歧义/未找到；run 校验与未 use 直接 run；绑定仅 ship-attack；已用技能记录写入）；`tools_ast.py` 静态解析单测
-- **受影响存量测试（17 个文件，逐一改造或删除）**：`tests/conftest.py`（fixture 级）、`test_skill_binding.py`、`test_skill_tool_provider_errors.py`、`test_tool_providers_runtime.py`、`test_tool_registry.py`、`test_skill_sandbox_integration.py`、`test_sandbox_path_leak.py`、`test_replay_mode.py`、`test_fork_pause_resume.py`、`test_phase2_regression.py`、`test_container_skill_source.py`、`test_orchestrator_chat.py`、`test_orchestrator_prompt.py`、`test_sandbox_docker_integration.py`、`test_skill_paths.py`、`tests/compaction/test_archive.py`、`host/tests/test_chat_orchestrator_solution.py`、`host/tests/test_solution_registry.py`
+- **host**：`SkillUseService` 单测（use 四态：id 命中/query 唯一/歧义/未找到；run 校验与未 use 直接 run；已用技能记录写入）；`tools_ast.py` 静态解析单测
+- **受影响存量测试（16 个文件，逐一改造或删除）**：`tests/conftest.py`（fixture 级）、`test_skill_tool_provider_errors.py`、`test_tool_providers_runtime.py`、`test_tool_registry.py`、`test_skill_sandbox_integration.py`、`test_sandbox_path_leak.py`、`test_replay_mode.py`、`test_fork_pause_resume.py`、`test_phase2_regression.py`、`test_container_skill_source.py`、`test_orchestrator_chat.py`、`test_orchestrator_prompt.py`、`test_sandbox_docker_integration.py`、`test_skill_paths.py`、`tests/compaction/test_archive.py`、`host/tests/test_chat_orchestrator_solution.py`、`host/tests/test_solution_registry.py`
 - **server**：3 个新路由（鉴权 404/403、`skill_tools_enabled` 拒绝、成功/歧义/422）
 - **cli**：`go test`（参数解析、`--args` 校验、SESSION_ID 缺失退出码、超时配置）
 - **web**：`pnpm typecheck` + `pnpm lint`；含旧 skill 工具调用的历史会话回放验证；`/plan-dev` 页面验证 ReadSkill 渲染
@@ -167,7 +165,6 @@ host service + server 路由 → CLI 命令 → 删旧工具 + ReadSkill/plannin
 
 ## 已知取舍
 
-- ship-attack 新会话的步骤进度展示退化（模板已废弃，仅兼容历史回放）
 - 服务重启后、首次 chat 前的 emit 静默丢失
 - autotune 失去 RunSkillTool 维度的统计数据
 - AST 静态工具摘要是 best-effort，复杂动态定义的工具退化为「run 时校验」

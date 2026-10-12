@@ -92,7 +92,6 @@ ScheduledTaskStore (SQLite CRUD)        SchedulerService (每分钟 tick)
 ### 真实接口签名（Codex 审查核对）
 
 - `engine.create_session(intent="", *, user_id=None, model=None, template_id=TemplateId.DEFAULT,
-  solution_id=None, biz_role_id=None, primary_skill_id=None, memory_enabled=True,
   pre_init_hook=None) -> str` —— **没有 `mode` 参数**，故数据模型已移除 `mode` 字段，
   高级设置本期只保留 `model`。
 - `engine.chat(session_id, message, *, model_override=None, thinking_override=None,

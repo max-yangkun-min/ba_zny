@@ -22,7 +22,6 @@ from blade_agent.host.prompting.types import (
     PriorContext,
 )
 from blade_agent.host.sessions import MODES, ModeId
-from blade_agent.host.sessions.templates import SessionTemplate, TemplateId
 from blade_agent.host.skills import SkillMeta
 from blade_agent.host.skills.prompt_contribution import build_skills_prompt
 from blade_agent.host.skills.prompt_contribution import MAX_PREFILL_SKILL_CHARS
@@ -73,13 +72,8 @@ def test_prompt_builder_builds_prompt_in_fixed_order() -> None:
         description="远程技能",
         md_path=Path("/tmp/remote-skill/SKILL.md"),
     )
-    template = SessionTemplate(
-        id=TemplateId.DEFAULT,
-        title="测试模板",
-        prompt="测试模板提示词",
-    )
     result = builder.build_prompt(
-        template=template,
+
         mode=MODES[ModeId.PLANNING],
         base_prompt="base",
         tools=[
@@ -97,7 +91,6 @@ def test_prompt_builder_builds_prompt_in_fixed_order() -> None:
     expected_system_parts = [
         "base",
         build_agent_identity("Blade Agent"),
-        template.prompt.strip(),
         MODES[ModeId.PLANNING].prompt.strip(),
         build_tool_guidance(
             [

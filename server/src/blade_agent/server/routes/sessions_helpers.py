@@ -20,8 +20,6 @@ from blade_agent.server.deps import (
 from blade_agent.server.solution_layout_builder import solution_has_layout
 
 
-
-
 def derive_run_state(status: SessionStatus, *, is_live: bool) -> str:
     """Return the single server-side run state used by the session console."""
     if status in {SessionStatus.CREATED, SessionStatus.RUNNING}:
@@ -29,8 +27,6 @@ def derive_run_state(status: SessionStatus, *, is_live: bool) -> str:
     if status is SessionStatus.WAITING_FOR_INPUT:
         return "waiting"
     return status.value
-
-
 
 
 def _solution_to_manifest_subset(
@@ -145,8 +141,6 @@ def _session_to_dict(
         "is_persistent": bool(getattr(session, "is_persistent", False)),
         "initiator": getattr(session, "initiator", None),
         "is_headless": bool(getattr(session, "is_headless", False)),
-        "primary_skill_id": getattr(session, "primary_skill_id", None),
-        "bound_skill_id": getattr(session, "bound_skill_id", None),
         "replay_state": getattr(session, "replay_state", None),
         "is_pinned": bool(getattr(session, "is_pinned", False)),
         "pinned_at": getattr(session, "pinned_at", None),
@@ -221,8 +215,6 @@ def _sandbox_ports_for_session(session_id: str) -> list[dict[str, int]]:
     ]
 
 
-
-
 def _get_session_or_404(engine, session_id: str):
     session = engine.get_session(session_id)
     if not session:
@@ -259,8 +251,6 @@ def _get_readable_session(engine, session_id: str, user_id: str):
     if _is_session_project_member(session_id, user_id):
         return session
     raise HTTPException(403, "Access denied")
-
-
 
 
 class SandboxContext:

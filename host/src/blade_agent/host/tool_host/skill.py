@@ -17,7 +17,6 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from blade_agent.core.events import emit
 from blade_agent.core.protocols.execution import EnvResolver, SkillRunner
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult
 
@@ -79,10 +78,6 @@ class SkillKernel:
         user_id_resolver: Callable[[str], str | None] | None = None,
         memory_enabled_resolver: Callable[[str], bool] | None = None,
         registry_token_resolver: Callable[[str], str | None] | None = None,
-        # 回调返回值约定：
-        #   - None = 本次没有发生绑定（已绑定 / 非 ship-attack / skill 未知 / 异常）
-        #   - str  = 本次为首次成功绑定，返回绑定后的 intent（用于 emit session:updated）
-        on_first_skill_use: Callable[[str, str], str | None] | None = None,
         env_resolver: EnvResolver | None = None,
         builtin_skills: list[SkillMeta] | None = None,
         hook_runner_resolver: Callable[[str, str], Any] | None = None,
@@ -98,46 +93,11 @@ class SkillKernel:
         self._user_id_resolver = user_id_resolver
         self._memory_enabled_resolver = memory_enabled_resolver
         self._registry_token_resolver = registry_token_resolver
-        self._on_first_skill_use = on_first_skill_use
         self._env_resolver = env_resolver
         self._builtin_skills = list(builtin_skills or [])
         # (session_id, cwd) → HookRunner|None:SkillStart/SkillEnd 派发点
         self._hook_runner_resolver = hook_runner_resolver
 
-    def _notify_first_skill_use(
-        self, context: ToolCallContext, canonical_skill_id: str
-    ) -> None:
-        """ship-attack v2：触发 on_first_skill_use 回调。best-effort，任何异常
-        只 warning 不中断工具本身。调用方保证传入的 skill_id 已是 canonical
-        （即 SkillMeta.skill_id），以保证 Engine 里存的值规范。
-
-        若回调返回 True（本次为首次成功绑定），随即 emit `session:updated` 事件
-        通知前端同步 SessionInfo（intent / bound_skill_id）——否则前端 sessions
-        缓存里的旧 intent 直到页面刷新才更新，成果表看不出改名。
-        """
-        if self._on_first_skill_use is None or not canonical_skill_id:
-            return
-        try:
-            new_intent = self._on_first_skill_use(
-                context.session_id, canonical_skill_id
-            )
-        except Exception as exc:  # pragma: no cover - defensive
-            logger.warning(
-                "on_first_skill_use 回调失败: session=%s, skill=%s, error=%s",
-                context.session_id,
-                canonical_skill_id,
-                exc,
-            )
-            return
-        if new_intent is not None:
-            emit(
-                context.event_handler,
-                "session:updated",
-                context.session_id,
-                loop_name=context.loop_name,
-                bound_skill_id=canonical_skill_id,
-                intent=new_intent,
-            )
 
     def _resolve_skill(
         self,
@@ -544,8 +504,6 @@ class SkillKernel:
         except (TypeError, json.JSONDecodeError):
             parsed_output = result.output
 
-        if not (result.is_error and _is_validation_error(parsed_output)):
-            self._notify_first_skill_use(context, meta.skill_id)
 
         metadata = dict(result.metadata or {})
         metadata["workspace_changed"] = True

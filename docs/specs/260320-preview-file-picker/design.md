@@ -28,7 +28,6 @@ graph LR
 | `web/apps/web/src/components/preview/FileBrowserFab.tsx` | 新建 | FAB 按钮 + Portal Popover + 递归文件菜单 |
 | `web/apps/web/src/components/preview/open-file.ts` | 新建 | 共享的文件打开逻辑（从 PhaseFileList 提取） |
 | `web/apps/web/src/components/preview/PreviewPanel.tsx` | 修改 | 引入 FileBrowserFab，放在内容区右下角 |
-| `web/apps/web/src/components/ship-attack/center/PhaseFileList.tsx` | 修改 | 复用 open-file.ts 中的共享逻辑 |
 
 ## 组件设计
 

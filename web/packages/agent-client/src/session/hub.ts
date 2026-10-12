@@ -624,7 +624,6 @@ export class SessionHub {
         intent?: string
         status?: import("../schemas/session").SessionStatus
         model?: string | null
-        bound_skill_id?: string | null
         replay_state?: Record<string, unknown> | null
       }) => {
         for (const session of this.route(data.session_id)) {

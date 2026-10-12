@@ -16,7 +16,6 @@ from blade_agent.host.instructions.types import (
 )
 from blade_agent.host.workspace_context import WorkspaceRuntimeContext
 from blade_agent.host.sessions.modes import ModeSpec
-from blade_agent.host.sessions.templates import SessionTemplate
 from blade_agent.host.skills import SkillMeta
 from blade_agent.host.solutions import PortMapping, Solution
 
@@ -38,7 +37,6 @@ class AssembleContext:
     mode: ModeSpec
     solution: Solution | None
     biz_role_id: str | None
-    template: SessionTemplate | None
     base_prompt: str | None
     tools: tuple[ToolSpec, ...]
     skills: tuple[SkillMeta, ...]

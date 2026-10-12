@@ -1,11 +1,11 @@
-"""Resolve legacy SessionTemplate identifiers to top-level session packages."""
+"""Resolve legacy template aliases to top-level session packages."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Literal
 
-from blade_agent.host.sessions.templates import TEMPLATES, TemplateId, coerce_template_id
+from blade_agent.host.sessions.templates import TemplateId, coerce_template_id
 
 from .constants import GENERAL_CHAT_SOLUTION_ID
 
@@ -16,7 +16,7 @@ class CorruptedSessionError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class ResolvedTopLevel:
-    kind: Literal["solution", "template"]
+    kind: Literal["solution"]
     id: str
 
 
@@ -39,8 +39,6 @@ def resolve_for_db(*, solution_id: str | None, template_id: str | None) -> Resol
     if template_id:
         if template_id == TemplateId.DEFAULT.value:
             return ResolvedTopLevel("solution", GENERAL_CHAT_SOLUTION_ID)
-        if _template_exists(template_id):
-            return ResolvedTopLevel("template", template_id)
         raise CorruptedSessionError(f"session has unknown template_id={template_id!r}")
     return ResolvedTopLevel("solution", GENERAL_CHAT_SOLUTION_ID)
 
@@ -69,8 +67,6 @@ def resolve_for_create(
     if template_id:
         if template_id == TemplateId.DEFAULT.value:
             return _required_general_chat(solution_ids)
-        if _template_exists(template_id):
-            return ResolvedTopLevel("template", template_id)
         raise ValueError(f"unknown template_id: {template_id}")
     return _required_general_chat(solution_ids)
 
@@ -83,16 +79,6 @@ def _required_general_chat(
             f"required default solution is unavailable: {GENERAL_CHAT_SOLUTION_ID}"
         )
     return ResolvedTopLevel("solution", GENERAL_CHAT_SOLUTION_ID)
-
-
-def _template_exists(template_id: str) -> bool:
-    if template_id == TemplateId.DEFAULT.value:
-        return True
-    try:
-        key = TemplateId(template_id)
-    except ValueError:
-        return False
-    return key in TEMPLATES
 
 
 def _clean(value: str | None) -> str | None:

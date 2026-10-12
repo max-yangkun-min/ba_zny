@@ -38,8 +38,6 @@ _FORWARDED_CONTROL_EVENTS = frozenset(
         "skills:changed",
         "system:error",
         "session:rewind",
-        # ship-attack v2：首次触发 skill 自动绑定后通知前端同步 intent / bound_skill_id，
-        # 避免成果表改名需要刷新才能看到（见 engine._maybe_bind_first_skill）
         "session:updated",
         "task:updated",
         "task:synced",

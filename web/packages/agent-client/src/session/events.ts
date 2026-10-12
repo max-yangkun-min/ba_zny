@@ -124,7 +124,6 @@ export interface AgentSessionEvents {
     intent?: string
     status?: SessionStatus
     model?: string | null
-    boundSkillId?: string | null
     replayState?: Record<string, unknown> | null
   }
   /** 回放输入不匹配，需要决定保持回放还是转自主模式。 */

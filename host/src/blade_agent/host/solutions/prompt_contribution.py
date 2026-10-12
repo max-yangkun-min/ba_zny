@@ -136,10 +136,6 @@ def render_solution_instruction_body(context: AssembleContext) -> str:
     return ""
 
 
-def _render_legacy_template_prompt(context: AssembleContext) -> str | None:
-    return context.template.prompt if context.template is not None else None
-
-
 # System-only rules from builtin/night_build/roles/default/AGENTS.md.j2,
 # sections "重要注意事项" and "你应该怎么做".
 # 原文分别是无序列表项和有序列表第 2 项，抽出来独立成块后统一成无序列表，
@@ -170,11 +166,6 @@ def _build_solution_app_ui_protocol(context: AssembleContext) -> str | None:
 def register_prompt_sections(
     registry: PromptRegistry,
 ) -> None:
-    registry.section(
-        name="solution:legacy-template",
-        order=300,
-        render=_render_legacy_template_prompt,
-    )
     registry.section(
         name="solution:night-build-safety",
         order=350,

@@ -125,7 +125,6 @@ export interface CreateSessionRequest {
   /** 从已有会话复制其不可变 Solution 与 Skill 运行快照。 */
   solution_snapshot_session_id?: string
   biz_role_id?: string | null
-  primary_skill_id?: string | null
   model?: string | null
   enable_thinking?: boolean | null
   memory_enabled?: boolean | null
@@ -399,7 +398,6 @@ function toCreateSessionPayload(request: CreateSessionRequest) {
     model: request.model ?? null,
     enable_thinking: request.enable_thinking ?? null,
     memory_enabled: request.memory_enabled ?? null,
-    primary_skill_id: request.primary_skill_id ?? null,
     env: request.env,
     disable_tools: request.disable_tools ?? null,
     mcp_sources: request.mcp_sources,
@@ -733,9 +731,8 @@ export class SessionsResource {
   createSession(
     intent?: string,
     template_id?: TemplateId,
-    primary_skill_id?: string | null,
   ): Promise<{ session_id: string }> {
-    return this.createSessionWithRequest({ intent, template_id, primary_skill_id })
+    return this.createSessionWithRequest({ intent, template_id })
   }
 
   createSessionWithRequest(request: CreateSessionRequest): Promise<{ session_id: string }> {

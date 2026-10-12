@@ -13,7 +13,6 @@ type Session struct {
 	PlanSummary, UserID, SolutionID, BizRoleID, TemplateID, Model *string
 	SolutionIdentity                                              json.RawMessage
 	Shared                                                        bool
-	PrimarySkillID, BoundSkillID                                  *string
 	ReplayState                                                   json.RawMessage
 	IsPinned                                                      bool
 	PinnedAt                                                      *time.Time

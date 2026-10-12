@@ -39,7 +39,6 @@ _EXPORTS = {
     "SessionManager": (".sessions", "SessionManager"),
     "SkillMeta": (".skills", "SkillMeta"),
     "SkillRegistry": (".skills", "SkillRegistry"),
-    "TEMPLATES": (".sessions", "TEMPLATES"),
     "TemplateId": (".sessions", "TemplateId"),
     "WorkspaceVersionTooNewError": (".sessions", "WorkspaceVersionTooNewError"),
 }

@@ -191,7 +191,7 @@ sequenceDiagram
 
 ### 5.1 创建时的成员选择器
 
-- 新组件 `MemberPicker`：复用 `ship-attack/quote/QuoteChip.tsx` 的可删除 chip + `settings/SkillCombobox.tsx` 的搜索选择器 + `ui/popover.tsx`
+- 新组件 `MemberPicker`：复用 可删除 chip + `settings/SkillCombobox.tsx` 的搜索选择器 + `ui/popover.tsx`
 - 挂载点：`AppDevPage.tsx:1622` 的 `<ChatInput>` 现成 `slotAboveTextarea` 插槽（`ChatInput.tsx:139/2083`），**不改 ChatInput 本体**
 - 数据流：选中 user id 数组 → `handleComposerSend`（L1562）→ `ensureFactorySession`（L1527）→ `createAppDevProject`（L166）payload 增加 `member_user_ids`
 - 数据源：新增 `apiFetch('/api/agent-board/assignable-users')`

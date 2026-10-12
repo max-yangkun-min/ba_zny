@@ -120,7 +120,7 @@ notification: { type: string; title: string; detail?: string; status: "info" | "
 replayMismatch: { actualMessage?: string; expectedMessage?: string; respond: (decision: "keep_replay" | "continue_replay") => void; }
 rewind: { checkpointId: string; }
 sandboxOom: { toolCallId: string; }
-sessionUpdated: { workspacePath?: string; chatGroupId?: string | null; intent?: string; status?: SessionStatus; model?: string | null; boundSkillId?: string | null; replayState?: Record<string, unknown> | null; }
+sessionUpdated: { workspacePath?: string; chatGroupId?: string | null; intent?: string; status?: SessionStatus; model?: string | null; replayState?: Record<string, unknown> | null; }
 taskListUpdated: { tasks: unknown[]; }
 toolCall: { toolCall: ToolCallInfo; turn: TurnProjection; }
 toolPreview: { sourcePath?: string; toolCallId: string; type: "resource-html" | "resource-uri" | "resource-file"; content: string; title: string; mcpApp?: McpAppData; }
@@ -391,7 +391,6 @@ intent: string | undefined
 mcp_sources: McpSourceConfig[] | undefined
 memory_enabled: boolean | null | undefined
 model: string | null | undefined
-primary_skill_id: string | null | undefined
 runtime_type: "sandbox" | "daemon" | "native" | null | undefined
 session_solution_asset_id: string | null | undefined
 skip_confirmations: boolean | undefined
@@ -775,7 +774,6 @@ solution: SolutionDefinition | undefined
 agent_runtime_id: string | null | undefined
 ba_version: string | null | undefined
 biz_role_id: string | null | undefined
-bound_skill_id: string | null | undefined
 chat_group_id: string | null | undefined
 created_at: string
 daemon_id: string | null | undefined
@@ -796,8 +794,6 @@ pinned_at: string | null | undefined
 plan_summary: string | null | undefined
 ports: SessionPortMapping[] | undefined
 preview_url: string | null | undefined
-primary_skill_id: string | null | undefined
-primary_skill_snapshot: PrimarySkillSnapshot | null | undefined
 replay_state: ReplayState | null | undefined
 runtime_type: string | null | undefined
 sandbox_version: string | null | undefined
@@ -835,10 +831,6 @@ SessionInfo = type({
   "biz_role_id?": "string | null",
   "solution?": "unknown",
   "plan_summary?": "string | null",
-  "primary_skill_id?": "string | null",
-  // ship-attack v2：后端 engine.set_bound_skill 写入的"绑定 skill id"。
-  // 未绑定 / 非 ship-attack session 为 null。
-  "bound_skill_id?": "string | null",
   "replay_state?": "unknown",
   "is_pinned?": "boolean",
   "pinned_at?": "string | null",
@@ -893,7 +885,7 @@ connect: (sessionId: string) => Promise<AgentSession>
 copyFile: (sessionId: string, filePath: string) => Promise<{ path: string; }>
 countFiles: (sessionId: string, dirPath?: string) => Promise<number>
 create: (request?: CreateSessionRequest | SessionDefinition) => Promise<AgentSession>
-createSession: (intent?: string, template_id?: TemplateId, primary_skill_id?: string | null) => Promise<{ session_id: string; }>
+createSession: (intent?: string, template_id?: TemplateId) => Promise<{ session_id: string; }>
 createSessionWithRequest: (request: CreateSessionRequest) => Promise<{ session_id: string; }>
 createShare: (sessionId: string) => Promise<ShareLinkResult>
 createWithProfile: (params: { intent: string; profile: SessionProfile; }) => Promise<{ session_id: string; }>

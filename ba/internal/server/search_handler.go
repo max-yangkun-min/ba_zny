@@ -149,10 +149,9 @@ func (h *SearchHandler) searchSessionPayload(ctx context.Context, s sessions.Ses
 		"template_id": s.TemplateID, "model": s.Model,
 		"compaction_ratio": s.CompactionRatio, "shared": s.Shared,
 		"memory_enabled": s.MemoryEnabled, "is_persistent": boolPtrValue(s.IsPersistent),
-		"is_headless": s.IsHeadless, "primary_skill_id": s.PrimarySkillID,
-		"replay_state":   rawJSONValue(s.ReplayState),
-		"bound_skill_id": s.BoundSkillID, "is_pinned": s.IsPinned,
-		"pinned_at": formatSearchAPITimePtr(s.PinnedAt), "is_example": s.IsExample,
+		"is_headless": s.IsHeadless, "is_pinned": s.IsPinned,
+		"replay_state": rawJSONValue(s.ReplayState),
+		"pinned_at":    formatSearchAPITimePtr(s.PinnedAt), "is_example": s.IsExample,
 		"disable_tools": disableTools, "ba_version": s.BAVersion,
 		"sandbox_version": s.SandboxVersion, "chat_group_id": s.ChatGroupID,
 		// Search is owner-scoped, matching Python's list serializer semantics.

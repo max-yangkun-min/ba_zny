@@ -2,7 +2,7 @@
 
 ## 简介
 
-修复 ship-attack 态势感知工具在 Windows 环境下因 `session_dir` 传入 `WindowsPath` 对象导致 Pydantic 验证失败的问题（issue #263），并对 core + server 两个 Python 模块进行 Windows 兼容性全面检查和修复。
+修复 工具在 Windows 环境下因 `session_dir` 传入 `WindowsPath` 对象导致 Pydantic 验证失败的问题（issue #263），并对 core + server 两个 Python 模块进行 Windows 兼容性全面检查和修复。
 
 ## 需求
 

@@ -21,7 +21,7 @@ agent 树里有两类与宿主重复的实现：
 2. `agent/style.css` 补 `@source "../components/ui"`。**别名只解决模块解析，类名生成是另一条链路**：扩展的 Tailwind 只扫描显式声明的位置，漏了不报错，只是 dialog 的动效/阴影类不生成、弹层变成瞬时。
 3. 组件引用改成 `@/components/ui/{dialog,collapsible}`；`agent/lib/utils.ts` 整份删除，53 个文件的 `cn` 改为从 `@/lib/utils` 取。
 4. `copyToClipboard` 的落点是 `apps/web/src/lib/utils.ts`。不选"直接用 `agent-react` 导出的版本"：`agent-react` 的 `index.ts` 和 `public-api.md` 都没有转出这个工具，走 SDK 就等于新增公开 API，超出本 issue 范围。两份实现的"保持同步"注释同步改指新位置。
-5. `agent/index.ts` 的 `export { cn, copyToClipboard }` 改指 `@/lib/utils`：`@/agent` 与 `#blade-agent-ui` 上有真实消费者（`ApiKeysPanel`、`AppCrashBoundary`、`PhaseProgressPanel` 等 7 处，扩展侧同样），出口保留、实现换源。
+5. `agent/index.ts` 的 `export { cn, copyToClipboard }` 改指 `@/lib/utils`：`@/agent` 与 `#blade-agent-ui` 上有真实消费者（`ApiKeysPanel`、`AppCrashBoundary`等多处，扩展侧同样），出口保留、实现换源。
 6. `collapsible.tsx` 里"这层刻意保持零样式、别加默认动效"的实现约束搬进 `@/components/ui/collapsible.tsx`——它是约束实现的知识，不是复制品的理由。正式版确实没有默认动效，不需要为它开例外。
 7. 单测 `agent/lib/utils.test.ts` 移到 `src/lib/utils.test.ts`，并加进 `web/package.json` 的 test 清单：它原先**不在清单里**，CI 从来没跑过这两条降级分支。
 

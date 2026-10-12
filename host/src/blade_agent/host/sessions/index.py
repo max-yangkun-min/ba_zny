@@ -83,8 +83,6 @@ _SELECT_COLUMNS = (
     SessionRow.template_id,
     SessionRow.model,
     SessionRow.shared,
-    SessionRow.primary_skill_id,
-    SessionRow.bound_skill_id,
     SessionRow.replay_state,
     SessionRow.is_pinned,
     SessionRow.pinned_at,
@@ -154,8 +152,6 @@ class SessionIndex:
     # ------------------------------------------------------------------
 
 
-
-
     # ------------------------------------------------------------------
     # CRUD
     # ------------------------------------------------------------------
@@ -171,7 +167,6 @@ class SessionIndex:
         biz_role_id: str | None = None,
         template_id: str | None = None,
         model: str | None = None,
-        primary_skill_id: str | None = None,
         memory_enabled: bool = True,
         is_persistent: bool = False,
         is_headless: bool = False,
@@ -230,12 +225,6 @@ class SessionIndex:
             biz_role_id = "default"
         if solution_identity is not None and template_id:
             raise ValueError("solution_identity and template_id are mutually exclusive")
-        if (
-            logical_solution_id
-            and logical_solution_id != GENERAL_CHAT_SOLUTION_ID
-            and primary_skill_id is not None
-        ):
-            raise ValueError("solution_ref and primary_skill_id are mutually exclusive")
         if biz_role_id and solution_identity is None:
             raise ValueError("biz_role_id requires solution_identity")
         workspace_id = _clean_optional(workspace_id)
@@ -267,7 +256,6 @@ class SessionIndex:
                     biz_role_id=biz_role_id,
                     template_id=template_id,
                     model=model,
-                    primary_skill_id=primary_skill_id,
                     memory_enabled=memory_enabled,
                     is_persistent=is_persistent,
                     is_headless=is_headless,
@@ -293,7 +281,6 @@ class SessionIndex:
             biz_role_id=biz_role_id,
             template_id=template_id,
             model=model,
-            primary_skill_id=primary_skill_id,
             memory_enabled=memory_enabled,
             is_persistent=is_persistent,
             is_headless=is_headless,
@@ -663,53 +650,6 @@ class SessionIndex:
             return None
         return self.get(session_id)
 
-    def bind_skill_once(
-        self,
-        session_id: str,
-        skill_id: str,
-        intent: str,
-    ) -> bool:
-        """原子地把 bound_skill_id 与 intent 一起写入；仅当当前 bound_skill_id 为 NULL 时生效。
-
-        返回 True 表示本次写入成功（即此调用就是"首次绑定"），False 表示已被其他
-        并发调用先写过一次（竞态下仅一次胜出）。用于 ship-attack v2 的"首次触发 skill
-        即绑定、绑定后不可变"语义。
-        """
-        now_str = _now().isoformat()
-        with self._lock, self._sessionmaker() as s:
-            result = s.execute(
-                sa.update(SessionRow)
-                .where(SessionRow.id == session_id, SessionRow.bound_skill_id.is_(None))
-                .values(bound_skill_id=skill_id, intent=intent, updated_at=now_str)
-            )
-            s.commit()
-        return db.rowcount(result) > 0
-
-    def release_bound_skill(
-        self,
-        session_id: str,
-        expected_skill_id: str,
-        previous_intent: str,
-    ) -> bool:
-        """回滚一次 `bind_skill_once` 写入。仅当当前 bound_skill_id 仍为 expected_skill_id
-        时才会清空，防止误伤其他并发调用成功写入的绑定。返回 True 表示本调用确实回滚了。
-
-        用于 Engine.set_bound_skill 的 primary-skill.json 落盘失败回滚路径：
-        DB 胜出但文件写失败时，用这个方法把 bound_skill_id 归 NULL、intent 还原，
-        避免留下"DB 已绑定但 snapshot 缺失"的半完成状态。
-        """
-        now_str = _now().isoformat()
-        with self._lock, self._sessionmaker() as s:
-            result = s.execute(
-                sa.update(SessionRow)
-                .where(
-                    SessionRow.id == session_id,
-                    SessionRow.bound_skill_id == expected_skill_id,
-                )
-                .values(bound_skill_id=None, intent=previous_intent, updated_at=now_str)
-            )
-            s.commit()
-        return db.rowcount(result) > 0
 
     @runner_read
     def get(self, session_id: str) -> SessionInfo | None:

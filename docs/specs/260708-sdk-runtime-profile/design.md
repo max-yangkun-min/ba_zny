@@ -135,7 +135,7 @@ compaction_ratio: float | None = Field(None, ge=0, lt=1)
 ```
 
 新增校验器：
-- `session_solution_asset_id` 与 `solution_id`、`template_id`、`primary_skill_id` 互斥
+- `session_solution_asset_id` 与 `solution_id`、`template_id` 互斥
 - `session_solution_asset_id` 允许搭配 `biz_role_id`（更新现有 `biz_role_id requires solution_id` 规则）
 
 路由处理：当 `session_solution_asset_id` 存在时：

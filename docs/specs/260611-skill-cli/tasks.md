@@ -3,7 +3,7 @@
 - [x] 1. host 内核 + server 路由（CLI 的后端能力先行）
   - **文件**: `host/src/blade_agent/host/skills/use_service.py`（新）、`host/src/blade_agent/host/skills/tools_ast.py`（新）、`host/src/blade_agent/host/_engine_runtime.py`、`host/src/blade_agent/host/engine.py`、`server/src/blade_agent/server/routes/skills.py`、对应新测试
   - **做什么**: 按 design.md 抽取 `SkillUseService`（search / use_skill / run_skill_tool，含「会话已使用技能」记录、AST 静态工具摘要、大结果落盘、emit 路径）；新增 3 个 session-scoped 路由（含所有权与 `skill_tools_enabled` 校验）。本任务不删旧工具，新旧并存
-  - **完成标准**: 新增单测通过（use 四态 / run 校验 / 绑定仅 ship-attack / 已用记录 / AST 解析 / 路由鉴权与 422）；`uv run pytest` 全量通过；ruff 通过
+  - **完成标准**: 新增单测通过（use 四态 / run 校验 / 已用记录 / AST 解析 / 路由鉴权与 422）；`uv run pytest` 全量通过；ruff 通过
   - **关联决策**: D-02, D-03, D-04, 致命 1/3, 应修 5/10, 建议 11/13
 
 - [ ] 2. CLI `blade skill` 命令组

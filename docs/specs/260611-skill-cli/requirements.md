@@ -18,7 +18,7 @@
 | D-01 | 删除全部 5 个 skill LLM 工具（SearchSkills / GetSkillContent / ListSkillTools / LoadSkillTools / RunSkillTool），`SkillToolProvider` 整体移除，skill 全生命周期由 Blade CLI 承担 |
 | D-02 | 新增 `blade skill` 命令组：`search`（关键词/语义搜索）、`use`（读取技能：返回 SKILL.md 全文 + 全部 LangChain 工具的 name/description/参数 schema）、`run`（执行技能内的 LangChain 工具） |
 | D-03 | `blade skill run` 中 CLI 只做薄客户端：CLI → REST → host 编排执行。**工具实际仍在沙盒内运行**（与现状一致），依赖安装与缓存、skill 级环境变量注入、`sandbox_type` 适配全部复用现有机制，Go 侧不重新实现 |
-| D-04 | `blade skill use` 保留 `GetSkillContent` 的两个现有隐藏行为：(a) 技能不在会话目录时自动从 registry 下载到会话目录；(b) ship-attack 模板会话首次使用技能时自动绑定该技能并把会话名改为技能名（其他模板不受影响） |
+| D-04 | `blade skill use` 在技能不在会话目录时自动从 registry 下载到会话目录。 |
 | D-05 | 动态工具注入机制**整体删除**：含 skill 路径（`LoadSkillTools` → `load_dynamic_tools`）与 MCP mid-turn 注入（`tool_host/mcp.py` + chat_hooks 钩子 + `MutableLoopToolRegistry`/`DynamicToolEntry`）。MCP 的使用方式已改为沙盒内 mcp2cli，host 注入链路废弃 |
 | D-09 | 记忆的技能归因不再由系统扫描推断（删除 `detect_skill_from_messages` / `detect_latest_skill_for_injection`）：写记忆时由智能体通过 `blade memory write --skill` 自填归属（参数已存在），提示词中提醒 |
 | D-06 | 重写 `DEFAULT_SKILL_GUIDANCE_PROMPT`：技能工作流改为 CLI 用法（本文档确认即视为提示词修改许可） |
@@ -37,7 +37,6 @@
 2. 当传入的 `<skill_id>` 在已安装技能中不存在时，`blade skill use` 应该自动按其作为查询词搜索，命中唯一高置信结果时直接读取该技能，否则返回候选列表供选择
 3. 当智能体执行 `blade skill search <query>` 时，CLI 应该返回匹配技能的 skill_id、display_name、description 列表（本地 + 远程 registry，与现有 SearchSkills 范围一致）
 4. 当技能不在会话目录时，如果 registry 中存在，那么服务端应该自动下载到会话目录（三层回源行为与现有 GetSkillContent 一致）
-5. 当 `blade skill use` 成功读取技能时，服务端应该触发 `on_first_skill_use` 回调（首次使用绑定语义不变）
 6. 当输出过长时，CLI 应该支持 `--json` / `--jq` 裁剪（与其他 blade 命令一致）
 
 ### 需求 2 - 技能工具经 CLI 执行

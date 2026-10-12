@@ -945,7 +945,7 @@ export function ChatInput({
   const initialInput = externalDraft?.value ?? initialDraft ?? ""
   const [input, setInputInternal] = useState(initialInput)
   // Mirror every setInput into the optional external channel so the caller
-  // (e.g. ship-attack's chat-draft-store) can persist the draft across view
+  // can persist the draft across view
   // switches. The internal useState stays the source of truth for tiptap.
   const setInput = useEffectEvent((value: string) => {
     setInputInternal(value)
@@ -957,7 +957,7 @@ export function ChatInput({
   // AND the tiptap editor.
   //
   // No "non-empty → empty" guard: it used to be here to paper over a race where
-  // ship-attack's draft store briefly observed `drafts[newId] === undefined`
+  // an external draft store briefly observed `drafts[newId] === undefined`
   // during createSession → setActiveSession before migrateDraftKey landed. But
   // migrateDraftKey is now invoked synchronously right after setActiveSession
   // in the same React commit, so the race can't happen. Keeping the guard would
@@ -1125,7 +1125,7 @@ export function ChatInput({
     }
 
     // Files are always staged as `pending` with the raw File handle; upload happens
-    // at submit time so that no-active-session hosts (e.g. ship-attack left panel)
+    // at submit time so that no-active-session hosts
     // can create the session via `ensureSession` and still upload to workdir.
     const pendingFileAttachments: FileComposerAttachment[] = await Promise.all(
       accepted.map(async (file) => {

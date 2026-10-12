@@ -373,7 +373,6 @@ class Engine(
                 memory_enabled_resolver=self._is_session_memory_enabled,
                 registry_token_resolver=self._resolve_session_registry_token,
                 registry_allowed_resolver=self._is_registry_allowed,
-                on_first_skill_use=self._maybe_bind_first_skill,
                 hook_runner_resolver=self._resources.hook_runner_for,
                 env_resolver=self._resolve_tool_env,
                 event_handler_resolver=self._event_handler_for_session,

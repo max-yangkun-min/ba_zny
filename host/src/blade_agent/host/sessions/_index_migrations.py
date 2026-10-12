@@ -12,6 +12,7 @@ from sqlalchemy.exc import IntegrityError
 
 from ..db_models import SessionIndexMigrationRow, SessionRow
 from ..solutions import (
+    BuiltinSolutionRef,
     SessionSolutionIdentity,
     session_solution_identity_to_json,
 )
@@ -21,16 +22,10 @@ from .templates import TemplateId
 logger = logging.getLogger(__name__)
 
 _TOP_LEVEL_NORMALIZATION_MIGRATION = "normalize_legacy_session_top_level"
-_TOP_LEVEL_NORMALIZATION_VERSION = 1
+_TOP_LEVEL_NORMALIZATION_VERSION = 2
 _RETIRED_SOLUTION_IDS = ("software_factory", "vibe-coding-v2")
 _SOLUTION_IDENTITY_MIGRATION = "migrate_session_solution_identity"
 _SOLUTION_IDENTITY_MIGRATION_VERSION = 1
-
-
-
-
-
-
 
 
 def migrate_session_solution_identities(
@@ -41,8 +36,7 @@ def migrate_session_solution_identities(
 ) -> None:
     """Resolve legacy string identities once and persist atomic identities.
 
-    ``None`` means the row had no legacy Solution association (for example, a
-    retained SessionTemplate). A non-empty legacy ID must never be discarded.
+    ``None`` means the row had no legacy Solution association. A non-empty legacy ID must never be discarded.
     """
     with lock, sessionmaker.begin() as session:
         now = datetime.now(UTC).isoformat()
@@ -131,6 +125,11 @@ def migrate_legacy_session_top_levels(*, lock: Any, sessionmaker: Any) -> None:
     general_chat so their history remains readable and the conversation can be
     continued. The durable marker prevents writes on every SessionIndex startup.
     """
+    fallback_identity = session_solution_identity_to_json(
+        SessionSolutionIdentity.from_source_ref(
+            BuiltinSolutionRef(name=GENERAL_CHAT_SOLUTION_ID)
+        )
+    )
     empty_solution = sa.or_(
         SessionRow.solution_id.is_(None),
         SessionRow.solution_id == "",
@@ -141,14 +140,7 @@ def migrate_legacy_session_top_levels(*, lock: Any, sessionmaker: Any) -> None:
     non_empty_template = sa.and_(
         SessionRow.template_id.is_not(None), SessionRow.template_id != ""
     )
-    unsupported_template = sa.and_(
-        empty_solution,
-        sa.or_(
-            SessionRow.template_id.is_(None),
-            SessionRow.template_id == "",
-            SessionRow.template_id != TemplateId.SHIP_ATTACK.value,
-        ),
-    )
+    unsupported_template = empty_solution
     retired_or_default_solution = SessionRow.solution_id.in_(
         (*_RETIRED_SOLUTION_IDS, TemplateId.DEFAULT.value)
     )
@@ -164,10 +156,13 @@ def migrate_legacy_session_top_levels(*, lock: Any, sessionmaker: Any) -> None:
         non_empty_template,
         SessionRow.template_id != TemplateId.DEFAULT.value,
     )
-    needs_normalization = sa.or_(
-        unsupported_template,
-        retired_or_default_solution,
-        conflicting_top_levels,
+    needs_normalization = sa.and_(
+        SessionRow.solution_identity_json.is_(None),
+        sa.or_(
+            unsupported_template,
+            retired_or_default_solution,
+            conflicting_top_levels,
+        ),
     )
 
     with lock, sessionmaker.begin() as session:
@@ -212,7 +207,8 @@ def migrate_legacy_session_top_levels(*, lock: Any, sessionmaker: Any) -> None:
             sa.update(SessionRow)
             .where(needs_normalization)
             .values(
-                solution_id=GENERAL_CHAT_SOLUTION_ID,
+                solution_id=None,
+                solution_identity_json=fallback_identity,
                 biz_role_id="default",
                 template_id=None,
             )

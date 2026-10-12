@@ -229,7 +229,6 @@ class SkillUseService:
         memory_enabled_resolver: Callable[[str], bool] | None = None,
         registry_token_resolver: Callable[[str], str | None] | None = None,
         registry_allowed_resolver: Callable[[str], bool] | None = None,
-        on_first_skill_use: Callable[[str, str], str | None] | None = None,
         env_resolver: EnvResolver | None = None,
         event_handler_resolver: Callable[[str], EventHandler | None] | None = None,
         builtin_skills: list[SkillMeta] | None = None,
@@ -251,7 +250,6 @@ class SkillUseService:
             user_id_resolver=user_id_resolver,
             memory_enabled_resolver=memory_enabled_resolver,
             registry_token_resolver=registry_token_resolver,
-            on_first_skill_use=on_first_skill_use,
             env_resolver=env_resolver,
             builtin_skills=builtin_skills,
             hook_runner_resolver=hook_runner_resolver,
@@ -543,7 +541,6 @@ class SkillUseService:
 
         if not Path(meta.md_path).is_file():
             raise SkillNotFoundError(requested, [])
-        self._kernel._notify_first_skill_use(context, meta.skill_id)
         if downloaded:
             emit(
                 context.event_handler,
@@ -721,7 +718,6 @@ class SkillUseService:
                 raise SkillAmbiguousError(search_result)
             raise SkillNotFoundError(requested, available)
 
-        self._kernel._notify_first_skill_use(context, meta.skill_id)
         if downloaded:
             emit(
                 context.event_handler,

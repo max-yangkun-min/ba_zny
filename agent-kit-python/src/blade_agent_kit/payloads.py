@@ -54,7 +54,6 @@ class CreateSessionPayload(TypedDict, total=False):
     solution_ref: dict[str, str]
     biz_role_id: str
     template_id: str
-    primary_skill_id: str
     model: str
     enable_thinking: bool
     software_factory_id: int

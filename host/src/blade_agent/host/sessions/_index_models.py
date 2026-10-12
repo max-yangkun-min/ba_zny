@@ -34,13 +34,6 @@ class SessionInfo:
     model: str | None = None
     shared: bool = False
     legacy: bool = False
-    # v2：ship-attack 页面骨架来源。创建 session 时显式写入后不再变更；
-    # 配置快照存在 session_root/.blade/primary-skill.json（见 SessionManager）。
-    primary_skill_id: str | None = None
-    # ship-attack v2：session 第一次触发某个 skill（斜杠调用或 LLM 自主调用）时
-    # 写入；写入后不再变更。与 primary_skill_id 并列，专用于用户手动新建 session
-    # 的"延后绑定"场景（见 docs/specs/260424-ship-attack-v2/）。
-    bound_skill_id: str | None = None
     replay_state: dict[str, object] | None = None
     is_pinned: bool = False
     pinned_at: datetime | None = None

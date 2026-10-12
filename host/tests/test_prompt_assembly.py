@@ -30,7 +30,6 @@ from blade_agent.host.prompting.types import (
     Unavailable,
 )
 from blade_agent.host.sessions import MODES, ModeId
-from blade_agent.host.sessions.templates import SessionTemplate, TemplateId
 from blade_agent.host.solutions import Solution, compile_template
 
 
@@ -46,7 +45,7 @@ STAGE7_SNAPSHOT_PATH = (
 CHILD_SKILL_LAYER = "<skill-context>\nGolden child skill body.\n</skill-context>"
 
 
-def _golden_inputs() -> tuple[PromptBuilder, dict[str, object], Solution, SessionTemplate]:
+def _golden_inputs() -> tuple[PromptBuilder, dict[str, object], Solution]:
     builder = PromptBuilder(
         network_env_getter=lambda: NetworkEnv.INTERNATIONAL,
         services_getter=lambda: [
@@ -99,11 +98,6 @@ def _golden_inputs() -> tuple[PromptBuilder, dict[str, object], Solution, Sessio
             name="golden-solution",
         ),
     )
-    template = SessionTemplate(
-        id=TemplateId.SHIP_ATTACK,
-        title="Legacy Ship Attack",
-        prompt="Legacy ship_attack prompt text.",
-    )
     common: dict[str, object] = {
         "session_id": "golden-session",
         "user_id": "golden@example.test",
@@ -126,7 +120,7 @@ def _golden_inputs() -> tuple[PromptBuilder, dict[str, object], Solution, Sessio
             },
         ),
     }
-    return builder, common, solution, template
+    return builder, common, solution
 
 
 def _golden_services() -> ContextServices:
@@ -219,25 +213,16 @@ def _context_content(assembly: AssembledPrompt, name: str) -> str:
                 "child_skill_layer": CHILD_SKILL_LAYER,
             },
         ),
-        (
-            "main_executing_legacy_session_template",
-            {
-                "mode": MODES[ModeId.EXECUTING],
-                "template": "template",
-            },
-        ),
     ],
 )
 def test_prompt_assembly_matches_stage7_golden(
     snapshot_name: str, overrides: dict[str, object]
 ) -> None:
-    builder, common, solution, template = _golden_inputs()
+    builder, common, solution = _golden_inputs()
     resolved = {
         key: (
             solution
             if value == "solution"
-            else template
-            if value == "template"
             else value
         )
         for key, value in overrides.items()
@@ -254,8 +239,7 @@ def test_prompt_assembly_matches_stage7_golden(
     assert [trace.name for trace in result.assembly.trace.system_sections] == [
         "platform:base",
         "agent:identity",
-        "solution:legacy-template",
-        "solution:night-build-safety",
+                "solution:night-build-safety",
         "mode:current",
         "tools:guidance",
         "compaction:archive-guidance",
@@ -275,8 +259,6 @@ def test_stage7_golden_removes_all_agents_bodies_from_system() -> None:
         assert "Golden solution prompt" not in prompt
         assert '<agents-md source="sandbox">' not in prompt
         assert '<agents-md source="solution"' not in prompt
-        if name == "main_executing_legacy_session_template":
-            assert "Legacy ship_attack prompt text." in prompt
         assert prompt != stage5[name]
 
 
@@ -340,7 +322,7 @@ def test_stage5_golden_explicitly_removes_root_dynamic_system_fragments() -> Non
 
 @pytest.mark.asyncio
 async def test_stage5_moves_original_dynamic_text_into_contexts() -> None:
-    builder, common, _, _ = _golden_inputs()
+    builder, common, _ = _golden_inputs()
     result = builder.build_prompt(
         **common,  # type: ignore[arg-type]
         mode=MODES[ModeId.EXECUTING],
@@ -540,7 +522,7 @@ def test_all_registered_sections_render_from_assemble_context_only() -> None:
         mode=MODES[ModeId.EXECUTING],
         solution=None,
         biz_role_id=None,
-        template=None,
+
         base_prompt="registry base",
         tools=(),
         skills=(),
@@ -567,9 +549,9 @@ def test_all_registered_sections_render_from_assemble_context_only() -> None:
     rendered = [section.render(context) for section in sections]
 
     assert registry.frozen is True
-    # 11 → 10：用户偏好 user:profile 迁到运行期加载的 Context，不再是 System Section。
-    assert len(sections) == 10
-    assert len(rendered) == 10
+    # 旧模板 Section 已退役；用户偏好由运行期 Context 加载。
+    assert len(sections) == 9
+    assert len(rendered) == 9
     assert all(getattr(section.render, "__closure__", None) is None for section in sections)
     context_names = [item.name for item in registry.contexts()]
     # 前四个是历史身份的墓碑：老会话据此撤回旧快照，新会话下它们恒为
@@ -622,7 +604,6 @@ def test_all_registered_sections_render_from_assemble_context_only() -> None:
 
 @pytest.mark.asyncio
 async def test_assembler_renders_contexts_and_trace_end_to_end() -> None:
-    _, _, _, template = _golden_inputs()
     captured_context: AssembleContext | None = None
     registry = PromptRegistry()
 
@@ -661,7 +642,7 @@ async def test_assembler_renders_contexts_and_trace_end_to_end() -> None:
         mode=MODES[ModeId.EXECUTING],
         solution=None,
         biz_role_id=None,
-        template=template,
+
         base_prompt="base",
         tools=(),
         skills=(),
@@ -721,7 +702,7 @@ async def test_assembler_renders_contexts_and_trace_end_to_end() -> None:
 
 @pytest.mark.asyncio
 async def test_assembler_runs_sync_context_renderer_off_event_loop() -> None:
-    builder, common, _, _ = _golden_inputs()
+    builder, common, _ = _golden_inputs()
     prompt = builder.build_prompt(
         **common,  # type: ignore[arg-type]
         mode=MODES[ModeId.EXECUTING],

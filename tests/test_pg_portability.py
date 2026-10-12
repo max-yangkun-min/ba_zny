@@ -13,7 +13,7 @@ server 与 host 两批表共用同一个 ``Base.metadata``/Alembic 版本链：
   版本链）、WorkspaceAssistantSessionStore 与 AgentPlatformService 的 UPSERT
   分派（sqlite insert → postgresql insert）。
 - host 侧表（docs/specs/260710-host-pg-migration/）：sessions/memory 的
-  RETURNING 序号预留、bind_skill_once 竞态、create_share 撞车重试；
+  RETURNING 序号预留、create_share 撞车重试；
   agent_board、quick_scenarios、agent_biz_role 的 upsert 语义与 FK CASCADE；
   payload 快照 upsert、调用指标追加与端口池的 host_id 分区。
 """
@@ -357,47 +357,6 @@ def test_sessions_crud_roundtrip(tmp_path: Path) -> None:
     assert idx.delete("s1") is True
     assert idx.get("s1") is None
     assert idx.delete("s1") is False  # 二次删除是 no-op，不报错
-
-
-def test_sessions_bind_skill_once_race_and_release_rollback(tmp_path: Path) -> None:
-    from blade_agent.host.sessions.index import SessionIndex
-
-    idx = SessionIndex(tmp_path / "ws2")
-    idx.create("s1", "intent-0")
-
-    results: list[bool] = []
-
-    def worker() -> None:
-        results.append(idx.bind_skill_once("s1", "skill-x", "intent-bound"))
-
-    threads = [threading.Thread(target=worker) for _ in range(8)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-
-    assert sum(results) == 1  # 竞态下只有一次真正生效（原子条件更新）
-    bound = idx.get("s1")
-    assert bound is not None
-    assert bound.bound_skill_id == "skill-x"
-    assert bound.intent == "intent-bound"
-
-    # 已绑定后再次 bind_skill_once 必须失败——绑定后不可变语义
-    assert idx.bind_skill_once("s1", "skill-y", "intent-y") is False
-
-    # 回滚路径：primary-skill.json 落盘失败时用 release_bound_skill 撤销
-    assert idx.release_bound_skill("s1", "skill-x", "intent-0") is True
-    released = idx.get("s1")
-    assert released is not None
-    assert released.bound_skill_id is None
-    assert released.intent == "intent-0"
-
-    # release 用不匹配的 expected_skill_id 不应误伤其他并发绑定
-    idx.bind_skill_once("s1", "skill-z", "intent-z")
-    assert idx.release_bound_skill("s1", "skill-not-matching", "intent-x") is False
-    still_bound = idx.get("s1")
-    assert still_bound is not None
-    assert still_bound.bound_skill_id == "skill-z"
 
 
 def test_sessions_upsert_extra_info_cross_table_atomic(tmp_path: Path) -> None:

@@ -19,7 +19,7 @@
 - D-01：已落地。5 个旧 skill LLM 工具不再注册；`SkillToolProvider` 已移除为 `SkillKernel` 共享内核。planning 模式保留设计允许的只读 `ReadSkill` 例外。
 - D-02：已落地。CLI 增加 `blade skill search/use/run`，支持 `--json` / `--jq`，`run` 支持 JSON args 与长超时。
 - D-03：已落地。CLI 只调用 REST；实际工具执行仍经 host `SkillKernel` / `LangChainToolAdapter` / sandbox 机制。
-- D-04：已落地。`use_skill` 复用三层回源、registry 下载、首次 skill 绑定与 `workspace_memory` 注入；`run_skill_tool` 通过内核成功执行后同样触发首次绑定，参数校验失败不绑定。
+- D-04：已落地。`use_skill` 复用三层回源、registry 下载与 `workspace_memory` 注入。
 - D-05：已落地。旧 skill 动态注入与 MCP host 注入链路删除；通用 `MutableLoopToolRegistry` 因 headless `submit_result` 仍使用而保留，符合 design.md 的实现期修正。
 - D-06：已落地。默认 skill 指引、planning 提示和相关模板已改为 CLI 工作流，未改动核心提示词语义。
 - D-07：已落地。前端删除旧 skill 工具名展示特判，保留通用历史回放能力；没有新增 blade skill 专属卡片。

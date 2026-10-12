@@ -176,7 +176,7 @@ type BridgeEnvelope = {
 
 **web（仓库内）**
 - `web/apps/web/src/pages/GisPage.tsx` — 顶级路由页，解析 `:sessionId` + `GisSessionRoute`
-- `web/apps/web/src/components/gis/GisShell.tsx` — 三列布局（参考 `ShipAttackShell`）
+- `web/apps/web/src/components/gis/GisShell.tsx` — 三列布局
 - `web/apps/web/src/components/gis/left/GoalsPanel.tsx`
 - `web/apps/web/src/components/gis/left/ResourcesPanel.tsx`
 - `web/apps/web/src/components/gis/left/TargetsPanel.tsx`

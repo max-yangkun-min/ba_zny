@@ -10,6 +10,7 @@ import yaml
 from blade_agent.host.sessions.index import SessionIndex
 from blade_agent.host.sessions.manager import SessionManager
 from blade_agent.host.solutions import (
+    BuiltinSolutionRef,
     CorruptedSessionError,
     HubSolutionRef,
     SolutionSourceFilter,
@@ -70,7 +71,7 @@ def test_create_writes_solution_id_and_rejects_mutual_ids(tmp_path: Path) -> Non
             "sess-2",
             "intent",
             solution_id="default",
-            template_id="ship_attack",
+            template_id="skill_editor",
         )
 
 
@@ -82,7 +83,7 @@ def test_row_with_both_ids_is_corrupted(tmp_path: Path) -> None:
         "INSERT INTO sessions "
         "(id, intent, status, created_at, updated_at, solution_id, template_id) "
         "VALUES (?, ?, ?, ?, ?, ?, ?)",
-        ("bad", "intent", "created", now, now, "default", "ship_attack"),
+        ("bad", "intent", "created", now, now, "default", "retired_template"),
     )
     raw.commit()
     raw.close()
@@ -93,14 +94,19 @@ def test_row_with_both_ids_is_corrupted(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     ("solution_id", "template_id"),
-    [(None, None), ("default", None), (None, "default"), (None, "vibe_coding")],
+    [(None, None), ("default", None), (None, "default"), (None, "retired_template")],
 )
 def test_startup_migrates_plain_chat_rows_to_general_chat(
     tmp_path: Path,
     solution_id: str | None,
     template_id: str | None,
 ) -> None:
-    SessionIndex(tmp_path)
+    original = SessionIndex(tmp_path)
+    original.create(
+        "active-hub", "intent",
+        solution_ref=HubSolutionRef(org="acme", name="review"),
+        biz_role_id="reviewer",
+    )
     now = "2026-07-15T00:00:00+00:00"
     raw = sqlite3.connect(tmp_path / ".sessions.db")
     raw.execute(
@@ -109,8 +115,11 @@ def test_startup_migrates_plain_chat_rows_to_general_chat(
         "VALUES (?, ?, ?, ?, ?, ?, ?)",
         ("legacy", "intent", "created", now, now, solution_id, template_id),
     )
-    # 模拟升级前数据库：表结构已经存在，但一次性迁移尚未执行。
-    raw.execute("DELETE FROM session_index_migrations")
+    # 模拟升级前数据库：旧版归一化已执行，升级必须处理新增退役身份。
+    raw.execute(
+        "UPDATE session_index_migrations SET version = 1 "
+        "WHERE name = 'normalize_legacy_session_top_level'"
+    )
     raw.commit()
     raw.close()
 
@@ -118,15 +127,29 @@ def test_startup_migrates_plain_chat_rows_to_general_chat(
     info = index.get("legacy")
     assert info is not None
     assert info.solution_id == "general_chat"
+    assert info.solution_ref == BuiltinSolutionRef(name="general_chat")
     assert info.biz_role_id == "default"
     assert info.template_id is None
 
     raw = sqlite3.connect(tmp_path / ".sessions.db")
     row = raw.execute(
-        "SELECT solution_id, biz_role_id, template_id FROM sessions WHERE id='legacy'"
+        "SELECT solution_id, biz_role_id, template_id, solution_identity_json "
+        "FROM sessions WHERE id='legacy'"
     ).fetchone()
     raw.close()
-    assert row == ("general_chat", "default", None)
+    assert row[:3] == (None, "default", None)
+    assert json.loads(row[3]) == {
+        "solution_id": "general_chat",
+        "source_ref": {"source": "builtin", "name": "general_chat"},
+    }
+    active = index.get("active-hub")
+    assert active is not None
+    assert active.solution_ref == HubSolutionRef(org="acme", name="review")
+    assert active.biz_role_id == "reviewer"
+    with sqlite3.connect(tmp_path / ".sessions.db") as raw:
+        assert raw.execute(
+            "SELECT solution_id FROM sessions WHERE id = 'active-hub'"
+        ).fetchone() == (None,)
 
     SessionIndex(tmp_path)
 

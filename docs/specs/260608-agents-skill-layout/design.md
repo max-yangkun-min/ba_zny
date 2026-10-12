@@ -76,7 +76,7 @@
 - `execution/local.py` `container_skill_location`：`container` → `~/.agents/skills/<name>`；`host` → 现有逻辑；`deps_cache_key` 对 `container` 用容器目录指纹。
 
 ### 6.8 会话级路径复数化（仅 skill 源）
-逐处 `.agent/skills` → `.agents/skills`（引用 6.1 常量）：`sessions/manager.py`、`_engine_helpers.py`（sync_session_skills/`.sources.json`/resync/prepare_sandbox_skill_mount）、`_engine_session_create.py`、`_engine_bound_skill.py`、`engine.py`、`solutions/skill_sync.py`、`solutions/init_runner.py`、`skills/installer.py`、`skills/info.py`、`tool_host/mcp.py`。`_skill_sandbox_tools.py` 的 `.agent/runner` 不改。
+逐处 `.agent/skills` → `.agents/skills`（引用 6.1 常量）：`sessions/manager.py`、`_engine_helpers.py`（sync_session_skills/`.sources.json`/resync/prepare_sandbox_skill_mount）、`_engine_session_create.py`、`engine.py`、`solutions/skill_sync.py`、`solutions/init_runner.py`、`skills/installer.py`、`skills/info.py`、`tool_host/mcp.py`。`_skill_sandbox_tools.py` 的 `.agent/runner` 不改。
 
 ### 6.9 提示词 fallback `orchestrator/prompt.py`
 `_build_agents_md` 两 fallback `~/.blade/AGENTS.md`、`<ws>/.blade/AGENTS.md` → `.agents`。

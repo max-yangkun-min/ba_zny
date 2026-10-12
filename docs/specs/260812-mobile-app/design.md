@@ -179,7 +179,6 @@ push_devices: id, user_id, platform, token, created_at, updated_at
 
 | 检查项 | 结论 |
 |---|---|
-| 谁调用 `ChatInput` | `ChatView`、`SessionDetail`、`AppDevPage`、ship-attack 全家、**`MobileChatPage`** |
 | 手机端会不会看到连接入口 | `MobileChatPage` 直接使用完整 `ChatInput`；当前条目均未开放，因此继续在手机端隐藏整个入口 |
 | 两份平行聊天 UI | `agent-react` 有独立 `ChatInput`，本次有意不同步，理由见上 |
 | **`agent/` 层的第三个消费者** | `browser-extension` 通过 `#blade-agent-ui` 别名直接编译 `apps/web/src/agent/`，但该别名**只映射 `src/agent/`**。因此 `agent/` 下不得反向依赖 `@/components/`、`@/hooks/`（现状是 0 处引用）。连接入口据此改为放在 `agent/components/chat/` 并只用内部依赖 |

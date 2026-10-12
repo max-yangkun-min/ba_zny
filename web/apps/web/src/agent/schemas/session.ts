@@ -3,10 +3,6 @@
 export { DEFAULT_REPLAY_SPEED, SessionInfo, SessionStatus } from "@blade-hq/agent-client/internal"
 export type {
   ModeId,
-  PrimarySkillParallelMode,
-  PrimarySkillSnapshot,
-  PrimarySkillStageSpec,
-  PrimarySkillStepSpec,
   PublishedSolutionRef,
   ReplayPreview,
   ReplaySpeed,

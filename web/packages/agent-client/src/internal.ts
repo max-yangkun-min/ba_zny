@@ -185,10 +185,6 @@ export type {
 } from "./shared/tool-ui-card"
 export type {
   ModeId,
-  PrimarySkillParallelMode,
-  PrimarySkillSnapshot,
-  PrimarySkillStageSpec,
-  PrimarySkillStepSpec,
   PublishedSolutionRef,
   ReplayPreview,
   SessionPortMapping,
