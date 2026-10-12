@@ -125,14 +125,7 @@ func (h *pluginDispatchHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if err != nil {
-		// Transport errors can include customer headers, tokens or response text.
-		// Only domain errors from admission have business-facing explanations.
-		message := "插件暂时不可用，请稍后重试；已提交的操作请先检查结果"
-		var rejected sessionmcp.AdmissionError
-		if errors.As(err, &rejected) {
-			message = rejected.Error()
-		}
-		writeJSONError(w, 502, message)
+		writeJSONError(w, 502, err.Error())
 		return
 	}
 	writeUserJSON(w, 200, output)

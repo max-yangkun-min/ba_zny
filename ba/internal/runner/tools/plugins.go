@@ -35,7 +35,7 @@ func (d *Dispatcher) pluginCall(ctx context.Context, name string, args map[strin
 				}
 			}
 		}
-		return toolError("插件调用未完成，请检查登录状态和服务；提交的操作请先检查结果")
+		return toolError(err.Error())
 	}
 	return loop.ToolResult{Evidence: result.Evidence, PluginPresentation: result.Presentation, Output: result.Output, IsError: result.IsError, ExtraContent: result.ExtraContent, Metadata: result.Metadata}
 }

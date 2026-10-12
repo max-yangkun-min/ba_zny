@@ -356,6 +356,9 @@ func (d *Dispatcher) dispatch(ctx context.Context, identity Identity, admitted A
 	}
 	if !allowed {
 		d.release(identity, admitted, entry, false)
+		if err != nil {
+			return nil, err
+		}
 		return nil, errors.New("工具未对当前用途开放")
 	}
 	var files FileCall
@@ -367,7 +370,7 @@ func (d *Dispatcher) dispatch(ctx context.Context, identity Identity, admitted A
 		files, err = d.Files.Begin(ctx, identity, admitted, request)
 		if err != nil {
 			d.release(identity, admitted, entry, false)
-			return nil, domainError("文件授权未完成，请检查会话文件路径")
+			return nil, err
 		}
 		defer files.Close()
 		admitted.Files = files.Meta()
@@ -382,7 +385,7 @@ func (d *Dispatcher) dispatch(ctx context.Context, identity Identity, admitted A
 	if files != nil && !result.IsError {
 		metadata, fileErr := files.Finish()
 		if fileErr != nil {
-			return nil, domainError("插件未完成文件传输，请重新发起操作")
+			return nil, fileErr
 		}
 		fileMetadata = metadata
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -217,12 +218,15 @@ func (t *pinnedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	select {
 	case dnsSlots <- struct{}{}:
 	case <-ctx.Done():
-		return nil, errors.New("MCP DNS lookup capacity exhausted")
+		return nil, fmt.Errorf("MCP DNS lookup capacity exhausted: %w", ctx.Err())
 	}
 	addresses, err := net.DefaultResolver.LookupIPAddr(ctx, t.endpoint.Hostname())
 	<-dnsSlots
-	if err != nil || len(addresses) == 0 {
-		return nil, errors.New("MCP endpoint DNS lookup failed")
+	if err != nil {
+		return nil, fmt.Errorf("MCP endpoint DNS lookup failed: %w", err)
+	}
+	if len(addresses) == 0 {
+		return nil, errors.New("MCP endpoint DNS lookup returned no addresses")
 	}
 	allowed, err := allowedAddresses(t.endpoint.String())
 	if err != nil {

@@ -268,7 +268,13 @@ func (c *Client) post(ctx context.Context, path string, input, output any) error
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		text, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
+		errorLimit := int64(4096)
+		if strings.HasPrefix(path, "/api/internal/runner/plugins/") {
+			// MCP responses can be 4 MiB. Leave room for the JSON envelope
+			// and error prefixes, using the normal response budget.
+			errorLimit = 8 << 20
+		}
+		text, _ := io.ReadAll(io.LimitReader(response.Body, errorLimit))
 		return &StatusError{Path: path, Code: response.StatusCode, Body: redactCredential(strings.TrimSpace(string(text)), token)}
 	}
 	limit := int64(8 << 20)
