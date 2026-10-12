@@ -7,6 +7,7 @@ import {
   sessionsApi,
 } from "@/agent"
 import { SceneBrand } from "@/components/layout/SceneBrand"
+import { AssistantHomeLink } from "@/components/layout/AssistantHomeLink"
 import { Dialog, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dialog"
 import { SKILL_EDITOR_SCENE } from "@/lib/app-scene"
 import { queryKeys } from "@/lib/query-keys"
@@ -298,8 +299,9 @@ export function SkillEditorLanding() {
 
   return (
     <div className="studio flex min-h-screen flex-col bg-background text-foreground">
-      <div className="flex h-14 shrink-0 items-center border-b border-border px-5">
+      <div className="flex h-14 shrink-0 items-center justify-between border-b border-border px-5">
         <SceneBrand scene={SKILL_EDITOR_SCENE} />
+        <AssistantHomeLink />
       </div>
       <div className="mx-auto flex w-full max-w-7xl flex-col gap-8 px-6 py-8">
         <header className="flex flex-wrap items-start justify-between gap-4 border-b border-border pb-5">

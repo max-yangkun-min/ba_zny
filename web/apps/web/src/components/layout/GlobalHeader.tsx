@@ -22,6 +22,7 @@ import { VersionBadge } from "./VersionBadge"
 import { BrandLogos } from "./BrandLogos"
 import { SessionSettingsMenu } from "../session/SessionSettingsMenu"
 import { SessionGroupBreadcrumb } from "./SessionGroupBreadcrumb"
+import { AssistantHomeLink } from "./AssistantHomeLink"
 
 export function GlobalHeader() {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
@@ -237,6 +238,7 @@ export function GlobalHeader() {
             bizRoleName={bizRoleName}
             onLogout={logout}
           />
+          {scene.id === "skill-editor" && <AssistantHomeLink />}
         </div>
       </header>
       <SessionActionDialogs sessionId={activeSessionId} isOwner={isOwner} publicSharingEnabled={publicSharingEnabled} />
