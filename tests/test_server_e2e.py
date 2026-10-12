@@ -349,7 +349,7 @@ async def test_list_sessions_returns_paginated_payload(tmp_path: Path) -> None:
             assert item["plan_summary"] is None
             assert isinstance(item["user_id"], str)
             assert item["solution_id"] == "general_chat"
-            assert item["template_id"] is None
+            assert "template_id" not in item
 
 
 @pytest.mark.asyncio
@@ -360,7 +360,6 @@ async def test_list_sessions_with_skill_data_route_is_not_shadowed(tmp_path: Pat
             base_url,
             token,
             intent="技能编辑",
-            template_id="skill_editor",
         )
 
         async with httpx.AsyncClient(
@@ -376,7 +375,7 @@ async def test_list_sessions_with_skill_data_route_is_not_shadowed(tmp_path: Pat
         assert isinstance(payload, list)
         assert [item["session"]["id"] for item in payload] == [skill_session_id]
         assert payload[0]["session"]["solution_id"] == "skill_editor"
-        assert payload[0]["session"]["template_id"] is None
+        assert "template_id" not in payload[0]["session"]
 
 
 class _SocketCollector:

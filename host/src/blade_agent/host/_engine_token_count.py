@@ -13,7 +13,6 @@ from .orchestrator.chat_solution_setup import (
 from .orchestrator.port_context import build_access_origin, build_sandbox_port_mappings
 from .orchestrator.prompt import DEFAULT_BASE_PROMPT
 from .paths import with_home_alias
-from .solutions import resolve_for_db
 from .tokenize.client import TokenizerClient, TokenizerClientConfig
 
 
@@ -143,22 +142,10 @@ class EngineTokenCountMixin:
         if session_info is None:
             raise ValueError(f"Session '{session_id}' not found")
 
-        resolved = resolve_for_db(
-            solution_id=getattr(session_info, "solution_id", None),
-            template_id=getattr(session_info, "template_id", None),
-        )
-        solution = None
-        if resolved.kind == "solution":
-            solution = self.get_session_solution(session_id)
-            if solution is None:
-                raise ValueError(
-                    f"Solution '{resolved.id}' is not available for session '{session_id}'"
-                )
-            solution = apply_session_setup_snapshot(
-                self._session_manager,
-                session_id,
-                solution,
-            )
+        solution = self.get_session_solution(session_id)
+        if solution is None:
+            raise ValueError(f"Solution is not available for session '{session_id}'")
+        solution = apply_session_setup_snapshot(self._session_manager, session_id, solution)
         virtual_solution, virtual_biz_role_id = (
             build_virtual_solution_from_session_setup_snapshot(
                 self._session_manager,

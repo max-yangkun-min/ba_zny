@@ -21,8 +21,8 @@ func fixture(t *testing.T) *sql.DB {
 	if err != nil {
 		t.Fatal(err)
 	}
-	db.Exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY,intent TEXT NOT NULL,status TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,plan_summary TEXT,user_id TEXT,solution_id TEXT,solution_identity_json TEXT,biz_role_id TEXT,template_id TEXT,model TEXT,shared INTEGER,primary_skill_id TEXT,bound_skill_id TEXT,replay_state TEXT,is_pinned INTEGER,pinned_at TEXT,is_example INTEGER,memory_enabled INTEGER,is_persistent INTEGER,is_headless INTEGER,session_env TEXT,compaction_ratio REAL,workspace_id TEXT,workspace_path TEXT,disable_tools_json TEXT,ba_version TEXT,sandbox_version TEXT,chat_group_id TEXT,initiator TEXT); CREATE TABLE session_shares(token TEXT PRIMARY KEY,session_id TEXT,created_by TEXT,created_at TEXT,expires_at TEXT,revoked INTEGER); CREATE TABLE session_index_migrations(name TEXT PRIMARY KEY,version INTEGER,applied_at TEXT)`)
-	db.Exec(`INSERT INTO sessions VALUES ('s1','one','completed','2026-01-01T00:00:00Z','2026-01-02T00:00:00Z',NULL,'u1',NULL,NULL,NULL,NULL,NULL,0,NULL,NULL,'{"x":1}',0,NULL,0,1,NULL,0,'{"A":"B"}',NULL,NULL,NULL,'["Read",2]','1','2',NULL,'sdk'),('s2','two','running','2026-01-03T00:00:00Z','2026-01-04T00:00:00Z',NULL,'u2',NULL,NULL,NULL,NULL,NULL,1,NULL,NULL,NULL,1,'2026-01-04T00:00:00Z',0,1,1,0,NULL,NULL,NULL,NULL,'[]','1','2','p','ui')`)
+	db.Exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY,intent TEXT NOT NULL,status TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,plan_summary TEXT,user_id TEXT,solution_id TEXT,solution_identity_json TEXT,biz_role_id TEXT,model TEXT,shared INTEGER,replay_state TEXT,is_pinned INTEGER,pinned_at TEXT,is_example INTEGER,memory_enabled INTEGER,is_persistent INTEGER,is_headless INTEGER,session_env TEXT,compaction_ratio REAL,workspace_id TEXT,workspace_path TEXT,disable_tools_json TEXT,ba_version TEXT,sandbox_version TEXT,chat_group_id TEXT,initiator TEXT); CREATE TABLE session_shares(token TEXT PRIMARY KEY,session_id TEXT,created_by TEXT,created_at TEXT,expires_at TEXT,revoked INTEGER); CREATE TABLE session_index_migrations(name TEXT PRIMARY KEY,version INTEGER,applied_at TEXT)`)
+	db.Exec(`INSERT INTO sessions (id,intent,status,created_at,updated_at,plan_summary,user_id,solution_id,solution_identity_json,biz_role_id,model,shared,replay_state,is_pinned,pinned_at,is_example,memory_enabled,is_persistent,is_headless,session_env,compaction_ratio,workspace_id,workspace_path,disable_tools_json,ba_version,sandbox_version,chat_group_id,initiator) VALUES ('s1','one','completed','2026-01-01T00:00:00Z','2026-01-02T00:00:00Z',NULL,'u1',NULL,'{"solution_id":"general_chat","source_ref":{"name":"general_chat","source":"builtin"}}',NULL,NULL,0,'{"x":1}',0,NULL,0,1,NULL,0,'{"A":"B"}',NULL,NULL,NULL,'["Read",2]','1','2',NULL,'sdk'),('s2','two','running','2026-01-03T00:00:00Z','2026-01-04T00:00:00Z',NULL,'u2',NULL,NULL,NULL,NULL,1,NULL,1,'2026-01-04T00:00:00Z',0,1,1,0,NULL,NULL,NULL,NULL,'[]','1','2','p','ui')`)
 	db.Exec(`INSERT INTO session_shares VALUES ('tok','s1',NULL,'2026-01-01T00:00:00Z',NULL,0); INSERT INTO session_index_migrations VALUES ('m',2,'2026-01-01T00:00:00Z')`)
 	return db
 }
@@ -30,7 +30,7 @@ func fixture(t *testing.T) *sql.DB {
 func TestReaderSQLiteQueries(t *testing.T) {
 	db := fixture(t)
 	defer db.Close()
-	if _, err := db.Exec(`UPDATE sessions SET template_id='retired_template', solution_identity_json='{"solution_id":"modern","source_ref":null}', solution_id=NULL WHERE id='s2'`); err != nil {
+	if _, err := db.Exec(`UPDATE sessions SET solution_identity_json='{"solution_id":"modern","source_ref":null}', solution_id=NULL WHERE id='s2'`); err != nil {
 		t.Fatal(err)
 	}
 	r := NewReader(db, SQLite)
@@ -59,32 +59,21 @@ func TestReaderSQLiteQueries(t *testing.T) {
 	if err := r.RequireMigration(ctx, "m", 1); !errors.Is(err, ErrWorkspaceVersionTooNew) {
 		t.Fatalf("version err=%v", err)
 	}
-	template := "retired_template"
 	modern := "modern"
-	rows, err = r.List(ctx, ListOptions{TemplatePrefix: &template, SolutionID: &modern, LiveSessionIDs: []string{"s2"}})
+	rows, err = r.List(ctx, ListOptions{SolutionID: &modern, LiveSessionIDs: []string{"s2"}})
 	if err != nil || len(rows) != 1 || rows[0].ID != "s2" {
 		t.Fatalf("modern filters=%v err=%v", rows, err)
 	}
-	defaultTemplate := "default"
-	rows, err = r.List(ctx, ListOptions{TemplatePrefix: &defaultTemplate})
+	defaultSolution := "general_chat"
+	rows, err = r.List(ctx, ListOptions{SolutionID: &defaultSolution})
 	if err != nil || len(rows) != 1 || rows[0].ID != "s1" {
 		t.Fatalf("default compatibility=%v err=%v", rows, err)
 	}
-	trimmed := "  default  "
-	rows, err = r.List(ctx, ListOptions{TemplatePrefix: &trimmed})
-	if err != nil || len(rows) != 1 || rows[0].ID != "s1" {
-		t.Fatalf("trimmed default=%v err=%v", rows, err)
-	}
-	empty := "   "
-	rows, err = r.List(ctx, ListOptions{TemplatePrefix: &empty})
-	if err != nil || len(rows) != 2 {
-		t.Fatalf("blank prefix=%v err=%v", rows, err)
-	}
-	if _, err := db.Exec(`UPDATE sessions SET template_id=NULL, solution_identity_json='{"solution_id":"skill_editor","source_ref":{"name":"skill_editor","source":"builtin"}}' WHERE id='s2'`); err != nil {
+	if _, err := db.Exec(`UPDATE sessions SET solution_identity_json='{"solution_id":"skill_editor","source_ref":{"name":"skill_editor","source":"builtin"}}' WHERE id='s2'`); err != nil {
 		t.Fatal(err)
 	}
 	skill := "skill_editor"
-	rows, err = r.List(ctx, ListOptions{TemplatePrefix: &skill})
+	rows, err = r.List(ctx, ListOptions{SolutionID: &skill})
 	if err != nil || len(rows) != 1 || rows[0].ID != "s2" {
 		t.Fatalf("skill editor compatibility=%v err=%v", rows, err)
 	}
@@ -92,7 +81,7 @@ func TestReaderSQLiteQueries(t *testing.T) {
 	if err != nil || len(rows) != 2 || rows[0].ID != "s2" {
 		t.Fatalf("empty live console order=%v err=%v", rows, err)
 	}
-	if _, err := db.Exec(`UPDATE sessions SET template_id=NULL, solution_identity_json='{"solution_id":"Report"}' WHERE id='s2'`); err != nil {
+	if _, err := db.Exec(`UPDATE sessions SET solution_identity_json='{"solution_id":"Report"}' WHERE id='s2'`); err != nil {
 		t.Fatal(err)
 	}
 	lower := "report"

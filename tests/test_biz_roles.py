@@ -336,7 +336,6 @@ def test_replay_session_preserves_source_biz_role_and_solution_snapshot(
                 intent="原会话",
                 solution_identity=SessionSolutionIdentity.from_source_ref(source_ref),
                 biz_role_id="frontend",
-                template_id=None,
             )
 
         def get_session(self, session_id: str):
@@ -428,7 +427,6 @@ def test_replay_builtin_solution_preserves_source_skill_snapshot(
                 intent="原会话",
                 solution_identity=SessionSolutionIdentity.from_source_ref(source_ref),
                 biz_role_id="default",
-                template_id=None,
             )
 
         def get_session(self, session_id: str):
@@ -530,7 +528,7 @@ def test_import_session_archive_preserves_biz_role_for_same_solution(
     assert engine.create_kwargs is not None
     assert engine.create_kwargs["solution_id"] == "org-a/product-dev"
     assert engine.create_kwargs["biz_role_id"] == "frontend"
-    assert engine.create_kwargs["template_id"] is None
+    assert "template_id" not in engine.create_kwargs
     imported_blade_dir = tmp_path / "workspace" / "imported-1" / ".blade"
     assert (imported_blade_dir / "session-setup.json").read_text() == "latest-setup"
     assert (

@@ -2017,9 +2017,7 @@ export function ChatInput({
   const attachments = renderAttachments?.() ?? null
   const hasRenderedAttachments = attachments !== null
   const hasPendingContexts = (pendingContexts?.length ?? 0) > 0
-  const isSkillEditor =
-    currentSession?.solution_id === "skill_editor" ||
-    currentSession?.template_id === "skill_editor"
+  const isSkillEditor = currentSession?.solution_id === "skill_editor"
   const imageAttachments = composerAttachments.filter(isImageAttachment)
   const fileAttachments = composerAttachments.filter(
     (attachment): attachment is FileComposerAttachment => !isImageAttachment(attachment),

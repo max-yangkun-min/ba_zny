@@ -24,7 +24,6 @@ export type SessionSolutionSelection =
       solutionRef: NonNullable<SessionInfo["solution_ref"]>
     }
   | { kind: "snapshot"; solutionId: string; snapshotSessionId: string }
-  | { kind: "legacy"; solutionId: string }
 
 export function isGeneralChatSolutionId(solutionId: string | null | undefined) {
   return solutionId?.trim() === GENERAL_CHAT_SOLUTION_ID
@@ -59,12 +58,11 @@ export function sessionMatchesSelectedSolution(
 ) {
   const solutionId = selectedSolution?.solutionId ?? null
   const sessionSolutionId = session.solution_id?.trim() || null
-  const templateId = session.template_id?.trim() || null
 
   if (!solutionId || isGeneralChatSolutionId(solutionId)) {
     return (
       isGeneralChatSolutionId(sessionSolutionId) ||
-      (!sessionSolutionId && (templateId == null || templateId === "default"))
+      !sessionSolutionId
     )
   }
 
@@ -72,11 +70,7 @@ export function sessionMatchesSelectedSolution(
     return solutionRefsMatch(session.solution_ref, selectedSolution.solutionRef)
   }
 
-  if (selectedSolution?.kind === "snapshot") {
-    return session.solution_ref == null && sessionSolutionId === solutionId
-  }
-
-  return sessionSolutionId === solutionId || (!sessionSolutionId && templateId === solutionId)
+  return session.solution_ref == null && sessionSolutionId === solutionId
 }
 
 export function filterSessionsBySelectedSolution(
@@ -106,11 +100,6 @@ export function getSelectedSolutionFromSession(
   const solutionId = session?.solution_id?.trim()
   if (session && solutionId && !isGeneralChatSolutionId(solutionId)) {
     return createSolutionSelection(solutionId, session?.solution_ref, session.id)
-  }
-
-  const templateId = session?.template_id?.trim()
-  if (templateId && templateId !== "default") {
-    return { kind: "legacy", solutionId: templateId }
   }
 
   return null

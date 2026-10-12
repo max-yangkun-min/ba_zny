@@ -29,7 +29,7 @@ chat: ChatOrchestrator._run_chat() {
 
   step1: "1. 获取会话信息\nSessionManager.get()" {style.fill: "#d0bfff"; style.border-radius: 6; style.font-size: 20}
   step2: "2. 检测当前模式\nModeManager.get_mode()" {style.fill: "#d0bfff"; style.border-radius: 6; style.font-size: 20}
-  step3: "3. 读取 ModeSpec + SessionTemplate\nmode_manager.get_spec() + TEMPLATES[]" {style.fill: "#d0bfff"; style.border-radius: 6; style.font-size: 20}
+  step3: "3. 读取 ModeSpec + Solution\nmode_manager.get_spec() + Solution 包" {style.fill: "#d0bfff"; style.border-radius: 6; style.font-size: 20}
   step4: "4. 构建模式工具注册表\n_build_mode_tool_registry() + ToolRegistry.subset()" {style.fill: "#d0bfff"; style.border-radius: 6; style.font-size: 20}
   step5: "5. 构建提示词\nPromptBuilder.build_prompt()" {style.fill: "#ffd8a8"; style.border-radius: 6; style.font-size: 20}
   step6: "6. 构造 LLM 上下文\nContextBuilder.build_llm_context()" {style.fill: "#d0bfff"; style.border-radius: 6; style.font-size: 20}
@@ -61,9 +61,9 @@ prompt: PromptBuilder — 固定顺序拼接 {
 }
 
 # ============================================================
-# ModeSpec + SessionTemplate
+# ModeSpec + Solution
 # ============================================================
-mode_template: ModeSpec + SessionTemplate {
+mode_template: ModeSpec + Solution {
   style.fill: "#dbe4ff"
   style.stroke: "#4a9eed"
   style.border-radius: 8
@@ -74,7 +74,7 @@ mode_template: ModeSpec + SessionTemplate {
     style.border-radius: 6
     style.font-size: 18
   }
-  template: "SessionTemplate\nprompt / default_mode / skill_ids\nextra_tools / init_session" {
+  template: "Solution\n角色提示词 / skills / init" {
     style.fill: "#a5d8ff"
     style.border-radius: 6
     style.font-size: 18
@@ -98,9 +98,9 @@ tracker: PlanProgressTracker {
 }
 
 # ============================================================
-# Skill Editor 模板
+# Skill Editor Solution
 # ============================================================
-skill_editor: Skill Editor SessionTemplate {
+skill_editor: Skill Editor Solution {
   style.fill: "#eebefa"
   style.stroke: "#8b5cf6"
   style.border-radius: 8
@@ -112,7 +112,7 @@ skill_editor: Skill Editor SessionTemplate {
   e4: "skill_editor_extract_history\n从历史会话提取" {style.fill: "#f3d5ff"; style.border-radius: 6; style.font-size: 18}
 }
 
-skill_editor_effect: "效果: 模板 prompt + init_session\nextract_history 额外解锁 ListSessions / GetSessionHistory" {
+skill_editor_effect: "效果: Solution 角色提示词 + init\nextract_history 额外解锁 ListSessions / GetSessionHistory" {
   style.fill: "#f3d5ff"
   style.stroke: "#8b5cf6"
   style.border-radius: 6
@@ -123,8 +123,8 @@ skill_editor_effect: "效果: 模板 prompt + init_session\nextract_history 额�
 # Connections
 # ============================================================
 engine -> chat.step1 {style.stroke: "#333"}
-chat.step3 -> mode_template: 读取 spec / template {style.stroke: "#4a9eed"; style.stroke-dash: 3}
+chat.step3 -> mode_template: 读取 spec / Solution {style.stroke: "#4a9eed"; style.stroke-dash: 3}
 chat.step5 -> prompt: 固定顺序拼装 {style.stroke: "#f59e0b"; style.stroke-dash: 3}
 chat.step9 -> tracker.queue: schedule_update {style.stroke: "#22c55e"; style.stroke-dash: 3}
-chat.step3 -> skill_editor: 读取 template_id {style.stroke: "#8b5cf6"; style.stroke-dash: 3}
+chat.step3 -> skill_editor: 读取 Solution 身份 {style.stroke: "#8b5cf6"; style.stroke-dash: 3}
 skill_editor -> skill_editor_effect {style.stroke: "#8b5cf6"; style.stroke-dash: 3}

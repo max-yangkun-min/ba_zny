@@ -1,3 +1,5 @@
+> 会话模板机制及旧字段已退出；本文相关描述仅为历史设计，当前身份与升级方案见 [退出设计](../261012-remove-session-template-fields/design.md)。
+
 # 实施计划
 
 > 本文中“AGENTS.md.j2 进入 system prompt”的部分已被 [Prompt / Context Assembly](../260817-prompt-context-assembly/) 取代；当前渲染正文进入 `agent-instructions` User Context。Solution 架构的其余历史决策保留不变。

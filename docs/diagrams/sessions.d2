@@ -33,7 +33,7 @@ index: SessionIndex {
   style.border-radius: 8
 
   db: "SQLite 数据库\n会话元数据索引" {style.fill: "#a5d8ff"; style.border-radius: 6; style.font-size: 20}
-  fields: "字段: session_id / title / status\ntemplate_id / user_id / created_at" {style.fill: "#a5d8ff"; style.border-radius: 6; style.font-size: 18}
+  fields: "字段: session_id / title / status\nsolution_identity / user_id / created_at" {style.fill: "#a5d8ff"; style.border-radius: 6; style.font-size: 18}
 
   db -> fields {style.stroke: "#4a9eed"; style.stroke-dash: 3}
 }
@@ -83,7 +83,7 @@ context: ContextBuilder {
 }
 
 # ============================================================
-# ModeManager + SessionTemplate
+# ModeManager + Solution
 # ============================================================
 modes: ModeManager {
   style.fill: "#eebefa"
@@ -104,9 +104,9 @@ policy_detail: "ModeSpec 字段\nprompt — 模式提示词\ntool_filter — inc
 }
 
 # ============================================================
-# SessionTemplate
+# Solution
 # ============================================================
-entry_types: "SessionTemplate\nDEFAULT / SKILL_EDITOR_* \nprompt / default_mode / skill_ids\nextra_tools / init_session" {
+entry_types: "Solution\ngeneral_chat / skill_editor \n角色提示词 / skills / init" {
   style.fill: "#dbe4ff"
   style.stroke: "#4a9eed"
   style.border-radius: 6
@@ -122,4 +122,4 @@ manager -> modes: 获取模式管理器 {style.stroke: "#333"}
 history -> context: 构造上下文 {style.stroke: "#f59e0b"; style.stroke-dash: 3}
 modes.detect -> history: 扫描历史标记 {style.stroke: "#8b5cf6"; style.stroke-dash: 3}
 modes.spec -> policy_detail {style.stroke: "#8b5cf6"; style.stroke-dash: 3}
-index -> entry_types: template_id 字段 {style.stroke: "#4a9eed"; style.stroke-dash: 3}
+index -> entry_types: Solution 身份 {style.stroke: "#4a9eed"; style.stroke-dash: 3}

@@ -24,7 +24,6 @@ def _optional_str(data: dict[str, Any], key: str) -> str | None:
 class Session:
     id: str
     intent: str
-    template_id: str | None
     created_at: str
     raw: dict[str, Any]
 
@@ -42,7 +41,6 @@ class Session:
         return cls(
             id=session_id if isinstance(session_id, str) else "",
             intent=_str_field(data, "intent"),
-            template_id=_optional_str(data, "template_id"),
             created_at=_str_field(data, "created_at"),
             raw=_copy_raw(data),
         )

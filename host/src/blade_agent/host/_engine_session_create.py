@@ -17,8 +17,9 @@ from ._engine_helpers import (
     short_session_id,
     write_session_skill_sources_manifest,
 )
-from .sessions import ModeId, TemplateId
+from .sessions import ModeId
 from .solutions import (
+    GENERAL_CHAT_SOLUTION_ID,
     BuiltinSolutionRef,
     builtin_solution_skill_generation,
     CreateFromSessionSnapshot,
@@ -29,7 +30,6 @@ from .solutions import (
     Solution,
     SolutionRef,
     copy_session_skill_snapshot,
-    resolve_for_create,
     session_solution_managed_skill_paths,
     run as run_solution_init,
     session_solution_identity_to_dict,
@@ -107,7 +107,6 @@ class EngineSessionCreateMixin:
         registry_token: str | None = None,
         model: str | None = None,
         enable_thinking: bool | None = None,
-        template_id: TemplateId | str | None = None,
         solution_ref: SolutionRef | None = None,
         solution_id: str | None = None,
         biz_role_id: str | None = None,
@@ -136,13 +135,6 @@ class EngineSessionCreateMixin:
             raise ValueError(
                 "solution_input 不能与其他 Solution 参数同时使用"
             )
-        if solution_input is not None and template_id not in (
-            None,
-            TemplateId.DEFAULT,
-            TemplateId.DEFAULT.value,
-            "",
-        ):
-            raise ValueError("solution_input 和 template_id 不能同时填写")
         if solution_ref is not None and solution_id is not None:
             raise ValueError("solution_ref 和 solution_id 不能同时填写")
         if mcp_sources and (mcp_catalog is None or set(mcp_catalog) != {source["id"] for source in mcp_sources}):
@@ -153,15 +145,6 @@ class EngineSessionCreateMixin:
                 if "__blade_pref:hidden_todo" not in configured:
                     configured.append("__blade_pref:hidden_todo")
                 disable_tools = configured
-        if (
-            solution_ref is not None or solution_id is not None
-        ) and template_id not in (
-            None,
-            TemplateId.DEFAULT,
-            TemplateId.DEFAULT.value,
-            "",
-        ):
-            raise ValueError("solution_ref 和 template_id 不能同时填写")
         if session_solution is not None and (
             solution_ref is not None or solution_id is not None
         ):
@@ -197,12 +180,6 @@ class EngineSessionCreateMixin:
         user_id = user_id or "-1"
         if model is None or not model.strip():
             model = self.resolve_default_model(user_id)
-        template_is_omitted = template_id in (None, "")
-        template_id_value = (
-            None
-            if solution_input is not None or template_is_omitted
-            else str(template_id)
-        )
         # session_solution 是调用方已经加载好的 Solution 实例(例如 solution
         # test session 端点从 source sandbox 加载出来的草稿),优先用它做
         # session-bound lookup,跳过 ``reload_solution_registry()`` 之后
@@ -240,16 +217,10 @@ class EngineSessionCreateMixin:
             persist_session_solution = not is_builtin_solution
         else:
             solution_registry = self.reload_solution_registry()
-            resolved_top_level = resolve_for_create(
-                solution_id=solution_id,
-                template_id=template_id_value,
-                solution_ids=solution_registry.ids(),
-            )
-            solution = (
-                solution_registry.get(resolved_top_level.id)
-                if resolved_top_level.kind == "solution"
-                else None
-            )
+            solution_name = solution_id or GENERAL_CHAT_SOLUTION_ID
+            solution = solution_registry.get(solution_name)
+            if solution is None:
+                raise ValueError(f"unknown solution_id: {solution_name}")
             if solution is not None:
                 source_ref = getattr(solution, "ref", None)
                 solution_identity = (
@@ -293,7 +264,7 @@ class EngineSessionCreateMixin:
                         enable_thinking=enable_thinking,
                         solution_identity=solution_identity,
                         biz_role_id=resolved_biz_role_id,
-                        template_id=None,
+
                         memory_enabled=memory_enabled,
                         is_headless=is_headless,
                         session_env=session_env,

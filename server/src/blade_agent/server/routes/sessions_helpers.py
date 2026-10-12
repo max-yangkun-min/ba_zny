@@ -132,7 +132,6 @@ def _session_to_dict(
         "biz_role_id": getattr(session, "biz_role_id", None),
         "workspace_id": getattr(session, "workspace_id", None),
         "workspace_path": _session_workspace_path(session) if is_owner else None,
-        "template_id": session.template_id,
         "model": getattr(session, "model", None),
         "compaction_ratio": getattr(session, "compaction_ratio", None),
         "enable_thinking": _session_enable_thinking(session.id),

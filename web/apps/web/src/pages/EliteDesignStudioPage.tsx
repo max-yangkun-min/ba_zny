@@ -165,7 +165,7 @@ export default function EliteDesignStudioPage() {
   // session:updated）就地改写列表行；新建设计会话的广播触发重拉一次列表。
   const eliteSessionsQuery = useQuery({
     queryKey: queryKeys.eliteDesign.sessions,
-    queryFn: () => sessionsApi.listSessions(undefined, "elite-design"),
+    queryFn: () => sessionsApi.listSessions("elite-design"),
     enabled: showSessionList,
     // 删除会话没有推送事件：切回本页时对一次账，其它标签页 / 设备删掉的会话随之消失。
     refetchOnWindowFocus: true,

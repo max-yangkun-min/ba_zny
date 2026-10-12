@@ -7,14 +7,9 @@ from .constants import (
     build_biz_role_owner,
 )
 from .init_runner import SolutionInitFailed, run
-from .legacy_resolver import (
-    CorruptedSessionError,
-    ResolvedTopLevel,
-    resolve_for_create,
-    resolve_for_db,
-)
 from .manifest import SolutionLoadError, load_manifest
 from .identity import (
+    CorruptedSessionError,
     SessionSolutionIdentity,
     SessionSolutionFilter,
     SolutionManifestIdFilter,
@@ -72,7 +67,6 @@ __all__ = [
     "BUILTIN_SOLUTION_IDS",
     "GENERAL_CHAT_SOLUTION_ID",
     "REQUIRED_BUILTIN_SOLUTION_IDS",
-    "ResolvedTopLevel",
     "BizRole",
     "BizRoleManifest",
     "BuiltinSolutionRef",
@@ -101,8 +95,6 @@ __all__ = [
     "preserved_session_skill_symlinks",
     "remove_session_managed_skills",
     "render",
-    "resolve_for_create",
-    "resolve_for_db",
     "run",
     "session_solution_managed_skill_paths",
     "solution_ref_from_dict",

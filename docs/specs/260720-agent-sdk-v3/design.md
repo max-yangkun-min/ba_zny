@@ -1,3 +1,5 @@
+> 会话模板机制及旧字段已退出；本文相关描述仅为历史设计，当前身份与升级方案见 [退出设计](../261012-remove-session-template-fields/design.md)。
+
 # 技术设计：Agent SDK v3（极小公共面 + 全框架 UI + 单 PR 多 commit 落地）
 
 ## 与 PR #1293 的关系

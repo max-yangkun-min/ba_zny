@@ -81,7 +81,6 @@ class _FakeEngine:
         model=None,
         solution_ref=None,
         solution_id=None,
-        template_id=None,
         memory_enabled=None,
         **kwargs,
     ):
@@ -92,7 +91,6 @@ class _FakeEngine:
                 "user_id": user_id,
                 "model": model,
                 "solution_ref": solution_ref,
-                "template_id": template_id,
                 "memory_enabled": memory_enabled,
             }
         )
@@ -169,7 +167,6 @@ def test_create_session_delegates_unspecified_top_level_to_engine(monkeypatch) -
             "user_id": "user-1",
             "model": None,
             "solution_ref": None,
-            "template_id": None,
             "memory_enabled": True,
         }
     ]

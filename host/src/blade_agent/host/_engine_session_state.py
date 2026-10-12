@@ -685,7 +685,6 @@ class EngineSessionStateMixin:
         self,
         *,
         user_id: str | None = None,
-        template_id_prefix: str | None = None,
         limit: int | None = None,
         offset: int = 0,
         solution_filter: SessionSolutionFilter | None = None,
@@ -693,7 +692,7 @@ class EngineSessionStateMixin:
     ) -> list[SessionInfo]:
         return self._session_manager.index.list(
             user_id=user_id,
-            template_id_prefix=template_id_prefix,
+
             limit=limit,
             offset=offset,
             solution_filter=solution_filter,

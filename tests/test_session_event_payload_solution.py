@@ -28,8 +28,7 @@ async def test_socket_turn_events_payload_includes_session_id() -> None:
     bridge = SocketBridge(
         sio,
         "session-1",
-        solution_id="default",
-        template_id=None,
+        solution_id="general_chat",
     )
 
     bridge.on_event(Event(type="loop:turn", session_id="session-1", payload={}))

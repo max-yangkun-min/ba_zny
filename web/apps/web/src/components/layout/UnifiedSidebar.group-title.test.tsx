@@ -223,7 +223,7 @@ describe("侧栏主题标题点击", () => {
 })
 
 it("直达旧会话时直接显示当前会话，不等侧栏翻到它所在的分页", async () => {
-  const base = { status: "completed" as const, template_id: "default" as const }
+  const base = { status: "completed" as const, solution_id: "general_chat" }
   sidebarSessions.items = [{
     ...base, id: "recent", intent: "最近会话",
     created_at: "2026-09-22T00:00:00Z", updated_at: "2026-09-22T00:00:00Z",
@@ -245,7 +245,7 @@ it("直达旧会话时直接显示当前会话，不等侧栏翻到它所在的�
 
 
 it("统一列表过滤 SDK 并在不同显示方式中保留主题与置顶会话", async () => {
-  const base = { status: "completed" as const, created_at: "2026-09-18T00:00:00Z", updated_at: "2026-09-18T00:00:00Z", template_id: "default" as const }
+  const base = { status: "completed" as const, created_at: "2026-09-18T00:00:00Z", updated_at: "2026-09-18T00:00:00Z", solution_id: "general_chat" }
   sidebarSessions.items = [
     { ...base, id: "pin", intent: "置顶任务", is_pinned: true, chat_group_id: "g1" },
     { ...base, id: "group-ui", intent: "主题任务", chat_group_id: "g1", initiator: "ui" },

@@ -1,3 +1,5 @@
+> 会话模板机制及旧字段已退出；本文相关描述仅为历史设计，当前身份与升级方案见 [退出设计](../261012-remove-session-template-fields/design.md)。
+
 # 需求文档：Mode + SessionTemplate 架构重构
 
 ## 简介

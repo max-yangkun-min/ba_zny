@@ -217,7 +217,6 @@ def test_create_session_snapshot_source_is_explicit_and_exclusive() -> None:
     for conflicting in (
         {"solution_id": "org/demo"},
         {"session_solution_asset_id": "asset-1"},
-        {"template_id": "skill_editor"},
     ):
         with pytest.raises(ValidationError, match="同时填写"):
             sessions.CreateSessionRequest(

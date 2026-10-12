@@ -393,7 +393,6 @@ def build_session_export_response(
     }
     if session_info:
         metadata["intent"] = session_info.intent
-        metadata["template_id"] = session_info.template_id
         metadata["solution_id"] = session_info.solution_id
         metadata["biz_role_id"] = getattr(session_info, "biz_role_id", None)
 
@@ -588,7 +587,6 @@ def _import_session_zip_file(
             else None
         )
     )
-    template_id = None if imported_solution_id else metadata.get("template_id")
     metadata_intent = metadata.get("intent")
     imported_name = name if name is not None else metadata_intent
     with tempfile.TemporaryDirectory(prefix="blade-imported-solution-") as temp_dir:
@@ -629,7 +627,7 @@ def _import_session_zip_file(
         session_id = engine.create_session(
             imported_name if isinstance(imported_name, str) else "",
             user_id=user_id,
-            template_id=template_id,
+
             solution_id=(
                 imported_solution_id if restored_solution_input is None else None
             ),

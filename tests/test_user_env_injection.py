@@ -268,7 +268,7 @@ def test_update_session_env_route_replaces_env(monkeypatch: pytest.MonkeyPatch) 
                 updated_at="now",
                 plan_summary=None,
                 user_id="u1",
-                template_id=None,
+
                 shared=False,
                 session_env=session_env,
             )

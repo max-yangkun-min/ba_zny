@@ -20,9 +20,8 @@ func TestSessionListSearchPythonResponseFixture(t *testing.T) {
 	}
 	var cases []struct {
 		Name             string
-		Query            string  `json:"q"`
-		UserID           string  `json:"user_id"`
-		TemplatePrefix   *string `json:"template_id_prefix"`
+		Query            string `json:"q"`
+		UserID           string `json:"user_id"`
 		Limit, Offset    int
 		Rows             []map[string]any
 		Histories        map[string]string
@@ -78,9 +77,6 @@ func TestSessionListSearchPythonResponseFixture(t *testing.T) {
 			}
 			handler := NewSessionHandler(db, sessionHandlerAuth(t, c.UserID), root)
 			query := url.Values{"q": {c.Query}, "limit": {fmt.Sprint(c.Limit)}, "offset": {fmt.Sprint(c.Offset)}}
-			if c.TemplatePrefix != nil {
-				query.Set("template_id_prefix", *c.TemplatePrefix)
-			}
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/sessions?"+query.Encode(), nil))
 			if response.Code != 200 {

@@ -8,7 +8,6 @@ import type {
   ReplaySpeed,
   SessionDetail,
   SessionInfo,
-  TemplateId,
 } from "../schemas/session"
 import type {
   McpAppContextState,
@@ -117,7 +116,6 @@ export interface SessionPluginConfigUpdate {
 
 export interface CreateSessionRequest {
   intent?: string
-  template_id?: TemplateId
   /** 正式 Solution 来源。Hub 使用 { source: "hub", org, name }。 */
   solution_ref?: PublishedSolutionRef
   /** @deprecated 请使用结构化的 solution_ref；继续支持以保证现有 SDK 调用无感升级。 */
@@ -235,7 +233,6 @@ export interface GlobalSearchResult {
 interface ListSessionsPageParams {
   limit: number
   offset: number
-  template_id_prefix?: string
   solution_id?: string
   solution_registry_id?: string
   q?: string
@@ -391,7 +388,6 @@ function toCreateSessionPayload(request: CreateSessionRequest) {
   const solutionRef = request.solution_ref ?? externalSolutionRef(request.solution_id)
   return {
     intent: request.intent ?? "",
-    template_id: request.template_id,
     solution_id: solutionRef ? undefined : request.solution_id,
     solution_ref: solutionRef,
     biz_role_id: request.biz_role_id ?? null,
@@ -673,7 +669,6 @@ export class SessionsResource {
   private fetchSessionsPage({
     limit,
     offset,
-    template_id_prefix,
     solution_id,
     solution_registry_id,
     q,
@@ -682,7 +677,6 @@ export class SessionsResource {
     const searchParams = new URLSearchParams()
     searchParams.set("limit", String(limit))
     searchParams.set("offset", String(offset))
-    if (template_id_prefix) searchParams.set("template_id_prefix", template_id_prefix)
     if (solution_registry_id) {
       searchParams.set("solution_registry_id", solution_registry_id)
     } else if (solution_id) {
@@ -694,12 +688,12 @@ export class SessionsResource {
     return this.client.json("GET", `/api/sessions?${searchParams.toString()}`)
   }
 
-  async listSessions(template_id_prefix?: string, solution_id?: string): Promise<SessionInfo[]> {
+  async listSessions(solution_id?: string): Promise<SessionInfo[]> {
     const pageSize = 100
     const sessions: SessionInfo[] = []
     let offset = 0
     while (true) {
-      const page = await this.fetchSessionsPage({ limit: pageSize, offset, template_id_prefix, solution_id })
+      const page = await this.fetchSessionsPage({ limit: pageSize, offset, solution_id })
       sessions.push(...page.items)
       if (sessions.length >= page.total || page.items.length === 0) return sessions
       offset += page.items.length
@@ -709,7 +703,6 @@ export class SessionsResource {
   listSessionsPaginated(params: {
     limit: number
     offset: number
-    template_id_prefix?: string
     solution_id?: string
     solution_registry_id?: string
     q?: string
@@ -730,9 +723,8 @@ export class SessionsResource {
 
   createSession(
     intent?: string,
-    template_id?: TemplateId,
   ): Promise<{ session_id: string }> {
-    return this.createSessionWithRequest({ intent, template_id })
+    return this.createSessionWithRequest({ intent })
   }
 
   createSessionWithRequest(request: CreateSessionRequest): Promise<{ session_id: string }> {

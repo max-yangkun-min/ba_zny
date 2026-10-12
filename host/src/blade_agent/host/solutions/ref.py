@@ -111,8 +111,6 @@ def solution_ref_from_external_id(
     builtin_names: set[str] | frozenset[str],
 ) -> SolutionRef:
     raw = (value or "").strip()
-    if raw == "default":
-        raw = "general_chat"
     if raw in builtin_names:
         return BuiltinSolutionRef(name=raw)
     return hub_solution_ref_from_id(raw)

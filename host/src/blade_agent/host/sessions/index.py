@@ -42,7 +42,6 @@ from ..solutions import (
 )
 from . import _index_serialization, _index_title
 from ._index_migrations import (
-    migrate_legacy_session_top_levels,
     migrate_session_solution_identities,
 )
 from ._index_models import (
@@ -61,7 +60,6 @@ from ._index_serialization import (
     row_to_info as _row_to_info,
     row_to_share as _row_to_share,
 )
-from .templates import TemplateId, coerce_template_id, normalize_template_prefix
 
 _load_replay_state = _index_serialization.load_replay_state
 _load_session_env = _index_serialization.load_session_env
@@ -80,7 +78,6 @@ _SELECT_COLUMNS = (
     SessionRow.solution_id,
     SessionRow.solution_identity_json,
     SessionRow.biz_role_id,
-    SessionRow.template_id,
     SessionRow.model,
     SessionRow.shared,
     SessionRow.replay_state,
@@ -126,10 +123,6 @@ class SessionIndex:
         self._sequence_blocks: dict[str, tuple[int, int]] = {}
         workspace.mkdir(parents=True, exist_ok=True)
         self._sessionmaker = db.get_sessionmaker(self._db_path)
-        migrate_legacy_session_top_levels(
-            lock=self._lock,
-            sessionmaker=self._sessionmaker,
-        )
 
     def set_legacy_checker(
         self,
@@ -165,7 +158,6 @@ class SessionIndex:
         solution_ref: SolutionRef | None = None,
         solution_identity: SessionSolutionIdentity | None = None,
         biz_role_id: str | None = None,
-        template_id: str | None = None,
         model: str | None = None,
         memory_enabled: bool = True,
         is_persistent: bool = False,
@@ -199,32 +191,18 @@ class SessionIndex:
         if solution_identity is None and solution_ref is not None:
             solution_identity = SessionSolutionIdentity.from_source_ref(solution_ref)
         biz_role_id = _clean_optional(biz_role_id)
-        template_id = _clean_optional(template_id)
-        if template_id is not None:
-            template_id = coerce_template_id(template_id).value
         logical_solution_id = (
             solution_identity.solution_id if solution_identity is not None else None
         )
-        if template_id == TemplateId.DEFAULT.value and logical_solution_id in (
-            None,
-            GENERAL_CHAT_SOLUTION_ID,
-        ):
-            solution_ref = BuiltinSolutionRef(GENERAL_CHAT_SOLUTION_ID)
-            solution_identity = SessionSolutionIdentity.from_source_ref(solution_ref)
-            logical_solution_id = GENERAL_CHAT_SOLUTION_ID
-            template_id = None
-        if solution_identity is None and template_id is None:
+        if solution_identity is None:
             solution_ref = BuiltinSolutionRef(GENERAL_CHAT_SOLUTION_ID)
             solution_identity = SessionSolutionIdentity.from_source_ref(solution_ref)
             logical_solution_id = GENERAL_CHAT_SOLUTION_ID
         validate_group_session(
-            chat_group_id, logical_solution_id, template_id,
-            solution_identity=solution_identity,
+            chat_group_id, logical_solution_id, solution_identity=solution_identity,
         )
         if logical_solution_id == GENERAL_CHAT_SOLUTION_ID and biz_role_id is None:
             biz_role_id = "default"
-        if solution_identity is not None and template_id:
-            raise ValueError("solution_identity and template_id are mutually exclusive")
         if biz_role_id and solution_identity is None:
             raise ValueError("biz_role_id requires solution_identity")
         workspace_id = _clean_optional(workspace_id)
@@ -254,7 +232,7 @@ class SessionIndex:
                         else None
                     ),
                     biz_role_id=biz_role_id,
-                    template_id=template_id,
+
                     model=model,
                     memory_enabled=memory_enabled,
                     is_persistent=is_persistent,
@@ -279,7 +257,7 @@ class SessionIndex:
             user_id=user_id,
             solution_identity=solution_identity,
             biz_role_id=biz_role_id,
-            template_id=template_id,
+
             model=model,
             memory_enabled=memory_enabled,
             is_persistent=is_persistent,
@@ -574,22 +552,17 @@ class SessionIndex:
         solution_ref: SolutionRef | None = None,
         solution_identity: SessionSolutionIdentity | None = None,
         biz_role_id: str | None,
-        template_id: str | None = None,
     ) -> None:
         """把已存在的 session 重新绑到某个 solution / biz_role。
 
-        solution_id 和 template_id 互斥：传 solution_id 就要把 template_id
-        置空。biz_role_id 跟着 solution 走，独立传也允许。
+        biz_role_id 跟着 Solution 走，独立传也允许。
         """
         if solution_identity is not None and solution_ref is not None:
             raise ValueError(
                 "solution_identity cannot be combined with legacy Solution arguments"
             )
-        if solution_ref is not None and template_id is not None:
-            raise ValueError("solution_ref and template_id are mutually exclusive")
         if solution_identity is None and solution_ref is not None:
             solution_identity = SessionSolutionIdentity.from_source_ref(solution_ref)
-        clean_template_id = _clean_optional(template_id)
         with self._lock, self._sessionmaker() as s:
             s.execute(
                 sa.update(SessionRow)
@@ -601,9 +574,6 @@ class SessionIndex:
                         else None
                     ),
                     biz_role_id=_clean_optional(biz_role_id),
-                    template_id=sa.func.coalesce(
-                        sa.literal(clean_template_id), SessionRow.template_id
-                    ),
                     updated_at=_now().isoformat(),
                 )
             )
@@ -666,7 +636,6 @@ class SessionIndex:
     @staticmethod
     def _build_filters(
         user_id: str | None = None,
-        template_id_prefix: str | None = None,
         solution_filter: SessionSolutionFilter | None = None,
         chat_group_id: str | None = None,
     ) -> list[Any]:
@@ -702,54 +671,18 @@ class SessionIndex:
                 )
                 == identity_prefix
             )
-        normalized_prefix = normalize_template_prefix(template_id_prefix)
-        if normalized_prefix is not None:
-            escaped_prefix = f"{_escape_like_prefix(normalized_prefix)}%"
-            if normalized_prefix == TemplateId.DEFAULT.value:
-                conditions.append(
-                    sa.or_(
-                        SessionRow.template_id.like(escaped_prefix, escape="\\"),
-                        SessionRow.solution_identity_json
-                        == session_solution_identity_to_json(
-                            SessionSolutionIdentity.from_source_ref(
-                                BuiltinSolutionRef(GENERAL_CHAT_SOLUTION_ID)
-                            )
-                        ),
-                        sa.and_(
-                            SessionRow.template_id.is_(None),
-                            SessionRow.solution_identity_json.is_(None),
-                        ),
-                    )
-                )
-            elif normalized_prefix == TemplateId.SKILL_EDITOR.value:
-                conditions.append(
-                    sa.or_(
-                        SessionRow.template_id.like(escaped_prefix, escape="\\"),
-                        SessionRow.solution_identity_json
-                        == session_solution_identity_to_json(
-                            SessionSolutionIdentity.from_source_ref(
-                                BuiltinSolutionRef(TemplateId.SKILL_EDITOR.value)
-                            )
-                        ),
-                    )
-                )
-            else:
-                conditions.append(
-                    SessionRow.template_id.like(escaped_prefix, escape="\\")
-                )
         return conditions
 
     def list(
         self,
         user_id: str | None = None,
-        template_id_prefix: str | None = None,
         limit: int | None = None,
         offset: int = 0,
         solution_filter: SessionSolutionFilter | None = None,
         chat_group_id: str | None = None,
     ) -> list[SessionInfo]:
         conditions = self._build_filters(
-            user_id, template_id_prefix, solution_filter=solution_filter,
+            user_id, solution_filter=solution_filter,
             chat_group_id=chat_group_id,
         )
         stmt = sa.select(*_SELECT_COLUMNS)
@@ -769,12 +702,11 @@ class SessionIndex:
     def count(
         self,
         user_id: str | None = None,
-        template_id_prefix: str | None = None,
         solution_filter: SessionSolutionFilter | None = None,
         chat_group_id: str | None = None,
     ) -> int:
         conditions = self._build_filters(
-            user_id, template_id_prefix, solution_filter=solution_filter,
+            user_id, solution_filter=solution_filter,
             chat_group_id=chat_group_id,
         )
         stmt = sa.select(sa.func.count()).select_from(SessionRow)
@@ -911,13 +843,12 @@ class SessionIndex:
     def list_all(
         self,
         user_id: str | None = None,
-        template_id_prefix: str | None = None,
         solution_filter: SessionSolutionFilter | None = None,
         chat_group_id: str | None = None,
     ) -> list[SessionInfo]:
         return self.list(
             user_id=user_id,
-            template_id_prefix=template_id_prefix,
+
             solution_filter=solution_filter,
             chat_group_id=chat_group_id,
         )

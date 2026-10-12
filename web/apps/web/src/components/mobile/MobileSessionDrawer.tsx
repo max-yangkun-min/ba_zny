@@ -74,7 +74,7 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
       reconcileSidebarSessionPage(sessionsApi.listSessionsPaginated({
         limit: DRAWER_SESSION_PAGE_SIZE,
         offset: pageParam,
-        template_id_prefix: "default",
+        solution_registry_id: "general_chat",
       })),
     initialPageParam: 0,
     getNextPageParam: (lastPage, allPages) => {

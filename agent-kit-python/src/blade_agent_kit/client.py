@@ -106,7 +106,7 @@ class BladeAgentClient:
         *,
         limit: int = 100,
         offset: int = 0,
-        template_id_prefix: str | None = None,
+        solution_id: str | None = None,
         q: str | None = None,
         chat_group_id: str | None = None,
     ) -> list[Session]:
@@ -114,7 +114,8 @@ class BladeAgentClient:
             await self.list_sessions_page(
                 limit=limit,
                 offset=offset,
-                template_id_prefix=template_id_prefix,
+                solution_id=solution_id,
+
                 q=q,
                 chat_group_id=chat_group_id,
             )
@@ -125,13 +126,13 @@ class BladeAgentClient:
         *,
         limit: int = 20,
         offset: int = 0,
-        template_id_prefix: str | None = None,
+        solution_id: str | None = None,
         q: str | None = None,
         chat_group_id: str | None = None,
     ) -> SessionPage:
         params: dict[str, Any] = {"limit": limit, "offset": offset}
-        if template_id_prefix:
-            params["template_id_prefix"] = template_id_prefix
+        if solution_id:
+            params["solution_id"] = solution_id
         if q:
             params["q"] = q.strip()
         if chat_group_id is not None:

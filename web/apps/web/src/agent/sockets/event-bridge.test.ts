@@ -168,13 +168,13 @@ describe("会话列表同步", () => {
   })
 
   it("聊天页创建广播在 POST 响应前后都不会重复刷新，远端新会话只刷新分页列表", () => {
-    queryClient.setQueryData(sidebarKey, pages([session({ id: "session-old", template_id: "default" })]))
+    queryClient.setQueryData(sidebarKey, pages([session({ id: "session-old", solution_id: "general_chat" })]))
     const invalidate = vi.spyOn(queryClient, "invalidateQueries")
     const { client, fire } = fakeClient()
     build(client)
 
     // 本地刚建的会话：广播带完整会话对象，直接插进列表首页，不回拉
-    const local = session({ id: "session-local", template_id: "default" })
+    const local = session({ id: "session-local", solution_id: "general_chat" })
     fire("session:created", { session_id: local.id, session: local })
     expect(listIds(sidebarKey)).toEqual(["session-local", "session-old"])
     expect(invalidate).not.toHaveBeenCalled()
@@ -199,9 +199,9 @@ describe("会话列表同步", () => {
     const { client, fire } = fakeClient()
     build(client)
 
-    const created = session({ id: "session-from-another-client", template_id: "default", intent: "别处新建" })
+    const created = session({ id: "session-from-another-client", solution_id: "general_chat", intent: "别处新建" })
     fire("session:created", { session_id: created.id, session: created })
-    const grouped = session({ id: "session-in-group", template_id: "default", chat_group_id: "group-1" })
+    const grouped = session({ id: "session-in-group", solution_id: "general_chat", chat_group_id: "group-1" })
     fire("session:created", { session_id: grouped.id, session: grouped })
 
     expect(queryClient.getQueryData<SessionInfo>(detailKey(created.id))?.intent).toBe("别处新建")
@@ -236,7 +236,7 @@ describe("会话列表同步", () => {
     build(client)
 
     for (const id of ["session-1", "session-2", "session-3", "session-2"]) {
-      fire("session:created", { session_id: id, session: session({ id, template_id: "default" }) })
+      fire("session:created", { session_id: id, session: session({ id, solution_id: "general_chat" }) })
     }
 
     expect(listIds(sidebarKey)).toEqual(["session-3", "session-2", "session-1"])

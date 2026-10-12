@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -589,6 +590,29 @@ func TestExportAllowsBuiltinProjectWithoutPersistedSolutionSnapshot(t *testing.T
 	archive, err := zip.NewReader(bytes.NewReader(resp.Body.Bytes()), int64(resp.Body.Len()))
 	if err != nil || len(archive.File) == 0 {
 		t.Fatalf("builtin project export is not a readable zip: err=%v", err)
+	}
+	metadataFound := false
+	for _, file := range archive.File {
+		if file.Name != "owned/session_metadata.json" {
+			continue
+		}
+		metadataFound = true
+		reader, err := file.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var metadata map[string]any
+		err = json.NewDecoder(reader).Decode(&metadata)
+		reader.Close()
+		if err != nil || metadata["solution_id"] != "night_build" {
+			t.Fatalf("exported Solution identity=%v err=%v", metadata, err)
+		}
+		if _, exists := metadata["template_id"]; exists {
+			t.Fatal("export still contains retired template identity")
+		}
+	}
+	if !metadataFound {
+		t.Fatal("exported session metadata is missing")
 	}
 	if err := os.WriteFile(filepath.Join(filepath.Dir(skillRoot), ".sources.json"), []byte(`{
   "version": 1,

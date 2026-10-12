@@ -307,7 +307,6 @@ class SocketBridge(EventHandler):
         is_session_shared: Callable[[str], bool] | None = None,
         session_shared: bool | None = None,
         solution_id: str | None = None,
-        template_id: str | None = None,
         display_name_resolver: Callable[[str], str] | None = None,
         workspace_path_resolver: Callable[[str], Any] | None = None,
         workspace_watchable_resolver: Callable[[str], bool] | None = None,
@@ -320,7 +319,6 @@ class SocketBridge(EventHandler):
         self._is_session_shared = is_session_shared or (lambda _session_id: False)
         self._session_shared = session_shared
         self._solution_id = solution_id
-        self._template_id = template_id
         self._display_name_resolver = display_name_resolver or (lambda name: name)
         self._workspace_path_resolver = workspace_path_resolver
         self._workspace_watchable_resolver = (

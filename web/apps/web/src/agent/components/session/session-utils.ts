@@ -169,6 +169,6 @@ export function getStatusMeta(status: SessionInfo["status"]) {
   }
 }
 
-export function isSkillEditorSession(session?: Pick<SessionInfo, "solution_id" | "template_id">) {
-  return session?.solution_id === "skill_editor" || session?.template_id === "skill_editor"
+export function isSkillEditorSession(session?: Pick<SessionInfo, "solution_id">) {
+  return session?.solution_id === "skill_editor"
 }

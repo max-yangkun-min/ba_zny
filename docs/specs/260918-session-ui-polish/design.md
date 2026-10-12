@@ -1,3 +1,5 @@
+> 会话模板机制及旧字段已退出；本文相关描述仅为历史设计，当前身份与升级方案见 [退出设计](../261012-remove-session-template-fields/design.md)。
+
 # 会话界面优化设计
 
 基线：`73c373f4b`，独立 worktree，整体一个 PR，三个实现 commit。

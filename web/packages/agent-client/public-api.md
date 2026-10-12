@@ -397,7 +397,6 @@ skip_confirmations: boolean | undefined
 solution_id: string | undefined
 solution_ref: PublishedSolutionRef | undefined
 solution_snapshot_session_id: string | undefined
-template_id: TemplateId | undefined
 ```
 
 ## `DEFAULT_REPLAY_SPEED` (const)
@@ -802,7 +801,6 @@ solution: Solution | null | undefined
 solution_id: string | null | undefined
 solution_ref: PublishedSolutionRef | null | undefined
 status: "completed" | "failed" | "interrupted" | "running" | "created" | "waiting_for_input"
-template_id: TemplateId | null | undefined
 updated_at: string
 viewer_role: "owner" | "viewer" | undefined
 workspace_path: string | null | undefined
@@ -823,7 +821,6 @@ SessionInfo = type({
   "initiator?": "'ui' | 'sdk' | 'unknown' | null",
   "is_headless?": "boolean",
   "viewer_role?": "'owner' | 'viewer'",
-  "template_id?": "string | null",
   "model?": "string | null",
   "enable_thinking?": "boolean | null",
   "solution_id?": "string | null",
@@ -885,7 +882,7 @@ connect: (sessionId: string) => Promise<AgentSession>
 copyFile: (sessionId: string, filePath: string) => Promise<{ path: string; }>
 countFiles: (sessionId: string, dirPath?: string) => Promise<number>
 create: (request?: CreateSessionRequest | SessionDefinition) => Promise<AgentSession>
-createSession: (intent?: string, template_id?: TemplateId) => Promise<{ session_id: string; }>
+createSession: (intent?: string) => Promise<{ session_id: string; }>
 createSessionWithRequest: (request: CreateSessionRequest) => Promise<{ session_id: string; }>
 createShare: (sessionId: string) => Promise<ShareLinkResult>
 createWithProfile: (params: { intent: string; profile: SessionProfile; }) => Promise<{ session_id: string; }>
@@ -917,8 +914,8 @@ listBackgroundTasks: (sessionId: string, init?: RequestInit) => Promise<Backgrou
 listDir: (sessionId: string, dirPath: string, showHidden?: boolean) => Promise<FileEntry[]>
 listResultFeedback: (sessionId: string) => Promise<ResultFeedback[]>
 listSessionPlugins: (sessionId: string, init?: RequestInit) => Promise<{ plugins: SessionPlugin[]; sync_version: number; sync_pending: boolean; }>
-listSessions: (template_id_prefix?: string, solution_id?: string) => Promise<SessionInfo[]>
-listSessionsPaginated: (params: { limit: number; offset: number; template_id_prefix?: string; solution_id?: string; solution_registry_id?: string; q?: string; chat_group_id?: string; }) => Promise<PaginatedSessionsResult>
+listSessions: (solution_id?: string) => Promise<SessionInfo[]>
+listSessionsPaginated: (params: { limit: number; offset: number; solution_id?: string; solution_registry_id?: string; q?: string; chat_group_id?: string; }) => Promise<PaginatedSessionsResult>
 listSessionsWithSkillData: () => Promise<SkillDevSession[]>
 onMcpAppChanged: (sessionId: string, sourceId: string, listener: () => void) => () => void
 pinSession: (sessionId: string, pinned: boolean) => Promise<SessionInfo>

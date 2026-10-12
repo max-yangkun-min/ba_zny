@@ -62,15 +62,16 @@ def test_hub_solution_ref_rejects_non_coordinate_with_positive_guidance(
 def test_external_id_accepts_only_builtin_or_full_hub_coordinate() -> None:
     builtins = frozenset({"general_chat", "skill_editor"})
 
-    assert solution_ref_from_external_id("default", builtin_names=builtins) == (
+    assert solution_ref_from_external_id("general_chat", builtin_names=builtins) == (
         BuiltinSolutionRef(name="general_chat")
     )
     assert solution_ref_from_external_id(
         "acme/expense-review",
         builtin_names=builtins,
     ) == HubSolutionRef(org="acme", name="expense-review")
-    with pytest.raises(SolutionRefError):
-        solution_ref_from_external_id("expense-review", builtin_names=builtins)
+    for invalid in ("default", "expense-review"):
+        with pytest.raises(SolutionRefError):
+            solution_ref_from_external_id(invalid, builtin_names=builtins)
 
 
 def test_session_solution_identity_round_trip_keeps_snapshot_id_without_source() -> (

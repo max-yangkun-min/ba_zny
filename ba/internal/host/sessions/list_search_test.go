@@ -19,7 +19,6 @@ func TestListSearchPythonFixture(t *testing.T) {
 		Name             string  `json:"name"`
 		Query            string  `json:"q"`
 		UserID           *string `json:"user_id"`
-		TemplatePrefix   *string `json:"template_id_prefix"`
 		Limit, Offset    int
 		Rows             []map[string]any
 		Histories        map[string]string
@@ -67,7 +66,7 @@ func TestListSearchPythonFixture(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			result, err := NewReader(db, SQLite).SearchList(context.Background(), workspace, c.Query, ListOptions{UserID: c.UserID, TemplatePrefix: c.TemplatePrefix, Limit: c.Limit, Offset: c.Offset})
+			result, err := NewReader(db, SQLite).SearchList(context.Background(), workspace, c.Query, ListOptions{UserID: c.UserID, Limit: c.Limit, Offset: c.Offset})
 			if err != nil {
 				t.Fatal(err)
 			}

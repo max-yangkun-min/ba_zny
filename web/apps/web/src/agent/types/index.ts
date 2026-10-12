@@ -1,4 +1,4 @@
-export type { ModeId, SessionInfo, SessionStatus, SkillEditorTemplateId, TemplateId } from "../schemas/session"
+export type { ModeId, SessionInfo, SessionStatus } from "../schemas/session"
 export type { Task, TaskStatus } from "../schemas/task"
 export type {
   ChatMessage,

@@ -897,7 +897,7 @@ def register_chat_send_handler(sio: BusinessSocket):
                 session_id,
                 session_shared=bool(session and session.shared),
                 solution_id=getattr(session, "solution_id", None),
-                template_id=getattr(session, "template_id", None),
+
                 display_name_resolver=engine.display_name_for_tool,
                 workspace_watchable_resolver=lambda _session_id: (
                     runtime_binding is None or not is_daemon_backed(runtime_binding.runtime_type)

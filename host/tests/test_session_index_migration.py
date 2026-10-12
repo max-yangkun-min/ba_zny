@@ -10,8 +10,6 @@ import yaml
 from blade_agent.host.sessions.index import SessionIndex
 from blade_agent.host.sessions.manager import SessionManager
 from blade_agent.host.solutions import (
-    BuiltinSolutionRef,
-    CorruptedSessionError,
     HubSolutionRef,
     SolutionSourceFilter,
 )
@@ -54,104 +52,13 @@ def test_create_table_contains_solution_id(tmp_path: Path) -> None:
     columns = {row[1] for row in raw.execute("PRAGMA table_info(sessions)").fetchall()}
     raw.close()
 
-    assert {"solution_id", "solution_identity_json", "template_id"} <= columns
+    assert {"solution_id", "solution_identity_json"} <= columns
 
 
-def test_create_writes_solution_id_and_rejects_mutual_ids(tmp_path: Path) -> None:
-    index = SessionIndex(tmp_path)
-
-    info = index.create("sess-1", "intent", solution_id="default")
-
-    assert info.solution_id == "general_chat"
-    assert info.solution_ref is not None
-    assert info.biz_role_id == "default"
-    assert info.template_id is None
-    with pytest.raises(ValueError, match="mutually exclusive"):
-        index.create(
-            "sess-2",
-            "intent",
-            solution_id="default",
-            template_id="skill_editor",
-        )
 
 
-def test_row_with_both_ids_is_corrupted(tmp_path: Path) -> None:
-    index = SessionIndex(tmp_path)
-    now = "2026-05-06T00:00:00+00:00"
-    raw = sqlite3.connect(tmp_path / ".sessions.db")
-    raw.execute(
-        "INSERT INTO sessions "
-        "(id, intent, status, created_at, updated_at, solution_id, template_id) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?)",
-        ("bad", "intent", "created", now, now, "default", "retired_template"),
-    )
-    raw.commit()
-    raw.close()
-
-    with pytest.raises(CorruptedSessionError):
-        index.get("bad")
 
 
-@pytest.mark.parametrize(
-    ("solution_id", "template_id"),
-    [(None, None), ("default", None), (None, "default"), (None, "retired_template")],
-)
-def test_startup_migrates_plain_chat_rows_to_general_chat(
-    tmp_path: Path,
-    solution_id: str | None,
-    template_id: str | None,
-) -> None:
-    original = SessionIndex(tmp_path)
-    original.create(
-        "active-hub", "intent",
-        solution_ref=HubSolutionRef(org="acme", name="review"),
-        biz_role_id="reviewer",
-    )
-    now = "2026-07-15T00:00:00+00:00"
-    raw = sqlite3.connect(tmp_path / ".sessions.db")
-    raw.execute(
-        "INSERT INTO sessions "
-        "(id, intent, status, created_at, updated_at, solution_id, template_id) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?)",
-        ("legacy", "intent", "created", now, now, solution_id, template_id),
-    )
-    # 模拟升级前数据库：旧版归一化已执行，升级必须处理新增退役身份。
-    raw.execute(
-        "UPDATE session_index_migrations SET version = 1 "
-        "WHERE name = 'normalize_legacy_session_top_level'"
-    )
-    raw.commit()
-    raw.close()
-
-    index = SessionIndex(tmp_path)
-    info = index.get("legacy")
-    assert info is not None
-    assert info.solution_id == "general_chat"
-    assert info.solution_ref == BuiltinSolutionRef(name="general_chat")
-    assert info.biz_role_id == "default"
-    assert info.template_id is None
-
-    raw = sqlite3.connect(tmp_path / ".sessions.db")
-    row = raw.execute(
-        "SELECT solution_id, biz_role_id, template_id, solution_identity_json "
-        "FROM sessions WHERE id='legacy'"
-    ).fetchone()
-    raw.close()
-    assert row[:3] == (None, "default", None)
-    assert json.loads(row[3]) == {
-        "solution_id": "general_chat",
-        "source_ref": {"source": "builtin", "name": "general_chat"},
-    }
-    active = index.get("active-hub")
-    assert active is not None
-    assert active.solution_ref == HubSolutionRef(org="acme", name="review")
-    assert active.biz_role_id == "reviewer"
-    with sqlite3.connect(tmp_path / ".sessions.db") as raw:
-        assert raw.execute(
-            "SELECT solution_id FROM sessions WHERE id = 'active-hub'"
-        ).fetchone() == (None,)
-
-    SessionIndex(tmp_path)
 
 
 def test_legacy_chat_projects_are_renamed_to_chat_groups(tmp_path: Path) -> None:
@@ -314,69 +221,8 @@ def test_existing_workspace_path_column_is_not_backfilled(tmp_path: Path) -> Non
     assert workspace_path == (None,)
 
 
-def test_startup_preserves_and_normalizes_retired_solutions(tmp_path: Path) -> None:
-    SessionIndex(tmp_path)
-    now = "2026-07-15T00:00:00+00:00"
-    raw = sqlite3.connect(tmp_path / ".sessions.db")
-    raw.executemany(
-        "INSERT INTO sessions "
-        "(id, intent, status, created_at, updated_at, solution_id, biz_role_id) "
-        "VALUES (?, 'intent', 'created', ?, ?, ?, ?)",
-        [
-            ("old-vibe", now, now, "vibe-coding-v2", "frontend"),
-            ("old-factory", now, now, "software_factory", None),
-            ("active", now, now, "app-dev", None),
-        ],
-    )
-    raw.execute("DELETE FROM session_index_migrations")
-    raw.commit()
-    raw.close()
-
-    reopened = SessionIndex(tmp_path)
-
-    old_vibe = reopened.get("old-vibe")
-    old_factory = reopened.get("old-factory")
-    active = reopened.get("active")
-    assert old_vibe is not None
-    assert old_vibe.solution_id == "general_chat"
-    assert old_vibe.biz_role_id == "default"
-    assert old_factory is not None
-    assert old_factory.solution_id == "general_chat"
-    assert active is not None
-    assert active.solution_id == "app-dev"
 
 
-def test_startup_preserves_real_solution_with_default_compatibility_template(
-    tmp_path: Path,
-) -> None:
-    SessionIndex(tmp_path)
-    now = "2026-07-15T00:00:00+00:00"
-    raw = sqlite3.connect(tmp_path / ".sessions.db")
-    raw.execute(
-        "INSERT INTO sessions "
-        "(id, intent, status, created_at, updated_at, solution_id, biz_role_id, template_id) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        (
-            "legacy-solution",
-            "intent",
-            "created",
-            now,
-            now,
-            "app-dev",
-            "default",
-            "default",
-        ),
-    )
-    raw.execute("DELETE FROM session_index_migrations")
-    raw.commit()
-    raw.close()
-
-    info = SessionIndex(tmp_path).get("legacy-solution")
-
-    assert info is not None
-    assert info.solution_id == "app-dev"
-    assert info.biz_role_id == "default"
-    assert info.template_id is None
 
 
 def test_migrates_hub_coordinate_and_upgrades_snapshot_manifest(tmp_path: Path) -> None:

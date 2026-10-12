@@ -279,8 +279,6 @@ export type {
   SessionDetail,
   SessionPortMapping,
   PublishedSolutionRef,
-  SkillEditorTemplateId,
-  TemplateId,
 } from "./schemas/session"
 export { LayoutType } from "./types/solution"
 export type { BizRole, Solution, SolutionAppUiConfig, SolutionAppField, SolutionAppState } from "./types/solution"

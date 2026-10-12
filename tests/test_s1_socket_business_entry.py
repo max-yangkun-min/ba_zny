@@ -22,7 +22,7 @@ def entry(monkeypatch, tmp_path):
     with database.begin() as conn:
         conn.execute(sa.text("CREATE TABLE session_run_waiters(session_id TEXT,run_id TEXT,owner TEXT,state TEXT DEFAULT 'waiting',PRIMARY KEY(session_id,run_id))"))
     session = SimpleNamespace(user_id="u", shared=False, status=SessionStatus.COMPLETED,
-                              intent="", solution_id="default", template_id=None)
+                              intent="", solution_id="general_chat")
     engine = SimpleNamespace(
         get_session=lambda sid: session,
         session_manager=SimpleNamespace(write_channel_context=Mock(), index=SimpleNamespace(get=lambda sid: session, update_status=Mock())),

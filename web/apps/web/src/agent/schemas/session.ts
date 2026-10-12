@@ -10,6 +10,4 @@ export type {
   SessionDetail,
   SessionPortMapping,
   SessionSearchMatch,
-  SkillEditorTemplateId,
-  TemplateId,
 } from "@blade-hq/agent-client/internal"

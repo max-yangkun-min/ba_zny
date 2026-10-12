@@ -10,7 +10,7 @@ from blade_agent_kit.models import Checkpoints, DirEntry, Session, SessionPage
 def test_session_page_from_payload() -> None:
     page = SessionPage.from_payload(
         {
-            "items": [{"id": "s1", "intent": "审合同", "template_id": None}],
+            "items": [{"id": "s1", "intent": "审合同"}],
             "total": 1,
             "limit": 20,
             "offset": 0,
@@ -22,9 +22,9 @@ def test_session_page_from_payload() -> None:
         Session(
             id="s1",
             intent="审合同",
-            template_id=None,
+
             created_at="",
-            raw={"id": "s1", "intent": "审合同", "template_id": None},
+            raw={"id": "s1", "intent": "审合同"},
         )
     ]
 

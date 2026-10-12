@@ -15,6 +15,10 @@ from .ref import (
 )
 
 
+class CorruptedSessionError(ValueError):
+    """Raised when persisted session identity or snapshots are inconsistent."""
+
+
 @dataclass(frozen=True, slots=True)
 class SessionSolutionIdentity:
     """What a session runs and, when known, where that package comes from."""

@@ -6,12 +6,6 @@ export const SessionStatus = type(
 )
 export type SessionStatus = typeof SessionStatus.infer
 
-export type TemplateId =
-  | "default"
-  | "skill_editor"
-
-export type SkillEditorTemplateId = "skill_editor"
-
 export type ModeId = "planning" | "executing"
 
 export type PublishedSolutionRef =
@@ -74,7 +68,6 @@ export const SessionInfo = type({
   "initiator?": "'ui' | 'sdk' | 'unknown' | null",
   "is_headless?": "boolean",
   "viewer_role?": "'owner' | 'viewer'",
-  "template_id?": "string | null",
   "model?": "string | null",
   "enable_thinking?": "boolean | null",
   "solution_id?": "string | null",
@@ -99,14 +92,13 @@ export const SessionInfo = type({
 })
 export type SessionInfo = Omit<
   typeof SessionInfo.infer,
-  "template_id" | "solution" | "ports" | "match"
+  "solution" | "ports" | "match"
 > & {
   shared?: boolean
   memory_enabled?: boolean
   is_persistent?: boolean
   is_headless?: boolean
   viewer_role?: "owner" | "viewer"
-  template_id?: TemplateId | null
   model?: string | null
   enable_thinking?: boolean | null
   solution_id?: string | null

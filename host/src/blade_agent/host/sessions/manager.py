@@ -984,7 +984,6 @@ class SessionManager:
         solution_ref: SolutionRef | None = None,
         solution_identity: SessionSolutionIdentity | None = None,
         biz_role_id: str | None = None,
-        template_id: str | None = None,
         memory_enabled: bool = True,
         is_headless: bool = False,
         session_env: dict[str, str] | None = None,
@@ -1009,7 +1008,7 @@ class SessionManager:
             solution_ref=solution_ref,
             solution_identity=solution_identity,
             biz_role_id=biz_role_id,
-            template_id=template_id,
+
             model=model or self._default_model or None,
             memory_enabled=memory_enabled,
             is_persistent=True,

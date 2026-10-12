@@ -111,14 +111,14 @@ function hasAuthenticatedSession(client: BladeClient) {
 
 /**
  * 新会话广播带完整会话对象（与列表项同形）时直接插进已加载的列表首页，不回拉；
- * 判断不了它属于哪些列表时（缺模板信息）退回失效。
+ * 判断不了它属于哪些列表时（缺 Solution 身份）退回失效。
  */
 function insertCreatedSession(session: SessionInfo): boolean {
   const queryClient = getSessionQueryClient()
   if (!queryClient) return true
-  const templateId = session.template_id
-  if (typeof templateId !== "string") return false
-  const isDefault = templateId.startsWith("default")
+  const solutionId = session.solution_id
+  if (typeof solutionId !== "string") return false
+  const isDefault = solutionId === "general_chat"
   const insert = (data: InfiniteData<PaginatedSessionsResult> | undefined) => {
     const first = data?.pages?.[0]
     if (!data || !first) return data

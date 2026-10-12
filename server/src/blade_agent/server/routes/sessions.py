@@ -30,7 +30,7 @@ from blade_agent.host.agent_board import (
     observe_port_owners,
 )
 from blade_agent.host._engine_helpers import short_session_id
-from blade_agent.host.sessions import TemplateId, is_daemon_backed
+from blade_agent.host.sessions import is_daemon_backed
 from blade_agent.host.sessions.compaction import CompactionSkipped
 from blade_agent.host.sessions.chat_groups import validate_group_session
 from blade_agent.host.sessions.manager import ChannelContextLimitError
@@ -199,7 +199,6 @@ class CreateSessionRequest(BaseModel):
     session_solution_asset_id: str | None = None
     solution_snapshot_session_id: str | None = None
     biz_role_id: str | None = None
-    template_id: TemplateId | None = None
     model: str | None = None
     enable_thinking: bool | None = None
     memory_enabled: bool | None = None
@@ -221,10 +220,6 @@ class CreateSessionRequest(BaseModel):
             raise ValueError("MCP 来源 ID 不能重复")
         if self.solution_ref and self.solution_id:
             raise ValueError("solution_ref 和 solution_id 不能同时填写")
-        if self.solution_id and self.template_id:
-            raise ValueError("solution_id 和 template_id 不能同时填写")
-        if self.solution_ref and self.template_id:
-            raise ValueError("solution_ref 和 template_id 不能同时填写")
         if self.session_solution_asset_id:
             if (
                 self.solution_id
@@ -234,18 +229,10 @@ class CreateSessionRequest(BaseModel):
                 raise ValueError(
                     "session_solution_asset_id 不能与其他 Solution 参数同时填写"
                 )
-            if self.template_id:
-                raise ValueError(
-                    "session_solution_asset_id 和 template_id 不能同时填写"
-                )
         if self.solution_snapshot_session_id:
             if self.solution_id or self.solution_ref:
                 raise ValueError(
                     "solution_snapshot_session_id 不能与其他 Solution 引用同时填写"
-                )
-            if self.template_id:
-                raise ValueError(
-                    "solution_snapshot_session_id 和 template_id 不能同时填写"
                 )
         if self.biz_role_id and not (
             self.solution_id
@@ -863,7 +850,6 @@ async def create_session(
             auth=auth,
         )
         staged_solution = resolved_solution.staged_solution
-        template_id = body.template_id
         create_kwargs = _base_create_kwargs(body, user_id, selected_model)
         if resolved_solution.session_input is not None:
             create_kwargs["solution_input"] = resolved_solution.session_input
@@ -880,8 +866,6 @@ async def create_session(
         create_kwargs["memory_enabled"] = memory_enabled
         if resolved_solution.biz_role_id is not None:
             create_kwargs["biz_role_id"] = resolved_solution.biz_role_id
-        if template_id is not None:
-            create_kwargs["template_id"] = template_id
         port_pool = get_sandbox_port_pool()
 
         def _ensure_user_sandbox_ports(sid: str, workspace: Path) -> None:
@@ -1853,7 +1837,7 @@ async def update_session(
                 raise HTTPException(409, "工厂项目会话不能移动到聊天分组")
             try:
                 validate_group_session(
-                    body.chat_group_id, current.solution_id, current.template_id,
+                    body.chat_group_id, current.solution_id,
                     solution_identity=current.solution_identity,
                 )
             except ValueError as exc:

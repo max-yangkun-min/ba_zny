@@ -1,3 +1,5 @@
+> 会话模板机制及旧字段已退出；本文相关描述仅为历史设计，当前身份与升级方案见 [退出设计](../261012-remove-session-template-fields/design.md)。
+
 # 实施计划
 
 > 按可验证的行为边界拆 PR，不按 Python/前端层级拆。每个阶段交付一项完整能力，并在 PR 描述中写明本阶段不做什么。开始前重新执行 coverage scan，确认主聊天、循环内 step、子智能体、token 估算、rewind、replay、compaction、WebSocket 与 REST 历史均已覆盖。

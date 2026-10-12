@@ -189,8 +189,6 @@ export type {
   ReplayPreview,
   SessionPortMapping,
   SessionSearchMatch,
-  SkillEditorTemplateId,
-  TemplateId,
 } from "./schemas/session"
 export { LayoutType } from "./schemas/solution"
 export type {

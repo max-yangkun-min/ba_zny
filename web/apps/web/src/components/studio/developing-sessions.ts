@@ -9,16 +9,14 @@ export interface DevelopingSkillItem {
 }
 
 export async function loadDevelopingSessions({
-  templatePrefix,
   solutionId,
   untitledLabel,
 }: {
-  templatePrefix?: string
   solutionId?: string
   untitledLabel: string
 }): Promise<DevelopingSkillItem[]> {
   const [primarySessions, legacySkillSessions] = await Promise.all([
-    sessionsApi.listSessions(templatePrefix, solutionId),
+    sessionsApi.listSessions(solutionId),
     sessionsApi.listSessionsWithSkillData(),
   ])
   const merged = new Map<string, DevelopingSkillItem>()

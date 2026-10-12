@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from blade_agent.host import Engine, EngineConfig
-from blade_agent.host.sessions import LegacySessionLayoutError, SessionManager, TemplateId
+from blade_agent.host.sessions import LegacySessionLayoutError, SessionManager
 from tests._helpers.history import bind_offline_history
 
 
@@ -22,7 +22,6 @@ def _make_engine(tmp_path: Path) -> Engine:
             api_key="test-key",
             base_url="http://example.com",
         ),
-
     )
 
 
@@ -60,7 +59,7 @@ def test_session_manager_creates_modern_layout_and_history_under_blade(tmp_path:
 def test_engine_create_session_initializes_template_files_inside_user_workspace(tmp_path: Path) -> None:
     engine = _make_engine(tmp_path)
 
-    session_id = engine.create_session("skill editor", solution_id=TemplateId.SKILL_EDITOR.value)
+    session_id = engine.create_session("skill editor", solution_id="skill_editor")
     user_workspace = engine.session_manager.user_workspace(session_id)
     session_root = engine.session_manager.session_root(session_id)
 

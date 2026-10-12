@@ -21,7 +21,7 @@ class FakeClient:
 
     async def create_session(self, intent: str = "", **payload: Any) -> Session:
         self.create_calls.append({"intent": intent, **payload})
-        return Session(id="session-1", intent=intent, template_id=None, created_at="", raw={})
+        return Session(id="session-1", intent=intent,  created_at="", raw={})
 
     def chat(self, session_id: str, message: str | list[dict[str, Any]], **opts: Any) -> AsyncIterator[Event]:
         self.chat_calls.append({"session_id": session_id, "message": message, **opts})

@@ -9,7 +9,6 @@ type TestSession = {
   id: string
   viewer_role: string
   solution_id?: string
-  template_id?: string
 }
 
 const sessionState = vi.hoisted(() => ({
@@ -18,8 +17,7 @@ const sessionState = vi.hoisted(() => ({
     id: string
     viewer_role: string
     solution_id?: string
-    template_id?: string
-  }>,
+    }>,
 }))
 
 const chatViewProps = vi.hoisted(() => ({ current: null as Record<string, unknown> | null }))
@@ -81,7 +79,6 @@ describe("CenterPanel 的历史回溯入口", () => {
   // （连技能文件一起恢复、时间线不分叉），不能被通用回溯顶掉。
   it.each<[string, TestSession]>([
     ["solution_id", { id: "session-1", viewer_role: "owner", solution_id: "skill_editor" }],
-    ["template_id", { id: "session-1", viewer_role: "owner", template_id: "skill_editor" }],
   ])("技能编辑器会话（按 %s 认）不装通用回溯", (_label, session) => {
     sessionState.sessions = [session]
     renderToStaticMarkup(<CenterPanel />)

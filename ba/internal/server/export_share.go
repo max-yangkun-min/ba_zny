@@ -278,7 +278,8 @@ func (h *ExportShareHandler) export(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	metadata := map[string]any{"archive_layout": "flat", "solution_snapshot_required": source.RequireSkillSnapshot}
-	metadata["intent"], metadata["template_id"], metadata["solution_id"], metadata["biz_role_id"] = session.Intent, session.TemplateID, session.SolutionID, session.BizRoleID
+	solutionID, _ := sessionIdentity(*session)
+	metadata["intent"], metadata["solution_id"], metadata["biz_role_id"] = session.Intent, solutionID, session.BizRoleID
 	name := session.Intent
 	if name == "" {
 		name = id

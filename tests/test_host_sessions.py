@@ -16,10 +16,8 @@ from blade_agent.host import Engine, EngineConfig
 from blade_agent.host.sessions import (
     SessionIndex,
     SessionManager,
-    TemplateId,
 )
 from blade_agent.host.sessions.runtime_index import SessionRuntimeIndex
-from blade_agent.host.sessions.templates import normalize_template_prefix
 from blade_agent.host.solutions import (
     BuiltinSolutionRef,
     CorruptedSessionError,
@@ -64,7 +62,6 @@ def _make_engine(tmp_path: Path) -> Engine:
             api_key="test-key",
             base_url="http://example.com",
         ),
-
     )
 
 
@@ -118,12 +115,12 @@ def test_session_index_migration_keeps_solution_rows_template_free(
     _index = SessionIndex(workspace)  # 构造的迁移副作用才是本测试的断言对象
     raw = sqlite3.connect(str(db_path))
     row = raw.execute(
-        "SELECT solution_id, template_id FROM sessions WHERE id=?",
+        "SELECT solution_id FROM sessions WHERE id=?",
         ("solution-session",),
     ).fetchone()
     raw.close()
 
-    assert row == ("skill_editor", None)
+    assert row == ("skill_editor",)
 
 
 def test_session_index_persists_monotonic_sequence(tmp_path: Path) -> None:
@@ -464,16 +461,16 @@ def test_session_index_list_supports_pagination_and_count(tmp_path: Path):
     index = SessionIndex(workspace)
 
     index.create(
-        "session-1", "intent 1", user_id="user-1", template_id=TemplateId.DEFAULT
+        "session-1", "intent 1", user_id="user-1"
     )
     index.create(
-        "session-2", "intent 2", user_id="user-1", template_id=TemplateId.DEFAULT
+        "session-2", "intent 2", user_id="user-1"
     )
     index.create(
-        "session-3", "intent 3", user_id="user-1", template_id=TemplateId.DEFAULT
+        "session-3", "intent 3", user_id="user-1"
     )
     index.create(
-        "session-4", "intent 4", user_id="user-2", template_id=TemplateId.DEFAULT
+        "session-4", "intent 4", user_id="user-2"
     )
 
     sessions = index.list(user_id="user-1", limit=2, offset=1)
@@ -537,7 +534,7 @@ def test_session_index_persists_shared_flag(tmp_path: Path) -> None:
     index = SessionIndex(workspace)
 
     created = index.create(
-        "session-1", "intent 1", user_id="user-1", template_id=TemplateId.DEFAULT
+        "session-1", "intent 1", user_id="user-1"
     )
     assert created.shared is False
 
@@ -570,14 +567,13 @@ def test_engine_create_session_initializes_skill_data_for_skill_editor_solution(
     engine = _make_engine(tmp_path)
 
     session_id = engine.create_session(
-        "skill editor", solution_id=TemplateId.SKILL_EDITOR.value
+        "skill editor", solution_id="skill_editor"
     )
 
     session = engine.get_session(session_id)
     skill_data = engine.get_session_sandbox(session_id) / "skill_data"
     assert session is not None
-    assert session.solution_id == TemplateId.SKILL_EDITOR.value
-    assert session.template_id is None
+    assert session.solution_id == "skill_editor"
     assert (skill_data / "SKILL.md").is_file()
     assert (
         (skill_data / "SKILL.md")
@@ -595,26 +591,8 @@ def test_engine_create_session_initializes_skill_data_for_skill_editor_solution(
     )
 
 
-def test_engine_create_session_rejects_unknown_template_id(tmp_path: Path):
-    engine = _make_engine(tmp_path)
-
-    with pytest.raises(ValueError, match="skill_editor_unknown"):
-        engine.create_session(
-            "unknown skill editor", user_id="user-1", template_id="skill_editor_unknown"
-        )
 
 
-def test_engine_create_session_rejects_solution_and_non_default_template(
-    tmp_path: Path,
-) -> None:
-    engine = _make_engine(tmp_path)
-
-    with pytest.raises(ValueError, match="不能同时填写"):
-        engine.create_session(
-            "skill editor",
-            solution_id=TemplateId.SKILL_EDITOR.value,
-            template_id=TemplateId.SKILL_EDITOR,
-        )
 
 
 def test_engine_create_session_retries_on_session_id_collision(
@@ -650,7 +628,7 @@ def test_engine_create_session_rolls_back_when_solution_init_fails(
 
     with pytest.raises(RuntimeError, match="boom"):
         engine.create_session(
-            "skill editor", user_id="user-1", solution_id=TemplateId.SKILL_EDITOR.value
+            "skill editor", user_id="user-1", solution_id="skill_editor"
         )
 
     assert engine.get_session(session_id) is None
@@ -706,7 +684,7 @@ def test_engine_binds_runtime_before_solution_initialization(
         "desktop solution",
         session_id="daemon-solution-session",
         user_id="user-1",
-        solution_id=TemplateId.SKILL_EDITOR.value,
+        solution_id="skill_editor",
         workspace_path=r"C:\Users\alice\workspace",
         materialize_workspace=False,
         pre_workspace_hook=bind_runtime,
@@ -876,7 +854,6 @@ def test_session_solution_restore_does_not_require_live_imported_skill(
             api_key="test-key",
             base_url="http://example.com",
         ),
-
     )
     solution_dir = tmp_path / "uploaded" / "custom-resume"
     role_dir = solution_dir / "roles" / "default"
@@ -1426,7 +1403,6 @@ def test_builtin_solution_generation_skips_copy_in_new_engine_process_model(
             api_key="test-key",
             base_url="http://example.com",
         ),
-
     )
     import blade_agent.host._engine_session_state as session_state
 
@@ -1586,9 +1562,6 @@ def test_builtin_solution_upgrade_keeps_committed_root_when_backup_exists(
     assert not state_path.exists()
 
 
-def test_normalize_template_prefix_only_trims_values() -> None:
-    assert normalize_template_prefix(" skill_editor ") == "skill_editor"
-    assert normalize_template_prefix("") is None
 
 
 
@@ -1653,7 +1626,6 @@ def test_engine_default_session_uses_general_chat_solution(tmp_path: Path) -> No
     assert info is not None
     assert info.solution_id == "general_chat"
     assert info.biz_role_id == "default"
-    assert info.template_id is None
     snapshot = engine.session_manager.read_session_setup_snapshot(session_id)
     assert snapshot is not None
     assert snapshot["solution_identity"] == {
@@ -1688,14 +1660,12 @@ def test_engine_default_template_alias_uses_general_chat_solution(
     session_id = engine.create_session(
         "legacy default",
         user_id="u1",
-        template_id=TemplateId.DEFAULT,
     )
 
     info = engine.get_session(session_id)
     assert info is not None
     assert info.solution_id == "general_chat"
     assert info.biz_role_id == "default"
-    assert info.template_id is None
 
 
 # ---------------------------------------------------------------------------

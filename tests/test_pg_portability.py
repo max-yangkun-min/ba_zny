@@ -1142,3 +1142,70 @@ def test_port_reconcile_reads_renewal_after_waiting_for_user_rows(tmp_path, monk
             sa.event.remove(engine, "before_cursor_execute", lock_read)
     assert future.result() == 0
     assert pool.list_user_block("u1") == block
+
+
+def test_pg_retires_template_columns_without_changing_active_solutions(tmp_path):
+    import json
+    import runpy
+
+    import sqlalchemy as sa
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    from blade_agent.host import db
+    from blade_agent.host.sessions.index import SessionIndex
+    from blade_agent.host.solutions import HubSolutionRef
+
+    index = SessionIndex(tmp_path)
+    index.create("retired", "Old")
+    index.create(
+        "active",
+        "Hub",
+        solution_ref=HubSolutionRef(org="acme", name="review"),
+        biz_role_id="reviewer",
+    )
+    path = (
+        Path(__file__).parents[1]
+        / "server/alembic/versions/f6a9c2e5b801_retire_session_template_fields.py"
+    )
+    migration = runpy.run_path(str(path))
+    engine = db.get_engine(tmp_path / ".sessions.db")
+    with engine.begin() as conn:
+        with Operations.context(MigrationContext.configure(conn)):
+            migration["downgrade"]()
+            conn.execute(
+                sa.text(
+                    "UPDATE sessions SET solution_identity_json=NULL, template_id='obsolete-template' WHERE id='retired'"
+                )
+            )
+            before = conn.execute(
+                sa.text(
+                    "SELECT solution_identity_json, biz_role_id FROM sessions WHERE id='active'"
+                )
+            ).one()
+            migration["upgrade"]()
+            assert not {
+                "template_id",
+                "primary_skill_id",
+                "bound_skill_id",
+                "entry_type",
+            }.intersection(
+                column["name"] for column in sa.inspect(conn).get_columns("sessions")
+            )
+            identity = conn.execute(
+                sa.text(
+                    "SELECT solution_identity_json FROM sessions WHERE id='retired'"
+                )
+            ).scalar_one()
+            assert json.loads(identity)["source_ref"] == {
+                "source": "builtin",
+                "name": "general_chat",
+            }
+            assert (
+                conn.execute(
+                    sa.text(
+                        "SELECT solution_identity_json, biz_role_id FROM sessions WHERE id='active'"
+                    )
+                ).one()
+                == before
+            )

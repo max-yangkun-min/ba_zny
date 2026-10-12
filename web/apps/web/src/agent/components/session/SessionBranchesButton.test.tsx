@@ -202,7 +202,7 @@ it("空树在首轮流式结束后刷新出节点", async () => {
 
 it.each([
   { solution_id: "skill_editor" },
-  { template_id: "skill_editor" as const },
+  { solution_id: "skill_editor" },
 ])("技能编辑器不暴露通用对话分支：%s", (kind) => {
   const session: SessionInfo = { id: "other-session", intent: "技能编辑", status: "completed", created_at: "2026-09-18", updated_at: "2026-09-18", ...kind }
   act(() => root.render(

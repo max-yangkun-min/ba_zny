@@ -8,21 +8,21 @@ import (
 // Session is the read projection of the sessions table. JSON columns remain
 // decoded values so callers can preserve Python's null/empty semantics.
 type Session struct {
-	ID, Intent, Status                                            string
-	CreatedAt, UpdatedAt                                          time.Time
-	PlanSummary, UserID, SolutionID, BizRoleID, TemplateID, Model *string
-	SolutionIdentity                                              json.RawMessage
-	Shared                                                        bool
-	ReplayState                                                   json.RawMessage
-	IsPinned                                                      bool
-	PinnedAt                                                      *time.Time
-	IsExample, MemoryEnabled, IsHeadless                          bool
-	IsPersistent                                                  *bool
-	SessionEnv                                                    json.RawMessage
-	CompactionRatio                                               *float64
-	WorkspaceID, WorkspacePath                                    *string
-	DisableTools                                                  []string
-	BAVersion, SandboxVersion, ChatGroupID, Initiator             *string
+	ID, Intent, Status                                string
+	CreatedAt, UpdatedAt                              time.Time
+	PlanSummary, UserID, SolutionID, BizRoleID, Model *string
+	SolutionIdentity                                  json.RawMessage
+	Shared                                            bool
+	ReplayState                                       json.RawMessage
+	IsPinned                                          bool
+	PinnedAt                                          *time.Time
+	IsExample, MemoryEnabled, IsHeadless              bool
+	IsPersistent                                      *bool
+	SessionEnv                                        json.RawMessage
+	CompactionRatio                                   *float64
+	WorkspaceID, WorkspacePath                        *string
+	DisableTools                                      []string
+	BAVersion, SandboxVersion, ChatGroupID, Initiator *string
 }
 
 type Share struct {
@@ -52,7 +52,7 @@ type IndexMigration struct {
 }
 
 type ListOptions struct {
-	UserID, ChatGroupID, TemplatePrefix, SolutionID *string
+	UserID, ChatGroupID, SolutionID *string
 	// SolutionIdentityJSON is an exact source-backed identity filter used by
 	// the ``solution_registry_id`` API parameter.  It is deliberately kept
 	// separate from SolutionID, which is the snapshot/manifest-id filter.

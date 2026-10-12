@@ -94,7 +94,7 @@ def claim_group(session: Session, group_id: str, user_id: str | None) -> bool:
 
 
 def validate_group_session(
-    group_id: str | None, solution_id: str | None, template_id: str | None,
+    group_id: str | None, solution_id: str | None,
     *, solution_identity: SessionSolutionIdentity | None = None,
 ) -> None:
     # Custom assistant Solutions can collaborate in a group workspace. Built-in
@@ -105,10 +105,7 @@ def validate_group_session(
         if solution_identity is not None
         else solution_id in BUILTIN_SOLUTION_IDS - {GENERAL_CHAT_SOLUTION_ID}
     )
-    if group_id is not None and (
-        specialized_builtin
-        or template_id not in (None, "", "default")
-    ):
+    if group_id is not None and specialized_builtin:
         raise ValueError("工厂/Solution 会话不能加入主题")
 
 

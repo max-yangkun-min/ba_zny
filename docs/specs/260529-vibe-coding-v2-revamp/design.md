@@ -1,3 +1,5 @@
+> 会话模板机制及旧字段已退出；本文相关描述仅为历史设计，当前身份与升级方案见 [退出设计](../261012-remove-session-template-fields/design.md)。
+
 # 技术设计 — Vibe Coding V2 优化与替换 V1
 
 > 本文配合 [requirements.md](./requirements.md) 阅读。关键决策编号沿用 D-01 ~ D-07。

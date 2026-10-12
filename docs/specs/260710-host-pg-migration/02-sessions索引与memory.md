@@ -1,3 +1,5 @@
+> 会话模板机制及旧字段已退出；本文相关描述仅为历史设计，当前身份与升级方案见 [退出设计](../261012-remove-session-template-fields/design.md)。
+
 # 02 · SessionIndex + MemoryStore（共享连接簇的整体改写）
 
 > 依赖：01。这是全项目**最高风险**的工作包：`sessions` 表在聊天流式路径上被高频读写，`memories` 与它共享同一条连接和锁，`_session_search` 又直接摸这俩私有句柄。三者必须在同一个提交序列里一起改完，中间态不可运行。

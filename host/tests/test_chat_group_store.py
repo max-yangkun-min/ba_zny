@@ -51,7 +51,7 @@ def test_delete_rejects_members_and_move_rechecks_owner(tmp_path):
         index.create("s3", "标题", user_id="user-a", chat_group_id=group.id)
 
 
-def test_group_creation_rejects_builtin_solution_and_template_inputs(tmp_path):
+def test_group_creation_rejects_specialized_builtin_solutions(tmp_path):
     import pytest
     from blade_agent.host.solutions import BuiltinSolutionRef
 
@@ -59,7 +59,7 @@ def test_group_creation_rejects_builtin_solution_and_template_inputs(tmp_path):
     group = ChatGroupStore(tmp_path).create("user-a", "共享")
     for options in (
         {"solution_ref": BuiltinSolutionRef("app-dev")},
-        {"template_id": "skill_editor"},
+        {"solution_ref": BuiltinSolutionRef("skill_editor")},
     ):
         with pytest.raises(ValueError, match="不能加入主题"):
             index.create("s1", "标题", user_id="user-a", chat_group_id=group.id, **options)

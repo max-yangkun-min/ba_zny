@@ -92,7 +92,7 @@ class _SolutionSessionEngine:
         return SimpleNamespace(
             solution_identity=object(),
             intent="demo",
-            template_id=None,
+
             solution_id="app-dev",
             biz_role_id=None,
         )

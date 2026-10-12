@@ -407,12 +407,10 @@ func (h *SessionHandler) serveList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	templateRaw, templatePresent := queryValue(r, "template_id_prefix")
 	solutionRaw, solutionPresent := queryValue(r, "solution_id")
 	registryRaw, _ := queryValue(r, "solution_registry_id")
 	searchRaw, _ := queryValue(r, "q")
 	chatRaw, chatPresent := queryValue(r, "chat_group_id")
-	templatePrefix := optionalQuery(templateRaw, templatePresent)
 	solutionID := optionalTrimmedQuery(solutionRaw, solutionPresent)
 	registryID := strings.TrimSpace(registryRaw)
 	search := strings.TrimSpace(searchRaw)
@@ -431,12 +429,11 @@ func (h *SessionHandler) serveList(w http.ResponseWriter, r *http.Request) {
 
 	viewer := userID
 	options := sessions.ListOptions{
-		ViewerUserID:   &viewer,
-		ChatGroupID:    chatGroupID,
-		TemplatePrefix: templatePrefix,
-		SolutionID:     solutionID,
-		Limit:          limit,
-		Offset:         offset,
+		ViewerUserID: &viewer,
+		ChatGroupID:  chatGroupID,
+		SolutionID:   solutionID,
+		Limit:        limit,
+		Offset:       offset,
 	}
 	if registryID != "" {
 		identity, err := formalSolutionIdentity(registryID)
@@ -572,7 +569,6 @@ func (h *SessionHandler) sessionPayload(ctx context.Context, session sessions.Se
 		"biz_role_id":      stringPtrAny(session.BizRoleID),
 		"workspace_id":     stringPtrAny(session.WorkspaceID),
 		"workspace_path":   workspacePath,
-		"template_id":      stringPtrAny(session.TemplateID),
 		"model":            stringPtrAny(session.Model),
 		"compaction_ratio": floatPtrAny(session.CompactionRatio),
 		"enable_thinking":  h.readEnableThinking(session.ID),
@@ -1201,9 +1197,6 @@ func formalSolutionIdentity(externalID string) (string, error) {
 	// builtin identifier and must remain invalid, while ``/org/name/`` is valid.
 	raw := strings.TrimSpace(externalID)
 	lookup := raw
-	if lookup == "default" {
-		lookup = "general_chat"
-	}
 	builtins := map[string]bool{
 		"app-dev": true, "elite-design": true, "general_chat": true,
 		"night_build": true, "skill_editor": true, "smart_bid": true,

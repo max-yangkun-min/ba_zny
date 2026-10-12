@@ -133,8 +133,7 @@ class _FakeEngine:
             shared=False,
             status=SimpleNamespace(value="waiting_for_input"),
             intent="intent",
-            solution_id="default",
-            template_id=None,
+            solution_id="general_chat",
         )
 
     def get_session(self, session_id: str) -> SimpleNamespace | None:

@@ -84,7 +84,7 @@ def test_session_to_dict_hides_owner_user_id_from_shared_viewer() -> None:
         plan_summary=None,
         user_id="user-1",
         workspace_path=r"C:\Users\Alice\Clients\Acquisition",
-        template_id="default",
+
         shared=True,
     )
 
@@ -107,7 +107,7 @@ def _make_session(**overrides) -> SimpleNamespace:
         updated_at="2026-04-10T00:00:00Z",
         plan_summary=None,
         user_id="user-1",
-        template_id="retired_template",
+
         shared=False,
     )
     defaults.update(overrides)

@@ -11,7 +11,7 @@ export function SessionBranchesButton({
   onCheckout,
 }: {
   sessionId: string
-  session: Pick<SessionInfo, "solution_id" | "template_id">
+  session: Pick<SessionInfo, "solution_id">
   onCheckout?: () => void
 }) {
   const [open, setOpen] = useState(false)

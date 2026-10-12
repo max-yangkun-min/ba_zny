@@ -146,7 +146,7 @@ func (h *SearchHandler) searchSessionPayload(ctx context.Context, s sessions.Ses
 		"plan_summary": s.PlanSummary, "user_id": s.UserID,
 		"solution_id": solutionID, "solution_ref": solutionRef, "biz_role_id": s.BizRoleID,
 		"workspace_id": s.WorkspaceID, "workspace_path": s.WorkspacePath,
-		"template_id": s.TemplateID, "model": s.Model,
+		"model":            s.Model,
 		"compaction_ratio": s.CompactionRatio, "shared": s.Shared,
 		"memory_enabled": s.MemoryEnabled, "is_persistent": boolPtrValue(s.IsPersistent),
 		"is_headless": s.IsHeadless, "is_pinned": s.IsPinned,

@@ -88,7 +88,7 @@ def clients():
 async def test_public_result_uses_matching_durable_end_received_before_ack(headless_helper):
     client, fake = clients()
     client.create_session = AsyncMock(return_value=Session(
-        id="s1", intent="task", template_id=None, created_at="", raw={},
+        id="s1", intent="task",  created_at="", raw={},
     ))
     result = {"answer": 42, "err_msg": ""}
 
@@ -263,7 +263,7 @@ async def test_nonempty_ack_is_not_replaced_by_buffered_validation_error(reply, 
 async def test_public_run_preserves_pre_run_validation_error(headless):
     client, fake = clients()
     fake.auto_ack = False
-    client.create_session = AsyncMock(return_value=Session(id="s1", intent="", template_id=None, created_at="", raw={}))
+    client.create_session = AsyncMock(return_value=Session(id="s1", intent="",  created_at="", raw={}))
     task = asyncio.create_task(client.headless.run("task", timeout_secs=1) if headless
                                else client.run("s1", "task", RunOptions(timeout_secs=1)))
     await fake.sent.get()
@@ -348,7 +348,7 @@ async def test_native_bare_terminal_uses_ack_run_and_preserves_result():
 @pytest.mark.asyncio
 async def test_headless_durable_failure_keeps_server_business_error():
     client, fake = clients()
-    client.create_session = AsyncMock(return_value=Session(id="s1", intent="", template_id=None, created_at="", raw={}))
+    client.create_session = AsyncMock(return_value=Session(id="s1", intent="",  created_at="", raw={}))
     fake.before_ack = lambda sid, rid: fake.end(sid, 1, rid, status="failed", result={"err_msg": "invalid report"}, finish_reason="submit_result_invalid")
     with pytest.raises(HeadlessError, match="invalid report") as error:
         await client.headless.run("task", timeout_secs=1)
@@ -360,7 +360,7 @@ async def test_headless_durable_failure_keeps_server_business_error():
 @pytest.mark.parametrize("status", ["failed", "interrupted", "stopped", "paused"])
 async def test_headless_never_treats_noncompleted_result_as_success(status):
     client, fake = clients()
-    client.create_session = AsyncMock(return_value=Session(id="s1", intent="", template_id=None, created_at="", raw={}))
+    client.create_session = AsyncMock(return_value=Session(id="s1", intent="",  created_at="", raw={}))
     fake.before_ack = lambda sid, rid: fake.end(sid, 1, rid, status=status, result={"result": "partial"}, finish_reason="stopped")
     with pytest.raises(HeadlessError, match=status):
         await client.headless.run("task", timeout_secs=1)
@@ -370,7 +370,7 @@ async def test_headless_never_treats_noncompleted_result_as_success(status):
 @pytest.mark.asyncio
 async def test_headless_wraps_matching_async_preparation_error_before_ack():
     client, fake = clients()
-    client.create_session = AsyncMock(return_value=Session(id="s1", intent="", template_id=None, created_at="", raw={}))
+    client.create_session = AsyncMock(return_value=Session(id="s1", intent="",  created_at="", raw={}))
     fake.before_ack = lambda sid, rid: fake.handlers["system:error"]({
         "session_id": sid, "chat_run_id": rid, "message": "prepare failed",
     })

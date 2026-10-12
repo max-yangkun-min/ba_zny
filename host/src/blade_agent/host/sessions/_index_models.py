@@ -30,7 +30,6 @@ class SessionInfo:
     user_id: str | None = None
     solution_identity: SessionSolutionIdentity | None = None
     biz_role_id: str | None = None
-    template_id: str | None = None
     model: str | None = None
     shared: bool = False
     legacy: bool = False

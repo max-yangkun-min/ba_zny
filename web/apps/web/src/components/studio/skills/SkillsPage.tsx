@@ -96,7 +96,7 @@ function formatDateTime(value: string) {
 }
 
 async function loadDevelopingSkills(): Promise<DevelopingSkillItem[]> {
-  return loadDevelopingSessions({ templatePrefix: "skill_editor", untitledLabel: "未命名技能" })
+  return loadDevelopingSessions({ solutionId: "skill_editor", untitledLabel: "未命名技能" })
 }
 
 export function SkillEditorLanding() {

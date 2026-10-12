@@ -257,12 +257,12 @@ export function UnifiedSidebar({
 
   const { data, isError, isFetchingNextPage, isPending, hasNextPage, fetchNextPage } =
     useInfiniteQuery({
-      queryKey: ["sessions", "home-sidebar", user?.id ?? "anonymous", "default", "all-groups"],
+      queryKey: ["sessions", "home-sidebar", user?.id ?? "anonymous", "general_chat", "all-groups"],
       queryFn: async ({ pageParam }) =>
         reconcileSidebarSessionPage(sessionsApi.listSessionsPaginated({
           limit: SESSION_PAGE_SIZE,
           offset: pageParam,
-          template_id_prefix: "default",
+          solution_registry_id: "general_chat",
         })),
       initialPageParam: 0,
       getNextPageParam: (lastPage, allPages) => {
