@@ -39,26 +39,8 @@ func (s *Store) SessionTools(ctx context.Context, id Identity) (SessionToolDefin
 	if len(sources) == 0 {
 		return result, nil
 	}
-	var disabledJSON sql.NullString
-	if err := s.DB.QueryRowContext(ctx, `SELECT disable_tools_json FROM sessions WHERE id=`+s.bind(1), id.SessionID).Scan(&disabledJSON); err != nil {
-		return result, err
-	}
-	var disabled []string
-	if disabledJSON.Valid && json.Unmarshal([]byte(disabledJSON.String), &disabled) != nil {
-		return result, domainError("会话工具设置无效")
-	}
-	root, err := os.OpenRoot(filepath.Join(s.Workspace, ".resource-meta", id.SessionID))
+	catalog, err := s.sessionCatalog(ctx, id, sources)
 	if err != nil {
-		return result, err
-	}
-	defer root.Close()
-	var catalog map[string]struct {
-		Tools []*mcp.Tool `json:"tools"`
-	}
-	if err = readPackageJSON(root, "mcp-tool-catalog.json", &catalog); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return result, domainError("会话 MCP 工具目录缺失，请刷新来源")
-		}
 		return result, err
 	}
 	type candidate struct {
@@ -67,14 +49,7 @@ func (s *Store) SessionTools(ctx context.Context, id Identity) (SessionToolDefin
 	}
 	var candidates []candidate
 	for _, source := range sources {
-		entry, found := catalog[source.ID]
-		if !found {
-			return result, domainError("会话 MCP 工具目录缺失，请刷新来源")
-		}
-		for _, tool := range entry.Tools {
-			if tool == nil || (source.IncludeTools != nil && !slices.Contains(source.IncludeTools, tool.Name)) {
-				continue
-			}
+		for _, tool := range catalog[source.ID] {
 			if source.Exposure == "eager" || slices.Contains(source.EagerTools, tool.Name) {
 				candidates = append(candidates, candidate{source, tool})
 			}
@@ -94,13 +69,7 @@ func (s *Store) SessionTools(ctx context.Context, id Identity) (SessionToolDefin
 	budget := 0
 	for _, item := range candidates {
 		tool := item.tool
-		if !toolVisibleTo(tool, AgentPurpose) {
-			continue
-		}
 		runtime := "mcp_" + item.source.ID + ":" + tool.Name
-		if slices.Contains(disabled, runtime) {
-			continue
-		}
 		redactToolDefinition(tool, []string{item.source.Token})
 		schema, err := json.Marshal(tool.InputSchema)
 		if err != nil {
@@ -135,6 +104,54 @@ func (s *Store) SessionTools(ctx context.Context, id Identity) (SessionToolDefin
 		budget += len(definition)
 	}
 	return result, nil
+}
+
+// sessionCatalog applies the same selection rules to names and eager schemas.
+func (s *Store) sessionCatalog(ctx context.Context, id Identity, sources []sessionSource) (map[string][]*mcp.Tool, error) {
+	if len(sources) == 0 {
+		return nil, nil
+	}
+	var disabledJSON sql.NullString
+	if err := s.DB.QueryRowContext(ctx, `SELECT disable_tools_json FROM sessions WHERE id=`+s.bind(1), id.SessionID).Scan(&disabledJSON); err != nil {
+		return nil, err
+	}
+	var disabled []string
+	if disabledJSON.Valid && json.Unmarshal([]byte(disabledJSON.String), &disabled) != nil {
+		return nil, domainError("会话工具设置无效")
+	}
+	root, err := os.OpenRoot(filepath.Join(s.Workspace, ".resource-meta", id.SessionID))
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	var catalog map[string]struct {
+		Tools []*mcp.Tool `json:"tools"`
+	}
+	if err = readPackageJSON(root, "mcp-tool-catalog.json", &catalog); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, domainError("会话 MCP 工具目录缺失，请刷新来源")
+		}
+		return nil, err
+	}
+	selected := make(map[string][]*mcp.Tool, len(sources))
+	for _, source := range sources {
+		if source.Revoked {
+			continue
+		}
+		entry, found := catalog[source.ID]
+		if !found {
+			return nil, domainError("会话 MCP 工具目录缺失，请刷新来源")
+		}
+		for _, tool := range entry.Tools {
+			if tool == nil || !toolVisibleTo(tool, AgentPurpose) ||
+				(source.IncludeTools != nil && !slices.Contains(source.IncludeTools, tool.Name)) ||
+				slices.Contains(disabled, "mcp_"+source.ID+":"+tool.Name) {
+				continue
+			}
+			selected[source.ID] = append(selected[source.ID], tool)
+		}
+	}
+	return selected, nil
 }
 
 var sessionToolNameChars = regexp.MustCompile(`[^A-Za-z0-9_-]`)

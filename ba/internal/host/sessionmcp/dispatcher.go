@@ -59,11 +59,12 @@ type Admission struct {
 }
 
 type Entry struct {
-	Entities    bool   `json:"entities,omitempty"`
-	DisplayName string `json:"display_name,omitempty"`
-	ID          string `json:"id"`
-	Description string `json:"description"`
-	Status      string `json:"status"`
+	Tools       []string `json:"tools,omitempty"`
+	Entities    bool     `json:"entities,omitempty"`
+	DisplayName string   `json:"display_name,omitempty"`
+	ID          string   `json:"id"`
+	Description string   `json:"description"`
+	Status      string   `json:"status"`
 }
 
 type Authority interface {

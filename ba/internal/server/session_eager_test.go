@@ -215,11 +215,30 @@ func TestSessionEagerToolsReachModelAndCallMCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkCount(3)
+	entries, err := store.List(ctx, mainID)
+	if err != nil || len(entries) != 1 || len(entries[0].Tools) != 3 {
+		t.Fatalf("disabled name still listed: %+v %v", entries, err)
+	}
 	if _, err := db.Exec(`UPDATE sessions SET disable_tools_json=NULL WHERE id='main'`); err != nil {
 		t.Fatal(err)
 	}
 	write("main", "mcp-sources.json", []map[string]any{{"id": "personal-assistant", "url": mcpServer.URL, "exposure": "lazy"}})
 	checkCount(0)
+	lazyLookup := serverapi.Lookup{SessionID: "main", UserID: "alice", EffectiveMode: "executing"}
+	lazy, err := client.PrepareRun(ctx, lazyLookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := client.GetChildSpec(ctx, lazyLookup, "agent:one", "hello", "")
+	if err != nil || len(lazy.Spec.Tools) != 3 || len(child.Tools) != 3 {
+		t.Fatalf("lazy schema entered function list: %v", err)
+	}
+	for _, atoms := range [][]serverapi.Atom{lazy.Atoms, child.ContextAtoms} {
+		raw, _ := json.Marshal(atoms)
+		if len(atoms) == 0 || !strings.Contains(string(raw), "send_user_message") || !strings.Contains(string(raw), "delegate_task") || strings.Contains(string(raw), "properties") {
+			t.Fatalf("lazy name catalog missing or contains schema: %+v", atoms)
+		}
+	}
 	write("main", "mcp-sources.json", []map[string]any{{"id": "personal-assistant", "url": mcpServer.URL, "exposure": "lazy", "eager_tools": []string{"send_user_message"}}})
 	checkCount(1)
 	// Catalog refresh changes the next spec; priority and overflow do not
@@ -229,6 +248,10 @@ func TestSessionEagerToolsReachModelAndCallMCP(t *testing.T) {
 	}
 	write("main", "mcp-sources.json", []map[string]any{{"id": "personal-assistant", "url": mcpServer.URL, "exposure": "eager", "eager_tools": []string{"tool_39"}}})
 	write("main", "mcp-tool-catalog.json", map[string]any{"personal-assistant": map[string]any{"tools": catalog}})
+	refreshed, err := client.PrepareRun(ctx, lazyLookup)
+	if err != nil || refreshed.Atoms[0].Value.Source["version"] == lazy.Atoms[0].Value.Source["version"] || !strings.Contains(fmt.Sprint(refreshed.Atoms[0].Value.Content), "tool_39") {
+		t.Fatalf("catalog refresh not reflected: %v", err)
+	}
 	definitions := checkCount(32)
 	prioritized := false
 	for _, runtime := range definitions.ToolNames {
@@ -246,6 +269,10 @@ func TestSessionEagerToolsReachModelAndCallMCP(t *testing.T) {
 	write("main", "mcp-tool-catalog.json", map[string]any{"personal-assistant": map[string]any{"tools": catalog}})
 	checkCount(2)
 	write("main", "mcp-credentials.json", map[string]any{"personal-assistant": nil})
+	entries, err = store.List(ctx, mainID)
+	if err != nil || len(entries) != 1 || len(entries[0].Tools) != 0 {
+		t.Fatalf("revoked source exposes names: %+v %v", entries, err)
+	}
 	definitions, err = store.SessionTools(ctx, mainID)
 	if err != nil || len(definitions.Tools) != 0 {
 		t.Fatal("revoked tools remain exposed")

@@ -18,8 +18,8 @@ func TestCurrentSessionOwnershipCredentialRotationAndRevocation(t *testing.T) {
 	}
 	defer db.Close()
 	for _, query := range []string{
-		`CREATE TABLE users(id TEXT,org_id TEXT)`, `CREATE TABLE sessions(id TEXT,user_id TEXT,plugin_selection TEXT)`,
-		`INSERT INTO users VALUES('alice','company'),('bob','company')`, `INSERT INTO sessions VALUES('one','alice','[]'),('two','bob','[]')`,
+		`CREATE TABLE users(id TEXT,org_id TEXT)`, `CREATE TABLE sessions(id TEXT,user_id TEXT,plugin_selection TEXT,disable_tools_json TEXT)`,
+		`INSERT INTO users VALUES('alice','company'),('bob','company')`, `INSERT INTO sessions VALUES('one','alice','[]',NULL),('two','bob','[]',NULL)`,
 	} {
 		if _, err = db.Exec(query); err != nil {
 			t.Fatal(err)
@@ -38,6 +38,7 @@ func TestCurrentSessionOwnershipCredentialRotationAndRevocation(t *testing.T) {
 		}
 	}
 	save("mcp-sources.json", []map[string]any{{"id": "crm", "url": "https://example.com/mcp", "description": "Find customers", "include_tools": []string{"search"}}})
+	save("mcp-tool-catalog.json", map[string]any{"crm": map[string]any{"tools": []map[string]any{{"name": "search"}, {"name": "hidden"}}}})
 	save("mcp-credentials.json", map[string]any{"crm": "secret-one"})
 	store := &Store{DB: db, Workspace: workspace}
 	ctx := context.Background()
@@ -62,7 +63,7 @@ func TestCurrentSessionOwnershipCredentialRotationAndRevocation(t *testing.T) {
 	if err != nil || string(raw) == "" {
 		t.Fatal(err)
 	}
-	if string(raw) != `[{"id":"session:crm","description":"Find customers","status":"可用"}]` {
+	if string(raw) != `[{"tools":["search"],"id":"session:crm","description":"Find customers","status":"可用"}]` {
 		t.Fatalf("unexpected public catalog: %s", raw)
 	}
 	save("mcp-credentials.json", map[string]any{"crm": "secret-two"})
