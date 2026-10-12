@@ -1,0 +1,161 @@
+package sessionmcp
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+type SessionToolDefinitions struct {
+	Tools     []json.RawMessage `json:"tools"`
+	ToolNames map[string]string `json:"tool_names"`
+}
+
+// SessionTools projects the discovered catalog without network IO. Calls still
+// go through Dispatcher.Run and its fresh ownership, credential and tool checks.
+func (s *Store) SessionTools(ctx context.Context, id Identity) (SessionToolDefinitions, error) {
+	result := SessionToolDefinitions{Tools: []json.RawMessage{}, ToolNames: map[string]string{}}
+	if _, _, err := s.owner(ctx, id); err != nil {
+		return result, err
+	}
+	sources, err := s.sessionSources(id)
+	if err != nil || len(sources) == 0 {
+		return result, err
+	}
+	sources = slices.DeleteFunc(sources, func(source sessionSource) bool {
+		return source.Revoked || (source.Exposure != "eager" && len(source.EagerTools) == 0)
+	})
+	if len(sources) == 0 {
+		return result, nil
+	}
+	var disabledJSON sql.NullString
+	if err := s.DB.QueryRowContext(ctx, `SELECT disable_tools_json FROM sessions WHERE id=`+s.bind(1), id.SessionID).Scan(&disabledJSON); err != nil {
+		return result, err
+	}
+	var disabled []string
+	if disabledJSON.Valid && json.Unmarshal([]byte(disabledJSON.String), &disabled) != nil {
+		return result, domainError("会话工具设置无效")
+	}
+	root, err := os.OpenRoot(filepath.Join(s.Workspace, ".resource-meta", id.SessionID))
+	if err != nil {
+		return result, err
+	}
+	defer root.Close()
+	var catalog map[string]struct {
+		Tools []*mcp.Tool `json:"tools"`
+	}
+	if err = readPackageJSON(root, "mcp-tool-catalog.json", &catalog); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return result, domainError("会话 MCP 工具目录缺失，请刷新来源")
+		}
+		return result, err
+	}
+	type candidate struct {
+		source sessionSource
+		tool   *mcp.Tool
+	}
+	var candidates []candidate
+	for _, source := range sources {
+		entry, found := catalog[source.ID]
+		if !found {
+			return result, domainError("会话 MCP 工具目录缺失，请刷新来源")
+		}
+		for _, tool := range entry.Tools {
+			if tool == nil || (source.IncludeTools != nil && !slices.Contains(source.IncludeTools, tool.Name)) {
+				continue
+			}
+			if source.Exposure == "eager" || slices.Contains(source.EagerTools, tool.Name) {
+				candidates = append(candidates, candidate{source, tool})
+			}
+		}
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		a, b := candidates[i], candidates[j]
+		ap, bp := slices.Contains(a.source.EagerTools, a.tool.Name), slices.Contains(b.source.EagerTools, b.tool.Name)
+		if ap != bp {
+			return ap
+		}
+		if a.source.ID != b.source.ID {
+			return a.source.ID < b.source.ID
+		}
+		return a.tool.Name < b.tool.Name
+	})
+	budget := 0
+	for _, item := range candidates {
+		tool := item.tool
+		if !toolVisibleTo(tool, AgentPurpose) {
+			continue
+		}
+		runtime := "mcp_" + item.source.ID + ":" + tool.Name
+		if slices.Contains(disabled, runtime) {
+			continue
+		}
+		redactToolDefinition(tool, []string{item.source.Token})
+		schema, err := json.Marshal(tool.InputSchema)
+		if err != nil {
+			return result, err
+		}
+		var parameters any
+		if json.Unmarshal(schema, &parameters) != nil || externalSchemaRef(parameters) {
+			continue
+		}
+		base := sessionToolNameChars.ReplaceAllString("mcp_"+item.source.ID+"__"+tool.Name, "_")
+		if len(base) > 47 {
+			base = base[:47]
+		}
+		digest := sha256.Sum256([]byte(runtime))
+		name := base + "_" + hex.EncodeToString(digest[:8])
+		if _, exists := result.ToolNames[name]; exists {
+			continue
+		}
+		description := tool.Description
+		if description == "" {
+			description = tool.Name
+		}
+		definition, err := json.Marshal(map[string]any{"type": "function", "function": map[string]any{"name": name, "description": description, "parameters": json.RawMessage(schema)}})
+		if err != nil {
+			return result, err
+		}
+		if len(result.Tools) >= 32 || budget+len(definition) > 65536 {
+			continue
+		} // Overflow remains available via plugin_inspect/run.
+		result.Tools = append(result.Tools, definition)
+		result.ToolNames[name] = runtime
+		budget += len(definition)
+	}
+	return result, nil
+}
+
+var sessionToolNameChars = regexp.MustCompile(`[^A-Za-z0-9_-]`)
+
+func externalSchemaRef(value any) bool {
+	switch value := value.(type) {
+	case map[string]any:
+		if ref, ok := value["$ref"].(string); ok && !strings.HasPrefix(ref, "#") {
+			return true
+		}
+		for _, child := range value {
+			if externalSchemaRef(child) {
+				return true
+			}
+		}
+	case []any:
+		for _, child := range value {
+			if externalSchemaRef(child) {
+				return true
+			}
+		}
+	}
+	return false
+}

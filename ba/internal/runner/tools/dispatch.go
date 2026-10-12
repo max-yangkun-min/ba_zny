@@ -142,6 +142,13 @@ func (d *Dispatcher) Call(ctx context.Context, loopName, name, callID string, ar
 }
 
 func (d *Dispatcher) call(ctx context.Context, loopName, name, callID string, args map[string]any) loop.ToolResult {
+	if strings.HasPrefix(name, "mcp_") {
+		source, tool, found := strings.Cut(strings.TrimPrefix(name, "mcp_"), ":")
+		if !found || source == "" || tool == "" {
+			return toolError("MCP 工具名称无效")
+		}
+		return d.pluginCall(ctx, "plugin:run", map[string]any{"source": "session:" + source, "tool": tool, "arguments": args})
+	}
 	if strings.HasPrefix(name, "plugin:") {
 		return d.pluginCall(ctx, name, args)
 	}

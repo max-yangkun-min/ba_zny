@@ -45,6 +45,24 @@ func (c *Client) CallPlugin(ctx context.Context, lookup Lookup, operation string
 	err := c.plugin(ctx, lookup, operation, source, "", nil, &value)
 	return sessionmcp.Result{Output: string(value)}, err
 }
+
+func (c *Client) installSessionTools(ctx context.Context, lookup Lookup, mode string, tools *[]json.RawMessage, names *map[string]string) error {
+	if mode != "executing" {
+		return nil
+	}
+	var definitions sessionmcp.SessionToolDefinitions
+	if err := c.plugin(ctx, lookup, "session-tools", "", "", nil, &definitions); err != nil {
+		return err
+	}
+	if *names == nil {
+		*names = map[string]string{}
+	}
+	*tools = append(*tools, definitions.Tools...)
+	for name, runtime := range definitions.ToolNames {
+		(*names)[name] = runtime
+	}
+	return nil
+}
 func (c *Client) pluginAtom(ctx context.Context, lookup Lookup) (Atom, error) {
 	var entries []sessionmcp.Entry
 	if err := c.plugin(ctx, lookup, "list", "", "", nil, &entries); err != nil {

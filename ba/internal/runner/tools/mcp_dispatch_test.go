@@ -20,18 +20,19 @@ func TestMCPToolNamesNeverSelectBuiltinExecution(t *testing.T) {
 				if err := json.NewDecoder(r.Body).Decode(&value); err != nil {
 					t.Fatal(err)
 				}
-				if value["name"] != "mcp_sdk:"+name || value["effective_mode"] != "executing" {
+				if r.URL.Path != "/api/internal/runner/plugins/run" || value["source"] != "session:sdk" || value["tool"] != name {
 					t.Errorf("wrong platform request=%v", value)
 				}
-				_, _ = w.Write([]byte(`{"result":{"output":"MCP result"}}`))
+				_, _ = w.Write([]byte(`{"output":"MCP result"}`))
 			}))
 			defer endpoint.Close()
 			api, err := serverapi.New(endpoint.URL, make([]byte, 32))
 			if err != nil {
 				t.Fatal(err)
 			}
+			api.EnablePluginGateway(endpoint.URL)
 			env := &fakeEnvironment{}
-			d := &Dispatcher{api: api, execution: env, lookup: serverapi.Lookup{SessionID: "s1", UserID: "alice", EffectiveMode: "executing"}}
+			d := &Dispatcher{spec: serverapi.RunSpec{Mode: "executing"}, api: api, execution: env, lookup: serverapi.Lookup{SessionID: "s1", UserID: "alice", EffectiveMode: "executing"}}
 			result := d.Call(context.Background(), "root", "mcp_sdk:"+name, "call", map[string]any{"command": "no-local-exec"})
 			if result.IsError || result.Output != "MCP result" || requests != 1 || env.path != "" || env.command.Text != "" {
 				t.Fatalf("MCP dispatched incorrectly: %+v env=%+v requests=%d", result, env, requests)

@@ -161,8 +161,14 @@ const first = index.items[0] // SessionTurnIndexItem
 ```
 
 创建会话时可以绑定 Streamable HTTP MCP 来源；BA 会在创建成功前读取并保存工具列表，
-来源此时必须可访问且接受创建请求中的 Bearer 凭据。之后工具列表在该会话中固定，
-来源默认按 lazy 模式提供，只有列在 `eager_tools` 的工具直接进入模型函数列表。
+来源此时必须可访问且接受创建请求中的 Bearer 凭据。之后沿用已发现的工具目录，
+刷新来源时更新目录。默认 `exposure: "lazy"` 通过 `plugin_list`、`plugin_inspect`、
+`plugin_run` 发现和调用工具；`exposure: "eager"` 会将 `include_tools` 允许的工具和完整
+参数 schema 直接加入执行模式的模型工具列表，无需先 inspect。`eager_tools` 可在 lazy
+来源中选出直接暴露的工具，也可指定 eager 来源中的优先工具。主运行和子智能体使用相同
+策略，计划模式不加载。直接工具的名称为 `mcp_<来源>__<工具>_<hash>`，调用仍经 Go MCP
+dispatcher。每个运行最多直接加载 32 个工具、64 KiB 完整工具定义；超预算的工具仍可通过
+`plugin_inspect/plugin_run` 使用。
 Bearer 凭据只在创建或轮换时提交，查询不会返回它：
 
 ```ts

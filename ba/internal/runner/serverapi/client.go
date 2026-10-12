@@ -391,6 +391,9 @@ func (c *Client) decodeRunSpec(ctx context.Context, lookup Lookup, raw json.RawM
 	if err == nil {
 		err = json.Unmarshal(raw, &spec)
 		if err == nil && c.pluginURL != "" {
+			if err = c.installSessionTools(ctx, lookup, spec.Mode, &spec.Tools, &spec.ToolNames); err != nil {
+				return spec, err
+			}
 			installPluginDefinitions(spec.Mode, &spec.Tools, &spec.ToolNames)
 			var fields map[string]json.RawMessage
 			_ = json.Unmarshal(raw, &fields)
@@ -434,6 +437,9 @@ func (c *Client) GetChildSpec(ctx context.Context, lookup Lookup, loopName, prom
 	err := c.call(ctx, "child-spec", map[string]any{"session_id": lookup.SessionID,
 		"user_id": lookup.UserID, "input": lookup.Input, "loop_name": loopName, "prompt": prompt, "skill_id": skillID, "effective_mode": optionalString(lookup.EffectiveMode)}, &spec)
 	if err == nil && c.pluginURL != "" {
+		if err = c.installSessionTools(ctx, lookup, lookup.EffectiveMode, &spec.Tools, &spec.ToolNames); err != nil {
+			return spec, err
+		}
 		installPluginDefinitions(lookup.EffectiveMode, &spec.Tools, &spec.ToolNames)
 		spec.ContextAtoms = append(spec.ContextAtoms, entityAtom(lookup.Input))
 		if atom, atomErr := c.pluginAtom(ctx, lookup); atomErr == nil {

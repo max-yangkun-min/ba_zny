@@ -74,3 +74,18 @@ func redactResult(result *mcp.CallToolResult, secrets []string) {
 		}
 	}
 }
+
+// Use the same metadata boundary for inspected and directly exposed tools.
+func redactToolDefinition(tool *mcp.Tool, secrets []string) {
+	tool.Title = redactText(tool.Title, secrets)
+	tool.Description = redactText(tool.Description, secrets)
+	if len(secrets) == 0 {
+		return
+	}
+	raw, _ := json.Marshal(tool.InputSchema)
+	var schema any
+	if json.Unmarshal(raw, &schema) == nil {
+		tool.InputSchema = redactValue(schema, secrets)
+	}
+	tool.Meta = safeToolMeta(mcp.Meta(redactValue(map[string]any(tool.Meta), secrets).(map[string]any)))
+}

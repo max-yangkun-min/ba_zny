@@ -304,6 +304,8 @@ func (s *Store) Expire(ctx context.Context, id Identity, admitted Admission) err
 
 type sessionSource struct {
 	ID           string   `json:"id"`
+	Exposure     string   `json:"exposure"`
+	EagerTools   []string `json:"eager_tools"`
 	URL          string   `json:"url"`
 	Description  string   `json:"description"`
 	IncludeTools []string `json:"include_tools"`

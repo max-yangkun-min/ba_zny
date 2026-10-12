@@ -276,16 +276,7 @@ func (d *Dispatcher) Inspect(ctx context.Context, identity Identity, id string, 
 	visible := make([]*mcp.Tool, 0, len(tools))
 	for _, tool := range tools {
 		if visibleTool(admitted, tool.Name) && toolVisibleTo(tool, purpose) {
-			tool.Title = redactText(tool.Title, admitted.Sensitive)
-			tool.Description = redactText(tool.Description, admitted.Sensitive)
-			if len(admitted.Sensitive) > 0 {
-				raw, _ := json.Marshal(tool.InputSchema)
-				var schema any
-				if json.Unmarshal(raw, &schema) == nil {
-					tool.InputSchema = redactValue(schema, admitted.Sensitive)
-				}
-				tool.Meta = safeToolMeta(mcp.Meta(redactValue(map[string]any(tool.Meta), admitted.Sensitive).(map[string]any)))
-			}
+			redactToolDefinition(tool, admitted.Sensitive)
 			visible = append(visible, tool)
 		}
 	}
