@@ -22,7 +22,8 @@ from ..db_models import (
     SessionIndexMigrationRow,
     SessionRow,
 )
-from ..solutions.constants import GENERAL_CHAT_SOLUTION_ID
+from ..solutions import BuiltinSolutionRef, SessionSolutionIdentity
+from ..solutions.constants import BUILTIN_SOLUTION_IDS, GENERAL_CHAT_SOLUTION_ID
 from ..worker_roles import prepare_once
 from ._index_models import ChatGroup
 
@@ -93,10 +94,19 @@ def claim_group(session: Session, group_id: str, user_id: str | None) -> bool:
 
 
 def validate_group_session(
-    group_id: str | None, solution_id: str | None, template_id: str | None
+    group_id: str | None, solution_id: str | None, template_id: str | None,
+    *, solution_identity: SessionSolutionIdentity | None = None,
 ) -> None:
+    # Custom assistant Solutions can collaborate in a group workspace. Built-in
+    # specialized Solutions and legacy factories retain their isolated workspace.
+    source = solution_identity.source_ref if solution_identity is not None else None
+    specialized_builtin = (
+        isinstance(source, BuiltinSolutionRef) and source.name != GENERAL_CHAT_SOLUTION_ID
+        if solution_identity is not None
+        else solution_id in BUILTIN_SOLUTION_IDS - {GENERAL_CHAT_SOLUTION_ID}
+    )
     if group_id is not None and (
-        solution_id not in (None, "", GENERAL_CHAT_SOLUTION_ID)
+        specialized_builtin
         or template_id not in (None, "", "default")
     ):
         raise ValueError("工厂/Solution 会话不能加入主题")

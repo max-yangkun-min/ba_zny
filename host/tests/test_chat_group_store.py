@@ -51,15 +51,14 @@ def test_delete_rejects_members_and_move_rechecks_owner(tmp_path):
         index.create("s3", "标题", user_id="user-a", chat_group_id=group.id)
 
 
-def test_group_creation_rejects_solution_and_template_inputs(tmp_path):
+def test_group_creation_rejects_builtin_solution_and_template_inputs(tmp_path):
     import pytest
-    from blade_agent.host.solutions import BuiltinSolutionRef, SessionSolutionIdentity
+    from blade_agent.host.solutions import BuiltinSolutionRef
 
     index = SessionIndex(tmp_path)
     group = ChatGroupStore(tmp_path).create("user-a", "共享")
     for options in (
         {"solution_ref": BuiltinSolutionRef("app-dev")},
-        {"solution_identity": SessionSolutionIdentity.from_snapshot("custom")},
         {"template_id": "ship_attack"},
     ):
         with pytest.raises(ValueError, match="不能加入主题"):
@@ -82,3 +81,24 @@ def test_chat_start_rejects_stale_workspace_snapshot(tmp_path):
     index.update_status("s1", SessionStatus.RUNNING, workspace_snapshot=("/root/B", b.id))
     with pytest.raises(ValueError, match="运行结束"):
         index.update_chat_group_id("s1", a.id, workspace_path="/root/A")
+
+
+def test_custom_solution_can_create_and_move_between_owned_groups(tmp_path):
+    import pytest
+    from blade_agent.host.solutions import SessionSolutionIdentity
+
+    index = SessionIndex(tmp_path)
+    store = ChatGroupStore(tmp_path)
+    a = store.create("user-a", "A")
+    b = store.create("user-a", "B")
+    other = store.create("user-b", "Other")
+    identity = SessionSolutionIdentity.from_snapshot("app-dev")
+    created = index.create("custom", "助手", user_id="user-a", chat_group_id=a.id,
+                           solution_identity=identity, biz_role_id="main")
+    assert created.solution_identity == identity
+    assert created.chat_group_id == a.id
+    moved = index.update_chat_group_id("custom", b.id)
+    assert moved.chat_group_id == b.id
+    assert moved.solution_identity == identity
+    with pytest.raises(ValueError):
+        index.update_chat_group_id("custom", other.id)

@@ -222,7 +222,10 @@ class SessionIndex:
             solution_ref = BuiltinSolutionRef(GENERAL_CHAT_SOLUTION_ID)
             solution_identity = SessionSolutionIdentity.from_source_ref(solution_ref)
             logical_solution_id = GENERAL_CHAT_SOLUTION_ID
-        validate_group_session(chat_group_id, logical_solution_id, template_id)
+        validate_group_session(
+            chat_group_id, logical_solution_id, template_id,
+            solution_identity=solution_identity,
+        )
         if logical_solution_id == GENERAL_CHAT_SOLUTION_ID and biz_role_id is None:
             biz_role_id = "default"
         if solution_identity is not None and template_id:

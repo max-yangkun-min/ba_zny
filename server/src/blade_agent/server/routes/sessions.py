@@ -1908,7 +1908,10 @@ async def update_session(
             ):
                 raise HTTPException(409, "工厂项目会话不能移动到聊天分组")
             try:
-                validate_group_session(body.chat_group_id, current.solution_id, current.template_id)
+                validate_group_session(
+                    body.chat_group_id, current.solution_id, current.template_id,
+                    solution_identity=current.solution_identity,
+                )
             except ValueError as exc:
                 raise HTTPException(409, str(exc)) from exc
             if body.chat_group_id is not None:
