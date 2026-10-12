@@ -11,14 +11,13 @@ import inspect
 import logging
 import socket
 from collections.abc import Awaitable, Callable
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from blade_agent.host.operations_analytics import OperationsAnalyticsStore
 from blade_agent.host._async_io import run_sync_cancellation_safe
 
 logger = logging.getLogger(__name__)
 TICK_SECONDS = 60.0
-NEW_SESSION_GRACE = timedelta(minutes=5)
 
 
 def _now() -> datetime:

@@ -477,21 +477,6 @@ def _port_lease_url(port: int, preview_path: str | None, session_id: str) -> str
     return app_domain.sandbox_port_preview_url(port, session_id, preview_path)
 
 
-def _registered_app_dev_preview_url(
-    session_id: str, runtime_user_id: str
-) -> str | None:
-    scope_kind, scope_id = _app_dev_port_scope(session_id)
-    lease = get_agent_board_store().get_registered_preview_lease(
-        host_id=get_host_id(),
-        scope_kind=scope_kind,
-        scope_id=scope_id,
-        runtime_user_id=runtime_user_id,
-    )
-    if lease is None:
-        return None
-    return _port_lease_url(lease.host_port, lease.preview_path, session_id)
-
-
 def _allowed_preview_ports(session_id: str, session) -> set[int]:  # noqa: ANN001
     if session.solution_id != "app-dev":
         return _session_host_ports_for_user(session.user_id)
@@ -2199,57 +2184,6 @@ async def _close_session_browser_tabs(session_id: str, user_id: str) -> None:
                     await client.delete(f"{base}/tabs/{tab_id}?{q}", headers=headers)
     except Exception:
         log.debug("close session browser tabs failed (non-fatal)", exc_info=True)
-
-
-
-
-
-
-def _unlocatable_entry_error(store: Any, entry_id: str) -> HTTPException:
-    """定位目标不在当前分支时，区分「历史里根本没有」和「属于被丢弃的分支」。
-
-    两者对客户端是两件事：后者说明目录已经过期（rewind / checkout 换了分支），
-    客户端该重新拉目录再让用户点；前者说明这个 id 本身不存在。都不回空窗口——
-    空窗口会被前端当成"这段历史就是空的"。
-    """
-    exists = getattr(store, "entry_exists", None)
-    if callable(exists) and exists(entry_id):
-        return HTTPException(
-            409,
-            detail={
-                "code": "entry_not_in_branch",
-                "message": "Entry is not on the current branch",
-            },
-        )
-    return HTTPException(
-        404,
-        detail={
-            "code": "entry_not_found",
-            "message": "Entry not found in this session",
-        },
-    )
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 

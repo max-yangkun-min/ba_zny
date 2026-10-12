@@ -2839,19 +2839,8 @@ class PublishService:
         except Exception:
             logger.warning("background reconcile failed", exc_info=True)
 
-    def _owned_workspace(self, session_id: str, user_id: str) -> Path:
-        self._require_owned_session(session_id, user_id)
-        return self._engine.session_manager.sandbox_workspace_for_session(session_id)
-
-    def _resolve_app_dir(self, session_id: str, user_id: str, app_dir: str) -> Path:
-        """Resolve a container-absolute app_dir (e.g. /root/my-app) to host path."""
-        resolved = self._resolve_root_dir(session_id, user_id, app_dir)
-        if not (resolved / MANIFEST_FILE).is_file():
-            raise PublishError(f"app_dir 中未找到 {MANIFEST_FILE}：{app_dir}")
-        return resolved
-
     def _resolve_root_dir(self, session_id: str, user_id: str, app_dir: str) -> Path:
-        """跟 ``_resolve_app_dir`` 共享的路径解析部分,不要求 ``blade-app.yaml`` 存在——
+        """将容器绝对路径解析为宿主目录，不要求 ``blade-app.yaml`` 存在——
         blade-os 部署这条路径认的是 ``deploy/`` 目录,不是旧的单容器清单。"""
         if not app_dir.startswith("/root/"):
             raise PublishError("app_dir 必须是 /root/ 下的绝对路径")
@@ -2925,24 +2914,6 @@ class PublishService:
 
     def _url(self, host_port: int) -> str:
         return f"http://{self._public_host}:{host_port}"
-
-    def _publish_result(
-        self,
-        record: DeployRecord,
-        *,
-        registered: bool,
-        reason: str,
-    ) -> PublishResult:
-        return PublishResult(
-            session_id=record.session_id,
-            app_name=record.name,
-            url=self._url(record.host_port),
-            host_port=record.host_port,
-            status=record.status,
-            os_registered=registered,
-            is_redeploy=record.is_redeploy,
-            os_reason=reason,
-        )
 
     def _analytics_app_to_dict(
         self,

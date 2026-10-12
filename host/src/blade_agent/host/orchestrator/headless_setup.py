@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass
 from typing import Any
 
 from ..sessions.modes import ToolFilter
@@ -16,13 +14,8 @@ from ..tool_host import (
     SubmitResultToolProvider,
 )
 
-HEADLESS_TERMINAL_TOOLS = {SUBMIT_RESULT_RUNTIME_NAME}
 
 _HEADLESS_BLOCKED_TOOLS = frozenset({"builtin:AskUserQuestion", "fork:Agent"})
-_NO_TOOL_CALL_REMINDER = (
-    "当前是 headless 执行模式，必须调用 submit_result 工具交付最终结果。"
-    "如果无法完成，请在 err_msg 字段写明原因。"
-)
 
 
 def build_headless_tool_filter(tool_filter: ToolFilter) -> ToolFilter:
@@ -52,50 +45,10 @@ def inject_submit_result_tool(
     )
 
 
-def make_no_tool_call_retry(max_retries: int = 2) -> Callable[[str], str | None]:
-    retries = 0
-
-    def on_no_tool_call(last_output: str) -> str | None:
-        nonlocal retries
-        del last_output
-        retries += 1
-        if retries > max_retries:
-            return None
-        return _NO_TOOL_CALL_REMINDER
-
-    return on_no_tool_call
-
-
 def is_headless_delivered(loop_result: Any) -> bool:
     return (
         getattr(loop_result, "finish_reason", None) == "terminal_tool"
         and getattr(loop_result, "terminal_payload", None) is not None
-    )
-
-
-@dataclass(frozen=True, slots=True)
-class HeadlessOutcome:
-    delivered: bool
-    delivered_error: bool
-    missing_result: bool
-    empty_output: bool
-
-
-def evaluate_headless_outcome(
-    *,
-    headless: bool,
-    loop_result: Any,
-    paused: bool,
-) -> HeadlessOutcome:
-    delivered = headless and is_headless_delivered(loop_result)
-    delivered_error = delivered and _has_err_msg(getattr(loop_result, "terminal_payload", None))
-    missing_result = headless and not delivered
-    empty_output = not delivered and not paused and not (getattr(loop_result, "output", "") or "").strip()
-    return HeadlessOutcome(
-        delivered=delivered,
-        delivered_error=delivered_error,
-        missing_result=missing_result,
-        empty_output=empty_output,
     )
 
 
@@ -114,22 +67,3 @@ def build_headless_end_result(
     if output_schema is None:
         result["result"] = getattr(loop_result, "output", "") or ""
     return result
-
-
-def build_headless_exception_result(
-    *,
-    error: Exception,
-    output_schema: dict[str, Any] | None,
-) -> dict[str, Any]:
-    result = {"description": "执行失败", "err_msg": str(error)}
-    if output_schema is None:
-        result["result"] = ""
-    return result
-
-
-def _has_err_msg(payload: Any) -> bool:
-    return (
-        isinstance(payload, dict)
-        and isinstance(payload.get("err_msg"), str)
-        and payload["err_msg"].strip() != ""
-    )

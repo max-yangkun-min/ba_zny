@@ -20,7 +20,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-READ_SKILL_RUNTIME_NAME = "skill:ReadSkill"
 
 
 class SkillReadToolProvider:

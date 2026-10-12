@@ -651,42 +651,6 @@ class DockerSandboxProvider(
                 SandboxCreateError,
             )
 
-    async def _find_existing_session_container(
-        self,
-        sandbox_type: str,
-    ) -> docker.models.containers.Container | None:
-        """Find a live container for this non-persistent session after backend restart.
-
-        Non-persistent container names intentionally include a random suffix, so a
-        restarted backend cannot look them up by name. If an old container is
-        still alive, creating a new one can fail with "port is already allocated".
-        Re-adopting the labelled container preserves the running workspace and
-        lets new background tasks execute in the same sandbox.
-        """
-        client = self._get_client()
-        filters = {
-            "label": [
-                f"{LABEL_SESSION}={self._session_id}",
-                f"{LABEL_TYPE}={sandbox_type}",
-            ],
-        }
-        try:
-            containers = await _to_thread(
-                client.containers.list, all=True, filters=filters
-            )
-        except Exception:
-            logger.debug(
-                "查找已有容器失败: session=%s, type=%s",
-                self._session_id,
-                sandbox_type,
-                exc_info=True,
-            )
-            return None
-        for candidate in containers:
-            if getattr(candidate, "status", None) == "running":
-                return candidate
-        return None
-
     async def _ensure_persistent_container(
         self,
         sandbox_type: str,
@@ -1349,29 +1313,3 @@ class DockerSandboxProvider(
     @staticmethod
     async def cleanup_legacy_containers(*, port_lock_root: Path | None = None, history_paths_for_user: Any = None) -> int:
         return await cleanup_legacy_containers(port_lock_root=port_lock_root, history_paths_for_user=history_paths_for_user)
-
-    @staticmethod
-    async def list_alive_session_ids() -> set[str]:
-        """Return session ids that still have a blade sandbox container."""
-        # 周期性扫描：用进程级共享客户端，避免每轮都在事件循环上做一次
-        # docker.from_env() 的版本协商往返（实测中位 12.9 ms）。客户端归进程
-        # 所有，这里不再 close。
-        try:
-            client = await _to_thread(get_process_docker_client)
-        except Exception as exc:
-            logger.warning("sandbox session 扫描失败: %s", exc)
-            return set()
-        try:
-            containers = await _to_thread(
-                client.containers.list,
-                filters={"label": LABEL_SESSION},
-                all=True,
-            )
-            return {
-                str(container.labels.get(LABEL_SESSION))
-                for container in containers
-                if container.labels.get(LABEL_SESSION)
-            }
-        except Exception as exc:
-            logger.warning("sandbox session 扫描失败: %s", exc)
-            return set()

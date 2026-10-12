@@ -176,50 +176,6 @@ async def upload_solution(
         raise HTTPException(502, "Failed to request skill registry") from exc
 
 
-def _upstream_detail(resp: httpx.Response) -> str:
-    """bh 的错误体是 {"detail": "人话"}——把人话拆出来，别把整串 JSON 泄给用户。"""
-    try:
-        detail = resp.json().get("detail")
-        if isinstance(detail, str) and detail.strip():
-            return detail
-    except Exception:
-        pass
-    return resp.text or "Upstream registry error"
-
-
-async def _proxy_write(
-    method: str,
-    target: str,
-    *,
-    registry_token: str | None = None,
-    timeout: float = _TIMEOUT_SECONDS,
-) -> None:
-    """写操作透传（POST/DELETE，上游 204 无响应体）。"""
-    registry_url = normalized_registry_url()
-    if not registry_enabled(registry_url):
-        raise HTTPException(503, "skill registry disabled")
-    try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(timeout)) as client:
-            headers = (
-                {"Authorization": f"Bearer {registry_token}"}
-                if registry_token
-                else None
-            )
-            resp = await client.request(method, f"{registry_url}/api/{target}", headers=headers)
-            try:
-                resp.raise_for_status()
-            except httpx.HTTPStatusError as exc:
-                mark_upstream_status()
-                raise HTTPException(
-                    exc.response.status_code,
-                    _upstream_detail(exc.response),
-                ) from exc
-    except httpx.TimeoutException as exc:
-        raise HTTPException(504, "Skill registry request timed out") from exc
-    except httpx.RequestError as exc:
-        raise HTTPException(502, "Failed to request skill registry") from exc
-
-
 @router.get("/api-registry/templates")
 @router.get("/api/registry/templates")
 async def list_templates(

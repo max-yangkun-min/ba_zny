@@ -301,19 +301,6 @@ class DockerBackgroundMixin:
             running_in_container=running_in_container,
         )
 
-    async def _require_container(
-        self,
-        sandbox_type: str,
-    ) -> docker.models.containers.Container:
-        container = self._containers.get(sandbox_type)
-        if container is None:
-            _raise_create_error(f"未找到 sandbox 容器: sandbox_type={sandbox_type}")
-        if not await self._is_healthy(container):
-            _raise_comm_error(
-                f"容器不可用: session={self._session_id}, sandbox_type={sandbox_type}"
-            )
-        return container
-
     async def _background_daemon_command(
         self,
         container: Any,
@@ -541,25 +528,6 @@ class DockerBackgroundMixin:
             logger.debug("向进程组 %d 发送 %s 失败: %s", pgid, sig, exc)
             return False
         return exit_code == 0
-
-    async def container_is_alive(self, sandbox_type: str = "default") -> bool:
-        container = self._containers.get(sandbox_type)
-        if container is None:
-            return False
-        try:
-            import docker.errors
-        except ImportError:
-            return True
-        try:
-            await docker_to_thread(container.reload)
-        except Exception as exc:
-            try:
-                if isinstance(exc, docker.errors.NotFound):
-                    return False
-            except Exception:
-                pass
-            return True
-        return getattr(container, "status", None) == "running"
 
     # Legacy name retained for the sandbox capability probe.
     def _tracker_check_container_alive(self) -> bool:

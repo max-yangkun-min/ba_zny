@@ -13,7 +13,6 @@ from .fetch import PackageError, read_package_json
 from .limits import LIMITS
 
 logger = logging.getLogger(__name__)
-CONFIG_SCHEMA_RELATIVE = "cn.com.bladeai.agent/config.schema.json"
 
 
 class PluginConfigError(ValueError):

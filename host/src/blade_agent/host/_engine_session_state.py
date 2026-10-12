@@ -722,59 +722,6 @@ class EngineSessionStateMixin:
             chat_group_id=chat_group_id,
         )
 
-    def count_sessions(
-        self,
-        *,
-        user_id: str | None = None,
-        template_id_prefix: str | None = None,
-        solution_filter: SessionSolutionFilter | None = None,
-        chat_group_id: str | None = None,
-    ) -> int:
-        return self._session_manager.index.count(
-            user_id=user_id,
-            template_id_prefix=template_id_prefix,
-            solution_filter=solution_filter,
-            chat_group_id=chat_group_id,
-        )
-
-    def list_console_sessions(
-        self,
-        *,
-        user_id: str | None,
-        q: str | None,
-        owner_user_ids: set[str] | None,
-        run_state: str | None,
-        live_session_ids: set[str],
-        limit: int,
-        offset: int,
-    ) -> list[SessionInfo]:
-        return self._session_manager.index.list_console(
-            user_id=user_id,
-            q=q,
-            owner_user_ids=owner_user_ids,
-            run_state=run_state,
-            live_session_ids=live_session_ids,
-            limit=limit,
-            offset=offset,
-        )
-
-    def count_console_sessions(
-        self,
-        *,
-        user_id: str | None,
-        q: str | None,
-        owner_user_ids: set[str] | None,
-        run_state: str | None,
-        live_session_ids: set[str],
-    ) -> int:
-        return self._session_manager.index.count_console(
-            user_id=user_id,
-            q=q,
-            owner_user_ids=owner_user_ids,
-            run_state=run_state,
-            live_session_ids=live_session_ids,
-        )
-
     def set_session_pinned(
         self,
         session_id: str,
@@ -782,18 +729,6 @@ class EngineSessionStateMixin:
     ) -> SessionInfo | None:
         return self._session_manager.index.set_pinned(session_id, pinned)
 
-
-    def search_owned_content(self, *, user_id: str, q: str, limit: int = 50):
-        """Query the rebuildable conversation and file search projection."""
-        from .sessions.search_index import SessionSearchIndex
-
-        index = SessionSearchIndex(
-            self._session_manager.workspace,
-            session_index=self._session_manager.index,
-            session_manager=self._session_manager,
-            session_workspace=self._session_manager.existing_sandbox_workspace_for_session,
-        )
-        return index.search(user_id=user_id, q=q, limit=limit)
 
     async def _stop_native_provider_session(self, session_id: str) -> None:
         """删 Session 时结束 daemon 上的原生智能体进程（尽力而为，失败不阻塞删除）。

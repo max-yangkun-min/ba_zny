@@ -8,7 +8,6 @@ import asyncio
 import json
 import sqlite3
 import threading
-from collections.abc import Collection
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -457,26 +456,6 @@ class AgentBoardStore(
             ).first()
         return _row_to_project(row) if row else None
 
-    def get_by_session_for_user(
-        self, session_id: str, user_id: str
-    ) -> AgentBoardProject | None:
-        with self._sessionmaker() as s:
-            row = s.execute(
-                sa.select(*_PROJECT_COLUMNS)
-                .select_from(AgentBoardProjectRow)
-                .join(
-                    AgentBoardSessionRow,
-                    AgentBoardSessionRow.project_id == AgentBoardProjectRow.id,
-                )
-                .where(
-                    AgentBoardSessionRow.session_id == session_id,
-                    AgentBoardProjectRow.user_id == user_id,
-                )
-                .order_by(AgentBoardSessionRow.created_at.asc())
-                .limit(1)
-            ).first()
-        return _row_to_project(row) if row else None
-
     def get_or_create_session_container(
         self,
         session_id: str,
@@ -893,18 +872,6 @@ class AgentBoardStore(
             ).all()
         return [_row_to_session(r) for r in rows]
 
-    def list_session_links(self, session_ids: Collection[str]) -> list[AgentBoardSession]:
-        ids = tuple(session_ids)
-        if not ids:
-            return []
-        with self._sessionmaker() as s:
-            rows = s.execute(
-                sa.select(*_SESSION_COLUMNS).where(
-                    AgentBoardSessionRow.session_id.in_(ids)
-                )
-            ).all()
-        return [_row_to_session(r) for r in rows]
-
     def add_session(
         self,
         project_id: int,
@@ -1171,16 +1138,5 @@ class AgentBoardStore(
         )
         with self._sessionmaker() as s:
             return bool(s.scalar(sa.select(sa.or_(current, historical_run, linked))))
-
-    def delete_task(self, task_id: int, project_id: int) -> bool:
-        with self._lock, self._sessionmaker() as s:
-            result = s.execute(
-                sa.delete(AgentBoardTaskRow).where(
-                    AgentBoardTaskRow.id == task_id,
-                    AgentBoardTaskRow.project_id == project_id,
-                )
-            )
-            s.commit()
-        return db.rowcount(result) > 0
 
     # Task events live in TaskEventStoreMixin (_task_event_store.py).

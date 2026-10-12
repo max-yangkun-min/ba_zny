@@ -29,7 +29,6 @@ import importlib.util
 import json
 import logging
 import re
-from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Protocol
@@ -42,11 +41,6 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # 数据类
 # ---------------------------------------------------------------------------
-
-
-def copy_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """深拷贝 LLM 消息，避免 hook 原地修改调用方的对话。"""
-    return deepcopy(messages)
 
 
 @dataclass
@@ -476,27 +470,6 @@ class HookRunner:
                 event.tool_result = result.tool_result
         return merged
 
-    async def run_llm_request_hooks(
-        self,
-        request: LlmRequestHookInput,
-    ) -> LlmRequestHookOutput:
-        """串行执行 LlmRequest hooks。"""
-        messages = copy_messages(request.messages)
-        changed = False
-        for hook in self._llm_request_hooks:
-            step_input = LlmRequestHookInput(
-                messages=copy_messages(messages),
-                turn_index=request.turn_index,
-                context=request.context,
-            )
-            step_output = await hook.prepare_llm_request(step_input)
-            if step_output is None or not step_output.changed:
-                continue
-            messages = copy_messages(step_output.messages)
-            changed = True
-
-        return LlmRequestHookOutput(messages=messages, changed=changed)
-
     # ------------------------------------------------------------------
     # 高层便捷方法 (供 agent_loop / engine 调用，保持调用点简洁)
     # ------------------------------------------------------------------
@@ -575,18 +548,5 @@ class HookRunner:
             tool_name=skill_name,
             tool_input=tool_input,
             tool_result=tool_result,
-        )
-        return await self.run(event, ctx)
-
-    async def check_chat_start(
-        self,
-        ctx: HookContext,
-        message: str,
-    ) -> HookResult:
-        """执行 ChatStart hooks。调用方检查 .decision 和 .reason。"""
-        event = HookEvent(
-            event_name="ChatStart",
-            session_id=ctx.session_id,
-            message=message,
         )
         return await self.run(event, ctx)

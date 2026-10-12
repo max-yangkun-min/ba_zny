@@ -510,28 +510,6 @@ class ChatRoomStore:
             ).update(values, synchronize_session=False)
             s.commit()
 
-    def find_agent_member_by_session(
-        self, room_id: str, session_id: str
-    ) -> ChatRoomMember | None:
-        """按运行现场反查智能体成员。
-
-        这是内置智能体"以自己的身份发言"的依据：它在沙盒里调 ``blade room say``
-        时带的是自己的 session id，服务端据此推导作者。请求体里没有作者字段——冒充
-        不是被拒绝，而是无从表达。
-        """
-        with self._lock, self._sessionmaker() as s:
-            row = (
-                s.query(ChatRoomMemberRow)
-                .filter(
-                    ChatRoomMemberRow.room_id == room_id,
-                    ChatRoomMemberRow.kind == "agent",
-                    ChatRoomMemberRow.session_id == session_id,
-                    ChatRoomMemberRow.removed_at.is_(None),
-                )
-                .first()
-            )
-            return None if row is None else _member_of(row)
-
     def find_agent_member_by_session_id(self, session_id: str) -> ChatRoomMember | None:
         """只凭运行现场反查成员——调用方不必先知道自己在哪个房间。
 

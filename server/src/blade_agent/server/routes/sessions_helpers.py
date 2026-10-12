@@ -20,7 +20,6 @@ from blade_agent.server.deps import (
 from blade_agent.server.solution_layout_builder import solution_has_layout
 
 
-_CONSOLE_RUN_STATES = {"live", "stale", "interrupted", "waiting", "completed", "failed"}
 
 
 def derive_run_state(status: SessionStatus, *, is_live: bool) -> str:
@@ -111,26 +110,6 @@ def _get_biz_role_whitelist(user_id: str, solution_id: str) -> list[str] | None:
             return None
         user_db = route_get_user_db()
     return user_db.get_biz_role_whitelist(user_id, solution_id)
-
-
-def _session_solution_subset(engine, session: SessionInfo, user_id: str) -> dict[str, Any] | None:
-    # 走 get_session_solution 而不是 registry.get:
-    # - test session 的草稿 solution 只在 session-local,registry 里没有
-    # - SDK 临时上传的 solution 只有会话快照,没有正式 solution_ref
-    # - 冷启动的草稿 session 也不在 registry,workspace 兜底由 chat 路径负责
-    # 这里只覆盖 session-local + registry 两个快路径,够 session detail 渲染
-    # 用(详情页要的是 id/name/version,缺失时允许返 None 而不是 422)。
-    solution = engine.get_session_solution(session.id)
-    if solution is None:
-        return None
-    solution_scope_id = session.solution_id or solution.id
-    result = _solution_to_manifest_subset(
-        solution,
-        user_id,
-        getattr(session, "biz_role_id", None),
-        solution_scope_id,
-    )
-    return result
 
 
 def _session_to_dict(

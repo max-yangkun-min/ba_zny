@@ -35,7 +35,3 @@ def build_mode_tool_registry(
     exclude = set(registry.list_runtime_names()) - allowed
     exclude.update(exclude_names)
     return MutableLoopToolRegistry(registry.subset(exclude_tools=exclude or None))
-
-
-def is_skill_tool_runtime(runtime_name: str) -> bool:
-    return runtime_name.startswith("skill:")

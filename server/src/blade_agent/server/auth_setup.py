@@ -16,7 +16,6 @@ import threading
 import asyncio
 import math
 import time
-from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from typing import Any, Callable
 
@@ -76,16 +75,6 @@ class AuthRefreshBusy(HTTPException):
             429, "authentication refresh is busy; retry later",
             headers={"Retry-After": str(self.retry_after_seconds)},
         )
-
-    def socketio_error(self) -> Exception:
-        from socketio.exceptions import ConnectionRefusedError
-
-        return ConnectionRefusedError(
-            self.detail,
-            {"code": "auth_busy", "status": self.status_code,
-             "retry_after": self.retry_after_seconds},
-        )
-
 
 class _VerifyProvisionWork:
     def __init__(
@@ -714,34 +703,6 @@ async def authenticate_request(
         token=token,
         claims=claims_to_dict(claims),
     )
-
-
-def extract_socket_token(environ: dict[str, Any], auth: Any | None, cookie_name: str) -> str | None:
-    """Socket.IO 连接期从 auth payload / HTTP_COOKIE 里拆 token。
-
-    SimpleCookie.load 遇到 malformed Cookie header（如 ``Cookie: a,b=1``）会抛
-    ``CookieError``。Socket.IO 握手层不该被这种坏 cookie 整出噪声异常，所以
-    这里把 parse 失败当作"取不到 token"处理，让上层 connect 走正常的 reject 路径。
-    """
-    if isinstance(auth, dict):
-        raw = auth.get("token")
-        if isinstance(raw, str) and raw.strip():
-            return raw.strip()
-
-    raw_cookie = environ.get("HTTP_COOKIE")
-    if not isinstance(raw_cookie, str) or not raw_cookie.strip():
-        return None
-
-    jar = SimpleCookie()
-    try:
-        jar.load(raw_cookie)
-    except CookieError:
-        return None
-    morsel = jar.get(cookie_name)
-    if morsel is None:
-        return None
-    value = morsel.value.strip()
-    return value or None
 
 
 def _resolve_repo_root() -> Path:

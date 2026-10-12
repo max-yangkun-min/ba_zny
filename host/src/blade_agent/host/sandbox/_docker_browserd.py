@@ -37,8 +37,6 @@ BROWSERD_LOG_PATH = "/tmp/blade-browserd.log"
 #: 登录态持久化开启时的 Chrome profile 目录：持久沙盒把 /root 挂到按用户命名的
 #: 持久卷（即用户在 blade-os 的家目录），放这里天然按用户隔离、跨会话保留。
 BROWSERD_PROFILE_CONTAINER_PATH = "/root/.blade/browser-profile"
-#: chrome CLI（LLM 操作共享 Chrome 的手，WP5）的注入路径。
-CHROME_CLI_CONTAINER_PATH = "/usr/local/bin/chrome"
 #: browserd 鉴权 token 在沙盒内的落盘路径（与 browserd/auth.go 的默认值一致）。
 BROWSERD_TOKEN_CONTAINER_PATH = "/tmp/blade-browserd.token"
 #: 当前用户的 Blade Agent 浏览器登录配置。/root 来自用户持久 Home，容器重建后仍在。

@@ -954,14 +954,6 @@ class SessionMessageQueueService:
                 exc_info=True,
             )
 
-    def _schedule_broadcast(self, snapshot: QueueSnapshot) -> None:
-        """在同步调用点（agent loop 的接收点）安排的广播。"""
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            return
-        loop.create_task(self._broadcast(snapshot))
-
     # —— 查询与变更 ——
 
     def snapshot(self, session_id: str) -> QueueSnapshot:

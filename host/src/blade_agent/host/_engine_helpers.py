@@ -10,7 +10,6 @@ import logging
 import os
 import shutil
 import string
-import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable
@@ -25,10 +24,6 @@ from blade_agent.core.tracing import TRACE_SOURCE_HEADER, build_trace_headers, e
 
 from ._checkpoint_helpers import CheckpointHelperMixin
 from .network_env import NetworkEnv, resolve_registry
-from .memory import (
-    has_explicit_memory_request,
-    is_low_value_session,
-)
 from .orchestrator import load_tasks_from_plan_yaml
 from .orchestrator.chat_history import (
     _emit_and_persist_tool_bridge,
@@ -113,11 +108,6 @@ def _with_parent_fork_tool_call_id(
     return enriched
 
 
-_CHILD_AGENT_ASKUSER_INSTRUCTION = (
-    "重要说明：你是一个子智能体。你的文本输出只会作为任务结论返回给父智能体，用户不会直接看到。"
-    "如果你需要向用户提问、确认信息或请求澄清，必须调用 AskUserQuestion 工具；这是你与用户沟通的唯一渠道。"
-    "不要把问题直接写在 assistant 消息里。"
-)
 
 
 def build_sandbox_config(
@@ -452,17 +442,6 @@ def extract_message_text(message: Any) -> str:
                 parts.append(text.strip())
         return "\n".join(parts).strip()
     return str(message).strip()
-
-
-def build_loop_turn_id_factory(loop_name: str) -> Callable[[int], str]:
-    first_turn_id = str(uuid.uuid4())
-
-    def _factory(turn_number: int) -> str:
-        if turn_number == 1:
-            return first_turn_id
-        return f"turn:{loop_name}:{turn_number}:{uuid.uuid4().hex}"
-
-    return _factory
 
 
 def normalize_final_artifacts(raw: Any) -> list[dict[str, str]]:
@@ -1038,100 +1017,6 @@ class EngineHelperMixin(CheckpointHelperMixin):
         return fold_session_stats(snapshot)
 
 
-
-    async def _queue_post_chat_tasks(
-        self,
-        session_id: str,
-        *,
-        message: Any,
-        interaction_start: int,
-        generate_followup: bool,
-        interaction_messages: tuple[dict[str, Any], ...] | None = None,
-        trace_context: dict[str, str] | None = None,
-        llm_config: LLMRequestConfig | None = None,
-        event_handler: EventHandler | None = None,
-        workspace_cwd: str = "",
-    ) -> None:
-        history = await asyncio.to_thread(
-            self._session_manager.history_store, session_id
-        )
-        if interaction_messages is None:
-            interaction_messages_list = [
-                _memory_visible_message(entry["message"])
-                for entry in history.entries()[interaction_start:]
-                if isinstance(entry, dict) and "message" in entry
-            ]
-        else:
-            interaction_messages_list = [
-                _memory_visible_message(message) for message in interaction_messages
-            ]
-
-        if generate_followup:
-            active_entries = history.entries()
-            user_entry_id, assistant_entry_id = _latest_root_exchange_ids(
-                active_entries
-            )
-            session = self.get_session(session_id)
-            if user_entry_id and assistant_entry_id and session is not None:
-                plan_statuses: list[str] = []
-                plan_path = (
-                    self._session_manager.sandbox_workspace_for_session(session_id)
-                    / "PLAN.yaml"
-                )
-                if plan_path.is_file():
-                    try:
-                        plan_yaml = await asyncio.to_thread(
-                            plan_path.read_text, encoding="utf-8"
-                        )
-                        plan_statuses = [
-                            str(task.get("status") or "pending")
-                            for task in load_tasks_from_plan_yaml(plan_yaml)
-                        ]
-                    except OSError:
-                        logger.debug(
-                            "failed to read PLAN.yaml for follow-up eligibility",
-                            exc_info=True,
-                        )
-                self._pending_session_titles[session_id] = {
-                    "conversation": (await asyncio.to_thread(self._session_manager.context_builder, session_id)).build_llm_context(),
-                    "needs_title": not bool((session.intent or "").strip())
-                    and not _title_generation_locked(history.all_entries()),
-                    "user_entry_id": user_entry_id,
-                    "assistant_entry_id": assistant_entry_id,
-                    "event_handler": event_handler,
-                    "trace_context": dict(trace_context or {}),
-                    "llm_config": llm_config,
-                    "plan_statuses": plan_statuses,
-                    "console_cwd": workspace_cwd,
-                }
-
-        if self._memory_store is None:
-            return
-        all_messages = [
-            _memory_visible_message(entry["message"])
-            for entry in history.entries()
-            if isinstance(entry, dict) and "message" in entry
-        ]
-        session = self.get_session(session_id)
-        if session is not None and not getattr(session, "memory_enabled", True):
-            return
-        if is_low_value_session(all_messages):
-            return
-
-        # 技能归因不再从消息扫描推断：写记忆时由智能体经 blade memory write --skill 自填
-        detected_skill = None
-
-        self._pending_memory_extractions[session_id] = {
-            "messages": all_messages,
-            "user_id": session.user_id if session is not None else None,
-            "skill_name": detected_skill,
-            "solution_id": session.solution_id if session is not None else None,
-            "biz_role_id": session.biz_role_id if session is not None else None,
-            "trace_context": dict(trace_context or {}),
-            "last_user_message_at": datetime.now(timezone.utc).isoformat(),
-            "force_review": has_explicit_memory_request(interaction_messages_list),
-        }
-        self._schedule_pending_memory_review(session_id)
 
     @staticmethod
     def _build_plan_summary(plan_yaml: str) -> str:

@@ -7,7 +7,6 @@ import logging
 import os
 import shutil
 import time
-from contextlib import contextmanager
 from typing import Any
 
 from prometheus_client import (
@@ -276,17 +275,6 @@ def observe_stage_duration_ms(stage: str, duration_ms: float | None) -> None:
     if duration_ms is None or duration_ms < 0:
         return
     _agent_stage_duration.labels(stage=stage).observe(duration_ms / 1000.0)
-
-
-@contextmanager
-def observe_stage(stage: str):
-    started = time.monotonic()
-    try:
-        yield
-    finally:
-        _agent_stage_duration.labels(stage=stage).observe(
-            max(time.monotonic() - started, 0.0)
-        )
 
 
 async def run_event_loop_lag_monitor(interval_seconds: float = 1.0) -> None:

@@ -52,11 +52,6 @@ REMOVED_CONTEXT_TEMPLATE = (
 FULL_CONTENT_FIELD = "full_content"
 UPDATE_FORMAT_FIELD = "update_format"
 BASELINE_REVISION_FIELD = "baseline_revision"
-_INTERNAL_DATA_FIELDS = (
-    FULL_CONTENT_FIELD,
-    UPDATE_FORMAT_FIELD,
-    BASELINE_REVISION_FIELD,
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -370,10 +365,6 @@ def frozen_contexts_from_values(
             )
         )
     return tuple(sorted(items, key=lambda item: (item.order, item.name)))
-
-
-def frozen_contexts(prior: PriorContextState) -> tuple[AssembledContext, ...]:
-    return frozen_contexts_from_values(prior.values)
 
 
 def _unified_diff(
@@ -776,21 +767,4 @@ def _history_entry(
         "source": dict(source),
         "message": dict(projected.message or {}),
         "data": data,
-    }
-
-
-def strip_internal_context_fields(entry: dict[str, Any]) -> dict[str, Any]:
-    """Remove internal full-state fields before broadcasting or sharing."""
-    data = entry.get("data")
-    if not isinstance(data, dict):
-        return entry
-    if not any(field in data for field in _INTERNAL_DATA_FIELDS):
-        return entry
-    return {
-        **entry,
-        "data": {
-            key: value
-            for key, value in data.items()
-            if key not in _INTERNAL_DATA_FIELDS
-        },
     }

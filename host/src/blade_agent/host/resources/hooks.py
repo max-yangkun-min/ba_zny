@@ -26,7 +26,6 @@ from .store import ResourceStore
 
 logger = logging.getLogger(__name__)
 
-EVENTS = ("ChatStart", "SkillStart", "PreToolUse", "PostToolUse", "SkillEnd", "Stop")
 
 # 外部 matcher 只放行保守子集:字面量字符 + | 选择 + * 通配 + 锚点。
 # 没有分组/花括号/反斜杠/加号问号,构不成嵌套量词,回溯必然线性。

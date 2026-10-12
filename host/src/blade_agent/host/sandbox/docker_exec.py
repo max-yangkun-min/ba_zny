@@ -774,17 +774,6 @@ class DockerExecMixin:
 
         yield SandboxExecChunk(kind="end", exit_code=exit_code, timed_out=timed_out)
 
-    def _fire_and_forget_heartbeat(
-        self, container: docker.models.containers.Container,
-    ) -> None:
-        try:
-            loop = asyncio.get_running_loop()
-            task = loop.create_task(self._persist_heartbeat(container))
-            self._background_tasks.add(task)
-            task.add_done_callback(self._background_tasks.discard)
-        except RuntimeError:
-            pass
-
     async def _persist_heartbeat(
         self, container: docker.models.containers.Container,
     ) -> None:

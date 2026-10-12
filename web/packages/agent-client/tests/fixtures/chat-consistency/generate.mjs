@@ -83,7 +83,7 @@ class Scenario {
     return `e${this.entryCounter.toString(16).padStart(7, "0")}`
   }
 
-  /** build_loop_turn_id_factory：首轮是 uuid4，后续是 turn:<loop>:<n>:<hex>。 */
+  /** 历史 turn id 形态：首轮是 uuid4，后续是 turn:<loop>:<n>:<hex>。 */
   turnId(loop, turnNumber) {
     this.turnCounter += 1
     const hex = this.turnCounter.toString(16).padStart(12, "0")
@@ -171,7 +171,7 @@ function toolCallRecord(call) {
 
 /**
  * 一次模型回合：loop:turn → 思考/正文增量 → 工具调用增量 → 落盘 assistant 条目 → llm:response:done。
- * 返回 turn_id（== 落盘的 assistant entry id，见 _engine_helpers.build_loop_turn_id_factory）。
+ * 返回 turn_id（与落盘的 assistant entry id 相同）。
  */
 function modelTurn(s, options) {
   const loop = options.loop ?? "root"

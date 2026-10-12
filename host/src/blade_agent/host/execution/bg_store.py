@@ -130,12 +130,6 @@ class BgStore:
         # no trailing newline either way.
         return "\n".join(content.replace("\r\n", "\n").splitlines())
 
-    def log_size(self, task_id: str) -> int:
-        try:
-            return self.log_path(task_id).stat().st_size
-        except (FileNotFoundError, NotADirectoryError, OSError):
-            return 0
-
     def snapshot(self, task_id: str, probe: Probe, *, now: float) -> BgSnapshot | None:
         meta = self.read_meta(task_id)
         if meta is None:

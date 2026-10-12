@@ -1197,23 +1197,6 @@ class UserDB:
             return None
         return str(row[0])
 
-    def update_avatar(self, user_id: str, avatar_url: str | None) -> None:
-        with self._session() as s:
-            s.execute(
-                sa.update(AuthUser)
-                .where(AuthUser.id == user_id)
-                .values(avatar_url=avatar_url)
-            )
-            s.commit()
-
-    def ensure_unique_username(
-        self, base_name: str, *, exclude_user_id: str | None = None
-    ) -> str:
-        with self._session() as s:
-            return self._ensure_unique_username(
-                s, base_name, exclude_user_id=exclude_user_id
-            )
-
     def _ensure_unique_username(
         self, s: Session, base_name: str, *, exclude_user_id: str | None = None
     ) -> str:
@@ -1262,20 +1245,6 @@ class UserDB:
                 created_at=now,
             )
         )
-
-    def sync_user_profile(
-        self,
-        user_id: str,
-        *,
-        username: str | None = None,
-        avatar_url: str | None = None,
-    ) -> User | None:
-        with self._session() as s:
-            user = self._sync_user_profile(
-                s, user_id, username=username, avatar_url=avatar_url
-            )
-            s.commit()
-            return user
 
     def _sync_user_profile(
         self,

@@ -240,28 +240,6 @@ class ToolLoader:
         self._schema_cache[skill_dir_name] = defs
         return defs
 
-    async def execute_tool(self, name: str, arguments: dict[str, Any]) -> str:
-        lc_tool = self._lc_registry.get(name)
-        if lc_tool is None:
-            return json.dumps({"error": f"Tool '{name}' not found"}, ensure_ascii=False)
-        try:
-            skill_dir = self._tool_skill_dirs.get(name)
-            scope = (
-                skill_import_scope(skill_dir)
-                if skill_dir is not None
-                else contextlib.nullcontext()
-            )
-            with scope:
-                result = await lc_tool.ainvoke(arguments)
-            if isinstance(result, dict):
-                return json.dumps(_sanitize(result), ensure_ascii=False, default=str)
-            return str(_sanitize(result) if isinstance(result, (list, float)) else result)
-        except Exception as exc:
-            return json.dumps(
-                {"error": str(exc), "tool": name},
-                ensure_ascii=False,
-            )
-
     async def execute_tool_with_injection(
         self,
         name: str,

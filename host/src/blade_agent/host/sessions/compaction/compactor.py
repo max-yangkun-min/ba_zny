@@ -385,54 +385,6 @@ class Compactor:
             )
             raise
 
-    def archive_large_tool_results(
-        self,
-        *,
-        session_id: str,
-        branch_tip: str | None,
-        context_entries: list[dict[str, Any]],
-        trigger: Literal["auto", "manual", "forced_retry"],
-    ) -> CompactionResult | None:
-        if not self._config.enabled:
-            return None
-
-        # 这条路径也要登记起点，否则它写下的持久化区间是 null，刷新后与 live 不一致。
-        self._run_starts_pending = time.monotonic()
-        archive_started_at = datetime.now(timezone.utc).isoformat()
-        messages = _canonical_messages(
-            self._context_builder,
-            context_entries,
-            branch_tip=branch_tip,
-        )
-        if not _has_large_regular_tool_result(messages):
-            return None
-
-        tokens_before = self._count_tokens(messages)
-        if tokens_before <= self._config.trigger_threshold:
-            return None
-
-        compaction_id = uuid4().hex
-        if self._run_starts_pending is not None:
-            self._run_starts[compaction_id] = (
-                archive_started_at,
-                self._run_starts_pending,
-            )
-            self._run_starts_pending = None
-        inline_result = self._archiver.inline_archive_messages(messages, compaction_id)
-        if not inline_result.archived_tool_calls:
-            return None
-
-        tokens_after = self._count_tokens(inline_result.rewritten_messages)
-        return self._commit_inline_archive_result(
-            session_id=session_id,
-            branch_tip=branch_tip,
-            compaction_id=compaction_id,
-            inline_result=inline_result,
-            tokens_before=tokens_before,
-            tokens_after=tokens_after,
-            trigger=trigger,
-        )
-
     async def _truncation_fallback(
         self,
         *,

@@ -14,7 +14,6 @@ from typing import Any
 from .socketio_bridge import BusinessSocket
 
 from blade_agent.core.events import Event, EventHandler
-from blade_agent.host.sessions import is_daemon_backed
 from blade_agent.host._tool_ui_meta import extract_tool_ui_payload as _extract_tool_ui_payload
 from blade_agent.host._tool_bridge_meta import extract_tool_bridge_payload as _extract_tool_bridge_payload
 
@@ -297,59 +296,6 @@ async def broadcast_user_session_created(user_id: str, session_id: str) -> None:
         )
         return
     await broadcast_session_created(sio, user_id, session_id)
-
-
-def create_socket_bridge(
-    sio: BusinessSocket,
-    engine: Any,
-    session_id: str,
-) -> "SocketBridge":
-    """Create the raw-event Socket.IO bridge for a session run."""
-    from .deps import get_session_runtime_index
-
-    session = engine.get_session(session_id)
-
-    def _workspace_is_watchable(sid: str) -> bool:
-        binding = get_session_runtime_index().get(sid)
-        return binding is None or not is_daemon_backed(binding.runtime_type)
-
-    def _session_has_viewers(sid: str) -> bool:
-        shared_session = engine.get_session(sid)
-        if shared_session and shared_session.shared:
-            return True
-        try:
-            from .deps import get_agent_board_store_optional
-
-            store = get_agent_board_store_optional()
-            return store is not None and store.get_by_session(sid) is not None
-        except Exception:
-            return False
-
-    def _persist_turn_timing(
-        sid: str, loop_name: str, turn_id: str, duration_ms: float
-    ) -> None:
-        engine.session_manager.history_store(sid).append_annotation(
-            {
-                "kind": "turn_timing",
-                "loop_name": loop_name,
-                "data": {
-                    "turn_id": turn_id,
-                    "first_token_delivery_ms": duration_ms,
-                },
-            }
-        )
-
-    return SocketBridge(
-        sio,
-        session_id,
-        is_session_shared=_session_has_viewers,
-        solution_id=getattr(session, "solution_id", None),
-        template_id=getattr(session, "template_id", None),
-        display_name_resolver=engine.display_name_for_tool,
-        workspace_path_resolver=engine.get_session_sandbox,
-        workspace_watchable_resolver=_workspace_is_watchable,
-        persist_turn_timing=_persist_turn_timing,
-    )
 
 
 class SocketBridge(EventHandler):
@@ -1169,10 +1115,6 @@ class SocketBridge(EventHandler):
     def get_event_buffer(self) -> list[dict[str, Any]]:
         """返回当前 streaming turn 的事件缓冲区，供 subscribe 时 replay。"""
         return list(self._event_buffer)
-
-    def get_event_frames(self) -> list[tuple[dict[str, Any], int]]:
-        """Return frame-safe batches for replaying the active turn."""
-        return self._raw_event_frames(self.get_event_buffer())
 
     async def replay_and_subscribe(
         self, sid: str, room: str, *, stream_tokens: bool = True

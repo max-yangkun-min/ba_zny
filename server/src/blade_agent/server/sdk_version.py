@@ -12,10 +12,6 @@ import os
 #: `GET /api/version` 报告的 SDK 断点，仅供接入方自查，Server 不再据此拒绝连接。
 MIN_SDK_VERSION = "1.1.1"
 
-#: 集群内部代理在 Socket.IO 握手里声明的客户端名。
-INTERNAL_CLIENT_NAME = "blade-server"
-
-
 def server_version() -> str:
     """返回 Git Tag 注入的镜像版本；本地开发使用 development。"""
     return os.environ.get("BLADE_AGENT_VERSION", "").removeprefix("v") or "development"

@@ -190,13 +190,6 @@ class ResourceStore:
     def set_plugin_status(self, name: str, status: str, reason: str | None = None) -> bool:
         return self._set_plugin_status(name, status, reason)
 
-    def clear_plugin_status(self, name: str) -> bool:
-        path = self._plugin_status_path(name)
-        if not path.exists():
-            return False
-        path.unlink()
-        return True
-
     def quarantine(self, kind: str, name: str) -> None:
         """内容被篡改:清账本 digest,下轮对账重装干净副本。"""
         self._meta_path(kind, name).unlink(missing_ok=True)

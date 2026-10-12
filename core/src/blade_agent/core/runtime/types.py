@@ -98,22 +98,6 @@ class ToolCallContext:
     prepare_pending_user_message: Callable[[str], Any] | None = None
     model: str | None = None
 
-    def with_current_cwd(self, *, tool_call_id: str | None = None) -> ToolCallContext:
-        """Snapshot the authoritative cwd immediately before one tool call."""
-        current = self.cwd_resolver() if self.cwd_resolver is not None else self.cwd
-        workspace_root = (
-            self.workspace_root_resolver()
-            if self.workspace_root_resolver is not None
-            else self.workspace_root
-        )
-        return replace(
-            self,
-            cwd=current,
-            workspace_root=workspace_root,
-            tool_call_id=tool_call_id,
-        )
-
-
 @dataclass(frozen=True, slots=True)
 class LLMRequestConfig:
     """Per-request LLM configuration."""

@@ -23,7 +23,6 @@ FLOW_VERSION = 1
 FLOW_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 STEP_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 REF_RE = re.compile(r"\{\{([a-z][a-z0-9_]{0,31})\}\}")
-STEP_TYPES = ("agent", "command", "parallel", "choice", "end")
 MAX_DESC = 4096  # 步骤描述进事件/历史条目/ToolResult 行,统一在解析口截断
 
 

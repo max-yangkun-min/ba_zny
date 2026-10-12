@@ -142,34 +142,5 @@ def _resolve_sandbox_path(
     return resolved
 
 
-def _to_sandbox_path(
-    sandbox: Path,
-    path: Path,
-    *,
-    user_home: Path | None = None,
-    prefer_user_home: bool = False,
-) -> str:
-    sandbox = sandbox.resolve()
-    path = path.resolve()
-    if prefer_user_home and user_home is not None:
-        user_home_resolved = user_home.resolve()
-        try:
-            rel = path.relative_to(user_home_resolved)
-            return "/root" if str(rel) == "." else f"/root/{rel.as_posix()}"
-        except ValueError:
-            pass
-    try:
-        return path.relative_to(sandbox).as_posix()
-    except ValueError:
-        if user_home is not None:
-            user_home_resolved = user_home.resolve()
-            try:
-                rel = path.relative_to(user_home_resolved)
-                return "/root" if str(rel) == "." else f"/root/{rel.as_posix()}"
-            except ValueError:
-                pass
-        raise
-
-
 def _posix_is_within(path: PurePosixPath, root: PurePosixPath) -> bool:
     return path == root or root in path.parents

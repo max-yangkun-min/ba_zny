@@ -10,7 +10,6 @@ from blade_agent.server.asr.settings import AsrSettings
 from blade_agent.server.asr.volcengine import VolcengineAsrBridge, VolcengineAsrConfig
 
 
-ASR_CONFIG_HOTFIX_VERSION = "runtime-settings-20260821"
 _SUPPORTED_PROVIDERS = ("volcengine", "qwen")
 
 

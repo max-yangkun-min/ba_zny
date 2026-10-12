@@ -15,7 +15,6 @@ from ._session_file_helpers import (
     _normalize_upload_relative_path,
 )
 
-PROJECT_UPLOAD_SESSION_DIR = Path("项目资料")
 MAX_PROJECT_UPLOAD_FILES = 10_000
 MAX_PROJECT_UPLOAD_FILE_SIZE = 1000 * 1024 * 1024
 # 表单解析上限要高于业务上限，留给同一请求里的其他字段，

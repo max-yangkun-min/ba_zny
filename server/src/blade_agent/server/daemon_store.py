@@ -31,7 +31,6 @@ KEY_PREFIX = "dk_"
 KEY_HEX_LEN = 8
 ID_PREFIX = "dmi_"
 PREF_KEY = "daemon.key"
-PREF_DEFAULT_RUNTIME = "runtime.default"
 
 
 # Store writes already serialize on DaemonStore._lock. Queue them without parking

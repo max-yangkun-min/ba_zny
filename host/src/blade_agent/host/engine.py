@@ -91,7 +91,6 @@ from .session_skill_mutation import SessionSkillMutationCoordinator
 from .sessions import (
     ModeId,
     PayloadLogStore,
-    SessionInfo,
     SessionManager,
     is_daemon_backed,
 )
@@ -440,10 +439,6 @@ class Engine(
         return self._resources
 
     @property
-    def plugin_mcp(self) -> GoPluginApps:
-        return self._plugin_mcp
-
-    @property
     def mcp_app_context(self) -> MCPAppContextStore:
         return self._mcp_app_context
 
@@ -455,13 +450,6 @@ class Engine(
         """
         return self._mcp_app_context.snapshot(session_id) or None
 
-
-    def _session_plugin_runtime_root(self, session_id: str) -> str:
-        from pathlib import PurePosixPath, PureWindowsPath
-
-        skills = self._session_skill_display_root(session_id)
-        path_type = PureWindowsPath if PureWindowsPath(skills).drive else PurePosixPath
-        return str(path_type(skills).parent)
 
     @property
     def tool_registry(self) -> ToolRegistry:
@@ -529,13 +517,6 @@ class Engine(
 
     def set_runner(self, runner: RunnerPort) -> None:
         self._runner = runner
-
-    async def append_user_input(self, session_id: str, message: Any, **kwargs: Any) -> bool:
-        state = await self.runner.state(session_id)
-        if not state.running or state.ticket is None:
-            return False
-        await self.runner.append_input(state.ticket, message, **kwargs)
-        return True
 
     @property
     def skill_registry(self) -> SkillRegistry:
@@ -1125,9 +1106,6 @@ class Engine(
             await run_sync_cancellation_safe(prune)
         finally:
             self.reset_environment_context(session_id)
-
-    def list_resumable_sessions(self) -> list[SessionInfo]:
-        return self._session_manager.index.list_resumable()
 
     def take_pending_session_title(self, session_id: str) -> dict[str, Any] | None:
         return self._pending_session_titles.pop(session_id, None)

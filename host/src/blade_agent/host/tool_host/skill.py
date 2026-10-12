@@ -194,42 +194,6 @@ class SkillKernel:
             registry_allowed=registry_allowed,
         )
 
-    async def _get_skill_content(
-        self,
-        skill_name: str,
-        session_skill_root: Path,
-        context: ToolCallContext,
-        *,
-        registry_allowed: bool = True,
-    ) -> tuple[SkillMeta | None, str | None, bool]:
-        if self._builtin_skills:
-            match = self._match_in(skill_name, self._builtin_skills)
-            if match is not None:
-                return (
-                    match,
-                    await self._read_skill_md(context.session_id, match),
-                    False,
-                )
-        session = self._match_in(
-            skill_name,
-            self._skill_registry.get_session_skills(session_skill_root),
-        )
-        if session is not None:
-            return (
-                session,
-                await self._read_skill_md(context.session_id, session),
-                False,
-            )
-        if not registry_allowed:
-            return None, None, False
-        cached = self._resolve_local_skill(skill_name, session_skill_root)
-        if cached is not None:
-            return cached, await self._read_skill_md(context.session_id, cached), False
-        meta = self._resolve_skill(skill_name, session_skill_root, context)
-        if meta is None:
-            return None, None, False
-        return meta, await self._read_skill_md(context.session_id, meta), True
-
     def _attach_skill_memories(
         self,
         payload: dict[str, Any],
@@ -333,14 +297,6 @@ class SkillKernel:
             if alias.startswith("default/"):
                 aliases.append(alias.split("/", 1)[1])
         return aliases
-
-    def _skill_ambiguous_error(self, exc: AmbiguousSkillNameError) -> ToolResult:
-        payload = {
-            "error": f"Skill '{exc.requested_name}' matches multiple local skills",
-            "matching_skill_ids": sorted(exc.skill_ids),
-            "hint": "技能名称去掉空白后命中多个本地技能，请改用 matching_skill_ids 中的完整 skill_id。",
-        }
-        return ToolResult(output=json.dumps(payload, ensure_ascii=False), is_error=True)
 
     def _available_local_skill_ids(
         self,

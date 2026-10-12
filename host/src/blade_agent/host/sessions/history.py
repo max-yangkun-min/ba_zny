@@ -29,9 +29,6 @@ FILE_REF_PREFIX = "__FILE__:"
 EXTERNALIZED_MESSAGE_KINDS = frozenset(
     {"message", "context", "planning_summary", "compaction"}
 )
-SEARCHABLE_MESSAGE_KINDS = frozenset(
-    {"message", "planning_summary", "compaction"}
-)
 DETACHED_ANNOTATION_KINDS = frozenset(
     {"post_chat_followup", "turn_timing", "run_timing", "turn_error", "console_selection", "history_write_result", "model_image_filter"}
 )
@@ -324,14 +321,6 @@ class JsonlHistoryStore(HistoryStore):
             for entry_id in self._ordered_ids
         ]
         return entries + [dict(entry) for entry in self._annotations]
-
-    def entry_exists(self, entry_id: str) -> bool:
-        """这条 id 是否出现在本会话的历史里（任意分支）。
-
-        用来区分「这条发言根本不存在」和「它在被丢弃的分支上」：只查内存索引，
-        不读文件。
-        """
-        return entry_id in self._by_id
 
     def list_history(self) -> dict[str, Any]:
         """Return all nodes with token usage and diff for history visualization."""
@@ -721,9 +710,6 @@ class JsonlHistoryStore(HistoryStore):
             parent_id = entry.get("parent_id")
             current = parent_id if isinstance(parent_id, str) else None
         return frozenset(collected)
-
-    def resolve_message_content(self, message: dict[str, Any]) -> dict[str, Any]:
-        return self._maybe_internalize_message(message)
 
     def _normalize_entry(
         self,

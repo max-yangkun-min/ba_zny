@@ -251,17 +251,6 @@ class BashToolProvider:
     def activate_session(self, session_id: str):
         return activation_scope(self._command_runner, session_id)
 
-    async def _get_background_status(self, task_id: str) -> dict[str, Any] | None:
-        getter = getattr(self._command_runner, "get_background_status", None)
-        if not callable(getter):
-            return None
-        try:
-            status = await getter(task_id)
-        except Exception:
-            logger.exception("Failed to read background status for task: %s", task_id)
-            return None
-        return status if isinstance(status, dict) else None
-
     def list_tools(self) -> list[ToolSpec]:
         return [
             ToolSpec(

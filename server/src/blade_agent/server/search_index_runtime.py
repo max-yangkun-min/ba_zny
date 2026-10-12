@@ -979,24 +979,6 @@ class SearchIndexRuntime:
                 self._active_user_id = None
                 self._queue.task_done()
 
-    def enqueue_stale_sessions(self, session_ids: list[str]) -> None:
-        for session_id in session_ids:
-            self.request_session(session_id)
-
-    async def enqueue_stale_sessions_async(self, session_ids: list[str]) -> None:
-        for session_id in session_ids:
-            await self.request_session_async(session_id)
-
-    def enqueue_sessions(self, session_ids: list[str]) -> None:
-        """Queue file reconciliation for sessions without a file projection."""
-        for session_id in session_ids:
-            self.request(session_id, files=True)
-
-    async def enqueue_sessions_async(self, session_ids: list[str]) -> None:
-        for session_id in session_ids:
-            await self.request_async(session_id, files=True)
-
-
 def schedule_search_index_rebuild(session_id: str) -> Awaitable[None] | None:
     """Best-effort request, returning a task when the caller can await it.
 

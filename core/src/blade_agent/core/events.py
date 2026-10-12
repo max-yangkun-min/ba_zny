@@ -27,13 +27,6 @@ class EventHandler(Protocol):
     def on_event(self, event: Event) -> None: ...
 
 
-class NullEventHandler:
-    """No-op event handler used when none is provided."""
-
-    def on_event(self, event: Event) -> None:
-        pass
-
-
 def emit(
     handler: EventHandler | None, event_type: str, session_id: str = "", **payload: Any
 ) -> None:

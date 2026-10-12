@@ -486,12 +486,6 @@ class PlanProgressTracker:
             result.append(msg)
         return result
 
-    @staticmethod
-    def _to_text(value: Any) -> str:
-        if isinstance(value, str):
-            return value
-        return json.dumps(value, ensure_ascii=False, default=str)
-
     def _parse_updates(self, payload: dict[str, Any]) -> dict[str, str]:
         updates: dict[str, str] = {}
         raw_updates = payload.get("updates")

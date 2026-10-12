@@ -348,17 +348,6 @@ class SessionIndex:
         key = str(int.from_bytes(hashlib.sha256(session_id.encode("utf-8")).digest()[:4], "big") % 1024)
         return self._workspace / ".plugin-mutations" / key
 
-    def user_plugin_lock_root(self, user_id: str) -> Path:
-        """Cross-worker mutex root for one user's plugin configuration.
-
-        Plugin configuration belongs to the user, not to a session: a single
-        hashed slot per user keeps lock files bounded while making two workers
-        publishing the same user's ``config.json`` serialize instead of
-        interleaving a read-compare-write.
-        """
-        key = hashlib.sha256(user_id.encode("utf-8")).hexdigest()[:16]
-        return self._workspace / ".plugin-mutations" / f"user-{key}"
-
     def run_plugin_mutation(self, session_id: str, mutation: Callable[[], Any]) -> Any:
         """Serialize local plugin writes with session deletion across workers.
 
@@ -501,15 +490,6 @@ class SessionIndex:
             result = s.execute(sa.update(SessionRow).where(*conditions).values(**values))
             if workspace_snapshot is not None and db.rowcount(result) != 1:
                 raise ValueError("准备期间工作目录或分组已变化，请重新发送消息")
-            s.commit()
-
-    def update_template_id(self, session_id: str, template_id: str) -> None:
-        with self._lock, self._sessionmaker() as s:
-            s.execute(
-                sa.update(SessionRow)
-                .where(SessionRow.id == session_id)
-                .values(template_id=template_id, updated_at=_now().isoformat())
-            )
             s.commit()
 
     def update_intent(self, session_id: str, intent: str) -> None:
@@ -730,12 +710,6 @@ class SessionIndex:
             )
             s.commit()
         return db.rowcount(result) > 0
-
-    def run_select(self, stmt: sa.Select[Any]) -> list[Any]:
-        """受控查询入口，供包内查询调用方复用连接/锁，
-        取代直接摸 ``_conn``/``_lock`` 私有句柄（ORM 化前的旧模式）。"""
-        with self._sessionmaker() as s:
-            return list(s.execute(stmt).all())
 
     @runner_read
     def get(self, session_id: str) -> SessionInfo | None:
@@ -1008,38 +982,6 @@ class SessionIndex:
             chat_group_id=chat_group_id,
         )
 
-    def list_resumable(self) -> list[SessionInfo]:
-        with self._sessionmaker() as s:
-            rows = s.execute(
-                sa.select(*_SELECT_COLUMNS)
-                .where(
-                    SessionRow.status.in_(
-                        (SessionStatus.INTERRUPTED.value, SessionStatus.RUNNING.value)
-                    )
-                )
-                .order_by(SessionRow.updated_at.desc())
-            ).all()
-        return [_row_to_info(row, legacy_checker=self._legacy_checker) for row in rows]
-
-    def list_active_persistent(self, user_id: str) -> list[SessionInfo]:
-        with self._sessionmaker() as s:
-            rows = s.execute(
-                sa.select(*_SELECT_COLUMNS)
-                .where(
-                    SessionRow.user_id == user_id,
-                    SessionRow.is_persistent.is_(True),
-                    SessionRow.status.in_(
-                        (
-                            SessionStatus.CREATED.value,
-                            SessionStatus.RUNNING.value,
-                            SessionStatus.WAITING_FOR_INPUT.value,
-                        )
-                    ),
-                )
-                .order_by(SessionRow.updated_at.desc())
-            ).all()
-        return [_row_to_info(row, legacy_checker=self._legacy_checker) for row in rows]
-
     def find_stale_unpinned(self, cutoff: datetime) -> list[str]:
         with self._lock, self._sessionmaker() as s:
             rows = s.execute(
@@ -1075,15 +1017,6 @@ class SessionIndex:
             s.execute(sa.update(SessionRow).where(
                 SessionRow.id == session_id, SessionRow.initiator.is_(None),
             ).values(initiator=source))
-            s.commit()
-
-    def mark_headless(self, session_id: str) -> None:
-        with self._lock, self._sessionmaker() as s:
-            s.execute(
-                sa.update(SessionRow)
-                .where(SessionRow.id == session_id)
-                .values(is_headless=True)
-            )
             s.commit()
 
     def create_share(
@@ -1150,22 +1083,6 @@ class SessionIndex:
         if share.expires_at is not None and share.expires_at < _now():
             return None
         return share.session_id
-
-    def list_shares(self, session_id: str) -> list[SessionShareInfo]:
-        with self._lock, self._sessionmaker() as s:
-            rows = s.execute(
-                sa.select(
-                    SessionShare.token,
-                    SessionShare.session_id,
-                    SessionShare.created_by,
-                    SessionShare.created_at,
-                    SessionShare.expires_at,
-                    SessionShare.revoked,
-                )
-                .where(SessionShare.session_id == session_id)
-                .order_by(SessionShare.created_at.desc())
-            ).all()
-        return [_row_to_share(row) for row in rows]
 
     def upsert_extra_info(
         self,

@@ -591,22 +591,6 @@ class ApiKeyStore:
             raise ApiKeyNotFound(key_id)
         return _row_to_record(row)
 
-    def first_active_plaintext(self, user_id: str) -> str | None:
-        with self._session() as s:
-            row = s.execute(
-                sa.select(UserApiKey.plaintext)
-                .where(
-                    UserApiKey.user_id == user_id,
-                    UserApiKey.revoked_at.is_(None),
-                    UserApiKey.plaintext.is_not(None),
-                )
-                .order_by(UserApiKey.created_at.asc())
-                .limit(1)
-            ).first()
-        if row is None or row[0] is None:
-            return None
-        return str(row[0])
-
     def is_revoked_plaintext(self, plaintext: str) -> bool:
         """该 plaintext 是否对应一条**已吊销**的本地 key。
 

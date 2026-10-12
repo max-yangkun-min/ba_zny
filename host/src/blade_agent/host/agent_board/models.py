@@ -67,11 +67,6 @@ class AgentBoardProject:
     # 非空表示这是某个对话的任务容器，不是软件工厂项目。见 db_models 上的说明。
     owner_session_id: str | None = None
 
-    @property
-    def is_session_container(self) -> bool:
-        return bool(self.owner_session_id)
-
-
 @dataclass
 class AgentBoardProjectMember:
     id: int

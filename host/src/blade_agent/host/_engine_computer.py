@@ -354,6 +354,3 @@ class EngineComputerMixin:
             "current_version": current_version,
             "target_version": target_version,
         }
-
-    async def list_sandbox_session_ids(self) -> set[str]:
-        return await DockerSandboxProvider.list_alive_session_ids()

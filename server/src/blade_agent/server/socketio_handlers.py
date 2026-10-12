@@ -330,7 +330,6 @@ def _invalidate_pending_chat_stop_verification(session_id: str) -> None:
 _recent_projection_replays: OrderedDict[str, list[tuple[str, dict[str, Any]]]] = (
     OrderedDict()
 )
-_RECENT_PROJECTION_REPLAY_LIMIT = 32
 
 
 def update_active_bridge_shared(session_id: str, shared: bool) -> None:
@@ -366,12 +365,6 @@ async def _resolve_session_access_level(
     if await asyncio.to_thread(_is_session_project_member, session_id, user_id):
         return "viewer"
     return None
-
-
-async def _require_session_access(
-    sio: BusinessSocket, sid: str, session_id: str
-) -> bool:
-    return await _resolve_session_access_level(sio, sid, session_id) is not None
 
 
 async def _require_session_owner(

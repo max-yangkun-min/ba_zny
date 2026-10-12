@@ -363,10 +363,6 @@ class DockerFileDaemonMixin:
             for row in rows
         ]
 
-    def _daemon_file_suffix(self, container_id: str | None) -> str:
-        del container_id
-        return ""
-
     def _host_daemon_socket_path(self, container_id: str | None = None) -> Path:
         del container_id
         return self._daemon_run_root / DAEMON_SOCKET_FILENAME

@@ -141,14 +141,6 @@ class SkillInfo:
             except Exception as exc:
                 logger.error("Error processing %s: %s", json_file.name, exc)
 
-    def get_resource_by_id(self, resource_id: str) -> dict[str, Any] | None:
-        for resource_list in self.resources.values():
-            for resource in resource_list:
-                if resource.get("id") == resource_id:
-                    return resource
-        return None
-
-
 # ---------------------------------------------------------------------------
 # SKILL.md parsing
 # ---------------------------------------------------------------------------

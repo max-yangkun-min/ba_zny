@@ -1346,13 +1346,6 @@ class SessionManager:
         except Exception:
             raise excinfo
 
-    @staticmethod
-    def _remove_empty_dir(path: Path) -> None:
-        try:
-            path.rmdir()
-        except OSError:
-            pass
-
     def _remove_path_best_effort(self, path: Path, *, label: str) -> None:
         try:
             self._remove_path(path)

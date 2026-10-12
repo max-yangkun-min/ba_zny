@@ -9,59 +9,8 @@ from ._async_io import run_sync_cancellation_safe
 
 
 class EngineBackgroundMixin:
-    def _background_wake_prompt(self, tasks: list[dict[str, Any]]) -> str:
-        """Text for the run that a background completion wakes up.
-
-        Built from the same `take_agent_notifications()` list the agent loop
-        uses, and paired with `mark_notified`. Previously this path composed its
-        own message without touching the delivery markers, so the loop then
-        picked the same task up again and appended a second notification for one
-        completion.
-        """
-        lines = ["<system-notification>", "以下后台任务已结束："]
-        for task in tasks:
-            task_id = str(task.get("id") or task.get("task_id") or "").strip() or "unknown"
-            status = str(task.get("status") or "").strip() or "done"
-            reason = str(task.get("failure_reason") or "").strip()
-            exit_code = task.get("exit_code")
-            summary = (
-                str(task.get("description") or "").strip()
-                or str(task.get("command") or "").strip()
-                or task_id
-            )
-            detail = status if not reason else f"{status}: {reason}"
-            if exit_code is not None:
-                detail = f"{detail}，退出码 {exit_code}"
-            line = f"- {task_id}: {summary}（{detail}）"
-            log_path = str(task.get("log_path") or "").strip()
-            if log_path:
-                line = f"{line} 日志: {log_path}"
-            lines.append(line)
-        lines.append("</system-notification>")
-        return "\n".join(lines)
-
     def _get_bg_manager(self, session_id: str) -> BackgroundTaskManager | None:
         return self._execution_runtime.background_manager_for_session(session_id)
-
-    def _build_background_task_drainer(self):
-        """Return a factory of (take, confirm, wait) bound to one session.
-
-        Two callables rather than one: taking must not consume, or a crash
-        between "the agent was told" and "we wrote it down" silently eats the
-        notification.
-        """
-
-        def _get_drainer(session_id: str):
-            manager = self._get_bg_manager(session_id)
-            if manager is None:
-                return None
-            return (
-                manager.take_agent_notifications,
-                manager.mark_notified,
-                manager.wait_for_completion,
-            )
-
-        return _get_drainer
 
     async def list_background_tasks(
         self,
@@ -93,24 +42,6 @@ class EngineBackgroundMixin:
             return scanner(session_id)
         except Exception:
             return []
-
-    async def start_background_task(
-        self,
-        session_id: str,
-        command: str,
-        *,
-        cwd: str | None = None,
-        description: str | None = None,
-        debug: bool = False,
-    ) -> dict[str, Any] | None:
-        manager = self._get_bg_manager(session_id)
-        if manager is None:
-            return None
-        task_id = await manager.run(command, cwd=cwd, description=description)
-        status = await manager.get_status(task_id)
-        if status is None:
-            return {"id": task_id, "command": command, "description": description or ""}
-        return self._public_background_task(session_id, dict(status), debug=debug)
 
     async def get_background_task_output(
         self,

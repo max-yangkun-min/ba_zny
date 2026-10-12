@@ -24,7 +24,6 @@ from blade_agent.server.asr.base import AsrCallbacks
 log = logging.getLogger(__name__)
 
 QwenAsrApiMode = Literal["audio_transcriptions", "chat_completions"]
-QWEN_ASR_HOTFIX_VERSION = "protocol-matrix-20260821"
 _ASR_OPEN = "<asr_text>"
 _ASR_CLOSE = "</asr_text>"
 _MIN_PCM_BYTES = int(16000 * 0.2) * 2

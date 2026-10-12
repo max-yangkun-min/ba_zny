@@ -273,10 +273,6 @@ class Sandbox:
         """Provider 是否支持容器内依赖安装。"""
         return isinstance(self._provider, DepsInstallProvider)
 
-    def supports_background(self) -> bool:
-        """Provider 是否支持后台任务。"""
-        return isinstance(self._provider, BackgroundProvider)
-
     @property
     def container_session_dir(self) -> str:
         """返回容器内 session 工作目录路径，供 skill runner 注入使用。
