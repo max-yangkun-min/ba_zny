@@ -4,9 +4,16 @@ packages:
   - e2e-sdk
   - e2e-baseline
   - ../browser-extension
+  - ../apps/personal-agent
 
 onlyBuiltDependencies:
   - '@biomejs/biome'
   - esbuild
   - electron
   - electron-winstaller
+
+# Preserve PA's existing Socket.IO security overrides when sharing the SDK.
+overrides:
+  'socket.io-client>socket.io-parser': ^4.2.7
+  'socket.io-client>engine.io-client': ^6.6.6
+  'engine.io-client>ws': ^8.22.0

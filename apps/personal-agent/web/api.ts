@@ -1,0 +1,38 @@
+import { createTRPCClient, httpBatchLink, httpSubscriptionLink, splitLink } from '@trpc/client';
+import type { AppRouter } from '../server/router';
+
+export const api = createTRPCClient<AppRouter>({
+  links: [splitLink({ condition: op => op.type === 'subscription', true: httpSubscriptionLink({ url: '/api/trpc' }), false: httpBatchLink({ url: '/api/trpc' }) })],
+});
+export async function request<T>(path: string, options?: RequestInit): Promise<T> {
+  if (options?.method === 'POST' && options.body === undefined) options = { ...options, headers: { 'Content-Type': 'application/json', ...options.headers }, body: '{}' };
+  const response = await fetch(path, options);
+  const body = await response.json();
+  if (!response.ok) throw new Error(body.error ?? body.message ?? '请求未完成，请重试');
+  return body as T;
+}
+export async function login() {
+  const popup = window.open('about:blank', 'personal-agent-login', 'popup=yes,width=500,height=700');
+  if (!popup) throw new Error('请允许打开登录窗口后重试');
+  try {
+    const auth = await request<{ url: string; origin: string; state: string }>('/api/auth/start', { method: 'POST' });
+    await new Promise<void>((resolve, reject) => {
+      let completed = false; let processing = false;
+      const cleanup = () => { window.removeEventListener('message', onMessage); clearInterval(watcher); clearTimeout(timeout); };
+      const finish = (error?: Error) => { if (completed) return; completed = true; cleanup(); error ? reject(error) : resolve(); };
+      const onMessage = (event: MessageEvent) => {
+        if (event.origin !== auth.origin || event.source !== popup || event.data?.type !== 'blade-agent:sdk-auth' || event.data.state !== auth.state || processing) return;
+        if (event.data.status !== 'success' || !event.data.code) { finish(new Error(event.data.status === 'denied' ? '你取消了登录' : '登录未完成，请重试')); return; }
+        processing = true;
+        void request('/api/auth/complete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ state: auth.state, code: event.data.code }) }).then(() => { popup.close(); finish(); }).catch(error => finish(error));
+      };
+      window.addEventListener('message', onMessage);
+      let closedSince: number | null = null;
+      const watcher = setInterval(() => {
+        if (popup.closed && !processing) { closedSince ??= Date.now(); if (Date.now() - closedSince > 800) finish(new Error('登录窗口已关闭')); }
+      }, 300);
+      const timeout = setTimeout(() => finish(new Error('登录超时，请重试')), 300000);
+      popup.location.replace(auth.url);
+    });
+  } catch (error) { if (!popup.closed) popup.close(); throw error; }
+}

@@ -15,6 +15,7 @@ UV workspace monorepo，3 个 Python 包通过 namespace package `blade_agent` �
 | `core/` | `blade-agent-core` | 协议定义 + `agent_loop` 纯函数，无上游依赖（~1,363 行） |
 | `host/` | `blade-agent-host` | 所有具体实现：Engine 总调度台、execution、sessions、llm、skills、tool_host、orchestrator、projections（~12,846 行） |
 | `server/` | `blade-agent-server` | HTTP/WebSocket 传输层，依赖 host。FastAPI + Socket.IO + JWT 认证（~2,107 行） |
+| `apps/personal-agent/` | `@agent/personal-agent` | 独立个人助手应用，复用同仓库 SDK；[开发与部署](apps/personal-agent/README.md) |
 | `web/` | pnpm monorepo | React 前端（独立于 Python workspace）。`packages/agent-kit` SDK + `apps/web` 主应用 |
 | `cli/` | Go module | Blade CLI，**供 Blade Agent 智能体在沙盒内调用**（非面向终端用户或运维）。命令组 `memory` / `session` / `deploy` / `version` |
 

@@ -1,0 +1,9 @@
+id: personal-assistant
+name: 个人助手
+manifest_version: 3
+version: 0.1.0
+description: 通过应用 MCP 委派任务并向用户发布消息
+layout_type: default
+roles:
+  - main
+  - worker

@@ -1,0 +1,6 @@
+{
+  "port": 3100,
+  "publicUrl": "https://pa.preview.bladeai.com.cn",
+  "mcpUrl": "https://pa.preview.bladeai.com.cn",
+  "dataDir": "/app/data"
+}

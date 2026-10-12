@@ -1,0 +1,58 @@
+name: Personal Agent
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'apps/personal-agent/**'
+      - 'web/packages/agent-client/**'
+      - 'web/package.json'
+      - 'web/pnpm-lock.yaml'
+      - 'web/pnpm-workspace.yaml'
+      - 'web/tsconfig.base.json'
+      - 'web/scripts/install-git-hooks.cjs'
+      - '.github/workflows/personal-agent.yml'
+      - '.github/workflows/personal-agent-image-release.yml'
+
+concurrency:
+  group: personal-agent-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Install application and SDK
+        working-directory: web
+        run: pnpm --filter @agent/personal-agent... install --frozen-lockfile
+      - name: Build application and SDK
+        working-directory: web
+        run: pnpm --filter @agent/personal-agent... build
+      - name: Test application
+        working-directory: web
+        run: pnpm --filter @agent/personal-agent test
+      - name: Build independent image
+        run: docker build -f apps/personal-agent/Dockerfile -t personal-agent:ci .
+      - name: Verify production startup
+        run: |
+          docker run -d --name personal-agent-ci -p 127.0.0.1:3100:3100 personal-agent:ci
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:3100/api/health; then exit 0; fi
+            sleep 1
+          done
+          docker logs personal-agent-ci
+          exit 1
+      - name: Container logs and cleanup
+        if: always()
+        run: |
+          docker logs personal-agent-ci || true
+          docker rm -f personal-agent-ci || true

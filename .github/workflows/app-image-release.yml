@@ -951,7 +951,7 @@ jobs:
     needs:
       - prepare
       - prepare-notify
-    if: always()
+    if: always() && startsWith(github.event.release.tag_name, 'v')
     uses: blade-hq/.github/.github/workflows/feishu-release-notify.yml@main
     with:
       title: "【持续交付】blade-agent"

@@ -1,11 +1,30 @@
 ---
 name: release
-description: "按 Blade Agent 的永久规则建议并确认准确 tag，再执行 beta、rc、LTS 正式版和 LTS fix。用户提到发版、发布版本、发布 beta/rc、正式版、hotfix、交付线、LTS、打版本 tag、创建 GitHub Release、决定下一个版本或监控发版结果时必须使用。"
+description: "按 Blade Agent / Personal Agent 的独立发布规则建议并确认准确 tag，再执行 beta、rc、LTS 正式版和 LTS fix。用户提到发版、发布版本、发布 beta/rc、正式版、hotfix、交付线、LTS、打版本 tag、创建 GitHub Release、决定下一个版本或监控发版结果时必须使用。"
 ---
 
-# Blade Agent 发版
+# Blade Agent / Personal Agent 发版
 
 本 Skill 是项目分支与发版规则的唯一完整来源。收到发版请求时必须完整阅读，并先取得用户对完整 tag 的明确确认。
+
+## 产品与发布隔离
+
+BA 与 PA 是同仓库的独立产品，**独立年月版本、独立发布**。下文三条线与 SDK dist-tag 规则描述 BA；不得把 PA Release 当成 BA Release，也不得要求两者版本相同。
+
+| 产品 | Git / 镜像 tag | 发布入口 | 产物 |
+|---|---|---|---|
+| BA | `vYYMM.M.N[-beta.N/-rc.N]` | `app-image-release.yml` | BA、runner、JavaScript/Python SDK；沙盒按现有规则跟发 |
+| PA | `pa-vYYMM.M.N[-beta.N/-rc.N]` | `personal-agent-image-release.yml` | GHCR/ACR 的 `personal-agent`，amd64 + arm64 |
+
+PA major 为交付线年月（四位 YYMM，月份 01–12），minor/patch 与 beta/rc 序号在 **PA 自己的 tag 序列**内递增，不与 BA 共用计数。正式版用普通 Release，beta/rc 用 Pre-release；PA tag 与镜像 tag 保留完整 `pa-v` 前缀。主开发仍只进 main；需要独立 hotfix 落点时，PA 短期分支使用 `pa/rc/YYMM.N`，交付线分支使用 `pa/release/vYYMM`，不要占用 BA 的 rc/release 分支。
+
+PA 发布从完整 source SHA 构建 PA 和同提交的 workspace agent-client，SDK 编进独立镜像；不触发 BA/runner、npm/PyPI SDK、沙盒或部署，不新增运行时版本相等校验。PA package.json 的私有包版本不是发版来源，Release tag 与 OCI version/revision 标签是镜像版本和源码依据。
+
+PA 开发镜像手动触发 `personal-agent-image-release.yml`，输入普通分支和 amd64/arm64/both（默认 amd64）；标签为 `dev-<分支 slug>-<短 SHA>`。prepare 固定 SHA，全部架构都按同一 SHA 构建。正式 Release 固定双架构，两类入口均推送 `ghcr.io/blade-hq/personal-agent` 和 `registry.cn-beijing.aliyuncs.com/bladeai/personal-agent`，合并为无架构后缀的部署 tag，不提供 latest/stable/beta 浮动标签。
+
+执行 PA 发布也须先读取真实 tags/releases，确认独立序列、完整 tag 与完整 source SHA；准确 tag 确认规则沿用本 Skill（“下一个 beta”的例外只在产品和目标序列唯一时适用）。Git tag 只能通过 GitHub Release/Pre-release 创建，禁止手动 push；已发布 tag 不覆盖、不复用。PA 确认格式使用 `pa-v…`，产物仅列 PA GHCR/ACR，npm dist-tag 填“不发布 SDK”。创建 Release 时指定完整 SHA，并使用 `--latest=false`，避免 PA 抢占仓库 BA 的 Latest Release 标记。正式说明记录 source SHA、镜像、BA API 前提、数据/配置保留及恢复步骤。
+
+PA 发布命令：`gh release create <确认的 pa-v 完整 tag> --target <40 位 SHA> --latest=false`，beta/rc 加 `--prerelease`；正式版本使用中文说明文件，预发布可用 `--generate-notes`。监控 `personal-agent-image-release.yml` 对应 run，核验两仓库镜像及架构、source revision；失败后修复并建议新 PA tag，不覆盖已发布产物。完整 tag 的授权规则适用于实际发布，修改发布流水线或文档不等于发版请求。
 
 ## 三条线
 

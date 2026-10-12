@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - "v*"
+      - "pa-v*"
 
 permissions:
   contents: read
@@ -20,7 +21,12 @@ jobs:
         run: |
           set -euo pipefail
 
-          if ! [[ "${TAG}" =~ ^v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)(-(beta|rc)[.](0|[1-9][0-9]*))?$ ]]; then
+          if [[ "$TAG" == pa-v* ]]; then
+            if ! [[ "$TAG" =~ ^pa-v[0-9]{2}(0[1-9]|1[0-2])[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)(-(beta|rc)[.](0|[1-9][0-9]*))?$ ]]; then
+              echo "::error::PA tag 必须为 pa-vYYMM.M.N，可带 -beta.N / -rc.N。"
+              exit 1
+            fi
+          elif ! [[ "${TAG}" =~ ^v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)(-(beta|rc)[.](0|[1-9][0-9]*))?$ ]]; then
             echo "::error::${TAG} 不是合法的 beta、rc 或正式版 tag。alpha 已停用。"
             exit 1
           fi
@@ -31,7 +37,7 @@ jobs:
           fi
 
           echo "::error::⚠️ tag ${TAG} 被手动推送，但没有对应的 GitHub Release。"
-          echo "约定 v* tag 只能通过 GitHub Release 或 Pre-release 创建，请删除此 tag："
+          echo "约定 v* / pa-v* tag 只能通过 GitHub Release 或 Pre-release 创建，请删除此 tag："
           echo "  git push origin :refs/tags/${TAG}"
           echo "  git tag -d ${TAG}"
           echo ""
@@ -46,9 +52,9 @@ jobs:
     with:
       title: "【v-tag 防误推】blade-agent"
       event_key: "v_tag_guard"
-      status_text: "检测到 v* tag 手动推送"
+      status_text: "检测到版本 tag 手动推送"
       color: "yellow"
-      summary: "检测到不符合规则的 v* tag。beta、rc 和正式版 tag 都应通过 GitHub Release 创建。"
+      summary: "检测到不符合规则的 v* / pa-v* tag。beta、rc 和正式版 tag 都应通过 GitHub Release 创建。"
       details: "${{ format('tag: {0}, 推送者: {1}', github.ref_name, github.actor) }}"
       button_label: "查看分支策略"
       button_url: "https://github.com/blade-hq/blade-agent/blob/main/.claude/skills/release/SKILL.md"

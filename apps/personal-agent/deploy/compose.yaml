@@ -1,0 +1,19 @@
+services:
+  personal-agent:
+    build:
+      context: ../../..
+      dockerfile: apps/personal-agent/Dockerfile
+    image: personal-agent:local
+    container_name: personal-agent
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3100:3100"
+    volumes:
+      - ../data:/app/data
+      - ../config.local.json:/app/config.local.json:ro
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3100/api/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    init: true

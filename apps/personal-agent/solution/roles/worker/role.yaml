@@ -1,0 +1,6 @@
+id: worker
+name: 任务执行
+version: 0.1.0
+description: 执行主助手委派的任务
+layout_type: default
+initial_mode: executing

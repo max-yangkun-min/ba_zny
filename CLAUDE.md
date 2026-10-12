@@ -20,6 +20,7 @@ web (React 19 + Vite)
 
 ba (Go 网关与独立 runner：公网入口、智能体循环、持锁历史写入与历史投影；保留的 Python 业务路由交给 uvicorn)
 builtin/clis/blade-cli (Go CLI，编译进沙盒镜像，智能体在沙盒里通过 REST 调用 server)
+apps/personal-agent 是独立个人助手应用，服务/数据/镜像独立；通过 web/packages/agent-client 的公开 SDK 使用 BA。改 PA 时同时查 SDK 与 BA 对应实现，局部约定见 apps/personal-agent/AGENTS.md。
 另有两个沙盒内 Go daemon：browserd（Chrome 画面镜像）、appmirrord（任意 GUI 软件镜像）
 ```
 
@@ -186,6 +187,7 @@ uv run python scripts/check_test_shards.py
 - **改 feature 前先读 `.claude/skills/coverage-scan/SKILL.md`**。本仓库最高频的缺陷类型是"改了一个入口漏了另一个"。
 - **写 spec（需求/设计/任务）时读 `.claude/skills/spec/SKILL.md`**。
 - **设计开发方案、创建或重整 GitHub issue / sub-issue 时读 `.claude/skills/design-issues/SKILL.md`**。按本期整体交付组织 PR，子任务默认各一个实现 commit；正文须包含代码设计与可核验的验收证据要求。
+- **BA 与 PA 独立版本、独立发布**：BA 用 `vYYMM.M.N`，PA 用 `pa-vYYMM.M.N`（均可带 `-beta.N` / `-rc.N`），版本序号各自递增，不能要求两者同版。PA Release 只出 `personal-agent` 镜像，不发布 BA/runner、npm/PyPI SDK 或沙盒；镜像内 SDK 从 PA 同一 source SHA 构建，不等于 BA 服务版本。两个前缀的 tag 都通过 GitHub Release 创建，具体流程读 release Skill。
 - **一切发版相关操作读 `.claude/skills/release/SKILL.md`**——用户提到发版、alpha/beta、正式版、hotfix、版本号、打 tag、GitHub Release 时都算。它是分支与发版规则的唯一完整来源。两条硬规则先记住：功能只进 main；正式版、RC 和 LTS fix 发版前必须让用户明确确认完整 tag；“发送下一个 beta 版本”按 release Skill 的真实序号递增规则直接执行。
 
 

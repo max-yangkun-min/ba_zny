@@ -1,0 +1,414 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createTRPCClient, httpBatchLink } from '@trpc/client';
+import type { AppRouter } from '../server/router.js';
+import { Store } from '../server/store.js';
+
+process.argv.push('--no-listen');
+const { createApp } = await import('../server/index.js');
+
+async function setup() {
+  const directory = mkdtempSync(join(tmpdir(), 'personal-agent-test-'));
+  const { app, store, engine } = await createApp({ port: 3100, publicUrl: 'http://localhost:5173', mcpUrl: 'http://localhost:3100', dataDir: directory });
+  engine.wake = () => {};
+  for (const owner of ['alice', 'bob']) store.saveUser({ id: owner, name: owner, avatar: null }, `test-${owner}-secret`);
+  const address = await app.listen({ host: '127.0.0.1', port: 0 });
+  const cookie = store.login('alice');
+  const client = createTRPCClient<AppRouter>({ links: [httpBatchLink({ url: `${address}/api/trpc`, headers: { Cookie: `pa_session=${cookie}`, Origin: 'http://localhost:5173' } })] });
+  async function mcp(conversationId: string, method: string, params: unknown) {
+    const conversation = store.conversation(conversationId)!;
+    const response = await fetch(`${address}/api/mcp`, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: `Bearer ${store.decrypt(conversation.capability)}` }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
+    assert.equal(response.status, 200); return await response.json() as any;
+  }
+  return { app, store, engine, client, mcp, address, cookie, directory, close: async () => { await app.close(); rmSync(directory, { recursive: true, force: true }); } };
+}
+
+test('任务按最近更新时间排序，更新旧任务后排在新建任务之前', async () => {
+  const s = await setup();
+  try {
+    const old = s.engine.delegation.delegate('alice', { title: '旧任务', instruction: '执行' });
+    const recent = s.engine.delegation.delegate('alice', { title: '新任务', instruction: '执行' });
+    s.store.run('UPDATE tasks SET created_at=?,updated_at=? WHERE id=?', '2026-10-09T00:00:00.000Z', '2026-10-10T09:00:00.000Z', old.id);
+    s.store.run('UPDATE tasks SET created_at=?,updated_at=? WHERE id=?', '2026-10-10T00:00:00.000Z', '2026-10-10T08:00:00.000Z', recent.id);
+    assert.deepEqual(s.store.tasks('alice').map(task => task.id), [old.id, recent.id]);
+  } finally { await s.close(); }
+});
+
+test('引用任务消息的用户回复仍只进入主会话；普通 BA 输出不进入用户时间线', async () => {
+  const s = await setup();
+  try {
+    const task = s.engine.delegation.delegate('alice', { title: '调研', instruction: '调研需求' });
+    const worker = s.store.get<{ id: string }>('SELECT id FROM conversations WHERE task_id=?', task.id)!;
+    const published = await s.mcp(worker.id, 'tools/call', { name: 'send_user_message', arguments: { requestId: 'publish-0001', content: '请补充范围' } });
+    const messageId = published.result.structuredContent.messageId;
+    s.store.debug('alice', worker.id, 'assistant', { content: '仅供内部查看' });
+    await s.client.send.mutate({ requestId: crypto.randomUUID(), content: '看 TypeScript', attachments: [], replyTo: messageId });
+    const inputs = s.store.all<{ conversation_id: string }>("SELECT conversation_id FROM commands WHERE kind='user'");
+    assert.deepEqual(inputs.map(i => i.conversation_id), [s.store.main('alice').id]);
+    const timeline = (await s.client.snapshot.query()).messages;
+    assert.deepEqual(timeline.map(m => m.content), ['请补充范围', '看 TypeScript']);
+    assert.equal(timeline.some(m => 'source' in m || 'taskId' in m), false);
+  } finally { await s.close(); }
+});
+
+test('消息与委派工具重试幂等；相同 requestId 的不同参数被拒绝', async () => {
+  const s = await setup();
+  try {
+    const main = s.store.main('alice');
+    const call = { name: 'delegate_task', arguments: { requestId: 'delegate-0001', title: '调研', instruction: '输出方案' } };
+    const [a, b] = await Promise.all([s.mcp(main.id, 'tools/call', call), s.mcp(main.id, 'tools/call', call)]);
+    assert.equal(a.result.structuredContent.task.id, b.result.structuredContent.task.id);
+    assert.equal(s.store.tasks('alice').length, 1);
+    const message = { name: 'send_user_message', arguments: { requestId: 'publish-0001', content: '方案', attachments: [{ name: '方案.md', content: '# 方案', mime: 'text/markdown' }] } };
+    const first = await s.mcp(main.id, 'tools/call', message); const second = await s.mcp(main.id, 'tools/call', message);
+    assert.equal(first.result.structuredContent.messageId, second.result.structuredContent.messageId);
+    assert.equal(s.store.messages('alice').length, 2);
+    assert.equal(s.store.tasks('alice')[0].status, 'queued');
+    const bad = await s.mcp(main.id, 'tools/call', { ...message, arguments: { ...message.arguments, content: '另一件事' } });
+    assert.equal(bad.result.isError, true);
+    const requestId = crypto.randomUUID();
+    await s.client.send.mutate({ requestId, content: '用户输入', attachments: [] });
+    await s.client.send.mutate({ requestId, content: '用户输入', attachments: [] });
+    assert.equal(s.store.messages('alice').filter(m => m.role === 'user').length, 1);
+  } finally { await s.close(); }
+});
+
+test('任务会话只有消息工具，停止后不能发布；不能操作其他用户的任务或文件', async () => {
+  const s = await setup();
+  try {
+    const task = s.engine.delegation.delegate('alice', { title: '任务', instruction: '执行' });
+    const worker = s.store.get<{ id: string }>('SELECT id FROM conversations WHERE task_id=?', task.id)!;
+    const tools = await s.mcp(worker.id, 'tools/list', {});
+    assert.deepEqual(tools.result.tools.map((t: any) => t.name), ['send_user_message']);
+    assert.equal(tools.result.tools[0].inputSchema.$schema, 'https://json-schema.org/draft/2020-12/schema');
+    const other = s.engine.delegation.delegate('bob', { title: '其他人的任务', instruction: '执行' });
+    const main = s.store.main('alice');
+    const denied = await s.mcp(main.id, 'tools/call', { name: 'stop_task', arguments: { requestId: 'stop-bob-001', taskId: other.id } });
+    assert.equal(denied.result.isError, true); assert.equal(s.store.task('bob', other.id)!.status, 'queued');
+    const privateFile = s.store.saveFile('bob', '私有.txt', 'text/plain', Buffer.from('private'));
+    const fileResponse = await fetch(`${s.address}/api/files/${privateFile.id}`, { headers: { Cookie: `pa_session=${s.cookie}` } });
+    assert.equal(fileResponse.status, 404);
+    s.engine.delegation.stop('alice', task.id);
+    const stopped = await s.mcp(worker.id, 'tools/call', { name: 'send_user_message', arguments: { requestId: 'after-stop1', content: '不能发布' } });
+    assert.equal(stopped.result.isError, true); assert.equal(s.store.messages('alice').length, 0);
+    const stopRoute = await fetch(`${s.address}/api/tasks/${task.id}/stop`, { method: 'POST', headers: { Origin: 'http://localhost:5173', Cookie: `pa_session=${s.cookie}` } });
+    assert.equal(stopRoute.status, 404);
+  } finally { await s.close(); }
+});
+
+test('已完成任务可追加且复用执行会话；已停止任务不能追加', async () => {
+  const s = await setup();
+  try {
+    const task = s.engine.delegation.delegate('alice', { title: '任务', instruction: '第一轮' });
+    const before = s.store.get<{ id: string }>('SELECT id FROM conversations WHERE task_id=?', task.id)!.id;
+    s.store.setTask('alice', task.id, 'succeeded');
+    const appended = s.engine.delegation.append('alice', task.id, '补充第二轮');
+    assert.equal(appended.status, 'queued');
+    assert.equal(s.store.get<{ id: string }>('SELECT id FROM conversations WHERE task_id=?', task.id)!.id, before);
+    s.engine.delegation.stop('alice', task.id);
+    assert.throws(() => s.engine.delegation.append('alice', task.id, '不能追加'), /任务已停止/);
+  } finally { await s.close(); }
+});
+
+test('登录回调受 state 与来源保护；MCP 未授权拒绝且附件作为下载交付', async () => {
+  const s = await setup();
+  try {
+    const start = await fetch(`${s.address}/api/auth/start`, { method: 'POST', headers: { Origin: 'http://localhost:5173', 'Content-Type': 'application/json' }, body: '{}' });
+    assert.equal(start.status, 200);
+    const auth = await start.json() as { url: string; state: string };
+    assert.equal(new URL(auth.url).origin, 'https://agent.preview.bladeai.com.cn');
+    assert.equal(new URL(auth.url).searchParams.get('client_origin'), 'http://localhost:5173');
+    assert.ok(start.headers.get('set-cookie')?.includes('HttpOnly'));
+    assert.equal((await fetch(`${s.address}/api/auth/start`, { method: 'POST', headers: { Origin: 'https://evil.example' } })).status, 403);
+    assert.equal((await fetch(`${s.address}/api/auth/complete`, { method: 'POST', headers: { Origin: 'http://localhost:5173', 'Content-Type': 'application/json' }, body: JSON.stringify({ state: 'wrong', code: 'wrong' }) })).status, 400);
+    assert.equal((await fetch(`${s.address}/api/mcp`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status, 401);
+    const file = s.store.saveFile('alice', 'artifact.html', 'text/html', Buffer.from('<script>document.cookie</script>'));
+    const response = await fetch(`${s.address}/api/files/${file.id}`, { headers: { Cookie: `pa_session=${s.cookie}` } });
+    assert.equal(response.status, 200); assert.match(response.headers.get('content-disposition')!, /^attachment/); assert.match(response.headers.get('content-security-policy')!, /sandbox/);
+  } finally { await s.close(); }
+});
+
+test('重启后持久时间线、附件与主会话保持不变；凭据加密保存', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'personal-agent-persist-'));
+  try {
+    let store = new Store(directory); store.saveUser({ id: 'alice', name: 'Alice', avatar: null }, 'sensitive-token');
+    const main = store.main('alice'); const cookie = store.login('alice');
+    const file = store.saveFile('alice', 'test.txt', 'text/plain', Buffer.from('snapshot'));
+    store.insertMessage('alice', 'assistant', '已完成', [file]); store.event('alice');
+    assert.notEqual(store.get<{ token: string }>('SELECT token FROM users WHERE id=?', 'alice')!.token, 'sensitive-token');
+    store.close(); store = new Store(directory);
+    assert.equal(store.token('alice'), 'sensitive-token'); assert.equal(store.authenticate(cookie), 'alice');
+    assert.equal(store.main('alice').id, main.id); assert.equal(store.messages('alice').length, 1); assert.equal(store.fileBytes(file.id).toString(), 'snapshot'); store.close();
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('实时事件流可重放游标后的变更并继续推送，隔离其他用户事件', async () => {
+  const s = await setup(); const abort = new AbortController();
+  const deadline = setTimeout(() => abort.abort(), 5000);
+  try {
+    const cursor = s.store.event('alice');
+    s.store.event('bob');
+    const replay = s.store.event('alice', 'debug');
+    const url = `${s.address}/api/trpc/changes?input=${encodeURIComponent(JSON.stringify({ lastEventId: String(cursor) }))}`;
+    const response = await fetch(url, { headers: { Cookie: `pa_session=${s.cookie}` }, signal: abort.signal });
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('content-type')!, /text\/event-stream/);
+    assert.equal(response.headers.get('x-accel-buffering'), 'no');
+    const reader = response.body!.getReader(); let stream = '';
+    const until = async (fragment: string) => {
+      while (!stream.includes(fragment)) { const chunk = await reader.read(); assert.equal(chunk.done, false); stream += new TextDecoder().decode(chunk.value); }
+    };
+    await until(`id: ${replay}`);
+    assert.match(stream, /"kind":"debug"/);
+    const live = s.store.event('alice');
+    await until(`id: ${live}`);
+    assert.match(stream, /"kind":"state"/);
+    assert.equal(stream.includes(`id: ${cursor + 1}\n`), false);
+    abort.abort(); await reader.cancel().catch(() => {});
+  } finally { clearTimeout(deadline); abort.abort(); await s.close(); }
+});
+
+
+test('委派和追加可转交用户附件，执行对话获得独立上传输入且不能引用其他用户文件', async () => {
+  const s = await setup();
+  try {
+    const file = s.store.saveFile('alice', '输入.txt', 'text/plain', Buffer.from('输入资料'));
+    const main = s.store.main('alice');
+    const created = await s.mcp(main.id, 'tools/call', { name: 'delegate_task', arguments: { requestId: 'forward-file-001', title: '读附件', instruction: '读取附件', attachments: [file.id] } });
+    const taskId = created.result.structuredContent.task.id;
+    const worker = s.store.get<{ id: string }>('SELECT id FROM conversations WHERE task_id=?', taskId)!;
+    const first = s.store.get<{ payload: string }>('SELECT payload FROM commands WHERE conversation_id=?', worker.id)!;
+    assert.deepEqual(JSON.parse(first.payload).attachments, [file.id]);
+    await s.mcp(main.id, 'tools/call', { name: 'append_task', arguments: { requestId: 'forward-file-002', taskId, instruction: '再读一次', attachments: [file.id] } });
+    const commands = s.store.all<{ payload: string }>('SELECT payload FROM commands WHERE conversation_id=?', worker.id);
+    assert.equal(commands.length, 2); assert.deepEqual(JSON.parse(commands[1].payload).attachments, [file.id]);
+    const otherFile = s.store.saveFile('bob', '私有.txt', 'text/plain', Buffer.from('不能交付'));
+    const denied = await s.mcp(main.id, 'tools/call', { name: 'delegate_task', arguments: { requestId: 'forward-file-003', title: '禁止读取', instruction: '不能访问', attachments: [otherFile.id] } });
+    assert.equal(denied.result.isError, true); assert.equal(s.store.tasks('alice').length, 1);
+  } finally { await s.close(); }
+});
+
+
+test('BA 上传返回路径兼容目录内新文件名、完整去重路径和绝对路径', async () => {
+  const s = await setup();
+  try {
+    const file = s.store.saveFile('alice', '输入.txt', 'text/plain', Buffer.from('资料'));
+    const conversation = s.store.main('alice');
+    for (const [returned, expected] of [['fresh.txt', 'uploads/fresh.txt'], ['uploads/fresh (1).txt', 'uploads/fresh (1).txt'], ['/root/files/fresh.txt', '/root/files/fresh.txt']]) {
+      s.engine.blade.client = (() => ({ sessions: { uploadFiles: async () => ({ failed: [], uploaded: [returned], results: [{ index: 0, path: returned }] }) } })) as any;
+      assert.equal(await s.engine.blade.upload(conversation, file.id), expected);
+    }
+  } finally { await s.close(); }
+});
+
+
+test('暂停的 BA 队列在新输入入队后恢复；内部任务回执不会自动恢复暂停', async () => {
+  const s = await setup();
+  try {
+    const main = s.store.main('alice'); let resumed = 0;
+    const state = { queue: { paused: true, items: [] as { status: string; content: string }[] } };
+    const session = { getState: () => state, send: async (content: string) => { state.queue.items.push({ status: 'pending', content }); return true; }, resumeQueue: async () => { resumed++; state.queue.paused = false; return { ok: true }; } };
+    s.engine.blade.connect = (async () => session) as any;
+    s.engine.blade.ensureWorkspace = async () => true;
+    s.engine.blade.ensureConfiguration = async () => true;
+    s.store.command('alice', main.id, 'user', { content: '继续新任务' });
+    await (s.engine as any).process(main);
+    assert.equal(resumed, 1);
+    state.queue.paused = true;
+    s.store.command('alice', main.id, 'result', { content: '内部回执' });
+    await (s.engine as any).process(main);
+    assert.equal(resumed, 1);
+  } finally { await s.close(); }
+});
+
+test('任务进度只返回当前用户的工具描述，并处理调用更新与不完整参数', async () => {
+  const s = await setup();
+  try {
+    const task = s.engine.delegation.delegate('alice', { title: '制作', instruction: '制作 HTML' });
+    const worker = s.store.get<{ id: string }>('SELECT id FROM conversations WHERE task_id=?', task.id)!;
+    const other = s.engine.delegation.delegate('bob', { title: '私密任务', instruction: '不可跨用户查看' });
+    s.store.debug('alice', worker.id, 'assistant', { content: '内部内容', tools: [
+      { id: 'one', arguments: '{"description":"核实近期动态","command":"secret"}', status: 'running', result: '私密结果' },
+      { id: 'partial', arguments: '{"description":', status: 'running' },
+      { id: 'hidden', arguments: { command: 'internal' }, status: 'done' },
+    ] });
+    s.store.debug('alice', worker.id, 'assistant', { tools: [
+      { id: 'one', arguments: { description: '核实近期动态' }, status: 'error' },
+      { id: 'two', arguments: { description: '制作幻灯片' }, status: 'running' },
+    ] });
+    const steps = await s.client.taskProgress.query({ taskId: task.id });
+    assert.deepEqual(steps.map(({ createdAt, ...step }) => step), [
+      { id: 'one', description: '核实近期动态', completed: true },
+      { id: 'two', description: '制作幻灯片', completed: false },
+    ]);
+    assert.equal(JSON.stringify(steps).includes('secret'), false);
+    await assert.rejects(s.client.taskProgress.query({ taskId: other.id }), /NOT_FOUND/);
+  } finally { await s.close(); }
+});
+
+
+test('批量发布按正文、附件、补充说明排序；重试不重复，失败不发布部分消息', async () => {
+  const s = await setup();
+  try {
+    const main = s.store.main('alice');
+    const call = { name: 'send_user_message', arguments: { requestId: 'batch-publish-0001', messages: [
+      { content: '已完成，请查看文件。' },
+      { attachments: [{ name: '结果.md', content: '# 结果', mime: 'text/markdown' }] },
+      { content: '补充：数据截至今天。' },
+    ] } };
+    const first = await s.mcp(main.id, 'tools/call', call);
+    const second = await s.mcp(main.id, 'tools/call', call);
+    assert.equal(first.result.isError, undefined);
+    assert.deepEqual(first.result.structuredContent, second.result.structuredContent);
+    const messages = s.store.messages('alice');
+    assert.deepEqual(messages.map(m => m.content), ['已完成，请查看文件。', '', '补充：数据截至今天。']);
+    assert.deepEqual(messages.map(m => m.attachments.length), [0, 1, 0]);
+    assert.deepEqual(first.result.structuredContent.messageIds, messages.map(m => m.id));
+    const failed = await s.mcp(main.id, 'tools/call', { name: 'send_user_message', arguments: { requestId: 'batch-publish-0002', messages: [{ content: '不应发布' }, { attachments: [{ name: '不存在', fileId: crypto.randomUUID() }] }] } });
+    assert.equal(failed.result.isError, true);
+    assert.equal(s.store.messages('alice').length, 3);
+  } finally { await s.close(); }
+});
+
+test('追加指令接收确认不能复用上一轮完成快照，需等待当前指令的完成结果', async () => {
+  const s = await setup();
+  try {
+    const task = s.engine.delegation.delegate('alice', { title: '幻灯片', instruction: '做亮色版' });
+    const conversation = s.store.get<any>('SELECT * FROM conversations WHERE task_id=?', task.id)!;
+    s.store.run("UPDATE commands SET status='sent' WHERE conversation_id=?", conversation.id);
+    s.store.run("UPDATE tasks SET status='succeeded',reported_generation=1 WHERE id=?", task.id);
+    s.engine.delegation.append('alice', task.id, '改成黑色背景');
+    const command = s.store.get<any>("SELECT * FROM commands WHERE conversation_id=? ORDER BY rowid DESC LIMIT 1", conversation.id)!;
+    s.store.run("UPDATE commands SET status='sent' WHERE id=?", command.id);
+    s.store.setTask('alice', task.id, 'running');
+    const state = { status: 'completed', isStreaming: false, queue: { items: [] }, messages: [{ role: 'assistant', content: '亮色版已完成', status: 'completed' }] as any[] };
+    const session = { getState: () => state };
+    const reconcile = () => (s.engine as any).reconcile(conversation, session);
+    reconcile();
+    assert.equal(s.store.task('alice', task.id)!.status, 'running');
+    state.messages.push({ role: 'user', content: `[delivery:${command.id}]\n改成黑色背景`, status: 'completed' });
+    reconcile();
+    assert.equal(s.store.task('alice', task.id)!.status, 'running');
+    state.messages.push({ role: 'assistant', content: '', status: 'completed', tool_calls: [{ status: 'pending' }] });
+    reconcile();
+    assert.equal(s.store.task('alice', task.id)!.status, 'running');
+    state.messages.at(-1).tool_calls[0].status = 'done';
+    state.messages.push({ role: 'assistant', content: '黑色版已完成', status: 'completed' });
+    reconcile();
+    assert.equal(s.store.task('alice', task.id)!.status, 'succeeded');
+    const receipt = s.store.get<any>("SELECT payload FROM commands WHERE kind='result' ORDER BY rowid DESC LIMIT 1")!;
+    assert.match(receipt.payload, /黑色版已完成/);
+    const count = s.store.get<any>("SELECT count(*) n FROM commands WHERE kind='result'")!.n;
+    reconcile();
+    assert.equal(s.store.get<any>("SELECT count(*) n FROM commands WHERE kind='result'")!.n, count);
+  } finally { await s.close(); }
+});
+
+test('IM 消息列表兼容字符串和直接文件对象，重试保持原顺序且不重复交付', async () => {
+  const s = await setup();
+  try {
+    const main = s.store.main('alice');
+    const task = s.engine.delegation.delegate('alice', { title: '月报', instruction: '制作 HTML' });
+    const worker = s.store.get<{ id: string }>('SELECT id FROM conversations WHERE task_id=?', task.id)!;
+    const call = { name: 'send_user_message', arguments: { requestId: 'im-delivery-001', messages: ['做好了，见附件。', { name: '月报.html', content: '<html>report</html>' }, { content: '可离线打开。' }] } };
+    const first = await s.mcp(worker.id, 'tools/call', call);
+    assert.equal(first.result.isError, undefined);
+    const again = await s.mcp(worker.id, 'tools/call', call);
+    assert.deepEqual(again.result, first.result);
+    const messages = s.store.messages('alice');
+    assert.deepEqual(messages.map(m => m.content), ['做好了，见附件。', '', '可离线打开。']);
+    assert.equal(s.store.fileBytes(messages[1].attachments[0].id).toString(), '<html>report</html>');
+    assert.equal(s.store.messages('bob').length, 0);
+    assert.equal(s.store.main('alice').id, main.id);
+  } finally { await s.close(); }
+});
+
+test('重置仅清空当前用户、撤销旧能力并用当前方案立即创建新 BA 主会话，旧确认不能重复重置', async () => {
+  const s = await setup();
+  try {
+    const old = s.store.main('alice');
+    s.store.run('UPDATE conversations SET ba_id=? WHERE id=?', 'old-main', old.id);
+    s.store.run('INSERT INTO workspace_groups VALUES(?,?)', 'alice', 'alice-group');
+    s.store.run('INSERT INTO workspace_bindings VALUES(?,?,?)', old.id, 'alice-group', '/old/main');
+    const task = s.engine.delegation.delegate('alice', { title: '旧任务', instruction: '执行' });
+    s.store.run('UPDATE conversations SET ba_id=? WHERE task_id=?', 'old-worker', task.id);
+    const file = s.store.saveFile('alice', '旧附件.txt', 'text/plain', Buffer.from('old'));
+    s.store.insertMessage('alice', 'user', '旧消息', [file]);
+    s.store.debug('alice', old.id, 'assistant', { content: '旧记录' });
+    const bob = s.store.main('bob');
+    const bobFile = s.store.saveFile('bob', '保留.txt', 'text/plain', Buffer.from('keep'));
+    s.store.insertMessage('bob', 'assistant', '保留消息', [bobFile]);
+    const calls: string[] = []; let created: any; let asset: any;
+    s.engine.blade.client = (() => ({
+      json: async (method: string, path: string, body: any) => { calls.push(`${method} ${path}`); if (path === '/api/session-assets/solutions') { asset = body; return { asset_id: 'new-asset' }; } return {}; },
+      chatGroups: { list: async () => [], create: async () => ({ id: 'alice-group' }) },
+      sessions: { createSessionWithRequest: async (body: any) => { created = body; return { session_id: 'new-main' }; } },
+      hub: { connect: async (baId: string) => ({
+        getState: () => ({ queue: { items: baId === 'new-main' ? [] : [{ id: 'pending', version: 1, status: 'pending' }] } }),
+        cancelQueuedMessage: async () => { calls.push(`cancel ${baId}`); return { ok: true }; },
+        subscribe: () => {}, on: () => {}, dispose: () => {},
+      }) },
+    })) as any;
+    assert.deepEqual(await s.client.reset.mutate({ conversationId: old.id }), { ok: true });
+    const fresh = s.store.main('alice');
+    assert.notEqual(fresh.id, old.id); assert.equal(fresh.ba_id, 'new-main');
+    assert.equal(s.store.get('SELECT 1 FROM workspace_bindings WHERE conversation_id=?', old.id), undefined);
+    assert.equal(created.chat_group_id, 'alice-group');
+    assert.equal(created.biz_role_id, 'main'); assert.equal(created.mcp_sources[0].include_tools.length, 4);
+    assert.ok(asset.files.some((f: any) => f.path === 'roles/main/AGENTS.md.j2' && f.content.includes('用户消息的唯一出口')));
+    for (const oldId of ['old-main', 'old-worker']) { assert.ok(calls.includes(`cancel ${oldId}`)); assert.ok(calls.includes(`POST /api/sessions/${oldId}/stop`)); }
+    assert.equal(s.store.capability(s.store.decrypt(old.capability)), undefined);
+    assert.deepEqual(s.store.messages('alice'), []); assert.deepEqual(s.store.tasks('alice'), []);
+    assert.equal(s.store.file('alice', file.id), undefined); assert.throws(() => s.store.fileBytes(file.id));
+    assert.deepEqual(s.store.debugEntries('alice', old.id), []);
+    assert.equal(s.store.get<any>('SELECT count(*) n FROM commands WHERE owner=?', 'alice')!.n, 0);
+    assert.equal(s.store.authenticate(s.cookie), 'alice');
+    assert.equal(s.store.main('bob').id, bob.id); assert.equal(s.store.messages('bob')[0].content, '保留消息');
+    assert.equal(s.store.fileBytes(bobFile.id).toString(), 'keep');
+    await assert.rejects(s.client.reset.mutate({ conversationId: old.id }), /助手已重置/);
+    assert.equal(s.store.main('alice').id, fresh.id);
+  } finally { await s.close(); }
+});
+
+test('重置期间的在途 MCP 文件发布不能恢复旧消息或附件，旧任务终态不能回流', async () => {
+  const s = await setup();
+  try {
+    const old = s.store.main('alice');
+    const task = s.engine.delegation.delegate('alice', { title: '旧任务', instruction: '执行' });
+    const worker = s.store.get<any>('SELECT * FROM conversations WHERE task_id=?', task.id)!;
+    let started!: () => void; let finish!: (value: Buffer<ArrayBuffer>) => void;
+    const reading = new Promise<void>(resolve => { started = resolve; });
+    s.engine.blade.file = async () => { started(); return new Promise<Buffer<ArrayBuffer>>(resolve => { finish = resolve; }); };
+    s.engine.blade.retire = async () => {};
+    s.engine.blade.connect = (async (id: string) => { s.store.run('UPDATE conversations SET ba_id=? WHERE id=?', 'fresh-ba', id); return {}; }) as any;
+    const publish = s.mcp(worker.id, 'tools/call', { name: 'send_user_message', arguments: { requestId: 'reset-inflight-001', attachments: [{ name: '旧结果.md', path: 'result.md' }] } });
+    await reading;
+    await s.client.reset.mutate({ conversationId: old.id });
+    finish(Buffer.from('迟到的旧结果'));
+    const result = await publish;
+    assert.equal(result.result.isError, true); assert.match(result.result.content[0].text, /助手已重置/);
+    (s.engine as any).reconcile(worker, { getState: () => ({ status: 'completed' }) });
+    assert.deepEqual(s.store.messages('alice'), []);
+    assert.equal(s.store.get<any>('SELECT count(*) n FROM files WHERE owner=?', 'alice')!.n, 0);
+    assert.equal(s.store.get<any>('SELECT count(*) n FROM commands WHERE owner=?', 'alice')!.n, 0);
+  } finally { await s.close(); }
+});
+
+test('重置后 BA 创建失败明确记录清空结果，解除重置锁后新输入仍进入新主会话', async () => {
+  const s = await setup();
+  try {
+    const old = s.store.main('alice'); s.store.insertMessage('alice', 'assistant', '旧消息', []);
+    s.engine.blade.retire = async () => {};
+    s.engine.blade.connect = async () => { throw new Error('BA 不可用'); };
+    await assert.rejects(s.client.reset.mutate({ conversationId: old.id }), /记录已清空，新会话创建失败/);
+    assert.equal(s.engine.isResetting('alice'), false);
+    assert.deepEqual(s.store.messages('alice'), []);
+    const fresh = s.store.main('alice'); assert.notEqual(fresh.id, old.id);
+    assert.match(fresh.error!, /BA 不可用/);
+    await s.client.send.mutate({ requestId: crypto.randomUUID(), content: '重试', attachments: [] });
+    assert.equal(s.store.get<any>('SELECT conversation_id FROM commands WHERE owner=?', 'alice')!.conversation_id, fresh.id);
+  } finally { await s.close(); }
+});
