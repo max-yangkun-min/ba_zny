@@ -1240,6 +1240,8 @@ def create_app(
     app.include_router(skill_data.router)
     app.include_router(solution_name.router)
     app.include_router(sessions.router)
+    from .routes.session_configuration import router as session_configuration_router
+    app.include_router(session_configuration_router)
     app.include_router(chat_groups.router)
     app.include_router(sessions_files.router)
     # The migrated handlers run in the Go gateway. Keep their FastAPI

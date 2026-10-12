@@ -8,10 +8,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -110,9 +107,17 @@ func (h *SearchHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeSearchProblem(w, http.StatusInternalServerError, "search failed")
 			return
 		}
+		payload, err := h.searchConfigurationPayload(r.Context(), item.Session.ID, runtime)
+		if err != nil {
+			writeSearchProblem(w, http.StatusInternalServerError, "search failed")
+			return
+		}
+		if payload == nil {
+			continue
+		}
 		entry := map[string]any{
 			"type":    item.Type,
-			"session": h.searchSessionPayload(r.Context(), item.Session, runtime),
+			"session": payload,
 			"snippet": item.Snippet,
 			"matched": item.Matched,
 		}
@@ -132,6 +137,15 @@ func (h *SearchHandler) authenticate(r *http.Request) (string, error) {
 		return "", auth.ErrUnauthorized
 	}
 	return h.authClient.UserID(r.Context(), r)
+}
+
+func (h *SearchHandler) searchConfigurationPayload(ctx context.Context, id string, runtime *sessions.Runtime) (map[string]any, error) {
+	session, unlock, err := h.reader.GetConfigurationSnapshot(ctx, h.workspace, id)
+	if err != nil || session == nil {
+		return nil, err
+	}
+	defer unlock()
+	return h.searchSessionPayload(ctx, *session, runtime), nil
 }
 
 func (h *SearchHandler) searchSessionPayload(ctx context.Context, s sessions.Session, runtime *sessions.Runtime) map[string]any {
@@ -212,34 +226,10 @@ func formatSearchAPITimePtr(value *time.Time) any {
 }
 
 func (h *SearchHandler) readEnableThinking(sessionID string) any {
-	if h == nil || strings.TrimSpace(h.workspace) == "" || sessionID == "" {
+	if h == nil {
 		return nil
 	}
-	path := filepath.Join(h.workspace, sessionID, ".blade", "history", "session.jsonl")
-	f, err := os.Open(path)
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
-	decoder := json.NewDecoder(io.LimitReader(f, 2*1024*1024))
-	for {
-		var entry map[string]any
-		err := decoder.Decode(&entry)
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
-		if err != nil {
-			return nil
-		}
-		if entry["kind"] != "session_header" {
-			continue
-		}
-		value, ok := entry["enable_thinking"].(bool)
-		if !ok {
-			return nil
-		}
-		return value
-	}
+	return sessions.ReadEnableThinking(h.workspace, sessionID)
 }
 
 func solutionIdentityPayload(raw json.RawMessage, legacyID *string) (any, any) {

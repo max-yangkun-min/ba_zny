@@ -71,6 +71,23 @@ class McpSourcePayload(TypedDict):
     eager_tools: NotRequired[list[str]]
 
 
+class UpdateSessionConfigurationPayload(TypedDict):
+    version: str
+    expected_revision: NotRequired[int]
+    solution_ref: NotRequired[dict[str, str]]
+    solution_id: NotRequired[str]
+    session_solution_asset_id: NotRequired[str]
+    biz_role_id: NotRequired[str]
+    model: NotRequired[str]
+    enable_thinking: NotRequired[bool | None]
+    memory_enabled: NotRequired[bool]
+    env: NotRequired[dict[str, str]]
+    disable_tools: NotRequired[list[str]]
+    mcp_sources: NotRequired[list[McpSourcePayload]]
+    skip_confirmations: NotRequired[bool]
+    compaction_ratio: NotRequired[float | None]
+
+
 class SessionSkillFilePayload(TypedDict):
     path: str
     content: str

@@ -17,6 +17,7 @@ from blade_agent_kit.models import (
 from blade_agent_kit.payloads import (
     ChatSendPayload,
     CreateSessionPayload,
+    UpdateSessionConfigurationPayload,
     SessionSkillFilePayload,
     SessionSkillUploadPayload,
 )
@@ -39,6 +40,7 @@ __all__ = [
     "ChatSendPayload",
     "Checkpoints",
     "CreateSessionPayload",
+    "UpdateSessionConfigurationPayload",
     "DirEntry",
     "Event",
     "exchange_code",

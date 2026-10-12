@@ -86,7 +86,7 @@ func RegisterRunnerHistoryHandlers(mux *http.ServeMux, writes runner.HistoryWrit
 		}
 		writeHistoryJSON(w, http.StatusOK, prepared)
 	})
-	for _, operation := range []string{"delete", "purge", "reset", "checkpoint"} {
+	for _, operation := range []string{"delete", "purge", "reset", "checkpoint", "configuration"} {
 		mux.HandleFunc("POST /api/internal/runner/history/"+operation, func(w http.ResponseWriter, r *http.Request) {
 			var request map[string]json.RawMessage
 			if !decodeRunnerRequest(w, r, &request) {
@@ -95,8 +95,8 @@ func RegisterRunnerHistoryHandlers(mux *http.ServeMux, writes runner.HistoryWrit
 			var sid string
 			_ = json.Unmarshal(request["session_id"], &sid)
 			writeError := func(err error) {
-				if operation == "checkpoint" {
-					writeRunnerCheckpointError(w, sid, err)
+				if operation == "checkpoint" || operation == "configuration" {
+					writeRunnerMaintenanceError(w, sid, err)
 					return
 				}
 				writeRunnerError(w, err)
@@ -123,6 +123,20 @@ func RegisterRunnerHistoryHandlers(mux *http.ServeMux, writes runner.HistoryWrit
 				return
 			}
 			defer writer.Close()
+			if operation == "configuration" {
+				entries, readErr := writer.Entries()
+				if readErr != nil {
+					writeError(readErr)
+					return
+				}
+				// A handoff can release the writer while the business run remains
+				// open. Reject that interval as well as a physically busy writer.
+				active := sessions.ActiveBusinessRun(sessions.HistoryFromEntries(entries))
+				if active != nil && active.Kind != "run_end" {
+					writeError(sessions.ErrHistoryBusy)
+					return
+				}
+			}
 			request["operation"], _ = json.Marshal(operation)
 			var result struct {
 				Deleted  bool            `json:"deleted"`
@@ -184,7 +198,7 @@ func RegisterRunnerHistoryHandlers(mux *http.ServeMux, writes runner.HistoryWrit
 					}
 				}
 			}
-			if err == nil && operation != "delete" && operation != "purge" {
+			if err == nil && operation != "delete" && operation != "purge" && operation != "configuration" {
 				err = c.Consume(context.WithoutCancel(r.Context()), sid)
 			}
 			if err != nil {
@@ -201,15 +215,15 @@ func RegisterRunnerHistoryHandlers(mux *http.ServeMux, writes runner.HistoryWrit
 
 }
 
-func writeRunnerCheckpointError(w http.ResponseWriter, sessionID string, err error) {
+func writeRunnerMaintenanceError(w http.ResponseWriter, sessionID string, err error) {
 	// Keep the cause in server diagnostics. An unclassified callback/storage
 	// failure is not an invalid user checkpoint and must not become HTTP 400.
-	log.Printf("runner checkpoint failed for session %q: %v", sessionID, err)
+	log.Printf("runner maintenance failed for session %q: %v", sessionID, err)
 	status := http.StatusInternalServerError
 	var upstream *serverapi.StatusError
 	if errors.As(err, &upstream) {
 		switch upstream.Code {
-		case 400, 404, 409, 422, 503, 504:
+		case 400, 403, 404, 409, 422, 502, 503, 504:
 			status = upstream.Code
 		}
 	}

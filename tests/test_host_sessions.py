@@ -784,6 +784,12 @@ def test_session_local_solution_survives_restart(
     assert resolved_for_chat is not None
     assert resolved_for_chat.source_dir == snapshot.resolve()
 
+    worker = Engine(
+        workspace_path=engine.session_manager.workspace,
+        config=EngineConfig(model="test-model", api_key="test-key", base_url="http://example.com"),
+    )
+    assert worker.get_session_solution(session_id).role("resume-writer").compiled_template.render() == "uploaded prompt"
+
     updated_dir = write_solution(tmp_path / "updated", "updated prompt")
     updated = engine.solution_registry.load_from_dir(updated_dir)
     updated_identity = SessionSolutionIdentity.from_snapshot(updated.id)
@@ -808,12 +814,14 @@ def test_session_local_solution_survives_restart(
         snapshot / "roles" / "resume-writer" / "AGENTS.md.j2"
     ).read_text() == "uploaded prompt"
 
+    assert worker.get_session_solution(session_id).role("resume-writer").compiled_template.render() == "uploaded prompt"
     engine.replace_session_solution_snapshot(
         session_id,
         updated,
         solution_identity=updated_identity,
         biz_role_id="resume-writer",
     )
+    assert worker.get_session_solution(session_id).role("resume-writer").compiled_template.render() == "updated prompt"
     assert (
         snapshot / "roles" / "resume-writer" / "AGENTS.md.j2"
     ).read_text() == "updated prompt"

@@ -110,6 +110,14 @@ func (s *Store) List(ctx context.Context, id Identity) ([]Entry, error) {
 	if id.SessionID == "user:"+id.UserID {
 		return entries, nil
 	}
+	unlock, err := s.lockSessionMCP(id)
+	if err != nil {
+		return nil, err
+	}
+	if unlock == nil {
+		return entries, nil
+	}
+	defer unlock()
 	sources, err := s.sessionSources(id)
 	if err != nil {
 		return nil, err
@@ -145,13 +153,21 @@ func (s *Store) Admit(ctx context.Context, id Identity, source string, purpose P
 		return Admission{}, domainError("此来源未声明条目用途")
 	}
 	if strings.HasPrefix(source, "session:") {
+		unlock, err := s.lockSessionMCP(id)
+		if err != nil {
+			return Admission{}, err
+		}
+		if unlock == nil {
+			return Admission{}, domainError("此来源未授权或凭据已撤销")
+		}
+		defer unlock()
 		sources, err := s.sessionSources(id)
 		if err != nil {
 			return Admission{}, err
 		}
 		for _, item := range sources {
 			if "session:"+item.ID == source && !item.Revoked {
-				return Admission{ID: source, Server: item.ID, Description: item.Description, Transport: "streamable-http", URL: item.URL, BearerToken: item.Token, Sensitive: []string{item.Token}, CredentialRevision: credentialDigest(item.Token), IncludeTools: item.IncludeTools}, nil
+				return Admission{ID: source, Server: item.ID, Description: item.Description, Transport: "streamable-http", URL: item.URL, Revision: credentialDigest(item.URL), BearerToken: item.Token, Sensitive: []string{item.Token}, CredentialRevision: credentialDigest(item.Token), IncludeTools: item.IncludeTools}, nil
 			}
 		}
 		return Admission{}, domainError("此来源未授权或凭据已撤销")

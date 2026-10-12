@@ -149,6 +149,44 @@ export interface McpSourceConfig {
   eager_tools?: string[]
 }
 
+/** Sandbox only. Omitted fields are retained; lists/maps replace their previous value. */
+export interface UpdateSessionConfigurationRequest {
+  version: string
+  expected_revision?: number
+  solution_ref?: PublishedSolutionRef
+  solution_id?: string
+  session_solution_asset_id?: string
+  biz_role_id?: string
+  model?: string
+  enable_thinking?: boolean | null
+  memory_enabled?: boolean
+  env?: Record<string, string>
+  disable_tools?: string[]
+  mcp_sources?: McpSourceConfig[]
+  skip_confirmations?: boolean
+  compaction_ratio?: number | null
+}
+
+export interface SessionConfiguration {
+  session_id: string
+  version: string | null
+  revision: number
+  configuration: {
+    solution_identity: Record<string, unknown> | null
+    solution_version: string | null
+    biz_role_id: string | null
+    biz_role_version: string | null
+    model: string | null
+    enable_thinking: boolean | null
+    memory_enabled: boolean
+    env: Record<string, string>
+    disable_tools: string[]
+    mcp_sources: Omit<McpSourceConfig, "bearer_token">[]
+    skip_confirmations: boolean
+    compaction_ratio: number | null
+  }
+}
+
 export interface CheckpointNode {
   id: string
   parent_id: string | null
@@ -748,6 +786,15 @@ export class SessionsResource {
 
   updateSession(sessionId: string, payload: { intent?: string; chat_group_id?: string | null }): Promise<SessionDetail> {
     return this.client.json("PATCH", `/api/sessions/${sessionId}`, payload)
+  }
+
+  getSessionConfiguration(sessionId: string, init?: RequestInit): Promise<SessionConfiguration> {
+    return this.client.jsonFromInit(`/api/sessions/${encodeURIComponent(sessionId)}/configuration`, init)
+  }
+
+  /** Updates atomically between turns. A running/handoff session returns HTTP 409. */
+  updateSessionConfiguration(sessionId: string, request: UpdateSessionConfigurationRequest): Promise<SessionConfiguration> {
+    return this.client.json("PATCH", `/api/sessions/${encodeURIComponent(sessionId)}/configuration`, request)
   }
 
   setSessionEnv(sessionId: string, env: Record<string, string>): Promise<SessionDetail> {

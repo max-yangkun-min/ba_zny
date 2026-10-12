@@ -29,6 +29,14 @@ func (s *Store) SessionTools(ctx context.Context, id Identity) (SessionToolDefin
 	if _, _, err := s.owner(ctx, id); err != nil {
 		return result, err
 	}
+	unlock, err := s.lockSessionMCP(id)
+	if err != nil {
+		return result, err
+	}
+	if unlock == nil {
+		return result, nil
+	}
+	defer unlock()
 	sources, err := s.sessionSources(id)
 	if err != nil || len(sources) == 0 {
 		return result, err

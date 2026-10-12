@@ -579,6 +579,21 @@ class SessionIndex:
             )
             s.commit()
 
+    def update_configuration(self, session_id: str, values: dict[str, Any]) -> None:
+        """Commit validated configuration fields in one SQL transaction."""
+        allowed = {"model", "memory_enabled", "compaction_ratio", "session_env",
+                   "disable_tools_json", "solution_identity_json", "biz_role_id"}
+        if set(values) - allowed:
+            raise ValueError("Unsupported session configuration field")
+        if not values:
+            return
+        with self._lock, self._sessionmaker() as s:
+            result = s.execute(sa.update(SessionRow).where(SessionRow.id == session_id)
+                               .values(**values, updated_at=_now().isoformat()))
+            if getattr(result, "rowcount", 0) != 1:
+                raise ValueError("Session not found")
+            s.commit()
+
     def set_pinned(self, session_id: str, pinned: bool) -> SessionInfo | None:
         """置顶或取消置顶。pinned=True 时记录 pinned_at；False 时清空。
 

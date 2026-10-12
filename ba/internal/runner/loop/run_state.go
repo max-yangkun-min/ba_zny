@@ -19,6 +19,7 @@ import (
 )
 
 type runState struct {
+	configurationStamp                                                             sessions.ConfigurationStamp
 	prepared                                                                       serverapi.PreparedRun
 	review                                                                         *planReviewer
 	e                                                                              *Engine

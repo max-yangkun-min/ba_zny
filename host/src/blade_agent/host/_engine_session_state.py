@@ -22,6 +22,7 @@ from ._engine_helpers import (
     write_session_skill_sources_manifest,
 )
 from .sessions import SessionInfo
+from .runner_reads import runner_read
 from .solutions import (
     BuiltinSolutionRef,
     builtin_solution_skill_generation,
@@ -422,7 +423,30 @@ class EngineSessionStateMixin:
         info = self._session_manager.index.get(session_id)
         return bool(info is None or info.memory_enabled)
 
+    @runner_read
     def get_session_solution(self, session_id: str) -> Solution | None:
+        # Configuration commits already hold this reentrant session lock across
+        # the Solution tree, metadata and SQL publication. Keep readers on the
+        # same boundary without adding another lock or reversing lock order.
+        return self.run_session_skill_mutation(
+            session_id, lambda: self._read_session_solution(session_id)
+        )
+
+    def _read_session_solution(self, session_id: str) -> Solution | None:
+        # Each Python worker has its own cache. A committed configuration
+        # revision and publication generation invalidate it, including rollbacks.
+        revision_path = self._session_manager.resource_meta_dir(session_id) / "session-configuration.json"
+        revision = None
+        if revision_path.is_file():
+            metadata = json.loads(revision_path.read_text(encoding="utf-8"))
+            revision = (metadata.get("revision"), metadata.get("publication_generation", 0))
+        revisions = self.__dict__.setdefault("_session_solution_revisions", {})
+        if revisions.get(session_id) != revision:
+            self._session_local_solutions.pop(session_id, None)
+            self._skill_registry.invalidate_session_skills(
+                self._session_manager.sandbox_skill_root(session_id)
+            )
+            revisions[session_id] = revision
         local = self._session_local_solutions.get(session_id)
         if local is not None:
             return local

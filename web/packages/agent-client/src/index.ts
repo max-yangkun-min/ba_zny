@@ -71,6 +71,8 @@ export type {
   AppCliAttachment,
   AppCliDefinition,
   CreateSessionRequest,
+  UpdateSessionConfigurationRequest,
+  SessionConfiguration,
   McpSourceConfig,
   FileEntry,
   PaginatedSessionsResult,

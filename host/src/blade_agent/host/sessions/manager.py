@@ -637,6 +637,14 @@ class SessionManager:
             include_credentials=include_credentials,
         )
 
+    def read_mcp_sources_snapshot(self, session_id: str) -> list[dict[str, Any]]:
+        meta_dir = self.resource_meta_dir(session_id)
+        with private_file_lock(meta_dir.parent, "mcp-lifecycle.lock"):
+            if self._index.get(session_id) is None:
+                raise KeyError(session_id)
+            with private_file_lock(meta_dir, "configuration.lock"):
+                return self.read_mcp_sources(session_id, include_credentials=True)
+
     def read_chat_runtime(self, session_id: str, request_id: str) -> tuple[list[dict[str, Any]], bool, ChannelContext | None]:
         meta_dir = self.resource_meta_dir(session_id)
         if not meta_dir.exists():
@@ -652,7 +660,8 @@ class SessionManager:
         with private_file_lock(meta_dir.parent, "mcp-lifecycle.lock"):
             if self._index.get(session_id) is None:
                 raise KeyError(session_id)
-            replace_credential(meta_dir, meta_dir, source_id, token)
+            with private_file_lock(meta_dir, "configuration.lock"):
+                replace_credential(meta_dir, meta_dir, source_id, token)
 
     def save_mcp_sources(self, session_id: str, sources: list[dict[str, Any]]) -> None:
         meta_dir = self.resource_meta_dir(session_id)
@@ -661,12 +670,18 @@ class SessionManager:
     def save_mcp_catalog(self, session_id: str, catalog: dict[str, dict[str, Any]]) -> None:
         write_private_json(self.resource_meta_dir(session_id) / "mcp-tool-catalog.json", catalog)
 
-    def replace_mcp_catalog(self, session_id: str, catalog: dict[str, dict[str, Any]]) -> None:
+    def replace_mcp_catalog(
+        self, session_id: str, catalog: dict[str, dict[str, Any]],
+        *, expected_sources: list[dict[str, Any]],
+    ) -> None:
         """Swap in a rediscovered tool catalog; the next run loads it."""
         with private_file_lock(self.resource_meta_dir(session_id).parent, "mcp-lifecycle.lock"):
             if self._index.get(session_id) is None:
                 raise KeyError(session_id)
-            self.save_mcp_catalog(session_id, catalog)
+            with private_file_lock(self.resource_meta_dir(session_id), "configuration.lock"):
+                if self.read_mcp_sources(session_id, include_credentials=True) != expected_sources:
+                    raise ValueError("MCP 来源或凭据已变化，请重新刷新")
+                self.save_mcp_catalog(session_id, catalog)
 
     def read_mcp_catalog(self, session_id: str) -> dict[str, dict[str, Any]]:
         path = self.resource_meta_dir(session_id) / "mcp-tool-catalog.json"
@@ -1182,6 +1197,11 @@ class SessionManager:
         header_model = header.get("model")
         model = index_model or header_model
         enable_thinking = header.get("enable_thinking")
+        configuration_path = self.resource_meta_dir(session_id) / "session-configuration.json"
+        if configuration_path.is_file():
+            configuration = json.loads(configuration_path.read_text(encoding="utf-8"))
+            if "enable_thinking" in configuration:
+                enable_thinking = configuration["enable_thinking"]
         return SessionConfig(
             model=(
                 str(model) if model not in (None, "") else (self._default_model or None)

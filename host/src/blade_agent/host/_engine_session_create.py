@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import shutil
 import tempfile
 import uuid
 from collections.abc import Callable
+from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +17,7 @@ from sqlalchemy.exc import IntegrityError
 
 from ._engine_helpers import (
     short_session_id,
+    read_session_solution_managed_skills,
     write_session_skill_sources_manifest,
 )
 from .sessions import ModeId
@@ -30,12 +33,14 @@ from .solutions import (
     Solution,
     SolutionRef,
     copy_session_skill_snapshot,
+    remove_session_managed_skills,
     session_solution_managed_skill_paths,
     run as run_solution_init,
     session_solution_identity_to_dict,
     materialize_solution_skills,
     validate_session_solution_skills,
 )
+from .solutions.session_input import _validate_solution_identity
 
 _SESSION_ID_CREATE_RETRIES = 5
 _SANDBOX_VERSION_UNSET = object()
@@ -475,24 +480,74 @@ class EngineSessionCreateMixin:
         solution_identity: SessionSolutionIdentity,
         biz_role_id: str | None,
         registry_token: str | None = None,
+        preserve_user_skills: bool = False,
+        commit_configuration: Callable[[Solution, str], None] | None = None,
+        publication_context: Callable[[], AbstractContextManager[Any]] | None = None,
+    ) -> None:
+        """Replace under the same boundary as configuration and Solution reads."""
+        from .sessions.mcp_sources import private_file_lock, write_private_json
+
+        def replace() -> None:
+            self._replace_session_solution_snapshot(
+                session_id, solution, solution_identity=solution_identity,
+                biz_role_id=biz_role_id, registry_token=registry_token,
+                preserve_user_skills=preserve_user_skills,
+                commit_configuration=commit_configuration,
+                publication_context=publication_context,
+            )
+
+        def publish() -> None:
+            if commit_configuration is not None:
+                # The configuration callback owns its full publication boundary.
+                replace()
+                return
+            if self._session_manager.index.get(session_id) is None:
+                raise ValueError(f"找不到会话 {session_id!r}")
+            root = self._session_manager.resource_meta_dir(session_id)
+            with private_file_lock(root, "configuration.lock"):
+                path = root / "session-configuration.json"
+                metadata = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+                generation = metadata.get("publication_generation", 0) + 1
+                write_private_json(path, {**metadata, "publication_generation": generation})
+                try:
+                    replace()
+                finally:
+                    # A standalone reset changes actual fields without claiming
+                    # a configuration version. Invalidate caches and preparations.
+                    write_private_json(path, {**metadata, "publication_generation": generation + 1})
+
+        self.run_session_skill_mutation(session_id, publish)
+
+    def _replace_session_solution_snapshot(
+        self,
+        session_id: str,
+        solution: Solution,
+        *,
+        solution_identity: SessionSolutionIdentity,
+        biz_role_id: str | None,
+        registry_token: str | None = None,
+        preserve_user_skills: bool = False,
+        commit_configuration: Callable[[Solution, str], None] | None = None,
+        publication_context: Callable[[], AbstractContextManager[Any]] | None = None,
     ) -> None:
         """Atomically replace one session's durable Solution and Skill snapshot."""
         if self._session_manager.index.get(session_id) is None:
             raise ValueError(f"找不到会话 {session_id!r}")
-        validated_package = CreateWithSolutionPackage(
-            solution=solution,
-            solution_identity=solution_identity,
-        )
-        solution = validated_package.solution
+        _validate_solution_identity(solution, solution_identity)
         resolved_biz_role_id = self._resolve_solution_biz_role(
             solution,
             biz_role_id,
         )
 
+        is_builtin = isinstance(solution_identity.source_ref, BuiltinSolutionRef)
         solution_target = (
             self._session_manager.blade_meta_dir(session_id) / "session-solution"
         )
         skill_target = self._session_manager.sandbox_skill_root(session_id)
+        if preserve_user_skills and (
+            skill_target.is_symlink() or (skill_target / ".sources.json").is_symlink()
+        ):
+            raise ValueError("会话技能目录或来源清单不能是符号链接")
         solution_target.parent.mkdir(parents=True, exist_ok=True)
         skill_target.parent.mkdir(parents=True, exist_ok=True)
         staged_solution = Path(
@@ -516,6 +571,7 @@ class EngineSessionCreateMixin:
             self._session_manager.blade_meta_dir(session_id) / "session-setup.json"
         )
         previous_setup = setup_path.read_bytes() if setup_path.is_file() else None
+        publication_stack = contextlib.ExitStack()
         solution_replaced = False
         skills_replaced = False
 
@@ -533,7 +589,30 @@ class EngineSessionCreateMixin:
                 solution_ref=solution_identity.source_ref,
                 validate_imported_skills=False,
             )
-            write_session_skill_sources_manifest(staged_skills)
+            if preserve_user_skills and skill_target.exists():
+                shutil.copytree(skill_target, staged_skills, dirs_exist_ok=True, symlinks=True)
+                old_managed = read_session_solution_managed_skills(skill_target)
+                manifest_path = skill_target / ".sources.json"
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
+                if "solution_managed_skills" not in manifest:
+                    # Pre-upgrade snapshots recorded only the basic manifest.
+                    # The bound Solution defines ownership; stage the new manifest
+                    # without modifying the old tree until publication succeeds.
+                    old_info = self._session_manager.index.get(session_id)
+                    old_solution = self.get_session_solution(session_id)
+                    if old_info is None or old_solution is None:
+                        raise ValueError("无法从会话方案确定旧技能的管理路径")
+                    old_managed = set(session_solution_managed_skill_paths(
+                        old_solution, old_info.biz_role_id
+                    ))
+                remove_session_managed_skills(staged_skills, old_managed)
+                for relative in session_solution_managed_skill_paths(staged_solution_model, resolved_biz_role_id):
+                    candidate = staged_skills / relative
+                    parts = Path(relative).parts
+                    if any(staged_skills.joinpath(*parts[:index]).is_symlink() for index in range(1, len(parts))):
+                        raise ValueError(f"新方案技能路径包含用户符号链接：{relative}")
+                    if candidate.exists() or candidate.is_symlink():
+                        raise ValueError(f"新方案技能与用户已有技能冲突：{relative}")
             materialize_solution_skills(
                 target_root=staged_skills,
                 solution=staged_solution_model,
@@ -546,17 +625,36 @@ class EngineSessionCreateMixin:
                 solution=staged_solution_model,
                 biz_role_id=resolved_biz_role_id,
             )
+            write_session_skill_sources_manifest(
+                staged_skills,
+                solution_managed_skills=list(session_solution_managed_skill_paths(
+                    staged_solution_model, resolved_biz_role_id
+                )),
+                builtin_solution_generation=(
+                    builtin_solution_skill_generation(solution, resolved_biz_role_id)
+                    if is_builtin else None
+                ),
+            )
 
+            if publication_context is not None:
+                publication_stack.enter_context(publication_context())
+            else:
+                from .sessions.mcp_sources import private_file_lock
+
+                publication_stack.enter_context(
+                    private_file_lock(solution_target.parent, "configuration.lock")
+                )
             if solution_target.exists():
                 solution_target.rename(solution_backup)
-            staged_solution.rename(solution_target)
+            if not is_builtin:
+                staged_solution.rename(solution_target)
             solution_replaced = True
             if skill_target.exists():
                 skill_target.rename(skill_backup)
             staged_skills.rename(skill_target)
             skills_replaced = True
 
-            durable_solution = self._solution_registry.load_snapshot(
+            durable_solution = solution if is_builtin else self._solution_registry.load_snapshot(
                 solution_identity.solution_id,
                 solution_target,
                 skill_registry=self._skill_registry,
@@ -569,11 +667,14 @@ class EngineSessionCreateMixin:
                 solution_identity,
                 resolved_biz_role_id,
             )
-            self._session_manager.index.update_solution_binding(
-                session_id,
-                solution_identity=solution_identity,
-                biz_role_id=resolved_biz_role_id,
-            )
+            if commit_configuration is not None:
+                commit_configuration(durable_solution, resolved_biz_role_id)
+            else:
+                self._session_manager.index.update_solution_binding(
+                    session_id,
+                    solution_identity=solution_identity,
+                    biz_role_id=resolved_biz_role_id,
+                )
         except Exception:
             for target, backup, replaced in (
                 (skill_target, skill_backup, skills_replaced),
@@ -592,10 +693,14 @@ class EngineSessionCreateMixin:
                 setup_path.write_bytes(previous_setup)
             raise
         finally:
+            publication_stack.close()
             shutil.rmtree(staged_solution, ignore_errors=True)
             shutil.rmtree(staged_skills, ignore_errors=True)
 
-        self._session_local_solutions[session_id] = durable_solution
+        if is_builtin:
+            self._session_local_solutions.pop(session_id, None)
+        else:
+            self._session_local_solutions[session_id] = durable_solution
         with contextlib.suppress(Exception):
             self._skill_registry.invalidate_session_skills(skill_target)
         shutil.rmtree(solution_backup, ignore_errors=True)

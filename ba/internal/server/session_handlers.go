@@ -8,7 +8,6 @@ package server
 // GET traffic here.
 
 import (
-	"bufio"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -470,10 +469,13 @@ func (h *SessionHandler) serveList(w http.ResponseWriter, r *http.Request) {
 
 	payload := make([]map[string]any, 0, len(items))
 	for index, item := range items {
-		itemPayload, payloadErr := h.sessionPayload(ctx, item, userID, false)
+		itemPayload, payloadErr := h.listSessionPayload(ctx, item.ID, userID)
 		if payloadErr != nil {
 			writeReaderError(w, r, item.ID, payloadErr)
 			return
+		}
+		if itemPayload == nil {
+			continue
 		}
 		if search != "" {
 			itemPayload["match"] = matches[index]
@@ -487,6 +489,15 @@ func (h *SessionHandler) serveList(w http.ResponseWriter, r *http.Request) {
 	writeSessionJSON(w, http.StatusOK, response)
 }
 
+func (h *SessionHandler) listSessionPayload(ctx context.Context, id, userID string) (map[string]any, error) {
+	session, unlock, err := h.reader.GetConfigurationSnapshot(ctx, h.workspace, id)
+	if err != nil || session == nil {
+		return nil, err
+	}
+	defer unlock()
+	return h.sessionPayload(ctx, *session, userID, false)
+}
+
 func (h *SessionHandler) serveDetail(w http.ResponseWriter, r *http.Request, id string) {
 	userID, status, detail, authHeaders := h.authenticate(r)
 	if status != 0 {
@@ -495,7 +506,10 @@ func (h *SessionHandler) serveDetail(w http.ResponseWriter, r *http.Request, id 
 		return
 	}
 	ctx := r.Context()
-	session, err := h.reader.Get(ctx, id)
+	session, unlock, err := h.reader.GetConfigurationSnapshot(ctx, h.workspace, id)
+	if unlock != nil {
+		defer unlock()
+	}
 	if err != nil {
 		writeReaderError(w, r, id, err)
 		return
@@ -659,38 +673,7 @@ func (h *SessionHandler) addDetailMetadata(ctx context.Context, payload map[stri
 }
 
 func (h *SessionHandler) readEnableThinking(sessionID string) any {
-	entry := h.readSessionHeader(sessionID)
-	if entry == nil {
-		return nil
-	}
-	value, ok := entry["enable_thinking"]
-	if !ok {
-		return nil
-	}
-	if b, ok := value.(bool); ok {
-		return b
-	}
-	return nil
-}
-
-func (h *SessionHandler) readSessionHeader(sessionID string) map[string]any {
-	f, err := h.openMetadataFile(sessionID, filepath.Join(".blade", "history", "session.jsonl"))
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
-	scanner := bufio.NewScanner(io.LimitReader(f, 2*1024*1024))
-	scanner.Buffer(make([]byte, 4096), 2*1024*1024)
-	for scanner.Scan() {
-		var value map[string]any
-		if json.Unmarshal(scanner.Bytes(), &value) != nil {
-			continue
-		}
-		if value["kind"] == "session_header" {
-			return value
-		}
-	}
-	return nil
+	return sessions.ReadEnableThinking(h.workspace, sessionID)
 }
 
 // openMetadataFile opens a session-owned metadata file relative to a pinned

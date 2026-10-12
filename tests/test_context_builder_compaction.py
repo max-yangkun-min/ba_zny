@@ -391,3 +391,16 @@ def test_complete_replacement_context_removes_old_model_text() -> None:
     messages = ContextBuilder._entries_to_messages(entries)
     assert [message["content"] for message in messages] == ["new question", "selected document unavailable"]
     assert entries[0]["message"]["content"] == "old private document"
+
+
+def test_role_removal_preserves_model_message_prefix() -> None:
+    source = {"kind": "agent-instructions", "key": "solution"}
+    entries = [
+        {"kind": "context", "source": source, "message": {"role": "user", "content": "OLD_ROLE_RULE"}},
+        {"kind": "message", "message": {"role": "user", "content": "business facts"}},
+        {"kind": "context", "source": source, "data": {"action": "removed"}, "message": {"role": "user", "content": "This context has been removed"}},
+    ]
+    messages = ContextBuilder._entries_to_messages(entries)
+    assert messages[:2] == ContextBuilder._entries_to_messages(entries[:2])
+    assert messages[-1]["content"] == "This context has been removed"
+    assert entries[0]["message"]["content"] == "OLD_ROLE_RULE"

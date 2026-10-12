@@ -698,9 +698,8 @@ async def _resolve_session_solution_input(
         return _ResolvedSessionSolution(session_input, role_id)
 
     if body.session_solution_asset_id:
-        solution = engine.session_asset_store.load_solution(
-            user_id,
-            body.session_solution_asset_id,
+        solution = await asyncio.to_thread(
+            engine.session_asset_store.load_solution, user_id, body.session_solution_asset_id
         )
         role_id = _validate_snapshot_solution_role(solution, requested_role_id)
         return _ResolvedSessionSolution(
@@ -736,7 +735,8 @@ async def _resolve_session_solution_input(
         solution if callable(resolve_latest) and not should_resolve_in_engine else None
     )
     try:
-        role_id = _validate_formal_solution_role(
+        role_id = await asyncio.to_thread(
+            _validate_formal_solution_role,
             engine,
             user_id,
             solution,
@@ -1309,18 +1309,23 @@ async def refresh_session(
         session = _get_session_or_404(engine, session_id)
         if session.user_id != user_id:
             raise HTTPException(403, "Access denied")
-        return engine.session_manager.read_mcp_sources(session_id, include_credentials=True)
+        return engine.session_manager.read_mcp_sources_snapshot(session_id)
 
-    sources = await asyncio.to_thread(read_sources)
+    try:
+        sources = await asyncio.to_thread(read_sources)
+    except KeyError:
+        raise HTTPException(404, "Session not found") from None
     if sources:
         try:
             catalog = await discover_session_mcp_catalog(sources)
         except ValueError as exc:
             raise HTTPException(502, str(exc)) from exc
         try:
-            await asyncio.to_thread(engine.session_manager.replace_mcp_catalog, session_id, catalog)
+            await asyncio.to_thread(engine.session_manager.replace_mcp_catalog, session_id, catalog, expected_sources=sources)
         except KeyError:
             raise HTTPException(404, "Session not found") from None
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
     # Source resync is retired. Refresh discovery without mutating the snapshot.
     skill_root = engine.session_manager.sandbox_skill_root(session_id)
     engine.skill_registry.invalidate_session_skills(skill_root)

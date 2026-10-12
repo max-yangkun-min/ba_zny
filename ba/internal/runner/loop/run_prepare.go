@@ -50,6 +50,10 @@ func (r *runState) prepareSpec() (bool, error) {
 	if e.Server == nil || e.Model == nil || e.NewTools == nil {
 		return true, errors.New("runner dependencies are incomplete")
 	}
+	r.configurationStamp, err = sessions.ReadConfigurationStamp(e.Workspace, r.lookup.SessionID)
+	if err != nil {
+		return true, &PreclaimError{Err: err}
+	}
 	r.resuming = r.claim.Request.Kind == "resume"
 	if r.resuming {
 		frozen, boundary, readErr := runner.ReadResume(e.Workspace, r.claim)
@@ -153,6 +157,15 @@ func (r *runState) admit() error {
 	var err error
 	// Only ciphertext is transported; runtimeEnv and refreshed credentials stay in memory.
 	r.handle, err = e.Redis.StartClaim(r.ctx, e.Workspace, e.RunnerID, e.UserLimit, r.claim, r.spec.Raw, func(prepareCtx context.Context, lockedEntries []sessions.Entry) error {
+		if !r.resuming {
+			stamp, readErr := sessions.ReadConfigurationStamp(e.Workspace, r.lookup.SessionID)
+			if readErr != nil {
+				return &PreclaimError{Err: readErr}
+			}
+			if stamp != r.configurationStamp {
+				return &PreclaimError{Err: errors.New("session configuration changed during preparation")}
+			}
+		}
 		if r.claim.Request.Input != nil && r.claim.Request.Input.BranchTip != "" && !slices.ContainsFunc(lockedEntries, func(entry sessions.Entry) bool { return entry.ID == r.claim.Request.Input.BranchTip }) {
 			// Preserve R2's visible invalid-branch run_start/run_end pair, but
 			// do not prepare execution for a tip already removed by Drain.

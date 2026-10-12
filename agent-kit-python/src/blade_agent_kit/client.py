@@ -29,6 +29,7 @@ from .models import (
 from .payloads import (
     ChatSendPayload,
     CreateSessionPayload,
+    UpdateSessionConfigurationPayload,
     SessionSkillFilePayload,
     SessionSkillUploadPayload,
 )
@@ -149,6 +150,20 @@ class BladeAgentClient:
         if not isinstance(payload, dict):
             raise TypeError(f"unexpected session response: {type(payload).__name__}")
         return Session.from_payload(payload)
+
+    async def get_session_configuration(self, session_id: str) -> dict[str, Any]:
+        payload = await self._rest.get_json(f"/api/sessions/{session_id}/configuration")
+        if not isinstance(payload, dict):
+            raise TypeError("unexpected session configuration response")
+        return payload
+
+    async def update_session_configuration(
+        self, session_id: str, payload: UpdateSessionConfigurationPayload,
+    ) -> dict[str, Any]:
+        result = await self._rest.patch_json(f"/api/sessions/{session_id}/configuration", json=dict(payload))
+        if not isinstance(result, dict):
+            raise TypeError("unexpected session configuration response")
+        return result
 
     async def get_history(self, session_id: str) -> SessionHistory:
         payload = await self._rest.get_json(f"/api/sessions/{session_id}/history")

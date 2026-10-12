@@ -22,6 +22,9 @@ async def session_maintenance(payload: dict[str, Any], request: Request) -> dict
         raise HTTPException(422, "Invalid session")
     operation = payload.get("operation")
     try:
+        if operation == "configuration":
+            from .routes.session_configuration import upgrade_configuration_owned
+            return {"result": await upgrade_configuration_owned(engine, payload)}
         if operation == "snapshot":
             from blade_agent.host.orchestrator.chat_checkpoints import maybe_snapshot_skill_files
             session = await asyncio.to_thread(engine.get_session, sid)

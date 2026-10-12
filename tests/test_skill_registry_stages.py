@@ -396,7 +396,7 @@ async def test_refresh_invalidates_catalog_without_rewriting_snapshot(tmp_path):
         get_session_skills=lambda path: [SimpleNamespace(skill_id="org/demo")],
     )
     manager = SimpleNamespace(
-        read_mcp_sources=lambda *args, **kwargs: [],
+        read_mcp_sources_snapshot=lambda session_id: [],
         sandbox_skill_root=lambda session_id: root,
     )
     engine = SimpleNamespace(session_manager=manager, skill_registry=registry)

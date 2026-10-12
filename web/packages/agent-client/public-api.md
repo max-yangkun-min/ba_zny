@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 104 个公开声明。
+共 106 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -758,6 +758,15 @@ memoryEnabled: boolean | undefined
 model: string | undefined
 ```
 
+## `SessionConfiguration` (interface)
+
+```ts
+configuration: { solution_identity: Record<string, unknown> | null; solution_version: string | null; biz_role_id: string | null; biz_role_version: string | null; model: string | null; enable_thinking: boolean | null; memory_enabled: boolean; env: Record<string, string>; disable_tools: string[]; mcp_sources: Omit<McpSourceConfig, "bearer_token">[]; skip_confirmations: boolean; compaction_ratio: number | null; }
+revision: number
+session_id: string
+version: string | null
+```
+
 ## `SessionDefinition` (interface)
 
 ```ts
@@ -900,6 +909,7 @@ getMcpAppContext: (sessionId: string, sourceId: string, init?: RequestInit) => P
 getReplayPreview: (sessionId: string) => Promise<ReplayPreview>
 getSession: (sessionId: string, init?: RequestInit) => Promise<SessionDetail>
 getSessionCheckpoints: (sessionId: string, init?: RequestInit) => Promise<{ nodes: CheckpointNode[]; leaf_id: string | null; }>
+getSessionConfiguration: (sessionId: string, init?: RequestInit) => Promise<SessionConfiguration>
 getSessionContextStats: (sessionId: string, init?: RequestInit) => Promise<SessionContextStats>
 getSessionHistory: (sessionId: string, init?: RequestInit) => Promise<SessionHistory>
 getSessionPluginConfig: (sessionId: string, name: string, init?: RequestInit, scope?: "personal" | "global") => Promise<{ plugin: string; config: SessionPluginConfigState; can_configure_global?: boolean; host?: SessionPluginHostState | null; }>
@@ -940,6 +950,7 @@ tokenizePrompt: (prompt: string, model?: string) => Promise<TokenizeResult>
 updateMcpAppContext: (sessionId: string, sourceId: string, body: McpAppContextUpdate, init?: RequestInit) => Promise<{ status: "accepted"; revision: string; }>
 updateReplaySession: (sessionId: string, payload: { speed?: ReplaySpeed; status?: "autonomous"; }) => Promise<{ replay_state: SessionInfo["replay_state"]; }>
 updateSession: (sessionId: string, payload: { intent?: string; chat_group_id?: string | null; }) => Promise<SessionDetail>
+updateSessionConfiguration: (sessionId: string, request: UpdateSessionConfigurationRequest) => Promise<SessionConfiguration>
 updateSessionMemory: (sessionId: string, memoryEnabled: boolean) => Promise<{ memory_enabled: boolean; }>
 updateSessionPluginConfig: (sessionId: string, name: string, update: SessionPluginConfigUpdate, init?: RequestInit, scope?: "personal" | "global") => Promise<{ plugin: string; config: SessionPluginConfigState; }>
 updateSharing: (sessionId: string, shared: boolean) => Promise<{ shared: boolean; }>
@@ -1105,6 +1116,25 @@ due_date: string | null | undefined
 owner_user_id: string | undefined
 status: "done" | "todo" | "doing" | undefined
 title: string | undefined
+```
+
+## `UpdateSessionConfigurationRequest` (interface)
+
+```ts
+biz_role_id: string | undefined
+compaction_ratio: number | null | undefined
+disable_tools: string[] | undefined
+enable_thinking: boolean | null | undefined
+env: Record<string, string> | undefined
+expected_revision: number | undefined
+mcp_sources: McpSourceConfig[] | undefined
+memory_enabled: boolean | undefined
+model: string | undefined
+session_solution_asset_id: string | undefined
+skip_confirmations: boolean | undefined
+solution_id: string | undefined
+solution_ref: PublishedSolutionRef | undefined
+version: string
 ```
 
 ## `UploadFileEntry` (type)

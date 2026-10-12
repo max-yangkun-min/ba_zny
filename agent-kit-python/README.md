@@ -58,6 +58,35 @@ asyncio.run(main())
 
 The complete README entry example is `examples/python/scripts/quickstart.py`.
 
+## 升级已有沙盒会话配置
+
+```python
+current = await client.get_session_configuration(session_id)
+applied = await client.update_session_configuration(session_id, {
+    "version": "pa-2026-10-12",
+    "expected_revision": current["revision"],
+    "session_solution_asset_id": new_solution_asset_id,
+    "biz_role_id": "main",
+    "mcp_sources": [{
+        "id": "personal-assistant",
+        "url": "https://adapter.example.com/mcp",
+        "include_tools": ["send_user_message", "delegate_task"],
+    }],
+    "memory_enabled": True,
+    "skip_confirmations": True,
+})
+```
+
+对应 `GET/PATCH /api/sessions/{id}/configuration`，请求类型为
+`UpdateSessionConfigurationPayload`。省略字段保留，数组和对象整体替换；会话执行中返回
+409，轮次结束后重试。全套配置校验成功后一起生效，下一轮使用新配置，保留历史、摘要、
+用户文件和非方案技能，不重跑初始化。当前版本同一请求重复提交安全，已被后续升级覆盖的版本返回 409，同版本不同请求报
+冲突。查询返回有效配置、升级版本和 revision，不返回凭据。
+配置升级只追加 Context，已有模型消息前缀保持原样；模型或 eager 工具 schema 变化允许缓存失效。
+
+字段、空值、MCP 凭据与支持范围的完整约定见
+[agent-client 配置升级文档](../web/packages/agent-client/README.md#升级已有会话的全套配置)。
+
 For long-running chats, `BladeAgentClient(..., reconnect_grace_seconds=30)` controls
 how long an active subscription waits for Socket.IO reconnection before surfacing a
 disconnect error. It is independent of the REST `timeout` argument.
