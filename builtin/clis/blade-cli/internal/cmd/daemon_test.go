@@ -93,3 +93,26 @@ func TestDaemonListHeadersCoverEveryIdentifyingField(t *testing.T) {
 		t.Fatal("表头与数据行的列宽对不上")
 	}
 }
+
+// 沙盒 runner daemon 不带 --sock，只带 --tcp。命令层必须把这种调用交给
+// daemon.Run 进入 listen 模式，而不是打印帮助后成功退出。
+func TestDaemonCommandAcceptsTCPOnly(t *testing.T) {
+	t.Setenv("BLADE_SANDBOX_DAEMON_TOKEN", "")
+	cmd := newDaemonCmd()
+	cmd.SetArgs([]string{"--tcp", "127.0.0.1:0", "--workspace", t.TempDir(), "--home", t.TempDir()})
+	err := cmd.Execute()
+	// 缺 token 时 daemon.Run 明确报错，说明命令确实进入了 listen 模式；
+	// 若退回 cmd.Help() 这里会是 nil。
+	if err == nil || !strings.Contains(err.Error(), "tcp token is required") {
+		t.Fatalf("tcp-only dispatch did not reach daemon.Run: err=%v", err)
+	}
+}
+
+// 完全没有任何监听参数时仍然只打印帮助，不视为合法启动。
+func TestDaemonCommandWithoutListenChannelPrintsHelp(t *testing.T) {
+	cmd := newDaemonCmd()
+	cmd.SetArgs(nil)
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}

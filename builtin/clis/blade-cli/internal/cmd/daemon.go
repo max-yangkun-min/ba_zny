@@ -28,8 +28,9 @@ func newDaemonCmd() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			// 向后兼容：直接带 --sock 时走 listen 模式
-			if sockPath != "" {
+			// 向后兼容：直接带 --sock 或 --tcp 时走 listen 模式。
+			// 沙盒 runner daemon 只用 TCP，不带 --sock。
+			if sockPath != "" || tcpListen != "" {
 				// The TCP token belongs to the daemon, never to commands or terminals
 				// spawned by it (including paths that inherit the process environment).
 				token := takeSandboxDaemonToken()

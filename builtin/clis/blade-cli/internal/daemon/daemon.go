@@ -199,8 +199,12 @@ type runningExecution struct {
 }
 
 func Run(ctx context.Context, cfg Config) error {
-	if strings.TrimSpace(cfg.SockPath) == "" {
-		return errors.New("sock path is required")
+	// The sandbox runner daemon only needs its TCP execution channel. A unix
+	// socket is optional and only kept for deployments that still enable the
+	// legacy host-side daemon client; binding one on a bind mount produces
+	// files the container cannot remove on Docker Desktop/OrbStack.
+	if strings.TrimSpace(cfg.SockPath) == "" && cfg.TCPListen == "" {
+		return errors.New("no listen channel configured")
 	}
 	if cfg.TCPListen != "" && cfg.Token == "" {
 		return errors.New("tcp token is required")
@@ -231,31 +235,36 @@ func Run(ctx context.Context, cfg Config) error {
 func (s *Server) runWithTCP(ctx context.Context, address, token string) error {
 	defer s.shutdownRuntimes()
 
-	if err := os.MkdirAll(filepath.Dir(s.sockPath), 0o700); err != nil {
-		return fmt.Errorf("mkdir sock dir: %w", err)
-	}
-	if err := os.Chmod(filepath.Dir(s.sockPath), 0o700); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: chmod socket dir %s failed: %v\n", filepath.Dir(s.sockPath), err)
-	}
-	_ = os.Remove(s.sockPath)
-	ln, err := net.Listen("unix", s.sockPath)
-	if err != nil {
-		return fmt.Errorf("listen unix socket: %w", err)
-	}
-	defer func() {
+	var ln net.Listener
+	if s.sockPath != "" {
+		if err := os.MkdirAll(filepath.Dir(s.sockPath), 0o700); err != nil {
+			return fmt.Errorf("mkdir sock dir: %w", err)
+		}
+		if err := os.Chmod(filepath.Dir(s.sockPath), 0o700); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: chmod socket dir %s failed: %v\n", filepath.Dir(s.sockPath), err)
+		}
 		_ = os.Remove(s.sockPath)
-	}()
-	// The daemon runs as root in the sandbox container, while the host backend
-	// connects through the bind-mounted socket as an unprivileged user. The
-	// containing host-owned directory is 0700, so this does not expose the
-	// socket to other host users.
-	if err := os.Chmod(s.sockPath, 0o666); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: chmod socket %s failed: %v\n", s.sockPath, err)
+		unixListener, err := net.Listen("unix", s.sockPath)
+		if err != nil {
+			return fmt.Errorf("listen unix socket: %w", err)
+		}
+		ln = unixListener
+		defer func() {
+			_ = os.Remove(s.sockPath)
+		}()
+		// The daemon runs as root in the sandbox container, while the host backend
+		// connects through the bind-mounted socket as an unprivileged user. The
+		// containing host-owned directory is 0700, so this does not expose the
+		// socket to other host users.
+		if err := os.Chmod(s.sockPath, 0o666); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: chmod socket %s failed: %v\n", s.sockPath, err)
+		}
+		defer func() {
+			_ = ln.Close()
+		}()
 	}
-	defer func() {
-		_ = ln.Close()
-	}()
 	var tcpListener net.Listener
+	var err error
 	if address != "" {
 		if token == "" {
 			return errors.New("tcp token is required")
@@ -280,12 +289,19 @@ func (s *Server) runWithTCP(ctx context.Context, address, token string) error {
 	defer stop()
 	go func() {
 		<-stopCtx.Done()
-		_ = ln.Close()
+		if ln != nil {
+			_ = ln.Close()
+		}
 		if tcpListener != nil {
 			_ = tcpListener.Close()
 		}
 	}()
 
+	if ln == nil {
+		// TCP-only: nothing to accept locally, wait for shutdown.
+		<-stopCtx.Done()
+		return nil
+	}
 	for {
 		conn, err := ln.Accept()
 		if err != nil {

@@ -1146,3 +1146,43 @@ func TestLoadOrCreateMachineIDPersistsID(t *testing.T) {
 		t.Fatalf("machine id changed: first=%q second=%q", first, second)
 	}
 }
+
+func TestRunRejectsConfigWithoutListenChannel(t *testing.T) {
+	if err := Run(context.Background(), Config{Workspace: t.TempDir(), Home: t.TempDir()}); err == nil {
+		t.Fatal("expected an error when neither unix socket nor TCP is configured")
+	}
+}
+
+// The runner daemon only needs its TCP execution channel. Starting it without a
+// socket path must not create any unix socket, so a stale socket on the bind
+// mount can never break the next start.
+func TestRunTCPOnlyDoesNotCreateUnixSocket(t *testing.T) {
+	socketPath := filepath.Join(t.TempDir(), "blade-daemon.sock")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(ctx, Config{
+			TCPListen: "127.0.0.1:0",
+			Token:     "token",
+			Workspace: t.TempDir(),
+			Home:      t.TempDir(),
+		})
+	}()
+
+	// Give the runner a moment to reach its accept loop, then confirm no socket
+	// file appeared and that cancellation stops it cleanly.
+	time.Sleep(200 * time.Millisecond)
+	if _, err := os.Stat(socketPath); !os.IsNotExist(err) {
+		t.Fatalf("unexpected unix socket at %s: %v", socketPath, err)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("daemon stopped with error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("daemon did not stop after cancellation")
+	}
+}

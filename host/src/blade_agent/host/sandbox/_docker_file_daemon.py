@@ -556,6 +556,12 @@ class DockerFileDaemonMixin:
         runner_daemon = self._daemon_token_resolver is not None and (
             (getattr(container, "labels", None) or {}).get("blade.sandbox_type", "default") == "default"
         )
+        # The runner daemon only needs its TCP execution channel. Bind a unix
+        # socket only when the legacy host-side daemon client is enabled; on a
+        # bind mount that socket cannot be removed by the container on Docker
+        # Desktop/OrbStack, and a stale one breaks the next start.
+        unix_socket = (not runner_daemon) or self._config.daemon_enabled
+        sock_option = f"--sock {shell_quote(sock_path)} " if unix_socket else ""
         if runner_daemon:
             token = await sandbox_support_to_thread(self._daemon_token_resolver, container_id)
             environment = {"BLADE_SANDBOX_DAEMON_TOKEN": token}
@@ -587,9 +593,9 @@ class DockerFileDaemonMixin:
             "if [ -n \"$old_pid\" ] && kill -0 \"$old_pid\" 2>/dev/null; then "
             f"{live_pid_action}"
             "fi; fi && "
-            f"rm -f {shell_quote(sock_path)} {shell_quote(pid_path)} && "
+            f"rm -f {shell_quote(pid_path)} || true; "
             "(nohup /usr/local/bin/blade daemon "
-            f"--sock {shell_quote(sock_path)} {tcp_option}"
+            f"{sock_option}{tcp_option}"
             f"--workspace {shell_quote(CONTAINER_AGENT_HOME)} "
             f"--home {shell_quote(CONTAINER_AGENT_HOME)} "
             f">{shell_quote(log_path)} 2>&1 </dev/null & "

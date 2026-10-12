@@ -36,6 +36,9 @@ async def test_start_injects_container_token_only_into_daemon_process(tmp_path):
     args = target.exec_run.call_args.kwargs
     assert args["environment"] == {"BLADE_SANDBOX_DAEMON_TOKEN": "token-for-full-container-id"}
     assert "--tcp 0.0.0.0:9225" in args["cmd"][2]
+    # The runner daemon only needs its TCP channel; a unix socket on the bind
+    # mount is a stale, unremovable leftover on Docker Desktop/OrbStack.
+    assert "--sock" not in args["cmd"][2]
     assert "token-for" not in args["cmd"][2]
     target.labels["blade.sandbox_type"] = "skill"
     await provider._start_daemon_process(target)

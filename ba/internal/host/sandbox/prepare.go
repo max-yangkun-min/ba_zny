@@ -125,13 +125,14 @@ func Prepare(ctx context.Context, spec Spec, user, session, workspace string, to
 	}
 	root := quote(spec.DaemonRoot)
 	pid := quote(spec.DaemonRoot + "/blade-daemon.pid")
-	sock := quote(spec.DaemonRoot + "/blade-daemon.sock")
 	log := quote(spec.DaemonRoot + "/blade-daemon.log")
 	command := "set -e; mkdir -p " + root + " /root/.blade /root/.agents && cp /opt/blade/sandbox-meta/AGENTS.md /root/.blade/SANDBOX_DESC.md && " +
 		"(git config --global --includes --get user.name >/dev/null 2>&1 || git config --global user.name " + quote(spec.GitName) + ") && " +
 		"(git config --global --includes --get user.email >/dev/null 2>&1 || git config --global user.email " + quote(spec.GitEmail) + ") && " +
 		"if [ -s " + pid + " ]; then old_pid=$(cat " + pid + "); if kill -0 \"$old_pid\" 2>/dev/null && tr '\\0' ' ' < /proc/\"$old_pid\"/cmdline 2>/dev/null | grep -F '/usr/local/bin/blade daemon ' >/dev/null; then exit 75; fi; fi; " +
-		"rm -f " + sock + " " + pid + "; (nohup /usr/local/bin/blade daemon --sock " + sock + " --tcp 0.0.0.0:9225 --workspace /root --home /root >" + log + " 2>&1 </dev/null & echo $! > " + pid + ")"
+		// The daemon_root lives on a bind mount; clearing a stale pid there must
+		// never abort preparation on its own.
+		"rm -f " + pid + " || true; (nohup /usr/local/bin/blade daemon --tcp 0.0.0.0:9225 --workspace /root --home /root >" + log + " 2>&1 </dev/null & echo $! > " + pid + ")"
 	if err = d.exec(ctx, c.ID, command, []string{"BLADE_SANDBOX_DAEMON_TOKEN=" + auth}); err != nil {
 		return Binding{}, err
 	}
