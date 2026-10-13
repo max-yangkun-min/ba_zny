@@ -1,4 +1,4 @@
 interface:
   display_name: "Blade Agent 发版"
-  short_description: "建议并确认准确 tag 后执行 Blade Agent 发布"
-  default_prompt: "使用 $release 建议准确 tag 并说明理由，取得我的明确确认后再执行 Blade Agent 发版。"
+  short_description: "按真实序列发布 beta，RC 与正式发布确认完整 tag 后执行"
+  default_prompt: "使用 $release 核验真实版本序列与 source SHA；beta 默认递增并直接发布，无需二次确认，RC、正式版和 LTS fix 正式发布先取得我的完整 tag 确认。"

@@ -1,11 +1,11 @@
 ---
 name: release
-description: "按 Blade Agent / Personal Agent 的独立发布规则建议并确认准确 tag，再执行 beta、rc、LTS 正式版和 LTS fix。用户提到发版、发布版本、发布 beta/rc、正式版、hotfix、交付线、LTS、打版本 tag、创建 GitHub Release、决定下一个版本或监控发版结果时必须使用。"
+description: "按 Blade Agent / Personal Agent 的独立发布规则执行发布：beta 默认递增且无需二次确认，RC、LTS 正式版和 LTS fix 正式发布先确认准确 tag。用户提到发版、发布版本、发布 beta/rc、正式版、hotfix、交付线、LTS、打版本 tag、创建 GitHub Release、决定下一个版本或监控发版结果时必须使用。"
 ---
 
 # Blade Agent / Personal Agent 发版
 
-本 Skill 是项目分支与发版规则的唯一完整来源。收到发版请求时必须完整阅读，并先取得用户对完整 tag 的明确确认。
+本 Skill 是项目分支与发版规则的唯一完整来源。收到发版请求时必须完整阅读。只有用户明确要求实际发布时才创建 Release/tag 或触发发布 workflow；版本讨论、tag 核对和结果监控不构成发布授权。beta 默认按真实序列递增并直接执行，无需用户二次确认；RC、正式版和 LTS fix 正式发布仍须先取得用户对完整 tag 的明确确认。
 
 ## 产品与发布隔离
 
@@ -22,9 +22,9 @@ PA 发布从完整 source SHA 构建 PA 和同提交的 workspace agent-client�
 
 PA 开发镜像手动触发 `personal-agent-image-release.yml`，输入普通分支和 amd64/arm64/both（默认 amd64）；标签为 `dev-<分支 slug>-<短 SHA>`。prepare 固定 SHA，全部架构都按同一 SHA 构建。正式 Release 固定双架构，两类入口均推送 `ghcr.io/blade-hq/personal-agent` 和 `registry.cn-beijing.aliyuncs.com/bladeai/personal-agent`，合并为无架构后缀的部署 tag，不提供 latest/stable/beta 浮动标签。
 
-执行 PA 发布也须先读取真实 tags/releases，确认独立序列、完整 tag 与完整 source SHA；准确 tag 确认规则沿用本 Skill（“下一个 beta”的例外只在产品和目标序列唯一时适用）。Git tag 只能通过 GitHub Release/Pre-release 创建，禁止手动 push；已发布 tag 不覆盖、不复用。PA 确认格式使用 `pa-v…`，产物仅列 PA GHCR/ACR，npm dist-tag 填“不发布 SDK”。创建 Release 时指定完整 SHA，并使用 `--latest=false`，避免 PA 抢占仓库 BA 的 Latest Release 标记。正式说明记录 source SHA、镜像、BA API 前提、数据/配置保留及恢复步骤。
+执行 PA 发布也须先读取真实 tags/releases，确认独立序列、完整 tag 与完整 source SHA；准确 tag 的执行与确认规则沿用本 Skill，beta 直接执行只在产品和目标序列唯一时适用。Git tag 只能通过 GitHub Release/Pre-release 创建，禁止手动 push；已发布 tag 不覆盖、不复用。PA 确认格式使用 `pa-v…`，产物仅列 PA GHCR/ACR，npm dist-tag 填“不发布 SDK”。创建 Release 时指定完整 SHA，并使用 `--latest=false`，避免 PA 抢占仓库 BA 的 Latest Release 标记。正式说明记录 source SHA、镜像、BA API 前提、数据/配置保留及恢复步骤。
 
-PA 发布命令：`gh release create <确认的 pa-v 完整 tag> --target <40 位 SHA> --latest=false`，beta/rc 加 `--prerelease`；正式版本使用中文说明文件，预发布可用 `--generate-notes`。监控 `personal-agent-image-release.yml` 对应 run，核验两仓库镜像及架构、source revision；失败后修复并建议新 PA tag，不覆盖已发布产物。完整 tag 的授权规则适用于实际发布，修改发布流水线或文档不等于发版请求。
+PA 发布命令：`gh release create <校验后的 pa-v 完整 tag> --target <40 位 SHA> --latest=false`，beta/rc 加 `--prerelease`；正式版本使用中文说明文件，预发布可用 `--generate-notes`。监控 `personal-agent-image-release.yml` 对应 run，核验两仓库镜像及架构、source revision；失败后修复并建议新 PA tag，不覆盖已发布产物。完整 tag 的授权规则适用于实际发布，修改发布流水线或文档不等于发版请求。
 
 ## 三条线
 
@@ -147,8 +147,8 @@ gh run list --workflow app-image-release.yml --limit 50 \
 
 确定发布类型、建议的完整 tag、完整 source SHA 和产物范围：
 
-- 用户给出合法的完整 tag 时，将它作为建议 tag；仍须说明校验理由并要求用户确认。
-- 用户说「发送下一个 beta 版本」时，读取真实已发布 tag，直接在当前目标序列的最大 `beta.N` 后递增 1 并执行，不再要求重复确认完整 beta tag。若目标序列、source SHA 或分支不唯一，或会影响正式版/交付线，才暂停请求确认。
+- 用户明确要求发布并给出合法的完整 beta tag 时，校验序列、source SHA 和发布分支后直接执行，无需二次确认；其他发布类型将完整 tag 作为建议，说明校验理由并要求用户确认。
+- 用户要求发布 beta（如「发 beta 版本」「发送下一个 beta 版本」）且未指定完整 tag 时，读取真实已发布 tag，直接在当前目标序列的最大 `beta.N` 后递增 1 并执行，无需用户二次确认。目标序列、source SHA 或分支不唯一时先澄清，不擅自切换版本主体或发布类型。
 - LTS 首发建议使用最后一个 rc 的同一 source SHA，并去掉 `-rc.N`。
 - LTS fix 建议从用户指定的受支持 `release/vYYMM` 分支最新正式版递增 patch，target 用该分支。
 - 用户已指出误发的 Release、tag 或 workflow 结果时，排除它，不得作为建议基准。
@@ -156,7 +156,7 @@ gh run list --workflow app-image-release.yml --limit 50 \
 
 目标交付线、有效预发布序列、source SHA、发布分支或历史结果不唯一时，不得自行执行。应优先给出一个建议 tag，明确说明采用的假设和其他合理选择；信息不足以形成合法完整 tag 时，说明缺少什么并要求用户直接给出完整 tag。
 
-统一使用以下确认格式：
+beta 执行前说明完整 tag、序列依据、source SHA、发布分支和产物，不等待二次确认。需要用户确认的其他发布类型使用以下格式：
 
 ```text
 建议 tag：vYYMM.MINOR.PATCH[-beta.N|-rc.N]
@@ -169,9 +169,9 @@ npm dist-tag：<beta、next、latest 或 maintenance>
 请明确回复要发布的完整 tag；可以直接回复上述建议 tag，或给出另一个完整 tag。
 ```
 
-除“发送下一个 beta 版本”这一明确递增路径外，即使建议结果唯一或用户最初已经指定 tag，也必须等待用户再次明确回复完整 tag。确认前停止，不得创建 Release、Pre-release 或 tag，也不得触发发布 workflow。
+RC、正式版和 LTS fix 正式发布即使建议结果唯一或用户最初已经指定 tag，也必须等待用户再次明确回复完整 tag。确认前停止，不得创建 Release、Pre-release 或 tag，也不得触发发布 workflow。beta 不适用这项二次确认要求。
 
-用户确认后，重新校验完整 tag、发布类型、source SHA 和上述永久规则。不一致时说明原因并重新建议，不执行远端操作。
+执行前（需要确认的发布类型在用户确认后），重新校验完整 tag、发布类型、source SHA 和上述永久规则。不一致时说明原因并重新建议，不执行远端操作。
 
 ## 执行发布
 
@@ -248,4 +248,4 @@ gh run view <run-id> --log-failed
 
 成功后报告版本和 source SHA、GHCR/ACR 镜像、JavaScript/Python SDK、npm dist-tag 实际归属、GitHub Release/Pre-release 和 workflow 结果。
 
-失败时分析日志。tag 或产物一旦发布，禁止覆盖或复用；修复后建议一个新 tag，并再次取得用户对完整 tag 的明确确认。
+失败时分析日志。tag 或产物一旦发布，禁止覆盖或复用；修复后使用新 tag，按上述发布类型的执行与确认规则处理，不覆盖已发布产物。
