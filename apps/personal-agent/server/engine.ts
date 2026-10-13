@@ -1,5 +1,5 @@
 import type { AgentSession, PreparedSend } from '@blade-hq/agent-client';
-import { getTextContent } from '@blade-hq/agent-client';
+import { conversationTools } from './tools.js';
 import { BladeRuntime } from './blade.js';
 import { Store, type ConversationRow, type CommandRow } from './store.js';
 import { describeActivity } from './activity.js';
@@ -43,17 +43,14 @@ export class Engine {
   private closed = false;
   private syncTimers = new Map<string, NodeJS.Timeout>();
   constructor(readonly store: Store, config: Config) {
-    this.blade = new BladeRuntime(store, config, (c, s) => this.observe(c, s));
+    this.blade = new BladeRuntime(store, config, (c, s) => this.observe(c, s), c => conversationTools(this, c));
     this.delegation = new NaiveDelegation(store, () => this.wake());
-    // An interrupted acknowledgement is reconciled against BA history/queue, never blindly resent.
-    store.run("UPDATE commands SET status='uncertain' WHERE status='sending'");
   }
   start() { this.timer = setInterval(() => this.wake(), 3000); this.wake(); }
   wake() {
     if (this.closed) return;
     const conversations = this.store.all<ConversationRow>(`SELECT c.* FROM conversations c WHERE
       (c.ba_id IS NOT NULL AND c.status IN ('running','waiting_for_input'))
-      OR (c.ba_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM workspace_bindings w WHERE w.conversation_id=c.id))
       OR EXISTS(SELECT 1 FROM commands q WHERE q.conversation_id=c.id AND q.status IN ('pending','uncertain'))
       OR EXISTS(SELECT 1 FROM tasks t WHERE t.id=c.task_id AND t.status IN ('running','waiting','stopping'))`);
     for (const main of this.store.all<ConversationRow>('SELECT * FROM conversations WHERE task_id IS NULL AND ba_id IS NOT NULL')) {
@@ -80,14 +77,14 @@ export class Engine {
       if (!this.store.conversation(conversation.id)) return;
       this.store.run("UPDATE commands SET status='cancelled' WHERE conversation_id=? AND status IN ('pending','uncertain')", conversation.id);
       this.store.setTask(conversation.owner, task.id, 'stopped');
+      this.blade.releaseProvider(conversation.id);
       this.store.run("UPDATE conversations SET status='interrupted' WHERE id=?", conversation.id);
       this.store.debug(conversation.owner, conversation.id, 'stopped', { taskId: task.id }); return;
     }
-    if (task?.status === 'stopped') return;
+    if (task?.status === 'stopped') { this.blade.releaseProvider(conversation.id); return; }
     const session = await this.blade.connect(conversation.id);
     const current = this.store.conversation(conversation.id); if (!current) return;
     conversation = current;
-    if (!await this.blade.ensureWorkspace(conversation)) { this.reconcile(conversation, session); return; }
     if (!this.store.conversation(conversation.id)) return;
     const configurationReady = await this.blade.ensureConfiguration(conversation);
     const commands = this.store.all<CommandRow>("SELECT * FROM commands WHERE conversation_id=? AND status IN ('pending','uncertain') ORDER BY created_at,rowid", conversation.id);
@@ -95,18 +92,7 @@ export class Engine {
       if (!this.store.conversation(conversation.id)) return;
       task = conversation.task_id ? this.store.task(conversation.owner, conversation.task_id) : undefined;
       if (task?.status === 'stopping' || task?.status === 'stopped') break;
-      const marker = `[delivery:${command.id}]`;
-      const payload = JSON.parse(command.payload) as { content: string; messageId?: string; attachments?: string[]; replyTo?: string; deliveryVersion?: number; prepared?: PreparedSend };
-      if (command.status === 'uncertain' && !payload.prepared) {
-        const history = await this.blade.client(conversation.owner).sessions.getSessionHistory(conversation.ba_id!);
-        await session.refreshQueue();
-        if (!this.store.conversation(conversation.id)) return;
-        const state = session.getState();
-        const accepted = history.nodes.some(m => m.role === 'user' && getTextContent(m.content).includes(marker)) || state.queue.items.some(item => item.content.includes(marker));
-        if (accepted) { await this.resumeAcceptedInput(command, session, marker); this.markSent(command); }
-        else this.store.debug(command.owner, conversation.id, 'delivery_uncertain', { commandId: command.id, message: '发送回执丢失，未自动重发以避免重复执行' }, command.id);
-        continue;
-      }
+      const payload = JSON.parse(command.payload) as { content: string; messageId?: string; attachments?: string[]; replyTo?: string; prepared?: PreparedSend };
       if (!configurationReady) break;
       if (payload.prepared) {
         await this.deliverPrepared(command, session, payload.prepared);
@@ -116,37 +102,11 @@ export class Engine {
       for (const fileId of payload.attachments ?? []) paths.push({ fileId, name: this.store.file(conversation.owner, fileId)!.name, path: await this.blade.upload(conversation, fileId) });
       if (!this.store.conversation(conversation.id)) return;
       const referenced = payload.replyTo ? this.store.message(command.owner, payload.replyTo) : null;
-      const content = `${payload.deliveryVersion ? '' : `${marker}\n`}${command.kind === 'result' ? '任务内部回执（无需重复向用户转发）：' : ''}${payload.content}${referenced ? `\n引用的用户时间线消息：\n${referenced.content}` : ''}${paths.length ? `\n用户附件（委派或追加任务时可用 attachments 转交 fileId）：\n${JSON.stringify(paths)}` : ''}${this.blade.workspaceContext(conversation)}`;
-      if (payload.deliveryVersion) {
-        payload.prepared = session.prepareSend(content, { mode: 'executing' });
-        // Commit the immutable SDK request before any network submission.
-        this.store.run('UPDATE commands SET payload=? WHERE id=?', JSON.stringify(payload), command.id);
-        await this.deliverPrepared(command, session, payload.prepared);
-        continue;
-      }
-      this.store.run("UPDATE commands SET status='sending',error=NULL WHERE id=?", command.id);
-      try {
-        if (session.getState().activeCompaction) {
-          this.store.run("UPDATE commands SET status='pending' WHERE id=?", command.id); break;
-        }
-        const accepted = await session.send(content, { queueWhenRunning: true, mode: 'executing' });
-        if (!this.store.conversation(conversation.id)) return;
-        if (!accepted) {
-          // The published SDK also returns false on acknowledgement timeout. Do not blindly
-          // resend: the operation may already be executing. Reconcile history/queue first.
-          this.store.run("UPDATE commands SET status='uncertain' WHERE id=?", command.id);
-          if (payload.messageId) this.store.run("UPDATE messages SET delivery='uncertain' WHERE id=?", payload.messageId);
-          this.store.event(command.owner); break;
-        }
-        await this.resumeAcceptedInput(command, session, marker);
-        this.markSent(command);
-        if (conversation.task_id) this.store.setTask(conversation.owner, conversation.task_id, 'running');
-      } catch (error) {
-        if (!this.store.conversation(conversation.id)) return;
-        this.store.run("UPDATE commands SET status='uncertain',error=? WHERE id=?", this.safeError(error), command.id);
-        if (payload.messageId) this.store.run("UPDATE messages SET delivery='uncertain' WHERE id=?", payload.messageId);
-        this.store.event(command.owner); throw error;
-      }
+      const content = `${command.kind === 'result' ? '任务内部回执（无需重复向用户转发）：' : ''}${payload.content}${referenced ? `\n引用的用户时间线消息：\n${referenced.content}` : ''}${paths.length ? `\n用户附件（委派或追加任务时可用 attachments 转交 fileId）：\n${JSON.stringify(paths)}` : ''}${this.blade.workspaceContext(conversation)}`;
+      payload.prepared = session.prepareSend(content, { mode: 'executing' });
+      // Commit the immutable SDK request before any network submission.
+      this.store.run('UPDATE commands SET payload=? WHERE id=?', JSON.stringify(payload), command.id);
+      await this.deliverPrepared(command, session, payload.prepared);
     }
     this.reconcile(conversation, session);
   }
@@ -169,15 +129,6 @@ export class Engine {
     this.markSent(command);
     const conversation = this.store.conversation(command.conversation_id);
     if (conversation?.task_id) this.store.setTask(command.owner, conversation.task_id, 'running');
-  }
-  private async resumeAcceptedInput(command: CommandRow, session: AgentSession, marker: string) {
-    if (!this.store.conversation(command.conversation_id)) return;
-    // A fresh explicit input resumes BA's paused waiting queue. Internal task
-    // receipts never restart a paused assistant by themselves.
-    const queue = session.getState().queue;
-    if (command.kind === 'result' || !queue.paused || !queue.items.some(item => item.status === 'pending' && item.content.includes(marker))) return;
-    const resumed = await session.resumeQueue();
-    if (!resumed.ok) throw new Error(resumed.message ?? '等待队列暂未恢复');
   }
   private markSent(command: CommandRow) {
     if (!this.store.conversation(command.conversation_id)) return;
@@ -224,7 +175,7 @@ export class Engine {
     if (!conversation.task_id || !this.store.conversation(conversation.id)) return;
     const task = this.store.task(conversation.owner, conversation.task_id)!;
     if (task.status === 'stopping' || task.status === 'stopped') return;
-    const pending = this.store.get<{ n: number }>("SELECT count(*) n FROM commands WHERE conversation_id=? AND status IN ('pending','sending','uncertain')", conversation.id)!.n;
+    const pending = this.store.get<{ n: number }>("SELECT count(*) n FROM commands WHERE conversation_id=? AND status IN ('pending','uncertain')", conversation.id)!.n;
     const state = session.getState();
     if (pending || state.queue.items.some(i => i.status === 'pending' || i.status === 'delivering' || i.status === 'claimed')) return;
     // send() acknowledges acceptance before the new turn appears in the SDK
@@ -232,18 +183,16 @@ export class Engine {
     // completion receipt for the just-accepted instruction.
     const instruction = this.store.get<CommandRow>("SELECT * FROM commands WHERE conversation_id=? AND kind='instruction' ORDER BY rowid DESC LIMIT 1", conversation.id);
     if (instruction) {
-      const marker = `[delivery:${instruction.id}]`;
-      const payload = JSON.parse(instruction.payload) as { deliveryVersion?: number; prepared?: PreparedSend };
-      const inputIndex = state.messages.findLastIndex(m => m.role === 'user' && (payload.deliveryVersion
-        ? !!payload.prepared && m.client_request_id === payload.prepared.requestId
-        : getTextContent(m.content).includes(marker)));
+      const payload = JSON.parse(instruction.payload) as { prepared?: PreparedSend };
+      const inputIndex = state.messages.findLastIndex(m => m.role === 'user' && !!payload.prepared && m.client_request_id === payload.prepared.requestId);
       if (inputIndex < 0) return;
       const replies = state.messages.slice(inputIndex + 1).filter(m => m.role === 'assistant');
       if (state.status === 'completed' && (!replies.length || replies.some(m => m.tool_calls?.some(t => t.status === 'pending' || t.status === 'awaiting_answer')))) return;
     }
     if (state.status === 'waiting_for_input') { if (task.status !== 'waiting') this.store.setTask(conversation.owner, task.id, 'waiting'); return; }
     const status = state.status === 'completed' ? 'succeeded' : state.status === 'failed' ? 'failed' : state.status === 'interrupted' ? 'stopped' : null;
-    if (!status || state.isStreaming || task.status === status) return;
+    if (!status || state.isStreaming) return;
+    if (task.status === status) { this.blade.releaseProvider(conversation.id); return; }
     this.store.transaction(() => {
       this.store.setTask(conversation.owner, task.id, status, status === 'failed' ? state.errorMessage : null);
       const generations = this.store.get<{ generation: number; reported_generation: number }>('SELECT generation,reported_generation FROM tasks WHERE id=?', task.id)!;
@@ -254,6 +203,7 @@ export class Engine {
         });
       }
     });
+    this.blade.releaseProvider(conversation.id);
     this.wake();
   }
   safeError(error: unknown) {

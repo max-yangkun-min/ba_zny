@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import ipaddress
 import json
 import posixpath
 import re
@@ -107,12 +106,6 @@ def load_mcp_manifest(manifest_path: Path) -> dict[str, Any]:
             )
         if parsed.scheme not in {"http", "https"}:
             raise ValueError("HTTP MCP url must use http or https")
-        try:
-            loopback = ipaddress.ip_address(hostname).is_loopback
-        except ValueError:
-            loopback = hostname == "localhost"
-        if parsed.scheme == "http" and not loopback:
-            raise ValueError("remote HTTP MCP must use HTTPS")
         if not isinstance(headers, dict):
             raise ValueError("HTTP MCP headers must use env: or file: references")
         for key, value in headers.items():

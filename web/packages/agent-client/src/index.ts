@@ -118,3 +118,6 @@ export { normalizePluginRefs } from "./schemas/plugin-refs"
 export type { PluginRef } from "./schemas/plugin-refs"
 
 export type { ToolEvidence } from "./schemas/projection"
+
+export { ToolProvider } from "./tool-provider"
+export type { ToolProviderOptions, ProviderTool, ProviderToolResult } from "./tool-provider"

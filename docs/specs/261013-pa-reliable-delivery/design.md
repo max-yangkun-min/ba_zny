@@ -16,9 +16,9 @@ prepared_chat_requests 保存不可变原始正文和 mode/model/thinking/reason
 
 ## PA 与投影
 
-所有新 command 声明 deliveryVersion=1；附件上传、引用、任务回执组装完后生成 PreparedSend，将整个 JSON 保存后再联网。请求结果未知按原 ID 重试，不重组内容。任务完成通过历史/流式 ChatMessage.client_request_id 定位本轮输入，再沿用既有完成检查。
+每个 command 统一使用 SDK 可靠投递；附件上传、引用、任务回执组装完后生成 PreparedSend，将整个 JSON 保存后再联网。请求结果未知按原 ID 重试，不重组内容。任务完成通过历史/流式 ChatMessage.client_request_id 定位本轮输入，再沿用既有完成检查。
 
-旧 command 没有 deliveryVersion。已可能发送的旧 uncertain 输入继续按旧 marker 核对，不换 ID 重发；旧 pending 用原机制发送以保留任务关联。此兼容范围来自用户批准的 handoff，不扩展到通用历史数据。
+用户随后明确 PA 尚未上线，不需要向前兼容。删除旧 marker 发送与 uncertain 核对、deliveryVersion 分流；所有请求持久化 PreparedSend 后联网，任务完成只通过 client_request_id 关联本轮输入。
 
 不移除工作空间/附件/引用正文：本期仅退出投递标记，Context 注入需另行设计。
 
@@ -29,7 +29,7 @@ prepared_chat_requests 保存不可变原始正文和 mode/model/thinking/reason
 - 权限由当前 session owner 决定，查询不按客户端声明 owner。
 - 排队调度保留 mode/model/thinking 参数；消费记录关联 execution_id。
 - SDK 历史/流式同一请求关联；PA 前一轮终态不提前完成新指令。
-- 新 command 无 marker，旧不确定请求不重发。
+- 所有 command 无 marker；未确认请求复用持久化的 SDK 请求。
 
 真实预览 BA 尚不支持新事件，代码测试不能冒充预览升级验收。本期不自动发布/部署 BA 或迁移预览用户数据。
 

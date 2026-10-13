@@ -276,7 +276,7 @@ async def upgrade_configuration_owned(
                     raise HTTPException(422, "已撤销的 MCP 来源需要显式提交新凭据")
             sources.append(value)
         try:
-            catalog = await discover_session_mcp_catalog(sources)
+            catalog = await discover_session_mcp_catalog(sources, user_id=user)
         except ValueError as exc:
             raise HTTPException(502, str(exc)) from exc
 

@@ -1,3 +1,4 @@
+import { ToolProvider, type ToolProviderOptions } from "./tool-provider"
 import { SDK_NAME, SDK_VERSION } from "./version"
 import {
   loginWithPopup,
@@ -50,11 +51,12 @@ export interface BladeClientOptions {
 const REFRESH_PATH = "/api/auth/refresh"
 
 export class BladeClient {
+  private readonly toolProviders = new Set<ToolProvider>()
   private refreshPromise: Promise<boolean> | null = null
   private socketInstance: TypedSocket | null = null
   private readonly socketReplacementListeners = new Set<() => void>()
   /** login() / setToken() 热挂载的令牌，优先级高于构造参数。 */
-  private runtimeToken: string | null = null
+  private runtimeToken: string | null | undefined = undefined
   readonly options: BladeClientOptions
   readonly auth: AuthResource
   readonly headless: HeadlessResource
@@ -87,8 +89,15 @@ export class BladeClient {
     this.siteVisits = new SiteVisitsResource(this)
     this.hub = new SessionHub(this)
     if (this.options.token === undefined) {
-      this.runtimeToken = readStoredToken(this.options.baseUrl)
+      this.runtimeToken = readStoredToken(this.options.baseUrl) ?? undefined
     }
+  }
+
+  /** Backend application tools, callable over an outbound WebSocket. */
+  connectToolProvider(options: ToolProviderOptions): ToolProvider {
+    const provider = new ToolProvider(this, options, () => this.toolProviders.delete(provider))
+    this.toolProviders.add(provider)
+    return provider
   }
 
   /**
@@ -112,7 +121,14 @@ export class BladeClient {
     const previousToken = this.resolveToken()
     this.runtimeToken = token
     const nextToken = this.resolveToken()
+    // A token getter may already return null before setToken(null) is called.
+    // Explicit clearing still closes every authenticated application channel.
+    if (token === null) for (const provider of this.toolProviders) provider.dispose()
     if (previousToken !== nextToken) {
+      for (const provider of this.toolProviders) {
+        if (nextToken) provider.reconnect()
+        else provider.dispose()
+      }
       this.hub.disposeAll()
     }
     writeStoredToken(this.options.baseUrl, token, this.options.tokenStorage ?? "local")
@@ -155,6 +171,7 @@ export class BladeClient {
     }
     // 后端地址是会话身份边界，不是普通传输重连。旧 session_id、历史快照
     // 和房间订阅都不能带到另一个后端；先在旧 socket 上释放并驱逐缓存。
+    for (const provider of this.toolProviders) provider.dispose()
     this.hub.disposeAll()
     this.options.baseUrl = nextBaseUrl
     if (this.socketInstance) {
@@ -419,12 +436,12 @@ export class BladeClient {
   }
 
   private resolveSocketToken(): string | null {
-    if (this.runtimeToken) return this.runtimeToken
+    if (this.runtimeToken !== undefined) return this.runtimeToken
     return resolveTokenOption(this.options.socketToken ?? this.options.token)
   }
 
   private resolveToken(): string | null {
-    if (this.runtimeToken) return this.runtimeToken
+    if (this.runtimeToken !== undefined) return this.runtimeToken
     return resolveTokenOption(this.options.token)
   }
 

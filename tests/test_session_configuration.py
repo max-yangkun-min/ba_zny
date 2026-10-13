@@ -594,7 +594,7 @@ async def test_refresh_cannot_replace_catalog_from_upgraded_sources(
         "pa": {"tools": [{"name": "new_tool", "inputSchema": {"type": "object"}}]}
     }
 
-    async def old_discovery(sources):
+    async def old_discovery(sources, *, user_id=""):
         assert sources[0]["url"] == "https://old.example/mcp"
         entered.set()
         await release.wait()

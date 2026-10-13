@@ -10,7 +10,7 @@ from jsonschema import Draft202012Validator
 from mcp.types import Tool
 
 
-async def discover_session_mcp_catalog(sources: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+async def discover_session_mcp_catalog(sources: list[dict[str, Any]], *, user_id: str = "") -> dict[str, dict[str, Any]]:
     """Validate user-selected sources before persisting a new session.
 
     The source URL is only used here for initial discovery. Each later tool
@@ -20,7 +20,7 @@ async def discover_session_mcp_catalog(sources: list[dict[str, Any]]) -> dict[st
         async with httpx2.AsyncClient(timeout=22, trust_env=False) as client:
             response = await client.post(
                 "http://127.0.0.1:18021/api/internal/session-mcp/discover",
-                json={"source": {"url": source["url"], "bearer_token": source.get("bearer_token")}},
+                json={"user_id": user_id, "source": {"url": source["url"], "bearer_token": source.get("bearer_token")}},
             )
         if response.status_code != 200:
             raise ValueError("MCP 来源连接或工具定义不可用，请检查服务和凭据")

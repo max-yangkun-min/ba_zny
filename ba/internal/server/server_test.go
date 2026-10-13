@@ -65,7 +65,8 @@ func TestDevelopmentRouteOwnershipMatrix(t *testing.T) {
 	}
 	table := cloneRoutes(routes)
 	for i := range table {
-		table[i].handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		table[i].handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-Forwarded-Upgrade", r.Header.Get("Upgrade"))
 			w.Header().Set("X-Route-Owner", "go")
 			w.WriteHeader(http.StatusNoContent)
 		})
@@ -88,7 +89,7 @@ func TestDevelopmentRouteOwnershipMatrix(t *testing.T) {
 				t.Fatalf("%s %s: owner=%q status=%d want=%q", test.Method, test.URI, got, response.Code, test.Development)
 			}
 			if test.Upgrade && response.Header().Get("X-Forwarded-Upgrade") != "websocket" {
-				t.Fatal("fallback lost WebSocket upgrade header")
+				t.Fatal("route lost WebSocket upgrade header")
 			}
 		})
 	}

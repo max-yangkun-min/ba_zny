@@ -1,16 +1,17 @@
-import { BladeClient, type AgentSession, type UpdateSessionConfigurationRequest, getTextContent } from '@blade-hq/agent-client';
+import { BladeClient, type AgentSession, type ToolProvider, type ProviderTool, type UpdateSessionConfigurationRequest, getTextContent } from '@blade-hq/agent-client';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { BA_URL, DISABLED_TOOLS, type Config } from './config.js';
 import { Store, hash, type ConversationRow } from './store.js';
 
 export class BladeRuntime {
+  private providers = new Map<string, ToolProvider>();
   private clients = new Map<string, BladeClient>();
   private sessions = new Map<string, Promise<AgentSession>>();
   private configured = new Set<string>();
   private configurationSyncs = new Map<string, Promise<boolean>>();
   private groups = new Map<string, Promise<string>>();
-  constructor(private store: Store, private config: Config, private observe: (conversation: ConversationRow, session: AgentSession) => void) {}
+  constructor(private store: Store, _config: Config, private observe: (conversation: ConversationRow, session: AgentSession) => void, private tools?: (conversation: ConversationRow) => ProviderTool[]) {}
   client(owner: string) {
     let client = this.clients.get(owner);
     if (!client) { client = new BladeClient({ baseUrl: BA_URL, token: this.store.token(owner), tokenStorage: 'memory' }); this.clients.set(owner, client); }
@@ -35,28 +36,24 @@ export class BladeRuntime {
     }
     return pending;
   }
-  async ensureWorkspace(conversation: ConversationRow): Promise<boolean> {
-    if (!conversation.ba_id) return false;
-    if (this.store.get('SELECT 1 FROM workspace_bindings WHERE conversation_id=?', conversation.id)) return true;
-    const groupId = await this.group(conversation.owner);
-    const client = this.client(conversation.owner);
-    const current = await client.sessions.getSession(conversation.ba_id);
-    const legacyPath = current.chat_group_id !== groupId ? current.workspace_path ?? null : null;
-    if (current.chat_group_id !== groupId) {
-      // BA rejects rebinding a running session. Keep observing it and retry once idle.
-      if (current.status === 'running') return false;
-      await client.sessions.updateSession(conversation.ba_id, { chat_group_id: groupId });
-    }
-    if (!this.store.conversation(conversation.id)) throw new Error('助手已重置');
-    this.store.run('INSERT OR REPLACE INTO workspace_bindings(conversation_id,group_id,legacy_path) VALUES(?,?,?)', conversation.id, groupId, legacyPath);
-    return true;
-  }
   workspaceContext(conversation: ConversationRow) {
-    const binding = this.store.get<{ group_id: string; legacy_path: string | null }>('SELECT group_id,legacy_path FROM workspace_bindings WHERE conversation_id=?', conversation.id);
-    if (!binding) return '';
-    return `\n内部工作空间信息：主助手和该用户的所有任务共用 /root/Groups/${binding.group_id}。使用任务专属文件名或子目录，避免覆盖其他任务文件。${binding.legacy_path ? `本对话历史文件仍保留在 ${binding.legacy_path}；引用旧文件时使用该绝对路径，按需复制到共享目录，不要假定历史相对路径仍基于当前 CWD。` : ''}`;
+    const group = this.store.get<{ group_id: string }>('SELECT group_id FROM workspace_groups WHERE owner=?', conversation.owner);
+    if (!group) return '';
+    return `\n内部工作空间信息：主助手和该用户的所有任务共用 /root/Groups/${group.group_id}。使用任务专属文件名或子目录，避免覆盖其他任务文件。`;
+  }
+  async ensureProvider(conversation: ConversationRow) {
+    let provider = this.providers.get(conversation.id);
+    if (!provider) {
+      if (!this.tools) throw new Error('应用工具未注册');
+      provider = this.client(conversation.owner).connectToolProvider({ providerId: conversation.id, capability: this.store.decrypt(conversation.capability), tools: this.tools(conversation) });
+      this.providers.set(conversation.id, provider);
+    }
+    await provider.ready();
   }
   async connect(conversationId: string) {
+    const conversation = this.store.conversation(conversationId);
+    if (!conversation) throw new Error('助手已重置');
+    await this.ensureProvider(conversation);
     let promise = this.sessions.get(conversationId);
     if (!promise) {
       promise = this.open(conversationId).catch(error => { this.sessions.delete(conversationId); throw error; });
@@ -84,7 +81,6 @@ export class BladeRuntime {
         }
         // Persist before connecting, so a failed socket handshake doesn't create another session.
         this.store.run('UPDATE conversations SET ba_id=? WHERE id=?', created.session_id, conversation.id);
-        this.store.run('INSERT OR REPLACE INTO workspace_bindings(conversation_id,group_id,legacy_path) VALUES(?,?,NULL)', conversation.id, groupId);
       } finally {
         await client.json('DELETE', `/api/session-assets/solutions/${encodeURIComponent(prepared.asset_id)}`).catch(() => undefined);
       }
@@ -93,7 +89,6 @@ export class BladeRuntime {
       conversation = current;
     }
     if (!this.store.conversation(conversationId)) throw new Error('助手已重置');
-    await this.ensureWorkspace(conversation);
     if (!this.store.conversation(conversationId)) throw new Error('助手已重置');
     const session = await client.hub.connect(conversation.ba_id!, { setup: s => this.observe(conversation, s) });
     if (!this.store.conversation(conversationId)) { session.dispose(); throw new Error('助手已重置'); }
@@ -123,13 +118,13 @@ export class BladeRuntime {
       memory_enabled: false,
       skip_confirmations: true,
       disable_tools: DISABLED_TOOLS,
-      mcp_sources: [{ id: 'personal-assistant', url: `${this.config.mcpUrl}/api/mcp`, bearer_token: this.store.decrypt(conversation.capability), exposure: 'eager' as const, include_tools: conversation.task_id ? ['send_user_message'] : ['send_user_message', 'delegate_task', 'append_task', 'stop_task'] }],
+      mcp_sources: [{ id: 'personal-assistant', url: `blade-rpc://${conversation.id}`, bearer_token: this.store.decrypt(conversation.capability), exposure: 'eager' as const, include_tools: conversation.task_id ? ['send_user_message'] : ['send_user_message', 'delegate_task', 'append_task', 'stop_task'] }],
     };
   }
   configurationVersion(conversation: ConversationRow) {
     // Change the release ID for an intentional rollback: BA rejects superseded version IDs.
     const settings = this.settings(conversation);
-    return `pa-20261012-1-${hash(JSON.stringify({ files: this.solutionFiles(), ...settings })).slice(0, 32)}`;
+    return `pa-20261013-rpc-1-${hash(JSON.stringify({ files: this.solutionFiles(), ...settings })).slice(0, 32)}`;
   }
   needsConfigurationSync(conversationId: string) { return !this.configured.has(conversationId); }
   ensureConfiguration(conversation: ConversationRow): Promise<boolean> {
@@ -183,7 +178,12 @@ export class BladeRuntime {
       return false;
     }
   }
+  releaseProvider(conversationId: string) {
+    this.providers.get(conversationId)?.dispose();
+    this.providers.delete(conversationId);
+  }
   async retire(conversation: ConversationRow) {
+    this.releaseProvider(conversation.id);
     const connected = this.sessions.get(conversation.id);
     this.sessions.delete(conversation.id);
     this.configured.delete(conversation.id);
@@ -203,9 +203,9 @@ export class BladeRuntime {
       finally { session?.dispose(); }
     }
   }
-  async file(conversation: ConversationRow, path: string) {
+  async file(conversation: ConversationRow, path: string, signal: AbortSignal) {
     if (!conversation.ba_id) throw new Error('执行会话尚未创建');
-    const response = await this.client(conversation.owner).fetch('GET', `/api/sessions/${encodeURIComponent(conversation.ba_id)}/files/${encodeURIComponent(path)}`);
+    const response = await this.client(conversation.owner).fetch('GET', `/api/sessions/${encodeURIComponent(conversation.ba_id)}/files/${encodeURIComponent(path)}`, { signal });
     if (!response.ok) throw new Error(`无法读取文件（${response.status}）`);
     const reader = response.body?.getReader(); if (!reader) throw new Error('文件为空');
     let size = 0; const chunks: Buffer[] = [];
@@ -231,5 +231,5 @@ export class BladeRuntime {
     const last = [...session.getState().messages].reverse().find(m => m.role === 'assistant');
     return last ? getTextContent(last.content).slice(0, 16000) : '';
   }
-  dispose() { for (const client of this.clients.values()) { client.hub.disposeAll(); client.socket().disconnect(); } this.clients.clear(); this.sessions.clear(); this.configured.clear(); }
+  dispose() { for (const provider of this.providers.values()) provider.dispose(); this.providers.clear(); for (const client of this.clients.values()) { client.hub.disposeAll(); client.socket().disconnect(); } this.clients.clear(); this.sessions.clear(); this.configured.clear(); }
 }

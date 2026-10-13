@@ -25,6 +25,7 @@ import (
 
 	"github.com/blade-hq/blade-agent/ba/internal/accesslog"
 	"github.com/blade-hq/blade-agent/ba/internal/admission"
+	"github.com/blade-hq/blade-agent/ba/internal/apprpc"
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
 	"github.com/blade-hq/blade-agent/ba/internal/config"
 	"github.com/blade-hq/blade-agent/ba/internal/db"
@@ -173,6 +174,7 @@ const (
 )
 
 var routes = []route{
+	{name: "app_tools_connect", path: "/api/app-tools/connect", methods: []string{http.MethodGet}},
 	{path: "/socket.io", acceptTrailingSlash: true, methods: []string{http.MethodGet, http.MethodPost, http.MethodOptions}},
 	{path: "/api/plugins/catalog", methods: []string{http.MethodGet}},
 	{path: pluginConfigPath, methods: []string{http.MethodGet, http.MethodPut}},
@@ -719,9 +721,9 @@ func routerWithOwner(table []route, fallback *httputil.ReverseProxy, publicShari
 	limited := budgets.Handler(routed)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, sessionRoute := sessionIDForOwnerRouting(r.URL.Path)
-		if admission.IsSessionTransport(r) || (ownerRouting && sessionRoute && r.Method != http.MethodOptions) {
+		if admission.IsAgentTransport(r) || (ownerRouting && sessionRoute && r.Method != http.MethodOptions) {
 			// Reserve before the routing DB lookup, and hold through the complete
-			// owner response. Session streams also reserve without owner routing,
+			// owner response. Agent/app streams also reserve without owner routing,
 			// including the development fallback. Local native dispatch reuses it.
 			limited.ServeHTTP(w, r)
 			return
@@ -954,11 +956,23 @@ func Run(args []string) error {
 	if redisURL == "" {
 		return errors.New("BLADE_RUNNER_REDIS_URL is required")
 	}
+	redisOptions, err := redis.ParseURL(redisURL)
+	if err != nil {
+		return errors.New("invalid runner Redis configuration")
+	}
+	appTools := apprpc.New(ctx, redisOptions, func(ctx context.Context, r *http.Request) (string, error) {
+		if consoleAuth == nil {
+			return "", errors.New("application authentication unavailable")
+		}
+		user, _, err := consoleAuth(ctx, r)
+		return user, err
+	})
+	defer appTools.Close()
 	pluginStore := &sessionmcp.Store{DB: database, Postgres: driver == sessions.PostgreSQL, Workspace: configuration.Workspace, Config: pluginConfigurationProvider{store: pluginConfigStore}}
 	hostGateway := newPluginHostGateway(pluginStore, pluginConfigStore)
 	pluginStore.Hosted = hostGateway.admission
 	pluginConfigHTTP.host = hostGateway
-	pluginDispatcher := sessionmcp.NewDispatcher(pluginStore, hostGateway.connector(pluginConnector(serviceKey)))
+	pluginDispatcher := sessionmcp.NewDispatcher(pluginStore, appToolConnector(appTools, hostGateway.connector(pluginConnector(serviceKey))))
 	defer pluginDispatcher.Close()
 	pluginHTTP := &pluginDispatchHandler{DB: database, Postgres: driver == sessions.PostgreSQL, Dispatcher: pluginDispatcher, Store: pluginStore, Identity: consoleAuth, Notify: hostGateway.notify}
 	pluginInternal := &pluginDispatchHandler{DB: database, Postgres: driver == sessions.PostgreSQL, Dispatcher: pluginDispatcher, Store: pluginStore, Notify: hostGateway.notify}
@@ -1204,6 +1218,8 @@ func Run(args []string) error {
 	}
 	for i := range activeRoutes {
 		switch activeRoutes[i].path {
+		case "/api/app-tools/connect":
+			activeRoutes[i].handler = appTools
 		case "/api/plugins/catalog":
 			activeRoutes[i].handler = http.HandlerFunc(pluginConfigHTTP.catalog)
 		case pluginConfigPath, pluginConfigPreparePath, pluginHostPath:
@@ -1333,10 +1349,6 @@ func Run(args []string) error {
 		defer visitsService.Close()
 	}
 
-	redisOptions, err := redis.ParseURL(redisURL)
-	if err != nil {
-		return errors.New("invalid runner Redis configuration")
-	}
 	socketWorkers := metrics.WorkerMetricsURLs("127.0.0.1", pythonPort, metrics.PythonWorkerCount())[:metrics.PythonWorkerCount()]
 	for i, worker := range socketWorkers {
 		socketWorkers[i] = strings.TrimSuffix(worker, "/metrics")
@@ -1393,7 +1405,7 @@ func Run(args []string) error {
 	}, database, driver == sessions.PostgreSQL)
 	internalMux := http.NewServeMux()
 	internalMux.HandleFunc("/api/internal/plugin-config/state", pluginConfigHTTP.activation)
-	internalMux.Handle("/api/internal/session-mcp/", sessionmcp.Handler())
+	internalMux.Handle("/api/internal/session-mcp/", sessionmcp.DiscoveryHandler(appToolConnector(appTools, sessionmcp.HTTPConnector)))
 	internalMux.Handle("/api/internal/runner/", runnerServiceAuth(serviceKey, runnerMux))
 	internalHandler := loopbackMCPHandler(internalMux)
 	publicHandler := accesslog.Middleware(metrics.Middleware(markBackend(gatewayCORS(

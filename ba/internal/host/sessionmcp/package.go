@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -165,12 +164,6 @@ func LoadPackage(path, expected string) (*Package, error) {
 			endpoint, err := url.Parse(server.URL)
 			if err != nil || strings.IndexFunc(server.URL, unicode.IsSpace) >= 0 || strings.Contains(server.URL, "#") || endpoint.Hostname() == "" || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.User != nil || endpoint.Fragment != "" || strings.Contains(server.URL, "${") {
 				out.Errors[name] = "MCP 服务地址无效"
-				continue
-			}
-			address := net.ParseIP(endpoint.Hostname())
-			loopback := endpoint.Hostname() == "localhost" || address != nil && address.IsLoopback()
-			if server.Type != "stdio" && endpoint.Scheme == "http" && !loopback {
-				out.Errors[name] = "插件 HTTP 地址需要 HTTPS"
 				continue
 			}
 			if err := validateHeaders(server.Headers); err != nil {

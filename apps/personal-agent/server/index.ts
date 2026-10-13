@@ -11,7 +11,7 @@ import { Store } from './store.js';
 import { Engine } from './engine.js';
 import { context, createRouter } from './router.js';
 import { registerAuth } from './auth.js';
-import { registerMcp, mimeFor } from './mcp.js';
+import { mimeFor } from './tools.js';
 
 export async function createApp(config = loadConfig()) {
   const store = new Store(config.dataDir); const engine = new Engine(store, config);
@@ -21,9 +21,9 @@ export async function createApp(config = loadConfig()) {
   app.addHook('onRequest', async (request, reply) => {
     reply.header('X-Content-Type-Options', 'nosniff').header('Referrer-Policy', 'same-origin');
     if (request.url.startsWith('/api/')) reply.header('Cache-Control', 'no-store');
-    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method) && request.url !== '/api/mcp' && request.headers.origin !== config.publicUrl) return reply.code(403).send({ error: '请求来源不匹配' });
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method) && request.headers.origin !== config.publicUrl) return reply.code(403).send({ error: '请求来源不匹配' });
   });
-  registerAuth(app, config, engine); registerMcp(app, engine);
+  registerAuth(app, config, engine);
   app.get('/api/health', () => ({ ok: true }));
   app.post('/api/files', async (request, reply) => {
     const owner = store.authenticate(request.cookies.pa_session); if (!owner) return reply.code(401).send({ error: '请先登录' });

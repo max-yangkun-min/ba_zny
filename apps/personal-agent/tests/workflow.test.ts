@@ -1,11 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createTRPCClient, httpBatchLink } from '@trpc/client';
 import type { AppRouter } from '../server/router.js';
-import { Store } from '../server/store.js';
+import { BladeRuntime } from '../server/blade.js';
+import { BladeClient, type AgentSession } from '@blade-hq/agent-client';
+import { conversationTools } from '../server/tools.js';
+import { Store, type ConversationRow } from '../server/store.js';
 import { Engine } from '../server/engine.js';
 
 process.argv.push('--no-listen');
@@ -13,16 +17,21 @@ const { createApp } = await import('../server/index.js');
 
 async function setup() {
   const directory = mkdtempSync(join(tmpdir(), 'personal-agent-test-'));
-  const { app, store, engine } = await createApp({ port: 3100, publicUrl: 'http://localhost:5173', mcpUrl: 'http://localhost:3100', dataDir: directory });
+  const { app, store, engine } = await createApp({ port: 3100, publicUrl: 'http://localhost:5173', dataDir: directory });
   engine.wake = () => {};
+  engine.blade.ensureProvider = async () => {};
   for (const owner of ['alice', 'bob']) store.saveUser({ id: owner, name: owner, avatar: null }, `test-${owner}-secret`);
   const address = await app.listen({ host: '127.0.0.1', port: 0 });
   const cookie = store.login('alice');
   const client = createTRPCClient<AppRouter>({ links: [httpBatchLink({ url: `${address}/api/trpc`, headers: { Cookie: `pa_session=${cookie}`, Origin: 'http://localhost:5173' } })] });
-  async function mcp(conversationId: string, method: string, params: unknown) {
+  async function mcp(conversationId: string, method: string, params: unknown, signal: AbortSignal = new AbortController().signal): Promise<any> {
     const conversation = store.conversation(conversationId)!;
-    const response = await fetch(`${address}/api/mcp`, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: `Bearer ${store.decrypt(conversation.capability)}` }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
-    assert.equal(response.status, 200); return await response.json() as any;
+    if (!conversation.ba_id) store.run('UPDATE conversations SET ba_id=? WHERE id=?', `test-${conversationId}`, conversationId);
+    const tools = conversationTools(engine, conversation);
+    if (method === 'tools/list') return { result: { tools: tools.map(({ handler, ...definition }) => definition) } };
+    const input = params as { name: string; arguments: Record<string, unknown> };
+    const tool = tools.find(t => t.name === input.name)!;
+    return { result: await tool.handler(input.arguments, { sessionId: store.conversation(conversationId)!.ba_id!, signal }) };
   }
   return { app, store, engine, client, mcp, address, cookie, directory, close: async () => { await app.close(); rmSync(directory, { recursive: true, force: true }); } };
 }
@@ -114,7 +123,7 @@ test('已完成任务可追加且复用执行会话；已停止任务不能追�
   } finally { await s.close(); }
 });
 
-test('登录回调受 state 与来源保护；MCP 未授权拒绝且附件作为下载交付', async () => {
+test('登录回调受 state 与来源保护；HTTP MCP 入口已删除且附件作为下载交付', async () => {
   const s = await setup();
   try {
     const start = await fetch(`${s.address}/api/auth/start`, { method: 'POST', headers: { Origin: 'http://localhost:5173', 'Content-Type': 'application/json' }, body: '{}' });
@@ -125,7 +134,7 @@ test('登录回调受 state 与来源保护；MCP 未授权拒绝且附件作为
     assert.ok(start.headers.get('set-cookie')?.includes('HttpOnly'));
     assert.equal((await fetch(`${s.address}/api/auth/start`, { method: 'POST', headers: { Origin: 'https://evil.example' } })).status, 403);
     assert.equal((await fetch(`${s.address}/api/auth/complete`, { method: 'POST', headers: { Origin: 'http://localhost:5173', 'Content-Type': 'application/json' }, body: JSON.stringify({ state: 'wrong', code: 'wrong' }) })).status, 400);
-    assert.equal((await fetch(`${s.address}/api/mcp`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status, 401);
+    assert.equal((await fetch(`${s.address}/api/mcp`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'http://localhost:5173' }, body: '{}' })).status, 404);
     const file = s.store.saveFile('alice', 'artifact.html', 'text/html', Buffer.from('<script>document.cookie</script>'));
     const response = await fetch(`${s.address}/api/files/${file.id}`, { headers: { Cookie: `pa_session=${s.cookie}` } });
     assert.equal(response.status, 200); assert.match(response.headers.get('content-disposition')!, /^attachment/); assert.match(response.headers.get('content-security-policy')!, /sandbox/);
@@ -213,7 +222,6 @@ test('暂停的 BA 队列在新输入入队后恢复；内部任务回执不会�
     const state = { queue: { paused: true, items: [] as { status: string; content: string }[] } };
     const session = { getState: () => state, prepareSend: (content: string, options: object) => ({ sessionId: "main", requestId: crypto.randomUUID(), content, options }), sendPrepared: async (request: any) => { state.queue.items.push({ status: 'pending', content: request.content }); return { status: "accepted", requestId: request.requestId, queueStatus: "pending" }; }, resumeQueue: async () => { resumed++; state.queue.paused = false; return { ok: true }; } };
     s.engine.blade.connect = (async () => session) as any;
-    s.engine.blade.ensureWorkspace = async () => true;
     s.engine.blade.ensureConfiguration = async () => true;
     s.store.command('alice', main.id, 'user', { content: '继续新任务' });
     await (s.engine as any).process(main);
@@ -336,7 +344,6 @@ test('重置仅清空当前用户、撤销旧能力并用当前方案立即创�
     const old = s.store.main('alice');
     s.store.run('UPDATE conversations SET ba_id=? WHERE id=?', 'old-main', old.id);
     s.store.run('INSERT INTO workspace_groups VALUES(?,?)', 'alice', 'alice-group');
-    s.store.run('INSERT INTO workspace_bindings VALUES(?,?,?)', old.id, 'alice-group', '/old/main');
     const task = s.engine.delegation.delegate('alice', { title: '旧任务', instruction: '执行' });
     s.store.run('UPDATE conversations SET ba_id=? WHERE task_id=?', 'old-worker', task.id);
     const file = s.store.saveFile('alice', '旧附件.txt', 'text/plain', Buffer.from('old'));
@@ -359,7 +366,7 @@ test('重置仅清空当前用户、撤销旧能力并用当前方案立即创�
     assert.deepEqual(await s.client.reset.mutate({ conversationId: old.id }), { ok: true });
     const fresh = s.store.main('alice');
     assert.notEqual(fresh.id, old.id); assert.equal(fresh.ba_id, 'new-main');
-    assert.equal(s.store.get('SELECT 1 FROM workspace_bindings WHERE conversation_id=?', old.id), undefined);
+    assert.equal(s.store.get<{ group_id: string }>('SELECT group_id FROM workspace_groups WHERE owner=?', 'alice')!.group_id, 'alice-group');
     assert.equal(created.chat_group_id, 'alice-group');
     assert.equal(created.biz_role_id, 'main'); assert.equal(created.mcp_sources[0].include_tools.length, 4);
     assert.ok(asset.files.some((f: any) => f.path === 'roles/main/AGENTS.md.j2' && f.content.includes('用户消息的唯一出口')));
@@ -417,6 +424,95 @@ test('重置后 BA 创建失败明确记录清空结果，解除重置锁后新�
   } finally { await s.close(); }
 });
 
+
+test('RPC 取消文件读取后不发布消息，同一业务请求可明确重试', async () => {
+  const s = await setup();
+  let resume!: () => void; let entered!: () => void;
+  const gate = new Promise<void>(resolve => { resume = resolve; });
+  const reading = new Promise<void>(resolve => { entered = resolve; });
+  s.engine.blade.file = async () => { entered(); await gate; return Buffer.from('result'); };
+  try {
+    const main = s.store.main('alice');
+    const input = { name: 'send_user_message', arguments: { requestId: 'cancel-publish-001', attachments: [{ name: '结果.md', path: 'result.md' }] } };
+    const controller = new AbortController();
+    const pending = s.mcp(main.id, 'tools/call', input, controller.signal);
+    await reading; controller.abort(); resume();
+    assert.equal((await pending).result.isError, true);
+    assert.equal(s.store.messages('alice').length, 0);
+    assert.equal(s.store.all('SELECT * FROM tool_receipts').length, 0);
+    assert.equal((await s.mcp(main.id, 'tools/call', input)).result.isError, undefined);
+    assert.equal(s.store.messages('alice').length, 1);
+  } finally { resume(); await s.close(); }
+});
+
+
+test('终态 worker 释放连接，追加时重建来源且保留主助手连接', async () => {
+  const s = await setup();
+  const providers: { closed: boolean; ready: () => Promise<void>; dispose: () => void }[] = [];
+  s.engine.blade.client = () => ({ connectToolProvider: () => {
+    const provider = { closed: false, ready: async () => {}, dispose() { this.closed = true; } };
+    providers.push(provider); return provider;
+  } }) as unknown as BladeClient;
+  const ensureProvider = BladeRuntime.prototype.ensureProvider.bind(s.engine.blade);
+  const reconcile = (s.engine as unknown as { reconcile: (c: ConversationRow, session: AgentSession) => void }).reconcile.bind(s.engine);
+  try {
+    await ensureProvider(s.store.main('alice'));
+    const task = s.engine.delegation.delegate('alice', { title: '任务', instruction: '执行' });
+    const id = s.store.get<{ id: string }>('SELECT id FROM conversations WHERE task_id=?', task.id)!.id;
+    s.store.run('UPDATE conversations SET ba_id=? WHERE id=?', 'worker-ba', id);
+    const conversation = s.store.conversation(id)!;
+    await ensureProvider(conversation);
+    const complete = () => {
+      const command = s.store.get<{ id: string }>('SELECT id FROM commands WHERE conversation_id=? AND kind=? ORDER BY rowid DESC LIMIT 1', id, 'instruction')!;
+      s.store.run('UPDATE commands SET payload=? WHERE id=?', JSON.stringify({ content: '执行', prepared: { requestId: 'worker-request' } }), command.id);
+      s.store.run("UPDATE commands SET status='sent' WHERE conversation_id=?", id);
+      s.store.setTask('alice', task.id, 'running');
+      reconcile(conversation, { getState: () => ({ status: 'completed', isStreaming: false, queue: { items: [] }, messages: [
+        { role: 'user', content: '执行', client_request_id: 'worker-request' }, { role: 'assistant', content: '完成' },
+      ] }) } as unknown as AgentSession);
+    };
+    complete();
+    assert.equal(s.store.task('alice', task.id)!.status, 'succeeded');
+    assert.equal(providers[0].closed, false); assert.equal(providers[1].closed, true);
+    s.engine.delegation.append('alice', task.id, '继续执行');
+    await ensureProvider(s.store.conversation(id)!);
+    assert.equal(providers.length, 3); assert.equal(providers[2].closed, false);
+    assert.equal(s.store.conversation(id)!.ba_id, 'worker-ba');
+    complete(); assert.equal(providers[2].closed, true);
+    assert.equal(providers[0].closed, false);
+  } finally { await s.close(); }
+});
+
+
+test('取消 RPC 能终止已经开始读取的真实附件响应流', { timeout: 5000 }, async t => {
+  const s = await setup();
+  let response: ServerResponse | undefined;
+  let reading!: () => void;
+  const started = new Promise<void>(resolve => { reading = resolve; });
+  const server = createServer((_request, reply) => {
+    response = reply; reply.writeHead(200); reply.write('first chunk');
+    // Keep the response open until the request is aborted.
+  });
+  t.after(async () => {
+    response?.destroy(); server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve())); await s.close();
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address(); assert.ok(address && typeof address !== 'string');
+  const client = new BladeClient({ baseUrl: `http://127.0.0.1:${address.port}`, tokenStorage: 'memory',
+    fetchImpl: async (url, options) => {
+      const result = await fetch(url, options);
+      const stream = result.body!.pipeThrough(new TransformStream({ transform(chunk, controller) { controller.enqueue(chunk); reading(); } }));
+      return new Response(stream, { status: result.status });
+    },
+  });
+  s.engine.blade.client = () => client;
+  const main = s.store.main('alice'); s.store.run('UPDATE conversations SET ba_id=? WHERE id=?', 'main-ba', main.id);
+  const controller = new AbortController();
+  const download = s.engine.blade.file(s.store.conversation(main.id)!, 'result.md', controller.signal);
+  await started; controller.abort();
+  await assert.rejects(download, { name: 'AbortError' });
+});
 test('SDK 请求在网络发送前持久化；回执丢失后复用快照，不再添加 delivery 标记', async () => {
   const s = await setup();
   try {
@@ -435,12 +531,11 @@ test('SDK 请求在网络发送前持久化；回执丢失后复用快照，不�
       },
     };
     s.engine.blade.connect = (async () => session) as any;
-    s.engine.blade.ensureWorkspace = async () => true;
     s.engine.blade.ensureConfiguration = async () => true;
     await assert.rejects(() => (s.engine as any).process(main), /待确认/);
-    const restarted = new Engine(s.store, { port: 3100, publicUrl: "http://localhost:5173", mcpUrl: "http://localhost:3100", dataDir: s.store.directory }); restarted.wake = () => {};
+    const restarted = new Engine(s.store, { port: 3100, publicUrl: "http://localhost:5173", dataDir: s.store.directory }); restarted.wake = () => {};
     restarted.blade.connect = (async () => session) as any;
-    restarted.blade.ensureWorkspace = async () => true;
+    restarted.blade.ensureProvider = async () => {};
     restarted.blade.ensureConfiguration = async () => true;
     await (restarted as any).process(main);
     assert.equal(prepareCount, 1);

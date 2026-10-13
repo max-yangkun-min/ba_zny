@@ -28,6 +28,7 @@ type source struct {
 }
 
 type request struct {
+	UserID    string         `json:"user_id,omitempty"`
 	Source    source         `json:"source"`
 	Name      string         `json:"name,omitempty"`
 	Arguments map[string]any `json:"arguments,omitempty"`
@@ -42,7 +43,9 @@ type response struct {
 	TimedOut  bool                `json:"timed_out,omitempty"`
 }
 
-func Handler() http.Handler {
+func Handler() http.Handler { return DiscoveryHandler(nil) }
+
+func DiscoveryHandler(connector Connector) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.Method != http.MethodPost || r.URL.Path != "/api/internal/session-mcp/discover" {
@@ -60,7 +63,13 @@ func Handler() http.Handler {
 		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 		defer cancel()
 		limit := int64(1 << 20)
-		session, err := connect(ctx, input.Source, limit)
+		var session *mcp.ClientSession
+		var err error
+		if connector != nil {
+			session, err = connector(ctx, Identity{UserID: input.UserID}, Admission{Transport: "streamable-http", URL: input.Source.URL, BearerToken: input.Source.BearerToken})
+		} else {
+			session, err = connect(ctx, input.Source, limit)
+		}
 		if err != nil {
 			writeMcpError(w, err)
 			return
@@ -242,7 +251,7 @@ func (t *pinnedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			if !allowed[ip] {
 				return nil, errors.New("MCP endpoint resolved outside deployment allowlist")
 			}
-		} else if t.endpoint.Scheme != "https" || !publicIP(ip) {
+		} else if !publicIP(ip) {
 			return nil, errors.New("MCP endpoint requires a deployment network allowlist")
 		}
 	}

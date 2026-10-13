@@ -789,6 +789,15 @@ Solution 的 `skill_tools_enabled`、是否为 `solution-app`、是否采用 `ni
 
 分组会话复用现有 validate_group_session 约束，只允许通用助手；切换到业务 Solution 返回 422，普通运行设置可升级，分组绑定保留。
 
+## 后端应用工具连接
+
+`client.connectToolProvider({ providerId, capability, tools })` 返回 `ToolProvider`。仅用于 Node 后端；BA 用户 token 由 BladeClient 提供。`await provider.ready()` 等待已鉴权注册，再将 `provider.url` 和 capability 配入会话 `mcp_sources`。providerId 与 capability 由应用持久化，重连复用。
+
+`ToolProviderOptions` 定义注册参数，`ProviderTool` 定义工具与处理函数，`ProviderToolResult` 定义调用结果。
+
+工具包含 `name`、`description`、`inputSchema` 与异步 `handler(arguments, { sessionId, signal })`；结果为 `content`、可选 `structuredContent` 与 `isError`。sessionId 来自 BA 已授权调用，应用还应校验它对应自身业务会话。AbortSignal 表示取消请求，不保证业务回滚。连接恢复不重放调用；业务动作应使用应用自己的幂等 ID。`provider.dispose()` 关闭连接。SDK 退出登录/更换后端也会关闭来源。
+
+连接使用 `/api/app-tools/connect`，HTTP 后端对应 ws，HTTPS 对应 wss；不要求应用暴露回调地址。需要支持此入口的 BA，未加入 SDK/Server 版本校验。
 ### 可恢复的文本发送
 
 应用需要在回执丢失或进程重启后确认输入时，使用 SDK 准备请求，并在联网前保存：

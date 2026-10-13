@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 109 个公开声明。
+共 113 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -203,6 +203,7 @@ blob: (method: HttpMethod, path: string) => Promise<Blob>
 buildAuthedUrl: (path: string) => string
 chatGroups: ChatGroupsResource
 computers: ComputersResource
+connectToolProvider: (options: ToolProviderOptions) => ToolProvider
 fetch: (method: HttpMethod, path: string, init?: BladeFetchInit, isRetry?: boolean) => Promise<Response>
 formData: (method: HttpMethod, path: string, form: FormData, options?: { expectOk?: boolean; onUploadProgress?: (progress: UploadProgress) => void; }) => Promise<Response>
 hasToken: () => boolean
@@ -645,6 +646,23 @@ thinkingOverride: boolean | undefined
 ```ts
 password_enabled: boolean
 providers: { name: string; authorize_url: string; }[]
+```
+
+## `ProviderTool` (interface)
+
+```ts
+description: string | undefined
+handler: (arguments_: Record<string, unknown>, context: { sessionId: string; signal: AbortSignal; }) => Promise<ProviderToolResult>
+inputSchema: Record<string, unknown>
+name: string
+```
+
+## `ProviderToolResult` (interface)
+
+```ts
+content: { type: "text"; text: string; }[]
+isError: boolean | undefined
+structuredContent: Record<string, unknown> | undefined
 ```
 
 ## `QueuedMessage` (interface)
@@ -1126,6 +1144,24 @@ text: string
 title: string
 tool_call_id: string
 url: string | undefined
+```
+
+## `ToolProvider` (class)
+
+```ts
+dispose: () => void
+ready: () => Promise<void>
+reconnect: () => void
+url: string
+```
+
+## `ToolProviderOptions` (interface)
+
+```ts
+capability: string
+onError: ((error: Error) => void) | undefined
+providerId: string
+tools: ProviderTool[]
 ```
 
 ## `TopicAssetRef` (interface)

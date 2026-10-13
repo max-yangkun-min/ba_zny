@@ -163,7 +163,7 @@ func requestGroup(r *http.Request) int {
 		return 1
 	}
 	parts := strings.Split(strings.Trim(path, "/"), "/")
-	if IsSessionTransport(r) || isSandboxPortUpgrade(r) {
+	if IsAgentTransport(r) || isSandboxPortUpgrade(r) {
 		return 2
 	}
 	// Keep these owner-routable control shapes aligned with Python's
@@ -184,10 +184,14 @@ func requestGroup(r *http.Request) int {
 	return 0
 }
 
-// IsSessionTransport identifies the supported session stream routes, regardless
+// IsAgentTransport identifies supported agent/app stream routes, regardless
 // of owner-routing configuration or caller-supplied Upgrade headers.
-func IsSessionTransport(r *http.Request) bool {
-	if strings.TrimRight(r.URL.Path, "/") == "/socket.io" {
+func IsAgentTransport(r *http.Request) bool {
+	path := strings.TrimRight(r.URL.Path, "/")
+	if path == "/api/app-tools/connect" {
+		return r.Method == http.MethodGet
+	}
+	if path == "/socket.io" {
 		return r.Method == http.MethodGet || r.Method == http.MethodPost
 	}
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")

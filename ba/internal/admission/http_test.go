@@ -125,47 +125,52 @@ func TestEarlyRejectionsUseFixedRouteFamilies(t *testing.T) {
 }
 
 func TestTransportIsBoundedIndependentlyAndNestedHandlerSharesLease(t *testing.T) {
-	b := New()
-	b.limits = [3]limits{{1, 1}, {1, 1}, {1, 0}}
-	entered, release := make(chan struct{}), make(chan struct{})
-	done := make(chan struct{})
-	unblock := sync.OnceFunc(func() { close(release) })
-	defer unblock()
-	handler := b.Handler(b.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !AdmitVerifiedUser(r.Context(), "user") {
-			t.Error("transport incorrectly required user budget")
-		}
-		close(entered)
-		<-release
-	})))
-	go func() {
-		defer close(done)
-		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/sessions/s/browser/stream", nil))
-	}()
-	select {
-	case <-entered:
-	case <-time.After(2 * time.Second):
-		t.Fatal("nested handlers double charged")
+	for _, path := range []string{"/api/sessions/s/browser/stream", "/api/app-tools/connect"} {
+		t.Run(path, func(t *testing.T) {
+			b := New()
+			b.limits = [3]limits{{1, 1}, {1, 1}, {1, 0}}
+			entered, release := make(chan struct{}), make(chan struct{})
+			done := make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			defer unblock()
+			handler := b.Handler(b.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !AdmitVerifiedUser(r.Context(), "user") {
+					t.Error("transport incorrectly required user budget")
+				}
+				close(entered)
+				<-release
+			})))
+			go func() {
+				defer close(done)
+				handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", path, nil))
+			}()
+			select {
+			case <-entered:
+			case <-time.After(2 * time.Second):
+				t.Fatal("nested handlers double charged")
+			}
+			invoke := func(method, path string) int {
+				t.Helper()
+				result := httptest.NewRecorder()
+				b.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) })).ServeHTTP(result, httptest.NewRequest(method, path, nil))
+				return result.Code
+			}
+			if got := invoke("GET", "/api/sessions/other/browser/stream"); got != 429 {
+				t.Fatalf("transport overflow %d", got)
+			}
+			for _, tc := range [][2]string{{"GET", "/api/sessions/s/work"}, {"POST", "/api/browser-extension/sessions/s/stop"}, {"GET", "/api/health"}} {
+				if got := invoke(tc[0], tc[1]); got != 204 {
+					t.Errorf("independent %v=%d", tc, got)
+				}
+			}
+			unblock()
+			<-done
+			if got := invoke("GET", "/api/sessions/s/browser/stream"); got != 204 {
+				t.Fatalf("transport did not release %d", got)
+			}
+		})
 	}
-	invoke := func(method, path string) int {
-		t.Helper()
-		result := httptest.NewRecorder()
-		b.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) })).ServeHTTP(result, httptest.NewRequest(method, path, nil))
-		return result.Code
-	}
-	if got := invoke("GET", "/api/sessions/other/browser/stream"); got != 429 {
-		t.Fatalf("transport overflow %d", got)
-	}
-	for _, tc := range [][2]string{{"GET", "/api/sessions/s/work"}, {"POST", "/api/browser-extension/sessions/s/stop"}, {"GET", "/api/health"}} {
-		if got := invoke(tc[0], tc[1]); got != 204 {
-			t.Errorf("independent %v=%d", tc, got)
-		}
-	}
-	unblock()
-	<-done
-	if got := invoke("GET", "/api/sessions/s/browser/stream"); got != 204 {
-		t.Fatalf("transport did not release %d", got)
-	}
+
 }
 
 func TestControlAndTransportShapesAreExact(t *testing.T) {
@@ -178,6 +183,8 @@ func TestControlAndTransportShapesAreExact(t *testing.T) {
 		{"POST", "/api/browser-extension/sessions/s/stop", 1}, {"GET", "/api/browser-extension/sessions/s/stop", 0},
 		{"POST", "/api/sessions/s/background-tasks/t/stop", 1}, {"DELETE", "/api/sessions/s/computers/c/exec/e", 1},
 		{"GET", "/api/sessions/s/browser/stream", 2},
+		{"GET", "/api/app-tools/connect", 2}, {"GET", "/api/app-tools/connect/", 2},
+		{"POST", "/api/app-tools/connect", 0}, {"GET", "/api/app-tools/connect/extra", 0},
 		{"POST", "/api/sessions/s/browser/stream", 0}, {"GET", "/api/sessions/s/browser/stream/extra", 0},
 	} {
 		req := httptest.NewRequest(tc.method, tc.path, nil)

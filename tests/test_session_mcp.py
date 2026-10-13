@@ -25,11 +25,12 @@ def channel_context(text: str) -> ChannelContext:
 
 
 def test_session_mcp_api_hides_and_rotates_credentials(tmp_path, monkeypatch) -> None:
-    async def discovery_failed(_sources):
+    async def discovery_failed(_sources, *, user_id=""):
         raise ValueError("MCP 来源 feishu 的工具发现失败")
 
     monkeypatch.setattr(session_routes, "discover_session_mcp_catalog", discovery_failed)
-    async def discover(sources):
+    async def discover(sources, *, user_id=""):
+        assert user_id == "owner"
         source = sources[0]
         return {source["id"]: {"tools": [{"name": "send_files", "inputSchema": {"type": "object"}}]}}
 
@@ -52,6 +53,14 @@ def test_session_mcp_api_hides_and_rotates_credentials(tmp_path, monkeypatch) ->
         })
         assert unsupported.status_code == 422
         assert "原生运行环境暂不支持" in unsupported.text
+    with monkeypatch.context() as rpc_scope:
+        rpc_scope.setattr(session_routes, "_resolve_create_runtime", lambda *args: ("daemon", None, None))
+        unsupported_rpc = client.post("/api/sessions", headers=owner, json={
+            "intent": "RPC remains sandbox-only", "runtime_type": "daemon",
+            "mcp_sources": [{"id": "app", "url": "BLADE-RPC://provider", "bearer_token": "source-secret-123456"}],
+        })
+        assert unsupported_rpc.status_code == 422
+        assert "应用 RPC 工具暂仅支持沙盒会话" in unsupported_rpc.text
     failed = client.post("/api/sessions", headers=owner, json={
         "intent": "MCP 工具发现失败", "mcp_sources": [{
             "id": "feishu", "url": "https://adapter.example.com/mcp",
@@ -97,7 +106,7 @@ def test_session_mcp_api_hides_and_rotates_credentials(tmp_path, monkeypatch) ->
     assert rotated.status_code == 200
     assert manager.read_mcp_sources(session_id, include_credentials=True)[0]["bearer_token"] == "second-secret"
 
-    async def discover_new_tool(sources):
+    async def discover_new_tool(sources, *, user_id=""):
         source = sources[0]
         assert source["bearer_token"] == "second-secret"
         tools = [Tool(name=name, inputSchema={"type": "object"}) for name in ("send_files", "read_chat_history")]

@@ -34,7 +34,6 @@ export class Store {
       PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;
       CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, profile TEXT NOT NULL, token TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS workspace_groups(owner TEXT PRIMARY KEY REFERENCES users(id),group_id TEXT NOT NULL UNIQUE);
-      CREATE TABLE IF NOT EXISTS workspace_bindings(conversation_id TEXT PRIMARY KEY REFERENCES conversations(id),group_id TEXT NOT NULL,legacy_path TEXT);
       CREATE TABLE IF NOT EXISTS logins(id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES users(id), expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS conversations(
         id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES users(id), task_id TEXT UNIQUE, title TEXT NOT NULL,
@@ -108,7 +107,6 @@ export class Store {
   reset(owner: string) {
     const files = this.all<{ id: string }>('SELECT id FROM files WHERE owner=?', owner);
     const main = this.transaction(() => {
-      this.run('DELETE FROM workspace_bindings WHERE conversation_id IN (SELECT id FROM conversations WHERE owner=?)', owner);
       this.run('DELETE FROM tool_receipts WHERE conversation_id IN (SELECT id FROM conversations WHERE owner=?)', owner);
       for (const table of ['commands', 'debug', 'messages', 'tasks', 'conversations', 'files']) this.run(`DELETE FROM ${table} WHERE owner=?`, owner);
       return this.main(owner);
@@ -134,7 +132,7 @@ export class Store {
     return messageId;
   }
   command(owner: string, conversationId: string, kind: CommandRow['kind'], payload: unknown) {
-    const commandId = id(); this.run('INSERT INTO commands(id,owner,conversation_id,kind,payload,created_at) VALUES(?,?,?,?,?,?)', commandId, owner, conversationId, kind, JSON.stringify({ ...(payload as object), deliveryVersion: 1 }), now()); return commandId;
+    const commandId = id(); this.run('INSERT INTO commands(id,owner,conversation_id,kind,payload,created_at) VALUES(?,?,?,?,?,?)', commandId, owner, conversationId, kind, JSON.stringify(payload), now()); return commandId;
   }
   task(owner: string, taskId: string): Task | undefined {
     const r = this.get<any>('SELECT * FROM tasks WHERE owner=? AND id=?', owner, taskId);

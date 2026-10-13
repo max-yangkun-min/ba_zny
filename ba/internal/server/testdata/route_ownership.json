@@ -8,6 +8,14 @@
     "upgrade": false
   },
   {
+    "name": "app-tool-websocket",
+    "method": "GET",
+    "uri": "/api/app-tools/connect",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": true
+  },
+  {
     "name": "session-list",
     "method": "GET",
     "uri": "/api/sessions",

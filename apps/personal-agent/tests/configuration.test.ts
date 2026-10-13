@@ -11,7 +11,7 @@ import { Store, type ConversationRow } from '../server/store.js';
 function setup() {
   const directory = mkdtempSync(join(tmpdir(), 'pa-configuration-'));
   const store = new Store(directory);
-  const config = { port: 3100, publicUrl: 'http://localhost:3100', mcpUrl: 'http://localhost:3100', dataDir: directory };
+  const config = { port: 3100, publicUrl: 'http://localhost:3100', dataDir: directory };
   store.saveUser({ id: 'alice', name: 'alice', avatar: null }, 'token');
   const runtime = new BladeRuntime(store, config, () => {});
   const main = store.main('alice');
@@ -112,7 +112,6 @@ test('worker 追加复用会话；升级失败或忙碌时指令保持 pending�
     let sent = 0;
     const session = { getState: () => ({ status: 'running', isStreaming: true, queue: { items: [] }, messages: [] }), prepareSend: (content: string, options: object) => ({ sessionId: "worker-ba", requestId: crypto.randomUUID(), content, options }), sendPrepared: async (request: any) => { sent++; return { status: "accepted", requestId: request.requestId }; } };
     engine.blade.connect = (async () => session) as any;
-    engine.blade.ensureWorkspace = async () => true;
     engine.blade.client = () => s.client;
     const process = () => (engine as any).process(s.store.conversation(worker.id));
     s.failure('invalid'); await process();

@@ -171,11 +171,13 @@ class McpSourceRequest(BaseModel):
         parsed = urlparse(value)
         if parsed.username or parsed.password or parsed.fragment or parsed.query:
             raise ValueError("MCP URL 不允许凭据、query 或 fragment")
-        if parsed.scheme == "https" and parsed.hostname:
+        if parsed.scheme in {"http", "https"} and parsed.hostname:
             return value
-        if parsed.scheme == "http" and parsed.hostname in {"localhost", "127.0.0.1", "::1"}:
-            return value
-        raise ValueError("MCP URL 必须使用 HTTPS，或指向本机 HTTP")
+        if parsed.scheme == "blade-rpc" and parsed.hostname and not parsed.path:
+            import re
+            if re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", parsed.netloc):
+                return value
+        raise ValueError("MCP URL 必须使用 HTTP、HTTPS 或应用 RPC 来源")
 
     @field_validator("include_tools", "eager_tools")
     @classmethod
@@ -879,10 +881,12 @@ async def create_session(
             _resolve_create_runtime, body, user_id
         )
         session_depth = guard_session_creation(engine, user_id, body, runtime_type)
+        if is_daemon_backed(runtime_type) and any(urlparse(source.url).scheme == "blade-rpc" for source in body.mcp_sources):
+            raise HTTPException(422, "应用 RPC 工具暂仅支持沙盒会话")
         if body.mcp_sources:
             try:
                 create_kwargs["mcp_catalog"] = await discover_session_mcp_catalog(
-                    create_kwargs["mcp_sources"]
+                    create_kwargs["mcp_sources"], user_id=user_id
                 )
             except ValueError as exc:
                 raise HTTPException(502, str(exc)) from exc
@@ -1317,7 +1321,7 @@ async def refresh_session(
         raise HTTPException(404, "Session not found") from None
     if sources:
         try:
-            catalog = await discover_session_mcp_catalog(sources)
+            catalog = await discover_session_mcp_catalog(sources, user_id=user_id)
         except ValueError as exc:
             raise HTTPException(502, str(exc)) from exc
         try:
