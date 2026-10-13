@@ -397,6 +397,16 @@ class SessionMessageQueueRow(Base):
     updated_at = sa.Column(sa.Text, nullable=False)
 
 
+class PreparedChatRequestRow(Base):
+    """Immutable receipt for SDK prepared inputs, committed with the queue item."""
+
+    __tablename__ = "prepared_chat_requests"
+    session_id = sa.Column(sa.Text, primary_key=True)
+    client_request_id = sa.Column(sa.Text, primary_key=True)
+    item_id = sa.Column(sa.Text, nullable=False)
+    payload = sa.Column(sa.Text, nullable=False)
+
+
 class QueuedChatMessageRow(Base):
     """一条等待消息。领取与消费都保留记录，只改状态——不先删行再执行。"""
 

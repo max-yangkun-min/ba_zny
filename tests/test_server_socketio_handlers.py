@@ -1579,6 +1579,7 @@ async def test_queue_commands_deny_viewer_without_failing_shared_session(
 
     for event, payload in (
         ("chat:queue:list", {"session_id": "session01"}),
+        ("chat:queue:request", {"session_id": "session01", "client_request_id": "prepared-1"}),
         ("chat:append", {"session_id": "session01", "message": "不能修改"}),
     ):
         ack = await sio.handlers["/"][event]("viewer-sid", payload)
@@ -1734,7 +1735,7 @@ async def test_chat_send_while_engine_owned_run_is_active_is_refused(
     """
 
     engine = _FakeEngine(mode="executing")
-    engine.has_running_chat = AsyncMock(return_value=True)
+    engine.runner.state.return_value = RunState("session01", run_id="engine-run", status="running")
     sio, engine, _sessions, emitted = _chat_send_harness(monkeypatch, engine=engine)
     queue_service = deps_module.get_session_message_queue()
 
@@ -3225,3 +3226,45 @@ async def test_next_turn_waits_only_for_its_terminal_observer(
     finally:
         release.set()
         await old_task
+
+
+@pytest.mark.asyncio
+async def test_prepared_append_returns_durable_receipt_and_query(monkeypatch):
+    sio = BusinessSocketStub(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+    service = deps_module.get_session_message_queue()
+    service.request_dispatch = lambda _session_id: None
+
+    async def allow(*_args):
+        return True
+
+    monkeypatch.setattr(socketio_handlers, "_require_session_owner", allow)
+    monkeypatch.setattr(socketio_handlers, "_license_ok", allow)
+    payload = {"session_id": "session01", "message": "hello", "client_request_id": "prepared-1", "prepared_options": {"mode": "executing", "model": "selected"}}
+    ack = await sio.handlers["/"]["chat:append"]("owner", payload)
+    assert ack["status"] == "ok"
+    assert ack["delivery"]["queue_status"] == "pending"
+    query = await sio.handlers["/"]["chat:queue:request"]("owner", {"session_id": "session01", "client_request_id": "prepared-1"})
+    assert query == ack["delivery"]
+    assert "options" not in query
+    conflict = await sio.handlers["/"]["chat:append"]("owner", {**payload, "message": "changed"})
+    assert conflict["status"] == "conflict"
+
+
+@pytest.mark.asyncio
+async def test_prepared_input_waits_for_manual_compaction_before_claim(monkeypatch):
+    sio = BusinessSocketStub(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+    engine = _FakeEngine()
+    engine.runner.state.return_value = RunState("session01", maintenance_run_id="compact-1")
+    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
+    service = deps_module.get_session_message_queue()
+    starter = AsyncMock(return_value={"status": "accepted"})
+    service.set_run_starter(starter)
+    await service.enqueue("session01", "hello", client_request_id="prepared-1", prepared_options={}, dispatch=False)
+    assert await service.dispatch_next("session01") is None
+    assert service.snapshot("session01").items[0].status == "pending"
+    starter.assert_not_awaited()
+    engine.runner.state.return_value = RunState("session01")
+    assert await service.dispatch_next("session01") is not None
+    starter.assert_awaited_once()

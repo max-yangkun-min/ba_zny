@@ -428,3 +428,38 @@ describe("队列命令", () => {
     expect(session.getState().messages.some((message) => message.role === "user")).toBe(false)
   })
 })
+
+it("prepared send persists its ID across a lost acknowledgement and exposes authoritative receipt", async () => {
+  const calls: Array<{ event: string; data: unknown }> = []
+  let lost = true
+  const runtime = makeRuntime({ emitWithAck: vi.fn(async (event, data) => {
+    calls.push({ event, data })
+    if (event === "chat:append") {
+      if (lost) { lost = false; throw new Error("ack lost") }
+      return { ...okAck(queueSnapshot(1)), delivery: { status: "accepted", item_id: "item-1", queue_status: "consumed", execution_id: "run-1" } }
+    }
+    return { status: "accepted", item_id: "item-1", queue_status: "consumed", execution_id: "run-1" }
+  }) })
+  const session = new AgentSession("s1", runtime, "connected")
+  const options = { mode: "executing" as const, model: "chosen" }
+  const request = session.prepareSend("hello", options)
+  options.model = "changed"
+  expect(calls).toHaveLength(0)
+  const saved = JSON.parse(JSON.stringify(request))
+  expect((await session.sendPrepared(saved)).status).toBe("unknown")
+  expect(await session.sendPrepared(saved)).toMatchObject({ status: "accepted", requestId: request.requestId, executionId: "run-1" })
+  const sends = calls.filter(c => c.event === "chat:append")
+  expect(sends[0].data).toEqual(sends[1].data)
+  expect(sends[0].data).toMatchObject({ message: "hello", prepared_options: { model: "chosen" }, client_request_id: request.requestId })
+})
+
+it("historical and streaming messages preserve the same structured request ID", async () => {
+  const { projectHistory, ClientProjectionBuilder } = await import("../src/shared/projection")
+  const { withTurns, createInitialSessionState } = await import("../src/session/state")
+  const history = projectHistory([{ id: "user-1", kind: "message", loop_name: "root", client_request_id: "request-1", message: { role: "user", content: "hello" } }])
+  const updates = new ClientProjectionBuilder().processBatch([{ type: "user:message", payload: { entry_id: "user-1", content: "hello", client_request_id: "request-1", loop_name: "root" } }])
+  const live = updates.filter(u => u.kind === "upsert").map(u => u.turn)
+  for (const turns of [history, live]) {
+    expect(withTurns(createInitialSessionState("s1"), turns).messages[0]).toMatchObject({ content: "hello", client_request_id: "request-1" })
+  }
+})

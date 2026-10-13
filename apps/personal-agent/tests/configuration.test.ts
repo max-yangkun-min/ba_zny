@@ -110,7 +110,7 @@ test('worker 追加复用会话；升级失败或忙碌时指令保持 pending�
     s.store.setTask('alice', task.id, 'succeeded');
     engine.delegation.append('alice', task.id, '追加');
     let sent = 0;
-    const session = { getState: () => ({ status: 'running', isStreaming: true, queue: { items: [] }, messages: [] }), send: async () => { sent++; return true; } };
+    const session = { getState: () => ({ status: 'running', isStreaming: true, queue: { items: [] }, messages: [] }), prepareSend: (content: string, options: object) => ({ sessionId: "worker-ba", requestId: crypto.randomUUID(), content, options }), sendPrepared: async (request: any) => { sent++; return { status: "accepted", requestId: request.requestId }; } };
     engine.blade.connect = (async () => session) as any;
     engine.blade.ensureWorkspace = async () => true;
     engine.blade.client = () => s.client;

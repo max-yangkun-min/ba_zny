@@ -169,6 +169,7 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
         loop_id: loopId,
         kind: "message",
         role,
+        client_request_id: stringOrNull(entry.client_request_id),
         status: message._error
           ? "failed"
           : message._interrupted

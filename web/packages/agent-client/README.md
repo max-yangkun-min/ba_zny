@@ -788,3 +788,21 @@ Solution 的 `skill_tools_enabled`、是否为 `solution-app`、是否采用 `ni
 已应用的版本 ID 持久保留：当前版本相同请求幂等返回；被后续升级覆盖的版本返回 409，禁止延迟重试回滚配置。主动回退配置应提交新的版本 ID。
 
 分组会话复用现有 validate_group_session 约束，只允许通用助手；切换到业务 Solution 返回 422，普通运行设置可升级，分组绑定保留。
+
+### 可恢复的文本发送
+
+应用需要在回执丢失或进程重启后确认输入时，使用 SDK 准备请求，并在联网前保存：
+
+```ts
+const request = session.prepareSend("制作报告", { mode: "executing" })
+await savePendingRequest(request) // 应用自己的持久化存储
+const receipt = await session.sendPrepared(request)
+// unknown 时恢复保存的 request 再发送，或查询：
+const delivery = await session.getDelivery(request.requestId)
+```
+
+同一保存请求可重试，BA 不重复入队；同 ID 改变正文或参数会拒绝。接收结果 `accepted` 表示输入已持久化，不表示任务完成。`unknown` 表示无法确认，`not_found` 是查询未找到；不得因此生成新 ID。查询可返回队列项、队列状态和执行 ID；记录保留至会话删除。
+
+此接口复用后端等待队列：空闲时自动开始，运行中等待，暂停时保留。可靠请求不能编辑或作为立即补充，但可以取消、重排和继续。支持普通文本、模式、模型、思考与推理强度；AskUser 作答、多模态、whatif 和 replay 继续使用 `send()`。需要支持 `prepared_options` 及 `chat:queue:request` 的 BA；旧服务的普通队列确认不算可靠请求回执。
+
+公开类型：`PreparedSend` 是可持久化的请求快照，`PreparedSendOptions` 是普通输入的执行参数，`DeliveryReceipt` 是接受或查询结果。

@@ -119,6 +119,7 @@ export interface ChatMessage {
   duration_ms?: number
   timestamp?: string
   entry_id?: string
+  client_request_id?: string
   /** Stable React key retained when an optimistic user message is confirmed. */
   render_id?: string
   parent_id?: string | null

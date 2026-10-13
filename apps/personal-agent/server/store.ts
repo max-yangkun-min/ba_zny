@@ -134,7 +134,7 @@ export class Store {
     return messageId;
   }
   command(owner: string, conversationId: string, kind: CommandRow['kind'], payload: unknown) {
-    const commandId = id(); this.run('INSERT INTO commands(id,owner,conversation_id,kind,payload,created_at) VALUES(?,?,?,?,?,?)', commandId, owner, conversationId, kind, JSON.stringify(payload), now()); return commandId;
+    const commandId = id(); this.run('INSERT INTO commands(id,owner,conversation_id,kind,payload,created_at) VALUES(?,?,?,?,?,?)', commandId, owner, conversationId, kind, JSON.stringify({ ...(payload as object), deliveryVersion: 1 }), now()); return commandId;
   }
   task(owner: string, taskId: string): Task | undefined {
     const r = this.get<any>('SELECT * FROM tasks WHERE owner=? AND id=?', owner, taskId);

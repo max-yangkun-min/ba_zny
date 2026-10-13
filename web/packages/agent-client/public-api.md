@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 106 个公开声明。
+共 109 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -62,6 +62,7 @@ deliverQueuedMessage: (itemId: string, expectedVersion: number) => Promise<Queue
 dispose: () => void
 downloadFile: (filePath: string, downloadName?: string) => Promise<void>
 exitReplay: () => Promise<void>
+getDelivery: (requestId: string) => Promise<DeliveryReceipt>
 getState: () => SessionState
 hasOlderHistory: boolean
 insertText: (text: string) => void
@@ -74,6 +75,7 @@ locateEntry: (entryId: string) => Promise<boolean>
 off: <K extends keyof AgentSessionEvents>(name: K, handler: (event: AgentSessionEvents[K]) => void) => void
 on: <K extends keyof AgentSessionEvents>(name: K, handler: (event: AgentSessionEvents[K]) => void) => () => void
 onCommand: (action: string, handler: CommandHandler) => () => void
+prepareSend: (content: string, options?: PreparedSendOptions) => PreparedSend
 queueMessage: (content: string) => Promise<QueueOperationResult>
 refreshQueue: () => Promise<QueueOperationResult>
 refreshRunningState: () => Promise<void>
@@ -81,6 +83,7 @@ reloadHistory: () => Promise<boolean>
 reorderQueuedMessages: (expectedRevision: number, orderedIds: string[]) => Promise<QueueOperationResult>
 resumeQueue: () => Promise<QueueOperationResult>
 send: (content: MessageContent, options?: SendOptions) => Promise<boolean>
+sendPrepared: (request: PreparedSend) => Promise<DeliveryReceipt>
 sessionId: string
 setReplaySpeed: (speed: ReplaySpeed) => Promise<void>
 stop: () => Promise<Record<string, unknown>>
@@ -321,6 +324,7 @@ updated_at: string
 
 ```ts
 blocks: ContentBlock[] | undefined
+client_request_id: string | undefined
 compaction: CompactionInfo | undefined
 content: MessageContent
 context: ContextProjectionData | undefined
@@ -403,6 +407,17 @@ solution_snapshot_session_id: string | undefined
 
 ```ts
 DEFAULT_REPLAY_SPEED: ReplaySpeed
+```
+
+## `DeliveryReceipt` (interface)
+
+```ts
+executionId: string | null | undefined
+itemId: string | undefined
+message: string | undefined
+queueStatus: string | undefined
+requestId: string
+status: "unknown" | "accepted" | "not_found" | "rejected"
 ```
 
 ## `ExchangeCodeParams` (interface)
@@ -605,6 +620,24 @@ label: string
 plugin: string
 provider: "plugin"
 server: string
+```
+
+## `PreparedSend` (interface)
+
+```ts
+content: string
+options: PreparedSendOptions
+requestId: string
+sessionId: string
+```
+
+## `PreparedSendOptions` (interface)
+
+```ts
+mode: "planning" | "executing" | undefined
+model: string | undefined
+reasoningLevel: "max" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | undefined
+thinkingOverride: boolean | undefined
 ```
 
 ## `ProvidersResponse` (interface)

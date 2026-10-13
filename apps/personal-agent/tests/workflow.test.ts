@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { createTRPCClient, httpBatchLink } from '@trpc/client';
 import type { AppRouter } from '../server/router.js';
 import { Store } from '../server/store.js';
+import { Engine } from '../server/engine.js';
 
 process.argv.push('--no-listen');
 const { createApp } = await import('../server/index.js');
@@ -210,7 +211,7 @@ test('暂停的 BA 队列在新输入入队后恢复；内部任务回执不会�
   try {
     const main = s.store.main('alice'); let resumed = 0;
     const state = { queue: { paused: true, items: [] as { status: string; content: string }[] } };
-    const session = { getState: () => state, send: async (content: string) => { state.queue.items.push({ status: 'pending', content }); return true; }, resumeQueue: async () => { resumed++; state.queue.paused = false; return { ok: true }; } };
+    const session = { getState: () => state, prepareSend: (content: string, options: object) => ({ sessionId: "main", requestId: crypto.randomUUID(), content, options }), sendPrepared: async (request: any) => { state.queue.items.push({ status: 'pending', content: request.content }); return { status: "accepted", requestId: request.requestId, queueStatus: "pending" }; }, resumeQueue: async () => { resumed++; state.queue.paused = false; return { ok: true }; } };
     s.engine.blade.connect = (async () => session) as any;
     s.engine.blade.ensureWorkspace = async () => true;
     s.engine.blade.ensureConfiguration = async () => true;
@@ -289,7 +290,10 @@ test('追加指令接收确认不能复用上一轮完成快照，需等待当�
     const reconcile = () => (s.engine as any).reconcile(conversation, session);
     reconcile();
     assert.equal(s.store.task('alice', task.id)!.status, 'running');
-    state.messages.push({ role: 'user', content: `[delivery:${command.id}]\n改成黑色背景`, status: 'completed' });
+    const requestId = crypto.randomUUID();
+    const payload = JSON.parse(command.payload); payload.prepared = { requestId };
+    s.store.run("UPDATE commands SET payload=? WHERE id=?", JSON.stringify(payload), command.id);
+    state.messages.push({ role: 'user', content: '改成黑色背景', client_request_id: requestId, status: 'completed' });
     reconcile();
     assert.equal(s.store.task('alice', task.id)!.status, 'running');
     state.messages.push({ role: 'assistant', content: '', status: 'completed', tool_calls: [{ status: 'pending' }] });
@@ -410,5 +414,38 @@ test('重置后 BA 创建失败明确记录清空结果，解除重置锁后新�
     assert.match(fresh.error!, /BA 不可用/);
     await s.client.send.mutate({ requestId: crypto.randomUUID(), content: '重试', attachments: [] });
     assert.equal(s.store.get<any>('SELECT conversation_id FROM commands WHERE owner=?', 'alice')!.conversation_id, fresh.id);
+  } finally { await s.close(); }
+});
+
+test('SDK 请求在网络发送前持久化；回执丢失后复用快照，不再添加 delivery 标记', async () => {
+  const s = await setup();
+  try {
+    const main = s.store.main('alice');
+    const commandId = s.store.command('alice', main.id, 'user', { content: 'hello' });
+    let prepareCount = 0; let sent = 0; const requests: any[] = [];
+    const session = {
+      getState: () => ({ queue: { paused: false, items: [] } }),
+      prepareSend: (content: string, options: object) => { prepareCount++; return { sessionId: 'ba-main', requestId: crypto.randomUUID(), content, options }; },
+      sendPrepared: async (request: any) => {
+        const saved = JSON.parse(s.store.get<any>('SELECT payload FROM commands WHERE id=?', commandId)!.payload);
+        assert.deepEqual(saved.prepared, request);
+        assert.equal(request.content.includes('[delivery:'), false);
+        requests.push(request); sent++;
+        return { status: sent === 1 ? 'unknown' : 'accepted', requestId: request.requestId };
+      },
+    };
+    s.engine.blade.connect = (async () => session) as any;
+    s.engine.blade.ensureWorkspace = async () => true;
+    s.engine.blade.ensureConfiguration = async () => true;
+    await assert.rejects(() => (s.engine as any).process(main), /待确认/);
+    const restarted = new Engine(s.store, { port: 3100, publicUrl: "http://localhost:5173", mcpUrl: "http://localhost:3100", dataDir: s.store.directory }); restarted.wake = () => {};
+    restarted.blade.connect = (async () => session) as any;
+    restarted.blade.ensureWorkspace = async () => true;
+    restarted.blade.ensureConfiguration = async () => true;
+    await (restarted as any).process(main);
+    assert.equal(prepareCount, 1);
+    assert.deepEqual(requests[0], requests[1]);
+    assert.equal(s.store.get<any>('SELECT status FROM commands WHERE id=?', commandId)!.status, 'sent');
+    restarted.close();
   } finally { await s.close(); }
 });

@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import logging
 from typing import Any
 
@@ -21,6 +23,7 @@ from blade_agent.server.socket_schemas import (
     ChatQueueCancel,
     ChatQueueDeliver,
     ChatQueueList,
+    ChatQueueRequest,
     ChatQueueReorder,
     ChatQueueResume,
     ChatQueueUpdate,
@@ -55,7 +58,8 @@ def register_queue_handlers(
         # Background tasks are only observers; cross-worker runner state is
         # authoritative even after this process loses its local observer.
         engine = socketio_handlers.get_engine()
-        return await engine.has_running_chat(session_id)
+        state = await engine.runner.state(session_id)
+        return state.running or bool(state.maintenance_run_id)
 
     queue_service.set_run_active_resolver(_session_has_active_run)
 
@@ -142,11 +146,29 @@ def register_queue_handlers(
                 payload.session_id,
                 payload.message,
                 client_request_id=payload.client_request_id,
+                prepared_options=payload.prepared_options.model_dump(exclude_none=True) if payload.prepared_options is not None else None,
             )
 
-        return await _run_command(
+        response = await _run_command(
             sid, data, event="chat:append", model=ChatAppend, action=enqueue
         )
+        if response.get("status") == "ok" and data.get("prepared_options") is not None:
+            receipt = await asyncio.to_thread(queue_service.store.prepared_request, data["session_id"], data["client_request_id"])
+            receipt.pop("options", None)
+            response["delivery"] = receipt
+        return response
+
+    @sio.on("chat:queue:request")  # type: ignore[misc]
+    async def chat_queue_request(sid: str, data: dict[str, Any]) -> dict[str, Any]:
+        payload = await validate_socket_payload(sio, sid, ChatQueueRequest, data)
+        if payload is None:
+            return _error_ack("Invalid payload")
+        denied = await _guard(sid, payload.session_id)
+        if denied is not None:
+            return denied
+        receipt = await asyncio.to_thread(queue_service.store.prepared_request, payload.session_id, payload.client_request_id)
+        receipt.pop("options", None)
+        return receipt
 
     @sio.on("chat:queue:update")  # type: ignore[misc]
     async def chat_queue_update(sid: str, data: dict[str, Any]) -> dict[str, Any]:

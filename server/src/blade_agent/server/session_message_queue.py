@@ -27,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import inspect
+import json
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
@@ -42,7 +43,7 @@ from blade_agent.host._async_io import run_async_cancellation_safe, run_sync_can
 from blade_agent.host.db_models import SessionServiceRoute
 from blade_agent.host.runner_port import RunAcceptedError, RunDeliveryRejected, RunRejectedError
 
-from .db_models import QueuedChatMessageRow, SessionMessageQueueRow
+from .db_models import PreparedChatRequestRow, QueuedChatMessageRow, SessionMessageQueueRow
 
 log = logging.getLogger(__name__)
 
@@ -346,11 +347,16 @@ class SessionMessageQueueStore:
         content: str,
         *,
         client_request_id: str | None = None,
+        prepared_options: dict[str, object] | None = None,
     ) -> QueueSnapshot:
         """入队一条普通等待消息。同 ``(session_id, client_request_id)`` 幂等。"""
         now = _now_iso()
         with self._sessions() as session:
             self._lock(session, session_id)
+            request_payload = json.dumps(
+                {"message": content, "options": prepared_options},
+                sort_keys=True, separators=(",", ":"),
+            )
             if client_request_id:
                 existing = (
                     session.query(QueuedChatMessageRow)
@@ -361,8 +367,11 @@ class SessionMessageQueueStore:
                     .one_or_none()
                 )
                 if existing is not None:
+                    receipt = session.get(PreparedChatRequestRow, (session_id, client_request_id))
+                    if (receipt is not None or prepared_options is not None) and (receipt is None or str(receipt.payload) != request_payload):
+                        raise QueueConflict("同一请求 ID 不能变更发送内容或参数", self._snapshot(session, session_id))
                     return self._snapshot(session, session_id)
-            self._insert(
+            item = self._insert(
                 session,
                 session_id=session_id,
                 content=content,
@@ -370,9 +379,30 @@ class SessionMessageQueueStore:
                 client_request_id=client_request_id,
                 now=now,
             )
+            if prepared_options is not None:
+                if not client_request_id:
+                    raise ValueError("prepared input requires client_request_id")
+                session.add(PreparedChatRequestRow(
+                    session_id=session_id, client_request_id=client_request_id,
+                    item_id=item.id, payload=request_payload,
+                ))
             self._bump_revision(session, session_id, now)
             session.commit()
             return self._snapshot(session, session_id)
+
+    def prepared_request(self, session_id: str, request_id: str) -> dict[str, object]:
+        with self._sessions() as session:
+            receipt = session.get(PreparedChatRequestRow, (session_id, request_id))
+            if receipt is None:
+                return {"status": "not_found", "request_id": request_id}
+            item = session.get(QueuedChatMessageRow, receipt.item_id)
+            if item is None:
+                raise RuntimeError("prepared input has no queue item")
+            return {
+                "status": "accepted", "request_id": request_id, "item_id": item.id,
+                "queue_status": item.status, "execution_id": item.execution_id,
+                "options": json.loads(str(receipt.payload))["options"],
+            }
 
     def enqueue_supplement(self, session_id: str, content: str) -> QueueSnapshot:
         """内部通知等来源的补充消息：进入补充通道，由当前运行的接收点消费。"""
@@ -465,9 +495,11 @@ class SessionMessageQueueStore:
         now = _now_iso()
         with self._sessions() as session:
             self._lock(session, session_id)
-            self._require_pending(
+            item = self._require_pending(
                 session, session_id, item_id, expected_version, action="修改"
             )
+            if item.client_request_id is not None and session.get(PreparedChatRequestRow, (session_id, str(item.client_request_id))) is not None:
+                raise QueueConflict("已保存的发送请求不能修改，请取消后重新发送", self._snapshot(session, session_id))
             session.execute(
                 sa.update(QueuedChatMessageRow)
                 .where(
@@ -568,9 +600,11 @@ class SessionMessageQueueStore:
         now = _now_iso()
         with self._sessions() as session:
             self._lock(session, session_id)
-            self._require_pending(
+            item = self._require_pending(
                 session, session_id, item_id, expected_version, action="立即补充"
             )
+            if item.client_request_id is not None and session.get(PreparedChatRequestRow, (session_id, str(item.client_request_id))) is not None:
+                raise QueueConflict("已保存的发送请求应作为独立输入执行", self._snapshot(session, session_id))
             session.execute(
                 sa.update(QueuedChatMessageRow)
                 .where(
@@ -818,6 +852,7 @@ class SessionMessageQueueStore:
     def delete_session(self, session_id: str) -> int:
         with self._sessions() as session:
             self._lock(session, session_id)
+            session.execute(sa.delete(PreparedChatRequestRow).where(PreparedChatRequestRow.session_id == session_id))
             result = session.execute(
                 sa.delete(QueuedChatMessageRow).where(
                     QueuedChatMessageRow.session_id == session_id
@@ -966,9 +1001,11 @@ class SessionMessageQueueService:
         *,
         client_request_id: str | None = None,
         dispatch: bool = True,
+        prepared_options: dict[str, object] | None = None,
     ) -> QueueSnapshot:
-        snapshot = self._store.enqueue(
-            session_id, content, client_request_id=client_request_id
+        snapshot = await run_sync_cancellation_safe(
+            self._store.enqueue, session_id, content, client_request_id=client_request_id,
+            prepared_options=prepared_options,
         )
         if client_request_id:
             active = any(
@@ -1224,11 +1261,16 @@ class SessionMessageQueueService:
                 self._store.recover_attempt(item, error="", rejected=item.error is None)
                 await self._broadcast(self._store.snapshot(session_id))
                 return None
+            prepared = (
+                await asyncio.to_thread(self._store.prepared_request, session_id, item.client_request_id)
+                if item.client_request_id else {}
+            )
             result = await self._run_starter(
                 None,
                 {
                     "session_id": session_id,
                     "message": item.content,
+                    **cast(dict[str, object], prepared.get("options", {})),
                     **(
                         {"client_request_id": item.client_request_id}
                         if item.client_request_id

@@ -56,10 +56,33 @@ class ChatSend(BaseModel):
     queue_when_running: bool = False
 
 
+class PreparedSendOptions(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["planning", "executing"] | None = None
+    model: str | None = None
+    thinking_override: bool | None = None
+    reasoning_level: Literal["off", "minimal", "low", "medium", "high", "xhigh", "max"] | None = None
+
+
 class ChatAppend(BaseModel):
     session_id: str = Field(min_length=1)
     message: str = Field(min_length=1)
-    client_request_id: str | None = None
+    client_request_id: str | None = Field(None, min_length=1, max_length=128)
+    prepared_options: PreparedSendOptions | None = None
+
+
+class ChatQueueRequest(BaseModel):
+    session_id: str = Field(min_length=1)
+    client_request_id: str = Field(min_length=1, max_length=128)
+
+
+class ChatDeliveryAck(BaseModel):
+    status: Literal["accepted", "not_found", "error"]
+    request_id: str | None = None
+    item_id: str | None = None
+    queue_status: str | None = None
+    execution_id: str | None = None
+    message: str | None = None
 
 
 class ChatStop(BaseModel):
@@ -200,6 +223,7 @@ class ChatQueueSnapshot(_AllowExtraModel):
 class ChatQueueAck(ChatQueueSnapshot):
     status: str = "ok"
     message: str | None = None
+    delivery: ChatDeliveryAck | None = None
 
 
 class ChatQueueUpdated(ChatQueueSnapshot):
@@ -328,6 +352,7 @@ CLIENT_TO_SERVER: dict[str, type[BaseModel] | None] = {
     "chat:send": ChatSend,
     "chat:stop": ChatStop,
     "chat:append": ChatAppend,
+    "chat:queue:request": ChatQueueRequest,
     "chat:compact": ChatCompact,
     "chat:queue:list": ChatQueueList,
     "chat:queue:update": ChatQueueUpdate,
@@ -383,6 +408,7 @@ ACK_EVENTS: dict[str, type[BaseModel] | None] = {
     "chat:stop": ChatStopAck,
     "chat:compact": ChatCompactAck,
     "chat:append": ChatQueueAck,
+    "chat:queue:request": ChatDeliveryAck,
     "chat:queue:list": ChatQueueAck,
     "chat:queue:update": ChatQueueAck,
     "chat:queue:reorder": ChatQueueAck,

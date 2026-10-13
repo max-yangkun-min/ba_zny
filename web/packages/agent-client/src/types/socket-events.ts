@@ -118,15 +118,38 @@ export namespace ChatAppendPayloadSchema {
   export type SessionId = string
   export type Message = string
   export type ClientRequestId = (string | null)
+  export type Mode = (("planning" | "executing") | null)
+  export type Model = (string | null)
+  export type ThinkingOverride = (boolean | null)
+  export type ReasoningLevel = (("off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max") | null)
 
   export interface ChatAppendPayload {
   session_id: SessionId
   message: Message
   client_request_id?: ClientRequestId
+  prepared_options?: (PreparedSendOptions | null)
   [k: string]: unknown
+  }
+  export interface PreparedSendOptions {
+  mode?: Mode
+  model?: Model
+  thinking_override?: ThinkingOverride
+  reasoning_level?: ReasoningLevel
   }
 }
 export type ChatAppendPayload = ChatAppendPayloadSchema.ChatAppendPayload
+
+export namespace ChatQueueRequestPayloadSchema {
+  export type SessionId = string
+  export type ClientRequestId = string
+
+  export interface ChatQueueRequestPayload {
+  session_id: SessionId
+  client_request_id: ClientRequestId
+  [k: string]: unknown
+  }
+}
+export type ChatQueueRequestPayload = ChatQueueRequestPayloadSchema.ChatQueueRequestPayload
 
 export namespace ChatCompactPayloadSchema {
   export type SessionId = string
@@ -673,6 +696,12 @@ export namespace ChatQueueAckSchema {
   export type Items = ChatQueueItem[]
   export type Status1 = string
   export type Message = (string | null)
+  export type Status2 = ("accepted" | "not_found" | "error")
+  export type RequestId = (string | null)
+  export type ItemId = (string | null)
+  export type QueueStatus = (string | null)
+  export type ExecutionId = (string | null)
+  export type Message1 = (string | null)
 
   export interface ChatQueueAck {
   session_id: SessionId
@@ -682,6 +711,7 @@ export namespace ChatQueueAckSchema {
   items?: Items
   status?: Status1
   message?: Message
+  delivery?: (ChatDeliveryAck | null)
   [k: string]: unknown
   }
   export interface ChatQueueItem {
@@ -696,13 +726,43 @@ export namespace ChatQueueAckSchema {
   error?: Error
   [k: string]: unknown
   }
+  export interface ChatDeliveryAck {
+  status: Status2
+  request_id?: RequestId
+  item_id?: ItemId
+  queue_status?: QueueStatus
+  execution_id?: ExecutionId
+  message?: Message1
+  [k: string]: unknown
+  }
 }
 export type ChatQueueAck = ChatQueueAckSchema.ChatQueueAck
+
+export namespace ChatDeliveryAckSchema {
+  export type Status = ("accepted" | "not_found" | "error")
+  export type RequestId = (string | null)
+  export type ItemId = (string | null)
+  export type QueueStatus = (string | null)
+  export type ExecutionId = (string | null)
+  export type Message = (string | null)
+
+  export interface ChatDeliveryAck {
+  status: Status
+  request_id?: RequestId
+  item_id?: ItemId
+  queue_status?: QueueStatus
+  execution_id?: ExecutionId
+  message?: Message
+  [k: string]: unknown
+  }
+}
+export type ChatDeliveryAck = ChatDeliveryAckSchema.ChatDeliveryAck
 
 export interface ClientToServerEvents {
   "chat:send": (payload: ChatSendPayload, ack: (response: ChatSendAck) => void) => void
   "chat:stop": (payload: ChatStopPayload, ack: (response: ChatStopAck) => void) => void
   "chat:append": (payload: ChatAppendPayload, ack: (response: ChatQueueAck) => void) => void
+  "chat:queue:request": (payload: ChatQueueRequestPayload, ack: (response: ChatDeliveryAck) => void) => void
   "chat:compact": (payload: ChatCompactPayload, ack: (response: ChatCompactAck) => void) => void
   "chat:queue:list": (payload: ChatQueueListPayload, ack: (response: ChatQueueAck) => void) => void
   "chat:queue:update": (payload: ChatQueueUpdatePayload, ack: (response: ChatQueueAck) => void) => void

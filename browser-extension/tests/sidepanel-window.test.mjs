@@ -76,3 +76,10 @@ test('new main send, queue and control paths carry the owning window', async () 
   }
   assert.equal(f.messages.at(-1).title, 'Task title');
 });
+
+test('delivery receipt queries use the SDK connection without acquiring browser control', async () => {
+  const f = fixture(10);
+  const receipt = { status: 'accepted', request_id: 'request-1' };
+  assert.equal(await f.adapter.sendBrowserCommand('chat:queue:request', { session_id: 'task-a', client_request_id: 'request-1' }, async () => receipt), receipt);
+  assert.equal(f.messages.length, 0);
+});

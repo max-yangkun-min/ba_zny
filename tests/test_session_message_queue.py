@@ -329,8 +329,8 @@ async def test_dispatch_starts_the_head_without_a_client_connection(
 ) -> None:
     starter = _Starter()
     service.set_run_starter(starter)
-    await service.enqueue(SESSION, "B")
-    await service.enqueue(SESSION, "C")
+    await service.enqueue(SESSION, "B", dispatch=False)
+    await service.enqueue(SESSION, "C", dispatch=False)
 
     started = await service.dispatch_next(SESSION)
 
@@ -665,3 +665,64 @@ async def test_terminal_reconciles_runner_receipt_before_releasing_delivery(serv
     assert calls == ["receipt"]
     assert store.item(SESSION, item.id).status == "consumed"
     assert store.snapshot(SESSION).items == []
+
+
+def test_prepared_request_is_atomic_immutable_and_survives_restart(store):
+    options = {"mode": "executing", "model": "chosen-model", "thinking_override": False}
+    snapshot = store.enqueue(SESSION, "hello", client_request_id="prepared-1", prepared_options=options)
+    receipt = store.prepared_request(SESSION, "prepared-1")
+    assert receipt["status"] == "accepted"
+    assert receipt["item_id"] == snapshot.items[0].id
+    restarted = SessionMessageQueueStore(store._db_path)
+    assert restarted.enqueue(SESSION, "hello", client_request_id="prepared-1", prepared_options=options).revision == snapshot.revision
+    for text, changed in [("different", options), ("hello", {"model": "different"}), ("hello", None)]:
+        with pytest.raises(QueueConflict):
+            restarted.enqueue(SESSION, text, client_request_id="prepared-1", prepared_options=changed)
+    assert restarted.prepared_request("other-session", "prepared-1")["status"] == "not_found"
+    with pytest.raises(QueueConflict):
+        store.update_content(SESSION, snapshot.items[0].id, expected_version=1, content="changed")
+    item = store.claim_next(SESSION)
+    store.finish_claim(SESSION, item.id)
+    assert restarted.prepared_request(SESSION, "prepared-1")["queue_status"] == "consumed"
+    assert restarted.enqueue(SESSION, "hello", client_request_id="prepared-1", prepared_options=options).items == []
+
+
+@pytest.mark.asyncio
+async def test_prepared_dispatch_preserves_parameters_and_does_not_block_loop(service, store):
+    import threading
+    entered = threading.Event()
+    release = threading.Event()
+    original = store.enqueue
+
+    def blocked(*args, **kwargs):
+        entered.set()
+        assert release.wait(2)
+        return original(*args, **kwargs)
+
+    store.enqueue = blocked
+    task = asyncio.create_task(service.enqueue(SESSION, "hello", client_request_id="prepared-1", prepared_options={"mode": "executing", "model": "selected"}, dispatch=False))
+    try:
+        assert await asyncio.to_thread(entered.wait, 1)
+        # The database thread is held; an unrelated coroutine still runs.
+        await asyncio.sleep(0)
+    finally:
+        release.set()
+    await task
+    starter = _Starter()
+    service.set_run_starter(starter)
+    await service.dispatch_next(SESSION)
+    assert starter.calls[0][1]["model"] == "selected"
+    assert starter.calls[0][1]["mode"] == "executing"
+    assert starter.calls[0][1]["client_request_id"] == "prepared-1"
+
+
+def test_prepared_concurrent_retries_create_one_item(store):
+    from concurrent.futures import ThreadPoolExecutor
+
+    def submit(_):
+        return SessionMessageQueueStore(store._db_path).enqueue(SESSION, "hello", client_request_id="shared-request", prepared_options={})
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        receipts = list(pool.map(submit, range(8)))
+    assert len({snapshot.items[0].id for snapshot in receipts}) == 1
+    assert len(store.snapshot(SESSION).items) == 1

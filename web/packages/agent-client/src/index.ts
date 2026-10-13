@@ -13,7 +13,7 @@ export { SDK_NAME, SDK_VERSION } from "./version"
 
 // ============================== 实时会话 ==============================
 export { AgentSession } from "./session/agent-session"
-export type { AttachAppOptions, SendOptions } from "./session/agent-session"
+export type { AttachAppOptions, SendOptions, PreparedSend, PreparedSendOptions, DeliveryReceipt } from "./session/agent-session"
 export { AgentSessionError } from "./session/errors"
 export type { AgentSessionEvents, AgentSessionEventName } from "./session/events"
 export type { WorkflowRunEntry, WorkflowRunState } from "./session/workflow"

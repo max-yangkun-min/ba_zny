@@ -423,6 +423,7 @@ function projectionToMessage(turn: TurnProjection): ChatMessage | null {
     ...(toolCalls ? { tool_calls: toolCalls } : {}),
     loop_name: turn.loop_id,
     entry_id: turn.turn_id,
+    ...(turn.client_request_id ? { client_request_id: turn.client_request_id } : {}),
     status: turn.status,
     ...(typeof turn.duration_ms === "number" ? { duration_ms: turn.duration_ms } : {}),
     ...(turn.started_at ? { timestamp: turn.started_at } : {}),

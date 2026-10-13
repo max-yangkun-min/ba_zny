@@ -1,4 +1,4 @@
-import type { AgentSession } from '@blade-hq/agent-client';
+import type { AgentSession, PreparedSend } from '@blade-hq/agent-client';
 import { getTextContent } from '@blade-hq/agent-client';
 import { BladeRuntime } from './blade.js';
 import { Store, type ConversationRow, type CommandRow } from './store.js';
@@ -96,7 +96,8 @@ export class Engine {
       task = conversation.task_id ? this.store.task(conversation.owner, conversation.task_id) : undefined;
       if (task?.status === 'stopping' || task?.status === 'stopped') break;
       const marker = `[delivery:${command.id}]`;
-      if (command.status === 'uncertain') {
+      const payload = JSON.parse(command.payload) as { content: string; messageId?: string; attachments?: string[]; replyTo?: string; deliveryVersion?: number; prepared?: PreparedSend };
+      if (command.status === 'uncertain' && !payload.prepared) {
         const history = await this.blade.client(conversation.owner).sessions.getSessionHistory(conversation.ba_id!);
         await session.refreshQueue();
         if (!this.store.conversation(conversation.id)) return;
@@ -107,12 +108,22 @@ export class Engine {
         continue;
       }
       if (!configurationReady) break;
-      const payload = JSON.parse(command.payload) as { content: string; messageId?: string; attachments?: string[]; replyTo?: string };
+      if (payload.prepared) {
+        await this.deliverPrepared(command, session, payload.prepared);
+        continue;
+      }
       const paths: { fileId: string; name: string; path: string }[] = [];
       for (const fileId of payload.attachments ?? []) paths.push({ fileId, name: this.store.file(conversation.owner, fileId)!.name, path: await this.blade.upload(conversation, fileId) });
       if (!this.store.conversation(conversation.id)) return;
       const referenced = payload.replyTo ? this.store.message(command.owner, payload.replyTo) : null;
-      const content = `${marker}\n${command.kind === 'result' ? '任务内部回执（无需重复向用户转发）：' : ''}${payload.content}${referenced ? `\n引用的用户时间线消息：\n${referenced.content}` : ''}${paths.length ? `\n用户附件（委派或追加任务时可用 attachments 转交 fileId）：\n${JSON.stringify(paths)}` : ''}${this.blade.workspaceContext(conversation)}`;
+      const content = `${payload.deliveryVersion ? '' : `${marker}\n`}${command.kind === 'result' ? '任务内部回执（无需重复向用户转发）：' : ''}${payload.content}${referenced ? `\n引用的用户时间线消息：\n${referenced.content}` : ''}${paths.length ? `\n用户附件（委派或追加任务时可用 attachments 转交 fileId）：\n${JSON.stringify(paths)}` : ''}${this.blade.workspaceContext(conversation)}`;
+      if (payload.deliveryVersion) {
+        payload.prepared = session.prepareSend(content, { mode: 'executing' });
+        // Commit the immutable SDK request before any network submission.
+        this.store.run('UPDATE commands SET payload=? WHERE id=?', JSON.stringify(payload), command.id);
+        await this.deliverPrepared(command, session, payload.prepared);
+        continue;
+      }
       this.store.run("UPDATE commands SET status='sending',error=NULL WHERE id=?", command.id);
       try {
         if (session.getState().activeCompaction) {
@@ -138,6 +149,26 @@ export class Engine {
       }
     }
     this.reconcile(conversation, session);
+  }
+  private async deliverPrepared(command: CommandRow, session: AgentSession, request: PreparedSend) {
+    this.store.run("UPDATE commands SET status='uncertain',error=NULL WHERE id=?", command.id);
+    const receipt = await session.sendPrepared(request);
+    if (!this.store.conversation(command.conversation_id)) return;
+    if (receipt.status !== 'accepted') {
+      this.store.run("UPDATE commands SET status='uncertain',error=? WHERE id=?", receipt.message ?? null, command.id);
+      const payload = JSON.parse(command.payload);
+      if (payload.messageId) this.store.run("UPDATE messages SET delivery='uncertain' WHERE id=?", payload.messageId);
+      this.store.event(command.owner);
+      throw new Error(receipt.message ?? '消息接收结果待确认，将使用同一请求 ID 重试');
+    }
+    const queue = session.getState().queue;
+    if (command.kind !== 'result' && queue.paused && receipt.queueStatus === 'pending') {
+      const resumed = await session.resumeQueue();
+      if (!resumed.ok) throw new Error(resumed.message ?? '等待队列暂未恢复');
+    }
+    this.markSent(command);
+    const conversation = this.store.conversation(command.conversation_id);
+    if (conversation?.task_id) this.store.setTask(command.owner, conversation.task_id, 'running');
   }
   private async resumeAcceptedInput(command: CommandRow, session: AgentSession, marker: string) {
     if (!this.store.conversation(command.conversation_id)) return;
@@ -202,7 +233,10 @@ export class Engine {
     const instruction = this.store.get<CommandRow>("SELECT * FROM commands WHERE conversation_id=? AND kind='instruction' ORDER BY rowid DESC LIMIT 1", conversation.id);
     if (instruction) {
       const marker = `[delivery:${instruction.id}]`;
-      const inputIndex = state.messages.findLastIndex(m => m.role === 'user' && getTextContent(m.content).includes(marker));
+      const payload = JSON.parse(instruction.payload) as { deliveryVersion?: number; prepared?: PreparedSend };
+      const inputIndex = state.messages.findLastIndex(m => m.role === 'user' && (payload.deliveryVersion
+        ? !!payload.prepared && m.client_request_id === payload.prepared.requestId
+        : getTextContent(m.content).includes(marker)));
       if (inputIndex < 0) return;
       const replies = state.messages.slice(inputIndex + 1).filter(m => m.role === 'assistant');
       if (state.status === 'completed' && (!replies.length || replies.some(m => m.tool_calls?.some(t => t.status === 'pending' || t.status === 'awaiting_answer')))) return;

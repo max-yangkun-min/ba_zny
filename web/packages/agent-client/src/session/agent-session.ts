@@ -148,6 +148,30 @@ export interface SendOptions {
   queueWhenRunning?: boolean
 }
 
+/** Durable plain-text input. Persist this JSON value before calling sendPrepared. */
+export interface PreparedSend {
+  sessionId: string
+  requestId: string
+  content: string
+  options: PreparedSendOptions
+}
+
+export interface PreparedSendOptions {
+  mode?: "planning" | "executing"
+  model?: string
+  thinkingOverride?: boolean
+  reasoningLevel?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+}
+
+export interface DeliveryReceipt {
+  requestId: string
+  status: "accepted" | "not_found" | "rejected" | "unknown"
+  itemId?: string
+  queueStatus?: string
+  executionId?: string | null
+  message?: string
+}
+
 const COMMAND_RESTORE_RETRY_BASE_MS = 1_000
 const COMMAND_RESTORE_RETRY_MAX_MS = 30_000
 /** 队列命令的 ack 超时：操作会改变服务端状态，等太久不如尽早把"结果未知"交给 UI。 */
@@ -706,6 +730,69 @@ export class AgentSession {
       : null
     this.getAppContext = options.getContext
     return attachment
+  }
+
+  /** Prepare a durable text input without sending any network request. */
+  prepareSend(content: string, options: PreparedSendOptions = {}): PreparedSend {
+    if (!content.trim()) throw new Error("消息不能为空")
+    if (Object.keys(options).some(key => !["mode", "model", "thinkingOverride", "reasoningLevel"].includes(key))) {
+      throw new Error("可靠文本发送不支持这些参数，请使用 send()")
+    }
+    return { sessionId: this.sessionId, requestId: createClientRequestId(), content, options: JSON.parse(JSON.stringify(options)) }
+  }
+
+  /** Durably enqueue an ordinary text input. Retries must reuse the saved request. */
+  async sendPrepared(request: PreparedSend): Promise<DeliveryReceipt> {
+    if (request.sessionId !== this.sessionId) throw new Error("发送请求不属于当前会话")
+    try {
+      this.runtime.ensureConnected()
+      const response = await this.runtime.emitWithAck("chat:append", {
+        session_id: this.sessionId, client_request_id: request.requestId, message: request.content,
+        prepared_options: {
+          mode: request.options.mode, model: request.options.model,
+          thinking_override: request.options.thinkingOverride, reasoning_level: request.options.reasoningLevel,
+        },
+      }, QUEUE_ACK_TIMEOUT_MS)
+      const result = parseQueueAck(response, this.sessionId)
+      if (result.snapshot) this.update((state) => withQueue(state, result.snapshot!))
+      // A generic error can happen after the database commit (e.g. broadcast
+      // failure). Only an explicit conflict proves this submission was refused.
+      if (!result.ok) return {
+        requestId: request.requestId,
+        status: response?.status === "conflict" ? "rejected" : "unknown",
+        message: result.message ?? undefined,
+      }
+      const delivery = response?.delivery
+      if (!isRecord(delivery) || delivery.status !== "accepted") return { requestId: request.requestId, status: "unknown" }
+      return {
+        requestId: request.requestId, status: "accepted",
+        itemId: typeof delivery.item_id === "string" ? delivery.item_id : undefined,
+        queueStatus: typeof delivery.queue_status === "string" ? delivery.queue_status : undefined,
+        executionId: typeof delivery.execution_id === "string" ? delivery.execution_id : null,
+      }
+    } catch {
+      return { requestId: request.requestId, status: "unknown" }
+    }
+  }
+
+  /** Owner-authorized lookup; receipts remain until the session is deleted. */
+  async getDelivery(requestId: string): Promise<DeliveryReceipt> {
+    try {
+      this.runtime.ensureConnected()
+      const response = await this.runtime.emitWithAck("chat:queue:request", {
+        session_id: this.sessionId, client_request_id: requestId,
+      }, QUEUE_ACK_TIMEOUT_MS)
+      if (response?.status === "accepted") return {
+        requestId, status: "accepted",
+        itemId: typeof response.item_id === "string" ? response.item_id : undefined,
+        queueStatus: typeof response.queue_status === "string" ? response.queue_status : undefined,
+        executionId: typeof response.execution_id === "string" ? response.execution_id : null,
+      }
+      if (response?.status === "not_found") return { requestId, status: "not_found" }
+      return { requestId, status: "unknown", message: typeof response?.message === "string" ? response.message : undefined }
+    } catch {
+      return { requestId, status: "unknown" }
+    }
   }
 
   /** 发送一条消息。字符串或多模态内容均可。 */
