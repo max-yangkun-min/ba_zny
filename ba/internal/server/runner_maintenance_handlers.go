@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/sync/errgroup"
+
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/consumer"
 )
@@ -98,12 +100,19 @@ func RegisterRunnerMaintenanceHandlers(mux *http.ServeMux, c consumer.Consumer, 
 		if err != nil {
 			return err
 		}
-		var failures []error
-		for _, value := range pending {
-			if _, err = RecoverRunnerAnswer(ctx, writes.Workspace, writes.Queue, value.sid, value.uid); err != nil && !errors.Is(err, os.ErrNotExist) {
-				failures = append(failures, err)
-			}
+		var work errgroup.Group
+		work.SetLimit(8)
+		failures := make([]error, len(pending))
+		for i, value := range pending {
+			work.Go(func() error {
+				_, err := RecoverRunnerAnswer(ctx, writes.Workspace, writes.Queue, value.sid, value.uid)
+				if err != nil && !errors.Is(err, os.ErrNotExist) {
+					failures[i] = err
+				}
+				return nil
+			})
 		}
+		_ = work.Wait()
 		return errors.Join(failures...)
 	})
 }

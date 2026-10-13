@@ -186,7 +186,7 @@ func hasRunStartOnBranch(history sessions.History, runID string, active []sessio
 // Unclassified records retain the legacy deterministic-ID rule; owned or
 // malformed classifications never opt into startup delivery.
 func RecoverRunnerAnswer(ctx context.Context, workspace string, queue runner.Redis, sessionID, userID string) (int, error) {
-	history, err := sessions.ReadRootHistoryAt(workspace, sessionID)
+	history, err := sessions.ReadRootMetadataAt(workspace, sessionID)
 	if err != nil {
 		return 0, err
 	}

@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sync/errgroup"
+
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 )
@@ -21,12 +23,13 @@ import (
 var ErrLogGap = errors.New("session history has an uncovered log sequence gap")
 
 type Consumer struct {
-	DB        *sql.DB
-	Workspace string
-	Postgres  bool
-	ApplyTx   func(context.Context, *sql.Tx, string, sessions.Entry, func() (sessions.History, error)) error
-	RebuildTx func(context.Context, *sql.Tx, string, sessions.History) error
-	OnError   func(error)
+	DB           *sql.DB
+	Workspace    string
+	Postgres     bool
+	ApplyBatchTx func(context.Context, *sql.Tx, string, []sessions.Entry) error
+	ApplyTx      func(context.Context, *sql.Tx, string, sessions.Entry, func() (sessions.History, error)) error
+	RebuildTx    func(context.Context, *sql.Tx, string, sessions.History) error
+	OnError      func(error)
 }
 
 func (c Consumer) bind(n int) string {
@@ -65,7 +68,7 @@ func (c Consumer) Consume(ctx context.Context, sid string) error {
 	var fileID string
 	err := c.DB.QueryRowContext(ctx, `SELECT byte_offset,physical_line,file_id FROM session_event_progress WHERE session_id=`+c.bind(1), sid).Scan(&offset, &physicalLine, &fileID)
 	if err == nil {
-		entries, nextOffset, nextLine, nextFileID, readErr := sessions.ReadRootEntriesAfterAt(c.Workspace, sid, offset, uint64(physicalLine), fileID)
+		entries, nextOffset, nextLine, nextFileID, readErr := sessions.ReadRootMetadataEntriesAfterAt(c.Workspace, sid, offset, uint64(physicalLine), fileID)
 		if readErr != nil {
 			return readErr
 		}
@@ -93,7 +96,7 @@ func (c Consumer) Consume(ctx context.Context, sid string) error {
 	if err = tx.QueryRowContext(ctx, query, sid).Scan(&current, &offset, &physicalLine, &fileID); err != nil {
 		return err
 	}
-	entries, nextOffset, nextLine, nextFileID, err := sessions.ReadRootEntriesAfterAt(c.Workspace, sid, offset, uint64(physicalLine), fileID)
+	entries, nextOffset, nextLine, nextFileID, err := sessions.ReadRootMetadataEntriesAfterAt(c.Workspace, sid, offset, uint64(physicalLine), fileID)
 	if err != nil {
 		return err
 	}
@@ -113,7 +116,7 @@ func (c Consumer) Consume(ctx context.Context, sid string) error {
 		}
 	}
 	if truncate > 0 && previous >= uint64(current) {
-		history, readErr := sessions.ReadRootHistoryAt(c.Workspace, sid)
+		history, readErr := sessions.ReadRootMetadataAt(c.Workspace, sid)
 		if readErr != nil {
 			return readErr
 		}
@@ -151,6 +154,8 @@ func (c Consumer) Consume(ctx context.Context, sid string) error {
 		}
 		return metadata, metadataErr
 	}
+	invalidateSearch := false
+	var batch []sessions.Entry
 	for _, entry := range entries {
 		if entry.LogSeq <= uint64(current) {
 			continue
@@ -167,6 +172,9 @@ func (c Consumer) Consume(ctx context.Context, sid string) error {
 				return fmt.Errorf("%w: session %s expected %d got %d", ErrLogGap, sid, current+1, entry.LogSeq)
 			}
 		}
+		if entry.Kind == "message" || entry.Kind == "truncate" || entry.Kind == "workspace_change" {
+			invalidateSearch = true
+		}
 		if err = c.apply(ctx, tx, sid, entry, readMetadata); err != nil {
 			return err
 		}
@@ -175,7 +183,22 @@ func (c Consumer) Consume(ctx context.Context, sid string) error {
 				return err
 			}
 		}
+		if c.ApplyBatchTx != nil {
+			batch = append(batch, entry)
+		}
 		current = int64(entry.LogSeq)
+	}
+	if c.ApplyBatchTx != nil {
+		if err := c.ApplyBatchTx(ctx, tx, sid, batch); err != nil {
+			return err
+		}
+	}
+	// One invalidation per batch, committed with the cursor. Cold recovery can
+	// contain thousands of messages whose cache is already stale.
+	if invalidateSearch {
+		if _, err = tx.ExecContext(ctx, `UPDATE session_search_documents SET history_signature='' WHERE session_id=`+c.bind(1)+` AND history_signature<>''`, sid); err != nil {
+			return err
+		}
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE session_event_progress SET log_seq=`+c.bind(1)+`,byte_offset=`+c.bind(2)+`,physical_line=`+c.bind(3)+`,file_id=`+c.bind(4)+`,consumed_at=`+c.bind(5)+` WHERE session_id=`+c.bind(6), current, nextOffset, nextLine, nextFileID, time.Now().UTC().Format(time.RFC3339Nano), sid); err != nil {
 		return err
@@ -213,16 +236,6 @@ func (c Consumer) applyState(ctx context.Context, tx *sql.Tx, sid string, e sess
 		}
 		_, err := tx.ExecContext(ctx, `UPDATE sessions SET status=`+c.bind(1)+`,updated_at=`+c.bind(2)+` WHERE id=`+c.bind(3), status, now, sid)
 		return err
-	case "message", "truncate":
-		// Search falls back to history when its signature is stale. Invalidate in
-		// the same transaction as progress so it cannot expose an old branch.
-		_, err := tx.ExecContext(ctx, `UPDATE session_search_documents SET history_signature='' WHERE session_id=`+c.bind(1), sid)
-		return err
-	case "workspace_change":
-		// The server commit validates group/project ownership before changing
-		// workspace_path. Projection only invalidates its search cache.
-		_, err := tx.ExecContext(ctx, `UPDATE session_search_documents SET history_signature='' WHERE session_id=`+c.bind(1), sid)
-		return err
 	}
 	return nil
 }
@@ -258,33 +271,42 @@ func (c Consumer) Reconcile(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	var scanErrors []error
-	for _, v := range items {
-		// One unreadable session must not block recovery of the others.
-		path, err := runner.HistoryRoot(c.Workspace, v.sid)
-		if err != nil {
-			scanErrors = append(scanErrors, fmt.Errorf("session %s: %w", v.sid, err))
-			continue
-		}
-		info, err := os.Stat(filepath.Join(path, "session.jsonl"))
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			scanErrors = append(scanErrors, fmt.Errorf("session %s: %w", v.sid, err))
-			continue
-		}
-		live := v.status == "created" || v.status == "running" || v.status == "waiting_for_input"
-		if !live && info.ModTime().Before(cutoff.Add(-time.Second)) {
-			continue
-		}
-		if err = c.Consume(ctx, v.sid); err != nil {
-			scanErrors = append(scanErrors, fmt.Errorf("session %s: %w", v.sid, err))
-			continue
-		}
+	// Independent sessions retain their own progress transaction. Bound cold
+	// catch-up concurrency so thousands of histories do not serialize PG IO
+	// or exhaust the pool shared with HTTP requests.
+	var work errgroup.Group
+	work.SetLimit(8)
+	scanErrors := make([]error, len(items))
+	for i, v := range items {
+		work.Go(func() error {
+			// One unreadable session must not block recovery of the others.
+			path, err := runner.HistoryRoot(c.Workspace, v.sid)
+			if err != nil {
+				scanErrors[i] = fmt.Errorf("session %s: %w", v.sid, err)
+				return nil
+			}
+			info, err := os.Stat(filepath.Join(path, "session.jsonl"))
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			if err != nil {
+				scanErrors[i] = fmt.Errorf("session %s: %w", v.sid, err)
+				return nil
+			}
+			live := v.status == "created" || v.status == "running" || v.status == "waiting_for_input"
+			if !live && info.ModTime().Before(cutoff.Add(-time.Second)) {
+				return nil
+			}
+			if err = c.Consume(ctx, v.sid); err != nil {
+				scanErrors[i] = fmt.Errorf("session %s: %w", v.sid, err)
+				return nil
+			}
+			return nil
+		})
 	}
-	if len(scanErrors) > 0 {
-		return errors.Join(scanErrors...)
+	_ = work.Wait()
+	if err := errors.Join(scanErrors...); err != nil {
+		return err
 	}
 	_, err = c.DB.ExecContext(ctx, `INSERT INTO session_event_scan (id,scanned_at) VALUES (1,`+c.bind(1)+`) ON CONFLICT (id) DO UPDATE SET scanned_at=excluded.scanned_at`, started.Format(time.RFC3339Nano))
 	return err

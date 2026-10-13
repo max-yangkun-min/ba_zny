@@ -259,7 +259,9 @@ fi
 readiness_ports=("${worker_ports[@]}")
 [[ -n "$daemon_worker_pid" ]] && readiness_ports+=("$daemon_worker_port")
 for port in "${readiness_ports[@]}"; do
-    if ! wait_for_port "$port" 120; then
+    # Cold recovery includes all durable histories. Match the Python peer's
+    # five-minute recovery budget, including slow PostgreSQL WAL flushes.
+    if ! wait_for_port "$port" 600; then
         echo "blade-agent entrypoint: uvicorn on $port did not become reachable" >&2
         stop_children
         exit 1

@@ -598,3 +598,106 @@ func TestRunnerFinalizationChecksLatestUserBeforeAssistantArrives(t *testing.T) 
 		})
 	}
 }
+
+func TestConsumerProjectsExternalizedPlanningSummary(t *testing.T) {
+	c, _ := finalizationFixture(t)
+	if _, err := c.DB.Exec(`ALTER TABLE sessions ADD COLUMN plan_summary TEXT`); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	w, err := sessions.OpenWriter(c.Workspace, "s1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	summary := strings.Repeat("business plan ", 1000)
+	message, _ := json.Marshal(map[string]string{"content": "<planning-summary>" + summary + "</planning-summary>"})
+	entry, err := w.AppendExternalized(ctx, sessions.Entry{Kind: "planning_summary", Message: message})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(entry.Message), "__FILE__:") {
+		t.Fatal("summary was not externalized")
+	}
+	if err := c.Consume(ctx, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	var projected string
+	if err := c.DB.QueryRow(`SELECT plan_summary FROM sessions WHERE id='s1'`).Scan(&projected); err != nil || projected != strings.TrimSpace(summary) {
+		t.Fatalf("projected summary length=%d err=%v", len(projected), err)
+	}
+}
+
+func TestPostgresRecoveryOrdersSharedMemoryAcrossRuns(t *testing.T) {
+	c, _ := finalizationFixtureDB(t, true)
+	if _, err := c.DB.Exec(`INSERT INTO sessions(id,status) VALUES('s2','created'); INSERT INTO memories(id,hit_count) VALUES(1,0),(2,0)`); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for index, sid := range []string{"s1", "s2"} {
+		for _, dir := range []string{"workspace", ".blade/history"} {
+			if err := os.MkdirAll(filepath.Join(c.Workspace, sid, dir), 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		w, err := sessions.OpenWriter(c.Workspace, sid, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for step, id := range [][]int64{{1, 2}, {2, 1}}[index] {
+			raw, _ := json.Marshal([]int64{id, id})
+			if _, err = w.Append(ctx, sessions.Entry{Kind: "step_start", ID: fmt.Sprint(step), Extra: map[string]json.RawMessage{"memory_hit_ids": raw}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err = w.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entered, release := make(chan struct{}, 2), make(chan struct{})
+	original := c.ApplyTx
+	c.ApplyTx = func(ctx context.Context, tx *sql.Tx, sid string, entry sessions.Entry, metadata func() (sessions.History, error)) error {
+		if err := original(ctx, tx, sid, entry, metadata); err != nil {
+			return err
+		}
+		if entry.ID == "0" {
+			entered <- struct{}{}
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		return nil
+	}
+	results := make(chan error, 2)
+	for _, sid := range []string{"s1", "s2"} {
+		go func() { results <- c.Consume(ctx, sid) }()
+	}
+	for range 2 {
+		select {
+		case <-entered:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	close(release)
+	for range 2 {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, sid := range []string{"s1", "s2"} {
+		if err := c.Consume(ctx, sid); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, id := range []int64{1, 2} {
+		var count int
+		if err := c.DB.QueryRow(`SELECT hit_count FROM memories WHERE id=$1`, id).Scan(&count); err != nil || count != 2 {
+			t.Fatalf("memory %d count=%d err=%v", id, count, err)
+		}
+	}
+}

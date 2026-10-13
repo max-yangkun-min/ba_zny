@@ -410,7 +410,7 @@ func TestConsumerIncrementalSkipAndTruncateReplacement(t *testing.T) {
 	}
 }
 
-func TestConsumerDoesNotReloadOldExternalResults(t *testing.T) {
+func TestConsumerDoesNotMaterializeExternalResults(t *testing.T) {
 	ctx := context.Background()
 	c, root := fixture(t)
 	results := filepath.Join(root, "tool-results")
@@ -418,7 +418,7 @@ func TestConsumerDoesNotReloadOldExternalResults(t *testing.T) {
 		t.Fatal(err)
 	}
 	toolFile := filepath.Join(results, "old-result")
-	if err := os.WriteFile(toolFile, []byte("original result"), 0600); err != nil {
+	if err := os.WriteFile(toolFile, []byte{0xff}, 0600); err != nil {
 		t.Fatal(err)
 	}
 	w, err := sessions.OpenWriter(c.Workspace, "s1", nil)
@@ -431,7 +431,8 @@ func TestConsumerDoesNotReloadOldExternalResults(t *testing.T) {
 	if err = c.Consume(ctx, "s1"); err != nil {
 		t.Fatal(err)
 	}
-	// A full-history read would now fail while materializing the old result.
+	// Even cold catch-up must ignore tool bodies; only finalization materializes
+	// its selected branch. A later batch must not reopen the old result either.
 	if err = os.WriteFile(toolFile, []byte{0xff}, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -514,5 +515,42 @@ func TestMetadataSnapshotIsSharedWithinBatchAndRefreshedForNextBatch(t *testing.
 	}
 	if len(lengths) != 3 || lengths[0] != 2 || lengths[1] != 2 || lengths[2] != 3 {
 		t.Fatalf("metadata snapshots = %v, want [2 2 3]", lengths)
+	}
+}
+
+func TestConsumerInvalidatesSearchOncePerCatchup(t *testing.T) {
+	ctx := context.Background()
+	c, _ := fixture(t)
+	for _, query := range []string{
+		`CREATE TABLE search_writes(n INTEGER NOT NULL)`,
+		`INSERT INTO search_writes VALUES(0)`,
+		`CREATE TRIGGER count_search_writes AFTER UPDATE ON session_search_documents BEGIN UPDATE search_writes SET n=n+1; END`,
+	} {
+		if _, err := c.DB.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w, err := sessions.OpenWriter(c.Workspace, "s1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	for range 100 {
+		appendRecord(t, w, "message", nil)
+	}
+	if err := c.Consume(ctx, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	// Another batch still advances the cursor without rewriting a stale cache.
+	appendRecord(t, w, "message", nil)
+	if err := c.Consume(ctx, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	var writes int
+	if err := c.DB.QueryRow(`SELECT n FROM search_writes`).Scan(&writes); err != nil || writes != 1 {
+		t.Fatalf("search invalidations=%d err=%v", writes, err)
+	}
+	if seq, err := c.ReadProgress(ctx, "s1"); err != nil || seq != 101 {
+		t.Fatalf("cursor=%d err=%v", seq, err)
 	}
 }

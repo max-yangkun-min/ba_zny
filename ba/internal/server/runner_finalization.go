@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,8 +21,14 @@ import (
 // persisted in SQL. The internal runner service installs this transaction.
 func NewRunnerConsumer(db *sql.DB, workspace string, postgres bool) consumer.Consumer {
 	c := consumer.Consumer{DB: db, Workspace: workspace, Postgres: postgres}
-	c.ApplyTx = func(ctx context.Context, tx *sql.Tx, sid string, entry sessions.Entry, readMetadata func() (sessions.History, error)) error {
-		if entry.Kind == "step_start" {
+	c.ApplyBatchTx = func(ctx context.Context, tx *sql.Tx, _ string, entries []sessions.Entry) error {
+		// Memory rows are shared across sessions. Aggregate the whole batch,
+		// then acquire every shared row in a stable order, not per step/run.
+		hits := map[int64]int{}
+		for _, entry := range entries {
+			if entry.Kind != "step_start" {
+				continue
+			}
 			var ids []int64
 			if raw := entry.Extra["memory_hit_ids"]; len(raw) > 0 {
 				if err := json.Unmarshal(raw, &ids); err != nil {
@@ -30,17 +37,34 @@ func NewRunnerConsumer(db *sql.DB, workspace string, postgres bool) consumer.Con
 			}
 			seen := map[int64]bool{}
 			for _, id := range ids {
-				if id <= 0 || seen[id] {
-					continue
-				}
-				seen[id] = true
-				if _, err := tx.ExecContext(ctx, `UPDATE memories SET hit_count=hit_count+1,last_hit_at=`+sqlBind(postgres, 1)+` WHERE id=`+sqlBind(postgres, 2), time.Now().UTC().Format(time.RFC3339Nano), id); err != nil {
-					return err
+				if id > 0 && !seen[id] {
+					hits[id]++
+					seen[id] = true
 				}
 			}
-			return nil
 		}
+		ids := make([]int64, 0, len(hits))
+		for id := range hits {
+			ids = append(ids, id)
+		}
+		slices.Sort(ids)
+		now := time.Now().UTC().Format(time.RFC3339Nano)
+		for _, id := range ids {
+			if _, err := tx.ExecContext(ctx, `UPDATE memories SET hit_count=hit_count+`+sqlBind(postgres, 1)+`,last_hit_at=`+sqlBind(postgres, 2)+` WHERE id=`+sqlBind(postgres, 3), hits[id], now, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	c.ApplyTx = func(ctx context.Context, tx *sql.Tx, sid string, entry sessions.Entry, readMetadata func() (sessions.History, error)) error {
 		if entry.Kind == "planning_summary" {
+			// Only this projection needs its text. Keep ordinary tool bodies out
+			// of event consumption while resolving externalized long summaries.
+			entries := []sessions.Entry{entry}
+			if err := sessions.MaterializeRootEntriesAt(workspace, sid, entries); err != nil {
+				return err
+			}
+			entry = entries[0]
 			var message struct {
 				Content string `json:"content"`
 			}

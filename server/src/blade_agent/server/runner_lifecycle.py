@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -375,7 +376,7 @@ class RunnerLifecycle:
             lambda: client.request_sync("maintenance/" + prepare_operation),
         )
         if not owns_recovery:
-            async with asyncio.timeout(60):
+            async with asyncio.timeout(300):
                 while not (await client.request("maintenance/status")).get("ready"):
                     await asyncio.sleep(0.1)
             return
@@ -384,9 +385,11 @@ class RunnerLifecycle:
             self.adapter.db, self.adapter.redis, self.adapter.history_path, interrupt_business,
             settlements=get_owned_run_settlements(self.adapter), after_settle=self._recovered_owner_cleanup,
         )
-        await client.request("maintenance/reconcile", timeout=None)
-        await client.request("maintenance/recover-answers", timeout=None)
-        await client.request("maintenance/activate")
+        for operation in ("reconcile", "recover-answers", "activate"):
+            started = time.monotonic()
+            logger.info("runner startup %s begin", operation)
+            await client.request("maintenance/" + operation, timeout=None)
+            logger.info("runner startup %s finished in %.1f seconds", operation, time.monotonic() - started)
 
     def _recovered_owner_cleanup(self, owner: str, ticket: RunTicket) -> AfterSettlement | None:
         if owner.startswith("analytics:"):
