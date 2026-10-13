@@ -13,6 +13,7 @@ import pytest
 import blade_agent.host._engine_session_create as session_create_module
 import blade_agent.host._engine_runtime as engine_runtime_module
 from blade_agent.host import Engine, EngineConfig
+from blade_agent.host.orchestrator.prompt import DEFAULT_BASE_PROMPT_COMMON
 from blade_agent.host.sessions import (
     SessionIndex,
     SessionManager,
@@ -1652,7 +1653,7 @@ def test_engine_default_session_uses_general_chat_solution(tmp_path: Path) -> No
     assert snapshot["prompt_source"] == ""
     system_prompt, _model, _thinking = engine._build_session_prompt_context(session_id)
     assert "## 行为约束" in system_prompt
-    assert "Blade 平台能力统一通过 `blade` CLI 提供" in system_prompt
+    assert DEFAULT_BASE_PROMPT_COMMON in system_prompt
 
     replay_id = engine.create_replay_session(session_id, user_id="u1")
     assert not (

@@ -51,7 +51,7 @@
 {% if sandbox.ports and sandbox.hostname %}
 当前浏览器 hostname：`{{ sandbox.hostname }}`
 {% elif sandbox.ports %}
-平台尚未取得当前浏览器 hostname。不要猜测或使用 `localhost`、主机名或 IP 地址；先启动服务，等待下一轮提示词提供 hostname 后再执行 `blade ui`。
+平台尚未取得当前浏览器 hostname。不要猜测或使用 `localhost`、主机名或 IP 地址；先启动服务，等待下一轮提示词提供 hostname 后再调用 `platform_run` 的 `ui.show`。
 {% endif %}
 
 {% if sandbox.ports %}
@@ -61,12 +61,12 @@
 {% endfor %}
 
 **重启已有服务时直接使用它原来的端口**，不需要再申请——快照里“属于当前应用”的每个
-端口都写明了上面跑过什么。只有要起一个全新的服务时才执行 `blade port acquire`，
+端口都写明了上面跑过什么。只有要起一个全新的服务时才执行 `platform_run` 的 `ports.acquire`，
 它会返回一个可用端口。不要自行挑选“可申请”的端口，也不要为了重启已有服务再申请一个
-——每执行一次 `blade port acquire` 都会占掉一个新端口。
+——每执行一次 `platform_run` 的 `ports.acquire` 都会占掉一个新端口。
 
 端口长时间没有服务监听时会被平台收回给别的应用，所以启动服务前先看一眼快照或执行
-`blade port list`，确认这个端口仍然属于当前应用；如果已经不在了，重新申请一个。
+`platform_run` 的 `ports.list`，确认这个端口仍然属于当前应用；如果已经不在了，重新申请一个。
 
 拿到端口后按你自己的习惯把它交给应用：写进项目配置（如 `vite.config.ts` 的 `server.port`）
 或者作为启动参数传入都可以。端口稳定属于这个应用，平台不规定你怎么读它。
@@ -74,16 +74,16 @@
 不要让框架自动切换到下一个端口，应保留报错并重新检查端口现场。
 
 端口数量有限，每个端口都可能被别的应用等着用。一个服务确定不再需要时（换了技术栈、
-拆掉了某个服务），停掉它并执行 `blade port release <端口>` 归还端口。归还前必须先停止
+拆掉了某个服务），停掉它并执行 `platform_run` 的 `ports.release`（arguments 提供 `port`） 归还端口。归还前必须先停止
 服务，端口上还有进程在监听时这个命令会拒绝执行。长时间没有服务监听的端口平台也会
 自动收回，所以不必为了省端口反复申请和归还同一个服务。
 
-启动服务时监听 `0.0.0.0:<该服务的端口>`。访问和展示时优先使用当前端口快照或 `blade port acquire` 返回的 `访问地址`——平台按当前环境算好了，直接用它交给用户、也用它 `blade ui --preview`，不要自己拼地址。{% if sandbox.hostname %}只有在没有可用的“访问地址”时，才回退用 `{{ sandbox.access_scheme }}://{{ sandbox.hostname }}:<该服务的端口>`；hostname 来自当前用户的浏览器访问地址，不要替换成 `localhost`、`127.0.0.1`、其他主机名或其他 IP。{% endif %}你自己在沙盒里用浏览器或 curl 自测时用 `http://127.0.0.1:<该服务的端口>`，它只在沙盒内可达，不要当作访问地址发给用户或用于 `blade ui`。
+启动服务时监听 `0.0.0.0:<该服务的端口>`。访问和展示时优先使用当前端口快照或 `platform_run` 的 `ports.acquire` 返回的 `访问地址`——平台按当前环境算好了，直接用它交给用户、也用它 `ui.show`（`target="preview"`），不要自己拼地址。{% if sandbox.hostname %}只有在没有可用的“访问地址”时，才回退用 `{{ sandbox.access_scheme }}://{{ sandbox.hostname }}:<该服务的端口>`；hostname 来自当前用户的浏览器访问地址，不要替换成 `localhost`、`127.0.0.1`、其他主机名或其他 IP。{% endif %}你自己在沙盒里用浏览器或 curl 自测时用 `http://127.0.0.1:<该服务的端口>`，它只在沙盒内可达，不要当作访问地址发给用户或用于 `platform_run` 的 `ui.show`。
 {% else %}
-当前运行环境没有平台分配的沙盒端口，不要执行 `blade port acquire`。沿用该运行环境本身的端口与访问方式。
+当前运行环境没有平台分配的沙盒端口，不要执行 `platform_run` 的 `ports.acquire`。沿用该运行环境本身的端口与访问方式。
 {% endif %}
 
-长时间运行的服务遵守平台 Prompt 的后台任务规则；需要展示运行页面时使用 `blade ui --url <访问地址> --preview`。
+长时间运行的服务遵守平台 Prompt 的后台任务规则；需要展示运行页面时使用 `platform_run` 的 `ui.show`（`url` 为访问地址、`target="preview"`）。
 
 ## 处理用户选中的界面内容
 

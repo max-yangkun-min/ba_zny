@@ -1,0 +1,150 @@
+// Package platformtools defines the platform-owned lazy tool catalog.
+// It is separate from installed plugins and contains no runtime credentials.
+package platformtools
+
+import (
+	"encoding/json"
+	"fmt"
+	"sort"
+
+	"github.com/google/jsonschema-go/jsonschema"
+)
+
+type Tool struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description"`
+	InputSchema map[string]any `json:"inputSchema"`
+	validator   *jsonschema.Resolved
+}
+type Domain struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Tools       []Tool `json:"tools"`
+}
+
+func str(description string) map[string]any {
+	return map[string]any{"type": "string", "description": description, "minLength": 1, "pattern": `\S`}
+}
+func num(description string, minimum int) map[string]any {
+	return map[string]any{"type": "integer", "description": description, "minimum": minimum}
+}
+func boolean(description string) map[string]any {
+	return map[string]any{"type": "boolean", "description": description}
+}
+func choice(values ...string) map[string]any { return map[string]any{"type": "string", "enum": values} }
+func props(parts ...map[string]any) map[string]any {
+	out := map[string]any{}
+	for _, part := range parts {
+		for key, value := range part {
+			out[key] = value
+		}
+	}
+	return out
+}
+func tool(name, description string, properties map[string]any, required ...string) Tool {
+	if required == nil {
+		required = []string{}
+	}
+	schema := map[string]any{"type": "object", "properties": properties, "required": required, "additionalProperties": false}
+	raw, _ := json.Marshal(schema)
+	var s jsonschema.Schema
+	if err := json.Unmarshal(raw, &s); err != nil {
+		panic(err)
+	}
+	validator, err := s.Resolve(nil)
+	if err != nil {
+		panic(err)
+	}
+	return Tool{Name: name, Description: description, InputSchema: schema, validator: validator}
+}
+
+var page = map[string]any{"limit": num("Maximum items; default 20", 1), "offset": num("Pagination offset; default 0", 0)}
+var memoryFilters = map[string]any{"scope": choice("user", "biz_role", "skill_comment"), "owner": str("Memory owner"), "topic": str("Topic"), "skill_name": str("Skill name")}
+var board = map[string]any{"project_id": num("Project board; omit for the current conversation board", 1)}
+var taskID = map[string]any{"task_id": num("Task ID", 1)}
+var assignment = map[string]any{"assignee_type": choice("agent", "user"), "assignee_name": str("Agent name or human member username"), "solution_id": str("Optional agent solution"), "biz_role_id": str("Optional agent role; do not infer it from agent name")}
+var fields = map[string]any{"title": str("Task title"), "description": map[string]any{"type": "string", "description": "Self-contained task context, inputs, constraints, deliverables and acceptance"}}
+var historical = map[string]any{"session_id": str("Historical session ID")}
+var dates = map[string]any{"from": str("First activity date (updated_at), YYYY-MM-DD"), "to": str("Last activity date (updated_at), YYYY-MM-DD")}
+var bgID = map[string]any{"task_id": str("Background command ID returned by BgBash")}
+var Catalog = []Domain{
+	{"memory", "Search, read and save user preferences and experience", []Tool{
+		tool("search", "Search enabled memories; disabled/unsubscribed shared memories are excluded by default", props(page, memoryFilters, map[string]any{"query": str("Keywords"), "include_disabled": boolean("Include disabled/unsubscribed memories")}), "query"),
+		tool("list", "List memories for audit; disabled status must be respected", props(page, memoryFilters)),
+		tool("get", "Read one memory", map[string]any{"id": num("Memory ID", 1)}, "id"),
+		tool("write", "Save a new memory; does not replace or disable an old memory", props(memoryFilters, map[string]any{"content": str("Memory content"), "type": choice("feedback", "experience"), "write_reason": str("Reason for saving")}), "content", "type"),
+	}},
+	{"history", "Find prior conversations and their files", []Tool{
+		tool("list", "List historical conversations", props(page, dates)),
+		tool("search", "Search conversation titles and content", props(page, dates, map[string]any{"query": str("Search text")}), "query"),
+		tool("history", "Read projected conversation history; default latest 50 messages", props(historical, map[string]any{"max_messages": num("Maximum recent messages", 1)}), "session_id"),
+		tool("files", "List a historical conversation workspace directory", props(historical, map[string]any{"path": str("Workspace-relative directory; omit for root")}), "session_id"),
+		tool("find_file", "Find filenames across recent conversations; bounded scan", props(dates, map[string]any{"pattern": str("Filename glob"), "session_limit": num("Maximum conversations to scan; default 20", 1)}), "pattern"),
+	}},
+	{"kanban", "Assign, inspect and accept background agent or human tasks", []Tool{
+		tool("list", "List cards; does not create an empty board", board),
+		tool("get", "Read a card", props(board, taskID), "task_id"),
+		tool("create", "Create and assign a task; agent tasks are scheduled automatically", props(board, fields, assignment), "title", "assignee_type", "assignee_name"),
+		tool("update", "Update card fields; mark done only after acceptance", props(board, taskID, fields, assignment, map[string]any{"status": choice("todo", "running", "review", "done", "archive")}), "task_id"),
+		tool("stop", "Stop an agent task dispatched by this conversation; does not undo files", props(board, taskID), "task_id"),
+		tool("project_current", "Read the current board; does not create it", map[string]any{}),
+		tool("project_get", "Read project metadata", board, "project_id"),
+		tool("project_members", "List project members and their usernames", board),
+	}},
+	{"room", "Read and speak in the current collaboration space, inspect shared files and present them", []Tool{
+		tool("read", "Read collaboration messages", map[string]any{"after": num("Only sequences after this value", 0), "limit": num("Maximum messages; default 50", 1)}),
+		tool("say", "Post a message in the collaboration space", map[string]any{"text": str("Message"), "in_reply_to_seq": num("Sequence being answered", 1), "mentions": map[string]any{"type": "array", "items": str("Member ID from read output")}}, "text"),
+		tool("files_list", "List collaboration files", map[string]any{}),
+		tool("files_show", "Present a shared file on everyone's stage, or clear the stage", map[string]any{"name": str("Shared filename"), "clear": boolean("Clear the shared stage")}),
+	}},
+	{"topic", "List shared assets of the current topic", []Tool{tool("files_list", "List topic assets and submission notes", map[string]any{})}},
+	{"ports", "Manage stable ports for the current application", []Tool{
+		tool("list", "List current application's port leases", map[string]any{}),
+		tool("acquire", "Allocate a stable port for one service", map[string]any{}),
+		tool("release", "Release a port no longer used by this application", map[string]any{"port": num("Port", 1)}, "port"),
+	}},
+	{"project", "Save current work as an application project", []Tool{tool("create", "Register an existing directory or copy current work to a new directory, then switch the current workspace", map[string]any{"path": str("Explicit project path using a business name"), "name": str("Project name")}, "path")}},
+	{"background", "Observe and stop background commands created by BgBash", []Tool{
+		tool("list", "List this conversation's background commands", map[string]any{}),
+		tool("status", "Read background command status", bgID, "task_id"),
+		tool("logs", "Read recent command output", props(bgID, map[string]any{"tail": num("Recent lines; default 80", 0)}), "task_id"),
+		tool("stop", "Stop a background command", bgID, "task_id"),
+	}},
+	{"ui", "Show a page or workspace HTML in the conversation or preview pane", []Tool{tool("show", "Display exactly one URL or workspace HTML file; URL defaults to preview, HTML defaults to inline", map[string]any{"url": str("HTTP(S) URL"), "html_path": str("Workspace HTML file"), "target": choice("inline", "preview"), "title": str("Display title"), "height": num("Inline height; default 240", 1)})}},
+}
+
+func Inspect(domain string) (Domain, error) {
+	for _, d := range Catalog {
+		if d.Name == domain {
+			return d, nil
+		}
+	}
+	return Domain{}, fmt.Errorf("未知平台能力: %s", domain)
+}
+func Validate(domain, name string, args map[string]any) error {
+	d, err := Inspect(domain)
+	if err != nil {
+		return err
+	}
+	for _, t := range d.Tools {
+		if t.Name == name {
+			if args == nil {
+				args = map[string]any{}
+			}
+			return t.validator.Validate(args)
+		}
+	}
+	return fmt.Errorf("未知平台工具: %s.%s", domain, name)
+}
+func Summary() []map[string]any {
+	out := []map[string]any{}
+	for _, d := range Catalog {
+		names := []string{}
+		for _, t := range d.Tools {
+			names = append(names, t.Name)
+		}
+		sort.Strings(names)
+		out = append(out, map[string]any{"domain": d.Name, "description": d.Description, "tools": names})
+	}
+	return out
+}

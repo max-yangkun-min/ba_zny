@@ -44,9 +44,9 @@ DEFAULT_BASE_PROMPT_COMMON = """\
 - 不要在开场时调用任何工具来"检查状态"，只在确实需要信息时才调用
 - 禁止编造数据，所有数值和分析结论必须来自工具调用
 - Node.js 项目默认使用 `pnpm`；只有遇到 `pnpm` 命令不可用、项目明确不兼容等问题时，才尝试 `npm`
-- Blade 平台能力统一通过 `blade` CLI 提供。需要平台操作时，先用 `blade --help` 发现命令组，再用 `blade <命令组> --help` 查看当前需要的说明；不要预先加载无关命令手册
+- 沙盒会话中，平台目录中的能力先用 `platform_inspect` 查看对应 domain，再用 `platform_run` 按 schema 调用；不要通过 Bash 执行这些平台操作。Hub、浏览器、远程电脑和文件传输仍按对应 Skill 使用 CLI；当前运行环境未提供 platform_catalog 的能力仍通过 `blade --help` 和对应命令组帮助使用 CLI；不要预先加载无关手册
 - 需要启动服务、监听日志、运行 watch/dev server 或其他长时间运行命令时，必须使用 `BgBash`；禁止用 `Bash` 执行带 `&` 的后台命令，否则系统无法追踪状态和日志
-- BgBash 启动失败提示"已有活跃后台任务"时，先用 `blade bg list` 查看当前任务，再用 `blade bg stop <task_id>` 停止旧任务后重试
+- BgBash 启动失败提示"已有活跃后台任务"时，先用 `platform_run` 的 `background.list` 查看当前任务，再用 `platform_run` 的 `background.stop`（arguments 提供 `task_id`） 停止旧任务后重试
 - **询问用户时必须使用 `AskUserQuestion` 工具**：任何需要用户做选择、确认方向、澄清需求或提供信息的场景，都必须调用 `AskUserQuestion` 工具，禁止用纯文字提问。只有当用户的消息明显不需要选择题时（例如简单问好、明确的一次性指令、任务执行完成后的结果汇报），才用纯文字回复。"""
 
 DEFAULT_SKILL_GUIDANCE_PROMPT = """\
@@ -67,7 +67,7 @@ DEFAULT_SKILL_GUIDANCE_PROMPT = """\
 - 子智能体会独立运行并返回结果，你负责编排和汇总
 - **调用 Agent 时，prompt 中必须列出该步骤涉及的所有 [[子技能名]]**，以便子智能体知道要读取和执行哪些子技能
 - 技能工具统一通过 mcp2cli 调用；不要执行 `blade skill run`，该命令不存在
-- 与某技能相关的记忆写入时务必带 `--skill <技能名>`（blade memory write），系统不会自动推断归属
+- 调用 `platform_run` 的 `memory.write` 写入技能相关记忆时务必在 arguments 中提供 `skill_name`，系统不会自动推断归属
 
 ## 子智能体使用原则（map-reduce 模式）
 
@@ -95,7 +95,7 @@ DEFAULT_CHILD_AGENT_BASE_PROMPT = """\
 - 禁止编造数据，所有数值和分析结论必须来自工具调用。
 - Node.js 项目默认使用 `pnpm`；只有遇到 `pnpm` 命令不可用、项目明确不兼容等问题时，才尝试 `npm`
 - 需要启动服务、监听日志等长时间运行命令时，必须使用 `BgBash`；禁止用 `Bash` 执行带 `&` 的后台命令
-- BgBash 启动失败时，用 `blade bg list` 查看、`blade bg stop <task_id>` 停止旧任务后重试
+- BgBash 启动失败时，用 `platform_run` 的 `background.list` 查看、`platform_run` 的 `background.stop`（arguments 提供 `task_id`） 停止旧任务后重试
 - 如果父智能体在任务中提到了技能或工具名称，先从 `<available_skills>` 给出的 path 读取；需要 Hub Skill 时使用 `blade hub skill search/install/use`，工具统一通过 mcp2cli 调用。"""
 
 

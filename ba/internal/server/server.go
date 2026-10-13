@@ -1384,6 +1384,13 @@ func Run(args []string) error {
 	runnerConsumer := WithRunnerQueueSettlement(NewRunnerConsumer(database, configuration.Workspace, driver == sessions.PostgreSQL))
 	runnerMux := http.NewServeMux()
 	runnerMux.Handle("POST /api/internal/runner/plugins/{operation}", pluginInternal)
+	runnerMux.Handle("POST /api/internal/runner/platform-api", platformAPIHandler(
+		routerWithOwner(activeRoutes, fallback, !publicSharingEnabled, sessionOwnerProxy), consoleAuth,
+		func(r *http.Request, sessionID, userID string) bool {
+			var owner sql.NullString
+			err := database.QueryRowContext(r.Context(), "SELECT user_id FROM sessions WHERE id="+sqlBind(driver == sessions.PostgreSQL, 1), sessionID).Scan(&owner)
+			return err == nil && owner.Valid && owner.String == userID
+		}))
 	runnerMux.HandleFunc("POST /api/internal/runner/plugins/publish", pluginInternal.publish)
 	runnerQuery, err := serverapi.New(authBaseURL, serviceKey)
 	if err != nil {

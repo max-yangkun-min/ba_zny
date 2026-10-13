@@ -58,6 +58,7 @@ func WithRegistryToken(ctx context.Context, sessionID, token string) context.Con
 }
 
 type Lookup struct {
+	RuntimeType     string            `json:"-"` // inherited from the owning run; never supplied by the model
 	Section         string            `json:"section,omitempty"`
 	EffectiveMode   string            `json:"effective_mode,omitempty"`
 	Resume          bool              `json:"resume,omitempty"`
@@ -366,7 +367,7 @@ func (c *Client) PrepareRun(ctx context.Context, lookup Lookup) (PreparedRun, er
 			lookup.Input, err = json.Marshal(input)
 		}
 		if err == nil && value.Spec.StartReason != "manual-compaction" {
-			value.Atoms = c.completeAtoms(ctx, lookup, response.Atoms)
+			value.Atoms = c.completeAtoms(ctx, lookup, response.Atoms, value.Spec.RuntimeType)
 		}
 	}
 	return value, err
@@ -395,6 +396,9 @@ func (c *Client) decodeRunSpec(ctx context.Context, lookup Lookup, raw json.RawM
 				return spec, err
 			}
 			installPluginDefinitions(spec.Mode, &spec.Tools, &spec.ToolNames)
+			if spec.RuntimeType == "sandbox" {
+				installPlatformDefinitions(spec.Mode, &spec.Tools, &spec.ToolNames)
+			}
 			var fields map[string]json.RawMessage
 			_ = json.Unmarshal(raw, &fields)
 			if spec.StartReason == "user" && !lookup.Resume && len(spec.Message) > 0 && string(spec.Message) != "null" {
@@ -441,7 +445,13 @@ func (c *Client) GetChildSpec(ctx context.Context, lookup Lookup, loopName, prom
 			return spec, err
 		}
 		installPluginDefinitions(lookup.EffectiveMode, &spec.Tools, &spec.ToolNames)
+		if lookup.RuntimeType == "sandbox" {
+			installPlatformDefinitions(lookup.EffectiveMode, &spec.Tools, &spec.ToolNames)
+		}
 		spec.ContextAtoms = append(spec.ContextAtoms, entityAtom(lookup.Input))
+		if lookup.RuntimeType == "sandbox" {
+			spec.ContextAtoms = append(spec.ContextAtoms, platformAtom())
+		}
 		if atom, atomErr := c.pluginAtom(ctx, lookup); atomErr == nil {
 			spec.ContextAtoms = append(spec.ContextAtoms, atom)
 		}
@@ -474,7 +484,7 @@ func (c *Client) RenderSystemSections(ctx context.Context, lookup Lookup, spec R
 	return value.SystemPrompt, err
 }
 
-func (c *Client) completeAtoms(ctx context.Context, lookup Lookup, atoms []Atom) []Atom {
+func (c *Client) completeAtoms(ctx context.Context, lookup Lookup, atoms []Atom, runtimeType string) []Atom {
 	if c.pluginURL != "" {
 		atom, err := c.pluginAtom(ctx, lookup)
 		if err == nil {
@@ -483,7 +493,11 @@ func (c *Client) completeAtoms(ctx context.Context, lookup Lookup, atoms []Atom)
 			atoms = append(atoms, Atom{Name: "plugin_catalog", Order: 55, Status: "unavailable", ErrorCode: "plugin_unavailable"})
 		}
 	}
-	return append(atoms, entityAtom(lookup.Input))
+	atoms = append(atoms, entityAtom(lookup.Input))
+	if runtimeType == "sandbox" && c.pluginURL != "" {
+		atoms = append(atoms, platformAtom())
+	}
+	return atoms
 }
 
 func (c *Client) CommitWorkspaceChange(ctx context.Context, lookup Lookup, recordID string) error {

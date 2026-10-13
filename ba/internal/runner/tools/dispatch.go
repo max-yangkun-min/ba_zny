@@ -142,6 +142,9 @@ func (d *Dispatcher) Call(ctx context.Context, loopName, name, callID string, ar
 }
 
 func (d *Dispatcher) call(ctx context.Context, loopName, name, callID string, args map[string]any) loop.ToolResult {
+	if strings.HasPrefix(name, "platform:") {
+		return d.platformCall(ctx, name, callID, args)
+	}
 	if strings.HasPrefix(name, "mcp_") {
 		source, tool, found := strings.Cut(strings.TrimPrefix(name, "mcp_"), ":")
 		if !found || source == "" || tool == "" {

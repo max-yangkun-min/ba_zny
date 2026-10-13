@@ -48,7 +48,7 @@ metadata:
    管理员凭据、运行记录或上传文件复制进项目源码。
 5. 当前已有可运行成果时，保存成功后从新 Workspace 重启并复验，失败时从原 Workspace 恢复。
    PocketBase 应用在新 Workspace 重新启动实例、应用迁移和安全 seed，不复用原 Workspace 的管理员凭据。
-6. 使用 `blade project create <新项目目录的绝对路径> --name "<业务名称>"` 保存成果并关联当前
+6. 先用 `platform_inspect` 查看 `project`，再用 `platform_run` 调用 `project.create`，arguments 提供 `path`（新项目目录绝对路径）和 `name`（业务名称） 保存成果并关联当前
    Session、Workspace 和 Project；名称必须与第 1 步选择的业务名称一致。不要传当前 Workspace、
    `.` 或相对路径。
 7. 平台提示当前会话已经属于项目时，停止补救，不重复创建。
@@ -65,5 +65,5 @@ metadata:
 
 ## 职责边界
 
-本 Skill 不判断是否拆后台任务，不创建看板卡，不调用 Kanban CLI，也不跟踪 Task 状态。保存
+本 Skill 不判断是否拆后台任务，不创建看板卡，不调用看板平台工具，也不跟踪 Task 状态。保存
 完成后把控制权交还主智能体；若之后的独立工作适合后台协作，由主智能体另行读取 `agent_board`。

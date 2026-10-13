@@ -14,7 +14,7 @@ description: >-
 
 满足以下条件后再使用：
 
-- 当前 Session 已经关联 Project。若 `blade kanban project current` 表明没有项目，先交还主智能体
+- 当前 Session 已经关联 Project。若 `platform_run` 的 `kanban.project_current` 表明没有项目，先交还主智能体
   核对入口和平台的自动项目关联；只有确认是未关联的旧/直连入口且存在历史草稿时，才由主智能体读取
   `project-management` 执行补救。不要在这里兼任项目创建。
 - 当前 Workspace 已经有与用户目标相关的模板、交互 HTML、现有应用或其他可检查成果。
@@ -25,29 +25,23 @@ description: >-
 
 ## 创建任务
 
-先读取当前项目：
+先用 `platform_inspect`（`domain="kanban"`）查看参数，再通过 `platform_run` 读取当前项目：
 
-```bash
-blade kanban project current
+```json
+{"domain":"kanban","tool":"project_current","arguments":{}}
 ```
 
-每张卡片必须自包含，描述至少说明背景、输入、约束、输出和验收标准。使用一条现有命令创建并
+示例中的数字替换为实际项目号和任务号。每张卡片必须自包含，描述至少说明背景、输入、约束、输出和验收标准。使用原生平台工具创建并
 委派任务：
 
-```bash
-blade kanban create --project-id <project_id> \
-  --title "<标题>" \
-  --description "<自包含任务说明>" \
-  --agent default
+```json
+{"domain":"kanban","tool":"create","arguments":{"project_id":123,"title":"<标题>","description":"<自包含任务说明>","assignee_type":"agent","assignee_name":"default"}}
 ```
 
 如果任务需要未来由人类负责人处理：
 
-```bash
-blade kanban create --project-id <project_id> \
-  --title "<标题>" \
-  --description "<自包含任务说明>" \
-  --human "<负责人>"
+```json
+{"domain":"kanban","tool":"create","arguments":{"project_id":123,"title":"<标题>","description":"<自包含任务说明>","assignee_type":"user","assignee_name":"<负责人 username>"}}
 ```
 
 两类任务创建时都由平台初始化为 `todo`。分配给智能体后会自动调度，后台真正开始执行时平台
@@ -85,18 +79,18 @@ blade kanban create --project-id <project_id> \
 
 先检查真实文件、Git 现场和测试证据。验收通过后才标记业务完成：
 
-```bash
-blade kanban update <task-id> --project-id <project_id> --status done
+```json
+{"domain":"kanban","tool":"update","arguments":{"task_id":456,"project_id":123,"status":"done"}}
 ```
 
-验收不通过时写清失败证据和期望结果，使用现有评论/返工能力；若当前 CLI 没有合适入口，可重新
-创建一项说明清楚的任务。不要为了命令对称新增 CLI，也不要调用 `blade kanban start`。
+验收不通过时写清失败证据和期望结果，使用现有评论/返工能力；若当前工具没有合适入口，可重新
+创建一项说明清楚的任务。不要额外启动任务，创建后由平台自动调度。
 
 如果任务已经没有价值、方向发生变化、与其他任务冲突，或继续执行可能造成损失，主智能体可以
 停止当前 Session 自己派发的智能体任务：
 
-```bash
-blade kanban stop <task-id> --project-id <project_id>
+```json
+{"domain":"kanban","tool":"stop","arguments":{"task_id":456,"project_id":123}}
 ```
 
 停止不是暂停，也不会回滚已经产生的文件修改。停止后先检查保留的现场，再决定返工、接受部分

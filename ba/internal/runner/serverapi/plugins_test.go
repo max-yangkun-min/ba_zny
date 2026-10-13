@@ -19,7 +19,7 @@ func TestPluginCatalogUsesGoAndRootChildShareFixedTools(t *testing.T) {
 		}
 		switch path {
 		case "/internal/runner/prepare/all":
-			w.Write([]byte(`{"spec":{"session_id":"s1","user_id":"alice","mode":"executing","tools":[],"tool_names":{}},"atoms":[]}`))
+			w.Write([]byte(`{"spec":{"session_id":"s1","user_id":"alice","mode":"executing","runtime_type":"sandbox","tools":[],"tool_names":{}},"atoms":[]}`))
 		case "/internal/runner/child-spec":
 			w.Write([]byte(`{"system_prompt":"child","context_loop_name":"agent:one","context_atoms":[],"tools":[],"tool_names":{}}`))
 		default:
@@ -52,7 +52,7 @@ func TestPluginCatalogUsesGoAndRootChildShareFixedTools(t *testing.T) {
 	defer gateway.Close()
 	client, _ := New(python.URL, make([]byte, 32))
 	client.EnablePluginGateway(gateway.URL)
-	lookup := Lookup{SessionID: "s1", UserID: "alice", EffectiveMode: "executing"}
+	lookup := Lookup{SessionID: "s1", UserID: "alice", EffectiveMode: "executing", RuntimeType: "sandbox"}
 	prepared, err := client.PrepareRun(context.Background(), lookup)
 	root := prepared.Spec
 	if err != nil {
@@ -62,13 +62,43 @@ func TestPluginCatalogUsesGoAndRootChildShareFixedTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(root.Tools) != 3 || len(child.Tools) != 3 {
+	if len(root.Tools) != 5 || len(child.Tools) != 5 {
 		t.Fatal("fixed tools absent in a run path")
+	}
+
+	for _, names := range []map[string]string{root.ToolNames, child.ToolNames} {
+		if names["platform_inspect"] != "platform:inspect" || names["platform_run"] != "platform:run" {
+			t.Fatal("platform entry missing")
+		}
+	}
+	for _, atoms := range [][]Atom{prepared.Atoms, child.ContextAtoms} {
+		found := false
+		for _, atom := range atoms {
+			if atom.Name == "platform_catalog" {
+				found = atom.Value != nil && strings.Contains(atom.Value.Content.(string), "memory") && !strings.Contains(atom.Value.Content.(string), "inputSchema")
+			}
+		}
+		if !found {
+			t.Fatal("platform lazy name catalog missing or schemas leaked")
+		}
+	}
+	var frozen struct {
+		ToolNames map[string]string `json:"tool_names"`
+	}
+	if json.Unmarshal(root.Raw, &frozen) != nil || frozen.ToolNames["platform_run"] != "platform:run" {
+		t.Fatal("platform entry missing from frozen spec")
 	}
 	for _, tool := range append(root.Tools, child.Tools...) {
 		if strings.Contains(string(tool), "crm") {
 			t.Fatal("catalog leaked into fixed definitions")
 		}
+	}
+
+	desktopLookup := lookup
+	desktopLookup.RuntimeType = "daemon"
+	desktop, err := client.GetChildSpec(context.Background(), desktopLookup, "agent:one", "look up customer", "")
+	if err != nil || desktop.ToolNames["platform_run"] != "" {
+		t.Fatal("platform tools leaked into daemon child")
 	}
 	first, err := client.PrepareRun(context.Background(), lookup)
 	if err != nil {

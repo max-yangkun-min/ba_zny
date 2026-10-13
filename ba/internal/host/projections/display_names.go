@@ -27,6 +27,10 @@ var defaultToolDisplayNames = map[string]string{
 	"headless:submit_result":  "提交结果",
 	"headless__submit_result": "提交结果",
 	"update_plan":             "更新任务进度",
+	"platform_inspect":        "查看平台能力",
+	"platform_run":            "使用平台能力",
+	"platform:inspect":        "查看平台能力",
+	"platform:run":            "使用平台能力",
 	"workflow:run":            "运行固定流程",
 	"workflow__run":           "运行固定流程",
 	// Runtime spellings for registered providers.  Keep these explicit: an

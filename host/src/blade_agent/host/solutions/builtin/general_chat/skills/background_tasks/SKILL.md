@@ -21,8 +21,10 @@ description: >-
 
 ## 派任务
 
-```bash
-blade kanban create --title "<标题>" --description "<自包含的任务说明>" --agent default
+先调用 `platform_inspect`（`domain="kanban"`），再调用 `platform_run`：
+
+```json
+{"domain":"kanban","tool":"create","arguments":{"title":"<标题>","description":"<自包含的任务说明>","assignee_type":"agent","assignee_name":"default"}}
 ```
 
 不用传项目号——平台会落到当前对话自己的看板上。
@@ -37,22 +39,22 @@ blade kanban create --title "<标题>" --description "<自包含的任务说明>
 
 任务跑完平台会主动通知你，不要用 sleep 反复轮询。想看当前情况：
 
-```bash
-blade kanban list
+```json
+{"domain":"kanban","tool":"list","arguments":{}}
 ```
 
 ## 验收
 
 先看真实文件和证据，通过了再标完成：
 
-```bash
-blade kanban update <任务号> --status done
+```json
+{"domain":"kanban","tool":"update","arguments":{"task_id":123,"status":"done"}}
 ```
 
 不通过就写清哪里不对、期望是什么，重新派一张说明更清楚的卡片。
 
 方向变了或继续做下去没有意义时可以停掉，停止不会回滚已经产生的修改：
 
-```bash
-blade kanban stop <任务号>
+```json
+{"domain":"kanban","tool":"stop","arguments":{"task_id":123}}
 ```

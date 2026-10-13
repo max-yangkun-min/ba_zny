@@ -25,6 +25,7 @@ import (
 
 type htmlRenderEngineModel struct {
 	requests []llm.Request
+	platform bool
 }
 
 func (m *htmlRenderEngineModel) Complete(_ context.Context, request llm.Request, _ func(llm.DeltaEvent)) (llm.Message, error) {
@@ -35,6 +36,10 @@ func (m *htmlRenderEngineModel) Complete(_ context.Context, request llm.Request,
 	calls := []llm.ToolCall{{ID: "render-1", Type: "function"}, {ID: "search-1", Type: "function"}}
 	calls[0].Function.Name = "RenderHtml"
 	calls[0].Function.Arguments = `{"description":"展示销售摘要","html":"<main>销售摘要</main>","title":" 本周销售 ","height":420}`
+	if m.platform {
+		calls[0].Function.Name = "platform_run"
+		calls[0].Function.Arguments = `{"domain":"ui","tool":"show","arguments":{"html_path":"report.html","title":"本周销售","height":420}}`
+	}
 	calls[1].Function.Name = "WebSearch"
 	calls[1].Function.Arguments = `{"description":"查询销售资料","query":"sales"}`
 	return llm.Message{Role: "assistant", ToolCalls: calls}, nil
@@ -43,10 +48,15 @@ func (m *htmlRenderEngineModel) Complete(_ context.Context, request llm.Request,
 // The engine must still render an admitted card when the Python platform-tool
 // callback is down, without making other platform tools appear successful.
 func TestRenderHtmlEngineSurvivesPlatformOutage(t *testing.T) {
-	for _, admitted := range []bool{true, false} {
-		name := "registered"
+	for _, tc := range []struct{ admitted, platform bool }{{true, false}, {false, false}, {true, true}, {false, true}} {
+		admitted := tc.admitted
+		toolName, runtimeName := "RenderHtml", "builtin:RenderHtml"
+		if tc.platform {
+			toolName, runtimeName = "platform_run", "platform:run"
+		}
+		name := toolName + "-registered"
 		if !admitted {
-			name = "absent-from-frozen-tool-names"
+			name = toolName + "-absent-from-frozen-tool-names"
 		}
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
@@ -93,14 +103,15 @@ func TestRenderHtmlEngineSurvivesPlatformOutage(t *testing.T) {
 				Raw:       json.RawMessage(`{"session_id":"s1","user_id":"alice"}`),
 			}
 			if admitted {
-				spec.ToolNames["RenderHtml"] = "builtin:RenderHtml"
+				spec.ToolNames[toolName] = runtimeName
 			}
-			model := &htmlRenderEngineModel{}
+			spec.RuntimeType = "sandbox"
+			model := &htmlRenderEngineModel{platform: tc.platform}
 			engine := loop.Engine{
-				Redis: queue, Server: artifactEngineServer{spec: spec}, Model: model,
+				Redis: queue, Server: platformUIEngineServer{artifactEngineServer{spec: spec}}, Model: model,
 				Workspace: workspace, RunnerID: "runner-1", UserLimit: 1,
 				NewTools: func(_ context.Context, current serverapi.RunSpec, _ serverapi.Credential, _ map[string]string) (loop.Tool, error) {
-					return &Dispatcher{api: api, spec: current, execution: &fakeEnvironment{fileErr: os.ErrNotExist}, lookup: serverapi.Lookup{SessionID: "s1", UserID: "alice", EffectiveMode: current.Mode}}, nil
+					return &Dispatcher{api: api, spec: current, execution: &platformHTMLTestEnvironment{fakeEnvironment: fakeEnvironment{fileErr: os.ErrNotExist}}, lookup: serverapi.Lookup{SessionID: "s1", UserID: "alice", EffectiveMode: current.Mode}}, nil
 				},
 			}
 			if _, err := queue.SubmitRun(ctx, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "html-render", Kind: "start", Input: &runner.ChatInput{Message: json.RawMessage(`"展示销售摘要"`)}}); err != nil {
@@ -163,12 +174,16 @@ func TestRenderHtmlEngineSurvivesPlatformOutage(t *testing.T) {
 				}
 			}
 			if !admitted {
-				if results["render-1"]["_error"] != true || !strings.Contains(results["render-1"]["content"].(string), "Tool 'RenderHtml' is not registered") || len(cards) != 0 {
+				if results["render-1"]["_error"] != true || !strings.Contains(results["render-1"]["content"].(string), "Tool '"+toolName+"' is not registered") || len(cards) != 0 {
 					t.Fatalf("unregistered tool bypassed admission: result=%v cards=%v", results["render-1"], cards)
 				}
 				return
 			}
-			if results["render-1"]["_error"] == true || results["render-1"]["content"] != `{"message":"已渲染 HTML。"}` {
+			expectedMessage := `{"message":"已渲染 HTML。"}`
+			if tc.platform {
+				expectedMessage = `{"message":"已展示页面。"}`
+			}
+			if results["render-1"]["_error"] == true || results["render-1"]["content"] != expectedMessage {
 				t.Fatalf("render result must be successful and compact: %v", results["render-1"])
 			}
 			if len(cards) != 1 || cards[0].ParentID != renderID || cards[0].LoopName != "root" {
@@ -182,7 +197,7 @@ func TestRenderHtmlEngineSurvivesPlatformOutage(t *testing.T) {
 				t.Fatal(err)
 			}
 			html, _ := card.UI["resourceHTML"].(string)
-			if card.ToolCallID != "render-1" || card.UI["target"] != "inline" || card.UI["height"] != float64(420) || card.UI["title"] != "本周销售" || !strings.Contains(html, "<main>销售摘要</main>") || strings.Count(html, `<script src="/tailwindcss.js"></script>`) != 1 {
+			if card.ToolCallID != "render-1" || card.UI["target"] != "inline" || card.UI["height"] != float64(420) || card.UI["title"] != "本周销售" || !strings.Contains(html, "<main>销售摘要</main>") || (!tc.platform && strings.Count(html, `<script src="/tailwindcss.js"></script>`) != 1) {
 				t.Fatalf("card contract changed: %+v", card)
 			}
 
@@ -226,4 +241,17 @@ func TestRenderHtmlEngineSurvivesPlatformOutage(t *testing.T) {
 			}
 		})
 	}
+}
+
+// File-only platform UI remains usable while the Python callback is down.
+type platformHTMLTestEnvironment struct{ fakeEnvironment }
+
+func (*platformHTMLTestEnvironment) ReadWorkspaceFile(context.Context, string, string, int) ([]byte, error) {
+	return []byte("<main>销售摘要</main>"), nil
+}
+
+type platformUIEngineServer struct{ artifactEngineServer }
+
+func (s platformUIEngineServer) GetExecutionBinding(context.Context, serverapi.Lookup) (serverapi.ExecutionBinding, error) {
+	return serverapi.ExecutionBinding{RuntimeType: s.spec.RuntimeType}, nil
 }

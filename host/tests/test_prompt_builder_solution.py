@@ -37,7 +37,7 @@ def test_general_chat_uses_platform_default_prompt() -> None:
     )
 
     assert "## 行为约束" in result.system_prompt
-    assert "Blade 平台能力统一通过 `blade` CLI 提供" in result.system_prompt
+    assert DEFAULT_BASE_PROMPT in result.system_prompt
     assert "Node.js 项目默认使用 `pnpm`" in result.system_prompt
     assert "mode prompt" in result.system_prompt
 

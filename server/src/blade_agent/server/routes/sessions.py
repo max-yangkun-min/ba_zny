@@ -1745,7 +1745,7 @@ async def acquire_session_port(
     if access_url:
         message += (
             f"给用户看的访问地址是 {access_url}，它由平台按当前环境算好；"
-            "交给用户和 blade ui --url 都用它，不要自己拼 host:port。"
+            "交给用户和平台 ui.show 都用它，不要自己拼 host:port。"
         )
     else:
         message += "平台暂时算不出对外访问地址，按角色提示里没有访问地址时的说明处理。"
@@ -1889,7 +1889,7 @@ async def register_session_preview(
             )
         )
         if lease is None:
-            raise HTTPException(409, "请先用 blade port acquire 申请这个端口")
+            raise HTTPException(409, "请先调用平台 ports.acquire 申请这个端口")
         normalized_url = _port_lease_url(port, preview_path, session_id)
         assert normalized_url is not None
     else:
