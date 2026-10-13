@@ -1,4 +1,5 @@
 import { solutionIdFromRoute } from "./solution-route"
+import type { AgentAppearance } from "@/agent/api/public-config"
 
 /**
  * 入口场景。和 Blade OS 桌面上的三个应用一一对应：智能助手 / 技能开发 / 软件工厂。
@@ -31,6 +32,24 @@ export const SOFTWARE_FACTORY_SCENE: AppScene = {
   id: "software-factory",
   title: "软件工厂",
   icon: "/images/scenes/software-factory.png",
+}
+
+export function applyAgentAppearance(scene: AppScene, appearance: AgentAppearance): AppScene {
+  if (scene.id === "skill-editor") {
+    return {
+      ...scene,
+      title: appearance.skillEditorTitle,
+      icon: appearance.skillEditorLogoUrl,
+    }
+  }
+  if (scene.id === "software-factory") {
+    return {
+      ...scene,
+      title: appearance.softwareFactoryTitle,
+      icon: appearance.softwareFactoryLogoUrl,
+    }
+  }
+  return scene
 }
 
 /**

@@ -23,6 +23,10 @@ export interface AgentAppearance {
   browserTitle: string
   logoUrl: string
   faviconUrl: string
+  softwareFactoryTitle: string
+  softwareFactoryLogoUrl: string
+  skillEditorTitle: string
+  skillEditorLogoUrl: string
   theme: string
 }
 
@@ -38,6 +42,10 @@ export const DEFAULT_AGENT_APPEARANCE: AgentAppearance = {
   browserTitle: "Blade Agent",
   logoUrl: "/images/logo-icon.png",
   faviconUrl: "/images/scenes/assistant.png",
+  softwareFactoryTitle: "软件工厂",
+  softwareFactoryLogoUrl: "/images/scenes/software-factory.png",
+  skillEditorTitle: "技能开发",
+  skillEditorLogoUrl: "/images/scenes/skill-editor.png",
   theme: "blue",
 }
 
@@ -48,7 +56,7 @@ export const PUBLIC_CONFIG_REFRESH_INTERVAL = 5 * 60_000
  * Logo / favicon 加载失败后的重试间隔。和配置刷新间隔是两件事，不要合并成一个常量：
  * 图片挂掉要尽快自愈，配置刷新可以慢。
  */
-export const PUBLIC_ASSET_RECOVERY_INTERVAL = 30_000
+export { PUBLIC_ASSET_RECOVERY_INTERVAL } from "@/lib/public-assets"
 
 function objectRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -96,6 +104,18 @@ export function selectAgentAppearance(config: PublicConfig): AgentAppearance {
     browserTitle: nonEmpty(values.browser_title, DEFAULT_AGENT_APPEARANCE.browserTitle),
     logoUrl: assets.logo_url?.url ?? DEFAULT_AGENT_APPEARANCE.logoUrl,
     faviconUrl: assets.favicon_url?.url ?? DEFAULT_AGENT_APPEARANCE.faviconUrl,
+    softwareFactoryTitle: nonEmpty(
+      values.software_factory_title,
+      DEFAULT_AGENT_APPEARANCE.softwareFactoryTitle,
+    ),
+    softwareFactoryLogoUrl:
+      assets.software_factory_logo_url?.url ?? DEFAULT_AGENT_APPEARANCE.softwareFactoryLogoUrl,
+    skillEditorTitle: nonEmpty(
+      values.skill_editor_title,
+      DEFAULT_AGENT_APPEARANCE.skillEditorTitle,
+    ),
+    skillEditorLogoUrl:
+      assets.skill_editor_logo_url?.url ?? DEFAULT_AGENT_APPEARANCE.skillEditorLogoUrl,
     theme: nonEmpty(values.theme, DEFAULT_AGENT_APPEARANCE.theme),
   }
 }

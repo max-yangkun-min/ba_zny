@@ -1,8 +1,6 @@
-import { resolveAppScene } from "@/lib/app-scene"
-import {
-  PUBLIC_ASSET_RECOVERY_INTERVAL,
-  useAgentAppearance,
-} from "@/agent/api/public-config"
+import { applyAgentAppearance, resolveAppScene } from "@/lib/app-scene"
+import { useAgentAppearance } from "@/agent/api/public-config"
+import { PUBLIC_ASSET_RECOVERY_INTERVAL } from "@/lib/public-assets"
 import { useEffect } from "react"
 import { useLocation } from "wouter"
 
@@ -38,12 +36,13 @@ export function updateDocumentBranding(title: string, icon: string, fallbackIcon
 /** 按当前场景切换浏览器标签的标题和图标。挂在路由外层，全应用只需要调用一次。 */
 export function useSceneBranding() {
   const [location] = useLocation()
-  const scene = resolveAppScene(location)
   const branding = useAgentAppearance()
+  const defaultScene = resolveAppScene(location)
+  const scene = applyAgentAppearance(defaultScene, branding)
   const title = scene.id === "assistant" ? branding.browserTitle : scene.title
   const icon = scene.id === "assistant" ? branding.faviconUrl : scene.icon
 
   useEffect(() => {
-    return updateDocumentBranding(title, icon, scene.icon)
-  }, [icon, scene.icon, title])
+    return updateDocumentBranding(title, icon, defaultScene.icon)
+  }, [defaultScene.icon, icon, title])
 }

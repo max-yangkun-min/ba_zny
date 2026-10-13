@@ -8,6 +8,8 @@ import {
   useSessionStore,
 } from "@/agent"
 import { IconButton } from "@/components/common/IconButton"
+import { RecoverableImage } from "@/components/layout/RecoverableImage"
+import { useConfiguredScene } from "@/components/layout/SceneAppearanceContext"
 import { SidebarUserFooter } from "@/components/layout/SidebarUserFooter"
 import { VersionBadge } from "@/components/layout/VersionBadge"
 import { useMediaQuery } from "@/hooks/use-media-query"
@@ -151,6 +153,7 @@ export function FactoryWorkspaceSidebarImpl({
   setDraftsExpanded,
 }: FactoryWorkspaceSidebarImplProps) {
   const [, navigate] = useLocation()
+  const softwareFactoryScene = useConfiguredScene(SOFTWARE_FACTORY_SCENE)
   const queryClient = useQueryClient()
   const isMobile = useMediaQuery("(max-width: 1024px)")
   // 会话标题从已加载的会话缓存里取（不再有全量会话列表）。智能体自动命名等 session:updated
@@ -463,11 +466,12 @@ export function FactoryWorkspaceSidebarImpl({
           className={`group/brand flex min-w-0 items-center gap-2 rounded-[8px] ${
             collapsed ? "relative grid h-8 w-8 shrink-0 place-items-center transition-colors hover:bg-sidebar-item-hover" : ""
           }`}
-          title={collapsed ? "展开侧边栏" : "软件工厂首页"}
-          aria-label={collapsed ? "展开侧边栏" : "软件工厂首页"}
+          title={collapsed ? "展开侧边栏" : `${softwareFactoryScene.title}首页`}
+          aria-label={collapsed ? "展开侧边栏" : `${softwareFactoryScene.title}首页`}
         >
-          <img
-            src={SOFTWARE_FACTORY_SCENE.icon}
+          <RecoverableImage
+            src={softwareFactoryScene.icon}
+            fallbackSrc={SOFTWARE_FACTORY_SCENE.icon}
             alt=""
             className={`block h-8 w-8 shrink-0 object-contain grayscale ${
               collapsed
@@ -484,7 +488,7 @@ export function FactoryWorkspaceSidebarImpl({
           ) : (
             <span className="flex min-w-0 flex-col items-start">
               <span className="max-w-full truncate text-[15px] font-semibold leading-tight">
-                {SOFTWARE_FACTORY_SCENE.title}
+                {softwareFactoryScene.title}
               </span>
               <VersionBadge className="mt-0.5" />
             </span>

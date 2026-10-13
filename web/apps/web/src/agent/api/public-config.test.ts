@@ -60,12 +60,20 @@ describe("selectAgentAppearance", () => {
         name: " 客户助手 ",
         product_name: "工作台",
         browser_title: "客户工作台",
+        software_factory_title: "应用工坊",
+        skill_editor_title: "技能工坊",
         theme: "green",
         future: true,
       },
       assets: {
         logo_url: { url: "/api/config/public/assets/logo_url?v=logo-1" },
         favicon_url: { url: "/api/config/public/assets/favicon_url?v=icon-1" },
+        software_factory_logo_url: {
+          url: "/api/config/public/assets/software_factory_logo_url?v=factory-1",
+        },
+        skill_editor_logo_url: {
+          url: "/api/config/public/assets/skill_editor_logo_url?v=skill-1",
+        },
       },
     })
 
@@ -75,6 +83,11 @@ describe("selectAgentAppearance", () => {
       browserTitle: "客户工作台",
       logoUrl: "/api/config/public/assets/logo_url?v=logo-1",
       faviconUrl: "/api/config/public/assets/favicon_url?v=icon-1",
+      softwareFactoryTitle: "应用工坊",
+      softwareFactoryLogoUrl:
+        "/api/config/public/assets/software_factory_logo_url?v=factory-1",
+      skillEditorTitle: "技能工坊",
+      skillEditorLogoUrl: "/api/config/public/assets/skill_editor_logo_url?v=skill-1",
       theme: "green",
     })
     expect(config.values.future).toBe(true)

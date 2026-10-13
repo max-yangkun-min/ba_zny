@@ -2,9 +2,9 @@ import { apiFetch, resolveEffectiveTheme, useAuthStore, useUiStore } from "@/age
 import {
   type AgentAppearance,
   DEFAULT_AGENT_APPEARANCE,
-  PUBLIC_ASSET_RECOVERY_INTERVAL,
   useAgentAppearance,
 } from "@/agent/api/public-config"
+import { PUBLIC_ASSET_RECOVERY_INTERVAL } from "@/lib/public-assets"
 import { cn } from "@/lib/utils"
 import { useQuery } from "@tanstack/react-query"
 import { useEffect, useMemo, useRef, useState } from "react"

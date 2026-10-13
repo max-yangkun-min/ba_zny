@@ -35,6 +35,13 @@ vi.mock("@/components/layout/SidebarUserFooter", () => ({
   SidebarUserFooter: () => <footer />,
 }))
 
+vi.mock("@/agent/api/public-config", () => ({
+  useAgentAppearance: () => ({
+    softwareFactoryTitle: "软件工厂",
+    softwareFactoryLogoUrl: "/images/scenes/software-factory.png",
+  }),
+}))
+
 vi.mock("@tanstack/react-query", () => ({
   useMutation: () => ({ isPending: false, mutate: vi.fn() }),
   useQueries: () => [],
