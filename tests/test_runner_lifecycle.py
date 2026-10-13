@@ -12,6 +12,7 @@ import pytest
 import sqlalchemy as sa
 
 from blade_agent.host import worker_roles
+from blade_agent.host.memory.service import MemoryService
 from blade_agent.server import runner_lifecycle as lifecycle
 
 
@@ -368,7 +369,7 @@ async def test_vector_progress_survives_failure_and_repeated_drain(lifecycle_db,
     calls = []
     event_thread = threading.get_ident()
     class Service:
-        def _add_to_mem0(self, **kwargs):
+        def index_memory(self, **kwargs):
             assert threading.get_ident() != event_thread
             calls.append(kwargs["content"])
             if len(calls) == 1:
@@ -405,7 +406,7 @@ asyncio.run(prepare_runner_schema(root, prepare))
     assert (tmp_path / "schema-calls").read_text().splitlines() == ["prepared"]
 
 
-class FinalizationVectorClient:
+class FinalizationVectorClient(MemoryService):
     """Real mem0 semantics: deleting an absent ID raises, get returns None."""
     def __init__(self):
         self.vectors = {"old": "old content"}
@@ -594,3 +595,81 @@ async def test_vector_replacement_cleanup_keeps_evicted_target(lifecycle_db, mon
     assert "old" not in service.vectors
     assert service.add_calls == 1
     assert service.delete_calls == ["old", "old"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["add", "replace", "cleanup"])
+async def test_lexical_index_drain_retries_without_external_index(tmp_path, monkeypatch, operation):
+    from blade_agent.host.memory import LexicalMemoryService, MemoryStore
+    from blade_agent.server.runner_finalization import drain_memory_indexes
+
+    monkeypatch.setattr(lifecycle, "is_multi_worker", lambda: False)
+    path = tmp_path / "memory.db"
+    store = MemoryStore(path)
+    service = LexicalMemoryService(store=store)
+    assert not hasattr(service, "_client")
+    op = {"type": "experience", "content": "PRD 先写业务背景", "source_session": "s",
+          "user_id": "u", "scope": "user", "owner": "u", "topic": "PRD"}
+    if operation == "replace":
+        old_id = service.add_memory(**{**op, "content": "PRD 旧偏好"})
+        memory_id = service.replace_memory(target_memory_id=old_id, **op)
+        op["target_memory_id"] = old_id
+    else:
+        memory_id = service.add_memory(**op)
+    if operation == "cleanup":
+        op = {"delete_mem0_id": "old-vector"}
+    db = sa.create_engine(f"sqlite:///{path}")
+    with db.begin() as conn:
+        conn.execute(sa.text("PRAGMA foreign_keys=ON"))
+        conn.execute(sa.text("CREATE TABLE session_memory_index_pending(memory_id BIGINT PRIMARY KEY,payload TEXT NOT NULL)"))
+        conn.execute(sa.text("INSERT INTO session_memory_index_pending VALUES(:id,:payload)"),
+                     {"id": memory_id, "payload": json.dumps(op)})
+        conn.execute(sa.text("CREATE TABLE commit_parent(id BIGINT PRIMARY KEY)"))
+        conn.execute(sa.text("CREATE TABLE commit_child(parent_id BIGINT REFERENCES commit_parent(id) DEFERRABLE INITIALLY DEFERRED)"))
+    event_thread = threading.get_ident()
+    armed = True
+
+    def fail_commit(conn, cursor, statement, parameters, context, executemany):
+        nonlocal armed
+        # Prove queue SQL runs off-loop, including rollback and retry.
+        assert threading.get_ident() != event_thread
+        if armed and "DELETE FROM session_memory_index_pending" in statement:
+            armed = False
+            conn.execute(sa.text("INSERT INTO commit_child VALUES(404)"))
+
+    sa.event.listen(db, "after_cursor_execute", fail_commit)
+    try:
+        with pytest.raises(sa.exc.IntegrityError):
+            await drain_memory_indexes(db, service)
+        assert await drain_memory_indexes(db, service) == 1
+        assert await drain_memory_indexes(db, service) == 0
+    finally:
+        sa.event.remove(db, "after_cursor_execute", fail_commit)
+    with db.connect() as conn:
+        assert conn.execute(sa.text("SELECT COUNT(*) FROM session_memory_index_pending")).scalar_one() == 0
+        assert conn.execute(sa.text("SELECT COUNT(*) FROM memories")).scalar_one() == (2 if operation == "replace" else 1)
+        assert conn.execute(sa.text("SELECT mem0_id FROM memories WHERE id=:id"), {"id": memory_id}).scalar_one() is None
+    results = await asyncio.to_thread(service.search_memory, query="PRD 业务背景", user_id="u", scope="user", owner="u")
+    assert [row["memory_id"] for row in results] == [memory_id]
+    db.dispose()
+
+
+@pytest.mark.asyncio
+async def test_vector_index_without_id_keeps_pending_work(lifecycle_db, monkeypatch):
+    from blade_agent.host.memory.service import MemoryServiceError
+    from blade_agent.server.runner_finalization import drain_memory_indexes
+
+    monkeypatch.setattr(lifecycle, "is_multi_worker", lambda: False)
+    prepare_replacement_index(lifecycle_db)
+    event_thread = threading.get_ident()
+
+    def add(*args, **kwargs):
+        assert threading.get_ident() != event_thread
+        return {"results": []}
+
+    service = MemoryService(store=None, client=SimpleNamespace(add=add))
+    with pytest.raises(MemoryServiceError, match="did not return an ID"):
+        await drain_memory_indexes(lifecycle_db, service)
+    with lifecycle_db.connect() as conn:
+        assert conn.execute(sa.text("SELECT COUNT(*) FROM session_memory_index_pending")).scalar_one() == 1
+        assert conn.execute(sa.text("SELECT mem0_id FROM memories WHERE id=2")).scalar_one() is None

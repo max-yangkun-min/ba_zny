@@ -32,6 +32,8 @@ class Mem0Client(Protocol):
         infer: bool = True,
     ) -> Any: ...
 
+    def get(self, memory_id: str) -> Any: ...
+
     def search(
         self,
         query: str,
@@ -188,6 +190,31 @@ class MemoryService:
         except Exception as exc:
             raise MemoryServiceError(f"mem0 add failed: {exc}") from exc
         return _extract_mem0_id(mem0_result)
+
+    def index_memory(
+        self,
+        *,
+        content: str,
+        source_session: str,
+        user_id: str | None,
+        scope: str,
+        owner: str,
+        topic: str | None,
+        type: str,
+    ) -> str | None:
+        """Index an existing canonical row; never create another SQL memory."""
+        index_id = self._add_to_mem0(
+            content=content, source_session=source_session, user_id=user_id,
+            scope=scope, owner=owner, topic=topic, type=type,
+        )
+        if not index_id:
+            raise MemoryServiceError("memory index did not return an ID")
+        return index_id
+
+    def delete_memory_index(self, index_id: str) -> None:
+        """Retry cleanup safely after a lost delete response or SQL commit."""
+        if self._client.get(index_id) is not None:
+            self._client.delete(index_id)
 
     def add_memory(
         self,

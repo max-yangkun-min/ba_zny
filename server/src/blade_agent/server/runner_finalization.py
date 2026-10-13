@@ -298,12 +298,11 @@ async def drain_memory_indexes(db: Any, service: Any) -> int:
                 if "delete_mem0_id" not in op:
                     row = conn.execute(sa.text("SELECT mem0_id,disabled FROM memories WHERE id=:id"), {"id": memory_id}).first()
                     if row is not None and not row.disabled and not row.mem0_id:
-                        mem0_id = service._add_to_mem0(**{key: op.get(key) for key in (
+                        mem0_id = service.index_memory(**{key: op.get(key) for key in (
                             "type", "content", "source_session", "user_id", "scope", "owner", "topic"
                         )})
-                        if not mem0_id:
-                            raise RuntimeError("memory index did not return an ID")
-                        conn.execute(sa.text("UPDATE memories SET mem0_id=:mid WHERE id=:id"), {"mid": mem0_id, "id": memory_id})
+                        if mem0_id:
+                            conn.execute(sa.text("UPDATE memories SET mem0_id=:mid WHERE id=:id"), {"mid": mem0_id, "id": memory_id})
                     old = op.get("target_mem0_id")
                     if not old and op.get("target_memory_id") is not None:
                         old = conn.execute(sa.text("SELECT mem0_id FROM memories WHERE id=:id"), {"id": op["target_memory_id"]}).scalar_one_or_none()
@@ -321,11 +320,7 @@ async def drain_memory_indexes(db: Any, service: Any) -> int:
                 if payload is None:
                     continue
                 old = json.loads(payload)["delete_mem0_id"]
-                # mem0.delete raises for an absent ID; get returns None. A failed
-                # delete/commit keeps cleanup pending, and an already-deleted ID
-                # succeeds on retry without hiding query or transport failures.
-                if service._client.get(old) is not None:
-                    service._client.delete(old)
+                service.delete_memory_index(old)
                 conn.execute(sa.text("DELETE FROM session_memory_index_pending WHERE memory_id=:id"), {"id": memory_id})
                 count += 1
         return count

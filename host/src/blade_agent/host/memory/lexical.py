@@ -115,6 +115,23 @@ class LexicalMemoryService(MemoryService):
         self._store = store
         self._min_score = min_score
 
+    def index_memory(
+        self,
+        *,
+        content: str,
+        source_session: str,
+        user_id: str | None,
+        scope: str,
+        owner: str,
+        topic: str | None,
+        type: str,
+    ) -> str | None:
+        """Canonical SQL rows are already searchable; no external index exists."""
+        return None
+
+    def delete_memory_index(self, index_id: str) -> None:
+        """Lexical retrieval has no external index to clean up."""
+
     def add_memory(
         self,
         *,
