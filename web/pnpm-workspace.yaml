@@ -5,6 +5,7 @@ packages:
   - e2e-baseline
   - ../browser-extension
   - ../apps/personal-agent
+  - ../apps/trade-advisor
 
 onlyBuiltDependencies:
   - '@biomejs/biome'

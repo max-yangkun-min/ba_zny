@@ -1,0 +1,40 @@
+name: Trade Advisor
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'apps/trade-advisor/**'
+      - 'web/packages/agent-client/**'
+      - 'web/packages/agent-react/**'
+      - 'web/packages/ui/**'
+      - 'web/pnpm-lock.yaml'
+      - 'web/pnpm-workspace.yaml'
+      - '.github/workflows/trade-advisor.yml'
+concurrency:
+  group: trade-advisor-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install application and SDK
+        working-directory: web
+        run: pnpm --filter @agent/trade-advisor... install --frozen-lockfile
+      - name: Build application
+        working-directory: web
+        run: pnpm --filter @agent/trade-advisor build
+      - name: Test application
+        working-directory: web
+        run: pnpm --filter @agent/trade-advisor test

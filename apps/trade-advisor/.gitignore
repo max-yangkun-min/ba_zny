@@ -1,0 +1,10 @@
+node_modules/
+dist/
+data/
+.verify/
+__pycache__/
+*.pyc
+.env*
+public/agent-chat.css
+
+.pb/
