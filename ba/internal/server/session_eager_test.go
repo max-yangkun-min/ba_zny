@@ -151,7 +151,7 @@ func TestSessionEagerToolsReachModelAndCallMCP(t *testing.T) {
 				if strings.HasPrefix(definition.Function.Name, "mcp_") && definition.Function.Parameters["properties"] == nil {
 					t.Error("MCP schema lost")
 				}
-				if strings.HasPrefix(definition.Function.Name, "mcp_personal-assistant__send_user_message_") {
+				if definition.Function.Name == "mcp_personal-assistant__send_user_message" {
 					name = definition.Function.Name
 				}
 			}

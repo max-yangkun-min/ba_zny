@@ -2,11 +2,10 @@ package sessionmcp
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -87,15 +86,7 @@ func (s *Store) SessionTools(ctx context.Context, id Identity) (SessionToolDefin
 		if json.Unmarshal(schema, &parameters) != nil || externalSchemaRef(parameters) {
 			continue
 		}
-		base := sessionToolNameChars.ReplaceAllString("mcp_"+item.source.ID+"__"+tool.Name, "_")
-		if len(base) > 47 {
-			base = base[:47]
-		}
-		digest := sha256.Sum256([]byte(runtime))
-		name := base + "_" + hex.EncodeToString(digest[:8])
-		if _, exists := result.ToolNames[name]; exists {
-			continue
-		}
+		name := sessionToolName(item.source.ID, tool.Name, result.ToolNames)
 		description := tool.Description
 		if description == "" {
 			description = tool.Name
@@ -163,6 +154,27 @@ func (s *Store) sessionCatalog(ctx context.Context, id Identity, sources []sessi
 }
 
 var sessionToolNameChars = regexp.MustCompile(`[^A-Za-z0-9_-]`)
+
+// Allocate names against the full map: a generated suffix can also match a
+// different tool's original name after normalization or truncation.
+func sessionToolName(source, tool string, used map[string]string) string {
+	base := sessionToolNameChars.ReplaceAllString("mcp_"+source+"__"+tool, "_")
+	if len(base) > 64 {
+		base = base[:64]
+	}
+	name := base
+	for counter := 1; ; counter++ {
+		if _, exists := used[name]; !exists {
+			return name
+		}
+		suffix := fmt.Sprintf("_%02d", counter)
+		prefix := base
+		if len(prefix)+len(suffix) > 64 {
+			prefix = prefix[:64-len(suffix)]
+		}
+		name = prefix + suffix
+	}
+}
 
 func externalSchemaRef(value any) bool {
 	switch value := value.(type) {
