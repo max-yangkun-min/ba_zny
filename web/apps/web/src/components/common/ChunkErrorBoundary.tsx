@@ -2,7 +2,7 @@ import { isStaleChunkError, reloadForStaleChunk } from "@/lib/stale-chunk-reload
 import { Component, type ReactNode } from "react"
 
 interface Props {
-  /** 局部提示里出现的名字，例如「预览」「电脑镜像」。 */
+  /** 局部提示里出现的名字，例如「预览」。 */
   label: string
   children: ReactNode
 }
@@ -14,7 +14,7 @@ interface State {
 /**
  * 按需加载的局部错误边界。
  *
- * 这些能力（Excel / Docx / PPT / Monaco / 电脑镜像 / 设置）原本是静态 import，进了应用
+ * 这些能力（Excel / Docx / PPT / Monaco / 设置）原本是静态 import，进了应用
  * 就不会再失败；改成按需加载之后多了一种失败：发版后旧标签页去拉已经删掉的 chunk。没有
  * 局部边界时，这个失败会一路冒到应用根部的 AppCrashBoundary，把整个应用（会话列表、正在
  * 编辑的内容）换成崩溃页——只是打开一个表格预览而已。

@@ -54,13 +54,13 @@ from ._docker_provider_utils import (
 )
 from ._docker_agent_home import install_agent_home
 from ._daemon_client import SandboxDaemonClient
-from ._docker_appmirrord import APPMIRRORD_PORT, DockerAppmirrordMixin
 from ._docker_browserd import BROWSERD_PORT, DockerBrowserdMixin
 from ._docker_client import get_process_docker_client
 from .io_limits import DockerIOLimitsMixin, SandboxIOLimits
 from ._docker_deps import DockerDepsMixin
 from ._docker_mount_validation import (
     CONTAINER_HOME,
+    has_retired_app_port,
     is_mount_start_error,
     persistent_container_mount_mismatch,
     persistent_container_mount_mismatch_detail,
@@ -260,7 +260,6 @@ class DockerSandboxProvider(
     DockerBackgroundMixin,
     DockerContainerCreateMixin,
     DockerBrowserdMixin,
-    DockerAppmirrordMixin,
     DockerDepsMixin,
     DockerExecMixin,
 ):
@@ -291,7 +290,6 @@ class DockerSandboxProvider(
         browser_auth_resolver: Callable[[], Mapping[str, Any]] | None = None,
         daemon_token_resolver: Callable[[str], str] | None = None,
         history_paths_for_user: HistoryPathsForUser | None = None,
-        extra_app_mounts: Sequence[tuple[str, str]] | None = None,
         session_version_recorder: Callable[[str], None] | None = None,
     ) -> None:
         self._root = root.resolve()
@@ -321,12 +319,6 @@ class DockerSandboxProvider(
                 if bg_logs_dir is not None
                 else (self._root / ".agent" / "bg_tasks").resolve()
             )
-        # 通用应用挂载（如未来某个用户的 AFSIM 目录）：由调用方显式传入，代码里不查表
-        # 决定"谁该挂什么"——见 docs/specs/260721-generic-gui-app-mirror/requirements-wp2-wp3.md
-        # 需求 3。默认空，行为与现状完全一致。
-        self._extra_app_mounts: tuple[tuple[str, str], ...] = (
-            tuple(extra_app_mounts) if extra_app_mounts else ()
-        )
         self._bg_logs_root.mkdir(parents=True, exist_ok=True)
         self._image = image
         self.event_handler = event_handler
@@ -669,13 +661,6 @@ class DockerSandboxProvider(
             container = self._containers.get(sandbox_type)
             if container is not None and await self._is_healthy(container):
                 await self._ensure_persistent_resource_limits(container)
-                # appmirrord 的实例身份必须先于任何会解析会话环境的步骤对账。
-                # browserd 认证刷新会间接登记 appmirrord session token；若 daemon
-                # 已重启，先登记再按 boot_id 失效会让 daemon 留着宿主已删除的值，
-                # 后续新 token 永久撞 409。
-                await self._ensure_appmirrord_alive(
-                    container, sandbox_type, force=force
-                )
                 # 缓存命中快路径原本完全跳过 _ensure_browserd：功能开关后打开的
                 # 存量沙盒拿不到注入、browserd 被 OOM 杀掉后也无人自愈。这里做
                 # 带 TTL 的轻量存活确认，掉了才走一次幂等的 _ensure_browserd。
@@ -708,22 +693,37 @@ class DockerSandboxProvider(
                     )
                     else None
                 )
-                if mount_mismatch is not None:
+                # Old default containers published appmirrord unconditionally.
+                # Its process and binaries survive backend upgrades in a
+                # running persistent container, even without /opt/apps mounts.
+                requested = self._port_bindings
+                if "9224/tcp" in (
+                    (container.attrs.get("HostConfig") or {}).get("PortBindings") or {}
+                ):
+                    if self._port_bindings_resolver is not None:
+                        requested = normalize_port_bindings(
+                            await sandbox_support_to_thread(self._port_bindings_resolver)
+                        )
+                retired_app_port = has_retired_app_port(container, requested)
+                if mount_mismatch is not None or retired_app_port:
                     # Containers created before builtin skills became a read-only
                     # bind mount have the skills directory in their writable layer.
                     # Keep a running legacy container alive and migrate it after it
                     # reaches a safe (stopped) window.  The directory is still a
                     # valid, writable skill root, and killing it here would also
                     # kill unrelated foreground/background work.
-                    raise_on_persistent_home_mount_mismatch(
-                        mount_mismatch,
-                        container,
-                        name,
-                        SandboxCreateError,
-                    )
+                    if mount_mismatch is not None:
+                        raise_on_persistent_home_mount_mismatch(
+                            mount_mismatch,
+                            container,
+                            name,
+                            SandboxCreateError,
+                        )
                     if (
                         container.status == "running"
+                        and mount_mismatch is not None
                         and mount_mismatch.is_legacy_copy_only_skills
+                        and not retired_app_port
                     ):
                         logger.warning(
                             "持久沙盒容器 %s 使用旧的 copy-only skills 目录，"
@@ -735,7 +735,7 @@ class DockerSandboxProvider(
                     elif container.status == "running":
                         old_id = container.id or container.short_id or name
                         raise SandboxCreateError(
-                            "持久沙盒容器挂载发生不安全漂移，当前仍在运行，"
+                            "持久沙盒容器配置已过期，当前仍在运行，"
                             f"等待安全窗口后再迁移: {old_id}"
                         )
                     else:
@@ -780,31 +780,26 @@ class DockerSandboxProvider(
             needs_browserd_rebuild = self._needs_browserd_port_rebuild(
                 container, sandbox_type
             )
-            needs_appmirrord_rebuild = self._needs_appmirrord_port_rebuild(
-                container, sandbox_type
-            )
             needs_runner_rebuild = self._needs_runner_daemon_port_rebuild(container, sandbox_type)
             if (
                 not created_and_initialized
                 and not container_was_running
-                and (needs_browserd_rebuild or needs_appmirrord_rebuild or needs_runner_rebuild)
+                and (needs_browserd_rebuild or needs_runner_rebuild)
             ):
-                # 复用的持久容器是本功能（browserd 端口映射开关，或本次 appmirrord 无条件
-                # 注入）上线前建的、缺对应端口映射。端口映射只能在创建时定，原地 self-heal
+                # 复用的持久容器缺对应端口映射。端口映射只能在创建时定，原地 self-heal
                 # 补不上（落盘步骤会因无映射而空转，代理永远 503）。重建一次容器——卷挂载的
                 # /root 用户数据随卷保留，等同一次冷启动；重建后新容器带映射，后续复用不再触发。
                 # 只在容器「本来就没在跑」（container_was_running，start() 之前的快照，
                 # 不能用 start 后恒为 running 的 container.status）时才重建：如果它本来
                 # 就在运行，里面可能有用户正在跑的 dev server/后台进程，
                 # _remove_stale_persistent_container 是 force=True 强杀，为了补一个端口
-                # 映射把这些活活杀掉不划算——宁可这次复用先不带 browser/appmirrord 镜像
+                # 映射把这些活活杀掉不划算——宁可这次复用先不带 browser 镜像
                 # （下次容器自然重启/停止后再补），也不能强杀活跃容器。
                 old_id = container.id or container.short_id or name
                 missing = [
                     label
                     for label, needed in (
                         ("browserd 9223", needs_browserd_rebuild),
-                        ("appmirrord 9224", needs_appmirrord_rebuild),
                         ("runner daemon 9225", needs_runner_rebuild),
                     )
                     if needed
@@ -835,8 +830,6 @@ class DockerSandboxProvider(
                 # 这里 self-heal 重新注入+启动（幂等）。容器带 9223 映射（新建的、或上面
                 # 刚重建的），代理能连到。
                 await self._ensure_browserd(container, sandbox_type)
-                # 同上：appmirrord 无条件注入，持久沙盒复用时同样要 self-heal（幂等）。
-                await self._ensure_appmirrord(container, sandbox_type)
             container_id: str = container.id or container.short_id or ""
             self._containers[sandbox_type] = container
             self._container_ids[sandbox_type] = container_id
@@ -1012,24 +1005,6 @@ class DockerSandboxProvider(
         except Exception:
             return False
         return f"{BROWSERD_PORT}/tcp" not in bindings
-
-    def _needs_appmirrord_port_rebuild(
-        self,
-        container: docker.models.containers.Container,
-        sandbox_type: str = "default",
-    ) -> bool:
-        """复用的 default 容器没有 appmirrord 9224 端口映射时返回 True（本次改动上线
-        前所建的存量容器需重建一次才能被后端代理连到）。跟 _needs_browserd_port_rebuild
-        的唯一区别：appmirrord 无条件注入，不判断任何配置开关。"""
-        if sandbox_type != "default":
-            return False
-        try:
-            bindings = (container.attrs.get("HostConfig") or {}).get(
-                "PortBindings"
-            ) or {}
-        except Exception:
-            return False
-        return f"{APPMIRRORD_PORT}/tcp" not in bindings
 
     async def _replace_stale_persistent_container(
         self, container: Any, sandbox_type: str, container_id: str, name: str,

@@ -4,30 +4,29 @@ package sandbox
 // Spec is read from an authenticated run-spec, never from tool arguments.
 // Environment and host paths are removed before the run spec enters history.
 type Spec struct {
-	HostID               string            `json:"host_id"`
-	IOLimits             *IOLimits         `json:"io_limits"`
-	Name                 string            `json:"name"`
-	Image                string            `json:"image"`
-	User                 string            `json:"user"`
-	Environment          map[string]string `json:"environment"`
-	Mounts               []Mount           `json:"mounts"`
-	Assets               []Asset           `json:"assets"`
-	Memory               string            `json:"memory"`
-	CPUShares            int               `json:"cpu_shares"`
-	CPURatio             float64           `json:"cpu_ratio"`
-	CPUMax               float64           `json:"cpu_max"`
-	Pids                 int               `json:"pids"`
-	RenderNode           string            `json:"render_node"`
-	Storage              string            `json:"storage"`
-	Seccomp              string            `json:"seccomp"`
-	Persistent           bool              `json:"persistent"`
-	Ports                []Port            `json:"ports"`
-	AppmirrorPublishHost string            `json:"appmirror_publish_host"`
-	PublishHost          string            `json:"publish_host"`
-	ProxyHost            string            `json:"proxy_host"`
-	DaemonRoot           string            `json:"daemon_root"`
-	GitName              string            `json:"git_name"`
-	GitEmail             string            `json:"git_email"`
+	HostID      string            `json:"host_id"`
+	IOLimits    *IOLimits         `json:"io_limits"`
+	Name        string            `json:"name"`
+	Image       string            `json:"image"`
+	User        string            `json:"user"`
+	Environment map[string]string `json:"environment"`
+	Mounts      []Mount           `json:"mounts"`
+	Assets      []Asset           `json:"assets"`
+	Memory      string            `json:"memory"`
+	CPUShares   int               `json:"cpu_shares"`
+	CPURatio    float64           `json:"cpu_ratio"`
+	CPUMax      float64           `json:"cpu_max"`
+	Pids        int               `json:"pids"`
+	RenderNode  string            `json:"render_node"`
+	Storage     string            `json:"storage"`
+	Seccomp     string            `json:"seccomp"`
+	Persistent  bool              `json:"persistent"`
+	Ports       []Port            `json:"ports"`
+	PublishHost string            `json:"publish_host"`
+	ProxyHost   string            `json:"proxy_host"`
+	DaemonRoot  string            `json:"daemon_root"`
+	GitName     string            `json:"git_name"`
+	GitEmail    string            `json:"git_email"`
 }
 type Mount struct {
 	Source   string `json:"source"`

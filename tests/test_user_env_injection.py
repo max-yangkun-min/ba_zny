@@ -306,7 +306,7 @@ async def test_bash_provider_injects_resolved_env(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_bash_provider_resolves_env_outside_event_loop_thread(tmp_path: Path) -> None:
-    """同步 resolver 可能注册 appmirrord token，不能让网络等待堵住事件循环。"""
+    """同步 resolver 不能让网络等待堵住事件循环。"""
     runner = FakeCommandRunner()
     event_loop_thread = threading.get_ident()
     resolver_threads: list[int] = []

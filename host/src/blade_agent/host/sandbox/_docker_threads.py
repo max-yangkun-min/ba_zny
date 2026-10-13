@@ -70,9 +70,7 @@ _DOCKER_API_EXECUTOR = ThreadPoolExecutor(
 
 
 #: Threads for the sandbox layer's blocking work that is *not* a Docker API
-#: call: appmirrord's health probe and session-token registration (2-second
-#: HTTP timeouts, run just before every tool command), the browser auth
-#: resolver that piggybacks on it, the platform IO-policy read (a synchronous
+#: call: the browser auth resolver, the platform IO-policy read (a synchronous
 #: ``UserDB`` query), and background-log reads (host files that may reach the
 #: container's 2 GiB budget).
 #:

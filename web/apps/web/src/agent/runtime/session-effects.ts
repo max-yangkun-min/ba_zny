@@ -6,10 +6,8 @@
  * 历史加载（REST）不触发这里的任何副作用；`turnUpdated.source` 区分实时更新与订阅时的服务端重发。
  */
 import type { AgentSession, AgentSessionEvents, TurnProjection } from "@blade-hq/agent-client/internal"
-import { isAppMirrorPopupOpen } from "../../components/app-mirror/popup-registry"
 import { isPlanUpdateTool, parsePlanUpdate } from "@blade-hq/agent-react/internal"
 import { isAgentBrowserShutdownToolCall, isAgentBrowserToolCall } from "../lib/agent-browser-command"
-import { classifyAgentComputerLaunchOutcome, isAgentComputerToolCall } from "../lib/agent-computer-command"
 import { revealWorkspaceArtifact } from "../lib/artifact-reveal"
 import { dispatchBladeBridge, postToParent } from "../lib/parent-bridge"
 import { resolveTextPreviewType, toSessionRelativeFilePath } from "../lib/session-file-preview"
@@ -340,7 +338,6 @@ export function installSessionEffects(session: AgentSession): () => void {
   const sessionId = session.sessionId
   const previewSignatures = new Map<string, string>()
   const browserRevealed = new Set<string>()
-  const computerRevealed = new Set<string>()
   /** 已知已完成的根 update_plan：历史里与回放里的只建立基线，真正实时完成的才揭示计划。 */
   const finishedPlanToolCalls = new Set<string>()
   /** 实时看到过流式中的 assistant 回合：它结束时刷新一次生成速度统计。 */
@@ -410,7 +407,6 @@ export function installSessionEffects(session: AgentSession): () => void {
         }
       }
       revealBrowserPanel(toolCall)
-      revealComputerMirrorPanel(toolCall)
     }
   }
 
@@ -425,26 +421,6 @@ export function installSessionEffects(session: AgentSession): () => void {
     if (isAgentBrowserShutdownToolCall(toolCall.arguments)) return
     browserRevealed.add(toolCall.id)
     useUiStore.getState().markRightPanelTabUnread("browser")
-  }
-
-  /**
-   * `computer launch` 真的启动成功才提示电脑镜像：还在跑时不下结论、不占去重；失败或结果缺失不提示；
-   * 用户已把镜像拿到独立窗口里看时不抢面板标签。
-   */
-  const revealComputerMirrorPanel = (toolCall: {
-    id: string
-    arguments?: string
-    status?: string
-    result?: unknown
-  }) => {
-    if (computerRevealed.has(toolCall.id)) return
-    if (!isAgentComputerToolCall(toolCall.arguments)) return
-    const outcome = classifyAgentComputerLaunchOutcome(toolCall)
-    if (outcome === "pending") return
-    computerRevealed.add(toolCall.id)
-    if (outcome === "failed" || outcome === "unknown") return
-    if (isAppMirrorPopupOpen(sessionId)) return
-    useUiStore.getState().markRightPanelTabUnread("app-mirror")
   }
 
   const offs = [

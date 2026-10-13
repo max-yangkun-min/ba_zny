@@ -22,7 +22,6 @@ from ._docker_persistent import (
     resolve_newest_local_sandbox_image,
 )
 from .container_spec import RUNNER_DAEMON_PORT, runner_daemon_publish_host
-from ._docker_appmirrord import APPMIRRORD_PORT
 from ._docker_browserd import BROWSERD_PORT
 from ._docker_helpers import detect_dri_render_node
 from .container_spec import build_sandbox_container_spec
@@ -40,39 +39,6 @@ logger = logging.getLogger(__name__)
 # Docker 调用一律走专用线程池，不占默认 executor（聊天热路径也在那上面）。
 # 名字保留为 _to_thread：测试按这个名字 monkeypatch。见 _docker_threads。
 _to_thread = docker_to_thread
-
-
-def _path_overlaps(a: str, b: str) -> bool:
-    """判断两个挂载源路径是不是同一棵目录树上的祖先/后代关系（含相等）。
-
-    只用来判 extra_app_mount 的宿主路径跟既有**可写**挂载有没有目录树重叠——
-    不能只查字符串相等：extra_app_mount 的源如果是某个既有可写挂载（比如
-    user_home，根路径 /srv/users/alice）下面的子目录（比如
-    /srv/users/alice/licensed-app），字符串完全不同，会被现有的相等判断
-    放过，容器建出来后这条路径会以只读身份挂到 /opt/apps/... 下，但沙盒
-    代码照样能通过前面那个可写的 user_home 挂载点找到同一份宿主文件改掉
-    ——对外宣称的只读边界名存实亡（Codex review 指出）。两个方向都要查
-    （extra 是既有挂载的子目录，或者既有挂载是 extra 的子目录），只要
-    目录树上有重叠就是同一类风险，不分谁包含谁。
-
-    a/b 不是同一种路径形态（比如其中一个其实是 Docker 具名 volume 而不是
-    真实文件系统路径）时，Path.relative_to 会直接返回不匹配，天然安全
-    地跳过——不需要额外分支去区分。
-    """
-    if a == b:
-        return True
-    pa, pb = Path(a), Path(b)
-    try:
-        pb.relative_to(pa)
-        return True
-    except ValueError:
-        pass
-    try:
-        pa.relative_to(pb)
-        return True
-    except ValueError:
-        pass
-    return False
 
 
 class DockerContainerCreateMixin:
@@ -196,88 +162,6 @@ class DockerContainerCreateMixin:
                 "mode": "rw",
             }
 
-        for host_path, container_path in self._extra_app_mounts:
-            # 通用应用挂载：调用方显式传入 (host_path, container_path)，这里只做路径
-            # 存在性校验 + 只读挂载，不判断"谁能挂什么"（需求 3.4，见 design-wp2-wp3.md）。
-            # 特意放在其它所有挂载注册完之后（workspace/supervisor/
-            # user_home 等）：下面的冲突检测要看到完整的 volumes 才可靠——早前
-            # 这段循环放在 user_home_host_path 那个 if/elif/else 之前，能查到
-            # workspace 的冲突，却查不到 user_home 的冲突（那时候
-            # 还没注册），真实复现过：extra_app_mount 的宿主路径如果跟
-            # user_home_host_path 撞了，后面那行 volumes[user_home_source] = ...
-            # 照样会把这条 extra_app_mount 记录静默覆盖掉，容器建出来缺了配置的
-            # 应用目录。
-            try:
-                extra_resolved = docker_module.safe_resolve_dir(
-                    Path(host_path), f"extra_app_mount:{container_path}"
-                )
-            except ValueError as exc:
-                raise SandboxCreateError(str(exc)) from exc
-            extra_key = str(extra_resolved)
-            # volumes 按宿主源路径为键——如果这条 extra_app_mount 配置的宿主路径
-            # 跟既有挂载（workspace/user_home 等）的宿主源路径撞了
-            # （配置失误：比如误把 BLADE_APPMIRRORD_EXTRA_APP_MOUNT 指向了这些
-            # 目录之一），直接赋值会静默覆盖前面那条记录，容器建出来后那个更基础
-            # 的挂载反而没挂上、那个路径被错误地绑到了应用目标位置——这种配置
-            # 错误应该在建容器阶段就报错拒绝，不能悄悄用一个坏的挂载布局把容器
-            # 建出来。源、目的地两个方向都要查：目的地冲突（两个不同宿主路径配
-            # 成绑到同一个容器内路径）虽然不会触发 dict 覆盖，但同样是配置错误，
-            # 同样应该在这里就拒绝，不要留给 Docker daemon 在实际挂载时给出一个
-            # 更难懂的报错。
-            if extra_key in volumes:
-                raise SandboxCreateError(
-                    f"extra_app_mount 的宿主路径与既有挂载冲突，拒绝创建 sandbox: "
-                    f"{extra_key} 已经绑定到 {volumes[extra_key]['bind']}，"
-                    f"不能再绑到 {container_path}"
-                )
-            # 只读边界能不能守住，取决于这条路径底下的文件是不是也能通过别的
-            # 可写挂载点摸到——只查字符串相等挡不住子目录/父目录重叠这种更
-            # 隐蔽的情况，见 _path_overlaps 头注释。只跟 mode=="rw" 的既有
-            # 挂载比：两个只读挂载即使目录树重叠，暴露的仍然只是只读视图，
-            # 不构成这条边界要防的风险。
-            writable_overlap = next(
-                (
-                    src
-                    for src, spec in volumes.items()
-                    if spec["mode"] == "rw" and _path_overlaps(extra_key, src)
-                ),
-                None,
-            )
-            if writable_overlap is not None:
-                raise SandboxCreateError(
-                    f"extra_app_mount 的宿主路径跟既有可写挂载 {writable_overlap} 在目录树上"
-                    f"重叠，拒绝创建 sandbox：{extra_key} 底下的文件能通过那个可写挂载点"
-                    f"改动，只读挂载到 {container_path} 起不到隔离作用"
-                )
-            # 容器内目的地也要查目录树重叠，不只是完全相同——挂到既有挂载
-            # 的子目录（比如 /root/.ssh，/root 已经整个绑成了可写的
-            # CONTAINER_HOME）会在容器里产生一层嵌套 bind mount，把 /root
-            # 下这部分路径悄悄换成这条 extra_app_mount 的只读内容，用户在
-            # 那个位置原本应该看到的东西（不管是他自己的可写数据，还是别的
-            # 只读挂载暴露的内容）被直接遮住，这不只是"多暴露了一个应用"，
-            # 是悄悄改写/隐藏了用户已有的数据（Codex review 指出）。反过来
-            # （extra_app_mount 的目的地是既有挂载目的地的祖先目录）同样会
-            # 让既有挂载被这条新挂载盖住，取决于 Docker 挂载生效的顺序，是
-            # 同一类不可预期的问题。不区分既有挂载是 ro 还是 rw——遮住只读
-            # 内容同样是"用户预期能看到的东西不见了"，跟遮住可写内容一样
-            # 都是数据可见性被破坏，不是只读边界被绕过那类安全问题，不需要
-            # 像宿主路径那边一样只挑 rw 的比。
-            dest_overlap = next(
-                (
-                    src
-                    for src, spec in volumes.items()
-                    if _path_overlaps(container_path, spec["bind"])
-                ),
-                None,
-            )
-            if dest_overlap is not None:
-                raise SandboxCreateError(
-                    f"extra_app_mount 的容器内路径与既有挂载在目录树上重叠，拒绝创建 sandbox: "
-                    f"{container_path} 跟 {dest_overlap}（绑到 {volumes[dest_overlap]['bind']}）"
-                    f"存在祖先/后代关系，会互相遮盖对方的内容"
-                )
-            volumes[extra_key] = {"bind": container_path, "mode": "ro"}
-
         spec = build_sandbox_container_spec(
             self._config,
             workspace_path=WORKSPACE_PARENT_PATH,
@@ -345,12 +229,12 @@ class DockerContainerCreateMixin:
         # 配到 BLADE_BROWSERD_PROXY_HOST——browserd 已有 token 鉴权（见 browserd/auth.go），
         # 非 loopback 来源无 token 一律 403，绑到可达地址不再等于裸奔。
         #
-        # 平台自己固定占用的容器内端口（browserd/appmirrord）如果跟调用方显式声明的
+        # 平台自己固定占用的容器内端口（browserd）如果跟调用方显式声明的
         # port_bindings 撞了容器端口，上面 dict 推导式已经把那条 port_bindings 记录
         # 写进了 run_kwargs["ports"]（键是 "{container_port}/tcp"）——这里 setdefault
         # 不会生效（键已存在），会直接覆盖调用方的映射，静默改写掉开发者声明的端口，
         # 沙盒建出来后开发者以为自己的端口发布了，实际上被平台的端口顶替；容器里
-        # 开发者自己的进程和 browserd/appmirrord 还会在容器内部争抢同一个监听端口
+        # 开发者自己的进程和 browserd 还会在容器内部争抢同一个监听端口
         # （谁先绑成功谁赢，另一个直接起不来）。这违反"平台提供通道，不改写用户和
         # 开发者的东西"这条边界（AGENTS.md「做决定的方式」，Codex review 指出）——
         # 显式拒绝，不能悄悄覆盖。
@@ -365,28 +249,6 @@ class DockerContainerCreateMixin:
                 publish_host,
                 None,
             )
-        # appmirrord 无条件发布端口（不判断任何配置开关，见 _docker_appmirrord.py
-        # 头注释——但"无条件"指的是没有配置开关，不是没有 sandbox_type 判断）。
-        # 只对 default 沙盒发布，跟 browserd/GPU 同一条限定：_ensure_appmirrord
-        # 本身在非 default 沙盒里直接跳过（sandbox_type != "default"），发布了
-        # 也没有 appmirrord 监听，白占一个宿主端口和一条 Docker 代理/iptables 记录
-        # （真实复现过：每个 skill 专用容器都会多占一个端口，量一大就是浪费）。
-        # 部署方式与 browserd 一致：默认只绑 127.0.0.1，bridge 网络部署时用
-        # BLADE_APPMIRRORD_PUBLISH_HOST 覆盖；appmirrord 自身有 token 鉴权（见
-        # appmirrord/auth.go），绑到可达地址不等于裸奔。
-        if sandbox_type == "default":
-            if f"{APPMIRRORD_PORT}/tcp" in run_kwargs.get("ports", {}):
-                raise SandboxCreateError(
-                    f"port_bindings 里声明的容器内端口 {APPMIRRORD_PORT} 跟 appmirrord 固定占用"
-                    f"的端口冲突，请换一个容器内端口"
-                )
-            appmirrord_publish_host = os.environ.get(
-                "BLADE_APPMIRRORD_PUBLISH_HOST", "127.0.0.1"
-            )
-            run_kwargs.setdefault("ports", {})[f"{APPMIRRORD_PORT}/tcp"] = (
-                appmirrord_publish_host,
-                None,
-            )
         if sandbox_type == "default":
             if f"{RUNNER_DAEMON_PORT}/tcp" in run_kwargs.get("ports", {}):
                 raise SandboxCreateError(
@@ -397,13 +259,7 @@ class DockerContainerCreateMixin:
             except ValueError as exc:
                 raise SandboxCreateError(str(exc)) from exc
             run_kwargs.setdefault("ports", {})[f"{RUNNER_DAEMON_PORT}/tcp"] = (execution_host, None)
-        # GPU 直通（无条件尝试，不需要任何配置开关，跟 appmirrord 同一套哲学）：
-        # appmirrord 跑 GUI 软件时纯软渲染（llvmpipe）CPU 占用比硬件渲染高一个数量级
-        # （实测同一场景 170-210% vs 10%），复杂场景会真的卡到跟不上实时。宿主机探测
-        # 不到 GPU render node 时静默跳过，不阻断沙盒创建；只对 default 类型沙盒生效
-        # （GPU 只有配合 appmirrord 做 GUI 渲染才用得上，跟 browserd/appmirrord 现有的
-        # default-only 限定一致）。只直通 render node，不给 card 控制节点，见
-        # detect_dri_render_node 注释。
+        # GPU render node 仅向 default 沙盒开放；不存在时静默跳过。
         if sandbox_type == "default":
             render_node = detect_dri_render_node()
             if render_node:
@@ -502,7 +358,6 @@ class DockerContainerCreateMixin:
         )
         await self._ensure_daemon_started(container)
         await self._ensure_browserd(container, sandbox_type)
-        await self._ensure_appmirrord(container, sandbox_type)
 
         logger.info(
             "容器已创建: id=%s, session=%s, type=%s, image=%s",

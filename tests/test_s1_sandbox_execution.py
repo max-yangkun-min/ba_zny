@@ -134,7 +134,7 @@ async def test_container_create_publishes_only_default_internal_port_and_rejects
     monkeypatch.setattr(docker_module, "current_container_id", lambda: None)
     monkeypatch.setattr(docker_module, "load_current_container_mounts", lambda _: ())
     monkeypatch.setattr(create_module, "install_agent_home", AsyncMock())
-    for method in ("_install_sandbox_cli_assets", "_ensure_daemon_started", "_ensure_browserd", "_ensure_appmirrord"):
+    for method in ("_install_sandbox_cli_assets", "_ensure_daemon_started", "_ensure_browserd"):
         monkeypatch.setattr(provider, method, AsyncMock())
     await provider._create_container("skill")
     await provider._create_container("default")

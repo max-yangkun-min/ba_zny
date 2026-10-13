@@ -372,7 +372,7 @@ def test_strip_session_param_drops_token() -> None:
     """token= 是前端 getAuthedUrl 拼给服务端鉴权用的，鉴权中间件早于这个函数
     消费完，绝不能原样转发进沙盒里的 browserd——否则项目代码能截获一份
     可重放的用户凭据（Codex review 在同一个 PR 里发现的真实安全问题，
-    session_app_mirror.py 的 _strip_extra_params 是同一个模式同一个坑）。"""
+    代理处理 query 参数时也需遵守这一边界）。"""
     from blade_agent.server.routes.session_browser import _strip_session_param
 
     assert _strip_session_param("token=secret-user-token&q=80") == "q=80"

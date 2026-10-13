@@ -158,7 +158,7 @@ async def test_alive_check_failure_also_cached_within_ttl() -> None:
 
 @pytest.mark.asyncio
 async def test_persistent_cache_hit_runs_alive_check(tmp_path: Any) -> None:
-    """缓存命中时先对账 appmirrord 身份，再刷新可能解析环境的 browserd。"""
+    """缓存命中时刷新 browserd。"""
     from blade_agent.host.sandbox.docker import DockerSandboxProvider, SandboxConfig
 
     provider = DockerSandboxProvider(
@@ -184,19 +184,12 @@ async def test_persistent_cache_hit_runs_alive_check(tmp_path: Any) -> None:
     ) -> None:
         checked.append(("browserd", container, sandbox_type, force))
 
-    async def fake_app_alive(
-        container: Any, sandbox_type: str = "default", *, force: bool = False
-    ) -> None:
-        checked.append(("appmirrord", container, sandbox_type, force))
-
     provider._is_healthy = fake_is_healthy  # type: ignore[method-assign]
     provider._ensure_browserd_alive = fake_browser_alive  # type: ignore[method-assign]
-    provider._ensure_appmirrord_alive = fake_app_alive  # type: ignore[method-assign]
 
     result = await provider._ensure_persistent_container("default")
     assert result is cached
     assert checked == [
-        ("appmirrord", cached, "default", False),
         ("browserd", cached, "default", False),
     ]
 

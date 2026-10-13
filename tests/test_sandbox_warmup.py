@@ -133,7 +133,7 @@ async def test_force_warmup_follows_inflight_normal_warmup(
     normal = asyncio.create_task(engine.warmup_user_sandbox("u1", source="connect"))
     await _wait_provider_started(normal, normal_started)
     forced = asyncio.create_task(
-        engine.warmup_user_sandbox("u1", source="app-mirror:self-heal", force=True)
+        engine.warmup_user_sandbox("u1", source="browser:self-heal", force=True)
     )
     await asyncio.sleep(0)
     assert calls == [False]

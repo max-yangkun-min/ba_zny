@@ -279,7 +279,7 @@ def request_route_family(scope: Scope) -> str:
         if action in {"app-cli", "ls", "stop", "background-tasks"}:
             return action
         if (
-            action in {"app-mirror", "browser"}
+            action == "browser"
             and len(parts) >= 5
             and parts[4] == "health"
         ):

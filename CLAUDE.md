@@ -21,7 +21,7 @@ web (React 19 + Vite)
 ba (Go 网关与独立 runner：公网入口、智能体循环、持锁历史写入与历史投影；保留的 Python 业务路由交给 uvicorn)
 builtin/clis/blade-cli (Go CLI，编译进沙盒镜像，智能体在沙盒里通过 REST 调用 server)
 apps/personal-agent 是独立个人助手应用，服务/数据/镜像独立；通过 web/packages/agent-client 的公开 SDK 使用 BA。改 PA 时同时查 SDK 与 BA 对应实现，局部约定见 apps/personal-agent/AGENTS.md。
-另有两个沙盒内 Go daemon：browserd（Chrome 画面镜像）、appmirrord（任意 GUI 软件镜像）
+另有沙盒内 Go daemon：browserd（Chrome 画面镜像）
 ```
 
 当前执行循环与压缩机制由 `ba/internal/runner/` 拥有，历史查询/投影由 `ba/internal/host/` 提供；Python 提供业务、Context 原子来源、平台工具与 runner 内部查询，不再拥有主执行循环。运行时拆分与边界见 [设计](docs/specs/260929-agent-runtime-split/design.md) 及同目录实现记录。开发端口以 `start_server.sh` 为准：默认公网 Go 网关 8020、Python 18020、Go 内部服务 18021、runner 指标 18122、诊断 pprof 18123。这些是开发拓扑，不代表正式部署的 nginx/容器地址。 生产由 nginx 分流，入口所有权见 [Go 入口路由边界](ba/internal/server/README.md)；公开 `/api/version`、Go 会话搜索/turn-index 与公开 internal 阻断边界都需保持。

@@ -107,10 +107,9 @@ func TestEarlyRejectionsUseFixedRouteFamilies(t *testing.T) {
 	budgets := New()
 	budgets.limits[0].total = 0
 	for path, family := range map[string]string{
-		"/api/sessions/private-session/app-cli":           "app-cli",
-		"/api/sessions/private-session/app-mirror/health": "app-mirror-health",
-		"/api/sessions/private-session/ls/private-file":   "ls",
-		"/api/observability/status":                       "observability",
+		"/api/sessions/private-session/app-cli":         "app-cli",
+		"/api/sessions/private-session/ls/private-file": "ls",
+		"/api/observability/status":                     "observability",
 	} {
 		budgets.Handler(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("overflow reached authentication") })).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", path, nil))
 		budgets.mu.Lock()
@@ -154,7 +153,7 @@ func TestTransportIsBoundedIndependentlyAndNestedHandlerSharesLease(t *testing.T
 		b.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) })).ServeHTTP(result, httptest.NewRequest(method, path, nil))
 		return result.Code
 	}
-	if got := invoke("GET", "/api/sessions/other/app-mirror/stream"); got != 429 {
+	if got := invoke("GET", "/api/sessions/other/browser/stream"); got != 429 {
 		t.Fatalf("transport overflow %d", got)
 	}
 	for _, tc := range [][2]string{{"GET", "/api/sessions/s/work"}, {"POST", "/api/browser-extension/sessions/s/stop"}, {"GET", "/api/health"}} {
@@ -178,7 +177,7 @@ func TestControlAndTransportShapesAreExact(t *testing.T) {
 		{"GET", "/api/health", 1}, {"POST", "/api/health", 0}, {"GET", "/api/health/runtime", 0},
 		{"POST", "/api/browser-extension/sessions/s/stop", 1}, {"GET", "/api/browser-extension/sessions/s/stop", 0},
 		{"POST", "/api/sessions/s/background-tasks/t/stop", 1}, {"DELETE", "/api/sessions/s/computers/c/exec/e", 1},
-		{"GET", "/api/sessions/s/browser/stream", 2}, {"GET", "/api/sessions/s/app-mirror/stream", 2},
+		{"GET", "/api/sessions/s/browser/stream", 2},
 		{"POST", "/api/sessions/s/browser/stream", 0}, {"GET", "/api/sessions/s/browser/stream/extra", 0},
 	} {
 		req := httptest.NewRequest(tc.method, tc.path, nil)

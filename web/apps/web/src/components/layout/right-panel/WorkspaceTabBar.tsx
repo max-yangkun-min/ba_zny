@@ -11,7 +11,6 @@ const WORKSPACE_TAB_ICONS: Record<string, ComponentType<{ size?: number }>> = {
   "my-tasks": UserCheck,
   git: History,
   browser: Globe,
-  "app-mirror": Monitor,
   members: Users,
 }
 

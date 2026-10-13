@@ -282,7 +282,6 @@ async def test_early_rejections_log_fixed_route_families_not_private_paths(caplo
     ) as client:
         for path in (
             "/api/sessions/private-session/app-cli",
-            "/api/sessions/private-session/app-mirror/health",
             "/api/sessions/private-session/ls/private-file",
             "/api/observability/status",
         ):
@@ -291,7 +290,6 @@ async def test_early_rejections_log_fixed_route_families_not_private_paths(caplo
     report = json.loads(caplog.records[-1].message.split(" ", 1)[1])
     assert {row["route"] for row in report["samples"]} == {
         "app-cli",
-        "app-mirror-health",
         "ls",
         "observability",
     }

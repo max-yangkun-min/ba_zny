@@ -54,7 +54,7 @@ func TestRouteFamilyVocabularyMatchesPython(t *testing.T) {
 	// literal in the source, so they are expanded from the set that feeds the
 	// variable.
 	if strings.Contains(body, `"-health"`) {
-		for _, action := range []string{"browser", "app-mirror"} {
+		for _, action := range []string{"browser"} {
 			pythonFamilies[action+"-health"] = true
 		}
 	}
@@ -74,7 +74,7 @@ func TestRouteFamilyVocabularyMatchesPython(t *testing.T) {
 	// name Python already produces.
 	shared := []string{
 		"workspace-transfer", "sessions", "ls", "stop", "app-cli", "background-tasks",
-		"browser-health", "app-mirror-health", "search", "projects", "chat-groups",
+		"browser-health", "search", "projects", "chat-groups",
 		"agent-board", "auth", "version", "daemon", "scheduled-tasks", "socketio",
 	}
 	for _, family := range shared {

@@ -995,21 +995,16 @@ async def test_daemon_command_refreshes_session_env_after_container_ensure() -> 
             events.append("ensure-container")
             return FakeDaemon()
 
-        async def _refresh_appmirrord_session_token_env(self, env, sandbox_type):
-            events.append("refresh-token")
-            return {**dict(env or {}), "BLADE_APPMIRRORD_SESSION_TOKEN": "fresh"}
-
     result = await Provider().execute_command(
-        "computer launch app", cwd="/work", timeout=5, env={"KEEP": "yes"}
+        "echo ok", cwd="/work", timeout=5, env={"KEEP": "yes"}
     )
 
     assert result.exit_code == 0
     assert events == [
         "ensure-container",
-        "refresh-token",
         (
             "execute",
-            {"KEEP": "yes", "BLADE_APPMIRRORD_SESSION_TOKEN": "fresh"},
+            {"KEEP": "yes"},
         ),
     ]
 

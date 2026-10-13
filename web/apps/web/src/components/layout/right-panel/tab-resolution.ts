@@ -22,12 +22,10 @@ export function resolveEffectiveTab(
 export function buildPlainFileAreaTabs({
   hasPlan,
   hasBrowserMirror,
-  hasComputerMirror,
   hasTaskBoard = false,
 }: {
   hasPlan: boolean
   hasBrowserMirror: boolean
-  hasComputerMirror: boolean
   /** 这个对话真的派过后台任务才有看板，没派过不挂一个点开永远空着的页签。 */
   hasTaskBoard?: boolean
 }): FileAreaTab[] {
@@ -38,8 +36,6 @@ export function buildPlainFileAreaTabs({
     "code",
     // 浏览器镜像：普通聊天会话也要能围观 agent 操作沙盒浏览器（health 可用时才显示）。
     ...(hasBrowserMirror ? (["browser"] as FileAreaTab[]) : []),
-    // 电脑镜像：同浏览器，普通聊天会话也要能围观 agent 操作沙盒里的通用应用。
-    ...(hasComputerMirror ? (["app-mirror"] as FileAreaTab[]) : []),
     // 这个对话派出去的后台任务和它们的进度。
     ...(hasTaskBoard ? (["board"] as FileAreaTab[]) : []),
     // 仪表盘/数据库/文件存储/设置 尚未实现，先隐藏；实现后再加回（FileAreaTabBar 已支持）。
@@ -50,7 +46,6 @@ export function resolveActivePlainFileAreaTab({
   storeTab,
   hasBrowserMirror,
   browserSelectedInSession = false,
-  hasComputerMirror,
   hasPlan,
   planTabActive,
   filePreviewMode,
@@ -59,7 +54,6 @@ export function resolveActivePlainFileAreaTab({
   storeTab: string
   hasBrowserMirror: boolean
   browserSelectedInSession?: boolean
-  hasComputerMirror: boolean
   hasPlan: boolean
   planTabActive: boolean
   filePreviewMode: "preview" | "source"
@@ -67,7 +61,6 @@ export function resolveActivePlainFileAreaTab({
 }): FileAreaTab {
   if ((storeTab === "board" || storeTab === "vibe-board") && hasTaskBoard) return "board"
   if (storeTab === "browser" && hasBrowserMirror && browserSelectedInSession) return "browser"
-  if (storeTab === "app-mirror" && hasComputerMirror) return "app-mirror"
   if (hasPlan && planTabActive) return "plan"
   return filePreviewMode === "source" ? "code" : "preview"
 }

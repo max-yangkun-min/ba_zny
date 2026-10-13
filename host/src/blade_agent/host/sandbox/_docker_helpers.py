@@ -89,7 +89,7 @@ def _nvidia_proprietary_driver_loaded() -> bool:
     """宿主机是否加载了 NVIDIA 专有内核模块——加载了就说明容器里 Mesa 自带的开源
     nouveau 驱动必然拿不到这块卡的控制权（专有/开源驱动互斥，容器没有匹配版本的
     专有 userspace 库），透传进去也只会退化成软件光栅化，比直接用核显更慢（实测
-    CPU 占用反而更高，见 docs/specs/260721-generic-gui-app-mirror/deployment.html）。
+    CPU 占用反而更高）。
     """
     try:
         modules = Path("/proc/modules").read_text(encoding="utf-8", errors="ignore")
@@ -114,8 +114,7 @@ def _render_node_sort_key(node: Path) -> tuple[int, str]:
 
 def detect_dri_render_node() -> str | None:
     """探测宿主机可用的 DRI render node（/dev/dri/renderD1xx），用于把 GPU 渲染能力
-    直通进沙盒容器（appmirrord 跑 GUI 软件时，软渲染 CPU 占用比硬件渲染高一个数量级，
-    见 docs/specs/260721-generic-gui-app-mirror/ 的实测数据）。
+    直通进沙盒容器。
 
     只探测 render node，不用 card 控制节点——render node 只能提交渲染任务，不能做
     显示模式设置这类更宽的控制能力，多个沙盒容器共享同一块物理 GPU 时暴露面更小。
@@ -151,55 +150,6 @@ def default_chrome_cli_script_path() -> Path | None:
         candidate = parent / "builtin" / "clis" / "chrome-cli" / "chrome"
         if candidate.is_file():
             return candidate
-    return None
-
-
-def default_appmirrord_binary_path(*, build_if_missing: bool = False) -> Path | None:
-    """定位 appmirrord 沙盒二进制（appmirrord/dist/blade-appmirrord），过期或缺失时按需构建。
-
-    与 browserd 同机制：源码在仓库 appmirrord/，产物随后端注入沙盒。
-    """
-    for parent in Path(__file__).resolve().parents:
-        appmirrord_dir = parent / "appmirrord"
-        candidate = appmirrord_dir / "dist" / "blade-appmirrord"
-        if candidate.is_file() and is_linux_elf_for_current_arch(candidate):
-            if build_if_missing and blade_cli_binary_is_stale(
-                candidate, appmirrord_dir
-            ):
-                # 编不出来（竞态/工具链缺失/源码只读）时保留已有二进制：同
-                # default_blade_cli_binary_path/default_browserd_binary_path
-                # 的既有做法，返回 None 会让 appmirrord 直接从沙盒里消失，
-                # 比用一个可能偏旧的二进制更糟。
-                return build_default_go_binary(appmirrord_dir, candidate) or candidate
-            return candidate
-        if build_if_missing and (appmirrord_dir / "go.mod").is_file():
-            return build_default_go_binary(appmirrord_dir, candidate)
-    return None
-
-
-def default_computer_cli_binary_path(*, build_if_missing: bool = False) -> Path | None:
-    """定位 computer CLI 二进制（appmirrord/dist/computer），过期或缺失时按需构建。
-
-    computer 是 appmirrord/cmd/computer 子包，与 appmirrord 本体共用同一个 Go module，
-    staleness 判断沿用同一份 appmirrord_dir 源码树（含子包），跟 build_default_go_binary
-    的既有精度一致，不做更细粒度的按子包依赖跟踪。
-    """
-    for parent in Path(__file__).resolve().parents:
-        appmirrord_dir = parent / "appmirrord"
-        computer_dir = appmirrord_dir / "cmd" / "computer"
-        candidate = appmirrord_dir / "dist" / "computer"
-        if candidate.is_file() and is_linux_elf_for_current_arch(candidate):
-            if build_if_missing and blade_cli_binary_is_stale(
-                candidate, appmirrord_dir
-            ):
-                # 编不出来（竞态/工具链缺失/源码只读）时保留已有二进制：同
-                # default_appmirrord_binary_path/default_blade_cli_binary_path/
-                # default_browserd_binary_path 的既有做法，返回 None 会让
-                # computer CLI 直接从沙盒里消失，比用一个可能偏旧的二进制更糟。
-                return build_default_go_binary(computer_dir, candidate) or candidate
-            return candidate
-        if build_if_missing and (computer_dir / "main.go").is_file():
-            return build_default_go_binary(computer_dir, candidate)
     return None
 
 

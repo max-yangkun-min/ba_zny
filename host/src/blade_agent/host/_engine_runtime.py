@@ -49,34 +49,6 @@ from .tool_host import (
 logger = logging.getLogger(__name__)
 
 
-def _dev_extra_app_mounts() -> list[tuple[str, str]] | None:
-    """通用应用挂载的部署级配置入口：读 BLADE_APPMIRRORD_EXTRA_APP_MOUNT
-    （格式 host_path1:container_path1,host_path2:container_path2,...，逗号分隔多组）
-    把宿主目录只读挂进沙盒，供部署方接入某个大体积/受许可限制、不便打进公共沙盒
-    镜像的 GUI 软件（配合 appmirrord/computer 使用）。"谁能挂什么"这层配置/授权
-    系统本次不做（docs/specs/260721-generic-gui-app-mirror/requirements-wp2-wp3.md
-    需求 3.4），环境变量就是当前阶段刻意选择的最小实现，不是待删的临时代码。
-    未设置该环境变量时行为与现状完全一致。"""
-    raw = os.environ.get("BLADE_APPMIRRORD_EXTRA_APP_MOUNT", "")
-    if not raw:
-        return None
-    mounts: list[tuple[str, str]] = []
-    for pair in raw.split(","):
-        if ":" not in pair:
-            continue
-        host_path, container_path = pair.split(":", 1)
-        # host_path 为空时，下游 docker_container_create.py 会拿 Path("") 去
-        # safe_resolve_dir 解析——Path("") 等价于 Path(".")，解析出来的是
-        # blade-agent 进程自己的当前工作目录，会被当成一条合法挂载只读绑进沙盒，
-        # 而不是像其它格式错误的配置那样被拒绝/跳过（比如
-        # BLADE_APPMIRRORD_EXTRA_APP_MOUNT=:/opt/apps/tool 这种漏写宿主路径的
-        # 笔误）。container_path 为空同理，会绑到容器内空路径，交给 Docker
-        # daemon 在挂载时报一个更难懂的错。两个字段都必须非空才收下这条配置。
-        if not host_path or not container_path:
-            continue
-        mounts.append((host_path, container_path))
-    return mounts or None
-
 _DEFAULT_USER_FILES_ROOT = "/opt/box/files/users"
 _SANDBOX_WARMUP_CONCURRENCY = 8
 _SANDBOX_WARMUP_READY_TTL_SECONDS = 600.0
@@ -360,7 +332,6 @@ class EngineRuntimeMixin:
             port_bindings=port_bindings,
             port_bindings_resolver=self._sandbox_port_bindings_resolver(user_id),
             port_lock_root=self._workspace,
-            extra_app_mounts=_dev_extra_app_mounts(),
         )
 
     @asynccontextmanager
@@ -739,7 +710,6 @@ class EngineRuntimeMixin:
                 else None
             ),
             browser_auth_resolver=lambda: self._browser_auth_for_session(session_id),
-            extra_app_mounts=_dev_extra_app_mounts(),
             session_version_recorder=lambda version: self._session_manager.index.update_sandbox_version(
                 session_id, version
             ),
@@ -769,7 +739,6 @@ class EngineRuntimeMixin:
             # The provider's normal workspace mount exposes the prepared batch;
             # do not add an extra mount here because fallback deployments mount
             # the workspace parent and Docker rejects overlapping sources.
-            extra_app_mounts=None,
         )
 
     def _try_create_daemon_provider(self, session: Any, session_id: str) -> SandboxProvider | None:

@@ -43,7 +43,6 @@ const HEAVY_LIBRARIES = [
   { name: "docx-preview", match: /(^|\/)node_modules\/docx-preview\// },
   { name: "xlsx-js-style", match: /(^|\/)node_modules\/xlsx-js-style\// },
   { name: "@xterm/xterm", match: /(^|\/)node_modules\/@xterm\// },
-  { name: "@novnc/novnc", match: /(^|\/)node_modules\/@novnc\// },
   { name: "recharts", match: /(^|\/)node_modules\/recharts\// },
   { name: "@xyflow/react", match: /(^|\/)node_modules\/@xyflow\// },
 ]

@@ -39,8 +39,6 @@ def runner_sandbox_spec(provider: Any) -> dict[str, Any]:
         ])
     if provider._needs_background_bind_mount():
         mounts.append({"source": str(provider._bg_logs_root), "target": "/var/blade/bg"})
-    mounts.extend({"source": source, "target": target, "readonly": True, "extra": True}
-                  for source, target in provider._extra_app_mounts)
     memory, shares, storage = provider._resource_limits()
     config = provider._config
     io_limits = config.io_limits_provider() if config.io_limits_provider else config.io_limits
@@ -56,7 +54,6 @@ def runner_sandbox_spec(provider: Any) -> dict[str, Any]:
         "persistent": provider._is_persistent,
         "ports": [{"host_port": h, "container_port": c} for h, c in provider._port_bindings],
         "publish_host": runner_daemon_publish_host(),
-        "appmirror_publish_host": os.environ.get("BLADE_APPMIRRORD_PUBLISH_HOST", "127.0.0.1"),
         "proxy_host": os.environ.get("BLADE_BROWSERD_PROXY_HOST", ""),
         "daemon_root": provider._container_daemon_run_root,
         "git_name": normalize_git_user_name(provider._git_user_name),

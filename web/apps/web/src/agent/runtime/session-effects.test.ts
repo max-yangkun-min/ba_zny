@@ -7,7 +7,6 @@ import { readFileSync } from "node:fs"
 import { BladeClient, SessionHub, type AgentSession, type TurnProjection } from "@blade-hq/agent-client/internal"
 import { QueryClient } from "@tanstack/react-query"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { registerAppMirrorPopup } from "../../components/app-mirror/popup-registry"
 import { isAppDevApplicationPreview } from "../lib/ui-meta"
 import { useSessionStore } from "../stores/session-store"
 import { useUiStore } from "../stores/ui-store"
@@ -182,12 +181,6 @@ function bashTurn(
     ],
   }
 }
-
-/** 判定唯一认输出里的成功标记（见 agent-computer-command.ts），构造真实的成功输出。 */
-const LAUNCH_SUCCEEDED = JSON.stringify({
-  exit_code: 0,
-  output: "已启动 /opt/apps/afsim/bin/warlock.sh（display=:99, 1920x1080）。用 screenshot 确认画面。",
-})
 
 beforeEach(() => {
   useUiStore.getState().setRightPanelAutoJump(true)
@@ -457,97 +450,6 @@ describe("chrome shutdown 不该把右侧面板拽回浏览器标签", () => {
       session_id: sessionId,
     })
     expect(useUiStore.getState().rightPanelUnreadTabs).not.toContain("browser")
-  })
-})
-
-describe("电脑镜像独立窗口已打开时不抢面板标签", () => {
-  it("computer launch 命中时，已登记的独立窗口应阻止面板自动跳转到 app-mirror", async () => {
-    // 独立窗口（AppMirrorViewer「新窗口打开」，见 popup-registry.ts）和面板标签是两块独立的画面：
-    // 用户已经在独立窗口里围观时，agent 再调用一次 computer launch 不该动面板标签。
-    const sessionId = "session-app-mirror-popup"
-    registerAppMirrorPopup(sessionId, { closed: false } as unknown as Window)
-    const { socket } = await connectWithEffects(sessionId)
-
-    socket.fire("turn:end", {
-      ...bashTurn("turn-computer-launch", {
-        id: "call-computer-launch",
-        command: "computer launch --exec /opt/apps/afsim/bin/warlock.sh",
-        status: "done",
-        // 先让 launch 本身被判定为真的成功，测的才是"独立窗口开没开"这条逻辑。
-        result: LAUNCH_SUCCEEDED,
-      }),
-      session_id: sessionId,
-    })
-
-    expect(useUiStore.getState().activeRightTab).toBe("situation")
-    expect(useUiStore.getState().rightPanelUnreadTabs).not.toContain("app-mirror")
-  })
-
-  it("没有独立窗口时，computer launch 只标记 app-mirror 未读（对照组）", async () => {
-    const sessionId = "session-app-mirror-no-popup"
-    const { socket } = await connectWithEffects(sessionId)
-
-    socket.fire("turn:end", {
-      ...bashTurn("turn-computer-launch-no-popup", {
-        id: "call-computer-launch-no-popup",
-        command: "computer launch --exec /opt/apps/afsim/bin/warlock.sh",
-        status: "done",
-        result: LAUNCH_SUCCEEDED,
-      }),
-      session_id: sessionId,
-    })
-
-    expect(useUiStore.getState().activeRightTab).toBe("situation")
-    expect(useUiStore.getState().rightPanelUnreadTabs).toContain("app-mirror")
-  })
-})
-
-describe("computer launch 只有真的启动成功才展示/跳转电脑镜像面板", () => {
-  // 可执行文件缺失、不可执行、启动后随即退出这些 appmirrord 侧的失败，Bash 工具调用本身仍然是
-  // status:"done"（命令返回非零退出码不算工具调用失败）；只看参数就提示会把用户带到空面板。
-
-  it("Bash 调用还在跑（status 非终态）时不展示，不占用去重集合", async () => {
-    const sessionId = "session-app-mirror-pending"
-    const { socket } = await connectWithEffects(sessionId)
-    const command = "computer launch --exec /opt/apps/afsim/bin/warlock.sh"
-
-    socket.fire("turn:start", {
-      ...bashTurn("turn-computer-launch-pending", { id: "call-computer-launch-pending", command, status: "pending" }, "streaming"),
-      session_id: sessionId,
-    })
-    expect(useUiStore.getState().activeRightTab).toBe("situation")
-    expect(useUiStore.getState().rightPanelUnreadTabs).not.toContain("app-mirror")
-
-    // 同一个 tool_call.id 更新为成功之后应该正常提示未读——还在跑的那一次没有被误标成"已处理"。
-    socket.fire("turn:end", {
-      ...bashTurn("turn-computer-launch-pending", {
-        id: "call-computer-launch-pending",
-        command,
-        status: "done",
-        result: LAUNCH_SUCCEEDED,
-      }),
-      session_id: sessionId,
-    })
-    expect(useUiStore.getState().activeRightTab).toBe("situation")
-    expect(useUiStore.getState().rightPanelUnreadTabs).toContain("app-mirror")
-  })
-
-  it("exec 不存在/不可执行/启动后随即退出（result.exit_code 非零）时不展示面板", async () => {
-    const sessionId = "session-app-mirror-failed"
-    const { socket } = await connectWithEffects(sessionId)
-
-    socket.fire("turn:end", {
-      ...bashTurn("turn-computer-launch-failed", {
-        id: "call-computer-launch-failed",
-        command: "computer launch --exec /opt/apps/missing/bin/foo",
-        status: "done",
-        result: JSON.stringify({ exit_code: 1, output: "拉起目标应用失败" }),
-      }),
-      session_id: sessionId,
-    })
-
-    expect(useUiStore.getState().activeRightTab).toBe("situation")
-    expect(useUiStore.getState().rightPanelUnreadTabs).not.toContain("app-mirror")
   })
 })
 

@@ -237,3 +237,58 @@ func TestPrepareRejectsRemovedApplicationMounts(t *testing.T) {
 		})
 	}
 }
+
+func TestPrepareRejectsRetiredAppPort(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" {
+			t.Errorf("retired app port rejection mutated Docker: %s", r.Method)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"Id":              "container",
+			"Config":          map[string]any{"Labels": map[string]string{"blade.host_id": "host", "blade.user_id": "alice", "blade.persistent": "true", "blade.sandbox_type": "default"}},
+			"Mounts":          []map[string]any{{"Source": root, "Destination": "/root", "RW": true}},
+			"NetworkSettings": map[string]any{"Ports": map[string]any{"9224/tcp": []map[string]string{{"HostIp": "127.0.0.1", "HostPort": "31001"}}}},
+		})
+	}))
+	defer server.Close()
+	t.Setenv("DOCKER_HOST", strings.Replace(server.URL, "http://", "tcp://", 1))
+	t.Setenv("DOCKER_TLS_VERIFY", "")
+	spec := Spec{Name: "user", HostID: "host", Persistent: true, Mounts: []Mount{{Source: root, Target: "/root"}}}
+	if _, err := Prepare(context.Background(), spec, "alice", "session", root, func(string) (string, error) { t.Fatal("issued token for retired app port"); return "", nil }, func(context.Context, Binding, string) error { t.Fatal("probed retired app port"); return nil }); err == nil || !strings.Contains(err.Error(), "电脑镜像端口") {
+		t.Fatalf("adopted retired app port: %v", err)
+	}
+}
+
+func TestRetiredAppPortPreservesRequestedBinding(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		hostPort  string
+		requested []Port
+		retired   bool
+	}{
+		{name: "old_ephemeral", retired: true},
+		{name: "current_user_port", hostPort: "31001", requested: []Port{{HostPort: 31001, ContainerPort: 9224}}},
+		{name: "changed_user_port", hostPort: "31001", requested: []Port{{HostPort: 31002, ContainerPort: 9224}}, retired: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var c container
+			data, err := json.Marshal(map[string]any{
+				"HostConfig":      map[string]any{"PortBindings": map[string]any{"9224/tcp": []map[string]string{{"HostPort": tc.hostPort}}}},
+				"NetworkSettings": map[string]any{"Ports": map[string]any{"9224/tcp": []map[string]string{{"HostPort": "31001"}}}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(data, &c); err != nil {
+				t.Fatal(err)
+			}
+			if got := hasRetiredAppPort(c, Spec{Ports: tc.requested}); got != tc.retired {
+				t.Fatalf("retired=%v, want %v", got, tc.retired)
+			}
+		})
+	}
+}

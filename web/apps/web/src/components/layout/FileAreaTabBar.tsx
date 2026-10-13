@@ -6,7 +6,6 @@ import {
   Globe,
   Kanban,
   ListChecks,
-  Monitor,
   MonitorPlay,
   Package,
   PieChart,
@@ -19,7 +18,6 @@ export type FileAreaTab =
   | "preview"
   | "code"
   | "browser"
-  | "app-mirror"
   | "board"
   | "dashboard"
   | "database"
@@ -31,7 +29,6 @@ const TAB_META: Record<FileAreaTab, { label: string; icon: LucideIcon }> = {
   preview: { label: "预览", icon: MonitorPlay },
   code: { label: "原文", icon: Code2 },
   browser: { label: "浏览器", icon: Globe },
-  "app-mirror": { label: "电脑镜像", icon: Monitor },
   // 文案和 /p/ 页那个页签保持一致，同一块面板不该有两个名字。
   board: { label: "任务进度", icon: Kanban },
   dashboard: { label: "仪表盘", icon: PieChart },

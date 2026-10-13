@@ -23,11 +23,7 @@ vi.stubGlobal("localStorage", {
 })
 
 const { readStoredRightTab, rememberRightTab } = await import("@/agent")
-const {
-  buildPlainFileAreaTabs,
-  resolveActivePlainFileAreaTab,
-  resolveEffectiveTab,
-} = await import("./RightPanel")
+const { resolveEffectiveTab } = await import("./RightPanel")
 
 const FACTORY_TABS_WITH_BROWSER = ["vibe-preview", "browser", "files"]
 const FACTORY_TABS_WITHOUT_BROWSER = ["vibe-preview", "files"]
@@ -58,42 +54,6 @@ describe("右侧页签落位优先级", () => {
 
   it("一个页签都没有时给出兜底值", () => {
     expect(resolveEffectiveTab("files", [], "vibe-preview")).toBe("preview")
-  })
-})
-
-describe("普通聊天文件区页签", () => {
-  it("agent 用过电脑镜像时显示并激活电脑镜像页签", () => {
-    expect(
-      buildPlainFileAreaTabs({
-        hasPlan: false,
-        hasBrowserMirror: false,
-        hasComputerMirror: true,
-      }),
-    ).toEqual(["preview", "code", "app-mirror"])
-
-    expect(
-      resolveActivePlainFileAreaTab({
-        storeTab: "app-mirror",
-        hasBrowserMirror: false,
-        hasComputerMirror: true,
-        hasPlan: false,
-        planTabActive: false,
-        filePreviewMode: "preview",
-      }),
-    ).toBe("app-mirror")
-  })
-
-  it("没用过电脑镜像时不保留无效的电脑镜像选择", () => {
-    expect(
-      resolveActivePlainFileAreaTab({
-        storeTab: "app-mirror",
-        hasBrowserMirror: false,
-        hasComputerMirror: false,
-        hasPlan: false,
-        planTabActive: false,
-        filePreviewMode: "preview",
-      }),
-    ).toBe("preview")
   })
 })
 

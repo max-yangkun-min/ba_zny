@@ -62,7 +62,6 @@ describe("计入访问的落地页清单", () => {
       "/sol/app-dev/sess/s1",
       "/elite-design/s1",
       "/p/86/elite-design/s1",
-      "/app-mirror/s1",
       "/share/share-token",
     ]) {
       expect(isCountedPage(path), path).toBe(true)

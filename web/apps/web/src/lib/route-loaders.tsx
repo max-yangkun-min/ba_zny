@@ -245,9 +245,6 @@ export const appsMarketPageRoute = createRouteLoader(["/app-market"], () => impo
 export const debugLogPageRoute = createRouteLoader(["/debug/:sessionId"], () => import("@/pages/DebugLogPage"), "DebugLogPage",
 )
 
-export const appMirrorPageRoute = createRouteLoader(["/app-mirror/:sessionId"], () => import("@/pages/AppMirrorPage"), "AppMirrorPage",
-)
-
 export const gisSessionPageRoute = createRouteLoader(["/gis/:sessionId"], () => import("@/pages/GisPage"), "GisSessionRoute",
 )
 

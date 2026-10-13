@@ -40,7 +40,6 @@ async def _spec_and_mounts(tmp_path, monkeypatch, kind):
     monkeypatch.setattr(provider, "_get_client", lambda: client)
     monkeypatch.setattr("blade_agent.host.sandbox.docker.current_container_id", lambda: None)
     monkeypatch.setattr("blade_agent.host.sandbox.docker_runtime.current_container_id", lambda: None)
-    monkeypatch.setattr(provider, "_ensure_appmirrord", AsyncMock())
     await provider._create_container("default")
     monkeypatch.setattr(worker, "_pre_chat_resource_sync", AsyncMock())
     monkeypatch.setattr(internal_runner, "_registry_token", AsyncMock(return_value=None))

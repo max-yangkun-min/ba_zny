@@ -246,7 +246,7 @@ ssh box 'cd /opt/box-deploy/box-stack-test && docker compose -f docker-compose.y
 
 前提是 main 相对镜像没有新增 Python 依赖（对比 `uv.lock`）；有新依赖时需要换成包含它的镜像。
 
-挂载期间报告里的 `backendVersion` 恒为镜像版本，不能用来判断两次录制是否同一后端。对比前用 `ssh box cat /home/ly/blade-agent-main/REVISION` 核对挂载的 commit，并把它写进 PR 或对比说明；两次录制的 REVISION 不同，就不能直接比较。`builtin/`、`browserd/`、`appmirrord/` 不挂载，用镜像里编译好的版本。
+挂载期间报告里的 `backendVersion` 恒为镜像版本，不能用来判断两次录制是否同一后端。对比前用 `ssh box cat /home/ly/blade-agent-main/REVISION` 核对挂载的 commit，并把它写进 PR 或对比说明；两次录制的 REVISION 不同，就不能直接比较。`builtin/`、`browserd/` 不挂载，用镜像里编译好的版本。
 
 ## 已知限制
 

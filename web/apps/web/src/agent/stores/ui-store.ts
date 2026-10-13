@@ -119,7 +119,6 @@ export type ActiveRightTab =
   | "situation"
   | "preview"
   | "browser"
-  | "app-mirror"
   | "skill-test"
   | "vibe-service"
   | "vibe-preview"

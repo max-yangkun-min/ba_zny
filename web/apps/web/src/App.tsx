@@ -27,7 +27,6 @@ import {
   agentBoardProjectPageRoute,
   agentCliPageRoute,
   appDevPageRoute,
-  appMirrorPageRoute,
   appsMarketPageRoute,
   chatDevPageRoute,
   chatGroupPageRoute,
@@ -115,7 +114,6 @@ const MAIN_PAGE_ROUTES = [
   skillsCatalogPageRoute,
   appsMarketPageRoute,
   debugLogPageRoute,
-  appMirrorPageRoute,
   gisSessionPageRoute,
   gisLandingPageRoute,
   openSolutionRoute,
@@ -302,9 +300,7 @@ function MainApp() {
 export function isProfileOnboardingBypassPath(path: string): boolean {
   return (
     path === "/debug" ||
-    path.startsWith("/debug/") ||
-    path === "/app-mirror" ||
-    path.startsWith("/app-mirror/")
+    path.startsWith("/debug/")
   )
 }
 

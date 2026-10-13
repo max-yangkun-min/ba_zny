@@ -125,6 +125,11 @@ type container struct {
 		Source, Destination, Type, Name string
 		RW                              bool
 	}
+	HostConfig struct {
+		PortBindings map[string][]struct {
+			HostPort string
+		}
+	}
 	NetworkSettings struct {
 		Ports map[string][]struct {
 			HostIP   string `json:"HostIp"`
@@ -318,16 +323,13 @@ func (d *docker) create(ctx context.Context, spec Spec, user, session string, mo
 	}
 	ports := map[string][]map[string]string{}
 	for _, p := range spec.Ports {
-		if p.ContainerPort >= 9223 && p.ContainerPort <= 9225 {
+		if p.ContainerPort == 9223 || p.ContainerPort == 9225 {
 			return container{}, errors.New("用户端口与运行环境固定端口冲突")
 		}
 		ports[fmt.Sprintf("%d/tcp", p.ContainerPort)] = []map[string]string{{"HostPort": strconv.Itoa(p.HostPort)}}
 	}
-	for _, port := range []string{"9223/tcp", "9224/tcp", "9225/tcp"} {
+	for _, port := range []string{"9223/tcp", "9225/tcp"} {
 		ports[port] = []map[string]string{{"HostIp": spec.PublishHost, "HostPort": ""}}
-	}
-	if spec.AppmirrorPublishHost != "" {
-		ports["9224/tcp"][0]["HostIp"] = spec.AppmirrorPublishHost
 	}
 	exposed := map[string]any{}
 	for port := range ports {

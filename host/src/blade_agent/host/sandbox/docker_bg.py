@@ -376,10 +376,6 @@ class DockerBackgroundMixin:
         sandbox_type: str = "default",
     ) -> None:
         container = await self._ensure_container(sandbox_type)
-        refresher = getattr(self, "_refresh_appmirrord_session_token_env", None)
-        if callable(refresher):
-            env = await refresher(env, sandbox_type)
-
         bg_dir = self._background_dir(bg_id)
         await sandbox_support_to_thread(
             bg.prepare_task_dir,

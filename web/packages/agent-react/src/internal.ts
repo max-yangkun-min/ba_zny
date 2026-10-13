@@ -93,25 +93,6 @@ export type { SessionMemoryToggleProps } from "./components/SessionMemoryToggle"
 export { SessionQueuePanel, isQueuePanelVisible } from "./components/SessionQueuePanel"
 export type { SessionQueuePanelProps } from "./components/SessionQueuePanel"
 
-// ============================== 判定逻辑（不许各写一份） ==============================
-// apps/web 已开始按能力逐步消费这个包（见仓库 CLAUDE.md「聊天界面的能力先进
-// SDK」一节），但两端 UI 尚未整体收敛。这里先把电脑镜像的判定规则导出，让它可以被
-// SDK 接入方真正拿到、而不是完全不可达的死代码；接入方要自己实现「电脑镜像」
-// 标签页 UI 时可以直接复用这份判定，不用重新猜一遍规则。
-//
-// `isAgentComputerCommand`/`isAgentComputerToolCall` 只回答"是不是一次 launch
-// 尝试"，`classifyAgentComputerLaunchOutcome` 才回答"这次 launch 最终成不成功"
-// ——只导出前者会让接入方把"尝试过"当成"已经展示"，对失败/待定的 launch 也
-// 展示出电脑镜像面板，跟内置 Web 的实际行为不一致（Codex review 指出），所以
-// 完整判定也要一并导出。
-export {
-  isAgentComputerCommand,
-  isAgentComputerToolCall,
-  classifyAgentComputerLaunchOutcome,
-} from "./lib/agent-computer-command"
-export type { AgentComputerLaunchOutcome } from "./lib/agent-computer-command"
-
-
 export { SessionBranchPicker } from "./components/SessionBranchPicker"
 export type { SessionBranchPickerProps } from "./components/SessionBranchPicker"
 

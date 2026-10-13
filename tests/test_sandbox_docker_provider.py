@@ -24,7 +24,9 @@ from blade_agent.host.sandbox._docker_agent_home import GLOBAL_SKILLS_DIR
 from blade_agent.host.sandbox._docker_mount_validation import (
     CONTAINER_HOME,
     expected_persistent_mount_sources,
+    has_retired_app_port,
     persistent_container_mount_mismatch,
+    persistent_container_mount_mismatch_detail,
 )
 from blade_agent.host.sandbox._docker_persistent import (
     _build_user_home_volume_name,
@@ -500,6 +502,55 @@ def test_persistent_user_home_reuses_container_across_session_background_dirs(
     assert not persistent_container_mount_mismatch(
         second, existing, "default", docker_module.SandboxCreateError
     )
+
+
+@pytest.mark.parametrize("destination", ["/opt/apps", "/opt/apps/legacy"])
+def test_persistent_container_rejects_retired_app_mount(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, destination: str
+) -> None:
+    provider = DockerSandboxProvider(
+        tmp_path / "workspace", session_id="session-1", user_id="user-1"
+    )
+    monkeypatch.setattr(mount_validation_module, "current_container_id", lambda: None)
+    provider._docker_client = _FakeClient()
+    mounts = [
+        {"Destination": target, "Source": source, "RW": target != GLOBAL_SKILLS_DIR}
+        for target, source in expected_persistent_mount_sources(
+            provider, "default", docker_module.SandboxCreateError
+        ).items()
+    ]
+    retired_mount = {"Destination": destination, "Source": str(tmp_path / "app")}
+    mounts.append(retired_mount)
+
+    mismatch = persistent_container_mount_mismatch_detail(
+        provider,
+        SimpleNamespace(attrs={"Mounts": mounts}),
+        "default",
+        docker_module.SandboxCreateError,
+    )
+
+    assert mismatch is not None
+    assert mismatch.destination == destination
+    assert mismatch.actual == retired_mount
+
+
+@pytest.mark.parametrize(
+    ("requested", "host_port", "retired"),
+    [
+        ((), "", True),
+        (((31001, 9224),), "31001", False),
+        (((31002, 9224),), "31001", True),
+        ((), "31001", True),
+    ],
+)
+def test_retired_app_port_preserves_current_user_binding(
+    requested: tuple[tuple[int, int], ...], host_port: str, retired: bool
+) -> None:
+    container = SimpleNamespace(
+        attrs={"HostConfig": {"PortBindings": {"9224/tcp": [{"HostPort": host_port}]}}}
+    )
+
+    assert has_retired_app_port(container, requested) is retired
 
 
 class _FakeDaemonClient:
@@ -1182,11 +1233,9 @@ async def test_create_container_uses_root_by_default(
 async def test_create_container_skips_browserd_seccomp_and_port_for_non_default(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """browserd/headless Chrome 和 appmirrord 都只在 default 沙盒里跑（见
-    _ensure_browserd/_ensure_appmirrord），seccomp 放宽和端口发布只该对 default
-    生效——非 default（skill 专用容器）拿不到 browserd/appmirrord，放宽 seccomp
-    只是白白扩大 syscall 过滤面，发布端口只是白占一个宿主端口（appmirrord 那条
-    是真实复现过的坑：早期实现漏了这层判断，无条件发布了 9224 端口）。"""
+    """browserd/headless Chrome 只在 default 沙盒里跑，seccomp 放宽和端口发布
+    只该对 default 生效——非 default（skill 专用容器）拿不到 browserd，放宽 seccomp
+    只是白白扩大 syscall 过滤面，发布端口也会白占一个宿主端口。"""
     user_workspace = tmp_path / "workspace" / "session-f" / "workspace"
     user_workspace.mkdir(parents=True)
 
@@ -1220,7 +1269,6 @@ async def test_create_container_skips_browserd_seccomp_and_port_for_non_default(
     assert "9224/tcp" not in non_default_call.get("ports", {})
     assert default_call["security_opt"] == ["seccomp=unconfined"]
     assert "9223/tcp" in default_call["ports"]
-    assert "9224/tcp" in default_call["ports"]
 
 
 def test_background_paths_reject_path_traversal(tmp_path: Path) -> None:
@@ -1429,10 +1477,6 @@ async def test_create_container_installs_sandbox_cli_assets(
         docker_module, "load_current_container_mounts", lambda _client: ()
     )
 
-    async def _noop_appmirrord(*_args, **_kwargs):  # noqa: ANN002, ANN003
-        return None
-
-    monkeypatch.setattr(provider, "_ensure_appmirrord", _noop_appmirrord)
 
     await provider._create_container("default")
 
@@ -1479,10 +1523,6 @@ async def test_create_container_passes_through_gpu_render_node_when_detected(
         docker_create_module, "detect_dri_render_node", lambda: "/dev/dri/renderD128"
     )
 
-    async def _noop_appmirrord(*_args, **_kwargs):  # noqa: ANN002, ANN003
-        return None
-
-    monkeypatch.setattr(provider, "_ensure_appmirrord", _noop_appmirrord)
 
     await provider._create_container("default")
 
@@ -1512,10 +1552,6 @@ async def test_create_container_skips_gpu_device_when_host_has_none(
         docker_create_module, "detect_dri_render_node", lambda: None
     )
 
-    async def _noop_appmirrord(*_args, **_kwargs):  # noqa: ANN002, ANN003
-        return None
-
-    monkeypatch.setattr(provider, "_ensure_appmirrord", _noop_appmirrord)
 
     await provider._create_container("default")
 
@@ -1527,7 +1563,7 @@ async def test_create_container_skips_gpu_device_when_host_has_none(
 async def test_create_container_skips_gpu_device_for_non_default_sandbox_type(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """GPU 只有配合 appmirrord 做 GUI 渲染才用得上，跟 browserd/appmirrord 现有的
+    """GPU render node 与 browserd 一样只提供给 default 沙盒，和现有的
     default-only 限定一致——非 default 沙盒不该无谓拿到宿主机设备访问权限。"""
     user_workspace = tmp_path / "workspace" / "session-skill" / "workspace"
     user_workspace.mkdir(parents=True)
@@ -1547,10 +1583,6 @@ async def test_create_container_skips_gpu_device_for_non_default_sandbox_type(
         docker_create_module, "detect_dri_render_node", lambda: "/dev/dri/renderD128"
     )
 
-    async def _noop_appmirrord(*_args, **_kwargs):  # noqa: ANN002, ANN003
-        return None
-
-    monkeypatch.setattr(provider, "_ensure_appmirrord", _noop_appmirrord)
 
     await provider._create_container("skill-example")
 
@@ -1587,10 +1619,6 @@ async def test_create_container_retries_without_gpu_device_when_docker_rejects_i
         docker_create_module, "detect_dri_render_node", lambda: "/dev/dri/renderD128"
     )
 
-    async def _noop_appmirrord(*_args, **_kwargs):  # noqa: ANN002, ANN003
-        return None
-
-    monkeypatch.setattr(provider, "_ensure_appmirrord", _noop_appmirrord)
 
     original_run = fake_client.containers.run
     call_count = 0
@@ -1655,10 +1683,6 @@ async def test_create_container_retries_through_both_rejected_optional_settings(
     # 绕开真实的 Docker info 探测，强制两个可选增强都会被带上。
     monkeypatch.setattr(provider, "_storage_quota_supported", lambda info: True)
 
-    async def _noop_appmirrord(*_args, **_kwargs):  # noqa: ANN002, ANN003
-        return None
-
-    monkeypatch.setattr(provider, "_ensure_appmirrord", _noop_appmirrord)
 
     call_count = 0
 
@@ -1697,44 +1721,11 @@ async def test_create_container_retries_through_both_rejected_optional_settings(
 
 
 @pytest.mark.asyncio
-async def test_create_container_rejects_port_bindings_colliding_with_appmirrord_port(
-    tmp_path: Path, monkeypatch
-) -> None:
-    """真实存在的坑（Codex review 指出）：appmirrord 固定占用容器内 9224 端口，
-    调用方声明的 port_bindings 如果也把某个宿主端口映射到容器内 9224（不管是不是
-    故意的），`run_kwargs.setdefault("ports", {})[...]` 在这个键已经存在时不会
-    生效，appmirrord 那行赋值会直接覆盖调用方声明的映射——沙盒建出来后调用方
-    以为自己的端口发布了，实际上被 appmirrord 顶替；容器内调用方自己的进程和
-    appmirrord 还会争抢同一个监听端口。应该在建容器阶段就显式拒绝，不能悄悄
-    覆盖调用方声明的映射。"""
-    user_workspace = tmp_path / "workspace" / "session-port-collide-appmirrord" / "workspace"
-    user_workspace.mkdir(parents=True)
-    provider = DockerSandboxProvider(
-        root=user_workspace,
-        image="blade-sandbox:default",
-        session_id="session-port-collide-appmirrord",
-        config=SandboxConfig(image="blade-sandbox:default"),
-    )
-    provider._docker_client = _FakeClient()
-    monkeypatch.setattr(docker_module, "current_container_id", lambda: None)
-    monkeypatch.setattr(
-        docker_module, "load_current_container_mounts", lambda _client: ()
-    )
-
-    with pytest.raises(
-        docker_module.SandboxCreateError,
-        match="跟 appmirrord 固定占用",
-    ):
-        await provider._create_container(
-            "default", port_bindings=[(15000, docker_create_module.APPMIRRORD_PORT)]
-        )
-
-
 @pytest.mark.asyncio
 async def test_create_container_rejects_port_bindings_colliding_with_browserd_port(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """跟上面 appmirrord 那条同款回归：browserd 固定占用容器内 9223 端口，同样要
+    """browserd 固定占用容器内 9223 端口，同样要
     拒绝调用方 port_bindings 里声明的冲突映射，不能悄悄覆盖。"""
     user_workspace = tmp_path / "workspace" / "session-port-collide-browserd" / "workspace"
     user_workspace.mkdir(parents=True)
@@ -2097,15 +2088,7 @@ async def test_ensure_persistent_container_installs_builtin_cli_on_reused_contai
 
     monkeypatch.setattr(provider, "_persist_heartbeat", _noop_heartbeat)
 
-    async def _noop_appmirrord(*_args, **_kwargs):  # noqa: ANN002, ANN003
-        return None
-
-    monkeypatch.setattr(provider, "_ensure_appmirrord", _noop_appmirrord)
-    # _FakeContainer 默认没有 PortBindings，不打这个补丁会被 _needs_appmirrord_port_rebuild
     # 误判成"缺端口映射的存量容器"、触发跟本测试目的无关的重建路径。
-    monkeypatch.setattr(
-        provider, "_needs_appmirrord_port_rebuild", lambda *_a, **_k: False
-    )
 
     reused = await provider._ensure_persistent_container("default")
 
@@ -2157,13 +2140,6 @@ async def test_ensure_persistent_container_retries_cli_install_after_failure(
 
     monkeypatch.setattr(provider, "_persist_heartbeat", _noop_heartbeat)
 
-    async def _noop_appmirrord(*_args, **_kwargs):  # noqa: ANN002, ANN003
-        return None
-
-    monkeypatch.setattr(provider, "_ensure_appmirrord", _noop_appmirrord)
-    monkeypatch.setattr(
-        provider, "_needs_appmirrord_port_rebuild", lambda *_a, **_k: False
-    )
 
     with pytest.raises(Exception, match="安装沙盒内置 CLI 失败"):
         await provider._ensure_persistent_container("default")
@@ -2222,10 +2198,6 @@ async def test_ensure_persistent_container_recreates_stale_worktree_mounts(
 
     monkeypatch.setattr(provider, "_persist_heartbeat", _noop_heartbeat)
 
-    async def _noop_appmirrord(*_args, **_kwargs):  # noqa: ANN002, ANN003
-        return None
-
-    monkeypatch.setattr(provider, "_ensure_appmirrord", _noop_appmirrord)
 
     recreated = await provider._ensure_persistent_container("default")
 
@@ -2329,6 +2301,34 @@ async def test_ensure_persistent_container_does_not_remove_running_unsafe_mount_
     provider._docker_client = fake_client
 
     with pytest.raises(SandboxCreateError, match="等待安全窗口"):
+        await provider._ensure_persistent_container("default")
+
+    assert running_container.removed is False
+    assert fake_client.containers.created == []
+
+
+@pytest.mark.asyncio
+async def test_ensure_persistent_container_rejects_running_retired_app_port(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    provider = DockerSandboxProvider(
+        root=workspace, session_id="session-1", user_id="user-1", is_persistent=True
+    )
+    fake_client = _FakeClient()
+    provider._docker_client = fake_client
+    running_container = _FakeContainer()
+    running_container.status = "running"
+    running_container.attrs["Mounts"] = _persistent_mounts_for_provider(provider)
+    running_container.attrs["HostConfig"] = {
+        "PortBindings": {"9224/tcp": [{"HostIp": "127.0.0.1", "HostPort": "31001"}]}
+    }
+    fake_client.containers.by_name[provider._build_container_name("default")] = (
+        running_container
+    )
+
+    with pytest.raises(SandboxCreateError, match="配置已过期"):
         await provider._ensure_persistent_container("default")
 
     assert running_container.removed is False

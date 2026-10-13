@@ -280,7 +280,6 @@ async def test_temporary_validation_matches_real_container_creation(tmp_path, mo
     monkeypatch.setattr(provider, "_get_client", lambda: client)
     monkeypatch.setattr("blade_agent.host.sandbox.docker.current_container_id", lambda: None)
     monkeypatch.setattr("blade_agent.host.sandbox.docker_runtime.current_container_id", lambda: None)
-    monkeypatch.setattr(provider, "_ensure_appmirrord", AsyncMock())
     await provider._create_container(sandbox_type)
     configured = client.containers.run_calls[0]
     container = client.containers.created[0]

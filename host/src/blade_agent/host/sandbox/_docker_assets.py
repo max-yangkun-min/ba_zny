@@ -1,8 +1,7 @@
 """Skip re-uploading a sandbox binary the container already holds.
 
-Five platform binaries get pushed into every sandbox: the ``blade`` CLI
-(12.7 MB), ``browserd`` (6.8 MB), ``appmirrord`` (6.1 MB), ``computer``
-(6.1 MB) and the ``chrome`` script (130 KB) -- 31.8 MB in total. All of them
+Platform binaries such as the ``blade`` CLI and ``browserd`` are pushed into
+every sandbox. They
 were pushed unconditionally, on container creation *and* on every reuse.
 
 Reuse is the common case, and it was paying full price. The "already done"
@@ -10,7 +9,7 @@ caches (``DockerSandboxProvider._containers``,
 ``_daemon_ready_containers``) live on the provider, and a provider is built
 per session, while a persistent container is shared per ``(user, type)``. The
 cache is therefore cold for every new session even though the container has
-been running for hours, so each new session re-uploaded all 31.8 MB into a
+been running for hours, so each new session re-uploaded the same binaries into a
 container that already had it.
 
 What the skip is allowed to trust
@@ -19,7 +18,7 @@ What the skip is allowed to trust
 **The bytes and modes in the container, read on demand -- never a marker the
 container wrote down.**
 
-``browserd`` and ``appmirrord`` used to drop a ``.sha256`` marker next to their
+``browserd`` used to drop a ``.sha256`` marker next to their
 binary and read it back to decide whether to restart the process. Reusing that
 marker to decide whether to *upload* would have been cheaper (19.8 ms vs
 59.8 ms measured over five runs) and wrong: the marker lives inside the sandbox,
@@ -32,7 +31,7 @@ of one user's sessions, so a session compromised through injected web content
 could pin a tampered ``blade`` and have it observe every later session of the
 same user. The unconditional upload this module replaces happened to repair
 that at every session start; re-reading the real state keeps the repair while
-still skipping the 31.8 MB.
+still skipping unchanged binaries.
 
 Mode travels with the digest for the same reason, and it costs nothing extra
 (59.8 ms vs 58.6 ms for the digest alone -- one ``exec`` either way). A
@@ -124,7 +123,7 @@ class InjectionOutcome:
     """What one injection decided, and what it saw before deciding.
 
     The two daemons need more than "did it upload": ``browserd`` and
-    ``appmirrord`` restart their process when the binary's bytes changed, and
+    ``browserd`` restarts its process when the binary's bytes changed, and
     that judgment wants the same probe this call already made. Returning it
     keeps them on this path instead of running a second probe of their own --
     which is how they drifted into a parallel implementation and missed the

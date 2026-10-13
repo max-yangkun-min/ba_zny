@@ -81,10 +81,9 @@ def preparation_worker(root, port, entered, release, finished):
             container.attrs["HostConfig"] = provider._desired_host_resources({})
             attach_docker(provider, container)
             provider._containers["default"] = container
-            # These are already healthy prepared browser/app daemons. Their
+            # These are already healthy prepared browser daemon. Their
             # unmodified provider methods still execute the normal TTL checks.
             provider._browserd_alive_until = {container.id: time.monotonic() + 60}
-            provider._appmirrord_alive_until = {container.id: time.monotonic() + 60}
             if n == 0:
                 first = True
 

@@ -322,8 +322,7 @@ class DockerBrowserdMixin:
         resolver = getattr(self, "_browser_auth_resolver", None)
         if not callable(resolver):
             return
-        # resolver 还会为 appmirrord 登记 session token，最坏包含一次有超时的
-        # HTTP 请求；浏览器认证刷新同样不能把这段同步 IO 留在事件循环里。
+        # 浏览器认证解析可能有同步 IO，不能留在事件循环里。
         # 走 sandbox_http 池而不是 Docker 池：这是对沙盒内 daemon 的网络等待，
         # 不是 Docker API 调用，卡住时不该连带堵住容器执行。
         raw = await sandbox_support_to_thread(resolver)
@@ -404,7 +403,7 @@ class DockerBrowserdMixin:
         # 幂等启动：已在监听则退出；否则 nohup 后台起。browserd 自身惰性拉 Chrome，
         # 空转时只是个几 MB 的 HTTP server。
         #
-        # 真实复现过的坑（appmirrord 同款，见 _docker_appmirrord.py）：这条幂等
+        # 真实复现过的坑：这条幂等
         # 判断只看"端口有没有人在监听"，不看监听的是不是这次刚注入的这份二
         # 进制——后端镜像升级后，用户的持久沙盒容器还活着，新二进制 put_archive
         # 进去了，但旧进程仍在监听同一个端口，健康检查照样通过，新二进制永远
@@ -417,7 +416,7 @@ class DockerBrowserdMixin:
         # 一次镜像升级窗口期内的浏览器会话更重要；登录态持久化开启时 profile
         # 落在挂载卷上不受影响，重启后能接着用。
         if previous_digest != digest:
-            # 真实复现过的另一个坑（appmirrord 同款）：这整条 command 字符串是
+            # 真实复现过的另一个坑：这整条 command 字符串是
             # 当 sh -lc 的参数传下去的，调用它的这个 sh 进程自己的完整命令行里
             # 也字面包含了 BROWSERD_CONTAINER_PATH 这个路径（pkill 的匹配参数
             # 本身就在这条命令行里）。pkill -f 拿模式去匹配"进程的完整命令行"，
@@ -428,7 +427,7 @@ class DockerBrowserdMixin:
             # pkill 只负责发一次信号，不等目标进程真正退出、让出它占用的端口——
             # SIGKILL 投递和内核真正回收该进程（含它的监听 socket）之间有一段
             # 短暂窗口，紧跟着起的新进程可能在旧进程还没真正让出端口时就抢着
-            # bind，直接 EADDRINUSE 退出（appmirrord 同款，见 _docker_appmirrord.py）。
+            # bind，直接 EADDRINUSE 退出。
             #
             # 不能一上来就 SIGKILL：browserd 的 recordShutdownHook（main.go）只在
             # 收到 SIGTERM/SIGINT 时才会先封盘所有正在跑的 chrome record 再退出，
@@ -467,7 +466,7 @@ class DockerBrowserdMixin:
         )
         # 上面等旧进程死透只是缩小竞态窗口，不是消除——新进程起来之后，用一段
         # 短轮询把这条 shell 命令的退出码变成"新进程到底起没起来"的真实信号
-        # （appmirrord 同款）。
+        # 。
         command += (
             "; for i in $(seq 1 20); do "
             f"curl -sf -m 1 http://127.0.0.1:{BROWSERD_PORT}/health "

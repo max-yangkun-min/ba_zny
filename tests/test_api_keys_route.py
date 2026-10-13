@@ -443,50 +443,6 @@ def test_blade_cli_env_bypasses_proxy_for_host_docker_internal(
     assert env["no_proxy"] == env["NO_PROXY"]
 
 
-def test_blade_cli_env_injects_per_session_appmirrord_token(
-    tmp_path: Path, monkeypatch
-) -> None:
-    """appmirrord 按 session 校验 loopback 控制请求的调用方身份（见
-    appmirrord/auth.go）——同一个持久容器现在可能同时跑着这个用户好几个
-    session 各自的项目代码，不带这个 token，session A 的代码就能在请求里把
-    session_id 填成 session B，冒充 session B 操作/观察它的目标（Codex
-    review 指出）。这个 token 由 ensure_appmirrord_session_token（host 侧
-    生成真随机值 + 调用 appmirrord 的注册接口）产出，compose_blade_cli_env
-    只是原样透传，这里验证的是"透传对了参数、没吞掉返回值"，具体怎么生成
-    由那个函数自己的测试覆盖。"""
-    _make_client(tmp_path)
-    captured: dict[str, tuple[str, str | None]] = {}
-
-    def fake_ensure(session_id: str, user_id: str | None = None) -> str:
-        captured["args"] = (session_id, user_id)
-        return "session-token-value"
-
-    monkeypatch.setattr(deps, "ensure_appmirrord_session_token", fake_ensure)
-
-    env = deps.compose_blade_cli_env("u1", session_id="sess-a")
-
-    assert env["BLADE_APPMIRRORD_SESSION_TOKEN"] == "session-token-value"
-    assert captured["args"] == ("sess-a", "u1")
-
-
-def test_blade_cli_env_skips_session_token_when_appmirrord_not_ready(
-    tmp_path: Path, monkeypatch
-) -> None:
-    """appmirrord 还没起来、或者这个 session 还没注册成功时，
-    ensure_appmirrord_session_token 返回 None——不应该注入一个瞎编的/空的
-    session token，那样 computer CLI 会带着一个铁定校验不过的值去请求，
-    appmirrord 一律拒绝，不如干脆不设这个变量，让失败原因（缺 token）跟
-    "appmirrord 还没就绪"的真实情况对得上，不掩盖成别的错误。"""
-    _make_client(tmp_path)
-    monkeypatch.setattr(
-        deps, "ensure_appmirrord_session_token", lambda session_id, user_id=None: None
-    )
-
-    env = deps.compose_blade_cli_env("u1", session_id="sess-a")
-
-    assert "BLADE_APPMIRRORD_SESSION_TOKEN" not in env
-
-
 def test_auto_registry_pat_uses_bound_casdoor_subject(tmp_path: Path) -> None:
     _make_client(tmp_path)
     user_db = deps.get_user_db()

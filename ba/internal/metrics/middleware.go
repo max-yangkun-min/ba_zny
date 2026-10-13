@@ -105,7 +105,7 @@ func RouteLabel(r *http.Request) string {
 			return action
 		case "files", "serve", "upload", "export":
 			return "workspace-transfer"
-		case "app-mirror", "browser":
+		case "browser":
 			if len(parts) >= 5 && parts[4] == "health" {
 				return action + "-health"
 			}

@@ -1,7 +1,6 @@
 """容器里已经有的二进制不再重传，但判据只认容器当前的真实状态。
 
-每个新会话要往沙盒里推 31.8MB（blade 12.7 + browserd 6.8 + appmirrord 6.1 +
-computer 6.1 + chrome 0.13），而持久容器按 (user, type) 复用、provider 却按会话
+每个新会话要往沙盒里推平台二进制，而持久容器按 (user, type) 复用、provider 却按会话
 新建，所以绝大多数时候这些文件早就在里面了。
 
 判据是容器内现读的 `<mode> <digest> <path>`，**不是**沙盒里的标记文件：沙盒里
@@ -421,7 +420,7 @@ async def test_upload_bound_queues_on_the_loop_not_in_a_pool_thread(
 
 @pytest.mark.asyncio
 async def test_outcome_reports_both_sides_of_the_comparison(tmp_path: Path) -> None:
-    """browserd / appmirrord 靠这两个访问器决定要不要重启进程。
+    """browserd 靠这两个访问器决定要不要重启进程。
 
     它们以前各自再探一次容器才拿得到 previous——那条平行实现正是 mode 判据和
     上传并发上界连着漏两轮的地方。现在这次探测的结果直接还给调用方。

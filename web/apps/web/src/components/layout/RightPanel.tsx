@@ -25,7 +25,6 @@ import {
   fetchAppDevBoardProject,
 } from "./app-dev-board-project"
 import type { ProjectMessageContext } from "@/lib/project-message-context"
-import { AppMirrorTab } from "./right-panel/AppMirrorTab"
 import { EmptyState, PanelLoading } from "./right-panel/panel-states"
 import { PlanPanel } from "./right-panel/PlanPanel"
 import { RightPanelActions } from "./right-panel/RightPanelActions"
@@ -33,15 +32,10 @@ import { TabBar } from "./right-panel/TabBar"
 import { resolveEffectiveTab } from "./right-panel/tab-resolution"
 import { useAgentBoardFileReveal } from "./right-panel/use-agent-board-file-reveal"
 import { useAgentMirrorUsage } from "./right-panel/use-agent-mirror-usage"
-import { useAppMirrorRunning } from "./right-panel/use-app-mirror-running"
 import { useBrowserMirrorAvailable } from "./right-panel/use-browser-mirror-available"
 import { usePlainFileAreaTab } from "./right-panel/use-plain-file-area-tab"
 import { WorkspaceTabBar } from "./right-panel/WorkspaceTabBar"
 
-export {
-  appMirrorRunningGraceBaseline,
-  appMirrorRunningPollInterval,
-} from "./right-panel/use-app-mirror-running"
 export {
   buildPlainFileAreaTabs,
   resolveActivePlainFileAreaTab,
@@ -106,7 +100,7 @@ export function RightPanel({
   const tab = requestedTab === "browser" && !browserSelectedInSession ? "files" : requestedTab
   const setTabState = useCallback(
     (next: string) => {
-      const knownTabs: string[] = ["situation", "preview", "browser", "app-mirror", "skill-test", "vibe-service", "vibe-preview", "vibe-board"]
+      const knownTabs: string[] = ["situation", "preview", "browser", "skill-test", "vibe-service", "vibe-preview", "vibe-board"]
       if (knownTabs.includes(next)) {
         setLocalTab(null)
         setStoreTab(next as ActiveRightTab, activeSessionIdRef.current)
@@ -157,17 +151,15 @@ export function RightPanel({
   })
 
   const hasBrowserMirror = useBrowserMirrorAvailable(activeSessionId)
-  const appMirrorRunning = useAppMirrorRunning(activeSessionId, isStreaming)
 
   // Check if there are planning messages to decide whether to show the "规划" tab
   const messages = useSessionState(activeSessionId, (state) => state.messages)
   const planMessages = useMemo(() => extractLatestPlanMessages(messages), [messages])
   const hasPlan = planMessages.length > 0
-  const { agentUsedBrowser, agentUsedComputerMirror, agentBrowserActive } = useAgentMirrorUsage({
+  const { agentUsedBrowser, agentBrowserActive } = useAgentMirrorUsage({
     activeSessionId,
     messages,
     isStreaming,
-    appMirrorRunning,
   })
   const shouldHideEmptyPreview =
     !hasPlan &&
@@ -214,10 +206,6 @@ export function RightPanel({
     }
     if (hasSkillTest) result.push(["skill-test", "测试 SKILL"])
     if (activeSessionId && hasBrowserMirror && !isAppDev) result.push(["browser", "浏览器"])
-    // appmirrord 无条件注入，没有「功能开没开」这层要判断，标签出现只看用没用过。
-    if (activeSessionId && agentUsedComputerMirror) {
-      result.push(["app-mirror", "电脑镜像"])
-    }
     if (isAppDev) {
       result.push(["vibe-preview", "预览"])
       // 智能体自己在用的那台浏览器：只有它真的开过浏览器才给入口，否则是一个
@@ -237,7 +225,7 @@ export function RightPanel({
     }
     if (!workspaceMode) return result
     const byId = new Map(result)
-    return ["vibe-preview", "browser", "app-mirror", "files", "board", "my-tasks", "git", "members"]
+    return ["vibe-preview", "browser", "files", "board", "my-tasks", "git", "members"]
       .filter((id) => byId.has(id))
       .map((id) => [id, byId.get(id)!])
   }, [
@@ -251,7 +239,6 @@ export function RightPanel({
     hasBrowserMirror,
     agentUsedBrowser,
     agentBrowserActive,
-    agentUsedComputerMirror,
     workspaceMode,
     appDevBoardProject,
   ])
@@ -289,7 +276,6 @@ export function RightPanel({
     browserSelectedInSession,
     hasPlan,
     hasBrowserMirror,
-    agentUsedComputerMirror,
     hasTaskBoard: Boolean(appDevBoardProject),
     onManualTabChange,
     setStoreTab,
@@ -317,7 +303,6 @@ export function RightPanel({
           unreadTabs={[
             ...(unreadTabs.includes("files") ? (["preview"] as FileAreaTab[]) : []),
             ...(unreadTabs.includes("browser") ? (["browser"] as FileAreaTab[]) : []),
-            ...(unreadTabs.includes("app-mirror") ? (["app-mirror"] as FileAreaTab[]) : []),
             // 看板事件把 vibe-board 标成未读；普通对话这套页签栏
             // 用的是 board 这个名字，不映射的话这个红点永远出不来、也永远消不掉。
             ...(unreadTabs.includes("vibe-board") ? (["board"] as FileAreaTab[]) : []),
@@ -331,8 +316,6 @@ export function RightPanel({
             <AppDevBoardPanel sessionId={activeSessionId} taskId={boardTaskId} />
           ) : activePlainTab === "browser" ? (
             <BrowserMirror key={activeSessionId} sessionId={activeSessionId} />
-          ) : activePlainTab === "app-mirror" ? (
-            <AppMirrorTab sessionId={activeSessionId} />
           ) : (
             <FilePreviewTab
               sessionId={activeSessionId}
@@ -385,8 +368,6 @@ export function RightPanel({
           <FilePreviewTab sessionId={activeSessionId} compactLayout={compactLayout} />
         ) : effectiveTab === "browser" && activeSessionId ? (
           <BrowserMirror key={activeSessionId} sessionId={activeSessionId} />
-        ) : effectiveTab === "app-mirror" && activeSessionId ? (
-          <AppMirrorTab sessionId={activeSessionId} />
         ) : extraTabs?.find((t) => t.id === effectiveTab) ? (
           <Suspense fallback={<PanelLoading label="加载中..." />}>
             {extraTabs.find((t) => t.id === effectiveTab)!.render()}

@@ -141,7 +141,7 @@ func requestRouteFamily(r *http.Request) string {
 			return parts[3]
 		case "files", "serve", "upload", "export":
 			return "workspace-transfer"
-		case "app-mirror", "browser":
+		case "browser":
 			if len(parts) >= 5 && parts[4] == "health" {
 				return parts[3] + "-health"
 			}
@@ -191,7 +191,7 @@ func IsSessionTransport(r *http.Request) bool {
 		return r.Method == http.MethodGet || r.Method == http.MethodPost
 	}
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
-	return r.Method == http.MethodGet && len(parts) == 5 && parts[0] == "api" && parts[1] == "sessions" && (parts[3] == "browser" || parts[3] == "app-mirror") && parts[4] == "stream"
+	return r.Method == http.MethodGet && len(parts) == 5 && parts[0] == "api" && parts[1] == "sessions" && parts[3] == "browser" && parts[4] == "stream"
 }
 
 // isSandboxPortUpgrade reports a WebSocket upgrade to a sandbox preview port.

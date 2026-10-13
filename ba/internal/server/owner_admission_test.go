@@ -228,9 +228,6 @@ func TestSessionStreamsStayBoundedWithoutOwnerRouting(t *testing.T) {
 					peers = append(peers, peer)
 					_ = peer.SetDeadline(time.Now().Add(5 * time.Second))
 					kind := "browser"
-					if i%2 == 1 {
-						kind = "app-mirror"
-					}
 					_, _ = fmt.Fprintf(peer, "GET /api/sessions/s/%s/stream HTTP/1.1\r\nHost: test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nX-Test-Held: true\r\n\r\n", kind)
 					response, err := http.ReadResponse(bufio.NewReader(peer), nil)
 					if err != nil {

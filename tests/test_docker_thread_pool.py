@@ -80,13 +80,11 @@ _DOCKER_TARGET_PREFIXES = (
 #: 这张表是本文件的重点。真正的规则不是"模块里不许出现 asyncio.to_thread"，而是
 #: **Docker 调用归 Docker 池，不是 Docker 的不许占它**。批量替换 to_thread 时最容易
 #: 出的错就是把非 Docker 的阻塞工作顺手扫进来——这个 PR 里线上 review 连着两轮各
-#: 抓到一处（appmirrord 的 httpx 登记、后台日志读取）。
+#: 抓到一处（后台日志读取）。
 #:
 #: 没登记的目标一律判失败：新增调用必须先想清楚它属于哪一类，而不是等 review 抓。
 _NON_DOCKER_TARGETS = {
     # 对沙盒内 daemon 的同步 HTTP（各带 2 秒超时），见 _docker_threads 的说明。
-    "_ensure_appmirrord_session_token_locked": "support",
-    "read_appmirrord_host_port": "support",
     "resolver": "support",
     # 新建持久容器前按用户重新预留端口块：数据库查询，不是 Docker 调用。
     "self._port_bindings_resolver": "support",
@@ -105,8 +103,6 @@ _NON_DOCKER_TARGETS = {
     "shutil.rmtree": "support",
     # 后台任务控制目录的建目录 + 原子写，纯宿主文件操作。
     "bg.prepare_task_dir": "support",
-    # appmirrord 宿主端口落盘，纯宿主文件写。
-    "_write_appmirrord_port_files": "support",
     # 在 server 里接 RuntimeSandboxLimitsStore，会同步查一次 UserDB。
     "self._current_io_policy": "support",
     # 挂载策略只读宿主标记和用户目录，不访问 Docker daemon。
@@ -125,7 +121,6 @@ _NON_DOCKER_TARGETS = {
     "_build_and_send": "docker",
     "read_archive": "docker",
     "timed_call": "docker",
-    "_record_appmirrord_boot_id": "docker",
     "persistent_container_mount_mismatch_detail": "docker",
     "self._post_host_resources": "docker",
     "self._fresh_io_create_options": "docker",

@@ -7,7 +7,7 @@
 守卫是**反向**的：扫整个 server 包，默认不允许直接构造客户端，只有明确列在
 `OUTBOUND_MODULES`（目标在这台机器之外，应当尊重部署配置的代理）里的模块例外。
 正向的"待检查模块清单"救不了这件事——第一版就是那么写的，而 `session_browser`
-`session_app_mirror` `sessions` 根本不在清单里，测试照样绿。
+`session_browser` `sessions` 根本不在清单里，测试照样绿。
 """
 
 from __future__ import annotations

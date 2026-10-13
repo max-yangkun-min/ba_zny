@@ -1,5 +1,4 @@
-"""browserd 二进制替换后重启的针对性测试（同款问题，appmirrord 那边的
-Codex review 在 PR #1780 发现，见 tests/test_appmirrord_ensure.py 的头注释）。
+"""browserd 二进制替换后重启的针对性测试。
 
 真实复现过的坑：`_start_browserd_process` 原来只按"端口有没有人在监听"判断
 要不要启动，不看监听的是不是这次刚注入的这份二进制——后端镜像升级后，用户的
@@ -68,8 +67,7 @@ async def test_restarts_process_when_binary_digest_changed() -> None:
 
     command = _command_of(container)
     assert f'pkill -9 -f "^{BROWSERD_CONTAINER_PATH}"' in command
-    # 二进制变了，不该再靠健康检查决定是否跳过重启（appmirrord 同款，见
-    # tests/test_appmirrord_ensure.py 同名断言注释）；nohup 之后允许出现 curl，
+    # 二进制变了，不该再靠健康检查决定是否跳过重启；nohup 之后允许出现 curl，
     # 那是重启完再验证新进程有没有真的起来。
     before_nohup = command.split("nohup", 1)[0]
     assert "curl" not in before_nohup
@@ -133,7 +131,7 @@ def test_restart_command_gives_process_a_chance_to_finalize_recording_before_for
     tmp_path: Path,
 ) -> None:
     """真实验证 SIGTERM 优先于 SIGKILL 这条改动本身有意义（Codex review 指出，
-    appmirrord 同款见 tests/test_appmirrord_ensure.py 同名测试）：browserd
+    browserd
     收到 SIGTERM 时会先封盘正在跑的录制再退出（见 browserd/main.go
     recordShutdownHook）——不满足于命令字符串里 SIGTERM 出现在 SIGKILL 之前，
     这里真的起一个会 trap SIGTERM、写一个"已封盘"标记文件再退出的假进程，
@@ -141,7 +139,7 @@ def test_restart_command_gives_process_a_chance_to_finalize_recording_before_for
     SIGKILL 兜底。
     """
     # 用 exec -a 让假进程的 argv[0]/cmdline 首段匹配 fake_binary 路径（同
-    # tests/test_appmirrord_ensure.py 同名测试头注释：shebang 脚本直接 exec
+    # shebang 脚本直接 exec
     # 时 cmdline 是"/bin/sh <脚本路径>"，路径不在开头，`^` 锚定匹配不上）。
     fake_binary = tmp_path / "fake-browserd-graceful"
     fake_binary.write_text(
@@ -232,7 +230,7 @@ def test_restart_command_force_kills_process_that_ignores_sigterm(
 
 
 def test_restart_command_does_not_kill_its_own_invoking_shell(tmp_path: Path) -> None:
-    """appmirrord 同款坑，见 tests/test_appmirrord_ensure.py 的同名测试头注释：
+    """browserd 重启的边界：
     这条 command 字符串整体是当 sh -lc 的参数传下去的，调用者 sh 自己的完整
     命令行里也字面包含了 BROWSERD_CONTAINER_PATH 这个路径，pkill -f 不加锚定
     会连它自己也杀掉。真的起一个模拟旧进程、把生成的命令交给真实 sh -c 执行
@@ -270,7 +268,7 @@ def test_restart_command_does_not_kill_its_own_invoking_shell(tmp_path: Path) ->
 def test_restart_command_reports_failure_when_new_process_never_becomes_healthy(
     tmp_path: Path,
 ) -> None:
-    """appmirrord 同款回归（见 tests/test_appmirrord_ensure.py 同名测试）：
+    """browserd 回归：
     pkill 只发信号，不等旧进程真正退出、让出端口，紧跟着起的新进程可能撞上
     EADDRINUSE 秒退——旧实现的 nohup 后台起是"发射后不管"。真的用假的
     curl/目标二进制跑一遍真实 sh -c，验证新进程一直探测不健康时，这条命令

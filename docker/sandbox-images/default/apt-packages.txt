@@ -109,31 +109,3 @@ gawk
 # ---- Python 地理包构建/运行依赖 ----
 libgeos-dev
 libproj-dev
-
-# ---- appmirrord 通用 GUI 软件镜像(Xvnc + websockify + xdotool) ----
-# 见 docs/specs/260721-generic-gui-app-mirror/；用真实 blade-sandbox 镜像
-# + AFSIM Warlock 实测过全链路(launch/click/screenshot),这些是 appmirrord
-# 本身(不分具体软件)运行所需的系统依赖,不是任何单一软件的专属配置。
-tigervnc-standalone-server
-websockify
-xdotool
-# Qt/X11 桌面应用渲染依赖(libqxcb.so 加载所需,实测 AFSIM Warlock 缺失过)
-libxcb-xinput0
-libxcb-icccm4
-libxcb-image0
-libxcb-keysyms1
-libxcb-render-util0
-libxcb-xinerama0
-libxcb-xkb1
-libxkbcommon-x11-0
-# OpenGL/EGL 渲染依赖(真实 AFSIM Warlock 复测时缺失过：libOpenGL.so.0/libEGL.so.1/
-# libGLESv2.so.2 加载失败，Qt OpenGL 上下文建不起来；x11-utils/mesa-utils 是配套
-# 排障工具，同样是 appmirrord 通用运行依赖，不分具体软件)
-libopengl0
-libegl1
-libegl-mesa0
-libgles2
-libxft2
-libxxf86dga1
-mesa-utils
-x11-utils

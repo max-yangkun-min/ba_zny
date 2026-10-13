@@ -132,7 +132,6 @@ from .routes import (
     app_dev_templates,
     resources,
     sdk_auth,
-    session_app_mirror,
     session_assets,
     session_browser,
     session_port_proxy,
@@ -1134,7 +1133,6 @@ def create_app(
         "allow_headers": ["*"],
         "expose_headers": [
             "Retry-After",
-            "X-Blade-Appmirrord-Recovery",
             "X-Request-ID",
         ],
     }
@@ -1257,7 +1255,6 @@ def create_app(
     app.include_router(authoring_validation.router)
     app.include_router(session_assets.router)
     app.include_router(session_browser.router)
-    app.include_router(session_app_mirror.router)
     # Legacy cluster workers still run Python directly.  The standard runtime
     # nginx routes these paths to Go before reaching this fallback.
     app.include_router(resources.router)

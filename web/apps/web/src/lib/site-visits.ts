@@ -47,7 +47,6 @@ const COUNTED_PAGES: readonly string[] = [
   "/skills",
   "/app-market",
   "/apps",
-  "/app-mirror/:sessionId",
   // 解决方案：列表与新建是产品页；会话页是运行时主页面。
   // `/open-solution*` 与 `/*/replay/new` 是「建会话/建回放后自动跳转」的创建跳板，
   // 落地页已在清单里，这里不再计入（否则同一次访问会算两次）。

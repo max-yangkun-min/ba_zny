@@ -65,7 +65,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        module: [ba, builtin/clis/blade-cli, browserd, appmirrord]
+        module: [ba, builtin/clis/blade-cli, browserd]
     steps:
       - uses: actions/checkout@v4
       - name: Configure private Go dependencies

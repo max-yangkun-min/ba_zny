@@ -111,25 +111,6 @@ RUN GOOS=linux GOARCH="${TARGETARCH}" \
     go build -trimpath -ldflags "-s -w" -o "/out/blade-browserd" .
 
 
-# appmirrord：通用 GUI 应用镜像服务（后端创建沙盒时注入，见
-# host/sandbox/_docker_appmirrord.py）。运行镜像无 Go，缺了这层产物
-# default_appmirrord_binary_path 解析不到 → computer/电脑镜像功能静默失效，
-# 跟上面 browserd 是同一个坑，同一套修法。computer 是沙盒 PATH 里给 agent
-# 直接调用的 CLI，appmirrord 自身是后台常驻服务，两个产物都要出。
-FROM ${GOLANG_IMAGE} AS appmirrord-build
-
-ARG TARGETARCH
-ENV CGO_ENABLED=0
-WORKDIR /app/appmirrord
-COPY appmirrord/go.mod appmirrord/go.sum ./
-RUN go mod download
-COPY appmirrord ./
-RUN GOOS=linux GOARCH="${TARGETARCH}" \
-    go build -trimpath -ldflags "-s -w" -o "/out/blade-appmirrord" . && \
-    GOOS=linux GOARCH="${TARGETARCH}" \
-    go build -trimpath -ldflags "-s -w" -o "/out/computer" ./cmd/computer
-
-
 FROM ${PYTHON_IMAGE} AS python-build
 
 ARG TARGETARCH
@@ -249,9 +230,6 @@ COPY --from=ba-build /out/plugin-hostd /usr/local/bin/plugin-hostd
 # 路径须能被 _docker_helpers 的父目录遍历解析到
 # （/app/browserd/dist、/app/builtin/clis/chrome-cli）。
 COPY --from=browserd-build /out/ /app/browserd/dist/
-# 通用 GUI 应用镜像两件套：appmirrord（镜像服务）+ computer（沙盒 PATH 里的 CLI）。
-# 路径须能被 _docker_helpers 的父目录遍历解析到（/app/appmirrord/dist）。
-COPY --from=appmirrord-build /out/ /app/appmirrord/dist/
 COPY builtin/clis/chrome-cli/chrome /app/builtin/clis/chrome-cli/chrome
 COPY --from=web-build /app/web/apps/web/dist /app/web/apps/web/dist
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
