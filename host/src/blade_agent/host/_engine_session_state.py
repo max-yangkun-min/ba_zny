@@ -866,6 +866,12 @@ class EngineSessionStateMixin:
             await self._payload_log_store.block_session(session_id)
             async def finish_delete() -> bool:
                 nonlocal deleted, retain_payload_block
+                from .sessions.anonymous import anonymous_session_id
+                session = await asyncio.to_thread(self._session_manager.index.get, session_id)
+                if session is not None and anonymous_session_id(session.user_id) == session_id:
+                    # Keep the quota slot until teardown succeeds. This is shielded
+                    # with the database delete under the same Go writer ownership.
+                    await self._delete_anonymous_computer_owned(session.user_id)
                 if group_runtime_state is not None:
                     await asyncio.to_thread(self._purge_deleted_session_files, session_id, group_runtime_state)
                     deleted = True
@@ -963,6 +969,11 @@ class EngineSessionStateMixin:
     def _rollback_session(self, session_id: str) -> None:
         self._cleanup_session_state(session_id)
         self._execution_runtime.drop_session(session_id)
+        from .sessions.anonymous import AnonymousSessionStore
+        if AnonymousSessionStore(self._workspace / ".sessions.db").creator(session_id) is not None:
+            # Failed init can already own a persistent container and ports. Keep
+            # registration until the ordinary owned delete can finish teardown.
+            return
         self._session_manager.delete_session(session_id)
         self._delete_session_runtime_binding(session_id)
 

@@ -151,3 +151,19 @@ The agent calls `library` directly through Bash; it is not a `blade` subcommand.
 Use `runtime="executable"` for a Linux executable such as a Go build. Python
 applications pass `app_context` explicitly to `chat`, or through
 `RunOptions(app_context=...)` for `run`; the SDK does not track Python variables.
+
+### Anonymous sessions
+
+Creating an anonymous session requires an authenticated client. It uses an independent persistent sandbox and does not inherit the creator's files, memory, environment variables or account credentials. The UUID link grants access to that session; keep it private.
+
+```python
+async with BladeAgentClient(base_url, token=user_pat) as account:
+    session = await account.create_session(anonymous=True)
+    print(f"{base_url}/anonymous/{session.id}")
+    async with account.for_anonymous_session(session.id) as visitor:
+        history = await visitor.get_history(session.id)
+```
+
+The anonymous client can access that session and its socket events. It cannot create another session or access account resources. Anonymous sessions currently support sandbox only and are retained without automatic cleanup.
+
+Each account may retain up to 6 anonymous sessions. Creation returns HTTP 409 at the limit. Use the authenticated account client to call `list_anonymous_sessions()` and `delete_anonymous_session(session_id)`. Deletion removes the sandbox, files and history and invalidates the link; visitors cannot manage sessions.

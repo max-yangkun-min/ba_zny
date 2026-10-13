@@ -175,3 +175,22 @@ describe("host command transport", () => {
     const client = new BladeClient({ baseUrl: "https://blade.example.com", fetchImpl })
     await client.fetch("GET", "https://external.example.com/public")
   })
+
+it("匿名客户端只携带会话凭证，不继承账号令牌或尝试刷新登录", async () => {
+  const id = "00112233-4455-4677-8899-aabbccddeeff"
+  const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+    expect(new Headers(init?.headers).get("authorization")).toBe(`Bearer ba-anonymous-${id}`)
+    return Response.json({ detail: "expired" }, { status: 401 })
+  })
+  const commandTransport = vi.fn(async () => ({ ok: true }))
+  const authenticated = new BladeClient({ baseUrl: "https://blade.example.com", token: "creator-pat", socketToken: "creator-socket", fetchImpl, commandTransport })
+  const anonymous = authenticated.forAnonymousSession(id)
+  expect(anonymous.hasToken()).toBe(true)
+  expect(anonymous.token).toBe(`ba-anonymous-${id}`)
+  expect(anonymous.buildAuthedUrl(`/api/sessions/${id}/files/result.txt`)).toContain(`token=ba-anonymous-${id}`)
+  await expect(anonymous.sessions.getSession(id)).rejects.toThrow()
+  expect(fetchImpl).toHaveBeenCalledTimes(1)
+  expect(authenticated.token).toBe("creator-pat")
+  await anonymous.requestCommand("chat:send", { session_id: id, message: "hello" }, 10)
+  expect(commandTransport).toHaveBeenCalledWith("chat:send", { session_id: id, message: "hello" }, expect.any(Function), { anonymousSessionId: id })
+})

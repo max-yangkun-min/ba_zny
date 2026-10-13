@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
+	"github.com/blade-hq/blade-agent/ba/internal/sessioncap"
 )
 
 // The Python SessionManager uses this exact replacement rule for its local
@@ -144,7 +145,7 @@ func (r *sessionVersionPathResolver) Resolve(ctx context.Context, sessionID stri
 		return "", err
 	}
 	userHome := filepath.Join(r.workspace, "users", localUserHomeName(osID))
-	if r.osBaseURL != nil {
+	if r.osBaseURL != nil && sessioncap.SessionID(ownerID) == "" {
 		userHome = filepath.Join(r.userFilesRoot, osID)
 	}
 	return filepath.Join(userHome, ".blade", "runtime", sessionID, "version"), nil
@@ -163,7 +164,7 @@ func (r *sessionVersionPathResolver) ResolveUserID(ctx context.Context, ownerID 
 	if ownerID == "" {
 		return "", errors.New("session owner is empty")
 	}
-	if r.osBaseURL == nil {
+	if r.osBaseURL == nil || sessioncap.SessionID(ownerID) != "" {
 		return ownerID, nil
 	}
 	if osID, ok := r.cachedOSUserID(ownerID); ok {

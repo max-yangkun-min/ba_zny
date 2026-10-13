@@ -24,6 +24,7 @@ import { getSolutionSessionRoute } from "./components/session/session-list-utils
 import { SettingsDialogHost } from "./components/settings/SettingsDialogHost"
 import {
   adminPageRoute,
+  anonymousSessionPageRoute,
   agentBoardProjectPageRoute,
   agentCliPageRoute,
   appDevPageRoute,
@@ -125,7 +126,7 @@ const MAIN_PAGE_ROUTES = [
 ]
 
 // 过渡宿主和意图预热共用的完整表：两层路由都在这一份里，宿主按 pathname 决定要等哪些模块。
-const PAGE_ROUTES = [...SHELL_PAGE_ROUTES, ...MAIN_PAGE_ROUTES]
+const PAGE_ROUTES = [anonymousSessionPageRoute, ...SHELL_PAGE_ROUTES, ...MAIN_PAGE_ROUTES]
 export function App() {
   // 公开配置轮询的唯一入口：定时器是 per-observer 的，只能挂在全站唯一挂载一次的根上。
   usePublicConfigAutoRefresh()
@@ -146,7 +147,7 @@ export function App() {
   // 深链 /admin 会在登录页出现前把 AdminPage 和它背后的 recharts 拉下来。外层路由
   // 与登录状态无关（/plan-dev、/chat-dev、elite-design 未登录也能直接进），照常等。
   const gateMainRoutes = Boolean(user) && !isEmbed
-  const routeLoaders = gateMainRoutes ? PAGE_ROUTES : SHELL_PAGE_ROUTES
+  const routeLoaders = gateMainRoutes ? PAGE_ROUTES : [anonymousSessionPageRoute, ...SHELL_PAGE_ROUTES]
 
   // 全站访问统计的唯一入口：首屏加载与客户端导航共用；不等登录 bootstrap，
   // 分享页、登录页这类入口也必须计入。
@@ -169,6 +170,7 @@ export function App() {
           <RouteTransition loaders={routeLoaders}>
             <Switch>
               <Route path="/share/:token" component={ShareRoute} />
+              {routeElements([anonymousSessionPageRoute])}
               {routeElements(SHELL_PAGE_ROUTES)}
               <Route>{() => <MainApp />}</Route>
             </Switch>

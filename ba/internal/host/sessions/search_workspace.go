@@ -9,6 +9,7 @@ package sessions
 import (
 	"context"
 	"errors"
+	"github.com/blade-hq/blade-agent/ba/internal/sessioncap"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,7 +45,7 @@ func ResolveSessionOwner(ctx context.Context, session Session, resolver UserIDRe
 		return session, nil
 	}
 	ownerID := strings.TrimSpace(*session.UserID)
-	if ownerID == "" {
+	if ownerID == "" || sessioncap.SessionID(ownerID) != "" {
 		return session, nil
 	}
 	resolved, err := resolver(ctx, ownerID)
@@ -124,6 +125,9 @@ func ResolveSessionWorkspaceWithResolver(
 	resolver UserIDResolver,
 	productionOnly bool,
 ) (string, bool, error) {
+	if session.UserID != nil && sessioncap.SessionID(*session.UserID) != "" {
+		productionOnly = false
+	}
 	needsUserHome := session.WorkspacePath == nil || sessionWorkspaceUsesUserHome(session.WorkspacePath)
 	resolved := session
 	if needsUserHome && resolver != nil {
@@ -165,6 +169,13 @@ func ResolveSessionUserHomeWithResolver(
 	resolver UserIDResolver,
 	productionOnly bool,
 ) (string, bool, error) {
+	if session.UserID != nil && sessioncap.SessionID(*session.UserID) != "" {
+		path := filepath.Join(workspace, searchLocalUsersDirectory, *session.UserID)
+		if info, err := os.Lstat(path); err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
+			return path, true, nil
+		}
+		return "", false, ErrResolvedUserHomeMissing
+	}
 	if productionOnly && resolver == nil {
 		return "", false, errors.New("production session owner resolver is unavailable")
 	}

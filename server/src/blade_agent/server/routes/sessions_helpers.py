@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from blade_agent.host.sessions.access import is_owner_or_shared, is_session_owner
+from blade_agent.host.sessions.anonymous import anonymous_session_id
 from blade_agent.host.sessions import SessionInfo, SessionStatus
 from blade_agent.host.solutions import Solution, solution_ref_to_dict
 from blade_agent.server.deps import (
@@ -160,7 +161,9 @@ def _session_to_dict(
     d["agent_runtime_id"] = runtime_binding.agent_runtime_id if runtime_binding else None
     # session_env 可能含 API token 等凭证，仅在明确需要的 detail/update 响应中返回，
     # 不进入 list/search 等汇总响应，避免凭证被批量序列化和缓存。
-    if include_env and is_owner:
+    if anonymous_session_id(session.user_id):
+        d["anonymous"] = True
+    if include_env and is_owner and not anonymous_session_id(session.user_id):
         d["env"] = dict(getattr(session, "session_env", {}) or {})
     if viewer_user_id is not None:
         d["viewer_role"] = "owner" if is_owner else "viewer"

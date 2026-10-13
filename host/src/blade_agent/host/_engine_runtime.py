@@ -135,6 +135,10 @@ def _resolve_user_home_host_path(session: Any | None) -> Path | None:
     if session is None or not getattr(session, "user_id", None):
         return None
 
+    from .sessions.anonymous import anonymous_session_id
+
+    if anonymous_session_id(session.user_id):
+        return None
     base_url = optional_service_url("os") or ""
     if not base_url:
         return None
@@ -168,9 +172,10 @@ def _resolve_user_home_host_path(session: Any | None) -> Path | None:
 
 class EngineRuntimeMixin:
     def set_sandbox_port_resolver(
-        self, resolver: Callable[[str], Sequence[Any]]
+        self, resolver: Callable[[str], Sequence[Any]], *, releaser: Callable[[str], int] | None = None
     ) -> None:
         self._sandbox_port_resolver = resolver
+        self._sandbox_port_releaser = releaser
 
     def _sandbox_port_bindings_resolver(
         self, user_id: str
@@ -516,10 +521,16 @@ class EngineRuntimeMixin:
                 f"Gateway 模式下会话 {session_id} 的账号没有可用访问令牌，"
                 "请先在设置页面生成访问令牌后重试"
             )
+        from .sessions.anonymous import AnonymousSessionStore, anonymous_session_id
+
+        user_id = self._resolve_session_user_id(session_id)
+        anonymous_id = anonymous_session_id(user_id)
+        if anonymous_id:
+            user_id = AnonymousSessionStore(self._workspace / ".sessions.db").creator(anonymous_id)
         return SessionScopedLLMClient(
             image_llm,
             api_key,
-            user_id=self._resolve_session_user_id(session_id),
+            user_id=user_id,
         )
 
     def _resolve_user_home_host_path(self, session: Any | None) -> Path | None:

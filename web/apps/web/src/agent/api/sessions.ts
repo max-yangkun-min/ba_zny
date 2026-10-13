@@ -213,3 +213,11 @@ export function stopConsoleSession(sessionId: string): Promise<{ status: string 
 export function resumeConsoleSession(sessionId: string): Promise<{ status: string; source?: string }> {
   return apiFetch<{ status: string; source?: string }>(`/api/sessions/${encodeURIComponent(sessionId)}/resume`, { method: "POST" })
 }
+
+export function listAnonymousSessions() {
+  return getClient().sessions.listAnonymousSessions()
+}
+
+export function deleteAnonymousSession(sessionId: string) {
+  return getClient().sessions.deleteAnonymousSession(sessionId)
+}

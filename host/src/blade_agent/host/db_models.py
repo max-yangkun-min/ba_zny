@@ -67,6 +67,14 @@ class SessionRow(Base):
     )
 
 
+class AnonymousSessionRow(Base):
+    """Explicit link-access registration; creator credentials stay server-side."""
+
+    __tablename__ = "anonymous_sessions"
+    session_id = sa.Column(sa.Text, sa.ForeignKey("sessions.id", ondelete="CASCADE"), primary_key=True)
+    created_by = sa.Column(sa.Text, nullable=False, index=True)
+
+
 class ChatGroupRow(Base):
     """Shared topics; user_id records the creator, never authorization."""
 

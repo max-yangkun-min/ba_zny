@@ -76,6 +76,7 @@ class BladeAgentClient:
             token=self._token,
             reconnect_grace_seconds=reconnect_grace_seconds,
         )
+        self._reconnect_grace_seconds = self._socket._reconnect_grace_seconds
         self.headless = HeadlessRunner(self)
 
     async def __aenter__(self) -> BladeAgentClient:
@@ -199,6 +200,18 @@ class BladeAgentClient:
             raise TypeError(f"unexpected ensure solution response: {type(payload).__name__}")
         return payload
 
+    def for_anonymous_session(self, session_id: str) -> "BladeAgentClient":
+        """Link-scoped client. Creating anonymous sessions still requires account auth."""
+        from uuid import UUID
+
+        parsed = UUID(session_id)
+        if parsed.version != 4 or str(parsed) != session_id:
+            raise ValueError("anonymous session id must be a UUID v4")
+        return type(self)(
+            self._base_url, token=f"ba-anonymous-{session_id}", timeout=self._timeout,
+            reconnect_grace_seconds=self._reconnect_grace_seconds,
+        )
+
     async def create_session(
         self,
         intent: str = "",
@@ -218,6 +231,9 @@ class BladeAgentClient:
         if not isinstance(session_id, str) or not session_id:
             return Session.from_payload(response)
         try:
+            if body.get("anonymous"):
+                async with self.for_anonymous_session(session_id) as anonymous:
+                    return await anonymous.get_session(session_id)
             return await self.get_session(session_id)
         except Exception:
             fallback = dict(response)
@@ -258,6 +274,12 @@ class BladeAgentClient:
         if profile.env:
             return await self.set_session_env(session.id, profile.env)
         return session
+
+    async def list_anonymous_sessions(self) -> list[dict[str, Any]]:
+        return await self._rest.get_json("/api/anonymous-sessions")
+
+    async def delete_anonymous_session(self, session_id: str) -> dict[str, Any]:
+        return await self._rest.delete_json(f"/api/anonymous-sessions/{session_id}")
 
     async def delete_session(
         self, session_id: str, *, delete_workspace: bool = False

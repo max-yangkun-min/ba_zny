@@ -742,7 +742,10 @@ def register_handlers(sio: BusinessSocket) -> None:
         engine.remember_git_user_name(user_id, identity.get("name"))
         # 透传给下游 Skill Registry 的令牌必须 user-scoped：优先取本地 key；若当前
         # 连接令牌可被 blade-oauth 接受，则用它现签一枚用户级 v3 PAT。
-        registry_token = await asyncio.to_thread(
+        from blade_agent.host.sessions.anonymous import anonymous_session_id
+
+        anonymous_id = anonymous_session_id(user_id)
+        registry_token = None if anonymous_id else await asyncio.to_thread(
             get_registry_pat_for_user, user_id, bearer_token=token
         )
         if registry_token is None and token.startswith(API_KEY_V3_PREFIX):
@@ -757,7 +760,7 @@ def register_handlers(sio: BusinessSocket) -> None:
                 "access_host": access_host,
                 # 存连接令牌，供长连 socket 上的状态变更事件复查 license
                 # （证书中途过期时，缓存到期后即拦，不必等 socket 重连）。
-                "auth_token": token,
+                "auth_token": None if anonymous_id else token,
                 "connected_at_monotonic": started,
             },
         )

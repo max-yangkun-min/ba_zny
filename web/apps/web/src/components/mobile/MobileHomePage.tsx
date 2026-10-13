@@ -1,6 +1,7 @@
 import { useSessionStore } from "@/agent"
 import { useAgentAppearance } from "@/agent/api/public-config"
 import { useEffect, useState } from "react"
+import { CreateAnonymousSessionButton } from "../home/CreateAnonymousSessionButton"
 import { GreetingHeader } from "../home/GreetingHeader"
 import { HomeInput } from "../home/HomeInput"
 import { PendingConnectorConfigHost } from "../home/PendingConnectorConfigHost"
@@ -26,6 +27,7 @@ export function MobileHomePage({ lite = false }: { lite?: boolean }) {
       {/* [&_h1]:text-[22px]：缩小桌面版 GreetingHeader 的 30px 标题以适配窄屏 */}
       <div className="flex min-h-0 flex-1 flex-col justify-center gap-5 overflow-y-auto px-4 py-6 [&_h1]:text-[22px]">
         <GreetingHeader />
+        <CreateAnonymousSessionButton />
         {!lite ? (
           <MobileScenarioCards
             onSelectPrompt={(prompt) => {

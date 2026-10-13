@@ -216,7 +216,13 @@ async def _reap_containers(
     reaped = 0
     skipped = 0
 
+    from ..sessions.anonymous import anonymous_session_id
+
     for container in containers:
+        # Anonymous sandboxes remain retained until a cleanup policy is agreed.
+        if anonymous_session_id(container.labels.get(LABEL_USER_ID)):
+            skipped += 1
+            continue
         if container.labels.get(LABEL_DEPLOY) == "true":
             skipped += 1
             continue

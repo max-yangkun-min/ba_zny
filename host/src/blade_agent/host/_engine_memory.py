@@ -127,7 +127,7 @@ class EngineMemoryMixin:
             biz_role_id = pending.get("biz_role_id")
             biz_role_owner = build_biz_role_owner(solution_id, biz_role_id)
             manager = MemoryManagerAgent(
-                llm=self._get_session_llm(session_id),
+                llm=await asyncio.to_thread(self._get_session_llm, session_id),
                 service=self._memory_service,
                 store=self._memory_store,
                 config=LLMRequestConfig(
@@ -153,7 +153,7 @@ class EngineMemoryMixin:
             memories = await extract_memories(
                 self._profile,
                 pending["messages"],
-                llm_client=self._get_session_llm(session_id),
+                llm_client=await asyncio.to_thread(self._get_session_llm, session_id),
                 trace_context=pending.get("trace_context"),
             )
         except Exception:
@@ -179,7 +179,7 @@ class EngineMemoryMixin:
                         self._profile,
                         new_batch,
                         candidates,
-                        llm_client=self._get_session_llm(session_id),
+                        llm_client=await asyncio.to_thread(self._get_session_llm, session_id),
                         trace_context=pending.get("trace_context"),
                     )
                 except Exception:

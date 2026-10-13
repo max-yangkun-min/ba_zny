@@ -384,6 +384,13 @@ def _make_session_api_key_resolver(engine: Engine):
         user_id = engine._resolve_session_user_id(session_id)
         if not user_id:
             return None
+        from blade_agent.host.sessions.anonymous import AnonymousSessionStore, anonymous_session_id
+
+        anonymous_id = anonymous_session_id(user_id)
+        if anonymous_id:
+            user_id = AnonymousSessionStore(engine._workspace / ".sessions.db").creator(anonymous_id)
+            if not user_id:
+                return None
         return _get_or_refresh_token(user_id, store=_api_key_store, bearer_token=None)
 
     return resolve
@@ -726,7 +733,8 @@ def init_deps(
     _scheduler = SchedulerService(store=_scheduled_task_store, engine=engine)
     _sandbox_port_pool = SandboxPortPool(workspace / ".sessions.db")
     engine.set_sandbox_port_resolver(
-        lambda user_id: get_sandbox_port_pool().ensure_user_block(user_id, renew=True)
+        lambda user_id: get_sandbox_port_pool().ensure_user_block(user_id, renew=True),
+        releaser=lambda user_id: get_sandbox_port_pool().release_user_block(user_id),
     )
     _analytics_store = AnalyticsStore(workspace / ".sessions.db")
     operations_store = OperationsAnalyticsStore(workspace / ".sessions.db")
@@ -893,6 +901,8 @@ def _get_effective_model_catalog(
         get_startup_model_config()
     )
     user_auth: tuple[str, dict[str, str]] | None = None
+    if user_id:
+        user_id = model_user_id(user_id)
     if user_id:
         pat = get_user_model_pat(user_id) or ""
         if pat:
@@ -1090,7 +1100,20 @@ def get_api_key_last_used_buffer() -> LastUsedBuffer:
     return _api_key_last_used_buffer
 
 
+def model_user_id(user_id: str) -> str:
+    from blade_agent.host.sessions.anonymous import AnonymousSessionStore, anonymous_session_id
+
+    anonymous_id = anonymous_session_id(user_id)
+    if anonymous_id:
+        creator = AnonymousSessionStore(get_engine()._workspace / ".sessions.db").creator(anonymous_id)
+        if not creator:
+            raise ValueError("匿名会话不存在")
+        return creator
+    return user_id
+
+
 def get_user_model_pat(user_id: str) -> str | None:
+    user_id = model_user_id(user_id)
     synced = _pat_synced_tokens.get(user_id)
     if synced:
         return synced
@@ -1191,7 +1214,10 @@ def compose_blade_cli_env(
     store = _api_key_store
     # 沙盒内 blade CLI 回调本服务需要 token：优先用历史本地 key；如果调用方传入
     # 当前请求 bearer，则向 blade-oauth 现签一枚用户级 PAT。
-    token = _get_or_refresh_token(user_id, store=store, bearer_token=bearer_token)
+    from blade_agent.host.sessions.anonymous import anonymous_session_id, session_token
+
+    anonymous_id = anonymous_session_id(user_id)
+    token = session_token(anonymous_id) if anonymous_id else _get_or_refresh_token(user_id, store=store, bearer_token=bearer_token)
     if token:
         env["BLADE_API_TOKEN"] = token
     else:

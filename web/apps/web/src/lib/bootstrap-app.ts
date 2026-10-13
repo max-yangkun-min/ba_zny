@@ -17,7 +17,7 @@ import { useSyncExternalStore } from "react"
  */
 
 /** 分享页不依赖身份，原实现就跳过 hydrate；这里保持入口差异，只放行连接门控。 */
-const isShareEntry = location.pathname.startsWith("/share/")
+const isShareEntry = location.pathname.startsWith("/share/") || location.pathname.startsWith("/anonymous/")
 
 let ready = false
 let started = false

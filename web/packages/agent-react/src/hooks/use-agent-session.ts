@@ -87,7 +87,12 @@ export function useAgentSession(
       const idPromise = targetId
         ? Promise.resolve(targetId)
         : // biome-ignore lint/suspicious/noAssignInExpressions: ??= 挂 ref 是 StrictMode 下"只创建一次"的关键
-          (createdIdPromiseRef.current ??= client.sessions
+          (createdIdPromiseRef.current ??= (createOptionsRef.current?.anonymous
+            ? client.sessions.createSessionWithRequest(createOptionsRef.current).then(({ session_id }) => {
+                onCreatedRef.current?.(session_id)
+                return session_id
+              })
+            : client.sessions
             .create(createOptionsRef.current ?? {})
             .then((created) => {
               // create() 的实例引用立即归还，由下面的 connect() 统一取，避免多挂一份计数
@@ -95,11 +100,11 @@ export function useAgentSession(
               created.dispose()
               onCreatedRef.current?.(id)
               return id
-            }))
+            })))
 
       idPromise
         .then((id) =>
-          client.hub.connect(id, {
+          (createOptionsRef.current?.anonymous ? client.forAnonymousSession(id) : client).hub.connect(id, {
             setup: (next) => {
               pendingCleanup = onConnectedRef.current?.(next) ?? null
             },

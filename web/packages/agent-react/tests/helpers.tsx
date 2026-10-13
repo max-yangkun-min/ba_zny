@@ -53,6 +53,7 @@ export function makeFakeClient(options: FakeClientOptions = {}): BladeClient {
     putResultFeedback,
   } = options
   const fake = {
+    options: { baseUrl: "https://blade.example.com" },
     hasToken: () => hasToken,
     login: login ?? (async () => ({ token: "test-token" })),
     buildAuthedUrl:

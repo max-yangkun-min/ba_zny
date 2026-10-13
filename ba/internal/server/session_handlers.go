@@ -27,6 +27,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
 	"github.com/blade-hq/blade-agent/ba/internal/diag"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
+	"github.com/blade-hq/blade-agent/ba/internal/sessioncap"
 	"gopkg.in/yaml.v3"
 )
 
@@ -604,6 +605,9 @@ func (h *SessionHandler) sessionPayload(ctx context.Context, session sessions.Se
 		"agent_runtime_id": agentRuntimeID,
 		"viewer_role":      map[bool]string{true: "owner", false: "viewer"}[isOwner],
 	}
+	if session.UserID != nil && sessioncap.SessionID(*session.UserID) != "" {
+		payload["anonymous"] = true
+	}
 	if payload["disable_tools"] == nil {
 		payload["disable_tools"] = []string{}
 	}
@@ -625,7 +629,7 @@ func (h *SessionHandler) sessionPayload(ctx context.Context, session sessions.Se
 			payload["ports"] = items
 		}
 	}
-	if includeEnv && isOwner {
+	if includeEnv && isOwner && !(session.UserID != nil && sessioncap.SessionID(*session.UserID) != "") {
 		payload["env"] = rawJSONValue(session.SessionEnv)
 		if payload["env"] == nil {
 			payload["env"] = map[string]any{}

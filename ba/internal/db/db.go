@@ -19,7 +19,7 @@ var errSQLiteSchemaMissing = errors.New("sqlite schema is missing")
 
 // RequiredRevision must equal the head in server/alembic/versions; the test
 // TestRequiredRevisionMatchesAlembicHead keeps this value in sync.
-const RequiredRevision = "a13d46b802f1"
+const RequiredRevision = "a6b7c8d9e013"
 
 // One gateway pool shares PG's 60 connections with Python's 2+1 per worker
 // (including the daemon) and other services. At 8 HTTP workers, 20+9*3=47

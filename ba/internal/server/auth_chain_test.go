@@ -513,3 +513,34 @@ cookie:
 		t.Fatal("an unconfigured mock identity was accepted")
 	}
 }
+
+func TestAnonymousCapabilitySkipsAccountVerificationButKeepsLicense(t *testing.T) {
+	verifier := &fakeVerifier{claims: claimsFor("account")}
+	licenses := &fakeLicense{}
+	chain, store := newTestChain(t, verifier, licenses)
+	id := "00112233-4455-4677-8899-aabbccddeeff"
+	owner := "anonymous-" + id
+	if _, err := store.DB.Exec(`CREATE TABLE sessions(id TEXT PRIMARY KEY,user_id TEXT); CREATE TABLE anonymous_sessions(session_id TEXT PRIMARY KEY,created_by TEXT); INSERT INTO sessions VALUES(?,?); INSERT INTO anonymous_sessions VALUES(?,'creator')`, id, owner, id); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("GET", "/api/sessions/"+id+"/messages", nil)
+	req.Header.Set("Authorization", "Bearer ba-anonymous-"+id)
+	got, err := chain.ResolveUserID(context.Background(), req, false)
+	if err != nil || got != owner {
+		t.Fatalf("got=%s err=%v", got, err)
+	}
+	if verifier.calls.Load() != 0 || licenses.calls.Load() != 1 {
+		t.Fatal("wrong authentication/license path")
+	}
+	req = httptest.NewRequest("POST", "/api/sessions", nil)
+	req.Header.Set("Authorization", "Bearer ba-anonymous-"+id)
+	if _, err := chain.ResolveUserID(context.Background(), req, false); err == nil {
+		t.Fatal("capability created a session")
+	}
+	licenses.err = errors.New("license expired")
+	req = httptest.NewRequest("GET", "/api/sessions/"+id, nil)
+	req.Header.Set("Authorization", "Bearer ba-anonymous-"+id)
+	if _, err := chain.ResolveUserID(context.Background(), req, false); err == nil {
+		t.Fatal("license bypassed")
+	}
+}

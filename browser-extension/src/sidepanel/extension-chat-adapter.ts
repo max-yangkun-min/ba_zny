@@ -283,7 +283,10 @@ export async function nameTaskGroup(title: string): Promise<void> {
   await sendToBackground({ type: "browser:nameTaskGroup", ...await getCurrentPageContext(), title })
 }
 
-export async function sendBrowserCommand(event: string, payload: Record<string, unknown>, send: () => Promise<Record<string, unknown>>): Promise<Record<string, unknown>> {
+export async function sendBrowserCommand(event: string, payload: Record<string, unknown>, send: () => Promise<Record<string, unknown>>, scope?: { anonymousSessionId: string }): Promise<Record<string, unknown>> {
+  // The background channel belongs to the logged-in browser account. Anonymous
+  // sessions keep their own credentials and do not borrow its browser context.
+  if (scope?.anonymousSessionId) return send()
   if (event === "chat:queue:list" || event === "chat:queue:request") return send()
   if (event !== "chat:send" && event !== "chat:append" && !event.startsWith("chat:queue:")) return send()
   const response = await sendToBackground<{ ack: Record<string, unknown> }>({

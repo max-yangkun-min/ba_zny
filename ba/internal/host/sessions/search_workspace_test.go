@@ -255,3 +255,28 @@ func TestResolveSessionWorkspaceRejectsAmbiguousProductionDiscovery(t *testing.T
 		t.Fatalf("ambiguous production home accepted: %q ok=%v", resolved, ok)
 	}
 }
+
+func TestAnonymousWorkspaceRemainsLocalWithBladeOSConfigured(t *testing.T) {
+	root := t.TempDir()
+	id := "00112233-4455-4677-8899-aabbccddeeff"
+	owner := "anonymous-" + id
+	home := filepath.Join(root, "users", owner)
+	path := filepath.Join(home, "智能助手工作空间", id)
+	if err := os.MkdirAll(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	runtime := "/root/智能助手工作空间/" + id
+	row := Session{ID: id, UserID: &owner, WorkspacePath: &runtime}
+	resolver := func(context.Context, string) (string, error) {
+		t.Fatal("anonymous identity sent to Blade OS")
+		return "", nil
+	}
+	got, ok, err := ResolveSessionWorkspaceWithResolver(context.Background(), root, row, resolver, true)
+	if err != nil || !ok || got != path {
+		t.Fatalf("got=%s ok=%v err=%v", got, ok, err)
+	}
+	got, ok, err = ResolveSessionUserHomeWithResolver(context.Background(), root, row, resolver, true)
+	if err != nil || !ok || got != home {
+		t.Fatalf("home=%s ok=%v err=%v", got, ok, err)
+	}
+}

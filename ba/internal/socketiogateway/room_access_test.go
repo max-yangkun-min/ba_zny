@@ -71,3 +71,25 @@ func TestCommittedRevocationBlocksStaleRoomAndLaterJoin(t *testing.T) {
 		t.Fatalf("revoked viewer received %s", frame)
 	}
 }
+
+func TestAnonymousEventScopeIncludesEveryBatchItem(t *testing.T) {
+	id := "00112233-4455-4677-8899-aabbccddeeff"
+	payload := func(id string) map[string]any { return map[string]any{"session_id": id} }
+	if !anonymousEventAllowed("chat:send", []any{payload(id)}, id) {
+		t.Fatal("own chat denied")
+	}
+	if anonymousEventAllowed("chat:send", []any{payload("other")}, id) {
+		t.Fatal("foreign chat allowed")
+	}
+	if anonymousEventAllowed("room:subscribe", []any{payload(id)}, id) {
+		t.Fatal("account room allowed")
+	}
+	args := []any{map[string]any{"sessions": []any{payload(id), payload("other")}}}
+	if anonymousEventAllowed("session:subscribe_batch", args, id) {
+		t.Fatal("mixed batch allowed")
+	}
+	args = []any{map[string]any{"sessions": []any{payload(id)}}}
+	if !anonymousEventAllowed("session:subscribe_batch", args, id) {
+		t.Fatal("own batch denied")
+	}
+}

@@ -19,6 +19,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
 	"github.com/blade-hq/blade-agent/ba/internal/runnerstream"
+	"github.com/blade-hq/blade-agent/ba/internal/sessioncap"
 	"github.com/redis/go-redis/v9"
 	"github.com/zishang520/socket.io/parsers/engine/v3/packet"
 	"github.com/zishang520/socket.io/servers/socket/v3"
@@ -298,6 +299,12 @@ func (g *Gateway) connection(a ...any) {
 			}
 			if g.stopping.Load() {
 				reply(nil, errors.New("stopping"))
+				return
+			}
+			if id := sessioncap.SessionID(p.user); id != "" && !anonymousEventAllowed(event, args, id) {
+				if ack != nil {
+					ack([]any{map[string]any{"ok": false, "status": "error", "code": "access_denied", "message": "会话链接只允许访问对应的匿名会话"}}, nil)
+				}
 				return
 			}
 			stage = "admission"

@@ -789,6 +789,35 @@ Solution 的 `skill_tools_enabled`、是否为 `solution-app`、是否采用 `ni
 
 分组会话复用现有 validate_group_session 约束，只允许通用助手；切换到业务 Solution 返回 422，普通运行设置可升级，分组绑定保留。
 
+
+### 匿名会话
+
+创建匿名会话需要已认证的客户端。每个匿名会话使用独立持久沙盒，不继承创建者的文件、记忆、个人环境变量或登录凭据。UUID 链接授予该会话的查看、聊天及文件访问权限，请妥善保管。当前不自动回收。
+
+```ts
+const account = new BladeClient({ baseUrl, token: userPat })
+const { session_id } = await account.sessions.createSessionWithRequest({ anonymous: true })
+const link = `${baseUrl}/anonymous/${session_id}`
+
+// 访客只有 UUID 即可连接，不需要账号令牌。
+const visitor = account.forAnonymousSession(session_id)
+const session = await visitor.sessions.connect(session_id)
+await session.send("你好")
+// 用完后释放；匿名客户端在最后一个会话引用释放时断开连接。
+session.dispose()
+```
+
+也可以使用 `new BladeClient({ baseUrl, anonymousSessionId: session_id })`，并把它交给 `BladeProvider` / `ChatView`。`account.sessions.create({ anonymous: true })` 会自动返回已连接的匿名 `AgentSession`；`ChatView createOptions={{ anonymous: true }}` 同样先认证创建，再使用会话凭证连接。账号客户端与匿名客户端分别持有连接，匿名客户端不能创建会话或访问用户级资源。匿名会话只支持 sandbox，不能绑定已有聊天分组、父会话或启用个人记忆。
+
+每个账号最多保留 6 个匿名会话；超过时创建返回 409。使用已认证账号客户端管理和删除旧会话：
+
+```ts
+const retained = await account.sessions.listAnonymousSessions()
+await account.sessions.deleteAnonymousSession(retained[0].id)
+```
+
+删除会永久移除该会话的沙盒、文件与历史，原链接失效。会话凭证不能调用管理接口。
+
 ## 后端应用工具连接
 
 `client.connectToolProvider({ providerId, capability, tools })` 返回 `ToolProvider`。仅用于 Node 后端；BA 用户 token 由 BladeClient 提供。`await provider.ready()` 等待已鉴权注册，再将 `provider.url` 和 capability 配入会话 `mcp_sources`。providerId 与 capability 由应用持久化，重连复用。
@@ -798,6 +827,7 @@ Solution 的 `skill_tools_enabled`、是否为 `solution-app`、是否采用 `ni
 工具包含 `name`、`description`、`inputSchema` 与异步 `handler(arguments, { sessionId, signal })`；结果为 `content`、可选 `structuredContent` 与 `isError`。sessionId 来自 BA 已授权调用，应用还应校验它对应自身业务会话。AbortSignal 表示取消请求，不保证业务回滚。连接恢复不重放调用；业务动作应使用应用自己的幂等 ID。`provider.dispose()` 关闭连接。SDK 退出登录/更换后端也会关闭来源。
 
 连接使用 `/api/app-tools/connect`，HTTP 后端对应 ws，HTTPS 对应 wss；不要求应用暴露回调地址。需要支持此入口的 BA，未加入 SDK/Server 版本校验。
+
 ### 可恢复的文本发送
 
 应用需要在回执丢失或进程重启后确认输入时，使用 SDK 准备请求，并在联网前保存：
@@ -815,3 +845,7 @@ const delivery = await session.getDelivery(request.requestId)
 此接口复用后端等待队列：空闲时自动开始，运行中等待，暂停时保留。可靠请求不能编辑或作为立即补充，但可以取消、重排和继续。支持普通文本、模式、模型、思考与推理强度；AskUser 作答、多模态、whatif 和 replay 继续使用 `send()`。需要支持 `prepared_options` 及 `chat:queue:request` 的 BA；旧服务的普通队列确认不算可靠请求回执。
 
 公开类型：`PreparedSend` 是可持久化的请求快照，`PreparedSendOptions` 是普通输入的执行参数，`DeliveryReceipt` 是接受或查询结果。
+
+匿名客户端不能读取 owner-only `configuration`，详情不返回 `env`。持链接者可以在共享沙盒执行代码，因此显式提供的环境变量会对该会话参与者可见；不要用它保存创建者的私人凭据。第一版不支持匿名 `app-dev`（软件工厂），也不提供同源 HTML 应用展示；文件可以下载查看。
+
+匿名子客户端保留 `commandTransport`，并为匿名命令额外提供第四个可选参数 `{ anonymousSessionId }`。中间件应使用本次调用的 `send()` 保持匿名凭证，或按该范围使用专属通道；不能把命令转发到另一个账号连接。普通命令仍提供原来的三个参数。

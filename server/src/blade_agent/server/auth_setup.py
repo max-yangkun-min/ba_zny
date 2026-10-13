@@ -647,6 +647,12 @@ async def authenticate_request(
     ``request.state.api_key_user``，则直接构造 ``AuthenticatedUser`` 返回，
     跳过 SDK 解析（API key 优先于 cookie，符合 spec 需求 5.3）。
     """
+    if not ignore_bearer_header:
+        from .anonymous_sessions import authenticate_anonymous_request
+
+        anonymous = await authenticate_anonymous_request(request, allow_query_token=allow_query_token)
+        if anonymous is not None:
+            return anonymous
     api_key_user: User | None = getattr(request.state, "api_key_user", None)
     # api key 同样来自 Authorization 头，ignore_bearer_header 一并盖住它。
     if api_key_user is not None and not ignore_bearer_header:

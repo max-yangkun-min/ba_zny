@@ -202,3 +202,31 @@ func (g *Gateway) beginBatch(ctx context.Context, sid string, p *peer, args []an
 func (g *Gateway) QuerySession(ctx context.Context, id string, query func(runnerstream.Source) (any, bool, error)) (any, error) {
 	return g.runner.Query(ctx, id, query)
 }
+
+// Anonymous transports cannot join account/project rooms or mix link identities.
+func anonymousEventAllowed(event string, args []any, id string) bool {
+	if event == "session:subscribe_batch" {
+		if len(args) == 0 {
+			return false
+		}
+		payload, ok := args[0].(map[string]any)
+		if !ok {
+			return false
+		}
+		items, ok := payload["sessions"].([]any)
+		if !ok || len(items) > 200 {
+			return false
+		}
+		for _, item := range items {
+			data, ok := item.(map[string]any)
+			if !ok || data["session_id"] != id {
+				return false
+			}
+		}
+		return true
+	}
+	if !(strings.HasPrefix(event, "chat:") || event == "session:subscribe" || event == "session:unsubscribe") {
+		return false
+	}
+	return sessionID(event, args) == id
+}

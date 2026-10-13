@@ -5,6 +5,17 @@ import { AgentSession, type SessionRuntime } from "../../web/packages/agent-clie
 import { sendBrowserCommand } from "../src/sidepanel/extension-chat-adapter"
 
 describe("side-panel standard SDK send mapping", () => {
+  it("keeps anonymous sends on their own scoped socket", async () => {
+    let sends = 0
+    const id = "00112233-4455-4677-8899-aabbccddeeff"
+    const ack = await sendBrowserCommand("chat:send", { session_id: id, message: "hello" }, async () => {
+      sends += 1
+      return { ok: true }
+    }, { anonymousSessionId: id })
+    expect(sends).toBe(1)
+    expect(ack).toEqual({ ok: true })
+  })
+
   it("uses the same complete payload for initial and subsequent messages", async () => {
     const commands: Record<string, unknown>[] = []
     const firstSendOrder: string[] = []

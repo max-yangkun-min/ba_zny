@@ -7,7 +7,7 @@ import type { ChatPresentationProps } from "../chat/customization"
 import type { FollowupInteractionEvent } from "../chat/followup-interaction"
 import { type ChatEnvironment, ChatEnvironmentProvider } from "../chat/runtime/environment"
 import { SessionSourceProvider, useSingleSessionSource } from "../chat/runtime/session-source"
-import { useBladeClient } from "../context"
+import { BladeProvider, useBladeClient, useBladeHost } from "../context"
 import { useAgentSession } from "../hooks/use-agent-session"
 import { useReplay } from "../hooks/use-replay"
 import { cn } from "../lib/utils"
@@ -121,6 +121,7 @@ function ChatSessionView({
   onUnauthorized,
 }: AgentChatProps & { onUnauthorized: () => void }) {
   const client = useBladeClient()
+  const host = useBladeHost()
   const { session, state, error } = useAgentSession(sessionId, {
     createOptions,
     onSessionCreated,
@@ -188,7 +189,11 @@ function ChatSessionView({
       ? error.message || "连接失败，请稍后重试"
       : null
 
+  const sessionClient = resolvedSessionId && createOptions?.anonymous && !client.options.anonymousSessionId
+    ? client.forAnonymousSession(resolvedSessionId)
+    : client
   return (
+    <BladeProvider client={sessionClient} host={host}>
     <SessionSourceProvider source={source}>
       <ChatEnvironmentProvider value={environment}>
         <ChatPanel
@@ -207,12 +212,13 @@ function ChatSessionView({
             <>
               {resolvedSessionId && !isViewer && (sessionPluginControls
                 ? sessionPluginControls(resolvedSessionId)
-                : <SessionPluginSelector client={client} sessionId={resolvedSessionId} />)}
+                : (client.options.anonymousSessionId || createOptions?.anonymous ? null : <SessionPluginSelector client={client} sessionId={resolvedSessionId} />))}
               <ReplayMismatchPrompt mismatch={replay.mismatch} />
             </>
           }
         />
       </ChatEnvironmentProvider>
     </SessionSourceProvider>
+    </BladeProvider>
   )
 }

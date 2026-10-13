@@ -47,6 +47,7 @@ class ChatSendPayload(TypedDict):
 
 
 class CreateSessionPayload(TypedDict, total=False):
+    anonymous: bool
     chat_group_id: str
     runtime_type: Literal["sandbox", "daemon", "native"]
     intent: str

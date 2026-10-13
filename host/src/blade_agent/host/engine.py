@@ -1160,7 +1160,7 @@ class Engine(
                     TRACE_SOURCE_HEADER: source,
                 }
             title = await generate_session_title_from_message(
-                self._get_session_llm(session_id, llm_config.model),
+                await asyncio.to_thread(self._get_session_llm, session_id, llm_config.model),
                 user_text,
                 llm_config=llm_config,
                 trace_context=trace_context,
@@ -1201,7 +1201,7 @@ class Engine(
             model=(await asyncio.to_thread(self._session_manager.get_session_config, session_id)).model
         )
         return await generate_review_summary_text(
-            self._get_session_llm(session_id, llm_config.model),
+            await asyncio.to_thread(self._get_session_llm, session_id, llm_config.model),
             reviews,
             llm_config=llm_config,
         )
@@ -1283,7 +1283,7 @@ class Engine(
         if needs_project_title:
             followup_kwargs["needs_project_title"] = True
         result = await generate_conversation_followup(
-            self._get_session_llm(session_id, llm_config.model),
+            await asyncio.to_thread(self._get_session_llm, session_id, llm_config.model),
             conversation,
             **followup_kwargs,
         )

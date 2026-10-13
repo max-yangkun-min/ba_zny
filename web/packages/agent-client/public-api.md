@@ -205,6 +205,7 @@ chatGroups: ChatGroupsResource
 computers: ComputersResource
 connectToolProvider: (options: ToolProviderOptions) => ToolProvider
 fetch: (method: HttpMethod, path: string, init?: BladeFetchInit, isRetry?: boolean) => Promise<Response>
+forAnonymousSession: (sessionId: string) => BladeClient
 formData: (method: HttpMethod, path: string, form: FormData, options?: { expectOk?: boolean; onUploadProgress?: (progress: UploadProgress) => void; }) => Promise<Response>
 hasToken: () => boolean
 headless: HeadlessResource
@@ -232,8 +233,9 @@ token: string | null
 ## `BladeClientOptions` (interface)
 
 ```ts
+anonymousSessionId: string | undefined
 baseUrl: string
-commandTransport: ((event: string, payload: Record<string, unknown>, send: () => Promise<Record<string, unknown>>) => Promise<Record<string, unknown>>) | undefined
+commandTransport: ((event: string, payload: Record<string, unknown>, send: () => Promise<Record<string, unknown>>, scope?: { anonymousSessionId: string; }) => Promise<Record<string, unknown>>) | undefined
 fetchImpl: { (input: RequestInfo | URL, init?: RequestInit): Promise<Response>; (input: string | URL | Request, init?: RequestInit): Promise<Response>; (input: string | URL | Request, init?: RequestInit): Promise<Response>; } | undefined
 onRefreshSuccess: (() => void | Promise<void>) | undefined
 socketToken: string | (() => string | null | undefined) | undefined
@@ -385,6 +387,7 @@ title: string
 
 ```ts
 agent_runtime_id: string | null | undefined
+anonymous: boolean | undefined
 biz_role_id: string | null | undefined
 chat_group_id: string | null | undefined
 compaction_ratio: number | null | undefined
@@ -831,6 +834,7 @@ solution: SolutionDefinition | undefined
 
 ```ts
 agent_runtime_id: string | null | undefined
+anonymous: boolean | undefined
 ba_version: string | null | undefined
 biz_role_id: string | null | undefined
 chat_group_id: string | null | undefined
@@ -876,6 +880,7 @@ SessionInfo = type({
   created_at: "string",
   updated_at: "string",
   "shared?": "boolean",
+  "anonymous?": "boolean",
   "memory_enabled?": "boolean",
   "is_persistent?": "boolean",
   "initiator?": "'ui' | 'sdk' | 'unknown' | null",
@@ -946,6 +951,7 @@ createSession: (intent?: string) => Promise<{ session_id: string; }>
 createSessionWithRequest: (request: CreateSessionRequest) => Promise<{ session_id: string; }>
 createShare: (sessionId: string) => Promise<ShareLinkResult>
 createWithProfile: (params: { intent: string; profile: SessionProfile; }) => Promise<{ session_id: string; }>
+deleteAnonymousSession: (sessionId: string) => Promise<{ deleted: boolean; }>
 deleteFile: (sessionId: string, filePath: string) => Promise<void>
 deleteSession: (sessionId: string, options?: { deleteWorkspace?: boolean; }) => Promise<{ deleted: boolean; workspace_deleted?: boolean; }>
 downloadFile: (sessionId: string, filePath: string, downloadName?: string) => Promise<void>
@@ -971,6 +977,7 @@ getSessionTurns: (sessionId: string) => Promise<TurnProjection[]>
 getSessionTurnsPage: (sessionId: string, options?: SessionTurnsQuery, init?: RequestInit) => Promise<SessionTurnsPage>
 getSharedSession: (token: string) => Promise<TurnProjection[]>
 importSession: (file: File, name?: string, solutionOverride?: string | null | ImportSessionOptions) => Promise<{ session_id: string; }>
+listAnonymousSessions: () => Promise<Array<{ id: string; intent: string; created_at: string; status: string; }>>
 listBackgroundTasks: (sessionId: string, init?: RequestInit) => Promise<BackgroundTask[]>
 listDir: (sessionId: string, dirPath: string, showHidden?: boolean) => Promise<FileEntry[]>
 listResultFeedback: (sessionId: string) => Promise<ResultFeedback[]>

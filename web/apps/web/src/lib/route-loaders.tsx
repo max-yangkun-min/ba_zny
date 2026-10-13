@@ -272,3 +272,9 @@ export const groupChatPageRoute = createRouteLoader(
   ["/group-chat/:roomId", "/group-chat"],
   () => import("@/pages/GroupChatPage"), "GroupChatPage",
 )
+
+export const anonymousSessionPageRoute = createRouteLoader(
+  ["/anonymous/:sessionId"],
+  () => import("../pages/AnonymousSessionPage"),
+  "AnonymousSessionPage",
+)

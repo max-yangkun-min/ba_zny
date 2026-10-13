@@ -63,6 +63,7 @@ export const SessionInfo = type({
   created_at: "string",
   updated_at: "string",
   "shared?": "boolean",
+  "anonymous?": "boolean",
   "memory_enabled?": "boolean",
   "is_persistent?": "boolean",
   "initiator?": "'ui' | 'sdk' | 'unknown' | null",

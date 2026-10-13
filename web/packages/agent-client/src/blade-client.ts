@@ -35,6 +35,8 @@ export interface BladeClientOptions {
    * 浏览器场景也可以不传，改用 client.auth.login() 弹窗登录。
    */
   token?: string | (() => string | null | undefined)
+  /** 只访问此匿名会话；UUID 链接本身是访问凭证，不使用账号令牌。 */
+  anonymousSessionId?: string
   /**
    * Socket.IO 专用令牌。第一方应用可在 REST 继续使用 cookie 刷新的同时，
    * 把 cookie 换得的短期令牌只用于实时连接；不传时复用 token。
@@ -43,7 +45,7 @@ export interface BladeClientOptions {
   /** login() 取得的令牌存放位置，默认 "local"（localStorage，刷新页面不掉登录）。 */
   tokenStorage?: TokenStorageMode
   /** Host-owned command transport; event subscriptions stay on the normal socket. */
-  commandTransport?: (event: string, payload: Record<string, unknown>, send: () => Promise<Record<string, unknown>>) => Promise<Record<string, unknown>>
+  commandTransport?: (event: string, payload: Record<string, unknown>, send: () => Promise<Record<string, unknown>>, scope?: { anonymousSessionId: string }) => Promise<Record<string, unknown>>
   fetchImpl?: typeof fetch
   onRefreshSuccess?: () => void | Promise<void>
 }
@@ -51,6 +53,7 @@ export interface BladeClientOptions {
 const REFRESH_PATH = "/api/auth/refresh"
 
 export class BladeClient {
+  private readonly anonymousClients = new Map<string, BladeClient>()
   private readonly toolProviders = new Set<ToolProvider>()
   private refreshPromise: Promise<boolean> | null = null
   private socketInstance: TypedSocket | null = null
@@ -75,6 +78,9 @@ export class BladeClient {
   readonly hub: SessionHub
 
   constructor(options: BladeClientOptions) {
+    if (options.anonymousSessionId !== undefined && !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(options.anonymousSessionId)) {
+      throw new Error("匿名会话 ID 必须是 UUID v4")
+    }
     this.options = {
       ...options,
       baseUrl: normalizeBaseUrl(options.baseUrl),
@@ -88,7 +94,7 @@ export class BladeClient {
     this.chatGroups = new ChatGroupsResource(this)
     this.siteVisits = new SiteVisitsResource(this)
     this.hub = new SessionHub(this)
-    if (this.options.token === undefined) {
+    if (this.options.token === undefined && !this.options.anonymousSessionId) {
       this.runtimeToken = readStoredToken(this.options.baseUrl) ?? undefined
     }
   }
@@ -164,6 +170,16 @@ export class BladeClient {
     return this.resolveRestToken()
   }
 
+  /** 获取只访问指定匿名会话的客户端；创建仍由已认证的原客户端完成。 */
+  forAnonymousSession(sessionId: string): BladeClient {
+    let client = this.anonymousClients.get(sessionId)
+    if (!client) {
+      client = new BladeClient({ baseUrl: this.options.baseUrl, anonymousSessionId: sessionId, fetchImpl: this.options.fetchImpl, commandTransport: this.options.commandTransport })
+      this.anonymousClients.set(sessionId, client)
+    }
+    return client
+  }
+
   setBaseUrl(baseUrl: string): void {
     const nextBaseUrl = normalizeBaseUrl(baseUrl)
     if (nextBaseUrl === this.options.baseUrl) {
@@ -173,6 +189,11 @@ export class BladeClient {
     // 和房间订阅都不能带到另一个后端；先在旧 socket 上释放并驱逐缓存。
     for (const provider of this.toolProviders) provider.dispose()
     this.hub.disposeAll()
+    for (const client of this.anonymousClients.values()) {
+      client.hub.disposeAll()
+      client.hub.disconnect()
+    }
+    this.anonymousClients.clear()
     this.options.baseUrl = nextBaseUrl
     if (this.socketInstance) {
       this.socketInstance.removeAllListeners()
@@ -217,7 +238,12 @@ export class BladeClient {
         else resolve(ack ?? {})
       })
     })
-    return this.options.commandTransport?.(event, payload, send) ?? send()
+    const transport = this.options.commandTransport
+    if (!transport) return send()
+    const handled = this.options.anonymousSessionId
+      ? transport(event, payload, send, { anonymousSessionId: this.options.anonymousSessionId })
+      : transport(event, payload, send)
+    return handled ?? send()
   }
 
   async json<T>(method: HttpMethod, path: string, body?: unknown): Promise<T> {
@@ -394,6 +420,7 @@ export class BladeClient {
   }
 
   private async tryRefresh(): Promise<boolean> {
+    if (this.options.anonymousSessionId) return false
     if (this.refreshPromise) {
       return this.refreshPromise
     }
@@ -432,10 +459,12 @@ export class BladeClient {
   }
 
   private resolveRestToken(): string | null {
+    if (this.options.anonymousSessionId) return `ba-anonymous-${this.options.anonymousSessionId}`
     return this.resolveToken()
   }
 
   private resolveSocketToken(): string | null {
+    if (this.options.anonymousSessionId) return `ba-anonymous-${this.options.anonymousSessionId}`
     if (this.runtimeToken !== undefined) return this.runtimeToken
     return resolveTokenOption(this.options.socketToken ?? this.options.token)
   }

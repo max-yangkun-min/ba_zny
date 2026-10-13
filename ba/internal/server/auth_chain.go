@@ -16,6 +16,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/host/users"
 	"github.com/blade-hq/blade-agent/ba/internal/license"
+	"github.com/blade-hq/blade-agent/ba/internal/sessioncap"
 )
 
 // localAuthChain answers "who is this request" without asking Python, replacing
@@ -117,6 +118,18 @@ func (c *localAuthChain) resolveVerified(
 		return "", credential, nil, &auth.UpstreamError{Status: http.StatusUnauthorized, Detail: "Unauthorized"}
 	}
 
+	if id, selected, err := sessioncap.Resolve(ctx, c.users.DB, credential.Token, r.Method, r.URL.Path); selected {
+		if err != nil {
+			return "", credential, nil, &auth.UpstreamError{Status: http.StatusForbidden, Detail: "Anonymous session access denied"}
+		}
+		if !admission.AdmitVerifiedUser(r.Context(), id) {
+			return "", credential, nil, &auth.UpstreamError{Status: http.StatusTooManyRequests, Detail: admission.BusyDetail}
+		}
+		if err := c.licenseError(ctx, ""); err != nil {
+			return "", credential, nil, err
+		}
+		return id, credential, &bladeauth.Claims{Sub: id, Name: "匿名访客"}, nil
+	}
 	// E1/E3/E4 mapping, and the rule that only a failed cookie credential
 	// clears its own cookie, already live in the verifier.
 	verified, err := c.verifier.Verify(ctx, credential)

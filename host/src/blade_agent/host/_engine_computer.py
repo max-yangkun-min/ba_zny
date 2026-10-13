@@ -180,6 +180,20 @@ class EngineComputerMixin:
 
                 return await run_async_cancellation_safe(reset_and_release())
 
+    async def _delete_anonymous_computer_owned(self, user_id: str) -> None:
+        """The caller owns this session's Go history writer; never reacquire it."""
+        client = await docker_to_thread(get_process_docker_client)
+        async with (persistent_container_lock(user_id), user_port_lifecycle_lock(self._workspace, user_id),
+                    self._home_mount_reset_guard(user_id)):
+            result = await reset_docker_user_computer(user_id, client)
+            if not result.success:
+                raise RuntimeError(result.error_msg or "匿名会话清理未完成，请稍后重试")
+            await asyncio.to_thread(self._home_volume_marker(user_id).unlink, missing_ok=True)
+            await asyncio.to_thread(self._session_manager.purge_persistent_user_workspace, user_id)
+            releaser = getattr(self, "_sandbox_port_releaser", None)
+            if releaser is not None:
+                await asyncio.to_thread(releaser, user_id)
+
     async def restart_user_sandbox(self, user_id: str) -> RestartResult:
         """Restart only the user's persistent sandbox and preserve its home volume."""
         user_home = await self.ensure_user_home_async(user_id)

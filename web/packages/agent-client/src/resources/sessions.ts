@@ -115,6 +115,8 @@ export interface SessionPluginConfigUpdate {
 }
 
 export interface CreateSessionRequest {
+  /** 认证创建独立匿名沙盒；链接持有者可继续聊天，不继承个人资源。 */
+  anonymous?: boolean
   intent?: string
   /** 正式 Solution 来源。Hub 使用 { source: "hub", org, name }。 */
   solution_ref?: PublishedSolutionRef
@@ -426,6 +428,7 @@ function toCreateSessionPayload(request: CreateSessionRequest) {
   const solutionRef = request.solution_ref ?? externalSolutionRef(request.solution_id)
   return {
     intent: request.intent ?? "",
+    anonymous: request.anonymous,
     solution_id: solutionRef ? undefined : request.solution_id,
     solution_ref: solutionRef,
     biz_role_id: request.biz_role_id ?? null,
@@ -604,7 +607,7 @@ export class SessionsResource {
       return this.createDeclared(request)
     }
     const { session_id } = await this.createSessionWithRequest(request)
-    return this.connect(session_id)
+    return request.anonymous ? this.client.forAnonymousSession(session_id).sessions.connect(session_id) : this.connect(session_id)
   }
 
   private async createDeclared(definition: SessionDefinition): Promise<AgentSession> {
@@ -1033,6 +1036,14 @@ export class SessionsResource {
     return this.client.json("POST", `/api/sessions/${sessionId}/switch-branch`, {
       checkpoint_id: checkpointId,
     })
+  }
+
+  listAnonymousSessions(): Promise<Array<{ id: string; intent: string; created_at: string; status: string }>> {
+    return this.client.json("GET", "/api/anonymous-sessions")
+  }
+
+  deleteAnonymousSession(sessionId: string): Promise<{ deleted: boolean }> {
+    return this.client.json("DELETE", `/api/anonymous-sessions/${encodeURIComponent(sessionId)}`)
   }
 
   deleteSession(

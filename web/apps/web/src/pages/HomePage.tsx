@@ -1,5 +1,6 @@
 import { useSessionStore } from "@/agent"
 import { useEffect } from "react"
+import { CreateAnonymousSessionButton } from "../components/home/CreateAnonymousSessionButton"
 import { HomeContent } from "../components/home/HomeContent"
 import { PendingConnectorConfigHost } from "../components/home/PendingConnectorConfigHost"
 import { useCreateSession } from "../components/home/use-create-session"
@@ -30,6 +31,7 @@ export function HomePage() {
         <SiteVisitsBadge className="absolute top-3 right-4" />
         <HomeContent
           lite={lite}
+          launcher={<CreateAnonymousSessionButton />}
           onSendMessage={(
             text,
             attachments,

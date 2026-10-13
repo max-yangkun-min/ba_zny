@@ -25,6 +25,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/host/workspace"
+	"github.com/blade-hq/blade-agent/ba/internal/sessioncap"
 )
 
 // WorkspaceFileHandlers exposes one handler per Python endpoint.  The
@@ -261,6 +262,12 @@ func (h *WorkspaceFileHandlers) listDir(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *WorkspaceFileHandlers) readFile(w http.ResponseWriter, r *http.Request) {
+	if sessioncap.SessionID(authenticatedUserID(r.Context())) != "" {
+		// SVG and binary/native MIME can be active documents on direct navigation.
+		// Anonymous downloads must never run with the viewer's account origin.
+		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+	}
 	sessionID, rawPath := routeValues(r, "file_path")
 	if rawPath == "" {
 		writeWorkspaceError(w, fs.ErrNotExist, false)

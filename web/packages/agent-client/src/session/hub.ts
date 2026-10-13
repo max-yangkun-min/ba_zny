@@ -357,6 +357,7 @@ export class SessionHub {
     // 退订会离开这个会话的所有房间（含状态房间）；仍有状态订阅时补回来。
     if (this.statusWatchCounts.has(session.sessionId)) this.emitStatusSubscribe([session.sessionId])
     else this.statusLogCursors.delete(session.sessionId)
+    if (this.client.options.anonymousSessionId && !this.needsConnection()) this.disconnect()
     return true
   }
 
