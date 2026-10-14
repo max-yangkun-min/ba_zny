@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
@@ -93,6 +95,20 @@ func (d *Dispatcher) bgBash(ctx context.Context, args map[string]any) loop.ToolR
 		"cwd": cwd, "run_nonce": nonce, "owner": nil,
 		"log_path":   filepath.ToSlash(filepath.Join(d.spec.BgContainerRoot, taskID, "combined.log")),
 		"created_at": float64(time.Now().UnixNano()) / 1e9}
+	// Resource references share the background task's durable lifetime. Only
+	// identifiers are stored here; the environment can contain credentials.
+	resources := map[string]string{
+		"context_snapshot_id": strings.TrimSuffix(path.Base(env["BLADE_APP_CONTEXT_FILE"]), ".json"),
+	}
+	// Python resolves the internal app-bin marker into PATH before tool setup.
+	for _, bin := range strings.Split(env["PATH"], ":") {
+		parent := path.Dir(bin)
+		if path.Base(bin) == "bin" && path.Base(path.Dir(parent)) == "generations" && path.Base(path.Dir(path.Dir(parent))) == "app-cli" {
+			resources["cli_generation"] = path.Base(parent)
+			break
+		}
+	}
+	meta["app_resources"] = resources
 	encoded, _ := json.Marshal(meta)
 	if err := writeBackgroundFile(taskRoot, "meta.json", encoded, 0600); err != nil {
 		return toolError("无法保存后台任务")

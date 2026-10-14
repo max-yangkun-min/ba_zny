@@ -1,0 +1,303 @@
+package server
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+
+	"github.com/blade-hq/blade-agent/ba/internal/host/chatqueue"
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
+	"github.com/blade-hq/blade-agent/ba/internal/runner"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/llm"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/loop"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
+)
+
+func dispatchFixture(t *testing.T) (*queueDispatcher, runner.HistoryWrites) {
+	t.Helper()
+	c, writes := finalizationFixture(t)
+	for _, query := range []string{`ALTER TABLE sessions ADD COLUMN user_id TEXT`, `ALTER TABLE sessions ADD COLUMN replay_state TEXT`, `UPDATE sessions SET user_id='u'`, `UPDATE session_runtime SET runtime_type='sandbox'`} {
+		if _, err := c.DB.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	createChatQueueTables(t, c.DB)
+	c = WithRunnerQueueSettlement(c)
+	q := queueBusiness{store: chatqueue.Store{DB: c.DB}, workspace: writes.Workspace, reconcile: c.Consume, control: func(context.Context, string) (runnerControlState, error) {
+		return runnerControlState{Status: "created", Source: "runner"}, nil
+	}, command: func(ctx context.Context, sid string, cmd runner.Command) error {
+		_, err := writes.Queue.SendCommand(ctx, sid, cmd)
+		return err
+	}}
+	d := &queueDispatcher{business: q, queue: writes.Queue, key: make([]byte, 32), history: func(_ context.Context, sid string) (sessions.History, error) {
+		return sessions.ReadRootMetadataAt(writes.Workspace, sid)
+	}}
+	d.prepare = func(_ context.Context, in, out any) error {
+		request := in.(map[string]any)
+		data, err := json.Marshal(map[string]any{"input": map[string]any{"message": request["message"], "command_id": request["command_id"], "client_request_id": request["client_request_id"]}, "runtime_env": map[string]string{"APP_SECRET": "private"}})
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal(data, out)
+	}
+	return d, writes
+}
+
+func pendingQueueRuns(t *testing.T, q runner.Redis) []runner.RunRequest {
+	t.Helper()
+	records, err := q.Client.XRange(context.Background(), "runs:pending", "-", "+").Result()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := []runner.RunRequest{}
+	for _, record := range records {
+		var run runner.RunRequest
+		if err := json.Unmarshal([]byte(record.Values["payload"].(string)), &run); err != nil {
+			t.Fatal(err)
+		}
+		runs = append(runs, run)
+	}
+	return runs
+}
+
+func TestQueueDispatchRestartReusesRunAndReceiptUntilTerminal(t *testing.T) {
+	d, writes := dispatchFixture(t)
+	ctx := context.Background()
+	request := "request-1"
+	snapshot, err := d.business.store.Enqueue(ctx, "s1", "run once", &request, json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = d.scan(ctx); err != nil {
+		t.Fatal(err)
+	}
+	runs := pendingQueueRuns(t, d.queue)
+	if len(runs) != 1 {
+		t.Fatalf("not dispatched: %+v", runs)
+	}
+	first := runs[0]
+	if first.Input.CommandID != snapshot.Items[0].ID || first.Input.ClientRequestID != request {
+		t.Fatalf("receipt identity changed: %+v", first)
+	}
+	secrets, err := serviceauth.DecryptRuntimeSecrets(d.key, "s1", first.RunID, first.RuntimeEnv)
+	if err != nil || secrets.RuntimeEnv["APP_SECRET"] != "private" {
+		t.Fatalf("environment not protected: %+v %v", secrets, err)
+	}
+	if err = d.scan(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(pendingQueueRuns(t, d.queue)) != 1 {
+		t.Fatal("live dispatcher republished accepted attempt")
+	}
+	restarted := &queueDispatcher{business: d.business, queue: d.queue, key: d.key, history: d.history, prepare: d.prepare}
+	if err = restarted.scan(ctx); err != nil {
+		t.Fatal(err)
+	}
+	runs = pendingQueueRuns(t, d.queue)
+	if len(runs) != 2 || runs[1].RunID != first.RunID || runs[1].Input.CommandID != first.Input.CommandID {
+		t.Fatalf("restart replaced immutable attempt: %+v", runs)
+	}
+	writer, err := writes.Open(ctx, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, _ := sessions.RunStartEntry(first.RunID, json.RawMessage(`{"mode":"executing","client_request_id":"request-1"}`))
+	writer.Append(ctx, start)
+	writer.Append(ctx, sessions.Entry{ID: "received", Kind: "message", Message: json.RawMessage(`{"role":"user","content":"run once"}`), Extra: map[string]json.RawMessage{"command_id": json.RawMessage(`"` + first.Input.CommandID + `"`)}})
+	end, _ := sessions.RunEndEntry(first.RunID, sessions.RunOutcome{Status: "completed"})
+	writer.Append(ctx, end)
+	writer.Close()
+	// Terminal proof clears only this request's private Context even though the
+	// receipt already removed it from the active queue view.
+	root := filepath.Join(writes.Workspace, ".resource-meta", "s1", "channel-context")
+	if err = os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(root, contextRequestName(request)), []byte(`{"context":{"channel":"test"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = restarted.scan(ctx); err != nil {
+		t.Fatal(err)
+	}
+	item, err := d.business.store.Item(ctx, "s1", snapshot.Items[0].ID)
+	if err != nil || item.Status != chatqueue.Consumed {
+		t.Fatalf("receipt not settled: %+v %v", item, err)
+	}
+	if exists, err := queueRequestContextExists(writes.Workspace, "s1", request); err != nil || exists {
+		t.Fatalf("terminal context retained: %v %v", exists, err)
+	}
+	if len(pendingQueueRuns(t, d.queue)) != 2 {
+		t.Fatal("terminal attempt resubmitted")
+	}
+}
+
+func TestQueueDispatchUnknownPreparationRetainsAttemptAndNativeIsExcluded(t *testing.T) {
+	for _, kind := range []string{"sandbox", "native", "replay"} {
+		t.Run(kind, func(t *testing.T) {
+			d, _ := dispatchFixture(t)
+			ctx := context.Background()
+			if _, err := d.business.store.DB.Exec(`UPDATE session_runtime SET runtime_type=?`, kind); err != nil {
+				t.Fatal(err)
+			}
+			snapshot, err := d.business.store.Enqueue(ctx, "s1", "pending", nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if kind == "replay" {
+				if _, err := d.business.store.DB.Exec(`UPDATE session_runtime SET runtime_type='sandbox';UPDATE sessions SET replay_state='{"status":"replay"}'`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			prepare := d.prepare
+			calls := 0
+			d.prepare = func(context.Context, any, any) error { calls++; return &serverapi.StatusError{Code: 503} }
+			if err = d.scan(ctx); err != nil {
+				t.Fatal(err)
+			}
+			item, err := d.business.store.Item(ctx, "s1", snapshot.Items[0].ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if kind == "native" || kind == "replay" {
+				if calls != 0 || item.Status != chatqueue.Pending {
+					t.Fatalf("native crossed runner boundary: %+v", item)
+				}
+				return
+			}
+			if item.Status != chatqueue.Claimed || item.Error == nil || item.ExecutionID == nil {
+				t.Fatalf("transient preparation lost attempt: %+v", item)
+			}
+			id := *item.ExecutionID
+			d.prepare = prepare
+			if err = d.scan(ctx); err != nil {
+				t.Fatal(err)
+			}
+			runs := pendingQueueRuns(t, d.queue)
+			if len(runs) != 1 || runs[0].RunID != id {
+				t.Fatalf("retry changed run: %+v", runs)
+			}
+		})
+	}
+}
+
+func TestQueueDispatchRejectedAndPausedClaimsNeverStartAnotherRun(t *testing.T) {
+	d, _ := dispatchFixture(t)
+	ctx := context.Background()
+	snapshot, err := d.business.store.Enqueue(ctx, "s1", "first", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = d.business.store.Enqueue(ctx, "s1", "second", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim, err := d.business.store.Claim(ctx, "s1")
+	if err != nil || claim == nil {
+		t.Fatal(err)
+	}
+	reason := "user_stop"
+	if _, err = d.business.store.Pause(ctx, "s1", true, &reason, false); err != nil {
+		t.Fatal(err)
+	}
+	if err = d.scan(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(pendingQueueRuns(t, d.queue)) != 0 {
+		t.Fatal("paused claim was dispatched")
+	}
+	if _, err = d.business.store.Pause(ctx, "s1", false, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	d.history = func(context.Context, string) (sessions.History, error) {
+		return sessions.HistoryFromEntries([]sessions.Entry{{Kind: "run_rejected", Extra: map[string]json.RawMessage{"run_id": json.RawMessage(`"` + *claim.ExecutionID + `"`)}}}), nil
+	}
+	var active sync.Map
+	if err = d.dispatch(ctx, "s1", &active); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	current, err := d.business.store.Snapshot(ctx, "s1")
+	if err != nil || !current.Paused || len(current.Items) != 2 || current.Items[0].ID != snapshot.Items[0].ID {
+		t.Fatalf("rejection released next input: %+v %v", current, err)
+	}
+	if len(pendingQueueRuns(t, d.queue)) != 0 {
+		t.Fatal("rejected queue continued automatically")
+	}
+}
+
+func contextRequestName(request string) string {
+	digest := sha256.Sum256([]byte(request))
+	return hex.EncodeToString(digest[:]) + ".json"
+}
+
+type queueDispatchModel struct{ calls int }
+
+func (m *queueDispatchModel) Complete(context.Context, llm.Request, func(llm.DeltaEvent)) (llm.Message, error) {
+	m.calls++
+	return llm.Message{Role: "assistant", Content: "completed"}, nil
+}
+
+func TestQueueDispatchRecoveredDeliveryExecutesOnlyOnceInRealGoLoop(t *testing.T) {
+	d, writes := dispatchFixture(t)
+	ctx := context.Background()
+	if _, err := d.business.store.Enqueue(ctx, "s1", "one execution", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.scan(ctx); err != nil {
+		t.Fatal(err)
+	}
+	restart := &queueDispatcher{business: d.business, history: d.history, prepare: d.prepare, queue: d.queue, key: d.key}
+	if err := restart.scan(ctx); err != nil {
+		t.Fatal(err)
+	}
+	deliveries := pendingQueueRuns(t, d.queue)
+	if len(deliveries) != 2 {
+		t.Fatalf("missing recovered delivery: %+v", deliveries)
+	}
+	model := &queueDispatchModel{}
+	engine := loop.Engine{Redis: d.queue, Workspace: writes.Workspace, RunnerID: "queue-fixture", ServiceKey: d.key, UserLimit: 2, Model: model, Server: replayPublicServer{}, NewTools: func(context.Context, serverapi.RunSpec, serverapi.Credential, map[string]string) (loop.Tool, error) {
+		return replayPublicTools{}, nil
+	}}
+	if err := d.queue.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	claims, err := d.queue.ClaimNew(ctx, "queue-fixture", 2)
+	if err != nil || len(claims) != 2 {
+		t.Fatalf("claims: %+v %v", claims, err)
+	}
+	for _, claim := range claims {
+		if err := engine.Run(ctx, claim); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := d.business.reconcile(ctx, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	history, err := d.history(ctx, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, entry := range history.Entries {
+		var message struct {
+			Role string `json:"role"`
+		}
+		_ = json.Unmarshal(entry.Message, &message)
+		if entry.Kind == "message" && message.Role == "user" {
+			count++
+		}
+	}
+	if model.calls != 1 || count != 1 {
+		t.Fatalf("recovery duplicated work: model=%d messages=%d", model.calls, count)
+	}
+	snapshot, err := d.business.store.Snapshot(ctx, "s1")
+	if err != nil || len(snapshot.Items) != 0 {
+		t.Fatalf("receipt not settled: %+v %v", snapshot, err)
+	}
+}

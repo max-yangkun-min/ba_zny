@@ -3,6 +3,11 @@
 from __future__ import annotations
 
 import re
+import json
+import os
+import tempfile
+from pathlib import Path
+from dataclasses import asdict
 from dataclasses import dataclass
 from ipaddress import IPv6Address
 from typing import Any
@@ -24,19 +29,35 @@ class SessionAccessHost:
 class SessionAccessHostStore:
     """Session-scoped runtime access hosts, refreshed by socket connections."""
 
-    def __init__(self) -> None:
-        self._store: dict[str, SessionAccessHost] = {}
+    def __init__(self, workspace: Path) -> None:
+        self._root = workspace / ".resource-meta"
+
+    def _path(self, session_id: str) -> Path:
+        if not session_id or session_id in {".", ".."} or "/" in session_id or "\\" in session_id:
+            raise ValueError("Invalid session ID")
+        return self._root / session_id / "access-host.json"
 
     def set(self, session_id: str, access_host: SessionAccessHost) -> None:
-        self._store[session_id] = access_host
+        # All workers see the latest observed origin. Atomic replace keeps a
+        # concurrent Context reader from observing a partially written file.
+        path = self._path(session_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, temporary = tempfile.mkstemp(prefix=".access-host-", dir=path.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                json.dump(asdict(access_host), stream)
+            os.replace(temporary, path)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
 
     def get(self, session_id: str) -> SessionAccessHost | None:
-        """Return only the origin observed for this session."""
-
-        return self._store.get(session_id)
+        try:
+            return SessionAccessHost(**json.loads(self._path(session_id).read_text(encoding="utf-8")))
+        except (FileNotFoundError, json.JSONDecodeError, TypeError):
+            return None
 
     def clear(self, session_id: str) -> None:
-        self._store.pop(session_id, None)
+        self._path(session_id).unlink(missing_ok=True)
 
 
 def extract_session_access_host(environ: dict[str, Any]) -> SessionAccessHost | None:

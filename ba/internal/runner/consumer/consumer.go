@@ -30,6 +30,7 @@ type Consumer struct {
 	ApplyTx      func(context.Context, *sql.Tx, string, sessions.Entry, func() (sessions.History, error)) error
 	RebuildTx    func(context.Context, *sql.Tx, string, sessions.History) error
 	OnError      func(error)
+	AfterConsume func(context.Context, string, []sessions.Entry) error
 }
 
 func (c Consumer) bind(n int) string {
@@ -60,7 +61,13 @@ func (c Consumer) ReadProgress(ctx context.Context, sid string) (uint64, error) 
 	}
 	return uint64(seq), err
 }
-func (c Consumer) Consume(ctx context.Context, sid string) error {
+func (c Consumer) Consume(ctx context.Context, sid string) (resultErr error) {
+	var consumed []sessions.Entry
+	defer func() {
+		if resultErr == nil && c.AfterConsume != nil {
+			resultErr = c.AfterConsume(ctx, sid, consumed)
+		}
+	}()
 	if _, err := runner.HistoryRoot(c.Workspace, sid); err != nil {
 		return err
 	}
@@ -185,6 +192,9 @@ func (c Consumer) Consume(ctx context.Context, sid string) error {
 		}
 		if c.ApplyBatchTx != nil {
 			batch = append(batch, entry)
+		}
+		if c.AfterConsume != nil {
+			consumed = append(consumed, entry)
 		}
 		current = int64(entry.LogSeq)
 	}

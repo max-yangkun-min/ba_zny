@@ -1,0 +1,314 @@
+package server
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
+	"log"
+	"os"
+	"sync"
+	"time"
+
+	"golang.org/x/sync/errgroup"
+
+	"github.com/blade-hq/blade-agent/ba/internal/host/chatqueue"
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
+	"github.com/blade-hq/blade-agent/ba/internal/runner"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
+)
+
+type queueAttemptKey struct{ session, item string }
+
+// Successful publication is only an in-process optimization. After a restart
+// the same immutable attempt is reconciled and safely redelivered with its old
+// run/command ID. Neither this map nor a Python observer owns execution.
+type queueDispatcher struct {
+	business queueBusiness
+	history  func(context.Context, string) (sessions.History, error)
+	prepare  func(context.Context, any, any) error
+	queue    runner.Redis
+	key      []byte
+	sent     sync.Map
+	ready    func() bool
+}
+
+func (d *queueDispatcher) scan(ctx context.Context) error {
+	ids, err := d.business.store.RecoverableSessions(ctx)
+	if err != nil {
+		return err
+	}
+	active := sync.Map{}
+	var group errgroup.Group
+	group.SetLimit(8)
+	for _, sid := range ids {
+		group.Go(func() error {
+			if err := d.dispatch(ctx, sid, &active); err != nil && ctx.Err() == nil {
+				log.Printf("queue dispatch deferred: session=%s error=%v", sid, err)
+			}
+			return nil
+		})
+	}
+	group.Wait()
+	d.sent.Range(func(k, v any) bool {
+		if _, ok := active.Load(k); !ok {
+			d.sent.CompareAndDelete(k, v)
+		}
+		return true
+	})
+	return ctx.Err()
+}
+
+func (d *queueDispatcher) dispatch(ctx context.Context, sid string, active *sync.Map) error {
+	q := d.business
+	// Physical device turns and recorded replay keep their existing retained
+	// capability; neither may accidentally enter the ordinary runner queue.
+	var user, kind string
+	var replay sql.NullString
+	err := q.store.DB.QueryRowContext(ctx, "SELECT s.user_id,COALESCE(r.runtime_type,'sandbox'),s.replay_state FROM sessions s LEFT JOIN session_runtime r ON r.session_id=s.id WHERE s.id="+sqlBind(q.store.Postgres, 1), sid).Scan(&user, &kind, &replay)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if retainedBinding(kind, replay) {
+		return nil
+	}
+	history, err := d.history(ctx, sid)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err = q.reconcile(ctx, sid); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	attempts, err := q.store.Attempts(ctx, sid)
+	if err != nil {
+		return err
+	}
+	state, err := q.control(ctx, sid)
+	if err != nil {
+		return err
+	}
+	snapshot, err := q.store.Snapshot(ctx, sid)
+	if err != nil {
+		return err
+	}
+	initialRevision := snapshot.Revision
+	for _, item := range attempts {
+		key := queueAttemptKey{sid, item.ID}
+		active.Store(key, true)
+		if item.Status == chatqueue.Claimed && item.ExecutionID != nil {
+			started, ended, rejected := queueAttemptHistory(history, *item.ExecutionID)
+			if ended {
+				if rejected && !started {
+					if _, changed, err := q.store.RecoverAttempt(ctx, item, "消息未能开始，请稍后重试", true); err != nil {
+						return err
+					} else if changed {
+						reason := "run_failed"
+						if _, err = q.store.Pause(ctx, sid, true, &reason, false); err != nil {
+							return err
+						}
+					}
+				} else {
+					if err = q.store.FinishClaim(ctx, sid, item.ID); err != nil {
+						return err
+					}
+					if item.RequestID != nil {
+						if err = clearQueueRequestContext(q.workspace, sid, *item.RequestID); err != nil {
+							return err
+						}
+					}
+				}
+				continue
+			}
+			if started {
+				d.sent.Store(key, item.Version)
+				continue
+			}
+		}
+		if item.Status == chatqueue.Delivering && item.RunID != nil && (state.RunID != *item.RunID || state.Status != "running") {
+			// Read terminal proof before consuming, so a receipt appended just before
+			// run_end cannot be released and started as a new input.
+			if err = q.reconcile(ctx, sid); err != nil {
+				return err
+			}
+			if _, err = q.store.ReleaseDeliveries(ctx, sid, item.RunID); err != nil {
+				return err
+			}
+			continue
+		}
+		if v, ok := d.sent.Load(key); ok && v == item.Version {
+			continue
+		}
+		if item.Status == chatqueue.Claimed && (snapshot.Paused || state.Status == "running" || state.MaintenanceRunID != "" || state.Status == "waiting_for_input") {
+			continue
+		}
+		uncertain := true // Existing claimed/delivering facts survive process restarts.
+		if item.Error != nil {
+			retry, err := q.store.RetryAttempt(ctx, item)
+			if err != nil {
+				return err
+			}
+			if retry == nil {
+				continue
+			}
+			item = *retry
+		}
+		if err = d.publish(ctx, user, item, state, uncertain); err != nil {
+			return err
+		}
+		d.sent.Store(key, item.Version)
+	}
+	snapshot, err = q.store.Snapshot(ctx, sid)
+	if err != nil {
+		return err
+	}
+	if snapshot.Paused || state.Status == "running" || state.MaintenanceRunID != "" || state.Status == "waiting_for_input" {
+		return d.broadcastAfter(ctx, sid, initialRevision)
+	}
+	item, err := q.store.Claim(ctx, sid)
+	if err != nil {
+		return err
+	}
+	if item == nil {
+		return d.broadcastAfter(ctx, sid, initialRevision)
+	}
+	key := queueAttemptKey{sid, item.ID}
+	active.Store(key, true)
+	latest, err := q.store.Snapshot(ctx, sid)
+	if err != nil {
+		return err
+	}
+	if latest.Paused {
+		_, _, err = q.store.RecoverAttempt(ctx, *item, "", true)
+		return err
+	}
+	if err = d.publish(ctx, user, *item, state, false); err != nil {
+		return err
+	}
+	d.sent.Store(key, item.Version)
+	return d.broadcastAfter(ctx, sid, initialRevision)
+}
+
+func queueAttemptHistory(history sessions.History, id string) (started, ended, rejected bool) {
+	for _, entry := range history.Entries {
+		var run string
+		_ = json.Unmarshal(entry.Extra["run_id"], &run)
+		if run != id {
+			continue
+		}
+		switch entry.Kind {
+		case "run_start":
+			started = true
+		case "run_end":
+			ended = true
+		case "run_rejected":
+			ended = true
+			rejected = true
+		}
+	}
+	return
+}
+
+func (d *queueDispatcher) publish(ctx context.Context, user string, item chatqueue.Item, state runnerControlState, uncertain bool) error {
+	q := d.business
+	var err error
+	delivered := false
+	if item.Status == chatqueue.Delivering {
+		payload, _ := json.Marshal(map[string]string{"run_id": *item.RunID, "message": item.Content})
+		err = q.command(ctx, item.SessionID, runner.Command{ID: item.ID, Kind: "AppendInput", Payload: payload})
+		delivered = true
+	} else {
+		options := json.RawMessage(`{}`)
+		if item.RequestID != nil {
+			receipt, lookupErr := q.store.Prepared(ctx, item.SessionID, *item.RequestID)
+			if lookupErr != nil {
+				return lookupErr
+			}
+			if receipt.Options != nil {
+				options = receipt.Options
+			}
+		}
+		var prepared struct {
+			Input runner.ChatInput  `json:"input"`
+			Env   map[string]string `json:"runtime_env"`
+		}
+		err = d.prepare(ctx, map[string]any{"session_id": item.SessionID, "user_id": user, "message": item.Content, "client_request_id": item.RequestID, "command_id": item.ID, "options": options, "admission_log_seq": state.AdmissionLogSeq}, &prepared)
+		if err == nil {
+			var encrypted string
+			encrypted, err = serviceauth.EncryptRuntimeEnv(d.key, item.SessionID, *item.ExecutionID, prepared.Env)
+			if err == nil {
+				delivered = true
+				_, err = d.queue.SubmitRun(ctx, runner.RunRequest{SessionID: item.SessionID, UserID: user, RunID: *item.ExecutionID, Kind: "start", Input: &prepared.Input, RuntimeEnv: encrypted, ExpectedAdmissionLogSeq: &state.AdmissionLogSeq})
+			}
+		}
+	}
+	if err == nil {
+		return nil
+	}
+	// Before the first send, preparation errors are known rejection. Once a send
+	// might exist, only its durable receipt/rejection can release this attempt.
+	var status *serverapi.StatusError
+	definitePreparation := errors.As(err, &status) && status.Code >= 400 && status.Code < 500
+	rejected := !uncertain && ((!delivered && definitePreparation) || errors.Is(err, runner.ErrQueueFull))
+	message := "暂时无法确认消息是否已送达，正在重试"
+	if rejected {
+		message = "消息未能开始，请稍后重试"
+	}
+	recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if _, changed, recoveryErr := q.store.RecoverAttempt(recovery, item, message, rejected); recoveryErr != nil {
+		return errors.Join(err, recoveryErr)
+	} else if changed && rejected {
+		reason := "run_failed"
+		_, _ = q.store.Pause(recovery, item.SessionID, true, &reason, false)
+	}
+	_ = d.broadcast(recovery, item.SessionID)
+	return err
+}
+
+func (d *queueDispatcher) broadcast(ctx context.Context, sid string) error {
+	snapshot, err := d.business.store.Snapshot(ctx, sid)
+	if err != nil {
+		return err
+	}
+	if d.business.broadcast != nil {
+		return d.business.broadcast(ctx, "chat:queue:updated", sid, snapshot)
+	}
+	return nil
+}
+
+func (d *queueDispatcher) run(ctx context.Context) error {
+	sub := d.queue.Client.Subscribe(ctx, "runner:queue-pending")
+	defer sub.Close()
+	messages := sub.Channel()
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		if d.ready == nil || d.ready() {
+			if err := d.scan(ctx); err != nil && ctx.Err() == nil {
+				log.Printf("queue scan deferred: %v", err)
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		case <-messages:
+		}
+	}
+	return ctx.Err()
+}
+
+func (d *queueDispatcher) broadcastAfter(ctx context.Context, sid string, revision int64) error {
+	snapshot, err := d.business.store.Snapshot(ctx, sid)
+	if err != nil {
+		return err
+	}
+	if snapshot.Revision != revision && d.business.broadcast != nil {
+		return d.business.broadcast(ctx, "chat:queue:updated", sid, snapshot)
+	}
+	return nil
+}

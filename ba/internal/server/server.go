@@ -31,6 +31,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/db"
 	"github.com/blade-hq/blade-agent/ba/internal/diag"
 	"github.com/blade-hq/blade-agent/ba/internal/host/agentboard"
+	"github.com/blade-hq/blade-agent/ba/internal/host/chatqueue"
 	"github.com/blade-hq/blade-agent/ba/internal/host/pluginconfig"
 	"github.com/blade-hq/blade-agent/ba/internal/host/projections"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sandboxmetrics"
@@ -47,6 +48,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
 	"github.com/blade-hq/blade-agent/ba/internal/runnerstream"
+	"github.com/blade-hq/blade-agent/ba/internal/sessioncap"
 	"github.com/blade-hq/blade-agent/ba/internal/socketiogateway"
 	"github.com/blade-hq/blade-agent/ba/internal/visits"
 	"github.com/redis/go-redis/v9"
@@ -668,7 +670,19 @@ func routerWithRoutes(table []route, fallback *httputil.ReverseProxy) http.Handl
 // at the gateway boundary so an upstream cannot re-enable a feature by
 // accident during a rolling or local mixed-version run.
 func routerWithRoutesPolicy(table []route, fallback *httputil.ReverseProxy, publicSharingDisabled bool) http.Handler {
-	return routerWithOwner(table, fallback, publicSharingDisabled, nil)
+	return routerWithSessionAdmission(table, fallback, publicSharingDisabled)
+}
+
+// gatewayListenerHandler is also the packaged topology's only Go listener.
+// Private operations share its existing /api/internal control-plane boundary.
+func gatewayListenerHandler(internal, public http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/internal/plugin-config/state" || strings.HasPrefix(r.URL.Path, "/api/internal/session-mcp/") || strings.HasPrefix(r.URL.Path, "/api/internal/runner/") {
+			internal.ServeHTTP(w, r)
+			return
+		}
+		public.ServeHTTP(w, r)
+	})
 }
 
 func loopbackMCPHandler(next http.Handler) http.Handler {
@@ -683,7 +697,7 @@ func loopbackMCPHandler(next http.Handler) http.Handler {
 	})
 }
 
-func routerWithOwner(table []route, fallback *httputil.ReverseProxy, publicSharingDisabled bool, owner *sessionOwnerProxy) http.Handler {
+func routerWithSessionAdmission(table []route, fallback *httputil.ReverseProxy, publicSharingDisabled bool) http.Handler {
 	budgets := admission.New()
 	local := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if publicSharingDisabled && isPublicSharingPath(r.URL.Path) {
@@ -716,18 +730,13 @@ func routerWithOwner(table []route, fallback *httputil.ReverseProxy, publicShari
 		w.WriteHeader(http.StatusNotFound)
 		_ = json.NewEncoder(w).Encode(notFound{Error: "route not found"})
 	})
-	ownerRouting := owner != nil && owner.currentURL != ""
 	var routed http.Handler = local
-	if ownerRouting {
-		routed = owner.Handler(local)
-	}
 	limited := budgets.Handler(routed)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, sessionRoute := sessionIDForOwnerRouting(r.URL.Path)
-		if admission.IsAgentTransport(r) || (ownerRouting && sessionRoute && r.Method != http.MethodOptions) {
-			// Reserve before the routing DB lookup, and hold through the complete
-			// owner response. Agent/app streams also reserve without owner routing,
-			// including the development fallback. Local native dispatch reuses it.
+		_, sessionRoute := sessionIDForRouting(r.URL.Path)
+		if admission.IsAgentTransport(r) || (sessionRoute && r.Method != http.MethodOptions) {
+			// Hold the shared budget through session fallback responses and agent
+			// streams. Native Go handlers reuse this same admission context.
 			limited.ServeHTTP(w, r)
 			return
 		}
@@ -895,6 +904,7 @@ func Run(args []string) error {
 	var oauthConfig bladeauth.Config
 	var consoleAuth consoleIdentity
 	var socketAuth socketiogateway.Authenticate
+	var socketBusinessLicense func(context.Context, socketiogateway.Identity) error
 	if useLocalAuthChain {
 		chain, oauth, closeChain, chainErr := buildLocalAuthChain(ctx, configuration.RepoRoot, database, driver)
 		if chainErr != nil {
@@ -902,6 +912,14 @@ func Run(args []string) error {
 		}
 		defer closeChain()
 		authClient.UseIdentityResolver(chain)
+		socketBusinessLicense = func(ctx context.Context, identity socketiogateway.Identity) error {
+			token := identity.Token
+			if sessioncap.SessionID(identity.UserID) != "" {
+				token = ""
+			}
+			return chain.licenseError(ctx, token)
+		}
+
 		consoleAuth = chain.consoleIdentity
 		socketAuth = func(ctx context.Context, request *http.Request) (socketiogateway.Identity, error) {
 			id, credential, claims, err := chain.resolveVerified(ctx, request, false)
@@ -975,7 +993,14 @@ func Run(args []string) error {
 	hostGateway := newPluginHostGateway(pluginStore, pluginConfigStore)
 	pluginStore.Hosted = hostGateway.admission
 	pluginConfigHTTP.host = hostGateway
-	runnerQuery, err := serverapi.New(authBaseURL, serviceKey)
+	socketWorkers := metrics.WorkerMetricsURLs("127.0.0.1", pythonPort, metrics.PythonWorkerCount())[:metrics.PythonWorkerCount()]
+	for i, worker := range socketWorkers {
+		socketWorkers[i] = strings.TrimSuffix(worker, "/metrics")
+	}
+	if *fallbackURL != "" && len(socketWorkers) == 1 {
+		socketWorkers[0] = authBaseURL
+	}
+	runnerQuery, err := serverapi.NewPool(socketWorkers, serviceKey)
 	if err != nil {
 		return fmt.Errorf("runner finalization query: %w", err)
 	}
@@ -1368,10 +1393,7 @@ func Run(args []string) error {
 			activeRoutes[i].handler = metrics.Handler(pythonMetricsURLs...)
 		}
 	}
-	sessionOwnerProxy, err := newSessionOwnerProxy(database, driver)
-	if err != nil {
-		return err
-	}
+
 	// Anonymous whole-site page views. A failure to open the statistics file is
 	// reported and degraded to a 503 on that one endpoint: it must never stop the
 	// gateway from serving sessions. Close runs after the HTTP server stopped
@@ -1383,13 +1405,6 @@ func Run(args []string) error {
 		defer visitsService.Close()
 	}
 
-	socketWorkers := metrics.WorkerMetricsURLs("127.0.0.1", pythonPort, metrics.PythonWorkerCount())[:metrics.PythonWorkerCount()]
-	for i, worker := range socketWorkers {
-		socketWorkers[i] = strings.TrimSuffix(worker, "/metrics")
-	}
-	if *fallbackURL != "" && len(socketWorkers) == 1 {
-		socketWorkers[0] = authBaseURL
-	}
 	socketGateway, err := socketiogateway.New(ctx, redisOptions, socketWorkers, serviceKey, socketAuth, socketRoomMembers(database))
 	if err != nil {
 		return fmt.Errorf("socket gateway: %w", err)
@@ -1400,6 +1415,10 @@ func Run(args []string) error {
 			activeRoutes[i].handler = socketGateway.Handler()
 		}
 	}
+	retainedWorker := authBaseURL
+	if metrics.PythonWorkerCount() > 1 {
+		retainedWorker = strings.TrimSuffix(pythonMetricsURLs[metrics.PythonWorkerCount()], "/metrics")
+	}
 	runnerQueue := runner.NewRedisClient(*redisOptions)
 	defer runnerQueue.Client.Close()
 	defer socketGateway.Close()
@@ -1408,30 +1427,33 @@ func Run(args []string) error {
 	socketGateway.ConfigureSession(func(id string) runnerstream.Source {
 		return &runnerStreamSource{reader: RunnerLogReader{Workspace: configuration.Workspace, SessionID: id}, db: database, postgres: driver == sessions.PostgreSQL, timing: &streamTimings{writes: runnerWrites, slots: timingSlots}}
 	}, runnerStreamAccess(sessionReader), func(ctx context.Context, id string) (string, error) {
-		var url string
-		err := database.QueryRowContext(ctx, "SELECT service_url FROM session_service_routes WHERE session_id="+sqlBind(driver == sessions.PostgreSQL, 1), id).Scan(&url)
-		if errors.Is(err, sql.ErrNoRows) {
-			return "", nil
+		retained, err := retainedSessionCapability(ctx, database, driver == sessions.PostgreSQL, id)
+		if err != nil {
+			return "", err
 		}
-		return url, err
+		if retained {
+			return retainedWorker, nil
+		}
+		return "", nil
 	}, redisOptions)
-	runnerConsumer := WithRunnerQueueSettlement(NewRunnerConsumer(database, configuration.Workspace, driver == sessions.PostgreSQL))
+	runnerConsumer := WithRunnerQueueSettlement(NewRunnerConsumer(database, configuration.Workspace, driver == sessions.PostgreSQL), socketGateway.EmitRoom)
 	runnerMux := http.NewServeMux()
 	runnerMux.Handle("POST /api/internal/runner/plugins/{operation}", pluginInternal)
 	runnerMux.Handle("POST /api/internal/runner/platform-api", platformAPIHandler(
-		routerWithOwner(activeRoutes, fallback, !publicSharingEnabled, sessionOwnerProxy), consoleAuth,
+		routerWithSessionAdmission(activeRoutes, fallback, !publicSharingEnabled), consoleAuth,
 		func(r *http.Request, sessionID, userID string) bool {
 			var owner sql.NullString
 			err := database.QueryRowContext(r.Context(), "SELECT user_id FROM sessions WHERE id="+sqlBind(driver == sessions.PostgreSQL, 1), sessionID).Scan(&owner)
 			return err == nil && owner.Valid && owner.String == userID
 		}))
 	runnerMux.HandleFunc("POST /api/internal/runner/plugins/publish", pluginInternal.publish)
-	maintenanceQuery := routedRunnerMaintenance{DB: database, Postgres: driver == sessions.PostgreSQL, Fallback: authBaseURL, Key: serviceKey}
+	maintenanceQuery := retainedRunnerMaintenance{Fallback: retainedWorker, Key: serviceKey}
 	RegisterRunnerHistoryHandlers(runnerMux, runnerWrites, runnerConsumer, maintenanceQuery)
 	RegisterRunnerReplayHandlers(runnerMux, runnerWrites, maintenanceQuery, runnerConsumer)
 	runnerFinalizer := NewRunnerFinalizerWithQuery(runnerConsumer, runnerWrites, runnerQuery)
-	RegisterRunnerMaintenanceHandlers(runnerMux, runnerConsumer, runnerWrites, runnerFinalizer)
-	registerRunnerStateHandler(runnerMux, configuration.Workspace, func(ctx context.Context, id string) (sessions.History, error) {
+	maintenanceDriver := RegisterRunnerMaintenanceHandlers(runnerMux, runnerConsumer, runnerWrites, runnerFinalizer)
+	defer maintenanceDriver.Close()
+	readRoot := func(ctx context.Context, id string) (sessions.History, error) {
 		value, err := socketGateway.QuerySession(ctx, id, func(source runnerstream.Source) (any, bool, error) {
 			return source.(*runnerStreamSource).RootMetadata()
 		})
@@ -1439,8 +1461,39 @@ func Run(args []string) error {
 			return sessions.History{}, err
 		}
 		return value.(sessions.History), nil
-	}, database, driver == sessions.PostgreSQL)
+	}
+	control := func(ctx context.Context, sid string) (runnerControlState, error) {
+		return readRunnerControlState(ctx, configuration.Workspace, readRoot, database, driver == sessions.PostgreSQL, runnerStateRequest{SessionID: sid})
+	}
+	queueBusiness := queueBusiness{
+		store:  chatqueue.Store{DB: database, Postgres: driver == sessions.PostgreSQL},
+		access: runnerStreamAccess(sessionReader), broadcast: socketGateway.EmitRoom, workspace: configuration.Workspace,
+		control: control, reconcile: runnerConsumer.Consume, license: socketBusinessLicense,
+		command: func(ctx context.Context, sid string, cmd runner.Command) error {
+			_, err := runnerQueue.SendCommand(ctx, sid, cmd)
+			return err
+		},
+		notify: func(ctx context.Context, sid string) error {
+			return runnerQueue.Client.Publish(ctx, "runner:queue-pending", sid).Err()
+		},
+	}
+	runtime := &chatRuntime{business: queueBusiness, queue: runnerQueue, key: serviceKey, prepare: runnerQuery.PrepareChatInput, history: readRoot}
+	handlers := queueBusiness.handlers()
+	for event, handler := range runtime.handlers() {
+		handlers[event] = handler
+	}
+	socketGateway.ConfigureBusiness(handlers)
+	runtime.registerInternal(runnerMux)
+	dispatcher := &queueDispatcher{business: queueBusiness, history: readRoot, prepare: runnerQuery.PrepareQueueInput, queue: runnerQueue, key: serviceKey, ready: maintenanceDriver.ready}
+	maintenanceDriver.dispatch = dispatcher.run
+	maintenanceDriver.Start(ctx)
+	registerRunnerStateHandler(runnerMux, configuration.Workspace, readRoot, database, driver == sessions.PostgreSQL)
+	pythonQueries, err := registerRunnerPythonQueries(runnerMux, runnerQuery, retainedWorker)
+	if err != nil {
+		return err
+	}
 	internalMux := http.NewServeMux()
+	internalMux.Handle("/internal/", runnerServiceAuth(serviceKey, pythonQueries))
 	internalMux.HandleFunc("/api/internal/plugin-config/state", pluginConfigHTTP.activation)
 	internalMux.Handle("/api/internal/session-mcp/", sessionmcp.DiscoveryHandler(appToolConnector(appTools, sessionmcp.HTTPConnector)))
 	internalMux.Handle("/api/internal/runner/", runnerServiceAuth(serviceKey, runnerMux))
@@ -1448,7 +1501,7 @@ func Run(args []string) error {
 	publicHandler := accesslog.Middleware(metrics.Middleware(markBackend(gatewayCORS(
 		visits.Gateway(
 			visitsService,
-			routerWithOwner(activeRoutes, fallback, !publicSharingEnabled, sessionOwnerProxy),
+			routerWithSessionAdmission(activeRoutes, fallback, !publicSharingEnabled),
 		),
 	))))
 	srv := &http.Server{
@@ -1462,13 +1515,7 @@ func Run(args []string) error {
 		// Python fallback, so every request is counted exactly once no matter
 		// which layer answers it. Placing it inside the router would leave
 		// forwarded requests invisible on the Go side.
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/api/internal/plugin-config/state" || strings.HasPrefix(r.URL.Path, "/api/internal/session-mcp/") || strings.HasPrefix(r.URL.Path, "/api/internal/runner/") {
-				internalHandler.ServeHTTP(w, r)
-				return
-			}
-			publicHandler.ServeHTTP(w, r)
-		}),
+		Handler:           gatewayListenerHandler(internalHandler, publicHandler),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	errCh := make(chan error, 3)

@@ -712,13 +712,13 @@ def test_app_context_snapshots_remain_stable_for_background_commands(
         session_id,
     )
 
-    app_cli_routes.register_app_background(
-        engine,
-        session_id,
-        "bg-1",
-        context_snapshot_id=first_id,
-        cli_generation=None,
-    )
+    # Go creates this durable metadata before launching the background command.
+    task_dir = engine.session_manager.runtime_state_dir(session_id) / "bg_logs" / "bg-1"
+    task_dir.mkdir(parents=True)
+    (task_dir / "meta.json").write_text(json.dumps({"app_resources": {
+        "context_snapshot_id": first_id, "cli_generation": "b" * 64,
+    }}))
+    assert app_cli_routes.referenced_app_cli_generations(engine, session_id) == {"b" * 64}
     app_cli_routes._APP_BACKGROUND_REFS.pop(session_id, None)
     assert app_cli_routes.referenced_app_context_snapshots(
         engine,
@@ -766,13 +766,33 @@ def test_app_context_snapshots_remain_stable_for_background_commands(
     assert first_file.exists()
     assert not third_file.exists()
 
-    app_cli_routes.release_app_backgrounds(engine, session_id, {"bg-1"})
+    (task_dir / "result.json").write_text("{}")
+    assert app_cli_routes.referenced_app_cli_generations(engine, session_id) == set()
     app_cli_routes.clear_app_context(
         engine,
         session_id,
         app_cli_routes.referenced_app_context_snapshots(engine, session_id),
     )
     assert not first_file.exists()
+
+    # Independent worker preparations at one admission point must retain both
+    # snapshots, including when a peer prepares without an application context.
+    from concurrent.futures import ThreadPoolExecutor
+    barrier = threading.Barrier(2)
+    inputs = ['{"parallel":1}', '{"parallel":2}']
+    def prepare(text):
+        barrier.wait(timeout=2)
+        app_cli_routes.prepare_app_context(engine, session_id, 10, text)
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        list(workers.map(prepare, inputs))
+    files = [contexts_dir / f"{app_cli_routes.app_context_snapshot_id(text)}.json" for text in inputs]
+    app_cli_routes.prepare_app_context(engine, session_id, 10, None)
+    assert all(file.exists() for file in files)
+    app_cli_routes.prepare_app_context(engine, session_id, 11, None)
+    assert not any(file.exists() for file in files)
+    with pytest.raises(HTTPException) as stale:
+        app_cli_routes.prepare_app_context(engine, session_id, 10, inputs[0])
+    assert stale.value.status_code == 409
 
 
 @pytest.mark.asyncio

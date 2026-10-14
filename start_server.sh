@@ -138,8 +138,7 @@ done
 
 echo "blade-agent: starting runner on 127.0.0.1:18122" >&2
 # The runner resolves WORKSPACE_PATH with the gateway's config loader.
-go run ./ba/cmd/runner \
-  --server-url "http://127.0.0.1:$internal_port" &
+go run ./ba/cmd/runner &
 runner_pid=$!
 set +m
 

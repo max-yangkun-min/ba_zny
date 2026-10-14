@@ -1,0 +1,256 @@
+package chatqueue
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"sync"
+	"testing"
+
+	"github.com/blade-hq/blade-agent/ba/internal/db"
+)
+
+func queueFixture(t *testing.T) Store {
+	t.Helper()
+	dsn, e := db.SQLiteDSN(filepath.Join(t.TempDir(), "queue.db"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	database, e := sql.Open("sqlite", dsn)
+	if e != nil {
+		t.Fatal(e)
+	}
+	t.Cleanup(func() { database.Close() })
+	for _, query := range []string{
+		`CREATE TABLE session_message_queues(session_id TEXT PRIMARY KEY,revision INTEGER NOT NULL,paused BOOLEAN NOT NULL,pause_reason TEXT,updated_at TEXT NOT NULL)`,
+		`CREATE TABLE queued_chat_messages(id TEXT PRIMARY KEY,session_id TEXT NOT NULL,client_request_id TEXT,position INTEGER NOT NULL,content TEXT NOT NULL,version INTEGER NOT NULL,status TEXT NOT NULL,target_run_id TEXT,execution_id TEXT,error TEXT,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,UNIQUE(session_id,client_request_id))`,
+		`CREATE TABLE prepared_chat_requests(session_id TEXT NOT NULL,client_request_id TEXT NOT NULL,item_id TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(session_id,client_request_id))`,
+	} {
+		if _, e = database.Exec(query); e != nil {
+			t.Fatal(e)
+		}
+	}
+	return Store{DB: database}
+}
+func ptr[T any](v T) *T { return &v }
+
+func TestConcurrentPreparedRetryKeepsOneImmutableReceipt(t *testing.T) {
+	s := queueFixture(t)
+	ctx := context.Background()
+	request := "input-1"
+	var wg sync.WaitGroup
+	failures := make(chan error, 12)
+	for range 12 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, e := s.Enqueue(ctx, "s1", "你好", &request, json.RawMessage(`{"model":"m","nested":{"n":9007199254740993,"rate":1e-7}}`))
+			failures <- e
+		}()
+	}
+	wg.Wait()
+	close(failures)
+	for e := range failures {
+		if e != nil {
+			t.Fatal(e)
+		}
+	}
+	v, e := s.Snapshot(ctx, "s1")
+	if e != nil || v.Revision != 1 || len(v.Items) != 1 {
+		t.Fatalf("%+v %v", v, e)
+	}
+	r, e := s.Prepared(ctx, "s1", request)
+	if e != nil || r.Status != "accepted" || r.ItemID != v.Items[0].ID {
+		t.Fatalf("%+v %v", r, e)
+	}
+	// Python and Go serialize Unicode differently. Compare JSON values while
+	// retaining full integer precision, not their source encodings.
+	if _, e = s.DB.Exec(`UPDATE prepared_chat_requests SET payload=?`, `{"message":"\u4f60\u597d","options":{"nested":{"n":9007199254740993,"rate":1e-07},"model":"m"}}`); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = s.Enqueue(ctx, "s1", "你好", &request, json.RawMessage(`{"model":"m","nested":{"n":9007199254740993,"rate":1e-7}}`)); e != nil {
+		t.Fatal(e)
+	}
+	_, e = s.Enqueue(ctx, "s1", "你好", &request, json.RawMessage(`{"model":"m","nested":{"n":9007199254740992,"rate":1e-7}}`))
+	var conflict *Conflict
+	if !errors.As(e, &conflict) {
+		t.Fatalf("changed input was accepted: %v", e)
+	}
+}
+func TestLateReceiptWinsOverFailedSendCompensation(t *testing.T) {
+	for _, rejected := range []bool{false, true} {
+		t.Run(map[bool]string{false: "uncertain", true: "rejected"}[rejected], func(t *testing.T) {
+			s := queueFixture(t)
+			ctx := context.Background()
+			v, e := s.Enqueue(ctx, "s1", "work", nil, nil)
+			if e != nil {
+				t.Fatal(e)
+			}
+			i, e := s.Claim(ctx, "s1")
+			if e != nil || i == nil {
+				t.Fatalf("%+v %v", i, e)
+			}
+			// Production's Go history consumer settles the receipt in the same queue.
+			if _, e = s.DB.Exec(`UPDATE queued_chat_messages SET status='consumed',version=version+1 WHERE id=?`, i.ID); e != nil {
+				t.Fatal(e)
+			}
+			after, changed, e := s.RecoverAttempt(ctx, *i, "lost reply", rejected)
+			if e != nil || changed || len(after.Items) != 0 || after.Revision != v.Revision+1 {
+				t.Fatalf("%+v changed=%v err=%v", after, changed, e)
+			}
+			if got, e := s.Item(ctx, "s1", i.ID); e != nil || got.Status != Consumed {
+				t.Fatalf("%+v %v", got, e)
+			}
+		})
+	}
+}
+func TestUncertainAttemptRetriesSameIdentityOnlyOnce(t *testing.T) {
+	s := queueFixture(t)
+	ctx := context.Background()
+	if _, e := s.Enqueue(ctx, "s1", "work", nil, nil); e != nil {
+		t.Fatal(e)
+	}
+	i, e := s.Claim(ctx, "s1")
+	if e != nil || i == nil {
+		t.Fatal(e)
+	}
+	_, changed, e := s.RecoverAttempt(ctx, *i, "lost reply", false)
+	if e != nil || !changed {
+		t.Fatal(e)
+	}
+	old, e := s.Item(ctx, "s1", i.ID)
+	if e != nil {
+		t.Fatal(e)
+	}
+	retried, e := s.RetryAttempt(ctx, old)
+	if e != nil || retried == nil || *retried.ExecutionID != *i.ExecutionID {
+		t.Fatalf("%+v %v", retried, e)
+	}
+	if again, e := s.RetryAttempt(ctx, old); e != nil || again != nil {
+		t.Fatalf("old retry won: %+v %v", again, e)
+	}
+	_, changed, e = s.RecoverAttempt(ctx, *i, "late failure", true)
+	if e != nil || changed {
+		t.Fatalf("old compensation won: %v %v", changed, e)
+	}
+}
+func TestPreparedInputCannotBeEditedOrSupplemented(t *testing.T) {
+	s := queueFixture(t)
+	ctx := context.Background()
+	v, e := s.Enqueue(ctx, "s1", "work", ptr("r1"), json.RawMessage(`{}`))
+	if e != nil {
+		t.Fatal(e)
+	}
+	i := v.Items[0]
+	for _, action := range []func() error{
+		func() error { _, e := s.Update(ctx, "s1", i.ID, "changed", i.Version); return e },
+		func() error { _, e := s.Deliver(ctx, "s1", i.ID, i.Version, ptr("run1")); return e },
+	} {
+		var conflict *Conflict
+		if e = action(); !errors.As(e, &conflict) {
+			t.Fatalf("immutable input mutated: %v", e)
+		}
+	}
+	if _, e = s.Cancel(ctx, "s1", i.ID, &i.Version); e != nil {
+		t.Fatal(e)
+	}
+	r, e := s.Prepared(ctx, "s1", "r1")
+	if e != nil || r.Status != "accepted" || r.QueueStatus != Cancelled {
+		t.Fatalf("cancel lost receipt: %+v %v", r, e)
+	}
+}
+func TestQueueMutationChecksVersionsAndPreservesOtherSessions(t *testing.T) {
+	s := queueFixture(t)
+	ctx := context.Background()
+	a, e := s.Enqueue(ctx, "s1", "a", nil, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	b, e := s.Enqueue(ctx, "s1", "b", nil, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = s.Enqueue(ctx, "s2", "private", nil, nil); e != nil {
+		t.Fatal(e)
+	}
+	_, e = s.Reorder(ctx, "s1", a.Revision, []string{b.Items[1].ID, b.Items[0].ID})
+	var conflict *Conflict
+	if !errors.As(e, &conflict) {
+		t.Fatalf("stale reorder accepted: %v", e)
+	}
+	ordered, e := s.Reorder(ctx, "s1", b.Revision, []string{b.Items[1].ID, b.Items[0].ID})
+	if e != nil || ordered.Items[0].Content != "b" {
+		t.Fatalf("%+v %v", ordered, e)
+	}
+	if _, e = s.Pause(ctx, "s1", true, ptr("user_stop"), true); e != nil {
+		t.Fatal(e)
+	}
+	if i, e := s.Claim(ctx, "s1"); e != nil || i != nil {
+		t.Fatalf("paused queue claimed: %+v %v", i, e)
+	}
+	if _, e = s.Pause(ctx, "s1", false, nil, false); e != nil {
+		t.Fatal(e)
+	}
+	i, e := s.Claim(ctx, "s1")
+	if e != nil || i == nil || i.Content != "b" {
+		t.Fatalf("%+v %v", i, e)
+	}
+	if _, e = s.Cancel(ctx, "s2", i.ID, nil); !errors.As(e, &conflict) {
+		t.Fatalf("cross-session cancel: %v", e)
+	}
+	sessions, e := s.RecoverableSessions(ctx)
+	if e != nil || len(sessions) != 2 {
+		t.Fatalf("%v %v", sessions, e)
+	}
+}
+
+func TestConcurrentDispatchersCannotClaimDifferentInputsForOneSession(t *testing.T) {
+	store := queueFixture(t)
+	ctx := context.Background()
+	for _, message := range []string{"first", "second"} {
+		if _, err := store.Enqueue(ctx, "s1", message, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var wg sync.WaitGroup
+	results := make(chan *Item, 10)
+	failures := make(chan error, 10)
+	for range 10 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			independent := Store{DB: store.DB}
+			item, err := independent.Claim(ctx, "s1")
+			results <- item
+			failures <- err
+		}()
+	}
+	wg.Wait()
+	close(results)
+	close(failures)
+	for err := range failures {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	var winner *Item
+	count := 0
+	for item := range results {
+		if item != nil {
+			count++
+			winner = item
+		}
+	}
+	if count != 1 || winner.Content != "first" {
+		t.Fatalf("%d claims: %+v", count, winner)
+	}
+	if err := store.FinishClaim(ctx, "s1", winner.ID); err != nil {
+		t.Fatal(err)
+	}
+	next, err := store.Claim(ctx, "s1")
+	if err != nil || next == nil || next.Content != "second" {
+		t.Fatalf("next=%+v err=%v", next, err)
+	}
+}

@@ -14,6 +14,7 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
+	"github.com/blade-hq/blade-agent/ba/internal/host/chatqueue"
 	"github.com/blade-hq/blade-agent/ba/internal/host/projections"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
@@ -47,10 +48,13 @@ func TestCheckpointFixtureServer(t *testing.T) {
 	client := redis.NewClient(&redis.Options{Addr: redisServer.Addr()})
 	defer client.Close()
 	writes := runner.HistoryWrites{Workspace: workspace, Queue: runner.Redis{Client: client}}
-	maintenance := routedRunnerMaintenance{DB: database, Fallback: pythonURL, Key: key}
+	maintenance := retainedRunnerMaintenance{Fallback: pythonURL, Key: key}
 	internal := http.NewServeMux()
 	RegisterRunnerHistoryHandlers(internal, writes, consumer, maintenance)
 	registerRunnerStateHandler(internal, workspace, testRootMetadataReader(workspace), database, false)
+	(&chatRuntime{business: queueBusiness{store: chatqueue.Store{DB: database}, workspace: workspace, control: func(ctx context.Context, sid string) (runnerControlState, error) {
+		return readRunnerControlState(ctx, workspace, testRootMetadataReader(workspace), database, false, runnerStateRequest{SessionID: sid})
+	}}, queue: writes.Queue}).registerInternal(internal)
 	mux := http.NewServeMux()
 	mux.Handle("/api/internal/runner/", runnerServiceAuth(key, internal))
 	authClient, err := auth.NewClient("http://fixture.invalid", &http.Client{Transport: fixtureRoundTrip(func(r *http.Request) (*http.Response, error) {

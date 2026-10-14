@@ -55,32 +55,33 @@ async def test_finalization_disconnect_cancels_inflight_generation():
 
 
 @pytest.mark.asyncio
-async def test_finalizer_waits_for_http_ready_and_close_cancels_owned_calls(monkeypatch):
+async def test_python_close_only_cancels_retained_business_units(monkeypatch):
     monkeypatch.setattr(lifecycle, "is_multi_worker", lambda: False)
-    ready = asyncio.Event()
-    finalized = asyncio.Event()
-    cancelled = asyncio.Event()
-    async def request(operation, **kwargs):
-        if operation == "maintenance/finalize":
-            finalized.set()
+    started = {name: asyncio.Event() for name in ("queue", "memory")}
+    cancelled = set()
+
+    async def business_unit(name):
+        started[name].set()
         try:
             await asyncio.Future()
         finally:
-            cancelled.set()
-    owner = lifecycle.RunnerLifecycle(SimpleNamespace(client=SimpleNamespace(request=request)))
-    monkeypatch.setattr(owner, "_wait_python_ready", ready.wait)
-    monkeypatch.setattr(owner, "_memory_indexes", AsyncMock())
+            cancelled.add(name)
+
+    client = SimpleNamespace(request=AsyncMock())
+    owner = lifecycle.RunnerLifecycle(SimpleNamespace(client=client))
+    monkeypatch.setattr(owner, "_dispatch_queue", lambda: business_unit("queue"))
+    monkeypatch.setattr(owner, "_memory_indexes", lambda: business_unit("memory"))
     owner.start()
     original = tuple(owner.tasks)
     owner.start()
     assert tuple(owner.tasks) == original
-    await asyncio.sleep(0)
-    assert not finalized.is_set()
-    ready.set()
-    await finalized.wait()
+    await asyncio.wait_for(asyncio.gather(*(event.wait() for event in started.values())), 2)
     await owner.close()
-    assert cancelled.is_set() and not owner.tasks
+    assert cancelled == {"queue", "memory"} and not owner.tasks
     assert all(task.done() for task in original)
+    # Closing the Python worker never cancels a Go maintenance HTTP request:
+    # those units now belong to Go and have no Python-owned request lifetime.
+    client.request.assert_not_awaited()
 
 
 @pytest.mark.asyncio

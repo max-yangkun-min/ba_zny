@@ -16,8 +16,8 @@ import (
 )
 
 // RegisterRunnerMaintenanceHandlers retains one maintenance instance, including
-// the two-minute orphan observations, across all daemon ticks.
-func RegisterRunnerMaintenanceHandlers(mux *http.ServeMux, c consumer.Consumer, writes runner.HistoryWrites, finalizer consumer.Finalizer) {
+// the two-minute orphan observations, across HTTP and service-owned ticks.
+func RegisterRunnerMaintenanceHandlers(mux *http.ServeMux, c consumer.Consumer, writes runner.HistoryWrites, finalizer consumer.Finalizer) *RunnerMaintenanceDriver {
 	maintenance := &RunnerMaintenance{Consumer: c, Writes: writes}
 	var maintenanceMu sync.Mutex
 	register := func(name string, work func(context.Context) error) {
@@ -30,21 +30,23 @@ func RegisterRunnerMaintenanceHandlers(mux *http.ServeMux, c consumer.Consumer, 
 		})
 	}
 	var ready atomic.Bool
-	prepareSchema := func(ctx context.Context) error {
+	driver := &RunnerMaintenanceDriver{activated: make(chan struct{}), ready: ready.Load, consume: func(ctx context.Context) error { return c.Run(ctx, writes.Queue) }, finalize: finalizer.Drain}
+
+	prepareSchema := func(ctx context.Context, reset bool) error {
 		// HTTP workers may reach prepare_once's timeout fallback together.
 		// Reuse the maintenance lock: PostgreSQL catalog creation is not
 		// concurrent-safe merely because the DDL says IF NOT EXISTS.
 		maintenanceMu.Lock()
 		defer maintenanceMu.Unlock()
+		if reset {
+			ready.Store(false)
+		}
 		return c.EnsureSchema(ctx)
 	}
-	register("prepare", func(ctx context.Context) error {
-		ready.Store(false)
-		return prepareSchema(ctx)
-	})
+	register("prepare", func(ctx context.Context) error { return prepareSchema(ctx, true) })
 	// A late HTTP fallback prepares only DDL, never resets daemon recovery.
-	register("prepare-schema", prepareSchema)
-	register("activate", func(context.Context) error { ready.Store(true); return nil })
+	register("prepare-schema", func(ctx context.Context) error { return prepareSchema(ctx, false) })
+	register("activate", func(context.Context) error { ready.Store(true); driver.Activate(); return nil })
 	mux.HandleFunc("POST /api/internal/runner/maintenance/status", func(w http.ResponseWriter, r *http.Request) {
 		writeHistoryJSON(w, http.StatusOK, map[string]any{"ready": ready.Load()})
 	})
@@ -69,17 +71,18 @@ func RegisterRunnerMaintenanceHandlers(mux *http.ServeMux, c consumer.Consumer, 
 	})
 	register("consume", func(ctx context.Context) error { return c.Run(ctx, writes.Queue) })
 	register("finalize", finalizer.Drain)
-	register("tick", func(ctx context.Context) error {
+	driver.tick = func(ctx context.Context) error {
 		maintenanceMu.Lock()
 		defer maintenanceMu.Unlock()
+		// A tick queued before prepare must not reopen readiness during recovery.
+		if !ready.Load() {
+			return nil
+		}
 		drainErr := maintenance.DrainIdle(ctx)
 		_, orphanErr := maintenance.DetectOrphans(ctx, time.Now())
-		err := errors.Join(drainErr, orphanErr)
-		if err == nil {
-			ready.Store(true)
-		}
-		return err
-	})
+		return errors.Join(drainErr, orphanErr)
+	}
+	register("tick", driver.tick)
 	register("recover-answers", func(ctx context.Context) error {
 		rows, err := c.DB.QueryContext(ctx, `SELECT s.id,s.user_id FROM sessions s LEFT JOIN session_runtime r ON r.session_id=s.id WHERE r.runtime_type IS NULL OR r.runtime_type<>'native'`)
 		if err != nil {
@@ -115,4 +118,5 @@ func RegisterRunnerMaintenanceHandlers(mux *http.ServeMux, c consumer.Consumer, 
 		_ = work.Wait()
 		return errors.Join(failures...)
 	})
+	return driver
 }

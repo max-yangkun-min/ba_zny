@@ -76,6 +76,8 @@ func TestSearchAllowsSandboxRuntimeSessions(t *testing.T) {
 	if _, err := db.Exec(`
 		CREATE TABLE agent_board_session (session_id TEXT PRIMARY KEY);
 		CREATE TABLE session_runtime (session_id TEXT PRIMARY KEY, runtime_type TEXT NOT NULL);
+ CREATE TABLE session_service_routes(session_id TEXT PRIMARY KEY,service_url TEXT);
+ INSERT INTO session_service_routes VALUES('s1','http://127.0.0.1:18028');
 		CREATE TABLE session_search_documents (
 			session_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, body TEXT NOT NULL,
 			history_signature TEXT NOT NULL, indexed_at TEXT NOT NULL
@@ -85,6 +87,11 @@ func TestSearchAllowsSandboxRuntimeSessions(t *testing.T) {
 			('s1', 'u1', 'sandbox body', 'missing', '2026-01-01T00:00:00Z');
 	`); err != nil {
 		t.Fatal(err)
+	}
+	t.Setenv("BLADE_AGENT_SERVICE_URL", "http://127.0.0.1:18020")
+	allowed, err := NewReader(db, SQLite).searchSessionAllowed(context.Background(), "s1")
+	if err != nil || !allowed {
+		t.Fatalf("retired owner blocked search: %v %v", allowed, err)
 	}
 	result, err := NewReader(db, SQLite).Search(context.Background(), t.TempDir(), "u1", "one", 50)
 	if err != nil {

@@ -333,7 +333,7 @@ func (f Finalizer) generateResult(ctx context.Context, sid, runID string) error 
 	return err
 }
 
-// Drain is an explicit daemon-only startup/periodic unit, never auto-started.
+// Drain is a startup/periodic unit driven by the Go service after activation.
 // One failing job does not prevent the remaining sessions from being finalized.
 func (f Finalizer) Drain(ctx context.Context) error {
 	rows, err := f.DB.QueryContext(ctx, `SELECT session_id,run_id FROM session_pending_finalization ORDER BY session_id,run_id`)

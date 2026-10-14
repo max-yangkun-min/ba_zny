@@ -42,7 +42,7 @@ func TestBgBashRegistersControlFilesBeforeLaunch(t *testing.T) {
 	d := &Dispatcher{workspace: workspace, spec: serverapi.RunSpec{
 		SessionID: "s1", UserID: "alice", RuntimeType: "sandbox",
 		CWD: "/root/workspace", BgHostRoot: root, BgContainerRoot: "/var/blade/bg",
-	}, execution: exec}
+	}, execution: exec, env: map[string]string{"BLADE_APP_CONTEXT_FILE": "/runtime/app-cli/contexts/" + strings.Repeat("a", 64) + ".json", "PATH": "/runtime/app-cli/generations/" + strings.Repeat("b", 64) + "/bin:/usr/bin", "PRIVATE_TOKEN": "secret"}}
 	result := d.bgBash(context.Background(), map[string]any{"command": "echo hello", "description": "greet"})
 	if result.IsError || result.Interrupted {
 		t.Fatalf("BgBash result: %+v", result)
@@ -57,6 +57,14 @@ func TestBgBashRegistersControlFilesBeforeLaunch(t *testing.T) {
 	if err != nil || task.Command != "echo hello" {
 		t.Fatalf("task index: %+v, %v", task, err)
 	}
+	metadata, err := os.ReadFile(filepath.Join(root, response.TaskID, "meta.json"))
+	var meta struct {
+		AppResources map[string]string `json:"app_resources"`
+	}
+	if err != nil || json.Unmarshal(metadata, &meta) != nil || meta.AppResources["context_snapshot_id"] != strings.Repeat("a", 64) || meta.AppResources["cli_generation"] != strings.Repeat("b", 64) || strings.Contains(string(metadata), "secret") {
+		t.Fatalf("resource metadata: %s %v", metadata, err)
+	}
+
 	if content, err := os.ReadFile(filepath.Join(root, response.TaskID, "cmd.sh")); err != nil || string(content) != "echo hello" {
 		t.Fatalf("task command: %q, %v", content, err)
 	}

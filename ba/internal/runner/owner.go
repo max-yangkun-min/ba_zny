@@ -322,8 +322,22 @@ func rejectedRunEntry(request RunRequest, reason string) sessions.Entry {
 	entry := sessions.Entry{Kind: "run_rejected", Timestamp: time.Now().UTC().Format(time.RFC3339Nano), Extra: map[string]json.RawMessage{
 		"run_id": quoted(request.RunID), "reason": quoted(reason),
 	}}
-	if request.Input != nil && request.Input.StartReason != "" {
-		entry.Extra["start_reason"] = quoted(request.Input.StartReason)
+	if request.OriginSocketID != "" {
+		entry.Extra["origin_socket_id"] = quoted(request.OriginSocketID)
+	}
+	if request.Input != nil {
+		if request.Input.StartReason != "" {
+			entry.Extra["start_reason"] = quoted(request.Input.StartReason)
+		}
+		if request.Input.ClientRequestID != "" {
+			entry.Extra["client_request_id"] = quoted(request.Input.ClientRequestID)
+		}
+		if request.Input.CommandID != "" {
+			entry.Extra["command_id"] = quoted(request.Input.CommandID)
+		}
+		if request.Input.Headless != nil {
+			entry.Extra["headless"], _ = json.Marshal(*request.Input.Headless)
+		}
 	}
 	return entry
 }

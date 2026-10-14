@@ -341,7 +341,6 @@ func (g *Gateway) replyControl(r record, ok bool, data any) {
 	}
 }
 func (g *Gateway) heartbeat() {
-	generations := map[string]string{}
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -360,15 +359,16 @@ func (g *Gateway) heartbeat() {
 		g.mu.RUnlock()
 		byWorker := map[string][]string{}
 		for sid, p := range peers {
+			// The connect handler has not published worker state yet.
+			if p.generation.Load() == nil {
+				continue
+			}
+
 			if exists, err := g.redis.Exists(ctx, prefix+"sid:"+sid).Result(); err == nil && exists == 0 {
 				p.socket.Conn().Close(true)
 				continue
 			}
 			if err := g.register(ctx, sid, p); err != nil {
-				continue
-			}
-			// The connect handler has not published worker state yet.
-			if p.generation.Load() == nil {
 				continue
 			}
 			workers, err := g.redis.SMembers(ctx, prefix+"workers:"+sid).Result()
@@ -395,13 +395,17 @@ func (g *Gateway) heartbeat() {
 			err := g.call(ctx, worker, "heartbeat", map[string]any{"sids": sids}, &response)
 			cancel()
 			if err != nil {
+				if workerDialFailed(err) {
+					for _, sid := range sids {
+						if p := peers[sid]; p != nil {
+							p.socket.Conn().Close(true)
+						}
+					}
+				}
 				continue
-			} // Let a restarting worker become ready before reconnect.
-			previous := generations[worker]
-			generations[worker] = response.Generation
-			if previous != "" && previous != response.Generation {
-				response.Missing = sids
 			}
+			// Compare each connection: a new connection already carries the new
+			// generation and must survive the first heartbeat after worker restart.
 			for _, sid := range sids {
 				if p := peers[sid]; p != nil {
 					g.mu.RLock()

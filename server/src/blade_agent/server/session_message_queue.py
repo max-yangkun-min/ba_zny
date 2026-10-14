@@ -40,7 +40,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from blade_agent.host import db
 from blade_agent.host._async_io import run_async_cancellation_safe, run_sync_cancellation_safe
-from blade_agent.host.db_models import SessionServiceRoute
+from blade_agent.host.db_models import SessionRuntimeRow, SessionRow
 from blade_agent.host.runner_port import RunAcceptedError, RunDeliveryRejected, RunRejectedError
 
 from .db_models import PreparedChatRequestRow, QueuedChatMessageRow, SessionMessageQueueRow
@@ -866,28 +866,24 @@ class SessionMessageQueueStore:
             session.commit()
             return db.rowcount(result)
 
-    def recoverable_session_ids(self, *, service_url: str | None) -> list[str]:
+    def recoverable_session_ids(self, *, retained_only: bool = False) -> list[str]:
         """重启恢复要处理的会话：还有等待中、投递中或已领取的条目。
 
         已领取也要算进来——进程重启后它的运行已经不存在，不退回去这条消息就永远
         不会被执行，也不会出现在用户能看到的队列里。
 
-        ``service_url`` 非空时只取本实例拥有的会话。
+        不按创建进程过滤；保留的电脑/回放调度按真实能力筛选。
         """
         with self._sessions() as session:
             statement = sa.select(QueuedChatMessageRow.session_id).where(
                 QueuedChatMessageRow.status.in_((*ACTIVE_STATUSES, STATUS_CLAIMED))
             )
-            if service_url is not None:
-                statement = statement.where(
-                    sa.exists(
-                        sa.select(1).where(
-                            SessionServiceRoute.session_id
-                            == QueuedChatMessageRow.session_id,
-                            SessionServiceRoute.service_url == service_url,
-                        )
-                    )
-                )
+            if retained_only:
+                statement = statement.add_columns(SessionRuntimeRow.runtime_type, SessionRow.replay_state).outerjoin(
+                    SessionRuntimeRow, SessionRuntimeRow.session_id == QueuedChatMessageRow.session_id,
+                ).outerjoin(SessionRow, SessionRow.id == QueuedChatMessageRow.session_id)
+                rows = session.execute(statement.distinct()).all()
+                return [str(sid) for sid, kind, replay in rows if kind == "native" or _is_replay_state(replay)]
             rows = session.execute(statement.distinct()).all()
             return [str(row[0]) for row in rows]
 
@@ -942,8 +938,12 @@ class SessionMessageQueueService:
         self._receipt_reconciler: Callable[[str], Awaitable[None]] | None = None
         self._dispatch_tasks: set[asyncio.Task[None]] = set()
         self._dispatching: set[str] = set()
+        self._dispatch_router: Callable[[str], Awaitable[bool]] | None = None
 
     # —— 组合期注入（避免领域模块反向依赖 socket 层）——
+
+    def set_dispatch_router(self, router: Callable[[str], Awaitable[bool]]) -> None:
+        self._dispatch_router = router
 
     def set_run_starter(self, starter: RunStarter | None) -> None:
         self._run_starter = starter
@@ -1213,6 +1213,8 @@ class SessionMessageQueueService:
 
     async def _dispatch(self, session_id: str) -> None:
         try:
+            if self._dispatch_router is not None and await self._dispatch_router(session_id):
+                return
             await self.dispatch_next(session_id)
         except Exception:
             log.warning("queue dispatch failed for %s", session_id, exc_info=True)
@@ -1336,13 +1338,13 @@ class SessionMessageQueueService:
 
     # —— 启动恢复与会话删除 ——
 
-    async def recover_after_restart(self, *, service_url: str | None) -> int:
+    async def recover_after_restart(self, *, retained_only: bool = False) -> int:
         """服务重启后的恢复：保留等待消息与暂停状态，不自动续跑。
 
         重启前``delivering``的条目无法确认是否已被接收，退回等待并保持暂停，
         由用户决定是否继续。
         """
-        sessions = self._store.recoverable_session_ids(service_url=service_url)
+        sessions = await asyncio.to_thread(self._store.recoverable_session_ids, retained_only=retained_only)
         for session_id in sessions:
             if await self.is_run_active(session_id):
                 # The run survives server restarts. Keep in-flight deliveries
@@ -1362,3 +1364,11 @@ class SessionMessageQueueService:
 
     async def delete_session_queue(self, session_id: str) -> int:
         return self._store.delete_session(session_id)
+
+
+def _is_replay_state(encoded: str | None) -> bool:
+    try:
+        value = json.loads(encoded or "null")
+        return isinstance(value, dict) and value.get("status") == "replay"
+    except (json.JSONDecodeError, TypeError):
+        return False

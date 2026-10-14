@@ -69,7 +69,6 @@ from blade_agent.server.deps import (
     get_session_access_host_store,
     get_session_message_queue,
     get_session_runtime_index,
-    get_session_service_route_store,
     get_user_db,
 )
 from blade_agent.server.env_validation import coerce_runtime_env
@@ -397,28 +396,15 @@ async def _refresh_session_access_host(
         socket_session.get("access_host") if isinstance(socket_session, dict) else None
     )
     if access_host is not None:
-        get_session_access_host_store().set(session_id, access_host)
+        await asyncio.to_thread(get_session_access_host_store().set, session_id, access_host)
 
 
-async def _session_owner_service_url(session_id: str) -> str | None:
-    store = get_session_service_route_store()
-    if store is None:
-        return None
-    target = await store.target_for_session_async(session_id)
-    return target.service_url if target is not None else None
-
-
-async def _is_session_owned_by_current_service(
-    session_id: str,
-) -> tuple[bool, str | None]:
-    """归属判定。每个 socket 事件都要走一次，所以不能同步查库（#2785）。"""
-    current = current_service_url_from_env()
-    if current is None:
-        return True, None
-    target = await _session_owner_service_url(session_id)
-    if target is None or target.rstrip("/") == current.rstrip("/"):
-        return True, target
-    return False, target
+async def _is_session_owned_by_current_service(session_id: str) -> tuple[bool, str | None]:
+    # Ordinary session operations are owner-independent. Only a physical device
+    # connection or live replay task requires the existing connection worker.
+    from .session_capabilities import retained_session_worker
+    target = await asyncio.to_thread(retained_session_worker, session_id)
+    return target is None, target
 
 
 def log_socket_session_route(
@@ -455,6 +441,14 @@ async def stop_session(
     ``sid`` so queued-send ownership verification remains unchanged; REST
     callers have already completed HTTP authorization.
     """
+    # Ordinary input preparation and stop now share the Go runtime, including
+    # REST callers. Native/replay keeps its real device/task cancellation below.
+    if not await _is_native_session(session_id):
+        local_task = get_background_sessions().get(session_id)
+        session = await asyncio.to_thread(get_engine().get_session, session_id)
+        replay = dict(getattr(session, "replay_state", None) or {})
+        if replay.get("status") != "replay" and local_task not in _replay_chat_tasks:
+            return await get_runner_adapter().client.request("stop", {"session_id": session_id})
     is_rest_call = sid is None
     # 主动停止同时暂停队列：先持久化暂停，再取消当前任务。之后的任何调度尝试
     # （包括本轮 finally 触发的）都会看到暂停而放弃领取下一条。

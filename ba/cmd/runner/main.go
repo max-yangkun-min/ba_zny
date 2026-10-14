@@ -39,8 +39,8 @@ func run() error {
 	// Deployment supplies Redis in the process environment. This flag default is
 	// captured before optional workspace resolution loads the developer .env.
 	redisURL := flag.String("redis-url", os.Getenv("BLADE_RUNNER_REDIS_URL"), "internal Redis URL")
-	pluginURL := flag.String("plugin-gateway-url", "http://127.0.0.1:18021", "Go plugin gateway internal URL")
-	serverURL := flag.String("server-url", "", "internal Python query/tool API URL (required)")
+	pluginURL := flag.String("plugin-gateway-url", "http://127.0.0.1:18021", "Go internal query and plugin gateway URL")
+	flag.String("server-url", "", "deprecated; Python workers are resolved by the Go internal gateway")
 	listen := flag.String("listen", "127.0.0.1:18122", "internal metrics and health address")
 	pprofListen := flag.String("pprof-listen", "127.0.0.1:18123", "internal pprof address")
 	userLimit := flag.Int("user-limit", 4, "maximum concurrent sessions per user")
@@ -54,8 +54,8 @@ func run() error {
 		}
 		*workspace = cfg.Workspace
 	}
-	if *redisURL == "" || *serverURL == "" || *userLimit < 1 {
-		return fmt.Errorf("--redis-url, --server-url, and positive --user-limit are required")
+	if *redisURL == "" || *pluginURL == "" || *userLimit < 1 {
+		return fmt.Errorf("--redis-url, --plugin-gateway-url, and positive --user-limit are required")
 	}
 	// The runner may start before the server has created a fresh workspace.
 	if err := os.MkdirAll(*workspace, 0o755); err != nil {
@@ -71,11 +71,10 @@ func run() error {
 	}
 	queue := runner.NewRedisClient(*options)
 	defer queue.Client.Close()
-	api, err := serverapi.New(*serverURL, key)
+	api, err := serverapi.NewGateway(*pluginURL, key)
 	if err != nil {
 		return err
 	}
-	api.EnablePluginGateway(*pluginURL)
 	var instanceID [12]byte
 	if _, err := rand.Read(instanceID[:]); err != nil {
 		return err

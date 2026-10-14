@@ -1,8 +1,9 @@
-"""HTTP proxy middleware for session-owned Blade Agent services."""
+"""Forward retained device/replay capabilities to the connection worker."""
 
 from __future__ import annotations
 
 import logging
+import asyncio
 from collections.abc import Awaitable, Callable
 from urllib.parse import urljoin
 
@@ -14,7 +15,6 @@ from starlette.background import BackgroundTask
 
 from .internal_http import internal_async_client
 from .session_service_routes import (
-    SessionServiceRouteStore,
     current_service_url_from_env,
     extract_session_id_from_path,
 )
@@ -36,8 +36,7 @@ HOP_BY_HOP_HEADERS = {
 
 
 class SessionRouteProxy:
-    def __init__(self, store: SessionServiceRouteStore | None) -> None:
-        self._store = store
+    def __init__(self) -> None:
         self._current_service_url = current_service_url_from_env()
         self._client = internal_async_client(
             timeout=httpx.Timeout(connect=5.0, read=None, write=30.0, pool=5.0),
@@ -46,7 +45,8 @@ class SessionRouteProxy:
 
     @property
     def enabled(self) -> bool:
-        return self._store is not None and self._current_service_url is not None
+        from .daemon_forward import is_forwarding_enabled
+        return is_forwarding_enabled()
 
     @property
     def current_service_url(self) -> str | None:
@@ -63,7 +63,7 @@ class SessionRouteProxy:
         if not self.enabled or request.method == "OPTIONS":
             return await call_next(request)
         session_id = extract_session_id_from_path(request.url.path)
-        if session_id is None or self._store is None or self._current_service_url is None:
+        if session_id is None:
             return await call_next(request)
         proxied = await self.proxy_if_remote(request, session_id)
         if proxied is not None:
@@ -75,29 +75,14 @@ class SessionRouteProxy:
         request: Request,
         session_id: str,
     ) -> Response | None:
-        """Proxy a request when the given Session belongs to another service."""
-        if not self.enabled or self._store is None or self._current_service_url is None:
+        """Forward only when the operation needs retained connection/task state."""
+        if not self.enabled:
             return None
-        target = await self._store.target_for_session_async(session_id)
-        if target is None or _same_service(target.service_url, self._current_service_url):
-            logger.info(
-                "session route first_hop=%s owner=%s action=local session=%s method=%s path=%s",
-                self._current_service_url,
-                target.service_url if target is not None else "-",
-                session_id,
-                request.method,
-                request.url.path,
-            )
+        from .session_capabilities import retained_session_worker
+        target = await asyncio.to_thread(retained_session_worker, session_id)
+        if target is None:
             return None
-        logger.info(
-            "session route first_hop=%s owner=%s action=proxy session=%s method=%s path=%s",
-            self._current_service_url,
-            target.service_url,
-            session_id,
-            request.method,
-            request.url.path,
-        )
-        return await self._proxy(request, target.service_url, session_id)
+        return await self._proxy(request, target, session_id)
 
     async def _proxy(self, request: Request, service_url: str, session_id: str) -> Response:
         target_url = urljoin(service_url.rstrip("/") + "/", request.url.path.lstrip("/"))

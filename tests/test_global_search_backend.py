@@ -907,3 +907,21 @@ def test_disallowed_session_is_not_indexed_or_reconciled(tmp_path: Path) -> None
     assert search_index.stale_session_ids() == []
     assert search_index.session_ids_without_files() == []
     assert not (workspace / "remote" / "workspace").exists()
+
+
+@pytest.mark.asyncio
+async def test_http_worker_does_not_replace_shared_startup_reconciliation_marker(monkeypatch, tmp_path):
+    # A worker restart must not overwrite the daemon's shared readiness marker
+    # or rescan all sessions merely because fixed session owners disappeared.
+    from unittest.mock import Mock
+    monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://127.0.0.1:18019")
+    monkeypatch.delenv("BLADE_AGENT_IS_DAEMON_WORKER", raising=False)
+    runtime = SearchIndexRuntime(SimpleNamespace(workspace=tmp_path))
+    publish = Mock(return_value=True)
+    monkeypatch.setattr(runtime, "_write_startup_state", publish)
+    await runtime.start()
+    try:
+        await runtime.reconcile_startup()
+        publish.assert_not_called()
+    finally:
+        await runtime.stop()

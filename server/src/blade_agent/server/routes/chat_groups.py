@@ -24,12 +24,9 @@ from blade_agent.server.deps import (
     get_current_auth,
     get_engine,
     get_user_db,
-    get_session_service_route_store,
     get_session_computer_store,
 )
 from blade_agent.host.container_paths import container_group_workspace_path
-from blade_agent.server.session_service_routes import current_service_url_from_env
-from blade_agent.server.session_route_proxy import _same_service
 
 router = APIRouter(prefix="/api/chat-groups", tags=["chat-groups"])
 log = logging.getLogger(__name__)
@@ -212,15 +209,6 @@ async def _delete_chat_group_locked(
     sessions = await asyncio.to_thread(
         engine.session_manager.index.list, user_id=user_id, chat_group_id=group_id
     )
-    route_store = get_session_service_route_store()
-    current = current_service_url_from_env()
-    if route_store is not None and current is not None:
-        for session in sessions:
-            target = await route_store.target_for_session_async(session.id)
-            if target is not None and not _same_service(target.service_url, current):
-                raise HTTPException(
-                    409, "主题中有由其他服务负责的对话，请在所属服务上删除。"
-                )
     live_ids = set(await engine.running_chat_session_ids())
     if any(s.status.value == "running" or s.id in live_ids for s in sessions):
         raise HTTPException(409, "主题中有对话正在运行，请先停止后再删除。")

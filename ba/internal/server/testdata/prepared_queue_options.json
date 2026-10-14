@@ -1,0 +1,335 @@
+[
+  {
+    "name": "empty",
+    "input": {},
+    "valid": true,
+    "normalized": {}
+  },
+  {
+    "name": "nullable_options",
+    "input": {
+      "mode": null,
+      "thinking_override": null,
+      "model": null
+    },
+    "valid": true,
+    "normalized": {}
+  },
+  {
+    "name": "options",
+    "input": {
+      "mode": "executing",
+      "thinking_override": false,
+      "reasoning_level": "xhigh"
+    },
+    "valid": true,
+    "normalized": {
+      "mode": "executing",
+      "thinking_override": false,
+      "reasoning_level": "xhigh"
+    }
+  },
+  {
+    "name": "empty_attachments",
+    "input": {
+      "context_attachments": []
+    },
+    "valid": true,
+    "normalized": {
+      "context_attachments": []
+    }
+  },
+  {
+    "name": "context",
+    "input": {
+      "context_attachments": [
+        {
+          "id": "source",
+          "label": "资料",
+          "content": "你好 <quote>",
+          "data": {
+            "rate": 1e-07,
+            "amount": 9007199254740993,
+            "nested": null
+          }
+        }
+      ]
+    },
+    "valid": true,
+    "normalized": {
+      "context_attachments": [
+        {
+          "id": "source",
+          "label": "资料",
+          "content": "你好 <quote>",
+          "data": {
+            "rate": 1e-07,
+            "amount": 9007199254740993,
+            "nested": null
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "file_reference",
+    "input": {
+      "context_attachments": [
+        {
+          "id": "source",
+          "label": "资料",
+          "content": "你好 <quote>",
+          "files": [
+            {
+              "name": "财务.xlsx",
+              "session_id": "s1",
+              "path": "/reports/a.xlsx"
+            }
+          ]
+        }
+      ]
+    },
+    "valid": true,
+    "normalized": {
+      "context_attachments": [
+        {
+          "id": "source",
+          "label": "资料",
+          "content": "你好 <quote>",
+          "files": [
+            {
+              "name": "财务.xlsx",
+              "session_id": "s1",
+              "path": "/reports/a.xlsx"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "file_name_only",
+    "input": {
+      "context_attachments": [
+        {
+          "id": "source",
+          "label": "资料",
+          "content": "你好 <quote>",
+          "files": [
+            {
+              "name": "报告",
+              "session_id": null,
+              "path": null
+            }
+          ]
+        }
+      ]
+    },
+    "valid": true,
+    "normalized": {
+      "context_attachments": [
+        {
+          "id": "source",
+          "label": "资料",
+          "content": "你好 <quote>",
+          "files": [
+            {
+              "name": "报告"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "nullable_data",
+    "input": {
+      "context_attachments": [
+        {
+          "id": "source",
+          "label": "资料",
+          "content": "你好 <quote>",
+          "data": null,
+          "files": []
+        }
+      ]
+    },
+    "valid": true,
+    "normalized": {
+      "context_attachments": [
+        {
+          "id": "source",
+          "label": "资料",
+          "content": "你好 <quote>",
+          "files": []
+        }
+      ]
+    }
+  },
+  {
+    "name": "unknown_option",
+    "input": {
+      "runtime_env": {
+        "key": "not-accepted"
+      }
+    },
+    "valid": false
+  },
+  {
+    "name": "invalid_mode",
+    "input": {
+      "mode": "unknown"
+    },
+    "valid": false
+  },
+  {
+    "name": "invalid_reasoning",
+    "input": {
+      "reasoning_level": "unknown"
+    },
+    "valid": false
+  },
+  {
+    "name": "null_attachments",
+    "input": {
+      "context_attachments": null
+    },
+    "valid": false
+  },
+  {
+    "name": "missing_label",
+    "input": {
+      "context_attachments": [
+        {
+          "id": "source",
+          "content": "T"
+        }
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "duplicate_sources",
+    "input": {
+      "context_attachments": [
+        {
+          "id": "source",
+          "label": "资料",
+          "content": "你好 <quote>"
+        },
+        {
+          "id": "source",
+          "label": "资料",
+          "content": "你好 <quote>"
+        }
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "invalid_data",
+    "input": {
+      "context_attachments": [
+        {
+          "id": "source",
+          "label": "资料",
+          "content": "你好 <quote>",
+          "data": []
+        }
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "null_files",
+    "input": {
+      "context_attachments": [
+        {
+          "id": "source",
+          "label": "资料",
+          "content": "你好 <quote>",
+          "files": null
+        }
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "unpaired_file",
+    "input": {
+      "context_attachments": [
+        {
+          "id": "source",
+          "label": "资料",
+          "content": "你好 <quote>",
+          "files": [
+            {
+              "name": "file",
+              "path": "a.xlsx"
+            }
+          ]
+        }
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "traversal",
+    "input": {
+      "context_attachments": [
+        {
+          "id": "source",
+          "label": "资料",
+          "content": "你好 <quote>",
+          "files": [
+            {
+              "name": "file",
+              "session_id": "s",
+              "path": "../a.xlsx"
+            }
+          ]
+        }
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "windows_path",
+    "input": {
+      "context_attachments": [
+        {
+          "id": "source",
+          "label": "资料",
+          "content": "你好 <quote>",
+          "files": [
+            {
+              "name": "file",
+              "session_id": "s",
+              "path": "C:\\a.xlsx"
+            }
+          ]
+        }
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "unknown_file_field",
+    "input": {
+      "context_attachments": [
+        {
+          "id": "source",
+          "label": "资料",
+          "content": "你好 <quote>",
+          "files": [
+            {
+              "name": "file",
+              "host_path": "/private"
+            }
+          ]
+        }
+      ]
+    },
+    "valid": false
+  }
+]

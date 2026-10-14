@@ -59,24 +59,3 @@ func TestWorkspaceOptionUsesSharedConfigDefaults(t *testing.T) {
 		})
 	}
 }
-
-func TestServerURLOptionIsRequired(t *testing.T) {
-	for _, explicitEmpty := range []bool{false, true} {
-		name := "unset"
-		if explicitEmpty {
-			name = "empty"
-		}
-		t.Run(name, func(t *testing.T) {
-			oldArgs, oldFlags := os.Args, flag.CommandLine
-			t.Cleanup(func() { os.Args, flag.CommandLine = oldArgs, oldFlags })
-			os.Args = []string{"runner", "--workspace=" + t.TempDir(), "--redis-url=invalid"}
-			if explicitEmpty {
-				os.Args = append(os.Args, "--server-url=")
-			}
-			flag.CommandLine = flag.NewFlagSet("runner", flag.ContinueOnError)
-			if err := run(); err == nil || err.Error() != "--redis-url, --server-url, and positive --user-limit are required" {
-				t.Fatalf("missing Python callback URL must fail before startup, got %v", err)
-			}
-		})
-	}
-}

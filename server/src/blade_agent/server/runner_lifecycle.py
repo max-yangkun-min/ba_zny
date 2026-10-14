@@ -1,4 +1,4 @@
-"""Single-daemon startup recovery and cancellable runner service units."""
+"""Python business recovery and retained queue/memory service units."""
 from __future__ import annotations
 
 import asyncio
@@ -360,7 +360,7 @@ def get_owned_run_settlements(adapter: Any) -> OwnedRunSettlements:
 
 
 class RunnerLifecycle:
-    """One daemon owns recovery and independently cancellable service units."""
+    """Retained business recovery; Go owns its own maintenance lifetime."""
 
     def __init__(self, adapter: Any) -> None:
         self.adapter = adapter
@@ -428,28 +428,24 @@ class RunnerLifecycle:
             return
         if is_multi_worker() and not is_daemon_worker():
             return
-        # Called immediately before lifespan yields; generation may call back
-        # into Python only after the HTTP application has finished startup.
+        # Go owns event consumption, maintenance and finalization after activate.
+        # Only retained Python business capabilities stay on this worker.
         self.tasks = [
-            asyncio.create_task(self._repeat("consume", None), name="runner-consumer"),
-            asyncio.create_task(self._repeat("tick", 5), name="runner-maintenance"),
-            asyncio.create_task(self._finalize_when_ready(), name="runner-finalizer"),
+            asyncio.create_task(self._dispatch_queue(), name="runner-queue-dispatch"),
             asyncio.create_task(self._memory_indexes(), name="runner-memory-index"),
         ]
 
-    async def _repeat(self, operation: str, interval: float | None) -> None:
-        import logging
-        logger = logging.getLogger(__name__)
+    async def _dispatch_queue(self) -> None:
+        # Device turns and recorded replay retain their physical connection/task
+        # state. Ordinary queue input belongs to Go.
         while True:
             try:
-                await self.adapter.client.request("maintenance/" + operation, timeout=None)
-                if operation == "tick":
-                    await self._dispatch_waiting_messages()
+                await self._dispatch_waiting_messages()
             except asyncio.CancelledError:
                 raise
             except Exception:
-                logger.exception("runner %s failed; retrying", operation)
-            await asyncio.sleep(interval if interval is not None else 5)
+                logger.exception("native queue dispatch failed; retrying")
+            await asyncio.sleep(5)
 
     async def _wait_python_ready(self) -> None:
         # Match the existing Go auth/query target: actual Python worker, never
@@ -468,16 +464,11 @@ class RunnerLifecycle:
                     pass
                 await asyncio.sleep(0.1)
 
-    async def _finalize_when_ready(self) -> None:
-        await self._wait_python_ready()
-        await self._repeat("finalize", 2)
-
     async def _dispatch_waiting_messages(self) -> None:
         from .deps import get_session_message_queue
-        from .session_service_routes import current_service_url_from_env
         queue = get_session_message_queue()
         sessions = await asyncio.to_thread(
-            queue._store.recoverable_session_ids, service_url=current_service_url_from_env(),
+            queue._store.recoverable_session_ids, retained_only=True,
         )
         for session_id in sessions:
             queue.request_dispatch(session_id)

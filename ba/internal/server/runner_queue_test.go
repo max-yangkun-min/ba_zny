@@ -98,3 +98,52 @@ func TestRunnerQueueLateReceiptConsumesReleasedAndReclaimedItem(t *testing.T) {
 		})
 	}
 }
+
+func TestRunnerQueueFailurePausesOnlyActiveItems(t *testing.T) {
+	for _, outcome := range []string{"failed", "interrupted"} {
+		for _, status := range []string{"", "consumed", "pending", "delivering", "claimed"} {
+			t.Run(outcome+"/"+status, func(t *testing.T) {
+				c, writes := finalizationFixture(t)
+				ctx := context.Background()
+				for _, query := range []string{
+					`CREATE TABLE session_message_queues(session_id TEXT PRIMARY KEY,revision INTEGER,paused BOOLEAN,pause_reason TEXT,updated_at TEXT)`,
+					`CREATE TABLE queued_chat_messages(id TEXT PRIMARY KEY,session_id TEXT,status TEXT,target_run_id TEXT,execution_id TEXT,version INTEGER,updated_at TEXT)`,
+					`INSERT INTO session_message_queues VALUES('s1',0,FALSE,NULL,'')`,
+				} {
+					if _, err := c.DB.Exec(query); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if status != "" {
+					if _, err := c.DB.Exec(`INSERT INTO queued_chat_messages VALUES('Q','s1',?,'r1',NULL,1,'')`, status); err != nil {
+						t.Fatal(err)
+					}
+				}
+				c = WithRunnerQueueSettlement(c)
+				writer, err := writes.Open(ctx, "s1")
+				if err != nil {
+					t.Fatal(err)
+				}
+				start, _ := sessions.RunStartEntry("r1", json.RawMessage(`{"mode":"executing"}`))
+				end, _ := sessions.RunEndEntry("r1", sessions.RunOutcome{Status: outcome})
+				if _, err = writer.Append(ctx, start); err != nil {
+					t.Fatal(err)
+				}
+				if _, err = writer.Append(ctx, end); err != nil {
+					t.Fatal(err)
+				}
+				writer.Close()
+				if err = c.Consume(ctx, "s1"); err != nil {
+					t.Fatal(err)
+				}
+				var paused bool
+				if err = c.DB.QueryRow(`SELECT paused FROM session_message_queues WHERE session_id='s1'`).Scan(&paused); err != nil {
+					t.Fatal(err)
+				}
+				if want := status != "" && status != "consumed"; paused != want {
+					t.Fatalf("paused=%v want=%v", paused, want)
+				}
+			})
+		}
+	}
+}

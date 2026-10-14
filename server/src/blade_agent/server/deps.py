@@ -57,10 +57,6 @@ from .operations_analytics_runner import OperationsAnalyticsRunner
 from blade_agent.host.operations_analytics import OperationsAnalyticsStore
 from .prod_solution_store import ProdSolutionStore
 from .session_access import SessionAccessHostStore
-from .session_service_routes import (
-    SessionServiceRouteStore,
-    current_service_url_from_env,
-)
 from .session_message_queue import (
     QueueRequestContext,
     SessionMessageQueueService,
@@ -263,7 +259,6 @@ def _connected_computers_diff(session_id: str) -> str | None:
 
 _runtime_env_store: "RuntimeEnvStore | None" = None
 _session_access_host_store: SessionAccessHostStore | None = None
-_session_service_route_store: SessionServiceRouteStore | None = None
 _socketio_server: "BusinessSocket | None" = None
 _runtime_model_config_store: RuntimeModelSettingsStore | None = None
 _runtime_sandbox_limits_store: RuntimeSandboxLimitsStore | None = None
@@ -445,7 +440,7 @@ def init_deps(
 ) -> None:
     global _engine, _user_db, _user_profile_provider, _agent_board_store
     global _chat_room_store, _chat_room_file_store
-    global _runtime_env_store, _session_access_host_store, _session_service_route_store
+    global _runtime_env_store, _session_access_host_store
     global _session_message_queue
     global _prod_solution_store
     global _api_key_store, _api_key_last_used_buffer, _sdk_authorization_store
@@ -551,8 +546,7 @@ def init_deps(
     mark_stage("engine_construct")
     engine.set_connected_computers_resolver(_connected_computers_diff)
     runtime_env_store = RuntimeEnvStore()
-    session_access_host_store = SessionAccessHostStore()
-    session_service_route_store = SessionServiceRouteStore(workspace / ".sessions.db")
+    session_access_host_store = SessionAccessHostStore(workspace)
     session_message_queue = SessionMessageQueueService(
         SessionMessageQueueStore(workspace / ".sessions.db"),
         request_context=_SessionRequestContext(engine.session_manager),
@@ -602,8 +596,14 @@ def init_deps(
     _user_profile_provider = user_profile_provider
     _runtime_env_store = runtime_env_store
     _session_access_host_store = session_access_host_store
-    _session_service_route_store = session_service_route_store
     _session_message_queue = session_message_queue
+    async def route_queue_dispatch(session_id: str) -> bool:
+        from .session_capabilities import has_retained_session_capability
+        if await asyncio.to_thread(has_retained_session_capability, session_id):
+            return False
+        await get_runner_redis().publish("runner:queue-pending", session_id)
+        return True
+    session_message_queue.set_dispatch_router(route_queue_dispatch)
     _agent_board_store = agent_board_store
     _chat_room_store = ChatRoomStore(workspace / ".sessions.db")
     # 群文件归群，和会话工作区分开放，删房间时整个目录一起清掉。
@@ -709,13 +709,6 @@ def init_deps(
             and _agent_board_store.get_by_session(session_id) is not None
         ):
             return False
-        current = current_service_url_from_env()
-        if current is not None:
-            target = session_service_route_store.target_for_session(session_id)
-            if target is not None and target.service_url.rstrip("/") != current.rstrip(
-                "/"
-            ):
-                return False
         return True
 
     _search_index_runtime = SearchIndexRuntime(
@@ -802,16 +795,6 @@ def init_deps(
     else:
         logger.info("LLM 鉴权模式: 直连（使用平台模型服务 API Key）")
     engine.set_session_access_host_resolver(session_access_host_store.get)
-    current_service_url = current_service_url_from_env()
-    if current_service_url:
-        engine.set_session_create_callback(
-            lambda sid, _user_id: session_service_route_store.bind(
-                sid, current_service_url
-            )
-        )
-        logger.info(
-            "session service routing enabled: current_service=%s", current_service_url
-        )
     logger.info(
         "init_deps finished in %.1f ms", (time.perf_counter() - init_start) * 1000.0
     )
@@ -1033,10 +1016,6 @@ def get_session_access_host_store() -> SessionAccessHostStore:
         "SessionAccessHostStore not initialized"
     )
     return _session_access_host_store
-
-
-def get_session_service_route_store() -> SessionServiceRouteStore | None:
-    return _session_service_route_store
 
 
 def get_session_message_queue() -> "SessionMessageQueueService":

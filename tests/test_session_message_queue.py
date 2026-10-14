@@ -489,7 +489,7 @@ async def test_restart_recovery_pauses_and_reverts_unconfirmed_deliveries(
     claimed = store.claim_next(SESSION)  # 进程重启前刚被领取的那一条
     assert claimed is not None
 
-    recovered = await service.recover_after_restart(service_url=None)
+    recovered = await service.recover_after_restart()
 
     assert recovered == 1
     snapshot = store.snapshot(SESSION)
@@ -506,7 +506,7 @@ async def test_finished_claims_are_not_resurrected_after_restart(service, store)
     item = store.claim_next(SESSION)
     assert item is not None
     store.finish_claim(SESSION, item.id)
-    assert await service.recover_after_restart(service_url=None) == 0
+    assert await service.recover_after_restart() == 0
     assert store.snapshot(SESSION).items == []
 
 
@@ -637,7 +637,7 @@ async def test_restart_preserves_delivery_to_a_surviving_runner(service, store):
         return True
 
     service.set_run_active_resolver(active)
-    await service.recover_after_restart(service_url=None)
+    await service.recover_after_restart()
     assert store.item(SESSION, item.id).status == "delivering"
     assert not store.snapshot(SESSION).paused
 

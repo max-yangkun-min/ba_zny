@@ -23,6 +23,7 @@ type Client struct {
 	pluginURL string
 	key       []byte
 	http      *http.Client
+	pool      *workerPool
 }
 
 type StatusError struct {
@@ -267,7 +268,7 @@ func (c *Client) post(ctx context.Context, path string, input, output any) error
 		}
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.requestBase()+path, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -303,7 +304,7 @@ func (c *Client) postBinary(ctx context.Context, path string, content io.Reader,
 	started := time.Now()
 	status := "error"
 	defer func() { observability.ServerQuery(path, status, time.Since(started)) }()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, content)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.requestBase()+path, content)
 	if err != nil {
 		return err
 	}

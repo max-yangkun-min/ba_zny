@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -32,10 +33,13 @@ const lease = 30 * time.Second
 var Events = []string{"chat:send", "chat:stop", "chat:compact", "chat:append", "chat:queue:list", "chat:queue:request", "chat:queue:update", "chat:queue:reorder", "chat:queue:cancel", "chat:queue:deliver", "chat:queue:resume", "session:subscribe", "session:subscribe_batch", "session:unsubscribe", "gis.event.analysis.request", "asr:start", "asr:audio", "asr:stop", "room:subscribe", "room:unsubscribe", "room:heartbeat", "agent-board:project:subscribe", "agent-board:project:unsubscribe"}
 
 type Identity struct {
-	UserID   string `json:"user_id"`
-	Username string `json:"username"`
-	Name     string `json:"name"`
-	Token    string `json:"token"`
+	SocketID      string          `json:"-"`
+	UserID        string          `json:"user_id"`
+	Username      string          `json:"username"`
+	Name          string          `json:"name"`
+	Token         string          `json:"token"`
+	RegistryToken string          `json:"-"`
+	AccessHost    json.RawMessage `json:"-"`
 }
 type Authenticate func(context.Context, *http.Request) (Identity, error)
 
@@ -44,6 +48,7 @@ type RoomMembers func(context.Context, string) (map[string]bool, error)
 type peer struct {
 	socket          *socket.Socket
 	worker, user    string
+	identity        Identity
 	generation      atomic.Value
 	deliveryPending sync.Map // session ID -> one outstanding diagnostic ACK
 	runnerWrite     sync.Mutex
@@ -75,6 +80,7 @@ type Gateway struct {
 	closeOnce   sync.Once
 	runner      *runnerstream.Manager
 	route       func(context.Context, string) (string, error)
+	business    map[string]BusinessHandler
 }
 
 // Keep the previous AsyncServer's cross-origin SDK support. Credential
@@ -213,8 +219,10 @@ func (g *Gateway) authenticate(s *socket.Socket, next func(*socket.ExtendedError
 		return
 	}
 	sid := string(s.Id())
-	worker := g.workers[(g.nextWorker.Add(1)-1)%uint64(len(g.workers))]
-	p := &peer{socket: s, worker: worker, user: identity.UserID, owners: map[string]string{}}
+	identity.SocketID = sid
+	firstWorker := int((g.nextWorker.Add(1) - 1) % uint64(len(g.workers)))
+	worker := g.workers[firstWorker]
+	p := &peer{socket: s, worker: worker, user: identity.UserID, identity: identity, owners: map[string]string{}}
 	// Bound Engine.IO's pending output while a polling or WS client is slow.
 	var pending atomic.Int64
 	size := func(frame *packet.Packet) int64 {
@@ -253,7 +261,14 @@ func (g *Gateway) authenticate(s *socket.Socket, next func(*socket.ExtendedError
 		Generation string         `json:"generation"`
 		Session    map[string]any `json:"session"`
 	}
-	err = g.call(ctx, worker, "connect", body, &result)
+	for offset := range g.workers {
+		worker = g.workers[(firstWorker+offset)%len(g.workers)]
+		p.worker = worker
+		err = g.call(ctx, worker, "connect", body, &result)
+		if err == nil || !workerDialFailed(err) {
+			break
+		}
+	}
 	cancel()
 	if err != nil {
 		cleanup()
@@ -263,6 +278,10 @@ func (g *Gateway) authenticate(s *socket.Socket, next func(*socket.ExtendedError
 	}
 	p.generation.Store(result.Generation)
 	p.session = result.Session
+	p.identity.RegistryToken, _ = result.Session["registry_token"].(string)
+	if host := result.Session["access_host"]; host != nil {
+		p.identity.AccessHost, _ = json.Marshal(host)
+	}
 	s.SetData(p)
 	next(nil)
 }
@@ -314,6 +333,9 @@ func (g *Gateway) connection(a ...any) {
 				return
 			}
 			budget := 30 * time.Second
+			if event == "chat:send" || event == "chat:compact" {
+				budget = 120 * time.Second
+			}
 			if strings.HasPrefix(event, "chat:queue:") || event == "chat:append" {
 				budget = 10 * time.Second
 			}
@@ -321,6 +343,32 @@ func (g *Gateway) connection(a ...any) {
 				budget = 5 * time.Second
 			}
 			ctx, cancel := context.WithTimeout(g.ctx, budget)
+			if handler := g.business[event]; handler != nil {
+
+				stage = "business_handler"
+				value, err := handler(ctx, p.identity, args)
+				if !errors.Is(err, ErrPythonBusiness) {
+					complete := func(value any, err error) {
+						defer cancel()
+						defer release()
+						var upstream *auth.UpstreamError
+						if errors.As(err, &upstream) && upstream.Status == http.StatusForbidden {
+							message := "证书校验失败：证书无效或已过期"
+							_ = s.Emit("system:error", map[string]any{"session_id": sessionID(event, args), "message": message})
+							reply([]any{map[string]any{"status": "error", "message": message}}, nil)
+							return
+						}
+						reply([]any{value}, err)
+					}
+					if pending, ok := value.(PendingBusiness); ok && err == nil {
+						g.wg.Add(1)
+						go func() { defer g.wg.Done(); value, err := pending.Wait(); complete(value, err) }()
+					} else {
+						complete(value, err)
+					}
+					return
+				}
+			}
 			stage = "owner_route"
 			worker, err := g.eventWorker(ctx, sid, p, event, args)
 			if err != nil {
@@ -479,4 +527,11 @@ func (g *Gateway) admit(user, event string) (func(), bool) {
 		}
 		g.mu.Unlock()
 	}, true
+}
+
+// No request bytes reached a worker when dialing failed. Other errors remain
+// uncertain and must not cause a business POST to be replayed.
+func workerDialFailed(err error) bool {
+	var op *net.OpError
+	return errors.As(err, &op) && op.Op == "dial"
 }

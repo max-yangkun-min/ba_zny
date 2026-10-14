@@ -16,7 +16,6 @@ from typing import Any, cast
 
 from blade_agent.host.sessions.search_index import SessionSearchIndex
 
-from .session_service_routes import current_service_url_from_env
 
 logger = logging.getLogger(__name__)
 
@@ -161,7 +160,8 @@ class SearchIndexRuntime:
             # readiness. Go may already be listening on the public port while
             # this worker is being created, so an old ``ready`` marker must be
             # invalidated first.
-            await asyncio.to_thread(self._write_startup_state, _STARTUP_PENDING)
+            if _owns_startup_reconciliation():
+                await asyncio.to_thread(self._write_startup_state, _STARTUP_PENDING)
             self._worker = asyncio.create_task(self._run(), name="search-index-worker")
             # A synchronous integration callback can record a failed marker
             # before the worker has an owning loop.  Once started, give those
@@ -206,6 +206,8 @@ class SearchIndexRuntime:
     async def reconcile_startup(self) -> None:
         """Collect startup reconciliation candidates without blocking readiness."""
 
+        if not _owns_startup_reconciliation():
+            return
         self._startup_reconciliation_active = True
         completed = False
         cancelled = False
@@ -449,18 +451,6 @@ class SearchIndexRuntime:
 
             return True
 
-    def _session_allowed_here(self, session_id: str) -> bool:
-        current = current_service_url_from_env()
-        if current is None:
-            return True
-        try:
-            from .deps import get_session_service_route_store
-
-            route_store = get_session_service_route_store()
-        except Exception:
-            return False
-        target = route_store.target_for_session(session_id) if route_store else None
-        return target is None or target.service_url.rstrip("/") == current.rstrip("/")
 
     def _remember_failed_file_request(self, session_id: str) -> None:
         """Keep a marker failure visible and schedule one bounded retry.
@@ -570,7 +560,6 @@ class SearchIndexRuntime:
             self._stopping
             or not session_id
             or not (conversation or files)
-            or not self._session_allowed_here(session_id)
         )
 
     def _enqueue(
@@ -1044,3 +1033,8 @@ def build_search_index(
         session_workspace=manager.existing_sandbox_workspace_for_session,
         session_allowed=session_allowed,
     )
+
+
+def _owns_startup_reconciliation() -> bool:
+    from blade_agent.host.worker_roles import is_multi_worker, is_daemon_worker
+    return not is_multi_worker() or is_daemon_worker()

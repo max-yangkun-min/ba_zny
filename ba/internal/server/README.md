@@ -9,7 +9,8 @@
 
 - 正式单容器：`docker/runtime/nginx.conf.template` 先匹配生成的 Go location；
   方法不匹配或未迁移 API 交给运行时选择的 Python worker pool。Socket.IO
-  走 Python socket upstream，browser/daemon 连接走专用 daemon worker。
+  走 Go gateway；普通执行/队列由 Go 处理，保留产品事件交给 Python。
+  browser/native 连接和回放任务走现有专用 daemon capability worker。
 - 开发：`start_server.sh` 启动公网 Go 8020，通过 `--dev-fallback` 把未接管请求
   交给 Python 18020。Go 内部服务 18021 不等于公网入口。
 
@@ -24,10 +25,12 @@
   入口均返回 404，不能交给 Python 或 SPA；相似名称如 `/api/internal-public`
   不受这个守卫影响。内部 callback 地址由部署定义负责，不通过开放公网路径修复。
 - WebSocket upgrade 和 Socket.IO polling 保留其现有通道；这里的 ownership
-  测试不代替认证、协议握手或 session owner 验证。
+  测试不代替认证与协议握手验证；普通会话不再读取 Python session owner。
 
 共享样本 `testdata/route_ownership.json` 同时驱动 Go 的真实 dev router 测试与
 `tests/test_cluster_nginx_config.py` 的真实模板/include 静态解析；生成产物还有
 Go 字节级 parity 测试。此解析验证 location/map 选择，不冒充真实 nginx 进程 smoke。
 
 插件入口 `POST /api/sessions/{session_id}/plugin-tools/{list|inspect|run}` 由 Go 直接完成认证、会话所有权和当前插件授权；参数只有来源 ID、工具名和业务参数。内部 runner 的固定工具通过受服务密钥保护的 `/api/internal/runner/plugins/` 调同一 dispatcher。安装包来自 Python 的 Hub 冷路径，内部发布只写当前安装的摘要与服务端缓存路径；每次调用不回调 Python。
+
+执行链短 Python 查询通过 Go 私有 `/internal/` 入口分配到现有 worker pool，仅 TCP 建连失败可切换；已发出的请求不重放。该入口要求服务鉴权，公开 internal 阻断保持。`session_service_routes` 存量行保留但不再用于业务寻址，详见 [收敛设计](../../../docs/specs/261014-go-session-runtime/design.md)。

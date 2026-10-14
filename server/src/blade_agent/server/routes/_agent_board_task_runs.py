@@ -48,10 +48,8 @@ from ..deps import (
     get_engine,
     get_sandbox_port_pool,
     get_session_message_queue,
-    get_session_service_route_store,
 )
 from ..session_message_queue import PAUSE_REASON_USER_STOP
-from ..session_service_routes import current_service_url_from_env
 from ._agent_board_bootstrap import resolve_bootstrap_model
 from ._agent_board_messages import build_headless_message
 from ._agent_board_notify import notify_origin_session
@@ -1276,24 +1274,11 @@ async def recover_task_runs(
     }
 
 
-def _session_owned_by_current_service(session_id: str) -> bool:
-    current_service_url = current_service_url_from_env()
-    route_store = get_session_service_route_store()
-    if current_service_url is None or route_store is None:
-        return True
-    target = route_store.target_for_session(session_id)
-    return (
-        target is None
-        or target.service_url.rstrip("/") == current_service_url.rstrip("/")
-    )
-
-
 def _task_run_owned_by_current_service(run: AgentBoardTaskRun) -> bool:
-    route_session_id = run.session_id or run.origin_session_id
-    return (
-        route_session_id is None
-        or _session_owned_by_current_service(route_session_id)
-    )
+    # Startup/device recovery is a single existing daemon service unit. Live
+    # business settlement remains fenced by session_run_waiters and SQL CAS.
+    from blade_agent.host.worker_roles import is_multi_worker, is_daemon_worker
+    return not is_multi_worker() or is_daemon_worker()
 
 
 async def _cleanup_orphan_workspaces() -> int:

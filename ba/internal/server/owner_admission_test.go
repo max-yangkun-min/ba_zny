@@ -15,13 +15,11 @@ import (
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/admission"
-	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 )
 
-func TestOwnerRoutingSharesGlobalBudgetAndReleasesFullResponse(t *testing.T) {
+func TestSessionRoutingSharesGlobalBudgetAndReleasesFullResponse(t *testing.T) {
 	for _, cancelRequests := range []bool{false, true} {
 		t.Run(fmt.Sprintf("cancel=%v", cancelRequests), func(t *testing.T) {
-			database := newSessionRouteTestDB(t)
 			finish := make(chan struct{})
 			unblock := sync.OnceFunc(func() { close(finish) })
 			defer unblock()
@@ -50,15 +48,8 @@ func TestOwnerRoutingSharesGlobalBudgetAndReleasesFullResponse(t *testing.T) {
 			})
 			ownerA := httptest.NewServer(blocking)
 			defer ownerA.Close()
-			ownerB := httptest.NewServer(blocking)
-			defer ownerB.Close()
-			for id, target := range map[string]string{"remote-a": ownerA.URL, "remote-b": ownerB.URL} {
-				if _, err := database.Exec("INSERT INTO session_service_routes VALUES (?, ?)", id, target); err != nil {
-					t.Fatal(err)
-				}
-			}
-			owner := &sessionOwnerProxy{db: database, driver: sessions.SQLite, currentURL: "http://source:8020"}
-			handler := routerWithOwner([]route{{path: "/api/sessions/{session_id}/work", methods: []string{"GET"}, handler: blocking}}, nil, false, owner)
+			endpoint, _ := url.Parse(ownerA.URL)
+			handler := routerWithSessionAdmission([]route{{path: "/api/sessions/{session_id}/work", methods: []string{"GET"}, handler: blocking}}, newCORSStrippingReverseProxy(endpoint), false)
 			// 按当前 ordinary 预算填满，不写死数量：预算变了的话，写死的循环数
 			// 不再能撞到上限，测试会以超时而不是断言失败收场。缓冲必须同尺寸：
 			// 响应结束时往里写，缓冲满了会把请求本身堵死。
@@ -99,11 +90,7 @@ func TestOwnerRoutingSharesGlobalBudgetAndReleasesFullResponse(t *testing.T) {
 					t.Fatalf("request %d status=%d (local must not charge twice)", i, resp.StatusCode)
 				}
 			}
-			// No routing DB connection is available. Overflow must reject before lookup.
-			conn, err := database.Conn(context.Background())
-			if err != nil {
-				t.Fatal(err)
-			}
+			// Overflow rejects before entering the session handler or fallback.
 			requestCtx, requestCancel := context.WithTimeout(context.Background(), 2*time.Second)
 			req, _ := http.NewRequestWithContext(requestCtx, "GET", source.URL+"/api/sessions/remote-a/work", nil)
 			req.Header.Set("Upgrade", "websocket") // A forged header cannot escape ordinary.
@@ -111,7 +98,6 @@ func TestOwnerRoutingSharesGlobalBudgetAndReleasesFullResponse(t *testing.T) {
 			req.Header.Set("X-Admission-Bypass", "true")
 			resp, err := source.Client().Do(req)
 			requestCancel()
-			_ = conn.Close()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -162,15 +148,11 @@ func TestOwnerRoutingSharesGlobalBudgetAndReleasesFullResponse(t *testing.T) {
 	}
 }
 
-func TestOwnerGatewayPreservesNonSessionDevelopmentFallback(t *testing.T) {
-	database := newSessionRouteTestDB(t)
-	owner := &sessionOwnerProxy{db: database, driver: sessions.SQLite, currentURL: "http://source"}
+func TestGatewayPreservesNonSessionDevelopmentFallback(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }))
 	defer upstream.Close()
 	target, _ := url.Parse(upstream.URL)
-	handler := routerWithOwner(nil, newCORSStrippingReverseProxy(target), false, owner)
-	// A broken routing store is irrelevant to the non-session development fallback.
-	_ = database.Close()
+	handler := routerWithSessionAdmission(nil, newCORSStrippingReverseProxy(target), false)
 	result := httptest.NewRecorder()
 	handler.ServeHTTP(result, httptest.NewRequest("GET", "/dev-only", nil))
 	if result.Code != 204 {
@@ -198,11 +180,11 @@ func TestSessionStreamsStayBoundedWithoutOwnerRouting(t *testing.T) {
 			}))
 			defer upstream.Close()
 			target, _ := url.Parse(upstream.URL)
-			var owner *sessionOwnerProxy
+			table := []route{}
 			if !nilOwner {
-				owner = &sessionOwnerProxy{}
+				table = append(table, route{path: "/health", methods: []string{"GET"}, handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })})
 			}
-			handler := routerWithOwner(nil, newCORSStrippingReverseProxy(target), false, owner)
+			handler := routerWithSessionAdmission(table, newCORSStrippingReverseProxy(target), false)
 			completed := make(chan struct{}, 64)
 			source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Header.Get("X-Test-Held") == "true" {

@@ -2,8 +2,6 @@ package server
 
 import (
 	"context"
-	"database/sql"
-	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
@@ -16,36 +14,16 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 )
 
-// Maintenance callbacks follow the existing authoritative session route. Only
-// loopback worker URLs can receive the shared internal service credential.
-type routedRunnerMaintenance struct {
-	DB       *sql.DB
-	Postgres bool
+// Short file/business operations are owner-independent. Replay uses the
+// existing connection worker so its task and stop reach the same capability.
+type retainedRunnerMaintenance struct {
 	Fallback string
 	Key      []byte
 }
 
-func (q routedRunnerMaintenance) SessionMaintenance(ctx context.Context, in, out any) error {
-	raw, err := json.Marshal(in)
-	if err != nil {
-		return err
-	}
-	var request struct {
-		SessionID string `json:"session_id"`
-	}
-	if err = json.Unmarshal(raw, &request); err != nil {
-		return err
-	}
-	target := q.Fallback
-	var saved string
-	err = q.DB.QueryRowContext(ctx, "SELECT service_url FROM session_service_routes WHERE session_id="+sqlBind(q.Postgres, 1), request.SessionID).Scan(&saved)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	if err == nil && saved != "" {
-		target = saved
-	}
-	target, err = normalizeSessionServiceURL(target)
+func (q retainedRunnerMaintenance) SessionMaintenance(ctx context.Context, in, out any) error {
+	target, err := normalizeSessionServiceURL(q.Fallback)
+
 	if err != nil {
 		return err
 	}

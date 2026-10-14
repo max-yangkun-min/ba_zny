@@ -12,10 +12,15 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	dbconfig "github.com/blade-hq/blade-agent/ba/internal/db"
+	"github.com/blade-hq/blade-agent/ba/internal/host/chatqueue"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/llm"
@@ -34,9 +39,20 @@ func (replayPublicServer) PrepareRun(_ context.Context, lookup serverapi.Lookup)
 	return serverapi.PreparedRun{Spec: serverapi.RunSpec{SessionID: lookup.SessionID, UserID: lookup.UserID, Mode: "executing", SystemPrompt: "system", MaxTurns: 1, Provider: serverapi.Provider{Model: "fixture"}, Raw: raw}}, nil
 }
 
-type replayPublicModel struct{}
+type replayPublicModel struct {
+	calls *atomic.Int32
+	wait  func(context.Context) error
+}
 
-func (replayPublicModel) Complete(context.Context, llm.Request, func(llm.DeltaEvent)) (llm.Message, error) {
+func (m replayPublicModel) Complete(ctx context.Context, _ llm.Request, _ func(llm.DeltaEvent)) (llm.Message, error) {
+	if m.calls != nil {
+		m.calls.Add(1)
+	}
+	if m.wait != nil {
+		if err := m.wait(ctx); err != nil {
+			return llm.Message{}, err
+		}
+	}
 	return llm.Message{Role: "assistant", Content: "ordinary answer"}, nil
 }
 
@@ -54,11 +70,16 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 	if workspace == "" || pythonURL == "" || ready == "" {
 		t.Skip("public replay process fixture")
 	}
-	db, err := sql.Open("sqlite", filepath.Join(workspace, ".sessions.db"))
+	dsn, err := dbconfig.SQLiteDSN(filepath.Join(workspace, ".sessions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	db.SetMaxOpenConns(1)
 	c := NewRunnerConsumer(db, workspace, false)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -78,15 +99,44 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 	}
 	writes := runner.HistoryWrites{Workspace: workspace, Queue: queue}
 	mux := http.NewServeMux()
-	maintenance := routedRunnerMaintenance{DB: db, Fallback: pythonURL, Key: key}
+	maintenance := retainedRunnerMaintenance{Fallback: pythonURL, Key: key}
 	RegisterRunnerHistoryHandlers(mux, writes, c, maintenance)
 	RegisterRunnerReplayHandlers(mux, writes, maintenance, c)
 	registerRunnerStateHandler(mux, workspace, testRootMetadataReader(workspace), db, false)
+	(&chatRuntime{business: queueBusiness{store: chatqueue.Store{DB: db}, workspace: workspace, control: func(ctx context.Context, sid string) (runnerControlState, error) {
+		return readRunnerControlState(ctx, workspace, testRootMetadataReader(workspace), db, false, runnerStateRequest{SessionID: sid})
+	}}, queue: queue}).registerInternal(mux)
 	api := httptest.NewServer(runnerServiceAuth(key, mux))
 	defer api.Close()
+	var modelCalls atomic.Int32
+	var gateMu sync.Mutex
+	var modelGate chan struct{}
+	waitModel := func(ctx context.Context) error {
+		gateMu.Lock()
+		gate := modelGate
+		gateMu.Unlock()
+		if gate == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-gate:
+			return nil
+		}
+	}
+	releaseModel := func() {
+		gateMu.Lock()
+		defer gateMu.Unlock()
+		if modelGate != nil {
+			close(modelGate)
+			modelGate = nil
+		}
+	}
+	defer releaseModel()
 	engine := loop.Engine{NewTools: func(context.Context, serverapi.RunSpec, serverapi.Credential, map[string]string) (loop.Tool, error) {
 		return replayPublicTools{}, nil
-	}, Redis: queue, Workspace: workspace, RunnerID: "fixture", ServiceKey: key, UserLimit: 2, Model: replayPublicModel{}, Server: replayPublicServer{}}
+	}, Redis: queue, Workspace: workspace, RunnerID: "fixture", ServiceKey: key, UserLimit: 2, Model: replayPublicModel{calls: &modelCalls, wait: waitModel}, Server: replayPublicServer{}}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -107,7 +157,11 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 			time.Sleep(5 * time.Millisecond)
 		}
 	}()
-	gateway, err := socketiogateway.New(ctx, &redis.Options{Addr: mini.Addr()}, []string{pythonURL}, key, func(context.Context, *http.Request) (socketiogateway.Identity, error) {
+	workers := []string{pythonURL}
+	if raw := os.Getenv("BLADE_TOPOLOGY_WORKERS"); raw != "" {
+		workers = strings.Split(raw, ",")
+	}
+	gateway, err := socketiogateway.New(ctx, &redis.Options{Addr: mini.Addr()}, workers, key, func(context.Context, *http.Request) (socketiogateway.Identity, error) {
 		return socketiogateway.Identity{UserID: "u", Token: "fixture"}, nil
 	}, nil)
 	if err != nil {
@@ -117,8 +171,68 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 		return &runnerStreamSource{reader: RunnerLogReader{Workspace: workspace, SessionID: id}, db: db}
 	}, runnerStreamAccess(sessions.NewReader(db, sessions.SQLite)), nil, &redis.Options{Addr: mini.Addr()})
 	defer gateway.Close()
+	if os.Getenv("BLADE_TOPOLOGY_WORKERS") != "" {
+		query, e := serverapi.NewPool(workers, key)
+		if e != nil {
+			t.Fatal(e)
+		}
+		business := queueBusiness{store: chatqueue.Store{DB: db}, workspace: workspace, access: runnerStreamAccess(sessions.NewReader(db, sessions.SQLite)), broadcast: gateway.EmitRoom, reconcile: c.Consume, control: func(ctx context.Context, sid string) (runnerControlState, error) {
+			return readRunnerControlState(ctx, workspace, testRootMetadataReader(workspace), db, false, runnerStateRequest{SessionID: sid})
+		}}
+		runtime := &chatRuntime{business: business, queue: queue, key: key, prepare: query.PrepareChatInput, history: func(ctx context.Context, sid string) (sessions.History, error) {
+			return sessions.ReadRootMetadataAt(workspace, sid)
+		}}
+		handlers := runtime.handlers()
+		for event, handler := range business.handlers() {
+			handlers[event] = handler
+		}
+		gateway.ConfigureBusiness(handlers)
+		dispatcher := &queueDispatcher{business: business, queue: queue, key: key, prepare: query.PrepareQueueInput, history: runtime.history}
+		go func() {
+			ticker := time.NewTicker(20 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					if e := dispatcher.scan(ctx); e != nil && ctx.Err() == nil {
+						t.Error(e)
+					}
+				}
+			}
+		}()
+	}
+
 	public := http.NewServeMux()
 	public.Handle("/socket.io/", gateway.Handler())
+	public.HandleFunc("POST /fixture/pause", func(w http.ResponseWriter, r *http.Request) {
+		reason := "fixture-paused"
+		snapshot, err := (chatqueue.Store{DB: db}).Pause(r.Context(), r.URL.Query().Get("session_id"), true, &reason, false)
+		if err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		json.NewEncoder(w).Encode(snapshot)
+	})
+	public.HandleFunc("POST /fixture/hold", func(w http.ResponseWriter, r *http.Request) {
+		gateMu.Lock()
+		defer gateMu.Unlock()
+		if modelGate == nil {
+			modelGate = make(chan struct{})
+		}
+		w.WriteHeader(204)
+	})
+	public.HandleFunc("POST /fixture/release", func(w http.ResponseWriter, r *http.Request) { releaseModel(); w.WriteHeader(204) })
+	public.HandleFunc("GET /fixture/facts", func(w http.ResponseWriter, r *http.Request) {
+		history, e := sessions.ReadHistoryAt(workspace, r.URL.Query().Get("session_id"))
+		if e != nil {
+			http.Error(w, e.Error(), 500)
+			return
+		}
+		lease, _ := queue.LeaseOwner(r.Context(), r.URL.Query().Get("session_id"))
+		json.NewEncoder(w).Encode(map[string]any{"model_calls": modelCalls.Load(), "entries": history.Entries, "lease": lease})
+	})
 	target, _ := url.Parse(pythonURL)
 	public.Handle("/", httputil.NewSingleHostReverseProxy(target))
 	factory, err := NewBuilderProjectorFactory(func() *projections.ProjectionBuilder {

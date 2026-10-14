@@ -117,6 +117,7 @@ async def test_delivery_keeps_version_check_after_off_loop_item_read(queue):
 
 
 @pytest.mark.asyncio
+@pytest.mark.timeout(10)
 @pytest.mark.parametrize("outcome", ["accepted", "unknown", "rejected", "receipt"])
 async def test_notification_cancel_after_commit_completes_send_or_exact_compensation(queue, monkeypatch, outcome):
     loop = asyncio.get_running_loop()
@@ -138,7 +139,7 @@ async def test_notification_cancel_after_commit_completes_send_or_exact_compensa
         # The real transaction is committed; the coroutine still lacks its
         # result, exactly the new cancellation window introduced by to_thread.
         loop.call_soon_threadsafe(committed.set)
-        assert release.wait(3), "test did not release the committed delivery"
+        assert release.wait(5), "test did not release the committed delivery"
         return snapshot
 
     async def send(*args):
@@ -157,7 +158,9 @@ async def test_notification_cancel_after_commit_completes_send_or_exact_compensa
     with off_loop_sql(queue):
         task = asyncio.create_task(queue.append_notification("s", "通知🙂"))
         try:
-            await asyncio.wait_for(committed.wait(), 1)
+            # Wait for the intended cancellation window, not an incidental
+            # one-second SQL/worker scheduling budget on a shared CI host.
+            await committed.wait()
             before = await asyncio.to_thread(queue.store.snapshot, "s")
             item = attempts[0]
             assert item.status == "delivering" and item.error is None
@@ -169,7 +172,7 @@ async def test_notification_cancel_after_commit_completes_send_or_exact_compensa
             await asyncio.sleep(0)
             assert not task.done()
             release.set()
-            await asyncio.wait_for(sending.wait(), 1)
+            await sending.wait()
             task.cancel()
             await asyncio.sleep(0)
             task.cancel()

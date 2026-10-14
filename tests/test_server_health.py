@@ -18,7 +18,7 @@ from blade_agent.server import app as app_module
 from blade_agent.server.app import create_app
 from blade_agent.server import deps
 from blade_agent.server.runner_lifecycle import RunnerLifecycle
-from blade_agent.server.session_service_routes import SessionServiceRouteStore
+from blade_agent.host.db_models import SessionServiceRoute
 
 
 @pytest.fixture(autouse=True)
@@ -178,14 +178,14 @@ def test_lifespan_preserves_runner_owned_chats_across_server_restart(
     workspace.mkdir()
     skills.mkdir()
     index = SessionIndex(workspace)
-    routes = SessionServiceRouteStore(workspace / ".sessions.db")
     for session_id in ("local-running", "remote-running", "local-waiting"):
         index.create(session_id, session_id)
         index.update_status(session_id, SessionStatus.RUNNING)
     index.update_status("local-waiting", SessionStatus.WAITING_FOR_INPUT)
-    routes.bind("local-running", "http://ba-1:8020")
-    routes.bind("local-waiting", "http://ba-1:8020")
-    routes.bind("remote-running", "http://ba-2:8020")
+    with index._sessionmaker() as database:
+        for sid,url in (("local-running","http://ba-1:8020"),("local-waiting","http://ba-1:8020"),("remote-running","http://ba-2:8020")):
+            database.add(SessionServiceRoute(session_id=sid, service_url=url, created_at="", updated_at=""))
+        database.commit()
     monkeypatch.setenv("BLADE_AGENT_SERVICE_URL", "http://ba-1:8020")
 
     app = create_app(workspace=workspace)

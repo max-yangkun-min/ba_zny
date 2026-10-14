@@ -289,28 +289,9 @@ func (r *Reader) searchSessionAllowed(ctx context.Context, sessionID string) (bo
 		if runtimeType == "daemon" || runtimeType == "native" {
 			return false, nil
 		}
-		// sandbox sessions still need the service-route ownership check below.
 	}
 	if err != nil && !errors.Is(err, sql.ErrNoRows) && !isMissingSearchTable(err) {
 		return false, err
-	}
-	// In direct multi-instance mode only the service owning a session may read
-	// its local history/workspace. A missing routing table means routing is not
-	// enabled and therefore remains permissive.
-	var serviceURL, currentURL string
-	if currentURL = strings.TrimSpace(os.Getenv("BLADE_AGENT_SERVICE_URL")); currentURL != "" {
-		if !strings.Contains(currentURL, "://") {
-			currentURL = "http://" + currentURL
-		}
-		currentURL = strings.TrimRight(currentURL, "/")
-		err = r.db.QueryRowContext(ctx, `SELECT service_url FROM session_service_routes WHERE session_id=`+r.bind(1), sessionID).Scan(&serviceURL)
-		if err == nil {
-			if strings.TrimRight(serviceURL, "/") != currentURL {
-				return false, nil
-			}
-		} else if !errors.Is(err, sql.ErrNoRows) && !isMissingSearchTable(err) {
-			return false, err
-		}
 	}
 	return true, nil
 }

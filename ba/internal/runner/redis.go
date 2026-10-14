@@ -43,6 +43,8 @@ func NewRedisClient(options redis.Options) Redis {
 }
 
 type RunRequest struct {
+	// OriginSocketID is minted by the gateway, never taken from chat payloads.
+	OriginSocketID          string  `json:"origin_socket_id,omitempty"`
 	ExpectedAdmissionLogSeq *uint64 `json:"expected_admission_log_seq,omitempty"`
 	SessionID               string  `json:"session_id"`
 	RunID                   string  `json:"run_id"`

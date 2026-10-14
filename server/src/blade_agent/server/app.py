@@ -66,7 +66,6 @@ from .deps import (
     get_operations_analytics_scheduler,
     get_search_index_runtime,
     get_session_message_queue,
-    get_session_service_route_store,
     set_socketio_server,
     get_user_db,
     init_deps,
@@ -155,7 +154,6 @@ from .platform_config_fanout import (
     apply_reload as apply_platform_config_reload,
 )
 from .session_route_proxy import SessionRouteProxy
-from .session_service_routes import current_service_url_from_env
 
 logger = logging.getLogger(__name__)
 
@@ -380,6 +378,9 @@ async def _run_startup_workflow_snapshot_reap() -> None:
 
 
 async def _run_startup_agent_board_recovery() -> None:
+    from blade_agent.host.worker_roles import is_multi_worker, is_daemon_worker
+    if is_multi_worker() and not is_daemon_worker():
+        return
     try:
         from .routes._agent_board_task_runs import recover_task_runs
 
@@ -703,9 +704,6 @@ def create_app(
 
     @asynccontextmanager
     async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
-        route_store = get_session_service_route_store()
-        if route_store is not None:
-            await asyncio.to_thread(route_store.prepare_container_routes, workspace)
         await sio.start()
         lifespan_start = time.perf_counter()
         lifespan_last_stage = lifespan_start
@@ -778,9 +776,10 @@ def create_app(
         # 队列恢复：保留等待消息与暂停状态，不自动续跑。重启前无法确认是否已被
         # 智能体接收的补充条目退回等待，由用户决定是否继续。
         try:
-            restored = await get_session_message_queue().recover_after_restart(
-                service_url=current_service_url_from_env(),
-            )
+            from blade_agent.host.worker_roles import is_multi_worker, is_daemon_worker
+            restored = 0
+            if not is_multi_worker() or is_daemon_worker():
+                restored = await get_session_message_queue().recover_after_restart(retained_only=True)
             if restored:
                 logger.info(
                     "startup session queue recovery finished: sessions=%d", restored
@@ -970,7 +969,7 @@ def create_app(
         title="Agent Server", docs_url=None, redoc_url=None, lifespan=_lifespan
     )
     app.include_router(sio.router())
-    app.state.session_route_proxy = SessionRouteProxy(get_session_service_route_store())
+    app.state.session_route_proxy = SessionRouteProxy()
 
     @app.exception_handler(HTTPException)
     async def handle_http_exception(request: Request, exc: HTTPException) -> Response:
@@ -1152,6 +1151,8 @@ def create_app(
     app.include_router(internal_auth.router)
     app.include_router(internal_daemon_call.router)
     app.include_router(internal_runner.router)
+    from .runner_input import router as runner_input_router
+    app.include_router(runner_input_router)
     app.include_router(internal_examples.router)
     from .runner_maintenance import router as runner_maintenance_router
 

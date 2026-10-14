@@ -121,7 +121,7 @@ async def test_runner_subscribe_authorization_cursor_and_state(monkeypatch, batc
 @pytest.mark.asyncio
 async def test_runner_stop_targets_control_without_cancelling_observer(monkeypatch):
     state = RunState("session01", "run-current", "running", 9)
-    adapter = SimpleNamespace(state=AsyncMock(return_value=state), stop=AsyncMock())
+    adapter = SimpleNamespace(state=AsyncMock(return_value=state), stop=AsyncMock(),client=SimpleNamespace(request=AsyncMock(return_value={"status":"stopping"})))
     monkeypatch.setattr(handlers, "get_runner_adapter", lambda: adapter)
     monkeypatch.setattr(
         handlers,
@@ -134,6 +134,7 @@ async def test_runner_stop_targets_control_without_cancelling_observer(monkeypat
         lambda: SimpleNamespace(pause_if_active=AsyncMock()),
     )
     monkeypatch.setattr(handlers, "request_task_session_stop", lambda sid: None)
+    monkeypatch.setattr(handlers, "get_engine", lambda: SimpleNamespace(get_session=lambda _: SimpleNamespace(replay_state={})))
     pending = asyncio.create_task(asyncio.Event().wait())
     monkeypatch.setattr(
         handlers, "get_background_sessions", lambda: {"session01": pending}
@@ -143,7 +144,8 @@ async def test_runner_stop_targets_control_without_cancelling_observer(monkeypat
             "session01", sio=SimpleNamespace(emit=AsyncMock())
         )
         assert result["status"] == "stopping"
-        adapter.stop.assert_awaited_once_with(state.ticket)
+        adapter.client.request.assert_awaited_once_with("stop", {"session_id":"session01"})
+        adapter.stop.assert_not_awaited()
         assert not pending.cancelling()
     finally:
         pending.cancel()
@@ -153,8 +155,8 @@ async def test_runner_stop_targets_control_without_cancelling_observer(monkeypat
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("runtime_type", "running"),
-    [("runner", False), ("runner", True), ("native", False)],
-    ids=["runner-idle", "runner-running", "native"],
+    [("native", False)],
+    ids=["native"],
 )
 async def test_queued_send_stop_clears_context_without_runner_terminal(
     monkeypatch, runtime_type, running

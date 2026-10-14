@@ -145,6 +145,12 @@ func TestRunnerSchemaPreparationConcurrentFallbacks(t *testing.T) {
 			if response := request(ctx, "status"); !strings.Contains(response.Body.String(), `"ready":false`) {
 				t.Fatalf("daemon restart left recovery ready: %s", response.Body)
 			}
+			if response := request(ctx, "tick"); response.Code != http.StatusOK {
+				t.Fatalf("tick during recovery: %s", response.Body)
+			}
+			if response := request(ctx, "status"); !strings.Contains(response.Body.String(), `"ready":false`) {
+				t.Fatalf("tick reopened recovery readiness: %s", response.Body)
+			}
 			request(ctx, "activate")
 
 			// A failed callback must release the existing maintenance lock and

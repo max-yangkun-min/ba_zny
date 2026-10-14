@@ -5,27 +5,25 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
-	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 )
 
 func TestNativeRouterChargesVerifiedUserAndReleasesOnCancellation(t *testing.T) {
 	for _, remote := range []bool{false, true} {
 		t.Run(fmt.Sprintf("owner=%v", remote), func(t *testing.T) {
-			testNativeUserAdmission(t, remote, true)
+			testNativeUserAdmission(t, remote)
 		})
 	}
-	t.Run("owner-disabled", func(t *testing.T) {
-		testNativeUserAdmission(t, false, false)
-	})
 }
 
-func testNativeUserAdmission(t *testing.T, remote, ownerRouting bool) {
+func testNativeUserAdmission(t *testing.T, remote bool) {
 	var verifies atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		verifies.Add(1)
@@ -51,19 +49,15 @@ func testNativeUserAdmission(t *testing.T, remote, ownerRouting bool) {
 	table := []route{{
 		path: "/api/sessions/owned/work", methods: []string{http.MethodGet}, handler: handler,
 	}}
-	database := newSessionRouteTestDB(t)
-	owner := &sessionOwnerProxy{db: database, driver: sessions.SQLite, currentURL: "http://source"}
+	var fallback *httputil.ReverseProxy
 	if remote {
 		target := httptest.NewServer(routerWithRoutesPolicy(table, nil, false))
 		defer target.Close()
-		if _, err := database.Exec("INSERT INTO session_service_routes VALUES (?, ?)", "owned", target.URL); err != nil {
-			t.Fatal(err)
-		}
+		endpoint, _ := url.Parse(target.URL)
+		fallback = newCORSStrippingReverseProxy(endpoint)
+		table = nil
 	}
-	if !ownerRouting {
-		owner.currentURL = ""
-	}
-	router := routerWithOwner(table, nil, false, owner)
+	router := routerWithSessionAdmission(table, fallback, false)
 	completed := make(chan struct{}, 20)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Test-Held") == "true" {

@@ -328,7 +328,7 @@ async def test_recovery_uses_open_runs_instead_of_task_events(
 
 
 @pytest.mark.asyncio
-async def test_queued_recovery_runs_only_on_origin_session_owner(
+async def test_queued_recovery_runs_on_connection_worker_without_session_owner(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -336,7 +336,6 @@ async def test_queued_recovery_runs_only_on_origin_session_owner(
     run = store.create_task_run(task_id, project_id)
     assert run is not None
     scheduled: list[int] = []
-    route_target = SimpleNamespace(service_url="http://ba-2:8020")
 
     monkeypatch.setattr(
         task_run_routes,
@@ -364,24 +363,13 @@ async def test_queued_recovery_runs_only_on_origin_session_owner(
             )
         ),
     )
-    monkeypatch.setattr(
-        task_run_routes,
-        "current_service_url_from_env",
-        lambda: "http://ba-1:8020",
-    )
-    monkeypatch.setattr(
-        task_run_routes,
-        "get_session_service_route_store",
-        lambda: SimpleNamespace(
-            target_for_session=lambda _session_id: route_target
-        ),
-    )
-
+    monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://127.0.0.1:18019")
+    monkeypatch.delenv("BLADE_AGENT_IS_DAEMON_WORKER", raising=False)
     remote_result = await task_run_routes.recover_task_runs()
     assert remote_result["scheduled"] == 0
     assert scheduled == []
 
-    route_target.service_url = "http://ba-1:8020"
+    monkeypatch.setenv("BLADE_AGENT_IS_DAEMON_WORKER", "1")
     local_result = await task_run_routes.recover_task_runs()
     assert local_result["scheduled"] == 1
     assert scheduled == [run.id]

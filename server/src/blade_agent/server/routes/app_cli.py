@@ -148,11 +148,12 @@ def _open_child_dir(parent_fd: int, name: str, *, create: bool) -> int:
 
 
 @contextmanager
-def _open_app_state(
+def _open_state_directory(
     engine: Any,
     session_id: str,
     *,
     create: bool,
+    directory: str,
 ) -> Iterator[tuple[int, str]]:
     state_dir, display_root = _session_paths(engine, session_id)
     anchor, parts = _runtime_state_anchor(state_dir, session_id)
@@ -160,13 +161,57 @@ def _open_app_state(
     try:
         current_fd = os.open(anchor, _DIRECTORY_OPEN_FLAGS)
         fds.append(current_fd)
-        for part in (*parts, "app-cli"):
+        for part in (*parts, directory):
             current_fd = _open_child_dir(current_fd, part, create=create)
             fds.append(current_fd)
-        yield current_fd, f"{display_root}/app-cli"
+        yield current_fd, f"{display_root}/{directory}"
     finally:
         for fd in reversed(fds):
             os.close(fd)
+
+
+def _open_app_state(engine: Any, session_id: str, *, create: bool):
+    return _open_state_directory(engine, session_id, create=create, directory="app-cli")
+
+
+def _runner_app_background_refs(engine: Any, session_id: str) -> dict[str, dict[str, str]]:
+    """Read live Go task references directly; no worker-local reference cache."""
+    references: dict[str, dict[str, str]] = {}
+    try:
+        with runner_read_scope(), _open_state_directory(
+            engine, session_id, create=False, directory="bg_logs",
+        ) as (root_fd, _):
+            for task_id in os.listdir(root_fd):
+                if not _BACKGROUND_TASK_ID_RE.fullmatch(task_id):
+                    continue
+                try:
+                    task_fd = _open_child_dir(root_fd, task_id, create=False)
+                    try:
+                        if {"exitcode", "result.json", "result.synthesized.json", "notified"}.intersection(os.listdir(task_fd)):
+                            continue
+                        fd = os.open("meta.json", os.O_RDONLY | _FILE_NOFOLLOW, dir_fd=task_fd)
+                        with os.fdopen(fd, "rb") as handle:
+                            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                                continue
+                            data = handle.read(64 * 1024 + 1)
+                        if len(data) > 64 * 1024:
+                            continue
+                        value = json.loads(data)
+                        raw = value.get("app_resources") if isinstance(value, dict) else None
+                        if not isinstance(raw, dict):
+                            continue
+                        references[task_id] = {
+                            key: candidate for key in ("context_snapshot_id", "cli_generation")
+                            if isinstance((candidate := raw.get(key)), str)
+                            and _GENERATION_RE.fullmatch(candidate)
+                        }
+                    finally:
+                        os.close(task_fd)
+                except (OSError, ValueError, RecursionError):
+                    continue
+    except (AttributeError, HTTPException, OSError):
+        pass
+    return references
 
 
 def _atomic_write_at(parent_fd: int, name: str, content: bytes, mode: int) -> None:
@@ -524,7 +569,8 @@ def release_app_backgrounds(
 def referenced_app_context_snapshots(engine: Any, session_id: str) -> set[str]:
     return {
         snapshot_id
-        for reference in _load_app_background_refs(engine, session_id).values()
+        for reference in {**_load_app_background_refs(engine, session_id),
+                          **_runner_app_background_refs(engine, session_id)}.values()
         if (snapshot_id := reference.get("context_snapshot_id")) is not None
     }
 
@@ -532,7 +578,8 @@ def referenced_app_context_snapshots(engine: Any, session_id: str) -> set[str]:
 def referenced_app_cli_generations(engine: Any, session_id: str) -> set[str]:
     return {
         generation
-        for reference in _load_app_background_refs(engine, session_id).values()
+        for reference in {**_load_app_background_refs(engine, session_id),
+                          **_runner_app_background_refs(engine, session_id)}.values()
         if (generation := reference.get("cli_generation")) is not None
     }
 
@@ -635,6 +682,58 @@ def write_app_context(
             os.close(contexts_fd)
 
 
+def prepare_app_context(
+    engine: Any, session_id: str, admission_log_seq: int, serialized: str | None,
+) -> None:
+    """Retain all preparations competing for the same durable admission point.
+
+    Admission advances before a later idle input can prepare. Until then, even
+    an omitted context must not prune a peer input that can still be admitted.
+    The file lock covers both the epoch and snapshots across Python workers.
+    """
+    try:
+        with _open_app_state(engine, session_id, create=serialized is not None) as (app_fd, _):
+            import fcntl
+
+            try:
+                lock_fd = os.open("context-preparation.lock", os.O_RDWR | os.O_CREAT | os.O_EXCL | _FILE_NOFOLLOW, 0o600, dir_fd=app_fd)
+            except FileExistsError:
+                lock_fd = os.open("context-preparation.lock", os.O_RDWR | _FILE_NOFOLLOW, dir_fd=app_fd)
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_EX)
+                previous = None
+                try:
+                    fd = os.open("context-admission-seq", os.O_RDONLY | _FILE_NOFOLLOW, dir_fd=app_fd)
+                    with os.fdopen(fd, "rb") as handle:
+                        previous = int(handle.read(32))
+                except FileNotFoundError:
+                    pass
+                if previous is not None and previous > admission_log_seq:
+                    raise HTTPException(409, "Session admission changed during input preparation")
+                retained = referenced_app_context_snapshots(engine, session_id)
+                if previous == admission_log_seq:
+                    try:
+                        contexts_fd = _open_child_dir(app_fd, "contexts", create=False)
+                        try:
+                            retained.update(name[:-5] for name in os.listdir(contexts_fd)
+                                            if name.endswith(".json") and _GENERATION_RE.fullmatch(name[:-5]))
+                        finally:
+                            os.close(contexts_fd)
+                    except FileNotFoundError:
+                        pass
+                _atomic_write_at(app_fd, "context-admission-seq", str(admission_log_seq).encode(), 0o600)
+                if serialized is None:
+                    clear_app_context(engine, session_id, retained)
+                else:
+                    snapshot_id = app_context_snapshot_id(serialized)
+                    write_app_context(engine, session_id, snapshot_id, serialized, retained)
+            finally:
+                os.close(lock_fd)
+    except (AttributeError, HTTPException, OSError) as error:
+        if serialized is not None or isinstance(error, HTTPException) and error.status_code == 409:
+            raise
+
+
 def clear_app_context(
     engine: Any,
     session_id: str,
@@ -674,7 +773,7 @@ async def _ensure_cli_update_is_idle(engine: Any, session_id: str) -> None:
                 409,
                 "Application CLI cannot be updated while background commands are running",
             )
-    if referenced_app_cli_generations(engine, session_id):
+    if await asyncio.to_thread(referenced_app_cli_generations, engine, session_id):
         raise HTTPException(
             409,
             "Application CLI cannot be updated while background commands are running",
