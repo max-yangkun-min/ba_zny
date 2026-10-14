@@ -91,20 +91,11 @@ func (c *Client) LazyTools(ctx context.Context, lookup Lookup, active map[string
 	sources = append(sources, platformSources(lookup.RuntimeType, true)...)
 	// Search only deferred tools. Exclude the eager functions actually loaded,
 	// retaining tools that exceeded the existing eager definition budget.
-	eager := map[string]bool{}
-	for _, runtime := range active {
-		if !strings.HasPrefix(runtime, "mcp_") {
-			continue
-		}
-		source, name, ok := strings.Cut(strings.TrimPrefix(runtime, "mcp_"), ":")
-		if ok {
-			eager[lazytools.ID("session:"+source, name)] = true
-		}
-	}
+	eager := lazytools.EagerNames(active)
 	for index := range sources {
 		selected := []lazytools.Tool{}
 		for _, tool := range sources[index].Tools {
-			if !eager[tool.Tool] {
+			if eager[tool.Tool] == "" {
 				selected = append(selected, tool)
 			}
 		}

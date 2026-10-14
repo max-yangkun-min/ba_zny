@@ -118,3 +118,40 @@ func TestLazySearchReturnsGlobalMatchesAndPropagatesDiscoveryFailure(t *testing.
 	}
 
 }
+
+func TestEagerAndLazyInvocationAreExclusive(t *testing.T) {
+	for _, tool := range []string{"send_user_message", "发送/消息%"} {
+		t.Run(tool, func(t *testing.T) {
+			var calls atomic.Int32
+			gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/internal/runner/plugins/run" {
+					t.Errorf("unexpected operation: %s", r.URL.Path)
+				}
+				calls.Add(1)
+				w.Write([]byte(`{"output":"delivered","is_error":false}`))
+			}))
+			defer gateway.Close()
+			api, _ := serverapi.New(gateway.URL, make([]byte, 32))
+			api.EnablePluginGateway(gateway.URL)
+			const name = "mcp_personal-assistant__send_user_message"
+			runtime := "mcp_personal-assistant:" + tool
+			d := &Dispatcher{api: api, lookup: serverapi.Lookup{SessionID: "s1", UserID: "alice"}, spec: serverapi.RunSpec{Mode: "executing", ToolNames: map[string]string{name: runtime}}}
+			input := map[string]any{"tool": lazytools.ID("session:personal-assistant", tool), "arguments": map[string]any{}}
+			result := d.Call(context.Background(), "root", "lazy:run", "wrong-entry", input)
+			if !result.IsError || !strings.Contains(result.Output, name) || calls.Load() != 0 {
+				t.Fatalf("eager tool ran through lazy: %+v calls=%d", result, calls.Load())
+			}
+			result = d.Call(context.Background(), "root", runtime, "direct", map[string]any{})
+			if result.IsError || result.Output != "delivered" || calls.Load() != 1 {
+				t.Fatalf("eager direct call failed: %+v", result)
+			}
+			// A sibling not actually loaded, including eager budget overflow,
+			// belongs to lazy even when its source also contains eager tools.
+			input["tool"] = lazytools.ID("session:personal-assistant", "overflow")
+			result = d.Call(context.Background(), "root", "lazy:run", "overflow", input)
+			if result.IsError || calls.Load() != 2 {
+				t.Fatalf("deferred sibling cannot run: %+v", result)
+			}
+		})
+	}
+}

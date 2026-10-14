@@ -62,6 +62,9 @@ func (d *Dispatcher) lazyCall(ctx context.Context, name string, input map[string
 	if err != nil {
 		return toolError(err.Error())
 	}
+	if name := lazytools.EagerNames(d.spec.ToolNames)[id]; name != "" {
+		return toolError("该工具已直接提供，请使用 " + name + " 调用")
+	}
 	if _, ok := input["arguments"].(map[string]any); !ok {
 		return toolError("arguments 必须是对象")
 	}
