@@ -3,10 +3,53 @@ package server
 import (
 	"context"
 	"database/sql"
+	"io"
 	"testing"
+	"time"
 
+	bsspb "github.com/blade-hq/blade-agent/ba/internal/runner/bsspb"
+	"google.golang.org/grpc"
 	_ "modernc.org/sqlite"
 )
+
+type fallbackExecClient struct {
+	bsspb.ExecServiceClient
+	started *bsspb.StartRequest
+}
+
+func (f *fallbackExecClient) RunCommand(context.Context, *bsspb.RunCommandRequest, ...grpc.CallOption) (*bsspb.RunCommandResponse, error) {
+	return &bsspb.RunCommandResponse{DaemonAvailable: false}, nil
+}
+
+func (f *fallbackExecClient) Start(_ context.Context, req *bsspb.StartRequest, _ ...grpc.CallOption) (*bsspb.StartResponse, error) {
+	f.started = req
+	return &bsspb.StartResponse{ExecId: "exec-1"}, nil
+}
+
+func (f *fallbackExecClient) Attach(context.Context, *bsspb.AttachRequest, ...grpc.CallOption) (grpc.ServerStreamingClient[bsspb.ExecOutputChunk], error) {
+	return &fallbackAttachStream{chunks: []*bsspb.ExecOutputChunk{
+		{Stdout: []byte("/root\t/root/workspace")},
+		{Closed: true, ExitCode: 0},
+	}}, nil
+}
+
+func (f *fallbackExecClient) Signal(context.Context, *bsspb.SignalRequest, ...grpc.CallOption) (*bsspb.SignalResponse, error) {
+	return &bsspb.SignalResponse{}, nil
+}
+
+type fallbackAttachStream struct {
+	grpc.ServerStreamingClient[bsspb.ExecOutputChunk]
+	chunks []*bsspb.ExecOutputChunk
+}
+
+func (s *fallbackAttachStream) Recv() (*bsspb.ExecOutputChunk, error) {
+	if len(s.chunks) == 0 {
+		return nil, io.EOF
+	}
+	chunk := s.chunks[0]
+	s.chunks = s.chunks[1:]
+	return chunk, nil
+}
 
 func TestResolveBSSSandboxUserIDUsesOAuthSubject(t *testing.T) {
 	database, err := sql.Open("sqlite", ":memory:")
@@ -58,5 +101,17 @@ func TestBSSWorkspaceFilesSharedViewerUsesSessionScope(t *testing.T) {
 	delegate := &bssWorkspaceFiles{root: "/root/workspace/project", ownerID: "owner", viewerID: "viewer"}
 	if got := delegate.confinementRoot(); got != delegate.root {
 		t.Fatalf("shared viewer confinement root = %q, want %q", got, delegate.root)
+	}
+}
+
+func TestBSSWorkspaceFilesRunCommandFallsBackWhenDaemonUnavailable(t *testing.T) {
+	exec := &fallbackExecClient{}
+	files := &bssWorkspaceFiles{exec: exec, containerID: "container-1"}
+	output, exitCode, err := files.runCommand(context.Background(), "printf safe", 5*time.Second)
+	if err != nil || exitCode != 0 || output != "/root\t/root/workspace" {
+		t.Fatalf("runCommand()=(%q,%d,%v), want fallback output", output, exitCode, err)
+	}
+	if exec.started == nil || exec.started.GetContainerId() != "container-1" {
+		t.Fatalf("fallback Start request = %#v", exec.started)
 	}
 }

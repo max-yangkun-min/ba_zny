@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/host/workspace"
@@ -169,21 +170,72 @@ func (d *bssWorkspaceFiles) resolveRemote(ctx context.Context, raw string) (stri
 	command := "root=$(realpath -e -- " + bssShellQuote(root) + ") && " +
 		"target=$(realpath -m -- " + bssShellQuote(full) + ") && " +
 		"printf '%s\\t%s' \"$root\" \"$target\""
-	resp, err := d.exec.RunCommand(d.rpcContext(ctx), &bsspb.RunCommandRequest{
-		ContainerId: d.containerIDValue(), Command: command, Cwd: "/root", TimeoutSec: 5,
-	})
+	output, exitCode, err := d.runCommand(ctx, command, 5*time.Second)
 	if err != nil {
 		return "", err
 	}
-	if !resp.GetDaemonAvailable() || resp.GetExitCode() != 0 {
+	if exitCode != 0 {
 		return "", fs.ErrPermission
 	}
-	resolvedRoot, resolvedPath, ok := strings.Cut(strings.TrimSpace(resp.GetOutput()), "\t")
+	resolvedRoot, resolvedPath, ok := strings.Cut(strings.TrimSpace(output), "\t")
 	if !ok || resolvedRoot == "" || resolvedPath == "" ||
 		(resolvedPath != resolvedRoot && !strings.HasPrefix(resolvedPath, strings.TrimSuffix(resolvedRoot, "/")+"/")) {
 		return "", fs.ErrPermission
 	}
 	return resolvedPath, nil
+}
+
+// runCommand first uses BSS's daemon fast path. If this sandbox image has no
+// file-daemon socket, RunCommand reports DaemonAvailable=false without running
+// the command; use BSS's ordinary Start/Attach exec API as the documented
+// fallback. File listing and Stat already have their own non-daemon fallbacks.
+func (d *bssWorkspaceFiles) runCommand(ctx context.Context, command string, timeout time.Duration) (string, int32, error) {
+	rpcCtx := d.rpcContext(ctx)
+	resp, err := d.exec.RunCommand(rpcCtx, &bsspb.RunCommandRequest{
+		ContainerId: d.containerIDValue(), Command: command, Cwd: "/root", TimeoutSec: timeout.Seconds(),
+	})
+	if err != nil {
+		return "", 0, err
+	}
+	if resp.GetDaemonAvailable() {
+		if resp.GetTimedOut() {
+			return resp.GetOutput(), resp.GetExitCode(), context.DeadlineExceeded
+		}
+		return resp.GetOutput(), resp.GetExitCode(), nil
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	execID, err := d.exec.Start(d.rpcContext(ctx), &bsspb.StartRequest{
+		ContainerId: d.containerIDValue(),
+		Cmd:         []string{"/bin/sh", "-c", "cd -- /root && " + command},
+	})
+	if err != nil {
+		return "", 0, fmt.Errorf("BSS exec fallback start: %w", err)
+	}
+	stream, err := d.exec.Attach(d.rpcContext(ctx), &bsspb.AttachRequest{ExecId: execID.GetExecId()})
+	if err != nil {
+		return "", 0, fmt.Errorf("BSS exec fallback attach: %w", err)
+	}
+	var output strings.Builder
+	for {
+		chunk, recvErr := stream.Recv()
+		if recvErr != nil {
+			if errors.Is(recvErr, io.EOF) {
+				return output.String(), 0, errors.New("BSS exec fallback ended before exit status")
+			}
+			if errors.Is(recvErr, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				stopCtx, stopCancel := context.WithTimeout(context.Background(), time.Second)
+				_, _ = d.exec.Signal(d.rpcContext(stopCtx), &bsspb.SignalRequest{ExecId: execID.GetExecId(), Signal: "SIGKILL"})
+				stopCancel()
+			}
+			return output.String(), 0, fmt.Errorf("BSS exec fallback receive: %w", recvErr)
+		}
+		output.Write(chunk.GetStdout())
+		if chunk.GetClosed() {
+			return output.String(), chunk.GetExitCode(), nil
+		}
+	}
 }
 
 func (d *bssWorkspaceFiles) ListDir(ctx context.Context, raw string) ([]workspace.ListEntry, error) {
