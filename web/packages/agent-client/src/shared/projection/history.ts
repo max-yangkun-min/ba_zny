@@ -1,3 +1,4 @@
+import { normalizeMessageRefs } from "../../schemas/plugin-refs"
 import type {
   ContentBlock,
   RunTiming,
@@ -194,6 +195,11 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
         // 刷新后工作流步骤 fork 就配不回 workflow:run 工具调用(普通 Agent fork 有
         // root Agent 工具调用兜底配对,工作流 fork 没有,子智能体卡会整体消失)。
         parent_fork_tool_call_id: stringOrNull(message._parent_fork_tool_call_id),
+      }
+
+      if (role === "user") {
+        const refs = normalizeMessageRefs(message.refs)
+        if (refs.length) turn.refs = refs
       }
 
       const isNativeToolEntry =

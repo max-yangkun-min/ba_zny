@@ -104,7 +104,7 @@ export class Engine {
       for (const fileId of payload.attachments ?? []) paths.push({ fileId, name: this.store.file(conversation.owner, fileId)!.name, path: await this.blade.upload(conversation, fileId) });
       if (!this.store.conversation(conversation.id)) return;
       const referenced = payload.replyTo ? this.store.message(command.owner, payload.replyTo) : null;
-      const content = `${command.kind === 'result' ? '任务内部回执（无需重复向用户转发）：' : ''}${payload.content}${referenced ? `\n引用的用户时间线消息：\n${referenced.content}` : ''}${paths.length ? `\n用户附件（委派或追加任务时可用 attachments 转交 fileId）：\n${JSON.stringify(paths)}` : ''}${this.blade.workspaceContext(conversation)}`;
+      const content = `${command.kind === 'result' ? '任务内部回执（无需重复向用户转发）：' : ''}${payload.content}${referenced ? `\n引用的用户时间线消息：\n${referenced.content}` : ''}${paths.length ? `\n用户附件（委派或追加任务时可用 attachments 转交 fileId）：\n${JSON.stringify(paths)}` : ''}`;
       payload.prepared = session.prepareSend(content, { mode: 'executing' });
       // Commit the immutable SDK request before any network submission.
       this.store.run('UPDATE commands SET payload=? WHERE id=?', JSON.stringify(payload), command.id);

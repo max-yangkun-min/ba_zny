@@ -36,11 +36,6 @@ export class BladeRuntime {
     }
     return pending;
   }
-  workspaceContext(conversation: ConversationRow) {
-    const group = this.store.get<{ group_id: string }>('SELECT group_id FROM workspace_groups WHERE owner=?', conversation.owner);
-    if (!group) return '';
-    return `\n内部工作空间信息：主助手和该用户的所有任务共用 /root/Groups/${group.group_id}。使用任务专属文件名或子目录，避免覆盖其他任务文件。`;
-  }
   async ensureProvider(conversation: ConversationRow) {
     let provider = this.providers.get(conversation.id);
     if (!provider) {

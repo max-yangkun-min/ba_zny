@@ -139,7 +139,7 @@ export interface SendOptions {
   replayDecision?: "keep_replay" | "continue_replay"
   /** 用户显式选择的知识库 id；后端将元信息作为 once Context 提供给模型。 */
   /** Explicit topic assets for this message only. */
-  refs?: import("../schemas/plugin-refs").PluginRef[]
+  refs?: import("../schemas/plugin-refs").MessageRef[]
   topicAssetRefs?: TopicAssetRef[]
   /**
    * 声明"会话在跑就把这条消息放进等待队列"。默认不排队、运行中直接报错：
@@ -366,7 +366,7 @@ export class AgentSession {
   private bufferedCommandDeliveries: PendingCommandDelivery[] | null = null
   private pendingReplayMessage: MessageContent | null = null
   private pendingReplayMode: string | undefined
-  private pendingReplayRefs: import("../schemas/plugin-refs").PluginRef[] | undefined
+  private pendingReplayRefs: import("../schemas/plugin-refs").MessageRef[] | undefined
   private pendingReplayTopicAssetRefs: TopicAssetRef[] | undefined
   private recentChatEndAt = 0
   /**

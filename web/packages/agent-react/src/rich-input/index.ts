@@ -51,4 +51,4 @@ export * from "./use-reference-candidates"
 
 export { PluginMention, isPluginSuggestionItem } from "./extensions/plugin-mention"
 export { getPluginSuggestionItems } from "./lib/plugin-suggestions"
-export { collectPluginMentions } from "./lib/composer-content"
+export { collectPluginMentions, collectMessageMentions } from "./lib/composer-content"

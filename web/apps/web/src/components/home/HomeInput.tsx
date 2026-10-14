@@ -1,4 +1,4 @@
-import { PluginMention, isPluginSuggestionItem, getPluginSuggestionItems, collectPluginMentions } from "@blade-hq/agent-react/rich-input"
+import { PluginMention, isPluginSuggestionItem, getPluginSuggestionItems, collectMessageMentions } from "@blade-hq/agent-react/rich-input"
 import type { TopicAssetRef } from "@blade-hq/agent-client"
 import { TopicAssetMention, isTopicAssetSuggestionItem, getTopicAssetSuggestionItems, collectTopicAssetMentions, retainTopicAssetMentions } from "@blade-hq/agent-react/rich-input"
 import {
@@ -23,7 +23,6 @@ import {
   type FileCompletionMenuRef,
   type MentionSuggestionItem,
   type OversizedFileInfo,
-  transformSlashCommand,
   useRuntimeFeaturesStore,
   useTiptapVoiceInput,
   VoiceWaveform,
@@ -38,7 +37,6 @@ import {
   useResolvedModel,
   useBladeClient,
   useVoiceInput,
-  findLeadingSkillMention,
   serializeEditorContent,
   type EditorJSON,
 } from "@/agent"
@@ -152,9 +150,9 @@ function isKeyboardComposing(event: KeyboardEvent) {
   return event.isComposing || (event as KeyboardEvent & { keyCode?: number }).keyCode === 229
 }
 
-/** 除正文和附件外随首条消息一起发出的内容；目前只有 @ 的知识库。 */
+/** 除正文和附件外随首条消息一起发出的内容；包括插件、技能及主题资产引用。 */
 export interface HomeSendExtras {
-  refs?: import("@blade-hq/agent-client").PluginRef[]
+  refs?: import("@blade-hq/agent-client").MessageRef[]
   topicAssetRefs?: TopicAssetRef[]
   chatGroupId?: string
 }
@@ -714,20 +712,12 @@ export function HomeInput({
 
     const json = editorRef.current?.getJSON() as EditorJSON | undefined
     const rawText = json ? serializeEditorContent(json) : draft
-    const skill = findLeadingSkillMention(json)
-    const refs = collectPluginMentions(json)
-    if (refs.length > 20) { toast.error("每条消息最多选择 20 个插件条目"); return }
+    const refs = collectMessageMentions(json)
+    if (refs.length > 20) { toast.error("每条消息最多选择 20 个引用"); return }
     const topicAssetRefs = collectTopicAssetMentions(json)
     if (topicAssetRefs.length > 20) { toast.error("每条消息最多引用 20 个主题资产"); return }
     if (topicAssetRefs.some((ref) => ref.topic_id !== topicId)) { toast.error("引用来自其他主题，请移除后重新选择"); return }
-    const text = (
-      skill
-        ? transformSlashCommand(skill.skillId, rawText, {
-            local: skill.local,
-            installed: skill.installed,
-          })
-        : rawText
-    ).trim()
+    const text = rawText.trim()
 
     // 模型目录没到之前不发（拿不到用户选的模型，#661）。发送按钮此时是禁用的，
     // 但回车不经过按钮：不提示就是静默吞掉（#3103）。判定与会话输入框共用，草稿原样保留。

@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, UploadFile
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from sqlalchemy.exc import IntegrityError
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
@@ -34,6 +34,7 @@ from blade_agent.host.agent_board.task_workspace import (
     cleanup_task_workspace,
 )
 from blade_agent.host.solutions import BuiltinSolutionRef, SolutionNotFound, SolutionSourceFilter
+from blade_agent.server.socket_schemas import SkillRef
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.bridge import (
     broadcast_session_created,
@@ -394,6 +395,7 @@ async def _start_project_bootstrap(
     git_url: str = "",
     template_name: str = "",
     original_requirement: str = "",
+    refs: list[dict[str, str]] | None = None,
     initial_mode: str = "executing",
     reasoning_level: str | None = None,
     registry_token: str | None = None,
@@ -434,6 +436,7 @@ async def _start_project_bootstrap(
         git_url=git_url,
         template_name=template_name,
         original_requirement=original_requirement,
+        refs=refs,
         initial_mode=initial_mode,
         reasoning_level=reasoning_level,
         registry_token=registry_token,
@@ -761,6 +764,7 @@ class CreateProjectRequest(BaseModel):
     member_user_ids: list[str] = []  # 创建时邀请的协作成员（不含创建者本人）
     template_name: str = ""
     original_requirement: str = ""
+    refs: list[SkillRef] = Field(default_factory=list, max_length=20)
     initial_mode: str = "executing"
     reasoning_level: str = ""
 
@@ -1125,7 +1129,12 @@ async def create_project(
         raw_import = form.get("import_zip")
         if isinstance(raw_import, (UploadFile, StarletteUploadFile)):
             import_zip = raw_import
+        try:
+            refs = TypeAdapter(list[SkillRef]).validate_json(str(form.get("refs") or "[]"))
+        except ValidationError as exc:
+            raise HTTPException(422, "技能引用格式无效") from exc
         req = CreateProjectRequest(
+            refs=refs,
             description=str(form.get("description") or ""),
             create_mode=str(form.get("create_mode") or "blank"),
             source_path=str(form.get("source_path") or ""),
@@ -1379,6 +1388,7 @@ async def create_project(
             ),
             template_name=req.template_name,
             original_requirement=req.original_requirement,
+            refs=[ref.model_dump() for ref in req.refs],
             initial_mode=req.initial_mode,
             reasoning_level=req.reasoning_level or None,
             registry_token=get_registry_pat_for_user(user_id, bearer_token=current_auth.token),

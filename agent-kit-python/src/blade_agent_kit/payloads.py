@@ -24,6 +24,12 @@ class PluginRefPayload(TypedDict):
     label: str
 
 
+class SkillRefPayload(TypedDict):
+    provider: Literal["skill"]
+    id: str
+    label: str
+
+
 class TopicAssetRefPayload(TypedDict):
     topic_id: str
     path: str
@@ -42,7 +48,7 @@ class ChatSendPayload(TypedDict):
     replay_decision: NotRequired[Literal["keep_replay", "continue_replay"]]
     runtime_env: NotRequired[dict[str, str]]
     app_context: NotRequired[dict[str, Any]]
-    refs: NotRequired[list[PluginRefPayload]]
+    refs: NotRequired[list[PluginRefPayload | SkillRefPayload]]
     topic_asset_refs: NotRequired[list[TopicAssetRefPayload]]
 
 

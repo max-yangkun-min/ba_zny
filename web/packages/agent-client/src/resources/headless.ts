@@ -12,7 +12,7 @@ export interface HeadlessRunOptions {
   model?: string | null
   timeoutMs?: number
   /** Assets explicitly selected for this message in a topic-linked session. */
-  refs?: import("../schemas/plugin-refs").PluginRef[]
+  refs?: import("../schemas/plugin-refs").MessageRef[]
   topicAssetRefs?: TopicAssetRef[]
 }
 
@@ -100,7 +100,7 @@ export class HeadlessResource {
     options: HeadlessRunOptions,
     returnEnvelope: boolean,
   ): Promise<T | string | HeadlessRunInSessionResult<T>> {
-    if ((options.refs?.length ?? 0) > 20) throw new HeadlessError("每条消息最多选择 20 个插件条目")
+    if ((options.refs?.length ?? 0) > 20) throw new HeadlessError("每条消息最多选择 20 个引用")
     if ((options.topicAssetRefs?.length ?? 0) > 20) throw new HeadlessError("每条消息最多引用 20 个主题资产")
     const timeoutMs = options.timeoutMs ?? 300_000
     const session_id = sessionId

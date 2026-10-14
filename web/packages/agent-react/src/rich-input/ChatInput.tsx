@@ -1,6 +1,6 @@
 import { PluginMention, isPluginSuggestionItem } from "./extensions/plugin-mention"
 import { getPluginSuggestionItems, pluginRefsForSend } from "./lib/plugin-suggestions"
-import { collectPluginMentions } from "./lib/composer-content"
+import { collectMessageMentions } from "./lib/composer-content"
 import { TopicAssetMention, isTopicAssetSuggestionItem } from "./extensions/topic-asset-mention"
 import { getTopicAssetSuggestionItems } from "./lib/topic-asset-suggestions"
 import { useDismissSkillSuggestionsOnModeChange } from "./use-dismiss-skill-suggestions-on-mode-change"
@@ -77,9 +77,9 @@ import { getSlashSuggestions } from "./lib/skill-suggestions"
 import { useVoiceInput } from "./voice/use-voice-input"
 import {
   buildEditorDocument,
+  buildPluginSelectionDocument,
   retainTopicAssetMentions,
   collectTopicAssetMentions,
-  findLeadingSkillMention,
   serializeEditorContent,
 } from "./lib/composer-content"
 import { useReferenceCandidates } from "./use-reference-candidates"
@@ -93,7 +93,6 @@ import {
   buildMessageContent,
   type MessageContent,
   type MessageContentPart,
-  transformSlashCommand,
 } from "@blade-hq/agent-client/internal"
 import { uploadedPathsById } from "./lib/upload-results"
 import { estimateTokenCount } from "./lib/token-estimate"
@@ -1566,7 +1565,7 @@ export function ChatInput({
       if (!latest || latest.turn_id.startsWith("local-user-")) return
       restoredPluginSelection.current = activeSessionId
       if (!getEditorText(editor).trim() && latest.refs?.length) {
-        editor.commands.setContent({ type: "doc", content: [{ type: "paragraph", content: latest.refs.flatMap((ref) => [{ type: "pluginMention", attrs: { ...ref } }, { type: "text", text: " " }]) }] })
+        editor.commands.setContent(buildPluginSelectionDocument(latest.refs))
       }
     }
     restore()
@@ -1691,7 +1690,7 @@ export function ChatInput({
     // 避免字段丢失。
     if (isStreaming) {
       const json = editor?.getJSON()
-      if (composerAttachments.length > 0 || collectPluginMentions(json).length > 0 || collectTopicAssetMentions(json).length > 0) {
+      if (composerAttachments.length > 0 || collectMessageMentions(json).length > 0 || collectTopicAssetMentions(json).length > 0) {
         notifyChat(environment, "info", "当前回复尚未结束，带附件或引用的消息请等待本轮结束后再发送")
         return
       }
@@ -1728,20 +1727,14 @@ export function ChatInput({
       const rawText = serializeEditorContent(json)
       let submittedSessionId = activeSessionId
       const submittedAttachmentIds = composerAttachments.map((attachment) => attachment.id)
-      const skill = findLeadingSkillMention(json)
-      const refs = collectPluginMentions(json)
-      if (refs.length > 20) { notifyChat(environment, "error", "每条消息最多选择 20 个插件条目"); return }
+      const refs = collectMessageMentions(json)
+      if (refs.length > 20) { notifyChat(environment, "error", "每条消息最多选择 20 个引用"); return }
       const topicAssetRefs = collectTopicAssetMentions(json)
       if (topicAssetRefs.length > 20) {
         notifyChat(environment, "error", "每条消息最多引用 20 个主题资产")
         return
       }
-      const text = skill
-        ? transformSlashCommand(skill.skillId, rawText, {
-            local: skill.local,
-            installed: skill.installed,
-          })
-        : rawText
+      const text = rawText
       const pendingFiles = composerAttachments.filter(
         (a): a is FileComposerAttachment => a.kind === "file" && a.status === "pending" && !!a.file,
       )
@@ -1931,7 +1924,7 @@ export function ChatInput({
         return
       }
       if (refs.length && editor && !getEditorText(editor).trim()) {
-        editor.commands.setContent({ type: "doc", content: [{ type: "paragraph", content: refs.flatMap((ref) => [{ type: "pluginMention", attrs: { ...ref } }, { type: "text", text: " " }]) }] })
+        editor.commands.setContent(buildPluginSelectionDocument(refs))
       }
       if (activeSessionId && activePendingContexts.length > 0) {
         composerChannels.consumePendingContexts(activeSessionId)

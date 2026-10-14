@@ -375,7 +375,7 @@ func (r *HistoryReducer) Append(entries, annotations []map[string]any) error {
 			turn := TurnProjection{ID: entryID, Sequence: b.nextSequence(), TurnID: entryID, LoopID: loopID, Kind: KindMessage, Role: RoleUser, Status: StatusCompleted, Blocks: []ContentBlock{{Type: ContentText, Content: display}}, ToolCalls: []ToolCallProjection{}, DurationMS: nil, StartedAt: optionalStringValue(entry["timestamp"]), ClientRequestID: optionalStringValue(entry["client_request_id"])}
 			if refs, ok := message["refs"].([]any); ok {
 				for _, item := range refs {
-					if ref, ok := item.(map[string]any); ok && ref["provider"] == "plugin" {
+					if ref, ok := item.(map[string]any); ok && (ref["provider"] == "plugin" || ref["provider"] == "skill") {
 						turn.Refs = append(turn.Refs, ref)
 					}
 				}

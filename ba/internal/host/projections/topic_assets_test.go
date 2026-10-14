@@ -70,3 +70,17 @@ func TestHistoryTopicAssetReferenceNullAndEmptyWireParity(t *testing.T) {
 		})
 	}
 }
+
+func TestHistoryKeepsMixedSkillAndPluginReferences(t *testing.T) {
+	refs := []any{
+		map[string]any{"provider": "skill", "id": "develop-skill", "label": "开发技能"},
+		map[string]any{"provider": "plugin", "plugin": "library", "server": "main", "id": "one", "label": "制度"},
+	}
+	turns, err := NewBuilder(BuilderOptions{}).FromHistory([]map[string]any{{"kind": "message", "id": "user", "message": map[string]any{"role": "user", "content": "比较 @开发技能", "refs": refs}}})
+	if err != nil || len(turns) != 1 || len(turns[0].Refs) != 2 {
+		t.Fatal(turns, err)
+	}
+	if turns[0].Refs[0]["provider"] != "skill" || turns[0].Refs[1]["provider"] != "plugin" {
+		t.Fatal(turns[0].Refs)
+	}
+}

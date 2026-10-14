@@ -586,6 +586,7 @@ def test_all_registered_sections_render_from_assemble_context_only() -> None:
         "agent-instructions-workspace-files",
         "agent-instructions-chat-group",
         "skill-catalog",
+        "skill-references",
         "workspace-directory-tree",
         "memory",
         "skill-recommendations",

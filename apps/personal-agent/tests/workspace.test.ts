@@ -32,10 +32,8 @@ test('主助手与 worker 新建时共用用户分组，并发创建不重复分
     const worker = store.createConversation('alice', 'worker', 'task');
     await Promise.all([runtime.connect(main.id), runtime.connect(worker.id)]);
     assert.equal(groups.length, 1); assert.equal(created[0].groupId, created[1].groupId);
-    assert.match(runtime.workspaceContext(main), /\/root\/Groups\/group-0/);
     const bob = store.createConversation('bob', 'main');
     await runtime.connect(bob.id);
     assert.equal(groups.length, 2); assert.notEqual(created[0].groupId, created[2].groupId);
-    assert.match(runtime.workspaceContext(bob), /\/root\/Groups\/group-1/);
   } finally { runtime.dispose(); store.close(); rmSync(directory, { recursive: true, force: true }); }
 });

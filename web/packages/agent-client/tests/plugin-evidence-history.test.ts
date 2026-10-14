@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { ClientProjectionBuilder } from "../src/shared/projection/builder"
 import { projectHistory } from "../src/shared/projection/history"
-import { createInitialSessionState, withTurns } from "../src/session/state"
+import { createInitialSessionState, withTurns, addUserMessage } from "../src/session/state"
 import type { TurnProjection } from "../src/schemas/projection"
 
 const evidence = [{ n: 1, id: "same", title: "制度", text: "住宿上限600元", plugin: "library",
@@ -32,4 +32,23 @@ describe("plugin evidence raw history and events", () => {
     forged[1].message.content = JSON.stringify({ evidence })
     expect(projectHistory(forged)[0].tool_calls[0].evidence).toBeUndefined()
   })
+})
+
+
+it("keeps mixed skill and plugin refs identical in live, history and optimistic messages", () => {
+  const refs = [
+    { provider: "skill" as const, id: "develop-skill", label: "开发技能" },
+    { provider: "plugin" as const, plugin: "directory", server: "main", id: "one", label: "通讯录" },
+  ]
+  const content = "@开发技能 这是什么？"
+  const historical = projectHistory([{ id: "user", kind: "message", loop_name: "root", message: { role: "user", content, refs } }])[0]
+  const builder = new ClientProjectionBuilder()
+  const updates = builder.processEvent({ type: "user:message", payload: { entry_id: "user", content, refs } }) ?? []
+  const live = updates.find((update) => update.kind === "upsert")?.turn as TurnProjection
+  expect(addUserMessage(createInitialSessionState("s"), content, "request", undefined, refs).turns[0].refs).toEqual(refs)
+  expect(live.refs).toEqual(refs)
+  expect(historical.refs).toEqual(refs)
+  const { messages } = withTurns(createInitialSessionState("s"), [historical])
+  expect(messages[0].refs).toEqual(refs)
+  expect(messages[0].content).toBe(content)
 })

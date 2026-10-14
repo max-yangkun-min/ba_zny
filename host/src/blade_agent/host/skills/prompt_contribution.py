@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 import json
 import logging
 import shlex
@@ -179,6 +180,53 @@ def render_skill_catalog(
     )
 
 
+async def load_skill_references(context: ContextLoadContext) -> Present | Absent:
+    """Identify explicit mentions without deciding whether the user wants execution."""
+    if not context.skill_refs or context.snapshot is None:
+        return Absent()
+    snapshot = context.snapshot
+    aliases = {alias: skill for skill in snapshot.skills for alias in skill.aliases()}
+    selected: list[SkillMeta] = []
+    missing: list[str] = []
+    seen: set[str] = set()
+    for ref in context.skill_refs:
+        skill_id = ref["id"]
+        if skill_id in seen:
+            continue
+        seen.add(skill_id)
+        skill = aliases.get(skill_id)
+        if skill is None:
+            missing.append(skill_id)
+        else:
+            selected.append(skill)
+    # Reuse the exact catalog path rules, including existing runtime namespaces.
+    # Catalog rendering can inspect manifests, so keep it off the event loop.
+    catalog = ""
+    if selected:
+        try:
+            # Finish before the assembler's 5s budget so failure still publishes
+            # this message's identities rather than retaining a prior selection.
+            catalog = await asyncio.wait_for(
+                asyncio.to_thread(_render_catalog_text, replace(snapshot, skills=tuple(selected))),
+                timeout=4,
+            )
+        except Exception:
+            logger.warning("Referenced skill catalog could not be rendered", exc_info=True)
+            catalog = "本轮引用的技能描述和路径暂时无法读取；不要使用先前引用的技能信息代替。"
+    lines = ["用户消息中的以下 @引用对应技能，描述和路径来自本轮技能目录。"]
+    for ref in context.skill_refs:
+        lines.append(f"- @{ref['label']} → Skill ID: {ref['id']}")
+    if catalog:
+        lines.append(catalog)
+    for skill_id in missing:
+        lines.append(f"技能 {skill_id} 当前未加载，没有可确认的本地路径；如任务需要使用，可通过 blade hub skill use {shlex.quote(skill_id)} 加载，并根据反馈处理安装。")
+    return Present(ContextValue(
+        content="\n".join(lines),
+        source=ContextSource(kind="skill-references", form="diff", key="message", data={"ids": sorted(seen)}),
+        display={"title": "引用的技能"},
+    ))
+
+
 def render_child_skill_layer(context: AssembleContext) -> str | None:
     return context.child_skill_layer if context.is_child_agent else None
 
@@ -347,6 +395,7 @@ def skill_prefill_contributions(
 
 
 def register_prompt_sections(registry: PromptRegistry) -> None:
+    registry.context(name="skill-references", order=531, load=load_skill_references)
     registry.section(
         name="child-agent:skill-layer",
         order=1700,

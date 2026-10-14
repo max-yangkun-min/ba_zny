@@ -1,4 +1,4 @@
-import { normalizePluginRefs } from "../../schemas/plugin-refs"
+import { normalizeMessageRefs } from "../../schemas/plugin-refs"
 import { normalizeTopicAssetRefs } from "../../schemas/topic-assets"
 import type { MemoryRef, RunTiming, TurnProjection } from "../../schemas/projection"
 import {
@@ -693,7 +693,7 @@ export class ClientProjectionBuilder {
   ): ProjectionUpdate[] {
     const entryId = String(payload.entry_id ?? this.nextTurnId("user"))
     const displayContent = payload.display_content ?? payload.content ?? ""
-    const refs = normalizePluginRefs(payload.refs)
+    const refs = normalizeMessageRefs(payload.refs)
     const turn: TurnProjection = {
       id: entryId,
       sequence: this.nextSeq(),

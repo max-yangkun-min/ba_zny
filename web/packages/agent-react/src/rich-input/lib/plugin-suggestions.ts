@@ -1,4 +1,4 @@
-import type { BladeClient, PluginRef } from "@blade-hq/agent-client"
+import type { BladeClient, MessageRef } from "@blade-hq/agent-client"
 import { onInputCachesReset } from "../../chat/runtime/input-cache-reset"
 import type { PluginSuggestionItem, PluginSuggestionError } from "../extensions/plugin-mention"
 
@@ -7,7 +7,7 @@ const accountPreparation = new WeakMap<BladeClient, { token: string | null | und
 const registeredClients = new WeakSet<BladeClient>()
 
 // An empty field is a clear operation only when the previous turn selected items.
-export function pluginRefsForSend(refs: PluginRef[], turns: readonly { role: string; refs?: PluginRef[] | null }[] = []): PluginRef[] | undefined {
+export function pluginRefsForSend(refs: MessageRef[], turns: readonly { role: string; refs?: MessageRef[] | null }[] = []): MessageRef[] | undefined {
   const latest = [...turns].reverse().find((turn) => turn.role === "user")
   return refs.length || latest?.refs?.length ? refs : undefined
 }

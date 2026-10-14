@@ -827,7 +827,7 @@ export function addUserMessage(
   content: MessageContent,
   clientRequestId?: string,
   topicAssetRefs?: TopicAssetRef[],
-  refs?: import("../schemas/plugin-refs").PluginRef[],
+  refs?: import("../schemas/plugin-refs").MessageRef[],
 ): SessionState {
   localTurnCounter += 1
   const turnId = `local-user-${clientRequestId ?? `${Date.now()}-${localTurnCounter}`}`

@@ -138,7 +138,7 @@ export function contentPreview(content: MessageContent, maxLen = 80): string {
   return text.length > maxLen ? `${text.slice(0, maxLen)}…` : text
 }
 
-/** `/` 选中的技能当前处于什么状态，决定智能体要不要先装、先加载。 */
+/** @deprecated 技能可用状态由运行时解析，发送身份请使用 SkillRef。 */
 export interface SkillMentionAvailability {
   /** 本地已有（内置 / 技能目录 / 会话已加载），直接可用。 */
   local?: boolean
@@ -146,31 +146,13 @@ export interface SkillMentionAvailability {
   installed?: boolean
 }
 
-/**
- * Transform a skill mention into a natural language skill invocation.
- * Strips the `<skill>name</skill>` tag from the raw input and prepends the instruction.
- *
- * Hub 技能装没装、加载没加载，用户不需要知道，但智能体需要——所以把状态翻译
- * 成它能直接照做的 CLI 步骤。不传 availability 时按本地技能处理，与旧行为一致。
- */
+/** Serialize a skill marker as user text. Send its identity separately in refs. */
 export function transformSlashCommand(
   skillName: string,
   rawInput: string,
-  { local = true, installed = true }: SkillMentionAvailability = {},
+  _availability: SkillMentionAvailability = {},
 ): string {
-  const prompt = rawInput.replace(`<skill>${skillName}</skill>`, "").trim()
-
-  if (local) {
-    return prompt
-      ? `请使用 ${skillName} skill 完成任务\n${prompt}`
-      : `请使用 ${skillName} skill 完成任务`
-  }
-
-  const steps = installed
-    ? `请先运行 blade hub skill use ${skillName} 加载技能`
-    : `该技能尚未安装。请先运行 blade hub skill install ${skillName} 安装，` +
-      `再运行 blade hub skill use ${skillName} 加载`
-  return prompt ? `${steps}，然后完成任务：\n${prompt}` : `${steps}，然后使用它完成任务`
+  return rawInput.replace(`<skill>${skillName}</skill>`, `@${skillName}`).trim()
 }
 
 const ATTACHMENT_TAG_RE = /\[附件:\s*([^\]]+)\](?:[ \t]*已上传到工作区路径:[ \t]*([^\r\n]+))?/g

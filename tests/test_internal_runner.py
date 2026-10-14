@@ -156,10 +156,11 @@ def test_get_run_spec_excludes_credentials(monkeypatch, tmp_path) -> None:
 
 def test_plugin_selection_inherits_clears_and_freezes_on_continuation(tmp_path):
     ref = {"provider": "plugin", "plugin": "library", "server": "main", "id": "one", "label": "差旅"}
+    skill = {"provider": "skill", "id": "develop-skill", "label": "技能"}
     snapshot = {"refs": [ref], "content": "冻结制度", "version": "v1"}
     entries = [
         {"kind": "message", "id": "tip", "parent_id": None},
-        {"kind": "run_start", "run_id": "original", "run_spec": {"branch_tip": "tip", "refs": [ref], "plugin_context": snapshot}},
+        {"kind": "run_start", "run_id": "original", "run_spec": {"branch_tip": "tip", "refs": [ref, skill], "plugin_context": snapshot}},
     ]
     (tmp_path / "session.jsonl").write_text("\n".join(json.dumps(entry) for entry in entries), encoding="utf-8")
     engine = SimpleNamespace(
@@ -175,7 +176,7 @@ def test_plugin_selection_inherits_clears_and_freezes_on_continuation(tmp_path):
     assert resolve(message="清空", refs=[]).refs == []
     for reason in ("ask-user-resume", "background-completion", "parent-continuation"):
         resumed = resolve(start_reason=reason, refs=[])
-        assert resumed.refs == [ref]
+        assert resumed.refs == [ref, skill]
         assert resumed.plugin_context == snapshot
 
 
@@ -324,7 +325,10 @@ async def test_context_atoms_return_loader_result_without_projecting(monkeypatch
     channel_manager.write_channel_context(channel_session.id, "channel-request", channel)
     channels = []
     env_keys = []
+    skill = {"provider": "skill", "id": "develop-skill", "label": "开发技能"}
+    skill_refs = []
     async def assemble(_prompt, _load):
+        skill_refs.append(_load.skill_refs)
         channels.append(await _load.services.channel_context(_load))
         if _load.services.environment_keys is not None:
             env_keys.append(await _load.services.environment_keys(_load))
@@ -358,10 +362,11 @@ async def test_context_atoms_return_loader_result_without_projecting(monkeypatch
     for keys in (["seat_ip", "API_KEY", "API_KEY"], []):
         await internal_runner.load_context_atoms(
             internal_runner.RunLookup(session_id="s1", user_id="alice", environment_keys=keys,
-                input=internal_runner.ChatInput(client_request_id="channel-request")), None, engine,
+                input=internal_runner.ChatInput(client_request_id="channel-request", refs=[skill])), None, engine,
         )
     assert env_keys == [["__FULL_BASELINE__", "API_KEY", "seat_ip"], ["__FULL_BASELINE__"]]
     assert channels == [None, channel, channel]
+    assert skill_refs == [(), (skill,), (skill,)]
     assert channel_manager.read_channel_context(channel_session.id, "channel-request") == channel
 
 

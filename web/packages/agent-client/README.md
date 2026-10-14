@@ -670,28 +670,17 @@ function Message({ message }: { message: ChatMessage }) {
 }
 ```
 
-### 让用户挑一个技能来做事
+### 在消息中引用技能
 
-自己实现技能选择器时，用 `transformSlashCommand` 把选中的技能翻译成智能体能执行的一段话：
-
-```ts
-import { transformSlashCommand, type SkillMentionAvailability } from "@blade-hq/agent-client"
-
-transformSlashCommand("org/data-analysis", "分析这份季度报表")
-// "请使用 org/data-analysis skill 完成任务\n分析这份季度报表"
-```
-
-第三个参数说明这个技能眼下能不能直接用。技能装没装、加载没加载，用户不需要知道，但智能体需要——传进来之后它会被翻译成对应的 CLI 步骤：
+`SkillRef` 表示技能身份，`MessageRef` 是技能与插件引用的联合类型；`normalizeMessageRefs` 可校验和去重引用。自定义技能选择器把技能身份放进 `refs`，正文保留用户输入。运行时另行提供技能描述和文件路径，智能体根据原文判断解释、比较还是使用。
 
 ```ts
-// Blade Hub 上已安装、但当前会话还没加载：要求先 use
-transformSlashCommand(skillId, prompt, { local: false, installed: true })
-
-// Blade Hub 上还没安装：要求先 install 再 use
-transformSlashCommand(skillId, prompt, { local: false, installed: false })
+session.send("@org/data-analysis 这是什么？", {
+  refs: [{ provider: "skill", id: "org/data-analysis", label: "org/data-analysis" }],
+})
 ```
 
-不传第三个参数时按本地已有处理，和不带这个参数的老用法结果一致。
+技能引用仅属于本条消息。`transformSlashCommand` 只把 `<skill>名称</skill>` 标记转换为 `@名称`，不会增加执行或安装指令；调用方仍需单独发送 `refs`。
 
 ## 运行错误说明：userFacingErrorText
 

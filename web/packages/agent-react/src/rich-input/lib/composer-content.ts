@@ -1,4 +1,4 @@
-import { normalizePluginRefs, type PluginRef, normalizeTopicAssetRefs, type TopicAssetRef, type SkillMentionAvailability } from "@blade-hq/agent-client"
+import { normalizePluginRefs, type PluginRef, normalizeMessageRefs, type MessageRef, normalizeTopicAssetRefs, type TopicAssetRef, type SkillMentionAvailability } from "@blade-hq/agent-client"
 
 /**
  * 输入框（tiptap）文档的最小结构，以及把它翻译成待发送文本的规则。
@@ -32,7 +32,7 @@ export function serializeEditorContent(node: EditorJSON | null | undefined): str
 
   if (node.type === "skillMention") {
     const skillId = typeof node.attrs?.skillId === "string" ? node.attrs.skillId : ""
-    return skillId ? `<skill>${skillId}</skill>` : ""
+    return skillId ? `@${node.attrs?.displayName || skillId}` : ""
   }
 
   if (node.type === "pluginMention") return `@${node.attrs?.label ?? ""}`
@@ -173,4 +173,29 @@ export function collectPluginMentions(node: EditorJSON | null | undefined): Plug
 
 export function buildEditorDocument(text: string): EditorJSON {
   return { type: "doc", content: text.split("\n").map((line) => ({ type: "paragraph", content: line ? [{ type: "text", text: line }] : [] })) }
+}
+
+
+/** Mention identity is separate from user intent; position never implies execution. */
+export function collectMessageMentions(node: EditorJSON | null | undefined): MessageRef[] {
+  const refs: unknown[] = []
+  const visit = (current: EditorJSON | null | undefined) => {
+    if (!current) return
+    if (current.type === "pluginMention") refs.push(current.attrs)
+    if (current.type === "skillMention") refs.push({
+      provider: "skill", id: current.attrs?.skillId,
+      label: current.attrs?.displayName || current.attrs?.skillId,
+    })
+    current.content?.forEach(visit)
+  }
+  visit(node)
+  return normalizeMessageRefs(refs)
+}
+
+
+/** Only plugin selections persist into the next message. */
+export function buildPluginSelectionDocument(refs: readonly MessageRef[]): EditorJSON {
+  return { type: "doc", content: [{ type: "paragraph", content: normalizePluginRefs(refs).flatMap((ref) => [
+    { type: "pluginMention", attrs: { ...ref } }, { type: "text", text: " " },
+  ]) }] }
 }

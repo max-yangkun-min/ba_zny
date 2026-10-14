@@ -133,6 +133,7 @@ class ContextLoadContext:
     branch_tip: str | None = None
     user_message: MessageContent | None = None
     user_query: str | None = None
+    skill_refs: tuple[dict[str, str], ...] = ()
     previous_value: ContextValue | None = None
     previous_content: MessageContent | None = None
     prior: Mapping[str, PriorContext] = field(default_factory=dict)

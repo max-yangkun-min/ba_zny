@@ -46,7 +46,7 @@ export interface CreateSessionParams {
   reasoningLevel: string | undefined
   onUploadProgress?: (progress: number) => void
   /** 输入框里 @ 的知识库 id，随首条消息发给后端做预检索。 */
-  refs?: import("@blade-hq/agent-client").PluginRef[]
+  refs?: import("@blade-hq/agent-client").MessageRef[]
   topicAssetRefs?: TopicAssetRef[]
   chatGroupId?: string
 }
@@ -202,11 +202,12 @@ export function useCreateSession() {
           sessionId = reusable.sessionId
           sessionPath = reusable.sessionPath
         } else if (isAppDevMode) {
-          if (refs?.length) throw new Error("软件工厂本次用不了所选插件条目，请移除后发送")
+          if (refs?.some((ref) => ref.provider === "plugin")) throw new Error("软件工厂本次用不了所选插件条目，请移除后发送")
           const finalText = text
           const form = new FormData()
           form.set("description", "")
           form.set("original_requirement", finalText)
+          form.set("refs", JSON.stringify(refs ?? []))
           form.set("initial_mode", mode)
           if (reasoningLevel) form.set("reasoning_level", reasoningLevel)
           form.set("model", model || "")
@@ -312,6 +313,7 @@ export function useCreateSession() {
         const connectors = usePendingConnectorsStore.getState()
         const pendingPluginsToApply = bootstrapStarted ? [] : [...connectors.pendingPlugins]
         for (const ref of refs ?? []) {
+          if (ref.provider !== "plugin") continue
           if (!pendingPluginsToApply.some((item) => item.name === ref.plugin)) pendingPluginsToApply.push({ name: ref.plugin, displayName: null, icon: null, iconSource: "account" })
         }
         if (pendingPluginsToApply.length > 0) {

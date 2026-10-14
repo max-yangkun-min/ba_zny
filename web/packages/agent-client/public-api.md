@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 113 个公开声明。
+共 116 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -338,7 +338,7 @@ loop_name: string | undefined
 memory_refs: MemoryRefInfo[] | undefined
 parent_id: string | null | undefined
 reasoning: string | undefined
-refs: PluginRef[] | undefined
+refs: MessageRef[] | undefined
 render_id: string | undefined
 role: "error" | "user" | "assistant" | "tool"
 status: "streaming" | "completed" | "paused" | "failed" | "interrupted" | undefined
@@ -543,6 +543,12 @@ export type MessageContent = string | MessageContentPart[]
 export type MessageContentPart = TextContentPart | ImageUrlContentPart | FileContentPart
 ```
 
+## `MessageRef` (type)
+
+```ts
+export type MessageRef = PluginRef | SkillRef
+```
+
 ## `ModelCatalog` (interface)
 
 ```ts
@@ -592,6 +598,12 @@ mount: (target: HTMLElement, data: T) => MountResult<T>
 
 ```ts
 export type MountResult<T> = undefined | (() => void) | MountHandle<T>
+```
+
+## `normalizeMessageRefs` (function)
+
+```ts
+normalizeMessageRefs: (value: unknown) => MessageRef[]
 ```
 
 ## `normalizePluginRefs` (function)
@@ -773,7 +785,7 @@ mode: string | undefined
 model: string | undefined
 queueWhenRunning: boolean | undefined
 reasoningLevel: string | undefined
-refs: PluginRef[] | undefined
+refs: MessageRef[] | undefined
 replayDecision: "keep_replay" | "continue_replay" | undefined
 thinkingOverride: boolean | undefined
 topicAssetRefs: TopicAssetRef[] | undefined
@@ -1089,6 +1101,14 @@ installed: boolean | undefined
 local: boolean | undefined
 ```
 
+## `SkillRef` (interface)
+
+```ts
+id: string
+label: string
+provider: "skill"
+```
+
 ## `SolutionDefinition` (type)
 
 ```ts
@@ -1181,7 +1201,7 @@ topic_id: string
 ## `transformSlashCommand` (function)
 
 ```ts
-transformSlashCommand: (skillName: string, rawInput: string, { local, installed }?: SkillMentionAvailability) => string
+transformSlashCommand: (skillName: string, rawInput: string, _availability?: SkillMentionAvailability) => string
 ```
 
 ## `UpdateChatGroupTask` (interface)

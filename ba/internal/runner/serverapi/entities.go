@@ -10,8 +10,18 @@ func (c *Client) resolveEntities(ctx context.Context, lookup Lookup, refs json.R
 	if len(refs) == 0 || string(refs) == "null" {
 		refs = json.RawMessage(`[]`)
 	}
-	var selected []any
-	if json.Unmarshal(refs, &selected) == nil && len(selected) == 0 {
+	var selected []map[string]any
+	if json.Unmarshal(refs, &selected) == nil {
+		plugins := make([]map[string]any, 0, len(selected))
+		for _, ref := range selected {
+			if ref["provider"] == "plugin" {
+				plugins = append(plugins, ref)
+			}
+		}
+		refs, _ = json.Marshal(plugins)
+		selected = plugins
+	}
+	if len(selected) == 0 {
 		snapshot, _ := json.Marshal(map[string]any{"refs": []any{}, "content": ""})
 		return snapshot
 	}

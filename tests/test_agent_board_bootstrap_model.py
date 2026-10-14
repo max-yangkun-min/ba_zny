@@ -91,6 +91,8 @@ async def test_bootstrap_observer_cancel_preserves_actual_run(
     """Observer shutdown must not declare an unconfirmed runner interrupted."""
 
     background_sessions: dict[str, asyncio.Task[None]] = {}
+    submitted = []
+    refs = [{"provider": "skill", "id": "develop-skill", "label": "开发技能"}]
     status_updates: list[tuple[str, object]] = []
 
     class FakeEngine:
@@ -109,6 +111,7 @@ async def test_bootstrap_observer_cancel_preserves_actual_run(
 
         @staticmethod
         async def chat(*_args: object, **_kwargs: object) -> None:
+            submitted.append(_kwargs)
             # A submitted runner can continue while this observer is cancelled.
             await asyncio.Event().wait()
 
@@ -149,6 +152,7 @@ async def test_bootstrap_observer_cancel_preserves_actual_run(
         pre_init_hook=lambda _sid, _path: None,
         resolve_dir_path=lambda _path, root: root,
         get_user_home=lambda _user_id: Path("/root"),
+        refs=refs,
     )
     task = background_sessions["bootstrap-session"]
     await asyncio.sleep(0)
@@ -157,6 +161,7 @@ async def test_bootstrap_observer_cancel_preserves_actual_run(
         await task
 
     sio.emit.assert_not_awaited()
+    assert submitted[0]["refs"] == refs
     assert status_updates == []
     assert background_sessions == {}
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import asyncio
 import zipfile
 from io import BytesIO
@@ -325,9 +326,11 @@ def test_create_project_route_passes_template_context_to_bootstrap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client = _make_client(tmp_path)
+    refs = [{"provider": "skill", "id": "develop-skill", "label": "开发技能"}]
     bootstrap_context: list[tuple[str, str]] = []
 
     async def fake_start(*_args, **kwargs) -> str:
+        assert kwargs["refs"] == refs
         bootstrap_context.append(
             (kwargs["template_name"], kwargs["original_requirement"])
         )
@@ -341,6 +344,7 @@ def test_create_project_route_passes_template_context_to_bootstrap(
         data={
             "description": "模板宣传摘要",
             "create_mode": "blank",
+            "refs": json.dumps(refs),
             "template_name": "智能排班",
             "original_requirement": "做一个支持夜班规则的护士排班系统。",
         },

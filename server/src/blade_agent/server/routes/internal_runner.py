@@ -189,7 +189,8 @@ def _read_run_input(engine: Any, encoded: str) -> ChatInput:
         frozen = _branch_run_spec(entries, branch_tip)
         continuation = supplied.get("message") is None or supplied.get("start_reason", "user") != "user"
         if "refs" in frozen:
-            values["refs"] = frozen["refs"]
+            values["refs"] = (frozen["refs"] if continuation else
+                              [ref for ref in frozen["refs"] if ref.get("provider") == "plugin"])
         if continuation:
             values["plugin_context"] = frozen.get("plugin_context")
             if "plugin_context" not in supplied and "refs" in frozen:
@@ -578,6 +579,7 @@ async def _assemble_context(
         branch_tip=branch_tip,
         user_message=message,
         user_query=user_query(message),
+        skill_refs=tuple(ref for ref in input.refs if ref.get("provider") == "skill") if input else (),
         prior=prior.values,
         services=services,
         shared=snapshot.shared,

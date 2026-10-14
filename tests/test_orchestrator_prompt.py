@@ -899,3 +899,42 @@ def test_workspace_tree_reminder_absent_when_none() -> None:
     item = _context_item(builder, result, "workspace-directory-tree")
     assert isinstance(item.result, Absent)
     assert "# 工作区目录结构" not in result.system_prompt
+
+
+def test_skill_references_identify_mentions_without_execution_or_fake_paths(tmp_path, monkeypatch):
+    import threading
+    from blade_agent.host.skills import prompt_contribution
+
+    skill = SkillMeta(skill_id="develop-skill", display_name="开发技能", description="创建和修改技能", md_path="/root/.agents/skills/develop-skill/SKILL.md", source_kind="container")
+    result = PromptBuilder().build_prompt(mode=MODES[ModeId.EXECUTING], base_prompt="base", tools=[], skills=[skill])
+    original = prompt_contribution._render_catalog_text
+    render_threads = []
+    def render(snapshot):
+        render_threads.append(threading.get_ident())
+        return original(snapshot)
+    monkeypatch.setattr(prompt_contribution, "_render_catalog_text", render)
+    loop_thread = threading.get_ident()
+    refs = ({"provider": "skill", "id": "develop-skill", "label": "开发技能"}, {"provider": "skill", "id": "not-loaded", "label": "另一个技能"})
+    load = ContextLoadContext(snapshot=result.assemble_context, session_id="s", user_id="u", loop_name="root", start_reason="user", user_message="比较 @开发技能 和 @另一个技能", skill_refs=refs)
+    value = asyncio.run(prompt_contribution.load_skill_references(load))
+    assert isinstance(value, Present)
+    assert 'id="develop-skill"' in value.value.content
+    assert 'path="/root/.agents/skills/develop-skill/SKILL.md"' in value.value.content
+    assert "创建和修改技能" in value.value.content
+    assert "技能 not-loaded 当前未加载" in value.value.content
+    assert "/not-loaded/SKILL.md" not in value.value.content
+    assert "@开发技能 → Skill ID: develop-skill" in value.value.content
+    assert "请使用" not in value.value.content
+    assert value.value.source.kind == "skill-references"
+    assert all(thread != loop_thread for thread in render_threads)
+    assert isinstance(asyncio.run(prompt_contribution.load_skill_references(replace(load, skill_refs=()))), Absent)
+    def failed_catalog(_snapshot):
+        raise OSError("catalog unavailable")
+    monkeypatch.setattr(prompt_contribution, "_render_catalog_text", failed_catalog)
+    current_ref = {"provider": "skill", "id": "current-skill", "label": "当前技能"}
+    current = replace(load, snapshot=replace(load.snapshot, skills=(replace(skill, skill_id="current-skill"),)), skill_refs=(current_ref,), prior={"skill-references": PriorContext(value=value.value)})
+    failure = asyncio.run(prompt_contribution.load_skill_references(current))
+    assert isinstance(failure, Present)
+    assert "Skill ID: current-skill" in failure.value.content
+    assert "暂时无法读取" in failure.value.content
+    assert "develop-skill" not in failure.value.content

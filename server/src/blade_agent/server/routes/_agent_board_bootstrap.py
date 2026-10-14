@@ -65,6 +65,7 @@ async def start_project_bootstrap(
     git_url: str = "",
     template_name: str = "",
     original_requirement: str = "",
+    refs: list[dict[str, str]] | None = None,
     initial_mode: str = "executing",
     reasoning_level: str | None = None,
     registry_token: str | None = None,
@@ -135,6 +136,7 @@ async def start_project_bootstrap(
                     headless=False, event_handler=None,
                     reasoning_level_override=reasoning_level,
                     registry_token=registry_token,
+                    refs=refs or [],
                 )
         except asyncio.CancelledError:
             # Cancelling the local observer does not interrupt the runner.
