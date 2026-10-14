@@ -1148,6 +1148,10 @@ class SessionMessageQueueService:
                 await asyncio.to_thread(self._store.snapshot, session_id),
             )
         item = await asyncio.to_thread(self._store.item, session_id, item_id)
+        if item is not None and item.client_request_id:
+            prepared = await asyncio.to_thread(self._store.prepared_request, session_id, item.client_request_id)
+            if cast(dict[str, object], prepared.get("options", {})).get("context_attachments"):
+                raise QueueConflict("带资料的消息需要在下一轮单独处理，不能立即补充", await asyncio.to_thread(self._store.snapshot, session_id))
         if item is not None and item.client_request_id and self._request_context is not None:
             if await self._request_context.exists(session_id, item.client_request_id):
                 raise QueueConflict(

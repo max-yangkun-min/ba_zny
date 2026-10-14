@@ -454,6 +454,7 @@ def _queued_message_text(
     topic_asset_refs: list[dict[str, str]] | None = None,
     topic_asset_refs_declared: bool = False,
     refs_declared: bool = False,
+    context_attachments: list[dict[str, Any]] | None = None,
 ) -> str | None:
     """运行中提交时这条消息能否改成排队，返回可入队的正文，不能则返回 None。
 
@@ -472,7 +473,7 @@ def _queued_message_text(
         return None
     if askuser_answer or whatif or replay_decision or runtime_env or app_context:
         return None
-    if output_schema or topic_asset_refs or topic_asset_refs_declared or refs_declared:
+    if output_schema or context_attachments or topic_asset_refs or topic_asset_refs_declared or refs_declared:
         return None
     if not isinstance(message, str) or not message.strip():
         return None
@@ -555,6 +556,7 @@ def register_chat_send_handler(sio: BusinessSocket):
         replay_decision = data.get("replay_decision")
         runtime_env = data.get("runtime_env")  # optional: 会话级临时环境变量，如 {"SEAT_IP": "..."}
         app_context = data.get("app_context")
+        context_attachments = data.get("context_attachments", [])
         topic_asset_refs = data.get("topic_asset_refs", [])
         # 客户端只声明"运行中就排队"；真正入队与否由下面的服务端状态判定。
         queue_when_running = bool(data.get("queue_when_running", False))
@@ -814,6 +816,7 @@ def register_chat_send_handler(sio: BusinessSocket):
                     topic_asset_refs=topic_asset_refs,
                     topic_asset_refs_declared=topic_asset_refs_declared,
                     refs_declared=refs_declared,
+                    context_attachments=context_attachments,
                     runtime_env=runtime_env,
                     app_context=app_context,
                     output_schema=output_schema,
@@ -986,6 +989,8 @@ def register_chat_send_handler(sio: BusinessSocket):
                 runtime_binding = await asyncio.to_thread(
                     get_session_runtime_index().get_including_closed, session_id
                 )
+                if context_attachments and runtime_binding is not None and runtime_binding.runtime_type == "native":
+                    raise RuntimeError("原生智能体暂不支持消息附加资料")
                 if topic_asset_refs and runtime_binding is not None and runtime_binding.runtime_type != "sandbox":
                     raise RuntimeError("主题资产引用仅支持沙盒会话")
                 if runtime_binding is not None and runtime_binding.runtime_state != "active":
@@ -1168,6 +1173,8 @@ def register_chat_send_handler(sio: BusinessSocket):
                 )
                 if runtime_notes:
                     chat_kwargs["display_message"] = display_message
+                if context_attachments:
+                    chat_kwargs["context_attachments"] = context_attachments
                 if refs_declared:
                     chat_kwargs["refs"] = data.get("refs", [])
                 if topic_asset_refs_declared:

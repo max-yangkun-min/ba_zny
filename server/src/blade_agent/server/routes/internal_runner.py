@@ -88,7 +88,7 @@ def _read_owned_session(engine: Any, session_id: str, user_id: str) -> Any:
 
 
 # These fields describe one input, not the configuration of a continuation.
-_RUN_INPUT_FIELDS = {"message", "display_message", "client_request_id", "branch_tip", "start_reason", "refs", "plugin_context", "topic_asset_refs", "mode_override", "whatif", "command_id"}
+_RUN_INPUT_FIELDS = {"message", "display_message", "client_request_id", "branch_tip", "start_reason", "context_attachments", "refs", "plugin_context", "topic_asset_refs", "mode_override", "whatif", "command_id"}
 
 
 def _branch_run_spec(entries: list[dict[str, Any]], branch_tip: str | None) -> dict[str, Any]:
@@ -345,6 +345,7 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
             runtime_services.config.compaction_ratio,
         ),
         "app_runtime_note": input.app_runtime_note,
+        "context_attachments": input.context_attachments,
         "refs": input.refs,
         "plugin_context": input.plugin_context,
         "topic_asset_refs": [ref.to_dict() for ref in normalize_topic_asset_refs(input.topic_asset_refs)],

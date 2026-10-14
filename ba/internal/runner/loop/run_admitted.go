@@ -267,6 +267,9 @@ func (r *runState) writeTurnInput() (bool, error) {
 			message := map[string]any{"role": "user", "content": displayContent, "_display_content": displayContent}
 			// Only the normalized identities are historical display metadata.
 			// Frozen authoritative content stays in run_start's Raw RunSpec.
+			if len(r.spec.ContextAttachments) > 0 && string(r.spec.ContextAttachments) != "null" {
+				message["context_attachments"] = r.spec.ContextAttachments
+			}
 			if len(r.spec.Refs) > 0 {
 				message["refs"] = r.spec.Refs
 			}

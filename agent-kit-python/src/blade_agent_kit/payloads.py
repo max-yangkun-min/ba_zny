@@ -48,6 +48,7 @@ class ChatSendPayload(TypedDict):
     replay_decision: NotRequired[Literal["keep_replay", "continue_replay"]]
     runtime_env: NotRequired[dict[str, str]]
     app_context: NotRequired[dict[str, Any]]
+    context_attachments: NotRequired[list[dict[str, Any]]]
     refs: NotRequired[list[PluginRefPayload | SkillRefPayload]]
     topic_asset_refs: NotRequired[list[TopicAssetRefPayload]]
 

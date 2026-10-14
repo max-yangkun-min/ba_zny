@@ -1,3 +1,4 @@
+import { ContextAttachmentPills } from "./ContextAttachmentPills"
 import { MessageImage } from "../components/MessageImage"
 import { chatErrorForDisplay } from "@blade-hq/agent-client"
 import { Loader2 } from "lucide-react"
@@ -120,6 +121,7 @@ export function UserMessageBubble({ message, className }: UserMessageProps) {
         <div className="blade-chat-user-col group flex max-w-[72%] flex-col items-end gap-2">
           {pluginPills}
           {topicAssetPills}
+          <ContextAttachmentPills attachments={message.context_attachments} />
           <WhatIfUserBubble parsed={whatifParsed} />
           {whatifParsed.userText && (
             <MessageActions
@@ -275,6 +277,7 @@ export function UserMessageBubble({ message, className }: UserMessageProps) {
         <MessageContextPills contexts={textContexts} />
         {pluginPills}
           {topicAssetPills}
+          <ContextAttachmentPills attachments={message.context_attachments} />
         {trimmedClean && (
           // 原型：不对称圆角（指向发送侧的一角收窄），无边框、无内阴影。
           customBubble != null ? customBubble : <div

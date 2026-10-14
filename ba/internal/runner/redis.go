@@ -76,6 +76,7 @@ type ChatInput struct {
 	CompactionRatio        *float64        `json:"compaction_ratio,omitempty"`
 	StartReason            string          `json:"start_reason,omitempty"`
 	AppRuntimeNote         string          `json:"app_runtime_note,omitempty"`
+	ContextAttachments     json.RawMessage `json:"context_attachments,omitempty"`
 	Refs                   json.RawMessage `json:"refs,omitempty"`
 	PluginContext          json.RawMessage `json:"plugin_context,omitempty"`
 	TopicAssetRefs         json.RawMessage `json:"topic_asset_refs,omitempty"`

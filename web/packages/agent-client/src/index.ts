@@ -121,3 +121,5 @@ export type { ToolEvidence } from "./schemas/projection"
 
 export { ToolProvider } from "./tool-provider"
 export type { ToolProviderOptions, ProviderTool, ProviderToolResult } from "./tool-provider"
+
+export type { ContextAttachment } from "./schemas/context-attachments"

@@ -1,3 +1,4 @@
+import { normalizeContextAttachments } from "../../schemas/context-attachments"
 import { normalizeMessageRefs } from "../../schemas/plugin-refs"
 import type {
   ContentBlock,
@@ -200,6 +201,7 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
       if (role === "user") {
         const refs = normalizeMessageRefs(message.refs)
         if (refs.length) turn.refs = refs
+        turn.context_attachments = normalizeContextAttachments(message.context_attachments)
       }
 
       const isNativeToolEntry =

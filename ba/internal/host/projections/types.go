@@ -315,6 +315,7 @@ type TurnProjection struct {
 	Sources               []any              `json:"sources"`
 	ClientRequestID       *string            `json:"client_request_id"`
 	Refs                  []map[string]any   `json:"refs,omitempty"`
+	ContextAttachments    []map[string]any   `json:"context_attachments,omitempty"`
 	TopicAssetRefs        []TopicAssetRef    `json:"topic_asset_refs"`
 	CompactionID          *string            `json:"compaction_id"`
 	SummaryPreview        *string            `json:"summary_preview"`

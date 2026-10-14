@@ -457,12 +457,15 @@ class BladeAgentClient:
         message: str | list[dict[str, Any]],
         *,
         app_context: dict[str, Any] | None = None,
+        context_attachments: list[dict[str, Any]] | None = None,
         topic_asset_refs: list[dict[str, str]] | None = None,
         **opts: Any,
     ) -> AsyncIterator[Event]:
         payload: dict[str, Any] = {"session_id": session_id, "message": message}
         if app_context is not None:
             payload["app_context"] = app_context
+        if context_attachments is not None:
+            payload["context_attachments"] = context_attachments
         if topic_asset_refs is not None:
             payload["topic_asset_refs"] = topic_asset_refs
         payload.update(opts)
@@ -489,6 +492,8 @@ class BladeAgentClient:
             payload["compaction_ratio"] = opts.compaction_ratio
         if opts.model is not None:
             payload["model"] = opts.model
+        if opts.context_attachments is not None:
+            payload["context_attachments"] = opts.context_attachments
         if opts.topic_asset_refs is not None:
             payload["topic_asset_refs"] = opts.topic_asset_refs
         if opts.app_context is not None:

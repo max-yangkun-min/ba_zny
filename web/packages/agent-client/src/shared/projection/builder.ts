@@ -1,3 +1,4 @@
+import { normalizeContextAttachments } from "../../schemas/context-attachments"
 import { normalizeMessageRefs } from "../../schemas/plugin-refs"
 import { normalizeTopicAssetRefs } from "../../schemas/topic-assets"
 import type { MemoryRef, RunTiming, TurnProjection } from "../../schemas/projection"
@@ -704,6 +705,7 @@ export class ClientProjectionBuilder {
       status: "completed",
       blocks: [{ type: "text", content: displayContent }],
       ...(refs.length ? { refs } : {}),
+      context_attachments: normalizeContextAttachments(payload.context_attachments),
       topic_asset_refs: normalizeTopicAssetRefs(payload.topic_asset_refs),
       tool_calls: [],
       model: null,

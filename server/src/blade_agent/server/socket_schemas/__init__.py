@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 
@@ -37,7 +38,48 @@ class TopicAssetRef(BaseModel):
     path: str = Field(min_length=1, max_length=2048)
 
 
-class ChatSend(BaseModel):
+class ContextAttachmentFile(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1, max_length=512)
+    session_id: str | None = Field(None, min_length=1, max_length=128)
+    path: str | None = Field(None, min_length=1, max_length=2048)
+
+    @model_validator(mode="after")
+    def file_path(self) -> "ContextAttachmentFile":
+        if (self.session_id is None) != (self.path is None):
+            raise ValueError("资料文件需要同时提供会话和路径")
+        if self.path is None:
+            return self
+        if "\\" in self.path or ":" in self.path or any(part in ("", ".", "..") for part in self.path.removeprefix("/").split("/")):
+            raise ValueError("资料文件必须使用有效的会话文件路径")
+        return self
+
+
+class ContextAttachment(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(min_length=1, max_length=128)
+    label: str = Field(min_length=1, max_length=512)
+    content: str = Field(min_length=1, max_length=64000)
+    data: dict[str, Any] | None = None
+    files: list[ContextAttachmentFile] = Field(default_factory=list, max_length=20)
+
+
+class MessageContext(BaseModel):
+    context_attachments: list[ContextAttachment] = Field(default_factory=list, max_length=20)
+
+    @model_validator(mode="after")
+    def attachment_budget(self) -> "MessageContext":
+        attachments = self.context_attachments
+        if not attachments:
+            return self
+        if len({item.id for item in attachments}) != len(attachments):
+            raise ValueError("同一消息的资料 ID 不能重复")
+        if len(json.dumps([item.model_dump(exclude_none=True, exclude_defaults=True) for item in attachments], ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")) > 256 * 1024:
+            raise ValueError("消息附加资料不能超过 256 KiB")
+        return self
+
+
+class ChatSend(MessageContext):
     session_id: str = Field(min_length=1)
     message: Any
     client_request_id: str | None = Field(None, max_length=128)
@@ -62,7 +104,7 @@ class ChatSend(BaseModel):
     queue_when_running: bool = False
 
 
-class PreparedSendOptions(BaseModel):
+class PreparedSendOptions(MessageContext):
     model_config = ConfigDict(extra="forbid")
     mode: Literal["planning", "executing"] | None = None
     model: str | None = None

@@ -81,6 +81,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
     if (messages.some(m => !m.content.trim() && !m.attachments.length)) throw new Error('消息和附件不能同时为空');
     if (messages.reduce((n, m) => n + m.attachments.length, 0) > 10) throw new Error('一次发布最多 10 个附件');
     const bubbles: { content: string; files: Attachment[] }[] = [];
+    const fileReferences: { name: string; session_id: string; path: string }[] = [];
     for (const message of messages) {
       if (message.content.trim()) bubbles.push({ content: message.content, files: [] });
       for (const file of message.attachments) {
@@ -93,13 +94,14 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
           stored = engine.store.saveFile(conversation.owner, basename(file.name).replace(/[\r\n\x00]/g, '_'), file.mime ?? mimeFor(file.name), bytes);
         }
         bubbles.push({ content: '', files: [stored] });
+        if (file.path && current.ba_id) fileReferences.push({ name: stored.name, session_id: current.ba_id, path: file.path });
       }
     }
     guard(signal);
     return () => {
       // The whole batch and its receipt commit together: retries never publish a partial duplicate.
       const messageIds = bubbles.map(bubble => engine.store.insertMessage(conversation.owner, 'assistant', bubble.content, bubble.files, { source: conversation.id }));
-      engine.store.debug(conversation.owner, conversation.id, 'published_message', { messageIds, attachments: bubbles.flatMap(b => b.files.map(f => f.id)) });
+      engine.store.debug(conversation.owner, conversation.id, 'published_message', { messageIds, attachments: bubbles.flatMap(b => b.files.map(f => f.id)), fileReferences });
       engine.store.event(conversation.owner); return { messageId: messageIds[0], messageIds };
     };
   })));

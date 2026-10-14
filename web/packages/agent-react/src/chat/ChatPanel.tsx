@@ -292,6 +292,7 @@ export function ChatPanel({
         thinkingOverride: options?.thinkingOverride,
         reasoningLevel: options?.reasoningLevel,
         refs: options?.refs,
+        contextAttachments: options?.contextAttachments,
         topicAssetRefs: options?.topicAssetRefs,
         queueWhenRunning: options?.queueWhenRunning,
       })

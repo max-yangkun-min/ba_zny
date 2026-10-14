@@ -128,6 +128,7 @@ export interface ChatMessage {
   kind?: string
   /** Memory references injected into this turn's context */
   refs?: import("./plugin-refs").MessageRef[]
+  context_attachments?: import("./context-attachments").ContextAttachment[]
   topic_asset_refs?: import("./topic-assets").TopicAssetRef[]
   memory_refs?: MemoryRefInfo[]
   /** Raw projection blocks for block-level UI rendering. */

@@ -1,4 +1,4 @@
-import type { AgentSession, PreparedSend } from '@blade-hq/agent-client';
+import type { AgentSession, PreparedSend, ContextAttachment } from '@blade-hq/agent-client';
 import { conversationTools } from './tools.js';
 import { BladeRuntime } from './blade.js';
 import { Store, type ConversationRow, type CommandRow } from './store.js';
@@ -94,7 +94,7 @@ export class Engine {
       if (!this.store.conversation(conversation.id)) return;
       task = conversation.task_id ? this.store.task(conversation.owner, conversation.task_id) : undefined;
       if (task?.status === 'stopping' || task?.status === 'stopped') break;
-      const payload = JSON.parse(command.payload) as { content: string; messageId?: string; attachments?: string[]; replyTo?: string; prepared?: PreparedSend };
+      const payload = JSON.parse(command.payload) as { content: string; contextAttachments?: ContextAttachment[]; messageId?: string; attachments?: string[]; replyTo?: string; prepared?: PreparedSend };
       if (!configurationReady) break;
       if (payload.prepared) {
         await this.deliverPrepared(command, session, payload.prepared);
@@ -104,8 +104,18 @@ export class Engine {
       for (const fileId of payload.attachments ?? []) paths.push({ fileId, name: this.store.file(conversation.owner, fileId)!.name, path: await this.blade.upload(conversation, fileId) });
       if (!this.store.conversation(conversation.id)) return;
       const referenced = payload.replyTo ? this.store.message(command.owner, payload.replyTo) : null;
-      const content = `${command.kind === 'result' ? '任务内部回执（无需重复向用户转发）：' : ''}${payload.content}${referenced ? `\n引用的用户时间线消息：\n${referenced.content}` : ''}${paths.length ? `\n用户附件（委派或追加任务时可用 attachments 转交 fileId）：\n${JSON.stringify(paths)}` : ''}`;
-      payload.prepared = session.prepareSend(content, { mode: 'executing' });
+      const content = `${payload.content}${referenced ? `\n引用的用户时间线消息：\n${referenced.content}` : ''}${paths.length ? `\n用户附件（委派或追加任务时可用 attachments 转交 fileId）：\n${JSON.stringify(paths)}` : ''}`;
+      try {
+        payload.prepared = session.prepareSend(content, { mode: 'executing', ...(payload.contextAttachments ? { contextAttachments: payload.contextAttachments } : {}) });
+      } catch (error) {
+        if (command.kind !== 'result') throw error;
+        // No network submission happened: this is a definite validation failure,
+        // not an uncertain delivery. Preserve the full receipt without truncation.
+        const message = `内部回执未发送：${this.safeError(error)}`;
+        this.store.run("UPDATE commands SET status='failed',error=? WHERE id=?", message, command.id);
+        this.store.debug(command.owner, conversation.id, 'error', { message, commandId: command.id });
+        continue;
+      }
       // Commit the immutable SDK request before any network submission.
       this.store.run('UPDATE commands SET payload=? WHERE id=?', JSON.stringify(payload), command.id);
       await this.deliverPrepared(command, session, payload.prepared);
@@ -161,7 +171,7 @@ export class Engine {
         for (const message of state.messages) {
           if (!message.entry_id) continue;
           this.store.debug(conversation.owner, conversation.id, message.role, {
-            content: message.content, status: message.status,
+            content: message.content, status: message.status, contextAttachments: message.context_attachments,
             tools: message.tool_calls?.map(tool => ({ id: tool.id, name: tool.name, arguments: tool.arguments, result: tool.result, status: tool.status })),
           }, message.entry_id);
         }
@@ -200,8 +210,22 @@ export class Engine {
       const generations = this.store.get<{ generation: number; reported_generation: number }>('SELECT generation,reported_generation FROM tasks WHERE id=?', task.id)!;
       if (generations.generation > generations.reported_generation) {
         this.store.run('UPDATE tasks SET reported_generation=generation WHERE id=?', task.id);
+        const statusLabel = status === 'succeeded' ? '已完成' : status === 'failed' ? '未完成' : '已停止';
+        const result = this.blade.finalResult(session, true);
+        const error = status === 'failed' ? state.errorMessage : null;
+        const published = this.store.all<{ id: string; content: string; attachments: string }>('SELECT id,content,attachments FROM messages WHERE owner=? AND source=? ORDER BY sequence', conversation.owner, conversation.id);
+        const publications = published.map(message => ({ messageId: message.id, content: message.content, attachments: JSON.parse(message.attachments) }));
+        const fileRefs = this.store.all<{ data: string }>("SELECT data FROM debug WHERE owner=? AND conversation_id=? AND kind='published_message' ORDER BY id", conversation.owner, conversation.id).flatMap(row => JSON.parse(row.data).fileReferences ?? []);
+        const files = fileRefs.map((file: { name: string; path: string; session_id: string }) => /[\\:]/.test(file.path) || file.path.replace(/^\//, '').split('/').some(part => !part || part === '.' || part === '..') ? { name: file.name } : file);
+        const artifactNames = publications.flatMap(message => message.attachments.map((file: { name: string }) => file.name));
+        for (const name of artifactNames) if (!files.some((file: { name: string }) => file.name === name)) files.push({ name });
         this.store.command(conversation.owner, this.store.main(conversation.owner).id, 'result', {
-          content: JSON.stringify({ taskId: task.id, title: task.title, status, result: this.blade.finalResult(session), notice: status === 'failed' ? '只内部处理，不主动向用户通知失败' : '该任务可能已直接发布消息，请勿重复转发' }),
+          content: `任务${statusLabel}`,
+          contextAttachments: [{
+            id: `${task.id}:${generations.generation}`, label: `${status === 'succeeded' ? '✓ ' : ''}${task.title}`,
+            content: `状态：${statusLabel}\n\n${result || error || '暂无结果摘要'}\n\n已发布消息：${published.length} 条${artifactNames.length ? `\n已发布文件：${artifactNames.join('、')}${files.length > 20 ? '\n其余文件请在用户时间线查看。' : ''}` : ''}`,
+            data: { taskId: task.id, status, error, published: publications, artifacts: files }, files: files.slice(0, 20),
+          }],
         });
       }
     });

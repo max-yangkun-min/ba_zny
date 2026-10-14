@@ -84,3 +84,17 @@ func TestHistoryKeepsMixedSkillAndPluginReferences(t *testing.T) {
 		t.Fatal(turns[0].Refs)
 	}
 }
+
+func TestHistoryApplicationAttachmentSnapshot(t *testing.T) {
+	attachments := []any{map[string]any{"id": "receipt", "label": "报告", "content": "原始结果", "data": map[string]any{"taskId": "internal"}, "files": []any{map[string]any{"name": "报告.html", "session_id": "worker", "path": "报告.html"}}}}
+	turns, err := NewBuilder(BuilderOptions{}).FromHistory([]map[string]any{{"kind": "message", "id": "user1", "message": map[string]any{"role": "user", "content": "任务已完成", "context_attachments": attachments}}})
+	if err != nil || len(turns) != 1 {
+		t.Fatal(turns, err)
+	}
+	raw, _ := json.Marshal(turns[0])
+	var wire map[string]any
+	json.Unmarshal(raw, &wire)
+	if !reflect.DeepEqual(wire["context_attachments"], attachments) {
+		t.Fatalf("snapshot changed: %s", raw)
+	}
+}

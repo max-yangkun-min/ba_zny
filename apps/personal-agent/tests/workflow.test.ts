@@ -349,6 +349,11 @@ test('追加指令接收确认不能复用上一轮完成快照，需等待当�
     assert.equal(s.store.task('alice', task.id)!.status, 'succeeded');
     const receipt = s.store.get<any>("SELECT payload FROM commands WHERE kind='result' ORDER BY rowid DESC LIMIT 1")!;
     assert.match(receipt.payload, /黑色版已完成/);
+    const frozenReceipt = JSON.parse(receipt.payload);
+    assert.equal(frozenReceipt.content, "任务已完成");
+    assert.equal(frozenReceipt.contextAttachments[0].data.status, "succeeded");
+    assert.equal(frozenReceipt.contextAttachments[0].data.taskId, task.id);
+    assert.match(frozenReceipt.contextAttachments[0].content, /黑色版已完成/);
     const count = s.store.get<any>("SELECT count(*) n FROM commands WHERE kind='result'")!.n;
     reconcile();
     assert.equal(s.store.get<any>("SELECT count(*) n FROM commands WHERE kind='result'")!.n, count);
@@ -611,7 +616,8 @@ test('SDK 请求在网络发送前持久化；回执丢失后复用快照，不�
   const s = await setup();
   try {
     const main = s.store.main('alice');
-    const commandId = s.store.command('alice', main.id, 'user', { content: 'hello' });
+    const attachments = [{ id: 'receipt', label: '报告', content: '当时的完整结果', data: { status: 'succeeded' } }];
+    const commandId = s.store.command('alice', main.id, 'result', { content: '任务已完成', contextAttachments: attachments });
     let prepareCount = 0; let sent = 0; const requests: any[] = [];
     const session = {
       getState: () => ({ queue: { paused: false, items: [] } }),
@@ -619,6 +625,8 @@ test('SDK 请求在网络发送前持久化；回执丢失后复用快照，不�
       sendPrepared: async (request: any) => {
         const saved = JSON.parse(s.store.get<any>('SELECT payload FROM commands WHERE id=?', commandId)!.payload);
         assert.deepEqual(saved.prepared, request);
+        assert.equal(request.content, '任务已完成');
+        assert.deepEqual(request.options.contextAttachments, attachments);
         assert.equal(request.content.includes('[delivery:'), false);
         requests.push(request); sent++;
         return { status: sent === 1 ? 'unknown' : 'accepted', requestId: request.requestId };
@@ -636,5 +644,41 @@ test('SDK 请求在网络发送前持久化；回执丢失后复用快照，不�
     assert.deepEqual(requests[0], requests[1]);
     assert.equal(s.store.get<any>('SELECT status FROM commands WHERE id=?', commandId)!.status, 'sent');
     restarted.close();
+  } finally { await s.close(); }
+});
+
+test('超限内部回执明确失败并保留完整快照，不无限重试或新增用户消息', async () => {
+  const s = await setup();
+  try {
+    const { AgentSession } = await import('@blade-hq/agent-client');
+    const main = s.store.main('alice');
+    const bodies = [
+      [{ id: 'long', label: '报告', content: '汉'.repeat(64001) }],
+      [{ id: 'large', label: '报告', content: '摘要', data: { result: '汉'.repeat(100000) } }],
+    ];
+    const commands = bodies.map(contextAttachments => s.store.command('alice', main.id, 'result', { content: '任务已完成', contextAttachments }));
+    const snapshots = commands.map(id => s.store.get<any>('SELECT payload FROM commands WHERE id=?', id)!.payload);
+    let prepares = 0; let sends = 0;
+    const session = {
+      getState: () => ({ queue: { paused: false, items: [] } }),
+      prepareSend: (content: string, options: any) => {
+        prepares++;
+        return AgentSession.prototype.prepareSend.call({ sessionId: 'ba-main' } as any, content, options);
+      },
+      sendPrepared: async () => { sends++; return { status: 'accepted' }; },
+    };
+    s.engine.blade.connect = (async () => session) as any;
+    s.engine.blade.ensureConfiguration = async () => true;
+    const messageCount = s.store.messages('alice').length;
+    await (s.engine as any).process(main);
+    await (s.engine as any).process(main);
+    assert.equal(prepares, 2); assert.equal(sends, 0);
+    commands.forEach((id, index) => {
+      const row = s.store.get<any>('SELECT * FROM commands WHERE id=?', id)!;
+      assert.equal(row.status, 'failed'); assert.match(row.error, /内部回执未发送/);
+      assert.equal(row.payload, snapshots[index]);
+    });
+    assert.equal(s.store.messages('alice').length, messageCount);
+    assert.equal(s.store.all("SELECT * FROM debug WHERE conversation_id=? AND kind='error'", main.id).length, 2);
   } finally { await s.close(); }
 });

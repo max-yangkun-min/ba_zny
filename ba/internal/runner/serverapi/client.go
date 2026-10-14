@@ -122,6 +122,7 @@ type RunSpec struct {
 	BgHostRoot             string              `json:"bg_host_root"`
 	BgContainerRoot        string              `json:"bg_container_root"`
 	BgWrapperPath          string              `json:"bg_wrapper_path"`
+	ContextAttachments     json.RawMessage     `json:"context_attachments,omitempty"`
 	Refs                   json.RawMessage     `json:"refs,omitempty"`
 	PluginContext          json.RawMessage     `json:"plugin_context,omitempty"`
 	TopicAssetRefs         json.RawMessage     `json:"topic_asset_refs,omitempty"`
@@ -367,7 +368,7 @@ func (c *Client) PrepareRun(ctx context.Context, lookup Lookup) (PreparedRun, er
 		if input == nil {
 			input = map[string]json.RawMessage{}
 		}
-		for name, field := range map[string]json.RawMessage{"refs": value.Spec.Refs, "plugin_context": value.Spec.PluginContext, "topic_asset_refs": value.Spec.TopicAssetRefs, "topic_asset_note": value.Spec.TopicAssetNote} {
+		for name, field := range map[string]json.RawMessage{"context_attachments": value.Spec.ContextAttachments, "refs": value.Spec.Refs, "plugin_context": value.Spec.PluginContext, "topic_asset_refs": value.Spec.TopicAssetRefs, "topic_asset_note": value.Spec.TopicAssetNote} {
 			if !lookup.Resume && len(field) > 0 {
 				input[name] = field
 			}
@@ -488,7 +489,7 @@ func (c *Client) completeAtoms(ctx context.Context, lookup Lookup, atoms []Atom,
 		lookup.RuntimeType = runtimeType
 		atoms = append(atoms, c.lazyAtom(ctx, lookup))
 	}
-	return append(atoms, entityAtom(lookup.Input))
+	return append(atoms, entityAtom(lookup.Input), attachmentAtom(lookup.Input))
 }
 
 func (c *Client) CommitWorkspaceChange(ctx context.Context, lookup Lookup, recordID string) error {

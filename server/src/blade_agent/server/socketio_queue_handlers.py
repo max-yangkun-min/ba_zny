@@ -146,7 +146,7 @@ def register_queue_handlers(
                 payload.session_id,
                 payload.message,
                 client_request_id=payload.client_request_id,
-                prepared_options=payload.prepared_options.model_dump(exclude_none=True) if payload.prepared_options is not None else None,
+                prepared_options=payload.prepared_options.model_dump(exclude_none=True, exclude_unset=True) if payload.prepared_options is not None else None,
             )
 
         response = await _run_command(

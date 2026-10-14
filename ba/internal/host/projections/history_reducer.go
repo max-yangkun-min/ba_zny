@@ -380,6 +380,13 @@ func (r *HistoryReducer) Append(entries, annotations []map[string]any) error {
 					}
 				}
 			}
+			if attachments, ok := message["context_attachments"].([]any); ok {
+				for _, item := range attachments {
+					if attachment, ok := item.(map[string]any); ok {
+						turn.ContextAttachments = append(turn.ContextAttachments, attachment)
+					}
+				}
+			}
 			turn.TopicAssetRefs = topicAssetRefs(message["topic_asset_refs"])
 			if message["_start_reason"] == "background-completion" {
 				turn.Blocks = append(turn.Blocks, ContentBlock{Type: ContentSystemNotification, Content: map[string]any{"notification_type": "bg:wakeup"}})

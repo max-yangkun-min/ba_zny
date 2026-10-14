@@ -1,3 +1,4 @@
+import { snapshotContextAttachments, type ContextAttachment } from "../schemas/context-attachments"
 import { completedBackgroundTask, type BackgroundTaskEvent } from "./background"
 import { LogCursor } from "./log-cursor"
 import type { TopicAssetRef } from "../schemas/topic-assets"
@@ -121,6 +122,7 @@ export interface AttachAppOptions {
 }
 
 export interface SendOptions {
+  contextAttachments?: ContextAttachment[]
   /** planning / executing 模式。 */
   mode?: string
   /** AskUserQuestion 的作答（tool_call_id + 选项）。 */
@@ -148,7 +150,7 @@ export interface SendOptions {
   queueWhenRunning?: boolean
 }
 
-/** Durable plain-text input. Persist this JSON value before calling sendPrepared. */
+/** Durable text input with message-scoped application data. Persist this JSON value before calling sendPrepared. */
 export interface PreparedSend {
   sessionId: string
   requestId: string
@@ -157,6 +159,7 @@ export interface PreparedSend {
 }
 
 export interface PreparedSendOptions {
+  contextAttachments?: ContextAttachment[]
   mode?: "planning" | "executing"
   model?: string
   thinkingOverride?: boolean
@@ -366,6 +369,8 @@ export class AgentSession {
   private bufferedCommandDeliveries: PendingCommandDelivery[] | null = null
   private pendingReplayMessage: MessageContent | null = null
   private pendingReplayMode: string | undefined
+  private pendingReplayRequestId: string | undefined
+  private pendingReplayAttachments: ContextAttachment[] | undefined
   private pendingReplayRefs: import("../schemas/plugin-refs").MessageRef[] | undefined
   private pendingReplayTopicAssetRefs: TopicAssetRef[] | undefined
   private recentChatEndAt = 0
@@ -735,10 +740,12 @@ export class AgentSession {
   /** Prepare a durable text input without sending any network request. */
   prepareSend(content: string, options: PreparedSendOptions = {}): PreparedSend {
     if (!content.trim()) throw new Error("消息不能为空")
-    if (Object.keys(options).some(key => !["mode", "model", "thinkingOverride", "reasoningLevel"].includes(key))) {
+    if (Object.keys(options).some(key => !["mode", "model", "thinkingOverride", "reasoningLevel", "contextAttachments"].includes(key))) {
       throw new Error("可靠文本发送不支持这些参数，请使用 send()")
     }
-    return { sessionId: this.sessionId, requestId: createClientRequestId(), content, options: JSON.parse(JSON.stringify(options)) }
+    const snapshot = JSON.parse(JSON.stringify(options)) as PreparedSendOptions
+    if (snapshot.contextAttachments) snapshot.contextAttachments = snapshotContextAttachments(snapshot.contextAttachments)
+    return { sessionId: this.sessionId, requestId: createClientRequestId(), content, options: snapshot }
   }
 
   /** Durably enqueue an ordinary text input. Retries must reuse the saved request. */
@@ -751,6 +758,7 @@ export class AgentSession {
         prepared_options: {
           mode: request.options.mode, model: request.options.model,
           thinking_override: request.options.thinkingOverride, reasoning_level: request.options.reasoningLevel,
+          ...(request.options.contextAttachments ? { context_attachments: request.options.contextAttachments } : {}),
         },
       }, QUEUE_ACK_TIMEOUT_MS)
       const result = parseQueueAck(response, this.sessionId)
@@ -967,6 +975,7 @@ export class AgentSession {
   }
 
   private async sendUnlocked(content: MessageContent, options: SendOptions): Promise<boolean> {
+    const contextAttachments = options.contextAttachments ? snapshotContextAttachments(options.contextAttachments) : undefined
     await this.ensureIdleBeforeSend()
     if (
       (this.state.isStreaming && options.queueWhenRunning !== true) ||
@@ -1010,7 +1019,7 @@ export class AgentSession {
     let optimisticAskAnswer: AskUserAnswerData | undefined
     let previousAskAnswer: AskUserAnswerData | undefined
     this.update((state) => {
-      const next = addUserMessage(state, content, clientRequestId, options.topicAssetRefs, options.refs)
+      const next = addUserMessage(state, content, clientRequestId, options.topicAssetRefs, options.refs, contextAttachments)
       optimisticTurnId = next.turns.at(-1)?.turn_id ?? null
       return next
     })
@@ -1028,6 +1037,8 @@ export class AgentSession {
     if (!options.replayDecision) {
       this.pendingReplayMessage = content
       this.pendingReplayMode = options.mode
+      this.pendingReplayRequestId = clientRequestId
+      this.pendingReplayAttachments = contextAttachments
       this.pendingReplayRefs = options.refs
       this.pendingReplayTopicAssetRefs = options.topicAssetRefs
     }
@@ -1044,6 +1055,7 @@ export class AgentSession {
       whatif: options.whatif,
       replay_decision: options.replayDecision,
       app_context: appContext,
+      context_attachments: contextAttachments,
       refs: options.refs,
       topic_asset_refs: options.topicAssetRefs,
       // 运行中提交不必由客户端挑命令：服务端按会话运行状态决定直接执行还是入队。
@@ -1167,6 +1179,8 @@ export class AgentSession {
     }
     this.pendingReplayMessage = null
     this.pendingReplayMode = undefined
+    this.pendingReplayRequestId = undefined
+    this.pendingReplayAttachments = undefined
     this.pendingReplayRefs = undefined
     this.pendingReplayTopicAssetRefs = undefined
     this.update((current) => {
@@ -1824,10 +1838,14 @@ export class AgentSession {
   _handleReplayMismatch(data: { actual_message?: string; expected_message?: string }): void {
     const message = this.pendingReplayMessage ?? data.actual_message ?? ""
     const mode = this.pendingReplayMode
+    const requestId = this.pendingReplayRequestId ?? createClientRequestId()
+    const contextAttachments = this.pendingReplayAttachments
     const refs = this.pendingReplayRefs
     const topicAssetRefs = this.pendingReplayTopicAssetRefs
     this.pendingReplayMessage = null
     this.pendingReplayMode = undefined
+    this.pendingReplayRequestId = undefined
+    this.pendingReplayAttachments = undefined
     this.pendingReplayRefs = undefined
     this.pendingReplayTopicAssetRefs = undefined
     const respond = (decision: "keep_replay" | "continue_replay") => {
@@ -1839,8 +1857,10 @@ export class AgentSession {
             message,
             mode,
             replay_decision: decision,
+            client_request_id: requestId,
             refs,
             topic_asset_refs: topicAssetRefs,
+            context_attachments: contextAttachments,
           },
           30_000,
         )

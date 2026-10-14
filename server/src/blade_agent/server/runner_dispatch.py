@@ -35,6 +35,7 @@ class ChatInput(BaseModel):
     compaction_ratio: float | None = None
     start_reason: str = "user"
     app_runtime_note: str | None = None
+    context_attachments: list[dict[str, Any]] = Field(default_factory=list, max_length=20)
     refs: list[dict[str, str]] = Field(default_factory=list, max_length=20)
     plugin_context: dict[str, Any] | None = None
     topic_asset_refs: list[dict[str, str]] = Field(default_factory=list, max_length=20)
@@ -46,7 +47,7 @@ class ChatInput(BaseModel):
         # Match Go's optional raw-message fields: absent stays absent, while
         # explicitly supplied empty selections and null notes survive.
         data = serializer(self)
-        for name in ("refs", "plugin_context", "topic_asset_refs", "topic_asset_note", "command_id", "mode_override", "whatif"):
+        for name in ("context_attachments", "refs", "plugin_context", "topic_asset_refs", "topic_asset_note", "command_id", "mode_override", "whatif"):
             if name not in self.model_fields_set:
                 data.pop(name, None)
         return data

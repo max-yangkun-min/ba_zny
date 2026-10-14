@@ -668,14 +668,14 @@ async def test_terminal_reconciles_runner_receipt_before_releasing_delivery(serv
 
 
 def test_prepared_request_is_atomic_immutable_and_survives_restart(store):
-    options = {"mode": "executing", "model": "chosen-model", "thinking_override": False}
+    options = {"mode": "executing", "model": "chosen-model", "thinking_override": False, "context_attachments": [{"id": "receipt", "label": "报告", "content": "完整结果"}]}
     snapshot = store.enqueue(SESSION, "hello", client_request_id="prepared-1", prepared_options=options)
     receipt = store.prepared_request(SESSION, "prepared-1")
     assert receipt["status"] == "accepted"
     assert receipt["item_id"] == snapshot.items[0].id
     restarted = SessionMessageQueueStore(store._db_path)
     assert restarted.enqueue(SESSION, "hello", client_request_id="prepared-1", prepared_options=options).revision == snapshot.revision
-    for text, changed in [("different", options), ("hello", {"model": "different"}), ("hello", None)]:
+    for text, changed in [("different", options), ("hello", {**options, "context_attachments": [{"id": "receipt", "label": "报告", "content": "改写"}]}), ("hello", {"model": "different"}), ("hello", None)]:
         with pytest.raises(QueueConflict):
             restarted.enqueue(SESSION, text, client_request_id="prepared-1", prepared_options=changed)
     assert restarted.prepared_request("other-session", "prepared-1")["status"] == "not_found"
@@ -700,7 +700,7 @@ async def test_prepared_dispatch_preserves_parameters_and_does_not_block_loop(se
         return original(*args, **kwargs)
 
     store.enqueue = blocked
-    task = asyncio.create_task(service.enqueue(SESSION, "hello", client_request_id="prepared-1", prepared_options={"mode": "executing", "model": "selected"}, dispatch=False))
+    task = asyncio.create_task(service.enqueue(SESSION, "hello", client_request_id="prepared-1", prepared_options={"mode": "executing", "model": "selected", "context_attachments": [{"id": "r", "label": "报告", "content": "结果"}]}, dispatch=False))
     try:
         assert await asyncio.to_thread(entered.wait, 1)
         # The database thread is held; an unrelated coroutine still runs.
@@ -714,6 +714,7 @@ async def test_prepared_dispatch_preserves_parameters_and_does_not_block_loop(se
     assert starter.calls[0][1]["model"] == "selected"
     assert starter.calls[0][1]["mode"] == "executing"
     assert starter.calls[0][1]["client_request_id"] == "prepared-1"
+    assert starter.calls[0][1]["context_attachments"][0]["content"] == "结果"
 
 
 def test_prepared_concurrent_retries_create_one_item(store):
@@ -726,3 +727,14 @@ def test_prepared_concurrent_retries_create_one_item(store):
         receipts = list(pool.map(submit, range(8)))
     assert len({snapshot.items[0].id for snapshot in receipts}) == 1
     assert len(store.snapshot(SESSION).items) == 1
+
+
+@pytest.mark.asyncio
+async def test_prepared_attachments_cannot_be_lost_through_supplement(service, store):
+    service.set_run_active_resolver(lambda _: True)
+    snapshot = await service.enqueue(SESSION, "任务已完成", client_request_id="receipt",
+        prepared_options={"context_attachments": [{"id": "r", "label": "报告", "content": "结果"}]}, dispatch=False)
+    item = snapshot.items[0]
+    with pytest.raises(QueueConflict, match="资料"):
+        await service.deliver(SESSION, item.id, expected_version=item.version)
+    assert store.item(SESSION, item.id).status == "pending"

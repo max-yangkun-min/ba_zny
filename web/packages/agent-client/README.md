@@ -840,3 +840,23 @@ const delivery = await session.getDelivery(request.requestId)
 匿名客户端不能读取 owner-only `configuration`，详情不返回 `env`。持链接者可以在共享沙盒执行代码，因此显式提供的环境变量会对该会话参与者可见；不要用它保存创建者的私人凭据。第一版不支持匿名 `app-dev`（软件工厂），也不提供同源 HTML 应用展示；文件可以下载查看。
 
 匿名子客户端保留 `commandTransport`，并为匿名命令额外提供第四个可选参数 `{ anonymousSessionId }`。中间件应使用本次调用的 `send()` 保持匿名凭证，或按该范围使用专属通道；不能把命令转发到另一个账号连接。普通命令仍提供原来的三个参数。
+
+### 消息附加资料
+
+应用可通过 `SendOptions.contextAttachments` 或 `PreparedSendOptions.contextAttachments` 提供消息级资料。`ContextAttachment` 的 `id`、`label`、可读纯文本 `content` 与可选 `data`、`files` 都绑定到该条消息，完整资料通过 Context 提供给模型，正文保持原文。资料不是系统指令。
+
+```ts
+const request = session.prepareSend('任务已完成', {
+  mode: 'executing',
+  contextAttachments: [{
+    id: 'receipt-1', label: '市场周报', content: '状态：已完成\n已验证交付。',
+    data: { status: 'succeeded' },
+    files: [{ name: '周报.html', session_id: workerSessionId, path: '周报.html' }],
+  }],
+})
+// 在网络提交前持久化完整 request，重试时复用同一快照和 requestId。
+await persist(request)
+await session.sendPrepared(request)
+```
+
+每条消息最多 20 份资料，ID 不重复，每份正文最多 64000 个 Unicode 字符，整个资料 JSON 最多 256 KiB，超限拒绝。文件沿用指定会话的鉴权与路径解析，不接受外部 URL；仅有 `name` 的文件显示不可用。带资料的可靠消息作为独立一轮排队，不能走只传正文的「立即补充」。原生智能体目前不支持此通道。

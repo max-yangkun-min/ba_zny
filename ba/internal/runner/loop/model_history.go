@@ -194,6 +194,7 @@ func entriesToMessages(entries []sessions.Entry, includeNonRoot bool, deprecated
 			delete(message, "_evidence")
 			delete(message, "topic_asset_refs")
 			delete(message, "refs")
+			delete(message, "context_attachments")
 			if runtime, ok := message["_runtime_content"]; ok {
 				delete(message, "_runtime_content")
 				if runtime != nil {

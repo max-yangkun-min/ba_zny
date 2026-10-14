@@ -13,7 +13,24 @@ export type AsrAudioPayload =
   | { pcm: ArrayBuffer | Uint8Array; request_id?: string }
 
 export namespace ChatSendPayloadSchema {
-  export type SessionId = string
+  /**
+   * @maxItems 20
+   */
+  export type ContextAttachments = []|[ContextAttachment]|[ContextAttachment, ContextAttachment]|[ContextAttachment, ContextAttachment, ContextAttachment]|[ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment]|[ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment]|[ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment]|[ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment]|[ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment]|[ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment]|[ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment]|[ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment]|[ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment]|[ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment]|[ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment]|[ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment]|[ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment]|[ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment]|[ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment]|[ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment]|[ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment]
+  export type Id = string
+  export type Label = string
+  export type Content = string
+  export type Data = ({
+  [k: string]: unknown
+  } | null)
+  /**
+   * @maxItems 20
+   */
+  export type Files = []|[ContextAttachmentFile]|[ContextAttachmentFile, ContextAttachmentFile]|[ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile]|[ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile]|[ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile]|[ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile]|[ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile]|[ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile]|[ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile]|[ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile]|[ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile]|[ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile]|[ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile]|[ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile]|[ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile]|[ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile]|[ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile]|[ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile]|[ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile]|[ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile]
+  export type Name = string
+  export type SessionId = (string | null)
+  export type Path = (string | null)
+  export type SessionId1 = string
   export type ClientRequestId = (string | null)
   export type Mode = (("planning" | "executing") | null)
   export type AskuserAnswer = ({
@@ -45,21 +62,22 @@ export namespace ChatSendPayloadSchema {
   export type Provider = "plugin"
   export type Plugin = string
   export type Server = string
-  export type Id = string
-  export type Label = string
-  export type Provider1 = "skill"
   export type Id1 = string
   export type Label1 = string
+  export type Provider1 = "skill"
+  export type Id2 = string
+  export type Label2 = string
   /**
    * @maxItems 20
    */
   export type TopicAssetRefs = []|[TopicAssetRef]|[TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]
   export type TopicId = string
-  export type Path = string
+  export type Path1 = string
   export type QueueWhenRunning = boolean
 
   export interface ChatSendPayload {
-  session_id: SessionId
+  context_attachments?: ContextAttachments
+  session_id: SessionId1
   message: Message
   client_request_id?: ClientRequestId
   mode?: Mode
@@ -80,6 +98,18 @@ export namespace ChatSendPayloadSchema {
   queue_when_running?: QueueWhenRunning
   [k: string]: unknown
   }
+  export interface ContextAttachment {
+  id: Id
+  label: Label
+  content: Content
+  data?: Data
+  files?: Files
+  }
+  export interface ContextAttachmentFile {
+  name: Name
+  session_id?: SessionId
+  path?: Path
+  }
   export interface Message {
   [k: string]: unknown
   }
@@ -93,19 +123,19 @@ export namespace ChatSendPayloadSchema {
   provider: Provider
   plugin: Plugin
   server: Server
-  id: Id
-  label: Label
-  [k: string]: unknown
-  }
-  export interface SkillRef {
-  provider: Provider1
   id: Id1
   label: Label1
   [k: string]: unknown
   }
+  export interface SkillRef {
+  provider: Provider1
+  id: Id2
+  label: Label2
+  [k: string]: unknown
+  }
   export interface TopicAssetRef {
   topic_id: TopicId
-  path: Path
+  path: Path1
   [k: string]: unknown
   }
 }
@@ -127,6 +157,23 @@ export namespace ChatAppendPayloadSchema {
   export type SessionId = string
   export type Message = string
   export type ClientRequestId = (string | null)
+  /**
+   * @maxItems 20
+   */
+  export type ContextAttachments = []|[ContextAttachment]|[ContextAttachment, ContextAttachment]|[ContextAttachment, ContextAttachment, ContextAttachment]|[ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment]|[ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment]|[ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment]|[ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment]|[ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment]|[ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment]|[ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment]|[ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment]|[ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment]|[ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment]|[ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment]|[ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment]|[ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment]|[ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment]|[ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment]|[ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment]|[ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment, ContextAttachment]
+  export type Id = string
+  export type Label = string
+  export type Content = string
+  export type Data = ({
+  [k: string]: unknown
+  } | null)
+  /**
+   * @maxItems 20
+   */
+  export type Files = []|[ContextAttachmentFile]|[ContextAttachmentFile, ContextAttachmentFile]|[ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile]|[ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile]|[ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile]|[ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile]|[ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile]|[ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile]|[ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile]|[ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile]|[ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile]|[ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile]|[ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile]|[ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile]|[ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile]|[ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile]|[ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile]|[ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile]|[ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile]|[ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile, ContextAttachmentFile]
+  export type Name = string
+  export type SessionId1 = (string | null)
+  export type Path = (string | null)
   export type Mode = (("planning" | "executing") | null)
   export type Model = (string | null)
   export type ThinkingOverride = (boolean | null)
@@ -140,10 +187,23 @@ export namespace ChatAppendPayloadSchema {
   [k: string]: unknown
   }
   export interface PreparedSendOptions {
+  context_attachments?: ContextAttachments
   mode?: Mode
   model?: Model
   thinking_override?: ThinkingOverride
   reasoning_level?: ReasoningLevel
+  }
+  export interface ContextAttachment {
+  id: Id
+  label: Label
+  content: Content
+  data?: Data
+  files?: Files
+  }
+  export interface ContextAttachmentFile {
+  name: Name
+  session_id?: SessionId1
+  path?: Path
   }
 }
 export type ChatAppendPayload = ChatAppendPayloadSchema.ChatAppendPayload

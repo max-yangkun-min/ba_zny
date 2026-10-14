@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 116 个公开声明。
+共 117 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -331,6 +331,7 @@ client_request_id: string | undefined
 compaction: CompactionInfo | undefined
 content: MessageContent
 context: ContextProjectionData | undefined
+context_attachments: ContextAttachment[] | undefined
 duration_ms: number | undefined
 entry_id: string | undefined
 kind: string | undefined
@@ -371,6 +372,16 @@ export type ConnectionStatus = "connecting" | "connected" | "reconnecting" | "di
 
 ```ts
 contentPreview: (content: MessageContent, maxLen?: number) => string
+```
+
+## `ContextAttachment` (interface)
+
+```ts
+content: string
+data: Record<string, unknown> | null | undefined
+files: { name: string; session_id?: string; path?: string; }[] | undefined
+id: string
+label: string
 ```
 
 ## `CreateChatGroupTask` (interface)
@@ -651,6 +662,7 @@ sessionId: string
 ## `PreparedSendOptions` (interface)
 
 ```ts
+contextAttachments: ContextAttachment[] | undefined
 mode: "planning" | "executing" | undefined
 model: string | undefined
 reasoningLevel: "max" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | undefined
@@ -782,6 +794,7 @@ SDK_VERSION: string
 
 ```ts
 askUserAnswer: Record<string, unknown> | undefined
+contextAttachments: ContextAttachment[] | undefined
 mode: string | undefined
 model: string | undefined
 queueWhenRunning: boolean | undefined

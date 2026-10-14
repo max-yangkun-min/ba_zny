@@ -126,6 +126,7 @@ func (r *runState) prepareSpec() (bool, error) {
 			return true, err
 		}
 	}
+	frozenInput.ContextAttachments = r.spec.ContextAttachments
 	frozenInput.Refs = r.spec.Refs
 	frozenInput.PluginContext = r.spec.PluginContext
 	frozenInput.TopicAssetRefs = r.spec.TopicAssetRefs

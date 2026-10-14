@@ -39,6 +39,7 @@ export interface ChatSendExtras {
   model?: string
   thinkingOverride?: boolean
   reasoningLevel?: string
+  contextAttachments?: SendOptions["contextAttachments"]
   refs?: SendOptions["refs"]
   topicAssetRefs?: SendOptions["topicAssetRefs"]
   whatif?: SendOptions["whatif"]
@@ -65,6 +66,7 @@ export function sendToSession(
     thinkingOverride: extras.thinkingOverride,
     reasoningLevel: extras.reasoningLevel,
     refs: extras.refs,
+    contextAttachments: extras.contextAttachments,
     topicAssetRefs: extras.topicAssetRefs,
     whatif: extras.whatif,
     replayDecision: extras.replayDecision,

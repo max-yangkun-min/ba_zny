@@ -130,6 +130,7 @@ export interface TurnProjection {
   has_reported_timing?: boolean
   context_window?: number
   refs?: import("./plugin-refs").MessageRef[] | null
+  context_attachments?: import("./context-attachments").ContextAttachment[]
   topic_asset_refs?: import("./topic-assets").TopicAssetRef[] | null
   memory_refs?: MemoryRef[] | null
   parent_fork_tool_call_id?: string | null

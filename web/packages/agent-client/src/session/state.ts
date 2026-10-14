@@ -429,6 +429,7 @@ function projectionToMessage(turn: TurnProjection): ChatMessage | null {
     ...(turn.started_at ? { timestamp: turn.started_at } : {}),
     ...(turn.memory_refs?.length ? { memory_refs: turn.memory_refs } : {}),
     ...(turn.refs?.length ? { refs: turn.refs } : {}),
+    ...(turn.context_attachments?.length ? { context_attachments: turn.context_attachments } : {}),
     ...(turn.topic_asset_refs?.length ? { topic_asset_refs: turn.topic_asset_refs } : {}),
   }
 }
@@ -828,6 +829,7 @@ export function addUserMessage(
   clientRequestId?: string,
   topicAssetRefs?: TopicAssetRef[],
   refs?: import("../schemas/plugin-refs").MessageRef[],
+  contextAttachments?: import("../schemas/context-attachments").ContextAttachment[],
 ): SessionState {
   localTurnCounter += 1
   const turnId = `local-user-${clientRequestId ?? `${Date.now()}-${localTurnCounter}`}`
@@ -840,6 +842,7 @@ export function addUserMessage(
     // 消费方才能拿它当"确认前后不变"的稳定标识使用。
     client_render_id: turnId,
     ...(refs ? { refs } : {}),
+    ...(contextAttachments?.length ? { context_attachments: contextAttachments } : {}),
     ...(topicAssetRefs?.length ? { topic_asset_refs: topicAssetRefs } : {}),
     loop_id: "root",
     role: "user",

@@ -222,9 +222,10 @@ export class BladeRuntime {
     const uploaded = result.results[0]?.path ?? name;
     return uploaded.startsWith('/') || uploaded.startsWith('uploads/') ? uploaded : `uploads/${uploaded}`;
   }
-  finalResult(session: AgentSession) {
+  finalResult(session: AgentSession, full = false) {
     const last = [...session.getState().messages].reverse().find(m => m.role === 'assistant');
-    return last ? getTextContent(last.content).slice(0, 16000) : '';
+    const text = last ? getTextContent(last.content) : '';
+    return full ? text : text.slice(0, 16000);
   }
   dispose() { for (const provider of this.providers.values()) provider.dispose(); this.providers.clear(); for (const client of this.clients.values()) { client.hub.disposeAll(); client.socket().disconnect(); } this.clients.clear(); this.sessions.clear(); this.configured.clear(); }
 }
