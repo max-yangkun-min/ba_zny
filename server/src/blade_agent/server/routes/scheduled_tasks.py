@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import shutil
+import uuid
+
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any
 from zoneinfo import ZoneInfo
 
 from croniter import croniter
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
+
+from blade_agent.host import Engine
+from blade_agent.server.scheduled_task_binding import capture_binding, context_root
 
 from blade_agent.server import deps
 from blade_agent.server.scheduled_tasks import (
@@ -27,20 +33,28 @@ MAX_CALENDAR_DAYS = 92
 MAX_OCCURRENCES_PER_TASK = 500
 
 
-class ScheduledTaskPublic(BaseModel):
+class ScheduledTaskSummary(BaseModel):
     id: str
     title: str
-    prompt: str
     cron: str
     timezone: str
     enabled: bool
     expires_at: datetime | None
-    skip_confirmations: bool
-    model: str | None
+    deleted: bool
+    state: str
+    task_url: str
+    last_run_status: str | None
     next_run_at: datetime | None
     last_run_at: datetime | None
     created_at: datetime
     updated_at: datetime
+
+
+class ScheduledTaskPublic(ScheduledTaskSummary):
+    prompt: str
+    script: str | None
+    description: str
+    workdir: str
 
 
 class ScheduledTaskRunPublic(BaseModel):
@@ -51,34 +65,50 @@ class ScheduledTaskRunPublic(BaseModel):
     error: str | None
     triggered_at: datetime
     finished_at: datetime | None
+    script_output: str | None
+    exit_code: int | None
+    script_error: str | None
+    awakened: bool
 
 
 class ScheduledTaskCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     title: str = Field(..., min_length=1, max_length=200)
+    description: str = ""
+    script: str = Field(..., min_length=1)
     prompt: str = Field(..., min_length=1)
     cron: str = Field(..., min_length=1, max_length=100)
     timezone: str = Field(DEFAULT_TIMEZONE, min_length=1, max_length=100)
-    enabled: bool = True
-    expires_at: datetime | None = None
-    skip_confirmations: bool = False
-    model: str | None = Field(None, max_length=200)
+    workdir: str | None = None
+    source_session_id: str = Field(..., min_length=1)
 
 
 class ScheduledTaskUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     title: Annotated[str, Field(default=None, min_length=1, max_length=200)]
+    description: Annotated[str, Field(default=None)]
+    script: Annotated[str, Field(default=None, min_length=1)]
     prompt: Annotated[str, Field(default=None, min_length=1)]
     cron: Annotated[str, Field(default=None, min_length=1, max_length=100)]
     timezone: Annotated[str, Field(default=None, min_length=1, max_length=100)]
+    workdir: Annotated[str, Field(default=None, min_length=1)]
     enabled: Annotated[bool, Field(default=None)]
-    expires_at: datetime | None = None
-    skip_confirmations: Annotated[bool, Field(default=None)]
-    model: str | None = Field(None, max_length=200)
 
 
 class ScheduledTaskCalendarItem(BaseModel):
     task_id: str
     title: str
     occurrences: list[datetime]
+
+
+def _task_state(task: ScheduledTask) -> str:
+    if task.deleted:
+        return "deleted"
+    if task.script is None:
+        return "legacy"
+    if task.expires_at is not None and task.expires_at <= datetime.now(timezone.utc):
+        return "expired"
+    return "active" if task.enabled else "paused"
 
 
 def _to_public(task: ScheduledTask) -> ScheduledTaskPublic:
@@ -90,16 +120,16 @@ def _to_public(task: ScheduledTask) -> ScheduledTaskPublic:
         timezone=task.timezone,
         enabled=task.enabled,
         expires_at=task.expires_at,
-        skip_confirmations=task.skip_confirmations,
-        model=task.model,
-        next_run_at=task.next_run_at,
+        script=task.script, description=task.description, workdir=task.workdir,
+        deleted=task.deleted, state=_task_state(task), task_url=f"/tasks/scheduled/{task.id}", last_run_status=task.last_run_status,
+        next_run_at=task.next_run_at if _task_state(task) == "active" else None,
         last_run_at=task.last_run_at,
         created_at=task.created_at,
         updated_at=task.updated_at,
     )
 
 
-def _run_to_public(run: ScheduledTaskRun) -> ScheduledTaskRunPublic:
+def _run_to_public(run: ScheduledTaskRun, *, include_output: bool = True) -> ScheduledTaskRunPublic:
     return ScheduledTaskRunPublic(
         id=run.id,
         task_id=run.task_id,
@@ -108,6 +138,8 @@ def _run_to_public(run: ScheduledTaskRun) -> ScheduledTaskRunPublic:
         error=run.error,
         triggered_at=run.triggered_at,
         finished_at=run.finished_at,
+        script_output=run.script_output if include_output else None, exit_code=run.exit_code,
+        script_error=run.script_error, awakened=run.awakened,
     )
 
 
@@ -148,7 +180,7 @@ def _calendar_occurrences(
     start: datetime,
     end: datetime,
 ) -> list[datetime]:
-    if not task.enabled:
+    if not task.enabled or task.deleted or task.script is None:
         return []
     validate_cron(task.cron)
     timezone_name = validate_timezone(task.timezone)
@@ -178,7 +210,7 @@ def _calendar_occurrences(
             )
 
 
-@router.get("", response_model=list[ScheduledTaskPublic])
+@router.get("", response_model=list[ScheduledTaskSummary])
 def list_scheduled_tasks(
     user_id: str = Depends(deps.get_current_user_id),
     store: ScheduledTaskStore = Depends(deps.get_scheduled_task_store),
@@ -195,21 +227,22 @@ def create_scheduled_task(
     body: ScheduledTaskCreateRequest,
     user_id: str = Depends(deps.get_current_user_id),
     store: ScheduledTaskStore = Depends(deps.get_scheduled_task_store),
+    engine: Engine = Depends(deps.get_engine),
 ) -> ScheduledTaskPublic:
+    task_id = uuid.uuid4().hex
     try:
+        binding, source_workdir = capture_binding(engine, user_id, body.source_session_id, task_id)
         task = store.create(
-            user_id,
-            title=body.title,
-            prompt=body.prompt,
-            cron=body.cron,
-            timezone_name=body.timezone,
-            enabled=body.enabled,
-            expires_at=body.expires_at,
-            skip_confirmations=body.skip_confirmations,
-            model=body.model,
+            user_id, task_id=task_id, title=body.title, script=body.script,
+            description=body.description, prompt=body.prompt, cron=body.cron,
+            timezone_name=body.timezone, workdir=body.workdir or source_workdir, binding=binding,
         )
     except ValueError as exc:
+        shutil.rmtree(context_root(engine, task_id), ignore_errors=True)
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception:
+        shutil.rmtree(context_root(engine, task_id), ignore_errors=True)
+        raise
     return _to_public(task)
 
 
@@ -290,6 +323,20 @@ def start_scheduled_task(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+@router.post("/{task_id}/renew", response_model=ScheduledTaskPublic)
+def renew_scheduled_task(
+    task_id: str,
+    user_id: str = Depends(deps.get_current_user_id),
+    store: ScheduledTaskStore = Depends(deps.get_scheduled_task_store),
+) -> ScheduledTaskPublic:
+    try:
+        return _to_public(store.update(user_id, task_id, renew=True))
+    except ScheduledTaskNotFound as exc:
+        raise _not_found() from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @router.post("/{task_id}/stop", response_model=ScheduledTaskPublic)
 def stop_scheduled_task(
     task_id: str,
@@ -307,8 +354,16 @@ def stop_scheduled_task(
 @router.get("/{task_id}/runs", response_model=list[ScheduledTaskRunPublic])
 def list_scheduled_task_runs(
     task_id: str,
+    limit: int = Query(default=10, ge=1, le=10),
+    offset: int = Query(default=0, ge=0),
+    run_id: str | None = Query(default=None),
     user_id: str = Depends(deps.get_current_user_id),
     store: ScheduledTaskStore = Depends(deps.get_scheduled_task_store),
 ) -> list[ScheduledTaskRunPublic]:
     _task_or_404(store, user_id, task_id)
-    return [_run_to_public(item) for item in store.list_runs(user_id, task_id)]
+    if run_id is not None:
+        run = store.get_run(user_id, run_id)
+        if run is None or run.task_id != task_id:
+            raise _not_found()
+        return [_run_to_public(run)]
+    return [_run_to_public(item, include_output=False) for item in store.list_runs(user_id, task_id, limit=limit, offset=offset)]

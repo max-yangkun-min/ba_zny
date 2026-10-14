@@ -109,7 +109,7 @@ async def test_interrupted_owner_cannot_late_settle_or_run_business_callback(bus
 async def test_scheduler_explicit_owner_atomic_outcomes(business_db, tmp_path, outcome):
     path, engine = business_db
     store = ScheduledTaskStore(path)
-    task = store.create("u", title="Report", prompt="Make report", cron="* * * * *", skip_confirmations=True)
+    task = store.create("u", title="Report", prompt="Make report", cron="*/30 * * * *", script="exit 1")
     run = store.create_run(task.id, "u", session_id="s")
     submitted = []
 

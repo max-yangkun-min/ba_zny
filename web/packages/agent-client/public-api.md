@@ -890,6 +890,7 @@ preview_url: string | null | undefined
 replay_state: ReplayState | null | undefined
 runtime_type: string | null | undefined
 sandbox_version: string | null | undefined
+scheduled_task_id: string | undefined
 shared: boolean | undefined
 solution: Solution | null | undefined
 solution_id: string | null | undefined
@@ -915,6 +916,7 @@ SessionInfo = type({
   "is_persistent?": "boolean",
   "initiator?": "'ui' | 'sdk' | 'unknown' | null",
   "is_headless?": "boolean",
+  "scheduled_task_id?": "string",
   "viewer_role?": "'owner' | 'viewer'",
   "model?": "string | null",
   "enable_thinking?": "boolean | null",

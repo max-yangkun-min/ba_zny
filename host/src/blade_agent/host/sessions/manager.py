@@ -1006,6 +1006,7 @@ class SessionManager:
         ba_version: str | None = None,
         sandbox_version: str | None = None,
         chat_group_id: str | None = None,
+        scheduled_task: dict[str, Any] | None = None,
     ) -> tuple[SessionInfo, JsonlHistoryStore]:
         # SessionIndex needs the two top-level directories to exist when it
         # computes the legacy flag. Runtime state, however, depends on the
@@ -1037,6 +1038,7 @@ class SessionManager:
             ba_version=ba_version,
             sandbox_version=sandbox_version,
             chat_group_id=chat_group_id,
+            scheduled_task=scheduled_task,
         )
         self.heal_session_layout(session_id)
         if materialize_workspace:

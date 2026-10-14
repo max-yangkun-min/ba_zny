@@ -24,10 +24,10 @@ type APIResponse struct {
 }
 
 var apiPaths = map[string][]string{
-	"GET":    {"/api/memories", "/api/memories/{id}", "/api/sessions", "/api/sessions/{id}/history", "/api/sessions/{id}/ls", "/api/agent-board/sessions/{id}/task-container", "/api/agent-board/projects/{id}", "/api/agent-board/projects/{id}/members", "/api/agent-board/projects/{id}/board-tasks", "/api/agent-board/projects/{id}/board-tasks/{task}", "/api/room-agent/messages", "/api/room-agent/files", "/api/topic-agent/files", "/api/sessions/{id}/ports", "/api/sessions/{id}/background-tasks", "/api/sessions/{id}/background-tasks/{task}"},
-	"POST":   {"/api/memories", "/api/agent-board/projects/{id}/board-tasks", "/api/agent-board/projects/{id}/board-tasks/{task}/stop", "/api/agent-board/projects/from-session", "/api/room-agent/say", "/api/room-agent/stage", "/api/sessions/{id}/ports/acquire", "/api/sessions/{id}/background-tasks/{task}/stop", "/api/sessions/{id}/preview-url"},
-	"PATCH":  {"/api/agent-board/projects/{id}/board-tasks/{task}"},
-	"DELETE": {"/api/sessions/{id}/ports/{port}"},
+	"GET":    {"/api/scheduled-tasks", "/api/scheduled-tasks/{id}", "/api/scheduled-tasks/{id}/runs", "/api/memories", "/api/memories/{id}", "/api/sessions", "/api/sessions/{id}/history", "/api/sessions/{id}/ls", "/api/agent-board/sessions/{id}/task-container", "/api/agent-board/projects/{id}", "/api/agent-board/projects/{id}/members", "/api/agent-board/projects/{id}/board-tasks", "/api/agent-board/projects/{id}/board-tasks/{task}", "/api/room-agent/messages", "/api/room-agent/files", "/api/topic-agent/files", "/api/sessions/{id}/ports", "/api/sessions/{id}/background-tasks", "/api/sessions/{id}/background-tasks/{task}"},
+	"POST":   {"/api/scheduled-tasks", "/api/scheduled-tasks/{id}/stop", "/api/scheduled-tasks/{id}/start", "/api/scheduled-tasks/{id}/renew", "/api/memories", "/api/agent-board/projects/{id}/board-tasks", "/api/agent-board/projects/{id}/board-tasks/{task}/stop", "/api/agent-board/projects/from-session", "/api/room-agent/say", "/api/room-agent/stage", "/api/sessions/{id}/ports/acquire", "/api/sessions/{id}/background-tasks/{task}/stop", "/api/sessions/{id}/preview-url"},
+	"PATCH":  {"/api/scheduled-tasks/{id}", "/api/agent-board/projects/{id}/board-tasks/{task}"},
+	"DELETE": {"/api/scheduled-tasks/{id}", "/api/sessions/{id}/ports/{port}"},
 }
 
 func AllowedAPI(method, path string) bool {

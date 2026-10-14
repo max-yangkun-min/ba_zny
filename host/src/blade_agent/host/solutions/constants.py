@@ -10,6 +10,7 @@ BUILTIN_SOLUTION_IDS = frozenset(
         ELITE_DESIGN_SOLUTION_ID,
         GENERAL_CHAT_SOLUTION_ID,
         "night_build",
+        "scheduled_tasks",
         "skill_editor",
         "smart_bid",
         "solution_generate",

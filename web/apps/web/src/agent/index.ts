@@ -328,6 +328,7 @@ export {
 } from "./schemas/scheduled-task"
 export type {
   ScheduledTask as ScheduledTaskData,
+  ScheduledTaskSummary as ScheduledTaskSummaryData,
   ScheduledTaskCalendarItem as ScheduledTaskCalendarItemData,
   ScheduledTaskRun as ScheduledTaskRunData,
 } from "./schemas/scheduled-task"

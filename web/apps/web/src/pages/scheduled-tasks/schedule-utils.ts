@@ -1,19 +1,4 @@
-import type {
-  ScheduledTaskCalendarItemData,
-  ScheduledTaskCreatePayload,
-  ScheduledTaskData,
-  ScheduledTaskUpdatePayload,
-} from "@/agent"
-
-export interface ScheduledTaskFormState {
-  title: string
-  schedule: ScheduleDraft
-  hasExpiration: boolean
-  expiresDate: string
-  prompt: string
-  skipConfirmations: boolean
-  model: string
-}
+import type { ScheduledTaskCalendarItemData } from "@/agent"
 
 export type ScheduleKind = "daily" | "weekly" | "monthly"
 export type ScheduleDraft =
@@ -21,20 +6,6 @@ export type ScheduleDraft =
   | { kind: "custom"; day: string; time: string; rawCron: string }
 
 export const WEEK_DAYS = ["日", "一", "二", "三", "四", "五", "六"]
-export const WEEK_OPTIONS = [
-  { label: "周日", value: "0" },
-  { label: "周一", value: "1" },
-  { label: "周二", value: "2" },
-  { label: "周三", value: "3" },
-  { label: "周四", value: "4" },
-  { label: "周五", value: "5" },
-  { label: "周六", value: "6" },
-]
-export const TIME_OPTIONS = Array.from({ length: 48 }, (_, index) => {
-  const hour = Math.floor(index / 2)
-  const minute = index % 2 === 0 ? "00" : "30"
-  return `${String(hour).padStart(2, "0")}:${minute}`
-})
 export const MONTH_FORMATTER = new Intl.DateTimeFormat("zh-CN", {
   year: "numeric",
   month: "long",
@@ -51,51 +22,6 @@ function dateKey(date: Date): string {
   const month = String(date.getMonth() + 1).padStart(2, "0")
   const day = String(date.getDate()).padStart(2, "0")
   return `${year}-${month}-${day}`
-}
-
-function dateKeyInTimeZone(value: string, timezone: string): string {
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return ""
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: timezone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(date)
-  const getPart = (type: string) => parts.find((part) => part.type === type)?.value ?? ""
-  const year = getPart("year")
-  const month = getPart("month")
-  const day = getPart("day")
-  return year && month && day ? `${year}-${month}-${day}` : ""
-}
-
-function endOfDayInTimeZone(dateValue: string, timezone: string): string {
-  const [year, month, day] = dateValue.split("-").map(Number)
-  if (!year || !month || !day) return `${dateValue}T23:59:59.999Z`
-
-  const target = Date.UTC(year, month - 1, day, 23, 59, 59, 999)
-  const guess = new Date(target)
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: timezone,
-    hourCycle: "h23",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  }).formatToParts(guess)
-  const getPart = (type: string) => Number(parts.find((part) => part.type === type)?.value ?? 0)
-  const rendered = Date.UTC(
-    getPart("year"),
-    getPart("month") - 1,
-    getPart("day"),
-    getPart("hour"),
-    getPart("minute"),
-    getPart("second"),
-    999,
-  )
-  return new Date(guess.getTime() + target - rendered).toISOString()
 }
 
 export function monthStart(date: Date): Date {
@@ -126,16 +52,32 @@ export function buildCalendarCells(month: Date) {
   })
 }
 
-export function formatDateTime(value: string | null): string {
+export function formatDateTime(value: string | null, timezone?: string): string {
   if (!value) return "未安排"
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return "—"
-  return DATE_TIME_FORMATTER.format(date)
+  return timezone
+    ? new Intl.DateTimeFormat("zh-CN", {
+        timeZone: timezone,
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+      }).format(date)
+    : DATE_TIME_FORMATTER.format(date)
 }
 
 export function describeCron(cron: string): string {
   const parsed = parseCron(cron)
-  if (parsed.kind === "custom") return cron
+  if (cron === "*/30 * * * *" || cron === "0,30 * * * *") return "每半小时"
+  if (cron === "0 * * * *") return "每小时"
+  if (parsed.kind === "custom") {
+    const [minute, hour, day, month, weekday] = cron.split(/\s+/)
+    if ([minute, hour, day, month].every((part) => /^\d+$/.test(part)) && weekday === "*") {
+      return `${month}月${day}日 ${hour.padStart(2, "0")}:${minute.padStart(2, "0")}`
+    }
+    return "按约定时间执行"
+  }
   if (parsed.kind === "daily") {
     return `每天 ${parsed.time}`
   }
@@ -178,62 +120,6 @@ function parseCron(cron: string): ScheduleDraft {
     if (day >= 1 && day <= 31) return { kind: "monthly", day: String(day), time }
   }
   return { kind: "custom", day: "1", time: "08:00", rawCron: cron }
-}
-
-function compileCron(schedule: ScheduleDraft): string {
-  if (schedule.kind === "custom") return schedule.rawCron
-  const [hour, minute] = schedule.time.split(":")
-  if (schedule.kind === "daily") return `${Number(minute)} ${Number(hour)} * * *`
-  if (schedule.kind === "weekly") return `${Number(minute)} ${Number(hour)} * * ${schedule.day}`
-  return `${Number(minute)} ${Number(hour)} ${schedule.day} * *`
-}
-
-export function initialForm(task: ScheduledTaskData | null): ScheduledTaskFormState {
-  const schedule = task ? parseCron(task.cron) : ({ kind: "daily", day: "1", time: "08:00" } as const)
-  return {
-    title: task?.title ?? "",
-    schedule,
-    hasExpiration: Boolean(task?.expires_at),
-    expiresDate: task?.expires_at ? dateKeyInTimeZone(task.expires_at, task.timezone) : "",
-    prompt: task?.prompt ?? "",
-    skipConfirmations: task?.skip_confirmations ?? false,
-    model: task?.model ?? "",
-  }
-}
-
-export function toPayload(
-  form: ScheduledTaskFormState,
-  isEditing: false,
-  timezone: string,
-): ScheduledTaskCreatePayload
-export function toPayload(
-  form: ScheduledTaskFormState,
-  isEditing: true,
-  timezone: string,
-  expirationTouched: boolean,
-): ScheduledTaskUpdatePayload
-export function toPayload(
-  form: ScheduledTaskFormState,
-  isEditing: boolean,
-  timezone: string,
-  expirationTouched = true,
-): ScheduledTaskCreatePayload | ScheduledTaskUpdatePayload {
-  const payload: ScheduledTaskCreatePayload | ScheduledTaskUpdatePayload = {
-    title: form.title.trim(),
-    prompt: form.prompt.trim(),
-    cron: compileCron(form.schedule),
-    skip_confirmations: form.skipConfirmations,
-    model: form.model.trim() ? form.model.trim() : null,
-  }
-  if (!isEditing || expirationTouched) {
-    payload.expires_at =
-      form.hasExpiration && form.expiresDate ? endOfDayInTimeZone(form.expiresDate, timezone) : null
-  }
-  if (!isEditing) {
-    payload.timezone = timezone
-    payload.enabled = true
-  }
-  return payload
 }
 
 export function groupOccurrences(items: ScheduledTaskCalendarItemData[]) {

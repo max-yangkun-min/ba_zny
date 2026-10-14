@@ -32,6 +32,7 @@ export function CalendarView({ onCreate }: { onCreate: () => void }) {
   const calendarQuery = useQuery({
     queryKey: ["scheduled-tasks", "calendar", monthRange.from, monthRange.to],
     queryFn: () => scheduledTasksApi.getScheduledTaskCalendar(monthRange),
+    refetchInterval: 10_000,
   })
   const occurrencesByDay = useMemo(
     () => groupOccurrences(calendarQuery.data ?? []),

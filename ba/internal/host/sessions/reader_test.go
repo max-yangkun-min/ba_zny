@@ -21,7 +21,7 @@ func fixture(t *testing.T) *sql.DB {
 	if err != nil {
 		t.Fatal(err)
 	}
-	db.Exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY,intent TEXT NOT NULL,status TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,plan_summary TEXT,user_id TEXT,solution_id TEXT,solution_identity_json TEXT,biz_role_id TEXT,model TEXT,shared INTEGER,replay_state TEXT,is_pinned INTEGER,pinned_at TEXT,is_example INTEGER,memory_enabled INTEGER,is_persistent INTEGER,is_headless INTEGER,session_env TEXT,compaction_ratio REAL,workspace_id TEXT,workspace_path TEXT,disable_tools_json TEXT,ba_version TEXT,sandbox_version TEXT,chat_group_id TEXT,initiator TEXT); CREATE TABLE session_shares(token TEXT PRIMARY KEY,session_id TEXT,created_by TEXT,created_at TEXT,expires_at TEXT,revoked INTEGER); CREATE TABLE session_index_migrations(name TEXT PRIMARY KEY,version INTEGER,applied_at TEXT)`)
+	db.Exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY,intent TEXT NOT NULL,status TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,plan_summary TEXT,user_id TEXT,solution_id TEXT,solution_identity_json TEXT,biz_role_id TEXT,model TEXT,shared INTEGER,replay_state TEXT,is_pinned INTEGER,pinned_at TEXT,is_example INTEGER,memory_enabled INTEGER,is_persistent INTEGER,is_headless INTEGER,session_env TEXT,compaction_ratio REAL,workspace_id TEXT,workspace_path TEXT,disable_tools_json TEXT,ba_version TEXT,sandbox_version TEXT,chat_group_id TEXT,initiator TEXT); CREATE TABLE scheduled_task_sessions(session_id TEXT PRIMARY KEY,task_id TEXT,context_json TEXT); CREATE TABLE session_shares(token TEXT PRIMARY KEY,session_id TEXT,created_by TEXT,created_at TEXT,expires_at TEXT,revoked INTEGER); CREATE TABLE session_index_migrations(name TEXT PRIMARY KEY,version INTEGER,applied_at TEXT)`)
 	db.Exec(`INSERT INTO sessions (id,intent,status,created_at,updated_at,plan_summary,user_id,solution_id,solution_identity_json,biz_role_id,model,shared,replay_state,is_pinned,pinned_at,is_example,memory_enabled,is_persistent,is_headless,session_env,compaction_ratio,workspace_id,workspace_path,disable_tools_json,ba_version,sandbox_version,chat_group_id,initiator) VALUES ('s1','one','completed','2026-01-01T00:00:00Z','2026-01-02T00:00:00Z',NULL,'u1',NULL,'{"solution_id":"general_chat","source_ref":{"name":"general_chat","source":"builtin"}}',NULL,NULL,0,'{"x":1}',0,NULL,0,1,NULL,0,'{"A":"B"}',NULL,NULL,NULL,'["Read",2]','1','2',NULL,'sdk'),('s2','two','running','2026-01-03T00:00:00Z','2026-01-04T00:00:00Z',NULL,'u2',NULL,NULL,NULL,NULL,1,NULL,1,'2026-01-04T00:00:00Z',0,1,1,0,NULL,NULL,NULL,NULL,'[]','1','2','p','ui')`)
 	db.Exec(`INSERT INTO session_shares VALUES ('tok','s1',NULL,'2026-01-01T00:00:00Z',NULL,0); INSERT INTO session_index_migrations VALUES ('m',2,'2026-01-01T00:00:00Z')`)
 	return db
@@ -262,5 +262,33 @@ func TestGetExtraInfoTreatsNonObjectJSONAsEmptyObject(t *testing.T) {
 	}
 	if info == nil || string(info.Extra) != `{}` {
 		t.Fatalf("info=%+v", info)
+	}
+}
+
+func TestScheduledSessionIsTaskOwnedAndExcludedFromList(t *testing.T) {
+	db := fixture(t)
+	defer db.Close()
+	reader := NewReader(db, SQLite)
+	_, err := db.Exec(`INSERT INTO scheduled_task_sessions(session_id,task_id,context_json) VALUES('s1','task-report','{}')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := "u1"
+	items, err := reader.List(context.Background(), ListOptions{UserID: &user})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range items {
+		if item.ID == "s1" {
+			t.Fatal("task execution leaked into ordinary list")
+		}
+	}
+	task, err := reader.ScheduledTaskID(context.Background(), "s1")
+	if err != nil || task != "task-report" {
+		t.Fatalf("task=%q err=%v", task, err)
+	}
+	allowed, err := reader.searchSessionAllowed(context.Background(), "s1")
+	if err != nil || allowed {
+		t.Fatalf("search allowed=%v err=%v", allowed, err)
 	}
 }

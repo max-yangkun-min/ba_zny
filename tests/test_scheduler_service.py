@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -43,6 +43,8 @@ class FakeEngine:
         user_id: str | None = None,
         model: str | None = None,
         skip_confirmations: bool = False,
+        pre_workspace_hook=None,
+        **kwargs,
     ) -> str:
         if self.fail_create:
             raise RuntimeError("create failed")
@@ -50,7 +52,15 @@ class FakeEngine:
         session_id = f"session-{len(self.created) + 1}"
         self.created.append({"intent": intent, "user_id": user_id, "model": model,
                              "skip_confirmations": skip_confirmations})
+        if pre_workspace_hook:
+            pre_workspace_hook(session_id, None)
         return session_id
+
+    def _build_sandbox_service_provider(self, user_id):
+        return self.provider
+
+    async def run_deferred_solution_init(self, session_id: str) -> None:
+        pass
 
     async def chat(self, session_id: str | None, message: str, **kwargs: Any) -> None:
         if self.fail_chat:
@@ -84,6 +94,14 @@ def runner_database(store, monkeypatch):
     )
     runner.stop = AsyncMock(side_effect=lambda ticket: _append_terminal(runner, ticket, "interrupted"))
     monkeypatch.setattr(FakeEngine, "runner", runner, raising=False)
+    monkeypatch.setattr(FakeEngine, "provider", SimpleNamespace(
+        execute_command=AsyncMock(return_value=SimpleNamespace(output="new file", exit_code=1, timed_out=False)),
+        disconnect=AsyncMock(),
+    ), raising=False)
+    monkeypatch.setattr(FakeEngine, "session_manager", SimpleNamespace(index=SimpleNamespace(bind_scheduled_task=lambda *args: None)), raising=False)
+    monkeypatch.setattr("blade_agent.server.scheduler.reap_runaway_sessions", AsyncMock())
+    monkeypatch.setattr("blade_agent.server.scheduler.record_sandbox_session", lambda *args: None)
+    monkeypatch.setattr("blade_agent.server.scheduler.validate_creation_limits", lambda *args, **kw: None)
 
 
 def _append_terminal(runner, ticket, status):
@@ -108,19 +126,17 @@ async def test_scheduler_triggers_session_chat_and_completes_run(
         "u1",
         title="A",
         prompt="run report",
-        cron="* * * * *",
-        skip_confirmations=True,
-        model="gpt-test",
+        cron="*/30 * * * *", script="exit 1",
         now=_now(),
     )
 
-    await scheduler.tick(datetime(2026, 5, 22, 0, 1, tzinfo=timezone.utc))
+    await scheduler.tick(datetime(2026, 5, 22, 0, 30, tzinfo=timezone.utc))
     await scheduler.wait_for_runs()
 
     runs = store.list_runs("u1", task.id)
     assert [run.status for run in runs] == ["completed"]
     assert engine.created == [
-        {"intent": "run report", "user_id": "u1", "model": "gpt-test", "skip_confirmations": True}
+        {"intent": "A", "user_id": "u1", "model": None, "skip_confirmations": False}
     ]
     assert engine.chats[0]["session_id"] == "session-1"
     assert engine.chats[0]["message"] == "run report"
@@ -130,21 +146,21 @@ async def test_scheduler_triggers_session_chat_and_completes_run(
 
 
 @pytest.mark.asyncio
-async def test_scheduler_skips_when_previous_run_is_still_running(
+async def test_scheduler_starts_when_previous_run_is_still_running(
     store: ScheduledTaskStore,
 ) -> None:
     engine = FakeEngine()
     scheduler = SchedulerService(store=store, engine=engine)  # type: ignore[arg-type]
-    task = store.create("u1", title="A", prompt="run", cron="* * * * *", now=_now())
+    task = store.create("u1", title="A", prompt="run", cron="*/30 * * * *", script="exit 1", now=_now())
     store.create_run(task.id, "u1", session_id="old-session", triggered_at=_now())
 
-    await scheduler.tick(datetime(2026, 5, 22, 0, 1, tzinfo=timezone.utc))
+    await scheduler.tick(datetime(2026, 5, 22, 0, 30, tzinfo=timezone.utc))
     await scheduler.wait_for_runs()
 
     runs = store.list_runs("u1", task.id)
-    assert [run.status for run in runs] == ["skipped", "running"]
-    assert engine.created == []
-    assert engine.chats == []
+    assert [run.status for run in runs] == ["completed", "running"]
+    assert len(engine.created) == 1
+    assert len(engine.chats) == 1
 
 
 @pytest.mark.asyncio
@@ -153,9 +169,9 @@ async def test_scheduler_marks_chat_failure(
 ) -> None:
     engine = FakeEngine(fail_chat=True)
     scheduler = SchedulerService(store=store, engine=engine)  # type: ignore[arg-type]
-    task = store.create("u1", title="A", prompt="run", cron="* * * * *", now=_now())
+    task = store.create("u1", title="A", prompt="run", cron="*/30 * * * *", script="exit 1", now=_now())
 
-    await scheduler.tick(datetime(2026, 5, 22, 0, 1, tzinfo=timezone.utc))
+    await scheduler.tick(datetime(2026, 5, 22, 0, 30, tzinfo=timezone.utc))
     await scheduler.wait_for_runs()
 
     runs = store.list_runs("u1", task.id)
@@ -175,9 +191,9 @@ async def test_scheduler_marks_non_completed_chat_result_failed(
         )
     )
     scheduler = SchedulerService(store=store, engine=engine)  # type: ignore[arg-type]
-    task = store.create("u1", title="A", prompt="run", cron="* * * * *", now=_now())
+    task = store.create("u1", title="A", prompt="run", cron="*/30 * * * *", script="exit 1", now=_now())
 
-    await scheduler.tick(datetime(2026, 5, 22, 0, 1, tzinfo=timezone.utc))
+    await scheduler.tick(datetime(2026, 5, 22, 0, 30, tzinfo=timezone.utc))
     await scheduler.wait_for_runs()
 
     runs = store.list_runs("u1", task.id)
@@ -216,8 +232,8 @@ async def test_scheduler_tick_continues_after_start_failure(
 ) -> None:
     engine = FakeEngine()
     scheduler = SchedulerService(store=store, engine=engine)  # type: ignore[arg-type]
-    first = store.create("u1", title="A", prompt="first", cron="* * * * *", now=_now())
-    second = store.create("u1", title="B", prompt="second", cron="* * * * *", now=_now())
+    first = store.create("u1", title="A", prompt="first", cron="*/30 * * * *", script="exit 1", now=_now())
+    second = store.create("u1", title="B", prompt="second", cron="*/30 * * * *", script="exit 1", now=_now())
     started: list[str] = []
 
     async def start_claimed(task: Any, triggered_at: datetime) -> None:
@@ -228,7 +244,7 @@ async def test_scheduler_tick_continues_after_start_failure(
 
     scheduler._start_claimed = start_claimed  # type: ignore[method-assign]
 
-    await scheduler.tick(datetime(2026, 5, 22, 0, 1, tzinfo=timezone.utc))
+    await scheduler.tick(datetime(2026, 5, 22, 0, 30, tzinfo=timezone.utc))
 
     assert started == [first.id, second.id]
 
@@ -247,8 +263,8 @@ async def test_new_scheduler_preserves_live_creation_before_registration(store, 
 
     monkeypatch.setattr(engine, "chat", delayed_registration)
     first = SchedulerService(store=store, engine=engine)
-    task = store.create("u1", title="A", prompt="run", cron="* * * * *", now=_now())
-    await first.tick(datetime(2026, 5, 22, 0, 1, tzinfo=timezone.utc))
+    task = store.create("u1", title="A", prompt="run", cron="*/30 * * * *", script="exit 1", now=_now())
+    await first.tick(datetime(2026, 5, 22, 0, 30, tzinfo=timezone.utc))
     await asyncio.wait_for(created.wait(), 2)
     run = store.list_runs("u1", task.id)[0]
     second_store = ScheduledTaskStore(store._db_path)
@@ -276,8 +292,11 @@ async def test_scheduler_run_starts_due_task(
         engine=engine,  # type: ignore[arg-type]
         tick_seconds=3600,
     )
-    task = store.create("u1", title="A", prompt="run", cron="* * * * *", now=_now())
+    task = store.create("u1", title="A", prompt="run", cron="*/30 * * * *", script="exit 1", now=_now())
 
+    from blade_agent.server.db_models import ScheduledTaskRow
+    with store._sessionmaker.begin() as db:
+        db.execute(sa.update(ScheduledTaskRow).where(ScheduledTaskRow.id == task.id).values(expires_at=(datetime.now(timezone.utc) + timedelta(days=1)).isoformat()))
     service_task = asyncio.create_task(scheduler.run())
     await asyncio.wait_for(chat_started.wait(), timeout=1)
     scheduler.stop()
@@ -296,9 +315,9 @@ async def test_scheduler_shutdown_cancels_active_runs(
     chat_started = asyncio.Event()
     engine = FakeEngine(chat_started=chat_started, block_chat=asyncio.Event())
     scheduler = SchedulerService(store=store, engine=engine)  # type: ignore[arg-type]
-    task = store.create("u1", title="A", prompt="run", cron="* * * * *", now=_now())
+    task = store.create("u1", title="A", prompt="run", cron="*/30 * * * *", script="exit 1", now=_now())
 
-    await scheduler.tick(datetime(2026, 5, 22, 0, 1, tzinfo=timezone.utc))
+    await scheduler.tick(datetime(2026, 5, 22, 0, 30, tzinfo=timezone.utc))
     await chat_started.wait()
     await scheduler.shutdown()
 
@@ -318,8 +337,8 @@ async def test_scheduler_cancel_retains_running_until_exact_terminal(store):
     manager.grace_seconds = 0.02
     manager.retry_seconds = 0.01
     scheduler = SchedulerService(store=store, engine=engine)
-    task = store.create("u1", title="A", prompt="run", cron="* * * * *", now=_now())
-    await scheduler.tick(datetime(2026, 5, 22, 0, 1, tzinfo=timezone.utc))
+    task = store.create("u1", title="A", prompt="run", cron="*/30 * * * *", script="exit 1", now=_now())
+    await scheduler.tick(datetime(2026, 5, 22, 0, 30, tzinfo=timezone.utc))
     await started.wait()
     await scheduler.shutdown()
     run = store.list_runs("u1", task.id)[0]
@@ -342,7 +361,8 @@ async def test_scheduler_cancel_retains_running_until_exact_terminal(store):
 
 @pytest.mark.asyncio
 async def test_scheduler_startup_preserves_all_registered_and_unknown_rows(store):
-    task = store.create("u1", title="A", prompt="run", cron="* * * * *", enabled=False, now=_now())
+    task = store.create("u1", title="A", prompt="run", cron="*/30 * * * *", script="exit 1", now=_now())
+    store.update("u1", task.id, enabled=False, now=_now())
     engine = FakeEngine()
     protected = []
     for state in ["waiting", "interrupted", "settled"]:
@@ -363,7 +383,7 @@ async def test_scheduler_startup_preserves_all_registered_and_unknown_rows(store
 @pytest.mark.asyncio
 async def test_scheduler_store_only_startup_preserves_unknown_owner(tmp_path):
     store = ScheduledTaskStore(tmp_path / "standalone.sqlite")
-    task = store.create("u1", title="A", prompt="run", cron="* * * * *", now=_now())
+    task = store.create("u1", title="A", prompt="run", cron="*/30 * * * *", script="exit 1", now=_now())
     run = store.create_run(task.id, "u1", session_id="unregistered", triggered_at=_now())
     scheduler = SchedulerService(store=store, engine=FakeEngine())
     scheduler.stop()
@@ -377,7 +397,8 @@ async def test_registered_dead_owner_recovery_still_waits_for_terminal(store, mo
     from blade_agent.server.runner_business import interrupt_business
 
     monkeypatch.setattr(runner_lifecycle, "is_multi_worker", lambda: False)
-    task = store.create("u1", title="A", prompt="run", cron="* * * * *", enabled=False, now=_now())
+    task = store.create("u1", title="A", prompt="run", cron="*/30 * * * *", script="exit 1", now=_now())
+    store.update("u1", task.id, enabled=False, now=_now())
     run = store.create_run(task.id, "u1", session_id="dead-owner", triggered_at=_now())
     ticket = RunTicket(run.session_id, "dead-run")
     engine = FakeEngine()
@@ -420,3 +441,88 @@ async def test_registered_dead_owner_recovery_still_waits_for_terminal(store, mo
         assert engine.created == engine.chats == []
     finally:
         await manager.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exit_code,timed_out,error,wake", [(0, False, None, False), (1, False, None, True), (0, True, None, True), (None, False, "launch failed", True)], ids=["quiet", "nonzero", "timeout", "launch-error"])
+async def test_script_result_decides_wake_and_records_evidence(store, exit_code, timed_out, error, wake):
+    engine = FakeEngine()
+    engine.provider.execute_command = AsyncMock(
+        return_value=SimpleNamespace(output="script facts", exit_code=exit_code, timed_out=timed_out),
+        side_effect=RuntimeError(error) if error else None,
+    )
+    scheduler = SchedulerService(store=store, engine=engine)
+    task = store.create("u1", title="检查", script="printf facts", prompt="处理", cron="*/30 * * * *", now=_now())
+    await scheduler.tick(_now() + timedelta(minutes=30))
+    await scheduler.wait_for_runs()
+    run = store.list_runs("u1", task.id)[0]
+    assert run.awakened is wake
+    assert bool(engine.chats) is wake
+    assert (run.session_id is not None) is wake
+    assert run.exit_code == exit_code
+    if error:
+        assert run.script_error == error
+    else:
+        assert run.script_output == "script facts"
+    if timed_out:
+        assert run.script_error == "脚本执行超时"
+    engine.provider.disconnect.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_tick_preserves_reaper_and_initializes_before_chat(store, monkeypatch):
+    engine = FakeEngine()
+    events = []
+    reaper = AsyncMock(side_effect=lambda *args, **kw: events.append("reap"))
+    monkeypatch.setattr("blade_agent.server.scheduler.reap_runaway_sessions", reaper)
+    engine.run_deferred_solution_init = AsyncMock(side_effect=lambda sid: events.append("init"))
+    original_chat = engine.chat
+
+    async def chat(*args, **kwargs):
+        events.append("chat")
+        return await original_chat(*args, **kwargs)
+
+    engine.chat = chat
+    store.create("u1", title="A", prompt="report", cron="*/30 * * * *", script="exit 1", now=_now())
+    scheduler = SchedulerService(store=store, engine=engine)
+    await scheduler.tick(_now() + timedelta(minutes=30))
+    await scheduler.wait_for_runs()
+    assert events == ["reap", "init", "chat"]
+
+
+@pytest.mark.asyncio
+async def test_session_creation_rollback_does_not_publish_missing_session(store):
+    engine = FakeEngine()
+
+    def fail_after_hook(*args, pre_workspace_hook, **kwargs):
+        pre_workspace_hook("rolled-back-session", None)
+        raise RuntimeError("snapshot copy failed")
+
+    engine.create_session = fail_after_hook
+    task = store.create("u1", title="A", prompt="report", cron="*/30 * * * *", script="exit 1", now=_now())
+    scheduler = SchedulerService(store=store, engine=engine)
+    await scheduler.tick(_now() + timedelta(minutes=30))
+    await scheduler.wait_for_runs()
+    run = store.list_runs("u1", task.id)[0]
+    assert run.status == "failed"
+    assert run.session_id is None
+    assert engine.chats == []
+
+
+@pytest.mark.process
+@pytest.mark.parametrize("exit_code", [0, 3], ids=["quiet", "wake"])
+def test_script_transport_bounds_output_without_changing_exit_code(exit_code):
+    import shutil
+    import subprocess
+    from blade_agent.server.scheduler import SCRIPT_OUTPUT_BYTES, _script_command
+
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("Bash is required")
+    result = subprocess.run(
+        [bash, "-c", _script_command(f"head -c 1048576 /dev/zero; exit {exit_code}")],
+        capture_output=True, timeout=5,
+    )
+    assert result.returncode == exit_code
+    assert len(result.stdout) == SCRIPT_OUTPUT_BYTES + 1
+    assert result.stderr == b""

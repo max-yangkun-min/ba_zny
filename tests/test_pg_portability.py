@@ -188,28 +188,28 @@ def test_admin_bootstrap_concurrent_race_serializes_via_advisory_lock() -> None:
     assert len(udb.list_admins()) == 1
 
 
-def test_scheduled_task_claim_due_and_fk_cascade() -> None:
+def test_scheduled_task_claim_due_and_retained_history() -> None:
     from blade_agent.server.scheduled_tasks import ScheduledTaskStore
 
     store = ScheduledTaskStore(Path("/tmp/unused-sched.db"))
     now = datetime(2026, 5, 22, tzinfo=timezone.utc)
-    task = store.create("u1", title="t1", prompt="do x", cron="* * * * *", now=now)
+    task = store.create("u1", title="t1", prompt="do x", cron="*/30 * * * *", script="exit 1", now=now)
 
-    due = store.list_due(now=now + timedelta(minutes=1))
+    due = store.list_due(now=now + timedelta(minutes=30))
     assert len(due) == 1 and due[0].id == task.id
 
-    claimed = store.claim_due(task.id, now=now + timedelta(minutes=1))
+    claimed = store.claim_due(task.id, now=now + timedelta(minutes=30))
     assert claimed is not None
-    assert store.claim_due(task.id, now=now + timedelta(minutes=1)) is None
+    assert store.claim_due(task.id, now=now + timedelta(minutes=30)) is None
 
     run = store.create_run(task.id, "u1", session_id="s1")
-    assert store.has_running_run(task.id) is True
+    assert store.get_run("u1", run.id).status == "running"
     store.finish_run("u1", run.id, status="completed")
-    assert store.has_running_run(task.id) is False
+    assert store.get_run("u1", run.id).status == "completed"
 
     store.delete("u1", task.id)
-    assert store.get("u1", task.id) is None
-    assert store.list_runs("u1", task.id) == []  # FK CASCADE 删掉了 runs
+    assert store.get("u1", task.id).deleted
+    assert len(store.list_runs("u1", task.id)) == 1
 
 
 def test_prod_solution_version_chain() -> None:

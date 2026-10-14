@@ -101,6 +101,7 @@ class ContextServices:
     # 调用方注入；不在协同空间里的会话保持 None，这一条整体 Absent。
     chat_room: ContextFetcher | None = None
     channel_context: ContextFetcher | None = None
+    scheduled_task: ContextFetcher | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -208,7 +208,7 @@ func (r *Reader) Count(ctx context.Context, o ListOptions) (int, error) {
 
 func (r *Reader) sessionFilters(o ListOptions) ([]string, []any) {
 	var args []any
-	var w []string
+	w := []string{`NOT EXISTS (SELECT 1 FROM scheduled_task_sessions st WHERE st.session_id=sessions.id)`}
 	add := func(s string, v any) { args = append(args, v); w = append(w, s+r.bind(len(args))) }
 	if o.ViewerUserID != nil {
 		// The general session list is owner-scoped. Shared/project-member access

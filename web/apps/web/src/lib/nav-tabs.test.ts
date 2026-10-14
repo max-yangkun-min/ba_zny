@@ -23,26 +23,24 @@ describe("resolveNavTabs", () => {
       { id: "group-chat", visible: true },
       { id: "skills", visible: false },
     ])
-    expect(openedLast.map((tab) => tab.id)).toEqual(["group-chat", "apps", "factory", "scheduled"])
+    expect(openedLast.map((tab) => tab.id)).toEqual(["group-chat", "apps", "factory"])
   })
 
   it("按配置隐藏、改名、换图标、排序", () => {
     const tabs = resolveNavTabs([
-      { id: "scheduled", visible: true, name: "例行工作", icon: "briefcase" },
+      { id: "group-chat", visible: true, name: "协作工作", icon: "briefcase" },
       { id: "factory", visible: false },
     ])
 
-    expect(tabs.map((tab) => tab.id)).toEqual(["scheduled", "skills", "apps"])
-    expect(tabs[0].name).toBe("例行工作")
-    expect(tabs[0].Icon).not.toBe(NAV_TABS.find((def) => def.id === "scheduled")!.defaultIcon)
+    expect(tabs.map((tab) => tab.id)).toEqual(["group-chat", "skills", "apps"])
+    expect(tabs[0].name).toBe("协作工作")
+    expect(tabs[0].Icon).not.toBe(NAV_TABS.find((def) => def.id === "group-chat")!.defaultIcon)
   })
 
   it("打开方式：全屏页默认新开标签，聊天壳内的页面默认切换，配置可覆盖", () => {
     const defaults = resolveNavTabs([{ id: "group-chat", visible: true }])
     expect(defaults.find((tab) => tab.id === "factory")!.openMode).toBe("window")
     expect(defaults.find((tab) => tab.id === "skills")!.openMode).toBe("panel")
-    // 定时任务页在聊天壳内渲染，左侧导航常驻，所以默认也是切换。
-    expect(defaults.find((tab) => tab.id === "scheduled")!.openMode).toBe("panel")
 
     const overridden = resolveNavTabs([
       { id: "factory", visible: true, open_mode: "panel" },
@@ -105,7 +103,7 @@ describe("resolveNavTabs", () => {
     const factory = tabs.find((tab) => tab.id === "factory")!
     expect(factory.name).toBe("软件工厂")
     expect(factory.Icon).toBe(NAV_TABS.find((def) => def.id === "factory")!.defaultIcon)
-    expect(tabs.some((tab) => tab.id === "scheduled")).toBe(true)
+    expect(tabs.some((tab) => tab.id === "scheduled")).toBe(false)
     expect(tabs.some((tab) => tab.id === "not-a-tab")).toBe(false)
   })
 })
@@ -122,7 +120,7 @@ describe("groupNavEntries", () => {
     const tabs = resolveNavTabs([{ id: "apps", visible: true }])
     const entries = groupNavEntries(tabs, true)
 
-    expect(entries.map((entry) => entry.id)).toEqual(["store", "factory", "scheduled"])
+    expect(entries.map((entry) => entry.id)).toEqual(["store", "factory"])
     const store = entries[0] as NavStoreGroup
     expect(store.name).toBe("商店")
     expect(store.tabs.map((tab) => tab.id)).toEqual(["apps", "skills"])
@@ -139,7 +137,7 @@ describe("groupNavEntries", () => {
   it("成员不足两个时不分组——没接能力中心就只剩应用市场一个", () => {
     const tabs = resolveNavTabs([], { hubEnabled: false })
 
-    expect(tabs.map((tab) => tab.id)).toEqual(["apps", "factory", "scheduled"])
+    expect(tabs.map((tab) => tab.id)).toEqual(["apps", "factory"])
     expect(groupNavEntries(tabs, true)).toEqual(tabs)
   })
 
@@ -155,7 +153,6 @@ describe("groupNavEntries", () => {
       "store",
       "store-group",
       "factory",
-      "scheduled",
     ])
     expect(entries[1]).toMatchObject({ kind: "store", name: "商店" })
   })

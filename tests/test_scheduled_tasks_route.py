@@ -8,6 +8,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from tests._helpers.app_runtime import offline_maintenance as offline_maintenance  # noqa: F401
 from auth_test_utils import get_current_auth_harness
 from blade_auth_client import CasdoorClaims
 from blade_agent.server import deps
@@ -41,7 +42,12 @@ def _bearer(key: str) -> dict[str, str]:
 
 
 def _create_task(client: TestClient, user_id: str = "u1", **overrides) -> dict:
+    headers = _casdoor_auth(user_id)
+    client.get("/api/scheduled-tasks", headers=headers)
+    session_id = deps.get_engine().create_session(intent="安排日报", user_id=user_id, solution_id="general_chat", defer_solution_init=True)
     body = {
+        "source_session_id": session_id,
+        "script": "exit 1",
         "title": "日报",
         "prompt": "生成日报",
         "cron": "0 9 * * *",
@@ -80,7 +86,7 @@ def test_crud_and_start_stop(tmp_path: Path) -> None:
 
     deleted = client.delete(f"/api/scheduled-tasks/{task['id']}", headers=_casdoor_auth("u1"))
     assert deleted.status_code == 204
-    assert client.get(f"/api/scheduled-tasks/{task['id']}", headers=_casdoor_auth("u1")).status_code == 404
+    assert client.get(f"/api/scheduled-tasks/{task['id']}", headers=_casdoor_auth("u1")).json()["state"] == "deleted"
 
 
 def test_update_bool_fields_reject_null_and_openapi_schema_is_not_nullable(
@@ -92,7 +98,7 @@ def test_update_bool_fields_reject_null_and_openapi_schema_is_not_nullable(
     response = client.patch(
         f"/api/scheduled-tasks/{task['id']}",
         headers=_casdoor_auth("u1"),
-        json={"enabled": None, "skip_confirmations": None},
+        json={"enabled": None},
     )
     assert response.status_code == 422
 
@@ -101,8 +107,6 @@ def test_update_bool_fields_reject_null_and_openapi_schema_is_not_nullable(
     ]["properties"]
     assert schema["enabled"]["type"] == "boolean"
     assert "anyOf" not in schema["enabled"]
-    assert schema["skip_confirmations"]["type"] == "boolean"
-    assert "anyOf" not in schema["skip_confirmations"]
 
 
 def test_token_auth_and_runs(tmp_path: Path) -> None:
@@ -156,11 +160,8 @@ def test_cross_user_access_returns_404(tmp_path: Path) -> None:
 
 def test_invalid_cron_returns_422(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
-    resp = client.post(
-        "/api/scheduled-tasks",
-        headers=_casdoor_auth("u1"),
-        json={"title": "bad", "prompt": "bad", "cron": "not cron"},
-    )
+    task = _create_task(client)
+    resp = client.patch(f"/api/scheduled-tasks/{task['id']}", headers=_casdoor_auth("u1"), json={"cron": "not cron"})
     assert resp.status_code == 422
     assert "cron" in resp.json()["detail"]
 
@@ -192,12 +193,66 @@ def test_calendar_range_and_occurrence_limits(tmp_path: Path) -> None:
     )
     assert too_wide.status_code == 422
 
-    _create_task(client, cron="* * * * *")
-    one_day_start = future_start
-    one_day_end = (now + timedelta(days=2)).strftime("%Y-%m-%dT00:00:00Z")
-    too_many = client.get(
-        "/api/scheduled-tasks/calendar",
-        headers=_casdoor_auth("u1"),
-        params={"from": one_day_start, "to": one_day_end},
+    bad = client.patch(f"/api/scheduled-tasks/{ok.json()[0]['task_id']}", headers=_casdoor_auth("u1"), json={"cron": "* * * * *"})
+    assert bad.status_code == 422
+
+
+@pytest.mark.usefixtures("offline_maintenance")
+def test_execution_keeps_frozen_business_role_after_creator_deletion(tmp_path, monkeypatch):
+    from blade_agent.server.scheduled_task_binding import execution_binding
+    client = _make_client(tmp_path)
+    task = _create_task(client)
+    engine = deps.get_engine()
+    stored = deps.get_scheduled_task_store().get("u1", task["id"])
+    import json
+    creator = engine.session_manager.index.list("u1")[0].id
+    engine.delete_session(creator)
+    def reject_live_upgrade(**kwargs):
+        pytest.fail("task execution must not upgrade the captured builtin skills")
+
+    monkeypatch.setattr(engine, "upgrade_builtin_solution_skill_snapshot", reject_live_upgrade)
+    binding = execution_binding(engine, task["id"], json.loads(stored.binding_json))
+    execution = engine.create_session(
+        intent="日报执行", user_id="u1", workspace_path=stored.workdir,
+        defer_solution_init=True, **binding,
+        scheduled_task={"task_id": task["id"], "exit_code": 1, "script_output": "new invoices"},
     )
-    assert too_many.status_code == 422
+    solution = engine.get_session_solution(execution)
+    assert solution.id == "general_chat"
+    assert solution.ref is None
+    assert solution.source_dir == engine.session_manager.blade_meta_dir(execution) / "session-solution"
+    assert engine.session_manager.index.scheduled_task_context(execution)["script_output"] == "new invoices"
+    assert execution not in [item.id for item in engine.session_manager.index.list("u1")]
+    assert execution in [item.id for item in engine.session_manager.index.list("u1", include_scheduled=True)]
+    assert engine.session_manager.index.get(execution) is not None
+
+
+@pytest.mark.usefixtures("offline_maintenance")
+def test_workbench_builtin_entry_and_paginated_run_output(tmp_path):
+    from datetime import datetime, timedelta, timezone
+    client = _make_client(tmp_path)
+    created = client.post("/api/sessions", headers=_casdoor_auth(), json={"solution_id": "scheduled_tasks"})
+    assert created.status_code == 200, created.text
+    task = _create_task(client)
+    summary = client.get("/api/scheduled-tasks", headers=_casdoor_auth()).json()[0]
+    assert not {"script", "prompt", "description", "workdir"} & summary.keys()
+    assert client.get(f"/api/scheduled-tasks/{task['id']}", headers=_casdoor_auth()).json()["script"]
+    store = deps.get_scheduled_task_store()
+    now = datetime.now(timezone.utc)
+    ids = []
+    for i in range(25):
+        run = store.create_run(task["id"], "u1", triggered_at=now + timedelta(minutes=i))
+        store.record_script("u1", run.id, output="x" * (100 * 1024), exit_code=0, error=None)
+        ids.append(run.id)
+    path = f"/api/scheduled-tasks/{task['id']}/runs"
+    page = client.get(path, headers=_casdoor_auth())
+    assert page.status_code == 200
+    assert len(page.content) < 2 * 1024 * 1024
+    assert all(run["script_output"] is None for run in page.json())
+    assert [run["id"] for run in page.json()] == list(reversed(ids))[:10]
+    older = client.get(path, headers=_casdoor_auth(), params={"offset": 20})
+    assert [run["id"] for run in older.json()] == list(reversed(ids))[20:]
+    selected = client.get(path, headers=_casdoor_auth(), params={"run_id": ids[0]})
+    assert [run["id"] for run in selected.json()] == [ids[0]]
+    assert selected.json()[0]["script_output"] == "x" * (100 * 1024)
+    assert client.get(path, headers=_casdoor_auth("u2"), params={"run_id": ids[0]}).status_code == 404

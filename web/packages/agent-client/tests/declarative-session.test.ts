@@ -44,6 +44,15 @@ describe("声明式会话", () => {
     expect(fetchImpl).toHaveBeenCalledOnce()
   })
 
+  it("定时任务入口发送内置方案身份", async () => {
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      expect(JSON.parse(String(init?.body)).solution_ref).toEqual({ source: "builtin", name: "scheduled_tasks" })
+      return Response.json({ session_id: "scheduled-workbench" })
+    })
+    const client = new BladeClient({ baseUrl: "https://blade.example.com", fetchImpl })
+    await client.sessions.createSessionWithRequest({ solution_id: "scheduled_tasks" })
+  })
+
   it("接受结构化 solution_ref 并原样发送", async () => {
     const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
       expect(JSON.parse(String(init?.body))).toMatchObject({

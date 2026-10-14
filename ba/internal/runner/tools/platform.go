@@ -90,6 +90,32 @@ func (d *Dispatcher) runPlatform(ctx context.Context, domain, tool string, args 
 	var body any
 	q := url.Values{}
 	switch domain {
+	case "schedule":
+		endpoint = "/api/scheduled-tasks"
+		if tool != "list" && tool != "create" {
+			endpoint += "/" + url.PathEscape(textArg(args, "task_id"))
+		}
+		switch tool {
+		case "create":
+			method = "POST"
+			b := selected(args, "title", "description", "script", "prompt", "cron", "timezone", "workdir")
+			b["source_session_id"] = sid
+			if _, ok := b["workdir"]; !ok {
+				b["workdir"] = d.cwd()
+			}
+			body = b
+		case "update":
+			method = "PATCH"
+			body = selected(args, "title", "description", "script", "prompt", "cron", "timezone", "workdir")
+		case "stop", "start", "renew":
+			method = "POST"
+			endpoint += "/" + tool
+		case "delete":
+			method = "DELETE"
+		case "runs":
+			endpoint += "/runs"
+			q = queryArgs(args, "offset", "run_id")
+		}
 	case "memory":
 		endpoint = "/api/memories"
 		switch tool {

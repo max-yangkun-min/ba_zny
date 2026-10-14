@@ -88,14 +88,6 @@ export const NAV_TABS: NavTabDef[] = [
     // 还在验证阶段，默认不出现在导航里；管理员在导航配置里打开后才展示。
     defaultVisible: false,
   },
-  {
-    id: "scheduled",
-    defaultName: "定时任务",
-    defaultIcon: CalendarClock,
-    href: "/scheduled",
-    matchPaths: ["/scheduled"],
-    description: "定时让智能体自动执行的任务",
-  },
 ]
 
 /** 管理员可选的图标集。配置里存名字，认不出的名字回落到页签默认图标。 */

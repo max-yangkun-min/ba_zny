@@ -51,6 +51,7 @@ describe("计入访问的落地页清单", () => {
       "/chat/2026-0907-1022-dgg6gfb1",
       "/chat/groups/86",
       "/sessions",
+      "/tasks/scheduled/task-1",
       "/skills",
       "/projects/templates/acme/demo",
       "/p/86/chat/s1",

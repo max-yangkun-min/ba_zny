@@ -8,14 +8,19 @@ export const ScheduledTask = type({
   timezone: "string",
   enabled: "boolean",
   expires_at: "string | null",
-  skip_confirmations: "boolean",
-  model: "string | null",
+  script: "string | null",
+  description: "string",
+  workdir: "string",
+  deleted: "boolean",
+  state: "string",
+  last_run_status: "string | null",
   next_run_at: "string | null",
   last_run_at: "string | null",
   created_at: "string",
   updated_at: "string",
 })
 export type ScheduledTask = typeof ScheduledTask.infer
+export type ScheduledTaskSummary = Omit<ScheduledTask, "script" | "prompt" | "description" | "workdir">
 
 export const ScheduledTaskRun = type({
   id: "string",
@@ -25,6 +30,10 @@ export const ScheduledTaskRun = type({
   error: "string | null",
   triggered_at: "string",
   finished_at: "string | null",
+  script_output: "string | null",
+  exit_code: "number | null",
+  script_error: "string | null",
+  awakened: "boolean",
 })
 export type ScheduledTaskRun = typeof ScheduledTaskRun.infer
 

@@ -66,6 +66,8 @@ def build_prompt_registry(
 
     from blade_agent.host.prompting.builtin.topic_assets import register_prompt_sections as register_topic_assets
 
+    from blade_agent.host.prompting.builtin.scheduled_task import register_prompt_sections as register_scheduled_task
+
     registry = PromptRegistry()
     register_platform_sections(
         registry,
@@ -85,6 +87,7 @@ def build_prompt_registry(
     register_application_runtime_sections(registry)
     register_chat_room_sections(registry)
     register_channel_context_sections(registry)
+    register_scheduled_task(registry)
     register_mcp_app_context_sections(registry)
     register_memory_sections(registry)
     register_skill_recommendations_sections(registry)

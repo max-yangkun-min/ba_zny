@@ -67,7 +67,28 @@ var fields = map[string]any{"title": str("Task title"), "description": map[strin
 var historical = map[string]any{"session_id": str("Historical session ID")}
 var dates = map[string]any{"from": str("First activity date (updated_at), YYYY-MM-DD"), "to": str("Last activity date (updated_at), YYYY-MM-DD")}
 var bgID = map[string]any{"task_id": str("Background command ID returned by BgBash")}
+var scheduleID = map[string]any{"task_id": str("Scheduled task ID returned by create/list or the current scheduled-task context")}
+var scheduleFields = map[string]any{
+	"title": str("User-readable task title"), "description": str("What this task checks or does"),
+	"script":   str("Bash script content. Exit 0: do not wake agent; any nonzero exit, timeout or launch failure: wake agent. Output concrete facts. Business deduplication belongs in the script."),
+	"prompt":   str("Self-contained work to do when awakened. For one-time work, say to stop this task with platform:schedule/stop after completion. No ask user question in unattended runs."),
+	"cron":     str("5-field cron; minimum interval 30 minutes. Tasks expire after 7 days; there must be an occurrence before expiry."),
+	"timezone": str("IANA timezone; default Asia/Shanghai"),
+	"workdir":  str("Absolute sandbox working directory; defaults to current workspace"),
+}
+
 var Catalog = []Domain{
+	{"schedule", "Arrange scheduled sandbox work, check scripts and wake an agent only when needed; manage all tasks across conversations", []Tool{
+		tool("create", "Create a task for the next 7 days using the current business role and skill snapshot. Return title, first execution, expiry and task ID. Overlapping runs are allowed.", scheduleFields, "title", "script", "prompt", "cron"),
+		tool("list", "List scheduled task summaries, including stopped/expired tasks. Use get for the full script and work instructions", map[string]any{}),
+		tool("get", "Read a scheduled task", scheduleID, "task_id"),
+		tool("update", "Update task content or schedule; does not extend expiry", props(scheduleID, scheduleFields), "task_id"),
+		tool("stop", "Stop future triggers only; keep current executions and history", scheduleID, "task_id"),
+		tool("start", "Resume future triggers before expiry; does not extend expiry", scheduleID, "task_id"),
+		tool("renew", "Extend for 7 days only when the user explicitly asks to continue", scheduleID, "task_id"),
+		tool("delete", "Remove a task from active work, retaining execution history; current runs continue", scheduleID, "task_id"),
+		tool("runs", "List up to 10 prior execution summaries. Increase offset for earlier history; supply run_id to read full script output for one execution.", props(scheduleID, map[string]any{"offset": num("Number of newest executions to skip", 0), "run_id": str("Read one specific execution instead of a page")}), "task_id"),
+	}},
 	{"memory", "Search, read and save user preferences and experience", []Tool{
 		tool("search", "Search enabled memories; disabled/unsubscribed shared memories are excluded by default", props(page, memoryFilters, map[string]any{"query": str("Keywords"), "include_disabled": boolean("Include disabled/unsubscribed memories")}), "query"),
 		tool("list", "List memories for audit; disabled status must be respected", props(page, memoryFilters)),

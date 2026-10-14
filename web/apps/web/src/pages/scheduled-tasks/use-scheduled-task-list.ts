@@ -1,4 +1,4 @@
-import { scheduledTasksApi, type ScheduledTaskData } from "@/agent"
+import { scheduledTasksApi, type ScheduledTaskSummaryData } from "@/agent"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
 import { toast } from "sonner"
@@ -10,9 +10,10 @@ export function useScheduledTaskList() {
   const tasksQuery = useQuery({
     queryKey: ["scheduled-tasks", "list"],
     queryFn: scheduledTasksApi.listScheduledTasks,
+    refetchInterval: 10_000,
   })
   const toggleMutation = useMutation({
-    mutationFn: (task: ScheduledTaskData) =>
+    mutationFn: (task: ScheduledTaskSummaryData) =>
       task.enabled
         ? scheduledTasksApi.stopScheduledTask(task.id)
         : scheduledTasksApi.startScheduledTask(task.id),
@@ -21,6 +22,15 @@ export function useScheduledTaskList() {
     },
     onError: (error: Error) => {
       toast.error(error.message || "任务状态更新失败")
+    },
+  })
+  const renewMutation = useMutation({
+    mutationFn: scheduledTasksApi.renewScheduledTask,
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["scheduled-tasks"] })
+    },
+    onError: (error: Error) => {
+      toast.error(error.message || "续开失败")
     },
   })
   const deleteMutation = useMutation({
@@ -34,5 +44,5 @@ export function useScheduledTaskList() {
     },
   })
 
-  return { tasksQuery, toggleMutation, deleteMutation, confirmDeleteId, setConfirmDeleteId }
+  return { tasksQuery, toggleMutation, renewMutation, deleteMutation, confirmDeleteId, setConfirmDeleteId }
 }

@@ -110,7 +110,7 @@ async def reap_runaway_sessions(engine: Any, *, now: datetime | None = None) -> 
         return 0
     def find_targets() -> dict[str, str]:
         targets: dict[str, str] = {}
-        for item in index.list():
+        for item in index.list(include_scheduled=True):
             if getattr(item.status, "value", item.status) != "running":
                 continue
             if not _is_sandbox(index, runtime_index, item):

@@ -1,117 +1,89 @@
-import { Button } from "@blade-hq/ui/composites/button"
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@blade-hq/ui/composites/tabs"
-import type { ScheduledTaskData } from "@/agent"
-import { useIsMobile } from "@/hooks/use-is-mobile"
-import { CalendarDays, ListTodo, Plus } from "lucide-react"
 import { useState } from "react"
+import { useParams, useSearch } from "wouter"
+import { useQuery } from "@tanstack/react-query"
+import { scheduledTasksApi } from "@/agent"
+import { ChatView } from "@/agent/chat-host/ChatView"
+import { UnifiedShell } from "@/components/layout/UnifiedShell"
 import { CalendarView } from "./scheduled-tasks/CalendarView"
-import { ScheduledTaskDialog } from "./scheduled-tasks/ScheduledTaskDialog"
-import { TasksView } from "./scheduled-tasks/TasksView"
+import { TasksView, TaskDetails } from "./scheduled-tasks/TasksView"
 
-type ScheduledTab = "calendar" | "tasks"
-
-function tabTriggerClass(active: boolean, isMobile: boolean) {
-  return `flex items-center gap-2 rounded-md px-3 py-2 text-xs font-medium transition-colors ${
-    isMobile ? "flex-1 justify-center" : ""
-  } ${
-    active
-      ? "bg-accent text-foreground"
-      : "text-muted-foreground hover:bg-[hsl(var(--accent))/0.6] hover:text-foreground"
-  }`
-}
-
-const TAB_CONTENT_CLASS = "min-h-[calc(100vh-14rem)] flex-1 overflow-hidden"
-// 手机宽度下月历是紧凑视图、高度随内容，不再撑满一屏，免得卡片底下空出一大块。
-const MOBILE_TAB_CONTENT_CLASS = "min-w-0 overflow-hidden"
-
-export function ScheduledTasksPage() {
+export function ScheduledTasksWorkspace({ sessionId }: { sessionId: string }) {
+  const [tab, setTab] = useState<"tasks" | "calendar">("tasks")
+  const [draft, setDraft] = useState({ text: "", key: 0 })
+  const prepare = (text: string) => setDraft((current) => ({ text, key: current.key + 1 }))
   return (
-    <main className="h-full min-w-0 overflow-y-auto bg-background text-foreground">
-      <div className="mx-auto flex w-full max-w-7xl flex-col px-6 py-8">
-        <ScheduledTasksContent />
+    <UnifiedShell>
+      <div className="flex h-full min-h-0 flex-col bg-background text-foreground lg:flex-row">
+        <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-4">
+            <div>
+              <h1 className="text-xl font-semibold">定时任务</h1>
+              <p className="mt-1 text-xs text-muted-foreground">
+                最密半小时一次，七天后自动停止。发现情况时由助手处理。
+              </p>
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setTab("tasks")}
+                aria-pressed={tab === "tasks"}
+                className="rounded-md border border-border px-3 py-2 text-sm"
+              >
+                任务列表
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab("calendar")}
+                aria-pressed={tab === "calendar"}
+                className="rounded-md border border-border px-3 py-2 text-sm"
+              >
+                日历
+              </button>
+            </div>
+          </header>
+          {tab === "calendar" ? (
+            <CalendarView onCreate={() => prepare("我想新建一个定时任务：")} />
+          ) : (
+            <TasksView
+              onCreate={() => prepare("我想新建一个定时任务：")}
+              onEdit={(task) => prepare(`请修改定时任务「${task.title}」：`)}
+            />
+          )}
+        </section>
+        <section className="flex min-h-64 min-w-0 flex-1 flex-col border-t border-border lg:max-w-lg lg:border-l lg:border-t-0">
+          <div className="border-b border-border px-5 py-3 text-sm font-medium">告诉助手想安排什么工作</div>
+          <ChatView
+            sessionId={sessionId}
+            initialDraft={draft.text}
+            initialDraftKey={String(draft.key)}
+            placeholder="例如：每半小时检查新增发票，有新文件就整理成报表"
+          />
+        </section>
       </div>
-    </main>
+    </UnifiedShell>
   )
 }
 
-function ScheduledTasksContent() {
-  const isMobile = useIsMobile()
-  const [tab, setTab] = useState<ScheduledTab>("calendar")
-  const [editingTask, setEditingTask] = useState<ScheduledTaskData | null>(null)
-  const [dialogOpen, setDialogOpen] = useState(false)
-  const tabContentClass = isMobile ? MOBILE_TAB_CONTENT_CLASS : TAB_CONTENT_CLASS
-
-  const openNewTask = () => {
-    setEditingTask(null)
-    setDialogOpen(true)
-  }
-
+export function ScheduledTaskDetailPage() {
+  const { taskId } = useParams<{ taskId: string }>()
+  const search = useSearch()
+  const runId = new URLSearchParams(search).get("run")
+  const task = useQuery({
+    queryKey: ["scheduled-tasks", taskId],
+    queryFn: () => scheduledTasksApi.getScheduledTask(taskId),
+  })
   return (
-    <>
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border pb-4">
-        <div>
-          <h1 className="text-2xl font-semibold">定时任务</h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            查看自动运行计划和即将触发的任务。
-          </p>
-        </div>
-        <Button
-          type="button"
-          onClick={openNewTask}
-          className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90"
-        >
-          <Plus size={16} />
-          新建定时任务
-        </Button>
-      </div>
-
-      {/* 手机宽度放不下左侧页签栏：页签横排到顶上，内容占满整行。 */}
-      <Tabs
-        orientation={isMobile ? "horizontal" : "vertical"}
-        value={tab}
-        onValueChange={(value) => setTab(value as ScheduledTab)}
-        className={`mt-6 flex flex-1 overflow-hidden rounded-lg border border-border bg-card ${
-          isMobile ? "flex-col" : ""
-        }`}
-      >
-        <TabsList
-          className={
-            isMobile
-              ? "flex shrink-0 gap-0.5 border-b border-border p-2"
-              : "flex w-44 shrink-0 flex-col gap-0.5 border-r border-border p-2"
-          }
-        >
-          <TabsTrigger value="calendar" className={tabTriggerClass(tab === "calendar", isMobile)}>
-            <CalendarDays size={14} />
-            日历
-          </TabsTrigger>
-          <TabsTrigger value="tasks" className={tabTriggerClass(tab === "tasks", isMobile)}>
-            <ListTodo size={14} />
-            任务列表
-          </TabsTrigger>
-        </TabsList>
-        {/* 壳层已经提供了 <main> 滚动容器，这里再用 <main> 会让辅助技术看到两个
-            main landmark（HTML-AAM 无条件映射 role=main），与其它壳内页面一致用 div。 */}
-        <TabsContent value="calendar" className={tabContentClass}>
-          <CalendarView onCreate={openNewTask} />
-        </TabsContent>
-        <TabsContent value="tasks" className={tabContentClass}>
-          <TasksView
-            onCreate={openNewTask}
-            onEdit={(task) => {
-              setEditingTask(task)
-              setDialogOpen(true)
-            }}
-          />
-        </TabsContent>
-      </Tabs>
-      {dialogOpen ? (
-        <ScheduledTaskDialog
-          key={editingTask?.id ?? "new"}
-          task={editingTask}
-          onClose={() => setDialogOpen(false)}
-        />
-      ) : null}
-    </>
+    <div className="flex h-full min-h-0 flex-col overflow-auto bg-background p-5 text-foreground">
+      {task.isLoading ? (
+        <p>加载任务中…</p>
+      ) : task.isError || !task.data ? (
+        <p>任务不存在或无法访问。</p>
+      ) : (
+        <>
+          <h1 className="mb-4 text-xl font-semibold">{task.data.title}</h1>
+          <TaskDetails task={task.data} initialRunId={runId} />
+        </>
+      )}
+    </div>
   )
 }

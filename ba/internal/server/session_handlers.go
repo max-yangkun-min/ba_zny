@@ -537,6 +537,14 @@ func (h *SessionHandler) serveDetail(w http.ResponseWriter, r *http.Request, id 
 		writeReaderError(w, r, id, err)
 		return
 	}
+	taskID, err := h.reader.ScheduledTaskID(ctx, id)
+	if err != nil {
+		writeReaderError(w, r, id, err)
+		return
+	}
+	if taskID != "" {
+		payload["scheduled_task_id"] = taskID
+	}
 	writeSessionJSON(w, http.StatusOK, payload)
 }
 

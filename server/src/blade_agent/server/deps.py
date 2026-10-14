@@ -699,6 +699,8 @@ def init_deps(
     from .search_index_runtime import SearchIndexRuntime, build_search_index
 
     def _search_session_allowed(session_id: str) -> bool:
+        if engine.session_manager.index.scheduled_task_context(session_id) is not None:
+            return False
         runtime = session_runtime_index.get(session_id)
         if runtime is not None and is_daemon_backed(runtime.runtime_type):
             return False

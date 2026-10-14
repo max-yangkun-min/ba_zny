@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import shlex
 from datetime import datetime, timezone
 from typing import Any
 
@@ -16,10 +18,12 @@ from .scheduled_tasks import (
     ScheduledTaskStore,
 )
 from .session_guards import reap_runaway_sessions, record_sandbox_session, validate_creation_limits
+from .scheduled_task_binding import execution_binding
 
 logger = logging.getLogger(__name__)
 
 TICK_SECONDS = 60.0
+SCRIPT_OUTPUT_BYTES = 100 * 1024  # Same retained-output budget as Bash.
 
 
 class SchedulerService:
@@ -74,9 +78,9 @@ class SchedulerService:
     async def tick(self, now: datetime | None = None) -> None:
         current = now or _now()
         await reap_runaway_sessions(self._engine, now=current)
-        for candidate in self._store.list_due(current):
+        for candidate in await asyncio.to_thread(self._store.list_due, current):
             try:
-                claimed = self._store.claim_due(candidate.id, current)
+                claimed = await asyncio.to_thread(self._store.claim_due, candidate.id, current)
                 if claimed is not None:
                     await self._start_claimed(claimed, current)
             except asyncio.CancelledError:
@@ -86,59 +90,76 @@ class SchedulerService:
                 continue
 
     async def _start_claimed(self, task: ScheduledTask, triggered_at: datetime) -> None:
-        if self._store.has_running_run(task.id):
-            self._store.create_run(
-                task.id,
-                task.user_id,
-                status="skipped",
-                error="previous run is still running",
-                triggered_at=triggered_at,
-                finished_at=triggered_at,
-            )
-            return
+        run = await asyncio.to_thread(self._store.create_run, task.id, task.user_id, triggered_at=triggered_at)
+        running = asyncio.create_task(self._execute(task, run), name=f"scheduled-task:{task.id}:{run.id}")
+        self._run_tasks.add(running)
+        running.add_done_callback(self._run_tasks.discard)
 
-        run: ScheduledTaskRun | None = None
+    async def _execute(self, task: ScheduledTask, run: ScheduledTaskRun) -> None:
+        provider = None
+        chat_started = False
+        output, exit_code, script_error = "", None, None
         try:
-            validate_creation_limits(
-                self._engine,
-                task.user_id,
-                parent_session_id=None,
-                runtime_type="sandbox",
-            )
-            session_id = await asyncio.to_thread(
-                self._engine.create_session,
-                intent=task.prompt,
-                user_id=task.user_id,
-                model=task.model,
-                skip_confirmations=task.skip_confirmations,
-            )
-            # Persist classification before publishing a running row; a
-            # metadata failure must not strand an unfinalizable run.
-            record_sandbox_session(self._engine, session_id, None, 0)
-            run = self._store.create_run(
-                task.id,
-                task.user_id,
-                session_id=session_id,
-                triggered_at=triggered_at,
-            )
-        except Exception as exc:
-            logger.exception("failed to create scheduled task run for task %s", task.id)
-            self._store.create_run(
-                task.id,
-                task.user_id,
-                status="failed",
-                error=str(exc),
-                triggered_at=triggered_at,
-                finished_at=_now(),
-            )
-            return
+            try:
+                provider = await asyncio.to_thread(self._engine._build_sandbox_service_provider, task.user_id)
+                # Execute the saved content as Bash, not the outer BSS shell.
+                result = await provider.execute_command(
+                    _script_command(task.script or ""), cwd=task.workdir, timeout=120,
+                )
+                encoded = result.output.encode("utf-8", errors="replace")
+                output = encoded[:SCRIPT_OUTPUT_BYTES].decode("utf-8", errors="replace")
+                if len(encoded) > SCRIPT_OUTPUT_BYTES:
+                    output += "\n... (truncated)"
+                exit_code = result.exit_code
+                if result.timed_out:
+                    script_error = "脚本执行超时"
+                elif exit_code is None:
+                    script_error = "未取得脚本退出码"
+            except Exception as exc:
+                script_error = str(exc)
+            finally:
+                if provider is not None:
+                    try:
+                        await provider.disconnect()
+                    except Exception:
+                        logger.exception("scheduled script provider disconnect failed")
+            await asyncio.to_thread(self._store.record_script, task.user_id, run.id,
+                                    output=output, exit_code=exit_code, error=script_error)
+            if exit_code == 0 and script_error is None:
+                await asyncio.to_thread(self._store.finish_run, task.user_id, run.id, status="completed")
+                return
+            note = {"task_id": task.id, "title": task.title, "run_id": run.id,
+                    "exit_code": exit_code, "script_error": script_error, "script_output": output}
 
-        run_task = asyncio.create_task(
-            self._run_chat(task, run),
-            name=f"scheduled-task:{task.id}:{run.id}",
-        )
-        self._run_tasks.add(run_task)
-        run_task.add_done_callback(self._run_tasks.discard)
+            def create_execution() -> str:
+                validate_creation_limits(self._engine, task.user_id, parent_session_id=None, runtime_type="sandbox")
+                kwargs = execution_binding(self._engine, task.id, json.loads(task.binding_json or "{}"))
+
+                def bind(session_id: str, _workspace: Any) -> None:
+                    record_sandbox_session(self._engine, session_id, None, 0)
+
+                return self._engine.create_session(
+                    intent=task.title, user_id=task.user_id, workspace_path=task.workdir,
+                    pre_workspace_hook=bind, defer_solution_init=True, scheduled_task=note, **kwargs,
+                )
+
+            session_id = await asyncio.to_thread(create_execution)
+            await asyncio.to_thread(self._store.bind_session, task.user_id, run.id, session_id)
+            await self._engine.run_deferred_solution_init(session_id)
+            bound = await asyncio.to_thread(self._store.get_run, task.user_id, run.id)
+            assert bound is not None and bound.session_id == session_id
+            chat_started = True
+            await self._run_chat(task, bound)
+        except asyncio.CancelledError:
+            if not chat_started:
+                await asyncio.to_thread(self._store.finish_run, task.user_id, run.id,
+                                        status="interrupted", error="scheduler stopped")
+            raise
+        except Exception as exc:
+            logger.exception("scheduled execution failed: task=%s", task.id)
+            if not chat_started:
+                await asyncio.to_thread(self._store.finish_run, task.user_id, run.id,
+                                        status="failed", error=str(exc))
 
     async def _run_chat(self, task: ScheduledTask, run: ScheduledTaskRun) -> None:
         assert run.session_id is not None, "scheduled run must be bound before dispatch"
@@ -165,6 +186,14 @@ class SchedulerService:
                     conn, task.user_id, run.id, status=status, error=error,
                 ),
             )
+
+
+def _script_command(script: str) -> str:
+    # Limit output in the sandbox before BSS buffers it. Keep draining so the
+    # script does not see SIGPIPE, and preserve its own status with PIPESTATUS.
+    wrapper = ('bash -c "$1" 2>&1 | { head -c ' + str(SCRIPT_OUTPUT_BYTES + 1)
+               + '; cat >/dev/null; }; exit "${PIPESTATUS[0]}"')
+    return "bash -c " + shlex.quote(wrapper) + " scheduled-task " + shlex.quote(script) + " 2>&1"
 
 
 def _now() -> datetime:
