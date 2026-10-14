@@ -13,6 +13,15 @@ describe("server clock", () => {
     vi.restoreAllMocks()
   })
 
+  it("does not count backward when a later frame arrives with more delay", () => {
+    const client = {}
+    const start = Date.parse("2026-10-14T10:00:00Z")
+    syncServerTime(client, new Date(start).toISOString(), 0)
+    syncServerTime(client, new Date(start + 5000).toISOString(), 10_000)
+    expect(getServerTime(client, 10_000)).toBe(start + 10_000)
+    expect(getServerTime(client, 11_000)).toBe(start + 11_000)
+  })
+
   it("keeps clients independent and ignores unavailable timestamps", () => {
     const first = {}
     const second = {}
