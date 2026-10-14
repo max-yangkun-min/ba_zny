@@ -536,7 +536,11 @@ function AssistantTurnBlockBase({
     return () => window.clearInterval(timer)
   }, [isStreaming])
   const liveExecutionDurationMs = isStreaming
-    ? getExecutionDurationMs({ messages, isStreaming, now: getServerTime(client, clock) })
+    ? getExecutionDurationMs({
+        messages, isStreaming,
+        // Direct LLM mode has no Blade session and generates its own local timestamps.
+        now: sessionId ? getServerTime(client, clock) : Date.now(),
+      })
     : executionDurationMs
 
   const observedMemoryRefs = useMemo(() => collectMemoryRefs(messages), [messages])

@@ -1543,6 +1543,19 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
     }
   })
 
+  it("直连模型的本地消息保持实时计时，Blade 会话不退回本机时间", () => {
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-10-14T10:00:10Z"))
+    const messages: ChatMessage[] = [{ role: "assistant", content: "", reasoning: "处理中", timestamp: "2026-10-14T10:00:00Z", status: "streaming" }]
+    try {
+      const local = renderChatStatic(<AssistantTurnBlock turnKey="local-clock" sessionId="" messages={messages} isStreaming />)
+      expect(local).toContain("正在执行 10秒")
+      const server = renderChatStatic(<AssistantTurnBlock turnKey="server-clock" sessionId="blade-clock" messages={messages} isStreaming />)
+      expect(server).not.toContain("正在执行 10秒")
+    } finally {
+      vi.restoreAllMocks()
+    }
+  })
+
   it("运行计时只减服务器起点，没有服务器时间时不使用浏览器时钟", () => {
     const messages: ChatMessage[] = [{ role: "assistant", content: "", timestamp: "2026-10-14T10:00:00Z", duration_ms: 10_000 }]
     expect(getExecutionDurationMs({ messages, isStreaming: true })).toBe(10_000)
