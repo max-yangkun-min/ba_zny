@@ -97,6 +97,11 @@
   .login-button { @apply mx-auto mt-8 flex w-[220px] items-center justify-center gap-2 rounded-xl bg-accent px-4 py-3 text-[13px] font-medium text-[#202634] transition-colors hover:bg-[#c5d4ed] disabled:opacity-60; }
   .modal { @apply fixed inset-0 m-auto max-h-[90dvh] w-[min(440px,calc(100vw-32px))] overflow-auto rounded-2xl border border-[#454b57] bg-[#25272d] p-6 text-copy shadow-2xl; } .modal::backdrop { background:#0009; backdrop-filter:blur(4px); } .modal.wide { @apply w-[min(1000px,calc(100vw-32px))]; } .modal > header { @apply mb-5 flex items-center justify-between gap-3; } .modal h2 { @apply truncate text-base font-medium; } .modal > header button { @apply shrink-0 text-muted; }
   .settings-actions { @apply flex gap-3; }
+  .model-settings { @apply mb-6 flex flex-col gap-3 border-b border-[#34373e] pb-6 text-sm; }
+  .model-settings h3 { @apply font-semibold; }
+  .model-settings label { @apply flex flex-col gap-2; }
+  .model-settings select { @apply w-full rounded-lg border border-[#454b57] bg-[#30343d] px-3 py-2 text-copy disabled:opacity-60; }
+  .model-settings .secondary-button { @apply self-start; }
   .reset-description { @apply mb-6 text-sm leading-6 text-muted; }
   .reset-actions { @apply mt-5 flex justify-end gap-3; }
   .danger-button { @apply inline-flex items-center justify-center gap-2 rounded-lg bg-[#b84b4b] px-3 py-[6px] text-xs text-white hover:bg-[#c95757] disabled:opacity-50; }

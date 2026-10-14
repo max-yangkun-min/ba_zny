@@ -11,6 +11,7 @@ import { Store, type ConversationRow } from '../server/store.js';
 function setup() {
   const directory = mkdtempSync(join(tmpdir(), 'pa-configuration-'));
   const store = new Store(directory);
+  store.saveModelSettings({ model: 'test-model', reasoningLevel: 'high', thinking: true });
   const config = { port: 3100, publicUrl: 'http://localhost:3100', dataDir: directory };
   store.saveUser({ id: 'alice', name: 'alice', avatar: null }, 'token');
   const runtime = new BladeRuntime(store, config, () => {});

@@ -78,8 +78,8 @@ export class AuthResource {
     return this.client.json("GET", "/api/auth/providers")
   }
 
-  getMe(): Promise<UserInfo> {
-    return this.client.json("GET", "/api/auth/me")
+  getMe(options: { signal?: AbortSignal } = {}): Promise<UserInfo> {
+    return this.client.jsonFromInit("/api/auth/me", { signal: options.signal })
   }
 
   logout(): Promise<{ logout_url: string }> {

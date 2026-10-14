@@ -1,3 +1,5 @@
+import type { PreparedSendOptions } from '@blade-hq/agent-client';
+
 export type TaskStatus = 'queued' | 'running' | 'waiting' | 'succeeded' | 'failed' | 'stopping' | 'stopped';
 export type DeliveryStatus = 'pending' | 'sent' | 'failed' | 'uncertain';
 export interface Attachment { id: string; name: string; mime: string; size: number }
@@ -18,7 +20,8 @@ export interface Task {
 export interface DebugEntry { id: number; conversationId: string; kind: string; data?: unknown; createdAt: string }
 export interface AssistantActivity { phase: 'idle' | 'working' | 'waiting' | 'reconnecting'; description: string; detail?: string; animation?: 'thinking' | 'working'; updatedAt: number }
 export interface Conversation { activity?: AssistantActivity; baUrl: string | null; id: string; taskId: string | null; title: string; status: string; error: string | null }
-export interface Profile { id: string; name: string; avatar: string | null }
+export interface Profile { id: string; name: string; avatar: string | null; isAdmin?: boolean }
+export interface ModelSettings { model: string; reasoningLevel: NonNullable<PreparedSendOptions['reasoningLevel']> | null; thinking: boolean }
 export interface Snapshot { messages: UserMessage[]; tasks: Task[]; conversations: Conversation[]; cursor: number }
 export const TASK_LABELS: Record<TaskStatus, string> = {
   queued: '等待执行', running: '进行中', waiting: '等待信息', succeeded: '已完成',

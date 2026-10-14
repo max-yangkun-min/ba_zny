@@ -3,6 +3,7 @@ import type { FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { Store, id } from './store.js';
 import type { Engine } from './engine.js';
+import { availableModels, REASONING_LEVELS } from './model-settings.js';
 
 export interface Context { owner?: string; engine: Engine }
 const t = initTRPC.context<Context>().create({ sse: { ping: { enabled: true, intervalMs: 10000 }, client: { reconnectAfterInactivityMs: 25000 } } });
@@ -10,8 +11,22 @@ const authenticated = t.procedure.use(({ ctx, next }) => {
   if (!ctx.owner) throw new TRPCError({ code: 'UNAUTHORIZED', message: '请先登录' });
   return next({ ctx: { ...ctx, owner: ctx.owner } });
 });
+const administrator = authenticated.use(async ({ ctx, next }) => {
+  if ((await ctx.engine.blade.client(ctx.owner).auth.getMe({ signal: AbortSignal.timeout(2000) })).is_admin !== true) throw new TRPCError({ code: 'FORBIDDEN', message: '只有管理员可以配置助手模型' });
+  return next();
+});
 export function createRouter(engine: Engine) {
   return t.router({
+    modelSettings: t.router({
+      get: administrator.query(async ({ ctx }) => {
+        const catalog = await engine.modelSettings.catalog(ctx.owner);
+        return { settings: await engine.modelSettings.initialize(ctx.owner, catalog), models: availableModels(catalog) };
+      }),
+      save: administrator.input(z.object({ model: z.string().min(1).max(512), reasoningLevel: z.enum(REASONING_LEVELS).nullable() }).strict()).mutation(async ({ ctx, input }) => {
+        try { return await engine.modelSettings.save(ctx.owner, input.model, input.reasoningLevel); }
+        catch (error) { throw new TRPCError({ code: 'BAD_REQUEST', message: engine.safeError(error) }); }
+      }),
+    }),
     snapshot: authenticated.query(({ ctx }) => { engine.store.main(ctx.owner); return engine.snapshot(ctx.owner); }),
     history: authenticated.input(z.object({ before: z.number().int().positive() })).query(({ ctx, input }) => engine.store.messages(ctx.owner, input.before)),
     reset: authenticated.input(z.object({ conversationId: z.uuid() })).mutation(async ({ ctx, input }) => {

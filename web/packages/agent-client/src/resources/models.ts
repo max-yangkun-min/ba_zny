@@ -3,6 +3,9 @@ import type { BladeClient } from "../blade-client"
 export interface ModelOption {
   id: string
   label: string
+  thinkingAvailable?: boolean
+  reasoningLevels?: string[]
+  defaultReasoningLevel?: string
   /**
    * 把这个模型发给 `baseUrl` 时该用的名字。`id` 是平台内部标识，接了多个模型服务时
    * 形如 `provider-xxx::name`，直接发过去会被拒。不在 `baseUrl` 那个服务上的模型
@@ -38,7 +41,7 @@ export interface ModelCatalog {
 export class ModelsResource {
   constructor(private client: BladeClient) {}
 
-  list(): Promise<ModelCatalog> {
-    return this.client.json("GET", "/api/config/models")
+  list(options: { signal?: AbortSignal } = {}): Promise<ModelCatalog> {
+    return this.client.jsonFromInit("/api/config/models", { signal: options.signal })
   }
 }

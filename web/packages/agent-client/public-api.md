@@ -168,7 +168,7 @@ getContext: () => Record<string, unknown> | Promise<Record<string, unknown>>
 
 ```ts
 exchangeCode: (params: ExchangeCodeParams) => Promise<ExchangeCodeResult>
-getMe: () => Promise<UserInfo>
+getMe: (options?: { signal?: AbortSignal; }) => Promise<UserInfo>
 getProviders: () => Promise<ProvidersResponse>
 login: (options?: LoginOptions) => Promise<LoginResult>
 logout: () => Promise<{ logout_url: string; }>
@@ -576,15 +576,18 @@ unavailableProviderIds: string[] | undefined
 ## `ModelOption` (interface)
 
 ```ts
+defaultReasoningLevel: string | undefined
 id: string
 label: string
+reasoningLevels: string[] | undefined
 serviceModelId: string | undefined
+thinkingAvailable: boolean | undefined
 ```
 
 ## `ModelsResource` (class)
 
 ```ts
-list: () => Promise<ModelCatalog>
+list: (options?: { signal?: AbortSignal; }) => Promise<ModelCatalog>
 ```
 
 ## `MountHandle` (interface)

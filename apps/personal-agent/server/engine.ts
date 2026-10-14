@@ -6,10 +6,12 @@ import { describeActivity } from './activity.js';
 import type { AssistantActivity } from '../shared/types.js';
 import type { Config } from './config.js';
 import { NaiveDelegation, type DelegationPort } from './delegation.js';
+import { ModelSettingsService } from './model-settings.js';
 
 export class Engine {
   readonly blade: BladeRuntime;
   readonly delegation: DelegationPort;
+  readonly modelSettings: ModelSettingsService;
   private activities = new Map<string, AssistantActivity>();
   snapshot(owner: string) {
     const snapshot = this.store.snapshot(owner);
@@ -46,6 +48,7 @@ export class Engine {
   private syncTimers = new Map<string, NodeJS.Timeout>();
   constructor(readonly store: Store, config: Config) {
     this.blade = new BladeRuntime(store, config, (c, s) => this.observe(c, s), c => conversationTools(this, c));
+    this.modelSettings = new ModelSettingsService(store, this.blade);
     this.delegation = new NaiveDelegation(store, () => this.wake());
   }
   start() { this.timer = setInterval(() => this.wake(), 3000); this.wake(); }
@@ -105,8 +108,12 @@ export class Engine {
       if (!this.store.conversation(conversation.id)) return;
       const referenced = payload.replyTo ? this.store.message(command.owner, payload.replyTo) : null;
       const content = `${payload.content}${referenced ? `\n引用的用户时间线消息：\n${referenced.content}` : ''}${paths.length ? `\n用户附件（委派或追加任务时可用 attachments 转交 fileId）：\n${JSON.stringify(paths)}` : ''}`;
+      const modelOptions = await this.modelSettings.sendOptions(command.owner);
+      if (!this.store.conversation(conversation.id)) return;
+      task = conversation.task_id ? this.store.task(conversation.owner, conversation.task_id) : undefined;
+      if (task?.status === 'stopping' || task?.status === 'stopped') break;
       try {
-        payload.prepared = session.prepareSend(content, { mode: 'executing', ...(payload.contextAttachments ? { contextAttachments: payload.contextAttachments } : {}) });
+        payload.prepared = session.prepareSend(content, { mode: 'executing', ...modelOptions, ...(payload.contextAttachments ? { contextAttachments: payload.contextAttachments } : {}) });
       } catch (error) {
         if (command.kind !== 'result') throw error;
         // No network submission happened: this is a definite validation failure,

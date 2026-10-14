@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync, chmodSync, rmSync }
 import { join } from 'node:path';
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID, createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import type { Attachment, Conversation, DebugEntry, Profile, Snapshot, Task, TaskStatus, UserMessage } from '../shared/types.js';
+import type { Attachment, Conversation, DebugEntry, ModelSettings, Profile, Snapshot, Task, TaskStatus, UserMessage } from '../shared/types.js';
 
 export const id = () => randomUUID();
 export const now = () => new Date().toISOString();
@@ -32,6 +32,7 @@ export class Store {
     chmodSync(join(directory, 'assistant.sqlite'), 0o600);
     this.db.exec(`
       PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;
+      CREATE TABLE IF NOT EXISTS model_settings(id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, profile TEXT NOT NULL, token TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS workspace_groups(owner TEXT PRIMARY KEY REFERENCES users(id),group_id TEXT NOT NULL UNIQUE);
       CREATE TABLE IF NOT EXISTS logins(id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES users(id), expires INTEGER NOT NULL);
@@ -89,6 +90,13 @@ export class Store {
     this.run('INSERT INTO users VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET profile=excluded.profile,token=excluded.token', profile.id, JSON.stringify(profile), this.encrypt(token));
   }
   profile(owner: string): Profile { return JSON.parse(this.get<{ profile: string }>('SELECT profile FROM users WHERE id=?', owner)!.profile); }
+  modelSettings(): ModelSettings | null {
+    const row = this.get<{ value: string }>('SELECT value FROM model_settings WHERE id=1');
+    return row ? JSON.parse(row.value) : null;
+  }
+  saveModelSettings(settings: ModelSettings, initialize = false) {
+    this.run(initialize ? 'INSERT OR IGNORE INTO model_settings VALUES(1,?)' : 'INSERT INTO model_settings VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value', JSON.stringify(settings));
+  }
   token(owner: string) { return this.decrypt(this.get<{ token: string }>('SELECT token FROM users WHERE id=?', owner)!.token); }
   login(owner: string) {
     const cookie = randomBytes(32).toString('base64url');

@@ -11,7 +11,9 @@ export function registerAuth(app: FastifyInstance, config: Config, engine: Engin
   const cookie = { httpOnly: true, sameSite: 'lax' as const, secure: config.publicUrl.startsWith('https:'), path: '/' };
   app.get('/api/auth/me', async request => {
     const owner = engine.store.authenticate(request.cookies.pa_session);
-    return { user: owner ? engine.store.profile(owner) : null };
+    if (!owner) return { user: null };
+    const isAdmin = await engine.blade.client(owner).auth.getMe({ signal: AbortSignal.timeout(2000) }).then(identity => identity.is_admin === true).catch(() => false);
+    return { user: { ...engine.store.profile(owner), isAdmin } };
   });
   app.post('/api/auth/start', async (_request, reply) => {
     for (const [key, value] of pending) if (value.expires < Date.now()) pending.delete(key);
