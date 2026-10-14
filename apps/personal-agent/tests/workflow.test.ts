@@ -647,6 +647,35 @@ test('SDK 请求在网络发送前持久化；回执丢失后复用快照，不�
   } finally { await s.close(); }
 });
 
+
+test('BA 已接收的消息在恢复队列失败与重连后保持 sent，不重复发送', async () => {
+  const s = await setup();
+  try {
+    const main = s.store.main('alice');
+    let sends = 0;
+    const session = {
+      prepareSend: (content: string, options: object) => ({ sessionId: 'main', requestId: 'same-request', content, options }),
+      sendPrepared: async (request: any) => { sends++; return { status: 'accepted', requestId: request.requestId, queueStatus: 'pending' }; },
+      getState: () => ({ queue: { paused: true, pauseReason: 'run_failed', items: [{ status: 'pending' }] } }),
+      resumeQueue: async () => ({ ok: false, message: '队列恢复失败' }),
+    };
+    s.engine.blade.connect = (async () => session) as any;
+    s.engine.blade.ensureConfiguration = async () => true;
+    const messageId = s.store.insertMessage('alice', 'user', '继续处理', []);
+    const commandId = s.store.command('alice', main.id, 'user', { content: '继续处理', messageId });
+    await assert.rejects((s.engine as any).process(main), /队列恢复失败/);
+    assert.equal(s.store.get<any>('SELECT status FROM commands WHERE id=?', commandId)!.status, 'sent');
+    assert.equal(s.store.message('alice', messageId)!.delivery, 'sent');
+    assert.equal(JSON.parse(s.store.get<any>('SELECT payload FROM commands WHERE id=?', commandId)!.payload).prepared.requestId, 'same-request');
+    const restarted = new Engine(s.store, { port: 3100, publicUrl: 'http://localhost:5173', dataDir: s.store.directory });
+    restarted.wake = () => {};
+    restarted.blade.connect = (async () => session) as any;
+    restarted.blade.ensureConfiguration = async () => true;
+    try { await (restarted as any).process(main); } finally { restarted.close(); }
+    assert.equal(sends, 1);
+  } finally { await s.close(); }
+});
+
 test('超限内部回执明确失败并保留完整快照，不无限重试或新增用户消息', async () => {
   const s = await setup();
   try {

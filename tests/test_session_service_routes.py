@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -500,3 +501,66 @@ async def test_console_stop_routes_to_owning_worker(monkeypatch, tmp_path):
     finally:
         await proxy.close()
     assert forwarded==[('POST','http://127.0.0.1:18024','running-session')]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("workers", [1, 2], ids=["8-to-1", "8-to-2"])
+async def test_container_shrink_migrates_owner_before_http_and_socket_lookup(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, workers: int,
+) -> None:
+    from blade_agent.server import socketio_handlers
+
+    primary = "http://127.0.0.1:18020"
+    retired = "http://127.0.0.1:18028"
+    store = SessionServiceRouteStore(tmp_path / ".sessions.db")
+    store.bind("retired", retired)
+    store.bind("live", primary)
+    store.bind("external", "http://ba-2:8020")
+    store.bind("path", "http://127.0.0.1:18028/other")
+    peer = SessionServiceRouteStore(tmp_path / ".sessions.db")
+    assert peer.target_for_session("retired").service_url == retired
+    monkeypatch.setenv("BLADE_AGENT_INTERNAL_PORT", "18020")
+    monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", str(workers))
+    if workers > 1:
+        monkeypatch.setenv("BLADE_AGENT_IS_DAEMON_WORKER", "1")
+    monkeypatch.delenv("BLADE_AGENT_DAEMON_WORKER_URL", raising=False)
+    if workers == 1:
+        monkeypatch.delenv("BLADE_AGENT_IS_DAEMON_WORKER", raising=False)
+    monkeypatch.setenv("BLADE_AGENT_SERVICE_URL", primary)
+    await asyncio.to_thread(store.prepare_container_routes, tmp_path)
+    assert store.reconcile_container_routes([primary]) == 0
+    assert store.target_for_session("retired").service_url == primary
+    assert store.target_for_session("live").service_url == primary
+    assert store.target_for_session("external").service_url == "http://ba-2:8020"
+    assert store.target_for_session("path").service_url.endswith("/other")
+    assert store.target_for_session("unbound") is None
+    if workers > 1:
+        monkeypatch.delenv("BLADE_AGENT_IS_DAEMON_WORKER")
+        monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://127.0.0.1:18019")
+        await asyncio.to_thread(peer.prepare_container_routes, tmp_path)
+        assert peer.target_for_session("retired").service_url == primary
+    monkeypatch.setattr(socketio_handlers, "get_session_service_route_store", lambda: store)
+    assert await socketio_handlers._is_session_owned_by_current_service("retired") == (True, primary)
+    proxy = SessionRouteProxy(store)
+    request = Request({"type": "http", "method": "GET", "path": "/api/sessions/retired", "query_string": b"", "headers": []})
+    try:
+        assert await proxy.proxy_if_remote(request, "retired") is None
+    finally:
+        await proxy.close()
+
+
+def test_container_reconciliation_keeps_live_owners_on_expand(tmp_path: Path) -> None:
+    store = SessionServiceRouteStore(tmp_path / ".sessions.db")
+    store.bind("live", "http://127.0.0.1:18022")
+    assert store.reconcile_container_routes(["http://127.0.0.1:18020", "http://127.0.0.1:18022", "http://127.0.0.1:18024"]) == 0
+    assert store.target_for_session("live").service_url.endswith(":18022")
+
+
+def test_direct_deployment_does_not_reconcile_loopback_owner(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    monkeypatch.delenv("BLADE_AGENT_PYTHON_WORKERS", raising=False)
+    store = SessionServiceRouteStore(tmp_path / ".sessions.db")
+    store.bind("other", "http://127.0.0.1:18028")
+    store.prepare_container_routes(tmp_path)
+    assert store.target_for_session("other").service_url.endswith(":18028")

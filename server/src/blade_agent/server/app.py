@@ -703,6 +703,9 @@ def create_app(
 
     @asynccontextmanager
     async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
+        route_store = get_session_service_route_store()
+        if route_store is not None:
+            await asyncio.to_thread(route_store.prepare_container_routes, workspace)
         await sio.start()
         lifespan_start = time.perf_counter()
         lifespan_last_stage = lifespan_start

@@ -133,12 +133,13 @@ export class Engine {
       this.store.event(command.owner);
       throw new Error(receipt.message ?? '消息接收结果待确认，将使用同一请求 ID 重试');
     }
+    // Acceptance is durable even if resuming execution fails afterward.
+    this.markSent(command);
     const queue = session.getState().queue;
     if (command.kind !== 'result' && queue.paused && receipt.queueStatus === 'pending') {
       const resumed = await session.resumeQueue();
       if (!resumed.ok) throw new Error(resumed.message ?? '等待队列暂未恢复');
     }
-    this.markSent(command);
     const conversation = this.store.conversation(command.conversation_id);
     if (conversation?.task_id) this.store.setTask(command.owner, conversation.task_id, 'running');
   }

@@ -18,6 +18,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session, sessionmaker
 
 from blade_agent.host import db
+from blade_agent.host.worker_roles import prepare_once
 from blade_agent.host.db_models import (
     AgentBoardTaskRun as AgentBoardTaskRunRow,
 )
@@ -62,8 +63,8 @@ def extract_session_id_from_path(path: str) -> str | None:
     return None
 
 
-#: 正向归属的缓存时长。归属只在会话创建时写一次，之后没有任何改写或删除路径，
-#: 所以这个 TTL 不是为了跟上变化——它是「万一将来有人加了会话迁移」的兜底上限。
+#: 正向归属的缓存时长。归属在运行期间稳定；容器拓扑迁移在启动恢复前完成，
+#: 各 worker 完成启动准备时清空本进程缓存。TTL 仍为外部维护操作的兜底上限。
 #: 300 秒挡掉约 99% 的查询，再长收益递减。
 _ROUTE_CACHE_TTL_SECONDS = 300.0
 #: 条目只有两个短字符串。线上会话总数 4725 且还在涨，靠 TTL 不足以封顶，
@@ -80,7 +81,7 @@ class _RouteCache:
     进程恢复。反向结果在真实流量里本来就极少（实测 15 分钟 22538 次会话请求
     全部命中有归属行的会话），省下来的那点查询不值这个风险。
 
-    进程内即可：缓存的是不可变映射，8 个 worker 各自得出同一个答案，不需要
+    进程内即可：缓存的是运行期间稳定的映射，8 个 worker 各自得出同一个答案，不需要
     跨进程协调。反过来说，将来若要做写入侧失效，``threading.Lock`` 跨进程无效，
     那时得另想办法。
     """
@@ -145,6 +146,67 @@ class SessionServiceRouteStore:
         self._sessionmaker: sessionmaker[Session] = db.get_sessionmaker(db_path)
         self.cache = cache if cache is not None else _RouteCache()
 
+    def prepare_container_routes(self, workspace: Path) -> None:
+        """Reconcile entrypoint-owned loopback routes before serving requests."""
+        # These two values are exported by the container entrypoint. Direct
+        # multi-instance deployments do not declare this container topology.
+        port = os.environ.get("BLADE_AGENT_INTERNAL_PORT")
+        workers = os.environ.get("BLADE_AGENT_PYTHON_WORKERS")
+        if port is None or workers is None:
+            return
+        active_urls = tuple(
+            f"http://127.0.0.1:{int(port) + 2 * i}" for i in range(int(workers))
+        )
+
+        def reconcile() -> None:
+            changed = self.reconcile_container_routes(active_urls)
+            logger.info("startup session route reconciliation: migrated=%d", changed)
+
+        prepare_once(
+            workspace_root=workspace,
+            key="session-service-routes",
+            prepare=reconcile,
+            fingerprint_of=lambda: ",".join(active_urls),
+        )
+        # No worker may retain a pre-reconciliation lookup in its own cache.
+        self.cache.clear()
+
+    def reconcile_container_routes(self, active_urls: Collection[str]) -> int:
+        """Move retired container HTTP owners to the primary HTTP worker.
+
+        Only canonical loopback URLs emitted by entrypoint are eligible.
+        External owners and missing routes retain their existing meaning.
+        Run during startup, with a single preparing worker, before recovery.
+        """
+        active = tuple(_normalize_service_url(url) for url in active_urls)
+        if not active:
+            raise ValueError("container topology has no HTTP workers")
+        with self._sessionmaker() as session:
+            urls = session.scalars(
+                sa.select(SessionServiceRoute.service_url)
+                .distinct()
+                .where(SessionServiceRoute.service_url.startswith("http://127.0.0.1:"))
+            ).all()
+            retired = [
+                url
+                for url in urls
+                if url not in active
+                and re.fullmatch(r"http://127\.0\.0\.1:[0-9]+", url)
+            ]
+            if not retired:
+                return 0
+            result = session.execute(
+                sa.update(SessionServiceRoute)
+                .where(SessionServiceRoute.service_url.in_(retired))
+                .values(
+                    service_url=active[0],
+                    updated_at=datetime.now(timezone.utc).isoformat(),
+                )
+            )
+            session.commit()
+        self.cache.clear()
+        return db.rowcount(result)
+
     def bind(self, session_id: str, service_url: str) -> None:
         service_url = _normalize_service_url(service_url)
         now = datetime.now(timezone.utc).isoformat()
@@ -174,7 +236,7 @@ class SessionServiceRouteStore:
         这个方法挂在路由中间件上，每个 ``/api/sessions/*`` 请求都要走一次。
         直连 PG 时实测 p50 **1.67ms**（裸 SQL 只要 0.18ms，差的九倍是每次新建
         SQLAlchemy Session 加连接池 checkout），而且是同步调用、跑在事件循环上
-        （#2785）。归属不可变，所以查到的结果可以直接缓存。
+        （#2785）。运行期间归属稳定，所以查到的结果可以直接缓存。
         """
         cached = self.cache.get(session_id)
         if cached is not None:

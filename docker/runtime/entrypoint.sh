@@ -67,7 +67,7 @@ fi
 # 一个活着、但没有这个会话运行态的进程。daemon worker 不设
 # BLADE_AGENT_SERVICE_URL，路由代理是关的，它会把一切当本地处理——既不再
 # 转发也不报路由错误，返回 200 和一个不对的答案（#2789）。放到下方之后，孤儿
-# 归属一律指向没人监听的端口，干净地 502 并留下 session route proxy failed。
+# 归属不会误入 daemon；启动期在开放请求前将退役的本容器归属迁到主 HTTP worker。
 #
 # 顺带：daemon 端口不再随 worker 数漂移，扩缩容时 blade-cli 的重连落点稳定。
 readonly daemon_worker_port=$((internal_port - 1))
