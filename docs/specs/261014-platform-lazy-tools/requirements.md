@@ -10,4 +10,4 @@
 6. UI 支持 URL 或工作区 HTML、inline/preview；流式与历史使用同一 tool_ui 投影。
 7. 相关内置 Skill、角色和运行时提示指向原生入口，不再要求执行本期 CLI 命令。
 
-不迁移浏览器、远程电脑、资源凭据、应用上线、Hub、文件传输、PocketBase 或 daemon 专有能力；不发版、不部署，不新增环境变量。CLI 保留为外部脚本接口，本期不扩展 daemon 兼容范围。
+不迁移浏览器、远程电脑、资源凭据、应用上线、Hub、文件传输、PocketBase 或 daemon 专有能力；不发版、不部署，不新增环境变量。已迁移 CLI 的退出见 ../261014-retire-platform-cli/design.md；未迁移命令继续保留，不扩展 daemon 兼容范围。

@@ -10,25 +10,6 @@ import (
 	"testing"
 )
 
-func TestTopicFilesListUsesSessionAndMetadata(t *testing.T) {
-	t.Setenv("BLADE_SESSION_ID", "session")
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/topic-agent/files" || r.URL.Query().Get("session_id") != "session" || r.Header.Get("Authorization") != "Bearer test-token" {
-			t.Errorf("request=%s %v", r.URL, r.Header)
-		}
-		writeJSON(t, w, topicAssetsResponse{GroupID: "topic", Items: []topicAsset{{Path: "docs", IsDir: true}, {Path: "docs/report.txt", Size: 7, SubmittedByName: "王同事", UpdatedAt: "2026-09-30T08:00:00Z", Message: "整理好了"}}})
-	}))
-	defer server.Close()
-	out, err := runRootForTest(t, server.URL, "topic", "files", "ls")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"docs/", "docs/report.txt", "7 字节", "王同事", "整理好了"} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("missing %s in %s", want, out)
-		}
-	}
-}
 func TestTopicFilesPutStreamsExplicitCopy(t *testing.T) {
 	t.Setenv("BLADE_SESSION_ID", "session")
 	source := filepath.Join(t.TempDir(), "报告.txt")

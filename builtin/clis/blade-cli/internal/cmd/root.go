@@ -21,8 +21,8 @@ func NewRoot() *cobra.Command {
 		Short: "Blade Agent CLI",
 		Long: `Blade Agent 的命令行工具。
 
-支持 Blade Hub 资源、对话测试（chat）、记忆（memory）、历史会话（session）、后台任务（bg）、
-远程电脑（remote-computer）、应用端口。
+支持 Blade Hub 资源、对话测试（chat）、会话文件传输（session）、远程电脑（remote-computer）等。
+记忆、历史查询、看板、协同消息、端口、项目创建、后台任务和展示使用 platform_inspect / platform_run。
 所有命令默认输出语义化文本；--json 输出 JSON；--jq <expr> 在 CLI 内裁剪字段，
 裁剪发生在进入 agent context 之前，可大幅减少 token。
 
@@ -40,24 +40,18 @@ func NewRoot() *cobra.Command {
 	root.PersistentFlags().StringVar(&flagAPIURL, "api-url", "", "后端地址（覆盖 BLADE_API_URL）")
 	root.PersistentFlags().StringVar(&flagAPITok, "api-token", "", "API token（覆盖 BLADE_API_TOKEN）")
 
-	root.AddCommand(newMemoryCmd())
 	root.AddCommand(newResourceCmd())
-	root.AddCommand(newBgCmd())
 	root.AddCommand(newAppCmd())
 	root.AddCommand(newChatCmd())
 	root.AddCommand(newEliteDesignCmd())
 	root.AddCommand(newPbCmd())
 	root.AddCommand(newSessionCmd())
-	root.AddCommand(newProjectCmd())
 	root.AddCommand(newSkillCmd())
 	root.AddCommand(newSolutionCmd())
 	root.AddCommand(newHubCmd())
-	root.AddCommand(newKanbanCmd())
 	root.AddCommand(newRoomCmd())
 	root.AddCommand(newTopicCmd())
 	root.AddCommand(newBrowserCmd())
-	root.AddCommand(newPortCmd())
-	root.AddCommand(newUiCmd())
 	root.AddCommand(newCaptureCmd())
 	root.AddCommand(newVersionCmd())
 	root.AddCommand(newRemoteComputerCmd())

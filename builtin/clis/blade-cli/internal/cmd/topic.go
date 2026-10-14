@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/so2liu/blade-agent/cli/internal/client"
-	"github.com/so2liu/blade-agent/cli/internal/format"
 	"github.com/spf13/cobra"
 )
 
@@ -26,57 +25,15 @@ type topicAsset struct {
 	UpdatedAt       string `json:"updated_at"`
 	Message         string `json:"message"`
 }
-type topicAssetsResponse struct {
-	GroupID string       `json:"group_id"`
-	Items   []topicAsset `json:"items"`
-}
 
 func newTopicCmd() *cobra.Command {
 	topic := &cobra.Command{Use: "topic", Short: "主题共享资产"}
-	files := &cobra.Command{Use: "files", Short: "主题资产：列出、拉取、提交", Long: "主题由当前会话确定。资产是共享副本，提交不会移动本地文件，拉取不会自动同步。"}
-	files.AddCommand(newTopicFilesLsCmd(), newTopicFilesGetCmd(), newTopicFilesPutCmd())
+	files := &cobra.Command{Use: "files", Short: "主题资产：拉取、提交", Long: "主题由当前会话确定。资产是共享副本，提交不会移动本地文件，拉取不会自动同步。"}
+	files.AddCommand(newTopicFilesGetCmd(), newTopicFilesPutCmd())
 	topic.AddCommand(files)
 	return topic
 }
-func newTopicFilesLsCmd() *cobra.Command {
-	return &cobra.Command{Use: "ls", Short: "列出主题资产与提交说明", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
-		session, err := currentSessionID()
-		if err != nil {
-			return err
-		}
-		cli, err := newClient()
-		if err != nil {
-			return err
-		}
-		var response topicAssetsResponse
-		if err = cli.Get("/api/topic-agent/files", map[string]string{"session_id": session}, &response); err != nil {
-			return err
-		}
-		return format.Render(os.Stdout, currentFormatOptions(), response, func(data any) string {
-			result := data.(topicAssetsResponse)
-			if len(result.Items) == 0 {
-				return "（主题还没有资产）\n"
-			}
-			var out strings.Builder
-			for _, file := range result.Items {
-				if file.IsDir {
-					fmt.Fprintf(&out, "%s/\n", file.Path)
-					continue
-				}
-				name := file.SubmittedByName
-				if name == "" {
-					name = file.SubmittedBy
-				}
-				fmt.Fprintf(&out, "%s\t%d 字节\t%s\t%s", file.Path, file.Size, name, file.UpdatedAt)
-				if file.Message != "" {
-					fmt.Fprintf(&out, "\t%s", file.Message)
-				}
-				out.WriteByte('\n')
-			}
-			return out.String()
-		})
-	}}
-}
+
 func newTopicFilesGetCmd() *cobra.Command {
 	return &cobra.Command{Use: "get <资产路径> [本地路径]", Short: "拉取资产，默认写到当前目录同名文件", Args: cobra.RangeArgs(1, 2), RunE: func(cmd *cobra.Command, args []string) error {
 		session, err := currentSessionID()

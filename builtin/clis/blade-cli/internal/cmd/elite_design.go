@@ -5,6 +5,7 @@ import (
 	neturl "net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -43,7 +44,7 @@ func newEliteDesignCmd() *cobra.Command {
 	return command
 }
 
-// eliteDesignTask 是本命令族要用到的看板卡片字段，与 kanban 命令共用同一批 API。
+// eliteDesignTask 是本命令族要用到的看板卡片字段，使用平台看板 API。
 type eliteDesignTask struct {
 	ID         int    `json:"id"`
 	ProjectID  int    `json:"project_id"`
@@ -119,7 +120,7 @@ blade elite-design create "$(cat 需求.md)" --title "二手书交易"`,
 			if prompt == "" {
 				return client.NewInputError("需求不能为空")
 			}
-			// 只有真的要派任务时才允许顺带把对话自己的看板建出来（同 kanban create）。
+			// 只有真的要派任务时才允许顺带把对话自己的看板建出来。
 			board, err := resolveBoardID(projectID, true)
 			if err != nil {
 				return err
@@ -196,7 +197,7 @@ func loadEliteDesignTask(projectID, taskID string) (*client.Client, string, elit
 	// 普通任务会话带进专业设计工作台，`export` 还会去下别的任务会话的 product-spec。
 	if strings.TrimSpace(task.SolutionID) != eliteDesignSolutionID {
 		return nil, "", task, client.NewInputError(
-			"任务 #%d 不是专业设计任务（solution %q），用 blade kanban 命令操作它",
+			"任务 #%d 不是专业设计任务（solution %q），请通过 platform_inspect / platform_run 的 kanban 能力操作它",
 			task.ID,
 			task.SolutionID,
 		)
@@ -469,4 +470,68 @@ blade elite-design play-story 12 us-checkout`,
 	}
 	addProjectIDFlag(command, &projectID)
 	return command
+}
+
+// Board API helpers belong to the remaining elite-design commands.
+func addProjectIDFlag(c *cobra.Command, target *string) {
+	c.Flags().StringVar(target, "project-id", "", "项目 ID（不填则用当前对话自己的看板）")
+}
+
+func requireProjectID(projectID string) (string, error) {
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return "", client.NewInputError("--project-id 不能为空")
+	}
+	if _, err := strconv.Atoi(projectID); err != nil {
+		return "", client.NewInputError("--project-id 必须是整数")
+	}
+	return projectID, nil
+}
+
+func requireTaskID(taskID string) (string, error) {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return "", client.NewInputError("task-id 不能为空")
+	}
+	if _, err := strconv.Atoi(taskID); err != nil {
+		return "", client.NewInputError("task-id 必须是整数")
+	}
+	return taskID, nil
+}
+
+func kanbanTasksPath(projectID string) string {
+	return "/api/agent-board/projects/" + pathEscape(projectID) + "/board-tasks"
+}
+
+func kanbanTaskPath(projectID, taskID string) string {
+	return kanbanTasksPath(projectID) + "/" + pathEscape(taskID)
+}
+
+func resolveProjectID(projectID string) (string, error) {
+	return resolveBoardID(projectID, false)
+}
+
+func resolveBoardID(projectID string, create bool) (string, error) {
+	if strings.TrimSpace(projectID) != "" {
+		return requireProjectID(projectID)
+	}
+	sessionID, err := currentSessionID()
+	if err != nil {
+		return "", err
+	}
+	cli, err := newClient()
+	if err != nil {
+		return "", err
+	}
+	query := map[string]string{}
+	if !create {
+		query["create"] = "false"
+	}
+	var project struct {
+		ID int `json:"id"`
+	}
+	if err := cli.Get("/api/agent-board/sessions/"+pathEscape(sessionID)+"/task-container", query, &project); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%d", project.ID), nil
 }

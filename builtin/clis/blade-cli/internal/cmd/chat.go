@@ -46,6 +46,14 @@ type createSessionResponse struct {
 	SessionID string `json:"session_id"`
 }
 
+type historyToolCall struct {
+	ID       string `json:"id"`
+	Function struct {
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
+	} `json:"function"`
+}
+
 type aggregatedHistoryMessage struct {
 	Role      string            `json:"role"`
 	Content   any               `json:"content"`
@@ -972,4 +980,27 @@ func newRequestID() string {
 		value[8:10],
 		value[10:16],
 	)
+}
+
+func stringifyContent(v any) string {
+	switch x := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return x
+	case []any:
+		var parts []string
+		for _, item := range x {
+			if m, ok := item.(map[string]any); ok {
+				if text, ok := m["text"].(string); ok {
+					parts = append(parts, text)
+					continue
+				}
+			}
+			parts = append(parts, fmt.Sprintf("%v", item))
+		}
+		return strings.Join(parts, "\n")
+	default:
+		return fmt.Sprintf("%v", v)
+	}
 }
