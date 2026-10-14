@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { createServer, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -338,6 +338,63 @@ test('IM 消息列表兼容字符串和直接文件对象，重试保持原顺�
   } finally { await s.close(); }
 });
 
+test('启动清理废弃工作空间关联后可重置，保留现用分组和其他用户记录', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'personal-agent-retired-bindings-'));
+  let store = new Store(directory);
+  try {
+    for (const owner of ['alice', 'bob']) {
+      store.saveUser({ id: owner, name: owner, avatar: null }, 'test-token');
+      store.run('INSERT INTO workspace_groups VALUES(?,?)', owner, `${owner}-group`);
+    }
+    const old = store.main('alice'); const bob = store.main('bob');
+    const file = store.saveFile('bob', '保留.txt', 'text/plain', Buffer.from('keep'));
+    store.db.exec('CREATE TABLE workspace_bindings(conversation_id TEXT PRIMARY KEY REFERENCES conversations(id),group_id TEXT NOT NULL,legacy_path TEXT)');
+    store.run('INSERT INTO workspace_bindings VALUES(?,?,?)', old.id, 'old-group', '/old/path');
+    assert.throws(() => store.reset('alice'), /FOREIGN KEY constraint failed/);
+    store.close(); store = new Store(directory);
+    assert.equal(store.get("SELECT name FROM sqlite_master WHERE name='workspace_bindings'"), undefined);
+    assert.notEqual(store.reset('alice').id, old.id);
+    assert.equal(store.main('bob').id, bob.id);
+    assert.equal(store.fileBytes(file.id).toString(), 'keep');
+    assert.equal(store.get<{ group_id: string }>('SELECT group_id FROM workspace_groups WHERE owner=?', 'alice')!.group_id, 'alice-group');
+    assert.deepEqual(store.all('PRAGMA foreign_key_check'), []);
+  } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('附件文件清理失败仍停止旧会话并发布已清空事件，在新会话记录清理错误', async () => {
+  const s = await setup();
+  try {
+    const old = s.store.main('alice');
+    const file = s.store.saveFile('alice', '旧附件.txt', 'text/plain', Buffer.from('old'));
+    const path = join(s.store.filesDir, file.id); rmSync(path); mkdirSync(path);
+    const retired: string[] = [];
+    s.engine.blade.retire = async c => { retired.push(c.id); };
+    s.engine.blade.connect = async () => ({} as AgentSession);
+    await s.client.reset.mutate({ conversationId: old.id });
+    const fresh = s.store.main('alice');
+    assert.notEqual(fresh.id, old.id); assert.deepEqual(retired, [old.id]);
+    assert.equal(s.store.file('alice', file.id), undefined);
+    assert.match(JSON.stringify(s.store.debugEntries('alice', fresh.id)), /旧附件文件清理失败/);
+    assert.equal(s.store.get<{ kind: string }>('SELECT kind FROM events WHERE owner=? ORDER BY sequence DESC LIMIT 1', 'alice')!.kind, 'reset');
+  } finally { await s.close(); }
+});
+
+test('重置事务失败保留记录和旧能力，不发布重置事件并解除锁', async () => {
+  const s = await setup();
+  try {
+    const old = s.store.main('alice');
+    s.store.insertMessage('alice', 'assistant', '保留消息', []);
+    s.store.db.exec("CREATE TRIGGER reject_reset BEFORE DELETE ON conversations BEGIN SELECT RAISE(ABORT, '模拟重置失败'); END");
+    const cursor = s.store.cursor('alice');
+    await assert.rejects(s.client.reset.mutate({ conversationId: old.id }), /模拟重置失败/);
+    assert.equal(s.engine.isResetting('alice'), false);
+    assert.equal(s.store.main('alice').id, old.id);
+    assert.equal(s.store.capability(s.store.decrypt(old.capability))!.id, old.id);
+    assert.equal(s.store.messages('alice')[0].content, '保留消息');
+    assert.deepEqual(s.store.all<{ kind: string }>('SELECT kind FROM events WHERE owner=? AND sequence>?', 'alice', cursor).map(e => e.kind), ['state']);
+  } finally { await s.close(); }
+});
+
 test('重置仅清空当前用户、撤销旧能力并用当前方案立即创建新 BA 主会话，旧确认不能重复重置', async () => {
   const s = await setup();
   try {
@@ -419,6 +476,7 @@ test('重置后 BA 创建失败明确记录清空结果，解除重置锁后新�
     assert.deepEqual(s.store.messages('alice'), []);
     const fresh = s.store.main('alice'); assert.notEqual(fresh.id, old.id);
     assert.match(fresh.error!, /BA 不可用/);
+    assert.equal(s.store.get<{ kind: string }>('SELECT kind FROM events WHERE owner=? ORDER BY sequence DESC LIMIT 1', 'alice')!.kind, 'reset');
     await s.client.send.mutate({ requestId: crypto.randomUUID(), content: '重试', attachments: [] });
     assert.equal(s.store.get<any>('SELECT conversation_id FROM commands WHERE owner=?', 'alice')!.conversation_id, fresh.id);
   } finally { await s.close(); }

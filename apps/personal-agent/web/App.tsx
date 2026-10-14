@@ -35,7 +35,7 @@ function Workspace({ user }: { user: Profile }) {
   const [showSettings, setShowSettings] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetError, setResetError] = useState('');
-  const reset = useMutation({ mutationFn: () => api.reset.mutate({ conversationId: snapshot.data!.conversations.find(c => !c.taskId)!.id }), onSuccess: () => window.location.reload(), onError: e => setResetError(e.message) });
+  const reset = useMutation({ mutationFn: () => api.reset.mutate({ conversationId: snapshot.data!.conversations.find(c => !c.taskId)!.id }), onSuccess: () => setConfirmReset(false), onError: e => setResetError(e.message) });
   const [preview, setPreview] = useState<Attachment | null>(null);
   const [quote, setQuote] = useState<UserMessage | null>(null);
   const [older, setOlder] = useState<UserMessage[]>([]);
@@ -70,7 +70,13 @@ function Workspace({ user }: { user: Profile }) {
     if (!data) return;
     const subscription = api.changes.subscribe({ lastEventId: String(data.cursor) }, {
       onData: event => {
-        if (event.data.kind === 'reset') { window.location.reload(); return; }
+        if (event.data.kind === 'reset') {
+          setConversationId(''); setSelectedTask(null); setOptimistic(null); setPreview(null); setQuote(null);
+          setOlder([]); setDebugOlder([]); setFiles([]); setText(''); setError(''); setUnread(0);
+          setHasOlder(true); setHasDebugOlder(true); lastSequence.current = 0; sendRequest.current = null;
+          client.removeQueries({ queryKey: ['debug'] }); client.removeQueries({ queryKey: ['taskProgress'] });
+          void client.invalidateQueries({ queryKey: ['snapshot'] }); return;
+        }
         if (event.data.kind === 'state') void client.invalidateQueries({ queryKey: ['snapshot'] });
         if (event.data.kind === 'debug') { void client.invalidateQueries({ queryKey: ['debug'] }); void client.invalidateQueries({ queryKey: ['taskProgress'] }); void client.invalidateQueries({ queryKey: ['snapshot'] }); }
       },

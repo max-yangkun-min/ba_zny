@@ -22,9 +22,11 @@ export class Engine {
   async reset(owner: string) {
     this.resetting.add(owner);
     const conversations = this.store.all<ConversationRow>('SELECT * FROM conversations WHERE owner=?', owner);
+    let cleared = false;
     try {
       // Revoking old identities first prevents in-flight callbacks from publishing again.
       const main = this.store.reset(owner);
+      cleared = true;
       for (const conversation of conversations) {
         clearTimeout(this.syncTimers.get(conversation.id));
         this.syncTimers.delete(conversation.id); this.activities.delete(conversation.id);
@@ -37,7 +39,7 @@ export class Engine {
         this.store.run("UPDATE conversations SET status='failed',error=? WHERE id=?", message, main.id);
         throw new Error(message);
       }
-    } finally { this.resetting.delete(owner); this.store.event(owner, 'reset'); this.wake(); }
+    } finally { this.resetting.delete(owner); this.store.event(owner, cleared ? 'reset' : 'state'); this.wake(); }
   }
   private timer?: NodeJS.Timeout;
   private closed = false;

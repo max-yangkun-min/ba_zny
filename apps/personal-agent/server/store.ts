@@ -64,6 +64,8 @@ export class Store {
       CREATE INDEX IF NOT EXISTS message_owner ON messages(owner, sequence);
       CREATE INDEX IF NOT EXISTS debug_conversation ON debug(owner, conversation_id, id);
       CREATE INDEX IF NOT EXISTS event_owner ON events(owner, sequence);
+      -- Retired workspace metadata must not keep foreign keys to active conversations.
+      DROP TABLE IF EXISTS workspace_bindings;
     `);
     this.changes.setMaxListeners(0);
   }
@@ -111,7 +113,10 @@ export class Store {
       for (const table of ['commands', 'debug', 'messages', 'tasks', 'conversations', 'files']) this.run(`DELETE FROM ${table} WHERE owner=?`, owner);
       return this.main(owner);
     });
-    for (const file of files) rmSync(join(this.filesDir, file.id), { force: true });
+    for (const file of files) {
+      try { rmSync(join(this.filesDir, file.id), { force: true }); }
+      catch { this.debug(owner, main.id, 'error', { message: '旧附件文件清理失败，附件访问权限已撤销', fileId: file.id }); }
+    }
     return main;
   }
   conversation(conversationId: string) { return this.get<ConversationRow>('SELECT * FROM conversations WHERE id=?', conversationId); }
