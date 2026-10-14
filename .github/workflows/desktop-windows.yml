@@ -61,7 +61,7 @@ jobs:
 
       - name: Install dependencies
         working-directory: web
-        run: pnpm install --frozen-lockfile
+        run: pnpm --fail-if-no-match --filter @agent/desktop... install --frozen-lockfile
 
       - name: Typecheck desktop
         working-directory: web

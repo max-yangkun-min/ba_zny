@@ -43,8 +43,7 @@ if [ "$(uname -s)" != "Linux" ]; then
 fi
 pytest_workers="${PYTEST_WORKERS:-4}"
 (cd daemonrpc && GOWORK=off go test ./...)
-# Match CI: prepare the Go history fixture outside pytest's per-test timeout.
-(cd ba && GOWORK=off go test ./internal/server -run '^$')
+# Go history parity 在下方 process 阶段按 120 秒预算执行，不为快速集合预编译。
 uv run --no-sync pytest -q -n "$pytest_workers" --dist loadfile --block-external-network --timeout=30 --durations=20 \
   --deselect tests/test_server_frontend.py::test_create_app_resolves_default_paths_from_repo_root \
   ${pytest_deselect[@]+"${pytest_deselect[@]}"}

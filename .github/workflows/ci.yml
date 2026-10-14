@@ -142,10 +142,18 @@ jobs:
               - 'ba/internal/host/sessions/**'
               - 'ba/go.mod'
               - 'ba/go.sum'
-            # <blade-chat> 冻结契约门禁：IIFE 产物由 agent-react 构建，但聊天 UI 会在
-            # web 下的多个包之间迁移（#3057），按整个 web/ 触发，免得漏掉新包。
+            # IIFE 与 React 18 的实际输入：SDK、共享 UI、构建配置及锁文件。
+            # 新增 SDK workspace 依赖时须同步此列表；宿主页面不参与 IIFE 构建。
             sdk_embed:
-              - 'web/**'
+              - 'web/packages/agent-client/**'
+              - 'web/packages/agent-react/**'
+              - 'web/packages/ui/**'
+              - 'web/e2e-sdk/**'
+              - 'web/package.json'
+              - 'web/pnpm-lock.yaml'
+              - 'web/pnpm-workspace.yaml'
+              - 'web/tsconfig.base.json'
+              - 'web/scripts/install-git-hooks.cjs'
               - '.github/workflows/ci.yml'
 
   validate-cli:
@@ -377,12 +385,6 @@ jobs:
           go-version-file: builtin/clis/blade-cli/go.mod
           cache-dependency-path: builtin/clis/blade-cli/go.sum
 
-      - name: Build Blade CLI for legacy MCP compatibility test
-        working-directory: builtin/clis/blade-cli
-        run: |
-          go build -trimpath -o /tmp/blade .
-          echo /tmp >> "$GITHUB_PATH"
-
       - name: Install uv
         uses: astral-sh/setup-uv@v5
         with:
@@ -394,13 +396,8 @@ jobs:
           rm -rf .venv
           uv sync --frozen --group dev
 
-      - name: Prepare Go history parity tests
-        # The history parity test invokes ba/internal/server. Compile that test
-        # package before pytest's 30-second budget, including on a cold Go cache.
-        # Building Blade CLI above does not prepare this package.
-        working-directory: ba
-        run: GOWORK=off go test ./internal/server -run '^$'
-
+      # 调用 CLI / Go history fixture 的用例均为 process，默认快速集合跳过。
+      # validate-web 的跨语言门禁与 scheduled-slow 保留真实编译和执行。
       - name: Pytest fast gate
         run: |
           uv run --no-sync pytest -q -n 4 --dist loadfile --block-external-network \
@@ -570,7 +567,7 @@ jobs:
   # React 19 已在 validate-web 的 pnpm test 中验证，这里只补 React 18 兼容性。
   sdk-react-compat:
     needs: changes
-    if: needs.changes.outputs.web == 'true'
+    if: needs.changes.outputs.sdk_embed == 'true'
     runs-on: blacksmith-4vcpu-ubuntu-2404
     strategy:
       matrix:
