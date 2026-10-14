@@ -281,14 +281,16 @@ export function HtmlPreview({ content, revision, bridgeSessionId, filePath, file
           <span className="text-[11px] text-blue-500">点击预览中的内容，按 Esc 取消</span>
         ) : null}
         <div className="flex-1" />
-        <button
-          type="button"
-          onClick={openInNewWindow}
-          className="flex items-center gap-1 rounded px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground"
-        >
-          <ExternalLink size={12} />
-          新窗口
-        </button>
+        {!requiresVitePreview ? (
+          <button
+            type="button"
+            onClick={openInNewWindow}
+            className="flex items-center gap-1 rounded px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground"
+          >
+            <ExternalLink size={12} />
+            新窗口
+          </button>
+        ) : null}
       </div>
       <div className="min-h-0 flex-1">
         {showSource ? (
@@ -297,9 +299,9 @@ export function HtmlPreview({ content, revision, bridgeSessionId, filePath, file
           </pre>
         ) : requiresVitePreview ? (
           <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-            <p className="text-sm font-medium text-foreground">这是 Vite 应用入口文件</p>
+            <p className="text-sm font-medium text-foreground">请在运行预览中查看页面</p>
             <p className="max-w-md text-xs leading-5 text-muted-foreground">
-              直接打开 HTML 文件不会启动 Vite，也不会编译应用代码。请打开运行预览查看完整页面。
+              此文件是应用入口页面，请打开运行预览查看完整效果。
             </p>
             <button
               type="button"
