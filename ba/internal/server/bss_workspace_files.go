@@ -113,6 +113,13 @@ func (d *bssWorkspaceFiles) ensure(ctx context.Context) error {
 	return nil
 }
 
+func (d *bssWorkspaceFiles) confinementRoot() string {
+	if d.viewerID == d.ownerID {
+		return "/root"
+	}
+	return d.root
+}
+
 func (d *bssWorkspaceFiles) containerIDValue() string {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
@@ -158,7 +165,8 @@ func (d *bssWorkspaceFiles) resolveRemote(ctx context.Context, raw string) (stri
 	if err != nil {
 		return "", err
 	}
-	command := "root=$(realpath -e -- " + bssShellQuote(d.root) + ") && " +
+	root := d.confinementRoot()
+	command := "root=$(realpath -e -- " + bssShellQuote(root) + ") && " +
 		"target=$(realpath -m -- " + bssShellQuote(full) + ") && " +
 		"printf '%s\\t%s' \"$root\" \"$target\""
 	resp, err := d.exec.RunCommand(d.rpcContext(ctx), &bsspb.RunCommandRequest{
@@ -186,14 +194,14 @@ func (d *bssWorkspaceFiles) ListDir(ctx context.Context, raw string) ([]workspac
 	if err != nil {
 		return nil, err
 	}
-	st, err := d.client.Stat(d.rpcContext(ctx), &bsspb.StatRequest{ContainerId: d.containerIDValue(), Path: full})
+	st, err := d.client.Stat(d.rpcContext(ctx), &bsspb.StatRequest{ContainerId: d.containerIDValue(), Path: full, WorkspaceRoot: d.confinementRoot()})
 	if err != nil {
 		return nil, err
 	}
 	if !st.GetExists() {
 		return []workspace.ListEntry{}, nil
 	}
-	resp, err := d.client.List(d.rpcContext(ctx), &bsspb.ListRequest{ContainerId: d.containerIDValue(), Path: full})
+	resp, err := d.client.List(d.rpcContext(ctx), &bsspb.ListRequest{ContainerId: d.containerIDValue(), Path: full, WorkspaceRoot: d.confinementRoot()})
 	if err != nil {
 		return nil, err
 	}
@@ -216,7 +224,7 @@ func (d *bssWorkspaceFiles) ReadFile(ctx context.Context, raw string) (DaemonFil
 	if err != nil {
 		return DaemonFile{}, err
 	}
-	st, err := d.client.Stat(d.rpcContext(ctx), &bsspb.StatRequest{ContainerId: d.containerIDValue(), Path: full})
+	st, err := d.client.Stat(d.rpcContext(ctx), &bsspb.StatRequest{ContainerId: d.containerIDValue(), Path: full, WorkspaceRoot: d.confinementRoot()})
 	if err != nil {
 		return DaemonFile{}, err
 	}
@@ -229,7 +237,9 @@ func (d *bssWorkspaceFiles) ReadFile(ctx context.Context, raw string) (DaemonFil
 	if st.GetSizeBytes() > 32<<20 {
 		return DaemonFile{}, fmt.Errorf("file exceeds 32 MB read limit")
 	}
-	stream, err := d.client.ReadFile(d.rpcContext(ctx), &bsspb.ReadFileRequest{ContainerId: d.containerIDValue(), Path: full})
+	stream, err := d.client.ReadWorkspaceFile(d.rpcContext(ctx), &bsspb.ReadFileRequest{
+		ContainerId: d.containerIDValue(), Path: full, WorkspaceRoot: d.confinementRoot(),
+	})
 	if err != nil {
 		return DaemonFile{}, err
 	}
@@ -259,7 +269,7 @@ func (d *bssWorkspaceFiles) ArchivePath(ctx context.Context, raw string) (string
 	if err != nil {
 		return "", "", err
 	}
-	stream, err := d.client.Archive(d.rpcContext(ctx), &bsspb.ArchiveRequest{ContainerId: d.containerIDValue(), Path: full})
+	stream, err := d.client.Archive(d.rpcContext(ctx), &bsspb.ArchiveRequest{ContainerId: d.containerIDValue(), Path: full, WorkspaceRoot: d.confinementRoot()})
 	if err != nil {
 		return "", "", archiveRPCError(err)
 	}
@@ -327,7 +337,7 @@ func (d *bssWorkspaceFiles) WriteFile(ctx context.Context, raw string, body io.R
 	if full == d.root {
 		return fs.ErrPermission
 	}
-	stream, err := d.client.WriteFile(d.rpcContext(ctx))
+	stream, err := d.client.WriteWorkspaceFile(d.rpcContext(ctx))
 	if err != nil {
 		return err
 	}
@@ -338,7 +348,8 @@ func (d *bssWorkspaceFiles) WriteFile(ctx context.Context, raw string, body io.R
 		if n > 0 || first {
 			chunk := &bsspb.WriteFileChunk{Data: append([]byte(nil), buf[:n]...)}
 			if first {
-				chunk.ContainerId, chunk.Path, first = d.containerIDValue(), full, false
+				chunk.ContainerId, chunk.Path, chunk.WorkspaceRoot, first =
+					d.containerIDValue(), full, d.confinementRoot(), false
 			}
 			if err := stream.Send(chunk); err != nil {
 				return err
@@ -366,7 +377,7 @@ func (d *bssWorkspaceFiles) RemovePath(ctx context.Context, raw string) error {
 	if full == d.root || full == "/root" {
 		return fs.ErrPermission
 	}
-	_, err = d.client.Remove(d.rpcContext(ctx), &bsspb.RemoveRequest{ContainerId: d.containerIDValue(), Path: full})
+	_, err = d.client.Remove(d.rpcContext(ctx), &bsspb.RemoveRequest{ContainerId: d.containerIDValue(), Path: full, WorkspaceRoot: d.confinementRoot()})
 	return err
 }
 
@@ -392,7 +403,7 @@ func (d *bssWorkspaceFiles) RenamePath(ctx context.Context, raw, newName string)
 		return "", fs.ErrPermission
 	}
 	target := path.Join(path.Dir(source), newName)
-	_, err = d.client.Move(d.rpcContext(ctx), &bsspb.MoveRequest{ContainerId: d.containerIDValue(), SourcePath: source, TargetPath: target})
+	_, err = d.client.Move(d.rpcContext(ctx), &bsspb.MoveRequest{ContainerId: d.containerIDValue(), SourcePath: source, TargetPath: target, WorkspaceRoot: d.confinementRoot()})
 	if bssPathExists(err) {
 		return "", os.ErrExist
 	}
@@ -424,7 +435,7 @@ func (d *bssWorkspaceFiles) CopyPath(ctx context.Context, raw string) (string, e
 			candidate = stem + "_copy_" + strconv.Itoa(index) + suffix
 		}
 		target := path.Join(path.Dir(source), candidate)
-		_, err := d.client.Copy(d.rpcContext(ctx), &bsspb.CopyRequest{ContainerId: d.containerIDValue(), SourcePath: source, TargetPath: target})
+		_, err := d.client.Copy(d.rpcContext(ctx), &bsspb.CopyRequest{ContainerId: d.containerIDValue(), SourcePath: source, TargetPath: target, WorkspaceRoot: d.confinementRoot()})
 		if bssPathExists(err) {
 			continue
 		}
@@ -467,7 +478,7 @@ func (d *bssWorkspaceFiles) SharePath(ctx context.Context, sourceRaw, linkName, 
 	if err != nil {
 		return "", "", err
 	}
-	_, err = d.client.Copy(d.rpcContext(ctx), &bsspb.CopyRequest{ContainerId: d.containerIDValue(), SourcePath: source, TargetPath: target})
+	_, err = d.client.Copy(d.rpcContext(ctx), &bsspb.CopyRequest{ContainerId: d.containerIDValue(), SourcePath: source, TargetPath: target, WorkspaceRoot: d.confinementRoot()})
 	if bssPathExists(err) {
 		return "", "", os.ErrExist
 	}
@@ -480,6 +491,14 @@ func (d *bssWorkspaceFiles) SharePath(ctx context.Context, sourceRaw, linkName, 
 func (d *bssWorkspaceFiles) Upload(ctx context.Context, raw string, files []DaemonUpload) (DaemonUploadResult, error) {
 	if err := d.ensure(ctx); err != nil {
 		return DaemonUploadResult{}, err
+	}
+	// Upload may be the first operation in a session, before the runner has
+	// created its workspace. Mkdir is idempotent and avoids realpath -e failing
+	// on that first attachment; keep it off ordinary reads and writes.
+	if _, err := d.client.Mkdir(d.rpcContext(ctx), &bsspb.MkdirRequest{
+		ContainerId: d.containerIDValue(), Path: d.root, WorkspaceRoot: d.confinementRoot(),
+	}); err != nil {
+		return DaemonUploadResult{}, fmt.Errorf("create BSS session workspace: %w", err)
 	}
 	base, err := d.resolveRemote(ctx, raw)
 	if err != nil {
@@ -516,7 +535,7 @@ func (d *bssWorkspaceFiles) Upload(ctx context.Context, raw string, files []Daem
 			if err != nil || target == d.root {
 				break
 			}
-			st, statErr := d.client.Stat(d.rpcContext(ctx), &bsspb.StatRequest{ContainerId: d.containerIDValue(), Path: target})
+			st, statErr := d.client.Stat(d.rpcContext(ctx), &bsspb.StatRequest{ContainerId: d.containerIDValue(), Path: target, WorkspaceRoot: d.confinementRoot()})
 			if statErr != nil {
 				err = statErr
 				break

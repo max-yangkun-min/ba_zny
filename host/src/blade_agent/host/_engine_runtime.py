@@ -263,10 +263,13 @@ class EngineRuntimeMixin:
         cached = self._session_manager.user_home_for_user(user_id)
         if cached is not None:
             return cached
+        from .sessions.anonymous import anonymous_session_id
+
+        is_anonymous = anonymous_session_id(user_id) is not None
         session = SimpleNamespace(user_id=user_id)
         user_home = self._resolve_user_home_host_path(session)
         if user_home is None:
-            if optional_service_url("sandbox"):
+            if optional_service_url("sandbox") and not is_anonymous:
                 raise UserHomeUnavailableError(
                     "用户云电脑需要 Blade OS 用户目录，但 BLADE_SERVICE_OS_URL 未配置"
                 )
@@ -339,7 +342,9 @@ class EngineRuntimeMixin:
             raise SandboxCreateError(
                 "用户云电脑必须使用 BSS，但 BLADE_SANDBOX_SERVICE_TOKEN 未配置"
             )
-        if not optional_service_url("os"):
+        from .sessions.anonymous import anonymous_session_id
+
+        if not optional_service_url("os") and not anonymous_session_id(user_id):
             raise UserHomeUnavailableError(
                 "用户云电脑需要 Blade OS 用户目录，但 BLADE_SERVICE_OS_URL 未配置"
             )
@@ -578,6 +583,10 @@ class EngineRuntimeMixin:
 
     def _resolve_user_home_host_path(self, session: Any | None) -> Path | None:
         if session is None or not getattr(session, "user_id", None):
+            return None
+        from .sessions.anonymous import anonymous_session_id
+
+        if anonymous_session_id(session.user_id):
             return None
         if not optional_service_url("os"):
             if optional_service_url("sandbox"):

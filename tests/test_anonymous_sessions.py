@@ -90,6 +90,26 @@ def test_anonymous_home_bypasses_blade_os(anonymous, monkeypatch):
         with pytest.raises(ValueError):
             CreateSessionRequest(anonymous=True, **invalid)
 
+
+def test_anonymous_bss_runtime_uses_local_metadata_home(tmp_path, monkeypatch):
+    from blade_agent.host._engine_runtime import EngineRuntimeMixin
+    from blade_agent.host.sessions import SessionManager
+
+    user_id = OWNER_PREFIX + str(uuid4())
+    class Runtime(EngineRuntimeMixin):
+        def __init__(self):
+            self._session_manager = SessionManager(tmp_path)
+
+    runtime = Runtime()
+    monkeypatch.setenv("BLADE_SERVICE_SANDBOX_URL", "localhost:9090")
+    monkeypatch.setenv("BLADE_SANDBOX_SERVICE_TOKEN", "test-token")
+    monkeypatch.delenv("BLADE_SERVICE_OS_URL", raising=False)
+
+    home = EngineRuntimeMixin._ensure_user_home(runtime, user_id)
+
+    assert home == runtime._session_manager.local_user_home(user_id)
+    assert home.is_dir()
+
 @pytest.mark.asyncio
 async def test_anonymous_containers_are_not_reclaimed(anonymous):
     from blade_agent.host.sandbox._docker_reaper import _reap_containers

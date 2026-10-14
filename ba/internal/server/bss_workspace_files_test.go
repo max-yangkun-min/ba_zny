@@ -43,3 +43,20 @@ func TestBSSWorkspaceFilesScopesSharedViewerToSessionRoot(t *testing.T) {
 		}
 	}
 }
+
+func TestBSSWorkspaceFilesOwnerKeepsFullHomeScope(t *testing.T) {
+	delegate := &bssWorkspaceFiles{root: "/root/workspace/project", ownerID: "owner", viewerID: "owner"}
+	if got := delegate.confinementRoot(); got != "/root" {
+		t.Fatalf("owner confinement root = %q, want /root", got)
+	}
+	if got, err := delegate.resolve("/root/.config/settings.json"); err != nil || got != "/root/.config/settings.json" {
+		t.Fatalf("owner home path = (%q, %v), want full home access", got, err)
+	}
+}
+
+func TestBSSWorkspaceFilesSharedViewerUsesSessionScope(t *testing.T) {
+	delegate := &bssWorkspaceFiles{root: "/root/workspace/project", ownerID: "owner", viewerID: "viewer"}
+	if got := delegate.confinementRoot(); got != delegate.root {
+		t.Fatalf("shared viewer confinement root = %q, want %q", got, delegate.root)
+	}
+}

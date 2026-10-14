@@ -47,6 +47,33 @@ def test_runtime_provider_factory_requires_os_home(monkeypatch: pytest.MonkeyPat
         EngineRuntimeMixin._build_sandbox_service_provider(object(), "ba-local")
 
 
+def test_runtime_provider_factory_allows_anonymous_without_os(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from blade_agent.host._engine_runtime import EngineRuntimeMixin
+
+    class Runtime(EngineRuntimeMixin):
+        _workspace = tmp_path
+
+        def _sandbox_port_bindings_resolver(self, _user_id: str):
+            return None
+
+    monkeypatch.setenv("BLADE_SERVICE_SANDBOX_URL", "localhost:9090")
+    monkeypatch.setenv("BLADE_SANDBOX_SERVICE_TOKEN", "test-token")
+    monkeypatch.delenv("BLADE_SERVICE_OS_URL", raising=False)
+    monkeypatch.setattr(
+        "blade_agent.host.sandbox._blade_sandbox_client.BladeSandboxGrpcClient",
+        lambda *args: SimpleNamespace(target=args[0]),
+    )
+    monkeypatch.setattr(
+        "blade_agent.host.sandbox.sandbox_service_provider.SandboxServiceProvider",
+        lambda client, **kwargs: SimpleNamespace(client=client, **kwargs),
+    )
+
+    runtime = Runtime()
+    provider = runtime._build_sandbox_service_provider("anonymous-123e4567-e89b-42d3-a456-426614174000")
+
+    assert provider.sandbox_user_id == "anonymous-123e4567-e89b-42d3-a456-426614174000"
+
+
 @pytest.fixture(autouse=True)
 def _isolate_from_real_host_state(monkeypatch: pytest.MonkeyPatch) -> None:
     """这个文件测的是 SandboxServiceProvider 的纯逻辑（cwd/env 包装、超时、文件

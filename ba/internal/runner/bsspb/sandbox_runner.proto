@@ -39,23 +39,23 @@ message AttachRequest { string exec_id = 1; }
 message ExecOutputChunk { bytes stdout = 1; bytes stderr = 2; bool closed = 3; int32 exit_code = 4; }
 message RunCommandRequest { string container_id = 1; string command = 2; string cwd = 3; double timeout_sec = 4; map<string,string> env = 5; }
 message RunCommandResponse { bool daemon_available = 1; string output = 2; int32 exit_code = 3; bool timed_out = 4; }
-message StatRequest { string container_id = 1; string path = 2; }
+message StatRequest { string container_id = 1; string path = 2; string workspace_root = 3; }
 message StatResponse { bool exists = 1; int64 size_bytes = 2; int64 mtime_unix = 3; bool is_dir = 4; }
 message ReadFileRequest { string container_id = 1; string path = 2; string workspace_root = 3; }
 message ReadFileChunk { bytes data = 1; }
 message WriteFileChunk { string container_id = 1; string path = 2; bytes data = 3; string workspace_root = 4; }
 message WriteFileResponse { int64 bytes_written = 1; }
-message ListRequest { string container_id = 1; string path = 2; }
+message ListRequest { string container_id = 1; string path = 2; string workspace_root = 3; }
 message FileEntry { string name = 1; bool is_dir = 2; int64 size_bytes = 3; }
 message ListResponse { repeated FileEntry entries = 1; }
 
-message MkdirRequest { string container_id = 1; string path = 2; }
+message MkdirRequest { string container_id = 1; string path = 2; string workspace_root = 3; }
 message MkdirResponse {}
-message RemoveRequest { string container_id = 1; string path = 2; }
+message RemoveRequest { string container_id = 1; string path = 2; string workspace_root = 3; }
 message RemoveResponse {}
-message MoveRequest { string container_id = 1; string source_path = 2; string target_path = 3; }
+message MoveRequest { string container_id = 1; string source_path = 2; string target_path = 3; string workspace_root = 4; }
 message MoveResponse {}
-message CopyRequest { string container_id = 1; string source_path = 2; string target_path = 3; }
+message CopyRequest { string container_id = 1; string source_path = 2; string target_path = 3; string workspace_root = 4; }
 message CopyResponse {}
-message ArchiveRequest { string container_id = 1; string path = 2; }
+message ArchiveRequest { string container_id = 1; string path = 2; string workspace_root = 3; }
 message ArchiveChunk { bytes data = 1; }

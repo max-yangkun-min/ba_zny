@@ -2,7 +2,7 @@
 // versions:
 // 	protoc-gen-go v1.36.12
 // 	protoc        v3.21.12
-// source: ba/internal/runner/bsspb/sandbox_runner.proto
+// source: internal/runner/bsspb/sandbox_runner.proto
 
 package bsspb
 
@@ -32,7 +32,7 @@ type EnsureRunningRequest struct {
 
 func (x *EnsureRunningRequest) Reset() {
 	*x = EnsureRunningRequest{}
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[0]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[0]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -44,7 +44,7 @@ func (x *EnsureRunningRequest) String() string {
 func (*EnsureRunningRequest) ProtoMessage() {}
 
 func (x *EnsureRunningRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[0]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[0]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -57,7 +57,7 @@ func (x *EnsureRunningRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EnsureRunningRequest.ProtoReflect.Descriptor instead.
 func (*EnsureRunningRequest) Descriptor() ([]byte, []int) {
-	return file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{0}
+	return file_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{0}
 }
 
 func (x *EnsureRunningRequest) GetUserId() string {
@@ -94,7 +94,7 @@ type EnsureRunningResponse struct {
 
 func (x *EnsureRunningResponse) Reset() {
 	*x = EnsureRunningResponse{}
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[1]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[1]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -106,7 +106,7 @@ func (x *EnsureRunningResponse) String() string {
 func (*EnsureRunningResponse) ProtoMessage() {}
 
 func (x *EnsureRunningResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[1]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[1]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -119,7 +119,7 @@ func (x *EnsureRunningResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EnsureRunningResponse.ProtoReflect.Descriptor instead.
 func (*EnsureRunningResponse) Descriptor() ([]byte, []int) {
-	return file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{1}
+	return file_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{1}
 }
 
 func (x *EnsureRunningResponse) GetContainerId() string {
@@ -168,7 +168,7 @@ type EnsureTemporaryRequest struct {
 
 func (x *EnsureTemporaryRequest) Reset() {
 	*x = EnsureTemporaryRequest{}
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[2]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -180,7 +180,7 @@ func (x *EnsureTemporaryRequest) String() string {
 func (*EnsureTemporaryRequest) ProtoMessage() {}
 
 func (x *EnsureTemporaryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[2]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -193,7 +193,7 @@ func (x *EnsureTemporaryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EnsureTemporaryRequest.ProtoReflect.Descriptor instead.
 func (*EnsureTemporaryRequest) Descriptor() ([]byte, []int) {
-	return file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{2}
+	return file_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *EnsureTemporaryRequest) GetUserId() string {
@@ -227,7 +227,7 @@ type RemoveTemporaryRequest struct {
 
 func (x *RemoveTemporaryRequest) Reset() {
 	*x = RemoveTemporaryRequest{}
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[3]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -239,7 +239,7 @@ func (x *RemoveTemporaryRequest) String() string {
 func (*RemoveTemporaryRequest) ProtoMessage() {}
 
 func (x *RemoveTemporaryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[3]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -252,7 +252,7 @@ func (x *RemoveTemporaryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveTemporaryRequest.ProtoReflect.Descriptor instead.
 func (*RemoveTemporaryRequest) Descriptor() ([]byte, []int) {
-	return file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{3}
+	return file_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *RemoveTemporaryRequest) GetUserId() string {
@@ -278,7 +278,7 @@ type RemoveTemporaryResponse struct {
 
 func (x *RemoveTemporaryResponse) Reset() {
 	*x = RemoveTemporaryResponse{}
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[4]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -290,7 +290,7 @@ func (x *RemoveTemporaryResponse) String() string {
 func (*RemoveTemporaryResponse) ProtoMessage() {}
 
 func (x *RemoveTemporaryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[4]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -303,7 +303,7 @@ func (x *RemoveTemporaryResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveTemporaryResponse.ProtoReflect.Descriptor instead.
 func (*RemoveTemporaryResponse) Descriptor() ([]byte, []int) {
-	return file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{4}
+	return file_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *RemoveTemporaryResponse) GetRemoved() bool {
@@ -325,7 +325,7 @@ type StartRequest struct {
 
 func (x *StartRequest) Reset() {
 	*x = StartRequest{}
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[5]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -337,7 +337,7 @@ func (x *StartRequest) String() string {
 func (*StartRequest) ProtoMessage() {}
 
 func (x *StartRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[5]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -350,7 +350,7 @@ func (x *StartRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartRequest.ProtoReflect.Descriptor instead.
 func (*StartRequest) Descriptor() ([]byte, []int) {
-	return file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{5}
+	return file_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *StartRequest) GetContainerId() string {
@@ -390,7 +390,7 @@ type StartResponse struct {
 
 func (x *StartResponse) Reset() {
 	*x = StartResponse{}
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[6]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -402,7 +402,7 @@ func (x *StartResponse) String() string {
 func (*StartResponse) ProtoMessage() {}
 
 func (x *StartResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[6]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -415,7 +415,7 @@ func (x *StartResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartResponse.ProtoReflect.Descriptor instead.
 func (*StartResponse) Descriptor() ([]byte, []int) {
-	return file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{6}
+	return file_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *StartResponse) GetExecId() string {
@@ -435,7 +435,7 @@ type SignalRequest struct {
 
 func (x *SignalRequest) Reset() {
 	*x = SignalRequest{}
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[7]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -447,7 +447,7 @@ func (x *SignalRequest) String() string {
 func (*SignalRequest) ProtoMessage() {}
 
 func (x *SignalRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[7]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -460,7 +460,7 @@ func (x *SignalRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SignalRequest.ProtoReflect.Descriptor instead.
 func (*SignalRequest) Descriptor() ([]byte, []int) {
-	return file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{7}
+	return file_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *SignalRequest) GetExecId() string {
@@ -485,7 +485,7 @@ type SignalResponse struct {
 
 func (x *SignalResponse) Reset() {
 	*x = SignalResponse{}
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[8]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -497,7 +497,7 @@ func (x *SignalResponse) String() string {
 func (*SignalResponse) ProtoMessage() {}
 
 func (x *SignalResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[8]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -510,7 +510,7 @@ func (x *SignalResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SignalResponse.ProtoReflect.Descriptor instead.
 func (*SignalResponse) Descriptor() ([]byte, []int) {
-	return file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{8}
+	return file_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{8}
 }
 
 type AttachRequest struct {
@@ -522,7 +522,7 @@ type AttachRequest struct {
 
 func (x *AttachRequest) Reset() {
 	*x = AttachRequest{}
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[9]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -534,7 +534,7 @@ func (x *AttachRequest) String() string {
 func (*AttachRequest) ProtoMessage() {}
 
 func (x *AttachRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[9]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -547,7 +547,7 @@ func (x *AttachRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AttachRequest.ProtoReflect.Descriptor instead.
 func (*AttachRequest) Descriptor() ([]byte, []int) {
-	return file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{9}
+	return file_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *AttachRequest) GetExecId() string {
@@ -569,7 +569,7 @@ type ExecOutputChunk struct {
 
 func (x *ExecOutputChunk) Reset() {
 	*x = ExecOutputChunk{}
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[10]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -581,7 +581,7 @@ func (x *ExecOutputChunk) String() string {
 func (*ExecOutputChunk) ProtoMessage() {}
 
 func (x *ExecOutputChunk) ProtoReflect() protoreflect.Message {
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[10]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -594,7 +594,7 @@ func (x *ExecOutputChunk) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExecOutputChunk.ProtoReflect.Descriptor instead.
 func (*ExecOutputChunk) Descriptor() ([]byte, []int) {
-	return file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{10}
+	return file_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *ExecOutputChunk) GetStdout() []byte {
@@ -638,7 +638,7 @@ type RunCommandRequest struct {
 
 func (x *RunCommandRequest) Reset() {
 	*x = RunCommandRequest{}
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[11]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -650,7 +650,7 @@ func (x *RunCommandRequest) String() string {
 func (*RunCommandRequest) ProtoMessage() {}
 
 func (x *RunCommandRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[11]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -663,7 +663,7 @@ func (x *RunCommandRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunCommandRequest.ProtoReflect.Descriptor instead.
 func (*RunCommandRequest) Descriptor() ([]byte, []int) {
-	return file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{11}
+	return file_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *RunCommandRequest) GetContainerId() string {
@@ -713,7 +713,7 @@ type RunCommandResponse struct {
 
 func (x *RunCommandResponse) Reset() {
 	*x = RunCommandResponse{}
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[12]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -725,7 +725,7 @@ func (x *RunCommandResponse) String() string {
 func (*RunCommandResponse) ProtoMessage() {}
 
 func (x *RunCommandResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[12]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -738,7 +738,7 @@ func (x *RunCommandResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunCommandResponse.ProtoReflect.Descriptor instead.
 func (*RunCommandResponse) Descriptor() ([]byte, []int) {
-	return file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{12}
+	return file_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *RunCommandResponse) GetDaemonAvailable() bool {
@@ -773,13 +773,14 @@ type StatRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	ContainerId   string                 `protobuf:"bytes,1,opt,name=container_id,json=containerId,proto3" json:"container_id,omitempty"`
 	Path          string                 `protobuf:"bytes,2,opt,name=path,proto3" json:"path,omitempty"`
+	WorkspaceRoot string                 `protobuf:"bytes,3,opt,name=workspace_root,json=workspaceRoot,proto3" json:"workspace_root,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *StatRequest) Reset() {
 	*x = StatRequest{}
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[13]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -791,7 +792,7 @@ func (x *StatRequest) String() string {
 func (*StatRequest) ProtoMessage() {}
 
 func (x *StatRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[13]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -804,7 +805,7 @@ func (x *StatRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StatRequest.ProtoReflect.Descriptor instead.
 func (*StatRequest) Descriptor() ([]byte, []int) {
-	return file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{13}
+	return file_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *StatRequest) GetContainerId() string {
@@ -821,6 +822,13 @@ func (x *StatRequest) GetPath() string {
 	return ""
 }
 
+func (x *StatRequest) GetWorkspaceRoot() string {
+	if x != nil {
+		return x.WorkspaceRoot
+	}
+	return ""
+}
+
 type StatResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Exists        bool                   `protobuf:"varint,1,opt,name=exists,proto3" json:"exists,omitempty"`
@@ -833,7 +841,7 @@ type StatResponse struct {
 
 func (x *StatResponse) Reset() {
 	*x = StatResponse{}
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[14]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -845,7 +853,7 @@ func (x *StatResponse) String() string {
 func (*StatResponse) ProtoMessage() {}
 
 func (x *StatResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[14]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -858,7 +866,7 @@ func (x *StatResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StatResponse.ProtoReflect.Descriptor instead.
 func (*StatResponse) Descriptor() ([]byte, []int) {
-	return file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{14}
+	return file_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *StatResponse) GetExists() bool {
@@ -900,7 +908,7 @@ type ReadFileRequest struct {
 
 func (x *ReadFileRequest) Reset() {
 	*x = ReadFileRequest{}
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[15]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -912,7 +920,7 @@ func (x *ReadFileRequest) String() string {
 func (*ReadFileRequest) ProtoMessage() {}
 
 func (x *ReadFileRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[15]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -925,7 +933,7 @@ func (x *ReadFileRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadFileRequest.ProtoReflect.Descriptor instead.
 func (*ReadFileRequest) Descriptor() ([]byte, []int) {
-	return file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{15}
+	return file_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *ReadFileRequest) GetContainerId() string {
@@ -958,7 +966,7 @@ type ReadFileChunk struct {
 
 func (x *ReadFileChunk) Reset() {
 	*x = ReadFileChunk{}
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[16]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -970,7 +978,7 @@ func (x *ReadFileChunk) String() string {
 func (*ReadFileChunk) ProtoMessage() {}
 
 func (x *ReadFileChunk) ProtoReflect() protoreflect.Message {
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[16]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -983,7 +991,7 @@ func (x *ReadFileChunk) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadFileChunk.ProtoReflect.Descriptor instead.
 func (*ReadFileChunk) Descriptor() ([]byte, []int) {
-	return file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{16}
+	return file_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *ReadFileChunk) GetData() []byte {
@@ -1005,7 +1013,7 @@ type WriteFileChunk struct {
 
 func (x *WriteFileChunk) Reset() {
 	*x = WriteFileChunk{}
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[17]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1017,7 +1025,7 @@ func (x *WriteFileChunk) String() string {
 func (*WriteFileChunk) ProtoMessage() {}
 
 func (x *WriteFileChunk) ProtoReflect() protoreflect.Message {
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[17]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1030,7 +1038,7 @@ func (x *WriteFileChunk) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WriteFileChunk.ProtoReflect.Descriptor instead.
 func (*WriteFileChunk) Descriptor() ([]byte, []int) {
-	return file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{17}
+	return file_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *WriteFileChunk) GetContainerId() string {
@@ -1070,7 +1078,7 @@ type WriteFileResponse struct {
 
 func (x *WriteFileResponse) Reset() {
 	*x = WriteFileResponse{}
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[18]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1082,7 +1090,7 @@ func (x *WriteFileResponse) String() string {
 func (*WriteFileResponse) ProtoMessage() {}
 
 func (x *WriteFileResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[18]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1095,7 +1103,7 @@ func (x *WriteFileResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WriteFileResponse.ProtoReflect.Descriptor instead.
 func (*WriteFileResponse) Descriptor() ([]byte, []int) {
-	return file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{18}
+	return file_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *WriteFileResponse) GetBytesWritten() int64 {
@@ -1109,13 +1117,14 @@ type ListRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	ContainerId   string                 `protobuf:"bytes,1,opt,name=container_id,json=containerId,proto3" json:"container_id,omitempty"`
 	Path          string                 `protobuf:"bytes,2,opt,name=path,proto3" json:"path,omitempty"`
+	WorkspaceRoot string                 `protobuf:"bytes,3,opt,name=workspace_root,json=workspaceRoot,proto3" json:"workspace_root,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ListRequest) Reset() {
 	*x = ListRequest{}
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[19]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1127,7 +1136,7 @@ func (x *ListRequest) String() string {
 func (*ListRequest) ProtoMessage() {}
 
 func (x *ListRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[19]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1140,7 +1149,7 @@ func (x *ListRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListRequest.ProtoReflect.Descriptor instead.
 func (*ListRequest) Descriptor() ([]byte, []int) {
-	return file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{19}
+	return file_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *ListRequest) GetContainerId() string {
@@ -1157,6 +1166,13 @@ func (x *ListRequest) GetPath() string {
 	return ""
 }
 
+func (x *ListRequest) GetWorkspaceRoot() string {
+	if x != nil {
+		return x.WorkspaceRoot
+	}
+	return ""
+}
+
 type FileEntry struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
@@ -1168,7 +1184,7 @@ type FileEntry struct {
 
 func (x *FileEntry) Reset() {
 	*x = FileEntry{}
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[20]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1180,7 +1196,7 @@ func (x *FileEntry) String() string {
 func (*FileEntry) ProtoMessage() {}
 
 func (x *FileEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[20]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1193,7 +1209,7 @@ func (x *FileEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FileEntry.ProtoReflect.Descriptor instead.
 func (*FileEntry) Descriptor() ([]byte, []int) {
-	return file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{20}
+	return file_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *FileEntry) GetName() string {
@@ -1226,7 +1242,7 @@ type ListResponse struct {
 
 func (x *ListResponse) Reset() {
 	*x = ListResponse{}
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[21]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1238,7 +1254,7 @@ func (x *ListResponse) String() string {
 func (*ListResponse) ProtoMessage() {}
 
 func (x *ListResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[21]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1251,7 +1267,7 @@ func (x *ListResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListResponse.ProtoReflect.Descriptor instead.
 func (*ListResponse) Descriptor() ([]byte, []int) {
-	return file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{21}
+	return file_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *ListResponse) GetEntries() []*FileEntry {
@@ -1265,13 +1281,14 @@ type MkdirRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	ContainerId   string                 `protobuf:"bytes,1,opt,name=container_id,json=containerId,proto3" json:"container_id,omitempty"`
 	Path          string                 `protobuf:"bytes,2,opt,name=path,proto3" json:"path,omitempty"`
+	WorkspaceRoot string                 `protobuf:"bytes,3,opt,name=workspace_root,json=workspaceRoot,proto3" json:"workspace_root,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *MkdirRequest) Reset() {
 	*x = MkdirRequest{}
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[22]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1283,7 +1300,7 @@ func (x *MkdirRequest) String() string {
 func (*MkdirRequest) ProtoMessage() {}
 
 func (x *MkdirRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[22]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1296,7 +1313,7 @@ func (x *MkdirRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MkdirRequest.ProtoReflect.Descriptor instead.
 func (*MkdirRequest) Descriptor() ([]byte, []int) {
-	return file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{22}
+	return file_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *MkdirRequest) GetContainerId() string {
@@ -1313,6 +1330,13 @@ func (x *MkdirRequest) GetPath() string {
 	return ""
 }
 
+func (x *MkdirRequest) GetWorkspaceRoot() string {
+	if x != nil {
+		return x.WorkspaceRoot
+	}
+	return ""
+}
+
 type MkdirResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -1321,7 +1345,7 @@ type MkdirResponse struct {
 
 func (x *MkdirResponse) Reset() {
 	*x = MkdirResponse{}
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[23]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1333,7 +1357,7 @@ func (x *MkdirResponse) String() string {
 func (*MkdirResponse) ProtoMessage() {}
 
 func (x *MkdirResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[23]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1346,20 +1370,21 @@ func (x *MkdirResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MkdirResponse.ProtoReflect.Descriptor instead.
 func (*MkdirResponse) Descriptor() ([]byte, []int) {
-	return file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{23}
+	return file_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{23}
 }
 
 type RemoveRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	ContainerId   string                 `protobuf:"bytes,1,opt,name=container_id,json=containerId,proto3" json:"container_id,omitempty"`
 	Path          string                 `protobuf:"bytes,2,opt,name=path,proto3" json:"path,omitempty"`
+	WorkspaceRoot string                 `protobuf:"bytes,3,opt,name=workspace_root,json=workspaceRoot,proto3" json:"workspace_root,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *RemoveRequest) Reset() {
 	*x = RemoveRequest{}
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[24]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1371,7 +1396,7 @@ func (x *RemoveRequest) String() string {
 func (*RemoveRequest) ProtoMessage() {}
 
 func (x *RemoveRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[24]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1384,7 +1409,7 @@ func (x *RemoveRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveRequest.ProtoReflect.Descriptor instead.
 func (*RemoveRequest) Descriptor() ([]byte, []int) {
-	return file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{24}
+	return file_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *RemoveRequest) GetContainerId() string {
@@ -1401,6 +1426,13 @@ func (x *RemoveRequest) GetPath() string {
 	return ""
 }
 
+func (x *RemoveRequest) GetWorkspaceRoot() string {
+	if x != nil {
+		return x.WorkspaceRoot
+	}
+	return ""
+}
+
 type RemoveResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -1409,7 +1441,7 @@ type RemoveResponse struct {
 
 func (x *RemoveResponse) Reset() {
 	*x = RemoveResponse{}
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[25]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1421,7 +1453,7 @@ func (x *RemoveResponse) String() string {
 func (*RemoveResponse) ProtoMessage() {}
 
 func (x *RemoveResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[25]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1434,7 +1466,7 @@ func (x *RemoveResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveResponse.ProtoReflect.Descriptor instead.
 func (*RemoveResponse) Descriptor() ([]byte, []int) {
-	return file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{25}
+	return file_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{25}
 }
 
 type MoveRequest struct {
@@ -1442,13 +1474,14 @@ type MoveRequest struct {
 	ContainerId   string                 `protobuf:"bytes,1,opt,name=container_id,json=containerId,proto3" json:"container_id,omitempty"`
 	SourcePath    string                 `protobuf:"bytes,2,opt,name=source_path,json=sourcePath,proto3" json:"source_path,omitempty"`
 	TargetPath    string                 `protobuf:"bytes,3,opt,name=target_path,json=targetPath,proto3" json:"target_path,omitempty"`
+	WorkspaceRoot string                 `protobuf:"bytes,4,opt,name=workspace_root,json=workspaceRoot,proto3" json:"workspace_root,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *MoveRequest) Reset() {
 	*x = MoveRequest{}
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[26]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1460,7 +1493,7 @@ func (x *MoveRequest) String() string {
 func (*MoveRequest) ProtoMessage() {}
 
 func (x *MoveRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[26]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1473,7 +1506,7 @@ func (x *MoveRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MoveRequest.ProtoReflect.Descriptor instead.
 func (*MoveRequest) Descriptor() ([]byte, []int) {
-	return file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{26}
+	return file_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *MoveRequest) GetContainerId() string {
@@ -1497,6 +1530,13 @@ func (x *MoveRequest) GetTargetPath() string {
 	return ""
 }
 
+func (x *MoveRequest) GetWorkspaceRoot() string {
+	if x != nil {
+		return x.WorkspaceRoot
+	}
+	return ""
+}
+
 type MoveResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -1505,7 +1545,7 @@ type MoveResponse struct {
 
 func (x *MoveResponse) Reset() {
 	*x = MoveResponse{}
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[27]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1517,7 +1557,7 @@ func (x *MoveResponse) String() string {
 func (*MoveResponse) ProtoMessage() {}
 
 func (x *MoveResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[27]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1530,7 +1570,7 @@ func (x *MoveResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MoveResponse.ProtoReflect.Descriptor instead.
 func (*MoveResponse) Descriptor() ([]byte, []int) {
-	return file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{27}
+	return file_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{27}
 }
 
 type CopyRequest struct {
@@ -1538,13 +1578,14 @@ type CopyRequest struct {
 	ContainerId   string                 `protobuf:"bytes,1,opt,name=container_id,json=containerId,proto3" json:"container_id,omitempty"`
 	SourcePath    string                 `protobuf:"bytes,2,opt,name=source_path,json=sourcePath,proto3" json:"source_path,omitempty"`
 	TargetPath    string                 `protobuf:"bytes,3,opt,name=target_path,json=targetPath,proto3" json:"target_path,omitempty"`
+	WorkspaceRoot string                 `protobuf:"bytes,4,opt,name=workspace_root,json=workspaceRoot,proto3" json:"workspace_root,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *CopyRequest) Reset() {
 	*x = CopyRequest{}
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[28]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1556,7 +1597,7 @@ func (x *CopyRequest) String() string {
 func (*CopyRequest) ProtoMessage() {}
 
 func (x *CopyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[28]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1569,7 +1610,7 @@ func (x *CopyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CopyRequest.ProtoReflect.Descriptor instead.
 func (*CopyRequest) Descriptor() ([]byte, []int) {
-	return file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{28}
+	return file_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *CopyRequest) GetContainerId() string {
@@ -1593,6 +1634,13 @@ func (x *CopyRequest) GetTargetPath() string {
 	return ""
 }
 
+func (x *CopyRequest) GetWorkspaceRoot() string {
+	if x != nil {
+		return x.WorkspaceRoot
+	}
+	return ""
+}
+
 type CopyResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -1601,7 +1649,7 @@ type CopyResponse struct {
 
 func (x *CopyResponse) Reset() {
 	*x = CopyResponse{}
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[29]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1613,7 +1661,7 @@ func (x *CopyResponse) String() string {
 func (*CopyResponse) ProtoMessage() {}
 
 func (x *CopyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[29]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1626,20 +1674,21 @@ func (x *CopyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CopyResponse.ProtoReflect.Descriptor instead.
 func (*CopyResponse) Descriptor() ([]byte, []int) {
-	return file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{29}
+	return file_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{29}
 }
 
 type ArchiveRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	ContainerId   string                 `protobuf:"bytes,1,opt,name=container_id,json=containerId,proto3" json:"container_id,omitempty"`
 	Path          string                 `protobuf:"bytes,2,opt,name=path,proto3" json:"path,omitempty"`
+	WorkspaceRoot string                 `protobuf:"bytes,3,opt,name=workspace_root,json=workspaceRoot,proto3" json:"workspace_root,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ArchiveRequest) Reset() {
 	*x = ArchiveRequest{}
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[30]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1651,7 +1700,7 @@ func (x *ArchiveRequest) String() string {
 func (*ArchiveRequest) ProtoMessage() {}
 
 func (x *ArchiveRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[30]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1664,7 +1713,7 @@ func (x *ArchiveRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ArchiveRequest.ProtoReflect.Descriptor instead.
 func (*ArchiveRequest) Descriptor() ([]byte, []int) {
-	return file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{30}
+	return file_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *ArchiveRequest) GetContainerId() string {
@@ -1681,6 +1730,13 @@ func (x *ArchiveRequest) GetPath() string {
 	return ""
 }
 
+func (x *ArchiveRequest) GetWorkspaceRoot() string {
+	if x != nil {
+		return x.WorkspaceRoot
+	}
+	return ""
+}
+
 type ArchiveChunk struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Data          []byte                 `protobuf:"bytes,1,opt,name=data,proto3" json:"data,omitempty"`
@@ -1690,7 +1746,7 @@ type ArchiveChunk struct {
 
 func (x *ArchiveChunk) Reset() {
 	*x = ArchiveChunk{}
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[31]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1702,7 +1758,7 @@ func (x *ArchiveChunk) String() string {
 func (*ArchiveChunk) ProtoMessage() {}
 
 func (x *ArchiveChunk) ProtoReflect() protoreflect.Message {
-	mi := &file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes[31]
+	mi := &file_internal_runner_bsspb_sandbox_runner_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1715,7 +1771,7 @@ func (x *ArchiveChunk) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ArchiveChunk.ProtoReflect.Descriptor instead.
 func (*ArchiveChunk) Descriptor() ([]byte, []int) {
-	return file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{31}
+	return file_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *ArchiveChunk) GetData() []byte {
@@ -1725,11 +1781,11 @@ func (x *ArchiveChunk) GetData() []byte {
 	return nil
 }
 
-var File_ba_internal_runner_bsspb_sandbox_runner_proto protoreflect.FileDescriptor
+var File_internal_runner_bsspb_sandbox_runner_proto protoreflect.FileDescriptor
 
-const file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDesc = "" +
+const file_internal_runner_bsspb_sandbox_runner_proto_rawDesc = "" +
 	"\n" +
-	"-ba/internal/runner/bsspb/sandbox_runner.proto\x12\x10blade.sandbox.v1\"o\n" +
+	"*internal/runner/bsspb/sandbox_runner.proto\x12\x10blade.sandbox.v1\"o\n" +
 	"\x14EnsureRunningRequest\x12\x17\n" +
 	"\auser_id\x18\x01 \x01(\tR\x06userId\x12\x1b\n" +
 	"\timage_tag\x18\x02 \x01(\tR\bimageTag\x12!\n" +
@@ -1784,10 +1840,11 @@ const file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDesc = "" +
 	"\x10daemon_available\x18\x01 \x01(\bR\x0fdaemonAvailable\x12\x16\n" +
 	"\x06output\x18\x02 \x01(\tR\x06output\x12\x1b\n" +
 	"\texit_code\x18\x03 \x01(\x05R\bexitCode\x12\x1b\n" +
-	"\ttimed_out\x18\x04 \x01(\bR\btimedOut\"D\n" +
+	"\ttimed_out\x18\x04 \x01(\bR\btimedOut\"k\n" +
 	"\vStatRequest\x12!\n" +
 	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\x12\x12\n" +
-	"\x04path\x18\x02 \x01(\tR\x04path\"{\n" +
+	"\x04path\x18\x02 \x01(\tR\x04path\x12%\n" +
+	"\x0eworkspace_root\x18\x03 \x01(\tR\rworkspaceRoot\"{\n" +
 	"\fStatResponse\x12\x16\n" +
 	"\x06exists\x18\x01 \x01(\bR\x06exists\x12\x1d\n" +
 	"\n" +
@@ -1807,42 +1864,48 @@ const file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDesc = "" +
 	"\x04data\x18\x03 \x01(\fR\x04data\x12%\n" +
 	"\x0eworkspace_root\x18\x04 \x01(\tR\rworkspaceRoot\"8\n" +
 	"\x11WriteFileResponse\x12#\n" +
-	"\rbytes_written\x18\x01 \x01(\x03R\fbytesWritten\"D\n" +
+	"\rbytes_written\x18\x01 \x01(\x03R\fbytesWritten\"k\n" +
 	"\vListRequest\x12!\n" +
 	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\x12\x12\n" +
-	"\x04path\x18\x02 \x01(\tR\x04path\"U\n" +
+	"\x04path\x18\x02 \x01(\tR\x04path\x12%\n" +
+	"\x0eworkspace_root\x18\x03 \x01(\tR\rworkspaceRoot\"U\n" +
 	"\tFileEntry\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x15\n" +
 	"\x06is_dir\x18\x02 \x01(\bR\x05isDir\x12\x1d\n" +
 	"\n" +
 	"size_bytes\x18\x03 \x01(\x03R\tsizeBytes\"E\n" +
 	"\fListResponse\x125\n" +
-	"\aentries\x18\x01 \x03(\v2\x1b.blade.sandbox.v1.FileEntryR\aentries\"E\n" +
+	"\aentries\x18\x01 \x03(\v2\x1b.blade.sandbox.v1.FileEntryR\aentries\"l\n" +
 	"\fMkdirRequest\x12!\n" +
 	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\x12\x12\n" +
-	"\x04path\x18\x02 \x01(\tR\x04path\"\x0f\n" +
-	"\rMkdirResponse\"F\n" +
+	"\x04path\x18\x02 \x01(\tR\x04path\x12%\n" +
+	"\x0eworkspace_root\x18\x03 \x01(\tR\rworkspaceRoot\"\x0f\n" +
+	"\rMkdirResponse\"m\n" +
 	"\rRemoveRequest\x12!\n" +
 	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\x12\x12\n" +
-	"\x04path\x18\x02 \x01(\tR\x04path\"\x10\n" +
-	"\x0eRemoveResponse\"r\n" +
+	"\x04path\x18\x02 \x01(\tR\x04path\x12%\n" +
+	"\x0eworkspace_root\x18\x03 \x01(\tR\rworkspaceRoot\"\x10\n" +
+	"\x0eRemoveResponse\"\x99\x01\n" +
 	"\vMoveRequest\x12!\n" +
 	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\x12\x1f\n" +
 	"\vsource_path\x18\x02 \x01(\tR\n" +
 	"sourcePath\x12\x1f\n" +
 	"\vtarget_path\x18\x03 \x01(\tR\n" +
-	"targetPath\"\x0e\n" +
-	"\fMoveResponse\"r\n" +
+	"targetPath\x12%\n" +
+	"\x0eworkspace_root\x18\x04 \x01(\tR\rworkspaceRoot\"\x0e\n" +
+	"\fMoveResponse\"\x99\x01\n" +
 	"\vCopyRequest\x12!\n" +
 	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\x12\x1f\n" +
 	"\vsource_path\x18\x02 \x01(\tR\n" +
 	"sourcePath\x12\x1f\n" +
 	"\vtarget_path\x18\x03 \x01(\tR\n" +
-	"targetPath\"\x0e\n" +
-	"\fCopyResponse\"G\n" +
+	"targetPath\x12%\n" +
+	"\x0eworkspace_root\x18\x04 \x01(\tR\rworkspaceRoot\"\x0e\n" +
+	"\fCopyResponse\"n\n" +
 	"\x0eArchiveRequest\x12!\n" +
 	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\x12\x12\n" +
-	"\x04path\x18\x02 \x01(\tR\x04path\"\"\n" +
+	"\x04path\x18\x02 \x01(\tR\x04path\x12%\n" +
+	"\x0eworkspace_root\x18\x03 \x01(\tR\rworkspaceRoot\"\"\n" +
 	"\fArchiveChunk\x12\x12\n" +
 	"\x04data\x18\x01 \x01(\fR\x04data2\xc2\x02\n" +
 	"\x10LifecycleService\x12`\n" +
@@ -1869,19 +1932,19 @@ const file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDesc = "" +
 	"\aArchive\x12 .blade.sandbox.v1.ArchiveRequest\x1a\x1e.blade.sandbox.v1.ArchiveChunk0\x01B@Z>github.com/blade-hq/blade-agent/ba/internal/runner/bsspb;bsspbb\x06proto3"
 
 var (
-	file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDescOnce sync.Once
-	file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDescData []byte
+	file_internal_runner_bsspb_sandbox_runner_proto_rawDescOnce sync.Once
+	file_internal_runner_bsspb_sandbox_runner_proto_rawDescData []byte
 )
 
-func file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP() []byte {
-	file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDescOnce.Do(func() {
-		file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDescData = protoimpl.X.CompressGZIP(unsafe.Slice(unsafe.StringData(file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDesc), len(file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDesc)))
+func file_internal_runner_bsspb_sandbox_runner_proto_rawDescGZIP() []byte {
+	file_internal_runner_bsspb_sandbox_runner_proto_rawDescOnce.Do(func() {
+		file_internal_runner_bsspb_sandbox_runner_proto_rawDescData = protoimpl.X.CompressGZIP(unsafe.Slice(unsafe.StringData(file_internal_runner_bsspb_sandbox_runner_proto_rawDesc), len(file_internal_runner_bsspb_sandbox_runner_proto_rawDesc)))
 	})
-	return file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDescData
+	return file_internal_runner_bsspb_sandbox_runner_proto_rawDescData
 }
 
-var file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes = make([]protoimpl.MessageInfo, 34)
-var file_ba_internal_runner_bsspb_sandbox_runner_proto_goTypes = []any{
+var file_internal_runner_bsspb_sandbox_runner_proto_msgTypes = make([]protoimpl.MessageInfo, 34)
+var file_internal_runner_bsspb_sandbox_runner_proto_goTypes = []any{
 	(*EnsureRunningRequest)(nil),    // 0: blade.sandbox.v1.EnsureRunningRequest
 	(*EnsureRunningResponse)(nil),   // 1: blade.sandbox.v1.EnsureRunningResponse
 	(*EnsureTemporaryRequest)(nil),  // 2: blade.sandbox.v1.EnsureTemporaryRequest
@@ -1917,7 +1980,7 @@ var file_ba_internal_runner_bsspb_sandbox_runner_proto_goTypes = []any{
 	nil,                             // 32: blade.sandbox.v1.StartRequest.EnvEntry
 	nil,                             // 33: blade.sandbox.v1.RunCommandRequest.EnvEntry
 }
-var file_ba_internal_runner_bsspb_sandbox_runner_proto_depIdxs = []int32{
+var file_internal_runner_bsspb_sandbox_runner_proto_depIdxs = []int32{
 	32, // 0: blade.sandbox.v1.StartRequest.env:type_name -> blade.sandbox.v1.StartRequest.EnvEntry
 	33, // 1: blade.sandbox.v1.RunCommandRequest.env:type_name -> blade.sandbox.v1.RunCommandRequest.EnvEntry
 	20, // 2: blade.sandbox.v1.ListResponse.entries:type_name -> blade.sandbox.v1.FileEntry
@@ -1964,26 +2027,26 @@ var file_ba_internal_runner_bsspb_sandbox_runner_proto_depIdxs = []int32{
 	0,  // [0:3] is the sub-list for field type_name
 }
 
-func init() { file_ba_internal_runner_bsspb_sandbox_runner_proto_init() }
-func file_ba_internal_runner_bsspb_sandbox_runner_proto_init() {
-	if File_ba_internal_runner_bsspb_sandbox_runner_proto != nil {
+func init() { file_internal_runner_bsspb_sandbox_runner_proto_init() }
+func file_internal_runner_bsspb_sandbox_runner_proto_init() {
+	if File_internal_runner_bsspb_sandbox_runner_proto != nil {
 		return
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
-			RawDescriptor: unsafe.Slice(unsafe.StringData(file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDesc), len(file_ba_internal_runner_bsspb_sandbox_runner_proto_rawDesc)),
+			RawDescriptor: unsafe.Slice(unsafe.StringData(file_internal_runner_bsspb_sandbox_runner_proto_rawDesc), len(file_internal_runner_bsspb_sandbox_runner_proto_rawDesc)),
 			NumEnums:      0,
 			NumMessages:   34,
 			NumExtensions: 0,
 			NumServices:   3,
 		},
-		GoTypes:           file_ba_internal_runner_bsspb_sandbox_runner_proto_goTypes,
-		DependencyIndexes: file_ba_internal_runner_bsspb_sandbox_runner_proto_depIdxs,
-		MessageInfos:      file_ba_internal_runner_bsspb_sandbox_runner_proto_msgTypes,
+		GoTypes:           file_internal_runner_bsspb_sandbox_runner_proto_goTypes,
+		DependencyIndexes: file_internal_runner_bsspb_sandbox_runner_proto_depIdxs,
+		MessageInfos:      file_internal_runner_bsspb_sandbox_runner_proto_msgTypes,
 	}.Build()
-	File_ba_internal_runner_bsspb_sandbox_runner_proto = out.File
-	file_ba_internal_runner_bsspb_sandbox_runner_proto_goTypes = nil
-	file_ba_internal_runner_bsspb_sandbox_runner_proto_depIdxs = nil
+	File_internal_runner_bsspb_sandbox_runner_proto = out.File
+	file_internal_runner_bsspb_sandbox_runner_proto_goTypes = nil
+	file_internal_runner_bsspb_sandbox_runner_proto_depIdxs = nil
 }
