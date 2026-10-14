@@ -55,10 +55,12 @@ func Prepare(ctx context.Context, spec Spec, user, session, workspace string, to
 		}
 		return Binding{}, errors.New("沙盒所属节点与当前服务不一致，请联系管理员核验运行环境归属")
 	}
+	legacySkills := false
 	for _, desired := range mounts {
-		found := false
+		found, present := false, false
 		for _, actual := range c.Mounts {
 			if actual.Destination == desired.Target {
+				present = true
 				source := actual.Source
 				if desired.Volume {
 					source = actual.Name
@@ -68,6 +70,12 @@ func Prepare(ctx context.Context, spec Spec, user, session, workspace string, to
 			}
 		}
 		if !found {
+			// Older persistent containers kept skills inside HOME. Only a missing
+			// mount is deferrable; a different source or mode still needs review.
+			if spec.Persistent && desired.Target == "/root/.agents/skills" && !present {
+				legacySkills = true
+				continue
+			}
 			return Binding{}, fmt.Errorf("沙盒共享目录不一致: %s，请先停止旧运行环境", desired.Target)
 		}
 	}
@@ -80,6 +88,18 @@ func Prepare(ctx context.Context, spec Spec, user, session, workspace string, to
 	for _, actual := range c.Mounts {
 		if (actual.Destination == "/opt/apps" || strings.HasPrefix(actual.Destination, "/opt/apps/")) && !extraTargets[actual.Destination] {
 			return Binding{}, errors.New("应用配置已更新，请先停止旧运行环境再重试")
+		}
+	}
+	if legacySkills && !c.State.Running {
+		// Finish every identity and mount check before migrating. Docker's
+		// non-force removal refuses a container that started in the meantime;
+		// without volume removal, the same HOME mount retains all user files.
+		if err = d.json(ctx, "DELETE", "/containers/"+c.ID, nil, nil); err != nil {
+			return Binding{}, err
+		}
+		c, err = d.create(ctx, spec, user, session, mounts)
+		if err != nil {
+			return Binding{}, err
 		}
 	}
 	if err = d.updateResources(ctx, c.ID, spec); err != nil {

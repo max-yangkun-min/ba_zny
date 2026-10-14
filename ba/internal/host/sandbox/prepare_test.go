@@ -238,3 +238,140 @@ func TestPrepareRejectsRemovedApplicationMounts(t *testing.T) {
 		})
 	}
 }
+
+func TestPrepareLegacySkillsMount(t *testing.T) {
+	for _, tc := range []struct {
+		name, drift, wantError                             string
+		running, paused, temporary, removeConflict, volume bool
+	}{
+		{name: "running", running: true},
+		{name: "paused", running: true, paused: true},
+		{name: "stopped"},
+		{name: "stopped_volume", volume: true},
+		{name: "home_drift", running: true, drift: "/root", wantError: "共享目录"},
+		{name: "stopped_home_drift", drift: "/root", wantError: "共享目录"},
+		{name: "control_drift", running: true, drift: "/control", wantError: "共享目录"},
+		{name: "skills_source_drift", running: true, drift: "skills_source", wantError: "共享目录"},
+		{name: "skills_mode_drift", running: true, drift: "skills_mode", wantError: "共享目录"},
+		{name: "temporary", running: true, temporary: true, wantError: "共享目录"},
+		{name: "revoked_app", drift: "/opt/apps", wantError: "应用配置"},
+		{name: "started_before_remove", removeConflict: true, wantError: "Docker 返回 409"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			mounts := []map[string]any{{"Source": root, "Destination": "/root", "RW": true}, {"Source": root, "Destination": "/control", "RW": false}}
+			switch tc.drift {
+			case "/root":
+				mounts[0]["Source"] = root + "/other"
+			case "/control":
+				mounts[1]["Source"] = root + "/other"
+			case "skills_source", "skills_mode":
+				source := root
+				if tc.drift == "skills_source" {
+					source += "/other"
+				}
+				mounts = append(mounts, map[string]any{"Source": source, "Destination": "/root/.agents/skills", "RW": tc.drift == "skills_mode"})
+			case "/opt/apps":
+				mounts = append(mounts, map[string]any{"Source": root, "Destination": tc.drift, "RW": false})
+			}
+			homeSource := root
+			if tc.volume {
+				homeSource = "user-home"
+				mounts[0]["Name"] = homeSource
+			}
+			id, running, paused := "old", tc.running, tc.paused
+			removed, created, started, mutations := 0, 0, 0, 0
+			labels := map[string]string{"blade.host_id": "host", "blade.user_id": "alice", "blade.sandbox_type": "default", "blade.persistent": fmt.Sprint(!tc.temporary), "blade.session_id": "session"}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "GET" {
+					mutations++
+				}
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.Method == "GET" && r.URL.Path == "/info":
+					fmt.Fprint(w, `{"NCPU":4}`)
+				case r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/containers/"):
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"Id": id, "Config": map[string]any{"Labels": labels}, "Mounts": mounts,
+						"State":           map[string]bool{"Running": running, "Paused": paused},
+						"NetworkSettings": map[string]any{"Ports": map[string]any{"9225/tcp": []map[string]string{{"HostIp": "127.0.0.1", "HostPort": "31001"}}}},
+					})
+				case r.Method == "DELETE":
+					if r.URL.Path != "/containers/old" || r.URL.RawQuery != "" {
+						t.Errorf("unsafe removal: %s", r.URL)
+					}
+					if tc.removeConflict {
+						w.WriteHeader(409)
+						fmt.Fprint(w, `{"message":"container is running"}`)
+						return
+					}
+					removed++
+					w.WriteHeader(204)
+				case r.URL.Path == "/containers/create":
+					var input struct{ HostConfig struct{ Binds []string } }
+					if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+						t.Error(err)
+					}
+					binds := strings.Join(input.HostConfig.Binds, "\n")
+					for _, bind := range []string{homeSource + ":/root:rw", root + ":/root/.agents/skills:ro"} {
+						if !strings.Contains(binds, bind) {
+							t.Errorf("missing preserved mount %s in %v", bind, input.HostConfig.Binds)
+						}
+					}
+					created++
+					id = "new"
+					mounts = append(mounts, map[string]any{"Source": root, "Destination": "/root/.agents/skills", "RW": false})
+					fmt.Fprint(w, `{"Id":"new"}`)
+				case strings.HasSuffix(r.URL.Path, "/update"):
+					fmt.Fprint(w, `{}`)
+				case strings.HasSuffix(r.URL.Path, "/unpause"):
+					paused = false
+					w.WriteHeader(204)
+				case strings.HasSuffix(r.URL.Path, "/start") && strings.HasPrefix(r.URL.Path, "/containers/"):
+					started++
+					running = true
+					w.WriteHeader(204)
+				case strings.HasSuffix(r.URL.Path, "/exec"):
+					fmt.Fprint(w, `{"Id":"exec"}`)
+				case r.URL.Path == "/exec/exec/start":
+					w.WriteHeader(200)
+				case r.URL.Path == "/exec/exec/json":
+					fmt.Fprint(w, `{"Running":false,"ExitCode":0}`)
+				default:
+					t.Errorf("unexpected call %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(500)
+				}
+			}))
+			defer server.Close()
+			t.Setenv("DOCKER_HOST", strings.Replace(server.URL, "http://", "tcp://", 1))
+			t.Setenv("DOCKER_TLS_VERIFY", "")
+			spec := Spec{Name: "user", HostID: "host", Persistent: !tc.temporary, Memory: "1g", Mounts: []Mount{
+				{Source: homeSource, Target: "/root", Volume: tc.volume}, {Source: root, Target: "/root/.agents/skills", Readonly: true}, {Source: root, Target: "/control", Readonly: true},
+			}}
+			binding, err := Prepare(context.Background(), spec, "alice", "session", root,
+				func(string) (string, error) { return "token", nil }, func(context.Context, Binding, string) error { return nil })
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+					t.Fatalf("binding=%+v err=%v", binding, err)
+				}
+				if removed != 0 || created != 0 || started != 0 {
+					t.Fatalf("invalid container mutated: removed=%d created=%d started=%d", removed, created, started)
+				}
+				if !tc.removeConflict && mutations != 0 {
+					t.Fatalf("rejected container received %d mutations", mutations)
+				}
+				return
+			}
+			wantID, wantChanges := "old", 0
+			if !tc.running {
+				wantID, wantChanges = "new", 1
+			}
+			if err != nil || binding.ContainerID != wantID || removed != wantChanges || created != wantChanges || started != wantChanges {
+				t.Fatalf("binding=%+v err=%v removed=%d created=%d started=%d", binding, err, removed, created, started)
+			}
+		})
+	}
+}
