@@ -314,7 +314,11 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
             else str(manager.runtime_state_display_path(lookup.session_id) / "bg_logs")
         ),
         "cwd": workspace.tool_cwd,
-        "runtime_home": workspace.runtime_home,
+        # Go file tools need the concrete home to expand model-supplied $HOME paths.
+        # Sandbox workspaces always run under /root; native runtimes keep their own home.
+        "runtime_home": workspace.runtime_home or (
+            "/root" if workspace.path_namespace == "sandbox" else None
+        ),
         "path_namespace": workspace.path_namespace,
         "mode": mode_id,
         "workspace_root": workspace.tool_cwd,
@@ -1101,9 +1105,12 @@ async def prepare_run(
                     from blade_agent.host.sandbox.runner_spec import runner_sandbox_spec
                     runtime = engine._execution_runtime.runtime_for_session(lookup.session_id)
                     provider = runtime.sandbox.provider
-                    spec.update(sandbox_spec=runner_sandbox_spec(provider),
-                                bg_host_root=str(provider.background_host_root()),
-                                bg_container_root=provider._background_container_root())
+                    sandbox_spec = runner_sandbox_spec(provider)
+                    if "sandbox_service" not in sandbox_spec:
+                        raise RuntimeError("sandbox runner configuration did not resolve through BSS")
+                    spec["sandbox_service_spec"] = sandbox_spec["sandbox_service"]
+                    spec["bg_wrapper_path"] = sandbox_spec["bg_wrapper_path"]
+                    spec["bg_container_root"] = provider._background.container_root()
                 value["spec"] = spec
             if lookup.section in {"all", "credential"}:
                 value["credential"] = _read_get_credential(lookup, engine)
@@ -1120,6 +1127,17 @@ async def prepare_run(
             return value, prompt, resolved_input
 
         value, prompt, resolved_input = await asyncio.to_thread(read)
+        if lookup.section in {"all", "spec"} and value.get("spec", {}).get("runtime_type") == "sandbox":
+            # The Go runner is the first execution consumer on headless/SDK paths;
+            # make BSS assets and the remote background wrapper ready before its
+            # lifecycle-only EnsureRunning call creates a fresh user sandbox.
+            runtime = engine._execution_runtime.runtime_for_session(lookup.session_id)
+            provider = runtime.sandbox.provider
+            ensure_container = getattr(provider, "_ensure_container", None)
+            stage_wrapper = getattr(provider._background, "stage_wrapper_for_sandbox", None)
+            if callable(ensure_container) and callable(stage_wrapper):
+                await cast(Any, ensure_container)()
+                await cast(Any, stage_wrapper)()
         if lookup.section == "context" or (lookup.section == "all" and value["spec"].get("start_reason") != "manual-compaction"):
             if "env" in value:
                 lookup = lookup.model_copy(update={"environment_keys": sorted(value["env"])})

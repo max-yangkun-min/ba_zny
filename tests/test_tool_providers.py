@@ -163,6 +163,45 @@ async def test_tools_keep_project_workspace_path_after_session_becomes_project(
     assert file_system.list_calls == ["/root/projects/shift-scheduler"]
 
 
+@pytest.mark.asyncio
+async def test_python_file_tool_expands_session_path_variable(tmp_path: Path) -> None:
+    register_user_home_path(tmp_path)
+    project_root = tmp_path / "projects" / "shift-scheduler"
+    project_root.mkdir(parents=True)
+    context = replace(
+        _context(tmp_path),
+        cwd="/root/projects/shift-scheduler",
+        workspace_root=str(project_root),
+    )
+    file_system = FakeFileSystem()
+    provider = FileToolProvider(
+        file_system,
+        env_resolver=lambda _session_id, _skill_id: {
+            "PROJECT_DIR": "/root/projects/shift-scheduler"
+        },
+    )
+    result = await provider.call_tool(
+        "Ls", {"description": "列出项目文件", "path": "${PROJECT_DIR}"}, context=context
+    )
+    assert not result.is_error
+    assert file_system.list_calls == ["/root/projects/shift-scheduler"]
+
+    runner = FakeCommandRunner()
+    bash = BashToolProvider(runner, env_resolver=lambda _session_id, _skill_id: {})
+    result = await bash.call_tool(
+        "Bash",
+        {
+            "description": "查看项目目录",
+            "command": "pwd",
+            "cwd": "$PROJECT_DIR",
+            "env": {"PROJECT_DIR": "/root/projects/shift-scheduler"},
+        },
+        context=context,
+    )
+    assert not result.is_error
+    assert runner.run_calls[0][1] == "/root/projects/shift-scheduler"
+
+
 class StreamingCommandRunner(FakeCommandRunner):
     async def run_command(
         self,
@@ -368,6 +407,17 @@ async def test_bash_tool_provider_rejects_shell_background_operator(tmp_path: Pa
 
 
 @pytest.mark.asyncio
+async def test_bash_tool_provider_rejects_compact_background_operator(tmp_path: Path) -> None:
+    runner = FakeCommandRunner()
+    result = await BashToolProvider(runner).call_tool(
+        "Bash", {"command": "sleep 1&echo done", "description": "运行命令"},
+        context=_context(tmp_path),
+    )
+    assert result.is_error is True
+    assert runner.run_calls == []
+
+
+@pytest.mark.asyncio
 async def test_bg_bash_tool_provider_rejects_shell_background_operator(tmp_path: Path) -> None:
     runner = FakeCommandRunner()
     provider = BashToolProvider(runner)
@@ -396,6 +446,22 @@ async def test_bash_tool_provider_allows_non_background_ampersands(tmp_path: Pat
 
     assert result.is_error is False
     assert runner.run_calls[0][0] == "printf hello && printf world 2>&1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", [
+    "cat > demo.js <<'JS'\nconst url = `http://site/?page=1&filter=yes`;\nJS\nnode demo.js",
+    'curl "$(curl -s "$B/records?perPage=1&filter=ready")"',
+])
+async def test_bash_tool_provider_allows_ampersands_in_data(
+    tmp_path: Path, command: str
+) -> None:
+    runner = FakeCommandRunner()
+    result = await BashToolProvider(runner).call_tool(
+        "Bash", {"command": command, "description": "检查数据"}, context=_context(tmp_path)
+    )
+    assert result.is_error is False
+    assert runner.run_calls[0][0] == command
 
 
 @pytest.mark.asyncio
@@ -1069,6 +1135,21 @@ def test_windows_daemon_planning_accepts_root_plan(file_path: str) -> None:
     assert error is None
     assert resolved is not None
     assert resolved.as_display() == r"C:\Users\alice\project\PLAN.yaml"
+
+
+def test_planning_write_expands_session_path_variable(tmp_path: Path) -> None:
+    register_user_home_path(tmp_path)
+    project_root = tmp_path / "projects" / "shift-scheduler"
+    project_root.mkdir(parents=True)
+    resolved, error = validate_planning_write_path(
+        "${PROJECT_DIR}/PLAN.yaml",
+        str(project_root),
+        path_env={"PROJECT_DIR": "/root/projects/shift-scheduler"},
+    )
+
+    assert error is None
+    assert resolved is not None
+    assert resolved.as_display() == "/root/projects/shift-scheduler/PLAN.yaml"
 
 
 def test_file_tool_provider_list_tools_locks_read_write_edit_names() -> None:

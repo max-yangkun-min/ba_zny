@@ -100,6 +100,7 @@ def test_skill_zip_and_binary_upload_preserve_executable(tmp_path):
     assert extracted.stat().st_mode & 0o111 == 0o111
     assert not extracted.stat().st_mode & stat.S_ISUID
 
+
     request = SessionSkillUploadRequest(
         name="org/demo",
         files=[
@@ -125,6 +126,21 @@ def test_skill_zip_and_binary_upload_preserve_executable(tmp_path):
     with pytest.raises(SessionSkillUploadError, match="base64"):
         upload_session_skill(tmp_path / "upload", request)
     assert uploaded.read_bytes() == binary
+
+
+def test_hub_mcp_entry_missing_zip_execute_bit_is_repaired(tmp_path):
+    from blade_agent.host.skills.mcp_runtime import ensure_local_mcp_executable
+
+    skill = tmp_path / "demo"
+    entry = skill / "bin" / "video-gen-mcp"
+    entry.parent.mkdir(parents=True)
+    entry.write_bytes(b"binary")
+    entry.chmod(0o644)
+    manifest(skill, {"command": "${SKILL_DIR}/bin/video-gen-mcp"})
+
+    ensure_local_mcp_executable(skill)
+
+    assert entry.stat().st_mode & 0o111 == 0o111
 
 
 @pytest.mark.parametrize(

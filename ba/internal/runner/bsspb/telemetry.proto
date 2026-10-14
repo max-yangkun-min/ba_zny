@@ -1,0 +1,58 @@
+// 只读查询，不做任何拦截/限流——跟 LifecycleService/ExecService/SkillService 同一份鉴权模型（design.html §07）。
+// Prometheus /metrics 管告警/大盘（host_id 粒度），这个 service 管交互式面板要的结构化数据
+// （telemetry-panel.html），两个接口各管各的，design.html §09。
+syntax = "proto3";
+
+package blade.sandbox.v1;
+
+option go_package = "github.com/blade-hq/blade-agent/ba/internal/runner/bsspb;bsspb";
+
+import "sandbox.proto";
+
+service TelemetryService {
+  rpc ListHosts(ListHostsRequest) returns (ListHostsResponse);
+  rpc ListSandboxes(ListSandboxesRequest) returns (ListSandboxesResponse);
+
+  // 选中一个具体沙盒：unary 拿快照+历史，要 live 更新再开 WatchSandbox——
+  // 跟 ExecService 的 "unary 控制 + 一条 server-streaming" 是同一个形状。
+  rpc GetSandbox(GetSandboxRequest) returns (blade.sandbox.v1.SandboxDetail);
+  rpc WatchSandbox(WatchSandboxRequest) returns (stream blade.sandbox.v1.SandboxMetricSample);
+
+  // 沙盒内部进程列表——单独一个 unary，不塞进 SandboxDetail：进程列表变化快、条目数不定，
+  // 按需要再拉，跟 docker 自己把 stats/top 分成两个 endpoint 是同一个道理。
+  rpc ListProcesses(ListProcessesRequest) returns (ListProcessesResponse);
+}
+
+message ListHostsRequest {}
+
+message ListHostsResponse {
+  repeated blade.sandbox.v1.HostSummary hosts = 1;
+}
+
+message ListSandboxesRequest {
+  string host_id = 1;   // 可选：过滤到某台宿主机
+  string order_by = 2;  // "cpu_desc" —— Top 消耗排行用这个
+  int32 limit = 3;
+}
+
+message ListSandboxesResponse {
+  repeated blade.sandbox.v1.SandboxSummary sandboxes = 1;
+}
+
+message GetSandboxRequest {
+  string sandbox_id = 1;
+}
+
+message WatchSandboxRequest {
+  string sandbox_id = 1;
+}
+
+message ListProcessesRequest {
+  string sandbox_id = 1;
+  string order_by = 2;  // "cpu_desc"（默认）/ "mem_desc"
+  int32 limit = 3;       // 不传默认拿全部，面板一般只要 Top 10
+}
+
+message ListProcessesResponse {
+  repeated blade.sandbox.v1.ProcessInfo processes = 1;
+}

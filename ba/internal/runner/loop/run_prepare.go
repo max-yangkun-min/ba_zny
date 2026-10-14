@@ -100,9 +100,10 @@ func (r *runState) prepareSpec() (bool, error) {
 		if fresh.SessionID != r.spec.SessionID || fresh.UserID != r.spec.UserID || fresh.RuntimeType != r.spec.RuntimeType {
 			return true, errors.New("mismatched runtime binding")
 		}
-		r.spec.SandboxSpec = fresh.SandboxSpec
 		r.spec.BgHostRoot, r.spec.BgContainerRoot = fresh.BgHostRoot, fresh.BgContainerRoot
+		r.spec.BgWrapperPath = fresh.BgWrapperPath
 		r.spec.SandboxAddress, r.spec.ContainerID, r.spec.DaemonID = fresh.SandboxAddress, fresh.ContainerID, fresh.DaemonID
+		r.spec.SandboxServiceSpec = fresh.SandboxServiceSpec
 	} else {
 		r.lookup.RuntimeEnv = r.runtimeEnv
 		r.prepared, err = e.Server.PrepareRun(r.ctx, r.lookup)
@@ -183,7 +184,7 @@ func (r *runState) admit() error {
 		}
 		// Tool environment was prepared for this exact sandbox before claim.
 		// A replacement needs a new preparation attempt before opening tools.
-		if r.spec.RuntimeType == "sandbox" && r.spec.SandboxSpec == nil && fresh.ContainerID != r.spec.ContainerID {
+		if r.spec.RuntimeType == "sandbox" && fresh.ContainerID != r.spec.ContainerID {
 			return &PreclaimError{Err: errors.New("prepared sandbox binding changed")}
 		}
 		r.spec.SandboxAddress, r.spec.ContainerID, r.spec.DaemonID = fresh.SandboxAddress, fresh.ContainerID, fresh.DaemonID

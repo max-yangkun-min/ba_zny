@@ -127,6 +127,33 @@ def load_mcp_manifest(manifest_path: Path) -> dict[str, Any]:
     return payload
 
 
+def ensure_local_mcp_executable(skill_dir: Path) -> None:
+    """Restore execute bits when a Hub ZIP omitted them for its MCP entry."""
+    manifest_path = skill_dir / "mcp.json"
+    if not manifest_path.is_file():
+        return
+    manifest = load_mcp_manifest(manifest_path)
+    if manifest.get("type", "stdio") != "stdio":
+        return
+    command = manifest["command"]
+    if command.startswith("${SKILL_DIR}/"):
+        relative = command[len("${SKILL_DIR}/"):]
+    elif command.startswith("./"):
+        relative = command[2:]
+    else:
+        return
+    root = skill_dir.resolve()
+    entry = (root / relative).resolve()
+    if not entry.is_relative_to(root):
+        raise ValueError("mcp.json command escapes Skill directory")
+    if not entry.is_file():
+        # Some Skills create their entry during dependency installation.
+        return
+    mode = entry.stat().st_mode & 0o777
+    if not mode & 0o111:
+        entry.chmod(mode | 0o111)
+
+
 def _runtime(payload: dict[str, Any], skill_dir: str) -> dict[str, Any]:
     if payload.get("type") == "streamable-http":
         return {

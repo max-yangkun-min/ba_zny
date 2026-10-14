@@ -262,10 +262,6 @@ class DockerFileDaemonMixin:
                 raise FileNotFoundError(path) from exc
             raise OSError(f"failed to read sandbox file {path}: {exc}") from exc
 
-    def cold_agents_md(self) -> str | None:
-        from .preflight import cached_sandbox_manifest
-        return cached_sandbox_manifest(self._image)
-
     def cached_agents_md(self) -> str | None:
         return self._cached_agents_md
 

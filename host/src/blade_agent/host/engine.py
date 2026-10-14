@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, TYPE_CHECKING
 
 from blade_agent.host.db import get_host_id
+from .container_paths import container_workspace_path
 from blade_agent.core.events import EventHandler, emit
 from blade_agent.core.protocols.execution import (
     EnvResolver,
@@ -78,7 +79,6 @@ from .orchestrator import (
     extract_plan_yaml_from_history_entries,
     load_tasks_from_plan_yaml,
 )
-from .paths import to_display_cwd
 from .resources.go_plugins import GoPluginApps, GoPluginPublisher
 from .resources.mcp_app_context import MCPAppContextStore
 from .resources.mcp_apps import MCPAppResources, MCPAppToolCalls
@@ -767,9 +767,7 @@ class Engine(
                     "skills",
                 )
             return ""
-        return str(
-            self._session_manager.runtime_state_display_path(session_id) / "skills"
-        )
+        return f"/opt/blade/skills/session/{session_id}"
 
     def ensure_daemon_session_path(self, session_id: str) -> None:
         """如果 session 绑定了 daemon，提前注册展示路径。"""
@@ -790,6 +788,16 @@ class Engine(
         self, session_id: str
     ) -> WorkspaceRuntimeContext:
         host_path = self._session_manager.sandbox_workspace_for_session(session_id)
+        session = self._session_manager.index.get(session_id)
+        from .operations_analytics.runtime import temporary_workspace
+
+        if temporary_workspace(self._session_manager, session_id, session) is not None:
+            return WorkspaceRuntimeContext(
+                host_path=host_path,
+                tool_cwd=container_workspace_path(session_id),
+                lease_binding="sandbox",
+                validate_host_path=False,
+            )
         sri = getattr(self, "_session_runtime_index", None)
         binding = sri.get(session_id) if sri is not None else None
         if binding is not None and is_daemon_backed(binding.runtime_type):
@@ -812,9 +820,9 @@ class Engine(
             )
         return WorkspaceRuntimeContext(
             host_path=host_path,
-            tool_cwd=to_display_cwd(host_path),
+            tool_cwd=self._session_manager.workspace_display_path(session_id),
             lease_binding="sandbox",
-            validate_host_path=True,
+            validate_host_path=False,
         )
 
     def set_event_handler(self, event_handler: EventHandler | None) -> None:

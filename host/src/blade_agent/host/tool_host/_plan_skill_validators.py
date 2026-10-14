@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Mapping
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
@@ -67,6 +68,7 @@ def validate_planning_write_path(
     *,
     runtime_home: str | None = None,
     path_namespace: str = "sandbox",
+    path_env: Mapping[str, str] | None = None,
 ) -> tuple[ResolvedWorkspacePath | None, str | None]:
     if path_namespace == "native":
         path_type = (
@@ -93,6 +95,7 @@ def validate_planning_write_path(
         user_workspace=cwd,
         runtime_home=runtime_home,
         path_namespace=path_namespace,
+        path_env=path_env,
     )
     resolved_parent = (
         path_type(resolved_path.as_display()).parent

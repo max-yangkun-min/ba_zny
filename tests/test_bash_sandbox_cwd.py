@@ -248,25 +248,38 @@ async def test_bash_tool_provider_accepts_native_cwd_outside_daemon_home() -> No
 @pytest.mark.parametrize("external_home", [False, True], ids=["local", "registered"])
 @pytest.mark.parametrize("group_id", ["group-1", None], ids=["group", "standalone"])
 async def test_session_home_maps_tools_and_context_to_mounted_workspace(
-    tmp_path: Path, external_home: bool, group_id: str | None
+    tmp_path: Path, external_home: bool, group_id: str | None, monkeypatch
 ) -> None:
     from test_host_sessions import _make_engine
     from blade_agent.host.paths import resolve_tool_path, to_display_cwd
+    from blade_agent.host.paths import register_user_home_path
     from blade_agent.host.prompting.builtin.workspace import build_cwd_info
 
     from tests._helpers.history import bind_offline_history
+    from blade_agent.host.sandbox.sandbox_service_provider import SandboxServiceProvider
 
     engine = _make_engine(tmp_path)
     manager = engine.session_manager
     bind_offline_history(manager)
     if external_home:
         manager.register_user_home("user-1", tmp_path / "external-home")
+    else:
+        register_user_home_path(manager.local_user_home("user-1"))
     if group_id:
         from blade_agent.host.sessions.chat_groups import ChatGroupStore
 
         group_id = ChatGroupStore(tmp_path / "workspace").create("user-1", "分析").id
     # Restoring a session must prepare the same mapping as creating one.
     manager.create_session("session-1", "分析", user_id="user-1", chat_group_id=group_id)
+    provider = SandboxServiceProvider(
+        object(), user_id="user-1", session_id="session-1",
+        workspace_root=manager.sandbox_workspace_for_session("session-1"),
+        workspace_path=manager.workspace_display_path("session-1"),
+        session_skill_root=manager.sandbox_skill_root("session-1"),
+    )
+    monkeypatch.setattr(
+        engine, "_build_sandbox_service_provider", lambda *_args, **_kwargs: provider
+    )
     sandbox = engine._create_sandbox_provider(session_id="session-1")
     workspace = manager.sandbox_workspace_for_session("session-1")
     expected = f"/root/Groups/{group_id}" if group_id else DISPLAY_ROOT
@@ -274,7 +287,12 @@ async def test_session_home_maps_tools_and_context_to_mounted_workspace(
 
     runner = _FakeCommandRunner()
     provider = BashToolProvider(runner)
-    context = _context(workspace)
+    workspace_context = engine._workspace_context_for_session("session-1")
+    assert workspace_context.tool_cwd == expected
+    context = ToolCallContext(
+        session_id="session-1", loop_name="root", cwd=workspace_context.tool_cwd,
+        workspace_root=str(workspace),
+    )
     for tool in ("Bash", "BgBash"):
         result = await provider.call_tool(
             tool, {"command": "pwd", "description": "查看目录"}, context=context

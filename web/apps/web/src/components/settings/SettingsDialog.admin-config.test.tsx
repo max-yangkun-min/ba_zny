@@ -178,7 +178,7 @@ describe("普通设置的配置归属", () => {
 
     clickTab("设备与连接")
     expect(document.body.textContent).toContain("个人电脑配置")
-    expect(document.body.textContent).toContain("云电脑维护")
+    expect(document.body.textContent).toContain("请到 Blade OS 的沙盒管理操作")
     expect(document.body.textContent).toContain("会话控制台")
     // 内置 Web 固定连本站后端：地址选择已下线，不允许再出现在设置里
     expect(document.body.textContent).not.toContain("Blade Agent 服务地址")

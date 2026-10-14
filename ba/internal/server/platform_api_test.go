@@ -4,21 +4,29 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/platformtools"
-	"github.com/blade-hq/blade-agent/ba/internal/host/sandbox"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/bsspb"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/tools"
 	bladeauth "github.com/blade-hq/blade-oauth/sdk/go"
+	"google.golang.org/grpc"
 )
 
-func TestPlatformRunnerUsesRealGoHistoryWithoutSandbox(t *testing.T) {
+type platformTestLifecycleServer struct {
+	bsspb.UnimplementedLifecycleServiceServer
+}
+
+func (platformTestLifecycleServer) EnsureRunning(context.Context, *bsspb.EnsureRunningRequest) (*bsspb.EnsureRunningResponse, error) {
+	return &bsspb.EnsureRunningResponse{ContainerId: "bss-test-sandbox"}, nil
+}
+
+func TestPlatformRunnerUsesBSSForHistoryTools(t *testing.T) {
 	database := sessionHandlerDB(t)
 	identity := func(_ context.Context, r *http.Request) (string, *bladeauth.Claims, error) {
 		if r.Header.Get("Authorization") != "Bearer run-token" {
@@ -35,14 +43,22 @@ func TestPlatformRunnerUsesRealGoHistoryWithoutSandbox(t *testing.T) {
 	defer gateway.Close()
 	api, _ := serverapi.New(gateway.URL, make([]byte, 32))
 	api.EnablePluginGateway(gateway.URL)
-	// These mounts are sufficient for local workspace reads. No Docker, address,
-	// container id or executable is supplied: accidental Execute cannot succeed.
-	home := t.TempDir()
-	workspace := filepath.Join(home, "work")
-	if err := os.MkdirAll(workspace, 0700); err != nil {
+	// Runner startup resolves the sandbox through BSS. This history-only test
+	// does not execute commands or require Docker access.
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
 		t.Fatal(err)
 	}
-	spec := serverapi.RunSpec{SessionID: "owned", UserID: "u1", Mode: "executing", RuntimeType: "sandbox", CWD: "/root/work", WorkspaceRoot: "/root/work", SandboxSpec: &sandbox.Spec{Mounts: []sandbox.Mount{{Source: home, Target: "/root"}}}}
+	grpcServer := grpc.NewServer()
+	bsspb.RegisterLifecycleServiceServer(grpcServer, platformTestLifecycleServer{})
+	go func() { _ = grpcServer.Serve(listener) }()
+	t.Cleanup(func() {
+		grpcServer.Stop()
+		_ = listener.Close()
+	})
+	t.Setenv("BLADE_SERVICE_SANDBOX_URL", listener.Addr().String())
+	t.Setenv("BLADE_SANDBOX_SERVICE_TOKEN", "test-bss-token")
+	spec := serverapi.RunSpec{SessionID: "owned", UserID: "u1", Mode: "executing", RuntimeType: "sandbox", CWD: "/root/work", WorkspaceRoot: "/root/work", SandboxServiceSpec: &serverapi.SandboxServiceSpec{UserID: "u1"}}
 	tool, err := tools.New(context.Background(), spec, serverapi.Credential{}, map[string]string{"BLADE_API_TOKEN": "run-token"}, api, make([]byte, 32), t.TempDir())
 	if err != nil {
 		t.Fatal(err)

@@ -66,17 +66,12 @@ jobs:
             echo "::error::必须指定要构建的分支名。"
             exit 1
           fi
-          # vYYMM.M.N 形式的正式发版 tag、sandbox-v* 形式的沙盒 tag 各有自己的
-          # 构建入口，从这条流水线出图会产出既非正式版也没有对应 Release 的镜像。
+          # Production release tags use the release workflow; this workflow builds
+          # development images from branches only.
           if [[ "${branch}" =~ ^v[0-9] ]]; then
             echo "::error::分支名不能以 v<数字> 开头（那是正式发版 tag 的形式），当前为 ${branch}。"
             exit 1
           fi
-          if [[ "${branch}" == sandbox* ]]; then
-            echo "::error::分支名不能以 sandbox 开头（那是沙盒 tag 的形式），当前为 ${branch}。"
-            exit 1
-          fi
-
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.branch }}

@@ -526,6 +526,33 @@ func writeRuntimeFile(path string, source io.Reader, size int64, mode os.FileMod
 	return true, nil
 }
 
+// writeRuntimeFileRoot is the confined create-only equivalent of writeRuntimeFile.
+// O_EXCL is checked relative to the pinned root, so it cannot replace an existing
+// file or follow a symlink outside that root.
+func writeRuntimeFileRoot(root *os.Root, path string, source io.Reader, size int64, mode os.FileMode) (bool, error) {
+	file, err := root.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	if err = file.Chmod(mode); err == nil {
+		_, err = io.CopyN(file, source, size)
+	}
+	if err == nil {
+		err = file.Sync()
+	}
+	closeErr := file.Close()
+	if err != nil {
+		return false, err
+	}
+	if closeErr != nil {
+		return false, closeErr
+	}
+	return true, nil
+}
+
 func readRuntimeRecord(path string) ([]byte, error) {
 	file, err := os.Open(path)
 	if err != nil {

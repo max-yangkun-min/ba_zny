@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/blade-hq/blade-agent/ba/internal/host/sandbox"
 	"io"
 	"net/http"
 	"strings"
@@ -88,45 +87,55 @@ func (c *Client) GetExecutionBinding(ctx context.Context, lookup Lookup) (Execut
 }
 
 type RunSpec struct {
-	SandboxSpec            *sandbox.Spec     `json:"sandbox_spec,omitempty"`
-	EnforceNoSpacePaths    *bool             `json:"enforce_no_space_paths,omitempty"`
-	FileCheckpointsEnabled bool              `json:"file_checkpoints_enabled"`
-	ClientRequestID        string            `json:"client_request_id"`
-	StartReason            string            `json:"start_reason"`
-	SessionID              string            `json:"session_id"`
-	UserID                 string            `json:"user_id"`
-	Message                json.RawMessage   `json:"message"`
-	Model                  string            `json:"model"`
-	Provider               Provider          `json:"provider"`
-	SystemPrompt           string            `json:"system_prompt"`
-	Tools                  []json.RawMessage `json:"tools"`
-	ToolSpecs              []json.RawMessage `json:"tool_specs"`
-	ToolNames              map[string]string `json:"tool_names"`
-	RuntimeType            string            `json:"runtime_type"`
-	DaemonID               string            `json:"daemon_id"`
-	CWD                    string            `json:"cwd"`
-	RuntimeHome            string            `json:"runtime_home"`
-	PathNamespace          string            `json:"path_namespace"`
-	Mode                   string            `json:"mode"`
-	WorkspaceRoot          string            `json:"workspace_root"`
-	ArtifactsDir           string            `json:"artifacts_dir"`
-	ArtifactsDisplay       string            `json:"artifacts_display"`
-	PlanProgressProvider   Provider          `json:"plan_progress_provider"`
-	MaxTurns               int               `json:"max_turns"`
-	SandboxAddress         string            `json:"sandbox_address"`
-	ContainerID            string            `json:"container_id"`
-	BranchTip              string            `json:"branch_tip"`
-	Headless               bool              `json:"headless"`
-	OutputSchema           json.RawMessage   `json:"output_schema"`
-	SubmitResultValidator  json.RawMessage   `json:"submit_result_validator"`
-	CompactionRatio        float64           `json:"compaction_ratio"`
-	BgHostRoot             string            `json:"bg_host_root"`
-	BgContainerRoot        string            `json:"bg_container_root"`
-	Refs                   json.RawMessage   `json:"refs,omitempty"`
-	PluginContext          json.RawMessage   `json:"plugin_context,omitempty"`
-	TopicAssetRefs         json.RawMessage   `json:"topic_asset_refs,omitempty"`
-	TopicAssetNote         json.RawMessage   `json:"topic_asset_note,omitempty"`
-	Raw                    json.RawMessage   `json:"-"`
+	SandboxServiceSpec     *SandboxServiceSpec `json:"sandbox_service_spec,omitempty"`
+	EnforceNoSpacePaths    *bool               `json:"enforce_no_space_paths,omitempty"`
+	FileCheckpointsEnabled bool                `json:"file_checkpoints_enabled"`
+	ClientRequestID        string              `json:"client_request_id"`
+	StartReason            string              `json:"start_reason"`
+	SessionID              string              `json:"session_id"`
+	UserID                 string              `json:"user_id"`
+	Message                json.RawMessage     `json:"message"`
+	Model                  string              `json:"model"`
+	Provider               Provider            `json:"provider"`
+	SystemPrompt           string              `json:"system_prompt"`
+	Tools                  []json.RawMessage   `json:"tools"`
+	ToolSpecs              []json.RawMessage   `json:"tool_specs"`
+	ToolNames              map[string]string   `json:"tool_names"`
+	RuntimeType            string              `json:"runtime_type"`
+	DaemonID               string              `json:"daemon_id"`
+	CWD                    string              `json:"cwd"`
+	RuntimeHome            string              `json:"runtime_home"`
+	PathNamespace          string              `json:"path_namespace"`
+	Mode                   string              `json:"mode"`
+	WorkspaceRoot          string              `json:"workspace_root"`
+	ArtifactsDir           string              `json:"artifacts_dir"`
+	ArtifactsDisplay       string              `json:"artifacts_display"`
+	PlanProgressProvider   Provider            `json:"plan_progress_provider"`
+	MaxTurns               int                 `json:"max_turns"`
+	SandboxAddress         string              `json:"sandbox_address"`
+	ContainerID            string              `json:"container_id"`
+	BranchTip              string              `json:"branch_tip"`
+	Headless               bool                `json:"headless"`
+	OutputSchema           json.RawMessage     `json:"output_schema"`
+	SubmitResultValidator  json.RawMessage     `json:"submit_result_validator"`
+	CompactionRatio        float64             `json:"compaction_ratio"`
+	BgHostRoot             string              `json:"bg_host_root"`
+	BgContainerRoot        string              `json:"bg_container_root"`
+	BgWrapperPath          string              `json:"bg_wrapper_path"`
+	Refs                   json.RawMessage     `json:"refs,omitempty"`
+	PluginContext          json.RawMessage     `json:"plugin_context,omitempty"`
+	TopicAssetRefs         json.RawMessage     `json:"topic_asset_refs,omitempty"`
+	TopicAssetNote         json.RawMessage     `json:"topic_asset_note,omitempty"`
+	Raw                    json.RawMessage     `json:"-"`
+}
+
+// SandboxServiceSpec contains only the identity needed to resolve the user's
+// persistent sandbox. Service credentials stay in the runner process env.
+type SandboxServiceSpec struct {
+	UserID          string `json:"user_id"`
+	ImageTag        string `json:"image_tag,omitempty"`
+	SandboxType     string `json:"sandbox_type,omitempty"`
+	TemporaryTaskID string `json:"temporary_task_id,omitempty"`
 }
 
 type ChildSpec struct {
@@ -421,6 +430,7 @@ func (c *Client) decodeRunSpec(ctx context.Context, lookup Lookup, raw json.RawM
 			delete(frozen, "registry_token")
 			delete(frozen, "runtime_env")
 			delete(frozen, "sandbox_spec")
+			delete(frozen, "sandbox_service_spec")
 			delete(frozen, "sandbox_address")
 			delete(frozen, "container_id")
 			spec.Raw, err = json.Marshal(frozen)

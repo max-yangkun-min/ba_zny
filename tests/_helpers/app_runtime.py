@@ -29,7 +29,6 @@ def offline_app_runtime(monkeypatch, offline_model_http):
 
     monkeypatch.setattr(NetworkEnvMonitor, "start", offline_network_start)
     monkeypatch.setattr(Engine, "reap_sandbox_orphans", AsyncMock())
-    monkeypatch.setattr(app_module, "run_sandbox_preflight", lambda *args: SimpleNamespace(image="unit-fixture", docker_version="unit-fixture"))
     monkeypatch.setattr(Engine, "warmup_tokenizer_assets", lambda self: {"model": "unit-fixture"})
     original_init = app_module.init_deps
 

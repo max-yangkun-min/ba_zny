@@ -1,15 +1,12 @@
 """S1 cleanup owns all session locks until actual I/O ends, including cancellation."""
 import asyncio
-from contextlib import asynccontextmanager
 import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from blade_agent.host._engine_computer import EngineComputerMixin
 from blade_agent.host.sandbox._docker_reaper import _reap_containers
-from blade_agent.host.sandbox.docker import ResetResult
 from blade_agent.host.sandbox.runner_history_guard import idle_user_histories
 from blade_agent.host.sessions.image_migration import try_history_guard
 from blade_agent.server import runner_lifecycle as lifecycle
@@ -80,37 +77,14 @@ async def test_unknown_session_authority_does_not_authorize_cleanup():
         assert not idle
 
 
-class Computer(EngineComputerMixin):
-    def __init__(self, root):
-        self._workspace = root
-        self._session_manager = SimpleNamespace(
-            index=SimpleNamespace(list_all=lambda **_: [SimpleNamespace(id="s1"), SimpleNamespace(id="s2")]),
-            history_dir=lambda sid: root / sid,
-        )
-        self._execution_runtime = SimpleNamespace(drop_session_async=AsyncMock())
-        self.stop = AsyncMock()
-    async def ensure_user_home_async(self, user):
-        return self._workspace / "home"
-    @asynccontextmanager
-    async def _home_mount_reset_guard(self, user):
-        yield
-
-
 @pytest.mark.asyncio
-async def test_explicit_reset_awaits_stop_and_keeps_all_session_guards(tmp_path, monkeypatch):
-    engine = Computer(tmp_path)
-    monkeypatch.setattr("blade_agent.host._engine_computer.get_process_docker_client", lambda: object())
-    async def reset(user, client):
-        assert engine.stop.await_count == 2
-        for _, path in engine._user_session_history_paths(user):
-            with try_history_guard(path) as free:
-                assert not free
-        return ResetResult(success=False, error_msg="fixture")
-    monkeypatch.setattr("blade_agent.host._engine_computer.reset_docker_user_computer", reset)
+async def test_explicit_reset_is_owned_by_os():
+    from blade_agent.host._engine_computer import EngineComputerMixin
+
+    engine = type("Computer", (EngineComputerMixin,), {})()
     result = await engine.reset_user_computer("alice")
-    assert result.error_msg == "fixture"
-    assert engine._execution_runtime.drop_session_async.await_count == 2
-    assert [call.args for call in engine.stop.await_args_list] == [("s1",), ("s2",)]
+    assert not result.success
+    assert "Blade OS" in result.error_msg
 
 
 @pytest.mark.asyncio

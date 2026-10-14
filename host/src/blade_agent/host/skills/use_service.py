@@ -32,7 +32,7 @@ from ..tool_host.skill import (
 )
 from . import SkillMeta, SkillRegistry
 from ..paths import session_workspace_display_path
-from .mcp_runtime import build_mcp_runtime
+from .mcp_runtime import build_mcp_runtime, ensure_local_mcp_executable
 from .path_display import session_skill_display_path
 from .registry import _matches_query
 from .tools_ast import summarize_skill_tools, summarize_tools_entry
@@ -296,14 +296,22 @@ class SkillUseService:
         session_id: str,
         meta: SkillMeta,
     ) -> None:
+        has_mcp_runtime = self._has_mcp_runtime(meta)
+        if has_mcp_runtime and not self._plugin_mcp_supported(session_id):
+            return
+        if has_mcp_runtime:
+            try:
+                await asyncio.to_thread(
+                    ensure_local_mcp_executable, Path(meta.md_path).parent
+                )
+            except (OSError, ValueError, json.JSONDecodeError) as exc:
+                raise SkillExecutionError(f"Skill MCP 入口准备失败：{exc}") from exc
         if self._session_skill_sync is None:
             return
         # Document-only Skills remain readable on daemon sessions, so their
         # existing mirror sync stays intact. Plugin MCP is sandbox-only: do not
         # send even its files through the daemon callback before reporting the
         # unsupported runtime.
-        if self._has_mcp_runtime(meta) and not self._plugin_mcp_supported(session_id):
-            return
         try:
             await self._session_skill_sync(session_id)
         except Exception as exc:

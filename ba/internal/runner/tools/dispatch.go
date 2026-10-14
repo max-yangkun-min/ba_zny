@@ -11,6 +11,7 @@ import (
 	"io"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,6 +36,8 @@ type Dispatcher struct {
 	env          map[string]string
 	workspace    string
 }
+
+var pathVariable = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)`)
 
 func New(ctx context.Context, spec serverapi.RunSpec, _ serverapi.Credential, env map[string]string, api *serverapi.Client, key []byte, workspace string) (loop.Tool, error) {
 	mu := loop.PlanMutexFromContext(ctx)
@@ -405,17 +408,44 @@ func (d *Dispatcher) writeBytes(ctx context.Context, path string, content []byte
 }
 
 func (d *Dispatcher) resolvePath(path string) string {
+	return d.resolvePathWithEnv(path, d.env)
+}
+
+func (d *Dispatcher) resolvePathWithEnv(path string, env map[string]string) string {
+	home := d.spec.RuntimeHome
+	if home == "" && d.spec.PathNamespace != "native" {
+		// Older persisted sandbox runs lack runtime_home.
+		home = "/root"
+	}
+	if configuredHome := env["HOME"]; configuredHome != "" {
+		home = configuredHome
+	}
+	if path == "~" || strings.HasPrefix(path, "~/") || strings.HasPrefix(path, `~\`) {
+		if home != "" {
+			path = home + path[1:]
+		}
+	}
+	path = pathVariable.ReplaceAllStringFunc(path, func(reference string) string {
+		name := strings.TrimSuffix(strings.TrimPrefix(reference, "${"), "}")
+		name = strings.TrimPrefix(name, "$")
+		switch name {
+		case "HOME":
+			if home != "" {
+				return home
+			}
+		case "PWD":
+			return d.cwd()
+		}
+		if value, ok := env[name]; ok {
+			return value
+		}
+		return reference
+	})
 	if d.spec.PathNamespace == "native" && (strings.Contains(d.cwd(), `\`) || len(d.cwd()) >= 2 && d.cwd()[1] == ':') {
 		return d.resolveWindowsPath(path)
 	}
 	if filepath.IsAbs(path) {
 		return filepath.Clean(path)
-	}
-	if path == "$HOME" && d.spec.RuntimeHome != "" {
-		return d.spec.RuntimeHome
-	}
-	if strings.HasPrefix(path, "$HOME/") && d.spec.RuntimeHome != "" {
-		return filepath.Clean(filepath.Join(d.spec.RuntimeHome, strings.TrimPrefix(path, "$HOME/")))
 	}
 	return filepath.Clean(filepath.Join(d.cwd(), path))
 }

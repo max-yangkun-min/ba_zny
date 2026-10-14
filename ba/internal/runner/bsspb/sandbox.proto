@@ -1,0 +1,83 @@
+// 共享消息类型，被 lifecycle/exec/skill/telemetry 四个 service 复用。
+// 目录拆分方式参照 containerd（github.com/containerd/containerd/api）：
+// api/services/<name>/v1/*.proto 放各服务的 RPC 定义，跨服务共用的消息单独放这里，
+// 不在每个 service 文件里各自重复定义（见 architecture.html 搭建清单第 0 项）。
+syntax = "proto3";
+
+package blade.sandbox.v1;
+
+option go_package = "github.com/blade-hq/blade-agent/ba/internal/runner/bsspb;bsspb";
+
+import "google/protobuf/timestamp.proto";
+
+// 一个 (skill_id, 版本) 引用——EnsureRunning/EnsureSessionSkills 都用它传"这次会话要哪些 skill"，
+// 不带内容，内容由 Sandbox Service 自己按需去拿（design.html §08）。
+message SkillRef {
+  string skill_id = 1;
+  string version = 2;
+}
+
+enum LoadStatus {
+  LOAD_STATUS_UNSPECIFIED = 0;
+  LOAD_STATUS_GOOD = 1;
+  LOAD_STATUS_WARN = 2;
+  LOAD_STATUS_CRITICAL = 3;
+}
+
+// 宿主机汇总视图——telemetry-panel.html「宿主机负载」卡片对应的数据结构。
+message HostSummary {
+  string host_id = 1;
+  double cpu_cores_total = 2;
+  double allocated_cores = 3;       // 各沙盒 nano_cpus 折算核数之和
+  double cpu_percent = 4;           // 宿主机总核数封顶 0-100，= Σ各沙盒 cpu_cores_used ÷ 宿主机总核数 × 100
+  int32 active_sandbox_count = 5;
+  LoadStatus status = 6;
+  repeated float cpu_percent_recent = 7; // 面板 sparkline 用，约 30 分钟
+  double load_one_minute = 8;             // 宿主机 Linux load average
+  double load_five_minutes = 9;
+  double load_fifteen_minutes = 10;
+}
+
+// 单个沙盒的汇总视图——telemetry-panel.html「当前占用最高的沙盒」排行表对应的数据结构。
+message SandboxSummary {
+  string sandbox_id = 1;
+  string user_id = 2;
+  string host_id = 3;
+  double cpu_cores_used = 4;
+  double cpu_cores_limit = 5;       // 对应单容器 nano_cpus 封顶
+  int64 memory_bytes = 6;
+  string workload_hint = 7;         // 人可读负载类型，比如"重 WebGL 页面"
+  int64 uptime_seconds = 8;
+  string state = 9;                     // Docker 容器状态，如 running / exited
+  bool persistent = 10;                 // default 用户沙盒；临时任务沙盒为 false
+  google.protobuf.Timestamp sampled_at = 11; // 最近一次成功采到资源指标的时间
+}
+
+// 沙盒详情——GetSandbox 的返回值主体。
+message SandboxDetail {
+  SandboxSummary summary = 1;
+  string image_tag = 2;
+  string builtin_skill_version = 3;
+  repeated string installed_skills = 4;   // "org/skill@版本" 形式
+  google.protobuf.Timestamp created_at = 5;
+  repeated SandboxMetricSample recent_samples = 6; // 比面板 sparkline 更长的历史窗口
+}
+
+// WatchSandbox 的流式采样点。
+message SandboxMetricSample {
+  google.protobuf.Timestamp ts = 1;
+  double cpu_cores_used = 2;   // 跟 SandboxSummary 统一用"核数"，不用"百分比"——docker 原始 %CPU 语义
+                                // 单核不封顶（2.9 核会显示成 290%），字面叫 percent 容易被当成 0-100 封顶值，
+                                // 这里换算成核数、换个字段名，把这个坑显式区分开（design.html §09）。
+  int64 memory_bytes = 3;
+}
+
+// ListProcesses 的单行——对应 docker ContainerTop 的一行 ps 输出。
+message ProcessInfo {
+  string pid = 1;
+  string user = 2;
+  double cpu_percent = 3;   // docker ContainerTop 的 ps %CPU 原始语义，单核不封顶，跟上面同一个坑
+  int64 rss_bytes = 4;      // 实际物理内存占用（ps rss 字段），不用 %MEM——容器内 %MEM 是相对宿主机总内存算的，
+                             // 脱离 cgroup 限制，会误导
+  string command = 5;
+}

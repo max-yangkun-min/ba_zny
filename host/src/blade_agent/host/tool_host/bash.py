@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import shlex
 import os
 from collections.abc import Awaitable, Callable, Mapping
@@ -58,6 +59,8 @@ def _coerce_env(value: Any) -> Mapping[str, str] | None:
 def _resolve_cwd(
     value: Any,
     context: ToolCallContext,
+    *,
+    path_env: Mapping[str, str] | None = None,
 ) -> ResolvedWorkspacePath:
     raw = str(value or context.cwd or ".")
     return resolve_tool_path(
@@ -65,6 +68,7 @@ def _resolve_cwd(
         user_workspace=context.workspace_root or context.cwd,
         runtime_home=context.runtime_home,
         path_namespace=context.path_namespace,
+        path_env=path_env,
     )
 
 
@@ -80,9 +84,27 @@ def _coerce_description(value: Any) -> str:
 
 
 def _contains_unquoted_background_operator(command: str) -> bool:
+    # Here-document bodies are data, not shell commands. In particular URLs and
+    # JavaScript inside them commonly contain ampersands.
+    heredoc = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+    lines: list[str] = []
+    delimiter: str | None = None
+    for line in command.splitlines(keepends=True):
+        if delimiter is not None:
+            if line.strip() == delimiter:
+                delimiter = None
+            lines.append("\n")
+            continue
+        lines.append(line)
+        match = heredoc.search(line)
+        if match is not None:
+            delimiter = match.group(2)
+    command = "".join(lines)
+
     in_single = False
     in_double = False
     escaped = False
+    quote_stack: list[tuple[bool, bool]] = []
     index = 0
     while index < len(command):
         char = command[index]
@@ -92,6 +114,18 @@ def _contains_unquoted_background_operator(command: str) -> bool:
             continue
         if char == "\\" and not in_single:
             escaped = True
+            index += 1
+            continue
+        if char == "$" and not in_single and command[index:index + 2] == "$(":
+            # Command substitution has its own quote context. A double quote
+            # inside `$(...)` does not close a double quote around the outer
+            # argument (the old scanner misread URL query strings here).
+            quote_stack.append((in_single, in_double))
+            in_single = in_double = False
+            index += 2
+            continue
+        if char == ")" and not in_single and not in_double and quote_stack:
+            in_single, in_double = quote_stack.pop()
             index += 1
             continue
         if char == "'" and not in_double:
@@ -348,15 +382,26 @@ class BashToolProvider:
                     "请移除 `&`，否则状态无法追踪。"
                 )
 
+        session_env = (
+            await asyncio.to_thread(self._env_resolver, context.session_id, None)
+            if self._env_resolver is not None
+            else {}
+        )
         try:
-            cwd = _resolve_cwd(arguments.get("cwd"), context)
+            env = _coerce_env(arguments.get("env"))
+            merged_env: dict[str, str] = {
+                **session_env,
+                **_tool_description_env(description),
+                **dict(env or {}),
+            }
+            cwd = _resolve_cwd(arguments.get("cwd"), context, path_env=merged_env)
             root_cwd = resolve_tool_path(
                 context.cwd,
                 user_workspace=context.workspace_root or context.cwd,
                 runtime_home=context.runtime_home,
                 path_namespace=context.path_namespace,
+                path_env=merged_env,
             )
-            env = _coerce_env(arguments.get("env"))
         except (TypeError, ValueError) as exc:
             return json_error(str(exc))
 
@@ -371,16 +416,6 @@ class BashToolProvider:
             return json_error(_MKDIR_SPACE_ERROR)
 
         # 前后台命令继承同一份会话环境；后台进程启动后持有当轮快照。
-        session_env = (
-            await asyncio.to_thread(self._env_resolver, context.session_id, None)
-            if self._env_resolver is not None
-            else {}
-        )
-        merged_env: dict[str, str] = {
-            **session_env,
-            **_tool_description_env(description),
-            **dict(env or {}),
-        }
         if local_name == "Bash":
             # 合并顺序：用户配置的会话 env（global 桶 + runtime_env）在下，
             # LLM 通过 env 参数传入的值在上覆盖。宿主 os.environ 由 sandbox 层兜底。

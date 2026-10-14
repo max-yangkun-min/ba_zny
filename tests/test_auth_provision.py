@@ -389,16 +389,18 @@ async def test_default_test_provisioner_avoids_only_the_fixture_budget(
     assert user.id == "fixture-budget"
 
 
-@pytest.mark.asyncio
-async def test_mock_login_does_not_restore_revoked_pat(user_db, monkeypatch):
+def test_mock_login_does_not_restore_revoked_pat(user_db, monkeypatch):
     token = "sk-blade-v3-fixed-test"
     monkeypatch.setattr(auth_setup, "get_auth", lambda: SimpleNamespace(issue_personal_access_token=lambda *a, **kw: token))
     provisioner = BladeAgentProvisioner(user_db, is_mock_mode=True)
     claims = CasdoorClaims(sub="mock-sub", name="Alice")
-    user = await provisioner.provision_user(claims)
+    # This test covers revoked-token behavior, not the separate 500 ms async
+    # request budget. Exercise the synchronous idempotent provisioning path so
+    # slow CI workers cannot turn an unrelated timing limit into a flaky test.
+    user = provisioner._provision_user_sync(claims)
     record = provisioner._api_key_store.lookup_by_plaintext(token)
     provisioner._api_key_store.revoke(user.id, record.id)
-    await provisioner.provision_user(claims)
+    provisioner._provision_user_sync(claims)
     assert provisioner._api_key_store.is_revoked_plaintext(token)
 
 

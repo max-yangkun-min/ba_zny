@@ -113,8 +113,13 @@ func (d *Dispatcher) bgBash(ctx context.Context, args map[string]any) loop.ToolR
 		return toolError("无法登记后台任务")
 	}
 	monitorPath := shellQuote(filepath.ToSlash(filepath.Join(d.spec.BgContainerRoot, taskID, "budget.sh")))
-	launch := "command -v setsid >/dev/null 2>&1 && command -v bash >/dev/null 2>&1 && test -x /var/blade/_bg_wrapper.sh && test -r " + monitorPath + " || exit 1; " +
-		"setsid /var/blade/_bg_wrapper.sh " + shellQuote(taskID) + " " + shellQuote(nonce) + " " + shellQuote(cwd) + " </dev/null >/dev/null 2>&1 & " +
+	wrapperPath := d.spec.BgWrapperPath
+	if wrapperPath == "" {
+		wrapperPath = "/var/blade/_bg_wrapper.sh"
+	}
+	quotedWrapper := shellQuote(wrapperPath)
+	launch := "command -v setsid >/dev/null 2>&1 && command -v bash >/dev/null 2>&1 && test -x " + quotedWrapper + " && test -r " + monitorPath + " || exit 1; " +
+		"setsid " + quotedWrapper + " " + shellQuote(taskID) + " " + shellQuote(nonce) + " " + shellQuote(cwd) + " </dev/null >/dev/null 2>&1 & " +
 		"setsid bash " + monitorPath + " </dev/null >/dev/null 2>&1 &"
 	env["BLADE_BG_ROOT"] = d.spec.BgContainerRoot
 	result, err := d.execution.Execute(ctx, execution.Command{Text: launch, CWD: cwd, Env: env, Timeout: 10 * time.Second}, nil)

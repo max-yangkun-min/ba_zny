@@ -351,6 +351,8 @@ async def test_engine_chat_falls_back_from_unavailable_session_model(
 async def test_general_chat_child_spec_inherits_solution_and_background_tools(monkeypatch, tmp_path):
     engine = _new_engine(tmp_path)
     sid = engine.create_session("验证 Solution 子智能体", user_id="user-1", memory_enabled=False)
+    from tests._helpers.sandbox import use_bss_sandbox_for_test
+    use_bss_sandbox_for_test(engine, sid)
     assert engine.get_session(sid).solution_id == "general_chat"
     root = build_mode_tool_registry(engine.tool_registry, EXECUTING_MODE.tool_filter)
     assert {"fork:Agent", "bash:BgBash"} <= {tool.name for tool in root.list_tools()}
@@ -1651,7 +1653,7 @@ async def test_engine_skill_stats_and_session_skills_use_skill_id(
     assert next(
         item for item in session_skills if item["skill_id"] == "finance/close"
     )["path"] == (
-        f"/root/.blade/runtime/{session_id}/skills/finance/close/SKILL.md"
+        f"/opt/blade/skills/session/{session_id}/finance/close/SKILL.md"
     )
     assert {item["skill_id"] for item in engine.list_skills()} == builtin_ids
     assert engine.search_skills("月结") == []

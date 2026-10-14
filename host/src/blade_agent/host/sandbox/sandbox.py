@@ -222,6 +222,8 @@ class Sandbox:
 
     def _mutation_result_path(self, path: str, provider_path: str) -> tuple[str, bool]:
         """Return the mutation path plus whether host post-processing may use it."""
+        if getattr(self._provider, "remote_filesystem", False):
+            return provider_path, False
         if getattr(self._provider, "passthrough_paths", False):
             return provider_path, False
         if not self._uses_container_paths():

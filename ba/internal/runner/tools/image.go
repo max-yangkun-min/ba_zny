@@ -46,7 +46,7 @@ func (d *Dispatcher) ReadInputAttachment(ctx context.Context, path string) ([]by
 			return nil, fmt.Errorf("attachment must use a workspace-relative path")
 		}
 	}
-	if candidate == "" || strings.HasPrefix(candidate, "/") || candidate == "$HOME" || strings.HasPrefix(candidate, "$HOME/") {
+	if candidate == "" || strings.HasPrefix(candidate, "/") || strings.HasPrefix(candidate, "$") || strings.HasPrefix(candidate, "~") {
 		return nil, fmt.Errorf("attachment must use a workspace-relative path")
 	}
 	for _, component := range strings.Split(candidate, "/") {

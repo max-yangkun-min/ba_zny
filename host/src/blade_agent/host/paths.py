@@ -7,6 +7,8 @@ import ntpath
 from os.path import realpath
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import posixpath
+import re
+from collections.abc import Mapping
 
 from .container_paths import (
     AGENT_WORKSPACE_DIR_NAME,
@@ -16,6 +18,28 @@ from .container_paths import (
 
 _SANDBOX_HOME = "/root"
 _registered_user_homes: set[Path] = set()
+_PATH_VARIABLE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)")
+
+
+def _expand_runtime_path(
+    raw: str, *, home: str, cwd: str, path_env: Mapping[str, str] | None,
+) -> str:
+    """Expand path arguments using runtime values, never the BA process env."""
+    values = path_env or {}
+    home = values.get("HOME") or home
+    text = raw
+    if text == "~" or text.startswith(("~/", "~\\")):
+        text = home + text[1:]
+
+    def replace(match: re.Match[str]) -> str:
+        name = match.group(1) or match.group(2)
+        if name == "HOME":
+            return home
+        if name == "PWD":
+            return cwd
+        return values.get(name, match.group(0))
+
+    return _PATH_VARIABLE.sub(replace, text)
 
 
 def register_user_home_path(path: str | Path) -> None:
@@ -71,6 +95,7 @@ def resolve_tool_path(
     user_workspace: str | Path,
     runtime_home: str | Path | None = None,
     path_namespace: str = "sandbox",
+    path_env: Mapping[str, str] | None = None,
 ) -> ResolvedWorkspacePath:
     """Resolve a tool path without imposing a workspace allowlist.
 
@@ -79,6 +104,12 @@ def resolve_tool_path(
     mounted workspace/Home paths back to their host identities when possible.
     """
     if path_namespace == "native":
+        raw = _expand_runtime_path(
+            raw,
+            home=str(runtime_home or user_workspace),
+            cwd=str(user_workspace),
+            path_env=path_env,
+        )
         return _resolve_native_path(
             raw,
             user_workspace=user_workspace,
@@ -96,6 +127,9 @@ def resolve_tool_path(
     workspace = Path(user_workspace)
     user_home = _infer_user_home(workspace)
     workspace_root = _container_workspace_path_for_host_workspace(workspace)
+    raw = _expand_runtime_path(
+        raw, home=_SANDBOX_HOME, cwd=workspace_root, path_env=path_env,
+    )
     sandbox_path = _normalize_sandbox_tool_path(
         raw,
         workspace=workspace,
@@ -146,6 +180,7 @@ def resolve_read_tool_path(
     user_workspace: str | Path,
     runtime_home: str | Path | None = None,
     path_namespace: str = "sandbox",
+    path_env: Mapping[str, str] | None = None,
 ) -> ResolvedWorkspacePath:
     """Resolve a Read path with the same unrestricted semantics as other tools."""
     return resolve_tool_path(
@@ -153,6 +188,7 @@ def resolve_read_tool_path(
         user_workspace=user_workspace,
         runtime_home=runtime_home,
         path_namespace=path_namespace,
+        path_env=path_env,
     )
 
 

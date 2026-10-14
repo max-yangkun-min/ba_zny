@@ -2199,20 +2199,23 @@ async def _close_session_browser_tabs(session_id: str, user_id: str) -> None:
     """删除会话时关闭其沙盒浏览器标签组（尽力而为，失败静默不阻塞删除）。"""
     try:
         from blade_agent.host.sandbox._docker_browserd import BrowserdDormant
-        from blade_agent.server.routes.session_browser import _PROXY_HOST, _resolve_endpoint_sync
+        from blade_agent.host.sandbox._bss_mirror import mirror_auth_headers, mirror_base
 
+        engine = get_engine()
+        provider = engine._build_sandbox_service_provider(user_id, session_id=session_id)
         try:
-            endpoint = await asyncio.to_thread(_resolve_endpoint_sync, session_id, user_id)
+            endpoint = await provider.resolve_browserd_endpoint()
         except BrowserdDormant:
             return
+        finally:
+            await provider.disconnect()
         if endpoint is None:
             return
-        base = f"http://{_PROXY_HOST}:{endpoint.host_port}"
+        base = mirror_base("browser", engine._sandbox_subject_for_user(user_id))
         q = f"session={quote(session_id, safe='')}"
-        # 必须带 browserd 鉴权 token：经宿主发布端口的连接对 browserd 是非 loopback 来源，
-        # 不带 token 会被 403，tab 关不掉、Chrome 标签泄漏在共享持久浏览器里（与代理路径
-        # session_browser._browserd_base 同源推导端点）。
-        headers = {"X-Browserd-Token": endpoint.token} if endpoint.token else {}
+        headers = mirror_auth_headers()
+        if endpoint.token:
+            headers["X-Browserd-Token"] = endpoint.token
         async with internal_async_client(timeout=5.0) as client:
             resp = await client.get(f"{base}/tabs?{q}", headers=headers)
             tabs = (resp.json() or {}).get("data") or []

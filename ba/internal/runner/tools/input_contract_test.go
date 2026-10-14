@@ -38,6 +38,8 @@ func TestBashRelativeCWDUsesSessionDirectory(t *testing.T) {
 	for _, tc := range []struct{ cwd, raw, home, namespace, want string }{
 		{"/workspace/project", "sub", "/home/agent", "sandbox", "/workspace/project/sub"},
 		{"/workspace/project", "$HOME/sub", "/home/agent", "sandbox", "/home/agent/sub"},
+		{"/workspace/project", "${HOME}/sub", "/home/agent", "sandbox", "/home/agent/sub"},
+		{"/workspace/project", "~/sub", "/home/agent", "sandbox", "/home/agent/sub"},
 		{`C:\work\project`, "sub", `C:\Users\agent`, "native", `C:\work\project\sub`},
 	} {
 		e := &inputExecution{}
@@ -46,6 +48,18 @@ func TestBashRelativeCWDUsesSessionDirectory(t *testing.T) {
 		if r.IsError || e.command.CWD != tc.want {
 			t.Fatalf("cwd=%q want=%q result=%+v", e.command.CWD, tc.want, r)
 		}
+	}
+}
+
+func TestBashCWDUsesCallEnvironment(t *testing.T) {
+	e := &inputExecution{}
+	d := &Dispatcher{execution: e, spec: serverapi.RunSpec{CWD: "/workspace/project", PathNamespace: "sandbox"}}
+	r := d.Call(context.Background(), "root", "bash:Bash", "call", map[string]any{
+		"description": "fixture command", "command": "pwd", "cwd": "${PROJECT_DIR}/web",
+		"env": map[string]any{"PROJECT_DIR": "/root/projects/example"},
+	})
+	if r.IsError || e.command.CWD != "/root/projects/example/web" {
+		t.Fatalf("cwd=%q result=%+v", e.command.CWD, r)
 	}
 }
 

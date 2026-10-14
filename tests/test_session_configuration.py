@@ -52,6 +52,9 @@ def _package(
 @pytest.fixture
 def session(tmp_path, monkeypatch):
     engine = _make_engine(tmp_path)
+    # Configuration tests read the host-owned Solution snapshot; they do not
+    # start a user sandbox or discover its Home/Workspace instructions.
+    monkeypatch.setattr(engine, "_instruction_runtime_for_session", lambda _: None)
     bind_offline_history(engine.session_manager)
     package = engine.solution_registry.load_from_dir(
         _package(tmp_path / "old", "1.0.0", "OLD_ROLE_RULE")

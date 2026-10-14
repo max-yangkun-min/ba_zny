@@ -1,0 +1,415 @@
+"""blade-sandbox 的异步 gRPC 客户端——SandboxServiceProvider 依赖它执行命令、读写
+文件、管理生命周期、同步内置 skill。跟 blade-os 那份 Python client 不是同一份代码
+（那边只用 Telemetry/Lifecycle 两个 service），这里要用全部 4 个：Lifecycle/Exec/
+File/Skill。
+
+组织内 Python 侧第一次引入 gRPC 是在 blade-os，这是第二次——blade-agent host 层本身
+是 asyncio 的，用 grpc.aio 而不是同步 grpc（blade-os 那边是同步 FastAPI 路由，用同步
+grpc 客户端）。
+"""
+
+from __future__ import annotations
+
+import sys
+from collections.abc import AsyncIterator, Mapping, Sequence
+from pathlib import Path
+
+import grpc
+
+# grpc_tools.protoc 生成的代码用 "from api.types.v1 import sandbox_pb2" 这种顶层包名
+# 绝对 import，要把 pb 根目录塞进 sys.path 才能解析——protobuf Python codegen 的已知
+#限制，跟 blade-os 那边用的是同一个 workaround。改了 .proto 后用
+# _blade_sandbox_pb/regenerate.sh 重新生成，不要手改 _blade_sandbox_pb/ 下的文件。
+_PB_ROOT = Path(__file__).resolve().parent / "_blade_sandbox_pb"
+if str(_PB_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PB_ROOT))
+
+# 依赖顺序必须是 timestamp_pb2 → sandbox_pb2 → 其余四个 service 的 pb2——真机
+# 复现过的真实故障：这台机器上装的 protobuf 版本（6.33.5）生成的 _pb2.py 是
+# "精简 gencode" 风格（文件头写着 "NO CHECKED-IN PROTOBUF GENCODE"），不像旧版
+# codegen 那样在生成文件里显式 `import` 依赖的 proto 模块——sandbox.proto 依赖
+# google/protobuf/timestamp.proto（SandboxDetail.created_at 字段），
+# lifecycle/exec/skill 三个 service 的 proto 又依赖 sandbox.proto（用到
+# SkillRef），但它们各自的 AddSerializedFile 只按文件名核对依赖"是否已经在
+# descriptor pool 里"，不会自己触发依赖导入。谁排在依赖它的模块后面导入，
+# 就会在那个模块被导入的瞬间因为依赖还没注册而抛
+# TypeError("Depends on file '...', but it has not been loaded")。这个环境
+# 差异在旧版 protobuf 下不会暴露（旧版 codegen 会自己 import 依赖），本机某次
+# 交互式测试用的是另一个 protobuf 版本，没能提前发现，直到真机部署到装
+# protobuf 6.33.5 的镜像里才复现。
+from google.protobuf import timestamp_pb2  # noqa: E402,F401
+from api.types.v1 import sandbox_pb2  # noqa: E402
+from api.services.exec.v1 import exec_pb2, exec_pb2_grpc  # noqa: E402
+from api.services.file.v1 import file_pb2, file_pb2_grpc  # noqa: E402
+from api.services.lifecycle.v1 import lifecycle_pb2, lifecycle_pb2_grpc  # noqa: E402
+from api.services.skill.v1 import skill_pb2, skill_pb2_grpc  # noqa: E402
+
+_LIFECYCLE_TIMEOUT = 60.0
+_QUICK_TIMEOUT = 15.0
+
+
+def _skill_refs(skills: Sequence[tuple[str, str]] | None) -> list[sandbox_pb2.SkillRef]:
+    return [sandbox_pb2.SkillRef(skill_id=sid, version=ver) for sid, ver in (skills or [])]
+
+
+class BladeSandboxGrpcClient:
+    """一个 (target, token) 对应一个 channel——同一台 blade-sandbox 主机上的全部沙盒
+    共用一个 channel，不是每个沙盒各建一个连接。
+    """
+
+    def __init__(self, target: str, token: str) -> None:
+        self._target = target
+        self._token = token
+        self._channel: grpc.aio.Channel | None = None
+
+    def _get_channel(self) -> grpc.aio.Channel:
+        if self._channel is None:
+            # 同 LAN 内网调用，鉴权靠 IP 白名单 + 共享 token，不需要 TLS。
+            self._channel = grpc.aio.insecure_channel(self._target)
+        return self._channel
+
+    def _metadata(self) -> list[tuple[str, str]]:
+        return [("authorization", f"Bearer {self._token}")] if self._token else []
+
+    async def close(self) -> None:
+        if self._channel is not None:
+            await self._channel.close()
+            self._channel = None
+
+    # ------------------------------------------------------------ Lifecycle
+
+    async def ensure_running(
+        self,
+        *,
+        user_id: str,
+        image_tag: str = "",
+        builtin_skill_version: str = "",
+        skills: Sequence[tuple[str, str]] | None = None,
+        sandbox_type: str = "",
+        app_ports: Sequence[int] | None = None,
+    ) -> lifecycle_pb2.EnsureRunningResponse:
+        stub = lifecycle_pb2_grpc.LifecycleServiceStub(self._get_channel())
+        return await stub.EnsureRunning(
+            lifecycle_pb2.EnsureRunningRequest(
+                user_id=user_id,
+                image_tag=image_tag,
+                builtin_skill_version=builtin_skill_version,
+                skills=_skill_refs(skills),
+                sandbox_type=sandbox_type,
+                app_ports=app_ports or (),
+            ),
+            metadata=self._metadata(),
+            timeout=_LIFECYCLE_TIMEOUT,
+        )
+
+    async def ensure_temporary(
+        self,
+        *,
+        user_id: str,
+        task_id: str,
+        image_tag: str = "",
+        builtin_skill_version: str = "",
+        skills: Sequence[tuple[str, str]] | None = None,
+    ) -> lifecycle_pb2.EnsureRunningResponse:
+        stub = lifecycle_pb2_grpc.LifecycleServiceStub(self._get_channel())
+        return await stub.EnsureTemporary(
+            lifecycle_pb2.EnsureTemporaryRequest(
+                user_id=user_id,
+                task_id=task_id,
+                image_tag=image_tag,
+                builtin_skill_version=builtin_skill_version,
+                skills=_skill_refs(skills),
+            ),
+            metadata=self._metadata(),
+            timeout=_LIFECYCLE_TIMEOUT,
+        )
+
+    async def remove_temporary(self, *, user_id: str, task_id: str) -> bool:
+        stub = lifecycle_pb2_grpc.LifecycleServiceStub(self._get_channel())
+        response = await stub.RemoveTemporary(
+            lifecycle_pb2.RemoveTemporaryRequest(user_id=user_id, task_id=task_id),
+            metadata=self._metadata(),
+            timeout=_LIFECYCLE_TIMEOUT,
+        )
+        return response.removed
+
+    async def reset(
+        self, user_id: str, *, confirmed: bool, sandbox_type: str = ""
+    ) -> lifecycle_pb2.ResetResponse:
+        stub = lifecycle_pb2_grpc.LifecycleServiceStub(self._get_channel())
+        return await stub.Reset(
+            lifecycle_pb2.ResetRequest(user_id=user_id, confirmed=confirmed, sandbox_type=sandbox_type),
+            metadata=self._metadata(),
+            timeout=_LIFECYCLE_TIMEOUT,
+        )
+
+    async def restart(self, user_id: str, *, sandbox_type: str = "") -> lifecycle_pb2.RestartResponse:
+        stub = lifecycle_pb2_grpc.LifecycleServiceStub(self._get_channel())
+        return await stub.Restart(
+            lifecycle_pb2.RestartRequest(user_id=user_id, sandbox_type=sandbox_type),
+            metadata=self._metadata(),
+            timeout=_LIFECYCLE_TIMEOUT,
+        )
+
+    async def upgrade(
+        self, user_id: str, target_image_tag: str, *, sandbox_type: str = ""
+    ) -> lifecycle_pb2.UpgradeResponse:
+        stub = lifecycle_pb2_grpc.LifecycleServiceStub(self._get_channel())
+        return await stub.Upgrade(
+            lifecycle_pb2.UpgradeRequest(
+                user_id=user_id, target_image_tag=target_image_tag, sandbox_type=sandbox_type
+            ),
+            metadata=self._metadata(),
+            timeout=_LIFECYCLE_TIMEOUT,
+        )
+
+    async def get_upgrade_status(
+        self, user_id: str, *, sandbox_type: str = ""
+    ) -> lifecycle_pb2.GetUpgradeStatusResponse:
+        stub = lifecycle_pb2_grpc.LifecycleServiceStub(self._get_channel())
+        return await stub.GetUpgradeStatus(
+            lifecycle_pb2.GetUpgradeStatusRequest(user_id=user_id, sandbox_type=sandbox_type),
+            metadata=self._metadata(),
+            timeout=_QUICK_TIMEOUT,
+        )
+
+    # ------------------------------------------------------------ Exec
+
+    async def exec_start(
+        self, container_id: str, cmd: Sequence[str], *, terminal: bool = False,
+        env: Mapping[str, str] | None = None,
+    ) -> str:
+        stub = exec_pb2_grpc.ExecServiceStub(self._get_channel())
+        resp = await stub.Start(
+            exec_pb2.StartRequest(
+                container_id=container_id, cmd=list(cmd), terminal=terminal, env=dict(env or {}),
+            ),
+            metadata=self._metadata(),
+            timeout=_QUICK_TIMEOUT,
+        )
+        return resp.exec_id
+
+    async def exec_send_input(self, exec_id: str, data: bytes) -> None:
+        stub = exec_pb2_grpc.ExecServiceStub(self._get_channel())
+        await stub.SendInput(
+            exec_pb2.SendInputRequest(exec_id=exec_id, data=data),
+            metadata=self._metadata(),
+            timeout=_QUICK_TIMEOUT,
+        )
+
+    async def exec_signal(self, exec_id: str, signal: str) -> None:
+        stub = exec_pb2_grpc.ExecServiceStub(self._get_channel())
+        await stub.Signal(
+            exec_pb2.SignalRequest(exec_id=exec_id, signal=signal),
+            metadata=self._metadata(),
+            timeout=_QUICK_TIMEOUT,
+        )
+
+    def exec_attach(self, exec_id: str) -> AsyncIterator[exec_pb2.ExecOutputChunk]:
+        stub = exec_pb2_grpc.ExecServiceStub(self._get_channel())
+        return stub.Attach(exec_pb2.AttachRequest(exec_id=exec_id), metadata=self._metadata())
+
+    async def run_command(
+        self,
+        container_id: str,
+        command: str,
+        *,
+        cwd: str,
+        timeout: float,
+        env: Mapping[str, str] | None = None,
+    ) -> exec_pb2.RunCommandResponse:
+        """一次性执行 + 等结果的快路径——服务端配了 file-daemon 时直接走
+        daemon 的 execute_command（原本 blade-agent 自己就是这样用的），比
+        Start+Attach 走 docker exec 快一个数量级（实测 ~7ms vs ~50ms）。
+        ``daemon_available=False`` 时其余字段无意义，调用方要退化到 Start+Attach，
+        这不是错误；gRPC 层面抛错则说明 daemon 已经开始执行但失败了，不能重放。
+        """
+        stub = exec_pb2_grpc.ExecServiceStub(self._get_channel())
+        return await stub.RunCommand(
+            exec_pb2.RunCommandRequest(
+                container_id=container_id,
+                command=command,
+                cwd=cwd,
+                timeout_sec=timeout,
+                env=dict(env or {}),
+            ),
+            metadata=self._metadata(),
+            # 命令本身的超时由服务端按 timeout_sec 判定，这里的 RPC deadline 只是
+            # 给它留够跑完+回包的时间，不能比 timeout_sec 还紧。
+            timeout=timeout + 10.0,
+        )
+
+    # ------------------------------------------------------------ File
+
+    async def file_stat(self, container_id: str, path: str) -> file_pb2.StatResponse:
+        stub = file_pb2_grpc.FileServiceStub(self._get_channel())
+        return await stub.Stat(
+            file_pb2.StatRequest(container_id=container_id, path=path),
+            metadata=self._metadata(),
+            timeout=_QUICK_TIMEOUT,
+        )
+
+    async def file_read(
+        self, container_id: str, path: str, *, max_bytes: int | None = None
+    ) -> bytes:
+        if max_bytes is not None and max_bytes <= 0:
+            raise ValueError("文件读取上限必须为正数")
+        stub = file_pb2_grpc.FileServiceStub(self._get_channel())
+        chunks: list[bytes] = []
+        total_bytes = 0
+        async for chunk in stub.ReadFile(
+            file_pb2.ReadFileRequest(container_id=container_id, path=path),
+            metadata=self._metadata(),
+        ):
+            total_bytes += len(chunk.data)
+            if max_bytes is not None and total_bytes > max_bytes:
+                raise ValueError("文件超过读取大小上限")
+            chunks.append(chunk.data)
+        return b"".join(chunks)
+
+    async def file_write(
+        self, container_id: str, path: str, data: bytes, *, chunk_size: int = 1 << 20
+    ) -> int:
+        """真机测出来的真实故障：以前这里不管 data 多大都塞进单个 WriteFileChunk，
+        browserd 二进制（6.8MB）一发就撞上 gRPC 默认 4MB 接收上限，
+        RESOURCE_EXHAUSTED。file.proto 已经把 WriteFile 设计成 client-streaming
+        （"第一条消息带 container_id/path，后续消息只带 data"），只是这里一直没
+        真的按分片发，等于放着一个能用的分片协议不用。1MB 分片对齐
+        SkillService.PushBuiltinSkills 已经在用的同一个粒度。
+        """
+        stub = file_pb2_grpc.FileServiceStub(self._get_channel())
+
+        async def _chunks() -> AsyncIterator[file_pb2.WriteFileChunk]:
+            if not data:
+                yield file_pb2.WriteFileChunk(container_id=container_id, path=path)
+                return
+            for offset in range(0, len(data), chunk_size):
+                piece = data[offset : offset + chunk_size]
+                if offset == 0:
+                    yield file_pb2.WriteFileChunk(container_id=container_id, path=path, data=piece)
+                else:
+                    yield file_pb2.WriteFileChunk(data=piece)
+
+        resp = await stub.WriteFile(_chunks(), metadata=self._metadata(), timeout=_LIFECYCLE_TIMEOUT)
+        return resp.bytes_written
+
+    async def file_list(self, container_id: str, path: str) -> list[file_pb2.FileEntry]:
+        stub = file_pb2_grpc.FileServiceStub(self._get_channel())
+        resp = await stub.List(
+            file_pb2.ListRequest(container_id=container_id, path=path),
+            metadata=self._metadata(),
+            timeout=_QUICK_TIMEOUT,
+        )
+        return list(resp.entries)
+
+    async def file_mkdir(self, container_id: str, path: str) -> None:
+        stub = file_pb2_grpc.FileServiceStub(self._get_channel())
+        await stub.Mkdir(
+            file_pb2.MkdirRequest(container_id=container_id, path=path),
+            metadata=self._metadata(),
+            timeout=_QUICK_TIMEOUT,
+        )
+
+    # ------------------------------------------------------------ Skill
+
+    async def reconcile_builtin_skills(
+        self, fingerprint: str
+    ) -> skill_pb2.ReconcileBuiltinSkillsResponse:
+        stub = skill_pb2_grpc.SkillServiceStub(self._get_channel())
+        return await stub.ReconcileBuiltinSkills(
+            skill_pb2.ReconcileBuiltinSkillsRequest(fingerprint=fingerprint),
+            metadata=self._metadata(),
+            timeout=_QUICK_TIMEOUT,
+        )
+
+    async def push_builtin_skills(
+        self, tar_data: bytes, fingerprint: str, *, chunk_size: int = 1 << 20
+    ) -> skill_pb2.PushBuiltinSkillsResponse:
+        stub = skill_pb2_grpc.SkillServiceStub(self._get_channel())
+
+        async def _chunks() -> AsyncIterator[skill_pb2.PushBuiltinSkillsChunk]:
+            if not tar_data:
+                yield skill_pb2.PushBuiltinSkillsChunk(fingerprint=fingerprint)
+                return
+            for offset in range(0, len(tar_data), chunk_size):
+                piece = tar_data[offset : offset + chunk_size]
+                is_last = offset + chunk_size >= len(tar_data)
+                yield skill_pb2.PushBuiltinSkillsChunk(
+                    tar_data=piece, fingerprint=fingerprint if is_last else ""
+                )
+
+        return await stub.PushBuiltinSkills(
+            _chunks(), metadata=self._metadata(), timeout=_LIFECYCLE_TIMEOUT
+        )
+
+    async def ensure_session_skills(
+        self, session_id: str, skills: Sequence[tuple[str, str]] | None
+    ) -> skill_pb2.EnsureSessionSkillsResponse:
+        stub = skill_pb2_grpc.SkillServiceStub(self._get_channel())
+        return await stub.EnsureSessionSkills(
+            skill_pb2.EnsureSessionSkillsRequest(session_id=session_id, skills=_skill_refs(skills)),
+            metadata=self._metadata(),
+            timeout=_LIFECYCLE_TIMEOUT,
+        )
+
+    async def reconcile_session_skills(
+        self, user_id: str, session_id: str, fingerprint: str
+    ) -> skill_pb2.ReconcileSessionSkillsResponse:
+        stub = skill_pb2_grpc.SkillServiceStub(self._get_channel())
+        return await stub.ReconcileSessionSkills(
+            skill_pb2.ReconcileSessionSkillsRequest(
+                user_id=user_id, session_id=session_id, fingerprint=fingerprint
+            ),
+            metadata=self._metadata(),
+            timeout=_QUICK_TIMEOUT,
+        )
+
+    async def push_session_skills(
+        self, user_id: str, session_id: str, tar_data: bytes, fingerprint: str,
+        *, chunk_size: int = 1 << 20,
+    ) -> skill_pb2.PushSessionSkillsResponse:
+        stub = skill_pb2_grpc.SkillServiceStub(self._get_channel())
+
+        async def _chunks() -> AsyncIterator[skill_pb2.PushSessionSkillsChunk]:
+            for offset in range(0, max(len(tar_data), 1), chunk_size):
+                piece = tar_data[offset : offset + chunk_size]
+                is_last = offset + chunk_size >= len(tar_data)
+                yield skill_pb2.PushSessionSkillsChunk(
+                    user_id=user_id, session_id=session_id, tar_data=piece,
+                    fingerprint=fingerprint if is_last else "",
+                )
+
+        return await stub.PushSessionSkills(
+            _chunks(), metadata=self._metadata(), timeout=_LIFECYCLE_TIMEOUT
+        )
+
+    async def reconcile_blade_cli(self, fingerprint: str) -> skill_pb2.ReconcileBladeCLIResponse:
+        stub = skill_pb2_grpc.SkillServiceStub(self._get_channel())
+        return await stub.ReconcileBladeCLI(
+            skill_pb2.ReconcileBladeCLIRequest(fingerprint=fingerprint),
+            metadata=self._metadata(),
+            timeout=_QUICK_TIMEOUT,
+        )
+
+    async def push_blade_cli(
+        self, data: bytes, fingerprint: str, *, chunk_size: int = 1 << 20
+    ) -> skill_pb2.PushBladeCLIResponse:
+        stub = skill_pb2_grpc.SkillServiceStub(self._get_channel())
+
+        async def _chunks() -> AsyncIterator[skill_pb2.PushBladeCLIChunk]:
+            if not data:
+                yield skill_pb2.PushBladeCLIChunk(fingerprint=fingerprint)
+                return
+            for offset in range(0, len(data), chunk_size):
+                piece = data[offset : offset + chunk_size]
+                is_last = offset + chunk_size >= len(data)
+                yield skill_pb2.PushBladeCLIChunk(
+                    data=piece, fingerprint=fingerprint if is_last else ""
+                )
+
+        # blade CLI 二进制比内置 skill 的 tar 大不少（十几 MB），用独立、更宽松的
+        # 超时——_LIFECYCLE_TIMEOUT（60s）本来就是给这类流式推送用的，够用，
+        # 单独列出来只是让调用方看到这条注释、知道这个量级是预期内的。
+        return await stub.PushBladeCLI(
+            _chunks(), metadata=self._metadata(), timeout=_LIFECYCLE_TIMEOUT
+        )

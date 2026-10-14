@@ -68,6 +68,22 @@ func TestBgBashRegistersControlFilesBeforeLaunch(t *testing.T) {
 	}
 }
 
+func TestBgBashUsesSharedHomeWrapperForSandboxService(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "bg_logs")
+	exec := &backgroundExecution{}
+	wrapper := "/root/.blade/runtime/s1/supervisor/bg_wrapper.sh"
+	d := &Dispatcher{workspace: t.TempDir(), spec: serverapi.RunSpec{
+		SessionID: "s1", UserID: "alice", RuntimeType: "sandbox",
+		CWD: "/root/workspace", BgHostRoot: root,
+		BgContainerRoot: "/root/.blade/runtime/s1/bg_logs", BgWrapperPath: wrapper,
+	}, execution: exec}
+	result := d.bgBash(context.Background(), map[string]any{"command": "sleep 1", "description": "test"})
+	if result.IsError || !strings.Contains(exec.command.Text, "test -x "+wrapper) ||
+		!strings.Contains(exec.command.Text, "setsid "+wrapper) {
+		t.Fatalf("result=%+v launch=%q", result, exec.command.Text)
+	}
+}
+
 func TestBgBashReturnsPythonLimitResultWithoutLaunching(t *testing.T) {
 	workspace := t.TempDir()
 	root := filepath.Join(t.TempDir(), "s1", "bg_logs")

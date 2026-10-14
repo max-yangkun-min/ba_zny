@@ -44,9 +44,15 @@ OAUTH_CONFIG_YAML_PATH=configs/oauth_config.mock.yaml
 BLADE_SERVICE_OS_URL=http://localhost:80
 BLADE_OS_SERVICE_TOKEN=local-test-token   # 从 blade-os 容器的 env 获取
 
+# 用户云电脑由 BSS 提供，BA 和 BSS 必须解析到同一个 OS 用户目录
+BLADE_SERVICE_SANDBOX_URL=127.0.0.1:9090
+BLADE_SANDBOX_SERVICE_TOKEN=<与 BSS 相同的服务 token>
+
 # Blade Hub
 BLADE_SERVICE_HUB_URL=http://127.0.0.1:8010
 ```
+
+通过部署器启动时，BSS 的 OS 地址与文件挂载由模板负责，无需手填。直接在宿主机启动 BSS 进程时，给它提供 `BLADE_SERVICE_OS_URL`、`BLADE_OS_SERVICE_TOKEN`，并确保 BSS 与 BA 都能看到宿主机 `/opt/box/files/users`。BSS 仍通过 Docker 创建用户沙盒。BSS 未连接 OS 时会使用独立 Docker volume，沙盒 `/root` 看不到 OS 文件管理器和 BA 会话工作区中的文件。
 
 ## 第三步：启动 blade-agent
 

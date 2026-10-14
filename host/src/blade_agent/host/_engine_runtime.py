@@ -22,15 +22,14 @@ from blade_agent.core.protocols.execution import (
     SkillRunner,
 )
 from blade_agent.core.runtime.types import ToolResult
-from .container_paths import AGENT_WORKSPACE_DIR_NAME
 from .sessions import is_daemon_backed
 from .paths import register_user_home_path
 
-from ._engine_helpers import _find_session_skill, build_sandbox_config
+from ._engine_helpers import _find_session_skill
 from .skills.use_service import SkillUseError
 from .orchestrator.port_context import build_access_origin
 from .service_endpoints import optional_service_url, public_service_url
-from .sandbox import DockerSandboxProvider, SandboxCreateError, SandboxProvider
+from .sandbox import SandboxCreateError, SandboxProvider
 from .sandbox.daemon_provider import DaemonSandboxProvider
 from .tool_host.workflow import WorkflowToolProvider
 from .tool_host import (
@@ -131,7 +130,7 @@ def _resolve_user_home_uncached(
 
 
 def _resolve_user_home_host_path(session: Any | None) -> Path | None:
-    """通过 session.user_id（不可伪造的 oauth sub）查询 blade-os 获取用户文件目录。"""
+    """Use an OAuth subject to resolve the authoritative Blade OS user home."""
     if session is None or not getattr(session, "user_id", None):
         return None
 
@@ -171,6 +170,35 @@ def _resolve_user_home_host_path(session: Any | None) -> Path | None:
 
 
 class EngineRuntimeMixin:
+    def set_sandbox_subject_resolver(
+        self, resolver: Callable[[str], str | None]
+    ) -> None:
+        """Resolve a BA-local user ID to the verified OAuth subject used by BSS."""
+        self._sandbox_subject_resolver = resolver
+        self._sandbox_subjects: dict[str, str] = {}
+
+    def _sandbox_subject_for_user(self, user_id: str) -> str:
+        from .sessions.anonymous import anonymous_session_id
+
+        if anonymous_session_id(user_id):
+            # Anonymous sessions intentionally have no OAuthAccount row. Their
+            # synthetic resource identity is also their isolated BSS identity.
+            return user_id
+        subjects = getattr(self, "_sandbox_subjects", None)
+        if subjects is None:
+            subjects = self._sandbox_subjects = {}
+        subject = subjects.get(user_id)
+        if subject is not None:
+            return subject
+        resolver = getattr(self, "_sandbox_subject_resolver", None)
+        subject = resolver(user_id) if resolver is not None else None
+        if not subject:
+            raise UserHomeUnavailableError(
+                "用户身份缺少 OAuth 绑定，无法使用云电脑"
+            )
+        subjects[user_id] = subject
+        return subject
+
     def set_sandbox_port_resolver(
         self, resolver: Callable[[str], Sequence[Any]], *, releaser: Callable[[str], int] | None = None
     ) -> None:
@@ -238,6 +266,10 @@ class EngineRuntimeMixin:
         session = SimpleNamespace(user_id=user_id)
         user_home = self._resolve_user_home_host_path(session)
         if user_home is None:
+            if optional_service_url("sandbox"):
+                raise UserHomeUnavailableError(
+                    "用户云电脑需要 Blade OS 用户目录，但 BLADE_SERVICE_OS_URL 未配置"
+                )
             # Register the mounted HOME for tool path translation without caching
             # it as an authoritative Blade OS home in SessionManager.
             local_home = self._session_manager.local_user_home(user_id)
@@ -289,6 +321,55 @@ class EngineRuntimeMixin:
                 "用户主目录挂载方式已变化，请重新获取沙盒后重试"
             )
 
+    def _build_sandbox_service_provider(
+        self, user_id: str, *, image: str | None = None,
+        session_id: str = "",
+    ) -> SandboxProvider:
+        """按配置连接 BSS；每个 provider 持有自己的 gRPC client。"""
+        from .sandbox._blade_sandbox_client import BladeSandboxGrpcClient
+        from .sandbox.sandbox_service_provider import SandboxServiceProvider
+
+        target = optional_service_url("sandbox")
+        if not target:
+            raise SandboxCreateError(
+                "用户云电脑必须使用 BSS，但 BLADE_SERVICE_SANDBOX_URL 未配置"
+            )
+        token = os.environ.get("BLADE_SANDBOX_SERVICE_TOKEN", "").strip()
+        if not token:
+            raise SandboxCreateError(
+                "用户云电脑必须使用 BSS，但 BLADE_SANDBOX_SERVICE_TOKEN 未配置"
+            )
+        if not optional_service_url("os"):
+            raise UserHomeUnavailableError(
+                "用户云电脑需要 Blade OS 用户目录，但 BLADE_SERVICE_OS_URL 未配置"
+            )
+        sandbox_user_id = self._sandbox_subject_for_user(user_id)
+        client = BladeSandboxGrpcClient(target, token)
+        # image_tag 留空时 blade-sandbox 自己按 run/config.yaml 的 default_image_tag
+        # 兜底（internal/lifecycle/manager.go）——这里不能塞 self._config.sandbox_image，
+        # 那是本机 DockerSandboxProvider 用的镜像配置，跟远端 blade-sandbox 主机上
+        # 实际有哪些镜像毫无关系，塞进去只会让远端拿一个它本地没有的 tag 去建容器。
+        return SandboxServiceProvider(
+            client, user_id=user_id,
+            sandbox_user_id=sandbox_user_id,
+            port_bindings_resolver=self._sandbox_port_bindings_resolver(user_id),
+            image_tag=image or "",
+            session_id=session_id,
+            workspace_root=(
+                self._session_manager.sandbox_workspace_for_session(session_id)
+                if session_id else None
+            ),
+            workspace_path=(
+                self._session_manager.workspace_display_path(session_id)
+                if session_id else ""
+            ),
+            session_skill_root=(
+                self._session_manager.sandbox_skill_root(session_id)
+                if session_id else None
+            ),
+            service_publish_lock_path=self._workspace / ".bss-global-asset-publish.lock",
+        )
+
     def _build_user_sandbox_provider(
         self,
         user_id: str,
@@ -297,47 +378,9 @@ class EngineRuntimeMixin:
         user_home: Path,
         port_bindings: Sequence[Any] | None = None,
         image: str | None = None,
-    ) -> DockerSandboxProvider:
-        using_volume = self._uses_home_volume(user_id)
-        # Named-volume HOME needs a separate host workspace mount. Keep its
-        # source below this user's home; root=user_home would mount users/.
-        provider_root = (
-            user_home / AGENT_WORKSPACE_DIR_NAME / _PLATFORM_SESSION_ID
-            if using_volume
-            else root
-        )
-        return DockerSandboxProvider(
-            provider_root,
-            daemon_token_resolver=self._runner_daemon_token_resolver,
-            history_paths_for_user=self._user_session_history_paths,
-            builtin_skills_source_root=self._sandbox_builtin_skills_root,
-            image=image or self._config.sandbox_image,
-            session_id=_PLATFORM_SESSION_ID,
-            config=build_sandbox_config(
-                self._config,
-                limits=self._sandbox_limits,
-                io_limits_provider=lambda: (
-                    self._sandbox_io_limits_reader()
-                    if getattr(self, "_sandbox_io_limits_reader", None) is not None
-                    else self._sandbox_limits.io_limits
-                ),
-                network_env=getattr(
-                    self._network_monitor,
-                    "startup",
-                    self._network_monitor.current,
-                ),
-            ),
-            user_id=user_id,
-            git_user_name=self._resolve_git_user_name(user_id),
-            user_home_host_path=None if using_volume else user_home,
-            home_mount_policy_check=lambda: self._check_home_mount_policy(
-                user_id, using_volume
-            ),
-            home_mount_policy_guard=lambda: self._home_mount_guard(user_id),
-            port_bindings=port_bindings,
-            port_bindings_resolver=self._sandbox_port_bindings_resolver(user_id),
-            port_lock_root=self._workspace,
-        )
+    ) -> SandboxProvider:
+        """Build the only provider allowed to access a user's cloud computer."""
+        return self._build_sandbox_service_provider(user_id, image=image)
 
     @asynccontextmanager
     async def user_sandbox_commands(
@@ -534,7 +577,16 @@ class EngineRuntimeMixin:
         )
 
     def _resolve_user_home_host_path(self, session: Any | None) -> Path | None:
-        return _resolve_user_home_host_path(session)
+        if session is None or not getattr(session, "user_id", None):
+            return None
+        if not optional_service_url("os"):
+            if optional_service_url("sandbox"):
+                raise UserHomeUnavailableError(
+                    "用户云电脑需要 Blade OS 用户目录，但 BLADE_SERVICE_OS_URL 未配置"
+                )
+            return None
+        subject = self._sandbox_subject_for_user(session.user_id)
+        return _resolve_user_home_host_path(SimpleNamespace(user_id=subject))
 
     def _register_builtin_providers(self, runtime: Any) -> None:
         self._web_access_config = WebAccessConfig()
@@ -555,6 +607,7 @@ class EngineRuntimeMixin:
                             session_id
                         ).lease_binding
                     ),
+                    env_resolver=self._resolve_tool_env,
                 )
             )
             self._tool_registry.register(
@@ -572,6 +625,7 @@ class EngineRuntimeMixin:
                     command_runner=runtime
                     if isinstance(runtime, CommandRunner)
                     else None,
+                    env_resolver=self._resolve_tool_env,
                 ),
             )
         if isinstance(runtime, SkillRunner):
@@ -639,117 +693,68 @@ class EngineRuntimeMixin:
         if daemon_provider is not None:
             return daemon_provider
 
+        # Operations analytics uses a BSS-owned, task-scoped sandbox container.
+        # BSS removes the container after the validated job; BA never talks to Docker.
         from .operations_analytics.runtime import temporary_workspace
 
         temporary_root = temporary_workspace(self._session_manager, session_id, session)
         if temporary_root is not None:
-            return self.create_temporary_sandbox_provider(temporary_root, session_id)
+            return self.create_temporary_sandbox_provider(
+                temporary_root, session_id, user_id=session.user_id
+            )
 
-        sandbox_ports = (
-            [
-                (int(port["host_port"]), int(port["container_port"]))
-                for port in self._session_manager.read_user_sandbox_ports(session_id)
-            ]
-            if session_id
-            else []
-        )
-        user_home_host_path = None
-        if session is not None and session.user_id:
-            user_home_host_path = self._ensure_user_home(session.user_id)
-        # 注册 user_home 后重新计算 workspace，确保使用「智能助手工作空间/{session_id}」
-        effective_root = (
-            self._session_manager.sandbox_workspace_for_session(session_id)
-            if session_id
-            else root or self._workspace
-        )
-        using_volume = bool(
-            session is not None
-            and session.user_id
-            and self._uses_home_volume(session.user_id)
-        )
-        return DockerSandboxProvider(
-            effective_root,
-            daemon_token_resolver=self._runner_daemon_token_resolver,
-            history_paths_for_user=self._user_session_history_paths,
-            bg_logs_dir=self._session_manager.bg_logs_dir(session_id)
-            if session_id
-            else None,
-            builtin_skills_source_root=self._sandbox_builtin_skills_root,
-            image=self._config.sandbox_image,
-            event_handler=self._event_handler,
-            session_id=session_id,
-            config=build_sandbox_config(
-                self._config,
-                limits=self._sandbox_limits,
-                io_limits_provider=lambda: (
-                    self._sandbox_io_limits_reader()
-                    if getattr(self, "_sandbox_io_limits_reader", None) is not None
-                    else self._sandbox_limits.io_limits
-                ),
-                network_env=getattr(
-                    self._network_monitor,
-                    "startup",
-                    self._network_monitor.current,
-                ),
-            ),
-            user_id=session.user_id if session is not None else None,
-            git_user_name=(
-                self._resolve_git_user_name(session.user_id)
-                if session is not None and session.user_id
-                else None
-            ),
-            is_persistent=True,
-            port_bindings=sandbox_ports,
-            port_bindings_resolver=(
-                self._sandbox_port_bindings_resolver(session.user_id)
-                if session is not None and session.user_id else None
-            ),
-            port_lock_root=self._workspace,
-            user_home_host_path=(
-                None
-                if using_volume
-                else user_home_host_path
-            ),
-            home_mount_policy_check=(
-                lambda: self._check_home_mount_policy(session.user_id, using_volume)
-                if session is not None and session.user_id
-                else None
-            ),
-            home_mount_policy_guard=(
-                lambda: self._home_mount_guard(session.user_id)
-                if session is not None and session.user_id
-                else None
-            ),
-            browser_auth_resolver=lambda: self._browser_auth_for_session(session_id),
-            session_version_recorder=lambda version: self._session_manager.index.update_sandbox_version(
-                session_id, version
-            ),
+        if session is None or not session.user_id:
+            raise SandboxCreateError(
+                "用户沙盒必须由 BSS 提供，但本次调用缺少 session/user_id "
+                f"(session_id={session_id!r})"
+            )
+        return self._build_sandbox_service_provider(
+            session.user_id, session_id=session_id
         )
 
-    def create_temporary_sandbox_provider(self, root: Path, session_id: str) -> DockerSandboxProvider:
-        """Create a clean, non-persistent provider for one bounded background run."""
-        return DockerSandboxProvider(
-            Path(root),
-            daemon_token_resolver=self._runner_daemon_token_resolver,
-            history_paths_for_user=self._user_session_history_paths,
-            builtin_skills_source_root=self._sandbox_builtin_skills_root,
-            image=self._config.sandbox_image,
-            event_handler=self._event_handler,
+    def create_temporary_sandbox_provider(
+        self, root: Path, session_id: str, *, user_id: str | None = None
+    ) -> SandboxProvider:
+        """Create a task-scoped BSS sandbox rooted in the analyst's shared user home."""
+        from .sandbox._blade_sandbox_client import BladeSandboxGrpcClient
+        from .sandbox.sandbox_service_provider import SandboxServiceProvider
+
+        session = self._session_manager.index.get(session_id) if session_id else None
+        user_id = user_id or (getattr(session, "user_id", None) if session is not None else None)
+        if not user_id:
+            raise SandboxCreateError("BSS 临时沙盒缺少已认证用户身份")
+        home = self._session_manager.user_home_for_user(user_id)
+        if home is None:
+            home = self._ensure_user_home(user_id)
+        home = Path(home).resolve()
+        root = Path(root).resolve()
+        try:
+            relative = root.relative_to(home)
+        except ValueError as exc:
+            raise SandboxCreateError("BSS 临时沙盒工作目录必须位于 OS 用户目录内") from exc
+        if not relative.parts or any(part in {".", ".."} for part in relative.parts):
+            raise SandboxCreateError("BSS 临时沙盒工作目录无效")
+        target = optional_service_url("sandbox")
+        token = os.environ.get("BLADE_SANDBOX_SERVICE_TOKEN", "").strip()
+        if not target or not token:
+            raise SandboxCreateError("运营分析需要配置 BSS 地址和服务凭据")
+        sandbox_user_id = self._sandbox_subject_for_user(user_id)
+        task_type = "temporary-" + hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:24]
+        client = BladeSandboxGrpcClient(target, token)
+        return SandboxServiceProvider(
+            client,
+            user_id=user_id,
+            sandbox_user_id=sandbox_user_id,
+            image_tag="",
+            sandbox_type=task_type,
+            temporary_task_id=session_id,
             session_id=session_id,
-            config=build_sandbox_config(
-                self._config,
-                limits=self._sandbox_limits,
-                io_limits_provider=lambda: (
-                    self._sandbox_io_limits_reader()
-                    if getattr(self, "_sandbox_io_limits_reader", None) is not None
-                    else self._sandbox_limits.io_limits
-                ),
-                network_env=getattr(self._network_monitor, "startup", self._network_monitor.current),
+            workspace_root=root,
+            workspace_path="/root/" + relative.as_posix(),
+            session_skill_root=(
+                self._session_manager.sandbox_skill_root(session_id)
+                if session is not None else None
             ),
-            is_persistent=False,
-            # The provider's normal workspace mount exposes the prepared batch;
-            # do not add an extra mount here because fallback deployments mount
-            # the workspace parent and Docker rejects overlapping sources.
         )
 
     def _try_create_daemon_provider(self, session: Any, session_id: str) -> SandboxProvider | None:

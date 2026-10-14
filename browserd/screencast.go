@@ -23,6 +23,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -215,6 +216,54 @@ const cursorScript = `(() => {
 })()`
 
 var screencastFirstFrameTimeout = 8 * time.Second
+
+const screencastFirstFrameFallbackDelay = 750 * time.Millisecond
+
+// captureScreenshotFrame returns one current JPEG without changing the page's
+// viewport. Page.startScreencast doesn't always emit an initial frame for a
+// static page, even though Chrome can still capture its current surface.
+func captureScreenshotFrame(wsURL string, quality int) ([]byte, error) {
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	const requestID = 1
+	if err := conn.WriteJSON(map[string]any{
+		"id":     requestID,
+		"method": "Page.captureScreenshot",
+		"params": map[string]any{"format": "jpeg", "quality": quality, "captureBeyondViewport": false},
+	}); err != nil {
+		return nil, err
+	}
+	for {
+		var response struct {
+			ID     int `json:"id"`
+			Result struct {
+				Data string `json:"data"`
+			} `json:"result"`
+			Error any `json:"error"`
+		}
+		if err := conn.ReadJSON(&response); err != nil {
+			return nil, err
+		}
+		if response.ID != requestID {
+			continue
+		}
+		if response.Error != nil {
+			return nil, fmt.Errorf("Page.captureScreenshot failed: %v", response.Error)
+		}
+		jpeg, err := base64.StdEncoding.DecodeString(response.Result.Data)
+		if err != nil {
+			return nil, err
+		}
+		if len(jpeg) == 0 {
+			return nil, fmt.Errorf("Page.captureScreenshot returned an empty image")
+		}
+		return jpeg, nil
+	}
+}
 
 func StreamHandler(w http.ResponseWriter, r *http.Request) {
 	front, err := upgrader.Upgrade(w, r, nil)
@@ -720,7 +769,6 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 				}
 				continue
 			}
-			firstOnce.Do(func() { close(firstFrame) })
 			conn.send("Page.screencastFrameAck", map[string]any{"sessionId": msg.Params.SessionID})
 			var heal func()
 			mu.Lock()
@@ -741,6 +789,7 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 			}
 			if !mismatched {
 				pending = &pend{b64: msg.Params.Data, w: w, h: h}
+				firstOnce.Do(func() { close(firstFrame) })
 				cond.Signal()
 			}
 			mu.Unlock()
@@ -748,6 +797,37 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 				heal() // 锁外发 CDP（conn 自带写锁），避免网络 IO 占着状态锁
 			}
 		}
+	}()
+	go func() {
+		timer := time.NewTimer(screencastFirstFrameFallbackDelay)
+		defer timer.Stop()
+		select {
+		case <-firstFrame:
+			return
+		case <-closedCh:
+			return
+		case <-timer.C:
+		}
+		mu.Lock()
+		quality := cur.q
+		mu.Unlock()
+		jpeg, err := captureScreenshotFrame(wsURL, quality)
+		if err != nil {
+			log.Printf("browser 首帧截图兜底失败 target=%s: %v", targetID, err)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		select {
+		case <-firstFrame:
+			return
+		case <-closedCh:
+			return
+		default:
+		}
+		pending = &pend{b64: base64.StdEncoding.EncodeToString(jpeg), w: frameW, h: frameH}
+		firstOnce.Do(func() { close(firstFrame) })
+		cond.Signal()
 	}()
 
 	// 服务端 → 前端：有信用且有帧才发；解码放到发送时刻（被丢弃的帧不白解）

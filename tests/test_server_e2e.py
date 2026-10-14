@@ -5,6 +5,7 @@ import contextlib
 import json
 import os
 import socket
+import subprocess
 from collections import defaultdict
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -653,6 +654,114 @@ async def test_server_rest_socket_projection_e2e(tmp_path: Path) -> None:
             )
         finally:
             await sio.disconnect()
+
+
+@pytest.mark.asyncio
+@pytest.mark.e2e
+@pytest.mark.docker
+@pytest.mark.process
+async def test_server_bash_via_sandbox_service_e2e(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """普通用户会话的 Bash 工具调用要打到真实运行的
+    blade-sandbox（130.55:9090），不是本机 DockerSandboxProvider。
+
+    跟 test_sandbox_service_provider.py 的区别：那边测 SandboxServiceProvider 这个类
+    本身（假 gRPC client），这里测 _engine_runtime.py 的开关接线
+    （_create_sandbox_provider 分支）在真实 create_app()/Engine/工具执行链路里是否
+    真的生效——不能只用独立脚本模拟证明，必须走真实 uvicorn + socketio + Engine。
+    """
+    service_url = os.environ.get("BLADE_BSS_E2E_URL", "").strip()
+    service_token = os.environ.get("BLADE_BSS_E2E_TOKEN", "").strip()
+    if not service_url or not service_token:
+        pytest.skip("设置 BLADE_BSS_E2E_URL 和 BLADE_BSS_E2E_TOKEN 后运行真实 BSS 联调")
+    monkeypatch.setenv("BLADE_SERVICE_SANDBOX_URL", service_url)
+    monkeypatch.setenv("BLADE_SANDBOX_SERVICE_TOKEN", service_token)
+
+    username = f"sbsvc-e2e-{os.getpid()}"
+    user_id = f"user-{username}"
+    container_name = f"blade-user-{user_id}-default"
+    volume_name = f"blade-user-home-{user_id}"
+
+    try:
+        async with _run_server(tmp_path) as base_url:
+            token = await _register_user(base_url, username=username)
+            session_id = await _create_session(base_url, token, intent="sandbox-service-e2e")
+
+            # 这份 e2e 套件里 "turn:start"/"turn:end" 这类逐事件 socket 名字已经不是
+            # 当前实现的真实形状了（bridge.py::_emit_routed_events 现在把事件打包发
+            # 一个批量的 "turn:events"，个体事件名只在早期 SDK 兼容层才重新拆出来）；
+            # 真机测的时候连同基线用的 sibling 测试（test_server_socket_askuser_
+            # resume_e2e）一起在这台机器上跑过，两个都收不到 "turn:end"——这是这份
+            # 测试文件本身的既有 staleness，跟 sandbox_service_enabled 无关，不在本次
+            # 改动范围内修。这里改成等真正稳定存在的 "chat:end"，再用 REST 历史接口
+            # 校验 Bash 工具调用真的执行成功、输出正确——一样是走真实 server/Engine/
+            # SandboxServiceProvider，只是不依赖这条已经过时的事件名。
+            collector = _SocketCollector()
+            sio = socketio.AsyncClient()
+            collector.bind(sio)
+            await sio.connect(base_url, auth=_socket_auth(token), socketio_path="/socket.io")
+            try:
+                await sio.emit("session:subscribe", {"session_id": session_id})
+                await sio.emit(
+                    "chat:send", {"session_id": session_id, "message": "run bash please"}
+                )
+                chat_end = await collector.wait_for(
+                    "chat:end",
+                    predicate=lambda payload: payload.get("session_id") == session_id,
+                    timeout=30,
+                )
+                assert chat_end["status"] == "completed"
+            finally:
+                await sio.disconnect()
+
+            async with httpx.AsyncClient(
+                base_url=base_url,
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=10,
+                trust_env=False,
+            ) as client:
+                history_response = await client.get(f"/api/sessions/{session_id}/messages")
+                history_response.raise_for_status()
+                entries = history_response.json()
+
+            tool_result = next(
+                entry
+                for entry in entries
+                if entry.get("kind") == "message"
+                and entry["message"].get("role") == "tool"
+                and entry["message"].get("tool_call_id") == "tc-bash"
+            )
+            tool_result_content = json.loads(tool_result["message"]["content"])
+            assert tool_result_content["exit_code"] == 0
+            assert tool_result_content["output"] == "bash-e2e"
+
+            final_reply = next(
+                entry
+                for entry in entries
+                if entry.get("kind") == "message"
+                and entry["message"].get("role") == "assistant"
+                and entry["message"].get("content") == "bash 执行完成"
+            )
+            assert final_reply is not None
+
+        # 真正证明走的是 SandboxServiceProvider 而不是本机 DockerSandboxProvider：
+        # container_name 是真实 blade-sandbox（独立 Go 进程）自己的命名约定
+        # （ContainerName，blade-sandbox/internal/driver/docker/spec.go），只有它自己
+        # 的 EnsureRunning 会建出这个名字的容器——DockerSandboxProvider 走完全不同的
+        # 命名规则，两者不可能混淆，这不是靠日志推断，是直接查真实 docker 状态。
+        inspect = subprocess.run(
+            ["docker", "inspect", container_name],
+            capture_output=True,
+            text=True,
+        )
+        assert inspect.returncode == 0, (
+            f"blade-sandbox 没有为 {user_id} 建出容器 {container_name}——"
+            f"说明 Bash 工具调用没有真的走 SandboxServiceProvider。stderr={inspect.stderr}"
+        )
+    finally:
+        subprocess.run(["docker", "rm", "-f", container_name], capture_output=True)
+        subprocess.run(["docker", "volume", "rm", "-f", volume_name], capture_output=True)
 
 
 @pytest.mark.asyncio

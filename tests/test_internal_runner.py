@@ -72,6 +72,14 @@ def test_get_run_spec_excludes_credentials(monkeypatch, tmp_path) -> None:
     )
     spec = internal_runner._run_spec(engine, internal_runner.RunLookup(session_id="s1", user_id="alice"))
     assert spec["file_checkpoints_enabled"] is True
+    assert spec["runtime_home"] == "/root"
+    orchestrator._workspace_context = lambda _: SimpleNamespace(
+        host_path=Path("/workspace"), tool_cwd="/root/workspace",
+        runtime_home=None, path_namespace="sandbox",
+    )
+    assert internal_runner._run_spec(
+        engine, internal_runner.RunLookup(session_id="s1", user_id="alice")
+    )["runtime_home"] == "/root"
     monkeypatch.delenv("BLADE_CHECKPOINTS_ENABLED")
     assert internal_runner._run_spec(engine, internal_runner.RunLookup(session_id="s1", user_id="alice"))["file_checkpoints_enabled"] is False
     assert spec["provider"]["model"] == "model"
@@ -682,6 +690,8 @@ def test_real_engine_query_service_survives_loop_removal(tmp_path, monkeypatch):
         return {"record": record}
     engine.session_manager.set_history_writer(write)
     session_id = engine.create_session("hello", user_id="alice")
+    from tests._helpers.sandbox import use_bss_sandbox_for_test
+    use_bss_sandbox_for_test(engine, session_id)
     monkeypatch.setattr(deps, "get_session_runtime_index", lambda: SimpleNamespace(get=lambda _: None))
     lookup = internal_runner.RunLookup(session_id=session_id, user_id="alice", input=internal_runner.ChatInput(message="hello"))
     # S1 removed the old execution object; authoritative queries still work.

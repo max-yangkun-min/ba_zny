@@ -137,49 +137,18 @@ docker run --rm \
 `BLADE_AGENT_PORT`；显式命令监听其他端口时必须用
 `BLADE_AGENT_HEALTHCHECK_URL` 指定该容器自身的完整探活地址，不能探测同机其他角色。
 
-## 沙盒镜像
+## 用户沙盒
 
-`DockerSandboxProvider` 会按 `SANDBOX_IMAGE` 直接使用完整镜像名（含 tag）。
-`sandbox_type` 仅用于容器池分组，不再参与镜像名拼接。默认示例：
+用户云电脑由 `blade-sandbox-service`（BSS）独占创建、运行、监控、回收和升级。
+Blade Agent 通过 BSS gRPC provider 执行命令及文件操作；BSS 的 `default_image_tag`
+是新建用户沙盒的镜像版本。BA 不包含用户沙盒镜像的构建或发布输入，也不会在 BSS
+未配置或不可用时回退到本机 Docker。
 
-- `registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:latest`
-
-仓库内置的沙盒镜像目录：
-
-- `docker/sandbox-images/default`
-
-本地构建：
-
-```bash
-# 构建全部沙盒镜像目录
-./scripts/build_sandbox_images.sh
-
-# 只构建指定镜像
-./scripts/build_sandbox_images.sh default
-
-# 覆盖输出镜像名（含 tag）
-SANDBOX_IMAGE=my-sandbox:dev ./scripts/build_sandbox_images.sh default
-```
-
-快速验证：
-
-```bash
-docker run --rm blade-sandbox:default bash -lc 'echo ok'
-docker run --rm blade-sandbox:default python3 -c 'import numpy; print(numpy.__name__)'
-docker run --rm blade-sandbox:default python3 -c 'import docx, openpyxl, reportlab, pptx; print("office-ok")'
-docker run --rm --network none blade-sandbox:default bash -lc 'cat >/tmp/hello.cpp <<EOF
-#include <bits/stdc++.h>
-int main(){ std::cout << "cpp-ok\n"; }
-EOF
-g++ -std=c++17 /tmp/hello.cpp -o /tmp/hello-cpp && /tmp/hello-cpp'
-docker run --rm --network none blade-sandbox:default bash -lc 'cargo new --bin /tmp/hello-rust >/dev/null && cd /tmp/hello-rust && cargo run --offline'
-```
-
-说明：
-
-- `default`：统一的 Bash / Python / C++ / Rust / 数据分析执行环境
-- 默认镜像也应满足 daily `Office文档生成` skill 的依赖与中文字体要求；详细要求可参考 `daily/docs/Office文档生成/sandbox-requirements.md`
-- 其中 `docx / xlsx / pptx` 会采用纯 Windows 常见中文字体顺序以提高普通办公电脑上的兼容性，`pdf` 则依赖镜像内可嵌入的 CJK 字体来保证跨机器显示稳定
+沙盒镜像 Dockerfile、依赖清单、构建脚本与镜像发布 workflow 均位于
+[`blade-sandbox-service`](https://github.com/blade-hq/blade-sandbox-service)。BA 内置的
+skills、Blade CLI 和 browserd 仍由 BA 提供，并通过 BSS 服务接口同步到用户沙盒。
+运营分析的校验型临时容器是独立的一次性任务，不是用户云电脑；daemon 绑定会话也走其
+独立运行时，两者都不能触碰 BSS 管理的用户容器或数据卷。
 
 ## 开发
 

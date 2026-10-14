@@ -24,6 +24,7 @@ ServiceName: TypeAlias = Literal[
     "llmGateway",
     "gitea",
     "tile",
+    "sandbox",
 ]
 
 SERVICE_NAMES: Final[tuple[ServiceName, ...]] = (
@@ -34,6 +35,7 @@ SERVICE_NAMES: Final[tuple[ServiceName, ...]] = (
     "llmGateway",
     "gitea",
     "tile",
+    "sandbox",
 )
 DEFAULT_PUBLIC_ENDPOINTS_PATH: Final = Path("/etc/blade/endpoints.json")
 
@@ -45,7 +47,12 @@ _SERVICE_ENV_NAMES: Final[dict[ServiceName, str]] = {
     "llmGateway": "BLADE_SERVICE_LLM_GATEWAY_URL",
     "gitea": "BLADE_SERVICE_GITEA_URL",
     "tile": "BLADE_SERVICE_TILE_URL",
+    # blade-sandbox 是 gRPC 服务，target 形如 "127.0.0.1:9090"，不是 http(s):// URL——
+    # 见下面 _GRPC_SERVICE_NAMES，跳过 URL 校验，也从不进公开投影。
+    "sandbox": "BLADE_SERVICE_SANDBOX_URL",
 }
+
+_GRPC_SERVICE_NAMES: Final[frozenset[ServiceName]] = frozenset({"sandbox"})
 
 _warned_runtime_messages: set[str] = set()
 _warning_lock = threading.Lock()
@@ -76,12 +83,18 @@ def _warn_runtime_once(key: str, message: str) -> None:
 
 
 def optional_service_url(name: ServiceName) -> str | None:
-    """Return one internal service URL without deriving hosts or ports."""
+    """Return one internal service URL without deriving hosts or ports.
+
+    ``name`` in ``_GRPC_SERVICE_NAMES`` (currently only "sandbox") skips the
+    http(s)://  URL validation below — a gRPC target is "host:port", not a URL.
+    """
 
     env_name = _SERVICE_ENV_NAMES[name]
     configured = _normalize_url(os.environ.get(env_name, ""))
     if not configured:
         return None
+    if name in _GRPC_SERVICE_NAMES:
+        return configured
     return _validate_service_url(configured, field=env_name)
 
 
@@ -218,6 +231,8 @@ def load_public_endpoints() -> dict[str, object]:
 
     services: dict[str, str] = {}
     for name in SERVICE_NAMES:
+        if name in _GRPC_SERVICE_NAMES:
+            continue  # blade-sandbox 从不面向浏览器暴露，不进公开投影
         value = optional_service_url(name)
         if value:
             services[name] = value

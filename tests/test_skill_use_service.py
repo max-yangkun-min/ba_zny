@@ -702,6 +702,32 @@ async def test_hub_use_prepares_native_mcp_dependencies(
 
 
 @pytest.mark.asyncio
+async def test_hub_mcp_binary_is_executable_before_sandbox_sync(tmp_path: Path) -> None:
+    skill_dir = _write_skill(
+        tmp_path / ".agents" / "skills", Path("org") / "video", "org/video"
+    )
+    (skill_dir / "mcp.json").write_text(
+        '{"command":"${SKILL_DIR}/bin/video-gen-mcp"}', encoding="utf-8"
+    )
+    entry = skill_dir / "bin" / "video-gen-mcp"
+    entry.parent.mkdir()
+    entry.write_bytes(b"binary")
+    entry.chmod(0o644)
+    synced: list[str] = []
+
+    async def sync(session_id: str) -> None:
+        assert entry.stat().st_mode & 0o111 == 0o111
+        synced.append(session_id)
+
+    await _service(
+        tmp_path,
+        SkillRegistry(registry_url="https://skills.example"),
+        session_skill_sync=sync,
+    ).use_hub_skill("s1", "org/video")
+    assert synced == ["s1"]
+
+
+@pytest.mark.asyncio
 async def test_use_skill_by_id_returns_content_tree_memory_and_static_tools(
     tmp_path: Path,
 ) -> None:

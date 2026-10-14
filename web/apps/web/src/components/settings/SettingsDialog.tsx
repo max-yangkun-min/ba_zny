@@ -4,7 +4,7 @@ import { queryKeys } from "@/lib/query-keys"
 import { Button } from "@blade-hq/ui/composites/button"
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@blade-hq/ui/composites/dialog"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@blade-hq/ui/composites/tabs"
-import { useMutation, useQueryClient } from "@tanstack/react-query"
+import { useQueryClient } from "@tanstack/react-query"
 import {
   ExternalLink,
   KeyRound,
@@ -34,13 +34,7 @@ import { EnvBucketsPanel } from "./EnvBucketsPanel"
 import { RuntimePanel } from "./RuntimePanel"
 import { AdvancedPanel } from "./SettingsAboutPanel"
 import {
-  ComputerMaintenancePanel,
   ConnectionPanel,
-  getComputerActionErrorMessage,
-  getResetComputerErrorMessage,
-  ResetComputerConfirmDialog,
-  RestartSandboxConfirmDialog,
-  UpgradeComputerConfirmDialog,
 } from "./SettingsComputerPanels"
 import { GeneralPanel } from "./SettingsGeneralPanel"
 import { UserProfileSettingsPanel } from "./UserProfileSettingsPanel"
@@ -118,12 +112,6 @@ export function SettingsDialog({
   const [requestingSystemNotify, setRequestingSystemNotify] = useState(false)
   const [renderModeDraft, setRenderModeDraft] = useState(currentRenderMode)
   const [isSavingConfig, setIsSavingConfig] = useState(false)
-  const [resetConfirmOpen, setResetConfirmOpen] = useState(false)
-  const [resettingComputer, setResettingComputer] = useState(false)
-  const [restartSandboxConfirmOpen, setRestartSandboxConfirmOpen] = useState(false)
-  const [restartingSandbox, setRestartingSandbox] = useState(false)
-  const [upgradeConfirmOpen, setUpgradeConfirmOpen] = useState(false)
-  const [upgradeTargetVersion, setUpgradeTargetVersion] = useState<string | null>(null)
   const queryClient = useQueryClient()
   const tabTriggerRefs = useRef<Partial<Record<SettingsTab, HTMLButtonElement | null>>>({})
   // 表单里这三个偏好各自记两件事：
@@ -291,48 +279,6 @@ export function SettingsDialog({
     }
   }
 
-  const handleResetComputer = async () => {
-    if (resettingComputer) return
-    setResettingComputer(true)
-    try {
-      await userPreferencesApi.resetComputer()
-      await queryClient.invalidateQueries({ queryKey: queryKeys.computers.upgradeStatus })
-      toast.success("持久环境已重置")
-      setResetConfirmOpen(false)
-    } catch (error) {
-      toast.error(await getResetComputerErrorMessage(error))
-    } finally {
-      setResettingComputer(false)
-    }
-  }
-
-  const handleRestartSandbox = async () => {
-    if (restartingSandbox) return
-    setRestartingSandbox(true)
-    try {
-      await userPreferencesApi.restartSandbox()
-      await queryClient.invalidateQueries({ queryKey: queryKeys.computers.upgradeStatus })
-      toast.success("云电脑已重启，用户文件已保留；如已升级系统请重新登录浏览器")
-      setRestartSandboxConfirmOpen(false)
-    } catch (error) {
-      toast.error(await getComputerActionErrorMessage(error, "重启云电脑失败"))
-    } finally {
-      setRestartingSandbox(false)
-    }
-  }
-
-  const upgradeMutation = useMutation({
-    mutationFn: () => userPreferencesApi.upgradeComputer(),
-    onSuccess: async () => {
-      toast.success("持久环境已升级")
-      setUpgradeConfirmOpen(false)
-      await queryClient.invalidateQueries({ queryKey: queryKeys.computers.upgradeStatus })
-    },
-    onError: async (error) => {
-      toast.error(await getComputerActionErrorMessage(error, "升级失败"))
-    },
-  })
-
   return (
     <>
     <Dialog
@@ -435,18 +381,9 @@ export function SettingsDialog({
           </TabsContent>
           <TabsContent value="runtime" className={TAB_CONTENT_CLASS}>
             <RuntimePanel>
-              <ComputerMaintenancePanel
-                isSavingConfig={isSavingConfig}
-                resettingComputer={resettingComputer}
-                restartingSandbox={restartingSandbox}
-                upgradingComputer={upgradeMutation.isPending}
-                onRequestResetComputer={() => setResetConfirmOpen(true)}
-                onRequestRestartSandbox={() => setRestartSandboxConfirmOpen(true)}
-                onRequestUpgradeComputer={(targetVersion) => {
-                  setUpgradeTargetVersion(targetVersion)
-                  setUpgradeConfirmOpen(true)
-                }}
-              />
+              <div className="rounded-lg border border-border bg-card px-3 py-2 text-sm text-muted-foreground">
+                云电脑重启、重置和升级请到 Blade OS 的沙盒管理操作。
+              </div>
               <div className="mt-4 flex items-center justify-between gap-3 rounded-lg border border-border bg-card px-3 py-2"><div><div className="text-sm">会话控制台</div><div className="mt-0.5 text-xs text-muted-foreground">查看当前账号的运行会话</div></div><Button type="button" onClick={() => { onOpenChange(false); navigate("/sessions") }} className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs"><ExternalLink size={13} />打开</Button></div>
               <ConnectionPanel />
             </RuntimePanel>
@@ -457,34 +394,6 @@ export function SettingsDialog({
         </Tabs>
       </DialogContent>
     </Dialog>
-      {resetConfirmOpen ? (
-        <ResetComputerConfirmDialog
-          resetting={resettingComputer}
-          onCancel={() => {
-            if (!resettingComputer) setResetConfirmOpen(false)
-          }}
-          onConfirm={() => void handleResetComputer()}
-        />
-      ) : null}
-      {restartSandboxConfirmOpen ? (
-        <RestartSandboxConfirmDialog
-          restarting={restartingSandbox}
-          onCancel={() => {
-            if (!restartingSandbox) setRestartSandboxConfirmOpen(false)
-          }}
-          onConfirm={() => void handleRestartSandbox()}
-        />
-      ) : null}
-      {upgradeConfirmOpen ? (
-        <UpgradeComputerConfirmDialog
-          upgrading={upgradeMutation.isPending}
-          targetVersion={upgradeTargetVersion}
-          onCancel={() => {
-            if (!upgradeMutation.isPending) setUpgradeConfirmOpen(false)
-          }}
-          onConfirm={() => upgradeMutation.mutate()}
-        />
-      ) : null}
     </>
   )
 }

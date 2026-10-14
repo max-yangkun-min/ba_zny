@@ -5,14 +5,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/platformtools"
-	"github.com/blade-hq/blade-agent/ba/internal/host/sandbox"
-	"github.com/blade-hq/blade-agent/ba/internal/runner/execution"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 )
 
@@ -118,19 +114,8 @@ func TestPlatformOperationsKeepCLIRequestSemantics(t *testing.T) {
 	}
 }
 func TestPlatformUIUsesWorkspaceAndRejectsInvalidArguments(t *testing.T) {
-	home := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(home, "work"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(home, "work", "page.html"), []byte("<main>report</main>"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	spec := serverapi.RunSpec{SessionID: "s1", UserID: "alice", Mode: "executing", RuntimeType: "sandbox", CWD: "/root/work", WorkspaceRoot: "/root/work", SandboxSpec: &sandbox.Spec{Mounts: []sandbox.Mount{{Source: home, Target: "/root"}}}}
-	environment, err := execution.Open(context.Background(), spec, nil, make([]byte, 32))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer environment.Close()
+	spec := serverapi.RunSpec{SessionID: "s1", UserID: "alice", Mode: "executing", RuntimeType: "sandbox", CWD: "/root/work", WorkspaceRoot: "/root/work"}
+	environment := &inputExecution{existing: map[string]bool{"/root/work/page.html": true}}
 	d := &Dispatcher{spec: spec, execution: environment}
 	for _, target := range []string{"inline", "preview"} {
 		result := d.Call(context.Background(), "root", "platform:run", "ui", map[string]any{"domain": "ui", "tool": "show", "arguments": map[string]any{"html_path": "page.html", "target": target}})

@@ -214,35 +214,45 @@ def test_management_requires_creator_and_keeps_failed_delete_slot(anonymous, mon
 
 
 @pytest.mark.asyncio
-async def test_owned_teardown_releases_ports_only_after_container_and_home(tmp_path, monkeypatch):
+async def test_owned_teardown_releases_ports_only_after_bss_reset_and_home(tmp_path):
     from contextlib import asynccontextmanager
-    from unittest.mock import AsyncMock
     from blade_agent.host import _engine_computer as computer
-    from blade_agent.host.sandbox.docker import ResetResult
     events = []
     @asynccontextmanager
     async def lock(*_args):
         yield
-    monkeypatch.setattr(computer, "persistent_container_lock", lock)
-    monkeypatch.setattr(computer, "user_port_lifecycle_lock", lock)
-    monkeypatch.setattr(computer, "get_process_docker_client", lambda: object())
-    reset = AsyncMock(return_value=ResetResult(success=False, error_msg="busy"))
-    monkeypatch.setattr(computer, "reset_docker_user_computer", reset)
+
+    reset_calls = 0
+
+    class BSSProvider:
+        async def reset(self, *, confirmed):
+            nonlocal reset_calls
+            reset_calls += 1
+            events.append(("bss-reset", confirmed))
+            return reset_calls > 1
+
+        async def disconnect(self):
+            events.append("disconnect")
+
+    provider = BSSProvider()
+
+    async def ensure_user_home(_user_id):
+        return tmp_path
+
     engine = SimpleNamespace(
         _workspace=tmp_path, _home_mount_reset_guard=lock,
+        ensure_user_home_async=ensure_user_home,
+        _build_user_sandbox_provider=lambda *_args, **_kwargs: provider,
         _home_volume_marker=lambda _: tmp_path / "marker",
         _session_manager=SimpleNamespace(purge_persistent_user_workspace=lambda _: events.append("home")),
         _sandbox_port_releaser=lambda _: events.append("ports"),
     )
-    with pytest.raises(RuntimeError, match="busy"):
+    with pytest.raises(RuntimeError, match="BSS"):
         await computer.EngineComputerMixin._delete_anonymous_computer_owned(engine, "anonymous-owner")
-    assert events == []
-    async def remove(*_args):
-        events.append("container")
-        return ResetResult(success=True)
-    reset.side_effect = remove
+    assert events == [("bss-reset", True), "disconnect"]
+    events.clear()
     await computer.EngineComputerMixin._delete_anonymous_computer_owned(engine, "anonymous-owner")
-    assert events == ["container", "home", "ports"]
+    assert events == [("bss-reset", True), "home", "ports", "disconnect"]
 
 
 @pytest.mark.asyncio

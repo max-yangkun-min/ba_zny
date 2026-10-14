@@ -80,8 +80,19 @@ class LocalExecutionRuntime(ExecutionRuntime):
         self._provider = provider
         self._sandbox = Sandbox(provider)
         from blade_agent.host.sandbox.daemon_provider import DaemonSandboxProvider
+        from blade_agent.host.sandbox.sandbox_service_provider import (
+            SandboxServiceProvider,
+        )
 
-        if not isinstance(provider, DaemonSandboxProvider) and not self._sandbox.supports_deps_install():
+        # supports_deps_install() 是 DockerSandboxProvider 特有能力，这里拿它当
+        # "不是被删掉的本地非沙盒回退" 的代理判断——DaemonSandboxProvider 和
+        # SandboxServiceProvider 都是真实的远程/容器化 provider，只是没实现
+        # DepsInstallProvider（后者是有意延后的功能缺口，见 sandbox_service_provider.py
+        # 顶部说明），不属于这里要拦的"本地回退"风险，所以单独放行。
+        if (
+            not isinstance(provider, (DaemonSandboxProvider, SandboxServiceProvider))
+            and not self._sandbox.supports_deps_install()
+        ):
             raise RuntimeError(
                 "Docker sandbox provider is required for production execution; "
                 "local execution fallback has been removed."

@@ -51,7 +51,7 @@ RUN --mount=type=cache,id=blade-agent-pnpm-store-${TARGETARCH},target=/pnpm/stor
     pnpm --filter @blade-hq/app-preview build && \
     PACKAGE_VERSION="$(node -p "require('./packages/app-preview/package.json').version")" \
       node ../scripts/build-sdk-static-packages.mjs && \
-    pnpm build
+    pnpm --filter @agent/web build
 
 
 FROM ${GOLANG_IMAGE} AS blade-cli-build

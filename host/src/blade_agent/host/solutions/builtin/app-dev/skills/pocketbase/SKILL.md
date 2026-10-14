@@ -72,8 +72,10 @@ metadata:
      -H 'Content-Type: application/json' -d '{ ...表定义... }'
    ```
    要批量建表就写**一个**幂等脚本（一次拿 token、按依赖顺序建、relation 字段直接用建表返回的 id），别搓一堆脚本 + 把 token/collection ID 落 `/tmp` 中转。
+   新实例可能已经有默认 `users` auth 表：建表脚本应按字段名补齐业务字段和访问规则，别因为表已存在就跳过；若此前已建了演示账号，还要把缺失的 `role` 等业务字段补到**现有记录**。演示数据脚本应逐条查找或更新，不要因发现第一条工单就跳过整批数据。最后用不同角色实际登录、查询业务表，验证规则和数据。
+   写入 `pb_hooks/*.pb.js` 后，先等热重载完成并确认日志无语法错误，再执行依赖钩子的初始化脚本；钩子负责补必填字段时，初始化前尤其要确认钩子已加载。
 
-   **`created`/`updated` 不会自动加上，必须显式声明**（沙盒这版 `pocketbase@0.27.0` 经
+   **`created`/`updated` 不会自动加上，必须显式声明**（当前项目用 `pocketbase --version` 核对服务端版本；经
    `POST /api/collections` 建的 base 表，不像后台点出来的那样自带这两个系统字段）：漏了
    它们，`getFullList()`/`getList()` 默认的 `sort:'-created'` 直接报 400，前端读
    `record.created` 永远是 `null`（`new Date(null)` 是 `Invalid Date`，界面上显示成
@@ -88,7 +90,7 @@ metadata:
    要不要紧、能不能接受一直空着、还是有其他可信时间来源可以带入，需要用户决定，
    不是能替他们拍板的事。
 
-3. **接前端（离线）**：沙盒已烘焙并校验 `pocketbase@0.27.0` 的本地
+3. **接前端（离线）**：沙盒已烘焙并校验 PocketBase **JavaScript SDK** `pocketbase@0.27.0` 的本地
    tarball。先把它复制到项目 `vendor/`，再用相对路径安装；别访问 registry、别引 CDN：
    ```bash
    mkdir -p vendor

@@ -100,16 +100,16 @@ async def test_cleanup_failure_retries_without_reingesting_result(tmp_path, monk
     monkeypatch.setattr(store, "ingest_yaml", ingest)
     original_create = engine.create_temporary_sandbox_provider
     calls = []
-    def create(*args):
-        provider = original_create(*args)
+    def create(*args, **kwargs):
+        provider = original_create(*args, **kwargs)
+        session_id = args[1]
         async def stop():
             calls.append(True)
             if len(calls) == 1:
-                provider._containers = {"default": object()}
+                raise RuntimeError("BSS removal unavailable")
             else:
-                assert engine.get_session(args[1]) is not None
+                assert engine.get_session(session_id) is not None
                 assert engine.created_root.exists()
-                provider._containers = {}
                 provider.stopped = True
         provider.stop = stop
         return provider

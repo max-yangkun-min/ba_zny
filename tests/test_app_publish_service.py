@@ -801,7 +801,7 @@ class _FakeBladeOsClient:
 
 
 @pytest.mark.asyncio
-async def test_unpublish_deletes_icon_after_reading_label(tmp_path: Path) -> None:
+async def test_unpublish_is_disabled_after_container_ownership_moves_out_of_ba(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     deploy_manager = _FakeDeployManager()
@@ -826,14 +826,15 @@ async def test_unpublish_deletes_icon_after_reading_label(tmp_path: Path) -> Non
         blade_os_client=blade_os,  # type: ignore[arg-type]
     )
 
-    await service.unpublish(session_id="s1", user_id="u1")
+    with pytest.raises(PublishError, match="BA 不再管理应用容器"):
+        await service.unpublish(session_id="s1", user_id="u1")
 
-    assert deploy_manager.undeployed == ["s1"]
-    assert blade_os.deleted == ["blade-app-s1"]
+    assert deploy_manager.undeployed == []
+    assert blade_os.deleted == []
 
 
 @pytest.mark.asyncio
-async def test_unpublish_works_when_session_record_is_missing_but_deploy_exists(tmp_path: Path) -> None:
+async def test_unpublish_does_not_search_docker_when_session_record_is_missing(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     deploy_manager = _FakeDeployManager()
@@ -858,11 +859,11 @@ async def test_unpublish_works_when_session_record_is_missing_but_deploy_exists(
         blade_os_client=blade_os,  # type: ignore[arg-type]
     )
 
-    result = await service.unpublish(session_id="s1", user_id="u1")
+    with pytest.raises(PublishError, match="BA 不再管理应用容器"):
+        await service.unpublish(session_id="s1", user_id="u1")
 
-    assert result["ok"] is True
-    assert deploy_manager.undeployed == ["s1"]
-    assert blade_os.deleted == ["blade-app-s1"]
+    assert deploy_manager.undeployed == []
+    assert blade_os.deleted == []
 
 
 @pytest.mark.asyncio
@@ -890,15 +891,15 @@ async def test_get_and_unpublish_reject_other_users_deploy(tmp_path: Path) -> No
         blade_os_client=_FakeBladeOsClient(configured=True),  # type: ignore[arg-type]
     )
 
-    with pytest.raises(PublishError, match="无权管理该应用"):
+    with pytest.raises(PublishError, match="BA 不再管理应用容器"):
         await service.get_app(session_id="s1", user_id="other")
-    with pytest.raises(PublishError, match="无权管理该应用"):
+    with pytest.raises(PublishError, match="BA 不再管理应用容器"):
         await service.unpublish(session_id="s1", user_id="other")
     assert deploy_manager.undeployed == []
 
 
 @pytest.mark.asyncio
-async def test_reconcile_deletes_orphans_after_grace(tmp_path: Path) -> None:
+async def test_reconcile_does_not_inspect_docker_or_delete_os_apps(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     deploy_manager = _FakeDeployManager()
@@ -927,7 +928,7 @@ async def test_reconcile_deletes_orphans_after_grace(tmp_path: Path) -> None:
 
     await service.reconcile()
 
-    assert blade_os.deleted == ["blade-app-orphan"]
+    assert blade_os.deleted == []
 
 
 def _deploy_record(os_app_id: str, *, username: str) -> DeployRecord:
@@ -949,7 +950,7 @@ def _deploy_record(os_app_id: str, *, username: str) -> DeployRecord:
 
 
 @pytest.mark.asyncio
-async def test_reconcile_registers_missing_app_for_its_owner(tmp_path: Path) -> None:
+async def test_reconcile_does_not_register_legacy_docker_apps(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     deploy_manager = _FakeDeployManager()
@@ -966,9 +967,8 @@ async def test_reconcile_registers_missing_app_for_its_owner(tmp_path: Path) -> 
 
     await service.reconcile()
 
-    # 必须带属主 username 安装,绝不落成 owner 为空的全局 app。
-    assert blade_os.installed == ["blade-app-alive"]
-    assert blade_os.install_usernames == ["alice"]
+    assert blade_os.installed == []
+    assert blade_os.install_usernames == []
 
 
 @pytest.mark.asyncio

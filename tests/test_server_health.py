@@ -33,8 +33,6 @@ def offline_runner_boundary(monkeypatch):
         monitor._startup_env = NetworkEnv.CHINA
 
     monkeypatch.setattr(NetworkEnvMonitor, "start", offline_network_start)
-    monkeypatch.setattr(Engine, "reap_sandbox_orphans", AsyncMock())
-    monkeypatch.setattr(app_module, "run_sandbox_preflight", lambda *args: SimpleNamespace(image="offline", docker_version="offline"))
     monkeypatch.setattr(Engine, "warmup_tokenizer_assets", lambda self: {"model": "offline"})
     transport = SimpleNamespace(aclose=AsyncMock())
     client = SimpleNamespace(close=AsyncMock())
@@ -107,26 +105,6 @@ def test_self_test_endpoint_wraps_top_level_error(tmp_path: Path) -> None:
     }
 
 
-def test_lifespan_runs_periodic_sandbox_orphan_reaper(
-    tmp_path: Path,
-    monkeypatch,
-) -> None:
-    monkeypatch.setattr(app_module, "SANDBOX_ORPHAN_REAP_INTERVAL_SECONDS", 0.01)
-
-    with (
-        patch.object(Engine, "reap_sandbox_orphans", new_callable=AsyncMock) as mock_reap,
-        patch.object(Engine, "warmup_tokenizer_assets", return_value={"model": "test"}),
-    ):
-        with _make_client(tmp_path):
-            deadline = time.monotonic() + 1.0
-            while mock_reap.await_count < 2 and time.monotonic() < deadline:
-                time.sleep(0.01)
-            assert mock_reap.await_count >= 2
-
-        call_count_after_shutdown = mock_reap.await_count
-        time.sleep(0.05)
-
-    assert mock_reap.await_count == call_count_after_shutdown
 
 
 def test_lifespan_does_not_wait_for_search_reconciliation_and_cleans_it_up(

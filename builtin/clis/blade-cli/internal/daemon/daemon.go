@@ -1007,6 +1007,9 @@ func (s *Server) writeFileResult(params writeFileParams) (bool, error) {
 }
 
 func (s *Server) writeFileFromReader(params writeFileParams, source io.Reader, size int64) (bool, error) {
+	if strings.TrimSpace(params.Root) != "" && len(params.Tags) > 0 {
+		return false, fmt.Errorf("file tags are not supported for confined writes")
+	}
 	path, err := s.resolveFileMutationPath(
 		params.Path,
 		params.Root,
@@ -1015,8 +1018,24 @@ func (s *Server) writeFileFromReader(params writeFileParams, source io.Reader, s
 	if err != nil {
 		return false, err
 	}
+	var confinedRoot *os.Root
+	relativePath := ""
+	if strings.TrimSpace(params.Root) != "" {
+		confinedRoot, relativePath, err = s.openConfinedRootPath(params.Root, path)
+		if err != nil {
+			return false, err
+		}
+		defer confinedRoot.Close()
+	}
 	if !params.AgentAccess || strings.TrimSpace(params.Root) != "" {
-		if info, inspectErr := os.Lstat(path); inspectErr == nil {
+		var info os.FileInfo
+		var inspectErr error
+		if confinedRoot != nil {
+			info, inspectErr = confinedRoot.Lstat(relativePath)
+		} else {
+			info, inspectErr = os.Lstat(path)
+		}
+		if inspectErr == nil {
 			if info.Mode()&os.ModeSymlink != 0 {
 				return false, fmt.Errorf("refusing to write through symlink path %q", params.Path)
 			}
@@ -1031,17 +1050,32 @@ func (s *Server) writeFileFromReader(params writeFileParams, source io.Reader, s
 		}
 		mode |= os.FileMode(*params.Mode & 0o111)
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if confinedRoot != nil {
+		if err := mkdirAllWithinRoot(confinedRoot, filepath.Dir(relativePath), 0o755); err != nil {
+			return false, fmt.Errorf("mkdir confined parent: %w", err)
+		}
+	} else if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return false, fmt.Errorf("mkdir parent: %w", err)
 	}
 	if params.Exclusive {
+		if confinedRoot != nil {
+			return writeRuntimeFileRoot(confinedRoot, relativePath, source, size, mode)
+		}
 		return writeRuntimeFile(path, source, size, mode)
 	}
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
+	var file *os.File
+	if confinedRoot != nil {
+		file, err = confinedRoot.OpenFile(relativePath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
+	} else {
+		file, err = os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
+	}
 	if err != nil {
 		return false, err
 	}
 	_, err = io.CopyN(file, source, size)
+	if err == nil && params.Mode != nil {
+		err = file.Chmod(mode)
+	}
 	closeErr := file.Close()
 	if err != nil {
 		return false, err
@@ -1049,15 +1083,44 @@ func (s *Server) writeFileFromReader(params writeFileParams, source io.Reader, s
 	if closeErr != nil {
 		return false, closeErr
 	}
-	if params.Mode != nil {
+	if params.Mode != nil && confinedRoot == nil {
 		if err := os.Chmod(path, mode); err != nil {
 			return false, err
 		}
 	}
-	if err := setFileTags(path, params.Tags); err != nil {
-		return false, err
+	if confinedRoot == nil {
+		if err := setFileTags(path, params.Tags); err != nil {
+			return false, err
+		}
 	}
 	return true, nil
+}
+
+func mkdirAllWithinRoot(root *os.Root, name string, perm os.FileMode) error {
+	name = filepath.Clean(name)
+	if name == "." || name == "" {
+		return nil
+	}
+	current := ""
+	for _, part := range strings.Split(name, string(filepath.Separator)) {
+		if part == "" || part == "." {
+			continue
+		}
+		current = filepath.Join(current, part)
+		if err := root.Mkdir(current, perm); err == nil {
+			continue
+		} else if !errors.Is(err, os.ErrExist) {
+			return err
+		}
+		info, err := root.Stat(current)
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("confined parent %q is not a directory", current)
+		}
+	}
+	return nil
 }
 
 func (s *Server) readFile(params readFileParams) ([]byte, error) {
@@ -1070,8 +1133,34 @@ func (s *Server) readFile(params readFileParams) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	var file *os.File
+	if strings.TrimSpace(params.Root) != "" {
+		confinedRoot, relativePath, err := s.openConfinedRootPath(params.Root, path)
+		if err != nil {
+			return nil, err
+		}
+		defer confinedRoot.Close()
+		flags := os.O_RDONLY
+		if params.MaxBytes > 0 {
+			flags |= syscall.O_NONBLOCK
+		}
+		file, err = confinedRoot.OpenFile(relativePath, flags, 0)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		flags := os.O_RDONLY
+		if params.MaxBytes > 0 {
+			flags |= syscall.O_NONBLOCK
+		}
+		file, err = os.OpenFile(path, flags, 0)
+		if err != nil {
+			return nil, err
+		}
+	}
+	defer file.Close()
 	if params.MaxBytes > 0 {
-		info, err := os.Stat(path)
+		info, err := file.Stat()
 		if err != nil {
 			return nil, err
 		}
@@ -1081,17 +1170,6 @@ func (s *Server) readFile(params readFileParams) ([]byte, error) {
 				info.Size(),
 				params.MaxBytes,
 			)
-		}
-	}
-	if params.MaxBytes > 0 {
-		file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-		if err != nil {
-			return nil, err
-		}
-		defer file.Close()
-		info, err := file.Stat()
-		if err != nil {
-			return nil, err
 		}
 		if !info.Mode().IsRegular() {
 			return nil, fmt.Errorf("bounded reads require a regular file")
@@ -1109,7 +1187,7 @@ func (s *Server) readFile(params readFileParams) ([]byte, error) {
 		}
 		return data, nil
 	}
-	return os.ReadFile(path)
+	return io.ReadAll(file)
 }
 
 func (s *Server) listDir(params listDirParams) ([]listDirEntry, error) {
@@ -1750,6 +1828,30 @@ func (s *Server) resolveFilePath(
 		return s.resolveAgentPath(rawPath), nil
 	}
 	return s.resolveProjectPath(rawPath, rawRoot, includeReadOnly)
+}
+
+// openConfinedRootPath pins the workspace directory and returns a relative
+// target. Callers must perform the actual operation through this os.Root; using
+// the returned absolute path with os.Open/OpenFile would reintroduce a symlink
+// check/use race.
+func (s *Server) openConfinedRootPath(rawRoot, fullPath string) (*os.Root, string, error) {
+	lexicalRoot, err := s.resolvePath(rawRoot, false)
+	if err != nil {
+		return nil, "", fmt.Errorf("resolve confined root: %w", err)
+	}
+	canonicalRoot, err := filepath.EvalSymlinks(lexicalRoot)
+	if err != nil {
+		return nil, "", fmt.Errorf("resolve confined root links: %w", err)
+	}
+	relative, err := filepath.Rel(canonicalRoot, fullPath)
+	if err != nil || !under(fullPath, canonicalRoot) {
+		return nil, "", fmt.Errorf("path is outside confined root")
+	}
+	root, err := os.OpenRoot(canonicalRoot)
+	if err != nil {
+		return nil, "", fmt.Errorf("open confined root: %w", err)
+	}
+	return root, relative, nil
 }
 
 func (s *Server) resolveFileMutationPath(

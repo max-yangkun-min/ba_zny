@@ -97,8 +97,9 @@ class OperationsAnalyticsRunner:
             logger.error(reason)
             raise RuntimeError(reason)
         source = await asyncio.to_thread(self.source_workspace.resolve)
-        temp_parent = source / ".operations-analytics"
         session_id = f"ops-analytics-{batch_id}"
+        user_home = await self.engine.ensure_user_home_async(analyst_user_id)
+        temp_parent = user_home / ".blade" / "operations-analytics"
         output = temp_parent / session_id
         ticket = new_ticket(session_id)
         owner = f"analytics:{batch_id}"
@@ -115,7 +116,9 @@ class OperationsAnalyticsRunner:
             # together off-loop. Cancellation waits for this unit before cleanup.
             nonlocal provider, session_created
             _reset_output_dir(output)
-            provider = self.engine.create_temporary_sandbox_provider(output, session_id)
+            provider = self.engine.create_temporary_sandbox_provider(
+                output, session_id, user_id=analyst_user_id
+            )
             runtime.register_sandbox_provider(session_id, provider)
             since = None
             if str(batch.trigger_type) == "daily":

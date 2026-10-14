@@ -29,21 +29,23 @@ func Open(ctx context.Context, spec serverapi.RunSpec, api *serverapi.Client, ke
 	if spec.RuntimeType == "daemon" {
 		return &desktop{api: api, lookup: serverapi.Lookup{SessionID: spec.SessionID, UserID: spec.UserID}}, nil
 	}
-	if spec.RuntimeType == "sandbox" && spec.SandboxSpec != nil {
-		return &lazySandbox{spec: spec, key: key, workspace: WorkspaceFromContext(ctx)}, nil
+	if spec.RuntimeType == "sandbox" && spec.SandboxServiceSpec != nil {
+		return newSandboxServiceEnvironment(*spec.SandboxServiceSpec), nil
 	}
-	if spec.RuntimeType != "sandbox" || spec.SandboxAddress == "" || spec.ContainerID == "" {
-		return nil, errors.New("sandbox execution endpoint is unavailable")
+	// BSS may provide its already-created sandbox daemon binding for transports
+	// that need the daemon protocol. BA only connects; BSS retains lifecycle and Docker ownership.
+	if spec.RuntimeType == "sandbox" && spec.SandboxAddress != "" && spec.ContainerID != "" {
+		token, err := serviceauth.DaemonToken(key, spec.ContainerID)
+		if err != nil {
+			return nil, err
+		}
+		client, err := Dial(ctx, spec.SandboxAddress, token)
+		if err != nil {
+			return nil, err
+		}
+		return &sandbox{client: client}, nil
 	}
-	token, err := serviceauth.DaemonToken(key, spec.ContainerID)
-	if err != nil {
-		return nil, err
-	}
-	client, err := Dial(ctx, spec.SandboxAddress, token)
-	if err != nil {
-		return nil, err
-	}
-	return &sandbox{client: client}, nil
+	return nil, errors.New("BSS sandbox specification is required; BA no longer opens local Docker sandboxes")
 }
 
 type sandbox struct{ client *Client }

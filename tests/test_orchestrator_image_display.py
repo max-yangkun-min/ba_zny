@@ -35,6 +35,8 @@ async def test_gateway_multimodal_policy_uses_session_api_key(monkeypatch, tmp_p
     )
     bind_offline_history(engine.session_manager)
     sid = engine.create_session("intent", user_id="alice")
+    from tests._helpers.sandbox import use_bss_sandbox_for_test
+    use_bss_sandbox_for_test(engine, sid)
     captured = []
 
     def capabilities(*, base_url, api_key):

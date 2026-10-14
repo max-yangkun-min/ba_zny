@@ -19,16 +19,17 @@ def _client(user_db: UserDB, engine: object | None = None) -> TestClient:
     return TestClient(app)
 
 
-def test_restart_sandbox_route(user_db: UserDB) -> None:
-    class _Engine:
-        async def restart_user_sandbox(self, _user_id: str) -> SimpleNamespace:
-            return SimpleNamespace(success=True, removed_containers=1, cleared_memo=2)
-
-    with _client(user_db, _Engine()) as client:
-        response = client.post("/api/users/me/restart-sandbox", json={})
-
-    assert response.status_code == 200
-    assert response.json() == {"removed_containers": 1, "cleared_memo": 2}
+def test_bss_mode_moves_computer_maintenance_to_os(user_db: UserDB) -> None:
+    engine = SimpleNamespace(_config=SimpleNamespace())
+    with _client(user_db, engine) as client:
+        for method, path in (
+            ("POST", "/api/users/me/reset-computer"),
+            ("POST", "/api/users/me/restart-sandbox"),
+            ("GET", "/api/users/me/computer-upgrade"),
+            ("POST", "/api/users/me/upgrade-computer"),
+        ):
+            response = client.request(method, path, json={})
+            assert response.status_code == 410, (path, response.text)
 
 
 def test_migrated_user_settings_routes_fail_closed() -> None:

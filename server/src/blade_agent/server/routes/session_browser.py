@@ -1,17 +1,7 @@
 """沙盒浏览器镜像的后端代理（浏览器接入 WP2b）。
 
-把前端「电脑」面板 ↔ 沙盒内 browserd(:9223) 桥起来，全程复用会话鉴权，
-CDP 与 browserd 永不暴露给前端。寻址：browserd 的 9223 由 docker 映射到一个宿主端口，
-provider 落盘到宿主侧文件（沙盒不可达），此处读取并连 <proxy_host>:<host_port>。
-
-部署拓扑依赖：默认 proxy_host=127.0.0.1，要求本服务能直达宿主 loopback——
-生产部署 backend 容器用 network_mode: host，成立。若部署改成 bridge 网络，
-127.0.0.1 会指向 backend 自己的容器，所有会话的镜像都会「连接失败」；
-此时用环境变量 BLADE_BROWSERD_PROXY_HOST 指到宿主可达地址（如网关 IP）。
-
-请求 browserd 时带上其鉴权 token（X-Browserd-Token，provider 启动 browserd 后
-读出落盘宿主侧）：browserd 对非 loopback 来源强制校验 token，阻断同 bridge
-网络其他沙盒的直连（见 browserd/auth.go）。
+把前端「电脑」面板经 BA 转发到 BSS 的 browserd 镜像代理，全程复用会话鉴权；
+CDP 与 browserd 端口不暴露给浏览器。
 
 路由：
 
@@ -30,7 +20,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 from typing import NamedTuple
 from urllib.parse import parse_qsl, quote, urlencode
 
@@ -40,11 +29,9 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSoc
 
 from blade_agent.host.sandbox._docker_browserd import (
     BrowserdDormant,
-    BrowserdEndpoint,
     forget_browserd_token,
-    resolve_browserd_endpoint,
 )
-from blade_agent.host.sandbox._docker_client import get_process_docker_client
+from blade_agent.host.sandbox._bss_mirror import mirror_auth_headers, mirror_base
 from blade_agent.host.sessions import is_daemon_backed
 from blade_agent.server.internal_http import (
     internal_async_client,
@@ -106,21 +93,10 @@ def _is_daemon_session(session_id: str) -> bool:
     return binding is not None and is_daemon_backed(getattr(binding, "runtime_type", ""))
 
 
-#: browserd 宿主端口的可达地址。默认 loopback，依赖 backend 跑在 host 网络
-#: （见模块 docstring 的部署拓扑说明）；bridge 部署时用该环境变量改指宿主。
-_PROXY_HOST = os.environ.get("BLADE_BROWSERD_PROXY_HOST", "127.0.0.1")
-
-
-def _resolve_endpoint_sync(session_id: str, user_id: str | None) -> BrowserdEndpoint | None:
-    """docker client 首次创建会同步跟 daemon 协商 API 版本，连同端点推导一起放到工作线程里。"""
-    return resolve_browserd_endpoint(get_process_docker_client(), session_id, user_id)
-
-
 async def _browserd_base(engine, session_id: str, user_id: str) -> tuple[str, dict[str, str]]:
     """校验会话归属，返回该会话 browserd 的 (基址, 鉴权头)。
 
-    端点直接从正在跑的容器推导（resolve_browserd_endpoint），不读任何宿主文件：
-    docker API 是阻塞调用，放到线程里。
+    端点状态由 BSS provider 查询，代理地址来自 BSS 的镜像 API。
     会话权限失败仍走 HTTPException（真正的 4xx）。
     探测类状态（未就绪 / 已休眠）走 ProbeError，避免进 Sentry。
     """
@@ -129,9 +105,13 @@ async def _browserd_base(engine, session_id: str, user_id: str) -> tuple[str, di
     # runtime index 未初始化（嵌入/测试场景）时拿不到就按非 daemon 继续，不阻断。
     if _is_daemon_session(session_id):
         raise HTTPException(404, "浏览器镜像不适用于 daemon 运行时会话")
-    _get_owned_session(engine, session_id, user_id)
+    await asyncio.to_thread(_get_owned_session, engine, session_id, user_id)
     try:
-        endpoint = await asyncio.to_thread(_resolve_endpoint_sync, session_id, user_id or None)
+        provider = engine._build_sandbox_service_provider(user_id, session_id=session_id)
+        try:
+            endpoint = await provider.resolve_browserd_endpoint()
+        finally:
+            await provider.disconnect()
     except BrowserdDormant:
         raise ProbeError(410, "浏览器已休眠") from None
     except Exception as exc:
@@ -139,7 +119,8 @@ async def _browserd_base(engine, session_id: str, user_id: str) -> tuple[str, di
     if endpoint is None:
         raise ProbeError(503, "浏览器镜像尚未就绪（沙盒未创建或 browserd 未启动）")
     headers = {"X-Browserd-Token": endpoint.token} if endpoint.token else {}
-    return f"http://{_PROXY_HOST}:{endpoint.host_port}", headers
+    headers.update(mirror_auth_headers())
+    return mirror_base("browser", engine._sandbox_subject_for_user(user_id)), headers
 
 
 async def _passthrough(

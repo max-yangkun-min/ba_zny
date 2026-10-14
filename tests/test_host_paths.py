@@ -202,6 +202,24 @@ def test_resolve_tool_path_accepts_home_workspace_absolute_path(tmp_path: Path) 
     assert resolved.as_sandbox_path() == f"{DISPLAY_ROOT}/reports/q1.txt"
 
 
+@pytest.mark.parametrize(
+    "raw",
+    ["${HOME}/reports/q1.txt", "~/reports/q1.txt", "$PROJECT_DIR/q1.txt", "${PWD}/q1.txt"],
+)
+def test_resolve_tool_path_expands_runtime_aliases(tmp_path: Path, raw: str) -> None:
+    user_home = tmp_path / "home"
+    workspace = user_home / "reports"
+    workspace.mkdir(parents=True)
+    register_user_home_path(user_home)
+    resolved = resolve_tool_path(
+        raw,
+        user_workspace=workspace,
+        path_env={"PROJECT_DIR": "/root/reports"},
+    )
+    assert resolved.as_host_path() == (workspace / "q1.txt").resolve()
+    assert resolved.as_sandbox_path() == "/root/reports/q1.txt"
+
+
 def test_resolve_tool_path_allows_arbitrary_container_absolute_path(
     tmp_path: Path,
 ) -> None:

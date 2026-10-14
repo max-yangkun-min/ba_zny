@@ -19,29 +19,41 @@ from blade_agent.host.sandbox._docker_browserd import (
 
 
 def _stub_resolver(monkeypatch, outcome):
-    """把 _browserd_base 里的端点推导换成固定结果：outcome 是 BrowserdEndpoint /
-    None（未就绪）/ 异常类（BrowserdDormant 等）。同时短路 docker client 和会话归属校验。"""
+    """替换 BSS provider 的浏览器状态查询，并短路会话归属检查。"""
     import blade_agent.server.routes.session_browser as mod
 
-    def fake_resolve(client, session_id, user_id):
-        del client, session_id, user_id
-        if isinstance(outcome, type) and issubclass(outcome, Exception):
-            raise outcome()
-        return outcome
+    class Provider:
+        async def resolve_browserd_endpoint(self):
+            if isinstance(outcome, type) and issubclass(outcome, Exception):
+                raise outcome()
+            return outcome
 
-    monkeypatch.setattr(mod, "get_process_docker_client", lambda: object())
-    monkeypatch.setattr(mod, "resolve_browserd_endpoint", fake_resolve)
+        async def disconnect(self):
+            pass
+
+    class Engine:
+        def _sandbox_subject_for_user(self, user_id):
+            assert user_id == "user-1"
+            return "oauth-user-1"
+
+        def _build_sandbox_service_provider(self, user_id, *, session_id):
+            assert (user_id, session_id) == ("user-1", "sid-1")
+            return Provider()
+
+    monkeypatch.setattr(mod, "_is_daemon_session", lambda _sid: False)
     monkeypatch.setattr(mod, "_get_owned_session", lambda engine, sid, uid: object())
-    return mod
+    monkeypatch.setenv("BLADE_SANDBOX_SERVICE_TOKEN", "service-secret")
+    monkeypatch.setenv("BLADE_SERVICE_SANDBOX_PANEL_URL", "http://bss.test:9092")
+    return mod, Engine()
 
 
 def test_browserd_base_not_ready_returns_503(monkeypatch) -> None:
     """没有容器 / 端口还没映射（沙盒未就绪）时走探测错误，不抛 HTTPException。"""
     from blade_agent.server.routes.session_browser import ProbeError, _browserd_base
 
-    mod = _stub_resolver(monkeypatch, None)
+    mod, engine = _stub_resolver(monkeypatch, None)
     with pytest.raises(ProbeError) as caught:
-        asyncio.run(_browserd_base(object(), "sid-1", "user-1"))
+        asyncio.run(_browserd_base(engine, "sid-1", "user-1"))
     assert caught.value.status_code == 503
     del mod
 
@@ -51,9 +63,9 @@ def test_browserd_base_reports_stopped_container_as_dormant(monkeypatch) -> None
     代理到旧端口制造 502。休眠不再靠任何标记文件。"""
     from blade_agent.server.routes.session_browser import ProbeError, _browserd_base
 
-    _stub_resolver(monkeypatch, BrowserdDormant)
+    _, engine = _stub_resolver(monkeypatch, BrowserdDormant)
     with pytest.raises(ProbeError) as caught:
-        asyncio.run(_browserd_base(object(), "sid-1", "user-1"))
+        asyncio.run(_browserd_base(engine, "sid-1", "user-1"))
     assert caught.value.status_code == 410
     assert caught.value.detail == "浏览器已休眠"
 
@@ -71,9 +83,9 @@ def test_browserd_base_reports_docker_failure_as_503(monkeypatch) -> None:
     """docker daemon 连不上 / 查询抛异常：按未就绪 503 报，不进 Sentry 也不 500。"""
     from blade_agent.server.routes.session_browser import ProbeError, _browserd_base
 
-    _stub_resolver(monkeypatch, RuntimeError)
+    _, engine = _stub_resolver(monkeypatch, RuntimeError)
     with pytest.raises(ProbeError) as caught:
-        asyncio.run(_browserd_base(object(), "sid-1", "user-1"))
+        asyncio.run(_browserd_base(engine, "sid-1", "user-1"))
     assert caught.value.status_code == 503
 
 
@@ -388,12 +400,52 @@ def test_browserd_base_attaches_token_header(monkeypatch) -> None:
     走自愈路径重读）。"""
     from blade_agent.server.routes.session_browser import _browserd_base
 
-    _stub_resolver(monkeypatch, BrowserdEndpoint("cid-1", 49155, None))
-    base, headers = asyncio.run(_browserd_base(object(), "sid-1", "user-1"))
-    assert base.endswith(":49155") and headers == {}
-    _stub_resolver(monkeypatch, BrowserdEndpoint("cid-1", 49155, "sekret"))
-    _, headers = asyncio.run(_browserd_base(object(), "sid-1", "user-1"))
-    assert headers == {"X-Browserd-Token": "sekret"}
+    _, engine = _stub_resolver(monkeypatch, BrowserdEndpoint("cid-1", 49155, None))
+    base, headers = asyncio.run(_browserd_base(engine, "sid-1", "user-1"))
+    assert base.endswith("/api/mirror/browser/oauth-user-1")
+    assert headers["Authorization"] == "Bearer service-secret"
+    assert "X-Browserd-Token" not in headers
+    _, engine = _stub_resolver(monkeypatch, BrowserdEndpoint("cid-1", 49155, "sekret"))
+    _, headers = asyncio.run(_browserd_base(engine, "sid-1", "user-1"))
+    assert headers["X-Browserd-Token"] == "sekret"
+
+
+@pytest.mark.asyncio
+async def test_browserd_base_uses_bss_provider_when_enabled(monkeypatch) -> None:
+    import blade_agent.server.routes.session_browser as mod
+
+    monkeypatch.setattr(mod, "_get_owned_session", lambda engine, sid, uid: object())
+    monkeypatch.setattr(mod, "_is_daemon_session", lambda sid: False)
+    monkeypatch.setenv("BLADE_SANDBOX_SERVICE_TOKEN", "service-secret")
+    monkeypatch.setenv("BLADE_SERVICE_SANDBOX_URL", "127.0.0.1:9090")
+    calls = []
+
+    class Provider:
+        async def resolve_browserd_endpoint(self):
+            calls.append("resolve")
+            return BrowserdEndpoint("bss-cid", 49200, "token")
+
+        async def disconnect(self):
+            calls.append("disconnect")
+
+    class Engine:
+        _config = SimpleNamespace()
+
+        def _sandbox_subject_for_user(self, user_id):
+            assert user_id == "user-1"
+            return "oauth-user-1"
+
+        def _build_sandbox_service_provider(self, user_id, *, session_id):
+            assert (user_id, session_id) == ("user-1", "sid-1")
+            return Provider()
+
+    base, headers = await mod._browserd_base(Engine(), "sid-1", "user-1")
+    assert base.endswith("/api/mirror/browser/oauth-user-1")
+    assert headers == {
+        "X-Browserd-Token": "token",
+        "Authorization": "Bearer service-secret",
+    }
+    assert calls == ["resolve", "disconnect"]
 @pytest.mark.asyncio
 async def test_proxy_browser_self_heals_on_token_rejected(monkeypatch) -> None:
     """browserd 拒绝当前 token（401/403，宿主侧文件与 browserd 进程内存不同步）

@@ -6,7 +6,7 @@ import asyncio
 import json
 import ntpath
 import shlex
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import nullcontext
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -16,6 +16,7 @@ from blade_agent.core.runtime.types import ToolCallContext, ToolResult, ToolSpec
 from blade_agent.host._async_io import run_sync_cancellation_safe
 from blade_agent.host.execution.workspace_lease import WorkspaceLeaseRegistry
 from blade_agent.host.sessions.manager import SessionManager
+from blade_agent.host.paths import resolve_tool_path
 
 
 def _error(message: str) -> ToolResult:
@@ -61,11 +62,13 @@ class WorkspaceToolProvider:
         *,
         workspace_leases: WorkspaceLeaseRegistry | None = None,
         runtime_binding_resolver: Callable[[str], str] | None = None,
+        env_resolver: Callable[[str, str | None], Mapping[str, str]] | None = None,
     ) -> None:
         self._command_runner = command_runner
         self._session_manager = session_manager
         self._workspace_leases = workspace_leases
         self._runtime_binding_resolver = runtime_binding_resolver
+        self._env_resolver = env_resolver
 
     def activate_session(self, session_id: str):
         activate = getattr(self._command_runner, "activate_session", None)
@@ -154,6 +157,19 @@ class WorkspaceToolProvider:
         if session is not None and session.chat_group_id is not None:
             return _error("当前会话使用分组共享目录；请先移出分组再永久切换目录。临时访问其他目录可在 Bash 中使用 cd。")
 
+        if "$" in requested or requested == "~" or requested.startswith(("~/", "~\\")):
+            path_env = (
+                await asyncio.to_thread(self._env_resolver, context.session_id, None)
+                if self._env_resolver is not None
+                else None
+            )
+            requested = resolve_tool_path(
+                requested,
+                user_workspace=context.workspace_root or context.cwd,
+                runtime_home=context.runtime_home,
+                path_namespace=context.path_namespace,
+                path_env=path_env,
+            ).as_display()
         windows = _is_windows_path(requested)
         normalized_result = await self._command_runner.run_command(
             "(Get-Location).Path" if windows else "pwd -P",

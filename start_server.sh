@@ -43,6 +43,13 @@ fi
 # 会直接报错退出（config.py 自己也会向上找 .env，这里传只是提前给 uv 用）。
 ENV_FILE_ARGS=()
 if [ -f .env ]; then
+  # The Python process reads .env through uv, while the Go gateway and runner
+  # inherit only this shell's environment. Export the same local settings to
+  # all three processes (including BSS credentials used by the Go file routes).
+  set -a
+  # shellcheck disable=SC1091
+  . ./.env
+  set +a
   ENV_FILE_ARGS=(--env-file .env)
 fi
 if [ -z "${OAUTH_CONFIG_YAML_PATH:-}" ] && [ ! -f configs/oauth_config.yaml ] && \

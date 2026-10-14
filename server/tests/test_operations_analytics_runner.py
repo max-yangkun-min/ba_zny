@@ -99,6 +99,10 @@ class _Manager:
         self.workspace_path = kwargs["workspace_path"]
         self.user_id = kwargs["user_id"]
         self.sessions[_session_id] = SimpleNamespace(id=_session_id, **kwargs)
+        self.user_home = getattr(self, "user_home", None)
+
+    def user_home_for_user(self, _user_id: str):
+        return getattr(self, "user_home", None)
 
     def delete_session(self, _session_id: str) -> bool:
         self.sessions.pop(_session_id, None)
@@ -116,6 +120,8 @@ class _Engine:
         self._session_manager = _Manager(root)
         self.session_manager = self._session_manager
         self.root = root
+        self.user_home = root / "analyst-home"
+        self.user_home.mkdir(parents=True, exist_ok=True)
         self.timeout = timeout
         self.created_root: Path | None = None
         database = sa.create_engine(f"sqlite:///{root / 'waiters.db'}")
@@ -138,13 +144,17 @@ class _Engine:
         await self._execution_runtime.drop_session_async(session_id)
         return await asyncio.to_thread(self._session_manager.delete_session, session_id)
 
-    def create_temporary_sandbox_provider(self, root: Path, _session_id: str):
-        from blade_agent.host.container_paths import container_workspace_path
+    async def ensure_user_home_async(self, _user_id: str) -> Path:
+        self._session_manager.user_home = self.user_home
+        return self.user_home
+
+    def create_temporary_sandbox_provider(self, root: Path, _session_id: str, *, user_id: str | None = None):
+        assert user_id
         self.created_root = root
         if self._execution_runtime.provider is not None:
             return self._execution_runtime.provider
         provider = _Provider()
-        provider.CONTAINER_SESSION_DIR = container_workspace_path(_session_id)
+        provider.CONTAINER_SESSION_DIR = "/root/.blade/operations-analytics/" + _session_id
         return provider
 
     async def chat(self, _session_id: str, _prompt: str, **kwargs):

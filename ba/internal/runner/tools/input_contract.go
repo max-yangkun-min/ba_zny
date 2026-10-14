@@ -28,7 +28,7 @@ func (d *Dispatcher) bashInput(ctx context.Context, args map[string]any) (string
 	if cwd == "" {
 		cwd = d.cwd()
 	} else {
-		cwd = d.resolvePath(cwd)
+		cwd = d.resolvePathWithEnv(cwd, env)
 	}
 	if d.qwenPathRepairEnabled() {
 		command, err = d.repairQuotedPaths(ctx, command, cwd)
@@ -224,7 +224,7 @@ func (d *Dispatcher) repairPath(ctx context.Context, value, cwd string) (string,
 	original := value
 	windows := d.spec.PathNamespace == "native" && (strings.Contains(cwd, `\`) || len(cwd) >= 2 && cwd[1] == ':')
 	absolute := strings.HasPrefix(value, "/") || windows && (strings.HasPrefix(value, `\`) || len(value) >= 2 && value[1] == ':')
-	if !absolute && !strings.HasPrefix(value, "$HOME") {
+	if !absolute && !strings.HasPrefix(value, "$") && !strings.HasPrefix(value, "~") {
 		separator := "/"
 		if windows {
 			separator = `\`

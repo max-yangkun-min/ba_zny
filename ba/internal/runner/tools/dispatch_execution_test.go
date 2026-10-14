@@ -78,6 +78,23 @@ func TestFileToolsResolveAfterCDAndGrepFiltersPaths(t *testing.T) {
 	if d.resolvePath("$HOME/file.txt") != "/home/oai/file.txt" {
 		t.Fatal("home path was not expanded")
 	}
+	d.spec.RuntimeHome = ""
+	d.spec.PathNamespace = "sandbox"
+	if got := d.resolvePath("$HOME/projects/example"); got != "/root/projects/example" {
+		t.Fatalf("sandbox home fallback=%q", got)
+	}
+	d.env = map[string]string{"PROJECT_DIR": "/root/projects/example"}
+	for input, want := range map[string]string{
+		"${HOME}/notes.txt":   "/root/notes.txt",
+		"~/notes.txt":         "/root/notes.txt",
+		"$PWD/notes.txt":      "/workspace/project/notes.txt",
+		"$PROJECT_DIR/a.md":   "/root/projects/example/a.md",
+		"${PROJECT_DIR}/b.md": "/root/projects/example/b.md",
+	} {
+		if got := d.resolvePath(input); got != want {
+			t.Fatalf("resolvePath(%q)=%q, want %q", input, got, want)
+		}
+	}
 	d.spec.PathNamespace = "native"
 	d.spec.CWD = `C:\Users\alice\project`
 	d.spec.RuntimeHome = `C:\Users\alice`

@@ -10,6 +10,7 @@ import logging
 import re
 import shlex
 import tempfile
+from collections.abc import Callable, Mapping
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
@@ -90,12 +91,14 @@ def _resolve_path(
     workspace_root: str | None = None,
     runtime_home: str | None = None,
     path_namespace: str = "sandbox",
+    path_env: Mapping[str, str] | None = None,
 ) -> ResolvedWorkspacePath:
     return resolve_tool_path(
         path,
         user_workspace=workspace_root or cwd,
         runtime_home=runtime_home,
         path_namespace=path_namespace,
+        path_env=path_env,
     )
 
 
@@ -226,12 +229,14 @@ def _resolve_read_path(
     workspace_root: str | None = None,
     runtime_home: str | None = None,
     path_namespace: str = "sandbox",
+    path_env: Mapping[str, str] | None = None,
 ) -> ResolvedWorkspacePath:
     resolved = resolve_read_tool_path(
         path,
         user_workspace=workspace_root or cwd,
         runtime_home=runtime_home,
         path_namespace=path_namespace,
+        path_env=path_env,
     )
     if path_namespace == "native":
         return resolved
@@ -399,10 +404,12 @@ class FileToolProvider:
         *,
         tool_result_image_mode: str = "user_message",
         command_runner: CommandRunner | None = None,
+        env_resolver: Callable[[str, str | None], Mapping[str, str]] | None = None,
     ) -> None:
         self._file_system = file_system
         self._tool_result_image_mode = tool_result_image_mode
         self._command_runner = command_runner
+        self._env_resolver = env_resolver
 
     def activate_session(self, session_id: str):
         activate = getattr(self._file_system, "activate_session", None)
@@ -679,6 +686,11 @@ class FileToolProvider:
         context: ToolCallContext,
     ) -> ToolResult:
         local_name = tool_name.removeprefix(f"{self.name}:")
+        path_env = (
+            await asyncio.to_thread(self._env_resolver, context.session_id, None)
+            if self._env_resolver is not None
+            else None
+        )
 
         def _patch_path(raw: str) -> str:
             fixed = apply_path_patches(raw, model=context.model, cwd=context.cwd)
@@ -703,6 +715,7 @@ class FileToolProvider:
                     workspace_root=context.workspace_root,
                     runtime_home=context.runtime_home,
                     path_namespace=context.path_namespace,
+                    path_env=path_env,
                 )
             except Exception as exc:
                 return json_error(scrub_host_path(str(exc), context.cwd))
@@ -992,6 +1005,7 @@ class FileToolProvider:
                     context.workspace_root or context.cwd,
                     runtime_home=context.runtime_home,
                     path_namespace=context.path_namespace,
+                    path_env=path_env,
                 )
                 if error is not None:
                     return json_error(error)
@@ -1005,6 +1019,7 @@ class FileToolProvider:
                         workspace_root=context.workspace_root,
                         runtime_home=context.runtime_home,
                         path_namespace=context.path_namespace,
+                        path_env=path_env,
                     )
                 except Exception as exc:
                     return json_error(
@@ -1110,6 +1125,7 @@ class FileToolProvider:
                     context.workspace_root or context.cwd,
                     runtime_home=context.runtime_home,
                     path_namespace=context.path_namespace,
+                    path_env=path_env,
                 )
                 if error is not None:
                     return json_error(error)
@@ -1122,6 +1138,7 @@ class FileToolProvider:
                         workspace_root=context.workspace_root,
                         runtime_home=context.runtime_home,
                         path_namespace=context.path_namespace,
+                        path_env=path_env,
                     )
                 except Exception as exc:
                     return json_error(scrub_host_path(str(exc), context.cwd))
@@ -1246,6 +1263,7 @@ class FileToolProvider:
                     workspace_root=context.workspace_root,
                     runtime_home=context.runtime_home,
                     path_namespace=context.path_namespace,
+                    path_env=path_env,
                 )
             except Exception as exc:
                 return json_error(scrub_host_path(str(exc), context.cwd))
@@ -1274,6 +1292,7 @@ class FileToolProvider:
                     workspace_root=context.workspace_root,
                     runtime_home=context.runtime_home,
                     path_namespace=context.path_namespace,
+                    path_env=path_env,
                 )
             except Exception as exc:
                 return json_error(scrub_host_path(str(exc), context.cwd))

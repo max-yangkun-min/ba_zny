@@ -215,10 +215,11 @@ def _read_available_session_instruction_inputs(
 
 
 def _expand_runtime_home(path: str, runtime_home: str) -> str:
-    if path == "$HOME":
-        return runtime_home
-    if path.startswith("$HOME/"):
-        return f"{runtime_home.rstrip('/')}/{path.removeprefix('$HOME/')}"
+    for alias in ("$HOME", "${HOME}", "~"):
+        if path == alias:
+            return runtime_home
+        if path.startswith(f"{alias}/"):
+            return f"{runtime_home.rstrip('/')}/{path.removeprefix(alias + '/')}"
     return path
 
 

@@ -595,6 +595,8 @@ def test_register_project_session_rebinds_cached_runtime(
     client = _make_client(tmp_path)
     engine = get_engine()
     session_id = engine.create_session("独立会话", user_id="u1")
+    from tests._helpers.sandbox import use_bss_sandbox_for_test
+    use_bss_sandbox_for_test(engine, session_id)
     original_workspace = engine.session_manager.sandbox_workspace_for_session(
         session_id
     )

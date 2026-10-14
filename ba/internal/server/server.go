@@ -43,12 +43,15 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/host/workspace"
 	"github.com/blade-hq/blade-agent/ba/internal/metrics"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
+	bsspb "github.com/blade-hq/blade-agent/ba/internal/runner/bsspb"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
 	"github.com/blade-hq/blade-agent/ba/internal/runnerstream"
 	"github.com/blade-hq/blade-agent/ba/internal/socketiogateway"
 	"github.com/blade-hq/blade-agent/ba/internal/visits"
 	"github.com/redis/go-redis/v9"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 )
 
 type notFound struct {
@@ -912,13 +915,13 @@ func Run(args []string) error {
 		oauthConfig = oauth
 	}
 	nodeID := sandboxports.ResolveHostID()
-	dockerMetrics, dockerErr := sandboxmetrics.New(nodeID, configuration.Workspace)
+	sandboxTelemetry, telemetryErr := sandboxmetrics.NewBSS(nodeID)
 	var consoleSampler sessionconsole.Sampler
-	if dockerErr == nil {
-		consoleSampler = dockerMetrics
-		defer dockerMetrics.Close()
+	if telemetryErr == nil {
+		consoleSampler = sandboxTelemetry
+		defer sandboxTelemetry.Close()
 	} else {
-		log.Printf("session console Docker collector unavailable: %v", dockerErr)
+		log.Printf("session console BSS telemetry unavailable: %v", telemetryErr)
 	}
 	consoleService, consoleErr := sessionconsole.New(database, configuration.Workspace, nodeID, consoleSampler)
 	if consoleErr == nil {
@@ -972,7 +975,7 @@ func Run(args []string) error {
 	hostGateway := newPluginHostGateway(pluginStore, pluginConfigStore)
 	pluginStore.Hosted = hostGateway.admission
 	pluginConfigHTTP.host = hostGateway
-	pluginDispatcher := sessionmcp.NewDispatcher(pluginStore, appToolConnector(appTools, hostGateway.connector(pluginConnector(serviceKey))))
+	pluginDispatcher := sessionmcp.NewDispatcher(pluginStore, appToolConnector(appTools, hostGateway.connector(pluginConnector(serviceKey, database, driver == sessions.PostgreSQL))))
 	defer pluginDispatcher.Close()
 	pluginHTTP := &pluginDispatchHandler{DB: database, Postgres: driver == sessions.PostgreSQL, Dispatcher: pluginDispatcher, Store: pluginStore, Identity: consoleAuth, Notify: hostGateway.notify}
 	pluginInternal := &pluginDispatchHandler{DB: database, Postgres: driver == sessions.PostgreSQL, Dispatcher: pluginDispatcher, Store: pluginStore, Notify: hostGateway.notify}
@@ -1080,7 +1083,21 @@ func Run(args []string) error {
 	// classifier.  The stage-1 cut-over has no daemon RPC adapter yet, so a
 	// daemon/native runtime is classified explicitly and the handler returns a
 	// bounded 501; it must never be interpreted as a local filesystem path.
-	workspaceOptions.DaemonSession = func(ctx context.Context, id, _ string) (DaemonFileDelegate, bool, error) {
+	var bssClient bsspb.FileServiceClient
+	var bssToken string
+	target := strings.TrimSpace(os.Getenv("BLADE_SERVICE_SANDBOX_URL"))
+	bssToken = strings.TrimSpace(os.Getenv("BLADE_SANDBOX_SERVICE_TOKEN"))
+	if target == "" || bssToken == "" {
+		return fmt.Errorf("BSS file routes require BLADE_SERVICE_SANDBOX_URL and BLADE_SANDBOX_SERVICE_TOKEN")
+	}
+	connection, dialErr := grpc.NewClient(target, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if dialErr != nil {
+		return fmt.Errorf("configure BSS file client: %w", dialErr)
+	}
+	bssClient = bsspb.NewFileServiceClient(connection)
+	bssLifecycle := bsspb.NewLifecycleServiceClient(connection)
+	bssExec := bsspb.NewExecServiceClient(connection)
+	workspaceOptions.DaemonSession = func(ctx context.Context, id, ownerID string) (DaemonFileDelegate, bool, error) {
 		runtime, err := sessionReader.GetRuntime(ctx, id)
 		if err != nil {
 			return nil, false, ErrDaemonLookupUnavailable
@@ -1088,7 +1105,16 @@ func Run(args []string) error {
 		if runtime != nil && daemonBackedRuntime(runtime.RuntimeType) {
 			return nil, true, nil
 		}
-		return nil, false, nil
+		if bssClient != nil {
+			sandboxUserID, identityErr := resolveBSSSandboxUserID(ctx, database, driver == sessions.PostgreSQL, ownerID)
+			if identityErr != nil {
+				return nil, true, identityErr
+			}
+			viewerID, _ := auth.UserIDFromContext(ctx)
+			delegate, delegateErr := newBSSWorkspaceFiles(ctx, sessionReader, bssClient, bssLifecycle, bssExec, bssToken, id, ownerID, sandboxUserID, viewerID)
+			return delegate, true, delegateErr
+		}
+		return nil, true, fmt.Errorf("BSS file delegate is unavailable")
 	}
 	workspaceRead := NewWorkspaceFileHandlers(workspaceOptions)
 	workspaceWrite := NewWorkspaceWriteHandlers(workspaceOptions)

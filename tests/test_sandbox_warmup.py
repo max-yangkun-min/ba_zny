@@ -48,13 +48,37 @@ class _WarmupEngine(EngineRuntimeMixin):
         self._workspace = root
         self._session_manager = _SessionManager(root)
         self._sandbox_builtin_skills_root = root / ".builtin-skills"
-        self._config = SimpleNamespace(sandbox_image="test-image")
+        self._config = SimpleNamespace(
+            sandbox_image="test-image"
+        )
         self._sandbox_limits = SandboxResourceLimits()
         self._network_monitor = SimpleNamespace(current=None)
 
     def _resolve_user_home_host_path(self, session):  # noqa: ANN001
         del session
         return None
+
+    def _build_user_sandbox_provider(
+        self, user_id, *, root, user_home, port_bindings=None, image=None
+    ):
+        del self, user_id, root, user_home, port_bindings, image
+        raise AssertionError("warmup tests must inject a BSS provider fake")
+
+
+def _patch_provider(monkeypatch: pytest.MonkeyPatch, provider_type: type) -> None:
+    def build_provider(
+        self,
+        user_id,
+        *,
+        root,
+        user_home,
+        port_bindings=None,
+        image=None,
+    ):
+        del self, user_id, user_home, port_bindings, image
+        return provider_type(root)
+
+    monkeypatch.setattr(_WarmupEngine, "_build_user_sandbox_provider", build_provider)
 
 
 @pytest.mark.asyncio
@@ -81,8 +105,7 @@ async def test_user_warmup_is_singleflight_and_ready_cached(
         async def disconnect(self) -> None:
             pass
 
-    monkeypatch.setattr(runtime_module, "DockerSandboxProvider", _Provider)
-    monkeypatch.setattr(runtime_module, "build_sandbox_config", lambda *_args, **_kwargs: None)
+    _patch_provider(monkeypatch, _Provider)
     engine = _WarmupEngine(tmp_path)
     engine.remember_git_user_name("u1", "张三")
 
@@ -96,7 +119,7 @@ async def test_user_warmup_is_singleflight_and_ready_cached(
 
     await engine.warmup_user_sandbox("u1", source="connect")
     assert calls == 1
-    assert provider_kwargs["git_user_name"] == "张三"
+    assert provider_kwargs == {}
 
 
 @pytest.mark.asyncio
@@ -124,10 +147,7 @@ async def test_force_warmup_follows_inflight_normal_warmup(
         async def disconnect(self) -> None:
             pass
 
-    monkeypatch.setattr(runtime_module, "DockerSandboxProvider", _Provider)
-    monkeypatch.setattr(
-        runtime_module, "build_sandbox_config", lambda *_args, **_kwargs: None
-    )
+    _patch_provider(monkeypatch, _Provider)
     engine = _WarmupEngine(tmp_path)
 
     normal = asyncio.create_task(engine.warmup_user_sandbox("u1", source="connect"))
@@ -175,18 +195,17 @@ async def test_warmup_failure_is_not_ready_cached(
             nonlocal calls
             del sandbox_type
             calls += 1
-            raise RuntimeError("docker unavailable")
+            raise RuntimeError("BSS unavailable")
 
         async def disconnect(self) -> None:
             pass
 
-    monkeypatch.setattr(runtime_module, "DockerSandboxProvider", _Provider)
-    monkeypatch.setattr(runtime_module, "build_sandbox_config", lambda *_args, **_kwargs: None)
+    _patch_provider(monkeypatch, _Provider)
     engine = _WarmupEngine(tmp_path)
 
-    with pytest.raises(RuntimeError, match="docker unavailable"):
+    with pytest.raises(RuntimeError, match="BSS unavailable"):
         await engine.warmup_user_sandbox("u1")
-    with pytest.raises(RuntimeError, match="docker unavailable"):
+    with pytest.raises(RuntimeError, match="BSS unavailable"):
         await engine.warmup_user_sandbox("u1")
     assert calls == 2
 
@@ -221,8 +240,7 @@ async def test_warmup_force_bypasses_ready_cache(
         async def disconnect(self) -> None:
             pass
 
-    monkeypatch.setattr(runtime_module, "DockerSandboxProvider", _Provider)
-    monkeypatch.setattr(runtime_module, "build_sandbox_config", lambda *_args, **_kwargs: None)
+    _patch_provider(monkeypatch, _Provider)
     engine = _WarmupEngine(tmp_path)
 
     await engine.warmup_user_sandbox("u1", source="connect")
@@ -260,13 +278,12 @@ async def test_warmup_failed_force_invalidates_stale_ready_cache(
             del sandbox_type
             calls += 1
             if force:
-                raise RuntimeError("docker unavailable")
+                raise RuntimeError("BSS unavailable")
 
         async def disconnect(self) -> None:
             pass
 
-    monkeypatch.setattr(runtime_module, "DockerSandboxProvider", _Provider)
-    monkeypatch.setattr(runtime_module, "build_sandbox_config", lambda *_args, **_kwargs: None)
+    _patch_provider(monkeypatch, _Provider)
     engine = _WarmupEngine(tmp_path)
 
     # 先来一次成功的普通 warmup，留下一条还没到期的 ready-cache。
@@ -274,7 +291,7 @@ async def test_warmup_failed_force_invalidates_stale_ready_cache(
     assert calls == 1
 
     # 自愈触发的强制 warmup 失败——这次调用本身照旧不受旧缓存影响（真跑了）。
-    with pytest.raises(RuntimeError, match="docker unavailable"):
+    with pytest.raises(RuntimeError, match="BSS unavailable"):
         await engine.warmup_user_sandbox("u1", source="browser:self-heal", force=True)
     assert calls == 2
 
@@ -285,7 +302,7 @@ async def test_warmup_failed_force_invalidates_stale_ready_cache(
 
 
 @pytest.mark.asyncio
-async def test_warmup_limits_concurrent_docker_initialization(
+async def test_warmup_limits_concurrent_bss_sandbox_initialization(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     active = 0
@@ -311,8 +328,7 @@ async def test_warmup_limits_concurrent_docker_initialization(
         async def disconnect(self) -> None:
             pass
 
-    monkeypatch.setattr(runtime_module, "DockerSandboxProvider", _Provider)
-    monkeypatch.setattr(runtime_module, "build_sandbox_config", lambda *_args, **_kwargs: None)
+    _patch_provider(monkeypatch, _Provider)
     monkeypatch.setattr(runtime_module, "_SANDBOX_WARMUP_CONCURRENCY", 2)
     engine = _WarmupEngine(tmp_path)
 

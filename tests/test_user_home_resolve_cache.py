@@ -80,3 +80,34 @@ def test_transient_not_found_is_retried(monkeypatch, tmp_path):
 
     assert rt._resolve_user_home_uncached("u4", "http://blade-os", "") == user_home
     assert sleeps == list(rt._USER_HOME_RETRY_DELAYS)
+
+
+def test_ba_local_id_resolves_os_home_by_oauth_subject(monkeypatch, tmp_path):
+    monkeypatch.setenv("BLADE_SERVICE_OS_URL", "http://blade-os")
+    rt._user_home_fail_cache.clear()
+    subjects = []
+    engine = rt.EngineRuntimeMixin()
+    engine.set_sandbox_subject_resolver(
+        lambda local_id: subjects.append(local_id) or "oauth-sub"
+    )
+    monkeypatch.setattr(
+        rt, "_resolve_user_home_uncached",
+        lambda subject, *_: tmp_path if subject == "oauth-sub" else None,
+    )
+
+    assert engine._resolve_user_home_host_path(SimpleNamespace(user_id="ba-local")) == tmp_path
+    assert engine._sandbox_subject_for_user("ba-local") == "oauth-sub"
+    assert subjects == ["ba-local"]
+
+
+def test_bss_user_home_requires_os_and_oauth_binding(monkeypatch):
+    monkeypatch.setenv("BLADE_SERVICE_SANDBOX_URL", "localhost:9090")
+    monkeypatch.delenv("BLADE_SERVICE_OS_URL", raising=False)
+    engine = rt.EngineRuntimeMixin()
+    engine.set_sandbox_subject_resolver(lambda _: None)
+    with pytest.raises(rt.UserHomeUnavailableError, match="BLADE_SERVICE_OS_URL"):
+        engine._resolve_user_home_host_path(SimpleNamespace(user_id="ba-local"))
+
+    monkeypatch.setenv("BLADE_SERVICE_OS_URL", "http://blade-os")
+    with pytest.raises(rt.UserHomeUnavailableError, match="OAuth 绑定"):
+        engine._resolve_user_home_host_path(SimpleNamespace(user_id="ba-local"))

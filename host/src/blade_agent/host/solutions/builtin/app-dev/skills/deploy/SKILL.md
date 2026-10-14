@@ -98,7 +98,7 @@ blade app deploy sandbox-image
 ```
 
 返回 `{"image": "<镜像地址:标签>"}`——这就是当前会话沙盒本身用的镜像，里面已经装好
-Node/Python 等常见运行时。Blade OS 和沙盒本来就共享同一台宿主机的 docker socket，这个
+Node/Python 等常见运行时。沙盒镜像由 BSS 在其宿主机管理；BA 不连接 Docker daemon。这个
 镜像启动会话就必须已经缓存在本地，`FROM` 它不需要额外联网拉取，离线/内网隔离环境下
 也能正常构建——这是比 `FROM node:xx`/`FROM python:xx`(需要另外联网拉取、且离线环境
 完全不可控)更稳妥的默认选择。**`FROM` 必须精确等于这个返回值，不支持任何第二个

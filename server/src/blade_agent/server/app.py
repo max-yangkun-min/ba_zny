@@ -35,10 +35,6 @@ from blade_agent.host.memory import Mem0Client
 from blade_agent.host.session_asset_store import SessionAssetStore
 from .env_validation import validate_retired_skill_sources
 from blade_agent.host.service_endpoints import validate_service_endpoints_at_startup
-from blade_agent.host.sandbox import run_sandbox_preflight
-from blade_agent.host.sandbox._docker_reaper import has_persistent_user_container
-from blade_agent.host.sandbox.port_lifecycle_lock import user_port_lifecycle_lock
-from blade_agent.host._async_io import run_async_cancellation_safe
 from blade_agent.host.tool_host._document_reader_config import (
     describe_document_reader_config,
 )
@@ -65,7 +61,6 @@ from .deps import (
     get_engine,
     get_payload_log_store,
     get_publish_service,
-    get_sandbox_port_pool,
     get_analytics_store,
     get_scheduler,
     get_operations_analytics_scheduler,
@@ -186,7 +181,6 @@ _FRONTEND_STATIC_CACHE_CONTROL = "public, max-age=3600"
 # 内置静态资源（swagger 等）仅随版本升级变化：缓存一天，过期后靠 ETag 复验
 _BUILTIN_STATIC_CACHE_CONTROL = "public, max-age=86400"
 SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7
-SANDBOX_ORPHAN_REAP_INTERVAL_SECONDS = 300.0
 SESSION_ASSET_CLEANUP_INTERVAL_SECONDS = 3600.0
 PUBLISHED_APP_RECONCILE_INTERVAL_SECONDS = float(
     os.environ.get("PUBLISHED_APP_RECONCILE_INTERVAL_SECONDS", "300")
@@ -314,61 +308,6 @@ def _configure_server_file_logging(log_path: Path | None = None) -> Path:
 
     logger.info("server file logging enabled: %s", resolved_log_path)
     return resolved_log_path
-
-
-async def _run_sandbox_orphan_reaper(interval_seconds: float) -> None:
-    import asyncio
-
-    while True:
-        await asyncio.sleep(interval_seconds)
-        try:
-            await get_engine().reap_sandbox_orphans(
-                release_port_block=get_sandbox_port_pool().release_user_block
-            )
-            await _reconcile_sandbox_ports()
-        except Exception:
-            logger.debug("periodic orphan reap failed (non-fatal)", exc_info=True)
-
-
-async def _reconcile_sandbox_ports() -> None:
-    from blade_agent.host.worker_roles import is_daemon_worker, is_multi_worker
-
-    # Host-wide scan: one worker is enough; others would only repeat Docker calls.
-    if is_multi_worker() and not is_daemon_worker():
-        return
-    pool = get_sandbox_port_pool()
-    released = set()
-    for user_id in await asyncio.to_thread(pool.stale_user_ids):
-        async with user_port_lifecycle_lock(pool.lock_root, user_id):
-            if not await has_persistent_user_container(user_id):
-                if await run_async_cancellation_safe(
-                    asyncio.to_thread(pool.release_if_stale, user_id)
-                ):
-                    released.add(user_id)
-    if released:
-        logger.info("released orphaned sandbox port blocks: users=%d", len(released))
-
-
-async def _run_startup_sandbox_cleanup() -> None:
-    """Run Docker sandbox cleanup after the server is ready."""
-    engine = get_engine()
-    try:
-        removed = await engine.cleanup_legacy_sandbox_containers()
-        logger.info(
-            "startup background legacy sandbox cleanup finished: removed=%d", removed
-        )
-    except Exception:
-        logger.debug(
-            "legacy sandbox cleanup in background failed (non-fatal)", exc_info=True
-        )
-    try:
-        await engine.reap_sandbox_orphans(
-            release_port_block=get_sandbox_port_pool().release_user_block
-        )
-        await _reconcile_sandbox_ports()
-        logger.info("startup background sandbox orphan reap finished")
-    except Exception:
-        logger.debug("orphan reap in background failed (non-fatal)", exc_info=True)
 
 
 async def _run_startup_archive_tmp_cleanup() -> None:
@@ -779,19 +718,11 @@ def create_app(
 
         engine = get_engine()
         if os.environ.get("GITHUB_ACTIONS") == "true":
-            logger.warning(
-                "skip sandbox preflight in GitHub Actions type-generation job"
-            )
+            logger.warning("skip BSS preflight in GitHub Actions type-generation job")
         else:
-            sandbox_result = await asyncio.to_thread(
-                run_sandbox_preflight,
-                engine._config.sandbox_image,
-            )
-            logger.info(
-                "sandbox preflight passed: image=%s docker=%s",
-                sandbox_result.image,
-                sandbox_result.docker_version,
-            )
+            # BA does not inspect or pull user sandbox images. BSS owns their
+            # runtime image and reports failures when a session requests one.
+            logger.info("skip local sandbox preflight: user sandboxes are owned by BSS")
         mark_lifespan_stage("sandbox_preflight")
 
         try:
@@ -892,9 +823,6 @@ def create_app(
         flush_task = asyncio.create_task(
             run_flush_loop(api_key_store, api_key_buffer, interval_seconds=5.0)
         )
-        sandbox_reap_task = asyncio.create_task(
-            _run_sandbox_orphan_reaper(SANDBOX_ORPHAN_REAP_INTERVAL_SECONDS)
-        )
         asset_cleanup_task = asyncio.create_task(
             _run_asset_cleanup(engine.session_asset_store)
         )
@@ -904,9 +832,6 @@ def create_app(
         )
         app_dev_port_reconcile_task = asyncio.create_task(
             _run_app_dev_port_reconciler(APP_DEV_PORT_RECONCILE_INTERVAL_SECONDS)
-        )
-        startup_sandbox_cleanup_task = asyncio.create_task(
-            _run_startup_sandbox_cleanup()
         )
         startup_archive_tmp_cleanup_task = asyncio.create_task(
             _run_startup_archive_tmp_cleanup()
@@ -988,10 +913,8 @@ def create_app(
                 await get_payload_log_store().aclose()
             except Exception:
                 logger.debug("payload log store close failed", exc_info=True)
-            await _cancel_and_await(sandbox_reap_task)
             await _cancel_and_await(published_app_reconcile_task)
             await _cancel_and_await(app_dev_port_reconcile_task)
-            await _cancel_and_await(startup_sandbox_cleanup_task)
             await _cancel_and_await(startup_archive_tmp_cleanup_task)
             await _cancel_and_await(startup_workflow_snapshot_reap_task)
             await _cancel_and_await(analytics_cleanup_task)

@@ -163,12 +163,15 @@ chrome close                     关标签页
 ## 标准工作流：开发 → 打开 → 冒烟测试
 
 ```bash
-# 1. 起服务（后台）
-cd /root/workspace/myapp && (npm run dev >/tmp/dev.log 2>&1 &)
-sleep 2 && curl -sf http://localhost:3000 >/dev/null && echo up
+# 1. 在当前项目目录起服务（先用 pwd 和 package.json 核对目录）
+# 软件工厂项目通常是 /root/projects/<项目 ID>；普通会话位于 /root/智能助手工作空间/<会话 ID>。
+pwd && test -f package.json && (npm run dev >/tmp/blade-dev.log 2>&1 &)
+# 从 /tmp/blade-dev.log 读取实际端口，再用 curl 探活；不要猜固定的 3000 端口。
+# 只有日志确认实际端口为 5173 时才照用这一行，否则替换为日志里的端口。
+APP_URL=http://localhost:5173
 
 # 2. 打开给用户看（面板 1 秒内出画面）
-chrome new http://localhost:3000
+chrome new "$APP_URL"
 
 # 3. 交互测试，断言从 stdout 读（文本确认，不截图）
 chrome fill "#todo-input" "买牛奶"

@@ -59,6 +59,10 @@ type DaemonFileDelegate interface {
 	ReadFile(context.Context, string) (DaemonFile, error)
 }
 
+type DaemonArchiveDelegate interface {
+	ArchivePath(context.Context, string) (archivePath, filename string, err error)
+}
+
 // DaemonMutationDelegate is the write-side contract for a desktop-backed
 // session. The server passes user-visible paths and streams; the daemon owns
 // native path validation, authorization, and the actual filesystem/RPC work.
@@ -324,17 +328,23 @@ func (h *WorkspaceFileHandlers) downloadDir(w http.ResponseWriter, r *http.Reque
 	if rawPath == "" {
 		rawPath = "."
 	}
-	_, daemon, err := h.daemonDelegate(r.Context(), sessionID)
+	delegate, daemon, err := h.daemonDelegate(r.Context(), sessionID)
 	if err != nil {
 		writeWorkspaceError(w, err, true)
 		return
 	}
 	if daemon {
-		// The Python daemon route deliberately returns 409: the desktop
-		// workspace has no server-side archive stream yet. Do not add a
-		// tempting local-disk fallback or silently turn this into an RPC API;
-		// the later daemon migration owns that protocol.
-		writeWorkspaceError(w, ErrDaemonDownloadUnsupported, true)
+		archiver, ok := delegate.(DaemonArchiveDelegate)
+		if !ok {
+			writeWorkspaceError(w, ErrDaemonDownloadUnsupported, true)
+			return
+		}
+		archivePath, filename, archiveErr := archiver.ArchivePath(r.Context(), rawPath)
+		if archiveErr != nil {
+			writeWorkspaceError(w, archiveErr, true)
+			return
+		}
+		serveWorkspaceArchive(w, r, archivePath, filename)
 		return
 	}
 	archivePath, filename, err := h.Resolver.ArchiveForUser(r.Context(), authenticatedUserID(r.Context()), sessionID, rawPath)
@@ -342,6 +352,10 @@ func (h *WorkspaceFileHandlers) downloadDir(w http.ResponseWriter, r *http.Reque
 		writeWorkspaceError(w, err, true)
 		return
 	}
+	serveWorkspaceArchive(w, r, archivePath, filename)
+}
+
+func serveWorkspaceArchive(w http.ResponseWriter, r *http.Request, archivePath, filename string) {
 	defer os.Remove(archivePath)
 	f, err := os.Open(archivePath)
 	if err != nil {

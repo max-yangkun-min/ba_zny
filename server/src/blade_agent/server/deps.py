@@ -611,6 +611,7 @@ def init_deps(
     engine.set_user_profile_subject_resolver(
         _make_user_profile_subject_resolver(engine, agent_board_store)
     )
+    engine.set_sandbox_subject_resolver(user_db.get_casdoor_subject_for_user)
     engine.session_manager.set_project_workspace_resolver(
         lambda session_id: (
             project.workspace_path

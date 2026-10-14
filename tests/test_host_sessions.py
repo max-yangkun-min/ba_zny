@@ -337,16 +337,27 @@ def test_delete_session_keeps_all_registered_persistent_workspaces(
     ) == "remaining"
 
 
-def test_persistent_sandbox_provider_mounts_local_user_home(tmp_path: Path) -> None:
+def test_user_session_sandbox_provider_is_bss_owned(tmp_path: Path, monkeypatch) -> None:
+    from blade_agent.host.sandbox.sandbox_service_provider import SandboxServiceProvider
+
     engine = _make_engine(tmp_path)
     session_id = engine.create_session("intent", user_id="-1")
-
-    provider = engine._create_sandbox_provider(session_id=session_id)
-
-    assert (
-        getattr(provider, "_user_home_host_path")
-        == tmp_path / "workspace" / "users" / "-1"
+    workspace = engine.session_manager.sandbox_workspace_for_session(session_id)
+    provider = SandboxServiceProvider(
+        object(), user_id="-1", session_id=session_id,
+        workspace_root=workspace,
+        workspace_path=engine.session_manager.workspace_display_path(session_id),
+        session_skill_root=engine.session_manager.sandbox_skill_root(session_id),
     )
+    monkeypatch.setattr(
+        engine, "_build_sandbox_service_provider", lambda *_args, **_kwargs: provider
+    )
+
+    selected = engine._create_sandbox_provider(session_id=session_id)
+
+    assert selected is provider
+    assert not hasattr(provider, "_user_home_host_path")
+    assert provider.CONTAINER_SESSION_DIR == engine.session_manager.workspace_display_path(session_id)
     assert engine.session_manager.sandbox_workspace_for_session(session_id) == (
         tmp_path / "workspace" / "users" / "-1" / "智能助手工作空间" / session_id
     )
@@ -379,6 +390,31 @@ def test_configured_blade_os_does_not_create_local_user_home(
         engine.create_session("intent", user_id="oauth-sub-uuid")
 
     assert not (tmp_path / "workspace" / "users" / "oauth-sub-uuid").exists()
+
+
+def test_different_ba_id_and_oauth_sub_share_os_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("BLADE_SERVICE_OS_URL", "http://blade-os")
+    os_home = tmp_path / "os-users" / "42"
+    os_home.mkdir(parents=True)
+    seen = []
+    monkeypatch.setattr(
+        engine_runtime_module,
+        "_resolve_user_home_uncached",
+        lambda sub, *_: seen.append(sub) or os_home,
+    )
+    engine = _make_engine(tmp_path)
+    engine.set_sandbox_subject_resolver(lambda local_id: "oauth-sub")
+
+    session_id = engine.create_session("intent", user_id="ba-local")
+    workspace = engine.session_manager.sandbox_workspace_for_session(session_id)
+
+    assert seen == ["oauth-sub"]
+    assert engine.session_manager.user_home_for_user("ba-local") == os_home
+    assert workspace.is_relative_to(os_home)
+    assert engine.session_manager.workspace_display_path(session_id).startswith("/root/")
+    assert not (tmp_path / "workspace" / "users" / "ba-local").exists()
 
 
 def test_home_resolution_failure_releases_staged_solution(

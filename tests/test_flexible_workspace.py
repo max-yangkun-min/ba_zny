@@ -2253,6 +2253,7 @@ def test_daemon_workspace_is_not_checked_on_server_filesystem(tmp_path: Path) ->
         get=lambda _daemon_id: SimpleNamespace(user_home="/Users/alice")
     )
     engine._session_manager = SimpleNamespace(
+        index=SimpleNamespace(get=lambda _session_id: None),
         sandbox_workspace_for_session=lambda _session_id: tmp_path / "remote-only",
         workspace_display_path=lambda _session_id: "/Users/alice/project",
     )

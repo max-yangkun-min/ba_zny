@@ -1,0 +1,61 @@
+syntax = "proto3";
+package blade.sandbox.v1;
+option go_package = "github.com/blade-hq/blade-agent/ba/internal/runner/bsspb;bsspb";
+
+service LifecycleService {
+  rpc EnsureRunning(EnsureRunningRequest) returns (EnsureRunningResponse);
+  rpc EnsureTemporary(EnsureTemporaryRequest) returns (EnsureRunningResponse);
+  rpc RemoveTemporary(RemoveTemporaryRequest) returns (RemoveTemporaryResponse);
+}
+service ExecService {
+  rpc Start(StartRequest) returns (StartResponse);
+  rpc Signal(SignalRequest) returns (SignalResponse);
+  rpc Attach(AttachRequest) returns (stream ExecOutputChunk);
+  rpc RunCommand(RunCommandRequest) returns (RunCommandResponse);
+}
+service FileService {
+  rpc Stat(StatRequest) returns (StatResponse);
+  rpc ReadFile(ReadFileRequest) returns (stream ReadFileChunk);
+  rpc ReadWorkspaceFile(ReadFileRequest) returns (stream ReadFileChunk);
+  rpc WriteFile(stream WriteFileChunk) returns (WriteFileResponse);
+  rpc WriteWorkspaceFile(stream WriteFileChunk) returns (WriteFileResponse);
+  rpc List(ListRequest) returns (ListResponse);
+  rpc Mkdir(MkdirRequest) returns (MkdirResponse);
+  rpc Remove(RemoveRequest) returns (RemoveResponse);
+  rpc Move(MoveRequest) returns (MoveResponse);
+  rpc Copy(CopyRequest) returns (CopyResponse);
+  rpc Archive(ArchiveRequest) returns (stream ArchiveChunk);
+}
+message EnsureRunningRequest { string user_id = 1; string image_tag = 2; string sandbox_type = 5; }
+message EnsureRunningResponse { string container_id = 1; string host_id = 2; string status = 3; int32 browserd_host_port = 4; int32 daemon_host_port = 5; }
+message EnsureTemporaryRequest { string user_id = 1; string task_id = 2; string image_tag = 3; }
+message RemoveTemporaryRequest { string user_id = 1; string task_id = 2; }
+message RemoveTemporaryResponse { bool removed = 1; }
+message StartRequest { string container_id = 1; repeated string cmd = 2; bool terminal = 3; map<string,string> env = 4; }
+message StartResponse { string exec_id = 1; }
+message SignalRequest { string exec_id = 1; string signal = 2; }
+message SignalResponse {}
+message AttachRequest { string exec_id = 1; }
+message ExecOutputChunk { bytes stdout = 1; bytes stderr = 2; bool closed = 3; int32 exit_code = 4; }
+message RunCommandRequest { string container_id = 1; string command = 2; string cwd = 3; double timeout_sec = 4; map<string,string> env = 5; }
+message RunCommandResponse { bool daemon_available = 1; string output = 2; int32 exit_code = 3; bool timed_out = 4; }
+message StatRequest { string container_id = 1; string path = 2; }
+message StatResponse { bool exists = 1; int64 size_bytes = 2; int64 mtime_unix = 3; bool is_dir = 4; }
+message ReadFileRequest { string container_id = 1; string path = 2; string workspace_root = 3; }
+message ReadFileChunk { bytes data = 1; }
+message WriteFileChunk { string container_id = 1; string path = 2; bytes data = 3; string workspace_root = 4; }
+message WriteFileResponse { int64 bytes_written = 1; }
+message ListRequest { string container_id = 1; string path = 2; }
+message FileEntry { string name = 1; bool is_dir = 2; int64 size_bytes = 3; }
+message ListResponse { repeated FileEntry entries = 1; }
+
+message MkdirRequest { string container_id = 1; string path = 2; }
+message MkdirResponse {}
+message RemoveRequest { string container_id = 1; string path = 2; }
+message RemoveResponse {}
+message MoveRequest { string container_id = 1; string source_path = 2; string target_path = 3; }
+message MoveResponse {}
+message CopyRequest { string container_id = 1; string source_path = 2; string target_path = 3; }
+message CopyResponse {}
+message ArchiveRequest { string container_id = 1; string path = 2; }
+message ArchiveChunk { bytes data = 1; }

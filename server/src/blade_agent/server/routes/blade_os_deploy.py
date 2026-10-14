@@ -154,7 +154,7 @@ async def allocate_deploy_port(
     """在 [start, end] 里挑一个当前真的能 bind 的宿主端口,给 deploy skill 生成
     docker-compose.yaml 之前用——不用再靠 agent 自己瞎猜端口号、撞了再改。
 
-    这里跟老版 ``blade deploy`` CLI(``DeployManager``)复用同一份探测逻辑
+    这里跟旧版 ``blade deploy`` CLI 共用同一份探测逻辑
     ``_is_port_available``:真做 socket bind 测试,不是查数据库/内存记录。server
     进程(box-ba)本身是 host 网络模式,直接坐在宿主机网络栈上——跟 blade-os 实际
     发布容器端口时用的是同一台机器,这里测出来的结果才是准的(blade-os、
@@ -181,9 +181,7 @@ async def get_sandbox_image(
     """当前配置的沙盒镜像标签——deploy skill 生成 Dockerfile 时直接 ``FROM`` 这个,
     不用另外拉 node:xx/python:xx 这类通用运行时镜像。
 
-    这个镜像本来就是跑会话沙盒用的,启动会话就得先有它——跟 blade-os 共享同一台
-    宿主机的 docker socket(生产部署模板如此),在这台机器上必然已经缓存,离线/内网
-    隔离环境下 build 这一步不需要额外联网。里面已经装好 Node/Python 等常见运行时。
+    返回配置的沙盒镜像标签。容器镜像由 BSS 管理，BA 不连接 Docker daemon。
 
     路由必须写在 ``/{session_id}`` 之前——不然 "sandbox-image" 会被当成
     session_id 吃掉。

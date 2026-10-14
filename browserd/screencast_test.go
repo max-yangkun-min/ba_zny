@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -75,7 +76,11 @@ func newFakeCDPPage(t *testing.T, pageID string) *fakeCDPPage {
 				page.methods <- request.Method
 			}
 			if request.ID != 0 {
-				_ = c.WriteJSON(map[string]any{"id": request.ID, "result": map[string]any{}})
+				result := map[string]any{}
+				if request.Method == "Page.captureScreenshot" {
+					result["data"] = base64.StdEncoding.EncodeToString([]byte{0xff, 0xd8, 0xff, 0xd9})
+				}
+				_ = c.WriteJSON(map[string]any{"id": request.ID, "result": result})
 			}
 		}
 	})
@@ -399,6 +404,48 @@ func TestStreamClosesWhenFirstFrameTimesOut(t *testing.T) {
 				t.Fatalf("首帧超时错误不正确: %v", msg)
 			}
 		}
+	}
+}
+
+func TestStreamSendsScreenshotFallbackForStaticPage(t *testing.T) {
+	oldBase, oldOwnersFile := CDPBase, ownersFile
+	defer func() {
+		CDPBase, ownersFile = oldBase, oldOwnersFile
+	}()
+	ownersFile = filepath.Join(t.TempDir(), "owners.json")
+	isolateTabOwnersForTest(t)
+
+	_ = newFakeCDPPage(t, "T1")
+	tabOwners.claim("T1", "S1")
+	stream := httptest.NewServer(http.HandlerFunc(StreamHandler))
+	defer stream.Close()
+
+	front, _, err := websocket.DefaultDialer.Dial(
+		"ws"+strings.TrimPrefix(stream.URL, "http")+"/stream?session=S1&target=T1", nil)
+	if err != nil {
+		t.Fatalf("连接 /stream 失败: %v", err)
+	}
+	defer front.Close()
+
+	_ = front.SetReadDeadline(time.Now().Add(2 * time.Second))
+	for {
+		kind, data, err := front.ReadMessage()
+		if err != nil {
+			t.Fatalf("静止页面没有收到截图兜底帧: %v", err)
+		}
+		if kind != websocket.BinaryMessage {
+			continue
+		}
+		if len(data) < 10 {
+			t.Fatalf("截图兜底帧过短: %d", len(data))
+		}
+		if w, h := int(data[0])|int(data[1])<<8, int(data[2])|int(data[3])<<8; w != 1280 || h != 800 {
+			t.Fatalf("截图兜底帧尺寸错误: %dx%d", w, h)
+		}
+		if got := data[6:]; string(got) != string([]byte{0xff, 0xd8, 0xff, 0xd9}) {
+			t.Fatalf("截图兜底帧图像数据错误: %v", got)
+		}
+		return
 	}
 }
 

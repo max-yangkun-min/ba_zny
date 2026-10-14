@@ -12,7 +12,6 @@ from .protocol import (
     SandboxProvider,
     StreamingProvider,
 )
-from .preflight import SandboxPreflightError, SandboxPreflightResult, run_sandbox_preflight
 from .sandbox import Sandbox
 
 if TYPE_CHECKING:
@@ -39,10 +38,7 @@ __all__ = [
     "SandboxExecChunk",
     "SandboxResourceLimits",
     "SandboxProvider",
-    "SandboxPreflightError",
-    "SandboxPreflightResult",
     "StreamingProvider",
-    "run_sandbox_preflight",
 ]
 
 

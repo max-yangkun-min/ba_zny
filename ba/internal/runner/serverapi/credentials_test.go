@@ -23,7 +23,7 @@ func TestRunCredentialReachesChildContextAndPlatformWithoutPersisting(t *testing
 		seen[r.URL.Path]++
 		if r.URL.Path == "/internal/runner/prepare" {
 			// Even an accidental echoed query field cannot enter run_start.Raw.
-			_ = json.NewEncoder(w).Encode(map[string]any{"spec": map[string]any{"session_id": "s1", "user_id": "alice", "registry_token": token, "runtime_env": map[string]string{"secret": "env-secret"}, "sandbox_spec": map[string]any{"environment": map[string]string{"PLUGIN_TOKEN": "sandbox-secret"}}}, "credential": map[string]any{"llm_api_key": "model-secret", "blade_api_token": token}, "env": map[string]string{"RUNTIME_SECRET": "env-secret"}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"spec": map[string]any{"session_id": "s1", "user_id": "alice", "registry_token": token, "runtime_env": map[string]string{"secret": "env-secret"}, "sandbox_service_spec": map[string]any{"user_id": "alice", "sandbox_type": "default"}}, "credential": map[string]any{"llm_api_key": "model-secret", "blade_api_token": token}, "env": map[string]string{"RUNTIME_SECRET": "env-secret"}})
 		} else if strings.HasSuffix(r.URL.Path, "/platform-tool") {
 			http.Error(w, "credential failed: "+token, http.StatusBadGateway)
 		} else {
@@ -45,8 +45,8 @@ func TestRunCredentialReachesChildContextAndPlatformWithoutPersisting(t *testing
 	if prepared.Credential.LLMAPIKey != "model-secret" || prepared.Credential.BladeAPIToken != token || prepared.Env["RUNTIME_SECRET"] != "env-secret" {
 		t.Fatal("prepare lost memory-only secrets")
 	}
-	if spec.SandboxSpec == nil || spec.SandboxSpec.Environment["PLUGIN_TOKEN"] != "sandbox-secret" {
-		t.Fatal("cold execution lost its private configuration")
+	if spec.SandboxServiceSpec == nil || spec.SandboxServiceSpec.UserID != "alice" {
+		t.Fatal("cold execution lost its BSS sandbox binding")
 	}
 	if _, err = client.GetChildSpec(ctx, lookup, "agent:one", "prompt", "skill"); err != nil {
 		t.Fatal(err)

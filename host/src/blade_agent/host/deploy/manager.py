@@ -183,15 +183,7 @@ class DeployManager:
 
     def _get_client(self) -> Any:
         if self._client is None:
-            try:
-                import docker
-                import docker.errors
-            except ImportError as exc:
-                raise DeployError("需要 docker 包才能发布应用。") from exc
-            try:
-                self._client = docker.from_env()
-            except docker.errors.DockerException as exc:
-                raise DeployError(f"无法连接 Docker daemon: {exc}") from exc
+            raise DeployError("BA 不再连接 Docker；应用容器由 Blade OS 管理。")
         return self._client
 
     async def deploy(

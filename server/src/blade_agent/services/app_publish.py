@@ -26,7 +26,7 @@ from dockerfile_parse import DockerfileParser
 
 from blade_agent.host import app_domain
 from blade_agent.host.agent_board import AgentBoardProject, AgentBoardStore
-from blade_agent.host.deploy import DeployManager, DeployRecord
+from blade_agent.host.deploy import DeployRecord
 from blade_agent.host.deploy.manager import DeployStatus
 from blade_agent.host.llm.config import EngineConfig
 from blade_agent.host.service_endpoints import public_service_url
@@ -1604,7 +1604,7 @@ class PublishService:
         self,
         *,
         engine: Any,
-        deploy_manager: DeployManager,
+        deploy_manager: Any | None = None,
         blade_os_client: BladeOsClient | None = None,
         agent_board_store: AgentBoardStore | None = None,
         public_host: str = "{HOST}",
@@ -1664,16 +1664,7 @@ class PublishService:
         username: str | None = None,
         app_name: str | None = None,
     ) -> dict[str, bool | str]:
-        async with self._sync_lock:
-            record = await self._require_owned_deploy(session_id, user_id, app_name=app_name)
-            os_app_id = record.os_app_id
-            await self._deploy_manager.undeploy(session_id, app_name=app_name)
-            self._invalidate_deploy_cache()
-            os_registered = False
-            if os_app_id and self._blade_os_client.is_configured():
-                delete_result = await self._blade_os_client.delete(os_app_id, username=username)
-                os_registered = not delete_result.ok
-            return {"ok": True, "os_app_id": os_app_id or "", "os_registered": os_registered}
+        raise PublishError("BA 不再管理应用容器，请在 Blade OS 的应用管理中下线")
 
     # ------------------------------------------------------------------
     # 软件工厂 → blade-os 的 compose 部署(deploy skill 打包上传这条新路径)。
@@ -2732,7 +2723,7 @@ class PublishService:
             now = time.monotonic()
             if now < expires:
                 return list(cached)
-            records = await self._deploy_manager.list_deploys()
+            records: list[DeployRecord] = []
             self._deploy_cache = (records, now + self._deploy_cache_ttl)
             return list(records)
 
@@ -2746,75 +2737,11 @@ class PublishService:
     async def get_logs(
         self, *, session_id: str, user_id: str, app_name: str | None = None, tail: int = 100,
     ) -> dict[str, Any]:
-        await self._require_owned_deploy(session_id, user_id, app_name=app_name)
-        tail = max(1, min(tail, 10000))
-        logs = await self._deploy_manager.get_logs(session_id, app_name=app_name, tail=tail)
-        if logs is None:
-            raise PublishError("应用尚未发布")
-        return {
-            "session_id": logs.session_id,
-            "name": logs.name,
-            "status": logs.status,
-            "tail": logs.tail,
-            "lines": logs.lines,
-        }
+        raise PublishError("应用日志由 Blade OS 管理，请在 Blade OS 的应用管理中查看")
 
     async def reconcile(self) -> None:
-        if not self._blade_os_client.is_configured():
-            return
-        async with self._sync_lock:
-            alive = await self._deploy_manager.list_all_os_app_ids()
-            registered = {
-                app_id
-                for app_id in await self._blade_os_client.list_blade_app_ids()
-                if app_id.startswith("blade-app-")
-            }
-
-            # 重试注册：已部署但未在 blade-os 注册的应用
-            unregistered = alive - registered
-            if unregistered:
-                all_records = await self._deploy_manager.list_deploys()
-                for record in all_records:
-                    if record.os_app_id not in unregistered:
-                        continue
-                    # 必须带 username:blade-os 据此把 app 归到属主名下。缺了它,
-                    # service-token 安装会落成 owner 为空的全局 app,泄漏到**所有**
-                    # 用户桌面。旧容器无 username label 时跳过补登记(等重新发布补齐),
-                    # 绝不无归属地安装。
-                    if not record.username:
-                        logger.warning(
-                            "reconcile: skip app %s without owner username; redeploy to register",
-                            record.os_app_id,
-                        )
-                        continue
-                    result = await self._blade_os_client.install(
-                        os_app_id=record.os_app_id,
-                        title=record.name,
-                        icon=record.icon,
-                        external_url=self._url(record.host_port),
-                        open_in=record.open_in,
-                        username=record.username,
-                    )
-                    if result.ok:
-                        registered.add(record.os_app_id)
-                        logger.info(
-                            "reconcile: registered app %s to Blade OS",
-                            record.os_app_id,
-                        )
-
-            # 清理孤儿：在 blade-os 注册但容器已不存在的应用
-            now = time.time()
-            orphan_ids = registered - alive
-            for app_id in list(self._orphan_first_seen):
-                if app_id not in orphan_ids:
-                    self._orphan_first_seen.pop(app_id, None)
-            for app_id in orphan_ids:
-                first_seen = self._orphan_first_seen.setdefault(app_id, now)
-                if now - first_seen < self._reconcile_grace_seconds:
-                    continue
-                result = await self._blade_os_client.delete(app_id)
-                if result.ok:
-                    self._orphan_first_seen.pop(app_id, None)
+        # BA no longer inspects Docker containers. Blade OS owns app deployment reconciliation.
+        return
 
     def trigger_reconcile(self) -> None:
         if not self._blade_os_client.is_configured():
@@ -2905,12 +2832,7 @@ class PublishService:
     async def _require_owned_deploy(
         self, session_id: str, user_id: str, *, app_name: str | None = None,
     ) -> DeployRecord:
-        record = await self._deploy_manager.get_deploy(session_id, app_name=app_name)
-        if record is None:
-            raise PublishError("应用尚未发布")
-        if record.user_id != user_id:
-            raise PublishError("无权管理该应用")
-        return record
+        raise PublishError("BA 不再管理应用容器，请在 Blade OS 的应用管理中操作")
 
     def _url(self, host_port: int) -> str:
         return f"http://{self._public_host}:{host_port}"

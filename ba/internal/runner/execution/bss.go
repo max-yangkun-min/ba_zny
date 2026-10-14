@@ -1,0 +1,492 @@
+package execution
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/blade-hq/blade-agent/ba/internal/runner/bsspb"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
+	"github.com/blade-hq/blade-agent/daemonrpc"
+	"golang.org/x/text/encoding/unicode"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
+)
+
+// sandboxServiceEnvironment executes directly against BSS. The connection is
+// shared by all sessions in this runner process; each RPC remains scoped to the
+// user sandbox id and carries the service token as gRPC metadata.
+type sandboxServiceEnvironment struct {
+	spec        serverapi.SandboxServiceSpec
+	containerID string
+	temporary   bool
+	mu          sync.Mutex
+	closed      bool
+}
+
+var bssConnection struct {
+	sync.Mutex
+	target string
+	token  string
+	conn   *grpc.ClientConn
+}
+
+func newSandboxServiceEnvironment(spec serverapi.SandboxServiceSpec) *sandboxServiceEnvironment {
+	return &sandboxServiceEnvironment{spec: spec}
+}
+
+func (s *sandboxServiceEnvironment) connection() (*grpc.ClientConn, string, error) {
+	target := strings.TrimSpace(os.Getenv("BLADE_SERVICE_SANDBOX_URL"))
+	token := strings.TrimSpace(os.Getenv("BLADE_SANDBOX_SERVICE_TOKEN"))
+	if target == "" || token == "" {
+		return nil, "", errors.New("sandbox service runner connection is not configured")
+	}
+	bssConnection.Lock()
+	defer bssConnection.Unlock()
+	if bssConnection.conn != nil && (bssConnection.target != target || bssConnection.token != token) {
+		_ = bssConnection.conn.Close()
+		bssConnection.conn = nil
+	}
+	if bssConnection.conn == nil {
+		conn, err := grpc.NewClient(target, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		if err != nil {
+			return nil, "", fmt.Errorf("connect sandbox service: %w", err)
+		}
+		bssConnection.target, bssConnection.token, bssConnection.conn = target, token, conn
+	}
+	return bssConnection.conn, token, nil
+}
+
+func (s *sandboxServiceEnvironment) rpcContext(ctx context.Context, token string) context.Context {
+	return metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+token)
+}
+
+func (s *sandboxServiceEnvironment) EnsureRunning(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return ErrDisconnected
+	}
+	if s.containerID != "" {
+		return nil
+	}
+	conn, token, err := s.connection()
+	if err != nil {
+		return err
+	}
+	callCtx, cancel := context.WithTimeout(s.rpcContext(ctx, token), 60*time.Second)
+	defer cancel()
+	lifecycle := bsspb.NewLifecycleServiceClient(conn)
+	var resp *bsspb.EnsureRunningResponse
+	if s.spec.TemporaryTaskID != "" {
+		resp, err = lifecycle.EnsureTemporary(callCtx, &bsspb.EnsureTemporaryRequest{
+			UserId: s.spec.UserID, TaskId: s.spec.TemporaryTaskID, ImageTag: s.spec.ImageTag,
+		})
+		s.temporary = err == nil
+	} else {
+		resp, err = lifecycle.EnsureRunning(callCtx, &bsspb.EnsureRunningRequest{
+			UserId: s.spec.UserID, ImageTag: s.spec.ImageTag, SandboxType: s.spec.SandboxType,
+		})
+	}
+	if err != nil {
+		return fmt.Errorf("prepare BSS sandbox: %w", err)
+	}
+	if resp.GetContainerId() == "" {
+		return errors.New("sandbox service returned an empty container id")
+	}
+	s.containerID = resp.GetContainerId()
+	return nil
+}
+
+func (s *sandboxServiceEnvironment) id(ctx context.Context) (string, *grpc.ClientConn, string, error) {
+	if err := s.EnsureRunning(ctx); err != nil {
+		return "", nil, "", err
+	}
+	conn, token, err := s.connection()
+	if err != nil {
+		return "", nil, "", err
+	}
+	s.mu.Lock()
+	id := s.containerID
+	s.mu.Unlock()
+	return id, conn, token, nil
+}
+
+func (s *sandboxServiceEnvironment) Close() error {
+	s.mu.Lock()
+	s.closed = true
+	temporary := s.temporary
+	s.mu.Unlock()
+	if temporary && s.spec.TemporaryTaskID != "" {
+		conn, token, err := s.connection()
+		if err != nil {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(s.rpcContext(context.Background(), token), 60*time.Second)
+		defer cancel()
+		_, err = bsspb.NewLifecycleServiceClient(conn).RemoveTemporary(ctx, &bsspb.RemoveTemporaryRequest{
+			UserId: s.spec.UserID, TaskId: s.spec.TemporaryTaskID,
+		})
+		if err != nil {
+			return fmt.Errorf("remove temporary BSS sandbox: %w", err)
+		}
+	}
+	return nil
+}
+
+func (s *sandboxServiceEnvironment) Execute(ctx context.Context, cmd Command, output func([]byte)) (CommandResult, error) {
+	containerID, conn, token, err := s.id(ctx)
+	if err != nil {
+		return CommandResult{}, err
+	}
+	cwd := cmd.CWD
+	if cwd == "" {
+		cwd = "/root"
+	}
+	command := "mkdir -p " + shellQuote(cwd) + " && cd " + shellQuote(cwd) + " && " + cmd.Text
+	callCtx := s.rpcContext(ctx, token)
+	if cmd.Timeout > 0 {
+		var cancel context.CancelFunc
+		callCtx, cancel = context.WithTimeout(callCtx, cmd.Timeout+time.Second)
+		defer cancel()
+	}
+	resp, err := bsspb.NewExecServiceClient(conn).RunCommand(callCtx, &bsspb.RunCommandRequest{
+		ContainerId: containerID, Command: command, Cwd: "/root", TimeoutSec: cmd.Timeout.Seconds(), Env: cmd.Env,
+	})
+	if err != nil {
+		// RunCommand may have started a side-effecting command before its reply
+		// was lost. Do not let the model retry it as if execution never happened.
+		return CommandResult{}, errors.Join(ErrResultUnknown, err)
+	}
+	if resp.GetDaemonAvailable() {
+		if output != nil && resp.GetOutput() != "" {
+			output([]byte(resp.GetOutput()))
+		}
+		exit := int(resp.GetExitCode())
+		return CommandResult{ExitCode: &exit, Output: resp.GetOutput(), TimedOut: resp.GetTimedOut()}, nil
+	}
+	return s.executeStreaming(ctx, conn, token, containerID, cwd, cmd, output)
+}
+
+func (s *sandboxServiceEnvironment) executeStreaming(ctx context.Context, conn *grpc.ClientConn, token, containerID, cwd string, cmd Command, output func([]byte)) (CommandResult, error) {
+	script, err := shellCommand(cwd, cmd.Text, cmd.Env)
+	if err != nil {
+		return CommandResult{}, err
+	}
+	service := bsspb.NewExecServiceClient(conn)
+	started, err := service.Start(s.rpcContext(ctx, token), &bsspb.StartRequest{ContainerId: containerID, Cmd: []string{"/bin/sh", "-c", script}})
+	if err != nil {
+		return CommandResult{}, err
+	}
+	if started.GetExecId() == "" {
+		return CommandResult{}, errors.Join(ErrResultUnknown, errors.New("sandbox service returned an empty exec id"))
+	}
+	confirmStopped := func(cause error) error {
+		stopCtx, stopCancel := context.WithTimeout(s.rpcContext(context.Background(), token), 3*time.Second)
+		_, signalErr := service.Signal(stopCtx, &bsspb.SignalRequest{ExecId: started.GetExecId(), Signal: "SIGKILL"})
+		stopCancel()
+		if signalErr != nil {
+			return errors.Join(ErrStopUnconfirmed, cause, signalErr)
+		}
+		confirmCtx, confirmCancel := context.WithTimeout(s.rpcContext(context.Background(), token), 3*time.Second)
+		defer confirmCancel()
+		confirmation, attachErr := service.Attach(confirmCtx, &bsspb.AttachRequest{ExecId: started.GetExecId()})
+		if attachErr != nil {
+			return errors.Join(ErrStopUnconfirmed, cause, attachErr)
+		}
+		for {
+			chunk, recvErr := confirmation.Recv()
+			if recvErr != nil {
+				return errors.Join(ErrStopUnconfirmed, cause, recvErr)
+			}
+			if chunk.GetClosed() {
+				return cause
+			}
+		}
+	}
+	streamCtx := s.rpcContext(ctx, token)
+	var cancel context.CancelFunc
+	if cmd.Timeout > 0 {
+		streamCtx, cancel = context.WithTimeout(streamCtx, cmd.Timeout)
+		defer cancel()
+	}
+	stream, err := service.Attach(streamCtx, &bsspb.AttachRequest{ExecId: started.GetExecId()})
+	if err != nil {
+		return CommandResult{}, confirmStopped(err)
+	}
+	var outputText strings.Builder
+	outputCapture := commandOutput{emit: output}
+	for {
+		chunk, recvErr := stream.Recv()
+		if recvErr != nil {
+			if errors.Is(recvErr, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				stopErr := confirmStopped(recvErr)
+				if errors.Is(stopErr, ErrStopUnconfirmed) {
+					return CommandResult{}, stopErr
+				}
+				return outputCapture.finish(CommandResult{Output: outputText.String(), TimedOut: true}), nil
+			}
+			stopErr := confirmStopped(recvErr)
+			if errors.Is(stopErr, ErrStopUnconfirmed) {
+				return CommandResult{}, stopErr
+			}
+			return CommandResult{}, stopErr
+		}
+		data := append(append([]byte(nil), chunk.GetStdout()...), chunk.GetStderr()...)
+		if len(data) > 0 {
+			remaining := maxCommandOutputBytes - outputText.Len()
+			if remaining > 0 {
+				prefix := data
+				if len(prefix) > remaining {
+					prefix = prefix[:remaining]
+				}
+				outputText.Write(prefix)
+			}
+			outputCapture.write(data)
+		}
+		if chunk.GetClosed() {
+			exit := int(chunk.GetExitCode())
+			return outputCapture.finish(CommandResult{ExitCode: &exit, Output: outputText.String()}), nil
+		}
+	}
+}
+
+var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+func shellQuote(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'" }
+
+func shellCommand(cwd, command string, env map[string]string) (string, error) {
+	var b strings.Builder
+	for key, value := range env {
+		if !envName.MatchString(key) {
+			return "", fmt.Errorf("invalid environment variable name %q", key)
+		}
+		fmt.Fprintf(&b, "export %s=%s; ", key, shellQuote(value))
+	}
+	fmt.Fprintf(&b, "mkdir -p %s && cd %s && %s", shellQuote(cwd), shellQuote(cwd), command)
+	return b.String(), nil
+}
+
+func (s *sandboxServiceEnvironment) fileClient(ctx context.Context) (string, bsspb.FileServiceClient, context.Context, error) {
+	id, conn, token, err := s.id(ctx)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	return id, bsspb.NewFileServiceClient(conn), s.rpcContext(ctx, token), nil
+}
+
+func (s *sandboxServiceEnvironment) ReadFile(ctx context.Context, name string, maxBytes int) ([]byte, error) {
+	return s.readFile(ctx, name, "", maxBytes)
+}
+
+func (s *sandboxServiceEnvironment) readFile(ctx context.Context, name, workspaceRoot string, maxBytes int) ([]byte, error) {
+	id, client, callCtx, err := s.fileClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	request := &bsspb.ReadFileRequest{
+		ContainerId: id, Path: path.Clean(name), WorkspaceRoot: workspaceRoot,
+	}
+	var stream grpc.ServerStreamingClient[bsspb.ReadFileChunk]
+	if workspaceRoot != "" {
+		stream, err = client.ReadWorkspaceFile(callCtx, request)
+	} else {
+		stream, err = client.ReadFile(callCtx, request)
+	}
+	if err != nil {
+		return nil, err
+	}
+	var data []byte
+	for {
+		chunk, recvErr := stream.Recv()
+		if errors.Is(recvErr, io.EOF) {
+			break
+		}
+		if recvErr != nil {
+			return nil, recvErr
+		}
+		data = append(data, chunk.GetData()...)
+		if maxBytes > 0 && len(data) > maxBytes {
+			return nil, fmt.Errorf("file exceeds read limit: %d > %d", len(data), maxBytes)
+		}
+	}
+	return data, nil
+}
+
+func (s *sandboxServiceEnvironment) WriteFile(ctx context.Context, name string, data []byte, _ ...string) error {
+	return s.writeFile(ctx, name, "", data)
+}
+
+func (s *sandboxServiceEnvironment) writeFile(ctx context.Context, name, workspaceRoot string, data []byte, _ ...string) error {
+	id, client, callCtx, err := s.fileClient(ctx)
+	if err != nil {
+		return err
+	}
+	var stream grpc.ClientStreamingClient[bsspb.WriteFileChunk, bsspb.WriteFileResponse]
+	if workspaceRoot != "" {
+		stream, err = client.WriteWorkspaceFile(callCtx)
+	} else {
+		stream, err = client.WriteFile(callCtx)
+	}
+	if err != nil {
+		return err
+	}
+	const chunkSize = 256 << 10
+	if len(data) == 0 {
+		if err = stream.Send(&bsspb.WriteFileChunk{
+			ContainerId: id, Path: path.Clean(name), WorkspaceRoot: workspaceRoot,
+		}); err != nil {
+			return err
+		}
+	}
+	for offset := 0; offset < len(data); offset += chunkSize {
+		end := min(offset+chunkSize, len(data))
+		chunk := &bsspb.WriteFileChunk{Data: data[offset:end]}
+		if offset == 0 {
+			chunk.ContainerId, chunk.Path, chunk.WorkspaceRoot = id, path.Clean(name), workspaceRoot
+		}
+		if err = stream.Send(chunk); err != nil {
+			return err
+		}
+	}
+	_, err = stream.CloseAndRecv()
+	return err
+}
+
+func (s *sandboxServiceEnvironment) ReadFileStream(ctx context.Context, name string) (*FileStream, error) {
+	ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
+	defer cancel()
+	id, client, callCtx, err := s.fileClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	stat, err := client.Stat(callCtx, &bsspb.StatRequest{ContainerId: id, Path: path.Clean(name)})
+	if err != nil {
+		return nil, err
+	}
+	if !stat.GetExists() || stat.GetIsDir() {
+		return nil, os.ErrNotExist
+	}
+	stream, err := client.ReadFile(callCtx, &bsspb.ReadFileRequest{ContainerId: id, Path: path.Clean(name)})
+	if err != nil {
+		return nil, err
+	}
+	file, err := os.CreateTemp("", "blade-bss-file-*")
+	if err != nil {
+		return nil, err
+	}
+	cleanup := func(e error) (*FileStream, error) { _ = file.Close(); _ = os.Remove(file.Name()); return nil, e }
+	digest := sha256.New()
+	for {
+		chunk, recvErr := stream.Recv()
+		if errors.Is(recvErr, io.EOF) {
+			break
+		}
+		if recvErr != nil {
+			return cleanup(recvErr)
+		}
+		if _, err = file.Write(chunk.GetData()); err != nil {
+			return cleanup(err)
+		}
+		_, _ = digest.Write(chunk.GetData())
+	}
+	if stat.GetSizeBytes() >= 0 {
+		info, statErr := file.Stat()
+		if statErr != nil {
+			return cleanup(statErr)
+		}
+		if info.Size() != stat.GetSizeBytes() {
+			return cleanup(errors.New("sandbox service file changed during read"))
+		}
+	}
+	if _, err = file.Seek(0, io.SeekStart); err != nil {
+		return cleanup(err)
+	}
+	return &FileStream{ReadCloser: &tempFileReadCloser{File: file}, Size: stat.GetSizeBytes(), SHA256: hex.EncodeToString(digest.Sum(nil))}, nil
+}
+
+type tempFileReadCloser struct{ *os.File }
+
+func (f *tempFileReadCloser) Close() error {
+	name := f.Name()
+	err := f.File.Close()
+	return errors.Join(err, os.Remove(name))
+}
+
+func (s *sandboxServiceEnvironment) ReadText(ctx context.Context, name string, offset, limit int) (TextPage, error) {
+	data, err := s.ReadFile(ctx, name, 0)
+	if err != nil {
+		return TextPage{}, err
+	}
+	return daemonrpc.ReadTextPage(unicode.UTF8.NewDecoder().Reader(bytes.NewReader(data)), offset, limit)
+}
+
+func (s *sandboxServiceEnvironment) ReadWorkspaceFile(ctx context.Context, name, root string, maxBytes int) ([]byte, error) {
+	workspacePath, err := resolveWorkspacePath(name, root)
+	if err != nil {
+		return nil, err
+	}
+	return s.readFile(ctx, workspacePath, path.Clean(root), maxBytes)
+}
+
+func (s *sandboxServiceEnvironment) WriteWorkspaceFile(ctx context.Context, name, root string, data []byte, tags ...string) error {
+	workspacePath, err := resolveWorkspacePath(name, root)
+	if err != nil {
+		return err
+	}
+	return s.writeFile(ctx, workspacePath, path.Clean(root), data, tags...)
+}
+
+func resolveWorkspacePath(name, root string) (string, error) {
+	if strings.TrimSpace(root) == "" {
+		return "", errors.New("workspace root is required")
+	}
+	cleanRoot := path.Clean(root)
+	cleanName := path.Clean(name)
+	if !path.IsAbs(cleanName) {
+		cleanName = path.Join(cleanRoot, cleanName)
+	}
+	if cleanName != cleanRoot && !strings.HasPrefix(cleanName, strings.TrimSuffix(cleanRoot, "/")+"/") {
+		return "", errors.New("path outside workspace root")
+	}
+	return cleanName, nil
+}
+
+func (s *sandboxServiceEnvironment) List(ctx context.Context, name string) ([]FileEntry, error) {
+	id, client, callCtx, err := s.fileClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.List(callCtx, &bsspb.ListRequest{ContainerId: id, Path: path.Clean(name)})
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]FileEntry, 0, len(resp.GetEntries()))
+	for _, entry := range resp.GetEntries() {
+		entries = append(entries, FileEntry{Name: entry.GetName(), IsDir: entry.GetIsDir(), Size: entry.GetSizeBytes()})
+	}
+	return entries, nil
+}
+
+func (s *sandboxServiceEnvironment) Stat(ctx context.Context, name string) (FileInfo, error) {
+	id, client, callCtx, err := s.fileClient(ctx)
+	if err != nil {
+		return FileInfo{}, err
+	}
+	resp, err := client.Stat(callCtx, &bsspb.StatRequest{ContainerId: id, Path: path.Clean(name)})
+	if err != nil {
+		return FileInfo{}, err
+	}
+	return FileInfo{Exists: resp.GetExists(), IsDir: resp.GetIsDir(), Size: resp.GetSizeBytes(), CanonicalPath: path.Clean(name)}, nil
+}

@@ -2,8 +2,6 @@ from __future__ import annotations
 
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
-from types import SimpleNamespace
-import asyncio
 import time
 
 import sqlalchemy as sa
@@ -16,7 +14,6 @@ from blade_agent.services.sandbox_port_pool import (
     SandboxPortPool,
     SandboxPortPoolExhausted,
 )
-from blade_agent.host.sandbox.port_lifecycle_lock import user_port_lifecycle_lock
 
 
 @pytest.fixture(autouse=True)
@@ -256,52 +253,7 @@ def test_block_older_than_half_grace_period_is_renewed(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_creation_and_reconcile_use_independent_user_lock_acquirers(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from blade_agent.host.db_models import SandboxPortPoolRow
-    from blade_agent.server import app as app_module
-
-    pool = _pool(tmp_path, users=1)
-    published = False
-    reserved = asyncio.Event()
-    publish = asyncio.Event()
-    monkeypatch.setattr(app_module, "get_sandbox_port_pool", lambda: pool)
-
-    async def has_container(user_id: str) -> bool:
-        assert user_id == "u1"
-        return published
-
-    monkeypatch.setattr(app_module, "has_persistent_user_container", has_container)
-
-    async def create() -> None:
-        nonlocal published
-        async with user_port_lifecycle_lock(tmp_path, "u1"):
-            await asyncio.to_thread(pool.ensure_user_block, "u1", set())
-            with pool._sessionmaker() as session:
-                session.execute(sa.update(SandboxPortPoolRow).values(allocated_at=100.0))
-                session.commit()
-            reserved.set()
-            await publish.wait()
-            published = True
-
-    creating = asyncio.create_task(create())
-    await reserved.wait()
-    reconciling = asyncio.create_task(app_module._reconcile_sandbox_ports())
-    await asyncio.sleep(0.05)
-    assert not reconciling.done()
-    publish.set()
-    await creating
-    await reconciling
-    assert len(pool.list_user_block("u1")) == DEFAULT_USER_BLOCK_SIZE
-
-    published = False
-    await app_module._reconcile_sandbox_ports()
-    assert pool.list_user_block("u1") == []
-
-
-@pytest.mark.asyncio
-async def test_reset_releases_block_only_after_success(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+async def test_reset_route_does_not_mutate_ba_port_pool(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from fastapi import HTTPException
 
     from blade_agent.server.routes import user_preferences
@@ -310,59 +262,31 @@ async def test_reset_releases_block_only_after_success(monkeypatch: pytest.Monke
     first = pool.ensure_user_block("u1", unavailable_host_ports=set())
     monkeypatch.setattr(user_preferences.deps, "get_sandbox_port_pool", lambda: pool)
 
-    class FakeEngine:
-        success = False
-
-        async def reset_user_computer(self, user_id: str, *, release_port_block):
-            if self.success:
-                release_port_block(user_id)
-            return SimpleNamespace(
-                success=self.success, error_msg="failed", removed_containers=1,
-                removed_volume=True, cleared_memo=0,
-            )
-
-    engine = FakeEngine()
     with pytest.raises(HTTPException) as exc:
-        await user_preferences.reset_my_computer("u1", engine)
-    assert exc.value.status_code == 409
+        await user_preferences.reset_my_computer("u1")
+    assert exc.value.status_code == 410
     assert pool.list_user_block("u1") == first
 
-    engine.success = True
-    await user_preferences.reset_my_computer("u1", engine)
-    assert pool.list_user_block("u1") == []
-    assert pool.ensure_user_block("u2", unavailable_host_ports=set()) == first
 
-
-def test_cold_run_spec_refreshes_a_reassigned_port_block(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from blade_agent.host import db
-    from blade_agent.host.sandbox.docker import DockerSandboxProvider
+def test_bss_run_spec_does_not_read_docker_provider_fields(tmp_path) -> None:
     from blade_agent.host.sandbox.runner_spec import runner_sandbox_spec
+    from blade_agent.host.sandbox.sandbox_service_provider import SandboxServiceProvider
 
-    pool = _pool(tmp_path)
-    old = pool.ensure_user_block("u1")
-    provider = DockerSandboxProvider(
-        root=tmp_path / "workspace" / "session" / "workspace",
-        user_id="u1", user_home_host_path=tmp_path / "home",
-        builtin_skills_source_root=tmp_path / "skills",
-        port_bindings=old,
-        port_bindings_resolver=lambda: pool.ensure_user_block("u1", renew=True),
+    provider = SandboxServiceProvider(
+        object(), user_id="ba-user-1", sandbox_user_id="oauth-sub-1",
+        image_tag="v0.0.33", sandbox_type="default", session_id="s1",
+        session_skill_root=tmp_path / ".blade" / "runtime" / "s1" / "skills",
     )
-    pool.release_user_block("u1")
-    other = pool.ensure_user_block("u2")
-    asset = tmp_path / "asset"
-    asset.write_text("fixture")
-    monkeypatch.setattr(db, "get_host_id", lambda: "test-host")
-    monkeypatch.setattr(provider, "_prepare_wrapper_script", lambda: asset)
-    monkeypatch.setattr(provider, "_prepare_bg_wrapper_script", lambda: asset)
-    monkeypatch.setattr(provider, "_resolve_blade_cli_binary", lambda: asset)
-    monkeypatch.setattr(provider, "_resolve_builtin_cli_asset", lambda _: asset)
-    monkeypatch.setattr(provider, "_get_client", lambda: pytest.fail("cold spec must not call Docker"))
 
-    spec = runner_sandbox_spec(provider)
-    current = pool.list_user_block("u1")
-    assert current and set(current).isdisjoint(other)
-    assert spec["ports"] == [{"host_port": p.host_port, "container_port": p.container_port} for p in current]
-    assert provider._port_bindings != tuple((p.host_port, p.container_port) for p in old)
+    assert runner_sandbox_spec(provider) == {
+        "sandbox_service": {
+            "user_id": "oauth-sub-1",
+            "image_tag": "v0.0.33",
+            "sandbox_type": "default",
+        },
+        "bg_wrapper_path": "/root/.blade/runtime/s1/supervisor/bg_wrapper.sh",
+    }
+    assert (tmp_path / ".blade" / "runtime" / "s1" / "supervisor" / "bg_wrapper.sh").is_file()
 
 
 def test_forced_renewal_of_existing_block_does_not_lock_whole_pool(tmp_path, monkeypatch):

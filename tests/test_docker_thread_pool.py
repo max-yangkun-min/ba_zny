@@ -103,6 +103,18 @@ _NON_DOCKER_TARGETS = {
     "shutil.rmtree": "support",
     # 后台任务控制目录的建目录 + 原子写，纯宿主文件操作。
     "bg.prepare_task_dir": "support",
+    # Push assets to BSS: local file reads and deterministic archive creation.
+    "binary_path.read_bytes": "support",
+    "asset.source.read_bytes": "support",
+    "source.read_bytes": "support",
+    "_builtin_fingerprint": "support",
+    "_build_tar": "support",
+    "self.stage_wrapper": "support",
+    "path.parent.mkdir": "support",
+    "os.open": "support",
+    # BSS background task control files are host filesystem I/O.
+    "write": "support",
+    "read": "support",
     # 在 server 里接 RuntimeSandboxLimitsStore，会同步查一次 UserDB。
     "self._current_io_policy": "support",
     # 挂载策略只读宿主标记和用户目录，不访问 Docker daemon。
