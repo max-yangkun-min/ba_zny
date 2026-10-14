@@ -8,6 +8,18 @@ import { MessageList } from "../src/chat/MessageList"
 const render = (ui: Parameters<typeof rtlRender>[0]) => rtlRender(ui, { wrapper: ChatTestProviders })
 
 describe("SDK MessageList 常规模式可见性", () => {
+  it("压缩过程和历史记录都不生成卡片或原文", () => {
+    const messages: ChatMessage[] = [{
+      role: "user", content: "internal-compaction-summary",
+      kind: "compaction", entry_id: "cmp-1", status: "streaming",
+      compaction: { compaction_id: "cmp-1" },
+    }, { role: "assistant", content: "继续处理任务", status: "completed" }]
+    const { container, rerender } = render(<MessageList messages={messages} isStreaming sessionId="s1" />)
+    expect(container.textContent).not.toMatch(/internal-compaction-summary|压缩|整理/)
+    rerender(<MessageList messages={messages.map((message) => ({ ...message, status: "completed" }))} isStreaming={false} sessionId="s1" />)
+    expect(container.textContent).not.toMatch(/internal-compaction-summary|压缩|整理/)
+    expect(screen.getByText("继续处理任务")).toBeTruthy()
+  })
   it("隐藏上下文注入但保留正常回答", () => {
     const messages: ChatMessage[] = [
       {

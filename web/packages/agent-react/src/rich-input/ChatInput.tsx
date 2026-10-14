@@ -54,6 +54,7 @@ import {
   type ChatEnvironment,
   notifyChat,
   useChatEnvironment,
+  useChatRenderMode,
   useChatSessionDetail,
 } from "../chat/runtime/environment"
 import { composerChannels, useComposerChannels } from "../chat/runtime/composer-channels"
@@ -939,6 +940,7 @@ export function ChatInput({
   lite = false,
   canCreateBoardTask = false,
 }: ChatInputProps) {
+  const developer = useChatRenderMode() === "developer"
   const isBusy = isStreaming || isCompacting
   const resolvedInputLabel = inputLabel?.trim() || "输入消息"
   const initialInput = externalDraft?.value ?? initialDraft ?? ""
@@ -1674,7 +1676,7 @@ export function ChatInput({
       return
     }
     if (isCompacting) {
-      notifyChat(environment, "info", "对话正在整理中，请稍后再发送")
+      notifyChat(environment, "info", developer ? "对话正在整理中，请稍后再发送" : "正在处理，请稍后再发送")
       return
     }
     // 停止还在路上时不再受理提交：服务端的停止会先暂停队列，这时的消息只会被搁置。
@@ -2315,6 +2317,7 @@ export function ChatInput({
                     ) : null}
                     {onCommand && !lite ? (
                       <>
+                        {developer ? (
                         <button
                           type="button"
                           onClick={() => {
@@ -2331,6 +2334,7 @@ export function ChatInput({
                           )}
                           整理对话
                         </button>
+                        ) : null}
                         <button
                           type="button"
                           onClick={() => {
@@ -2405,7 +2409,7 @@ export function ChatInput({
                         level={selectedReasoningLevel}
                         levels={reasoningLevels}
                         disabled={isCompacting}
-                        disabledReason="对话整理完成后可调整"
+                        disabledReason={developer ? "对话整理完成后可调整" : "处理完成后可调整"}
                         onChange={model.setReasoningLevel}
                       />
                     ) : null}
@@ -2525,8 +2529,8 @@ export function ChatInput({
                   <button
                     type="button"
                     disabled
-                    aria-label="正在整理对话"
-                    title="正在整理对话"
+                    aria-label={developer ? "正在整理对话" : "正在处理"}
+                    title={developer ? "正在整理对话" : "正在处理"}
                     className="flex h-10 w-10 items-center justify-center rounded-full bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] opacity-50"
                   >
                     <Loader2 size={16} className="animate-spin" />

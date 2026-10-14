@@ -18,7 +18,7 @@ const interruptedToolContent = `{"error": "执行已被中止（用户选择了�
 func modelHistory(entries []sessions.Entry) []any {
 	entries = sessions.FilterModelImages(entries)
 	deprecated := deprecatedHistoryIDs(entries)
-	entries = foldPlanningEntries(entries)
+	entries = sessions.FoldPlanningEntries(entries)
 	entries = restoreArchivedResults(entries)
 	entries = sessions.FoldCompactionEntries(entries)
 	root := make([]sessions.Entry, 0, len(entries))
@@ -76,54 +76,10 @@ func entryData(entry sessions.Entry) map[string]any {
 	return data
 }
 
-func contextKind(kind string) bool {
-	switch kind {
-	case "message", "context", "planning_summary", "compaction", "ask_user_answer", "tool_result":
-		return true
-	}
-	return false
-}
-
-func foldPlanningEntries(entries []sessions.Entry) []sessions.Entry {
-	compressed := map[string]bool{}
-	for i, entry := range entries {
-		if !sessions.IsPlanningEnter(entry) || entry.ID == "" {
-			continue
-		}
-		exit, summary := false, false
-		for _, candidate := range entries[i+1:] {
-			if sessions.IsPlanningEnter(candidate) {
-				break
-			}
-			exit = exit || sessions.IsPlanningExit(candidate)
-			summary = summary || candidate.Kind == "planning_summary"
-		}
-		compressed[entry.ID] = exit && summary
-	}
-	result := make([]sessions.Entry, 0, len(entries))
-	inCompressed := false
-	for _, entry := range entries {
-		switch {
-		case sessions.IsPlanningEnter(entry):
-			if compressed[entry.ID] {
-				inCompressed = true
-			}
-		case sessions.IsPlanningExit(entry):
-			inCompressed = false
-		case entry.Kind == "tool_result_archive":
-			result = append(result, entry)
-		case inCompressed && entry.Kind == "message":
-		case contextKind(entry.Kind):
-			result = append(result, entry)
-		}
-	}
-	return result
-}
-
 func restoreArchivedResults(entries []sessions.Entry) []sessions.Entry {
 	byEntry, byCall := map[string]string{}, map[string]string{}
 	for _, entry := range entries {
-		if entry.Kind != "tool_result_archive" {
+		if entry.Kind != "tool_result_archive" && entry.Kind != "compaction" {
 			continue
 		}
 		items, _ := entryData(entry)["archived_tool_calls"].([]any)
@@ -190,17 +146,7 @@ func entriesToMessages(entries []sessions.Entry, includeNonRoot bool, deprecated
 	for _, entry := range entries {
 		var message map[string]any
 		if json.Unmarshal(entry.Message, &message) == nil && message != nil {
-			delete(message, "_display_content")
-			delete(message, "_evidence")
-			delete(message, "topic_asset_refs")
-			delete(message, "refs")
-			delete(message, "context_attachments")
-			if runtime, ok := message["_runtime_content"]; ok {
-				delete(message, "_runtime_content")
-				if runtime != nil {
-					message["content"] = runtime
-				}
-			}
+			message = sessions.RuntimeMessage(message)
 			if message["role"] == "assistant" && pycompat.Truthy(message["_error"]) && strings.TrimSpace(contentText(message["content"])) == "" {
 				continue
 			}

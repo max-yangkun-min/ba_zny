@@ -404,3 +404,54 @@ def test_role_removal_preserves_model_message_prefix() -> None:
     assert messages[:2] == ContextBuilder._entries_to_messages(entries[:2])
     assert messages[-1]["content"] == "This context has been removed"
     assert entries[0]["message"]["content"] == "OLD_ROLE_RULE"
+
+
+def test_forced_compaction_folds_message_context_but_keeps_session_context() -> None:
+    entries = [
+        {"id": "start", "kind": "message"},
+        {"id": "legacy", "kind": "context", "source": {"kind": "application-attachments"}},
+        {"id": "scoped", "kind": "context", "source": {"scope": "message"}},
+        {"id": "session", "kind": "context", "source": {"kind": "agent-instructions"}},
+        {"id": "diff", "kind": "context", "source": {"form": "diff"}},
+        {"id": "end", "kind": "message"},
+        {
+            "id": "summary",
+            "kind": "compaction",
+            "data": {
+                "trigger": "forced_retry",
+                "summary_range": {"start_entry_id": "start", "end_entry_id": "end"},
+            },
+        },
+    ]
+    folded = ContextBuilder._apply_compaction_folding(entries)
+    assert [entry["id"] for entry in folded] == ["summary", "session", "diff"]
+    assert len(entries) == 7
+
+
+def test_completed_plan_discards_internal_compaction_after_final_summary(tmp_path: Path) -> None:
+    builder = ContextBuilder(JsonlHistoryStore(tmp_path / "session", local_writes=True))
+    entries = [
+        {"id": "before", "kind": "message"},
+        {"id": "enter", "kind": "planning_enter"},
+        {"id": "draft", "kind": "message"},
+        {"id": "compact", "kind": "compaction"},
+        {"id": "exit", "kind": "planning_exit"},
+        {"id": "final", "kind": "planning_summary"},
+    ]
+    for end in (4, 5):
+        assert [entry["id"] for entry in builder._apply_planning_folding(entries[:end])] == [
+            "before", "draft", "compact"
+        ]
+    assert [entry["id"] for entry in builder._apply_planning_folding(entries)] == ["before", "final"]
+
+
+def test_summary_restores_retained_archived_result() -> None:
+    entries = [
+        {"id": "result", "kind": "message", "message": {"role": "tool", "content": "RAW_LARGE_RESULT"}},
+        {"kind": "compaction", "data": {"archived_tool_calls": [
+            {"entry_id": "result", "replacement_content": "READABLE_FILE_REF"}
+        ]}},
+    ]
+    restored = ContextBuilder._apply_tool_result_archives(entries)
+    assert restored[0]["message"]["content"] == "READABLE_FILE_REF"
+    assert entries[0]["message"]["content"] == "RAW_LARGE_RESULT"

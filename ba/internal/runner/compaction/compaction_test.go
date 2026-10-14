@@ -125,11 +125,11 @@ func TestProviderUsageBaselineCountsOnlyLaterMessages(t *testing.T) {
 	}
 	active := []sessions.Entry{items[0].entry, items[1].entry, items[2].entry}
 	want := 900 + roughTokensWithVision(items[2:], false)
-	if got := tokensWithUsageBaseline(items, active, false); got != want {
+	if got := tokensWithUsageBaseline(items, active, false, 100); got != want {
 		t.Fatalf("provider baseline=%d, want %d", got, want)
 	}
 	active = append(active, sessions.Entry{Kind: "tool_result_archive", ID: "archive"})
-	if got := tokensWithUsageBaseline(items, active, false); got != roughTokensWithVision(items, false) {
+	if got := tokensWithUsageBaseline(items, active, false, 100); got != roughTokensWithVision(items, false)+100 {
 		t.Fatalf("archive must invalidate baseline, got %d", got)
 	}
 }
@@ -362,7 +362,7 @@ func TestLargeSkillResultIsArchivedBeforeSummary(t *testing.T) {
 		}
 		parent = message.id
 	}
-	spec := serverapi.RunSpec{CompactionRatio: 0.75, Provider: serverapi.Provider{Model: "test", ContextWindow: 128000},
+	spec := serverapi.RunSpec{CompactionRatio: 0.75, Provider: serverapi.Provider{Model: "test", ContextWindow: 3000},
 		ArtifactsDir: artifacts, ArtifactsDisplay: "/root/.blade/runtime/s1/artifacts"}
 	tip, err := Run(ctx, workspace, "s1", parent, "manual", spec, serverapi.Credential{}, &summaryModel{}, w, runner.Redis{})
 	if err != nil || tip == "" {
@@ -439,7 +439,7 @@ func TestSingleTurnLargeToolUsesInlineArchive(t *testing.T) {
 		Calls []archivedCall `json:"archived_tool_calls"`
 	}
 	_ = json.Unmarshal(history.Entries[len(history.Entries)-1].Extra["data"], &data)
-	if len(data.Calls) != 1 || data.Calls[0].EntryID != "tool-1" || !strings.Contains(data.Calls[0].ReplacementContent, "已归档工具结果") {
+	if len(data.Calls) != 1 || data.Calls[0].EntryID != "tool-1" || !strings.Contains(data.Calls[0].ReplacementContent, "历史工具结果已折叠") {
 		t.Fatalf("inline archive calls=%+v", data.Calls)
 	}
 }
@@ -479,7 +479,7 @@ func TestRoughTokensCountsImageDimensionsWithoutBase64Text(t *testing.T) {
 	}
 }
 
-func TestInlineArchiveStillOverThresholdDoesNotClaimSuccess(t *testing.T) {
+func TestSingleTurnCanSummarizeWhenArchiveDoesNotFit(t *testing.T) {
 	ctx := context.Background()
 	workspace := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(workspace, "s1", ".blade", "history"), 0700); err != nil {
@@ -511,8 +511,8 @@ func TestInlineArchiveStillOverThresholdDoesNotClaimSuccess(t *testing.T) {
 	spec := serverapi.RunSpec{CompactionRatio: 0.75, Provider: serverapi.Provider{ContextWindow: 100},
 		ArtifactsDir: artifacts, ArtifactsDisplay: ".agent/artifacts"}
 	_, err = Run(ctx, workspace, "s1", parent, "auto", spec, serverapi.Credential{}, &summaryModel{}, w, runner.Redis{})
-	if err != ErrSkipped {
-		t.Fatalf("compaction should skip when archived preview exceeds threshold: %v", err)
+	if err != nil {
+		t.Fatalf("single turn must remain compactable: %v", err)
 	}
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
@@ -521,8 +521,8 @@ func TestInlineArchiveStillOverThresholdDoesNotClaimSuccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(history.Entries) != 2 {
-		t.Fatalf("unexpected durable archive entry: %+v", history.Entries)
+	if len(history.Entries) != 3 || history.Entries[2].Kind != "compaction" {
+		t.Fatalf("expected summary fallback with original history retained: %+v", history.Entries)
 	}
 }
 
@@ -605,5 +605,30 @@ func TestPlanningActiveMatchesPythonDepthAndLegacyModeChange(t *testing.T) {
 		if got := planningActive(tc.entries); got != tc.want {
 			t.Errorf("%s: got %v want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestOutputBudgetFollowsRequestOverrides(t *testing.T) {
+	base := 16000
+	for _, tc := range []struct {
+		name            string
+		field           string
+		thinking, extra map[string]any
+		want            int
+	}{
+		{"provider", "", nil, nil, 16000},
+		{"override", "", nil, map[string]any{"max_tokens": float64(32000)}, 32000},
+		{"lower_override", "", nil, map[string]any{"max_tokens": 8000}, 8000},
+		{"completion", "max_completion_tokens", nil, map[string]any{"max_completion_tokens": 32000}, 32000},
+		{"other_field", "max_output_tokens", nil, map[string]any{"max_output_tokens": 24000}, 24000},
+		{"thinking_then_extra", "", map[string]any{"max_tokens": 24000}, map[string]any{"max_tokens": 32000}, 32000},
+		{"explicit_null", "", nil, map[string]any{"max_tokens": nil}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := outputTokenBudget(serverapi.Provider{MaxTokens: &base, MaxTokensField: tc.field, ThinkingParams: tc.thinking}, tc.extra)
+			if got != tc.want {
+				t.Fatalf("got %d want %d", got, tc.want)
+			}
+		})
 	}
 }

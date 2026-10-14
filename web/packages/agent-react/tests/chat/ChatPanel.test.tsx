@@ -133,6 +133,14 @@ function renderPanel(ui: ReactNode) {
 }
 
 describe("ChatPanel", () => {
+  it("后台整理在普通输入框里保持处理中和取消状态", () => {
+    const session = fakeSession("compacting-session")
+    act(() => session.update({ activeCompaction: { compaction_id: "cmp-1", turn_id: "cmp-1", status: "streaming" } }))
+    act(() => renderPanel(<ChatPanel sessionId="compacting-session" renderMode="lite" />))
+    expect(chatWiring.inputProps?.isStreaming).toBe(true)
+    expect(chatWiring.inputProps?.isCompacting).toBe(true)
+    expect(chatWiring.inputProps?.onStop).toEqual(expect.any(Function))
+  })
   it("会话投影尚未初始化时仍能稳定渲染", () => {
     expect(() => {
       act(() => renderPanel(<ChatPanel sessionId="new-session" renderMode="lite" />))

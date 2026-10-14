@@ -204,6 +204,9 @@ func EventsFromRecord(entry map[string]any) []Event {
 		if kind == "tool_result_archive" {
 			_, _, count := objectList(data["archived_files"])
 			payload["content"] = fmt.Sprintf("<compaction-summary>\n已归档 %d 个大型工具结果。\n</compaction-summary>", count)
+			if summary := asString(data["summary"]); summary != "" {
+				payload["content"] = summary
+			}
 		}
 		if failed {
 			if _, ok := data["fallback_applied"].(bool); !ok {

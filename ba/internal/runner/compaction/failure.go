@@ -63,7 +63,7 @@ func commitTruncationFallback(ctx context.Context, branchTip, id, trigger, start
 	reason := fmt.Sprintf("摘要连续 %d 次生成失败", failures)
 	summary := fmt.Sprintf("早期对话未能生成摘要（%s），已从当前上下文移除；原始记录仍保留在会话历史中", reason)
 	if len(archive.files) > 0 {
-		summary += "。已准备的工具结果可按路径读取：\n"
+		summary += "。对话原文与工具结果可按路径读取，请读取原文后继续用户任务：\n"
 		for _, file := range archive.files {
 			summary += "- " + file.RelativePath + "\n"
 		}
@@ -76,8 +76,9 @@ func commitTruncationFallback(ctx context.Context, branchTip, id, trigger, start
 	}
 	data, _ := json.Marshal(map[string]any{
 		"compaction_id": id, "archive_dir": archive.display, "archived_files": archive.files,
-		"summary_range": map[string]string{"start_entry_id": startID, "end_entry_id": endID},
-		"tokens_before": before, "tokens_after": after, "saved_ratio": saved,
+		"archived_tool_calls": archive.calls,
+		"summary_range":       map[string]string{"start_entry_id": startID, "end_entry_id": endID},
+		"tokens_before":       before, "tokens_after": after, "saved_ratio": saved,
 		"trigger": trigger, "fallback_applied": true, "fallback_reason": reason,
 		"started_at": startedAt, "duration_ms": time.Since(started).Milliseconds(),
 	})

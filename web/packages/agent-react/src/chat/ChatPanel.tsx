@@ -25,6 +25,7 @@ import { LightComposer } from "./LightComposer"
 import { LiteMessageList } from "./LiteMessageList"
 import { MessageList as FullMessageList } from "./MessageList"
 import {
+  ChatEnvironmentProvider,
   type ChatRenderMode,
   useChatEnvironment,
   useChatRenderMode,
@@ -158,6 +159,7 @@ export function ChatPanel({
         : requested
   const lite = renderMode === "lite"
   const developer = renderMode === "developer"
+  const scopedEnvironment = useMemo(() => ({ ...environment, renderMode }), [environment, renderMode])
   const DeveloperMessageList = environment.DeveloperMessageList
   const agentSession = useSessionHandle(sessionId)
   const messages = useSessionState(sessionId, (state) => state.messages)
@@ -354,7 +356,7 @@ export function ChatPanel({
     sessionId,
     onSend: sendNewUserMessage,
     onStop: stop,
-    isStreaming: isStreamingDisplay,
+    isStreaming: isStreamingDisplay || (!developer && isCompacting),
     queueWhileRunning: true,
     isCompacting,
     isStopping,
@@ -394,6 +396,7 @@ export function ChatPanel({
   }
 
   return (
+    <ChatEnvironmentProvider value={scopedEnvironment}>
     <CurrentChatSessionProvider sessionId={sessionId || null}>
       <ChatCustomizationProvider value={customization}>
       <FollowupInteractionProvider value={onFollowupInteraction}>
@@ -537,5 +540,6 @@ export function ChatPanel({
       </FollowupInteractionProvider>
       </ChatCustomizationProvider>
     </CurrentChatSessionProvider>
+    </ChatEnvironmentProvider>
   )
 }

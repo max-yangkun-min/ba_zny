@@ -138,7 +138,11 @@ func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 		return "", err
 	}
 	if spec.CompactionRatio <= 0 || spec.CompactionRatio >= 1 {
-		return "", ErrSkipped
+		if trigger != "forced_retry" {
+			return "", ErrSkipped
+		}
+		// Disabling proactive work must not make provider-rejected threads unusable.
+		spec.CompactionRatio = .75
 	}
 	history, err := writer.History()
 	if err != nil {
@@ -148,15 +152,12 @@ func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 		history.ActiveBranch = branchTip
 	}
 	active := history.ActiveBranchEntries()
-	if planningActive(active) {
-		return "", ErrSkipped
-	}
 	// Folding moves a summary before its retained suffix. Keep active in log
 	// order so rewrites still invalidate earlier provider usage baselines.
-	visible := sessions.VisibleContextEntries(active)
+	planned := sessions.FoldPlanningEntries(active)
 	archivedReplacements := make(map[string]string)
-	for _, entry := range visible {
-		if entry.Kind != "tool_result_archive" {
+	for _, entry := range planned {
+		if entry.Kind != "tool_result_archive" && entry.Kind != "compaction" {
 			continue
 		}
 		var data struct {
@@ -169,15 +170,54 @@ func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 			archivedReplacements[call.EntryID] = call.ReplacementContent
 		}
 	}
+	visible := sessions.ReplaceContextSnapshots(sessions.FoldCompactionEntries(planned))
 	conversation := make([]item, 0)
 	for _, entry := range visible {
-		if entry.Kind != "message" && entry.Kind != "context" && entry.Kind != "compaction" {
+		if entry.LoopName != "" && entry.LoopName != "root" {
+			continue
+		}
+		if entry.Kind == "ask_user_answer" || entry.Kind == "tool_result" {
+			var data map[string]any
+			_ = json.Unmarshal(entry.Extra["data"], &data)
+			id := asString(data["tool_call_id"])
+			if id == "" {
+				continue
+			}
+			content := data["content"]
+			if entry.Kind == "ask_user_answer" {
+				content = data["answer"]
+				if asString(content) == "" {
+					raw, _ := json.Marshal(data)
+					content = string(raw)
+				}
+			}
+			if replacement, ok := archivedReplacements[entry.ID]; ok {
+				content = replacement
+			}
+			matched := false
+			for i := len(conversation) - 1; id != "" && i >= 0; i-- {
+				if conversation[i].message["role"] != "tool" || conversation[i].message["tool_call_id"] != id {
+					continue
+				}
+				conversation[i].message["content"], conversation[i].entry = content, entry
+				matched = true
+				break
+			}
+			if !matched {
+				conversation = append(conversation, item{entry: entry, message: map[string]any{
+					"role": "tool", "tool_call_id": id, "content": content,
+				}})
+			}
+			continue
+		}
+		if entry.Kind != "message" && entry.Kind != "context" && entry.Kind != "compaction" && entry.Kind != "planning_summary" {
 			continue
 		}
 		var message map[string]any
 		if json.Unmarshal(entry.Message, &message) != nil || message["role"] == nil {
 			continue
 		}
+		message = sessions.RuntimeMessage(message)
 		if replacement, ok := archivedReplacements[entry.ID]; ok {
 			message["content"] = replacement
 		}
@@ -191,41 +231,71 @@ func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 		window = 128000
 	}
 	countTokens := func(entries []item) int { return roughTokensWithVision(entries, spec.Provider.SupportsVision) }
-	before := tokensWithUsageBaseline(conversation, active, spec.Provider.SupportsVision)
-	threshold := int(float64(window) * spec.CompactionRatio)
+	fixedTokens := 0
+	if spec.SystemPrompt != "" {
+		fixedTokens += roughTokens([]item{{message: map[string]any{"role": "system", "content": spec.SystemPrompt}}})
+	}
+	for _, tool := range spec.Tools {
+		fixedTokens += int(float64(utf8.RuneCount(tool)) * 1.3 / 4)
+	}
+	outputTokens := outputTokenBudget(spec.Provider, credential.LLMExtraBody)
+	before := tokensWithUsageBaseline(conversation, active, spec.Provider.SupportsVision, fixedTokens)
+	threshold := max(1, min(int(float64(window)*spec.CompactionRatio), window-outputTokens))
+	historyThreshold := max(1, threshold-fixedTokens)
 	if trigger == "auto" && before <= threshold {
 		return "", ErrSkipped
 	}
-	users := make([]int, 0)
-	for index, entry := range conversation {
-		if entry.entry.Kind == "message" && entry.message["role"] == "user" {
-			users = append(users, index)
-		}
+	protected := recentToolBoundary(conversation)
+	archive, rewritten, err := prepareFold(workspace, sessionID, spec, conversation, id, protected)
+	if err != nil {
+		return "", err
 	}
-	if before > threshold {
-		archive, rewritten, err := prepareArchive(workspace, sessionID, spec, conversation, id, true)
+	// Three recent pairs are the normal target, not a reason to end a thread.
+	// If needed, archive their large outputs too, keeping the original available.
+	if countTokens(rewritten) > historyThreshold && protected < len(conversation) {
+		archive.discard()
+		archive, rewritten, err = prepareFold(workspace, sessionID, spec, conversation, id, len(conversation))
 		if err != nil {
 			return "", err
 		}
-		if len(archive.calls) > 0 && countTokens(rewritten) <= threshold {
-			events.startEvent(ctx, before)
-			return commitInlineArchive(ctx, branchTip, id, trigger, startedAt, started,
-				before, countTokens(rewritten), archive, writer, failureStatePath(workspace, sessionID))
+	}
+	committedArchive := false
+	defer func() {
+		if !committedArchive {
+			archive.discard()
 		}
-		archive.discard()
+	}()
+	if len(archive.calls) > 0 && countTokens(rewritten) <= historyThreshold && (trigger != "manual" || before > threshold) {
+		events.startEvent(ctx, before)
+		tip, err := commitInlineArchive(ctx, branchTip, id, trigger, startedAt, started,
+			before, countTokens(rewritten)+fixedTokens, archive, writer, failureStatePath(workspace, sessionID))
+		committedArchive = err == nil
+		return tip, err
 	}
-	if len(users) < 2 {
-		return "", ErrSkipped
-	}
-	keep := users[len(users)-1]
 	budget := max(20000, int(float64(window)*(1-spec.CompactionRatio)))
-	for i := len(users) - 2; i >= 1; i-- {
-		if countTokens(conversation[users[i]:]) > budget {
-			break
-		}
-		keep = users[i]
+	keep := summaryBoundary(rewritten, budget, protected, countTokens)
+	if protected < len(conversation) && countTokens(rewritten[protected:]) <= max(1, historyThreshold-min(4096, window/8)) {
+		keep = protected
 	}
-	if keep <= 0 || keep >= len(conversation) {
+	// Below the retention budget a manual/usage-triggered summary still folds
+	// older turns, matching the existing small-conversation behavior.
+	if keep == 0 {
+		for i := len(conversation) - 1; i > 0; i-- {
+			if conversation[i].entry.Kind == "message" && conversation[i].message["role"] == "user" {
+				keep = i
+				break
+			}
+		}
+	}
+	// Provider rejection outranks the estimate. A large current user body can
+	// enter the summary too; otherwise retaining it would repeat the same error.
+	if trigger == "forced_retry" && keep < len(conversation) && countTokens(rewritten[keep:]) > window/8 {
+		keep = len(conversation)
+	}
+	if keep == 0 && (before > threshold || trigger == "forced_retry") {
+		keep = len(conversation)
+	}
+	if keep <= 0 {
 		return "", ErrSkipped
 	}
 	first := conversation[0].entry
@@ -244,17 +314,10 @@ func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 		return "", ErrSkipped
 	}
 	events.startEvent(ctx, before)
-	archive, summaryEntries, err := prepareArchive(workspace, sessionID, spec, conversation[:keep], id, false)
-	if err != nil {
+	if err := archive.saveConversation(conversation[:keep]); err != nil {
 		return "", err
 	}
-	committedArchive := false
-	defer func() {
-		if !committedArchive {
-			archive.discard()
-		}
-	}()
-	conversationText := serializeConversation(summaryEntries)
+	conversationText := serializeConversation(rewritten[:keep])
 	var instructions strings.Builder
 	instructions.WriteString(summaryInstructions)
 	if len(archive.files) > 0 {
@@ -298,8 +361,14 @@ func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 	if err != nil {
 		return summaryFailed(err)
 	}
+	// Keep an explicit original reference even if the model omits archive paths.
+	for _, file := range archive.files {
+		if file.ToolName == "conversation" {
+			summary += "\n对话原文: " + file.RelativePath
+		}
+	}
 	content := "<compaction-summary>\n" + summary + "\n</compaction-summary>"
-	postHistory := append([]item{{message: map[string]any{"role": "user", "content": content}}}, conversation[keep:]...)
+	postHistory := append([]item{{message: map[string]any{"role": "user", "content": content}}}, rewritten[keep:]...)
 	seenContexts := make(map[string]bool)
 	for _, entry := range conversation[keep:] {
 		if entry.entry.Kind != "context" {
@@ -323,19 +392,24 @@ func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 			continue
 		}
 		seenContexts[name] = true
+		if sessions.IsMessageContext(entry.entry) {
+			continue
+		}
 		if data["action"] == "published" {
 			postHistory = append(postHistory, entry)
 		}
 	}
-	after := countTokens(postHistory)
+	after := countTokens(postHistory) + fixedTokens
 	saved := 0.0
 	if before > 0 {
 		saved = 1 - float64(after)/float64(before)
 	}
 	data, _ := json.Marshal(map[string]any{
 		"compaction_id": id, "archive_dir": archive.display, "archived_files": archive.files,
-		"summary_range": map[string]string{"start_entry_id": startID, "end_entry_id": endID},
-		"tokens_before": before, "tokens_after": after, "saved_ratio": saved,
+		"archived_count":      len(archive.calls),
+		"archived_tool_calls": archive.calls,
+		"summary_range":       map[string]string{"start_entry_id": startID, "end_entry_id": endID},
+		"tokens_before":       before, "tokens_after": after, "saved_ratio": saved,
 		"trigger": trigger, "started_at": startedAt, "duration_ms": time.Since(started).Milliseconds(),
 	})
 	message, _ := json.Marshal(map[string]any{"role": "user", "content": content})
@@ -386,7 +460,8 @@ func commitInlineArchive(ctx context.Context, branchTip, id, trigger, startedAt 
 	data, _ := json.Marshal(map[string]any{
 		"compaction_id": id, "archive_dir": archive.display, "archived_files": archive.files,
 		"archived_tool_calls": archive.calls, "tokens_before": before, "tokens_after": after,
-		"saved_ratio": saved, "trigger": trigger, "strategy": "inline_archive",
+		"saved_ratio": saved, "trigger": trigger, "strategy": "tool_result_collapse", "archived_count": len(archive.calls),
+		"summary":    fmt.Sprintf("<compaction-summary>\n已折叠 %d 个历史工具结果。\n</compaction-summary>", len(archive.calls)),
 		"started_at": startedAt, "duration_ms": time.Since(started).Milliseconds(),
 	})
 	record := sessions.Entry{Kind: "tool_result_archive", ID: "archive-" + id, ParentID: branchTip,
@@ -405,7 +480,7 @@ func roughTokens(entries []item) int {
 
 // Match Python's provider prompt_tokens baseline, then count only LLM-visible
 // messages written after that response. A context rewrite invalidates it.
-func tokensWithUsageBaseline(conversation []item, active []sessions.Entry, supportsVision bool) int {
+func tokensWithUsageBaseline(conversation []item, active []sessions.Entry, supportsVision bool, fixedTokens int) int {
 	for index := len(conversation) - 1; index >= 0; index-- {
 		entry := conversation[index]
 		if entry.entry.Kind != "message" || entry.message["role"] != "assistant" {
@@ -422,15 +497,15 @@ func tokensWithUsageBaseline(conversation []item, active []sessions.Entry, suppo
 				found = true
 				continue
 			}
-			if found && (later.Kind == "compaction" || later.Kind == "tool_result_archive") {
-				return roughTokensWithVision(conversation, supportsVision)
+			if found && (later.Kind == "compaction" || later.Kind == "tool_result_archive" || later.Kind == "planning_summary") {
+				return roughTokensWithVision(conversation, supportsVision) + fixedTokens
 			}
 		}
 		if found {
 			return int(baseline) + roughTokensWithVision(conversation[index+1:], supportsVision)
 		}
 	}
-	return roughTokensWithVision(conversation, supportsVision)
+	return roughTokensWithVision(conversation, supportsVision) + fixedTokens
 }
 
 func roughTokensWithVision(entries []item, supportsVision bool) int {
@@ -573,6 +648,33 @@ func publish(queue runner.Redis, ctx context.Context, sessionID, kind string, va
 
 func asString(value any) string { text, _ := value.(string); return text }
 
+// Match the client's provider -> thinking params -> extra body override order.
+func outputTokenBudget(provider serverapi.Provider, extra map[string]any) int {
+	field := provider.MaxTokensField
+	if field == "" {
+		field = "max_tokens"
+	}
+	budget := 0
+	for _, key := range []string{field, "max_tokens", "max_completion_tokens"} {
+		var value any
+		if key == field && provider.MaxTokens != nil {
+			value = *provider.MaxTokens
+		}
+		if override, ok := provider.ThinkingParams[key]; ok {
+			value = override
+		}
+		if override, ok := extra[key]; ok {
+			value = override
+		}
+		raw, _ := json.Marshal(value)
+		var limit float64
+		if json.Unmarshal(raw, &limit) == nil && limit > 0 {
+			budget = max(budget, int(math.Ceil(limit)))
+		}
+	}
+	return budget
+}
+
 // serializeConversation follows the Python summarizer's tool call layout so
 // an empty assistant message still tells the summary model what it did.
 func serializeConversation(entries []item) string {
@@ -589,7 +691,7 @@ func serializeConversation(entries []item) string {
 	}
 	var lines []string
 	for _, entry := range entries {
-		if entry.entry.Kind == "context" {
+		if entry.entry.Kind == "context" && !sessions.IsMessageContext(entry.entry) {
 			continue
 		}
 		message := entry.message

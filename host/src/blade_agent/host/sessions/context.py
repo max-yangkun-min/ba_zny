@@ -211,7 +211,7 @@ class ContextBuilder:
             if kind == TOOL_RESULT_ARCHIVE_KIND:
                 result.append(entry)
                 continue
-            if in_compressed and kind == "message":
+            if in_compressed and kind in {"message", "compaction"}:
                 continue
             if kind in LLM_CONTEXT_KINDS:
                 result.append(entry)
@@ -311,7 +311,7 @@ class ContextBuilder:
         archived_by_entry_id: dict[str, str] = {}
         archived_by_tool_call_id: dict[str, str] = {}
         for entry in entries:
-            if str(entry.get("kind") or "message") != TOOL_RESULT_ARCHIVE_KIND:
+            if str(entry.get("kind") or "message") not in {TOOL_RESULT_ARCHIVE_KIND, "compaction"}:
                 continue
             data = entry.get("data")
             if not isinstance(data, dict):
@@ -395,7 +395,12 @@ class ContextBuilder:
                     and isinstance(source, dict)
                     and source.get("form") == "diff"
                 )
-                if (preserve_context_entries or is_diff_context) and entry.get("kind") == "context":
+                is_message_context = isinstance(source, dict) and (
+                    source.get("scope") == "message" or source.get("kind") == "application-attachments"
+                )
+                if (
+                    preserve_context_entries and not is_message_context or is_diff_context
+                ) and entry.get("kind") == "context":
                     result.append(entry)
                 continue
             result.append(entry)

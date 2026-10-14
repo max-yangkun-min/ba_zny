@@ -333,6 +333,8 @@ func TestDurableCompactionRecordsMatchHistory(t *testing.T) {
 			"data":    map[string]any{"compaction_id": "c3", "fallback_applied": true, "fallback_reason": "连续失败"}},
 		{"id": "archive-4", "kind": "tool_result_archive", "loop_name": "root",
 			"data": map[string]any{"compaction_id": "c4", "archived_files": []any{map[string]any{"relative_path": "a"}}}},
+		{"id": "fold-5", "kind": "tool_result_archive", "loop_name": "root",
+			"data": map[string]any{"compaction_id": "c5", "strategy": "tool_result_collapse", "summary": "<compaction-summary>已折叠 4 个历史工具结果。</compaction-summary>", "archived_count": 4, "archived_files": []any{}}},
 	} {
 		kind := entry["id"].(string)
 		t.Run(kind, func(t *testing.T) {
@@ -352,6 +354,9 @@ func TestDurableCompactionRecordsMatchHistory(t *testing.T) {
 			right, _ := json.Marshal(history[0])
 			if string(left) != string(right) {
 				t.Fatalf("live=%s\nhistory=%s", left, right)
+			}
+			if kind == "fold-5" && !strings.Contains(string(left), "已折叠 4 个历史工具结果") {
+				t.Fatalf("fold summary lost: %s", left)
 			}
 		})
 	}

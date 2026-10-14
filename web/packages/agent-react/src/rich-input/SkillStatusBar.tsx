@@ -152,6 +152,7 @@ export function SkillStatusBar({
   ].filter((item) => item.key !== "total" || skillStats.remote_configured)
 
   const tokenSummary = useMemo(() => {
+    if (mode !== "developer") return null
     if (contextStatsLoading || contextStatsError || !contextStats) {
       return {
         detail: <div className="pt-1 text-[hsl(var(--muted-foreground))]">上下文统计不可用</div>,
@@ -192,7 +193,7 @@ export function SkillStatusBar({
           : `${formatTokensK(contextStats.tokens_used)} 会话消息估算`,
       warn: tokenPressure.level === "critical",
     }
-  }, [contextStats, contextStatsError, contextStatsLoading, tokenPressure.level])
+  }, [mode, contextStats, contextStatsError, contextStatsLoading, tokenPressure.level])
 
   const containerClass = vertical
     ? "text-[11px] text-[hsl(var(--muted-foreground))]"

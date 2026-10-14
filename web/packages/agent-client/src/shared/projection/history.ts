@@ -386,7 +386,9 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
       let content = isRecord(entry.message) ? entry.message.content : undefined
       if (kind === "tool_result_archive") {
         const archivedCount = Array.isArray(data.archived_files) ? data.archived_files.length : 0
-        content = `<compaction-summary>\n已归档 ${archivedCount} 个大型工具结果。\n</compaction-summary>`
+        content = typeof data.summary === "string" && data.summary
+          ? data.summary
+          : `<compaction-summary>\n已归档 ${archivedCount} 个大型工具结果。\n</compaction-summary>`
       }
       turns.push(
         buildCompactionTurn(++sequence, compactionId, loopId,

@@ -43,6 +43,14 @@ type archivePlan struct {
 // commit it immediately before the corresponding durable history entry, or
 // discard it on any failed summary or cancellation.
 func prepareArchive(workspace, sessionID string, spec serverapi.RunSpec, conversation []item, id string, includeAll bool) (*archivePlan, []item, error) {
+	return prepareArchiveRange(workspace, sessionID, spec, conversation, id, includeAll, len(conversation), false)
+}
+
+func prepareFold(workspace, sessionID string, spec serverapi.RunSpec, conversation []item, id string, before int) (*archivePlan, []item, error) {
+	return prepareArchiveRange(workspace, sessionID, spec, conversation, id, true, before, true)
+}
+
+func prepareArchiveRange(workspace, sessionID string, spec serverapi.RunSpec, conversation []item, id string, includeAll bool, before int, fold bool) (*archivePlan, []item, error) {
 	root := spec.ArtifactsDir
 	displayRoot := spec.ArtifactsDisplay
 	if root == "" {
@@ -84,12 +92,12 @@ func prepareArchive(workspace, sessionID string, spec serverapi.RunSpec, convers
 	copy(rewritten, conversation)
 	used := map[string]bool{}
 	for index, entry := range conversation {
-		if entry.message["role"] != "tool" {
+		if index >= before || entry.entry.Kind == "ask_user_answer" || entry.message["role"] != "tool" {
 			continue
 		}
 		callID, _ := entry.message["tool_call_id"].(string)
 		outer := names[callID]
-		if outer == "Agent" || outer == "fork:Agent" {
+		if !fold && (outer == "Agent" || outer == "fork:Agent") {
 			continue
 		}
 		origin, _ := entry.message["_skill_origin"].(map[string]any)
@@ -120,7 +128,7 @@ func prepareArchive(workspace, sessionID string, spec serverapi.RunSpec, convers
 		}
 		name = sanitizeArchiveName(name, "tool")
 		content, err := archiveJSON(entry.message["content"], false)
-		if err != nil || len(content) <= archiveThreshold {
+		if err != nil || (!fold && len(content) <= archiveThreshold) || (fold && len(content) < 1024) {
 			continue
 		}
 		if plan.tempDir == "" {
@@ -174,7 +182,14 @@ func prepareArchive(workspace, sessionID string, spec serverapi.RunSpec, convers
 		if source := sourceFiles[callID]; source != "" {
 			sourceLine = "原始文件: " + source + "\n"
 		}
-		replacement := "[已归档工具结果]\n工具: " + name + "\n" + sourceLine + "预览: " + preview + "\n说明: 这是压缩后的工具结果。优先基于预览继续工作；如需更多细节，请读取原始业务文件，不要读取归档路径。"
+		replacement := "[已归档工具结果]\n工具: " + name + "\n" + sourceLine + "预览: " + preview + "\n说明: 这是压缩后的工具结果。优先基于预览继续工作；如需更多细节，请读取原始业务文件，需要时可读取归档文件: " + relative
+		if fold {
+			// Keep a small orientation hint, with an accessible original for detail.
+			if len(chars) > 120 {
+				preview = string(chars[:120]) + "..."
+			}
+			replacement = "[历史工具结果已折叠] 工具: " + name + "; tool_call_id=" + callID + "\n预览: " + preview + "\n原文: " + relative
+		}
 		call := archivedCall{ToolCallID: callID, ToolName: name, ArchivePath: relative, ReplacementContent: replacement, EntryID: entry.entry.ID}
 		plan.files = append(plan.files, file)
 		plan.calls = append(plan.calls, call)
@@ -248,6 +263,36 @@ func (p *archivePlan) commit() error {
 		return err
 	}
 	p.tempDir = ""
+	return nil
+}
+
+// A failed summary can still hand off a readable original instead of leaving
+// an oversized thread stuck. This uses the same transaction as tool archives.
+func (p *archivePlan) saveConversation(entries []item) error {
+	root := filepath.Dir(p.finalDir)
+	if p.tempDir == "" {
+		if err := os.MkdirAll(root, 0700); err != nil {
+			return err
+		}
+		var err error
+		p.tempDir, err = os.MkdirTemp(root, ".tmp-context-")
+		if err != nil {
+			return err
+		}
+	}
+	messages := make([]map[string]any, 0, len(entries))
+	for _, entry := range entries {
+		messages = append(messages, entry.message)
+	}
+	raw, err := archiveJSON(messages, true)
+	if err != nil {
+		return err
+	}
+	filename := "context-snapshot-" + newID() + ".json"
+	if err := os.WriteFile(filepath.Join(p.tempDir, filename), raw, 0600); err != nil {
+		return err
+	}
+	p.files = append(p.files, archivedFile{ToolName: "conversation", Filename: filename, RelativePath: filepath.Join(p.display, filename), SizeBytes: len(raw)})
 	return nil
 }
 

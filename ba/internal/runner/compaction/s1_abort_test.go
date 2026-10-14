@@ -37,7 +37,7 @@ func s1ArchiveFixture(t *testing.T) (string, *sessions.Writer, string, serverapi
 	t.Cleanup(func() { _ = writer.Close() })
 	parent := ""
 	for i, message := range []map[string]any{
-		{"role": "user", "content": "old task"},
+		{"role": "user", "content": strings.Repeat("old task ", 50000)},
 		{"role": "assistant", "tool_calls": []any{map[string]any{"id": "call", "function": map[string]any{"name": "RunSkillTool", "arguments": "{}"}}}},
 		{"role": "tool", "tool_call_id": "call", "content": strings.Repeat("archive body ", 2000), "_skill_origin": map[string]any{"tool_name": "report"}},
 		{"role": "user", "content": "current task"},

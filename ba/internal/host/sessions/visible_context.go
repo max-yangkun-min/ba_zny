@@ -116,7 +116,7 @@ func FoldCompactionEntries(entries []Entry) []Entry {
 		if start <= i && i <= end {
 			var source map[string]any
 			_ = json.Unmarshal(entry.Extra["source"], &source)
-			if entry.Kind == "context" && (data["trigger"] == "forced_retry" || source["form"] == "diff") {
+			if entry.Kind == "context" && (data["trigger"] == "forced_retry" && !IsMessageContext(entry) || source["form"] == "diff") {
 				result = append(result, entry)
 			}
 			continue

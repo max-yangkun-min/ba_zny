@@ -272,9 +272,11 @@ func (r *runState) completeModel(start sessions.Entry, boundary sessions.StepBou
 	answer, err := e.Model.Complete(llmCtx, request, onDelta)
 	overflowFailure := ""
 	traceClosed := false
-	if errors.Is(err, llm.ErrContextLengthExceeded) && r.workCtx.Err() == nil {
-		finishLLM(map[string]any{"status": "context_overflow"})
-		traceClosed = true
+	for recovery := 0; recovery < 3 && errors.Is(err, llm.ErrContextLengthExceeded) && r.workCtx.Err() == nil; recovery++ {
+		if !traceClosed {
+			finishLLM(map[string]any{"status": "context_overflow"})
+			traceClosed = true
+		}
 		compactTip, compactErr := r.compact(r.branchTip, "forced_retry")
 		if compactErr == nil {
 			r.compactedThisRun = true
@@ -294,14 +296,17 @@ func (r *runState) completeModel(start sessions.Entry, boundary sessions.StepBou
 			traceClosed = false
 			answer, err = e.Model.Complete(llmCtx, request, onDelta)
 			if errors.Is(err, llm.ErrContextLengthExceeded) {
-				overflowFailure = "上下文整理后仍超出模型限制，请开启新会话"
+				overflowFailure = "当前模型暂时未能继续处理，请重试；已有对话仍保留"
 			}
 		} else {
-			overflowFailure = "当前对话超出模型上下文限制，请开启新会话"
+			overflowFailure = "当前模型暂时未能继续处理，请重试；已有对话仍保留"
 			if !errors.Is(compactErr, compaction.ErrSkipped) && e.Logger != nil {
 				e.Logger.Warn("forced compaction failed", "session_id", r.lookup.SessionID, "error_type", fmt.Sprintf("%T", compactErr))
 			}
 		}
+	}
+	if !errors.Is(err, llm.ErrContextLengthExceeded) {
+		overflowFailure = ""
 	}
 	if err == nil && strings.TrimSpace(answer.Content) == "" && len(answer.ToolCalls) == 0 {
 		err = errors.New("模型未返回有效内容，请重试")

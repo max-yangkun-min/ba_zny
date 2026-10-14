@@ -31,7 +31,6 @@ import { PlanSummaryCard } from "./plan/PlanSummaryCard"
 import { extractPlanMessagesForTurn } from "./plan/extract-plan-messages"
 import type { AskUserAnswerData } from "./AskUserQuestionBlock"
 import { AssistantTurnBlock } from "./AssistantTurnBlock"
-import { CompactionCard } from "./CompactionCard"
 import { ContextGroupCard } from "../components/ContextCard"
 import { PostChatFollowupBlock } from "./PostChatFollowupBlock"
 import { HistoricalResultFeedback } from "./ResultFeedback"
@@ -289,7 +288,7 @@ function MessageListBody({
   // 不再经过这条 useMemo 链路。
   const renderBlocks = useMemo(() => {
     const blocks = buildMessageListBlocks({
-      messages,
+      messages: messages.filter((message) => message.kind !== "compaction"),
       agentLoopNames: agentLoopNameSet,
       // 服务端可能已经说完了（sessionIsStreaming 变 false），但打字机节流
       // 还没把最后这点内容追平——block.isStreaming 驱动一大批"完成态"展示
@@ -1814,17 +1813,7 @@ function MessageListContent({
       )
     }
 
-    if (block.type === "compaction") {
-      return (
-        <div className="msg-animate">
-          <CompactionCard
-            sessionId={sessionId}
-            compaction={block.message.compaction}
-            status={block.message.status}
-          />
-        </div>
-      )
-    }
+    if (block.type === "compaction") return null
 
     if (block.type === "context_group") {
       const contexts = block.messages

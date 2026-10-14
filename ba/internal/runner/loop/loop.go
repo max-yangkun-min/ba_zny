@@ -395,6 +395,7 @@ func argumentKeys(arguments map[string]any) []string {
 // History stores UI metadata alongside messages. Providers receive only the
 // OpenAI message fields; in particular _error and timing are projection data.
 func modelMessage(message map[string]any) map[string]any {
+	message = sessions.RuntimeMessage(message)
 	result := make(map[string]any)
 	for _, key := range []string{"role", "content", "tool_calls", "tool_call_id", "name", "_reasoning", "_reasoning_details", "reasoning_details"} {
 		if value, ok := message[key]; ok {
@@ -408,9 +409,6 @@ func modelMessage(message map[string]any) map[string]any {
 			clean = append(clean, map[string]any{"id": call["id"], "type": call["type"], "function": call["function"]})
 		}
 		result["tool_calls"] = clean
-	}
-	if runtime, ok := message["_runtime_content"]; ok {
-		result["content"] = runtime
 	}
 	return result
 }

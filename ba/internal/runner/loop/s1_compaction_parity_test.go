@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -101,7 +103,7 @@ func TestS1PreRequestCompactionPolicy(t *testing.T) {
 				t.Fatal(err)
 			}
 			first, _ := json.Marshal(model.requests[0].Messages)
-			if mode == "enabled" {
+			if mode != "disabled" {
 				if model.summaries != 1 || !strings.Contains(string(first), "compaction-summary") || strings.Contains(string(first), "old content") {
 					t.Fatalf("pre-request compaction lost: calls=%d messages=%s", model.summaries, first)
 				}
@@ -140,7 +142,7 @@ func TestS1LargeToolBurstArchivedBeforeSecondRequest(t *testing.T) {
 		if message["role"] == "tool" {
 			count++
 			text := message["content"].(string)
-			if !strings.Contains(text, "已归档工具结果") || len([]rune(text)) >= 1200 {
+			if !strings.Contains(text, "历史工具结果已折叠") || len([]rune(text)) >= 1200 {
 				t.Fatalf("large result not archived: chars=%d", len([]rune(text)))
 			}
 		}
@@ -207,10 +209,14 @@ func TestS1ForcedRetryFailureAndCancellationStayInSameStep(t *testing.T) {
 			if err != nil && !errors.Is(err, context.Canceled) {
 				t.Fatal(err)
 			}
-			if model.summaries != 1 {
+			wantSummaries := 3
+			if mode == "cancel-forced" {
+				wantSummaries = 1
+			}
+			if model.summaries != wantSummaries {
 				t.Fatalf("summary calls=%d", model.summaries)
 			}
-			wantChats := 2
+			wantChats := 4
 			if mode == "cancel-forced" {
 				wantChats = 1
 			}
@@ -303,5 +309,175 @@ func TestS1ExitCompactionCancellationPreservesCompletedChat(t *testing.T) {
 	}
 	if terminal != 1 {
 		t.Fatalf("duplicate chat terminal=%d", terminal)
+	}
+}
+
+type smallWindowContinuationModel struct {
+	summaries, chats, overflows int
+	failSummaries               bool
+	sawOldAttachment            bool
+}
+
+func (m *smallWindowContinuationModel) Complete(_ context.Context, req llm.Request, _ func(llm.DeltaEvent)) (llm.Message, error) {
+	raw, _ := json.Marshal(req.Messages)
+	if strings.Contains(req.Messages[0].(map[string]any)["content"].(string), "压缩助手") {
+		m.summaries++
+		m.sawOldAttachment = m.sawOldAttachment || strings.Contains(string(raw), "OLD_ATTACHMENT_0")
+		if m.failSummaries {
+			return llm.Message{}, errors.New("summary unavailable")
+		}
+		if len(raw)*13/40 > 400000 {
+			m.overflows++
+			return llm.Message{}, llm.ErrContextLengthExceeded
+		}
+		return llm.Message{Role: "assistant", Content: "Continue the original task: start.", FinishReason: "stop"}, nil
+	}
+	m.chats++
+	if len(raw)*13/40 > 400000 {
+		return llm.Message{}, llm.ErrContextLengthExceeded
+	}
+	return llm.Message{Role: "assistant", Content: "done"}, nil
+}
+
+func Test400KRunnerContinuesSingleUserTextHistory(t *testing.T) {
+	for _, ratio := range []float64{.75, 0} {
+		t.Run(fmt.Sprint(ratio), func(t *testing.T) {
+			engine, queue, workspace, _ := childRunFixture(t, false)
+			writer, err := sessions.OpenWriter(workspace, "s1", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, _ := json.Marshal(map[string]any{"role": "assistant", "content": strings.Repeat("x", 2600000)})
+			if _, err := writer.Append(context.Background(), sessions.Entry{Kind: "message", ID: "long-answer", ParentID: "user-1", LoopName: "root", Message: raw}); err != nil {
+				t.Fatal(err)
+			}
+			_ = writer.Close()
+			service := engine.Server.(childServer)
+			service.spec.BranchTip = "long-answer"
+			service.spec.CompactionRatio = ratio
+			service.spec.Provider.ContextWindow = 400000
+			engine.Server = service
+			model := &smallWindowContinuationModel{}
+			engine.Model = model
+			claim := claimChildRun(t, queue, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "small-window", Kind: "start"})
+			if err := engine.Run(context.Background(), claim); err != nil {
+				t.Fatal(err)
+			}
+			status := s1ChatStatus(t, s1ChatRecords(t, workspace))
+			if status != "completed" || model.summaries < 2 || model.overflows == 0 || model.chats == 0 {
+				t.Fatalf("continuation failed: status=%s model=%+v", status, model)
+			}
+		})
+	}
+}
+
+func Test400KRunnerFallsBackToReadableOriginalWhenSummaryFails(t *testing.T) {
+	engine, queue, workspace, _ := childRunFixture(t, false)
+	w, err := sessions.OpenWriter(workspace, "s1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(map[string]any{"role": "assistant", "content": "ORIGINAL_PROGRESS " + strings.Repeat("x", 2600000)})
+	if _, err := w.Append(context.Background(), sessions.Entry{Kind: "message", ID: "long-answer", ParentID: "user-1", LoopName: "root", Message: raw}); err != nil {
+		t.Fatal(err)
+	}
+	_ = w.Close()
+	service := engine.Server.(childServer)
+	service.spec.BranchTip = "long-answer"
+	service.spec.CompactionRatio = .75
+	service.spec.Provider.ContextWindow = 400000
+	engine.Server = service
+	m := &smallWindowContinuationModel{failSummaries: true}
+	engine.Model = m
+	claim := claimChildRun(t, queue, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "fallback", Kind: "start"})
+	if err := engine.Run(context.Background(), claim); err != nil {
+		t.Fatal(err)
+	}
+	if status := s1ChatStatus(t, s1ChatRecords(t, workspace)); status != "completed" {
+		t.Fatalf("status=%s", status)
+	}
+	files, err := filepath.Glob(filepath.Join(workspace, "s1", "archive", "*", "context-snapshot-*.json"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("snapshot files=%v err=%v", files, err)
+	}
+	original, err := os.ReadFile(files[0])
+	if err != nil || !strings.Contains(string(original), "ORIGINAL_PROGRESS") || !strings.Contains(string(original), "start") {
+		t.Fatalf("original lost: err=%v", err)
+	}
+}
+
+func Test400KForcedRecoveryDropsOldMessageAttachmentsAndRehydratesCurrent(t *testing.T) {
+	engine, queue, workspace, _ := childRunFixture(t, false)
+	w, err := sessions.OpenWriter(workspace, "s1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := "user-1"
+	for i := 0; i < 13; i++ {
+		source, _ := json.Marshal(map[string]any{"kind": "application-attachments", "key": fmt.Sprint(i), "form": "snapshot", "version": 1})
+		data, _ := json.Marshal(map[string]any{"contribution_name": "application_attachments:" + fmt.Sprint(i), "action": "published", "revision": "old"})
+		message, _ := json.Marshal(map[string]any{"role": "assistant", "content": fmt.Sprintf("OLD_ATTACHMENT_%d ", i) + strings.Repeat("x", 200000)})
+		id := fmt.Sprintf("attachment-%d", i)
+		if _, err := w.Append(context.Background(), sessions.Entry{Kind: "context", ID: id, ParentID: parent, LoopName: "root", Message: message, Extra: map[string]json.RawMessage{"source": source, "data": data}}); err != nil {
+			t.Fatal(err)
+		}
+		parent = id
+	}
+	_ = w.Close()
+	service := engine.Server.(childServer)
+	service.spec.BranchTip = parent
+	service.spec.CompactionRatio = 0
+	service.spec.Provider.ContextWindow = 400000
+	service.atoms = []serverapi.Atom{{Name: "application_attachments:current", Status: "present", InjectionPolicy: "once", UpdateFormat: "snapshot", Value: &serverapi.ContextValue{Content: "CURRENT_ATTACHMENT", Source: map[string]any{"kind": "application-attachments", "key": "current", "form": "snapshot", "version": 1, "scope": "message"}}}}
+	engine.Server = service
+	m := &smallWindowContinuationModel{}
+	engine.Model = m
+	claim := claimChildRun(t, queue, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "attachments", Kind: "start", Input: &runner.ChatInput{Message: json.RawMessage(`"continue"`)}})
+	if err := engine.Run(context.Background(), claim); err != nil {
+		t.Fatal(err)
+	}
+	if status := s1ChatStatus(t, s1ChatRecords(t, workspace)); status != "completed" || m.chats != 2 || m.summaries == 0 || !m.sawOldAttachment {
+		t.Fatalf("status=%s model=%+v", status, m)
+	}
+	h, _ := sessions.ReadRootHistoryAt(workspace, "s1")
+	encoded, _ := json.Marshal(modelHistory(h.ActiveBranchEntries()))
+	if !strings.Contains(string(encoded), "CURRENT_ATTACHMENT") || strings.Contains(string(encoded), "OLD_ATTACHMENT_0 ") {
+		t.Fatal("old/current attachment boundary was not respected")
+	}
+}
+
+func Test400KSummaryRetainsArchivedRecentResultsAfterRehydration(t *testing.T) {
+	engine, queue, workspace, _ := childRunFixture(t, false)
+	w, err := sessions.OpenWriter(workspace, "s1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := "user-1"
+	appendMessage := func(id string, message map[string]any) {
+		raw, _ := json.Marshal(message)
+		if _, err := w.Append(context.Background(), sessions.Entry{Kind: "message", ID: id, ParentID: parent, LoopName: "root", Message: raw}); err != nil {
+			t.Fatal(err)
+		}
+		parent = id
+	}
+	appendMessage("long-prose", map[string]any{"role": "assistant", "content": strings.Repeat("x", 2600000)})
+	for i := 0; i < 3; i++ {
+		id := fmt.Sprint(i)
+		appendMessage("call-"+id, map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"id": id, "type": "function", "function": map[string]any{"name": "Bash", "arguments": "{}"}}}})
+		appendMessage("result-"+id, map[string]any{"role": "tool", "tool_call_id": id, "content": strings.Repeat("y", 500000)})
+	}
+	_ = w.Close()
+	service := engine.Server.(childServer)
+	service.spec.BranchTip, service.spec.CompactionRatio = parent, .75
+	service.spec.Provider.ContextWindow = 400000
+	engine.Server = service
+	m := &smallWindowContinuationModel{}
+	engine.Model = m
+	claim := claimChildRun(t, queue, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "fold-summary", Kind: "start"})
+	if err := engine.Run(context.Background(), claim); err != nil {
+		t.Fatal(err)
+	}
+	if status := s1ChatStatus(t, s1ChatRecords(t, workspace)); status != "completed" || m.chats != 1 {
+		t.Fatalf("status=%s model=%+v", status, m)
 	}
 }
