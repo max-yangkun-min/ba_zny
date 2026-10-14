@@ -475,18 +475,15 @@ class SessionManager:
         return self._workspace / "users" / _local_user_home_name(user_id)
 
     def purge_persistent_user_workspace(self, user_id: str) -> bool:
-        """删除该用户的持久 workspace 目录。供"重置我的电脑"调用。
+        """清理该用户的持久 workspace，保留挂载资源及其父目录。
 
-        返回 True 表示目录存在并被删；False 表示目录本来就不存在。
+        返回 True 表示目录存在并完成清理；False 表示目录本来就不存在。
         删除失败抛 OSError，由调用方决定如何上报。
         """
-        root = self.user_home_for_user(user_id) or self.local_user_home(user_id)
-        if not root.exists():
-            return False
-        import shutil
+        from ._workspace_cleanup import purge_workspace
 
-        shutil.rmtree(root)
-        return True
+        root = self.user_home_for_user(user_id) or self.local_user_home(user_id)
+        return purge_workspace(root)
 
     def existing_sandbox_workspace_for_session(self, session_id: str) -> Path:
         """Return the local workspace path without creating a missing directory.

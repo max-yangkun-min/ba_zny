@@ -612,14 +612,23 @@ async def test_reset_user_computer_keeps_shared_docker_client_open(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("offline_model_metadata")
+@pytest.mark.parametrize("shared_mount", [False, True], ids=["personal-home", "shared-mount"])
 async def test_reset_user_computer_recreates_registered_home(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    shared_mount: bool,
 ) -> None:
     engine = _make_engine(tmp_path)
     user_home = tmp_path / "blade-os-users" / "42"
     user_home.mkdir(parents=True)
     (user_home / "old.txt").write_text("remove", encoding="utf-8")
+    share = user_home / "共享"
+    if shared_mount:
+        share.mkdir()
+        (share / "sentinel").write_text("public data", encoding="utf-8")
+        monkeypatch.setattr(
+            "blade_agent.host.sessions._workspace_cleanup._mount_points", lambda: {share}
+        )
     engine.session_manager.register_user_home("user-1", user_home)
     engine._preserve_home_volume("user-1")
     client = SimpleNamespace(close=Mock())
@@ -636,7 +645,11 @@ async def test_reset_user_computer_recreates_registered_home(
 
     assert result.success
     assert user_home.is_dir()
-    assert list(user_home.iterdir()) == []
+    assert list(user_home.iterdir()) == ([share] if shared_mount else [])
+    if shared_mount:
+        assert (share / "sentinel").read_text(encoding="utf-8") == "public data"
+        assert (await engine.reset_user_computer("user-1")).success
+        assert (share / "sentinel").read_text(encoding="utf-8") == "public data"
     assert engine.session_manager.user_home_for_user("user-1") == user_home
     assert not engine._home_volume_marker("user-1").exists()
 
