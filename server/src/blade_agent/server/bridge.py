@@ -8,6 +8,7 @@ import logging
 import time
 import weakref
 from collections.abc import Awaitable, Callable
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -939,9 +940,11 @@ class SocketBridge(EventHandler):
         """
         if not events:
             return []
+        # Reserve the timestamp bytes in the frame limit before serialization.
+        server_time = datetime.now(timezone.utc).isoformat()
         envelope = len(
             json.dumps(
-                {"session_id": self.session_id, "events": []}, separators=(",", ":")
+                {"session_id": self.session_id, "events": [], "server_time": server_time}, separators=(",", ":")
             ).encode("utf-8")
         )
         frames: list[tuple[dict[str, Any], int]] = []
@@ -953,14 +956,14 @@ class SocketBridge(EventHandler):
             extra = size + (1 if batch else 0)
             # batch 为空时无条件收下：单个事件本身超限也必须独占一帧，不能被丢弃
             if batch and used + extra > _RAW_SOCKET_PAYLOAD_LIMIT:
-                frames.append(({"session_id": self.session_id, "events": batch}, used))
+                frames.append(({"session_id": self.session_id, "events": batch, "server_time": server_time}, used))
                 batch = [event]
                 used = envelope + size
             else:
                 batch.append(event)
                 used += extra
         if batch:
-            frames.append(({"session_id": self.session_id, "events": batch}, used))
+            frames.append(({"session_id": self.session_id, "events": batch, "server_time": server_time}, used))
         return frames
 
     async def _emit_raw_events(self, events: list[dict[str, Any]]) -> None:
@@ -1000,6 +1003,7 @@ class SocketBridge(EventHandler):
                 else shared_viewer_room(self.session_id)
             )
             for payload, size in self._raw_event_frames(segment):
+                payload["server_time"] = datetime.now(timezone.utc).isoformat()
                 observe_socket_emit("turn:events", size)
                 origins = [
                     origin
@@ -1170,7 +1174,10 @@ class SocketBridge(EventHandler):
                     )
                     is not None
                 ]
-                replay_payload = {**event_payload, "replayed": True}
+                replay_payload = {
+                    **event_payload, "replayed": True,
+                    "server_time": datetime.now(timezone.utc).isoformat(),
+                }
                 if origins and room != shared_viewer_room(self.session_id):
                     await self.sio.emit(
                         "turn:events",

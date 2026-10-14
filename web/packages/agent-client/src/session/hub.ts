@@ -1,3 +1,4 @@
+import { syncServerTime } from "../server-clock"
 import { completedBackgroundTask, type BackgroundTaskEvent } from "./background"
 import { LogCursor } from "./log-cursor"
 import type { BladeClient } from "../blade-client"
@@ -497,9 +498,10 @@ export class SessionHub {
     socket.on(
       "turn:events",
       (
-        data: { session_id?: string; events: RawEvent[]; replayed?: boolean },
+        data: { session_id?: string; events: RawEvent[]; replayed?: boolean; server_time?: string },
         acknowledge?: () => void,
       ) => {
+        syncServerTime(this.client, data.server_time)
         acknowledgeTurnEvents(acknowledge)
         if (data.session_id && (this.statusWatchCounts.has(data.session_id) || this.sessions.has(data.session_id)) &&
           data.events?.some((event) => event.type === "log:record")) {

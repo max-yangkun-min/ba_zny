@@ -852,6 +852,7 @@ export class ClientProjectionBuilder {
     state: TurnState,
     payload: Record<string, unknown>,
   ): void {
+    this.applyStreamTiming(state, payload)
     const firstTokenMs = payload.first_token_ms
     if (state.firstTokenMs === null && typeof firstTokenMs === "number" && firstTokenMs >= 0) {
       state.firstTokenMs = Math.round(firstTokenMs)

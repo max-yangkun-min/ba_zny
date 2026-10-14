@@ -50,7 +50,7 @@ func (g *Gateway) sendRunner(ctx context.Context, sid, id string, events []map[s
 		case <-tick.C:
 		}
 	}
-	payload := map[string]any{"session_id": id, "events": events, "replayed": replayed}
+	payload := map[string]any{"session_id": id, "events": events, "replayed": replayed, "server_time": time.Now().UTC().Format(time.RFC3339Nano)}
 	if delivered == nil {
 		return p.socket.Emit("turn:events", payload)
 	}

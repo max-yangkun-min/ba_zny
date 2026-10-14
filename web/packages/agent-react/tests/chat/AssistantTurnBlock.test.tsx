@@ -1543,6 +1543,12 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
     }
   })
 
+  it("运行计时只减服务器起点，没有服务器时间时不使用浏览器时钟", () => {
+    const messages: ChatMessage[] = [{ role: "assistant", content: "", timestamp: "2026-10-14T10:00:00Z", duration_ms: 10_000 }]
+    expect(getExecutionDurationMs({ messages, isStreaming: true })).toBe(10_000)
+    expect(getExecutionDurationMs({ messages, isStreaming: true, now: Date.parse("2026-10-14T10:00:11Z") })).toBe(11_000)
+  })
+
   it("用消息的真实 duration_ms 累加执行耗时", () => {
     expect(
       getExecutionDurationMs({

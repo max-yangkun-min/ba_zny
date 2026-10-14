@@ -1,3 +1,4 @@
+import { getServerTime } from "../src/server-clock"
 /**
  * 宿主（内置 Web）切到 AgentSession 时补齐的能力：原生运行时的投影规则、排队中断的 chat:end、
  * 经验引用保留、token 订阅偏好、状态订阅与 Hub 级事件、历史指令开关。
@@ -96,6 +97,23 @@ async function settle() {
 }
 
 describe("原生运行时", () => {
+  it("回放批次用本次服务器时间校准，首 token 使用服务器起点", async () => {
+    const socket = new FakeSocket()
+    const { client } = makeClient(socket)
+    const session = await new SessionHub(client).connect("clock-session")
+    const startedAt = "2026-10-14T10:00:00Z"
+    socket.fire("turn:events", {
+      session_id: "clock-session", server_time: "2026-10-14T10:00:10Z", replayed: true,
+      events: [
+        { type: "loop:turn", payload: { loop_name: "root", turn_id: "clock-turn" } },
+        { type: "llm:content:delta", payload: { loop_name: "root", content: "正在处理", started_at: startedAt } },
+      ],
+    })
+    expect(getServerTime(client)).toBeGreaterThanOrEqual(Date.parse("2026-10-14T10:00:10Z"))
+    expect(getServerTime(client)).toBeLessThan(Date.parse("2026-10-14T10:00:11Z"))
+    expect(session.getState().messages[0]?.timestamp).toBe(startedAt)
+  })
+
   it("丢掉用户发言之前宣告的空 assistant 回合，有内容后照常显示", async () => {
     const socket = new FakeSocket()
     const { client } = makeClient(socket, { detail: { runtime_type: "native" } })

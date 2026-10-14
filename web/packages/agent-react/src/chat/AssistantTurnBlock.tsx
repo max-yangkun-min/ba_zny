@@ -1,3 +1,5 @@
+import { useOptionalBladeClient } from "../context"
+import { getServerTime } from "@blade-hq/agent-client/internal"
 import { MessageImage } from "../components/MessageImage"
 import {
   ArrowUpRight,
@@ -120,11 +122,11 @@ export function formatExecutionDuration(durationMs: number) {
 export function getExecutionDurationMs({
   messages,
   isStreaming,
-  now = Date.now(),
+  now = null,
 }: {
   messages: ChatMessage[]
   isStreaming: boolean
-  now?: number
+  now?: number | null
 }) {
   const knownDuration = messages.reduce(
     (total, message) => {
@@ -145,7 +147,7 @@ export function getExecutionDurationMs({
     },
     0,
   )
-  if (!isStreaming) return knownDuration
+  if (!isStreaming || now === null) return knownDuration
 
   const startedAt = messages
     .map((message) => (message.timestamp ? Date.parse(message.timestamp) : Number.NaN))
@@ -520,20 +522,21 @@ function AssistantTurnBlockBase({
     persistentAskUserQuestions.length > 0 ||
     messages.some((message) => Boolean(message.reasoning)) ||
     resourceBlocks.length > 0
+  const client = useOptionalBladeClient()
   const executionDurationMs = getExecutionDurationMs({
     // 根消息的 duration 已覆盖等待子智能体的墙钟时间，不能再累计 turnMessages
     // 里收集到的子循环，否则嵌套和并行 Agent 都会重复计时。
     messages,
     isStreaming,
   })
-  const [clock, setClock] = useState(() => Date.now())
+  const [clock, setClock] = useState(() => performance.now())
   useEffect(() => {
     if (!isStreaming) return
-    const timer = window.setInterval(() => setClock(Date.now()), 1000)
+    const timer = window.setInterval(() => setClock(performance.now()), 1000)
     return () => window.clearInterval(timer)
   }, [isStreaming])
   const liveExecutionDurationMs = isStreaming
-    ? getExecutionDurationMs({ messages, isStreaming, now: clock })
+    ? getExecutionDurationMs({ messages, isStreaming, now: getServerTime(client, clock) })
     : executionDurationMs
 
   const observedMemoryRefs = useMemo(() => collectMemoryRefs(messages), [messages])

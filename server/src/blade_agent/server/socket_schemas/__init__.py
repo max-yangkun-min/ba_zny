@@ -340,6 +340,7 @@ class RawWireEvent(_AllowExtraModel):
 
 
 class TurnEvents(BaseModel):
+    server_time: str | None = None
     session_id: str
     events: list[RawWireEvent]
 

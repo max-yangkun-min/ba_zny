@@ -566,6 +566,7 @@ export namespace SystemNotificationPayloadSchema {
 export type SystemNotificationPayload = SystemNotificationPayloadSchema.SystemNotificationPayload
 
 export namespace TurnEventsPayloadSchema {
+  export type ServerTime = (string | null)
   export type SessionId = string
   export type Type = string
   export type StreamSequence = (number | null)
@@ -575,6 +576,7 @@ export namespace TurnEventsPayloadSchema {
   export type Events = RawWireEvent[]
 
   export interface TurnEventsPayload {
+  server_time?: ServerTime
   session_id: SessionId
   events: Events
   [k: string]: unknown
