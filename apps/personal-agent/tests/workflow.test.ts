@@ -36,6 +36,42 @@ async function setup() {
   return { app, store, engine, client, mcp, address, cookie, directory, close: async () => { await app.close(); rmSync(directory, { recursive: true, force: true }); } };
 }
 
+test('创建 BA 会话前注册的工具用最新会话读取附件，重试幂等且拒绝错误来源和重置后的调用', async () => {
+  const s = await setup();
+  try {
+    const conversation = s.store.main('alice');
+    const tool = conversationTools(s.engine, conversation).find(t => t.name === 'send_user_message')!;
+    assert.equal(conversation.ba_id, null);
+    s.store.run('UPDATE conversations SET ba_id=? WHERE id=?', 'created-ba', conversation.id);
+    const requests: string[] = [];
+    s.engine.blade.client = () => ({
+      fetch: async (_method: string, path: string) => {
+        requests.push(path);
+        return new Response('generated report');
+      },
+    }) as unknown as BladeClient;
+    const context = { sessionId: 'created-ba', signal: new AbortController().signal };
+    const input = { requestId: 'first-path-publish', attachments: [{ name: 'report.txt', path: 'report.txt' }] };
+    assert.equal((await tool.handler(input, { ...context, sessionId: 'other-ba' })).isError, true);
+    assert.deepEqual(requests, []);
+    const published = await tool.handler(input, context);
+    assert.equal(published.isError, undefined);
+    assert.deepEqual(requests, ['/api/sessions/created-ba/files/report.txt']);
+    const messages = s.store.messages('alice');
+    assert.equal(messages.length, 1);
+    assert.equal(s.store.fileBytes(messages[0].attachments[0].id).toString(), 'generated report');
+    assert.deepEqual(await tool.handler(input, context), published);
+    assert.equal(requests.length, 1);
+    assert.equal(s.store.messages('alice').length, 1);
+    assert.equal((await tool.handler({ ...input, requestId: 'next-path-publish' }, context)).isError, undefined);
+    assert.equal(requests.length, 2);
+    s.store.reset('alice');
+    assert.equal((await tool.handler(input, context)).isError, true);
+    assert.equal(requests.length, 2);
+    assert.deepEqual(s.store.messages('alice'), []);
+  } finally { await s.close(); }
+});
+
 test('任务按最近更新时间排序，更新旧任务后排在新建任务之前', async () => {
   const s = await setup();
   try {

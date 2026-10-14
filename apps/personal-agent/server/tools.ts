@@ -26,7 +26,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
   let inFlight = executions.get(engine);
   if (!inFlight) { inFlight = new Map(); executions.set(engine, inFlight); }
   const tools: ProviderTool[] = [];
-  function registerTool<T extends z.ZodRawShape>(name: string, definition: { description: string; inputSchema: T }, handler: (input: z.output<z.ZodObject<T>>, signal: AbortSignal) => Promise<ProviderToolResult>) {
+  function registerTool<T extends z.ZodRawShape>(name: string, definition: { description: string; inputSchema: T }, handler: (input: z.output<z.ZodObject<T>>, signal: AbortSignal, current: ConversationRow) => Promise<ProviderToolResult>) {
     const schema = z.object(definition.inputSchema);
     tools.push({ name, description: definition.description,
       inputSchema: z.toJSONSchema(schema, { target: 'draft-2020-12', io: 'input', unrepresentable: 'any' }),
@@ -35,7 +35,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
           if (context.signal.aborted) throw new Error('工具调用已取消');
           const current = engine.store.conversation(conversation.id);
           if (!current || current.owner !== conversation.owner || !current.ba_id || current.ba_id !== context.sessionId) throw new Error('会话来源无效或助手已重置');
-          return await handler(schema.parse(input), context.signal);
+          return await handler(schema.parse(input), context.signal, current);
         } catch (error) { return { isError: true, content: [{ type: 'text', text: engine.safeError(error) }] }; }
       },
     });
@@ -75,7 +75,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
   registerTool('send_user_message', {
     description: '用户只能看到本工具发布的消息和附件，看不到任何普通 assistant 回复、思考、工具结果或内部回执。所有给用户的内容，包括问候、确认、澄清、进度、答案和最终交付，都必须通过本工具发送，普通回复不能替代。向用户发布不可编辑或撤回的消息。messages 按顺序分别显示正文和文件。示例：{"requestId":"deliver-001","messages":[{"content":"做好了，见附件"},{"attachments":[{"name":"汇报.html","path":"汇报.html"}]}]}。也接受 messages 中的纯字符串和直接文件对象。文件由本服务通过当前会话身份读取 path，调用 plugin_run 时不要传 files/read/write（该会话 MCP 来源不使用 BA 插件文件授权）。与顶层 content/attachments 二选一。发布不表示任务完成，用户回复始终交给主助手。',
     inputSchema: { requestId, content: z.string().max(64000).default(''), attachments: z.array(attachment).max(10).default([]), messages: z.array(messageItem).min(1).max(20).optional().describe('按顺序发布的消息列表：{content,attachments}，也可使用纯字符串或{name,path}文件对象；与顶层 content/attachments 二选一') },
-  }, (input, signal) => result(() => execute('send_user_message', input, signal, async () => {
+  }, (input, signal, current) => result(() => execute('send_user_message', input, signal, async () => {
     if (input.messages && (input.content.trim() || input.attachments.length)) throw new Error('messages 与顶层 content/attachments 不能同时使用');
     const messages = input.messages?.map(item => typeof item === 'string' ? { content: item, attachments: [] } : 'name' in item ? { content: '', attachments: [item] } : item) ?? [{ content: input.content, attachments: input.attachments }];
     if (messages.some(m => !m.content.trim() && !m.attachments.length)) throw new Error('消息和附件不能同时为空');
@@ -88,7 +88,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
         if (file.fileId) {
           const owned = engine.store.file(conversation.owner, file.fileId); if (!owned) throw new Error('附件不存在'); stored = owned;
         } else {
-          const bytes = file.path ? await engine.blade.file(conversation, file.path, signal) : Buffer.from(file.content!, 'utf8');
+          const bytes = file.path ? await engine.blade.file(current, file.path, signal) : Buffer.from(file.content!, 'utf8');
           guard(signal);
           stored = engine.store.saveFile(conversation.owner, basename(file.name).replace(/[\r\n\x00]/g, '_'), file.mime ?? mimeFor(file.name), bytes);
         }
