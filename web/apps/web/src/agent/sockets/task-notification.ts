@@ -1,5 +1,5 @@
 import { readStartupPreference } from "../api/startup-preferences"
-import { findCachedSession } from "../runtime/session-cache"
+import { resolveTaskNotificationTarget, type TaskNotificationTarget } from "./task-notification-target"
 import { useSessionStore } from "../stores/session-store"
 import { toast } from "sonner"
 
@@ -115,8 +115,12 @@ export function notifyTaskEvent(args: {
 }): void {
   if (typeof document === "undefined") return
   const state = preferences
-  void loadTaskNotificationPrefs().then(() => {
-    if (preferences === state && state.identity !== null && state.loaded) deliverTaskEvent(args)
+  void loadTaskNotificationPrefs().then(async () => {
+    if (preferences !== state || state.identity === null || !state.loaded || !state.enabled) return
+    const target = await resolveTaskNotificationTarget(args.sessionId)
+    if (preferences === state && target) deliverTaskEvent(args, target)
+  }).catch((error: unknown) => {
+    console.warn("[task-notification] 无法确认提醒归属", error)
   })
 }
 
@@ -138,7 +142,7 @@ function deliverTaskEvent(args: {
   title?: string
   detail?: string
   dedupeKey?: string
-}): void {
+}, target: TaskNotificationTarget): void {
   if (!preferences.enabled) return
   if (args.dedupeKey) {
     if (deliveredKeys.has(args.dedupeKey)) return
@@ -149,11 +153,13 @@ function deliverTaskEvent(args: {
   // Mark the event above as handled even when the user has already seen it.
   if (args.kind === "completed" && isViewingSession(args.sessionId)) return
 
-  const sessionLabel = resolveSessionLabel(args.sessionId)
+  const sessionLabel = target.title
   const body = [KIND_LABEL[args.kind], args.title].filter(Boolean).join(" · ")
   const description = args.detail ? `${body}\n${args.detail}` : body
+  const state = preferences
   const open = (): void => {
-    navigateToSession(args.sessionId)
+    if (preferences !== state || state.identity === null) return
+    navigateToTarget(target.path)
   }
   const options = {
     id: `task-status:${args.sessionId}`,
@@ -171,17 +177,11 @@ function deliverTaskEvent(args: {
     flashTitle(`${KIND_LABEL[args.kind]} · ${sessionLabel}`)
     badgeFavicon()
     chime()
-    fireSystemNotification(sessionLabel, description, args.sessionId, args.kind)
+    fireSystemNotification(sessionLabel, description, args.sessionId, args.kind, open)
   }
 }
 
-function resolveSessionLabel(sessionId: string): string {
-  const intent = findCachedSession(sessionId)?.intent?.trim()
-  return intent || "会话"
-}
-
-function navigateToSession(sessionId: string): void {
-  const target = `/chat/${sessionId}`
+function navigateToTarget(target: string): void {
   if (window.location.pathname !== target) {
     window.history.pushState(window.history.state, "", target)
     window.dispatchEvent(new PopStateEvent("popstate"))
@@ -330,6 +330,7 @@ function fireSystemNotification(
   body: string,
   sessionId: string,
   kind: TaskNotifyKind,
+  open: () => void,
 ): void {
   if (!preferences.system || !isSystemNotifySupported()) return
   if (Notification.permission !== "granted") return
@@ -342,7 +343,7 @@ function fireSystemNotification(
     })
     notification.onclick = () => {
       window.focus()
-      navigateToSession(sessionId)
+      open()
       notification.close()
     }
   } catch {

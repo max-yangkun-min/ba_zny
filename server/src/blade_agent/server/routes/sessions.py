@@ -193,6 +193,8 @@ class McpSourceRequest(BaseModel):
 class CreateSessionRequest(BaseModel):
     model_config = {"extra": "forbid"}
     intent: str = ""
+    # Application ownership, independent of interactive/headless execution.
+    initiator: Literal["ui", "sdk"] = "sdk"
     anonymous: bool = False
     solution_ref: BuiltinSolutionRefRequest | HubSolutionRefRequest | None = Field(
         None,
@@ -1070,13 +1072,14 @@ async def create_session(
             create_kwargs["biz_role_id"] = resolved_solution.biz_role_id
         port_pool = get_sandbox_port_pool()
 
-        def _ensure_user_sandbox_ports(sid: str, workspace: Path) -> None:
+        def _prepare_session_resources(sid: str, workspace: Path) -> None:
             del workspace
+            engine.session_manager.index.record_initiator(sid, body.initiator)
             if anonymous_id:
                 AnonymousSessionStore(engine._workspace / ".sessions.db").register(sid, creator_id)
             port_pool.ensure_user_block(user_id)
 
-        create_kwargs["pre_init_hook"] = _ensure_user_sandbox_ports
+        create_kwargs["pre_init_hook"] = _prepare_session_resources
 
         # Runtime 绑定
         runtime_type, runtime_daemon_id, runtime_agent_id = await asyncio.to_thread(

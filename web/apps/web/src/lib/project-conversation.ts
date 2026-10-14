@@ -10,17 +10,11 @@ export async function createProjectConversation(
 ): Promise<string> {
   const solutionId = APP_DEV_SOLUTION_ID
   const bizRoleId = "default"
-  const sessionResp = await apiFetchResponse("/api/sessions", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      intent: "",
-      solution_id: solutionId,
-      biz_role_id: bizRoleId,
-    }),
+  const { session_id: sessionId } = await sessionsApi.createSessionWithRequest({
+    intent: "",
+    solution_id: solutionId,
+    biz_role_id: bizRoleId,
   })
-  if (!sessionResp.ok) throw new Error("创建项目对话失败")
-  const { session_id: sessionId } = (await sessionResp.json()) as { session_id: string }
   const registerResp = await apiFetchResponse(`${AGENT_BOARD_API}/projects/${projectId}/sessions`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },

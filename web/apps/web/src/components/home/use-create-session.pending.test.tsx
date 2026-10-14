@@ -108,6 +108,10 @@ beforeEach(() => {
   })
   socketSend.mockResolvedValue(true)
   apiFetch.mockResolvedValue({ session_id: "s-new" })
+  // Keep the request fixture shared with project creation; production uses the Web wrapper.
+  createSessionWithRequest.mockImplementation((request) => apiFetch("/api/sessions", {
+    method: "POST", body: JSON.stringify(request),
+  }))
   prepareSessionPluginConfig.mockResolvedValue({
     plugin: "demo-login",
     config: { state: "not_required", reason: null, schema: null, values: {}, write_only: [], revision: null, errors: [] },

@@ -18,7 +18,7 @@ const mocks = vi.hoisted(() => {
     })) as typeof window.matchMedia
   }
   return {
-    apiFetch: vi.fn(),
+    createSessionWithRequest: vi.fn(),
     navigate: vi.fn(),
     registerCreatedSession: vi.fn(),
     patchSessionCaches: vi.fn(),
@@ -28,13 +28,13 @@ const mocks = vi.hoisted(() => {
 })
 
 vi.mock("@/agent", () => ({
-  apiFetch: mocks.apiFetch,
+  apiFetch: vi.fn(),
   buildMessageContent: vi.fn((text) => text),
   invalidateChatGroupQueries: vi.fn(),
   patchSessionCaches: mocks.patchSessionCaches,
   registerCreatedSession: mocks.registerCreatedSession,
   sendSessionMessage: mocks.send,
-  sessionsApi: {},
+  sessionsApi: { createSessionWithRequest: mocks.createSessionWithRequest },
   uploadFiles: vi.fn(),
   useSessionStore: (selector: (state: Record<string, unknown>) => unknown) =>
     selector({
@@ -68,7 +68,7 @@ describe("home session auto title", () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
-    mocks.apiFetch.mockResolvedValue({ session_id: "session-1" })
+    mocks.createSessionWithRequest.mockResolvedValue({ session_id: "session-1" })
     mocks.send.mockResolvedValue(true)
     createSession = null
     container = document.createElement("div")
@@ -96,19 +96,13 @@ describe("home session auto title", () => {
       })
     })
 
-    expect(mocks.apiFetch).toHaveBeenCalledWith(
-      "/api/sessions",
-      expect.objectContaining({
-        method: "POST",
-        body: JSON.stringify({
-          intent: "",
-          model: null,
-          enable_thinking: undefined,
-          solution_id: "general_chat",
-          runtime_type: "sandbox",
-        }),
-      }),
-    )
+    expect(mocks.createSessionWithRequest).toHaveBeenCalledWith({
+      intent: "",
+      model: null,
+      enable_thinking: undefined,
+      solution_id: "general_chat",
+      runtime_type: "sandbox",
+    })
     expect(mocks.registerCreatedSession).toHaveBeenCalledWith(
       expect.objectContaining({ id: "session-1", intent: "" }),
       "executing",

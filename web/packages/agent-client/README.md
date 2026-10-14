@@ -111,6 +111,8 @@ const configured = await client.sessions.create({ intent: "数据分析", model:
 
 两者都返回 [`AgentSession`](#agentsession)。
 
+SDK 创建的会话默认归接入应用（`initiator: "sdk"`），运行事件仍由 SDK 交付，提醒展示和点击导航由接入应用自行处理，BA 内置 Web 不弹出这些会话的完成或等待回复提醒。内置 Web 创建入口显式使用 `initiator: "ui"`；此字段表示应用归属，与 headless 执行模式无关。
+
 ### 声明完整会话
 
 自定义 Solution、Skill 和模型无需手写上传步骤：

@@ -2,6 +2,15 @@ import { describe, expect, it, vi } from "vitest"
 import { BladeClient, SessionSetupError, type AgentSession } from "../src"
 
 describe("声明式会话", () => {
+  it.each([undefined, "ui", "sdk"] as const)("创建时传递应用归属 %s，不依赖 headless", async (initiator) => {
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      expect(JSON.parse(String(init?.body)).initiator).toBe(initiator ?? "sdk")
+      return Response.json({ session_id: "s1" })
+    })
+    const client = new BladeClient({ baseUrl: "https://blade.example.com", fetchImpl })
+    await client.sessions.createSessionWithRequest({ initiator })
+  })
+
   it("保留正式 Solution 来源筛选参数", async () => {
     const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input))

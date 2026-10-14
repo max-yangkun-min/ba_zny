@@ -54,6 +54,10 @@ def test_builtin_package_input_must_use_builtin_ref_resolution() -> None:
 
 class _FakeEngine:
     def __init__(self) -> None:
+        self.initiators: dict[str, str] = {}
+        self.session_manager = SimpleNamespace(index=SimpleNamespace(
+            record_initiator=lambda sid, source: self.initiators.setdefault(sid, source),
+        ))
         self.calls: list[dict[str, object]] = []
         self.create_kwargs: list[dict[str, object]] = []
         self.solution_events: list[tuple[str, str]] = []
@@ -663,3 +667,15 @@ def test_create_session_maps_unknown_solution_to_4xx(monkeypatch) -> None:
     assert "发布到 Hub" in response.json()["detail"]
     assert "SDK 上传临时 Solution" in response.json()["detail"]
     assert engine.solution_events == []
+
+
+@pytest.mark.parametrize("initiator", [None, "sdk", "ui"])
+def test_create_records_application_ownership_before_first_run(monkeypatch, initiator) -> None:
+    engine = _FakeEngine()
+    payload = {"intent": "普通交互调用"}
+    if initiator is not None:
+        payload["initiator"] = initiator
+    with _client(engine, monkeypatch) as client:
+        response = client.post("/api/sessions", json=payload)
+    assert response.status_code == 200
+    assert engine.initiators == {"session-1": initiator or "sdk"}

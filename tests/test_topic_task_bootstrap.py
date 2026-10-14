@@ -41,6 +41,7 @@ async def test_bootstrap_admission_owner_message_and_cleanup(
 
     async def create(body, auth):
         assert body.runtime_type == "sandbox" and body.chat_group_id == group.id
+        assert body.initiator == "ui"
         assert auth.user_id == "a"
         if failure == "create":
             raise ValueError("create failed")

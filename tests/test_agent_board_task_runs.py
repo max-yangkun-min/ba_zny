@@ -18,6 +18,8 @@ from blade_agent.host.agent_board.models import (
 from blade_agent.host.agent_board.store import AgentBoardStore
 from blade_agent.host.agent_board.task_workspace import TaskWorkspace
 from blade_agent.host.sessions import SessionStatus
+from blade_agent.host.sessions.index import SessionIndex
+from blade_agent.host.sessions.chat_groups import ChatGroupStore
 from blade_agent.host.runner_port import RunTicket
 from blade_agent.server import socketio_daemon
 from blade_agent.server.routes import _agent_board_task_runs as task_run_routes
@@ -954,11 +956,20 @@ async def _async_value(value: int) -> int:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("initiator", ["ui", "sdk", "ui-group", "sdk-group", "missing-source", "unknown"])
 async def test_each_execution_generation_gets_a_fresh_session(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    initiator: str,
 ) -> None:
     store, project_id, task_id = _task_store(tmp_path)
+    index = SessionIndex(tmp_path)
+    groups = ChatGroupStore(tmp_path)
+    group = groups.create("u1", "应用工作空间", initiator="sdk" if initiator == "sdk-group" else "ui") if initiator.endswith("-group") else None
+    if initiator != "missing-source":
+        index.create("origin-session", "", user_id="u1", chat_group_id=group.id if group else None)
+        index.record_initiator("origin-session", "ui" if group else initiator)
+    expected_initiator = "unknown" if initiator in {"missing-source", "unknown"} else "sdk" if initiator.startswith("sdk") else "ui"
     created_sessions: list[str] = []
     started_sessions: list[str] = []
 
@@ -968,8 +979,10 @@ async def test_each_execution_generation_gets_a_fresh_session(
             return None
 
     class FakeEngine:
+        _chat_group_store = groups
         runner = _business_runner(store)
         session_manager = FakeSessionManager()
+        session_manager.index = index
 
         @staticmethod
         async def ensure_user_home_async(_user_id: str) -> Path:
@@ -979,6 +992,8 @@ async def test_each_execution_generation_gets_a_fresh_session(
         def create_session(**_kwargs: object) -> str:
             session_id = f"task-session-{len(created_sessions) + 1}"
             created_sessions.append(session_id)
+            index.create(session_id, "", user_id="u1")
+            _kwargs["pre_init_hook"](session_id, tmp_path)
             return session_id
 
         @staticmethod
@@ -1033,6 +1048,7 @@ async def test_each_execution_generation_gets_a_fresh_session(
         fake_start_run_background,
     )
 
+    monkeypatch.setattr(task_run_routes, "get_sandbox_port_pool", lambda: SimpleNamespace(ensure_user_block=lambda _user: None))
     first = store.create_task_run(task_id, project_id)
     assert first is not None
     await task_run_routes._dispatch_task_run(first.id)
@@ -1051,6 +1067,7 @@ async def test_each_execution_generation_gets_a_fresh_session(
 
     assert created_sessions == ["task-session-1", "task-session-2"]
     assert started_sessions == ["task-session-1", "task-session-2"]
+    assert [index.get(sid).initiator for sid in created_sessions] == [expected_initiator, expected_initiator]
 
 
 @pytest.mark.asyncio

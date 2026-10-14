@@ -115,6 +115,8 @@ export interface SessionPluginConfigUpdate {
 }
 
 export interface CreateSessionRequest {
+  /** Notification owner. Built-in Web declares ui; external applications default to sdk. */
+  initiator?: "ui" | "sdk"
   /** 认证创建独立匿名沙盒；链接持有者可继续聊天，不继承个人资源。 */
   anonymous?: boolean
   intent?: string
@@ -428,6 +430,7 @@ function toCreateSessionPayload(request: CreateSessionRequest) {
   const solutionRef = request.solution_ref ?? externalSolutionRef(request.solution_id)
   return {
     intent: request.intent ?? "",
+    initiator: request.initiator ?? "sdk",
     anonymous: request.anonymous,
     solution_id: solutionRef ? undefined : request.solution_id,
     solution_ref: solutionRef,

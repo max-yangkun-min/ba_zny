@@ -50,7 +50,7 @@ class SessionRow(Base):
     is_example = sa.Column(sa.Boolean, nullable=False, server_default=sa.false())
     memory_enabled = sa.Column(sa.Boolean, nullable=False, server_default=sa.true())
     is_persistent = sa.Column(sa.Boolean, nullable=True, server_default=sa.false())
-    initiator = sa.Column(sa.Text, nullable=True)  # First accepted chat: ui / sdk.
+    initiator = sa.Column(sa.Text, nullable=True)  # Application ownership: ui / sdk / unknown.
     is_headless = sa.Column(sa.Boolean, nullable=False, server_default=sa.false())
     session_env = sa.Column(sa.Text, nullable=True)  # JSON-as-text
     plugin_selection = sa.Column(sa.Text, nullable=True)  # Internal session meta; JSON list

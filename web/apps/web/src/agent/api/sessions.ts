@@ -105,8 +105,9 @@ export const listSessionsWithSkillData = (
 export const searchOwnedContent = (
   ...args: Parameters<SessionsResource["searchOwnedContent"]>
 ): ReturnType<SessionsResource["searchOwnedContent"]> => r().searchOwnedContent(...args)
-export const createSession = (...args: Parameters<SessionsResource["createSession"]>) => r().createSession(...args)
-export const createSessionWithRequest = (...args: Parameters<SessionsResource["createSessionWithRequest"]>) => r().createSessionWithRequest(...args)
+export const createSession = (intent = "") => createSessionWithRequest({ intent })
+export const createSessionWithRequest = (request: Parameters<SessionsResource["createSessionWithRequest"]>[0]) =>
+  r().createSessionWithRequest({ ...request, initiator: "ui" })
 export const getSession = (...args: Parameters<SessionsResource["getSession"]>) => r().getSession(...args)
 export const updateSession = (...args: Parameters<SessionsResource["updateSession"]>) => r().updateSession(...args)
 export const pinSession = (...args: Parameters<SessionsResource["pinSession"]>) => r().pinSession(...args)

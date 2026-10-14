@@ -897,7 +897,7 @@ class SessionIndex:
             s.commit()
 
     def record_initiator(self, session_id: str, source: str) -> None:
-        if source not in {"ui", "sdk"}:
+        if source not in {"ui", "sdk", "unknown"}:
             raise ValueError("Unknown session initiator")
         with self._sessionmaker() as s:
             s.execute(sa.update(SessionRow).where(

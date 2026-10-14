@@ -232,8 +232,26 @@ async def _dispatch_task_run(run_id: int) -> None:
     def _bind_runtime(session_id: str, _workspace: Path) -> None:
         bind_session_runtime_record(session_id, runtime)
 
+    source_id = run.origin_session_id or project.owner_session_id
+
     def _ensure_user_ports(session_id: str, _workspace: Path) -> None:
-        session = engine.session_manager.index.get(session_id)
+        index = engine.session_manager.index
+        source = index.get(source_id) if source_id else None
+        # Headless is an execution mode, not the application that owns this task.
+        initiator = "ui"
+        if source_id and source is None:
+            initiator = "unknown"
+        elif source is not None and source.initiator in {"sdk", "unknown"}:
+            initiator = source.initiator
+        if initiator != "sdk" and source is not None and source.chat_group_id:
+            groups = getattr(engine, "_chat_group_store", None)
+            group = groups.get(source.chat_group_id, source.user_id) if groups is not None else None
+            if group is None:
+                initiator = "unknown"
+            elif group.initiator == "sdk":
+                initiator = "sdk"
+        index.record_initiator(session_id, initiator)
+        session = index.get(session_id)
         if session is not None:
             get_sandbox_port_pool().ensure_user_block(session.user_id)
 

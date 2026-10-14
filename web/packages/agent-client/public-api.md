@@ -395,6 +395,7 @@ daemon_id: string | null | undefined
 disable_tools: string[] | null | undefined
 enable_thinking: boolean | null | undefined
 env: Record<string, string> | undefined
+initiator: "ui" | "sdk" | undefined
 intent: string | undefined
 mcp_sources: McpSourceConfig[] | undefined
 memory_enabled: boolean | null | undefined

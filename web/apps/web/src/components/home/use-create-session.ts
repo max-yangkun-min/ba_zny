@@ -1,6 +1,7 @@
 import type { TopicAssetRef } from "@blade-hq/agent-client"
 import {
   apiFetch,
+  sessionsApi,
   buildMessageContent,
   invalidateChatGroupQueries,
   patchSessionCaches,
@@ -26,10 +27,6 @@ interface InternalCreateSessionRequest {
   // 普通首页会话必须显式固定到沙盒。用户在“设备与连接”中设置的
   // runtime.default 只用于显式选择远程/本机执行，不能改变普通会话语义。
   runtime_type?: "sandbox"
-}
-
-interface CreateSessionResponse {
-  session_id: string
 }
 
 interface CreateProjectResponse {
@@ -99,10 +96,7 @@ function draftKey(text: string, attachments: HomeAttachment[]): string {
 }
 
 function createBladeFrontendSession(request: InternalCreateSessionRequest) {
-  return apiFetch<CreateSessionResponse>("/api/sessions", {
-    method: "POST",
-    body: JSON.stringify(request),
-  })
+  return sessionsApi.createSessionWithRequest(request)
 }
 
 /**

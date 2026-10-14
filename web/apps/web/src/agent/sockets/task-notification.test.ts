@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 const mocks = vi.hoisted(() => ({
+  resolveTarget: vi.fn(),
   toastSuccess: vi.fn(),
   toastError: vi.fn(),
   toastInfo: vi.fn(),
@@ -29,9 +30,8 @@ vi.mock("../stores/session-store", () => ({
   },
 }))
 
-// 通知标题取会话缓存里的会话名；这里只给一个会话。
-vi.mock("../runtime/session-cache", () => ({
-  findCachedSession: (id: string) => (id === "s1" ? { id: "s1", intent: "月度报表" } : undefined),
+vi.mock("./task-notification-target", () => ({
+  resolveTaskNotificationTarget: mocks.resolveTarget,
 }))
 
 // 投递在偏好加载 settle 后异步发生；macrotask 冲刷所有微任务。
@@ -50,6 +50,7 @@ async function loadModule() {
 beforeEach(() => {
   vi.resetModules()
   vi.clearAllMocks()
+  mocks.resolveTarget.mockImplementation(async (id: string) => ({ title: "月度报表", path: `/chat/${id}` }))
   mocks.getUserPreference.mockResolvedValue(null)
   setHidden(false)
   window.history.replaceState(null, "", "/")
@@ -228,4 +229,60 @@ it.each(["reject", "pending"])("系统偏好 %s 不阻塞站内提醒", async (f
   await flush()
   expect(mocks.toastSuccess).toHaveBeenCalledOnce()
   expect(mod.isSystemNotifyEnabled()).toBe(false)
+})
+
+it("SDK 应用归属不投递任何提醒", async () => {
+  mocks.resolveTarget.mockResolvedValue(null)
+  setHidden(true)
+  const mod = await loadModule()
+  mod.notifyTaskEvent({ sessionId: "pa-main", kind: "completed" })
+  await flush()
+  expect(mocks.toastSuccess).not.toHaveBeenCalled()
+  expect(document.title).not.toContain("任务已完成")
+})
+
+it("归属查询期间换身份不投递，已展示的旧提醒也不能再跳转", async () => {
+  const mod = await loadModule()
+  mod.notifyTaskEvent({ sessionId: "s1", kind: "completed" })
+  await flush()
+  const open = mocks.toastSuccess.mock.calls[0][1].action.onClick
+  let resolve!: (value: { title: string; path: string }) => void
+  mocks.resolveTarget.mockImplementation(() => new Promise(done => { resolve = done }))
+  mod.notifyTaskEvent({ sessionId: "s2", kind: "completed" })
+  await flush()
+  mod.setTaskNotificationIdentity("user-2")
+  resolve({ title: "上一个用户的消息", path: "/chat/s2" })
+  await flush()
+  expect(mocks.toastSuccess).toHaveBeenCalledOnce()
+  open()
+  expect(window.location.pathname).toBe("/")
+})
+
+it("toast 与系统通知使用同一业务入口", async () => {
+  mocks.resolveTarget.mockResolvedValue({ title: "项目任务", path: "/p/42/chat/s1" })
+  const notices: Array<{ onclick?: () => void; close: () => void }> = []
+  class FakeNotification {
+    static permission = "granted"
+    onclick?: () => void
+    close = vi.fn()
+    constructor() { notices.push(this) }
+  }
+  vi.spyOn(window, "focus").mockImplementation(() => undefined)
+  vi.stubGlobal("Notification", FakeNotification)
+  vi.stubGlobal("isSecureContext", true)
+  try {
+    setHidden(true)
+    const mod = await loadModule()
+    mod.configureTaskNotifications({ system: true })
+    mod.notifyTaskEvent({ sessionId: "s1", kind: "completed" })
+    await flush()
+    mocks.toastSuccess.mock.calls[0][1].action.onClick()
+    expect(window.location.pathname).toBe("/p/42/chat/s1")
+    window.history.replaceState(null, "", "/")
+    notices[0].onclick?.()
+    expect(window.location.pathname).toBe("/p/42/chat/s1")
+    mod.setTaskNotificationIdentity(null)
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })
