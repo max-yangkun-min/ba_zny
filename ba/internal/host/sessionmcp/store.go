@@ -129,6 +129,7 @@ func (s *Store) List(ctx context.Context, id Identity) ([]Entry, error) {
 	for _, source := range sources {
 		names := make([]string, 0, len(catalog[source.ID]))
 		for _, tool := range catalog[source.ID] {
+			redactToolDefinition(tool, []string{source.Token})
 			names = append(names, tool.Name)
 		}
 		sort.Strings(names)
@@ -136,7 +137,7 @@ func (s *Store) List(ctx context.Context, id Identity) ([]Entry, error) {
 		if source.Revoked {
 			status = "已撤销"
 		}
-		entries = append(entries, Entry{ID: "session:" + source.ID, Description: source.Description, Status: status, Tools: names})
+		entries = append(entries, Entry{ID: "session:" + source.ID, Description: source.Description, Status: status, Tools: names, CatalogTools: catalog[source.ID]})
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].ID < entries[j].ID })
 	return entries, nil
@@ -167,7 +168,20 @@ func (s *Store) Admit(ctx context.Context, id Identity, source string, purpose P
 		}
 		for _, item := range sources {
 			if "session:"+item.ID == source && !item.Revoked {
-				return Admission{ID: source, Server: item.ID, Description: item.Description, Transport: "streamable-http", URL: item.URL, Revision: credentialDigest(item.URL), BearerToken: item.Token, Sensitive: []string{item.Token}, CredentialRevision: credentialDigest(item.Token), IncludeTools: item.IncludeTools}, nil
+				disabled := []string{}
+				if purpose == AgentPurpose {
+					names, err := s.sessionDisabledTools(ctx, id)
+					if err != nil {
+						return Admission{}, err
+					}
+					prefix := "mcp_" + item.ID + ":"
+					for _, name := range names {
+						if strings.HasPrefix(name, prefix) {
+							disabled = append(disabled, strings.TrimPrefix(name, prefix))
+						}
+					}
+				}
+				return Admission{ID: source, Server: item.ID, Description: item.Description, Transport: "streamable-http", URL: item.URL, Revision: credentialDigest(item.URL), BearerToken: item.Token, Sensitive: []string{item.Token}, CredentialRevision: credentialDigest(item.Token), IncludeTools: item.IncludeTools, DisabledTools: disabled}, nil
 			}
 		}
 		return Admission{}, domainError("此来源未授权或凭据已撤销")

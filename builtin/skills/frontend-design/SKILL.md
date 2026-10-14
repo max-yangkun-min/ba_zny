@@ -23,10 +23,10 @@ metadata:
 
 完成不依赖相邻资源的自包含 HTML 页面后，把文件交给 Blade 的右侧预览区；工具只传文件引用，不传 HTML 正文：
 
-先用 `platform_inspect`（`domain="ui"`）查看参数，再用 `platform_run`：
+先用 `lazy_tool_inspect`（`tool="platform:ui/show"`）查看参数，再用 `lazy_tool_run`：
 
 ```json
-{"domain":"ui","tool":"show","arguments":{"html_path":"<HTML 文件路径>","target":"preview"}}
+{"tool":"platform:ui/show","arguments":{"html_path":"<HTML 文件路径>","target":"preview"}}
 ```
 
 右侧首次打开时读取当前文件；文件更新后保留正在操作的页面，由用户点击“刷新”加载最新内容。

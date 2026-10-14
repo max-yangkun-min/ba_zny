@@ -10,7 +10,7 @@ description: >-
 
 # 部署上线
 
-页面预览先 inspect `ui`，再用 `platform_run` 调用 `ui.show`；上线管理仍用 `blade app deploy`。
+页面预览先 inspect `platform:ui/show`，再用 `lazy_tool_run` 调用 `platform:ui/show`；上线管理仍用 `blade app deploy`。
 
 把当前应用交给 Blade OS 管理成一个独立、长期运行的服务。构建产物必须自包含——不依赖当前
 开发沙盒里已经装好的依赖或运行时，Blade OS 会在一个全新的、干净的容器里重新构建它。你只
@@ -22,7 +22,7 @@ deploy up` 接收结构化参数（端口、启动命令、环境变量……）
 ## 何时使用
 
 用户明确说"发布""上线""部署""长期访问""分享给别人用"这类诉求时使用。仅仅是想临时
-预览一下页面效果、还在来回改需求、或用户没提出上线诉求时不要触发——继续用 `platform_run` 的 `ui.show`
+预览一下页面效果、还在来回改需求、或用户没提出上线诉求时不要触发——继续用 `lazy_tool_run` 的 `platform:ui/show`
 展示即可。
 
 **"发布"两个字本身有歧义，跟 publish skill 区分**：用户提到"应用市场"/"应用商店"/
@@ -350,7 +350,7 @@ blade app deploy up --title "<展示名>" \
 会自动使用）。`verify` 不经过域名入口；`status=running` 时直接回执地址，用户若打不开
 再查域名 Host 与页面资源。
 
-**不要用 `platform_run` 的 `ui.show`（`url` 为地址、`target="preview"`） 展示已部署应用的效果，会直接 403**：
+**不要用 `lazy_tool_run` 的 `platform:ui/show`（`url` 为地址、`target="preview"`） 展示已部署应用的效果，会直接 403**：
 `--preview` 走的是 `/api/sessions/{id}/preview-url`，服务端只认"当前沙盒自己转发出来
 的端口"（`_session_host_ports`），部署到 Blade OS 的应用是完全独立的另一个容器，端口
 根本不在这个白名单里——不管传 `service_url` 还是 `verify_url` 都一样直接 403，换地址

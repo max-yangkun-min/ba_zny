@@ -37,8 +37,8 @@ func (m *htmlRenderEngineModel) Complete(_ context.Context, request llm.Request,
 	calls[0].Function.Name = "RenderHtml"
 	calls[0].Function.Arguments = `{"description":"展示销售摘要","html":"<main>销售摘要</main>","title":" 本周销售 ","height":420}`
 	if m.platform {
-		calls[0].Function.Name = "platform_run"
-		calls[0].Function.Arguments = `{"domain":"ui","tool":"show","arguments":{"html_path":"report.html","title":"本周销售","height":420}}`
+		calls[0].Function.Name = "lazy_tool_run"
+		calls[0].Function.Arguments = `{"tool":"platform:ui/show","arguments":{"html_path":"report.html","title":"本周销售","height":420}}`
 	}
 	calls[1].Function.Name = "WebSearch"
 	calls[1].Function.Arguments = `{"description":"查询销售资料","query":"sales"}`
@@ -52,7 +52,7 @@ func TestRenderHtmlEngineSurvivesPlatformOutage(t *testing.T) {
 		admitted := tc.admitted
 		toolName, runtimeName := "RenderHtml", "builtin:RenderHtml"
 		if tc.platform {
-			toolName, runtimeName = "platform_run", "platform:run"
+			toolName, runtimeName = "lazy_tool_run", "lazy:run"
 		}
 		name := toolName + "-registered"
 		if !admitted {

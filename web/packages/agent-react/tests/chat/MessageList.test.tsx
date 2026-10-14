@@ -421,6 +421,11 @@ describe("MessageList hybrid rendering", () => {
     const view = renderMessageList(messages)
     mountedRoots.push(view)
 
+    const preparing = view.container.querySelector("output")
+    expect(preparing?.textContent).toBe("正在准备可用工具…")
+    expect(view.container.querySelectorAll("output")).toHaveLength(1)
+
+    view.render([...messages, message("assistant", "streaming-response")])
     const status = view.container.querySelector("output")
     expect(status?.textContent).toBe("正在生成回复")
     expect(status?.parentElement).toBe(view.container.firstElementChild)

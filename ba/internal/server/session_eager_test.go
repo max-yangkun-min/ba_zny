@@ -114,7 +114,7 @@ func TestSessionEagerToolsReachModelAndCallMCP(t *testing.T) {
 		if session == "worker" {
 			want = 1
 		}
-		if len(spec.Tools) != want+5 {
+		if len(spec.Tools) != want+3 {
 			t.Fatalf("%s tool list: %s", session, spec.Tools)
 		}
 		child, err := client.GetChildSpec(ctx, lookup, "agent:one", "hello", "")
@@ -136,7 +136,7 @@ func TestSessionEagerToolsReachModelAndCallMCP(t *testing.T) {
 			if strings.Contains(string(bodyJSON), secret) {
 				t.Error("credential leaked into actual model request")
 			}
-			if len(body.Tools) != want+5 {
+			if len(body.Tools) != want+3 {
 				t.Errorf("actual model tool list: %s", body.Tools)
 			}
 			name := ""
@@ -215,6 +215,13 @@ func TestSessionEagerToolsReachModelAndCallMCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkCount(3)
+	disabledLookup := serverapi.Lookup{SessionID: "main", UserID: "alice", EffectiveMode: "executing", RuntimeType: "sandbox"}
+	if _, err := client.InspectLazy(ctx, disabledLookup, "session:personal-assistant", "send_user_message", "session:personal-assistant/send_user_message"); err == nil {
+		t.Fatal("lazy inspect bypassed disabled tool selection")
+	}
+	if result, err := client.CallPlugin(ctx, disabledLookup, "run", map[string]any{"source": "session:personal-assistant", "tool": "send_user_message", "arguments": map[string]any{"text": "disabled"}}); err == nil && !result.IsError {
+		t.Fatal("lazy run bypassed disabled tool selection")
+	}
 	entries, err := store.List(ctx, mainID)
 	if err != nil || len(entries) != 1 || len(entries[0].Tools) != 3 {
 		t.Fatalf("disabled name still listed: %+v %v", entries, err)
@@ -230,7 +237,7 @@ func TestSessionEagerToolsReachModelAndCallMCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	child, err := client.GetChildSpec(ctx, lazyLookup, "agent:one", "hello", "")
-	if err != nil || len(lazy.Spec.Tools) != 5 || len(child.Tools) != 5 {
+	if err != nil || len(lazy.Spec.Tools) != 3 || len(child.Tools) != 3 {
 		t.Fatalf("lazy schema entered function list: %v", err)
 	}
 	for _, atoms := range [][]serverapi.Atom{lazy.Atoms, child.ContextAtoms} {

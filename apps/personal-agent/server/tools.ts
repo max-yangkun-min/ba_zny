@@ -73,7 +73,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
     catch (error) { return { isError: true, content: [{ type: 'text' as const, text: engine.safeError(error) }] }; }
   };
   registerTool('send_user_message', {
-    description: '用户只能看到本工具发布的消息和附件，看不到任何普通 assistant 回复、思考、工具结果或内部回执。所有给用户的内容，包括问候、确认、澄清、进度、答案和最终交付，都必须通过本工具发送，普通回复不能替代。向用户发布不可编辑或撤回的消息。messages 按顺序分别显示正文和文件。示例：{"requestId":"deliver-001","messages":[{"content":"做好了，见附件"},{"attachments":[{"name":"汇报.html","path":"汇报.html"}]}]}。也接受 messages 中的纯字符串和直接文件对象。文件由本服务通过当前会话身份读取 path，调用 plugin_run 时不要传 files/read/write（该会话 MCP 来源不使用 BA 插件文件授权）。与顶层 content/attachments 二选一。发布不表示任务完成，用户回复始终交给主助手。',
+    description: '用户只能看到本工具发布的消息和附件，看不到任何普通 assistant 回复、思考、工具结果或内部回执。所有给用户的内容，包括问候、确认、澄清、进度、答案和最终交付，都必须通过本工具发送，普通回复不能替代。向用户发布不可编辑或撤回的消息。messages 按顺序分别显示正文和文件。示例：{"requestId":"deliver-001","messages":[{"content":"做好了，见附件"},{"attachments":[{"name":"汇报.html","path":"汇报.html"}]}]}。也接受 messages 中的纯字符串和直接文件对象。文件由本服务通过当前会话身份读取 path，调用 lazy_tool_run 时不要传 files/read/write（该会话 MCP 来源不使用 BA 插件文件授权）。与顶层 content/attachments 二选一。发布不表示任务完成，用户回复始终交给主助手。',
     inputSchema: { requestId, content: z.string().max(64000).default(''), attachments: z.array(attachment).max(10).default([]), messages: z.array(messageItem).min(1).max(20).optional().describe('按顺序发布的消息列表：{content,attachments}，也可使用纯字符串或{name,path}文件对象；与顶层 content/attachments 二选一') },
   }, (input, signal, current) => result(() => execute('send_user_message', input, signal, async () => {
     if (input.messages && (input.content.trim() || input.attachments.length)) throw new Error('messages 与顶层 content/attachments 不能同时使用');

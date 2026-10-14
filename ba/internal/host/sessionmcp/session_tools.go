@@ -97,7 +97,7 @@ func (s *Store) SessionTools(ctx context.Context, id Identity) (SessionToolDefin
 		}
 		if len(result.Tools) >= 32 || budget+len(definition) > 65536 {
 			continue
-		} // Overflow remains available via plugin_inspect/run.
+		} // Overflow remains available via lazy_tool_inspect/run.
 		result.Tools = append(result.Tools, definition)
 		result.ToolNames[name] = runtime
 		budget += len(definition)
@@ -110,13 +110,9 @@ func (s *Store) sessionCatalog(ctx context.Context, id Identity, sources []sessi
 	if len(sources) == 0 {
 		return nil, nil
 	}
-	var disabledJSON sql.NullString
-	if err := s.DB.QueryRowContext(ctx, `SELECT disable_tools_json FROM sessions WHERE id=`+s.bind(1), id.SessionID).Scan(&disabledJSON); err != nil {
+	disabled, err := s.sessionDisabledTools(ctx, id)
+	if err != nil {
 		return nil, err
-	}
-	var disabled []string
-	if disabledJSON.Valid && json.Unmarshal([]byte(disabledJSON.String), &disabled) != nil {
-		return nil, domainError("会话工具设置无效")
 	}
 	root, err := os.OpenRoot(filepath.Join(s.Workspace, ".resource-meta", id.SessionID))
 	if err != nil {
@@ -195,4 +191,17 @@ func externalSchemaRef(value any) bool {
 		}
 	}
 	return false
+}
+
+// sessionDisabledTools is shared by catalog projection and fresh execution admission.
+func (s *Store) sessionDisabledTools(ctx context.Context, id Identity) ([]string, error) {
+	var disabledJSON sql.NullString
+	if err := s.DB.QueryRowContext(ctx, `SELECT disable_tools_json FROM sessions WHERE id=`+s.bind(1), id.SessionID).Scan(&disabledJSON); err != nil {
+		return nil, err
+	}
+	var disabled []string
+	if disabledJSON.Valid && json.Unmarshal([]byte(disabledJSON.String), &disabled) != nil {
+		return nil, domainError("会话工具设置无效")
+	}
+	return disabled, nil
 }

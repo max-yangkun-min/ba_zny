@@ -104,3 +104,5 @@ export { TopicAssetSubmitDialog, useTopicAssetSubmissionAccess } from "./compone
 export type { TopicAssetSubmitDialogProps } from "./components/TopicAssetSubmitDialog"
 
 export { CodeBlockPre } from "./chat/markdown/MarkdownContent"
+
+export { ChatLoadingIndicator, isPreparingReply } from "./chat/ChatLoadingIndicator"

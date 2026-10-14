@@ -197,7 +197,7 @@ func loadEliteDesignTask(projectID, taskID string) (*client.Client, string, elit
 	// 普通任务会话带进专业设计工作台，`export` 还会去下别的任务会话的 product-spec。
 	if strings.TrimSpace(task.SolutionID) != eliteDesignSolutionID {
 		return nil, "", task, client.NewInputError(
-			"任务 #%d 不是专业设计任务（solution %q），请通过 platform_inspect / platform_run 的 kanban 能力操作它",
+			"任务 #%d 不是专业设计任务（solution %q），请通过 lazy_tool_inspect / lazy_tool_run 的 kanban 能力操作它",
 			task.ID,
 			task.SolutionID,
 		)

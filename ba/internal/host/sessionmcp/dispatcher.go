@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/blade-hq/blade-agent/ba/internal/host/lazytools"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -49,6 +50,7 @@ type Admission struct {
 	CredentialRevision string
 	Files              map[string]any
 	IncludeTools       []string
+	DisabledTools      []string
 	Environment        map[string]string
 	Definition         *ServerDefinition
 	PackageRoot        string
@@ -59,12 +61,13 @@ type Admission struct {
 }
 
 type Entry struct {
-	Tools       []string `json:"tools,omitempty"`
-	Entities    bool     `json:"entities,omitempty"`
-	DisplayName string   `json:"display_name,omitempty"`
-	ID          string   `json:"id"`
-	Description string   `json:"description"`
-	Status      string   `json:"status"`
+	CatalogTools []*mcp.Tool `json:"-"`
+	Tools        []string    `json:"tools,omitempty"`
+	Entities     bool        `json:"entities,omitempty"`
+	DisplayName  string      `json:"display_name,omitempty"`
+	ID           string      `json:"id"`
+	Description  string      `json:"description"`
+	Status       string      `json:"status"`
 }
 
 type Authority interface {
@@ -83,6 +86,7 @@ type connectionKey struct {
 }
 
 type connection struct {
+	catalog []lazytools.Tool
 	idle    *time.Timer
 	session *mcp.ClientSession
 	refs    int
@@ -92,12 +96,13 @@ type connection struct {
 }
 
 type Dispatcher struct {
-	Files       FileAccess
-	authority   Authority
-	connect     Connector
-	mu          sync.Mutex
-	connections map[connectionKey]*connection
-	closed      bool
+	Files           FileAccess
+	authority       Authority
+	connect         Connector
+	mu              sync.Mutex
+	connections     map[connectionKey]*connection
+	catalogFailures map[connectionKey]catalogFailure
+	closed          bool
 }
 
 func NewDispatcher(authority Authority, connector Connector) *Dispatcher {
@@ -133,7 +138,7 @@ func connectionID(identity Identity, admitted Admission) connectionKey {
 	return connectionKey{identity, admitted.ID, admitted.Digest, admitted.Revision, admitted.CredentialRevision, admitted.Generation}
 }
 
-func (d *Dispatcher) acquire(ctx context.Context, identity Identity, admitted Admission) (*connection, error) {
+func (d *Dispatcher) acquire(ctx context.Context, identity Identity, admitted Admission, setupTimeout time.Duration) (*connection, error) {
 	key := connectionID(identity, admitted)
 	d.mu.Lock()
 	if d.closed {
@@ -181,7 +186,7 @@ func (d *Dispatcher) acquire(ctx context.Context, identity Identity, admitted Ad
 	entry.refs++
 	d.mu.Unlock()
 	if owner {
-		setup, cancel := context.WithTimeout(ctx, 20*time.Second)
+		setup, cancel := context.WithTimeout(ctx, setupTimeout)
 		session, err := d.connect(setup, identity, admitted)
 		cancel()
 		d.mu.Lock()
@@ -249,6 +254,12 @@ func (d *Dispatcher) admitted(ctx context.Context, identity Identity, id string,
 }
 
 func visibleTool(admitted Admission, name string) bool {
+	for _, disabled := range admitted.DisabledTools {
+		if disabled == name {
+			return false
+		}
+	}
+
 	if admitted.IncludeTools == nil {
 		return true
 	}
@@ -261,11 +272,14 @@ func visibleTool(admitted Admission, name string) bool {
 }
 
 func (d *Dispatcher) Inspect(ctx context.Context, identity Identity, id string, purpose Purpose) ([]*mcp.Tool, error) {
+	return d.inspect(ctx, identity, id, purpose, 20*time.Second)
+}
+func (d *Dispatcher) inspect(ctx context.Context, identity Identity, id string, purpose Purpose, setupTimeout time.Duration) ([]*mcp.Tool, error) {
 	admitted, err := d.admitted(ctx, identity, id, purpose)
 	if err != nil {
 		return nil, err
 	}
-	entry, err := d.acquire(ctx, identity, admitted)
+	entry, err := d.acquire(ctx, identity, admitted, setupTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -280,6 +294,13 @@ func (d *Dispatcher) Inspect(ctx context.Context, identity Identity, id string, 
 			redactToolDefinition(tool, admitted.Sensitive)
 			visible = append(visible, tool)
 		}
+	}
+	if purpose == AgentPurpose {
+		catalog := lazySummaries(id, visible)
+		d.mu.Lock()
+		entry.catalog = catalog
+		delete(d.catalogFailures, connectionID(identity, admitted))
+		d.mu.Unlock()
 	}
 	return visible, nil
 }
@@ -309,7 +330,7 @@ func (d *Dispatcher) dispatch(ctx context.Context, identity Identity, admitted A
 	if err != nil || len(encoded) > 4<<20 {
 		return nil, errors.New("工具参数不可用或超过上限")
 	}
-	entry, err := d.acquire(ctx, identity, admitted)
+	entry, err := d.acquire(ctx, identity, admitted, 20*time.Second)
 	if err != nil {
 		return nil, err
 	}
@@ -406,7 +427,7 @@ func (d *Dispatcher) ReadResource(ctx context.Context, identity Identity, id, ur
 	if err != nil {
 		return nil, err
 	}
-	entry, err := d.acquire(ctx, identity, admitted)
+	entry, err := d.acquire(ctx, identity, admitted, 20*time.Second)
 	if err != nil {
 		return nil, err
 	}
@@ -418,6 +439,7 @@ func (d *Dispatcher) ReadResource(ctx context.Context, identity Identity, id, ur
 func (d *Dispatcher) Close() error {
 	d.mu.Lock()
 	d.closed = true
+	d.catalogFailures = nil
 	entries := d.connections
 	d.connections = make(map[connectionKey]*connection)
 	var sessions []*mcp.ClientSession

@@ -162,15 +162,15 @@ const first = index.items[0] // SessionTurnIndexItem
 
 创建会话时可以绑定 Streamable HTTP MCP 来源；BA 会在创建成功前读取并保存工具列表，
 来源此时必须可访问且接受创建请求中的 Bearer 凭据。之后沿用已发现的工具目录，
-刷新来源时更新目录。默认 `exposure: "lazy"` 通过 `plugin_list`、`plugin_inspect`、
-`plugin_run` 发现和调用工具；`exposure: "eager"` 会将 `include_tools` 允许的工具和完整
+刷新来源时更新目录。默认 `exposure: "lazy"` 通过 `lazy_tool_list`、`lazy_tool_inspect`、
+`lazy_tool_run` 发现和调用工具；`exposure: "eager"` 会将 `include_tools` 允许的工具和完整
 参数 schema 直接加入执行模式的模型工具列表，无需先 inspect。`eager_tools` 可在 lazy
 来源中选出直接暴露的工具，也可指定 eager 来源中的优先工具。主运行和子智能体使用相同
 策略，计划模式不加载。直接工具的名称为 `mcp_<来源>__<工具>_<hash>`，调用仍经 Go MCP
-dispatcher。会话 MCP 的可用工具名称按来源注入 `plugin_catalog`，lazy 工具完整 schema
-仍由 `plugin_inspect` 按需读取。每个运行最多直接加载 32 个工具、64 KiB 完整工具定义；
+dispatcher。会话 MCP 的可用工具名称按来源注入 `lazy_tool_catalog`，lazy 工具完整 schema
+由 `lazy_tool_inspect({tool: "session:<source>/<tool>"})` 按需读取。每个运行最多直接加载 32 个工具、64 KiB 完整工具定义；
 超预算的工具仍可通过
-`plugin_inspect/plugin_run` 使用。
+`lazy_tool_inspect/lazy_tool_run` 使用。
 Bearer 凭据只在创建或轮换时提交，查询不会返回它：
 
 ```ts

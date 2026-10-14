@@ -21,10 +21,10 @@ description: >-
 
 ## 派任务
 
-先调用 `platform_inspect`（`domain="kanban"`），再调用 `platform_run`：
+先调用 `lazy_tool_inspect`（`tool="platform:kanban/create"`），再调用 `lazy_tool_run`：
 
 ```json
-{"domain":"kanban","tool":"create","arguments":{"title":"<标题>","description":"<自包含的任务说明>","assignee_type":"agent","assignee_name":"default"}}
+{"tool":"platform:kanban/create","arguments":{"title":"<标题>","description":"<自包含的任务说明>","assignee_type":"agent","assignee_name":"default"}}
 ```
 
 不用传项目号——平台会落到当前对话自己的看板上。
@@ -40,7 +40,7 @@ description: >-
 任务跑完平台会主动通知你，不要用 sleep 反复轮询。想看当前情况：
 
 ```json
-{"domain":"kanban","tool":"list","arguments":{}}
+{"tool":"platform:kanban/list","arguments":{}}
 ```
 
 ## 验收
@@ -48,7 +48,7 @@ description: >-
 先看真实文件和证据，通过了再标完成：
 
 ```json
-{"domain":"kanban","tool":"update","arguments":{"task_id":123,"status":"done"}}
+{"tool":"platform:kanban/update","arguments":{"task_id":123,"status":"done"}}
 ```
 
 不通过就写清哪里不对、期望是什么，重新派一张说明更清楚的卡片。
@@ -56,5 +56,5 @@ description: >-
 方向变了或继续做下去没有意义时可以停掉，停止不会回滚已经产生的修改：
 
 ```json
-{"domain":"kanban","tool":"stop","arguments":{"task_id":123}}
+{"tool":"platform:kanban/stop","arguments":{"task_id":123}}
 ```

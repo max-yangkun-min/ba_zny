@@ -1,3 +1,4 @@
+import { ChatLoadingIndicator, isPreparingReply } from "./ChatLoadingIndicator"
 import { isBackgroundWakeMessage } from "@blade-hq/agent-client/internal"
 import { ChevronDown, Lightbulb, MessageSquare } from "lucide-react"
 import { useEffectEvent } from "../lib/use-effect-event"
@@ -225,6 +226,7 @@ function MessageListBody({
   const askAnswers = useSessionState(sessionId, (state) => state.askAnswers)
   const stateIsStreaming = useSessionState(sessionId, (state) => state.isStreaming)
   const sessionIsStreaming = streamingOverride ?? stateIsStreaming
+  const isPreparing = sessionIsStreaming && isPreparingReply(messages)
   const agentLoopNameSet = useMemo(() => new Set(Object.keys(agentLoops ?? {})), [agentLoops])
   const assistantMessagesCacheRef = useRef(new Map<string, ChatMessage[]>())
   const stickContextRef = useRef<StickToBottomContext | null>(null)
@@ -1498,7 +1500,7 @@ function MessageListBody({
       part="messages"
       className={`blade-chat-messages relative min-h-0 flex-1 ${customization?.classNames?.messageListRoot ?? ""}`}
     >
-      {sessionIsStreaming || isRevealingAny ? (
+      {!isPreparing && (sessionIsStreaming || isRevealingAny) ? (
         <output className="sr-only">正在生成回复</output>
       ) : null}
       {turnNavItems.length > 1 ? (
@@ -1560,6 +1562,9 @@ function MessageListBody({
             getTurnElementRef={getTurnElementRef}
             emptyState={emptyState}
           />
+          {isPreparing ? (
+            <div className="mx-auto mt-3 max-w-[748px] px-4"><ChatLoadingIndicator preparing /></div>
+          ) : null}
           <div ref={newTurnSpacerRef} aria-hidden="true" className="pointer-events-none w-full" />
         </StickToBottom.Content>
         <ScrollToBottomButton onBeforeScroll={releaseNewTurnPin} />

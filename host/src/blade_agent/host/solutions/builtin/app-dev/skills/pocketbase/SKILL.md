@@ -11,7 +11,7 @@ metadata:
 
 # 用 PocketBase 给应用配后端
 
-需要 `ui`、`ports` 或 `history` 等平台目录内的能力时，先用 `platform_inspect` 查看对应域，再用 `platform_run` 按 schema 调用。应用上线、PocketBase 等未迁移能力仍按本 Skill 使用 CLI。
+需要 `ui`、`ports` 或 `history` 等平台目录内的能力时，先用 `lazy_tool_inspect` 查看目录中的具体工具（例如 `platform:ui/show`），再用 `lazy_tool_run` 按 schema 调用。应用上线、PocketBase 等未迁移能力仍按本 Skill 使用 CLI。
 
 
 沙盒已内置 `pocketbase`（单文件后端：数据表、账号登录、文件存储、实时订阅、admin 后台）。
@@ -115,7 +115,7 @@ metadata:
    export default defineConfig({
      server: {
        host: "0.0.0.0",
-       // 先用 `platform_run` 的 `ports.acquire` 申请开发端口，再填入 server.port；被占用时不要换号。
+       // 先用 `lazy_tool_run` 的 `platform:ports/acquire` 申请开发端口，再填入 server.port；被占用时不要换号。
        strictPort: true,
        // 沙盒端口只经平台鉴权网关访问，允许网关域名的 Host 与 HMR Origin。
        // 同样的配置需同步起步骨架 vite.config.ts。

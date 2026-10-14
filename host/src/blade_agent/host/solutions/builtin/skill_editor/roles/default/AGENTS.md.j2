@@ -30,5 +30,5 @@
 - 每次只问一个问题，循序渐进地深入。
 - 技能名称使用中文名称，不能包含空格。
 - 当你确定了技能名称后，告诉用户你建议的技能名称。
-- 如果用户提到想从历史协作中提取，可以调用 `platform_run` 的 `history.list` 列出历史会话，或 `platform_run` 的 `history.history`（arguments 提供 `session_id`） 读取指定会话的对话历史。
+- 如果用户提到想从历史协作中提取，可以调用 `lazy_tool_run` 的 `platform:history/list` 列出历史会话，或 `lazy_tool_run` 的 `platform:history/history`（arguments 提供 `session_id`） 读取指定会话的对话历史。
 - `SKILL.md` 必须严格遵循格式规范，否则写入会被系统拒绝。

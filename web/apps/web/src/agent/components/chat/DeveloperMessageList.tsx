@@ -1,3 +1,4 @@
+import { ChatLoadingIndicator, isPreparingReply } from "@blade-hq/agent-react/internal"
 import { buildCitationsFromToolCalls, type CitationEntry, BackgroundWakeNotice } from "@blade-hq/agent-react/internal"
 import { getTextContent, normalizeMessageContent, isBackgroundWakeMessage, parentForkToolCallIdFromTurn } from "@blade-hq/agent-client/internal"
 import {
@@ -9,7 +10,6 @@ import {
   FolderOpen,
   Globe2,
   Layers3,
-  Loader2,
   MessageSquare,
   Pencil,
   Search,
@@ -1274,9 +1274,7 @@ export function DeveloperMessageList({
           </div>
         ) : null}
         {isStreaming || isRevealingAny ? (
-          <output className="mt-3 flex items-center gap-2 pl-1 text-sm text-[hsl(var(--muted-foreground))]">
-            <Loader2 size={16} className="animate-spin" aria-hidden="true" />正在生成中…
-          </output>
+          <div className="mt-3"><ChatLoadingIndicator preparing={isPreparingReply(rootTurns)} /></div>
         ) : null}
         {!isStreaming && !isRevealingAny && postChatFollowup ? (
           <div className="mt-5 flex justify-start pl-7">

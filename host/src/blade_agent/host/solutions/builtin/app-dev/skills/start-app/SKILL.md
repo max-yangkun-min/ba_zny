@@ -10,7 +10,7 @@ metadata:
 
 # 创建新应用
 
-需要 `ui`、`ports` 或 `history` 等平台目录内的能力时，先用 `platform_inspect` 查看对应域，再用 `platform_run` 按 schema 调用。应用上线、PocketBase 等未迁移能力仍按本 Skill 使用 CLI。
+需要 `ui`、`ports` 或 `history` 等平台目录内的能力时，先用 `lazy_tool_inspect` 查看目录中的具体工具（例如 `platform:ui/show`），再用 `lazy_tool_run` 按 schema 调用。应用上线、PocketBase 等未迁移能力仍按本 Skill 使用 CLI。
 
 
 把一句业务目标持续推进为可操作、可保存的正式应用。原型、需求文档和“接下来会做什么”都是
@@ -164,7 +164,7 @@ git commit -m "init"
 实现中出现新的范围或业务规则时，先或同步更新权威需求文档及其视觉版本，再修改应用。不要让
 聊天里的新决定和文件里的旧承诺长期并存。
 
-尽早启动并用 `platform_run` 的 `ui.show` 展示真实页面，让可见成果和执行反馈成为下一步判断的上下文，而不是
+尽早启动并用 `lazy_tool_run` 的 `platform:ui/show` 展示真实页面，让可见成果和执行反馈成为下一步判断的上下文，而不是
 只报告文件或地址。
 
 React + Vite 应用在开始展示前接入平台的组件选择包，让用户能直接在预览中点选要修改的组件。

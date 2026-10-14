@@ -10,7 +10,7 @@ Blade Agent 的命令行工具，agent-friendly 设计。
 | `blade session` | 会话文件：上传、查看 tree、下载文件或目录 |
 | `blade version` | 显示版本 |
 
-记忆、历史查询、看板、协同消息与文件列表、端口、项目创建、后台任务查询/停止及 UI 展示已迁移到 Go lazy 工具。智能体通过 `platform_inspect` 查看参数、`platform_run` 调用；对应旧 CLI 命令已删除。session、room、topic 的文件传输仍使用 CLI。
+记忆、历史查询、看板、协同消息与文件列表、端口、项目创建、后台任务查询/停止及 UI 展示已迁移到 Go lazy 工具。智能体通过 `lazy_tool_inspect` 查看参数、`lazy_tool_run` 调用；对应旧 CLI 命令已删除。session、room、topic 的文件传输仍使用 CLI。
 
 ## 构建
 

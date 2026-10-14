@@ -1,5 +1,6 @@
+import { ChatLoadingIndicator, isPreparingReply } from "./ChatLoadingIndicator"
 import { useChatVirtualizer } from "./runtime/environment"
-import { ArrowRight, BookOpen, Download, ExternalLink, FilePenLine, FileText, Loader2, Search, Terminal, Wrench } from "lucide-react"
+import { ArrowRight, BookOpen, Download, ExternalLink, FilePenLine, FileText, Search, Terminal, Wrench } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   extractTextAttachments,
@@ -560,12 +561,12 @@ export function LiteMessageList({
               className="absolute left-0 top-0 w-full"
               style={{ transform: `translateY(${totalSize}px)` }}
             >
-              <LiteLoadingIndicator />
+              <ChatLoadingIndicator preparing={isPreparingReply(messages)} />
             </div>
           ) : null}
         </div>
       )}
-      {rows.length === 0 && isStreaming ? <LiteLoadingIndicator /> : null}
+      {rows.length === 0 && isStreaming ? <ChatLoadingIndicator preparing={isPreparingReply(messages)} /> : null}
       <div ref={trailingSpacerRef} aria-hidden="true" className="pointer-events-none w-full" />
     </div>
   )
@@ -632,15 +633,6 @@ function PlainTextMessage({
       ) : null}
       {markdown}
     </div>
-  )
-}
-
-function LiteLoadingIndicator() {
-  return (
-    <output className="flex h-[38px] items-center gap-2 px-1 text-xs text-[hsl(var(--muted-foreground))]" aria-live="polite">
-      <Loader2 size={14} className="animate-spin" aria-hidden="true" />
-      <span>正在生成中…</span>
-    </output>
   )
 }
 

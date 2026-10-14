@@ -41,8 +41,8 @@ func TestPluginCatalogUsesGoAndRootChildShareFixedTools(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/internal/runner/plugins/session-tools":
 			w.Write([]byte(`{"tools":[],"tool_names":{}}`))
-		case "/api/internal/runner/plugins/list":
-			json.NewEncoder(w).Encode([]map[string]any{{"id": "plugin:crm/customer", "description": "Find customers", "status": status}})
+		case "/api/internal/runner/plugins/lazy-catalog":
+			json.NewEncoder(w).Encode([]map[string]any{{"id": "plugin:crm/customer", "description": "Find customers", "status": status, "tools": []map[string]any{{"tool": "plugin:crm/customer/search", "description": "Find customers"}}}})
 		case "/api/internal/runner/plugins/run":
 			w.Write([]byte(`{"output":"customer","is_error":false}`))
 		default:
@@ -62,19 +62,19 @@ func TestPluginCatalogUsesGoAndRootChildShareFixedTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(root.Tools) != 5 || len(child.Tools) != 5 {
+	if len(root.Tools) != 3 || len(child.Tools) != 3 {
 		t.Fatal("fixed tools absent in a run path")
 	}
 
 	for _, names := range []map[string]string{root.ToolNames, child.ToolNames} {
-		if names["platform_inspect"] != "platform:inspect" || names["platform_run"] != "platform:run" {
+		if names["lazy_tool_inspect"] != "lazy:inspect" || names["lazy_tool_run"] != "lazy:run" || names["platform_run"] != "" || names["plugin_run"] != "" {
 			t.Fatal("platform entry missing")
 		}
 	}
 	for _, atoms := range [][]Atom{prepared.Atoms, child.ContextAtoms} {
 		found := false
 		for _, atom := range atoms {
-			if atom.Name == "platform_catalog" {
+			if atom.Name == "lazy_tool_catalog" {
 				found = atom.Value != nil && strings.Contains(atom.Value.Content.(string), "memory") && !strings.Contains(atom.Value.Content.(string), "inputSchema")
 			}
 		}
@@ -85,7 +85,7 @@ func TestPluginCatalogUsesGoAndRootChildShareFixedTools(t *testing.T) {
 	var frozen struct {
 		ToolNames map[string]string `json:"tool_names"`
 	}
-	if json.Unmarshal(root.Raw, &frozen) != nil || frozen.ToolNames["platform_run"] != "platform:run" {
+	if json.Unmarshal(root.Raw, &frozen) != nil || frozen.ToolNames["lazy_tool_run"] != "lazy:run" {
 		t.Fatal("platform entry missing from frozen spec")
 	}
 	for _, tool := range append(root.Tools, child.Tools...) {
@@ -97,8 +97,13 @@ func TestPluginCatalogUsesGoAndRootChildShareFixedTools(t *testing.T) {
 	desktopLookup := lookup
 	desktopLookup.RuntimeType = "daemon"
 	desktop, err := client.GetChildSpec(context.Background(), desktopLookup, "agent:one", "look up customer", "")
-	if err != nil || desktop.ToolNames["platform_run"] != "" {
-		t.Fatal("platform tools leaked into daemon child")
+	if err != nil || desktop.ToolNames["lazy_tool_run"] != "lazy:run" {
+		t.Fatal("lazy plugin entry missing in daemon child")
+	}
+	for _, atom := range desktop.ContextAtoms {
+		if atom.Name == "lazy_tool_catalog" && strings.Contains(atom.Value.Content.(string), "platform:") {
+			t.Fatal("platform catalog leaked into daemon child")
+		}
 	}
 	first, err := client.PrepareRun(context.Background(), lookup)
 	if err != nil {
@@ -127,13 +132,13 @@ func TestPluginCatalogUsesGoAndRootChildShareFixedTools(t *testing.T) {
 
 // 上游模型（如 deepseek）要求 function.parameters.required 必须是数组；
 // nil 切片会被 json.Marshal 序列化成 null 并让整个请求 400。
-func TestPluginDefinitionsAlwaysEmitRequiredArray(t *testing.T) {
-	tools, names := pluginDefinitions("executing")
+func TestLazyDefinitionsAlwaysEmitRequiredArray(t *testing.T) {
+	tools, names := lazyDefinitions("executing")
 	if len(tools) == 0 {
-		t.Fatal("executing mode must expose plugin tools")
+		t.Fatal("executing mode must expose lazy tools")
 	}
-	if names["plugin_list"] != "plugin:list" {
-		t.Fatalf("plugin_list missing from %v", names)
+	if names["lazy_tool_list"] != "lazy:list" {
+		t.Fatalf("lazy_tool_list missing from %v", names)
 	}
 	for _, raw := range tools {
 		var decoded struct {

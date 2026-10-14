@@ -103,7 +103,7 @@ func TestPlatformOperationsKeepCLIRequestSemantics(t *testing.T) {
 			api.EnablePluginGateway(gateway.URL)
 			exec := &backgroundExecution{}
 			d := &Dispatcher{spec: serverapi.RunSpec{SessionID: "s1", UserID: "alice", Mode: "executing", RuntimeType: "sandbox", CWD: "/root/old", WorkspaceRoot: "/root/old"}, lookup: serverapi.Lookup{SessionID: "s1", UserID: "alice"}, env: map[string]string{"BLADE_API_TOKEN": "run-token"}, api: api, execution: exec}
-			result := d.Call(context.Background(), "root", "platform:run", "call", map[string]any{"domain": tc.domain, "tool": tc.tool, "arguments": tc.args})
+			result := d.Call(context.Background(), "root", "lazy:run", "call", map[string]any{"tool": "platform:" + tc.domain + "/" + tc.tool, "arguments": tc.args})
 			if result.IsError || count == 0 || exec.command.Text != "" {
 				t.Fatalf("result=%+v count=%d command=%s", result, count, exec.command.Text)
 			}
@@ -118,26 +118,26 @@ func TestPlatformUIUsesWorkspaceAndRejectsInvalidArguments(t *testing.T) {
 	environment := &inputExecution{existing: map[string]bool{"/root/work/page.html": true}}
 	d := &Dispatcher{spec: spec, execution: environment}
 	for _, target := range []string{"inline", "preview"} {
-		result := d.Call(context.Background(), "root", "platform:run", "ui", map[string]any{"domain": "ui", "tool": "show", "arguments": map[string]any{"html_path": "page.html", "target": target}})
+		result := d.Call(context.Background(), "root", "lazy:run", "ui", map[string]any{"tool": "platform:ui/show", "arguments": map[string]any{"html_path": "page.html", "target": target}})
 		if result.IsError || !strings.Contains(result.Output, "sourcePath") {
 			t.Fatalf("%s=%+v", target, result)
 		}
 	}
 	for _, args := range []map[string]any{{}, {"html_path": "page.html", "url": "https://example.com"}, {"html_path": "../outside.html"}, {"url": "file:///etc/passwd"}, {"html_path": "page.html", "token": "secret"}} {
-		result := d.Call(context.Background(), "root", "platform:run", "ui", map[string]any{"domain": "ui", "tool": "show", "arguments": args})
+		result := d.Call(context.Background(), "root", "lazy:run", "ui", map[string]any{"tool": "platform:ui/show", "arguments": args})
 		if !result.IsError {
 			t.Fatalf("invalid input accepted: %v", args)
 		}
 	}
 	d.spec.Mode = "planning"
-	if result := d.Call(context.Background(), "root", "platform:inspect", "inspect", map[string]any{"domain": "ui"}); !result.IsError {
+	if result := d.Call(context.Background(), "root", "lazy:inspect", "inspect", map[string]any{"tool": "platform:ui/show"}); !result.IsError {
 		t.Fatal("planning admitted")
 	}
 }
 
 func TestPlatformHumanAssignmentDoesNotCreateImplicitBoard(t *testing.T) {
 	d := &Dispatcher{spec: serverapi.RunSpec{Mode: "executing", RuntimeType: "sandbox"}}
-	result := d.Call(context.Background(), "root", "platform:run", "human", map[string]any{"domain": "kanban", "tool": "create", "arguments": map[string]any{"title": "任务", "assignee_type": "user", "assignee_name": "alice"}})
+	result := d.Call(context.Background(), "root", "lazy:run", "human", map[string]any{"tool": "platform:kanban/create", "arguments": map[string]any{"title": "任务", "assignee_type": "user", "assignee_name": "alice"}})
 	if !result.IsError || !strings.Contains(result.Output, "指定项目看板") {
 		t.Fatalf("implicit human assignment=%+v", result)
 	}

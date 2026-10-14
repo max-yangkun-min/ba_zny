@@ -404,10 +404,7 @@ func (c *Client) decodeRunSpec(ctx context.Context, lookup Lookup, raw json.RawM
 			if err = c.installSessionTools(ctx, lookup, spec.Mode, &spec.Tools, &spec.ToolNames); err != nil {
 				return spec, err
 			}
-			installPluginDefinitions(spec.Mode, &spec.Tools, &spec.ToolNames)
-			if spec.RuntimeType == "sandbox" {
-				installPlatformDefinitions(spec.Mode, &spec.Tools, &spec.ToolNames)
-			}
+			installLazyDefinitions(spec.Mode, &spec.Tools, &spec.ToolNames)
 			var fields map[string]json.RawMessage
 			_ = json.Unmarshal(raw, &fields)
 			if spec.StartReason == "user" && !lookup.Resume && len(spec.Message) > 0 && string(spec.Message) != "null" {
@@ -454,17 +451,9 @@ func (c *Client) GetChildSpec(ctx context.Context, lookup Lookup, loopName, prom
 		if err = c.installSessionTools(ctx, lookup, lookup.EffectiveMode, &spec.Tools, &spec.ToolNames); err != nil {
 			return spec, err
 		}
-		installPluginDefinitions(lookup.EffectiveMode, &spec.Tools, &spec.ToolNames)
-		if lookup.RuntimeType == "sandbox" {
-			installPlatformDefinitions(lookup.EffectiveMode, &spec.Tools, &spec.ToolNames)
-		}
+		installLazyDefinitions(lookup.EffectiveMode, &spec.Tools, &spec.ToolNames)
 		spec.ContextAtoms = append(spec.ContextAtoms, entityAtom(lookup.Input))
-		if lookup.RuntimeType == "sandbox" {
-			spec.ContextAtoms = append(spec.ContextAtoms, platformAtom())
-		}
-		if atom, atomErr := c.pluginAtom(ctx, lookup); atomErr == nil {
-			spec.ContextAtoms = append(spec.ContextAtoms, atom)
-		}
+		spec.ContextAtoms = append(spec.ContextAtoms, c.lazyAtom(ctx, lookup))
 	}
 	return spec, err
 }
@@ -496,18 +485,10 @@ func (c *Client) RenderSystemSections(ctx context.Context, lookup Lookup, spec R
 
 func (c *Client) completeAtoms(ctx context.Context, lookup Lookup, atoms []Atom, runtimeType string) []Atom {
 	if c.pluginURL != "" {
-		atom, err := c.pluginAtom(ctx, lookup)
-		if err == nil {
-			atoms = append(atoms, atom)
-		} else {
-			atoms = append(atoms, Atom{Name: "plugin_catalog", Order: 55, Status: "unavailable", ErrorCode: "plugin_unavailable"})
-		}
+		lookup.RuntimeType = runtimeType
+		atoms = append(atoms, c.lazyAtom(ctx, lookup))
 	}
-	atoms = append(atoms, entityAtom(lookup.Input))
-	if runtimeType == "sandbox" && c.pluginURL != "" {
-		atoms = append(atoms, platformAtom())
-	}
-	return atoms
+	return append(atoms, entityAtom(lookup.Input))
 }
 
 func (c *Client) CommitWorkspaceChange(ctx context.Context, lookup Lookup, recordID string) error {

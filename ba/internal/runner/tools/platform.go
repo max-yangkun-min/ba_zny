@@ -21,32 +21,7 @@ func jsonResult(value any) loop.ToolResult {
 	}
 	return loop.ToolResult{Output: string(raw)}
 }
-func (d *Dispatcher) platformCall(ctx context.Context, name, callID string, input map[string]any) loop.ToolResult {
-	if d.spec.Mode != "executing" {
-		return toolError("规划模式不能调用平台工具")
-	}
-	if d.spec.RuntimeType != "sandbox" {
-		return toolError("本期平台工具仅支持沙盒会话")
-	}
-	domain := textArg(input, "domain")
-	if name == "platform:inspect" {
-		if len(input) != 1 {
-			return toolError("inspect 只接受 domain")
-		}
-		value, err := platformtools.Inspect(domain)
-		if err != nil {
-			return toolError(err.Error())
-		}
-		return jsonResult(value)
-	}
-	if name != "platform:run" || len(input) != 3 {
-		return toolError("平台调用需要 domain、tool、arguments")
-	}
-	tool := textArg(input, "tool")
-	args, ok := input["arguments"].(map[string]any)
-	if !ok {
-		return toolError("arguments 必须是对象")
-	}
+func (d *Dispatcher) platformRun(ctx context.Context, domain, tool string, args map[string]any) loop.ToolResult {
 	if err := platformtools.Validate(domain, tool, args); err != nil {
 		return toolError("平台工具参数无效: " + err.Error())
 	}

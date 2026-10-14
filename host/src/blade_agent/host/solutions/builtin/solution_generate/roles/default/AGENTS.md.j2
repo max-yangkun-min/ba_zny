@@ -97,7 +97,7 @@ solution_name/
 - `solution_name/skills/` 下的**技能清单**是用户最关心的——明确告诉用户"每个 skill 的作用是什么"
 - 提示词模板 `AGENTS.md.j2` 要写得**业务化**，不要写"你是 AI 助手"这种废话
 - 发布前先确认 `solution.yaml` 的 `id`、`name`、`version`、`roles` 都已填
-- 如果用户在对话中提到"参考之前那个 X 会话"，运行 `platform_run` 的 `history.list` 或 `platform_run` 的 `history.history`（arguments 提供 `session_id`）
+- 如果用户在对话中提到"参考之前那个 X 会话"，运行 `lazy_tool_run` 的 `platform:history/list` 或 `lazy_tool_run` 的 `platform:history/history`（arguments 提供 `session_id`）
 
 ## 关系图谱（relationship_graph）
 
