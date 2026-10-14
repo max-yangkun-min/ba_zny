@@ -9,7 +9,7 @@ import pytest
 
 import blade_agent.host.instructions.prompt_contribution as contribution_module
 import blade_agent.host.instructions.renderer as renderer_module
-from blade_agent.host.instructions.reader import LocalInstructionFileSystem
+from blade_agent.host.instructions.reader import LocalInstructionFileSystem, RuntimeInstructionFileSystem
 from blade_agent.host.instructions.prompt_contribution import (
     _display_source,
     build_instruction_inputs,
@@ -1386,3 +1386,84 @@ def test_shared_sandbox_instructions_use_safe_host_reader(tmp_path: Path, tempor
     (project / "AGENTS.md").symlink_to(other / "AGENTS.md")
     documents = read_instruction_files(discover_instruction_files(config).candidates).documents
     assert [d.content for d in documents] == ["global instructions"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role_id", ["main", "worker"])
+@pytest.mark.parametrize("failure", ["cwd-mismatch", "runtime-error"])
+async def test_role_snapshot_survives_external_discovery_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, role_id: str, failure: str,
+) -> None:
+    solution_root = tmp_path / "session-solution"
+    role_root = solution_root / "roles" / role_id
+    role_root.mkdir(parents=True)
+    marker = f"PA_{role_id.upper()}_RULE: send_user_message before delegate_task"
+    (role_root / "AGENTS.md.j2").write_text(marker)
+    workspace = tmp_path / "group"
+    workspace.mkdir()
+    fs = LocalInstructionFileSystem()
+    calls = 0
+
+    async def runtime_read(_self: Any, **_kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        raise OSError("runtime unavailable")
+
+    monkeypatch.setattr(RuntimeInstructionFileSystem, "batch_discover_and_read", runtime_read)
+    runtime_fs = RuntimeInstructionFileSystem(SimpleNamespace())
+    config = InstructionDiscoveryConfig(
+        host_file_system=fs,
+        workspace_file_system=fs if failure == "cwd-mismatch" else runtime_fs,
+        home_file_system=fs if failure == "cwd-mismatch" else runtime_fs,
+        home_root=None if failure == "cwd-mismatch" else Path("/root"),
+        solution_root=solution_root, role_root=role_root,
+        workspace_root=workspace,
+        workspace_cwd=tmp_path / "wrong-group" if failure == "cwd-mismatch" else workspace,
+    )
+    builder = PromptBuilder()
+    prior = {}
+    for _turn in range(2):
+        prompt = builder.build_prompt(
+            mode=MODES[ModeId.EXECUTING], instruction_config=config, biz_role_id=role_id,
+        )
+        assert prompt.assemble_context is not None
+        assembly = await builder.assemble(prompt.assemble_context, prior=prior)
+        atoms = {item.name: item for item in assembly.contexts}
+        role = atoms["agent-instructions-solution"]
+        assert isinstance(role.result, Present)
+        assert marker in role.result.value.content
+        workspace_result = atoms["agent-instructions-workspace-files"].result
+        assert isinstance(workspace_result, Unavailable)
+        assert workspace_result.error_code == {
+            "cwd-mismatch": "agent-instructions-read-failed",
+            "runtime-error": "agent-instructions-discovery-failed",
+        }[failure]
+        from blade_agent.host.prompting.types import PriorContext
+        prior = {role.name: PriorContext(value=role.result.value, content=role.result.value.content, model_visible=True)}
+    assert calls == (0 if failure == "cwd-mismatch" else 2)
+
+
+@pytest.mark.asyncio
+async def test_role_and_external_sources_keep_one_rendering_budget(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    workspace = home / "project"
+    solution = tmp_path / "solution"
+    role = solution / "roles" / "main"
+    (home / ".agents").mkdir(parents=True)
+    workspace.mkdir()
+    role.mkdir(parents=True)
+    for file in [home / ".agents" / "AGENTS.md", workspace / "AGENTS.md",
+                 solution / "AGENTS.md.j2", role / "AGENTS.md.j2"]:
+        file.write_text("x" * (48 * 1024))
+    fs = LocalInstructionFileSystem()
+    config = replace(_config(workspace), home_root=home, home_file_system=fs,
+                     solution_root=solution, role_root=role)
+    builder = PromptBuilder()
+    prompt = builder.build_prompt(mode=MODES[ModeId.EXECUTING], instruction_config=config)
+    assert prompt.assemble_context is not None
+    loaded = await contribution_module._load_instructions(prompt.assemble_context)
+    combined = contribution_module.wrap_instruction_blocks(loaded.blocks)
+    assert len(combined.encode()) <= renderer_module.MAX_AGENT_INSTRUCTIONS_BYTES
+    assert [block.scope for block in loaded.blocks] == ["home", "solution", "solution-role"]
+    assert loaded.diagnostics[loaded.blocks[-1].diagnostic_index].truncated
+    assert any(d.scope == "workspace" and not d.adopted and d.truncated for d in loaded.diagnostics)

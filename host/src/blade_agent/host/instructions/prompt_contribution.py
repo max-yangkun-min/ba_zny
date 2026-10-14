@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PureWindowsPath
 import asyncio
+import logging
 from typing import TYPE_CHECKING, Any
 
 from .discovery import (
@@ -67,6 +68,7 @@ _GROUP_TITLES = {
     "workspace": "项目说明",
 }
 _SHARED_BLOCKS_KEY = "agent-instructions:blocks"
+logger = logging.getLogger(__name__)
 
 
 def build_instruction_inputs(
@@ -229,8 +231,8 @@ class _LoadedInstructions:
 
     blocks: tuple[InstructionBlock, ...] = ()
     diagnostics: tuple[Any, ...] = ()
-    # discovery 是一次进容器的批量读取，失败时对任何 scope 都一无所知，
-    # 三个原子只能一起 Unavailable。
+    # Discovery failures belong to their source scopes; shared_error is reserved
+    # for failures of the final rendering shared by all instruction atoms.
     shared_error: str | None = None
     # 单份文件读失败或模板渲染失败可以按 scope 归因，只影响所属的那个原子。
     scope_errors: dict[str, str] = field(default_factory=dict)
@@ -243,57 +245,26 @@ async def _load_instructions(context: AssembleContext) -> _LoadedInstructions:
 
     inline_sources = list(context.instruction_inline_sources)
 
+    discovery_failures: dict[str, str] = {}
     if context.instruction_config is None:
         read_result = InstructionReadResult(documents=(), diagnostics=())
-        discovery_errors: tuple[str, ...] = ()
     else:
         config = context.instruction_config
-        runtime_fs = config.workspace_file_system
-        if isinstance(runtime_fs, RuntimeInstructionFileSystem) and (
-            config.home_file_system is runtime_fs or config.home_root is None
-        ):
-            try:
-                runtime_read, runtime_errors = await runtime_fs.batch_discover_and_read(
-                    home_root=config.home_root,
-                    home_visible_root=config.home_visible_root,
-                    workspace_root=config.workspace_root,
-                    workspace_cwd=config.workspace_cwd,
-                    workspace_visible_root=config.workspace_visible_root,
-                    project_root_markers=PROJECT_ROOT_MARKERS,
-                    candidate_names=INSTRUCTION_CANDIDATE_NAMES,
-                    max_file_bytes=MAX_INSTRUCTION_FILE_BYTES,
-                    max_total_bytes=MAX_AGENT_INSTRUCTIONS_BYTES,
-                )
-                host_config = replace(
-                    config,
-                    home_root=None,
-                    workspace_root=None,
-                    workspace_cwd=None,
-                    home_file_system=None,
-                    workspace_file_system=config.host_file_system,
-                )
-                host_discovered = discover_instruction_files(host_config)
-                host_read = read_instruction_files(host_discovered.candidates)
-            except Exception:
-                return _LoadedInstructions(
-                    shared_error="agent-instructions-discovery-failed"
-                )
-            discovery_errors = (*runtime_errors, *host_discovered.errors)
-            read_result = _merge_read_results(runtime_read, host_read)
-        else:
-            def read_shared_files():
-                discovered = discover_instruction_files(config)
-                return read_instruction_files(discovered.candidates), discovered.errors
-            try:
-                read_result, discovery_errors = await asyncio.to_thread(read_shared_files)
-            except Exception:
-                return _LoadedInstructions(shared_error="agent-instructions-read-failed")
+        host_config = replace(
+            config, home_root=None, workspace_root=None, workspace_cwd=None,
+            home_file_system=None, workspace_file_system=config.host_file_system,
+        )
+        external_config = replace(config, solution_root=None, role_root=None)
+        host_result, external_result = await asyncio.gather(
+            _read_instruction_source(host_config, context, ("solution", "solution-role")),
+            _read_instruction_source(external_config, context, ("home", "workspace")),
+        )
+        read_result = _merge_read_results(external_result[0], host_result[0])
+        discovery_failures = {**host_result[1], **external_result[1]}
 
     read_result = _without_empty_documents(
         _render_templates_once(_without_empty_documents(read_result))
     )
-    if discovery_errors:
-        return _LoadedInstructions(shared_error="agent-instructions-read-failed")
     primary_scopes = {document.scope for document in read_result.documents}
     solution = context.solution
     role_id = context.biz_role_id or "default"
@@ -350,6 +321,7 @@ async def _load_instructions(context: AssembleContext) -> _LoadedInstructions:
         if item.adopted
     }
     scope_errors = {
+        **discovery_failures,
         **role_render_errors,
         **_transient_failures_by_scope(
             combined.diagnostics,
@@ -374,13 +346,53 @@ async def _load_instructions(context: AssembleContext) -> _LoadedInstructions:
     )
 
 
-async def _shared_instructions(context: AssembleContext) -> _LoadedInstructions:
-    """Run the discovery/read pipeline once per assembly, not once per atom.
+async def _read_instruction_source(
+    config: InstructionDiscoveryConfig,
+    context: AssembleContext,
+    scopes: tuple[str, ...],
+) -> tuple[InstructionReadResult, dict[str, str]]:
+    """Keep external discovery errors from discarding host-owned role files."""
+    runtime_fs = config.workspace_file_system
+    runtime_batch = isinstance(runtime_fs, RuntimeInstructionFileSystem) and (
+        config.home_file_system is runtime_fs or config.home_root is None
+    )
+    try:
+        if runtime_batch:
+            result, errors = await runtime_fs.batch_discover_and_read(
+                home_root=config.home_root,
+                home_visible_root=config.home_visible_root,
+                workspace_root=config.workspace_root,
+                workspace_cwd=config.workspace_cwd,
+                workspace_visible_root=config.workspace_visible_root,
+                project_root_markers=PROJECT_ROOT_MARKERS,
+                candidate_names=INSTRUCTION_CANDIDATE_NAMES,
+                max_file_bytes=MAX_INSTRUCTION_FILE_BYTES,
+                max_total_bytes=MAX_AGENT_INSTRUCTIONS_BYTES,
+            )
+        else:
+            def read_files():
+                discovered = discover_instruction_files(config)
+                return read_instruction_files(discovered.candidates), discovered.errors
 
-    Discovery execs into the sandbox to read every candidate file in one batch;
-    running it three times would triple that round trip. A Task rather than a
-    plain value so this stays correct if contexts ever render concurrently.
-    """
+            result, errors = await asyncio.to_thread(read_files)
+    except Exception:
+        logger.exception(
+            "instruction source read failed (session=%s loop=%s scopes=%s)",
+            context.session_id, context.loop_name, scopes,
+        )
+        code = "agent-instructions-discovery-failed" if runtime_batch else "agent-instructions-read-failed"
+        return InstructionReadResult((), ()), {scope: code for scope in scopes}
+    if errors:
+        logger.warning(
+            "instruction discovery errors (session=%s loop=%s scopes=%s): %s",
+            context.session_id, context.loop_name, scopes, errors,
+        )
+        return result, {scope: "agent-instructions-read-failed" for scope in scopes}
+    return result, {}
+
+
+async def _shared_instructions(context: AssembleContext) -> _LoadedInstructions:
+    """Share discovery and one rendering budget across all instruction atoms."""
     task = context.shared.get(_SHARED_BLOCKS_KEY)
     if task is None:
         task = asyncio.ensure_future(_load_instructions(context))
@@ -402,11 +414,19 @@ async def _render_instruction_group(
 
     loaded = await _shared_instructions(context)
     if loaded.shared_error is not None:
+        logger.warning(
+            "instruction group failed (session=%s loop=%s group=%s error=%s)",
+            context.session_id, context.loop_name, group, loaded.shared_error,
+        )
         return Unavailable(error_code=loaded.shared_error)
     scopes = _SCOPE_GROUPS[group]
     for scope in scopes:
         error_code = loaded.scope_errors.get(scope)
         if error_code is not None:
+            logger.warning(
+                "instruction source failed (session=%s loop=%s scope=%s error=%s)",
+                context.session_id, context.loop_name, scope, error_code,
+            )
             return Unavailable(error_code=error_code)
 
     blocks = [block for block in loaded.blocks if block.scope in scopes]
