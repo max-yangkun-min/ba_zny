@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+
+import grpc
 import shlex
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from pathlib import Path
@@ -14,7 +16,7 @@ from blade_agent.core.protocols.execution import ExecuteResult, LsEntry
 from ._blade_sandbox_client import BladeSandboxGrpcClient
 from ._blade_cli_push import push_blade_cli_if_needed
 from ._builtin_skill_push import _build_tar, _builtin_fingerprint, push_builtin_skills_if_needed
-from ._docker_browserd import BrowserdEndpoint
+from ._docker_browserd import BrowserdDormant, BrowserdEndpoint
 from ._docker_provider_utils import resolve_blade_cli_binary
 from ._docker_threads import sandbox_support_to_thread
 from ._docker_helpers import normalize_port_bindings
@@ -62,6 +64,7 @@ class SandboxServiceProvider:
         session_skill_root: Path | None = None,
         workspace_root: Path | None = None,
         workspace_path: str = "",
+        user_home_host_path: Path | None = None,
         service_publish_lock_path: Path | None = None,
     ) -> None:
         self._client = client
@@ -75,6 +78,7 @@ class SandboxServiceProvider:
         self._session_skill_root = session_skill_root
         self._service_publish_lock_path = service_publish_lock_path
         self._workspace_root = workspace_root or Path(_SANDBOX_ROOT)
+        self._user_home_host_path = user_home_host_path
         self.CONTAINER_SESSION_DIR = workspace_path or _SANDBOX_ROOT
         self.remote_filesystem = True
         self._session_skill_fingerprint: str | None = None
@@ -141,27 +145,7 @@ class SandboxServiceProvider:
         async with self._ensure_lock:
             previous_id = self._container_ids.get(target_type)
             if previous_id is None or force:
-                builtin_dir = builtin_skills_root()
-            else:
-                builtin_dir = None
-            if builtin_dir is not None:
-                # EnsureRunning 之前核对/推送：容器建出来那一刻起，骨架就该已经
-                # 有内置 skill 可读——不是建完container再补，避免"容器刚建好、
-                # agent 第一轮工具调用就要读 sandbox-browser 之类内置 skill"时
-                # 撞上空目录的窗口期。
-                await push_builtin_skills_if_needed(
-                    self._client, builtin_dir, self._service_publish_lock_path
-                )
-            blade_cli_binary = resolve_blade_cli_binary() if previous_id is None or force else None
-            if blade_cli_binary is not None:
-                # 同样在 EnsureRunning 之前核对/推送——file-daemon 快路径
-                # （daemon_socket_root/blade_cli_binary_path）用的是这个 client
-                # 建连那一刻就该已经落地的二进制，不依赖运维手动同步（见
-                # _blade_cli_push.py 顶部注释里复现过的真实故障：镜像重建后
-                # 手动同步的旧二进制会一直被 bind mount 进新容器）。
-                await push_blade_cli_if_needed(
-                    self._client, blade_cli_binary, self._service_publish_lock_path
-                )
+                await self.publish_assets()
             bindings = (
                 normalize_port_bindings(
                     await sandbox_support_to_thread(self._port_bindings_resolver)
@@ -226,6 +210,19 @@ class SandboxServiceProvider:
                 self._browserd_host_port = resp.browserd_host_port
             return container_id
 
+    async def publish_assets(self) -> None:
+        """Publish service-owned bind sources without creating or starting a container."""
+        builtin_dir = await sandbox_support_to_thread(builtin_skills_root)
+        if builtin_dir is not None:
+            await push_builtin_skills_if_needed(
+                self._client, builtin_dir, self._service_publish_lock_path
+            )
+        binary = await sandbox_support_to_thread(resolve_blade_cli_binary)
+        if binary is not None:
+            await push_blade_cli_if_needed(
+                self._client, binary, self._service_publish_lock_path
+            )
+
     async def _sync_session_skills(self) -> None:
         root = self._session_skill_root
         if not self._session_id or root is None or not root.is_dir():
@@ -244,13 +241,38 @@ class SandboxServiceProvider:
                 )
             self._session_skill_fingerprint = fingerprint
 
+    async def _lookup_container(self):
+        try:
+            return await self._client.lookup(
+                user_id=self._sandbox_user_id, sandbox_type=self._sandbox_type or "default"
+            )
+        except grpc.RpcError as exc:
+            if exc.code() == grpc.StatusCode.NOT_FOUND:
+                return None
+            raise
+
     async def resolve_browserd_endpoint(self) -> BrowserdEndpoint | None:
-        """给 session_browser.py 用的 gRPC 版 resolve_browserd_endpoint——docker
-        版本直接查 docker-py 的容器端口映射，这里改成用 EnsureRunning 回的
-        browserd_host_port（同样是"问一次活的状态"，不是读缓存/落盘值）。
-        """
-        container_id = await self._ensure_container()
-        return await self._browserd.resolve_endpoint(container_id, self._browserd_host_port)
+        """Resolve an existing browser without waking a user's cloud computer."""
+        state = await self._lookup_container()
+        if state is None or state.status != "running":
+            raise BrowserdDormant()
+        return await self._browserd.resolve_endpoint(state.container_id, state.browserd_host_port)
+
+    async def probe_existing_container(
+        self, command: str, *, cwd: str, env: Mapping[str, str] | None = None,
+    ) -> tuple[str, ExecuteResult | None]:
+        """Observe listeners without starting a stopped or missing sandbox."""
+        try:
+            state = await self._lookup_container()
+            if state is None or state.status != "running":
+                return "stopped", None
+            result = await self._exec_on(
+                state.container_id, command, cwd=cwd, timeout=10, env=env
+            )
+            return "running", result
+        except Exception:
+            logger.debug("existing BSS sandbox probe failed", exc_info=True)
+            return "unknown", None
 
     async def disconnect(self) -> None:
         """warmup 收尾调用的清理钩子。真机测出来之前这里写成 no-op 是错的：
@@ -521,6 +543,10 @@ class SandboxServiceProvider:
     async def read_baked_agents_md(self) -> str | None:
         # 跟 daemon_provider.py 一致——镜像里烘焙的 AGENTS.md 属于"锦上添花"信息，
         # 这次没做，留空不影响正确性。
+        return None
+
+    def cold_agents_md(self) -> str | None:
+        """BSS instruction discovery reads the authoritative shared HOME, not exec."""
         return None
 
     def cached_agents_md(self) -> str | None:

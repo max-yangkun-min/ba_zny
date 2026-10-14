@@ -3,6 +3,7 @@ package blade.sandbox.v1;
 option go_package = "github.com/blade-hq/blade-agent/ba/internal/runner/bsspb;bsspb";
 
 service LifecycleService {
+  rpc EnsureCreated(EnsureRunningRequest) returns (EnsureRunningResponse);
   rpc EnsureRunning(EnsureRunningRequest) returns (EnsureRunningResponse);
   rpc EnsureTemporary(EnsureTemporaryRequest) returns (EnsureRunningResponse);
   rpc RemoveTemporary(RemoveTemporaryRequest) returns (RemoveTemporaryResponse);

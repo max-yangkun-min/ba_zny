@@ -114,10 +114,15 @@ def build_instruction_inputs(
     shared_home = getattr(provider, "_user_home_host_path", None)
     cold_sandbox = callable(getattr(provider, "cold_agents_md", None))
     if cold_sandbox:
-        if shared_home is None and not getattr(provider, "_is_persistent", True):
+        local_sandbox = not getattr(provider, "remote_filesystem", False)
+        if local_sandbox and shared_home is None and not getattr(provider, "_is_persistent", True):
             shared_home = provider.root / ".root"
         shared_roots = [(runtime_home, Path(shared_home))] if shared_home is not None else []
-        if getattr(provider, "_user_home_host_path", None) is None and getattr(provider, "CONTAINER_SESSION_DIR", ""):
+        if (
+            local_sandbox
+            and getattr(provider, "_user_home_host_path", None) is None
+            and getattr(provider, "CONTAINER_SESSION_DIR", "")
+        ):
             shared_roots.insert(0, (str(Path(provider.CONTAINER_SESSION_DIR).parent), provider.root.parent))
         # Only the server-owned shared HOME maps to host files. Container-only
         # directories never turn into arbitrary host paths or start a sandbox.

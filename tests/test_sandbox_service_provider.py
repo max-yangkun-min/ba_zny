@@ -687,3 +687,67 @@ async def test_default_sandbox_registers_development_ports() -> None:
     await provider._ensure_container()
     assert client.ensure_running_calls[-1]["user_id"] == "oauth-sub"
     assert client.ensure_running_calls[-1]["app_ports"] == [21000, 21001]
+
+
+@pytest.mark.asyncio
+async def test_global_asset_publication_does_not_ensure_container(tmp_path, monkeypatch) -> None:
+    calls = []
+    provider = SandboxServiceProvider(SimpleNamespace(), user_id="alice")
+    monkeypatch.setattr(ssp_module, "builtin_skills_root", lambda: tmp_path)
+    monkeypatch.setattr(ssp_module, "resolve_blade_cli_binary", lambda: tmp_path / "blade")
+
+    async def publish_builtin(*args):
+        calls.append("skills")
+
+    async def publish_cli(*args):
+        calls.append("cli")
+
+    async def ensure(*args):
+        pytest.fail("Publishing global assets started a container")
+
+    monkeypatch.setattr(ssp_module, "push_builtin_skills_if_needed", publish_builtin)
+    monkeypatch.setattr(ssp_module, "push_blade_cli_if_needed", publish_cli)
+    monkeypatch.setattr(provider, "_ensure_container", ensure)
+    await provider.publish_assets()
+    assert calls == ["skills", "cli"]
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["running", "created", "absent"], ids=["running", "stopped", "absent"])
+async def test_browser_and_port_queries_use_read_only_lookup(monkeypatch, state) -> None:
+    from blade_agent.host.sandbox._docker_browserd import BrowserdDormant
+
+    lookups = []
+    commands = []
+
+    async def lookup(**kwargs):
+        lookups.append(kwargs)
+        if state == "absent":
+            return None
+        return SimpleNamespace(status=state, container_id="sandbox-1", browserd_host_port=9223)
+
+    provider = SandboxServiceProvider(SimpleNamespace(lookup=lookup), user_id="alice")
+
+    async def ensure(*args, **kwargs):
+        pytest.fail("Browser/port query woke a sandbox")
+
+    async def execute(container_id, command, **kwargs):
+        commands.append((container_id, command))
+        return SimpleNamespace(output="listeners", exit_code=0, timed_out=False)
+
+    async def endpoint(container_id, port):
+        return SimpleNamespace(container_id=container_id, host_port=port)
+
+    monkeypatch.setattr(provider, "_ensure_container", ensure)
+    monkeypatch.setattr(provider, "_exec_on", execute)
+    monkeypatch.setattr(provider._browserd, "resolve_endpoint", endpoint)
+    if state == "running":
+        assert (await provider.resolve_browserd_endpoint()).host_port == 9223
+        status, result = await provider.probe_existing_container("listeners", cwd=".")
+        assert status == "running" and result.output == "listeners"
+        assert commands == [("sandbox-1", "listeners")]
+    else:
+        with pytest.raises(BrowserdDormant):
+            await provider.resolve_browserd_endpoint()
+        assert await provider.probe_existing_container("listeners", cwd=".") == ("stopped", None)
+        assert commands == []
+    assert lookups == [{"user_id": "alice", "sandbox_type": "default"}] * 2

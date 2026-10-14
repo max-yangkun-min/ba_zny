@@ -78,6 +78,13 @@ class BladeSandboxGrpcClient:
 
     # ------------------------------------------------------------ Lifecycle
 
+    async def lookup(self, *, user_id: str, sandbox_type: str = "") -> lifecycle_pb2.EnsureRunningResponse:
+        stub = lifecycle_pb2_grpc.LifecycleServiceStub(self._get_channel())
+        return await stub.Lookup(
+            lifecycle_pb2.EnsureRunningRequest(user_id=user_id, sandbox_type=sandbox_type),
+            metadata=self._metadata(), timeout=_QUICK_TIMEOUT,
+        )
+
     async def ensure_running(
         self,
         *,

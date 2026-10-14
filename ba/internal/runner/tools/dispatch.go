@@ -53,9 +53,11 @@ func New(ctx context.Context, spec serverapi.RunSpec, _ serverapi.Credential, en
 	if err != nil {
 		return nil, err
 	}
-	if err := d.execution.EnsureRunning(ctx); err != nil {
-		_ = d.execution.Close()
-		return nil, err
+	if spec.RuntimeType == "daemon" {
+		if err := d.execution.EnsureRunning(ctx); err != nil {
+			_ = d.execution.Close()
+			return nil, err
+		}
 	}
 	return d, nil
 }

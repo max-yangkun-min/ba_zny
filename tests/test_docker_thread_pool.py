@@ -108,6 +108,8 @@ _NON_DOCKER_TARGETS = {
     "asset.source.read_bytes": "support",
     "source.read_bytes": "support",
     "_builtin_fingerprint": "support",
+    "builtin_skills_root": "support",
+    "resolve_blade_cli_binary": "support",
     "_build_tar": "support",
     "self.stage_wrapper": "support",
     "path.parent.mkdir": "support",

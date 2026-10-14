@@ -84,7 +84,7 @@ _PLUGIN_ACTIVATION_STALE = "plugin_activation_stale"
 
 # Internal result used when a plugin declares configuration the user has not
 # provided yet.  The package and its Skills are prepared and the choice stays
-# committed, but no MCP connection is opened: the user fills the form first.
+# committed. Only configuration-independent schema discovery is allowed here.
 _PLUGIN_ACTIVATION_NEEDS_CONFIG = "plugin_activation_needs_config"
 _PLUGIN_CONFIG_REQUIRED_STATUS = "config-required"
 _PLUGIN_CONFIG_REQUIRED_REASON = "插件需要先填写配置"
@@ -217,12 +217,15 @@ class ResourceRuntime:
                 continue
             try:
                 package = await asyncio.to_thread(store.cached, "plugins", item.name, item.digest)
-                if package is None:
+                installing = package is None
+                if installing:
                     raw = await client.download("plugins", item.name)
                     package = await self._plugin_store_io(
                         session_id, lambda: store.cache_put("plugins", item.name, item.digest, raw),
                     )
                 await self._go_plugins.package(session_id, item.name, item.digest, package)
+                if installing:
+                    self._go_plugins.schedule_catalog(session_id, item.name)
             except (HubError, PackageError, OSError, ValueError, SessionSkillMutationLockError):
                 failed = True
                 logger.warning("插件包授权准备失败：%s", item.name)
@@ -648,6 +651,7 @@ class ResourceRuntime:
                     session_id, lambda: store.cache_put("plugins", item.name, item.digest, raw),
                 )
             await self._go_plugins.package(session_id, item.name, item.digest, package)
+            self._go_plugins.schedule_catalog(session_id, item.name)
         if self._invalidate_skills is not None:
             self._invalidate_skills(store.skill_root())
         return None

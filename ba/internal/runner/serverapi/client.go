@@ -341,6 +341,25 @@ type PreparedRun struct {
 	Atoms      []Atom            `json:"atoms"`
 }
 
+// PrepareSandbox keeps skill and CLI publication with the Python resource owner.
+// It runs only on the first actual sandbox operation, never during run admission.
+func (c *Client) PublishSandboxAssets(ctx context.Context, lookup Lookup) error {
+	var result struct {
+		OK bool `json:"ok"`
+	}
+	return c.post(ctx, "/internal/runner/publish-sandbox-assets", lookup, &result)
+}
+
+func (c *Client) PrepareSandbox(ctx context.Context, lookup Lookup) (string, error) {
+	var value struct {
+		ContainerID string `json:"container_id"`
+	}
+	prepareCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
+	defer cancel()
+	err := c.post(prepareCtx, "/internal/runner/prepare-sandbox", lookup, &value)
+	return value.ContainerID, err
+}
+
 func (c *Client) PrepareRun(ctx context.Context, lookup Lookup) (PreparedRun, error) {
 	var value PreparedRun
 	var response struct {

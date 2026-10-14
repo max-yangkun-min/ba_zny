@@ -232,3 +232,31 @@ def test_icon_refuses_an_invalid_resource_name(tmp_path):
 
     with pytest.raises(PackageError):
         catalog.icon_for_user("ba-user", "../../etc/passwd")
+
+@pytest.mark.asyncio
+async def test_schema_collection_does_not_block_package_preparation_and_closes_on_shutdown(tmp_path) -> None:
+    from blade_agent.host.resources.go_plugins import GoPluginPublisher
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+    closed = asyncio.Event()
+
+    class Publisher(GoPluginPublisher):
+        async def request(self, operation, payload):
+            if operation == "prepare-catalog":
+                started.set()
+                try:
+                    await release.wait()
+                finally:
+                    closed.set()
+            return {}
+
+    publisher = Publisher(tmp_path)
+    hub = Hub({"demo": package_bytes()})
+    catalog = PluginCatalog(cache_root_for=lambda _: tmp_path / "cache", client_factory=lambda _: hub, publisher=publisher)
+    package = await catalog.package_for_user("alice", "demo", token="token")
+    assert package.is_dir()
+    await asyncio.wait_for(started.wait(), 1)
+    assert not release.is_set()
+    await publisher.close()
+    assert closed.is_set()

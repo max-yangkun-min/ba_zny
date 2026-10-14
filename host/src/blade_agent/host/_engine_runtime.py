@@ -360,6 +360,10 @@ class EngineRuntimeMixin:
             port_bindings_resolver=self._sandbox_port_bindings_resolver(user_id),
             image_tag=image or "",
             session_id=session_id,
+            user_home_host_path=(
+                self._session_manager.user_home_for_user(user_id)
+                if session_id else None
+            ),
             workspace_root=(
                 self._session_manager.sandbox_workspace_for_session(session_id)
                 if session_id else None
@@ -758,6 +762,7 @@ class EngineRuntimeMixin:
             sandbox_type=task_type,
             temporary_task_id=session_id,
             session_id=session_id,
+            user_home_host_path=home,
             workspace_root=root,
             workspace_path="/root/" + relative.as_posix(),
             session_skill_root=(

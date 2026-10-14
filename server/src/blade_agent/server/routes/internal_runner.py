@@ -1130,22 +1130,66 @@ async def prepare_run(
             return value, prompt, resolved_input
 
         value, prompt, resolved_input = await asyncio.to_thread(read)
-        if lookup.section in {"all", "spec"} and value.get("spec", {}).get("runtime_type") == "sandbox":
-            # The Go runner is the first execution consumer on headless/SDK paths;
-            # make BSS assets and the remote background wrapper ready before its
-            # lifecycle-only EnsureRunning call creates a fresh user sandbox.
-            runtime = engine._execution_runtime.runtime_for_session(lookup.session_id)
-            provider = runtime.sandbox.provider
-            ensure_container = getattr(provider, "_ensure_container", None)
-            stage_wrapper = getattr(provider._background, "stage_wrapper_for_sandbox", None)
-            if callable(ensure_container) and callable(stage_wrapper):
-                await cast(Any, ensure_container)()
-                await cast(Any, stage_wrapper)()
         if lookup.section == "context" or (lookup.section == "all" and value["spec"].get("start_reason") != "manual-compaction"):
             if "env" in value:
                 lookup = lookup.model_copy(update={"environment_keys": sorted(value["env"])})
             value.update(await load_context_atoms(lookup, engine=engine, prepared=(value["spec"], prompt), resolved_input=resolved_input))
         return value
+
+
+@router.post("/prepare-sandbox")
+async def prepare_sandbox(
+    lookup: RunLookup,
+    _service: None = Depends(service_auth.require_service_auth),
+    engine: Any = Depends(deps.get_engine),
+) -> dict[str, str]:
+    """Prepare execution assets only when the runner first uses its sandbox."""
+    provider, account = await _sandbox_execution_provider(lookup, engine)
+    try:
+        container_id = await provider._ensure_container()
+        if not account:
+            await provider._background.stage_wrapper_for_sandbox()
+        return {"container_id": container_id}
+    finally:
+        if account:
+            await provider.disconnect()
+
+
+async def _sandbox_execution_provider(lookup: RunLookup, engine: Any):
+    from blade_agent.host.sandbox.sandbox_service_provider import SandboxServiceProvider
+
+    account = lookup.session_id == "user:" + lookup.user_id
+    if account:
+        # Only the authenticated Go plugin owner sends this account identity.
+        # Installation discovery has no conversation or user configuration.
+        await engine.ensure_user_home_async(lookup.user_id)
+        provider = await asyncio.to_thread(
+            engine._build_sandbox_service_provider, lookup.user_id
+        )
+    else:
+        await asyncio.to_thread(_owned_session, engine, lookup)
+        runtime = await asyncio.to_thread(
+            engine._execution_runtime.runtime_for_session, lookup.session_id
+        )
+        provider = runtime.sandbox.provider
+    if not isinstance(provider, SandboxServiceProvider):
+        raise HTTPException(409, "本会话不使用 BSS 沙盒")
+    return provider, account
+
+
+@router.post("/publish-sandbox-assets")
+async def publish_sandbox_assets(
+    lookup: RunLookup,
+    _service: None = Depends(service_auth.require_service_auth),
+    engine: Any = Depends(deps.get_engine),
+) -> dict[str, bool]:
+    provider, account = await _sandbox_execution_provider(lookup, engine)
+    try:
+        await provider.publish_assets()
+        return {"ok": True}
+    finally:
+        if account:
+            await provider.disconnect()
 
 
 async def get_credential(lookup: RunLookup, _service: Any = None, engine: Any = Depends(deps.get_engine)) -> dict[str, Any]:

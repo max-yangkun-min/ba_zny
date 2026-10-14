@@ -12,11 +12,50 @@ import (
 
 type catalogAuthority struct{ entries []Entry }
 
+func TestStdioConnectionIncludesColdPreparationBudget(t *testing.T) {
+	d := NewDispatcher(catalogAuthority{}, func(ctx context.Context, _ Identity, _ Admission) (*mcp.ClientSession, error) {
+		deadline, ok := ctx.Deadline()
+		if !ok || time.Until(deadline) < 110*time.Second {
+			t.Error("stdio preparation inherited the short MCP setup deadline")
+		}
+		return nil, errors.New("fixture finished")
+	})
+	defer d.Close()
+	_, err := d.acquire(context.Background(), Identity{"alice", "one"}, Admission{ID: "plugin:demo/local", Transport: "stdio"}, 20*time.Second)
+	if err == nil {
+		t.Fatal("fixture should fail connection")
+	}
+}
+
 func (a catalogAuthority) List(context.Context, Identity) ([]Entry, error) { return a.entries, nil }
 func (a catalogAuthority) Admit(_ context.Context, _ Identity, source string, _ Purpose) (Admission, error) {
 	return Admission{ID: source, IncludeTools: []string{"echo"}}, nil
 }
 func (a catalogAuthority) Expire(context.Context, Identity, Admission) error { return nil }
+
+type cachedCatalogAuthority struct{ catalogAuthority }
+
+func (a cachedCatalogAuthority) CachedTools(_ context.Context, _ Identity, source string) ([]*mcp.Tool, bool, error) {
+	if source == "plugin:broken/server" {
+		return nil, false, errors.New("插件暂时不可用")
+	}
+	return []*mcp.Tool{{Name: "echo", InputSchema: map[string]any{"type": "object"}}}, true, nil
+}
+
+func TestUnavailableSourceDoesNotHideCachedToolsWithoutConfig(t *testing.T) {
+	d := NewDispatcher(cachedCatalogAuthority{catalogAuthority{[]Entry{
+		{ID: "plugin:broken/server", Status: "暂时不可用"},
+		{ID: "plugin:valid/server", Status: "需要配置"},
+	}}}, func(context.Context, Identity, Admission) (*mcp.ClientSession, error) {
+		t.Fatal("cached search started a plugin")
+		return nil, nil
+	})
+	defer d.Close()
+	catalog, err := d.SearchCatalog(context.Background(), Identity{"alice", "one"})
+	if err != nil || len(catalog) != 2 || len(catalog[0].Tools) != 0 || len(catalog[1].Tools) != 1 || catalog[1].Status != "可用" {
+		t.Fatalf("unavailable source blocked cached discovery: %+v %v", catalog, err)
+	}
+}
 
 func TestSearchFailureCancelsWholeDiscovery(t *testing.T) {
 	started := make(chan struct{})

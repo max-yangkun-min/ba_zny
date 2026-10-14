@@ -151,12 +151,19 @@ class PluginCatalog:
     async def package_for_user(self, user_id: str, name: str, *, token: str | None) -> Path:
         """Authorize against the current installation and prepare only the package cache."""
         ResourceStore.validate_resource_name("plugins", name)
-        item = next((item for item in await self._installed_items(token) if item.name == name), None)
+        items = await self._installed_items(token)
+        item = next((item for item in items if item.name == name), None)
         if item is None:
             raise PackageError("插件不在安装列表中")
-        return await self._materialize(
+        package = await self._materialize(
             self._store_for(user_id), item, token, asyncio.Semaphore(self._max_downloads)
         )
+        if self._publisher is not None:
+            identity = "user:" + user_id
+            await self._publisher.installed(identity, items)
+            await self._publisher.package(identity, name, item.digest, package)
+            self._publisher.schedule_catalog(identity, name)
+        return package
 
     def icon_for_user(self, user_id: str, name: str) -> PluginIcon:
         """Serve one plugin's package-local icon from the user-level cache.
@@ -217,11 +224,14 @@ class PluginCatalog:
     ) -> CatalogPlugin:
         try:
             package = await asyncio.to_thread(store.cached, "plugins", item.name, item.digest)
-            if package is None:
+            installing = package is None
+            if installing:
                 package = await self._materialize(store, item, token, semaphore)
             if self._publisher is not None:
                 try:
                     await self._publisher.package(identity, item.name, item.digest, package)
+                    if installing:
+                        self._publisher.schedule_catalog(identity, item.name)
                 except (ValueError, OSError, httpx2.HTTPError):
                     logger.warning("plugin package publication unavailable", exc_info=True)
             display, icon = await asyncio.to_thread(_display_and_icon, package)

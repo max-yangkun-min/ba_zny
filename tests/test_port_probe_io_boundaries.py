@@ -106,16 +106,16 @@ async def test_interactive_port_probe_prepares_off_loop(monkeypatch, fails):
     loop_thread = threading.get_ident()
     prepared = []
 
-    async def run_command(_command, **_kwargs):
+    async def probe(_command, **_kwargs):
         assert threading.get_ident() == loop_thread
-        return SimpleNamespace(timed_out=False, exit_code=0, output='{"listeners": []}')
+        return "running", SimpleNamespace(timed_out=False, exit_code=0, output='{"listeners": []}')
 
     def prepare(sid):
         assert threading.get_ident() != loop_thread
         prepared.append(sid)
         if fails:
             raise OSError("runtime preparation failed")
-        return SimpleNamespace(run_command=run_command)
+        return SimpleNamespace(sandbox=SimpleNamespace(provider=SimpleNamespace(probe_existing_container=probe)))
 
     monkeypatch.setattr(sessions, "get_engine", lambda: SimpleNamespace(
         _execution_runtime=SimpleNamespace(runtime_for_session=prepare),

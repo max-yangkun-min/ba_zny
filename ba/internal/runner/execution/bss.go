@@ -32,6 +32,7 @@ type sandboxServiceEnvironment struct {
 	containerID string
 	temporary   bool
 	mu          sync.Mutex
+	prepare     func(context.Context) (string, error)
 	closed      bool
 }
 
@@ -79,6 +80,18 @@ func (s *sandboxServiceEnvironment) EnsureRunning(ctx context.Context) error {
 		return ErrDisconnected
 	}
 	if s.containerID != "" {
+		return nil
+	}
+	if s.prepare != nil {
+		id, err := s.prepare(ctx)
+		if err != nil {
+			return err
+		}
+		if id == "" {
+			return errors.New("sandbox preparation returned an empty container id")
+		}
+		s.containerID = id
+		s.temporary = s.spec.TemporaryTaskID != ""
 		return nil
 	}
 	conn, token, err := s.connection()

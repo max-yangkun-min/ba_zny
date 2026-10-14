@@ -4,12 +4,14 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/blade-hq/blade-agent/ba/internal/host/lazytools"
 	"golang.org/x/sync/errgroup"
 )
 
-// SearchCatalog is called once by each executing tool dispatcher. Source
-// metadata and live schemas share the existing authority and Inspect path.
+// SearchCatalog is called once by each executing tool dispatcher.
+// Stdio schemas are collected during installation; search never connects them.
 func (d *Dispatcher) SearchCatalog(ctx context.Context, identity Identity) ([]lazytools.Source, error) {
 	entries, err := d.List(ctx, identity)
 	if err != nil {
@@ -19,13 +21,36 @@ func (d *Dispatcher) SearchCatalog(ctx context.Context, identity Identity) ([]la
 	work, discovery := errgroup.WithContext(ctx)
 	for index, entry := range entries {
 		sources[index] = lazytools.Source{ID: entry.ID, Description: entry.Description, Status: entry.Status}
-		if entry.Status != "可用" {
+		if entry.Status == "暂时不可用" {
 			continue
 		}
 		work.Go(func() error {
-			tools, err := d.Inspect(discovery, identity, entry.ID, AgentPurpose)
-			if err != nil {
-				return fmt.Errorf("%s 工具发现失败: %w", entry.ID, err)
+			var tools []*mcp.Tool
+			if cold, ok := d.authority.(interface {
+				CachedTools(context.Context, Identity, string) ([]*mcp.Tool, bool, error)
+			}); ok {
+				cached, handled, err := cold.CachedTools(discovery, identity, entry.ID)
+				if err != nil {
+					return err
+				}
+				if handled {
+					if cached == nil {
+						sources[index].Status = "工具目录尚未准备，请重新启用插件"
+						return nil
+					}
+					sources[index].Status = "可用"
+					tools = cached
+				}
+			}
+			if tools == nil {
+				if entry.Status != "可用" {
+					return nil
+				}
+				var err error
+				tools, err = d.Inspect(discovery, identity, entry.ID, AgentPurpose)
+				if err != nil {
+					return fmt.Errorf("%s 工具发现失败: %w", entry.ID, err)
+				}
 			}
 			for _, tool := range tools {
 				sources[index].Tools = append(sources[index].Tools, lazytools.Tool{Tool: lazytools.ID(entry.ID, tool.Name), Description: tool.Description, InputSchema: tool.InputSchema})

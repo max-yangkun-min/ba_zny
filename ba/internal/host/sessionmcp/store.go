@@ -98,7 +98,7 @@ func (s *Store) List(ctx context.Context, id Identity) ([]Entry, error) {
 	}
 	entries := []Entry{}
 	for _, plugin := range selected {
-		sources, err := s.pluginSources(ctx, id, plugin, org)
+		sources, err := s.pluginSources(ctx, id, plugin, org, AgentPurpose)
 		if err != nil {
 			entries = append(entries, Entry{ID: "plugin:" + plugin, Description: plugin, Status: "暂时不可用"})
 			continue
@@ -141,7 +141,7 @@ func (s *Store) Admit(ctx context.Context, id Identity, source string, purpose P
 	if err != nil {
 		return Admission{}, err
 	}
-	if purpose != AgentPurpose && purpose != WebPurpose && purpose != ResourcePurpose && purpose != EntityPurpose {
+	if purpose != AgentPurpose && purpose != WebPurpose && purpose != ResourcePurpose && purpose != EntityPurpose && purpose != CatalogPurpose {
 		return Admission{}, domainError("插件未声明此用途")
 	}
 	if purpose == EntityPurpose && !strings.HasPrefix(source, "plugin:") {
@@ -195,7 +195,7 @@ func (s *Store) Admit(ctx context.Context, id Identity, source string, purpose P
 	if !enabled {
 		return Admission{}, domainError("此插件尚未启用")
 	}
-	sources, err := s.pluginSources(ctx, id, plugin, org)
+	sources, err := s.pluginSources(ctx, id, plugin, org, purpose)
 	if err != nil {
 		return Admission{}, err
 	}
@@ -207,7 +207,7 @@ func (s *Store) Admit(ctx context.Context, id Identity, source string, purpose P
 			if item.Status == "暂时不可用" {
 				return Admission{}, domainError("插件暂时不可用")
 			}
-			if item.Status == "未登录" || item.Status == "已过期" {
+			if purpose != CatalogPurpose && (item.Status == "未登录" || item.Status == "已过期") {
 				return Admission{}, domainError("请先填写或更新插件登录信息")
 			}
 			return item, nil
@@ -227,7 +227,7 @@ func (s *Store) ResolveAppSource(ctx context.Context, id Identity, source string
 		return "", err
 	}
 	for _, plugin := range selected {
-		sources, err := s.pluginSources(ctx, id, plugin, org)
+		sources, err := s.pluginSources(ctx, id, plugin, org, AgentPurpose)
 		if err != nil {
 			continue
 		}
@@ -255,7 +255,7 @@ func oldAppAlias(session, plugin, server string) string {
 	return "mcp-" + hex.EncodeToString(digest[:])[:24]
 }
 
-func (s *Store) pluginSources(ctx context.Context, id Identity, plugin, org string) ([]Admission, error) {
+func (s *Store) pluginSources(ctx context.Context, id Identity, plugin, org string, purpose Purpose) ([]Admission, error) {
 	if id.SessionID != "user:"+id.UserID {
 		var runtime string
 		err := s.DB.QueryRowContext(ctx, `SELECT runtime_type FROM session_runtime WHERE session_id=`+s.bind(1), id.SessionID).Scan(&runtime)
@@ -273,11 +273,12 @@ func (s *Store) pluginSources(ctx context.Context, id Identity, plugin, org stri
 	if err != nil {
 		return nil, domainError("插件包暂时不可用")
 	}
-	if s.Config == nil {
+	catalog := purpose == CatalogPurpose
+	if s.Config == nil && !catalog {
 		return nil, domainError("插件配置服务暂时不可用")
 	}
 	config := Configuration{Status: "ready"}
-	if s.Config != nil {
+	if s.Config != nil && !catalog {
 		config, err = s.Config.Load(ctx, org, id.UserID, plugin, root.String)
 		if err != nil {
 			return nil, domainError("请先填写插件配置")
@@ -307,6 +308,9 @@ func (s *Store) pluginSources(ctx context.Context, id Identity, plugin, org stri
 			sourceStatus = "暂时不可用"
 		}
 		admitted := Admission{ID: "plugin:" + plugin + "/" + server, Plugin: plugin, Server: server, Description: redactText(pkg.Description, config.Sensitive), Status: sourceStatus, Digest: digest, Revision: strconv.FormatInt(config.GlobalRevision, 10), CredentialRevision: strconv.FormatInt(config.PersonalRevision, 10), Transport: transport, URL: definition.URL, Headers: definition.Headers, Credentials: config.Credentials, Environment: config.Env, Definition: &definition, PackageRoot: root.String, Sensitive: sensitive, Mentions: pkg.Mentions, Context: pkg.Context, Evidence: pkg.Evidence, DisplayName: pkg.DisplayName, Icon: pkg.Icon}
+		if catalog {
+			admitted.Revision = "catalog:" + digest
+		}
 		if transport == "hosted" && s.Hosted != nil {
 			admitted = s.Hosted(ctx, org, admitted)
 			if status != "可用" {

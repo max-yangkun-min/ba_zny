@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/host/workspace"
@@ -54,20 +53,20 @@ func resolveBSSSandboxUserID(ctx context.Context, database *sql.DB, postgres boo
 // volume that executes the session. The BSS FileService is the only storage
 // access used here; no BA-local workspace fallback is permitted.
 type bssWorkspaceFiles struct {
-	client      bsspb.FileServiceClient
-	lifecycle   bsspb.LifecycleServiceClient
-	exec        bsspb.ExecServiceClient
-	token       string
-	userID      string
-	containerID string
-	root        string
-	ownerID     string
-	viewerID    string
-	mu          sync.RWMutex
+	client        bsspb.FileServiceClient
+	lifecycle     bsspb.LifecycleServiceClient
+	token         string
+	userID        string
+	containerID   string
+	root          string
+	ownerID       string
+	viewerID      string
+	prepareAssets func(context.Context) error
+	mu            sync.RWMutex
 }
 
-func newBSSWorkspaceFiles(ctx context.Context, reader *sessions.Reader, client bsspb.FileServiceClient, lifecycle bsspb.LifecycleServiceClient, exec bsspb.ExecServiceClient, token, sessionID, ownerID, sandboxUserID, viewerID string) (*bssWorkspaceFiles, error) {
-	if reader == nil || client == nil || lifecycle == nil || exec == nil || ownerID == "" || sandboxUserID == "" {
+func newBSSWorkspaceFiles(ctx context.Context, reader *sessions.Reader, client bsspb.FileServiceClient, lifecycle bsspb.LifecycleServiceClient, token, sessionID, ownerID, sandboxUserID, viewerID string) (*bssWorkspaceFiles, error) {
+	if reader == nil || client == nil || lifecycle == nil || ownerID == "" || sandboxUserID == "" {
 		return nil, ErrDaemonLookupUnavailable
 	}
 	s, err := reader.Get(ctx, sessionID)
@@ -95,13 +94,19 @@ func newBSSWorkspaceFiles(ctx context.Context, reader *sessions.Reader, client b
 		return nil, fmt.Errorf("workspace path outside BSS user home")
 	}
 	return &bssWorkspaceFiles{
-		client: client, lifecycle: lifecycle, exec: exec, token: token, userID: sandboxUserID,
+		client: client, lifecycle: lifecycle, token: token, userID: sandboxUserID,
 		root: root, ownerID: ownerID, viewerID: viewerID,
 	}, nil
 }
 
 func (d *bssWorkspaceFiles) ensure(ctx context.Context) error {
-	resp, err := d.lifecycle.EnsureRunning(d.rpcContext(ctx), &bsspb.EnsureRunningRequest{UserId: d.userID, SandboxType: "default"})
+	resp, err := d.lifecycle.EnsureCreated(d.rpcContext(ctx), &bsspb.EnsureRunningRequest{UserId: d.userID, SandboxType: "default"})
+	if status.Code(err) == codes.FailedPrecondition && status.Convert(err).Message() == "sandbox_assets_not_ready" && d.prepareAssets != nil {
+		if err := d.prepareAssets(ctx); err != nil {
+			return err
+		}
+		resp, err = d.lifecycle.EnsureCreated(d.rpcContext(ctx), &bsspb.EnsureRunningRequest{UserId: d.userID, SandboxType: "default"})
+	}
 	if err != nil {
 		return err
 	}
@@ -131,10 +136,6 @@ func (d *bssWorkspaceFiles) rpcContext(ctx context.Context) context.Context {
 	return metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+d.token)
 }
 
-func bssShellQuote(value string) string {
-	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
-}
-
 func (d *bssWorkspaceFiles) resolve(raw string) (string, error) {
 	if raw == "" || raw == "." {
 		return d.root, nil
@@ -161,88 +162,11 @@ func (d *bssWorkspaceFiles) resolve(raw string) (string, error) {
 	return full, nil
 }
 
-func (d *bssWorkspaceFiles) resolveRemote(ctx context.Context, raw string) (string, error) {
-	full, err := d.resolve(raw)
-	if err != nil {
-		return "", err
-	}
-	root := d.confinementRoot()
-	command := "root=$(realpath -e -- " + bssShellQuote(root) + ") && " +
-		"target=$(realpath -m -- " + bssShellQuote(full) + ") && " +
-		"printf '%s\\t%s' \"$root\" \"$target\""
-	output, exitCode, err := d.runCommand(ctx, command, 5*time.Second)
-	if err != nil {
-		return "", err
-	}
-	if exitCode != 0 {
-		return "", fs.ErrPermission
-	}
-	resolvedRoot, resolvedPath, ok := strings.Cut(strings.TrimSpace(output), "\t")
-	if !ok || resolvedRoot == "" || resolvedPath == "" ||
-		(resolvedPath != resolvedRoot && !strings.HasPrefix(resolvedPath, strings.TrimSuffix(resolvedRoot, "/")+"/")) {
-		return "", fs.ErrPermission
-	}
-	return resolvedPath, nil
-}
-
-// runCommand first uses BSS's daemon fast path. If this sandbox image has no
-// file-daemon socket, RunCommand reports DaemonAvailable=false without running
-// the command; use BSS's ordinary Start/Attach exec API as the documented
-// fallback. File listing and Stat already have their own non-daemon fallbacks.
-func (d *bssWorkspaceFiles) runCommand(ctx context.Context, command string, timeout time.Duration) (string, int32, error) {
-	rpcCtx := d.rpcContext(ctx)
-	resp, err := d.exec.RunCommand(rpcCtx, &bsspb.RunCommandRequest{
-		ContainerId: d.containerIDValue(), Command: command, Cwd: "/root", TimeoutSec: timeout.Seconds(),
-	})
-	if err != nil {
-		return "", 0, err
-	}
-	if resp.GetDaemonAvailable() {
-		if resp.GetTimedOut() {
-			return resp.GetOutput(), resp.GetExitCode(), context.DeadlineExceeded
-		}
-		return resp.GetOutput(), resp.GetExitCode(), nil
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	execID, err := d.exec.Start(d.rpcContext(ctx), &bsspb.StartRequest{
-		ContainerId: d.containerIDValue(),
-		Cmd:         []string{"/bin/sh", "-c", "cd -- /root && " + command},
-	})
-	if err != nil {
-		return "", 0, fmt.Errorf("BSS exec fallback start: %w", err)
-	}
-	stream, err := d.exec.Attach(d.rpcContext(ctx), &bsspb.AttachRequest{ExecId: execID.GetExecId()})
-	if err != nil {
-		return "", 0, fmt.Errorf("BSS exec fallback attach: %w", err)
-	}
-	var output strings.Builder
-	for {
-		chunk, recvErr := stream.Recv()
-		if recvErr != nil {
-			if errors.Is(recvErr, io.EOF) {
-				return output.String(), 0, errors.New("BSS exec fallback ended before exit status")
-			}
-			if errors.Is(recvErr, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				stopCtx, stopCancel := context.WithTimeout(context.Background(), time.Second)
-				_, _ = d.exec.Signal(d.rpcContext(stopCtx), &bsspb.SignalRequest{ExecId: execID.GetExecId(), Signal: "SIGKILL"})
-				stopCancel()
-			}
-			return output.String(), 0, fmt.Errorf("BSS exec fallback receive: %w", recvErr)
-		}
-		output.Write(chunk.GetStdout())
-		if chunk.GetClosed() {
-			return output.String(), chunk.GetExitCode(), nil
-		}
-	}
-}
-
 func (d *bssWorkspaceFiles) ListDir(ctx context.Context, raw string) ([]workspace.ListEntry, error) {
 	if err := d.ensure(ctx); err != nil {
 		return nil, err
 	}
-	full, err := d.resolveRemote(ctx, raw)
+	full, err := d.resolve(raw)
 	if err != nil {
 		return nil, err
 	}
@@ -272,7 +196,7 @@ func (d *bssWorkspaceFiles) ReadFile(ctx context.Context, raw string) (DaemonFil
 	if err := d.ensure(ctx); err != nil {
 		return DaemonFile{}, err
 	}
-	full, err := d.resolveRemote(ctx, raw)
+	full, err := d.resolve(raw)
 	if err != nil {
 		return DaemonFile{}, err
 	}
@@ -317,7 +241,7 @@ func (d *bssWorkspaceFiles) ArchivePath(ctx context.Context, raw string) (string
 	if err := d.ensure(ctx); err != nil {
 		return "", "", err
 	}
-	full, err := d.resolveRemote(ctx, raw)
+	full, err := d.resolve(raw)
 	if err != nil {
 		return "", "", err
 	}
@@ -382,7 +306,7 @@ func (d *bssWorkspaceFiles) WriteFile(ctx context.Context, raw string, body io.R
 	if err := d.ensure(ctx); err != nil {
 		return err
 	}
-	full, err := d.resolveRemote(ctx, raw)
+	full, err := d.resolve(raw)
 	if err != nil {
 		return err
 	}
@@ -422,7 +346,7 @@ func (d *bssWorkspaceFiles) RemovePath(ctx context.Context, raw string) error {
 	if err := d.ensure(ctx); err != nil {
 		return err
 	}
-	full, err := d.resolveRemote(ctx, raw)
+	full, err := d.resolve(raw)
 	if err != nil {
 		return err
 	}
@@ -447,7 +371,7 @@ func (d *bssWorkspaceFiles) RenamePath(ctx context.Context, raw, newName string)
 	if !validBSSName(newName) {
 		return "", fs.ErrInvalid
 	}
-	source, err := d.resolveRemote(ctx, raw)
+	source, err := d.resolve(raw)
 	if err != nil {
 		return "", err
 	}
@@ -469,7 +393,7 @@ func (d *bssWorkspaceFiles) CopyPath(ctx context.Context, raw string) (string, e
 	if err := d.ensure(ctx); err != nil {
 		return "", err
 	}
-	source, err := d.resolveRemote(ctx, raw)
+	source, err := d.resolve(raw)
 	if err != nil {
 		return "", err
 	}
@@ -506,7 +430,7 @@ func (d *bssWorkspaceFiles) SharePath(ctx context.Context, sourceRaw, linkName, 
 	if sourceRaw == "" || sourceRaw == "." {
 		return "", "", fs.ErrInvalid
 	}
-	source, err := d.resolveRemote(ctx, sourceRaw)
+	source, err := d.resolve(sourceRaw)
 	if err != nil {
 		return "", "", err
 	}
@@ -526,7 +450,7 @@ func (d *bssWorkspaceFiles) SharePath(ctx context.Context, sourceRaw, linkName, 
 		}
 	}
 	sharePath := path.Join(".share", folder, linkName)
-	target, err := d.resolveRemote(ctx, sharePath)
+	target, err := d.resolve(sharePath)
 	if err != nil {
 		return "", "", err
 	}
@@ -552,7 +476,7 @@ func (d *bssWorkspaceFiles) Upload(ctx context.Context, raw string, files []Daem
 	}); err != nil {
 		return DaemonUploadResult{}, fmt.Errorf("create BSS session workspace: %w", err)
 	}
-	base, err := d.resolveRemote(ctx, raw)
+	base, err := d.resolve(raw)
 	if err != nil {
 		return DaemonUploadResult{}, err
 	}
@@ -583,7 +507,7 @@ func (d *bssWorkspaceFiles) Upload(ctx context.Context, raw string, files []Daem
 			if index > 0 {
 				candidateName = path.Join(path.Dir(name), stem+" ("+strconv.Itoa(index)+")"+suffix)
 			}
-			target, err = d.resolveRemote(ctx, path.Join(base, candidateName))
+			target, err = d.resolve(path.Join(base, candidateName))
 			if err != nil || target == d.root {
 				break
 			}

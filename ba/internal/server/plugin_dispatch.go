@@ -9,11 +9,11 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessionmcp"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/execution"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"path"
 )
@@ -78,8 +78,7 @@ func (h *pluginDispatchHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 		writeJSONError(w, 403, err.Error())
 		return
 	}
-	timeout := 25 * time.Second
-	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	ctx, cancel := context.WithTimeout(r.Context(), sessionmcp.RequestTimeout(r.PathValue("operation")))
 	defer cancel()
 	ctx = sessionmcp.WithFileRequest(ctx, input.Files)
 	var output any
@@ -97,6 +96,13 @@ func (h *pluginDispatchHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 			return
 		}
 		output, err = h.Dispatcher.EntityContext(ctx, identity, input.Refs)
+	case "prepare-catalog":
+		if h.Identity != nil {
+			writeJSONError(w, 404, "插件操作不存在")
+			return
+		}
+		err = h.Dispatcher.PreparePluginCatalog(ctx, identity, input.Source)
+		output = map[string]bool{"ok": err == nil}
 	case "session-tools":
 		if h.Identity != nil {
 			writeJSONError(w, 404, "插件操作不存在")
@@ -173,7 +179,7 @@ func (h *pluginDispatchHandler) publish(w http.ResponseWriter, r *http.Request) 
 	writeUserJSON(w, 200, map[string]bool{"ok": true})
 }
 
-func pluginConnector(key []byte, database *sql.DB, postgres bool) sessionmcp.Connector {
+func pluginConnector(key []byte, database *sql.DB, postgres bool, api *serverapi.Client) sessionmcp.Connector {
 	return func(ctx context.Context, id sessionmcp.Identity, admitted sessionmcp.Admission) (*mcp.ClientSession, error) {
 		if admitted.Transport != "stdio" {
 			return sessionmcp.HTTPConnector(ctx, id, admitted)
@@ -183,6 +189,9 @@ func pluginConnector(key []byte, database *sql.DB, postgres bool) sessionmcp.Con
 		}
 		sandboxUserID, err := resolveBSSSandboxUserID(ctx, database, postgres, id.UserID)
 		if err != nil {
+			return nil, err
+		}
+		if _, err := api.PrepareSandbox(ctx, serverapi.Lookup{SessionID: id.SessionID, UserID: id.UserID}); err != nil {
 			return nil, err
 		}
 		address, token, err := execution.RunningSandboxMCPBinding(ctx, sandboxUserID, key)

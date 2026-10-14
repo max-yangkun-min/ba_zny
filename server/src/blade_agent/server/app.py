@@ -903,6 +903,9 @@ def create_app(
             # ordinary chat registry is being drained.
             await _cancel_and_await(startup_agent_board_recovery_task)
             await _cancel_and_await(startup_operations_analytics_session_cleanup_task)
+            publisher = getattr(engine, "_go_plugins", None)
+            if publisher is not None:
+                await publisher.close()
             await _shutdown_active_chats(engine)
             await scheduler.shutdown()
             await operations_analytics_scheduler.shutdown()

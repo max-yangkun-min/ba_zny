@@ -999,3 +999,35 @@ async def test_flow_prepare_hands_go_a_validated_expanded_plan(monkeypatch) -> N
             internal_runner.FlowPrepare(session_id="s1", user_id="alice", skill_id="org/none"), engine=engine,
         )
     assert refused.value.status_code == 422 and "未安装" in refused.value.detail
+
+@pytest.mark.asyncio
+async def test_run_spec_stays_cold_until_explicit_sandbox_preparation(tmp_path, monkeypatch) -> None:
+    from blade_agent.host.sandbox.sandbox_service_provider import SandboxServiceProvider
+
+    provider = SandboxServiceProvider(
+        SimpleNamespace(), user_id="alice", session_id="s1",
+        session_skill_root=tmp_path / "skills", workspace_root=tmp_path,
+    )
+    calls = []
+
+    async def ensure():
+        calls.append("ensure")
+        return "sandbox-1"
+
+    async def stage():
+        calls.append("wrapper")
+
+    monkeypatch.setattr(provider, "_ensure_container", ensure)
+    monkeypatch.setattr(provider._background, "stage_wrapper_for_sandbox", stage)
+    monkeypatch.setattr(internal_runner, "_owned_session", lambda *args: None)
+    monkeypatch.setattr(internal_runner, "_run_spec", lambda *args: {"runtime_type": "sandbox"})
+    engine = SimpleNamespace(_execution_runtime=SimpleNamespace(
+        runtime_for_session=lambda sid: SimpleNamespace(sandbox=SimpleNamespace(provider=provider)),
+    ))
+    lookup = internal_runner.PrepareLookup(session_id="s1", user_id="alice", section="spec", resume=True)
+    value = await internal_runner.prepare_run(lookup, None, engine)
+    assert value["spec"]["sandbox_service_spec"]["user_id"] == "alice"
+    assert calls == []
+    result = await internal_runner.prepare_sandbox(lookup, None, engine)
+    assert result == {"container_id": "sandbox-1"}
+    assert calls == ["ensure", "wrapper"]

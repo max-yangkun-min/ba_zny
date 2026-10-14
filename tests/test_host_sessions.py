@@ -356,7 +356,8 @@ def test_user_session_sandbox_provider_is_bss_owned(tmp_path: Path, monkeypatch)
     selected = engine._create_sandbox_provider(session_id=session_id)
 
     assert selected is provider
-    assert not hasattr(provider, "_user_home_host_path")
+    assert provider.remote_filesystem is True
+    assert provider._user_home_host_path is None
     assert provider.CONTAINER_SESSION_DIR == engine.session_manager.workspace_display_path(session_id)
     assert engine.session_manager.sandbox_workspace_for_session(session_id) == (
         tmp_path / "workspace" / "users" / "-1" / "智能助手工作空间" / session_id

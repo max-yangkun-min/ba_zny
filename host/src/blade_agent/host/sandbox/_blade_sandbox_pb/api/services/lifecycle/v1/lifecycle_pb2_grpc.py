@@ -33,6 +33,16 @@ class LifecycleServiceStub:
         Args:
             channel: A grpc.Channel.
         """
+        self.Lookup = channel.unary_unary(
+                '/blade.sandbox.v1.LifecycleService/Lookup',
+                request_serializer=api_dot_services_dot_lifecycle_dot_v1_dot_lifecycle__pb2.EnsureRunningRequest.SerializeToString,
+                response_deserializer=api_dot_services_dot_lifecycle_dot_v1_dot_lifecycle__pb2.EnsureRunningResponse.FromString,
+                _registered_method=True)
+        self.EnsureCreated = channel.unary_unary(
+                '/blade.sandbox.v1.LifecycleService/EnsureCreated',
+                request_serializer=api_dot_services_dot_lifecycle_dot_v1_dot_lifecycle__pb2.EnsureRunningRequest.SerializeToString,
+                response_deserializer=api_dot_services_dot_lifecycle_dot_v1_dot_lifecycle__pb2.EnsureRunningResponse.FromString,
+                _registered_method=True)
         self.EnsureRunning = channel.unary_unary(
                 '/blade.sandbox.v1.LifecycleService/EnsureRunning',
                 request_serializer=api_dot_services_dot_lifecycle_dot_v1_dot_lifecycle__pb2.EnsureRunningRequest.SerializeToString,
@@ -78,10 +88,24 @@ class LifecycleServiceStub:
 class LifecycleServiceServicer:
     """Missing associated documentation comment in .proto file."""
 
-    def EnsureRunning(self, request, context):
+    def Lookup(self, request, context):
         """懒创建入口：容器已存在且在跑直接返回，不重建；不存在则建，探活失败自动回退（design.html §12）。
         这条路径上没有资源准入检查，来者不拒（design.html §09）。
+        Obtain a container identity for persistent files without starting its processes.
+        Read existing container state without creation, startup or activity refresh.
         """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def EnsureCreated(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def EnsureRunning(self, request, context):
+        """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
@@ -137,6 +161,16 @@ class LifecycleServiceServicer:
 
 def add_LifecycleServiceServicer_to_server(servicer, server):
     rpc_method_handlers = {
+            'Lookup': grpc.unary_unary_rpc_method_handler(
+                    servicer.Lookup,
+                    request_deserializer=api_dot_services_dot_lifecycle_dot_v1_dot_lifecycle__pb2.EnsureRunningRequest.FromString,
+                    response_serializer=api_dot_services_dot_lifecycle_dot_v1_dot_lifecycle__pb2.EnsureRunningResponse.SerializeToString,
+            ),
+            'EnsureCreated': grpc.unary_unary_rpc_method_handler(
+                    servicer.EnsureCreated,
+                    request_deserializer=api_dot_services_dot_lifecycle_dot_v1_dot_lifecycle__pb2.EnsureRunningRequest.FromString,
+                    response_serializer=api_dot_services_dot_lifecycle_dot_v1_dot_lifecycle__pb2.EnsureRunningResponse.SerializeToString,
+            ),
             'EnsureRunning': grpc.unary_unary_rpc_method_handler(
                     servicer.EnsureRunning,
                     request_deserializer=api_dot_services_dot_lifecycle_dot_v1_dot_lifecycle__pb2.EnsureRunningRequest.FromString,
@@ -187,6 +221,60 @@ def add_LifecycleServiceServicer_to_server(servicer, server):
  # This class is part of an EXPERIMENTAL API.
 class LifecycleService:
     """Missing associated documentation comment in .proto file."""
+
+    @staticmethod
+    def Lookup(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/blade.sandbox.v1.LifecycleService/Lookup',
+            api_dot_services_dot_lifecycle_dot_v1_dot_lifecycle__pb2.EnsureRunningRequest.SerializeToString,
+            api_dot_services_dot_lifecycle_dot_v1_dot_lifecycle__pb2.EnsureRunningResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def EnsureCreated(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/blade.sandbox.v1.LifecycleService/EnsureCreated',
+            api_dot_services_dot_lifecycle_dot_v1_dot_lifecycle__pb2.EnsureRunningRequest.SerializeToString,
+            api_dot_services_dot_lifecycle_dot_v1_dot_lifecycle__pb2.EnsureRunningResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
 
     @staticmethod
     def EnsureRunning(request,

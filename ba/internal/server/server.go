@@ -975,7 +975,11 @@ func Run(args []string) error {
 	hostGateway := newPluginHostGateway(pluginStore, pluginConfigStore)
 	pluginStore.Hosted = hostGateway.admission
 	pluginConfigHTTP.host = hostGateway
-	pluginDispatcher := sessionmcp.NewDispatcher(pluginStore, appToolConnector(appTools, hostGateway.connector(pluginConnector(serviceKey, database, driver == sessions.PostgreSQL))))
+	runnerQuery, err := serverapi.New(authBaseURL, serviceKey)
+	if err != nil {
+		return fmt.Errorf("runner finalization query: %w", err)
+	}
+	pluginDispatcher := sessionmcp.NewDispatcher(pluginStore, appToolConnector(appTools, hostGateway.connector(pluginConnector(serviceKey, database, driver == sessions.PostgreSQL, runnerQuery))))
 	defer pluginDispatcher.Close()
 	pluginHTTP := &pluginDispatchHandler{DB: database, Postgres: driver == sessions.PostgreSQL, Dispatcher: pluginDispatcher, Store: pluginStore, Identity: consoleAuth, Notify: hostGateway.notify}
 	pluginInternal := &pluginDispatchHandler{DB: database, Postgres: driver == sessions.PostgreSQL, Dispatcher: pluginDispatcher, Store: pluginStore, Notify: hostGateway.notify}
@@ -1096,7 +1100,6 @@ func Run(args []string) error {
 	}
 	bssClient = bsspb.NewFileServiceClient(connection)
 	bssLifecycle := bsspb.NewLifecycleServiceClient(connection)
-	bssExec := bsspb.NewExecServiceClient(connection)
 	workspaceOptions.DaemonSession = func(ctx context.Context, id, ownerID string) (DaemonFileDelegate, bool, error) {
 		runtime, err := sessionReader.GetRuntime(ctx, id)
 		if err != nil {
@@ -1111,7 +1114,12 @@ func Run(args []string) error {
 				return nil, true, identityErr
 			}
 			viewerID, _ := auth.UserIDFromContext(ctx)
-			delegate, delegateErr := newBSSWorkspaceFiles(ctx, sessionReader, bssClient, bssLifecycle, bssExec, bssToken, id, ownerID, sandboxUserID, viewerID)
+			delegate, delegateErr := newBSSWorkspaceFiles(ctx, sessionReader, bssClient, bssLifecycle, bssToken, id, ownerID, sandboxUserID, viewerID)
+			if delegateErr == nil {
+				delegate.prepareAssets = func(ctx context.Context) error {
+					return runnerQuery.PublishSandboxAssets(ctx, serverapi.Lookup{SessionID: id, UserID: ownerID})
+				}
+			}
 			return delegate, true, delegateErr
 		}
 		return nil, true, fmt.Errorf("BSS file delegate is unavailable")
@@ -1418,10 +1426,6 @@ func Run(args []string) error {
 			return err == nil && owner.Valid && owner.String == userID
 		}))
 	runnerMux.HandleFunc("POST /api/internal/runner/plugins/publish", pluginInternal.publish)
-	runnerQuery, err := serverapi.New(authBaseURL, serviceKey)
-	if err != nil {
-		return fmt.Errorf("runner finalization query: %w", err)
-	}
 	maintenanceQuery := routedRunnerMaintenance{DB: database, Postgres: driver == sessions.PostgreSQL, Fallback: authBaseURL, Key: serviceKey}
 	RegisterRunnerHistoryHandlers(runnerMux, runnerWrites, runnerConsumer, maintenanceQuery)
 	RegisterRunnerReplayHandlers(runnerMux, runnerWrites, maintenanceQuery, runnerConsumer)

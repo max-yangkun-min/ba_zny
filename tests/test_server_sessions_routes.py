@@ -253,9 +253,12 @@ def _probe_runtime(monkeypatch: pytest.MonkeyPatch, output: str) -> list[str]:
     commands: list[str] = []
 
     class Runtime:
-        async def run_command(self, command: str, **_kwargs):
+        def __init__(self):
+            self.sandbox = SimpleNamespace(provider=self)
+
+        async def probe_existing_container(self, command: str, **_kwargs):
             commands.append(command)
-            return SimpleNamespace(output=output, exit_code=0, timed_out=False)
+            return "running", SimpleNamespace(output=output, exit_code=0, timed_out=False)
 
     engine = SimpleNamespace(
         _execution_runtime=SimpleNamespace(

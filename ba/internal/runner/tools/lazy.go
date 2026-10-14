@@ -46,7 +46,13 @@ func (d *Dispatcher) lazyCall(ctx context.Context, name string, input map[string
 			d.lazySources = sources
 		}
 		matches := lazytools.Search(d.lazySources, query, limit)
-		return jsonResult(map[string]any{"tools": matches})
+		unavailable := []map[string]string{}
+		for _, source := range d.lazySources {
+			if source.Status != "可用" {
+				unavailable = append(unavailable, map[string]string{"source": source.ID, "status": source.Status})
+			}
+		}
+		return jsonResult(map[string]any{"tools": matches, "unavailable_sources": unavailable})
 	}
 
 	if name != "lazy:run" {

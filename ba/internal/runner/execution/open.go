@@ -30,7 +30,11 @@ func Open(ctx context.Context, spec serverapi.RunSpec, api *serverapi.Client, ke
 		return &desktop{api: api, lookup: serverapi.Lookup{SessionID: spec.SessionID, UserID: spec.UserID}}, nil
 	}
 	if spec.RuntimeType == "sandbox" && spec.SandboxServiceSpec != nil {
-		return newSandboxServiceEnvironment(*spec.SandboxServiceSpec), nil
+		environment := newSandboxServiceEnvironment(*spec.SandboxServiceSpec)
+		environment.prepare = func(ctx context.Context) (string, error) {
+			return api.PrepareSandbox(ctx, serverapi.Lookup{SessionID: spec.SessionID, UserID: spec.UserID})
+		}
+		return environment, nil
 	}
 	// BSS may provide its already-created sandbox daemon binding for transports
 	// that need the daemon protocol. BA only connects; BSS retains lifecycle and Docker ownership.

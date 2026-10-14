@@ -998,12 +998,16 @@ async def test_background_sync_restores_enabled_plugin_authorization_without_rep
         def __init__(self):
             self.snapshots = []
             self.packages = []
+            self.catalogs = []
 
         async def installed(self, sid, items):
             self.snapshots.append([(item.name, item.digest) for item in items])
 
         async def package(self, sid, name, digest, root):
             self.packages.append((name, digest, root))
+
+        def schedule_catalog(self, sid, name):
+            self.catalogs.append(name)
 
     publisher = Publisher()
     runtime = ResourceRuntime(
@@ -1024,12 +1028,14 @@ async def test_background_sync_restores_enabled_plugin_authorization_without_rep
     assert publisher.snapshots[-1] == [("demo", "d1")]
     assert publisher.packages[-1][:2] == ("demo", "d1")
     assert hub.downloads == []
+    assert publisher.catalogs == []
     assert skill.read_text() == "user edited skill"
 
     hub.items = [InstalledItem("plugins", "demo", "d2", {})]
     await runtime.sync.run_now("session")
     assert publisher.packages[-1][:2] == ("demo", "d2")
     assert hub.downloads == [("plugins", "demo")]
+    assert publisher.catalogs == ["demo"]
     assert skill.read_text() == "user edited skill"
     published = list(publisher.snapshots)
     hub.fail = True

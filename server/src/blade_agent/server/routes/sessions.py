@@ -426,14 +426,15 @@ async def _sandbox_listeners(session_id: str) -> tuple[PortListener, ...]:
         runtime = await asyncio.to_thread(
             engine._execution_runtime.runtime_for_session, session_id
         )
-        result = await runtime.run_command(
+        state, result = await runtime.sandbox.provider.probe_existing_container(
             LISTENER_PROBE_COMMAND,
             cwd=".",
-            timeout=10,
-            env={
-                "PATH": ("/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
-            },
+            env={"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"},
         )
+        if state == "stopped":
+            return ()
+        if state != "running" or result is None:
+            raise OSError("existing sandbox listener state is unknown")
     except Exception as exc:
         raise HTTPException(503, "无法读取沙盒端口监听状态") from exc
     if result.timed_out or result.exit_code != 0:
@@ -2209,7 +2210,9 @@ async def _close_session_browser_tabs(session_id: str, user_id: str) -> None:
         from blade_agent.host.sandbox._bss_mirror import mirror_auth_headers, mirror_base
 
         engine = get_engine()
-        provider = engine._build_sandbox_service_provider(user_id, session_id=session_id)
+        provider = await asyncio.to_thread(
+            engine._build_sandbox_service_provider, user_id, session_id=session_id
+        )
         try:
             endpoint = await provider.resolve_browserd_endpoint()
         except BrowserdDormant:

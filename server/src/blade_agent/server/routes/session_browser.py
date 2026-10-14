@@ -107,7 +107,9 @@ async def _browserd_base(engine, session_id: str, user_id: str) -> tuple[str, di
         raise HTTPException(404, "浏览器镜像不适用于 daemon 运行时会话")
     await asyncio.to_thread(_get_owned_session, engine, session_id, user_id)
     try:
-        provider = engine._build_sandbox_service_provider(user_id, session_id=session_id)
+        provider = await asyncio.to_thread(
+            engine._build_sandbox_service_provider, user_id, session_id=session_id
+        )
         try:
             endpoint = await provider.resolve_browserd_endpoint()
         finally:

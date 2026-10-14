@@ -3,53 +3,15 @@ package server
 import (
 	"context"
 	"database/sql"
-	"io"
-	"testing"
-	"time"
-
+	"fmt"
 	bsspb "github.com/blade-hq/blade-agent/ba/internal/runner/bsspb"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"testing"
+
 	_ "modernc.org/sqlite"
 )
-
-type fallbackExecClient struct {
-	bsspb.ExecServiceClient
-	started *bsspb.StartRequest
-}
-
-func (f *fallbackExecClient) RunCommand(context.Context, *bsspb.RunCommandRequest, ...grpc.CallOption) (*bsspb.RunCommandResponse, error) {
-	return &bsspb.RunCommandResponse{DaemonAvailable: false}, nil
-}
-
-func (f *fallbackExecClient) Start(_ context.Context, req *bsspb.StartRequest, _ ...grpc.CallOption) (*bsspb.StartResponse, error) {
-	f.started = req
-	return &bsspb.StartResponse{ExecId: "exec-1"}, nil
-}
-
-func (f *fallbackExecClient) Attach(context.Context, *bsspb.AttachRequest, ...grpc.CallOption) (grpc.ServerStreamingClient[bsspb.ExecOutputChunk], error) {
-	return &fallbackAttachStream{chunks: []*bsspb.ExecOutputChunk{
-		{Stdout: []byte("/root\t/root/workspace")},
-		{Closed: true, ExitCode: 0},
-	}}, nil
-}
-
-func (f *fallbackExecClient) Signal(context.Context, *bsspb.SignalRequest, ...grpc.CallOption) (*bsspb.SignalResponse, error) {
-	return &bsspb.SignalResponse{}, nil
-}
-
-type fallbackAttachStream struct {
-	grpc.ServerStreamingClient[bsspb.ExecOutputChunk]
-	chunks []*bsspb.ExecOutputChunk
-}
-
-func (s *fallbackAttachStream) Recv() (*bsspb.ExecOutputChunk, error) {
-	if len(s.chunks) == 0 {
-		return nil, io.EOF
-	}
-	chunk := s.chunks[0]
-	s.chunks = s.chunks[1:]
-	return chunk, nil
-}
 
 func TestResolveBSSSandboxUserIDUsesOAuthSubject(t *testing.T) {
 	database, err := sql.Open("sqlite", ":memory:")
@@ -104,14 +66,52 @@ func TestBSSWorkspaceFilesSharedViewerUsesSessionScope(t *testing.T) {
 	}
 }
 
-func TestBSSWorkspaceFilesRunCommandFallsBackWhenDaemonUnavailable(t *testing.T) {
-	exec := &fallbackExecClient{}
-	files := &bssWorkspaceFiles{exec: exec, containerID: "container-1"}
-	output, exitCode, err := files.runCommand(context.Background(), "printf safe", 5*time.Second)
-	if err != nil || exitCode != 0 || output != "/root\t/root/workspace" {
-		t.Fatalf("runCommand()=(%q,%d,%v), want fallback output", output, exitCode, err)
+type coldFileLifecycle struct {
+	bsspb.LifecycleServiceClient
+	creates, starts int
+	missingAssets   bool
+}
+
+func (l *coldFileLifecycle) EnsureCreated(context.Context, *bsspb.EnsureRunningRequest, ...grpc.CallOption) (*bsspb.EnsureRunningResponse, error) {
+	l.creates++
+	if l.missingAssets && l.creates == 1 {
+		return nil, status.Error(codes.FailedPrecondition, "sandbox_assets_not_ready")
 	}
-	if exec.started == nil || exec.started.GetContainerId() != "container-1" {
-		t.Fatalf("fallback Start request = %#v", exec.started)
+	return &bsspb.EnsureRunningResponse{ContainerId: "cold-files"}, nil
+}
+func (l *coldFileLifecycle) EnsureRunning(context.Context, *bsspb.EnsureRunningRequest, ...grpc.CallOption) (*bsspb.EnsureRunningResponse, error) {
+	l.starts++
+	return nil, fmt.Errorf("file listing must not start sandbox")
+}
+
+type coldFileClient struct{ bsspb.FileServiceClient }
+
+func (*coldFileClient) Stat(_ context.Context, req *bsspb.StatRequest, _ ...grpc.CallOption) (*bsspb.StatResponse, error) {
+	if req.ContainerId != "cold-files" || req.WorkspaceRoot != "/root/project" {
+		return nil, fmt.Errorf("lost file scope: %+v", req)
+	}
+	return &bsspb.StatResponse{Exists: true, IsDir: true}, nil
+}
+func (*coldFileClient) List(_ context.Context, req *bsspb.ListRequest, _ ...grpc.CallOption) (*bsspb.ListResponse, error) {
+	return &bsspb.ListResponse{Entries: []*bsspb.FileEntry{{Name: "result.md"}}}, nil
+}
+func TestBSSFileListingPreparesIdentityWithoutRunningCommands(t *testing.T) {
+	lifecycle := &coldFileLifecycle{}
+	files := &bssWorkspaceFiles{lifecycle: lifecycle, client: &coldFileClient{}, root: "/root/project", ownerID: "alice", viewerID: "bob", userID: "oauth-subject"}
+	result, err := files.ListDir(context.Background(), ".")
+	if err != nil || len(result) != 1 || lifecycle.creates != 1 || lifecycle.starts != 0 {
+		t.Fatalf("cold listing=%+v create=%d start=%d err=%v", result, lifecycle.creates, lifecycle.starts, err)
+	}
+}
+
+func TestColdFilesPublishMissingBindSourcesWithoutStartingSandbox(t *testing.T) {
+	lifecycle := &coldFileLifecycle{missingAssets: true}
+	publications := 0
+	files := &bssWorkspaceFiles{lifecycle: lifecycle, client: &coldFileClient{}, root: "/root/project", ownerID: "alice", viewerID: "bob", userID: "oauth-subject", prepareAssets: func(context.Context) error { publications++; return nil }}
+	if _, err := files.ListDir(context.Background(), "."); err != nil {
+		t.Fatal(err)
+	}
+	if lifecycle.creates != 2 || publications != 1 || lifecycle.starts != 0 {
+		t.Fatalf("create=%d publish=%d start=%d", lifecycle.creates, publications, lifecycle.starts)
 	}
 }

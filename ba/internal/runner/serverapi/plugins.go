@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
-	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/lazytools"
 	"github.com/blade-hq/blade-agent/ba/internal/host/platformtools"
@@ -23,8 +22,7 @@ func (c *Client) plugin(ctx context.Context, lookup Lookup, operation string, so
 	}
 	gateway := *c
 	gateway.baseURL = c.pluginURL
-	timeout := 30 * time.Second
-	requestCtx, cancel := context.WithTimeout(ctx, timeout)
+	requestCtx, cancel := context.WithTimeout(ctx, sessionmcp.RequestTimeout(operation))
 	defer cancel()
 	input := map[string]any{"session_id": lookup.SessionID, "source": source, "tool": tool, "arguments": args}
 	if len(files) > 0 {

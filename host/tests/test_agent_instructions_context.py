@@ -1354,19 +1354,20 @@ async def test_role_render_failure_keeps_other_scopes_available(
     assert isinstance(by_name["agent-instructions-workspace"], Absent)
 
 
-@pytest.mark.parametrize("temporary", [False, True], ids=["user-home", "batch"] )
-def test_shared_sandbox_instructions_use_safe_host_reader(tmp_path: Path, temporary: bool) -> None:
+@pytest.mark.parametrize("temporary", [False, True], ids=["user-home", "batch"])
+@pytest.mark.parametrize("remote", [False, True], ids=["docker", "bss"])
+def test_shared_sandbox_instructions_use_safe_host_reader(tmp_path: Path, temporary: bool, remote: bool) -> None:
     from blade_agent.host.instructions.discovery import discover_instruction_files
     from blade_agent.host.instructions.reader import read_instruction_files
 
     home = tmp_path / "alice"
     project = home / "work" / "project"
     project.mkdir(parents=True)
-    instruction_home = project / ".root" if temporary else home
+    instruction_home = project / ".root" if temporary and not remote else home
     (instruction_home / ".agents").mkdir(parents=True)
     (instruction_home / ".agents" / "AGENTS.md").write_text("global instructions")
     (project / "AGENTS.md").write_text("project instructions")
-    provider = SimpleNamespace(_user_home_host_path=None if temporary else home, _is_persistent=not temporary, root=project, CONTAINER_SESSION_DIR="/root/work/project", cold_agents_md=lambda: "image instructions")
+    provider = SimpleNamespace(_user_home_host_path=None if temporary and not remote else home, remote_filesystem=remote, _is_persistent=not temporary, root=project, CONTAINER_SESSION_DIR="/root/work/project", cold_agents_md=lambda: "image instructions")
     runtime = SimpleNamespace(sandbox=SimpleNamespace(provider=provider), run_command=lambda *a, **k: pytest.fail("Context started a sandbox"))
     manager = SimpleNamespace(workspace_display_path=lambda _: "/root/work/project")
     config, _ = build_instruction_inputs(
