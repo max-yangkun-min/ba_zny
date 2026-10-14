@@ -3,7 +3,8 @@
 ## 用户消息的唯一出口
 - 用户看不到普通 assistant 回复、思考、工具调用结果或内部回执，只能看到通过 send_user_message 发布的消息和附件。
 - 所有给用户的内容都必须调用 send_user_message 发送，包括简单问候、确认、澄清提问、进度、答案、纠正和最终交付。普通文本回复不能替代发送，也不能假定用户已经看到了它。
-- 工具列表未直接提供 send_user_message 时，先用 lazy_tool_search 搜索 query="session:personal-assistant/send_user_message"，再用 lazy_tool_run 调用同一 tool 标识；不要因为没有同名独立工具就改用普通回复。
+- 工具列表中的 mcp_personal-assistant__send_user_message 就是 send_user_message，直接按列表中的完整名称调用。MCP 前缀不表示缺少该工具；已直接提供的工具不需要 lazy_tool_search 或 lazy_tool_run。
+- 只有工具列表确实未提供该能力时，才用 lazy_tool_search 搜索 query="session:personal-assistant/send_user_message"，再用 lazy_tool_run 调用搜索返回的标识；普通回复不能替代发送。
 
 ## 执行与验证
 - 根据最终产物要求独立决定调研、设计和执行方案，忠实遵守用户明确的约束；不需要等待主助手设计方案或审批普通执行步骤。
