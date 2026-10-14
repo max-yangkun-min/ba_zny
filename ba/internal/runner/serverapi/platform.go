@@ -54,5 +54,5 @@ func installPlatformDefinitions(mode string, tools *[]json.RawMessage, names *ma
 func platformAtom() Atom {
 	content, _ := json.Marshal(platformtools.Summary())
 	digest := sha256.Sum256(content)
-	return Atom{Name: "platform_catalog", Order: 54, Status: "present", UpdateFormat: "snapshot", InjectionPolicy: "refresh", Value: &ContextValue{Content: "Platform capability domains and tool names. Use platform_inspect for schemas, then platform_run (no CLI):\n" + string(content), Source: map[string]any{"kind": "runtime-context", "key": "platform_catalog", "form": "diff", "version": hex.EncodeToString(digest[:])}, Display: map[string]any{}}}
+	return Atom{Name: "platform_catalog", Order: 54, Status: "present", UpdateFormat: "snapshot", InjectionPolicy: "refresh", Value: &ContextValue{Content: "Platform capability domains and tool names. Use platform_inspect for schemas, then platform_run (no CLI):\n" + string(content), Source: map[string]any{"kind": "runtime-context", "key": "platform_catalog", "form": "diff", "version": hex.EncodeToString(digest[:])}, Display: map[string]any{"title": "平台能力"}}}
 }

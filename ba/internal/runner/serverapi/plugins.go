@@ -72,7 +72,7 @@ func (c *Client) pluginAtom(ctx context.Context, lookup Lookup) (Atom, error) {
 	digest := sha256.Sum256(encoded)
 	return Atom{Name: "plugin_catalog", Order: 55, Status: "present", UpdateFormat: "snapshot", InjectionPolicy: "refresh", Value: &ContextValue{
 		Content: "Available plugin and session MCP sources and discovered tool names (use plugin_inspect for schemas before plugin_run):\n" + string(encoded),
-		Source:  map[string]any{"kind": "runtime-context", "key": "plugin_catalog", "form": "diff", "version": hex.EncodeToString(digest[:])}, Display: map[string]any{},
+		Source:  map[string]any{"kind": "runtime-context", "key": "plugin_catalog", "form": "diff", "version": hex.EncodeToString(digest[:])}, Display: map[string]any{"title": "插件能力"},
 	}}, nil
 }
 func pluginDefinitions(mode string) ([]json.RawMessage, map[string]string) {
