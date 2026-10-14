@@ -93,12 +93,14 @@ function PreviewContentBody({
   onTextStateChange,
   modeControlledByTabBar,
   compactLayout,
+  onOpenApplicationPreview,
 }: {
   target: PreviewTarget
   textState?: TextArtifactDraftState
   onTextStateChange: (target: PreviewTarget, nextState: TextArtifactDraftState) => void
   modeControlledByTabBar?: boolean
   compactLayout?: boolean
+  onOpenApplicationPreview?: () => void
 }) {
   const artifactId = getArtifactId(target)
   const filePreviewMode = useUiStore((s) => s.filePreviewMode)
@@ -129,6 +131,7 @@ function PreviewContentBody({
               onTextStateChange={onTextStateChange}
               modeControlledByTabBar={modeControlledByTabBar}
               compactLayout={compactLayout}
+              onOpenApplicationPreview={onOpenApplicationPreview}
             />}
           </SessionFilePreview>
         )
@@ -141,6 +144,7 @@ function PreviewContentBody({
             filePath={getHtmlServePath(target)}
             fileKey={target.key}
             title={target.title}
+            onOpenApplicationPreview={onOpenApplicationPreview}
           />
         )
       case "image":
@@ -231,9 +235,11 @@ interface Props {
   /** 隐藏顶部标签栏（移动端全屏预览已有自己的标题栏，避免重复头部）。默认 false。 */
   hideTabBar?: boolean
   compactLayout?: boolean
+  /** Enables Vite-entry handoff only when this session is a known app-dev project. */
+  appDevPreviewSessionId?: string
 }
 
-export function PreviewPanel({ artifacts, activeIndex, modeControlledByTabBar, hideTabBar, compactLayout }: Props) {
+export function PreviewPanel({ artifacts, activeIndex, modeControlledByTabBar, hideTabBar, compactLayout, appDevPreviewSessionId }: Props) {
   const setActive = useUiStore((s) => s.setActiveArtifact)
   const unreadArtifactKeys = useUiStore((s) => s.previewUnreadArtifactKeys)
   const closeArtifact = useUiStore((s) => s.closeArtifact)
@@ -280,6 +286,11 @@ export function PreviewPanel({ artifacts, activeIndex, modeControlledByTabBar, h
     },
     [setActive],
   )
+
+  const openApplicationPreview = useCallback(() => {
+    if (!appDevPreviewSessionId) return
+    useUiStore.getState().setActiveRightTab("vibe-preview", appDevPreviewSessionId)
+  }, [appDevPreviewSessionId])
 
   useEffect(() => {
     const openArtifactIds = new Set(artifacts.filter(isTextArtifact).map((artifact) => getArtifactId(artifact)))
@@ -366,6 +377,7 @@ export function PreviewPanel({ artifacts, activeIndex, modeControlledByTabBar, h
               onTextStateChange={handleTextStateChange}
               modeControlledByTabBar={modeControlledByTabBar}
               compactLayout={compactLayout}
+              onOpenApplicationPreview={appDevPreviewSessionId ? openApplicationPreview : undefined}
             />
           ) : (
             <div className="flex h-full items-center justify-center px-6 text-sm text-muted-foreground">

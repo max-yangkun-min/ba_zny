@@ -354,6 +354,7 @@ export function RightPanel({
             artifacts={artifacts}
             activeIndex={activeIndex}
             compactLayout={compactLayout}
+            appDevPreviewSessionId={isAppDev ? activeSessionId ?? undefined : undefined}
           />
         ) : effectiveTab === "vibe-preview" && activeSessionId ? (
           <AppDevPreviewPanel
@@ -365,7 +366,11 @@ export function RightPanel({
         ) : effectiveTab === "vibe-board" && showAppDevBoard && activeSessionId ? (
           <AppDevBoardPanel sessionId={activeSessionId} taskId={boardTaskId} />
         ) : effectiveTab === "files" && activeSessionId ? (
-          <FilePreviewTab sessionId={activeSessionId} compactLayout={compactLayout} />
+          <FilePreviewTab
+            sessionId={activeSessionId}
+            compactLayout={compactLayout}
+            appDevPreviewSessionId={isAppDev ? activeSessionId : undefined}
+          />
         ) : effectiveTab === "browser" && activeSessionId ? (
           <BrowserMirror key={activeSessionId} sessionId={activeSessionId} />
         ) : extraTabs?.find((t) => t.id === effectiveTab) ? (

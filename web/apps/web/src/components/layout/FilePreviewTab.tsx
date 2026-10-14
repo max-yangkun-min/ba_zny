@@ -19,11 +19,13 @@ export function FilePreviewTab({
   sessionId,
   compactLayout = false,
   modeControlledByTabBar = false,
+  appDevPreviewSessionId,
 }: {
   sessionId: string
   compactLayout?: boolean
   /** 预览/代码切换由文件区顶栏接管（普通聊天场景）。 */
   modeControlledByTabBar?: boolean
+  appDevPreviewSessionId?: string
 }) {
   const artifacts = useUiStore((state) => state.artifacts)
   const activeIndex = useUiStore((state) => state.activeArtifactIndex)
@@ -105,6 +107,7 @@ export function FilePreviewTab({
           activeIndex={activeIndex}
           modeControlledByTabBar={modeControlledByTabBar}
           compactLayout={compactLayout}
+          appDevPreviewSessionId={appDevPreviewSessionId}
         />
       ) : (
         <div className="flex h-full items-center justify-center p-8 text-sm text-muted-foreground">

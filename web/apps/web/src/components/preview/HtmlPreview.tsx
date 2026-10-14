@@ -9,6 +9,7 @@ import { Code, Crosshair, Eye, ExternalLink, X } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
 import { BRIDGE_SCRIPT_BODY, injectHtmlSelectionBridge } from "./html-selection-script"
+import { isViteAppEntryHtml } from "./html-app-entry"
 
 interface Props {
   content: string
@@ -19,6 +20,7 @@ interface Props {
   /** Stable file identity used by element-selection context even when content is only in memory. */
   fileKey?: string
   title?: string
+  onOpenApplicationPreview?: () => void
 }
 
 function buildRequestId() {
@@ -72,7 +74,7 @@ function injectBridgeViaContentWindow(
   }
 }
 
-export function HtmlPreview({ content, revision, bridgeSessionId, filePath, fileKey: explicitFileKey, title }: Props) {
+export function HtmlPreview({ content, revision, bridgeSessionId, filePath, fileKey: explicitFileKey, title, onOpenApplicationPreview }: Props) {
   const [showSource, setShowSource] = useState(false)
   const [selecting, setSelecting] = useState(false)
   const [iframeReady, setIframeReady] = useState(false)
@@ -81,6 +83,7 @@ export function HtmlPreview({ content, revision, bridgeSessionId, filePath, file
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const addPendingContext = useUiBridgeStore((state) => state.addPendingContext)
   const fileKey = getFileKey(explicitFileKey ?? filePath, title)
+  const requiresVitePreview = Boolean(onOpenApplicationPreview && isViteAppEntryHtml(filePath, content))
 
   const contentRevision = revision ?? content.length
 
@@ -292,6 +295,20 @@ export function HtmlPreview({ content, revision, bridgeSessionId, filePath, file
           <pre className="h-full overflow-auto p-4 text-xs text-foreground">
             <code>{content}</code>
           </pre>
+        ) : requiresVitePreview ? (
+          <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
+            <p className="text-sm font-medium text-foreground">这是 Vite 应用入口文件</p>
+            <p className="max-w-md text-xs leading-5 text-muted-foreground">
+              直接打开 HTML 文件不会启动 Vite，也不会编译应用代码。请打开运行预览查看完整页面。
+            </p>
+            <button
+              type="button"
+              onClick={onOpenApplicationPreview}
+              className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90"
+            >
+              打开运行预览
+            </button>
+          </div>
         ) : (
           <iframe
             ref={iframeRef}
