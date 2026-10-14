@@ -42,6 +42,7 @@ from blade_agent.host.solutions.constants import (
 from blade_agent.host.orchestrator.replay import ReplayModeError, validate_replay_source
 from blade_agent.host.session_asset_store import SessionAssetError
 from blade_agent.host.tool_host.session_mcp import discover_session_mcp_catalog
+from blade_agent.host.sessions.mcp_sources import eager_mcp_sources
 from blade_agent.host.sandbox.daemon_provider import daemon_session_home
 from blade_agent.host.sandbox.listener_probe import (
     LISTENER_PROBE_COMMAND,
@@ -154,6 +155,7 @@ class McpSourceRequest(BaseModel):
     id: str = Field(pattern=r"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$")
     url: str = Field(max_length=2048)
     bearer_token: str | None = Field(default=None, min_length=1, max_length=4096, repr=False)
+    description: str = Field(default="", max_length=4000)
     exposure: Literal["lazy", "eager"] = "lazy"
     include_tools: list[str] | None = Field(default=None, max_length=128)
     eager_tools: list[str] = Field(default_factory=list, max_length=128)
@@ -1090,10 +1092,11 @@ async def create_session(
         session_depth = guard_session_creation(engine, user_id, body, runtime_type)
         if is_daemon_backed(runtime_type) and any(urlparse(source.url).scheme == "blade-rpc" for source in body.mcp_sources):
             raise HTTPException(422, "应用 RPC 工具暂仅支持沙盒会话")
-        if body.mcp_sources:
+        eager_sources = eager_mcp_sources(create_kwargs.get("mcp_sources", []))
+        if eager_sources:
             try:
                 create_kwargs["mcp_catalog"] = await discover_session_mcp_catalog(
-                    create_kwargs["mcp_sources"], user_id=user_id
+                    eager_sources, user_id=user_id
                 )
             except ValueError as exc:
                 raise HTTPException(502, str(exc)) from exc
@@ -1391,7 +1394,7 @@ async def refresh_session(
     session_id: str,
     user_id: str = Depends(get_current_user_id),
 ):
-    """Reload the capabilities fixed at creation: MCP tool catalogs and skills.
+    """Reload the capabilities fixed at creation: eager MCP catalogs and skills.
 
     Channel adapters call this after they add tools, so existing sessions get
     them from the next run without losing history.
@@ -1408,9 +1411,10 @@ async def refresh_session(
         sources = await asyncio.to_thread(read_sources)
     except KeyError:
         raise HTTPException(404, "Session not found") from None
-    if sources:
+    eager_sources = eager_mcp_sources(sources)
+    if eager_sources:
         try:
-            catalog = await discover_session_mcp_catalog(sources, user_id=user_id)
+            catalog = await discover_session_mcp_catalog(eager_sources, user_id=user_id)
         except ValueError as exc:
             raise HTTPException(502, str(exc)) from exc
         try:

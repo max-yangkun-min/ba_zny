@@ -377,7 +377,7 @@ func (c *Client) PrepareRun(ctx context.Context, lookup Lookup) (PreparedRun, er
 			lookup.Input, err = json.Marshal(input)
 		}
 		if err == nil && value.Spec.StartReason != "manual-compaction" {
-			value.Atoms = c.completeAtoms(ctx, lookup, response.Atoms, value.Spec.RuntimeType)
+			value.Atoms, err = c.completeAtoms(ctx, lookup, response.Atoms, value.Spec.RuntimeType)
 		}
 	}
 	return value, err
@@ -454,7 +454,11 @@ func (c *Client) GetChildSpec(ctx context.Context, lookup Lookup, loopName, prom
 		}
 		installLazyDefinitions(lookup.EffectiveMode, &spec.Tools, &spec.ToolNames)
 		spec.ContextAtoms = append(spec.ContextAtoms, entityAtom(lookup.Input))
-		spec.ContextAtoms = append(spec.ContextAtoms, c.lazyAtom(ctx, lookup))
+		atom, atomErr := c.lazyAtom(ctx, lookup)
+		if atomErr != nil {
+			return spec, atomErr
+		}
+		spec.ContextAtoms = append(spec.ContextAtoms, atom)
 	}
 	return spec, err
 }
@@ -484,12 +488,16 @@ func (c *Client) RenderSystemSections(ctx context.Context, lookup Lookup, spec R
 	return value.SystemPrompt, err
 }
 
-func (c *Client) completeAtoms(ctx context.Context, lookup Lookup, atoms []Atom, runtimeType string) []Atom {
+func (c *Client) completeAtoms(ctx context.Context, lookup Lookup, atoms []Atom, runtimeType string) ([]Atom, error) {
 	if c.pluginURL != "" {
 		lookup.RuntimeType = runtimeType
-		atoms = append(atoms, c.lazyAtom(ctx, lookup))
+		atom, err := c.lazyAtom(ctx, lookup)
+		if err != nil {
+			return nil, err
+		}
+		atoms = append(atoms, atom)
 	}
-	return append(atoms, entityAtom(lookup.Input), attachmentAtom(lookup.Input))
+	return append(atoms, entityAtom(lookup.Input), attachmentAtom(lookup.Input)), nil
 }
 
 func (c *Client) CommitWorkspaceChange(ctx context.Context, lookup Lookup, recordID string) error {

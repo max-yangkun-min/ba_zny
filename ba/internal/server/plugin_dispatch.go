@@ -79,9 +79,6 @@ func (h *pluginDispatchHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 		return
 	}
 	timeout := 25 * time.Second
-	if h.Identity == nil && r.PathValue("operation") == "lazy-catalog" {
-		timeout = 35 * time.Second
-	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	ctx = sessionmcp.WithFileRequest(ctx, input.Files)
@@ -106,13 +103,12 @@ func (h *pluginDispatchHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 			return
 		}
 		output, err = h.Store.SessionTools(ctx, identity)
-	case "lazy-catalog":
+	case "search-catalog":
 		if h.Identity != nil {
 			writeJSONError(w, 404, "插件操作不存在")
 			return
 		}
-		refresh, _ := input.Arguments["refresh"].(bool)
-		output, err = h.Dispatcher.LazyCatalog(ctx, identity, refresh)
+		output, err = h.Dispatcher.SearchCatalog(ctx, identity)
 	case "list":
 		output, err = h.Dispatcher.List(ctx, identity)
 	case "inspect":

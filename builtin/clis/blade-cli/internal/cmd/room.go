@@ -16,7 +16,7 @@ func newRoomCmd() *cobra.Command {
 		Use:   "room",
 		Short: "协同文件传输",
 		Long: "协同空间通道。房间由当前会话的成员绑定推导，不需要指定房间。\n\n" +
-			"消息和共享大屏使用 lazy_tool_inspect / lazy_tool_run 的 room 能力。",
+			"消息和共享大屏使用 lazy_tool_search / lazy_tool_run 的 room 能力。",
 	}
 	c.AddCommand(newRoomFilesCmd())
 	return c

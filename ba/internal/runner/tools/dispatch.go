@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/blade-hq/blade-agent/ba/internal/host/lazytools"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/execution"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/loop"
@@ -26,6 +27,8 @@ import (
 )
 
 type Dispatcher struct {
+	lazyMu       sync.Mutex
+	lazySources  []lazytools.Source
 	planMu       sync.Mutex
 	sharedPlanMu *sync.Mutex
 	cwdState     *loop.CWDState
@@ -153,7 +156,7 @@ func (d *Dispatcher) call(ctx context.Context, loopName, name, callID string, ar
 		if !found || source == "" || tool == "" {
 			return toolError("MCP 工具名称无效")
 		}
-		return d.pluginCall(ctx, "run", map[string]any{"source": "session:" + source, "tool": tool, "arguments": args})
+		return d.pluginRun(ctx, map[string]any{"source": "session:" + source, "tool": tool, "arguments": args})
 	}
 	local := name
 	if !strings.HasPrefix(name, "mcp_") {

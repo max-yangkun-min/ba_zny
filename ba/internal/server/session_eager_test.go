@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/blade-hq/blade-agent/ba/internal/host/lazytools"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessionmcp"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/llm"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
@@ -100,6 +101,11 @@ func TestSessionEagerToolsReachModelAndCallMCP(t *testing.T) {
 	defer python.Close()
 	client, _ := serverapi.New(python.URL, make([]byte, 32))
 	client.EnablePluginGateway(gateway.URL)
+	search := func(lookup serverapi.Lookup, query string, limit int, active map[string]string) ([]lazytools.Tool, error) {
+		sources, err := client.LazyTools(ctx, lookup, active)
+		return lazytools.Search(sources, query, limit), err
+	}
+
 	for _, session := range []string{"main", "worker"} {
 		lookup := serverapi.Lookup{SessionID: session, UserID: "alice", EffectiveMode: "executing", RuntimeType: "sandbox"}
 		prepared, err := client.PrepareRun(ctx, lookup)
@@ -114,7 +120,7 @@ func TestSessionEagerToolsReachModelAndCallMCP(t *testing.T) {
 		if session == "worker" {
 			want = 1
 		}
-		if len(spec.Tools) != want+3 {
+		if len(spec.Tools) != want+2 {
 			t.Fatalf("%s tool list: %s", session, spec.Tools)
 		}
 		child, err := client.GetChildSpec(ctx, lookup, "agent:one", "hello", "")
@@ -136,7 +142,7 @@ func TestSessionEagerToolsReachModelAndCallMCP(t *testing.T) {
 			if strings.Contains(string(bodyJSON), secret) {
 				t.Error("credential leaked into actual model request")
 			}
-			if len(body.Tools) != want+3 {
+			if len(body.Tools) != want+2 {
 				t.Errorf("actual model tool list: %s", body.Tools)
 			}
 			name := ""
@@ -173,12 +179,12 @@ func TestSessionEagerToolsReachModelAndCallMCP(t *testing.T) {
 		if spec.ToolNames[call.Function.Name] != "mcp_personal-assistant:send_user_message" {
 			t.Fatal("runtime mapping lost")
 		}
-		result, err := client.CallPlugin(ctx, lookup, "run", map[string]any{"source": "session:personal-assistant", "tool": "send_user_message", "arguments": map[string]any{"text": "hello"}})
+		result, err := client.RunPlugin(ctx, lookup, map[string]any{"source": "session:personal-assistant", "tool": "send_user_message", "arguments": map[string]any{"text": "hello"}})
 		if err != nil || result.IsError {
 			t.Fatalf("delivery failed: %+v %v", result, err)
 		}
 		for _, tool := range []string{"delegate_task", "append_task", "stop_task"} {
-			result, err = client.CallPlugin(ctx, lookup, "run", map[string]any{"source": "session:personal-assistant", "tool": tool, "arguments": map[string]any{"text": "task"}})
+			result, err = client.RunPlugin(ctx, lookup, map[string]any{"source": "session:personal-assistant", "tool": tool, "arguments": map[string]any{"text": "task"}})
 			if session == "main" && (err != nil || result.IsError) {
 				t.Fatalf("%s failed: %+v %v", tool, result, err)
 			}
@@ -216,14 +222,11 @@ func TestSessionEagerToolsReachModelAndCallMCP(t *testing.T) {
 	}
 	checkCount(3)
 	disabledLookup := serverapi.Lookup{SessionID: "main", UserID: "alice", EffectiveMode: "executing", RuntimeType: "sandbox"}
-	if _, err := client.InspectLazy(ctx, disabledLookup, "session:personal-assistant", "send_user_message", "session:personal-assistant/send_user_message"); err == nil {
-		t.Fatal("lazy inspect bypassed disabled tool selection")
-	}
-	if result, err := client.CallPlugin(ctx, disabledLookup, "run", map[string]any{"source": "session:personal-assistant", "tool": "send_user_message", "arguments": map[string]any{"text": "disabled"}}); err == nil && !result.IsError {
+	if result, err := client.RunPlugin(ctx, disabledLookup, map[string]any{"source": "session:personal-assistant", "tool": "send_user_message", "arguments": map[string]any{"text": "disabled"}}); err == nil && !result.IsError {
 		t.Fatal("lazy run bypassed disabled tool selection")
 	}
 	entries, err := store.List(ctx, mainID)
-	if err != nil || len(entries) != 1 || len(entries[0].Tools) != 3 {
+	if err != nil || len(entries) != 1 || entries[0].Status != "可用" {
 		t.Fatalf("disabled name still listed: %+v %v", entries, err)
 	}
 	if _, err := db.Exec(`UPDATE sessions SET disable_tools_json=NULL WHERE id='main'`); err != nil {
@@ -237,29 +240,65 @@ func TestSessionEagerToolsReachModelAndCallMCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	child, err := client.GetChildSpec(ctx, lazyLookup, "agent:one", "hello", "")
-	if err != nil || len(lazy.Spec.Tools) != 3 || len(child.Tools) != 3 {
+	if err != nil || len(lazy.Spec.Tools) != 2 || len(child.Tools) != 2 {
 		t.Fatalf("lazy schema entered function list: %v", err)
 	}
 	for _, atoms := range [][]serverapi.Atom{lazy.Atoms, child.ContextAtoms} {
 		raw, _ := json.Marshal(atoms)
-		if len(atoms) == 0 || !strings.Contains(string(raw), "send_user_message") || !strings.Contains(string(raw), "delegate_task") || strings.Contains(string(raw), "properties") {
-			t.Fatalf("lazy name catalog missing or contains schema: %+v", atoms)
+		if len(atoms) == 0 || !strings.Contains(string(raw), "session:personal-assistant") || strings.Contains(string(raw), "send_user_message") || strings.Contains(string(raw), "delegate_task") || strings.Contains(string(raw), "properties") {
+			t.Fatalf("lazy source catalog missing or contains tools: %+v", atoms)
 		}
 	}
+	if err := os.Remove(filepath.Join(workspace, ".resource-meta", "main", "mcp-tool-catalog.json")); err != nil {
+		t.Fatal(err)
+	}
+	found, err := search(lazyLookup, "send user message", 1, lazy.Spec.ToolNames)
+	if err != nil || len(found) != 1 || found[0].Tool != "session:personal-assistant/send_user_message" || found[0].InputSchema == nil {
+		t.Fatalf("live lazy discovery failed: %+v %v", found, err)
+	}
+	write("main", "mcp-tool-catalog.json", map[string]any{"personal-assistant": map[string]any{"tools": catalog}})
+
+	// A persisted lazy snapshot cannot hide changes in the next execution.
+	mcp.AddTool(remote, &mcp.Tool{Name: "new_marker", Description: "new marker"}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
+		return &mcp.CallToolResult{}, nil, nil
+	})
+	found, err = search(lazyLookup, "new_marker", 1, lazy.Spec.ToolNames)
+	if err != nil || len(found) != 1 || found[0].Tool != "session:personal-assistant/new_marker" {
+		t.Fatalf("persisted lazy snapshot hid live tools: %+v %v", found, err)
+	}
+
 	write("main", "mcp-sources.json", []map[string]any{{"id": "personal-assistant", "url": mcpServer.URL, "exposure": "lazy", "eager_tools": []string{"send_user_message"}}})
 	checkCount(1)
 	// Catalog refresh changes the next spec; priority and overflow do not
 	// require a network discovery on every run.
 	for i := 0; i < 40; i++ {
-		catalog = append(catalog, &mcp.Tool{Name: fmt.Sprintf("tool_%02d", i), InputSchema: map[string]any{"type": "object"}})
+		name := fmt.Sprintf("tool_%02d", i)
+		catalog = append(catalog, &mcp.Tool{Name: name, InputSchema: map[string]any{"type": "object"}})
+		mcp.AddTool(remote, &mcp.Tool{Name: name}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
+			return &mcp.CallToolResult{}, nil, nil
+		})
 	}
 	write("main", "mcp-sources.json", []map[string]any{{"id": "personal-assistant", "url": mcpServer.URL, "exposure": "eager", "eager_tools": []string{"tool_39"}}})
 	write("main", "mcp-tool-catalog.json", map[string]any{"personal-assistant": map[string]any{"tools": catalog}})
 	refreshed, err := client.PrepareRun(ctx, lazyLookup)
-	if err != nil || refreshed.Atoms[0].Value.Source["version"] == lazy.Atoms[0].Value.Source["version"] || !strings.Contains(fmt.Sprint(refreshed.Atoms[0].Value.Content), "tool_39") {
-		t.Fatalf("catalog refresh not reflected: %v", err)
+	if err != nil || refreshed.Atoms[0].Value.Source["version"] != lazy.Atoms[0].Value.Source["version"] || strings.Contains(fmt.Sprint(refreshed.Atoms[0].Value.Content), "tool_39") {
+		t.Fatalf("tool refresh changed source-only Context: %v", err)
 	}
 	definitions := checkCount(32)
+	overflow, err := search(lazyLookup, "tool_38", 1, definitions.ToolNames)
+	if err != nil || len(overflow) != 1 || overflow[0].Tool != "session:personal-assistant/tool_38" {
+		t.Fatalf("eager overflow not searchable: %+v %v", overflow, err)
+	}
+	direct, err := search(lazyLookup, "tool_39", 32, definitions.ToolNames)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range direct {
+		if tool.Tool == "session:personal-assistant/tool_39" {
+			t.Fatal("active eager tool reappeared in lazy search")
+		}
+	}
+
 	prioritized := false
 	for _, runtime := range definitions.ToolNames {
 		if runtime == "mcp_personal-assistant:tool_39" {
@@ -277,7 +316,7 @@ func TestSessionEagerToolsReachModelAndCallMCP(t *testing.T) {
 	checkCount(2)
 	write("main", "mcp-credentials.json", map[string]any{"personal-assistant": nil})
 	entries, err = store.List(ctx, mainID)
-	if err != nil || len(entries) != 1 || len(entries[0].Tools) != 0 {
+	if err != nil || len(entries) != 1 || entries[0].Status != "已撤销" {
 		t.Fatalf("revoked source exposes names: %+v %v", entries, err)
 	}
 	definitions, err = store.SessionTools(ctx, mainID)

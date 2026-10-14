@@ -58,12 +58,16 @@ func TestCurrentSessionOwnershipCredentialRotationAndRevocation(t *testing.T) {
 	if _, err = store.Admit(ctx, alice, "https://example.com/mcp", AgentPurpose); err == nil {
 		t.Fatal("arbitrary endpoint admitted")
 	}
+	// Local source metadata is independent of the eager tool snapshot.
+	if err := os.WriteFile(filepath.Join(directory, "mcp-tool-catalog.json"), []byte("broken snapshot"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	entries, err := store.List(ctx, alice)
 	raw, _ := json.Marshal(entries)
 	if err != nil || string(raw) == "" {
 		t.Fatal(err)
 	}
-	if string(raw) != `[{"tools":["search"],"id":"session:crm","description":"Find customers","status":"可用"}]` {
+	if string(raw) != `[{"id":"session:crm","description":"Find customers","status":"可用"}]` {
 		t.Fatalf("unexpected public catalog: %s", raw)
 	}
 	save("mcp-credentials.json", map[string]any{"crm": "secret-two"})

@@ -23,7 +23,7 @@ metadata:
 
 完成不依赖相邻资源的自包含 HTML 页面后，把文件交给 Blade 的右侧预览区；工具只传文件引用，不传 HTML 正文：
 
-先用 `lazy_tool_inspect`（`tool="platform:ui/show"`）查看参数，再用 `lazy_tool_run`：
+先用 `lazy_tool_search`（`query="platform:ui/show"`）查看参数，再用 `lazy_tool_run`：
 
 ```json
 {"tool":"platform:ui/show","arguments":{"html_path":"<HTML 文件路径>","target":"preview"}}

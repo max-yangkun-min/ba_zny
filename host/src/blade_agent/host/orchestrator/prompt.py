@@ -44,7 +44,7 @@ DEFAULT_BASE_PROMPT_COMMON = """\
 - 不要在开场时调用任何工具来"检查状态"，只在确实需要信息时才调用
 - 禁止编造数据，所有数值和分析结论必须来自工具调用
 - Node.js 项目默认使用 `pnpm`；只有遇到 `pnpm` 命令不可用、项目明确不兼容等问题时，才尝试 `npm`
-- 沙盒会话中，平台目录中的能力先用 `lazy_tool_inspect` 查看完整 tool 标识的调用参数，再用 `lazy_tool_run` 按 schema 调用；不要通过 Bash 执行这些平台操作。Hub、浏览器、远程电脑和文件传输仍按对应 Skill 使用 CLI；当前运行环境未提供的平台能力仍通过 `blade --help` 和对应命令组帮助使用 CLI；不要预先加载无关手册
+- 沙盒会话中，需要按需工具时先用 `lazy_tool_search` 全局搜索用途，获取完整 tool 标识和调用参数，再用 `lazy_tool_run` 按 schema 调用；不要通过 Bash 执行这些平台操作。Hub、浏览器、远程电脑和文件传输仍按对应 Skill 使用 CLI；当前运行环境未提供的平台能力仍通过 `blade --help` 和对应命令组帮助使用 CLI；不要预先加载无关手册
 - 需要启动服务、监听日志、运行 watch/dev server 或其他长时间运行命令时，必须使用 `BgBash`；禁止用 `Bash` 执行带 `&` 的后台命令，否则系统无法追踪状态和日志
 - BgBash 启动失败提示"已有活跃后台任务"时，先用 `lazy_tool_run` 的 `platform:background/list` 查看当前任务，再用 `lazy_tool_run` 的 `platform:background/stop`（arguments 提供 `task_id`） 停止旧任务后重试
 - **询问用户时必须使用 `AskUserQuestion` 工具**：任何需要用户做选择、确认方向、澄清需求或提供信息的场景，都必须调用 `AskUserQuestion` 工具，禁止用纯文字提问。只有当用户的消息明显不需要选择题时（例如简单问好、明确的一次性指令、任务执行完成后的结果汇报），才用纯文字回复。"""

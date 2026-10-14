@@ -29,6 +29,7 @@ func TestPluginCatalogUsesGoAndRootChildShareFixedTools(t *testing.T) {
 	}))
 	defer python.Close()
 	status := "可用"
+	unavailable := false
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+strings.Repeat("00", 32) {
 			t.Error("gateway authentication lost")
@@ -41,7 +42,11 @@ func TestPluginCatalogUsesGoAndRootChildShareFixedTools(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/internal/runner/plugins/session-tools":
 			w.Write([]byte(`{"tools":[],"tool_names":{}}`))
-		case "/api/internal/runner/plugins/lazy-catalog":
+		case "/api/internal/runner/plugins/list":
+			if unavailable {
+				http.Error(w, "gateway unavailable", http.StatusServiceUnavailable)
+				return
+			}
 			json.NewEncoder(w).Encode([]map[string]any{{"id": "plugin:crm/customer", "description": "Find customers", "status": status, "tools": []map[string]any{{"tool": "plugin:crm/customer/search", "description": "Find customers"}}}})
 		case "/api/internal/runner/plugins/run":
 			w.Write([]byte(`{"output":"customer","is_error":false}`))
@@ -62,12 +67,12 @@ func TestPluginCatalogUsesGoAndRootChildShareFixedTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(root.Tools) != 3 || len(child.Tools) != 3 {
+	if len(root.Tools) != 2 || len(child.Tools) != 2 {
 		t.Fatal("fixed tools absent in a run path")
 	}
 
 	for _, names := range []map[string]string{root.ToolNames, child.ToolNames} {
-		if names["lazy_tool_inspect"] != "lazy:inspect" || names["lazy_tool_run"] != "lazy:run" || names["platform_run"] != "" || names["plugin_run"] != "" {
+		if names["lazy_tool_search"] != "lazy:search" || names["lazy_tool_inspect"] != "" || names["lazy_tool_list"] != "" || names["lazy_tool_run"] != "lazy:run" || names["platform_run"] != "" || names["plugin_run"] != "" {
 			t.Fatal("platform entry missing")
 		}
 	}
@@ -75,7 +80,7 @@ func TestPluginCatalogUsesGoAndRootChildShareFixedTools(t *testing.T) {
 		found := false
 		for _, atom := range atoms {
 			if atom.Name == "lazy_tool_catalog" {
-				found = atom.Value != nil && strings.Contains(atom.Value.Content.(string), "memory") && !strings.Contains(atom.Value.Content.(string), "inputSchema")
+				found = atom.Value != nil && strings.Contains(atom.Value.Content.(string), "memory") && !strings.Contains(atom.Value.Content.(string), "inputSchema") && !strings.Contains(atom.Value.Content.(string), "plugin:crm/customer/search")
 			}
 		}
 		if !found {
@@ -124,9 +129,16 @@ func TestPluginCatalogUsesGoAndRootChildShareFixedTools(t *testing.T) {
 	if first.Atoms[0].Value.Source["version"] == changed.Atoms[0].Value.Source["version"] {
 		t.Fatal("current login status not reflected")
 	}
-	result, err := client.CallPlugin(context.Background(), lookup, "run", map[string]any{"source": "plugin:crm/customer", "tool": "search", "arguments": map[string]any{}})
+	result, err := client.RunPlugin(context.Background(), lookup, map[string]any{"source": "plugin:crm/customer", "tool": "search", "arguments": map[string]any{}})
 	if err != nil || result.Output != "customer" {
 		t.Fatalf("direct Go call failed: %+v %v", result, err)
+	}
+	unavailable = true
+	if _, err := client.PrepareRun(context.Background(), lookup); err == nil {
+		t.Fatal("root execution silently lost its lazy sources")
+	}
+	if _, err := client.GetChildSpec(context.Background(), lookup, "agent:one", "look up customer", ""); err == nil {
+		t.Fatal("child execution silently lost its lazy sources")
 	}
 }
 
@@ -137,8 +149,8 @@ func TestLazyDefinitionsAlwaysEmitRequiredArray(t *testing.T) {
 	if len(tools) == 0 {
 		t.Fatal("executing mode must expose lazy tools")
 	}
-	if names["lazy_tool_list"] != "lazy:list" {
-		t.Fatalf("lazy_tool_list missing from %v", names)
+	if len(names) != 2 || names["lazy_tool_search"] != "lazy:search" || names["lazy_tool_run"] != "lazy:run" {
+		t.Fatalf("unexpected lazy entries: %v", names)
 	}
 	for _, raw := range tools {
 		var decoded struct {

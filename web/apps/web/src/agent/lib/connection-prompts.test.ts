@@ -7,7 +7,7 @@ describe("connection prompts", () => {
     expect(prompt).toContain("gh auth status")
     expect(prompt).toContain("gh auth login --web")
     expect(prompt).toContain("BgBash")
-    expect(prompt).toContain("lazy_tool_inspect")
+    expect(prompt).toContain("lazy_tool_search")
     expect(prompt).toContain("lazy_tool_run 调用 platform:background/logs，传入 task_id 和 tail=40")
     expect(prompt).not.toContain("blade bg")
     expect(prompt).toContain("最多 5 次、每次间隔 1 秒的有上限轮询")
@@ -20,7 +20,7 @@ describe("connection prompts", () => {
   it("guides first-time Feishu configuration and login", () => {
     const prompt = getConnectionPrompt("feishu")
     expect(prompt).toContain("lark-cli auth status")
-    expect(prompt).toContain("lazy_tool_inspect")
+    expect(prompt).toContain("lazy_tool_search")
     expect(prompt).toContain("lazy_tool_run 调用 platform:background/logs，传入 task_id 和 tail=80")
     expect(prompt).not.toContain("blade bg")
     expect(prompt).toContain("不会在聊天中索取 App Secret")
@@ -35,7 +35,7 @@ describe("connection prompts", () => {
   it("guides WeCom link-based login", () => {
     const prompt = getConnectionPrompt("wecom")
     expect(prompt).toContain("wecom-cli auth show --status")
-    expect(prompt).toContain("lazy_tool_inspect")
+    expect(prompt).toContain("lazy_tool_search")
     expect(prompt).toContain("lazy_tool_run 调用 platform:background/logs，传入 task_id 和 tail=80")
     expect(prompt).not.toContain("blade bg")
     expect(prompt).toContain("wecom-cli auth init --noninteractive --no-browser")

@@ -72,6 +72,7 @@ class CreateSessionPayload(TypedDict, total=False):
 
 
 class McpSourcePayload(TypedDict):
+    description: NotRequired[str]
     id: str
     url: str
     bearer_token: NotRequired[str | None]

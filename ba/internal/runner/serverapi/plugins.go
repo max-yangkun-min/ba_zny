@@ -12,7 +12,6 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/host/lazytools"
 	"github.com/blade-hq/blade-agent/ba/internal/host/platformtools"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessionmcp"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // EnablePluginGateway connects the runner directly to the Go domain service.
@@ -25,9 +24,6 @@ func (c *Client) plugin(ctx context.Context, lookup Lookup, operation string, so
 	gateway := *c
 	gateway.baseURL = c.pluginURL
 	timeout := 30 * time.Second
-	if operation == "lazy-catalog" {
-		timeout = 40 * time.Second
-	}
 	requestCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	input := map[string]any{"session_id": lookup.SessionID, "source": source, "tool": tool, "arguments": args}
@@ -36,21 +32,16 @@ func (c *Client) plugin(ctx context.Context, lookup Lookup, operation string, so
 	}
 	return gateway.post(requestCtx, "/api/internal/runner/plugins/"+operation, input, out)
 }
-func (c *Client) CallPlugin(ctx context.Context, lookup Lookup, operation string, args map[string]any) (sessionmcp.Result, error) {
+func (c *Client) RunPlugin(ctx context.Context, lookup Lookup, args map[string]any) (sessionmcp.Result, error) {
 	source, _ := args["source"].(string)
 	tool, _ := args["tool"].(string)
 	arguments, _ := args["arguments"].(map[string]any)
-	if operation == "run" {
-		if arguments == nil {
-			return sessionmcp.Result{}, errors.New("arguments 必须是对象")
-		}
-		var result sessionmcp.Result
-		err := c.plugin(ctx, lookup, operation, source, tool, arguments, &result, args["files"])
-		return result, err
+	if arguments == nil {
+		return sessionmcp.Result{}, errors.New("arguments 必须是对象")
 	}
-	var value json.RawMessage
-	err := c.plugin(ctx, lookup, operation, source, "", nil, &value)
-	return sessionmcp.Result{Output: string(value)}, err
+	var result sessionmcp.Result
+	err := c.plugin(ctx, lookup, "run", source, tool, arguments, &result, args["files"])
+	return result, err
 }
 
 func (c *Client) installSessionTools(ctx context.Context, lookup Lookup, mode string, tools *[]json.RawMessage, names *map[string]string) error {
@@ -70,44 +61,68 @@ func (c *Client) installSessionTools(ctx context.Context, lookup Lookup, mode st
 	}
 	return nil
 }
-func (c *Client) LazyCatalog(ctx context.Context, lookup Lookup, refresh bool) ([]lazytools.Source, error) {
+func (c *Client) LazySources(ctx context.Context, lookup Lookup) ([]lazytools.Source, error) {
+	var sources []lazytools.Source
+	err := c.plugin(ctx, lookup, "list", "", "", nil, &sources)
+	return append(sources, platformSources(lookup.RuntimeType, false)...), err
+}
+
+func platformSources(runtime string, schemas bool) []lazytools.Source {
 	sources := []lazytools.Source{}
-	if lookup.RuntimeType == "sandbox" {
-		for _, domain := range platformtools.Catalog {
-			source := lazytools.Source{ID: "platform:" + domain.Name, Description: domain.Description, Status: "可用", Tools: []lazytools.Tool{}}
+	if runtime != "sandbox" {
+		return sources
+	}
+	for _, domain := range platformtools.Catalog {
+		source := lazytools.Source{ID: "platform:" + domain.Name, Description: domain.Description, Status: "可用"}
+		if schemas {
 			for _, tool := range domain.Tools {
-				source.Tools = append(source.Tools, lazytools.Tool{Tool: lazytools.ID(source.ID, tool.Name), Description: tool.Description})
+				source.Tools = append(source.Tools, lazytools.Tool{Tool: lazytools.ID(source.ID, tool.Name), Description: tool.Description, InputSchema: tool.InputSchema})
 			}
-			sources = append(sources, source)
+		}
+		sources = append(sources, source)
+	}
+	return sources
+}
+func (c *Client) LazyTools(ctx context.Context, lookup Lookup, active map[string]string) ([]lazytools.Source, error) {
+	var sources []lazytools.Source
+	if err := c.plugin(ctx, lookup, "search-catalog", "", "", nil, &sources); err != nil {
+		return nil, err
+	}
+	sources = append(sources, platformSources(lookup.RuntimeType, true)...)
+	// Search only deferred tools. Exclude the eager functions actually loaded,
+	// retaining tools that exceeded the existing eager definition budget.
+	eager := map[string]bool{}
+	for _, runtime := range active {
+		if !strings.HasPrefix(runtime, "mcp_") {
+			continue
+		}
+		source, name, ok := strings.Cut(strings.TrimPrefix(runtime, "mcp_"), ":")
+		if ok {
+			eager[lazytools.ID("session:"+source, name)] = true
 		}
 	}
-	var dynamic []lazytools.Source
-	if err := c.plugin(ctx, lookup, "lazy-catalog", "", "", map[string]any{"refresh": refresh}, &dynamic); err != nil {
-		// Static platform tools remain usable during a plugin service outage.
-		sources = append(sources, lazytools.Source{ID: "plugin", Description: "插件和会话 MCP 目录", Status: "暂时不可用", Tools: []lazytools.Tool{}})
-		return sources, err
+	for index := range sources {
+		selected := []lazytools.Tool{}
+		for _, tool := range sources[index].Tools {
+			if !eager[tool.Tool] {
+				selected = append(selected, tool)
+			}
+		}
+		sources[index].Tools = selected
 	}
-	return append(sources, dynamic...), nil
+	return sources, nil
 }
-func (c *Client) lazyAtom(ctx context.Context, lookup Lookup) Atom {
-	sources, _ := c.LazyCatalog(ctx, lookup, false)
+
+func (c *Client) lazyAtom(ctx context.Context, lookup Lookup) (Atom, error) {
+	sources, err := c.LazySources(ctx, lookup)
+	if err != nil {
+		return Atom{}, err
+	}
 	content := lazytools.Text(sources)
 	digest := sha256.Sum256([]byte(content))
 	return Atom{Name: "lazy_tool_catalog", Order: 54, Status: "present", UpdateFormat: "snapshot", InjectionPolicy: "refresh", Value: &ContextValue{
 		Content: content, Source: map[string]any{"kind": "runtime-context", "key": "lazy_tool_catalog", "form": "diff", "version": hex.EncodeToString(digest[:])}, Display: map[string]any{"title": "可用工具"},
-	}}
-}
-func (c *Client) InspectLazy(ctx context.Context, lookup Lookup, source, name, id string) (lazytools.Tool, error) {
-	var tools []*mcp.Tool
-	if err := c.plugin(ctx, lookup, "inspect", source, "", nil, &tools); err != nil {
-		return lazytools.Tool{}, err
-	}
-	for _, tool := range tools {
-		if tool.Name == name {
-			return lazytools.Tool{Tool: id, Description: tool.Description, InputSchema: tool.InputSchema}, nil
-		}
-	}
-	return lazytools.Tool{}, errors.New("工具未对当前会话开放")
+	}}, nil
 }
 func lazyDefinitions(mode string) ([]json.RawMessage, map[string]string) {
 	if mode != "executing" {
@@ -118,9 +133,8 @@ func lazyDefinitions(mode string) ([]json.RawMessage, map[string]string) {
 		properties        map[string]any
 		required          []string
 	}{
-		{"list", "Refresh the available lazy tool catalog and source login status. Descriptions are summaries; inspect returns full parameters. Large catalogs explicitly report truncation.", map[string]any{}, []string{}},
-		{"inspect", "Get the description and full inputSchema of one tool from lazy_tool_catalog. Inspect before first use; reuse parameters already in context.", map[string]any{"tool": map[string]any{"type": "string"}}, []string{"tool"}},
-		{"run", "Call a tool by its full catalog identifier. Current user and session are supplied by the platform. Cite only the supplied evidence labels [n] in your answer; keep their numbers unchanged, including when forwarding a child answer. Arguments contain business parameters only. For plugin tools supporting file transfer, use files.read for session-relative input paths and files.write for an output filename.", map[string]any{"tool": map[string]any{"type": "string"}, "arguments": map[string]any{"type": "object"}, "files": map[string]any{"type": "object", "properties": map[string]any{"read": map[string]any{"type": "array", "maxItems": 8, "items": map[string]any{"type": "string"}}, "write": map[string]any{"type": "string"}}, "additionalProperties": false}}, []string{"tool", "arguments"}},
+		{"search", "Search tools from all available sources by capability, returning matching tool identifiers, descriptions and full inputSchema. Use lazy_tool_run to call a match. Query can include a source name; search is global.", map[string]any{"query": map[string]any{"type": "string"}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 32, "default": 8}}, []string{"query"}},
+		{"run", "Call a tool by the full identifier returned by lazy_tool_search. Current user and session are supplied by the platform. Cite only the supplied evidence labels [n] in your answer; keep their numbers unchanged, including when forwarding a child answer. Arguments contain business parameters only. For plugin tools supporting file transfer, use files.read for session-relative input paths and files.write for an output filename.", map[string]any{"tool": map[string]any{"type": "string"}, "arguments": map[string]any{"type": "object"}, "files": map[string]any{"type": "object", "properties": map[string]any{"read": map[string]any{"type": "array", "maxItems": 8, "items": map[string]any{"type": "string"}}, "write": map[string]any{"type": "string"}}, "additionalProperties": false}}, []string{"tool", "arguments"}},
 	}
 	names := map[string]string{}
 	var tools []json.RawMessage

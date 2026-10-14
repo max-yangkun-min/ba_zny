@@ -9,14 +9,14 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/loop"
 )
 
-func (d *Dispatcher) pluginCall(ctx context.Context, operation string, args map[string]any) loop.ToolResult {
+func (d *Dispatcher) pluginRun(ctx context.Context, args map[string]any) loop.ToolResult {
 	if d.spec.Mode != "executing" {
 		return toolError("规划模式不能调用插件工具")
 	}
 	if d.api == nil {
 		return toolError("插件服务暂时不可用，请稍后重试")
 	}
-	result, err := d.api.CallPlugin(ctx, d.lookup, operation, args)
+	result, err := d.api.RunPlugin(ctx, d.lookup, args)
 	if err != nil {
 		var rejected *serverapi.StatusError
 		if errors.As(err, &rejected) {

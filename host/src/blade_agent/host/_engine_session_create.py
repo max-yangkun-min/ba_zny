@@ -21,6 +21,7 @@ from ._engine_helpers import (
     write_session_skill_sources_manifest,
 )
 from .sessions import ModeId
+from .sessions.mcp_sources import eager_mcp_sources
 from .solutions import (
     GENERAL_CHAT_SOLUTION_ID,
     BuiltinSolutionRef,
@@ -142,8 +143,10 @@ class EngineSessionCreateMixin:
             )
         if solution_ref is not None and solution_id is not None:
             raise ValueError("solution_ref 和 solution_id 不能同时填写")
-        if mcp_sources and (mcp_catalog is None or set(mcp_catalog) != {source["id"] for source in mcp_sources}):
-            raise ValueError("创建会话前必须完成 MCP 工具发现")
+        eager_ids = {source["id"] for source in eager_mcp_sources(mcp_sources or [])}
+        source_ids = {source["id"] for source in (mcp_sources or [])}
+        if not eager_ids.issubset(mcp_catalog or {}) or not set(mcp_catalog or {}).issubset(source_ids):
+            raise ValueError("创建会话前必须完成 eager MCP 工具发现")
         if user_id and callable(getattr(self, "_todo_preference_resolver", None)):
             if self._todo_preference_resolver(user_id):
                 configured = list(disable_tools or ())

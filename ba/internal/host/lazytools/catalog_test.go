@@ -24,29 +24,43 @@ func TestIdentifierRoundTrip(t *testing.T) {
 	}
 }
 
-func TestCatalogBoundsVerboseToolsWithoutPartialIdentifiers(t *testing.T) {
-	source := Source{ID: "plugin:crm/server", Status: "可用", Description: strings.Repeat("源说明", 1000)}
-	for i := 0; i < 256; i++ {
-		source.Tools = append(source.Tools, Tool{Tool: ID(source.ID, fmt.Sprintf("search_%03d", i)), Description: strings.Repeat("完整用途说明 ", 500)})
-	}
+func TestCatalogOnlyExposesSourceMetadata(t *testing.T) {
+	source := Source{ID: "plugin:crm/server", Status: "可用", Description: "管理客户"}
+	source.Tools = []Tool{{Tool: ID(source.ID, "secret_tool"), Description: "不应注入的工具说明", InputSchema: map[string]any{"hidden": true}}}
 	content := Text([]Source{source})
-	if len([]rune(content)) > catalogTextRunes || !strings.Contains(content, "目录已截断") {
-		t.Fatal("verbose catalog overflow was not reported")
+	if !strings.Contains(content, source.ID) || !strings.Contains(content, source.Description) || strings.Contains(content, "secret_tool") || strings.Contains(content, "不应注入") || strings.Contains(content, "hidden") {
+		t.Fatalf("tool definitions leaked: %s", content)
 	}
-	found := 0
-	for _, line := range strings.Split(content, "\n") {
-		if strings.HasPrefix(line, source.ID+"/") {
-			id, _, ok := strings.Cut(line, " —")
-			if !ok {
-				t.Fatalf("partial tool row: %q", line)
-			}
-			if _, _, err := Parse(id); err != nil {
-				t.Fatalf("partial identifier: %q", id)
-			}
-			found++
-		}
+	sources := []Source{}
+	for i := 0; i < 256; i++ {
+		sources = append(sources, Source{ID: fmt.Sprintf("plugin:source_%03d/server", i), Status: "可用", Description: strings.Repeat("用途", 100)})
 	}
-	if found == 0 || found >= len(source.Tools) {
-		t.Fatal("catalog was not partially retained")
+	if len([]rune(Text(sources))) > catalogTextRunes || !strings.Contains(Text(sources), "已截断") {
+		t.Fatal("source catalog overflow")
+	}
+}
+
+func TestSearchRanksGloballyAndRetainsSchemas(t *testing.T) {
+	schema := map[string]any{"type": "object", "properties": map[string]any{"invoiceNumber": map[string]any{"type": "string"}}}
+	sources := []Source{
+		{ID: "platform:history", Description: "历史对话", Status: "可用", Tools: []Tool{{Tool: "platform:history/search", Description: "查找对话", InputSchema: schema}}},
+		{ID: "plugin:finance/server", Description: "发票管理", Status: "可用", Tools: []Tool{{Tool: "plugin:finance/server/lookup", Description: "查询报销发票", InputSchema: schema}}},
+		{ID: "session:crm", Status: "未登录", Tools: []Tool{{Tool: "session:crm/invoice", Description: "报销发票", InputSchema: schema}}},
+	}
+	sources = append(sources, Source{ID: "session:zh", Status: "可用", Tools: []Tool{{Tool: ID("session:zh", "发送消息"), InputSchema: schema}}})
+	matches := Search(sources, "发送消息", 8)
+	if len(matches) != 1 || matches[0].Tool != ID("session:zh", "发送消息") {
+		t.Fatalf("encoded tool name was not searchable: %+v", matches)
+	}
+	matches = Search(sources, "报销发票", 8)
+	if len(matches) != 1 || matches[0].Tool != "plugin:finance/server/lookup" || matches[0].InputSchema == nil {
+		t.Fatalf("bad Chinese match: %+v", matches)
+	}
+	matches = Search(sources, "invoice number", 1)
+	if len(matches) != 1 || matches[0].InputSchema == nil {
+		t.Fatalf("schema fields not searched: %+v", matches)
+	}
+	if len(Search(sources, "nonexistent", 8)) != 0 {
+		t.Fatal("irrelevant tools returned")
 	}
 }

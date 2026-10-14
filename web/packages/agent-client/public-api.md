@@ -528,6 +528,7 @@ user: { id?: string; username?: string; display_name?: string; } | undefined
 
 ```ts
 bearer_token: string | null | undefined
+description: string | undefined
 eager_tools: string[] | undefined
 exposure: "lazy" | "eager" | undefined
 id: string

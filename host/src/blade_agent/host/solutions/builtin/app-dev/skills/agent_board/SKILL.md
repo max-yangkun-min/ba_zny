@@ -25,13 +25,13 @@ description: >-
 
 ## 创建任务
 
-先用 `lazy_tool_inspect`（`tool="platform:kanban/project_current"`）查看参数，再通过 `lazy_tool_run` 读取当前项目：
+先用 `lazy_tool_search`（`query="platform:kanban/project_current"`）查看参数，再通过 `lazy_tool_run` 读取当前项目：
 
 ```json
 {"tool":"platform:kanban/project_current","arguments":{}}
 ```
 
-示例中的数字替换为实际项目号和任务号。每张卡片必须自包含，描述至少说明背景、输入、约束、输出和验收标准。首次调用其他工具时分别用 `lazy_tool_inspect` 获取对应完整标识的参数。使用平台工具创建并
+示例中的数字替换为实际项目号和任务号。每张卡片必须自包含，描述至少说明背景、输入、约束、输出和验收标准。首次调用其他工具时分别用 `lazy_tool_search` 获取对应完整标识的参数。使用平台工具创建并
 委派任务：
 
 ```json

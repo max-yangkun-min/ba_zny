@@ -22,7 +22,7 @@ func NewRoot() *cobra.Command {
 		Long: `Blade Agent 的命令行工具。
 
 支持 Blade Hub 资源、对话测试（chat）、会话文件传输（session）、远程电脑（remote-computer）等。
-记忆、历史查询、看板、协同消息、端口、项目创建、后台任务和展示使用 lazy_tool_inspect / lazy_tool_run。
+记忆、历史查询、看板、协同消息、端口、项目创建、后台任务和展示使用 lazy_tool_search / lazy_tool_run。
 所有命令默认输出语义化文本；--json 输出 JSON；--jq <expr> 在 CLI 内裁剪字段，
 裁剪发生在进入 agent context 之前，可大幅减少 token。
 

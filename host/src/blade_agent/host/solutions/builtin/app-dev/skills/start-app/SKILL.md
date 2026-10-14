@@ -10,7 +10,7 @@ metadata:
 
 # 创建新应用
 
-需要 `ui`、`ports` 或 `history` 等平台目录内的能力时，先用 `lazy_tool_inspect` 查看目录中的具体工具（例如 `platform:ui/show`），再用 `lazy_tool_run` 按 schema 调用。应用上线、PocketBase 等未迁移能力仍按本 Skill 使用 CLI。
+需要 `ui`、`ports` 或 `history` 等平台目录内的能力时，先用 `lazy_tool_search` 查看所需平台能力（例如 `platform:ui/show`），再用 `lazy_tool_run` 按 schema 调用。应用上线、PocketBase 等未迁移能力仍按本 Skill 使用 CLI。
 
 
 把一句业务目标持续推进为可操作、可保存的正式应用。原型、需求文档和“接下来会做什么”都是

@@ -145,6 +145,8 @@ export interface CreateSessionRequest {
 }
 
 export interface McpSourceConfig {
+  /** Source summary shown before lazy tool discovery. */
+  description?: string
   id: string
   url: string
   bearer_token?: string | null

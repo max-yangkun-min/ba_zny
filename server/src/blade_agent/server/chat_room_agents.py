@@ -449,7 +449,7 @@ def _room_note(
         "协同空间里只看得到你说出来的话和你发的文件，你的工具调用和思考过程不会"
         "同步过去。\n\n"
         "能用的协同通道：\n"
-        "- 先用 lazy_tool_inspect 查看 platform:room/say 的参数，再用 `lazy_tool_run` 调用 platform:room/say（text、in_reply_to_seq） 在协同空间里说一句，"
+        "- 先用 lazy_tool_search 查看 platform:room/say 的参数，再用 `lazy_tool_run` 调用 platform:room/say（text、in_reply_to_seq） 在协同空间里说一句，"
         "可以说多次，也可以先干活再说\n"
         "- `lazy_tool_run` 调用 platform:room/read（after） 再拉一次协同消息\n"
         "- `lazy_tool_run` 调用 platform:room/files_list 查看文件；`blade room files get <协同文件名>` "

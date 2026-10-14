@@ -176,7 +176,8 @@ async def test_upgrade_preserves_history_user_skills_and_next_run_configuration(
     # Same target is a no-op, even when caller retries with its original CAS.
     payload["configuration"]["expected_revision"] = 0
     assert (await config.upgrade_configuration_owned(engine, payload))["revision"] == 1
-    assert discovery.await_count == 1
+    assert discovery.await_count == 0
+    assert manager.read_mcp_catalog(sid) == {}
     payload["configuration"]["skip_confirmations"] = False
     with pytest.raises(HTTPException) as conflict:
         await config.upgrade_configuration_owned(engine, payload)
@@ -299,7 +300,7 @@ async def test_invalid_mcp_and_user_skill_collision_leave_old_configuration(
         sid,
         _package(tmp_path / "new", "2.0.0", "NEW_ROLE_RULE", ("audit",)),
         memory_enabled=False,
-        mcp_sources=[{"id": "bad", "url": "https://bad.example/mcp"}],
+        mcp_sources=[{"id": "bad", "url": "https://bad.example/mcp", "exposure": "eager"}],
     )
     monkeypatch.setattr(
         config,
@@ -590,7 +591,7 @@ async def test_refresh_cannot_replace_catalog_from_upgraded_sources(
     engine, sid = session
     manager = engine.session_manager
     manager.save_mcp_sources(
-        sid, [{"id": "pa", "url": "https://old.example/mcp", "bearer_token": "old"}]
+        sid, [{"id": "pa", "url": "https://old.example/mcp", "bearer_token": "old", "exposure": "eager"}]
     )
     entered, release = asyncio.Event(), asyncio.Event()
     new_catalog = {
@@ -623,6 +624,7 @@ async def test_refresh_cannot_replace_catalog_from_upgraded_sources(
                             "id": "pa",
                             "url": "https://new.example/mcp",
                             "bearer_token": "new",
+                            "exposure": "eager",
                         }
                     ],
                 },

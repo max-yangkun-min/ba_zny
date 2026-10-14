@@ -15,6 +15,11 @@ else:
     import fcntl
 
 
+def eager_mcp_sources(sources: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Only eagerly exposed sources require discovery before the first run."""
+    return [source for source in sources if source.get("exposure") == "eager" or source.get("eager_tools")]
+
+
 def write_private_json(path: Path, value: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary: Path | None = None

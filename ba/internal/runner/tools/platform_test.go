@@ -130,7 +130,7 @@ func TestPlatformUIUsesWorkspaceAndRejectsInvalidArguments(t *testing.T) {
 		}
 	}
 	d.spec.Mode = "planning"
-	if result := d.Call(context.Background(), "root", "lazy:inspect", "inspect", map[string]any{"tool": "platform:ui/show"}); !result.IsError {
+	if result := d.Call(context.Background(), "root", "lazy:run", "run", map[string]any{"tool": "platform:ui/show", "arguments": map[string]any{}}); !result.IsError {
 		t.Fatal("planning admitted")
 	}
 }

@@ -11,7 +11,7 @@ metadata:
 
 # 产品设计
 
-需要 `ui`、`ports` 或 `history` 等平台目录内的能力时，先用 `lazy_tool_inspect` 查看目录中的具体工具（例如 `platform:ui/show`），再用 `lazy_tool_run` 按 schema 调用。应用上线、PocketBase 等未迁移能力仍按本 Skill 使用 CLI。
+需要 `ui`、`ports` 或 `history` 等平台目录内的能力时，先用 `lazy_tool_search` 查看所需平台能力（例如 `platform:ui/show`），再用 `lazy_tool_run` 按 schema 调用。应用上线、PocketBase 等未迁移能力仍按本 Skill 使用 CLI。
 
 
 把模糊想法变成可以审核、可以实现、可以验收的业务契约。用户不需要逐行检查智能体写出的

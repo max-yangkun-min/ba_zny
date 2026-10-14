@@ -21,7 +21,7 @@ description: >-
 
 ## 派任务
 
-先调用 `lazy_tool_inspect`（`tool="platform:kanban/create"`），再调用 `lazy_tool_run`：
+先调用 `lazy_tool_search`（`query="platform:kanban/create"`），再调用 `lazy_tool_run`：
 
 ```json
 {"tool":"platform:kanban/create","arguments":{"title":"<标题>","description":"<自包含的任务说明>","assignee_type":"agent","assignee_name":"default"}}

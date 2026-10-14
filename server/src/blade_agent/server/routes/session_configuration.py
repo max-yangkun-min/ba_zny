@@ -30,6 +30,7 @@ from blade_agent.host.solutions.remote_sync import (
     SolutionNotVisibleError,
 )
 from blade_agent.host.tool_host.session_mcp import discover_session_mcp_catalog
+from blade_agent.host.sessions.mcp_sources import eager_mcp_sources
 from blade_agent.server import deps
 from blade_agent.server.auth import AuthenticatedUser
 from .sessions import (
@@ -276,7 +277,8 @@ async def upgrade_configuration_owned(
                     raise HTTPException(422, "已撤销的 MCP 来源需要显式提交新凭据")
             sources.append(value)
         try:
-            catalog = await discover_session_mcp_catalog(sources, user_id=user)
+            eager_sources = eager_mcp_sources(sources)
+            catalog = await discover_session_mcp_catalog(eager_sources, user_id=user) if eager_sources else {}
         except ValueError as exc:
             raise HTTPException(502, str(exc)) from exc
 

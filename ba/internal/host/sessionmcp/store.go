@@ -122,22 +122,16 @@ func (s *Store) List(ctx context.Context, id Identity) ([]Entry, error) {
 	if err != nil {
 		return nil, err
 	}
-	catalog, err := s.sessionCatalog(ctx, id, sources)
-	if err != nil {
-		return nil, err
-	}
 	for _, source := range sources {
-		names := make([]string, 0, len(catalog[source.ID]))
-		for _, tool := range catalog[source.ID] {
-			redactToolDefinition(tool, []string{source.Token})
-			names = append(names, tool.Name)
-		}
-		sort.Strings(names)
 		status := "可用"
 		if source.Revoked {
 			status = "已撤销"
 		}
-		entries = append(entries, Entry{ID: "session:" + source.ID, Description: source.Description, Status: status, Tools: names, CatalogTools: catalog[source.ID]})
+		description := redactText(source.Description, []string{source.Token})
+		if description == "" {
+			description = source.ID
+		}
+		entries = append(entries, Entry{ID: "session:" + source.ID, Description: description, Status: status})
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].ID < entries[j].ID })
 	return entries, nil

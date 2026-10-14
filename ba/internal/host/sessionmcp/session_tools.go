@@ -97,7 +97,7 @@ func (s *Store) SessionTools(ctx context.Context, id Identity) (SessionToolDefin
 		}
 		if len(result.Tools) >= 32 || budget+len(definition) > 65536 {
 			continue
-		} // Overflow remains available via lazy_tool_inspect/run.
+		} // Overflow remains available via lazy_tool_search/run.
 		result.Tools = append(result.Tools, definition)
 		result.ToolNames[name] = runtime
 		budget += len(definition)
@@ -105,7 +105,7 @@ func (s *Store) SessionTools(ctx context.Context, id Identity) (SessionToolDefin
 	return result, nil
 }
 
-// sessionCatalog applies the same selection rules to names and eager schemas.
+// sessionCatalog applies session selection rules to eager schemas.
 func (s *Store) sessionCatalog(ctx context.Context, id Identity, sources []sessionSource) (map[string][]*mcp.Tool, error) {
 	if len(sources) == 0 {
 		return nil, nil

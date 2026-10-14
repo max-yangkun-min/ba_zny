@@ -64,10 +64,6 @@ func TestPlatformRunnerUsesBSSForHistoryTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tool.Close()
-	inspect := tool.Call(context.Background(), "root", "lazy:inspect", "inspect", map[string]any{"tool": "platform:history/list"})
-	if inspect.IsError || !strings.Contains(inspect.Output, "inputSchema") {
-		t.Fatalf("inspect=%+v", inspect)
-	}
 	for _, scope := range []string{"root", "agent:one"} {
 		result := tool.Call(context.Background(), scope, "lazy:run", "list", map[string]any{"tool": "platform:history/list", "arguments": map[string]any{}})
 		if result.IsError || !strings.Contains(result.Output, "owned title") || strings.Contains(result.Output, "private title") {

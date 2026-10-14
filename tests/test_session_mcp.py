@@ -61,9 +61,19 @@ def test_session_mcp_api_hides_and_rotates_credentials(tmp_path, monkeypatch) ->
         })
         assert unsupported_rpc.status_code == 422
         assert "应用 RPC 工具暂仅支持沙盒会话" in unsupported_rpc.text
+    lazy_created = client.post("/api/sessions", headers=owner, json={
+        "intent": "lazy MCP without connecting", "mcp_sources": [{
+            "id": "offline", "url": "https://offline.example/mcp", "description": "离线客户系统",
+        }],
+    })
+    assert lazy_created.status_code == 200, lazy_created.text
+    lazy_id = lazy_created.json()["session_id"]
+    assert client.post(f"/api/sessions/{lazy_id}/refresh", headers=owner).status_code == 200
+    assert get_engine().session_manager.read_mcp_catalog(lazy_id) == {}
+    assert get_engine().session_manager.read_mcp_sources(lazy_id)[0]["description"] == "离线客户系统"
     failed = client.post("/api/sessions", headers=owner, json={
         "intent": "MCP 工具发现失败", "mcp_sources": [{
-            "id": "feishu", "url": "https://adapter.example.com/mcp",
+            "id": "feishu", "url": "https://adapter.example.com/mcp", "exposure": "eager",
         }],
     })
     assert failed.status_code == 502

@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/blade-hq/blade-agent/ba/internal/host/lazytools"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -61,13 +60,11 @@ type Admission struct {
 }
 
 type Entry struct {
-	CatalogTools []*mcp.Tool `json:"-"`
-	Tools        []string    `json:"tools,omitempty"`
-	Entities     bool        `json:"entities,omitempty"`
-	DisplayName  string      `json:"display_name,omitempty"`
-	ID           string      `json:"id"`
-	Description  string      `json:"description"`
-	Status       string      `json:"status"`
+	Entities    bool   `json:"entities,omitempty"`
+	DisplayName string `json:"display_name,omitempty"`
+	ID          string `json:"id"`
+	Description string `json:"description"`
+	Status      string `json:"status"`
 }
 
 type Authority interface {
@@ -86,7 +83,6 @@ type connectionKey struct {
 }
 
 type connection struct {
-	catalog []lazytools.Tool
 	idle    *time.Timer
 	session *mcp.ClientSession
 	refs    int
@@ -96,13 +92,12 @@ type connection struct {
 }
 
 type Dispatcher struct {
-	Files           FileAccess
-	authority       Authority
-	connect         Connector
-	mu              sync.Mutex
-	connections     map[connectionKey]*connection
-	catalogFailures map[connectionKey]catalogFailure
-	closed          bool
+	Files       FileAccess
+	authority   Authority
+	connect     Connector
+	mu          sync.Mutex
+	connections map[connectionKey]*connection
+	closed      bool
 }
 
 func NewDispatcher(authority Authority, connector Connector) *Dispatcher {
@@ -295,13 +290,6 @@ func (d *Dispatcher) inspect(ctx context.Context, identity Identity, id string, 
 			visible = append(visible, tool)
 		}
 	}
-	if purpose == AgentPurpose {
-		catalog := lazySummaries(id, visible)
-		d.mu.Lock()
-		entry.catalog = catalog
-		delete(d.catalogFailures, connectionID(identity, admitted))
-		d.mu.Unlock()
-	}
 	return visible, nil
 }
 
@@ -439,7 +427,6 @@ func (d *Dispatcher) ReadResource(ctx context.Context, identity Identity, id, ur
 func (d *Dispatcher) Close() error {
 	d.mu.Lock()
 	d.closed = true
-	d.catalogFailures = nil
 	entries := d.connections
 	d.connections = make(map[connectionKey]*connection)
 	var sessions []*mcp.ClientSession
