@@ -1142,6 +1142,51 @@ func TestWorkspaceHandlersUseSessionOwnerForSharedDaemonLookup(t *testing.T) {
 	}
 }
 
+func TestWorkspaceHandlersSkipLocalVersionCheckForBSSWorkspace(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"user_id":"user-a"}`))
+	}))
+	defer upstream.Close()
+	client, err := auth.NewClient(upstream.URL, upstream.Client(), time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	database, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	if _, err := database.Exec("CREATE TABLE sessions(id TEXT PRIMARY KEY, user_id TEXT, shared BOOLEAN); INSERT INTO sessions VALUES ('s1', 'user-a', 0)"); err != nil {
+		t.Fatal(err)
+	}
+	versionChecks := 0
+	classifications := 0
+	h := NewWorkspaceFileHandlers(WorkspaceFileOptions{
+		Root: t.TempDir(), Auth: client, Database: database,
+		CheckWorkspaceVersion: func(context.Context, string) error {
+			versionChecks++
+			return errors.New("local workspace metadata is absent")
+		},
+		DaemonSession: func(_ context.Context, sessionID, userID string) (DaemonFileDelegate, bool, error) {
+			classifications++
+			if sessionID != "s1" || userID != "user-a" {
+				t.Fatalf("unexpected BSS lookup session=%q user=%q", sessionID, userID)
+			}
+			return ownerProbeDaemonDelegate{}, true, nil
+		},
+	})
+	r := httptest.NewRequest(http.MethodGet, "/api/sessions/s1/ls/?session_id=s1", nil)
+	r.Header.Set("Authorization", "Bearer test")
+	w := httptest.NewRecorder()
+	h.ListDirHandler().ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("BSS list failed before delegate: status=%d body=%q", w.Code, w.Body.String())
+	}
+	if versionChecks != 0 || classifications != 1 {
+		t.Fatalf("local version checks=%d, BSS classifications=%d; want 0 and 1", versionChecks, classifications)
+	}
+}
+
 func TestHistoryRoutesAreRegisteredAsGetOnly(t *testing.T) {
 	want := map[string]bool{
 		"/api/sessions/extra_info/by_task/{task_id}":  false,

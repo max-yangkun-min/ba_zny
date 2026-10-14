@@ -400,7 +400,7 @@ func (h *WorkspaceWriteHandlers) protect(next http.Handler, queryToken bool) htt
 			writeWorkspaceError(w, ErrAuthDependenciesUnavailable, false)
 		})
 	}
-	next = workspaceVersionGuard(h.CheckWorkspaceVersion, next)
+	next = workspaceVersionGuard(h.CheckWorkspaceVersion, h.DaemonSession, next)
 	if queryToken {
 		return auth.RequireOwnedSessionWithQueryToken(h.Auth, h.Database, next)
 	}

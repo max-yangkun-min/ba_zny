@@ -168,7 +168,7 @@ func (h *WorkspaceFileHandlers) readProtection(next http.Handler, queryToken boo
 			writeWorkspaceError(w, ErrAuthDependenciesUnavailable, false)
 		})
 	}
-	protected := workspaceVersionGuard(h.CheckWorkspaceVersion, next)
+	protected := workspaceVersionGuard(h.CheckWorkspaceVersion, h.DaemonSession, next)
 	if queryToken {
 		protected = auth.RequireReadableSessionWithQueryToken(h.Auth, h.Database, protected)
 	} else {
@@ -180,7 +180,19 @@ func (h *WorkspaceFileHandlers) readProtection(next http.Handler, queryToken boo
 // workspaceVersionGuard is deliberately nested inside the session ACL. A
 // version check before authentication would disclose layout metadata for a
 // session the caller is not allowed to inspect.
-func workspaceVersionGuard(checker WorkspaceVersionChecker, next http.Handler) http.Handler {
+type daemonResolutionContextKey struct{}
+
+type cachedDaemonResolution struct {
+	sessionID string
+	delegate  DaemonFileDelegate
+	daemon    bool
+}
+
+func workspaceVersionGuard(
+	checker WorkspaceVersionChecker,
+	resolver func(context.Context, string, string) (DaemonFileDelegate, bool, error),
+	next http.Handler,
+) http.Handler {
 	if checker == nil {
 		return next
 	}
@@ -191,6 +203,25 @@ func workspaceVersionGuard(checker WorkspaceVersionChecker, next http.Handler) h
 		}
 		if sessionID == "" {
 			sessionID = validSessionID(r.PathValue("session_id"))
+		}
+		if resolver != nil {
+			delegate, daemon, err := resolveDaemonDelegate(r.Context(), sessionID, resolver)
+			if err != nil {
+				writeWorkspaceError(w, err, false)
+				return
+			}
+			ctx := context.WithValue(r.Context(), daemonResolutionContextKey{}, cachedDaemonResolution{
+				sessionID: sessionID,
+				delegate:  delegate,
+				daemon:    daemon,
+			})
+			r = r.WithContext(ctx)
+			if daemon {
+				// BSS owns the workspace, so the local history loader cannot
+				// inspect its layout. Reuse this classification in the handler.
+				next.ServeHTTP(w, r)
+				return
+			}
 		}
 		if err := checker(r.Context(), sessionID); err != nil {
 			writeWorkspaceError(w, err, false)
@@ -205,6 +236,9 @@ func (h *WorkspaceFileHandlers) daemonDelegate(ctx context.Context, sessionID st
 }
 
 func resolveDaemonDelegate(ctx context.Context, sessionID string, resolver func(context.Context, string, string) (DaemonFileDelegate, bool, error)) (DaemonFileDelegate, bool, error) {
+	if cached, ok := ctx.Value(daemonResolutionContextKey{}).(cachedDaemonResolution); ok && cached.sessionID == sessionID {
+		return cached.delegate, cached.daemon, nil
+	}
 	if resolver == nil {
 		// A nil classifier is the local-only deployment mode.  Keep the
 		// ordinary resolver usable in that mode; only a classifier that
