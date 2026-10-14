@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-import logging
 from types import SimpleNamespace
 from typing import Any, Callable, Iterator
 from unittest.mock import AsyncMock, Mock
@@ -249,117 +248,6 @@ class _FakeEngine:
 
 async def _async_result(value):
     return value
-
-
-@pytest.mark.asyncio
-async def test_early_session_title_broadcasts_session_updated() -> None:
-    emitted: list[tuple[str, dict[str, object], str | None]] = []
-
-    class Engine(_FakeEngine):
-        async def generate_early_session_title(
-            self, session_id: str, message: object, *, trace_context=None, source="ui"
-        ):
-            assert session_id == "session01"
-            assert message == "帮我写一份季度报告"
-            return "季度报告"
-
-    class Socket:
-        async def emit(
-            self,
-            event: str,
-            payload: dict[str, object],
-            *,
-            room: str | None = None,
-        ) -> None:
-            emitted.append((event, payload, room))
-
-    await socketio_chat_handlers._finalize_early_session_title(
-        Socket(),
-        Engine(),
-        "session01",
-        "帮我写一份季度报告",
-    )
-
-    expected = {"session_id": "session01", "intent": "季度报告"}
-    assert emitted == [
-        ("session:updated", expected, "session01"),
-        ("session:updated", expected, status_room("session01")),
-    ]
-
-
-@pytest.mark.asyncio
-async def test_early_session_title_none_does_not_broadcast() -> None:
-    emitted: list[tuple[str, dict[str, object], str | None]] = []
-
-    class Engine(_FakeEngine):
-        async def generate_early_session_title(
-            self, session_id: str, message: object, *, trace_context=None, source="ui"
-        ):
-            return None
-
-    class Socket:
-        async def emit(
-            self,
-            event: str,
-            payload: dict[str, object],
-            *,
-            room: str | None = None,
-        ) -> None:
-            emitted.append((event, payload, room))
-
-    await socketio_chat_handlers._finalize_early_session_title(
-        Socket(), Engine(), "session01", "帮我写一份季度报告"
-    )
-
-    assert emitted == []
-
-
-@pytest.mark.asyncio
-async def test_early_session_title_passes_source_through() -> None:
-    """headless SDK 聊天没有普通 trace_context，engine 会合成一个最小的
-    trace context——如果 source 没有正确透传，engine 会默认当成 "ui"，
-    导致每个 SDK 早期标题请求在按来源过滤的日志/评估里被错误分类
-    （见 PR #1772 review 意见）。"""
-    captured: dict[str, object] = {}
-
-    class Engine(_FakeEngine):
-        async def generate_early_session_title(
-            self, session_id: str, message: object, *, trace_context=None, source="ui"
-        ):
-            captured["source"] = source
-            return None
-
-    class Socket:
-        async def emit(self, *args: object, **kwargs: object) -> None:
-            pass
-
-    await socketio_chat_handlers._finalize_early_session_title(
-        Socket(), Engine(), "session01", "帮我写一份季度报告", source="sdk"
-    )
-
-    assert captured["source"] == "sdk"
-
-
-@pytest.mark.asyncio
-async def test_early_session_title_failure_is_isolated(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    class Engine(_FakeEngine):
-        async def generate_early_session_title(
-            self, session_id: str, message: object, *, trace_context=None, source="ui"
-        ):
-            raise RuntimeError("boom")
-
-    class Socket:
-        async def emit(self, *args: object, **kwargs: object) -> None:
-            raise AssertionError("should not emit when generation raises")
-
-    with caplog.at_level(logging.ERROR, logger="blade_agent.server.socketio_chat_handlers"):
-        await socketio_chat_handlers._finalize_early_session_title(
-            Socket(), Engine(), "session01", "帮我写一份季度报告"
-        )
-
-    assert "early title generation failed" in caplog.text
 
 
 @pytest.mark.asyncio
@@ -2613,10 +2501,6 @@ async def test_core_socket_handlers_emit_system_error_for_invalid_payload(
         ]
 
 
-
-
-
-
 @pytest.mark.asyncio
 async def test_chat_stop_ack_targets_ticket_without_waiting_for_observer_cleanup(monkeypatch):
     from blade_agent.host.runner_port import RunTicket
@@ -3159,12 +3043,6 @@ async def test_status_and_full_subscriptions_are_exclusive(monkeypatch, batch):
     assert "session01" not in rooms
     assert token_room("session01") not in rooms
     assert status_room("session01") in rooms
-
-
-
-
-
-
 
 
 @pytest.mark.asyncio

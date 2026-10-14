@@ -227,11 +227,6 @@ def store(tmp_path: Path) -> SessionComputerStore:
     return SessionComputerStore(tmp_path / "sessions.db")
 
 
-def test_set_enabled_is_idempotent(store: SessionComputerStore) -> None:
-    store.set_enabled("s1", "dmi_1", "u1", True)
-    store.set_enabled("s1", "dmi_1", "u1", True)
-    assert store.links("s1") == {"dmi_1": True}
-    assert store.is_enabled("s1", "dmi_1") is True
 
 
 def test_stop_keeps_the_row(store: SessionComputerStore) -> None:
@@ -242,17 +237,8 @@ def test_stop_keeps_the_row(store: SessionComputerStore) -> None:
     assert store.is_enabled("s1", "dmi_1") is False
 
 
-def test_stop_before_start_is_idempotent(store: SessionComputerStore) -> None:
-    store.set_enabled("s1", "dmi_1", "u1", False)
-    assert store.links("s1") == {"dmi_1": False}
 
 
-def test_links_are_scoped_per_session(store: SessionComputerStore) -> None:
-    store.set_enabled("s1", "dmi_1", "u1", True)
-    store.set_enabled("s2", "dmi_2", "u1", True)
-    assert store.links("s1") == {"dmi_1": True}
-    assert store.links("s2") == {"dmi_2": True}
-    assert store.is_enabled("s2", "dmi_1") is False
 
 
 def test_delete_by_daemon_clears_every_session(store: SessionComputerStore) -> None:

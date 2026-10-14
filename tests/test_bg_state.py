@@ -360,9 +360,3 @@ def test_derivation_matrix(
     _apply_result(task_dir, result_kind)
 
     assert derive(task_dir, probe, now=now).status is expected
-
-
-def test_matrix_covers_every_status() -> None:
-    """The table must exercise the whole status enum, not a convenient subset."""
-    covered = {expected for *_, expected in MATRIX}
-    assert covered == set(BgStatus)

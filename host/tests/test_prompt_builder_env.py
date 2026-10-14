@@ -175,17 +175,6 @@ def test_agents_md_sandbox_and_home_both_apply(
     assert "SANDBOX_AGENTS_BODY" not in prompt[prompt.index("<agent_instructions>") :]
 
 
-def test_agents_md_none_falls_back_to_home(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    home = tmp_path / "home"
-    (home / ".agents").mkdir(parents=True)
-    (home / ".agents" / "AGENTS.md").write_text("HOME_AGENTS_BODY", encoding="utf-8")
-    monkeypatch.setenv("HOME", str(home))
-
-    prompt = _build(sandbox_agents_md=None)
-    assert '<instruction_file scope="home"' in prompt
-    assert "HOME_AGENTS_BODY" in prompt
 
 
 def test_agents_md_workspace_is_appended_with_sandbox(

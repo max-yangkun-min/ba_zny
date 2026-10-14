@@ -152,15 +152,6 @@ def test_compaction_rejected_thinking_params_hit_provider_once(query_provider, w
     assert failures and "provider-private" not in json.dumps(failures)
 
 
-@pytest.mark.process
-def test_provider_usage_and_rough_budget_replace_factory_tokenizer_cache():
-    root = Path(__file__).resolve().parents[2]
-    result = subprocess.run([shutil.which("go") or "go", "test", "./internal/runner/compaction", "-run",
-                             "^Test(ProviderUsageBaselineCountsOnlyLaterMessages|RoughTokensCountsChineseCharactersLikePython|RoughTokensCountsImageDimensionsWithoutBase64Text)$", "-count=1"],
-                            cwd=root / "ba", capture_output=True, text=True, timeout=90, env=os.environ.copy())
-    assert result.returncode == 0, result.stdout + result.stderr
-
-
 def test_compactor_factory_uses_configured_context_window_over_session_metadata(monkeypatch, query_provider):
     from unittest.mock import Mock
     from blade_agent.host import _engine_model_config as models

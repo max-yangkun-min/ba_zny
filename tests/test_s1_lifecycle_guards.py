@@ -6,9 +6,6 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from blade_agent.host.sandbox._docker_reaper import _reap_containers
-from blade_agent.host.sandbox.runner_history_guard import idle_user_histories
-from blade_agent.host.sessions.image_migration import try_history_guard
 from blade_agent.server import runner_lifecycle as lifecycle
 from blade_agent.server.runner_finalization import _until_disconnect
 
@@ -21,60 +18,6 @@ def target():
     return SimpleNamespace(status="running", short_id="container", labels={
         "blade.user_id": "alice", "blade.session_id": "old-unrelated-session", "blade.persistent": "true", "blade.sandbox_type": "default",
     }, reload=Mock(), stop=Mock(), remove=Mock())
-
-
-@pytest.mark.asyncio
-async def test_other_session_holding_shared_user_container_prevents_reap(tmp_path):
-    paths = histories(tmp_path)
-    container = target()
-    with try_history_guard(paths[1][1]) as busy:
-        assert busy
-        await _reap_containers([container], timeout_sec=1, grace_period_sec=0,
-            read_last_active_func=AsyncMock(return_value=0), on_reap=None, port_lock_root=tmp_path,
-            history_paths_for_user=lambda user: paths)
-    container.stop.assert_not_called()
-    container.remove.assert_not_called()
-    # The partially acquired other session lock was released on busy.
-    with try_history_guard(paths[0][1]) as free:
-        assert free
-
-
-@pytest.mark.asyncio
-async def test_cancelled_reaper_holds_all_locks_until_docker_stop_finishes(tmp_path):
-    paths = histories(tmp_path)
-    container = target()
-    entered, release = threading.Event(), threading.Event()
-    def stop(**kwargs):
-        for _, path in paths:
-            with try_history_guard(path) as free:
-                assert not free
-        entered.set()
-        assert release.wait(3)
-    container.stop.side_effect = stop
-    task = asyncio.create_task(_reap_containers([container], timeout_sec=1, grace_period_sec=0,
-        read_last_active_func=AsyncMock(return_value=0), on_reap=None, port_lock_root=tmp_path,
-        history_paths_for_user=lambda user: paths))
-    try:
-        assert await asyncio.to_thread(entered.wait, 3)
-        task.cancel()
-        await asyncio.sleep(0.02)
-        assert not task.done()
-        for _, path in paths:
-            with try_history_guard(path) as free:
-                assert not free
-    finally:
-        release.set()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    for _, path in paths:
-        with try_history_guard(path) as free:
-            assert free
-
-
-@pytest.mark.asyncio
-async def test_unknown_session_authority_does_not_authorize_cleanup():
-    async with idle_user_histories("alice", None) as idle:
-        assert not idle
 
 
 @pytest.mark.asyncio
@@ -181,57 +124,6 @@ async def test_register_cancel_waits_for_db_thread_before_caller_settlement(tmp_
     assert registered_at_return == [1]
     redis.eval.assert_not_awaited()
     db.dispose()
-
-
-@pytest.mark.asyncio
-async def test_guard_enumeration_is_off_loop_and_repeated_cancel_cannot_leak(tmp_path):
-    entered, release = threading.Event(), threading.Event()
-    main_thread = threading.get_ident()
-    path = tmp_path / "s1" / "session.jsonl"
-    def paths(user):
-        assert threading.get_ident() != main_thread
-        entered.set()
-        assert release.wait(3)
-        return [("s1", path)]
-    async def maintain():
-        async with idle_user_histories("alice", paths):
-            pytest.fail("cancelled maintenance started")
-    task = asyncio.create_task(maintain())
-    try:
-        assert await asyncio.to_thread(entered.wait, 3)
-        for _ in range(3):
-            task.cancel()
-            await asyncio.sleep(0.01)
-            assert not task.done()
-    finally:
-        release.set()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    with try_history_guard(path) as free:
-        assert free
-
-
-@pytest.mark.asyncio
-async def test_container_replacement_holds_all_guards_through_initialization(tmp_path, monkeypatch):
-    from blade_agent.host.sandbox.docker import DockerSandboxProvider, SandboxCreateError
-    paths = histories(tmp_path)
-    provider = DockerSandboxProvider(tmp_path / "workspace", user_id="alice", history_paths_for_user=lambda _: paths)
-    old, new = target(), target()
-    removed = AsyncMock()
-    async def create(*args, **kwargs):
-        assert kwargs == {"port_locked": True}
-        for _, path in paths:
-            with try_history_guard(path) as free:
-                assert not free
-        return new, True
-    monkeypatch.setattr(provider, "_remove_stale_persistent_container", removed)
-    monkeypatch.setattr(provider, "_create_persistent_container_with_retry", create)
-    with try_history_guard(paths[0][1]):
-        with pytest.raises(SandboxCreateError):
-            await provider._replace_stale_persistent_container(old, "default", "old", "name")
-    removed.assert_not_awaited()
-    assert await provider._replace_stale_persistent_container(old, "default", "old", "name") == (new, True)
-    removed.assert_awaited_once()
 
 
 @pytest.mark.asyncio

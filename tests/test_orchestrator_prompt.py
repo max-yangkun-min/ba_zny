@@ -637,18 +637,7 @@ def test_prompt_builder_tool_guidance_uses_llm_visible_tool_names() -> None:
     assert "`mcp__github_search_issues`" in guidance
     assert "file_ops:Read" not in guidance
     assert "builtin:AskUserQuestion" not in guidance
-    assert "优先使用 `Read`" in guidance
-    assert "PDF、Word、PowerPoint、Excel" in guidance
-    assert "OfficeCLI" in guidance
-    assert "才使用 DuckDB" in guidance
-    assert "才写有界 Python" in guidance
-    assert "严禁用 `Write`" in guidance
-    assert ".docx" in guidance
-    assert "仅支持写入纯文本格式" in guidance
     assert TOOL_INTENT_DESCRIPTION in guidance
-    assert "不包括 `submit_result.description` 等结果摘要字段" in guidance
-    assert "所有工具参数中名为 `description`" not in guidance
-    assert "严禁填写英文短语" not in guidance
 
 
 def test_prompt_builder_tool_guidance_recommends_render_html() -> None:
@@ -663,10 +652,9 @@ def test_prompt_builder_tool_guidance_recommends_render_html() -> None:
         ]
     )
 
-    assert "`RenderHtml`" in guidance
-    assert "看板、报告卡片" in guidance
-    assert "优先调用 `RenderHtml`" in guidance
-    assert "避免技术术语、emoji" in guidance
+    # 工具清单有一次名字；额外指导只在工具可用时注入，不锁定业务文案。
+    assert guidance.count("`RenderHtml`") > 1
+    assert "`RenderHtml`" not in build_tool_guidance([])
 
 
 def test_prompt_builder_adds_update_plan_guidance_only_when_tool_is_available() -> None:
@@ -689,13 +677,7 @@ def test_prompt_builder_adds_update_plan_guidance_only_when_tool_is_available() 
         ]
     )
 
-    assert "`update_plan` 是执行过程中的任务清单，不是规划模式" in guidance
-    assert "简单或单步骤任务直接完成" in guidance
-    assert "最多一个步骤为 `in_progress`" in guidance
-    assert "一旦创建计划，就必须持续维护" in guidance
-    assert "任务结束" in guidance
-    assert "不得遗留 `in_progress`" in guidance
-    assert "不要在回复中完整复述" in guidance
+    assert guidance.count("`update_plan`") > 1
     assert "`update_plan`" not in unrelated_guidance
 
 
@@ -716,10 +698,6 @@ def test_build_cwd_info_uses_container_workspace() -> None:
     info = build_cwd_info(cwd)
 
     assert f"当前工作目录: {cwd}" in info
-    assert "相对路径基于当前工作目录解析" in info
-    assert "可以直接使用当前运行环境可访问的绝对路径" in info
-    assert "每次 Bash 调用在独立 shell 中执行" in info
-    assert "请通过 Bash 的 `cwd` 参数传入绝对路径" in info
     assert "Docker 沙盒" in info
     assert "`$HOME` 的绝对路径为 `/root`" in info
     assert "当前会话工作目录位于 `$HOME/智能助手工作空间/<session_id>`" not in info

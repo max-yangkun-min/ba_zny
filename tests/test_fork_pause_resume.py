@@ -17,7 +17,7 @@ import pytest
 from blade_agent.host.runner_port import RunnerRequest, RunTicket
 from blade_agent.host.sessions import SessionManager
 from tests._helpers.history import bind_offline_history
-from tests._helpers.replay import _RecordingEventHandler, make_context_engine
+from tests._helpers.replay import make_context_engine
 
 
 def _engine(tmp_path):
@@ -122,21 +122,3 @@ async def test_history_pending_fork_pause_respects_branch_tip(monkeypatch):
             ("state", {"session_id": "s1", "branch_tip": "before-child", "include_pending": True}),
         ]
         assert wire.delivered.call_args.kwargs["input"].branch_tip == "before-child"
-
-
-def test_record_fork_entry_normalizes_tool_ui_side_channel(tmp_path):
-    engine = _engine(tmp_path)
-    handler = _RecordingEventHandler()
-    engine._record_fork_entry("s1", "agent:child", {
-        "role": "tool", "tool_call_id": "call-1", "content": json.dumps({
-            "message": "ok", "_meta": {"ui": {"resourceHTML": "x", "target": "inline", "height": 360}},
-        }),
-    }, handler)
-    entries = engine.session_manager.history_store("s1").all_entries()
-    message = next(entry for entry in entries if entry.get("kind") == "message" and entry.get("message", {}).get("role") == "tool")
-    ui = next(entry for entry in entries if entry.get("kind") == "tool_ui")
-    assert message["loop_name"] == "agent:child"
-    assert json.loads(message["message"]["content"]) == {"message": "ok"}
-    assert ui["loop_name"] == "agent:child" and ui["parent_id"] == message["id"]
-    assert ui["data"]["ui"] == {"resourceHTML": "x", "target": "inline", "height": 360}
-    assert any(event.type == "loop:tool_ui" for event in handler.events)

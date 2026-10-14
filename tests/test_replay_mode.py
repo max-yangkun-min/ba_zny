@@ -31,7 +31,6 @@ from tests._helpers.fake_sandbox import fake_runtime_provider
 from tests._helpers.replay import (
     _QueuedLLM,
     _bind_native_workspace,
-    _llm_context_names,
     bind_offline_history,
     run_go_context_turn,
     go_replay_baseline_binary as go_replay_baseline_binary,
@@ -353,21 +352,12 @@ async def test_replay_skips_context_and_first_autonomous_request_publishes_basel
         engine, go_replay_baseline_binary, source_id, "历史提问", "历史回答", monkeypatch,
     )
     assert source_result["records"][-1]["status"] == "completed"
-    assert [
-        entry.get("data", {}).get("contribution_name")
+    baseline_names = [
+        entry["data"]["contribution_name"]
         for entry in engine.session_manager.history_store(source_id).entries()
         if entry.get("kind") == "context"
-    ] == [
-        "platform-network-reach",
-        "date-info",
-        "runtime-web-capabilities",
-        "runtime-working-directory",
-        "agent-instructions-workspace-files",
-        "skill-catalog",
-        "workspace-directory-tree",
-        "memory",
-        "skill-recommendations",
     ]
+    assert {"runtime-working-directory", "agent-instructions-workspace-files", "memory", "skill-recommendations"} <= set(baseline_names)
 
     replay_id = engine.create_replay_session(source_id, user_id="alice")
     next_state = await engine._run_replay_owned(replay_id, "历史提问")
@@ -390,17 +380,12 @@ async def test_replay_skips_context_and_first_autonomous_request_publishes_basel
     assert llm.complete_calls == [], "The retired Python loop must never execute"
     assert visible_entries[-1]["message"]["content"] == "自主回答"
     # replay 本身不装配也不投影；转自主后的第一次真实 chat 才重新发布整套基线。
-    assert _llm_context_names(autonomous["messages"], visible_entries) == [
-        "platform-network-reach",
-        "date-info",
-        "runtime-web-capabilities",
-        "runtime-working-directory",
-        "agent-instructions-workspace-files",
-        "skill-catalog",
-        "workspace-directory-tree",
-        "memory",
-        "skill-recommendations",
-    ]
+    history_contexts = [entry for entry in visible_entries if entry["kind"] == "context"]
+    assert [entry["data"]["contribution_name"] for entry in history_contexts] == baseline_names
+    # Provider 会合并连续的 user 消息，不依赖每条 Context 恰好占一条模型消息。
+    model_text = "\n".join(str(message.get("content") or "") for message in autonomous["messages"])
+    positions = [model_text.index(entry["message"]["content"]) for entry in history_contexts]
+    assert positions == sorted(positions)
     assert "AUTONOMOUS REPLAY INSTRUCTIONS" in next(
         str(message.get("content"))
         for message in autonomous["messages"]
@@ -414,12 +399,13 @@ async def test_replay_skips_context_and_first_autonomous_request_publishes_basel
         if event["type"] == "turn:snapshot"
         and event["payload"]["turn"]["kind"] == "context"
     ]
-    assert [turn["context_kind"] for turn in live_contexts] == [
-        "platform-services", "date-info", "runtime-context", "runtime-context",
-        "agent-instructions", "skill-catalog", "workspace-context", "memory",
-        "skill-recommendations",
+    assert [(turn["id"], turn["context_name"], turn["context_content"]) for turn in live_contexts] == [
+        (entry["id"], entry["data"]["contribution_name"], entry["message"]["content"])
+        for entry in history_contexts
     ]
-    assert [turn["context_action"] for turn in live_contexts] == ["published"] * 9
+    assert len(live_contexts) == len(history_contexts) == len(baseline_names)
+    assert [turn["context_action"] for turn in live_contexts] == ["published"] * len(baseline_names)
+
 
 
 @pytest.mark.asyncio

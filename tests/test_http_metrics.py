@@ -283,15 +283,6 @@ def test_status_label_is_bounded_for_proxied_applications():
     # route 族计数器与逐接口直方图共用这个有界标签规则。
 
 
-def test_proxy_method_count_matches_the_proxy_routes():
-    """预算里的代理方法数必须跟着真实路由走，不能各写一份。
-
-    多一个方法就多一批 bucket 组；这个数只出现在预算推导里，漂了不会有任何现象。
-    """
-    from blade_agent.server.http_metrics import _PROXY_METHOD_COUNT
-    from blade_agent.server.routes.session_port_proxy import _PROXY_METHODS
-
-    assert _PROXY_METHOD_COUNT == len(_PROXY_METHODS)
 
 
 def test_frontend_config_is_a_real_endpoint_not_a_catch_all():

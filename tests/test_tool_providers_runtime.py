@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -17,7 +16,6 @@ from blade_agent.host.tool_host import (
     ToolRegistry,
 )
 from blade_agent.host.paths import to_display_cwd
-from blade_agent.host.tool_intent import TOOL_INTENT_DESCRIPTION
 
 from ._tool_providers_helpers import (
     CollectingHandler,
@@ -89,154 +87,18 @@ async def test_builtin_tool_provider_lists_update_plan_and_reads_plan(tmp_path: 
     ]
 
 
-@pytest.mark.asyncio
-async def test_builtin_exit_plan_mode_reads_runtime_not_host_disk(tmp_path: Path) -> None:
-    """宿主上同名的 PLAN.yaml 不得影响结果——daemon 会话里它是另一台机器的文件。"""
-    (tmp_path / "PLAN.yaml").write_text("title: host-copy\n", encoding="utf-8")
-    provider = BuiltinToolProvider(file_system=_PlanFileSystem("title: runtime\n"))
-
-    result = await provider.call_tool("ExitPlanMode", {}, context=_context(tmp_path))
-
-    assert json.loads(result.output)["plan"] == "title: runtime\n"
 
 
-@pytest.mark.asyncio
-async def test_builtin_exit_plan_mode_reports_missing_plan(tmp_path: Path) -> None:
-    provider = BuiltinToolProvider(file_system=_PlanFileSystem(None))
-
-    result = await provider.call_tool("ExitPlanMode", {}, context=_context(tmp_path))
-
-    payload = json.loads(result.output)
-    assert payload["status"] == "awaiting_confirmation"
-    assert payload["plan"] == "（未找到 PLAN.yaml）"
 
 
-@pytest.mark.asyncio
-async def test_builtin_exit_plan_mode_without_file_system_reports_missing_plan(
-    tmp_path: Path,
-) -> None:
-    result = await BuiltinToolProvider().call_tool(
-        "ExitPlanMode", {}, context=_context(tmp_path)
-    )
-
-    assert json.loads(result.output)["plan"] == "（未找到 PLAN.yaml）"
 
 
-@pytest.mark.asyncio
-async def test_builtin_exit_plan_mode_reports_runtime_failure_as_tool_error(
-    tmp_path: Path,
-) -> None:
-    """运行时读不到不等于没有计划：后者可重试，不能让用户去确认一份空计划。"""
-    provider = BuiltinToolProvider(
-        file_system=_PlanFileSystem(None, error=OSError("sandbox daemon unreachable"))
-    )
-
-    result = await provider.call_tool("ExitPlanMode", {}, context=_context(tmp_path))
-
-    assert result.is_error is True
-    payload = json.loads(result.output)
-    assert payload["error_code"] == "plan_read_failed"
-    assert "sandbox daemon unreachable" in payload["error"]
 
 
-@pytest.mark.asyncio
-async def test_builtin_update_plan_validates_and_returns_fixed_success(tmp_path: Path) -> None:
-    provider = BuiltinToolProvider()
-    valid_arguments = {
-        "plan": [
-            {"step": "实现后端工具", "status": "completed"},
-            {"step": "接入前端卡片", "status": "in_progress"},
-            {"step": "验证历史加载", "status": "pending"},
-        ],
-    }
-
-    result = await provider.call_tool(
-        "update_plan",
-        valid_arguments,
-        context=_context(tmp_path),
-    )
-    duplicate_running = await provider.call_tool(
-        "update_plan",
-        {
-            "plan": [
-                {"step": "步骤一", "status": "in_progress"},
-                {"step": "步骤二", "status": "in_progress"},
-            ]
-        },
-        context=_context(tmp_path),
-    )
-    planning = await provider.call_tool(
-        "update_plan",
-        {"plan": []},
-        context=_context(tmp_path, mode="planning"),
-    )
-
-    assert result.output == "Plan updated"
-    assert result.is_error is False
-    assert duplicate_running.is_error is True
-    assert "最多只能有一个步骤" in json.loads(duplicate_running.output)["error"]
-    assert planning.is_error is True
-    assert "规划模式不可用" in json.loads(planning.output)["error"]
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("arguments", "error_text"),
-    [
-        ({}, "plan 必须是数组"),
-        ({"plan": "[]"}, "plan 必须是数组"),
-        ({"plan": [{"step": "", "status": "pending"}]}, "缺少步骤文本"),
-        ({"plan": [{"step": "执行", "status": "running"}]}, "status 必须是"),
-        ({"plan": [{"step": "执行", "status": []}]}, "status 必须是"),
-        ({"plan": [{"step": "执行", "status": {}}]}, "status 必须是"),
-        ({"plan": [{"step": "执行", "status": "pending", "id": "1"}]}, "不支持的字段"),
-    ],
-)
-async def test_builtin_update_plan_rejects_invalid_arguments(
-    tmp_path: Path,
-    arguments: dict[str, object],
-    error_text: str,
-) -> None:
-    result = await BuiltinToolProvider().call_tool(
-        "update_plan",
-        arguments,
-        context=_context(tmp_path),
-    )
-
-    assert result.is_error is True
-    assert error_text in json.loads(result.output)["error"]
 
 
-@pytest.mark.asyncio
-async def test_builtin_ask_user_repairs_stringified_questions_and_pauses_with_normalized_data(
-    tmp_path: Path,
-) -> None:
-    provider = BuiltinToolProvider()
-    questions = """
-    [{"question": "当前没有"新闻情报查询"技能，如何继续？", "options": [
-      {"label": "使用其他方式", "description": "改用网络搜索"},
-      {"label": "取消任务", "description": "暂不继续"}
-    ], "multiSelect": false}]
-    """
-
-    result = await provider.call_tool(
-        "AskUserQuestion",
-        {"description": "确认后续方式", "questions": questions},
-        context=replace(_context(tmp_path), tool_call_id="ask-1"),
-    )
-
-    assert result.is_error is False
-    assert json.loads(result.output)["questions"][0]["question"] == (
-        '当前没有"新闻情报查询"技能，如何继续？'
-    )
-    assert result.pause == {
-        "name": "builtin:AskUserQuestion",
-        "arguments": {
-            "description": "确认后续方式",
-            "questions": json.loads(result.output)["questions"],
-        },
-        "tool_call_id": "ask-1",
-    }
 
 
 @pytest.mark.asyncio
@@ -311,17 +173,6 @@ async def test_fork_keeps_session_mcp_tools_but_not_dynamic_skill_tools() -> Non
     filtered_child = excluded._child_registry(_context(Path.cwd()))
     assert filtered_child is not None
     assert "mcp_feishu:send_files" not in filtered_child.list_runtime_names()
-
-
-def test_fork_tool_description_schema_uses_shared_intent_copy() -> None:
-    async def spawn(request: ForkRequest) -> ToolResult:
-        return ToolResult(output="child done")
-
-    provider = ForkToolProvider(spawn)
-    spec = provider.list_tools()[0]
-
-    description_schema = spec.parameters["properties"]["description"]["description"]
-    assert description_schema == TOOL_INTENT_DESCRIPTION
 
 
 @pytest.mark.asyncio

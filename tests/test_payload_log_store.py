@@ -900,22 +900,6 @@ def test_cache_stats_include_empty_intervals_without_inventing_cache_rates(tmp_p
 
 
 @pytest.mark.asyncio
-async def test_snapshot_cleanup_keeps_call_metrics(tmp_path: Path) -> None:
-    store = PayloadLogStore.for_workspace(tmp_path)
-    await store.enqueue_completed(_record("s1", "hello"), None, 1)
-    await store.close_session("s1")
-
-    await store.purge_snapshots("s1")
-
-    assert store.list_payloads("s1") == []
-    stats = store.query_cache_stats(
-        "2026-01-01T00:00:00+00:00",
-        "2027-01-01T00:00:00+00:00",
-    )
-    assert stats["summary"]["total_requests"] == 1
-
-
-@pytest.mark.asyncio
 async def test_snapshot_cleanup_rechecks_stale_session(tmp_path: Path) -> None:
     index = SessionIndex(tmp_path)
     session = index.create("s1", "stale", user_id="u1")

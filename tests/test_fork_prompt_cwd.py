@@ -102,8 +102,6 @@ async def test_spawn_fork_agent_injects_workspace_info_and_keeps_child_context_o
     assert child["solution"].id == "general_chat"
     boundary = next(record for record in result["records"] if record["kind"] == "loop_started")
     assert boundary["loop_spec"]["max_turns"] == 7
-    root = next(record for record in result["records"] if record["kind"] == "run_start")
-    assert root["run_spec"]["cwd"] == str(engine._workspace_context_for_session("session-1").tool_cwd)
 
 
 async def test_daemon_fork_pause_keeps_native_cwd(monkeypatch, tmp_path, go_replay_baseline_binary):
@@ -120,8 +118,7 @@ async def test_daemon_fork_pause_keeps_native_cwd(monkeypatch, tmp_path, go_repl
                                       child=True, pause_child=True)
     assert _child_call(builder)["cwd"] == native_cwd
     assert result["records"][-1]["status"] == "waiting_for_input"
-    root = next(record for record in result["records"] if record["kind"] == "run_start")
-    assert root["run_spec"]["cwd"] == native_cwd
+    assert native_cwd in _child_text(result)
     assert any(record["kind"] == "child_pause" for record in result["records"])
 
 

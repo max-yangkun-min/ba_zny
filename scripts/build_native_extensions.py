@@ -21,17 +21,14 @@ from pathlib import Path
 from typing import Iterable
 
 SOURCE_ROOTS = (Path("core/src"), Path("host/src"), Path("server/src"))
+# Only native build inputs require a full staged rebuild; gate wiring does not.
 BUILD_CONFIG_PATHS = frozenset(
     {
-        ".github/workflows/ci.yml",
-        ".githooks/pre-commit",
         "cicd/Dockerfile",
         "cicd/Dockerfile.release",
         "cicd/Dockerfile.release.dockerignore",
-        "local_check.sh",
         "scripts/build_native_extensions.py",
         "scripts/check_native_extensions.sh",
-        "tests/test_native_extensions_config.py",
     }
 )
 

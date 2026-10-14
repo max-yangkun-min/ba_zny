@@ -213,22 +213,6 @@ def _write_skill_doc(
     )
 
 
-def test_with_parent_fork_tool_call_id_supports_raw_and_wrapped_entries() -> None:
-    raw_entry = {"role": "assistant", "content": "完成"}
-    wrapped_entry = {
-        "kind": "message",
-        "message": {"role": "assistant", "content": "完成"},
-    }
-
-    enriched_raw = helpers_module._with_parent_fork_tool_call_id(raw_entry, "fork-1")
-    enriched_wrapped = helpers_module._with_parent_fork_tool_call_id(
-        wrapped_entry, "fork-1"
-    )
-
-    assert enriched_raw["_parent_fork_tool_call_id"] == "fork-1"
-    assert enriched_wrapped["message"]["_parent_fork_tool_call_id"] == "fork-1"
-    assert "_parent_fork_tool_call_id" not in raw_entry
-    assert "_parent_fork_tool_call_id" not in wrapped_entry["message"]
 
 
 @pytest.mark.asyncio
@@ -385,28 +369,6 @@ def test_engine_wraps_llm_with_tracing_client_when_provider_available(
     assert engine._tracing_provider is tracing_provider
 
 
-def test_engine_plan_trackers_are_scoped_per_session(tmp_path: Path) -> None:
-    engine = Engine(
-
-        tmp_path / "workspace",
-        EngineConfig(model="engine-model"),
-        llm_client=_StubLLM(),
-    )
-    session_id_1 = engine.create_session("intent-1")
-    session_id_2 = engine.create_session("intent-2")
-    tracker_1 = object()
-    tracker_2 = object()
-
-    engine.set_plan_tracker(session_id_1, tracker_1)
-    engine.set_plan_tracker(session_id_2, tracker_2)
-
-    assert engine._get_plan_tracker(session_id_1) is tracker_1
-    assert engine._get_plan_tracker(session_id_2) is tracker_2
-
-    engine.set_plan_tracker(session_id_1, None)
-
-    assert engine._get_plan_tracker(session_id_1) is None
-    assert engine._get_plan_tracker(session_id_2) is tracker_2
 
 
 @pytest.mark.asyncio

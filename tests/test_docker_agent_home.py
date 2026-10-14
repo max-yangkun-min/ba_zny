@@ -4,12 +4,10 @@ import os
 import subprocess
 from pathlib import Path
 
-import pytest
 
 from blade_agent.host.sandbox._docker_agent_home import (
     GIT_IDENTITY_SETUP_COMMAND,
     build_anonymous_git_email,
-    install_agent_home,
     normalize_git_user_name,
 )
 
@@ -26,39 +24,6 @@ class _FakeContainer:
     def exec_run(self, command):  # noqa: ANN001
         self.exec_calls.append(command)
         return _FakeExecResult()
-
-
-@pytest.mark.asyncio
-async def test_install_agent_home_writes_sandbox_desc_and_fills_git_identity() -> None:
-    container = _FakeContainer()
-
-    await install_agent_home(
-        container,
-        user_id="internal-user-42",
-        user_name=" 张三\n'$(touch /tmp/not-run)' ",
-    )
-
-    assert len(container.exec_calls) == 1
-    exec_args = container.exec_calls[0]
-    command = exec_args[2]
-    # 沙盒说明写自己的路径，不再覆盖用户的全局 AGENTS.md。
-    assert "cp /opt/blade/sandbox-meta/AGENTS.md /root/.blade/SANDBOX_DESC.md" in command
-    assert "cp /opt/blade/sandbox-meta/AGENTS.md /root/.agents/AGENTS.md" not in command
-    # 唯一的判据：能逐字节证明是当前清单的拷贝才移开，其余一律原样留着生效。
-    # 认不出来的老版本平台拷贝和用户自己改过的文件无法区分，误判会让用户的规则
-    # 悄悄失效，代价比留一份过时清单大得多。
-    assert (
-        "cmp -s /opt/blade/sandbox-meta/AGENTS.md /root/.agents/AGENTS.md"
-        " && mv -f /root/.agents/AGENTS.md /root/.agents/AGENTS.md.platform-backup"
-        in command
-    )
-    # 移开也不删：证明成立时同样保留可恢复的备份。
-    assert "rm -f /root/.agents/AGENTS.md" not in command
-    assert "git config --global --includes --get user.name" in command
-    assert "git config --global --includes --get user.email" in command
-    assert exec_args[4] == "张三 '$(touch /tmp/not-run)'"
-    assert exec_args[5] == build_anonymous_git_email("internal-user-42")
-    assert "internal-user-42@" not in exec_args[5]
 
 
 def test_git_identity_is_stable_private_and_user_specific() -> None:

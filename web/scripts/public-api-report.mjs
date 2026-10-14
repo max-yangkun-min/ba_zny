@@ -81,8 +81,17 @@ for (const symbol of [...exports].sort((a, b) => a.name.localeCompare(b.name))) 
       .sort((a, b) => a.name.localeCompare(b.name))
     lines.push("```ts")
     for (const member of members) {
+      const memberDecl = member.declarations[0]
       const memberType = checker.getTypeOfSymbolAtLocation(member, decl)
-      const sig = checker.typeToString(memberType, decl, ts.TypeFormatFlags.NoTruncation)
+      // Global fetch overloads vary with unrelated test dependencies. Preserve
+      // this standard type query; SDK-owned queries still expand their signatures.
+      const declaredFetch =
+        (ts.isPropertySignature(memberDecl) || ts.isPropertyDeclaration(memberDecl)) &&
+        memberDecl.type && ts.isTypeQueryNode(memberDecl.type) &&
+        memberDecl.type.exprName.getText() === "fetch"
+      const sig = declaredFetch
+        ? `${memberDecl.type.getText()}${memberDecl.questionToken ? " | undefined" : ""}`
+        : checker.typeToString(memberType, decl, ts.TypeFormatFlags.NoTruncation)
       lines.push(`${member.name}: ${sig}`)
     }
     lines.push("```")

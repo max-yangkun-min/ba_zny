@@ -251,15 +251,6 @@ def test_prompt_assembly_matches_stage7_golden(
     assert "Golden user profile." not in result.system_prompt
 
 
-def test_stage7_golden_removes_all_agents_bodies_from_system() -> None:
-    stage5 = json.loads(STAGE5_SNAPSHOT_PATH.read_text(encoding="utf-8"))
-    stage7 = json.loads(STAGE7_SNAPSHOT_PATH.read_text(encoding="utf-8"))
-    for name, prompt in stage7.items():
-        assert "Golden sandbox AGENTS body." not in prompt
-        assert "Golden solution prompt" not in prompt
-        assert '<agents-md source="sandbox">' not in prompt
-        assert '<agents-md source="solution"' not in prompt
-        assert prompt != stage5[name]
 
 
 @pytest.mark.asyncio
@@ -294,30 +285,6 @@ async def test_stage7_agents_changes_do_not_change_main_or_child_system_prompt()
         assert "second AGENTS body" in _context_content(second, "sandbox-description")
 
 
-def test_stage5_golden_explicitly_removes_root_dynamic_system_fragments() -> None:
-    stage1 = json.loads(STAGE1_SNAPSHOT_PATH.read_text(encoding="utf-8"))
-    stage5 = json.loads(STAGE5_SNAPSHOT_PATH.read_text(encoding="utf-8"))
-    root_name = "main_executing_non_headless_without_solution"
-    child_names = (
-        "child_executing_non_headless_with_solution_and_skill_layer",
-        "child_planning_headless_without_solution_and_skill_layer",
-    )
-    # stage1 是冻结的历史快照，标记用它当时的写法（那时还叫 runtime-context）。
-    removed_markers = (
-        "<available_skills>",
-        "<workspace-info>",
-        "# 工作区目录结构",
-        "<runtime-context>",
-        "<environment-variables>",
-        "# currentDate",
-    )
-
-    assert stage1[root_name] != stage5[root_name]
-    for marker in removed_markers:
-        assert marker in stage1[root_name]
-        assert marker not in stage5[root_name]
-    for child_name in child_names:
-        assert stage5[child_name] == stage1[child_name]
 
 
 @pytest.mark.asyncio

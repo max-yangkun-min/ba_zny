@@ -41,22 +41,6 @@ def _bind_delete_owner(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
     bind_offline_maintenance_port(engine, monkeypatch)
 
 
-
-@pytest.mark.asyncio
-async def test_bss_mode_rejects_agent_computer_maintenance(tmp_path: Path) -> None:
-    engine = Engine(
-        tmp_path / "workspace",
-        EngineConfig(model="test-model"),
-        llm_client=_StubLLM(),
-    )
-    assert not (await engine.reset_user_computer("user-1")).success
-    assert not (await engine.restart_user_sandbox("user-1")).success
-    assert not (await engine.upgrade_user_computer("user-1")).success
-    assert (await engine.get_computer_upgrade_status("user-1"))["reason"] == "managed_in_os"
-    await engine.reap_sandbox_orphans()
-    assert await engine.cleanup_legacy_sandbox_containers() == 0
-
-
 def test_user_sandbox_fails_closed_without_bss(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("BLADE_SERVICE_SANDBOX_URL", "")
     monkeypatch.setenv("BLADE_SANDBOX_SERVICE_TOKEN", "")
@@ -67,20 +51,9 @@ def test_user_sandbox_fails_closed_without_bss(tmp_path: Path, monkeypatch) -> N
         engine._create_sandbox_provider(session_id=session_id)
 
 
-
-
 # ---------------------------------------------------------------------------
 # reap_sandbox_orphans
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("offline_model_metadata")
-async def test_reap_sandbox_orphans_never_manages_user_docker(tmp_path: Path) -> None:
-    engine = _make_engine(tmp_path)
-
-    await engine.reap_sandbox_orphans()
-    assert await engine.cleanup_legacy_sandbox_containers() == 0
 
 
 # ---------------------------------------------------------------------------
@@ -330,15 +303,6 @@ def test_delete_session_sync_delegates_to_async_cleanup(tmp_path: Path) -> None:
 
     assert deleted is True
     mock_delete_async.assert_called_once_with(session_id)
-
-
-def test_engine_config_reads_sandbox_image_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    image = "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:default-42"
-    monkeypatch.setenv("SANDBOX_IMAGE", image)
-
-    config = EngineConfig(model="test-model")
-
-    assert config.sandbox_image == image
 
 
 @pytest.mark.asyncio

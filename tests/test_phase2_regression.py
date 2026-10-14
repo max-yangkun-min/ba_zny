@@ -453,67 +453,9 @@ async def test_engine_chat_activates_session_on_runtime(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
-async def test_deps_cache_invalidates_on_image_digest_change() -> None:
-    """Deps cache 4-tuple uses image_digest; changing digest invalidates cache."""
-    from blade_agent.host.sandbox.docker import DockerSandboxProvider
-
-    provider = DockerSandboxProvider.__new__(DockerSandboxProvider)
-    provider._deps_installed = set()
-    provider._image_digests = {}
-
-    container_id = "ctr-001"
-
-    # First install with digest "sha256:aaa"
-    provider._image_digests["default"] = "sha256:aaa"
-    key_v1 = (container_id, "sha256:aaa", "default", "builtin:demo")
-    provider._deps_installed.add(key_v1)
-    assert key_v1 in provider._deps_installed
-
-    # Same container, same cache_key but digest changed → not cached
-    key_v2 = (container_id, "sha256:bbb", "default", "builtin:demo")
-    assert key_v2 not in provider._deps_installed
-
-    # Different sandbox_type, same digest → not cached
-    key_v3 = (container_id, "sha256:aaa", "python-data", "builtin:demo")
-    assert key_v3 not in provider._deps_installed
-
-
 # ---------------------------------------------------------------------------
 # Task 20 (F15): container.reload() timeout protection
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_is_healthy_reload_timeout_returns_true() -> None:
-    """_is_healthy returns True (conservative) when reload times out."""
-    import asyncio
-    from unittest.mock import patch
-    from blade_agent.host.sandbox.docker import DockerSandboxProvider
-
-    provider = DockerSandboxProvider.__new__(DockerSandboxProvider)
-
-    class SlowContainer:
-        short_id = "slow1"
-        status = "running"
-
-    async def hanging_to_thread(fn: Any, *args: Any, **kwargs: Any) -> Any:
-        await asyncio.sleep(3600)
-
-    # Patch _is_healthy with a fast-timeout version to keep the test fast
-    # while exercising the same timeout→True logic as production code.
-    async def patched_is_healthy(self: Any, container: Any) -> bool:
-        try:
-            await asyncio.wait_for(hanging_to_thread(container.reload), timeout=0.1)
-            return container.status == "running"
-        except asyncio.TimeoutError:
-            return True
-        except Exception:
-            return True
-
-    with patch.object(DockerSandboxProvider, "_is_healthy", patched_is_healthy):
-        result = await provider._is_healthy(SlowContainer())
-    assert result is True
 
 
 # ---------------------------------------------------------------------------

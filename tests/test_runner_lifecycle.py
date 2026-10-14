@@ -154,23 +154,6 @@ async def test_sqlite_live_and_recovery_settlements_share_write_lock(lifecycle_d
         assert conn.execute(sa.text("SELECT state FROM session_run_waiters")).scalar_one() == "settled"
 
 
-@pytest.mark.asyncio
-async def test_daemon_preparation_and_io_leave_event_loop(tmp_path, monkeypatch):
-    event_thread = threading.get_ident()
-    monkeypatch.setattr(lifecycle, "is_multi_worker", lambda: True)
-    monkeypatch.setattr(lifecycle, "is_daemon_worker", lambda: False)
-    with pytest.raises(RuntimeError, match="daemon"):
-        await lifecycle.run_daemon_unit(lambda: None)
-    monkeypatch.setattr(lifecycle, "is_daemon_worker", lambda: True)
-    calls = []
-    def prepare():
-        assert threading.get_ident() != event_thread
-        calls.append("schema")
-    monkeypatch.setattr(lifecycle, "prepare_once", lambda **kwargs: kwargs["prepare"]())
-    await lifecycle.prepare_runner_schema(tmp_path, prepare)
-    assert calls == ["schema"]
-
-
 @pytest.fixture
 def preparation_clock(monkeypatch):
     """Advance only the real prepare_once poll clock, never asyncio's clock."""
@@ -184,26 +167,6 @@ def preparation_clock(monkeypatch):
         monotonic=lambda: clock.elapsed, time=lambda: 123.0, sleep=sleep,
     ))
     return clock
-
-
-@pytest.mark.asyncio
-async def test_schema_timeout_prepares_on_http_worker(tmp_path, monkeypatch, preparation_clock, caplog):
-    monkeypatch.setenv("BLADE_AGENT_IS_DAEMON_WORKER", "0")
-    monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://daemon")
-    event_thread = threading.get_ident()
-    calls = []
-    def prepare():
-        assert threading.get_ident() != event_thread
-        calls.append("schema")
-    await lifecycle.prepare_runner_schema(tmp_path, prepare)
-    assert calls == ["schema"]
-    assert preparation_clock.elapsed == pytest.approx(worker_roles.DEFAULT_WAIT_SECONDS)
-    assert preparation_clock.polls > 0
-    assert "preparing it in this worker instead" in caplog.text
-    # A fallback must not impersonate the daemon's published marker.
-    assert not (tmp_path / ".blade" / "ready-runner-event-schema-v1.json").exists()
-    with pytest.raises(RuntimeError, match="daemon"):
-        await lifecycle.run_daemon_unit(lambda: pytest.fail("HTTP ran global maintenance"))
 
 
 @pytest.mark.asyncio

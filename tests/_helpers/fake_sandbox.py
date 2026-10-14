@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import shlex
@@ -10,6 +11,7 @@ from pathlib import Path
 
 from blade_agent.core.protocols.execution import ExecuteResult
 from blade_agent.host.sandbox import LocalSandboxProvider
+from blade_agent.host.execution.bg_state import Probe
 
 
 class FakeSandboxRuntimeProvider(LocalSandboxProvider):
@@ -30,16 +32,24 @@ class FakeSandboxRuntimeProvider(LocalSandboxProvider):
         sandbox_type: str = "default",
     ) -> ExecuteResult:
         parts = shlex.split(command)
-        if len(parts) >= 3 and parts[0].startswith("python") and parts[-1].endswith(".json"):
+        if (
+            len(parts) >= 3
+            and parts[0].startswith("python")
+            and parts[-1].endswith(".json")
+        ):
             request_path = Path(parts[-1])
             if request_path.is_file():
                 payload = json.loads(request_path.read_text(encoding="utf-8"))
                 tool_path = payload.get("tool_path")
-                if isinstance(tool_path, str) and tool_path.startswith("/opt/blade/skills/"):
+                if isinstance(tool_path, str) and tool_path.startswith(
+                    "/opt/blade/skills/"
+                ):
                     payload["tool_path"] = str(
                         self.root / tool_path.removeprefix("/opt/blade/skills/")
                     )
-                    request_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+                    request_path.write_text(
+                        json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+                    )
                 proc = subprocess.run(
                     [sys.executable, parts[1], str(request_path)],
                     capture_output=True,
@@ -62,7 +72,49 @@ class FakeSandboxRuntimeProvider(LocalSandboxProvider):
     async def install_requirements(self, **kwargs: object) -> None:
         del kwargs
 
-    # Background execution is inherited from LocalSandboxProvider unchanged.
+    async def probe_background_identities(
+        self, specs: Mapping[int, str], *, sandbox_type: str = "default"
+    ) -> dict[int, Probe]:
+        # CI checkout paths can exceed ps's default output width. This test
+        # adapter must inspect the real nonce, rather than mistake truncation
+        # for a different process. Signalling and completion stay real.
+        del sandbox_type
+        if not specs:
+            return {}
+
+        def probe() -> dict[int, Probe]:
+            try:
+                result = subprocess.run(
+                    [
+                        "ps",
+                        "-ww",
+                        "-o",
+                        "pid=,command=",
+                        "-p",
+                        ",".join(map(str, specs)),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError):
+                return dict.fromkeys(specs, Probe.UNKNOWN)
+            commands: dict[int, str] = {}
+            for line in result.stdout.splitlines():
+                pid, _, command = line.strip().partition(" ")
+                if pid.isdigit():
+                    commands[int(pid)] = command.strip()
+            return {
+                pid: Probe.MATCH
+                if pattern and pattern in commands.get(pid, "")
+                else Probe.MISMATCH
+                for pid, pattern in specs.items()
+            }
+
+        return await asyncio.to_thread(probe)
+
+    # Background execution and signalling are inherited from LocalSandboxProvider.
     #
     # This fake deliberately does NOT shortcut the lifecycle: signalling a task
     # does not mark it terminal, and status always comes from the control

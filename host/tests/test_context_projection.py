@@ -790,9 +790,8 @@ async def test_chat_orchestrator_opens_contexts_before_user_on_real_jsonl_chain(
     engine = make_context_engine(tmp_path, manager, prompt_builder=prompt_builder)
     result = await run_go_context_turn(engine, go_replay_baseline_binary, "session-atomic", "hello", "done", monkeypatch)
     chain = manager.history_store("session-atomic").entries()
-    # RunSpec, execution-bound system sections, and Context-atoms each render
-    # once across the new service boundary; no model-step re-render occurs.
-    assert system_render_count == 3
+    # 执行配置与系统查询各装配一次；Context 查询不再重复装配系统段落。
+    assert system_render_count == 2
     assert [entry["kind"] for entry in chain] == ["context", "message", "message"]
     assert chain[1]["parent_id"] == chain[0]["id"]
     assert chain[2]["parent_id"] == chain[1]["id"]

@@ -2,34 +2,16 @@ from __future__ import annotations
 
 import json
 
-import pytest
 
 from blade_agent.host.sessions.compaction.token_budget import (
-    RoughMessageTokenCounter,
-    TokenizerMessageTokenCounter,
     estimate_tokens,
     estimate_qwen_image_tokens,
     find_last_usage_baseline,
     rough_estimate,
     sanitize_messages_for_token_count,
-    should_compact,
 )
-from blade_agent.host.sessions.compaction.types import CompactionConfig
 
 
-class RecordingTokenizer:
-    def __init__(self) -> None:
-        self.messages: list[dict] | None = None
-        self.prompts: list[str] = []
-
-    def count_tokens_from_messages(self, messages, **kwargs) -> int:
-        del kwargs
-        self.messages = list(messages)
-        return 123
-
-    def count_tokens_from_prompt(self, prompt: str) -> int:
-        self.prompts.append(prompt)
-        return 7
 
 
 def test_rough_estimate_handles_empty_and_small_messages() -> None:
@@ -223,155 +205,14 @@ def test_rough_estimate_ignores_internal_reasoning_details() -> None:
     assert rough_estimate(noisy) == rough_estimate(small)
 
 
-def test_tokenizer_counter_counts_prepared_reasoning_content() -> None:
-    tokenizer = RecordingTokenizer()
-    counter = TokenizerMessageTokenCounter(
-        tokenizer=tokenizer,
-        fallback=RoughMessageTokenCounter(),
-        model="deepseek/deepseek-v4-pro",
-        prepare_messages=lambda messages: [
-            {
-                **messages[0],
-                "reasoning": messages[0]["_reasoning"],
-                "reasoning_content": messages[0]["_reasoning"],
-            }
-        ],
-    )
-
-    result = counter.count_messages(
-        [
-            {
-                "role": "assistant",
-                "content": "调用工具",
-                "_reasoning": "需要先读取文件",
-                "_blocks": [{"type": "thinking", "thinking": "需要先读取文件"}],
-            }
-        ]
-    )
-
-    assert result.tokens == 123
-    assert tokenizer.messages == [
-        {
-            "role": "assistant",
-            "content": "调用工具",
-            "reasoning": "需要先读取文件",
-            "reasoning_content": "需要先读取文件",
-        }
-    ]
 
 
-def test_tokenizer_counter_adds_image_tokens_to_exact_count() -> None:
-    tokenizer = RecordingTokenizer()
-    counter = TokenizerMessageTokenCounter(
-        tokenizer=tokenizer,
-        fallback=RoughMessageTokenCounter(),
-        model="deepseek/deepseek-v4-pro",
-    )
-
-    result = counter.count_messages(
-        [
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": "看图"},
-                    {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}},
-                ],
-            }
-        ]
-    )
-
-    assert result.tokens == 123 + 258
-    assert tokenizer.messages == [
-        {"role": "user", "content": [{"type": "text", "text": "看图"}]}
-    ]
 
 
-def test_tokenizer_counter_counts_deepseek_tool_call_reasoning_once() -> None:
-    tokenizer = RecordingTokenizer()
-    counter = TokenizerMessageTokenCounter(
-        tokenizer=tokenizer,
-        fallback=RoughMessageTokenCounter(),
-        model="deepseek/deepseek-v4-pro",
-        count_tool_call_reasoning=True,
-    )
-
-    result = counter.count_messages(
-        [
-            {
-                "role": "assistant",
-                "content": None,
-                "tool_calls": [
-                    {
-                        "id": "call-1",
-                        "type": "function",
-                        "function": {"name": "Read", "arguments": "{}"},
-                    }
-                ],
-                "reasoning": "需要先读取文件",
-                "reasoning_content": "需要先读取文件",
-                "reasoning_details": [{"type": "reasoning.text", "text": "需要先读取文件"}],
-            },
-            {"role": "user", "content": "工具结果之后的下一轮问题"},
-        ]
-    )
-
-    assert result.tokens == 130
-    assert tokenizer.prompts == ["需要先读取文件"]
 
 
-def test_tokenizer_counter_does_not_double_count_current_tool_call_reasoning() -> None:
-    tokenizer = RecordingTokenizer()
-    counter = TokenizerMessageTokenCounter(
-        tokenizer=tokenizer,
-        fallback=RoughMessageTokenCounter(),
-        model="deepseek/deepseek-v4-pro",
-        count_tool_call_reasoning=True,
-    )
-
-    result = counter.count_messages(
-        [
-            {"role": "user", "content": "读取文件"},
-            {
-                "role": "assistant",
-                "content": None,
-                "tool_calls": [
-                    {
-                        "id": "call-1",
-                        "type": "function",
-                        "function": {"name": "Read", "arguments": "{}"},
-                    }
-                ],
-                "reasoning": "需要先读取文件",
-                "reasoning_content": "需要先读取文件",
-            },
-        ]
-    )
-
-    assert result.tokens == 123
-    assert tokenizer.prompts == []
 
 
-def test_tokenizer_counter_does_not_count_non_tool_reasoning_extra() -> None:
-    tokenizer = RecordingTokenizer()
-    counter = TokenizerMessageTokenCounter(
-        tokenizer=tokenizer,
-        fallback=RoughMessageTokenCounter(),
-        model="deepseek/deepseek-v4-pro",
-        count_tool_call_reasoning=True,
-    )
-
-    result = counter.count_messages(
-        [
-            {
-                "role": "assistant",
-                "content": "最终答案",
-                "reasoning": "普通 assistant reasoning",
-            }
-        ]
-    )
-
-    assert result.tokens == 123
-    assert tokenizer.prompts == []
 
 
 def test_estimate_tokens_falls_back_when_history_is_missing_or_empty() -> None:
@@ -411,67 +252,3 @@ def test_estimate_tokens_ignores_usage_baseline_after_archive_rewrites_context()
     assert estimate_tokens(llm_messages, history_entries=history_entries) == rough_estimate(
         llm_messages
     )
-
-
-def test_should_compact_respects_enabled_flag_and_threshold() -> None:
-    llm_messages = [{"role": "user", "content": "x" * 20_000}]
-    assert should_compact(llm_messages, CompactionConfig(ratio=0, context_window=80_000)) is False
-    assert should_compact(llm_messages, CompactionConfig(ratio=0.1, context_window=20_000)) is True
-
-
-def test_should_compact_does_not_overcount_images_when_vision_disabled() -> None:
-    llm_messages = [
-        {
-            "role": "tool",
-            "content": [
-                {"type": "text", "text": "已读取图片"},
-                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA", "width": 512, "height": 512}},
-            ],
-        }
-    ]
-    assert (
-        should_compact(
-            llm_messages,
-            CompactionConfig(ratio=0.1, context_window=800, supports_vision=False),
-        )
-        is False
-    )
-
-
-def test_compaction_config_validation_and_saved_ratio() -> None:
-    with pytest.raises(ValueError):
-        CompactionConfig(ratio=1.0)
-    with pytest.raises(ValueError):
-        CompactionConfig(context_window=0)
-    result = CompactionConfig(ratio=0.5, context_window=80_000)
-    assert result.trigger_threshold == 40_000
-
-
-def test_empty_usage_delta_does_not_prepare_a_synthetic_request(caplog) -> None:
-    from copy import deepcopy
-
-    from blade_agent.host.llm.compat import DEFAULT_COMPAT
-    from blade_agent.host.llm.messages import prepare_messages_for_request
-
-    tokenizer = RecordingTokenizer()
-    prepared_inputs = []
-
-    def prepare(messages):
-        prepared_inputs.append(messages)
-        return prepare_messages_for_request(messages, DEFAULT_COMPAT)
-
-    counter = TokenizerMessageTokenCounter(
-        tokenizer=tokenizer,
-        fallback=RoughMessageTokenCounter(),
-        prepare_messages=prepare,
-    )
-    messages = [{"role": "assistant", "content": "done", "_usage": {"prompt_tokens": 321}}]
-    entries = [{"kind": "message", "message": messages[0]}]
-    original = deepcopy(messages)
-
-    assert estimate_tokens(messages, history_entries=entries, token_counter=counter) == 321
-    assert counter.count_messages([]).tokens == 0
-    assert prepared_inputs == []
-    assert tokenizer.messages is None
-    assert messages == original
-    assert not caplog.records

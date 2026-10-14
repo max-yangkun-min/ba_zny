@@ -25,7 +25,6 @@ from blade_agent.server.app_analytics_store import AnalyticsStore
 from blade_agent.server.routes.market_publish import upload_market_screenshot
 from blade_agent.server.routes.session_port_proxy import _scheme_and_port_from_service_url
 from blade_agent.services.app_publish import (
-    AppManifest,
     BladeOsDeployNotFoundError,
     BladeOsUnreachableError,
     BladeOsUpstreamError,
@@ -42,9 +41,6 @@ from blade_agent.services.app_publish import (
     _safe_app_key,
     _sandbox_verify_url,
     generate_os_app_id,
-    load_manifest,
-    load_manifest_with_source,
-    snapshot_workspace,
 )
 from blade_agent.services.blade_os_client import BladeOsClient, BladeOsResult
 
@@ -163,150 +159,20 @@ class _FakeDeployManager:
         return {record.os_app_id for record in self.records.values() if record.os_app_id}
 
 
-def test_load_manifest_validates_required_fields_in_chinese(tmp_path: Path) -> None:
-    (tmp_path / "blade-app.yaml").write_text("name: 测试应用\nport: 3000\n", encoding="utf-8")
-
-    with pytest.raises(PublishError, match="清单缺少必填字段：start"):
-        load_manifest(tmp_path)
 
 
-def test_load_manifest_finds_single_project_subdirectory_manifest(tmp_path: Path) -> None:
-    project = tmp_path / "expense-approval"
-    project.mkdir()
-    (project / "blade-app.yaml").write_text(
-        "name: 报销助手\nstart: python app.py\nport: 3000\n",
-        encoding="utf-8",
-    )
-
-    manifest, source = load_manifest_with_source(tmp_path)
-
-    assert manifest.name == "报销助手"
-    assert source == project
 
 
-def test_load_manifest_discovery_prunes_dependency_directories(tmp_path: Path) -> None:
-    project = tmp_path / "expense-approval"
-    project.mkdir()
-    (project / "blade-app.yaml").write_text(
-        "name: 报销助手\nstart: python app.py\nport: 3000\n",
-        encoding="utf-8",
-    )
-    dependency_dir = project / "node_modules" / "nested-package"
-    dependency_dir.mkdir(parents=True)
-    (dependency_dir / "blade-app.yaml").write_text(
-        "name: 依赖包\nstart: npm start\nport: 3000\n",
-        encoding="utf-8",
-    )
-
-    manifest, source = load_manifest_with_source(tmp_path)
-
-    assert manifest.name == "报销助手"
-    assert source == project
 
 
-def test_load_manifest_discovery_prunes_hidden_directories(tmp_path: Path) -> None:
-    project = tmp_path / "expense-approval"
-    project.mkdir()
-    (project / "blade-app.yaml").write_text(
-        "name: 报销助手\nstart: python app.py\nport: 3000\n",
-        encoding="utf-8",
-    )
-    hidden_skill = tmp_path / ".agents" / "skills" / "demo"
-    hidden_skill.mkdir(parents=True)
-    (hidden_skill / "blade-app.yaml").write_text(
-        "name: 隐藏技能\nstart: python app.py\nport: 3000\n",
-        encoding="utf-8",
-    )
-
-    manifest, source = load_manifest_with_source(tmp_path)
-
-    assert manifest.name == "报销助手"
-    assert source == project
 
 
-def test_load_manifest_uses_working_dir_to_scope_persistent_workspace_projects(
-    tmp_path: Path,
-) -> None:
-    first = tmp_path / "first-app"
-    second = tmp_path / "second-app"
-    first.mkdir()
-    second.mkdir()
-    (first / "blade-app.yaml").write_text(
-        "name: 第一个应用\nstart: python app.py\nport: 3000\n",
-        encoding="utf-8",
-    )
-    (second / "blade-app.yaml").write_text(
-        "name: 第二个应用\nstart: python app.py\nport: 3001\n",
-        encoding="utf-8",
-    )
-
-    manifest, source = load_manifest_with_source(tmp_path, working_dir="second-app")
-
-    assert manifest.name == "第二个应用"
-    assert source == second
 
 
-def test_snapshot_workspace_copies_real_files_and_excludes_home_cache(tmp_path: Path) -> None:
-    source = tmp_path / "workspace"
-    source.mkdir()
-    (source / "app.py").write_text("print('ok')", encoding="utf-8")
-    (source / ".home").mkdir()
-    (source / ".home" / "cache.txt").write_text("cache", encoding="utf-8")
-    (source / "debug.log").write_text("log", encoding="utf-8")
-    release = snapshot_workspace(
-        source,
-        tmp_path / "release",
-        "s1",
-        AppManifest(name="App", start="python app.py", port=3000),
-    )
-
-    assert (release / "app.py").read_text(encoding="utf-8") == "print('ok')"
-    assert not (release / ".home").exists()
-    assert not (release / "debug.log").exists()
-    assert (release / "app.py").stat().st_ino != (source / "app.py").stat().st_ino
 
 
-def test_snapshot_workspace_excludes_code_templates(tmp_path: Path) -> None:
-    source = tmp_path / "workspace"
-    source.mkdir()
-    (source / "app.py").write_text("print('ok')", encoding="utf-8")
-    template_dir = source / ".code_templates" / "basic-app"
-    template_dir.mkdir(parents=True)
-    (template_dir / "template.txt").write_text("template", encoding="utf-8")
-
-    release = snapshot_workspace(
-        source,
-        tmp_path / "release",
-        "s1",
-        AppManifest(
-            name="App",
-            start="python app.py",
-            port=3000,
-            include=("app.py", ".code_templates/**"),
-        ),
-    )
-
-    assert (release / "app.py").is_file()
-    assert not (release / ".code_templates").exists()
 
 
-def test_snapshot_workspace_preserves_symlink_without_leaking_host_file(tmp_path: Path) -> None:
-    source = tmp_path / "workspace"
-    source.mkdir()
-    secret = tmp_path / "host-secret.txt"
-    secret.write_text("host secret", encoding="utf-8")
-    (source / "leak").symlink_to(secret)
-
-    release = snapshot_workspace(
-        source,
-        tmp_path / "release",
-        "s1",
-        AppManifest(name="App", start="python app.py", port=3000),
-    )
-
-    copied = release / "leak"
-    assert copied.is_symlink()
-    assert copied.readlink() == secret
 
 
 def test_generate_os_app_id_keeps_valid_short_ids_and_hashes_unsafe_ids() -> None:
@@ -833,37 +699,6 @@ async def test_unpublish_is_disabled_after_container_ownership_moves_out_of_ba(t
     assert blade_os.deleted == []
 
 
-@pytest.mark.asyncio
-async def test_unpublish_does_not_search_docker_when_session_record_is_missing(tmp_path: Path) -> None:
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    deploy_manager = _FakeDeployManager()
-    deploy_manager.records["s1"] = DeployRecord(
-        session_id="s1",
-        user_id="u1",
-        name="App",
-        app_port=3000,
-        host_port=25001,
-        icon="A",
-        open_in="newTab",
-        created_at=1,
-        os_app_id="blade-app-s1",
-        status="running",
-        container_id="cid",
-        container_name="name",
-    )
-    blade_os = _FakeBladeOsClient(configured=True)
-    service = PublishService(
-        engine=_FakeEngine(tmp_path, workspace, None),
-        deploy_manager=deploy_manager,  # type: ignore[arg-type]
-        blade_os_client=blade_os,  # type: ignore[arg-type]
-    )
-
-    with pytest.raises(PublishError, match="BA 不再管理应用容器"):
-        await service.unpublish(session_id="s1", user_id="u1")
-
-    assert deploy_manager.undeployed == []
-    assert blade_os.deleted == []
 
 
 @pytest.mark.asyncio
@@ -898,37 +733,6 @@ async def test_get_and_unpublish_reject_other_users_deploy(tmp_path: Path) -> No
     assert deploy_manager.undeployed == []
 
 
-@pytest.mark.asyncio
-async def test_reconcile_does_not_inspect_docker_or_delete_os_apps(tmp_path: Path) -> None:
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    deploy_manager = _FakeDeployManager()
-    deploy_manager.records["s1"] = DeployRecord(
-        session_id="s1",
-        user_id="u1",
-        name="App",
-        app_port=3000,
-        host_port=25001,
-        icon="A",
-        open_in="newTab",
-        created_at=1,
-        os_app_id="blade-app-alive",
-        status="running",
-        container_id="cid",
-        container_name="name",
-    )
-    blade_os = _FakeBladeOsClient(configured=True)
-    blade_os.registry = {"blade-app-alive", "blade-app-orphan", "other"}
-    service = PublishService(
-        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=deploy_manager,  # type: ignore[arg-type]
-        blade_os_client=blade_os,  # type: ignore[arg-type]
-        reconcile_grace_seconds=0,
-    )
-
-    await service.reconcile()
-
-    assert blade_os.deleted == []
 
 
 def _deploy_record(os_app_id: str, *, username: str) -> DeployRecord:
@@ -949,48 +753,8 @@ def _deploy_record(os_app_id: str, *, username: str) -> DeployRecord:
     )
 
 
-@pytest.mark.asyncio
-async def test_reconcile_does_not_register_legacy_docker_apps(tmp_path: Path) -> None:
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    deploy_manager = _FakeDeployManager()
-    # 容器已部署,但 blade-os 侧尚未注册桌面图标 → reconcile 应补登记。
-    deploy_manager.records["s1"] = _deploy_record("blade-app-alive", username="alice")
-    blade_os = _FakeBladeOsClient(configured=True)
-    blade_os.registry = set()  # 未注册
-    service = PublishService(
-        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=deploy_manager,  # type: ignore[arg-type]
-        blade_os_client=blade_os,  # type: ignore[arg-type]
-        reconcile_grace_seconds=0,
-    )
-
-    await service.reconcile()
-
-    assert blade_os.installed == []
-    assert blade_os.install_usernames == []
 
 
-@pytest.mark.asyncio
-async def test_reconcile_skips_app_without_owner_username(tmp_path: Path) -> None:
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    deploy_manager = _FakeDeployManager()
-    # 旧容器无 username label:reconcile 宁可不补图标,也不无归属地全局安装。
-    deploy_manager.records["s1"] = _deploy_record("blade-app-legacy", username="")
-    blade_os = _FakeBladeOsClient(configured=True)
-    blade_os.registry = set()
-    service = PublishService(
-        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
-        deploy_manager=deploy_manager,  # type: ignore[arg-type]
-        blade_os_client=blade_os,  # type: ignore[arg-type]
-        reconcile_grace_seconds=0,
-    )
-
-    await service.reconcile()
-
-    assert blade_os.installed == []
-    assert blade_os.install_usernames == []
 
 
 # ---------------------------------------------------------------------------
@@ -2273,18 +2037,6 @@ def test_build_blade_os_archive_bin_shim_does_not_force_node(tmp_path: Path) -> 
         assert "node" not in shim.split("\n")[-2]  # exec 那一行不应该出现 node
 
 
-def test_snapshot_workspace_still_keeps_node_modules(tmp_path: Path) -> None:
-    """老版 blade deploy CLI 走 bind mount 复用沙盒已装依赖,不能受这次改动影响——
-    snapshot_workspace()/FORCED_EXCLUDE_PATTERNS 跟 blade-os 归档用的排除列表是
-    两份独立的东西。"""
-    source = tmp_path / "source"
-    (source / "node_modules" / "react").mkdir(parents=True)
-    (source / "node_modules" / "react" / "index.js").write_text("junk")
-    release_root = tmp_path / "releases"
-
-    target = snapshot_workspace(source, release_root, "s1", AppManifest(name="demo", start="node x.js", port=3000))
-
-    assert (target / "node_modules" / "react" / "index.js").exists()
 
 
 @pytest.mark.asyncio

@@ -248,10 +248,10 @@ def test_callback_hides_internal_error_details(client) -> None:
 
 
 @pytest.mark.asyncio
-async def test_query_token_precedes_cookie(auth_harness) -> None:
+async def test_query_token_precedes_cookie(auth_harness, tmp_path: Path) -> None:
     query_token = auth_harness.issue_token(sub="query-user", preferred_username="query-user")
     cookie_token = auth_harness.issue_token(sub="cookie-user", preferred_username="cookie-user")
-    auth_setup_module.init_auth(UserDB(Path("/tmp/test-query-token.db")))
+    auth_setup_module.init_auth(UserDB(tmp_path / "query-token.db"))
     request = Request(
         {
             "type": "http",

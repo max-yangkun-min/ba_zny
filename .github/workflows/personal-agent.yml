@@ -1,6 +1,7 @@
 name: Personal Agent
 
 on:
+  workflow_dispatch:
   pull_request:
     branches: [main]
     paths:
@@ -15,7 +16,7 @@ on:
       - '.github/workflows/personal-agent-image-release.yml'
 
 concurrency:
-  group: personal-agent-${{ github.event.pull_request.number }}
+  group: personal-agent-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -33,13 +34,13 @@ jobs:
           cache-dependency-path: web/pnpm-lock.yaml
       - name: Install application and SDK
         working-directory: web
-        run: pnpm --filter @agent/personal-agent... install --frozen-lockfile
+        run: pnpm --fail-if-no-match --filter @agent/personal-agent... install --frozen-lockfile
       - name: Build application and SDK
         working-directory: web
-        run: pnpm --filter @agent/personal-agent... build
+        run: pnpm --fail-if-no-match --filter @agent/personal-agent... build
       - name: Test application
         working-directory: web
-        run: pnpm --filter @agent/personal-agent test
+        run: pnpm --fail-if-no-match --filter @agent/personal-agent test
       - name: Build independent image
         run: docker build -f apps/personal-agent/Dockerfile -t personal-agent:ci .
       - name: Verify production startup

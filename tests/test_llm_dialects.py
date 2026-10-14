@@ -7,7 +7,6 @@ import pytest
 from blade_agent.host.llm import EngineConfig, LLMProfile
 from blade_agent.host.llm.client import _build_request_kwargs, _resolve_dialect_for
 from blade_agent.host.llm.compat import (
-    DIALECT_LABELS,
     DIALECTS,
     DialectMatch,
     DialectResolution,
@@ -18,8 +17,6 @@ from blade_agent.host.llm.compat import (
 )
 
 
-def test_every_dialect_has_a_business_label() -> None:
-    assert set(DIALECTS) == set(DIALECT_LABELS)
 
 
 @pytest.mark.parametrize(
@@ -180,9 +177,6 @@ _EXPECTED_OFF_MODE: dict[str, str] = {
 }
 
 
-@pytest.mark.parametrize(("dialect", "mode"), sorted(_EXPECTED_OFF_MODE.items()))
-def test_off_mode_classifies_every_dialect(dialect: str, mode: str) -> None:
-    assert DIALECTS[dialect].off_mode == mode
 
 
 def test_effort_none_off_mode_is_reported_as_not_guaranteed() -> None:

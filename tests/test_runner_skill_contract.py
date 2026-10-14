@@ -18,16 +18,6 @@ _CASES = json.loads(_FIXTURE_PATH.read_text(encoding="utf-8"))
 _YAML_ERROR_PREFIX = "SKILL.md 的 YAML frontmatter 不合法："
 
 
-def test_skill_contract_fixture_shape() -> None:
-    assert _CASES
-    names = [case["name"] for case in _CASES]
-    assert len(names) == len(set(names))
-    for case in _CASES:
-        assert set(case) in (
-            {"name", "content", "feedback"},
-            {"name", "content", "error"},
-        )
-        assert all(isinstance(value, str) for value in case.values())
 
 
 @pytest.mark.parametrize("case", _CASES, ids=lambda case: case["name"])

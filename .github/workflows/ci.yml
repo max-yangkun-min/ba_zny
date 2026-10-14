@@ -1,12 +1,18 @@
 name: CI
 
 on:
+  workflow_dispatch:
+    inputs:
+      native:
+        description: '同时验证全量原生交付（源码全量门禁默认执行）'
+        type: boolean
+        default: false
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened]
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.head_ref }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -20,25 +26,37 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      python: ${{ steps.filter.outputs.python }}
-      native: ${{ steps.filter.outputs.native }}
-      web: ${{ steps.filter.outputs.web }}
-      cli: ${{ steps.filter.outputs.cli }}
-      browserd: ${{ steps.filter.outputs.browserd }}
-      ba: ${{ steps.filter.outputs.ba }}
-      history_windows: ${{ steps.filter.outputs.history_windows }}
-      sdk_embed: ${{ steps.filter.outputs.sdk_embed }}
+      python: ${{ github.event_name == 'workflow_dispatch' && 'true' || (steps.filter.outputs.python_backend == 'true' || steps.filter.outputs.python_sdk == 'true') && 'true' || 'false' }}
+      python_backend: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.filter.outputs.python_backend }}
+      python_shards: ${{ (github.event_name == 'workflow_dispatch' || steps.filter.outputs.python_backend == 'true') && '[1,2,3,4,5,6]' || '[1]' }}
+      native: ${{ github.event_name == 'workflow_dispatch' && (inputs.native && 'true' || 'false') || steps.filter.outputs.native }}
+      web: ${{ github.event_name == 'workflow_dispatch' && 'true' || (steps.filter.outputs.web == 'true' || steps.filter.outputs.lint_config == 'true') && 'true' || 'false' }}
+      lint_only: ${{ steps.filter.outputs.lint_config == 'true' && steps.filter.outputs.web != 'true' && 'true' || 'false' }}
+      mobile: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.filter.outputs.mobile }}
+      client: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.filter.outputs.client }}
+      react: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.filter.outputs.react }}
+      vue: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.filter.outputs.vue }}
+      preview: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.filter.outputs.preview }}
+      web_host: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.filter.outputs.web_host }}
+      extension: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.filter.outputs.extension }}
+      protocol: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.filter.outputs.protocol }}
+      cli: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.filter.outputs.cli }}
+      browserd: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.filter.outputs.browserd }}
+      ba: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.filter.outputs.ba }}
+      history_windows: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.filter.outputs.history_windows }}
+      sdk_embed: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.filter.outputs.sdk_embed }}
     steps:
       - uses: dorny/paths-filter@v3
+        if: github.event_name == 'pull_request'
         id: filter
         with:
           filters: |
-            python:
-              - '.github/actions/private-go/**'
-              - 'cicd/github-known-hosts'
-              - 'builtin/clis/blade-cli/**'
-              - 'go.work'
+            # Python SDK 的生产消费者只有 SDK 自身及四个 Python 集成套件。
+            # 后端/共享 fixture 改动仍走六片完整集合。
+            python_sdk:
               - 'agent-kit-python/**'
+              - 'scripts/sdk_headless_scenarios.py'
+            python_backend:
               - 'conftest.py'
               - 'configs/**'
               - 'core/**'
@@ -78,23 +96,149 @@ jobs:
               - 'scripts/check_native_extensions.sh'
               - 'pyproject.toml'
               - 'uv.lock'
+            # 根 lint 策略只验证 lint；不启动不消费该配置的单测/构建。
+            lint_config:
+              - 'web/biome.json'
+              - 'web/eslint.config.mjs'
+            # 宿主与共享包按真实消费者选择；后端协议单独检查，不构建所有应用。
             web:
+              - '.github/workflows/app-image-release.yml'
+              - '.github/workflows/dev-image-release.yml'
+              - 'web/apps/web/**'
+              - 'web/apps/mobile/**'
+              - 'web/packages/**'
+              - 'browser-extension/**'
               - 'scripts/prepare-sdk-publish*.mjs'
               - 'scripts/check-sdk-pack.mjs'
               - 'scripts/examples-pack.mjs'
               - 'scripts/stamp-browser-extension-version.mjs'
-              - 'browser-extension/**'
+              - 'scripts/build_serif_subset.py'
+              - 'web/package.json'
+              - 'web/pnpm-lock.yaml'
+              - 'web/pnpm-workspace.yaml'
+              - 'web/tsconfig.base.json'
+              - 'web/scripts/**'
+              - '.github/workflows/ci.yml'
+            mobile:
               - '.github/workflows/app-image-release.yml'
               - '.github/workflows/dev-image-release.yml'
-              - '.github/actions/private-go/**'
-              - 'cicd/github-known-hosts'
-              - 'configs/**'
+              - 'web/apps/mobile/**'
+              - 'web/package.json'
+              - 'web/pnpm-lock.yaml'
+              - 'web/pnpm-workspace.yaml'
+              - 'web/tsconfig.base.json'
+              - 'web/scripts/**'
+              - '.github/workflows/ci.yml'
+            client:
+              - '.github/workflows/app-image-release.yml'
+              - '.github/workflows/dev-image-release.yml'
+              - 'web/packages/agent-client/**'
+              - 'scripts/prepare-sdk-publish*.mjs'
+              - 'scripts/check-sdk-pack.mjs'
+              - 'scripts/examples-pack.mjs'
+              - 'web/package.json'
+              - 'web/pnpm-lock.yaml'
+              - 'web/pnpm-workspace.yaml'
+              - 'web/tsconfig.base.json'
+              - 'web/scripts/**'
+              - '.github/workflows/ci.yml'
+            react:
+              - '.github/workflows/app-image-release.yml'
+              - '.github/workflows/dev-image-release.yml'
+              - 'web/packages/agent-client/**'
+              - 'web/packages/agent-react/**'
+              - 'web/packages/ui/**'
+              - 'scripts/prepare-sdk-publish*.mjs'
+              - 'scripts/examples-pack.mjs'
+              - 'web/package.json'
+              - 'web/pnpm-lock.yaml'
+              - 'web/pnpm-workspace.yaml'
+              - 'web/tsconfig.base.json'
+              - 'web/scripts/**'
+              - '.github/workflows/ci.yml'
+            vue:
+              - '.github/workflows/app-image-release.yml'
+              - '.github/workflows/dev-image-release.yml'
+              - 'web/packages/agent-client/**'
+              - 'web/packages/agent-vue/**'
+              - 'scripts/prepare-sdk-publish*.mjs'
+              - 'scripts/examples-pack.mjs'
+              - 'web/package.json'
+              - 'web/pnpm-lock.yaml'
+              - 'web/pnpm-workspace.yaml'
+              - 'web/tsconfig.base.json'
+              - 'web/scripts/**'
+              - '.github/workflows/ci.yml'
+            preview:
+              - '.github/workflows/app-image-release.yml'
+              - '.github/workflows/dev-image-release.yml'
+              - 'web/packages/app-preview/**'
+              - 'web/package.json'
+              - 'web/pnpm-lock.yaml'
+              - 'web/pnpm-workspace.yaml'
+              - 'web/tsconfig.base.json'
+              - 'web/scripts/**'
+              - '.github/workflows/ci.yml'
+            web_host:
+              - '.github/workflows/app-image-release.yml'
+              - '.github/workflows/dev-image-release.yml'
+              - 'web/apps/web/**'
+              - 'web/packages/agent-client/**'
+              - 'web/packages/agent-react/**'
+              - 'web/packages/ui/**'
+              - 'web/packages/app-preview/**'
+              - 'web/packages/collab-editor/**'
+              - 'scripts/build_serif_subset.py'
+              - 'web/package.json'
+              - 'web/pnpm-lock.yaml'
+              - 'web/pnpm-workspace.yaml'
+              - 'web/tsconfig.base.json'
+              - 'web/scripts/**'
+              - '.github/workflows/ci.yml'
+            extension:
+              - '.github/workflows/app-image-release.yml'
+              - '.github/workflows/dev-image-release.yml'
+              - 'browser-extension/**'
+              - 'web/packages/agent-client/**'
+              - 'web/packages/agent-react/**'
+              - 'web/packages/ui/**'
+              - 'scripts/stamp-browser-extension-version.mjs'
+              - 'web/package.json'
+              - 'web/pnpm-lock.yaml'
+              - 'web/pnpm-workspace.yaml'
+              - 'web/tsconfig.base.json'
+              - 'web/scripts/**'
+              - '.github/workflows/ci.yml'
+            protocol:
+              - 'server/src/**'
+              - 'server/pyproject.toml'
+              - 'core/**'
               - 'host/src/blade_agent/host/projections/**'
-              - 'server/**'
+              - 'host/src/blade_agent/host/skills/**'
+              - 'host/src/blade_agent/host/tool_host/**'
+              - 'host/pyproject.toml'
+              - 'configs/**'
+              - 'ba/internal/**'
+              - 'ba/go.mod'
+              - 'ba/go.sum'
+              - 'daemonrpc/**'
+              - 'go.work'
+              - 'web/packages/agent-client/**'
               - 'tests/test_runner_history_parity.py'
               - 'tests/test_runtime_env_crypto.py'
-              - 'ba/internal/runner/serviceauth/**'
-              - 'web/**'
+              - 'tests/test_partner_skill_install.py'
+              - 'tests/_helpers/**'
+              - 'tests/conftest.py'
+              - 'conftest.py'
+              - 'pyproject.toml'
+              - 'uv.lock'
+              - '.github/actions/private-go/**'
+              - 'cicd/github-known-hosts'
+              - 'web/package.json'
+              - 'web/pnpm-lock.yaml'
+              - 'web/pnpm-workspace.yaml'
+              - 'web/tsconfig.base.json'
+              - 'web/scripts/**'
               - '.github/workflows/ci.yml'
             cli:
               - '.github/actions/private-go/**'
@@ -370,20 +514,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: ${{ fromJSON(needs.changes.outputs.python_shards) }}
     steps:
       - uses: actions/checkout@v4
-
-      - name: Configure private Go dependencies
-        uses: ./.github/actions/private-go
-        with:
-          ssh-private-key: ${{ secrets.BLADE_OAUTH_READ_SSH_KEY }}
-
-      - name: Install Go for legacy MCP compatibility test
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: builtin/clis/blade-cli/go.mod
-          cache-dependency-path: builtin/clis/blade-cli/go.sum
 
       - name: Install uv
         uses: astral-sh/setup-uv@v5
@@ -399,6 +532,7 @@ jobs:
       # 调用 CLI / Go history fixture 的用例均为 process，默认快速集合跳过。
       # validate-web 的跨语言门禁与 scheduled-slow 保留真实编译和执行。
       - name: Pytest fast gate
+        if: needs.changes.outputs.python_backend == 'true'
         run: |
           uv run --no-sync pytest -q -n 4 --dist loadfile --block-external-network \
             --timeout=30 --durations=20 \
@@ -406,8 +540,18 @@ jobs:
             --splitting-algorithm least_duration \
             --deselect tests/test_server_frontend.py::test_create_app_resolves_default_paths_from_repo_root
 
+      - name: Pytest Python SDK and its consumers
+        if: needs.changes.outputs.python_backend != 'true'
+        run: |
+          uv run --no-sync pytest -q -n 4 --dist loadfile --block-external-network \
+            --timeout=30 --durations=20 \
+            agent-kit-python/tests \
+            tests/test_python_sdk_projection_contract.py \
+            tests/test_session_configuration_public.py \
+            tests/test_server_e2e.py tests/test_llm_pressure_cohort.py
+
       - name: Pytest repository workspace case
-        if: matrix.shard == 1
+        if: needs.changes.outputs.python_backend == 'true' && matrix.shard == 1
         run: |
           uv run --no-sync pytest -q -n 0 --timeout=30 \
             tests/test_server_frontend.py::test_create_app_resolves_default_paths_from_repo_root
@@ -419,7 +563,7 @@ jobs:
   # test-python 里走 SQLite；SQLite 绿灯 ≠ PG 行为正确。
   test-python-pg:
     needs: changes
-    if: needs.changes.outputs.python == 'true'
+    if: needs.changes.outputs.python_backend == 'true'
     runs-on: blacksmith-4vcpu-ubuntu-2404
     services:
       postgres:
@@ -457,23 +601,26 @@ jobs:
 
   validate-web:
     needs: changes
-    if: needs.changes.outputs.web == 'true'
+    if: needs.changes.outputs.web == 'true' || needs.changes.outputs.protocol == 'true'
     runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
       - uses: actions/checkout@v4
 
       - name: Configure private Go dependencies
+        if: needs.changes.outputs.protocol == 'true'
         uses: ./.github/actions/private-go
         with:
           ssh-private-key: ${{ secrets.BLADE_OAUTH_READ_SSH_KEY }}
 
       - name: Install Go for cross-language history parity
+        if: needs.changes.outputs.protocol == 'true'
         uses: actions/setup-go@v5
         with:
           go-version-file: ba/go.mod
           cache-dependency-path: ba/go.sum
 
       - name: Install uv
+        if: needs.changes.outputs.protocol == 'true' || needs.changes.outputs.web_host == 'true'
         uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
@@ -491,19 +638,63 @@ jobs:
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
 
-      - name: Install dependencies
+      - name: Select web consumers
+        env:
+          MOBILE: ${{ needs.changes.outputs.mobile }}
+          CLIENT: ${{ needs.changes.outputs.client }}
+          REACT: ${{ needs.changes.outputs.react }}
+          VUE: ${{ needs.changes.outputs.vue }}
+          PREVIEW: ${{ needs.changes.outputs.preview }}
+          WEB_HOST: ${{ needs.changes.outputs.web_host }}
+          EXTENSION: ${{ needs.changes.outputs.extension }}
+          PROTOCOL: ${{ needs.changes.outputs.protocol }}
+          LINT_ONLY: ${{ needs.changes.outputs.lint_only }}
+        run: |
+          build_filters=()
+          test_packages=()
+          select_package() {
+            build_filters+=(--filter "$1...")
+            test_packages+=("$1")
+          }
+          if [ "$MOBILE" = true ]; then build_filters+=(--filter @agent/mobile...); fi
+          if [ "$CLIENT" = true ] || [ "$PROTOCOL" = true ]; then select_package @blade-hq/agent-client; fi
+          if [ "$REACT" = true ]; then select_package @blade-hq/agent-react; fi
+          if [ "$VUE" = true ]; then select_package @blade-hq/agent-vue; fi
+          if [ "$PREVIEW" = true ]; then select_package @blade-hq/app-preview; fi
+          if [ "$WEB_HOST" = true ]; then select_package @agent/web; fi
+          if [ "$EXTENSION" = true ]; then build_filters+=(--filter @blade/browser-extension...); fi
+          # 打包检查消费四个 SDK dist；在这里各构建一次，pack 不再重复构建。
+          if [ "$CLIENT" = true ] || [ "$REACT" = true ] || [ "$VUE" = true ] || [ "$PREVIEW" = true ]; then
+            build_filters+=(--filter @blade-hq/agent-client... --filter @blade-hq/agent-react... --filter @blade-hq/agent-vue... --filter @blade-hq/app-preview...)
+          fi
+          if [ "${#build_filters[@]}" = 0 ]; then
+            if [ "$LINT_ONLY" != true ]; then
+              echo "No web consumer selected; update the workflow for the new workspace package."
+              exit 1
+            fi
+            build_filters=(--filter .)
+          fi
+          echo "WEB_FILTERS=${build_filters[*]}" >> "$GITHUB_ENV"
+          echo "UI_TEST_PACKAGES=${test_packages[*]}" >> "$GITHUB_ENV"
+
+      - name: Install dependencies for selected consumers
         working-directory: web
-        run: pnpm install --frozen-lockfile
+        run: |
+          read -r -a filters <<< "$WEB_FILTERS"
+          pnpm --fail-if-no-match "${filters[@]}" install --frozen-lockfile
 
       - name: Browser extension release version tests
+        if: needs.changes.outputs.extension == 'true'
         run: node --test browser-extension/tests/release-version.test.mjs
 
       - name: Install Python dependencies for type generation
+        if: needs.changes.outputs.protocol == 'true'
         run: uv sync --frozen
 
       # Context 校验调用 Node/Vitest，turns 定位校验调用 Go（含冷编译）。
       # 跨语言加密互通也会冷编译 Go；这些用例标记 process，统一在依赖齐全处串行执行，保留 Python 快速门禁预算。
       - name: Cross-language parity
+        if: needs.changes.outputs.protocol == 'true'
         run: |
           uv run --no-sync pytest -q -n 0 --timeout=120 --run-process \
             tests/test_runner_history_parity.py::test_routed_context_raw_event_matches_history_projection \
@@ -516,53 +707,77 @@ jobs:
       # validate-python。放在 Python 那边等于在最需要它的场景里不生效：文案改了、
       # 字形没跟上，CI 全绿，上线后缺的字逐字退回 fallback 与衬线混排，不报错。
       - name: Verify serif subset covers hero title
+        if: needs.changes.outputs.web_host == 'true'
         run: |
-          uv run --with "fonttools[woff]" --with brotli \
+          uv run --no-project --with "fonttools[woff]" --with brotli \
             python scripts/build_serif_subset.py --check
 
       - name: Regenerate SDK types
+        if: needs.changes.outputs.protocol == 'true'
         working-directory: web
         run: pnpm -F @blade-hq/agent-client gen:types
 
       - name: Verify SDK type drift
+        if: needs.changes.outputs.protocol == 'true'
         run: git diff --exit-code web/packages/agent-client/src/types/
 
       - name: Verify SDK public API report & README coverage
+        if: needs.changes.outputs.client == 'true' || needs.changes.outputs.react == 'true' || needs.changes.outputs.vue == 'true'
         working-directory: web
         run: pnpm api:check
 
+      - name: Verify protocol-only client API report
+        if: needs.changes.outputs.protocol == 'true' && needs.changes.outputs.client != 'true' && needs.changes.outputs.react != 'true' && needs.changes.outputs.vue != 'true'
+        working-directory: web
+        run: node scripts/public-api-report.mjs packages/agent-client --check
+
       - name: Biome lint
+        if: needs.changes.outputs.web == 'true'
         working-directory: web
         run: pnpm lint
 
       - name: Browser compat check (Chrome >= 103)
+        if: needs.changes.outputs.web == 'true'
         working-directory: web
         run: pnpm lint:compat
 
       - name: TypeScript type check
+        if: env.UI_TEST_PACKAGES != '' || needs.changes.outputs.mobile == 'true' || needs.changes.outputs.extension == 'true'
         working-directory: web
-        run: pnpm typecheck
+        run: |
+          read -r -a filters <<< "$WEB_FILTERS"
+          pnpm --fail-if-no-match "${filters[@]}" -r --if-present run typecheck
 
-      - name: SDK unit tests
+      - name: SDK and web unit tests
         working-directory: web
-        run: pnpm test
+        run: |
+          # 保持原有套件顺序和 worker 设置，只减少无关套件。
+          for package in $UI_TEST_PACKAGES; do
+            pnpm --fail-if-no-match --filter "$package" test
+          done
 
       # dist 整个进后端镜像，体积变大既拖慢发版的层导出，也不会有任何报错信号。
-      - name: Build web dist
-        working-directory: web
-        run: pnpm --filter @agent/web build
-
-      - name: Build browser extension and run offline unit tests
+      - name: Build selected web consumers
+        if: env.UI_TEST_PACKAGES != '' || needs.changes.outputs.mobile == 'true' || needs.changes.outputs.extension == 'true'
         working-directory: web
         run: |
-          pnpm --fail-if-no-match --filter @blade/browser-extension build
-          pnpm --fail-if-no-match --filter @blade/browser-extension test:unit
+          read -r -a filters <<< "$WEB_FILTERS"
+          pnpm --fail-if-no-match "${filters[@]}" -r --if-present run build
 
-      - name: Check dist size and packed SDK consumers
+      - name: Browser extension offline unit tests
+        if: needs.changes.outputs.extension == 'true'
         working-directory: web
-        run: |
-          pnpm dist:check
-          pnpm sdk:pack:check
+        run: pnpm --fail-if-no-match --filter @blade/browser-extension test:unit
+
+      - name: Check dist and first-screen size
+        if: needs.changes.outputs.web_host == 'true'
+        working-directory: web
+        run: pnpm dist:check
+
+      - name: Verify packed SDK consumers
+        if: needs.changes.outputs.client == 'true' || needs.changes.outputs.react == 'true' || needs.changes.outputs.vue == 'true' || needs.changes.outputs.preview == 'true'
+        working-directory: web
+        run: pnpm sdk:pack:check --skip-build
 
   # React 19 已在 validate-web 的 pnpm test 中验证，这里只补 React 18 兼容性。
   sdk-react-compat:
@@ -639,7 +854,7 @@ jobs:
         run: pnpm --filter @agent/e2e-sdk test
 
   ci:
-    name: ci
+    name: ${{ github.event_name == 'pull_request' && 'ci' || 'manual-ci' }}
     needs:
       - changes
       - validate-cli
@@ -659,6 +874,15 @@ jobs:
         shell: bash
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
+          CLI_SELECTED: ${{ needs.changes.outputs.cli }}
+          BA_SELECTED: ${{ needs.changes.outputs.ba }}
+          WINDOWS_HISTORY_SELECTED: ${{ needs.changes.outputs.history_windows }}
+          BROWSERD_SELECTED: ${{ needs.changes.outputs.browserd }}
+          PYTHON_SELECTED: ${{ needs.changes.outputs.python == 'true' || needs.changes.outputs.native == 'true' }}
+          PYTHON_TEST_SELECTED: ${{ needs.changes.outputs.python }}
+          PYTHON_PG_SELECTED: ${{ needs.changes.outputs.python_backend }}
+          WEB_SELECTED: ${{ needs.changes.outputs.web == 'true' || needs.changes.outputs.protocol == 'true' }}
+          SDK_SELECTED: ${{ needs.changes.outputs.sdk_embed }}
           CLI_RESULT: ${{ needs.validate-cli.result }}
           BA_RESULT: ${{ needs.validate-ba.result }}
           WINDOWS_HISTORY_RESULT: ${{ needs.test-windows-history-guard.result }}
@@ -672,11 +896,26 @@ jobs:
         run: |
           set -euo pipefail
 
-          for result in "${CHANGES_RESULT}" "${CLI_RESULT}" "${BA_RESULT}" "${WINDOWS_HISTORY_RESULT}" "${BROWSERD_RESULT}" "${PYTHON_RESULT}" "${PYTHON_TEST_RESULT}" "${PYTHON_TEST_PG_RESULT}" "${WEB_RESULT}" "${SDK_REACT_RESULT}" "${E2E_SDK_RESULT}"; do
-            if [ "${result}" = "failure" ] || [ "${result}" = "cancelled" ]; then
-              echo "CI gate failed because one dependency ended with ${result}."
+          if [ "$CHANGES_RESULT" != success ]; then
+            echo "Change selection did not succeed: $CHANGES_RESULT"
+            exit 1
+          fi
+          require_gate() {
+            local name="$1" result="$2" selected="$3"
+            if [ "$result" != success ] && { [ "$selected" = true ] || [ "$result" != skipped ]; }; then
+              echo "$name must succeed when selected=$selected, got $result"
               exit 1
             fi
-          done
+          }
+          require_gate CLI "$CLI_RESULT" "$CLI_SELECTED"
+          require_gate BA "$BA_RESULT" "$BA_SELECTED"
+          require_gate windows-history "$WINDOWS_HISTORY_RESULT" "$WINDOWS_HISTORY_SELECTED"
+          require_gate browserd "$BROWSERD_RESULT" "$BROWSERD_SELECTED"
+          require_gate python "$PYTHON_RESULT" "$PYTHON_SELECTED"
+          require_gate python-tests "$PYTHON_TEST_RESULT" "$PYTHON_TEST_SELECTED"
+          require_gate PG "$PYTHON_TEST_PG_RESULT" "$PYTHON_PG_SELECTED"
+          require_gate web "$WEB_RESULT" "$WEB_SELECTED"
+          require_gate react-18 "$SDK_REACT_RESULT" "$SDK_SELECTED"
+          require_gate embed "$E2E_SDK_RESULT" "$SDK_SELECTED"
 
           echo "CI gate passed."

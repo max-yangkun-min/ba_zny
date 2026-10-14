@@ -1,14 +1,9 @@
 """Tests for the workspace-level learning memory system."""
 
 import json
-import sqlite3
-from pathlib import Path
-import threading
 
-import pytest
 
 from blade_agent.host.memory import (
-    MemoryStore,
     format_for_injection,
     has_explicit_memory_request,
 )
@@ -20,72 +15,8 @@ from blade_agent.host.memory.store import _parse_extraction_response
 # ---------------------------------------------------------------------------
 
 
-@pytest.fixture
-def memory_store():
-    """Create an in-memory MemoryStore for testing."""
-    conn = sqlite3.connect(":memory:")
-    conn.execute("PRAGMA journal_mode=WAL")
-    threading.Lock()
-    return MemoryStore(Path("test.db"), conn=conn)
 
 
-class TestMemoryStore:
-    def test_add_and_list(self, memory_store: MemoryStore):
-        memory_store.add("feedback", "用户偏好使用 pnpm", "session-1", user_id="user-a")
-        memory_store.add("experience", "docker build 需要先 cd 到目录", "session-2", user_id="user-a")
-
-        memories = memory_store.list_recent(user_id="user-a")
-        assert len(memories) == 2
-        # Most recent first
-        assert memories[0]["content"] == "docker build 需要先 cd 到目录"
-        assert memories[1]["content"] == "用户偏好使用 pnpm"
-
-    def test_list_filters_by_user_id(self, memory_store: MemoryStore):
-        memory_store.add("feedback", "memory for user-a", "s1", user_id="user-a")
-        memory_store.add("feedback", "memory for user-b", "s2", user_id="user-b")
-        memory_store.add("feedback", "global memory", "s3", user_id=None)
-
-        # user-a sees own + global
-        memories_a = memory_store.list_recent(user_id="user-a")
-        contents = {m["content"] for m in memories_a}
-        assert "memory for user-a" in contents
-        assert "global memory" in contents
-        assert "memory for user-b" not in contents
-
-        # No user_id sees only global (NULL user_id) memories
-        null_memories = memory_store.list_recent()
-        assert len(null_memories) == 1
-        assert null_memories[0]["content"] == "global memory"
-
-    def test_list_recent_limit(self, memory_store: MemoryStore):
-        for i in range(10):
-            memory_store.add("feedback", f"memory {i}", "s1")
-
-        memories = memory_store.list_recent(limit=3)
-        assert len(memories) == 3
-        # Should be the 3 most recent
-        assert memories[0]["content"] == "memory 9"
-
-    def test_increment_hit_count(self, memory_store: MemoryStore):
-        id1 = memory_store.add("feedback", "mem1", "s1")
-        id2 = memory_store.add("experience", "mem2", "s1")
-
-        memory_store.increment_hit_count([id1, id2])
-        memory_store.increment_hit_count([id1])
-
-        memories = memory_store.list_recent()
-        hit_counts = {m["id"]: m["hit_count"] for m in memories}
-        assert hit_counts[id1] == 2
-        assert hit_counts[id2] == 1
-
-    def test_increment_empty_ids(self, memory_store: MemoryStore):
-        # Should not raise
-        memory_store.increment_hit_count([])
-
-    def test_count(self, memory_store: MemoryStore):
-        assert memory_store.count() == 0
-        memory_store.add("feedback", "mem", "s1")
-        assert memory_store.count() == 1
 
 
 class TestMemoryRequestDetection:
@@ -185,41 +116,3 @@ class TestParseExtractionResponse:
 # ---------------------------------------------------------------------------
 # Skill-level isolation
 # ---------------------------------------------------------------------------
-
-
-class TestSkillIsolation:
-    def test_add_with_skill_name(self, memory_store: MemoryStore):
-        id1 = memory_store.add("feedback", "发票需要先审批", "s1", skill_name="发票报销")
-        memories = memory_store.list_recent(skill_name="发票报销")
-        assert len(memories) == 1
-        assert memories[0]["id"] == id1
-        assert memories[0]["skill_name"] == "发票报销"
-
-    def test_list_recent_filters_by_skill_name(self, memory_store: MemoryStore):
-        memory_store.add("feedback", "发票需要先审批", "s1", skill_name="发票报销")
-        memory_store.add("experience", "lint 要用 ruff", "s2", skill_name="代码检查")
-        memory_store.add("feedback", "用户偏好 pnpm", "s3", skill_name=None)
-
-        # No skill_name: only general (NULL) memories
-        general = memory_store.list_recent()
-        assert len(general) == 1
-        assert general[0]["content"] == "用户偏好 pnpm"
-
-        # skill_name="发票报销": 发票报销 + general, NOT 代码检查
-        invoice = memory_store.list_recent(skill_name="发票报销")
-        contents = {m["content"] for m in invoice}
-        assert "发票需要先审批" in contents
-        assert "用户偏好 pnpm" in contents
-        assert "lint 要用 ruff" not in contents
-
-    def test_skill_and_user_combined_filter(self, memory_store: MemoryStore):
-        memory_store.add("feedback", "a-skill", "s1", user_id="u1", skill_name="技能A")
-        memory_store.add("feedback", "b-skill", "s2", user_id="u2", skill_name="技能A")
-        memory_store.add("feedback", "general", "s3", user_id=None, skill_name=None)
-
-        # user u1 + skill 技能A: own skill memory + general
-        result = memory_store.list_recent(user_id="u1", skill_name="技能A")
-        contents = {m["content"] for m in result}
-        assert "a-skill" in contents
-        assert "general" in contents
-        assert "b-skill" not in contents

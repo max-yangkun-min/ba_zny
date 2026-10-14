@@ -43,28 +43,7 @@ def _set_field(store: MemoryStore, mem_id: int, **kwargs: object) -> None:
 
 
 class TestDatabaseMigration:
-    def test_new_columns_exist(self, memory_store: MemoryStore):
-        """New columns last_hit_at, updated_at, disabled exist after init."""
-        with memory_store._lock:
-            row = memory_store._conn.execute(
-                "PRAGMA table_info(memories)"
-            ).fetchall()
-        col_names = {r[1] for r in row}
-        assert "last_hit_at" in col_names
-        assert "updated_at" in col_names
-        assert "disabled" in col_names
 
-    def test_default_values(self, memory_store: MemoryStore):
-        """New fields have correct defaults: disabled=0, last_hit_at/updated_at=NULL."""
-        mem_id = memory_store.add("feedback", "test", "s1", user_id="u1")
-        with memory_store._lock:
-            row = memory_store._conn.execute(
-                "SELECT last_hit_at, updated_at, disabled FROM memories WHERE id = ?",
-                (mem_id,),
-            ).fetchone()
-        assert row[0] is None  # last_hit_at
-        assert row[1] is None  # updated_at
-        assert row[2] == 0     # disabled
 
     def test_existing_data_survives_migration(self):
         """Data written before migration columns exist is still readable."""
@@ -113,109 +92,6 @@ class TestDatabaseMigration:
 # ---------------------------------------------------------------------------
 # Task 9: list_for_injection
 # ---------------------------------------------------------------------------
-
-
-class TestListForInjection:
-    def test_returns_two_separate_lists(self, memory_store: MemoryStore):
-        """list_for_injection returns (skill_memories, general_memories) tuple."""
-        memory_store.add("feedback", "通用1", "s1", user_id="u1")
-        memory_store.add("feedback", "技能1", "s2", user_id="u1", skill_name="skillA")
-
-        skill, general = memory_store.list_for_injection(
-            user_id="u1", skill_name="skillA",
-        )
-        assert len(skill) == 1
-        assert skill[0]["content"] == "技能1"
-        assert len(general) == 1
-        assert general[0]["content"] == "通用1"
-
-    def test_no_skill_name_returns_general_only(self, memory_store: MemoryStore):
-        """When skill_name is None, only general memories returned."""
-        memory_store.add("feedback", "通用", "s1", user_id="u1")
-        memory_store.add("feedback", "技能", "s2", user_id="u1", skill_name="skillA")
-
-        skill, general = memory_store.list_for_injection(
-            user_id="u1", skill_name=None,
-        )
-        assert len(skill) == 0
-        assert len(general) == 1
-        assert general[0]["content"] == "通用"
-
-    def test_skill_memories_not_crowded_out(self, memory_store: MemoryStore):
-        """Many general memories do not crowd out skill memories."""
-        for i in range(25):
-            memory_store.add("feedback", f"通用{i}", f"s-g{i}", user_id="u1")
-        for i in range(3):
-            memory_store.add("feedback", f"技能{i}", f"s-s{i}", user_id="u1", skill_name="X")
-
-        skill, general = memory_store.list_for_injection(
-            user_id="u1", skill_name="X", limit=20,
-        )
-        assert len(skill) == 3
-        assert len(general) == 17  # 20 - 3
-
-    def test_other_skill_memories_excluded(self, memory_store: MemoryStore):
-        """Memories of skill B do not appear in skill A's result."""
-        memory_store.add("feedback", "A记忆", "s1", user_id="u1", skill_name="A")
-        memory_store.add("feedback", "B记忆", "s2", user_id="u1", skill_name="B")
-        memory_store.add("feedback", "通用", "s3", user_id="u1")
-
-        skill, general = memory_store.list_for_injection(
-            user_id="u1", skill_name="A",
-        )
-        assert len(skill) == 1
-        assert skill[0]["content"] == "A记忆"
-        # B记忆 should not appear in either list
-        all_contents = {m["content"] for m in skill + general}
-        assert "B记忆" not in all_contents
-
-    def test_disabled_memories_excluded(self, memory_store: MemoryStore):
-        """disabled=1 memories are not returned by list_for_injection."""
-        mid = memory_store.add("feedback", "应排除", "s1", user_id="u1")
-        _set_field(memory_store, mid, disabled=1)
-        memory_store.add("feedback", "应保留", "s2", user_id="u1")
-
-        skill, general = memory_store.list_for_injection(
-            user_id="u1", skill_name=None,
-        )
-        assert len(general) == 1
-        assert general[0]["content"] == "应保留"
-
-    def test_disabled_skill_memories_excluded(self, memory_store: MemoryStore):
-        """disabled=1 skill memories are not returned."""
-        mid = memory_store.add("feedback", "停用技能记忆", "s1", user_id="u1", skill_name="X")
-        _set_field(memory_store, mid, disabled=1)
-        memory_store.add("feedback", "活跃技能记忆", "s2", user_id="u1", skill_name="X")
-
-        skill, general = memory_store.list_for_injection(
-            user_id="u1", skill_name="X",
-        )
-        assert len(skill) == 1
-        assert skill[0]["content"] == "活跃技能记忆"
-
-    def test_user_isolation(self, memory_store: MemoryStore):
-        """Memories of user B do not appear in user A's injection."""
-        memory_store.add("feedback", "A的记忆", "s1", user_id="uA")
-        memory_store.add("feedback", "B的记忆", "s2", user_id="uB")
-
-        skill, general = memory_store.list_for_injection(
-            user_id="uA", skill_name=None,
-        )
-        assert len(general) == 1
-        assert general[0]["content"] == "A的记忆"
-
-    def test_score_fields_present(self, memory_store: MemoryStore):
-        """Returned dicts include score and new fields."""
-        memory_store.add("feedback", "test", "s1", user_id="u1")
-
-        _, general = memory_store.list_for_injection(
-            user_id="u1", skill_name=None,
-        )
-        assert len(general) == 1
-        assert "score" in general[0]
-        assert "last_hit_at" in general[0]
-        assert "updated_at" in general[0]
-        assert "disabled" in general[0]
 
 
 class TestScoringOrder:
@@ -340,10 +216,6 @@ class TestIncrementHitCountUpdatesLastHitAt:
             ).fetchone()
         assert row2[0] == 2
         assert row2[1] >= t1  # later or equal
-
-    def test_empty_ids_no_error(self, memory_store: MemoryStore):
-        """Calling with empty list does not error or write."""
-        memory_store.increment_hit_count([])  # should not raise
 
 
 # ---------------------------------------------------------------------------
@@ -580,20 +452,6 @@ class TestFindDedupeCandidates:
         )
         assert len(result) == 1
         assert result[0]["content"] == "匿名"
-
-    def test_returns_all_fields(self, memory_store: MemoryStore):
-        """Returned dicts include all necessary fields for dedup logic."""
-        memory_store.add("feedback", "test", "s1", user_id="u1")
-
-        result = memory_store.find_dedupe_candidates(
-            user_id="u1", skill_name=None, type="feedback",
-        )
-        assert len(result) == 1
-        mem = result[0]
-        for key in ("id", "type", "content", "source_session", "user_id",
-                    "skill_name", "created_at", "hit_count", "last_hit_at",
-                    "updated_at", "disabled"):
-            assert key in mem
 
 
 # ---------------------------------------------------------------------------

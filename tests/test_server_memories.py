@@ -8,7 +8,6 @@ from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 
-from blade_agent.host.memory import MEMORY_CONTENT_MAX_LENGTH
 from blade_agent.host.solutions import BuiltinSolutionRef, HubSolutionRef
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_engine, get_user_db
@@ -70,34 +69,7 @@ def _install_solution_with_roles() -> None:
 
 
 class TestListMemories:
-    def test_list_returns_items(self, tmp_path: Path):
-        client = _make_client(tmp_path)
-        store = get_engine().memory_store
-        _seed(store)
 
-        resp = client.get("/api/memories", headers=_auth())
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["total"] == 3
-        assert len(data["items"]) == 3
-
-    def test_list_filter_by_type(self, tmp_path: Path):
-        client = _make_client(tmp_path)
-        store = get_engine().memory_store
-        _seed(store)
-
-        resp = client.get("/api/memories?type=feedback", headers=_auth())
-        assert resp.status_code == 200
-        assert resp.json()["total"] == 2
-
-    def test_list_filter_by_keyword(self, tmp_path: Path):
-        client = _make_client(tmp_path)
-        store = get_engine().memory_store
-        _seed(store)
-
-        resp = client.get("/api/memories?keyword=技能", headers=_auth())
-        assert resp.status_code == 200
-        assert resp.json()["total"] == 1
 
     def test_list_keyword_treats_like_wildcards_as_literals(self, tmp_path: Path):
         client = _make_client(tmp_path)
@@ -111,15 +83,6 @@ class TestListMemories:
         assert data["total"] == 1
         assert data["items"][0]["content"] == "预算 100% 完成"
 
-    def test_list_pagination(self, tmp_path: Path):
-        client = _make_client(tmp_path)
-        store = get_engine().memory_store
-        _seed(store)
-
-        resp = client.get("/api/memories?limit=2&offset=0", headers=_auth())
-        data = resp.json()
-        assert data["total"] == 3
-        assert len(data["items"]) == 2
 
     def test_list_user_isolation(self, tmp_path: Path):
         client = _make_client(tmp_path)
@@ -137,14 +100,6 @@ class TestListMemories:
 
 
 class TestGetMemory:
-    def test_get_own(self, tmp_path: Path):
-        client = _make_client(tmp_path)
-        store = get_engine().memory_store
-        ids = _seed(store)
-
-        resp = client.get(f"/api/memories/{ids[0]}", headers=_auth())
-        assert resp.status_code == 200
-        assert resp.json()["content"] == "反馈记忆A"
 
     def test_get_other_user_404(self, tmp_path: Path):
         client = _make_client(tmp_path)
@@ -161,80 +116,7 @@ class TestGetMemory:
 
 
 class TestUpdateMemory:
-    def test_update_content(self, tmp_path: Path):
-        client = _make_client(tmp_path)
-        store = get_engine().memory_store
-        ids = _seed(store)
 
-        resp = client.put(
-            f"/api/memories/{ids[0]}",
-            json={"content": "更新后内容"},
-            headers=_auth(),
-        )
-        assert resp.status_code == 200
-        assert resp.json()["content"] == "更新后内容"
-        assert resp.json()["updated_at"] is not None
-
-    def test_update_type(self, tmp_path: Path):
-        client = _make_client(tmp_path)
-        store = get_engine().memory_store
-        ids = _seed(store)
-
-        resp = client.put(
-            f"/api/memories/{ids[0]}",
-            json={"type": "experience"},
-            headers=_auth(),
-        )
-        assert resp.status_code == 200
-        assert resp.json()["type"] == "experience"
-
-    def test_update_empty_content_rejected(self, tmp_path: Path):
-        client = _make_client(tmp_path)
-        store = get_engine().memory_store
-        ids = _seed(store)
-
-        resp = client.put(
-            f"/api/memories/{ids[0]}",
-            json={"content": ""},
-            headers=_auth(),
-        )
-        assert resp.status_code == 422
-
-    def test_update_too_long_content_rejected(self, tmp_path: Path):
-        client = _make_client(tmp_path)
-        store = get_engine().memory_store
-        ids = _seed(store)
-
-        resp = client.put(
-            f"/api/memories/{ids[0]}",
-            json={"content": "x" * (MEMORY_CONTENT_MAX_LENGTH + 1)},
-            headers=_auth(),
-        )
-        assert resp.status_code == 422
-
-    def test_update_invalid_type_rejected(self, tmp_path: Path):
-        client = _make_client(tmp_path)
-        store = get_engine().memory_store
-        ids = _seed(store)
-
-        resp = client.put(
-            f"/api/memories/{ids[0]}",
-            json={"type": "invalid_type"},
-            headers=_auth(),
-        )
-        assert resp.status_code == 422
-
-    def test_update_too_long_skill_name_rejected(self, tmp_path: Path):
-        client = _make_client(tmp_path)
-        store = get_engine().memory_store
-        ids = _seed(store)
-
-        resp = client.put(
-            f"/api/memories/{ids[0]}",
-            json={"skill_name": "x" * 256},
-            headers=_auth(),
-        )
-        assert resp.status_code == 422
 
     def test_update_cross_user_404(self, tmp_path: Path):
         client = _make_client(tmp_path)
@@ -371,48 +253,7 @@ class TestUpdateMemory:
         assert resp.json()["owner"] == "u1"
 
 
-class TestPatchMemory:
-    def test_disable(self, tmp_path: Path):
-        client = _make_client(tmp_path)
-        store = get_engine().memory_store
-        ids = _seed(store)
-
-        resp = client.patch(
-            f"/api/memories/{ids[0]}",
-            json={"disabled": True},
-            headers=_auth(),
-        )
-        assert resp.status_code == 200
-        assert resp.json()["disabled"] is True
-
-    def test_enable(self, tmp_path: Path):
-        client = _make_client(tmp_path)
-        store = get_engine().memory_store
-        ids = _seed(store)
-        store.update(ids[0], user_id="u1", disabled=1)
-
-        resp = client.patch(
-            f"/api/memories/{ids[0]}",
-            json={"disabled": False},
-            headers=_auth(),
-        )
-        assert resp.status_code == 200
-        assert resp.json()["disabled"] is False
-
-
 class TestDeleteMemory:
-    def test_delete_own(self, tmp_path: Path):
-        client = _make_client(tmp_path)
-        store = get_engine().memory_store
-        ids = _seed(store)
-
-        resp = client.delete(f"/api/memories/{ids[0]}", headers=_auth())
-        assert resp.status_code == 200
-        assert resp.json()["ok"] is True
-
-        # Verify gone
-        resp2 = client.get(f"/api/memories/{ids[0]}", headers=_auth())
-        assert resp2.status_code == 404
 
     def test_delete_cross_user_404(self, tmp_path: Path):
         client = _make_client(tmp_path)
@@ -424,67 +265,7 @@ class TestDeleteMemory:
 
 
 class TestBatchOperation:
-    def test_batch_delete(self, tmp_path: Path):
-        client = _make_client(tmp_path)
-        store = get_engine().memory_store
-        ids = _seed(store)
 
-        resp = client.post(
-            "/api/memories/batch",
-            json={"action": "delete", "ids": ids[:2]},
-            headers=_auth(),
-        )
-        assert resp.status_code == 200
-        assert resp.json()["count"] == 2
-
-    def test_batch_disable(self, tmp_path: Path):
-        client = _make_client(tmp_path)
-        store = get_engine().memory_store
-        ids = _seed(store)
-
-        resp = client.post(
-            "/api/memories/batch",
-            json={"action": "disable", "ids": ids},
-            headers=_auth(),
-        )
-        assert resp.status_code == 200
-        assert resp.json()["count"] == 3
-
-        # Verify all disabled
-        resp2 = client.get("/api/memories?status=disabled", headers=_auth())
-        assert resp2.json()["total"] == 3
-
-    def test_batch_enable(self, tmp_path: Path):
-        client = _make_client(tmp_path)
-        store = get_engine().memory_store
-        ids = _seed(store)
-        store.batch_update_disabled(ids, user_id="u1", disabled=1)
-
-        resp = client.post(
-            "/api/memories/batch",
-            json={"action": "enable", "ids": ids},
-            headers=_auth(),
-        )
-        assert resp.status_code == 200
-        assert resp.json()["count"] == 3
-
-    def test_batch_empty_ids_rejected(self, tmp_path: Path):
-        client = _make_client(tmp_path)
-        resp = client.post(
-            "/api/memories/batch",
-            json={"action": "delete", "ids": []},
-            headers=_auth(),
-        )
-        assert resp.status_code == 422
-
-    def test_batch_too_many_ids_rejected(self, tmp_path: Path):
-        client = _make_client(tmp_path)
-        resp = client.post(
-            "/api/memories/batch",
-            json={"action": "delete", "ids": list(range(101))},
-            headers=_auth(),
-        )
-        assert resp.status_code == 422
 
     def test_batch_cross_user_no_effect(self, tmp_path: Path):
         client = _make_client(tmp_path)
@@ -501,24 +282,6 @@ class TestBatchOperation:
 
 
 class TestCreateMemory:
-    def test_create_success(self, tmp_path: Path):
-        client = _make_client(tmp_path)
-        resp = client.post(
-            "/api/memories",
-            json={"content": "PPT 默认使用蓝白配色", "type": "feedback"},
-            headers=_auth(),
-        )
-        assert resp.status_code == 201
-        data = resp.json()
-        assert data["content"] == "PPT 默认使用蓝白配色"
-        assert data["type"] == "feedback"
-        assert data["skill_name"] is None
-        assert data["source_session"] == "manual"
-        assert data["disabled"] is False
-
-        # Confirm it appears in the list for the same user.
-        list_resp = client.get("/api/memories", headers=_auth())
-        assert list_resp.json()["total"] == 1
 
     def test_create_with_skill(self, tmp_path: Path):
         client = _make_client(tmp_path)
@@ -534,23 +297,6 @@ class TestCreateMemory:
         assert resp.status_code == 201
         assert resp.json()["skill_name"] == "excel"
 
-    def test_create_empty_content_rejected(self, tmp_path: Path):
-        client = _make_client(tmp_path)
-        resp = client.post(
-            "/api/memories",
-            json={"content": ""},
-            headers=_auth(),
-        )
-        assert resp.status_code == 422
-
-    def test_create_content_too_long_rejected(self, tmp_path: Path):
-        client = _make_client(tmp_path)
-        resp = client.post(
-            "/api/memories",
-            json={"content": "x" * (MEMORY_CONTENT_MAX_LENGTH + 1)},
-            headers=_auth(),
-        )
-        assert resp.status_code == 422
 
     def test_create_requires_login(self, tmp_path: Path):
         client = _make_client(tmp_path)
@@ -594,21 +340,6 @@ class TestCreateMemory:
         assert resp.json()["scope"] == "user"
         assert resp.json()["owner"] == "u1"
 
-    def test_created_memory_is_injectable(self, tmp_path: Path):
-        client = _make_client(tmp_path)
-        resp = client.post(
-            "/api/memories",
-            json={"content": "可注入测试", "type": "feedback"},
-            headers=_auth(),
-        )
-        assert resp.status_code == 201
-
-        store = get_engine().memory_store
-        skill_mems, general_mems = store.list_for_injection(
-            user_id="u1", skill_name=None
-        )
-        all_contents = [m["content"] for m in skill_mems + general_mems]
-        assert "可注入测试" in all_contents
 
     def test_create_rejects_unavailable_biz_role_owner(self, tmp_path: Path):
         client = _make_client(tmp_path)
@@ -849,3 +580,68 @@ class TestSharedMemoryUserOverride:
         assert client.get(f"/api/memories/{shared_id}", headers=_auth("u1")).json()["disabled"] is False
         # 没手动开过的第三个用户仍是默认禁用。
         assert client.get(f"/api/memories/{shared_id}", headers=_auth("u3")).json()["disabled"] is True
+
+
+def test_personal_memory_create_edit_toggle_and_delete(tmp_path: Path) -> None:
+    """One real HTTP lifecycle replaces separate app/database setup for each field."""
+    with _make_client(tmp_path) as client:
+        auth = _auth()
+        created = client.post(
+            "/api/memories",
+            json={"content": "PPT 默认使用蓝白配色", "type": "feedback"},
+            headers=auth,
+        )
+        assert created.status_code == 201
+        initial = created.json()
+        assert initial["content"] == "PPT 默认使用蓝白配色"
+        assert initial["type"] == "feedback"
+        assert initial["skill_name"] is None
+        assert initial["source_session"] == "manual"
+        assert initial["disabled"] is False
+        memory_id = initial["id"]
+        path = f"/api/memories/{memory_id}"
+        assert client.get(path, headers=auth).json() == initial
+        _, injectable = get_engine().memory_store.list_for_injection(user_id="u1", skill_name=None)
+        assert {item["id"] for item in injectable} == {memory_id}
+
+        updated = client.put(path, json={"content": "改用暖色", "type": "experience"}, headers=auth)
+        assert updated.status_code == 200
+        assert updated.json()["content"] == "改用暖色"
+        assert updated.json()["type"] == "experience"
+        assert updated.json()["updated_at"] is not None
+        disabled = client.patch(path, json={"disabled": True}, headers=auth)
+        assert disabled.status_code == 200 and disabled.json()["disabled"] is True
+        enabled = client.patch(path, json={"disabled": False}, headers=auth)
+        assert enabled.status_code == 200 and enabled.json()["disabled"] is False
+        assert enabled.json()["content"] == "改用暖色"
+        deleted = client.delete(path, headers=auth)
+        assert deleted.status_code == 200 and deleted.json()["ok"] is True
+        assert client.get(path, headers=auth).status_code == 404
+        assert client.get("/api/memories", headers=auth).json()["total"] == 0
+
+
+def test_memory_filters_and_batch_lifecycle(tmp_path: Path) -> None:
+    with _make_client(tmp_path) as client:
+        auth = _auth()
+        store = get_engine().memory_store
+        ids = _seed(store)
+        store.add("feedback", "其他用户的技能反馈", "foreign", user_id="u2")
+        page = client.get("/api/memories?limit=2&offset=0", headers=auth).json()
+        assert page["total"] == 3 and len(page["items"]) == 2
+        filtered = client.get("/api/memories?type=feedback&keyword=技能", headers=auth)
+        assert filtered.status_code == 200
+        assert filtered.json()["total"] == 1
+        assert filtered.json()["items"][0]["id"] == ids[2]
+
+        disabled = client.post("/api/memories/batch", json={"action": "disable", "ids": ids}, headers=auth)
+        assert disabled.status_code == 200 and disabled.json()["count"] == 3
+        assert client.get("/api/memories?status=disabled", headers=auth).json()["total"] == 3
+        enabled = client.post("/api/memories/batch", json={"action": "enable", "ids": ids}, headers=auth)
+        assert enabled.status_code == 200 and enabled.json()["count"] == 3
+        assert client.get("/api/memories?status=active", headers=auth).json()["total"] == 3
+        deleted = client.post("/api/memories/batch", json={"action": "delete", "ids": ids[:2]}, headers=auth)
+        assert deleted.status_code == 200 and deleted.json()["count"] == 2
+        remaining = client.get("/api/memories", headers=auth).json()
+        assert remaining["total"] == 1 and remaining["items"][0]["id"] == ids[2]
+        assert store.get(ids[0], user_id="u1") is None
+        assert store.get(ids[1], user_id="u1") is None

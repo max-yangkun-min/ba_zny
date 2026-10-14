@@ -8,10 +8,21 @@ on:
   pull_request:
     paths:
       - 'web/apps/desktop/**'
+      - 'web/package.json'
+      - 'web/tsconfig.base.json'
+      - 'web/scripts/install-git-hooks.cjs'
       - 'web/pnpm-workspace.yaml'
       - 'web/pnpm-lock.yaml'
       - 'builtin/clis/blade-cli/**'
+      - 'daemonrpc/**'
+      - 'go.work'
+      - '.github/actions/private-go/**'
+      - 'cicd/github-known-hosts'
       - '.github/workflows/desktop-windows.yml'
+
+concurrency:
+  group: desktop-windows-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read

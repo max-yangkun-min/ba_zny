@@ -36,13 +36,6 @@ def test_allocate_deploy_port_rejects_inverted_range() -> None:
     assert exc_info.value.status_code == 422
 
 
-def test_allocate_deploy_port_defaults_match_legacy_deploy_range() -> None:
-    """跟老版 blade deploy CLI 用同一个默认端口区间(25001-27000),避免两套机制
-    分配到重叠但语义不同的端口。"""
-    from blade_agent.host.deploy.manager import DEPLOY_PORT_END, DEPLOY_PORT_START
-
-    assert blade_os_deploy_module.DEPLOY_PORT_START == DEPLOY_PORT_START
-    assert blade_os_deploy_module.DEPLOY_PORT_END == DEPLOY_PORT_END
 
 
 def test_get_sandbox_image_returns_configured_tag(monkeypatch: pytest.MonkeyPatch) -> None:

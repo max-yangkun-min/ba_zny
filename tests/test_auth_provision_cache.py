@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
+from datetime import datetime, timezone
 
 import pytest
 from blade_auth_client import CasdoorClaims
 
 from blade_agent.server import auth_setup
+from blade_agent.server.auth import User
 from blade_agent.server.auth_setup import (
     BladeAgentProvisioner,
     ProvisionCache,
@@ -155,12 +157,12 @@ async def test_concurrent_first_login_still_converges(user_db, monkeypatch):
     assert user_db.list_user_ids() == ["alice-sub"]
 
 
-def test_entries_stay_bounded(user_db):
+def test_entries_stay_bounded():
     cache = ProvisionCache(ttl_seconds=60.0, max_entries=2)
     users = []
     for index in range(4):
         claims = CasdoorClaims(sub=f"sub-{index}")
-        user = user_db.ensure_casdoor_user(claims.sub, claims.sub)
+        user = User(id=claims.sub, username=claims.sub, created_at=datetime(2026, 1, 1, tzinfo=timezone.utc))
         users.append(user)
         cache.put(_provision_fingerprint(claims), user)
 
@@ -169,9 +171,9 @@ def test_entries_stay_bounded(user_db):
     assert cache.get(_provision_fingerprint(CasdoorClaims(sub="sub-3"))) is users[-1]
 
 
-def test_claims_without_subject_are_never_cached(user_db):
+def test_claims_without_subject_are_never_cached():
     cache = ProvisionCache()
-    user = user_db.ensure_casdoor_user("alice-sub", "alice")
+    user = User(id="alice-sub", username="alice", created_at=datetime(2026, 1, 1, tzinfo=timezone.utc))
 
     assert _provision_fingerprint(CasdoorClaims(sub="")) is None
     cache.put(None, user)

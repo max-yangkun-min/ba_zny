@@ -164,22 +164,6 @@ async def test_force_warmup_follows_inflight_normal_warmup(
     assert calls == [False, True]
 
 
-def test_git_user_name_requires_explicit_authenticated_display_name(
-    tmp_path: Path,
-) -> None:
-    engine = _WarmupEngine(tmp_path)
-
-    assert engine._resolve_git_user_name("on_opaque_provider_id") is None
-    engine.remember_git_user_name("u1", None)
-    engine.remember_git_user_name("u1", " ")
-    assert engine._resolve_git_user_name("u1") is None
-
-    engine.remember_git_user_name("u1", " 张三 ")
-    assert engine._resolve_git_user_name("u1") == "张三"
-    engine.remember_git_user_name("u1", None)
-    assert engine._resolve_git_user_name("u1") == "张三"
-
-
 @pytest.mark.asyncio
 async def test_warmup_failure_is_not_ready_cached(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

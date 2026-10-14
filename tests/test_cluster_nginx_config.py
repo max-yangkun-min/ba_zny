@@ -117,6 +117,19 @@ def _write_executable(path: Path, content: str) -> None:
     path.chmod(0o755)
 
 
+def _signal_script(source: Path, target: Path, *, readiness: str) -> Path:
+    """Stub network readiness for fake daemons, leaving supervision unchanged."""
+    text = source.read_text(encoding="utf-8")
+    if source == RUNTIME_ENTRYPOINT:
+        start = text.index("wait_for_port() {")
+        end = text.index('\necho "blade-agent entrypoint: starting Go service', start)
+        text = text[:start] + 'wait_for_port() { return 0; }\n' + text[end:]
+    else:
+        text = text.replace('(exec 3<>/dev/tcp/127.0.0.1/18021) 2>/dev/null', readiness)
+    _write_executable(target, text)
+    return target
+
+
 def _fake_runtime_env(tmp_path: Path) -> tuple[dict[str, str], Path]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -162,14 +175,6 @@ while :; do sleep 0.05; done
     _write_executable(
         bin_dir / "uvicorn",
         """#!/usr/bin/env bash
-if [[ -n "${FAKE_UVICORN_EXIT_STATUS:-}" ]]; then
-    echo ready >"$FAKE_STATE/uvicorn.ready"
-    for _ in {1..100}; do
-        [[ -f "$FAKE_STATE/nginx.ready" ]] && break
-        sleep 0.01
-    done
-    exit "$FAKE_UVICORN_EXIT_STATUS"
-fi
 trap 'echo term >"$FAKE_STATE/uvicorn.term"; exit 0' TERM INT QUIT
 for ((i = 1; i <= $#; i++)); do
     if [[ "${!i}" == "--port" ]]; then
@@ -177,6 +182,13 @@ for ((i = 1; i <= $#; i++)); do
         echo "${!j}" >>"$FAKE_STATE/uvicorn.ports"
     fi
 done
+if [[ -n "${FAKE_UVICORN_EXIT_STATUS:-}" && ! -f "$FAKE_STATE/uvicorn.failed" ]]; then
+    echo "$$" >"$FAKE_STATE/uvicorn.failed"
+    echo ready >"$FAKE_STATE/uvicorn.ready"
+    while [[ ! -f "$FAKE_STATE/nginx.ready" ]]; do sleep 0.01; done
+    exit "$FAKE_UVICORN_EXIT_STATUS"
+fi
+echo "$$" >"$FAKE_STATE/uvicorn.pid"
 echo ready >"$FAKE_STATE/uvicorn.ready"
 while :; do sleep 0.05; done
 """,
@@ -184,6 +196,10 @@ while :; do sleep 0.05; done
     _write_executable(
         bin_dir / "ba",
         """#!/usr/bin/env bash
+if [[ -n "${FAKE_BA_EXIT_STATUS:-}" ]]; then
+    while [[ ! -f "$FAKE_STATE/nginx.ready" ]]; do sleep 0.01; done
+    exit "$FAKE_BA_EXIT_STATUS"
+fi
 trap 'echo term >\"$FAKE_STATE/ba.term\"; exit 0' TERM INT QUIT
 echo ready >\"$FAKE_STATE/ba.ready\"
 while :; do sleep 0.05; done
@@ -243,6 +259,7 @@ def test_start_server_forwards_signal_to_wrapper_descendants(
     )
     wrapper = """#!/usr/bin/env bash
 name=$(basename "$0")
+if [[ "$*" == *"./ba/cmd/runner"* ]]; then name=runner; fi
 (
     trap 'echo term >"$FAKE_STATE/$name.child.term"; exit 0' TERM INT QUIT
     echo "$BASHPID" >"$FAKE_STATE/$name.child.pid"
@@ -264,18 +281,19 @@ wait "$child"
             "BLADE_AGENT_INTERNAL_PORT": "18081",
         }
     )
+    script = _signal_script(START_SERVER, tmp_path / "start_server.sh", readiness='[[ -f "$FAKE_STATE/go.child.ready" ]]')
     process = subprocess.Popen(
-        [str(START_SERVER)],
+        [str(script)],
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
     )
     try:
-        _wait_for_files([state_dir / "uv.child.ready", state_dir / "go.child.ready"])
+        _wait_for_files([state_dir / f"{name}.child.ready" for name in ("uv", "go", "runner")])
         process.send_signal(shutdown_signal)
         process.communicate(timeout=5)
-        _wait_for_files([state_dir / "uv.child.term", state_dir / "go.child.term"])
+        _wait_for_files([state_dir / f"{name}.child.term" for name in ("uv", "go", "runner")])
     finally:
         if process.poll() is None:
             process.kill()
@@ -374,7 +392,7 @@ def test_runtime_entrypoint_rejects_colliding_daemon_worker_port(
 @pytest.mark.parametrize(
     ("exit_env", "exit_status", "terminated_process"),
     [
-        ("FAKE_UVICORN_EXIT_STATUS", 23, "nginx"),
+        ("FAKE_BA_EXIT_STATUS", 23, "uvicorn"),
         ("FAKE_NGINX_EXIT_STATUS", 24, "uvicorn"),
     ],
 )
@@ -386,9 +404,10 @@ def test_runtime_entrypoint_exits_when_either_child_exits(
 ) -> None:
     env, state_dir = _fake_runtime_env(tmp_path)
     env[exit_env] = str(exit_status)
+    script = _signal_script(RUNTIME_ENTRYPOINT, tmp_path / "entrypoint.sh", readiness="")
 
     completed = subprocess.run(
-        [str(RUNTIME_ENTRYPOINT)],
+        [str(script)],
         env=env,
         text=True,
         capture_output=True,
@@ -396,15 +415,16 @@ def test_runtime_entrypoint_exits_when_either_child_exits(
         check=False,
     )
 
-    assert completed.returncode == exit_status
+    assert completed.returncode == 1
     assert (state_dir / f"{terminated_process}.term").is_file()
 
 
 @pytest.mark.process
 def test_runtime_entrypoint_forwards_term_to_both_children(tmp_path: Path) -> None:
     env, state_dir = _fake_runtime_env(tmp_path)
+    script = _signal_script(RUNTIME_ENTRYPOINT, tmp_path / "entrypoint.sh", readiness="")
     process = subprocess.Popen(
-        [str(RUNTIME_ENTRYPOINT)],
+        [str(script)],
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -575,8 +595,9 @@ def test_daemon_worker_only_exists_for_multiple_workers(
 
     # 自己一个进程组：收尾时整组一起杀，不依赖 entrypoint 的信号转发——
     # 本用例断言的是启动拓扑，不该被关闭语义的平台差异带偏。
+    script = _signal_script(RUNTIME_ENTRYPOINT, tmp_path / "entrypoint.sh", readiness="")
     process = subprocess.Popen(
-        [str(RUNTIME_ENTRYPOINT)], env=env, start_new_session=True
+        [str(script)], env=env, start_new_session=True
     )
     try:
         ports_file = state_dir / "uvicorn.ports"
@@ -606,6 +627,30 @@ def test_daemon_worker_only_exists_for_multiple_workers(
         with contextlib.suppress(ProcessLookupError):
             os.killpg(os.getpgid(process.pid), signal.SIGKILL)
         process.wait(timeout=10)
+
+
+@pytest.mark.process
+def test_runtime_restarts_http_worker_and_stops_its_replacement(tmp_path: Path) -> None:
+    env, state_dir = _fake_runtime_env(tmp_path)
+    env["FAKE_UVICORN_EXIT_STATUS"] = "23"
+    env["BLADE_AGENT_PYTHON_WORKERS"] = "1"
+    script = _signal_script(RUNTIME_ENTRYPOINT, tmp_path / "entrypoint.sh", readiness="")
+    process = subprocess.Popen([str(script)], env=env, start_new_session=True,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        _wait_for_files([state_dir / "uvicorn.failed", state_dir / "uvicorn.pid"], timeout=10)
+        assert (state_dir / "uvicorn.failed").read_text() != (state_dir / "uvicorn.pid").read_text()
+        assert process.poll() is None, "a restartable worker failure must not stop the service"
+        process.send_signal(signal.SIGTERM)
+        out, err = process.communicate(timeout=5)
+        assert process.returncode == 143, out + err
+        assert (state_dir / "uvicorn.term").exists()
+        assert (state_dir / "nginx.term").exists()
+        assert (state_dir / "ba.term").exists()
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.communicate(timeout=5)
 
 
 BROWSER_CHANNEL_LOCATIONS = (

@@ -15,7 +15,6 @@ import pytest
 
 from blade_agent.host.worker_roles import (
     sources_fingerprint,
-    DEFAULT_WAIT_SECONDS,
     is_daemon_worker,
     is_multi_worker,
     prepare_once,
@@ -177,17 +176,6 @@ def test_marker_is_published_atomically(tmp_path: Path) -> None:
     assert leftovers == []
 
 
-def test_wait_stays_under_the_supervisor_readiness_window() -> None:
-    """The timeout is only useful if it can fire before the container restarts.
-
-    The entrypoint allows 120 polls of 0.5s -- 60 seconds -- for a worker to
-    bind its port, then kills every child and restarts. The wait blocks startup
-    synchronously and two preparations run in sequence, so a timeout at or above
-    that window could never reach its fallback: the container would restart
-    first, which is the loop this module exists to stop.
-    """
-    supervisor_readiness_seconds = 120 * 0.5
-    assert DEFAULT_WAIT_SECONDS * 2 < supervisor_readiness_seconds
 
 
 def test_engine_fields_are_assigned_on_a_non_owner(

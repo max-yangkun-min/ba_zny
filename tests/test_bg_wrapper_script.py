@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import signal
+import shlex
 import subprocess
 import time
 from pathlib import Path
@@ -150,26 +151,34 @@ def test_result_is_withheld_while_the_child_ignores_term(tmp_path: Path) -> None
     confirmed and skip KILL escalation — reporting success while the process
     keeps running. The wrapper must re-wait until the pid is really gone.
     """
-    bg_root, task_dir = prepare(tmp_path, 'trap "" TERM\nsleep 6\n')
+    task_dir = tmp_path / "bg" / "bg-test"
+    ready = task_dir / "child.ready"
+    signalled = task_dir / "child.term"
+    release = task_dir / "child.release"
+    command = (
+        f"trap {shlex.quote('touch ' + shlex.quote(str(signalled)))} TERM\n"
+        f"touch {shlex.quote(str(ready))}\n"
+        f"while [ ! -f {shlex.quote(str(release))} ]; do sleep 0.01; done\n"
+    )
+    bg_root, task_dir = prepare(tmp_path, command)
     proc = run_wrapper(bg_root, "bg-test", background=True)
     try:
-        pgid_file = task_dir / "pgid"
-        assert wait_for(lambda: pgid_file.exists() and pgid_file.read_text().strip())
-        pgid = int(pgid_file.read_text(encoding="utf-8").strip())
-
+        # The child has installed its trap before the signal; pgid alone only
+        # proves that the wrapper exists, not that the child ignores TERM yet.
+        assert wait_for(ready.exists)
+        pgid = int((task_dir / "pgid").read_text())
         os.killpg(pgid, signal.SIGTERM)
-
-        # Give the trap time to run; the result must still be absent.
-        time.sleep(1.0)
+        assert wait_for(signalled.exists)
         assert read_result(task_dir) is None, "result published while child still alive"
         assert proc.poll() is None
-
-        # Once the child finally exits on its own, the result appears.
-        result = wait_for(lambda: read_result(task_dir), timeout=30.0)
-        assert result is not None
+        release.touch()
+        proc.wait(timeout=POLL_TIMEOUT)
+        result = read_result(task_dir)
+        assert result is not None and result["signal_forwarded"] is True
     finally:
+        release.touch()
         if proc.poll() is None:
-            proc.kill()
+            os.killpg(proc.pid, signal.SIGKILL)
             proc.wait(timeout=POLL_TIMEOUT)
 
 

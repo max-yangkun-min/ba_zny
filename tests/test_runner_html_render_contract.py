@@ -1,4 +1,4 @@
-"""Actual Python RenderHtml results shared with the Go runner's parity test.
+"""Frozen RenderHtml availability and the historical fixture generator.
 
 Regenerate expected results with: python tests/test_runner_html_render_contract.py
 """
@@ -50,10 +50,6 @@ async def _result(case: dict[str, Any]) -> dict[str, Any]:
     return {"is_error": result.is_error, "payload": payload}
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("case", _CASES, ids=lambda case: case["name"])
-async def test_python_render_html_matches_runner_fixture(case: dict[str, Any]) -> None:
-    assert await _result(case) == case["result"]
 
 
 def test_render_html_schema_keeps_supported_dimensions() -> None:

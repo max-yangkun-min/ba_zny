@@ -217,7 +217,7 @@ async def test_real_runner_preserves_context_and_user_message(chat_query, monkey
     f.engine._memory_service = LexicalMemoryService(store=memory)
     f.engine.apply_model_configs([
         EngineConfig(model="test-model", model_auth_mode="none", supports_vision=False),
-        EngineConfig(model="override-model", model_auth_mode="none", supports_vision=False),
+        EngineConfig(model="override-model", model_auth_mode="none", supports_vision=False, thinking_request_format="openai_reasoning_effort"),
     ], default_model="test-model")
     search = Mock(return_value=[SkillMeta(skill_id="remote-skill", description="Report evidence", local=False)])
     monkeypatch.setattr(f.engine.skill_registry, "auto_search", search)
@@ -231,11 +231,9 @@ async def test_real_runner_preserves_context_and_user_message(chat_query, monkey
     result = await run_go_context_turn(f.engine, go_replay_baseline_binary, f.sid, "请核对报告", "final-output", monkeypatch,
                                        run_input={"model_override": "override-model", "thinking_override": False, "reasoning_level_override": "high"})
     records = result["records"]
-    start = next(record for record in records if record["kind"] == "run_start")
-    assert start["run_spec"]["model"] == "override-model"
-    assert start["run_spec"]["provider"]["model"] == "override-model"
-    assert start["run_spec"]["thinking_override"] is False
-    assert start["run_spec"]["reasoning_level_override"] == "high"
+    # 验证实际发送给模型的值；run_start 不再持久化整份执行配置。
+    assert result["model"] == "override-model"
+    assert result["thinking"] == {"reasoning_effort": "none"}
     assert records[-1]["status"] == "completed"
     users = [record["message"] for record in records if record.get("message", {}).get("role") == "user" and record["kind"] == "message"]
     assert users[-1]["content"] == users[-1]["_display_content"] == "请核对报告"
@@ -390,8 +388,6 @@ async def test_background_wake_source_survives_live_event_and_history(chat_query
     result = await run_go_context_turn(f.engine, go_replay_baseline_binary, f.sid, prompt, "done", monkeypatch, run_input={"start_reason": start_reason})
     entry = next(record for record in result["records"] if record.get("message", {}).get("content") == prompt)
     assert entry["message"].get("_start_reason") == ("background-completion" if start_reason == "background-completion" else None)
-    start = next(record for record in result["records"] if record["kind"] == "run_start")
-    assert start["run_spec"]["start_reason"] == start_reason
     snapshots = [event["payload"]["turn"] for record in result["records"] for event in record.get("events", []) if event["type"] == "turn:snapshot"]
     assert any(turn["role"] == "user" for turn in snapshots)
     assert '"notification_type": "bg:wakeup"' not in json.dumps(snapshots)

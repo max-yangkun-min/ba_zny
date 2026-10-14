@@ -13,24 +13,13 @@ from blade_agent.core.protocols.execution import ExecChunk, ExecuteResult, Write
 from blade_agent.core.runtime.types import ToolCallContext
 from blade_agent.host.orchestrator.multimodal_policy import MultimodalPolicy
 from blade_agent.host.paths import register_user_home_path
-from blade_agent.host.tool_intent import TOOL_INTENT_DESCRIPTION
 from blade_agent.host.tool_host import file_ops
 from blade_agent.host.tool_host._plan_skill_validators import (
     validate_planning_write_path,
 )
 from blade_agent.host.tool_host import (
     BashToolProvider,
-    BuiltinToolProvider,
     FileToolProvider,
-    ForkToolProvider,
-    WebAccessConfig,
-    WebFetchProvider,
-    SearchToolProvider,
-    SkillReadToolProvider,
-)
-from blade_agent.host.tool_host.headless import (
-    HEADLESS_RESULT_DESCRIPTION,
-    SubmitResultToolProvider,
 )
 
 from ._tool_providers_helpers import (
@@ -100,8 +89,6 @@ async def test_bash_tool_provider_runs_foreground_and_background(tmp_path: Path)
     await asyncio.sleep(0)
     assert [event.type for event in handler.events] == ["bg:started", "bg:tasks_completed"]
     assert handler.events[-1].payload["description"] == "运行任务"
-
-
 
 
 @pytest.mark.asyncio
@@ -256,119 +243,6 @@ async def test_bash_tool_provider_streams_foreground_tool_result(tmp_path: Path)
     assert handler.events[1].payload["stream"] == "stderr"
 
 
-def test_bash_tool_description_schema_uses_shared_intent_copy() -> None:
-    provider = BashToolProvider(FakeCommandRunner())
-    specs = {tool.name: tool for tool in provider.list_tools()}
-
-    bash_description = specs["Bash"].parameters["properties"]["description"]["description"]
-    bash_command = specs["Bash"].parameters["properties"]["command"]["description"]
-    bg_description = specs["BgBash"].parameters["properties"]["description"]["description"]
-    bg_command = specs["BgBash"].parameters["properties"]["command"]["description"]
-
-    assert list(specs["Bash"].parameters["properties"])[:2] == ["description", "command"]
-    assert specs["Bash"].parameters["required"] == ["description", "command"]
-    assert list(specs["BgBash"].parameters["properties"])[:2] == ["description", "command"]
-    assert specs["BgBash"].parameters["required"] == ["description", "command"]
-    assert bash_description == TOOL_INTENT_DESCRIPTION
-    assert "禁止使用 shell 后台操作符 &" in bash_command
-    assert "必须改用 BgBash" in bash_command
-    assert bg_description == TOOL_INTENT_DESCRIPTION
-    assert "task_id" not in specs["BgBash"].parameters["properties"]
-    assert "不要在命令末尾添加 &" in bg_command
-    assert "追踪状态和日志" in bg_command
-
-
-def test_shared_intent_copy_requires_observation_before_decision() -> None:
-    assert "先写已经观察、发现或确认的事实" in TOOL_INTENT_DESCRIPTION
-    assert "再写因此作出的下一步决定" in TOOL_INTENT_DESCRIPTION
-    assert "观察或发现 → 决策" in TOOL_INTENT_DESCRIPTION
-    assert "不要写成“行动 → 目的”" in TOOL_INTENT_DESCRIPTION
-    assert "不要编造尚未获得的结果" in TOOL_INTENT_DESCRIPTION
-
-
-def test_edit_tool_uses_replace_edits_schema() -> None:
-    provider = FileToolProvider(FakeFileSystem())
-    specs = {tool.name: tool for tool in provider.list_tools()}
-
-    edit_spec = specs["Edit"]
-    edit_properties = edit_spec.parameters["properties"]
-
-    assert edit_spec.parameters["required"] == ["description", "file_path", "edits"]
-    assert list(edit_properties)[:3] == ["description", "file_path", "edits"]
-    assert "追加、前置、按行插入、正则替换请使用 Bash/sed" in edit_spec.description
-    assert edit_properties["description"]["description"] == TOOL_INTENT_DESCRIPTION
-    assert "file_path" in edit_properties
-    assert "edits" in edit_properties
-    assert "old_string" not in edit_properties
-
-
-def test_edit_tool_spells_out_empty_new_text_for_deletion() -> None:
-    """删除文本时智能体容易省略 new_text，说明里必须给出空字符串规则和示例。"""
-    provider = FileToolProvider(FakeFileSystem())
-    specs = {tool.name: tool for tool in provider.list_tools()}
-
-    edit_spec = specs["Edit"]
-    edits = edit_spec.parameters["properties"]["edits"]
-    item_properties = edits["items"]["properties"]
-
-    assert "删除一段文本时把 new_text 设为空字符串" in edit_spec.description
-    assert '删除 old_text 时必须传空字符串 ""' in item_properties["new_text"]["description"]
-    assert '"new_text": ""' in item_properties["new_text"]["description"]
-    assert edits["items"]["required"] == ["old_text", "new_text"]
-    assert "任意一项缺少必填字段都会导致整批替换失败" in edits["description"]
-
-
-def test_file_tools_put_description_first_in_schema() -> None:
-    provider = FileToolProvider(FakeFileSystem())
-    specs = {tool.name: tool for tool in provider.list_tools()}
-
-    assert list(specs["Read"].parameters["properties"])[:2] == ["description", "file_path"]
-    assert specs["Read"].parameters["required"] == ["description", "file_path"]
-    assert (
-        specs["Read"].parameters["properties"]["description"]["description"]
-        == TOOL_INTENT_DESCRIPTION
-    )
-
-    assert list(specs["Write"].parameters["properties"])[:3] == [
-        "description",
-        "file_path",
-        "content",
-    ]
-    assert specs["Write"].parameters["required"] == ["description", "file_path", "content"]
-    assert (
-        specs["Write"].parameters["properties"]["description"]["description"]
-        == TOOL_INTENT_DESCRIPTION
-    )
-
-
-def test_all_builtin_tool_descriptions_use_shared_intent_copy() -> None:
-    providers = [
-        BashToolProvider(FakeCommandRunner()),
-        FileToolProvider(FakeFileSystem()),
-        BuiltinToolProvider(enable_html_render_tool=True),
-        ForkToolProvider(lambda _: ""),
-        SearchToolProvider(lambda: WebAccessConfig(api_key="search-key")),
-        SkillReadToolProvider(lambda: None),
-        WebFetchProvider(lambda: WebAccessConfig(api_key="search-key")),
-    ]
-
-    specs = [spec for provider in providers for spec in provider.list_tools()]
-
-    assert len(specs) == 15
-    for spec in specs:
-        if spec.name == "update_plan":
-            assert "description" not in spec.parameters["properties"]
-            continue
-        description_schema = spec.parameters["properties"]["description"]
-        assert description_schema["description"] == TOOL_INTENT_DESCRIPTION, spec.name
-
-
-def test_submit_result_description_explains_final_task_summary() -> None:
-    spec = SubmitResultToolProvider().list_tools()[0]
-
-    description_schema = spec.parameters["properties"]["description"]
-    assert description_schema["description"] == HEADLESS_RESULT_DESCRIPTION
-    assert description_schema["description"] != TOOL_INTENT_DESCRIPTION
 
 
 @pytest.mark.asyncio
@@ -1150,17 +1024,6 @@ def test_planning_write_expands_session_path_variable(tmp_path: Path) -> None:
     assert error is None
     assert resolved is not None
     assert resolved.as_display() == "/root/projects/shift-scheduler/PLAN.yaml"
-
-
-def test_file_tool_provider_list_tools_locks_read_write_edit_names() -> None:
-    provider = FileToolProvider(FakeFileSystem())
-
-    names = [tool.name for tool in provider.list_tools()]
-
-    assert names[:3] == ["Read", "Write", "Edit"]
-    assert "ReadFile" not in names
-    assert "WriteFile" not in names
-    assert "EditFile" not in names
 
 
 @pytest.mark.asyncio

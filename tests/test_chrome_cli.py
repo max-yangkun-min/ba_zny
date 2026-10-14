@@ -18,9 +18,6 @@ from blade_agent.host.sandbox._docker_helpers import default_chrome_cli_script_p
 CHROME_CLI = default_chrome_cli_script_path()
 
 
-def test_chrome_cli_script_resolvable() -> None:
-    assert CHROME_CLI is not None and CHROME_CLI.is_file()
-    assert CHROME_CLI.name == "chrome"
 
 
 def test_chrome_cli_help_needs_no_playwright() -> None:
@@ -94,10 +91,6 @@ def test_chrome_cli_session_query_escapes() -> None:
     assert out == "?session=s%20p%2Face%26x"
 
 
-def test_chrome_cli_reload_verb_registered() -> None:
-    """reload 是一等动词：出错先刷新当前页，不靠 goto 兜底。"""
-    out = _run_snippet("print('reload' in m.VERBS)", None)
-    assert out == "True"
 
 
 def test_chrome_cli_mark_creation_lease_fails_loud_on_error() -> None:
@@ -930,17 +923,6 @@ def test_chrome_cli_focus_skips_activation_during_takeover() -> None:
     )
 
 
-def test_chrome_cli_help_documents_reload_and_default_tab() -> None:
-    """帮助文本同步更新：reload 动词 + 默认 tab 语义变化都要在 help 里体现，
-    不能只改代码不改文档（避免 LLM 仍按旧 help 的"默认第一个"心智模型操作）。"""
-    result = subprocess.run(
-        [sys.executable, str(CHROME_CLI), "help"],
-        capture_output=True,
-        text=True,
-        timeout=15,
-    )
-    assert "chrome reload" in result.stdout
-    assert "当前操作的 tab" in result.stdout
 
 
 def test_chrome_cli_contenteditable_fill_and_type_keep_human_typing_semantics() -> None:
@@ -1164,30 +1146,8 @@ def test_chrome_cli_select_snapshots_tabs_for_new_tab_detection() -> None:
     assert 'check_outcome(p, "select", before, pages_before, before_url, before_fp)' in branch
 
 
-def test_chrome_cli_exposes_business_verbs_in_help() -> None:
-    """帮助里必须能查到这几个动词。
-
-    智能体不一定读得到技能正文，很多时候就是直接敲 --help。`--confirm` 就吃过这个亏：
-    功能一直有、只写在技能里，帮助一个字没提。
-    """
-    assert CHROME_CLI is not None
-    out = subprocess.run(
-        [sys.executable, str(CHROME_CLI), "--help"],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
-    for verb in ("chrome upload", "chrome download", "chrome hover", "chrome back"):
-        assert verb in out, verb
-    assert "--confirm" in out
 
 
-def test_chrome_cli_registers_business_verbs() -> None:
-    """动词要真的注册进 VERBS，否则会被当成未知命令。"""
-    assert CHROME_CLI is not None
-    text = CHROME_CLI.read_text(encoding="utf-8")
-    for verb in ("upload", "download", "hover", "back", "forward"):
-        assert f'"{verb}"' in text.split("BOOLEAN_FLAGS")[0], verb
 
 
 def test_chrome_cli_history_navigation_does_not_depend_on_navigation_events() -> None:

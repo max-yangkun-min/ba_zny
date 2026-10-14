@@ -215,7 +215,7 @@ send: (text: string) => Promise<boolean>
 apiKey: string | undefined
 baseURL: string
 extraBody: Record<string, unknown> | undefined
-fetchImpl: { (input: RequestInfo | URL, init?: RequestInit): Promise<Response>; (input: string | URL | Request, init?: RequestInit): Promise<Response>; } | undefined
+fetchImpl: typeof fetch | undefined
 headers: Record<string, string> | undefined
 historyTurns: number | undefined
 maxToolRounds: number | undefined

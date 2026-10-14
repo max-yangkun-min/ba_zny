@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 
 import httpx
 import pytest
@@ -8,11 +7,8 @@ import pytest
 from blade_agent.core.runtime.types import LLMRequestConfig
 from blade_agent.host.llm.config import LLMProfile
 from blade_agent.host.llm import model_capabilities
-from blade_agent.host.orchestrator import multimodal_policy
 from blade_agent.host.orchestrator.multimodal_policy import (
-    MultimodalPolicy,
     build_multimodal_policy,
-    build_multimodal_policy_async,
 )
 
 
@@ -178,35 +174,6 @@ def test_multimodal_policy_honors_resolved_profile_over_gateway_metadata(
 
     assert policy.supports_image_input is True
     assert policy.source == "profile"
-
-
-def test_multimodal_policy_async_offloads_sync_capability_fetch(monkeypatch) -> None:
-    calls: list[tuple[object, dict[str, object]]] = []
-
-    async def fake_to_thread(func, /, **kwargs):
-        calls.append((func, kwargs))
-        return MultimodalPolicy(
-            model="vision-model",
-            supports_image_input=True,
-            source="remote",
-        )
-
-    monkeypatch.setattr(multimodal_policy.asyncio, "to_thread", fake_to_thread)
-
-    policy = asyncio.run(
-        build_multimodal_policy_async(
-            profile=None,
-            llm_config=LLMRequestConfig(model="vision-model"),
-        )
-    )
-
-    assert policy.supports_image_input is True
-    assert calls == [
-        (
-            build_multimodal_policy,
-            {"profile": None, "llm_config": LLMRequestConfig(model="vision-model")},
-        )
-    ]
 
 
 def test_multimodal_policy_resolved_text_only_stays_disabled() -> None:

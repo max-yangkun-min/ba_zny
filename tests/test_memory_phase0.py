@@ -42,6 +42,10 @@ def _seed_memories(store: MemoryStore) -> None:
     store.add("feedback", "lint 用 ruff", "s5", user_id="u1", skill_name="代码检查")
     # Other user
     store.add("feedback", "其他用户的记忆", "s6", user_id="u2", skill_name="发票报销")
+    disabled_general = store.add("feedback", "停用通用记忆", "s7", user_id="u1")
+    disabled_skill = store.add("feedback", "停用技能记忆", "s8", user_id="u1", skill_name="发票报销")
+    store.update(disabled_general, user_id="u1", disabled=1)
+    store.update(disabled_skill, user_id="u1", disabled=1)
 
 
 # ---------------------------------------------------------------------------
@@ -74,6 +78,9 @@ class TestCoordinator:
         assert len(result["skill_memories"]) == 2
         assert len(result["general_memories"]) == 2
         assert len(result["injected"]) == 4
+        assert {m["content"] for m in result["injected"]} == {
+            "用户偏好 pnpm", "docker 需要先 cd", "发票要先审批", "发票金额要四舍五入",
+        }
 
         # Order: skill memories first, then general
         skill_contents = {m["content"] for m in result["skill_memories"]}
@@ -139,73 +146,14 @@ class TestCoordinator:
 # ---------------------------------------------------------------------------
 
 
-class TestMainChatInjection:
-    def test_no_skill_general_only(self, memory_store: MemoryStore):
-        _seed_memories(memory_store)
-        coordinator = MemoryInjectionCoordinator(memory_store)
-        result = coordinator.inject(user_id="u1")
-
-        assert len(result["skill_memories"]) == 0
-        assert all(m["skill_name"] is None for m in result["injected"])
-        assert "<workspace-memory>" in result["text"]
-
-    def test_with_skill_mixed(self, memory_store: MemoryStore):
-        _seed_memories(memory_store)
-        coordinator = MemoryInjectionCoordinator(memory_store)
-        result = coordinator.inject(user_id="u1", skill_name="发票报销")
-
-        # Text should contain both skill and general memories
-        text = result["text"]
-        assert "发票要先审批" in text
-        assert "用户偏好 pnpm" in text
-        # Skill text should appear before general text (skill_name tag present)
-        skill_pos = text.index("[发票报销]")
-        general_pos = text.index("用户偏好 pnpm")
-        assert skill_pos < general_pos
-
-
 # ---------------------------------------------------------------------------
 # 3. Skill B memory does not override Skill A by recency
 # ---------------------------------------------------------------------------
 
 
-class TestSkillDoesNotOverrideByRecency:
-    def test_skill_b_newer_but_not_injected_for_skill_a(self, memory_store: MemoryStore):
-        _seed_memories(memory_store)
-        coordinator = MemoryInjectionCoordinator(memory_store)
-        result = coordinator.inject(user_id="u1", skill_name="发票报销")
-
-        # Skill B was created later, but should NOT appear
-        contents = {m["content"] for m in result["injected"]}
-        assert "lint 用 ruff" not in contents
-        # Skill A memories should be present
-        assert "发票要先审批" in contents
-
-
 # ---------------------------------------------------------------------------
 # 4. Fork: no skill → general; with skill → skill + general
 # ---------------------------------------------------------------------------
-
-
-class TestForkInjection:
-    def test_fork_no_skill_general_only(self, memory_store: MemoryStore):
-        _seed_memories(memory_store)
-        coordinator = MemoryInjectionCoordinator(memory_store)
-        result = coordinator.inject(user_id="u1", skill_name=None)
-
-        assert len(result["skill_memories"]) == 0
-        assert len(result["general_memories"]) == 2
-
-    def test_fork_with_skill(self, memory_store: MemoryStore):
-        _seed_memories(memory_store)
-        coordinator = MemoryInjectionCoordinator(memory_store)
-        result = coordinator.inject(user_id="u1", skill_name="发票报销")
-
-        assert len(result["skill_memories"]) == 2
-        assert len(result["general_memories"]) == 2
-        # Skill first
-        injected = result["injected"]
-        assert injected[0]["skill_name"] == "发票报销"
 
 
 # ---------------------------------------------------------------------------

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import shutil
 from pathlib import Path
 
@@ -9,7 +8,6 @@ import pytest
 from blade_agent.core.protocols.execution import GrepMatch
 from blade_agent.core.runtime.types import ToolCallContext
 from blade_agent.host.sandbox import LocalSandboxProvider, Sandbox
-from blade_agent.host.tool_host import FileToolProvider
 
 
 def _sandbox(root: Path) -> Sandbox:
@@ -67,21 +65,6 @@ async def test_grep_hidden_path_includes_hidden_descendants(tmp_path: Path):
     ]
 
 
-@pytest.mark.asyncio
-async def test_file_tool_provider_grep_shows_search_path(tmp_path: Path):
-    provider = FileToolProvider(_GrepOnlyFileSystem())
-
-    result = await provider.call_tool("Grep", {"pattern": "alpha"}, context=_context(tmp_path))
-
-    lines = result.output.splitlines()
-    assert lines[0] == "搜索路径: 工作区根目录"
-    assert json.loads(lines[1]) == [
-        {
-            "path": "src/app.py",
-            "line_number": 7,
-            "line": "alpha",
-        }
-    ]
 
 
 @pytest.mark.asyncio

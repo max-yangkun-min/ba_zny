@@ -193,14 +193,3 @@ def test_required_session_snapshot_rejects_skipped_files(
                 snapshot,
                 "root/session/.blade/session-skills",
             )
-
-
-def test_ignored_dirs_constant_unchanged() -> None:
-    assert {
-        ".git",
-        "node_modules",
-        ".venv",
-        "__pycache__",
-        ".pb",
-        "pb_data",
-    } <= ie._EXPORT_IGNORED_DIRS

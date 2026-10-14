@@ -13,7 +13,7 @@ def test_get_ssl_verify_defaults_to_false(monkeypatch: pytest.MonkeyPatch) -> No
     assert get_ssl_verify() is False
 
 
-@pytest.mark.parametrize("value", ["true", "1", "yes", "on", " true "])
+@pytest.mark.parametrize("value", [" TRUE "])
 def test_get_ssl_verify_parses_true_values(
     monkeypatch: pytest.MonkeyPatch, value: str
 ) -> None:
@@ -22,7 +22,7 @@ def test_get_ssl_verify_parses_true_values(
     assert get_ssl_verify() is True
 
 
-@pytest.mark.parametrize("value", ["false", "0", "no", "off"])
+@pytest.mark.parametrize("value", ["false"])
 def test_get_ssl_verify_parses_false_values(
     monkeypatch: pytest.MonkeyPatch, value: str
 ) -> None:

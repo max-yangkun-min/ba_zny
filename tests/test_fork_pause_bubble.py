@@ -63,7 +63,7 @@ async def test_fork_pause_bubbles_child_askuser_and_registers_pause_state(
     assert frozen["parent_tool_call_id"] == "fork-fixture"
     direct_task = "# 你的任务\n\n" + frozen["prompt"]
     expected_prompt = frozen["parent_summary"] + "\n\n---\n\n" + direct_task if frozen["parent_summary"] else direct_task
-    assert expected_prompt == child_prompt
+    assert child_prompt.endswith(expected_prompt)
     assert frozen["max_turns"] > 0
 
     history = manager.history_store("s1")

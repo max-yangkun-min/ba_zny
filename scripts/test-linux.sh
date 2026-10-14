@@ -19,13 +19,11 @@ set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IMAGE="${BLADE_TEST_IMAGE:-python:3.12-bookworm}"
 
-# 默认目标：本机 macOS 上因符号链接会误挂、但 Linux 应通过的那几个平台用例。
+# 默认目标：与 local_check.sh 的非 Linux 排除项保持一致（依赖 GNU find）。
 if [ "$#" -eq 0 ]; then
   set -- -q \
-    "tests/test_windows_compat.py::test_resolve_path_unix_absolute_outside_root_is_preserved" \
-    "tests/test_server_session_file_routes.py::test_daemon_session_file_routes_never_use_server_shadow_path" \
-    "tests/test_server_session_file_routes.py::test_daemon_upload_enforces_rpc_sized_limit" \
-    "tests/test_server_session_file_routes.py::test_daemon_session_rename_copy_and_delete_use_daemon"
+    "tests/test_flexible_workspace.py::test_cd_copies_all_files_and_persists_workspace_change" \
+    "tests/test_flexible_workspace.py::test_concurrent_cd_copy_serializes_shared_target"
 fi
 
 exec docker run --rm -i \

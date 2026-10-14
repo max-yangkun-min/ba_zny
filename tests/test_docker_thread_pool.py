@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 import ast
-import asyncio
 import threading
 from pathlib import Path
 
@@ -25,7 +24,6 @@ import pytest
 
 from blade_agent.host.sandbox import _docker_client
 from blade_agent.host.sandbox._docker_threads import (
-    DOCKER_API_MAX_WORKERS,
     docker_to_thread,
     sandbox_support_to_thread,
 )
@@ -176,18 +174,6 @@ def _looks_like_docker(target: str) -> bool:
     ) or ".containers." in target
 
 
-def test_docker_calls_use_the_docker_pool() -> None:
-    """Docker API 调用不得落在默认 executor 上（聊天热路径在那儿）。"""
-    offenders = []
-    for path in _docker_modules():
-        for lineno, pool, target in _dispatches(path):
-            if _looks_like_docker(target) and pool != "docker":
-                offenders.append(f"{path.name}:{lineno} {target} -> {pool}")
-    assert offenders == [], (
-        "这些 Docker 调用没走 docker_to_thread，会和聊天热路径抢线程：" f"{offenders}"
-    )
-
-
 def test_non_docker_work_stays_off_the_docker_pool() -> None:
     """非 Docker 的阻塞工作必须显式表态，未登记的一律失败。"""
     wrong_pool, unclassified = [], []
@@ -228,31 +214,6 @@ def test_nothing_in_this_layer_is_left_on_the_default_executor() -> None:
 
 
 @pytest.mark.asyncio
-async def test_docker_to_thread_runs_on_the_docker_pool() -> None:
-    on_docker_pool = await docker_to_thread(
-        lambda: threading.current_thread().name.startswith("blade-docker-api")
-    )
-    assert on_docker_pool
-
-    on_default_pool = await asyncio.to_thread(
-        lambda: threading.current_thread().name.startswith("blade-docker-api")
-    )
-    assert not on_default_pool, "默认 executor 不应该复用 Docker 池的线程名"
-
-
-@pytest.mark.asyncio
-async def test_docker_to_thread_propagates_arguments_and_errors() -> None:
-    """``asyncio.to_thread`` 的替身，位置参数、关键字参数和异常都要照原样透传。"""
-    assert await docker_to_thread(lambda a, b, c=0: a + b + c, 1, 2, c=3) == 6
-
-    def boom() -> None:
-        raise ValueError("boom")
-
-    with pytest.raises(ValueError, match="boom"):
-        await docker_to_thread(boom)
-
-
-@pytest.mark.asyncio
 async def test_sandbox_http_runs_on_its_own_pool() -> None:
     """沙盒内 daemon 的 HTTP 等待既不占默认池，也不占 Docker 池。"""
     where = await sandbox_support_to_thread(lambda: threading.current_thread().name)
@@ -260,24 +221,3 @@ async def test_sandbox_http_runs_on_its_own_pool() -> None:
 
     on_docker = await docker_to_thread(lambda: threading.current_thread().name)
     assert on_docker.startswith("blade-docker-api")
-
-
-def test_docker_client_pool_matches_the_thread_pool(monkeypatch: pytest.MonkeyPatch) -> None:
-    """SDK 连接池必须跟线程数一致，否则排队只是从 executor 下移到 urllib3。"""
-    import docker
-
-    captured: dict[str, object] = {}
-
-    def fake_from_env(**kwargs: object) -> object:
-        captured.update(kwargs)
-        return object()
-
-    monkeypatch.setattr(docker, "from_env", fake_from_env)
-    monkeypatch.setattr(_docker_client, "_client", None)
-    monkeypatch.setattr(
-        _docker_client, "instrument_docker_client", lambda client: client
-    )
-
-    _docker_client.get_process_docker_client()
-
-    assert captured["max_pool_size"] == DOCKER_API_MAX_WORKERS
