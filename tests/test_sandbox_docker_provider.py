@@ -24,7 +24,6 @@ from blade_agent.host.sandbox._docker_agent_home import GLOBAL_SKILLS_DIR
 from blade_agent.host.sandbox._docker_mount_validation import (
     CONTAINER_HOME,
     expected_persistent_mount_sources,
-    has_retired_app_port,
     persistent_container_mount_mismatch,
     persistent_container_mount_mismatch_detail,
 )
@@ -532,25 +531,6 @@ def test_persistent_container_rejects_retired_app_mount(
     assert mismatch is not None
     assert mismatch.destination == destination
     assert mismatch.actual == retired_mount
-
-
-@pytest.mark.parametrize(
-    ("requested", "host_port", "retired"),
-    [
-        ((), "", True),
-        (((31001, 9224),), "31001", False),
-        (((31002, 9224),), "31001", True),
-        ((), "31001", True),
-    ],
-)
-def test_retired_app_port_preserves_current_user_binding(
-    requested: tuple[tuple[int, int], ...], host_port: str, retired: bool
-) -> None:
-    container = SimpleNamespace(
-        attrs={"HostConfig": {"PortBindings": {"9224/tcp": [{"HostPort": host_port}]}}}
-    )
-
-    assert has_retired_app_port(container, requested) is retired
 
 
 class _FakeDaemonClient:
@@ -2308,8 +2288,8 @@ async def test_ensure_persistent_container_does_not_remove_running_unsafe_mount_
 
 
 @pytest.mark.asyncio
-async def test_ensure_persistent_container_rejects_running_retired_app_port(
-    tmp_path: Path,
+async def test_ensure_persistent_container_reuses_running_with_old_mirror_port(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
@@ -2328,8 +2308,18 @@ async def test_ensure_persistent_container_rejects_running_retired_app_port(
         running_container
     )
 
-    with pytest.raises(SandboxCreateError, match="配置已过期"):
-        await provider._ensure_persistent_container("default")
+    blade_binary = tmp_path / "blade"
+    blade_binary.write_bytes(b"#!/bin/sh\necho blade\n")
+    monkeypatch.setattr(provider, "_resolve_blade_cli_binary", lambda: blade_binary)
+
+    async def noop_heartbeat(_container: _FakeContainer) -> None:
+        return None
+
+    monkeypatch.setattr(provider, "_persist_heartbeat", noop_heartbeat)
+
+    reused = await provider._ensure_persistent_container("default")
+
+    assert reused is running_container
 
     assert running_container.removed is False
     assert fake_client.containers.created == []

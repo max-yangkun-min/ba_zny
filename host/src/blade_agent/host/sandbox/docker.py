@@ -60,7 +60,6 @@ from .io_limits import DockerIOLimitsMixin, SandboxIOLimits
 from ._docker_deps import DockerDepsMixin
 from ._docker_mount_validation import (
     CONTAINER_HOME,
-    has_retired_app_port,
     is_mount_start_error,
     persistent_container_mount_mismatch,
     persistent_container_mount_mismatch_detail,
@@ -693,37 +692,22 @@ class DockerSandboxProvider(
                     )
                     else None
                 )
-                # Old default containers published appmirrord unconditionally.
-                # Its process and binaries survive backend upgrades in a
-                # running persistent container, even without /opt/apps mounts.
-                requested = self._port_bindings
-                if "9224/tcp" in (
-                    (container.attrs.get("HostConfig") or {}).get("PortBindings") or {}
-                ):
-                    if self._port_bindings_resolver is not None:
-                        requested = normalize_port_bindings(
-                            await sandbox_support_to_thread(self._port_bindings_resolver)
-                        )
-                retired_app_port = has_retired_app_port(container, requested)
-                if mount_mismatch is not None or retired_app_port:
+                if mount_mismatch is not None:
                     # Containers created before builtin skills became a read-only
                     # bind mount have the skills directory in their writable layer.
                     # Keep a running legacy container alive and migrate it after it
                     # reaches a safe (stopped) window.  The directory is still a
                     # valid, writable skill root, and killing it here would also
                     # kill unrelated foreground/background work.
-                    if mount_mismatch is not None:
-                        raise_on_persistent_home_mount_mismatch(
-                            mount_mismatch,
-                            container,
-                            name,
-                            SandboxCreateError,
-                        )
+                    raise_on_persistent_home_mount_mismatch(
+                        mount_mismatch,
+                        container,
+                        name,
+                        SandboxCreateError,
+                    )
                     if (
                         container.status == "running"
-                        and mount_mismatch is not None
                         and mount_mismatch.is_legacy_copy_only_skills
-                        and not retired_app_port
                     ):
                         logger.warning(
                             "持久沙盒容器 %s 使用旧的 copy-only skills 目录，"

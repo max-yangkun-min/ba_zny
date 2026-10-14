@@ -82,9 +82,6 @@ func Prepare(ctx context.Context, spec Spec, user, session, workspace string, to
 			return Binding{}, errors.New("应用配置已更新，请先停止旧运行环境再重试")
 		}
 	}
-	if hasRetiredAppPort(c, spec) {
-		return Binding{}, errors.New("旧运行环境仍发布电脑镜像端口，请先停止并重建运行环境")
-	}
 	if err = d.updateResources(ctx, c.ID, spec); err != nil {
 		return Binding{}, err
 	}
@@ -149,18 +146,4 @@ func Prepare(ctx context.Context, spec Spec, user, session, workspace string, to
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
-}
-
-func hasRetiredAppPort(c container, spec Spec) bool {
-	if _, published := c.NetworkSettings.Ports["9224/tcp"]; !published {
-		return false
-	}
-	for _, port := range spec.Ports {
-		for _, actual := range c.HostConfig.PortBindings["9224/tcp"] {
-			if port.ContainerPort == 9224 && actual.HostPort == fmt.Sprint(port.HostPort) {
-				return false
-			}
-		}
-	}
-	return true
 }

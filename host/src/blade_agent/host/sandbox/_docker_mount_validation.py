@@ -79,18 +79,6 @@ def is_mount_start_error(exc: BaseException) -> bool:
     )
 
 
-def has_retired_app_port(container: Any, requested: tuple[tuple[int, int], ...]) -> bool:
-    """Recognize the old ephemeral appmirrord binding, preserving user ports."""
-    bindings = (container.attrs.get("HostConfig") or {}).get("PortBindings") or {}
-    if "9224/tcp" not in bindings:
-        return False
-    expected_host_ports = {str(host) for host, port in requested if port == 9224}
-    return not any(
-        str(binding.get("HostPort") or "") in expected_host_ports
-        for binding in (bindings["9224/tcp"] or [])
-    )
-
-
 def persistent_container_mount_mismatch(
     provider: Any,
     container: docker.models.containers.Container,
