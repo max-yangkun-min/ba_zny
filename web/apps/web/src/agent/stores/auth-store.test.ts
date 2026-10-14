@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { QueryClient, QueryObserver } from "@tanstack/react-query"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { getActiveQueryClient } from "../lib/auth-query-cache"
 
 const { getMeApi, logoutApi, resetSessions, disconnectMachine, connectMachine } = vi.hoisted(() => ({
@@ -36,6 +36,12 @@ describe("logout", () => {
   let queryClient: QueryClient
   let resolveLogout: (value: { logout_url: string }) => void
 
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    window.history.replaceState(null, "", "/")
+  })
+
   beforeEach(() => {
     queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
@@ -44,6 +50,7 @@ describe("logout", () => {
     logoutApi.mockReset()
     getMeApi.mockReset()
     disconnectMachine.mockReset()
+    connectMachine.mockReset().mockResolvedValue(undefined)
     disconnectMachine.mockResolvedValue(undefined)
     logoutApi.mockImplementation(
       () =>
@@ -53,6 +60,8 @@ describe("logout", () => {
     )
     resetSessions.mockReset()
     useAuthStore.setState({
+      loggingOut: false,
+      socketAuthToken: null,
       token: "user-a-token",
       user: { id: "user-a", username: "user-a", avatar_url: null },
     })
@@ -115,6 +124,50 @@ describe("logout", () => {
     resolveLogout({ logout_url: "" })
     await vi.waitFor(() => expect(useAuthStore.getState().user).toBeNull())
     expect(useAuthStore.getState().token).toBeNull()
+  })
+
+  it("服务端超过八秒才清 Cookie 时仍等待成功，不能提前伪装退出", async () => {
+    vi.useFakeTimers()
+    useAuthStore.getState().logout()
+    await vi.advanceTimersByTimeAsync(9000)
+    expect(useAuthStore.getState().loggingOut).toBe(true)
+    expect(useAuthStore.getState().user?.id).toBe("user-a")
+    resolveLogout({ logout_url: "" })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(useAuthStore.getState().user).toBeNull()
+    expect(window.location.search).toBe("?logged_out=1")
+  })
+
+  it("登出请求失败时保留身份并允许重试", async () => {
+    logoutApi.mockRejectedValue(new TypeError("network down"))
+    useAuthStore.getState().logout()
+    await vi.waitFor(() => expect(useAuthStore.getState().loggingOut).toBe(false))
+    expect(useAuthStore.getState().user?.id).toBe("user-a")
+    expect(useAuthStore.getState().error).toContain("退出登录失败")
+    expect(connectMachine).toHaveBeenCalledOnce()
+    expect(window.location.search).toBe("")
+  })
+
+  it("替换后端已有 redirect，回到明确退出的页面", async () => {
+    const location = { origin: window.location.origin, href: "" }
+    vi.stubGlobal("window", { location, history: window.history, setTimeout: window.setTimeout.bind(window) })
+    useAuthStore.getState().logout()
+    await vi.waitFor(() => expect(logoutApi).toHaveBeenCalledOnce())
+    resolveLogout({ logout_url: "https://oauth.example/logout?redirect=https%3A%2F%2Fblade.example%2Fapi%2Fauth%2Flogin" })
+    await vi.waitFor(() => expect(location.href).not.toBe(""))
+    const redirect = new URL(location.href).searchParams.getAll("redirect")
+    expect(redirect).toEqual([`${location.origin}/login?logged_out=1`])
+  })
+
+  it("其他标签页迟到写回 Cookie，刷新明确退出页也不恢复身份", async () => {
+    window.history.replaceState(null, "", "/login?logged_out=1")
+    getMeApi.mockResolvedValue({ token: "late-cookie-token", id: "user-a", username: "a", avatar_url: null })
+    await useAuthStore.getState().hydrateFromCookie()
+    expect(getMeApi).not.toHaveBeenCalled()
+    expect(useAuthStore.getState().user).toBeNull()
+    expect(useAuthStore.getState().token).toBeNull()
+    expect(useAuthStore.getState().socketAuthToken).toBeNull()
+    expect(localStorage.getItem("agent-auth")).toBeNull()
   })
 
   it("账号变化时递增身份世代", async () => {

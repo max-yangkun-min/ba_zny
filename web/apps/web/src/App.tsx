@@ -251,6 +251,10 @@ function MainApp() {
   const { productName } = useAgentAppearance()
   const user = useAuthStore((s) => s.user)
   const [path] = useLocation()
+  const loggingOut = useAuthStore((s) => s.loggingOut)
+  if (loggingOut) {
+    return <output className="flex min-h-screen items-center justify-center text-muted-foreground">正在退出登录…</output>
+  }
   if (!user) {
     return <LoginPage />
   }

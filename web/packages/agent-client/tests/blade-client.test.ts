@@ -194,3 +194,32 @@ it("匿名客户端只携带会话凭证，不继承账号令牌或尝试刷新�
   await anonymous.requestCommand("chat:send", { session_id: id, message: "hello" }, 10)
   expect(commandTransport).toHaveBeenCalledWith("chat:send", { session_id: id, message: "hello" }, expect.any(Function), { anonymousSessionId: id })
 })
+
+
+describe("Cookie 登出与续期", () => {
+  it("登出等待在途续期，退出期间的新 401 不启动续期", async () => {
+    let resolveRefresh!: (response: Response) => void
+    let resolveLogout!: (response: Response) => void
+    const calls: string[] = []
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input)).pathname
+      calls.push(path)
+      if (path === "/api/auth/refresh") return new Promise<Response>((resolve) => { resolveRefresh = resolve })
+      if (path === "/api/auth/logout") return new Promise<Response>((resolve) => { resolveLogout = resolve })
+      return new Response(null, { status: 401 })
+    })
+    const client = new BladeClient({ baseUrl: "https://blade.example.com", token: () => null, fetchImpl })
+    const request = client.fetch("GET", "/api/auth/me", { expectOk: false })
+    await vi.waitFor(() => expect(resolveRefresh).toBeDefined())
+    const logout = client.auth.logout()
+    await client.fetch("GET", "/api/sessions", { expectOk: false })
+    expect(calls.filter((path) => path === "/api/auth/refresh")).toHaveLength(1)
+    expect(calls).not.toContain("/api/auth/logout")
+    resolveRefresh(Response.json({ ok: true }))
+    await vi.waitFor(() => expect(resolveLogout).toBeDefined())
+    resolveLogout(Response.json({ logout_url: "" }))
+    await logout
+    await request
+    expect(calls.indexOf("/api/auth/logout")).toBeGreaterThan(calls.indexOf("/api/auth/refresh"))
+  })
+})

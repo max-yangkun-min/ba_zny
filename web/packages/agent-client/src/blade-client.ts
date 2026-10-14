@@ -56,6 +56,7 @@ export class BladeClient {
   private readonly anonymousClients = new Map<string, BladeClient>()
   private readonly toolProviders = new Set<ToolProvider>()
   private refreshPromise: Promise<boolean> | null = null
+  private cookieLogoutPending = 0
   private socketInstance: TypedSocket | null = null
   private readonly socketReplacementListeners = new Set<() => void>()
   /** login() / setToken() 热挂载的令牌，优先级高于构造参数。 */
@@ -319,26 +320,36 @@ export class BladeClient {
     isRetry = false,
   ): Promise<Response> {
     const url = this.buildUrl(path)
-    const response = await (this.options.fetchImpl ?? fetch)(url.toString(), {
-      method,
-      body: init.body,
-      credentials: init.credentials ?? "include",
-      headers: this.buildHeaders(url, init.headers),
-      signal: init.signal,
-    })
+    const isLogout = method === "POST" && url.pathname === this.buildUrl("/api/auth/logout").pathname
+      && this.isSameBackendUrl(url)
+    if (isLogout) this.cookieLogoutPending += 1
+    try {
+      // Refresh responses write cookies in the browser. Let an existing refresh
+      // finish before logout deletes them, and block new refreshes meanwhile.
+      if (isLogout) await this.refreshPromise
+      const response = await (this.options.fetchImpl ?? fetch)(url.toString(), {
+        method,
+        body: init.body,
+        credentials: init.credentials ?? "include",
+        headers: this.buildHeaders(url, init.headers),
+        signal: init.signal,
+      })
 
-    if (response.status === 401 && !isRetry && this.shouldRefreshFor401(url)) {
-      const refreshed = await this.tryRefreshUnlessAborted(init.signal)
-      if (refreshed) {
-        return this.fetch(method, path, init, true)
+      if (response.status === 401 && !isRetry && this.shouldRefreshFor401(url)) {
+        const refreshed = await this.tryRefreshUnlessAborted(init.signal)
+        if (refreshed) {
+          return this.fetch(method, path, init, true)
+        }
       }
-    }
 
-    if (init.expectOk !== false && !response.ok) {
-      const detail = await extractErrorDetail(response)
-      throw decorateAuthError(new BladeApiError(response, detail))
+      if (init.expectOk !== false && !response.ok) {
+        const detail = await extractErrorDetail(response)
+        throw decorateAuthError(new BladeApiError(response, detail))
+      }
+      return response
+    } finally {
+      if (isLogout) this.cookieLogoutPending -= 1
     }
-    return response
   }
 
   buildAuthedUrl(path: string): string {
@@ -420,7 +431,7 @@ export class BladeClient {
   }
 
   private async tryRefresh(): Promise<boolean> {
-    if (this.options.anonymousSessionId) return false
+    if (this.options.anonymousSessionId || this.cookieLogoutPending > 0) return false
     if (this.refreshPromise) {
       return this.refreshPromise
     }

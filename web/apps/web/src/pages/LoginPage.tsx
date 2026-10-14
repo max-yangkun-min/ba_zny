@@ -71,7 +71,8 @@ export function LoginPage() {
         setProviders(result.providers)
 
         // 只有一个 provider 时自动跳转（SSO 免登：OAuth 服务器有 session 则直接回跳）
-        if (result.providers.length === 1) {
+        if (result.providers.length === 1
+          && new URLSearchParams(window.location.search).get("logged_out") !== "1") {
           const provider = result.providers[0]
           const authorizeUrl = resolveAuthorizeUrl(provider)
           const next = getRequestedNextTarget()

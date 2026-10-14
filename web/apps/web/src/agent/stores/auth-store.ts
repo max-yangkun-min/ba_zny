@@ -1,3 +1,4 @@
+import { toast } from "sonner"
 import { create } from "zustand"
 import { createJSONStorage, persist } from "zustand/middleware"
 import * as authApi from "../api/auth"
@@ -191,25 +192,22 @@ export const useAuthStore = create<AuthState>()(
           } catch {
             // 即使断开请求失败，也继续清理 Web 登录态；主进程退出时会再次回收。
           }
-          let logoutUrl = ""
           try {
-            // 先调用后端清本地 session，并取得 OAuth logout URL。
-            const result = await Promise.race([
-              authApi.logout(),
-              new Promise<{ logout_url?: string | null }>((resolve) =>
-                window.setTimeout(() => resolve({ logout_url: "" }), 8000),
-              ),
-            ])
-            logoutUrl = result.logout_url || ""
-          } catch {
-            // 网络异常时仍然必须清理本地 token、持久化身份和查询缓存。
-          } finally {
+            // Do not show a logged-out page until the server confirms cookie deletion.
+            const result = await authApi.logout()
+            const landing = new URL("/login?logged_out=1", window.location.origin)
+            const logoutUrl = result.logout_url ? new URL(result.logout_url, window.location.origin) : null
+            if (logoutUrl) logoutUrl.searchParams.set("redirect", landing.toString())
+            // Set the explicit logout marker before rendering LoginPage.
+            window.history.replaceState(window.history.state, "", landing.toString())
             finishLocalLogout(set)
-          }
-          if (logoutUrl) {
-            const redirect = encodeURIComponent(window.location.origin)
-            const sep = logoutUrl.includes("?") ? "&" : "?"
-            window.location.href = `${logoutUrl}${sep}redirect=${redirect}`
+            if (logoutUrl) window.location.href = logoutUrl.toString()
+          } catch {
+            set({ loggingOut: false, error: "退出登录失败，请检查网络后重试" })
+            agentSocket?.reconnect()
+            const userId = get().user?.id
+            if (userId) connectDesktopAfterAuth(get, userId)
+            toast.error("退出登录失败，请检查网络后重试")
           }
         })()
       },
@@ -236,6 +234,14 @@ export const useAuthStore = create<AuthState>()(
       },
 
       hydrateFromCookie: async () => {
+        // Another tab can deliver a late Cookie response. An explicit logout
+        // landing must wait for user-initiated login, even during revocation propagation.
+        if (window.location.pathname === "/login"
+          && new URLSearchParams(window.location.search).get("logged_out") === "1") {
+          set({ authEpoch: get().authEpoch + 1 })
+          finishLocalLogout(set)
+          return
+        }
         set({ loading: true, error: null })
         const previousToken = get().token
         let epoch = get().authEpoch
