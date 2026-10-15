@@ -8,7 +8,7 @@ import { createTRPCClient, httpBatchLink } from '@trpc/client';
 import type { AppRouter } from '../server/router.js';
 import { BladeRuntime } from '../server/blade.js';
 import { BladeClient, type AgentSession } from '@blade-hq/agent-client';
-import { conversationTools } from '../server/tools.js';
+import { MAIN_TOOLS, conversationTools } from '../server/tools.js';
 import { Store, type ConversationRow } from '../server/store.js';
 import { Engine } from '../server/engine.js';
 
@@ -466,7 +466,7 @@ test('重置仅清空当前用户、撤销旧能力并用当前方案立即创�
     assert.notEqual(fresh.id, old.id); assert.equal(fresh.ba_id, 'new-main');
     assert.equal(s.store.get<{ group_id: string }>('SELECT group_id FROM workspace_groups WHERE owner=?', 'alice')!.group_id, 'alice-group');
     assert.equal(created.chat_group_id, 'alice-group');
-    assert.equal(created.biz_role_id, 'main'); assert.equal(created.mcp_sources[0].include_tools.length, 13);
+    assert.equal(created.biz_role_id, 'main'); assert.deepEqual(created.mcp_sources[0].include_tools, [...MAIN_TOOLS]);
     assert.ok(asset.files.some((f: any) => f.path === 'roles/main/AGENTS.md.j2' && f.content.includes('用户消息的唯一出口')));
     for (const oldId of ['old-main', 'old-worker']) { assert.ok(calls.includes(`cancel ${oldId}`)); assert.ok(calls.includes(`POST /api/sessions/${oldId}/stop`)); }
     assert.equal(s.store.capability(s.store.decrypt(old.capability)), undefined);

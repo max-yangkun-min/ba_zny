@@ -12,18 +12,26 @@ import { Engine } from './engine.js';
 import { context, createRouter } from './router.js';
 import { registerAuth } from './auth.js';
 import { mimeFor } from './tools.js';
+import { registerPush } from './push.js';
 
 export async function createApp(config = loadConfig()) {
   const store = new Store(config.dataDir); const engine = new Engine(store, config);
-  const app = Fastify({ logger: { level: 'info', redact: ['req.headers.authorization', 'req.headers.cookie'] }, bodyLimit: 2 * 1024 * 1024 });
+  const app = Fastify({ logger: { level: 'info', redact: ['req.headers.authorization', 'req.headers.cookie'], serializers: {
+    req: request => ({ method: request.method, url: request.url?.startsWith('/api/push/') ? '/api/push/[REDACTED]' : request.url, hostname: request.hostname, remoteAddress: request.ip }),
+  } }, bodyLimit: 2 * 1024 * 1024 });
   await app.register(cookie);
   await app.register(multipart, { limits: { fileSize: 20 * 1024 * 1024, files: 1 } });
   app.addHook('onRequest', async (request, reply) => {
     reply.header('X-Content-Type-Options', 'nosniff').header('Referrer-Policy', 'same-origin');
     if (request.url.startsWith('/api/')) reply.header('Cache-Control', 'no-store');
-    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method) && request.headers.origin !== config.publicUrl) return reply.code(403).send({ error: '请求来源不匹配' });
+    // Browser-originated writes must come from our own page. The push endpoint
+    // is exempt: it is called from other machines with a path credential and
+    // sends no Origin header to compare against.
+    const serverToServer = request.url.startsWith('/api/push/');
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method) && !serverToServer && request.headers.origin !== config.publicUrl) return reply.code(403).send({ error: '请求来源不匹配' });
   });
   registerAuth(app, config, engine);
+  registerPush(app, engine);
   app.get('/api/health', () => ({ ok: true }));
   app.post('/api/files', async (request, reply) => {
     const owner = store.authenticate(request.cookies.pa_session); if (!owner) return reply.code(401).send({ error: '请先登录' });
@@ -42,7 +50,9 @@ export async function createApp(config = loadConfig()) {
     await app.register(staticFiles, { root: resolve('dist/web'), prefix: '/' });
     app.setNotFoundHandler((request, reply) => request.url.startsWith('/api/') ? reply.code(404).send({ error: '接口不存在' }) : reply.sendFile('index.html'));
   }
-  app.addHook('onClose', async () => { engine.close(); store.close(); });
+  // Drain running turns before closing the store: a turn holds a live session
+  // and would otherwise write to a closed database during shutdown.
+  app.addHook('onClose', async () => { await engine.drain(); engine.close(); store.close(); });
   return { app, engine, store };
 }
 if (!process.argv.includes('--no-listen')) {

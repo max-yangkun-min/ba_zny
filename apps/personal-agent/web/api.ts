@@ -4,6 +4,9 @@ import type { AppRouter } from '../server/router';
 export const api = createTRPCClient<AppRouter>({
   links: [splitLink({ condition: op => op.type === 'subscription', true: httpSubscriptionLink({ url: '/api/trpc' }), false: httpBatchLink({ url: '/api/trpc' }) })],
 });
+
+/** Local time, full form. Shared so every panel formats timestamps alike. */
+export const time = (value: string) => new Date(value).toLocaleString('zh-CN', { hour12: false });
 export async function request<T>(path: string, options?: RequestInit): Promise<T> {
   if (options?.method === 'POST' && options.body === undefined) options = { ...options, headers: { 'Content-Type': 'application/json', ...options.headers }, body: '{}' };
   const response = await fetch(path, options);

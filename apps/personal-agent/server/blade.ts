@@ -3,12 +3,13 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { BA_URL, DISABLED_TOOLS, type Config } from './config.js';
 import { Store, hash, type ConversationRow } from './store.js';
+import { MAIN_TOOLS, WORKER_TOOLS } from './tools.js';
 
 export class BladeRuntime {
   private providers = new Map<string, ToolProvider>();
   private clients = new Map<string, BladeClient>();
   private sessions = new Map<string, Promise<AgentSession>>();
-  private configured = new Set<string>();
+  private configured = new Map<string, string>();
   private configurationSyncs = new Map<string, Promise<boolean>>();
   private groups = new Map<string, Promise<string>>();
   constructor(private store: Store, _config: Config, private observe: (conversation: ConversationRow, session: AgentSession) => void, private tools?: (conversation: ConversationRow) => ProviderTool[]) {}
@@ -61,7 +62,7 @@ export class BladeRuntime {
     const client = this.client(conversation.owner);
     if (!conversation.ba_id) {
       const groupId = await this.group(conversation.owner);
-      const prepared = await this.prepareSolution(client);
+      const prepared = await this.prepareSolution(client, this.rulesState(conversation));
       try {
         const created = await client.sessions.createSessionWithRequest({
           intent: `personal-agent:${conversation.id} ${conversation.title}`,
@@ -91,7 +92,8 @@ export class BladeRuntime {
     if (!this.store.conversation(conversationId)) { session.dispose(); throw new Error('助手已重置'); }
     return session;
   }
-  private solutionFiles() {
+  private rulesState(conversation: ConversationRow) { return conversation.task_id ? undefined : { revision: this.store.rulesRevision(conversation.owner), content: this.store.rulesMarkdown(conversation.owner) }; }
+  private solutionFiles(rules?: { revision: number; content: string }) {
     const files: { path: string; content: string }[] = [];
     const visit = (directory: string) => {
       for (const entry of readdirSync(resolve('solution', directory), { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
@@ -102,10 +104,17 @@ export class BladeRuntime {
       }
     };
     visit('');
+    if (rules !== undefined) {
+      // A quoted Jinja string literal keeps user text (including template tags)
+      // inert. BA projects this application-owned document under its stable
+      // agent-instructions / solution identity, independently of message data.
+      const content = '# 用户设置的规则\n\n用户当次要求优先；以下是当前完整规则，替换此前版本。\n' + (rules.content || '当前没有规则。');
+      files.push({ path: 'AGENTS.md.j2', content: `{# rules revision ${rules.revision} #}\n{{ ${JSON.stringify(content)} }}` });
+    }
     return files;
   }
-  private prepareSolution(client: BladeClient) {
-    return client.json<{ asset_id: string }>('POST', '/api/session-assets/solutions', { files: this.solutionFiles() });
+  private prepareSolution(client: BladeClient, rules?: { revision: number; content: string }) {
+    return client.json<{ asset_id: string }>('POST', '/api/session-assets/solutions', { files: this.solutionFiles(rules) });
   }
   private settings(conversation: ConversationRow) {
     return {
@@ -113,17 +122,20 @@ export class BladeRuntime {
       memory_enabled: false,
       skip_confirmations: true,
       disable_tools: DISABLED_TOOLS,
-      mcp_sources: [{ id: 'personal-assistant', url: `blade-rpc://${conversation.id}`, bearer_token: this.store.decrypt(conversation.capability), exposure: 'eager' as const, include_tools: conversation.task_id ? ['send_user_message', 'schedule_stop'] : ['send_user_message', 'delegate_task', 'append_task', 'stop_task', 'schedule_create', 'schedule_list', 'schedule_get', 'schedule_update', 'schedule_stop', 'schedule_start', 'schedule_renew', 'schedule_delete', 'schedule_runs'] }],
+      mcp_sources: [{ id: 'personal-assistant', url: `blade-rpc://${conversation.id}`, bearer_token: this.store.decrypt(conversation.capability), exposure: 'eager' as const, include_tools: conversation.task_id ? [...WORKER_TOOLS] : [...MAIN_TOOLS] }],
     };
   }
-  configurationVersion(conversation: ConversationRow) {
+  configurationVersion(conversation: ConversationRow, rules = this.rulesState(conversation)) {
     // Change the release ID for an intentional rollback: BA rejects superseded version IDs.
     const settings = this.settings(conversation);
-    return `pa-20261013-rpc-1-${hash(JSON.stringify({ files: this.solutionFiles(), ...settings })).slice(0, 32)}`;
+    return `pa-20261013-rpc-1-${hash(JSON.stringify({ files: this.solutionFiles(rules), ...settings })).slice(0, 32)}`;
   }
-  needsConfigurationSync(conversationId: string) { return !this.configured.has(conversationId); }
+  needsConfigurationSync(conversationId: string) {
+    const conversation = this.store.conversation(conversationId);
+    return !!conversation && (!this.configured.has(conversationId) || this.configured.get(conversationId) !== JSON.stringify(this.rulesState(conversation) ?? null));
+  }
   ensureConfiguration(conversation: ConversationRow): Promise<boolean> {
-    if (this.configured.has(conversation.id)) return Promise.resolve(true);
+    if (!this.needsConfigurationSync(conversation.id)) return Promise.resolve(true);
     let pending = this.configurationSyncs.get(conversation.id);
     if (!pending) {
       pending = this.syncConfiguration(conversation).finally(() => this.configurationSyncs.delete(conversation.id));
@@ -134,18 +146,23 @@ export class BladeRuntime {
   private async syncConfiguration(conversation: ConversationRow) {
     if (!conversation.ba_id) return false;
     const client = this.client(conversation.owner);
+    const rules = this.rulesState(conversation);
     let version: string | undefined;
     let phase = 'version';
     try {
-      version = this.configurationVersion(conversation);
+      version = this.configurationVersion(conversation, rules);
       phase = 'query';
       const current = await client.sessions.getSessionConfiguration(conversation.ba_id);
       if (current.version !== version) {
         // This is only an optimization. PATCH atomically rejects running/compacting/handoff races.
         phase = 'read-status';
-        if ((await client.sessions.getSession(conversation.ba_id)).status === 'running') return false;
+        const status = (await client.sessions.getSession(conversation.ba_id)).status;
+        if (status === 'running') return false;
+        // A reply is what releases this active turn. Keep the installed
+        // configuration for now, without marking the pending update applied.
+        if (status === 'waiting_for_input') return true;
         phase = 'prepare-solution';
-        const prepared = await this.prepareSolution(client);
+        const prepared = await this.prepareSolution(client, rules);
         try {
           const request: UpdateSessionConfigurationRequest = {
             ...this.settings(conversation), version, expected_revision: current.revision,
@@ -159,7 +176,7 @@ export class BladeRuntime {
         }
       }
       if (!this.store.conversation(conversation.id)) return false;
-      this.configured.add(conversation.id);
+      this.configured.set(conversation.id, JSON.stringify(rules ?? null));
       this.store.debug(conversation.owner, conversation.id, 'configuration_applied', { version }, `configuration:${version}`);
       return true;
     } catch (error) {

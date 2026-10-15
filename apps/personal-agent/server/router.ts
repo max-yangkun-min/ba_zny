@@ -83,6 +83,61 @@ export function createRouter(engine: Engine) {
       }
       return [...steps.values()];
     }),
+    /** The raw pushed-event log: one row per event, with its delivery verdict. */
+    channelEvents: authenticated.query(({ ctx }) => engine.store.channelEvents(ctx.owner)),
+    /** Behaviour rules, in display order. */
+    rules: authenticated.query(({ ctx }) => ({ rules: engine.store.rules(ctx.owner) })),
+    addRule: authenticated.input(z.object({ text: z.string().min(1).max(500) })).mutation(({ ctx, input }) => ({
+      rule: engine.store.addRule(ctx.owner, input.text),
+    })),
+    updateRule: authenticated.input(z.object({ ruleId: z.uuid(), text: z.string().min(1).max(500) })).mutation(({ ctx, input }) => {
+      const rule = engine.store.updateRule(ctx.owner, input.ruleId, input.text);
+      if (!rule) throw new TRPCError({ code: 'NOT_FOUND', message: '规则不存在' });
+      return { rule };
+    }),
+    deleteRule: authenticated.input(z.object({ ruleId: z.uuid() })).mutation(({ ctx, input }) => {
+      if (!engine.store.deleteRule(ctx.owner, input.ruleId)) throw new TRPCError({ code: 'NOT_FOUND', message: '规则不存在' });
+      return { ok: true };
+    }),
+    /** Credentials for the per-user push endpoint, newest first.
+     *
+     * The full URL is included so the panel can show it again on demand: the
+     * secret is encrypted at rest and only readable through this owner-scoped
+     * query. */
+    pushTokens: authenticated.query(({ ctx }) => ({
+      baseUrl: engine.config.publicUrl,
+      tokens: engine.store.pushTokens(ctx.owner).map(item => ({
+        id: item.id, label: item.label, enabled: item.enabled,
+        createdAt: item.createdAt, lastUsedAt: item.lastUsedAt,
+        // Empty for rows stored before the secret was kept; the panel offers a
+        // rotation instead of showing a URL that would not work.
+        url: item.token ? `${engine.config.publicUrl}/api/push/${item.token}` : '',
+      })),
+    })),
+    /** Mint a new push token and return the secret. This is the only time the
+     * secret is readable; it is shown once, alongside the full URL. */
+    createPushToken: authenticated.input(z.object({ label: z.string().max(60).default('') })).mutation(({ ctx, input }) => {
+      const created = engine.store.createPushToken(ctx.owner, input.label);
+      engine.store.event(ctx.owner);
+      return { id: created.id, label: created.label, createdAt: created.createdAt, token: created.token, url: pushUrl(engine, created.token) };
+    }),
+    /** Replace an existing token's secret, keeping its row and label. */
+    rotatePushToken: authenticated.input(z.object({ tokenId: z.uuid() })).mutation(({ ctx, input }) => {
+      const rotated = engine.store.rotatePushToken(ctx.owner, input.tokenId);
+      if (!rotated) throw new TRPCError({ code: 'NOT_FOUND', message: '推送地址不存在' });
+      engine.store.event(ctx.owner);
+      return { id: input.tokenId, token: rotated.token, url: pushUrl(engine, rotated.token) };
+    }),
+    setPushTokenEnabled: authenticated.input(z.object({ tokenId: z.uuid(), enabled: z.boolean() })).mutation(({ ctx, input }) => {
+      if (!engine.store.enablePushToken(ctx.owner, input.tokenId, input.enabled)) throw new TRPCError({ code: 'NOT_FOUND', message: '推送地址不存在' });
+      engine.store.event(ctx.owner);
+      return { ok: true };
+    }),
+    deletePushToken: authenticated.input(z.object({ tokenId: z.uuid() })).mutation(({ ctx, input }) => {
+      if (!engine.store.deletePushToken(ctx.owner, input.tokenId)) throw new TRPCError({ code: 'NOT_FOUND', message: '推送地址不存在' });
+      engine.store.event(ctx.owner);
+      return { ok: true };
+    }),
     changes: authenticated.input(z.object({ lastEventId: z.string().nullish() }).optional()).subscription(async function* ({ ctx, input, signal }) {
       const store = engine.store;
       let cursor = Number(input?.lastEventId ?? 0); if (!Number.isSafeInteger(cursor) || cursor < 0) cursor = 0;
@@ -103,4 +158,12 @@ export function createRouter(engine: Engine) {
   });
 }
 export type AppRouter = ReturnType<typeof createRouter>;
+
+/** The full URL a caller posts to. Built from publicUrl rather than the request
+ * host: the panel is often reached through a dev proxy, and the URL is meant to
+ * be copied out and used from somewhere else. */
+function pushUrl(engine: Engine, token: string): string {
+  return `${engine.config.publicUrl}/api/push/${token}`;
+}
+
 export function context(request: FastifyRequest, engine: Engine): Context { return { owner: engine.store.authenticate(request.cookies.pa_session), engine }; }

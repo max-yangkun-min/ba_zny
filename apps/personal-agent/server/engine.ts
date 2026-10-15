@@ -1,5 +1,6 @@
 import { Schedules } from "./schedules.js";
 import type { AgentSession, PreparedSend, ContextAttachment } from '@blade-hq/agent-client';
+import { planPushes } from './push-delivery.js';
 import { conversationTools } from './tools.js';
 import { BladeRuntime } from './blade.js';
 import { Store, type ConversationRow, type CommandRow } from './store.js';
@@ -21,6 +22,8 @@ export class Engine {
     return snapshot;
   }
   private busy = new Set<string>();
+  /** Turns currently running, so shutdown can wait for them to finish. */
+  private inFlight = new Set<Promise<unknown>>();
   private resetting = new Set<string>();
   isResetting(owner: string) { return this.resetting.has(owner); }
   async reset(owner: string) {
@@ -48,7 +51,7 @@ export class Engine {
   private timer?: NodeJS.Timeout;
   private closed = false;
   private syncTimers = new Map<string, NodeJS.Timeout>();
-  constructor(readonly store: Store, config: Config) {
+  constructor(readonly store: Store, readonly config: Config) {
     this.blade = new BladeRuntime(store, config, (c, s) => this.observe(c, s), c => conversationTools(this, c));
     this.modelSettings = new ModelSettingsService(store, this.blade);
     this.delegation = new NaiveDelegation(store, () => this.wake());
@@ -57,6 +60,9 @@ export class Engine {
   start() { this.timer = setInterval(() => { this.wake(); void this.schedules.tick().catch(error => console.error(this.safeError(error))); }, 3000); this.wake(); }
   wake() {
     if (this.closed) return;
+    // Pushed events first: they carry their own owner, so they do not need the
+    // conversation scan below.
+    this.deliverPushes();
     const conversations = this.store.all<ConversationRow>(`SELECT c.* FROM conversations c WHERE
       (c.ba_id IS NOT NULL AND c.status IN ('running','waiting_for_input'))
       OR EXISTS(SELECT 1 FROM commands q WHERE q.conversation_id=c.id AND q.status IN ('pending','uncertain'))
@@ -66,10 +72,52 @@ export class Engine {
     }
     for (const conversation of conversations) if (!this.resetting.has(conversation.owner) && !this.busy.has(conversation.id)) {
       this.busy.add(conversation.id);
-      void this.process(conversation).catch(error => {
+      const work = this.process(conversation).catch(error => {
         if (this.store.conversation(conversation.id)) this.store.debug(conversation.owner, conversation.id, 'connection_error', { message: this.safeError(error) }, 'connection_error');
-      }).finally(() => this.busy.delete(conversation.id));
+      }).finally(() => { this.busy.delete(conversation.id); this.inFlight.delete(work); });
+      this.inFlight.add(work);
     }
+  }
+  /** Hand each owner's pending pushed events to their assistant.
+   *
+   * Runs after a push and on the regular poll. The planner waits at least two
+   * seconds from the first stored event before enqueuing its source batch.
+   */
+  private deliverPushes() {
+    // The wake loop can fire once more while shutdown is in progress; the store
+    // may already be closed by then, so this has to be a no-op rather than a
+    // best-effort write.
+    if (this.closed) return;
+    for (const owner of this.store.pushOwners()) {
+      if (this.resetting.has(owner)) continue;
+      const pending = this.store.pendingPushes(owner);
+      if (!pending.length) continue;
+      // The main conversation is created on demand, so an owner who has only
+      // ever pushed still gets one to deliver into.
+      const conversationId = this.store.main(owner).id;
+      for (const turn of planPushes(owner, conversationId, pending)) {
+        if (!this.store.conversation(conversationId)) continue;
+        this.store.transaction(() => {
+          this.store.markPushesRouted(turn.eventIds, turn.batchKey, `外部推送：${turn.source}`);
+          this.store.command(owner, conversationId, 'instruction', { content: turn.notice, pushSource: turn.source, contextAttachments: turn.contextAttachments });
+        });
+        this.store.event(owner, 'channel');
+        this.store.debug(owner, conversationId, 'push_received', {
+          source: turn.source, eventIds: turn.eventIds,
+        }, `push:${turn.batchKey}`);
+      }
+    }
+  }
+  /** Stop accepting new work and let the running turns finish.
+   *
+   * `process()` is fire-and-forget, so without waiting here a turn still holding
+   * a session would write to a store that has already been closed.
+   */
+  async drain() {
+    this.closed = true;
+    clearInterval(this.timer);
+    for (const timer of this.syncTimers.values()) clearTimeout(timer);
+    await Promise.allSettled([...this.inFlight]);
   }
   private async process(conversation: ConversationRow) {
     let task = conversation.task_id ? this.store.task(conversation.owner, conversation.task_id) : undefined;
@@ -100,6 +148,10 @@ export class Engine {
       if (!this.store.conversation(conversation.id)) return;
       task = conversation.task_id ? this.store.task(conversation.owner, conversation.task_id) : undefined;
       if (task?.status === 'stopping' || task?.status === 'stopped') break;
+      // BA treats ordinary text as the answer to a pending question. Only an
+      // actual user reply may resume it; keep internal events and receipts queued.
+      const waitingForUser = () => command.kind !== 'user' && session.getState().status === 'waiting_for_input';
+      if (waitingForUser()) continue;
       const payload = JSON.parse(command.payload) as { content: string; contextAttachments?: ContextAttachment[]; messageId?: string; attachments?: string[]; replyTo?: string; prepared?: PreparedSend };
       if (!configurationReady) break;
       if (payload.prepared) {
@@ -115,6 +167,9 @@ export class Engine {
       if (!this.store.conversation(conversation.id)) return;
       task = conversation.task_id ? this.store.task(conversation.owner, conversation.task_id) : undefined;
       if (task?.status === 'stopping' || task?.status === 'stopped') break;
+      // Rules may have changed while model options or uploads were loading.
+      if (!await this.blade.ensureConfiguration(conversation)) break;
+      if (waitingForUser()) continue;
       try {
         payload.prepared = session.prepareSend(content, { mode: 'executing', ...modelOptions, ...(payload.contextAttachments ? { contextAttachments: payload.contextAttachments } : {}) });
       } catch (error) {

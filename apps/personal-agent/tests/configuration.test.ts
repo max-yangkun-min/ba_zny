@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BladeClient } from '@blade-hq/agent-client';
+import { MAIN_TOOLS } from '../server/tools.js';
 import { BladeRuntime } from '../server/blade.js';
 import { Engine } from '../server/engine.js';
 import { Store, type ConversationRow } from '../server/store.js';
@@ -19,12 +20,12 @@ function setup() {
   store.run('UPDATE conversations SET ba_id=? WHERE id=?', 'existing-ba', main.id);
   const conversation = store.conversation(main.id)!;
   let current = { version: null as string | null, revision: 0 };
-  let running = false; let failure: 'none' | 'busy' | 'invalid' | 'lost' = 'none';
+  let running = false; let waiting = false; let failure: 'none' | 'busy' | 'invalid' | 'lost' = 'none';
   const requests: any[] = []; const assets: any[] = []; const deletes: string[] = [];
   const client = {
     sessions: {
       getSessionConfiguration: async () => ({ ...current }),
-      getSession: async () => ({ status: running ? 'running' : 'completed' }),
+      getSession: async () => ({ status: waiting ? 'waiting_for_input' : running ? 'running' : 'completed' }),
       updateSessionConfiguration: async (_id: string, body: any) => {
         requests.push(body);
         assert.equal(body.expected_revision, current.revision);
@@ -41,7 +42,7 @@ function setup() {
   } as unknown as BladeClient;
   runtime.client = () => client;
   return { store, runtime, config, conversation, client, requests, assets, deletes,
-    current: () => current, running: (value: boolean) => { running = value; }, failure: (value: typeof failure) => { failure = value; },
+    current: () => current, running: (value: boolean) => { running = value; }, waiting: (value: boolean) => { waiting = value; }, failure: (value: typeof failure) => { failure = value; },
     close: () => { store.close(); rmSync(directory, { recursive: true, force: true }); } };
 }
 
@@ -57,7 +58,7 @@ test('旧会话完整升级且并发、同版本与重启不重复提交，绑�
     assert.equal(s.requests.length, 1);
     const request = s.requests[0];
     assert.equal(request.biz_role_id, 'main');
-    assert.deepEqual(request.mcp_sources[0].include_tools, ['send_user_message', 'delegate_task', 'append_task', 'stop_task', 'schedule_create', 'schedule_list', 'schedule_get', 'schedule_update', 'schedule_stop', 'schedule_start', 'schedule_renew', 'schedule_delete', 'schedule_runs']);
+    assert.deepEqual(request.mcp_sources[0].include_tools, [...MAIN_TOOLS]);
     assert.equal(request.memory_enabled, false); assert.equal(request.skip_confirmations, true);
     assert.deepEqual(request.disable_tools, ['fork:Agent', 'workflow:run', 'builtin:AskUserQuestion']);
     assert.ok(s.assets[0].files.some((f: any) => f.path === 'roles/worker/AGENTS.md.j2'));
@@ -126,4 +127,113 @@ test('worker 追加复用会话；升级失败或忙碌时指令保持 pending�
     assert.equal(s.store.conversation(worker.id)!.ba_id, 'worker-ba');
     assert.equal(s.store.tasks('alice').length, 1);
   } finally { s.close(); }
+});
+
+
+test('规则通过方案指令稳定身份同步，未变不重复发布，改回空规则也不复用旧版本', async () => {
+  const s = setup();
+  try {
+    const root = () => s.assets.at(-1).files.find((file: any) => file.path === 'AGENTS.md.j2').content;
+    await s.runtime.ensureConfiguration(s.conversation);
+    const initial = s.current().version;
+    assert.match(root(), /当前没有规则/);
+    assert.equal(s.runtime.needsConfigurationSync(s.conversation.id), false);
+    await s.runtime.ensureConfiguration(s.conversation);
+    assert.equal(s.requests.length, 1);
+    s.store.saveUser({ id: 'bob', name: 'bob', avatar: null }, 'token-b');
+    s.store.addRule('bob', '其他用户的规则');
+    assert.equal(s.runtime.needsConfigurationSync(s.conversation.id), false);
+    const rule = s.store.addRule('alice', '通知我 {{unknown}} {% endraw %}');
+    assert.equal(s.runtime.needsConfigurationSync(s.conversation.id), true);
+    s.running(true);
+    assert.equal(await s.runtime.ensureConfiguration(s.conversation), false);
+    s.running(false);
+    await s.runtime.ensureConfiguration(s.conversation);
+    assert.match(root(), /通知我/);
+    assert.ok(!root().includes('其他用户的规则'));
+    const quoted = /\{\{ (.*) \}\}/.exec(root())![1];
+    assert.match(JSON.parse(quoted), /通知我 \{\{unknown\}\} \{% endraw %\}/);
+    s.store.updateRule('alice', rule.id, '更新规则');
+    await s.runtime.ensureConfiguration(s.conversation);
+    assert.match(root(), /更新规则/);
+    s.store.deleteRule('alice', rule.id);
+    await s.runtime.ensureConfiguration(s.conversation);
+    assert.match(root(), /当前没有规则/);
+    assert.notEqual(s.current().version, initial);
+    assert.equal(new Set(s.requests.map(request => request.version)).size, 4);
+    const restarted = new BladeRuntime(s.store, s.config, () => {}); restarted.client = () => s.client;
+    await restarted.ensureConfiguration(s.conversation);
+    assert.equal(s.requests.length, 4, '重启不重复发布已确认的规则版本');
+    // Worker solutions never include the owner-specific global document.
+    s.store.run('INSERT INTO tasks(id,owner,title,instruction,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?)', 'task', 'alice', '任务', '处理', 'queued', 'now', 'now');
+    const created = s.store.createConversation('alice', '任务', 'task');
+    s.store.run('UPDATE conversations SET ba_id=? WHERE id=?', 'worker-ba', created.id);
+    const worker = s.store.conversation(created.id)!;
+    await s.runtime.ensureConfiguration(worker);
+    assert.ok(!s.assets.at(-1).files.some((file: any) => file.path === 'AGENTS.md.j2'));
+  } finally { s.close(); }
+});
+
+
+test('等待用户输入时规则更新不阻塞回复，回合结束后同步且不重发用户命令', async () => {
+  const s = setup();
+  const engine = new Engine(s.store, s.config); engine.wake = () => {};
+  try {
+    engine.blade.client = () => s.client;
+    await engine.blade.ensureConfiguration(s.conversation);
+    const before = s.current().version;
+    s.store.addRule('alice', '新规则');
+    s.waiting(true);
+    assert.equal(await engine.blade.ensureConfiguration(s.conversation), true);
+    assert.equal(engine.blade.needsConfigurationSync(s.conversation.id), true);
+    assert.equal(s.requests.length, 1);
+    let sent = 0;
+    const session = {
+      getState: () => ({ status: 'waiting_for_input', isStreaming: false, queue: { items: [] }, messages: [] }),
+      prepareSend: (content: string, options: object) => ({ sessionId: s.conversation.ba_id, requestId: crypto.randomUUID(), content, options }),
+      sendPrepared: async (request: any) => { sent++; return { status: 'accepted', requestId: request.requestId }; },
+    };
+    engine.blade.connect = (async () => session) as any;
+    const command = s.store.command('alice', s.conversation.id, 'user', { content: '这是我的回复' });
+    await (engine as any).process(s.conversation);
+    assert.equal(sent, 1);
+    assert.equal(s.store.get<any>('SELECT status FROM commands WHERE id=?', command).status, 'sent');
+    assert.equal(s.current().version, before);
+    s.waiting(false);
+    await (engine as any).process(s.conversation);
+    assert.notEqual(s.current().version, before);
+    assert.equal(engine.blade.needsConfigurationSync(s.conversation.id), false);
+    assert.equal(s.requests.length, 2);
+    assert.equal(sent, 1);
+  } finally { await engine.drain(); engine.close(); s.close(); }
+});
+
+
+test('等待用户回答时跳过更早的推送和任务回执，回答后再恢复内部投递', async () => {
+  const s = setup();
+  const engine = new Engine(s.store, s.config); engine.wake = () => {};
+  try {
+    let waiting = false;
+    let checks = 0;
+    const sent: string[] = [];
+    const session = {
+      getState: () => ({ status: waiting ? 'waiting_for_input' : 'running', isStreaming: !waiting, queue: { items: [] }, messages: [] }),
+      prepareSend: (content: string, options: object) => ({ sessionId: s.conversation.ba_id, requestId: crypto.randomUUID(), content, options }),
+      sendPrepared: async (request: any) => { sent.push(request.content); return { status: 'accepted', requestId: request.requestId }; },
+    };
+    engine.blade.connect = (async () => session) as any;
+    engine.blade.ensureConfiguration = async () => { if (++checks === 2) waiting = true; return true; };
+    const push = s.store.command('alice', s.conversation.id, 'instruction', { content: '外部推送' });
+    const result = s.store.command('alice', s.conversation.id, 'result', { content: '任务回执' });
+    await (engine as any).process(s.conversation);
+    assert.deepEqual(sent, []);
+    for (const id of [push, result]) assert.equal(s.store.get<any>('SELECT status FROM commands WHERE id=?', id).status, 'pending');
+    s.store.command('alice', s.conversation.id, 'user', { content: '用户的回答' });
+    await (engine as any).process(s.conversation);
+    assert.deepEqual(sent, ['用户的回答']);
+    waiting = false;
+    await (engine as any).process(s.conversation);
+    assert.deepEqual(sent, ['用户的回答', '外部推送', '任务回执']);
+    for (const id of [push, result]) assert.equal(s.store.get<any>('SELECT status FROM commands WHERE id=?', id).status, 'sent');
+  } finally { await engine.drain(); engine.close(); s.close(); }
 });

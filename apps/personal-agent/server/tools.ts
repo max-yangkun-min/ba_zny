@@ -128,9 +128,59 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
       if (run && run.schedule_id!==input.id) throw new Error('执行记录不属于该定时任务');
       return run ? {run} : {runs:engine.schedules.runs(conversation.owner,input.id,input.offset)};
     }));
-    registerTool('delegate_task', { description: '把实际任务委派给新的执行对话，立即返回 taskId。结果将回到主助手，执行对话也可直接给用户发布消息。', inputSchema: { requestId, title: z.string().min(1).max(120), instruction: z.string().min(1).max(64000), attachments: forwardedFiles } }, (input, signal) => result(() => execute('delegate_task', input, signal, () => () => ({ task: engine.delegation.delegate(conversation.owner, input) }))));
-    registerTool('append_task', { description: '为已有任务追加指令，复用其执行对话。允许给已完成或失败的任务追加，已停止任务不能追加。', inputSchema: { requestId, taskId: z.uuid(), instruction: z.string().min(1).max(64000), attachments: forwardedFiles } }, (input, signal) => result(() => execute('append_task', input, signal, () => () => ({ task: engine.delegation.append(conversation.owner, input.taskId, input.instruction, input.attachments) }))));
-    registerTool('stop_task', { description: '由主助手停止指定任务，并取消该任务尚未执行的输入；停止其他任务不受影响。', inputSchema: { requestId, taskId: z.uuid() } }, (input, signal) => result(() => execute('stop_task', input, signal, () => () => ({ task: engine.delegation.stop(conversation.owner, input.taskId) }))));
+    registerTool('delegate_task', { description: '把实际任务委派给新的执行对话，立即返回 taskId。结果将回到主助手，执行对话也可直接给用户发布消息。', inputSchema: { requestId, title: z.string().min(1).max(120), instruction: z.string().min(1).max(64000), attachments: forwardedFiles } }, (input, signal) => result(() => execute('delegate_task', input, signal, () => () => ({ task: engine.delegation.delegate(conversation.owner, input) }))))
+    registerTool('append_task', { description: '为已有任务追加指令，复用其执行对话。允许给已完成或失败的任务追加，已停止任务不能追加。', inputSchema: { requestId, taskId: z.uuid(), instruction: z.string().min(1).max(64000), attachments: forwardedFiles } }, (input, signal) => result(() => execute('append_task', input, signal, () => () => ({ task: engine.delegation.append(conversation.owner, input.taskId, input.instruction, input.attachments) }))))
+    registerTool('stop_task', { description: '由主助手停止指定任务，并取消该任务尚未执行的输入；停止其他任务不受影响。', inputSchema: { requestId, taskId: z.uuid() } }, (input, signal) => result(() => execute('stop_task', input, signal, () => () => ({ task: engine.delegation.stop(conversation.owner, input.taskId) }))))
+
+    // ---- behaviour rules ----
+    // Long-lived instructions the user states once ("tell me when my manager
+    // messages me"). Recording one is how the user makes it stick, so the user
+    // should never have to open settings to add a rule they just said.
+    registerTool('list_rules', {
+      description: '列出用户已设置的长期规则。用户提到“我之前说过”“按老规矩”之类时先查看；记录新规则前也要先查看，判断能否并入已有规则。',
+      inputSchema: { requestId },
+    }, (_input, signal) => result(async () => { guard(signal); return { rules: engine.store.rules(conversation.owner) }; }));
+    registerTool('add_rule', {
+      description: '新增一条长期规则。规则条目很宝贵：调用前先用 list_rules 检查，能用 update_rule 改写、合并已有规则表达的，就不要新增——同一个主题永远只保留一条。只有当用户说的是一个独立的新主题时才用本工具。用户表达“以后遇到……就……”这类跨会话生效的要求时使用；一次性任务不要记录。写入前必须先让用户确认规则内容，得到同意后再调用；用户没同意就不要记。',
+      inputSchema: { requestId, text: z.string().min(1).max(500).describe('一句话描述规则本身，用用户的原意，不要加执行方案') },
+    }, (input, signal) => result(() => execute('add_rule', input, signal, () => () => ({
+      rule: engine.store.addRule(conversation.owner, input.text),
+      // The prompt carrying the rules is rebuilt on the next turn; say so rather
+      // than implying the change is visible right now.
+      notice: '已记录，下次收到相关事件时会按这条规则处理。',
+    }))));
+    registerTool('update_rule', {
+      description: '修改一条已记录的规则。用户补充、纠正或收紧之前的要求时优先用本工具，而不是新增：同一个主题只保留一条规则，例如已有“刘洋给我发消息就通知我”，用户说“鸡哥的消息别告诉我”时，应把它改成“只通知刘洋的消息”。先用 list_rules 找到那一条。修改前必须先把改后的说法发给用户确认，得到同意后再调用。',
+      inputSchema: { requestId, ruleId: z.uuid().describe('规则 ID，来自 list_rules'), text: z.string().min(1).max(500) },
+    }, (input, signal) => result(() => execute('update_rule', input, signal, () => () => {
+      const rule = engine.store.updateRule(conversation.owner, input.ruleId, input.text);
+      if (!rule) throw new Error('规则不存在');
+      return { rule };
+    })))
+    registerTool('delete_rule', {
+      description: '删除一条长期规则。用户说“不用再……”时使用，先用 list_rules 确认是哪一条。删除前必须先把要删的规则原文发给用户确认，得到同意后再调用。',
+      inputSchema: { requestId, ruleId: z.uuid().describe('规则 ID，来自 list_rules') },
+    }, (input, signal) => result(() => execute('delete_rule', input, signal, () => () => {
+      if (!engine.store.deleteRule(conversation.owner, input.ruleId)) throw new Error('规则不存在');
+      return { deleted: true };
+    })))
+  }
+  // A tool registered but not named here exists, is never listed by BA, and
+  // therefore fails silently — exactly how the rule tools once shipped
+  // invisible. Fail loudly at request time instead of hiding the tool.
+  const allowed: readonly string[] = conversation.task_id ? WORKER_TOOLS : MAIN_TOOLS;
+  for (const tool of tools) {
+    if (!allowed.includes(tool.name)) throw new Error(`工具 ${tool.name} 未列入 ${conversation.task_id ? 'worker' : 'main'} 的 MCP 白名单`);
   }
   return tools;
 }
+
+/** Which tools each role is allowed to see.
+ *
+ * BA's `include_tools` is a whitelist, not a filter: a tool registered in this
+ * file but missing from the list is invisible to the assistant and fails
+ * silently. These lists live next to the registrations and are asserted against
+ * the real endpoint by a test, so the two cannot drift apart again.
+ */
+export const MAIN_TOOLS = ['send_user_message', 'delegate_task', 'append_task', 'stop_task', 'schedule_create', 'schedule_list', 'schedule_get', 'schedule_update', 'schedule_stop', 'schedule_start', 'schedule_renew', 'schedule_delete', 'schedule_runs', 'list_rules', 'add_rule', 'update_rule', 'delete_rule'] as const;
+export const WORKER_TOOLS = ['send_user_message', 'schedule_stop'] as const;

@@ -4,6 +4,7 @@ version: 0.1.0
 description: 接收用户交代，委派任务，跟进执行
 layout_type: default
 initial_mode: executing
-
 local_skills:
   - scheduled-work
+  - external-events
+  - user-rules
