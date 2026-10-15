@@ -106,6 +106,36 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
       engine.store.event(conversation.owner); return { messageId: messageIds[0], messageIds };
     };
   })));
+  registerTool('get_email_identity', {
+    description: '查看当前用户长期助手的固定发件地址与邮件服务是否启用。地址暂不接收回复。发件身份由 PA 维护，不接受自定义 From。', inputSchema: {},
+  }, () => result(async () => ({ ...engine.email.identity(conversation.owner), enabled: engine.email.configuration().enabled })));
+  registerTool('send_email', {
+    description: '通过用户的固定助手身份发送邮件。发送前阅读 email Skill：用户明确要求或已授权该类发送才执行，其余先用 send_user_message 展示草稿并确认。支持正文与附件，平台自动追加邮件声明。accepted 只表示服务商接受；用 get_email_delivery 查询投递。网络不确定时必须保留 requestId 和参数，不能新建 ID 重发。',
+    inputSchema: { requestId, to: z.array(z.email()).min(1).max(10), subject: z.string().trim().min(1).max(500).regex(/^[^\r\n]+$/),
+      body: z.string().min(1).max(64000), html: z.string().min(1).max(128000).optional(), attachments: z.array(attachment).max(10).default([]) },
+  }, (input, signal, current) => result(() => engine.email.send(conversation.owner, input, async () => {
+    const files = [];
+    let total = 0;
+    for (const file of input.attachments) {
+      let bytes: Buffer;
+      if (file.fileId) {
+        const owned = engine.store.file(conversation.owner, file.fileId);
+        if (!owned) throw new Error('附件不存在或不属于当前用户');
+        bytes = engine.store.fileBytes(owned.id);
+      } else {
+        bytes = file.path ? await engine.blade.file(current, file.path, signal) : Buffer.from(file.content!, 'utf8');
+      }
+      guard(signal);
+      total += bytes.length;
+      if (total > 20 * 1024 * 1024) throw new Error('邮件附件合计不能超过 20 MB');
+      files.push({ filename: basename(file.name).replaceAll('\0', '_').replace(/[\r\n]/g, '_'), content: bytes.toString('base64'), content_type: file.mime ?? mimeFor(file.name) });
+    }
+    return files;
+  }, () => guard(signal))));
+  registerTool('get_email_delivery', {
+    description: '查询当前用户发送邮件的服务商状态。delivered 表示收件服务器接受，不能宣称用户已读；uncertain 不能当成发送成功；rejected 表示明确未发送，可修正配置后使用原 requestId 重试。',
+    inputSchema: { requestId },
+  }, input => result(() => engine.email.delivery(conversation.owner, input.requestId)));
   registerTool('schedule_stop', {
     description: '停止定时任务后续触发，保留当前执行与历史。执行对话只能停止自己的定时安排，可不传 id。',
     inputSchema: { requestId, id: z.uuid().optional() },
@@ -182,5 +212,6 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
  * silently. These lists live next to the registrations and are asserted against
  * the real endpoint by a test, so the two cannot drift apart again.
  */
-export const MAIN_TOOLS = ['send_user_message', 'delegate_task', 'append_task', 'stop_task', 'schedule_create', 'schedule_list', 'schedule_get', 'schedule_update', 'schedule_stop', 'schedule_start', 'schedule_renew', 'schedule_delete', 'schedule_runs', 'list_rules', 'add_rule', 'update_rule', 'delete_rule'] as const;
-export const WORKER_TOOLS = ['send_user_message', 'schedule_stop'] as const;
+const EMAIL_TOOLS = ['get_email_identity', 'send_email', 'get_email_delivery'] as const;
+export const MAIN_TOOLS = ['send_user_message', ...EMAIL_TOOLS, 'delegate_task', 'append_task', 'stop_task', 'schedule_create', 'schedule_list', 'schedule_get', 'schedule_update', 'schedule_stop', 'schedule_start', 'schedule_renew', 'schedule_delete', 'schedule_runs', 'list_rules', 'add_rule', 'update_rule', 'delete_rule'] as const;
+export const WORKER_TOOLS = ['send_user_message', ...EMAIL_TOOLS, 'schedule_stop'] as const;

@@ -12,11 +12,19 @@ const authenticated = t.procedure.use(({ ctx, next }) => {
   return next({ ctx: { ...ctx, owner: ctx.owner } });
 });
 const administrator = authenticated.use(async ({ ctx, next }) => {
-  if ((await ctx.engine.blade.client(ctx.owner).auth.getMe({ signal: AbortSignal.timeout(2000) })).is_admin !== true) throw new TRPCError({ code: 'FORBIDDEN', message: '只有管理员可以配置助手模型' });
+  if ((await ctx.engine.blade.client(ctx.owner).auth.getMe({ signal: AbortSignal.timeout(2000) })).is_admin !== true) throw new TRPCError({ code: 'FORBIDDEN', message: '只有管理员可以修改共享设置' });
   return next();
 });
 export function createRouter(engine: Engine) {
   return t.router({
+    email: t.router({
+      identity: authenticated.query(({ ctx }) => ({ ...engine.email.identity(ctx.owner), enabled: engine.email.configuration().enabled })),
+      settings: administrator.query(() => engine.email.configuration()),
+      configure: administrator.input(z.object({ enabled: z.boolean(), apiKey: z.string().trim().min(1).max(1024).optional() }).strict()).mutation(({ input }) => {
+        try { return engine.email.configure(input.enabled, input.apiKey); }
+        catch { throw new TRPCError({ code: 'BAD_REQUEST', message: '配置未保存，启用邮件发送前请填写服务密钥' }); }
+      }),
+    }),
     schedules: t.router({
       list: authenticated.query(({ctx}) => ctx.engine.schedules.list(ctx.owner)),
       get: authenticated.input(z.object({id:z.uuid()})).query(({ctx,input}) => ctx.engine.schedules.get(ctx.owner,input.id)),

@@ -128,7 +128,7 @@ test('任务会话只有消息工具，停止后不能发布；不能操作其�
     const task = s.engine.delegation.delegate('alice', { title: '任务', instruction: '执行' });
     const worker = s.store.get<{ id: string }>('SELECT id FROM conversations WHERE task_id=?', task.id)!;
     const tools = await s.mcp(worker.id, 'tools/list', {});
-    assert.deepEqual(tools.result.tools.map((t: any) => t.name), ['send_user_message', 'schedule_stop']);
+    assert.deepEqual(tools.result.tools.map((t: any) => t.name), ['send_user_message', 'get_email_identity', 'send_email', 'get_email_delivery', 'schedule_stop']);
     assert.equal(tools.result.tools[0].inputSchema.$schema, 'https://json-schema.org/draft/2020-12/schema');
     const other = s.engine.delegation.delegate('bob', { title: '其他人的任务', instruction: '执行' });
     const main = s.store.main('alice');

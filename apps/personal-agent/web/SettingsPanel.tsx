@@ -5,12 +5,14 @@
  * list, not a separate setting.
  */
 import { ModelSettings } from './ModelSettings';
+import { EmailSettings } from './EmailSettings';
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, Copy, LoaderCircle, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { api, request, time } from './api';
 
-export function SettingsPanel({ accountName, onError, onLogout, onReset, resetBusy, logoutBusy, logoutError, isAdmin }: {
+export function SettingsPanel({ accountId, accountName, onError, onLogout, onReset, resetBusy, logoutBusy, logoutError, isAdmin }: {
+  accountId: string;
   accountName: string;
   onError: (message: string) => void;
   onLogout: () => void;
@@ -23,16 +25,17 @@ export function SettingsPanel({ accountName, onError, onLogout, onReset, resetBu
 }) {
   const [error, setError] = useState('');
   const reportError = (message: string) => { setError(message); onError(message); };
-  const [section, setSection] = useState<'assistant' | 'rules' | 'push'>('assistant');
+  const [section, setSection] = useState<'assistant' | 'rules' | 'push' | 'email'>('assistant');
   return <div className="settings-shell">
     <nav className="settings-rail" aria-label="设置分组">
-      {([['assistant', '助手'], ['rules', '规则'], ['push', '推送接口']] as const).map(([key, label]) =>
+      {([['assistant', '助手'], ['rules', '规则'], ['push', '推送接口'], ['email', '邮件']] as const).map(([key, label]) =>
         <button key={key} className={section === key ? 'active' : ''} onClick={() => setSection(key)}>{label}</button>)}
     </nav>
     <div className="settings-pane">
       {(error || logoutError) && <p className="error" role="alert">{error || logoutError}</p>}
       {section === 'assistant'
         ? <AssistantPane accountName={accountName} onLogout={onLogout} onReset={onReset} resetBusy={resetBusy} logoutBusy={logoutBusy} isAdmin={isAdmin} />
+        : section === 'email' ? <EmailSettings owner={accountId} isAdmin={isAdmin === true} />
         : section === 'rules'
           ? <RulesPane onError={reportError} />
           : <PushPane onError={reportError} />}

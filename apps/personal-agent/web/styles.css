@@ -143,6 +143,8 @@
   .model-settings h3 { @apply font-semibold; }
   .model-settings label { @apply flex flex-col gap-2; }
   .model-settings select { @apply w-full rounded-lg border border-[#454b57] bg-[#30343d] px-3 py-2 text-copy disabled:opacity-60; }
+  .model-settings input[type="password"] { @apply w-full rounded-lg border border-[#454b57] bg-[#30343d] px-3 py-2 text-copy; }
+  .model-settings label.email-toggle { @apply flex-row items-center; }
   .model-settings .secondary-button { @apply self-start; }
   .reset-description { @apply mb-6 text-sm leading-6 text-muted; }
   .reset-actions { @apply mt-5 flex justify-end gap-3; }

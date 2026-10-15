@@ -123,7 +123,7 @@ test('worker 追加复用会话；升级失败或忙碌时指令保持 pending�
     s.running(false); await process(); await process();
     assert.equal(sent, 1);
     assert.equal(s.requests.at(-1).biz_role_id, 'worker');
-    assert.deepEqual(s.requests.at(-1).mcp_sources[0].include_tools, ['send_user_message', 'schedule_stop']);
+    assert.deepEqual(s.requests.at(-1).mcp_sources[0].include_tools, ['send_user_message', 'get_email_identity', 'send_email', 'get_email_delivery', 'schedule_stop']);
     assert.equal(s.store.conversation(worker.id)!.ba_id, 'worker-ba');
     assert.equal(s.store.tasks('alice').length, 1);
   } finally { s.close(); }
