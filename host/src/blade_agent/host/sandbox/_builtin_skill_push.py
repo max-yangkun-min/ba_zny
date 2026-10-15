@@ -31,7 +31,12 @@ def _builtin_fingerprint(root: Path) -> str:
     计算一遍来核对完整性的依据（service.go 不信任客户端报的值，只信任自己按
     同一算法重算的结果），算法对不上会导致每次推送都被 DataLoss 拒绝。
     """
-    files = sorted(p for p in root.rglob("*") if p.is_file())
+    # Path ordering compares components; Go sorts the complete relative path.
+    # For example, a/child must follow a.txt in the shared wire fingerprint.
+    files = sorted(
+        (p for p in root.rglob("*") if p.is_file()),
+        key=lambda p: p.relative_to(root).as_posix(),
+    )
     digest = hashlib.sha256()
     for f in files:
         rel = f.relative_to(root).as_posix()
