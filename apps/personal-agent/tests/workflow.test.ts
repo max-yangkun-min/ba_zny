@@ -99,6 +99,7 @@ test('引用任务消息的用户回复仍只进入主会话；普通 BA 输出�
     await s.client.send.mutate({ requestId: crypto.randomUUID(), content: '看 TypeScript', attachments: [], replyTo: messageId });
     const inputs = s.store.all<{ conversation_id: string }>("SELECT conversation_id FROM commands WHERE kind='user'");
     assert.deepEqual(inputs.map(i => i.conversation_id), [s.store.main('alice').id]);
+    s.engine.blade.connect = async () => ({} as AgentSession);
     const timeline = (await s.client.snapshot.query()).messages;
     assert.deepEqual(timeline.map(m => m.content), ['请补充范围', '看 TypeScript']);
     assert.equal(timeline.some(m => 'source' in m || 'taskId' in m), false);

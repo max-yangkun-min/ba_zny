@@ -25,6 +25,17 @@ export class Engine {
     snapshot.conversations = snapshot.conversations.map(c => ({ ...c, activity: this.activities.get(c.id) }));
     return snapshot;
   }
+  prepareMain(owner: string) {
+    if (this.closed || this.resetting.has(owner)) return;
+    const main = this.store.main(owner);
+    // connect() shares its pending session with sends and repeated page loads.
+    // Do not take the processing lock: a user send can wait on the same promise.
+    const work = this.blade.connect(main.id).catch(error => {
+      // A debug event would refresh snapshot and immediately retry preparation.
+      console.error('PA main preparation failed:', this.safeError(error));
+    }).finally(() => { this.inFlight.delete(work); });
+    this.inFlight.add(work);
+  }
   private busy = new Set<string>();
   /** Turns currently running, so shutdown can wait for them to finish. */
   private inFlight = new Set<Promise<unknown>>();
