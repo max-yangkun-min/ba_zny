@@ -449,16 +449,6 @@ func ReadRootHistoryAt(workspace, sessionID string) (History, error) {
 	return readHistoryAtWithOptions(workspace, sessionID, false, nil)
 }
 
-// ReadRootEntriesAfterAt reads complete physical lines after a durable cursor.
-// The file identity detects atomic replacement by TruncateTo even when the
-// replacement is longer than the old offset. A changed file starts at line 0.
-func ReadRootEntriesAfterAt(workspace, sessionID string, offset int64, line uint64, identity string) ([]Entry, int64, uint64, string, error) {
-	if err := validateHistorySessionID(sessionID); err != nil {
-		return nil, 0, 0, "", err
-	}
-	return readRootEntriesAfterAt(workspace, sessionID, offset, line, identity, true)
-}
-
 func readRootEntriesAfterWithOptions(open historyOpenFunc, offset int64, line uint64, identity string, materialize bool) ([]Entry, int64, uint64, string, error) {
 	f, err := open("session.jsonl")
 	if errors.Is(err, os.ErrNotExist) {

@@ -603,23 +603,6 @@ func (s Store) Attempts(ctx context.Context, sid string) ([]Item, error) {
 	return items, rows.Err()
 }
 
-func (s Store) FailedAttempts(ctx context.Context, sid string) ([]Item, error) {
-	rows, e := s.DB.QueryContext(ctx, s.query("SELECT "+columns+" FROM queued_chat_messages WHERE session_id=? AND status IN ('claimed','delivering') AND error IS NOT NULL ORDER BY position,created_at,id"), sid)
-	if e != nil {
-		return nil, e
-	}
-	defer rows.Close()
-	items := []Item{}
-	for rows.Next() {
-		i, e := scanItem(rows)
-		if e != nil {
-			return nil, e
-		}
-		items = append(items, i)
-	}
-	return items, rows.Err()
-}
-
 // RecoverableSessions intentionally has no service URL: persisted work belongs
 // to sessions, never to the process or port that originally received it.
 func (s Store) RecoverableSessions(ctx context.Context) ([]string, error) {
@@ -644,22 +627,6 @@ func (s Store) FinishClaim(ctx context.Context, sid, item string) error {
 		return e
 	})
 }
-func (s Store) ReleaseClaimed(ctx context.Context, sid string) (Snapshot, error) {
-	return s.mutate(ctx, sid, func(q queryer, at string) error {
-		r, e := q.ExecContext(ctx, s.query("UPDATE queued_chat_messages SET status='pending',execution_id=NULL,target_run_id=NULL,version=version+1,updated_at=? WHERE session_id=? AND status='claimed'"), at, sid)
-		if e != nil {
-			return e
-		}
-		n, e := r.RowsAffected()
-		if e != nil {
-			return e
-		}
-		if n == 0 {
-			return nil
-		}
-		return s.bump(ctx, q, sid, at)
-	})
-}
 func (s Store) ReleaseDeliveries(ctx context.Context, sid string, run *string) (Snapshot, error) {
 	return s.mutate(ctx, sid, func(q queryer, at string) error {
 		query := "UPDATE queued_chat_messages SET status='pending',target_run_id=NULL,version=version+1,updated_at=? WHERE session_id=? AND status='delivering'"
@@ -682,17 +649,6 @@ func (s Store) ReleaseDeliveries(ctx context.Context, sid string, run *string) (
 		return s.bump(ctx, q, sid, at)
 	})
 }
-func (s Store) Delete(ctx context.Context, sid string) error {
-	return s.write(ctx, sid, func(q queryer) error {
-		for _, table := range []string{"prepared_chat_requests", "queued_chat_messages", "session_message_queues"} {
-			if _, e := q.ExecContext(ctx, s.query("DELETE FROM "+table+" WHERE session_id=?"), sid); e != nil {
-				return e
-			}
-		}
-		return nil
-	})
-}
-
 func (s Store) RequestActive(ctx context.Context, sid, request string) (bool, error) {
 	var item string
 	err := s.DB.QueryRowContext(ctx, s.query("SELECT id FROM queued_chat_messages WHERE session_id=? AND client_request_id=? AND status IN ('pending','claimed') LIMIT 1"), sid, request).Scan(&item)

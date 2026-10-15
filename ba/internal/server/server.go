@@ -471,11 +471,7 @@ func ownsRoute(r *http.Request) bool {
 // both the ownership decision and the handler lookup must agree, or a request
 // that "belongs to Python" still reaches the Go handler.
 func routeServesRequest(candidate route, r *http.Request) bool {
-	if !routeMatches(candidate, r.URL.Path) {
-		return false
-	}
-
-	return true
+	return routeMatches(candidate, r.URL.Path)
 }
 
 func ownsRouteIn(table []route, r *http.Request) bool {
@@ -1784,18 +1780,6 @@ func mergedNginxRoutes() []route {
 		}
 	}
 	return merged
-}
-
-func routeVariableName(candidate route) string {
-	name := strings.TrimSpace(candidate.name)
-	if name == "" {
-		name = strings.Trim(candidate.path, "/")
-		name = strings.NewReplacer("/", "_", "{", "", "}", "", "-", "_", ":", "_").Replace(name)
-	}
-	if name == "" {
-		return "route"
-	}
-	return name
 }
 
 func sameMethods(left, right []string) bool {

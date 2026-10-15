@@ -6,7 +6,6 @@ import (
 	"golang.org/x/sys/unix"
 	"os"
 	"os/exec"
-	"strconv"
 	"syscall"
 )
 
@@ -65,4 +64,3 @@ func KillProcess(cmd *exec.Cmd) {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 }
-func UIDString(uid uint32) string { return strconv.FormatUint(uint64(uid), 10) }

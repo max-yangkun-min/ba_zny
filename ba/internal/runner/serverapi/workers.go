@@ -115,15 +115,17 @@ func (c *Client) PythonHandler(retainedWorker string) (http.Handler, error) {
 	}
 	stable := httputil.NewSingleHostReverseProxy(target)
 	stable.Transport = retained.http.Transport
-	pooled := &httputil.ReverseProxy{Director: func(r *http.Request) {
+	pooled := &httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) {
 		target := c.baseURL
 		if c.pool != nil {
 			target = c.pool.pick().String()
 		}
 		u, _ := url.Parse(target)
-		r.URL.Scheme = u.Scheme
-		r.URL.Host = u.Host
-		r.Host = u.Host
+		r.Out.URL.Scheme = u.Scheme
+		r.Out.URL.Host = u.Host
+		r.Out.Host = u.Host
+		r.Out.URL.RawQuery = r.In.URL.RawQuery
+		r.SetXForwarded()
 	}, Transport: c.http.Transport, FlushInterval: -1}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/internal/daemon/") || r.URL.Path == "/internal/runner/session-maintenance" {

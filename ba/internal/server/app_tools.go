@@ -22,7 +22,10 @@ func appToolConnector(gateway *apprpc.Gateway, next sessionmcp.Connector) sessio
 		if !apprpc.ValidProvider(endpoint.Host) || endpoint.Path != "" || endpoint.RawQuery != "" || endpoint.Fragment != "" || endpoint.User != nil || admitted.BearerToken == "" || id.UserID == "" {
 			return nil, errors.New("应用工具来源无效")
 		}
-		server := mcp.NewServer(&mcp.Implementation{Name: "blade-app-tools", Version: "1"}, &mcp.ServerOptions{HasTools: true})
+		server := mcp.NewServer(&mcp.Implementation{Name: "blade-app-tools", Version: "1"}, &mcp.ServerOptions{Capabilities: &mcp.ServerCapabilities{
+			Logging: &mcp.LoggingCapabilities{},
+			Tools:   &mcp.ToolCapabilities{ListChanged: true},
+		}})
 		// The dispatcher reads live definitions before each call. Do not freeze
 		// provider tools in this pooled adapter across application reconnects.
 		server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {

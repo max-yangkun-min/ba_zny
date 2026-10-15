@@ -60,12 +60,11 @@ func TestTransportPolicyEnvironmentProxy(t *testing.T) {
 	}
 	defer origin.Close()
 	originURL, _ := url.Parse(origin.URL)
-	forward := httputil.NewSingleHostReverseProxy(originURL)
-	direct := forward.Director
-	forward.Director = func(r *http.Request) {
-		direct(r)
-		r.Header.Del("Proxy-Authorization")
-	}
+	forward := &httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) {
+		r.SetURL(originURL)
+		r.Out.Host = r.In.Host
+		r.Out.Header.Del("Proxy-Authorization")
+	}}
 	forward.Transport = origin.Client().Transport
 	if forward.Transport == nil {
 		forward.Transport = &http.Transport{}

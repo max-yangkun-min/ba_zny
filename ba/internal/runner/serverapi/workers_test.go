@@ -63,7 +63,12 @@ func TestPrivateQueryProxyKeepsCapabilitiesAndGoCallsAtTheirAuthority(t *testing
 			json.NewEncoder(w).Encode(map[string]bool{"ok": true})
 		}
 	}
-	worker := httptest.NewServer(handler(&pooled))
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RequestURI() != "/internal/runner/prepare?value=%2F&raw=a;b" || r.Header.Get("Authorization") != "Bearer service-key" {
+			t.Errorf("pooled request changed: %s %q", r.URL.RequestURI(), r.Header.Get("Authorization"))
+		}
+		handler(&pooled).ServeHTTP(w, r)
+	}))
 	defer worker.Close()
 	retained := httptest.NewServer(handler(&stable))
 	defer retained.Close()
@@ -75,9 +80,11 @@ func TestPrivateQueryProxyKeepsCapabilitiesAndGoCallsAtTheirAuthority(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"/internal/runner/prepare", "/internal/runner/session-maintenance", "/internal/daemon/rpc"} {
+	for _, path := range []string{"/internal/runner/prepare?value=%2F&raw=a;b", "/internal/runner/session-maintenance", "/internal/daemon/rpc"} {
 		w := httptest.NewRecorder()
-		proxy.ServeHTTP(w, httptest.NewRequest("POST", path, strings.NewReader("{}")))
+		request := httptest.NewRequest("POST", path, strings.NewReader("{}"))
+		request.Header.Set("Authorization", "Bearer service-key")
+		proxy.ServeHTTP(w, request)
 		if w.Code != 200 {
 			t.Fatal(w.Code)
 		}

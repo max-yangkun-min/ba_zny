@@ -77,11 +77,3 @@ func (r *upstreamStatusRecorder) Flush() {
 }
 
 func (r *upstreamStatusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
-
-// upstreamHandler is serveUpstream as a standalone handler, for route entries
-// that are wired directly to a proxy.
-func upstreamHandler(proxy http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		serveUpstream(proxy, w, r)
-	})
-}

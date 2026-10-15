@@ -56,7 +56,8 @@ func unpackMCPPackage(archive, destination string) error {
 			if err = mkdirPackageDirs(root, header.Name); err != nil {
 				return err
 			}
-		case tar.TypeReg, tar.TypeRegA:
+		// tar.Reader.Next normalizes legacy regular-file flags to TypeReg.
+		case tar.TypeReg:
 			if err = mkdirPackageDirs(root, filepath.Dir(header.Name)); err != nil {
 				return err
 			}

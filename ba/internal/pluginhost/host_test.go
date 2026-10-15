@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -81,17 +82,26 @@ func TestSignedProxyAndDrain(t *testing.T) {
 	pub, key, _ := ed25519.GenerateKey(rand.Reader)
 	entered := make(chan struct{})
 	release := make(chan struct{})
+	var upstreamURL string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RequestURI() != "/rpc/tool%2Fcall?key=endpoint" || r.Host != strings.TrimPrefix(upstreamURL, "http://") {
+			t.Errorf("unexpected upstream target: %s %s", r.Host, r.URL.RequestURI())
+		}
+		if r.Header.Get("Content-Type") != "application/json" {
+			t.Error("request header lost")
+		}
 		close(entered)
 		<-release
 		_, _ = io.WriteString(w, "done")
 	}))
 	defer upstream.Close()
+	upstreamURL = upstream.URL
 	h, _ := New(t.TempDir(), "", "token", pub)
 	d := Desired{Key: Key("org", "demo"), Plugin: "demo", Servers: map[string]sessionmcp.ServerDefinition{"tools": {URL: upstream.URL}}}
-	i := &instance{endpoints: map[string]string{"tools": upstream.URL}, desired: d, status: Status{State: "ready", Generation: "generation"}, verifiers: map[string]*sessionmcp.Verifier{"tools": {Key: pub, Plugin: "demo", Server: "tools", Generation: "generation"}}}
+	i := &instance{endpoints: map[string]string{"tools": upstream.URL + "/rpc/tool%2Fcall?key=endpoint"}, desired: d, status: Status{State: "ready", Generation: "generation"}, verifiers: map[string]*sessionmcp.Verifier{"tools": {Key: pub, Plugin: "demo", Server: "tools", Generation: "generation"}}}
 	h.instances[d.Key] = i
-	request := httptest.NewRequest("POST", "http://host/mcp/"+d.Key+"/tools", bytes.NewReader([]byte(`{"method":"tools/call"}`)))
+	request := httptest.NewRequest("POST", "http://host/mcp/"+d.Key+"/tools?ignored=public", bytes.NewReader([]byte(`{"method":"tools/call"}`)))
+	request.Header.Set("Content-Type", "application/json")
 	a := sessionmcp.Admission{Plugin: "demo", Server: "tools", Generation: "generation"}
 	if err := sessionmcp.SignRequest(request, key, sessionmcp.Identity{UserID: "u", SessionID: "s"}, a, time.Now()); err != nil {
 		t.Fatal(err)

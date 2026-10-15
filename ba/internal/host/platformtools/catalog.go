@@ -5,7 +5,6 @@ package platformtools
 import (
 	"encoding/json"
 	"fmt"
-	"sort"
 
 	"github.com/google/jsonschema-go/jsonschema"
 )
@@ -156,16 +155,4 @@ func Validate(domain, name string, args map[string]any) error {
 		}
 	}
 	return fmt.Errorf("未知平台工具: %s.%s", domain, name)
-}
-func Summary() []map[string]any {
-	out := []map[string]any{}
-	for _, d := range Catalog {
-		names := []string{}
-		for _, t := range d.Tools {
-			names = append(names, t.Name)
-		}
-		sort.Strings(names)
-		out = append(out, map[string]any{"domain": d.Name, "description": d.Description, "tools": names})
-	}
-	return out
 }

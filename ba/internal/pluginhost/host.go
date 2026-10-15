@@ -547,14 +547,16 @@ func (h *Host) proxy(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "插件服务不可用", 502)
 		return
 	}
-	proxy := httputil.NewSingleHostReverseProxy(target)
-	proxy.Director = func(req *http.Request) {
-		req.URL.Scheme = target.Scheme
-		req.URL.Host = target.Host
-		req.URL.Path = target.Path
-		req.URL.RawQuery = target.RawQuery
-		req.Host = target.Host
-	}
+	proxy := &httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) {
+		// A plugin endpoint replaces the public routing path and query in full.
+		r.Out.URL.Scheme = target.Scheme
+		r.Out.URL.Host = target.Host
+		r.Out.URL.Path = target.Path
+		r.Out.URL.RawPath = target.RawPath
+		r.Out.URL.RawQuery = target.RawQuery
+		r.Out.Host = target.Host
+		r.SetXForwarded()
+	}}
 	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
 		http.Error(w, "插件暂时不可用，请检查已提交操作的结果", 502)
 	}

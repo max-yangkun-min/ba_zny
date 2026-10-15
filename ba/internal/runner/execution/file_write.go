@@ -52,7 +52,7 @@ func writeFileChunks(ctx context.Context, params daemonrpc.BeginFileWriteParams,
 		}
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		raw, cleanupErr := call(cleanupCtx, daemonrpc.MethodAbortFileWrite, daemonrpc.WriteIDParams{WriteID: begin.WriteID})
+		raw, cleanupErr := call(cleanupCtx, daemonrpc.MethodAbortFileWrite, daemonrpc.WriteIDParams(begin))
 		var reply daemonrpc.AbortFileWriteResult
 		if cleanupErr == nil && (json.Unmarshal(raw, &reply) != nil || !reply.Aborted) {
 			cleanupErr = errors.New("invalid abort file write result")
@@ -81,7 +81,7 @@ func writeFileChunks(ctx context.Context, params daemonrpc.BeginFileWriteParams,
 		return err
 	}
 	// Never retry commit: a lost response can mean the target was already written.
-	raw, err = call(ctx, daemonrpc.MethodCommitFileWrite, daemonrpc.WriteIDParams{WriteID: begin.WriteID})
+	raw, err = call(ctx, daemonrpc.MethodCommitFileWrite, daemonrpc.WriteIDParams(begin))
 	if err != nil {
 		// Cancellation stops waiting, not an admitted local filesystem write.
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
