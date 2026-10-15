@@ -32,7 +32,13 @@
   .user .message-bubble { @apply max-w-[82%] bg-[#32353c]; }
   .message-group { @apply mb-3; }
   .message-group .message { @apply mb-2; }
-  .message-group .message:last-child { @apply mb-0; }
+  .message-group .message:last-of-type { @apply mb-0; }
+  .message-group.user .markdown { transition:color .22s ease; }
+  .message-group.user[data-delivery="pending"] .markdown,.message-group.user[data-delivery="uncertain"] .markdown { color:#9397a1; }
+  .message-group.user .attachment { transition:opacity .22s ease,background-color .15s ease; }
+  .message-group.user[data-delivery="pending"] .attachment,.message-group.user[data-delivery="uncertain"] .attachment { opacity:.6; }
+  .message-group.user .delivery-status { @apply mt-1 h-4 justify-end text-[10px] leading-4 text-[#8a8c94]; }
+  .message-group.user[data-delivery="failed"] .delivery-status { @apply text-[#e9a4a4]; }
   .message-file .attachment { @apply mt-0 w-[min(380px,100%)] max-w-full; }
   .message-actions { @apply shrink-0 text-[10px] text-[#787d88]; }
   .message-actions:empty { @apply hidden; }
@@ -44,8 +50,14 @@
   .file-badge { @apply grid h-[39px] w-[35px] shrink-0 place-items-center rounded-[5px] border border-[#778aa9] font-mono text-[9px] text-[#bdd0ee]; }
   .attachment > div:nth-child(2) { @apply min-w-0 flex-1; } .attachment strong { @apply block truncate text-xs font-medium; } .attachment small { @apply block text-[10px] text-muted; } .attachment > svg { @apply shrink-0 text-[#8d97a9]; }
   .composer-wrap { @apply shrink-0 px-[34px] pt-4 pb-5; } .composer { @apply mx-auto flex max-w-[780px] items-end gap-[10px] rounded-[22px] border border-[#383a40] bg-[#303236] px-[13px] py-[10px]; }
+  .composer-error { @apply mx-auto mb-2 max-w-[780px] text-xs; }
+  .composer:focus-within { border-color:#707b90; }
+  .composer { transition:border-color .15s ease; }
   .composer textarea { @apply min-h-[30px] flex-1 resize-none border-0 bg-transparent py-[5px] text-[13px] leading-5 outline-none placeholder:text-[#93959d]; }
-  .attach-button { @apply grid h-8 w-7 place-items-center text-[#b9bbc3]; } .send-button { @apply mb-[2px] grid size-[29px] shrink-0 place-items-center rounded-full bg-accent text-[#202634] disabled:opacity-30; }
+  .attach-button { @apply grid h-8 w-7 place-items-center text-[#b9bbc3]; } .send-button { transition:background-color .15s ease,opacity .15s ease,transform .15s ease; }
+  .send-button:not(:disabled):hover { background:#c5d4ed; }
+  .send-button:not(:disabled):active { transform:scale(.92); }
+  .send-button { @apply mb-[2px] grid size-[29px] shrink-0 place-items-center rounded-full bg-accent text-[#202634] disabled:opacity-30; }
   .composer-note { @apply mx-auto mt-2 max-w-[780px] text-center text-[10px] text-[#6e727c]; }
   .composer-quote { @apply mx-auto mb-2 flex max-w-[760px] items-center gap-2 rounded-lg border-l-2 border-[#819bc5] bg-[#25282f] px-3 py-2 text-xs text-[#aab7cb]; } .composer-quote span { @apply flex-1 truncate; }
   .pending-files { @apply mx-auto mb-3 flex max-w-[760px] flex-wrap gap-2; } .pending-files > div { @apply flex max-w-full items-center gap-2 rounded-lg border border-line bg-card px-3 py-2 text-xs; } .pending-files span { @apply max-w-[210px] truncate; }
@@ -95,7 +107,7 @@
   .login-screen { @apply grid min-h-dvh place-items-center px-6 py-12; background:radial-gradient(ellipse at 50% 28%,#282c34 0, #191a1c 60%); }
   .login-panel { @apply w-full max-w-[380px] text-center; } .login-eyebrow { @apply mt-7 text-xs tracking-widest text-muted; } .login-panel h1 { @apply mt-4 mb-5 text-[32px] font-medium leading-[1.55] tracking-tight text-[#eceef2]; } .login-panel p { @apply text-xs text-[#989da7]; } .login-panel > small { @apply mt-5 block text-[10px] text-[#6d7380]; }
   .login-button { @apply mx-auto mt-8 flex w-[220px] items-center justify-center gap-2 rounded-xl bg-accent px-4 py-3 text-[13px] font-medium text-[#202634] transition-colors hover:bg-[#c5d4ed] disabled:opacity-60; }
-  .modal { @apply fixed inset-0 m-auto max-h-[90dvh] w-[min(440px,calc(100vw-32px))] overflow-auto rounded-2xl border border-[#454b57] bg-[#25272d] p-6 text-copy shadow-2xl; } .modal::backdrop { background:#0009; backdrop-filter:blur(4px); } .modal.wide { @apply w-[min(1000px,calc(100vw-32px))]; } .modal > header { @apply mb-5 flex items-center justify-between gap-3; } .modal h2 { @apply truncate text-base font-medium; } .modal > header button { @apply shrink-0 text-muted; }
+  .modal { @apply fixed inset-0 m-auto max-h-[90dvh] w-[min(440px,calc(100vw-32px))] overflow-auto rounded-2xl border border-[#454b57] bg-[#25272d] p-6 text-copy shadow-2xl; } .modal[open] { animation:modal-appear .16s ease-out; } .modal::backdrop { background:#0009; backdrop-filter:blur(4px); } .modal.wide { @apply w-[min(1000px,calc(100vw-32px))]; } .modal > header { @apply mb-5 flex items-center justify-between gap-3; } .modal h2 { @apply truncate text-base font-medium; } .modal > header button { @apply shrink-0 text-muted; }
   .settings-actions { @apply flex gap-3; }
   .model-settings { @apply mb-6 flex flex-col gap-3 border-b border-[#34373e] pb-6 text-sm; }
   .model-settings h3 { @apply font-semibold; }
@@ -129,4 +141,5 @@
 @keyframes avatar-arrive { 0%{transform:translateY(2px) scale(.92) rotate(-3deg)}65%{transform:translateY(-1px) scale(1.025) rotate(1deg)}100%{transform:translateY(0) scale(1) rotate(0)} }
 @media(prefers-reduced-motion:reduce) { .avatar-scene video{display:none} }
 
-@media(hover:none) { .chat-ba-link{opacity:1} }
+@media(hover:none) { .task-ba-link,.message-actions button{opacity:1} }
+@keyframes modal-appear { from { opacity:0; transform:translateY(6px) scale(.99); } to { opacity:1; transform:translateY(0) scale(1); } }

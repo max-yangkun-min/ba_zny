@@ -8,6 +8,8 @@ import { Avatar, type AvatarState } from './Avatar';
 import { ModelSettings } from './ModelSettings';
 import { TASK_LABELS, type Attachment, type DebugEntry, type Profile, type Task, type UserMessage } from '../shared/types';
 
+type SendDraft = { requestId: string; content: string; attachments: Attachment[]; quote: UserMessage | null };
+
 const date = (value: string) => new Date(value).toLocaleDateString('zh-CN', { month: 'long', day: 'numeric' });
 const time = (value: string) => new Date(value).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
 const Markdown = ({ children }: { children: string }) => <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ a: ({ children, ...props }) => <a {...props} target="_blank" rel="noopener noreferrer">{children}</a> }}>{children}</ReactMarkdown>;
@@ -108,17 +110,30 @@ function Workspace({ user }: { user: Profile }) {
       });
     };
     el.addEventListener('scroll', measure, { passive: true });
-    const resize = new ResizeObserver(measure);
+    const resize = new ResizeObserver(() => {
+      if (nearBottom.current) el.scrollTop = el.scrollHeight;
+      measure();
+    });
     resize.observe(el);
     if (el.firstElementChild) resize.observe(el.firstElementChild);
     measure();
     return () => { cancelAnimationFrame(frame); el.removeEventListener('scroll', measure); resize.disconnect(); };
   }, [data?.messages, older, optimistic, mode, showRight]);
   useEffect(() => { setDebugOlder([]); setHasDebugOlder(true); }, [selectedConversation]);
-  const send = useMutation({ mutationFn: (payload: Parameters<typeof api.send.mutate>[0]) => api.send.mutate(payload), onSuccess: () => {
-    setText(''); setFiles([]); setQuote(null); setError(''); sendRequest.current = null;
-    nearBottom.current = true; setMode('normal'); void client.invalidateQueries({ queryKey: ['snapshot'] });
-  }, onError: e => { setError(e.message); setOptimistic(previous => previous ? { ...previous, delivery: 'uncertain' } : null); } });
+  const send = useMutation({
+    mutationFn: (draft: SendDraft) => api.send.mutate({ requestId: draft.requestId, content: draft.content, attachments: draft.attachments.map(file => file.id), replyTo: draft.quote?.id }),
+    onSuccess: async () => {
+      sendRequest.current = null;
+      // Keep the optimistic message until the snapshot contains the durable row.
+      await client.invalidateQueries({ queryKey: ['snapshot'] });
+    },
+    onError: (e, draft) => {
+      if (sendRequest.current?.id !== draft.requestId) return;
+      setError(e.message);
+      setText(draft.content); setFiles(draft.attachments); setQuote(draft.quote);
+      setOptimistic(previous => previous ? { ...previous, delivery: 'uncertain' } : null);
+    },
+  });
   async function upload(selected: FileList | null) {
     if (!selected) return;
     setUploading(true); setError('');
@@ -141,7 +156,9 @@ function Workspace({ user }: { user: Profile }) {
     nearBottom.current = true; setMode('normal');
     setOptimistic({ id: sendRequest.current!.id, sequence: (data?.messages.at(-1)?.sequence ?? 0) + 1, role: 'user', content: text, attachments: files, replyTo: quote?.id ?? null, createdAt: new Date().toISOString(), delivery: 'pending' });
     requestAnimationFrame(() => { if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight; });
-    send.mutate({ ...value, requestId: sendRequest.current!.id });
+    setText(''); setFiles([]); setQuote(null); setError('');
+    textarea.current?.focus();
+    send.mutate({ requestId: sendRequest.current!.id, content: text, attachments: files, quote });
   }
   function openTask(task: Task) { setSelectedTask(task); }
   async function loadOlder() {
@@ -219,22 +236,23 @@ function Workspace({ user }: { user: Profile }) {
           {!!messages.length && hasOlder && (older.length || (data?.messages.length ?? 0) === 100) && <button className="load-older" disabled={loadingOlder} onClick={() => { void loadOlder(); }}>{loadingOlder ? '加载中' : '查看更早消息'}</button>}
           {!messages.length && <div className="empty conversation-empty"><Avatar small /><h2>有什么交给我？</h2><p>交代任务、补充想法，或发一份文件。</p></div>}
           {messages.map((message, i) => {
-            const actions = <div className="message-actions">{message.role === 'assistant' && <button onClick={() => { setQuote(message); textarea.current?.focus(); }}><Reply size={13} />引用回复</button>}{message.role === 'user' && message.delivery !== 'sent' && <span className="delivery-status" role="status">{message.delivery !== 'failed' && <LoaderCircle className="spin" size={11} />}{message.delivery === 'pending' ? '发送中' : message.delivery === 'uncertain' ? '发送确认中' : '发送未完成'}</span>}</div>;
-            return <div key={message.id} id={`message-${message.id}`} className="message-group">
+            const actions = <div className="message-actions">{message.role === 'assistant' && <button disabled={send.isPending} onClick={() => { setQuote(message); textarea.current?.focus(); }}><Reply size={13} />引用回复</button>}</div>;
+            return <div key={message.id} id={`message-${message.id}`} className={`message-group ${message.role}`} data-delivery={message.delivery}>
               {(i === 0 || date(messages[i - 1].createdAt) !== date(message.createdAt)) && <div className="time-divider">{date(message.createdAt)}</div>}
               {(message.content || message.replyTo) && <article className={`message ${message.role}`}><div className="message-bubble">
                 {message.replyTo && <button className="quoted-message" onClick={() => document.getElementById(`message-${message.replyTo}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' })}>↩ {messages.find(m => m.id === message.replyTo)?.content.slice(0, 80) || '引用的消息'}</button>}
                 {message.content && <div className="markdown"><Markdown>{message.content}</Markdown></div>}
               </div>{actions}</article>}
               {message.attachments.map(file => <article className={`message message-file ${message.role}`} key={file.id}><button className="attachment" onClick={() => setPreview(file)}><div className="file-badge">{file.name.split('.').pop()?.slice(0, 5).toUpperCase() || 'FILE'}</div><div><strong>{file.name}</strong><small>{formatSize(file.size)} · 点击预览</small></div><ArrowUpRight size={17} /></button>{actions}</article>)}
+              {message.role === 'user' && <div className="delivery-status" role="status">{message.delivery !== 'sent' && <>{message.delivery !== 'failed' && <LoaderCircle className="spin" size={11} />}{message.delivery === 'pending' ? '发送中' : message.delivery === 'uncertain' ? '发送确认中' : '发送未完成'}</>}</div>}
             </div>;
           })}
           {connection === 'pending' && main?.status === 'running' && main.activity?.phase === 'working' && <div className="thinking-indicator" role="status" aria-label="助手正在处理当前消息"><WorkingDots /></div>}
         </div> : <div className="debug-list"><div className="debug-tabs">{data?.conversations.map(c => <button key={c.id} className={selectedConversation === c.id ? 'selected' : ''} onClick={() => setConversationId(c.id)}>{c.title}</button>)}</div><div className="debug-caption"><span>执行记录 · 只读</span>{currentConversation?.baUrl && <a href={currentConversation.baUrl} target="_blank" rel="noopener noreferrer">在 BA 中查看 ↗</a>}</div>{(error || snapshot.error) && <div className="error trace" role="alert">{error || snapshot.error?.message}</div>}{data?.conversations.find(c => c.id === selectedConversation)?.error && <div className="error trace">{data.conversations.find(c => c.id === selectedConversation)!.error}</div>}{hasDebugOlder && entries.length >= 100 && <button className="load-older" onClick={() => { void loadDebugOlder().catch(e => setError(e.message)); }}>查看更早记录</button>}{debug.isPending ? <p className="muted">正在加载</p> : debug.error ? <p className="error">记录加载失败，请重试</p> : !entries.length ? <div className="empty"><p>收到任务后，执行记录会显示在这里。</p></div> : entries.map(entry => <div className="trace" key={entry.id}><div className="trace-header"><strong>{DEBUG_LABELS[entry.kind] ?? entry.kind}</strong><time>{time(entry.createdAt)}</time></div><pre>{JSON.stringify(entry.data, null, 2)}</pre></div>)}</div>}
       </div>
       <div className="message-jump-dock">{unread > 0 && mode === 'normal' && <button className="unread" aria-label={`下方还有 ${unread} 条消息，跳到最新消息`} onClick={() => { scroll.current?.scrollTo({ top: scroll.current.scrollHeight, behavior: 'smooth' }); }}>{unread}条消息 <ChevronDown size={14} /></button>}</div>
-      <div className="composer-wrap">{quote && <div className="composer-quote"><Reply size={14} /><span>{quote.content.slice(0, 100) || '附件消息'}</span><button aria-label="取消引用" onClick={() => setQuote(null)}><X size={14} /></button></div>}{!!files.length && <div className="pending-files">{files.map(file => <div key={file.id}><FileText size={14} /><span>{file.name}</span><button aria-label={`移除 ${file.name}`} onClick={() => setFiles(previous => previous.filter(f => f.id !== file.id))} disabled={send.isPending}><X size={13} /></button></div>)}</div>}
-        <div className="composer"><input type="file" ref={inputFile} multiple hidden onChange={e => { void upload(e.target.files); }} /><button className="attach-button" aria-label="添加附件" disabled={reset.isPending || uploading || send.isPending} onClick={() => inputFile.current?.click()}>{uploading ? <LoaderCircle className="spin" size={20} /> : <Plus size={22} />}</button><textarea ref={textarea} value={text} rows={1} disabled={reset.isPending || send.isPending} placeholder="消息" aria-label="给助手发消息" onChange={e => setText(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(); } }} /><button className="send-button" aria-label="发送" disabled={reset.isPending || send.isPending || uploading || (!text.trim() && !files.length)} onClick={submit}>{send.isPending ? <LoaderCircle className="spin" size={17} /> : <ArrowUp size={19} />}</button></div>
+      <div className="composer-wrap">{error && mode === 'normal' && <p className="composer-error error" role="alert">{error}</p>}{quote && <div className="composer-quote"><Reply size={14} /><span>{quote.content.slice(0, 100) || '附件消息'}</span><button aria-label="取消引用" disabled={send.isPending} onClick={() => setQuote(null)}><X size={14} /></button></div>}{!!files.length && <div className="pending-files">{files.map(file => <div key={file.id}><FileText size={14} /><span>{file.name}</span><button aria-label={`移除 ${file.name}`} onClick={() => setFiles(previous => previous.filter(f => f.id !== file.id))} disabled={send.isPending}><X size={13} /></button></div>)}</div>}
+        <div className="composer"><input type="file" ref={inputFile} multiple hidden onChange={e => { void upload(e.target.files); }} /><button className="attach-button" aria-label="添加附件" disabled={reset.isPending || uploading || send.isPending} onClick={() => inputFile.current?.click()}>{uploading ? <LoaderCircle className="spin" size={20} /> : <Plus size={22} />}</button><textarea ref={textarea} value={text} rows={1} disabled={reset.isPending} readOnly={send.isPending} aria-busy={send.isPending} placeholder="消息" aria-label="给助手发消息" onChange={e => setText(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(); } }} /><button className="send-button" aria-label="发送" disabled={reset.isPending || send.isPending || uploading || (!text.trim() && !files.length)} onClick={submit}>{send.isPending ? <LoaderCircle className="spin" size={17} /> : <ArrowUp size={19} />}</button></div>
         <div className="composer-note">{connection === 'connecting' ? '正在连接…' : connection === 'error' ? '连接中断，正在重连…' : mode === 'debug' ? '输入仍发送给主助手' : 'Enter 发送 · Shift + Enter 换行'}</div>
       </div>
     </main>
