@@ -11,15 +11,20 @@ import { BladeClient, type AgentSession } from '@blade-hq/agent-client';
 import { MAIN_TOOLS, conversationTools } from '../server/tools.js';
 import { Store, type ConversationRow } from '../server/store.js';
 import { Engine } from '../server/engine.js';
+import { testConfig, TEST_BA_URL } from './support.js';
 
 process.argv.push('--no-listen');
 const { createApp } = await import('../server/index.js');
 
 async function setup() {
   const directory = mkdtempSync(join(tmpdir(), 'personal-agent-test-'));
-  const { app, store, engine } = await createApp({ port: 3100, publicUrl: 'http://localhost:5173', dataDir: directory });
+  const { app, store, engine } = await createApp(testConfig({ dataDir: directory, publicUrl: 'http://localhost:5173' }));
   engine.wake = () => {};
   engine.blade.ensureProvider = async () => {};
+  // `process` reaches the model catalog through modelSettings. Without this the
+  // send paths below would call a real BA and depend on the network, leaving the
+  // assertions untested whenever that host is unreachable.
+  engine.modelSettings.catalog = async () => ({ default: 'test-model', models: [{ id: 'test-model', label: 'test-model' }] });
   for (const owner of ['alice', 'bob']) store.saveUser({ id: owner, name: owner, avatar: null }, `test-${owner}-secret`);
   const address = await app.listen({ host: '127.0.0.1', port: 0 });
   const cookie = store.login('alice');
@@ -165,7 +170,8 @@ test('登录回调受 state 与来源保护；HTTP MCP 入口已删除且附件�
     const start = await fetch(`${s.address}/api/auth/start`, { method: 'POST', headers: { Origin: 'http://localhost:5173', 'Content-Type': 'application/json' }, body: '{}' });
     assert.equal(start.status, 200);
     const auth = await start.json() as { url: string; state: string };
-    assert.equal(new URL(auth.url).origin, 'https://agent.preview.bladeai.com.cn');
+    // The authorization page follows the configured endpoint, not a fixed server.
+    assert.equal(new URL(auth.url).origin, TEST_BA_URL);
     assert.equal(new URL(auth.url).searchParams.get('client_origin'), 'http://localhost:5173');
     assert.ok(start.headers.get('set-cookie')?.includes('HttpOnly'));
     assert.equal((await fetch(`${s.address}/api/auth/start`, { method: 'POST', headers: { Origin: 'https://evil.example' } })).status, 403);
@@ -180,12 +186,12 @@ test('登录回调受 state 与来源保护；HTTP MCP 入口已删除且附件�
 test('重启后持久时间线、附件与主会话保持不变；凭据加密保存', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'personal-agent-persist-'));
   try {
-    let store = new Store(directory); store.saveUser({ id: 'alice', name: 'Alice', avatar: null }, 'sensitive-token');
+    let store = new Store(directory, { baUrl: TEST_BA_URL }); store.saveUser({ id: 'alice', name: 'Alice', avatar: null }, 'sensitive-token');
     const main = store.main('alice'); const cookie = store.login('alice');
     const file = store.saveFile('alice', 'test.txt', 'text/plain', Buffer.from('snapshot'));
     store.insertMessage('alice', 'assistant', '已完成', [file]); store.event('alice');
     assert.notEqual(store.get<{ token: string }>('SELECT token FROM users WHERE id=?', 'alice')!.token, 'sensitive-token');
-    store.close(); store = new Store(directory);
+    store.close(); store = new Store(directory, { baUrl: TEST_BA_URL });
     assert.equal(store.token('alice'), 'sensitive-token'); assert.equal(store.authenticate(cookie), 'alice');
     assert.equal(store.main('alice').id, main.id); assert.equal(store.messages('alice').length, 1); assert.equal(store.fileBytes(file.id).toString(), 'snapshot'); store.close();
   } finally { rmSync(directory, { recursive: true, force: true }); }
@@ -381,7 +387,7 @@ test('IM 消息列表兼容字符串和直接文件对象，重试保持原顺�
 
 test('启动清理废弃工作空间关联后可重置，保留现用分组和其他用户记录', () => {
   const directory = mkdtempSync(join(tmpdir(), 'personal-agent-retired-bindings-'));
-  let store = new Store(directory);
+  let store = new Store(directory, { baUrl: TEST_BA_URL });
   try {
     for (const owner of ['alice', 'bob']) {
       store.saveUser({ id: owner, name: owner, avatar: null }, 'test-token');
@@ -392,7 +398,7 @@ test('启动清理废弃工作空间关联后可重置，保留现用分组和�
     store.db.exec('CREATE TABLE workspace_bindings(conversation_id TEXT PRIMARY KEY REFERENCES conversations(id),group_id TEXT NOT NULL,legacy_path TEXT)');
     store.run('INSERT INTO workspace_bindings VALUES(?,?,?)', old.id, 'old-group', '/old/path');
     assert.throws(() => store.reset('alice'), /FOREIGN KEY constraint failed/);
-    store.close(); store = new Store(directory);
+    store.close(); store = new Store(directory, { baUrl: TEST_BA_URL });
     assert.equal(store.get("SELECT name FROM sqlite_master WHERE name='workspace_bindings'"), undefined);
     assert.notEqual(store.reset('alice').id, old.id);
     assert.equal(store.main('bob').id, bob.id);
@@ -635,7 +641,7 @@ test('SDK 请求在网络发送前持久化；回执丢失后复用快照，不�
     s.engine.blade.connect = (async () => session) as any;
     s.engine.blade.ensureConfiguration = async () => true;
     await assert.rejects(() => (s.engine as any).process(main), /待确认/);
-    const restarted = new Engine(s.store, { port: 3100, publicUrl: "http://localhost:5173", dataDir: s.store.directory }); restarted.wake = () => {};
+    const restarted = new Engine(s.store, testConfig({ publicUrl: "http://localhost:5173", dataDir: s.store.directory })); restarted.wake = () => {};
     restarted.blade.connect = (async () => session) as any;
     restarted.blade.ensureProvider = async () => {};
     restarted.blade.ensureConfiguration = async () => true;
@@ -667,7 +673,7 @@ test('BA 已接收的消息在恢复队列失败与重连后保持 sent，不重
     assert.equal(s.store.get<any>('SELECT status FROM commands WHERE id=?', commandId)!.status, 'sent');
     assert.equal(s.store.message('alice', messageId)!.delivery, 'sent');
     assert.equal(JSON.parse(s.store.get<any>('SELECT payload FROM commands WHERE id=?', commandId)!.payload).prepared.requestId, 'same-request');
-    const restarted = new Engine(s.store, { port: 3100, publicUrl: 'http://localhost:5173', dataDir: s.store.directory });
+    const restarted = new Engine(s.store, testConfig({ publicUrl: 'http://localhost:5173', dataDir: s.store.directory }));
     restarted.wake = () => {};
     restarted.blade.connect = (async () => session) as any;
     restarted.blade.ensureConfiguration = async () => true;

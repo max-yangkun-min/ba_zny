@@ -16,12 +16,13 @@ import { MAIN_TOOLS, WORKER_TOOLS, conversationTools } from '../server/tools.js'
 import { Store, type ConversationRow } from '../server/store.js';
 import { Engine } from '../server/engine.js';
 import { loadConfig } from '../server/config.js';
+import { testConfig, TEST_BA_URL } from './support.js';
 
 function setup() {
   const directory = mkdtempSync(join(tmpdir(), 'pa-mcp-tools-'));
-  const store = new Store(directory);
+  const store = new Store(directory, { baUrl: TEST_BA_URL });
   store.saveUser({ id: 'alice', name: 'Alice', avatar: null }, 'ba-token');
-  const config = { ...loadConfig(), dataDir: directory, publicUrl: 'http://localhost:5173', mcpUrl: 'http://localhost:3100', baUrl: 'http://ba.test' };
+  const config = testConfig({ ...loadConfig(), dataDir: directory, publicUrl: 'http://localhost:5173', mcpUrl: 'http://localhost:3100' });
   const engine = new Engine(store, config);
   // drain() waits for in-flight turns; closing first would have a live turn
   // write to a closed database.

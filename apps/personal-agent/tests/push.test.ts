@@ -20,19 +20,21 @@ process.argv.push('--no-listen');
 const { createApp } = await import('../server/index.js');
 
 /** A bare store, for the token-management behaviour that needs no HTTP. */
+import { testConfig, TEST_BA_URL } from './support.js';
+
 async function makeStore() {
   const directory = mkdtempSync(join(tmpdir(), 'pa-push-store-'));
-  const store = new Store(directory);
+  const store = new Store(directory, { baUrl: TEST_BA_URL });
   store.saveUser({ id: 'u1', name: '用户一', avatar: null }, 'ba-u1');
   return { store, directory, cleanup: () => rmSync(directory, { recursive: true, force: true }) };
 }
 
 async function makeApp(users: { id: string; name: string }[]) {
   const dataDir = mkdtempSync(join(tmpdir(), 'pa-push-'));
-  const bootstrap = new Store(dataDir);
+  const bootstrap = new Store(dataDir, { baUrl: TEST_BA_URL });
   for (const user of users) bootstrap.saveUser({ id: user.id, name: user.name, avatar: null }, `ba-${user.id}`);
   bootstrap.close();
-  const { app, engine, store } = await createApp({ dataDir, publicUrl: 'http://pa.test', port: 3100 });
+  const { app, engine, store } = await createApp(testConfig({ dataDir, publicUrl: 'http://pa.test' }));
   engine.blade.connect = async () => { throw new Error('offline test'); };
   return { app, engine, store, cleanup: async () => { await app.close(); rmSync(dataDir, { recursive: true, force: true }); } };
 }

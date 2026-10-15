@@ -9,17 +9,18 @@ import { Engine } from '../server/engine.js';
 import { EmailService, EMAIL_FOOTER } from '../server/email.js';
 import { conversationTools } from '../server/tools.js';
 import { createRouter } from '../server/router.js';
+import { testConfig, TEST_BA_URL } from './support.js';
 
 function setup() {
   const directory = mkdtempSync(join(tmpdir(), 'pa-email-'));
-  let store = new Store(directory);
+  let store = new Store(directory, { baUrl: TEST_BA_URL });
   for (const id of ['alice', 'bob', 'admin']) store.saveUser({ id, name: id, avatar: null }, 'test-token');
   const calls: { url: string; options: RequestInit }[] = [];
   let respond = async () => Response.json({ id: 'provider-email', last_event: 'delivered' });
   const fetcher = (async (url, options) => { calls.push({ url: String(url), options: options! }); return respond(); }) as typeof fetch;
   let time = Date.now();
   let email = new EmailService(store, fetcher, () => time);
-  const engine = new Engine(store, { dataDir: directory, port: 3100, publicUrl: 'http://localhost:3100' });
+  const engine = new Engine(store, testConfig({ dataDir: directory, publicUrl: 'http://localhost:3100' }));
   engine.wake = () => {};
   Object.defineProperty(engine, 'email', { get: () => email });
   let admin = true;
@@ -38,7 +39,7 @@ function setup() {
   };
   return { get store() { return store; }, get email() { return email; }, engine, calls, caller, tools,
     respond: (fn: typeof respond) => { respond = fn; }, advance: (ms: number) => { time += ms; }, revoke: () => { admin = false; },
-    restart: () => { store.close(); store = new Store(directory); email = new EmailService(store, fetcher, () => time); },
+    restart: () => { store.close(); store = new Store(directory, { baUrl: TEST_BA_URL }); email = new EmailService(store, fetcher, () => time); },
     close: () => { engine.close(); store.close(); rmSync(directory, { recursive: true, force: true }); } };
 }
 const input = { requestId: 'email-test-001', to: ['recipient@example.com'], subject: '报告', body: '见附件', html: '<html><body><p>见附件</p></body></html>' };

@@ -19,17 +19,24 @@ pnpm --filter @agent/personal-agent dev
 
 本地 PA 主动建立到 BA 的 WebSocket 工具连接，BA 经该连接调用消息发布和任务工具；无需公网回调、`mcpUrl` 或开放入站端口。BA 必须包含应用工具 RPC 功能（#3511），旧预览版本不能直接接入。
 
-登录、页面访问地址由 `publicUrl` 指定，数据仍保存在本地 `data`：
+登录、页面访问地址由 `publicUrl` 指定，BA 服务地址由 `baUrl` 指定，数据保存在本地 `data`：
 
 ```json
 {
   "port": 3100,
   "publicUrl": "http://localhost:5173",
+  "baUrl": "https://agent.preview.bladeai.com.cn",
   "dataDir": "./data"
 }
 ```
 
-每个主助手/任务按自身身份注册工具来源，断线后自动重连，不重发工具动作；工具的业务 requestId 幂等保持。重置会关闭旧来源，撤销旧会话发布能力。BA 后端入口可以使用 HTTP（对应 ws）或 HTTPS（对应 wss）；本应用仍默认连接预览 BA。
+`baUrl` 是 BA 连接位置的唯一来源：SDK 客户端、SDK 授权页地址与前端会话直达链接都用它，因此必须填浏览器和后端都能访问的 BA 根地址（不带 `/api`）。它可以指向本地或另一台机器的 BA（后端走 HTTP 即 `ws`，HTTPS 即 `wss`）；不配置时使用上面的预览环境默认值。
+
+数据按 BA 隔离：`dataDir` 下再按 BA 的 host 分一层目录（如 `data/agent.preview.bladeai.com.cn/`、`data/localhost:8020/`），每个 BA 拥有自己独立的账号、会话、文件与加密密钥，目录内的 `endpoint` 文件记录完整地址。因此把 `baUrl` 改到另一个 BA 后，PA 在那台服务上从空白开始，需要重新登录；切回去时原 BA 的数据仍然完好，不需要手动清理。
+
+升级时会把旧布局（数据直接放在 `dataDir` 下）搬进对应目录，账号、会话、附件与定时任务都不会丢，只有属于当前配置的 BA 的旧数据会被搬；旧的 `endpoint` 指向另一个 BA 时不动它，留给人工处理。
+
+每个主助手/任务按自身身份注册工具来源，断线后自动重连，不重发工具动作；工具的业务 requestId 幂等保持。重置会关闭旧来源，撤销旧会话发布能力。
 
 ## 已实现的约定
 

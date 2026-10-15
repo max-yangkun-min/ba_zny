@@ -1,5 +1,6 @@
 {
   "port": 3100,
   "publicUrl": "https://pa.preview.bladeai.com.cn",
+  "baUrl": "https://agent.preview.bladeai.com.cn",
   "dataDir": "/app/data"
 }

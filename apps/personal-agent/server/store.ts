@@ -1,4 +1,4 @@
-import { BA_URL } from './config.js';
+import { type Config } from './config.js';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, readFileSync, writeFileSync, existsSync, chmodSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -62,9 +62,15 @@ export class Store {
   readonly changes = new EventEmitter();
   readonly filesDir: string;
   private key: Buffer;
-  constructor(readonly directory: string) {
+  constructor(readonly directory: string, private config: Pick<Config, 'baUrl'>) {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     this.filesDir = join(directory, 'files'); mkdirSync(this.filesDir, { recursive: true, mode: 0o700 });
+    // Record which BA this directory belongs to. The directory name already
+    // separates endpoints, so nothing reads this at runtime; it is written once
+    // and kept, because an operator inspecting a directory (or adopting legacy
+    // data, see `adoptLegacyDataDir`) needs to know which BA the contents came
+    // from. Overwriting on every start would erase exactly that record.
+    if (!existsSync(join(directory, 'endpoint'))) writeFileSync(join(directory, 'endpoint'), `${config.baUrl}\n`, { mode: 0o600, flag: 'wx' });
     const keyfile = join(directory, 'key');
     if (!existsSync(keyfile)) writeFileSync(keyfile, randomBytes(32), { mode: 0o600, flag: 'wx' });
     this.key = readFileSync(keyfile);
@@ -274,7 +280,7 @@ export class Store {
     return this.all<any>('SELECT * FROM debug WHERE owner=? AND conversation_id=? AND id<? ORDER BY id DESC LIMIT 100', owner, conversationId, before).reverse().map(r => ({ id: r.id, conversationId: r.conversation_id, kind: r.kind, data: JSON.parse(r.data), createdAt: r.created_at }));
   }
   snapshot(owner: string): Snapshot {
-    const conversations = this.all<ConversationRow>('SELECT * FROM conversations WHERE owner=? ORDER BY created_at', owner).map<Conversation>(r => ({ id: r.id, taskId: r.task_id, title: r.title, status: r.status, error: r.error, baUrl: r.ba_id ? `${BA_URL}/chat/${encodeURIComponent(r.ba_id)}` : null }));
+    const conversations = this.all<ConversationRow>('SELECT * FROM conversations WHERE owner=? ORDER BY created_at', owner).map<Conversation>(r => ({ id: r.id, taskId: r.task_id, title: r.title, status: r.status, error: r.error, baUrl: r.ba_id ? `${this.config.baUrl}/chat/${encodeURIComponent(r.ba_id)}` : null }));
     return { messages: this.messages(owner), tasks: this.tasks(owner), conversations, cursor: this.cursor(owner) };
   }
   close() { this.db.close(); }

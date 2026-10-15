@@ -15,7 +15,7 @@ import { mimeFor } from './tools.js';
 import { registerPush } from './push.js';
 
 export async function createApp(config = loadConfig()) {
-  const store = new Store(config.dataDir); const engine = new Engine(store, config);
+  const store = new Store(config.dataDir, config); const engine = new Engine(store, config);
   const app = Fastify({ logger: { level: 'info', redact: ['req.headers.authorization', 'req.headers.cookie'], serializers: {
     req: request => ({ method: request.method, url: request.url?.startsWith('/api/push/') ? '/api/push/[REDACTED]' : request.url, hostname: request.hostname, remoteAddress: request.ip }),
   } }, bodyLimit: 2 * 1024 * 1024 });

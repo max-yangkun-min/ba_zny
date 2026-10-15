@@ -5,12 +5,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BladeClient } from '@blade-hq/agent-client';
 import { Store } from '../server/store.js';
+import { testConfig, TEST_BA_URL } from './support.js';
 import { BladeRuntime } from '../server/blade.js';
 
 test('主助手与 worker 新建时共用用户分组，并发创建不重复分组，其他用户隔离', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'pa-workspace-'));
-  const store = new Store(directory);
-  const runtime = new BladeRuntime(store, { port: 3100, publicUrl: 'http://localhost:3100', dataDir: directory }, () => {});
+  const store = new Store(directory, { baUrl: TEST_BA_URL });
+  const runtime = new BladeRuntime(store, testConfig({ dataDir: directory }), () => {});
   const groups: { id: string; name: string; role: string }[] = [];
   const created: { id: string; groupId: string }[] = [];
   runtime.ensureProvider = async () => {};

@@ -1,9 +1,21 @@
 import type { ModelCatalog, ModelOption, PreparedSendOptions } from '@blade-hq/agent-client';
+import { BladeApiError } from '@blade-hq/agent-client';
 import type { ModelSettings } from '../shared/types.js';
 import type { BladeRuntime } from './blade.js';
 import type { Store } from './store.js';
 
 export const REASONING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+
+/**
+ * A refused credential, as opposed to a request that simply did not get through.
+ *
+ * Only these retire an account from the shared catalog: the server answered and
+ * said the token is not valid, so no retry will change that. A timeout or a 5xx
+ * says nothing about the account and must not shrink the intersection.
+ */
+function isCredentialsRejected(error: unknown) {
+  return error instanceof BladeApiError && (error.status === 401 || error.status === 403);
+}
 
 export function availableModels(catalog: ModelCatalog) {
   return catalog.models.filter(model => !catalog.unavailableModelIds?.includes(model.id));
@@ -19,7 +31,25 @@ export class ModelSettingsService {
   constructor(private store: Store, private blade: BladeRuntime) {}
   async catalog(owner: string): Promise<ModelCatalog> {
     const owners = [...new Set([owner, ...this.store.all<{ id: string }>('SELECT id FROM users').map(user => user.id)])];
-    const catalogs = await Promise.all(owners.map(id => this.blade.client(id).models.list({ signal: AbortSignal.timeout(10000) })));
+    // A shared setting must work for every account, so the catalog is the
+    // intersection across all of them. An account whose credentials were
+    // rejected is left out rather than failing the whole read: it cannot be
+    // used again, and one dead account must not make the setting unreachable
+    // for everyone else.
+    //
+    // Any other failure (timeout, 5xx) keeps that account in the intersection by
+    // failing the read. Dropping it would narrow the catalog to models the
+    // unreported account may not support, and the administrator would be
+    // allowed to save a setting that breaks it once it recovers -- `sendOptions`
+    // hands the shared value to every owner without re-checking it.
+    const results = await Promise.all(owners.map(async id => {
+      try { return { id, catalog: await this.blade.client(id).models.list({ signal: AbortSignal.timeout(10000) }) }; }
+      catch (error) {
+        if (id === owner || !isCredentialsRejected(error)) throw error;
+        return { id, error };
+      }
+    }));
+    const catalogs = results.flatMap(result => result.catalog ? [result.catalog] : []);
     const models = availableModels(catalogs[0]).flatMap(model => {
       const matches = catalogs.map(catalog => availableModels(catalog).find(option => option.id === model.id));
       if (matches.some(option => !option)) return [];

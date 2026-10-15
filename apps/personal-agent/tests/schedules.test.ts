@@ -7,13 +7,14 @@ import type { BladeClient, SandboxScriptResult } from '@blade-hq/agent-client';
 import { Store } from '../server/store.js';
 import { Engine } from '../server/engine.js';
 import { conversationTools } from '../server/tools.js';
+import { testConfig } from './support.js';
 
 const now=new Date('2026-10-15T00:00:00Z');const due=new Date(+now+1800000);
 const input={title:'整理新增发票',description:'有新增才处理',script:'exit 1',instruction:'整理后把报表发给我',workdir:'/root/invoices',cron:'*/30 * * * *',timezone:'Asia/Shanghai'};
 function setup(execute:()=>Promise<SandboxScriptResult>) {
- const directory=mkdtempSync(join(tmpdir(),'pa-schedules-'));const store=new Store(directory);
+ const directory=mkdtempSync(join(tmpdir(),'pa-schedules-'));const store=new Store(directory,{baUrl:'http://ba.test'});
  for(const id of ['alice','bob'])store.saveUser({id,name:id,avatar:null},'test-token');
- const engine=new Engine(store,{port:3100,publicUrl:'http://localhost:5173',dataDir:directory});engine.wake=()=>{};
+ const engine=new Engine(store,testConfig({dataDir:directory}));engine.wake=()=>{};
  const fileReads:string[]=[];
  engine.blade.client=()=>({sandbox:{execute},fetch:async (_method:string,path:string)=>{fileReads.push(path);return new Response('报表内容');}} as unknown as BladeClient);
  return {store,engine,fileReads,close:()=>{engine.close();store.close();rmSync(directory,{recursive:true,force:true});}};

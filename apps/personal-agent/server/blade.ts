@@ -1,7 +1,7 @@
 import { BladeClient, type AgentSession, type ToolProvider, type ProviderTool, type UpdateSessionConfigurationRequest, getTextContent } from '@blade-hq/agent-client';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { BA_URL, DISABLED_TOOLS, type Config } from './config.js';
+import { DISABLED_TOOLS, type Config } from './config.js';
 import { Store, hash, type ConversationRow } from './store.js';
 import { MAIN_TOOLS, WORKER_TOOLS } from './tools.js';
 
@@ -12,10 +12,10 @@ export class BladeRuntime {
   private configured = new Map<string, string>();
   private configurationSyncs = new Map<string, Promise<boolean>>();
   private groups = new Map<string, Promise<string>>();
-  constructor(private store: Store, _config: Config, private observe: (conversation: ConversationRow, session: AgentSession) => void, private tools?: (conversation: ConversationRow) => ProviderTool[]) {}
+  constructor(private store: Store, private config: Config, private observe: (conversation: ConversationRow, session: AgentSession) => void, private tools?: (conversation: ConversationRow) => ProviderTool[]) {}
   client(owner: string) {
     let client = this.clients.get(owner);
-    if (!client) { client = new BladeClient({ baseUrl: BA_URL, token: this.store.token(owner), tokenStorage: 'memory' }); this.clients.set(owner, client); }
+    if (!client) { client = new BladeClient({ baseUrl: this.config.baUrl, token: this.store.token(owner), tokenStorage: 'memory' }); this.clients.set(owner, client); }
     return client;
   }
   updateToken(owner: string) { this.clients.get(owner)?.setToken(this.store.token(owner)); }

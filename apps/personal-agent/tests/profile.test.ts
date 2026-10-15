@@ -10,12 +10,13 @@ import { Store } from '../server/store.js';
 import { Engine } from '../server/engine.js';
 import { registerAuth } from '../server/auth.js';
 import { EmailService } from '../server/email.js';
+import { testConfig, TEST_BA_URL } from './support.js';
 
 async function setup() {
   const directory = mkdtempSync(join(tmpdir(), 'pa-profile-'));
-  const store = new Store(directory);
+  const store = new Store(directory, { baUrl: TEST_BA_URL });
   store.saveUser({ id: 'alice', name: 'fs_on_example', avatar: null }, 'original-token');
-  const config = { dataDir: directory, port: 3100, publicUrl: 'http://localhost:3100' };
+  const config = testConfig({ dataDir: directory, publicUrl: 'http://localhost:3100' });
   const engine = new Engine(store, config);
   engine.wake = () => {};
   let name = '刘扬'; let failed = false; let calls = 0;

@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { BladeClient } from '@blade-hq/agent-client';
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
-import { BA_URL, type Config } from './config.js';
+import { type Config } from './config.js';
 import { hash } from './store.js';
 import type { Engine } from './engine.js';
 
@@ -19,9 +19,9 @@ export function registerAuth(app: FastifyInstance, config: Config, engine: Engin
     const state = randomBytes(24).toString('hex'); const browser = randomBytes(32).toString('base64url');
     pending.set(hash(browser), { state, expires: Date.now() + 300000 });
     reply.setCookie('pa_auth', browser, { ...cookie, maxAge: 300 });
-    const url = new URL('/api/auth/sdk/authorize', BA_URL);
+    const url = new URL('/api/auth/sdk/authorize', config.baUrl);
     url.searchParams.set('client_origin', config.publicUrl); url.searchParams.set('state', state);
-    return { url: url.toString(), state, origin: BA_URL };
+    return { url: url.toString(), state, origin: config.baUrl };
   });
   app.post('/api/auth/complete', async (request, reply) => {
     const parsed = z.object({ state: z.string().max(200), code: z.string().min(1).max(4096) }).safeParse(request.body);
@@ -29,7 +29,7 @@ export function registerAuth(app: FastifyInstance, config: Config, engine: Engin
     const login = pending.get(key);
     if (!parsed.success || !login || login.state !== parsed.data.state || login.expires < Date.now()) return reply.code(400).send({ error: '登录已过期，请重新登录' });
     pending.delete(key); reply.clearCookie('pa_auth', cookie);
-    const client = new BladeClient({ baseUrl: BA_URL, tokenStorage: 'memory' });
+    const client = new BladeClient({ baseUrl: config.baUrl, tokenStorage: 'memory' });
     try {
       const granted = await client.auth.exchangeCode({ code: parsed.data.code, state: login.state, clientOrigin: config.publicUrl });
       engine.store.saveUser({ id: granted.user.id, name: granted.user.display_name || granted.user.username, avatar: granted.user.avatar_url }, granted.access_token);

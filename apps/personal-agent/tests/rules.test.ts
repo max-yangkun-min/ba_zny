@@ -10,10 +10,11 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../server/store.js';
+import { TEST_BA_URL } from './support.js';
 
 function makeStore() {
   const directory = mkdtempSync(join(tmpdir(), 'pa-rules-'));
-  const store = new Store(directory);
+  const store = new Store(directory, { baUrl: TEST_BA_URL });
   store.saveUser({ id: 'u1', name: '用户一', avatar: null }, 'token-1');
   return { store, directory, cleanup: () => rmSync(directory, { recursive: true, force: true }) };
 }

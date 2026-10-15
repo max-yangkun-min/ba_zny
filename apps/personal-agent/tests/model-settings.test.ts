@@ -7,9 +7,11 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BladeClient, ModelCatalog } from '@blade-hq/agent-client';
+import { BladeApiError } from '@blade-hq/agent-client';
 import { Engine } from '../server/engine.js';
 import { Store } from '../server/store.js';
 import { createRouter } from '../server/router.js';
+import { testConfig, TEST_BA_URL } from './support.js';
 
 const catalog: ModelCatalog = { default: 'fast', models: [
   { id: 'fast', label: '快速模型', thinkingAvailable: false },
@@ -18,15 +20,15 @@ const catalog: ModelCatalog = { default: 'fast', models: [
 ], unavailableModelIds: ['blocked'] };
 function setup() {
   const directory = mkdtempSync(join(tmpdir(), 'pa-model-settings-'));
-  let store = new Store(directory);
+  let store = new Store(directory, { baUrl: TEST_BA_URL });
   for (const id of ['admin', 'alice', 'bob']) store.saveUser({ id, name: id, avatar: null }, 'token');
-  const engine = new Engine(store, { port: 3100, publicUrl: 'http://localhost:3100', dataDir: directory });
+  const engine = new Engine(store, testConfig({ dataDir: directory }));
   engine.wake = () => {};
   let admin = true;
   engine.blade.client = owner => ({ auth: { getMe: async () => ({ is_admin: owner === 'admin' && admin }) }, models: { list: async () => catalog } }) as unknown as BladeClient;
   const router = createRouter(engine);
   return { store, engine, caller: (owner?: string) => router.createCaller({ owner, engine }), revoke: () => { admin = false; },
-    reopen: () => { store.close(); store = new Store(directory); return store; },
+    reopen: () => { store.close(); store = new Store(directory, { baUrl: TEST_BA_URL }); return store; },
     close: () => { store.close(); rmSync(directory, { recursive: true, force: true }); } };
 }
 
@@ -150,6 +152,34 @@ test('管理员目录中的个人模型和独有档位不能成为全局配置',
   } finally { s.close(); }
 });
 
+test('凭据被拒的账号不阻塞统一配置，瞬时失败则阻止改配置', async () => {
+  const s = setup();
+  try {
+    // A leftover account whose credentials the server explicitly refused.
+    const rejected = () => new BladeApiError(new Response('{"detail":"invalid token"}', { status: 401 }), 'invalid token');
+    s.engine.blade.client = owner => ({ auth: { getMe: async () => ({ is_admin: owner === 'admin' }) },
+      models: { list: async () => { if (owner === 'bob') throw rejected(); return catalog; } } }) as unknown as BladeClient;
+    const choices = await s.caller('admin').modelSettings.get();
+    assert.deepEqual(choices.models.map(model => model.id), ['fast', 'smart']);
+    await s.caller('admin').modelSettings.save({ model: 'smart', reasoningLevel: 'low' });
+    await s.engine.modelSettings.sendOptions('alice');
+
+    // A timeout or 5xx says nothing about the account: excluding it would
+    // narrow the catalog to a model it may not support, so the read fails and
+    // the shared setting cannot be changed on the strength of a partial view.
+    s.engine.blade.client = owner => ({ auth: { getMe: async () => ({ is_admin: owner === 'admin' }) },
+      models: { list: async () => { if (owner === 'bob') throw new Error('网络超时'); return catalog; } } }) as unknown as BladeClient;
+    await assert.rejects(s.caller('admin').modelSettings.get(), /网络超时/);
+    await assert.rejects(s.caller('admin').modelSettings.save({ model: 'fast', reasoningLevel: null }), /网络超时/);
+    assert.equal(s.store.modelSettings()?.model, 'smart', '瞬时失败不得改掉已保存的配置');
+
+    // The caller's own rejection is surfaced too, not silently narrowed.
+    s.engine.blade.client = () => ({ auth: { getMe: async () => ({ is_admin: true }) },
+      models: { list: async () => { throw rejected(); } } }) as unknown as BladeClient;
+    await assert.rejects(s.caller('admin').modelSettings.get(), /invalid token/);
+  } finally { s.close(); }
+});
+
 test('BA 权限查询超时仍返回本地身份和历史入口，且不放行管理员操作', async context => {
   const s = setup();
   const app = Fastify();
@@ -157,7 +187,7 @@ test('BA 权限查询超时仍返回本地身份和历史入口，且不放行�
     context.mock.method(AbortSignal, 'timeout', () => AbortSignal.abort());
     s.engine.blade.client = () => ({ auth: { getMe: async ({ signal }: { signal: AbortSignal }) => { signal.throwIfAborted(); return { is_admin: true }; } } }) as unknown as BladeClient;
     await app.register(cookie);
-    registerAuth(app, { port: 3100, publicUrl: 'http://localhost:3100', dataDir: '' }, s.engine);
+    registerAuth(app, testConfig({ publicUrl: 'http://localhost:3100', dataDir: '' }), s.engine);
     const response = await app.inject({ url: '/api/auth/me', headers: { cookie: `pa_session=${s.store.login('admin')}` } });
     assert.equal(response.statusCode, 200);
     assert.deepEqual(response.json().user, { id: 'admin', name: 'admin', avatar: null, isAdmin: false });

@@ -8,12 +8,13 @@ import { MAIN_TOOLS } from '../server/tools.js';
 import { BladeRuntime } from '../server/blade.js';
 import { Engine } from '../server/engine.js';
 import { Store, type ConversationRow } from '../server/store.js';
+import { testConfig, TEST_BA_URL } from './support.js';
 
 function setup() {
   const directory = mkdtempSync(join(tmpdir(), 'pa-configuration-'));
-  const store = new Store(directory);
+  const store = new Store(directory, { baUrl: TEST_BA_URL });
   store.saveModelSettings({ model: 'test-model', reasoningLevel: 'high', thinking: true });
-  const config = { port: 3100, publicUrl: 'http://localhost:3100', dataDir: directory };
+  const config = testConfig({ dataDir: directory });
   store.saveUser({ id: 'alice', name: 'alice', avatar: null }, 'token');
   const runtime = new BladeRuntime(store, config, () => {});
   const main = store.main('alice');
