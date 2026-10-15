@@ -1072,33 +1072,34 @@ def create_app(
     # 在 SDK router 之前注册同路径，FastAPI 先匹配先生效。
     @app.get("/api/auth/me")
     async def api_key_me_override(request: Request):
-        from .auth import AuthenticatedUser, User as UserModel, resolve_admin
+        from .auth import AuthenticatedUser, User as UserModel, resolve_admin, resolve_display_name
 
         api_key_user: UserModel | None = getattr(request.state, "api_key_user", None)
         if api_key_user is not None:
             # 和其他管理员入口共用同一个 resolver：env 白名单、v3 PAT 带出的 BO
             # 表态都要照常生效，只有 bootstrap 兜底被 via_api_key 关掉。
             api_key_claims = getattr(request.state, "api_key_claims", None)
+            claims_map = api_key_claims if isinstance(api_key_claims, dict) else {}
             is_admin = resolve_admin(
                 get_user_db(),
                 AuthenticatedUser(
                     user_id=api_key_user.id,
                     username=api_key_user.username,
                     avatar_url=api_key_user.avatar_url,
-                    claims=api_key_claims if isinstance(api_key_claims, dict) else None,
+                    claims=claims_map,
                     via_api_key=True,
                 ),
             )
             return {
                 "id": api_key_user.id,
                 "username": api_key_user.username,
-                "display_name": api_key_user.username,
+                "display_name": resolve_display_name(api_key_user, claims_map),
                 "avatar_url": api_key_user.avatar_url,
                 "token": None,
                 "auth_type": "api_key",
                 "is_admin": is_admin,
             }
-        # 非 API Key 请求 → 放行给后面的 SDK /me
+        # Cookie / SDK 请求沿统一认证链路解析身份。
         from .auth_setup import authenticate_request
 
         try:
@@ -1113,11 +1114,7 @@ def create_app(
             )
             # display_name 取 OIDC name claim（Casdoor displayName=真实姓名）；
             # 飞书登录时 username 是 open_id (on_xxx)，不能直接当展示名。
-            display_name = (
-                claims_map.get("name")
-                or claims_map.get("preferred_username")
-                or auth_user.username
-            )
+            display_name = resolve_display_name(auth_user, claims_map)
             return {
                 "id": auth_user.user_id,
                 "username": auth_user.username,

@@ -13,7 +13,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, status
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from blade_agent.server.api_key_middleware import resolve_api_key_user
-from blade_agent.server.auth import AuthenticatedUser, User
+from blade_agent.server.auth import AuthenticatedUser, User, resolve_display_name
 from blade_agent.server.auth_setup import authenticate_request
 from blade_agent.server.deps import (
     ensure_user_pat_async,
@@ -35,17 +35,11 @@ _authorization_codes: dict[str, tuple[float, dict[str, Any]]] = {}
 _authorization_confirmations: dict[str, tuple[float, dict[str, Any]]] = {}
 
 
-def _display_name(auth: AuthenticatedUser) -> str:
-    claims = auth.claims or {}
-    value = claims.get("name") or claims.get("preferred_username") or auth.username
-    return str(value or auth.username)
-
-
 def _user_payload(auth: AuthenticatedUser) -> dict[str, Any]:
     return {
         "id": auth.user_id,
         "username": auth.username,
-        "display_name": _display_name(auth),
+        "display_name": resolve_display_name(auth, auth.claims),
         "avatar_url": auth.avatar_url,
     }
 
@@ -131,6 +125,7 @@ async def _extension_auth_from_bearer(request: Request) -> AuthenticatedUser:
     return AuthenticatedUser(
         user_id=user.id,
         username=user.username,
+        display_name=user.display_name,
         avatar_url=user.avatar_url,
         token=token,
         claims={"sub": user.id, "email": None},
@@ -448,7 +443,7 @@ async def authorize_extension(
             redirect_uri=redirect_uri,
             client_id=client_id,
             state=state,
-            user_label=_display_name(auth),
+            user_label=resolve_display_name(auth, auth.claims),
             confirmation_code=confirmation_code,
         )
 

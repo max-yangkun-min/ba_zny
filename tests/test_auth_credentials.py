@@ -241,3 +241,51 @@ def test_legacy_environment_null_boundary(tmp_path, monkeypatch, section, leaf, 
     else:
         with pytest.raises(ValidationError):
             AuthConfig.from_yaml(path)
+
+
+@pytest.mark.parametrize(("claim_name", "stored_name", "expected"), [
+    ("刘扬", "旧姓名", "刘扬"),
+    (None, "刘扬", "刘扬"),
+    ("", "刘扬", "刘扬"),
+    ("   ", "刘扬", "刘扬"),
+    (None, None, "plain-user"),
+])
+@pytest.mark.parametrize("source", ["pat", "cookie"])
+@pytest.mark.asyncio
+async def test_pat_me_and_sdk_serializer_use_display_name(tmp_path, monkeypatch, auth_harness, source, claim_name, stored_name, expected):
+    from blade_agent.server import app as app_module
+
+    (tmp_path / "skills").mkdir()
+    app = app_module.create_app(workspace=tmp_path / "workspace")
+    user_db = deps.get_user_db()
+    username = "fs_on_example" if stored_name or claim_name else "plain-user"
+    user = user_db.ensure_casdoor_user("name-user", username, display_name=stored_name)
+
+    claims = CasdoorClaims(sub=user.id, name=claim_name, preferred_username=username, is_admin=False)
+    provisioner = auth_setup.BladeAgentProvisioner(user_db)
+    headers = {}
+    if source == "pat":
+        original_app = app
+        async def app(scope, receive, send):
+            refreshed = await provisioner.provision_user(claims)
+            scope.setdefault("state", {}).update(api_key_user=refreshed, api_key_claims={"name": claim_name, "is_admin": False})
+            await original_app(scope, receive, send)
+    else:
+        async def verify(token):
+            return await provisioner.provision_user(claims), claims
+        async def ensure_pat(*args, **kwargs):
+            pass
+        monkeypatch.setattr(auth_setup, "verify_and_provision", verify)
+        monkeypatch.setattr(app_module, "ensure_user_pat_async", ensure_pat)
+        headers = {"Cookie": f"{auth_harness.config.cookie.name}=test-jwt"}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/api/auth/me", headers=headers)
+    assert response.status_code == 200
+    assert response.json()["display_name"] == expected
+    assert response.json()["username"] == username
+    user = user_db.get_by_id(user.id)
+    assert user.display_name == ((claim_name or "").strip() or stored_name)
+    request = Request({"type": "http", "headers": []})
+    serialized = auth_setup._build_me_serializer(user_db)(user, claims, request)
+    assert serialized["display_name"] == expected
+    assert serialized["username"] == username

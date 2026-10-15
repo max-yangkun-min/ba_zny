@@ -14,7 +14,7 @@ class EmailRejected extends Error {}
 /** PA owns identities and receipts; only this server-side module knows the provider key. */
 export class EmailService {
   private pending = new Map<string, Promise<Record<string, unknown>>>();
-  constructor(private store: Store, private fetcher: typeof fetch = fetch, private clock = Date.now) {}
+  constructor(private store: Store, private fetcher: typeof fetch = fetch, private clock = Date.now, private refreshProfile: (owner: string) => Promise<unknown> = async () => {}) {}
   private settings(): Settings {
     const row = this.store.get<{ value: string }>('SELECT value FROM email_settings WHERE id=1');
     return row ? JSON.parse(this.store.decrypt(row.value)) : { enabled: false, apiKey: '' };
@@ -29,7 +29,8 @@ export class EmailService {
     this.store.run('INSERT INTO email_settings VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value', this.store.encrypt(JSON.stringify(settings)));
     return this.configuration();
   }
-  identity(owner: string) {
+  async identity(owner: string) {
+    await this.refreshProfile(owner);
     let row = this.store.get<{ address: string }>('SELECT address FROM email_identities WHERE owner=?', owner);
     if (!row) {
       this.store.run('INSERT INTO email_identities VALUES(?,?)', owner, `agent-${randomBytes(8).toString('hex')}@${EMAIL_DOMAIN}`);
@@ -60,7 +61,8 @@ export class EmailService {
     if (!row) {
       const attachments = await resolveAttachments();
       guard();
-      const identity = this.identity(owner);
+      const identity = await this.identity(owner);
+      guard();
       const footer = `<p>${EMAIL_FOOTER}</p>`;
       const html = input.html === undefined ? undefined : /<\/body\s*>/i.test(input.html) ? input.html.replace(/<\/body\s*>/i, `${footer}</body>`) : `${input.html}\n${footer}`;
       const message = { from: `"${identity.name}" <${identity.address}>`, to: input.to, subject: input.subject,

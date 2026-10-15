@@ -185,6 +185,10 @@ export class Store {
     this.run('INSERT INTO users VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET profile=excluded.profile,token=excluded.token', profile.id, JSON.stringify(profile), this.encrypt(token));
   }
   profile(owner: string): Profile { return JSON.parse(this.get<{ profile: string }>('SELECT profile FROM users WHERE id=?', owner)!.profile); }
+  updateProfile(profile: Profile) {
+    const value = JSON.stringify(profile);
+    this.run('UPDATE users SET profile=? WHERE id=? AND profile<>?', value, profile.id, value);
+  }
   modelSettings(): ModelSettings | null {
     const row = this.get<{ value: string }>('SELECT value FROM model_settings WHERE id=1');
     return row ? JSON.parse(row.value) : null;

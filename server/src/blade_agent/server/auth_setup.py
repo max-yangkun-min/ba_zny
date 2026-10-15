@@ -47,6 +47,7 @@ from .auth import (
     UserDB,
     claims_to_dict,
     platform_admin_claim,
+    resolve_display_name,
 )
 from .deps_license import enforce_license
 from .http_admission import require_http_user_capacity
@@ -255,7 +256,8 @@ class BladeAgentProvisioner(LazyProvisioner[User]):
             claims.sub,
             _provision_username(claims),
             claims.picture,
-            display_name=claims.name,
+            # Missing names carry no profile update; keep names learned from BO rosters.
+            **({"display_name": claims.name} if (claims.name or "").strip() else {}),
             deadline=deadline,
             cancelled=cancelled,
             budget_seconds=budget_seconds,
@@ -513,11 +515,7 @@ def _build_me_serializer(user_db: UserDB):
         return {
             "id": user.id,
             "username": user.username,
-            "display_name": (
-                getattr(claims, "name", None)
-                or getattr(claims, "preferred_username", None)
-                or user.username
-            ),
+            "display_name": resolve_display_name(user, claims),
             "avatar_url": user.avatar_url or getattr(claims, "picture", None),
             "token": getattr(request.state, "blade_auth_token", None),
             "auth_type": "casdoor",
@@ -665,6 +663,7 @@ async def authenticate_request(
         return AuthenticatedUser(
             user_id=api_key_user.id,
             username=api_key_user.username,
+            display_name=api_key_user.display_name,
             avatar_url=api_key_user.avatar_url,
             token=downstream_token,
             claims=api_key_claims if isinstance(api_key_claims, dict) else {"sub": api_key_user.id, "email": None},
@@ -705,6 +704,7 @@ async def authenticate_request(
     return AuthenticatedUser(
         user_id=user.id,
         username=user.username,
+        display_name=getattr(user, "display_name", None),
         avatar_url=user.avatar_url,
         token=token,
         claims=claims_to_dict(claims),

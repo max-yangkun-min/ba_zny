@@ -85,16 +85,19 @@ def _issue_sdk_pat(client: TestClient) -> str:
 
 
 
+@pytest.mark.parametrize("display_name", [None, "刘扬"])
 def test_sdk_authorization_flow_issues_and_consumes_code(
-    sdk_client: TestClient,
+    sdk_client: TestClient, display_name,
 ) -> None:
+    deps.get_user_db().ensure_casdoor_user("sdk-user", "SDK User", display_name=display_name)
+    expected_name = display_name or "SDK User"
     authorize = sdk_client.get(
         "/api/auth/sdk/authorize",
         params={"client_origin": CLIENT_ORIGIN, "state": STATE},
     )
     assert authorize.status_code == 200
     assert CLIENT_ORIGIN in authorize.text
-    assert "SDK User" in authorize.text
+    assert expected_name in authorize.text
     assert "frame-ancestors 'none'" in authorize.headers["content-security-policy"]
     assert "connect-src 'self'" in authorize.headers["content-security-policy"]
     assert '<form method="post">' in authorize.text
@@ -128,6 +131,10 @@ def test_sdk_authorization_flow_issues_and_consumes_code(
     payload = exchanged.json()
     assert payload["access_token"].startswith("sk-blade-v3-")
     assert payload["user"]["id"] == "sdk-user"
+    assert payload["user"]["display_name"] == expected_name
+    extension = sdk_client.post("/api/auth/extension/refresh", headers={"Authorization": f"Bearer {payload['access_token']}"})
+    assert extension.status_code == 200
+    assert extension.json()["user"]["display_name"] == expected_name
 
     repeated = sdk_client.post(
         "/api/auth/sdk/token",
@@ -147,7 +154,7 @@ def test_sdk_authorization_flow_issues_and_consumes_code(
         headers=bearer_headers,
     )
     assert bearer_authorize.status_code == 200
-    assert "SDK User" in bearer_authorize.text
+    assert expected_name in bearer_authorize.text
     bearer_approved = sdk_client.post(
         "/api/auth/sdk/authorize",
         data={

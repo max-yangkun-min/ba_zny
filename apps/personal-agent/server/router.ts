@@ -18,7 +18,7 @@ const administrator = authenticated.use(async ({ ctx, next }) => {
 export function createRouter(engine: Engine) {
   return t.router({
     email: t.router({
-      identity: authenticated.query(({ ctx }) => ({ ...engine.email.identity(ctx.owner), enabled: engine.email.configuration().enabled })),
+      identity: authenticated.query(async ({ ctx }) => ({ ...await engine.email.identity(ctx.owner), enabled: engine.email.configuration().enabled })),
       settings: administrator.query(() => engine.email.configuration()),
       configure: administrator.input(z.object({ enabled: z.boolean(), apiKey: z.string().trim().min(1).max(1024).optional() }).strict()).mutation(({ input }) => {
         try { return engine.email.configure(input.enabled, input.apiKey); }

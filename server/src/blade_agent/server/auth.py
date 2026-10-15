@@ -184,6 +184,18 @@ class AuthenticatedUser:
     claims: dict[str, Any] | None = None
     # API Key 认证的请求拿不到 BO 的 admin claims，管理员判定只能只读，见 resolve_admin
     via_api_key: bool = False
+    display_name: str | None = None
+
+
+def resolve_display_name(user: User | AuthenticatedUser, claims: Any = None) -> str:
+    """One name policy for /me, authorization pages and token responses."""
+    for value in (
+        _claim_value(claims, "name"), user.display_name,
+        _claim_value(claims, "preferred_username"), user.username,
+    ):
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
 
 
 def resolve_admin(user_db: UserDB, auth: AuthenticatedUser) -> bool:

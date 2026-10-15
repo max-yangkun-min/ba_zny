@@ -12,8 +12,7 @@ export function registerAuth(app: FastifyInstance, config: Config, engine: Engin
   app.get('/api/auth/me', async request => {
     const owner = engine.store.authenticate(request.cookies.pa_session);
     if (!owner) return { user: null };
-    const isAdmin = await engine.blade.client(owner).auth.getMe({ signal: AbortSignal.timeout(2000) }).then(identity => identity.is_admin === true).catch(() => false);
-    return { user: { ...engine.store.profile(owner), isAdmin } };
+    return { user: await engine.profiles.refresh(owner) };
   });
   app.post('/api/auth/start', async (_request, reply) => {
     for (const [key, value] of pending) if (value.expires < Date.now()) pending.delete(key);
@@ -35,6 +34,7 @@ export function registerAuth(app: FastifyInstance, config: Config, engine: Engin
       const granted = await client.auth.exchangeCode({ code: parsed.data.code, state: login.state, clientOrigin: config.publicUrl });
       engine.store.saveUser({ id: granted.user.id, name: granted.user.display_name || granted.user.username, avatar: granted.user.avatar_url }, granted.access_token);
       engine.blade.updateToken(granted.user.id);
+      await engine.profiles.refresh(granted.user.id);
       reply.setCookie('pa_session', engine.store.login(granted.user.id), { ...cookie, maxAge: 30 * 86400 });
       engine.store.main(granted.user.id); engine.wake(); return { ok: true };
     } catch (error) { return reply.code(502).send({ error: engine.safeError(error) }); }

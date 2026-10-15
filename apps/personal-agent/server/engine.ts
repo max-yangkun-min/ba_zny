@@ -9,6 +9,7 @@ import type { AssistantActivity } from '../shared/types.js';
 import type { Config } from './config.js';
 import { NaiveDelegation, type DelegationPort } from './delegation.js';
 import { ModelSettingsService } from './model-settings.js';
+import { ProfileService } from './profile.js';
 import { EmailService } from './email.js';
 
 export class Engine {
@@ -17,6 +18,7 @@ export class Engine {
   readonly delegation: DelegationPort;
   readonly modelSettings: ModelSettingsService;
   readonly email: EmailService;
+  readonly profiles: ProfileService;
   private activities = new Map<string, AssistantActivity>();
   snapshot(owner: string) {
     const snapshot = this.store.snapshot(owner);
@@ -56,7 +58,8 @@ export class Engine {
   constructor(readonly store: Store, readonly config: Config) {
     this.blade = new BladeRuntime(store, config, (c, s) => this.observe(c, s), c => conversationTools(this, c));
     this.modelSettings = new ModelSettingsService(store, this.blade);
-    this.email = new EmailService(store);
+    this.profiles = new ProfileService(store, this.blade);
+    this.email = new EmailService(store, fetch, Date.now, owner => this.profiles.refresh(owner));
     this.delegation = new NaiveDelegation(store, () => this.wake());
     this.schedules = new Schedules(store, (owner,script,cwd) => this.blade.client(owner).sandbox.execute({ script,cwd }), this.delegation);
   }

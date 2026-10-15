@@ -58,7 +58,7 @@ test('管理员配置加密且不回显，撤权拒绝修改；身份隔离并�
     assert.notEqual(alice.address, (await s.caller('bob').email.identity()).address);
     s.store.reset('alice');
     s.restart();
-    assert.equal(s.email.identity('alice').address, alice.address);
+    assert.equal((await s.email.identity('alice')).address, alice.address);
     assert.deepEqual(s.email.configuration(), saved);
     s.revoke();
     await assert.rejects(s.caller('admin').email.configure({ enabled: false }));
@@ -82,7 +82,7 @@ test('主助手与任务共用 PA 身份，附件按用户隔离，声明覆盖�
     const sent = await worker.call('send_email', args);
     assert.equal(sent.value!.status, 'accepted');
     const message = JSON.parse(s.calls[0].options.body as string);
-    assert.ok(message.from.includes(s.email.identity('alice').address));
+    assert.ok(message.from.includes((await s.email.identity('alice')).address));
     assert.ok(message.text.endsWith(EMAIL_FOOTER));
     assert.ok(message.html.includes(`<p>${EMAIL_FOOTER}</p></body>`));
     assert.equal(Buffer.from(message.attachments[0].content, 'base64').toString(), 'report');

@@ -108,7 +108,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
   })));
   registerTool('get_email_identity', {
     description: '查看当前用户长期助手的固定发件地址与邮件服务是否启用。地址暂不接收回复。发件身份由 PA 维护，不接受自定义 From。', inputSchema: {},
-  }, () => result(async () => ({ ...engine.email.identity(conversation.owner), enabled: engine.email.configuration().enabled })));
+  }, () => result(async () => ({ ...await engine.email.identity(conversation.owner), enabled: engine.email.configuration().enabled })));
   registerTool('send_email', {
     description: '通过用户的固定助手身份发送邮件。发送前阅读 email Skill：用户明确要求或已授权该类发送才执行，其余先用 send_user_message 展示草稿并确认。支持正文与附件，平台自动追加邮件声明。accepted 只表示服务商接受；用 get_email_delivery 查询投递。网络不确定时必须保留 requestId 和参数，不能新建 ID 重发。',
     inputSchema: { requestId, to: z.array(z.email()).min(1).max(10), subject: z.string().trim().min(1).max(500).regex(/^[^\r\n]+$/),

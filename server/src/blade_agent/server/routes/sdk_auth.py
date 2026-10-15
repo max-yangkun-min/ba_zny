@@ -13,7 +13,7 @@ from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field
 
-from blade_agent.server.auth import AuthenticatedUser
+from blade_agent.server.auth import AuthenticatedUser, resolve_display_name
 from blade_agent.server.auth_setup import authenticate_request
 from blade_agent.server.deps import (
     ensure_user_pat_async,
@@ -101,12 +101,6 @@ def _validate_state(state: str) -> str:
     if not (_MIN_STATE_LENGTH <= len(state) <= _MAX_STATE_LENGTH):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "invalid_state")
     return state
-
-
-def _display_name(auth: AuthenticatedUser) -> str:
-    claims = auth.claims or {}
-    value = claims.get("name") or claims.get("preferred_username") or auth.username
-    return str(value or auth.username)
 
 
 async def _sdk_token_for(auth: AuthenticatedUser) -> str:
@@ -335,7 +329,7 @@ async def authorize_sdk(
         client_origin=normalized_origin,
         state=checked_state,
         confirmation_token=confirmation_token,
-        user_label=_display_name(auth_or_redirect),
+        user_label=resolve_display_name(auth_or_redirect, auth_or_redirect.claims),
     )
 
 
@@ -452,7 +446,7 @@ def exchange_sdk_token(request: Request, body: SdkTokenRequest) -> SdkTokenRespo
         user=SdkAuthorizedUser(
             id=user.id,
             username=user.username,
-            display_name=user.username,
+            display_name=resolve_display_name(user),
             avatar_url=user.avatar_url,
         ),
     )
