@@ -52,7 +52,6 @@ const FACTORY_PAGES: Array<[string, string, (projectId: string) => string]> = [
  * 起沙盒或改动软件工厂项目，影响已有基线）；定时任务默认日历视图不画停用的任务，所以另有列表视图。
  */
 const LIVE_PAGES: Array<[string, string, string, string?]> = [
-  ["scheduled", "定时任务", "/scheduled"],
   ["app-market", "应用市场", "/app-market"],
   ["published-apps", "已发布应用", "/apps"],
   ["prod-agents", "生产智能体", "/studio/prod_agents"],
@@ -192,16 +191,6 @@ for (const variant of VARIANTS) {
           ])
         })
       }
-
-      test(`定时任务列表 ${variant}`, async ({ page }) => {
-        const name = `scheduled-list-${variant}`
-        if (!(await needSampleAccount(page, name))) return
-        const recorder = await open(page, variant, "/scheduled")
-        await page.getByRole("tab", { name: "任务列表" }).click()
-        await expect(page.getByText("每日检查待办清单")).toBeVisible()
-        await settle(page, recorder, 20_000)
-        await shoot(page, name)
-      })
 
       test(`协同空间 ${variant}`, async ({ page }) => {
         const name = `group-chat-${variant}`

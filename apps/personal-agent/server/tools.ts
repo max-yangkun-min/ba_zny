@@ -1,3 +1,4 @@
+import { scheduleInput } from "./schedules.js";
 import type { ProviderTool, ProviderToolResult } from '@blade-hq/agent-client';
 import { z } from 'zod';
 import { basename } from 'node:path';
@@ -105,7 +106,28 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
       engine.store.event(conversation.owner); return { messageId: messageIds[0], messageIds };
     };
   })));
+  registerTool('schedule_stop', {
+    description: '停止定时任务后续触发，保留当前执行与历史。执行对话只能停止自己的定时安排，可不传 id。',
+    inputSchema: { requestId, id: z.uuid().optional() },
+  }, (input, signal) => result(() => execute('schedule_stop', input, signal, () => () => {
+    const currentRun = conversation.task_id ? engine.schedules.forTask(conversation.owner, conversation.task_id) : undefined;
+    const scheduleId = conversation.task_id ? currentRun?.schedule_id : input.id;
+    if (!scheduleId || (conversation.task_id && input.id && input.id !== scheduleId)) throw new Error('只能停止当前执行对应的定时安排');
+    return { schedule: engine.schedules.update(conversation.owner,scheduleId,{action:'stop'}) };
+  })));
   if (!conversation.task_id) {
+    registerTool('schedule_create', { description: '创建七天内的定时安排。先在用户沙盒执行 Bash 检查，退出 0 静默，其余创建 PA 执行任务并通过 send_user_message 交付。间隔最小半小时。反馈首次执行和到期时间。', inputSchema:{requestId,...scheduleInput.shape} }, (input,signal) => result(() => execute('schedule_create',input,signal,() => () => ({schedule:engine.schedules.create(conversation.owner,input)}))));
+    registerTool('schedule_list', {description:'查看本人定时任务摘要，含停止、到期与删除记录；完整脚本用 schedule_get。',inputSchema:{}},async () => result(async () => ({schedules:engine.schedules.list(conversation.owner)})));
+    registerTool('schedule_get', {description:'读取本人定时安排的脚本和执行说明。',inputSchema:{id:z.uuid()}},async input => result(async () => ({schedule:engine.schedules.get(conversation.owner,input.id)})));
+    registerTool('schedule_update', {description:'修改定时安排，不延长到期时间。',inputSchema:{requestId,id:z.uuid(),...scheduleInput.partial().shape}},(input,signal) => result(() => execute('schedule_update',input,signal,() => () => ({schedule:engine.schedules.update(conversation.owner,input.id,input)}))));
+    for (const action of ['start','renew','delete'] as const) registerTool(`schedule_${action}`, {
+      description: action==='renew'?'仅在用户明确要求后续开七天。':action==='start'?'恢复尚未到期的定时安排，不续期。':'删除定时安排，保留历史，不打断当前执行。',inputSchema:{requestId,id:z.uuid()},
+    },(input,signal) => result(() => execute(`schedule_${action}`,input,signal,() => () => ({schedule:engine.schedules.update(conversation.owner,input.id,{action})}))));
+    registerTool('schedule_runs',{description:'分页读取执行摘要；runId 单独读取脚本快照和原始输出。',inputSchema:{id:z.uuid(),offset:z.number().int().min(0).default(0),runId:z.uuid().optional()}},async input => result(async () => {
+      const run = input.runId ? engine.schedules.run(conversation.owner,input.runId) : null;
+      if (run && run.schedule_id!==input.id) throw new Error('执行记录不属于该定时任务');
+      return run ? {run} : {runs:engine.schedules.runs(conversation.owner,input.id,input.offset)};
+    }));
     registerTool('delegate_task', { description: '把实际任务委派给新的执行对话，立即返回 taskId。结果将回到主助手，执行对话也可直接给用户发布消息。', inputSchema: { requestId, title: z.string().min(1).max(120), instruction: z.string().min(1).max(64000), attachments: forwardedFiles } }, (input, signal) => result(() => execute('delegate_task', input, signal, () => () => ({ task: engine.delegation.delegate(conversation.owner, input) }))));
     registerTool('append_task', { description: '为已有任务追加指令，复用其执行对话。允许给已完成或失败的任务追加，已停止任务不能追加。', inputSchema: { requestId, taskId: z.uuid(), instruction: z.string().min(1).max(64000), attachments: forwardedFiles } }, (input, signal) => result(() => execute('append_task', input, signal, () => () => ({ task: engine.delegation.append(conversation.owner, input.taskId, input.instruction, input.attachments) }))));
     registerTool('stop_task', { description: '由主助手停止指定任务，并取消该任务尚未执行的输入；停止其他任务不受影响。', inputSchema: { requestId, taskId: z.uuid() } }, (input, signal) => result(() => execute('stop_task', input, signal, () => () => ({ task: engine.delegation.stop(conversation.owner, input.taskId) }))));

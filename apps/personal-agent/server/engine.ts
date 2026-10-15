@@ -1,3 +1,4 @@
+import { Schedules } from "./schedules.js";
 import type { AgentSession, PreparedSend, ContextAttachment } from '@blade-hq/agent-client';
 import { conversationTools } from './tools.js';
 import { BladeRuntime } from './blade.js';
@@ -9,6 +10,7 @@ import { NaiveDelegation, type DelegationPort } from './delegation.js';
 import { ModelSettingsService } from './model-settings.js';
 
 export class Engine {
+  readonly schedules: Schedules;
   readonly blade: BladeRuntime;
   readonly delegation: DelegationPort;
   readonly modelSettings: ModelSettingsService;
@@ -50,8 +52,9 @@ export class Engine {
     this.blade = new BladeRuntime(store, config, (c, s) => this.observe(c, s), c => conversationTools(this, c));
     this.modelSettings = new ModelSettingsService(store, this.blade);
     this.delegation = new NaiveDelegation(store, () => this.wake());
+    this.schedules = new Schedules(store, (owner,script,cwd) => this.blade.client(owner).sandbox.execute({ script,cwd }), this.delegation);
   }
-  start() { this.timer = setInterval(() => this.wake(), 3000); this.wake(); }
+  start() { this.timer = setInterval(() => { this.wake(); void this.schedules.tick().catch(error => console.error(this.safeError(error))); }, 3000); this.wake(); }
   wake() {
     if (this.closed) return;
     const conversations = this.store.all<ConversationRow>(`SELECT c.* FROM conversations c WHERE
@@ -244,5 +247,5 @@ export class Engine {
     const message = error instanceof Error ? error.message : '连接失败';
     return message.replace(/Bearer\s+\S+|sk-[\w-]+/gi, '[凭据已隐藏]').slice(0, 500);
   }
-  close() { this.closed = true; clearInterval(this.timer); for (const timer of this.syncTimers.values()) clearTimeout(timer); this.blade.dispose(); }
+  close() { this.closed = true; this.schedules.close(); clearInterval(this.timer); for (const timer of this.syncTimers.values()) clearTimeout(timer); this.blade.dispose(); }
 }

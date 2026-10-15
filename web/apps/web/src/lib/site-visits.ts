@@ -54,7 +54,6 @@ const COUNTED_PAGES: readonly string[] = [
   "/sol/:solutionId/new",
   "/sol/:solutionId/sess/:sessionId",
   "/solutions",
-  "/tasks/scheduled/:taskId",
   // 专业设计工作台（挂在外层路由，不经登录门，但属于产品页面）
   "/elite-design/:sessionId",
   "/p/:projectId/elite-design/:sessionId",

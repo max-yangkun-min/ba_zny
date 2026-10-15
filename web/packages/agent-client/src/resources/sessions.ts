@@ -458,7 +458,6 @@ const builtinSolutionIds = new Set([
   "app-dev",
   "general_chat",
   "night_build",
-  "scheduled_tasks",
   "skill_editor",
   "smart_bid",
   "solution_generate",

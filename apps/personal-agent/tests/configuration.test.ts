@@ -57,7 +57,7 @@ test('旧会话完整升级且并发、同版本与重启不重复提交，绑�
     assert.equal(s.requests.length, 1);
     const request = s.requests[0];
     assert.equal(request.biz_role_id, 'main');
-    assert.deepEqual(request.mcp_sources[0].include_tools, ['send_user_message', 'delegate_task', 'append_task', 'stop_task']);
+    assert.deepEqual(request.mcp_sources[0].include_tools, ['send_user_message', 'delegate_task', 'append_task', 'stop_task', 'schedule_create', 'schedule_list', 'schedule_get', 'schedule_update', 'schedule_stop', 'schedule_start', 'schedule_renew', 'schedule_delete', 'schedule_runs']);
     assert.equal(request.memory_enabled, false); assert.equal(request.skip_confirmations, true);
     assert.deepEqual(request.disable_tools, ['fork:Agent', 'workflow:run', 'builtin:AskUserQuestion']);
     assert.ok(s.assets[0].files.some((f: any) => f.path === 'roles/worker/AGENTS.md.j2'));
@@ -122,7 +122,7 @@ test('worker 追加复用会话；升级失败或忙碌时指令保持 pending�
     s.running(false); await process(); await process();
     assert.equal(sent, 1);
     assert.equal(s.requests.at(-1).biz_role_id, 'worker');
-    assert.deepEqual(s.requests.at(-1).mcp_sources[0].include_tools, ['send_user_message']);
+    assert.deepEqual(s.requests.at(-1).mcp_sources[0].include_tools, ['send_user_message', 'schedule_stop']);
     assert.equal(s.store.conversation(worker.id)!.ba_id, 'worker-ba');
     assert.equal(s.store.tasks('alice').length, 1);
   } finally { s.close(); }

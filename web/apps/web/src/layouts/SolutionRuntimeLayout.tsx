@@ -1,5 +1,3 @@
-import { Redirect } from "wouter"
-import { lazy, Suspense } from "react"
 import * as Sentry from "@sentry/react"
 import { LayoutType, type SessionInfo } from "@/agent"
 import { useOpenSessionFileQuery } from "@/components/session/use-open-session-file-query"
@@ -9,10 +7,6 @@ import { SkillEditorLayout } from "./SkillEditorLayout"
 import { SolutionGenerateLayout } from "./SolutionGenerateLayout"
 import { DynamicSolutionLayout } from "./dynamic-solution-layout/DynamicSolutionLayout"
 import { SolutionAppWorkspace } from "./solution-app/SolutionAppWorkspace"
-
-const ScheduledTasksWorkspace = lazy(() =>
-  import("@/pages/ScheduledTasksPage").then((m) => ({ default: m.ScheduledTasksWorkspace })),
-)
 
 type SolutionRuntimeLayoutProps = {
   session: SessionInfo
@@ -32,17 +26,6 @@ export function SolutionRuntimeLayout({
   const layoutType = session.solution?.layout_type ?? LayoutType.Default
   const solutionId = session.solution_id ?? routeSolutionId
   useOpenSessionFileQuery(sessionId)
-
-  if (session.scheduled_task_id) {
-    return <ScheduledTaskRedirect taskId={session.scheduled_task_id} />
-  }
-  if (solutionId === "scheduled_tasks") {
-    return (
-      <Suspense fallback={<div className="p-6">加载定时任务…</div>}>
-        <ScheduledTasksWorkspace sessionId={sessionId} />
-      </Suspense>
-    )
-  }
 
   // 向后兼容：旧会话的 solution_generate 在数据库里存的 layout_type 还是 skill-editor
   if (solutionId === "solution_generate") {
@@ -116,8 +99,4 @@ function reportUnknownLayoutType(context: {
   })
   // TODO: 接入统一错误监控后替换为项目级 reportError。
   console.error(error, context)
-}
-
-function ScheduledTaskRedirect({ taskId }: { taskId: string }) {
-  return <Redirect to={`/tasks/scheduled/${encodeURIComponent(taskId)}`} />
 }

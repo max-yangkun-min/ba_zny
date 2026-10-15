@@ -257,35 +257,3 @@ def test_expired_lease_cannot_reclaim_a_slot_admitted_to_another_session(user_db
     assert second.acquire("b", now=later, max_active_sessions=1)
     assert not first.heartbeat("a", token_a, now=later)
     assert second.list_active_session_ids(now=later) == {"b"}
-
-
-@pytest.mark.asyncio
-async def test_reaper_finds_hidden_scheduled_execution(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-    from unittest.mock import AsyncMock
-    import sqlalchemy as sa
-    from blade_agent.host.sessions import SessionIndex
-    from blade_agent.host.sessions import SessionStatus
-    from blade_agent.server.session_guards import reap_runaway_sessions
-
-    index = SessionIndex(tmp_path / "sessions")
-    index.create("scheduled", "自动工作", user_id="u1", scheduled_task={"task_id": "task-1"})
-    index.update_status("scheduled", SessionStatus.RUNNING)
-    index.upsert_extra_info("scheduled", {"created_by": "sandbox"})
-    now = datetime.now(timezone.utc)
-    with index._sessionmaker() as session:
-        session.execute(sa.update(SessionRow).where(SessionRow.id == "scheduled").values(
-            updated_at=(now - timedelta(hours=3)).isoformat(),
-        ))
-        session.commit()
-    assert index.list("u1") == []
-    ticket = SimpleNamespace(session_id="scheduled")
-    runner = SimpleNamespace(
-        state=AsyncMock(return_value=SimpleNamespace(running=True, ticket=ticket)),
-        stop=AsyncMock(), observe_end=AsyncMock(),
-    )
-    monkeypatch.setattr("blade_agent.server.session_guards.append_reaper_message", lambda *args: None)
-    engine = SimpleNamespace(session_manager=SimpleNamespace(index=index), runner=runner)
-    assert await reap_runaway_sessions(engine, now=now) == 1
-    runner.stop.assert_awaited_once_with(ticket)
-    runner.observe_end.assert_awaited_once_with(ticket)

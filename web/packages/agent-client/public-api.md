@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 117 个公开声明。
+共 120 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -220,6 +220,7 @@ options: BladeClientOptions
 plugins: PluginsResource
 requestCommand: (event: string, payload: Record<string, unknown>, timeoutMs: number) => Promise<Record<string, unknown>>
 responseFromInit: (path: string, init?: RequestInit) => Promise<Response>
+sandbox: SandboxResource
 sessions: SessionsResource
 setBaseUrl: (baseUrl: string) => void
 setToken: (token: string | null) => void
@@ -782,6 +783,29 @@ history: unknown[]
 result: unknown
 ```
 
+## `SandboxResource` (class)
+
+```ts
+execute: (input: SandboxScriptRequest) => Promise<SandboxScriptResult>
+```
+
+## `SandboxScriptRequest` (interface)
+
+```ts
+cwd: string
+script: string
+timeout: number | undefined
+```
+
+## `SandboxScriptResult` (interface)
+
+```ts
+error: string | null
+exit_code: number | null
+output: string
+timed_out: boolean
+```
+
 ## `SDK_NAME` (const)
 
 ```ts
@@ -890,7 +914,6 @@ preview_url: string | null | undefined
 replay_state: ReplayState | null | undefined
 runtime_type: string | null | undefined
 sandbox_version: string | null | undefined
-scheduled_task_id: string | undefined
 shared: boolean | undefined
 solution: Solution | null | undefined
 solution_id: string | null | undefined
@@ -916,7 +939,6 @@ SessionInfo = type({
   "is_persistent?": "boolean",
   "initiator?": "'ui' | 'sdk' | 'unknown' | null",
   "is_headless?": "boolean",
-  "scheduled_task_id?": "string",
   "viewer_role?": "'owner' | 'viewer'",
   "model?": "string | null",
   "enable_thinking?": "boolean | null",

@@ -110,7 +110,7 @@ async def reap_runaway_sessions(engine: Any, *, now: datetime | None = None) -> 
         return 0
     def find_targets() -> dict[str, str]:
         targets: dict[str, str] = {}
-        for item in index.list(include_scheduled=True):
+        for item in index.list():
             if getattr(item.status, "value", item.status) != "running":
                 continue
             if not _is_sandbox(index, runtime_index, item):
@@ -137,3 +137,13 @@ async def reap_runaway_sessions(engine: Any, *, now: datetime | None = None) -> 
         except Exception:
             log.exception("failed to reap session %s", session_id)
     return reaped
+
+
+async def reap_runaway_sessions_loop(engine: Any) -> None:
+    """Keep ordinary session reclamation independent of application schedulers."""
+    while True:
+        try:
+            await reap_runaway_sessions(engine)
+        except Exception:
+            log.exception("session reclamation failed")
+        await asyncio.sleep(60)

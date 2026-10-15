@@ -250,12 +250,11 @@ def test_lifespan_drains_owned_work_before_runner_transports(
             run=idle, stop=lambda: order.append(name + "-stop"), shutdown=shutdown,
         )
 
-    monkeypatch.setattr(app_module, "get_scheduler", lambda: scheduled)
     monkeypatch.setattr(app_module, "get_operations_analytics_scheduler", lambda: analytics)
-    scheduled, analytics = service("scheduler"), service("analytics")
+    analytics = service("analytics")
 
     async def observers(_engine):
-        assert "scheduler-stop" in order and "analytics-stop" in order
+        assert "analytics-stop" in order
         assert "runner-close" not in order
         order.append("observer-drain")
 
@@ -266,6 +265,5 @@ def test_lifespan_drains_owned_work_before_runner_transports(
     with _make_client(tmp_path):
         pass
     assert order.index("observer-drain") < order.index("runner-close")
-    assert order.index("scheduler-drain") < order.index("runner-close")
     assert order.index("analytics-drain") < order.index("runner-close")
     assert order.index("runner-close") < order.index("client-close") < order.index("redis-close")

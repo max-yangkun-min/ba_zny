@@ -37,7 +37,7 @@ pnpm --filter @agent/personal-agent dev
 - 同一用户的主助手与任务共用持久化 BA 分组工作空间，不同用户独立。新建会话直接加入用户共享分组，不重绑历史会话或维护旧目录映射。
 - 常规模式只显示用户消息、send_user_message 发布的消息与附件，不显示署名、任务来源或 BA 普通输出。
 - Debug 只读展示已暴露的对话、工具调用、结果、任务状态与错误，并提供对应 BA 会话的直达链接。BA 主侧栏筛选 default 模板，自定义 Solution 会话不会出现在该列表。
-- 主智能体拥有 delegate_task、append_task、stop_task、send_user_message；任务对话只有 send_user_message。
+- 主智能体拥有委派、追加、停止、消息发布及 schedule_* 定时管理工具；执行对话拥有 send_user_message 和停止当前定时安排的 schedule_stop。
 - 每个执行会话禁用 fork:Agent、workflow:run 和 AskUserQuestion；澄清也通过消息工具发布。
 - 消息与附件发布独立于任务完成；消息不能编辑或撤回。用户没有停止任务接口。
 - 任务失败只进入内部记录，不自动发布失败通知。正常 BA 终态作为 naive 任务状态，结束摘要作为内部回执返回主智能体。
@@ -120,3 +120,5 @@ PA 使用独立年月版本，Git tag 与部署镜像 tag 均为 `pa-vYYMM.MINOR
 PA 不再提供 `/api/mcp` HTTP 路由，也不读取 `mcpUrl`。来源地址为 `blade-rpc://<PA conversation ID>`；来源凭据、会话/历史和 SQLite 数据继续保留。启动后先注册出站连接再创建/同步 BA 会话；已有会话通过配置同步更新来源，不重建或重发业务动作。第三方 HTTP MCP provider 继续由 BA 直接连接。
 
 PA 尚未上线，本期不做旧 HTTP 回调任务的向前兼容；HTTP MCP 入口直接删除。使用新通道需 BA 同时包含本功能。当前工作不包含预览部署、发版或数据搬迁。
+
+定时任务由 PA 保存与调度，通过 BA 的通用沙盒执行 API 检查脚本。0 静默，其余创建普通 PA worker 并向用户时间线交付。创建七天到期、最密半小时，允许重叠；停止只影响未来触发。重置助手同时清除本用户的定时安排和记录。

@@ -20,7 +20,6 @@ const SHELL_ROUTES: readonly ShellRoute[] = [
   { path: "/chat", desktopOnly: true },
   { path: "/chat/groups/:groupId" },
   { path: "/chat/:sessionId", desktopOnly: true },
-  { path: "/tasks/scheduled/:taskId" },
   { path: "/app-market" },
   { path: "/skills" },
 ]

@@ -123,19 +123,6 @@ class RunResult(BaseModel):
             return None
         return error or "智能体未提交有效结果"
 
-    def scheduler_error(self) -> str | None:
-        if self.status == "completed":
-            return None
-        if self.status == "paused":
-            if isinstance(self.pause_tool, dict) and self.pause_tool.get("name"):
-                return f"paused: tool approval required for {self.pause_tool['name']}"
-            return f"paused: {self.finish_reason}" if self.finish_reason else "paused: tool approval required"
-        parts = [f"chat ended with status {self.status!r}"]
-        if self.finish_reason:
-            parts.append(f"finish_reason={self.finish_reason!r}")
-        if self.output.strip():
-            parts.append(f"output={self.output.strip()[:200]!r}")
-        return "; ".join(parts)
 
 
 class RunnerPort(Protocol):

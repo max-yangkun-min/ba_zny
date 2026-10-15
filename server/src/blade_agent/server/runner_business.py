@@ -19,9 +19,7 @@ from blade_agent.host.db_models import AgentBoardTaskEvent, AgentBoardTaskRun
 from blade_agent.host.operations_analytics.store import OperationsAnalyticsStore
 from blade_agent.host.runner_port import RunTicket
 
-from .db_models import ScheduledTaskRunRow as ScheduledTaskRun
 from .runner_lifecycle import get_owned_run_settlements
-from .scheduled_tasks import ScheduledTaskStore
 
 Settlement = Callable[[sa.Connection, str, RunTicket], None]
 
@@ -79,14 +77,6 @@ def interrupt_business(conn: sa.Connection, owner: str, ticket: RunTicket) -> No
                 state=(AgentBoardTaskRunState.STOPPED if state == AgentBoardTaskRunState.STOPPING
                        else AgentBoardTaskRunState.FAILED),
                 description="服务重启，智能体任务已中断", error="服务重启，智能体任务已中断",
-            )
-    elif kind == "scheduler":
-        user_id = conn.execute(sa.select(ScheduledTaskRun.user_id).where(
-            ScheduledTaskRun.id == record_id, ScheduledTaskRun.session_id == ticket.session_id,
-        )).scalar_one_or_none()
-        if user_id is not None:
-            ScheduledTaskStore.finish_run_in_transaction(
-                conn, user_id, record_id, status="interrupted", error="scheduler stopped",
             )
     elif kind == "analytics":
         OperationsAnalyticsStore.finish_batch_in_transaction(

@@ -113,7 +113,7 @@ export class BladeRuntime {
       memory_enabled: false,
       skip_confirmations: true,
       disable_tools: DISABLED_TOOLS,
-      mcp_sources: [{ id: 'personal-assistant', url: `blade-rpc://${conversation.id}`, bearer_token: this.store.decrypt(conversation.capability), exposure: 'eager' as const, include_tools: conversation.task_id ? ['send_user_message'] : ['send_user_message', 'delegate_task', 'append_task', 'stop_task'] }],
+      mcp_sources: [{ id: 'personal-assistant', url: `blade-rpc://${conversation.id}`, bearer_token: this.store.decrypt(conversation.capability), exposure: 'eager' as const, include_tools: conversation.task_id ? ['send_user_message', 'schedule_stop'] : ['send_user_message', 'delegate_task', 'append_task', 'stop_task', 'schedule_create', 'schedule_list', 'schedule_get', 'schedule_update', 'schedule_stop', 'schedule_start', 'schedule_renew', 'schedule_delete', 'schedule_runs'] }],
     };
   }
   configurationVersion(conversation: ConversationRow) {

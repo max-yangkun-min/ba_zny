@@ -1,8 +1,6 @@
 """Business owners use the same SQL connection as their durable runner marker."""
 from __future__ import annotations
 
-import asyncio
-import json
 from types import SimpleNamespace
 
 import pytest
@@ -12,11 +10,9 @@ from blade_agent.host import db
 from blade_agent.host.agent_board.models import AgentBoardTaskRunState, AgentBoardTaskStatus
 from blade_agent.host.agent_board.store import AgentBoardStore
 from blade_agent.host.operations_analytics import OperationsAnalyticsStore
-from blade_agent.host.runner_port import RunRejectedError, RunResult, RunTicket
+from blade_agent.host.runner_port import RunTicket
 from blade_agent.server.runner_business import interrupt_business, settle_board_run, settle_owned_run
 from blade_agent.server.runner_lifecycle import settle_waited_run
-from blade_agent.server.scheduled_tasks import ScheduledTaskStore
-from blade_agent.server.scheduler import SchedulerService
 
 
 @pytest.fixture
@@ -102,49 +98,6 @@ async def test_interrupted_owner_cannot_late_settle_or_run_business_callback(bus
     assert not await settle_owned_run(facade, ticket, "headless:request", lambda *args: called.append(args))
     assert called == []
     assert state(engine, ticket) == "interrupted"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("outcome", ["completed", "paused", "failed", "cancelled", "submit_failed", "rejected"])
-async def test_scheduler_explicit_owner_atomic_outcomes(business_db, tmp_path, outcome):
-    path, engine = business_db
-    store = ScheduledTaskStore(path)
-    task = store.create("u", title="Report", prompt="Make report", cron="*/30 * * * *", script="exit 1")
-    run = store.create_run(task.id, "u", session_id="s")
-    submitted = []
-
-    async def chat(sid, prompt, **kwargs):
-        ticket = RunTicket(sid, kwargs["run_id"])
-        assert kwargs["run_owner"] == f"scheduler:{run.id}"
-        assert kwargs["event_handler"] is None
-        if outcome == "submit_failed":
-            raise RuntimeError("pre-registration preparation failed")
-        waiter(engine, ticket, kwargs["run_owner"])
-        submitted.append(ticket)
-        record = ({"kind": "run_rejected", "run_id": ticket.run_id} if outcome == "rejected"
-                  else {"kind": "run_end", "run_id": ticket.run_id, "status": outcome, "finish_reason": "stop"})
-        (tmp_path / sid).write_text(json.dumps(record) + "\n")
-        if outcome == "rejected":
-            raise RunRejectedError(ticket)
-        if outcome == "cancelled":
-            raise asyncio.CancelledError
-        return RunResult(status=outcome, finish_reason="stop", output="explanation")
-
-    async def stop(ticket):
-        pytest.fail("terminal fixture must not send StopRun")
-    facade = SimpleNamespace(chat=chat, runner=SimpleNamespace(db=engine, history_path=lambda sid: tmp_path / sid, stop=stop))
-    service = SchedulerService(store=store, engine=facade)
-    if outcome == "cancelled":
-        with pytest.raises(asyncio.CancelledError):
-            await service._run_chat(task, run)
-    else:
-        await service._run_chat(task, run)
-    expected = "completed" if outcome == "completed" else "interrupted" if outcome == "cancelled" else "failed"
-    assert store.get_run("u", run.id).status == expected
-    if submitted:
-        assert state(engine, submitted[0]) == "settled"
-    if outcome == "paused":
-        assert "paused: stop" in store.get_run("u", run.id).error
 
 
 @pytest.mark.asyncio

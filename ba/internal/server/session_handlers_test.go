@@ -26,7 +26,6 @@ func sessionHandlerDB(t *testing.T) *sql.DB {
 	}
 	db.SetMaxOpenConns(1)
 	_, err = db.Exec(`
-        CREATE TABLE scheduled_task_sessions(session_id TEXT PRIMARY KEY,task_id TEXT,context_json TEXT);
 		CREATE TABLE sessions (
 			id TEXT PRIMARY KEY, intent TEXT NOT NULL, status TEXT NOT NULL,
 			created_at TEXT NOT NULL, updated_at TEXT NOT NULL, plan_summary TEXT,

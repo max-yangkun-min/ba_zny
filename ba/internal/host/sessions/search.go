@@ -271,12 +271,8 @@ func (r *Reader) filterStaleSearchSessions(ctx context.Context, rows []staleSear
 // their predicates are simply unavailable rather than making title search
 // fail.
 func (r *Reader) searchSessionAllowed(ctx context.Context, sessionID string) (bool, error) {
-	task, err := r.ScheduledTaskID(ctx, sessionID)
-	if err != nil || task != "" {
-		return false, err
-	}
 	var marker string
-	err = r.db.QueryRowContext(ctx, `SELECT session_id FROM agent_board_session WHERE session_id=`+r.bind(1)+` LIMIT 1`, sessionID).Scan(&marker)
+	err := r.db.QueryRowContext(ctx, `SELECT session_id FROM agent_board_session WHERE session_id=`+r.bind(1)+` LIMIT 1`, sessionID).Scan(&marker)
 	if err == nil {
 		return false, nil
 	}

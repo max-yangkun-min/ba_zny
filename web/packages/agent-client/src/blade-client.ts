@@ -1,3 +1,4 @@
+import { SandboxResource } from "./resources/sandbox"
 import { ToolProvider, type ToolProviderOptions } from "./tool-provider"
 import { SDK_NAME, SDK_VERSION } from "./version"
 import {
@@ -62,6 +63,7 @@ export class BladeClient {
   /** login() / setToken() 热挂载的令牌，优先级高于构造参数。 */
   private runtimeToken: string | null | undefined = undefined
   readonly options: BladeClientOptions
+  readonly sandbox: SandboxResource
   readonly auth: AuthResource
   readonly headless: HeadlessResource
   readonly computers: ComputersResource
@@ -86,6 +88,7 @@ export class BladeClient {
       ...options,
       baseUrl: normalizeBaseUrl(options.baseUrl),
     }
+    this.sandbox = new SandboxResource(this)
     this.auth = new AuthResource(this)
     this.headless = new HeadlessResource(this)
     this.computers = new ComputersResource(this)

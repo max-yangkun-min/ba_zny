@@ -13,7 +13,6 @@ from blade_agent.server.runner_dispatch import (
     ChatInput, RunResult, RunTicket, _LogTail, operations_result_path, submit_run, wait_run_end,
 )
 from blade_agent.server.runtime_env_crypto import decrypt_runtime_env
-from blade_agent.server.scheduler import _chat_result_error
 
 
 @pytest.mark.asyncio
@@ -53,7 +52,6 @@ def test_caller_result_matches_python(status, reason, structured, pause, output)
                                        pause_tool_data=pause, output=output))
     python_result = SimpleNamespace(status="paused" if status == "waiting_for_input" else status,
                                     finish_reason=reason, structured_result=structured, pause_tool=pause, output=output)
-    assert result.scheduler_error() == (None if python_result.status == "completed" else _chat_result_error(python_result))
     expected_board_ok = (python_result.status == "completed" and reason == "terminal_tool"
                          and not str((structured or {}).get("err_msg") or "").strip())
     assert (result.board_error() is None) == expected_board_ok

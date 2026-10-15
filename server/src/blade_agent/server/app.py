@@ -62,7 +62,6 @@ from .deps import (
     get_payload_log_store,
     get_publish_service,
     get_analytics_store,
-    get_scheduler,
     get_operations_analytics_scheduler,
     get_search_index_runtime,
     get_session_message_queue,
@@ -116,7 +115,6 @@ from .routes import (
     registry,
     computer_transfers,
     remote_computers,
-    scheduled_tasks,
     self_test,
     agent_board,
     agent_board_favorites,
@@ -850,8 +848,8 @@ def create_app(
         startup_operations_analytics_session_cleanup_task = asyncio.create_task(
             _run_startup_operations_analytics_session_cleanup()
         )
-        scheduler = get_scheduler()
-        scheduler_task = asyncio.create_task(scheduler.run())
+        from .session_guards import reap_runaway_sessions_loop
+        session_reaper_task = asyncio.create_task(reap_runaway_sessions_loop(engine))
         operations_analytics_scheduler = get_operations_analytics_scheduler()
         operations_analytics_task = asyncio.create_task(
             operations_analytics_scheduler.run(), name="operations-analytics-scheduler"
@@ -894,9 +892,8 @@ def create_app(
             await sio.close()
             # Stop producers before draining owners, while runner maintenance
             # and transports can still stop runs and publish terminal records.
-            scheduler.stop()
             operations_analytics_scheduler.stop()
-            await _cancel_and_await(scheduler_task)
+            await _cancel_and_await(session_reaper_task)
             await _cancel_and_await(operations_analytics_task)
             # Prevent startup recovery from registering a new chat while the
             # ordinary chat registry is being drained.
@@ -906,7 +903,6 @@ def create_app(
             if publisher is not None:
                 await publisher.close()
             await _shutdown_active_chats(engine)
-            await scheduler.shutdown()
             await operations_analytics_scheduler.shutdown()
             await runner_lifecycle.close()
             await _cancel_and_await(startup_search_reconciliation_task)
@@ -955,7 +951,7 @@ def create_app(
                 await session_port_proxy.close_proxy_client()
             except Exception:
                 logger.debug("session port proxy close failed", exc_info=True)
-            # 释放 auth/api_keys/scheduled_tasks/prod_solution/workspace_assistant/multica
+            # 释放 auth/api_keys/prod_solution/workspace_assistant/multica
             # 这 6 个 ORM store 共享的连接池(PG 模式下必须显式 dispose,否则连接不释放)。
             try:
                 from .db import dispose_all as dispose_db_engines
@@ -1210,7 +1206,6 @@ def create_app(
     app.include_router(remote_computers.router)
     app.include_router(computer_transfers.session_router)
     app.include_router(computer_transfers.daemon_router)
-    app.include_router(scheduled_tasks.router)
     app.include_router(solutions.router)
     app.include_router(solution_layouts.router)
     app.include_router(solutions.admin_router)

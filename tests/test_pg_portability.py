@@ -8,7 +8,7 @@ server 与 host 两批表共用同一个 ``Base.metadata``/Alembic 版本链：
 
 - server 侧 14 张平台表（PR #1206）：Alembic 建表（含布尔默认、partial index）、
   UserDB 的 admin bootstrap 并发（advisory lock）、ApiKeyStore 与 UserDB 共表
-  互操作、ScheduledTaskStore 的 claim_due 乐观领取 + FK CASCADE、
+  互操作、
   ProdSolutionStore 的 BEGIN IMMEDIATE→FOR UPDATE 替换（save/publish/rollback
   版本链）、WorkspaceAssistantSessionStore 与 AgentPlatformService 的 UPSERT
   分派（sqlite insert → postgresql insert）。
@@ -46,8 +46,6 @@ _ALL_TABLES = (
     "user_preferences",
     "oauth_accounts",
     "users",
-    "scheduled_task_runs",
-    "scheduled_tasks",
     "prod_solution_dag",
     "prod_solution_architecture",
     "prod_solution",
@@ -122,8 +120,6 @@ def test_pg_schema_and_partial_index() -> None:
             "user_admins",
             "user_biz_role_whitelist",
             "user_api_keys",
-            "scheduled_tasks",
-            "scheduled_task_runs",
             "prod_solution",
             "prod_solution_dag",
             "prod_solution_architecture",
@@ -187,29 +183,6 @@ def test_admin_bootstrap_concurrent_race_serializes_via_advisory_lock() -> None:
     assert sum(results) == 1
     assert len(udb.list_admins()) == 1
 
-
-def test_scheduled_task_claim_due_and_retained_history() -> None:
-    from blade_agent.server.scheduled_tasks import ScheduledTaskStore
-
-    store = ScheduledTaskStore(Path("/tmp/unused-sched.db"))
-    now = datetime(2026, 5, 22, tzinfo=timezone.utc)
-    task = store.create("u1", title="t1", prompt="do x", cron="*/30 * * * *", script="exit 1", now=now)
-
-    due = store.list_due(now=now + timedelta(minutes=30))
-    assert len(due) == 1 and due[0].id == task.id
-
-    claimed = store.claim_due(task.id, now=now + timedelta(minutes=30))
-    assert claimed is not None
-    assert store.claim_due(task.id, now=now + timedelta(minutes=30)) is None
-
-    run = store.create_run(task.id, "u1", session_id="s1")
-    assert store.get_run("u1", run.id).status == "running"
-    store.finish_run("u1", run.id, status="completed")
-    assert store.get_run("u1", run.id).status == "completed"
-
-    store.delete("u1", task.id)
-    assert store.get("u1", task.id).deleted
-    assert len(store.list_runs("u1", task.id)) == 1
 
 
 def test_prod_solution_version_chain() -> None:
@@ -944,7 +917,7 @@ def test_all_expected_tables_present_in_pg() -> None:
                 sa.text("select tablename from pg_tables where schemaname='public'")
             )
         }
-    assert len(_ALL_TABLES) == 39
+    assert not {"scheduled_tasks", "scheduled_task_runs", "scheduled_task_sessions"} & tables
     assert set(_ALL_TABLES) <= tables
 
 

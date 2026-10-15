@@ -1,7 +1,7 @@
 """server 平台数据的 ORM 模型——平台表的唯一 schema 来源。
 
 覆盖范围见 docs/specs/260709-server-pg-migration/00-总体计划.md §3:
-auth(UserDB)7 张 + api_keys 共表 + scheduled_tasks 2 张 + prod_solution 3 张 +
+auth(UserDB)7 张 + api_keys 共表 + prod_solution 3 张 +
 workspace_assistant 1 张 + multica 1 张。host 侧 27 张表的模型见
 ``blade_agent.host.db_models``（docs/specs/260710-host-pg-migration/）——
 两者共用同一个 ``Base``/metadata、同一条 Alembic 版本链。
@@ -213,62 +213,6 @@ class SdkAuthorizationToken(Base):
     expires_at = sa.Column(sa.Text, nullable=False)
     consumed_at = sa.Column(sa.Text, nullable=True)
     created_at = sa.Column(sa.Text, nullable=False)
-
-
-# ---------------------------------------------------------------------------
-# scheduled_tasks.py（工作包 03）
-# ---------------------------------------------------------------------------
-
-
-class ScheduledTaskRow(Base):
-    __tablename__ = "scheduled_tasks"
-    __table_args__ = (
-        sa.Index("idx_scheduled_tasks_user", "user_id"),
-        sa.Index("idx_scheduled_tasks_due", "enabled", "next_run_at"),  # 调度热路径
-    )
-
-    id = sa.Column(sa.Text, primary_key=True)  # 应用生成 uuid4 hex,无自增
-    user_id = sa.Column(sa.Text, nullable=False)
-    title = sa.Column(sa.Text, nullable=False)
-    prompt = sa.Column(sa.Text, nullable=False)
-    script = sa.Column(sa.Text, nullable=True)  # NULL marks retired prompt-only tasks.
-    description = sa.Column(sa.Text, nullable=False, server_default="")
-    workdir = sa.Column(sa.Text, nullable=False, server_default="/root")
-    binding_json = sa.Column(sa.Text, nullable=True)
-    deleted = sa.Column(sa.Boolean, nullable=False, server_default=sa.false())
-    cron = sa.Column(sa.Text, nullable=False)
-    timezone = sa.Column(sa.Text, nullable=False)
-    enabled = sa.Column(sa.Boolean, nullable=False)
-    expires_at = sa.Column(sa.Text, nullable=True)
-    skip_confirmations = sa.Column(sa.Boolean, nullable=False)
-    model = sa.Column(sa.Text, nullable=True)
-    next_run_at = sa.Column(sa.Text, nullable=True)
-    last_run_at = sa.Column(sa.Text, nullable=True)
-    created_at = sa.Column(sa.Text, nullable=False)
-    updated_at = sa.Column(sa.Text, nullable=False)
-
-
-class ScheduledTaskRunRow(Base):
-    __tablename__ = "scheduled_task_runs"
-    __table_args__ = (
-        sa.Index("idx_scheduled_task_runs_task", "task_id"),
-        sa.Index("idx_scheduled_task_runs_user", "user_id"),
-    )
-
-    id = sa.Column(sa.Text, primary_key=True)
-    task_id = sa.Column(
-        sa.Text, sa.ForeignKey("scheduled_tasks.id", ondelete="CASCADE"), nullable=False
-    )
-    user_id = sa.Column(sa.Text, nullable=False)
-    session_id = sa.Column(sa.Text, nullable=True)
-    script_output = sa.Column(sa.Text, nullable=False, server_default="")
-    exit_code = sa.Column(sa.Integer, nullable=True)
-    script_error = sa.Column(sa.Text, nullable=True)
-    awakened = sa.Column(sa.Boolean, nullable=False, server_default=sa.false())
-    status = sa.Column(sa.Text, nullable=False)
-    error = sa.Column(sa.Text, nullable=True)
-    triggered_at = sa.Column(sa.Text, nullable=False)
-    finished_at = sa.Column(sa.Text, nullable=True)
 
 
 # ---------------------------------------------------------------------------

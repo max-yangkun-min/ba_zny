@@ -1,3 +1,4 @@
+import { Schedules } from "./Schedules";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { MessageCircle, Settings, ArrowUp, Plus, X, FileText, ArrowUpRight, Download, Check, Clock3, ChevronDown, LoaderCircle, Reply, PanelRight, CircleDot } from 'lucide-react';
@@ -50,6 +51,7 @@ function Workspace({ user }: { user: Profile }) {
   const [showRight, setShowRight] = useState(() => window.innerWidth > 960);
   const [optimistic, setOptimistic] = useState<UserMessage | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [showSchedules,setShowSchedules] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetError, setResetError] = useState('');
   const reset = useMutation({ mutationFn: () => api.reset.mutate({ conversationId: snapshot.data!.conversations.find(c => !c.taskId)!.id }), onSuccess: () => setConfirmReset(false), onError: e => setResetError(e.message) });
@@ -125,6 +127,7 @@ function Workspace({ user }: { user: Profile }) {
           setOlder([]); setDebugOlder([]); setFiles([]); setText(''); setError(''); setUnread(0);
           setHasOlder(true); setHasDebugOlder(true); lastSequence.current = 0; sendRequest.current = null;
           client.removeQueries({ queryKey: ['debug'] }); client.removeQueries({ queryKey: ['taskProgress'] });
+          client.removeQueries({ queryKey: ['schedules'] }); setShowSchedules(false);
           void client.invalidateQueries({ queryKey: ['snapshot'] }); return;
         }
         if (event.data.kind === 'state') void client.invalidateQueries({ queryKey: ['snapshot'] });
@@ -295,7 +298,7 @@ function Workspace({ user }: { user: Profile }) {
       <Avatar state={avatarState} /><h2>我的助手</h2><div className="connection-label" role="status">{working ? <WorkingDots /> : <span className={reconnecting ? 'offline-dot' : 'online-dot'} />}<span className="assistant-action" title={statusText}>{statusText}</span></div>
       {otherCount > 0 && <small>另有 {otherCount} 项任务进行中</small>}
     </button>
-    <nav inert={compact && showRight} className="rail" aria-label="应用导航"><div className="brand-mark" aria-label="我的助手"><Avatar state={avatarState} /></div><IconButton title="聊天" active={mode === 'normal'} onClick={() => setMode('normal')}><MessageCircle size={20} /></IconButton><div className="rail-spacer" /><IconButton title="设置" onClick={() => setShowSettings(true)}><Settings size={20} /></IconButton><div className="user-avatar" title={user.name}>{user.name.slice(0, 1)}</div></nav>
+    <nav inert={compact && showRight} className="rail" aria-label="应用导航"><div className="brand-mark" aria-label="我的助手"><Avatar state={avatarState} /></div><IconButton title="聊天" active={mode === 'normal'} onClick={() => setMode('normal')}><MessageCircle size={20} /></IconButton><div className="rail-spacer" /><IconButton title="定时任务" onClick={() => setShowSchedules(true)}><Clock3 size={20} /></IconButton><IconButton title="设置" onClick={() => setShowSettings(true)}><Settings size={20} /></IconButton><div className="user-avatar" title={user.name}>{user.name.slice(0, 1)}</div></nav>
     <main inert={compact && showRight} className="chat"><header className="chat-header"><div className="chat-title"><strong>主要聊天</strong><span className="header-subtitle">我的个人助手</span>{main?.baUrl && <a className="task-ba-link chat-ba-link" href={main.baUrl} target="_blank" rel="noopener noreferrer" aria-label="在 BA 中打开主对话" title="在 BA 中打开主对话"><ArrowUpRight size={17} /></a>}</div><div className="header-actions"><div className="mode-switch" data-mode={mode}><button className={mode === 'normal' ? 'selected' : ''} aria-pressed={mode === 'normal'} onClick={() => setMode('normal')}>常规</button><button className={mode === 'debug' ? 'selected' : ''} aria-pressed={mode === 'debug'} onClick={() => setMode('debug')}>Debug</button></div><button className="mobile-activity" aria-expanded={showRight} aria-controls="activity-panel" aria-label="查看活动" onClick={e => { panelOpener.current = e.currentTarget; setShowRight(v => !v); }}><PanelRight size={19} /></button></div></header>
       {!showRight && <div className="assistant-space" />}
       <div className="conversation" ref={scroll} onScroll={() => { const el = scroll.current!; nearBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 110; positions.current.set(currentView.current, el.scrollTop); }}>
@@ -329,8 +332,9 @@ function Workspace({ user }: { user: Profile }) {
       const running = task.status === 'running' && !reconnecting && activity?.phase !== 'reconnecting';
       return <button className={`activity ${selectedTask?.id === task.id ? 'selected' : ''}`} key={task.id} onClick={() => openTask(task)}><div className="activity-icon">{running ? <WorkingDots /> : task.status === 'succeeded' ? <Check size={17} /> : ['stopped', 'failed'].includes(task.status) ? <CircleDot size={16} /> : <Clock3 size={17} />}</div><div><strong title={task.title}>{task.title}</strong><p>{task.status === 'running' ? reconnecting || activity?.phase === 'reconnecting' ? '正在重新连接' : activity?.detail || activity?.description || '正在处理' : TASK_LABELS[task.status]}</p><time dateTime={task.updatedAt} title={new Date(task.updatedAt).toLocaleString('zh-CN')}>{time(task.updatedAt)}</time></div></button>;
     })}</section>)}<div className="right-footer">一个会话，持续跟进。</div></aside>}
+    {showSchedules && <Modal title="定时任务" wide onClose={()=>setShowSchedules(false)}><Schedules onArrange={text=>{setShowSchedules(false);setText(text);}} /></Modal>}
     {showSettings && <Modal title="设置" onClose={() => setShowSettings(false)}><div className="settings-profile"><div className="user-avatar">{user.name.slice(0, 1)}</div><div><strong>{user.name}</strong><p>已连接 Blade 账号</p></div></div>{user.isAdmin && <ModelSettings />}<div className="settings-actions"><button className="secondary-button" disabled={loggingOut.isPending || send.isPending || uploading || !main} onClick={() => { setShowSettings(false); setResetError(''); setConfirmReset(true); }}>重置助手</button><button className="secondary-button" disabled={loggingOut.isPending} onClick={() => loggingOut.mutate()}>{loggingOut.isPending ? '正在退出…' : '退出登录'}</button></div>{loggingOut.error && <p className="error" role="alert">{loggingOut.error.message}</p>}</Modal>}
-    {confirmReset && <Modal title="重置助手？" dismissible={!reset.isPending} onClose={() => { if (!reset.isPending) setConfirmReset(false); }}><p className="reset-description">将清空消息、附件、任务和执行记录，停止当前任务，并重新开始对话。此操作无法撤销。</p>{resetError && <p className="error" role="alert">{resetError}</p>}<div className="reset-actions"><button className="secondary-button" data-autofocus disabled={reset.isPending} onClick={() => setConfirmReset(false)}>取消</button><button className="danger-button" disabled={reset.isPending} onClick={() => reset.mutate()}>{reset.isPending ? <><LoaderCircle className="spin" size={14} />正在重置</> : '确认重置'}</button></div></Modal>}
+    {confirmReset && <Modal title="重置助手？" dismissible={!reset.isPending} onClose={() => { if (!reset.isPending) setConfirmReset(false); }}><p className="reset-description">将清空消息、附件、任务、定时安排及全部执行记录，停止当前任务和后续定时触发，并重新开始对话。此操作无法撤销。</p>{resetError && <p className="error" role="alert">{resetError}</p>}<div className="reset-actions"><button className="secondary-button" data-autofocus disabled={reset.isPending} onClick={() => setConfirmReset(false)}>取消</button><button className="danger-button" disabled={reset.isPending} onClick={() => reset.mutate()}>{reset.isPending ? <><LoaderCircle className="spin" size={14} />正在重置</> : '确认重置'}</button></div></Modal>}
     {preview && <FilePreview key={preview.id} file={preview} onClose={() => setPreview(null)} />}
     {selectedTask && <TaskProgress task={data?.tasks.find(t => t.id === selectedTask.id) ?? selectedTask} baUrl={data?.conversations.find(c => c.taskId === selectedTask.id)?.baUrl} onClose={() => setSelectedTask(null)} />}
   </div>;

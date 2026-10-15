@@ -1,3 +1,4 @@
+import type { ContextAttachment } from "@blade-hq/agent-client";
 import type { Task } from '../shared/types.js';
 import { Store, id, now } from './store.js';
 
@@ -8,19 +9,19 @@ import { Store, id, now } from './store.js';
  * stop permanently cancels this task and its pending inputs. Only the main agent can invoke it.
  */
 export interface DelegationPort {
-  delegate(owner: string, input: { title: string; instruction: string; attachments?: string[] }): Task;
+  delegate(owner: string, input: { title: string; instruction: string; attachments?: string[]; contextAttachments?: ContextAttachment[] }): Task;
   get(owner: string, taskId: string): Task | undefined;
   append(owner: string, taskId: string, instruction: string, attachments?: string[]): Task;
   stop(owner: string, taskId: string): Task;
 }
 export class NaiveDelegation implements DelegationPort {
   constructor(private store: Store, private wake: () => void) {}
-  delegate(owner: string, input: { title: string; instruction: string; attachments?: string[] }) {
+  delegate(owner: string, input: { title: string; instruction: string; attachments?: string[]; contextAttachments?: ContextAttachment[] }) {
     this.requireFiles(owner, input.attachments ?? []);
     const taskId = id(); const stamp = now();
     this.store.run('INSERT INTO tasks(id,owner,title,instruction,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?)', taskId, owner, input.title, input.instruction, 'queued', stamp, stamp);
     const conversation = this.store.createConversation(owner, input.title, taskId);
-    this.store.command(owner, conversation.id, 'instruction', { content: input.instruction, attachments: input.attachments ?? [] });
+    this.store.command(owner, conversation.id, 'instruction', { content: input.instruction, attachments: input.attachments ?? [], contextAttachments: input.contextAttachments });
     this.store.debug(owner, conversation.id, 'delegated', { taskId, instruction: input.instruction });
     this.store.event(owner); this.wake(); return this.get(owner, taskId)!;
   }

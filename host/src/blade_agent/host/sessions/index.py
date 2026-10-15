@@ -25,7 +25,6 @@ from ..db_models import SessionExtraInfo as SessionExtraInfoRow
 from ..db_models import (
     SessionExtraTaskIndex,
     SessionRow,
-    ScheduledSessionRow,
     SessionRuntimeRow,
     SessionShare,
 )
@@ -171,7 +170,6 @@ class SessionIndex:
         chat_group_id: str | None = None,
         ba_version: str | None = None,
         sandbox_version: str | None = None,
-        scheduled_task: dict[str, Any] | None = None,
     ) -> SessionInfo:
         now = _now()
         now_str = now.isoformat()
@@ -249,11 +247,6 @@ class SessionIndex:
                     chat_group_id=chat_group_value,
                 )
             )
-            if scheduled_task is not None:
-                s.execute(sa.insert(ScheduledSessionRow).values(
-                    session_id=session_id, task_id=scheduled_task["task_id"],
-                    context_json=json.dumps(scheduled_task, ensure_ascii=False),
-                ))
             s.commit()
         info = SessionInfo(
             id=session_id,
@@ -281,13 +274,6 @@ class SessionIndex:
             chat_group_id=chat_group_value,
         )
         return info
-
-    def scheduled_task_context(self, session_id: str) -> dict[str, Any] | None:
-        with self._sessionmaker() as session:
-            row = session.execute(sa.select(ScheduledSessionRow.context_json).where(
-                ScheduledSessionRow.session_id == session_id,
-            )).first()
-        return json.loads(row[0]) if row else None
 
     def get_plugin_selection(self, session_id: str) -> set[str]:
         """Internal session metadata, independent of customer extra_info."""
@@ -667,12 +653,8 @@ class SessionIndex:
         user_id: str | None = None,
         solution_filter: SessionSolutionFilter | None = None,
         chat_group_id: str | None = None,
-        *,
-        include_scheduled: bool = False,
     ) -> list[Any]:
         conditions: list[Any] = []
-        if not include_scheduled:
-            conditions.append(~sa.exists().where(ScheduledSessionRow.session_id == SessionRow.id))
         if user_id is not None:
             conditions.append(SessionRow.user_id == user_id)
         if chat_group_id is not None:
@@ -713,12 +695,10 @@ class SessionIndex:
         offset: int = 0,
         solution_filter: SessionSolutionFilter | None = None,
         chat_group_id: str | None = None,
-        *,
-        include_scheduled: bool = False,
     ) -> list[SessionInfo]:
         conditions = self._build_filters(
             user_id, solution_filter=solution_filter,
-            chat_group_id=chat_group_id, include_scheduled=include_scheduled,
+            chat_group_id=chat_group_id,
         )
         stmt = sa.select(*_SELECT_COLUMNS)
         if conditions:

@@ -86,10 +86,6 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true }: 
 
       // 已加载的列表行或详情缓存里有这个会话（例如刚新建、从侧栏点进来）就不再请求详情。
       const existingSession = findCachedSession(sessionId)
-      if (existingSession?.scheduled_task_id) {
-        navigate(`/tasks/scheduled/${encodeURIComponent(existingSession.scheduled_task_id)}`)
-        return
-      }
       if (routeSolutionSession(existingSession?.solution_id)) {
         return
       }
@@ -100,10 +96,6 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true }: 
           // 取到的详情写进会话缓存；随后 setActiveSession 触发的会话 bootstrap 复用这一份，不再重复请求。
           const sessionDetail = await fetchSessionDetail(sessionId)
           if (sessionDetail && !cancelled) {
-            if (sessionDetail.scheduled_task_id) {
-              navigate(`/tasks/scheduled/${encodeURIComponent(sessionDetail.scheduled_task_id)}`)
-              return
-            }
             if (routeSolutionSession(sessionDetail.solution_id)) {
               return
             }

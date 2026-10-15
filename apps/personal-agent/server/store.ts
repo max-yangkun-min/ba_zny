@@ -45,6 +45,18 @@ export class Store {
         id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES users(id), title TEXT NOT NULL, instruction TEXT NOT NULL,
         status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, error TEXT,
         generation INTEGER NOT NULL DEFAULT 1, reported_generation INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS schedules(
+        id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES users(id), title TEXT NOT NULL,
+        description TEXT NOT NULL, script TEXT NOT NULL, instruction TEXT NOT NULL, workdir TEXT NOT NULL,
+        cron TEXT NOT NULL, timezone TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
+        deleted INTEGER NOT NULL DEFAULT 0, expires_at TEXT NOT NULL, next_at TEXT,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS schedule_runs(
+        id TEXT PRIMARY KEY, owner TEXT NOT NULL, schedule_id TEXT NOT NULL REFERENCES schedules(id),
+        scheduled_at TEXT NOT NULL, script TEXT NOT NULL, output TEXT NOT NULL DEFAULT '', exit_code INTEGER,
+        timed_out INTEGER NOT NULL DEFAULT 0, error TEXT, task_id TEXT REFERENCES tasks(id),
+        status TEXT NOT NULL DEFAULT 'checking', UNIQUE(schedule_id,scheduled_at));
+      CREATE INDEX IF NOT EXISTS schedule_due ON schedules(enabled,deleted,next_at);
       CREATE TABLE IF NOT EXISTS files(id TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS messages(
         sequence INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, owner TEXT NOT NULL,
@@ -118,7 +130,7 @@ export class Store {
     const files = this.all<{ id: string }>('SELECT id FROM files WHERE owner=?', owner);
     const main = this.transaction(() => {
       this.run('DELETE FROM tool_receipts WHERE conversation_id IN (SELECT id FROM conversations WHERE owner=?)', owner);
-      for (const table of ['commands', 'debug', 'messages', 'tasks', 'conversations', 'files']) this.run(`DELETE FROM ${table} WHERE owner=?`, owner);
+      for (const table of ['schedule_runs', 'schedules', 'commands', 'debug', 'messages', 'tasks', 'conversations', 'files']) this.run(`DELETE FROM ${table} WHERE owner=?`, owner);
       return this.main(owner);
     });
     for (const file of files) {

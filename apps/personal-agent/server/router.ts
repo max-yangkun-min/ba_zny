@@ -17,6 +17,13 @@ const administrator = authenticated.use(async ({ ctx, next }) => {
 });
 export function createRouter(engine: Engine) {
   return t.router({
+    schedules: t.router({
+      list: authenticated.query(({ctx}) => ctx.engine.schedules.list(ctx.owner)),
+      get: authenticated.input(z.object({id:z.uuid()})).query(({ctx,input}) => ctx.engine.schedules.get(ctx.owner,input.id)),
+      update: authenticated.input(z.object({id:z.uuid(),action:z.enum(['stop','start','renew','delete'])})).mutation(({ctx,input}) => ctx.engine.schedules.update(ctx.owner,input.id,{action:input.action})),
+      runs: authenticated.input(z.object({id:z.uuid(),offset:z.number().int().min(0).default(0)})).query(({ctx,input}) => ctx.engine.schedules.runs(ctx.owner,input.id,input.offset)),
+      run: authenticated.input(z.object({id:z.uuid()})).query(({ctx,input}) => ctx.engine.schedules.run(ctx.owner,input.id)),
+    }),
     modelSettings: t.router({
       get: administrator.query(async ({ ctx }) => {
         const catalog = await engine.modelSettings.catalog(ctx.owner);

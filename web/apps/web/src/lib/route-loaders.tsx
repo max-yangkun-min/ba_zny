@@ -233,9 +233,6 @@ export const historyPageRoute = createRouteLoader(["/history/:sessionId"], () =>
 export const solutionsPageRoute = createRouteLoader(["/solutions"], () => import("@/pages/SolutionsPage"), "SolutionsPage",
 )
 
-export const scheduledTasksPageRoute = createRouteLoader(["/tasks/scheduled/:taskId"], () => import("@/pages/ScheduledTasksPage"), "ScheduledTaskDetailPage",
-)
-
 export const skillsCatalogPageRoute = createRouteLoader(["/skills"], () => import("@/pages/SkillsCatalogPage"), "SkillsCatalogPage",
 )
 

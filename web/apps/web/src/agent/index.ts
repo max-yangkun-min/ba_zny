@@ -99,7 +99,6 @@ export * as startupPreferencesApi from "./api/startup-preferences"
 export * as userProfileApi from "./api/user-profile"
 export type { SaveUserProfile, UserProfile } from "./api/user-profile"
 export * as solutionsApi from "./api/solutions"
-export * as scheduledTasksApi from "./api/scheduled-tasks"
 export { uploadFiles } from "./api/sessions"
 export * as skillsApi from "./api/skills"
 export type { GlobalSkillStats, InstalledRegistrySkill } from "./api/skills"
@@ -317,21 +316,6 @@ export type {
   StageSpec,
   StepSpec,
 } from "./schemas/skill"
-export type {
-  ScheduledTaskCreatePayload,
-  ScheduledTaskUpdatePayload,
-} from "./api/scheduled-tasks"
-export {
-  ScheduledTask,
-  ScheduledTaskCalendarItem,
-  ScheduledTaskRun,
-} from "./schemas/scheduled-task"
-export type {
-  ScheduledTask as ScheduledTaskData,
-  ScheduledTaskSummary as ScheduledTaskSummaryData,
-  ScheduledTaskCalendarItem as ScheduledTaskCalendarItemData,
-  ScheduledTaskRun as ScheduledTaskRunData,
-} from "./schemas/scheduled-task"
 export { Task, TaskStatus } from "./schemas/task"
 export type {
   GisGoal,

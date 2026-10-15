@@ -257,11 +257,7 @@ class RuntimeQueryServices:
                 refs = normalize_topic_asset_refs(topic_asset_refs)
                 return TopicAssetSelection(refs, "该资产已不可访问" if refs else "")
 
-        async def load_scheduled_task(_ctx: ContextLoadContext) -> dict[str, Any] | None:
-            return await asyncio.to_thread(self._session_manager.index.scheduled_task_context, session_id)
-
         services = ContextServices(
-            scheduled_task=load_scheduled_task,
             topic_assets=load_assets,
             topic_asset_references=load_asset_refs,
             group_workspace=load_group_workspace,

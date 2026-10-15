@@ -67,15 +67,6 @@ class SessionRow(Base):
     )
 
 
-class ScheduledSessionRow(Base):
-    """Task-owned execution context; separate from customer extra_info."""
-
-    __tablename__ = "scheduled_task_sessions"
-    session_id = sa.Column(sa.Text, sa.ForeignKey("sessions.id", ondelete="CASCADE"), primary_key=True)
-    task_id = sa.Column(sa.Text, nullable=False)
-    context_json = sa.Column(sa.Text, nullable=False)
-
-
 class AnonymousSessionRow(Base):
     """Explicit link-access registration; creator credentials stay server-side."""
 

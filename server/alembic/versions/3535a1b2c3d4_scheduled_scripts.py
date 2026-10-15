@@ -11,6 +11,9 @@ depends_on = None
 
 def upgrade() -> None:
     inspector = sa.inspect(op.get_bind())
+    # Current SQLite bootstrap no longer creates the retired schedule tables.
+    if not {"scheduled_tasks", "scheduled_task_runs"} & set(inspector.get_table_names()):
+        return
     task_columns = {column["name"] for column in inspector.get_columns("scheduled_tasks")}
     run_columns = {column["name"] for column in inspector.get_columns("scheduled_task_runs")}
     for column in (

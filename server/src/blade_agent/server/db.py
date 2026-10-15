@@ -24,6 +24,6 @@ from blade_agent.host.db import (  # noqa: F401
 
 # 副作用 import：把 server 侧平台表模型注册进共享 Base.metadata。host/db.py
 # 的 create_all 只认已注册的模型——若 host 侧 store 先触发建表而 server 模型
-# 尚未 import，SQLite 新库会漏建 users/scheduled_tasks 等平台表，且该 URL 被
+# 尚未 import，SQLite 新库会漏建 users 等平台表，且该 URL 被
 # 标记 schema-ready 不再重建（PR #1206 的旧 server/db.py 本就有此 import）。
 from blade_agent.server import db_models as _server_db_models  # noqa: E402, F401

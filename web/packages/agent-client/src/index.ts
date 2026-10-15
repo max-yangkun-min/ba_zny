@@ -123,3 +123,5 @@ export { ToolProvider } from "./tool-provider"
 export type { ToolProviderOptions, ProviderTool, ProviderToolResult } from "./tool-provider"
 
 export type { ContextAttachment } from "./schemas/context-attachments"
+
+export { SandboxResource, type SandboxScriptRequest, type SandboxScriptResult } from "./resources/sandbox"

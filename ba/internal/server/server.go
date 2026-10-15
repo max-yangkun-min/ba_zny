@@ -45,6 +45,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/metrics"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 	bsspb "github.com/blade-hq/blade-agent/ba/internal/runner/bsspb"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/execution"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
 	"github.com/blade-hq/blade-agent/ba/internal/runnerstream"
@@ -179,6 +180,7 @@ const (
 )
 
 var routes = []route{
+	{name: "sandbox_execute", path: "/api/sandbox/execute", methods: []string{http.MethodPost}},
 	{name: "app_tools_connect", path: "/api/app-tools/connect", methods: []string{http.MethodGet}},
 	{path: "/socket.io", acceptTrailingSlash: true, methods: []string{http.MethodGet, http.MethodPost, http.MethodOptions}},
 	{path: "/api/plugins/catalog", methods: []string{http.MethodGet}},
@@ -1273,6 +1275,10 @@ func Run(args []string) error {
 	}
 	for i := range activeRoutes {
 		switch activeRoutes[i].path {
+		case "/api/sandbox/execute":
+			activeRoutes[i].handler = auth.RequireAuthenticated(authClient, SandboxExecuteHandler(func(ctx context.Context, user string) (string, error) {
+				return resolveBSSSandboxUserID(ctx, database, driver == sessions.PostgreSQL, user)
+			}, execution.ExecuteSandboxScript))
 		case "/api/app-tools/connect":
 			activeRoutes[i].handler = appTools
 		case "/api/plugins/catalog":
