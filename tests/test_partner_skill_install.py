@@ -146,6 +146,132 @@ def _request(
     )
 
 
+@pytest.mark.parametrize("route", ["skills:upload", "skills/install"])
+@pytest.mark.parametrize("push_fails", [False, True])
+def test_sandbox_skill_upload_publishes_before_success(
+    tmp_path: Path, monkeypatch, route: str, push_fails: bool,
+) -> None:
+    import io
+    import tarfile
+    from unittest.mock import AsyncMock
+
+    from blade_agent.host.sandbox.sandbox_service_provider import SandboxServiceProvider
+    from blade_agent.server.routes import skills
+
+    client = _make_client(tmp_path)
+    engine = get_engine()
+    user_id, username = _create_user()
+    sid = engine.create_session("BSS upload", user_id=user_id)
+    skill_root = engine.session_manager.sandbox_skill_root(sid)
+    rpc = SimpleNamespace(
+        reconcile_session_skills=AsyncMock(return_value=SimpleNamespace(needs_push=True)),
+        push_session_skills=AsyncMock(side_effect=RuntimeError("BSS unavailable") if push_fails else None),
+    )
+    provider = SandboxServiceProvider(rpc, user_id=user_id, session_id=sid, session_skill_root=skill_root)
+    monkeypatch.setattr(
+        engine.skill_use_service._kernel, "_runtime_resolver",
+        lambda _: SimpleNamespace(sandbox=SimpleNamespace(provider=provider)),
+    )
+    monkeypatch.setattr(
+        skills, "get_session_runtime_index",
+        lambda: SimpleNamespace(get=lambda _: SimpleNamespace(runtime_type="sandbox")),
+    )
+    emitted = AsyncMock()
+    monkeypatch.setattr(engine.chat, "emit_partner_skill_installed", emitted)
+    response = client.post(
+        f"/api/sessions/{sid}/{route}", headers=_auth(user_id, username),
+        json=_request().model_dump(),
+    )
+    assert response.status_code == (503 if push_fails else 200), response.text
+    rpc.push_session_skills.assert_awaited_once()
+    if push_fails:
+        emitted.assert_not_called()
+    else:
+        with tarfile.open(fileobj=io.BytesIO(rpc.push_session_skills.await_args.args[2])) as archive:
+            assert b"body" in archive.extractfile("partner/demo/SKILL.md").read()
+        emitted.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_resource_change_publishes_session_skill_files(tmp_path: Path, monkeypatch) -> None:
+    import io
+    import tarfile
+    from unittest.mock import AsyncMock
+
+    from blade_agent.host.sandbox.sandbox_service_provider import SandboxServiceProvider
+
+    _make_client(tmp_path)
+    engine = get_engine()
+    user_id, _ = _create_user()
+    sid = engine.create_session("BSS resource sync", user_id=user_id)
+    root = engine.session_manager.sandbox_skill_root(sid)
+    rpc = SimpleNamespace(
+        reconcile_session_skills=AsyncMock(return_value=SimpleNamespace(needs_push=True)),
+        push_session_skills=AsyncMock(),
+    )
+    provider = SandboxServiceProvider(rpc, user_id=user_id, session_id=sid, session_skill_root=root)
+    monkeypatch.setattr(
+        engine.skill_use_service._kernel, "_runtime_resolver",
+        lambda _: SimpleNamespace(sandbox=SimpleNamespace(provider=provider)),
+    )
+    path = root / "resource-audit" / "SKILL.md"
+    path.parent.mkdir()
+    path.write_text("resource skill published")
+    await engine.resources._on_change(sid, "workflows", "audit", "installed-new")
+    with tarfile.open(fileobj=io.BytesIO(rpc.push_session_skills.await_args.args[2])) as archive:
+        assert archive.extractfile("resource-audit/SKILL.md").read() == b"resource skill published"
+
+
+def test_skill_editor_create_and_reset_publish_updated_tree(tmp_path: Path, monkeypatch) -> None:
+    import io
+    import tarfile
+    from unittest.mock import AsyncMock
+
+    from blade_agent.host.sandbox.sandbox_service_provider import SandboxServiceProvider
+
+    client = _make_client(tmp_path)
+    engine = get_engine()
+    user_id, username = _create_user()
+    sid = engine.create_session("BSS Skill editor", user_id=user_id)
+    source = engine.get_session_sandbox(sid) / "skill_data"
+    source.mkdir()
+    md = source / "SKILL.md"
+    md.write_text("---\nname: editor-audit\ndescription: audit\n---\nFIRST\n")
+    rpc = SimpleNamespace(
+        reconcile_session_skills=AsyncMock(return_value=SimpleNamespace(needs_push=True)),
+        push_session_skills=AsyncMock(),
+    )
+    providers = {}
+
+    def runtime(session):
+        if session not in providers:
+            providers[session] = SandboxServiceProvider(
+                rpc, user_id=user_id, session_id=session,
+                session_skill_root=engine.session_manager.sandbox_skill_root(session),
+            )
+        return SimpleNamespace(sandbox=SimpleNamespace(provider=providers[session]))
+
+    monkeypatch.setattr(engine.skill_use_service._kernel, "_runtime_resolver", runtime)
+    response = client.post(
+        f"/api/sessions/{sid}/create-skill-test-session", json={}, headers=_auth(user_id, username),
+    )
+    assert response.status_code == 200, response.text
+    test = response.json()["test_session_id"]
+    with tarfile.open(fileobj=io.BytesIO(rpc.push_session_skills.await_args.args[2])) as archive:
+        assert b"FIRST" in archive.extractfile("editor-audit/SKILL.md").read()
+    md.write_text(md.read_text().replace("FIRST", "UPDATED"))
+    # This suite's offline history writer only implements upload records;
+    # history reset has its own runner tests. Keep this case on file delivery.
+    monkeypatch.setattr(engine.session_manager, "reset_history", lambda _: None)
+    response = client.post(
+        f"/api/sessions/{test}/reset-skill-test", json={"source_session_id": sid},
+        headers=_auth(user_id, username),
+    )
+    assert response.status_code == 200 and response.json()["success"], response.text
+    with tarfile.open(fileobj=io.BytesIO(rpc.push_session_skills.await_args.args[2])) as archive:
+        assert b"UPDATED" in archive.extractfile("editor-audit/SKILL.md").read()
+
+
 def test_install_partner_skill_rejects_invalid_name(tmp_path: Path) -> None:
     skill_root = tmp_path / "skills"
 

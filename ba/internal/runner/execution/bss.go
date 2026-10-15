@@ -168,6 +168,8 @@ func (s *sandboxServiceEnvironment) Execute(ctx context.Context, cmd Command, ou
 		cwd = "/root"
 	}
 	command := "mkdir -p " + shellQuote(cwd) + " && cd " + shellQuote(cwd) + " && " + cmd.Text
+	prefix, callEnv := bssCallEnvironment(cmd.Env)
+	command = prefix + command
 	callCtx := s.rpcContext(ctx, token)
 	if cmd.Timeout > 0 {
 		var cancel context.CancelFunc
@@ -175,7 +177,7 @@ func (s *sandboxServiceEnvironment) Execute(ctx context.Context, cmd Command, ou
 		defer cancel()
 	}
 	resp, err := bsspb.NewExecServiceClient(conn).RunCommand(callCtx, &bsspb.RunCommandRequest{
-		ContainerId: containerID, Command: command, Cwd: "/root", TimeoutSec: cmd.Timeout.Seconds(), Env: cmd.Env,
+		ContainerId: containerID, Command: command, Cwd: "/root", TimeoutSec: cmd.Timeout.Seconds(), Env: callEnv,
 	})
 	if err != nil {
 		// RunCommand may have started a side-effecting command before its reply
@@ -190,6 +192,23 @@ func (s *sandboxServiceEnvironment) Execute(ctx context.Context, cmd Command, ou
 		return CommandResult{ExitCode: &exit, Output: resp.GetOutput(), TimedOut: resp.GetTimedOut()}, nil
 	}
 	return s.executeStreaming(ctx, conn, token, containerID, cwd, cmd, output)
+}
+
+func bssCallEnvironment(env map[string]string) (string, map[string]string) {
+	value, ok := env["PATH"]
+	if !ok {
+		return "", env
+	}
+	// BSS's command daemon starts a login shell; /etc/profile may reset PATH.
+	// Restore the call-scoped value after startup without putting it or other
+	// environment values in process arguments. Remove the transport-only alias.
+	const key = "BLADE_INTERNAL_EXEC_PATH"
+	copy := make(map[string]string, len(env)+1)
+	for name, value := range env {
+		copy[name] = value
+	}
+	copy[key] = value
+	return `export PATH="$` + key + `"; unset ` + key + `; `, copy
 }
 
 func (s *sandboxServiceEnvironment) executeStreaming(ctx context.Context, conn *grpc.ClientConn, token, containerID, cwd string, cmd Command, output func([]byte)) (CommandResult, error) {

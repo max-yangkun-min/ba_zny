@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 import json
+import io
+import tarfile
 import textwrap
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 from xml.etree import ElementTree
 
 import pytest
@@ -19,6 +23,7 @@ from blade_agent.host.skills.use_service import (
     _skill_tree_xml,
 )
 from blade_agent.host.sandbox.daemon_provider import DaemonSandboxProvider
+from blade_agent.host.sandbox.sandbox_service_provider import SandboxServiceProvider
 from blade_agent.host.paths import register_daemon_session_path
 from tests._helpers import make_skill_disk_path
 
@@ -508,6 +513,81 @@ async def test_hub_use_registers_legacy_tools_runtime(tmp_path: Path) -> None:
     assert "content" not in payload
     assert "tools" not in payload
     assert synced == ["s1"]
+
+
+@pytest.mark.asyncio
+async def test_hub_use_publishes_new_and_changed_files_without_starting_sandbox(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / ".agents" / "skills"
+    skill = _write_skill(root, Path("org") / "demo", "org/demo")
+    (skill / "tools.py").unlink()
+    client = SimpleNamespace(
+        reconcile_session_skills=AsyncMock(return_value=SimpleNamespace(needs_push=True)),
+        push_session_skills=AsyncMock(),
+        ensure_running=AsyncMock(side_effect=AssertionError("must not start sandbox")),
+    )
+    provider = SandboxServiceProvider(
+        client, user_id="u1", sandbox_user_id="oauth-sub", session_id="s1",
+        session_skill_root=root,
+    )
+    runtime = SimpleNamespace(
+        sandbox=SimpleNamespace(provider=provider),
+        workspace_root=tmp_path,
+        container_skill_location=lambda directory: (None, str(directory)),
+    )
+    registry = SkillRegistry(registry_url="https://skills.example")
+    service = _service(
+        tmp_path, registry,
+        runtime_resolver=lambda _: runtime,
+    )
+    await service.use_hub_skill("s1", "org/demo")
+    await service.use_hub_skill("s1", "org/demo")
+    assert client.push_session_skills.await_count == 1
+    args = client.push_session_skills.await_args.args
+    assert args[:2] == ("oauth-sub", "s1")
+    with tarfile.open(fileobj=io.BytesIO(args[2])) as archive:
+        assert b"body" in archive.extractfile("org/demo/SKILL.md").read()
+
+    with (skill / "SKILL.md").open("a") as stream:
+        stream.write("\nupdated instructions\n")
+    monkeypatch.setattr(
+        registry, "update_session_skill",
+        lambda *args, **kwargs: registry.get_session_skills(root)[0],
+    )
+    result = await service.update_skill("s1", "org/demo")
+    assert result["updated"] is True
+    assert client.push_session_skills.await_count == 2
+    with tarfile.open(fileobj=io.BytesIO(client.push_session_skills.await_args.args[2])) as archive:
+        assert b"updated instructions" in archive.extractfile("org/demo/SKILL.md").read()
+    client.ensure_running.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_hub_use_reports_sandbox_publication_failure(tmp_path: Path) -> None:
+    from blade_agent.host.skills.use_service import SkillExecutionError
+
+    root = tmp_path / ".agents" / "skills"
+    skill = _write_skill(root, Path("org") / "demo", "org/demo")
+    (skill / "tools.py").unlink()
+    client = SimpleNamespace(
+        reconcile_session_skills=AsyncMock(return_value=SimpleNamespace(needs_push=True)),
+        push_session_skills=AsyncMock(side_effect=RuntimeError("BSS unavailable")),
+    )
+    provider = SandboxServiceProvider(client, user_id="u1", session_id="s1", session_skill_root=root)
+    service = _service(
+        tmp_path, SkillRegistry(registry_url="https://skills.example"),
+        runtime_resolver=lambda _: SimpleNamespace(
+            sandbox=SimpleNamespace(provider=provider),
+            container_skill_location=lambda directory: (None, str(directory)),
+        ),
+    )
+    with pytest.raises(SkillExecutionError, match="BSS unavailable"):
+        await service.use_hub_skill("s1", "org/demo")
+    client.push_session_skills.side_effect = None
+    await service.use_hub_skill("s1", "org/demo")
+    assert client.push_session_skills.await_count == 2
 
 
 @pytest.mark.asyncio

@@ -11,6 +11,7 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
+from anyio import from_thread
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
@@ -131,7 +132,16 @@ def _sync_test_skill(engine: Any, source_sandbox: Path, test_session_id: str) ->
         skill_root=skill_root,
     )
     engine.skill_registry.invalidate_session_skills(skill_root)
+    _publish_test_skill_files(engine, test_session_id)
     return skill_id
+
+
+def _publish_test_skill_files(engine: Any, session_id: str) -> None:
+    # Both callers are sync FastAPI routes running in AnyIO workers. Re-enter
+    # their event loop so the provider's gRPC channel stays on its owning loop.
+    service = getattr(engine, "skill_use_service", None)
+    if service is not None:
+        from_thread.run(service.sync_session_skills, session_id)
 
 
 async def _build_registry_auth_headers(
@@ -387,6 +397,8 @@ def reset_skill_test(
     if success and source_session_id:
         source_sandbox = engine.get_session_sandbox(source_session_id).resolve()
         success = bool(_sync_test_skill(engine, source_sandbox, session_id))
+    elif success:
+        _publish_test_skill_files(engine, session_id)
     return {"success": success}
 
 

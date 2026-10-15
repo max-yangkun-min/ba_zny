@@ -686,15 +686,15 @@ def create_app(
 
         # 账号对账仍需把工作流/Hook 投影同步到 daemon；插件选择属于 sandbox-only
         # 运行时，不能把插件资源变更发布到 daemon。
-        async def _resource_changed_daemon_sync(
+        async def _resource_changed_runtime_sync(
             sid: str, kind: str, name: str, action: str
         ) -> None:
             del name, action
             if kind == "plugins":
                 return
-            await sync_session_skills_to_daemon(_engine_for_daemon, sid)
+            await _engine_for_daemon.skill_use_service.sync_session_skills(sid)
 
-        _engine_for_daemon.resources.set_on_change(_resource_changed_daemon_sync)
+        _engine_for_daemon.resources.set_on_change(_resource_changed_runtime_sync)
 
     mark_startup_stage("socketio_setup")
 

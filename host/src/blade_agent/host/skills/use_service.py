@@ -21,6 +21,7 @@ from blade_agent.core.runtime.types import ToolCallContext, ToolResult
 
 from ..memory import MemoryStore
 from ..sandbox.daemon_provider import DaemonSandboxProvider
+from ..sandbox.sandbox_service_provider import SandboxServiceProvider
 from ..tool_host.langchain import LangChainToolAdapter
 from ..tool_host._skill_sandbox_tools import install_skill_deps, scrub_sandbox_error
 from ..tool_host.skill import (
@@ -306,16 +307,25 @@ class SkillUseService:
                 )
             except (OSError, ValueError, json.JSONDecodeError) as exc:
                 raise SkillExecutionError(f"Skill MCP 入口准备失败：{exc}") from exc
-        if self._session_skill_sync is None:
-            return
+        await self.sync_session_skills(session_id)
+
+    async def sync_session_skills(self, session_id: str) -> None:
+        """Publish a materialized tree for Hub, uploads and resource changes."""
         # Document-only Skills remain readable on daemon sessions, so their
         # existing mirror sync stays intact. Plugin MCP is sandbox-only: do not
         # send even its files through the daemon callback before reporting the
         # unsupported runtime.
         try:
-            await self._session_skill_sync(session_id)
+            runtime = self._kernel._resolve_runtime(session_id)
+            provider = getattr(getattr(runtime, "sandbox", None), "provider", None)
+            if isinstance(provider, SandboxServiceProvider):
+                # Go tools call BSS directly, so no Python execution follows
+                # use/update to publish the newly materialized files for us.
+                await provider.sync_session_skills()
+            if self._session_skill_sync is not None:
+                await self._session_skill_sync(session_id)
         except Exception as exc:
-            raise SkillExecutionError(f"同步 Skill 到 daemon 失败：{exc}") from exc
+            raise SkillExecutionError(f"同步 Skill 到运行环境失败：{exc}") from exc
 
     def _plugin_mcp_supported(self, session_id: str) -> bool:
         """Whether plugin MCP may execute through this session's runtime.

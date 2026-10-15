@@ -290,6 +290,15 @@ async def _upload_session_skill(
                     f"{exc.detail if isinstance(exc, HTTPException) else exc}。"
                     "请确认设备在线后重新上传。",
                 ) from exc
+    elif binding is not None:
+        # Go Read/Bash do not invoke the Python provider after this upload.
+        # Publish before the success event advertises these sandbox paths.
+        try:
+            await _service_or_503(engine).sync_session_skills(session_id)
+        except SkillExecutionError as exc:
+            raise HTTPException(
+                503, "技能已上传到服务端，但同步到沙盒失败，请重新上传。"
+            ) from exc
 
     await engine.chat.emit_partner_skill_installed(
         session_id,

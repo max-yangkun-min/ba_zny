@@ -141,7 +141,7 @@ class SandboxServiceProvider:
         强制再问一次远端，不去信任可能过期的本地缓存。
         """
         target_type = sandbox_type or self._sandbox_type or "default"
-        await self._sync_session_skills()
+        await self.sync_session_skills()
         async with self._ensure_lock:
             previous_id = self._container_ids.get(target_type)
             if previous_id is None or force:
@@ -223,7 +223,8 @@ class SandboxServiceProvider:
                 self._client, binary, self._service_publish_lock_path
             )
 
-    async def _sync_session_skills(self) -> None:
+    async def sync_session_skills(self) -> None:
+        """Publish changed session files before returning their sandbox paths."""
         root = self._session_skill_root
         if not self._session_id or root is None or not root.is_dir():
             return
@@ -333,12 +334,22 @@ class SandboxServiceProvider:
         内部（已经确定 container_id、还没返回）就跑命令，走 execute_command 会
         在 _ensure_container 还没解出 container_id 时重入死循环。
         """
+        daemon_command = self._daemon_command(command, cwd=cwd)
+        daemon_env = env
+        if env is not None and "PATH" in env:
+            # Login profiles may reset PATH. Keep the requested value in an
+            # environment-only alias and restore it after shell startup.
+            daemon_env = {**env, "BLADE_INTERNAL_EXEC_PATH": env["PATH"]}
+            daemon_command = (
+                'export PATH="$BLADE_INTERNAL_EXEC_PATH"; '
+                "unset BLADE_INTERNAL_EXEC_PATH; " + daemon_command
+            )
         resp = await self._client.run_command(
             container_id,
-            self._daemon_command(command, cwd=cwd),
+            daemon_command,
             cwd=_SANDBOX_ROOT,
             timeout=timeout,
-            env=env,
+            env=daemon_env,
         )
         if resp.daemon_available:
             return ExecuteResult(

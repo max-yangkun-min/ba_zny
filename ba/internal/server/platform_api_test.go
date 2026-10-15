@@ -22,6 +22,37 @@ type platformTestLifecycleServer struct {
 	bsspb.UnimplementedLifecycleServiceServer
 }
 
+func TestRunnerPlatformRouterReachesPythonWithoutPublicDevFallback(t *testing.T) {
+	python := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/sessions/owned/background-tasks" || r.Header.Get("Authorization") != "Bearer run-token" {
+			t.Errorf("unexpected retained request: %s", r.URL.Path)
+		}
+		_, _ = w.Write([]byte(`[{"id":"bg-audit","status":"succeeded"}]`))
+	}))
+	defer python.Close()
+	table := cloneRoutes(routes)
+	public := httptest.NewRecorder()
+	routerWithSessionAdmission(table, nil, false).ServeHTTP(public, httptest.NewRequest("GET", "/api/sessions/owned/background-tasks", nil))
+	if public.Code != 404 {
+		t.Fatalf("public listener unexpectedly enabled Python fallback: %d", public.Code)
+	}
+	private, err := newRunnerPlatformRouter(table, python.URL, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := func(context.Context, *http.Request) (string, *bladeauth.Claims, error) { return "u1", nil, nil }
+	bridge := platformAPIHandler(private, identity, func(*http.Request, string, string) bool { return true })
+	input := platformtools.NewRequest("GET", "/api/sessions/owned/background-tasks", nil, nil)
+	input.SessionID, input.UserID, input.Token = "owned", "u1", "run-token"
+	raw, _ := json.Marshal(input)
+	response := httptest.NewRecorder()
+	bridge.ServeHTTP(response, httptest.NewRequest("POST", "/api/internal/runner/platform-api", strings.NewReader(string(raw))))
+	var out platformtools.APIResponse
+	if json.Unmarshal(response.Body.Bytes(), &out) != nil || out.Status != 200 || !strings.Contains(string(out.Body), "bg-audit") {
+		t.Fatalf("retained API was not reached: %s", response.Body.String())
+	}
+}
+
 func (platformTestLifecycleServer) EnsureRunning(context.Context, *bsspb.EnsureRunningRequest) (*bsspb.EnsureRunningResponse, error) {
 	return &bsspb.EnsureRunningResponse{ContainerId: "bss-test-sandbox"}, nil
 }

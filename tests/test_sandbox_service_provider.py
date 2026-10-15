@@ -421,6 +421,35 @@ async def test_disconnect_closes_the_grpc_client() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.process
+async def test_bss_daemon_preserves_call_path_after_login_profile(tmp_path: Path) -> None:
+    import os
+    import subprocess
+
+    bin_dir = tmp_path / "bin with space"
+    bin_dir.mkdir()
+    tool = bin_dir / "path-audit"
+    tool.write_text("#!/bin/sh\nprintf PATH_RESTORED")
+    tool.chmod(0o700)
+    client = FakeBladeSandboxGrpcClient()
+
+    async def command(_container, script, *, cwd, timeout, env):
+        assert "private-value" not in script and str(bin_dir) not in script
+        result = await asyncio.to_thread(
+            subprocess.run, ["/bin/sh", "-c", "PATH=/usr/bin:/bin; " + script],
+            cwd=tmp_path, env={**os.environ, **env}, capture_output=True, text=True, timeout=timeout,
+        )
+        return SimpleNamespace(daemon_available=True, output=result.stdout, exit_code=result.returncode, timed_out=False)
+
+    client.run_command = command
+    provider = SandboxServiceProvider(client, user_id="u1")
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "PRIVATE_TOKEN": "private-value"}
+    result = await provider._exec_on("container", 'test -z "${BLADE_INTERNAL_EXEC_PATH+x}" && path-audit', cwd="/tmp", timeout=5, env=env)
+    assert result.exit_code == 0 and result.output == "PATH_RESTORED"
+    assert len(env) == 2
+
+
+@pytest.mark.asyncio
 async def test_execute_command_wraps_cwd_and_env() -> None:
     client = FakeBladeSandboxGrpcClient(
         attach_chunks=[_chunk(stdout=b"hello\n", closed=True, exit_code=0)]
