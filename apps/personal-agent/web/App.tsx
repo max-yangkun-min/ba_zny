@@ -296,7 +296,7 @@ function Workspace({ user }: { user: Profile }) {
       {otherCount > 0 && <small>另有 {otherCount} 项任务进行中</small>}
     </button>
     <nav inert={compact && showRight} className="rail" aria-label="应用导航"><div className="brand-mark" aria-label="我的助手"><Avatar state={avatarState} /></div><IconButton title="聊天" active={mode === 'normal'} onClick={() => setMode('normal')}><MessageCircle size={20} /></IconButton><div className="rail-spacer" /><IconButton title="设置" onClick={() => setShowSettings(true)}><Settings size={20} /></IconButton><div className="user-avatar" title={user.name}>{user.name.slice(0, 1)}</div></nav>
-    <main inert={compact && showRight} className="chat"><header className="chat-header"><div className="chat-title"><strong>主要聊天</strong><span className="header-subtitle">我的个人助手</span>{main?.baUrl && <a className="task-ba-link chat-ba-link" href={main.baUrl} target="_blank" rel="noopener noreferrer" aria-label="在 BA 中打开主对话" title="在 BA 中打开主对话"><ArrowUpRight size={17} /></a>}</div><div className="header-actions"><div className="mode-switch"><button className={mode === 'normal' ? 'selected' : ''} aria-pressed={mode === 'normal'} onClick={() => setMode('normal')}>常规</button><button className={mode === 'debug' ? 'selected' : ''} aria-pressed={mode === 'debug'} onClick={() => setMode('debug')}>Debug</button></div><button className="mobile-activity" aria-expanded={showRight} aria-controls="activity-panel" aria-label="查看活动" onClick={e => { panelOpener.current = e.currentTarget; setShowRight(v => !v); }}><PanelRight size={19} /></button></div></header>
+    <main inert={compact && showRight} className="chat"><header className="chat-header"><div className="chat-title"><strong>主要聊天</strong><span className="header-subtitle">我的个人助手</span>{main?.baUrl && <a className="task-ba-link chat-ba-link" href={main.baUrl} target="_blank" rel="noopener noreferrer" aria-label="在 BA 中打开主对话" title="在 BA 中打开主对话"><ArrowUpRight size={17} /></a>}</div><div className="header-actions"><div className="mode-switch" data-mode={mode}><button className={mode === 'normal' ? 'selected' : ''} aria-pressed={mode === 'normal'} onClick={() => setMode('normal')}>常规</button><button className={mode === 'debug' ? 'selected' : ''} aria-pressed={mode === 'debug'} onClick={() => setMode('debug')}>Debug</button></div><button className="mobile-activity" aria-expanded={showRight} aria-controls="activity-panel" aria-label="查看活动" onClick={e => { panelOpener.current = e.currentTarget; setShowRight(v => !v); }}><PanelRight size={19} /></button></div></header>
       {!showRight && <div className="assistant-space" />}
       <div className="conversation" ref={scroll} onScroll={() => { const el = scroll.current!; nearBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 110; positions.current.set(currentView.current, el.scrollTop); }}>
         {snapshot.isPending ? <div className="empty"><LoaderCircle className="spin" size={24} /><p>正在加载消息</p></div> : snapshot.error && !data && mode === 'normal' ? <div className="empty"><p>消息加载失败</p><button disabled={snapshot.isFetching} onClick={() => { void snapshot.refetch(); }}>{snapshot.isFetching ? '正在加载…' : '重新加载'}</button></div> : mode === 'normal' ? <div className="message-list">{snapshot.error && <RefreshWarning pending={snapshot.isFetching} onRetry={() => { void snapshot.refetch(); }}>消息暂未更新，已保留当前内容。</RefreshWarning>}
@@ -349,13 +349,27 @@ const DEBUG_LABELS: Record<string, string> = { user: '用户输入', assistant: 
 function formatSize(size: number) { return size < 1024 ? `${size} B` : size < 1024 * 1024 ? `${(size / 1024).toFixed(1)} KB` : `${(size / 1024 / 1024).toFixed(1)} MB`; }
 function Modal({ title, children, onClose, wide, className = '', titleAction, dismissible = true }: { title: string; children: ReactNode; onClose: () => void; wide?: boolean; className?: string; titleAction?: ReactNode; dismissible?: boolean }) {
   const dialog = useRef<HTMLDialogElement>(null); const label = useId(); const backdropStart = useRef(false);
+  const [closing, setClosing] = useState(false);
+  const close = () => {
+    if (!dismissible || closing) return;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches || document.hidden) onClose();
+    else setClosing(true);
+  };
+  useEffect(() => {
+    if (!closing) return;
+    // Complete even if motion is disabled or the tab is hidden during the exit.
+    const media = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const finish = () => { if (media.matches || document.hidden) onClose(); };
+    media.addEventListener('change', finish); document.addEventListener('visibilitychange', finish);
+    return () => { media.removeEventListener('change', finish); document.removeEventListener('visibilitychange', finish); };
+  }, [closing, onClose]);
   useEffect(() => {
     const el = dialog.current!; const opener = document.activeElement as HTMLElement | null;
     el.showModal(); (el.querySelector<HTMLElement>('[data-autofocus]') ?? el.querySelector<HTMLElement>('[aria-label="关闭"]'))?.focus();
     return () => { el.close(); if (opener?.isConnected && !opener.closest('[inert]')) opener.focus({ preventScroll: true }); };
   }, []);
   const outside = (e: { clientX: number; clientY: number }) => { const r = dialog.current!.getBoundingClientRect(); return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom; };
-  return <dialog ref={dialog} aria-labelledby={label} className={`modal ${wide ? 'wide' : ''} ${className}`} onCancel={e => { e.preventDefault(); if (dismissible) onClose(); }} onPointerDown={e => { backdropStart.current = e.target === e.currentTarget && outside(e); }} onClick={e => { if (dismissible && backdropStart.current && e.target === e.currentTarget && outside(e)) onClose(); }}><header><div className="modal-title"><h2 id={label} title={title}>{title}</h2>{titleAction}</div><button onClick={onClose} disabled={!dismissible} aria-label="关闭"><X size={19} /></button></header>{children}</dialog>;
+  return <dialog ref={dialog} aria-labelledby={label} inert={closing} className={`modal ${wide ? 'wide' : ''} ${className} ${closing ? 'closing' : ''}`} onAnimationEnd={e => { if (e.target === e.currentTarget && e.animationName === 'modal-disappear') onClose(); }} onCancel={e => { e.preventDefault(); close(); }} onPointerDown={e => { backdropStart.current = e.target === e.currentTarget && outside(e); }} onClick={e => { if (backdropStart.current && e.target === e.currentTarget && outside(e)) close(); }}><header><div className="modal-title"><h2 id={label} title={title}>{title}</h2>{titleAction}</div><button onClick={close} disabled={!dismissible} aria-label="关闭"><X size={19} /></button></header>{children}</dialog>;
 }
 function FilePreview({ file, onClose }: { file: Attachment; onClose: () => void }) {
   const [attempt, setAttempt] = useState(0);
