@@ -10,7 +10,6 @@ from blade_agent.core.events import emit
 from ._async_io import run_async_cancellation_safe
 from ._engine_helpers import extract_message_text
 from .runner_port import RunResult, RunTicket, RunnerRequest, UNSET, RunAcceptedError, RunObservationError, RunRejectedError
-from .sessions import is_daemon_backed
 
 
 class ForkResumeMixin:
@@ -32,16 +31,8 @@ class ForkResumeMixin:
         run_id: str | None = None, run_timeout: float | None = None,
     ) -> RunResult:
         # Capacity belongs to the runner lease, not to this observer's lifetime.
-        await asyncio.to_thread(self.ensure_daemon_session_path, session_id)
         session = await asyncio.to_thread(self._get_existing_modern_session, session_id)
-        index = getattr(self, "_session_runtime_index", None)
-        binding = await asyncio.to_thread(index.get, session_id) if index else None
-        if binding is not None and binding.runtime_type == "native":
-            raise ValueError("原生智能体请使用原生会话入口")
-        if topic_asset_refs is not UNSET and topic_asset_refs and binding is not None and binding.runtime_type != "sandbox":
-            raise ValueError("主题资产引用仅支持沙盒会话")
-        if binding is None or not is_daemon_backed(binding.runtime_type):
-            await self.ensure_user_home_async(session.user_id)
+        await self.ensure_user_home_async(session.user_id)
         session_model = getattr(session, "model", None)
         if model_override is None and isinstance(session_model, str) and session_model.strip():
             resolved_model = await self.resolve_session_model(session_model, session.user_id)

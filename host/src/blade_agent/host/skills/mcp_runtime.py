@@ -178,15 +178,12 @@ def _runtime(payload: dict[str, Any], skill_dir: str) -> dict[str, Any]:
     }
 
 
-def native_mcp2cli_command(
+def mcp2cli_command(
     manifest_path: Path,
     *,
     skill_dir: str,
-    path_namespace: str = "sandbox",
 ) -> str:
     """Build a direct command; Workspace binding happens at each invocation."""
-    if path_namespace != "sandbox":
-        raise ValueError("plugin MCP requires a session sandbox runtime")
     runtime = _runtime(load_mcp_manifest(manifest_path), skill_dir)
     if runtime["type"] == "mcp_streamable_http":
         args = ["mcp2cli", "--mcp", runtime["url"], "--transport", "streamable"]
@@ -204,11 +201,8 @@ def build_mcp_runtime(
     workspace: Path,
     skill_dir: Path,
     runtime_skill_dir: str | None = None,
-    path_namespace: str = "sandbox",
 ) -> dict[str, Any] | None:
     """Return a baked descriptor with a stable package path and live Workspace."""
-    if path_namespace != "sandbox":
-        raise ValueError("plugin MCP requires a session sandbox runtime")
     manifest = skill_dir / "mcp.json"
     if manifest.is_file():
         if runtime_skill_dir is None:

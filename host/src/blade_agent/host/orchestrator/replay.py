@@ -534,9 +534,7 @@ async def _execute_recorded_tools(
                     ),
                     workspace_root=(
                         (
-                            workspace_context.tool_cwd
-                            if workspace_context.path_namespace == "native"
-                            else str(workspace_context.host_path)
+                            str(workspace_context.host_path)
                         )
                         if workspace_context is not None
                         else None
@@ -545,11 +543,6 @@ async def _execute_recorded_tools(
                         workspace_context.runtime_home
                         if workspace_context is not None
                         else None
-                    ),
-                    path_namespace=(
-                        workspace_context.path_namespace
-                        if workspace_context is not None
-                        else "sandbox"
                     ),
                     tool_call_id=tool_call_id,
                     event_handler=event_handler,

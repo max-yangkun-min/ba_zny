@@ -38,7 +38,7 @@ func TestLazyPluginAndSessionRoutingPreservesResults(t *testing.T) {
 			defer gateway.Close()
 			api, _ := serverapi.New(gateway.URL, make([]byte, 32))
 			api.EnablePluginGateway(gateway.URL)
-			d := &Dispatcher{api: api, lookup: serverapi.Lookup{SessionID: "s1", UserID: "alice"}, spec: serverapi.RunSpec{Mode: "executing", RuntimeType: "sandbox"}}
+			d := &Dispatcher{api: api, lookup: serverapi.Lookup{SessionID: "s1", UserID: "alice"}, spec: serverapi.RunSpec{Mode: "executing"}}
 			id := lazytools.ID(source, "search/one%")
 			result := d.Call(context.Background(), "root", "lazy:run", "run", map[string]any{"tool": id, "arguments": map[string]any{"q": "a"}, "files": files})
 			if count != 1 || result.Output != "[1] done" || !result.IsError || result.Metadata["workspace_changed"] != true || len(result.ExtraContent) != 1 || result.PluginPresentation == nil || result.Evidence == nil {
@@ -65,7 +65,7 @@ func TestLazySearchReturnsGlobalMatchesAndPropagatesDiscoveryFailure(t *testing.
 	defer gateway.Close()
 	api, _ := serverapi.New(gateway.URL, make([]byte, 32))
 	api.EnablePluginGateway(gateway.URL)
-	d := &Dispatcher{api: api, lookup: serverapi.Lookup{SessionID: "s1", UserID: "alice"}, spec: serverapi.RunSpec{Mode: "executing", RuntimeType: "sandbox"}}
+	d := &Dispatcher{api: api, lookup: serverapi.Lookup{SessionID: "s1", UserID: "alice"}, spec: serverapi.RunSpec{Mode: "executing"}}
 	result := d.Call(context.Background(), "root", "lazy:search", "search", map[string]any{"query": "customer records"})
 	var output struct {
 		Tools []lazytools.Tool `json:"tools"`
@@ -78,7 +78,7 @@ func TestLazySearchReturnsGlobalMatchesAndPropagatesDiscoveryFailure(t *testing.
 			t.Fatal("search lost schema")
 		}
 	}
-	d = &Dispatcher{api: api, lookup: d.lookup, spec: serverapi.RunSpec{Mode: "executing", RuntimeType: "sandbox", ToolNames: map[string]string{"mcp_finance__lookup": "mcp_finance:lookup"}}}
+	d = &Dispatcher{api: api, lookup: d.lookup, spec: serverapi.RunSpec{Mode: "executing", ToolNames: map[string]string{"mcp_finance__lookup": "mcp_finance:lookup"}}}
 	result = d.Call(context.Background(), "root", "lazy:search", "exclude-eager", map[string]any{"query": "customer records"})
 	if result.IsError || json.Unmarshal([]byte(result.Output), &output) != nil || len(output.Tools) != 1 || output.Tools[0].Tool != "plugin:crm/server/lookup" {
 		t.Fatalf("active eager tool remained searchable: %+v", result)
@@ -97,7 +97,7 @@ func TestLazySearchReturnsGlobalMatchesAndPropagatesDiscoveryFailure(t *testing.
 		}
 	}
 	failed.Store(true)
-	d = &Dispatcher{api: api, lookup: d.lookup, spec: serverapi.RunSpec{Mode: "executing", RuntimeType: "sandbox"}}
+	d = &Dispatcher{api: api, lookup: d.lookup, spec: serverapi.RunSpec{Mode: "executing"}}
 	result = d.Call(context.Background(), "root", "lazy:search", "failed", map[string]any{"query": "platform history"})
 	if !result.IsError || strings.Contains(result.Output, "inputSchema") {
 		t.Fatalf("failed discovery returned partial success: %+v", result)

@@ -78,14 +78,6 @@ class AgentBoardProjectMember:
     added_at: str
 
 
-@dataclass(frozen=True)
-class AgentBoardProjectRuntime:
-    project_id: int
-    runtime_type: str
-    daemon_id: str | None
-    bound_at: str
-
-
 @dataclass
 class AgentBoardSession:
     id: int

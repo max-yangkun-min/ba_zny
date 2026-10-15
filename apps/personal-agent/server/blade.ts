@@ -69,7 +69,6 @@ export class BladeRuntime {
           ...this.settings(conversation),
           session_solution_asset_id: prepared.asset_id,
           chat_group_id: groupId,
-          runtime_type: 'sandbox',
         });
         if (!this.store.conversation(conversationId)) {
           await client.json('POST', `/api/sessions/${encodeURIComponent(created.session_id)}/stop`).catch(() => undefined);

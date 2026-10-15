@@ -110,7 +110,7 @@ async def test_platform_registry_scope_is_concurrent_and_does_not_leak(monkeypat
         return ToolResult(output="ok")
     registry = SimpleNamespace(list_runtime_names=lambda: ["skill:ReadSkill"], call_tool=call)
     monkeypatch.setattr(internal_runner, "build_mode_tool_registry", lambda *_args, **_kw: registry)
-    workspace = SimpleNamespace(tool_cwd="/root", host_path=tmp_path, runtime_home="/root", path_namespace="sandbox")
+    workspace = SimpleNamespace(tool_cwd="/root", host_path=tmp_path, runtime_home="/root")
     engine = SimpleNamespace(get_session=lambda _: SimpleNamespace(user_id="alice"),
         session_manager=SimpleNamespace(read_mcp_sources=lambda *_args, **_kw: [], history_dir=lambda _: tmp_path, mode_manager=SimpleNamespace(get_spec=lambda _: SimpleNamespace(tool_filter=None)), get_mode=lambda _: "planning"),
         runtime_services=SimpleNamespace(_tool_registry=object(), _workspace_context=lambda _: workspace))
@@ -126,7 +126,7 @@ async def test_platform_registry_scope_is_concurrent_and_does_not_leak(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_run_spec_returns_cold_inputs_and_leaves_daemon_native_unchanged(monkeypatch):
+async def test_run_spec_returns_cold_sandbox_inputs(monkeypatch):
     provider = SimpleNamespace(
         get_runner_binding=AsyncMock(side_effect=AssertionError("chat must not prepare Docker")),
         background_host_root=lambda: Path("/host/bg"),
@@ -139,16 +139,13 @@ async def test_run_spec_returns_cold_inputs_and_leaves_daemon_native_unchanged(m
     })
     engine = SimpleNamespace(get_session=lambda _: SimpleNamespace(user_id="alice"), _pre_chat_resource_sync=AsyncMock(), _execution_runtime=SimpleNamespace(runtime_for_session=lambda _: SimpleNamespace(sandbox=SimpleNamespace(provider=provider))))
     monkeypatch.setattr(internal_runner, "_run_spec", lambda *_: {
-        "runtime_type": "sandbox", "bg_host_root": "/host/bg",
+        "bg_host_root": "/host/bg",
     })
     lookup = internal_runner.RunLookup(session_id="s1", user_id="alice")
     assert await internal_runner.get_run_spec(lookup, None, engine) == {
-        "runtime_type": "sandbox", "sandbox_service_spec": {"user_id": "oauth-alice"},
+        "sandbox_service_spec": {"user_id": "oauth-alice"},
         "bg_wrapper_path": "/root/.blade/runtime/s1/supervisor/bg_wrapper.sh",
         "bg_host_root": "/host/bg", "bg_container_root": "/root/.blade/runtime/s1/bg_logs"}
-    for runtime_type in ("daemon", "native"):
-        monkeypatch.setattr(internal_runner, "_run_spec", lambda *_: {"runtime_type": runtime_type, "daemon_id": "device"})
-        assert await internal_runner.get_run_spec(lookup, None, engine) == {"runtime_type": runtime_type, "daemon_id": "device"}
     provider.get_runner_binding.assert_not_awaited()
 
 

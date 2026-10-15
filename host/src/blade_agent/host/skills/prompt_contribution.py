@@ -25,7 +25,7 @@ from blade_agent.host.prompting.types import (
     Unavailable,
 )
 
-from blade_agent.host.skills.mcp_runtime import native_mcp2cli_command
+from blade_agent.host.skills.mcp_runtime import mcp2cli_command
 from blade_agent.host.skills.path_display import session_skill_display_path
 from blade_agent.host.skills.registry import SkillMeta
 from blade_agent.host.solutions.skill_snapshot import session_solution_prefill_paths
@@ -42,7 +42,6 @@ def build_skills_prompt(
     user_workspace: Path | None = None,
     session_skill_root: Path | None = None,
     session_skill_display_root: str | PurePosixPath | None = None,
-    path_namespace: str = "sandbox",
 ) -> str:
     if not skills:
         return ""
@@ -62,11 +61,11 @@ def build_skills_prompt(
         if getattr(skill, "source_kind", "host") == "container" and raw_md_path:
             path_attr = f' path="{escape(raw_md_path, quote=True)}"'
             source_dir = getattr(skill, "source_dir", None)
-            if path_namespace == "sandbox" and source_dir is not None:
+            if (source_dir is not None):
                 manifest = Path(source_dir) / "mcp.json"
                 if manifest.is_file():
                     try:
-                        command = native_mcp2cli_command(
+                        command = mcp2cli_command(
                             manifest, skill_dir=str(PurePosixPath(raw_md_path).parent),
                         )
                     except (OSError, ValueError) as exc:
@@ -102,13 +101,10 @@ def build_skills_prompt(
             skill_dir = raw_path.parent
             manifest_path = skill_dir / "mcp.json"
             if (
-                path_namespace == "sandbox"
-                and manifest_path.is_file()
-                and sandbox_md_path is not None
-                and workspace_root is not None
+                (manifest_path.is_file()) and (sandbox_md_path is not None) and (workspace_root is not None)
             ):
                 try:
-                    command = native_mcp2cli_command(
+                    command = mcp2cli_command(
                         manifest_path,
                         skill_dir=str(sandbox_md_path.parent),
                     )
@@ -121,10 +117,8 @@ def build_skills_prompt(
                     )
                 else:
                     tool_attr = f' tool_command="{escape(command, quote=True)}"'
-            elif path_namespace == "sandbox" and (
-                (skill_dir / "tools.py").is_file()
-                or (skill_dir / "tools" / "__init__.py").is_file()
-            ):
+            elif ((skill_dir / "tools.py").is_file()
+                or (skill_dir / "tools" / "__init__.py").is_file()):
                 command = shlex.join(
                     [
                         "mcp2cli",
@@ -153,7 +147,6 @@ def _render_catalog_text(context: AssembleContext) -> str:
         user_workspace=user_workspace,
         session_skill_root=context.session_skill_root,
         session_skill_display_root=context.session_skill_display_root,
-        path_namespace=context.workspace.path_namespace,
     )
 
 

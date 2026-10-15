@@ -97,7 +97,7 @@ func TestRenderHtmlEngineSurvivesPlatformOutage(t *testing.T) {
 			}
 			spec := serverapi.RunSpec{
 				SessionID: "s1", UserID: "alice", Mode: "executing", MaxTurns: 2,
-				CWD: "/workspace/project", WorkspaceRoot: "/workspace/project", PathNamespace: "sandbox",
+				CWD: "/workspace/project", WorkspaceRoot: "/workspace/project",
 				Provider:  serverapi.Provider{Model: "test"},
 				ToolNames: map[string]string{"WebSearch": "builtin:WebSearch"},
 				Raw:       json.RawMessage(`{"session_id":"s1","user_id":"alice"}`),
@@ -105,7 +105,7 @@ func TestRenderHtmlEngineSurvivesPlatformOutage(t *testing.T) {
 			if admitted {
 				spec.ToolNames[toolName] = runtimeName
 			}
-			spec.RuntimeType = "sandbox"
+
 			model := &htmlRenderEngineModel{platform: tc.platform}
 			engine := loop.Engine{
 				Redis: queue, Server: platformUIEngineServer{artifactEngineServer{spec: spec}}, Model: model,
@@ -253,5 +253,5 @@ func (*platformHTMLTestEnvironment) ReadWorkspaceFile(context.Context, string, s
 type platformUIEngineServer struct{ artifactEngineServer }
 
 func (s platformUIEngineServer) GetExecutionBinding(context.Context, serverapi.Lookup) (serverapi.ExecutionBinding, error) {
-	return serverapi.ExecutionBinding{RuntimeType: s.spec.RuntimeType}, nil
+	return serverapi.ExecutionBinding{}, nil
 }

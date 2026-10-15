@@ -2,15 +2,12 @@
 
 from __future__ import annotations
 
-import asyncio
-from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from blade_agent.host import Engine
-from blade_agent.host.sessions import is_daemon_backed
 from blade_agent.host.skills import (
     PartnerSkillInstallRequest,
     PartnerSkillInstallResult,
@@ -27,18 +24,14 @@ from blade_agent.host.skills.use_service import (
     SkillUseError,
 )
 from blade_agent.server.auth import AuthenticatedUser
-from blade_agent.server.daemon_registry import DaemonDisconnected
 from blade_agent.server.deps import (
     get_current_auth,
     get_current_user_id,
     get_engine,
     get_registry_pat_for_user,
     get_registry_pat_for_user_async,
-    get_session_runtime_index,
 )
 
-from ._agent_board_runtime_binding import session_runtime
-from ._daemon_session_assets import sync_daemon_session_skill
 
 router = APIRouter(prefix="/api/skills", tags=["skills"])
 skill_store_router = APIRouter(prefix="/api/skill-store", tags=["skills"])
@@ -236,11 +229,6 @@ async def _upload_session_skill(
     if session.user_id != user_id:
         raise HTTPException(403, "Access denied")
 
-    binding = await asyncio.to_thread(get_session_runtime_index().get, session_id)
-    if binding is not None and is_daemon_backed(binding.runtime_type) and any(
-        file.encoding != "utf-8" or file.executable for file in body.files
-    ):
-        raise HTTPException(422, "二进制和可执行 Skill 上传目前仅支持沙盒会话")
 
     # 必须写进会话 Skill 运行根目录：智能体的 <available_skills> 和
     # GET /api/sessions/{id}/skills 都只扫描这里，写别处等于没上传。
@@ -256,49 +244,12 @@ async def _upload_session_skill(
 
     engine.skill_registry.invalidate_session_skills(skill_root)
 
-    if binding is not None and is_daemon_backed(binding.runtime_type):
-        # 「我的电脑」会话的技能副本在 daemon 上，建会话时一次性铺好。
-        # 这次上传必须一并送过去，否则注册表宣称技能可用、智能体却读不到。
-        # A plugin namespace is reserved by the host-only publication
-        # inventory.  Uploading a session Skill with the same top-level name
-        # must not create a daemon-side backdoor after the full-tree sync has
-        # excluded that namespace.
-        relative = Path(result.skill_dir).relative_to(skill_root)
-        plugin_names = set()
-        resources = getattr(engine, "resources", None)
-        resolver = getattr(resources, "plugin_skill_names", None)
-        if callable(resolver):
-            resolved = resolver(session_id)
-            if isinstance(resolved, (set, frozenset, list, tuple)):
-                plugin_names = {name for name in resolved if isinstance(name, str)}
-        if not relative.parts or relative.parts[0] not in plugin_names:
-            try:
-                await sync_daemon_session_skill(
-                    await session_runtime(session_id, user_id),
-                    session_id,
-                    skill_root,
-                    Path(result.skill_dir),
-                )
-            except (HTTPException, DaemonDisconnected) as exc:
-                # 不回滚服务端副本：上传源就在用户本地，重传即可。这里只把状态说清楚，
-                # 让用户知道技能已经在服务端、缺的是送到自己电脑那一步。
-                # 传输中途掉线和 RPC 超时抛的是 DaemonDisconnected，不是 HTTPException，
-                # 漏掉它就会在最常见的断线场景返回没有指引的 500。
-                raise HTTPException(
-                    exc.status_code if isinstance(exc, HTTPException) else 409,
-                    "技能已上传到服务端，但同步到「我的电脑」失败："
-                    f"{exc.detail if isinstance(exc, HTTPException) else exc}。"
-                    "请确认设备在线后重新上传。",
-                ) from exc
-    elif binding is not None:
-        # Go Read/Bash do not invoke the Python provider after this upload.
-        # Publish before the success event advertises these sandbox paths.
-        try:
-            await _service_or_503(engine).sync_session_skills(session_id)
-        except SkillExecutionError as exc:
-            raise HTTPException(
-                503, "技能已上传到服务端，但同步到沙盒失败，请重新上传。"
-            ) from exc
+    try:
+        await _service_or_503(engine).sync_session_skills(session_id)
+    except SkillExecutionError as exc:
+        raise HTTPException(
+            503, "技能已上传到服务端，但同步到沙盒失败，请重新上传。"
+        ) from exc
 
     await engine.chat.emit_partner_skill_installed(
         session_id,

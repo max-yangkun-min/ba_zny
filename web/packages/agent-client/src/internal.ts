@@ -67,7 +67,6 @@ export { isCommandEnvelope, isInboundEnvelope } from "./commands/protocol"
 
 // ============================== 资源 ==============================
 export {
-  canToggleComputer,
   computerDaemonVersion,
   computerOS,
   computerPlatformLabel,

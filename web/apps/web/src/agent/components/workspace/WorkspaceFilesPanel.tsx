@@ -15,7 +15,6 @@ import { cn } from "@/lib/utils"
 import { Tabs, TabsList, TabsTrigger } from "@blade-hq/ui/composites/tabs"
 import { toast } from "sonner"
 import type { PreviewTarget } from "../../stores/ui-store"
-import { useSessionDetail } from "../../runtime/session-cache"
 import { useSessionState } from "../../runtime/use-agent-session"
 import { useUiStore } from "../../stores/ui-store"
 import { FileTree } from "./FileTree"
@@ -83,8 +82,7 @@ export function WorkspaceFilesPanel({
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("files")
   const [isSyncing, setIsSyncing] = useState(false)
   const [showHidden, setShowHidden] = useState(false)
-  const runtimeType = useSessionDetail(sessionId)?.runtime_type
-  const canShowHidden = !listDir && runtimeType !== "daemon" && runtimeType !== "native"
+  const canShowHidden = !listDir
   const hiddenFilesVisible = canShowHidden && showHidden
   const listFiles = useCallback(
     (id: string, path: string) => listSessionDir(id, path, hiddenFilesVisible),

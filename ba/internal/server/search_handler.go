@@ -102,12 +102,7 @@ func (h *SearchHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	items := make([]map[string]any, 0, len(result.Items))
 	for _, item := range result.Items {
-		runtime, runtimeErr := h.reader.GetRuntime(r.Context(), item.Session.ID)
-		if runtimeErr != nil {
-			writeSearchProblem(w, http.StatusInternalServerError, "search failed")
-			return
-		}
-		payload, err := h.searchConfigurationPayload(r.Context(), item.Session.ID, runtime)
+		payload, err := h.searchConfigurationPayload(r.Context(), item.Session.ID)
 		if err != nil {
 			writeSearchProblem(w, http.StatusInternalServerError, "search failed")
 			return
@@ -139,16 +134,16 @@ func (h *SearchHandler) authenticate(r *http.Request) (string, error) {
 	return h.authClient.UserID(r.Context(), r)
 }
 
-func (h *SearchHandler) searchConfigurationPayload(ctx context.Context, id string, runtime *sessions.Runtime) (map[string]any, error) {
+func (h *SearchHandler) searchConfigurationPayload(ctx context.Context, id string) (map[string]any, error) {
 	session, unlock, err := h.reader.GetConfigurationSnapshot(ctx, h.workspace, id)
 	if err != nil || session == nil {
 		return nil, err
 	}
 	defer unlock()
-	return h.searchSessionPayload(ctx, *session, runtime), nil
+	return h.searchSessionPayload(ctx, *session), nil
 }
 
-func (h *SearchHandler) searchSessionPayload(ctx context.Context, s sessions.Session, runtime *sessions.Runtime) map[string]any {
+func (h *SearchHandler) searchSessionPayload(ctx context.Context, s sessions.Session) map[string]any {
 	solutionID, solutionRef := solutionIdentityPayload(s.SolutionIdentity, s.SolutionID)
 	disableTools := s.DisableTools
 	if disableTools == nil {
@@ -173,15 +168,6 @@ func (h *SearchHandler) searchSessionPayload(ctx context.Context, s sessions.Ses
 	}
 	if payload["workspace_path"] == nil && s.UserID != nil {
 		payload["workspace_path"] = "/root/智能助手工作空间/" + s.ID
-	}
-	if runtime != nil {
-		payload["runtime_type"] = runtime.RuntimeType
-		payload["daemon_id"] = runtime.DaemonID
-		payload["agent_runtime_id"] = runtime.AgentRuntimeID
-	} else {
-		payload["runtime_type"] = "sandbox"
-		payload["daemon_id"] = nil
-		payload["agent_runtime_id"] = nil
 	}
 	// Python's session serializer includes the owner's allocated sandbox port
 	// block when one exists.  Keep the same host/container mapping on Go search

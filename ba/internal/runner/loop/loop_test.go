@@ -54,7 +54,7 @@ func (s fakeServer) GetRunSpec(context.Context, serverapi.Lookup) (serverapi.Run
 	return s.spec, nil
 }
 func (s fakeServer) GetExecutionBinding(context.Context, serverapi.Lookup) (serverapi.ExecutionBinding, error) {
-	return serverapi.ExecutionBinding{RuntimeType: s.spec.RuntimeType, DaemonID: s.spec.DaemonID, SandboxAddress: s.spec.SandboxAddress, ContainerID: s.spec.ContainerID}, nil
+	return serverapi.ExecutionBinding{SandboxAddress: s.spec.SandboxAddress, ContainerID: s.spec.ContainerID}, nil
 }
 func (s fakeServer) SnapshotSkillFiles(context.Context, serverapi.Lookup, *string) error { return nil }
 func (s fakeServer) GetCredential(context.Context, serverapi.Lookup) (serverapi.Credential, error) {

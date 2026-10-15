@@ -309,40 +309,6 @@ func TestProjectionBuilderProjectsContextEntryLiveAndHistory(t *testing.T) {
 	}
 }
 
-func TestProjectionBuilderRestoresDetachedAnnotationsAfterNativeFold(t *testing.T) {
-	entries := []map[string]any{
-		{"id": "native-tools", "kind": "message", "loop_name": "root", "message": map[string]any{
-			"role": "assistant", "content": "", "tool_calls": []any{map[string]any{
-				"id": "call-1", "provider": "native", "function": map[string]any{"name": "Bash", "arguments": "{}"},
-			}},
-		}},
-		{"id": "native-final", "kind": "message", "loop_name": "root", "message": map[string]any{
-			"role": "assistant", "content": "完成", "_model": "model-x",
-		}},
-	}
-	store := struct {
-		Entries     []map[string]any
-		Annotations []map[string]any
-	}{Entries: entries, Annotations: []map[string]any{
-		{"kind": "turn_timing", "data": map[string]any{"turn_id": "native-tools", "first_token_delivery_ms": json.Number("12.5")}},
-		{"kind": "post_chat_followup", "data": map[string]any{
-			"assistant_entry_id": "native-final", "recaption": "完成了",
-			"suggestions": []any{"下一步", "下一步", ""}, "final_artifacts": []any{map[string]any{"target": "result.md", "label": "结果"}}, "feedback_eligible": true,
-		}},
-	}}
-	turns, err := NewBuilder(BuilderOptions{}).FromHistory(store)
-	if err != nil || len(turns) != 1 {
-		t.Fatalf("folded turns=%#v err=%v", turns, err)
-	}
-	turn := turns[0]
-	if turn.TurnID != "native-final" || turn.FirstTokenDeliveryMS == nil || *turn.FirstTokenDeliveryMS != 12.5 {
-		t.Fatalf("timing alias not restored=%#v", turn)
-	}
-	if turn.PostChatFollowup == nil || turn.PostChatFollowup.Recaption != "完成了" || len(turn.PostChatFollowup.Suggestions) != 1 {
-		t.Fatalf("followup not restored=%#v", turn.PostChatFollowup)
-	}
-}
-
 func TestProjectionBuilderHistoryStructFallbackHonorsBranchTip(t *testing.T) {
 	store := struct{ Entries []map[string]any }{Entries: []map[string]any{
 		{"id": "root", "kind": "message", "message": map[string]any{"role": "user", "content": "根"}},
@@ -640,62 +606,6 @@ func TestProjectionBuilderToolStartedAtLiveAndHistory(t *testing.T) {
 	})
 	if err != nil || len(history) != 1 || history[0].ToolCalls[0].StartedAt == nil || *history[0].ToolCalls[0].StartedAt != "2026-09-05T10:00:00.200000+00:00" {
 		t.Fatalf("history tool started_at=%#v err=%v", history, err)
-	}
-}
-
-func TestProjectionBuilderFoldPrefersReportedTimingAndKeepsEarlierDuration(t *testing.T) {
-	turns, err := NewBuilder(BuilderOptions{}).FromHistory([]map[string]any{
-		{"id": "native-tools", "kind": "message", "loop_name": "root", "message": map[string]any{
-			"role": "assistant", "content": "", "_started_at": "2026-09-05T10:00:00.000000+00:00", "_duration_ms": 3000,
-			"tool_calls": []any{map[string]any{
-				"id": "call-1", "provider": "native", "function": map[string]any{"name": "Bash", "arguments": "{}"},
-			}},
-		}},
-		{"id": "native-final", "kind": "message", "loop_name": "root", "message": map[string]any{
-			"role": "assistant", "content": "完成", "_model": "model-x",
-			"_started_at": "2026-09-05T10:00:05.000000+00:00",
-		}},
-	})
-	if err != nil || len(turns) != 1 {
-		t.Fatalf("folded turns=%#v err=%v", turns, err)
-	}
-	turn := turns[0]
-	// Every entry reports real timing, so the terminal request's start wins —
-	// the same value the live reducer keeps from the last llm:response:done.
-	if turn.StartedAt == nil || *turn.StartedAt != "2026-09-05T10:00:05.000000+00:00" {
-		t.Fatalf("fold must prefer the last reported started_at: %#v", turn.StartedAt)
-	}
-	// The terminal entry has no measurement, so the earlier real span stays.
-	if turn.DurationMS == nil || *turn.DurationMS != 3000 {
-		t.Fatalf("fold duration=%#v", turn.DurationMS)
-	}
-}
-
-func TestProjectionBuilderFoldRejectsPersistenceFallbackStart(t *testing.T) {
-	turns, err := NewBuilder(BuilderOptions{}).FromHistory([]map[string]any{
-		// Native tool entry carries no producer timing: only the entry
-		// persistence timestamp would be available as a fallback.
-		{"id": "native-tools", "kind": "message", "loop_name": "root", "timestamp": "2026-09-05T10:00:09.000000+00:00", "message": map[string]any{
-			"role": "assistant", "content": "",
-			"tool_calls": []any{map[string]any{
-				"id": "call-1", "provider": "native", "function": map[string]any{"name": "Bash", "arguments": "{}"},
-			}},
-		}},
-		{"id": "native-final", "kind": "message", "loop_name": "root", "message": map[string]any{
-			"role": "assistant", "content": "完成", "_model": "model-x",
-			"_started_at": "2026-09-05T10:00:00.250000+00:00", "_duration_ms": 1800,
-		}},
-	})
-	if err != nil || len(turns) != 1 {
-		t.Fatalf("folded turns=%#v err=%v", turns, err)
-	}
-	turn := turns[0]
-	// The bookkeeping timestamp of the first entry must not pin the folded turn.
-	if turn.StartedAt == nil || *turn.StartedAt != "2026-09-05T10:00:00.250000+00:00" {
-		t.Fatalf("fold must use the reported start, got %#v", turn.StartedAt)
-	}
-	if !turns[0].HasReportedTiming {
-		t.Fatalf("folded turn must be marked as producer-reported: %#v", turns[0])
 	}
 }
 

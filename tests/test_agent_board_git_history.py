@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
-import shlex
 import subprocess
 from pathlib import Path
 from types import MethodType, SimpleNamespace
@@ -60,12 +58,10 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     _git(project_root, "config", "user.email", "test@example.com")
     _git(project_root, "config", "user.name", "Tester")
     project = SimpleNamespace(workspace_path=str(project_root))
-    runtime = ProjectRuntime(
-        runtime_type="sandbox", home_path="/root", host_home=tmp_path
-    )
+    runtime = ProjectRuntime(home_path='/root', host_home=tmp_path)
     monkeypatch.setattr(
         git_routes,
-        "_daemon_project",
+        "_project_context",
         lambda *_args: _async_project_runtime(project, runtime),
     )
     monkeypatch.setattr(
@@ -250,12 +246,10 @@ async def test_subdirectory_project_sees_scoped_history(
     _git(repository, "commit", "-m", "邻居项目 b 的提交")
 
     project = SimpleNamespace(workspace_path=str(project_root))
-    runtime = ProjectRuntime(
-        runtime_type="sandbox", home_path="/root", host_home=tmp_path
-    )
+    runtime = ProjectRuntime(home_path='/root', host_home=tmp_path)
     monkeypatch.setattr(
         git_routes,
-        "_daemon_project",
+        "_project_context",
         lambda *_args: _async_project_runtime(project, runtime),
     )
     monkeypatch.setattr(
@@ -679,9 +673,6 @@ async def test_status_reads_the_project_row_only_once(
             member_calls.append((project_id, user_id))
             return project
 
-        def get_runtime(self, project_id: int):  # noqa: ANN201
-            del project_id
-            return SimpleNamespace(runtime_type="sandbox", daemon_id=None)
 
     store = CountingStore()
     engine = SimpleNamespace(
@@ -956,7 +947,7 @@ async def test_checkout_authorizes_before_touching_busy_state(
     def _forbidden(*_args, **_kwargs):
         raise HTTPException(404, "项目不存在")
 
-    monkeypatch.setattr(git_routes, "_daemon_project", _forbidden)
+    monkeypatch.setattr(git_routes, "_project_context", _forbidden)
     store = SimpleNamespace(
         list_tasks=lambda _pid: touched.append("list_tasks") or [],
         list_sessions=lambda _pid: touched.append("list_sessions") or [],
@@ -1111,143 +1102,6 @@ async def test_commit_strips_service_git_env(
 
     # 仓库级身份完整：既不被服务环境变量覆盖，也不被注入身份覆盖
     assert _git(repo, "log", "-1", "--format=%an <%ae>") == "Tester <test@example.com>"
-
-
-@pytest.mark.asyncio
-async def test_daemon_history_passes_output_budget_and_rejects_truncation(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    observed: list[int | None] = []
-
-    async def fake_exec(_runtime, *, command, cwd, timeout, max_output_bytes=None):
-        observed.append(max_output_bytes)
-        return {"exit_code": 0, "output": "partial", "truncated": True}
-
-    monkeypatch.setattr(git_routes, "daemon_execute_command", fake_exec)
-    runtime = ProjectRuntime(
-        runtime_type="daemon", home_path="/home/u", daemon_id="dmi_1"
-    )
-    project = SimpleNamespace(workspace_path="/home/u/proj")
-    monkeypatch.setattr(
-        git_routes,
-        "_daemon_project",
-        lambda *_args: _async_project_runtime(project, runtime),
-    )
-
-    run = await git_routes._project_git_runner(1, "u1")
-    with pytest.raises(HTTPException) as exc:
-        await run("log", "-1")
-
-    assert exc.value.status_code == 413
-    assert observed == [git_routes._GIT_OUTPUT_MAX_BYTES]
-
-
-@pytest.mark.parametrize("complete_env", [False, True])
-@pytest.mark.asyncio
-async def test_daemon_commit_injects_identity_when_missing(
-    monkeypatch: pytest.MonkeyPatch,
-    complete_env: bool,
-    tmp_path: Path,
-) -> None:
-    """覆盖半套身份，但保留用户在 daemon 环境中完整配置的身份。"""
-    commands: list[str] = []
-    async def fake_exec(_runtime, command, cwd, timeout, env=None):
-        commands.append(command)
-        if "config --list" in command:
-            return {"exit_code": 0, "output": "core.bare=false\nauthor.name=Partial"}
-        if "printenv GIT_AUTHOR_NAME" in command:
-            return {
-                "exit_code": 0 if complete_env else 3,
-                "output": "login banner\n" if complete_env else "shell notice\n",
-            }
-        if "diff --cached --name-only" in command:
-            return {"exit_code": 0, "output": "a.txt"}
-        if "branch --show-current" in command:
-            return {"exit_code": 0, "output": "main"}
-        if "rev-parse HEAD" in command:
-            return {"exit_code": 0, "output": "deadbeef"}
-        return {"exit_code": 0, "output": ""}
-
-    monkeypatch.setattr(git_routes, "daemon_execute_command", fake_exec)
-    runtime = ProjectRuntime(
-        runtime_type="daemon", home_path="/home/u", daemon_id="dmi_1"
-    )
-    project = SimpleNamespace(workspace_path="/home/u/proj")
-    monkeypatch.setattr(
-        git_routes,
-        "_daemon_project",
-        lambda *_args: _async_project_runtime(project, runtime),
-    )
-    _stub_user_db(monkeypatch)
-
-    result = await git_routes.commit_and_push_project(
-        1, git_routes.CommitProjectRequest(message="面板提交"), user_id="u1"
-    )
-
-    assert result["ok"] is True
-    commit_cmd = next(c for c in commands if "git commit" in c)
-    from blade_agent.host.sandbox._docker_agent_home import build_anonymous_git_email
-
-    anon_email = build_anonymous_git_email("u1")
-    if complete_env:
-        assert "GIT_AUTHOR_NAME=" not in commit_cmd
-    else:
-        expected_env = {
-            "GIT_AUTHOR_NAME": "张三",
-            "GIT_AUTHOR_EMAIL": anon_email,
-            "GIT_COMMITTER_NAME": "张三",
-            "GIT_COMMITTER_EMAIL": anon_email,
-        }
-        for key, value in expected_env.items():
-            assert f"{key}={shlex.quote(value)}" in commit_cmd
-        startup = tmp_path / "bash-startup.sh"
-        startup.write_text(
-            "export GIT_AUTHOR_NAME=Startup; unset GIT_AUTHOR_EMAIL\n",
-            encoding="utf-8",
-        )
-        git_var = git_routes._git_shell_command(  # noqa: SLF001
-            runtime, "var", "GIT_AUTHOR_IDENT", env=expected_env
-        )
-        actual_ident = subprocess.run(
-            ["bash", "-lc", git_var],
-            cwd=tmp_path,
-            env={**os.environ, "BASH_ENV": str(startup)},
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert actual_ident.returncode == 0
-        assert f"张三 <{anon_email}>" in actual_ident.stdout
-    probe = next(command for command in commands if "printenv GIT_AUTHOR_NAME" in command)
-    identity_keys = (
-        "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"
-    )
-    shell_locals = "; ".join(f"{key}=local" for key in identity_keys)
-    inherited = {
-        key: value for key, value in os.environ.items()
-        if not key.startswith(("GIT_AUTHOR_", "GIT_COMMITTER_"))
-    }
-    if complete_env:
-        inherited.update({key: "User" for key in identity_keys})
-    actual = subprocess.run(
-        ["sh", "-c", f"{shell_locals}; {probe}"],
-        env=inherited,
-        capture_output=True,
-        check=False,
-    )
-    assert actual.returncode == (0 if complete_env else 3)
-
-
-def test_windows_daemon_git_identity_is_set_after_shell_startup() -> None:
-    runtime = ProjectRuntime(
-        runtime_type="daemon", home_path=r"C:\Users\user", daemon_id="dmi_1",
-        daemon_os="windows",
-    )
-    command = git_routes._git_shell_command(  # noqa: SLF001
-        runtime, "commit", "-m", "save", env={"GIT_AUTHOR_NAME": "O'Neil"}
-    )
-
-    assert command == "$env:GIT_AUTHOR_NAME = 'O''Neil'; git 'commit' '-m' 'save'"
 
 
 @pytest.mark.asyncio

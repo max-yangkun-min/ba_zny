@@ -118,7 +118,7 @@ func TestWriteArtifactsSurviveEngineHistoryAndSDKFixture(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(workspace, "s1", "workspace"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	spec := serverapi.RunSpec{SessionID: "s1", UserID: "alice", CWD: "/workspace/project", WorkspaceRoot: "/workspace/project", PathNamespace: "sandbox", Mode: "executing", Provider: serverapi.Provider{Model: "test"}, MaxTurns: 2, ToolNames: map[string]string{"Write": "builtin:Write", "Edit": "builtin:Edit"}, Raw: json.RawMessage(`{"session_id":"s1","user_id":"alice"}`)}
+	spec := serverapi.RunSpec{SessionID: "s1", UserID: "alice", CWD: "/workspace/project", WorkspaceRoot: "/workspace/project", Mode: "executing", Provider: serverapi.Provider{Model: "test"}, MaxTurns: 2, ToolNames: map[string]string{"Write": "builtin:Write", "Edit": "builtin:Edit"}, Raw: json.RawMessage(`{"session_id":"s1","user_id":"alice"}`)}
 	env := &planWriteEnv{}
 	engine := loop.Engine{Redis: queue, Server: artifactEngineServer{spec: spec}, Model: &artifactEngineModel{t: t}, Workspace: workspace, RunnerID: "runner-1", UserLimit: 2,
 		NewTools: func(ctx context.Context, current serverapi.RunSpec, _ serverapi.Credential, _ map[string]string) (loop.Tool, error) {

@@ -40,7 +40,6 @@ def _stub_resolver(monkeypatch, outcome):
             assert (user_id, session_id) == ("user-1", "sid-1")
             return Provider()
 
-    monkeypatch.setattr(mod, "_is_daemon_session", lambda _sid: False)
     monkeypatch.setattr(mod, "_get_owned_session", lambda engine, sid, uid: object())
     monkeypatch.setenv("BLADE_SANDBOX_SERVICE_TOKEN", "service-secret")
     monkeypatch.setenv("BLADE_SERVICE_SANDBOX_PANEL_URL", "http://bss.test:9092")
@@ -415,7 +414,6 @@ async def test_browserd_base_uses_bss_provider_when_enabled(monkeypatch) -> None
     import blade_agent.server.routes.session_browser as mod
 
     monkeypatch.setattr(mod, "_get_owned_session", lambda engine, sid, uid: object())
-    monkeypatch.setattr(mod, "_is_daemon_session", lambda sid: False)
     monkeypatch.setenv("BLADE_SANDBOX_SERVICE_TOKEN", "service-secret")
     monkeypatch.setenv("BLADE_SERVICE_SANDBOX_URL", "127.0.0.1:9090")
     calls = []

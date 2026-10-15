@@ -102,7 +102,6 @@ export interface SessionDetailSnapshot {
   status?: SessionStatus
   replay_state?: ReplayState | null
   viewer_role?: "owner" | "viewer"
-  runtime_type?: string | null
 }
 
 /** 服务端 chat:end 载荷里 AgentSession 关心的字段。 */
@@ -415,8 +414,6 @@ export class AgentSession {
   }
   /** 最近一次还在等服务端结果的发送请求 id；排队中断的 chat:end 据此判断回滚是否过期。 */
   private pendingChatRequestId: string | null = null
-  /** 会话详情给出的运行时类型；"native" 时启用原生智能体的投影规则（见 _handleTurnEvents / _handleChatEnd）。 */
-  private runtimeType: string | null = null
   /** workflow_run_id → 触发它的 workflow:run 工具调用 id（只有 run:start 事件带工具调用 id）。 */
   private readonly workflowRunToolCalls = new Map<string, string>()
   /**
@@ -1414,12 +1411,8 @@ export class AgentSession {
   _bootstrap(): Promise<void> {
     const commandRecoveryGeneration = this.beginCommandRecovery()
     return this.enqueueSubscription(async () => {
-      // 运行时类型要在进房间之前知道：订阅时服务端会重发当前运行的缓冲（含终态），原生会话的收尾
-      // 规则不同（见 _handleChatEnd），先按错误的规则处理会用历史快照盖掉 provider 条目。
-      // 与历史并行取；进房间后的对账复用同一次请求（fresh: false）。
+      // Load history and detail together; replay reconciliation reuses this request.
       const statusRevisionAtDetail = this.statusRevision
-      // 详情偶发失败时再取一次（仍失败才按未知类型继续）：不知道是不是原生会话就进房间，订阅回放里的
-      // 终态可能按错误的规则收尾。
       const fetchDetail = () => this.runtime.fetchSessionInfo(this.sessionId, { fresh: false })
       const [, detail] = await Promise.all([
         this.replaceFromHistory({ suppressErrors: false }),
@@ -1429,7 +1422,6 @@ export class AgentSession {
           .catch(() => null),
       ])
       if (this.disposed) return
-      if (detail) this.runtimeType = detail.runtime_type ?? null
       this.subscriptionReplaySource = "bootstrap_replay"
       try {
         await this.ensureJoined()
@@ -1476,7 +1468,6 @@ export class AgentSession {
   /** 安装一份会话详情；`statusRevisionAtRequest` 是发出请求时的状态修订号。 */
   private applySessionDetail(info: SessionDetailSnapshot, statusRevisionAtRequest: number): void {
     if (this.disposed) return
-    this.runtimeType = info.runtime_type ?? null
     const replay = toReplaySnapshot(info.replay_state)
     const viewerRole = info.viewer_role ?? null
     this.update((s) => ({
@@ -1656,7 +1647,6 @@ export class AgentSession {
     const updates = this.projectionBuilder.processBatch(events)
     for (const update of updates) {
       if (update.kind === "upsert") {
-        if (this.isNativeBootstrapTurn(update.turn)) continue
         this.applyTurn(
           update.turn,
           replayed ? (this.subscriptionReplaySource ?? "bootstrap_replay") : "live",
@@ -1720,27 +1710,6 @@ export class AgentSession {
     this.flushPatches()
     if (payload.queued === true) {
       // 排队的发送从未开跑，历史里没有新内容，不回拉。
-      this.finishStreaming(status)
-      this.recentChatEndAt = Date.now()
-      this.emitter.emit("chatEnd", { status })
-      return true
-    }
-    if (this.runtimeType === "native") {
-      // 原生智能体直接流式下发 provider 条目，终态 chat:end 与 turn:events 分开到达。这里只在投影里
-      // 收尾，不立刻用历史快照替换——历史快照里可能没有 provider 条目的细节。
-      const updates = this.projectionBuilder.processBatch([
-        {
-          type: "chat:end",
-          payload: {
-            loop_name: "root",
-            status,
-            ...(payload.pause_tool_data ? { pause_tool_data: payload.pause_tool_data } : {}),
-          },
-        },
-      ])
-      for (const update of updates) {
-        if (update.kind === "upsert") this.applyTurn(update.turn)
-      }
       this.finishStreaming(status)
       this.recentChatEndAt = Date.now()
       this.emitter.emit("chatEnd", { status })
@@ -1998,21 +1967,6 @@ export class AgentSession {
     this.applyDesiredStreamTokens()
   }
 
-  /**
-   * 原生智能体常在用户发言之前就宣告一个空的 assistant 回合（投影的起点），它的真实内容会随第一条
-   * 输出再发一次。消息列表在启动期间本来就显示一个「正在生成」占位，两者并存会出现两个占位，
-   * 所以只丢掉原生会话里这种空的流式回合。
-   */
-  private isNativeBootstrapTurn(turn: TurnProjection): boolean {
-    return (
-      this.runtimeType === "native" &&
-      turn.role === "assistant" &&
-      turn.status === "streaming" &&
-      turn.blocks.length === 0 &&
-      turn.tool_calls.length === 0
-    )
-  }
-
   /** 实时 workflow:* 事件叠加到对应工具调用的时间线上（见 workflow.ts 的来源规则）。 */
   private applyWorkflowEvents(events: RawEvent[]): void {
     for (const event of events) {
@@ -2053,8 +2007,7 @@ export class AgentSession {
     this.finishStreaming(status)
     this.recentChatEndAt = Date.now()
     // 运行结束的对账不能把用户刚定位到的那段历史挤出去（见 refreshAuthoritativeHistory）。
-    // 原生会话不对账：历史快照里可能没有 provider 条目的细节（见 _handleChatEnd）。
-    if (this.runtimeType !== "native") void this.refreshAuthoritativeHistory()
+    void this.refreshAuthoritativeHistory()
     this.emitter.emit("chatEnd", { status })
   }
 

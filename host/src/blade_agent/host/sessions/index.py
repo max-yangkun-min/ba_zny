@@ -25,7 +25,6 @@ from ..db_models import SessionExtraInfo as SessionExtraInfoRow
 from ..db_models import (
     SessionExtraTaskIndex,
     SessionRow,
-    SessionRuntimeRow,
     SessionShare,
 )
 from ..solutions.constants import BUILTIN_SOLUTION_IDS, GENERAL_CHAT_SOLUTION_ID
@@ -1267,7 +1266,7 @@ class SessionIndex:
                 raise
         return feedback
 
-    def delete(self, session_id: str, *, runtime_generation: int | None = None, expected_chat_group_id: str | None = None) -> bool:
+    def delete(self, session_id: str, *, expected_chat_group_id: str | None = None) -> bool:
         with self._plugin_mutations.lock(self._plugin_lock_root(session_id)), self._lock, self._sessionmaker() as s:
             self._sequence_blocks.pop(session_id, None)
             db.lock_session_transaction(s, session_id)
@@ -1279,28 +1278,6 @@ class SessionIndex:
                 ).values(chat_group_id=SessionRow.chat_group_id))
                 if db.rowcount(claimed) != 1:
                     raise ValueError("会话已移出分组、开始运行或已删除，请刷新后重试")
-            if runtime_generation is not None:
-                closed = s.execute(sa.update(SessionRuntimeRow).where(
-                    SessionRuntimeRow.session_id == session_id,
-                    SessionRuntimeRow.runtime_state == "closing",
-                    SessionRuntimeRow.runtime_generation == runtime_generation,
-                ).values(runtime_state="deleted"))
-                if db.rowcount(closed) != 1:
-                    terminal = s.execute(
-                        sa.select(
-                            SessionRuntimeRow.runtime_state,
-                            SessionRuntimeRow.runtime_generation,
-                        ).where(SessionRuntimeRow.session_id == session_id)
-                    ).first()
-                    if (
-                        terminal is not None
-                        and terminal[0] == "deleted"
-                        and int(terminal[1]) == runtime_generation
-                        and s.get(SessionRow, session_id) is None
-                    ):
-                        s.commit()
-                        return True
-                    raise ValueError("会话运行代次已变化，未执行删除")
             s.execute(sa.delete(LlmPayload).where(LlmPayload.session_id == session_id))
             s.execute(
                 sa.delete(LlmCallMetric).where(LlmCallMetric.session_id == session_id)

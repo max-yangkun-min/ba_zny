@@ -42,9 +42,7 @@ func writeBackgroundFile(root *os.Root, name string, content []byte, mode os.Fil
 }
 
 func (d *Dispatcher) bgBash(ctx context.Context, args map[string]any) loop.ToolResult {
-	if d.spec.RuntimeType != "sandbox" {
-		return toolError("后台命令仅支持沙盒会话")
-	}
+
 	command, cwd, env, err := d.bashInput(ctx, args)
 	if err != nil {
 		return environmentError(err)

@@ -9,13 +9,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net/http"
-	"net/http/httptest"
+
 	"strings"
 	"sync/atomic"
 	"testing"
-
-	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 
 	"github.com/blade-hq/blade-agent/daemonrpc"
 )
@@ -148,73 +145,6 @@ func TestFileStreamCancellationStopsPendingRead(t *testing.T) {
 			}
 			if _, err := stream.Read(make([]byte, 1)); !errors.Is(err, context.Canceled) || calls.Load() != 2 {
 				t.Fatalf("read after cancellation: %v calls=%d", err, calls.Load())
-			}
-		})
-	}
-}
-func TestFileStreamAdaptersUseExistingBoundedRPC(t *testing.T) {
-	data := bytes.Repeat([]byte("pdf"), 100000)
-	for _, adapter := range []string{"sandbox", "desktop", "old desktop"} {
-		t.Run(adapter, func(t *testing.T) {
-			var calls atomic.Int32
-			check := func(method any, p map[string]any) json.RawMessage {
-				calls.Add(1)
-				if method != "read_file_chunk" || p["path"] != `C:\Users\alice\file.pdf` || p["agent_access"] != true || p["length"] != float64(fileChunkBytes) {
-					t.Errorf("wrong call: %v %+v", method, p)
-				}
-				raw, _ := json.Marshal(chunkResponse(data, int64(p["offset"].(float64))))
-				return raw
-			}
-			var stream *FileStream
-			var err error
-			if adapter == "sandbox" {
-				ok := true
-				address := fakeDaemon(t, func(req map[string]any) []Frame {
-					return []Frame{{ID: req["id"].(string), Type: "result", OK: &ok, Result: check(req["method"], req["params"].(map[string]any))}}
-				})
-				client, e := Dial(context.Background(), address, "sandbox-secret")
-				if e != nil {
-					t.Fatal(e)
-				}
-				defer client.Close()
-				stream, err = (&sandbox{client: client}).ReadFileStream(context.Background(), `C:\Users\alice\file.pdf`)
-			} else {
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					var req map[string]any
-					if json.NewDecoder(r.Body).Decode(&req) != nil {
-						t.Error("bad request")
-						return
-					}
-					if req["session_id"] != "s1" || req["user_id"] != "alice" {
-						t.Error("missing ownership")
-					}
-					raw := check(req["method"], req["params"].(map[string]any))
-					if adapter == "old desktop" {
-						io.WriteString(w, `{"result":{"ok":false,"error":"unknown method: read_file_chunk","code":"unknown_method"}}`)
-					} else {
-						io.WriteString(w, `{"result":{"ok":true,"result":`+string(raw)+`}}`)
-					}
-				}))
-				defer server.Close()
-				api, e := serverapi.New(server.URL, make([]byte, 32))
-				if e != nil {
-					t.Fatal(e)
-				}
-				stream, err = (&desktop{api: api, lookup: serverapi.Lookup{SessionID: "s1", UserID: "alice"}}).ReadFileStream(context.Background(), `C:\Users\alice\file.pdf`)
-			}
-			if adapter == "old desktop" {
-				if err == nil || calls.Load() != 1 || !strings.Contains(err.Error(), "unknown method") {
-					t.Fatalf("unexpected fallback: %v calls=%d", err, calls.Load())
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer stream.Close()
-			got, err := io.ReadAll(stream)
-			if err != nil || !bytes.Equal(got, data) || calls.Load() != 2 {
-				t.Fatalf("copy err=%v calls=%d", err, calls.Load())
 			}
 		})
 	}

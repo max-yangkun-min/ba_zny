@@ -135,10 +135,9 @@ export class HeadlessResource {
           })
           if (stopped.status !== "received") return { ...stopped, phase: "stop_ack", chat_run_id: runId }
           const ack = stopped.ack
-          // Native ACKs omit the run ID. An explicit different ID is not ours.
           const confirmed = isRecord(ack)
             && ack.ok !== false
-            && (!Object.hasOwn(ack, "chat_run_id") || ack.chat_run_id === runId)
+            && ack.chat_run_id === runId
             && typeof ack.status === "string"
             && ["stopping", "stopped", "idle", "done", "interrupted"].includes(ack.status)
           return {

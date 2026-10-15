@@ -1116,7 +1116,7 @@ describe("AgentSession + SessionHub", () => {
   })
 
   it.each(["followup-before-repair", "repair-before-followup"] as const)(
-    "native 终态身份在 %s 顺序下都保留会话小结",
+    "终态身份在 %s 顺序下都保留会话小结",
     async (order) => {
       const socket = new FakeSocket()
       const repairResolvers: Array<
@@ -1138,13 +1138,13 @@ describe("AgentSession + SessionHub", () => {
       } as unknown as BladeClient
       const session = await new SessionHub(client).connect("s1")
       const terminalTurn = makeTurn({
-        turn_id: "native:123",
+        turn_id: "answer-123",
         sequence: 1,
         status: "completed",
         blocks: [textBlock("已完成")],
       })
       const followup = {
-        assistant_entry_id: "native:123",
+        assistant_entry_id: "answer-123",
         recaption: "工作已经完成并验证",
         suggestions: ["继续"],
       }
@@ -1152,7 +1152,7 @@ describe("AgentSession + SessionHub", () => {
       socket.fire("turn:events", {
         session_id: "s1",
         events: [
-          { type: "loop:turn", payload: { loop_name: "root", turn_id: "native:123" } },
+          { type: "loop:turn", payload: { loop_name: "root", turn_id: "answer-123" } },
           { type: "llm:content:delta", payload: { loop_name: "root", content: "已完成" } },
           { type: "chat:end", payload: { loop_name: "root", status: "completed" } },
         ],

@@ -289,11 +289,7 @@ func TestShareMutationsAllowMetadataOnlyDaemonSession(t *testing.T) {
 	if _, err := db.Exec(`
 		CREATE TABLE session_shares(token TEXT PRIMARY KEY,session_id TEXT,created_by TEXT,created_at TEXT,expires_at TEXT,revoked INTEGER);
 		INSERT INTO session_shares VALUES ('tok','owned','u1','2026-01-01T00:00:00Z',NULL,0);
-		CREATE TABLE session_runtime(session_id TEXT PRIMARY KEY,runtime_type TEXT NOT NULL,daemon_id TEXT,
-			agent_runtime_id TEXT,provider_thread_id TEXT,blade_home TEXT,bound_at TEXT NOT NULL);
-		INSERT INTO session_runtime(session_id,runtime_type,daemon_id,bound_at)
-		VALUES ('owned','daemon','desktop-1','2026-01-01T00:00:00Z');
-	`); err != nil {
+		`); err != nil {
 		t.Fatal(err)
 	}
 	h := NewExportShareHandler(ExportShareOptions{
@@ -339,11 +335,7 @@ func TestPublicShareAllowsMetadataOnlyDaemonSession(t *testing.T) {
 	if _, err := db.Exec(`
 		CREATE TABLE session_shares(token TEXT PRIMARY KEY,session_id TEXT,created_by TEXT,created_at TEXT,expires_at TEXT,revoked INTEGER);
 		INSERT INTO session_shares VALUES ('tok','owned','u1','2026-01-01T00:00:00Z',NULL,0);
-		CREATE TABLE session_runtime(session_id TEXT PRIMARY KEY,runtime_type TEXT NOT NULL,daemon_id TEXT,
-			agent_runtime_id TEXT,provider_thread_id TEXT,blade_home TEXT,bound_at TEXT NOT NULL);
-		INSERT INTO session_runtime(session_id,runtime_type,daemon_id,bound_at)
-		VALUES ('owned','native','desktop-1','2026-01-01T00:00:00Z');
-	`); err != nil {
+		`); err != nil {
 		t.Fatal(err)
 	}
 	called := false

@@ -86,18 +86,12 @@ describe("headless stop ACK cleanup", () => {
     expect(h.calls("session:unsubscribe")).toHaveLength(1)
   })
 
-  it("accepts a native ACK with no run ID", async () => {
-    const h = await timingOut()
-    h.ackStop({ status: "stopping" })
-    expect(await h.result).toMatchObject({ detail: { stop_delivery: { status: "confirmed" } } })
-    expectReleased(h)
-  })
-
   it.each([
     { status: "error", message: "runner unavailable" },
     { status: "rejected" },
     { status: "accepted" },
     { status: "stopping", ok: false },
+    { status: "stopping" },
     { status: "stopping", chat_run_id: "other" },
     { status: "stopping", chat_run_id: null },
     { status: "stopping", chat_run_id: "" },

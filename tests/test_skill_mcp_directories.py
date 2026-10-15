@@ -21,7 +21,7 @@ from blade_agent.host.skills.installer import (
 )
 from blade_agent.host.skills.mcp_runtime import (
     build_mcp_runtime,
-    native_mcp2cli_command,
+    mcp2cli_command,
 )
 from blade_agent.host.skills.registry_files import extract_skill_zip
 from blade_agent.host.skills.prompt_contribution import build_skills_prompt
@@ -165,7 +165,7 @@ def test_hub_mcp_entry_missing_zip_execute_bit_is_repaired(tmp_path):
 def test_authoring_local_and_hub_reject_same_invalid_manifest(tmp_path, payload):
     path = manifest(tmp_path / "skill", payload)
     with pytest.raises(ValueError) as direct:
-        native_mcp2cli_command(
+        mcp2cli_command(
             path, skill_dir="/runtime/skill"
         )
     with pytest.raises(ValueError) as hub:
@@ -192,9 +192,6 @@ def test_global_skill_reads_host_manifest_but_launches_container_package(tmp_pat
     assert 'tool_command="' in prompt
     assert "/root/.agents/skills/demo" in prompt
     assert str(source) not in prompt
-    assert "tool_command=" not in build_skills_prompt(
-        [meta], user_workspace=tmp_path, path_namespace="native"
-    )
 
 
 @pytest.mark.asyncio

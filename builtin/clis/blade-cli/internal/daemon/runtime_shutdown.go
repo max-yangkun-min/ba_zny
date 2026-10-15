@@ -36,7 +36,6 @@ func (s *Server) shutdownRuntimeProcesses(ctx context.Context) error {
 	s.stopPendingFileWrites()
 	s.runningMu.Lock()
 	s.prepared = nil
-	s.preparedScopes = nil
 	var executions []*runningExecution
 	for _, execution := range s.running {
 		executions = append(executions, execution)
@@ -44,9 +43,6 @@ func (s *Server) shutdownRuntimeProcesses(ctx context.Context) error {
 	s.runningMu.Unlock()
 	for _, execution := range executions {
 		go execution.terminate()
-	}
-	if err := s.stopAllNativeRuntimes(ctx); err != nil {
-		return err
 	}
 	// Request process cancellation before waiting on a taken local file commit;
 	// blocked filesystem IO must not consume the deadline before those signals.
@@ -65,92 +61,15 @@ func (s *Server) shutdownRuntimeProcesses(ctx context.Context) error {
 			return ctx.Err()
 		}
 	}
-	s.runtimeMu.Lock()
-	gates := make(map[string]*runtimeGate, len(s.runtimeGates))
-	for id, gate := range s.runtimeGates {
-		gates[id] = gate
-	}
-	s.runtimeMu.Unlock()
-	for _, gate := range gates {
-		gate.mu.Lock()
-		idle := gate.idle
-		gate.mu.Unlock()
-		select {
-		case <-idle:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-	// A provider initialization admitted before stopping may publish after sweep one.
-	if err := s.stopAllNativeRuntimes(ctx); err != nil {
-		return err
-	}
-	for id, gate := range gates {
-		gate.mu.Lock()
-		if gate.loadErr != nil || gate.recoveryRequired {
-			gate.mu.Unlock()
-			continue
-		}
-		if gate.processes != 0 || gate.active != 0 {
-			gate.mu.Unlock()
-			return runtimeFailure("runtime_busy", "runtime ownership did not drain at shutdown")
-		}
-		next := gate.record
-		if next.State == "opening" {
-			next.State = "open"
-		}
-		if next.State == "closing" {
-			next.State = "closed"
-		}
-		next.ProcessesMayBeRunning = false
-		if next.Generation > 0 {
-			if err := s.persistRuntimeRecord(id, next); err != nil {
-				gate.mu.Unlock()
-				return err
-			}
-			gate.record = next
-		}
-		gate.mu.Unlock()
-	}
 	s.stopMu.Lock()
 	s.quiesced = true
 	s.stopMu.Unlock()
 	return nil
 }
 
-func (s *Server) stopAllNativeRuntimes(ctx context.Context) error {
-	s.nativeMu.Lock()
-	sessions := make(map[string]nativeSession, len(s.nativeSessions))
-	for id, session := range s.nativeSessions {
-		sessions[id] = session
-	}
-	s.nativeMu.Unlock()
-	for id, session := range sessions {
-		if err := session.CancelAndWait(ctx); err != nil {
-			return err
-		}
-		s.nativeMu.Lock()
-		if s.nativeSessions[id] == session {
-			delete(s.nativeSessions, id)
-			delete(s.nativeScopes, id)
-		}
-		s.nativeMu.Unlock()
-	}
-	return nil
-}
-
-// Only a handover that has confirmed the successor is gone may resume. Reload
-// durable generations because that successor may have handled work before exit.
+// Only a handover that confirmed the successor is gone may resume.
 func (s *Server) resumeAfterConfirmedRollback() {
 	s.shutdownMu.Lock()
-	s.stopMu.RLock()
-	reload := s.quiesced
-	s.stopMu.RUnlock()
-	if reload {
-		s.runtimeMu.Lock()
-		s.runtimeGates = nil
-		s.runtimeMu.Unlock()
-	}
 	s.stopMu.Lock()
 	s.quiesced = false
 	s.stopping = false
@@ -163,3 +82,15 @@ func (s *Server) resumeAfterConfirmedRollback() {
 		s.reconnectAfterRollback()
 	}
 }
+
+func (s *Server) checkAccepting() error {
+	if s.runtimeIsStopping() {
+		return rpcFailure("daemon_stopping", "daemon is stopping")
+	}
+	return nil
+}
+
+type rpcError struct{ code, message string }
+
+func (e *rpcError) Error() string           { return e.message }
+func rpcFailure(code, message string) error { return &rpcError{code, message} }

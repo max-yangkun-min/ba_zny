@@ -256,13 +256,6 @@ func oldAppAlias(session, plugin, server string) string {
 }
 
 func (s *Store) pluginSources(ctx context.Context, id Identity, plugin, org string, purpose Purpose) ([]Admission, error) {
-	if id.SessionID != "user:"+id.UserID {
-		var runtime string
-		err := s.DB.QueryRowContext(ctx, `SELECT runtime_type FROM session_runtime WHERE session_id=`+s.bind(1), id.SessionID).Scan(&runtime)
-		if err != nil || runtime != "sandbox" {
-			return nil, domainError("此会话运行环境暂时不可用")
-		}
-	}
 	var digest string
 	var root sql.NullString
 	err := s.DB.QueryRowContext(ctx, `SELECT digest,package_root FROM plugin_installation WHERE org_id=`+s.bind(1)+` AND owner_id=`+s.bind(2)+` AND plugin_id=`+s.bind(3), org, id.UserID, plugin).Scan(&digest, &root)

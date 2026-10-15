@@ -27,7 +27,7 @@ func TestGrepPOSIXColonPaths(t *testing.T) {
 	for _, namespace := range []string{"sandbox", "native"} {
 		t.Run(namespace, func(t *testing.T) {
 			env := &fakeEnvironment{finalOutput: "/work/data:2026/report:final.txt\x002:needle: detail:more\n/work/other.txt\x001:needle\n\n（输出已截断）"}
-			d := &Dispatcher{execution: env, spec: serverapi.RunSpec{PathNamespace: namespace, CWD: "/work"}}
+			d := &Dispatcher{execution: env, spec: serverapi.RunSpec{CWD: "/work"}}
 			result := d.grep(context.Background(), "call", map[string]any{"pattern": "needle", "include": "2026/report:final.txt"})
 			if result.IsError {
 				t.Fatal(result.Output)
@@ -112,7 +112,7 @@ func TestGrepPOSIXColonPathsWithRealProducers(t *testing.T) {
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					env := &grepColonCommandEnvironment{searchPath: binDir, truncated: tc.truncated}
-					d := &Dispatcher{execution: env, spec: serverapi.RunSpec{PathNamespace: "sandbox", CWD: root}}
+					d := &Dispatcher{execution: env, spec: serverapi.RunSpec{CWD: root}}
 					result := d.grep(context.Background(), "call", map[string]any{"pattern": tc.pattern, "path": tc.path, "include": tc.include})
 					if result.IsError != tc.wantError {
 						t.Fatalf("error=%v want=%v output=%q", result.IsError, tc.wantError, result.Output)

@@ -184,7 +184,7 @@ func TestHandoffRestoresSameRunAndFrozenConfig(t *testing.T) {
 			server.spec.TopicAssetRefs = json.RawMessage(`[]`)
 			server.spec.TopicAssetNote = json.RawMessage(`{"refs":[],"content":"changed asset metadata"}`)
 			server.spec.MaxTurns = 100
-			server.spec.SandboxAddress, server.spec.ContainerID, server.spec.DaemonID = "new-address", "new-container", "new-daemon"
+			server.spec.SandboxAddress, server.spec.ContainerID = "new-address", "new-container"
 			// Each preparation failure leaves the delivery, lock and lease untouched.
 			for _, path := range []string{"run-spec", "credential", "tool-env"} {
 				server.failPath = path
@@ -240,7 +240,7 @@ func TestHandoffRestoresSameRunAndFrozenConfig(t *testing.T) {
 				}
 			}
 			resumed := &Engine{Redis: queue, Server: server, Model: model, NewTools: func(_ context.Context, spec serverapi.RunSpec, credential serverapi.Credential, received map[string]string) (Tool, error) {
-				if spec.SandboxAddress != "new-address" || spec.ContainerID != "new-container" || spec.DaemonID != "new-daemon" || spec.Model != "frozen-model" || spec.MaxTurns != 5 || credential.LLMAPIKey != "fresh" || !reflect.DeepEqual(received, expectedToolEnv) {
+				if spec.SandboxAddress != "new-address" || spec.ContainerID != "new-container" || spec.Model != "frozen-model" || spec.MaxTurns != 5 || credential.LLMAPIKey != "fresh" || !reflect.DeepEqual(received, expectedToolEnv) {
 					t.Errorf("restore: model=%s turns=%d env=%v", spec.Model, spec.MaxTurns, received)
 				}
 				if !bytes.Equal(spec.TopicAssetRefs, frozenRefs) || !bytes.Equal(spec.TopicAssetNote, frozenNote) {

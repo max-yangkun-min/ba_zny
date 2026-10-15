@@ -67,7 +67,6 @@ def _resolve_cwd(
         raw,
         user_workspace=context.workspace_root or context.cwd,
         runtime_home=context.runtime_home,
-        path_namespace=context.path_namespace,
         path_env=path_env,
     )
 
@@ -399,7 +398,6 @@ class BashToolProvider:
                 context.cwd,
                 user_workspace=context.workspace_root or context.cwd,
                 runtime_home=context.runtime_home,
-                path_namespace=context.path_namespace,
                 path_env=merged_env,
             )
         except (TypeError, ValueError) as exc:

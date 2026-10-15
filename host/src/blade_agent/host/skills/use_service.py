@@ -20,7 +20,6 @@ from blade_agent.core.protocols.execution import EnvResolver, SkillRunner
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult
 
 from ..memory import MemoryStore
-from ..sandbox.daemon_provider import DaemonSandboxProvider
 from ..sandbox.sandbox_service_provider import SandboxServiceProvider
 from ..tool_host.langchain import LangChainToolAdapter
 from ..tool_host._skill_sandbox_tools import install_skill_deps, scrub_sandbox_error
@@ -233,8 +232,6 @@ class SkillUseService:
         env_resolver: EnvResolver | None = None,
         event_handler_resolver: Callable[[str], EventHandler | None] | None = None,
         builtin_skills: list[SkillMeta] | None = None,
-        builtin_skills_resolver: Callable[[str], list[SkillMeta]] | None = None,
-        session_skill_sync: Callable[[str], Awaitable[None]] | None = None,
         session_skill_mutation: (
             Callable[[str, Callable[[], Any]], Awaitable[Any]] | None
         ) = None,
@@ -257,29 +254,13 @@ class SkillUseService:
         )
         self._skill_registry = skill_registry
         self._builtin_skills = list(builtin_skills or [])
-        self._builtin_skills_resolver = builtin_skills_resolver
+
         self._registry_allowed_resolver = registry_allowed_resolver
         self._event_handler_resolver = event_handler_resolver
-        self._session_skill_sync = session_skill_sync
         self._session_skill_mutation = session_skill_mutation
         self._session_skill_display_root_resolver = session_skill_display_root_resolver
 
-    def _builtin_skills_for(self, session_id: str) -> list[SkillMeta]:
-        """该会话实际可用的 builtin skill 集合。
 
-        有 resolver（Engine 按 daemon/sandbox 运行时过滤）就用它，没有（比如
-        测试直接构造 SkillUseService 不传）就退回构造时的静态列表——保持向后
-        兼容，不强制所有调用方都得传 resolver。
-        """
-        if self._builtin_skills_resolver is not None:
-            return self._builtin_skills_resolver(session_id)
-        return self._builtin_skills
-
-    def set_session_skill_sync(
-        self,
-        sync: Callable[[str], Awaitable[None]] | None,
-    ) -> None:
-        self._session_skill_sync = sync
 
     @staticmethod
     def _has_mcp_runtime(meta: SkillMeta) -> bool:
@@ -311,10 +292,6 @@ class SkillUseService:
 
     async def sync_session_skills(self, session_id: str) -> None:
         """Publish a materialized tree for Hub, uploads and resource changes."""
-        # Document-only Skills remain readable on daemon sessions, so their
-        # existing mirror sync stays intact. Plugin MCP is sandbox-only: do not
-        # send even its files through the daemon callback before reporting the
-        # unsupported runtime.
         try:
             runtime = self._kernel._resolve_runtime(session_id)
             provider = getattr(getattr(runtime, "sandbox", None), "provider", None)
@@ -322,19 +299,11 @@ class SkillUseService:
                 # Go tools call BSS directly, so no Python execution follows
                 # use/update to publish the newly materialized files for us.
                 await provider.sync_session_skills()
-            if self._session_skill_sync is not None:
-                await self._session_skill_sync(session_id)
         except Exception as exc:
             raise SkillExecutionError(f"同步 Skill 到运行环境失败：{exc}") from exc
 
     def _plugin_mcp_supported(self, session_id: str) -> bool:
-        """Whether plugin MCP may execute through this session's runtime.
-
-        A daemon-backed runtime still implements the generic execution protocol,
-        but 2270 deliberately does not make it a plugin execution backend. Keep
-        this guard beside the MCP service so legacy REST/stdio adapters cannot
-        accidentally bypass the sandbox-only prompt projection.
-        """
+        """Whether the sandbox runtime is available for MCP."""
         if self._kernel._runtime_resolver is None:
             # Lightweight callers/tests without a runtime resolver retain the
             # historical descriptor-only behavior; no command is executed here.
@@ -347,8 +316,7 @@ class SkillUseService:
             return False
         if runtime is None:
             return False
-        provider = getattr(getattr(runtime, "sandbox", None), "provider", None)
-        return not isinstance(provider, DaemonSandboxProvider)
+        return True
 
     async def _mutate_session_skills(
         self,
@@ -369,7 +337,7 @@ class SkillUseService:
     ) -> tuple[SkillMeta | None, bool]:
         def resolve() -> tuple[SkillMeta | None, bool]:
             registry_allowed = self._is_registry_allowed(session_id)
-            builtin_skills = self._builtin_skills_for(session_id)
+            builtin_skills = self._builtin_skills
             if builtin_skills:
                 builtin = self._kernel._match_in(requested, builtin_skills)
                 if builtin is not None:
@@ -422,7 +390,7 @@ class SkillUseService:
             raise TypeError("_registry_token must be a string or None")
         results = [
             meta
-            for meta in self._builtin_skills_for(session_id)
+            for meta in self._builtin_skills
             if _matches_query(
                 q,
                 meta.skill_id,
@@ -607,7 +575,7 @@ class SkillUseService:
                 raise SkillArgumentError("当前 Solution 不允许更新 Blade Hub Skill")
             try:
                 if (
-                    self._kernel._match_in(requested, self._builtin_skills_for(session_id))
+                    self._kernel._match_in(requested, self._builtin_skills)
                     is not None
                 ):
                     raise SkillArgumentError(
@@ -848,11 +816,7 @@ class SkillUseService:
         payload["tools"] = await self._tool_summaries(session_id, meta, skill_dir)
         display_dir = str(Path(display_path or meta.md_path).parent)
         try:
-            is_daemon = isinstance(
-                getattr(getattr(runtime, "sandbox", None), "provider", None),
-                DaemonSandboxProvider,
-            )
-            if not is_daemon and source_kind == "container":
+            if source_kind == "container":
                 exec_fn = self._kernel._container_exec_fn(session_id)
                 if exec_fn is not None:
                     _, tree_output = await exec_fn(
@@ -868,7 +832,7 @@ class SkillUseService:
                         payload["directory_tree"] = _skill_tree_xml(
                             display_dir, tree_output.rstrip()
                         )
-            elif not is_daemon:
+            else:
                 tree_output = await asyncio.to_thread(
                     _host_skill_directory_tree, skill_dir, display_dir
                 )
@@ -897,7 +861,7 @@ class SkillUseService:
             meta = self._kernel._match_in(
                 requested,
                 [
-                    *self._builtin_skills_for(session_id),
+                    *self._builtin_skills,
                     *self._skill_registry.get_session_skills(session_root),
                 ],
             )

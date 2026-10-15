@@ -27,7 +27,6 @@ const (
 type fileWriteOwner struct{ closed bool }
 
 type beginFileWriteParams struct {
-	runtimeScope
 	daemonrpc.BeginFileWriteParams
 	Exclusive     bool    `json:"exclusive,omitempty"`
 	Mode          *uint32 `json:"mode,omitempty"`
@@ -35,7 +34,6 @@ type beginFileWriteParams struct {
 }
 
 type fileWriteChunkParams struct {
-	runtimeScope
 	daemonrpc.FileWriteChunkParams
 }
 
@@ -58,25 +56,22 @@ func (s *Server) fileWriteTime() time.Time {
 
 func (s *Server) fileWriteRequest(req request) response {
 	if req.writeOwner == nil {
-		return errorResponse(runtimeFailure("bad_params", "file writes require a transport owner"))
+		return errorResponse(rpcFailure("bad_params", "file writes require a transport owner"))
 	}
 	if req.Method == daemonrpc.MethodBeginFileWrite {
 		return s.beginFileWrite(req)
 	}
 	var p fileWriteChunkParams
 	if json.Unmarshal(req.Params, &p) != nil || p.WriteID == "" {
-		return errorResponse(runtimeFailure("bad_params", "write_id is required"))
+		return errorResponse(rpcFailure("bad_params", "write_id is required"))
 	}
 	s.fileWriteMu.Lock()
 	w := s.fileWrites[p.WriteID]
 	if w != nil && w.owner != req.writeOwner {
 		s.fileWriteMu.Unlock()
-		return errorResponse(runtimeFailure("file_write_owner", "write belongs to another connection"))
+		return errorResponse(rpcFailure("file_write_owner", "write belongs to another connection"))
 	}
-	if w != nil && w.params.runtimeScope != p.runtimeScope {
-		s.fileWriteMu.Unlock()
-		return errorResponse(runtimeFailure("runtime_scope_mismatch", "write belongs to another runtime scope"))
-	}
+
 	if w != nil && !s.fileWriteTime().Before(w.expires) {
 		s.discardFileWriteLocked(p.WriteID, w)
 		w = nil
@@ -90,16 +85,16 @@ func (s *Server) fileWriteRequest(req request) response {
 	}
 	if w == nil {
 		s.fileWriteMu.Unlock()
-		return errorResponse(runtimeFailure("file_write_missing", "write is absent or expired"))
+		return errorResponse(rpcFailure("file_write_missing", "write is absent or expired"))
 	}
 	if req.Method == daemonrpc.MethodWriteFileChunk {
 		defer s.fileWriteMu.Unlock()
 		if p.Offset == nil || *p.Offset != w.offset || len(p.ContentBase64) > base64.StdEncoding.EncodedLen(maxFileChunkBytes) {
-			return errorResponse(runtimeFailure("bad_params", "chunk requires the exact next offset and at most 262144 bytes"))
+			return errorResponse(rpcFailure("bad_params", "chunk requires the exact next offset and at most 262144 bytes"))
 		}
 		data, err := base64.StdEncoding.DecodeString(p.ContentBase64)
 		if err != nil || len(data) == 0 || len(data) > maxFileChunkBytes || int64(len(data)) > *w.params.Size-w.offset {
-			return errorResponse(runtimeFailure("bad_params", "invalid chunk content or size"))
+			return errorResponse(rpcFailure("bad_params", "invalid chunk content or size"))
 		}
 		n, err := w.file.Write(data)
 		if err == nil && n != len(data) {
@@ -136,16 +131,12 @@ func (s *Server) fileWriteRequest(req request) response {
 		s.fileWriteMu.Unlock()
 	}()
 	if w.offset != *w.params.Size || hex.EncodeToString(w.digest.Sum(nil)) != w.params.SHA256 {
-		return errorResponse(runtimeFailure("bad_params", "write size or checksum does not match"))
+		return errorResponse(rpcFailure("bad_params", "write size or checksum does not match"))
 	}
-	// Re-admit the frozen destination and runtime generation, never the later
-	// caller's params. Re-resolve confinement and symlinks immediately before IO.
-	raw, _ := json.Marshal(w.params)
-	release, err := s.admitRuntimeRequest(request{Method: daemonrpc.MethodBeginFileWrite, Params: raw})
-	if err != nil {
+	// Re-resolve the frozen destination and confinement immediately before IO.
+	if err := s.checkAccepting(); err != nil {
 		return errorResponse(err)
 	}
-	defer release()
 	written, err := s.writeFileFromReader(writeFileParams{Path: w.params.Path, Root: w.params.Root, AgentAccess: w.params.AgentAccess, Tags: w.params.Tags, Exclusive: w.params.Exclusive, Mode: w.params.Mode}, io.NewSectionReader(w.file, 0, *w.params.Size), *w.params.Size)
 	if err != nil {
 		return errorResponse(err)
@@ -156,23 +147,21 @@ func (s *Server) fileWriteRequest(req request) response {
 func (s *Server) beginFileWrite(req request) response {
 	var p beginFileWriteParams
 	if json.Unmarshal(req.Params, &p) != nil || p.Size == nil || *p.Size < 0 {
-		return errorResponse(runtimeFailure("bad_params", "nonnegative size is required"))
+		return errorResponse(rpcFailure("bad_params", "nonnegative size is required"))
 	}
 	digest, err := hex.DecodeString(p.SHA256)
 	if err != nil || len(digest) != sha256.Size || hex.EncodeToString(digest) != p.SHA256 {
-		return errorResponse(runtimeFailure("bad_params", "sha256 must be 64 lowercase hexadecimal characters"))
+		return errorResponse(rpcFailure("bad_params", "sha256 must be 64 lowercase hexadecimal characters"))
 	}
 	// Content is sent only in bounded chunks; do not retain unrelated wire data.
 	p.ContentBase64 = ""
-	release, err := s.admitRuntimeRequest(req)
-	if err != nil {
+	if err := s.checkAccepting(); err != nil {
 		return errorResponse(err)
 	}
-	defer release()
 	s.fileWriteMu.Lock()
 	defer s.fileWriteMu.Unlock()
 	if s.fileWriteStopped || req.writeOwner.closed {
-		return errorResponse(runtimeFailure("file_write_closed", "file write owner is closed"))
+		return errorResponse(rpcFailure("file_write_closed", "file write owner is closed"))
 	}
 	owned := 0
 	for _, w := range s.fileWrites {
@@ -181,7 +170,7 @@ func (s *Server) beginFileWrite(req request) response {
 		}
 	}
 	if owned >= maxOwnerFileWrites || len(s.fileWrites) >= maxPendingFileWrites {
-		return errorResponse(runtimeFailure("file_write_limit", "too many active file writes"))
+		return errorResponse(rpcFailure("file_write_limit", "too many active file writes"))
 	}
 	var nonce [16]byte
 	if _, err = rand.Read(nonce[:]); err != nil {
@@ -232,16 +221,6 @@ func (s *Server) closeFileWriteOwner(owner *fileWriteOwner) {
 	owner.closed = true
 	for id, w := range s.fileWrites {
 		if w.owner == owner {
-			s.discardFileWriteLocked(id, w)
-		}
-	}
-}
-
-func (s *Server) abortRuntimeFileWrites(sessionID string) {
-	s.fileWriteMu.Lock()
-	defer s.fileWriteMu.Unlock()
-	for id, w := range s.fileWrites {
-		if w.params.RuntimeSessionID == sessionID {
 			s.discardFileWriteLocked(id, w)
 		}
 	}

@@ -79,18 +79,13 @@ class LocalExecutionRuntime(ExecutionRuntime):
         self._runtime_state_root.mkdir(parents=True, exist_ok=True)
         self._provider = provider
         self._sandbox = Sandbox(provider)
-        from blade_agent.host.sandbox.daemon_provider import DaemonSandboxProvider
         from blade_agent.host.sandbox.sandbox_service_provider import (
             SandboxServiceProvider,
         )
 
-        # supports_deps_install() 是 DockerSandboxProvider 特有能力，这里拿它当
-        # "不是被删掉的本地非沙盒回退" 的代理判断——DaemonSandboxProvider 和
-        # SandboxServiceProvider 都是真实的远程/容器化 provider，只是没实现
-        # DepsInstallProvider（后者是有意延后的功能缺口，见 sandbox_service_provider.py
-        # 顶部说明），不属于这里要拦的"本地回退"风险，所以单独放行。
+        # BSS and Docker providers own sandbox execution.
         if (
-            not isinstance(provider, (DaemonSandboxProvider, SandboxServiceProvider))
+            not isinstance(provider, SandboxServiceProvider)
             and not self._sandbox.supports_deps_install()
         ):
             raise RuntimeError(
@@ -176,13 +171,8 @@ class LocalExecutionRuntime(ExecutionRuntime):
             )
 
     def _command_env(self, env: Mapping[str, str] | None) -> dict[str, str]:
-        from ..sandbox.daemon_provider import DaemonSandboxProvider
-
         values = dict(env or {})
-        if not isinstance(self._provider, DaemonSandboxProvider):
-            # The logical Workspace, not the command's possibly nested cwd.
-            # Re-evaluated after Folder moves; background jobs keep their snapshot.
-            values["SESSION_DIR"] = self._sandbox.container_session_dir
+        values["SESSION_DIR"] = self._sandbox.container_session_dir
         return values
 
     async def run_command(
@@ -666,4 +656,3 @@ class _RuntimeBackgroundManager:
 
     async def stop_owned_by(self, owner: str) -> None:
         await self._registry.stop_owned_by(owner)
-

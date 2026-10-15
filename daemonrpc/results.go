@@ -59,9 +59,3 @@ type CancelStopResult struct {
 type CancelResult struct {
 	Cancelled bool `json:"cancelled"`
 }
-type RuntimeFenceResult struct {
-	Cleaned           bool   `json:"cleaned,omitempty"`
-	RuntimeGeneration int64  `json:"runtime_generation"`
-	RuntimeSessionID  string `json:"runtime_session_id"`
-	State             string `json:"state"`
-}

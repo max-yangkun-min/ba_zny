@@ -299,7 +299,7 @@ func TestServeMergedIncludesRunnerWithoutDuplicateProcessFamilies(t *testing.T) 
 	runner := httptest.NewServer(observability.Handler())
 	defer runner.Close()
 	python := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("# HELP blade_agent_native_chat_started_total chats\n# TYPE blade_agent_native_chat_started_total counter\nblade_agent_native_chat_started_total{source=\"ui\"} 2\n"))
+		_, _ = w.Write([]byte("# HELP blade_agent_replay_chat_started_total chats\n# TYPE blade_agent_replay_chat_started_total counter\nblade_agent_replay_chat_started_total{source=\"ui\"} 2\n"))
 	}))
 	defer python.Close()
 	var recorder = httptest.NewRecorder()
@@ -311,7 +311,7 @@ func TestServeMergedIncludesRunnerWithoutDuplicateProcessFamilies(t *testing.T) 
 	for _, sample := range []string{
 		`blade_agent_chat_started_total{source="ui"} 1`,
 		`blade_agent_chat_started_total{source="sdk"} 1`,
-		`blade_agent_native_chat_started_total{source="ui"} 2`,
+		`blade_agent_replay_chat_started_total{source="ui"} 2`,
 	} {
 		if !strings.Contains(body, sample) {
 			t.Fatalf("runner and native counters must retain their own sources, missing %s: %s", sample, body)

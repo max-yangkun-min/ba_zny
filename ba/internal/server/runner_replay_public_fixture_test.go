@@ -247,7 +247,7 @@ func TestReplayPublicFixtureServer(t *testing.T) {
 			http.Error(w, "missing", 404)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"session_id": row.ID, "status": row.Status, "replay_state": row.ReplayState, "viewer_role": "owner", "runtime_type": "daemon"})
+		_ = json.NewEncoder(w).Encode(map[string]any{"session_id": row.ID, "status": row.Status, "replay_state": row.ReplayState, "viewer_role": "owner"})
 	})
 	public.HandleFunc("GET /api/sessions/{session_id}/turns", func(w http.ResponseWriter, r *http.Request) {
 		history, err := sessions.ReadHistoryAt(workspace, r.PathValue("session_id"))

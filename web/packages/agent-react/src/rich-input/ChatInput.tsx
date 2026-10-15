@@ -1083,7 +1083,7 @@ export function ChatInput({
     if (!activeSessionId) return []
     try {
       const detail = await client.sessions.getSession(activeSessionId)
-      return detail.runtime_type === "sandbox" ? getTopicAssetSuggestionItems(client, detail.chat_group_id, query) : []
+      return getTopicAssetSuggestionItems(client, detail.chat_group_id, query)
     } catch {
       return [{ kind: "topicAssetError" as const, message: "主题资产暂时无法加载，请重新输入 @ 重试" }]
     }

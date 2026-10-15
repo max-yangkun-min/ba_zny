@@ -1,106 +1,25 @@
 import {
-  apiFetch,
   patchSessionCaches,
   sessionsApi,
   useSessionDetail,
   useSessionMode,
   useSessionStore,
 } from "@/agent"
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@blade-hq/ui/composites/tooltip"
-import { Bot, Lightbulb, Monitor, Pencil } from "lucide-react"
-import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { Lightbulb, Pencil } from "lucide-react"
+import { useQueryClient } from "@tanstack/react-query"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
-import { queryKeys } from "@/lib/query-keys"
 import { SessionGroupBreadcrumb } from "./SessionGroupBreadcrumb"
-
-type RuntimeInstance = {
-  id: string
-  label?: string | null
-  online?: boolean
-  agent_runtimes?: Array<{
-    id: string
-    display_name?: string | null
-    provider?: string | null
-  }>
-}
-
-type RuntimeListResponse = {
-  instances?: RuntimeInstance[]
-}
-
-type SessionRuntimeLabel = {
-  computerName: string
-  agentName: string
-  status?: string
-}
-
-function useSessionRuntimeLabel(
-  runtimeType?: string | null,
-  daemonId?: string | null,
-  agentRuntimeId?: string | null,
-) : SessionRuntimeLabel | null {
-  // 只为显示一个电脑名与在线状态，不轮询：与设置里「设备与连接」共用这份缓存（那边打开时
-  // 自己会刷新）；这里在过期（默认 30 秒）后重新挂载、或用户切回这个窗口时刷新。
-  const daemonListQuery = useQuery({
-    queryKey: queryKeys.daemons.list,
-    queryFn: () => apiFetch<RuntimeListResponse>("/api/daemon/instances"),
-    enabled: (runtimeType === "daemon" || runtimeType === "native") && Boolean(daemonId),
-    refetchOnWindowFocus: true,
-    retry: false,
-  })
-
-  return useMemo<SessionRuntimeLabel | null>(() => {
-    if (runtimeType === "sandbox") {
-      return { computerName: "云电脑沙盒", agentName: "BladeAgent" }
-    }
-    // Newly created sessions are registered optimistically before the server
-    // returns the runtime binding. Do not guess here: a missing runtime type
-    // must not briefly look like the cloud sandbox.
-    if ((runtimeType !== "daemon" && runtimeType !== "native") || !daemonId) return null
-
-    const daemon = daemonListQuery.data?.instances?.find((instance) => instance.id === daemonId)
-    if (daemon) {
-      const name = daemon.label?.trim() || daemon.id
-      const agent =
-        runtimeType === "native"
-          ? daemon.agent_runtimes?.find((runtime) => runtime.id === agentRuntimeId)
-          : null
-      if (runtimeType === "native" && !agent) return null
-      const agentName = agent?.display_name?.trim() || agent?.provider?.trim() || "BladeAgent"
-      return {
-        computerName: name,
-        agentName,
-        ...(daemon.online === false ? { status: "离线" } : {}),
-      }
-    }
-
-    return null
-  }, [agentRuntimeId, daemonId, daemonListQuery.data, runtimeType])
-}
 
 export function SessionTitleBar() {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
-  // 会话详情缓存里就是 GET /api/sessions/:id 的完整响应，运行时绑定字段（runtime_type / daemon_id /
-  // agent_runtime_id）直接在里面，不需要再为列表行单独补拉一次详情。
   const session = useSessionDetail(activeSessionId)
   const mode = useSessionMode(activeSessionId)
   const queryClient = useQueryClient()
-  const runtimeLabel = useSessionRuntimeLabel(
-    session?.runtime_type,
-    session?.daemon_id,
-    session?.agent_runtime_id,
-  )
-  const runtimeLabelText = runtimeLabel
-    ? `${runtimeLabel.computerName}.${runtimeLabel.agentName}${runtimeLabel.status ? `（${runtimeLabel.status}）` : ""}`
-    : ""
-
   const [editingTitle, setEditingTitle] = useState(false)
-  const [runtimeTooltipOpen, setRuntimeTooltipOpen] = useState(false)
   const [titleDraft, setTitleDraft] = useState("")
   const [titleSaving, setTitleSaving] = useState(false)
   const titleInputRef = useRef<HTMLInputElement | null>(null)
-  const runtimeTooltipWasOpenRef = useRef(false)
   const saveTitleGenRef = useRef(0)
   const titleSessionRef = useRef<string | null | undefined>(undefined)
 
@@ -119,7 +38,6 @@ export function SessionTitleBar() {
 
   const cancelEditTitle = useCallback(() => {
     setEditingTitle(false)
-    setRuntimeTooltipOpen(false)
     setTitleDraft("")
   }, [])
 
@@ -205,49 +123,7 @@ export function SessionTitleBar() {
         />
       ) : (
         <div className="group/title flex min-w-0 items-center gap-1.5">
-          {runtimeLabel ? (
-            <TooltipProvider>
-              <Tooltip open={runtimeTooltipOpen} onOpenChange={setRuntimeTooltipOpen}>
-                <TooltipTrigger asChild>
-                  <button
-                    type="button"
-                    className="min-w-0 truncate text-left text-[14px] font-medium text-foreground"
-                    aria-label={`${title}，当前运行环境：${runtimeLabelText}`}
-                    aria-expanded={runtimeTooltipOpen}
-                    onPointerDown={() => {
-                      runtimeTooltipWasOpenRef.current = runtimeTooltipOpen
-                    }}
-                    onClick={(event) => {
-                      // Radix closes tooltips on pointer clicks by default. Keep the
-                      // pre-pointer state so a second click can explicitly close it.
-                      event.preventDefault()
-                      setRuntimeTooltipOpen(
-                        event.detail === 0
-                          ? (open) => !open
-                          : !runtimeTooltipWasOpenRef.current,
-                      )
-                    }}
-                  >
-                    {title}
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent side="bottom" sideOffset={6}>
-                  <Monitor size={12} aria-hidden="true" />
-                  <span>{runtimeLabel.computerName}</span>
-                  <span className="opacity-60">·</span>
-                  <Bot size={12} aria-hidden="true" />
-                  <span>
-                    {runtimeLabel.agentName}
-                    {runtimeLabel.status ? `（${runtimeLabel.status}）` : ""}
-                  </span>
-                </TooltipContent>
-              </Tooltip>
-            </TooltipProvider>
-          ) : (
-            <div className="truncate text-[14px] font-medium text-foreground">
-              {title}
-            </div>
-          )}
+          <div className="truncate text-[14px] font-medium text-foreground">{title}</div>
           {activeSessionId && isOwner ? (
             <button
               type="button"

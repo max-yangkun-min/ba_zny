@@ -80,7 +80,7 @@ func TestSharedWorkspaceSessionsRunConcurrently(t *testing.T) {
 	second := concurrencyClaim(t, q, workspace, "second", "r2")
 	model := barrierRunModel{entered: make(chan struct{}, 2), release: make(chan struct{})}
 	shared := filepath.Join(workspace, "shared")
-	service := sharedWorkspaceServer{fakeServer: fakeServer{spec: serverapi.RunSpec{Mode: "executing", RuntimeType: "sandbox", MaxTurns: 1}}, cwd: shared}
+	service := sharedWorkspaceServer{fakeServer: fakeServer{spec: serverapi.RunSpec{Mode: "executing", MaxTurns: 1}}, cwd: shared}
 	var mu sync.Mutex
 	var cwd []string
 	engine := &Engine{Redis: q, Server: service, Model: model, Workspace: workspace, RunnerID: "runner", UserLimit: 2, NewTools: func(_ context.Context, s serverapi.RunSpec, _ serverapi.Credential, _ map[string]string) (Tool, error) {
@@ -115,7 +115,7 @@ func TestSameSessionCannotRunTwoClaimsAtOnce(t *testing.T) {
 	first := concurrencyClaim(t, q, workspace, "session", "r1")
 	second := concurrencyClaim(t, q, workspace, "session", "r2")
 	model := barrierRunModel{entered: make(chan struct{}, 2), release: make(chan struct{})}
-	service := sharedWorkspaceServer{fakeServer: fakeServer{spec: serverapi.RunSpec{Mode: "executing", RuntimeType: "sandbox", MaxTurns: 1}}, cwd: filepath.Join(workspace, "shared")}
+	service := sharedWorkspaceServer{fakeServer: fakeServer{spec: serverapi.RunSpec{Mode: "executing", MaxTurns: 1}}, cwd: filepath.Join(workspace, "shared")}
 	engine := &Engine{Redis: q, Server: service, Model: model, Workspace: workspace, RunnerID: "runner", UserLimit: 2, NewTools: func(context.Context, serverapi.RunSpec, serverapi.Credential, map[string]string) (Tool, error) {
 		return &fakeTool{}, nil
 	}}
@@ -145,7 +145,7 @@ func TestStopDuringPreparationKeepsOwnershipAndReleasesForNextRun(t *testing.T) 
 	q, workspace := newConcurrencyQueue(t)
 	first := concurrencyClaim(t, q, workspace, "session", "r1")
 	second := concurrencyClaim(t, q, workspace, "session", "r2")
-	service := sharedWorkspaceServer{fakeServer: fakeServer{spec: serverapi.RunSpec{Mode: "executing", RuntimeType: "sandbox", MaxTurns: 1}}, cwd: filepath.Join(workspace, "shared")}
+	service := sharedWorkspaceServer{fakeServer: fakeServer{spec: serverapi.RunSpec{Mode: "executing", MaxTurns: 1}}, cwd: filepath.Join(workspace, "shared")}
 	model := &transitionModel{}
 	preparing, release := make(chan struct{}), make(chan struct{})
 	calls := 0

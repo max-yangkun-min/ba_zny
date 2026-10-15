@@ -582,7 +582,6 @@ async def roam_uninstall(
     return {"uninstalled": True}
 
 
-
 @router.post("/instances/{instance_id}/cli-sessions")
 async def create_cli_session(
     instance_id: str,
@@ -818,8 +817,6 @@ def _busy_reason(probe: dict) -> str:
         parts.append(f"{probe['running_commands']} 条命令正在执行")
     if probe.get("terminal_sessions"):
         parts.append(f"{probe['terminal_sessions']} 个终端会话")
-    if probe.get("native_sessions"):
-        parts.append(f"{probe['native_sessions']} 个智能体会话")
     if not parts:
         return ""
     return "、".join(parts) + "；升级会重启连接程序，这些都会被中断"

@@ -254,7 +254,7 @@ class EngineSkillMixin:
         resolved_session_dir = session_dir.resolve()
         display_root = self._session_skill_display_root(session_id)
         session_skills = self._skill_registry.get_session_skills(session_dir)
-        builtin_skills = self._prompt_builtin_skills_for_session(session_id)
+        builtin_skills = list(self._builtin_skills)
         summaries = [self._container_skill_summary(meta) for meta in builtin_skills]
         seen = {meta.skill_id for meta in builtin_skills}
         summaries.extend(

@@ -8,13 +8,11 @@ import shutil
 import subprocess
 import threading
 import uuid
-from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
 import pytest
-from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from blade_agent.host.skills import (
@@ -156,7 +154,6 @@ def test_sandbox_skill_upload_publishes_before_success(
     from unittest.mock import AsyncMock
 
     from blade_agent.host.sandbox.sandbox_service_provider import SandboxServiceProvider
-    from blade_agent.server.routes import skills
 
     client = _make_client(tmp_path)
     engine = get_engine()
@@ -171,10 +168,6 @@ def test_sandbox_skill_upload_publishes_before_success(
     monkeypatch.setattr(
         engine.skill_use_service._kernel, "_runtime_resolver",
         lambda _: SimpleNamespace(sandbox=SimpleNamespace(provider=provider)),
-    )
-    monkeypatch.setattr(
-        skills, "get_session_runtime_index",
-        lambda: SimpleNamespace(get=lambda _: SimpleNamespace(runtime_type="sandbox")),
     )
     emitted = AsyncMock()
     monkeypatch.setattr(engine.chat, "emit_partner_skill_installed", emitted)
@@ -794,17 +787,6 @@ def test_upload_skill_serializes_with_builtin_solution_upgrade(
     assert (skill_root / "user" / "race" / "SKILL.md").is_file()
 
 
-@dataclass(frozen=True)
-class _DaemonBinding:
-    runtime_type: str = "daemon"
-    daemon_id: str = "dmi_test"
-
-
-class _DaemonRuntimeIndex:
-    def get(self, session_id: str) -> _DaemonBinding:
-        return _DaemonBinding()
-
-
 def _upload_ping_skill(
     client: TestClient,
     session_id: str,
@@ -826,128 +808,6 @@ def _upload_ping_skill(
             ],
         },
     )
-
-
-def test_upload_skill_syncs_to_daemon_session(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """「我的电脑」会话的技能副本在 daemon 上，上传必须一并送过去。"""
-    from blade_agent.server.routes import skills as skills_routes
-
-    client = _make_client(tmp_path)
-    engine = get_engine()
-    user_id, username = _create_user()
-    session_id = engine.create_session("daemon upload", user_id=user_id)
-    skill_root = engine.session_manager.sandbox_skill_root(session_id)
-    synced: list[tuple[str, Path, Path]] = []
-
-    async def _fake_sync(runtime, sid, root, skill_dir):
-        synced.append((sid, root, skill_dir))
-
-    monkeypatch.setattr(
-        skills_routes, "get_session_runtime_index", lambda: _DaemonRuntimeIndex()
-    )
-    monkeypatch.setattr(skills_routes, "session_runtime", _fake_session_runtime)
-    monkeypatch.setattr(skills_routes, "sync_daemon_session_skill", _fake_sync)
-
-    headers = _auth(user_id, username)
-    response = _upload_ping_skill(client, session_id, headers)
-
-    assert response.status_code == 200
-    assert synced == [
-        (session_id, skill_root, skill_root / make_skill_disk_path("local", "ping"))
-    ]
-    listed = client.get(f"/api/sessions/{session_id}/skills", headers=headers)
-    assert "local/ping" in [item["skill_id"] for item in listed.json()]
-
-
-def test_upload_skill_in_plugin_namespace_does_not_sync_to_daemon(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A session upload cannot bypass the plugin namespace daemon exclusion."""
-    from blade_agent.server.routes import skills as skills_routes
-
-    client = _make_client(tmp_path)
-    engine = get_engine()
-    user_id, username = _create_user()
-    session_id = engine.create_session("daemon upload", user_id=user_id)
-    engine.resources.plugin_skill_names = lambda _sid: {"demo"}
-    synced = False
-
-    async def _fake_sync(*_args):
-        nonlocal synced
-        synced = True
-
-    monkeypatch.setattr(
-        skills_routes, "get_session_runtime_index", lambda: _DaemonRuntimeIndex()
-    )
-    monkeypatch.setattr(skills_routes, "session_runtime", _fake_session_runtime)
-    monkeypatch.setattr(skills_routes, "sync_daemon_session_skill", _fake_sync)
-
-    response = _upload_ping_skill(
-        client, session_id, _auth(user_id, username), name="demo/greet"
-    )
-
-    assert response.status_code == 200
-    assert not synced
-
-
-def test_upload_skill_reports_daemon_sync_failure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """同步不到「我的电脑」时如实报错，并说清技能已在服务端。"""
-    from blade_agent.server.routes import skills as skills_routes
-
-    client = _make_client(tmp_path)
-    engine = get_engine()
-    user_id, username = _create_user()
-    session_id = engine.create_session("daemon upload", user_id=user_id)
-
-    async def _failing_sync(runtime, sid, root, skill_dir):
-        raise HTTPException(409, "daemon「我的电脑」当前离线，请先启动")
-
-    monkeypatch.setattr(
-        skills_routes, "get_session_runtime_index", lambda: _DaemonRuntimeIndex()
-    )
-    monkeypatch.setattr(skills_routes, "session_runtime", _fake_session_runtime)
-    monkeypatch.setattr(skills_routes, "sync_daemon_session_skill", _failing_sync)
-
-    response = _upload_ping_skill(client, session_id, _auth(user_id, username))
-
-    assert response.status_code == 409
-    assert "同步到「我的电脑」失败" in response.json()["detail"]
-    assert "当前离线" in response.json()["detail"]
-
-
-def test_upload_skill_reports_daemon_disconnect(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """传输中途掉线抛的是 DaemonDisconnected，也要给出可操作的提示而不是 500。"""
-    from blade_agent.server.daemon_registry import DaemonDisconnected
-    from blade_agent.server.routes import skills as skills_routes
-
-    client = _make_client(tmp_path)
-    engine = get_engine()
-    user_id, username = _create_user()
-    session_id = engine.create_session("daemon upload", user_id=user_id)
-
-    async def _disconnecting_sync(runtime, sid, root, skill_dir):
-        raise DaemonDisconnected("daemon RPC timeout: write_file")
-
-    monkeypatch.setattr(
-        skills_routes, "get_session_runtime_index", lambda: _DaemonRuntimeIndex()
-    )
-    monkeypatch.setattr(skills_routes, "session_runtime", _fake_session_runtime)
-    monkeypatch.setattr(
-        skills_routes, "sync_daemon_session_skill", _disconnecting_sync
-    )
-
-    response = _upload_ping_skill(client, session_id, _auth(user_id, username))
-
-    assert response.status_code == 409
-    detail = response.json()["detail"]
-    assert "技能已上传到服务端" in detail
-    assert "daemon RPC timeout" in detail
 
 
 def test_session_skills_ignore_upload_staging_dirs(tmp_path: Path) -> None:

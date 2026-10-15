@@ -97,7 +97,6 @@ export function ConnectorAccountsSection({ query, closePanel }: { query: string;
         // Connector CLIs are provisioned in the sandbox image. Keep these
         // short-lived connection sessions there even when the user default
         // runtime points at a daemon/native environment.
-        runtime_type: "sandbox",
       })
       nextTab.location.replace(connectionSessionUrl(newSessionId, provider))
       closePanel()

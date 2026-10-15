@@ -1,7 +1,6 @@
 """会话 ↔ 远程电脑的关联，以及"这台电脑现在是什么状态"的唯一推导处。
 
-和 ``session_runtime`` 的分工：那张表记会话住在哪台机器上（工作目录归属，1:1），
-这里记会话额外能伸手操作哪些机器（1:N，不改变工作目录归属）。
+记录会话可以操作哪些远程机器（1:N）；智能体和工作目录始终位于沙盒。
 
 在线判定只读库里的 ``last_seen_at``，不做任何实时探测——一是列表要能在电脑离线时
 照常返回，二是 ``DaemonRegistry`` 是进程内内存状态，多副本部署下另一个副本上的
@@ -19,7 +18,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from blade_agent.host import db
-from blade_agent.host.sessions.runtime_index import SessionRuntime, is_daemon_backed
+from blade_agent.host.db_models import SessionRow
 
 from .daemon_store import DaemonInstance
 from .db_models import SessionComputerRow
@@ -109,32 +108,18 @@ class SessionComputerView:
     last_seen_at: str | None
     online: bool
     enabled: bool
-    is_primary: bool
-
-
-def primary_daemon_id(runtime: SessionRuntime | None) -> str | None:
-    """会话自己住在哪台电脑上；跑在沙盒里时为 None。"""
-    if runtime is None or not is_daemon_backed(runtime.runtime_type):
-        return None
-    return runtime.daemon_id or None
 
 
 def build_views(
     instances: list[DaemonInstance],
     links: dict[str, bool],
     *,
-    primary_id: str | None,
     now: datetime | None = None,
 ) -> list[SessionComputerView]:
-    """把电脑清单、关联表和主运行时合成一组视图。纯函数，便于单测。
-
-    主运行时那台恒为可用：会话的工作目录就在它上面，把它标成不可用只会让智能体
-    对着自己的地基报"未启动"。
-    """
+    """Combine registered computers with explicit session links."""
     moment = now or _now()
     views: list[SessionComputerView] = []
     for inst in instances:
-        is_primary = primary_id is not None and inst.id == primary_id
         views.append(
             SessionComputerView(
                 id=inst.id,
@@ -151,8 +136,7 @@ def build_views(
                 created_at=inst.created_at,
                 last_seen_at=inst.last_seen_at,
                 online=is_online(inst.last_seen_at, moment),
-                enabled=is_primary or links.get(inst.id, False),
-                is_primary=is_primary,
+                enabled=links.get(inst.id, False),
             )
         )
     return views
@@ -237,6 +221,22 @@ class SessionComputerStore:
                 )
             ).first()
         return bool(row[0]) if row is not None else False
+
+    def allows_session_event(self, session_id: str, daemon_id: str, user_id: str) -> bool:
+        """Authorize pushed computer data against a live, owned session in one query."""
+        with self._session() as s:
+            return s.scalar(
+                sa.select(
+                    sa.exists().where(
+                        SessionComputerRow.session_id == session_id,
+                        SessionComputerRow.daemon_id == daemon_id,
+                        SessionComputerRow.user_id == user_id,
+                        SessionComputerRow.enabled.is_(True),
+                        SessionRow.id == SessionComputerRow.session_id,
+                        SessionRow.user_id == user_id,
+                    )
+                )
+            ) is True
 
     def delete_by_daemon(self, daemon_id: str) -> int:
         """电脑被删除时连带清理，否则残留行会让列表冒出幽灵项。"""

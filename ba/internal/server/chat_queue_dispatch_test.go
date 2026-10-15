@@ -23,7 +23,7 @@ import (
 func dispatchFixture(t *testing.T) (*queueDispatcher, runner.HistoryWrites) {
 	t.Helper()
 	c, writes := finalizationFixture(t)
-	for _, query := range []string{`ALTER TABLE sessions ADD COLUMN user_id TEXT`, `ALTER TABLE sessions ADD COLUMN replay_state TEXT`, `UPDATE sessions SET user_id='u'`, `UPDATE session_runtime SET runtime_type='sandbox'`} {
+	for _, query := range []string{`ALTER TABLE sessions ADD COLUMN user_id TEXT`, `ALTER TABLE sessions ADD COLUMN replay_state TEXT`, `UPDATE sessions SET user_id='u'`} {
 		if _, err := c.DB.Exec(query); err != nil {
 			t.Fatal(err)
 		}
@@ -138,20 +138,17 @@ func TestQueueDispatchRestartReusesRunAndReceiptUntilTerminal(t *testing.T) {
 	}
 }
 
-func TestQueueDispatchUnknownPreparationRetainsAttemptAndNativeIsExcluded(t *testing.T) {
-	for _, kind := range []string{"sandbox", "native", "replay"} {
+func TestQueueDispatchUnknownPreparationRetainsAttemptAndReplayIsExcluded(t *testing.T) {
+	for _, kind := range []string{"sandbox", "replay"} {
 		t.Run(kind, func(t *testing.T) {
 			d, _ := dispatchFixture(t)
 			ctx := context.Background()
-			if _, err := d.business.store.DB.Exec(`UPDATE session_runtime SET runtime_type=?`, kind); err != nil {
-				t.Fatal(err)
-			}
 			snapshot, err := d.business.store.Enqueue(ctx, "s1", "pending", nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if kind == "replay" {
-				if _, err := d.business.store.DB.Exec(`UPDATE session_runtime SET runtime_type='sandbox';UPDATE sessions SET replay_state='{"status":"replay"}'`); err != nil {
+				if _, err := d.business.store.DB.Exec(`UPDATE sessions SET replay_state='{"status":"replay"}'`); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -165,9 +162,9 @@ func TestQueueDispatchUnknownPreparationRetainsAttemptAndNativeIsExcluded(t *tes
 			if err != nil {
 				t.Fatal(err)
 			}
-			if kind == "native" || kind == "replay" {
+			if kind == "replay" {
 				if calls != 0 || item.Status != chatqueue.Pending {
-					t.Fatalf("native crossed runner boundary: %+v", item)
+					t.Fatalf("replay crossed runner boundary: %+v", item)
 				}
 				return
 			}

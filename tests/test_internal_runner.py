@@ -37,15 +37,14 @@ def test_get_run_spec_excludes_credentials(monkeypatch, tmp_path) -> None:
         load_dynamic_tools=lambda _: None,
     )
     monkeypatch.setattr(internal_runner, "build_mode_tool_registry", lambda *_args, **_kw: registry)
-    monkeypatch.setattr(deps, "get_session_runtime_index", lambda: SimpleNamespace(get=lambda _: None))
     monkeypatch.setattr(deps, "_runtime_env_store", SimpleNamespace(get=lambda _: {"API_KEY": "runtime-secret"}))
     orchestrator = SimpleNamespace(
-        _tool_registry=object(), _builtin_skills_resolver=None, _builtin_skills=[],
+        _tool_registry=object(), _builtin_skills=[],
         config=RuntimeQueryConfig(default_model="model", max_turns=300, compaction_ratio=0.75,
             plan_progress_profile=LLMProfile(model="fast-model", api_base="http://fast-llm", api_key="fast-secret", max_tokens=512)),
         _workspace_context=lambda _: SimpleNamespace(
             host_path=Path("/workspace"), tool_cwd="/root/workspace",
-            runtime_home="/root", path_namespace="sandbox",
+            runtime_home="/root",
         ),
         _resolve_max_turns=lambda _: 300,
         _build_prompt=lambda **_kw: SimpleNamespace(system_prompt="prompt"),
@@ -75,7 +74,7 @@ def test_get_run_spec_excludes_credentials(monkeypatch, tmp_path) -> None:
     assert spec["runtime_home"] == "/root"
     orchestrator._workspace_context = lambda _: SimpleNamespace(
         host_path=Path("/workspace"), tool_cwd="/root/workspace",
-        runtime_home=None, path_namespace="sandbox",
+        runtime_home=None,
     )
     assert internal_runner._run_spec(
         engine, internal_runner.RunLookup(session_id="s1", user_id="alice")
@@ -421,7 +420,7 @@ async def test_child_spec_loads_skill_and_child_context_without_root_spec(monkey
     )
     orchestrator = SimpleNamespace(
         _tool_registry=object(), _skill_registry=SimpleNamespace(get_session_skills=lambda _: [skill]),
-        _builtin_skills_resolver=None, _builtin_skills=[], _memory_store=None,
+        _builtin_skills=[], _memory_store=None,
         _workspace_context=lambda _: SimpleNamespace(host_path=tmp_path),
         _build_prompt=build_prompt, _build_context_services=lambda **_kw: services,
         _complete_prompt_assembly=assemble,
@@ -487,7 +486,7 @@ async def test_cd_record_is_returned_then_committed_after_append(monkeypatch) ->
             get_mode=lambda _, **_kw: "executing",
         ),
         runtime_services=SimpleNamespace(
-            _workspace_context=lambda _: SimpleNamespace(tool_cwd="/workspace", host_path=Path("/workspace"), runtime_home="/root", path_namespace="sandbox"),
+            _workspace_context=lambda _: SimpleNamespace(tool_cwd="/workspace", host_path=Path("/workspace"), runtime_home="/root"),
             _tool_registry=SimpleNamespace(call_tool_for_runner=deferred),
         ),
     )
@@ -524,7 +523,7 @@ async def test_child_cd_returns_python_rejection_without_changing_workspace(monk
         ),
         runtime_services=SimpleNamespace(
             _workspace_context=lambda _: SimpleNamespace(
-                tool_cwd=str(workspace), host_path=workspace, runtime_home=str(tmp_path), path_namespace="sandbox",
+                tool_cwd=str(workspace), host_path=workspace, runtime_home=str(tmp_path),
             ),
             _tool_registry=SimpleNamespace(call_tool_for_runner=provider.call_for_runner),
         ),
@@ -620,7 +619,7 @@ async def test_system_sections_only_rebuilds_prompt(monkeypatch) -> None:
         runtime_services=SimpleNamespace(
             _build_prompt=build_prompt,
             _workspace_context=lambda _: SimpleNamespace(host_path=Path("/workspace")),
-            _builtin_skills_resolver=None, _builtin_skills=[],
+            _builtin_skills=[],
         ),
     )
     result = await internal_runner.render_system_sections(
@@ -699,7 +698,6 @@ def test_real_engine_query_service_survives_loop_removal(tmp_path, monkeypatch):
     session_id = engine.create_session("hello", user_id="alice")
     from tests._helpers.sandbox import use_bss_sandbox_for_test
     use_bss_sandbox_for_test(engine, session_id)
-    monkeypatch.setattr(deps, "get_session_runtime_index", lambda: SimpleNamespace(get=lambda _: None))
     lookup = internal_runner.RunLookup(session_id=session_id, user_id="alice", input=internal_runner.ChatInput(message="hello"))
     # S1 removed the old execution object; authoritative queries still work.
     assert not hasattr(engine, "_chat_orchestrator")
@@ -1020,7 +1018,7 @@ async def test_run_spec_stays_cold_until_explicit_sandbox_preparation(tmp_path, 
     monkeypatch.setattr(provider, "_ensure_container", ensure)
     monkeypatch.setattr(provider._background, "stage_wrapper_for_sandbox", stage)
     monkeypatch.setattr(internal_runner, "_owned_session", lambda *args: None)
-    monkeypatch.setattr(internal_runner, "_run_spec", lambda *args: {"runtime_type": "sandbox"})
+    monkeypatch.setattr(internal_runner, "_run_spec", lambda *args: {})
     engine = SimpleNamespace(_execution_runtime=SimpleNamespace(
         runtime_for_session=lambda sid: SimpleNamespace(sandbox=SimpleNamespace(provider=provider)),
     ))

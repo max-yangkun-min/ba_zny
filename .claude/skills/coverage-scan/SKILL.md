@@ -15,7 +15,7 @@ user-invocable: true
 - REST 与 Socket.IO 是**两条独立路径**
 - 启动恢复（`server/src/blade_agent/server/app.py`）不经过任何路由
 - 后台 worker（`scheduler.py`）直接操作数据
-- daemon 与 sandbox 是**两个 runtime**
+- 智能体固定在 sandbox 运行；daemon 只提供远程电脑工具，修改时区分这两条能力链
 - 前端保存的直接 URL 会绕过列表页入口
 
 ## 2. 谁消费它

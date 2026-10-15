@@ -308,9 +308,7 @@ class BuiltinToolProvider:
     async def _read_plan(self, context: ToolCallContext) -> str:
         """经运行时文件系统读回 PLAN.yaml。
 
-        workspace_root 是运行时视角的路径：daemon 会话（native namespace）下它
-        指向 daemon 机器上的目录，在 host 进程里直接打开要么找不到、要么读到
-        本机同名文件。这里统一交给 file_system 路由。
+        workspace_root 对应沙盒工作空间，文件读写统一交给运行时 file_system。
 
         错误分两类，调用方按类型区分：文件确实不存在抛 ``FileNotFoundError``，
         按"没有计划"处理；运行时不可达、权限不足这类失败原样抛出，必须报成工具
@@ -324,7 +322,6 @@ class BuiltinToolProvider:
             PLAN_FILE_NAME,
             user_workspace=context.workspace_root or context.cwd,
             runtime_home=context.runtime_home,
-            path_namespace=context.path_namespace,
         )
         with activation_scope(self._file_system, context.session_id):
             result = await self._file_system.read_file(resolved.as_display())

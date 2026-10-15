@@ -11,7 +11,6 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from blade_agent.host.sessions.runtime_index import SessionRuntime
 from blade_agent.server import deps
 from blade_agent.server.daemon_store import DaemonInstance
 from blade_agent.server.routes import remote_computers
@@ -59,14 +58,6 @@ class FakeDaemonStore:
         return [i for i in self._instances if i.user_id == user_id]
 
 
-class FakeRuntimeIndex:
-    def __init__(self, runtimes: dict[str, SessionRuntime]) -> None:
-        self._runtimes = runtimes
-
-    def get(self, session_id: str) -> SessionRuntime | None:
-        return self._runtimes.get(session_id)
-
-
 def _instance(
     instance_id: str,
     label: str,
@@ -104,7 +95,6 @@ def _harness(
     *,
     instances: list[DaemonInstance] | None = None,
     sessions: dict[str, FakeSession] | None = None,
-    runtimes: dict[str, SessionRuntime] | None = None,
 ) -> Harness:
     _reset_db_cache()
     store = SessionComputerStore(tmp_path / "sessions.db")
@@ -118,22 +108,7 @@ def _harness(
         instances if instances is not None else []
     )
     app.dependency_overrides[deps.get_session_computer_store] = lambda: store
-    app.dependency_overrides[deps.get_session_runtime_index] = lambda: FakeRuntimeIndex(
-        runtimes or {}
-    )
     return Harness(TestClient(app), store)
-
-
-def _daemon_runtime(session_id: str, daemon_id: str) -> SessionRuntime:
-    return SessionRuntime(
-        session_id=session_id,
-        runtime_type="daemon",
-        daemon_id=daemon_id,
-        agent_runtime_id=None,
-        provider_thread_id=None,
-        blade_home=None,
-        bound_at=_now().isoformat(),
-    )
 
 
 # ---- 列表 ----
@@ -172,17 +147,6 @@ def test_list_hides_other_users_computers(tmp_path: Path) -> None:
     )
     body = harness.client.get("/api/sessions/s1/computers").json()
     assert [c["id"] for c in body["computers"]] == ["dmi_1"]
-
-
-def test_list_marks_primary_runtime(tmp_path: Path) -> None:
-    harness = _harness(
-        tmp_path,
-        instances=[_instance("dmi_1", "mac-studio")],
-        runtimes={"s1": _daemon_runtime("s1", "dmi_1")},
-    )
-    computer = harness.client.get("/api/sessions/s1/computers").json()["computers"][0]
-    assert computer["is_primary"] is True
-    assert computer["enabled"] is True
 
 
 def test_list_rejects_other_users_session(tmp_path: Path) -> None:
@@ -288,19 +252,6 @@ def test_repeating_the_same_call_is_idempotent(tmp_path: Path, enabled: bool) ->
     assert first.json() == second.json()
 
 
-def test_cannot_stop_the_session_own_computer(tmp_path: Path) -> None:
-    harness = _harness(
-        tmp_path,
-        instances=[_instance("dmi_1", "mac-studio")],
-        runtimes={"s1": _daemon_runtime("s1", "dmi_1")},
-    )
-    response = harness.client.put(
-        "/api/sessions/s1/computers/mac-studio/enabled", json={"enabled": False}
-    )
-    assert response.status_code == 409
-    assert "会话" in response.json()["detail"]
-
-
 def test_enabled_is_scoped_to_one_session(tmp_path: Path) -> None:
     harness = _harness(
         tmp_path,
@@ -324,23 +275,6 @@ def test_cannot_enable_a_computer_on_someone_elses_session(tmp_path: Path) -> No
     )
     assert response.status_code == 403
     assert harness.store.links("s1") == {}
-
-
-def test_error_messages_strip_control_characters(tmp_path: Path) -> None:
-    """CLI 原样打印服务端 detail，不会再过一遍它自己的渲染清洗。
-
-    label 来自远程机器的 hostname，是用户可控输入；ESC 从这里能注入 ANSI 序列。
-    """
-    harness = _harness(
-        tmp_path,
-        instances=[_instance("dmi_1", "mac\x1b[31m-studio")],
-        runtimes={"s1": _daemon_runtime("s1", "dmi_1")},
-    )
-    detail = harness.client.put(
-        "/api/sessions/s1/computers/dmi_1/enabled", json={"enabled": False}
-    ).json()["detail"]
-    assert "\x1b" not in detail
-    assert "mac[31m-studio" in detail
 
 
 def test_not_found_message_strips_control_characters(tmp_path: Path) -> None:
@@ -402,7 +336,7 @@ def test_exec_anchors_at_home_and_uses_agent_access(tmp_path: Path) -> None:
     harness = _ops_harness(tmp_path, registry=registry)
 
     body = harness.client.post(
-        "/api/sessions/s1/computers/mac-studio/exec", json={"command": "echo hi"}
+        "/api/sessions/s1/computers/mac-studio/exec", json={"command": "echo hi", "env": {"BLADE_SESSION_ID": "other-session", "A": "1"}}
     ).json()
 
     assert body["output"] == "hi"
@@ -412,6 +346,7 @@ def test_exec_anchors_at_home_and_uses_agent_access(tmp_path: Path) -> None:
     params = registry.params_for("execute_command")
     assert params["agent_access"] is True
     assert params["timeout_sec"] == 120
+    assert params["env"] == {"BLADE_SESSION_ID": "s1", "A": "1"}
 
 
 def test_exec_resolves_relative_cwd_against_home(tmp_path: Path) -> None:

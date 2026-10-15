@@ -259,8 +259,7 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
         registry_allowed=solution.skill_tools_enabled if solution else True,
         headless=input.headless,
         output_schema=input.output_schema,
-        builtin_skills=(runtime_services._builtin_skills_resolver(lookup.session_id)
-                        if runtime_services._builtin_skills_resolver else runtime_services._builtin_skills),
+        builtin_skills=runtime_services._builtin_skills,
     )
     config = manager.get_session_config(lookup.session_id)
     model = input.model_override or mode.model_override or config.model or runtime_services.config.default_model
@@ -278,12 +277,11 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
     provider = _runner_provider(profile)
     plan_profile = runtime_services.config.plan_progress_profile
     plan_provider = _runner_provider(plan_profile) if plan_profile is not None else None
-    runtime = deps.get_session_runtime_index().get(lookup.session_id)
     workspace = runtime_services._workspace_context(lookup.session_id)
     tool_schemas = tool_registry.to_llm_schema()
     topic_asset_note = input.topic_asset_note
     if topic_asset_note is None and input.start_reason == "user" and input.message is not None:
-        if input.topic_asset_refs and workspace.path_namespace == "sandbox":
+        if (input.topic_asset_refs):
             try:
                 topic_asset_note = resolve_topic_asset_refs(manager.workspace, lookup.session_id, lookup.user_id, input.topic_asset_refs).to_dict()
             except Exception:
@@ -304,8 +302,7 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
         "tool_specs": [asdict(tool) for tool in tool_specs],
         "tool_names": {item["function"]["name"]: tool_registry.resolve_from_llm(item["function"]["name"])
                        for item in tool_schemas},
-        "runtime_type": runtime.runtime_type if runtime else "sandbox",
-        "daemon_id": runtime.daemon_id if runtime else None,
+
         # Prepare returns cold execution inputs; no query wakes or creates containers.
         "sandbox_address": None,
         "container_id": None,
@@ -316,11 +313,10 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
         ),
         "cwd": workspace.tool_cwd,
         # Go file tools need the concrete home to expand model-supplied $HOME paths.
-        # Sandbox workspaces always run under /root; native runtimes keep their own home.
+        # Sandbox workspaces always run under /root.
         "runtime_home": workspace.runtime_home or (
-            "/root" if workspace.path_namespace == "sandbox" else None
+            "/root"
         ),
-        "path_namespace": workspace.path_namespace,
         "mode": mode_id,
         "workspace_root": workspace.tool_cwd,
         "artifacts_dir": str(manager.artifacts_dir(lookup.session_id)),
@@ -684,8 +680,7 @@ async def get_child_spec(
                          if lookup.skill_id in item.aliases()), None) if skill_registry else None
             if meta is None:
                 # 固定流程起跑前认内置技能,派步骤子智能体时也要认,口径一致
-                builtins = (runtime_services._builtin_skills_resolver(lookup.session_id)
-                            if runtime_services._builtin_skills_resolver else runtime_services._builtin_skills)
+                builtins = runtime_services._builtin_skills
                 meta = next((item for item in builtins or () if lookup.skill_id in item.aliases()), None)
             if meta is None:
                 raise HTTPException(404, f"skill '{lookup.skill_id}' is not available in this solution")
@@ -708,8 +703,7 @@ async def get_child_spec(
             child_skill_layer=skill_layer,
             active_skill_id=active_skill_id,
             active_skill_aliases=aliases,
-            builtin_skills=(runtime_services._builtin_skills_resolver(lookup.session_id)
-                            if runtime_services._builtin_skills_resolver else runtime_services._builtin_skills),
+            builtin_skills=runtime_services._builtin_skills,
         )
         return prompt, tools, tool_names
 
@@ -803,8 +797,7 @@ def _read_render_system_sections(lookup: SystemSectionsRequest, engine: Any) -> 
         tools=[ToolSpec(**item) for item in lookup.tool_specs],
         registry_allowed=solution.skill_tools_enabled if solution else True,
         headless=lookup.headless, output_schema=lookup.output_schema,
-        builtin_skills=(runtime_services._builtin_skills_resolver(lookup.session_id)
-                        if runtime_services._builtin_skills_resolver else runtime_services._builtin_skills),
+        builtin_skills=runtime_services._builtin_skills,
     )
     return prompt.system_prompt
 
@@ -889,7 +882,7 @@ async def call_platform_tool(
     context = ToolCallContext(
         session_id=payload.session_id, loop_name=payload.loop_name, cwd=workspace.tool_cwd,
         workspace_root=str(workspace.host_path), runtime_home=workspace.runtime_home,
-        path_namespace=workspace.path_namespace, tool_call_id=payload.tool_call_id,
+         tool_call_id=payload.tool_call_id,
         mode=payload.effective_mode or await asyncio.to_thread(engine.session_manager.get_mode, payload.session_id),
     )
     registry_token = await _registry_token(payload)
@@ -1104,7 +1097,7 @@ async def prepare_run(
                     resolved_input = _resolve_run_input(engine, lookup)
                     spec, prompt = _run_spec_and_prompt(engine, lookup)
                     resolved_input = resolved_input.model_copy(update={"topic_asset_note": spec["topic_asset_note"]})
-                if lookup.section in {"all", "spec"} and spec["runtime_type"] == "sandbox":
+                if lookup.section in {"all", "spec"}:
                     from blade_agent.host.sandbox.runner_spec import runner_sandbox_spec
                     runtime = engine._execution_runtime.runtime_for_session(lookup.session_id)
                     provider = runtime.sandbox.provider
@@ -1120,9 +1113,7 @@ async def prepare_run(
             if lookup.section in {"all", "env"}:
                 value.update(_read_resolve_tool_env(lookup, engine))
             if lookup.section in {"all", "binding"}:
-                binding = deps.get_session_runtime_index().get(lookup.session_id)
-                value["binding"] = {"runtime_type": binding.runtime_type if binding else "sandbox",
-                                    "daemon_id": binding.daemon_id if binding else None}
+                value["binding"] = {}
             if lookup.section == "hooks" or (lookup.section == "all" and value["spec"].get("start_reason") != "manual-compaction"):
                 value["configs"] = discover_hook_files(engine._resources.store_for(lookup.session_id))
             if lookup.section == "system":

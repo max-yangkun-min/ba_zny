@@ -172,20 +172,13 @@ function DaemonUpgradeButton({
 
 export function DaemonCard({
   instance,
-  selected,
-  selectedAgentName,
   embedded = false,
-  onSelect,
   onRefresh,
   onOpenCli,
   onOpenRoam,
 }: {
   instance: DaemonInstance
-  selected: boolean
-  selectedAgentName: string | null
   embedded?: boolean
-  /** 不传就是纯展示：卡片不可点，运行时由下方的运行时卡片选。 */
-  onSelect?: () => void
   onRefresh: () => void
   onOpenCli?: () => void
   onOpenRoam?: () => void
@@ -216,44 +209,22 @@ export function DaemonCard({
     },
   })
 
-  // 不可点时不要挂 role="button" / tabIndex：那会让读屏软件报出一个按不动的按钮。
-  const clickable = Boolean(onSelect)
-
   return (
     // 用 div 而不是原生 button：行内嵌了重命名输入框和操作按钮，
     // 套在 button 里是非法嵌套。
     <div
-      role={clickable ? "button" : undefined}
-      tabIndex={clickable ? 0 : undefined}
-      onClick={onSelect}
-      onKeyDown={(event) => {
-        if (!onSelect) return
-        if (event.target !== event.currentTarget) return
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault()
-          onSelect()
-        }
-      }}
       className={`${embedded
         ? "flex w-full items-center gap-3 px-4 py-3 text-left transition-colors"
         : "flex w-full items-center gap-3 rounded-xl border-2 px-4 py-2.5 text-left transition-colors"
       } ${
-        selected
-          ? embedded
-            ? ""
-            : "border-primary"
-          : instance.online
+        instance.online
             // 原来的 hover:border-[hsl(var(--primary))/0.4] 是无效声明，悬停时边框色回到 currentColor，这里写成等价形式
             ? "border-border bg-card hover:border-current"
             : "border-border bg-card opacity-60"
       }`}
     >
       <div
-        className={`shrink-0 rounded-lg p-1.5 ${
-          selected
-            ? "text-primary"
-            : "bg-muted text-muted-foreground"
-        }`}
+        className="shrink-0 rounded-lg bg-muted p-1.5 text-muted-foreground"
       >
         <Monitor size={16} />
       </div>
@@ -309,11 +280,7 @@ export function DaemonCard({
               离线
             </span>
           )}
-          {selectedAgentName ? (
-            <span className="rounded px-1.5 py-0.5 text-[10px] font-medium text-primary">
-              智能体：{selectedAgentName}
-            </span>
-          ) : null}
+
         </div>
         <div className="mt-0.5 flex items-center gap-2 text-xs text-muted-foreground">
           <span className="truncate">
@@ -389,34 +356,21 @@ export function DaemonCard({
 /**
  * 云沙盒那一栏的详情卡片，纯展示。
  *
- * 原来点它就把默认运行时切成沙盒——现在切换只在上面那张卡片右上角的入口里做，
- * 这里再留一个点了就改默认的卡片，用户只是想看看沙盒长什么样就把默认换掉了。
- * `nested` / `version` / 选中圈这些分支跟着智能体卡片一起没了调用方，一并删掉，
- * 免得留着一堆没人用的形态等下一个人照着抄。
+ * 智能体固定使用的沙盒信息。
  */
 export function SandboxCard({
-  selected,
-  currentAgent,
   description,
   versionLabel,
 }: {
-  selected: boolean
-  currentAgent: string | null
   description: string
   versionLabel: string
 }) {
   return (
     <div
-      className={`flex w-full items-center gap-3 px-4 py-3 text-left ${
-        selected ? "" : ""
-      }`}
+      className="flex w-full items-center gap-3 px-4 py-3 text-left"
     >
       <div
-        className={`shrink-0 rounded-lg p-1.5 ${
-          selected
-            ? "text-primary"
-            : "bg-muted text-muted-foreground"
-        }`}
+        className="shrink-0 rounded-lg bg-muted p-1.5 text-muted-foreground"
       >
         <Monitor size={16} />
       </div>
@@ -425,13 +379,9 @@ export function SandboxCard({
           <span className="text-sm font-medium text-foreground">云电脑沙盒</span>
           <span className="inline-flex items-center gap-1 rounded-full bg-swf-success-soft px-1.5 py-0.5 text-[10px] font-medium text-swf-success">
             <span className="inline-block h-1.5 w-1.5 rounded-full bg-swf-success" />
-            默认
+            智能体工作空间
           </span>
-          {currentAgent ? (
-            <span className="rounded px-1.5 py-0.5 text-[10px] font-medium text-primary">
-              当前：{currentAgent}
-            </span>
-          ) : null}
+
         </div>
         <div className="mt-0.5 text-xs text-muted-foreground">{description}</div>
         <div className="mt-0.5 text-[11px] text-muted-foreground">{versionLabel}</div>

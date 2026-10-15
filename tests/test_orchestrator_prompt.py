@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 from blade_agent.core.runtime.types import ToolSpec
 from blade_agent.host.orchestrator import PromptBuilder
-from blade_agent.host.orchestrator.runtime_services import WorkspaceTreeScan, _is_plugin_projected_skill
+from blade_agent.host.orchestrator.runtime_services import WorkspaceTreeScan
 from blade_agent.host.prompting.builtin.platform import build_agent_identity
 from blade_agent.host.prompting.builtin.workspace import build_cwd_info
 from blade_agent.host.prompting.types import (
@@ -182,44 +182,6 @@ def test_build_skills_prompt_exposes_native_mcp_command(tmp_path: Path) -> None:
     assert "/.agents/skills/native" in prompt
     assert "STATE" in prompt
     assert "${SESSION_DIR}/state" in prompt
-
-
-def test_build_skills_prompt_does_not_expose_mcp_command_for_native_runtime(
-    tmp_path: Path,
-) -> None:
-    skill_dir = tmp_path / ".agents" / "skills" / "native"
-    skill_dir.mkdir(parents=True)
-    md_path = skill_dir / "SKILL.md"
-    md_path.write_text("---\nname: native\ndescription: demo\n---\n", encoding="utf-8")
-    (skill_dir / "mcp.json").write_text(
-        '{"command":"python3","args":["${SKILL_DIR}/server.py"]}',
-        encoding="utf-8",
-    )
-
-    prompt = build_skills_prompt(
-        [
-            SimpleNamespace(
-                skill_id="native",
-                description="Native MCP",
-                md_path=md_path,
-            )
-        ],
-        user_workspace=tmp_path,
-        path_namespace="native",
-    )
-
-    assert '<skill id="native" path=' in prompt
-    assert "tool_command=" not in prompt
-
-
-def test_plugin_projected_skill_is_not_available_to_native_prompt(tmp_path: Path) -> None:
-    skill_dir = tmp_path / "plugin" / "mcp-foo"
-    skill_dir.mkdir(parents=True)
-    (skill_dir / "SKILL.md").write_text("---\nname: mcp-foo\n---\n", encoding="utf-8")
-    (skill_dir / ".plugin-owner").write_text("plugin", encoding="utf-8")
-    meta = SimpleNamespace(md_path=skill_dir / "SKILL.md", source_kind="host")
-
-    assert _is_plugin_projected_skill(meta, tmp_path)
 
 
 def test_build_skills_prompt_keeps_invalid_native_mcp_skill_readable(
@@ -701,18 +663,6 @@ def test_build_cwd_info_uses_container_workspace() -> None:
     assert "Docker 沙盒" in info
     assert "`$HOME` 的绝对路径为 `/root`" in info
     assert "当前会话工作目录位于 `$HOME/智能助手工作空间/<session_id>`" not in info
-
-
-def test_build_cwd_info_reports_daemon_home() -> None:
-    info = build_cwd_info(
-        "/opt/blade-workspace/project",
-        is_daemon=True,
-        runtime_home="/opt/blade-workspace",
-    )
-
-    assert "本地 daemon 运行时" in info
-    assert "`$HOME` 的绝对路径为 `/opt/blade-workspace`" in info
-    assert "Docker 沙盒" not in info
 
 
 def test_build_workspace_tree_returns_none_for_empty_or_hidden_only(

@@ -4,23 +4,19 @@ import { copyToClipboard } from "@/lib/utils"
 import { Button } from "@blade-hq/ui/composites/button"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@blade-hq/ui/composites/tabs"
 import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Bot, Loader2, Monitor, Terminal } from "lucide-react"
+import { Loader2, Monitor } from "lucide-react"
 import { type ReactNode, useEffect, useState } from "react"
 import { toast } from "sonner"
 import { getDesktopMachineStatus, isDesktopClient } from "@/agent/lib/desktop-bridge"
-import { DefaultRuntimePicker } from "./DefaultRuntimePicker"
 import { PlatformInstructions } from "./PlatformInstructions"
 import { DaemonCard, SandboxCard } from "./RuntimeComputerCards"
 import {
-  AvailabilityBadge,
-  BladeHomeHint,
   CODE_BLOCK_STYLE,
   type DaemonListResponse,
   getDefaultShellRuntime,
   InlineLoading,
   openAgentCliSession,
   openRoam,
-  type PlatformVersionResponse,
   RuntimeListLoading,
   supportsRoam,
 } from "./runtime-shared"
@@ -58,17 +54,6 @@ export function RuntimePanel({ children }: { children?: ReactNode }) {
     refetchInterval: 1000,
   })
 
-  const defaultQuery = useQuery({
-    queryKey: queryKeys.settings.runtimeDefault,
-    queryFn: () => userPreferencesApi.getUserPreference("runtime.default"),
-  })
-
-  const platformVersionQuery = useQuery({
-    queryKey: queryKeys.settings.platformVersion,
-    queryFn: () => apiFetch<PlatformVersionResponse>("/api/version"),
-    staleTime: 5 * 60 * 1000,
-  })
-
   const sandboxVersionQuery = useQuery({
     queryKey: queryKeys.computers.upgradeStatus,
     queryFn: () => userPreferencesApi.getComputerUpgradeStatus(),
@@ -83,56 +68,14 @@ export function RuntimePanel({ children }: { children?: ReactNode }) {
           ? "沙盒版本：尚未创建"
           : "沙盒版本：暂不可用"
 
-  const defaultRuntime = defaultQuery.data ?? (defaultQuery.isFetched ? "sandbox" : undefined)
-  const platformVersion = platformVersionQuery.data?.version ?? "平台版本"
   const daemonKey = listQuery.data?.key ?? null
   const instances = listQuery.data?.instances ?? []
   const [computerOrder, setComputerOrder] = useState<string[]>([])
-  const currentDaemon = instances.find(
-    (instance) =>
-      defaultRuntime === instance.id ||
-      (typeof defaultRuntime === "string" && defaultRuntime.startsWith(`native:${instance.id}:`)),
-  )
-  const currentNativeRuntime = currentDaemon?.agent_runtimes?.find(
-    (runtime) => defaultRuntime === `native:${currentDaemon.id}:${runtime.id}`,
-  )
-  const nativeRuntimeKey = typeof defaultRuntime === "string" && defaultRuntime.startsWith("native:")
-    ? defaultRuntime.split(":").slice(2).join(":")
-    : null
-  const currentComputerLoading = Boolean(nativeRuntimeKey && !currentDaemon && listQuery.isLoading)
-  const currentComputerName = currentDaemon?.label || (nativeRuntimeKey ? "远程电脑" : defaultRuntime === "sandbox" ? "云电脑沙盒" : "")
-  const currentComputerDescription = currentDaemon
-    ? currentDaemon.blade_home || currentDaemon.workspace || currentDaemon.hostname || "远程电脑运行环境"
-    : defaultRuntime === "sandbox" ? "默认的云端 Blade Agent 沙盒运行环境" : ""
-  const currentAgentName = currentDaemon
-    ? defaultRuntime === currentDaemon.id
-      ? "BladeAgent"
-      : currentNativeRuntime?.display_name || "BladeAgent"
-    : nativeRuntimeKey || (defaultRuntime === "sandbox" ? "BladeAgent" : "")
-  const currentAgentVersion = currentNativeRuntime?.version || (currentComputerLoading ? "版本加载中…" : platformVersion)
-  const currentDaemonVersion = currentDaemon
-    ? currentDaemon.daemon_version || "legacy"
-    : currentComputerLoading
-      ? "加载中…"
-      : null
-  const currentComputerOnline = currentDaemon ? currentDaemon.online : defaultRuntime === "sandbox"
   const localStatus = desktopStatusQuery.data
-  const currentComputerStatus = currentComputerLoading ? "正在连接" : currentComputerOnline ? "已连接" : "已断开"
   const localConnectionStatus = localStatus?.state === "failed" ? "连接失败"
     : localStatus?.state === "connecting" ? "连接已启动"
       : localStatus?.state === "disconnected" || localStatus?.state === "idle" ? "已断开" : "查询中…"
-  const currentAgentAvailable = currentDaemon
-    ? currentDaemon.online &&
-      (!currentNativeRuntime || currentNativeRuntime.status === "ready")
-    : defaultRuntime === "sandbox"
   const [selectedComputerId, setSelectedComputerId] = useState("sandbox")
-
-  // 只在「默认电脑换了」时切换选中项，**不跟随在线状态**。
-  // 原来把 online 也放进依赖里：那台电脑一掉线，选中项就被弹回沙盒，
-  // 用户正在看的那一栏会自己跳走。离线本身在界面上已经标出来了。
-  useEffect(() => {
-    setSelectedComputerId(currentDaemon?.id ?? "sandbox")
-  }, [currentDaemon?.id])
 
   useEffect(() => {
     const incomingIds = instances.map((instance) => instance.id)
@@ -149,12 +92,6 @@ export function RuntimePanel({ children }: { children?: ReactNode }) {
   const orderedInstances = (computerOrder.length > 0 ? computerOrder : instances.map((instance) => instance.id))
     .map((id) => instances.find((instance) => instance.id === id))
     .filter((instance): instance is (typeof instances)[number] => Boolean(instance))
-
-  const setDefaultMutation = useMutation({
-    mutationFn: (v: string) => userPreferencesApi.setUserPreference("runtime.default", v),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: queryKeys.settings.runtimeDefault }),
-    onError: (error: Error) => toast.error(error.message || "默认电脑设置失败"),
-  })
 
   const generateKeyMutation = useMutation({
     mutationFn: () => apiFetch<{ key: string }>("/api/daemon/key", { method: "POST" }),
@@ -174,106 +111,8 @@ export function RuntimePanel({ children }: { children?: ReactNode }) {
     },
   })
 
-  const detectAgentsMutation = useMutation({
-    mutationFn: (daemonId: string) =>
-      apiFetch(`/api/daemon/instances/${daemonId}/runtime-inventory`, { method: "POST" }),
-    onSuccess: () => {
-      invalidateComputerCaches(queryClient)
-      toast.success("智能体检测完成")
-    },
-    onError: (error: Error) => toast.error(error.message || "智能体检测失败"),
-  })
-
-
   return (
     <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
-      <div className="relative rounded-xl border-2 border-border bg-card px-4 py-3">
-        <div className="text-[11px] font-medium tracking-wide text-muted-foreground">
-          当前默认电脑及运行
-        </div>
-        {/* 电脑和智能体的切换入口。绝对定位浮在卡片右上角：平时几乎看不见，
-            也不占布局宽度，不会把上面那行标题挤出截断。 */}
-        <DefaultRuntimePicker
-          instances={orderedInstances}
-          platformVersion={platformVersion}
-          value={typeof defaultRuntime === "string" ? defaultRuntime : ""}
-          onChange={(value) => setDefaultMutation.mutate(value)}
-          onDetectAgents={(daemonId) => detectAgentsMutation.mutate(daemonId)}
-          detectingDaemonId={
-            detectAgentsMutation.isPending ? detectAgentsMutation.variables ?? null : null
-          }
-        />
-        {defaultQuery.isLoading && defaultRuntime === undefined ? (
-          <div className="mt-2 flex items-center gap-2 text-sm text-muted-foreground">
-            <Loader2 size={15} className="animate-spin" />
-            <span>加载中…</span>
-          </div>
-        ) : (
-        <>
-        <div className="mt-1 flex min-w-0 items-center gap-3">
-          <div className="shrink-0 rounded-lg bg-muted p-2 text-muted-foreground">
-            <Monitor size={16} />
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="flex min-w-0 items-center gap-2">
-              <span className="truncate text-sm font-medium text-foreground">
-                {currentComputerName}
-              </span>
-              <AvailabilityBadge available={currentComputerOnline} loading={currentComputerLoading}>
-                {currentComputerStatus}
-              </AvailabilityBadge>
-            </div>
-            <div className="mt-0.5 truncate text-xs text-muted-foreground">
-              {currentDaemon?.machine_id
-                ? `设备签名:${currentDaemon.machine_id}`
-                : currentComputerDescription}
-            </div>
-            {defaultRuntime === "sandbox" ? (
-              <div className="mt-0.5 text-[11px] text-muted-foreground">
-                {sandboxVersionLabel}
-              </div>
-            ) : null}
-            {currentDaemonVersion ? (
-              <div className="mt-0.5 flex min-w-0 items-center gap-3 text-[11px] text-muted-foreground">
-                <span className="shrink-0">连接程序版本：{currentDaemonVersion}</span>
-                {currentDaemon?.blade_home ? (
-                  <span className="flex min-w-0 items-center gap-1">
-                    <span className="min-w-0 truncate" title={currentDaemon.blade_home}>
-                      目录：{currentDaemon.blade_home}
-                    </span>
-                    <BladeHomeHint />
-                  </span>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
-        </div>
-        <div className="ml-11 mt-2 flex min-w-0 items-center gap-2 border-t border-border pt-2 text-xs">
-          <Bot size={14} className="shrink-0 text-muted-foreground" />
-          <span className="truncate font-medium text-foreground">{currentAgentName}</span>
-          <span className="truncate text-[11px] text-muted-foreground">
-            {currentAgentVersion}
-          </span>
-          <AvailabilityBadge available={currentAgentAvailable} loading={currentComputerLoading}>
-            {currentAgentAvailable ? "智能体可用" : "智能体不可用"}
-          </AvailabilityBadge>
-          {currentDaemon && currentNativeRuntime ? (
-            <Button
-              type="button"
-              onClick={() => openAgentCliSession(currentDaemon.id, currentNativeRuntime.id)}
-              disabled={!currentAgentAvailable}
-              title={currentAgentAvailable ? "打开 CLI 会话" : "该智能体当前不可用"}
-              aria-label={`打开 ${currentAgentName} 的 CLI 会话`}
-              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              <Terminal size={13} />
-            </Button>
-          ) : null}
-        </div>
-        </>
-        )}
-      </div>
-
       {isDesktopClient() ? (
         <div className="rounded-lg border border-border bg-card px-4 py-3 text-sm">
           <div className="flex items-center justify-between gap-3">
@@ -317,31 +156,17 @@ export function RuntimePanel({ children }: { children?: ReactNode }) {
 
           <TabsContent value="sandbox">
             <SandboxCard
-              description="默认的云端 Blade Agent 沙盒运行环境"
+              description="智能体在云电脑中处理任务"
               versionLabel={sandboxVersionLabel}
-              selected={defaultRuntime === "sandbox"}
-              currentAgent={defaultRuntime === "sandbox" ? "BladeAgent" : null}
             />
           </TabsContent>
 
           {orderedInstances.filter((instance) => instance.id === selectedComputerId).map((inst) => {
-          const selectedNativeRuntime = (inst.agent_runtimes ?? []).find(
-            (runtime) => defaultRuntime === `native:${inst.id}:${runtime.id}`,
-          )
-          const selectedAgentName = defaultRuntime === inst.id
-            ? "BladeAgent"
-            : selectedNativeRuntime?.display_name || null
-          const daemonIsSelected = Boolean(selectedAgentName)
           return (
             <TabsContent key={inst.id} value={inst.id}>
             <DaemonCard
               instance={inst}
-              selected={daemonIsSelected}
-              selectedAgentName={selectedAgentName}
               embedded
-              // 点电脑卡片只是展开它，**不改运行时**。切换默认电脑和智能体、
-              // 检测智能体都只在上面那张卡片右上角的入口里做——点一下就把默认
-              // 运行时换掉太容易误触，查看和切换是两件事。
               onRefresh={() => invalidateComputerCaches(queryClient)}
               onOpenCli={() => openAgentCliSession(inst.id, getDefaultShellRuntime(inst.os))}
               onOpenRoam={supportsRoam(inst.os) ? () => openRoam(inst.id) : undefined}

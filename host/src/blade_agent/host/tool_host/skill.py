@@ -347,9 +347,9 @@ class SkillKernel:
         """读 SKILL.md：container skill 经运行时 exec 读，host skill 交给 skills 模块。
 
         两条分支读的是不同的文件系统，这由 ``source_kind`` 决定而不是由运行时
-        决定：container 来源的 md_path 是容器 / daemon 内路径，host 来源的
+        决定：container 来源的 md_path 是容器内路径，host 来源的
         md_path 是服务端路径。所以 host 分支不能改走 file_system——那会把路径
-        当成运行时路径解析，daemon 会话下直接读不到。
+        当成运行时路径解析，沙盒里直接读不到。
         """
         if getattr(meta, "source_kind", "host") == "container":
             exec_fn = self._container_exec_fn(session_id)

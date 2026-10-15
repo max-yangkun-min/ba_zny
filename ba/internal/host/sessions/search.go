@@ -279,16 +279,6 @@ func (r *Reader) searchSessionAllowed(ctx context.Context, sessionID string) (bo
 	if !errors.Is(err, sql.ErrNoRows) && !isMissingSearchTable(err) {
 		return false, err
 	}
-	var runtimeType string
-	err = r.db.QueryRowContext(ctx, `SELECT runtime_type FROM session_runtime WHERE session_id=`+r.bind(1), sessionID).Scan(&runtimeType)
-	if err == nil {
-		if runtimeType == "daemon" || runtimeType == "native" {
-			return false, nil
-		}
-	}
-	if err != nil && !errors.Is(err, sql.ErrNoRows) && !isMissingSearchTable(err) {
-		return false, err
-	}
 	return true, nil
 }
 

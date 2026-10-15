@@ -38,11 +38,8 @@ func TestPlanningFileMutationsUseConfinedExecution(t *testing.T) {
 			rejected                    bool
 		}{
 			{"sandbox", "planning", "sandbox", "/workspace/project", false},
-			{"native", "planning", "native", `C:\Users\alice\project`, false},
 			{"sandbox absolute", "planning", "sandbox", "/workspace/project", false},
-			{"native absolute", "planning", "native", `C:\Users\alice\project`, false},
 			{"sandbox rejected link", "planning", "sandbox", "/workspace/project", true},
-			{"native rejected link", "planning", "native", `C:\Users\alice\project`, true},
 			{"ordinary agent write", "executing", "sandbox", "/workspace/project", false},
 		} {
 			t.Run(tool+"/"+tc.name, func(t *testing.T) {
@@ -50,7 +47,7 @@ func TestPlanningFileMutationsUseConfinedExecution(t *testing.T) {
 				if tc.rejected {
 					env.err = errors.New("refusing to write through symlink path")
 				}
-				d := &Dispatcher{execution: env, spec: serverapi.RunSpec{Mode: tc.mode, PathNamespace: tc.namespace, CWD: tc.root, WorkspaceRoot: tc.root}}
+				d := &Dispatcher{execution: env, spec: serverapi.RunSpec{Mode: tc.mode, CWD: tc.root, WorkspaceRoot: tc.root}}
 				args := map[string]any{"path": "PLAN.yaml", "content": strings.ReplaceAll(original, "Before", "After"), "edits": []any{map[string]any{"old_text": "Before", "new_text": "After"}}}
 				if strings.Contains(tc.name, "absolute") {
 					args["path"] = d.planPath()

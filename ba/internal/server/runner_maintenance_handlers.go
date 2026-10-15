@@ -84,7 +84,7 @@ func RegisterRunnerMaintenanceHandlers(mux *http.ServeMux, c consumer.Consumer, 
 	}
 	register("tick", driver.tick)
 	register("recover-answers", func(ctx context.Context) error {
-		rows, err := c.DB.QueryContext(ctx, `SELECT s.id,s.user_id FROM sessions s LEFT JOIN session_runtime r ON r.session_id=s.id WHERE r.runtime_type IS NULL OR r.runtime_type<>'native'`)
+		rows, err := c.DB.QueryContext(ctx, `SELECT s.id,s.user_id FROM sessions s`)
 		if err != nil {
 			return err
 		}

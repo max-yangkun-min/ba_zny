@@ -40,10 +40,9 @@ func TestBashRelativeCWDUsesSessionDirectory(t *testing.T) {
 		{"/workspace/project", "$HOME/sub", "/home/agent", "sandbox", "/home/agent/sub"},
 		{"/workspace/project", "${HOME}/sub", "/home/agent", "sandbox", "/home/agent/sub"},
 		{"/workspace/project", "~/sub", "/home/agent", "sandbox", "/home/agent/sub"},
-		{`C:\work\project`, "sub", `C:\Users\agent`, "native", `C:\work\project\sub`},
 	} {
 		e := &inputExecution{}
-		d := &Dispatcher{execution: e, spec: serverapi.RunSpec{CWD: tc.cwd, RuntimeHome: tc.home, PathNamespace: tc.namespace}}
+		d := &Dispatcher{execution: e, spec: serverapi.RunSpec{CWD: tc.cwd, RuntimeHome: tc.home}}
 		r := d.Call(context.Background(), "root", "bash:Bash", "call", map[string]any{"description": "fixture command", "command": "echo test", "cwd": tc.raw})
 		if r.IsError || e.command.CWD != tc.want {
 			t.Fatalf("cwd=%q want=%q result=%+v", e.command.CWD, tc.want, r)
@@ -53,7 +52,7 @@ func TestBashRelativeCWDUsesSessionDirectory(t *testing.T) {
 
 func TestBashCWDUsesCallEnvironment(t *testing.T) {
 	e := &inputExecution{}
-	d := &Dispatcher{execution: e, spec: serverapi.RunSpec{CWD: "/workspace/project", PathNamespace: "sandbox"}}
+	d := &Dispatcher{execution: e, spec: serverapi.RunSpec{CWD: "/workspace/project"}}
 	r := d.Call(context.Background(), "root", "bash:Bash", "call", map[string]any{
 		"description": "fixture command", "command": "pwd", "cwd": "${PROJECT_DIR}/web",
 		"env": map[string]any{"PROJECT_DIR": "/root/projects/example"},
@@ -132,7 +131,7 @@ func TestQwenForegroundAndBackgroundRespectOriginalPathAtExplicitCWD(t *testing.
 	for _, background := range []bool{false, true} {
 		for _, exists := range []bool{false, true} {
 			e := &inputExecution{existing: map[string]bool{"/workspace/sub/报告 Q1/a.txt": exists}}
-			d := &Dispatcher{execution: e, workspace: t.TempDir(), spec: serverapi.RunSpec{Model: "qwen3.5", RuntimeType: "sandbox", CWD: "/workspace", SessionID: "s1", UserID: "alice", BgHostRoot: filepath.Join(t.TempDir(), "bg"), BgContainerRoot: "/var/blade/bg"}}
+			d := &Dispatcher{execution: e, workspace: t.TempDir(), spec: serverapi.RunSpec{Model: "qwen3.5", CWD: "/workspace", SessionID: "s1", UserID: "alice", BgHostRoot: filepath.Join(t.TempDir(), "bg"), BgContainerRoot: "/var/blade/bg"}}
 			args := map[string]any{"description": "fixture command", "command": "cat '报告 Q1/a.txt'", "cwd": "sub"}
 			name := "Bash"
 			if background {

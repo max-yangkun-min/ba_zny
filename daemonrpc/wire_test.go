@@ -16,7 +16,6 @@ func TestWireBytes(t *testing.T) {
 		value any
 		wire  string
 	}{
-		{MethodSessionRuntimeFence, RuntimeFenceParams{Action: "open"}, `{"action":"open"}`},
 		{MethodPrepareExecution, ExecutionIDParams{ExecutionID: "e"}, `{"execution_id":"e"}`},
 		{MethodExecuteCommand, ExecuteCommandParams{AgentAccess: true, Command: "echo abc", Cwd: "/w", Env: map[string]string{"LANG": "C"}, ExecutionID: "e", MaxOutputBytes: 100, TimeoutSec: 1.5}, `{"agent_access":true,"command":"echo abc","cwd":"/w","env":{"LANG":"C"},"execution_id":"e","max_output_bytes":100,"timeout_sec":1.5}`},
 		{"command-null-env", ExecuteCommandParams{AgentAccess: true, Command: "true", Cwd: "", ExecutionID: "e", MaxOutputBytes: 100}, `{"agent_access":true,"command":"true","cwd":"","env":null,"execution_id":"e","max_output_bytes":100,"timeout_sec":0}`},
@@ -33,8 +32,6 @@ func TestWireBytes(t *testing.T) {
 		{MethodWriteFileChunk, FileWriteChunkParams{ContentBase64: content, Offset: &zero, WriteID: "u"}, `{"content_base64":"YWJj","offset":0,"write_id":"u"}`},
 		{MethodCommitFileWrite, WriteIDParams{WriteID: "u"}, `{"write_id":"u"}`},
 		{MethodAbortFileWrite, WriteIDParams{WriteID: "u"}, `{"write_id":"u"}`},
-		{"fence-result", RuntimeFenceResult{RuntimeGeneration: 1, RuntimeSessionID: "s", State: "open"}, `{"runtime_generation":1,"runtime_session_id":"s","state":"open"}`},
-		{"fence-cleanup", RuntimeFenceResult{Cleaned: true, RuntimeGeneration: 1, RuntimeSessionID: "s", State: "closed"}, `{"cleaned":true,"runtime_generation":1,"runtime_session_id":"s","state":"closed"}`},
 		{"prepare-result", PrepareExecutionResult{Prepared: true}, `{"prepared":true}`},
 		{"command-result", CommandResult{ExitCode: &exit, Output: "abc"}, `{"exit_code":7,"output":"abc","timed_out":false,"truncated":false}`},
 		{"command-null-exit", CommandResult{TimedOut: true, Truncated: true}, `{"exit_code":null,"output":"","timed_out":true,"truncated":true}`},

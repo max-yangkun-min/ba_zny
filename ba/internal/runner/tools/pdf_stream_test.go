@@ -55,7 +55,6 @@ func TestPDFDispatchStreamsOriginalInputAndKeepsNativePaths(t *testing.T) {
 	checksum := hex.EncodeToString(digest.Sum(nil))
 	for _, tc := range []struct{ name, cwd, path string }{
 		{"sandbox", "/work", "/tmp/大扫描.pdf"},
-		{"daemon", `C:\Users\alice\work`, `C:\Users\alice\work\大扫描.pdf`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var received atomic.Bool
@@ -77,9 +76,9 @@ func TestPDFDispatchStreamsOriginalInputAndKeepsNativePaths(t *testing.T) {
 				t.Fatal(err)
 			}
 			env := &pdfEnvironment{input: &pdfInput{remaining: size}, size: size, checksum: checksum}
-			spec := serverapi.RunSpec{RuntimeType: tc.name, CWD: tc.cwd, Provider: serverapi.Provider{SupportsVision: true}}
+			spec := serverapi.RunSpec{CWD: tc.cwd, Provider: serverapi.Provider{SupportsVision: true}}
 			if tc.name == "daemon" {
-				spec.PathNamespace = "native"
+
 			}
 			d := &Dispatcher{execution: env, spec: spec, api: api, lookup: serverapi.Lookup{SessionID: "s1", UserID: "alice"}}
 			result := d.read(context.Background(), "pdf", map[string]any{"path": tc.path, "pages": "3,1,3"})

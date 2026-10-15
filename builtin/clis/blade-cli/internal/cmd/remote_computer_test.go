@@ -69,23 +69,6 @@ func TestRemoteComputerListShowsBothColumns(t *testing.T) {
 	}
 }
 
-func TestRemoteComputerListMarksPrimaryRuntime(t *testing.T) {
-	t.Setenv("BLADE_SESSION_ID", "s1")
-	server := computerServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(t, w, map[string]any{"computers": []map[string]any{
-			computerFixture("mac-studio", true, true, true),
-		}})
-	})
-
-	out, err := runRootForTest(t, server.URL, "remote-computer", "list")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out, "主运行时") {
-		t.Fatalf("primary runtime not marked:\n%s", out)
-	}
-}
-
 func TestRemoteComputerListEmptyGuidesToSettings(t *testing.T) {
 	t.Setenv("BLADE_SESSION_ID", "s1")
 	server := computerServer(t, func(w http.ResponseWriter, _ *http.Request) {

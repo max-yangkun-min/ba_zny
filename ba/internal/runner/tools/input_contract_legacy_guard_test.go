@@ -18,7 +18,7 @@ func TestLegacyMkdirGuardPreventsForegroundAndBackgroundExecution(t *testing.T) 
 				t.Fatal(err)
 			}
 			spec.CWD = "/workspace"
-			spec.RuntimeType = "sandbox"
+
 			spec.SessionID = "s1"
 			spec.UserID = "u"
 			spec.BgHostRoot = filepath.Join(t.TempDir(), "bg")
@@ -98,7 +98,7 @@ func TestMissingBashDescriptionIsRejectedBeforeExecution(t *testing.T) {
 	for _, name := range []string{"Bash", "BgBash"} {
 		for _, description := range []any{nil, "", " \t "} {
 			execution := &inputExecution{}
-			dispatcher := &Dispatcher{execution: execution, spec: serverapi.RunSpec{CWD: "/workspace", RuntimeType: "sandbox"}}
+			dispatcher := &Dispatcher{execution: execution, spec: serverapi.RunSpec{CWD: "/workspace"}}
 			args := map[string]any{"command": "echo fixture"}
 			if description != nil {
 				args["description"] = description

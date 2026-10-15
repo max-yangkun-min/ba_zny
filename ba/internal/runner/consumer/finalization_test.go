@@ -22,7 +22,7 @@ func endedRun(t *testing.T, c Consumer, runID string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	start, _ := sessions.RunStartEntry(runID, json.RawMessage(`{"mode":"executing","runtime_type":"daemon"}`))
+	start, _ := sessions.RunStartEntry(runID, json.RawMessage(`{"mode":"executing"}`))
 	if _, err = w.Append(context.Background(), start); err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +314,7 @@ func TestHeadlessCompletedRunNeverQueuesAutomaticFinalization(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			spec, _ := json.Marshal(map[string]any{"mode": "executing", "runtime_type": "sandbox", "headless": headless})
+			spec, _ := json.Marshal(map[string]any{"mode": "executing", "headless": headless})
 			start, _ := sessions.RunStartEntry("r1", spec)
 			assistant := sessions.Entry{Kind: "message", ID: "assistant", Message: json.RawMessage(`{"role":"assistant","content":"done"}`)}
 			end, _ := sessions.RunEndEntry("r1", sessions.RunOutcome{Status: "completed"})

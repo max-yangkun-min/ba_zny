@@ -11,7 +11,6 @@ import json
 import os
 from pathlib import Path
 import sys
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from fastapi import FastAPI
@@ -34,15 +33,15 @@ manager = SessionManager(workspace)
 bind_offline_history(manager)
 engine = make_context_engine(workspace.parent / f"worker-{port}", manager)
 engine.ensure_user_home_async = AsyncMock()
-runtime = SimpleNamespace(runtime_type="daemon", runtime_state="active", daemon_id="fixture")
-index = SimpleNamespace(get=lambda _: runtime, get_including_closed=lambda _: runtime)
+
+
 queue = SessionMessageQueueService(SessionMessageQueueStore(manager.workspace / ".sessions.db"))
 sio = BusinessSocket()
 for module in (deps, handlers):
     module.get_engine = lambda: engine
     module.get_session_message_queue = lambda: queue
     module.get_session_access_host_store = lambda: SessionAccessHostStore(workspace)
-    module.get_session_runtime_index = lambda: index
+
 handlers._license_ok = AsyncMock(return_value=True)
 deps.get_registry_pat_for_user = lambda *args, **kwargs: None
 deps.get_socketio_server = lambda: sio

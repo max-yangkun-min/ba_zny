@@ -213,13 +213,11 @@ def _write_skill_doc(
     )
 
 
-
-
 @pytest.mark.asyncio
 async def test_engine_child_spec_uses_runtime_filtered_builtin_skills(monkeypatch, tmp_path):
     engine = _new_engine(tmp_path, runtime=_FileOnlyRuntime())
     sid = engine.create_session("intent", memory_enabled=False)
-    monkeypatch.setattr(engine, "_prompt_builtin_skills_for_session", lambda sid: [])
+    monkeypatch.setattr(engine, "_builtin_skills", [])
     from blade_agent.host.orchestrator.runtime_services import RuntimeQueryServices
     original = RuntimeQueryServices._build_prompt
     captured = {}
@@ -250,7 +248,6 @@ async def test_root_and_fork_share_direct_instruction_runtime_resolver(monkeypat
 @pytest.mark.asyncio
 async def test_batch_runtime_instructions_reach_root_snapshot_and_child(monkeypatch, tmp_path):
     from blade_agent.server.routes import internal_runner
-    from blade_agent.server import deps
     home, workspace = tmp_path / "runtime-home", tmp_path / "runtime-workspace"
     home.mkdir()
     workspace.mkdir()
@@ -259,10 +256,9 @@ async def test_batch_runtime_instructions_reach_root_snapshot_and_child(monkeypa
     sid = engine.create_session("intent", memory_enabled=False)
     engine.session_manager.update_workspace_path(sid, str(workspace))
     context = WorkspaceRuntimeContext(host_path=workspace, tool_cwd=str(workspace), lease_binding="native:test",
-                                      validate_host_path=False, runtime_home=str(home), path_namespace="native")
+                                      validate_host_path=False, runtime_home=str(home))
     monkeypatch.setattr(engine, "_workspace_context_for_session", lambda sid: context)
     monkeypatch.setattr(internal_runner, "_registry_token", AsyncMock(return_value=None))
-    monkeypatch.setattr(deps, "get_session_runtime_index", lambda: SimpleNamespace(get=lambda sid: None))
     request = internal_runner.RunLookup(session_id=sid, user_id=engine.get_session(sid).user_id,
                                        input=internal_runner.ChatInput(message="update instructions"))
     root = await internal_runner.load_context_atoms(request, engine=engine)
@@ -367,8 +363,6 @@ def test_engine_wraps_llm_with_tracing_client_when_provider_available(
     assert engine._tracing_provider is tracing_provider
     assert engine.runtime_services.config.default_model == engine._llm.default_model
     assert engine._tracing_provider is tracing_provider
-
-
 
 
 @pytest.mark.asyncio
@@ -1281,7 +1275,6 @@ def test_engine_registers_tool_providers_by_capability(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-
     engine = Engine(
 
         tmp_path / "workspace",
@@ -1625,27 +1618,6 @@ async def test_engine_skill_stats_and_session_skills_use_skill_id(
     assert next(
         item for item in engine.search_skills(builtin_id) if item["skill_id"] == builtin_id
     )["builtin"] is True
-
-    # HTTP workers do not own the daemon WebSocket; their paths come from the
-    # persisted daemon record instead of a process-local connection.
-    engine._session_runtime_index = SimpleNamespace(
-        get=lambda _sid: SimpleNamespace(runtime_type="daemon", daemon_id="daemon-1")
-    )
-    engine._daemon_registry = SimpleNamespace(get=lambda _did: None)
-    engine._daemon_store = SimpleNamespace(
-        get_instance=lambda _did: SimpleNamespace(blade_home="/home/alice/.blade")
-    )
-    daemon_skills = await engine.list_session_skills(session_id)
-    assert next(
-        item for item in daemon_skills if item["skill_id"] == "finance/close"
-    )["path"] == (
-        f"/home/alice/.blade/runtime/{session_id}/skills/finance/close/SKILL.md"
-    )
-    assert any(
-        item["builtin"]
-        and item["path"].startswith("/home/alice/.blade/.agents/skills/")
-        for item in daemon_skills
-    )
 
 
 @pytest.mark.asyncio

@@ -96,7 +96,7 @@ func TestSessionEagerToolsReachModelAndCallMCP(t *testing.T) {
 			w.Write([]byte(`{"system_prompt":"child","context_loop_name":"agent:one","context_atoms":[],"tools":[],"tool_names":{}}`))
 			return
 		}
-		w.Write([]byte(`{"spec":{"mode":"executing","runtime_type":"sandbox","tools":[],"tool_names":{}},"atoms":[]}`))
+		w.Write([]byte(`{"spec":{"mode":"executing","tools":[],"tool_names":{}},"atoms":[]}`))
 	}))
 	defer python.Close()
 	client, _ := serverapi.New(python.URL, make([]byte, 32))
@@ -107,7 +107,7 @@ func TestSessionEagerToolsReachModelAndCallMCP(t *testing.T) {
 	}
 
 	for _, session := range []string{"main", "worker"} {
-		lookup := serverapi.Lookup{SessionID: session, UserID: "alice", EffectiveMode: "executing", RuntimeType: "sandbox"}
+		lookup := serverapi.Lookup{SessionID: session, UserID: "alice", EffectiveMode: "executing"}
 		prepared, err := client.PrepareRun(ctx, lookup)
 		if err != nil {
 			t.Fatal(err)
@@ -221,7 +221,7 @@ func TestSessionEagerToolsReachModelAndCallMCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkCount(3)
-	disabledLookup := serverapi.Lookup{SessionID: "main", UserID: "alice", EffectiveMode: "executing", RuntimeType: "sandbox"}
+	disabledLookup := serverapi.Lookup{SessionID: "main", UserID: "alice", EffectiveMode: "executing"}
 	if result, err := client.RunPlugin(ctx, disabledLookup, map[string]any{"source": "session:personal-assistant", "tool": "send_user_message", "arguments": map[string]any{"text": "disabled"}}); err == nil && !result.IsError {
 		t.Fatal("lazy run bypassed disabled tool selection")
 	}
@@ -234,7 +234,7 @@ func TestSessionEagerToolsReachModelAndCallMCP(t *testing.T) {
 	}
 	write("main", "mcp-sources.json", []map[string]any{{"id": "personal-assistant", "url": mcpServer.URL, "exposure": "lazy"}})
 	checkCount(0)
-	lazyLookup := serverapi.Lookup{SessionID: "main", UserID: "alice", EffectiveMode: "executing", RuntimeType: "sandbox"}
+	lazyLookup := serverapi.Lookup{SessionID: "main", UserID: "alice", EffectiveMode: "executing"}
 	lazy, err := client.PrepareRun(ctx, lazyLookup)
 	if err != nil {
 		t.Fatal(err)

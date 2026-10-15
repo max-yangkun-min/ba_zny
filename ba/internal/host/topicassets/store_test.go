@@ -25,13 +25,11 @@ const fixtureSchema = `
  CREATE TABLE chat_group_member(group_id TEXT REFERENCES chat_groups(id) ON DELETE CASCADE,user_id TEXT,role TEXT,PRIMARY KEY(group_id,user_id));
  CREATE TABLE chat_group_asset(group_id TEXT REFERENCES chat_groups(id) ON DELETE CASCADE,path TEXT,size INTEGER NOT NULL,sha256 TEXT NOT NULL,submitted_by TEXT NOT NULL,session_id TEXT,message TEXT NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(group_id,path));
  CREATE TABLE sessions(id TEXT PRIMARY KEY,user_id TEXT,chat_group_id TEXT);
- CREATE TABLE session_runtime(session_id TEXT PRIMARY KEY,runtime_type TEXT);
  INSERT INTO chat_groups VALUES('topic','creator');
  INSERT INTO users VALUES('owner','owner_login','所有者'),('editor','editor_login','编辑者'),('viewer','viewer_login',NULL);
  INSERT INTO chat_group_member VALUES('topic','owner','owner'),('topic','editor','editor'),('topic','viewer','viewer');
  INSERT INTO sessions VALUES('session','editor','topic'),('other-session','owner','topic'),('ungrouped','editor',NULL),('desktop','editor','topic'),('unbound','editor','topic');
- INSERT INTO session_runtime VALUES('session','sandbox'),('other-session','sandbox'),('ungrouped','sandbox'),('desktop','daemon');
-`
+ `
 
 func fixture(t *testing.T) *Store {
 	t.Helper()
@@ -163,11 +161,7 @@ func TestRolesAndSessionBindingAreFresh(t *testing.T) {
 	if _, err := s.ResolveSession(ctx, "ungrouped", "editor", "viewer"); !errors.Is(err, ErrNoTopic) {
 		t.Fatal(err)
 	}
-	for _, session := range []string{"desktop", "unbound"} {
-		if _, err := s.ResolveSession(ctx, session, "editor", "viewer"); !errors.Is(err, ErrSandboxOnly) {
-			t.Fatal(session, err)
-		}
-	}
+
 	if _, err := s.ResolveSession(ctx, "session", "editor", "editor"); err != nil {
 		t.Fatal(err)
 	}

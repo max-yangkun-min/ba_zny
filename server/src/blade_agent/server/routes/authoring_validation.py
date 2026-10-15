@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from blade_agent.host.skills import parse_skill_markdown
-from blade_agent.host.skills.mcp_runtime import native_mcp2cli_command
+from blade_agent.host.skills.mcp_runtime import mcp2cli_command
 from blade_agent.host.solutions import SolutionLoadError, SolutionNotFound, load_manifest
 from blade_agent.host.tool_host._plan_skill_validators import validate_skill_flow, validate_skill_md
 from blade_agent.server.auth import AuthenticatedUser
@@ -120,7 +120,7 @@ def _validate_skill_dir(
     mcp_manifest = skill_dir / "mcp.json"
     if mcp_manifest.is_file():
         try:
-            native_mcp2cli_command(
+            mcp2cli_command(
                 mcp_manifest,
                 skill_dir=str(skill_dir),
             )

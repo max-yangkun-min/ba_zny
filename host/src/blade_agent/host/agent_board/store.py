@@ -18,14 +18,11 @@ from sqlalchemy.orm import Session
 from .. import db
 from ..db_models import AgentBoardProject as AgentBoardProjectRow
 from ..db_models import AgentBoardProjectMember as AgentBoardProjectMemberRow
-from ..db_models import AgentBoardProjectRuntime as AgentBoardProjectRuntimeRow
 from ..db_models import AgentBoardSession as AgentBoardSessionRow
 from ..db_models import AgentBoardTask as AgentBoardTaskRow
 from ..db_models import AgentBoardTaskRun as AgentBoardTaskRunRow
 from ..db_models import AppDevPortLeaseRow
-from ..db_models import SessionRuntimeRow
 from ..worker_roles import prepare_once
-from ..sessions import is_daemon_backed
 from ._agent_config_store import AgentConfigStoreMixin
 from ._member_store import MemberStoreMixin
 from ._port_lease_store import PortLeaseStoreMixin
@@ -37,7 +34,6 @@ from ._task_run_store import (
 from ._task_run_store import TaskRunStoreMixin, insert_queued_task_run
 from .models import (
     AgentBoardProject,
-    AgentBoardProjectRuntime,
     AgentBoardSession,
     AgentBoardTask,
     AgentBoardTaskStatus,
@@ -49,8 +45,6 @@ def _now_iso() -> str:
 
 
 def _project_workspace_key(
-    runtime_type: str,
-    daemon_id: str | None,
     workspace_path: str,
     owner_session_id: str | None = None,
 ) -> str:
@@ -64,7 +58,7 @@ def _project_workspace_key(
         return json.dumps(
             ["session", owner_session_id], ensure_ascii=False, separators=(",", ":")
         )
-    scope = f"daemon:{daemon_id or ''}" if is_daemon_backed(runtime_type) else "sandbox"
+    scope = "sandbox"
     return json.dumps([scope, workspace_path], ensure_ascii=False, separators=(",", ":"))
 
 
@@ -135,8 +129,6 @@ def _row_to_session(row) -> AgentBoardSession:  # noqa: ANN001
     )
 
 
-
-
 def _row_to_task(row) -> AgentBoardTask:  # noqa: ANN001
     return AgentBoardTask(
         id=row[0],
@@ -157,8 +149,6 @@ def _row_to_task(row) -> AgentBoardTask:  # noqa: ANN001
         updated_at=row[15],
         assignee_user_id=row[16],
     )
-
-
 
 
 _UNSET = object()
@@ -215,7 +205,6 @@ class AgentBoardStore(
         )
 
     def _run_startup_backfills(self) -> None:
-        self._backfill_project_runtime_bindings()
         self._backfill_project_workspace_keys()
         self._backfill_project_owner_members()
 
@@ -230,16 +219,6 @@ class AgentBoardStore(
         them waits.
         """
         with self._sessionmaker() as s:
-            runtime = s.execute(
-                sa.select(sa.func.count())
-                .select_from(AgentBoardProjectRow)
-                .where(
-                    ~sa.exists().where(
-                        AgentBoardProjectRuntimeRow.project_id
-                        == AgentBoardProjectRow.id
-                    )
-                )
-            ).scalar_one()
             members = s.execute(
                 sa.select(sa.func.count())
                 .select_from(AgentBoardProjectRow)
@@ -251,61 +230,12 @@ class AgentBoardStore(
                 )
             ).scalar_one()
             keys = len(self._outstanding_workspace_key_updates(s))
-        return f"{runtime}-{keys}-{members}"
+        return f"{keys}-{members}"
 
-    def _backfill_project_runtime_bindings(self) -> None:
-        """Give existing projects one durable binding, then stop inferring at runtime."""
-        now = _now_iso()
-        with self._lock, self._sessionmaker() as s:
-            missing_ids = s.execute(
-                sa.select(AgentBoardProjectRow.id).where(
-                    ~sa.exists().where(
-                        AgentBoardProjectRuntimeRow.project_id
-                        == AgentBoardProjectRow.id
-                    )
-                )
-            ).scalars().all()
-            for project_id in missing_ids:
-                linked_runtime = s.execute(
-                    sa.select(
-                        SessionRuntimeRow.runtime_type,
-                        SessionRuntimeRow.daemon_id,
-                    )
-                    .select_from(AgentBoardSessionRow)
-                    .join(
-                        SessionRuntimeRow,
-                        SessionRuntimeRow.session_id == AgentBoardSessionRow.session_id,
-                        isouter=True,
-                    )
-                    .where(AgentBoardSessionRow.project_id == project_id)
-                    .order_by(AgentBoardSessionRow.created_at.asc())
-                    .limit(1)
-                ).first()
-                runtime_type = (
-                    str(linked_runtime[0])
-                    if linked_runtime is not None and linked_runtime[0]
-                    else "sandbox"
-                )
-                daemon_id = (
-                    str(linked_runtime[1])
-                    if linked_runtime is not None and linked_runtime[1]
-                    else None
-                )
-                s.execute(
-                    db.dialect_insert(s)(AgentBoardProjectRuntimeRow)
-                    .values(
-                        project_id=project_id,
-                        runtime_type=runtime_type,
-                        daemon_id=daemon_id,
-                        bound_at=now,
-                    )
-                    .on_conflict_do_nothing(index_elements=["project_id"])
-                )
-            s.commit()
 
     @staticmethod
     def _outstanding_workspace_key_updates(s: Session) -> list[tuple[int, str]]:
-        """Projects whose stored ``workspace_key`` differs from the computed one.
+        """Projects missing a stored ``workspace_key``. Existing identities stay fixed.
 
         The backfill and the "is there anything left to do" check share this
         one definition on purpose: two copies of the predicate drift, and the
@@ -322,20 +252,15 @@ class AgentBoardStore(
                 AgentBoardProjectRow.id,
                 AgentBoardProjectRow.workspace_path,
                 AgentBoardProjectRow.workspace_key,
-                AgentBoardProjectRuntimeRow.runtime_type,
-                AgentBoardProjectRuntimeRow.daemon_id,
             )
-            .join(
-                AgentBoardProjectRuntimeRow,
-                AgentBoardProjectRuntimeRow.project_id == AgentBoardProjectRow.id,
+            .where(
+                AgentBoardProjectRow.owner_session_id.is_(None),
+                sa.or_(AgentBoardProjectRow.workspace_key.is_(None), AgentBoardProjectRow.workspace_key == ""),
             )
-            .where(AgentBoardProjectRow.owner_session_id.is_(None))
         ).all()
         outstanding: list[tuple[int, str]] = []
-        for project_id, workspace_path, stored_key, runtime_type, daemon_id in rows:
+        for project_id, workspace_path, stored_key in rows:
             desired = _project_workspace_key(
-                str(runtime_type),
-                str(daemon_id) if daemon_id else None,
                 str(workspace_path),
             )
             if stored_key != desired:
@@ -463,8 +388,6 @@ class AgentBoardStore(
         user_id: str,
         name: str,
         workspace_path: str,
-        runtime_type: str = "sandbox",
-        daemon_id: str | None = None,
         solution_id: str = "",
         biz_role_id: str = "",
     ) -> AgentBoardProject:
@@ -486,8 +409,6 @@ class AgentBoardStore(
                         description="",
                         workspace_path=workspace_path,
                         create_mode="session",
-                        runtime_type=runtime_type,
-                        daemon_id=daemon_id,
                         owner_session_id=session_id,
                     )
                 except IntegrityError:
@@ -503,7 +424,7 @@ class AgentBoardStore(
             # 排出来的就还是 app-dev 的 run。
             container = (
                 self._align_container_workspace(
-                    container, workspace_path, runtime_type, daemon_id
+                    container, workspace_path
                 )
                 or container
             )
@@ -541,8 +462,6 @@ class AgentBoardStore(
         self,
         current: AgentBoardProject,
         workspace_path: str,
-        runtime_type: str,
-        daemon_id: str | None,
     ) -> AgentBoardProject | None:
         """Follow the owning conversation when it moves or rebinds.
 
@@ -552,13 +471,8 @@ class AgentBoardStore(
         created.
         """
         container_id = current.id
-        binding = self.get_runtime(container_id)
         workspace_moved = current.workspace_path != workspace_path
-        runtime_rebound = binding is None or (
-            binding.runtime_type,
-            binding.daemon_id,
-        ) != (runtime_type, daemon_id)
-        if not workspace_moved and not runtime_rebound:
+        if not workspace_moved:
             return current
         now = _now_iso()
         with self._lock, self._sessionmaker() as s:
@@ -567,16 +481,6 @@ class AgentBoardStore(
                     sa.update(AgentBoardProjectRow)
                     .where(AgentBoardProjectRow.id == container_id)
                     .values(workspace_path=workspace_path, updated_at=now)
-                )
-            if runtime_rebound:
-                s.execute(
-                    sa.update(AgentBoardProjectRuntimeRow)
-                    .where(AgentBoardProjectRuntimeRow.project_id == container_id)
-                    .values(
-                        runtime_type=runtime_type,
-                        daemon_id=daemon_id,
-                        bound_at=now,
-                    )
                 )
             s.commit()
         return self.get(container_id)
@@ -662,8 +566,6 @@ class AgentBoardStore(
         workspace_path: str,
         create_mode: str,
         *,
-        runtime_type: str = "sandbox",
-        daemon_id: str | None = None,
         member_user_ids: list[str] | None = None,
         owner_session_id: str | None = None,
     ) -> AgentBoardProject:
@@ -678,8 +580,6 @@ class AgentBoardStore(
                     workspace_path=workspace_path,
                     owner_session_id=owner_session_id,
                     workspace_key=_project_workspace_key(
-                        runtime_type,
-                        daemon_id,
                         workspace_path,
                         owner_session_id,
                     ),
@@ -691,14 +591,6 @@ class AgentBoardStore(
                 .returning(AgentBoardProjectRow.id)
             )
             project_id = result.scalar_one()
-            s.execute(
-                sa.insert(AgentBoardProjectRuntimeRow).values(
-                    project_id=project_id,
-                    runtime_type=runtime_type,
-                    daemon_id=daemon_id,
-                    bound_at=now,
-                )
-            )
             s.execute(
                 sa.insert(AgentBoardProjectMemberRow).values(
                     project_id=project_id,
@@ -790,24 +682,6 @@ class AgentBoardStore(
             return None
         return self.get_for_member(project_id, viewer_user_id)
 
-    def get_runtime(self, project_id: int) -> AgentBoardProjectRuntime | None:
-        with self._sessionmaker() as s:
-            row = s.execute(
-                sa.select(
-                    AgentBoardProjectRuntimeRow.project_id,
-                    AgentBoardProjectRuntimeRow.runtime_type,
-                    AgentBoardProjectRuntimeRow.daemon_id,
-                    AgentBoardProjectRuntimeRow.bound_at,
-                ).where(AgentBoardProjectRuntimeRow.project_id == project_id)
-            ).first()
-        if row is None:
-            return None
-        return AgentBoardProjectRuntime(
-            project_id=int(row[0]),
-            runtime_type=str(row[1]),
-            daemon_id=str(row[2]) if row[2] is not None else None,
-            bound_at=str(row[3]),
-        )
 
     def delete_for_user(self, project_id: int, user_id: str) -> bool:
         with self._lock, self._sessionmaker() as s:

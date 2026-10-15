@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest"
 import {
-  canToggleComputer,
   computerDaemonVersion,
   computerOS,
   computerPlatformLabel,
@@ -16,7 +15,6 @@ function computer(overrides: Partial<SessionComputer> = {}): SessionComputer {
     created_at: "2026-08-26T12:00:00+00:00",
     online: true,
     enabled: false,
-    is_primary: false,
     ...overrides,
   }
 }
@@ -32,20 +30,9 @@ describe("computerState", () => {
     expect(computerState(computer(patch))).toBe(expected)
   })
 
-  it("主运行时压过其他状态", () => {
-    expect(computerState(computer({ is_primary: true, online: false }))).toBe("primary")
-  })
+
 })
 
-describe("canToggleComputer", () => {
-  it("主运行时不能停用——那是会话自己的工作目录所在", () => {
-    expect(canToggleComputer(computer({ is_primary: true }))).toBe(false)
-  })
-
-  it("其余都能动，离线的也能先启动", () => {
-    expect(canToggleComputer(computer({ online: false }))).toBe(true)
-  })
-})
 
 describe("sortComputers", () => {
   const at = (n: number) => `2026-08-2${n}T00:00:00+00:00`

@@ -222,13 +222,10 @@ func (d *Dispatcher) repairPath(ctx context.Context, value, cwd string) (string,
 		return value, nil
 	}
 	original := value
-	windows := d.spec.PathNamespace == "native" && (strings.Contains(cwd, `\`) || len(cwd) >= 2 && cwd[1] == ':')
-	absolute := strings.HasPrefix(value, "/") || windows && (strings.HasPrefix(value, `\`) || len(value) >= 2 && value[1] == ':')
+	absolute := strings.HasPrefix(value, "/")
 	if !absolute && !strings.HasPrefix(value, "$") && !strings.HasPrefix(value, "~") {
 		separator := "/"
-		if windows {
-			separator = `\`
-		}
+
 		original = strings.TrimRight(cwd, `/\`) + separator + value
 	}
 	info, err := d.execution.Stat(ctx, d.resolvePath(original))

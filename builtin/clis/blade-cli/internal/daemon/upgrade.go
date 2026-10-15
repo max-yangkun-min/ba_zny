@@ -47,12 +47,11 @@ type UpgradeProbe struct {
 	// 手头正在进行的活。升级要重启进程，这些都会被打断。
 	RunningCommands  int `json:"running_commands"`
 	TerminalSessions int `json:"terminal_sessions"`
-	NativeSessions   int `json:"native_sessions"`
 }
 
 // Busy 表示现在升级会打断正在进行的工作。
 func (p UpgradeProbe) Busy() bool {
-	return p.RunningCommands > 0 || p.TerminalSessions > 0 || p.NativeSessions > 0
+	return p.RunningCommands > 0 || p.TerminalSessions > 0
 }
 
 // BusyReason 给人看的一句话，说清会打断什么。
@@ -67,9 +66,7 @@ func (p UpgradeProbe) BusyReason() string {
 	if p.TerminalSessions > 0 {
 		parts = append(parts, fmt.Sprintf("%d 个终端会话", p.TerminalSessions))
 	}
-	if p.NativeSessions > 0 {
-		parts = append(parts, fmt.Sprintf("%d 个智能体会话", p.NativeSessions))
-	}
+
 	joined := parts[0]
 	for _, extra := range parts[1:] {
 		joined += "、" + extra
@@ -102,9 +99,6 @@ func (s *Server) Probe() UpgradeProbe {
 	probe.TerminalSessions = len(s.terminalSessions)
 	s.terminalMu.Unlock()
 
-	s.nativeMu.Lock()
-	probe.NativeSessions = len(s.nativeSessions)
-	s.nativeMu.Unlock()
 	return probe
 }
 

@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import ntpath
 from os.path import realpath
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePosixPath
 import posixpath
 import re
 from collections.abc import Mapping
@@ -94,36 +93,14 @@ def resolve_tool_path(
     *,
     user_workspace: str | Path,
     runtime_home: str | Path | None = None,
-    path_namespace: str = "sandbox",
     path_env: Mapping[str, str] | None = None,
 ) -> ResolvedWorkspacePath:
     """Resolve a tool path without imposing a workspace allowlist.
 
-    The selected runtime (Docker sandbox or native daemon) is the authority for
+    The sandbox is the authority for
     filesystem access.  This facade only normalizes path namespaces and maps
     mounted workspace/Home paths back to their host identities when possible.
     """
-    if path_namespace == "native":
-        raw = _expand_runtime_path(
-            raw,
-            home=str(runtime_home or user_workspace),
-            cwd=str(user_workspace),
-            path_env=path_env,
-        )
-        return _resolve_native_path(
-            raw,
-            user_workspace=user_workspace,
-            runtime_home=runtime_home,
-        )
-    if path_namespace != "sandbox":
-        raise ValueError(f"unsupported path namespace: {path_namespace}")
-    windows_resolved = _resolve_windows_native_path(
-        raw,
-        user_workspace=user_workspace,
-        runtime_home=runtime_home,
-    )
-    if windows_resolved is not None:
-        return windows_resolved
     workspace = Path(user_workspace)
     user_home = _infer_user_home(workspace)
     workspace_root = _container_workspace_path_for_host_workspace(workspace)
@@ -179,7 +156,6 @@ def resolve_read_tool_path(
     *,
     user_workspace: str | Path,
     runtime_home: str | Path | None = None,
-    path_namespace: str = "sandbox",
     path_env: Mapping[str, str] | None = None,
 ) -> ResolvedWorkspacePath:
     """Resolve a Read path with the same unrestricted semantics as other tools."""
@@ -187,75 +163,7 @@ def resolve_read_tool_path(
         raw,
         user_workspace=user_workspace,
         runtime_home=runtime_home,
-        path_namespace=path_namespace,
         path_env=path_env,
-    )
-
-
-def _resolve_windows_native_path(
-    raw: str,
-    *,
-    user_workspace: str | Path,
-    runtime_home: str | Path | None = None,
-) -> ResolvedWorkspacePath | None:
-    workspace_text = str(user_workspace)
-    workspace = PureWindowsPath(workspace_text)
-    if not workspace.is_absolute():
-        return None
-    text = (raw or ".").strip() or "."
-    home = PureWindowsPath(str(runtime_home)) if runtime_home is not None else workspace
-    if text == "$HOME":
-        text = str(home)
-    elif text.startswith(("$HOME\\", "$HOME/")):
-        text = str(home / text[6:])
-    candidate = PureWindowsPath(text)
-    if not candidate.is_absolute():
-        candidate = workspace / candidate
-    candidate = PureWindowsPath(ntpath.normpath(str(candidate)))
-    return ResolvedWorkspacePath(
-        _host_path=candidate,  # type: ignore[arg-type]
-        _user_workspace=workspace,  # type: ignore[arg-type]
-        _user_home=home,  # type: ignore[arg-type]
-        _sandbox_path=str(candidate),
-    )
-
-
-def _resolve_native_path(
-    raw: str,
-    *,
-    user_workspace: str | Path,
-    runtime_home: str | Path | None,
-) -> ResolvedWorkspacePath:
-    windows_resolved = _resolve_windows_native_path(
-        raw,
-        user_workspace=user_workspace,
-        runtime_home=runtime_home,
-    )
-    if windows_resolved is not None:
-        return windows_resolved
-
-    workspace = PurePosixPath(str(user_workspace))
-    if not workspace.is_absolute():
-        raise ValueError(f"native workspace must be absolute: {user_workspace}")
-    home = (
-        PurePosixPath(str(runtime_home))
-        if runtime_home is not None
-        else workspace
-    )
-    text = (raw or ".").strip() or "."
-    if text == "$HOME":
-        text = home.as_posix()
-    elif text.startswith("$HOME/"):
-        text = (home / text.removeprefix("$HOME/")).as_posix()
-    candidate = PurePosixPath(text)
-    if not candidate.is_absolute():
-        candidate = workspace / candidate
-    candidate = PurePosixPath(posixpath.normpath(candidate.as_posix()))
-    return ResolvedWorkspacePath(
-        _host_path=Path(candidate.as_posix()),
-        _user_workspace=Path(workspace.as_posix()),
-        _user_home=Path(home.as_posix()),
-        _sandbox_path=candidate.as_posix(),
     )
 
 
@@ -358,26 +266,14 @@ def _infer_user_home(workspace: Path) -> Path:
     return Path(realpath(workspace)) / ".root"
 
 
-_daemon_session_paths: dict[str, str] = {}
-
-
-def register_daemon_session_path(session_id: str, workspace_path: str) -> None:
-    """注册 daemon session 的展示路径（daemon 端真实路径，可能是远程机器上的）。"""
-    _daemon_session_paths[session_id] = workspace_path
-
-
 def session_workspace_display_path(session_id: str, workspace: str | Path) -> str:
     """Return the runtime-visible root for one session workspace."""
     resolved = Path(workspace)
     session_root, relative = _session_workspace_location(resolved)
     if session_root is not None:
-        root = _daemon_session_paths.get(session_id) or _daemon_session_paths.get(
-            session_root.name
-        )
-        if root is None:
-            root = container_workspace_path(session_id)
+        root = container_workspace_path(session_id)
         return root if relative == Path(".") else f"{root}/{relative.as_posix()}"
-    return _daemon_session_paths.get(session_id) or container_workspace_path(session_id)
+    return container_workspace_path(session_id)
 
 
 def _container_workspace_path_for_host_workspace(workspace: Path) -> str:
@@ -392,7 +288,7 @@ def _container_workspace_path_for_host_workspace(workspace: Path) -> str:
         ).as_posix()
     session_root, relative = _session_workspace_location(resolved)
     if session_root is not None:
-        root = _daemon_session_paths.get(session_root.name) or (
+        root = (
             f"{CONTAINER_AGENT_HOME}/{AGENT_WORKSPACE_DIR_NAME}/{session_root.name}"
         )
         return root if relative == Path(".") else f"{root}/{relative.as_posix()}"

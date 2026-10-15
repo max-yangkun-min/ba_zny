@@ -58,7 +58,7 @@ func WithRegistryToken(ctx context.Context, sessionID, token string) context.Con
 }
 
 type Lookup struct {
-	RuntimeType     string            `json:"-"` // inherited from the owning run; never supplied by the model
+	// inherited from the owning run; never supplied by the model
 	Section         string            `json:"section,omitempty"`
 	EffectiveMode   string            `json:"effective_mode,omitempty"`
 	Resume          bool              `json:"resume,omitempty"`
@@ -71,8 +71,6 @@ type Lookup struct {
 }
 
 type ExecutionBinding struct {
-	RuntimeType    string `json:"runtime_type"`
-	DaemonID       string `json:"daemon_id"`
 	SandboxAddress string `json:"sandbox_address"`
 	ContainerID    string `json:"container_id"`
 }
@@ -102,33 +100,32 @@ type RunSpec struct {
 	Tools                  []json.RawMessage   `json:"tools"`
 	ToolSpecs              []json.RawMessage   `json:"tool_specs"`
 	ToolNames              map[string]string   `json:"tool_names"`
-	RuntimeType            string              `json:"runtime_type"`
-	DaemonID               string              `json:"daemon_id"`
-	CWD                    string              `json:"cwd"`
-	RuntimeHome            string              `json:"runtime_home"`
-	PathNamespace          string              `json:"path_namespace"`
-	Mode                   string              `json:"mode"`
-	WorkspaceRoot          string              `json:"workspace_root"`
-	ArtifactsDir           string              `json:"artifacts_dir"`
-	ArtifactsDisplay       string              `json:"artifacts_display"`
-	PlanProgressProvider   Provider            `json:"plan_progress_provider"`
-	MaxTurns               int                 `json:"max_turns"`
-	SandboxAddress         string              `json:"sandbox_address"`
-	ContainerID            string              `json:"container_id"`
-	BranchTip              string              `json:"branch_tip"`
-	Headless               bool                `json:"headless"`
-	OutputSchema           json.RawMessage     `json:"output_schema"`
-	SubmitResultValidator  json.RawMessage     `json:"submit_result_validator"`
-	CompactionRatio        float64             `json:"compaction_ratio"`
-	BgHostRoot             string              `json:"bg_host_root"`
-	BgContainerRoot        string              `json:"bg_container_root"`
-	BgWrapperPath          string              `json:"bg_wrapper_path"`
-	ContextAttachments     json.RawMessage     `json:"context_attachments,omitempty"`
-	Refs                   json.RawMessage     `json:"refs,omitempty"`
-	PluginContext          json.RawMessage     `json:"plugin_context,omitempty"`
-	TopicAssetRefs         json.RawMessage     `json:"topic_asset_refs,omitempty"`
-	TopicAssetNote         json.RawMessage     `json:"topic_asset_note,omitempty"`
-	Raw                    json.RawMessage     `json:"-"`
+
+	CWD         string `json:"cwd"`
+	RuntimeHome string `json:"runtime_home"`
+
+	Mode                  string          `json:"mode"`
+	WorkspaceRoot         string          `json:"workspace_root"`
+	ArtifactsDir          string          `json:"artifacts_dir"`
+	ArtifactsDisplay      string          `json:"artifacts_display"`
+	PlanProgressProvider  Provider        `json:"plan_progress_provider"`
+	MaxTurns              int             `json:"max_turns"`
+	SandboxAddress        string          `json:"sandbox_address"`
+	ContainerID           string          `json:"container_id"`
+	BranchTip             string          `json:"branch_tip"`
+	Headless              bool            `json:"headless"`
+	OutputSchema          json.RawMessage `json:"output_schema"`
+	SubmitResultValidator json.RawMessage `json:"submit_result_validator"`
+	CompactionRatio       float64         `json:"compaction_ratio"`
+	BgHostRoot            string          `json:"bg_host_root"`
+	BgContainerRoot       string          `json:"bg_container_root"`
+	BgWrapperPath         string          `json:"bg_wrapper_path"`
+	ContextAttachments    json.RawMessage `json:"context_attachments,omitempty"`
+	Refs                  json.RawMessage `json:"refs,omitempty"`
+	PluginContext         json.RawMessage `json:"plugin_context,omitempty"`
+	TopicAssetRefs        json.RawMessage `json:"topic_asset_refs,omitempty"`
+	TopicAssetNote        json.RawMessage `json:"topic_asset_note,omitempty"`
+	Raw                   json.RawMessage `json:"-"`
 }
 
 // SandboxServiceSpec contains only the identity needed to resolve the user's
@@ -397,7 +394,7 @@ func (c *Client) PrepareRun(ctx context.Context, lookup Lookup) (PreparedRun, er
 			lookup.Input, err = json.Marshal(input)
 		}
 		if err == nil && value.Spec.StartReason != "manual-compaction" {
-			value.Atoms, err = c.completeAtoms(ctx, lookup, response.Atoms, value.Spec.RuntimeType)
+			value.Atoms, err = c.completeAtoms(ctx, lookup, response.Atoms)
 		}
 	}
 	return value, err
@@ -508,9 +505,9 @@ func (c *Client) RenderSystemSections(ctx context.Context, lookup Lookup, spec R
 	return value.SystemPrompt, err
 }
 
-func (c *Client) completeAtoms(ctx context.Context, lookup Lookup, atoms []Atom, runtimeType string) ([]Atom, error) {
+func (c *Client) completeAtoms(ctx context.Context, lookup Lookup, atoms []Atom) ([]Atom, error) {
 	if c.pluginURL != "" {
-		lookup.RuntimeType = runtimeType
+
 		atom, err := c.lazyAtom(ctx, lookup)
 		if err != nil {
 			return nil, err
@@ -555,18 +552,6 @@ func (c *Client) ResolveToolEnv(ctx context.Context, lookup Lookup) (map[string]
 
 // CallDaemon lets server locate the bound desktop daemon. The request never
 // supplies a daemon ID; server verifies both session and device ownership.
-func (c *Client) CallDaemon(ctx context.Context, lookup Lookup, method string, params any, timeout time.Duration) (json.RawMessage, error) {
-	callCtx, cancel := context.WithTimeout(ctx, timeout+30*time.Second)
-	defer cancel()
-	var value struct {
-		Result json.RawMessage `json:"result"`
-	}
-	err := c.post(callCtx, "/internal/daemon/call", map[string]any{
-		"session_id": lookup.SessionID, "user_id": lookup.UserID,
-		"method": method, "params": params, "timeout": timeout.Seconds(),
-	}, &value)
-	return value.Result, err
-}
 
 type PlatformToolResult struct {
 	Result struct {

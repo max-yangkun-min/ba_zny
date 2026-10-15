@@ -54,7 +54,7 @@ func TestSessionProjectionsWaitForConfigurationPublication(t *testing.T) {
 				done := make(chan map[string]any, 1)
 				go func() {
 					if reader == "search" {
-						payload, err := search.searchConfigurationPayload(context.Background(), "owned", nil)
+						payload, err := search.searchConfigurationPayload(context.Background(), "owned")
 						if err != nil {
 							done <- map[string]any{"error": err.Error()}
 							return

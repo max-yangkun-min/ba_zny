@@ -44,14 +44,12 @@ def entry(monkeypatch, tmp_path):
     monkeypatch.setattr(socketio_handlers, "get_background_sessions", lambda: background)
     monkeypatch.setattr(handlers, "_is_session_owned_by_current_service", AsyncMock(return_value=(True, None)))
     monkeypatch.setattr(handlers, "get_session_message_queue", lambda: queue)
-    monkeypatch.setattr(handlers, "get_session_runtime_index", lambda: SimpleNamespace(get=lambda sid: None, get_including_closed=lambda sid: None))
     monkeypatch.setattr(handlers, "reconcile_app_background_refs", AsyncMock())
     monkeypatch.setattr(handlers, "get_app_cli_runtime", lambda *args, **kwargs: {})
     monkeypatch.setattr(handlers, "clear_app_context", lambda *args: None)
     monkeypatch.setattr(handlers, "referenced_app_context_snapshots", lambda *args: [])
     monkeypatch.setattr(handlers, "get_runtime_env_store", lambda: None)
     bridge = Mock(side_effect=AssertionError("runner must not construct SocketBridge"))
-    monkeypatch.setattr(handlers, "SocketBridge", bridge)
     handle = handlers.register_chat_send_handler(sio)
     return SimpleNamespace(engine=engine, queue=queue, background=background, sio=sio,
                            handle=handle, bridge=bridge, db=database)
@@ -131,50 +129,6 @@ async def test_observer_cancel_or_failure_never_stops_or_forges_terminal(entry, 
     entry.engine.session_manager.write_channel_context.assert_not_called()
     assert not any(call.args[0] == "chat:end" for call in entry.sio.emit.call_args_list)
     assert "s" not in entry.background
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("status", ["completed", "paused", "failed"])
-async def test_native_path_preserves_history_and_terminal_without_runner(monkeypatch, status):
-    import threading
-
-    main_thread = threading.get_ident()
-    writes, events = [], []
-
-    def append(record):
-        assert threading.get_ident() != main_thread
-        writes.append(record)
-        return f"entry-{len(writes)}"
-
-    history = SimpleNamespace(append=append)
-    index = SimpleNamespace(update_status=Mock())
-    engine = SimpleNamespace(
-        session_manager=SimpleNamespace(history_store=lambda sid: history, index=index),
-        get_session_sandbox=lambda sid: None,
-    )
-    done = asyncio.Event()
-    done.set()
-    registry = SimpleNamespace(send_request=AsyncMock(return_value={"ok": True}))
-    monkeypatch.setattr(handlers, "get_daemon_registry", lambda: registry)
-    monkeypatch.setattr(handlers, "native_pending_request", lambda sid: None)
-    monkeypatch.setattr(handlers, "prepare_native_turn", lambda *args: done)
-    monkeypatch.setattr(handlers, "native_turn_status", lambda sid: status)
-    monkeypatch.setattr(handlers, "native_text", lambda sid: "native answer")
-    monkeypatch.setattr(handlers, "native_content_items", lambda sid: [])
-    monkeypatch.setattr(handlers, "native_thinking", lambda sid: "")
-    await handlers._run_native_chat(
-        sio=SimpleNamespace(), engine=engine, bridge=SimpleNamespace(on_event=events.append),
-        session_id="s", message="hello", daemon_id="daemon", runtime_id="codex",
-        thread_id=None, runtime_generation=1, native_approval_policy=None, chat_run_id="ack-run",
-    )
-    assert [record["message"]["role"] for record in writes] == ["user", "assistant"]
-    assert writes[1]["message"]["content"] == "native answer"
-    assert any(event.type == "chat:start" and event.payload["chat_run_id"] == "ack-run" for event in events)
-    terminal = [event for event in events if event.type == "chat:end"]
-    assert bool(terminal) is (status != "paused")
-    if terminal:
-        assert terminal[-1].payload["status"] == status
-        assert terminal[-1].payload["chat_run_id"] == "ack-run"
 
 
 @pytest.mark.parametrize("refs", [[], [{"topic_id": "t", "path": "report.txt"}]])
@@ -268,7 +222,6 @@ async def test_payload_cannot_supply_internal_queue_command_id(entry, queue_id):
     assert kwargs["run_id"] == reply["chat_run_id"] != "client-run"
     assert "input_command_id" not in kwargs
     entry.queue.finish_claim.assert_not_called()
-
 
 
 @pytest.mark.asyncio

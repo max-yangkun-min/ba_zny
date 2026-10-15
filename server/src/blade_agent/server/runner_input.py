@@ -77,13 +77,7 @@ async def _prepare_input(lookup: InputPreparationLookup, payload: ChatSend, *, c
         raise HTTPException(422, "Invalid runtime_env: expected a flat string-to-string object")
     engine = deps.get_engine()
     session = await asyncio.to_thread(_owned_session, engine, lookup)
-    binding = await asyncio.to_thread(deps.get_session_runtime_index().get, lookup.session_id)
-    if binding is not None and binding.runtime_type == "native":
-        raise HTTPException(409, "此会话由原生智能体运行")
-    if binding is not None and binding.runtime_state != "active":
-        raise HTTPException(409, "会话正在关闭或已删除")
-    if binding is None or binding.runtime_type == "sandbox":
-        await engine.ensure_user_home_async(lookup.user_id)
+    await engine.ensure_user_home_async(lookup.user_id)
     options = payload
     model = options.model.strip() if options.model and options.model.strip() else None
     if model is not None:

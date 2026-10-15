@@ -49,7 +49,7 @@ func TestSandboxSkillAliasesValidateCanonicalTargetBeforeMutation(t *testing.T) 
 				requested := "/workspace/" + alias
 				canonical := "/workspace/skill_data/SKILL.md"
 				env := &fileIdentityEnvironment{planWriteEnv: planWriteEnv{content: []byte(valid)}, canonical: map[string]string{requested: canonical}}
-				d := &Dispatcher{execution: env, spec: serverapi.RunSpec{CWD: "/workspace", WorkspaceRoot: "/workspace", PathNamespace: "sandbox"}}
+				d := &Dispatcher{execution: env, spec: serverapi.RunSpec{CWD: "/workspace", WorkspaceRoot: "/workspace"}}
 				args := map[string]any{"path": alias, "content": "invalid", "edits": []any{map[string]any{"old_text": "## 何时使用", "new_text": "## 使用说明"}}}
 				result := d.Call(context.Background(), "root", tool, "invalid", args)
 				if !result.IsError || env.writes != 0 || string(env.content) != valid || result.Metadata != nil {
@@ -92,7 +92,7 @@ func TestSandboxMutationMetadataUsesCanonicalWorkspaceAndTarget(t *testing.T) {
 		for _, tool := range []string{"Write", "Edit"} {
 			t.Run(tool+"/"+tc.name, func(t *testing.T) {
 				env := &fileIdentityEnvironment{planWriteEnv: planWriteEnv{content: []byte("old")}}
-				d := &Dispatcher{execution: env, spec: serverapi.RunSpec{CWD: "/workspace", WorkspaceRoot: "/workspace", PathNamespace: "sandbox"}}
+				d := &Dispatcher{execution: env, spec: serverapi.RunSpec{CWD: "/workspace", WorkspaceRoot: "/workspace"}}
 				requested := d.resolvePath(tc.input)
 				env.canonical = map[string]string{requested: tc.target, "/workspace": tc.root}
 				result := d.Call(context.Background(), "root", tool, "change", map[string]any{"path": tc.input, "content": "new", "edits": []any{map[string]any{"old_text": "old", "new_text": "new"}}})
@@ -125,28 +125,13 @@ func TestSandboxFileIdentityFailureStopsBeforeMutation(t *testing.T) {
 			for _, statErr := range []error{errors.New("stat failed"), nil} {
 				t.Run(tool+"/"+failed+"/"+map[bool]string{true: "error", false: "missing identity"}[statErr != nil], func(t *testing.T) {
 					env := &fileIdentityEnvironment{planWriteEnv: planWriteEnv{content: []byte("old")}, failPath: failed, statErr: statErr}
-					d := &Dispatcher{execution: env, spec: serverapi.RunSpec{CWD: "/workspace", WorkspaceRoot: "/workspace", PathNamespace: "sandbox"}}
+					d := &Dispatcher{execution: env, spec: serverapi.RunSpec{CWD: "/workspace", WorkspaceRoot: "/workspace"}}
 					result := d.Call(context.Background(), "root", tool, "failure", map[string]any{"path": "alias.md", "content": "invalid", "edits": []any{map[string]any{"old_text": "old", "new_text": "invalid"}}})
 					if !result.IsError || result.Metadata != nil || env.writes != 0 || string(env.content) != "old" {
 						t.Fatalf("identity failure was ignored: %+v writes=%d", result, env.writes)
 					}
 				})
 			}
-		}
-	}
-}
-
-func TestNativeMutationRetainsLexicalIdentity(t *testing.T) {
-	for _, root := range []string{"/Users/alice/project", `C:\Users\alice\project`, `\\server\share\project`} {
-		for _, tool := range []string{"Write", "Edit"} {
-			t.Run(tool+"/"+root, func(t *testing.T) {
-				env := &fileIdentityEnvironment{planWriteEnv: planWriteEnv{content: []byte("old")}}
-				d := &Dispatcher{execution: env, spec: serverapi.RunSpec{CWD: root, WorkspaceRoot: root, PathNamespace: "native"}}
-				result := d.Call(context.Background(), "root", tool, "native", map[string]any{"path": "alias.md", "content": "new", "edits": []any{map[string]any{"old_text": "old", "new_text": "new"}}})
-				if result.IsError || len(env.statPaths) != 0 || !reflect.DeepEqual(env.writePaths, []string{d.resolvePath("alias.md")}) || !reflect.DeepEqual(result.Metadata["changed_paths"], []string{"alias.md"}) {
-					t.Fatalf("native contract changed: %+v stats=%v writes=%v", result, env.statPaths, env.writePaths)
-				}
-			})
 		}
 	}
 }

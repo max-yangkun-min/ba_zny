@@ -42,11 +42,10 @@ func topicHandlerFixture(t *testing.T) (*TopicAssetHandlers, string) {
 	_, err = db.Exec(`CREATE TABLE chat_groups(id TEXT PRIMARY KEY,user_id TEXT);CREATE TABLE users(id TEXT PRIMARY KEY,username TEXT,display_name TEXT);
  CREATE TABLE chat_group_member(group_id TEXT,user_id TEXT,role TEXT,PRIMARY KEY(group_id,user_id));
  CREATE TABLE chat_group_asset(group_id TEXT,path TEXT,size INTEGER,sha256 TEXT,submitted_by TEXT,session_id TEXT,message TEXT,updated_at TEXT,PRIMARY KEY(group_id,path));
- CREATE TABLE sessions(id TEXT PRIMARY KEY,user_id TEXT,chat_group_id TEXT);CREATE TABLE session_runtime(session_id TEXT PRIMARY KEY,runtime_type TEXT);
- INSERT INTO chat_groups VALUES('topic','owner');INSERT INTO users VALUES('owner','owner',NULL),('editor','editor','编辑者'),('viewer','viewer',NULL);
+ CREATE TABLE sessions(id TEXT PRIMARY KEY,user_id TEXT,chat_group_id TEXT);INSERT INTO chat_groups VALUES('topic','owner');INSERT INTO users VALUES('owner','owner',NULL),('editor','editor','编辑者'),('viewer','viewer',NULL);
  INSERT INTO chat_group_member VALUES('topic','owner','owner'),('topic','editor','editor'),('topic','viewer','viewer');
  INSERT INTO sessions VALUES('session','editor','topic'),('other','owner','topic'),('none','editor',NULL),('desktop','editor','topic');
- INSERT INTO session_runtime VALUES('session','sandbox'),('other','sandbox'),('none','sandbox'),('desktop','daemon');`)
+ `)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +139,7 @@ func TestTopicAgentSessionGuardsAndSubmitCopy(t *testing.T) {
 	for _, test := range []struct {
 		session, user string
 		status        int
-	}{{"other", "editor", 404}, {"none", "editor", 400}, {"desktop", "editor", 400}, {"session", "outside", 404}} {
+	}{{"other", "editor", 404}, {"none", "editor", 400}, {"session", "outside", 404}} {
 		out := topicRequest(h, "GET", "/api/topic-agent/files?session_id="+test.session, test.user, nil, "")
 		if out.Code != test.status {
 			t.Fatalf("%+v status=%d %s", test, out.Code, out.Body)

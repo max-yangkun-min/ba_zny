@@ -18,7 +18,6 @@ from blade_agent.host.sessions import (
     SessionIndex,
     SessionManager,
 )
-from blade_agent.host.sessions.runtime_index import SessionRuntimeIndex
 from blade_agent.host.solutions import (
     BuiltinSolutionRef,
     CorruptedSessionError,
@@ -629,10 +628,6 @@ def test_engine_create_session_initializes_skill_data_for_skill_editor_solution(
     )
 
 
-
-
-
-
 def test_engine_create_session_retries_on_session_id_collision(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -671,31 +666,6 @@ def test_engine_create_session_rolls_back_when_solution_init_fails(
 
     assert engine.get_session(session_id) is None
     assert not (engine.get_session_sandbox(session_id)).exists()
-
-
-def test_engine_create_session_rolls_back_when_workspace_binding_fails(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    engine = _make_engine(tmp_path)
-    session_id = "workspace-binding-fail"
-    monkeypatch.setattr(session_create_module, "short_session_id", lambda: session_id)
-    runtime_index = SessionRuntimeIndex(engine.session_manager.workspace)
-    engine._session_runtime_index = runtime_index
-
-    def fail_binding(created_session_id: str, _workspace: Path) -> None:
-        runtime_index.bind(created_session_id, "daemon", "desktop-a")
-        raise RuntimeError("binding failed")
-
-    with pytest.raises(RuntimeError, match="binding failed"):
-        engine.create_session(
-            "project session",
-            user_id="user-1",
-            workspace_path="/root/projects/app",
-            pre_workspace_hook=fail_binding,
-        )
-
-    assert engine.get_session(session_id) is None
-    assert runtime_index.get(session_id) is None
 
 
 def test_engine_binds_runtime_before_solution_initialization(
@@ -1608,12 +1578,6 @@ def test_builtin_solution_upgrade_keeps_committed_root_when_backup_exists(
     assert not state_path.exists()
 
 
-
-
-
-
-
-
 def _write_demo_skill(
     skills_root: Path, skill_id: str | Path = make_skill_disk_path("demo", "skill")
 ) -> None:
@@ -1772,8 +1736,6 @@ def test_engine_get_tasks_flattens_plan_yaml_from_history(tmp_path: Path) -> Non
     # 每条 task 都带 goal（来自 step.label）
     assert tasks[0]["goal"] == "first"
     assert tasks[2]["goal"] == "second"
-
-
 
 
 @pytest.fixture(autouse=True)

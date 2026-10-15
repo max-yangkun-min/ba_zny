@@ -297,7 +297,7 @@ func TestRemovePathProtectsWindowsCasedRoots(t *testing.T) {
 					t.Fatal(err)
 				}
 				// EvalSymlinks fixes component casing but retains a device prefix;
-				// canonicalRuntimePath also removes that prefix for comparison.
+				// canonicalFilePath also removes that prefix for comparison.
 				configured := prefix + filepath.Join(base, "WORKSPACE")
 				s := &Server{workspace: configured, home: home}
 				request := map[string]any{"path": "."}

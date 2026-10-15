@@ -243,7 +243,7 @@ describe("首页待选插件在首条消息前落地", () => {
       "/api/sessions",
       expect.objectContaining({
         method: "POST",
-        body: expect.stringContaining('"runtime_type":"sandbox"'),
+        body: expect.not.stringContaining('"runtime_type"'),
       }),
     )
     expect(prepareSessionPluginConfig).toHaveBeenCalledWith("s-new", "demo-login")

@@ -41,10 +41,10 @@ def test_settled_database_needs_no_further_writes(tmp_path: Path) -> None:
     _seed_project(store, "beta")
 
     settled = store._startup_backfill_fingerprint()
-    assert settled == "0-0-0", settled
+    assert settled == "0-0", settled
 
     # A second store over the same database must find nothing left to do.
-    assert AgentBoardStore(db)._startup_backfill_fingerprint() == "0-0-0"
+    assert AgentBoardStore(db)._startup_backfill_fingerprint() == "0-0"
 
 
 def test_workspace_key_backfill_only_touches_rows_that_differ(tmp_path: Path) -> None:
@@ -70,13 +70,13 @@ def test_fingerprint_comes_from_the_database_not_the_marker(tmp_path: Path) -> N
     marker = db.parent / ".blade" / "ready-agent-board-backfills.json"
     assert marker.is_file(), "the owner publishes a marker for its peers"
     payload = json.loads(marker.read_text(encoding="utf-8"))
-    assert payload["fingerprint"] == "0-0-0"
+    assert payload["fingerprint"] == "0-0"
 
     # Re-open with outstanding work and a marker that claims otherwise.
     with store._sessionmaker() as session:
         session.execute(sa.text("DELETE FROM agent_board_project_member"))
         session.commit()
-    assert store._startup_backfill_fingerprint() != "0-0-0", (
+    assert store._startup_backfill_fingerprint() != "0-0", (
         "outstanding rows must be visible to the fingerprint even though the "
         "marker still says the work is done"
     )
@@ -92,4 +92,4 @@ def test_single_worker_still_prepares_locally(
     db = tmp_path / "board.db"
     store = AgentBoardStore(db)
     _seed_project(store, "alpha")
-    assert store._startup_backfill_fingerprint() == "0-0-0"
+    assert store._startup_backfill_fingerprint() == "0-0"

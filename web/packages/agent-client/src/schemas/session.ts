@@ -82,9 +82,6 @@ export const SessionInfo = type({
   "is_example?": "boolean",
   "ports?": "unknown",
   "disable_tools?": "string[]",
-  "runtime_type?": "string | null",
-  "daemon_id?": "string | null",
-  "agent_runtime_id?": "string | null",
   "workspace_path?": "string | null",
   "ba_version?": "string | null",
   "sandbox_version?": "string | null",
@@ -112,9 +109,6 @@ export type SessionInfo = Omit<
   is_example?: boolean
   ports?: SessionPortMapping[]
   disable_tools?: string[]
-  runtime_type?: "sandbox" | "daemon" | "native" | string | null
-  daemon_id?: string | null
-  agent_runtime_id?: string | null
   workspace_path?: string | null
   ba_version?: string | null
   sandbox_version?: string | null

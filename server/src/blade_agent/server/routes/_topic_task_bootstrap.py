@@ -46,7 +46,6 @@ async def start_topic_task(
             CreateSessionRequest(
                 initiator="ui",
                 chat_group_id=task["group_id"],
-                runtime_type="sandbox",
                 solution_ref=None,
                 compaction_ratio=None,
             ),

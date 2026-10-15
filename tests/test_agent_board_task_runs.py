@@ -21,7 +21,6 @@ from blade_agent.host.sessions import SessionStatus
 from blade_agent.host.sessions.index import SessionIndex
 from blade_agent.host.sessions.chat_groups import ChatGroupStore
 from blade_agent.host.runner_port import RunTicket
-from blade_agent.server import socketio_daemon
 from blade_agent.server.routes import _agent_board_task_runs as task_run_routes
 from blade_agent.server.routes._agent_board_runtime_binding import ProjectRuntime
 
@@ -308,11 +307,7 @@ async def test_recovery_uses_open_runs_instead_of_task_events(
         task_run_routes,
         "project_runtime",
         lambda *_args: _runtime_value(
-            ProjectRuntime(
-                runtime_type="sandbox",
-                home_path="/root",
-                host_home=tmp_path,
-            )
+            ProjectRuntime(home_path='/root', host_home=tmp_path)
         ),
     )
 
@@ -356,11 +351,7 @@ async def test_queued_recovery_runs_on_connection_worker_without_session_owner(
         task_run_routes,
         "project_runtime",
         lambda *_args: _runtime_value(
-            ProjectRuntime(
-                runtime_type="sandbox",
-                home_path="/root",
-                host_home=tmp_path,
-            )
+            ProjectRuntime(home_path='/root', host_home=tmp_path)
         ),
     )
     monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://127.0.0.1:18019")
@@ -514,11 +505,7 @@ async def test_success_cleans_workspace_before_publishing_review(
     await task_run_routes._settle_successful_run(
         run,
         workspace=workspace,
-        runtime=ProjectRuntime(
-            runtime_type="sandbox",
-            home_path="/root",
-            host_home=tmp_path,
-        ),
+        runtime=ProjectRuntime(home_path='/root', host_home=tmp_path),
         engine=FakeEngine(),
     )
 
@@ -569,11 +556,7 @@ async def test_elite_design_success_keeps_its_workspace(
     await task_run_routes._settle_successful_run(
         run,
         workspace=workspace,
-        runtime=ProjectRuntime(
-            runtime_type="sandbox",
-            home_path="/root",
-            host_home=tmp_path,
-        ),
+        runtime=ProjectRuntime(home_path='/root', host_home=tmp_path),
         engine=FakeEngine(),
     )
 
@@ -682,11 +665,7 @@ async def test_recovery_settles_terminal_session_without_repeating_chat(
         task_run_routes,
         "project_runtime",
         lambda *_args: _runtime_value(
-            ProjectRuntime(
-                runtime_type="daemon",
-                home_path="/root",
-                host_home=None,
-            )
+            ProjectRuntime(home_path='/root', host_home=None)
         ),
     )
     monkeypatch.setattr(
@@ -772,11 +751,7 @@ async def test_recovery_isolates_unavailable_project_runtime(
     async def runtime_for_project(project_id: int, _user_id: str) -> ProjectRuntime:
         if project_id == first_project_id:
             raise RuntimeError("daemon offline")
-        return ProjectRuntime(
-            runtime_type="sandbox",
-            home_path="/root",
-            host_home=tmp_path,
-        )
+        return ProjectRuntime(home_path='/root', host_home=tmp_path)
 
     async def record_resume(**kwargs: object) -> None:
         resumed.append(kwargs["run"].project_id)
@@ -814,129 +789,6 @@ async def test_recovery_isolates_unavailable_project_runtime(
     assert result["resumed"] == 0
     assert result["reconciled"] == 2
     assert resumed == []
-
-
-@pytest.mark.asyncio
-async def test_queued_recovery_checks_daemon_before_scheduling(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    store = AgentBoardStore(tmp_path / "queued-daemons.db")
-    first_project = store.create(
-        user_id="u1",
-        name="Daemon A",
-        description="",
-        workspace_path="/workspace/a",
-        create_mode="local",
-        runtime_type="daemon",
-        daemon_id="daemon-a",
-    )
-    second_project = store.create(
-        user_id="u1",
-        name="Daemon B",
-        description="",
-        workspace_path="/workspace/b",
-        create_mode="local",
-        runtime_type="daemon",
-        daemon_id="daemon-b",
-    )
-    runs = []
-    for project in (first_project, second_project):
-        task = store.create_task(
-            project.id,
-            title=project.name,
-            status=AgentBoardTaskStatus.TODO,
-            assignee_type="agent",
-            assignee_name="default",
-            origin_session_id="origin-session",
-        )
-        run = store.create_task_run(task.id, project.id)
-        assert run is not None
-        runs.append(run)
-    daemon_a_online = False
-    scheduled: list[int] = []
-    cleanup_calls = 0
-
-    async def count_cleanup() -> int:
-        nonlocal cleanup_calls
-        cleanup_calls += 1
-        return 0
-
-    async def runtime_for_project(project_id: int, _user_id: str) -> ProjectRuntime:
-        if project_id == first_project.id and not daemon_a_online:
-            raise RuntimeError("daemon A offline")
-        return ProjectRuntime(
-            runtime_type="daemon",
-            home_path="/workspace",
-            daemon_id=(
-                "daemon-a"
-                if project_id == first_project.id
-                else "daemon-b"
-            ),
-        )
-
-    monkeypatch.setattr(
-        task_run_routes,
-        "get_agent_board_store",
-        lambda: store,
-    )
-    monkeypatch.setattr(
-        task_run_routes,
-        "_cleanup_orphan_workspaces",
-        lambda: count_cleanup(),
-    )
-    monkeypatch.setattr(
-        task_run_routes,
-        "project_runtime",
-        runtime_for_project,
-    )
-    monkeypatch.setattr(
-        task_run_routes,
-        "schedule_task_run",
-        lambda run: scheduled.append(run.id),
-    )
-
-    startup_result = await task_run_routes.recover_task_runs()
-    assert startup_result["deferred"] == 1
-    assert scheduled == [runs[1].id]
-    assert store.get_task_run(runs[0].id).state == AgentBoardTaskRunState.QUEUED
-
-    daemon_a_online = True
-    scheduled.clear()
-    reconnect_result = await task_run_routes.recover_task_runs(
-        daemon_id="daemon-a"
-    )
-    assert reconnect_result["scheduled"] == 1
-    assert scheduled == [runs[0].id]
-    assert cleanup_calls == 1
-
-
-@pytest.mark.asyncio
-async def test_daemon_reconnect_retries_its_deferred_runs(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    recovered: list[str | None] = []
-
-    async def fake_recover(*, daemon_id: str | None = None) -> dict[str, int]:
-        recovered.append(daemon_id)
-        return {
-            "scheduled": 0,
-            "resumed": 1,
-            "stopped": 0,
-            "reconciled": 0,
-            "deferred": 0,
-            "cleaned": 0,
-        }
-
-    monkeypatch.setattr(
-        task_run_routes,
-        "recover_task_runs",
-        fake_recover,
-    )
-
-    await socketio_daemon._recover_daemon_task_runs("daemon-1")
-
-    assert recovered == ["daemon-1"]
 
 
 async def _async_value(value: int) -> int:
@@ -1008,17 +860,8 @@ async def test_each_execution_generation_gets_a_fresh_session(
         task_run_routes,
         "project_runtime",
         lambda *_args: _runtime_value(
-            ProjectRuntime(
-                runtime_type="sandbox",
-                home_path="/root",
-                host_home=tmp_path,
-            )
+            ProjectRuntime(home_path='/root', host_home=tmp_path)
         ),
-    )
-    monkeypatch.setattr(
-        task_run_routes,
-        "bind_session_runtime_record",
-        lambda *_args: None,
     )
     monkeypatch.setattr(
         task_run_routes,
@@ -1077,11 +920,7 @@ async def test_shared_workspace_runs_can_overlap(
         biz_role_id="default",
         origin_session_id="origin-session",
     )
-    runtime = ProjectRuntime(
-        runtime_type="local",
-        home_path=str(tmp_path),
-        host_home=tmp_path,
-    )
+    runtime = ProjectRuntime(home_path=str(tmp_path), host_home=tmp_path)
 
     active = 0
     max_active = 0
@@ -1281,7 +1120,7 @@ async def test_board_owner_waits_for_terminal_before_cleanup_or_event(tmp_path, 
     )))
     await task_run_routes._start_run_background(
         task=owned.task, run=owned.run,
-        runtime=ProjectRuntime(runtime_type="local", home_path=str(tmp_path), host_home=tmp_path),
+        runtime=ProjectRuntime(home_path=str(tmp_path), host_home=tmp_path),
         initialize_solution=False,
     )
     background = owned.background[owned.run.session_id]
@@ -1360,7 +1199,7 @@ async def test_board_success_defers_workspace_teardown_and_deduplicates_notifica
     monkeypatch.setattr(task_run_routes, "cleanup_task_workspace", cleanup)
     result = await task_run_routes._settle_successful_run(
         owned.run, workspace=workspace,
-        runtime=ProjectRuntime(runtime_type="local", home_path=str(tmp_path), host_home=tmp_path),
+        runtime=ProjectRuntime(home_path=str(tmp_path), host_home=tmp_path),
         engine=owned.engine, ticket=ticket,
     )
     assert result is False
@@ -1377,7 +1216,7 @@ async def test_board_success_defers_workspace_teardown_and_deduplicates_notifica
     task_run_routes.notify_origin_session.assert_awaited_once()
     assert not await task_run_routes._settle_successful_run(
         owned.run, workspace=workspace,
-        runtime=ProjectRuntime(runtime_type="local", home_path=str(tmp_path), host_home=tmp_path),
+        runtime=ProjectRuntime(home_path=str(tmp_path), host_home=tmp_path),
         engine=owned.engine, ticket=ticket,
     )
     cleanup.assert_called_once()
@@ -1412,9 +1251,7 @@ def _crashed_settled_board(tmp_path, monkeypatch, state=AgentBoardTaskRunState.S
         task_run_routes.settle_board_run(conn, owned.run.id, state=state, description="committed before crash")
         conn.execute(sa.text("UPDATE session_run_waiters SET state='settled'"))
     _append_terminal(owned.runner, ticket, "completed")
-    monkeypatch.setattr(task_run_routes, "project_runtime", AsyncMock(return_value=ProjectRuntime(
-        runtime_type="local", home_path=str(tmp_path), host_home=tmp_path,
-    )))
+    monkeypatch.setattr(task_run_routes, "project_runtime", AsyncMock(return_value=ProjectRuntime(home_path=str(tmp_path), host_home=tmp_path)))
     owned.ticket, owned.root = ticket, root
     return owned
 
@@ -1473,7 +1310,7 @@ async def test_old_cleanup_preserves_newer_work(tmp_path, monkeypatch, newer_wor
         assert owned.store.create_task_run(owned.run.task_id, owned.run.project_id, reuse_execution=True)
     callback = task_run_routes.board_run_after_settle(owned.run.id, ticket=owned.ticket)
     await callback()
-    assert await task_run_routes._cleanup_settled_task_runs(None) == 0
+    assert await task_run_routes._cleanup_settled_task_runs() == 0
     owned.engine.stop_all_background_tasks.assert_not_awaited()
     assert owned.root.exists()
     task_run_routes.emit_board_task_changed.assert_not_awaited()
@@ -1496,7 +1333,7 @@ async def test_container_and_startup_skip_pending_post_commit_cleanup(tmp_path, 
     await entered.wait()
     assert owned.store.get_task_run(owned.run.id).state == AgentBoardTaskRunState.STOPPED
     assert await task_run_routes.stop_container_board_work(owned.run.project_id, "origin-session") == (0, 1)
-    assert await task_run_routes._cleanup_settled_task_runs(None) == 0
+    assert await task_run_routes._cleanup_settled_task_runs() == 0
     owned.engine.stop_all_background_tasks.assert_awaited_once()
     release.set()
     await _eventually(lambda: not owned.manager.tasks)

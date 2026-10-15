@@ -176,7 +176,7 @@ func TestPermanentWorkspaceChangeUpdatesAllConsumersOnlyAfterConfirmation(t *tes
 			if err != nil {
 				t.Fatal(err)
 			}
-			spec := serverapi.RunSpec{SessionID: "s1", UserID: "alice", CWD: "/workspace/old", WorkspaceRoot: "/workspace/old", PathNamespace: "sandbox", Mode: "executing", Provider: serverapi.Provider{Model: "test"}, MaxTurns: 4, ToolNames: map[string]string{"CD": "workspace:CD", "Write": "builtin:Write"}}
+			spec := serverapi.RunSpec{SessionID: "s1", UserID: "alice", CWD: "/workspace/old", WorkspaceRoot: "/workspace/old", Mode: "executing", Provider: serverapi.Provider{Model: "test"}, MaxTurns: 4, ToolNames: map[string]string{"CD": "workspace:CD", "Write": "builtin:Write"}}
 			spec.Raw, _ = json.Marshal(spec)
 			env := &workspaceCommitEnvironment{deny: outcome == "post-hook-denied"}
 			want := "/workspace/old"

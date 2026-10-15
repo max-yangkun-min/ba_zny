@@ -115,34 +115,3 @@ async def test_host_finalization_uses_injected_callbacks_off_thread(monkeypatch,
     assert all(item[1] == "session" and item[2] != loop_thread for item in calls)
     if wanted:
         assert history.append_annotation.call_args.args[0]["data"]["project_name"] == "Generated"
-
-
-def test_instruction_runtime_resolves_explicit_session_and_retains_closing_guard(tmp_path):
-    from blade_agent.host.engine import Engine
-    from blade_agent.host.sessions.index import SessionIndex
-    from blade_agent.host.sessions.runtime_index import SessionRuntimeIndex, RuntimeLifecycleError
-
-    sessions = SessionIndex(tmp_path)
-    sessions.create("session", "title")
-    index = SessionRuntimeIndex(tmp_path)
-    index.bind("session", "daemon", daemon_id="desktop")
-    seen = []
-    bound = SimpleNamespace(run_command=lambda *_args: None)
-
-    def runtime_for_session(session_id):
-        seen.append(session_id)
-        binding = index.get(session_id)
-        if binding is None:
-            raise ValueError("Unknown session identity")
-        return bound
-
-    engine = Engine.__new__(Engine)
-    engine._execution_runtime = SimpleNamespace(runtime_for_session=runtime_for_session)
-    services = query(instruction_runtime_resolver=engine._instruction_runtime_for_session)
-    assert services._instruction_runtime_resolver("session") is bound
-    with pytest.raises(ValueError, match="identity"):
-        services._instruction_runtime_resolver("wrong-session")
-    index.begin_close("session")
-    with pytest.raises(RuntimeLifecycleError, match="关闭"):
-        services._instruction_runtime_resolver("session")
-    assert seen == ["session", "wrong-session", "session"]

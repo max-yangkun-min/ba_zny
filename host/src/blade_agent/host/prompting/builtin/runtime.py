@@ -266,8 +266,6 @@ def _build_working_directory(context: AssembleContext) -> str:
 
     return build_cwd_info(
         context.workspace.tool_cwd or None,
-        runtime_home=context.workspace.runtime_home,
-        path_namespace=context.workspace.path_namespace,
     )
 
 

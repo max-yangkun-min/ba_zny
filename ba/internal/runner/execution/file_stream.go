@@ -126,9 +126,3 @@ func (s *sandbox) ReadFileStream(ctx context.Context, path string) (*FileStream,
 		return s.client.Call(ctx, "read-chunk-"+newID(), daemonrpc.MethodReadFileChunk, params, nil)
 	})
 }
-
-func (d *desktop) ReadFileStream(ctx context.Context, path string) (*FileStream, error) {
-	return openFileStream(ctx, path, func(ctx context.Context, params daemonrpc.FileChunkParams) (json.RawMessage, error) {
-		return d.call(ctx, daemonrpc.MethodReadFileChunk, params, 120*time.Second)
-	})
-}

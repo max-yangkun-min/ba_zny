@@ -42,7 +42,6 @@ func TestQuestionAndPlanTools(t *testing.T) {
 		path string
 	}{
 		{"sandbox", serverapi.RunSpec{CWD: "/workspace/project", WorkspaceRoot: "/workspace/project", Mode: "planning"}, "/workspace/project/PLAN.yaml"},
-		{"daemon", serverapi.RunSpec{CWD: `C:\Users\alice\project`, WorkspaceRoot: `C:\Users\alice\project`, PathNamespace: "native", Mode: "planning"}, `C:\Users\alice\project\PLAN.yaml`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := &planEnvironment{exists: true}

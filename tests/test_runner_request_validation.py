@@ -1,7 +1,6 @@
 """Deterministic model input failures stay client errors at the runner boundary."""
 from __future__ import annotations
 
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from fastapi import FastAPI
@@ -14,7 +13,7 @@ from blade_agent.host.sessions import SessionManager
 from blade_agent.server import deps, service_auth
 from blade_agent.server.routes import internal_runner
 from tests._helpers.history import bind_offline_history
-from tests._helpers.replay import make_context_engine
+from tests._helpers.replay import make_context_engine, bind_query_sandbox
 
 
 @pytest.mark.usefixtures("offline_model_metadata")
@@ -29,6 +28,7 @@ def test_run_spec_rejects_unsupported_reasoning_without_masking_server_errors(
     bind_offline_history(manager)
     manager.create_session("s1", "input validation", user_id="alice", memory_enabled=False)
     engine = make_context_engine(tmp_path, manager)
+    bind_query_sandbox(engine, monkeypatch)
     engine.apply_model_configs([EngineConfig(
         model="mandatory-thinking", model_auth_mode="fixed_key", api_key="private-key",
         supports_vision=False, enable_thinking=True,
@@ -37,9 +37,6 @@ def test_run_spec_rejects_unsupported_reasoning_without_masking_server_errors(
     )], default_model="mandatory-thinking")
     monkeypatch.setattr(engine, "_pre_chat_resource_sync", AsyncMock())
     monkeypatch.setattr(internal_runner, "_registry_token", AsyncMock(return_value=None))
-    monkeypatch.setattr(deps, "get_session_runtime_index", lambda: SimpleNamespace(
-        get=lambda _: SimpleNamespace(runtime_type="daemon", daemon_id="fixture"),
-    ))
     service_auth.configure(manager.workspace)
     app = FastAPI()
     app.include_router(internal_runner.router)

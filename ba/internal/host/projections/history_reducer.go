@@ -25,7 +25,6 @@ type HistoryReducer struct {
 	deferredChildPauses   []historyChildPause
 	answeredChild         map[string]bool
 	childPauseSourceLoops map[string]map[string]string
-	nativeToolTurns       map[string]struct{}
 	aliases               map[string]int
 	latestRootMessage     int
 	dirty                 map[int]bool
@@ -38,7 +37,7 @@ type HistoryReducer struct {
 func NewHistoryReducer(b *ProjectionBuilder) *HistoryReducer {
 	return &HistoryReducer{builder: b, projections: []TurnProjection{}, lastAssistant: map[string]int{}, pendingMemory: map[string]MemoryInjectPending{},
 		pendingChild: make(PendingChildPauseMap), answeredChild: map[string]bool{}, childPauseSourceLoops: map[string]map[string]string{},
-		nativeToolTurns: map[string]struct{}{}, aliases: map[string]int{}, latestRootMessage: -1,
+		aliases: map[string]int{}, latestRootMessage: -1,
 		toolTurns: map[string]int{}, workflowCalls: map[string]string{}, savedAnnotations: map[int][]map[string]any{}}
 }
 func (r *HistoryReducer) touch(i int) *TurnProjection { r.dirty[i] = true; return &r.projections[i] }
@@ -426,70 +425,6 @@ func (r *HistoryReducer) Append(entries, annotations []map[string]any) error {
 		}
 		turn := ProjectionFromAssistantMessage(ProjectionFromAssistantMessageOptions{EntryID: entryID, LoopID: loopID, Message: message, Sequence: b.nextSequence(), StartedAt: started, DisplayName: b.displayNameResolver})
 		turn.MemoryRefs = refs
-		isNative := false
-		for _, call := range mapSlice(message["tool_calls"]) {
-			if asString(call["provider"]) != "" {
-				isNative = true
-				break
-			}
-		}
-		if previous, ok := r.lastAssistant[loopID]; ok && previous == len(r.projections)-1 && r.projections[previous].TurnID != "" {
-			if _, native := r.nativeToolTurns[r.projections[previous].TurnID]; native {
-				merged := r.touch(previous)
-				merged.Blocks = append(merged.Blocks, turn.Blocks...)
-				merged.ToolCalls = append(merged.ToolCalls, turn.ToolCalls...)
-				merged.Status = turn.Status
-				merged.ErrorMessage = turn.ErrorMessage
-				// Python folds with `projection.duration_ms or previous`, so a
-				// nil (unknown) or zero value never replaces the earlier span.
-				if turn.DurationMS != nil && *turn.DurationMS != 0 {
-					merged.DurationMS = turn.DurationMS
-				}
-				if turn.Model != nil {
-					merged.Model = turn.Model
-				}
-				if turn.Usage != nil {
-					merged.Usage = turn.Usage
-				}
-				if turn.FirstTokenMS != nil {
-					merged.FirstTokenMS = turn.FirstTokenMS
-				}
-				if turn.StreamDurationMS != nil {
-					merged.StreamDurationMS = turn.StreamDurationMS
-				}
-				if turn.FirstTokenDeliveryMS != nil {
-					merged.FirstTokenDeliveryMS = turn.FirstTokenDeliveryMS
-				}
-				// Producer-reported timing wins; an earlier entry may only
-				// carry the persistence-time fallback, which must not pin the
-				// folded turn to a bookkeeping timestamp.
-				if turn.HasReportedTiming {
-					merged.StartedAt = turn.StartedAt
-					merged.HasReportedTiming = true
-				} else if !merged.HasReportedTiming {
-					if merged.StartedAt == nil || *merged.StartedAt == "" {
-						merged.StartedAt = turn.StartedAt
-					}
-				}
-				if len(turn.MemoryRefs) > 0 {
-					merged.MemoryRefs = cloneMemoryRefs(turn.MemoryRefs)
-				}
-				oldID := merged.TurnID
-				merged.ID, merged.TurnID = turn.ID, turn.TurnID
-				delete(r.nativeToolTurns, oldID)
-				r.aliases[entryID] = previous
-				for _, call := range merged.ToolCalls {
-					r.toolTurns[call.ID] = previous
-				}
-				if isNative {
-					r.nativeToolTurns[merged.TurnID] = struct{}{}
-				}
-				if loopID == "root" {
-					r.latestRootMessage = previous
-				}
-				continue
-			}
-		}
 		r.projections = append(r.projections, turn)
 		r.lastAssistant[loopID] = len(r.projections) - 1
 		for _, call := range turn.ToolCalls {
@@ -498,9 +433,6 @@ func (r *HistoryReducer) Append(entries, annotations []map[string]any) error {
 		r.aliases[entryID] = len(r.projections) - 1
 		if loopID == "root" {
 			r.latestRootMessage = len(r.projections) - 1
-		}
-		if isNative {
-			r.nativeToolTurns[turn.TurnID] = struct{}{}
 		}
 	}
 	// Reapply pauses after all loops have been reduced. This is intentionally
@@ -576,7 +508,7 @@ func (r *HistoryReducer) Append(entries, annotations []map[string]any) error {
 	}
 	// Detached annotations are intentionally applied after node reduction. This
 	// mirrors Python's history dispatcher: timing records can refer to either
-	// side of a folded native-provider turn, while follow-up metadata targets
+	// entry, while follow-up metadata targets
 	// the terminal root assistant turn.
 	for _, annotation := range annotations {
 		kind := stringOrDefault(annotation["kind"], "")

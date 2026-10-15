@@ -79,7 +79,7 @@ func TestFileToolsResolveAfterCDAndGrepFiltersPaths(t *testing.T) {
 		t.Fatal("home path was not expanded")
 	}
 	d.spec.RuntimeHome = ""
-	d.spec.PathNamespace = "sandbox"
+
 	if got := d.resolvePath("$HOME/projects/example"); got != "/root/projects/example" {
 		t.Fatalf("sandbox home fallback=%q", got)
 	}
@@ -95,12 +95,7 @@ func TestFileToolsResolveAfterCDAndGrepFiltersPaths(t *testing.T) {
 			t.Fatalf("resolvePath(%q)=%q, want %q", input, got, want)
 		}
 	}
-	d.spec.PathNamespace = "native"
-	d.spec.CWD = `C:\Users\alice\project`
-	d.spec.RuntimeHome = `C:\Users\alice`
-	if got := d.resolvePath(`notes.txt`); got != `C:\Users\alice\project\notes.txt` {
-		t.Fatalf("windows path=%q", got)
-	}
+
 }
 func (f *fakeEnvironment) Stat(_ context.Context, path string) (execution.FileInfo, error) {
 	return execution.FileInfo{CanonicalPath: filepath.Clean(path)}, f.fileErr

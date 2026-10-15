@@ -79,7 +79,7 @@ func (s *Service) catalog(ctx context.Context, now time.Time) ([]Session, error)
 		}
 	}
 
-	rows, e := s.database.QueryContext(ctx, `SELECT s.id,COALESCE(s.user_id,''),COALESCE(s.intent,''),s.status,s.created_at,s.updated_at,COALESCE(s.model,''),COALESCE(s.solution_id,''),COALESCE(u.username,''),COALESCE(u.display_name,''),COALESCE(l.status,''),COALESCE(l.expires_at,''),COALESCE(l.started_at,''),CASE WHEN b.board_task_id IS NOT NULL THEN 'board_task' WHEN COALESCE(b.session_type,'')<>'' THEN 'board_conversation' ELSE 'chat' END FROM sessions s JOIN session_runtime r ON r.session_id=s.id LEFT JOIN session_activity_lease l ON l.session_id=s.id LEFT JOIN users u ON u.id=s.user_id LEFT JOIN agent_board_session b ON b.session_id=s.id WHERE r.runtime_type='sandbox' AND (substr(l.owner_id,1,$1)=$2 OR l.session_id IS NULL) ORDER BY s.created_at,s.id`, len(s.node)+1, s.node+":")
+	rows, e := s.database.QueryContext(ctx, `SELECT s.id,COALESCE(s.user_id,''),COALESCE(s.intent,''),s.status,s.created_at,s.updated_at,COALESCE(s.model,''),COALESCE(s.solution_id,''),COALESCE(u.username,''),COALESCE(u.display_name,''),COALESCE(l.status,''),COALESCE(l.expires_at,''),COALESCE(l.started_at,''),CASE WHEN b.board_task_id IS NOT NULL THEN 'board_task' WHEN COALESCE(b.session_type,'')<>'' THEN 'board_conversation' ELSE 'chat' END FROM sessions s LEFT JOIN session_activity_lease l ON l.session_id=s.id LEFT JOIN users u ON u.id=s.user_id LEFT JOIN agent_board_session b ON b.session_id=s.id WHERE (substr(l.owner_id,1,$1)=$2 OR l.session_id IS NULL) ORDER BY s.created_at,s.id`, len(s.node)+1, s.node+":")
 	if e != nil {
 		return nil, e
 	}
@@ -267,7 +267,7 @@ func (s *Service) collectCalls(ctx context.Context, now time.Time) error {
 	if since.Before(s.store.started) {
 		since = s.store.started
 	}
-	rows, e := s.database.QueryContext(ctx, `SELECT m.id,m.session_id,m.finished_at,m.completion_tokens,m.stream_duration_ms,CASE WHEN COALESCE(m.error,'')='' THEN 0 ELSE 1 END FROM llm_call_metrics m JOIN session_runtime r ON r.session_id=m.session_id WHERE m.finished_at >= $1 AND r.runtime_type='sandbox' AND m.node_id=$2`, since.Add(-time.Second).UTC().Format("2006-01-02T15:04:05"), s.node)
+	rows, e := s.database.QueryContext(ctx, `SELECT m.id,m.session_id,m.finished_at,m.completion_tokens,m.stream_duration_ms,CASE WHEN COALESCE(m.error,'')='' THEN 0 ELSE 1 END FROM llm_call_metrics m WHERE m.finished_at >= $1 AND m.node_id=$2`, since.Add(-time.Second).UTC().Format("2006-01-02T15:04:05"), s.node)
 	if e != nil {
 		return e
 	}

@@ -63,7 +63,7 @@ func TestPlainReadDispatchSkipsBinaryTransfer(t *testing.T) {
 	for _, runtime := range []string{"sandbox", "daemon"} {
 		t.Run(runtime, func(t *testing.T) {
 			env := &onlyTextReadEnvironment{}
-			d := &Dispatcher{execution: env, spec: serverapi.RunSpec{RuntimeType: runtime, CWD: "/work"}}
+			d := &Dispatcher{execution: env, spec: serverapi.RunSpec{CWD: "/work"}}
 			got := d.read(context.Background(), "page", map[string]any{"path": "large.csv", "offset": float64(4), "limit": float64(1)})
 			if got.IsError || env.reads != 1 || env.path != "/work/large.csv" || env.offset != 3 || env.limit != 1 || !strings.Contains(got.Output, "[checksum: whole-file-md5]") {
 				t.Fatalf("result=%+v env=%+v", got, env)

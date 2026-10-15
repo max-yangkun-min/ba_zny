@@ -2,15 +2,12 @@ package tools
 
 import (
 	"context"
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
+
 	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
 
-	"github.com/blade-hq/blade-agent/ba/internal/runner/execution"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 )
 
@@ -20,7 +17,7 @@ func TestBashCallEnvironmentOverridesAreIsolated(t *testing.T) {
 			environment := &backgroundExecution{}
 			base := map[string]string{"KEEP": "session", "REPLACE": "session"}
 			d := &Dispatcher{env: base, execution: environment, workspace: t.TempDir(), spec: serverapi.RunSpec{
-				SessionID: "s1", UserID: "alice", RuntimeType: "sandbox", CWD: "/workspace",
+				SessionID: "s1", UserID: "alice", CWD: "/workspace",
 				BgHostRoot: filepath.Join(t.TempDir(), "bg_logs"), BgContainerRoot: "/var/blade/bg",
 			}}
 			name := "bash:Bash"
@@ -63,7 +60,7 @@ func TestBashRejectsInvalidCallEnvironmentBeforeExecution(t *testing.T) {
 			environment := &backgroundExecution{}
 			root := filepath.Join(t.TempDir(), "not-created")
 			d := &Dispatcher{execution: environment, workspace: t.TempDir(), spec: serverapi.RunSpec{
-				RuntimeType: "sandbox", BgHostRoot: root, BgContainerRoot: "/var/blade/bg",
+				BgHostRoot: root, BgContainerRoot: "/var/blade/bg",
 			}}
 			name := "Bash"
 			if background {
@@ -77,40 +74,5 @@ func TestBashRejectsInvalidCallEnvironmentBeforeExecution(t *testing.T) {
 				t.Fatalf("invalid env created background control files: %v", err)
 			}
 		}
-	}
-}
-
-func TestDaemonBashForwardsCallEnvironmentThroughExistingRPC(t *testing.T) {
-	var sent map[string]string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var request struct {
-			Method string `json:"method"`
-			Params struct {
-				Env map[string]string `json:"env"`
-			} `json:"params"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Error(err)
-		}
-		if request.Method == "execute_command" {
-			sent = request.Params.Env
-		}
-		_, _ = w.Write([]byte(`{"result":{"ok":true,"result":{"output":"ok","exit_code":0}}}`))
-	}))
-	defer server.Close()
-	api, err := serverapi.New(server.URL, make([]byte, 32))
-	if err != nil {
-		t.Fatal(err)
-	}
-	spec := serverapi.RunSpec{SessionID: "s1", UserID: "alice", RuntimeType: "daemon", PathNamespace: "native", CWD: `C:\work`}
-	environment, err := execution.Open(context.Background(), spec, api, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer environment.Close()
-	d := &Dispatcher{execution: environment, spec: spec, env: map[string]string{"KEEP": "base", "REPLACE": "base"}}
-	result := d.Call(context.Background(), "root", "bash:Bash", "call", map[string]any{"description": "fixture command", "command": "echo test", "env": map[string]any{"REPLACE": "call"}})
-	if result.IsError || result.Interrupted || !reflect.DeepEqual(sent, map[string]string{"KEEP": "base", "REPLACE": "call", "BLADE_TOOL_DESCRIPTION": "fixture command"}) {
-		t.Fatalf("result=%+v daemon env=%v", result, sent)
 	}
 }

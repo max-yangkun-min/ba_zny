@@ -285,11 +285,6 @@ async def test_create_session_uses_owned_session_runtime_snapshot(
     )
     monkeypatch.setattr(
         sessions,
-        "get_session_runtime_index",
-        lambda: SimpleNamespace(bind=lambda **_kwargs: None),
-    )
-    monkeypatch.setattr(
-        sessions,
         "broadcast_user_session_created",
         _broadcast_user_session_created,
     )

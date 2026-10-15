@@ -243,8 +243,6 @@ async def test_bash_tool_provider_streams_foreground_tool_result(tmp_path: Path)
     assert handler.events[1].payload["stream"] == "stderr"
 
 
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tool_name", ["Bash", "BgBash"])
 async def test_bash_tool_provider_requires_description(
@@ -891,76 +889,6 @@ async def test_project_write_emits_workspace_relative_artifact_path(tmp_path: Pa
 
 
 @pytest.mark.asyncio
-async def test_windows_daemon_write_preserves_artifact_path() -> None:
-    class WindowsDaemonFileSystem(FakeFileSystem):
-        async def write_file(self, path: str, content: str) -> WriteResult:
-            return WriteResult(chars_written=len(content), path=path)
-
-    handler = CollectingHandler()
-    provider = FileToolProvider(WindowsDaemonFileSystem())
-    context = ToolCallContext(
-        session_id="session-1",
-        loop_name="root",
-        cwd=r"C:\Users\alice\project",
-        runtime_home=r"C:\Users\alice",
-        path_namespace="native",
-        event_handler=handler,
-    )
-
-    result = await provider.call_tool(
-        "Write",
-        {"file_path": r"reports\report.md", "content": "hello"},
-        context=context,
-    )
-
-    assert result.is_error is False
-    assert handler.events[0].payload == {
-        "file_path": "reports/report.md",
-        "content_type": "text/markdown",
-        "title": "report.md",
-        "content": "hello",
-    }
-
-
-@pytest.mark.asyncio
-async def test_daemon_home_write_skips_host_tags_and_unopenable_artifact_event(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    class DaemonFileSystem(FakeFileSystem):
-        async def write_file(self, path: str, content: str) -> WriteResult:
-            return WriteResult(chars_written=len(content), path=path)
-
-    handler = CollectingHandler()
-    provider = FileToolProvider(DaemonFileSystem())
-    monkeypatch.setattr(
-        file_ops,
-        "set_file_tags",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(
-            AssertionError("daemon write must not tag a server-side path")
-        ),
-    )
-    context = ToolCallContext(
-        session_id="session-1",
-        loop_name="root",
-        cwd=r"C:\Users\alice\project",
-        runtime_home=r"C:\Users\alice",
-        path_namespace="native",
-        event_handler=handler,
-    )
-
-    result = await provider.call_tool(
-        "Write",
-        {"file_path": r"C:\Users\alice\report.pdf", "content": "pdf"},
-        context=context,
-    )
-
-    assert result.is_error is False
-    assert handler.events == []
-    assert "文件面板管理范围之外" in result.output
-    assert "可继续通过文件工具或 Bash 使用路径" in result.output
-
-
-@pytest.mark.asyncio
 async def test_container_only_write_skips_host_tags_and_artifact_event(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -992,23 +920,6 @@ async def test_container_only_write_skips_host_tags_and_artifact_event(
     assert handler.events == []
     assert result.metadata is not None
     assert result.metadata["path"] == "/tmp/report.md"
-
-
-@pytest.mark.parametrize(
-    "file_path",
-    ["PLAN.yaml", r"C:\Users\alice\project\PLAN.yaml"],
-)
-def test_windows_daemon_planning_accepts_root_plan(file_path: str) -> None:
-    resolved, error = validate_planning_write_path(
-        file_path,
-        r"C:\Users\alice\project",
-        runtime_home=r"C:\Users\alice",
-        path_namespace="native",
-    )
-
-    assert error is None
-    assert resolved is not None
-    assert resolved.as_display() == r"C:\Users\alice\project\PLAN.yaml"
 
 
 def test_planning_write_expands_session_path_variable(tmp_path: Path) -> None:

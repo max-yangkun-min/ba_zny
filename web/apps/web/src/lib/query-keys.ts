@@ -175,8 +175,6 @@ export const queryKeys = {
     templates: ["app-dev", "templates"] as const,
     /** `GET /api/app-dev/templates/:id` */
     templateDetail: (templateId: string) => ["app-dev", "template-detail", templateId] as const,
-    /** `GET /api/agent-board/workspace-runtime`：导入已有项目时可浏览的位置。 */
-    workspaceRuntime: ["factory-workspace-runtime"] as const,
     /** `GET /api/agent-board/ls/:path`：导入已有项目时浏览的子文件夹。 */
     importDirectories: (path: string) => ["factory-import-directories", path] as const,
     /** 预览面板用的会话详情（`GET /api/sessions/:id`，只取 preview_url 与状态）。 */
@@ -198,8 +196,6 @@ export const queryKeys = {
   },
   /** 设置弹窗里的个人设置。 */
   settings: {
-    /** 用户偏好 `runtime.default`：默认电脑与智能体。 */
-    runtimeDefault: ["runtime-default"] as const,
     /** 用户偏好 `memory.enabled`：不在启动偏好批量读取里，设置弹窗单独读。 */
     memoryPreference: ["user-preferences", "memory.enabled"] as const,
     /** `GET /api/version` */

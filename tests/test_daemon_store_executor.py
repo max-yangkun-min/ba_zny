@@ -22,7 +22,6 @@ def test_daemon_write_burst_keeps_default_executor_available(
 ):
     from blade_agent.host import db
     from blade_agent.server import (
-        daemon_builtin_provision,
         daemon_store,
         socketio_daemon,
     )
@@ -50,8 +49,6 @@ def test_daemon_write_burst_keeps_default_executor_available(
         pass
 
     monkeypatch.setattr(socketio_daemon, "_heartbeat_loop", noop)
-    monkeypatch.setattr(socketio_daemon, "_recover_daemon_task_runs", noop)
-    monkeypatch.setattr(daemon_builtin_provision, "provision_builtin_skills", noop)
 
     async def scenario():
         loop = asyncio.get_running_loop()

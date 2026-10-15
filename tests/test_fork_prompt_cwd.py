@@ -112,7 +112,7 @@ async def test_daemon_fork_pause_keeps_native_cwd(monkeypatch, tmp_path, go_repl
     engine._workspace_context_for_session = lambda _: WorkspaceRuntimeContext(
         host_path=manager.user_workspace("session-1"), tool_cwd=native_cwd,
         lease_binding="daemon:fixture", validate_host_path=False,
-        runtime_home="/opt/blade-workspace", path_namespace="native",
+        runtime_home="/opt/blade-workspace",
     )
     result = await run_go_context_turn(engine, go_replay_baseline_binary, "session-1", "处理日志", "done", monkeypatch,
                                       child=True, pause_child=True)

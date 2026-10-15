@@ -3,12 +3,8 @@ package execution
 import (
 	"context"
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
-	"strings"
-	"testing"
 
-	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
+	"testing"
 )
 
 const textPageReply = `{"content":"     3\tthird","content_chars":12,"total_lines":90000,"checksum":"the-whole-file"}`
@@ -34,43 +30,5 @@ func TestSandboxTextReadUsesPageRPC(t *testing.T) {
 	page, err := (&sandbox{client: client}).ReadText(context.Background(), "/work/big.csv", 2, 1)
 	if err != nil || page.TotalLines != 90000 || page.Checksum != "the-whole-file" {
 		t.Fatalf("page=%+v error=%v", page, err)
-	}
-}
-
-func TestDesktopTextReadUsesSameRPCWithoutWholeFileFallback(t *testing.T) {
-	for _, supported := range []bool{true, false} {
-		t.Run(map[bool]string{true: "supported", false: "old helper"}[supported], func(t *testing.T) {
-			calls := 0
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				calls++
-				var req map[string]any
-				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-					t.Fatal(err)
-				}
-				checkTextReadCall(t, req["method"], req["params"].(map[string]any))
-				w.Header().Set("Content-Type", "application/json")
-				if supported {
-					_, _ = w.Write([]byte(`{"result":{"ok":true,"result":` + textPageReply + `}}`))
-				} else {
-					_, _ = w.Write([]byte(`{"result":{"ok":false,"code":"unknown_method","error":"unknown method: read_text"}}`))
-				}
-			}))
-			defer server.Close()
-			api, err := serverapi.New(server.URL, make([]byte, 32))
-			if err != nil {
-				t.Fatal(err)
-			}
-			d := &desktop{api: api, lookup: serverapi.Lookup{SessionID: "s1", UserID: "alice"}}
-			page, err := d.ReadText(context.Background(), "/work/big.csv", 2, 1)
-			if supported && (err != nil || page.TotalLines != 90000) {
-				t.Fatalf("page=%+v error=%v", page, err)
-			}
-			if !supported && (err == nil || !strings.Contains(err.Error(), "unknown method: read_text")) {
-				t.Fatalf("missing helper capability concealed: %v", err)
-			}
-			if calls != 1 {
-				t.Fatalf("unexpected fallback calls: %d", calls)
-			}
-		})
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	redis "github.com/redis/go-redis/v9"
 	"log"
 	"net"
 	"net/http"
@@ -52,82 +53,13 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/sessioncap"
 	"github.com/blade-hq/blade-agent/ba/internal/socketiogateway"
 	"github.com/blade-hq/blade-agent/ba/internal/visits"
-	"github.com/redis/go-redis/v9"
+
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 )
 
 type notFound struct {
 	Error string `json:"error"`
-}
-
-func daemonBackedRuntime(runtimeType string) bool {
-	switch strings.ToLower(strings.TrimSpace(runtimeType)) {
-	case "daemon", "native":
-		return true
-	default:
-		return false
-	}
-}
-
-// daemonAwareHandler prevents a desktop-backed session from being interpreted
-// as a local filesystem request during the stage-1 cut-over. The daemon RPC
-// adapter belongs to the later daemon migration; the Python handlers that used
-// to provide that adapter are intentionally removed by #2226. Until that
-// adapter exists, return a bounded 501 instead of proxying to a route that no
-// longer exists. A runtime lookup failure is a 503 and never falls through to
-// local disk, because doing so could read or mutate the wrong workspace.
-func daemonAwareHandler(next http.Handler, reader *sessions.Reader) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		id := r.PathValue("session_id")
-		if id == "" {
-			parts := splitPath(r.URL.Path)
-			for i, part := range parts {
-				if part == "sessions" && i+1 < len(parts) {
-					id = parts[i+1]
-					break
-				}
-			}
-		}
-		if id == "" {
-			next.ServeHTTP(w, r)
-			return
-		}
-		if reader == nil {
-			serveRuntimeUnavailable(w, http.StatusServiceUnavailable, "session runtime routing is unavailable")
-			return
-		}
-		runtime, err := reader.GetRuntime(r.Context(), id)
-		if err != nil {
-			serveRuntimeUnavailable(w, http.StatusServiceUnavailable, "session runtime routing is unavailable")
-			return
-		}
-		if runtime != nil && daemonBackedRuntime(runtime.RuntimeType) {
-			// The runtime type is authoritative even if a partially-written or
-			// legacy row has no daemon_id. Never reinterpret a desktop session as
-			// a local filesystem request. A later daemon RPC adapter can replace
-			// this bounded response without changing route ownership.
-			serveRuntimeUnavailable(w, http.StatusNotImplemented, "desktop workspace routes are not available in this migration")
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
-// daemonAwareAfterAuth composes the runtime classifier inside an already
-// configured session ACL.  Runtime type is sensitive routing metadata: an
-// unauthenticated caller must receive the normal auth response before we
-// query session_runtime (otherwise 501/503 differences reveal whether an
-// arbitrary session is desktop-backed or whether its routing row is broken).
-func daemonAwareAfterAuth(
-	next http.Handler,
-	reader *sessions.Reader,
-	protect func(http.Handler) http.Handler,
-) http.Handler {
-	if protect == nil {
-		return daemonAwareHandler(next, reader)
-	}
-	return protect(daemonAwareHandler(next, reader))
 }
 
 func serveRuntimeUnavailable(w http.ResponseWriter, status int, detail string) {
@@ -1022,7 +954,7 @@ func Run(args []string) error {
 	publicConfigHandler := NewPublicConfigHandler(publicConfigAssets)
 	sessionReader := sessions.NewReader(database, driver)
 	portProxy := NewSandboxPortProxy(
-		authClient, database, sessionReader,
+		authClient, database,
 		sandboxports.NewStore(database, driver == sessions.PostgreSQL), oauthConfig)
 	versionResolver, err := newSessionVersionPathResolver(sessionReader, configuration.Workspace)
 	if err != nil {
@@ -1106,10 +1038,7 @@ func Run(args []string) error {
 		// otherwise descriptor-pinned mutation. A future implementation may
 		// opt in once it accepts the mutation's pinned root descriptor.
 	}
-	// Workspace handlers perform their session ACL before invoking this
-	// classifier.  The stage-1 cut-over has no daemon RPC adapter yet, so a
-	// daemon/native runtime is classified explicitly and the handler returns a
-	// bounded 501; it must never be interpreted as a local filesystem path.
+	// Workspace handlers authenticate sessions before accessing sandbox files.
 	var bssClient bsspb.FileServiceClient
 	var bssToken string
 	target := strings.TrimSpace(os.Getenv("BLADE_SERVICE_SANDBOX_URL"))
@@ -1124,13 +1053,6 @@ func Run(args []string) error {
 	bssClient = bsspb.NewFileServiceClient(connection)
 	bssLifecycle := bsspb.NewLifecycleServiceClient(connection)
 	workspaceOptions.DaemonSession = func(ctx context.Context, id, ownerID string) (DaemonFileDelegate, bool, error) {
-		runtime, err := sessionReader.GetRuntime(ctx, id)
-		if err != nil {
-			return nil, false, ErrDaemonLookupUnavailable
-		}
-		if runtime != nil && daemonBackedRuntime(runtime.RuntimeType) {
-			return nil, true, nil
-		}
 		if bssClient != nil {
 			sandboxUserID, identityErr := resolveBSSSandboxUserID(ctx, database, driver == sessions.PostgreSQL, ownerID)
 			if identityErr != nil {
@@ -1337,19 +1259,13 @@ func Run(args []string) error {
 		case "/api/sessions/{session_id}/share-file":
 			activeRoutes[i].handler = workspaceWrite.ShareHandler()
 		case "/api/sessions/{session_id}/checkpoints":
-			// Checkpoints are derived from the server-local history log. They do
-			// not require a daemon workspace RPC, so desktop/native sessions use
-			// the same ownership check as local sessions.
+			// Checkpoints use the owned session’s server-local history log.
 			activeRoutes[i].handler = auth.RequireOwnedSession(
 				authClient, database, http.HandlerFunc(checkpointHandler.Checkpoints),
 			)
 		case "/api/sessions/{session_id}/export":
-			activeRoutes[i].handler = daemonAwareAfterAuth(
-				http.HandlerFunc(exportHandler.export),
-				sessionReader,
-				func(next http.Handler) http.Handler {
-					return auth.RequireReadableSessionWithQueryToken(authClient, database, next)
-				},
+			activeRoutes[i].handler = auth.RequireReadableSessionWithQueryToken(
+				authClient, database, http.HandlerFunc(exportHandler.export),
 			)
 		case "/api/sessions/{session_id}/share":
 			activeRoutes[i].handler = exportHandler.CreateShareHandler()

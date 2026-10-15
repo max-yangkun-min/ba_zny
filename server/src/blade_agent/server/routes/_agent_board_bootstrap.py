@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from pathlib import Path
 
 from blade_agent.host.agent_board import AgentBoardProject, AgentBoardStore
@@ -57,10 +57,8 @@ async def start_project_bootstrap(
     has_include: bool = False,
     model: str | None = None,
     enable_thinking: bool | None = None,
-    bind_runtime: Callable[[str], None] | None = None,
     workspace_path: str | None = None,
     materialize_workspace: bool = True,
-    prepare_runtime_assets: Callable[[str], Awaitable[None]] | None = None,
     origin: ProjectBootstrapOrigin = ProjectBootstrapOrigin.NEW,
     git_url: str = "",
     template_name: str = "",
@@ -83,17 +81,8 @@ async def start_project_bootstrap(
         pre_init_hook=pre_init_hook,
         workspace_path=workspace_path,
         materialize_workspace=materialize_workspace,
-        pre_workspace_hook=(
-            (lambda session_id, _path: bind_runtime(session_id))
-            if bind_runtime is not None
-            else None
-        ),
-        defer_solution_init=prepare_runtime_assets is not None,
-        **({"sandbox_version": None} if not materialize_workspace else {}),
     )
     try:
-        if prepare_runtime_assets is not None:
-            await prepare_runtime_assets(session_id)
         store.add_session(
             project_id=project.id,
             session_id=session_id,

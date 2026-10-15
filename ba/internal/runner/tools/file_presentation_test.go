@@ -21,14 +21,12 @@ func TestWritePresentationAndArtifactEligibility(t *testing.T) {
 		{"image", "sandbox", "/workspace/project", "/root", "chart.png", "chart.png", "image/png", "", true},
 		{"home", "sandbox", "/root/projects/report", "/root", "/root/report.csv", "/root/report.csv", "text/csv", "我的文件", false},
 		{"container only", "sandbox", "/workspace/project", "/root", "/tmp/report.csv", "", "", "文件面板管理范围之外", false},
-		{"native inside", "native", `C:\work`, `C:\Users\alice`, `reports\report.csv`, "reports/report.csv", "text/csv", "", false},
-		{"native outside", "native", `C:\work`, `C:\Users\alice`, `C:\Users\alice\report.csv`, "", "", "文件面板管理范围之外", false},
 		{"hidden", "sandbox", "/workspace/project", "/root", ".draft/report.md", ".draft/report.md", "text/markdown", "文件树会自动隐藏", false},
 		{"plan", "sandbox", "/workspace/project", "/root", "PLAN.yaml", "", "", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := &taggedWriteEnvironment{}
-			d := &Dispatcher{execution: env, spec: serverapi.RunSpec{CWD: tc.cwd, WorkspaceRoot: tc.cwd, PathNamespace: tc.namespace, RuntimeHome: tc.home}}
+			d := &Dispatcher{execution: env, spec: serverapi.RunSpec{CWD: tc.cwd, WorkspaceRoot: tc.cwd, RuntimeHome: tc.home}}
 			result := d.Call(context.Background(), "root", "Write", "write", map[string]any{"path": tc.filename, "content": "报告"})
 			if result.IsError || !strings.Contains(result.Output, "已写入 2 字符到 ") || !strings.Contains(result.Output, tc.guidance) {
 				t.Fatalf("Write=%+v", result)
@@ -48,7 +46,7 @@ func TestWritePresentationAndArtifactEligibility(t *testing.T) {
 					t.Fatalf("artifact=%v want=%v", artifact, want)
 				}
 			}
-			if (tc.namespace == "native" || tc.name == "container only") && len(env.tags) != 0 {
+			if (tc.name == "container only") && len(env.tags) != 0 {
 				t.Fatalf("nonmapped/native file received tags=%v", env.tags)
 			}
 		})
@@ -121,11 +119,10 @@ func TestOfficeReadResolvesRuntimePathBeforeShellQuoting(t *testing.T) {
 	for _, tc := range []struct{ name, cwd, home, namespace, filename, resolved string }{
 		{"sandbox home", "/workspace/project", "/root", "sandbox", "$HOME/report.docx", "/root/report.docx"},
 		{"sandbox relative", "/workspace/project", "/root", "sandbox", "reports/report.xlsx", "/workspace/project/reports/report.xlsx"},
-		{"native home", `C:\work`, `C:\Users\alice`, "native", `$HOME/report.pptx`, `C:\Users\alice\report.pptx`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := &fakeEnvironment{finalOutput: "Document text"}
-			d := &Dispatcher{execution: env, spec: serverapi.RunSpec{CWD: tc.cwd, RuntimeHome: tc.home, PathNamespace: tc.namespace}}
+			d := &Dispatcher{execution: env, spec: serverapi.RunSpec{CWD: tc.cwd, RuntimeHome: tc.home}}
 			result := d.Call(context.Background(), "root", "Read", "office", map[string]any{"path": tc.filename})
 			if result.IsError || !strings.Contains(env.command.Text, "officecli view "+shellQuote(tc.resolved)+" text --max-lines 200") {
 				t.Fatalf("result=%+v command=%q", result, env.command.Text)

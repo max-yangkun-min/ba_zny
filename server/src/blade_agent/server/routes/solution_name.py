@@ -31,7 +31,6 @@ from starlette.responses import StreamingResponse
 from blade_agent.core.protocols.execution import ExecuteResult
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.bridge import broadcast_user_session_created
-from blade_agent.host.sessions import is_daemon_backed
 from blade_agent.host.skills.registry_url import (
     normalized_registry_url,
     registry_enabled,
@@ -48,7 +47,6 @@ from blade_agent.server.deps import (
     get_current_user_id,
     get_engine,
     get_registry_pat_for_user,
-    get_session_runtime_index,
     upload_zip_to_registry,
 )
 
@@ -624,9 +622,6 @@ def init_solution_test(
 def _solution_skill_context(session_id: str, user_id: str) -> tuple[Any, Path, str]:
     engine = get_engine()
     _get_owned_session(engine, session_id, user_id)
-    binding = get_session_runtime_index().get(session_id)
-    if binding is not None and is_daemon_backed(binding.runtime_type):
-        raise HTTPException(422, "Solution skill writes require a sandbox session")
     sandbox = engine.get_session_sandbox(session_id).resolve()
     cwd = engine.session_manager.workspace_display_path(session_id)
     return engine, sandbox, cwd

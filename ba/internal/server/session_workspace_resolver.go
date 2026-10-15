@@ -15,10 +15,6 @@ import (
 // the Go file handlers.  The order is part of the storage contract:
 // execution workspace, persisted session workspace, project workspace, and
 // finally the normal per-session default.
-//
-// A daemon/native binding is deliberately not resolved here. The stage-1 Go
-// cut-over has no daemon RPC adapter yet; daemonAwareHandler rejects those
-// routes before this resolver can treat a remote /root path as local disk.
 func resolveSessionWorkspacePath(
 	ctx context.Context,
 	root string,
@@ -43,20 +39,6 @@ func resolveSessionWorkspacePathWithResolver(
 	if err != nil || session == nil {
 		return "", workspace.ErrSessionMissing
 	}
-	runtime, runtimeErr := reader.GetRuntime(ctx, sessionID)
-	if runtimeErr != nil {
-		// Runtime routing metadata is authoritative.  A transient database or
-		// malformed-row error must not make this resolver guess the conventional
-		// local workspace, which could belong to a different runtime/user.
-		return "", ErrDaemonLookupUnavailable
-	}
-	if runtime != nil && daemonBackedRuntime(runtime.RuntimeType) {
-		// The stage-1 cut-over has no daemon RPC adapter yet.  Reject every
-		// daemon row, including partially-written rows without daemon_id, rather
-		// than treating the missing binding as proof that the session is local.
-		return "", workspace.ErrSessionMissing
-	}
-
 	// Select exactly one non-empty source before mapping it. If the selected
 	// authoritative path is unavailable, do not silently fall through to an
 	// older path: that would make a stale execution/session binding access a

@@ -2,13 +2,9 @@ package execution
 
 import (
 	"context"
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
+
 	"reflect"
 	"testing"
-
-	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 )
 
 func TestSandboxWritesTagsWithFileBytes(t *testing.T) {
@@ -39,31 +35,5 @@ func TestSandboxWritesTagsWithFileBytes(t *testing.T) {
 	}
 	if _, exists := recorder.params["tags"]; exists {
 		t.Fatalf("Edit must leave tags unchanged: %v", params)
-	}
-}
-
-func TestDesktopWriteNeverRequestsTags(t *testing.T) {
-	recorder := &fileWriteRecorder{}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var call map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&call); err != nil {
-			t.Error(err)
-		}
-		reply := recorder.reply(t, call["method"].(string), call["params"].(map[string]any))
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"result":{"ok":true,"result":` + string(reply) + `}}`))
-	}))
-	defer server.Close()
-	api, err := serverapi.New(server.URL, make([]byte, 32))
-	if err != nil {
-		t.Fatal(err)
-	}
-	d := &desktop{api: api, lookup: serverapi.Lookup{SessionID: "s1", UserID: "alice"}}
-	if err := d.WriteFile(context.Background(), `C:\report.md`, []byte("report"), "财务"); err != nil {
-		t.Fatal(err)
-	}
-	params := recorder.params
-	if _, exists := params["tags"]; exists || params["path"] != `C:\report.md` {
-		t.Fatalf("native write contract changed: %v", params)
 	}
 }

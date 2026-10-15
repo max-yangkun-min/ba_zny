@@ -121,17 +121,6 @@ describe("headless durable lifecycle", () => {
     expect(h.stops()).toEqual([])
   })
 
-  it("keeps native bare lifecycle with the server-owned identity", async () => {
-    const h = harness()
-    const result = h.resource.runInSession("s1", "work")
-    await h.ready()
-    h.emit("chat:end", { session_id: "s1", chat_run_id: "old", status: "completed", result: { result: "old" } })
-    h.emit("chat:start", { session_id: "s1", chat_run_id: "mine" })
-    h.emit("chat:end", { session_id: "s1", chat_run_id: "mine", status: "completed", result: { result: "native" } })
-    h.ack()
-    expect(await result).toBe("native")
-  })
-
   it("buffers its preparation failure and ignores unrelated errors", async () => {
     const h = harness()
     const result = h.resource.runInSession("s1", "work")

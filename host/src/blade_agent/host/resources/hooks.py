@@ -2,7 +2,7 @@
 
 - 发现:会话资源仓 ``hooks/<name>/hook.json``,坏条目跳过并 warning,永不整体丢配置;
   hook.json 的 ``hooks`` 段与 core.hooks 的 settings 格式相同,直接喂 HookRunner。
-- 执行:一律在会话运行时(沙盒/daemon)里跑 ``/bin/sh -c``,事件 JSON 经环境变量
+- 执行:一律在沙盒运行时里跑 ``/bin/sh -c``,事件 JSON 经环境变量
   ``BLADE_HOOK_EVENT`` 用 printf 送进 stdin;整包 ≤ 96 KB(超出从大字段截尾)。
   拿不到运行时 → 不执行任何 hook(整体禁用,不回退本地进程)。
 - 每事件累计 300s 预算由 HookRunner 侧控制(见 core.hooks)。

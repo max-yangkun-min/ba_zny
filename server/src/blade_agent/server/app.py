@@ -100,7 +100,6 @@ from .routes import (
     gis,
     health,
     internal_auth,
-    internal_daemon_call,
     internal_runner,
     internal_examples,
     market_publish,
@@ -188,7 +187,6 @@ PAT_ENSURE_INTERVAL_SECONDS = 3600.0
 def _is_invalid_oauth_state_detail(detail: object) -> bool:
     normalized = str(detail or "").strip().lower().replace("_", " ")
     return normalized == "invalid state" or normalized.startswith("invalid state:")
-
 
 
 async def _shutdown_active_chats(engine: Any) -> None:
@@ -482,7 +480,6 @@ async def _run_asset_cleanup(
             count = await store.cleanup_expired()
             if count:
                 logger.info("cleaned up %d expired session assets", count)
-            await get_engine().cleanup_pending_daemon_runtimes()
         except Exception:
             logger.debug("asset cleanup failed (non-fatal)", exc_info=True)
 
@@ -665,36 +662,12 @@ def create_app(
     sio = BusinessSocket()
     set_socketio_server(sio)
     register_handlers(sio)
-    from .deps import get_session_runtime_index
-
-    _engine_for_daemon = get_engine()
-    from .socketio_daemon import invalidate_native_pending_request
-
-    _engine_for_daemon.set_daemon_deps(
-        daemon_registry=get_daemon_registry(),
-        daemon_store=get_daemon_store(),
-        session_runtime_index=get_session_runtime_index(),
-        native_pending_request_invalidator=invalidate_native_pending_request,
-    )
-    # 运行中安装/使用技能后，把会话 skill_root 同步到绑定的 daemon
-    if _engine_for_daemon.skill_use_service is not None:
-        from .routes._daemon_session_assets import sync_session_skills_to_daemon
-
-        _engine_for_daemon.skill_use_service.set_session_skill_sync(
-            lambda sid: sync_session_skills_to_daemon(_engine_for_daemon, sid)
-        )
-
-        # 账号对账仍需把工作流/Hook 投影同步到 daemon；插件选择属于 sandbox-only
-        # 运行时，不能把插件资源变更发布到 daemon。
-        async def _resource_changed_runtime_sync(
-            sid: str, kind: str, name: str, action: str
-        ) -> None:
-            del name, action
-            if kind == "plugins":
-                return
-            await _engine_for_daemon.skill_use_service.sync_session_skills(sid)
-
-        _engine_for_daemon.resources.set_on_change(_resource_changed_runtime_sync)
+    engine = get_engine()
+    if engine.skill_use_service is not None:
+        async def sync_resource_skills(sid: str, kind: str, name: str, action: str) -> None:
+            if kind != "plugins":
+                await engine.skill_use_service.sync_session_skills(sid)
+        engine.resources.set_on_change(sync_resource_skills)
 
     mark_startup_stage("socketio_setup")
 
@@ -1020,14 +993,6 @@ def create_app(
         del request
         return JSONResponse(status_code=503, content={"detail": str(exc)})
 
-    from blade_agent.host.sessions.runtime_index import RuntimeLifecycleError
-
-    @app.exception_handler(RuntimeLifecycleError)
-    async def handle_runtime_unavailable(
-        request: Request, exc: RuntimeLifecycleError
-    ) -> JSONResponse:
-        del request
-        return JSONResponse(status_code=503, content={"detail": str(exc)})
 
     # GZip 压缩：JSON API 与前端 JS/CSS 收益明显；SSE(text/event-stream) 由中间件默认排除
     app.add_middleware(_RangeAwareGZipMiddleware, minimum_size=1024, compresslevel=6)
@@ -1142,7 +1107,6 @@ def create_app(
     app.include_router(endpoints.router)
     app.include_router(health.router)
     app.include_router(internal_auth.router)
-    app.include_router(internal_daemon_call.router)
     app.include_router(internal_runner.router)
     from .runner_input import router as runner_input_router
     app.include_router(runner_input_router)

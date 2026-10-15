@@ -381,8 +381,8 @@ def test_delete_delegates_cas_conditions_without_local_file_cleanup(tmp_path):
     manager = SessionManager(tmp_path)
     calls = []
     manager.set_history_writer(lambda *args: calls.append(args) or {"deleted": True})
-    assert manager.delete_session("s", runtime_generation=7, expected_chat_group_id="group")
-    assert calls == [("s", "delete", {"runtime_generation": 7, "expected_chat_group_id": "group"})]
+    assert manager.delete_session("s", expected_chat_group_id="group")
+    assert calls == [("s", "delete", {"expected_chat_group_id": "group"})]
     assert path.is_file(), "The remote lock owner, not Python, must perform cleanup"
 
 

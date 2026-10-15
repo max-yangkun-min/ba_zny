@@ -18,7 +18,6 @@ from blade_agent.host.llm import LLMProfile
 from blade_agent.host.orchestrator.runtime_services import RuntimeQueryConfig
 from blade_agent.host.sessions.modes import ToolFilter
 from blade_agent.host.tokenize.client import TokenizerClient
-from blade_agent.server import deps
 from blade_agent.server.routes import internal_runner
 
 
@@ -46,10 +45,9 @@ def query_provider(monkeypatch, tmp_path):
     registry = SimpleNamespace(list_tools=lambda: [], to_llm_schema=lambda: [],
                                resolve_from_llm=lambda _: None, load_dynamic_tools=lambda _: None)
     monkeypatch.setattr(internal_runner, "build_mode_tool_registry", lambda *args, **kwargs: registry)
-    monkeypatch.setattr(deps, "get_session_runtime_index", lambda: SimpleNamespace(get=lambda _: None))
     monkeypatch.setattr(internal_runner, "build_multimodal_policy", lambda *, profile, **kwargs:
                         SimpleNamespace(supports_image_input=profile.supports_vision))
-    workspace = SimpleNamespace(host_path=tmp_path, tool_cwd="/workspace", runtime_home="/root", path_namespace="sandbox")
+    workspace = SimpleNamespace(host_path=tmp_path, tool_cwd="/workspace", runtime_home="/root")
     def resolve(profile, thinking, default_thinking=True):
         default = LLMProfile(model="default", enable_thinking=default_thinking)
         config = SimpleNamespace(model=profile.model, enable_thinking=thinking)
@@ -61,7 +59,7 @@ def query_provider(monkeypatch, tmp_path):
             artifacts_dir=lambda _: tmp_path / "artifacts", artifacts_display_path=lambda _: Path("/workspace/artifacts"),
             blade_meta_dir=lambda _: tmp_path, bg_logs_dir=lambda _: tmp_path / "bg", runtime_state_display_path=lambda _: Path("/runtime"),
         )
-        runtime = SimpleNamespace(_tool_registry=object(), _builtin_skills_resolver=None, _builtin_skills=[],
+        runtime = SimpleNamespace(_tool_registry=object(), _builtin_skills=[],
                                   config=RuntimeQueryConfig(
                                       default_model=profile.model, max_turns=10, compaction_ratio=0.5,
                                   ),

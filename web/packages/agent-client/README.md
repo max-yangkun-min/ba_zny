@@ -236,7 +236,7 @@ revision 不增加，同 version 不同请求返回 409。`expected_revision` �
 配置升级只追加当前规则快照或撤回说明，不改写或过滤已有模型消息，保持对话消息前缀。
 更换模型或修改 eager 工具 schema 时允许缓存失效。
 
-daemon/native 和回放会话不支持该接口。runtime_type、daemon_id、agent_runtime_id、父子
+回放会话不支持该接口。父子
 关系、聊天分组、template_id、primary_skill_id 等创建或绑定字段提交后返回 422，未知字段
 也返回 422。方案技能与用户已有技能同路径冲突时拒绝升级，用户文件不会被覆盖。
 

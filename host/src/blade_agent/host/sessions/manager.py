@@ -1311,13 +1311,11 @@ class SessionManager:
         except OSError:
             logger.warning("删除 %s 失败，保留残留文件: %s", label, path, exc_info=True)
 
-    def delete_session(self, session_id: str, *, runtime_generation: int | None = None, expected_chat_group_id: str | None = None) -> bool:
+    def delete_session(self, session_id: str, *, expected_chat_group_id: str | None = None) -> bool:
         if self._history_writer is None:
             raise RuntimeError("Delete requires the R2 history writer")
         self.invalidate_history_cache(session_id)
         payload: dict[str, Any] = {}
-        if runtime_generation is not None:
-            payload["runtime_generation"] = runtime_generation
         if expected_chat_group_id is not None:
             payload["expected_chat_group_id"] = expected_chat_group_id
         return bool(self._history_writer(session_id, "delete", payload).get("deleted"))

@@ -81,7 +81,6 @@ async def session_maintenance(payload: dict[str, Any], request: Request) -> dict
                 await prepare_session_delete(engine, sid, session)
             return {"deleted": await engine._delete_session_owned(
                 sid, expected_chat_group_id=payload.get("expected_chat_group_id"),
-                runtime_generation=payload.get("runtime_generation"),
             )}
         if operation == "reset":
             def reset_skills() -> None:

@@ -181,13 +181,5 @@ func TestFileChunkTCPFrameAndRuntimeFence(t *testing.T) {
 		t.Fatalf("oversized frame: %d", len(raw))
 	}
 	t.Logf("27 MiB source: encoded frame=%d bytes", len(raw))
-	requireRuntimeOK(t, runtimeControl(t, s, "session-1", 1, "open"))
-	p["runtime_session_id"], p["runtime_generation"] = "session-1", 1
-	if _, r := chunkRequest(t, s, p); !r.OK {
-		t.Fatalf("valid runtime failed: %+v", r)
-	}
-	requireRuntimeOK(t, runtimeControl(t, s, "session-1", 2, "close"))
-	if _, r := chunkRequest(t, s, p); r.OK {
-		t.Fatal("stale runtime could read PDF chunk")
-	}
+
 }

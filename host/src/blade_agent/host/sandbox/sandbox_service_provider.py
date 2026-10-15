@@ -302,7 +302,7 @@ class SandboxServiceProvider:
     def _daemon_command(command: str, *, cwd: str) -> str:
         """daemon 的 execute_command 原生支持 cwd/env，不需要像 _wrap_shell 那样手动
         export；但它不会自动建目录（真机测出来的：cwd 不存在时 fork/exec 直接失败，
-        报错还很误导人，长得像"bash 本身找不到"）。所以真正传给 daemon 的 native
+        报错还很误导人，长得像"bash 本身找不到"）。所以真正传给沙盒执行器的
         cwd 固定用 _SANDBOX_ROOT（保证存在），mkdir+cd 挪进 command 字符串里自己做，
         不占用额外一次 RPC——多打一次 mkdir 请求就等于把刚省下来的这点延迟又搭进去了。
         """
@@ -552,8 +552,7 @@ class SandboxServiceProvider:
         return await self._background.read_log(bg_id, tail=tail)
 
     async def read_baked_agents_md(self) -> str | None:
-        # 跟 daemon_provider.py 一致——镜像里烘焙的 AGENTS.md 属于"锦上添花"信息，
-        # 这次没做，留空不影响正确性。
+        # Instructions come from the authoritative shared HOME, not the image.
         return None
 
     def cold_agents_md(self) -> str | None:
@@ -578,8 +577,7 @@ class SandboxServiceProvider:
             await self._client.close()
             return
         # 持久沙盒的生命周期不跟单次会话绑定——空闲回收交给 blade-sandbox 自己的
-        # reaper（internal/reaper），这里不主动做任何事，跟 daemon_provider.py
-        # 的 stop() 语义一致。
+        # reaper（internal/reaper），这里不主动做任何事。
         return
 
     # ------------------------------------------------------------ 生命周期（非协议方法，供集成阶段用）

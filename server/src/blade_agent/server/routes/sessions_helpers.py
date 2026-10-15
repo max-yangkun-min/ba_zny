@@ -15,7 +15,6 @@ from blade_agent.host.solutions import Solution, solution_ref_to_dict
 from blade_agent.server.deps import (
     get_agent_board_store_optional,
     get_engine,
-    get_session_runtime_index,
     get_user_db,
 )
 from blade_agent.server.solution_layout_builder import solution_has_layout
@@ -150,15 +149,6 @@ def _session_to_dict(
         "sandbox_version": getattr(session, "sandbox_version", None),
         "chat_group_id": getattr(session, "chat_group_id", None),
     }
-    try:
-        # Keep the runtime identity truthful while deletion is draining. This
-        # response is informational, but consumers use it to choose a UI path.
-        runtime_binding = get_session_runtime_index().get_including_closed(session.id)
-    except Exception:
-        runtime_binding = None
-    d["runtime_type"] = runtime_binding.runtime_type if runtime_binding else "sandbox"
-    d["daemon_id"] = runtime_binding.daemon_id if runtime_binding else None
-    d["agent_runtime_id"] = runtime_binding.agent_runtime_id if runtime_binding else None
     # session_env 可能含 API token 等凭证，仅在明确需要的 detail/update 响应中返回，
     # 不进入 list/search 等汇总响应，避免凭证被批量序列化和缓存。
     if anonymous_session_id(session.user_id):

@@ -24,7 +24,6 @@ _EXPORTS = {
     "SessionActivityLeaseStore": (".activity_lease", "SessionActivityLeaseStore"),
     "ResultFeedback": ("._index_models", "ResultFeedback"),
     "WorkspaceVersionTooNewError": (".manager", "WorkspaceVersionTooNewError"),
-    "is_daemon_backed": (".runtime_index", "is_daemon_backed"),
     "is_planning_enter": (".mode_helpers", "is_planning_enter"),
     "is_planning_exit": (".mode_helpers", "is_planning_exit"),
 }

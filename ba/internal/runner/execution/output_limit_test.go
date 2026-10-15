@@ -5,13 +5,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"net/http"
-	"net/http/httptest"
+
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 )
 
 func TestSandboxCommandOutputIsBoundedAndDrained(t *testing.T) {
@@ -65,34 +62,6 @@ func TestSandboxCommandOutputIsBoundedAndDrained(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
-	}
-}
-
-func TestDesktopCommandBoundsFinalOutput(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var call map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&call); err != nil {
-			t.Error(err)
-		}
-		result := map[string]any{}
-		if call["method"] == "execute_command" {
-			params := call["params"].(map[string]any)
-			if params["max_output_bytes"] != float64(100*1024) {
-				t.Errorf("execution limit=%v", params["max_output_bytes"])
-			}
-			result = map[string]any{"output": strings.Repeat("x", 200*1024), "exit_code": 3, "timed_out": true}
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"ok": true, "result": result}})
-	}))
-	defer server.Close()
-	api, err := serverapi.New(server.URL, make([]byte, 32))
-	if err != nil {
-		t.Fatal(err)
-	}
-	d := &desktop{api: api, lookup: serverapi.Lookup{SessionID: "s1", UserID: "alice"}}
-	result, err := d.Execute(context.Background(), Command{Text: "noisy", Timeout: time.Second}, nil)
-	if err != nil || len(result.Output) != 100*1024 || !result.Truncated || !result.TimedOut || result.ExitCode == nil || *result.ExitCode != 3 {
-		t.Fatalf("final bytes=%d truncated=%v timed_out=%v exit=%v err=%v", len(result.Output), result.Truncated, result.TimedOut, result.ExitCode, err)
 	}
 }
 

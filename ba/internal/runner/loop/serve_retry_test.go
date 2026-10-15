@@ -75,7 +75,7 @@ func TestServeRetriesCanceledPreparationForQueuedStoppedCohort(t *testing.T) {
 	engine := &Engine{Redis: queue, Workspace: workspace, RunnerID: "retry-cohort", UserLimit: 4,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Model: model,
 		Server: sharedWorkspaceServer{fakeServer: fakeServer{spec: serverapi.RunSpec{
-			Mode: "executing", RuntimeType: "sandbox", MaxTurns: 1}}, cwd: filepath.Join(workspace, "shared")},
+			Mode: "executing", MaxTurns: 1}}, cwd: filepath.Join(workspace, "shared")},
 		NewTools: func(ctx context.Context, spec serverapi.RunSpec, _ serverapi.Credential, _ map[string]string) (Tool, error) {
 			mu.Lock()
 			attempts[spec.SessionID]++

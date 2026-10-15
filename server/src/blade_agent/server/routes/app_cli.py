@@ -71,9 +71,7 @@ def app_cli_state_lock(session_id: str) -> asyncio.Lock:
 
 def _session_paths(engine: Any, session_id: str) -> tuple[Path, str]:
     engine.session_manager.assert_modern_layout(session_id)
-    context = engine._workspace_context_for_session(session_id)
-    if context.path_namespace != "sandbox":
-        raise HTTPException(422, "Application CLI currently requires a Linux sandbox session")
+    engine._workspace_context_for_session(session_id)
     if not _HOST_SUPPORTS_SECURE_DIR_FD:
         raise HTTPException(
             501,

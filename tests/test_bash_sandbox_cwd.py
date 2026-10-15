@@ -91,7 +91,6 @@ def _daemon_context() -> ToolCallContext:
         loop_name="root",
         cwd="/opt/blade-workspace/llm2-proxy",
         runtime_home="/opt/blade-workspace",
-        path_namespace="native",
     )
 
 
@@ -148,32 +147,6 @@ async def test_bash_tool_provider_rewrites_cwd_for_sandbox_display(tmp_path: Pat
 
 
 @pytest.mark.asyncio
-async def test_bash_tool_provider_preserves_daemon_native_cwd() -> None:
-    runner = _FakeCommandRunner()
-    provider = BashToolProvider(runner)
-
-    result = await provider.call_tool(
-        "Bash",
-        {
-            "command": "blade --help",
-            "cwd": "/opt/blade-workspace/llm2-proxy",
-            "description": "检查 Blade CLI",
-        },
-        context=_daemon_context(),
-    )
-
-    assert not result.is_error
-    assert runner.fg_calls == [
-        (
-            "blade --help",
-            "/opt/blade-workspace/llm2-proxy",
-            120.0,
-            {"BLADE_TOOL_DESCRIPTION": "检查 Blade CLI"},
-        )
-    ]
-
-
-@pytest.mark.asyncio
 async def test_bash_tool_provider_accepts_root_workspace_absolute_cwd_input(
     tmp_path: Path,
 ) -> None:
@@ -222,25 +195,6 @@ async def test_bash_tool_provider_accepts_cwd_outside_user_workspace(tmp_path: P
     assert result.is_error is False
     assert runner.fg_calls[0][1] == str(outside)
     assert payload["cwd"] == str(outside)
-
-
-@pytest.mark.asyncio
-async def test_bash_tool_provider_accepts_native_cwd_outside_daemon_home() -> None:
-    runner = _FakeCommandRunner()
-    provider = BashToolProvider(runner)
-
-    result = await provider.call_tool(
-        "Bash",
-        {
-            "command": "pwd",
-            "cwd": "/tmp/external-project",
-            "description": "检查 daemon 外部目录",
-        },
-        context=_daemon_context(),
-    )
-
-    assert result.is_error is False
-    assert runner.fg_calls[0][1] == "/tmp/external-project"
 
 
 @pytest.mark.usefixtures("offline_model_metadata")
@@ -308,7 +262,7 @@ async def test_session_home_maps_tools_and_context_to_mounted_workspace(
         assert path.as_sandbox_path() == f"{expected}/report.txt"
     cwd = to_display_cwd(workspace, home_alias=True)
     assert cwd == expected.replace("/root", "$HOME", 1)
-    assert f"当前工作目录: {cwd}" in build_cwd_info(cwd, path_namespace="sandbox")
+    assert f"当前工作目录: {cwd}" in build_cwd_info(cwd)
     if group_id:
         assert f"当前工作目录: {expected}" in manager.group_workspace_context("session-1")
     if not external_home:

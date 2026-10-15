@@ -101,7 +101,6 @@ describe("home session auto title", () => {
       model: null,
       enable_thinking: undefined,
       solution_id: "general_chat",
-      runtime_type: "sandbox",
     })
     expect(mocks.registerCreatedSession).toHaveBeenCalledWith(
       expect.objectContaining({ id: "session-1", intent: "" }),

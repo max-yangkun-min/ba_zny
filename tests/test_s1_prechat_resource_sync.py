@@ -20,7 +20,7 @@ from blade_agent.server import deps
 from blade_agent.server.routes import internal_runner
 from blade_agent.server.runner_dispatch import ChatInput
 from tests._helpers.history import bind_offline_history
-from tests._helpers.replay import make_context_engine
+from tests._helpers.replay import make_context_engine, bind_query_sandbox
 
 
 def _hook_package(command: str) -> bytes:
@@ -39,13 +39,11 @@ def query_engine(tmp_path, monkeypatch, offline_model_metadata):
     bind_offline_history(manager)
     manager.create_session("s1", "task", user_id="alice")
     engine = make_context_engine(tmp_path, manager)
+    bind_query_sandbox(engine, monkeypatch)
     # The Go gateway is a separate process; keep its publication boundary offline.
     engine._resources._go_plugins = SimpleNamespace(installed=AsyncMock(), package=AsyncMock())
     # This query test never opens a real execution transport. Prompt, store,
     # account sync, token scope and hook discovery remain the production code.
-    monkeypatch.setattr(deps, "_session_runtime_index", SimpleNamespace(
-        get=lambda _sid: SimpleNamespace(runtime_type="daemon", daemon_id="test-device"),
-    ))
     monkeypatch.setattr(deps, "_api_key_store", None)
     return engine
 

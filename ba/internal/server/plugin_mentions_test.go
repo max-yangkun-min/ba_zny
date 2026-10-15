@@ -33,11 +33,9 @@ func TestPluginMentionsFollowConversationSelection(t *testing.T) {
 	for _, query := range []string{
 		`CREATE TABLE users(id TEXT,org_id TEXT)`,
 		`CREATE TABLE sessions(id TEXT,user_id TEXT,plugin_selection TEXT)`,
-		`CREATE TABLE session_runtime(session_id TEXT,runtime_type TEXT)`,
 		`CREATE TABLE plugin_installation(org_id TEXT,owner_id TEXT,plugin_id TEXT,digest TEXT,package_root TEXT)`,
 		`INSERT INTO users VALUES('alice','company'),('bob','company')`,
 		`INSERT INTO sessions VALUES('enabled','alice','["directory"]'),('disabled','alice','[]'),('foreign','bob','["directory"]')`,
-		`INSERT INTO session_runtime VALUES('enabled','sandbox'),('disabled','sandbox')`,
 	} {
 		if _, err := db.Exec(query); err != nil {
 			t.Fatal(err)

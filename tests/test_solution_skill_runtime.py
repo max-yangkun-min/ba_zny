@@ -21,7 +21,7 @@ def skill_client(tmp_path: Path, monkeypatch):
     workspace.mkdir()
     calls = []
     state = SimpleNamespace(
-        runtime_type="sandbox", result=None, denied=False, prelude=""
+        result=None, denied=False, prelude=""
     )
 
     async def run_command(command, *, cwd, timeout):
@@ -68,11 +68,6 @@ def skill_client(tmp_path: Path, monkeypatch):
 
     monkeypatch.setattr(routes, "get_engine", lambda: engine)
     monkeypatch.setattr(routes, "_get_owned_session", owned)
-    monkeypatch.setattr(
-        routes,
-        "get_session_runtime_index",
-        lambda: SimpleNamespace(get=lambda sid: state),
-    )
     monkeypatch.setattr(
         routes, "get_registry_pat_for_user", lambda *args, **kwargs: None
     )
@@ -127,7 +122,7 @@ def test_skill_writes_use_authoritative_workspace_and_preserve_responses(
 
 
 @pytest.mark.parametrize("operation", ["import-skill", "cancel-import", "delete-skill"])
-def test_skill_writes_reject_other_owner_and_native_before_mutation(
+def test_skill_writes_reject_other_owner_before_mutation(
     skill_client, operation
 ):
     client, workspace, calls, state = skill_client
@@ -135,9 +130,6 @@ def test_skill_writes_reject_other_owner_and_native_before_mutation(
     body = {"skill_id": "org/skill", "dir_name": "skill"}
     state.denied = True
     assert client.post(endpoint, json=body).status_code == 403
-    state.denied = False
-    state.runtime_type = "native"
-    assert client.post(endpoint, json=body).status_code == 422
     assert not calls
     assert not list(workspace.iterdir())
 

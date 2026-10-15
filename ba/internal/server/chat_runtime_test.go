@@ -66,12 +66,7 @@ func TestGoChatSendCarriesRichInputAndEncryptedSecrets(t *testing.T) {
 	if err != nil || secrets.RegistryToken != "registry-secret" || secrets.RuntimeEnv["PRIVATE_ENV"] != "secret" {
 		t.Fatalf("secrets not encrypted: %+v %v", secrets, err)
 	}
-	if _, err := d.business.store.DB.Exec(`UPDATE session_runtime SET runtime_type='native'`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = c.handlers()["chat:send"](ctx, socketiogateway.Identity{UserID: "u"}, []any{payload}); !errors.Is(err, socketiogateway.ErrPythonBusiness) {
-		t.Fatalf("native went into runner: %v", err)
-	}
+
 }
 
 func TestGoTargetedStopDoesNotPauseOrStopTheNextRun(t *testing.T) {

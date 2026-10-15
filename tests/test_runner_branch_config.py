@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -33,7 +32,6 @@ def _engine(tmp_path, monkeypatch):
                      supports_vision=False, thinking_request_format="qwen_enable_thinking")
         for name in ("base", "chosen", "sibling", "empty")
     ], default_model="base")
-    monkeypatch.setattr(deps, "get_session_runtime_index", lambda: SimpleNamespace(get=lambda _: None))
     monkeypatch.setattr(internal_runner, "_registry_token", AsyncMock(return_value=None))
     monkeypatch.setattr(deps, "compose_blade_cli_env", lambda *_args, **_kw: {})
     return engine

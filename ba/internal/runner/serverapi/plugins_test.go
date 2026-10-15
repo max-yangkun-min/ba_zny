@@ -19,7 +19,7 @@ func TestPluginCatalogUsesGoAndRootChildShareFixedTools(t *testing.T) {
 		}
 		switch path {
 		case "/internal/runner/prepare/all":
-			w.Write([]byte(`{"spec":{"session_id":"s1","user_id":"alice","mode":"executing","runtime_type":"sandbox","tools":[],"tool_names":{}},"atoms":[]}`))
+			w.Write([]byte(`{"spec":{"session_id":"s1","user_id":"alice","mode":"executing","tools":[],"tool_names":{}},"atoms":[]}`))
 		case "/internal/runner/child-spec":
 			w.Write([]byte(`{"system_prompt":"child","context_loop_name":"agent:one","context_atoms":[],"tools":[],"tool_names":{}}`))
 		default:
@@ -57,7 +57,7 @@ func TestPluginCatalogUsesGoAndRootChildShareFixedTools(t *testing.T) {
 	defer gateway.Close()
 	client, _ := New(python.URL, make([]byte, 32))
 	client.EnablePluginGateway(gateway.URL)
-	lookup := Lookup{SessionID: "s1", UserID: "alice", EffectiveMode: "executing", RuntimeType: "sandbox"}
+	lookup := Lookup{SessionID: "s1", UserID: "alice", EffectiveMode: "executing"}
 	prepared, err := client.PrepareRun(context.Background(), lookup)
 	root := prepared.Spec
 	if err != nil {
@@ -99,17 +99,6 @@ func TestPluginCatalogUsesGoAndRootChildShareFixedTools(t *testing.T) {
 		}
 	}
 
-	desktopLookup := lookup
-	desktopLookup.RuntimeType = "daemon"
-	desktop, err := client.GetChildSpec(context.Background(), desktopLookup, "agent:one", "look up customer", "")
-	if err != nil || desktop.ToolNames["lazy_tool_run"] != "lazy:run" {
-		t.Fatal("lazy plugin entry missing in daemon child")
-	}
-	for _, atom := range desktop.ContextAtoms {
-		if atom.Name == "lazy_tool_catalog" && strings.Contains(atom.Value.Content.(string), "platform:") {
-			t.Fatal("platform catalog leaked into daemon child")
-		}
-	}
 	first, err := client.PrepareRun(context.Background(), lookup)
 	if err != nil {
 		t.Fatal(err)

@@ -138,7 +138,6 @@ class RuntimeQueryServices:
         prompt_builder: PromptBuilder,
         workspace_context_resolver: Callable[[str], WorkspaceRuntimeContext] | None = None,
         session_skill_display_root_resolver: Callable[[str], str] | None = None,
-        plugin_skill_names_resolver: Callable[[str], set[str]] | None = None,
         pending_plugin_config_resolver: Callable[[str], set[str]] | None = None,
         skill_registry: SkillRegistry | None = None,
         user_profile_resolver: Callable[[str], str] | None = None,
@@ -153,7 +152,6 @@ class RuntimeQueryServices:
         memory_service: MemoryService | None = None,
         session_access_host_resolver: Callable[[str], str | None] | None = None,
         builtin_skills: Sequence[SkillMeta] = (),
-        builtin_skills_resolver: Callable[[str], list[SkillMeta]] | None = None,
     ) -> None:
         self.config = config
         self._session_manager = session_manager
@@ -161,7 +159,7 @@ class RuntimeQueryServices:
         self._prompt_builder = prompt_builder
         self._workspace_context_resolver = workspace_context_resolver
         self._session_skill_display_root_resolver = session_skill_display_root_resolver
-        self._plugin_skill_names_resolver = plugin_skill_names_resolver
+
         self._pending_plugin_config_resolver = pending_plugin_config_resolver
         self._skill_registry = skill_registry
         self._user_profile_resolver = user_profile_resolver
@@ -176,7 +174,7 @@ class RuntimeQueryServices:
         self._memory_service = memory_service
         self._session_access_host_resolver = session_access_host_resolver
         self._builtin_skills = builtin_skills
-        self._builtin_skills_resolver = builtin_skills_resolver
+
         self._session_skill_root_resolver = session_manager.sandbox_skill_root
 
     def _workspace_context(self, session_id: str) -> WorkspaceRuntimeContext:
@@ -234,13 +232,9 @@ class RuntimeQueryServices:
             )
 
         async def load_assets(_ctx: ContextLoadContext) -> str | None:
-            if _ctx.snapshot and _ctx.snapshot.workspace.path_namespace != "sandbox":
-                return None
             return await asyncio.to_thread(load_topic_asset_directory, self._session_manager.workspace, session_id, user_id)
 
         async def load_asset_refs(ctx: ContextLoadContext) -> TopicAssetSelection:
-            if ctx.snapshot and ctx.snapshot.workspace.path_namespace != "sandbox":
-                return TopicAssetSelection()
             if topic_asset_note is not None:
                 return topic_asset_note
             if not runtime_notes_active:
@@ -505,19 +499,6 @@ class RuntimeQueryServices:
                 for meta in session_skills
                 if not _is_plugin_projected_skill(meta, session_skill_root, pending)
             ]
-        if workspace_context.path_namespace == "native":
-            trusted_plugin_names = (
-                self._plugin_skill_names_resolver(session_id)
-                if self._plugin_skill_names_resolver is not None
-                else None
-            )
-            session_skills = [
-                meta
-                for meta in session_skills
-                if not _is_plugin_projected_skill(
-                    meta, session_skill_root, trusted_plugin_names
-                )
-            ]
         cwd_display = with_home_alias(workspace_context.tool_cwd)
         resolver = self._session_access_host_resolver
         access_host = resolver(session_id) if resolver is not None else None
@@ -557,7 +538,6 @@ class RuntimeQueryServices:
             skills=session_skills,
             cwd=cwd_display,
             runtime_home=workspace_context.runtime_home,
-            path_namespace=workspace_context.path_namespace,
             user_workspace=Path(session_dir),
             session_skill_root=session_skill_root,
             session_skill_display_root=session_skill_display_root,

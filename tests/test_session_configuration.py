@@ -63,9 +63,6 @@ def session(tmp_path, monkeypatch):
     sid = engine.create_session(
         "upgrade", user_id="alice", session_solution=package, biz_role_id="main"
     )
-    monkeypatch.setattr(
-        deps, "get_session_runtime_index", lambda: SimpleNamespace(get=lambda _: None, get_including_closed=lambda _: None)
-    )
     monkeypatch.setattr(deps, "get_engine", lambda: engine)
     return engine, sid
 
@@ -437,7 +434,7 @@ async def test_partial_update_clear_and_cross_worker_cache(session, tmp_path):
     )
 
 
-def test_public_api_rejects_unauthorized_runtime_and_unknown_fields(
+def test_public_api_rejects_unauthorized_access_and_unknown_fields(
     session, monkeypatch
 ):
     engine, sid = session
@@ -464,21 +461,7 @@ def test_public_api_rejects_unauthorized_runtime_and_unknown_fields(
             ).status_code
             == 422
         )
-        monkeypatch.setattr(
-            deps,
-            "get_session_runtime_index",
-            lambda: SimpleNamespace(
-                get_including_closed=lambda _: SimpleNamespace(runtime_type="daemon")
-            ),
-        )
-        assert client.get(f"/api/sessions/{sid}/configuration").status_code == 422
-        assert (
-            client.patch(
-                f"/api/sessions/{sid}/configuration", json={"version": "v2"}
-            ).status_code
-            == 422
-        )
-
+        assert client.get(f"/api/sessions/{sid}/configuration").status_code == 200
 
 @pytest.mark.asyncio
 async def test_upgrade_commit_does_not_block_event_loop(session, monkeypatch):
@@ -1053,32 +1036,6 @@ async def test_response_read_failure_keeps_committed_solution(
     assert await config.upgrade_configuration_owned(engine, payload) == restored
 
 
-def test_closing_runtime_returns_retryable_status_at_public_boundary(
-    session, monkeypatch
-):
-    engine, sid = session
-
-    def closing(_sid):
-        return SimpleNamespace(runtime_type="sandbox", runtime_state="closing")
-
-    monkeypatch.setattr(
-        deps, "get_session_runtime_index", lambda: SimpleNamespace(get_including_closed=closing)
-    )
-    app = FastAPI()
-    app.include_router(config.router)
-    app.dependency_overrides[deps.get_current_auth] = lambda: SimpleNamespace(
-        user_id="alice", token=""
-    )
-    with TestClient(app) as client:
-        assert client.get(f"/api/sessions/{sid}/configuration").status_code == 503
-        assert (
-            client.patch(
-                f"/api/sessions/{sid}/configuration", json={"version": "retry"}
-            ).status_code
-            == 503
-        )
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "skills", [("report",), ("audit",)], ids=["reuse-path", "replace-path"]
@@ -1101,31 +1058,3 @@ async def test_pre_upgrade_manifest_infers_owned_skills(session, tmp_path, skill
     assert json.loads((root / ".sources.json").read_text())[
         "solution_managed_skills"
     ] == list(skills)
-
-
-@pytest.mark.parametrize("runtime_type", ["daemon", "native"])
-def test_closed_non_sandbox_binding_is_still_rejected(
-    session, monkeypatch, runtime_type
-):
-    _engine, sid = session
-    binding = SimpleNamespace(runtime_type=runtime_type, runtime_state="closed")
-    monkeypatch.setattr(
-        deps,
-        "get_session_runtime_index",
-        lambda: SimpleNamespace(
-            get=lambda _sid: None, get_including_closed=lambda _sid: binding
-        ),
-    )
-    app = FastAPI()
-    app.include_router(config.router)
-    app.dependency_overrides[deps.get_current_auth] = lambda: SimpleNamespace(
-        user_id="alice", token=""
-    )
-    with TestClient(app) as client:
-        assert client.get(f"/api/sessions/{sid}/configuration").status_code == 422
-        assert (
-            client.patch(
-                f"/api/sessions/{sid}/configuration", json={"version": "closed"}
-            ).status_code
-            == 422
-        )

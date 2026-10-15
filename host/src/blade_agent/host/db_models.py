@@ -606,21 +606,6 @@ class AgentBoardPendingMember(Base):
     created_at = sa.Column(sa.Text, nullable=False)
 
 
-class AgentBoardProjectRuntime(Base):
-    """Immutable runtime binding owned by a software-factory project."""
-
-    __tablename__ = "agent_board_project_runtime"
-
-    project_id = sa.Column(
-        sa.Integer,
-        sa.ForeignKey("agent_board_project.id", ondelete="CASCADE"),
-        primary_key=True,
-    )
-    runtime_type = sa.Column(sa.Text, nullable=False)
-    daemon_id = sa.Column(sa.Text, nullable=True)
-    bound_at = sa.Column(sa.Text, nullable=False)
-
-
 class AgentBoardProjectMarketVersion(Base):
     """Last known / in-flight blade-os marketplace version observed for a
     software-factory project's *current* marketplace listing — used by
@@ -893,25 +878,6 @@ class SandboxPortPoolRow(Base):
     user_id = sa.Column(sa.Text, nullable=True)
     allocated_at = sa.Column(sa.Float, nullable=True)
     released_at = sa.Column(sa.Float, nullable=True)
-
-
-# ---------------------------------------------------------------------------
-# session_runtime（daemon 多实例 + session 运行时绑定）
-# ---------------------------------------------------------------------------
-
-
-class SessionRuntimeRow(Base):
-    __tablename__ = "session_runtime"
-
-    session_id = sa.Column(sa.Text, primary_key=True)
-    runtime_type = sa.Column(sa.Text, nullable=False)  # "sandbox" | "daemon" | "native"
-    daemon_id = sa.Column(sa.Text, nullable=True)  # FK → daemon_instances.id
-    agent_runtime_id = sa.Column(sa.Text, nullable=True)
-    provider_thread_id = sa.Column(sa.Text, nullable=True)
-    blade_home = sa.Column(sa.Text, nullable=True)
-    bound_at = sa.Column(sa.Text, nullable=False)
-    runtime_generation = sa.Column(sa.Integer, nullable=False, server_default=sa.text("1"))
-    runtime_state = sa.Column(sa.Text, nullable=False, server_default="active")
 
 
 class SessionActivityLeaseRow(Base):

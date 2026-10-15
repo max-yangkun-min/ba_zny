@@ -25,10 +25,8 @@ func TestInstalledStdioCatalogSurvivesMissingConfigRestartAndRejectsStaleVersion
 	defer database.Close()
 	for _, query := range []string{
 		`CREATE TABLE users(id TEXT,org_id TEXT)`, `CREATE TABLE sessions(id TEXT,user_id TEXT,plugin_selection TEXT)`,
-		`CREATE TABLE session_runtime(session_id TEXT,runtime_type TEXT)`,
 		`CREATE TABLE plugin_installation(org_id TEXT,owner_id TEXT,plugin_id TEXT,digest TEXT,package_root TEXT,PRIMARY KEY(org_id,owner_id,plugin_id))`,
 		`INSERT INTO users VALUES('alice','org')`, `INSERT INTO sessions VALUES('one','alice','["demo"]')`,
-		`INSERT INTO session_runtime VALUES('one','sandbox')`,
 	} {
 		if _, err := database.Exec(query); err != nil {
 			t.Fatal(err)

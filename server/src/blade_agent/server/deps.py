@@ -38,16 +38,12 @@ from .app_analytics_store import AnalyticsStore
 
 from .api_key_middleware import LastUsedBuffer
 from .api_keys import ApiKeyAlreadyExists, ApiKeyQuotaExceeded, ApiKeyStore
-from blade_agent.host.sessions.runtime_index import (
-    SessionRuntimeIndex,
-    is_daemon_backed,
-)
 from blade_agent.host.user_profile import UserProfileProvider
 
 from .daemon_store import DaemonStore
 from .daemon_registry import DaemonRegistry
 from .computer_transfer_store import ComputerTransferStore
-from .session_computer_store import SessionComputerStore, build_views, primary_daemon_id
+from .session_computer_store import SessionComputerStore, build_views
 from .auth import PLATFORM_USER_ID, AuthenticatedUser, UserDB
 from .auth_setup import authenticate_request, init_auth
 from .operations_analytics_scheduler import OperationsAnalyticsScheduler
@@ -124,7 +120,6 @@ _daemon_store: DaemonStore | None = None
 _daemon_registry: DaemonRegistry | None = None
 _session_computer_store: SessionComputerStore | None = None
 _computer_transfer_store: ComputerTransferStore | None = None
-_session_runtime_index: SessionRuntimeIndex | None = None
 _api_key_last_used_buffer: LastUsedBuffer | None = None
 _operations_analytics_scheduler: OperationsAnalyticsScheduler | None = None
 _sandbox_port_pool: SandboxPortPool | None = None
@@ -201,11 +196,10 @@ def _connected_computers_diff(session_id: str) -> str | None:
     try:
         instances = get_daemon_store().list_instances(session.user_id)
         links = get_session_computer_store().links(session_id)
-        binding = get_session_runtime_index().get(session_id)
         selected = [
             v
             for v in build_views(
-                instances, links, primary_id=primary_daemon_id(binding)
+                instances, links
             )
             if v.enabled
         ]
@@ -392,13 +386,6 @@ def _ensure_session_user_ports(
     port_pool: SandboxPortPool,
     session_id: str,
 ) -> None:
-    runtime_binding = (
-        _session_runtime_index.get(session_id)
-        if _session_runtime_index is not None
-        else None
-    )
-    if runtime_binding is not None and is_daemon_backed(runtime_binding.runtime_type):
-        return
     session = engine.session_manager.index.get(session_id)
     if session is None:
         return
@@ -440,7 +427,7 @@ def init_deps(
     global _session_message_queue
     global _prod_solution_store
     global _api_key_store, _api_key_last_used_buffer, _sdk_authorization_store
-    global _daemon_store, _daemon_registry, _session_runtime_index
+    global _daemon_store, _daemon_registry
     global _session_computer_store, _computer_transfer_store
     global _operations_analytics_scheduler
     global _sandbox_port_pool, _publish_service, _analytics_store
@@ -627,15 +614,6 @@ def init_deps(
     def _port_inventory(
         session_id: str,
     ) -> dict[int, dict[str, str]] | None:
-        runtime_binding = (
-            _session_runtime_index.get(session_id)
-            if _session_runtime_index is not None
-            else None
-        )
-        if runtime_binding is not None and is_daemon_backed(
-            runtime_binding.runtime_type
-        ):
-            return None
         session = engine.session_manager.index.get(session_id)
         if session is None or session.solution_id != "app-dev":
             return {}
@@ -690,14 +668,9 @@ def init_deps(
     _session_computer_store = SessionComputerStore(workspace / ".sessions.db")
     # 大文件中转的临时文件放 workspace 下，跟着部署走，不污染系统临时目录。
     _computer_transfer_store = ComputerTransferStore(workspace / ".transfers")
-    _session_runtime_index = SessionRuntimeIndex(workspace)
-    session_runtime_index = _session_runtime_index
     from .search_index_runtime import SearchIndexRuntime, build_search_index
 
     def _search_session_allowed(session_id: str) -> bool:
-        runtime = session_runtime_index.get(session_id)
-        if runtime is not None and is_daemon_backed(runtime.runtime_type):
-            return False
         if (
             _agent_board_store is not None
             and _agent_board_store.get_by_session(session_id) is not None
@@ -1040,11 +1013,6 @@ def get_sdk_authorization_store() -> SdkAuthorizationStore:
 def get_daemon_store() -> DaemonStore:
     assert _daemon_store is not None, "DaemonStore not initialized"
     return _daemon_store
-
-
-def get_session_runtime_index() -> SessionRuntimeIndex:
-    assert _session_runtime_index is not None, "SessionRuntimeIndex not initialized"
-    return _session_runtime_index
 
 
 def get_search_index_runtime() -> "SearchIndexRuntime":

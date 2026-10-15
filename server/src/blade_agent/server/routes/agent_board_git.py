@@ -3,20 +3,16 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import logging
 import os
 import re
-import shlex
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePosixPath
 from typing import Awaitable, Callable
-from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from blade_agent.host.sessions import is_daemon_backed
 from blade_agent.host.sandbox._docker_agent_home import (
     build_anonymous_git_email,
     normalize_git_user_name,
@@ -35,13 +31,9 @@ from .agent_board import (
     _to_user_visible_path,
 )
 from ._agent_board_runtime_binding import (
-    ProjectRuntime,
-    daemon_execute_command,
-    daemon_request,
     project_runtime,
 )
 from ._git_url import display_git_url
-from ._session_daemon_files import read_daemon_file
 
 logger = logging.getLogger(__name__)
 
@@ -109,109 +101,7 @@ _BRANCH_LIST_ARGS = ("branch", "--format=%(refname:short)")
 _BRANCH_LIST_REMOTE_ARGS = ("branch", "-r", "--format=%(refname:short)")
 
 
-def _remote_path(
-    runtime: ProjectRuntime,
-    project_path: str,
-    raw_path: str,
-) -> tuple[str, str]:
-    path_type = (
-        PureWindowsPath
-        if (runtime.daemon_os or "").lower().startswith("windows")
-        else PurePosixPath
-    )
-    root = path_type(project_path)
-    requested = path_type(raw_path)
-    if ".." in requested.parts:
-        raise HTTPException(403, "路径越界")
-    candidate = requested
-    if not candidate.is_absolute():
-        candidate = root / candidate
-    try:
-        candidate.relative_to(root)
-    except ValueError as exc:
-        raise HTTPException(403, "路径越界") from exc
-    return str(candidate), candidate.name
-
-
-def _git_shell_command(
-    runtime: ProjectRuntime, *args: str, env: dict[str, str] | None = None
-) -> str:
-    if (runtime.daemon_os or "").lower().startswith("windows"):
-        quoted = ["'" + arg.replace("'", "''") + "'" for arg in args]
-        command = "git " + " ".join(quoted)
-        if env:
-            assignments = "; ".join(
-                "$env:" + key + " = '" + value.replace("'", "''") + "'"
-                for key, value in env.items()
-            )
-            return f"{assignments}; {command}"
-        return command
-    command = shlex.join(["git", *args])
-    if env:
-        assignments = " ".join(f"{key}={shlex.quote(value)}" for key, value in env.items())
-        return f"{assignments} {command}"
-    return command
-
-
-async def _daemon_git(
-    runtime: ProjectRuntime,
-    project_path: str,
-    *args: str,
-    timeout: float = 20,
-    check: bool = True,
-    max_output_bytes: int | None = None,
-    env: dict[str, str] | None = None,
-) -> tuple[int, str]:
-    command = _git_shell_command(runtime, *args, env=env)
-    if max_output_bytes is not None:
-        result = await daemon_execute_command(
-            runtime, command=command, cwd=project_path, timeout=timeout,
-            max_output_bytes=max_output_bytes,
-        )
-    else:
-        result = await daemon_execute_command(
-            runtime, command=command, cwd=project_path, timeout=timeout,
-        )
-    if isinstance(result, dict) and result.get("truncated"):
-        raise HTTPException(413, "这个版本的内容过大，超出可展示范围")
-    code = int(result.get("exit_code", 1)) if isinstance(result, dict) else 1
-    output = (
-        str(result.get("output") or "").rstrip("\r\n")
-        if isinstance(result, dict)
-        else ""
-    )
-    if check and code != 0:
-        raise HTTPException(400, output or f"Git 命令失败: {code}")
-    return code, output
-
-
-async def _daemon_has_complete_git_identity_env(
-    runtime: ProjectRuntime, project_path: str
-) -> bool:
-    keys = (
-        "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL",
-        "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL",
-    )
-    if (runtime.daemon_os or "").lower().startswith("windows"):
-        checks = " -and ".join(f"$env:{key}" for key in keys)
-        command = f"if ({checks}) {{ exit 0 }} else {{ exit 3 }}"
-    else:
-        # printenv runs as a child, so shell-local but unexported assignments
-        # in bash startup files cannot masquerade as Git's inherited env.
-        checks = " && ".join(f'test -n "$(printenv {key} 2>/dev/null)"' for key in keys)
-        command = f"if {checks}; then exit 0; else exit 3; fi"
-    result = await daemon_execute_command(
-        runtime, command=command, cwd=project_path, timeout=5,
-    )
-    if not isinstance(result, dict):
-        raise HTTPException(400, "无法核对 daemon 的 Git 提交身份")
-    code = int(result.get("exit_code", 1))
-    if code not in (0, 3):
-        raise HTTPException(400, "无法核对 daemon 的 Git 提交身份")
-    return code == 0
-
-
-async def _daemon_project(project_id: int, user_id: str):
+async def _project_context(project_id: int, user_id: str):
     # 只查一次成员校验的 JOIN，再把同一行交给 project_runtime 复用。
     project = _get_project_or_404(project_id, user_id)
     runtime = await project_runtime(project_id, user_id, project=project)
@@ -221,8 +111,7 @@ async def _daemon_project(project_id: int, user_id: str):
 def _commit_identity(user_id: str) -> tuple[str, str]:
     """面板提交的兜底 Git 身份 (name, email)。
 
-    沙盒运行时的面板提交在服务进程里执行 git，daemon 运行时在用户机器上执行，
-    两边都吃不到沙盒容器里配置的全局身份（见 _docker_agent_home），身份缺失时
+    面板提交在服务进程里执行 git，读取不到沙盒容器里的全局身份，身份缺失时
     git 会报 "Author identity unknown"。这里按用户逐次显式补上，与沙盒内配置
     同源：显示名 + 匿名邮箱。
     """
@@ -250,20 +139,6 @@ _IDENTITY_CONFIG_KEYS = frozenset(
         "committer.email",
     }
 )
-
-
-def _parse_identity_config(lines: str) -> dict[str, str]:
-    """从 git config --list 输出提取身份键；同键后出现的覆盖先出现的（同 git 优先级）。
-
-    行解析对含换行的配置值不精确，但这里的结果只用于「身份是否配齐」的判断
-    （daemon 路径），值本身不会被注入，误差无害；服务端注入用的是下面的 -z 解析。
-    """
-    config: dict[str, str] = {}
-    for line in lines.splitlines():
-        key, sep, value = line.partition("=")
-        if sep and key in _IDENTITY_CONFIG_KEYS:
-            config[key] = value.strip()
-    return config
 
 
 def _parse_identity_config_z(output: str) -> dict[str, str]:
@@ -385,21 +260,7 @@ async def _run_git_bounded(
 
 async def _project_git_runner(project_id: int, user_id: str) -> GitRunner:
     """Resolve the project once and return a bounded git runner for its runtime."""
-    project, runtime = await _daemon_project(project_id, user_id)
-    if is_daemon_backed(runtime.runtime_type):
-
-        async def run_daemon(*args: str, timeout: float = 10, check: bool = True):
-            code, output = await _daemon_git(
-                runtime, project.workspace_path, *args, timeout=timeout, check=check,
-                max_output_bytes=_GIT_OUTPUT_MAX_BYTES,
-            )
-            # daemon 进程在用户自己的机器上，其内存不是多租户边界；
-            # 这里保证回传内容进入服务进程前有同一道预算
-            if len(output.encode("utf-8")) > _GIT_OUTPUT_MAX_BYTES:
-                raise HTTPException(413, "这个版本的内容过大，超出可展示范围")
-            return code, output
-
-        return run_daemon
+    project, runtime = await _project_context(project_id, user_id)
     _, _, project_root = _resolve_project_root(project_id, user_id)
 
     async def run_local(*args: str, timeout: float = 10, check: bool = True):
@@ -492,7 +353,7 @@ def _parse_decorations(decorations: str) -> list[str]:
 def _parse_log_records(output: str) -> list[dict]:
     commits: list[dict] = []
     for record in output.split(_LOG_RECORD_SEPARATOR):
-        # sha 校验兜底 daemon 把 stderr/警告混进输出的情况
+        # sha 校验避免把 stderr/警告误作提交 ID
         fields = record.strip("\r\n").split("\x00", 5)
         if len(fields) != 6 or not _SHA_RE.fullmatch(fields[0]):
             continue
@@ -880,29 +741,7 @@ async def list_project_dir(
     user_id: str = Depends(get_current_user_id),
 ):
     """List a project directory through the runtime bound to that project."""
-    project, runtime = await _daemon_project(project_id, user_id)
-    if is_daemon_backed(runtime.runtime_type):
-        path, _ = _remote_path(runtime, project.workspace_path, dir_path)
-        result = await daemon_request(
-            runtime,
-            "list_dir",
-            {"path": path, "root": project.workspace_path},
-        )
-        items = result if isinstance(result, list) else []
-        path_type = (
-            PureWindowsPath
-            if (runtime.daemon_os or "").lower().startswith("windows")
-            else PurePosixPath
-        )
-        return [
-            {
-                "name": str(item.get("name") or ""),
-                "path": str(path_type(path) / str(item.get("name") or "")),
-                "is_dir": bool(item.get("is_dir")),
-            }
-            for item in items
-            if isinstance(item, dict) and str(item.get("name") or "") != ".git"
-        ]
+    project, runtime = await _project_context(project_id, user_id)
     _, user_home, resolved = _resolve_project_file_path(project_id, dir_path, user_id)
     try:
         return await asyncio.to_thread(_scan_project_dir, resolved, user_home)
@@ -934,23 +773,7 @@ async def read_project_file_raw(
     file_path: str,
     user_id: str = Depends(get_current_user_id),
 ):
-    project, runtime = await _daemon_project(project_id, user_id)
-    if is_daemon_backed(runtime.runtime_type):
-        path, name = _remote_path(runtime, project.workspace_path, file_path)
-        content = await read_daemon_file(
-            runtime,
-            root=project.workspace_path,
-            path=path,
-        )
-        return Response(
-            content=content,
-            media_type="application/octet-stream",
-            headers={
-                "Content-Disposition": (
-                    f"attachment; filename*=utf-8''{quote(name, safe='')}"
-                )
-            },
-        )
+    project, runtime = await _project_context(project_id, user_id)
     _, _user_home, resolved = _resolve_project_file_path(project_id, file_path, user_id)
     if not resolved.exists() or not resolved.is_file():
         raise HTTPException(404, "文件不存在")
@@ -963,20 +786,7 @@ async def read_project_file(
     file_path: str,
     user_id: str = Depends(get_current_user_id),
 ):
-    project, runtime = await _daemon_project(project_id, user_id)
-    if is_daemon_backed(runtime.runtime_type):
-        path, name = _remote_path(runtime, project.workspace_path, file_path)
-        raw_content = await read_daemon_file(
-            runtime,
-            root=project.workspace_path,
-            path=path,
-            max_size=_PROJECT_TEXT_PREVIEW_MAX_BYTES,
-        )
-        try:
-            content = await asyncio.to_thread(raw_content.decode, "utf-8")
-        except UnicodeDecodeError as exc:
-            raise HTTPException(415, "仅支持 UTF-8 文本文件") from exc
-        return {"path": path, "name": name, "content": content}
+    project, runtime = await _project_context(project_id, user_id)
     _, user_home, resolved = _resolve_project_file_path(project_id, file_path, user_id)
     if not resolved.exists() or not resolved.is_file():
         raise HTTPException(404, "文件不存在")
@@ -1000,27 +810,8 @@ async def write_project_file(
     req: UpdateProjectFileRequest,
     user_id: str = Depends(get_current_user_id),
 ):
-    project, runtime = await _daemon_project(project_id, user_id)
+    project, runtime = await _project_context(project_id, user_id)
     content_bytes = await _encode_project_text(req.content)
-    if is_daemon_backed(runtime.runtime_type):
-        path, name = _remote_path(runtime, project.workspace_path, file_path)
-        encoded = await asyncio.to_thread(
-            lambda: base64.b64encode(content_bytes).decode("ascii")
-        )
-        await daemon_request(
-            runtime,
-            "write_file",
-            {
-                "path": path,
-                "root": project.workspace_path,
-                "content_base64": encoded,
-            },
-        )
-        return {
-            "path": path,
-            "name": name,
-            "bytes_written": len(content_bytes),
-        }
     _, user_home, resolved = _resolve_project_file_path(project_id, file_path, user_id)
     try:
         await asyncio.to_thread(_write_project_bytes, resolved, content_bytes)
@@ -1038,80 +829,7 @@ async def get_project_git_status(
     project_id: int,
     user_id: str = Depends(get_current_user_id),
 ):
-    remote_project, runtime = await _daemon_project(project_id, user_id)
-    if is_daemon_backed(runtime.runtime_type):
-        code, _ = await _daemon_git(
-            runtime,
-            remote_project.workspace_path,
-            "rev-parse",
-            "--is-inside-work-tree",
-            check=False,
-            timeout=5,
-        )
-        if code != 0:
-            return _not_a_repo_status()
-        _, branch = await _daemon_git(
-            runtime,
-            remote_project.workspace_path,
-            "branch",
-            "--show-current",
-            check=False,
-            timeout=5,
-        )
-        remote_code, remote_url = await _daemon_git(
-            runtime,
-            remote_project.workspace_path,
-            "remote",
-            "get-url",
-            "origin",
-            check=False,
-            timeout=5,
-        )
-        if remote_code != 0:
-            remote_url = ""
-        remote_url = remote_url.strip()
-        has_project_repo = bool(remote_url)
-        display_remote_url = display_git_url(remote_url)
-        _, path_prefix = await _daemon_git(
-            runtime,
-            remote_project.workspace_path,
-            "rev-parse",
-            "--show-prefix",
-            timeout=5,
-        )
-        _, status_output = await _daemon_git(
-            runtime,
-            remote_project.workspace_path,
-            *_STATUS_ARGS,
-            timeout=10,
-        )
-        changes, total_count = _parse_porcelain_status(
-            status_output, path_prefix=path_prefix, limit=STATUS_CHANGES_LIMIT
-        )
-        numstat_output = ""
-        if _needs_change_stats(changes):
-            try:
-                _, numstat_output = await _daemon_git(
-                    runtime,
-                    remote_project.workspace_path,
-                    *_STATUS_NUMSTAT_ARGS,
-                    check=False,
-                    timeout=10,
-                )
-            except HTTPException:
-                # 行数只是展示用的附加信息，超时/失败就不显示，不能把整个
-                # status 带崩——那会让用户连提交历史都看不了
-                numstat_output = ""
-        return {
-            "is_git": True,
-            "has_project_repo": has_project_repo,
-            "project_repo": display_remote_url,
-            "branch": branch or "HEAD",
-            "remote_url": display_remote_url,
-            "changes": _attach_change_stats(changes, numstat_output),
-            "total_count": total_count,
-            "truncated": total_count > len(changes),
-        }
+    remote_project, runtime = await _project_context(project_id, user_id)
     # 复用上面已经查到的 project：不传的话这里会把成员校验的 JOIN 再执行一遍，
     # 而这个接口是被前端持续轮询的。
     _, _, project_root = _resolve_project_root(project_id, user_id, remote_project)
@@ -1166,20 +884,7 @@ async def init_project_git(
     project_id: int,
     user_id: str = Depends(get_current_user_id),
 ):
-    project, runtime = await _daemon_project(project_id, user_id)
-    if is_daemon_backed(runtime.runtime_type):
-        code, _output = await _daemon_git(
-            runtime,
-            project.workspace_path,
-            "rev-parse",
-            "--is-inside-work-tree",
-            check=False,
-            timeout=5,
-        )
-        if code == 0:
-            return {"ok": True}
-        await _daemon_git(runtime, project.workspace_path, "init")
-        return {"ok": True}
+    project, runtime = await _project_context(project_id, user_id)
     _project, _user_home, project_root = _resolve_project_root(project_id, user_id)
     if not project_root.exists() or not project_root.is_dir():
         raise HTTPException(404, "项目目录不存在")
@@ -1194,11 +899,8 @@ async def stage_project_changes(
     project_id: int,
     user_id: str = Depends(get_current_user_id),
 ):
-    project, runtime = await _daemon_project(project_id, user_id)
+    project, runtime = await _project_context(project_id, user_id)
     async with _project_git_lock(project_id):
-        if is_daemon_backed(runtime.runtime_type):
-            await _daemon_git(runtime, project.workspace_path, "add", "-A", "--", ".")
-            return {"ok": True}
         _, _, project_root = _resolve_project_root(project_id, user_id)
         if not await _is_git_worktree(project_root):
             raise HTTPException(400, "当前项目没有被 Git 管理")
@@ -1212,12 +914,8 @@ async def stage_project_file(
     req: StageGitFileRequest,
     user_id: str = Depends(get_current_user_id),
 ):
-    project, runtime = await _daemon_project(project_id, user_id)
+    project, runtime = await _project_context(project_id, user_id)
     async with _project_git_lock(project_id):
-        if is_daemon_backed(runtime.runtime_type):
-            _remote_path(runtime, project.workspace_path, req.path)
-            await _daemon_git(runtime, project.workspace_path, "add", "--", req.path)
-            return {"ok": True}
         _, _, project_root = _resolve_project_root(project_id, user_id)
         if not await _is_git_worktree(project_root):
             raise HTTPException(400, "当前项目没有被 Git 管理")
@@ -1288,9 +986,7 @@ async def _reject_busy_workspace(project_id: int) -> None:
     - 看板任务：数据库状态，直接查
     - 前台对话：编排器的 running_tasks 就是当前在跑的会话
 
-    没有用 WorkspaceLeaseRegistry：它的 key 是 `binding:host_path`，daemon 运行时
-    要宿主机路径，而这里只有远端路径，算错不会报错、只会让守卫静默失效。真正的
-    串行化见 #1563。
+    工作空间操作的串行化见 #1563。
     """
     store = get_agent_board_store()
     tasks = await asyncio.to_thread(store.list_tasks, project_id)
@@ -1304,7 +1000,6 @@ async def _reject_busy_workspace(project_id: int) -> None:
     states = await asyncio.gather(*(engine.has_running_chat(linked.session_id) for linked in linked_sessions))
     if any(states):
         raise HTTPException(409, "智能体正在这个项目里工作，请等它完成后再切换分支")
-
 
 
 def _reject_subdirectory_checkout(prefix: str) -> None:
@@ -1369,40 +1064,9 @@ async def checkout_project_branch(
     # 必须先鉴权再查忙碌状态：反过来的话，非成员拿别人的 project_id 调进来会收到
     # 409 而不是 404，等于泄露「这个项目存在且正在工作」；而且 list_tasks 带
     # _archive_stale_done_tasks 这个隐式写副作用，会落到他访问不到的项目上。
-    project, runtime = await _daemon_project(project_id, user_id)
+    project, runtime = await _project_context(project_id, user_id)
     async with _project_git_lock(project_id):
         await _reject_busy_workspace(project_id)
-        if is_daemon_backed(runtime.runtime_type):
-            _, prefix = await _daemon_git(
-                runtime, project.workspace_path, "rev-parse", "--show-prefix", timeout=5
-            )
-            _reject_subdirectory_checkout(prefix)
-            _, local_output = await _daemon_git(
-                runtime, project.workspace_path, *_BRANCH_LIST_ARGS, timeout=10
-            )
-            _, remote_output = await _daemon_git(
-                runtime, project.workspace_path, *_BRANCH_LIST_REMOTE_ARGS, timeout=10
-            )
-            _, remote_names_output = await _daemon_git(
-                runtime, project.workspace_path, "remote", check=False, timeout=5
-            )
-            args = _checkout_args(
-                branch,
-                set(local_output.splitlines()),
-                set(remote_output.splitlines()),
-                _sorted_remote_names(remote_names_output),
-            )
-            # check=True：_daemon_git 失败时把 git 的原话直接抛成 400
-            await _daemon_git(runtime, project.workspace_path, *args, timeout=30)
-            _, current = await _daemon_git(
-                runtime,
-                project.workspace_path,
-                "branch",
-                "--show-current",
-                check=False,
-                timeout=5,
-            )
-            return {"ok": True, "branch": current.strip()}
         _, _, project_root = _resolve_project_root(project_id, user_id)
         if not await _is_git_worktree(project_root):
             raise HTTPException(400, "当前项目没有被 Git 管理")
@@ -1441,118 +1105,7 @@ async def get_project_git_diff(
 ):
     """Return diff for a single file. For untracked files, return the full content."""
     path = _validate_repo_relative_path(path)
-    project, runtime = await _daemon_project(project_id, user_id)
-    if is_daemon_backed(runtime.runtime_type):
-        remote_file, _ = _remote_path(runtime, project.workspace_path, path)
-        _, status_output = await _daemon_git(
-            runtime,
-            project.workspace_path,
-            _NO_OPTIONAL_LOCKS,
-            "status",
-            "--porcelain=v1",
-            "--",
-            _literal_pathspec(path),
-            check=False,
-            timeout=5,
-        )
-        if status_output.strip().startswith("??"):
-            raw_content = await read_daemon_file(
-                runtime,
-                root=project.workspace_path,
-                path=remote_file,
-            )
-            if _looks_binary(raw_content):
-                return {"type": "binary", "content": "", "truncated": False}
-            content, truncated = _truncate_diff(
-                raw_content.decode("utf-8", errors="replace")
-            )
-            return {"type": "new", "content": content, "truncated": truncated}
-
-        # 尺寸预检：与本地分支同一道闸。daemon 会把完整命令输出收进内存再
-        # 回传，超大单行文件必须在物化 diff 之前拦下（numstat 行数挡不住）。
-        async def run_daemon(*args: str, timeout: float = 10, check: bool = True):
-            return await _daemon_git(
-                runtime, project.workspace_path, *args, timeout=timeout, check=check
-            )
-
-        _, daemon_prefix = await run_daemon(
-            "rev-parse", "--show-prefix", check=False, timeout=5
-        )
-        daemon_repo_path = f"{daemon_prefix.strip()}{path}"
-        daemon_head_type = await _object_type(run_daemon, f"HEAD:{daemon_repo_path}")
-        if daemon_head_type == "tree":
-            raise HTTPException(422, "只能查看单个文件的改动")
-        # 尺寸探测失败必须拒绝而不是当 0：HEAD/暂存区都小、工作区被换成超大
-        # 文件时，当 0 恰好放行了这道闸要拦的场景
-        info = await daemon_request(
-            runtime,
-            "path_info",
-            {"path": remote_file, "root": project.workspace_path},
-        )
-        if not isinstance(info, dict):
-            raise HTTPException(502, "无法读取文件大小，请稍后重试")
-        # HEAD 里是 blob（含符号链接）时不按目录拒绝：path_info 会跟随符号链接
-        if info.get("is_dir") and daemon_head_type != "blob":
-            raise HTTPException(422, "只能查看单个文件的改动")
-        try:
-            worktree_size = int(info.get("size") or 0) if info.get("exists") else 0
-        except (TypeError, ValueError) as exc:
-            raise HTTPException(502, "无法读取文件大小，请稍后重试") from exc
-        largest = max(
-            await _blob_size(run_daemon, f"HEAD:{daemon_repo_path}"),
-            await _blob_size(run_daemon, f":0:{daemon_repo_path}"),
-            worktree_size,
-        )
-        if largest > _DIFF_MAX_BLOB_BYTES:
-            return {
-                "type": "diff",
-                "content": f"(这个文件约 {largest // 1_000_000}MB，超出可展示范围)",
-                "truncated": True,
-            }
-
-        _, numstat_output = await _daemon_git(
-            runtime,
-            project.workspace_path,
-            "diff",
-            *_DIFF_SAFETY_ARGS,
-            "HEAD",
-            "--numstat",
-            "--",
-            _literal_pathspec(path),
-            check=False,
-            timeout=10,
-        )
-        if _numstat_reports_binary(numstat_output):
-            return {"type": "binary", "content": "", "truncated": False}
-        _, diff_output = await _daemon_git(
-            runtime,
-            project.workspace_path,
-            "diff",
-            *_DIFF_SAFETY_ARGS,
-            "HEAD",
-            "--",
-            _literal_pathspec(path),
-            check=False,
-            timeout=10,
-        )
-        if not diff_output:
-            _, diff_output = await _daemon_git(
-                runtime,
-                project.workspace_path,
-                "diff",
-                *_DIFF_SAFETY_ARGS,
-                "--cached",
-                "--",
-                _literal_pathspec(path),
-                check=False,
-                timeout=10,
-            )
-        content, truncated = _truncate_diff(diff_output)
-        return {
-            "type": "diff",
-            "content": content or "(没有差异)",
-            "truncated": truncated,
-        }
+    project, runtime = await _project_context(project_id, user_id)
     _, _, project_root = _resolve_project_root(project_id, user_id)
     if not await _is_git_worktree(project_root):
         raise HTTPException(400, "当前项目没有被 Git 管理")
@@ -1573,7 +1126,7 @@ async def get_project_git_diff(
     if is_untracked:
         if not file_path.is_file():
             raise HTTPException(404, "文件不存在")
-        # 先看尺寸再读取，避免超大生成物整块进内存（daemon 分支由 RPC 尺寸边界兜底）
+        # 先看尺寸再读取，避免超大生成物整块进内存
         file_size = file_path.stat().st_size
         if file_size > _DIFF_MAX_BLOB_BYTES:
             return {
@@ -1669,88 +1222,11 @@ async def commit_and_push_project(
     req: CommitProjectRequest,
     user_id: str = Depends(get_current_user_id),
 ):
-    project, runtime = await _daemon_project(project_id, user_id)
+    project, runtime = await _project_context(project_id, user_id)
     message = req.message.strip()
     if not message:
         raise HTTPException(422, "提交说明不能为空")
     async with _project_git_lock(project_id):
-        if is_daemon_backed(runtime.runtime_type):
-            _, staged_output = await _daemon_git(
-                runtime,
-                project.workspace_path,
-                "diff",
-                "--cached",
-                "--name-only",
-                "--",
-                ".",
-                timeout=10,
-            )
-            if not staged_output:
-                raise HTTPException(400, "没有已暂存的变更，请先添加变更")
-            _, all_staged_output = await _daemon_git(
-                runtime,
-                project.workspace_path,
-                "diff",
-                "--cached",
-                "--name-only",
-                timeout=10,
-            )
-            if set(all_staged_output.splitlines()) != set(staged_output.splitlines()):
-                raise HTTPException(
-                    409,
-                    "同一代码仓库的其他文件夹还有待提交修改，本次不会把它们混入项目提交",
-                )
-            # daemon 是用户自己的机器：name/email 都配齐才算有身份、予以尊重；
-            # 半配置（只有其一）时 git 会拿系统账号猜另一半或直接报错，
-            # 一律整对注入，保证作者身份完整且确定
-            _config_code, config_output = await _daemon_git(
-                runtime,
-                project.workspace_path,
-                "config",
-                "--list",
-                check=False,
-                timeout=5,
-            )
-            identity_env: dict[str, str] | None = None
-            if not _has_full_identity(
-                _parse_identity_config(config_output)
-            ) and not await _daemon_has_complete_git_identity_env(
-                runtime, project.workspace_path
-            ):
-                # daemon 环境可能残留半套 GIT_AUTHOR_*/GIT_COMMITTER_*；
-                # -c 无法覆盖环境变量，单命令环境覆盖才能保证身份完整。
-                name, email = await asyncio.to_thread(_commit_identity, user_id)
-                identity_env = {
-                    "GIT_AUTHOR_NAME": name,
-                    "GIT_AUTHOR_EMAIL": email,
-                    "GIT_COMMITTER_NAME": name,
-                    "GIT_COMMITTER_EMAIL": email,
-                }
-            await _daemon_git(
-                runtime,
-                project.workspace_path,
-                "commit",
-                "-m",
-                message,
-                timeout=30,
-                env=identity_env,
-            )
-            _, branch = await _daemon_git(
-                runtime,
-                project.workspace_path,
-                "branch",
-                "--show-current",
-                check=False,
-                timeout=5,
-            )
-            _, head = await _daemon_git(
-                runtime,
-                project.workspace_path,
-                "rev-parse",
-                "HEAD",
-                timeout=5,
-            )
-            return {"ok": True, "branch": branch or "HEAD", "head": head}
         _project, _user_home, project_root = _resolve_project_root(project_id, user_id)
         if not await _is_git_worktree(project_root):
             raise HTTPException(400, "当前项目没有被 Git 管理")

@@ -31,7 +31,7 @@ func (s queryServer) GetRunSpec(context.Context, serverapi.Lookup) (serverapi.Ru
 	return s.spec, nil
 }
 func (s queryServer) GetExecutionBinding(context.Context, serverapi.Lookup) (serverapi.ExecutionBinding, error) {
-	return serverapi.ExecutionBinding{RuntimeType: s.spec.RuntimeType, DaemonID: s.spec.DaemonID,
+	return serverapi.ExecutionBinding{
 		SandboxAddress: s.spec.SandboxAddress, ContainerID: s.spec.ContainerID}, nil
 }
 func (s queryServer) GetCredential(context.Context, serverapi.Lookup) (serverapi.Credential, error) {

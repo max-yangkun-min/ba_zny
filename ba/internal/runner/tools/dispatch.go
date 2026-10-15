@@ -9,7 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"path"
+
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -53,12 +53,7 @@ func New(ctx context.Context, spec serverapi.RunSpec, _ serverapi.Credential, en
 	if err != nil {
 		return nil, err
 	}
-	if spec.RuntimeType == "daemon" {
-		if err := d.execution.EnsureRunning(ctx); err != nil {
-			_ = d.execution.Close()
-			return nil, err
-		}
-	}
+
 	return d, nil
 }
 
@@ -415,7 +410,7 @@ func (d *Dispatcher) resolvePath(path string) string {
 
 func (d *Dispatcher) resolvePathWithEnv(path string, env map[string]string) string {
 	home := d.spec.RuntimeHome
-	if home == "" && d.spec.PathNamespace != "native" {
+	if home == "" {
 		// Older persisted sandbox runs lack runtime_home.
 		home = "/root"
 	}
@@ -443,34 +438,11 @@ func (d *Dispatcher) resolvePathWithEnv(path string, env map[string]string) stri
 		}
 		return reference
 	})
-	if d.spec.PathNamespace == "native" && (strings.Contains(d.cwd(), `\`) || len(d.cwd()) >= 2 && d.cwd()[1] == ':') {
-		return d.resolveWindowsPath(path)
-	}
+
 	if filepath.IsAbs(path) {
 		return filepath.Clean(path)
 	}
 	return filepath.Clean(filepath.Join(d.cwd(), path))
-}
-
-func (d *Dispatcher) resolveWindowsPath(value string) string {
-	home := d.spec.RuntimeHome
-	if value == "$HOME" {
-		value = home
-	}
-	if strings.HasPrefix(value, "$HOME/") || strings.HasPrefix(value, `$HOME\`) {
-		value = home + `\` + value[6:]
-	}
-	if len(value) < 2 || value[1] != ':' {
-		if !strings.HasPrefix(value, `\`) {
-			value = d.cwd() + `\` + value
-		}
-	}
-	unc := strings.HasPrefix(value, `\\`)
-	cleaned := strings.ReplaceAll(path.Clean(strings.ReplaceAll(value, `\`, "/")), "/", `\`)
-	if unc {
-		return `\` + cleaned
-	}
-	return cleaned
 }
 
 func (d *Dispatcher) write(ctx context.Context, callID string, args map[string]any) loop.ToolResult {
@@ -555,9 +527,7 @@ func (d *Dispatcher) grep(ctx context.Context, callID string, args map[string]an
 		"status=$?; [ \"$status\" -eq 1 ] && exit 0; exit \"$status\"; else " +
 		"grep -RHIn -F --null --exclude-dir='.*' -- " + quotedPattern + " " + quotedPath + "; " +
 		"status=$?; [ \"$status\" -eq 1 ] && exit 0; exit \"$status\"; fi"
-	if d.windowsFilePaths() {
-		command = windowsGrepCommand(pattern, resolved)
-	}
+
 	result := d.command(ctx, command, "", 60*time.Second)
 	if result.IsError || result.Interrupted {
 		return result
@@ -569,22 +539,17 @@ func (d *Dispatcher) grep(ctx context.Context, callID string, args map[string]an
 		}
 		// Skip the drive-letter colon, but retain it in the returned path.
 		prefix := ""
-		if d.windowsFilePaths() {
-			line = strings.TrimSuffix(line, "\r")
-			if len(line) >= 2 && line[1] == ':' {
-				prefix, line = line[:2], line[2:]
-			}
-		}
+
 		parts := strings.SplitN(line, ":", 3)
-		if !d.windowsFilePaths() {
-			// Both POSIX producers separate filenames with NUL, so colons
-			// in a filename cannot be mistaken for the line number.
-			filename, match, ok := strings.Cut(line, "\x00")
-			if !ok {
-				continue
-			}
-			parts = append([]string{filename}, strings.SplitN(match, ":", 2)...)
+
+		// Both POSIX producers separate filenames with NUL, so colons
+		// in a filename cannot be mistaken for the line number.
+		filename, match, ok := strings.Cut(line, "\x00")
+		if !ok {
+			continue
 		}
+		parts = append([]string{filename}, strings.SplitN(match, ":", 2)...)
+
 		parts[0] = prefix + parts[0]
 		if len(parts) != 3 || include != "" && !strings.Contains(parts[0], include) {
 			continue
@@ -601,36 +566,6 @@ func (d *Dispatcher) grep(ctx context.Context, callID string, args map[string]an
 		displayPath = "工作区根目录"
 	}
 	return loop.ToolResult{Output: "搜索路径: " + displayPath + "\n" + string(encoded)}
-}
-
-// Windows daemon commands run in Windows PowerShell, which need not have rg
-// or GNU grep installed. Use literal cmdlet arguments rather than native argv.
-func windowsGrepCommand(pattern, filename string) string {
-	// PowerShell treats smart single quotes as string delimiters too.
-	escape := strings.NewReplacer("'", "''", "‘", "‘‘", "’", "’’", "‚", "‚‚", "‛", "‛‛")
-	quote := func(value string) string { return "'" + escape.Replace(value) + "'" }
-	return `$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding; try {
-$root = Get-Item -LiteralPath ` + quote(filename) + ` -Force;
-& {
-    if ($root.PSIsContainer) {
-        Get-ChildItem -LiteralPath $root.FullName -Recurse -File -Force -ErrorAction SilentlyContinue |
-            Where-Object { $_.FullName.Substring($root.FullName.Length) -notmatch '(^|[\\/])\.' }
-    } else { $root }
-} | ForEach-Object {
-    try {
-        $stream = [IO.File]::OpenRead($_.FullName);
-        try {
-            $buffer = New-Object byte[] 8192;
-            $count = $stream.Read($buffer, 0, $buffer.Length);
-        } finally { $stream.Dispose() }
-        if ([Array]::IndexOf($buffer, [byte]0, 0, $count) -ge 0) { return }
-        Select-String -LiteralPath $_.FullName -Pattern ` + quote(pattern) + ` -SimpleMatch -CaseSensitive -Encoding UTF8 -ErrorAction SilentlyContinue |
-            ForEach-Object { '{0}:{1}:{2}' -f $_.Path, $_.LineNumber, $_.Line }
-    } catch [System.IO.IOException], [System.UnauthorizedAccessException] {
-        # Match local filesystem search: skip unreadable files.
-    }
-}; exit 0
-} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 2 }`
 }
 
 func shellQuote(value string) string {

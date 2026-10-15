@@ -2,13 +2,11 @@
 from __future__ import annotations
 
 import importlib
-from types import SimpleNamespace
 
 import pytest
 
 from blade_agent.host.sessions import SessionManager
 from blade_agent.host.tool_host import bash
-from blade_agent.server import deps
 from blade_agent.server.routes import internal_runner
 from tests._helpers.history import bind_offline_history
 from tests._helpers.replay import make_context_engine
@@ -21,7 +19,6 @@ def test_run_spec_freezes_existing_mkdir_policy(tmp_path, monkeypatch, enabled):
     bind_offline_history(manager)
     manager.create_session("policy01", "policy fixture", user_id="u")
     engine = make_context_engine(tmp_path, manager)
-    monkeypatch.setattr(deps, "get_session_runtime_index", lambda: SimpleNamespace(get=lambda _: None))
     monkeypatch.setattr(bash, "_ENFORCE_NO_SPACE_PATHS", enabled)
     lookup = internal_runner.RunLookup(session_id="policy01", user_id="u", input=internal_runner.ChatInput(message="fixture input"))
     spec = internal_runner._run_spec(engine, lookup)

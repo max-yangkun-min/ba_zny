@@ -64,16 +64,16 @@ func (d *queueDispatcher) dispatch(ctx context.Context, sid string, active *sync
 	q := d.business
 	// Physical device turns and recorded replay keep their existing retained
 	// capability; neither may accidentally enter the ordinary runner queue.
-	var user, kind string
+	var user string
 	var replay sql.NullString
-	err := q.store.DB.QueryRowContext(ctx, "SELECT s.user_id,COALESCE(r.runtime_type,'sandbox'),s.replay_state FROM sessions s LEFT JOIN session_runtime r ON r.session_id=s.id WHERE s.id="+sqlBind(q.store.Postgres, 1), sid).Scan(&user, &kind, &replay)
+	err := q.store.DB.QueryRowContext(ctx, "SELECT s.user_id,s.replay_state FROM sessions s WHERE s.id="+sqlBind(q.store.Postgres, 1), sid).Scan(&user, &replay)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if retainedBinding(kind, replay) {
+	if retainedBinding(replay) {
 		return nil
 	}
 	history, err := d.history(ctx, sid)

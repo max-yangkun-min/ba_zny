@@ -95,8 +95,6 @@ def test_session_to_dict_hides_owner_user_id_from_shared_viewer() -> None:
     assert payload["workspace_path"] is None
 
 
-
-
 def _make_session(**overrides) -> SimpleNamespace:
     """构造 API 序列化使用的模拟 SessionInfo。"""
     defaults = dict(
@@ -798,9 +796,6 @@ async def test_acquire_app_dev_port_returns_a_port_without_a_service_name(
     )
     engine = _FakeEngine(session)
 
-    class RuntimeIndex:
-        def get(self, _session_id: str):
-            return SimpleNamespace(runtime_type="sandbox")
 
     class Pool:
         def list_user_block(self, _user_id: str):
@@ -817,7 +812,6 @@ async def test_acquire_app_dev_port_returns_a_port_without_a_service_name(
         return ()
 
     monkeypatch.setattr(sessions_routes, "get_engine", lambda: engine)
-    monkeypatch.setattr(sessions_routes, "get_session_runtime_index", RuntimeIndex)
     monkeypatch.setattr(sessions_routes, "get_sandbox_port_pool", Pool)
     monkeypatch.setattr(sessions_routes, "get_agent_board_store", Store)
     monkeypatch.setattr(sessions_routes, "_sandbox_listeners", listening)
@@ -1062,30 +1056,6 @@ def test_port_release_rejects_a_port_this_app_does_not_hold(
 
     assert exc_info.value.status_code == 404
     assert released == []
-
-
-def test_app_dev_port_acquire_rejects_daemon_runtime(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    session = SimpleNamespace(
-        id="session-1",
-        user_id="user-1",
-        shared=False,
-        solution_id="app-dev",
-    )
-    monkeypatch.setattr(sessions_routes, "get_engine", lambda: _FakeEngine(session))
-    monkeypatch.setattr(
-        sessions_routes,
-        "get_session_runtime_index",
-        lambda: SimpleNamespace(
-            get=lambda _session_id: SimpleNamespace(runtime_type="daemon")
-        ),
-    )
-
-    with pytest.raises(HTTPException) as exc_info:
-        sessions_routes._require_app_dev_owner("session-1", "user-1")
-
-    assert exc_info.value.status_code == 409
 
 
 def test_probe_local_host_port_falls_back_to_get_when_head_is_not_supported() -> None:

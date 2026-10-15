@@ -54,11 +54,7 @@ func TestCheckpointHandlerRejectsUnsafeSessionID(t *testing.T) {
 
 func TestCheckpointRouteAllowsMetadataOnlyDaemonSession(t *testing.T) {
 	db := sessionHandlerDB(t)
-	if _, err := db.Exec(`CREATE TABLE session_runtime (
-		session_id TEXT PRIMARY KEY, runtime_type TEXT NOT NULL, daemon_id TEXT,
-		agent_runtime_id TEXT, provider_thread_id TEXT, blade_home TEXT, bound_at TEXT NOT NULL
-	); INSERT INTO session_runtime(session_id,runtime_type,daemon_id,bound_at)
-	VALUES ('owned','daemon','desktop-1','2026-01-01T00:00:00Z')`); err != nil {
+	if _, err := db.Exec(``); err != nil {
 		t.Fatal(err)
 	}
 	root := t.TempDir()

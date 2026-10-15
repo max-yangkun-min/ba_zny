@@ -25,8 +25,6 @@ interface InternalCreateSessionRequest {
   solution_id: string
   chat_group_id?: string
   // 普通首页会话必须显式固定到沙盒。用户在“设备与连接”中设置的
-  // runtime.default 只用于显式选择远程/本机执行，不能改变普通会话语义。
-  runtime_type?: "sandbox"
 }
 
 interface CreateProjectResponse {
@@ -114,7 +112,6 @@ export async function createSessionInGroup(groupId: string): Promise<string | nu
     model: null,
     solution_id: GENERAL_CHAT_SOLUTION_ID,
     chat_group_id: groupId,
-    runtime_type: "sandbox",
   })
   if (!isCurrentCreateIdentity(identity)) return null
   const now = new Date().toISOString()
@@ -238,7 +235,6 @@ export function useCreateSession() {
             chat_group_id: chatGroupId,
             // 即使用户已连接本机，普通新建会话仍使用云端沙盒。
             // 远程机器通过会话内“电脑”连接器单独授权，不改变会话运行时。
-            runtime_type: "sandbox",
           })
           ensureCreateIdentity(identity)
           sessionId = result.session_id

@@ -2,17 +2,15 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from unittest.mock import AsyncMock
 
 import pytest
 
 from test_chat_groups import _auth, _make_client
 from blade_agent.host.execution.workspace_lease import WorkspaceLeaseRegistry
-from blade_agent.host.runner_port import RunState
 from blade_agent.host.sessions import SessionStatus
 from tests._helpers.history import bind_offline_history
 from tests._helpers.app_runtime import offline_maintenance as offline_maintenance
-from blade_agent.server.deps import get_engine, get_session_runtime_index
+from blade_agent.server.deps import get_engine
 
 
 pytestmark = pytest.mark.usefixtures("offline_app_runtime")
@@ -93,25 +91,6 @@ def test_move_switches_directory_without_moving_files(tmp_path, monkeypatch):
     assert (source / "a.txt").read_text() == "A"
 
 
-def test_rest_create_uses_group_directory_and_rejects_daemon(tmp_path):
-    client = _make_client(tmp_path)
-    group = _group(client)
-    response = client.post(
-        "/api/sessions",
-        headers=_auth(),
-        json={"chat_group_id": group["id"], "runtime_type": "sandbox"},
-    )
-    assert response.status_code == 200, response.text
-    sid = response.json()["session_id"]
-    assert get_engine().get_session(sid).workspace_path == group["workspace_path"]
-    response = client.post(
-        "/api/sessions",
-        headers=_auth(),
-        json={"chat_group_id": group["id"], "runtime_type": "daemon"},
-    )
-    assert response.status_code == 409, response.text
-
-
 @pytest.mark.asyncio
 async def test_move_context_uses_standard_diff_and_deduplication(tmp_path):
     from blade_agent.host.prompting.builtin.runtime import load_group_workspace
@@ -176,46 +155,6 @@ async def test_move_context_uses_standard_diff_and_deduplication(tmp_path):
     for entry in changed.history_entries:
         tip = store.append(entry, branch_tip=tip)
     assert (await project(tip)).history_entries == ()
-
-
-@pytest.mark.usefixtures("offline_maintenance")
-def test_move_rejects_running_foreign_and_daemon_sessions(tmp_path, monkeypatch):
-    client = _make_client(tmp_path)
-    group = _group(client)
-    engine = get_engine()
-    sid = engine.create_session("分析", user_id="u1")
-    path = engine.get_session(sid).workspace_path
-    # A stale SQL projection must not hide the active runner.
-    state = AsyncMock(return_value=RunState(sid, "active-run", "running"))
-    monkeypatch.setattr(engine.runner, "state", state)
-    response = client.patch(
-        f"/api/sessions/{sid}", headers=_auth(), json={"chat_group_id": group["id"]}
-    )
-    assert response.status_code == 409
-    assert engine.get_session(sid).workspace_path == path
-    state.assert_awaited_once_with(sid)
-    state.return_value = RunState(sid, "finished-run", "completed")
-    assert client.patch(
-        f"/api/sessions/{sid}", headers=_auth("u2"), json={"chat_group_id": group["id"]}
-    ).status_code in (403, 404)
-    foreign = engine.create_session("其他用户", user_id="u2")
-    assert (
-        client.patch(
-            f"/api/sessions/{foreign}",
-            headers=_auth("u2"),
-            json={"chat_group_id": group["id"]},
-        ).status_code
-        == 404
-    )
-    get_session_runtime_index().bind(
-        session_id=sid, runtime_type="daemon", daemon_id="d1", blade_home="/tmp/test"
-    )
-    assert (
-        client.patch(
-            f"/api/sessions/{sid}", headers=_auth(), json={"chat_group_id": group["id"]}
-        ).status_code
-        == 409
-    )
 
 
 @pytest.mark.parametrize(
@@ -401,7 +340,7 @@ def test_rest_create_rejects_retired_template_parameter(tmp_path):
     client = _make_client(tmp_path)
     group = _group(client)
     response = client.post("/api/sessions", headers=_auth(), json={
-        "chat_group_id": group["id"], "template_id": "skill_editor", "runtime_type": "sandbox"
+        "chat_group_id": group["id"], "template_id": "skill_editor"
     })
     assert response.status_code == 422, response.text
     assert any(error["loc"][-1] == "template_id" and error["type"] == "extra_forbidden" for error in response.json()["detail"])

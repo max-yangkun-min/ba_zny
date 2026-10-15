@@ -64,7 +64,7 @@ func stagedUpload(t *testing.T, s *Server, owner *fileWriteOwner, p beginFileWri
 	id := stagedBegin(t, s, owner, p)
 	for offset := 0; offset < len(data); offset += maxFileChunkBytes {
 		position := int64(offset)
-		r := stagedRPC(t, s, owner, "write_file_chunk", fileWriteChunkParams{runtimeScope: p.runtimeScope, FileWriteChunkParams: daemonrpc.FileWriteChunkParams{WriteID: id, Offset: &position, ContentBase64: base64.StdEncoding.EncodeToString(data[offset:min(offset+maxFileChunkBytes, len(data))])}})
+		r := stagedRPC(t, s, owner, "write_file_chunk", fileWriteChunkParams{FileWriteChunkParams: daemonrpc.FileWriteChunkParams{WriteID: id, Offset: &position, ContentBase64: base64.StdEncoding.EncodeToString(data[offset:min(offset+maxFileChunkBytes, len(data))])}})
 		requireRuntimeOK(t, r)
 	}
 	return id
@@ -226,23 +226,9 @@ func TestStagedWriteCountBounds(t *testing.T) {
 	}
 }
 
-func TestStagedWriteRuntimeFenceAndShutdown(t *testing.T) {
+func TestStagedWriteShutdown(t *testing.T) {
 	s, owner := stagedServer(t)
-	requireRuntimeOK(t, runtimeControl(t, s, "write-session", 1, "open"))
-	p := stagedParams(writeFileParams{Path: filepath.Join(s.runtimeRoot("write-session"), "asset")}, []byte("x"))
-	if r := stagedRPC(t, s, owner, "begin_file_write", p); r.Code != "runtime_scope_required" {
-		t.Fatalf("unscoped runtime upload: %+v", r)
-	}
-	p.runtimeScope = runtimeScope{"write-session", 1}
-	id := stagedUpload(t, s, owner, p, []byte("x"))
-	requireRuntimeOK(t, runtimeControl(t, s, "write-session", 2, "close"))
-	if len(s.fileWrites) != 0 {
-		t.Fatal("fence retained old-generation upload")
-	}
-	if r := stagedRPC(t, s, owner, "commit_file_write", map[string]string{"write_id": id}); r.OK {
-		t.Fatal("old generation committed")
-	}
-	p.Path, p.runtimeScope = filepath.Join(s.home, "ordinary"), runtimeScope{}
+	p := stagedParams(writeFileParams{Path: filepath.Join(s.home, "ordinary")}, []byte("x"))
 	stagedBegin(t, s, owner, p)
 	dir := s.fileWriteDir
 	if err := s.shutdownRuntimeProcesses(context.Background()); err != nil {
@@ -254,34 +240,11 @@ func TestStagedWriteRuntimeFenceAndShutdown(t *testing.T) {
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Fatalf("shutdown retained private spool directory: %v", err)
 	}
-	if r := stagedRPC(t, s, owner, "begin_file_write", p); r.Code != "runtime_stopping" {
+	if r := stagedRPC(t, s, owner, "begin_file_write", p); r.Code != "daemon_stopping" {
 		t.Fatalf("begin after shutdown: %+v", r)
 	}
 	s.resumeAfterConfirmedRollback()
 	stagedBegin(t, s, owner, p)
-}
-
-func TestStagedWriteChecksScopeOnSharedConnection(t *testing.T) {
-	s, owner := stagedServer(t)
-	requireRuntimeOK(t, runtimeControl(t, s, "session-a", 1, "open"))
-	p := stagedParams(writeFileParams{Path: filepath.Join(s.home, "ordinary")}, []byte("x"))
-	p.runtimeScope = runtimeScope{"session-a", 1}
-	id := stagedBegin(t, s, owner, p)
-	for _, scope := range []runtimeScope{{}, {"session-b", 1}, {"session-a", 2}} {
-		for _, method := range []string{"write_file_chunk", "commit_file_write", "abort_file_write"} {
-			r := stagedRPC(t, s, owner, method, fileWriteChunkParams{runtimeScope: scope, FileWriteChunkParams: daemonrpc.FileWriteChunkParams{WriteID: id}})
-			if r.Code != "runtime_scope_mismatch" {
-				t.Fatalf("scope %+v method %s: %+v", scope, method, r)
-			}
-		}
-	}
-	offset := int64(0)
-	requireRuntimeOK(t, stagedRPC(t, s, owner, "write_file_chunk", fileWriteChunkParams{runtimeScope: p.runtimeScope, FileWriteChunkParams: daemonrpc.FileWriteChunkParams{WriteID: id, Offset: &offset, ContentBase64: "eA=="}}))
-	requireRuntimeOK(t, stagedRPC(t, s, owner, "commit_file_write", fileWriteChunkParams{runtimeScope: p.runtimeScope, FileWriteChunkParams: daemonrpc.FileWriteChunkParams{WriteID: id}}))
-	got, err := os.ReadFile(p.Path)
-	if err != nil || string(got) != "x" {
-		t.Fatalf("correct scope failed: %q %v", got, err)
-	}
 }
 
 func TestStagedWriteRechecksConfinementAndPreservesLinks(t *testing.T) {
@@ -386,29 +349,6 @@ func TestStagedWriteExclusiveAndModeSemantics(t *testing.T) {
 	id := stagedUpload(t, s, owner, stagedParams(writeFileParams{Path: path, Mode: &mode}, []byte("invalid")), []byte("invalid"))
 	if r := stagedRPC(t, s, owner, "commit_file_write", map[string]string{"write_id": id}); r.Code != "bad_params" {
 		t.Fatalf("privileged mode: %+v", r)
-	}
-}
-
-func TestStagedWriteCommitReadmitsFrozenRuntime(t *testing.T) {
-	s, owner := stagedServer(t)
-	requireRuntimeOK(t, runtimeControl(t, s, "session-a", 1, "open"))
-	p := stagedParams(writeFileParams{Path: filepath.Join(s.home, "ordinary")}, nil)
-	p.runtimeScope = runtimeScope{"session-a", 1}
-	id := stagedBegin(t, s, owner, p)
-	// Isolate the commit's admission check from the fence's eager spool cleanup.
-	gate := s.runtimeGateFor("session-a")
-	gate.mu.Lock()
-	gate.record.Generation = 2
-	gate.mu.Unlock()
-	r := stagedRPC(t, s, owner, "commit_file_write", fileWriteChunkParams{runtimeScope: p.runtimeScope, FileWriteChunkParams: daemonrpc.FileWriteChunkParams{WriteID: id}})
-	if r.Code != "runtime_generation_stale" {
-		t.Fatalf("frozen generation was not readmitted: %+v", r)
-	}
-	if len(s.fileWrites) != 0 {
-		t.Fatal("stale commit retained upload")
-	}
-	if _, err := os.Stat(p.Path); !os.IsNotExist(err) {
-		t.Fatalf("stale commit created target: %v", err)
 	}
 }
 

@@ -80,23 +80,6 @@ def test_ensure_session_user_ports_ignores_missing_session() -> None:
     assert events == []
 
 
-def test_ensure_session_user_ports_ignores_daemon_runtime(monkeypatch) -> None:
-    events: list[tuple[str, str]] = []
-    monkeypatch.setattr(
-        deps,
-        "_session_runtime_index",
-        SimpleNamespace(
-            get=lambda _session_id: SimpleNamespace(runtime_type="daemon")
-        ),
-    )
-
-    deps._ensure_session_user_ports(
-        _fake_engine(events), _FakePortPool(events), "session-1"
-    )
-
-    assert events == []
-
-
 def test_ensure_session_user_ports_propagates_failure_without_dropping_runtime() -> None:
     events: list[tuple[str, str]] = []
 

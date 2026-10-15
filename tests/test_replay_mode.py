@@ -7,7 +7,6 @@ import pytest
 
 from blade_agent.core.events import Event
 from blade_agent.core.runtime.types import (
-    PathNamespace,
     ToolCallContext,
     ToolResult,
     ToolSpec,
@@ -405,7 +404,6 @@ async def test_replay_skips_context_and_first_autonomous_request_publishes_basel
     ]
     assert len(live_contexts) == len(history_contexts) == len(baseline_names)
     assert [turn["context_action"] for turn in live_contexts] == ["published"] * len(baseline_names)
-
 
 
 @pytest.mark.asyncio
@@ -867,10 +865,8 @@ async def test_run_replay_slice_emits_workspace_changed_for_replayed_tools(tmp_p
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("path_namespace", ["sandbox", "native"])
 async def test_run_replay_slice_uses_runtime_workspace_root_for_project_tools(
     tmp_path: Path,
-    path_namespace: PathNamespace,
 ) -> None:
     manager = SessionManager(tmp_path)
     _create_session(manager, "source")
@@ -900,11 +896,7 @@ async def test_run_replay_slice_uses_runtime_workspace_root_for_project_tools(
     registry = ToolRegistry()
     registry.register(provider)
     host_path = tmp_path / "projects" / "demo"
-    tool_cwd = (
-        "/Users/demo/projects/demo"
-        if path_namespace == "native"
-        else "/root/projects/demo"
-    )
+    tool_cwd = "/root/projects/demo"
 
     await run_replay_slice(
         session_manager=manager,
@@ -921,16 +913,13 @@ async def test_run_replay_slice_uses_runtime_workspace_root_for_project_tools(
         workspace_context=WorkspaceRuntimeContext(
             host_path=host_path,
             tool_cwd=tool_cwd,
-            lease_binding=path_namespace,
+            lease_binding="sandbox",
             validate_host_path=True,
-            path_namespace=path_namespace,
         ),
     )
 
     assert provider.contexts[0].cwd == tool_cwd
-    assert provider.contexts[0].workspace_root == (
-        tool_cwd if path_namespace == "native" else str(host_path)
-    )
+    assert provider.contexts[0].workspace_root == str(host_path)
 
 
 @pytest.mark.asyncio

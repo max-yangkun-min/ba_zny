@@ -141,7 +141,7 @@ func TestConfigurationThinkingMatchesAllSessionProjections(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			projected, err := search.searchConfigurationPayload(context.Background(), session.ID, nil)
+			projected, err := search.searchConfigurationPayload(context.Background(), session.ID)
 			if err != nil {
 				t.Fatal(err)
 			}

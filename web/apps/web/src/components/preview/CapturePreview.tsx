@@ -31,7 +31,7 @@ export function CapturePreview({ streamId, revision }: Props) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center text-sm text-muted-foreground">
         <Monitor className="h-8 w-8" />
-        <p>等待运行窗口画面...</p>
+        <p>等待电脑窗口画面...</p>
       </div>
     )
   }
@@ -39,13 +39,13 @@ export function CapturePreview({ streamId, revision }: Props) {
   return (
     <div className="flex h-full min-h-0 flex-col bg-[#111]">
       <div className="flex h-9 shrink-0 items-center justify-between border-b border-white/10 px-3 text-xs text-zinc-300">
-        <span className="truncate">运行窗口捕获</span>
+        <span className="truncate">电脑窗口</span>
         <span className="shrink-0 font-mono">#{frame?.seq ?? 0}</span>
       </div>
       <div className="grid min-h-0 flex-1 place-items-center overflow-auto p-2">
         <img
           src={objectUrl}
-          alt="运行窗口捕获"
+          alt="电脑窗口"
           className="max-h-full max-w-full object-contain"
         />
       </div>

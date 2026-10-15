@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Mapping
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path
 from typing import Any
 
 import yaml
@@ -67,22 +67,11 @@ def validate_planning_write_path(
     cwd: str,
     *,
     runtime_home: str | None = None,
-    path_namespace: str = "sandbox",
     path_env: Mapping[str, str] | None = None,
 ) -> tuple[ResolvedWorkspacePath | None, str | None]:
-    if path_namespace == "native":
-        path_type = (
-            PureWindowsPath
-            if PureWindowsPath(cwd).drive or "\\" in cwd
-            else PurePosixPath
-        )
-        basename = path_type(file_path).name
-        workspace_root = path_type(cwd)
-        display_plan_path = str(workspace_root / "PLAN.yaml")
-    else:
-        basename = Path(file_path).name
-        workspace_root = Path(os.path.realpath(cwd))
-        display_plan_path = to_display_cwd(cwd, rel="PLAN.yaml")
+    basename = Path(file_path).name
+    workspace_root = Path(os.path.realpath(cwd))
+    display_plan_path = to_display_cwd(cwd, rel="PLAN.yaml")
     if basename not in _PLANNING_WRITE_ALLOWLIST:
         allowlist = ", ".join(sorted(_PLANNING_WRITE_ALLOWLIST))
         return None, (
@@ -94,13 +83,10 @@ def validate_planning_write_path(
         file_path,
         user_workspace=cwd,
         runtime_home=runtime_home,
-        path_namespace=path_namespace,
         path_env=path_env,
     )
     resolved_parent = (
-        path_type(resolved_path.as_display()).parent
-        if path_namespace == "native"
-        else resolved_path.as_host_path().parent
+        resolved_path.as_host_path().parent
     )
     if resolved_parent != workspace_root:
         return None, (

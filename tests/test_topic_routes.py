@@ -115,7 +115,7 @@ def test_shared_topic_sessions_remain_private_and_removed_members_lose_context(
     own = client.post(
         "/api/sessions",
         headers=_auth("b"),
-        json={"chat_group_id": group["id"], "runtime_type": "sandbox"},
+        json={"chat_group_id": group["id"]},
     )
     assert own.status_code == 200, own.text
     sid = own.json()["session_id"]
@@ -147,7 +147,7 @@ def test_viewer_can_create_own_session_and_topic_delete_preserves_it(tmp_path):
     result = client.post(
         "/api/sessions",
         headers=_auth("v"),
-        json={"chat_group_id": group["id"], "runtime_type": "sandbox"},
+        json={"chat_group_id": group["id"]},
     )
     assert result.status_code == 200, result.text
     sid = result.json()["session_id"]

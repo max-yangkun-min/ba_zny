@@ -13,42 +13,10 @@ _WORKSPACE_TREE_REMINDER_TEMPLATE = """\
 
 def build_cwd_info(
     cwd: str | None,
-    *,
-    is_daemon: bool | None = None,
-    daemon_os: str | None = None,
-    runtime_home: str | None = None,
-    path_namespace: str | None = None,
 ) -> str:
     if not cwd:
         return ""
-    if path_namespace is not None:
-        is_daemon = path_namespace == "native"
-    if is_daemon is None:
-        is_daemon = (
-            not cwd.startswith("$HOME/")
-            and not cwd.startswith("/root/")
-            and not cwd.startswith("/root")
-        )
-    if (
-        daemon_os is None
-        and is_daemon
-        and len(cwd) >= 3
-        and cwd[1] == ":"
-        and cwd[2] in ("/", "\\")
-    ):
-        daemon_os = "windows"
-    if is_daemon and daemon_os == "windows":
-        env_desc = (
-            "命令在本地 Windows 运行时执行，使用 PowerShell。\n"
-            "请使用 PowerShell 语法而非 bash 语法（如 `Get-ChildItem` 替代 `ls`，`Get-Content` 替代 `cat`）。\n"
-            "路径使用 Windows 格式（如 `C:\\Users\\...`）。"
-        )
-    elif is_daemon:
-        env_desc = "Bash 命令在本地 daemon 运行时执行。"
-        if runtime_home:
-            env_desc += f"\n`$HOME` 的绝对路径为 `{runtime_home}`。"
-    else:
-        env_desc = "Bash 命令在 Docker 沙盒内执行，`$HOME` 的绝对路径为 `/root`。"
+    env_desc = "Bash 命令在 Docker 沙盒内执行，`$HOME` 的绝对路径为 `/root`。"
     return (
         f"<workspace-info>\n"
         f"当前工作目录: {cwd}\n"

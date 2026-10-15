@@ -22,7 +22,6 @@ from blade_agent.core.protocols.execution import (
     SkillRunner,
 )
 from blade_agent.core.runtime.types import ToolResult
-from .sessions import is_daemon_backed
 from .paths import register_user_home_path
 
 from ._engine_helpers import _find_session_skill
@@ -30,7 +29,6 @@ from .skills.use_service import SkillUseError
 from .orchestrator.port_context import build_access_origin
 from .service_endpoints import optional_service_url, public_service_url
 from .sandbox import SandboxCreateError, SandboxProvider
-from .sandbox.daemon_provider import DaemonSandboxProvider
 from .tool_host.workflow import WorkflowToolProvider
 from .tool_host import (
     BashToolProvider,
@@ -702,9 +700,6 @@ class EngineRuntimeMixin:
     ) -> SandboxProvider | None:
         session = self._session_manager.index.get(session_id) if session_id else None
 
-        daemon_provider = self._try_create_daemon_provider(session, session_id)
-        if daemon_provider is not None:
-            return daemon_provider
 
         # Operations analytics uses a BSS-owned, task-scoped sandbox container.
         # BSS removes the container after the validated job; BA never talks to Docker.
@@ -771,59 +766,6 @@ class EngineRuntimeMixin:
             ),
         )
 
-    def _try_create_daemon_provider(self, session: Any, session_id: str) -> SandboxProvider | None:
-        """按 session_runtime 表的绑定记录创建 DaemonSandboxProvider。"""
-        daemon_registry = getattr(self, "_daemon_registry", None)
-        session_runtime_index = getattr(self, "_session_runtime_index", None)
-        if daemon_registry is None or session_runtime_index is None:
-            return None
-
-        binding = session_runtime_index.get_including_closed(session_id)
-        if binding is None or not is_daemon_backed(binding.runtime_type):
-            return None
-        if binding.runtime_state != "active":
-            raise RuntimeError("会话正在关闭或已删除")
-
-        daemon_id = binding.daemon_id
-        if not daemon_id:
-            return None
-
-        from blade_agent.server.daemon_registry import DaemonOfflineError
-
-        conn = daemon_registry.get(daemon_id)
-        if conn is None:
-            raise DaemonOfflineError(daemon_id)
-        user_home = (getattr(conn, "user_home", None) or "").strip()
-        if not user_home:
-            raise RuntimeError("daemon 未报告用户 Home 路径")
-
-        # Session/Project 的 workspace_path 是工作目录唯一真相。blade_home 只记录
-        # daemon 初始化落点，不能覆盖顶级 CD 或加入 Project 后的新路径。
-        workspace_path = self._session_manager.workspace_display_path(session_id)
-        if not workspace_path:
-            logger.warning("daemon session has no workspace_path: session=%s", session_id)
-            return None
-
-        from .paths import register_daemon_session_path
-        register_daemon_session_path(session_id, workspace_path)
-
-        logger.info(
-            "using daemon provider: session=%s daemon=%s workspace=%s",
-            session_id, daemon_id, workspace_path,
-        )
-        return DaemonSandboxProvider(
-            daemon_registry=daemon_registry,
-            daemon_id=daemon_id,
-            workspace_path=workspace_path,
-            session_id=session_id,
-            user_home=user_home,
-            api_url=conn.api_url,
-            runtime_generation=binding.runtime_generation,
-            generation_is_current=lambda: (
-                (current := session_runtime_index.get(session_id)) is not None
-                and current.runtime_generation == binding.runtime_generation
-            ),
-        )
 
     async def _resolve_flow_skill_dir(
         self, session_id: str, skill_id: str
@@ -840,7 +782,7 @@ class EngineRuntimeMixin:
                 return meta
             # 与 child-spec 同一份会话可用的内置技能:起跑前认的,派步骤时也认
             return next(
-                (m for m in self._builtin_skills_for_session(session_id) if skill_id in m.aliases()),
+                (m for m in self._builtin_skills if skill_id in m.aliases()),
                 None,
             )
 
@@ -898,5 +840,5 @@ class EngineRuntimeMixin:
 
     def _on_background_task_completed(self, session_id: str, status: dict[str, Any]) -> None:
         # The runner scans durable background notifications and owns wakeups.
-        # Retain the callback boundary for native/platform command providers.
+        # Retain the callback boundary for platform command providers.
         pass

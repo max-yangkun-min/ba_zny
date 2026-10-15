@@ -172,7 +172,6 @@ async def test_topic_waits_real_start_without_socket_forwarding(topic_setup):
     request = asyncio.create_task(topic.start_topic_task(task, auth, store))
     await called.wait()
     assert not request.done()
-    assert create.await_args.args[0].runtime_type == "sandbox"
     allow_start.set()
     assert await asyncio.wait_for(request, 1) == "s"
     observer = background["s"]

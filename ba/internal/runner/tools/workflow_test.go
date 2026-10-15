@@ -26,7 +26,7 @@ func (e *flowExecution) Execute(_ context.Context, cmd execution.Command, output
 
 func TestRunFlowCommandUsesWorkspaceEnvAndCombinedOutput(t *testing.T) {
 	exec := &flowExecution{}
-	d := &Dispatcher{spec: serverapi.RunSpec{RuntimeType: "sandbox", CWD: "/root/workspace"}, execution: exec}
+	d := &Dispatcher{spec: serverapi.RunSpec{CWD: "/root/workspace"}, execution: exec}
 	output, code, timedOut, err := d.RunFlowCommand(context.Background(), "(ls\n)", map[string]string{"BLADE_STEP_a": "1"}, time.Minute)
 	if err != nil || timedOut || code == nil || *code != 2 || output != "out\nwarn\n" {
 		t.Fatalf("output=%q code=%v timedOut=%v err=%v", output, code, timedOut, err)
@@ -47,7 +47,7 @@ func (e *lostExecution) Execute(context.Context, execution.Command, func([]byte)
 
 func TestRunFlowCommandUnknownOutcomeIsAnInterruption(t *testing.T) {
 	for _, cause := range []error{execution.ErrDisconnected, execution.ErrStopUnconfirmed} {
-		d := &Dispatcher{spec: serverapi.RunSpec{RuntimeType: "sandbox", CWD: "/root/workspace"}, execution: &lostExecution{err: cause}}
+		d := &Dispatcher{spec: serverapi.RunSpec{CWD: "/root/workspace"}, execution: &lostExecution{err: cause}}
 		if _, _, _, err := d.RunFlowCommand(context.Background(), "(ls\n)", nil, time.Minute); !errors.Is(err, loop.ErrFlowInterrupted) {
 			t.Fatalf("%v -> %v", cause, err)
 		}

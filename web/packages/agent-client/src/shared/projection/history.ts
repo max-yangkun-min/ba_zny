@@ -49,11 +49,6 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
     description: string
   }> = []
   const answeredToolCallIds = new Set<string>()
-  // Native daemon providers persist their tool item and final assistant text
-  // as separate history entries. Keep track of those tool-item turns so the
-  // refresh projection can restore the same assistant turn shown by the live
-  // event stream.
-  const nativeToolTurns = new Set<TurnProjection>()
   const turnEntryAliases = new Map<string, TurnProjection>()
   let latestRootMessage: FollowupTurn | null = null
   // root loop 最后一条 assistant turn，用于收尾时恢复未作答的提问。
@@ -204,51 +199,6 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
         turn.context_attachments = normalizeContextAttachments(message.context_attachments)
       }
 
-      const isNativeToolEntry =
-        role === "assistant" &&
-        Array.isArray(message.tool_calls) &&
-        message.tool_calls.some(
-          (toolCall) => isRecord(toolCall) && typeof toolCall.provider === "string",
-        )
-      const previousTurn = turns[turns.length - 1]
-      if (
-        role === "assistant" &&
-        previousTurn?.role === "assistant" &&
-        previousTurn.loop_id === loopId &&
-        nativeToolTurns.has(previousTurn)
-      ) {
-        nativeToolTurns.delete(previousTurn)
-        previousTurn.blocks.push(...turn.blocks)
-        previousTurn.tool_calls.push(...turn.tool_calls)
-        previousTurn.status = turn.status
-        previousTurn.model = turn.model ?? previousTurn.model
-        previousTurn.usage = turn.usage ?? previousTurn.usage
-        // 与 Python 侧 build_turns_from_history 的折叠规则保持一致，否则流式与
-        // 历史会给出不同的时长和起点。时长用「非空且非 0 才覆盖」，Python/Go 的
-        // `or` 语义如此，`??` 会让一个已测量的 0ms 覆盖掉真实时长。
-        if (turn.duration_ms) previousTurn.duration_ms = turn.duration_ms
-        previousTurn.first_token_ms = turn.first_token_ms ?? previousTurn.first_token_ms
-        previousTurn.stream_duration_ms =
-          turn.stream_duration_ms ?? previousTurn.stream_duration_ms
-        // 起点优先取生产者上报的真实值；先到的条目可能只有落盘回落。
-        if (turn.has_reported_timing) {
-          previousTurn.started_at = turn.started_at
-          previousTurn.has_reported_timing = true
-        } else if (!previousTurn.has_reported_timing) {
-          previousTurn.started_at = previousTurn.started_at ?? turn.started_at
-        }
-        // A folded native turn is identified by its terminal persisted entry,
-        // matching post-chat follow-up and feedback keys. Earlier entry IDs
-        // stay private aliases for annotations such as turn timing.
-        previousTurn.id = turn.id
-        previousTurn.turn_id = turn.turn_id
-        if (isNativeToolEntry) nativeToolTurns.add(previousTurn)
-        turnEntryAliases.set(id, previousTurn)
-        if (loopId === "root") latestRootMessage = previousTurn as FollowupTurn
-        latestAssistantByLoop.set(loopId, previousTurn)
-        continue
-      }
-
       if (
         loopId === "root" &&
         (role === "user" || role === "assistant")
@@ -257,7 +207,6 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
       }
       turns.push(turn)
       turnEntryAliases.set(id, turn)
-      if (isNativeToolEntry) nativeToolTurns.add(turn)
       if (role === "assistant") latestAssistantByLoop.set(loopId, turn)
       if (loopId === "root") {
         if (role === "assistant") latestRootAssistant = turn

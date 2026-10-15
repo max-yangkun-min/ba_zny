@@ -48,3 +48,33 @@ func TestIsCaptureCommandHonorsRootFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestCaptureClientInvocationIsNotIntercepted(t *testing.T) {
+	s := &Server{}
+	for _, command := range []string{
+		"blade capture --help",
+		"blade capture start --help",
+		"blade capture --computer mac list",
+		"blade capture screenshot --computer=mac --id 1 --output /tmp/window.png",
+	} {
+		if s.isCaptureCommand(command) {
+			t.Errorf("client invocation intercepted: %s", command)
+		}
+	}
+}
+
+func TestCaptureTasksBelongToRequestingSession(t *testing.T) {
+	s := &Server{captureTasks: map[string]*captureTask{
+		"cap_other": {StreamID: "cap_other", SessionID: "other", cancel: func() { t.Fatal("cancelled other session") }},
+	}}
+	rows, err := s.captureStatus("mine")
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("status = %v, %v", rows, err)
+	}
+	if _, err := s.captureStop([]string{"cap_other"}, "mine"); err == nil {
+		t.Fatal("stopped other session capture")
+	}
+	if s.captureTasks["cap_other"] == nil {
+		t.Fatal("deleted other session capture")
+	}
+}

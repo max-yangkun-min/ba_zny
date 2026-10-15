@@ -27,12 +27,16 @@ static int blade_daemon_cfnumber_int(CFNumberRef value) {
 	return result;
 }
 
-static int blade_daemon_dict_int(CFDictionaryRef dict, const void *key) {
+static int blade_daemon_dict_int(CFDictionaryRef dict, CFStringRef key) {
 	return blade_daemon_cfnumber_int((CFNumberRef)CFDictionaryGetValue(dict, key));
 }
 
-static char* blade_daemon_dict_string(CFDictionaryRef dict, const void *key) {
+static char* blade_daemon_dict_string(CFDictionaryRef dict, CFStringRef key) {
 	return blade_daemon_cfstring_copy((CFStringRef)CFDictionaryGetValue(dict, key));
+}
+
+static CFDictionaryRef blade_daemon_window_bounds(CFDictionaryRef dict) {
+    return (CFDictionaryRef)CFDictionaryGetValue(dict, kCGWindowBounds);
 }
 
 static int blade_daemon_rect_value(CFDictionaryRef bounds, CFStringRef key) {
@@ -75,13 +79,13 @@ func listCaptureWindows() ([]captureWindow, error) {
 			continue
 		}
 		dict := C.CFDictionaryRef(item)
-		if int(C.blade_daemon_dict_int(dict, unsafe.Pointer(C.kCGWindowLayer))) != 0 {
+		if int(C.blade_daemon_dict_int(dict, C.kCGWindowLayer)) != 0 {
 			continue
 		}
-		id := int(C.blade_daemon_dict_int(dict, unsafe.Pointer(C.kCGWindowNumber)))
-		app := copyDaemonCString(C.blade_daemon_dict_string(dict, unsafe.Pointer(C.kCGWindowOwnerName)))
-		title := copyDaemonCString(C.blade_daemon_dict_string(dict, unsafe.Pointer(C.kCGWindowName)))
-		bounds := C.CFDictionaryRef(C.CFDictionaryGetValue(dict, unsafe.Pointer(C.kCGWindowBounds)))
+		id := int(C.blade_daemon_dict_int(dict, C.kCGWindowNumber))
+		app := copyDaemonCString(C.blade_daemon_dict_string(dict, C.kCGWindowOwnerName))
+		title := copyDaemonCString(C.blade_daemon_dict_string(dict, C.kCGWindowName))
+		bounds := C.blade_daemon_window_bounds(dict)
 		window := captureWindow{
 			ID:      id,
 			App:     app,

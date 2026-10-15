@@ -72,7 +72,7 @@ func (m *RunnerMaintenance) DrainIdle(ctx context.Context) error {
 const orphanMessage = "服务暂时不可用，任务已暂停，恢复后可点继续"
 
 func (m *RunnerMaintenance) DetectOrphans(ctx context.Context, now time.Time) (int, error) {
-	rows, err := m.Consumer.DB.QueryContext(ctx, `SELECT s.id FROM sessions s LEFT JOIN session_runtime r ON r.session_id=s.id WHERE s.status='running' AND (r.runtime_type IS NULL OR r.runtime_type IN ('sandbox','daemon'))`)
+	rows, err := m.Consumer.DB.QueryContext(ctx, `SELECT s.id FROM sessions s WHERE s.status='running'`)
 	if err != nil {
 		return 0, err
 	}

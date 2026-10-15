@@ -40,28 +40,24 @@ type Server struct {
 	// transferBaseURL 是这个 daemon 实际连通的后端地址，大文件传输用它拼端点。
 	transferBaseURL string
 	// clientCfg 是这个 daemon 的连接配置。升级要用它拼下载地址、拉接班进程。
-	clientCfg               ClientConfig
-	readOnlyRoots           []string
-	mu                      sync.RWMutex
-	extraRoots              []string // client 模式：白名单路径
-	stopMu                  sync.RWMutex
-	stopping                bool
-	quiesced                bool
-	shutdownMu              sync.Mutex
-	reconnectAfterRollback  func()
-	disconnectForHandover   func()
-	runtimeMu               sync.Mutex
-	runtimeGates            map[string]*runtimeGate
-	runningMu               sync.Mutex
-	running                 map[string]*runningExecution
-	prepared                map[string]struct{}
-	preparedScopes          map[string]runtimeScope
+	clientCfg              ClientConfig
+	readOnlyRoots          []string
+	mu                     sync.RWMutex
+	extraRoots             []string // client 模式：白名单路径
+	stopMu                 sync.RWMutex
+	stopping               bool
+	quiesced               bool
+	shutdownMu             sync.Mutex
+	reconnectAfterRollback func()
+	disconnectForHandover  func()
+
+	runningMu sync.Mutex
+	running   map[string]*runningExecution
+	prepared  map[string]struct{}
+
 	cancelledPrep           map[string]time.Time
 	eventSink               func(any)
 	runtimeInventoryRefresh func() (any, error)
-	nativeMu                sync.Mutex
-	nativeSessions          map[string]nativeSession
-	nativeScopes            map[string]runtimeScope
 	terminalMu              sync.Mutex
 	terminalSessions        map[string]*terminalSession
 	captureMu               sync.Mutex
@@ -139,7 +135,6 @@ type pathOperationParams struct {
 }
 
 type executeCommandParams struct {
-	runtimeScope
 	daemonrpc.ExecuteCommandParams
 	Argv []string `json:"argv,omitempty"`
 }
@@ -181,14 +176,11 @@ func (b *boundedCommandOutput) Write(p []byte) (int, error) {
 }
 
 type cancelExecutionParams struct {
-	runtimeScope
 	daemonrpc.ExecutionIDParams
 	PreparePending bool `json:"prepare_pending,omitempty"`
 }
 
 type runningExecution struct {
-	scope           runtimeScope
-	onExited        func()
 	cmd             *exec.Cmd
 	done            chan struct{}
 	processGroup    processGroupHandle
@@ -360,22 +352,9 @@ func (s *Server) dispatch(req request) response {
 	case daemonrpc.MethodBeginFileWrite, daemonrpc.MethodWriteFileChunk, daemonrpc.MethodCommitFileWrite, daemonrpc.MethodAbortFileWrite:
 		return s.fileWriteRequest(req)
 	}
-	if req.Method == daemonrpc.MethodSessionRuntimeFence {
-		var params runtimeFenceParams
-		if err := json.Unmarshal(req.Params, &params); err != nil {
-			return response{OK: false, Code: "bad_params", Error: err.Error()}
-		}
-		result, err := s.fenceRuntime(params)
-		if err != nil {
-			return errorResponse(err)
-		}
-		return response{OK: true, Result: result}
-	}
-	release, err := s.admitRuntimeRequest(req)
-	if err != nil {
+	if err := s.checkAccepting(); err != nil {
 		return errorResponse(err)
 	}
-	defer release()
 	return s.dispatchRuntime(req)
 }
 
@@ -404,16 +383,6 @@ func (s *Server) dispatchRuntime(req request) response {
 		return response{OK: true, Result: result}
 	case "ping":
 		return response{OK: true, Result: map[string]string{"status": "ok"}}
-	case "publish_plugin":
-		var params publishPluginParams
-		if err := json.Unmarshal(req.Params, &params); err != nil {
-			return response{OK: false, Error: err.Error(), Code: "bad_params"}
-		}
-		//lint:ignore SA4023 Non-Windows builds intentionally reject plugin publication.
-		if err := s.publishPlugin(params); err != nil {
-			return errorResponse(err)
-		}
-		return response{OK: true, Result: map[string]bool{"published": true}}
 	case "write_file":
 		var params writeFileParams
 		if err := json.Unmarshal(req.Params, &params); err != nil {
@@ -472,7 +441,7 @@ func (s *Server) dispatchRuntime(req request) response {
 		if err != nil {
 			return errorResponse(err)
 		}
-		canonicalPath, err := canonicalRuntimePath(path)
+		canonicalPath, err := canonicalFilePath(path)
 		if err != nil {
 			return errorResponse(err)
 		}
@@ -612,7 +581,7 @@ func (s *Server) dispatchRuntime(req request) response {
 		if err := json.Unmarshal(req.Params, &params); err != nil {
 			return response{OK: false, Error: err.Error(), Code: "bad_params"}
 		}
-		if err := s.prepareExecutionScoped(params.ExecutionID, params.runtimeScope); err != nil {
+		if err := s.prepareExecution(params.ExecutionID); err != nil {
 			return errorResponse(err)
 		}
 		return response{OK: true, Result: daemonrpc.PrepareExecutionResult{Prepared: true}}
@@ -626,43 +595,6 @@ func (s *Server) dispatchRuntime(req request) response {
 			return errorResponse(err)
 		}
 		return response{OK: true, Result: daemonrpc.CancelResult{Cancelled: cancelled}}
-	case "native_chat":
-		var params nativeCodexParams
-		if err := json.Unmarshal(req.Params, &params); err != nil {
-			return response{OK: false, Error: err.Error(), Code: "bad_params"}
-		}
-		if err := s.nativeCodexChat(params); err != nil {
-			return errorResponse(err)
-		}
-		return response{OK: true, Result: map[string]bool{"accepted": true}}
-	case "native_session_init":
-		var params nativeCodexInitParams
-		if err := json.Unmarshal(req.Params, &params); err != nil {
-			return response{OK: false, Error: err.Error(), Code: "bad_params"}
-		}
-		result, err := s.nativeCodexInit(params)
-		if err != nil {
-			return errorResponse(err)
-		}
-		return response{OK: true, Result: result}
-	case "native_cancel":
-		var params nativeCancelParams
-		if err := json.Unmarshal(req.Params, &params); err != nil {
-			return response{OK: false, Error: err.Error(), Code: "bad_params"}
-		}
-		if err := s.cancelNativeCodex(params); err != nil {
-			return errorResponse(err)
-		}
-		return response{OK: true, Result: map[string]bool{"cancelled": true}}
-	case "native_respond":
-		var params nativeRespondParams
-		if err := json.Unmarshal(req.Params, &params); err != nil {
-			return response{OK: false, Error: err.Error(), Code: "bad_params"}
-		}
-		if err := s.nativeCodexRespond(params); err != nil {
-			return errorResponse(err)
-		}
-		return response{OK: true, Result: map[string]bool{"sent": true}}
 	case "terminal_session_start":
 		var params terminalStartParams
 		if err := json.Unmarshal(req.Params, &params); err != nil {
@@ -1046,7 +978,7 @@ func (s *Server) writeFileFromReader(params writeFileParams, source io.Reader, s
 	mode := os.FileMode(0o644)
 	if params.Mode != nil {
 		if *params.Mode & ^uint32(0o777) != 0 {
-			return false, runtimeFailure("bad_params", "mode may contain only ordinary permission bits")
+			return false, rpcFailure("bad_params", "mode may contain only ordinary permission bits")
 		}
 		mode |= os.FileMode(*params.Mode & 0o111)
 	}
@@ -1059,9 +991,9 @@ func (s *Server) writeFileFromReader(params writeFileParams, source io.Reader, s
 	}
 	if params.Exclusive {
 		if confinedRoot != nil {
-			return writeRuntimeFileRoot(confinedRoot, relativePath, source, size, mode)
+			return writeExclusiveFileRoot(confinedRoot, relativePath, source, size, mode)
 		}
-		return writeRuntimeFile(path, source, size, mode)
+		return writeExclusiveFile(path, source, size, mode)
 	}
 	var file *os.File
 	if confinedRoot != nil {
@@ -1267,7 +1199,7 @@ func (s *Server) removePath(params pathOperationParams) error {
 	if err != nil {
 		return err
 	}
-	canonicalRoot, err := canonicalRuntimePath(root)
+	canonicalRoot, err := canonicalFilePath(root)
 	if err != nil {
 		return err
 	}
@@ -1287,8 +1219,8 @@ func (s *Server) removePath(params pathOperationParams) error {
 func sameRemovalPath(path, root string) bool {
 	// Match containment's platform case rules and the existing Windows prefix
 	// normalization without following the mutation's symlink leaf.
-	path = normalizeRuntimeCanonicalPath(path)
-	root = normalizeRuntimeCanonicalPath(root)
+	path = normalizeCanonicalPath(path)
+	root = normalizeCanonicalPath(root)
 	return path == root || (runtime.GOOS == "windows" && strings.EqualFold(path, root))
 }
 
@@ -1373,7 +1305,7 @@ func (s *Server) executeCommandWithOutput(params executeCommandParams, onOutput 
 	defer func() {
 		s.runningMu.Lock()
 		delete(s.prepared, executionID)
-		delete(s.preparedScopes, executionID)
+
 		s.runningMu.Unlock()
 	}()
 	command := strings.TrimSpace(params.Command)
@@ -1389,7 +1321,7 @@ func (s *Server) executeCommandWithOutput(params executeCommandParams, onOutput 
 		if command == "" {
 			return nil, errors.New("command is required")
 		}
-		if s.isCaptureCommand(command) {
+		if s.eventSink != nil && s.isCaptureCommand(command) {
 			result, err := s.executeCaptureCommand(command, params)
 			// Streaming callers (TCP) receive output only through frames and an
 			// empty final output, the same contract as ordinary commands.
@@ -1434,9 +1366,6 @@ func (s *Server) executeCommandWithOutput(params executeCommandParams, onOutput 
 	waitResult := make(chan error, 1)
 	go func() {
 		err := cmd.Wait()
-		if running.onExited != nil {
-			running.onExited()
-		}
 		close(running.done)
 		running.closeProcessGroup()
 		s.unregisterExecution(executionID, running)
@@ -1520,10 +1449,6 @@ func environmentEntry(item string) (key, value string, found bool) {
 }
 
 func (s *Server) prepareExecution(id string) error {
-	return s.prepareExecutionScoped(id, runtimeScope{})
-}
-
-func (s *Server) prepareExecutionScoped(id string, scope runtimeScope) error {
 	executionID := strings.TrimSpace(id)
 	if executionID == "" {
 		return errors.New("execution_id is required")
@@ -1545,10 +1470,6 @@ func (s *Server) prepareExecutionScoped(id string, scope runtimeScope) error {
 		s.prepared = make(map[string]struct{})
 	}
 	s.prepared[executionID] = struct{}{}
-	if s.preparedScopes == nil {
-		s.preparedScopes = make(map[string]runtimeScope)
-	}
-	s.preparedScopes[executionID] = scope
 	return nil
 }
 
@@ -1578,7 +1499,7 @@ func (s *Server) cancelExecution(id string, preparePending bool) (bool, error) {
 			return false, nil
 		}
 		delete(s.prepared, executionID)
-		delete(s.preparedScopes, executionID)
+
 	}
 	s.runningMu.Unlock()
 	if running == nil {
@@ -1908,9 +1829,9 @@ func shellCommand(command string) *exec.Cmd {
 }
 
 func errorResponse(err error) response {
-	var runtimeErr *runtimeError
-	if errors.As(err, &runtimeErr) {
-		return response{OK: false, Error: err.Error(), Code: runtimeErr.code}
+	var rpcErr *rpcError
+	if errors.As(err, &rpcErr) {
+		return response{OK: false, Error: err.Error(), Code: rpcErr.code}
 	}
 	code := "internal"
 	switch {

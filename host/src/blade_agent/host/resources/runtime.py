@@ -63,8 +63,6 @@ class FlowPlan:
     env: dict[str, str]
 
 
-
-
 def _bound_skills(steps: tuple[FlowStep, ...]) -> set[str]:
     """流程里 agent 步骤绑定的全部技能 id(含分支里的)。"""
     out: set[str] = set()
@@ -145,7 +143,6 @@ class ResourceRuntime:
         resolve_skill_dir: ResolveSkillDir | None = None,
         invalidate_skills: Callable[[Path], None] | None = None,
         on_change: Callable[[str, str, str, str], Awaitable[None]] | None = None,
-        is_daemon_session: Callable[[str], bool] | None = None,
         session_skill_mutation: Callable[[str, Callable[[], Any]], Any] | None = None,
         plugin_selection: Callable[[str], set[str]] | None = None,
         select_plugin: Callable[[str, str, bool], set[str]] | None = None,
@@ -162,7 +159,6 @@ class ResourceRuntime:
         self._resource_meta_dir = resource_meta_dir
         self._resource_cache_dir = resource_cache_dir
         self._execution_runtime = execution_runtime
-        self._is_daemon_session = is_daemon_session or (lambda session_id: False)
         self._session_skill_mutation = session_skill_mutation
         self._token_for = token_for
         self._env_for = env_for
@@ -260,15 +256,6 @@ class ResourceRuntime:
             raise RuntimeError("会话插件存储未配置")
         return self._plugin_selection(session_id)
 
-    def plugin_skill_names(self, session_id: str) -> set[str]:
-        """Return trusted plugin projection namespaces for a session.
-
-        Ownership comes from the server-only publication inventory, never from
-        files under the sandbox-visible ``skills`` tree. Readiness is separate
-        from ownership so native runtimes still exclude all plugin projections.
-        """
-        store = self.store_for(session_id)
-        return store.plugin_skill_names()
 
     def pending_plugin_config(self, session_id: str) -> set[str]:
         """Projection namespaces hidden from prompts until configuration is ready."""
@@ -866,8 +853,6 @@ class ResourceRuntime:
     ) -> "FlowPlan | str":
         """跑固定流程前的全部准备(两种运行时共用):定位技能 → 读并校验流程 → 让步骤绑定的
         技能就位 → 校验输入 → 组环境变量。返回 str = 给模型的失败原因。"""
-        if self._is_daemon_session(session_id):
-            return "固定流程需要沙盒运行时,暂不支持在本地电脑(daemon)会话里运行"
         skill_id = (skill_id or "").strip()
         flow_name = (flow_name or "main").strip() or "main"
         if not skill_id:

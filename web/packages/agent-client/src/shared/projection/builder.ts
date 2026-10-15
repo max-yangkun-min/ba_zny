@@ -820,14 +820,7 @@ export class ClientProjectionBuilder {
       replaceTextContent(state, completedResponseText(payload.content))
     }
 
-    const isNativeProviderResponse = typeof payload.provider === "string" && payload.provider !== ""
-    if (
-      state.toolCalls.length === 0 ||
-      (isNativeProviderResponse &&
-        state.toolCalls.every(
-          (toolCall) => toolCall.status !== "pending" && toolCall.status !== "awaiting_answer",
-        ))
-    ) {
+    if (state.toolCalls.length === 0) {
       const childParent = this.answeredChildParents.get(loopId)
       if (childParent) {
         this.answeredChildParents.delete(loopId)
@@ -922,11 +915,7 @@ export class ClientProjectionBuilder {
       )
     }
 
-    // Native providers may emit a completed tool item before the final text
-    // item of the same turn. Their explicit llm:response:done is the terminal
-    // event; finalizing here would drop the following content delta.
-    const isNativeProviderResult = typeof payload.provider === "string" && payload.provider !== ""
-    if (!isNativeProviderResult && this.shouldFinalizeAfterToolResults(state)) {
+    if (this.shouldFinalizeAfterToolResults(state)) {
       return this.finalize(loopId, "completed")
     }
     return this.syncPatch(state)

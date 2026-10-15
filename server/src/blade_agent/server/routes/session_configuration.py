@@ -14,7 +14,6 @@ from pydantic import BaseModel, Field, model_validator
 
 from blade_agent.host._async_io import run_sync_cancellation_safe
 from blade_agent.host.sessions.chat_groups import validate_group_session
-from blade_agent.host.sessions.runtime_index import RuntimeLifecycleError
 from blade_agent.host.sessions.mcp_sources import private_file_lock, write_private_json
 from blade_agent.host.session_skill_mutation import SessionSkillMutationCoordinator
 from blade_agent.host.session_asset_store import SessionAssetError
@@ -115,14 +114,6 @@ def _owned_sandbox(engine: Any, sid: str, user: str) -> Any:
     info = _get_session_or_404(engine, sid)
     if info.user_id != user:
         raise HTTPException(403, "Access denied")
-    try:
-        binding = deps.get_session_runtime_index().get_including_closed(sid)
-    except RuntimeLifecycleError as exc:
-        raise HTTPException(503, str(exc)) from exc
-    if binding is not None and getattr(binding, "runtime_state", None) == "closing":
-        raise HTTPException(503, "会话执行环境正在关闭，请稍后重试")
-    if binding is not None and binding.runtime_type != "sandbox":
-        raise HTTPException(422, "配置升级目前只支持沙盒会话")
     if info.replay_state is not None:
         raise HTTPException(422, "回放会话不支持配置升级")
     # Each Python worker starts with an empty Home cache. Resolve it before

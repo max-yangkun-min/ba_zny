@@ -83,7 +83,6 @@ def _bind_native_workspace(
         lease_binding="native:parity",
         validate_host_path=False,
         runtime_home=str(runtime_home),
-        path_namespace="native",
     )
     engine._workspace_context_for_session = lambda _session_id: context
 
@@ -105,7 +104,6 @@ async def run_go_context_turn(engine: Engine, binary: Path, session_id: str, mes
     import asyncio
     import json
     import socket
-    from types import SimpleNamespace
     from uuid import uuid4
 
     from fastapi import FastAPI
@@ -115,14 +113,12 @@ async def run_go_context_turn(engine: Engine, binary: Path, session_id: str, mes
     from blade_agent.server.routes import internal_runner
     from blade_agent.server.runner_dispatch import ChatInput
 
+    bind_query_sandbox(engine, monkeypatch)
     user_id = engine.get_session(session_id).user_id
     service_auth.configure(engine.session_manager.workspace)
     key = service_auth._load_or_create_key().hex()
     # Execution itself is a no-tool model turn. Its workspace/Context loaders
     # stay real; binding lookup only avoids creating a Docker container.
-    monkeypatch.setattr(deps, "get_session_runtime_index", lambda: SimpleNamespace(
-        get=lambda _: SimpleNamespace(runtime_type="daemon", daemon_id="fixture"),
-    ))
     input_fields = {"message": message, **(run_input or {})}
     lookup = internal_runner.RunLookup(
         session_id=session_id, user_id=user_id, input=ChatInput.model_validate(input_fields),
@@ -206,3 +202,19 @@ def make_context_engine(root: Path, manager: Any, *, prompt_builder: Any = None)
     if prompt_builder is not None:
         engine._prompt_builder = prompt_builder
     return engine
+
+
+def bind_query_sandbox(engine: Engine, monkeypatch: Any) -> None:
+    """Keep real Context/RunSpec logic while substituting the sandbox service."""
+    from types import SimpleNamespace
+    from blade_agent.host.sandbox import runner_spec
+
+    runtime = engine._execution_runtime
+    monkeypatch.setattr(runtime, "runtime_for_session", lambda _sid: runtime, raising=False)
+    provider = runtime.sandbox.provider
+    monkeypatch.setattr(provider, "_background",
+        SimpleNamespace(container_root=lambda: "/var/blade/bg"), raising=False)
+    monkeypatch.setattr(runner_spec, "runner_sandbox_spec", lambda _provider: {
+        "sandbox_service": {"user_id": "query-fixture"},
+        "bg_wrapper_path": "/var/blade/bg/wrapper.sh",
+    })

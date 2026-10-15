@@ -22,7 +22,6 @@ async def test_queue_preparation_preserves_context_and_does_not_deliver(monkeypa
         return session if sid == "s1" else None
     engine = SimpleNamespace(get_session=get_session, ensure_user_home_async=AsyncMock())
     monkeypatch.setattr(deps, "get_engine", lambda: engine)
-    monkeypatch.setattr(deps, "get_session_runtime_index", lambda: SimpleNamespace(get=lambda _: SimpleNamespace(runtime_type="sandbox", runtime_state="active")))
     @asynccontextmanager
     async def lock(_):
         yield
@@ -55,15 +54,3 @@ async def test_queue_preparation_preserves_context_and_does_not_deliver(monkeypa
     with pytest.raises(HTTPException) as error:
         await prepare_queue_input(lookup.model_copy(update={"user_id": "other"}))
     assert error.value.status_code == 404
-
-
-@pytest.mark.asyncio
-async def test_queue_preparation_rejects_closed_or_native_before_side_effects(monkeypatch):
-    engine = SimpleNamespace(get_session=lambda _: SimpleNamespace(user_id="u"), ensure_user_home_async=AsyncMock())
-    monkeypatch.setattr(deps, "get_engine", lambda: engine)
-    for binding in (SimpleNamespace(runtime_type="native", runtime_state="active"), SimpleNamespace(runtime_type="sandbox", runtime_state="closing")):
-        monkeypatch.setattr(deps, "get_session_runtime_index", lambda: SimpleNamespace(get=lambda _: binding))
-        with pytest.raises(HTTPException) as error:
-            await prepare_queue_input(QueueInputLookup(session_id="s1", user_id="u", command_id="queue-1", message="hi"))
-        assert error.value.status_code == 409
-    engine.ensure_user_home_async.assert_not_awaited()

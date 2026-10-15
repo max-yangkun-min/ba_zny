@@ -52,7 +52,6 @@ def chat_query(monkeypatch, tmp_path, offline_model_metadata):
     manager.create_session("session-1", "intent", user_id="user-1", memory_enabled=False)
     engine = make_context_engine(tmp_path, manager)
     engine.apply_model_configs([EngineConfig(model="test-model", model_auth_mode="none", supports_vision=False)], default_model="test-model")
-    monkeypatch.setattr(deps, "get_session_runtime_index", lambda: SimpleNamespace(get=lambda sid: None))
     monkeypatch.setattr(deps, "compose_blade_cli_env", lambda *args, **kwargs: {})
     monkeypatch.setattr(internal_runner, "_registry_token", AsyncMock(return_value=None))
     engine.ensure_user_home_async = AsyncMock()

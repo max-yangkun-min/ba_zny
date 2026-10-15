@@ -28,13 +28,7 @@ func TestRetainedCapabilityIgnoresRetiredSessionOwner(t *testing.T) {
 	if result.Code != 204 {
 		t.Fatalf("retired owner blocked Go: %d", result.Code)
 	}
-	if _, err := d.business.store.DB.Exec(`UPDATE session_runtime SET runtime_type='native'`); err != nil {
-		t.Fatal(err)
-	}
-	if retained, err = c.retained(ctx, "s1"); err != nil || !retained {
-		t.Fatalf("native lost its connection capability: %v %v", retained, err)
-	}
-	if _, err := d.business.store.DB.Exec(`UPDATE session_runtime SET runtime_type='sandbox'; UPDATE sessions SET replay_state='{"status":"replay"}'`); err != nil {
+	if _, err := d.business.store.DB.Exec(`UPDATE sessions SET replay_state='{"status":"replay"}'`); err != nil {
 		t.Fatal(err)
 	}
 	if retained, err = c.retained(ctx, "s1"); err != nil || !retained {

@@ -40,7 +40,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from blade_agent.host import db
 from blade_agent.host._async_io import run_async_cancellation_safe, run_sync_cancellation_safe
-from blade_agent.host.db_models import SessionRuntimeRow, SessionRow
+from blade_agent.host.db_models import SessionRow
 from blade_agent.host.runner_port import RunAcceptedError, RunDeliveryRejected, RunRejectedError
 
 from .db_models import PreparedChatRequestRow, QueuedChatMessageRow, SessionMessageQueueRow
@@ -879,11 +879,9 @@ class SessionMessageQueueStore:
                 QueuedChatMessageRow.status.in_((*ACTIVE_STATUSES, STATUS_CLAIMED))
             )
             if retained_only:
-                statement = statement.add_columns(SessionRuntimeRow.runtime_type, SessionRow.replay_state).outerjoin(
-                    SessionRuntimeRow, SessionRuntimeRow.session_id == QueuedChatMessageRow.session_id,
-                ).outerjoin(SessionRow, SessionRow.id == QueuedChatMessageRow.session_id)
+                statement = statement.add_columns(SessionRow.replay_state).outerjoin(SessionRow, SessionRow.id == QueuedChatMessageRow.session_id)
                 rows = session.execute(statement.distinct()).all()
-                return [str(sid) for sid, kind, replay in rows if kind == "native" or _is_replay_state(replay)]
+                return [str(sid) for sid, replay in rows if _is_replay_state(replay)]
             rows = session.execute(statement.distinct()).all()
             return [str(row[0]) for row in rows]
 

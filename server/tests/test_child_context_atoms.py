@@ -25,7 +25,7 @@ async def test_child_spec_returns_frozen_three_state_atoms(monkeypatch, tmp_path
     runtime = SimpleNamespace(
         _tool_registry=None, _build_prompt=lambda **_: "prompt snapshot",
         _workspace_context=lambda _: SimpleNamespace(host_path=tmp_path),
-        _builtin_skills_resolver=None, _builtin_skills=(),
+        _builtin_skills=(),
     )
     engine = SimpleNamespace(session_manager=manager, runtime_services=runtime, get_session_solution=lambda _: None)
     registry = SimpleNamespace(to_llm_schema=lambda: [], list_tools=lambda: [])

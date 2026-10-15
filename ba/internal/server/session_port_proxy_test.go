@@ -17,7 +17,6 @@ import (
 
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sandboxports"
-	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	_ "modernc.org/sqlite"
 )
 
@@ -71,18 +70,12 @@ func newPortProxyFixture(t *testing.T, upstream http.HandlerFunc) *portProxyFixt
 		`CREATE TABLE sessions (id TEXT PRIMARY KEY, user_id TEXT, intent TEXT, status TEXT,
 			created_at TEXT, updated_at TEXT, shared INTEGER)`,
 		`CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT, display_name TEXT)`,
-		`CREATE TABLE session_runtime (session_id TEXT PRIMARY KEY, runtime_type TEXT, daemon_id TEXT,
-			agent_runtime_id TEXT, provider_thread_id TEXT, blade_home TEXT, bound_at TEXT,
-			runtime_generation INTEGER, runtime_state TEXT)`,
 		`CREATE TABLE sandbox_port_pool (host_id TEXT, host_port INTEGER, user_id TEXT,
 			allocated_at REAL, released_at REAL, PRIMARY KEY(host_id, host_port))`,
 		`INSERT INTO sessions(id,user_id,intent,shared) VALUES('owned','user-1','预览应用',0)`,
 		`INSERT INTO sessions(id,user_id,intent,shared) VALUES('desktop','user-1','桌面会话',0)`,
 		`INSERT INTO sessions(id,user_id,intent,shared) VALUES('closing','user-1','正在关闭的桌面会话',0)`,
 		`INSERT INTO users(id,username,display_name) VALUES('user-1','alice','爱丽丝')`,
-		`INSERT INTO session_runtime(session_id,runtime_type,bound_at) VALUES('desktop','daemon','2026-01-01T00:00:00Z')`,
-		`INSERT INTO session_runtime(session_id,runtime_type,bound_at,runtime_state)
-			VALUES('closing','daemon','2026-01-01T00:00:00Z','closing')`,
 		`INSERT INTO sandbox_port_pool(host_id,host_port,user_id) VALUES('test-host',30001,'user-1')`,
 	} {
 		if _, err := database.Exec(statement); err != nil {
@@ -134,7 +127,7 @@ func newPortProxyFixture(t *testing.T, upstream http.HandlerFunc) *portProxyFixt
 	}})
 
 	proxy := NewSandboxPortProxy(
-		client, database, sessions.NewReader(database, sessions.SQLite),
+		client, database,
 		&sandboxports.Store{DB: database, HostID: "test-host"},
 		bladeauth.Config{Cookie: bladeauth.CookieConfig{Name: "blade_token", RefreshName: "blade_refresh"}},
 	)
@@ -274,13 +267,11 @@ func TestPortProxyOwnership(t *testing.T) {
 		wantBody   string
 	}{
 		"unknown session": {"missing", "", "platform-pat", "", http.StatusNotFound, "Session not found"},
-		"desktop session": {"desktop", "", "platform-pat", "", http.StatusNotFound, "该会话没有沙盒端口"},
 		// A closing daemon session keeps its daemon identity. Reading it as a
 		// sandbox would proxy a desktop session to an unrelated local container.
-		"closing desktop session": {"closing", "", "platform-pat", "", http.StatusNotFound, "该会话没有沙盒端口"},
-		"port out of range":       {"owned", "99999", "platform-pat", "", http.StatusNotFound, "端口不存在"},
-		"another user":            {"owned", "", "other-user", "", http.StatusForbidden, "Access denied"},
-		"port not in block":       {"owned", "30999", "platform-pat", "", http.StatusForbidden, "端口不属于当前会话用户的沙盒"},
+		"port out of range": {"owned", "99999", "platform-pat", "", http.StatusNotFound, "端口不存在"},
+		"another user":      {"owned", "", "other-user", "", http.StatusForbidden, "Access denied"},
+		"port not in block": {"owned", "30999", "platform-pat", "", http.StatusForbidden, "端口不属于当前会话用户的沙盒"},
 		"denied page for a browser": {"owned", "", "other-user", "text/html",
 			http.StatusForbidden, "该页面是爱丽丝的测试环境"},
 	} {

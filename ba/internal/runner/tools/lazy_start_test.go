@@ -18,7 +18,7 @@ func TestSandboxDispatcherAndLocalToolsDoNotPrepareExecution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dispatcher, err := New(context.Background(), serverapi.RunSpec{SessionID: "s1", UserID: "alice", RuntimeType: "sandbox", SandboxServiceSpec: &serverapi.SandboxServiceSpec{UserID: "alice"}}, serverapi.Credential{}, nil, api, nil, t.TempDir())
+	dispatcher, err := New(context.Background(), serverapi.RunSpec{SessionID: "s1", UserID: "alice", SandboxServiceSpec: &serverapi.SandboxServiceSpec{UserID: "alice"}}, serverapi.Credential{}, nil, api, nil, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -2,13 +2,9 @@ package execution
 
 import (
 	"context"
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
+
 	"reflect"
 	"testing"
-
-	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 )
 
 func TestSandboxPlanningWritePreservesConfinedParams(t *testing.T) {
@@ -35,35 +31,6 @@ func TestSandboxPlanningWritePreservesConfinedParams(t *testing.T) {
 		t.Fatalf("confined write=%v", params)
 	}
 	if err := s.WriteWorkspaceFile(context.Background(), "PLAN.yaml", "", []byte("plan")); err == nil {
-		t.Fatal("missing workspace root accepted")
-	}
-}
-
-func TestDesktopPlanningWritePreservesConfinedParams(t *testing.T) {
-	recorder := &fileWriteRecorder{}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var call map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&call); err != nil {
-			t.Error(err)
-		}
-		reply := recorder.reply(t, call["method"].(string), call["params"].(map[string]any))
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"result":{"ok":true,"result":` + string(reply) + `}}`))
-	}))
-	defer server.Close()
-	api, err := serverapi.New(server.URL, make([]byte, 32))
-	if err != nil {
-		t.Fatal(err)
-	}
-	d := &desktop{api: api, lookup: serverapi.Lookup{SessionID: "s1", UserID: "alice"}}
-	if err := d.WriteWorkspaceFile(context.Background(), `C:\work\PLAN.yaml`, `C:\work`, []byte("plan"), "ignored-native-tag"); err != nil {
-		t.Fatal(err)
-	}
-	params := recorder.params
-	if params["path"] != `C:\work\PLAN.yaml` || params["root"] != `C:\work` || params["agent_access"] != false || string(recorder.content) != "plan" || params["tags"] != nil {
-		t.Fatalf("native confined write=%v", params)
-	}
-	if err := d.WriteWorkspaceFile(context.Background(), "PLAN.yaml", " ", []byte("plan")); err == nil {
 		t.Fatal("missing workspace root accepted")
 	}
 }

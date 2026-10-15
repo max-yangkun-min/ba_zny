@@ -8,7 +8,6 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
-
 class _AllowExtraModel(BaseModel):
     model_config = ConfigDict(extra="allow")
 
@@ -95,7 +94,6 @@ class ChatSend(MessageContext):
     runtime_env: dict[str, str] | None = None
     app_context: dict[str, Any] | None = None
     compaction_ratio: float | None = Field(None, ge=0, lt=1)
-    native_approval_policy: Literal["unlessTrusted", "never"] | None = None
     # 用户显式选择的知识库；缺失表示保留既有 Context，空数组表示显式清除。
     refs: list[PluginRef | SkillRef] = Field(default_factory=list, max_length=20)
     topic_asset_refs: list[TopicAssetRef] = Field(default_factory=list, max_length=20)

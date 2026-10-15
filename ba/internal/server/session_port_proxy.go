@@ -18,7 +18,6 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
 	"github.com/blade-hq/blade-agent/ba/internal/diag"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sandboxports"
-	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 )
 
 // The sandbox development port proxy: everything a preview page loads goes
@@ -45,10 +44,9 @@ var sandboxPortProxyMethods = []string{
 const platformKeyPrefix = "sk-blade-"
 
 type SandboxPortProxy struct {
-	auth     *auth.Client
-	db       *sql.DB
-	runtimes *sessions.Reader
-	ports    *sandboxports.Store
+	auth  *auth.Client
+	db    *sql.DB
+	ports *sandboxports.Store
 	// cookieNames is the platform cookie family. Requests never carry it to the
 	// application, and the application may never set it.
 	cookieNames map[string]struct{}
@@ -59,7 +57,6 @@ type SandboxPortProxy struct {
 func NewSandboxPortProxy(
 	client *auth.Client,
 	database *sql.DB,
-	runtimes *sessions.Reader,
 	ports *sandboxports.Store,
 	oauth bladeauth.Config,
 ) *SandboxPortProxy {
@@ -76,7 +73,7 @@ func NewSandboxPortProxy(
 		sdkAuthorizationCookieName:       {},
 	}
 	return &SandboxPortProxy{
-		auth: client, db: database, runtimes: runtimes, ports: ports,
+		auth: client, db: database, ports: ports,
 		cookieNames: names, proxyHost: host,
 		// The target is a loopback port on this machine. An application that
 		// terminates TLS itself presents a certificate for its public name, so
@@ -168,18 +165,8 @@ func (p *SandboxPortProxy) authorize(ctx context.Context, sessionID string, port
 	if port < 1 || port > 65535 {
 		return &proxyError{http.StatusNotFound, "端口不存在"}
 	}
-	// A closing binding still belongs to the daemon. Treating a lookup failure
-	// as "sandbox" would proxy a desktop session to an unrelated local
-	// container, which is why the runtime type decides before anything else.
-	runtime, err := p.runtimes.GetRuntime(ctx, sessionID)
-	if err != nil {
-		return &proxyError{http.StatusServiceUnavailable, "session runtime routing is unavailable"}
-	}
-	if runtime != nil && daemonBackedRuntime(runtime.RuntimeType) {
-		return &proxyError{http.StatusNotFound, "该会话没有沙盒端口"}
-	}
 	var owner sql.NullString
-	err = p.db.QueryRowContext(ctx, `SELECT user_id FROM sessions WHERE id = $1`, sessionID).Scan(&owner)
+	err := p.db.QueryRowContext(ctx, `SELECT user_id FROM sessions WHERE id = $1`, sessionID).Scan(&owner)
 	if errors.Is(err, sql.ErrNoRows) {
 		return &proxyError{http.StatusNotFound, "Session not found"}
 	}

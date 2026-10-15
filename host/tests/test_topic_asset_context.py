@@ -384,18 +384,12 @@ async def test_go_context_reloads_keep_authoritative_note_until_next_message(
     topic, monkeypatch, tmp_path
 ):
     """Exercise run-spec -> repeated context-atoms against changing real SQL metadata."""
-    from types import SimpleNamespace
 
     from blade_agent.server import deps
     from blade_agent.server.routes import internal_runner
 
     manager, maker = topic
     engine = make_context_engine(tmp_path, manager)
-    monkeypatch.setattr(
-        deps,
-        "get_session_runtime_index",
-        lambda: SimpleNamespace(get=lambda _sid: None),
-    )
 
     async def registry_pat(_user):
         return None

@@ -155,8 +155,8 @@ func (s *Store) RequireRole(ctx context.Context, group, user, minimum string) (s
 // ResolveSession always reads the current binding and membership. The calling
 // identity must own the session; readable/shared-session grants do not suffice.
 func (s *Store) ResolveSession(ctx context.Context, session, user, minimum string) (string, error) {
-	var group, runtime sql.NullString
-	err := s.DB.QueryRowContext(ctx, s.query(`SELECT s.chat_group_id,r.runtime_type FROM sessions s LEFT JOIN session_runtime r ON r.session_id=s.id WHERE s.id=? AND s.user_id=?`), session, user).Scan(&group, &runtime)
+	var group sql.NullString
+	err := s.DB.QueryRowContext(ctx, s.query(`SELECT s.chat_group_id FROM sessions s WHERE s.id=? AND s.user_id=?`), session, user).Scan(&group)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNotFound
 	}
@@ -165,9 +165,6 @@ func (s *Store) ResolveSession(ctx context.Context, session, user, minimum strin
 	}
 	if !group.Valid || group.String == "" {
 		return "", ErrNoTopic
-	}
-	if !runtime.Valid || runtime.String != "sandbox" {
-		return "", ErrSandboxOnly
 	}
 	if _, err := s.RequireRole(ctx, group.String, user, minimum); err != nil {
 		return "", err
@@ -194,14 +191,12 @@ func (s *Store) lockGroup(ctx context.Context, group, user, minimum string, sess
 		_, err = s.requireRole(ctx, tx, group, user, minimum)
 	}
 	if err == nil && session != nil {
-		var linked, runtime sql.NullString
-		err = tx.QueryRowContext(ctx, s.query(`SELECT s.chat_group_id,r.runtime_type FROM sessions s LEFT JOIN session_runtime r ON r.session_id=s.id WHERE s.id=? AND s.user_id=?`), *session, user).Scan(&linked, &runtime)
+		var linked sql.NullString
+		err = tx.QueryRowContext(ctx, s.query(`SELECT s.chat_group_id FROM sessions s WHERE s.id=? AND s.user_id=?`), *session, user).Scan(&linked)
 		if errors.Is(err, sql.ErrNoRows) {
 			err = ErrNotFound
 		} else if err == nil && (!linked.Valid || linked.String != group) {
 			err = ErrNoTopic
-		} else if err == nil && (!runtime.Valid || runtime.String != "sandbox") {
-			err = ErrSandboxOnly
 		}
 	}
 	if err != nil {

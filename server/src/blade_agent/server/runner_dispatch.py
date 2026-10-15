@@ -73,10 +73,6 @@ async def prepare_run_delivery(
         session = engine.get_session(session_id)
         if session is None or session.user_id != user_id:
             raise HTTPException(404, "找不到会话")
-        index = getattr(engine, "_session_runtime_index", None)
-        binding = index.get(session_id) if index is not None else None
-        if getattr(binding, "runtime_type", None) == "native":
-            raise HTTPException(409, "此会话由原生智能体运行")
         ticket = RunTicket(session_id, run_id if run_id is not None else uuid.uuid4().hex)
         if not ticket.run_id:
             raise ValueError("run ID is required")

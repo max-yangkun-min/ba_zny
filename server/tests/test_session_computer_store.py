@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pytest
 
-from blade_agent.host.sessions.runtime_index import SessionRuntime
 from blade_agent.server.daemon_store import DaemonInstance, DaemonStore
 from blade_agent.server.session_computer_store import (
     ONLINE_TTL_SECONDS,
@@ -16,7 +15,6 @@ from blade_agent.server.session_computer_store import (
     build_views,
     computer_home,
     is_online,
-    primary_daemon_id,
     resolve_computer,
     safe_label,
 )
@@ -105,72 +103,9 @@ def test_computer_home_derives_from_blade_home(blade_home: str | None, expected:
 # ---- 状态合成 ----
 
 
-def test_build_views_marks_enabled_online_and_primary() -> None:
-    instances = [
-        _instance("dmi_1", "mac-studio"),
-        _instance("dmi_2", "win-lab", last_seen=NOW - timedelta(hours=3)),
-        _instance("dmi_3", "old-thinkpad"),
-    ]
-    views = build_views(
-        instances,
-        {"dmi_2": True, "dmi_3": False},
-        primary_id="dmi_1",
-        now=NOW,
-    )
-    by_id = {view.id: view for view in views}
-
-    assert (by_id["dmi_1"].online, by_id["dmi_1"].enabled, by_id["dmi_1"].is_primary) == (
-        True,
-        True,
-        True,
-    )
-    # 离线不影响"本会话可用"：两列是独立的
-    assert (by_id["dmi_2"].online, by_id["dmi_2"].enabled) == (False, True)
-    assert (by_id["dmi_3"].online, by_id["dmi_3"].enabled) == (True, False)
-
-
-def test_build_views_keeps_primary_enabled_even_when_link_says_false() -> None:
-    """主运行时那台恒可用——会话的工作目录就在它上面。"""
-    views = build_views(
-        [_instance("dmi_1", "mac-studio")],
-        {"dmi_1": False},
-        primary_id="dmi_1",
-        now=NOW,
-    )
-    assert views[0].enabled is True
-
-
 def test_build_views_without_primary_runtime() -> None:
-    views = build_views([_instance("dmi_1", "mac")], {}, primary_id=None, now=NOW)
-    assert views[0].is_primary is False
+    views = build_views([_instance("dmi_1", "mac")], {}, now=NOW)
     assert views[0].enabled is False
-
-
-@pytest.mark.parametrize(
-    ("runtime_type", "daemon_id", "expected"),
-    [
-        ("sandbox", None, None),
-        ("daemon", "dmi_1", "dmi_1"),
-        ("native", "dmi_2", "dmi_2"),
-        ("daemon", None, None),
-    ],
-    ids=["sandbox", "daemon", "native", "daemon-without-id"],
-)
-def test_primary_daemon_id(runtime_type: str, daemon_id: str | None, expected: str | None) -> None:
-    runtime = SessionRuntime(
-        session_id="s1",
-        runtime_type=runtime_type,
-        daemon_id=daemon_id,
-        agent_runtime_id=None,
-        provider_thread_id=None,
-        blade_home=None,
-        bound_at=NOW.isoformat(),
-    )
-    assert primary_daemon_id(runtime) == expected
-
-
-def test_primary_daemon_id_without_binding() -> None:
-    assert primary_daemon_id(None) is None
 
 
 # ---- 寻址 ----
@@ -227,18 +162,12 @@ def store(tmp_path: Path) -> SessionComputerStore:
     return SessionComputerStore(tmp_path / "sessions.db")
 
 
-
-
 def test_stop_keeps_the_row(store: SessionComputerStore) -> None:
     """停用写 enabled=False 而不是删行，留下"这个会话用过它"的痕迹。"""
     store.set_enabled("s1", "dmi_1", "u1", True)
     store.set_enabled("s1", "dmi_1", "u1", False)
     assert store.links("s1") == {"dmi_1": False}
     assert store.is_enabled("s1", "dmi_1") is False
-
-
-
-
 
 
 def test_delete_by_daemon_clears_every_session(store: SessionComputerStore) -> None:
@@ -270,7 +199,6 @@ def test_store_survives_a_real_daemon_store_on_the_same_db(tmp_path: Path) -> No
     views = build_views(
         daemon_store.list_instances("u1"),
         computer_store.links("s1"),
-        primary_id=None,
         now=NOW,
     )
     assert len(views) == 1

@@ -26,7 +26,6 @@ class TaskRunRecoveryFacts:
     state: AgentBoardTaskRunState
     has_session: bool
     has_local_background: bool
-    daemon_matches: bool
     runtime_available: bool
     session_status: SessionStatus | None
 
@@ -35,8 +34,6 @@ def plan_task_run_recovery(
     facts: TaskRunRecoveryFacts,
 ) -> TaskRunRecoveryAction:
     """Choose exactly one recovery action from persisted and local facts."""
-    if not facts.daemon_matches:
-        return TaskRunRecoveryAction.SKIP
     if (
         facts.state
         in {

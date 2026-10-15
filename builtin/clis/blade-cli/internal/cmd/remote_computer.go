@@ -31,7 +31,6 @@ type computer struct {
 	LastSeenAt    string   `json:"last_seen_at,omitempty"`
 	Online        bool     `json:"online"`
 	Enabled       bool     `json:"enabled"`
-	IsPrimary     bool     `json:"is_primary"`
 }
 
 type computerList struct {
@@ -238,9 +237,6 @@ func yesNo(value bool) string {
 }
 
 func computerAvailability(c computer) string {
-	if c.IsPrimary {
-		return "是（主运行时）"
-	}
 	return yesNo(c.Enabled)
 }
 

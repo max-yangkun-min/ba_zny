@@ -32,17 +32,12 @@ from blade_agent.host.sandbox._docker_browserd import (
     forget_browserd_token,
 )
 from blade_agent.host.sandbox._bss_mirror import mirror_auth_headers, mirror_base
-from blade_agent.host.sessions import is_daemon_backed
 from blade_agent.server.internal_http import (
     internal_async_client,
     internal_websocket,
 )
 from blade_agent.server.auth_setup import authenticate_request
-from blade_agent.server.deps import (
-    get_current_user_id,
-    get_engine,
-    get_session_runtime_index,
-)
+from blade_agent.server.deps import get_current_user_id, get_engine
 from blade_agent.server.routes._session_ws_proxy import (
     ProbeError,
     pump_bidirectional,
@@ -83,16 +78,6 @@ def _strip_session_param(raw_query: str) -> str:
     return urlencode(kept)
 
 
-def _is_daemon_session(session_id: str) -> bool:
-    """会话是否走 daemon 运行时（无 Docker 沙盒/browserd）。runtime index 未初始化
-    （嵌入/测试场景）或查不到时按非 daemon 处理，不阻断。"""
-    try:
-        binding = get_session_runtime_index().get_including_closed(session_id)
-    except Exception:
-        return False
-    return binding is not None and is_daemon_backed(getattr(binding, "runtime_type", ""))
-
-
 async def _browserd_base(engine, session_id: str, user_id: str) -> tuple[str, dict[str, str]]:
     """校验会话归属，返回该会话 browserd 的 (基址, 鉴权头)。
 
@@ -100,11 +85,6 @@ async def _browserd_base(engine, session_id: str, user_id: str) -> tuple[str, di
     会话权限失败仍走 HTTPException（真正的 4xx）。
     探测类状态（未就绪 / 已休眠）走 ProbeError，避免进 Sentry。
     """
-    # daemon 运行时的会话没有 Docker 沙盒/browserd，端口永远不会被创建。
-    # 前端只把 200/503 当可用，404 会藏标签；daemon 会话直接 404，避免挂一个永远断的标签。
-    # runtime index 未初始化（嵌入/测试场景）时拿不到就按非 daemon 继续，不阻断。
-    if _is_daemon_session(session_id):
-        raise HTTPException(404, "浏览器镜像不适用于 daemon 运行时会话")
     await asyncio.to_thread(_get_owned_session, engine, session_id, user_id)
     try:
         provider = await asyncio.to_thread(

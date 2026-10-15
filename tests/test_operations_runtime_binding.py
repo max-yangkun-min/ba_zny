@@ -119,13 +119,6 @@ def test_prefix_without_validated_analytics_marker_stays_on_regular_bss(tmp_path
     assert temporary_workspace(owner.session_manager, session_id, session) is None
 
 
-def test_native_provider_keeps_priority_over_analytics_marker(tmp_path, monkeypatch):
-    owner, session_id, _provider, _output, _home = _prepare(tmp_path)
-    native = object()
-    monkeypatch.setattr(owner, "_try_create_daemon_provider", lambda *_args: native)
-    assert owner._create_sandbox_provider(session_id=session_id) is native
-
-
 @pytest.mark.asyncio
 async def test_guarded_delete_removes_only_bss_temporary_container_then_output(tmp_path):
     owner, session_id, provider, output, _home = _prepare(tmp_path)

@@ -90,41 +90,31 @@ def _resolve_path(
     *,
     workspace_root: str | None = None,
     runtime_home: str | None = None,
-    path_namespace: str = "sandbox",
     path_env: Mapping[str, str] | None = None,
 ) -> ResolvedWorkspacePath:
     return resolve_tool_path(
         path,
         user_workspace=workspace_root or cwd,
         runtime_home=runtime_home,
-        path_namespace=path_namespace,
         path_env=path_env,
     )
 
 
 def _write_visibility_guidance(
     resolved: ResolvedWorkspacePath,
-    cwd: str,
-    *,
-    path_namespace: str = "sandbox",
-) -> str:
+    cwd: str) -> str:
     """Explain where a successful write can be found in the user-facing file panel."""
     guidance: list[str] = []
     path_type = (
-        PureWindowsPath
-        if path_namespace == "native"
-        and (PureWindowsPath(cwd).drive or "\\" in cwd)
-        else PurePosixPath
+        PurePosixPath
     )
     display_path = path_type(resolved.as_display())
     workspace_root = path_type(
-        cwd if path_namespace == "native" else to_display_cwd(cwd)
+        to_display_cwd(cwd)
     )
     if display_path != workspace_root and workspace_root not in display_path.parents:
         sandbox_home = PurePosixPath("/root")
-        if path_namespace == "sandbox" and (
-            display_path == sandbox_home or sandbox_home in display_path.parents
-        ):
+        if (display_path == sandbox_home or sandbox_home in display_path.parents):
             guidance.append(
                 "提示：该文件位于当前工作空间之外。请告知用户在文件面板切换到“我的文件”，"
                 f"并前往 {resolved.as_display()} 查看。"
@@ -147,25 +137,9 @@ def _write_artifact_path(
     result_path: str,
     cwd: str,
     *,
-    path_namespace: str,
     host_accessible: bool = True,
 ) -> tuple[str | None, str, Path]:
-    """Build artifact metadata without parsing Windows daemon paths as POSIX paths."""
-    if path_namespace == "native":
-        path_type = (
-            PureWindowsPath
-            if PureWindowsPath(cwd).drive or "\\" in cwd
-            else PurePosixPath
-        )
-        workspace = path_type(cwd)
-        native_path = path_type(result_path)
-        if not native_path.is_absolute():
-            native_path = workspace / native_path
-        try:
-            event_path = native_path.relative_to(workspace).as_posix()
-        except ValueError:
-            event_path = None
-        return event_path, native_path.name, Path(native_path.name)
+    """Build artifact metadata for a file written in the sandbox."""
 
     if not host_accessible:
         runtime_path = PurePosixPath(result_path)
@@ -196,7 +170,6 @@ async def _write_runtime_file(
     return await file_system.write_file(path, content)
 
 
-
 def _changed_workspace_paths(event_path: str | None) -> list[str]:
     """Workspace-relative path for ``workspace:changed``; empty when outside it.
 
@@ -210,11 +183,7 @@ def _changed_workspace_paths(event_path: str | None) -> list[str]:
         return []
     return [PurePosixPath(event_path).as_posix()]
 
-def _runtime_parent(path: str, *, path_namespace: str) -> str:
-    if path_namespace == "native" and (
-        PureWindowsPath(path).drive or "\\" in path
-    ):
-        return str(PureWindowsPath(path).parent)
+def _runtime_parent(path: str) -> str:
     return PurePosixPath(path).parent.as_posix()
 
 
@@ -228,18 +197,14 @@ def _resolve_read_path(
     *,
     workspace_root: str | None = None,
     runtime_home: str | None = None,
-    path_namespace: str = "sandbox",
     path_env: Mapping[str, str] | None = None,
 ) -> ResolvedWorkspacePath:
     resolved = resolve_read_tool_path(
         path,
         user_workspace=workspace_root or cwd,
         runtime_home=runtime_home,
-        path_namespace=path_namespace,
         path_env=path_env,
     )
-    if path_namespace == "native":
-        return resolved
     host_path = resolved.as_host_path()
     if host_path.exists():
         return resolved
@@ -260,7 +225,6 @@ def _resolve_read_path(
         str(matches[0]),
         user_workspace=workspace_root or cwd,
         runtime_home=runtime_home,
-        path_namespace=path_namespace,
     )
     logger.info(
         "read path whitespace-corrected: requested=%s resolved=%s",
@@ -440,7 +404,6 @@ class FileToolProvider:
             context.cwd,
             user_workspace=context.workspace_root or context.cwd,
             runtime_home=context.runtime_home,
-            path_namespace=context.path_namespace,
         ).as_display()
         quoted_path = shlex.quote(display)
 
@@ -714,7 +677,6 @@ class FileToolProvider:
                     context.cwd,
                     workspace_root=context.workspace_root,
                     runtime_home=context.runtime_home,
-                    path_namespace=context.path_namespace,
                     path_env=path_env,
                 )
             except Exception as exc:
@@ -787,7 +749,7 @@ class FileToolProvider:
             ):
                 # 图片后缀必定命中上面的 should_export_for_local_reader，字节已由
                 # file_system.read_file_bytes 从运行时取回。这里不再回退到宿主读盘：
-                # 那条回退在沙盒 / daemon 会话里读的是 host 上的同名文件，而且是
+                # 那条回退在沙盒会话里读的是 host 上的同名文件，而且是
                 # 同步 IO，会阻塞事件循环。
                 if sandbox_file_bytes is None:
                     if temp_reader_path is not None:
@@ -1004,7 +966,6 @@ class FileToolProvider:
                     file_path,
                     context.workspace_root or context.cwd,
                     runtime_home=context.runtime_home,
-                    path_namespace=context.path_namespace,
                     path_env=path_env,
                 )
                 if error is not None:
@@ -1018,7 +979,6 @@ class FileToolProvider:
                         context.cwd,
                         workspace_root=context.workspace_root,
                         runtime_home=context.runtime_home,
-                        path_namespace=context.path_namespace,
                         path_env=path_env,
                     )
                 except Exception as exc:
@@ -1030,7 +990,6 @@ class FileToolProvider:
             confined_root = (
                 _runtime_parent(
                     runtime_path,
-                    path_namespace=context.path_namespace,
                 )
                 if context.mode == "planning"
                 else None
@@ -1059,7 +1018,7 @@ class FileToolProvider:
                         content,
                         confined_root=confined_root,
                     )
-                if context.path_namespace != "native" and result.host_accessible:
+                if (result.host_accessible):
                     set_file_tags(
                         result.path,
                         file_tags if file_tags else ["AI 生成"],
@@ -1070,7 +1029,6 @@ class FileToolProvider:
                 _write_artifact_path(
                     result.path,
                     context.workspace_root or context.cwd,
-                    path_namespace=context.path_namespace,
                     host_accessible=result.host_accessible,
                 )
             )
@@ -1094,7 +1052,6 @@ class FileToolProvider:
             visibility_guidance = _write_visibility_guidance(
                 resolved,
                 context.workspace_root or context.cwd,
-                path_namespace=context.path_namespace,
             )
             if visibility_guidance:
                 output = f"{output}\n\n{visibility_guidance}"
@@ -1124,7 +1081,6 @@ class FileToolProvider:
                     file_path,
                     context.workspace_root or context.cwd,
                     runtime_home=context.runtime_home,
-                    path_namespace=context.path_namespace,
                     path_env=path_env,
                 )
                 if error is not None:
@@ -1137,7 +1093,6 @@ class FileToolProvider:
                         context.cwd,
                         workspace_root=context.workspace_root,
                         runtime_home=context.runtime_home,
-                        path_namespace=context.path_namespace,
                         path_env=path_env,
                     )
                 except Exception as exc:
@@ -1147,7 +1102,6 @@ class FileToolProvider:
             confined_root = (
                 _runtime_parent(
                     runtime_path,
-                    path_namespace=context.path_namespace,
                 )
                 if context.mode == "planning"
                 else None
@@ -1246,7 +1200,6 @@ class FileToolProvider:
             edited_path, _, _ = _write_artifact_path(
                 result.path,
                 context.workspace_root or context.cwd,
-                path_namespace=context.path_namespace,
                 host_accessible=result.host_accessible,
             )
             changed_paths = _changed_workspace_paths(edited_path)
@@ -1262,7 +1215,6 @@ class FileToolProvider:
                     context.cwd,
                     workspace_root=context.workspace_root,
                     runtime_home=context.runtime_home,
-                    path_namespace=context.path_namespace,
                     path_env=path_env,
                 )
             except Exception as exc:
@@ -1291,7 +1243,6 @@ class FileToolProvider:
                     context.cwd,
                     workspace_root=context.workspace_root,
                     runtime_home=context.runtime_home,
-                    path_namespace=context.path_namespace,
                     path_env=path_env,
                 )
             except Exception as exc:

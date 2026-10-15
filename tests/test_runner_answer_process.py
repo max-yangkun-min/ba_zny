@@ -98,8 +98,8 @@ async def public_answer(answer_boundary, monkeypatch):
     queue = SimpleNamespace(is_run_active=AsyncMock(return_value=False),
                             store=SimpleNamespace(is_paused=lambda sid: False),
                             on_run_finished=AsyncMock())
-    runtime = SimpleNamespace(runtime_type="daemon", runtime_state="active")
-    index = SimpleNamespace(get=lambda sid: runtime, get_including_closed=lambda sid: runtime)
+
+
     monkeypatch.setattr(fixture.engine, "ensure_user_home_async", AsyncMock())
     monkeypatch.setattr(fixture.engine, "get_session_sandbox", lambda sid: None)
     monkeypatch.setattr(fixture.engine, "release_session_runtime_after_chat", AsyncMock())
@@ -110,8 +110,7 @@ async def public_answer(answer_boundary, monkeypatch):
             monkeypatch.setattr(module, "get_background_sessions", lambda: background)
         if hasattr(module, "get_session_message_queue"):
             monkeypatch.setattr(module, "get_session_message_queue", lambda: queue)
-        if hasattr(module, "get_session_runtime_index"):
-            monkeypatch.setattr(module, "get_session_runtime_index", lambda: index)
+
     monkeypatch.setattr(chat, "_is_session_owned_by_current_service", AsyncMock(return_value=(True, None)))
     monkeypatch.setattr(chat, "_require_session_owner", AsyncMock(return_value=True))
     monkeypatch.setattr(chat, "_refresh_session_access_host", AsyncMock())

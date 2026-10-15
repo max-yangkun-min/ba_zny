@@ -61,7 +61,7 @@ func (e *Engine) runChild(ctx context.Context, handle *runner.RunHandle, tool To
 	}
 	skillID, _ := args["skill_id"].(string)
 	childInput, _ := json.Marshal(map[string]any{"refs": spec.Refs, "plugin_context": spec.PluginContext})
-	resolved, err := provider.GetChildSpec(ctx, serverapi.Lookup{SessionID: spec.SessionID, UserID: spec.UserID, EffectiveMode: spec.Mode, RuntimeType: spec.RuntimeType, Input: childInput}, loopName, prompt, skillID)
+	resolved, err := provider.GetChildSpec(ctx, serverapi.Lookup{SessionID: spec.SessionID, UserID: spec.UserID, EffectiveMode: spec.Mode, Input: childInput}, loopName, prompt, skillID)
 	if err != nil || resolved.SystemPrompt == "" || resolved.ContextLoopName != loopName || resolved.ContextAtoms == nil {
 		if status, ok := err.(*serverapi.StatusError); ok && status.Code == 404 && skillID != "" {
 			return ToolResult{Output: fmt.Sprintf("skill '%s' is not available in this solution", skillID), IsError: true}

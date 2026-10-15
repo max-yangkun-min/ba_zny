@@ -23,7 +23,6 @@ def channel_context(text: str) -> ChannelContext:
     return ChannelContext(channel="飞书", chat_type="group", chat_name=text, account_user_id="owner")
 
 
-
 def test_session_mcp_api_hides_and_rotates_credentials(tmp_path, monkeypatch) -> None:
     async def discovery_failed(_sources, *, user_id=""):
         raise ValueError("MCP 来源 feishu 的工具发现失败")
@@ -52,15 +51,14 @@ def test_session_mcp_api_hides_and_rotates_credentials(tmp_path, monkeypatch) ->
             "intent": "native MCP must fail visibly", "runtime_type": "native", **options,
         })
         assert unsupported.status_code == 422
-        assert "原生运行环境暂不支持" in unsupported.text
-    with monkeypatch.context() as rpc_scope:
-        rpc_scope.setattr(session_routes, "_resolve_create_runtime", lambda *args: ("daemon", None, None))
+        assert "runtime_type" in unsupported.text
+    with monkeypatch.context():
         unsupported_rpc = client.post("/api/sessions", headers=owner, json={
             "intent": "RPC remains sandbox-only", "runtime_type": "daemon",
             "mcp_sources": [{"id": "app", "url": "BLADE-RPC://provider", "bearer_token": "source-secret-123456"}],
         })
         assert unsupported_rpc.status_code == 422
-        assert "应用 RPC 工具暂仅支持沙盒会话" in unsupported_rpc.text
+        assert "runtime_type" in unsupported_rpc.text
     lazy_created = client.post("/api/sessions", headers=owner, json={
         "intent": "lazy MCP without connecting", "mcp_sources": [{
             "id": "offline", "url": "https://offline.example/mcp", "description": "离线客户系统",

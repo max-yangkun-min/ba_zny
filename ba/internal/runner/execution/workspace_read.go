@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
-	"time"
 
 	"github.com/blade-hq/blade-agent/daemonrpc"
 )
@@ -36,11 +35,4 @@ func (s *sandbox) ReadWorkspaceFile(ctx context.Context, path, root string, maxB
 		return nil, err
 	}
 	return decodeWorkspaceRead(s.client.Call(ctx, "attachment-"+newID(), daemonrpc.MethodReadFile, params, nil))
-}
-func (d *desktop) ReadWorkspaceFile(ctx context.Context, path, root string, maxBytes int) ([]byte, error) {
-	params, err := workspaceReadParams(path, root, maxBytes)
-	if err != nil {
-		return nil, err
-	}
-	return decodeWorkspaceRead(d.call(ctx, daemonrpc.MethodReadFile, params, 120*time.Second))
 }

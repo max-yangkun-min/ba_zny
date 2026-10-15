@@ -33,18 +33,11 @@ from blade_agent.host.agent_board.models import (
     AgentBoardTaskStatus,
 )
 from blade_agent.host.execution.workspace_lease import WorkspaceLeaseRegistry
-from blade_agent.host.engine import Engine
 from blade_agent.host.sessions import SessionIndex, SessionManager
 from blade_agent.host.tool_host.workspace import WorkspaceToolProvider
 from blade_agent.server.app import create_app
-from blade_agent.server.deps import (
-    get_agent_board_store,
-    get_engine,
-    get_session_runtime_index,
-    get_user_db,
-)
+from blade_agent.server.deps import get_agent_board_store, get_engine, get_user_db
 from blade_agent.server.routes import agent_board as agent_board_routes
-from blade_agent.server.routes import sessions as session_routes
 from blade_agent.server.routes._agent_board_messages import (
     ProjectBootstrapOrigin,
     build_headless_message,
@@ -86,198 +79,6 @@ async def test_sandbox_runtime_resolves_home_asynchronously(
     runtime = await runtime_binding_routes._sandbox_runtime("u1")
 
     assert runtime.host_home == tmp_path.resolve()
-
-
-@pytest.mark.asyncio
-async def test_daemon_workspace_uses_web_directory_browser(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    runtime = ProjectRuntime(
-        runtime_type="daemon",
-        home_path="/opt/blade-workspace",
-        daemon_id="desktop-a",
-        daemon_os="linux",
-        browse_roots=("/mnt/projects", "/srv/shared"),
-    )
-    calls: list[tuple[str, dict[str, object]]] = []
-
-    async def fake_daemon_request(
-        _runtime: ProjectRuntime,
-        method: str,
-        params: dict[str, object],
-        **_kwargs: object,
-    ) -> object:
-        calls.append((method, params))
-        if method == "list_roots":
-            return ["/mnt/projects", "/srv/shared"]
-        return [
-            {"name": "projects", "is_dir": True},
-            {"name": "notes.txt", "is_dir": False},
-        ]
-
-    monkeypatch.setattr(
-        agent_board_routes,
-        "default_project_runtime",
-        lambda _user_id: _async_runtime(runtime),
-    )
-    monkeypatch.setattr(
-        agent_board_routes,
-        "daemon_request",
-        fake_daemon_request,
-    )
-    workspace_runtime = await agent_board_routes.get_workspace_runtime("u1")
-    directories = await agent_board_routes.list_dir("/mnt/projects", "u1")
-
-    assert workspace_runtime == {
-        "runtime_type": "daemon",
-        "home_path": "/opt/blade-workspace",
-        "os": "linux",
-        "browse_roots": [
-            "/mnt/projects",
-            "/srv/shared",
-        ],
-    }
-    assert directories == [
-        {
-            "name": "projects",
-            "path": "/mnt/projects/projects",
-            "is_dir": True,
-        },
-        {
-            "name": "notes.txt",
-            "path": "/mnt/projects/notes.txt",
-            "is_dir": False,
-        },
-    ]
-    assert calls == [
-        ("list_roots", {}),
-        ("list_dir", {"path": "/mnt/projects"}),
-    ]
-
-
-@pytest.mark.asyncio
-async def test_daemon_workspace_falls_back_for_legacy_daemon(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    runtime = ProjectRuntime(
-        runtime_type="daemon",
-        home_path="/opt/blade-workspace",
-        daemon_id="desktop-a",
-        daemon_os="linux",
-        browse_roots=(
-            "/opt/blade-workspace",
-            "/opt/blade-workspace",
-            "/srv/shared",
-        ),
-    )
-
-    async def unsupported_list_roots(
-        _runtime: ProjectRuntime,
-        _method: str,
-        _params: dict[str, object],
-        **_kwargs: object,
-    ) -> object:
-        raise HTTPException(400, "unknown method")
-
-    monkeypatch.setattr(
-        agent_board_routes,
-        "default_project_runtime",
-        lambda _user_id: _async_runtime(runtime),
-    )
-    monkeypatch.setattr(
-        agent_board_routes,
-        "daemon_request",
-        unsupported_list_roots,
-    )
-
-    workspace_runtime = await agent_board_routes.get_workspace_runtime("u1")
-
-    assert workspace_runtime["browse_roots"] == [
-        "/opt/blade-workspace",
-        "/srv/shared",
-    ]
-
-
-def test_daemon_runtime_uses_registered_browse_roots(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    instance = SimpleNamespace(
-        user_id="u1",
-        label="工作电脑",
-        os="linux",
-    )
-    connection = SimpleNamespace(
-        user_home="/opt/blade-workspace",
-        workspace="/opt/blade-workspace",
-        allowed_paths=["~/", "/srv/shared"],
-    )
-    monkeypatch.setattr(
-        runtime_binding_routes,
-        "get_daemon_store",
-        lambda: SimpleNamespace(get_instance=lambda _daemon_id: instance),
-    )
-    monkeypatch.setattr(
-        runtime_binding_routes,
-        "get_daemon_registry",
-        lambda: SimpleNamespace(get=lambda _daemon_id: connection),
-    )
-
-    runtime = runtime_binding_routes._daemon_runtime("u1", "desktop-a")
-
-    assert runtime.browse_roots == (
-        "/opt/blade-workspace",
-        "/opt/blade-workspace",
-        "/srv/shared",
-    )
-
-
-@pytest.mark.asyncio
-async def test_daemon_route_command_prepares_execution(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    runtime = ProjectRuntime(
-        runtime_type="daemon",
-        home_path="/home/alice",
-        daemon_id="desktop-a",
-        daemon_os="linux",
-    )
-    calls: list[tuple[str, dict[str, object]]] = []
-
-    async def fake_daemon_request(
-        _runtime: ProjectRuntime,
-        method: str,
-        params: dict[str, object],
-        **_kwargs: object,
-    ) -> object:
-        calls.append((method, params))
-        return {"exit_code": 0, "output": "ok"}
-
-    monkeypatch.setattr(
-        runtime_binding_routes,
-        "daemon_request",
-        fake_daemon_request,
-    )
-
-    result = await runtime_binding_routes.daemon_execute_command(
-        runtime,
-        command="git status",
-        cwd="/home/alice/project",
-        timeout=20,
-    )
-
-    assert result == {"exit_code": 0, "output": "ok"}
-    assert [method for method, _params in calls] == [
-        "prepare_execution",
-        "execute_command",
-    ]
-    execution_id = calls[0][1]["execution_id"]
-    assert calls[1][1] == {
-        "execution_id": execution_id,
-        "command": "git status",
-        "cwd": "/home/alice/project",
-        "timeout_sec": 20,
-        "env": None,
-    }
 
 
 def test_porcelain_z_paths_keep_unicode_and_project_prefix() -> None:
@@ -334,67 +135,6 @@ def test_porcelain_status_without_limit_keeps_every_record() -> None:
 
     assert total == 50
     assert len(changes) == 50
-
-
-@pytest.mark.asyncio
-async def test_daemon_project_bootstrap_uses_project_workspace_without_init_session(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    project = AgentBoardProject(
-        id=1,
-        user_id="u1",
-        name="桌面项目",
-        description="",
-        workspace_path=r"C:\Users\alice\projects\portal",
-        create_mode="local",
-        status="pending",
-        created_at="2026-07-23T00:00:00+00:00",
-        updated_at="2026-07-23T00:00:00+00:00",
-    )
-    runtime = ProjectRuntime(
-        runtime_type="daemon",
-        home_path=r"C:\Users\alice",
-        daemon_id="desktop-a",
-        daemon_os="windows",
-    )
-    bound: list[tuple[str, ProjectRuntime]] = []
-    captured: dict[str, object] = {}
-
-    def fake_bind(session_id: str, selected_runtime: ProjectRuntime) -> None:
-        bound.append((session_id, selected_runtime))
-
-    async def fake_bootstrap(
-        _project: AgentBoardProject,
-        _user_id: str,
-        **kwargs: object,
-    ) -> str:
-        captured.update(kwargs)
-        bind_runtime = kwargs["bind_runtime"]
-        assert callable(bind_runtime)
-        bind_runtime("project-session")
-        return "project-session"
-
-    monkeypatch.setattr(
-        agent_board_routes,
-        "bind_session_runtime_record",
-        fake_bind,
-    )
-    monkeypatch.setattr(
-        agent_board_routes,
-        "start_project_bootstrap",
-        fake_bootstrap,
-    )
-
-    session_id = await agent_board_routes._start_project_bootstrap(
-        project,
-        "u1",
-        runtime=runtime,
-    )
-
-    assert session_id == "project-session"
-    assert captured["workspace_path"] == project.workspace_path
-    assert captured["materialize_workspace"] is False
-    assert bound == [("project-session", runtime)]
 
 
 class LocalCommandRunner:
@@ -673,11 +413,6 @@ async def test_cli_project_creation_streams_workspace_change_projection(
         "get_engine",
         lambda: SimpleNamespace(get_session_sandbox=lambda _session_id: None),
     )
-    monkeypatch.setattr(
-        agent_board_routes,
-        "get_session_runtime_index",
-        lambda: SimpleNamespace(get=lambda _session_id: None),
-    )
     change: dict[str, object] = {
         "from": "/root/智能助手工作空间/s1",
         "to": "/root/projects/portal",
@@ -821,16 +556,12 @@ async def test_project_subdirectory_uses_enclosing_git_repository(
     project_root = repository / "packages" / "portal"
     project_root.mkdir(parents=True)
     project = SimpleNamespace(workspace_path="/root/repository/packages/portal")
-    runtime = ProjectRuntime(
-        runtime_type="sandbox",
-        home_path="/root",
-        host_home=tmp_path,
-    )
+    runtime = ProjectRuntime(home_path='/root', host_home=tmp_path)
 
     assert await agent_board_routes._is_git_worktree(project_root)
     monkeypatch.setattr(
         agent_board_git_routes,
-        "_daemon_project",
+        "_project_context",
         lambda *_args: _async_project_runtime(project, runtime),
     )
     monkeypatch.setattr(
@@ -866,14 +597,10 @@ async def test_project_subdirectory_git_actions_do_not_touch_siblings(
     (project_root / "app.txt").write_text("project", encoding="utf-8")
     (sibling_root / "other.txt").write_text("sibling", encoding="utf-8")
     project = SimpleNamespace(workspace_path="/root/repository/packages/portal")
-    runtime = ProjectRuntime(
-        runtime_type="sandbox",
-        home_path="/root",
-        host_home=tmp_path,
-    )
+    runtime = ProjectRuntime(home_path='/root', host_home=tmp_path)
     monkeypatch.setattr(
         agent_board_git_routes,
-        "_daemon_project",
+        "_project_context",
         lambda *_args: _async_project_runtime(project, runtime),
     )
     monkeypatch.setattr(
@@ -912,14 +639,10 @@ async def test_project_status_expands_untracked_files_in_enclosing_repository(
     (project_root / "src").mkdir()
     (project_root / "src" / "app.txt").write_text("new", encoding="utf-8")
     project = SimpleNamespace(workspace_path="/root/repository/packages/portal")
-    runtime = ProjectRuntime(
-        runtime_type="sandbox",
-        home_path="/root",
-        host_home=tmp_path,
-    )
+    runtime = ProjectRuntime(home_path='/root', host_home=tmp_path)
     monkeypatch.setattr(
         agent_board_git_routes,
-        "_daemon_project",
+        "_project_context",
         lambda *_args: _async_project_runtime(project, runtime),
     )
     monkeypatch.setattr(
@@ -1594,269 +1317,6 @@ def test_agent_created_project_rejects_same_local_path(
     assert get_agent_board_store().get_by_session("s1") is None
 
 
-def test_agent_created_project_uses_daemon_native_path(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    client = _client(tmp_path)
-    headers = _auth()
-    engine = get_engine()
-    source = r"C:\Users\ly\智能助手工作空间\s1"
-    target = r"C:\Users\ly\projects\readable-project"
-    engine.session_manager.index.create(
-        session_id="s1",
-        intent="可读项目",
-        user_id="u1",
-        is_persistent=True,
-        solution_id="app-dev",
-        workspace_path=source,
-    )
-    runtime = ProjectRuntime(
-        runtime_type="daemon",
-        home_path=r"C:\Users\ly",
-        daemon_id="dmi-1",
-        daemon_os="windows",
-    )
-    calls: list[tuple[str, dict[str, object]]] = []
-
-    async def fake_daemon_request(
-        _runtime: ProjectRuntime,
-        method: str,
-        params: dict[str, object],
-        **_kwargs: object,
-    ) -> object:
-        calls.append((method, params))
-        if method == "path_info":
-            return {
-                "exists": True,
-                "is_dir": True,
-                "canonical_path": r"C:\Users\ly\projects",
-            }
-        if method == "copy_directory":
-            return {"files_copied": 2}
-        if method == "remove_directory":
-            return {"removed": True}
-        raise AssertionError(method)
-
-    monkeypatch.setattr(
-        agent_board_routes,
-        "session_runtime",
-        lambda *_args: _async_runtime(runtime),
-    )
-    monkeypatch.setattr(agent_board_routes, "daemon_request", fake_daemon_request)
-
-    response = client.post(
-        "/api/agent-board/projects/from-session",
-        headers=headers,
-        json={"session_id": "s1", "path": target},
-    )
-
-    assert response.status_code == 200, response.text
-    assert response.json()["workspace_path"] == target
-    assert response.json()["files_copied"] == 2
-    assert engine.session_manager.workspace_display_path("s1") == target
-    assert calls == [
-        ("path_info", {"path": r"C:\Users\ly\projects"}),
-        (
-            "copy_directory",
-            {
-                "source": source,
-                "target": target,
-                "ignore_names": [".pb", "pb_data"],
-                "relocate_internal_links": True,
-            },
-        ),
-        ("remove_directory", {"path": rf"{target}\.pb"}),
-        ("remove_directory", {"path": rf"{target}\pb_data"}),
-    ]
-    project_id = int(response.json()["id"])
-    binding = get_agent_board_store().get_runtime(project_id)
-    assert binding is not None
-    assert binding.runtime_type == "daemon"
-    assert binding.daemon_id == "dmi-1"
-    assert get_agent_board_store().remove_session(project_id, "s1")
-    assert get_agent_board_store().get_runtime(project_id) == binding
-    monkeypatch.setattr(
-        runtime_binding_routes,
-        "_daemon_runtime",
-        lambda _user_id, _daemon_id: runtime,
-    )
-    assert asyncio.run(runtime_binding_routes.project_runtime(project_id, "u1")) is runtime
-
-
-def test_agent_created_project_rejects_same_daemon_path(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    client = _client(tmp_path)
-    headers = _auth()
-    engine = get_engine()
-    source = r"C:\Users\ly\智能助手工作空间\s1"
-    engine.session_manager.index.create(
-        session_id="s1",
-        intent="不可原地保存",
-        user_id="u1",
-        is_persistent=True,
-        solution_id="app-dev",
-        workspace_path=source,
-    )
-    runtime = ProjectRuntime(
-        runtime_type="daemon",
-        home_path=r"C:\Users\ly",
-        daemon_id="dmi-1",
-        daemon_os="windows",
-    )
-
-    async def unexpected_daemon_request(
-        _runtime: ProjectRuntime,
-        method: str,
-        _params: dict[str, object],
-        **_kwargs: object,
-    ) -> object:
-        raise AssertionError(f"不应调用 daemon：{method}")
-
-    monkeypatch.setattr(
-        agent_board_routes,
-        "session_runtime",
-        lambda *_args: _async_runtime(runtime),
-    )
-    monkeypatch.setattr(
-        agent_board_routes,
-        "daemon_request",
-        unexpected_daemon_request,
-    )
-
-    response = client.post(
-        "/api/agent-board/projects/from-session",
-        headers=headers,
-        json={"session_id": "s1", "path": source},
-    )
-
-    assert response.status_code == 422
-    assert "不能原地保存" in response.text
-    assert get_agent_board_store().get_by_session("s1") is None
-    assert engine.session_manager.workspace_display_path("s1") == source
-
-
-def test_agent_created_project_prunes_runtime_data_with_legacy_daemon_response(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    client = _client(tmp_path)
-    headers = _auth()
-    engine = get_engine()
-    source = r"C:\Users\ly\智能助手工作空间\s1"
-    target = r"C:\Users\ly\projects\safe-project"
-    engine.session_manager.index.create(
-        session_id="s1",
-        intent="安全项目",
-        user_id="u1",
-        is_persistent=True,
-        solution_id="app-dev",
-        workspace_path=source,
-    )
-    runtime = ProjectRuntime(
-        runtime_type="daemon",
-        home_path=r"C:\Users\ly",
-        daemon_id="dmi-1",
-        daemon_os="windows",
-    )
-    calls: list[tuple[str, dict[str, object]]] = []
-
-    async def fake_daemon_request(
-        _runtime: ProjectRuntime,
-        method: str,
-        params: dict[str, object],
-        **_kwargs: object,
-    ) -> object:
-        calls.append((method, params))
-        if method == "path_info":
-            return {
-                "exists": True,
-                "is_dir": True,
-                "canonical_path": r"C:\Users\ly\projects",
-            }
-        if method == "copy_directory":
-            return {"files_copied": 4}
-        if method == "remove_directory":
-            return {"removed": True}
-        raise AssertionError(method)
-
-    monkeypatch.setattr(
-        agent_board_routes,
-        "session_runtime",
-        lambda *_args: _async_runtime(runtime),
-    )
-    monkeypatch.setattr(agent_board_routes, "daemon_request", fake_daemon_request)
-
-    response = client.post(
-        "/api/agent-board/projects/from-session",
-        headers=headers,
-        json={"session_id": "s1", "path": target},
-    )
-
-    assert response.status_code == 200, response.text
-    assert response.json()["workspace_path"] == target
-    assert (
-        "remove_directory",
-        {"path": rf"{target}\.pb"},
-    ) in calls
-    assert (
-        "remove_directory",
-        {"path": rf"{target}\pb_data"},
-    ) in calls
-
-
-def test_daemon_project_creation_rejects_platform_state_symlink_parent(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    client = _client(tmp_path)
-    engine = get_engine()
-    engine.session_manager.index.create(
-        session_id="s1",
-        intent="桌面草稿",
-        user_id="u1",
-        is_persistent=True,
-        workspace_path=r"C:\Users\ly\drafts\s1",
-    )
-    runtime = ProjectRuntime(
-        runtime_type="daemon",
-        home_path=r"C:\Users\ly",
-        daemon_id="dmi-1",
-        daemon_os="windows",
-    )
-
-    async def fake_daemon_request(
-        _runtime: ProjectRuntime,
-        method: str,
-        _params: dict[str, object],
-        **_kwargs: object,
-    ) -> object:
-        assert method == "path_info"
-        return {
-            "exists": True,
-            "is_dir": True,
-            "canonical_path": r"C:\Users\ly\.blade",
-        }
-
-    monkeypatch.setattr(
-        agent_board_routes,
-        "session_runtime",
-        lambda *_args: _async_runtime(runtime),
-    )
-    monkeypatch.setattr(agent_board_routes, "daemon_request", fake_daemon_request)
-
-    response = client.post(
-        "/api/agent-board/projects/from-session",
-        headers=_auth(),
-        json={"session_id": "s1", "path": r"C:\Users\ly\alias\new-app"},
-    )
-
-    assert response.status_code == 422
-    assert "平台状态目录" in response.json()["detail"]
-
-
 def test_project_creation_rejects_target_inside_current_workspace(
     tmp_path: Path,
 ) -> None:
@@ -1939,121 +1399,6 @@ def test_project_creation_rejects_global_builtin_skills_directory(
     assert get_agent_board_store().get_by_session("s1") is None
 
 
-def test_daemon_project_rejects_platform_state_directory() -> None:
-    runtime = ProjectRuntime(
-        runtime_type="daemon",
-        home_path=r"C:\Users\alice",
-        daemon_id="desktop-a",
-        daemon_os="windows",
-    )
-
-    with pytest.raises(HTTPException, match="平台状态目录"):
-        agent_board_routes._reject_platform_state_workspace(
-            runtime,
-            r"C:\Users\alice\.blade\worktrees\task-a",
-        )
-
-    agent_board_routes._reject_platform_state_workspace(
-        runtime,
-        r"C:\Users\alice\.blade-projects\portal",
-    )
-
-
-@pytest.mark.asyncio
-async def test_daemon_workspace_rejects_symlink_to_platform_state(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    runtime = ProjectRuntime(
-        runtime_type="daemon",
-        home_path=r"C:\Users\alice",
-        daemon_id="desktop-a",
-        daemon_os="windows",
-    )
-
-    async def fake_daemon_request(*_args, **_kwargs):  # noqa: ANN002
-        return {
-            "exists": True,
-            "is_dir": True,
-            "canonical_path": r"C:\Users\alice\.blade",
-        }
-
-    monkeypatch.setattr(
-        agent_board_routes,
-        "daemon_request",
-        fake_daemon_request,
-    )
-
-    with pytest.raises(HTTPException, match="平台状态目录"):
-        await agent_board_routes._canonical_daemon_directory(
-            runtime,
-            r"C:\Users\alice\project-link",
-        )
-
-
-def test_same_native_path_on_two_daemons_creates_two_projects(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    client = _client(tmp_path)
-    headers = _auth()
-    daemon_ids = iter(["desktop-a", "desktop-b"])
-
-    async def next_runtime(_user_id: str) -> ProjectRuntime:
-        return ProjectRuntime(
-            runtime_type="daemon",
-            home_path=r"C:\Users\alice",
-            daemon_id=next(daemon_ids),
-            daemon_os="windows",
-        )
-
-    async def fake_daemon_request(
-        _runtime: ProjectRuntime,
-        method: str,
-        params: dict[str, object],
-        **_kwargs: object,
-    ) -> object:
-        assert method == "path_info"
-        return {
-            "exists": True,
-            "is_dir": True,
-            "canonical_path": params["path"],
-        }
-
-    async def fake_bootstrap(*_args, **_kwargs):  # noqa: ANN002
-        return "bootstrap-session"
-
-    monkeypatch.setattr(
-        agent_board_routes,
-        "default_project_runtime",
-        next_runtime,
-    )
-    monkeypatch.setattr(
-        agent_board_routes,
-        "daemon_request",
-        fake_daemon_request,
-    )
-    monkeypatch.setattr(
-        agent_board_routes,
-        "_start_project_bootstrap",
-        fake_bootstrap,
-    )
-
-    first = client.post(
-        "/api/agent-board/projects/import-local",
-        headers=headers,
-        json={"workspace_path": r"C:\Users\alice\projects\portal"},
-    )
-    second = client.post(
-        "/api/agent-board/projects/import-local",
-        headers=headers,
-        json={"workspace_path": r"C:\Users\alice\projects\portal"},
-    )
-
-    assert first.status_code == 200, first.text
-    assert second.status_code == 200, second.text
-    assert first.json()["id"] != second.json()["id"]
-
-
 def test_same_runtime_workspace_cannot_create_two_projects(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -2113,108 +1458,6 @@ def test_user_can_explicitly_delete_only_the_default_session_workspace(
     assert not workspace.exists()
 
 
-@pytest.mark.usefixtures("offline_maintenance")
-@pytest.mark.parametrize("failure_point", ["fence", "workspace"])
-def test_daemon_workspace_delete_failure_keeps_user_files(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    failure_point: str,
-) -> None:
-    client = _client(tmp_path)
-    headers = _auth()
-    engine = get_engine()
-    session_id = engine.create_session("桌面草稿", user_id="u1")
-    native_workspace = "/Users/alice/智能助手工作空间/desktop-session"
-    engine.session_manager.index.update_workspace_path(
-        session_id,
-        native_workspace,
-    )
-    get_session_runtime_index().bind(
-        session_id=session_id,
-        runtime_type="daemon",
-        daemon_id="desktop-a",
-        blade_home=native_workspace,
-    )
-
-    class OfflineRegistry:
-        @staticmethod
-        async def send_request(*_args, **_kwargs):  # noqa: ANN002
-            raise ConnectionError("offline")
-
-    monkeypatch.setattr(
-        session_routes,
-        "get_daemon_registry",
-        lambda: OfflineRegistry(),
-    )
-    if failure_point == "workspace":
-        async def acknowledged(*_args, **_kwargs):
-            return {"ok": True, "result": {}}
-        engine._daemon_registry = SimpleNamespace(send_request=acknowledged)
-
-    response = client.delete(
-        f"/api/sessions/{session_id}?delete_workspace=true",
-        headers=headers,
-    )
-
-    if failure_point == "fence":
-        assert response.status_code == 503
-        assert "未完成删除" in response.json()["detail"]
-        assert engine.get_session(session_id) is not None
-        assert get_session_runtime_index().get(session_id) is not None
-    else:
-        assert response.status_code == 502
-        assert "会话已删除" in response.json()["detail"]
-        assert engine.get_session(session_id) is None
-        assert get_session_runtime_index().get(session_id) is None
-
-
-def test_daemon_workspace_is_not_deleted_when_session_cleanup_fails(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    client = _client(tmp_path)
-    headers = _auth()
-    engine = get_engine()
-    session_id = engine.create_session("桌面草稿", user_id="u1")
-    native_workspace = "/Users/alice/智能助手工作空间/desktop-session"
-    engine.session_manager.index.update_workspace_path(
-        session_id,
-        native_workspace,
-    )
-    get_session_runtime_index().bind(
-        session_id=session_id,
-        runtime_type="daemon",
-        daemon_id="desktop-a",
-        blade_home=native_workspace,
-    )
-    daemon_calls: list[str] = []
-
-    class Registry:
-        @staticmethod
-        async def send_request(
-            _daemon_id: str,
-            method: str,
-            _params: dict[str, object],
-            **_kwargs: object,
-        ) -> dict[str, object]:
-            daemon_calls.append(method)
-            return {"ok": True}
-
-    async def fail_delete(_session_id: str) -> bool:
-        raise RuntimeError("session cleanup failed")
-
-    monkeypatch.setattr(session_routes, "get_daemon_registry", lambda: Registry())
-    monkeypatch.setattr(engine, "delete_session_async", fail_delete)
-
-    with pytest.raises(RuntimeError, match="session cleanup failed"):
-        client.delete(
-            f"/api/sessions/{session_id}?delete_workspace=true",
-            headers=headers,
-        )
-
-    assert daemon_calls == []
-
-
 def test_default_session_workspace_symlink_is_not_followed_on_delete(
     tmp_path: Path,
 ) -> None:
@@ -2241,32 +1484,6 @@ def test_default_session_workspace_symlink_is_not_followed_on_delete(
     assert engine.get_session(session_id) is not None
 
 
-def test_daemon_workspace_is_not_checked_on_server_filesystem(tmp_path: Path) -> None:
-    engine = object.__new__(Engine)
-    engine._session_runtime_index = SimpleNamespace(
-        get=lambda _session_id: SimpleNamespace(
-            runtime_type="daemon",
-            daemon_id="desktop-a",
-        )
-    )
-    engine._daemon_registry = SimpleNamespace(
-        get=lambda _daemon_id: SimpleNamespace(user_home="/Users/alice")
-    )
-    engine._session_manager = SimpleNamespace(
-        index=SimpleNamespace(get=lambda _session_id: None),
-        sandbox_workspace_for_session=lambda _session_id: tmp_path / "remote-only",
-        workspace_display_path=lambda _session_id: "/Users/alice/project",
-    )
-
-    context = engine._workspace_context_for_session("daemon-session")
-
-    assert context.validate_host_path is False
-    assert context.tool_cwd == "/Users/alice/project"
-    assert context.lease_binding == "daemon:desktop-a"
-    assert context.path_namespace == "native"
-    assert context.runtime_home == "/Users/alice"
-
-
 def test_sandbox_workspace_context_uses_container_visible_path(tmp_path: Path) -> None:
     _client(tmp_path)
     engine = get_engine()
@@ -2281,66 +1498,6 @@ def test_sandbox_workspace_context_uses_container_visible_path(tmp_path: Path) -
     assert context.tool_cwd.startswith("/root/")
     assert str(context.host_path) not in context.tool_cwd
     assert context.lease_binding == "sandbox"
-    assert context.path_namespace == "sandbox"
-
-
-def test_windows_daemon_workspace_uses_stable_server_identity(tmp_path: Path) -> None:
-    _client(tmp_path)
-    engine = get_engine()
-    native_workspace = r"C:\Users\alice\projects\portal"
-    session_ids = ["daemon-session-a", "daemon-session-b"]
-    for session_id in session_ids:
-        engine.session_manager.index.create(
-            session_id=session_id,
-            intent="桌面项目",
-            user_id="u1",
-            is_persistent=True,
-            workspace_path=native_workspace,
-        )
-        get_session_runtime_index().bind(
-            session_id=session_id,
-            runtime_type="daemon",
-            daemon_id="desktop-a",
-            blade_home=native_workspace,
-        )
-
-    first = engine.session_manager.sandbox_workspace_for_session(session_ids[0])
-    second = engine.session_manager.sandbox_workspace_for_session(session_ids[1])
-
-    assert first == second
-    assert first.parent == engine.session_manager.workspace / ".daemon-workspaces"
-    assert "C:" not in str(first)
-    assert (
-        engine.session_manager.workspace_display_path(session_ids[0])
-        == native_workspace
-    )
-
-
-@pytest.mark.parametrize(
-    ("daemon_os", "project_path", "requested_path"),
-    [
-        ("linux", "/home/user/project", "../secret.txt"),
-        ("windows", r"C:\Users\user\project", r"..\secret.txt"),
-    ],
-)
-def test_daemon_project_file_path_rejects_parent_traversal(
-    daemon_os: str,
-    project_path: str,
-    requested_path: str,
-) -> None:
-    runtime = ProjectRuntime(
-        runtime_type="daemon",
-        home_path=str(Path(project_path).parent),
-        daemon_id="desktop-a",
-        daemon_os=daemon_os,
-    )
-
-    with pytest.raises(HTTPException, match="路径越界"):
-        agent_board_git_routes._remote_path(
-            runtime,
-            project_path,
-            requested_path,
-        )
 
 
 @pytest.mark.asyncio
@@ -2352,13 +1509,10 @@ async def test_local_git_diff_rejects_parent_traversal_before_git(
     project_root.mkdir()
     sibling = tmp_path / "secret.txt"
     sibling.write_text("private", encoding="utf-8")
-    runtime = ProjectRuntime(
-        runtime_type="sandbox",
-        home_path=str(tmp_path),
-    )
+    runtime = ProjectRuntime(home_path=str(tmp_path))
     monkeypatch.setattr(
         agent_board_git_routes,
-        "_daemon_project",
+        "_project_context",
         lambda *_args: _async_project_runtime(
             SimpleNamespace(workspace_path=str(project_root)), runtime
         ),
@@ -2396,96 +1550,6 @@ async def test_local_git_diff_rejects_parent_traversal_before_git(
 
 
 @pytest.mark.asyncio
-async def test_daemon_git_status_ignores_missing_origin_error(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    project = SimpleNamespace(workspace_path="/home/alice/projects/portal")
-    runtime = ProjectRuntime(
-        runtime_type="daemon",
-        home_path="/home/alice",
-        daemon_id="desktop-a",
-        daemon_os="linux",
-    )
-    replies = iter(
-        [
-            (0, "true"),
-            (0, "main"),
-            (2, "error: No such remote 'origin'"),
-            (0, "packages/portal/"),
-            (0, " M packages/portal/app.txt"),
-            # --relative 让 numstat 的路径与 status 剥掉 prefix 后一致
-            (0, "3\t1\tapp.txt\x00"),
-        ]
-    )
-
-    monkeypatch.setattr(
-        agent_board_git_routes,
-        "_daemon_project",
-        lambda *_args: _async_project_runtime(project, runtime),
-    )
-
-    calls: list[tuple[object, ...]] = []
-
-    async def fake_daemon_git(*args, **_kwargs):  # noqa: ANN002
-        calls.append(args)
-        return next(replies)
-
-    monkeypatch.setattr(agent_board_git_routes, "_daemon_git", fake_daemon_git)
-
-    status = await agent_board_git_routes.get_project_git_status(7, "u1")
-
-    assert status["is_git"] is True
-    assert status["has_project_repo"] is False
-    assert status["project_repo"] == ""
-    assert status["remote_url"] == ""
-    assert [change["path"] for change in status["changes"]] == ["app.txt"]
-    assert status["changes"][0]["additions"] == 3
-    assert status["changes"][0]["deletions"] == 1
-    status_call = next(args for args in calls if "status" in args)
-    assert "--untracked-files=all" in status_call
-
-
-@pytest.mark.asyncio
-async def test_daemon_git_status_redacts_remote_credentials(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    project = SimpleNamespace(workspace_path="/home/alice/projects/portal")
-    runtime = ProjectRuntime(
-        runtime_type="daemon",
-        home_path="/home/alice",
-        daemon_id="desktop-a",
-        daemon_os="linux",
-    )
-    replies = iter(
-        [
-            (0, "true"),
-            (0, "main"),
-            (0, "https://alice:secret@example.com/org/portal.git?token=hidden"),
-            (0, ""),
-            (0, ""),
-        ]
-    )
-    monkeypatch.setattr(
-        agent_board_git_routes,
-        "_daemon_project",
-        lambda *_args: _async_project_runtime(project, runtime),
-    )
-
-    async def fake_daemon_git(*_args, **_kwargs):  # noqa: ANN002
-        return next(replies)
-
-    monkeypatch.setattr(agent_board_git_routes, "_daemon_git", fake_daemon_git)
-
-    status = await agent_board_git_routes.get_project_git_status(7, "u1")
-
-    assert status["has_project_repo"] is True
-    assert status["project_repo"] == "https://example.com/org/portal.git"
-    assert status["remote_url"] == "https://example.com/org/portal.git"
-    assert "secret" not in str(status)
-    assert "hidden" not in str(status)
-
-
-@pytest.mark.asyncio
 async def test_local_git_status_redacts_remote_credentials(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -2501,14 +1565,10 @@ async def test_local_git_status_redacts_remote_credentials(
         "https://alice:secret@example.com/org/portal.git?token=hidden",
     )
     project = SimpleNamespace(workspace_path="/root/project")
-    runtime = ProjectRuntime(
-        runtime_type="sandbox",
-        home_path="/root",
-        host_home=tmp_path,
-    )
+    runtime = ProjectRuntime(home_path='/root', host_home=tmp_path)
     monkeypatch.setattr(
         agent_board_git_routes,
-        "_daemon_project",
+        "_project_context",
         lambda *_args: _async_project_runtime(project, runtime),
     )
     monkeypatch.setattr(
@@ -2524,102 +1584,6 @@ async def test_local_git_status_redacts_remote_credentials(
     assert status["remote_url"] == "https://example.com/org/portal.git"
     assert "secret" not in str(status)
     assert "hidden" not in str(status)
-
-
-@pytest.mark.asyncio
-async def test_daemon_raw_file_uses_utf8_content_disposition(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from blade_agent.server.routes import _session_daemon_files
-
-    project = SimpleNamespace(workspace_path="/home/alice/projects/portal")
-    runtime = ProjectRuntime(
-        runtime_type="daemon",
-        home_path="/home/alice",
-        daemon_id="desktop-a",
-        daemon_os="linux",
-    )
-    monkeypatch.setattr(
-        agent_board_git_routes,
-        "_daemon_project",
-        lambda *_args: _async_project_runtime(project, runtime),
-    )
-
-    async def fake_daemon_request(
-        _runtime: ProjectRuntime,
-        method: str,
-        _params: dict[str, object],
-        **_kwargs: object,
-    ) -> dict[str, object]:
-        if method == "path_info":
-            return {"exists": True, "is_dir": False, "size": 3}
-        return {"content_base64": "cGRm"}
-
-    monkeypatch.setattr(
-        _session_daemon_files,
-        "daemon_request",
-        fake_daemon_request,
-    )
-
-    response = await agent_board_git_routes.read_project_file_raw(
-        7,
-        "资料/报价单.pdf",
-        "u1",
-    )
-
-    assert response.body == b"pdf"
-    assert response.headers["content-disposition"] == (
-        "attachment; filename*=utf-8''%E6%8A%A5%E4%BB%B7%E5%8D%95.pdf"
-    )
-
-
-@pytest.mark.asyncio
-async def test_daemon_project_file_rejects_oversized_rpc_read(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from blade_agent.server.routes import _session_daemon_files
-
-    project = SimpleNamespace(workspace_path="/home/alice/projects/portal")
-    runtime = ProjectRuntime(
-        runtime_type="daemon",
-        home_path="/home/alice",
-        daemon_id="desktop-a",
-        daemon_os="linux",
-    )
-    methods: list[str] = []
-    monkeypatch.setattr(
-        agent_board_git_routes,
-        "_daemon_project",
-        lambda *_args: _async_project_runtime(project, runtime),
-    )
-    monkeypatch.setattr(_session_daemon_files, "MAX_DAEMON_RPC_FILE_SIZE", 4)
-
-    async def fake_daemon_request(
-        _runtime: ProjectRuntime,
-        method: str,
-        _params: dict[str, object],
-        **_kwargs: object,
-    ) -> dict[str, object]:
-        methods.append(method)
-        if method == "path_info":
-            return {"exists": True, "is_dir": False, "size": 5}
-        raise AssertionError("oversized file must not be read")
-
-    monkeypatch.setattr(
-        _session_daemon_files,
-        "daemon_request",
-        fake_daemon_request,
-    )
-
-    with pytest.raises(HTTPException) as exc_info:
-        await agent_board_git_routes.read_project_file_raw(
-            7,
-            "large.bin",
-            "u1",
-        )
-
-    assert exc_info.value.status_code == 413
-    assert methods == ["path_info"]
 
 
 def test_local_and_git_import_create_project_with_first_session(
@@ -2785,12 +1749,10 @@ async def test_project_subdirectory_refuses_branch_checkout(
     _git(repository, "branch", "feature")
 
     project = SimpleNamespace(workspace_path=str(project_root))
-    runtime = ProjectRuntime(
-        runtime_type="sandbox", home_path="/root", host_home=tmp_path
-    )
+    runtime = ProjectRuntime(home_path='/root', host_home=tmp_path)
     monkeypatch.setattr(
         agent_board_git_routes,
-        "_daemon_project",
+        "_project_context",
         lambda *_args: _async_project_runtime(project, runtime),
     )
     monkeypatch.setattr(

@@ -16,7 +16,7 @@ function Access() {
   return <span>{state.data === undefined ? "loading" : state.data ? "allowed" : "hidden"}</span>
 }
 describe("shared session-file submission", () => {
-  it.each([["viewer", "sandbox", "g1"], ["editor", "daemon", "g1"], ["editor", "sandbox", null]])("hides unavailable access for %s/%s/%s", async (role, runtime, group) => {
+  it.each([["viewer", "sandbox", "g1"],  ["editor", "sandbox", null]])("hides unavailable access for %s/%s/%s", async (role, runtime, group) => {
     render(<BladeProvider client={client(role!, runtime!, group) as unknown as BladeClient}><Access /></BladeProvider>)
     await waitFor(() => expect(screen.getByText("hidden")).toBeTruthy())
   })

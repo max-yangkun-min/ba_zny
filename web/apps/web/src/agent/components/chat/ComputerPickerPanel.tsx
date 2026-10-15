@@ -1,5 +1,4 @@
 import {
-  canToggleComputer,
   computerDaemonVersion,
   computerOS,
   computerPlatformLabel,
@@ -38,7 +37,6 @@ function sessionComputersKey(sessionId: string) {
 }
 
 const STATE_HINT: Record<ComputerState, string> = {
-  primary: "本次对话就在这台电脑上",
   enabled: "",
   offline: "离线",
   idle: "",
@@ -67,7 +65,6 @@ function asSessionComputer(computer: AccountComputer): SessionComputer {
     last_seen_at: computer.last_seen_at ?? null,
     online: computer.online,
     enabled: false,
-    is_primary: false,
   }
 }
 
@@ -180,21 +177,17 @@ export function ComputerPickerPanel({
       {visible.map((computer) => {
         const state = computerState(computer)
         const version = computerDaemonVersion(computer)
-        // 主运行时不能停用——那是会话自己的工作目录所在。
-        const selectable = canToggleComputer(computer)
         const checked = sessionId ? computer.enabled : (pendingSelection ?? []).includes(computer.id)
         const hint = STATE_HINT[state]
         return (
           <label
             key={computer.id}
-            className={`flex w-full items-center gap-2 px-3 py-1.5 text-left transition-colors ${
-              selectable ? "cursor-pointer hover:bg-[hsl(var(--accent))]" : "cursor-default"
-            }`}
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-left transition-colors cursor-pointer hover:bg-[hsl(var(--accent))]"
           >
             <input
               type="checkbox"
               checked={checked}
-              disabled={!selectable || toggle.isPending}
+              disabled={toggle.isPending}
               aria-label={`${computer.label} 本次对话可用`}
               onChange={(event) => {
                 if (!sessionId) {

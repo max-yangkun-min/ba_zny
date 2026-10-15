@@ -33,12 +33,6 @@ type Share struct {
 	Revoked          bool
 }
 
-type Runtime struct {
-	SessionID, RuntimeType                                string
-	DaemonID, AgentRuntimeID, ProviderThreadID, BladeHome *string
-	BoundAt                                               time.Time
-}
-
 type ExtraInfo struct {
 	SessionID            string
 	Extra                json.RawMessage

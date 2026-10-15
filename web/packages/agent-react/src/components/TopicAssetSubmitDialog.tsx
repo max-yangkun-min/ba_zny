@@ -12,7 +12,7 @@ export function useTopicAssetSubmissionAccess(sessionId: string | null) {
       client.sessions.getSession(sessionId, { signal }),
       client.chatGroups.list(),
     ])
-    if (session.runtime_type !== "sandbox" || !session.chat_group_id || session.viewer_role === "viewer") return null
+    if (!session.chat_group_id || session.viewer_role === "viewer") return null
     const group = groups.find((item) => item.id === session.chat_group_id)
     return group && (group.role === "owner" || group.role === "editor") ? group : null
   })
@@ -40,7 +40,7 @@ export function TopicAssetSubmitDialog({ sessionId, topicId, path, onClose, onSu
       client.sessions.getSession(sessionId), client.chatGroups.list(), client.chatGroups.listAssets(topicId),
     ])
     const role = groups.find((item) => item.id === topicId)?.role
-    if (session.runtime_type !== "sandbox" || session.chat_group_id !== topicId || session.viewer_role === "viewer") throw new Error("这个会话不能提交到该主题")
+    if (session.chat_group_id !== topicId || session.viewer_role === "viewer") throw new Error("这个会话不能提交到该主题")
     if (role !== "owner" && role !== "editor") throw new Error("你在这个主题没有提交权限")
     const folders = new Set<string>()
     for (const asset of result.items) {

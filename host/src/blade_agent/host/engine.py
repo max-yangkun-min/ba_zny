@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hashlib
 import logging
 import threading
 import time
@@ -38,7 +37,6 @@ from ._engine_computer import EngineComputerMixin
 from ._engine_helpers import (
     _latest_root_exchange_ids,
     _title_generation_locked,
-    directory_content_fingerprint,
     EngineHelperMixin,
     extract_message_text,
     generate_conversation_followup,
@@ -92,7 +90,6 @@ from .sessions import (
     ModeId,
     PayloadLogStore,
     SessionManager,
-    is_daemon_backed,
 )
 from .sessions.chat_groups import ChatGroupStore
 from .solutions import Solution, SolutionRegistry
@@ -109,15 +106,6 @@ if TYPE_CHECKING:
     from .orchestrator.runtime_services import RuntimeQueryServices
 
 logger = logging.getLogger(__name__)
-
-# Builtin skills whose workflow only works in the sandbox runtime (browserd,
-# /root/.agents mounts, sandbox CLIs). Daemon-backed sessions must not
-# advertise them: the agent would load the skill and then fail its required
-# steps. Filtered from prompts and from SkillUseService resolution alike.
-_SANDBOX_ONLY_BUILTIN_SKILLS = frozenset({
-    "sandbox-browser",
-    "diagram-design",
-})
 
 # finalize_pending_session_title 撞见早期标题调用仍在飞时，最多等它这么久
 # 再回落到自己发起标题生成——避免早期标题这次调用异常挂起（比如网络卡住、
@@ -289,7 +277,6 @@ class Engine(
             env_for=lambda session_id: self._resolve_tool_env(session_id, None),
             resolve_skill_dir=self._resolve_flow_skill_dir,
             invalidate_skills=self._skill_registry.invalidate_session_skills,
-            is_daemon_session=self._is_daemon_session,
             session_skill_mutation=self.run_session_skill_mutation,
         )
         self._plugin_mcp = GoPluginApps(self._workspace)
@@ -386,7 +373,7 @@ class Engine(
                 env_resolver=self._resolve_tool_env,
                 event_handler_resolver=self._event_handler_for_session,
                 builtin_skills=self._builtin_skills,
-                builtin_skills_resolver=self._builtin_skills_for_session,
+
                 session_skill_mutation=self.run_session_skill_mutation_async,
             )
         mark_stage("skill_use_service")
@@ -495,7 +482,7 @@ class Engine(
             prompt_builder=self._prompt_builder,
             workspace_context_resolver=self._workspace_context_for_session,
             session_skill_display_root_resolver=self._session_skill_display_root,
-            plugin_skill_names_resolver=self.resources.plugin_skill_names,
+
             pending_plugin_config_resolver=self.resources.pending_plugin_config,
             skill_registry=self._skill_registry,
             user_profile_resolver=lambda session_id: resolve_user_profile_prompt(
@@ -514,7 +501,7 @@ class Engine(
             memory_service=self._memory_service,
             session_access_host_resolver=self._resolve_session_access_host,
             builtin_skills=self._builtin_skills,
-            builtin_skills_resolver=self._prompt_builtin_skills_for_session,
+
         )
 
     @property
@@ -534,32 +521,6 @@ class Engine(
     def skill_use_service(self) -> SkillUseService | None:
         return self._skill_use_service
 
-    @property
-    def builtin_skills_mount_root(self) -> Path:
-        """启动时铺好的 builtin 技能宿主目录（沙盒 bind-mount 与 daemon 推送同源）。"""
-        return self._sandbox_builtin_skills_root
-
-    @property
-    def daemon_excluded_builtin_skills(self) -> frozenset[str]:
-        """只在沙盒可用、不得推送给 daemon 的 builtin 技能目录名。"""
-        return _SANDBOX_ONLY_BUILTIN_SKILLS
-
-    def builtin_skills_fingerprint(self) -> str:
-        """builtin 技能内容指纹，用于 daemon provisioning 去重。首次调用后缓存。
-
-        指纹只覆盖会推送给 daemon 的技能（排除 _SANDBOX_ONLY_BUILTIN_SKILLS），
-        与 _sync_directory 的 excluded_top_levels 一致，避免只改沙盒技能时
-        让 daemon 重铺。
-        """
-        cached = getattr(self, "_builtin_skills_fingerprint_cache", None)
-        if cached is not None:
-            return cached
-        fingerprint = directory_content_fingerprint(
-            self._sandbox_builtin_skills_root,
-            excluded_top_levels=_SANDBOX_ONLY_BUILTIN_SKILLS,
-        )
-        self._builtin_skills_fingerprint_cache = fingerprint
-        return fingerprint
 
     @property
     def model(self) -> str:
@@ -599,36 +560,6 @@ class Engine(
                 return spec.display_name
         return runtime_name.split(":", 1)[-1]
 
-    def set_daemon_deps(
-        self,
-        *,
-        daemon_registry: Any,
-        daemon_store: Any,
-        session_runtime_index: Any,
-        native_pending_request_invalidator: Callable[[str], None] | None = None,
-    ) -> None:
-        """由 server 层注入 daemon 相关依赖，使 _create_sandbox_provider 能路由到 daemon。"""
-        self._daemon_registry = daemon_registry
-        self._daemon_store = daemon_store
-        self._session_runtime_index = session_runtime_index
-        self._native_pending_request_invalidator = native_pending_request_invalidator
-        self._session_manager.set_workspace_host_path_resolver(
-            self._workspace_host_path_for_runtime
-        )
-
-    def _workspace_host_path_for_runtime(
-        self,
-        session_id: str,
-        runtime_path: str,
-    ) -> Path | None:
-        """Return a stable server-side identity for a daemon-native workspace."""
-        sri = getattr(self, "_session_runtime_index", None)
-        binding = sri.get(session_id) if sri is not None else None
-        if binding is None or not is_daemon_backed(binding.runtime_type):
-            return None
-        identity = f"{binding.daemon_id or ''}\0{runtime_path}".encode()
-        digest = hashlib.sha256(identity).hexdigest()[:24]
-        return self._session_manager.workspace / ".daemon-workspaces" / digest
 
     def rebind_session_workspace(self, session_id: str) -> bool:
         """Refresh a cached runtime after the authoritative workspace changes."""
@@ -701,111 +632,13 @@ class Engine(
             return
         sync.ensure(session_id)
 
-    def _is_daemon_session(self, session_id: str) -> bool:
-        sri = getattr(self, "_session_runtime_index", None)
-        binding = sri.get(session_id) if sri is not None else None
-        return binding is not None and binding.runtime_type == "daemon"
 
-    def _builtin_skills_for_session(self, session_id: str) -> list[Any]:
-        """会话实际可用的 builtin skill 集合，不做 daemon 路径改写。
 
-        提示词展示（_prompt_builtin_skills_for_session）和技能解析/搜索/加载
-        （SkillUseService 的 builtin_skills_resolver）共用这份过滤结果，避免
-        "改了提示词入口漏了 UseSkill/search 入口"——daemon 运行时没有 browserd
-        （session_browser._browserd_base 对 daemon 会话直接 404），也没有沙盒的
-        /root/.agents 挂载、python3 脚本与 chrome 命令，因此过滤掉 sandbox-browser
-        与 diagram-design（user-browser 不依赖 browserd，不受影响）不能只在
-        提示词层做，否则 daemon 会话还是能通过 UseSkill/search 拿到它们。
-        """
-        sri = getattr(self, "_session_runtime_index", None)
-        binding = sri.get(session_id) if sri is not None else None
-        if binding is not None and is_daemon_backed(binding.runtime_type):
-            return [
-                meta
-                for meta in self._builtin_skills
-                if meta.dir_name not in _SANDBOX_ONLY_BUILTIN_SKILLS
-            ]
-        return list(self._builtin_skills)
 
-    def _prompt_builtin_skills_for_session(self, session_id: str) -> list[Any]:
-        sri = getattr(self, "_session_runtime_index", None)
-        binding = sri.get(session_id) if sri is not None else None
-        if binding is not None and is_daemon_backed(binding.runtime_type):
-            # builtin 已由 provisioning 铺到 daemon 的 <blade_home>/.agents/skills；
-            # 提示词需给出 daemon 原生路径。拿不到 blade_home（离线）时安全降级为空。
-            blade_home = self._daemon_blade_home(
-                binding.daemon_id,
-                initial_workspace=getattr(binding, "blade_home", None),
-            )
-            if not blade_home:
-                return []
-            from dataclasses import replace
-
-            from .sandbox.daemon_provider import daemon_native_path
-
-            return [
-                replace(
-                    meta,
-                    md_path=daemon_native_path(
-                        blade_home, ".agents", "skills", meta.dir_name, "SKILL.md"
-                    ),
-                )
-                for meta in self._builtin_skills_for_session(session_id)
-            ]
-        return self._builtin_skills_for_session(session_id)
-
-    def _daemon_blade_home(
-        self, daemon_id: str | None, *, initial_workspace: str | None = None
-    ) -> str:
-        registry = getattr(self, "_daemon_registry", None)
-        connection = (
-            registry.get(daemon_id) if registry is not None and daemon_id else None
-        )
-        blade_home = (getattr(connection, "blade_home", None) or "").strip()
-        if blade_home:
-            return blade_home
-        if initial_workspace:
-            from .sandbox.daemon_provider import daemon_native_path, daemon_session_home
-
-            return daemon_native_path(daemon_session_home(initial_workspace), ".blade")
-        store = getattr(self, "_daemon_store", None)
-        instance = store.get_instance(daemon_id) if store is not None and daemon_id else None
-        return (getattr(instance, "blade_home", None) or "").strip()
 
     def _session_skill_display_root(self, session_id: str) -> str:
-        sri = getattr(self, "_session_runtime_index", None)
-        binding = sri.get(session_id) if sri is not None else None
-        if binding is not None and is_daemon_backed(binding.runtime_type):
-            blade_home = self._daemon_blade_home(
-                binding.daemon_id,
-                initial_workspace=getattr(binding, "blade_home", None),
-            )
-            if blade_home:
-                from .sandbox.daemon_provider import daemon_native_path
-
-                return daemon_native_path(
-                    blade_home,
-                    "runtime",
-                    session_id,
-                    "skills",
-                )
-            return ""
         return f"/opt/blade/skills/session/{session_id}"
 
-    def ensure_daemon_session_path(self, session_id: str) -> None:
-        """如果 session 绑定了 daemon，提前注册展示路径。"""
-        sri = getattr(self, "_session_runtime_index", None)
-        if sri is None:
-            return
-        binding = sri.get(session_id)
-        if binding is None or not is_daemon_backed(binding.runtime_type):
-            return
-        from .paths import register_daemon_session_path
-
-        register_daemon_session_path(
-            session_id,
-            self._session_manager.workspace_display_path(session_id),
-        )
 
     def _workspace_context_for_session(
         self, session_id: str
@@ -820,26 +653,6 @@ class Engine(
                 tool_cwd=container_workspace_path(session_id),
                 lease_binding="sandbox",
                 validate_host_path=False,
-            )
-        sri = getattr(self, "_session_runtime_index", None)
-        binding = sri.get(session_id) if sri is not None else None
-        if binding is not None and is_daemon_backed(binding.runtime_type):
-            registry = getattr(self, "_daemon_registry", None)
-            connection = (
-                registry.get(binding.daemon_id)
-                if registry is not None and binding.daemon_id
-                else None
-            )
-            runtime_home = (
-                getattr(connection, "user_home", None) or ""
-            ).strip() or None
-            return WorkspaceRuntimeContext(
-                host_path=host_path,
-                tool_cwd=self._session_manager.workspace_display_path(session_id),
-                lease_binding=f"daemon:{binding.daemon_id or ''}",
-                validate_host_path=False,
-                runtime_home=runtime_home,
-                path_namespace="native",
             )
         return WorkspaceRuntimeContext(
             host_path=host_path,

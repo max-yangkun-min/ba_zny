@@ -35,7 +35,7 @@ func (d *Dispatcher) lazyCall(ctx context.Context, name string, input map[string
 			return toolError("工具搜索暂不可用")
 		}
 		lookup := d.lookup
-		lookup.RuntimeType = d.spec.RuntimeType
+
 		d.lazyMu.Lock()
 		defer d.lazyMu.Unlock()
 		if d.lazySources == nil {
@@ -75,9 +75,7 @@ func (d *Dispatcher) lazyCall(ctx context.Context, name string, input map[string
 		return toolError("arguments 必须是对象")
 	}
 	if strings.HasPrefix(source, "platform:") {
-		if d.spec.RuntimeType != "sandbox" {
-			return toolError("平台工具仅支持沙盒会话")
-		}
+
 		if _, exists := input["files"]; exists {
 			return toolError("平台工具不使用 files，请按工具参数传递文件")
 		}

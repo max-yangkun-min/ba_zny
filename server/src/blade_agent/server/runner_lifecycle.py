@@ -444,7 +444,7 @@ class RunnerLifecycle:
             except asyncio.CancelledError:
                 raise
             except Exception:
-                logger.exception("native queue dispatch failed; retrying")
+                logger.exception("replay queue dispatch failed; retrying")
             await asyncio.sleep(5)
 
     async def _wait_python_ready(self) -> None:

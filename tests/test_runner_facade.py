@@ -14,10 +14,8 @@ from blade_agent.host.runner_port import RunDeliveryError, RunObservationError, 
 class _Facade(ForkResumeMixin):
     def __init__(self, port):
         self.runner = port
-        self._session_runtime_index = SimpleNamespace(get=lambda sid: SimpleNamespace(runtime_type="sandbox"))
 
-    def ensure_daemon_session_path(self, sid):
-        assert sid == "s"
+
 
     def _get_existing_modern_session(self, sid):
         return SimpleNamespace(id=sid, user_id="u", model=None)

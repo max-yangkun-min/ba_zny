@@ -2,10 +2,9 @@ import { apiFetchResponse } from "@/agent"
 import { AGENT_BOARD_API } from "@/components/agent-board/api/base"
 import { queryKeys } from "@/lib/query-keys"
 import { Dialog, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dialog"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@blade-hq/ui/composites/select"
 import { useQuery } from "@tanstack/react-query"
 import { ChevronRight, Folder, FolderOpen, GitBranch, Loader2, Upload, X } from "lucide-react"
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useMemo, useRef, useState } from "react"
 import {
   folderUploadPath,
   formatProjectUploadSize,
@@ -20,11 +19,6 @@ interface DirectoryEntry {
   name: string
   path: string
   is_dir: boolean
-}
-
-interface WorkspaceRuntime {
-  home_path: string
-  browse_roots: string[]
 }
 
 export interface ImportedWorkspaceProject {
@@ -61,42 +55,19 @@ export function repositoryFolder(rawUrl: string): string {
   return name.replace(/\.git$/i, "").trim()
 }
 
-function joinRuntimePath(parent: string, child: string): string {
-  const separator = parent.includes("\\") && !parent.includes("/") ? "\\" : "/"
-  return `${parent.replace(/[\\/]+$/, "")}${separator}${child}`
+function joinWorkspacePath(parent: string, child: string): string {
+  return `${parent.replace(/\/+$/, "")}/${child}`
 }
 
-export function runtimePathSegments(
-  homePath: string,
-  browsePath: string,
-): Array<{ label: string; path: string }> {
-  const windowsPath = homePath.includes("\\") && !homePath.includes("/")
-  const separator = windowsPath ? "\\" : "/"
-  const trimEnd = (path: string) => {
-    if (windowsPath && /^[A-Za-z]:[\\/]?$/.test(path)) return `${path.slice(0, 2)}\\`
-    return path.replace(/[\\/]+$/, "") || separator
-  }
-  const home = trimEnd(homePath)
-  const current = trimEnd(browsePath)
-  const result = [{ label: "Home", path: home }]
-  const comparableHome = windowsPath ? home.toLowerCase() : home
-  const comparableCurrent = windowsPath ? current.toLowerCase() : current
-  if (comparableCurrent === comparableHome) return result
-
-  const prefix = home.endsWith(separator) ? home : `${home}${separator}`
-  const comparablePrefix = windowsPath ? prefix.toLowerCase() : prefix
-  if (!comparableCurrent.startsWith(comparablePrefix)) return result
-
-  let path = home
-  for (const part of current.slice(prefix.length).split(/[\\/]/).filter(Boolean)) {
-    path = joinRuntimePath(path, part)
+export function workspacePathSegments(browsePath: string): Array<{ label: string; path: string }> {
+  const result = [{ label: "Home", path: "/root" }]
+  if (!browsePath.startsWith("/root/")) return result
+  let path = "/root"
+  for (const part of browsePath.slice("/root/".length).split("/").filter(Boolean)) {
+    path = joinWorkspacePath(path, part)
     result.push({ label: part, path })
   }
   return result
-}
-
-export function resolveBrowseRoot(browseRoots: string[], currentRoot: string): string {
-  return browseRoots.includes(currentRoot) ? currentRoot : (browseRoots[0] ?? "")
 }
 
 export function WorkspaceImportDialog({
@@ -112,43 +83,24 @@ export function WorkspaceImportDialog({
   onImported: (project: ImportedWorkspaceProject, mode: WorkspaceImportMode) => void | Promise<void>
 }) {
   const [mode, setMode] = useState<WorkspaceImportMode>(initialMode)
-  const [browseRoot, setBrowseRoot] = useState("")
-  const [browsePath, setBrowsePath] = useState("")
+  const [browsePath, setBrowsePath] = useState("/root")
   const [repoUrl, setRepoUrl] = useState("")
   const [folderFiles, setFolderFiles] = useState<File[]>([])
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState("")
   const folderInputRef = useRef<HTMLInputElement>(null)
-  const runtime = useQuery({
-    queryKey: queryKeys.appDev.workspaceRuntime,
-    queryFn: async () => {
-      const response = await apiFetchResponse(`${AGENT_BOARD_API}/workspace-runtime`)
-      if (!response.ok) throw new Error("无法读取当前工作环境")
-      return (await response.json()) as WorkspaceRuntime
-    },
-    enabled: mode !== "upload",
-  })
-  useEffect(() => {
-    const nextRoot = resolveBrowseRoot(runtime.data?.browse_roots ?? [], browseRoot)
-    if (nextRoot && nextRoot !== browseRoot) {
-      setBrowseRoot(nextRoot)
-      setBrowsePath(nextRoot)
-    }
-  }, [browseRoot, runtime.data?.browse_roots])
   const directories = useQuery({
     queryKey: queryKeys.appDev.importDirectories(browsePath),
     queryFn: () => listDirectories(browsePath),
     enabled: mode !== "upload" && Boolean(browsePath),
   })
-  const segments = useMemo(
-    () => runtimePathSegments(browseRoot || runtime.data?.home_path || "", browsePath),
-    [browsePath, browseRoot, runtime.data?.home_path],
+  const breadcrumbSegments = useMemo(
+    () => workspacePathSegments(browsePath),
+    [browsePath],
   )
-  const browseRoots = runtime.data?.browse_roots ?? []
-  const breadcrumbSegments = browseRoots.length > 1 ? segments.slice(1) : segments
   const cloneFolder = repositoryFolder(repoUrl)
   const cloneTarget =
-    cloneFolder && browsePath ? joinRuntimePath(browsePath, cloneFolder) : ""
+    cloneFolder && browsePath ? joinWorkspacePath(browsePath, cloneFolder) : ""
   const uploadEntries = useMemo(
     () =>
       folderFiles
@@ -338,32 +290,9 @@ export function WorkspaceImportDialog({
         ) : (
         <div className="mt-5 overflow-hidden rounded-[12px] border border-border bg-background">
           <div className="flex flex-wrap items-center gap-1 border-b border-border px-3 py-2 text-xs">
-            {browseRoots.length > 1 ? (
-              <Select
-                value={browseRoot}
-                onValueChange={(value) => {
-                  setBrowseRoot(value)
-                  setBrowsePath(value)
-                }}
-              >
-                <SelectTrigger
-                  aria-label="可浏览位置"
-                  className="h-auto! max-w-[240px] gap-1 rounded-[8px] border-border bg-background px-2 py-1 text-xs font-medium text-primary dark:bg-background [&_svg]:size-3.5"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {browseRoots.map((root) => (
-                    <SelectItem key={root} value={root}>
-                      {root === runtime.data?.home_path ? "Home" : root}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            ) : null}
             {breadcrumbSegments.map((segment, index) => (
               <span key={segment.path} className="flex items-center gap-1">
-                {index || browseRoots.length > 1 ? (
+                {index ? (
                   <ChevronRight size={12} className="text-muted-foreground" />
                 ) : null}
                 <button
@@ -377,20 +306,20 @@ export function WorkspaceImportDialog({
             ))}
           </div>
           <div className="h-[210px] overflow-y-auto p-2">
-            {directories.isLoading || runtime.isLoading ? (
+            {directories.isLoading ? (
               <div className="grid h-full place-items-center text-muted-foreground">
                 <Loader2 className="animate-spin" size={20} />
               </div>
-            ) : runtime.isError || directories.isError ? (
+            ) : directories.isError ? (
               <div className="flex h-full flex-col items-center justify-center gap-3 text-sm">
                 <p className="text-destructive">
-                  {runtime.isError ? "无法读取当前工作环境" : "无法读取此文件夹"}
+                  无法读取此文件夹
                 </p>
                 <button
                   type="button"
                   className="rounded-[8px] border border-border px-3 py-1.5 font-semibold text-foreground hover:bg-accent"
                   onClick={() =>
-                    void (runtime.isError ? runtime.refetch() : directories.refetch())
+                    void directories.refetch()
                   }
                 >
                   重试
@@ -446,7 +375,7 @@ export function WorkspaceImportDialog({
             onClick={() => void submit()}
             disabled={
               submitting ||
-              (mode !== "upload" && (!browsePath || runtime.isError || directories.isError)) ||
+              (mode !== "upload" && (!browsePath || directories.isError)) ||
               (mode === "upload" && (!uploadEntries.length || Boolean(uploadValidationError))) ||
               (mode === "git" && !cloneFolder)
             }

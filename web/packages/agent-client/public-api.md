@@ -398,12 +398,10 @@ title: string
 ## `CreateSessionRequest` (interface)
 
 ```ts
-agent_runtime_id: string | null | undefined
 anonymous: boolean | undefined
 biz_role_id: string | null | undefined
 chat_group_id: string | null | undefined
 compaction_ratio: number | null | undefined
-daemon_id: string | null | undefined
 disable_tools: string[] | null | undefined
 enable_thinking: boolean | null | undefined
 env: Record<string, string> | undefined
@@ -412,7 +410,6 @@ intent: string | undefined
 mcp_sources: McpSourceConfig[] | undefined
 memory_enabled: boolean | null | undefined
 model: string | null | undefined
-runtime_type: "sandbox" | "daemon" | "native" | null | undefined
 session_solution_asset_id: string | null | undefined
 skip_confirmations: boolean | undefined
 solution_id: string | undefined
@@ -847,7 +844,6 @@ enabled: boolean
 home: string | null | undefined
 hostname: string | null | undefined
 id: string
-is_primary: boolean
 label: string
 last_seen_at: string | null | undefined
 online: boolean
@@ -887,13 +883,11 @@ solution: SolutionDefinition | undefined
 ## `SessionDetail` (interface)
 
 ```ts
-agent_runtime_id: string | null | undefined
 anonymous: boolean | undefined
 ba_version: string | null | undefined
 biz_role_id: string | null | undefined
 chat_group_id: string | null | undefined
 created_at: string
-daemon_id: string | null | undefined
 disable_tools: (string[] & string[]) | undefined
 enable_thinking: boolean | null | undefined
 env: Record<string, string> | undefined
@@ -912,7 +906,6 @@ plan_summary: string | null | undefined
 ports: SessionPortMapping[] | undefined
 preview_url: string | null | undefined
 replay_state: ReplayState | null | undefined
-runtime_type: string | null | undefined
 sandbox_version: string | null | undefined
 shared: boolean | undefined
 solution: Solution | null | undefined
@@ -953,9 +946,6 @@ SessionInfo = type({
   "is_example?": "boolean",
   "ports?": "unknown",
   "disable_tools?": "string[]",
-  "runtime_type?": "string | null",
-  "daemon_id?": "string | null",
-  "agent_runtime_id?": "string | null",
   "workspace_path?": "string | null",
   "ba_version?": "string | null",
   "sandbox_version?": "string | null",

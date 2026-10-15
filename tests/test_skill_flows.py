@@ -24,7 +24,7 @@ def _skill(tmp_path: Path, flow_yaml: str, name: str = "main") -> Path:
     return skill_dir
 
 
-def _runtime(tmp_path: Path, skill_dir: Path | None, *, daemon: bool = False):
+def _runtime(tmp_path: Path, skill_dir: Path | None):
     async def resolve(session_id: str, skill_id: str):
         return None if skill_dir is None else (skill_dir, "/root/.blade/runtime/s/skills/org/demo")
 
@@ -35,7 +35,6 @@ def _runtime(tmp_path: Path, skill_dir: Path | None, *, daemon: bool = False):
         token_for=_token_none,
         env_for=lambda sid: {"BASE": "1"},
         resolve_skill_dir=resolve,
-        is_daemon_session=lambda sid: daemon,
     )
 
 
@@ -196,12 +195,6 @@ result: 结果:{{s2}}
 
 
 @pytest.mark.asyncio
-async def test_prepare_rejects_daemon_sessions(tmp_path: Path):
-    plan = await _runtime(tmp_path, _skill(tmp_path, SEQ), daemon=True).prepare_flow("s", "org/demo", "main")
-    assert isinstance(plan, str) and "本地电脑" in plan
-
-
-@pytest.mark.asyncio
 async def test_prepare_reports_missing_skill_flow_and_bad_flow(tmp_path: Path):
     plan = await _runtime(tmp_path, None).prepare_flow("s", "org/none", "main")
     assert isinstance(plan, str) and "未安装或无权访问" in plan
@@ -315,7 +308,7 @@ async def test_locating_a_flow_skill_canonicalizes_paths_off_the_event_loop(tmp_
             runtime_state_display_path=lambda sid: Path("/root/.blade/runtime/s"),
         ),
         _skill_registry=SimpleNamespace(get_session_skills=lambda root: [meta]),
-        _builtin_skills_for_session=lambda sid: [],
+        _builtin_skills=[],
     )
     loop_thread = threading.get_ident()
     real_resolve = Path.resolve

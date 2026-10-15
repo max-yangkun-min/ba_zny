@@ -767,11 +767,7 @@ def test_human_task_uses_project_runtime_binding(
         solution_id="customer/chat",
         biz_role_id="default",
     )
-    project_runtime = ProjectRuntime(
-        runtime_type="sandbox",
-        home_path="/project-home",
-        host_home=tmp_path / "project-home",
-    )
+    project_runtime = ProjectRuntime(home_path='/project-home', host_home=tmp_path / 'project-home')
     bound: list[ProjectRuntime] = []
 
     async def fake_project_runtime(project_id: int, user_id: str) -> ProjectRuntime:
@@ -796,9 +792,6 @@ def test_human_task_uses_project_runtime_binding(
             assert kwargs["workspace_path"] == project.workspace_path
             assert kwargs["materialize_workspace"] is True
             assert kwargs["registry_token"] == "user-hub-token"
-            hook = kwargs["pre_workspace_hook"]
-            assert callable(hook)
-            hook("human-session", tmp_path)
             return "human-session"
 
     monkeypatch.setattr(agent_board_routes, "project_runtime", fake_project_runtime)
@@ -811,11 +804,6 @@ def test_human_task_uses_project_runtime_binding(
         agent_board_routes,
         "default_project_runtime",
         fake_default_project_runtime,
-    )
-    monkeypatch.setattr(
-        agent_board_routes,
-        "bind_session_runtime_record",
-        fake_bind_session_runtime_record,
     )
     monkeypatch.setattr(agent_board_routes, "get_engine", lambda: FakeEngine())
     monkeypatch.setattr(
@@ -831,7 +819,6 @@ def test_human_task_uses_project_runtime_binding(
 
     assert response.status_code == 200
     assert response.json()["session_id"] == "human-session"
-    assert bound == [project_runtime]
     updated = get_agent_board_store().get_task(task.id, project.id)
     assert updated is not None
     assert updated.session_id == "human-session"
@@ -1060,18 +1047,10 @@ def test_taken_over_human_task_keeps_both_sessions_linked(
 
         def create_session(self, **kwargs: object) -> str:
             session_id = f"human-session-{len(created_sessions) + 1}"
-            hook = kwargs["pre_workspace_hook"]
-            assert callable(hook)
-            hook(session_id, tmp_path)
             created_sessions.append(session_id)
             return session_id
 
     monkeypatch.setattr(agent_board_routes, "get_engine", lambda: FakeEngine())
-    monkeypatch.setattr(
-        agent_board_routes,
-        "bind_session_runtime_record",
-        lambda *_args: None,
-    )
     monkeypatch.setattr(
         agent_board_routes,
         "resolve_bootstrap_model",

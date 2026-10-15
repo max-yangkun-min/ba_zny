@@ -137,10 +137,6 @@ export interface CreateSessionRequest {
   skip_confirmations?: boolean
   session_solution_asset_id?: string | null
   compaction_ratio?: number | null
-  runtime_type?: "sandbox" | "daemon" | "native" | null
-  daemon_id?: string | null
-  /** runtime_type 为 "native" 时必填：daemon 上要用哪个原生智能体（如 rt_codex）。 */
-  agent_runtime_id?: string | null
   chat_group_id?: string | null
 }
 
@@ -447,9 +443,6 @@ function toCreateSessionPayload(request: CreateSessionRequest) {
     session_solution_asset_id: request.session_solution_asset_id ?? null,
     solution_snapshot_session_id: request.solution_snapshot_session_id ?? null,
     compaction_ratio: request.compaction_ratio ?? null,
-    ...(request.runtime_type ? { runtime_type: request.runtime_type } : {}),
-    ...(request.daemon_id ? { daemon_id: request.daemon_id } : {}),
-    ...(request.agent_runtime_id ? { agent_runtime_id: request.agent_runtime_id } : {}),
     ...(request.chat_group_id ? { chat_group_id: request.chat_group_id } : {}),
   }
 }

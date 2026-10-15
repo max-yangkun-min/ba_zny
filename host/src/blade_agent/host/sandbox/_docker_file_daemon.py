@@ -25,7 +25,7 @@ from ._docker_stats import (
     record_docker_client_call,
 )
 from .container_spec import CONTAINER_AGENT_HOME, RUNNER_DAEMON_PORT
-from ..sessions.runtime_index import SandboxExecutionBinding
+from .protocol import SandboxExecutionBinding
 from .docker_utils import shell_quote
 
 if TYPE_CHECKING:

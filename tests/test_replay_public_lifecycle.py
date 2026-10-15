@@ -54,13 +54,12 @@ async def replay_public(tmp_path, monkeypatch, replay_public_binary, request):
     replay_id = engine.create_replay_session("source01", user_id="u", speed=1)
     background = {}
     queue = SessionMessageQueueService(SessionMessageQueueStore(manager.workspace / ".sessions.db"))
-    runtime = SimpleNamespace(runtime_type="daemon", runtime_state="active", daemon_id="fixture")
-    index = SimpleNamespace(get=lambda sid: runtime, get_including_closed=lambda sid: runtime)
+
+
     for module in (handlers, chat, deps, sessions):
         if hasattr(module, "get_engine"):
             monkeypatch.setattr(module, "get_engine", lambda: engine)
-        if hasattr(module, "get_session_runtime_index"):
-            monkeypatch.setattr(module, "get_session_runtime_index", lambda: index)
+
         if hasattr(module, "get_session_message_queue"):
             monkeypatch.setattr(module, "get_session_message_queue", lambda: queue)
     monkeypatch.setattr(handlers, "get_background_sessions", lambda: background)

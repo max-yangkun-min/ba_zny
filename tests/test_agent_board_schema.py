@@ -236,7 +236,6 @@ def test_project_workspace_identity_is_database_unique(
         description="",
         workspace_path="/root/projects/portal",
         create_mode="local",
-        runtime_type="sandbox",
     )
 
     with pytest.raises(IntegrityError):
@@ -246,19 +245,7 @@ def test_project_workspace_identity_is_database_unique(
             description="",
             workspace_path="/root/projects/portal",
             create_mode="local",
-            runtime_type="sandbox",
-        )
-
-    daemon_project = second_store.create(
-        user_id="u1",
-        name="Desktop Portal",
-        description="",
-        workspace_path="/root/projects/portal",
-        create_mode="local",
-        runtime_type="daemon",
-        daemon_id="desktop-a",
-    )
-    assert daemon_project.id > 0
+            )
 
 
 def test_workspace_key_migration_backfills_projects_without_runtime_rows(

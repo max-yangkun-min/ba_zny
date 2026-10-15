@@ -14,7 +14,6 @@ from blade_agent.host.agent_board.models import AgentBoardProject
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_agent_board_store, get_engine, get_user_db
 from blade_agent.server.routes import agent_board as agent_board_routes
-from blade_agent.server.routes import agent_board_git as agent_board_git_routes
 from blade_agent.server.routes import _agent_board_bootstrap as bootstrap_routes
 from blade_agent.server.routes import _agent_board_uploads as upload_routes
 from blade_agent.server.routes._agent_board_uploads import (
@@ -134,100 +133,6 @@ def test_ai_title_does_not_overwrite_manual_project_rename() -> None:
 def test_project_creation_upload_rejects_cross_platform_escape(path: str) -> None:
     with pytest.raises(HTTPException, match="不能跳出项目文件夹"):
         upload_routes.validate_project_content_path(path)
-
-
-def test_daemon_project_export_is_rejected_before_streaming(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    client = _make_client(tmp_path)
-    monkeypatch.setattr(
-        agent_board_routes,
-        "_get_project_or_404",
-        lambda *_args: _project(r"C:\Users\alice\project"),
-    )
-    async def project_runtime(*_args: object) -> ProjectRuntime:
-        return ProjectRuntime(
-            runtime_type="daemon",
-            home_path=r"C:\Users\alice",
-            daemon_id="desktop-a",
-            daemon_os="windows",
-        )
-
-    monkeypatch.setattr(
-        agent_board_routes,
-        "project_runtime",
-        project_runtime,
-    )
-
-    response = client.get("/api/agent-board/projects/42/export", headers=_auth())
-
-    assert response.status_code == 409
-    assert "桌面项目暂不支持直接导出" in response.json()["detail"]
-
-
-@pytest.mark.asyncio
-async def test_project_directory_uses_project_bound_daemon(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    runtime = ProjectRuntime(
-        runtime_type="daemon",
-        home_path=r"C:\Users\alice",
-        daemon_id="desktop-a",
-        daemon_os="windows",
-    )
-    calls: list[tuple[str, str, str]] = []
-
-    async def daemon_project(*_args: object):  # noqa: ANN202
-        return _project(r"C:\Users\alice\project"), runtime
-
-    monkeypatch.setattr(
-        agent_board_git_routes,
-        "_daemon_project",
-        daemon_project,
-    )
-
-    async def fake_daemon_request(
-        selected_runtime: ProjectRuntime,
-        method: str,
-        params: dict[str, str],
-    ):
-        calls.append(
-            (
-                selected_runtime.daemon_id or "",
-                params["path"],
-                params["root"],
-            )
-        )
-        assert method == "list_dir"
-        return [{"name": "src", "is_dir": True}, {"name": ".git", "is_dir": True}]
-
-    monkeypatch.setattr(
-        agent_board_git_routes,
-        "daemon_request",
-        fake_daemon_request,
-    )
-
-    result = await agent_board_git_routes.list_project_dir(
-        42,
-        r"C:\Users\alice\project",
-        "u1",
-    )
-
-    assert calls == [
-        (
-            "desktop-a",
-            r"C:\Users\alice\project",
-            r"C:\Users\alice\project",
-        )
-    ]
-    assert result == [
-        {
-            "name": "src",
-            "path": r"C:\Users\alice\project\src",
-            "is_dir": True,
-        }
-    ]
 
 
 def test_create_project_route_keeps_uploaded_relative_path(
@@ -614,77 +519,6 @@ def test_create_project_route_rejects_oversized_uploaded_file(
     assert response.json()["detail"] == "文件 large.bin 超过 500 MB 限制，当前 1.0 KB"
 
 
-def test_daemon_project_upload_enforces_shared_rpc_limit(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from blade_agent.server.routes import _session_daemon_files
-
-    client = _make_client(tmp_path)
-    runtime = ProjectRuntime(
-        runtime_type="daemon",
-        home_path="/home/alice",
-        daemon_id="desktop-a",
-        daemon_os="linux",
-    )
-    write_calls: list[dict[str, object]] = []
-
-    async def fake_daemon_request(
-        _runtime: ProjectRuntime,
-        method: str,
-        params: dict[str, object],
-        **_kwargs: object,
-    ) -> dict[str, object]:
-        if method == "path_info":
-            path = str(params["path"])
-            if path == "/home/alice/projects":
-                return {
-                    "exists": True,
-                    "is_dir": True,
-                    "canonical_path": path,
-                }
-            return {"exists": False, "is_dir": False, "canonical_path": ""}
-        if method == "write_file":
-            write_calls.append(params)
-        return {}
-
-    async def default_project_runtime(_user_id: str) -> ProjectRuntime:
-        return runtime
-
-    monkeypatch.setattr(
-        agent_board_routes,
-        "default_project_runtime",
-        default_project_runtime,
-    )
-    monkeypatch.setattr(
-        agent_board_routes,
-        "daemon_request",
-        fake_daemon_request,
-    )
-    monkeypatch.setattr(_session_daemon_files, "MAX_DAEMON_RPC_FILE_SIZE", 4)
-
-    response = client.post(
-        "/api/agent-board/projects",
-        headers=_auth(),
-        data={
-            "name": "Daemon Upload",
-            "description": "",
-            "create_mode": "blank",
-        },
-        files={
-            "files": (
-                "large.bin",
-                b"12345",
-                "application/octet-stream",
-            )
-        },
-    )
-
-    assert response.status_code == 413
-    assert "daemon" in response.json()["detail"]
-    assert write_calls == []
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("session_title", "project_name"),
@@ -771,9 +605,7 @@ async def test_project_bootstrap_reads_uploaded_files_in_project_workspace(
         _project(name=""),
         "u1",
         uploaded_files=["docs/需求说明.md"],
-        runtime=ProjectRuntime(
-            runtime_type="sandbox", home_path="/root", host_home=user_home
-        ),
+        runtime=ProjectRuntime(home_path='/root', host_home=user_home),
     )
 
     assert session_id == "bootstrap-session"
@@ -785,8 +617,6 @@ async def test_project_bootstrap_reads_uploaded_files_in_project_workspace(
     # observer must neither generate nor broadcast a competing title update.
     assert emitted_updates == []
     assert emitted_rooms == []
-
-
 
 
 @pytest.mark.asyncio
@@ -853,9 +683,7 @@ async def test_project_bootstrap_does_not_copy_project_files(
         _project(),
         "u1",
         uploaded_files=[".agents/skills/agent_board/SKILL.md"],
-        runtime=ProjectRuntime(
-            runtime_type="sandbox", home_path="/root", host_home=user_home
-        ),
+        runtime=ProjectRuntime(home_path='/root', host_home=user_home),
     )
 
     await background_sessions[session_id]
@@ -881,9 +709,7 @@ async def test_cancelled_project_creation_waits_for_write_then_rolls_back(
     loop = asyncio.get_running_loop()
 
     async def runtime(_user_id):
-        return ProjectRuntime(
-            runtime_type="sandbox", home_path="/root", user_id="u1", host_home=home
-        )
+        return ProjectRuntime(home_path='/root', user_id='u1', host_home=home)
 
     async def members(*_args):
         return []

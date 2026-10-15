@@ -29,13 +29,10 @@ from blade_agent.host.agent_board import (
     PortScope,
     observe_port_owners,
 )
-from blade_agent.host._engine_helpers import short_session_id
-from blade_agent.host.sessions import is_daemon_backed
 from blade_agent.host.sessions.compaction import CompactionSkipped
 from blade_agent.host.sessions.chat_groups import validate_group_session
 from blade_agent.host.sessions.manager import ChannelContextLimitError
 from blade_agent.host.sessions.channel_context import ChannelContext
-from blade_agent.host.sessions.runtime_index import RuntimeLifecycleError
 from blade_agent.host.solutions.constants import (
     BUILTIN_SOLUTION_IDS,
 )
@@ -43,7 +40,6 @@ from blade_agent.host.orchestrator.replay import ReplayModeError, validate_repla
 from blade_agent.host.session_asset_store import SessionAssetError
 from blade_agent.host.tool_host.session_mcp import discover_session_mcp_catalog
 from blade_agent.host.sessions.mcp_sources import eager_mcp_sources
-from blade_agent.host.sandbox.daemon_provider import daemon_session_home
 from blade_agent.host.sandbox.listener_probe import (
     LISTENER_PROBE_COMMAND,
     PortListener,
@@ -78,27 +74,8 @@ from blade_agent.server.internal_http import (
 from blade_agent.server.bridge import (
     broadcast_user_session_created,
 )
-from blade_agent.server.deps import (
-    get_current_auth,
-    get_current_user_id,
-    get_agent_board_store,
-    get_agent_board_store_optional,
-    get_background_sessions,
-    get_daemon_registry,
-    get_daemon_store,
-    get_session_runtime_index,
-    get_engine,
-    get_registry_pat_for_user_async,
-    get_runtime_env_store,
-    get_session_message_queue,
-    get_socketio_server,
-    get_session_access_host_store,
-    get_sandbox_port_pool,
-    get_user_db,
-    validate_model_selection,
-)
+from blade_agent.server.deps import get_current_auth, get_current_user_id, get_agent_board_store, get_agent_board_store_optional, get_background_sessions, get_engine, get_registry_pat_for_user_async, get_runtime_env_store, get_session_message_queue, get_socketio_server, get_session_access_host_store, get_sandbox_port_pool, get_user_db, validate_model_selection
 from blade_agent.server.env_validation import coerce_runtime_env
-from blade_agent.server.runtime_selection import parse_native_runtime_selection
 from blade_agent.server.session_guards import guard_session_creation, record_sandbox_session
 from blade_agent.server.routes._session_import_export import (
     _resolve_import_target as _session_import_target,
@@ -112,8 +89,6 @@ from blade_agent.server.routes.sessions_helpers import (
     _session_to_dict,
 )
 from blade_agent.services.sandbox_port_pool import SandboxPortPoolExhausted
-from ._agent_board_runtime_binding import ProjectRuntime, daemon_request, scope_daemon_session
-from ._daemon_session_assets import materialize_daemon_session_assets
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
 log = logging.getLogger(__name__)
@@ -214,17 +189,12 @@ class CreateSessionRequest(BaseModel):
     mcp_sources: list[McpSourceRequest] = Field(default_factory=list, max_length=8)
     skip_confirmations: bool = False
     compaction_ratio: float | None = Field(None, ge=0, lt=1)
-    runtime_type: str | None = None  # "sandbox" | "daemon"，默认取用户偏好
-    daemon_id: str | None = None  # runtime_type=daemon 时的实例 ID
-    agent_runtime_id: str | None = None  # runtime_type=native 时的 daemon runtime ID
     chat_group_id: str | None = None
     parent_session_id: str | None = None
 
     @model_validator(mode="after")
     def validate_top_level_ids(self) -> CreateSessionRequest:
         if self.anonymous:
-            if self.runtime_type not in {None, "sandbox"} or self.daemon_id or self.agent_runtime_id:
-                raise ValueError("匿名会话只能使用独立沙盒")
             if self.chat_group_id or self.parent_session_id:
                 raise ValueError("匿名会话不能绑定已有分组或父会话")
             if self.memory_enabled:
@@ -409,9 +379,6 @@ def _require_app_dev_owner(session_id: str, user_id: str):
     session = _get_owned_session(engine, session_id, user_id)
     if session.solution_id != "app-dev":
         raise HTTPException(409, "端口申请仅适用于应用开发会话")
-    runtime_binding = get_session_runtime_index().get(session_id)
-    if runtime_binding is not None and is_daemon_backed(runtime_binding.runtime_type):
-        raise HTTPException(409, "桌面运行环境不支持平台端口申请")
     return session
 
 
@@ -777,35 +744,6 @@ async def _resolve_session_solution_input(
         raise
 
 
-def _validate_group_runtime(group_id: str | None, runtime_type: str) -> None:
-    if group_id is not None and runtime_type != "sandbox":
-        raise HTTPException(409, "共享分组仅支持沙盒会话")
-
-
-def _resolve_create_runtime(
-    body: CreateSessionRequest, user_id: str
-) -> tuple[str, str | None, str | None]:
-    runtime_type = body.runtime_type
-    runtime_daemon_id = body.daemon_id
-    runtime_agent_id = body.agent_runtime_id
-    if runtime_type is None:
-        pref = get_user_db().get_preference(user_id, "runtime.default")
-        if pref and pref.startswith("dmi_"):
-            runtime_type = "daemon"
-            runtime_daemon_id = pref
-        elif (native_selection := parse_native_runtime_selection(pref)) is not None:
-            runtime_type = "native"
-            runtime_daemon_id, runtime_agent_id = native_selection
-        else:
-            runtime_type = "sandbox"
-    if runtime_type not in {"sandbox", "daemon", "native"}:
-        raise HTTPException(422, "runtime_type 必须是 sandbox、daemon 或 native")
-    if runtime_type == "native" and (body.mcp_sources or body.skip_confirmations):
-        raise HTTPException(422, "原生运行环境暂不支持会话 MCP 或免确认策略")
-    _validate_group_runtime(body.chat_group_id, runtime_type)
-    return runtime_type, runtime_daemon_id, runtime_agent_id
-
-
 def _base_create_kwargs(body: CreateSessionRequest, user_id: str, model: Any) -> dict[str, Any]:
     return {
         "user_id": user_id,
@@ -886,133 +824,6 @@ async def _prepare_anonymous_model(engine: Any, model: str | None, auth: Authent
         raise HTTPException(422, "当前账号没有可用访问令牌，暂时无法创建匿名会话，请先在设置页面生成访问令牌")
 
 
-async def _create_daemon_session(
-    engine: Any, body: CreateSessionRequest, user_id: str, create_kwargs: dict[str, Any],
-    runtime_type: str, runtime_daemon_id: str | None, runtime_agent_id: str | None,
-) -> str:
-    if not runtime_daemon_id:
-        raise HTTPException(
-            422, "daemon_id is required when runtime_type is daemon or native"
-        )
-    daemon_store = get_daemon_store()
-    inst = await asyncio.to_thread(daemon_store.get_instance, runtime_daemon_id)
-    if inst is None or inst.user_id != user_id:
-        raise HTTPException(404, "daemon 实例不存在")
-    daemon_registry = get_daemon_registry()
-    if not daemon_registry.is_online(runtime_daemon_id):
-        raise HTTPException(409, f"daemon「{inst.label}」当前离线，请先启动")
-    if runtime_type == "native":
-        if not runtime_agent_id:
-            raise HTTPException(
-                422, "agent_runtime_id is required when runtime_type=native"
-            )
-        runtime_row = next(
-            (
-                item
-                for item in inst.agent_runtimes
-                if item.get("id") == runtime_agent_id
-            ),
-            None,
-        )
-        if runtime_row is None or runtime_row.get("status") not in {
-            "ready",
-            "available",
-        }:
-            raise HTTPException(409, "所选智能体当前不可用，请刷新运行时列表")
-
-    create_kwargs["sandbox_version"] = None
-    session_id = short_session_id()
-    registry = get_daemon_registry()
-    workspace_path: str | None = None
-    session_created = False
-    try:
-        rpc_result = await registry.send_request(
-            runtime_daemon_id,
-            "init_session",
-            {"session_id": session_id},
-            timeout=10,
-        )
-        if not rpc_result.get("ok"):
-            error = rpc_result.get("error") or "daemon 初始化会话失败"
-            raise HTTPException(502, str(error))
-        result = rpc_result.get("result")
-        if not isinstance(result, dict) or not result.get("workspace_path"):
-            raise HTTPException(502, "daemon 未返回会话工作目录")
-        workspace_path = str(result["workspace_path"])
-        provider_thread_id: str | None = None
-
-        def _bind_daemon_runtime(
-            created_session_id: str,
-            _workspace: Path,
-        ) -> None:
-            get_session_runtime_index().bind(
-                session_id=created_session_id,
-                runtime_type=runtime_type,
-                daemon_id=runtime_daemon_id,
-                agent_runtime_id=runtime_agent_id,
-                provider_thread_id=provider_thread_id,
-                blade_home=workspace_path,
-            )
-
-        session_id = await _create_off_loop(
-            engine.create_session,
-            body.intent,
-            **create_kwargs,
-            session_id=session_id,
-            workspace_path=workspace_path,
-            materialize_workspace=False,
-            pre_workspace_hook=_bind_daemon_runtime,
-            defer_solution_init=True,
-        )
-        session_created = True
-        scoped_runtime = await scope_daemon_session(ProjectRuntime(
-            runtime_type=runtime_type,
-            home_path=daemon_session_home(workspace_path),
-            daemon_id=runtime_daemon_id,
-            agent_runtime_id=runtime_agent_id,
-            daemon_os=inst.os,
-        ), session_id)
-        if runtime_type == "native":
-            native_payload = await daemon_request(scoped_runtime, "native_session_init", {
-                "session_id": session_id, "runtime_id": runtime_agent_id, "cwd": workspace_path,
-            }, timeout=45)
-            if not isinstance(native_payload, dict) or not native_payload.get("thread_id"):
-                raise HTTPException(502, "Codex 未返回 thread_id")
-            await asyncio.to_thread(
-                lambda: get_session_runtime_index().update_provider_thread(
-                    session_id, str(native_payload["thread_id"])
-                )
-            )
-        await materialize_daemon_session_assets(engine, session_id, scoped_runtime)
-    except BaseException as exc:
-        rollback_complete = not session_created
-        if session_created:
-            try:
-                rollback_complete = await engine.delete_session_async(session_id)
-            except Exception:
-                log.warning(
-                    "failed to roll back daemon session record",
-                    exc_info=True,
-                )
-        try:
-            if workspace_path is not None and rollback_complete:
-                await registry.send_request(
-                    runtime_daemon_id,
-                    "remove_directory",
-                    {"path": workspace_path},
-                    timeout=30,
-                )
-        except Exception:
-            log.warning(
-                "failed to clean daemon workspace after session creation error",
-                exc_info=True,
-            )
-        if isinstance(exc, (HTTPException, SolutionInitFailed, asyncio.CancelledError)):
-            raise
-        raise HTTPException(502, f"daemon 初始化会话失败: {exc}") from exc
-    return session_id
-
-
 @router.post("")
 async def create_session(
     body: CreateSessionRequest,
@@ -1084,15 +895,7 @@ async def create_session(
 
         create_kwargs["pre_init_hook"] = _prepare_session_resources
 
-        # Runtime 绑定
-        runtime_type, runtime_daemon_id, runtime_agent_id = await asyncio.to_thread(
-            _resolve_create_runtime,
-            body.model_copy(update={"runtime_type": "sandbox"}) if anonymous_id else body,
-            user_id,
-        )
-        session_depth = guard_session_creation(engine, user_id, body, runtime_type)
-        if is_daemon_backed(runtime_type) and any(urlparse(source.url).scheme == "blade-rpc" for source in body.mcp_sources):
-            raise HTTPException(422, "应用 RPC 工具暂仅支持沙盒会话")
+        session_depth = guard_session_creation(engine, user_id, body)
         eager_sources = eager_mcp_sources(create_kwargs.get("mcp_sources", []))
         if eager_sources:
             try:
@@ -1101,25 +904,14 @@ async def create_session(
                 )
             except ValueError as exc:
                 raise HTTPException(502, str(exc)) from exc
-        if is_daemon_backed(runtime_type):
-            session_id = await _create_daemon_session(
-                engine, body, user_id, create_kwargs, runtime_type, runtime_daemon_id, runtime_agent_id,
+        def create_sandbox():
+            created_session_id = engine.create_session(body.intent, **create_kwargs)
+            record_sandbox_session(
+                engine, created_session_id, body.parent_session_id, session_depth
             )
-        else:
-            def create_sandbox():
-                created_session_id = engine.create_session(body.intent, **create_kwargs)
-                try:
-                    get_session_runtime_index().bind(
-                        session_id=created_session_id, runtime_type="sandbox"
-                    )
-                except Exception as exc:
-                    log.warning("session_runtime bind failed: %s", exc)
-                record_sandbox_session(
-                    engine, created_session_id, body.parent_session_id, session_depth
-                )
-                return created_session_id
+            return created_session_id
 
-            session_id = await _create_sandbox_with_cleanup(engine, create_sandbox, anonymous_id, user_id)
+        session_id = await _create_sandbox_with_cleanup(engine, create_sandbox, anonymous_id, user_id)
     except RemoteSolutionManifestError as exc:
         log.warning(
             "invalid remote solution manifest while creating session: registry_id=%s",
@@ -1523,16 +1315,7 @@ def _app_dev_port_probe_sessions() -> dict[str, str]:
         )
         if session.solution_id == "app-dev"
     ]
-    bindings = {
-        binding.session_id: binding
-        for binding in get_session_runtime_index().list_by_session_ids(
-            [session.id for session in candidates]
-        )
-    }
     for session in candidates:
-        binding = bindings.get(session.id)
-        if binding is not None and is_daemon_backed(binding.runtime_type):
-            continue
         sessions_by_user.setdefault(session.user_id, session.id)
     return sessions_by_user
 
@@ -1959,9 +1742,6 @@ async def update_session(
         "chat_group_id" in body.model_fields_set
         and body.chat_group_id != current.chat_group_id
     ):
-        binding = await asyncio.to_thread(get_session_runtime_index().get, session_id)
-        if binding is not None and is_daemon_backed(binding.runtime_type):
-            raise HTTPException(409, "共享分组仅支持沙盒会话")
         if (
             current.status.value == "running"
             or await engine.has_running_chat(session_id)
@@ -2069,19 +1849,10 @@ async def delete_session_owned(
     board_store = get_agent_board_store_optional()
     await reject_board_task_session_deletion(board_store, session_id)
     workspace_to_delete: Path | None = None
-    daemon_workspace_to_delete: tuple[str, str] | None = None
     if delete_workspace:
         expected = (container_group_workspace_path(session.chat_group_id)
                     if session.chat_group_id and session.workspace_path == container_group_workspace_path(session.chat_group_id)
                     else container_workspace_path(session_id))
-        runtime_binding = get_session_runtime_index().get(session_id)
-        if (
-            runtime_binding is not None
-            and is_daemon_backed(runtime_binding.runtime_type)
-            and runtime_binding.daemon_id
-            and runtime_binding.blade_home
-        ):
-            expected = runtime_binding.blade_home
         if (
             engine.session_manager.project_workspace_path(session_id) is not None
             or session.workspace_path != expected
@@ -2090,27 +1861,21 @@ async def delete_session_owned(
                 409,
                 "只能同时删除这个会话自己的默认工作文件夹",
             )
-        if runtime_binding is not None and is_daemon_backed(
-            runtime_binding.runtime_type
-        ):
-            assert runtime_binding.daemon_id is not None
-            daemon_workspace_to_delete = (runtime_binding.daemon_id, expected)
-        else:
-            await engine.ensure_user_home_async(user_id)
-            if session.chat_group_id and expected == container_group_workspace_path(session.chat_group_id):
-                try:
-                    workspace_to_delete = await asyncio.to_thread(
-                        engine.session_manager.group_workspace, user_id, session.chat_group_id
-                    )
-                except ValueError as exc:
-                    raise HTTPException(409, str(exc)) from exc
-            else:
-                workspace_to_delete = engine.session_manager.default_workspace_for_session(session_id)
-            if workspace_to_delete is None or workspace_to_delete.is_symlink():
-                raise HTTPException(
-                    409,
-                    "默认工作文件夹不是可直接删除的普通文件夹",
+        await engine.ensure_user_home_async(user_id)
+        if session.chat_group_id and expected == container_group_workspace_path(session.chat_group_id):
+            try:
+                workspace_to_delete = await asyncio.to_thread(
+                    engine.session_manager.group_workspace, user_id, session.chat_group_id
                 )
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from exc
+        else:
+            workspace_to_delete = engine.session_manager.default_workspace_for_session(session_id)
+        if workspace_to_delete is None or workspace_to_delete.is_symlink():
+            raise HTTPException(
+                409,
+                "默认工作文件夹不是可直接删除的普通文件夹",
+            )
     workspace_deleted = False
     # 这个对话如果有自己的任务看板，先把还在跑的智能体任务停掉。任务记录保留，
     # 但不能让它继续往一个主人已经没了、甚至马上要被删掉的工作目录里写。
@@ -2143,8 +1908,6 @@ async def delete_session_owned(
         deleted = await engine.delete_session_async(session_id, **condition)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
-    except RuntimeLifecycleError as exc:
-        raise HTTPException(503, str(exc)) from exc
     if deleted:
         if expected_chat_group_id is not None:
             await _close_session_browser_tabs(session_id, user_id)
@@ -2160,27 +1923,6 @@ async def delete_session_owned(
             session_id=session_id,
             runtime_user_id=session.user_id,
         )
-    if deleted and daemon_workspace_to_delete is not None:
-        daemon_id, daemon_path = daemon_workspace_to_delete
-        try:
-            response = await get_daemon_registry().send_request(
-                daemon_id,
-                "remove_directory",
-                {"path": daemon_path},
-                timeout=30,
-            )
-        except Exception as exc:
-            log.exception("failed to delete daemon session workspace: %s", session_id)
-            raise HTTPException(
-                502,
-                "会话已删除，但桌面工作文件夹删除失败，请在本机手动清理",
-            ) from exc
-        if not response.get("ok"):
-            raise HTTPException(
-                502,
-                str(response.get("error") or "会话已删除，但桌面工作文件夹删除失败"),
-            )
-        workspace_deleted = True
     if deleted and workspace_to_delete is not None:
         def remove_workspace_files() -> bool:
             if not workspace_to_delete.exists():
@@ -2542,9 +2284,7 @@ def update_sharing(
     engine = get_engine()
     _get_owned_session(engine, session_id, user_id)
     engine.update_session_shared(session_id, body.shared)
-    from blade_agent.server.socketio_handlers import update_active_bridge_shared
 
-    update_active_bridge_shared(session_id, body.shared)
     return {"shared": body.shared}
 
 

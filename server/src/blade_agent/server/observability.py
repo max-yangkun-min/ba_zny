@@ -26,27 +26,27 @@ SERVICE_NAME = os.environ.get("BLADE_OBSERVABILITY_SERVICE_NAME", "blade-agent")
 _registry = CollectorRegistry(auto_describe=True)
 
 # Go runner is the only producer of the historic chat/runtime metric families.
-# Python still observes native playback/runtime events under distinct names.
+# Python observes replay events under distinct names.
 
 _chat_active = Gauge(
-    "blade_agent_native_chat_active",
+    "blade_agent_replay_chat_active",
     "Number of chats currently running in this server process.",
     registry=_registry,
 )
 _chat_started_total = Counter(
-    "blade_agent_native_chat_started_total",
+    "blade_agent_replay_chat_started_total",
     "Total accepted chat runs.",
     ["source"],
     registry=_registry,
 )
 _chat_completed_total = Counter(
-    "blade_agent_native_chat_completed_total",
+    "blade_agent_replay_chat_completed_total",
     "Total completed chat runs by status.",
     ["status"],
     registry=_registry,
 )
 _chat_duration = Histogram(
-    "blade_agent_native_chat_duration_seconds",
+    "blade_agent_replay_chat_duration_seconds",
     "Chat run duration in seconds.",
     ["status"],
     buckets=(0.5, 1, 2, 5, 10, 20, 60, 120, 300, 600),
@@ -66,17 +66,17 @@ _agent_stage_duration = Histogram(
     registry=_registry,
 )
 _llm_delta_chars_total = Counter(
-    "blade_agent_native_llm_delta_chars_total",
+    "blade_agent_replay_llm_delta_chars_total",
     "Total streamed LLM content characters observed by the server.",
     registry=_registry,
 )
 _llm_delta_events_total = Counter(
-    "blade_agent_native_llm_delta_events_total",
+    "blade_agent_replay_llm_delta_events_total",
     "Total streamed LLM content delta events observed by the server.",
     registry=_registry,
 )
 _stream_first_delta = Histogram(
-    "blade_agent_native_stream_first_delta_seconds",
+    "blade_agent_replay_stream_first_delta_seconds",
     "Seconds from chat start to the first LLM content delta.",
     buckets=(0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 60),
     registry=_registry,
@@ -193,7 +193,6 @@ _http_admission_active = Gauge(
 )
 
 _chat_starts: dict[str, float] = {}
-_pending_chat_sources: dict[str, str] = {}
 _first_delta_seen: set[str] = set()
 _pyroscope_started = False
 
@@ -203,10 +202,8 @@ def render_prometheus_metrics() -> bytes:
 
 
 def observe_chat_send_accepted(
-    *, session_id: str, source: str, setup_ms: float, native: bool
+    *, setup_ms: float
 ) -> None:
-    if native:
-        _pending_chat_sources[session_id] = source if source in {"ui", "sdk"} else "unknown"
     _chat_setup_duration.observe(max(setup_ms, 0.0) / 1000.0)
 
 
@@ -218,14 +215,13 @@ def observe_chat_event(
         _chat_starts[session_id] = now
         _first_delta_seen.discard(session_id)
         _chat_started_total.labels(
-            source=_pending_chat_sources.pop(session_id, "internal")
+            source="internal"
         ).inc()
         _chat_active.inc()
         return
     if event_type == "chat:end":
         status = str(payload.get("status") or "unknown")
         started = _chat_starts.pop(session_id, None)
-        _pending_chat_sources.pop(session_id, None)
         _first_delta_seen.discard(session_id)
         if started is None:
             return

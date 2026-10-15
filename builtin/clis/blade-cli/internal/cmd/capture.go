@@ -1,163 +1,147 @@
 package cmd
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/so2liu/blade-agent/cli/internal/client"
 	"github.com/so2liu/blade-agent/cli/internal/format"
 	"github.com/spf13/cobra"
 )
 
-type captureWindow struct {
-	ID      int    `json:"id"`
-	App     string `json:"app"`
-	Title   string `json:"title"`
-	X       int    `json:"x"`
-	Y       int    `json:"y"`
-	Width   int    `json:"width"`
-	Height  int    `json:"height"`
-	Visible bool   `json:"visible"`
-}
-
 func newCaptureCmd() *cobra.Command {
+	var computer, session string
 	c := &cobra.Command{
-		Use:   "capture",
-		Short: "捕获运行窗口画面并推送到当前会话",
-		Long: `通过 daemon 本地运行时捕获应用运行窗口。
+		Use: "capture", Short: "查看用户电脑上的应用窗口",
+		Long: `从沙盒查看已接入电脑上的应用窗口。先用 blade remote-computer start <电脑> 为本会话启用电脑。
 
-常用流程：
-  blade capture list
-  blade capture start --name 飞书 --fps 3
-  blade capture status
-  blade capture stop cap_xxx
+示例：
+  blade capture --computer mac-studio list
+  blade capture --computer mac-studio screenshot --name 飞书 --output /tmp/window.png
+  # 用 Read 查看保存到沙盒的 PNG
+  blade capture --computer mac-studio start --name 飞书 --fps 3
+  blade capture --computer mac-studio status
+  blade capture --computer mac-studio stop cap_xxx
 
-说明：start/status/stop 需要在 daemon 运行时会话中执行。Linux/Windows 的 list 也应在 daemon
-运行时会话中执行，以读取对应机器的运行窗口。start 会快速返回 stream_id，
-随后 daemon 通过 WebSocket 向当前会话推送 daemon:capture_frame 事件。`,
+screenshot 获取单张图片供智能体读取；start 向会话预览面板持续推送窗口画面，最长 10 分钟。
+电脑需要授予系统屏幕录制权限。`,
 	}
-	c.AddCommand(newCaptureListCmd())
-	c.AddCommand(newCaptureStartCmd())
-	c.AddCommand(newCaptureStopCmd())
-	c.AddCommand(newCaptureStatusCmd())
-	return c
-}
-
-func newCaptureListCmd() *cobra.Command {
-	var name string
-	c := &cobra.Command{
-		Use:   "list",
-		Short: "列出可捕获的窗口",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			windows, err := listCaptureWindows()
+	c.PersistentFlags().StringVar(&computer, "computer", "", "电脑名称或 ID，来自 blade remote-computer list")
+	c.PersistentFlags().StringVar(&session, "session", "", "会话 ID，默认取 "+envSessionID)
+	for _, action := range []string{"list", "screenshot", "start", "status", "stop"} {
+		var id, fps int
+		var name, output string
+		var replace bool
+		sub := &cobra.Command{Use: action, Args: cobra.NoArgs}
+		switch action {
+		case "list":
+			sub.Short = "列出可捕获窗口"
+		case "screenshot":
+			sub.Short = "将窗口截图保存到沙盒，供 Read 查看"
+		case "start":
+			sub.Short = "开始向会话预览面板推送窗口画面"
+		case "status":
+			sub.Short = "查看本会话正在采集的窗口"
+		case "stop":
+			sub.Use = "stop <stream_id>"
+			sub.Args = cobra.ExactArgs(1)
+			sub.Short = "停止窗口采集"
+		}
+		if action == "start" || action == "screenshot" {
+			sub.Flags().IntVar(&id, "id", 0, "窗口 ID，来自 capture list")
+			sub.Flags().StringVar(&name, "name", "", "按应用名或窗口标题选择窗口")
+		}
+		if action == "start" {
+			sub.Flags().IntVar(&fps, "fps", 3, "每秒帧数，1 到 30")
+			sub.Flags().BoolVar(&replace, "replace", false, "替换本会话对同一窗口的采集")
+		}
+		if action == "screenshot" {
+			sub.Flags().StringVar(&output, "output", "", "保存 PNG 的沙盒路径（必填）")
+		}
+		sub.RunE = func(cmd *cobra.Command, args []string) error {
+			if strings.TrimSpace(computer) == "" {
+				return client.NewInputError("请用 --computer 指定要查看的电脑")
+			}
+			if action == "start" || action == "screenshot" {
+				if id <= 0 && strings.TrimSpace(name) == "" {
+					return client.NewInputError("必须指定 --id 或 --name")
+				}
+			}
+			if action == "start" && (fps < 1 || fps > 30) {
+				return client.NewInputError("--fps 必须在 1 到 30 之间")
+			}
+			if action == "screenshot" && strings.TrimSpace(output) == "" {
+				return client.NewInputError("请用 --output 指定保存 PNG 的沙盒路径")
+			}
+			command := "blade capture " + action
+			if id > 0 {
+				command += " --id " + strconv.Itoa(id)
+			}
+			if name != "" {
+				command += " --name " + shellQuote(name)
+			}
+			if action == "start" {
+				command += " --fps " + strconv.Itoa(fps)
+				if replace {
+					command += " --replace"
+				}
+			}
+			for _, arg := range args {
+				command += " " + shellQuote(arg)
+			}
+			sid, err := computerSessionID(session)
 			if err != nil {
 				return err
 			}
-			if strings.TrimSpace(name) != "" {
-				windows = filterCaptureWindows(windows, name)
+			api, err := newClient()
+			if err != nil {
+				return err
 			}
-			return format.Render(os.Stdout, currentFormatOptions(), windows, renderCaptureWindowList)
-		},
-	}
-	c.Flags().StringVar(&name, "name", "", "按应用名或窗口标题过滤")
-	return c
-}
-
-func newCaptureStartCmd() *cobra.Command {
-	var id int
-	var name string
-	var fps int
-	var replace bool
-
-	c := &cobra.Command{
-		Use:   "start",
-		Short: "开始捕获窗口并向当前会话推送画面",
-		Long: `开始捕获指定窗口。该命令在 daemon 运行时会话中执行时，会快速返回 stream_id，
-后台画面帧通过 daemon:capture_frame 事件推送到当前会话。`,
-		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			if id <= 0 && strings.TrimSpace(name) == "" {
-				return client.NewInputError("必须指定 --id 或 --name")
+			var result execResult
+			if err := api.PostWithTimeout(computersPath(sid, computer, "exec"), map[string]any{
+				"command": command, "timeout_sec": 30,
+			}, &result, 50*time.Second); err != nil {
+				return err
 			}
-			if fps <= 0 || fps > 30 {
-				return client.NewInputError("--fps 必须在 1 到 30 之间")
+			if result.ExitCode != 0 || result.TimedOut {
+				return fmt.Errorf("窗口采集失败：%s", strings.TrimSpace(result.Output))
 			}
-			return client.NewInputError(
-				"capture start 需要在 daemon 运行时会话中执行；示例：blade capture start --name 飞书 --fps %d%s",
-				fps,
-				captureReplaceHint(replace),
-			)
-		},
-	}
-	c.Flags().IntVar(&id, "id", 0, "窗口 ID，来自 blade capture list")
-	c.Flags().StringVar(&name, "name", "", "按应用名或窗口标题选择窗口，例如 飞书、Feishu、Lark")
-	c.Flags().IntVar(&fps, "fps", 3, "捕获帧率，daemon 模式最大 30")
-	c.Flags().BoolVar(&replace, "replace", false, "替换同一窗口已有录制流")
-	return c
-}
-
-func newCaptureStopCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "stop <stream_id>",
-		Short: "停止窗口捕获流",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return client.NewInputError("capture stop 需要在 daemon 运行时会话中执行；示例：blade capture stop %s", args[0])
-		},
-	}
-}
-
-func newCaptureStatusCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "status",
-		Short: "列出当前正在录制的窗口流",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return client.NewInputError("capture status 需要在 daemon 运行时会话中执行；示例：blade capture status")
-		},
-	}
-}
-
-func captureReplaceHint(replace bool) string {
-	if replace {
-		return " --replace"
-	}
-	return ""
-}
-
-func filterCaptureWindows(windows []captureWindow, query string) []captureWindow {
-	needle := strings.ToLower(strings.TrimSpace(query))
-	if needle == "" {
-		return windows
-	}
-	var matches []captureWindow
-	for _, window := range windows {
-		haystack := strings.ToLower(window.App + " " + window.Title)
-		if strings.Contains(haystack, needle) {
-			matches = append(matches, window)
+			var data any
+			if err := json.Unmarshal([]byte(result.Output), &data); err != nil {
+				return fmt.Errorf("读取窗口采集结果：%w", err)
+			}
+			if action == "screenshot" {
+				var frame struct {
+					Data string `json:"data_base64"`
+				}
+				if err := json.Unmarshal([]byte(result.Output), &frame); err != nil {
+					return err
+				}
+				raw, err := base64.StdEncoding.DecodeString(frame.Data)
+				if err != nil || len(raw) == 0 {
+					return fmt.Errorf("窗口截图没有有效图片")
+				}
+				path, err := filepath.Abs(output)
+				if err != nil {
+					return err
+				}
+				if err := os.WriteFile(path, raw, 0o600); err != nil {
+					return err
+				}
+				data = map[string]any{"path": path, "mime": "image/png", "hint": "用 Read 查看此截图"}
+			}
+			return format.Render(cmd.OutOrStdout(), currentFormatOptions(), data, func(v any) string {
+				raw, _ := json.MarshalIndent(v, "", "  ")
+				return string(raw) + "\n"
+			})
 		}
+		c.AddCommand(sub)
 	}
-	return matches
-}
-
-func renderCaptureWindowList(data any) string {
-	windows, _ := data.([]captureWindow)
-	if len(windows) == 0 {
-		return "未找到可捕获窗口\n"
-	}
-	var b strings.Builder
-	for _, window := range windows {
-		fmt.Fprintf(&b, "id=%d app=%s title=%s size=%dx%d pos=%d,%d\n",
-			window.ID, window.App, emptyAsDash(window.Title), window.Width, window.Height, window.X, window.Y)
-	}
-	return b.String()
-}
-
-func emptyAsDash(value string) string {
-	if strings.TrimSpace(value) == "" {
-		return "-"
-	}
-	return value
+	return c
 }

@@ -239,7 +239,6 @@ class DaemonRegistry:
         # 能正常应答的自建或回移 daemon 直接挡在外面。这个集合只用来在失败时
         # 换一句"请升级 daemon"的提示。
         newer_daemon_methods = {
-            "native_session_init", "native_chat", "native_respond", "native_cancel",
             "runtime_inventory_refresh",
             "terminal_session_start", "terminal_session_list", "terminal_session_input", "terminal_session_poll",
             "terminal_session_resize", "terminal_session_stop",

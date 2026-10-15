@@ -39,20 +39,12 @@ func (d *Dispatcher) ReadInputAttachment(ctx context.Context, path string) ([]by
 	// Markers are external input, unlike an explicit model Read tool call.
 	// Validate in the bound filesystem namespace before resolvePath expands it.
 	candidate := path
-	windows := d.spec.PathNamespace == "native" && (strings.Contains(d.cwd(), `\`) || len(d.cwd()) >= 2 && d.cwd()[1] == ':')
-	if windows {
-		candidate = strings.ReplaceAll(candidate, `\`, "/")
-		if strings.Contains(candidate, ":") {
-			return nil, fmt.Errorf("attachment must use a workspace-relative path")
-		}
-	}
+
 	if candidate == "" || strings.HasPrefix(candidate, "/") || strings.HasPrefix(candidate, "$") || strings.HasPrefix(candidate, "~") {
 		return nil, fmt.Errorf("attachment must use a workspace-relative path")
 	}
 	for _, component := range strings.Split(candidate, "/") {
-		if windows {
-			component = strings.TrimRight(component, " ")
-		}
+
 		if component == ".." {
 			return nil, fmt.Errorf("attachment must use a workspace-relative path")
 		}

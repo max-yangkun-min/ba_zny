@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any, Literal, TypeAlias
+from typing import TYPE_CHECKING, Any, TypeAlias
 
 from ..events import EventHandler
 
@@ -12,7 +12,7 @@ if TYPE_CHECKING:
     from ..protocols.tool_host import ToolRegistry
 
 Entry: TypeAlias = dict[str, Any]
-PathNamespace: TypeAlias = Literal["sandbox", "native"]
+
 
 BUILTIN_PROVIDERS = frozenset(
     {
@@ -72,7 +72,6 @@ class ToolCallContext:
     cwd: str
     workspace_root: str | None = None
     runtime_home: str | None = None
-    path_namespace: PathNamespace = "sandbox"
     cwd_resolver: Callable[[], str] | None = None
     workspace_root_resolver: Callable[[], str] | None = None
     tool_call_id: str | None = None

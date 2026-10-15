@@ -42,8 +42,8 @@ func TestRunnerOwnsChatAndStreamMetricFamilies(t *testing.T) {
 			t.Fatalf("missing runner family %s", name)
 		}
 	}
-	if strings.Contains(body, "blade_agent_native_") || strings.Contains(body, "blade_agent_server_") {
-		t.Fatal("runner must not duplicate Python native/server metric families")
+	if strings.Contains(body, "blade_agent_replay_") || strings.Contains(body, "blade_agent_server_") {
+		t.Fatal("runner must not duplicate Python replay/server metric families")
 	}
 }
 

@@ -65,7 +65,6 @@ def _daemon_context() -> ToolCallContext:
         loop_name="root",
         cwd="/opt/blade-workspace/llm2-proxy",
         runtime_home="/opt/blade-workspace",
-        path_namespace="native",
     )
 
 
@@ -122,41 +121,6 @@ async def test_file_tool_provider_resolves_relative_paths_from_context_cwd(tmp_p
     assert file_system.edit_calls == []
     assert file_system.list_calls == [f"{DISPLAY_ROOT}/nested"]
     assert file_system.grep_calls == [("print", f"{DISPLAY_ROOT}/nested", None)]
-
-
-@pytest.mark.asyncio
-async def test_file_tool_provider_preserves_daemon_native_paths() -> None:
-    file_system = _FakeFileSystem()
-    provider = FileToolProvider(file_system)
-
-    result = await provider.call_tool(
-        "Ls",
-        {"path": "internal"},
-        context=_daemon_context(),
-    )
-
-    assert not result.is_error
-    assert file_system.list_calls == [
-        "/opt/blade-workspace/llm2-proxy/internal"
-    ]
-
-
-@pytest.mark.asyncio
-async def test_daemon_project_write_is_not_reported_outside_workspace() -> None:
-    file_system = _FakeFileSystem()
-    provider = FileToolProvider(file_system)
-
-    result = await provider.call_tool(
-        "Write",
-        {"file_path": "notes.md", "content": "ok"},
-        context=_daemon_context(),
-    )
-
-    assert not result.is_error
-    assert file_system.write_calls == [
-        ("/opt/blade-workspace/llm2-proxy/notes.md", "ok")
-    ]
-    assert "位于当前工作空间之外" not in result.output
 
 
 @pytest.mark.asyncio
@@ -306,81 +270,6 @@ async def test_read_corrects_unique_filename_whitespace_difference(tmp_path: Pat
     assert "weekly" in result.output
     assert file_system.read_calls == [
         (f"{DISPLAY_ROOT}/周报-2026-06-07.md", 0, 2000),
-    ]
-
-
-@pytest.mark.asyncio
-async def test_native_read_skips_server_whitespace_correction(
-    tmp_path: Path,
-) -> None:
-    class NativeFileSystem(_FakeFileSystem):
-        async def read_file(
-            self,
-            path: str,
-            *,
-            offset: int = 0,
-            limit: int | None = None,
-        ) -> ReadResult:
-            self.read_calls.append((path, offset, limit))
-            return ReadResult("remote\n", "sum-remote", 1)
-
-    file_system = NativeFileSystem()
-    provider = FileToolProvider(file_system)
-    workspace = tmp_path / "native-workspace"
-    workspace.mkdir()
-    (workspace / "周报-2026-06-07.md").write_text("weekly\n", encoding="utf-8")
-    context = ToolCallContext(
-        session_id="s1",
-        loop_name="root",
-        cwd=str(workspace),
-        runtime_home=str(tmp_path),
-        path_namespace="native",
-    )
-
-    result = await provider.call_tool(
-        "Read",
-        {"file_path": "周报 -2026-06-07.md"},
-        context=context,
-    )
-
-    assert result.is_error is False
-    assert file_system.read_calls == [
-        (str(workspace / "周报 -2026-06-07.md"), 0, 2000),
-    ]
-
-
-@pytest.mark.asyncio
-async def test_windows_daemon_read_does_not_probe_path_on_server() -> None:
-    class WindowsDaemonFileSystem(_FakeFileSystem):
-        async def read_file(
-            self,
-            path: str,
-            *,
-            offset: int = 0,
-            limit: int | None = None,
-        ) -> ReadResult:
-            self.read_calls.append((path, offset, limit))
-            return ReadResult("windows\n", "sum-windows", 1)
-
-    file_system = WindowsDaemonFileSystem()
-    provider = FileToolProvider(file_system)
-    context = ToolCallContext(
-        session_id="s1",
-        loop_name="root",
-        cwd=r"C:\Users\alice\project",
-        runtime_home=r"C:\Users\alice",
-        path_namespace="native",
-    )
-
-    result = await provider.call_tool(
-        "Read",
-        {"file_path": r"reports\report.md"},
-        context=context,
-    )
-
-    assert result.is_error is False
-    assert file_system.read_calls == [
-        (r"C:\Users\alice\project\reports\report.md", 0, 2000),
     ]
 
 

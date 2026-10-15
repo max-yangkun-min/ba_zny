@@ -17,7 +17,7 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from blade_agent.host.sandbox.daemon_provider import daemon_native_path
+from blade_agent.host.daemon_paths import daemon_native_path
 from blade_agent.server import deps
 from blade_agent.server.daemon_registry import (
     DaemonDisconnected,
@@ -32,7 +32,6 @@ from blade_agent.server.session_computer_store import (
     build_views,
     computer_home,
     is_online,
-    primary_daemon_id,
     resolve_computer,
     safe_label,
 )
@@ -69,7 +68,6 @@ class ComputerResponse(BaseModel):
     last_seen_at: str | None = None
     online: bool
     enabled: bool
-    is_primary: bool
 
 
 class ComputerListResponse(BaseModel):
@@ -89,12 +87,10 @@ def _views(
     user_id: str,
     daemon_store: DaemonStore,
     computer_store: SessionComputerStore,
-    runtime_index,  # noqa: ANN001
 ) -> list[SessionComputerView]:
     return build_views(
         daemon_store.list_instances(user_id),
         computer_store.links(session_id),
-        primary_id=primary_daemon_id(runtime_index.get(session_id)),
     )
 
 
@@ -124,11 +120,10 @@ def list_computers(
     user_id: str = Depends(deps.get_current_user_id),
     daemon_store: DaemonStore = Depends(deps.get_daemon_store),
     computer_store: SessionComputerStore = Depends(deps.get_session_computer_store),
-    runtime_index=Depends(deps.get_session_runtime_index),  # noqa: ANN001
     engine=Depends(deps.get_engine),  # noqa: ANN001
 ) -> ComputerListResponse:
     _get_owned_session(engine, session_id, user_id)
-    views = _views(session_id, user_id, daemon_store, computer_store, runtime_index)
+    views = _views(session_id, user_id, daemon_store, computer_store)
     return ComputerListResponse(computers=[_to_response(view) for view in views])
 
 
@@ -139,7 +134,6 @@ def get_computer(
     user_id: str = Depends(deps.get_current_user_id),
     daemon_store: DaemonStore = Depends(deps.get_daemon_store),
     computer_store: SessionComputerStore = Depends(deps.get_session_computer_store),
-    runtime_index=Depends(deps.get_session_runtime_index),  # noqa: ANN001
     engine=Depends(deps.get_engine),  # noqa: ANN001
 ) -> ComputerResponse:
     _get_owned_session(engine, session_id, user_id)
@@ -148,7 +142,6 @@ def get_computer(
     views = build_views(
         [instance],
         computer_store.links(session_id),
-        primary_id=primary_daemon_id(runtime_index.get(session_id)),
     )
     return _to_response(views[0])
 
@@ -161,25 +154,16 @@ def set_computer_enabled(
     user_id: str = Depends(deps.get_current_user_id),
     daemon_store: DaemonStore = Depends(deps.get_daemon_store),
     computer_store: SessionComputerStore = Depends(deps.get_session_computer_store),
-    runtime_index=Depends(deps.get_session_runtime_index),  # noqa: ANN001
     engine=Depends(deps.get_engine),  # noqa: ANN001
 ) -> ComputerResponse:
     """启动或停止一台电脑。只写库，不向远程机器发任何 RPC，离线时也能登记。"""
     _get_owned_session(engine, session_id, user_id)
     instances = daemon_store.list_instances(user_id)
     instance = _resolve_or_404(instances, computer_ref)
-    primary_id = primary_daemon_id(runtime_index.get(session_id))
-
-    if not body.enabled and primary_id is not None and instance.id == primary_id:
-        raise HTTPException(
-            409,
-            f"「{safe_label(instance.label)}」是本次会话所在的电脑，"
-            "停用它等于拆掉会话自己的工作目录",
-        )
 
     computer_store.set_enabled(session_id, instance.id, user_id, body.enabled)
     views = build_views(
-        [instance], computer_store.links(session_id), primary_id=primary_id
+        [instance], computer_store.links(session_id)
     )
     return _to_response(views[0])
 
@@ -338,15 +322,13 @@ def _operable(
     engine,  # noqa: ANN001
     daemon_store: DaemonStore,
     computer_store: SessionComputerStore,
-    runtime_index,  # noqa: ANN001
 ) -> DaemonInstance:
     """能对这台电脑动手的三个前提：会话是本人的、电脑已启动、电脑在线。"""
     _get_owned_session(engine, session_id, user_id)
     instances = daemon_store.list_instances(user_id)
     instance = _resolve_or_404(instances, computer_ref)
 
-    primary_id = primary_daemon_id(runtime_index.get(session_id))
-    enabled = instance.id == primary_id or computer_store.is_enabled(
+    enabled = computer_store.is_enabled(
         session_id, instance.id
     )
     if not enabled:
@@ -366,11 +348,10 @@ def _operable_dep(
     user_id: str = Depends(deps.get_current_user_id),
     daemon_store: DaemonStore = Depends(deps.get_daemon_store),
     computer_store: SessionComputerStore = Depends(deps.get_session_computer_store),
-    runtime_index=Depends(deps.get_session_runtime_index),  # noqa: ANN001
     engine=Depends(deps.get_engine),  # noqa: ANN001
 ) -> DaemonInstance:
     return _operable(
-        session_id, computer_ref, user_id, engine, daemon_store, computer_store, runtime_index
+        session_id, computer_ref, user_id, engine, daemon_store, computer_store
     )
 
 
@@ -386,6 +367,7 @@ async def report_computer(
 
 @router.post("/{computer_ref}/exec")
 async def exec_command(
+    session_id: str,
     body: ExecRequest,
     instance: DaemonInstance = Depends(_operable_dep),
     registry: DaemonRegistry = Depends(deps.get_daemon_registry),
@@ -401,7 +383,7 @@ async def exec_command(
     cwd = _anchor(instance, body.cwd or "")
     execution_id = (body.execution_id or "").strip() or uuid.uuid4().hex
 
-    # prepare → execute 两段式和 DaemonSandboxProvider 一致：先登记再执行，
+    # prepare → execute 两段式：先登记再执行，
     # 这样取消请求即使赶在执行开始之前到达也能生效。
     await _rpc(
         registry, instance, "prepare_execution", {"execution_id": execution_id}, timeout=15
@@ -416,7 +398,7 @@ async def exec_command(
             "cwd": cwd,
             "agent_access": True,
             "timeout_sec": timeout,
-            "env": body.env or {},
+            "env": {**(body.env or {}), "BLADE_SESSION_ID": session_id},
         },
         timeout=timeout + 15,
     )

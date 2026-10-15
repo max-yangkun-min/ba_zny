@@ -95,10 +95,8 @@ func TestPluginDispatchReadsCurrentInstallationSelectionAndDigest(t *testing.T) 
 	defer db.Close()
 	for _, query := range []string{
 		`CREATE TABLE users(id TEXT,org_id TEXT)`, `CREATE TABLE sessions(id TEXT,user_id TEXT,plugin_selection TEXT)`,
-		`CREATE TABLE session_runtime(session_id TEXT,runtime_type TEXT)`,
 		`CREATE TABLE plugin_installation(org_id TEXT,owner_id TEXT,plugin_id TEXT,digest TEXT,package_root TEXT,PRIMARY KEY(org_id,owner_id,plugin_id))`,
 		`INSERT INTO users VALUES('alice','org-a'),('bob','org-b')`, `INSERT INTO sessions VALUES('one','alice','["crm"]'),('two','bob','["crm"]')`,
-		`INSERT INTO session_runtime VALUES('one','sandbox'),('two','sandbox')`,
 	} {
 		if _, err = db.Exec(query); err != nil {
 			t.Fatal(err)

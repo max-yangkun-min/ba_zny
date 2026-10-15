@@ -61,7 +61,7 @@ func TestSearchWorksWithSingleSQLiteConnection(t *testing.T) {
 	db := fixture(t)
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(`CREATE TABLE session_search_documents (session_id TEXT PRIMARY KEY,user_id TEXT NOT NULL,body TEXT NOT NULL,history_signature TEXT NOT NULL,indexed_at TEXT NOT NULL); CREATE TABLE session_search_files (session_id TEXT NOT NULL,path TEXT NOT NULL,user_id TEXT NOT NULL,name TEXT NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(session_id,path)); CREATE TABLE session_search_file_indexes (session_id TEXT PRIMARY KEY,user_id TEXT NOT NULL,indexed_at TEXT NOT NULL); CREATE TABLE agent_board_session (session_id TEXT PRIMARY KEY); CREATE TABLE session_runtime (session_id TEXT PRIMARY KEY,runtime_type TEXT NOT NULL); CREATE TABLE session_service_routes (session_id TEXT PRIMARY KEY,service_url TEXT NOT NULL)`); err != nil {
+	if _, err := db.Exec(`CREATE TABLE session_search_documents (session_id TEXT PRIMARY KEY,user_id TEXT NOT NULL,body TEXT NOT NULL,history_signature TEXT NOT NULL,indexed_at TEXT NOT NULL); CREATE TABLE session_search_files (session_id TEXT NOT NULL,path TEXT NOT NULL,user_id TEXT NOT NULL,name TEXT NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(session_id,path)); CREATE TABLE session_search_file_indexes (session_id TEXT PRIMARY KEY,user_id TEXT NOT NULL,indexed_at TEXT NOT NULL); CREATE TABLE agent_board_session (session_id TEXT PRIMARY KEY); CREATE TABLE session_service_routes (session_id TEXT PRIMARY KEY,service_url TEXT NOT NULL)`); err != nil {
 		t.Fatal(err)
 	}
 	result, err := NewReader(db, SQLite).Search(context.Background(), t.TempDir(), "u1", "one", 50)
@@ -75,14 +75,12 @@ func TestSearchAllowsSandboxRuntimeSessions(t *testing.T) {
 	defer db.Close()
 	if _, err := db.Exec(`
 		CREATE TABLE agent_board_session (session_id TEXT PRIMARY KEY);
-		CREATE TABLE session_runtime (session_id TEXT PRIMARY KEY, runtime_type TEXT NOT NULL);
- CREATE TABLE session_service_routes(session_id TEXT PRIMARY KEY,service_url TEXT);
+		CREATE TABLE session_service_routes(session_id TEXT PRIMARY KEY,service_url TEXT);
  INSERT INTO session_service_routes VALUES('s1','http://127.0.0.1:18028');
 		CREATE TABLE session_search_documents (
 			session_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, body TEXT NOT NULL,
 			history_signature TEXT NOT NULL, indexed_at TEXT NOT NULL
 		);
-		INSERT INTO session_runtime VALUES ('s1', 'sandbox');
 		INSERT INTO session_search_documents VALUES
 			('s1', 'u1', 'sandbox body', 'missing', '2026-01-01T00:00:00Z');
 	`); err != nil {

@@ -59,14 +59,14 @@ func TestStagedWriteCommitOutlivesAbortAndDrainsAtShutdown(t *testing.T) {
 		t.Fatal(err)
 	}
 	data := []byte("one local write")
-	requireRuntimeOK(t, runtimeControl(t, s, "commit-scope", 1, "open"))
+
 	p := stagedParams(writeFileParams{Path: path}, data)
-	p.runtimeScope = runtimeScope{"commit-scope", 1}
+
 	id := stagedUpload(t, s, owner, p, data)
-	gate := s.runtimeGateFor("commit-scope")
+
 	committed := make(chan response, 1)
 	go func() {
-		committed <- stagedRPC(t, s, owner, "commit_file_write", fileWriteChunkParams{runtimeScope: p.runtimeScope, FileWriteChunkParams: daemonrpc.FileWriteChunkParams{WriteID: id}})
+		committed <- stagedRPC(t, s, owner, "commit_file_write", fileWriteChunkParams{FileWriteChunkParams: daemonrpc.FileWriteChunkParams{WriteID: id}})
 		close(committed)
 	}()
 	t.Cleanup(func() {
@@ -88,10 +88,7 @@ func TestStagedWriteCommitOutlivesAbortAndDrainsAtShutdown(t *testing.T) {
 		s.fileWriteMu.Lock()
 		active := s.fileWriteActive
 		s.fileWriteMu.Unlock()
-		gate.mu.Lock()
-		admitted := gate.active > 0
-		gate.mu.Unlock()
-		if active == 1 && admitted {
+		if active == 1 {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -104,14 +101,11 @@ func TestStagedWriteCommitOutlivesAbortAndDrainsAtShutdown(t *testing.T) {
 	commandDone, commandCancelled := make(chan struct{}), make(chan struct{})
 	close(commandDone)
 	s.running = map[string]*runningExecution{"fixture": {cmd: &exec.Cmd{}, done: commandDone, terminationDone: commandCancelled}}
-	nativeCancelled, nativeRelease := make(chan struct{}, 1), make(chan struct{})
-	close(nativeRelease)
-	s.nativeSessions = map[string]nativeSession{"fixture": &blockingNativeSession{entered: nativeCancelled, release: nativeRelease}}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	shutdown := make(chan error, 1)
 	go func() { shutdown <- s.shutdownRuntimeProcesses(ctx) }()
-	for _, initiated := range []<-chan struct{}{commandCancelled, nativeCancelled} {
+	for _, initiated := range []<-chan struct{}{commandCancelled} {
 		select {
 		case <-initiated:
 		case <-time.After(3 * time.Second):

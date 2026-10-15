@@ -80,7 +80,7 @@ func TestCallsUseCompletionNodeAndMigrationKeepsCursor(t *testing.T) {
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	for _, q := range []string{`CREATE TABLE sessions(id TEXT)`, `INSERT INTO sessions VALUES('moved')`, `CREATE TABLE session_runtime(session_id TEXT,runtime_type TEXT)`, `INSERT INTO session_runtime VALUES('moved','sandbox')`, `CREATE TABLE llm_call_metrics(id TEXT,session_id TEXT,finished_at TEXT,completion_tokens INTEGER,error TEXT,node_id TEXT,stream_duration_ms REAL)`} {
+	for _, q := range []string{`CREATE TABLE sessions(id TEXT)`, `INSERT INTO sessions VALUES('moved')`, `CREATE TABLE llm_call_metrics(id TEXT,session_id TEXT,finished_at TEXT,completion_tokens INTEGER,error TEXT,node_id TEXT,stream_duration_ms REAL)`} {
 		if _, e = db.Exec(q); e != nil {
 			t.Fatal(e)
 		}
@@ -155,7 +155,6 @@ func TestCatalogIncludesLocalSessionsWithoutLease(t *testing.T) {
 	db.SetMaxOpenConns(1)
 	for _, q := range []string{
 		`CREATE TABLE sessions(id TEXT,user_id TEXT,intent TEXT,status TEXT,created_at TEXT,updated_at TEXT,model TEXT,solution_id TEXT)`,
-		`CREATE TABLE session_runtime(session_id TEXT,runtime_type TEXT)`,
 		`CREATE TABLE session_activity_lease(session_id TEXT,owner_id TEXT,status TEXT,expires_at TEXT,started_at TEXT)`,
 		`CREATE TABLE users(id TEXT,username TEXT,display_name TEXT)`,
 		`CREATE TABLE agent_board_session(session_id TEXT,board_task_id TEXT,session_type TEXT)`,
@@ -166,13 +165,8 @@ func TestCatalogIncludesLocalSessionsWithoutLease(t *testing.T) {
 		}
 	}
 	workspace := t.TempDir()
-	for _, id := range []string{"old-local", "remote", "live", "daemon"} {
+	for _, id := range []string{"old-local", "remote", "live"} {
 		db.Exec(`INSERT INTO sessions VALUES(?,'u','title','completed','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z','','')`, id)
-		runtime := "sandbox"
-		if id == "daemon" {
-			runtime = "daemon"
-		}
-		db.Exec(`INSERT INTO session_runtime VALUES(?,?)`, id, runtime)
 		if id != "remote" {
 			if err := os.Mkdir(filepath.Join(workspace, id), 0700); err != nil {
 				t.Fatal(err)
@@ -186,7 +180,7 @@ func TestCatalogIncludesLocalSessionsWithoutLease(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(items) != 2 {
-		t.Fatalf("catalog lost local history or leaked remote/daemon: %+v", items)
+		t.Fatalf("catalog lost local history or leaked remote: %+v", items)
 	}
 	for _, item := range items {
 		if item.observed != (item.ID == "live") {

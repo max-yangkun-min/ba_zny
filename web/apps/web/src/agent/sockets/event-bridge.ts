@@ -288,7 +288,7 @@ export class AppEventRouter {
         {
           type: "capture",
           content: streamId,
-          title: `运行窗口捕获 ${streamId.slice(-6)}`,
+          title: `电脑窗口 ${streamId.slice(-6)}`,
           key: `capture:${streamId}`,
           revision: typeof data.seq === "number" ? data.seq : Date.now(),
         },

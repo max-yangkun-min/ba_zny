@@ -35,7 +35,6 @@ async def manual_socket(tmp_path, monkeypatch):
     monkeypatch.setattr(handlers, "get_engine", lambda: engine)
     monkeypatch.setattr(handlers, "_require_session_owner", AsyncMock(return_value=True))
     monkeypatch.setattr(handlers, "_license_ok", AsyncMock(return_value=True))
-    monkeypatch.setattr(handlers, "get_session_runtime_index", lambda: SimpleNamespace(get=lambda sid: None))
     monkeypatch.setattr(handlers, "get_session_message_queue", lambda: SimpleNamespace(set_run_starter=Mock()))
     sio = socketio.AsyncServer(async_mode="asgi", ping_interval=1, ping_timeout=1)
     sio.emit = AsyncMock()

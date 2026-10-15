@@ -6,80 +6,6 @@ from types import SimpleNamespace
 import pytest
 
 
-@pytest.mark.parametrize("has_pending", [False, True])
-def test_invalidating_native_pending_request_interrupts_every_old_turn(
-    monkeypatch, has_pending: bool
-) -> None:
-    from blade_agent.server import socketio_daemon
-
-    done = asyncio.Event()
-    monkeypatch.setattr(
-        socketio_daemon,
-        "_native_pending_requests",
-        {"s1": {"request_id": 7}} if has_pending else {},
-    )
-    monkeypatch.setattr(socketio_daemon, "_native_turn_status", {})
-    monkeypatch.setattr(socketio_daemon, "_native_turn_events", {"s1": done})
-    monkeypatch.setattr(socketio_daemon, "_native_turn_generations", {"s1": 2})
-
-    socketio_daemon.invalidate_native_pending_request("s1")
-
-    assert socketio_daemon.native_pending_request("s1") is None
-    assert socketio_daemon._native_turn_status["s1"] == "interrupted"
-    assert done.is_set()
-
-
-def test_invalidating_old_generation_preserves_newer_native_turn(monkeypatch) -> None:
-    from blade_agent.server import socketio_daemon
-
-    new_done = asyncio.Event()
-    monkeypatch.setattr(
-        socketio_daemon,
-        "_native_pending_requests",
-        {"s1": {"request_id": 7, "runtime_generation": 2}},
-    )
-    monkeypatch.setattr(socketio_daemon, "_native_turn_status", {"s1": "running"})
-    monkeypatch.setattr(socketio_daemon, "_native_turn_events", {"s1": new_done})
-    monkeypatch.setattr(socketio_daemon, "_native_turn_generations", {"s1": 3})
-
-    socketio_daemon.invalidate_native_pending_request("s1", 2)
-
-    assert socketio_daemon.native_pending_request("s1") is None
-    assert socketio_daemon._native_turn_status["s1"] == "running"
-    assert not new_done.is_set()
-
-
-@pytest.mark.asyncio
-async def test_closing_native_event_interrupts_without_disconnect(monkeypatch) -> None:
-    from blade_agent.server import socketio_daemon
-
-    done = asyncio.Event()
-    binding = SimpleNamespace(
-        daemon_id="daemon-1",
-        runtime_type="native",
-        runtime_state="closing",
-        runtime_generation=2,
-    )
-    index = SimpleNamespace(
-        get=lambda _session_id: (_ for _ in ()).throw(AssertionError("active lookup")),
-        get_including_closed=lambda _session_id: binding,
-    )
-    monkeypatch.setattr(socketio_daemon, "get_session_runtime_index", lambda: index)
-    monkeypatch.setattr(socketio_daemon, "_native_pending_requests", {"s1": {"request_id": 7}})
-    monkeypatch.setattr(socketio_daemon, "_native_turn_status", {})
-    monkeypatch.setattr(socketio_daemon, "_native_turn_events", {"s1": done})
-    monkeypatch.setattr(socketio_daemon, "_native_turn_generations", {"s1": 2})
-
-    await socketio_daemon._forward_native_event(
-        {"session_id": "s1", "event_type": "llm:response:done", "payload": {}},
-        daemon_id="daemon-1",
-    )
-
-    assert socketio_daemon.native_pending_request("s1") is None
-    assert socketio_daemon._native_turn_status["s1"] == "interrupted"
-    assert done.is_set()
-
-
 @pytest.mark.asyncio
 async def test_daemon_control_transactions_leave_event_loop(tmp_path, monkeypatch) -> None:
     """A blocked heartbeat commit must not stall other loop tasks or skip inventory."""
@@ -90,7 +16,7 @@ async def test_daemon_control_transactions_leave_event_loop(tmp_path, monkeypatc
     from starlette.websockets import WebSocketDisconnect
 
     from blade_agent.host import db
-    from blade_agent.server import daemon_builtin_provision, socketio_daemon
+    from blade_agent.server import socketio_daemon
     from blade_agent.server.daemon_registry import DaemonRegistry
     from blade_agent.server.daemon_store import DaemonStore
 
@@ -119,8 +45,6 @@ async def test_daemon_control_transactions_leave_event_loop(tmp_path, monkeypatc
     async def noop(*_args):
         pass
 
-    monkeypatch.setattr(socketio_daemon, "_recover_daemon_task_runs", noop)
-    monkeypatch.setattr(daemon_builtin_provision, "provision_builtin_skills", noop)
     monkeypatch.setattr(socketio_daemon, "_heartbeat_loop", noop)
 
     class Socket:
@@ -179,7 +103,7 @@ async def test_overlapping_daemon_handshakes_keep_arrival_order(monkeypatch) -> 
 
     from starlette.websockets import WebSocketDisconnect
 
-    from blade_agent.server import daemon_builtin_provision, socketio_daemon
+    from blade_agent.server import socketio_daemon
     from blade_agent.server.daemon_registry import DaemonRegistry
 
     loop = asyncio.get_running_loop()
@@ -204,9 +128,7 @@ async def test_overlapping_daemon_handshakes_keep_arrival_order(monkeypatch) -> 
     async def noop(*_args):
         pass
 
-    monkeypatch.setattr(socketio_daemon, "_recover_daemon_task_runs", noop)
     monkeypatch.setattr(socketio_daemon, "_heartbeat_loop", noop)
-    monkeypatch.setattr(daemon_builtin_provision, "provision_builtin_skills", noop)
     store = SimpleNamespace(verify_key=verify_key, upsert_instance=upsert_instance)
 
     class Socket:
@@ -259,3 +181,68 @@ async def test_overlapping_daemon_handshakes_keep_arrival_order(monkeypatch) -> 
         await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 4)
     assert not registry.is_online("machine-1")
     assert not registry._handshake_locks
+
+
+@pytest.mark.asyncio
+async def test_capture_requires_current_owned_computer_link(tmp_path, monkeypatch) -> None:
+    """A pushed image cannot bypass disabled links, tenant isolation or deleted sessions."""
+    import threading
+    from unittest.mock import AsyncMock
+
+    import sqlalchemy as sa
+    from sqlalchemy import event
+
+    from blade_agent.host import db
+    from blade_agent.host.db_models import SessionRow
+    from blade_agent.server import deps, socketio_daemon
+    from blade_agent.server.session_computer_store import SessionComputerStore
+
+    path = tmp_path / "capture.db"
+    store = SessionComputerStore(path)
+    with store._session() as session:
+        session.add_all([
+            SessionRow(id="mine", intent="test", user_id="u1", created_at="now", updated_at="now"),
+            SessionRow(id="theirs", intent="test", user_id="u2", created_at="now", updated_at="now"),
+        ])
+        session.commit()
+    store.set_enabled("mine", "d1", "u1", True)
+    # Even a stale/corrupt link cannot authorize another owner's session.
+    store.set_enabled("theirs", "d1", "u1", True)
+    emit = AsyncMock()
+    monkeypatch.setattr(deps, "get_session_computer_store", lambda: store)
+    monkeypatch.setattr(deps, "get_socketio_server", lambda: SimpleNamespace(emit=emit))
+    loop_thread = threading.get_ident()
+    queries = []
+
+    def on_query(*_args):
+        assert threading.get_ident() != loop_thread
+        queries.append(1)
+
+    engine = db.get_engine(path)
+
+    async def forward(sid="mine", daemon="d1", user="u1", kind="daemon:capture_frame"):
+        message = {"type": kind, "session_id": sid, "stream_id": "cap_test", "data_base64": "frame"}
+        event.listen(engine, "before_cursor_execute", on_query)
+        before = len(queries)
+        try:
+            await socketio_daemon._forward_capture_event(message, daemon_id=daemon, user_id=user)
+        finally:
+            event.remove(engine, "before_cursor_execute", on_query)
+        assert len(queries) == before + 1  # Single query per frame, no loop-thread IO.
+        return message
+
+    for kind in ("daemon:capture_frame", "daemon:capture_stopped"):
+        message = await forward(kind=kind)
+        emit.assert_awaited_with(kind, message, room="mine")
+    emit.reset_mock()
+    await forward(daemon="unlinked")
+    await forward(user="u2")
+    await forward(sid="theirs")
+    store.set_enabled("mine", "d1", "u1", False)
+    await forward()
+    store.set_enabled("mine", "d1", "u1", True)
+    with store._session() as session:
+        session.execute(sa.delete(SessionRow).where(SessionRow.id == "mine"))
+        session.commit()
+    await forward()
+    emit.assert_not_awaited()

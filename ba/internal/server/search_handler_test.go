@@ -58,7 +58,7 @@ func TestSearchSessionPayloadIncludesUserSandboxPorts(t *testing.T) {
 	reader := sessions.NewReader(db, sessions.SQLite)
 	handler := NewSearchHandlerWithReader(reader, nil, "")
 	userID := "u1"
-	payload := handler.searchSessionPayload(context.Background(), sessions.Session{ID: "s1", UserID: &userID}, nil)
+	payload := handler.searchSessionPayload(context.Background(), sessions.Session{ID: "s1", UserID: &userID})
 	ports, ok := payload["ports"].([]map[string]int)
 	if !ok {
 		t.Fatalf("ports=%#v, want serialized port mappings", payload["ports"])

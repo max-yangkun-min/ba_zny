@@ -325,8 +325,7 @@ class EngineSessionCreateMixin:
                     self._session_manager.user_workspace(session_id),
                 )
             # 用户文件写入持久 Workspace；Skill 运行副本写入 ~/.blade/runtime，
-            # 两者不能再依赖同一个 session_dir 子目录。daemon 项目目录不在
-            # Server 文件系统上，只记录路径，不在本机创建同名目录。
+            # 两者不能再依赖同一个 session_dir 子目录。
             user_workspace = self._session_manager.sandbox_workspace_for_session(
                 session_id
             )

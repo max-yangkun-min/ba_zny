@@ -186,7 +186,6 @@ class EngineTokenCountMixin:
                 self._session_manager.workspace_display_path(session_id)
             ),
             runtime_home=workspace_context.runtime_home,
-            path_namespace=workspace_context.path_namespace,
             user_workspace=Path(session_dir),
             session_skill_root=session_skill_root,
             session_skill_display_root=self._session_skill_display_root(session_id),

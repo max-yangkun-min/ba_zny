@@ -106,7 +106,7 @@ func newDaemonConnectCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "connect",
-		Short: "连接到 Blade Agent 后端，作为本地开发运行时",
+		Short: "连接到 Blade Agent 后端，提供远程电脑能力",
 		Long: `启动 daemon client 模式，通过 WebSocket 连接到 Blade Agent 后端。
 连接后，新会话的文件读写、命令执行等操作将在本机执行，替代 Docker 沙盒。
 

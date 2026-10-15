@@ -10,7 +10,7 @@ from itertools import islice
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Sequence, cast
 
-from blade_agent.core.runtime.types import PathNamespace, ToolSpec
+from blade_agent.core.runtime.types import  ToolSpec
 from blade_agent.host.network_env import NetworkEnv, ServiceInfo
 from blade_agent.host.service_endpoints import (
     internal_service_urls,
@@ -245,7 +245,6 @@ class PromptBuilder:
         today: date | None = None,
         cwd: str | None = None,
         runtime_home: str | None = None,
-        path_namespace: str = "sandbox",
         user_workspace: Path | None = None,
         session_skill_root: Path | None = None,
         session_skill_display_root: str | PurePosixPath | None = None,
@@ -272,7 +271,6 @@ class PromptBuilder:
             lease_binding="",
             validate_host_path=user_workspace is not None,
             runtime_home=runtime_home,
-            path_namespace=cast(PathNamespace, path_namespace),
         )
         context = AssembleContext(
             session_id=session_id or "",

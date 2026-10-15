@@ -36,6 +36,10 @@ def offline_app_runtime(monkeypatch, offline_model_http):
         result = original_init(*args, **kwargs)
         engine = deps.get_engine()
         bind_offline_history(engine.session_manager, maintenance_owner=engine)
+        # Route units substitute execution transport only; dedicated sandbox
+        # sync tests install their real SandboxServiceProvider on this resolver.
+        monkeypatch.setattr(engine.skill_use_service._kernel, "_runtime_resolver",
+            lambda _sid: SimpleNamespace(sandbox=SimpleNamespace(provider=None)))
         return result
 
     monkeypatch.setattr(app_module, "init_deps", init_route_services)

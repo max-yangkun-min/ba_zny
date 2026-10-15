@@ -167,7 +167,6 @@ class WorkspaceToolProvider:
                 requested,
                 user_workspace=context.workspace_root or context.cwd,
                 runtime_home=context.runtime_home,
-                path_namespace=context.path_namespace,
                 path_env=path_env,
             ).as_display()
         windows = _is_windows_path(requested)

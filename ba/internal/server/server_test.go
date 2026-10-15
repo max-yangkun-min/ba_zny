@@ -758,10 +758,6 @@ func TestResolveSessionWorkspacePathUsesExecutionSessionProjectDefaultOrder(t *t
 			id INTEGER PRIMARY KEY, task_id INTEGER, generation INTEGER,
 			session_id TEXT, execution_json TEXT
 		);
-		CREATE TABLE session_runtime (
-			session_id TEXT PRIMARY KEY, runtime_type TEXT NOT NULL, daemon_id TEXT,
-			agent_runtime_id TEXT, provider_thread_id TEXT, blade_home TEXT, bound_at TEXT NOT NULL
-		);
 		INSERT INTO agent_board_project VALUES (7, '/placeholder');
 		INSERT INTO agent_board_session VALUES (7, 'owned');
 	`); err != nil {
@@ -824,10 +820,6 @@ func TestGatewayCORSWrapsEarlyResponses(t *testing.T) {
 func TestResolveSessionWorkspacePathKeepsOwnerlessLegacyFallbackWithResolver(t *testing.T) {
 	db := sessionHandlerDB(t)
 	if _, err := db.Exec(`
-		CREATE TABLE session_runtime (
-			session_id TEXT PRIMARY KEY, runtime_type TEXT NOT NULL, daemon_id TEXT,
-			agent_runtime_id TEXT, provider_thread_id TEXT, blade_home TEXT, bound_at TEXT NOT NULL
-		);
 		UPDATE sessions SET user_id = NULL, workspace_path = NULL WHERE id = 'owned';
 	`); err != nil {
 		t.Fatal(err)
@@ -849,196 +841,9 @@ func TestResolveSessionWorkspacePathKeepsOwnerlessLegacyFallbackWithResolver(t *
 
 func TestResolveSessionWorkspacePathFailsClosedForDaemon(t *testing.T) {
 	db := sessionHandlerDB(t)
-	if _, err := db.Exec(`
-		CREATE TABLE session_runtime (
-			session_id TEXT PRIMARY KEY, runtime_type TEXT NOT NULL, daemon_id TEXT,
-			agent_runtime_id TEXT, provider_thread_id TEXT, blade_home TEXT, bound_at TEXT NOT NULL
-		);
-		INSERT INTO session_runtime (session_id, runtime_type, daemon_id, bound_at)
-		VALUES ('owned', 'native', 'daemon-1', '2026-01-01T00:00:00Z');
-	`); err != nil {
-		t.Fatal(err)
-	}
 	reader := sessions.NewReader(db, sessions.SQLite)
 	if got, err := resolveSessionWorkspacePath(context.Background(), t.TempDir(), reader, "owned"); !errors.Is(err, workspace.ErrSessionMissing) || got != "" {
 		t.Fatalf("daemon path=%q err=%v, want fail closed", got, err)
-	}
-}
-
-func TestResolveSessionWorkspacePathFailsClosedOnRuntimeLookupFailure(t *testing.T) {
-	db := sessionHandlerDB(t)
-	reader := sessions.NewReader(db, sessions.SQLite)
-	// session_runtime is intentionally absent.  A missing routing table is a
-	// deployment/schema failure for the cut-over, not evidence of a local
-	// session, so the resolver must not select <root>/<session>/workspace.
-	if got, err := resolveSessionWorkspacePath(context.Background(), t.TempDir(), reader, "owned"); !errors.Is(err, ErrDaemonLookupUnavailable) || got != "" {
-		t.Fatalf("runtime lookup path=%q err=%v, want fail closed", got, err)
-	}
-}
-
-func TestResolveSessionWorkspacePathFailsClosedForDaemonWithoutBinding(t *testing.T) {
-	db := sessionHandlerDB(t)
-	if _, err := db.Exec(`CREATE TABLE session_runtime (
-		session_id TEXT PRIMARY KEY, runtime_type TEXT NOT NULL, daemon_id TEXT,
-		agent_runtime_id TEXT, provider_thread_id TEXT, blade_home TEXT, bound_at TEXT NOT NULL
-	)`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`INSERT INTO session_runtime (session_id, runtime_type, bound_at) VALUES ('owned', 'daemon', '2026-01-01T00:00:00Z')`); err != nil {
-		t.Fatal(err)
-	}
-	reader := sessions.NewReader(db, sessions.SQLite)
-	if got, err := resolveSessionWorkspacePath(context.Background(), t.TempDir(), reader, "owned"); !errors.Is(err, workspace.ErrSessionMissing) || got != "" {
-		t.Fatalf("partial daemon path=%q err=%v, want fail closed", got, err)
-	}
-}
-
-func TestDaemonAwareHandlerFailsClosedForDaemonRequests(t *testing.T) {
-	db, err := sql.Open("sqlite", ":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	if _, err := db.Exec(`
-		CREATE TABLE session_runtime (
-			session_id TEXT PRIMARY KEY, runtime_type TEXT NOT NULL, daemon_id TEXT,
-			agent_runtime_id TEXT, provider_thread_id TEXT, blade_home TEXT, bound_at TEXT NOT NULL
-		);
-		INSERT INTO session_runtime (session_id, runtime_type, daemon_id, bound_at)
-		VALUES ('s1', 'daemon', 'desktop-1', '2026-01-01T00:00:00Z');
-	`); err != nil {
-		t.Fatal(err)
-	}
-	reader := sessions.NewReader(db, sessions.SQLite)
-	var localCalls int
-	local := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		localCalls++
-		w.WriteHeader(http.StatusTeapot)
-	})
-	h := daemonAwareHandler(local, reader)
-	// This helper remains reserved for routes that need a daemon workspace
-	// delegate; checkpoint routes intentionally do not use it.
-	req := httptest.NewRequest(http.MethodGet, "/api/sessions/s1/files/a.txt", nil)
-	req.SetPathValue("session_id", "s1")
-	resp := httptest.NewRecorder()
-	h.ServeHTTP(resp, req)
-	if resp.Code != http.StatusNotImplemented || localCalls != 0 {
-		t.Fatalf("status=%d local=%d body=%s", resp.Code, localCalls, resp.Body.String())
-	}
-}
-
-func TestDaemonAwareHandlerNeverFallsThroughForIncompleteDaemonBinding(t *testing.T) {
-	db, err := sql.Open("sqlite", ":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	if _, err := db.Exec(`
-		CREATE TABLE session_runtime (
-			session_id TEXT PRIMARY KEY, runtime_type TEXT NOT NULL, daemon_id TEXT,
-			agent_runtime_id TEXT, provider_thread_id TEXT, blade_home TEXT, bound_at TEXT NOT NULL
-		);
-		INSERT INTO session_runtime (session_id, runtime_type, daemon_id, bound_at)
-		VALUES ('s1', 'native', NULL, '2026-01-01T00:00:00Z');
-	`); err != nil {
-		t.Fatal(err)
-	}
-	reader := sessions.NewReader(db, sessions.SQLite)
-	var localCalls int
-	local := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		localCalls++
-		w.WriteHeader(http.StatusTeapot)
-	})
-	h := daemonAwareHandler(local, reader)
-	req := httptest.NewRequest(http.MethodGet, "/api/sessions/s1/files/a.txt", nil)
-	req.SetPathValue("session_id", "s1")
-	resp := httptest.NewRecorder()
-	h.ServeHTTP(resp, req)
-	if resp.Code != http.StatusNotImplemented || localCalls != 0 {
-		t.Fatalf("status=%d local=%d body=%s", resp.Code, localCalls, resp.Body.String())
-	}
-}
-
-func TestDaemonAwareHandlerFailsClosedOnRuntimeLookupFailure(t *testing.T) {
-	db, err := sql.Open("sqlite", ":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	reader := sessions.NewReader(db, sessions.SQLite)
-	var localCalls int
-	local := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		localCalls++
-		w.WriteHeader(http.StatusTeapot)
-	})
-	h := daemonAwareHandler(local, reader)
-	req := httptest.NewRequest(http.MethodGet, "/api/sessions/s1/files/a.txt", nil)
-	req.SetPathValue("session_id", "s1")
-	resp := httptest.NewRecorder()
-	h.ServeHTTP(resp, req)
-	if resp.Code != http.StatusServiceUnavailable || localCalls != 0 {
-		t.Fatalf("status=%d local=%d body=%s", resp.Code, localCalls, resp.Body.String())
-	}
-}
-
-func TestDaemonAwareHandlerReturnsUnavailableWithoutClassifierOrProxy(t *testing.T) {
-	localCalls := 0
-	local := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		localCalls++
-		w.WriteHeader(http.StatusTeapot)
-	})
-	h := daemonAwareHandler(local, nil)
-	req := httptest.NewRequest(http.MethodGet, "/api/sessions/s1/files/a.txt", nil)
-	req.SetPathValue("session_id", "s1")
-	resp := httptest.NewRecorder()
-	h.ServeHTTP(resp, req)
-	if resp.Code != http.StatusServiceUnavailable || localCalls != 0 {
-		t.Fatalf("status=%d local=%d body=%s", resp.Code, localCalls, resp.Body.String())
-	}
-}
-
-func TestDaemonAwareAfterAuthDoesNotExposeRuntimeToUnauthenticatedCaller(t *testing.T) {
-	database, err := sql.Open("sqlite", ":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close()
-	if _, err := database.Exec(`
-		CREATE TABLE sessions(id TEXT PRIMARY KEY, user_id TEXT, shared BOOLEAN);
-		CREATE TABLE session_runtime(session_id TEXT PRIMARY KEY, runtime_type TEXT NOT NULL,
-			daemon_id TEXT, agent_runtime_id TEXT, provider_thread_id TEXT, blade_home TEXT,
-			bound_at TEXT NOT NULL);
-		INSERT INTO sessions VALUES ('s1', 'owner', 0);
-		INSERT INTO session_runtime(session_id, runtime_type, daemon_id, bound_at)
-		VALUES ('s1', 'daemon', 'desktop-1', '2026-01-01T00:00:00Z');
-	`); err != nil {
-		t.Fatal(err)
-	}
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = w.Write([]byte(`{"detail":"Not authenticated"}`))
-	}))
-	defer upstream.Close()
-	client, err := auth.NewClient(upstream.URL, upstream.Client(), 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	reader := sessions.NewReader(database, sessions.SQLite)
-	localCalls := 0
-	local := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		localCalls++
-		w.WriteHeader(http.StatusTeapot)
-	})
-	h := daemonAwareAfterAuth(local, reader, func(next http.Handler) http.Handler {
-		return auth.RequireOwnedSession(client, database, next)
-	})
-	req := httptest.NewRequest(http.MethodGet, "/api/sessions/s1/checkpoints", nil)
-	req.SetPathValue("session_id", "s1")
-	resp := httptest.NewRecorder()
-	h.ServeHTTP(resp, req)
-	if resp.Code != http.StatusUnauthorized || localCalls != 0 {
-		t.Fatalf("status=%d local=%d body=%s", resp.Code, localCalls, resp.Body.String())
 	}
 }
 

@@ -397,7 +397,13 @@ async def test_engine_chat_activates_session_on_runtime(
 
     class RecordingRuntime(SessionExecutionRuntime):
         async def read_file(self, path, **kwargs):
-            active_reads.append(self._active_session.get())
+            session_id = self._active_session.get()
+            active_reads.append(session_id)
+            from blade_agent.host.paths import container_workspace_path
+
+            sandbox_root = container_workspace_path(session_id)
+            if str(path).startswith(sandbox_root + "/"):
+                path = str(session_dirs[session_id] / str(path)[len(sandbox_root) + 1:])
             return await super().read_file(path, **kwargs)
 
     runtime = RecordingRuntime(
@@ -410,12 +416,12 @@ async def test_engine_chat_activates_session_on_runtime(
     async def submit(request, **kwargs):
         requests.append(request)
         result = await provider.call_tool(
-            "Read", {"file_path": "note.txt"},
+            "Read", {"file_path": str(session_dirs[request.session_id] / "note.txt")},
             context=ToolCallContext(
                 session_id=request.session_id, loop_name="root",
                 cwd=str(session_dirs[request.session_id]),
                 workspace_root=str(session_dirs[request.session_id]),
-                runtime_home=str(tmp_path), path_namespace="native",
+                runtime_home=str(tmp_path),
             ),
         )
         assert not result.is_error

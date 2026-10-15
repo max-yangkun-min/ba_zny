@@ -49,7 +49,6 @@ async def test_gateway_multimodal_policy_uses_session_api_key(monkeypatch, tmp_p
     monkeypatch.setattr(multimodal_policy, "fetch_model_capabilities", capabilities)
     monkeypatch.setattr(deps, "_api_key_store", SimpleNamespace(first_active_v3_plaintext=lambda uid: "session-pat" if uid == "alice" else None))
     monkeypatch.setattr(deps, "compose_blade_cli_env", lambda *args, **kwargs: {})
-    monkeypatch.setattr(deps, "get_session_runtime_index", lambda: SimpleNamespace(get=lambda _: None))
     lookup = internal_runner.RunLookup(session_id=sid, user_id="alice", input=internal_runner.ChatInput(message="hello"))
     spec = internal_runner._run_spec(engine, lookup)
     credential = await internal_runner.get_credential(lookup, engine=engine)

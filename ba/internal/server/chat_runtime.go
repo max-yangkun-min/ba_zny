@@ -43,24 +43,23 @@ func chatRunID() (string, error) {
 }
 
 func retainedSessionCapability(ctx context.Context, database *sql.DB, postgres bool, sid string) (bool, error) {
-	var kind string
 	var replay sql.NullString
-	err := database.QueryRowContext(ctx, "SELECT COALESCE(r.runtime_type,'sandbox'),s.replay_state FROM sessions s LEFT JOIN session_runtime r ON r.session_id=s.id WHERE s.id="+sqlBind(postgres, 1), sid).Scan(&kind, &replay)
+	err := database.QueryRowContext(ctx, "SELECT s.replay_state FROM sessions s WHERE s.id="+sqlBind(postgres, 1), sid).Scan(&replay)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	return retainedBinding(kind, replay), nil
+	return retainedBinding(replay), nil
 }
 
-func retainedBinding(kind string, replay sql.NullString) bool {
+func retainedBinding(replay sql.NullString) bool {
 	var state struct {
 		Status string `json:"status"`
 	}
 	_ = json.Unmarshal([]byte(replay.String), &state)
-	return kind == "native" || state.Status == "replay"
+	return state.Status == "replay"
 }
 
 func (c *chatRuntime) retained(ctx context.Context, sid string) (bool, error) {
@@ -279,12 +278,6 @@ func queueableChatInput(payload map[string]json.RawMessage) (string, bool) {
 	if value, ok := payload["compaction_ratio"]; ok && string(value) != "null" {
 		var ratio float64
 		if json.Unmarshal(value, &ratio) != nil || ratio < 0 || ratio >= 1 {
-			return "", false
-		}
-	}
-	if value, ok := payload["native_approval_policy"]; ok && string(value) != "null" {
-		var policy string
-		if json.Unmarshal(value, &policy) != nil || (policy != "unlessTrusted" && policy != "never") {
 			return "", false
 		}
 	}

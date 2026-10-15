@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from .. import db
 from .._async_io import run_async_cancellation_safe
-from ..db_models import SessionActivityLeaseRow, SessionRow, SessionRuntimeRow
+from ..db_models import SessionActivityLeaseRow, SessionRow
 
 _ACTIVITY_IO = ThreadPoolExecutor(max_workers=2, thread_name_prefix="session-activity")
 
@@ -211,13 +211,6 @@ async def sandbox_activity(db_path: Path, session_id: str, limit_reader: Callabl
     def acquire():
         nonlocal store, token
         store = SessionActivityLeaseStore(db_path)
-        with store._sessionmaker() as session:
-            runtime_type = session.scalar(
-                sa.select(SessionRuntimeRow.runtime_type).where(SessionRuntimeRow.session_id == session_id)
-            )
-            if runtime_type is not None and runtime_type != "sandbox":
-                store = None
-                return
         token = store.acquire(
             session_id, require_live_status=False, max_active_sessions=limit_reader(),
         )

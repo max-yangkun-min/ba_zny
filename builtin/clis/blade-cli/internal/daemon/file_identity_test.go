@@ -64,7 +64,7 @@ func TestPathInfoCanonicalMutationTargets(t *testing.T) {
 				t.Fatalf("path_info=%+v", result)
 			}
 			info := result.Result.(daemonrpc.PathInfo)
-			want, _ := canonicalRuntimePath(target)
+			want, _ := canonicalFilePath(target)
 			if info.CanonicalPath != want || info.Exists != exists {
 				t.Fatalf("info=%v want path %q exists %v", info, want, exists)
 			}
@@ -111,22 +111,11 @@ func TestCanonicalMutationIdentityRejectsCyclesAndProtectsRuntime(t *testing.T) 
 		t.Fatal(err)
 	}
 	for _, name := range []string{left, filepath.Join(left, "new")} {
-		if _, err := canonicalRuntimePath(name); err == nil {
+		if _, err := canonicalFilePath(name); err == nil {
 			t.Fatalf("cycle accepted: %s", name)
 		}
 	}
-	target := filepath.Join(s.runtimeRoot("session-1"), "new", "SKILL.md")
-	alias := filepath.Join(s.workspace, "dangling.md")
-	if err := os.Symlink(target, alias); err != nil {
-		t.Fatal(err)
-	}
-	result := runtimeRPC(t, s, "write_file", map[string]any{"path": alias, "agent_access": true, "content_base64": base64.StdEncoding.EncodeToString([]byte("invalid"))})
-	if result.OK || result.Code != "runtime_scope_required" {
-		t.Fatalf("dangling link bypassed runtime fence: %+v", result)
-	}
-	if _, err := os.Stat(target); !os.IsNotExist(err) {
-		t.Fatalf("protected target mutated: %v", err)
-	}
+
 }
 
 func TestCanonicalDanglingTargetResolvesLinksBeforeParentComponents(t *testing.T) {
@@ -157,7 +146,7 @@ func TestCanonicalDanglingTargetResolvesLinksBeforeParentComponents(t *testing.T
 				t.Fatal(err)
 			}
 			want := filepath.Join(canonicalSkill, "SKILL.md")
-			canonical, err := canonicalRuntimePath(alias)
+			canonical, err := canonicalFilePath(alias)
 			if err != nil || canonical != want {
 				t.Fatalf("canonical=%q want=%q err=%v", canonical, want, err)
 			}

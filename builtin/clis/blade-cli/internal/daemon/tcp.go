@@ -27,8 +27,7 @@ type tcpRequest = daemonrpc.TCPRequest[json.RawMessage]
 
 type tcpFrame = daemonrpc.TCPFrame[any]
 
-// TCP is a separate, opt-in transport. The Unix request/response loop and
-// runtime fence retain their existing wire format and dispatch semantics.
+// TCP is a separate, opt-in transport using the same command and file handlers as Unix.
 func (s *Server) handleTCPConn(conn net.Conn, token string) {
 	s.handleTCPConnWithWriteTimeout(conn, token, tcpWriteTimeout)
 }
@@ -148,8 +147,8 @@ func (s *Server) handleTCPConnWithWriteTimeout(conn net.Conn, token string, writ
 				if err := json.Unmarshal(req.Params, &params); err != nil {
 					resp = response{OK: false, Code: "bad_params", Error: err.Error()}
 				} else {
-					// Preserve the same runtime admission and fence checks as Unix.
-					release, err := s.admitRuntimeRequest(request{Method: req.Method, Params: req.Params})
+					// Reject new commands during shutdown, as on Unix.
+					err := s.checkAccepting()
 					if err != nil {
 						resp = errorResponse(err)
 					} else {
@@ -159,7 +158,6 @@ func (s *Server) handleTCPConnWithWriteTimeout(conn net.Conn, token string, writ
 						pendingMu.Lock()
 						delete(prepared, strings.TrimSpace(params.ExecutionID))
 						pendingMu.Unlock()
-						release()
 						if runErr != nil {
 							resp = errorResponse(runErr)
 						} else {
@@ -172,7 +170,7 @@ func (s *Server) handleTCPConnWithWriteTimeout(conn net.Conn, token string, writ
 				if err := json.Unmarshal(req.Params, &params); err != nil {
 					resp = response{OK: false, Code: "bad_params", Error: err.Error()}
 				} else {
-					release, err := s.admitRuntimeRequest(request{Method: req.Method, Params: req.Params})
+					err := s.checkAccepting()
 					if err != nil {
 						resp = errorResponse(err)
 					} else {
@@ -182,7 +180,6 @@ func (s *Server) handleTCPConnWithWriteTimeout(conn net.Conn, token string, writ
 							delete(prepared, strings.TrimSpace(params.ExecutionID))
 							pendingMu.Unlock()
 						}
-						release()
 						if stopErr != nil {
 							resp = errorResponse(stopErr)
 						} else {

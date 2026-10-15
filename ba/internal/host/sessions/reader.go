@@ -392,22 +392,6 @@ func (r *Reader) RequireMigration(ctx context.Context, name string, current int)
 	return nil
 }
 
-func (r *Reader) GetRuntime(ctx context.Context, id string) (*Runtime, error) {
-	var x Runtime
-	var bound string
-	var daemon, agent, thread, home sql.NullString
-	err := r.db.QueryRowContext(ctx, `SELECT session_id,runtime_type,daemon_id,agent_runtime_id,provider_thread_id,blade_home,bound_at FROM session_runtime WHERE session_id=`+r.bind(1), id).Scan(&x.SessionID, &x.RuntimeType, &daemon, &agent, &thread, &home, &bound)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	x.DaemonID, x.AgentRuntimeID, x.ProviderThreadID, x.BladeHome = nullPtr(daemon), nullPtr(agent), nullPtr(thread), nullPtr(home)
-	x.BoundAt, err = parseTime(bound)
-	return &x, err
-}
-
 func (r *Reader) GetExtraInfo(ctx context.Context, id string) (*ExtraInfo, error) {
 	var x ExtraInfo
 	var raw, created, updated string

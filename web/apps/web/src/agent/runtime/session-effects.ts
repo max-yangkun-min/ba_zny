@@ -280,7 +280,7 @@ function parseCaptureResult(result: unknown): { stream_id: string; title?: strin
     const label = [(windowInfo as { app?: unknown }).app, (windowInfo as { title?: unknown }).title]
       .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
       .join(" · ")
-    if (label) title = `运行窗口捕获：${label}`
+    if (label) title = `电脑窗口：${label}`
   }
   return { stream_id: streamId, title }
 }
@@ -397,7 +397,7 @@ export function installSessionEffects(session: AgentSession): () => void {
             {
               type: "capture",
               content: capture.stream_id,
-              title: capture.title ?? `运行窗口捕获 ${capture.stream_id.slice(-6)}`,
+              title: capture.title ?? `电脑窗口 ${capture.stream_id.slice(-6)}`,
               key: `capture:${capture.stream_id}`,
               revision: Date.now(),
               bridgeSessionId: sessionId,

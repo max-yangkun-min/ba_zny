@@ -102,7 +102,7 @@ func TestPlatformOperationsKeepCLIRequestSemantics(t *testing.T) {
 			api, _ := serverapi.New(gateway.URL, make([]byte, 32))
 			api.EnablePluginGateway(gateway.URL)
 			exec := &backgroundExecution{}
-			d := &Dispatcher{spec: serverapi.RunSpec{SessionID: "s1", UserID: "alice", Mode: "executing", RuntimeType: "sandbox", CWD: "/root/old", WorkspaceRoot: "/root/old"}, lookup: serverapi.Lookup{SessionID: "s1", UserID: "alice"}, env: map[string]string{"BLADE_API_TOKEN": "run-token"}, api: api, execution: exec}
+			d := &Dispatcher{spec: serverapi.RunSpec{SessionID: "s1", UserID: "alice", Mode: "executing", CWD: "/root/old", WorkspaceRoot: "/root/old"}, lookup: serverapi.Lookup{SessionID: "s1", UserID: "alice"}, env: map[string]string{"BLADE_API_TOKEN": "run-token"}, api: api, execution: exec}
 			result := d.Call(context.Background(), "root", "lazy:run", "call", map[string]any{"tool": "platform:" + tc.domain + "/" + tc.tool, "arguments": tc.args})
 			if result.IsError || count == 0 || exec.command.Text != "" {
 				t.Fatalf("result=%+v count=%d command=%s", result, count, exec.command.Text)
@@ -114,7 +114,7 @@ func TestPlatformOperationsKeepCLIRequestSemantics(t *testing.T) {
 	}
 }
 func TestPlatformUIUsesWorkspaceAndRejectsInvalidArguments(t *testing.T) {
-	spec := serverapi.RunSpec{SessionID: "s1", UserID: "alice", Mode: "executing", RuntimeType: "sandbox", CWD: "/root/work", WorkspaceRoot: "/root/work"}
+	spec := serverapi.RunSpec{SessionID: "s1", UserID: "alice", Mode: "executing", CWD: "/root/work", WorkspaceRoot: "/root/work"}
 	environment := &inputExecution{existing: map[string]bool{"/root/work/page.html": true}}
 	d := &Dispatcher{spec: spec, execution: environment}
 	for _, target := range []string{"inline", "preview"} {
@@ -136,7 +136,7 @@ func TestPlatformUIUsesWorkspaceAndRejectsInvalidArguments(t *testing.T) {
 }
 
 func TestPlatformHumanAssignmentDoesNotCreateImplicitBoard(t *testing.T) {
-	d := &Dispatcher{spec: serverapi.RunSpec{Mode: "executing", RuntimeType: "sandbox"}}
+	d := &Dispatcher{spec: serverapi.RunSpec{Mode: "executing"}}
 	result := d.Call(context.Background(), "root", "lazy:run", "human", map[string]any{"tool": "platform:kanban/create", "arguments": map[string]any{"title": "任务", "assignee_type": "user", "assignee_name": "alice"}})
 	if !result.IsError || !strings.Contains(result.Output, "指定项目看板") {
 		t.Fatalf("implicit human assignment=%+v", result)

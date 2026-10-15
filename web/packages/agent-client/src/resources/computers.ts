@@ -21,8 +21,6 @@ export interface SessionComputer {
   online: boolean
   /** 这次会话已经启动了它。和 `online` 互相独立。 */
   enabled: boolean
-  /** 这次会话本身就跑在这台电脑上。 */
-  is_primary: boolean
 }
 
 export interface SessionComputerList {
@@ -57,7 +55,6 @@ export interface AccountComputerList {
 /**
  * 一台电脑在界面上该显示成什么状态。
  *
- * - `primary` 会话自己就住在这台机器上，恒为可用且不能停用
  * - `enabled` 本次会话已启动
  * - `offline` 没启动且当前离线
  * - `idle` 没启动，在线
@@ -65,10 +62,9 @@ export interface AccountComputerList {
  * 判定只写这一份，界面只管样式和排版——两边各写一份必然会分叉，
  * 然后其中一边的兜底会把另一边的错误盖住。
  */
-export type ComputerState = "primary" | "enabled" | "offline" | "idle"
+export type ComputerState = "enabled" | "offline" | "idle"
 
 export function computerState(computer: SessionComputer): ComputerState {
-  if (computer.is_primary) return "primary"
   if (computer.enabled) return "enabled"
   return computer.online ? "idle" : "offline"
 }
@@ -105,11 +101,6 @@ export function computerPlatformLabel(computer: SessionComputer): string {
  */
 export function computerDaemonVersion(computer: SessionComputer): string {
   return (computer.daemon_version ?? "").trim()
-}
-
-/** 这台电脑的勾选框能不能动。主运行时不能停用——那是会话自己的工作目录所在。 */
-export function canToggleComputer(computer: SessionComputer): boolean {
-  return !computer.is_primary
 }
 
 /**

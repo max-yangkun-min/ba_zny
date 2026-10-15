@@ -40,7 +40,7 @@ func TestBgBashRegistersControlFilesBeforeLaunch(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "bg_logs")
 	exec := &backgroundExecution{}
 	d := &Dispatcher{workspace: workspace, spec: serverapi.RunSpec{
-		SessionID: "s1", UserID: "alice", RuntimeType: "sandbox",
+		SessionID: "s1", UserID: "alice",
 		CWD: "/root/workspace", BgHostRoot: root, BgContainerRoot: "/var/blade/bg",
 	}, execution: exec, env: map[string]string{"BLADE_APP_CONTEXT_FILE": "/runtime/app-cli/contexts/" + strings.Repeat("a", 64) + ".json", "PATH": "/runtime/app-cli/generations/" + strings.Repeat("b", 64) + "/bin:/usr/bin", "PRIVATE_TOKEN": "secret"}}
 	result := d.bgBash(context.Background(), map[string]any{"command": "echo hello", "description": "greet"})
@@ -81,7 +81,7 @@ func TestBgBashUsesSharedHomeWrapperForSandboxService(t *testing.T) {
 	exec := &backgroundExecution{}
 	wrapper := "/root/.blade/runtime/s1/supervisor/bg_wrapper.sh"
 	d := &Dispatcher{workspace: t.TempDir(), spec: serverapi.RunSpec{
-		SessionID: "s1", UserID: "alice", RuntimeType: "sandbox",
+		SessionID: "s1", UserID: "alice",
 		CWD: "/root/workspace", BgHostRoot: root,
 		BgContainerRoot: "/root/.blade/runtime/s1/bg_logs", BgWrapperPath: wrapper,
 	}, execution: exec}
@@ -108,7 +108,7 @@ func TestBgBashReturnsPythonLimitResultWithoutLaunching(t *testing.T) {
 		}
 	}
 	exec := &backgroundExecution{}
-	d := &Dispatcher{workspace: workspace, spec: serverapi.RunSpec{SessionID: "s1", UserID: "alice", RuntimeType: "sandbox",
+	d := &Dispatcher{workspace: workspace, spec: serverapi.RunSpec{SessionID: "s1", UserID: "alice",
 		CWD: "/root/workspace", BgHostRoot: root, BgContainerRoot: "/var/blade/bg"}, execution: exec}
 	result := d.bgBash(context.Background(), map[string]any{"description": "fixture command", "command": "sleep 1"})
 	if !result.IsError || exec.command.Text != "" {

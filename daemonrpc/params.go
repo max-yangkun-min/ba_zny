@@ -1,11 +1,5 @@
 package daemonrpc
 
-// Scope is injected by the desktop bridge. Admission logic stays in daemon.
-type RuntimeScope struct {
-	RuntimeSessionID  string `json:"runtime_session_id,omitempty"`
-	RuntimeGeneration int64  `json:"runtime_generation,omitempty"`
-}
-
 // Field order preserves the runner's former map encoding, including false access.
 type PathParams struct {
 	AgentAccess bool   `json:"agent_access"`
@@ -61,8 +55,4 @@ type FileWriteChunkParams struct {
 }
 type WriteIDParams struct {
 	WriteID string `json:"write_id"`
-}
-type RuntimeFenceParams struct {
-	Action     string  `json:"action"`
-	TimeoutSec float64 `json:"timeout_sec,omitempty"`
 }

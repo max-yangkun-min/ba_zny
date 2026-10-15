@@ -2,12 +2,10 @@
 from __future__ import annotations
 
 import asyncio
-from types import SimpleNamespace
 
 import pytest
 
 from blade_agent.host.sessions import SessionManager
-from blade_agent.server import deps
 from blade_agent.server.routes import internal_runner
 from tests._helpers.history import bind_offline_history
 from tests._helpers.replay import make_context_engine
@@ -20,7 +18,6 @@ async def test_chat_orchestrator_uses_default_max_turns_for_default_mode_value(m
     manager.create_session("s1", "intent", user_id="alice")
     engine = make_context_engine(tmp_path, manager)
     engine._config.max_turns = 42
-    monkeypatch.setattr(deps, "get_session_runtime_index", lambda: SimpleNamespace(get=lambda _: None))
     lookup = internal_runner.RunLookup(session_id="s1", user_id="alice", input=internal_runner.ChatInput(message="hello"))
     spec = await asyncio.to_thread(internal_runner._run_spec, engine, lookup)
     assert manager.mode_manager.get_spec("executing").max_turns == 300

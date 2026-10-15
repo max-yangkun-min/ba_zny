@@ -41,7 +41,7 @@ func (s *bindingRaceServer) ResolveToolEnv(context.Context, serverapi.Lookup) (m
 	preparedID := s.spec.ContainerID
 	s.preparations = append(s.preparations, "env:"+preparedID)
 	// Cleanup wins after preparation, before StartClaim owns the writer.
-	s.spec.RuntimeType = s.replacement.RuntimeType
+
 	s.spec.ContainerID, s.spec.SandboxAddress = s.replacement.ContainerID, s.replacement.SandboxAddress
 	s.spec.Raw, err = json.Marshal(s.spec)
 	if err != nil {
@@ -105,9 +105,9 @@ func TestCleanupBeforeClaimRequiresFreshPreparation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			engine, queue, workspace, _ := childRunFixture(t, false)
 			remote := &bindingRaceServer{childServer: engine.Server.(childServer), workspace: workspace, t: t,
-				replacement: serverapi.ExecutionBinding{RuntimeType: "sandbox", ContainerID: "replacement", SandboxAddress: tc.address},
+				replacement: serverapi.ExecutionBinding{ContainerID: "replacement", SandboxAddress: tc.address},
 				failOnce:    tc.temporaryFailure}
-			remote.spec.RuntimeType, remote.spec.ContainerID, remote.spec.SandboxAddress = "sandbox", "removed", "127.0.0.1:31001"
+			remote.spec.ContainerID, remote.spec.SandboxAddress = "removed", "127.0.0.1:31001"
 			remote.spec.Raw, _ = json.Marshal(remote.spec)
 			engine.Server, engine.Model = remote, &fakeModel{}
 			opened := 0
@@ -178,14 +178,12 @@ func TestPreparedBindingRefreshPreservesIdentityGuards(t *testing.T) {
 		reject       bool
 	}{
 		{name: "same_container_fresh_address", preparedType: "sandbox", freshType: "sandbox", freshID: "prepared"},
-		{name: "runtime_type_changed", preparedType: "sandbox", freshType: "daemon", freshID: "prepared", reject: true},
-		{name: "daemon_binding_refresh", preparedType: "daemon", freshType: "daemon", freshID: "changed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			engine, queue, workspace, _ := childRunFixture(t, false)
 			remote := &bindingRaceServer{childServer: engine.Server.(childServer), workspace: workspace, t: t,
-				replacement: serverapi.ExecutionBinding{RuntimeType: tc.freshType, ContainerID: tc.freshID, SandboxAddress: "fresh-address"}}
-			remote.spec.RuntimeType, remote.spec.ContainerID, remote.spec.SandboxAddress = tc.preparedType, "prepared", "old-address"
+				replacement: serverapi.ExecutionBinding{ContainerID: tc.freshID, SandboxAddress: "fresh-address"}}
+			remote.spec.ContainerID, remote.spec.SandboxAddress = "prepared", "old-address"
 			remote.spec.Raw, _ = json.Marshal(remote.spec)
 			engine.Server, engine.Model = remote, &fakeModel{}
 			opened := 0

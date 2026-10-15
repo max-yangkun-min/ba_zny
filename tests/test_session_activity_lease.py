@@ -157,17 +157,13 @@ async def test_capacity_waits_off_event_loop_and_cleans_cancelled_acquire(user_d
 
 
 @pytest.mark.asyncio
-async def test_capacity_reads_saved_limit_each_time_and_excludes_daemon(user_db):
-    from blade_agent.host.db_models import SessionRuntimeRow
+async def test_capacity_reads_saved_limit_each_time(user_db):
     from blade_agent.host.sandbox import SandboxResourceLimits
     from blade_agent.host.sessions.activity_lease import sandbox_activity, SessionCapacityError
     from blade_agent.server.runtime_sandbox_limits import RuntimeSandboxLimitsStore
 
-    for name in ("a", "b", "daemon"):
+    for name in ("a", "b"):
         _seed_session(user_db, name)
-    with user_db._sessionmaker() as session:
-        session.add(SessionRuntimeRow(session_id="daemon", runtime_type="daemon", bound_at="now"))
-        session.commit()
     store = RuntimeSandboxLimitsStore(user_db)
     store.save_limits(SandboxResourceLimits(max_active_sessions_per_user=1))
     def reader():
@@ -176,8 +172,6 @@ async def test_capacity_reads_saved_limit_each_time_and_excludes_daemon(user_db)
         with pytest.raises(SessionCapacityError):
             async with sandbox_activity(user_db._db_path, "b", reader):
                 pass
-        async with sandbox_activity(user_db._db_path, "daemon", reader):
-            pass
         store.save_limits(SandboxResourceLimits(max_active_sessions_per_user=2))
         async with sandbox_activity(user_db._db_path, "b", reader):
             store.save_limits(SandboxResourceLimits(max_active_sessions_per_user=1))
@@ -198,7 +192,7 @@ async def test_recent_creation_history_does_not_reject_or_stop_sessions():
         get_extra_info=lambda _: SimpleNamespace(extra={"created_by": "sandbox"}),
     )
     engine = SimpleNamespace(session_manager=SimpleNamespace(index=index))
-    assert validate_creation_limits(engine, "u1", parent_session_id=None, runtime_type="sandbox") == 0
+    assert validate_creation_limits(engine, "u1", parent_session_id=None) == 0
     assert await reap_runaway_sessions(engine, now=now) == 0
 
 

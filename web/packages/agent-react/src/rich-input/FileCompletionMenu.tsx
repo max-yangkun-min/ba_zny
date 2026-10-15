@@ -4,7 +4,7 @@ import type { SuggestionProps } from "@tiptap/suggestion"
 import { BookOpen, ChevronRight, File, Folder } from "lucide-react"
 import { forwardRef, useCallback, useImperativeHandle, useMemo, useState } from "react"
 import type { BladeClient, FileEntry } from "@blade-hq/agent-client"
-import { getLastUserHomeRuntime, getUserHomeRuntime, listUserHomeDir, type UserHomeRuntime } from "./lib/user-home"
+import { listUserHomeDir } from "./lib/user-home"
 import type { FileSuggestionItem } from "./extensions/file-mention"
 
 const ROOT_DIR = "."
@@ -174,8 +174,9 @@ export async function getFileSuggestionItems(client: BladeClient, sessionId: str
  */
 export function parseUserHomeQuery(
   query: string,
-  { homePath, separator }: UserHomeRuntime,
 ): ParsedQuery {
+  const homePath = "/root"
+  const separator = "/"
   if (!query.startsWith(homePath)) {
     return { dirPath: homePath, filterQuery: query }
   }
@@ -190,8 +191,7 @@ export function parseUserHomeQuery(
 }
 
 export async function getUserHomeSuggestionItems(client: BladeClient, query: string): Promise<FileEntry[]> {
-  const runtime = await getUserHomeRuntime(client)
-  const { dirPath, filterQuery } = parseUserHomeQuery(query, runtime)
+  const { dirPath, filterQuery } = parseUserHomeQuery(query)
   let entries: FileEntry[]
   try {
     // 用户可能手输了 HOME 之外的路径，后端会拒绝；补全菜单安静地给空列表，
@@ -295,9 +295,7 @@ const FileCompletionMenuContent = forwardRef<
         return
       }
       if (entry.is_dir) {
-        // 云电脑可能是 Windows daemon，子目录分隔符按它的操作系统来。
-        const separator = scope === "userHome" ? getLastUserHomeRuntime().separator : "/"
-        const nextValue = entry.path === ROOT_DIR ? "@" : `@${entry.path}${separator}`
+        const nextValue = entry.path === ROOT_DIR ? "@" : `@${entry.path}/`
         editor.chain().focus().insertContentAt(range, nextValue).run()
         return
       }
@@ -308,7 +306,7 @@ const FileCompletionMenuContent = forwardRef<
         path: entry.path,
       })
     },
-    [command, editor, range, scope],
+    [command, editor, range],
   )
 
   useImperativeHandle(

@@ -62,14 +62,11 @@ func (c *Client) installSessionTools(ctx context.Context, lookup Lookup, mode st
 func (c *Client) LazySources(ctx context.Context, lookup Lookup) ([]lazytools.Source, error) {
 	var sources []lazytools.Source
 	err := c.plugin(ctx, lookup, "list", "", "", nil, &sources)
-	return append(sources, platformSources(lookup.RuntimeType, false)...), err
+	return append(sources, platformSources(false)...), err
 }
 
-func platformSources(runtime string, schemas bool) []lazytools.Source {
+func platformSources(schemas bool) []lazytools.Source {
 	sources := []lazytools.Source{}
-	if runtime != "sandbox" {
-		return sources
-	}
 	for _, domain := range platformtools.Catalog {
 		source := lazytools.Source{ID: "platform:" + domain.Name, Description: domain.Description, Status: "可用"}
 		if schemas {
@@ -86,7 +83,7 @@ func (c *Client) LazyTools(ctx context.Context, lookup Lookup, active map[string
 	if err := c.plugin(ctx, lookup, "search-catalog", "", "", nil, &sources); err != nil {
 		return nil, err
 	}
-	sources = append(sources, platformSources(lookup.RuntimeType, true)...)
+	sources = append(sources, platformSources(true)...)
 	// Search only deferred tools. Exclude the eager functions actually loaded,
 	// retaining tools that exceeded the existing eager definition budget.
 	eager := lazytools.EagerNames(active)

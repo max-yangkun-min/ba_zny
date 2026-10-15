@@ -24,12 +24,12 @@ func TestUpgradeProbeReportsBusyWork(t *testing.T) {
 	if idle.Busy() || idle.BusyReason() != "" {
 		t.Fatal("没活在跑时不该判为忙")
 	}
-	busy := UpgradeProbe{RunningCommands: 2, TerminalSessions: 1, NativeSessions: 3}
+	busy := UpgradeProbe{RunningCommands: 2, TerminalSessions: 1}
 	if !busy.Busy() {
 		t.Fatal("有活在跑必须判为忙")
 	}
 	reason := busy.BusyReason()
-	for _, want := range []string{"2 条命令", "1 个终端", "3 个智能体", "中断"} {
+	for _, want := range []string{"2 条命令", "1 个终端", "中断"} {
 		if !strings.Contains(reason, want) {
 			t.Fatalf("说明里缺少 %q：%s", want, reason)
 		}
@@ -38,9 +38,8 @@ func TestUpgradeProbeReportsBusyWork(t *testing.T) {
 
 func TestUpgradeProbeBusyForEachKindAlone(t *testing.T) {
 	for name, p := range map[string]UpgradeProbe{
-		"命令":  {RunningCommands: 1},
-		"终端":  {TerminalSessions: 1},
-		"智能体": {NativeSessions: 1},
+		"命令": {RunningCommands: 1},
+		"终端": {TerminalSessions: 1},
 	} {
 		if !p.Busy() {
 			t.Fatalf("只有%s在跑时也该判为忙", name)

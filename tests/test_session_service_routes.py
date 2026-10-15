@@ -1,6 +1,5 @@
 """Retained capability routing never reads a session creator's old URL."""
 from types import SimpleNamespace
-import threading
 
 import pytest
 import httpx
@@ -17,16 +16,11 @@ def _request(path="/api/sessions/session01/stop", receive=None):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind,replay,forwarded", [("sandbox", {}, False), ("daemon", {}, False), ("native", {}, True), ("sandbox", {"status":"replay"}, True)])
+@pytest.mark.parametrize("kind,replay,forwarded", [("sandbox", {}, False), ("sandbox", {"status":"replay"}, True)])
 async def test_http_and_socket_choose_the_same_retained_capability(monkeypatch, kind, replay, forwarded):
     monkeypatch.setenv("BLADE_AGENT_SERVICE_URL", "http://127.0.0.1:18020")
     monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://127.0.0.1:18019")
     monkeypatch.delenv("BLADE_AGENT_IS_DAEMON_WORKER", raising=False)
-    event_thread = threading.get_ident()
-    def binding(_):
-        assert threading.get_ident() != event_thread
-        return SimpleNamespace(runtime_type=kind)
-    monkeypatch.setattr(deps, "get_session_runtime_index", lambda: SimpleNamespace(get_including_closed=binding))
     monkeypatch.setattr(deps, "get_engine", lambda: SimpleNamespace(get_session=lambda _: SimpleNamespace(replay_state=replay)))
     proxy = SessionRouteProxy()
     calls = []
@@ -51,7 +45,6 @@ async def test_http_and_socket_choose_the_same_retained_capability(monkeypatch, 
 async def test_connection_worker_never_routes_back_to_an_http_worker(monkeypatch):
     monkeypatch.setenv("BLADE_AGENT_IS_DAEMON_WORKER", "1")
     monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://127.0.0.1:18019")
-    monkeypatch.setattr(deps, "get_session_runtime_index", lambda: pytest.fail("connection worker must stay local"))
     proxy = SessionRouteProxy()
     try:
         assert await proxy.proxy_if_remote(_request(), "session01") is None

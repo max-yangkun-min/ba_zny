@@ -64,6 +64,12 @@ func (s *Server) isCaptureCommand(command string) bool {
 		return false
 	}
 	fields = stripRootFlags(fields)
+	for _, field := range fields {
+		// These invoke the CLI client, which forwards to the selected computer.
+		if field == "--computer" || strings.HasPrefix(field, "--computer=") || field == "--help" || field == "-h" {
+			return false
+		}
+	}
 	if len(fields) < 2 {
 		return false
 	}
@@ -92,12 +98,14 @@ func (s *Server) executeCaptureCommand(command string, params executeCommandPara
 	switch action {
 	case "list":
 		data, err = listCaptureWindows()
+	case "screenshot":
+		data, err = captureScreenshot(args)
 	case "start":
 		data, err = s.captureStart(args, params.Env)
 	case "stop":
-		data, err = s.captureStop(args)
+		data, err = s.captureStop(args, params.Env["BLADE_SESSION_ID"])
 	case "status":
-		data, err = s.captureStatus()
+		data, err = s.captureStatus(params.Env["BLADE_SESSION_ID"])
 	default:
 		return captureCommandResult(nil, "未知 capture 动作："+action, 2), nil
 	}
@@ -198,6 +206,9 @@ func (s *Server) captureStart(args []string, env map[string]string) (map[string]
 		return nil, err
 	}
 	sessionID := strings.TrimSpace(env["BLADE_SESSION_ID"])
+	if sessionID == "" {
+		return nil, errors.New("窗口推送需要会话 ID，请从沙盒使用 blade capture --computer <电脑> start")
+	}
 	streamID := "cap_" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	ctx, cancel := context.WithCancel(context.Background())
 	task := &captureTask{
@@ -215,7 +226,7 @@ func (s *Server) captureStart(args []string, env map[string]string) (map[string]
 	}
 	if replace {
 		for existingID, existing := range s.captureTasks {
-			if existing.Window.ID == window.ID {
+			if existing.Window.ID == window.ID && existing.SessionID == sessionID {
 				existing.cancel()
 				delete(s.captureTasks, existingID)
 			}
@@ -237,6 +248,28 @@ func (s *Server) captureStart(args []string, env map[string]string) (map[string]
 		"fps":        fps,
 		"event":      "daemon:capture_frame",
 	}, nil
+}
+
+func captureScreenshot(args []string) (map[string]any, error) {
+	id, name, _, _, err := parseCaptureStartArgs(args)
+	if err != nil {
+		return nil, err
+	}
+	window, err := resolveCaptureWindow(id, name)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	frame, err := captureWindowPNG(ctx, window.ID)
+	if err != nil {
+		return nil, err
+	}
+	// Stay below the 16 MiB WebSocket message limit after base64/JSON expansion.
+	if len(frame) > 10*1024*1024 {
+		return nil, errors.New("窗口截图超过 10 MiB，请缩小窗口后重试")
+	}
+	return map[string]any{"data_base64": base64.StdEncoding.EncodeToString(frame), "mime": "image/png", "window": window}, nil
 }
 
 func parseCaptureStartArgs(args []string) (int, string, int, bool, error) {
@@ -284,18 +317,18 @@ func parseCaptureStartArgs(args []string) (int, string, int, bool, error) {
 	return id, name, fps, replace, nil
 }
 
-func (s *Server) captureStop(args []string) (map[string]any, error) {
+func (s *Server) captureStop(args []string, sessionID string) (map[string]any, error) {
 	if len(args) != 1 {
 		return nil, errors.New("用法：blade capture stop <stream_id>")
 	}
 	streamID := strings.TrimSpace(args[0])
 	s.captureMu.Lock()
 	task := s.captureTasks[streamID]
-	if task != nil {
+	if task != nil && task.SessionID == sessionID {
 		delete(s.captureTasks, streamID)
 	}
 	s.captureMu.Unlock()
-	if task == nil {
+	if task == nil || task.SessionID != sessionID {
 		return nil, fmt.Errorf("未找到录制流：%s", streamID)
 	}
 	task.cancel()
@@ -308,11 +341,14 @@ func (s *Server) captureStop(args []string) (map[string]any, error) {
 	return map[string]any{"stopped": true, "stream_id": streamID}, nil
 }
 
-func (s *Server) captureStatus() ([]map[string]any, error) {
+func (s *Server) captureStatus(sessionID string) ([]map[string]any, error) {
 	s.captureMu.Lock()
 	defer s.captureMu.Unlock()
 	rows := make([]map[string]any, 0, len(s.captureTasks))
 	for _, task := range s.captureTasks {
+		if task.SessionID != sessionID {
+			continue
+		}
 		rows = append(rows, map[string]any{
 			"stream_id":  task.StreamID,
 			"session_id": task.SessionID,

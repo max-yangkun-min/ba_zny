@@ -29,7 +29,6 @@ from blade_agent.server.routes._session_import_export import (
     import_session_archive,
     preview_session_import,
 )
-from blade_agent.server.routes._session_daemon_files import daemon_session_files
 from blade_agent.server.routes._session_office_preview import (
     can_convert_to_pdf,
     convert_to_pdf_in_sandbox,
@@ -146,11 +145,7 @@ async def preview_as_pdf(
     转换结果按源文件 mtime+size 缓存，避免重复转换。
     需要沙盒镜像内安装 LibreOffice。
     """
-    # daemon_session_files 会查 session_runtime 和 sessions 两张表，同步 SQLAlchemy。
-    # preview_sqlite 靠"定义成同步 def、由 FastAPI 放进线程池"躲开了这一下，本函数
-    # 是 async，必须自己进线程池（#2785）。
-    if await asyncio.to_thread(daemon_session_files, session_id, user_id) is not None:
-        raise HTTPException(409, "桌面工作区暂不支持在线转换 Office 预览")
+    # 会话鉴权及沙盒路径查询含同步数据库操作，必须在线程池执行（#2785）。
     ctx = await _require_session_sandbox_async(session_id, user_id)
     resolved = _resolve_sandbox_path(ctx.sandbox, file_path, user_home=ctx.user_home)
     # 路径判定、workspace resolve 和缓存查找是一串 stat/readlink，合成一次线程往返。
@@ -202,8 +197,6 @@ def preview_sqlite(
     定义成同步函数：sqlite3 的读取是阻塞调用，FastAPI 会把它放进线程池，不会占住
     事件循环。工作区数据库属于不可信输入，一次昂贵查询不能拖垮整个服务。
     """
-    if daemon_session_files(session_id, user_id) is not None:
-        raise HTTPException(409, "桌面工作区暂不支持数据库预览")
     ctx = _require_session_sandbox(session_id, user_id)
     resolved = _resolve_sandbox_path(ctx.sandbox, file_path, user_home=ctx.user_home)
     if not resolved.exists() or resolved.is_dir():

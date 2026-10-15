@@ -170,7 +170,7 @@ await session.attachApp({
 
 `getContext` 在每次 `session.send()` 或内置聊天框发送前执行一次。它读取当前状态快照，不订阅变量，也不要求 Vue/React 的依赖追踪。只返回回答当前问题真正有用、可 JSON 序列化的页面状态；完整书目等大量业务数据由 CLI 查询。
 
-`command` 是开发者自己的业务命令。智能体在沙盒 Bash 中直接执行 `library --help`、`library books list --json`，不要写成 `blade library ...`。`runtime: "python"` 上传单个 Python 脚本，由沙盒 `/usr/local/bin/python3` 执行；`runtime: "executable"` 上传能在 Linux 沙盒运行的可执行文件，例如 Go 编译产物。首版不支持 daemon 会话，也不负责转换 CPU 架构。
+`command` 是开发者自己的业务命令。智能体在沙盒 Bash 中直接执行 `library --help`、`library books list --json`，不要写成 `blade library ...`。`runtime: "python"` 上传单个 Python 脚本，由沙盒 `/usr/local/bin/python3` 执行；`runtime: "executable"` 上传能在 Linux 沙盒运行的可执行文件，例如 Go 编译产物。智能体始终运行在沙盒中，CLI 产物应匹配沙盒的 CPU 架构。
 
 CLI 应提供稳定的 `--help`、非交互式子命令、机器可读的 `--json` 输出、明确退出码和 stderr 错误。运行时环境变量 `BLADE_APP_CONTEXT_FILE` 指向本次页面上下文 JSON，CLI 需要时可自行读取。认证、API 地址等业务配置应由 CLI 自己处理或通过会话环境提供，不要把密钥放进浏览器源码。CLI 文件随应用静态资源交付时，`source` 使用同源 URL；也可以直接传 `File` 或 `Blob`。
 

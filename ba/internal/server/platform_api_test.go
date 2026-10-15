@@ -89,7 +89,7 @@ func TestPlatformRunnerUsesBSSForHistoryTools(t *testing.T) {
 	})
 	t.Setenv("BLADE_SERVICE_SANDBOX_URL", listener.Addr().String())
 	t.Setenv("BLADE_SANDBOX_SERVICE_TOKEN", "test-bss-token")
-	spec := serverapi.RunSpec{SessionID: "owned", UserID: "u1", Mode: "executing", RuntimeType: "sandbox", CWD: "/root/work", WorkspaceRoot: "/root/work", SandboxServiceSpec: &serverapi.SandboxServiceSpec{UserID: "u1"}}
+	spec := serverapi.RunSpec{SessionID: "owned", UserID: "u1", Mode: "executing", CWD: "/root/work", WorkspaceRoot: "/root/work", SandboxServiceSpec: &serverapi.SandboxServiceSpec{UserID: "u1"}}
 	tool, err := tools.New(context.Background(), spec, serverapi.Credential{}, map[string]string{"BLADE_API_TOKEN": "run-token"}, api, make([]byte, 32), t.TempDir())
 	if err != nil {
 		t.Fatal(err)

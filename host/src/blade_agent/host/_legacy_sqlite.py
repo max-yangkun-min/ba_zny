@@ -760,8 +760,30 @@ def _llm_payloads_rebuild_ddl():
     return str(CreateTable(table).compile(dialect=dialect()))
 
 
+def _retired_runtime_tables(conn: sa.Connection) -> None:
+    # The pre-Alembic snapshot and historical migrations still reference these
+    # tables. They are removed at head and are never part of the live metadata.
+    metadata = sa.MetaData()
+    db_models.Base.metadata.tables["agent_board_project"].to_metadata(metadata)
+    sa.Table("session_runtime", metadata,
+        sa.Column("session_id", sa.Text, primary_key=True),
+        sa.Column("runtime_type", sa.Text, nullable=False),
+        sa.Column("daemon_id", sa.Text), sa.Column("agent_runtime_id", sa.Text),
+        sa.Column("provider_thread_id", sa.Text), sa.Column("blade_home", sa.Text),
+        sa.Column("bound_at", sa.Text, nullable=False),
+        sa.Column("runtime_generation", sa.Integer, nullable=False, server_default="1"),
+        sa.Column("runtime_state", sa.Text, nullable=False, server_default="active"),
+    ).create(conn, checkfirst=True)
+    sa.Table("agent_board_project_runtime", metadata,
+        sa.Column("project_id", sa.Integer, sa.ForeignKey("agent_board_project.id", ondelete="CASCADE"), primary_key=True),
+        sa.Column("runtime_type", sa.Text, nullable=False),
+        sa.Column("daemon_id", sa.Text), sa.Column("bound_at", sa.Text, nullable=False),
+    ).create(conn, checkfirst=True)
+
+
 def legacy_sqlite_bootstrap(conn: sa.Connection, host_id: str) -> None:
     db_models.Base.metadata.create_all(conn, checkfirst=True)
+    _retired_runtime_tables(conn)
     ensure_sqlite_legacy_columns(conn)
     for repair in (
         _base_schema,

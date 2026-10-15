@@ -6,7 +6,6 @@ from unittest.mock import Mock
 from fastapi import HTTPException
 import pytest
 
-from blade_agent.server import deps
 from blade_agent.server.routes import internal_runner
 
 
@@ -22,7 +21,6 @@ async def test_execution_binding_rejects_other_owner_before_provider(monkeypatch
         get_session=lambda _: SimpleNamespace(user_id="bob"),
         _execution_runtime=SimpleNamespace(runtime_for_session=runtime),
     )
-    monkeypatch.setattr(deps, "get_session_runtime_index", index)
     with pytest.raises(HTTPException) as error:
         await internal_runner.get_execution_binding(
             internal_runner.RunLookup(session_id="s1", user_id="alice"), engine=engine

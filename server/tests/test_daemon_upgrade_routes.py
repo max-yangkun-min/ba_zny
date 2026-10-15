@@ -103,11 +103,11 @@ def test_check_reports_same_binary(dist_binary) -> None:
 def test_check_surfaces_busy_work(dist_binary) -> None:
     """升级要重启进程，正在跑的活会被打断——用户有权先知道。"""
     body = _client(
-        FakeRegistry(_probe(running_commands=2, native_sessions=1))
+        FakeRegistry(_probe(running_commands=2, terminal_sessions=1))
     ).get("/api/daemon/instances/dmi_1/upgrade").json()
     assert body["busy"] is True
     assert "2 条命令" in body["busy_reason"]
-    assert "1 个智能体会话" in body["busy_reason"]
+    assert "1 个终端会话" in body["busy_reason"]
     assert "中断" in body["busy_reason"]
 
 

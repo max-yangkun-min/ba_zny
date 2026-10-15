@@ -39,7 +39,7 @@ from blade_agent.host.agent_board.task_workspace import (
     reopen_task_workspace,
     task_workspace_is_registered,
 )
-from blade_agent.host.sessions import SessionStatus, is_daemon_backed
+from blade_agent.host.sessions import SessionStatus
 from blade_agent.host.solutions.constants import ELITE_DESIGN_SOLUTION_ID
 
 from ..deps import (
@@ -65,12 +65,10 @@ from ._agent_board_runtime import (
 )
 from ._agent_board_runtime_binding import (
     ProjectRuntime,
-    bind_session_runtime_record,
     project_runtime,
     session_runtime,
 )
 from ._agent_board_workspace import is_sandbox_builtin_workspace
-from ._daemon_session_assets import materialize_daemon_session_assets
 
 logger = logging.getLogger(__name__)
 
@@ -82,13 +80,10 @@ async def _task_git(runtime: ProjectRuntime) -> AsyncIterator[GitRunner]:
     """Run the platform's Git commands where the project repository lives.
 
     容器沙盒里跑是常态：服务端进程不执行用户仓库的内容，路径也和智能体看到的一致。
-    没有沙盒可借时（daemon 运行时、本地开发）退回服务端执行，那些场景里两边看到的
-    本来就是同一个文件系统。
+    无用户沙盒上下文的本地开发调用使用服务端的 GitRunner。
     """
     if (
-        runtime.runtime_type != "sandbox"
-        or runtime.host_home is None
-        or not runtime.user_id
+        (runtime.host_home is None) or (not runtime.user_id)
     ):
         yield LocalGitRunner()
         return
@@ -221,14 +216,10 @@ async def _dispatch_task_run(run_id: int) -> None:
         raise RuntimeError("看板任务或项目不存在")
     project = await align_container_with_owner(project)
     engine = get_engine()
-    binding = store.get_runtime(project.id)
-    if binding is None or not is_daemon_backed(binding.runtime_type):
-        await engine.ensure_user_home_async(project.user_id)
+    await engine.ensure_user_home_async(project.user_id)
     runtime = await project_runtime(project.id, project.user_id)
     _validate_sandbox_project_workspace(project.workspace_path, runtime)
 
-    def _bind_runtime(session_id: str, _workspace: Path) -> None:
-        bind_session_runtime_record(session_id, runtime)
 
     source_id = run.origin_session_id or project.owner_session_id
 
@@ -266,14 +257,11 @@ async def _dispatch_task_run(run_id: int) -> None:
         model=resolve_bootstrap_model(project.user_id),
         is_headless=not foreground,
         pre_init_hook=_ensure_user_ports,
-        pre_workspace_hook=_bind_runtime,
         workspace_path=project.workspace_path,
-        materialize_workspace=not is_daemon_backed(runtime.runtime_type),
+        materialize_workspace=True,
         defer_solution_init=True,
         **(
-            {"sandbox_version": None}
-            if is_daemon_backed(runtime.runtime_type)
-            else {}
+            {}
         ),
     )
     bound = store.bind_task_run_session(run.id, session_id=session_id)
@@ -392,29 +380,21 @@ async def _start_run_background(
                 project_workspace_path=project.workspace_path,
             )
             if task_workspace is None:
-                if is_daemon_backed(runtime.runtime_type):
-                    task_workspace = TaskWorkspace(
-                        mode="shared_workspace",
-                        workspace_path=project.workspace_path,
-                        serial_reason="daemon_runtime",
-                        project_workspace_path=project.workspace_path,
+                if runtime.host_home is None:
+                    raise RuntimeError("任务运行环境缺少用户目录")
+                project_root = _resolve_project_root(
+                    project.workspace_path,
+                    runtime.host_home,
+                )
+                async with _task_git(runtime) as git:
+                    task_workspace = await prepare_task_workspace(
+                        git=git,
+                        user_home=runtime.host_home,
+                        project_workspace=project_root,
+                        visible_project_workspace=project.workspace_path,
+                        project_id=project.id,
+                        task_id=task.id,
                     )
-                else:
-                    if runtime.host_home is None:
-                        raise RuntimeError("任务运行环境缺少用户目录")
-                    project_root = _resolve_project_root(
-                        project.workspace_path,
-                        runtime.host_home,
-                    )
-                    async with _task_git(runtime) as git:
-                        task_workspace = await prepare_task_workspace(
-                            git=git,
-                            user_home=runtime.host_home,
-                            project_workspace=project_root,
-                            visible_project_workspace=project.workspace_path,
-                            project_id=project.id,
-                            task_id=task.id,
-                        )
                 updated_run = store.update_task_run_workspace(
                     run.id,
                     execution_json=task_workspace.to_json(),
@@ -424,14 +404,7 @@ async def _start_run_background(
 
             engine.rebind_session_workspace(session_id)
             if initialize_solution:
-                if is_daemon_backed(runtime.runtime_type):
-                    await materialize_daemon_session_assets(
-                        engine,
-                        session_id,
-                        runtime,
-                    )
-                else:
-                    await engine.run_deferred_solution_init(session_id)
+                await engine.run_deferred_solution_init(session_id)
 
             running = store.mark_task_run_running(run.id)
             if running is None:
@@ -545,7 +518,7 @@ def _validate_sandbox_project_workspace(
     runtime: ProjectRuntime,
 ) -> None:
     """Reject legacy project records that point at the read-only builtin mount."""
-    if runtime.runtime_type != "sandbox" or not workspace_path or runtime.host_home is None:
+    if (not workspace_path) or (runtime.host_home is None):
         return
     candidate = _resolve_project_root(workspace_path, runtime.host_home)
     if is_sandbox_builtin_workspace(candidate, runtime.host_home):
@@ -728,17 +701,13 @@ def _has_local_settlement(session_id: str | None) -> bool:
     return manager is not None and any(ticket.session_id == session_id for ticket in manager.tasks)
 
 
-async def _cleanup_settled_task_runs(daemon_id: str | None) -> int:
+async def _cleanup_settled_task_runs() -> int:
     """Retry crash-gap teardown from existing metadata, without replaying output."""
     import sqlalchemy as sa
 
     store = get_agent_board_store()
     cleaned = 0
     for project in await asyncio.to_thread(store.list_all_projects):
-        if daemon_id is not None:
-            binding = await asyncio.to_thread(store.get_runtime, project.id)
-            if binding is None or binding.daemon_id != daemon_id:
-                continue
         for task in await asyncio.to_thread(store.list_tasks, project.id):
             run = await asyncio.to_thread(store.get_active_task_run, task.id, project.id)
             if (run is None or not run.state.is_terminal or not run.session_id
@@ -1003,7 +972,7 @@ async def align_container_with_owner(project: AgentBoardProject) -> AgentBoardPr
     # A lifecycle fence is a hard admission boundary. Returning the old
     # project here would let a queued task create a new session against a
     # daemon workspace that is being deleted.
-    runtime = await session_runtime(owner_session_id, project.user_id)
+    await session_runtime(owner_session_id, project.user_id)
     return get_agent_board_store().get_or_create_session_container(
         owner_session_id,
         user_id=project.user_id,
@@ -1011,8 +980,6 @@ async def align_container_with_owner(project: AgentBoardProject) -> AgentBoardPr
         workspace_path=engine.session_manager.workspace_display_path(
             owner_session_id
         ),
-        runtime_type=runtime.runtime_type,
-        daemon_id=runtime.daemon_id,
     )
 
 
@@ -1117,15 +1084,11 @@ def task_run_route_session(task: AgentBoardTask) -> str | None:
     return run.session_id if run is not None else None
 
 
-async def recover_task_runs(
-    *,
-    daemon_id: str | None = None,
-) -> dict[str, int]:
+async def recover_task_runs() -> dict[str, int]:
     """Clean orphan worktrees, then recover only explicit nonterminal runs."""
     store = get_agent_board_store()
-    cleaned = await _cleanup_settled_task_runs(daemon_id)
-    if daemon_id is None:
-        cleaned += await _cleanup_orphan_workspaces()
+    cleaned = await _cleanup_settled_task_runs()
+    cleaned += await _cleanup_orphan_workspaces()
     scheduled = 0
     resumed = 0
     stopped = 0
@@ -1138,10 +1101,6 @@ async def recover_task_runs(
         project = store.get(run.project_id)
         if task is None or project is None:
             continue
-        binding = store.get_runtime(project.id)
-        daemon_matches = daemon_id is None or (
-            binding is not None and binding.daemon_id == daemon_id
-        )
         background = (
             get_background_sessions().get(run.session_id)
             if run.session_id
@@ -1169,8 +1128,7 @@ async def recover_task_runs(
         runtime: ProjectRuntime | None = None
         runtime_available = False
         if (
-            daemon_matches
-            and run.state != AgentBoardTaskRunState.STOPPING
+            run.state != AgentBoardTaskRunState.STOPPING
             and not has_local_background
         ):
             try:
@@ -1194,7 +1152,6 @@ async def recover_task_runs(
                 state=run.state,
                 has_session=bool(run.session_id),
                 has_local_background=has_local_background,
-                daemon_matches=daemon_matches,
                 runtime_available=runtime_available,
                 session_status=session_status,
             )
@@ -1293,7 +1250,7 @@ async def _cleanup_orphan_workspaces() -> int:
                 project.id,
             )
             continue
-        if is_daemon_backed(runtime.runtime_type) or runtime.host_home is None:
+        if (runtime.host_home is None):
             continue
         known_roots: set[str] = set()
         for task in store.list_tasks(project.id):

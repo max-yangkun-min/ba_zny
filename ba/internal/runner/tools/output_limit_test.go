@@ -64,7 +64,7 @@ func TestCommandToolsShareBoundedTCPExecution(t *testing.T) {
 			}
 		}
 	}()
-	spec := serverapi.RunSpec{SessionID: "s1", UserID: "alice", RuntimeType: "sandbox", ContainerID: "fixture",
+	spec := serverapi.RunSpec{SessionID: "s1", UserID: "alice", ContainerID: "fixture",
 		SandboxAddress: listener.Addr().String(), CWD: "/workspace", BgHostRoot: filepath.Join(t.TempDir(), "bg_logs"), BgContainerRoot: "/var/blade/bg"}
 	exec, err := execution.Open(context.Background(), spec, nil, make([]byte, 32))
 	if err != nil {

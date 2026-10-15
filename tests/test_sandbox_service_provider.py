@@ -1,7 +1,6 @@
 """SandboxServiceProvider — cwd/env 包装、exec 输出收集、超时行为、文件操作透传。
 
-用一个 duck-typed 假 BladeSandboxGrpcClient，不连真实 blade-sandbox——跟
-test_daemon_provider.py 的假 Registry 是同一种测试策略。
+用一个 duck-typed 假 BladeSandboxGrpcClient，不连真实 blade-sandbox。
 """
 
 from __future__ import annotations

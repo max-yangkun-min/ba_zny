@@ -10,7 +10,6 @@ from sqlalchemy import event
 
 from blade_agent.host import db
 from blade_agent.host.sessions.index import SessionIndex
-from blade_agent.host.sessions.runtime_index import SessionRuntimeIndex
 from blade_agent.server.routes import sessions
 
 
@@ -20,16 +19,13 @@ async def test_port_reconcile_prepares_off_loop_and_keeps_probe_policy(
     tmp_path, monkeypatch, state
 ):
     index = SessionIndex(tmp_path)
-    bindings = SessionRuntimeIndex(tmp_path)
     for sid, user, solution in [
         ("first", "u1", "app-dev"),
         ("second", "u1", "app-dev"),
-        ("daemon", "desktop-user", "app-dev"),
         ("chat", "chat-user", "general_chat"),
         ("other", "u2", "app-dev"),
     ]:
         index.create(sid, sid, user_id=user, solution_id=solution)
-    bindings.bind("daemon", "daemon", daemon_id="computer")
     loop_thread = threading.get_ident()
     queries = []
     prepared = []
@@ -75,7 +71,6 @@ async def test_port_reconcile_prepares_off_loop_and_keeps_probe_policy(
         _execution_runtime=SimpleNamespace(runtime_for_session=prepare),
     )
     monkeypatch.setattr(sessions, "get_engine", lambda: engine)
-    monkeypatch.setattr(sessions, "get_session_runtime_index", lambda: bindings)
     monkeypatch.setattr(sessions, "get_agent_board_store", lambda: SimpleNamespace(
         reclaim_idle_port_leases=reclaim,
     ))
@@ -88,7 +83,7 @@ async def test_port_reconcile_prepares_off_loop_and_keeps_probe_policy(
     finally:
         event.remove(sql_engine, "before_cursor_execute", query)
 
-    assert len(queries) == 2  # One filtered session query and one binding batch.
+    assert len(queries) == 1  # One filtered session query; no runtime binding lookup.
     assert len(prepared) == 2
     assert "other" in prepared
     assert len(set(prepared) & {"first", "second"}) == 1

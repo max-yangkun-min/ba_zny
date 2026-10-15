@@ -5,8 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from blade_agent.core.runtime.types import PathNamespace
-
 
 @dataclass(frozen=True, slots=True)
 class WorkspaceRuntimeContext:
@@ -17,4 +15,3 @@ class WorkspaceRuntimeContext:
     lease_binding: str
     validate_host_path: bool
     runtime_home: str | None = None
-    path_namespace: PathNamespace = "sandbox"

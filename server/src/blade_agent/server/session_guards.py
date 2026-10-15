@@ -35,24 +35,13 @@ def session_depth(index: Any, session_id: str | None) -> int:
     return depth
 
 
-def _is_sandbox(index: Any, runtime_index: Any, item: Any) -> bool:
-    binding = runtime_index.get(item.id) if runtime_index is not None else None
-    if binding is not None:
-        return getattr(binding, "runtime_type", None) == "sandbox"
-    info = index.get_extra_info(item.id)
-    return bool(info is not None and info.extra.get("created_by") == "sandbox")
-
-
 def validate_creation_limits(
     engine: Any,
     user_id: str,
     *,
     parent_session_id: str | None,
-    runtime_type: str | None,
 ) -> int:
     """Validate sandbox parent ownership/depth; execution quota belongs to Engine."""
-    if runtime_type != "sandbox":
-        return 0
     index = getattr(getattr(engine, "session_manager", None), "index", None)
     if index is None:
         return 0
@@ -67,13 +56,12 @@ def validate_creation_limits(
     return 0
 
 
-def guard_session_creation(engine: Any, user_id: str, body: Any, runtime_type: str | None) -> int:
+def guard_session_creation(engine: Any, user_id: str, body: Any) -> int:
     try:
         return validate_creation_limits(
             engine,
             user_id,
             parent_session_id=body.parent_session_id,
-            runtime_type=runtime_type,
         )
     except ValueError as exc:
         from fastapi import HTTPException
@@ -105,15 +93,12 @@ async def reap_runaway_sessions(engine: Any, *, now: datetime | None = None) -> 
     """Stop stale sandbox chats and over-deep child chains."""
     current = now or datetime.now(timezone.utc)
     index = getattr(getattr(engine, "session_manager", None), "index", None)
-    runtime_index = getattr(engine, "_session_runtime_index", None)
     if index is None:
         return 0
     def find_targets() -> dict[str, str]:
         targets: dict[str, str] = {}
         for item in index.list():
             if getattr(item.status, "value", item.status) != "running":
-                continue
-            if not _is_sandbox(index, runtime_index, item):
                 continue
             if _utc(current) - _utc(item.updated_at) >= CHAT_IDLE_TIMEOUT:
                 targets[item.id] = "运行时间超过 2 小时且长时间无交互"

@@ -107,7 +107,6 @@ def _golden_inputs() -> tuple[PromptBuilder, dict[str, object], Solution]:
         "today": date(2026, 8, 17),
         "cwd": "$HOME/golden-workspace",
         "runtime_home": "/root",
-        "path_namespace": "sandbox",
         "user_workspace": Path("/tmp/golden-workspace"),
         "session_skill_root": Path("/tmp/golden-skills"),
         "session_skill_display_root": "/root/.agents/skills",
@@ -251,8 +250,6 @@ def test_prompt_assembly_matches_stage7_golden(
     assert "Golden user profile." not in result.system_prompt
 
 
-
-
 @pytest.mark.asyncio
 async def test_stage7_agents_changes_do_not_change_main_or_child_system_prompt() -> None:
     builder = PromptBuilder()
@@ -283,8 +280,6 @@ async def test_stage7_agents_changes_do_not_change_main_or_child_system_prompt()
         # 差异只落在 Context 里，系统提示词一个字节都不动。
         assert "first AGENTS body" in _context_content(first, "sandbox-description")
         assert "second AGENTS body" in _context_content(second, "sandbox-description")
-
-
 
 
 @pytest.mark.asyncio

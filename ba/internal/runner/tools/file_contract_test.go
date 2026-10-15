@@ -51,14 +51,9 @@ func TestFileChangeMetadataUsesRuntimeWorkspace(t *testing.T) {
 		{"outside", "/workspace/project", "/workspace/project", "sandbox", "../other/a.md", ""},
 		{"sibling prefix", "/workspace/project", "/workspace/project", "sandbox", "/workspace/project2/a.md", ""},
 		{"home", "/workspace/project", "/workspace/project", "sandbox", "$HOME/a.md", ""},
-		{"windows", `C:\Users\alice\project`, `C:\Users\alice\project`, "native", `docs\a.md`, "docs/a.md"},
-		{"windows case", `C:\Users\alice\project`, `C:\Users\alice\project`, "native", `c:\users\ALICE\project\docs\a.md`, "docs/a.md"},
-		{"windows outside", `C:\Users\alice\project`, `C:\Users\alice\project`, "native", `D:\docs\a.md`, ""},
-		{"unc", `\\server\share\project`, `\\server\share\project`, "native", `docs\a.md`, "docs/a.md"},
-		{"native posix", "/Users/alice/project", "/Users/alice/project", "native", `docs/a.md`, "docs/a.md"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			d := &Dispatcher{spec: serverapi.RunSpec{CWD: tc.cwd, WorkspaceRoot: tc.root, PathNamespace: tc.namespace, RuntimeHome: "/home/alice"}}
+			d := &Dispatcher{spec: serverapi.RunSpec{CWD: tc.cwd, WorkspaceRoot: tc.root, RuntimeHome: "/home/alice"}}
 			metadata := d.fileChangeMetadata(tc.filename, d.workspaceRoot())
 			if metadata["workspace_changed"] != true || metadata["path"] != d.resolvePath(tc.filename) {
 				t.Fatalf("metadata=%v", metadata)
@@ -89,12 +84,7 @@ func TestWriteFileTagNormalization(t *testing.T) {
 			}
 		})
 	}
-	for _, spec := range []serverapi.RunSpec{{PathNamespace: "native"}, {RuntimeType: "daemon"}} {
-		d.spec = spec
-		if tags := d.writeFileTags([]any{"财务"}); len(tags) != 0 {
-			t.Fatalf("native write tags=%v", tags)
-		}
-	}
+
 }
 
 type taggedWriteEnvironment struct {
@@ -115,12 +105,10 @@ func TestWritePassesTagsButEditAndNativeDoNot(t *testing.T) {
 	}{
 		{"sandbox default", "sandbox", nil, []string{"AI 生成"}},
 		{"sandbox business", "sandbox", []any{" 财务  报告 ", "财务 报告"}, []string{"财务 报告"}},
-		{"native default", "native", nil, nil},
-		{"native business", "native", []any{"财务"}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := &taggedWriteEnvironment{}
-			d := &Dispatcher{execution: env, spec: serverapi.RunSpec{CWD: "/workspace", PathNamespace: tc.namespace}}
+			d := &Dispatcher{execution: env, spec: serverapi.RunSpec{CWD: "/workspace"}}
 			ctx := context.Background()
 			result := d.Call(ctx, "root", "Write", "write", map[string]any{"path": "docs/report.md", "content": "report", "tags": tc.tags})
 			if result.IsError || !reflect.DeepEqual(env.tags, tc.want) || !reflect.DeepEqual(result.Metadata["changed_paths"], []string{"docs/report.md"}) {
@@ -136,10 +124,10 @@ func TestWritePassesTagsButEditAndNativeDoNot(t *testing.T) {
 
 func TestSkillFileWriteAndEditValidateBeforeMutation(t *testing.T) {
 	valid := "---\nname: demo\ndescription: useful\n---\n## 何时使用\nAlways\n## 执行流程\n```mermaid\nflowchart TD\nA-->B\n```\n"
-	for _, namespace := range []string{"sandbox", "native"} {
+	for _, namespace := range []string{"sandbox"} {
 		t.Run(namespace, func(t *testing.T) {
 			env := &planWriteEnv{content: []byte(valid)}
-			d := &Dispatcher{execution: env, spec: serverapi.RunSpec{CWD: "/workspace", WorkspaceRoot: "/workspace", PathNamespace: namespace}}
+			d := &Dispatcher{execution: env, spec: serverapi.RunSpec{CWD: "/workspace", WorkspaceRoot: "/workspace"}}
 			ctx := context.Background()
 			result := d.Call(ctx, "root", "builtin:Write", "write", map[string]any{"path": "skill_data/SKILL.md", "content": "invalid"})
 			if !result.IsError || env.writes != 0 || string(env.content) != valid {

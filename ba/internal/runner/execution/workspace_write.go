@@ -25,11 +25,3 @@ func (s *sandbox) WriteWorkspaceFile(ctx context.Context, path, root string, con
 	}
 	return s.writeFile(ctx, params, content)
 }
-
-func (d *desktop) WriteWorkspaceFile(ctx context.Context, path, root string, content []byte, _ ...string) error {
-	params, err := workspaceWriteParams(path, root, nil)
-	if err != nil {
-		return err
-	}
-	return d.writeFile(ctx, params, content)
-}

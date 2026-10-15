@@ -20,7 +20,6 @@ from blade_agent.server.deps import (
     get_user_db,
 )
 from blade_agent.server.routes import _session_file_helpers
-from blade_agent.server.routes import _session_daemon_files
 from blade_agent.server.routes import sessions as session_routes
 from blade_agent.server.routes import app_cli as app_cli_routes
 from blade_agent.server.routes._session_file_helpers import (
@@ -28,7 +27,6 @@ from blade_agent.server.routes._session_file_helpers import (
     _normalize_upload_relative_path,
 )
 from auth_test_utils import get_current_auth_harness
-from blade_agent.server.routes._agent_board_runtime_binding import ProjectRuntime
 
 
 pytestmark = pytest.mark.usefixtures("offline_app_runtime")
@@ -617,23 +615,6 @@ async def test_app_cli_command_lookup_uses_configured_path_without_app_bin() -> 
     ]
 
 
-def test_app_cli_rejects_native_daemon_workspace(tmp_path: Path) -> None:
-    engine = SimpleNamespace(
-        session_manager=SimpleNamespace(assert_modern_layout=lambda _session_id: None),
-        _workspace_context_for_session=lambda _session_id: SimpleNamespace(
-            path_namespace="native",
-            host_path=tmp_path,
-            tool_cwd="/Users/alice/project",
-        ),
-    )
-
-    with pytest.raises(HTTPException) as caught:
-        app_cli_routes._session_paths(engine, "daemon-session")
-
-    assert caught.value.status_code == 422
-    assert "Linux sandbox" in caught.value.detail
-
-
 def test_app_cli_state_is_disabled_on_hosts_without_secure_dir_fd(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -641,7 +622,6 @@ def test_app_cli_state_is_disabled_on_hosts_without_secure_dir_fd(
     engine = SimpleNamespace(
         session_manager=SimpleNamespace(assert_modern_layout=lambda _session_id: None),
         _workspace_context_for_session=lambda _session_id: SimpleNamespace(
-            path_namespace="sandbox"
         ),
     )
     monkeypatch.setattr(
@@ -673,7 +653,6 @@ def test_app_context_runtime_does_not_require_a_cli(tmp_path: Path) -> None:
             ),
         ),
         _workspace_context_for_session=lambda _session_id: SimpleNamespace(
-            path_namespace="sandbox",
             host_path=tmp_path,
             tool_cwd="/root/workspace/session",
         ),
@@ -848,64 +827,6 @@ async def test_restored_background_refs_track_live_cli_generation_and_expire(
     assert app_cli_routes.referenced_app_context_snapshots(engine, session_id) == set()
     assert app_cli_routes.referenced_app_cli_generations(engine, session_id) == set()
     assert not (app_state / "background-contexts.json").exists()
-
-
-def test_daemon_session_files_uses_authoritative_workspace_resolver(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    binding = SimpleNamespace(
-        runtime_type="daemon",
-        daemon_id="desktop-a",
-        blade_home="/Users/alice/智能助手工作空间/session-a",
-    )
-    engine = SimpleNamespace(
-        session_manager=SimpleNamespace(
-            workspace_display_path=lambda _session_id: "/Users/alice/projects/portal"
-        )
-    )
-    runtime = SimpleNamespace(daemon_os="darwin")
-    monkeypatch.setattr(
-        _session_daemon_files,
-        "get_session_runtime_index",
-        lambda: SimpleNamespace(get=lambda _session_id: binding),
-    )
-    monkeypatch.setattr(_session_daemon_files, "get_engine", lambda: engine)
-    monkeypatch.setattr(
-        _session_daemon_files,
-        "_get_readable_session",
-        lambda *_args: SimpleNamespace(user_id="owner-a"),
-    )
-    monkeypatch.setattr(
-        _session_daemon_files,
-        "_daemon_runtime",
-        lambda *_args: runtime,
-    )
-
-    selected = _session_daemon_files.daemon_session_files(
-        "session-a",
-        "viewer-a",
-    )
-
-    assert selected is not None
-    assert selected.root == "/Users/alice/projects/portal"
-    assert selected.runtime is runtime
-
-
-def test_windows_daemon_session_files_reject_platform_state_case_insensitively() -> None:
-    daemon_files = _session_daemon_files.DaemonSessionFiles(
-        runtime=ProjectRuntime(
-            runtime_type="daemon",
-            home_path=r"C:\Users\alice",
-            daemon_id="desktop-a",
-            daemon_os="windows",
-        ),
-        root=r"C:\Users\alice",
-    )
-
-    with pytest.raises(HTTPException, match="Access denied"):
-        daemon_files.resolve(r".BLADE\runtime\session-a")
-    with pytest.raises(HTTPException, match="Access denied"):
-        daemon_files.resolve(r"C:\Users\alice\.BlAdE\runtime\session-a")
 
 
 def test_deduplicate_filename_supports_numeric_suffixes_and_multi_suffix(

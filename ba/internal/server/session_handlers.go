@@ -561,16 +561,6 @@ func (h *SessionHandler) sessionPayload(ctx context.Context, session sessions.Se
 			workspacePath = containerWorkspacePath(session.ID)
 		}
 	}
-	runtimeType := "sandbox"
-	var daemonID, agentRuntimeID any
-	if h.reader != nil {
-		if runtime, err := h.reader.GetRuntime(ctx, session.ID); err == nil && runtime != nil {
-			if runtime.RuntimeType != "" {
-				runtimeType = runtime.RuntimeType
-			}
-			daemonID, agentRuntimeID = stringPtrAny(runtime.DaemonID), stringPtrAny(runtime.AgentRuntimeID)
-		}
-	}
 	payload := map[string]any{
 		"id":               session.ID,
 		"intent":           session.Intent,
@@ -600,9 +590,6 @@ func (h *SessionHandler) sessionPayload(ctx context.Context, session sessions.Se
 		"ba_version":       stringPtrAny(session.BAVersion),
 		"sandbox_version":  stringPtrAny(session.SandboxVersion),
 		"chat_group_id":    stringPtrAny(session.ChatGroupID),
-		"runtime_type":     runtimeType,
-		"daemon_id":        daemonID,
-		"agent_runtime_id": agentRuntimeID,
 		"viewer_role":      map[bool]string{true: "owner", false: "viewer"}[isOwner],
 	}
 	if session.UserID != nil && sessioncap.SessionID(*session.UserID) != "" {
