@@ -110,7 +110,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
     description: '查看当前用户长期助手的固定发件地址与邮件服务是否启用。地址暂不接收回复。发件身份由 PA 维护，不接受自定义 From。', inputSchema: {},
   }, () => result(async () => ({ ...await engine.email.identity(conversation.owner), enabled: engine.email.configuration().enabled })));
   registerTool('send_email', {
-    description: '通过用户的固定助手身份发送邮件。发送前阅读 email Skill：用户明确要求或已授权该类发送才执行，其余先用 send_user_message 展示草稿并确认。支持正文与附件，平台自动追加邮件声明。accepted 只表示服务商接受；用 get_email_delivery 查询投递。网络不确定时必须保留 requestId 和参数，不能新建 ID 重发。',
+    description: '通过用户的固定助手身份发送邮件。发送前阅读 email Skill：用户明确要求或已授权该类发送才执行，其余先用 mcp_personal-assistant__send_user_message 展示草稿并确认。支持正文与附件，平台自动追加邮件声明。accepted 只表示服务商接受；用 get_email_delivery 查询投递。网络不确定时必须保留 requestId 和参数，不能新建 ID 重发。',
     inputSchema: { requestId, to: z.array(z.email()).min(1).max(10), subject: z.string().trim().min(1).max(500).regex(/^[^\r\n]+$/),
       body: z.string().min(1).max(64000), html: z.string().min(1).max(128000).optional(), attachments: z.array(attachment).max(10).default([]) },
   }, (input, signal, current) => result(() => engine.email.send(conversation.owner, input, async () => {
@@ -146,7 +146,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
     return { schedule: engine.schedules.update(conversation.owner,scheduleId,{action:'stop'}) };
   })));
   if (!conversation.task_id) {
-    registerTool('schedule_create', { description: '创建七天内的定时安排。先在用户沙盒执行 Bash 检查，退出 0 静默，其余创建 PA 执行任务并通过 send_user_message 交付。间隔最小半小时。反馈首次执行和到期时间。', inputSchema:{requestId,...scheduleInput.shape} }, (input,signal) => result(() => execute('schedule_create',input,signal,() => () => ({schedule:engine.schedules.create(conversation.owner,input)}))));
+    registerTool('schedule_create', { description: '创建七天内的定时安排。先在用户沙盒执行 Bash 检查，退出 0 静默，其余创建 PA 执行任务并通过 mcp_personal-assistant__send_user_message 交付。间隔最小半小时。反馈首次执行和到期时间。', inputSchema:{requestId,...scheduleInput.shape} }, (input,signal) => result(() => execute('schedule_create',input,signal,() => () => ({schedule:engine.schedules.create(conversation.owner,input)}))));
     registerTool('schedule_list', {description:'查看本人定时任务摘要，含停止、到期与删除记录；完整脚本用 schedule_get。',inputSchema:{}},async () => result(async () => ({schedules:engine.schedules.list(conversation.owner)})));
     registerTool('schedule_get', {description:'读取本人定时安排的脚本和执行说明。',inputSchema:{id:z.uuid()}},async input => result(async () => ({schedule:engine.schedules.get(conversation.owner,input.id)})));
     registerTool('schedule_update', {description:'修改定时安排，不延长到期时间。',inputSchema:{requestId,id:z.uuid(),...scheduleInput.partial().shape}},(input,signal) => result(() => execute('schedule_update',input,signal,() => () => ({schedule:engine.schedules.update(conversation.owner,input.id,input)}))));
