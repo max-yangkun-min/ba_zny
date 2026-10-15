@@ -19,6 +19,7 @@ def _make_engine(tmp_path: Path, fingerprint: str = "fp-123") -> SimpleNamespace
     return SimpleNamespace(
         builtin_skills_mount_root=mount,
         builtin_skills_fingerprint=lambda: fingerprint,
+        daemon_excluded_builtin_skills=frozenset({"sandbox-browser", "diagram-design"}),
     )
 
 
@@ -40,7 +41,7 @@ def _patch(
     monkeypatch.setattr(prov, "get_engine", lambda: engine)
     monkeypatch.setattr(prov, "daemon_request", daemon_request)
 
-    async def _default_sync(_runtime, source, target):
+    async def _default_sync(_runtime, source, target, **_kw):
         synced.append(target)
 
     monkeypatch.setattr(prov, "_sync_directory", sync_directory or _default_sync)
@@ -96,6 +97,33 @@ async def test_provision_when_fingerprint_missing(
     marker = writes[0]
     assert marker["path"] == "/home/a/.blade/.agents/skills/.provisioned"
     assert base64.b64decode(marker["content_base64"]).decode() == "fp-new"
+
+
+@pytest.mark.asyncio
+async def test_provision_excludes_sandbox_only_skills(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """只在沙盒可用的技能（如 diagram-design）不得推给 daemon：既浪费传输，
+    也是 daemon 会话根本用不了、已被提示词过滤掉的 bundle。"""
+    engine = _make_engine(tmp_path, "fp-new")
+
+    async def daemon_request(_runtime, method, params, **_kw):
+        return {"exists": False} if method == "path_info" else {"ok": True}
+
+    seen: list[object] = []
+
+    async def capture_sync(_runtime, source, target, **kwargs):
+        seen.append(kwargs.get("excluded_top_levels"))
+
+    _patch(
+        monkeypatch,
+        engine=engine,
+        daemon_request=daemon_request,
+        sync_directory=capture_sync,
+    )
+    await prov.provision_builtin_skills("dmi_1")
+
+    assert seen == [frozenset({"sandbox-browser", "diagram-design"})]
 
 
 @pytest.mark.asyncio
@@ -160,7 +188,7 @@ async def test_concurrent_provision_serialized(
     active = 0
     max_active = 0
 
-    async def slow_sync(_runtime, source, target):
+    async def slow_sync(_runtime, source, target, **_kw):
         nonlocal active, max_active
         active += 1
         max_active = max(max_active, active)

@@ -84,9 +84,13 @@ async def provision_builtin_skills(daemon_id: str) -> None:
             if existing == fingerprint:
                 return
 
-            # 全量重铺：_sync_directory 会先清空目标目录，再写指纹标记
+            # 全量重铺：_sync_directory 会先清空目标目录，再写指纹标记。排除
+            # 只在沙盒可用的技能，不把 daemon 用不了的 bundle 推过去。
             await _sync_directory(
-                runtime, engine.builtin_skills_mount_root, skills_root
+                runtime,
+                engine.builtin_skills_mount_root,
+                skills_root,
+                excluded_top_levels=engine.daemon_excluded_builtin_skills,
             )
             await daemon_request(
                 runtime,

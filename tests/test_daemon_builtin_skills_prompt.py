@@ -32,6 +32,21 @@ def test_fingerprint_missing_dir(tmp_path: Path) -> None:
     assert directory_content_fingerprint(tmp_path / "nope")
 
 
+def test_fingerprint_excludes_top_levels(tmp_path: Path) -> None:
+    """被排除的顶层技能不参与指纹：只改沙盒专用技能不应让 daemon 重铺。"""
+    root = tmp_path / "builtin"
+    _write_builtin(root, "mcp2cli", "hello")
+    _write_builtin(root, "diagram-design", "v1")
+    excluded = frozenset({"diagram-design"})
+    first = directory_content_fingerprint(root, excluded_top_levels=excluded)
+    # 只改被排除的技能，指纹不变
+    _write_builtin(root, "diagram-design", "v2")
+    assert directory_content_fingerprint(root, excluded_top_levels=excluded) == first
+    # 改未被排除的技能，指纹变化
+    _write_builtin(root, "mcp2cli", "hellp")
+    assert directory_content_fingerprint(root, excluded_top_levels=excluded) != first
+
+
 class _EngineStub:
     """只挂载 _prompt_builtin_skills_for_session 依赖的最小属性，复用真实方法。"""
 
@@ -45,6 +60,7 @@ class _EngineStub:
 
 def _make_stub(
     *, runtime_type: str, blade_home: str | None, include_browser: bool = False,
+    include_diagram: bool = False,
     stored_blade_home: str | None = None,
     initial_workspace: str | None = None,
 ) -> _EngineStub:
@@ -63,6 +79,15 @@ def _make_stub(
                 skill_id="sandbox-browser",
                 dir_name="sandbox-browser",
                 md_path="/root/.agents/skills/sandbox-browser/SKILL.md",
+                source_kind="container",
+            )
+        )
+    if include_diagram:
+        stub._builtin_skills.append(
+            SkillMeta(
+                skill_id="diagram-design",
+                dir_name="diagram-design",
+                md_path="/root/.agents/skills/diagram-design/SKILL.md",
                 source_kind="container",
             )
         )
@@ -165,3 +190,22 @@ def test_sandbox_session_keeps_browser_skill() -> None:
     )
     metas = stub._prompt_builtin_skills_for_session("s1")
     assert {m.dir_name for m in metas} == {"mcp2cli", "sandbox-browser"}
+
+
+def test_daemon_session_drops_diagram_skill() -> None:
+    """diagram-design 依赖沙盒的 /root/.agents 挂载、python3 脚本与 chrome 命令，
+    daemon 运行时（尤其 Windows daemon）这些都不具备——列出来只会让智能体加载后
+    在必做的校验或 onboarding 上失败，daemon 会话不该看到它。"""
+    stub = _make_stub(
+        runtime_type="daemon", blade_home="/home/alice/.blade", include_diagram=True
+    )
+    metas = stub._prompt_builtin_skills_for_session("s1")
+    assert [m.dir_name for m in metas] == ["mcp2cli"]
+
+
+def test_sandbox_session_keeps_diagram_skill() -> None:
+    stub = _make_stub(
+        runtime_type="sandbox", blade_home=None, include_diagram=True
+    )
+    metas = stub._prompt_builtin_skills_for_session("s1")
+    assert {m.dir_name for m in metas} == {"mcp2cli", "diagram-design"}

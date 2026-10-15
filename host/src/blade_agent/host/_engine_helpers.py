@@ -241,16 +241,24 @@ def _find_session_skill(
 
 
 
-def directory_content_fingerprint(root: Path) -> str:
+def directory_content_fingerprint(
+    root: Path,
+    *,
+    excluded_top_levels: frozenset[str] | set[str] = frozenset(),
+) -> str:
     """对目录内容计算稳定 sha256，用于跨进程/机器去重（如 daemon builtin 推送）。
 
     只看常规文件的「相对路径 + 字节」，与遍历顺序、时间戳无关；``__pycache__``
-    等派生目录忽略。
+    等派生目录忽略。``excluded_top_levels`` 命中的顶层目录整体跳过——调用方
+    需要让指纹与它推送给 daemon 的那部分内容一致时用它。
     """
     digest = hashlib.sha256()
     if root.is_dir():
         for path in sorted(root.rglob("*")):
             if path.is_dir() or "__pycache__" in path.parts:
+                continue
+            relative = path.relative_to(root)
+            if relative.parts and relative.parts[0] in excluded_top_levels:
                 continue
             try:
                 body = path.read_bytes()
@@ -260,7 +268,7 @@ def directory_content_fingerprint(root: Path) -> str:
                 # fingerprints for equality, and a sentinel that matches
                 # nothing makes them republish, which is the safe answer.
                 return unreadable_fingerprint()
-            digest.update(path.relative_to(root).as_posix().encode("utf-8"))
+            digest.update(relative.as_posix().encode("utf-8"))
             digest.update(b"\0")
             digest.update(body)
             digest.update(b"\0")

@@ -110,6 +110,15 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Builtin skills whose workflow only works in the sandbox runtime (browserd,
+# /root/.agents mounts, sandbox CLIs). Daemon-backed sessions must not
+# advertise them: the agent would load the skill and then fail its required
+# steps. Filtered from prompts and from SkillUseService resolution alike.
+_SANDBOX_ONLY_BUILTIN_SKILLS = frozenset({
+    "sandbox-browser",
+    "diagram-design",
+})
+
 # finalize_pending_session_title 撞见早期标题调用仍在飞时，最多等它这么久
 # 再回落到自己发起标题生成——避免早期标题这次调用异常挂起（比如网络卡住、
 # LLM 没有超时保护）时把整轮结束后的收尾任务也一起拖死。
@@ -530,12 +539,25 @@ class Engine(
         """启动时铺好的 builtin 技能宿主目录（沙盒 bind-mount 与 daemon 推送同源）。"""
         return self._sandbox_builtin_skills_root
 
+    @property
+    def daemon_excluded_builtin_skills(self) -> frozenset[str]:
+        """只在沙盒可用、不得推送给 daemon 的 builtin 技能目录名。"""
+        return _SANDBOX_ONLY_BUILTIN_SKILLS
+
     def builtin_skills_fingerprint(self) -> str:
-        """builtin 技能内容指纹，用于 daemon provisioning 去重。首次调用后缓存。"""
+        """builtin 技能内容指纹，用于 daemon provisioning 去重。首次调用后缓存。
+
+        指纹只覆盖会推送给 daemon 的技能（排除 _SANDBOX_ONLY_BUILTIN_SKILLS），
+        与 _sync_directory 的 excluded_top_levels 一致，避免只改沙盒技能时
+        让 daemon 重铺。
+        """
         cached = getattr(self, "_builtin_skills_fingerprint_cache", None)
         if cached is not None:
             return cached
-        fingerprint = directory_content_fingerprint(self._sandbox_builtin_skills_root)
+        fingerprint = directory_content_fingerprint(
+            self._sandbox_builtin_skills_root,
+            excluded_top_levels=_SANDBOX_ONLY_BUILTIN_SKILLS,
+        )
         self._builtin_skills_fingerprint_cache = fingerprint
         return fingerprint
 
@@ -690,9 +712,10 @@ class Engine(
         提示词展示（_prompt_builtin_skills_for_session）和技能解析/搜索/加载
         （SkillUseService 的 builtin_skills_resolver）共用这份过滤结果，避免
         "改了提示词入口漏了 UseSkill/search 入口"——daemon 运行时没有 browserd
-        （session_browser._browserd_base 对 daemon 会话直接 404），过滤掉
-        sandbox-browser（user-browser 不依赖 browserd，不受影响）不能只在
-        提示词层做，否则 daemon 会话还是能通过 UseSkill/search 拿到它。
+        （session_browser._browserd_base 对 daemon 会话直接 404），也没有沙盒的
+        /root/.agents 挂载、python3 脚本与 chrome 命令，因此过滤掉 sandbox-browser
+        与 diagram-design（user-browser 不依赖 browserd，不受影响）不能只在
+        提示词层做，否则 daemon 会话还是能通过 UseSkill/search 拿到它们。
         """
         sri = getattr(self, "_session_runtime_index", None)
         binding = sri.get(session_id) if sri is not None else None
@@ -700,7 +723,7 @@ class Engine(
             return [
                 meta
                 for meta in self._builtin_skills
-                if meta.dir_name != "sandbox-browser"
+                if meta.dir_name not in _SANDBOX_ONLY_BUILTIN_SKILLS
             ]
         return list(self._builtin_skills)
 
