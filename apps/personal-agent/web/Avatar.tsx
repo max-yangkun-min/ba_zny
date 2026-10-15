@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 
 export type AvatarState = 'idle' | 'thinking' | 'working' | 'done';
 const states: AvatarState[] = ['idle', 'thinking', 'working', 'done'];
-const labels: Record<AvatarState, string> = { idle: '喝咖啡待机', thinking: '正在思考', working: '正在工作', done: '工作完成' };
+const labels: Record<AvatarState, string> = { idle: '待机', thinking: '正在思考', working: '正在工作', done: '工作完成' };
 
 export function Avatar({ small = false, state = 'idle' }: { small?: boolean; state?: AvatarState }) {
   const shown = state;

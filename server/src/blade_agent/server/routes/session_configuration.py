@@ -33,6 +33,7 @@ from blade_agent.host.tool_host.session_mcp import discover_session_mcp_catalog
 from blade_agent.host.sessions.mcp_sources import eager_mcp_sources
 from blade_agent.server import deps
 from blade_agent.server.auth import AuthenticatedUser
+from .sessions_helpers import ensure_session_user_home
 from .sessions import (
     BuiltinSolutionRefRequest,
     CreateSessionRequest,
@@ -124,6 +125,9 @@ def _owned_sandbox(engine: Any, sid: str, user: str) -> Any:
         raise HTTPException(422, "配置升级目前只支持沙盒会话")
     if info.replay_state is not None:
         raise HTTPException(422, "回放会话不支持配置升级")
+    # Each Python worker starts with an empty Home cache. Resolve it before
+    # taking runtime Skill locks or validating the existing Solution snapshot.
+    ensure_session_user_home(engine, info)
     return info
 
 

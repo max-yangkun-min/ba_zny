@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -87,6 +88,41 @@ def _payload(engine, sid, package: Path, **fields):
             **fields,
         },
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entry", ["read", "upgrade"])
+async def test_configuration_restores_home_in_a_cold_worker(
+    session, tmp_path, monkeypatch, entry
+):
+    engine, sid = session
+    manager = engine.session_manager
+    home = tmp_path / "cloud-home"
+    runtime = home / ".blade" / "runtime" / sid
+    runtime.parent.mkdir(parents=True)
+    shutil.move(str(manager.runtime_state_dir(sid)), runtime)
+    manager._user_home_paths.clear()
+    engine._session_local_solutions.clear()
+    calls = []
+    loop_thread = threading.get_ident()
+
+    def resolve_home(info):
+        assert info.user_id == "alice"
+        calls.append(threading.get_ident())
+        return home
+
+    monkeypatch.setattr(engine, "_resolve_user_home_host_path", resolve_home)
+    if entry == "read":
+        await asyncio.to_thread(config.read_configuration, engine, sid, "alice")
+        await asyncio.to_thread(engine.get_session_solution, sid)
+    else:
+        target = _package(tmp_path / "target", "2.0.0", "NEW_ROLE_RULE")
+        await config.upgrade_configuration_owned(engine, _payload(engine, sid, target))
+        assert engine.get_session_solution(sid).version == "2.0.0"
+    assert manager.sandbox_skill_root(sid) == runtime / "skills"
+    assert (runtime / "skills" / "report" / "SKILL.md").is_file()
+    assert len(calls) == 1, "The resolved Home must be reused in the same worker"
+    assert calls[0] != loop_thread, "Home resolution must not block the event loop"
 
 
 @pytest.mark.asyncio

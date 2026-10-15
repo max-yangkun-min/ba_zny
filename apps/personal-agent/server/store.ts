@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync, chmodSync, rmSync }
 import { join } from 'node:path';
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID, createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import type { Attachment, Conversation, DebugEntry, ModelSettings, Profile, Snapshot, Task, TaskStatus, UserMessage } from '../shared/types.js';
+import type { Artifact, ArtifactCursor, Attachment, Conversation, DebugEntry, ModelSettings, Profile, Snapshot, Task, TaskStatus, UserMessage } from '../shared/types.js';
 import type { InboundEvent } from './event-payload.js';
 
 export const id = () => randomUUID();
@@ -115,6 +115,7 @@ export class Store {
         role TEXT NOT NULL, content TEXT NOT NULL, attachments TEXT NOT NULL, created_at TEXT NOT NULL,
         reply_to TEXT, source TEXT, dedupe TEXT, delivery TEXT NOT NULL);
       CREATE UNIQUE INDEX IF NOT EXISTS message_dedupe ON messages(owner, source, dedupe) WHERE dedupe IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS messages_owner_role_sequence ON messages(owner, role, sequence DESC);
       CREATE TABLE IF NOT EXISTS commands(
         id TEXT PRIMARY KEY, owner TEXT NOT NULL, conversation_id TEXT NOT NULL REFERENCES conversations(id),
         kind TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', error TEXT, created_at TEXT NOT NULL);
@@ -261,6 +262,19 @@ export class Store {
     this.run('UPDATE tasks SET status=?,error=?,updated_at=? WHERE owner=? AND id=?', status, error, now(), owner, taskId); this.event(owner);
   }
   file(owner: string, fileId: string) { return this.get<Attachment>('SELECT id,name,mime,size FROM files WHERE owner=? AND id=?', owner, fileId); }
+  artifacts(owner: string, limit = 40, cursor?: ArtifactCursor) {
+    const rows = this.all<Artifact>(`SELECT f.id,f.name,f.mime,f.size,m.created_at AS createdAt,MAX(m.sequence) AS sequence
+      FROM messages m JOIN json_each(m.attachments) a
+      JOIN files f ON f.id=json_extract(a.value,'$.id') AND f.owner=m.owner
+      WHERE m.owner=? AND m.role='assistant'
+      GROUP BY f.id
+      HAVING MAX(m.sequence)<? OR (MAX(m.sequence)=? AND f.id<?)
+      ORDER BY sequence DESC,f.id DESC LIMIT ?`, owner,
+    cursor?.sequence ?? Number.MAX_SAFE_INTEGER, cursor?.sequence ?? Number.MAX_SAFE_INTEGER, cursor?.id ?? '', limit + 1);
+    const items = rows.slice(0, limit);
+    const last = items.at(-1);
+    return { items, nextCursor: rows.length > limit && last ? { sequence: last.sequence, id: last.id } : null };
+  }
   saveFile(owner: string, name: string, mime: string, bytes: Buffer): Attachment {
     const fileId = id(); writeFileSync(join(this.filesDir, fileId), bytes, { mode: 0o600, flag: 'wx' });
     this.run('INSERT INTO files VALUES(?,?,?,?,?)', fileId, owner, name, mime, bytes.length);
