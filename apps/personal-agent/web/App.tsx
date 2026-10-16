@@ -46,15 +46,24 @@ export function App() {
 function Workspace({ user }: { user: Profile }) {
   const client = useQueryClient();
   const snapshot = useQuery({ queryKey: ['snapshot'], queryFn: () => api.snapshot.query() });
-  const compact = useMedia('(max-width: 960px)');
   const touch = useMedia('(pointer: coarse)');
+  const narrow = useMedia('(max-width:700px)');
   const [page, setPage] = useState<'chat' | 'artifacts'>('chat');
   const recentArtifacts = useQuery({ queryKey: ['artifacts', 'recent'], queryFn: () => api.artifacts.query({ limit: 6 }) });
   const [mode, setMode] = useState<'normal' | 'debug' | 'events'>('normal');
   const [connection, setConnection] = useState('connecting');
   const [conversationId, setConversationId] = useState('');
   const [selectedTask, setSelectedTask] = useState<Task | null>(null);
-  const [showRight, setShowRight] = useState(() => window.innerWidth > 960);
+  const [showRight, setShowRight] = useState(() => {
+    try {
+      const saved = localStorage.getItem('pa.activityPanelOpen');
+      if (saved !== null) return saved === 'true';
+    } catch { /* Layout preferences must not prevent the app from opening. */ }
+    return window.innerWidth > 960;
+  });
+  useEffect(() => {
+    try { localStorage.setItem('pa.activityPanelOpen', String(showRight)); } catch { /* Storage may be unavailable. */ }
+  }, [showRight]);
   const channelEvents = useQuery({ queryKey: ['channelEvents'], queryFn: () => api.channelEvents.query(), enabled: mode === 'events' });
   const [optimistic, setOptimistic] = useState<UserMessage | null>(null);
   const [showSettings, setShowSettings] = useState(false);
@@ -64,6 +73,11 @@ function Workspace({ user }: { user: Profile }) {
   const reset = useMutation({ mutationFn: () => api.reset.mutate({ conversationId: snapshot.data!.conversations.find(c => !c.taskId)!.id }), onSuccess: () => setConfirmReset(false), onError: e => setResetError(e.message) });
   const [preview, setPreview] = useState<Attachment | null>(null);
   const [fullArtifact, setFullArtifact] = useState<Attachment | null>(null);
+  const panelOpen = page === 'chat' && showRight && !fullArtifact;
+  const openChat = () => {
+    setPage('chat'); setFullArtifact(null); setMode('normal');
+    if (narrow) setShowRight(false);
+  };
   const [quote, setQuote] = useState<UserMessage | null>(null);
   const [copiedMessage, setCopiedMessage] = useState<string | null>(null);
   useEffect(() => {
@@ -87,8 +101,17 @@ function Workspace({ user }: { user: Profile }) {
   const [hasOlder, setHasOlder] = useState(true);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [hasDebugOlder, setHasDebugOlder] = useState(true);
-  const panelOpener = useRef<HTMLElement | null>(null);
-  const activityPanel = useRef<HTMLElement>(null);
+  const activityToggle = useRef<HTMLButtonElement>(null);
+  const activityClose = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (panelOpen && narrow) {
+      activityClose.current?.focus({ preventScroll: true });
+    }
+  }, [panelOpen, narrow]);
+  const closeActivity = () => {
+    setShowRight(false);
+    requestAnimationFrame(() => activityToggle.current?.focus({ preventScroll: true }));
+  };
   const uploadController = useRef<AbortController | null>(null);
   const viewVersion = useRef(0);
   const positions = useRef(new Map<string, number>());
@@ -101,7 +124,7 @@ function Workspace({ user }: { user: Profile }) {
   const sendRequest = useRef<{ id: string; payload: string } | null>(null);
   useEffect(() => {
     if (mode === 'normal' && nearBottom.current) requestAnimationFrame(() => { if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight; });
-  }, [showRight]);
+  }, [panelOpen]);
   const data = snapshot.data;
   useLayoutEffect(() => {
     const el = textarea.current; if (!el) return;
@@ -118,19 +141,6 @@ function Workspace({ user }: { user: Profile }) {
     el.scrollTop = positions.current.get(viewKey) ?? (mode === 'normal' ? el.scrollHeight : 0);
     nearBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 110; currentView.current = viewKey;
   }, [viewKey, mode]);
-  useEffect(() => {
-    if (!compact || !showRight) return;
-    const panel = activityPanel.current!; const opener = panelOpener.current;
-    panel.querySelector<HTMLButtonElement>('button')?.focus();
-    const keys = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { e.preventDefault(); setShowRight(false); }
-      if (e.key !== 'Tab') return;
-      const buttons = [...panel.querySelectorAll<HTMLElement>('button:not(:disabled),a[href]')]; const first = buttons[0], last = buttons.at(-1);
-      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last?.focus(); }
-      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first?.focus(); }
-    };
-    panel.addEventListener('keydown', keys); return () => { panel.removeEventListener('keydown', keys); if (opener?.isConnected) opener.focus({ preventScroll: true }); };
-  }, [compact, showRight]);
   const currentConversation = data?.conversations.find(c => c.id === selectedConversation);
   const debug = useQuery({ queryKey: ['debug', selectedConversation], queryFn: () => api.debug.query({ conversationId: selectedConversation }), enabled: mode === 'debug' && !!selectedConversation });
   useEffect(() => {
@@ -199,7 +209,7 @@ function Workspace({ user }: { user: Profile }) {
     if (el.firstElementChild) resize.observe(el.firstElementChild);
     measure();
     return () => { cancelAnimationFrame(frame); el.removeEventListener('scroll', measure); resize.disconnect(); };
-  }, [data?.messages, older, optimistic, mode, showRight]);
+  }, [data?.messages, older, optimistic, mode, panelOpen]);
   useEffect(() => { setDebugOlder([]); setHasDebugOlder(true); setLoadingDebugOlder(false); }, [selectedConversation]);
   const send = useMutation({
     mutationFn: (draft: SendDraft) => api.send.mutate({ requestId: draft.requestId, content: draft.content, attachments: draft.attachments.map(file => file.id), replyTo: draft.quote?.id }),
@@ -326,23 +336,23 @@ function Workspace({ user }: { user: Profile }) {
     ? focused?.activity?.animation === 'working' ? 'working' : 'thinking'
     : activeTasks.some(task => task.status === 'queued') ? 'thinking' : celebrating ? 'done' : 'idle';
   const otherCount = Math.max(0, activeTasks.length - (focused?.taskId ? 1 : 0));
-  return <div className={`workspace ${showRight ? 'panel-open' : 'panel-closed'} ${page === 'chat' && data && !messages.length ? 'empty-chat' : ''}`}>
-    {page === 'chat' && !fullArtifact && <button inert={compact && showRight && !fullArtifact} aria-expanded={showRight} className={`assistant-profile ${showRight ? 'docked' : 'floating'}`} aria-label={showRight ? '收起活动面板' : '展开活动面板'} onClick={e => { panelOpener.current = e.currentTarget; setShowRight(v => !v); }}>
+  return <div className={`workspace ${panelOpen ? 'panel-open' : 'panel-closed'} ${page === 'chat' && data && !messages.length ? 'empty-chat' : ''}`}>
+    {page === 'chat' && !fullArtifact && <button ref={activityToggle} aria-expanded={showRight} className={`assistant-profile ${showRight ? 'docked' : 'floating'}`} aria-label={showRight ? '收起活动面板' : '展开活动面板'} onClick={() => setShowRight(v => !v)}>
       <Avatar state={avatarState} /><h2>我的助手</h2><div className="connection-label" role="status">{working ? <WorkingDots /> : <span className={reconnecting ? 'offline-dot' : 'online-dot'} />}<span className="assistant-action" title={statusText}>{showRight ? statusText : reconnecting ? '正在重新连接' : focused?.activity?.description || statusText}</span></div>
       {otherCount > 0 && <small>另有 {otherCount} 项任务进行中</small>}
     </button>}
-    <nav inert={compact && showRight && !fullArtifact} className="rail" aria-label="应用导航">
-      {page !== 'chat' && <button className="brand-mark rail-brand" aria-label="返回聊天" onClick={() => { setPage('chat'); setFullArtifact(null); setMode('normal'); }}><Avatar state={avatarState} /></button>}
+    <nav className="rail" aria-label="应用导航">
+      {page !== 'chat' && <button className="brand-mark rail-brand" aria-label="返回聊天" onClick={openChat}><Avatar state={avatarState} /></button>}
       <div className="rail-main">
-        <IconButton title="聊天" active={page === 'chat'} onClick={() => { setPage('chat'); setFullArtifact(null); setMode('normal'); }}><MessageCircle size={22} /></IconButton>
-        <IconButton title="生成内容" active={page === 'artifacts'} onClick={() => { setPage('artifacts'); setFullArtifact(null); setShowRight(false); }}><Shapes size={22} /></IconButton>
+        <IconButton title="聊天" active={page === 'chat'} onClick={openChat}><MessageCircle size={22} /></IconButton>
+        <IconButton title="生成内容" active={page === 'artifacts'} onClick={() => { setPage('artifacts'); setFullArtifact(null); }}><Shapes size={22} /></IconButton>
         <IconButton title="定时任务" onClick={() => setShowSchedules(true)}><Clock3 size={22} /></IconButton>
         {!!recentArtifacts.data?.items.length && <div className="rail-recent" role="group" aria-label="最近生成内容">{recentArtifacts.data.items.map(file => <RecentArtifact key={file.id} file={file} active={fullArtifact?.id === file.id} onOpen={() => setFullArtifact(file)} />)}</div>}
         {recentArtifacts.isError && <button className="icon-button" title="重新加载最近生成内容" aria-label="重新加载最近生成内容" onClick={() => { void recentArtifacts.refetch(); }}><FileText size={20} /></button>}
       </div>
       <div className="rail-bottom"><IconButton title="设置" onClick={() => setShowSettings(true)}><Settings size={22} /></IconButton><div className="user-avatar" title={user.name}>{user.name.slice(0, 1)}</div></div>
     </nav>
-    <main hidden={page !== 'chat' || !!fullArtifact} inert={compact && showRight && !fullArtifact} className="chat"><header className="chat-header"><div className="header-actions"><details className="chat-menu"><summary role="button" aria-label="更多聊天选项" title="更多"><MoreHorizontal size={21} /></summary><div className="chat-menu-panel">{([['normal', '常规聊天'], ['debug', 'Debug'], ['events', `事件${pendingEvents > 0 ? ` ${pendingEvents}` : ''}`]] as const).map(([value, label]) => <button key={value} className={mode === value ? 'selected' : ''} aria-label={label} aria-pressed={mode === value} onClick={event => { setMode(value); event.currentTarget.closest('details')?.removeAttribute('open'); }}>{label}</button>)}{main?.baUrl && <a className="task-ba-link chat-ba-link" href={main.baUrl} target="_blank" rel="noopener noreferrer" aria-label="在 BA 中打开主对话" title="在 BA 中打开主对话"><ArrowUpRight size={17} /><span>在 BA 中查看</span></a>}</div></details><button className="mobile-activity" aria-expanded={showRight} aria-controls="activity-panel" aria-label="查看活动" onClick={e => { panelOpener.current = e.currentTarget; setShowRight(v => !v); }}><PanelRight size={19} /></button></div></header>
+    <main hidden={page !== 'chat' || !!fullArtifact} className="chat"><header className="chat-header"><div className="header-actions"><details className="chat-menu"><summary role="button" aria-label="更多聊天选项" title="更多"><MoreHorizontal size={21} /></summary><div className="chat-menu-panel">{([['normal', '常规聊天'], ['debug', 'Debug'], ['events', `事件${pendingEvents > 0 ? ` ${pendingEvents}` : ''}`]] as const).map(([value, label]) => <button key={value} className={mode === value ? 'selected' : ''} aria-label={label} aria-pressed={mode === value} onClick={event => { setMode(value); event.currentTarget.closest('details')?.removeAttribute('open'); }}>{label}</button>)}{main?.baUrl && <a className="task-ba-link chat-ba-link" href={main.baUrl} target="_blank" rel="noopener noreferrer" aria-label="在 BA 中打开主对话" title="在 BA 中打开主对话"><ArrowUpRight size={17} /><span>在 BA 中查看</span></a>}</div></details><button className="mobile-activity" aria-expanded={showRight} aria-controls="activity-panel" aria-label="查看活动" onClick={() => setShowRight(v => !v)}><PanelRight size={19} /></button></div></header>
       <div className="conversation" ref={scroll} onScroll={() => { const el = scroll.current!; nearBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 110; positions.current.set(currentView.current, el.scrollTop); }}>
         {data?.conversations.filter(c => c.configurationError).map(c => <div className="error" role="alert" key={c.id}><p>{c.taskId ? `${c.title}：` : ''}{mode === 'debug' ? c.configurationError : '助手无法处理新消息。消息已保留，请联系管理员处理。'}</p></div>)}
         {snapshot.isPending ? <div className="empty"><LoaderCircle className="spin" size={24} /><p>正在加载消息</p></div> : snapshot.error && !data && mode === 'normal' ? <div className="empty"><p>消息加载失败</p><button disabled={snapshot.isFetching} onClick={() => { void snapshot.refetch(); }}>{snapshot.isFetching ? '正在加载…' : '重新加载'}</button></div> : mode === 'normal' ? <div className="message-list">{snapshot.error && <RefreshWarning pending={snapshot.isFetching} onRetry={() => { void snapshot.refetch(); }}>消息暂未更新，已保留当前内容。</RefreshWarning>}
@@ -373,12 +383,11 @@ function Workspace({ user }: { user: Profile }) {
       </div>
     </main>
     {page === 'artifacts' && <Suspense fallback={<div className="empty"><LoaderCircle className="spin" size={24} /><p>正在加载生成内容</p></div>}><Artifacts hidden={!!fullArtifact} onOpen={setFullArtifact} /></Suspense>}
-    {showRight && !fullArtifact && <button tabIndex={-1} className="activity-backdrop" aria-label="关闭活动" onClick={() => setShowRight(false)} />}
-    {showRight && !fullArtifact && <aside ref={activityPanel} id="activity-panel" role={compact ? 'dialog' : undefined} aria-modal={compact || undefined} aria-label="活动" className="right-panel open"><button className="panel-close" aria-label="关闭活动面板" onClick={() => setShowRight(false)}><X size={18} /></button><div className="activity-heading">活动<span>{activeTasks.length} 项进行中</span></div>{!data?.tasks.length && <div className="activity-empty">任务进展会留在这里。</div>}{[...groups].map(([day, tasks]) => <section key={day}><h3 className="activity-day">{day}</h3>{tasks.map(task => {
+    {panelOpen && <aside id="activity-panel" onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); closeActivity(); } }} aria-label="活动" className="right-panel open"><button ref={activityClose} className="panel-close" aria-label="关闭活动面板" onClick={closeActivity}><X size={18} /></button><div className="activity-list"><div className="activity-heading">活动<span>{activeTasks.length} 项进行中</span></div>{!data?.tasks.length && <div className="activity-empty">任务进展会留在这里。</div>}{[...groups].map(([day, tasks]) => <section key={day}><h3 className="activity-day">{day}</h3>{tasks.map(task => {
       const activity = data?.conversations.find(c => c.taskId === task.id)?.activity;
       const running = task.status === 'running' && !reconnecting && activity?.phase !== 'reconnecting';
       return <button className={`activity ${selectedTask?.id === task.id ? 'selected' : ''}`} key={task.id} onClick={() => openTask(task)}><div className="activity-icon">{running ? <WorkingDots /> : task.status === 'succeeded' ? <Check size={17} /> : ['stopped', 'failed'].includes(task.status) ? <CircleDot size={16} /> : <Clock3 size={17} />}</div><div><strong title={task.title}>{task.title}</strong><p>{task.status === 'running' ? reconnecting || activity?.phase === 'reconnecting' ? '正在重新连接' : activity?.detail || activity?.description || '正在处理' : TASK_LABELS[task.status]}</p><time dateTime={task.updatedAt} title={new Date(task.updatedAt).toLocaleString('zh-CN')}>{time(task.updatedAt)}</time></div></button>;
-    })}</section>)}<div className="right-footer">一个会话，持续跟进。</div></aside>}
+    })}</section>)}<div className="right-footer">一个会话，持续跟进。</div></div></aside>}
     {showSchedules && <Modal title="定时任务" wide onClose={()=>setShowSchedules(false)}><Schedules onArrange={text=>{setShowSchedules(false);setText(text);}} /></Modal>}
     {showSettings && <Modal title="设置" wide onClose={() => setShowSettings(false)}><SettingsPanel accountId={user.id} accountName={user.name} onError={setError} onReset={() => { setShowSettings(false); setResetError(''); setConfirmReset(true); }} onLogout={() => loggingOut.mutate()} logoutBusy={loggingOut.isPending} logoutError={loggingOut.error?.message} isAdmin={user.isAdmin} resetBusy={loggingOut.isPending || send.isPending || uploading || !main} /></Modal>}
     {confirmReset && <Modal title="重置助手？" dismissible={!reset.isPending} onClose={() => { if (!reset.isPending) setConfirmReset(false); }}><p className="reset-description">将清空消息、附件、任务、定时安排及全部执行记录，停止当前任务和后续定时触发，并重新开始对话。此操作无法撤销。</p>{resetError && <p className="error" role="alert">{resetError}</p>}<div className="reset-actions"><button className="secondary-button" data-autofocus disabled={reset.isPending} onClick={() => setConfirmReset(false)}>取消</button><button className="danger-button" disabled={reset.isPending} onClick={() => reset.mutate()}>{reset.isPending ? <><LoaderCircle className="spin" size={14} />正在重置</> : '确认重置'}</button></div></Modal>}
