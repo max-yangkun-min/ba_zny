@@ -41,7 +41,11 @@ function padRow(row: string[], columnCount: number): string[] {
 
 function parseCsvContent(content: string): ParsedCsvResult {
   try {
+    // Ignore empty records only when detecting the delimiter; preserve row positions.
+    // Single-column input uses Papa's default comma without a syntax warning.
+    const delimiter = Papa.parse(content, { skipEmptyLines: true, preview: 10 }).meta.delimiter
     const result = Papa.parse<string[]>(content, {
+      delimiter,
       skipEmptyLines: false,
     })
 
