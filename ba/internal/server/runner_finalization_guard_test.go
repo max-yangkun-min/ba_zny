@@ -17,7 +17,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/consumer"
 )
 
-func effectsFinalizerFixture(t *testing.T, pg bool, task string, wrap ...func(driver.Connector) driver.Connector) (consumer.Finalizer, *int) {
+func effectsFinalizerFixture(t *testing.T, pg bool, task string, wrap ...func(driver.Connector) driver.Connector) (*consumer.Finalizer, *int) {
 	t.Helper()
 	c, writes := finalizationFixtureDB(t, pg, wrap...)
 	ctx := context.Background()

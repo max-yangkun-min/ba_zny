@@ -79,7 +79,7 @@ func TestConsumerContinuesAfterActivationHTTPReturns(t *testing.T) {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	driver := RegisterRunnerMaintenanceHandlers(mux, c, writes, consumer.Finalizer{Consumer: c})
+	driver := RegisterRunnerMaintenanceHandlers(mux, c, writes, &consumer.Finalizer{Consumer: c})
 	driver.tick = func(context.Context) error { return nil }
 	driver.Start(ctx)
 	defer driver.Close()

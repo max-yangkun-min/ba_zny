@@ -1185,6 +1185,7 @@ func Run(args []string) error {
 	RegisterRunnerHistoryHandlers(runnerMux, runnerWrites, runnerConsumer, maintenanceQuery)
 	RegisterRunnerReplayHandlers(runnerMux, runnerWrites, maintenanceQuery, runnerConsumer)
 	runnerFinalizer := NewRunnerFinalizerWithQuery(runnerConsumer, runnerWrites, runnerQuery)
+	runnerFinalizer.AfterCommit = runnerFinalizationNotifier(runnerConsumer, socketGateway.EmitRoom)
 	maintenanceDriver := RegisterRunnerMaintenanceHandlers(runnerMux, runnerConsumer, runnerWrites, runnerFinalizer)
 	defer maintenanceDriver.Close()
 	readRoot := func(ctx context.Context, id string) (sessions.History, error) {

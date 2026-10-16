@@ -41,7 +41,7 @@ func TestRunnerSchemaPreparationConcurrentFallbacks(t *testing.T) {
 				}
 			}
 			mux := http.NewServeMux()
-			RegisterRunnerMaintenanceHandlers(mux, c, writes, consumer.Finalizer{})
+			RegisterRunnerMaintenanceHandlers(mux, c, writes, &consumer.Finalizer{})
 			key := []byte("schema-preparation-test-key")
 			handler := runnerServiceAuth(key, mux)
 			unauthorized := httptest.NewRecorder()

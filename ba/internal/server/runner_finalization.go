@@ -162,8 +162,8 @@ type finalizationData struct {
 // NewRunnerFinalizer wires computed output to CAS titles, feedback, canonical
 // memory rows and R2 history writes. Generate is the Python business query;
 // it must use generate_finalization and return computed output only.
-func NewRunnerFinalizer(c consumer.Consumer, writes runner.HistoryWrites, generate func(context.Context, consumer.Finalization) (consumer.FinalizationResult, error)) consumer.Finalizer {
-	f := consumer.Finalizer{Consumer: c, Writes: writes}
+func NewRunnerFinalizer(c consumer.Consumer, writes runner.HistoryWrites, generate func(context.Context, consumer.Finalization) (consumer.FinalizationResult, error)) *consumer.Finalizer {
+	f := &consumer.Finalizer{Consumer: c, Writes: writes}
 	f.Generate = func(ctx context.Context, job consumer.Finalization) (consumer.FinalizationResult, error) {
 		source, err := finalizationSource(c, job)
 		if err != nil {
@@ -369,7 +369,7 @@ type RunnerFinalizationQuery interface {
 	GenerateFinalization(context.Context, any, any) error
 }
 
-func NewRunnerFinalizerWithQuery(c consumer.Consumer, writes runner.HistoryWrites, query RunnerFinalizationQuery) consumer.Finalizer {
+func NewRunnerFinalizerWithQuery(c consumer.Consumer, writes runner.HistoryWrites, query RunnerFinalizationQuery) *consumer.Finalizer {
 	return NewRunnerFinalizer(c, writes, func(ctx context.Context, job consumer.Finalization) (consumer.FinalizationResult, error) {
 		var result consumer.FinalizationResult
 		err := query.GenerateFinalization(ctx, job, &result)

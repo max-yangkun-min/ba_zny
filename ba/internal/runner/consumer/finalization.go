@@ -7,6 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"sync"
+	"time"
+
+	"golang.org/x/sync/errgroup"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
@@ -163,23 +167,47 @@ type FinalizationResult struct {
 }
 
 type Finalizer struct {
+	drainMu     sync.Mutex
+	lastSession string
+	applyMu     sync.Mutex
+	memoryMu    sync.Mutex
 	Consumer
-	Writes   runner.HistoryWrites
-	Generate func(context.Context, Finalization) (FinalizationResult, error)
-	ApplyTx  func(context.Context, *sql.Tx, Finalization, FinalizationResult) error
-	Filter   func(context.Context, Finalization, FinalizationResult) (FinalizationResult, error)
+	Writes      runner.HistoryWrites
+	Generate    func(context.Context, Finalization) (FinalizationResult, error)
+	ApplyTx     func(context.Context, *sql.Tx, Finalization, FinalizationResult) error
+	Filter      func(context.Context, Finalization, FinalizationResult) (FinalizationResult, error)
+	AfterCommit func(context.Context, Finalization, FinalizationResult) error
 }
 
 // Process handles a single job. PG row locks serialize competing effects.
 // The computed result is committed before effects: recovery reuses it, even
 // when generation would produce a different title or memory on a second call.
-func (f Finalizer) Process(ctx context.Context, sid, runID string) error {
+func (f *Finalizer) Process(ctx context.Context, sid, runID string) error {
 	if f.Generate == nil || f.ApplyTx == nil {
 		return errors.New("finalization generator and business transaction are required")
 	}
-	if err := f.generateResult(ctx, sid, runID); err != nil {
+	// Memory decisions read shared user state before ApplyTx. Keep that entire
+	// read/decide/apply interval serial, just as it was before parallel sweeps.
+	var payload, result string
+	if err := f.DB.QueryRowContext(ctx, `SELECT payload,result FROM session_pending_finalization WHERE session_id=`+f.bind(1)+` AND run_id=`+f.bind(2), sid, runID).Scan(&payload, &result); errors.Is(err, sql.ErrNoRows) {
+		return nil
+	} else if err != nil {
 		return err
 	}
+	job, _, ready, err := decodeFinalization(sid, runID, payload, result)
+	if err != nil {
+		return err
+	}
+	if job.Task == "memory" {
+		f.memoryMu.Lock()
+		defer f.memoryMu.Unlock()
+	}
+	if err := f.generateResult(ctx, job, payload, ready); err != nil {
+		return err
+	}
+	// Generation can overlap; keep shared business effects serialized, as before.
+	f.applyMu.Lock()
+	defer f.applyMu.Unlock()
 	conn, err := f.DB.Conn(ctx)
 	if err != nil {
 		return err
@@ -246,10 +274,18 @@ func (f Finalizer) Process(ctx context.Context, sid, runID string) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	// Notifications may read committed metadata through SQLite's single pool.
+	conn.Close()
+	if f.AfterCommit != nil {
+		return f.AfterCommit(ctx, job, output)
+	}
+	return nil
 }
 
-func (f Finalizer) readJob(ctx context.Context, tx *sql.Tx, sid, runID string) (Finalization, FinalizationResult, bool, error) {
+func (f *Finalizer) readJob(ctx context.Context, tx *sql.Tx, sid, runID string) (Finalization, FinalizationResult, bool, error) {
 	query := `SELECT payload,result FROM session_pending_finalization WHERE session_id=` + f.bind(1) + ` AND run_id=` + f.bind(2)
 	if f.Postgres {
 		query += ` FOR UPDATE`
@@ -283,19 +319,7 @@ func decodeFinalization(sid, runID, payload, result string) (Finalization, Final
 	return job, output, result != "", err
 }
 
-func (f Finalizer) generateResult(ctx context.Context, sid, runID string) error {
-	var payload, result string
-	err := f.DB.QueryRowContext(ctx, `SELECT payload,result FROM session_pending_finalization WHERE session_id=`+f.bind(1)+` AND run_id=`+f.bind(2), sid, runID).Scan(&payload, &result)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	job, _, ready, err := decodeFinalization(sid, runID, payload, result)
-	if err != nil || job.RunID == "" {
-		return err
-	}
+func (f *Finalizer) generateResult(ctx context.Context, job Finalization, payload string, ready bool) error {
 	if ready {
 		return nil
 	}
@@ -307,36 +331,90 @@ func (f Finalizer) generateResult(ctx context.Context, sid, runID string) error 
 	if err != nil {
 		return err
 	}
-	_, err = f.DB.ExecContext(ctx, `UPDATE session_pending_finalization SET result=`+f.bind(1)+` WHERE session_id=`+f.bind(2)+` AND run_id=`+f.bind(3)+` AND payload=`+f.bind(4)+` AND result=''`, string(data), sid, runID, payload)
+	_, err = f.DB.ExecContext(ctx, `UPDATE session_pending_finalization SET result=`+f.bind(1)+` WHERE session_id=`+f.bind(2)+` AND run_id=`+f.bind(3)+` AND payload=`+f.bind(4)+` AND result=''`, string(data), job.SessionID, job.RunID, payload)
 	return err
 }
 
 // Drain is a startup/periodic unit driven by the Go service after activation.
-// One failing job does not prevent the remaining sessions from being finalized.
-func (f Finalizer) Drain(ctx context.Context) error {
+// Give each session one job per round, so a long history cannot monopolize the
+// queue. Bound the whole sweep: new jobs are picked up even if a model hangs.
+func (f *Finalizer) Drain(ctx context.Context) error {
+	// The periodic and manual entry points share one sweep and its four slots.
+	if !f.drainMu.TryLock() {
+		return nil
+	}
+	defer f.drainMu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
 	rows, err := f.DB.QueryContext(ctx, `SELECT session_id,run_id FROM session_pending_finalization ORDER BY session_id,run_id`)
 	if err != nil {
 		return err
 	}
-	var jobs [][2]string
+	var sessions [][][2]string
 	for rows.Next() {
 		var job [2]string
 		if err = rows.Scan(&job[0], &job[1]); err != nil {
 			rows.Close()
 			return err
 		}
-		jobs = append(jobs, job)
+		if len(sessions) == 0 || sessions[len(sessions)-1][0][0] != job[0] {
+			sessions = append(sessions, nil)
+		}
+		sessions[len(sessions)-1] = append(sessions[len(sessions)-1], job)
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
 		return err
 	}
-	var failures []error
-	for _, job := range jobs {
-		if err = f.Process(ctx, job[0], job[1]); err != nil && !errors.Is(err, ErrFinalizationDeferred) {
-			failures = append(failures, fmt.Errorf("finalize %s/%s: %w", job[0], job[1], err))
+	last := f.lastSession
+	for i, jobs := range sessions {
+		if jobs[0][0] > last {
+			sessions = append(sessions[i:], sessions[:i]...)
+			break
 		}
 	}
-	return errors.Join(failures...)
+	var failures []error
+	var mu sync.Mutex
+	slots := make(chan struct{}, 4)
+	for round := 0; ctx.Err() == nil; round++ {
+		var work errgroup.Group
+		any := false
+		for _, jobs := range sessions {
+			if round >= len(jobs) {
+				continue
+			}
+			any = true
+			job := jobs[round]
+			if ctx.Err() != nil {
+				break
+			}
+			select {
+			case slots <- struct{}{}:
+			case <-ctx.Done():
+				break
+			}
+			if ctx.Err() != nil {
+				break
+			}
+			f.lastSession = job[0]
+			work.Go(func() error {
+				defer func() { <-slots }()
+				if ctx.Err() != nil {
+					return nil
+				}
+				if err := f.Process(ctx, job[0], job[1]); err != nil && !errors.Is(err, ErrFinalizationDeferred) {
+					mu.Lock()
+					failures = append(failures, fmt.Errorf("finalize %s/%s: %w", job[0], job[1], err))
+					mu.Unlock()
+				}
+				return nil
+			})
+		}
+		_ = work.Wait()
+		if !any {
+			break
+		}
+	}
+	return errors.Join(append(failures, ctx.Err())...)
 }

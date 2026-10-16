@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -208,7 +209,15 @@ func TestGenerationDoesNotOverwriteNewPhase(t *testing.T) {
 		_, err := c.DB.ExecContext(ctx, `UPDATE session_pending_finalization SET payload=?,result=''`, string(payload))
 		return FinalizationResult{Data: json.RawMessage(`{"stale":true}`)}, err
 	}}
-	if err := f.generateResult(ctx, "s1", "r1"); err != nil {
+	var source string
+	if err := c.DB.QueryRow(`SELECT payload FROM session_pending_finalization`).Scan(&source); err != nil {
+		t.Fatal(err)
+	}
+	var frozen Finalization
+	if err := json.Unmarshal([]byte(source), &frozen); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.generateResult(ctx, frozen, source, false); err != nil {
 		t.Fatal(err)
 	}
 	var payload, result string
@@ -335,6 +344,244 @@ func TestHeadlessCompletedRunNeverQueuesAutomaticFinalization(t *testing.T) {
 			if pending != want {
 				t.Fatalf("headless=%v pending=%d want=%d", headless, pending, want)
 			}
+		})
+	}
+}
+
+func TestFinalizerGivesOtherSessionsATurnBeforeLongBacklog(t *testing.T) {
+	c, _ := fixture(t)
+	if _, err := c.DB.Exec(`INSERT INTO sessions VALUES('s2','completed','','/workspace')`); err != nil {
+		t.Fatal(err)
+	}
+	for _, sid := range []string{"s1", "s2"} {
+		if err := os.MkdirAll(filepath.Join(c.Workspace, sid, "workspace"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(c.Workspace, sid, ".blade", "history"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		for _, rid := range []string{"r1", "r2"} {
+			payload, _ := json.Marshal(Finalization{SessionID: sid, RunID: rid})
+			if _, err := c.DB.Exec(`INSERT INTO session_pending_finalization(session_id,run_id,payload,result) VALUES(?,?,?,'')`, sid, rid, string(payload)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	otherDone := make(chan struct{})
+	f := Finalizer{Consumer: c, Generate: func(ctx context.Context, job Finalization) (FinalizationResult, error) {
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 2*time.Minute {
+			t.Error("sweep has no bounded deadline")
+		}
+		if job.SessionID == "s1" && job.RunID == "r1" {
+			select {
+			case <-otherDone:
+			case <-ctx.Done():
+				return FinalizationResult{}, ctx.Err()
+			}
+		}
+		return FinalizationResult{}, nil
+	}, ApplyTx: func(_ context.Context, _ *sql.Tx, job Finalization, _ FinalizationResult) error {
+		if job.SessionID == "s2" && job.RunID == "r1" {
+			close(otherDone)
+		}
+		if job.RunID == "r2" {
+			select {
+			case <-otherDone:
+			default:
+				t.Error("second job ran before the other session's first job")
+			}
+		}
+		return nil
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	watchdog := time.AfterFunc(3*time.Second, cancel)
+	defer watchdog.Stop()
+	if err := f.Drain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var pending int
+	if err := c.DB.QueryRow(`SELECT COUNT(*) FROM session_pending_finalization`).Scan(&pending); err != nil || pending != 0 {
+		t.Fatalf("pending=%d err=%v", pending, err)
+	}
+}
+
+func TestFinalizerCancellationRetainsUnfinishedJob(t *testing.T) {
+	c, _ := fixture(t)
+	payload, _ := json.Marshal(Finalization{SessionID: "s1", RunID: "r1"})
+	if _, err := c.DB.Exec(`INSERT INTO session_pending_finalization(session_id,run_id,payload,result) VALUES('s1','r1',?,'')`, string(payload)); err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	f := Finalizer{Consumer: c, Generate: func(ctx context.Context, _ Finalization) (FinalizationResult, error) {
+		close(started)
+		<-ctx.Done()
+		return FinalizationResult{}, ctx.Err()
+	}, ApplyTx: func(context.Context, *sql.Tx, Finalization, FinalizationResult) error {
+		t.Error("cancelled generation applied")
+		return nil
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- f.Drain(ctx) }()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("generation did not start")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("error=%v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("cancelled sweep did not stop")
+	}
+	var pending int
+	if err := c.DB.QueryRow(`SELECT COUNT(*) FROM session_pending_finalization WHERE result=''`).Scan(&pending); err != nil || pending != 1 {
+		t.Fatalf("pending=%d err=%v", pending, err)
+	}
+}
+
+func TestFinalizerRotatesPastCancelledSessionsOnNextSweep(t *testing.T) {
+	c, _ := fixture(t)
+	for _, sid := range []string{"s1", "s2", "s3", "s4", "s5"} {
+		if _, err := c.DB.Exec(`INSERT OR IGNORE INTO sessions VALUES(?,'completed','','/workspace')`, sid); err != nil {
+			t.Fatal(err)
+		}
+		for _, dir := range []string{"workspace", filepath.Join(".blade", "history")} {
+			if err := os.MkdirAll(filepath.Join(c.Workspace, sid, dir), 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		payload, _ := json.Marshal(Finalization{SessionID: sid, RunID: "r1"})
+		if _, err := c.DB.Exec(`INSERT INTO session_pending_finalization(session_id,run_id,payload,result) VALUES(?,'r1',?,'')`, sid, string(payload)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	watchdog := time.AfterFunc(3*time.Second, cancel)
+	defer watchdog.Stop()
+	var mu sync.Mutex
+	firstPass, started := true, 0
+	fifthDone := make(chan struct{})
+	f := Finalizer{Consumer: c, Generate: func(ctx context.Context, job Finalization) (FinalizationResult, error) {
+		mu.Lock()
+		started++
+		n := started
+		mu.Unlock()
+		if firstPass {
+			if n == 4 {
+				cancel()
+			}
+			<-ctx.Done()
+			return FinalizationResult{}, ctx.Err()
+		}
+		if job.SessionID == "s5" {
+			close(fifthDone)
+		} else {
+			select {
+			case <-fifthDone:
+			case <-ctx.Done():
+				return FinalizationResult{}, ctx.Err()
+			}
+		}
+		return FinalizationResult{}, nil
+	}, ApplyTx: func(context.Context, *sql.Tx, Finalization, FinalizationResult) error { return nil }}
+	if err := f.Drain(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("first sweep: %v", err)
+	}
+	if started != 4 {
+		t.Fatalf("started=%d", started)
+	}
+	firstPass = false
+	started = 0
+	retry, stop := context.WithTimeout(context.Background(), 3*time.Second)
+	defer stop()
+	if err := f.Drain(retry); err != nil {
+		t.Fatal(err)
+	}
+	if started != 5 {
+		t.Fatalf("remaining jobs=%d", started)
+	}
+}
+
+func TestFinalizerConcurrentSweepDoesNotRegeneratePendingJob(t *testing.T) {
+	c, _ := fixture(t)
+	payload, _ := json.Marshal(Finalization{SessionID: "s1", RunID: "r1"})
+	if _, err := c.DB.Exec(`INSERT INTO session_pending_finalization(session_id,run_id,payload,result) VALUES('s1','r1',?,'')`, string(payload)); err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{}, 2)
+	f := Finalizer{Consumer: c, Generate: func(ctx context.Context, _ Finalization) (FinalizationResult, error) {
+		started <- struct{}{}
+		<-ctx.Done()
+		return FinalizationResult{}, ctx.Err()
+	}, ApplyTx: func(context.Context, *sql.Tx, Finalization, FinalizationResult) error { return nil }}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- f.Drain(ctx) }()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("sweep did not start")
+	}
+	if err := f.Drain(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+		t.Fatal("overlapping sweep regenerated pending job")
+	default:
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("error=%v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("sweep did not cancel")
+	}
+}
+
+func TestFinalizerKeepsMemoryDecisionAndApplicationInOneSerialInterval(t *testing.T) {
+	for _, task := range []string{"", "memory"} {
+		t.Run("task="+task, func(t *testing.T) {
+			c, _ := fixture(t)
+			payload, _ := json.Marshal(Finalization{SessionID: "s1", RunID: "r1", Task: task})
+			if _, err := c.DB.Exec(`INSERT INTO session_pending_finalization(session_id,run_id,payload,result) VALUES('s1','r1',?,'')`, string(payload)); err != nil {
+				t.Fatal(err)
+			}
+			f := Finalizer{Consumer: c}
+			checkInterval := func(phase string) {
+				available := f.memoryMu.TryLock()
+				if available {
+					f.memoryMu.Unlock()
+				}
+				if available != (task != "memory") {
+					t.Errorf("%s: memory decision interval available=%v", phase, available)
+				}
+			}
+			f.Generate = func(context.Context, Finalization) (FinalizationResult, error) {
+				checkInterval("read and decide")
+				return FinalizationResult{}, nil
+			}
+			f.ApplyTx = func(context.Context, *sql.Tx, Finalization, FinalizationResult) error {
+				checkInterval("apply")
+				return nil
+			}
+			if err := f.Process(context.Background(), "s1", "r1"); err != nil {
+				t.Fatal(err)
+			}
+			if !f.memoryMu.TryLock() {
+				t.Fatal("completed job retained memory decision lock")
+			}
+			f.memoryMu.Unlock()
 		})
 	}
 }
