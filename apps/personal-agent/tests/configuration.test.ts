@@ -238,3 +238,41 @@ test('等待用户回答时跳过更早的推送和任务回执，回答后再�
     for (const id of [push, result]) assert.equal(s.store.get<any>('SELECT status FROM commands WHERE id=?', id).status, 'sent');
   } finally { await engine.drain(); engine.close(); s.close(); }
 });
+
+for (const [kind, diagnostic] of [['solution', 'Solution 技能快照已损坏，secret'], ['runtime', '运行技能不可用：目标运行目录为符号链接，secret']]) {
+test(`已识别的 ${kind} 错误停止方案重试，手动恢复沿用原 prepared request 仅发送一次`, async () => {
+  const s = setup();
+  const engine = new Engine(s.store, s.config); engine.wake = () => {};
+  try {
+    engine.blade.client = () => s.client;
+    const update = s.client.sessions.updateSessionConfiguration;
+    let broken = true;
+    let attempts = 0;
+    s.client.sessions.updateSessionConfiguration = async (...args: Parameters<typeof update>) => {
+      attempts++;
+      if (broken) throw Object.assign(new Error(diagnostic), { status: 422 });
+      return update(...args);
+    };
+    const prepared = { sessionId: s.conversation.ba_id!, requestId: crypto.randomUUID(), content: '保留指令', options: {} };
+    const command = s.store.command('alice', s.conversation.id, 'user', { content: '保留指令', prepared });
+    const delivered: string[] = [];
+    engine.blade.connect = (async () => ({
+      getState: () => ({ status: 'completed', isStreaming: false, queue: { items: [] }, messages: [] }),
+      sendPrepared: async (request: typeof prepared) => { delivered.push(request.requestId); return { status: 'accepted', requestId: request.requestId }; },
+    })) as any;
+    const process = () => (engine as any).process(s.conversation);
+    await process(); await process(); await process();
+    assert.equal(attempts, 1);
+    assert.equal(s.assets.length, 1);
+    assert.match(engine.snapshot('alice').conversations[0].configurationError!, /无法接收新消息/);
+    assert.ok(!JSON.stringify(engine.snapshot('alice')).includes('secret'));
+    assert.deepEqual(delivered, []);
+    broken = false;
+    engine.blade.retryConfiguration(s.conversation.id);
+    await process(); await process();
+    assert.deepEqual(delivered, [prepared.requestId]);
+    assert.equal(engine.blade.configurationError(s.conversation.id), undefined);
+    assert.equal(s.store.get<any>('SELECT status FROM commands WHERE id=?', command).status, 'sent');
+  } finally { await engine.drain(); engine.close(); s.close(); }
+});
+}

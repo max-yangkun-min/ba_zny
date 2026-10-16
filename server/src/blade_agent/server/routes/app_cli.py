@@ -584,12 +584,12 @@ def referenced_app_cli_generations(engine: Any, session_id: str) -> set[str]:
 
 async def reconcile_app_background_refs(engine: Any, session_id: str) -> None:
     """Drop refs for background processes that ended after a server restart."""
-    references = _load_app_background_refs(engine, session_id)
+    references = await asyncio.to_thread(_load_app_background_refs, engine, session_id)
     if session_id not in _RESTORED_APP_BACKGROUND_REF_SESSIONS or not references:
         return
     try:
-        _, state_display_root = _session_paths(engine, session_id)
-        runtime = engine._execution_runtime.runtime_for_session(session_id)
+        _, state_display_root = await asyncio.to_thread(_session_paths, engine, session_id)
+        runtime = await asyncio.to_thread(engine._execution_runtime.runtime_for_session, session_id)
         live_task_ids: set[str] = set()
         task_ids = list(references)
         for offset in range(0, len(task_ids), 64):
@@ -947,7 +947,7 @@ async def install_app_cli(
 ) -> AppCliAttachment:
     engine = get_engine()
     await asyncio.to_thread(_get_owned_session, engine, session_id, auth.user_id)
-    _session_paths(engine, session_id)
+    await asyncio.to_thread(_session_paths, engine, session_id)
 
     command = command.strip()
     if not _COMMAND_RE.fullmatch(command):

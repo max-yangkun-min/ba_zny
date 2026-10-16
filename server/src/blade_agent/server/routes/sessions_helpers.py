@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import sys
 from pathlib import Path
 from typing import Any
@@ -265,15 +266,10 @@ def ensure_session_user_home(engine: Any, session: Any) -> Path | None:
     user_home = session_manager.user_home_for_session(session_id)
     if user_home is not None:
         return user_home
-    resolve_user_home = getattr(engine, "_resolve_user_home_host_path", None)
-    if not callable(resolve_user_home):
-        return None
-    user_home = resolve_user_home(session)
-    if not isinstance(user_home, Path):
-        return None
-    if user_home is not None:
-        session_manager.register_user_home(session.user_id, user_home)
-    return user_home
+    ensure_user_home = getattr(engine, "_ensure_user_home", None)
+    if callable(ensure_user_home):
+        ensure_user_home(session.user_id)
+    return session_manager.user_home_for_session(session_id)
 
 
 async def ensure_session_user_home_async(engine: Any, session: Any) -> Path | None:
@@ -323,12 +319,4 @@ def _require_session_sandbox(session_id: str, user_id: str) -> SandboxContext:
 async def _require_session_sandbox_async(
     session_id: str, user_id: str
 ) -> SandboxContext:
-    engine = get_engine()
-    session = _get_readable_session(engine, session_id, user_id)
-    engine.session_manager.assert_modern_layout(session_id)
-    user_home = (
-        None
-        if session.user_id != user_id
-        else await ensure_session_user_home_async(engine, session)
-    )
-    return _sandbox_context(engine, session, user_id, user_home)
+    return await asyncio.to_thread(_require_session_sandbox, session_id, user_id)

@@ -43,6 +43,13 @@ export function createRouter(engine: Engine) {
       }),
     }),
     snapshot: authenticated.query(({ ctx }) => { engine.prepareMain(ctx.owner); return engine.snapshot(ctx.owner); }),
+    retryConfiguration: authenticated.input(z.object({ conversationId: z.uuid() })).mutation(({ ctx, input }) => {
+      const conversation = engine.store.conversation(input.conversationId);
+      if (!conversation || conversation.owner !== ctx.owner) throw new TRPCError({ code: 'NOT_FOUND', message: '找不到对话' });
+      engine.blade.retryConfiguration(conversation.id);
+      engine.wake();
+      return { ok: true };
+    }),
     artifacts: authenticated.input(z.object({ limit: z.number().int().min(1).max(100).default(40), cursor: z.object({ sequence: z.number().int().positive(), id: z.uuid() }).optional() })).query(({ ctx, input }) => engine.store.artifacts(ctx.owner, input.limit, input.cursor)),
     history: authenticated.input(z.object({ before: z.number().int().positive() })).query(({ ctx, input }) => engine.store.messages(ctx.owner, input.before)),
     reset: authenticated.input(z.object({ conversationId: z.uuid() })).mutation(async ({ ctx, input }) => {

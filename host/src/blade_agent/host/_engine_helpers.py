@@ -1109,7 +1109,7 @@ class EngineHelperMixin(CheckpointHelperMixin):
         history: Any,
         event_handler: EventHandler | None = None,
     ) -> dict[str, Any]:
-        session_dir = self._session_manager.sandbox_workspace_for_session(session_id)
+        session_dir = await asyncio.to_thread(self._session_manager.sandbox_workspace_for_session, session_id)
         self._remember_session_event_handler(session_id, event_handler)
         plan_path = session_dir / "PLAN.yaml"
         plan_yaml = (

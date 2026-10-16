@@ -149,5 +149,5 @@ class EngineReplayMixin:
             user_message=user_message,
             replay_state=replay_state,
             event_handler=event_handler,
-            workspace_context=self._workspace_context_for_session(session_id),
+            workspace_context=await asyncio.to_thread(self._workspace_context_for_session, session_id),
         )

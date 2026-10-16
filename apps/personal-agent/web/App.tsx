@@ -279,6 +279,11 @@ function Workspace({ user }: { user: Profile }) {
   const groups = new Map<string, Task[]>();
   for (const task of data?.tasks ?? []) { const label = date(task.updatedAt); groups.set(label, [...(groups.get(label) ?? []), task]); }
   const activeTasks = data?.tasks.filter(t => ['queued', 'running', 'waiting'].includes(t.status)) ?? [];
+  const retryConfiguration = useMutation({
+    mutationFn: (conversationId: string) => api.retryConfiguration.mutate({ conversationId }),
+    onSuccess: () => client.invalidateQueries({ queryKey: ['snapshot'] }),
+    onError: e => setError(e.message),
+  });
   const main = data?.conversations.find(c => !c.taskId);
   const lastMessage = messages.at(-1);
   const showThinking = lastMessage?.role === 'user' && (
@@ -341,6 +346,7 @@ function Workspace({ user }: { user: Profile }) {
     </nav>
     <main hidden={page !== 'chat' || !!fullArtifact} inert={compact && showRight && !fullArtifact} className="chat"><header className="chat-header"><div className="header-actions"><details className="chat-menu"><summary role="button" aria-label="更多聊天选项" title="更多"><MoreHorizontal size={21} /></summary><div className="chat-menu-panel">{([['normal', '常规聊天'], ['debug', 'Debug'], ['events', `事件${pendingEvents > 0 ? ` ${pendingEvents}` : ''}`]] as const).map(([value, label]) => <button key={value} className={mode === value ? 'selected' : ''} aria-label={label} aria-pressed={mode === value} onClick={event => { setMode(value); event.currentTarget.closest('details')?.removeAttribute('open'); }}>{label}</button>)}{main?.baUrl && <a className="task-ba-link chat-ba-link" href={main.baUrl} target="_blank" rel="noopener noreferrer" aria-label="在 BA 中打开主对话" title="在 BA 中打开主对话"><ArrowUpRight size={17} /><span>在 BA 中查看</span></a>}</div></details><button className="mobile-activity" aria-expanded={showRight} aria-controls="activity-panel" aria-label="查看活动" onClick={e => { panelOpener.current = e.currentTarget; setShowRight(v => !v); }}><PanelRight size={19} /></button></div></header>
       <div className="conversation" ref={scroll} onScroll={() => { const el = scroll.current!; nearBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 110; positions.current.set(currentView.current, el.scrollTop); }}>
+        {data?.conversations.filter(c => c.configurationError).map(c => <div className="error" role="alert" key={c.id}><p>{c.taskId ? `${c.title}：` : ''}{c.configurationError}</p><button disabled={retryConfiguration.isPending} onClick={() => retryConfiguration.mutate(c.id)}>{retryConfiguration.isPending ? '正在重试…' : '重试发送'}</button></div>)}
         {snapshot.isPending ? <div className="empty"><LoaderCircle className="spin" size={24} /><p>正在加载消息</p></div> : snapshot.error && !data && mode === 'normal' ? <div className="empty"><p>消息加载失败</p><button disabled={snapshot.isFetching} onClick={() => { void snapshot.refetch(); }}>{snapshot.isFetching ? '正在加载…' : '重新加载'}</button></div> : mode === 'normal' ? <div className="message-list">{snapshot.error && <RefreshWarning pending={snapshot.isFetching} onRetry={() => { void snapshot.refetch(); }}>消息暂未更新，已保留当前内容。</RefreshWarning>}
           {!!messages.length && hasOlder && (older.length || (data?.messages.length ?? 0) === 100) && <button className="load-older" disabled={loadingOlder} onClick={() => { void loadOlder(); }}>{loadingOlder ? '加载中' : '查看更早消息'}</button>}
           {!messages.length && <div className="empty conversation-empty"><h2>我能帮你做什么？</h2><p>交代任务、补充想法，或发一份文件。</p></div>}

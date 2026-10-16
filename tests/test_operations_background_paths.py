@@ -49,6 +49,8 @@ async def _spec_and_mounts(tmp_path, monkeypatch, kind):
         owner.session_manager.register_user_home("alice", user_home)
         session_id = owner.create_session("Ordinary", user_id="alice")
         worker = _make_engine(tmp_path)
+        # Both workers see the same authoritative HOME used by the BSS mount.
+        worker.session_manager.register_user_home("alice", user_home)
         provider = SandboxServiceProvider(
             object(),
             user_id="alice",

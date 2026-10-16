@@ -1198,7 +1198,7 @@ async def _notify_workspace_change(session_id: str, data: dict[str, object]) -> 
         },
         room=session_id,
     )
-    workspace = get_engine().get_session_sandbox(session_id)
+    workspace = await asyncio.to_thread(get_engine().get_session_sandbox, session_id)
     if (
         (isinstance(workspace, Path))
     ):
@@ -1235,7 +1235,9 @@ async def create_project_from_session(
         raise HTTPException(422, "项目路径不能为空")
     target_root: Path | None = None
     assert runtime.host_home is not None
-    current_root = manager.sandbox_workspace_for_session(req.session_id).resolve()
+    current_root = await asyncio.to_thread(
+        lambda: manager.sandbox_workspace_for_session(req.session_id).resolve()
+    )
     target_root = _resolve_dir_path(target_path, runtime.host_home).resolve()
     normalized_target = _to_user_visible_path(target_root, runtime.host_home)
     same_path = target_root == current_root

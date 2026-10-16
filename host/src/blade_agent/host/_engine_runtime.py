@@ -257,6 +257,12 @@ class EngineRuntimeMixin:
         names = getattr(self, "_git_user_names", None)
         return names.get(user_id) if isinstance(names, dict) else None
 
+    def _runtime_user_home(self, user_id: str) -> Path:
+        # Local path derivation must not repeatedly mkdir on every Skill read.
+        if not optional_service_url("os") and not optional_service_url("sandbox"):
+            return self._session_manager.local_user_home(user_id)
+        return self._ensure_user_home(user_id)
+
     def _ensure_user_home(self, user_id: str) -> Path:
         cached = self._session_manager.user_home_for_user(user_id)
         if cached is not None:
@@ -264,6 +270,15 @@ class EngineRuntimeMixin:
         from .sessions.anonymous import anonymous_session_id
 
         is_anonymous = anonymous_session_id(user_id) is not None
+        # A cold synchronous caller must use the async entry before deriving paths.
+        # Never resolve Blade OS over the event loop or silently choose fallback.
+        if optional_service_url("os") and not is_anonymous:
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                pass
+            else:
+                raise UserHomeUnavailableError("用户文件目录尚未绑定，请稍后重试")
         session = SimpleNamespace(user_id=user_id)
         user_home = self._resolve_user_home_host_path(session)
         if user_home is None:
@@ -774,7 +789,7 @@ class EngineRuntimeMixin:
 
         会话技能根 → 内置技能 → 按需从 Hub 拉一次(installed_only:未安装/无权访问即 None)。
         """
-        root = self._session_manager.sandbox_skill_root(session_id)
+        root = await asyncio.to_thread(self._session_manager.sandbox_skill_root, session_id)
 
         def _locate() -> Any | None:
             meta = _find_session_skill(self._skill_registry, root, skill_id)

@@ -541,6 +541,9 @@ class EngineSessionCreateMixin:
             biz_role_id,
         )
 
+        # Preservation is a domain guarantee, including direct callers that
+        # did not pass through configuration's earlier Solution pre-read.
+        previous_solution = self._read_session_solution(session_id) if preserve_user_skills else None
         is_builtin = isinstance(solution_identity.source_ref, BuiltinSolutionRef)
         solution_target = (
             self._session_manager.blade_meta_dir(session_id) / "session-solution"
@@ -601,12 +604,17 @@ class EngineSessionCreateMixin:
                     # The bound Solution defines ownership; stage the new manifest
                     # without modifying the old tree until publication succeeds.
                     old_info = self._session_manager.index.get(session_id)
-                    old_solution = self.get_session_solution(session_id)
-                    if old_info is None or old_solution is None:
+                    if old_info is None:
+                        raise ValueError("找不到会话的旧技能信息")
+                    if old_info.solution_identity is None:
+                        # With no declaration, every existing Skill is user-owned.
+                        old_managed = set()
+                    elif previous_solution is None:
                         raise ValueError("无法从会话方案确定旧技能的管理路径")
-                    old_managed = set(session_solution_managed_skill_paths(
-                        old_solution, old_info.biz_role_id
-                    ))
+                    else:
+                        old_managed = set(session_solution_managed_skill_paths(
+                            previous_solution, old_info.biz_role_id
+                        ))
                 remove_session_managed_skills(staged_skills, old_managed)
                 for relative in session_solution_managed_skill_paths(staged_solution_model, resolved_biz_role_id):
                     candidate = staged_skills / relative
@@ -773,7 +781,7 @@ class EngineSessionCreateMixin:
         stage_solution: bool = True,
     ) -> None:
         role = solution.role(biz_role_id)
-        workspace_context = self._workspace_context_for_session(session_id)
+        workspace_context = await asyncio.to_thread(self._workspace_context_for_session, session_id)
         workspace_dir = workspace_context.host_path
         init_script = role.setup_dir / "init" / "run.sh"
         if not init_script.is_file():
@@ -781,7 +789,7 @@ class EngineSessionCreateMixin:
 
         runtime = self._execution_runtime
         staged_solution_dir = (
-            self._session_manager.runtime_state_dir(session_id) / "solution"
+            await asyncio.to_thread(self._session_manager.runtime_state_dir, session_id) / "solution"
         )
         runtime_path = getattr(runtime, "runtime_path_for_session", None)
         staged_solution_runtime_dir = (
@@ -811,7 +819,7 @@ class EngineSessionCreateMixin:
         session = self._session_manager.index.get(session_id)
         if solution is None or session is None:
             return
-        workspace_context = self._workspace_context_for_session(session_id)
+        workspace_context = await asyncio.to_thread(self._workspace_context_for_session, session_id)
         async with self._workspace_leases.hold_movable(
             workspace_context.host_path,
             runtime_binding=workspace_context.lease_binding,

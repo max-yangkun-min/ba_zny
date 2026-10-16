@@ -529,7 +529,7 @@ async def _execute_recorded_tools(
                         workspace_context.tool_cwd
                         if workspace_context is not None
                         else str(
-                            session_manager.sandbox_workspace_for_session(session_id)
+                            await asyncio.to_thread(session_manager.sandbox_workspace_for_session, session_id)
                         )
                     ),
                     workspace_root=(

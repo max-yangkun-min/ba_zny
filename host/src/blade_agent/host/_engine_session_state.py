@@ -432,26 +432,54 @@ class EngineSessionStateMixin:
             session_id, lambda: self._read_session_solution(session_id)
         )
 
+    def _recover_session_home_skills(
+        self, session_id: str, info: Any, solution: Solution | None = None
+    ) -> None:
+        from .solutions.home_recovery import HomeSkillRecoveryError, recover_home_skills
+
+        manager = self._session_manager
+        if not info.user_id or manager.user_home_for_user(info.user_id) is None:
+            return
+        skill_root = manager.sandbox_skill_root(session_id)
+        try:
+            if recover_home_skills(
+                source=manager.local_user_home(info.user_id) / ".blade" / "runtime" / session_id / "skills",
+                target=skill_root, solution=solution, role=info.biz_role_id,
+            ):
+                self._skill_registry.invalidate_session_skills(skill_root)
+        except HomeSkillRecoveryError as exc:
+            raise CorruptedSessionError(f"会话 {session_id!r} 的运行技能不可用：{exc}") from exc
+
     def _read_session_solution(self, session_id: str) -> Solution | None:
         # Each Python worker has its own cache. A committed configuration
         # revision and publication generation invalidate it, including rollbacks.
         revision_path = self._session_manager.resource_meta_dir(session_id) / "session-configuration.json"
+        skill_root = self._session_manager.sandbox_skill_root(session_id)
+        from .solutions.home_recovery import HomeSkillRecoveryError, check_home_skill_root
+
+        try:
+            check_home_skill_root(skill_root)
+        except HomeSkillRecoveryError as exc:
+            raise CorruptedSessionError(f"会话 {session_id!r} 的运行技能不可用：{exc}") from exc
         revision = None
         if revision_path.is_file():
             metadata = json.loads(revision_path.read_text(encoding="utf-8"))
             revision = (metadata.get("revision"), metadata.get("publication_generation", 0))
         revisions = self.__dict__.setdefault("_session_solution_revisions", {})
+        revision = (str(skill_root), revision)
         if revisions.get(session_id) != revision:
-            self._session_local_solutions.pop(session_id, None)
-            self._skill_registry.invalidate_session_skills(
-                self._session_manager.sandbox_skill_root(session_id)
-            )
+            if session_id in revisions or session_id in self._session_local_solutions:
+                self._session_local_solutions.pop(session_id, None)
+                self._skill_registry.invalidate_session_skills(skill_root)
             revisions[session_id] = revision
         local = self._session_local_solutions.get(session_id)
         if local is not None:
             return local
         info = self._session_manager.index.get(session_id)
-        if info is None or info.solution_identity is None:
+        if info is None:
+            return None
+        if info.solution_identity is None:
+            self._recover_session_home_skills(session_id, info)
             return None
 
         snapshot = self._session_manager.blade_meta_dir(session_id) / "session-solution"
@@ -467,11 +495,12 @@ class EngineSessionStateMixin:
                     # 重启恢复不能再依赖可变的全局 SkillRegistry。
                     validate_imported_skills=False,
                 )
-                validate_session_solution_skills(
-                    target_root=self._session_manager.sandbox_skill_root(session_id),
-                    solution=solution,
-                    biz_role_id=info.biz_role_id,
-                )
+                if info.user_id and self._session_manager.user_home_for_user(info.user_id) is not None:
+                    self._recover_session_home_skills(session_id, info, solution)
+                else:
+                    validate_session_solution_skills(
+                        target_root=skill_root, solution=solution, biz_role_id=info.biz_role_id,
+                    )
             except (OSError, SolutionNotFound, SolutionLoadError) as exc:
                 raise CorruptedSessionError(
                     f"会话 {session_id!r} 的 Solution 快照已损坏：{exc}。"
@@ -483,6 +512,7 @@ class EngineSessionStateMixin:
         if isinstance(info.solution_ref, BuiltinSolutionRef):
             try:
                 solution = self._solution_registry.get(info.solution_ref.name)
+                self._recover_session_home_skills(session_id, info)
                 def upgrade_snapshot() -> None:
                     self._ensure_builtin_session_skill_snapshot(
                         session_id,

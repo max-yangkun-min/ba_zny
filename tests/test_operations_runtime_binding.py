@@ -114,6 +114,9 @@ def test_temporary_identity_requires_exact_validated_workspace(tmp_path):
 def test_prefix_without_validated_analytics_marker_stays_on_regular_bss(tmp_path, monkeypatch):
     owner = _make_engine(tmp_path)
     session_id = "ops-analytics-ordinary"
+    home = tmp_path / "os-user-home"
+    home.mkdir()
+    owner.session_manager.register_user_home("alice", home)
     owner.session_manager.create_session(session_id, "Ordinary", user_id="alice", is_headless=True)
     session = owner.session_manager.index.get(session_id)
     assert temporary_workspace(owner.session_manager, session_id, session) is None

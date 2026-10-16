@@ -135,6 +135,7 @@ class SessionManager:
         self._history_writer: HistoryWrite | None = None
         # user_id → 用户文件目录的 host 路径（由 engine 注册，server 端路径解析使用）
         self._user_home_paths: dict[str, Path] = {}
+        self._user_home_resolver: Callable[[str], Path] | None = None
         # LRU cache: session_id → (store, stat 签名, 内容摘要, JSONL 字节数)
         self._history_cache: OrderedDict[
             str, tuple[JsonlHistoryStore, str, str, int]
@@ -346,6 +347,18 @@ class SessionManager:
                 exc_info=True,
             )
 
+    def set_user_home_resolver(self, resolver: Callable[[str], Path]) -> None:
+        self._user_home_resolver = resolver
+
+    def resolve_user_home(self, user_id: str) -> Path:
+        """Select HOME independently of worker cache state; call from an IO thread."""
+        cached = self._user_home_paths.get(user_id)
+        if cached is not None:
+            return cached
+        if self._user_home_resolver is not None:
+            return self._user_home_resolver(user_id)
+        return self.local_user_home(user_id)
+
     def register_user_home(self, user_id: str, path: Path) -> None:
         """注册用户文件目录的 host 路径，供 server 端路径解析使用。"""
         resolved = path.resolve()
@@ -423,7 +436,7 @@ class SessionManager:
 
     def group_workspace(self, user_id: str, group_id: str) -> Path:
         container_group_workspace_path(group_id)  # Validate before joining a host path.
-        home = self.user_home_for_user(user_id) or self.local_user_home(user_id)
+        home = self.resolve_user_home(user_id)
         parent = home / "Groups"
         path = parent / group_id
         if parent.is_symlink() or path.is_symlink():
@@ -482,7 +495,7 @@ class SessionManager:
         """
         from ._workspace_cleanup import purge_workspace
 
-        root = self.user_home_for_user(user_id) or self.local_user_home(user_id)
+        root = self.resolve_user_home(user_id)
         return purge_workspace(root)
 
     def existing_sandbox_workspace_for_session(self, session_id: str) -> Path:
@@ -505,9 +518,7 @@ class SessionManager:
                     return host_path
             return self._runtime_path_to_host(runtime_path, session)
         if session is not None and session.user_id:
-            user_home = self._user_home_paths.get(session.user_id)
-            if user_home is None:
-                user_home = self.local_user_home(session.user_id)
+            user_home = self.resolve_user_home(session.user_id)
             return user_home / AGENT_WORKSPACE_DIR_NAME / session_id
         return self.user_workspace(session_id)
 
@@ -534,16 +545,7 @@ class SessionManager:
                     return host_path
             return self._runtime_path_to_host(runtime_path, session)
         if session is not None and session.user_id:
-            user_home = self._user_home_paths.get(session.user_id)
-            if user_home is not None:
-                path = user_home / AGENT_WORKSPACE_DIR_NAME / session_id
-                path.mkdir(parents=True, exist_ok=True)
-                return path
-            path = (
-                self.local_user_home(session.user_id)
-                / AGENT_WORKSPACE_DIR_NAME
-                / session_id
-            )
+            path = self.resolve_user_home(session.user_id) / AGENT_WORKSPACE_DIR_NAME / session_id
             path.mkdir(parents=True, exist_ok=True)
             return path
         return self.user_workspace(session_id)
@@ -560,9 +562,7 @@ class SessionManager:
                 or runtime_path.startswith(f"{CONTAINER_AGENT_HOME}/")
             )
         ):
-            user_home = self._user_home_paths.get(session.user_id)
-            if user_home is None:
-                user_home = self.local_user_home(session.user_id)
+            user_home = self.resolve_user_home(session.user_id)
             relative = runtime_path.removeprefix(CONTAINER_AGENT_HOME).lstrip("/")
             return (user_home / relative).resolve()
         return path.resolve()
@@ -612,9 +612,7 @@ class SessionManager:
     def runtime_state_dir(self, session_id: str) -> Path:
         session = self._index.get(session_id) if session_id else None
         if session is not None and session.user_id:
-            user_home = self._user_home_paths.get(session.user_id)
-            if user_home is None:
-                user_home = self.local_user_home(session.user_id)
+            user_home = self.resolve_user_home(session.user_id)
             return user_home / ".blade" / "runtime" / session_id
         return self.session_root(session_id) / ".runtime"
 
@@ -1279,9 +1277,7 @@ class SessionManager:
     ) -> Path | None:
         if session is None or not session.user_id:
             return None
-        user_home = self._user_home_paths.get(session.user_id)
-        if user_home is None:
-            user_home = self.local_user_home(session.user_id)
+        user_home = self.resolve_user_home(session.user_id)
         return user_home / AGENT_WORKSPACE_DIR_NAME / session_id
 
     @staticmethod

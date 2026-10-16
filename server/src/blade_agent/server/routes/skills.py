@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -232,10 +234,10 @@ async def _upload_session_skill(
 
     # 必须写进会话 Skill 运行根目录：智能体的 <available_skills> 和
     # GET /api/sessions/{id}/skills 都只扫描这里，写别处等于没上传。
-    skill_root = engine.session_manager.sandbox_skill_root(session_id)
+    skill_root = await asyncio.to_thread(engine.session_manager.sandbox_skill_root, session_id)
     try:
         # 写盘是阻塞 IO，放进线程池，避免大 payload 卡住事件循环和 Socket.IO
-        result = await engine.run_session_skill_mutation_async(
+        result = await engine.with_session_skills_async(
             session_id,
             lambda: write_session_skill(skill_root, body),
         )

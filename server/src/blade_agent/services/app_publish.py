@@ -1727,7 +1727,8 @@ class PublishService:
         # 项目起的名字对不上,这正是要避免的问题。想要一个跟项目名不同的展示
         # 名字,用 title 参数,那才是"自定义展示名"的专用通道。
         app_name = project.name
-        source_dir = self._resolve_deploy_source_dir(
+        source_dir = await asyncio.to_thread(
+            self._resolve_deploy_source_dir,
             session_id,
             user_id,
             app_dir=app_dir,
@@ -2775,6 +2776,8 @@ class PublishService:
         parts = list(rel_path.parts)
         if not parts or any(p in ("..", "") for p in parts):
             raise PublishError("app_dir 路径无效")
+        # Resolve before inspecting the cache: a cold worker may bind OS HOME here.
+        self._engine.session_manager.resolve_user_home(user_id)
         user_home = self._engine.session_manager.user_home_for_session(session_id)
         if user_home is None:
             root_dir = self._engine.session_manager.sandbox_workspace_for_session(session_id) / ".root"

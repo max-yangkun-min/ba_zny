@@ -84,6 +84,9 @@ def _read_owned_session(engine: Any, session_id: str, user_id: str) -> Any:
     session = engine.get_session(session_id)
     if session is None or session.user_id != user_id:
         raise HTTPException(404, "找不到会话")
+    from .sessions_helpers import ensure_session_user_home
+
+    ensure_session_user_home(engine, session)
     return session
 
 

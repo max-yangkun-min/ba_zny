@@ -1058,3 +1058,497 @@ async def test_pre_upgrade_manifest_infers_owned_skills(session, tmp_path, skill
     assert json.loads((root / ".sources.json").read_text())[
         "solution_managed_skills"
     ] == list(skills)
+
+
+@pytest.mark.asyncio
+async def test_runner_cold_home_and_split_runtime_recovery(session, tmp_path, monkeypatch):
+    engine, sid = session
+    manager = engine.session_manager
+    source = manager.sandbox_skill_root(sid)
+    (source / '.sources.json').write_text('{"report":{"source":"frozen"}}')
+    frozen = (source / 'report' / 'SKILL.md').read_bytes()
+    home = tmp_path / 'os-home'
+    home.mkdir()
+    calls = []
+    loop_thread = threading.get_ident()
+
+    def resolve(info):
+        calls.append(threading.get_ident())
+        return home
+
+    # The cache can already contain the Solution read under the old HOME.
+    engine.get_session_solution(sid)
+    monkeypatch.setattr(engine, '_resolve_user_home_host_path', resolve)
+    await asyncio.to_thread(internal_runner._read_owned_session, engine, sid, 'alice')
+    await asyncio.to_thread(engine.get_session_solution, sid)
+    target = home / '.blade' / 'runtime' / sid / 'skills'
+    assert manager.sandbox_skill_root(sid) == target
+    assert (target / 'report' / 'SKILL.md').read_bytes() == frozen
+    assert (target / '.sources.json').read_bytes() == (source / '.sources.json').read_bytes()
+    assert (source / 'report' / 'SKILL.md').read_bytes() == frozen
+    await asyncio.to_thread(engine.get_session_solution, sid)
+    assert len(calls) == 1
+    assert calls[0] != loop_thread
+
+
+@pytest.mark.parametrize('state', ['complete', 'conflict', 'publish-failure'])
+def test_home_recovery_preserves_existing_content(session, tmp_path, monkeypatch, state):
+    from blade_agent.host.solutions.home_recovery import HomeSkillRecoveryError, recover_home_skills
+    from blade_agent.host.session_skill_mutation import SessionSkillMutationCoordinator
+
+    engine, sid = session
+    solution = engine.get_session_solution(sid)
+    source = engine.session_manager.sandbox_skill_root(sid)
+    target = tmp_path / 'authoritative' / 'skills'
+    target.mkdir(parents=True)
+    if state == 'complete':
+        shutil.copytree(source, target, dirs_exist_ok=True)
+        (target / 'report' / 'SKILL.md').write_text('authoritative content')
+    elif state == 'conflict':
+        (target / 'user.txt').write_text('keep')
+    else:
+        rename = Path.rename
+        def fail_publish(path, destination):
+            if path.name == 'skills' and path.parent.name.startswith('.home-skills-'):
+                raise OSError('injected publication failure')
+            return rename(path, destination)
+        monkeypatch.setattr(Path, 'rename', fail_publish)
+    def recover():
+        with SessionSkillMutationCoordinator().lock(target):
+            recover_home_skills(source=source, target=target, solution=solution, role='main')
+    if state == 'complete':
+        recover()
+        assert (target / 'report' / 'SKILL.md').read_text() == 'authoritative content'
+    elif state == 'conflict':
+        with pytest.raises(HomeSkillRecoveryError, match='冲突'):
+            recover()
+        assert (target / 'user.txt').read_text() == 'keep'
+    else:
+        with pytest.raises(OSError, match='injected'):
+            recover()
+        assert target.is_dir() and not list(target.iterdir())
+    assert (source / 'report' / 'SKILL.md').is_file()
+
+
+def _recover_home_process(source, target, package, ready, results):
+    from blade_agent.host.session_skill_mutation import SessionSkillMutationCoordinator
+    from blade_agent.host.solutions import SolutionRegistry
+    from blade_agent.host.solutions.home_recovery import recover_home_skills
+
+    solution = SolutionRegistry().load_snapshot(
+        'upgrade-demo', package, validate_imported_skills=False
+    )
+    ready.wait(10)
+    with SessionSkillMutationCoordinator().lock(target):
+        already_published = (target / 'report' / 'SKILL.md').is_file()
+        recover_home_skills(source=source, target=target, solution=solution, role='main')
+        results.put(already_published)
+
+
+@pytest.mark.process
+def test_home_recovery_serializes_worker_processes(session, tmp_path):
+    import multiprocessing
+
+    engine, sid = session
+    source = engine.session_manager.sandbox_skill_root(sid)
+    solution = engine.get_session_solution(sid)
+    target = tmp_path / 'os-home' / 'skills'
+    ctx = multiprocessing.get_context('spawn')
+    ready, results = ctx.Event(), ctx.Queue()
+    workers = [ctx.Process(target=_recover_home_process,
+        args=(source, target, solution.source_dir, ready, results)) for _ in range(3)]
+    try:
+        for worker in workers:
+            worker.start()
+        ready.set()
+        for worker in workers:
+            worker.join(15)
+            assert worker.exitcode == 0
+        assert sorted(results.get(timeout=2) for _ in workers) == [False, True, True]
+        assert (target / 'report' / 'SKILL.md').read_bytes() == (source / 'report' / 'SKILL.md').read_bytes()
+    finally:
+        for worker in workers:
+            if worker.is_alive():
+                worker.terminate()
+            worker.join(2)
+        results.close()
+
+
+@pytest.mark.asyncio
+async def test_runtime_paths_bind_home_off_loop_and_reuse_hot_mapping(session, tmp_path, monkeypatch):
+    import time
+    import blade_agent.host._engine_runtime as runtime
+
+    engine, sid = session
+    manager = engine.session_manager
+    monkeypatch.setenv('BLADE_SERVICE_OS_URL', 'http://blade-os.test')
+    engine.set_sandbox_subject_resolver(lambda user_id: user_id)
+    runtime._user_home_fail_cache.clear()
+    calls = []
+    home = tmp_path / 'os-home'
+    home.mkdir()
+    loop_thread = threading.get_ident()
+    def resolve(*args):
+        calls.append(threading.get_ident())
+        return home
+    monkeypatch.setattr(runtime, '_resolve_user_home_uncached', resolve)
+    with pytest.raises(runtime.UserHomeUnavailableError, match='尚未绑定'):
+        manager.runtime_state_dir(sid)
+    assert calls == []
+    started = time.perf_counter()
+    root = await asyncio.to_thread(manager.runtime_state_dir, sid)
+    cold_ms = (time.perf_counter() - started) * 1000
+    def hot_reads():
+        started = time.perf_counter()
+        for _ in range(100):
+            assert manager.runtime_state_dir(sid) == root
+        return (time.perf_counter() - started) * 10
+    hot_ms = await asyncio.to_thread(hot_reads)
+    def ready_reads():
+        engine.get_session_solution(sid)
+        started = time.perf_counter()
+        for _ in range(100):
+            engine.with_session_skills(sid, lambda: None)
+        return (time.perf_counter() - started) * 10
+    ready_ms = await asyncio.to_thread(ready_reads)
+    assert root == home / '.blade' / 'runtime' / sid
+    assert calls and all(thread != loop_thread for thread in calls)
+    assert len(calls) == 1
+    print(f'HOME fake-network cold={cold_ms:.3f}ms; hot mapping mean={hot_ms:.3f}ms; ready scope mean={ready_ms:.3f}ms; OS calls={len(calls)}')
+
+
+@pytest.mark.asyncio
+async def test_app_cli_cold_home_is_resolved_off_loop(session, tmp_path, monkeypatch):
+    from io import BytesIO
+    from fastapi import UploadFile
+    from blade_agent.server.auth import AuthenticatedUser
+    from blade_agent.server.routes import app_cli
+    import blade_agent.host._engine_runtime as runtime
+
+    engine, sid = session
+    home = tmp_path / 'os-home'
+    home.mkdir()
+    monkeypatch.setenv('BLADE_SERVICE_OS_URL', 'http://blade-os.test')
+    engine.set_sandbox_subject_resolver(lambda user_id: user_id)
+    runtime._user_home_fail_cache.clear()
+    calls = []
+    def resolve(*args):
+        calls.append(threading.get_ident())
+        return home
+    monkeypatch.setattr(runtime, '_resolve_user_home_uncached', resolve)
+    monkeypatch.setattr(app_cli, 'get_engine', lambda: engine)
+    monkeypatch.setattr(app_cli, '_ensure_cli_update_is_idle', AsyncMock())
+    attachment = app_cli.AppCliAttachment(command='demo', runtime='python', digest='existing')
+    monkeypatch.setattr(app_cli, '_matching_app_cli_state', lambda *args, **kwargs: attachment)
+    loop_thread = threading.get_ident()
+    result = await app_cli.install_app_cli(
+        sid, command='demo', runtime='python',
+        file=UploadFile(BytesIO(b'print(1)'), filename='main.py'),
+        auth=AuthenticatedUser(user_id='alice', username='', avatar_url=None, token=''),
+    )
+    assert result == attachment
+    assert calls and all(thread != loop_thread for thread in calls)
+    assert engine.session_manager.runtime_state_dir(sid) == home / '.blade' / 'runtime' / sid
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('entry', ['publish', 'shared-preview'])
+async def test_async_workspace_consumers_bind_cold_home_off_loop(session, tmp_path, monkeypatch, entry):
+    from blade_agent.server.auth import AuthenticatedUser
+    from blade_agent.server.routes import skill_data, sessions_helpers
+    import blade_agent.host._engine_runtime as runtime
+
+    engine, sid = session
+    home = tmp_path / 'os-home'
+    home.mkdir()
+    monkeypatch.setenv('BLADE_SERVICE_OS_URL', 'http://blade-os.test')
+    engine.set_sandbox_subject_resolver(lambda user_id: user_id)
+    runtime._user_home_fail_cache.clear()
+    calls = []
+    def resolve(*args):
+        calls.append(threading.get_ident())
+        return home
+    monkeypatch.setattr(runtime, '_resolve_user_home_uncached', resolve)
+    loop_thread = threading.get_ident()
+    if entry == 'publish':
+        monkeypatch.setattr(skill_data, 'get_engine', lambda: engine)
+        monkeypatch.setattr(skill_data, 'normalized_registry_url', lambda: 'http://registry.test')
+        monkeypatch.setattr(skill_data, 'registry_enabled', lambda _: True)
+        # No skill_data exists: the ordinary validation error must be reached,
+        # rather than a cold worker failing to bind HOME before reading it.
+        with pytest.raises(HTTPException, match='skill_data directory not found') as error:
+            await skill_data.skill_publish(sid, skill_data.SkillPublishRequest(org='demo'), None,
+                AuthenticatedUser(user_id='alice', username='', avatar_url=None, token=''))
+        assert error.value.status_code == 400
+    else:
+        engine.session_manager.index.update_shared(sid, True)
+        monkeypatch.setattr(sessions_helpers, 'get_engine', lambda: engine)
+        context = await sessions_helpers._require_session_sandbox_async(sid, 'viewer')
+        assert context.sandbox.is_relative_to(home)
+        assert context.user_home == context.sandbox / '.root'
+    assert calls and all(thread != loop_thread for thread in calls)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('app_dir', [None, '/root/apps/demo'], ids=['workspace', 'absolute'])
+async def test_deploy_service_binds_cold_home_before_source_resolution(session, tmp_path, monkeypatch, app_dir):
+    from blade_agent.services.app_publish import PublishService, DeployComposeParams
+    import blade_agent.host._engine_runtime as runtime
+
+    engine, sid = session
+    home = tmp_path / 'os-home'
+    absolute_app = home / 'apps' / 'demo'
+    absolute_app.mkdir(parents=True)
+    monkeypatch.setenv('BLADE_SERVICE_OS_URL', 'http://blade-os.test')
+    engine.set_sandbox_subject_resolver(lambda user_id: user_id)
+    runtime._user_home_fail_cache.clear()
+    calls = []
+    def resolve(*args):
+        calls.append(threading.get_ident())
+        return home
+    monkeypatch.setattr(runtime, '_resolve_user_home_uncached', resolve)
+    service = PublishService(engine=engine,
+        blade_os_client=SimpleNamespace(is_configured=lambda: True))
+    monkeypatch.setattr(service, '_require_project', lambda _: SimpleNamespace(id=1, name='demo'))
+    monkeypatch.setattr(service, '_lookup_blade_os_by_project', AsyncMock(side_effect=RuntimeError('stop before upload')))
+    sources = []
+    original = service._resolve_deploy_source_dir
+    def source(*args, **kwargs):
+        result = original(*args, **kwargs)
+        sources.append(result)
+        return result
+    monkeypatch.setattr(service, '_resolve_deploy_source_dir', source)
+    loop_thread = threading.get_ident()
+    with pytest.raises(RuntimeError, match='stop before upload'):
+        await service.deploy_to_blade_os(session_id=sid, user_id='alice', app_dir=app_dir,
+            compose_params=DeployComposeParams(container_port=3000, host_port=18000))
+    expected = absolute_app if app_dir else engine.session_manager.sandbox_workspace_for_session(sid)
+    assert sources == [expected]
+    assert calls and all(thread != loop_thread for thread in calls)
+
+
+@pytest.mark.asyncio
+async def test_upload_recovers_split_skills_before_creating_authoritative_content(session, tmp_path, monkeypatch):
+    from blade_agent.server.routes import skills
+    from blade_agent.host.skills import SessionSkillUploadRequest
+
+    engine, sid = session
+    manager = engine.session_manager
+    source = manager.sandbox_skill_root(sid)
+    frozen = (source / 'report' / 'SKILL.md').read_bytes()
+    (source / '.sources.json').write_text('{"solution_managed_skills":["report"]}')
+    home = tmp_path / 'os-home'
+    home.mkdir()
+    monkeypatch.setenv('BLADE_SERVICE_OS_URL', 'http://blade-os.test')
+    monkeypatch.setattr(engine, '_resolve_user_home_host_path', lambda _: home)
+    monkeypatch.setattr(skills, '_service_or_503', lambda _: SimpleNamespace(sync_session_skills=AsyncMock()))
+    monkeypatch.setattr(engine.chat, 'emit_partner_skill_installed', AsyncMock())
+    result = await skills._upload_session_skill(sid, SessionSkillUploadRequest(
+        name='user/extra', files=[{'path': 'SKILL.md', 'content': '---\nname: extra\ndescription: extra\n---\nextra'}]),
+        'alice', engine)
+    assert result.name == 'user/extra'
+    target = manager.sandbox_skill_root(sid)
+    assert target == home / ".blade" / "runtime" / sid / "skills"
+    assert (target / 'report' / 'SKILL.md').read_bytes() == frozen
+    assert (target / 'user' / 'extra' / 'SKILL.md').is_file()
+    assert (target / '.sources.json').read_bytes() == (source / '.sources.json').read_bytes()
+    assert (source / 'report' / 'SKILL.md').read_bytes() == frozen
+    engine._session_local_solutions.clear()
+    assert await asyncio.to_thread(engine.get_session_solution, sid) is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('location', ['os', 'fallback'])
+async def test_skill_use_resolves_injected_cold_home_paths_off_loop(session, tmp_path, monkeypatch, location):
+    import blade_agent.host._engine_runtime as runtime
+
+    engine, sid = session
+    manager = engine.session_manager
+    home = tmp_path / 'os-home'
+    home.mkdir()
+    if location == 'os':
+        target = home / '.blade' / 'runtime' / sid
+        target.parent.mkdir(parents=True)
+        shutil.move(str(manager.runtime_state_dir(sid)), target)
+    monkeypatch.setenv('BLADE_SERVICE_OS_URL', 'http://blade-os.test')
+    engine.set_sandbox_subject_resolver(lambda user_id: user_id)
+    runtime._user_home_fail_cache.clear()
+    calls = []
+    def resolve(*args):
+        calls.append(threading.get_ident())
+        return home
+    monkeypatch.setattr(runtime, '_resolve_user_home_uncached', resolve)
+    payload = AsyncMock(return_value={'ok': True})
+    monkeypatch.setattr(engine.skill_use_service, '_use_payload', payload)
+    loop_thread = threading.get_ident()
+    result = await engine.skill_use_service.use_skill(sid, 'report', _registry_token=None)
+    assert result == {'ok': True}
+    assert 'OLD_ROLE_RULE' in payload.await_args.kwargs['content']
+    assert Path(payload.await_args.kwargs['meta'].md_path).is_relative_to(home)
+    assert calls and all(thread != loop_thread for thread in calls)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('binding', ['none', 'builtin', 'snapshot-empty'])
+@pytest.mark.parametrize('first_access', ['prepare', 'upload'])
+async def test_home_tree_recovery_preserves_user_skills_without_frozen_solution(session, tmp_path, monkeypatch, binding, first_access):
+    from blade_agent.host.skills import SessionSkillUploadRequest
+    from blade_agent.server.routes import skills
+
+    engine, _ = session
+    manager = engine.session_manager
+    if binding == 'none':
+        sid = 'plain-session'
+        manager.create_session(sid, 'plain', user_id='alice')
+        manager.index.update_solution_binding(sid, biz_role_id=None)
+    elif binding == 'builtin':
+        sid = engine.create_session('builtin', user_id='alice', defer_solution_init=True)
+    else:
+        package = engine.solution_registry.load_from_dir(_package(tmp_path / 'empty', '1.0.0', 'EMPTY_ROLE', skills=()))
+        sid = engine.create_session('empty role', user_id='alice', session_solution=package, defer_solution_init=True)
+    source = manager.sandbox_skill_root(sid)
+    saved = source / 'user' / 'saved' / 'SKILL.md'
+    saved.parent.mkdir(parents=True)
+    saved.write_text('---\nname: saved\ndescription: saved\n---\nKEEP')
+    home = tmp_path / 'os-home'
+    home.mkdir()
+    monkeypatch.setenv('BLADE_SERVICE_OS_URL', 'http://blade-os.test')
+    monkeypatch.setattr(engine, '_resolve_user_home_host_path', lambda _: home)
+    if first_access == 'prepare':
+        await asyncio.to_thread(engine.get_session_solution, sid)
+    else:
+        monkeypatch.setattr(skills, '_service_or_503', lambda _: SimpleNamespace(sync_session_skills=AsyncMock()))
+        monkeypatch.setattr(engine.chat, 'emit_partner_skill_installed', AsyncMock())
+        await skills._upload_session_skill(sid, SessionSkillUploadRequest(name='user/new',
+            files=[{'path': 'SKILL.md', 'content': '---\nname: new\ndescription: new\n---\nNEW'}]), 'alice', engine)
+    target = home / '.blade' / 'runtime' / sid / 'skills'
+    assert (target / 'user' / 'saved' / 'SKILL.md').read_bytes() == saved.read_bytes()
+    if first_access == 'upload':
+        assert (target / 'user' / 'new' / 'SKILL.md').is_file()
+    engine._session_local_solutions.clear()
+    solution = await asyncio.to_thread(engine.get_session_solution, sid)
+    assert (solution is None) == (binding == 'none')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('entry', ['stats', 'list', 'refresh'])
+async def test_skill_read_scans_recover_before_prepare(session, tmp_path, monkeypatch, entry):
+    from blade_agent.server.routes import sessions
+
+    engine, sid = session
+    home = tmp_path / 'os-home'
+    home.mkdir()
+    monkeypatch.setenv('BLADE_SERVICE_OS_URL', 'http://blade-os.test')
+    monkeypatch.setattr(engine, '_resolve_user_home_host_path', lambda _: home)
+    if entry == 'stats':
+        from concurrent.futures import ThreadPoolExecutor
+        def remote_count(_token):
+            # Hub latency must not hold the local tree's lock. A second thread
+            # can acquire it immediately while the remote query is in progress.
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                assert pool.submit(engine.run_session_skill_mutation, sid, lambda: True,
+                    timeout=0).result(timeout=2)
+            return True, 1
+        monkeypatch.setattr(engine.skill_registry, 'count_installed_skills', remote_count)
+        result = await engine.get_skill_stats(sid)
+        assert 'report' in result['loaded_skill_names']
+    elif entry == 'list':
+        result = await engine.list_session_skills(sid)
+        assert 'report' in [item['skill_id'] for item in result]
+    else:
+        monkeypatch.setattr(sessions, 'get_engine', lambda: engine)
+        result = await sessions.refresh_session(sid, 'alice')
+        assert result['skills']['preserved'] == 1
+    assert (home / '.blade' / 'runtime' / sid / 'skills' / 'report' / 'SKILL.md').is_file()
+
+
+@pytest.mark.parametrize('kind', ['dangling', 'empty', 'complete'])
+def test_home_recovery_rejects_target_root_symlinks(session, tmp_path, kind):
+    from blade_agent.host.solutions.home_recovery import HomeSkillRecoveryError, recover_home_skills
+
+    engine, sid = session
+    source = engine.session_manager.sandbox_skill_root(sid)
+    solution = engine.get_session_solution(sid)
+    outside = tmp_path / 'outside'
+    if kind == 'empty':
+        outside.mkdir()
+    elif kind == 'complete':
+        shutil.copytree(source, outside)
+    target = tmp_path / 'linked-skills'
+    target.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(HomeSkillRecoveryError, match='符号链接'):
+        recover_home_skills(source=source, target=target, solution=solution, role='main')
+    assert target.is_symlink()
+    assert (source / 'report' / 'SKILL.md').is_file()
+
+
+@pytest.mark.asyncio
+async def test_warm_solution_cache_does_not_accept_replaced_root_symlink(session, tmp_path):
+    from blade_agent.host.solutions import CorruptedSessionError
+
+    engine, sid = session
+    await asyncio.to_thread(engine.get_session_solution, sid)
+    root = engine.session_manager.sandbox_skill_root(sid)
+    outside = tmp_path / 'outside'
+    root.rename(outside)
+    root.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(CorruptedSessionError, match='符号链接'):
+        await asyncio.to_thread(engine.get_session_solution, sid)
+
+
+@pytest.mark.asyncio
+async def test_mcp_discovery_recovers_before_scanning_a_cached_empty_tree(session, tmp_path, monkeypatch):
+    engine, sid = session
+    manager = engine.session_manager
+    home = tmp_path / 'os-home'
+    home.mkdir()
+    monkeypatch.setenv('BLADE_SERVICE_OS_URL', 'http://blade-os.test')
+    monkeypatch.setattr(engine, '_resolve_user_home_host_path', lambda _: home)
+    await engine.ensure_user_home_async('alice')
+    root = manager.sandbox_skill_root(sid)
+    root.mkdir(parents=True)
+    assert engine.skill_registry.get_session_skills(root) == []
+    engine._session_local_solutions.clear()
+    summaries = AsyncMock(return_value=[{'name': 'ping', 'description': 'Ping', 'signature': {}}])
+    monkeypatch.setattr(engine.skill_use_service, '_tool_summaries', summaries)
+    result = await engine.skill_use_service.list_mcp_tools(sid, 'report')
+    assert result['skill_id'] == 'report'
+    assert result['tools'][0]['name'] == 'ping'
+    assert Path(summaries.await_args.args[1].md_path).is_relative_to(home)
+    assert (root / 'report' / 'SKILL.md').is_file()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('entry', ['configuration', 'replacement'])
+@pytest.mark.parametrize('binding', ['snapshot', 'builtin', 'none'])
+async def test_preserving_replacement_keeps_fallback_user_skills(session, tmp_path, monkeypatch, entry, binding):
+    engine, original_sid = session
+    manager = engine.session_manager
+    if binding == 'snapshot':
+        sid = original_sid
+    elif binding == 'builtin':
+        sid = engine.create_session('builtin', user_id='alice', defer_solution_init=True)
+    else:
+        sid = 'plain-replacement'
+        manager.create_session(sid, 'plain', user_id='alice')
+        manager.index.update_solution_binding(sid, biz_role_id=None)
+    source = manager.sandbox_skill_root(sid)
+    saved = source / 'user' / 'saved' / 'SKILL.md'
+    saved.parent.mkdir(parents=True)
+    saved.write_text('---\nname: saved\ndescription: saved\n---\nKEEP')
+    home = tmp_path / 'os-home'
+    home.mkdir()
+    monkeypatch.setenv('BLADE_SERVICE_OS_URL', 'http://blade-os.test')
+    monkeypatch.setattr(engine, '_resolve_user_home_host_path', lambda _: home)
+    package = _package(tmp_path / 'replacement', '2.0.0', 'NEW_ROLE')
+    if entry == 'configuration':
+        await config.upgrade_configuration_owned(engine, _payload(engine, sid, package, biz_role_id='main'))
+    else:
+        solution = engine.solution_registry.load_from_dir(package)
+        await asyncio.to_thread(engine.replace_session_solution_snapshot, sid, solution,
+            solution_identity=SessionSolutionIdentity.from_snapshot(solution.id),
+            biz_role_id='main', preserve_user_skills=True)
+    target = home / '.blade' / 'runtime' / sid / 'skills'
+    assert (target / 'user' / 'saved' / 'SKILL.md').read_bytes() == saved.read_bytes()
+    assert 'NEW_ROLE' in (target / 'report' / 'SKILL.md').read_text()
+    assert (await asyncio.to_thread(engine.get_session_solution, sid)).version == '2.0.0'

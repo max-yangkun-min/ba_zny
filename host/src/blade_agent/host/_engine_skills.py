@@ -64,6 +64,19 @@ class EngineSkillMixin:
             timeout=timeout,
         )
 
+    def with_session_skills(self, session_id: str, operation: Callable[[], _T]) -> _T:
+        """Recover the tree, then hold its lock for a read or incremental write."""
+        def run() -> _T:
+            self._read_session_solution(session_id)
+            return operation()
+
+        return self.run_session_skill_mutation(session_id, run)
+
+    async def with_session_skills_async(
+        self, session_id: str, operation: Callable[[], _T]
+    ) -> _T:
+        return await asyncio.to_thread(self.with_session_skills, session_id, operation)
+
     def _resolve_session_registry_token(self, session_id: str) -> str | None:
         from .run_credentials import run_registry_token
         scoped, token = run_registry_token(session_id)
@@ -217,8 +230,14 @@ class EngineSkillMixin:
         *,
         registry_token: str | None = None,
     ) -> dict[str, Any]:
-        session_skills = self._skill_registry.get_session_skills(
-            self._session_manager.sandbox_skill_root(session_id)
+        return await asyncio.to_thread(self._read_skill_stats, session_id, registry_token)
+
+    def _read_skill_stats(self, session_id: str, registry_token: str | None) -> dict[str, Any]:
+        session_skills = self.with_session_skills(
+            session_id,
+            lambda: self._skill_registry.get_session_skills(
+                self._session_manager.sandbox_skill_root(session_id)
+            ),
         )
         # 并入进程启动时索引的只读内置 skill，与智能体 <available_skills> 一致；
         # 平台 ID 是保留命名空间，不能被会话下载内容覆盖。
@@ -250,6 +269,11 @@ class EngineSkillMixin:
         }
 
     async def list_session_skills(self, session_id: str) -> list[dict[str, Any]]:
+        return await self.with_session_skills_async(
+            session_id, lambda: self._read_session_skills(session_id)
+        )
+
+    def _read_session_skills(self, session_id: str) -> list[dict[str, Any]]:
         session_dir = self._session_manager.sandbox_skill_root(session_id)
         resolved_session_dir = session_dir.resolve()
         display_root = self._session_skill_display_root(session_id)

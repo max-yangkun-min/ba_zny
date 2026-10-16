@@ -542,16 +542,21 @@ async def skill_publish(
 
     engine = get_engine()
     await asyncio.to_thread(_get_owned_session, engine, session_id, auth_user.user_id)
-    sandbox = engine.get_session_sandbox(session_id).resolve()
-    skill_data = sandbox / "skill_data"
-    if not skill_data.exists() or not skill_data.is_dir():
-        raise HTTPException(400, "skill_data directory not found")
 
-    skill_md = skill_data / "SKILL.md"
-    if not skill_md.exists():
-        raise HTTPException(400, "SKILL.md not found in skill_data")
+    def read_skill():
+        sandbox = engine.get_session_sandbox(session_id).resolve()
+        skill_data = sandbox / "skill_data"
+        if not skill_data.exists() or not skill_data.is_dir():
+            raise HTTPException(400, "skill_data directory not found")
 
-    metadata = parse_skill_markdown(skill_md)
+        skill_md = skill_data / "SKILL.md"
+        if not skill_md.exists():
+            raise HTTPException(400, "SKILL.md not found in skill_data")
+
+        metadata = parse_skill_markdown(skill_md)
+        return skill_data, skill_md, metadata
+
+    skill_data, skill_md, metadata = await asyncio.to_thread(read_skill)
     display_name = metadata.get("_parsed_name")
     if not display_name:
         raise HTTPException(400, "Cannot extract skill name from SKILL.md")

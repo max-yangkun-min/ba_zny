@@ -318,7 +318,7 @@ class SkillUseService:
             return False
         return True
 
-    async def _mutate_session_skills(
+    async def _with_session_skills(
         self,
         session_id: str,
         mutation: Callable[[], Any],
@@ -359,7 +359,7 @@ class SkillUseService:
             )
             return meta, meta is not None
 
-        return await self._mutate_session_skills(session_id, resolve)
+        return await self._with_session_skills(session_id, resolve)
 
     def search(
         self,
@@ -474,7 +474,7 @@ class SkillUseService:
             )
 
         try:
-            await self._mutate_session_skills(session_id, install)
+            await self._with_session_skills(session_id, install)
         except SkillArgumentError:
             raise
         except Exception as exc:
@@ -490,9 +490,7 @@ class SkillUseService:
         requested = skill.strip()
         if not requested:
             raise SkillArgumentError("skill is required")
-        context = self._context(session_id)
-        workspace = self._kernel._session_workspace(context)
-        session_root = self._kernel._session_skill_root(context, workspace)
+        context, workspace, session_root = await asyncio.to_thread(self._context_and_paths, session_id)
         registry_token = (
             self._kernel._registry_token_resolver(session_id)
             if self._kernel._registry_token_resolver is not None
@@ -519,7 +517,7 @@ class SkillUseService:
             )
             return meta, meta is not None
 
-        meta, downloaded = await self._mutate_session_skills(
+        meta, downloaded = await self._with_session_skills(
             session_id, materialize
         )
         if meta is None:
@@ -553,7 +551,7 @@ class SkillUseService:
                     shutil.rmtree(source_dir, ignore_errors=True)
                     self._skill_registry.invalidate_session_skills(session_root)
 
-                await self._mutate_session_skills(session_id, rollback_download)
+                await self._with_session_skills(session_id, rollback_download)
             raise
 
     async def update_skill(self, session_id: str, skill: str) -> dict[str, Any]:
@@ -561,9 +559,7 @@ class SkillUseService:
         requested = skill.strip()
         if not requested:
             raise SkillArgumentError("skill is required")
-        context = self._context(session_id)
-        workspace = self._kernel._session_workspace(context)
-        session_root = self._kernel._session_skill_root(context, workspace)
+        context, workspace, session_root = await asyncio.to_thread(self._context_and_paths, session_id)
         registry_token = (
             self._kernel._registry_token_resolver(session_id)
             if self._kernel._registry_token_resolver is not None
@@ -599,7 +595,7 @@ class SkillUseService:
             )
 
         try:
-            updated = await self._mutate_session_skills(session_id, update)
+            updated = await self._with_session_skills(session_id, update)
         except (SkillAmbiguousError, SkillArgumentError, SkillNotFoundError):
             raise
         except ValueError as exc:
@@ -652,10 +648,8 @@ class SkillUseService:
             registry_token = _registry_token
         else:
             raise TypeError("_registry_token must be a string or None")
-        context = self._context(session_id)
-        session_workspace = self._kernel._session_workspace(context)
-        session_skill_root = self._kernel._session_skill_root(
-            context, session_workspace
+        context, session_workspace, session_skill_root = await asyncio.to_thread(
+            self._context_and_paths, session_id
         )
         try:
             meta, downloaded = await self._resolve_session_skill(
@@ -738,8 +732,8 @@ class SkillUseService:
         source_kind = getattr(meta, "source_kind", "host")
         display_path = meta.md_path if source_kind == "container" else ""
         if source_kind == "host":
-            session_root = self._kernel._session_skill_root(
-                self._context(session_id), workspace
+            session_root = await asyncio.to_thread(
+                lambda: self._kernel._session_skill_root(self._context(session_id), workspace)
             )
             display_root = (
                 self._session_skill_display_root_resolver(session_id)
@@ -854,17 +848,18 @@ class SkillUseService:
         requested = skill.strip()
         if not requested:
             raise SkillArgumentError("skill is required")
-        context = self._context(session_id)
-        workspace = self._kernel._session_workspace(context)
-        session_root = self._kernel._session_skill_root(context, workspace)
-        try:
-            meta = self._kernel._match_in(
+        context, workspace, session_root = await asyncio.to_thread(self._context_and_paths, session_id)
+        def locate():
+            return self._kernel._match_in(
                 requested,
                 [
                     *self._builtin_skills,
                     *self._skill_registry.get_session_skills(session_root),
                 ],
             )
+
+        try:
+            meta = await self._with_session_skills(session_id, locate)
         except AmbiguousSkillNameError as exc:
             raise SkillAmbiguousError(self._candidates(exc.skill_ids)) from exc
         if meta is None:
@@ -900,10 +895,8 @@ class SkillUseService:
         if not isinstance(args, dict):
             raise SkillArgumentError("args must be an object")
 
-        context = self._context(session_id)
-        session_workspace = self._kernel._session_workspace(context)
-        session_skill_root = self._kernel._session_skill_root(
-            context, session_workspace
+        context, session_workspace, session_skill_root = await asyncio.to_thread(
+            self._context_and_paths, session_id
         )
         registry_token = (
             self._kernel._registry_token_resolver(session_id)
@@ -947,6 +940,12 @@ class SkillUseService:
         if self._registry_allowed_resolver is None:
             return True
         return bool(self._registry_allowed_resolver(session_id))
+
+    def _context_and_paths(self, session_id: str) -> tuple[ToolCallContext, Path, Path]:
+        """Run injected path resolvers together in the caller's IO thread."""
+        context = self._context(session_id)
+        workspace = self._kernel._session_workspace(context)
+        return context, workspace, self._kernel._session_skill_root(context, workspace)
 
     def _context(self, session_id: str) -> ToolCallContext:
         session_workspace = (

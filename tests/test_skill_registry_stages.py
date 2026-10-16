@@ -399,7 +399,9 @@ async def test_refresh_invalidates_catalog_without_rewriting_snapshot(tmp_path):
         read_mcp_sources_snapshot=lambda session_id: [],
         sandbox_skill_root=lambda session_id: root,
     )
-    engine = SimpleNamespace(session_manager=manager, skill_registry=registry)
+    from unittest.mock import AsyncMock
+    engine = SimpleNamespace(session_manager=manager, skill_registry=registry,
+        with_session_skills_async=AsyncMock(side_effect=lambda _sid, operation: operation()))
     from unittest.mock import patch
 
     with (

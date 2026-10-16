@@ -22,7 +22,7 @@ export class Engine {
   private activities = new Map<string, AssistantActivity>();
   snapshot(owner: string) {
     const snapshot = this.store.snapshot(owner);
-    snapshot.conversations = snapshot.conversations.map(c => ({ ...c, activity: this.activities.get(c.id) }));
+    snapshot.conversations = snapshot.conversations.map(c => ({ ...c, activity: this.activities.get(c.id), configurationError: this.blade.configurationError(c.id) }));
     return snapshot;
   }
   prepareMain(owner: string) {

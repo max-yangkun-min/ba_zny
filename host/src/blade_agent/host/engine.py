@@ -184,6 +184,7 @@ class Engine(
         self._session_manager = session_manager or SessionManager(
             self._workspace, default_model=profile.config_id or profile.model
         )
+        self._session_manager.set_user_home_resolver(self._runtime_user_home)
         self._chat_group_store = ChatGroupStore(self._workspace)
         self._payload_log_store = PayloadLogStore.for_workspace(self._workspace)
         mark_stage("session_and_payload_stores")
@@ -277,7 +278,7 @@ class Engine(
             env_for=lambda session_id: self._resolve_tool_env(session_id, None),
             resolve_skill_dir=self._resolve_flow_skill_dir,
             invalidate_skills=self._skill_registry.invalidate_session_skills,
-            session_skill_mutation=self.run_session_skill_mutation,
+            session_skill_mutation=self.with_session_skills,
         )
         self._plugin_mcp = GoPluginApps(self._workspace)
         self._mcp_app_resources = MCPAppResources(
@@ -374,7 +375,7 @@ class Engine(
                 event_handler_resolver=self._event_handler_for_session,
                 builtin_skills=self._builtin_skills,
 
-                session_skill_mutation=self.run_session_skill_mutation_async,
+                session_skill_mutation=self.with_session_skills_async,
             )
         mark_stage("skill_use_service")
         self._pending_session_titles: dict[str, dict[str, Any]] = {}

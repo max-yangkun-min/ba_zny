@@ -10,6 +10,9 @@ export class BladeRuntime {
   private clients = new Map<string, BladeClient>();
   private sessions = new Map<string, Promise<AgentSession>>();
   private configured = new Map<string, string>();
+  private configurationFailures = new Map<string, { rules: string; message: string }>();
+  configurationError(conversationId: string) { return this.configurationFailures.get(conversationId)?.message; }
+  retryConfiguration(conversationId: string) { this.configurationFailures.delete(conversationId); }
   private configurationSyncs = new Map<string, Promise<boolean>>();
   private groups = new Map<string, Promise<string>>();
   constructor(private store: Store, private config: Config, private observe: (conversation: ConversationRow, session: AgentSession) => void, private tools?: (conversation: ConversationRow) => ProviderTool[]) {}
@@ -134,6 +137,9 @@ export class BladeRuntime {
     return !!conversation && (!this.configured.has(conversationId) || this.configured.get(conversationId) !== JSON.stringify(this.rulesState(conversation) ?? null));
   }
   ensureConfiguration(conversation: ConversationRow): Promise<boolean> {
+    const failure = this.configurationFailures.get(conversation.id);
+    if (failure?.rules === JSON.stringify(this.rulesState(conversation) ?? null)) return Promise.resolve(false);
+    this.configurationFailures.delete(conversation.id);
     if (!this.needsConfigurationSync(conversation.id)) return Promise.resolve(true);
     let pending = this.configurationSyncs.get(conversation.id);
     if (!pending) {
@@ -182,8 +188,19 @@ export class BladeRuntime {
       if (this.store.conversation(conversation.id)) {
         // Never persist remote error bodies: MCP validation errors may echo credentials.
         const status = typeof error === 'object' && error !== null && 'status' in error ? Number(error.status) : null;
+        // Classify only recognized snapshot failures. Other 422s can be temporary;
+        // never persist a remote response, which may contain MCP credentials.
+        const detail = error instanceof Error ? error.message : '';
+        if (status === 422 && /(?:Solution.*快照|运行技能不可用|运行技能副本|本地运行副本|运行副本含符号链接)/s.test(detail)) {
+          const reason = /冲突|符号链接/.test(detail) ? '助手文件存在冲突，需要管理员检查并恢复。' : '助手所需文件缺失或不完整，需要管理员恢复。';
+          this.configurationFailures.set(conversation.id, {
+            rules: JSON.stringify(rules ?? null),
+            message: `助手暂时无法接收新消息：${reason}消息已保留，修复后点击“重试发送”。`,
+          });
+          this.store.event(conversation.owner);
+        }
         this.store.debug(conversation.owner, conversation.id, 'configuration_error', {
-          version, phase, status, message: '会话配置同步未确认，保留原配置与待发送指令，稍后重新查询并重试',
+          version, phase, status, message: this.configurationError(conversation.id) ?? '会话配置同步未确认，保留原配置与待发送指令，稍后重新查询并重试',
         }, `configuration-error:${version}:${phase}:${status}`);
       }
       return false;
@@ -198,6 +215,7 @@ export class BladeRuntime {
     const connected = this.sessions.get(conversation.id);
     this.sessions.delete(conversation.id);
     this.configured.delete(conversation.id);
+    this.configurationFailures.delete(conversation.id);
     if (!conversation.ba_id && !connected) return;
     let session: AgentSession | undefined;
     try {
@@ -243,5 +261,5 @@ export class BladeRuntime {
     const text = last ? getTextContent(last.content) : '';
     return full ? text : text.slice(0, 16000);
   }
-  dispose() { for (const provider of this.providers.values()) provider.dispose(); this.providers.clear(); for (const client of this.clients.values()) { client.hub.disposeAll(); client.socket().disconnect(); } this.clients.clear(); this.sessions.clear(); this.configured.clear(); }
+  dispose() { for (const provider of this.providers.values()) provider.dispose(); this.providers.clear(); for (const client of this.clients.values()) { client.hub.disposeAll(); client.socket().disconnect(); } this.clients.clear(); this.sessions.clear(); this.configured.clear(); this.configurationFailures.clear(); }
 }

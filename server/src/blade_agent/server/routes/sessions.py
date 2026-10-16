@@ -1217,11 +1217,12 @@ async def refresh_session(
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
     # Source resync is retired. Refresh discovery without mutating the snapshot.
-    skill_root = engine.session_manager.sandbox_skill_root(session_id)
-    engine.skill_registry.invalidate_session_skills(skill_root)
-    skills = {"copied": 0, "removed": 0, "preserved": len(
-        await asyncio.to_thread(engine.skill_registry.get_session_skills, skill_root)
-    )}
+    def read_skills():
+        skill_root = engine.session_manager.sandbox_skill_root(session_id)
+        engine.skill_registry.invalidate_session_skills(skill_root)
+        return len(engine.skill_registry.get_session_skills(skill_root))
+
+    skills = {"copied": 0, "removed": 0, "preserved": await engine.with_session_skills_async(session_id, read_skills)}
     return {"mcp_sources": len(sources), "skills": skills}
 
 
@@ -1870,7 +1871,9 @@ async def delete_session_owned(
             except ValueError as exc:
                 raise HTTPException(409, str(exc)) from exc
         else:
-            workspace_to_delete = engine.session_manager.default_workspace_for_session(session_id)
+            workspace_to_delete = await asyncio.to_thread(
+                engine.session_manager.default_workspace_for_session, session_id
+            )
         if workspace_to_delete is None or workspace_to_delete.is_symlink():
             raise HTTPException(
                 409,
