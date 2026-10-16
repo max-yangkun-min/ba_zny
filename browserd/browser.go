@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -73,13 +74,20 @@ func chromeExecutable() string {
 		}
 	}
 	playwrightRoot := envOr("PLAYWRIGHT_BROWSERS_PATH", "/opt/blade/playwright")
+	// Playwright 解包出来的子目录名随架构和版本变：amd64 是 chrome-linux64/、
+	// chrome-headless-shell-linux64/，arm64 旧版是 chrome-linux/，新版改成带
+	// 架构后缀的 chrome-linux-arm64/、chrome-headless-shell-linux-arm64/。
+	// 只列某一代命名的话，另一种架构/版本上四条会全部落空，而镜像里 chromium
+	// 不在 PATH 上（由 playwright install 装进 playwrightRoot），最终只能报
+	// "找不到 Chrome 可执行文件"。这里只固定外层 media 目录，内层子目录用 */ 通配，
+	// 不再把某一种命名写死。
 	for _, pattern := range []string{
-		filepath.Join(playwrightRoot, "chromium_headless_shell-*", "chrome-linux", "headless_shell"),
-		filepath.Join(playwrightRoot, "chromium_headless_shell-*", "chrome-headless-shell-linux64", "chrome-headless-shell"),
-		filepath.Join(playwrightRoot, "chromium-*", "chrome-linux", "chrome"),
-		filepath.Join(playwrightRoot, "chromium-*", "chrome-linux64", "chrome"),
+		filepath.Join(playwrightRoot, "chromium_headless_shell-*", "*", "headless_shell"),
+		filepath.Join(playwrightRoot, "chromium_headless_shell-*", "*", "chrome-headless-shell"),
+		filepath.Join(playwrightRoot, "chromium-*", "*", "chrome"),
 	} {
 		if m, _ := filepath.Glob(pattern); len(m) > 0 {
+			sort.Strings(m)
 			return m[len(m)-1]
 		}
 	}

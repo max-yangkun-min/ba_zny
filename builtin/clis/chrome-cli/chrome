@@ -412,17 +412,19 @@ def chrome_executable() -> str | None:
     env_bin = os.environ.get("CHROME_BIN")
     if env_bin and os.path.isfile(env_bin):
         return env_bin
-    # 四条候选要跟 browserd 的 chromeExecutable() 逐条对齐：Playwright 的目录名
-    # 按架构分叉，arm64 装成 chrome-linux/（headless_shell 带下划线），amd64 装成
-    # chrome-headless-shell-linux64/ 和 chrome-linux64/。只列 -linux64 那两条的话，
-    # arm64 沙盒上 --fresh 会一路落到 shutil.which()，而镜像里 chromium 并不在
-    # PATH 上（playwright install 装进 /opt/blade/playwright），最终报"找不到
-    # Chrome 可执行文件"——共享实例照常能用，只有 --fresh 这一条路不通。
+    # 候选要跟 browserd 的 chromeExecutable() 逐条对齐（两边都只固定外层 media
+    # 目录，内层子目录用通配，不写死某一种架构命名）。内层子目录名随架构和
+    # Playwright 版本变：amd64 是 chrome-linux64/ 与 chrome-headless-shell-linux64/，
+    # arm64 旧版是 chrome-linux/（headless_shell 带下划线），新版是带架构后缀的
+    # chrome-linux-arm64/ 与 chrome-headless-shell-linux-arm64/。只列 -linux64
+    # 那两条（或只列旧 arm64 那两条）的话，其余布局上 --fresh 会一路落到
+    # shutil.which()，而镜像里 chromium 并不在 PATH 上（playwright install 装进
+    # /opt/blade/playwright），最终报"找不到 Chrome 可执行文件"——共享实例照常
+    # 能用，只有 --fresh 这一条路不通。
     for pattern in (
-        "/opt/blade/playwright/chromium_headless_shell-*/chrome-linux/headless_shell",
-        "/opt/blade/playwright/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell",
-        "/opt/blade/playwright/chromium-*/chrome-linux/chrome",
-        "/opt/blade/playwright/chromium-*/chrome-linux64/chrome",
+        "/opt/blade/playwright/chromium_headless_shell-*/*/headless_shell",
+        "/opt/blade/playwright/chromium_headless_shell-*/*/chrome-headless-shell",
+        "/opt/blade/playwright/chromium-*/*/chrome",
     ):
         matches = sorted(glob.glob(pattern))
         if matches:

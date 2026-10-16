@@ -1206,3 +1206,61 @@ def test_chrome_cli_reports_dialog_even_when_command_fails() -> None:
     )
     assert "确定导出全部数据？" in out
     assert "已默认取消" in out and "--confirm" in out
+
+
+def test_chrome_cli_resolves_new_arm64_playwright_layout(tmp_path) -> None:
+    """arm64 上 Playwright 新版把子目录改成了带架构后缀的名字。
+
+    实测 Playwright 1.63.0 / blade-sandbox:v0.0.34（aarch64）装出来的是
+    `chromium-1243/chrome-linux-arm64/chrome` 与
+    `chromium_headless_shell-1243/chrome-headless-shell-linux-arm64/...`。
+    候选列表写死成某一代命名（旧的 chrome-linux/ 或 amd64 的 -linux64/）时，
+    这一代四条会全部落空，--fresh 报"找不到 Chrome 可执行文件"。
+
+    这里按真实布局造目录、把 chrome 脚本里的候选列表原地重定向到临时根，直接
+    断言能解析出可执行文件——而不是再复述一遍候选字符串，否则布局假设一变就
+    又跟着一起错。每种布局用独立沙箱，避免同一根下多种布局互相遮蔽。
+    """
+    assert CHROME_CLI is not None
+    cases = {
+        "chromium-1243/chrome-linux-arm64/chrome": "chrome",
+        "chromium_headless_shell-1243/chrome-headless-shell-linux-arm64/chrome-headless-shell": (
+            "chrome-headless-shell"
+        ),
+        "chromium-1228/chrome-linux/chrome": "chrome",
+        "chromium-1228/chrome-linux64/chrome": "chrome",
+    }
+    source = CHROME_CLI.read_text(encoding="utf-8")
+    for index, relative in enumerate(cases):
+        root = tmp_path / f"case{index}"
+        target = root / "playwright" / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("#!/bin/sh\n", encoding="utf-8")
+        target.chmod(0o755)
+
+        # 只替换 chrome_executable() 内部那个根，其余逻辑（含候选顺序、glob 展开、
+        # 取最后一个匹配的规则）都跑真实代码。
+        patched = source.replace('"/opt/blade/playwright/', f'"{root}/playwright/')
+        assert patched != source, "没能把候选根重定向到临时目录，chrome_executable() 可能改了实现"
+        script = root / "chrome_under_test"
+        script.write_text(patched, encoding="utf-8")
+
+        code = (
+            "import importlib.util, importlib.machinery; "
+            f"spec = importlib.util.spec_from_file_location('chrome_cli', {str(script)!r}, "
+            f"loader=importlib.machinery.SourceFileLoader('chrome_cli', {str(script)!r})); "
+            "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); "
+            "print(m.chrome_executable() or '')"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            env={"PATH": "/nonexistent", "CHROME_BIN": "", "PYTHONPATH": ""},
+        )
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == str(target), (
+            f"布局 {relative} 没解析出可执行文件（实际 {result.stdout.strip()!r}）；"
+            "候选列表可能又写死成了另一代 Playwright 的目录命名"
+        )

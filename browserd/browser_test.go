@@ -31,16 +31,24 @@ func TestChromeExecutableFindsPlaywrightChromiumLayouts(t *testing.T) {
 		relative string
 	}{
 		{
-			name:     "arm64 headless shell",
+			name:     "arm64 headless shell（旧版 chrome-linux）",
 			relative: "chromium_headless_shell-1228/chrome-linux/headless_shell",
+		},
+		{
+			name:     "arm64 headless shell（chrome-headless-shell-linux-arm64）",
+			relative: "chromium_headless_shell-1243/chrome-headless-shell-linux-arm64/chrome-headless-shell",
 		},
 		{
 			name:     "amd64 headless shell",
 			relative: "chromium_headless_shell-1228/chrome-headless-shell-linux64/chrome-headless-shell",
 		},
 		{
-			name:     "arm64 chromium",
+			name:     "arm64 chromium（旧版 chrome-linux）",
 			relative: "chromium-1228/chrome-linux/chrome",
+		},
+		{
+			name:     "arm64 chromium（chrome-linux-arm64）",
+			relative: "chromium-1243/chrome-linux-arm64/chrome",
 		},
 		{
 			name:     "amd64 chromium",
@@ -73,14 +81,18 @@ func TestChromeExecutableFindsPlaywrightChromiumLayouts(t *testing.T) {
 // "Privacy error" 拦截页且无头下没人能点"仍要继续"。私有化部署客户内网大量使用
 // 自签名证书，回归掉这行等于内网站点整体打不开。
 //
-// 四条路径就是 chromeExecutable() 会挑出来的那四种 Playwright 目录布局（arm64 的
-// chrome-linux/ 与 amd64 的 *-linux64/），逐条过一遍，确保这个参数不被 launchArgs
-// 里任何按可执行文件名分叉的分支漏掉。
+// 注释不可再断言"arm64 一定是 chrome-linux/"——那正是让候选列表漏掉
+// chrome-linux-arm64/ 的错误假设。这里只保留"覆盖多种真实布局"这个意思。
+//
+// 路径集覆盖 chromeExecutable() 会挑出来的各代 Playwright 目录布局，逐条过一遍，
+// 确保这个参数不被 launchArgs 里任何按可执行文件名分叉的分支漏掉。
 func TestLaunchArgsIgnoresCertificateErrors(t *testing.T) {
 	for _, exe := range []string{
 		"/opt/blade/playwright/chromium_headless_shell-1228/chrome-linux/headless_shell",
+		"/opt/blade/playwright/chromium_headless_shell-1243/chrome-headless-shell-linux-arm64/chrome-headless-shell",
 		"/opt/blade/playwright/chromium_headless_shell-1228/chrome-headless-shell-linux64/chrome-headless-shell",
 		"/opt/blade/playwright/chromium-1228/chrome-linux/chrome",
+		"/opt/blade/playwright/chromium-1243/chrome-linux-arm64/chrome",
 		"/opt/blade/playwright/chromium-1228/chrome-linux64/chrome",
 	} {
 		t.Run(filepath.Base(filepath.Dir(exe))+"/"+filepath.Base(exe), func(t *testing.T) {
