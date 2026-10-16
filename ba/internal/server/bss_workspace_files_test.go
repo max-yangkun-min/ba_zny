@@ -115,3 +115,26 @@ func TestColdFilesPublishMissingBindSourcesWithoutStartingSandbox(t *testing.T) 
 		t.Fatalf("create=%d publish=%d start=%d", lifecycle.creates, publications, lifecycle.starts)
 	}
 }
+
+type hiddenFileClient struct{ coldFileClient }
+
+func (*hiddenFileClient) List(context.Context, *bsspb.ListRequest, ...grpc.CallOption) (*bsspb.ListResponse, error) {
+	return &bsspb.ListResponse{Entries: []*bsspb.FileEntry{{Name: "result.md"}, {Name: ".env"}, {Name: ".git", IsDir: true}, {Name: ".blade", IsDir: true}}}, nil
+}
+
+func TestBSSListingHonorsHiddenFlagAndKeepsMetadataPrivate(t *testing.T) {
+	files := &bssWorkspaceFiles{lifecycle: &coldFileLifecycle{}, client: &hiddenFileClient{}, root: "/root/project", ownerID: "alice", viewerID: "bob", userID: "oauth-subject"}
+	for _, show := range []bool{false, true} {
+		items, err := files.ListDirWithHidden(context.Background(), ".", show)
+		if err != nil {
+			t.Fatal(err)
+		}
+		names := map[string]bool{}
+		for _, item := range items {
+			names[item.Name] = true
+		}
+		if !names["result.md"] || names[".env"] != show || names[".git"] != show || names[".blade"] {
+			t.Fatalf("show=%v names=%v", show, names)
+		}
+	}
+}

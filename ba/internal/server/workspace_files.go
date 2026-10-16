@@ -1,6 +1,5 @@
 package server
 
-
 import (
 	"bytes"
 	"context"
@@ -53,6 +52,10 @@ var (
 type DaemonFileDelegate interface {
 	ListDir(context.Context, string) ([]workspace.ListEntry, error)
 	ReadFile(context.Context, string) (DaemonFile, error)
+}
+
+type DaemonHiddenFileDelegate interface {
+	ListDirWithHidden(context.Context, string, bool) ([]workspace.ListEntry, error)
 }
 
 type DaemonArchiveDelegate interface {
@@ -266,7 +269,13 @@ func (h *WorkspaceFileHandlers) listDir(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if daemon {
-		items, err := delegate.ListDir(r.Context(), rawPath)
+		var items []workspace.ListEntry
+		var err error
+		if listing, ok := delegate.(DaemonHiddenFileDelegate); ok {
+			items, err = listing.ListDirWithHidden(r.Context(), rawPath, r.URL.Query().Get("show_hidden") == "true")
+		} else {
+			items, err = delegate.ListDir(r.Context(), rawPath)
+		}
 		if err != nil {
 			writeWorkspaceError(w, err, false)
 			return

@@ -3,6 +3,7 @@ import type { FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { Store, id } from './store.js';
 import type { Engine } from './engine.js';
+import { ScheduleError } from './schedules.js';
 import { availableModels, REASONING_LEVELS } from './model-settings.js';
 
 export interface Context { owner?: string; engine: Engine }
@@ -15,6 +16,13 @@ const administrator = authenticated.use(async ({ ctx, next }) => {
   if ((await ctx.engine.blade.client(ctx.owner).auth.getMe({ signal: AbortSignal.timeout(2000) })).is_admin !== true) throw new TRPCError({ code: 'FORBIDDEN', message: '只有管理员可以修改共享设置' });
   return next();
 });
+function scheduleResult<T>(action: () => T): T {
+  try { return action(); }
+  catch (error) {
+    if (error instanceof ScheduleError) throw new TRPCError({ code: error.code, message: error.message });
+    throw error;
+  }
+}
 export function createRouter(engine: Engine) {
   return t.router({
     email: t.router({
@@ -27,10 +35,10 @@ export function createRouter(engine: Engine) {
     }),
     schedules: t.router({
       list: authenticated.query(({ctx}) => ctx.engine.schedules.list(ctx.owner)),
-      get: authenticated.input(z.object({id:z.uuid()})).query(({ctx,input}) => ctx.engine.schedules.get(ctx.owner,input.id)),
-      update: authenticated.input(z.object({id:z.uuid(),action:z.enum(['stop','start','renew','delete'])})).mutation(({ctx,input}) => ctx.engine.schedules.update(ctx.owner,input.id,{action:input.action})),
-      runs: authenticated.input(z.object({id:z.uuid(),offset:z.number().int().min(0).default(0)})).query(({ctx,input}) => ctx.engine.schedules.runs(ctx.owner,input.id,input.offset)),
-      run: authenticated.input(z.object({id:z.uuid()})).query(({ctx,input}) => ctx.engine.schedules.run(ctx.owner,input.id)),
+      get: authenticated.input(z.object({id:z.uuid()})).query(({ctx,input}) => scheduleResult(() => ctx.engine.schedules.get(ctx.owner,input.id))),
+      update: authenticated.input(z.object({id:z.uuid(),action:z.enum(['stop','start','renew','delete'])})).mutation(({ctx,input}) => scheduleResult(() => ctx.engine.schedules.update(ctx.owner,input.id,{action:input.action}))),
+      runs: authenticated.input(z.object({id:z.uuid(),offset:z.number().int().min(0).default(0)})).query(({ctx,input}) => scheduleResult(() => ctx.engine.schedules.runs(ctx.owner,input.id,input.offset))),
+      run: authenticated.input(z.object({id:z.uuid()})).query(({ctx,input}) => scheduleResult(() => ctx.engine.schedules.run(ctx.owner,input.id))),
     }),
     modelSettings: t.router({
       get: administrator.query(async ({ ctx }) => {

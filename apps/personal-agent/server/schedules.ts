@@ -12,10 +12,13 @@ export const scheduleInput = z.object({
 });
 export type ScheduleInput = z.infer<typeof scheduleInput>;
 interface Schedule extends ScheduleInput { id: string; owner: string; enabled: number; deleted: number; expires_at: string; next_at: string | null; created_at: string; updated_at: string }
+export class ScheduleError extends Error {
+  constructor(readonly code: 'NOT_FOUND' | 'BAD_REQUEST', message: string) { super(message); }
+}
 interface Run { id: string; owner: string; schedule_id: string; scheduled_at: string; script: string; output: string; exit_code: number | null; timed_out: number; error: string | null; task_id: string | null; status: string }
 
 function iterator(cron: string, timezone: string, from: Date, expires: string) {
-  if (cron.trim().split(/\s+/).length !== 5 || /H/.test(cron)) throw new Error('请使用五段时间规则');
+  if (cron.trim().split(/\s+/).length !== 5 || /H/.test(cron)) throw new ScheduleError('BAD_REQUEST', '请使用五段时间规则');
   new Intl.DateTimeFormat('en', { timeZone: timezone }).format(from);
   return CronExpressionParser.parse(cron, { currentDate: from, endDate: new Date(expires), tz: timezone });
 }
@@ -32,10 +35,10 @@ function validateTimes(input: Pick<ScheduleInput, 'cron' | 'timezone'>, now: Dat
     const value = dates.next().toDate();
     if (value.toISOString() >= expires) break;
     first ??= value.toISOString();
-    if (previous !== undefined && value.getTime() - previous < 1800000) throw new Error('执行间隔至少半小时');
+    if (previous !== undefined && value.getTime() - previous < 1800000) throw new ScheduleError('BAD_REQUEST', '执行间隔至少半小时');
     previous = value.getTime();
   }
-  if (!first) throw new Error('七天有效期内没有执行时间，请调整安排');
+  if (!first) throw new ScheduleError('BAD_REQUEST', '七天有效期内没有执行时间，请调整安排');
   return first;
 }
 
@@ -45,7 +48,7 @@ export class Schedules {
   constructor(private store: Store, private execute: (owner: string, script: string, cwd: string) => Promise<SandboxScriptResult>, private delegation: DelegationPort) {}
   get(owner: string, scheduleId: string): Schedule {
     const schedule = this.store.get<Schedule>('SELECT * FROM schedules WHERE owner=? AND id=?', owner, scheduleId);
-    if (!schedule) throw new Error('定时任务不存在');
+    if (!schedule) throw new ScheduleError('NOT_FOUND', '定时任务不存在');
     return schedule;
   }
   list(owner: string) {
@@ -58,11 +61,11 @@ export class Schedules {
     this.store.event(owner); return this.get(owner, scheduleId);
   }
   update(owner: string, scheduleId: string, patch: Partial<ScheduleInput> & { action?: 'stop' | 'start' | 'renew' | 'delete' }, now = new Date()) {
-    const old = this.get(owner, scheduleId); if (old.deleted) throw new Error('定时任务已删除');
+    const old = this.get(owner, scheduleId); if (old.deleted) throw new ScheduleError('BAD_REQUEST', '定时任务已删除');
     const input = scheduleInput.parse({ ...old, ...patch });
     const expires = patch.action === 'renew' ? new Date(now.getTime() + WEEK).toISOString() : old.expires_at;
     const enabled = patch.action === 'stop' || patch.action === 'delete' ? 0 : patch.action === 'start' || patch.action === 'renew' ? 1 : old.enabled;
-    if (patch.action === 'start' && expires <= now.toISOString()) throw new Error('定时任务已到期，明确续开后可继续');
+    if (patch.action === 'start' && expires <= now.toISOString()) throw new ScheduleError('BAD_REQUEST', '定时任务已到期，明确续开后可继续');
     const changed = input.cron !== old.cron || input.timezone !== old.timezone || patch.action === 'renew' || (enabled && !old.enabled);
     const candidate = changed ? validateTimes(input,now,expires > now.toISOString() ? expires : new Date(now.getTime()+WEEK).toISOString()) : old.next_at;
     const next = enabled && expires > now.toISOString() ? candidate : null;
@@ -76,7 +79,7 @@ export class Schedules {
   }
   run(owner: string, runId: string) {
     const run = this.store.get<Run>('SELECT r.*,COALESCE(t.status,r.status) status FROM schedule_runs r LEFT JOIN tasks t ON t.id=r.task_id WHERE r.owner=? AND r.id=?',owner,runId);
-    if (!run) throw new Error('执行记录不存在'); return run;
+    if (!run) throw new ScheduleError('NOT_FOUND', '执行记录不存在'); return run;
   }
   async tick(now = new Date()) {
     if (this.closed) return;

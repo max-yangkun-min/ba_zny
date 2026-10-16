@@ -156,6 +156,10 @@ func (d *bssWorkspaceFiles) resolve(raw string) (string, error) {
 }
 
 func (d *bssWorkspaceFiles) ListDir(ctx context.Context, raw string) ([]workspace.ListEntry, error) {
+	return d.ListDirWithHidden(ctx, raw, false)
+}
+
+func (d *bssWorkspaceFiles) ListDirWithHidden(ctx context.Context, raw string, showHidden bool) ([]workspace.ListEntry, error) {
 	if err := d.ensure(ctx); err != nil {
 		return nil, err
 	}
@@ -177,7 +181,7 @@ func (d *bssWorkspaceFiles) ListDir(ctx context.Context, raw string) ([]workspac
 	items := make([]workspace.ListEntry, 0, len(resp.GetEntries()))
 	for _, entry := range resp.GetEntries() {
 		name := entry.GetName()
-		if name == "" || name == ".blade" || strings.HasPrefix(name, ".") {
+		if name == "" || name == ".blade" || (!showHidden && strings.HasPrefix(name, ".")) {
 			continue
 		}
 		items = append(items, workspace.ListEntry{Name: name, Path: path.Join(full, name), IsDir: entry.GetIsDir(), Tags: []string{}})
