@@ -15,6 +15,7 @@ on:
       - 'web/pnpm-workspace.yaml'
       - 'web/tsconfig.base.json'
       - 'web/scripts/install-git-hooks.cjs'
+      - '.github/actions/documentation-only/**'
       - '.github/workflows/personal-agent.yml'
       - '.github/workflows/personal-agent-image-release.yml'
 
@@ -23,7 +24,20 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      docs_only: ${{ steps.docs.outputs.only }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: ./.github/actions/documentation-only
+        id: docs
+
   validate:
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

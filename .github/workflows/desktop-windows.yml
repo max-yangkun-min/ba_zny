@@ -18,6 +18,7 @@ on:
       - 'go.work'
       - '.github/actions/private-go/**'
       - 'cicd/github-known-hosts'
+      - '.github/actions/documentation-only/**'
       - '.github/workflows/desktop-windows.yml'
 
 concurrency:
@@ -31,7 +32,20 @@ env:
   NODE_VERSION: "24"
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      docs_only: ${{ steps.docs.outputs.only }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: ./.github/actions/documentation-only
+        id: docs
+
   build-installer:
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

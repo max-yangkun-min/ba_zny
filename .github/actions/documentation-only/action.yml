@@ -1,0 +1,16 @@
+name: Documentation-only changes
+description: Select ordinary documentation without installing application dependencies
+outputs:
+  only:
+    description: All changed paths are ordinary documentation
+    value: ${{ steps.select.outputs.only }}
+runs:
+  using: composite
+  steps:
+    - name: Verify change selection
+      shell: bash
+      run: node --test .github/actions/documentation-only/select.test.cjs
+    - name: Select checks
+      id: select
+      shell: bash
+      run: node .github/actions/documentation-only/select.cjs

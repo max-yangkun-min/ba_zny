@@ -46,8 +46,13 @@ jobs:
       history_windows: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.filter.outputs.history_windows }}
       sdk_embed: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.filter.outputs.sdk_embed }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: ./.github/actions/documentation-only
+        id: docs
       - uses: dorny/paths-filter@v3
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && steps.docs.outputs.only != 'true'
         id: filter
         with:
           filters: |

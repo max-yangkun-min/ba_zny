@@ -13,12 +13,26 @@ on:
       - 'web/scripts/install-git-hooks.cjs'
       - 'web/pnpm-lock.yaml'
       - 'web/pnpm-workspace.yaml'
+      - '.github/actions/documentation-only/**'
       - '.github/workflows/trade-advisor.yml'
 concurrency:
   group: trade-advisor-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      docs_only: ${{ steps.docs.outputs.only }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: ./.github/actions/documentation-only
+        id: docs
+
   validate:
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
