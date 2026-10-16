@@ -1,0 +1,30 @@
+[Unit]
+Description=Trade Advisor application and market gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=trade-advisor
+Group=trade-advisor
+WorkingDirectory=/opt/trade-advisor/current
+Environment=TRADE_ADVISOR_PYTHON=/opt/trade-advisor/venv/bin/python
+Environment=TRADE_HISTORY_PYTHON=/opt/trade-advisor/history-venv/bin/python
+Environment=TRADE_ADVISOR_HOST=0.0.0.0
+Environment=PYTHONUNBUFFERED=1
+Environment=TZ=Asia/Shanghai
+Environment=PATH=/opt/trade-advisor/runtime/node-v24.19.0-linux-x64/bin:/opt/trade-advisor/venv/bin:/usr/bin:/bin
+ExecStart=/opt/trade-advisor/runtime/node-v24.19.0-linux-x64/bin/node dist/server/index.js
+Restart=on-failure
+RestartSec=5
+KillMode=control-group
+TimeoutStopSec=30
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/opt/trade-advisor/data /opt/trade-advisor/venv/lib/python3.12/site-packages/tdxaidata/lib
+
+[Install]
+WantedBy=multi-user.target

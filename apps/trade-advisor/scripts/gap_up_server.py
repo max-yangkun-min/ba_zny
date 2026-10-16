@@ -126,6 +126,38 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(body, dict):
                 self._json({"error": "body 必须为 JSON 对象"}, 400)
                 return
+            if path == "/api/gap-up/v2/history/query":
+                if self.user["role"] != "admin":
+                    self._json({"error": "仅管理员可预取历史资料"}, 403)
+                    return
+                from historical_data import query
+
+                try:
+                    self._json(query(body.get("key"), body.get("params") or {}))
+                except ValueError as error:
+                    self._json({"error": str(error)}, 422)
+                return
+            if path == "/api/gap-up/v2/query":
+                from v2_data import query
+
+                try:
+                    self._json(query(body))
+                except ValueError as error:
+                    from tdx_provider import TDX
+
+                    self._json(
+                        {"error": TDX.redact(str(error)), "data_insufficient": True},
+                        422,
+                    )
+                except Exception:
+                    self._json(
+                        {
+                            "error": "通达信所需数据不可用，无法补写结果",
+                            "data_insufficient": True,
+                        },
+                        503,
+                    )
+                return
             path = self.path.split("?")[0].rstrip("/")
             if path in ("/api/gap-up/tdx/config", "/api/gap-up/tdx/test"):
                 from tdx_provider import TDX
@@ -188,6 +220,14 @@ class Handler(BaseHTTPRequestHandler):
         force = "fresh" in query
         path = self.path.split("?")[0].rstrip("/")
         try:
+            if path == "/api/gap-up/v2/history/status":
+                if self.user["role"] != "admin":
+                    self._json({"error": "仅管理员可查看历史资料缓存"}, 403)
+                    return
+                from historical_data import status
+
+                self._json(status())
+                return
             if path == "/api/gap-up/tdx/config":
                 from tdx_provider import TDX
 
@@ -204,6 +244,10 @@ class Handler(BaseHTTPRequestHandler):
                     "source": "上证指数实际日K",
                     "checked_at": time.time(),
                 }
+            elif path == "/api/gap-up/v2/industry-tree":
+                from v2_data import industry_tree
+
+                out = cached("v2-industry-tree", industry_tree, force)
             elif path == "/api/gap-up/industry-tree":
                 from industry_catalog import group_catalog
 
@@ -298,6 +342,12 @@ class Handler(BaseHTTPRequestHandler):
                 out = cached(
                     "premarket_intel",
                     lambda: gud.fetch_premarket_intel(force=force),
+                    force,
+                )
+            elif path == "/api/gap-up/overnight-risk":
+                out = cached(
+                    "overnight_risk",
+                    lambda: gud.fetch_premarket_intel(force=force, news_only=True),
                     force,
                 )
             elif path == "/api/gap-up/news-search":
@@ -514,12 +564,18 @@ def _weekly_thread():
 
 
 def main():
+    import signal
+
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8766
     srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    print(f"gap-up-data 服务启动: http://0.0.0.0:{port}/api/gap-up/all", flush=True)
+    print(f"gap-up-data 服务启动: http://127.0.0.1:{port}/api/gap-up/all", flush=True)
     from probe_sources import start_health_monitor
 
     start_health_monitor()
+    from historical_data import start_monitor
+
+    start_monitor()
     # 周六自动周度分析后台线程
     threading.Thread(target=_weekly_thread, daemon=True).start()
     print("周六自动周度分析定时器已启动（每周六 08:00）", flush=True)
@@ -527,6 +583,11 @@ def main():
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        from tdx_provider import TDX
+
+        TDX.worker.shutdown()
+        srv.server_close()
 
 
 if __name__ == "__main__":

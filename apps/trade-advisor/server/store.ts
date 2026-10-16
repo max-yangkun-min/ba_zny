@@ -60,7 +60,7 @@ export class Store {
   async bootstrap(body: Data) {
     if (!this.needsBootstrap()) throw new ApiError('初始化入口已关闭', 403);
     if (!existsSync(this.secretFile) || body.secret !== readFileSync(this.secretFile,'utf8')) throw new ApiError('初始化凭证错误', 403);
-    const user: Data = {...body, role:'admin', daily_limit:3, disabled:false};
+    const user: Data = {...body, role:'admin', daily_limit:20, disabled:false};
     if (!user.password) throw new ApiError('请设置密码');
     const credentials = await this.userValues(user);
     // Hashing is async; recheck after it before the atomic SQLite write.
@@ -75,7 +75,9 @@ export class Store {
     return this.user(id)!;
   }
   async createUser(actor: User, body: Data) {
-    this.admin(actor); const data: Data = {role:'user', daily_limit:3, disabled:false, ...body};
+    this.admin(actor);let defaultLimit=20;
+    if(this.db.prepare("SELECT 1 FROM sqlite_master WHERE name='v2_settings'").get()){const row=this.db.prepare('SELECT body FROM v2_settings WHERE owner=?').get('@system') as any;const configured=row?JSON.parse(row.body).defaultLimit:20;if(Number.isInteger(configured)&&configured>=0&&configured<=10000)defaultLimit=configured;}
+    const data: Data = {role:'user', daily_limit:defaultLimit, disabled:false, ...body};
     if (!data.password) throw new ApiError('请设置密码');
     const credentials = await this.userValues(data);
     // Authorization may have changed while scrypt yielded.
@@ -106,9 +108,33 @@ export class Store {
     if (old?.role === 'admin' && !old.disabled && (!next || next.disabled || next.role !== 'admin')
       && (this.db.prepare("SELECT COUNT(*) AS n FROM users WHERE role='admin' AND disabled=0").get() as any).n <= 1) throw new ApiError('必须保留至少一个有效管理员',403);
   }
+  async changePassword(actor:User,current:string,password:string){
+    if(typeof current!=='string'||current.length>1024)throw new ApiError('当前密码无效');
+    const row=this.db.prepare('SELECT salt,password_hash FROM users WHERE id=?').get(actor.id) as any;
+    const derived=await derive(current,row.salt,64) as Buffer;
+    if(!timingSafeEqual(derived,Buffer.from(row.password_hash,'hex')))throw new ApiError('当前密码错误',403);
+    const credentials=await this.userValues({...actor,password});
+    this.authenticateActor(actor);
+    const latest=this.db.prepare('SELECT password_hash FROM users WHERE id=?').get(actor.id) as any;
+    if(latest.password_hash!==row.password_hash)throw new ApiError('密码已变化，请重新登录',409);
+    this.db.exec('BEGIN IMMEDIATE');
+    try{this.db.prepare('UPDATE users SET salt=?,password_hash=? WHERE id=?').run(credentials.salt,credentials.hash,actor.id);this.db.prepare('DELETE FROM logins WHERE owner=?').run(actor.id);this.db.exec('COMMIT');}catch(error){this.db.exec('ROLLBACK');throw error;}
+    return {changed:true};
+  }
   deleteUser(actor: User, id: string) {
     this.admin(actor); if (actor.id === id) throw new ApiError('禁止删除自己',403);
-    this.keepAdmin(id); this.db.prepare('DELETE FROM users WHERE id=?').run(id); return {ok:true};
+    this.keepAdmin(id);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if(this.db.prepare("SELECT 1 FROM sqlite_master WHERE name='v2_jobs'").get()){
+        for(const table of ['v2_events','v2_capabilities','v2_quota','v2_receipts','v2_evidence','v2_tool_events'])this.db.prepare(`DELETE FROM ${table} WHERE job_id IN (SELECT id FROM v2_jobs WHERE owner=?)`).run(id);
+        this.db.prepare('DELETE FROM v2_ticks WHERE subscription_id IN (SELECT id FROM v2_subscriptions WHERE owner=?)').run(id);
+        for(const table of ['v2_notifications','v2_delivery','v2_subscriptions','v2_jobs','v2_drafts','v2_bindings','v2_settings'])this.db.prepare(`DELETE FROM ${table} WHERE owner=?`).run(id);
+        this.db.prepare('DELETE FROM v2_versions WHERE strategy_id IN (SELECT id FROM v2_strategies WHERE owner=?)').run(id);
+        this.db.prepare('DELETE FROM v2_strategies WHERE owner=?').run(id);
+      }
+      this.db.prepare('DELETE FROM users WHERE id=?').run(id);this.db.exec('COMMIT');return {ok:true};
+    }catch(error){this.db.exec('ROLLBACK');throw error;}
   }
   list(actor: User, collection: string, sort = '', filter = ''): Data[] {
     if (collection === 'users') { this.admin(actor); return (this.db.prepare('SELECT id FROM users ORDER BY username').all() as any[]).map(row => this.user(row.id)!); }

@@ -208,4 +208,12 @@ button:focus-visible, a:focus-visible, tr[tabindex]:focus-visible, .table-scroll
   .modal-surface input, .modal-surface textarea, .modal-surface select,
   .sector-picker input, .assistant-overlay textarea { font-size: 16px !important; }
 }
-html, body, #root { overflow: hidden; }
+/* V2 pages grow with their content; keep document scrolling available. */
+html { overflow-x: clip; overflow-y: auto; }
+body, #root { height: auto; min-height: 100%; overflow: visible; }
+#root { min-height: 100dvh; }
+.review-stock { margin-top:24px; padding:24px; border:1px solid #eadedb; border-radius:16px; background:linear-gradient(135deg,#fffafa,#fff); }
+.review-stock h4 { margin:22px 0 10px; font-weight:700; }
+.review-stock ul { padding-left:20px; line-height:1.9; color:#625451; }
+.review-stock .mini-metrics { flex-wrap:wrap; }
+@media(max-width:640px) { .review-stock { padding:16px; } .review-stock .section-heading { flex-wrap:wrap; gap:12px; } }

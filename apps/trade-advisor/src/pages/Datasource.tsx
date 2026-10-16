@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Header } from "../components/ui";
+import DataHealth from '../v2/DataHealth';
 
 export default function DatasourcePage() {
   const [tdx, setTdx] = useState<any>(null);
@@ -41,6 +42,7 @@ export default function DatasourcePage() {
     return () => document.removeEventListener("visibilitychange", visible);
   }, []);
   return <div className="space-y-6">
+    <DataHealth/>
     <Header title="数据连接" sub="逐源实际探测；后台每5分钟刷新各类接口，配置存在不代表数据可用。" action={<button className="btn-line" disabled={loading} onClick={refresh}>{loading ? "探测中…" : "重新探测"}</button>} />
     {error && <div role="alert" className="card p-4 text-brand">{error}</div>}
     <div className="card p-5 space-y-3">

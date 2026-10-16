@@ -81,7 +81,9 @@ function addStep(text: string, kind: ProcessStep["kind"] = "info") {
 async function fetchOvernightRisk(fresh: number, opts: RequestInit) {
   const result: any = { level: "LOW", warning: "暂未从本次实时消息池发现明确的当夜重大事件；仍存在常规隔夜信息风险。", events: [], sources: [], checked_at: new Date().toISOString() };
   try {
-    const data = await fetch(`/api/gap-up/premarket/intel?fresh=${fresh}`, opts).then((r) => r.json());
+    const response = await fetch(`/api/gap-up/overnight-risk?fresh=${fresh}`, opts);
+    if (!response.ok) throw new Error(`隔夜消息检查失败（HTTP ${response.status}）`);
+    const data = await response.json();
     const rows: any[] = [];
     for (const key of ["em_fast_news", "overnight_news", "sina_roll_news", "announcements"]) {
       for (const item of (Array.isArray(data?.[key]) ? data[key] : [])) if (item && !item.error) rows.push({ ...item, source: item.source || key });

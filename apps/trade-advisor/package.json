@@ -5,21 +5,22 @@
   "type": "module",
   "scripts": {
     "dev": "node scripts/prepare-assets.mjs && concurrently -k \"tsx watch server/index.ts\" \"vite\"",
-    "build": "node scripts/prepare-assets.mjs && tsc --noEmit && vite build && esbuild server/index.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/server/index.js",
+    "build": "node scripts/prepare-assets.mjs && tsc --noEmit && vite build && esbuild server/index.ts --bundle --platform=node --format=esm --external:fastify --external:@fastify/* --external:socket.io-client --outfile=dist/server/index.js",
     "preview": "vite preview",
     "test": "tsx --test tests/*.test.ts && node tests/logic.test.mjs && python3 -m unittest discover -s tests -p \"test_*.py\"",
     "typecheck": "tsc --noEmit",
     "start": "node dist/server/index.js"
   },
   "dependencies": {
-    "@blade-hq/agent-client": "workspace:*",
-    "@blade-hq/agent-react": "workspace:*",
+    "@blade-hq/agent-client": "https://agent.bladeai.com.cn/sdk/npm/blade-hq-agent-client-2612.0.0-beta.4.tgz",
+    "@blade-hq/agent-react": "https://agent.bladeai.com.cn/sdk/npm/blade-hq-agent-react-2612.0.0-beta.4.tgz",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
     "react-router-dom": "6.26.2",
     "fastify": "^5.12.5",
     "@fastify/cookie": "^11.1.3",
-    "@fastify/static": "^10.1.5"
+    "@fastify/static": "^10.1.5",
+    "socket.io-client": "^4.8.3"
   },
   "devDependencies": {
     "@types/react": "19.2.14",

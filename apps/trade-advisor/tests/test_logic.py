@@ -104,6 +104,9 @@ class ReviewTests(unittest.TestCase):
 
     def test_incomplete_sector_pages(self):
         with (
+            patch("tdx_provider.TDX.fetch", return_value={}),
+            patch.object(g, "_industry_cache_load", return_value=None),
+            patch.object(g, "_industry_cache_save"),
             patch.object(
                 g,
                 "fetch_ths_industries",

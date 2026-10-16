@@ -13,6 +13,7 @@ CAPABILITIES = {
     "calendar",
     "gainers",
     "daily_batch",
+    "corporate_actions",
 }
 
 
@@ -145,6 +146,39 @@ def sdk_quotes(tqs, codes, names=None):
 
 
 def execute(tqs, key, p):
+    if key == "corporate_actions":
+        raw = tqs._clean(
+            tqs._tdx().get_cw_data(
+                market_code(p["code"]), tqs._time(p["start"]), tqs._time(p["end"])
+            )
+        )
+        if not isinstance(raw, dict) or not all(
+            isinstance(raw.get(k), list) for k in ("Date", "Value", "Type")
+        ):
+            raise ValueError("除权除息覆盖无法核实")
+        if not len(raw["Date"]) == len(raw["Value"]) == len(raw["Type"]):
+            raise ValueError("公司行动字段不完整")
+        start, end = p["start"].replace("-", ""), p["end"].replace("-", "")
+        events = []
+        for date, kind, value in zip(raw["Date"], raw["Type"], raw["Value"]):
+            date_key = re.sub(r"\D", "", str(date))[:8]
+            parsed_date = dt.datetime.strptime(date_key, "%Y%m%d")
+            if not isinstance(value, list) or len(value) < 4:
+                raise ValueError("公司行动字段不完整")
+            if start <= date_key <= end:
+                events.append(
+                    {
+                        "date": parsed_date.strftime("%Y-%m-%d"),
+                        "type": kind,
+                        "values": value,
+                    }
+                )
+        return {
+            "events": events,
+            "verified": True,
+            "start": p["start"],
+            "end": p["end"],
+        }
     today = dt.datetime.now(TZ).strftime("%Y%m%d")
     if key in ("quote", "quotes"):
         codes = [market_code(c) for c in (p.get("codes") or [p["code"]])]

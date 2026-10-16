@@ -15,6 +15,8 @@ onlyBuiltDependencies:
 
 # Preserve PA's existing Socket.IO security overrides when sharing the SDK.
 overrides:
+  # Only the platform SDK release used by Trade Advisor; local SDK workspaces remain local.
+  '@blade-hq/agent-react@2612.0.0-beta.4>@blade-hq/agent-client': https://agent.bladeai.com.cn/sdk/npm/blade-hq-agent-client-2612.0.0-beta.4.tgz
   'socket.io-client>socket.io-parser': ^4.2.7
   'socket.io-client>engine.io-client': ^6.6.6
   'engine.io-client>ws': ^8.22.0

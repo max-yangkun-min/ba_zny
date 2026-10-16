@@ -1,4 +1,4 @@
-"""每次独立初始化，屏蔽SDK及原生输出，永不回传供应商原始错误。"""
+"""隔离原生SDK并复用连接，屏蔽原生输出及供应商原始错误。"""
 
 import configparser
 import importlib.util
@@ -231,15 +231,18 @@ def execute(req):
 
 
 if __name__ == "__main__":
-    req = json.load(sys.stdin)
+    requests = (json.loads(line) for line in sys.stdin if line.strip()) if "--serve" in sys.argv else [json.load(sys.stdin)]
     saved = os.dup(1)
     null = os.open(os.devnull, os.O_WRONLY)
     os.dup2(null, 1)
     os.dup2(null, 2)
-    try:
-        result = {"data": execute(req)}
-    except Exception:
-        result = {"error": "通达信连接失败或数据不足"}
-    # SDK清理同样不能泄露日志；通过原始stdout fd写唯一受控结果。
-    with os.fdopen(saved, "w") as out:
-        json.dump(result, out, ensure_ascii=False, allow_nan=False)
+    os.close(null)
+    with os.fdopen(saved, "w", encoding="utf-8") as out:
+        for req in requests:
+            try:
+                encoded = json.dumps({"data": execute(req)}, ensure_ascii=False, allow_nan=False)
+            except Exception:
+                encoded = json.dumps({"error": "通达信连接失败或数据不足"}, ensure_ascii=False)
+            # Only the controlled protocol is written to the original stdout.
+            out.write(encoded + "\n")
+            out.flush()

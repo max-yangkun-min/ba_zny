@@ -6,12 +6,14 @@ import { resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { ApiError, Store } from './store.js';
+import { registerV2 } from './v2-routes.js';
 
 export async function createApp(directory = resolve('data')) {
   const store = new Store(directory);
   const app = Fastify({logger:{redact:['req.headers.authorization','req.headers.cookie']},bodyLimit:2*1024*1024});
   await app.register(cookie);
   const tokenOf = (req: any) => (req.headers.authorization || req.headers['x-gapup-auth'])?.replace(/^Bearer /,'') || req.cookies.ta_session || '';
+  const v2=registerV2(app,store,directory,tokenOf);
   app.addHook('onRequest',async (req,reply) => {
     reply.header('X-Content-Type-Options','nosniff');
     if (req.url.startsWith('/api/')) reply.header('Cache-Control','no-store');
@@ -19,8 +21,8 @@ export async function createApp(directory = resolve('data')) {
   });
   app.setErrorHandler((error, _req, reply) => {
     const status = error instanceof ApiError ? error.statusCode : (error as any).errstr === 'constraint failed' ? 400 : (error as any).statusCode || 500;
-    if (status >= 500) app.log.error(error);
-    reply.code(status).send({error: status >= 500 ? '服务暂不可用' : error instanceof ApiError ? error.message : '请求数据无效'});
+    if (status >= 500) app.log.error({status},'业务请求失败');
+    reply.code(status).send({error:error instanceof ApiError?error.message:status>=500?'服务暂不可用':'请求数据无效'});
   });
   app.get('/api/health',() => ({ok:true}));
   app.get('/api/app/bootstrap-status',() => ({required:store.needsBootstrap()}));
@@ -32,7 +34,7 @@ export async function createApp(directory = resolve('data')) {
     reply.setCookie('ta_session',auth.token,{httpOnly:true,sameSite:'strict',secure:req.protocol === 'https',path:'/',maxAge:7*86400});
     return auth;
   });
-  app.get('/api/auth/me',req => ({record:store.authenticate(tokenOf(req))}));
+  app.get('/api/auth/me',req => {try{return {record:store.authenticate(tokenOf(req))};}catch{const job=v2.store.resolveCapability(tokenOf(req));return {record:v2.store.actor(job.owner)};}});
   app.post('/api/auth/logout',(req,reply) => {store.logout(tokenOf(req));reply.clearCookie('ta_session',{path:'/'});return {ok:true};});
   app.get<{Params:{name:string};Querystring:{sort?:string;filter?:string}}>('/api/records/:name',req => store.list(store.authenticate(tokenOf(req)),req.params.name,req.query.sort,req.query.filter));
   app.post<{Params:{name:string}}>('/api/records/:name',req => {
@@ -58,16 +60,16 @@ export async function createApp(directory = resolve('data')) {
     app.setNotFoundHandler((req,reply) => req.url.startsWith('/api/') || req.url.startsWith('/agent/') || req.url.startsWith('/assets/')
       ? reply.code(404).send({error:'接口或资源不存在'}) : reply.sendFile('index.html'));
   }
-  app.addHook('onClose',async () => store.close());
-  return {app,store};
+  app.addHook('onClose',async () => {await v2.engine.close();store.close();});
+  return {app,store,v2};
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const {app} = await createApp();
-  const python = spawn('python3',['scripts/gap_up_server.py','8767'],{stdio:'inherit'});
+  const python = spawn(process.env.TRADE_ADVISOR_PYTHON || 'python3',['scripts/gap_up_server.py','8767'],{stdio:'inherit'});
   let closing = false;
   const close = async () => {if (closing) return;closing=true;python.kill();await app.close();};
   python.on('error',error => {app.log.error(error);void close().then(() => process.exit(1));});
   python.on('exit',() => {if (!closing) void close().then(() => process.exit(1));});
   for (const signal of ['SIGINT','SIGTERM'] as const) process.once(signal,() => {void close().then(() => process.exit(0));});
-  try {await app.listen({host:'127.0.0.1',port:21031});} catch (error) {await close();throw error;}
+  try {await app.listen({host:process.env.TRADE_ADVISOR_HOST || '127.0.0.1',port:21031});} catch (error) {await close();throw error;}
 }

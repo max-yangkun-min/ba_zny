@@ -1,18 +1,19 @@
 """通达信行情与资金：私有持久配置、串行批量、缓存与失败退避。"""
 
 from __future__ import annotations
+import atexit
 import datetime as dt
 import json
 import math
 import os
 import re
 from pathlib import Path
-import subprocess
 import sys
 import threading
 import tempfile
 import time
 from tdx_market import CAPABILITIES, market_code
+from tdx_process import SDKProcess
 
 TZ = dt.timezone(dt.timedelta(hours=8))
 ROOT = Path(__file__).resolve().parents[1]
@@ -84,9 +85,11 @@ class TDXProvider:
         self.lock = threading.RLock()
         self.clock = clock or (lambda: dt.datetime.now(TZ))
         self.runner = runner or self._run
+        self.worker = SDKProcess([sys.executable, str(Path(__file__).with_name("tdx_worker.py")), "--serve"])
         self.cache = {}
         self.retry_at = 0
         self.market_retry = {}
+        self.daily_retry_at = 0
         self.last_test = None
         self.trade_day = None
         self._config = self._read()
@@ -156,6 +159,8 @@ class TDXProvider:
             self.cache.clear()
             self.retry_at = 0
             self.market_retry.clear()
+            self.daily_retry_at = 0
+            self.worker.close()
             # 新进程只写包内ini，不发付费请求；下一次取数重新初始化原生库。
             try:
                 self.runner("configure", {})
@@ -264,22 +269,30 @@ class TDXProvider:
                 raise ValueError("通达信连接失败或数据不足") from None
 
     def daily_batch(self, codes, force=False):
-        # 一批 20 只共享一次 SDK 初始化，避免数百只候选被进程启动耗时拖慢。
+        codes = list(dict.fromkeys(codes))
+        out = {code: [] for code in codes}
         with self.lock:
             if not self.available():
                 raise ValueError("通达信未配置")
-            out = {}
-            for start in range(0, len(codes), 20):
-                batch = codes[start : start + 20]
+            if time.monotonic() < self.daily_retry_at:
+                return out
+        # Release the provider between chunks so quotes need not wait for the whole pool.
+        for start in range(0, len(codes), 20):
+            batch = codes[start : start + 20]
+            with self.lock:
+                if time.monotonic() < self.daily_retry_at:
+                    break
                 try:
                     values = self._market_fetch(
                         "daily_batch",
                         {"codes": batch, "days": 60, "adjust": "front", "force": force},
                     )
                 except Exception:
-                    values = {}
+                    # Different code lists must not each retry the same failed supplier.
+                    self.daily_retry_at = time.monotonic() + 60
+                    break
                 out.update({code: values.get(code, []) for code in batch})
-            return out
+        return out
 
     def _market_fetch(self, key, params):
         if not self.available():
@@ -344,19 +357,13 @@ class TDXProvider:
 
     def _run(self, key, params):
         req = {"key": key, "params": params, "config": str(self.config)}
-        r = subprocess.run(
-            [sys.executable, str(Path(__file__).with_name("tdx_worker.py"))],
-            input=json.dumps(req),
-            capture_output=True,
-            text=True,
-            timeout=20,
-        )
-        if r.returncode:
-            raise ValueError("通达信SDK调用失败")
-        data = json.loads(r.stdout)
+        data = self.worker.call(req)
         if data.get("error"):
+            self.worker.close()
             raise ValueError("通达信返回数据不足")
         return data["data"]
 
 
 TDX = TDXProvider()
+
+atexit.register(TDX.worker.shutdown)

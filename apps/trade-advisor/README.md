@@ -1,10 +1,14 @@
 # Trade Advisor
 
-借助 Blade Agent 做股票选股、持仓研判与推荐复盘。基于 stock288-tdx-work 整理，与 Personal Agent 一样使用 React、Node/Fastify 和 SQLite，直接消费仓库内 SDK。现阶段辅助分析，交易由用户自行操作。
+历史资料采用独立 Python 环境（`baostock==0.9.4`、`akshare==1.19.1`），通过 `TRADE_HISTORY_PYTHON` 指定解释器，避免修改通达信 SDK 环境。管理员在历史回测页预取资料、校验价格和保存通达信快照；历史缓存与观察记录写入私有 `data/history.sqlite`。资料接入不等同回测开放，缺历史成员或完整公司行动资料仍阻断。仅前10个已观察行业进入每天北京时间09:15—09:20的采集列表，错过不补历史；手动快照保留实际采集时间。公开数据接口的使用条款仍须按部署用途核实。
+
+借助 Blade Agent 做策略创作、选股与推荐复盘。采用 React、Node/Fastify、SQLite 和独立 Python 行情服务，使用公开 SDK。V2 分阶段实现进行中；当前上线基础版，历史回测和真实 BA/调度验收尚未完成。交易由用户自行操作。
 
 ## 开发与运行
 
 需要 Node >=22.13、pnpm 和 Python 3.10+。免费行情使用 Python 标准库；通达信功能需另装 `tdxaidata==1.2.2` 并在「数据连接」填写授权。
+
+建议为行情服务建立独立虚拟环境，运行 `python3 -m pip install -r requirements-sdk.txt`。设置 `TRADE_ADVISOR_PYTHON` 为该环境的 Python 绝对路径。`TRADE_ADVISOR_HOST` 可指定 Node 监听地址，默认仍为本机；Python 行情服务始终仅监听本机。安装 SDK 不等于完成授权，真实取数需在「数据连接」配置有效 Token。
 
 ```bash
 cd web
@@ -12,7 +16,7 @@ pnpm install --frozen-lockfile
 pnpm --filter @agent/trade-advisor dev
 ```
 
-打开 http://127.0.0.1:21030。开发命令同时启动 Node（21031）、Python 行情网关（8767）和 Vite。首次启动在 `apps/trade-advisor/data/bootstrap.secret` 生成初始化凭证，在页面填入该凭证创建首个管理员。应用登录后在 AI 助手中单独授权 BA，默认连接 https://agent.bladeai.com.cn，可在助手设置修改地址。
+打开 http://127.0.0.1:21030。开发命令同时启动 Node（21031）、Python 行情网关（8767）和 Vite。首次启动在 `apps/trade-advisor/data/bootstrap.secret` 生成初始化凭证，在页面填入该凭证创建首个管理员。应用登录后在「配置中心 → 智能体连接」单独授权 BA，默认连接 https://agent.bladeai.com.cn。当前授权回调入口按生产地址 http://192.168.130.216:21031 配置，真实授权验收请使用该入口。
 
 ```bash
 # 从仓库 web 目录运行
@@ -24,6 +28,8 @@ pnpm --filter @agent/trade-advisor start
 
 构建输出在 `dist/web` 与 `dist/server`。`start` 启动 Node 与 Python，Node 在 http://127.0.0.1:21031 同时提供页面、业务 API、CLI 静态资源与深链。`preview` 仅用于验证生产前端，需要已启动的 Node 后端。本期不提供镜像或发版流程。
 
+`deploy/trade-advisor.service` 提供独立 Linux 服务配置示例：运行账号为 `trade-advisor`，运行目录为 `/opt/trade-advisor/current`，持久数据为 `/opt/trade-advisor/data`（在运行目录建立 `data` 软链接）。调整 Node/Python 路径后安装服务文件。首次初始化凭证在持久目录 `bootstrap.secret`，不要写入日志或提交。示例显式使用北京时间，SDK 库目录需允许运行账号写入其私有 ini。Python 与 SDK 依赖应装在本应用独立虚拟环境，避免影响其他服务。
+
 ## 所有权与数据
 
 - `server/`：Fastify 登录与业务 API，SQLite 用户、会话与业务记录存储；密码异步 scrypt，业务记录 owner 由服务端写入。
@@ -32,6 +38,14 @@ pnpm --filter @agent/trade-advisor start
 - `src/data-client.ts`：应用业务 API 客户端。BA 接口只通过 `BladeClient`。
 - `public/agent/gap_up_cli.py`：安装到 BA 沙盒的业务 CLI。策略 Markdown 直接存 SQLite，不需要文件存储服务。
 
-真实 BA 沙盒必须能访问应用地址，`127.0.0.1` 不能作为远端沙盒的业务地址。真实分析时通过可信网关将 Node 21031 暴露为浏览器与沙盒均可访问的同一地址。当前应用会话 token 会传入 BA 会话供 CLI 取数，须连接可信 BA 服务。行情依赖外部来源；网络或授权不可用时会显式失败，不保证实时数据。
+真实 BA 沙盒必须能访问应用地址，`127.0.0.1` 不能作为远端沙盒的业务地址。V2 通过公开 SDK 服务端保存用户各自的加密授权；安装到沙盒的 `trade-advisor` CLI 只使用当前任务的受限凭据，不使用全权应用登录凭据或通达信 Token。默认业务地址 http://192.168.130.216:21031；沙盒不可达则明确阻断，不自动新增公网入口。行情依赖外部来源；网络或授权不可用时会显式失败。
+
+正式需求、结构与逐功能验收见 [V2 记录](../../docs/specs/261014-trade-advisor-v2/acceptance.md)。旧业务表保留隔离，不自动转为新版策略或推荐。回测的历史成分、复权和执行能力尚未闭环，当前明确失败，不能据此认定回测已实现。
+
+策略编辑器支持持续对话：助手可以先澄清条件，确认后生成完整草稿，再在同一处继续修改。完整对话持久保存；每轮模型读取最近8轮和当前草稿。修改稿另存，发布仍需真实验证。运行时可展开真实过程、回答问题或停止；刷新可恢复会话。模型目录与配置冲突时明确提示，可手动选择本轮可用模型，不自动改默认配置。
+
+免费历史资料适配器使用独立 Python 环境，避免改变通达信原生 SDK 的依赖：在独立虚拟环境安装 `requirements-history.txt`，将其解释器路径配置到 `TRADE_HISTORY_PYTHON`。BaoStock 提供未复权历史日K与日历，腾讯用于价格交叉核对，巨潮用于公司行动补充。三者取数结果保存到私有 `history.sqlite`，同参数复用缓存；它们不替代通达信行业分类。实际观察的通达信成员快照只在观察日期和时点有效，不能冒充更早历史成员。公司行动完整性未核实前，历史行业回测保持关闭。
+
+推荐复盘提供独立入口：模拟收益由确定性程序核算；智能跟踪通过用户授权的 BA 模型分析原标的条件、风险变化及下一交易日条件观察计划。仅预取原标的最近120天日K，每只一次，不扫描行业；所有判断引用冻结证据。少于20根或超过7天未更新的日K只能判为证据不足，长窗口或其他数据条件未覆盖也不能声称已重新验证完整原策略。复盘不扣推荐额度，但智能分析会使用 BA 模型服务。原推荐、执行假设和历史复盘均不改写。
 
 原项目 PocketBase、桌面/Android 打包、部署备份、数据库、缓存与 SDK 压缩包未导入。已有线上数据迁移、券商下单和自动实盘交易不在首期范围。

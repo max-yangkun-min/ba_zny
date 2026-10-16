@@ -1,0 +1,29 @@
+import {useCallback,useEffect,useRef,useState} from 'react';
+import {useNavigate,useParams,useSearchParams} from 'react-router-dom';
+import {api,rid,useResource} from './api';
+import {Heading,Notice} from './components';
+import CreationChat from './CreationChat';
+
+export default function Editor(){
+  const oldHistory=useResource<any[]>('/api/runs?kind=generate&view=summary'),drafts=useResource<any[]>('/api/strategies/drafts'),{id}=useParams(),nav=useNavigate(),[search]=useSearchParams();
+  const chatId=search.get('chat'),[draft,setDraft]=useState<any>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[chatBusy,setChatBusy]=useState(false),[tab,setTab]=useState('overview');
+  const locked=busy||chatBusy;
+  const draftRef=useRef(draft);draftRef.current=draft;
+  useEffect(()=>{let live=true;setError('');if(!id){setDraft(null);return;}if(draftRef.current?.id===id)return;setDraft(null);api(`/api/strategies/drafts/${id}`).then(d=>{if(live)setDraft((current:any)=>current?.id===id?current:d);}).catch(e=>{if(live)setError(e.message);});return()=>{live=false;};},[id]);
+  const update=(key:string,value:any)=>setDraft((d:any)=>({...d,validation_id:null,package:{...d.package,[key]:value}}));
+  async function save(){
+    if(!draft)return null;
+    if(draft.id&&JSON.stringify(draft.package)===draft.body)return draft;
+    const currentId=draft.id,d=await api(currentId?`/api/strategies/drafts/${currentId}`:'/api/strategies/drafts',currentId?'PATCH':'POST',{package:draft.package});
+    setDraft(d);if(!currentId)nav(`/editor/${d.id}${chatId?`?chat=${encodeURIComponent(chatId)}`:''}`,{replace:true});return d;
+  }
+  const receiveDraft=useCallback((d:any)=>{setDraft(d);void drafts.reload();},[drafts.reload]);
+  async function action(kind:string){setBusy(true);setError('');try{if(kind==='save'){await save();await drafts.reload();}else if(kind==='validate'){const d=await save();const job=await api('/api/strategies/validate','POST',{draft_id:d.id,request_id:rid(),scope:{mode:'all',industries:[]}});nav(`/runs/${job.id}`);}else{await api(`/api/strategies/drafts/${draft.id}/publish`,'POST',{});nav('/');}}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
+  return <><Heading title="把你的想法，写成策略" sub="先聊清楚判断条件，再一起生成、修改和验证完整策略包。"><button className="button" onClick={()=>nav('/')}>返回工作台</button>{draft&&<><button className="button" disabled={locked} onClick={()=>action('save')}>保存草稿</button><button className="button" disabled={locked} onClick={()=>action('validate')}>验证策略</button><button className="button primary" disabled={locked||!draft.validation_id} onClick={()=>action('publish')}>保存可使用版本</button></>}</Heading>
+    {error&&<Notice error>{error}</Notice>}<Notice>默认仅我可见。对话可持续修改草稿；真实验证通过后再发布，新版本不会修改旧运行、推荐或已有订阅。</Notice>
+    <div className="editor-layout creation-editor-layout"><CreationChat draftId={draft?.id} disabled={busy} saveDraft={save} onDraft={receiveDraft} onBusy={setChatBusy}/><section className="panel creation-preview"><div className="panel-head"><h2>{draft?.package.name||'策略内容预览'}</h2><span className={`tag ${chatBusy?'amber':''}`}>{chatBusy?'助手处理中':draft?.validation_id?'已验证':'草稿'}</span></div>
+      <div className="editor-tabs">{[['overview','策略说明'],['principles','分析原则'],['files','计算与 Skill'],['validation','验证反馈']].map(([t,label])=><button key={t} className={`editor-tab ${tab===t?'active':''}`} onClick={()=>setTab(t)}>{label}</button>)}</div>
+      <div className="editor-content">{chatBusy&&<p className="creation-lock-note">当前草稿已随本轮发送，暂时锁定编辑。助手返回后可继续修改。</p>}<fieldset className="creation-fields" disabled={locked}>{!draft?<div className="empty"><h3>从一次对话开始</h3><p>不确定的条件可以先和助手讨论；形成草稿后，内容将在这里显示，无需离开对话。</p></div>:tab==='overview'?<><div className="form-row"><label className="field">策略名称<input value={draft.package.name} onChange={e=>update('name',e.target.value)}/></label><label className="field">推荐时点<input type="time" value={draft.package.time} onChange={e=>update('time',e.target.value)}/></label></div><label className="field">说明<textarea value={draft.package.description} onChange={e=>update('description',e.target.value)}/></label><label className="field">适用条件<textarea value={draft.package.conditions} onChange={e=>update('conditions',e.target.value)}/></label><p className="form-help">数据需求：{draft.package.requirements.join('、')}</p></>:tab==='principles'?<label className="field">定性分析原则<textarea style={{minHeight:280}} value={draft.package.principles} onChange={e=>update('principles',e.target.value)}/></label>:tab==='files'?draft.package.files.map((f:any,i:number)=><label className="field" key={f.path} style={{marginBottom:20}}>{f.path}<textarea className="code-editor" spellCheck={false} value={f.content} onChange={e=>{const files=[...draft.package.files];files[i]={...f,content:e.target.value};update('files',files);}}/></label>):<><Notice>{draft.validation_id?'当前保存的草稿有真实验证记录，可发布为新版本。':'请保存草稿并运行验证。仅字段完整不足以证明脚本可用。'}</Notice>{draft.validation_id&&<button className="text-button" onClick={()=>nav(`/runs/${draft.validation_id}`)}>查看验证记录 ↗</button>}</>}</fieldset></div>
+      <details className="creation-drafts"><summary>已保存草稿</summary>{drafts.error&&<Notice error>{drafts.error}</Notice>}{drafts.data?.length===0&&<p className="form-help">还没有保存的草稿。</p>}{drafts.data?.map(d=><p key={d.id}><button className="text-button" disabled={locked} onClick={()=>nav(`/editor/${d.id}`)}>{d.package.name}</button></p>)}</details><details className="creation-drafts"><summary>此前生成记录</summary>{oldHistory.error&&<Notice error>{oldHistory.error}</Notice>}{oldHistory.data?.filter(j=>!j.input.conversation_id).map(j=><p key={j.id}><button className="text-button" onClick={()=>nav("/runs/"+j.id)}>{new Date(j.created).toLocaleString("zh-CN")} · {({queued:"排队中",running:"运行中",completed:"已完成",failed:"失败",canceled:"已取消"} as Record<string,string>)[j.status]||j.status}</button></p>)}</details>
+    </section></div></>;
+}

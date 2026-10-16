@@ -4,6 +4,7 @@ import { isAdmin } from '../security';
 import ModalShell from '../components/ModalShell';
 export default function UsersPage() {
   const [users, setUsers] = useState<any[]>([]);
+  const [defaultLimit,setDefaultLimit]=useState(20);
   const [search, setSearch] = useState('');
   const [editing, setEditing] = useState<any>(null);
   const [password, setPassword] = useState('');
@@ -14,7 +15,7 @@ export default function UsersPage() {
   const [usageError, setUsageError] = useState('');
   const loadUsage = async () => {
     try {
-      const r = await fetch('/api/gap-up/quota/usage', { cache: 'no-store' });
+      const r = await fetch('/api/quota/usage', { cache: 'no-store' });
       const data = await r.json();
       if (!r.ok) throw new Error(data.error || '今日次数读取失败');
       setUsage(data.users); setUsageDate(data.date); setUsageError('');
@@ -25,7 +26,7 @@ export default function UsersPage() {
     const count = usage[u.id] || { used: 0, pending: 0 };
     return `${count.used}/${u.daily_limit}${count.pending ? `（执行中 ${count.pending} 次）` : ''}`;
   };
-  const load = async () => { try { setUsers(await dataClient.collection('users').getFullList({ sort: 'username' })); await loadUsage(); } catch (e: any) { setError(e.message); } };
+  const load = async () => { try { setUsers(await dataClient.collection('users').getFullList({ sort: 'username' })); const configuration=await dataClient.send('/api/settings',{method:'GET'});setDefaultLimit(configuration.system?.defaultLimit??20); await loadUsage(); } catch (e: any) { setError(e.message); } };
   useEffect(() => {
     if (!isAdmin()) return;
     void load();
@@ -40,7 +41,7 @@ export default function UsersPage() {
   const list = users.filter(u => String(u.username).toLowerCase().includes(search.toLowerCase()));
   if (!isAdmin()) return <p role="alert">仅管理员可访问用户管理。</p>;
   // 窄屏头部：标题与新增按钮换行堆叠，按钮全宽好点按
-  return <div className="space-y-5"><div className="flex flex-wrap gap-3 items-start justify-between"><div className="min-w-0"><h1 className="text-2xl font-semibold">用户管理</h1><p className="text-sm text-ink-500 mt-2">管理员创建账号；每位用户的数据独立，每日推荐默认 3 次。</p></div><button className="btn-primary w-full sm:w-auto" onClick={() => { setPassword(''); setEditing({ username: '', role: 'user', daily_limit: 3, disabled: false }); }}>新增用户</button></div>
+  return <div className="space-y-5"><div className="flex flex-wrap gap-3 items-start justify-between"><div className="min-w-0"><h1 className="text-2xl font-semibold">用户管理</h1><p className="text-sm text-ink-500 mt-2">管理员创建账号；每位用户的数据独立，每日推荐默认 {defaultLimit} 次。</p></div><button className="btn-primary w-full sm:w-auto" onClick={() => { setPassword(''); setEditing({ username: '', role: 'user', daily_limit: defaultLimit, disabled: false }); }}>新增用户</button></div>
     {error && <p role="alert" className="text-brand">{error}</p>}
     <p className="text-sm text-ink-500">今日已用 / 每日额度 · {usageDate || '北京时间'} · 每日零点重置</p>
     {usageError && <p role="alert" className="text-brand">{usageError}</p>}

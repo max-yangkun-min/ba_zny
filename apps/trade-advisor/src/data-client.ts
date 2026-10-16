@@ -14,8 +14,8 @@ const authStore = {
   clear() { stored = null; sessionStorage.removeItem(KEY); listeners.forEach(fn => fn()); },
   onChange(fn: () => void) { listeners.add(fn); return () => { listeners.delete(fn); }; },
 };
-async function send(path: string, options: {method?: string; body?: unknown} = {}): Promise<any> {
-  const response = await fetch(path, {method: options.method || 'GET', headers: {
+async function send(path: string, options: {method?: string; body?: unknown;signal?:AbortSignal} = {}): Promise<any> {
+  const response = await fetch(path, {method: options.method || 'GET',signal:options.signal, headers: {
     'Content-Type': 'application/json', ...(authStore.token ? {Authorization: `Bearer ${authStore.token}`} : {}),
   }, ...(options.body !== undefined ? {body: JSON.stringify(options.body)} : {})});
   const result = await response.json();

@@ -4987,7 +4987,11 @@ def analyze_pool(
     # 次日资金大概率回归科技（回测：次日科技+1.33%），防御一日游（次日不接力 -0.24%）
     seesaw = {}  # {mode: 'tech_strong'|'defense_strong'|'neutral', tech_inflow, defense_inflow, desc}
     try:
-        _sf_all = fetch_sector_flow(force=force) or []
+        sector_flow_all = fetch_sector_flow(force=force) or []
+    except Exception:
+        sector_flow_all = []
+    try:
+        _sf_all = sector_flow_all
         _tech_words = tuple(_cfg["thresholds"].get("tech_sector_words") or [])
         _def_words = tuple(_cfg["thresholds"].get("defensive_sector_words") or [])
         tech_inflow = 0.0
@@ -5151,6 +5155,14 @@ def analyze_pool(
                 tech_results[code] = tech
     kline_missing = len(codes) - len(tech_results)
     analyzed = len(tech_results)
+    if codes and not analyzed:
+        return {
+            "decision_picks": [], "shortlist": [], "members": [],
+            "total": total, "analyzed": 0, "shortlist_count": 0,
+            "kline_missing": kline_missing, "data_insufficient": True,
+            "reason": "候选股票日K全部缺失，无法完成推荐，请检查行情连接后重试",
+            "elapsed_ms": round((time.time() - t0) * 1000),
+        }
 
     # 板块近5日累计涨幅（2026-08-21 用户补充：大涨板块行情不好时次日易兑现 / 跌多板块次日补涨）
     # 用已拉取成分股 chg_5d 的中位数近似板块涨幅（中位数抗权重股/上涨股稀释，比均值更贴合“板块整体”）；
@@ -5175,7 +5187,7 @@ def analyze_pool(
     # （资金进了防御板块但板块指数不动，说明是防守不是进攻，次日持续性弱）
     sector_flow_map: dict = {}
     try:
-        for sf in fetch_sector_flow(force=force) or []:
+        for sf in sector_flow_all:
             if sf.get("code"):
                 sector_flow_map[sf.get("name", "")] = sf
     except Exception:
@@ -5539,7 +5551,7 @@ def analyze_pool(
     market_env["commodities"] = commodities
     sector_rotation = compute_sector_rotation_score(
         sector_names,
-        fetch_sector_flow(force=force) or [],
+        sector_flow_all,
         sector_confirmation_map,
         sector_chg5_med,
         seesaw,
@@ -7847,7 +7859,7 @@ def fetch_sina_roll_news(force: bool = False, limit: int = 40, days: int = 2) ->
     return out
 
 
-def fetch_premarket_intel(force: bool = False) -> dict:
+def fetch_premarket_intel(force: bool = False, news_only: bool = False) -> dict:
     """利好利空全景分析：多源消息池一次拉全（并发），供 LLM 全网利好/利空研判"""
     t0 = time.time()
     results: dict = {}
@@ -7856,24 +7868,26 @@ def fetch_premarket_intel(force: bool = False) -> dict:
         f2 = ex.submit(fetch_overnight_news, force, 80)  # 新浪7x24隔夜快讯
         f3 = ex.submit(fetch_sina_roll_news, force, 40, 2)  # 新浪滚动财经
         f4 = ex.submit(fetch_announcements, 50, force)  # 东财公告
-        f5 = ex.submit(fetch_us_indexes, force)  # 美股指数
-        f6 = ex.submit(fetch_us_watch, force)  # 美股科技/中概映射
-        f7 = ex.submit(fetch_hk_close, force)  # 港股收盘
-        f8 = ex.submit(fetch_market_temp, force)  # 昨日涨停池/连板/指数趋势
-        f9 = ex.submit(fetch_sector_flow, force)  # 昨日板块资金
-        f10 = ex.submit(fetch_gainers, 40, force)  # 昨日涨幅榜
+        if not news_only:
+            f5 = ex.submit(fetch_us_indexes, force)
+            f6 = ex.submit(fetch_us_watch, force)
+            f7 = ex.submit(fetch_hk_close, force)
+            f8 = ex.submit(fetch_market_temp, force)
+            f9 = ex.submit(fetch_sector_flow, force)
+            f10 = ex.submit(fetch_gainers, 40, force)
         results["em_fast_news"] = f1.result()
         results["overnight_news"] = f2.result()
         results["sina_roll_news"] = f3.result()
         results["announcements"] = f4.result()
-        results["us_indexes"] = f5.result()
-        results["us_watch"] = f6.result()
-        results["hk_close"] = f7.result()
-        results["a_prev_close"] = {
-            "market": f8.result(),
-            "sector_flow": f9.result(),
-            "gainers": f10.result(),
-        }
+        if not news_only:
+            results["us_indexes"] = f5.result()
+            results["us_watch"] = f6.result()
+            results["hk_close"] = f7.result()
+            results["a_prev_close"] = {
+                "market": f8.result(),
+                "sector_flow": f9.result(),
+                "gainers": f10.result(),
+            }
     # 统一升级消息标签：先识别重大公司事件，再交给前端/模型；不再让“财报超预期”落成中性低优先级。
     for k in ("em_fast_news", "overnight_news", "sina_roll_news", "announcements"):
         results[k] = [_enrich_news_item(x) for x in (results.get(k) or [])]

@@ -10,7 +10,7 @@ import "./index.css";
 const tree = (
   <React.StrictMode>
     <ErrorBoundary>
-      <BrowserRouter>
+      <BrowserRouter future={{v7_startTransition:true}}>
         <AuthGate><App /></AuthGate>
       </BrowserRouter>
     </ErrorBoundary>

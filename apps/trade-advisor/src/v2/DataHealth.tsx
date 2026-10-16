@@ -1,0 +1,8 @@
+import {useState} from 'react';
+import {api,rid,useResource} from './api';
+import {Notice} from './components';
+export default function DataHealth(){
+  const tasks=useResource<any[]>('/api/integrations/tdx/probes',3000),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+  const current=tasks.data?.[0],active=current&&['queued','running'].includes(current.status);
+  return <section className="panel"><div className="panel-head"><h2>通达信能力核验</h2><button className="button primary" disabled={busy||active} onClick={async()=>{setError('');setBusy(true);try{await api('/api/integrations/tdx/probes','POST',{request_id:rid()});await tasks.reload();}catch(e){setError((e as Error).message);}finally{setBusy(false);}}}>{busy||active?'正在逐接口探测…':'探测六项能力'}</button></div><div className="panel-body"><p className="form-help">报价、日K、交易日历、行业目录、行业成分与公司行动分别检查。表内成功率仅表示此次样本，不表示历史能力完整。</p>{(error||tasks.error||current?.error)&&<Notice error>{error||tasks.error||current.error}</Notice>}{current?.result?<><div className="table-scroll"><table><thead><tr><th>能力</th><th>结果</th><th>成功率</th><th>延迟</th><th>字段完整率</th><th>探测时间</th></tr></thead><tbody>{current.result.checks.map((r:any)=><tr key={r.key}><td>{r.key}</td><td>{r.status==='available'?'可用':'不足'}<small>{r.reason}</small></td><td>{r.success_rate}%</td><td>{r.latency_ms}ms</td><td>{r.field_completeness===null?'未核实':`${r.field_completeness}%`}</td><td>{new Date(r.checked_at).toLocaleString('zh-CN')}</td></tr>)}</tbody></table></div><Notice>{current.result.note}</Notice><details><summary>查看样本覆盖与缺失原因</summary><pre>{JSON.stringify(current.result.checks,null,2)}</pre></details></>:<p>{active?'探测已在服务器运行，离开此页面不会终止。':'尚未执行新版能力探测。已保存 Token 不等于各接口均可用。'}</p>}</div></section>;
+}
