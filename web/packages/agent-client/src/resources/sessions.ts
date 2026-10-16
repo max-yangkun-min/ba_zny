@@ -1,3 +1,4 @@
+import { isLocalConnectorName } from "./connectors"
 import type { BackgroundTask, BackgroundTaskStopResult } from "../schemas/background"
 import type { TurnProjection } from "../schemas/projection"
 import type { McpAppArchive } from "../schemas/mcp-app"
@@ -542,7 +543,7 @@ export class SessionsResource {
   }
 
   setSessionPluginActivation(sessionId: string, name: string, active: boolean, init?: RequestInit): Promise<{ plugin: SessionPluginActivation; sync_version: number }> {
-    const kind = (name.startsWith("connector.personal.") || name.startsWith("connector.builtin.")) ? "connectors" : "plugins"
+    const kind = isLocalConnectorName(name) ? "connectors" : "plugins"
     return this.client.jsonFromInit(`/api/sessions/${encodeURIComponent(sessionId)}/${kind}/${encodeURIComponent(name)}:activation`, { method: "POST", body: JSON.stringify({ active }), ...init })
   }
 

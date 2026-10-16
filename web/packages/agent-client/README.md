@@ -869,6 +869,11 @@ await session.sendPrepared(request)
 
 每条消息最多 20 份资料，ID 不重复，每份正文最多 64000 个 Unicode 字符，整个资料 JSON 最多 256 KiB，超限拒绝。文件沿用指定会话的鉴权与路径解析，不接受外部 URL；仅有 `name` 的文件显示不可用。带资料的可靠消息作为独立一轮排队，不能走只传正文的「立即补充」。原生智能体目前不支持此通道。
 
+## 连接器管理
+
+`ConnectorDraft` 描述连接器名称、说明、可选地址和访问密钥。`client.connectors.list()` 读取本人可用的内置与个人连接器，`create({ display_name, description, url, bearer_token? })` 保存已有 Streamable HTTP MCP 服务。`update(name, draft)` 修改个人连接器信息或地址，`delete(name)` 删除个人包并撤销连接配置；内置包不允许编辑或删除。访问密钥经当前身份的请求体发送并由服务端加密保存，不回传明文。保存后通过 `read` / `connect` 的现有配置流程连接；修改包后需要重新连接。
+
+
 ## 后端应用共享连接
 
 PA 等后端服务使用 `BladeApplicationClient`，全部用户共享两条按需建立的 WebSocket。

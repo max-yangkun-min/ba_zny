@@ -1,3 +1,4 @@
+import { isLocalConnectorName } from "@blade-hq/agent-client/internal"
 import type {
   BladeClient,
   PluginCatalogEntry,
@@ -138,7 +139,7 @@ export function useSessionPluginActivation({
       const result = await client.sessions.listSessionPlugins(sessionId, { signal: controller.signal })
       const withConfig = await Promise.all(
         result.plugins.map(async (item) => {
-          if (item.config !== undefined && item.config !== "unchecked") return item
+          if (isLocalConnectorName(item.name) || item.config !== undefined && item.config !== "unchecked") return item
           try {
             const { config } = await client.sessions.getSessionPluginConfig(sessionId, item.name, {
               signal: controller.signal,

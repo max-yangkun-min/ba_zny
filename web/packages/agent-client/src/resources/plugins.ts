@@ -19,6 +19,7 @@ export interface PluginCatalogEntry {
   /** 当前用户是否安装了它。 */
   auth_status?: "login_required" | "ready" | "expired" | "unavailable"
   installed: boolean
+  connector?: boolean
 }
 
 /**

@@ -26,13 +26,11 @@ export function MobileHomePage({ lite = false }: { lite?: boolean }) {
       <div className="flex min-h-0 flex-1 flex-col justify-center gap-5 overflow-y-auto px-4 py-6 [&_h1]:text-[22px]">
         <GreetingHeader />
         <CreateAnonymousSessionButton />
-        {!lite ? (
-          <MobileScenarioCards
+        {!lite ? <MobileScenarioCards
             onSelectPrompt={(prompt) => {
               setDraft(prompt)
             }}
-          />
-        ) : null}
+          /> : null}
       </div>
       <div className="ba-mobile-home-input mobile-input-compact border-t border-border bg-background px-3 pt-1.5 pb-[calc(env(safe-area-inset-bottom)+6px)]">
         <HomeInput

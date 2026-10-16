@@ -16,6 +16,7 @@ function clientWith(overrides: Record<string, unknown>, catalogImpl?: () => Prom
   return {
     sessions: { listSessionPlugins: vi.fn().mockResolvedValue({ plugins, sync_version: 1, sync_pending: false }), ...overrides },
     plugins: { catalog: vi.fn(catalogImpl ?? (() => Promise.resolve({ plugins: catalog }))) },
+    connectors: { list: vi.fn().mockResolvedValue({ connectors: [] }), listForSession: vi.fn().mockResolvedValue({ connectors: [] }) },
   } as unknown as BladeClient
 }
 
@@ -143,4 +144,10 @@ describe("ConnectorPanel 会话内", () => {
     expect(screen.getByRole("switch", { name: "泽塔 待选" })).toBeTruthy()
     expect(screen.queryByRole("switch", { name: "示例登录 待选" })).toBeNull()
   })
+})
+
+it("普通商店插件即使声明 connector 扩展也保留普通选择入口",async()=>{
+ const client=clientWith({},async()=>({plugins:[{name:"connector.crm",display_name:"商店客户系统",icon:null,installed:true,connector:true}]}))
+ render(<ConnectorPanel client={client} sessionId={null} pendingPlugins={[]} onPendingPluginsChange={vi.fn()} />)
+ expect(await screen.findByRole("switch",{name:"商店客户系统 待选"})).toBeTruthy()
 })

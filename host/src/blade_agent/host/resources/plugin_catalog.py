@@ -48,6 +48,8 @@ class CatalogPlugin:
     installed: bool
     auth_required: bool = False
 
+    connector: bool = False
+
     def as_dict(self) -> dict[str, object]:
         return {
             "name": self.name,
@@ -55,6 +57,7 @@ class CatalogPlugin:
             "icon": self.icon,
             "installed": self.installed,
             "auth_required": self.auth_required,
+            "connector": self.connector,
         }
 
 
@@ -70,6 +73,16 @@ def _auth_required(package: Path) -> bool:
     if not isinstance(fields, dict):
         raise PackageError("配置字段声明无效")
     return any(isinstance(field, dict) and field.get("scope") == "personal" for field in fields.values())
+
+
+def _is_connector(package: Path) -> bool:
+    raw = read_manifest_bytes(package / "plugin.json", LIMITS.workflow_manifest_bytes)
+    if raw is None:
+        return False
+    manifest = json.loads(raw)
+    extensions = manifest.get("extensions") if isinstance(manifest, dict) else None
+    extension = extensions.get("cn.com.bladeai.agent") if isinstance(extensions, dict) else None
+    return isinstance(extension, dict) and isinstance(extension.get("connector"), dict)
 
 
 def _read_display(package: Path) -> PluginDisplay:
@@ -231,16 +244,19 @@ class PluginCatalog:
                     logger.warning("plugin package publication unavailable", exc_info=True)
             display, icon = await asyncio.to_thread(_display_and_icon, package)
             auth_required = await asyncio.to_thread(_auth_required, package)
+            connector = await asyncio.to_thread(_is_connector, package)
         except (HubError, PackageError, OSError, ValueError):
             logger.warning("plugin %s display metadata unavailable", item.name, exc_info=True)
             display, icon = PluginDisplay(), None
             auth_required = False
+            connector = False
         return CatalogPlugin(
             name=item.name,
             display_name=display.display_name,
             icon=icon_token(display, item.digest) if icon is not None else None,
             installed=True,
             auth_required=auth_required,
+            connector=connector,
         )
 
     async def _materialize(

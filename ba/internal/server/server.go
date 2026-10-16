@@ -101,7 +101,8 @@ var routes = []route{
 	{path: "/socket.io", acceptTrailingSlash: true, methods: []string{http.MethodGet, http.MethodPost, http.MethodOptions}},
 	{path: "/api/plugins/catalog", methods: []string{http.MethodGet}},
 	{path: connectorPackageValidationPath, methods: []string{http.MethodPost}},
-	{path: connectorListPath, methods: []string{http.MethodGet}},
+	{path: connectorListPath, methods: []string{http.MethodGet, http.MethodPost}},
+	{path: connectorItemPath, methods: []string{http.MethodPatch, http.MethodDelete}},
 	{path: connectorConnectionPath, methods: []string{http.MethodGet, http.MethodPut, http.MethodDelete}},
 	{path: connectorVerifyPath, methods: []string{http.MethodPost}},
 	{path: connectorActivationPath, methods: []string{http.MethodPost}},
@@ -1047,7 +1048,7 @@ func Run(args []string) error {
 	}
 	for i := range activeRoutes {
 		switch activeRoutes[i].path {
-		case connectorPackageValidationPath, connectorListPath, connectorConnectionPath, connectorVerifyPath, connectorActivationPath:
+		case connectorPackageValidationPath, connectorListPath, connectorItemPath, connectorConnectionPath, connectorVerifyPath, connectorActivationPath:
 			activeRoutes[i].handler = connectorHTTP
 		case "/api/sandbox/execute":
 			activeRoutes[i].handler = auth.RequireAuthenticated(authClient, SandboxExecuteHandler(func(ctx context.Context, user string) (string, error) {

@@ -16,6 +16,7 @@ export interface PluginConnectorItem {
   iconSource: "account" | "session"
   auth_status?: PluginCatalogEntry["auth_status"]
   installed: boolean | null
+  connector?: boolean
   /** 会话里已提交的选择；首页候选恒为 false。 */
   active: boolean
   status: string
@@ -32,6 +33,7 @@ export function catalogToConnectorItems(catalog: PluginCatalogEntry[]): PluginCo
     icon: entry.icon,
     iconSource: "account",
     installed: entry.installed,
+    connector: entry.connector,
     auth_status: entry.auth_status,
     active: false,
     status: "not_prepared",
@@ -72,6 +74,7 @@ export function mergeConnectorItems(
       icon: entry.icon,
       iconSource: "account" as const,
       installed: entry.installed,
+      connector: entry.connector,
       auth_status: entry.auth_status,
       active: plugin.active,
       status: plugin.status,

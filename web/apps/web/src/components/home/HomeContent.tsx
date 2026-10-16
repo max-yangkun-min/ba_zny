@@ -42,8 +42,7 @@ export function HomeContent({ launcher, lite = false, onSendMessage }: HomeConte
         onClearAppDevMode={() => setIsAppDevMode(false)}
       />
       {launcher}
-      {!lite ? (
-        <QuickScenarioCards
+      {!lite ? <QuickScenarioCards
           onSelectScenarioPrompt={(prompt) => {
             setDraft(prompt)
             setIsAppDevMode(false)
@@ -51,8 +50,7 @@ export function HomeContent({ launcher, lite = false, onSendMessage }: HomeConte
           onSelectAppDev={() => {
             setIsAppDevMode(true)
           }}
-        />
-      ) : null}
+        /> : null}
     </div>
   )
 }

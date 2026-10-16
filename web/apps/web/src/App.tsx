@@ -49,6 +49,7 @@ import {
   roamPageRoute,
   sessionsConsolePageRoute,
   connectorAuthorizationPageRoute,
+  connectorsPageRoute,
   skillEditorPageRoute,
   skillTestPageRoute,
   skillsCatalogPageRoute,
@@ -91,6 +92,7 @@ const SHELL_PAGE_ROUTES = [
 
 const MAIN_PAGE_ROUTES = [
   connectorAuthorizationPageRoute,
+  connectorsPageRoute,
   sessionsConsolePageRoute,
   memoriesPageRoute,
   publishedAppsPageRoute,

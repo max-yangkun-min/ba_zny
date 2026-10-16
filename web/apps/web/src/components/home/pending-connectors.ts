@@ -1,3 +1,4 @@
+import { isLocalConnectorName } from "@blade-hq/agent-client/internal"
 import { getClient } from "@/agent/api/client"
 import type { SessionPluginConfigState } from "@blade-hq/agent-client/internal"
 import type { PluginConnectorSelection } from "@blade-hq/agent-react/internal"
@@ -79,6 +80,14 @@ export const usePendingConnectorsStore = create<PendingConnectorsState>()(
       const label = plugin.displayName?.trim() || plugin.name
       let state: SessionPluginConfigState["state"]
       try {
+        if (isLocalConnectorName(plugin.name)) {
+          const connected = await getClient().connectors.read(plugin.name)
+          if (connected.connection.status !== "connected") {
+            toast.error(`请先在连接器中重新连接「${label}」`)
+            return false
+          }
+          continue
+        }
         const { config } = await getClient().sessions.prepareSessionPluginConfig(sessionId, plugin.name)
         state = config.state
       } catch {

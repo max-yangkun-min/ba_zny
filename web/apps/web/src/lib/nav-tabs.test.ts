@@ -21,7 +21,7 @@ describe("resolveNavTabs", () => {
       { id: "group-chat", visible: true },
       { id: "skills", visible: false },
     ])
-    expect(openedLast.map((tab) => tab.id)).toEqual(["group-chat", "apps", "factory"])
+    expect(openedLast.map((tab) => tab.id)).toEqual(["group-chat", "connectors", "apps", "factory"])
   })
 
   it("按配置隐藏、改名、换图标、排序", () => {
@@ -30,7 +30,7 @@ describe("resolveNavTabs", () => {
       { id: "factory", visible: false },
     ])
 
-    expect(tabs.map((tab) => tab.id)).toEqual(["group-chat", "skills", "apps"])
+    expect(tabs.map((tab) => tab.id)).toEqual(["group-chat", "connectors", "skills", "apps"])
     expect(tabs[0].name).toBe("协作工作")
     expect(tabs[0].Icon).not.toBe(NAV_TABS.find((def) => def.id === "group-chat")!.defaultIcon)
   })
@@ -114,7 +114,7 @@ describe("groupNavEntries", () => {
     const tabs = resolveNavTabs([{ id: "apps", visible: true }])
     const entries = groupNavEntries(tabs, true)
 
-    expect(entries.map((entry) => entry.id)).toEqual(["store", "factory"])
+    expect(entries.map((entry) => entry.id)).toEqual(["store", "connectors", "factory"])
     const store = entries[0] as NavStoreGroup
     expect(store.name).toBe("商店")
     expect(store.tabs.map((tab) => tab.id)).toEqual(["apps", "skills"])
@@ -122,7 +122,7 @@ describe("groupNavEntries", () => {
 
   it("分组里的页签仍是管理员配置过的那份（改名、换图标照样生效）", () => {
     const tabs = resolveNavTabs([{ id: "skills", visible: true, name: "工具箱" }])
-    const store = groupNavEntries(tabs, true)[0] as NavStoreGroup
+    const store = groupNavEntries(tabs, true).find((entry) => entry.kind === "store") as NavStoreGroup
 
     expect(store.tabs.map((tab) => tab.name)).toEqual(["工具箱", "应用市场"])
     expect(store.tabs.map((tab) => tab.href)).toEqual(["/skills", "/app-market"])
@@ -131,7 +131,7 @@ describe("groupNavEntries", () => {
   it("成员不足两个时不分组——没接能力中心就只剩应用市场一个", () => {
     const tabs = resolveNavTabs([], { hubEnabled: false })
 
-    expect(tabs.map((tab) => tab.id)).toEqual(["apps", "factory"])
+    expect(tabs.map((tab) => tab.id)).toEqual(["connectors", "apps", "factory"])
     expect(groupNavEntries(tabs, true)).toEqual(tabs)
   })
 
@@ -143,9 +143,10 @@ describe("groupNavEntries", () => {
 
     expect(entries.map((entry) => entry.id)).toEqual([
       "store",
+      "connectors",
       "store-group",
       "factory",
     ])
-    expect(entries[1]).toMatchObject({ kind: "store", name: "商店" })
+    expect(entries[2]).toMatchObject({ kind: "store", name: "商店" })
   })
 })

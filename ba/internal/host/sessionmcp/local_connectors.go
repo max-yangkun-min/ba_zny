@@ -59,6 +59,16 @@ func (c *LocalConnectors) source(ctx context.Context, user, source string) (*os.
 }
 
 func (c *LocalConnectors) List(ctx context.Context, user string) ([]LocalConnector, error) {
+	return c.list(ctx, user, false)
+}
+
+// ListForManagement also exposes invalid personal directory names so their
+// owner can remove them. Such entries have no package and cannot be executed.
+func (c *LocalConnectors) ListForManagement(ctx context.Context, user string) ([]LocalConnector, error) {
+	return c.list(ctx, user, true)
+}
+
+func (c *LocalConnectors) list(ctx context.Context, user string, includeInvalid bool) ([]LocalConnector, error) {
 	items := []LocalConnector{}
 	budget := newConnectorBudget()
 	for _, source := range []string{"personal", "builtin"} {
@@ -90,6 +100,9 @@ func (c *LocalConnectors) List(ctx context.Context, user string) ([]LocalConnect
 				if !errors.As(err, &invalid) {
 					root.Close()
 					return nil, err
+				}
+				if includeInvalid && source == "personal" {
+					items = append(items, LocalConnector{Name: localConnectorPrefix + source + "." + entry.Name(), Source: source})
 				}
 			}
 			if err == nil {

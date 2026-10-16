@@ -19,7 +19,7 @@ export function ConnectorAuthorizationPage() {
   const [remaining, setRemaining] = useState(5)
   const returnToConnectors = () => {
     if (embedded) window.parent.postMessage({ type: "blade:connector-auth-close" }, new URLSearchParams(window.location.search).get("parent_origin") || window.location.origin)
-    else navigate("/")
+    else navigate("/connectors")
   }
   const returnAction = useRef(returnToConnectors)
   returnAction.current = returnToConnectors

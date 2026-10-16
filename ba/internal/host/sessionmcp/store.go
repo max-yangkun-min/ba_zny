@@ -322,6 +322,20 @@ func (s *Store) pluginSources(ctx context.Context, id Identity, plugin, org stri
 			connection.State = map[string]any{}
 		}
 	}
+
+	var networkPolicy map[string]any
+	if pkg.RemoteEndpoint != "" {
+		allowed, err := allowedAddresses(pkg.RemoteEndpoint)
+		if err != nil {
+			return nil, domainError("远程 MCP 网络策略暂时不可用")
+		}
+		addresses := make([]string, 0, len(allowed))
+		for ip := range allowed {
+			addresses = append(addresses, ip.String())
+		}
+		sort.Strings(addresses)
+		networkPolicy = map[string]any{"url": pkg.RemoteEndpoint, "allowed_addresses": addresses}
+	}
 	sources := make([]Admission, 0, len(pkg.Servers))
 	for server, definition := range pkg.Servers {
 		transport := definition.Type
@@ -339,6 +353,7 @@ func (s *Store) pluginSources(ctx context.Context, id Identity, plugin, org stri
 			sourceStatus = "暂时不可用"
 		}
 		admitted := Admission{ID: "plugin:" + plugin + "/" + server, Plugin: plugin, Server: server, Description: redactText(pkg.Description, config.Sensitive), Status: sourceStatus, Digest: digest, Revision: strconv.FormatInt(config.GlobalRevision, 10), CredentialRevision: strconv.FormatInt(config.PersonalRevision, 10), Transport: transport, URL: definition.URL, Headers: definition.Headers, Credentials: config.Credentials, Environment: config.Env, Definition: &definition, PackageRoot: root, Sensitive: sensitive, Mentions: pkg.Mentions, Context: pkg.Context, Evidence: pkg.Evidence, DisplayName: pkg.DisplayName, Icon: pkg.Icon}
+		admitted.RemoteNetworkPolicy = networkPolicy
 		if pkg.Connector != nil {
 			admitted.Connector = pkg.Connector
 			admitted.IncludeTools = pkg.Connector.tools(server, AgentPurpose)

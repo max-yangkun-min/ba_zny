@@ -14,6 +14,7 @@ const SHELL_ROUTES: readonly ShellRoute[] = [
   { path: "/chat/:sessionId", desktopOnly: true },
   { path: "/app-market" },
   { path: "/skills" },
+  { path: "/connectors" },
 ]
 
 export function ShellFrame({ children }: { children: ReactNode }) {

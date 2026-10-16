@@ -1,3 +1,7 @@
+export function isLocalConnectorName(name: string): boolean {
+ return name.startsWith("connector.personal.") || name.startsWith("connector.builtin.")
+}
+
 import type { BladeClient } from "../blade-client"
 import type { SessionPluginConfigState, SessionPluginConfigUpdate } from "./sessions"
 
@@ -9,6 +13,7 @@ export interface ConnectorConnection {
 }
 
 export interface AccountConnector {
+  available?: boolean
 	 authorization?: { type: "browser"; url: string } | null
   name: string
   display_name: string
@@ -17,6 +22,13 @@ export interface AccountConnector {
   description: string
   source: "personal" | "builtin"
   active: boolean
+}
+
+export interface ConnectorDraft {
+  display_name: string
+  description: string
+  url?: string
+  bearer_token?: string
 }
 
 export interface ConnectorConnectionView {
@@ -32,6 +44,18 @@ export interface ConnectorConnectionView {
 
 export class ConnectorsResource {
   constructor(private client: BladeClient) {}
+
+  create(draft: ConnectorDraft & { url: string }): Promise<{ name: string }> {
+    return this.client.json("POST", "/api/connectors", draft)
+  }
+
+  update(name: string, draft: ConnectorDraft): Promise<{ name: string }> {
+    return this.client.json("PATCH", `/api/connectors/${encodeURIComponent(name)}`, draft)
+  }
+
+  delete(name: string): Promise<{ name: string }> {
+    return this.client.json("DELETE", `/api/connectors/${encodeURIComponent(name)}`)
+  }
 
   /** Create a generation conversation and send its visible Skill request.
    * Hosts use onCreated only to register caches and navigate before sending. */

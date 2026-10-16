@@ -29,6 +29,7 @@ const uploadFiles = vi.hoisted(() => vi.fn())
 const navigate = vi.hoisted(() => vi.fn())
 const createSessionWithRequest = vi.hoisted(() => vi.fn())
 const prepareSessionPluginConfig = vi.hoisted(() => vi.fn())
+const readConnector = vi.hoisted(() => vi.fn())
 const setSessionPluginActivation = vi.hoisted(() => vi.fn())
 const setEnabled = vi.hoisted(() => vi.fn())
 const sessionStore = vi.hoisted(() => ({
@@ -63,6 +64,7 @@ vi.mock("@/agent", () => ({
 
 vi.mock("@/agent/api/client", () => ({
   getClient: () => ({
+    connectors: { read: readConnector },
     sessions: { prepareSessionPluginConfig, setSessionPluginActivation },
     computers: { setEnabled },
   }),
@@ -115,11 +117,35 @@ beforeEach(() => {
     plugin: { name: "demo-login", active: true, status: "valid", reason: null },
   })
   setEnabled.mockResolvedValue({})
+  readConnector.mockResolvedValue({ connection: { status: "connected" } })
   container = document.createElement("div")
   document.body.appendChild(container)
   root = createRoot(container)
   act(() => {
     root.render(<Harness />)
+  })
+})
+
+describe("首页待选沙盒连接器", () => {
+  it("连接验证有效时先启用再发送首条消息，不访问商店配置", async () => {
+    const name = "connector.personal.crm"
+    usePendingConnectorsStore.setState({ pendingPlugins: [{ name, displayName: "我的客户系统", icon: null, iconSource: "account" }] })
+    await act(async () => { expect(await createSession(baseParams())).toEqual({ status: "sent", sessionId: "s-new" }) })
+    expect(readConnector).toHaveBeenCalledWith(name)
+    expect(prepareSessionPluginConfig).not.toHaveBeenCalled()
+    expect(setSessionPluginActivation).toHaveBeenCalledWith("s-new", name, true)
+    expect(setSessionPluginActivation.mock.invocationCallOrder[0]).toBeLessThan(socketSend.mock.invocationCallOrder[0])
+  })
+
+  it("连接失效时保留草稿与会话，阻止首条消息", async () => {
+    const name = "connector.builtin.erpnext"
+    readConnector.mockResolvedValue({ connection: { status: "auth_required" } })
+    usePendingConnectorsStore.setState({ pendingPlugins: [{ name, displayName: "ERPNext", icon: null, iconSource: "account" }] })
+    await act(async () => { expect(await createSession(baseParams())).toEqual({ status: "deferred", sessionId: "s-new" }) })
+    expect(prepareSessionPluginConfig).not.toHaveBeenCalled()
+    expect(setSessionPluginActivation).not.toHaveBeenCalled()
+    expect(socketSend).not.toHaveBeenCalled()
+    expect(usePendingConnectorsStore.getState().pendingPlugins).toHaveLength(1)
   })
 })
 

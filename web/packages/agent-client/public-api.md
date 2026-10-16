@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 125 个公开声明。
+共 126 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -26,6 +26,7 @@ workspace: string | null | undefined
 ```ts
 active: boolean
 authorization: { type: "browser"; url: string; } | null | undefined
+available: boolean | undefined
 connection: ConnectorConnection
 description: string
 display_name: string
@@ -413,18 +414,30 @@ name: string
 url: string | null | undefined
 ```
 
+## `ConnectorDraft` (interface)
+
+```ts
+bearer_token: string | undefined
+description: string
+display_name: string
+url: string | undefined
+```
+
 ## `ConnectorsResource` (class)
 
 ```ts
 bindBrowserAuthorizationFrame: (frame: HTMLIFrameElement, name: string) => () => void
 browserAuthorizationUrl: (name: string) => string
 connect: (name: string, update: SessionPluginConfigUpdate & { session_id?: string; }, init?: RequestInit) => Promise<ConnectorConnectionView>
+create: (draft: ConnectorDraft & { url: string; }) => Promise<{ name: string; }>
+delete: (name: string) => Promise<{ name: string; }>
 disconnect: (name: string) => Promise<ConnectorConnectionView>
 list: (init?: RequestInit) => Promise<{ connectors: AccountConnector[]; }>
 listForSession: (sessionId: string, init?: RequestInit) => Promise<{ connectors: AccountConnector[]; }>
 read: (name: string, init?: RequestInit) => Promise<ConnectorConnectionView>
 startBrowserAuthorization: (name: string, sessionId?: string) => Promise<{ session_id: string; view: ConnectorConnectionView; }>
 startGeneration: ({ connector, onCreated, initiator }?: { connector?: Pick<AccountConnector, "name" | "display_name">; onCreated?: (created: { session_id: string; intent: string; }) => void | Promise<void>; initiator?: "ui" | "sdk"; }) => Promise<{ session_id: string; sent: boolean; }>
+update: (name: string, draft: ConnectorDraft) => Promise<{ name: string; }>
 verify: (name: string) => Promise<ConnectorConnectionView>
 ```
 

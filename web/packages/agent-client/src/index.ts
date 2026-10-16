@@ -2,7 +2,7 @@ export { BladeApplicationClient } from "./application-client"
 
 export { BladeClient } from "./blade-client"
 export { ConnectorsResource } from "./resources/connectors"
-export type { AccountConnector, ConnectorConnection, ConnectorConnectionView } from "./resources/connectors"
+export type { AccountConnector, ConnectorDraft, ConnectorConnection, ConnectorConnectionView } from "./resources/connectors"
 export type { BladeClientOptions, UploadProgress } from "./blade-client"
 export { BladeApiError } from "./rest"
 export type { LoginOptions, LoginResult, TokenStorageMode } from "./auth-login"

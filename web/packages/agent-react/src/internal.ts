@@ -103,3 +103,5 @@ export { CodeBlockPre } from "./chat/markdown/MarkdownContent"
 export { ChatLoadingIndicator, isPreparingReply } from "./chat/ChatLoadingIndicator"
 
 export { BrowserConnectionDialog } from "./components/BrowserConnectionDialog"
+
+export { AccountConnectors } from "./components/AccountConnectors"

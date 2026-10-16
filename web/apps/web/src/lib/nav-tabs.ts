@@ -39,6 +39,11 @@ export interface NavTabDef {
 
 export const NAV_TABS: NavTabDef[] = [
   {
+    id: "connectors", defaultName: "连接器", defaultIcon: Link2,
+    href: "/connectors", matchPaths: ["/connectors"],
+    description: "连接业务系统，创建和管理自己的连接器",
+  },
+  {
     id: "skills",
     defaultName: "技能",
     defaultIcon: Sparkles,

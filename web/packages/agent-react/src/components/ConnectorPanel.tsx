@@ -1,10 +1,12 @@
-import type { BladeClient, PluginCatalogEntry, SessionPluginActivation } from "@blade-hq/agent-client/internal"
+import { isLocalConnectorName } from "@blade-hq/agent-client/internal"
+import type { AccountConnector, BladeClient, PluginCatalogEntry, SessionPluginActivation } from "@blade-hq/agent-client/internal"
 import { Loader2, Search } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { PluginConnectorList } from "./PluginConnectorList"
 import { useSessionPluginActivation } from "./use-session-plugin-activation"
 import { catalogToConnectorItems, filterConnectorItems, type PluginConnectorItem } from "./plugin-connector"
 import { selectionFromItem, type PluginConnectorSelection } from "./connector-panel-types"
+import { AccountConnectors } from "./AccountConnectors"
 
 export interface ConnectorPanelProps {
   client: BladeClient
@@ -69,6 +71,7 @@ export function ConnectorPanel({
   className,
 }: ConnectorPanelProps) {
   const [query, setQuery] = useState("")
+  const [selectedConnectors, setSelectedConnectors] = useState<AccountConnector[]>([])
   const [pendingCatalog, setPendingCatalog] = useState<PluginCatalogEntry[] | null>(null)
   const [pendingLoading, setPendingLoading] = useState(false)
   const [pendingError, setPendingError] = useState(false)
@@ -131,8 +134,15 @@ export function ConnectorPanel({
   }, [activation, sessionId, togglePending])
 
   const selectedItems = useMemo(
-    () => items.filter((item) => item.active),
-    [items],
+    () => [
+      ...items.filter((item) => item.active && !isLocalConnectorName(item.name)),
+      ...selectedConnectors.map((item) => ({
+        name: item.name, display_name: item.display_name, icon: null,
+        iconSource: "account" as const, installed: true, active: true,
+        status: "valid", projected: false, connector: true,
+      })),
+    ],
+    [items, selectedConnectors],
   )
   const onSelectedChangeRef = useRef(onSelectedChange)
   onSelectedChangeRef.current = onSelectedChange
@@ -169,6 +179,20 @@ export function ConnectorPanel({
       ) : null}
 
       <PanelDivider />
+      <AccountConnectors
+        client={client} query={query} sessionId={sessionId} pending={selected}
+        onSelectedChange={setSelectedConnectors} disabledReason={pendingDisabledReason}
+        onUse={async (name, label, enabled) => {
+          if (sessionId) {
+            const result = await client.sessions.setSessionPluginActivation(sessionId, name, enabled)
+            onPluginsChanged?.(result.plugin)
+          } else {
+            const kept = (pendingPlugins ?? []).filter((item) => item.name !== name)
+            onPendingPluginsChange?.(enabled ? [...kept, { name, displayName: label, icon: null, iconSource: "account" }] : kept)
+          }
+        }}
+      />
+      <PanelDivider />
       <PanelTitle>插件</PanelTitle>
       {!sessionId ? (
         <div className="px-3 pb-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
@@ -193,7 +217,7 @@ export function ConnectorPanel({
       <PluginConnectorList
         client={client}
         sessionId={sessionId}
-        items={visibleItems}
+        items={visibleItems.filter((item) => !isLocalConnectorName(item.name))}
         inFlight={activation.inFlight}
         busy={sessionId ? activation.busy : pendingLoading}
         mutationError={sessionId ? activation.mutationError : false}

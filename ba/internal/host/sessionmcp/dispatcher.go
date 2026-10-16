@@ -35,33 +35,34 @@ const (
 // Admission is a fresh authoritative read for this invocation. It must not
 // come from the run's frozen catalog or from a client-provided descriptor.
 type Admission struct {
-	ID                 string
-	Plugin             string
-	Server             string
-	Description        string
-	Status             string
-	Digest             string
-	Revision           string
-	Generation         string
-	Transport          string
-	URL                string
-	BearerToken        string
-	Headers            map[string]string
-	Credentials        map[string]any
-	CredentialRevision string
-	Files              map[string]any
-	IncludeTools       []string
-	DisabledTools      []string
-	Environment        map[string]string
-	Definition         *ServerDefinition
-	PackageRoot        string
-	Mentions, Context  *EntityTool
-	Evidence           []EntityTool
-	DisplayName, Icon  string
-	Sensitive          []string
-	Connector          *ConnectorDefinition
-	ConnectionState    map[string]any
-	ConnectionRevision int64
+	ID                  string
+	Plugin              string
+	Server              string
+	Description         string
+	Status              string
+	Digest              string
+	Revision            string
+	Generation          string
+	Transport           string
+	URL                 string
+	BearerToken         string
+	Headers             map[string]string
+	Credentials         map[string]any
+	CredentialRevision  string
+	Files               map[string]any
+	IncludeTools        []string
+	DisabledTools       []string
+	Environment         map[string]string
+	Definition          *ServerDefinition
+	PackageRoot         string
+	Mentions, Context   *EntityTool
+	Evidence            []EntityTool
+	DisplayName, Icon   string
+	Sensitive           []string
+	Connector           *ConnectorDefinition
+	ConnectionState     map[string]any
+	ConnectionRevision  int64
+	RemoteNetworkPolicy map[string]any
 }
 
 type Entry struct {
@@ -135,6 +136,9 @@ func invocationMeta(identity Identity, admitted Admission) mcp.Meta {
 	if admitted.Connector != nil {
 		if admitted.Connector.Authorization != nil {
 			meta[Namespace+"browser_session"] = identity.SessionID
+		}
+		if admitted.RemoteNetworkPolicy != nil {
+			meta[Namespace+"network_policy"] = admitted.RemoteNetworkPolicy
 		}
 		meta[Namespace+"connection_state"] = admitted.ConnectionState
 		meta[Namespace+"connection_revision"] = admitted.ConnectionRevision

@@ -59,7 +59,7 @@ describe("浏览器连接登录返回", () => {
     expect(container.textContent).toContain("1 秒后")
     expect(mocks.navigate).not.toHaveBeenCalled()
     await act(async () => { vi.advanceTimersByTime(1000) })
-    expect(mocks.navigate).toHaveBeenCalledWith("/")
+    expect(mocks.navigate).toHaveBeenCalledWith("/connectors")
   })
   it("网页登录同时提交所需的个人配置", async () => {
     await act(async () => root.unmount())
@@ -113,7 +113,7 @@ describe("浏览器连接登录返回", () => {
     await act(async () => { vi.advanceTimersByTime(6000) })
     expect(mocks.navigate).not.toHaveBeenCalled()
     await click("返回连接器")
-    expect(mocks.navigate).toHaveBeenCalledWith("/")
+    expect(mocks.navigate).toHaveBeenCalledWith("/connectors")
     expect(container.querySelector("a")).toBeNull()
   })
 })

@@ -46,6 +46,7 @@ type Package struct {
 	Servers           map[string]ServerDefinition
 	Errors            map[string]string
 	Connector         *ConnectorDefinition
+	RemoteEndpoint    string
 }
 
 func readPackageJSON(root *os.Root, name string, out any) error {
@@ -121,6 +122,17 @@ func loadPackage(path, expected string, connector bool) (*Package, error) {
 	blade, _ := extensions["cn.com.bladeai.agent"].(map[string]any)
 	out.DisplayName, _ = blade["display_name"].(string)
 	out.Icon, _ = blade["icon"].(string)
+	if remote, exists := blade["remote_mcp_url"]; connector && exists {
+		endpoint, ok := remote.(string)
+		if !ok {
+			return nil, errors.New("远程 MCP 地址无效")
+		}
+		if _, err := newPinnedTransport(source{URL: endpoint}, 4<<20); err != nil {
+			return nil, err
+		}
+		out.RemoteEndpoint = endpoint
+	}
+
 	if raw, exists := blade["connector"]; connector && exists {
 		out.Connector, err = parseConnector(raw)
 		if err != nil {

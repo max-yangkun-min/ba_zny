@@ -5,9 +5,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"net/http"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
@@ -20,9 +22,10 @@ const connectorConnectionPath = "/api/connectors/{name}/connection"
 const connectorVerifyPath = "/api/connectors/{name}/connection:verify"
 
 type connectorHandler struct {
-	config     *pluginConfigHandler
-	dispatcher *sessionmcp.Dispatcher
-	store      *sessionmcp.Store
+	discoverRemote func(context.Context, string, string) ([]*mcp.Tool, error)
+	config         *pluginConfigHandler
+	dispatcher     *sessionmcp.Dispatcher
+	store          *sessionmcp.Store
 }
 
 func (h *connectorHandler) packageFor(r *http.Request, id pluginconfig.Identity, name string) (string, string, *sessionmcp.Package, error) {
@@ -74,6 +77,11 @@ func (h *connectorHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.activate(w, r, id)
 		return
 	}
+	if r.Method == http.MethodPatch || r.Method == http.MethodPost && r.URL.Path == connectorListPath || r.Method == http.MethodDelete && !strings.HasSuffix(r.URL.Path, "/connection") {
+		h.manage(w, r, id)
+		return
+	}
+
 	if r.URL.Path == connectorListPath {
 		h.list(w, r, id)
 		return
@@ -192,28 +200,12 @@ func (h *connectorHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (h *connectorHandler) disconnect(w http.ResponseWriter, r *http.Request, id pluginconfig.Identity, name string) {
 	ctx := r.Context()
-	identity := sessionmcp.Identity{UserID: id.UserID, SessionID: "user:" + id.UserID}
-	root, digest, pkg, packageErr := h.packageFor(r, id, name)
-	var logout *sessionmcp.Admission
-	if packageErr == nil && pkg.Connector.Lifecycle.Disconnect != nil {
-		hook := pkg.Connector.Lifecycle.Disconnect
-		connection, err := h.config.store.ReadConnection(ctx, id, name)
-		if err == nil && connection.Status == "connected" && connection.Digest == digest {
-			admitted, err := h.store.Admit(ctx, identity, "plugin:"+name+"/"+hook.Server, sessionmcp.ConnectionPurpose)
-			if err == nil {
-				logout = &admitted
-			}
-		}
-	}
-	if err := h.config.store.ClearConnection(ctx, id, name); err != nil {
+	if err := h.revoke(r, id, name); err != nil {
 		configFailure(w, err)
 		return
 	}
-	if logout != nil {
-		logoutCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		_ = h.dispatcher.Disconnect(logoutCtx, identity, *logout)
-		cancel()
-	}
+	root, digest, pkg, packageErr := h.packageFor(r, id, name)
+
 	if packageErr == nil {
 		if contract, err := pluginconfig.LoadConnectorContract(root); err == nil {
 			h.view(w, r, id, name, root, digest, contract, pkg)
@@ -247,7 +239,7 @@ func (h *connectorHandler) view(w http.ResponseWriter, r *http.Request, id plugi
 	if config.Schema == nil {
 		config.Schema = map[string]any{"type": "object", "properties": map[string]any{}}
 	}
-	writeUserJSON(w, 200, map[string]any{"name": name, "config": config, "connection": connection, "authorization": pkg.Connector.Authorization, "display_name": pkg.DisplayName, "description": pkg.Description})
+	writeUserJSON(w, 200, map[string]any{"name": name, "config": config, "connection": connection, "authorization": pkg.Connector.Authorization, "display_name": pkg.DisplayName, "url": remoteConnectorURL(root), "description": pkg.Description})
 }
 
 func connectionMatches(connection *pluginconfig.Connection, config *pluginconfig.State, digest string) bool {
@@ -268,7 +260,7 @@ func (h *connectorHandler) list(w http.ResponseWriter, r *http.Request, id plugi
 		writeJSONError(w, 403, "只能查看自己的对话连接器")
 		return
 	}
-	catalog, err := h.store.Local.List(r.Context(), id.UserID)
+	catalog, err := h.store.Local.ListForManagement(r.Context(), id.UserID)
 	if err != nil {
 		writeJSONError(w, 503, "连接器目录暂时不可用，请重试")
 		return
@@ -276,6 +268,9 @@ func (h *connectorHandler) list(w http.ResponseWriter, r *http.Request, id plugi
 	items := []map[string]any{}
 	sort.Slice(catalog, func(i, j int) bool { return catalog[i].Name < catalog[j].Name })
 	for _, item := range catalog {
+		if item.Package == nil {
+			continue
+		}
 		contract, err := pluginconfig.LoadConnectorContract(item.Root)
 		if err != nil || contract.HasScope("global") {
 			continue
@@ -293,7 +288,56 @@ func (h *connectorHandler) list(w http.ResponseWriter, r *http.Request, id plugi
 		if !connectionMatches(connection, config, item.Digest) {
 			connection.Status, connection.AccountLabel = "disconnected", ""
 		}
-		items = append(items, map[string]any{"name": item.Name, "display_name": item.Package.DisplayName, "description": item.Package.Description, "source": item.Source, "connection": connection, "operations": len(item.Package.Connector.Operations), "active": selected[item.Name], "authorization": item.Package.Connector.Authorization})
+		items = append(items, map[string]any{"name": item.Name, "display_name": item.Package.DisplayName, "description": item.Package.Description, "source": item.Source, "connection": connection, "operations": len(item.Package.Connector.Operations), "active": selected[item.Name], "available": true, "authorization": item.Package.Connector.Authorization})
 	}
+	known := map[string]bool{}
+	for _, item := range items {
+		known[item["name"].(string)] = true
+	}
+	candidates := map[string]bool{}
+	for name := range selected {
+		candidates[name] = true
+	}
+	for _, item := range catalog {
+		if item.Source == "personal" {
+			candidates[item.Name] = true
+		}
+	}
+	for name := range candidates {
+		if !known[name] && sessionmcp.ValidConnectorName(name) {
+			source := "personal"
+			if strings.HasPrefix(name, "connector.builtin.") {
+				source = "builtin"
+			}
+			items = append(items, map[string]any{"name": name, "display_name": strings.TrimPrefix(name, "connector."+source+"."), "description": "连接器已移除或暂不可用，可取消选择；个人连接器可删除后重新创建。", "source": source, "operations": 0, "active": selected[name], "available": false, "connection": &pluginconfig.Connection{Status: "disconnected"}})
+		}
+	}
+
 	writeUserJSON(w, 200, map[string]any{"connectors": items})
+}
+
+func (h *connectorHandler) revoke(r *http.Request, id pluginconfig.Identity, name string) error {
+	ctx := r.Context()
+	identity := sessionmcp.Identity{UserID: id.UserID, SessionID: "user:" + id.UserID}
+	_, digest, pkg, packageErr := h.packageFor(r, id, name)
+	var logout *sessionmcp.Admission
+	if packageErr == nil && pkg.Connector.Lifecycle.Disconnect != nil {
+		hook := pkg.Connector.Lifecycle.Disconnect
+		connection, err := h.config.store.ReadConnection(ctx, id, name)
+		if err == nil && connection.Status == "connected" && connection.Digest == digest {
+			admitted, err := h.store.Admit(ctx, identity, "plugin:"+name+"/"+hook.Server, sessionmcp.ConnectionPurpose)
+			if err == nil {
+				logout = &admitted
+			}
+		}
+	}
+	if err := h.config.store.ClearConnection(ctx, id, name); err != nil {
+		return err
+	}
+	if logout != nil {
+		logoutCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		_ = h.dispatcher.Disconnect(logoutCtx, identity, *logout)
+		cancel()
+	}
+	return nil
 }

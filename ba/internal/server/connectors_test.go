@@ -261,6 +261,15 @@ func TestSandboxConnectorsWithoutHub(t *testing.T) {
 	if err := os.Rename(publicRoot, removed); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Exec(`UPDATE sessions SET plugin_selection='["connector.personal.public"]' WHERE id='one'`); err != nil {
+		t.Fatal(err)
+	}
+	missing := call("GET", "/api/connectors?session_id=one", "", "", "", 200)
+	if !strings.Contains(missing.Body.String(), `"available":false`) {
+		t.Fatal("deleted selected connector not removable", missing.Body.String())
+	}
+	call("POST", "/activation", publicName, "one", `{"active":false}`, 200)
+
 	call("DELETE", "/connection", publicName, "", "", 200)
 	if err := os.Rename(removed, publicRoot); err != nil {
 		t.Fatal(err)
@@ -353,4 +362,100 @@ func TestSandboxConnectorsWithoutHub(t *testing.T) {
 			t.Fatal("connection bypassed business activation", purpose)
 		}
 	}
+	// CRUD shares the existing personal directory and encrypted account config.
+	call("PATCH", "/api/connectors/connector.builtin.erpnext", "connector.builtin.erpnext", "", `{"display_name":"不可修改"}`, 403)
+	call("DELETE", "/api/connectors/connector.builtin.erpnext", "connector.builtin.erpnext", "", "", 403)
+	h.discoverRemote = func(_ context.Context, endpoint, token string) ([]*mcp.Tool, error) {
+		if endpoint != "https://crm.example/mcp" || token != "private-test-value" {
+			t.Fatal("remote credentials were not retained")
+		}
+		return []*mcp.Tool{{Name: "customers_list", InputSchema: map[string]any{"type": "object"}}}, nil
+	}
+	created := call("POST", "/api/connectors", "", "", `{"display_name":"客户服务","description":"查询客户","url":"https://crm.example/mcp","bearer_token":"private-test-value"}`, 200)
+	var saved struct{ Name string }
+	if err := json.Unmarshal(created.Body.Bytes(), &saved); err != nil {
+		t.Fatal(err)
+	}
+	slug, ok := sessionmcp.PersonalConnectorSlug(saved.Name)
+	if !ok {
+		t.Fatal("not a personal connector", saved.Name)
+	}
+	packagePath := filepath.Join(home, ".blade/connectors", slug)
+	_ = filepath.WalkDir(packagePath, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !entry.IsDir() {
+			content, err := os.ReadFile(path)
+			if err != nil || strings.Contains(string(content), "private-test-value") {
+				t.Fatal("secret saved in package", path, err)
+			}
+		}
+		return nil
+	})
+	call("GET", "/connection", saved.Name, "", "", 200)
+	call("PATCH", "/api/connectors/"+saved.Name, saved.Name, "", `{"display_name":"新客户服务","description":"新版查询","url":"https://crm.example/mcp"}`, 200)
+	_, _, remotePackage, err := store.PackageFor(ctx, "alice", "company", saved.Name)
+	if err != nil || remotePackage.DisplayName != "新客户服务" || len(remotePackage.Connector.Operations) != 1 {
+		t.Fatal("remote package not discovered", remotePackage, err)
+	}
+	if _, _, _, err := store.PackageFor(ctx, "bob", "company", saved.Name); err == nil {
+		t.Fatal("another user can read the connector")
+	}
+	call("PATCH", "/api/connectors/"+name, name, "", `{"display_name":"我的 ERP","description":"说明已更新"}`, 200)
+	view = call("GET", "/connection", name, "", "", 200)
+	if !strings.Contains(view.Body.String(), "我的 ERP") || !strings.Contains(view.Body.String(), `"status":"disconnected"`) {
+		t.Fatal("editing did not invalidate old connection", view.Body.String())
+	}
+	// Changing the endpoint without a replacement credential cannot send or
+	// retain the credential belonging to the previous endpoint.
+	h.discoverRemote = func(_ context.Context, endpoint, token string) ([]*mcp.Tool, error) {
+		if endpoint != "https://replacement.example/mcp" || token != "" {
+			t.Fatal("old endpoint credential escaped", endpoint)
+		}
+		return []*mcp.Tool{{Name: "customers_list", InputSchema: map[string]any{"type": "object"}}}, nil
+	}
+	call("PATCH", "/api/connectors/"+saved.Name, saved.Name, "", `{"display_name":"替换服务","url":"https://replacement.example/mcp"}`, 200)
+	if err := db.QueryRow(`SELECT COUNT(*) FROM plugin_configuration WHERE plugin_id=?`, saved.Name).Scan(&count); err != nil || count != 0 {
+		t.Fatal("old endpoint credential retained", count, err)
+	}
+	call("PATCH", "/api/connectors/"+saved.Name, saved.Name, "", `{"display_name":"替换服务","bearer_token":"replacement-test-only"}`, 200)
+	// Broken packages must remain removable, including their encrypted config.
+	if err := os.WriteFile(filepath.Join(packagePath, "plugin.json"), []byte("invalid json"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	listed := call("GET", "/api/connectors", "", "", "", 200)
+	var brokenList struct {
+		Connectors []struct {
+			Name              string
+			Available, Active bool
+			Source            string
+		}
+	}
+	if err := json.Unmarshal(listed.Body.Bytes(), &brokenList); err != nil {
+		t.Fatal(err)
+	}
+	foundBroken := false
+	for _, item := range brokenList.Connectors {
+		if item.Name == saved.Name {
+			foundBroken = !item.Available && !item.Active && item.Source == "personal"
+		}
+	}
+	if !foundBroken {
+		t.Fatal("unselected broken personal connector missing from management", listed.Body.String())
+	}
+	call("DELETE", "/api/connectors/"+saved.Name, saved.Name, "", "", 200)
+	if _, err := os.Stat(packagePath); !os.IsNotExist(err) {
+		t.Fatal("connector package survived deletion", err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM plugin_configuration WHERE plugin_id=?`, saved.Name).Scan(&count); err != nil || count != 0 {
+		t.Fatal("deleted credentials retained", count, err)
+	}
+
+	beforeLogouts := logouts
+	call("DELETE", "/api/connectors/"+publicName, publicName, "", "", 200)
+	if logouts != beforeLogouts+1 {
+		t.Fatal("CRUD delete skipped remote disconnect", logouts, beforeLogouts)
+	}
+
 }
