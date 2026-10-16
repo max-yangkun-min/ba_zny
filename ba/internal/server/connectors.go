@@ -65,6 +65,11 @@ func (h *connectorHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 150*time.Second)
 	defer cancel()
 	r = r.WithContext(ctx)
+	if r.URL.Path == connectorPackageValidationPath {
+		h.validatePackage(w, r, id)
+		return
+	}
+
 	if r.PathValue("session_id") != "" {
 		h.activate(w, r, id)
 		return

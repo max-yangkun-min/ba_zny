@@ -424,6 +424,7 @@ list: (init?: RequestInit) => Promise<{ connectors: AccountConnector[]; }>
 listForSession: (sessionId: string, init?: RequestInit) => Promise<{ connectors: AccountConnector[]; }>
 read: (name: string, init?: RequestInit) => Promise<ConnectorConnectionView>
 startBrowserAuthorization: (name: string, sessionId?: string) => Promise<{ session_id: string; view: ConnectorConnectionView; }>
+startGeneration: ({ connector, onCreated, initiator }?: { connector?: Pick<AccountConnector, "name" | "display_name">; onCreated?: (created: { session_id: string; intent: string; }) => void | Promise<void>; initiator?: "ui" | "sdk"; }) => Promise<{ session_id: string; sent: boolean; }>
 verify: (name: string) => Promise<ConnectorConnectionView>
 ```
 

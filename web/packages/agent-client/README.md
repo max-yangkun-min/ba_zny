@@ -904,3 +904,7 @@ session.send("请处理新增工作", {
   ],
 })
 ```
+
+### 创建或修改连接器
+
+`client.connectors.startGeneration({ connector?, onCreated?, initiator? })` 统一创建生成会话并发送带技能引用的可见消息，返回 `{ session_id, sent }`。`connector` 传已有连接器的名称与展示名表示修改；`onCreated` 仅用于宿主登记缓存、导航。`initiator` 默认 `sdk`，内置 Web 使用 `ui`，保留历史列表和通知语义。选定连接器的名称与展示名通过标准 Context 附件传递，用户消息保持固定，包内文字不会被提升成用户指令。SDK 在发送前调用回调，并释放自身的会话引用。生成结束仍需用户到设置里的连接器正式连接。

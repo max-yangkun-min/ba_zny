@@ -1,0 +1,11 @@
+id: connector_generate
+name: 创建连接器
+manifest_version: 3
+version: 0.1.0
+description: 通过对话创建或修改连接器
+layout_type: default
+initial_mode: executing
+skill_tools_enabled: true
+discoverable: false
+roles:
+  - default

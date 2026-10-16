@@ -33,6 +33,31 @@ export interface ConnectorConnectionView {
 export class ConnectorsResource {
   constructor(private client: BladeClient) {}
 
+  /** Create a generation conversation and send its visible Skill request.
+   * Hosts use onCreated only to register caches and navigate before sending. */
+  async startGeneration({ connector, onCreated, initiator = "sdk" }: {
+    connector?: Pick<AccountConnector, "name" | "display_name">
+    onCreated?: (created: { session_id: string; intent: string }) => void | Promise<void>
+    initiator?: "ui" | "sdk"
+  } = {}): Promise<{ session_id: string; sent: boolean }> {
+    const intent = connector ? "修改连接器" : "创建连接器"
+    const request = connector ? "修改选定的连接器" : "创建连接器"
+    const { session_id } = await this.client.sessions.createSessionWithRequest({ intent, solution_id: "connector_generate", initiator })
+    await onCreated?.({ session_id, intent })
+    const session = await this.client.sessions.connect(session_id)
+    try {
+      const sent = await session.send(`请使用连接器生成器，帮我${request}。先确认我希望连接的系统和需要的功能，再按技能引导我完成。`, {
+        mode: "executing", refs: [{ provider: "skill", id: "generate-connector", label: "连接器生成器" }],
+        ...(connector ? { contextAttachments: [{
+          id: "connector-generation-target", label: "选定的连接器",
+          content: JSON.stringify({ name: connector.name, display_name: connector.display_name }),
+          update_format: "snapshot" as const,
+        }] } : {}),
+      })
+      return { session_id, sent }
+    } finally { session.dispose() }
+  }
+
   list(init?: RequestInit): Promise<{ connectors: AccountConnector[] }> {
     return this.client.jsonFromInit("/api/connectors", init)
   }

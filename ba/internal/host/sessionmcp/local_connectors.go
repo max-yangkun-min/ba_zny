@@ -146,14 +146,22 @@ func (c *LocalConnectors) snapshot(ctx context.Context, parent *os.Root, user, s
 }
 
 func (c *LocalConnectors) snapshotWithBudget(ctx context.Context, parent *os.Root, user, source, slug string, budget *connectorBudget) (LocalConnector, error) {
-	info, err := parent.Lstat(slug)
+	return c.snapshotDirectoryWithBudget(ctx, parent, user, source, slug, slug, budget)
+}
+
+func (c *LocalConnectors) snapshotDirectory(ctx context.Context, parent *os.Root, user, source, directory, slug string) (LocalConnector, error) {
+	return c.snapshotDirectoryWithBudget(ctx, parent, user, source, directory, slug, newConnectorBudget())
+}
+
+func (c *LocalConnectors) snapshotDirectoryWithBudget(ctx context.Context, parent *os.Root, user, source, directory, slug string, budget *connectorBudget) (LocalConnector, error) {
+	info, err := parent.Lstat(directory)
 	if err != nil {
 		return LocalConnector{}, err
 	}
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return LocalConnector{}, domainError("连接器目录无效")
 	}
-	root, err := parent.OpenRoot(slug)
+	root, err := parent.OpenRoot(directory)
 	if err != nil {
 		return LocalConnector{}, err
 	}
@@ -384,4 +392,18 @@ func loadConnectorPackage(root, slug string) (*Package, error) {
 		return nil, domainError("连接器包缺少连接声明")
 	}
 	return pkg, nil
+}
+
+// ValidateStaged reads only this owner's temporary save directory, using the
+// same snapshot and package validation as normal discovery/admission.
+func (c *LocalConnectors) ValidateStaged(ctx context.Context, user, directory, slug string) (LocalConnector, error) {
+	if !strings.HasPrefix(directory, ".save-") || filepath.Base(directory) != directory || len(directory) > 80 || !validPackageName(slug) {
+		return LocalConnector{}, domainError("连接器暂存目录无效")
+	}
+	root, err := c.source(ctx, user, "personal")
+	if err != nil {
+		return LocalConnector{}, err
+	}
+	defer root.Close()
+	return c.snapshotDirectory(ctx, root, user, "personal", directory, slug)
 }

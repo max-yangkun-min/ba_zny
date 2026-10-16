@@ -1,0 +1,8 @@
+id: default
+name: 连接器助手
+version: 0.1.0
+description: 根据用户需求创建和修改连接器
+layout_type: default
+initial_mode: executing
+local_skills: []
+imported_skills: []

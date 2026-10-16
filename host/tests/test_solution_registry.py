@@ -61,6 +61,10 @@ def test_scan_builtin_registers_skill_editor_without_default() -> None:
     assert "skill_editor" in solution_ids
     assert "app-dev" in solution_ids
     assert "general_chat" in solution_ids
+    generator = registry.get("connector_generate")
+    assert generator.discoverable is False
+    assert generator.layout_type == "default"
+    assert "generate-connector" in generator.roles[0].compiled_template.render()
     with pytest.raises(SolutionNotFound):
         registry.get("default")
     assert registry.get("skill_editor").layout_type == "skill-editor"

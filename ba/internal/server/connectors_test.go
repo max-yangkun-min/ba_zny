@@ -115,6 +115,17 @@ func TestSandboxConnectorsWithoutHub(t *testing.T) {
 		}
 		return response
 	}
+	stage := filepath.Join(home, ".blade/connectors/.save-test1234")
+	if err := os.CopyFS(stage, os.DirFS("../../../builtin/connectors/erpnext")); err != nil {
+		t.Fatal(err)
+	}
+	call("POST", connectorPackageValidationPath, "", "", `{"directory":".save-test1234","name":"erpnext"}`, 200)
+	if err := os.WriteFile(filepath.Join(stage, "mcp.json"), []byte(`{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{"erp":{"type":"stdio"}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	call("POST", connectorPackageValidationPath, "", "", `{"directory":".save-test1234","name":"erpnext"}`, 422)
+	call("POST", connectorPackageValidationPath, "", "", `{"directory":"../../another-user","name":"erpnext"}`, 422)
+
 	name := "connector.personal.erpnext"
 	listing := call("GET", "/api/connectors", "", "", "", 200)
 	var catalog struct {

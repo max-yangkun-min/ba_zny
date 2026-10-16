@@ -5,6 +5,7 @@ ELITE_DESIGN_SOLUTION_ID = "elite-design"
 BUILTIN_SOLUTION_IDS = frozenset(
     {
         "app-dev",
+        "connector_generate",
         ELITE_DESIGN_SOLUTION_ID,
         GENERAL_CHAT_SOLUTION_ID,
         "night_build",
