@@ -585,3 +585,65 @@ func TestFinalizerKeepsMemoryDecisionAndApplicationInOneSerialInterval(t *testin
 		})
 	}
 }
+
+func TestFinalizerPreparesWithoutHoldingSQLiteConnection(t *testing.T) {
+	for _, changed := range []bool{false, true} {
+		name := "unchanged"
+		if changed {
+			name = "advanced-by-another-process"
+		}
+		t.Run(name, func(t *testing.T) {
+			c, _ := fixture(t)
+			c.DB.SetMaxOpenConns(1)
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			endedRun(t, c, "r1")
+			if err := c.Consume(ctx, "s1"); err != nil {
+				t.Fatal(err)
+			}
+			query := func(ctx context.Context) error {
+				var n int
+				return c.DB.QueryRowContext(ctx, `SELECT 1`).Scan(&n)
+			}
+			applied := 0
+			f := Finalizer{Consumer: c,
+				Generate: func(context.Context, Finalization) (FinalizationResult, error) {
+					return FinalizationResult{}, nil
+				},
+				Filter: func(ctx context.Context, _ Finalization, out FinalizationResult) (FinalizationResult, error) {
+					return out, query(ctx)
+				},
+				PrepareApply: func(ctx context.Context, _ Finalization, out FinalizationResult) (FinalizationResult, error) {
+					if err := query(ctx); err != nil {
+						return out, err
+					}
+					if changed {
+						if _, err := c.DB.ExecContext(ctx, `UPDATE session_pending_finalization SET result='{"data":{"new":true}}' WHERE session_id='s1'`); err != nil {
+							return out, err
+						}
+					}
+					out.ApplyState = "prepared"
+					return out, nil
+				},
+				ApplyTx: func(ctx context.Context, tx *sql.Tx, _ Finalization, out FinalizationResult) error {
+					applied++
+					if out.ApplyState != "prepared" {
+						t.Fatal("missing prepared state")
+					}
+					var n int
+					return tx.QueryRowContext(ctx, `SELECT 1`).Scan(&n)
+				},
+			}
+			if err := f.Process(ctx, "s1", "r1"); err != nil {
+				t.Fatal(err)
+			}
+			want := 1
+			if changed {
+				want = 0
+			}
+			if applied != want {
+				t.Fatalf("applied=%d want=%d", applied, want)
+			}
+		})
+	}
+}

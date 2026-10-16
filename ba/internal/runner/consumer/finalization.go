@@ -164,6 +164,8 @@ type FinalizationResult struct {
 	Records  []sessions.Entry `json:"records,omitempty"`
 	NextTask string           `json:"next_task,omitempty"`
 	Data     json.RawMessage  `json:"data,omitempty"`
+	// ApplyState is prepared under the history guard, outside the SQL transaction.
+	ApplyState any `json:"-"`
 }
 
 type Finalizer struct {
@@ -172,11 +174,12 @@ type Finalizer struct {
 	applyMu     sync.Mutex
 	memoryMu    sync.Mutex
 	Consumer
-	Writes      runner.HistoryWrites
-	Generate    func(context.Context, Finalization) (FinalizationResult, error)
-	ApplyTx     func(context.Context, *sql.Tx, Finalization, FinalizationResult) error
-	Filter      func(context.Context, Finalization, FinalizationResult) (FinalizationResult, error)
-	AfterCommit func(context.Context, Finalization, FinalizationResult) error
+	Writes       runner.HistoryWrites
+	Generate     func(context.Context, Finalization) (FinalizationResult, error)
+	ApplyTx      func(context.Context, *sql.Tx, Finalization, FinalizationResult) error
+	Filter       func(context.Context, Finalization, FinalizationResult) (FinalizationResult, error)
+	AfterCommit  func(context.Context, Finalization, FinalizationResult) error
+	PrepareApply func(context.Context, Finalization, FinalizationResult) (FinalizationResult, error)
 }
 
 // Process handles a single job. PG row locks serialize competing effects.
@@ -208,32 +211,16 @@ func (f *Finalizer) Process(ctx context.Context, sid, runID string) error {
 	// Generation can overlap; keep shared business effects serialized, as before.
 	f.applyMu.Lock()
 	defer f.applyMu.Unlock()
-	conn, err := f.DB.Conn(ctx)
+	// Refresh the persisted result after generation, then decode outside SQL locks.
+	var savedPayload, savedResult string
+	err = f.DB.QueryRowContext(ctx, `SELECT payload,result FROM session_pending_finalization WHERE session_id=`+f.bind(1)+` AND run_id=`+f.bind(2), sid, runID).Scan(&savedPayload, &savedResult)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	var tx *sql.Tx
-	var guard *sessions.HistoryGuard
-	defer func() {
-		if tx != nil {
-			tx.Rollback()
-		}
-		conn.Close()
-		if guard != nil {
-			guard.Close()
-		}
-	}()
-	tx, err = conn.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	if f.Postgres {
-		var seq int64
-		if err = tx.QueryRowContext(ctx, `SELECT log_seq FROM session_event_progress WHERE session_id=$1 FOR UPDATE`, sid).Scan(&seq); err != nil {
-			return err
-		}
-	}
-	job, output, ready, err := f.readJob(ctx, tx, sid, runID)
+	job, output, ready, err := decodeFinalization(sid, runID, savedPayload, savedResult)
 	if err != nil || !ready {
 		return err
 	}
@@ -249,23 +236,66 @@ func (f *Finalizer) Process(ctx context.Context, sid, runID string) error {
 			return err
 		}
 	}
-	guard, err = sessions.TryHistoryGuard(f.Workspace, sid)
+	guard, err := sessions.TryHistoryGuard(f.Workspace, sid)
 	if errors.Is(err, sessions.ErrHistoryBusy) {
 		return ErrFinalizationDeferred
 	}
 	if err != nil {
 		return err
 	}
-	if err = f.ApplyTx(ctx, tx, job, output); err != nil {
-		return err
-	}
-	if output.NextTask == "memory" && job.Task != "memory" {
-		job.Task = "memory"
-		next, err := json.Marshal(job)
+	defer guard.Close()
+	if f.PrepareApply != nil {
+		output, err = f.PrepareApply(ctx, job, output)
 		if err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE session_pending_finalization SET payload=`+f.bind(1)+`,result='' WHERE session_id=`+f.bind(2)+` AND run_id=`+f.bind(3), string(next), sid, runID)
+	}
+	var nextPayload []byte
+	if output.NextTask == "memory" && job.Task != "memory" {
+		next := job
+		next.Task = "memory"
+		nextPayload, err = json.Marshal(next)
+		if err != nil {
+			return err
+		}
+	}
+	conn, err := f.DB.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if f.Postgres {
+		var seq int64
+		if err = tx.QueryRowContext(ctx, `SELECT log_seq FROM session_event_progress WHERE session_id=$1 FOR UPDATE`, sid).Scan(&seq); err != nil {
+			return err
+		}
+	}
+	query := `SELECT payload,result FROM session_pending_finalization WHERE session_id=` + f.bind(1) + ` AND run_id=` + f.bind(2)
+	if f.Postgres {
+		query += ` FOR UPDATE`
+	}
+	var currentPayload, currentResult string
+	err = tx.QueryRowContext(ctx, query, sid, runID).Scan(&currentPayload, &currentResult)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// Another process may have advanced or completed this job while SQL was free.
+	if currentPayload != savedPayload || currentResult != savedResult {
+		return nil
+	}
+	if err = f.ApplyTx(ctx, tx, job, output); err != nil {
+		return err
+	}
+	if nextPayload != nil {
+		_, err = tx.ExecContext(ctx, `UPDATE session_pending_finalization SET payload=`+f.bind(1)+`,result='' WHERE session_id=`+f.bind(2)+` AND run_id=`+f.bind(3), string(nextPayload), sid, runID)
 		if err != nil {
 			return err
 		}
@@ -283,24 +313,6 @@ func (f *Finalizer) Process(ctx context.Context, sid, runID string) error {
 		return f.AfterCommit(ctx, job, output)
 	}
 	return nil
-}
-
-func (f *Finalizer) readJob(ctx context.Context, tx *sql.Tx, sid, runID string) (Finalization, FinalizationResult, bool, error) {
-	query := `SELECT payload,result FROM session_pending_finalization WHERE session_id=` + f.bind(1) + ` AND run_id=` + f.bind(2)
-	if f.Postgres {
-		query += ` FOR UPDATE`
-	}
-	var payload, result string
-	var job Finalization
-	var output FinalizationResult
-	err := tx.QueryRowContext(ctx, query, sid, runID).Scan(&payload, &result)
-	if errors.Is(err, sql.ErrNoRows) {
-		return job, output, false, nil
-	}
-	if err != nil {
-		return job, output, false, err
-	}
-	return decodeFinalization(sid, runID, payload, result)
 }
 
 func decodeFinalization(sid, runID, payload, result string) (Finalization, FinalizationResult, bool, error) {

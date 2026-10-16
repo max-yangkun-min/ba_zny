@@ -229,6 +229,14 @@ func NewRunnerFinalizer(c consumer.Consumer, writes runner.HistoryWrites, genera
 		}
 		return out, err
 	}
+	f.PrepareApply = func(_ context.Context, job consumer.Finalization, out consumer.FinalizationResult) (consumer.FinalizationResult, error) {
+		if len(out.Data) == 0 {
+			return out, nil
+		}
+		source, err := finalizationSource(c, job)
+		out.ApplyState = source
+		return out, err
+	}
 	f.ApplyTx = func(ctx context.Context, tx *sql.Tx, job consumer.Finalization, out consumer.FinalizationResult) error {
 		if len(out.Data) == 0 {
 			return nil
@@ -239,10 +247,11 @@ func NewRunnerFinalizer(c consumer.Consumer, writes runner.HistoryWrites, genera
 		}
 		b := func(n int) string { return sqlBind(c.Postgres, n) }
 		now := time.Now().UTC().Format(time.RFC3339Nano)
-		source, err := finalizationSource(c, job)
-		if err != nil {
-			return err
+		source, ok := out.ApplyState.(finalizationSourceState)
+		if !ok {
+			return errors.New("finalization apply state was not prepared")
 		}
+		var err error
 		if !source.branchCurrent || (job.Task == "memory" && !source.runCurrent) {
 			return nil
 		}
