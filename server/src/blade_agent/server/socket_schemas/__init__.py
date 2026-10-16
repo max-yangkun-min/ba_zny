@@ -59,6 +59,7 @@ class ContextAttachment(BaseModel):
     id: str = Field(min_length=1, max_length=128)
     label: str = Field(min_length=1, max_length=512)
     content: str = Field(min_length=1, max_length=64000)
+    update_format: Literal["snapshot", "diff"] | None = None
     data: dict[str, Any] | None = None
     files: list[ContextAttachmentFile] = Field(default_factory=list, max_length=20)
 

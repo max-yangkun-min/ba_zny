@@ -146,3 +146,32 @@ func installLazyDefinitions(mode string, tools *[]json.RawMessage, names *map[st
 		(*names)[name] = runtime
 	}
 }
+
+// Dynamic definitions must obey the same session policy as Python-owned tools.
+func filterDisabledTools(disabled []string, tools *[]json.RawMessage, names map[string]string) {
+	blocked := map[string]bool{}
+	for _, name := range disabled {
+		blocked[name] = true
+		if !strings.Contains(name, ":") {
+			blocked["builtin:"+name] = true
+		}
+	}
+	kept := (*tools)[:0]
+	for _, tool := range *tools {
+		var def struct {
+			Function struct {
+				Name string `json:"name"`
+			} `json:"function"`
+		}
+		if json.Unmarshal(tool, &def) != nil {
+			continue
+		}
+		name := def.Function.Name
+		if blocked[name] || blocked[names[name]] {
+			delete(names, name)
+			continue
+		}
+		kept = append(kept, tool)
+	}
+	*tools = kept
+}

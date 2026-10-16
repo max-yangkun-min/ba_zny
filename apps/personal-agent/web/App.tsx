@@ -9,7 +9,7 @@ import remarkGfm from 'remark-gfm';
 import { SettingsPanel } from './SettingsPanel'
 import { api, login, request } from './api';
 import { Avatar, type AvatarState } from './Avatar';
-import { CHANNEL_STATUS_LABELS, TASK_LABELS, type Attachment, type DebugEntry, type Profile, type Task, type UserMessage } from '../shared/types';
+import { CHANNEL_STATUS_LABELS, TASK_LABELS, type Attachment, type DebugEntry, type Profile, type Task, type WorkSummary, type UserMessage } from '../shared/types';
 
 const Artifacts = lazy(() => import('./Artifacts'));
 
@@ -54,6 +54,7 @@ function Workspace({ user }: { user: Profile }) {
   const [connection, setConnection] = useState('connecting');
   const [conversationId, setConversationId] = useState('');
   const [selectedTask, setSelectedTask] = useState<Task | null>(null);
+  const [selectedWork, setSelectedWork] = useState<WorkSummary | null>(null);
   const [showRight, setShowRight] = useState(() => {
     try {
       const saved = localStorage.getItem('pa.activityPanelOpen');
@@ -161,7 +162,7 @@ function Workspace({ user }: { user: Profile }) {
           viewVersion.current++; uploadController.current?.abort(); setUploading(false); setUploadLabel('');
           if (inputFile.current) inputFile.current.value = '';
           setLoadingOlder(false); setLoadingDebugOlder(false); positions.current.clear();
-          setConversationId(''); setSelectedTask(null); setOptimistic(null); setPreview(null); setFullArtifact(null); setQuote(null);
+          setConversationId(''); setSelectedTask(null); setSelectedWork(null); setOptimistic(null); setPreview(null); setFullArtifact(null); setQuote(null);
           setOlder([]); setDebugOlder([]); setFiles([]); setText(''); setError(''); setUnread(0);
           setHasOlder(true); setHasDebugOlder(true); lastSequence.current = 0; sendRequest.current = null;
           invalidate('channelEvents');
@@ -172,8 +173,8 @@ function Workspace({ user }: { user: Profile }) {
         }
         if (event.data.kind === 'rules') invalidate('rules');
         if (event.data.kind === 'channel') invalidate('channelEvents');
-        if (event.data.kind === 'state') { invalidate('snapshot'); invalidate('artifacts'); }
-        if (event.data.kind === 'debug') { invalidate('debug'); invalidate('taskProgress'); }
+        if (event.data.kind === 'state') { invalidate('snapshot'); invalidate('artifacts'); invalidate('workDetail'); }
+        if (event.data.kind === 'debug') { invalidate('debug'); invalidate('taskProgress'); invalidate('workDetail'); }
       },
       onConnectionStateChange: state => setConnection(state.state),
       onError: err => { setConnection('error'); if (err.data?.code === 'UNAUTHORIZED') void client.invalidateQueries({ queryKey: ['profile'] }); },
@@ -293,8 +294,10 @@ function Workspace({ user }: { user: Profile }) {
   const entries = [...new Map([...debugOlder, ...(debug.data ?? [])].map(e => [e.id, e])).values()].sort((a, b) => a.id - b.id);
   const events = channelEvents.data ?? [];
   const pendingEvents = events.filter(e => e.status === 'pending').length;
-  const groups = new Map<string, Task[]>();
-  for (const task of data?.tasks ?? []) { const label = date(task.updatedAt); groups.set(label, [...(groups.get(label) ?? []), task]); }
+  const linked = new Set(data?.works.flatMap(w => w.taskIds) ?? []);
+  const activityItems: (Task & { work?: WorkSummary })[] = [...(data?.works ?? []).map(w => ({ ...w, instruction: '', error: null, work: w })), ...(data?.tasks.filter(t => !linked.has(t.id)) ?? [])].sort((a,b) => b.updatedAt.localeCompare(a.updatedAt));
+  const groups = new Map<string, (Task & { work?: WorkSummary })[]>();
+  for (const task of activityItems) { const label = date(task.updatedAt); groups.set(label, [...(groups.get(label) ?? []), task]); }
   const activeTasks = data?.tasks.filter(t => ['queued', 'running', 'waiting'].includes(t.status)) ?? [];
   const main = data?.conversations.find(c => !c.taskId);
   const lastMessage = messages.at(-1);
@@ -383,21 +386,35 @@ function Workspace({ user }: { user: Profile }) {
       </div>
     </main>
     {page === 'artifacts' && <Suspense fallback={<div className="empty"><LoaderCircle className="spin" size={24} /><p>正在加载生成内容</p></div>}><Artifacts hidden={!!fullArtifact} onOpen={setFullArtifact} /></Suspense>}
-    {panelOpen && <aside id="activity-panel" onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); closeActivity(); } }} aria-label="活动" className="right-panel open"><button ref={activityClose} className="panel-close" aria-label="关闭活动面板" onClick={closeActivity}><X size={18} /></button><div className="activity-list"><div className="activity-heading">活动<span>{activeTasks.length} 项进行中</span></div>{!data?.tasks.length && <div className="activity-empty">任务进展会留在这里。</div>}{[...groups].map(([day, tasks]) => <section key={day}><h3 className="activity-day">{day}</h3>{tasks.map(task => {
+    {panelOpen && <aside id="activity-panel" onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); closeActivity(); } }} aria-label="活动" className="right-panel open"><button ref={activityClose} className="panel-close" aria-label="关闭活动面板" onClick={closeActivity}><X size={18} /></button><div className="activity-list"><div className="activity-heading">活动<span>{activityItems.filter(t => ['queued','running','waiting'].includes(t.status)).length} 项进行中</span></div>{!activityItems.length && <div className="activity-empty">任务进展会留在这里。</div>}{[...groups].map(([day, tasks]) => <section key={day}><h3 className="activity-day">{day}</h3>{tasks.map(task => {
       const activity = data?.conversations.find(c => c.taskId === task.id)?.activity;
       const running = task.status === 'running' && !reconnecting && activity?.phase !== 'reconnecting';
-      return <button className={`activity ${selectedTask?.id === task.id ? 'selected' : ''}`} key={task.id} onClick={() => openTask(task)}><div className="activity-icon">{running ? <WorkingDots /> : task.status === 'succeeded' ? <Check size={17} /> : ['stopped', 'failed'].includes(task.status) ? <CircleDot size={16} /> : <Clock3 size={17} />}</div><div><strong title={task.title}>{task.title}</strong><p>{task.status === 'running' ? reconnecting || activity?.phase === 'reconnecting' ? '正在重新连接' : activity?.detail || activity?.description || '正在处理' : TASK_LABELS[task.status]}</p><time dateTime={task.updatedAt} title={new Date(task.updatedAt).toLocaleString('zh-CN')}>{time(task.updatedAt)}</time></div></button>;
+      return <button className={`activity ${selectedTask?.id === task.id || selectedWork?.id === task.id ? 'selected' : ''}`} key={task.id} onClick={() => task.work ? setSelectedWork(task.work) : openTask(task)}><div className="activity-icon">{running ? <WorkingDots /> : task.status === 'succeeded' ? <Check size={17} /> : ['stopped', 'failed'].includes(task.status) ? <CircleDot size={16} /> : <Clock3 size={17} />}</div><div><strong title={task.title}>{task.title}</strong><p>{task.status === 'running' ? reconnecting || activity?.phase === 'reconnecting' ? '正在重新连接' : activity?.detail || activity?.description || '正在处理' : TASK_LABELS[task.status]}</p><time dateTime={task.updatedAt} title={new Date(task.updatedAt).toLocaleString('zh-CN')}>{time(task.updatedAt)}</time></div></button>;
     })}</section>)}<div className="right-footer">一个会话，持续跟进。</div></div></aside>}
     {showSchedules && <Modal title="定时任务" wide onClose={()=>setShowSchedules(false)}><Schedules onArrange={text=>{setShowSchedules(false);setText(text);}} /></Modal>}
     {showSettings && <Modal title="设置" wide onClose={() => setShowSettings(false)}><SettingsPanel accountId={user.id} accountName={user.name} onError={setError} onReset={() => { setShowSettings(false); setResetError(''); setConfirmReset(true); }} onLogout={() => loggingOut.mutate()} logoutBusy={loggingOut.isPending} logoutError={loggingOut.error?.message} isAdmin={user.isAdmin} resetBusy={loggingOut.isPending || send.isPending || uploading || !main} /></Modal>}
     {confirmReset && <Modal title="重置助手？" dismissible={!reset.isPending} onClose={() => { if (!reset.isPending) setConfirmReset(false); }}><p className="reset-description">将清空消息、附件、任务、定时安排及全部执行记录，停止当前任务和后续定时触发，并重新开始对话。此操作无法撤销。</p>{resetError && <p className="error" role="alert">{resetError}</p>}<div className="reset-actions"><button className="secondary-button" data-autofocus disabled={reset.isPending} onClick={() => setConfirmReset(false)}>取消</button><button className="danger-button" disabled={reset.isPending} onClick={() => reset.mutate()}>{reset.isPending ? <><LoaderCircle className="spin" size={14} />正在重置</> : '确认重置'}</button></div></Modal>}
     {fullArtifact && <FilePreview key={fullArtifact.id} file={fullArtifact} fullscreen onClose={() => setFullArtifact(null)} />}
     {preview && <FilePreview key={preview.id} file={preview} onClose={() => setPreview(null)} />}
+    {selectedWork && <WorkProgress work={data?.works.find(w => w.id === selectedWork.id) ?? selectedWork} onClose={() => setSelectedWork(null)} onPreview={setPreview} onTask={openTask} />}
     {selectedTask && <TaskProgress task={data?.tasks.find(t => t.id === selectedTask.id) ?? selectedTask} baUrl={data?.conversations.find(c => c.taskId === selectedTask.id)?.baUrl} onClose={() => setSelectedTask(null)} />}
   </div>;
 }
 
 function WorkingDots() { return <span className="working-dots" aria-hidden="true"><i /><i /><i /></span>; }
+
+function WorkProgress({ work, onClose, onPreview, onTask }: { work: WorkSummary; onClose: () => void; onPreview: (file: Attachment) => void; onTask: (task: Task) => void }) {
+  const detail = useQuery({ queryKey: ['workDetail', work.id], queryFn: () => api.workDetail.query({ id: work.id }) });
+  return <Modal title={work.title} onClose={onClose} className="work-progress-modal">
+    <div className="task-progress-status">{TASK_LABELS[work.status]}</div>
+    {detail.isPending ? <p role="status" className="muted">正在加载…</p> : detail.error ? <div className="empty"><p>工作详情加载失败</p><button onClick={() => void detail.refetch()}>重试</button></div> : detail.data && <div className="work-progress-grid">
+      <section className="work-steps" aria-label="工作步骤"><h3>工作步骤</h3>{!detail.data.steps.length ? <p className="muted">通过对话完成。</p> : <ol className="task-progress-list">{detail.data.steps.map(step => <li key={step.id}><span className="task-progress-icon">{step.completed ? <Check size={15} /> : <WorkingDots />}</span><p>{step.description}</p></li>)}</ol>}
+        {detail.data.tasks.length > 0 && <details><summary>执行记录</summary>{detail.data.tasks.map(task => <button key={task.id} className="work-source" onClick={() => onTask(task)}>{task.title} ↗</button>)}</details>}
+      </section>
+      <section className="work-result" aria-label="工作成果"><h3>成果与说明</h3>{detail.data.files.length > 0 && <div className="work-files">{detail.data.files.map(file => <button key={file.id} onClick={() => onPreview(file)}><FileText size={22} /><span><strong>{file.name}</strong><small>{formatSize(file.size)} · 点击预览</small></span><ArrowUpRight size={15} /></button>)}</div>}<div className="markdown"><Markdown>{detail.data.markdown}</Markdown></div></section>
+    </div>}
+  </Modal>;
+}
 
 function TaskProgress({ task, baUrl, onClose }: { task: Task; baUrl?: string | null; onClose: () => void }) {
   const progress = useQuery({ queryKey: ['taskProgress', task.id], queryFn: () => api.taskProgress.query({ taskId: task.id }) });

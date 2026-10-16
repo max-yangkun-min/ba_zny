@@ -24,7 +24,7 @@ export interface AssistantActivity { phase: 'idle' | 'working' | 'waiting' | 're
 export interface Conversation { configurationError?: string; activity?: AssistantActivity; baUrl: string | null; id: string; taskId: string | null; title: string; status: string; error: string | null }
 export interface Profile { id: string; name: string; avatar: string | null; isAdmin?: boolean }
 export interface ModelSettings { model: string; reasoningLevel: NonNullable<PreparedSendOptions['reasoningLevel']> | null; thinking: boolean }
-export interface Snapshot { messages: UserMessage[]; tasks: Task[]; conversations: Conversation[]; cursor: number }
+export interface Snapshot { messages: UserMessage[]; tasks: Task[]; conversations: Conversation[]; works: WorkSummary[]; cursor: number }
 export interface ChannelEvent {
   id: number;
   eventUid: string;
@@ -50,3 +50,11 @@ export const TASK_LABELS: Record<TaskStatus, string> = {
   queued: '等待执行', running: '进行中', waiting: '等待信息', succeeded: '已完成',
   failed: '未完成', stopping: '正在停止', stopped: '已停止',
 };
+
+export interface WorkStep { id: number; description: string; completed: boolean; createdAt: string }
+export interface WorkActivity {
+  id: string; title: string; markdown: string; status: TaskStatus;
+  taskIds: string[]; messageSequences: number[]; stepIds: number[]; fileIds: string[];
+  createdAt: string; updatedAt: string;
+}
+export type WorkSummary = Omit<WorkActivity, 'markdown' | 'stepIds' | 'messageSequences' | 'fileIds'>;

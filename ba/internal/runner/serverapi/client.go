@@ -84,6 +84,7 @@ func (c *Client) GetExecutionBinding(ctx context.Context, lookup Lookup) (Execut
 }
 
 type RunSpec struct {
+	DisableTools           []string            `json:"disable_tools,omitempty"`
 	SandboxServiceSpec     *SandboxServiceSpec `json:"sandbox_service_spec,omitempty"`
 	EnforceNoSpacePaths    *bool               `json:"enforce_no_space_paths,omitempty"`
 	FileCheckpointsEnabled bool                `json:"file_checkpoints_enabled"`
@@ -136,6 +137,7 @@ type SandboxServiceSpec struct {
 }
 
 type ChildSpec struct {
+	DisableTools    []string          `json:"disable_tools,omitempty"`
 	SystemPrompt    string            `json:"system_prompt"`
 	Tools           []json.RawMessage `json:"tools"`
 	ToolNames       map[string]string `json:"tool_names"`
@@ -417,6 +419,7 @@ func (c *Client) decodeRunSpec(ctx context.Context, lookup Lookup, raw json.RawM
 				return spec, err
 			}
 			installLazyDefinitions(spec.Mode, &spec.Tools, &spec.ToolNames)
+			filterDisabledTools(spec.DisableTools, &spec.Tools, spec.ToolNames)
 			var fields map[string]json.RawMessage
 			_ = json.Unmarshal(raw, &fields)
 			if spec.StartReason == "user" && !lookup.Resume && len(spec.Message) > 0 && string(spec.Message) != "null" {
@@ -462,6 +465,7 @@ func (c *Client) GetChildSpec(ctx context.Context, lookup Lookup, loopName, prom
 			return spec, err
 		}
 		installLazyDefinitions(lookup.EffectiveMode, &spec.Tools, &spec.ToolNames)
+		filterDisabledTools(spec.DisableTools, &spec.Tools, spec.ToolNames)
 		spec.ContextAtoms = append(spec.ContextAtoms, entityAtom(lookup.Input))
 		atom, atomErr := c.lazyAtom(ctx, lookup)
 		if atomErr != nil {
@@ -503,6 +507,7 @@ func (c *Client) completeAtoms(ctx context.Context, lookup Lookup, atoms []Atom)
 		}
 		atoms = append(atoms, atom)
 	}
+	atoms = append(atoms, textAttachmentAtoms(lookup.Input)...)
 	return append(atoms, entityAtom(lookup.Input), attachmentAtom(lookup.Input)), nil
 }
 
@@ -538,7 +543,6 @@ func (c *Client) ResolveToolEnv(ctx context.Context, lookup Lookup) (map[string]
 	err := c.prepareSection(ctx, "env", lookup, &value)
 	return value.Env, err
 }
-
 
 type PlatformToolResult struct {
 	Result struct {

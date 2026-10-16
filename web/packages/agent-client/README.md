@@ -879,3 +879,21 @@ application.dispose()
 `connectionCount` 返回当前已建立的物理连接数。重连恢复订阅和工具注册，业务命令与工具动作不重放。
 `ApplicationUserTransport` 是该客户端注入 `BladeClientOptions.applicationTransport` 的传输契约。
 普通 `BladeClient` 继续使用原有 Socket.IO 和工具连接。
+
+
+### 应用提供的文本 Context
+
+`PreparedSendOptions.contextAttachments` 中的资料可声明 `update_format: "snapshot" | "diff"`。
+声明后 `id` 是当前会话内稳定的来源标识，`content` 是完整文本状态（推荐 Markdown），
+runner 将其作为独立 Context 投影：内容不变不再注入，`diff` 由 Projector 对完整状态计算，
+可见基线丢失时补完整快照。调用者不要传预先计算的 patch。
+不声明该字段时仍是原有的消息级附件快照。业务处理成功游标由应用自行维护，Context 注入不表示业务已提交。
+
+```ts
+session.send("请处理新增工作", {
+  contextAttachments: [
+    { id: "work-directory", label: "工作目录", content: directoryMarkdown, update_format: "diff" },
+    { id: "pending-work", label: "新增记录", content: pendingMarkdown, update_format: "snapshot" },
+  ],
+})
+```

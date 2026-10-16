@@ -165,3 +165,11 @@ func TestLazyDefinitionsAlwaysEmitRequiredArray(t *testing.T) {
 		}
 	}
 }
+
+func TestDynamicToolDefinitionsRespectSessionDisabledNames(t *testing.T) {
+	tools, names := lazyDefinitions("executing")
+	filterDisabledTools([]string{"lazy:run", "lazy:search"}, &tools, names)
+	if len(tools) != 0 || len(names) != 0 {
+		t.Fatalf("disabled lazy definitions survived: %s %+v", tools, names)
+	}
+}

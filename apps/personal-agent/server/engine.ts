@@ -1,3 +1,4 @@
+import { DisplayCoordinator } from './display.js';
 import { Schedules } from "./schedules.js";
 import type { AgentSession, PreparedSend, ContextAttachment } from '@blade-hq/agent-client';
 import { planPushes } from './push-delivery.js';
@@ -14,6 +15,7 @@ import { EmailService } from './email.js';
 
 export class Engine {
   readonly schedules: Schedules;
+  readonly display: DisplayCoordinator;
   readonly blade: BladeRuntime;
   readonly delegation: DelegationPort;
   readonly modelSettings: ModelSettingsService;
@@ -63,6 +65,7 @@ export class Engine {
   private observations = new Map<string, { flush: () => void; dispose: () => void }>();
   private syncTimers = new Map<string, NodeJS.Timeout>();
   constructor(readonly store: Store, readonly config: Config) {
+    this.display = new DisplayCoordinator(this);
     this.blade = new BladeRuntime(store, config, (c, s) => this.observe(c, s), c => conversationTools(this, c));
     this.modelSettings = new ModelSettingsService(store, this.blade);
     this.profiles = new ProfileService(store, this.blade);
@@ -74,12 +77,16 @@ export class Engine {
   wake() {
     if (this.closed) return;
     this.deliverPushes();
+    for (const user of this.store.all<{ id: string }>('SELECT id FROM users')) if (!this.resetting.has(user.id)) {
+      try { this.display.tick(user.id); }
+      catch (error) { console.error('PA display preparation failed:', this.safeError(error)); }
+    }
     const conversations = this.store.all<ConversationRow>(`SELECT c.* FROM conversations c WHERE
       (c.ba_id IS NOT NULL AND c.status IN ('running','waiting_for_input'))
       UNION SELECT c.* FROM commands q JOIN conversations c ON c.id=q.conversation_id WHERE q.status IN ('pending','uncertain')
       UNION SELECT c.* FROM tasks t JOIN conversations c ON c.task_id=t.id WHERE t.status IN ('running','waiting','stopping')`);
     const selected = new Set(conversations.map(c => c.id));
-    for (const main of this.store.all<ConversationRow>('SELECT * FROM conversations WHERE task_id IS NULL AND ba_id IS NOT NULL')) {
+    for (const main of this.store.all<ConversationRow>("SELECT * FROM conversations WHERE role='main' AND ba_id IS NOT NULL")) {
       if (this.blade.needsConfigurationSync(main.id) && !selected.has(main.id)) conversations.push(main);
     }
     for (const conversation of conversations) if (!this.resetting.has(conversation.owner) && !this.busy.has(conversation.id)) {
@@ -229,6 +236,7 @@ export class Engine {
         this.store.run('UPDATE conversations SET status=?,error=? WHERE id=?', nextStatus, state.errorMessage, conversation.id);
         status = nextStatus; error = state.errorMessage; changed = true;
       }
+      if (conversation.role === 'display') return;
       if (changed) this.store.event(conversation.owner);
       const messages = state.messages.filter(message => message.entry_id && !persisted.has(message));
       this.store.debugMessages(conversation.owner, conversation.id, messages.map(message => ({

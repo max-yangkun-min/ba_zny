@@ -20,6 +20,7 @@ export namespace ChatSendPayloadSchema {
   export type Id = string
   export type Label = string
   export type Content = string
+  export type UpdateFormat = (("snapshot" | "diff") | null)
   export type Data = ({
   [k: string]: unknown
   } | null)
@@ -100,6 +101,7 @@ export namespace ChatSendPayloadSchema {
   id: Id
   label: Label
   content: Content
+  update_format?: UpdateFormat
   data?: Data
   files?: Files
   }
@@ -162,6 +164,7 @@ export namespace ChatAppendPayloadSchema {
   export type Id = string
   export type Label = string
   export type Content = string
+  export type UpdateFormat = (("snapshot" | "diff") | null)
   export type Data = ({
   [k: string]: unknown
   } | null)
@@ -195,6 +198,7 @@ export namespace ChatAppendPayloadSchema {
   id: Id
   label: Label
   content: Content
+  update_format?: UpdateFormat
   data?: Data
   files?: Files
   }

@@ -153,3 +153,13 @@ func TestEagerAndLazyInvocationAreExclusive(t *testing.T) {
 		})
 	}
 }
+
+func TestDisabledLazyExecutionCannotReachGateway(t *testing.T) {
+	d := &Dispatcher{spec: serverapi.RunSpec{Mode: "executing", DisableTools: []string{"lazy:run", "lazy:search"}}}
+	for _, name := range []string{"lazy:run", "lazy:search"} {
+		result := d.Call(context.Background(), "root", name, "disabled", map[string]any{})
+		if !result.IsError || !strings.Contains(result.Output, "当前会话未提供") {
+			t.Fatalf("disabled call proceeded: %+v", result)
+		}
+	}
+}

@@ -71,3 +71,15 @@ func TestPreparedAttachmentBudgetCountsUTF8WithoutChangingLiteralEscapes(t *test
 		})
 	}
 }
+
+func TestTextContextPreparedOptionsPreserveProjectionFormat(t *testing.T) {
+	raw := json.RawMessage(`{"context_attachments":[{"id":"directory","label":"目录","content":"# 目录","update_format":"diff"}]}`)
+	got, err := normalizePreparedOptions(raw)
+	if err != nil || !strings.Contains(string(got), `"update_format":"diff"`) {
+		t.Fatalf("text context lost: %s %v", got, err)
+	}
+	_, err = normalizePreparedOptions(json.RawMessage(`{"context_attachments":[{"id":"directory","label":"目录","content":"text","update_format":"invalid"}]}`))
+	if err == nil {
+		t.Fatal("invalid projection format accepted")
+	}
+}

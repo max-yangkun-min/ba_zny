@@ -1,9 +1,10 @@
 import { scheduleInput } from "./schedules.js";
-import type { ProviderTool, ProviderToolResult } from '@blade-hq/agent-client';
+import { getTextContent, type ProviderTool, type ProviderToolResult } from '@blade-hq/agent-client';
 import { z } from 'zod';
 import { basename } from 'node:path';
 import { createHash } from 'node:crypto';
 import type { Engine } from './engine.js';
+import type { ActivityInput } from './work-store.js';
 import type { Attachment } from '../shared/types.js';
 import type { ConversationRow } from './store.js';
 
@@ -70,6 +71,74 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
     try { const value = await fn(); return { content: [{ type: 'text' as const, text: JSON.stringify(value) }], structuredContent: value }; }
     catch (error) { return { isError: true, content: [{ type: 'text' as const, text: engine.safeError(error) }] }; }
   };
+  if (conversation.role === 'display') {
+    registerTool('query_work_records', {
+      description: '按业务引用读取工作、消息、步骤或执行任务的完整对话。当前目录与增量已在 Context 提供，无需先查询。历史按 offset/limit 分页。',
+      inputSchema: { kind: z.enum(['directory', 'activity', 'message', 'step', 'task', 'main-history']), id: z.string().optional(), query: z.string().max(200).default(''), offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(50).default(20) },
+    }, async (input, signal) => {
+      guard(signal);
+      const store = engine.store;
+      let text = '';
+      if (input.kind === 'directory') {
+        const page = store.work.directory(conversation.owner, input.offset, input.limit, input.query);
+        text = `# 工作目录（共 ${page.total} 条）\n` + page.items.map(w => `- ${w.id} | ${w.title} | ${w.status}`).join('\n') + `\n下一页 offset=${input.offset + input.limit}`;
+      } else if (input.kind === 'activity') {
+        const activity = store.work.activity(conversation.owner, input.id ?? '');
+        if (!activity) throw new Error('工作不存在');
+        text = `# ${activity.title}\n状态：${activity.status}\n${activity.markdown}\n任务：${activity.taskIds.join(', ')}\n消息：${activity.messageSequences.map(s => `M${s}`).join(', ')}\n步骤：${activity.stepIds.map(s => `S${s}`).join(', ')}\n文件：${activity.fileIds.join(', ')}`;
+      } else if (input.kind === 'message') {
+        const row = store.get<{ role: string; content: string; attachments: string }>('SELECT role,content,attachments FROM messages WHERE owner=? AND sequence=?', conversation.owner, Number(input.id?.replace(/^M/, '')));
+        if (!row) throw new Error('消息不存在');
+        text = `${row.role}\n${row.content}\n附件：\n${JSON.parse(row.attachments).map((f: Attachment) => `- ${f.id} | ${f.name}`).join('\n')}`;
+      } else if (input.kind === 'step') {
+        const steps = store.work.progress(conversation.owner, [Number(input.id?.replace(/^S/, ''))]);
+        text = steps.map(s => `${s.createdAt} [${s.completed ? '调用结束' : '执行中'}] ${s.description}`).join('\n');
+      } else {
+        const source = input.kind === 'main-history' ? store.main(conversation.owner) : store.get<ConversationRow>('SELECT * FROM conversations WHERE owner=? AND task_id=?', conversation.owner, input.id ?? '');
+        if (!source?.ba_id) throw new Error('执行对话不存在');
+        const history = await engine.blade.client(conversation.owner).sessions.getSessionHistory(source.ba_id, { signal });
+        guard(signal);
+        const entries = history.nodes.filter(node => ['user', 'assistant', 'tool'].includes(node.role) && node.kind !== 'context' && !node.is_deprecated);
+        text = entries.slice(input.offset, input.offset + input.limit).map(node => `${node.role} · ${node.timestamp}\n${getTextContent(node.content)}${node.tool_calls?.length ? '\n' + node.tool_calls.map(t => { try { return JSON.parse(t.function?.arguments ?? '{}').description ?? t.function?.name ?? ''; } catch { return t.function?.name ?? ''; } }).join('\n') : ''}`).join('\n\n');
+        text += `\n\n下一页 offset=${input.offset + input.limit}；共 ${entries.length} 条`;
+      }
+      return { content: [{ type: 'text', text }] };
+    });
+    registerTool('update_work_activities', {
+      description: '保存本批新增/修改的工作动态并确认已观察。更新时传已有 id 和完整内容、引用集合；新增不传 id。无须新增也用空 updates 确认。只保存展示，不执行任务或发消息。files 用于关联同 workspace 已存在的产物，不重新发布聊天。',
+      inputSchema: { requestId, batchId: z.uuid(), updates: z.array(z.object({
+        id: z.uuid().optional(), title: z.string().trim().min(1).max(120), markdown: z.string().max(64000),
+        status: z.enum(['queued','running','waiting','succeeded','failed','stopping','stopped']),
+        taskIds: z.array(z.uuid()).max(50).default([]), messageSequences: z.array(z.number().int().positive()).max(200).default([]),
+        stepIds: z.array(z.number().int().positive()).max(200).default([]), fileIds: z.array(z.uuid()).max(50).default([]),
+        files: z.array(z.object({ name: z.string().min(1).max(200), path: z.string().min(1).max(2048) })).max(10).default([]),
+      })).max(20) },
+    }, (input, signal, current) => result(async () => {
+      const imported: string[] = [];
+      try {
+        return await execute('update_work_activities', input, signal, async () => {
+          if (engine.store.work.state(conversation.owner).batch_id !== input.batchId) throw new Error('观察批次已结束');
+          const updates: ActivityInput[] = [];
+          for (const update of input.updates) {
+            const fileIds = [...update.fileIds];
+            for (const file of update.files) {
+              const bytes = await engine.blade.file(current, file.path, signal);
+              guard(signal);
+              const stored = await engine.store.saveFile(conversation.owner, basename(file.name).replace(/[\r\n\x00]/g, '_'), mimeFor(file.name), bytes, conversation.id);
+              imported.push(stored.id);
+              fileIds.push(stored.id);
+            }
+            updates.push({ ...update, fileIds });
+          }
+          return () => engine.store.work.commit(conversation.owner, input.batchId, updates);
+        });
+      } catch (error) {
+        await Promise.all(imported.map(fileId => engine.store.discardFile(conversation.owner, fileId)));
+        throw error;
+      }
+    }));
+    return tools;
+  }
   registerTool('send_user_message', {
     description: '用户只能看到本工具发布的消息和附件，看不到任何普通 assistant 回复、思考、工具结果或内部回执。所有给用户的内容，包括问候、确认、澄清、进度、答案和最终交付，都必须通过本工具发送，普通回复不能替代。向用户发布不可编辑或撤回的消息。messages 按顺序分别显示正文和文件。示例：{"requestId":"deliver-001","messages":[{"content":"做好了，见附件"},{"attachments":[{"name":"汇报.html","path":"汇报.html"}]}]}。也接受 messages 中的纯字符串和直接文件对象。文件由本服务通过当前会话身份读取 path，调用 lazy_tool_run 时不要传 files/read/write（该会话 MCP 来源不使用 BA 插件文件授权）。与顶层 content/attachments 二选一。发布不表示任务完成，用户回复始终交给主助手。',
     inputSchema: { requestId, content: z.string().max(64000).default(''), attachments: z.array(attachment).max(10).default([]), messages: z.array(messageItem).min(1).max(20).optional().describe('按顺序发布的消息列表：{content,attachments}，也可使用纯字符串或{name,path}文件对象；与顶层 content/attachments 二选一') },
@@ -198,3 +267,5 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
 const EMAIL_TOOLS = ['get_email_identity', 'send_email', 'get_email_delivery'] as const;
 export const MAIN_TOOLS = ['send_user_message', ...EMAIL_TOOLS, 'delegate_task', 'append_task', 'stop_task', 'schedule_create', 'schedule_list', 'schedule_get', 'schedule_update', 'schedule_stop', 'schedule_start', 'schedule_renew', 'schedule_delete', 'schedule_runs', 'list_rules', 'add_rule', 'update_rule', 'delete_rule'] as const;
 export const WORKER_TOOLS = ['send_user_message', ...EMAIL_TOOLS, 'schedule_stop'] as const;
+
+export const DISPLAY_TOOLS = ['query_work_records', 'update_work_activities'] as const;

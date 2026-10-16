@@ -295,6 +295,7 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
         "provider": provider,
         "enforce_no_space_paths": enforce_no_space_paths(),
         "system_prompt": prompt.system_prompt,
+        "disable_tools": list(getattr(session, "disable_tools", ()) or ()),
         "tools": tool_schemas,
         "tool_specs": [asdict(tool) for tool in tool_specs],
         "tool_names": {item["function"]["name"]: tool_registry.resolve_from_llm(item["function"]["name"])
@@ -636,7 +637,7 @@ async def get_child_spec(
     _service: None = Depends(service_auth.require_service_auth),
     engine: Any = Depends(deps.get_engine),
 ) -> dict[str, Any]:
-    def build() -> tuple[Any, list[dict[str, Any]], dict[str, str]]:
+    def build() -> tuple[Any, list[dict[str, Any]], dict[str, str], list[str]]:
         session = _owned_session(engine, lookup)
         manager = engine.session_manager
         mode_id = lookup.effective_mode or manager.get_mode(lookup.session_id)
@@ -690,14 +691,15 @@ async def get_child_spec(
             active_skill_aliases=aliases,
             builtin_skills=runtime_services._builtin_skills,
         )
-        return prompt, tools, tool_names
+        return prompt, tools, tool_names, list(getattr(session, "disable_tools", ()) or ())
 
     with runner_read_scope():
-        prompt, tools, tool_names = await asyncio.to_thread(build)
+        prompt, tools, tool_names, disabled = await asyncio.to_thread(build)
         assembly, _ = await _assemble_context(
             engine, lookup, prompt, lookup.prompt, lookup.loop_name, None, "child-start"
         )
         return {"system_prompt": assembly.system_prompt, "tools": tools,
+                "disable_tools": disabled,
                 "tool_names": tool_names, "context_loop_name": lookup.loop_name,
                 "context_atoms": [_serialize_atom(item) for item in assembly.contexts]}
 

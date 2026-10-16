@@ -144,6 +144,12 @@ func (d *Dispatcher) Call(ctx context.Context, loopName, name, callID string, ar
 }
 
 func (d *Dispatcher) call(ctx context.Context, loopName, name, callID string, args map[string]any) loop.ToolResult {
+	for _, disabled := range d.spec.DisableTools {
+		if name == disabled || "builtin:"+disabled == name || (name == "lazy:run" && disabled == "lazy_tool_run") || (name == "lazy:search" && disabled == "lazy_tool_search") {
+			return toolError("当前会话未提供此工具")
+		}
+	}
+
 	if strings.HasPrefix(name, "lazy:") {
 		return d.lazyCall(ctx, name, args)
 	}

@@ -3,6 +3,8 @@ export interface ContextAttachment {
   id: string
   label: string
   content: string
+  /** Project plain text as a named session Context; the producer supplies full state. */
+  update_format?: "snapshot" | "diff"
   data?: Record<string, unknown> | null
   files?: Array<{ name: string; session_id?: string; path?: string }>
 }
@@ -16,6 +18,7 @@ export function snapshotContextAttachments(value: ContextAttachment[]): ContextA
   for (const item of snapshot) {
     if (!item || !validText(item.id, 128) || !validText(item.label, 512) || !validText(item.content, 64000) || ids.has(item.id)) throw new Error("附加资料格式错误或 ID 重复")
     ids.add(item.id)
+    if (item.update_format !== undefined && item.update_format !== "snapshot" && item.update_format !== "diff") throw new Error("资料更新格式无效")
     if (item.data != null && (typeof item.data !== "object" || Array.isArray(item.data))) throw new Error("资料数据必须是 JSON 对象")
     if (item.files != null && (!Array.isArray(item.files) || item.files.length > 20)) throw new Error("资料文件格式错误")
     for (const file of item.files ?? []) {

@@ -25,3 +25,20 @@ func TestAttachmentAtomFreezesMessageScope(t *testing.T) {
 		t.Fatal("same snapshot changed identity")
 	}
 }
+
+func TestTextAttachmentPreservesStructuredFields(t *testing.T) {
+	input := json.RawMessage(`{"context_attachments":[{"id":"work","label":"工作","content":"报告","update_format":"diff","data":{"status":"done"},"files":[{"name":"report.html","session_id":"session","path":"report.html"}]}]}`)
+	atoms := textAttachmentAtoms(input)
+	if len(atoms) != 1 {
+		t.Fatalf("wrong atoms: %+v", atoms)
+	}
+	content := atoms[0].Value.Content.(string)
+	for _, expected := range []string{"报告", `"status":"done"`, `"session_id":"session"`, `"path":"report.html"`} {
+		if !strings.Contains(content, expected) {
+			t.Fatalf("lost %s: %s", expected, content)
+		}
+	}
+	if attachmentAtom(input).Status != "absent" {
+		t.Fatal("projected attachment duplicated in legacy context")
+	}
+}

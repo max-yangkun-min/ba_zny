@@ -59,3 +59,60 @@ func TestMessageAttachmentsSurvivePrepareAndProjectOnce(t *testing.T) {
 		t.Fatalf("second receipt: %+v %v", got, err)
 	}
 }
+
+func TestTextAttachmentsUseSessionProjectionAndRestoreBaseline(t *testing.T) {
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var lookup serverapi.Lookup
+		if err := json.NewDecoder(r.Body).Decode(&lookup); err != nil {
+			t.Error(err)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"spec": lookup.Input})
+	}))
+	defer endpoint.Close()
+	client, err := serverapi.New(endpoint.URL, make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepare := func(content string) []serverapi.Atom {
+		input, _ := json.Marshal(map[string]any{"client_request_id": content, "context_attachments": []any{map[string]any{"id": "directory", "label": "工作目录", "content": content, "update_format": "diff"}}})
+		result, err := client.PrepareRun(context.Background(), serverapi.Lookup{Input: input})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result.Atoms
+	}
+	first := prepare("# 工作目录\n- W1 报告 进行中")
+	history := sessions.History{}
+	records, err := projector.Project(first, history)
+	if err != nil || len(records) != 1 {
+		t.Fatalf("first: %+v %v", records, err)
+	}
+	if strings.Contains(string(records[0].Message), `\"content\"`) {
+		t.Fatal("text rendered as JSON")
+	}
+	history.Entries = records
+	history.ActiveBranch = records[0].ID
+	if got, err := projector.Project(first, history); err != nil || len(got) != 0 {
+		t.Fatalf("duplicate: %+v %v", got, err)
+	}
+	next := prepare("# 工作目录\n- W1 报告 已完成")
+	changed, err := projector.Project(next, history)
+	if err != nil || len(changed) != 1 {
+		t.Fatalf("change: %+v %v", changed, err)
+	}
+	var metadata map[string]any
+	_ = json.Unmarshal(changed[0].Extra["data"], &metadata)
+	if metadata["update_format"] != "diff" {
+		t.Fatalf("not a diff: %+v", metadata)
+	}
+	// Losing visible history requires a complete new baseline, not a patch.
+	restored, err := projector.Project(next, sessions.History{})
+	if err != nil || len(restored) != 1 {
+		t.Fatalf("restore: %+v %v", restored, err)
+	}
+	_ = json.Unmarshal(restored[0].Extra["data"], &metadata)
+	if metadata["update_format"] != "snapshot" {
+		t.Fatal("missing baseline restored as patch")
+	}
+}

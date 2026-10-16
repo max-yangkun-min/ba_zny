@@ -392,6 +392,7 @@ data: Record<string, unknown> | null | undefined
 files: { name: string; session_id?: string; path?: string; }[] | undefined
 id: string
 label: string
+update_format: "snapshot" | "diff" | undefined
 ```
 
 ## `CreateChatGroupTask` (interface)

@@ -1,0 +1,8 @@
+id: display
+name: 工作整理
+version: 0.1.0
+description: 整理工作过程与成果，维护用户的活动视图
+layout_type: default
+initial_mode: executing
+local_skills:
+  - work-display

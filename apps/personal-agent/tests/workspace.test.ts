@@ -8,7 +8,7 @@ import { Store } from '../server/store.js';
 import { testConfig, TEST_BA_URL } from './support.js';
 import { BladeRuntime } from '../server/blade.js';
 
-test('主助手与 worker 新建时共用用户分组，并发创建不重复分组，其他用户隔离', async () => {
+test('主助手、worker 与 display 新建时共用用户分组，并发创建不重复分组，其他用户隔离', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'pa-workspace-'));
   const store = new Store(directory, { baUrl: TEST_BA_URL });
   const runtime = new BladeRuntime(store, testConfig({ dataDir: directory }), () => {});
@@ -31,10 +31,11 @@ test('主助手与 worker 新建时共用用户分组，并发创建不重复分
     for (const id of ['alice', 'bob']) store.saveUser({ id, name: id, avatar: null }, 'token');
     const main = store.createConversation('alice', 'main');
     const worker = store.createConversation('alice', 'worker', 'task');
-    await Promise.all([runtime.connect(main.id), runtime.connect(worker.id)]);
-    assert.equal(groups.length, 1); assert.equal(created[0].groupId, created[1].groupId);
+    const display = store.createConversation('alice', 'display', null, 'display');
+    await Promise.all([runtime.connect(main.id), runtime.connect(worker.id), runtime.connect(display.id)]);
+    assert.equal(groups.length, 1); assert.equal(created[0].groupId, created[1].groupId); assert.equal(created[0].groupId, created[2].groupId);
     const bob = store.createConversation('bob', 'main');
     await runtime.connect(bob.id);
-    assert.equal(groups.length, 2); assert.notEqual(created[0].groupId, created[2].groupId);
+    assert.equal(groups.length, 2); assert.notEqual(created[0].groupId, created[3].groupId);
   } finally { runtime.dispose(); store.close(); rmSync(directory, { recursive: true, force: true }); }
 });

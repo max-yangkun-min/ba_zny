@@ -82,6 +82,11 @@ export function createRouter(engine: Engine) {
       if (!conversation || conversation.owner !== ctx.owner) throw new TRPCError({ code: 'NOT_FOUND' });
       return engine.store.debugEntries(ctx.owner, conversation.id, input.before);
     }),
+    workDetail: authenticated.input(z.object({ id: z.uuid() })).query(({ ctx, input }) => {
+      const activity = engine.store.work.activity(ctx.owner, input.id);
+      if (!activity) throw new TRPCError({ code: 'NOT_FOUND', message: '工作不存在' });
+      return { ...activity, steps: engine.store.work.progress(ctx.owner, activity.stepIds), files: activity.fileIds.map(id => engine.store.file(ctx.owner, id)).filter((f): f is NonNullable<typeof f> => !!f), tasks: activity.taskIds.map(id => engine.store.task(ctx.owner, id)).filter((t): t is NonNullable<typeof t> => !!t) };
+    }),
     taskProgress: authenticated.input(z.object({ taskId: z.uuid() })).query(({ ctx, input }) => {
       if (!engine.store.task(ctx.owner, input.taskId)) throw new TRPCError({ code: 'NOT_FOUND' });
       const rows = engine.store.all<{ data: string; created_at: string }>(`SELECT d.data,d.created_at FROM debug d

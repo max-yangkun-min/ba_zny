@@ -1,3 +1,4 @@
+import { WorkStore } from './work-store.js';
 import { type Config } from './config.js';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import { mkdirSync, readFileSync, writeFileSync, existsSync, chmodSync, createReadStream } from 'node:fs';
@@ -21,6 +22,7 @@ function checkRulesSize(rules: Pick<Rule, 'text'>[]) {
 export const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 export interface ConversationRow {
   id: string; owner: string; task_id: string | null; title: string; ba_id: string | null;
+  role: 'main' | 'worker' | 'display';
   status: string; error: string | null; capability_hash: string; capability: string; created_at: string;
 }
 export interface Rule {
@@ -58,6 +60,7 @@ export class Store {
   private statements = new Map<string, StatementSync>();
   readonly changes = new EventEmitter();
   readonly filesDir: string;
+  readonly work: WorkStore;
   private key: Buffer;
   constructor(readonly directory: string, private config: Pick<Config, 'baUrl'>) {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -171,6 +174,12 @@ export class Store {
       -- Retired workspace metadata must not keep foreign keys to active conversations.
       DROP TABLE IF EXISTS workspace_bindings;
     `);
+    const columns = this.db.prepare('PRAGMA table_info(conversations)').all() as { name: string }[];
+    if (!columns.some(c => c.name === 'role')) {
+      this.db.exec("ALTER TABLE conversations ADD COLUMN role TEXT NOT NULL DEFAULT 'main'; UPDATE conversations SET role='worker' WHERE task_id IS NOT NULL;");
+    }
+    this.db.exec("DROP INDEX IF EXISTS one_main; CREATE UNIQUE INDEX one_main ON conversations(owner) WHERE role='main'; CREATE UNIQUE INDEX IF NOT EXISTS one_display ON conversations(owner) WHERE role='display';");
+    this.work = new WorkStore(this);
     this.changes.setMaxListeners(0);
   }
   private statement(sql: string) {
@@ -218,19 +227,19 @@ export class Store {
   authenticate(cookie?: string) {
     return cookie ? this.get<{ owner: string }>('SELECT owner FROM logins WHERE id=? AND expires>?', hash(cookie), Date.now())?.owner : undefined;
   }
-  createConversation(owner: string, title: string, taskId: string | null = null) {
+  createConversation(owner: string, title: string, taskId: string | null = null, role: ConversationRow['role'] = taskId ? 'worker' : 'main') {
     const secret = randomBytes(32).toString('base64url'); const conversationId = id();
-    this.run('INSERT INTO conversations(id,owner,task_id,title,capability_hash,capability,created_at) VALUES(?,?,?,?,?,?,?)', conversationId, owner, taskId, title, hash(secret), this.encrypt(secret), now());
+    this.run('INSERT INTO conversations(id,owner,task_id,title,capability_hash,capability,created_at,role) VALUES(?,?,?,?,?,?,?,?)', conversationId, owner, taskId, title, hash(secret), this.encrypt(secret), now(), role);
     return this.conversation(conversationId)!;
   }
   main(owner: string) {
-    return this.get<ConversationRow>('SELECT * FROM conversations WHERE owner=? AND task_id IS NULL', owner) ?? this.createConversation(owner, '我的助手');
+    return this.get<ConversationRow>("SELECT * FROM conversations WHERE owner=? AND role='main'", owner) ?? this.createConversation(owner, '我的助手');
   }
   async reset(owner: string) {
     const files = this.all<{ id: string }>('SELECT id FROM files WHERE owner=?', owner);
     const main = this.transaction(() => {
       this.run('DELETE FROM tool_receipts WHERE conversation_id IN (SELECT id FROM conversations WHERE owner=?)', owner);
-      for (const table of ['schedule_runs', 'schedules', 'commands', 'debug', 'messages', 'tasks', 'conversations', 'files']) this.run(`DELETE FROM ${table} WHERE owner=?`, owner);
+      for (const table of ['display_state', 'work_activities', 'work_records', 'schedule_runs', 'schedules', 'commands', 'debug', 'messages', 'tasks', 'conversations', 'files']) this.run(`DELETE FROM ${table} WHERE owner=?`, owner);
       return this.main(owner);
     });
     await Promise.all(files.map(async file => {
@@ -254,6 +263,8 @@ export class Store {
   insertMessage(owner: string, role: 'user' | 'assistant', content: string, attachments: Attachment[], options: { messageId?: string; source?: string; dedupe?: string; replyTo?: string } = {}) {
     const messageId = options.messageId ?? id();
     this.run('INSERT INTO messages(id,owner,role,content,attachments,created_at,reply_to,source,dedupe,delivery) VALUES(?,?,?,?,?,?,?,?,?,?)', messageId, owner, role, content, JSON.stringify(attachments), now(), options.replyTo ?? null, options.source ?? null, options.dedupe ?? null, role === 'user' ? 'pending' : 'sent');
+    const published = this.message(owner, messageId);
+    this.work.record(owner, `message:${messageId}`, 'message', { sequence: published.sequence, role, content, attachments, ...(options.replyTo ? { replyTo: this.message(owner, options.replyTo)?.sequence } : {}) }, published.created_at);
     return messageId;
   }
   command(owner: string, conversationId: string, kind: CommandRow['kind'], payload: unknown) {
@@ -265,7 +276,7 @@ export class Store {
   }
   tasks(owner: string): Task[] { return this.all<{ id: string }>('SELECT id FROM tasks WHERE owner=? ORDER BY updated_at DESC,created_at DESC,id DESC LIMIT 100', owner).map(t => this.task(owner, t.id)!); }
   setTask(owner: string, taskId: string, status: TaskStatus, error: string | null = null) {
-    this.run('UPDATE tasks SET status=?,error=?,updated_at=? WHERE owner=? AND id=?', status, error, now(), owner, taskId); this.event(owner);
+    this.run('UPDATE tasks SET status=?,error=?,updated_at=? WHERE owner=? AND id=?', status, error, now(), owner, taskId); this.work.task(owner, taskId); this.event(owner);
   }
   file(owner: string, fileId: string) { return this.get<Attachment>('SELECT id,name,mime,size FROM files WHERE owner=? AND id=?', owner, fileId); }
   artifacts(owner: string, limit = 40, cursor?: ArtifactCursor) {
@@ -291,17 +302,28 @@ export class Store {
       return { id: fileId, name, mime, size: bytes.length };
     } catch (error) { await rm(path, { force: true }); throw error; }
   }
+  async discardFile(owner: string, fileId: string) {
+    if (!this.file(owner, fileId)) return;
+    await rm(join(this.filesDir, fileId), { force: true });
+    this.run('DELETE FROM files WHERE owner=? AND id=?', owner, fileId);
+  }
   fileBytes(fileId: string) { return readFile(join(this.filesDir, fileId)); }
   fileStream(fileId: string) { return createReadStream(join(this.filesDir, fileId)); }
   debugMessages(owner: string, conversationId: string, messages: { identity: string; kind: string; data: unknown }[]) {
     if (!messages.length) return;
     this.transaction(() => {
       let changed = false;
-      for (const message of messages) changed = this.writeDebug(owner, conversationId, message.kind, message.data, message.identity) || changed;
+      for (const message of messages) {
+        const updated = this.writeDebug(owner, conversationId, message.kind, message.data, message.identity);
+        changed = updated || changed;
+        const tools = (message.data as { tools?: Parameters<WorkStore['steps']>[2] })?.tools;
+        if (updated && tools) this.work.steps(owner, conversationId, tools);
+      }
       if (changed) this.event(owner, 'debug');
     });
   }
   debug(owner: string, conversationId: string, kind: string, data: unknown, identity?: string) {
+    if (kind === 'delegated' || kind === 'appended') { const taskId = this.conversation(conversationId)?.task_id; if (taskId) this.work.task(owner, taskId); }
     if (this.writeDebug(owner, conversationId, kind, data, identity)) this.event(owner, 'debug');
   }
   private writeDebug(owner: string, conversationId: string, kind: string, data: unknown, identity?: string) {
@@ -317,8 +339,8 @@ export class Store {
     return this.all<any>('SELECT * FROM debug WHERE owner=? AND conversation_id=? AND id<? ORDER BY id DESC LIMIT 100', owner, conversationId, before).reverse().map(r => ({ id: r.id, conversationId: r.conversation_id, kind: r.kind, data: JSON.parse(r.data), createdAt: r.created_at }));
   }
   snapshot(owner: string): Snapshot {
-    const conversations = this.all<ConversationRow>('SELECT * FROM conversations WHERE owner=? ORDER BY created_at', owner).map<Conversation>(r => ({ id: r.id, taskId: r.task_id, title: r.title, status: r.status, error: r.error, baUrl: r.ba_id ? `${this.config.baUrl}/chat/${encodeURIComponent(r.ba_id)}` : null }));
-    return { messages: this.messages(owner), tasks: this.tasks(owner), conversations, cursor: this.cursor(owner) };
+    const conversations = this.all<ConversationRow>("SELECT * FROM conversations WHERE owner=? AND role<>'display' ORDER BY created_at", owner).map<Conversation>(r => ({ id: r.id, taskId: r.task_id, title: r.title, status: r.status, error: r.error, baUrl: r.ba_id ? `${this.config.baUrl}/chat/${encodeURIComponent(r.ba_id)}` : null }));
+    return { messages: this.messages(owner), tasks: this.tasks(owner), works: this.work.summaries(owner), conversations, cursor: this.cursor(owner) };
   }
   close() { this.statements.clear(); this.db.close(); }
 

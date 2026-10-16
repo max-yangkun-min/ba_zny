@@ -16,11 +16,12 @@ type preparedQueueOptions struct {
 	Attachments []queueContextAttachment `json:"context_attachments"`
 }
 type queueContextAttachment struct {
-	ID      string             `json:"id"`
-	Label   string             `json:"label"`
-	Content string             `json:"content"`
-	Data    map[string]any     `json:"data"`
-	Files   []queueContextFile `json:"files"`
+	UpdateFormat *string            `json:"update_format"`
+	ID           string             `json:"id"`
+	Label        string             `json:"label"`
+	Content      string             `json:"content"`
+	Data         map[string]any     `json:"data"`
+	Files        []queueContextFile `json:"files"`
 }
 type queueContextFile struct {
 	Name      string  `json:"name"`
@@ -84,8 +85,14 @@ func normalizePreparedOptions(raw json.RawMessage) (json.RawMessage, error) {
 		if !textWithin(a.ID, 1, 128) || !textWithin(a.Label, 1, 512) || !textWithin(a.Content, 1, 64000) || seen[a.ID] || len(a.Files) > 20 {
 			return nil, invalid
 		}
+		if a.UpdateFormat != nil && *a.UpdateFormat != "snapshot" && *a.UpdateFormat != "diff" {
+			return nil, invalid
+		}
 		seen[a.ID] = true
 		item := values["context_attachments"].([]any)[n].(map[string]any)
+		if item["update_format"] == nil {
+			delete(item, "update_format")
+		}
 		if item["data"] == nil {
 			delete(item, "data")
 		}
