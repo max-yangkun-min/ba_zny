@@ -22,6 +22,7 @@ type scheduledTool struct {
 	name, displayName string
 	started           time.Time
 	done              chan toolOutcome
+	outcome           *toolOutcome // Received by the owner; retained until a final message is durable.
 	after             []*scheduledTool
 	launch            func(*ToolResult)
 	settled, proceed  bool
@@ -148,7 +149,6 @@ func (r *runState) awaitTool(task *scheduledTool) (toolOutcome, bool) {
 		// A result already available wins over a concurrent input or deadline.
 		select {
 		case out := <-task.done:
-			delete(r.activeTools, task)
 			return out, true
 		default:
 		}
@@ -163,7 +163,6 @@ func (r *runState) awaitTool(task *scheduledTool) (toolOutcome, bool) {
 			if timer != nil {
 				timer.Stop()
 			}
-			delete(r.activeTools, task)
 			return out, true
 		case notice := <-r.steers:
 			if timer != nil {
@@ -173,7 +172,6 @@ func (r *runState) awaitTool(task *scheduledTool) (toolOutcome, bool) {
 		case <-deadline:
 			select {
 			case out := <-task.done:
-				delete(r.activeTools, task)
 				return out, true
 			default:
 				return toolOutcome{}, false
@@ -218,7 +216,6 @@ func (r *runState) runToolBatch(answer llm.Message, failures map[string]ToolResu
 		if yieldRemaining {
 			select {
 			case out = <-task.done:
-				delete(r.activeTools, task)
 				completed = true
 			default:
 			}
@@ -249,7 +246,6 @@ func (r *runState) collectTools() (bool, error) {
 	for i, task := range pending {
 		select {
 		case out := <-task.done:
-			delete(r.activeTools, task)
 			finished, err := r.commitTool(task, out)
 			if finished || err != nil {
 				r.pendingTools = append(r.pendingTools, pending[i+1:]...)
@@ -285,7 +281,9 @@ func (r *runState) awaitToolsOrInput() {
 func (r *runState) joinTools() {
 	r.startReadyTools()
 	for task := range r.activeTools {
-		<-task.done
+		if task.outcome == nil {
+			<-task.done
+		}
 		delete(r.activeTools, task)
 	}
 	r.pendingTools = nil
@@ -297,12 +295,21 @@ func (r *runState) closeTools(ctx context.Context, owned *runner.RunHandle) erro
 	r.startReadyTools()
 	var writeErr error
 	for task := range r.activeTools {
-		out := <-task.done
-		delete(r.activeTools, task)
+		out := task.outcome
+		if out == nil {
+			received := <-task.done
+			out = &received
+		}
 		result := out.result
-		if out.panicValue != nil || result.Interrupted {
+		if task.outcome != nil {
+			// A previous commit failed. Preserve its output, but never replay
+			// append records or workspace changes that may already be applied.
+			result = ToolResult{Output: "工具结果未能完整保存。\n" + result.Output, IsError: true}
+		}
+		if out.panicValue != nil || out.result.Interrupted {
 			result = ToolResult{Output: "工具执行结果未确认", IsError: true}
 		}
+		task.outcome = out
 		writeErr = errors.Join(writeErr, r.recordTool(ctx, owned, task, result, false))
 	}
 	r.pendingTools = nil
@@ -310,6 +317,7 @@ func (r *runState) closeTools(ctx context.Context, owned *runner.RunHandle) erro
 }
 
 func (r *runState) commitTool(task *scheduledTool, out toolOutcome) (bool, error) {
+	task.outcome = &out
 	// Dependents need the confirmed workspace and control outcome, not just execution completion.
 	defer func() {
 		task.settled = true
@@ -323,6 +331,8 @@ func (r *runState) commitTool(task *scheduledTool, out toolOutcome) (bool, error
 	result, args := out.result, out.args
 	if task.name == "fork:Agent" && result.Pause != nil {
 		r.pendingPause = result.Pause
+		delete(r.activeTools, task) // Child continuation owns the eventual root result.
+		task.outcome = nil
 		return false, nil
 	}
 	name := task.name
@@ -394,11 +404,15 @@ func (r *runState) recordTool(ctx context.Context, owned *runner.RunHandle, task
 		return err
 	}
 	r.branchTip = entry.ID
+	if !pending {
+		delete(r.activeTools, task)
+		task.outcome = nil
+	}
+	r.messages = append(r.messages, modelMessage(message))
 	r.branchTip, err = appendToolPresentation(ctx, owned, "root", r.branchTip, presentation)
 	if err != nil {
 		return err
 	}
-	r.messages = append(r.messages, modelMessage(message))
 	if result.Metadata["workspace_changed"] == true && !r.review.closed {
 		r.review.schedule(displayName)
 	}
