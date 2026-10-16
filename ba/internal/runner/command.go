@@ -98,9 +98,10 @@ func (h *RunHandle) DrainRunCommands(ctx context.Context, runID, parentID string
 			continue
 		}
 		var payload struct {
-			RunID          string          `json:"run_id"`
-			Message        json.RawMessage `json:"message"`
-			TopicAssetRefs json.RawMessage `json:"topic_asset_refs"`
+			RunID           string          `json:"run_id"`
+			ClientRequestID string          `json:"client_request_id"`
+			Message         json.RawMessage `json:"message"`
+			TopicAssetRefs  json.RawMessage `json:"topic_asset_refs"`
 		}
 		if err := json.Unmarshal(command.Payload, &payload); err != nil {
 			return written, stopped, err
@@ -169,6 +170,11 @@ func (h *RunHandle) DrainRunCommands(ctx context.Context, runID, parentID string
 			return written, stopped, fmt.Errorf("unsupported session command %s", strings.TrimSpace(command.Kind))
 		}
 		record.Extra = map[string]json.RawMessage{"command_id": quoted(command.ID), "run_id": quoted(runID)}
+		if command.Kind == "AppendInput" {
+			if payload.ClientRequestID != "" {
+				record.Extra["client_request_id"] = quoted(payload.ClientRequestID)
+			}
+		}
 		entry, err := h.Append(ctx, record)
 		if err != nil {
 			return written, stopped, err
@@ -187,10 +193,11 @@ func (h *RunHandle) DrainRunCommands(ctx context.Context, runID, parentID string
 	return written, stopped, nil
 }
 
-// WatchStop cancels in-flight LLM or tool work promptly. The paired boundary
+// WatchStop notifies new input and cancels explicitly stopped work promptly. The paired boundary
 // later acknowledges the command and persists its decision. Return the exact
 // observed stop so terminal error paths can persist it without draining input.
-func (h *RunHandle) WatchStop(ctx context.Context, runID string, isCompacting func() bool, cancel func()) *PendingCommand {
+func (h *RunHandle) WatchStop(ctx context.Context, runID string, isCompacting func() bool, cancel func(), onInput ...func(string)) *PendingCommand {
+	seenInputs := map[string]bool{}
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -204,6 +211,17 @@ func (h *RunHandle) WatchStop(ctx context.Context, runID string, isCompacting fu
 			continue
 		}
 		for _, pending := range commands {
+			if pending.Command.Kind == "AppendInput" && !seenInputs[pending.Command.ID] {
+				var input struct {
+					RunID string `json:"run_id"`
+				}
+				if json.Unmarshal(pending.Command.Payload, &input) == nil && input.RunID == runID {
+					seenInputs[pending.Command.ID] = true
+					for _, notify := range onInput {
+						notify(pending.Command.ID)
+					}
+				}
+			}
 			if pending.Command.Kind != "StopRun" && pending.Command.Kind != "CancelCompaction" && pending.Command.Kind != "Truncate" {
 				continue
 			}

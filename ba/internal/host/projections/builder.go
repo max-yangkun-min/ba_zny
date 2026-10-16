@@ -91,7 +91,7 @@ type ProjectionBuilder struct {
 	lastPatchAt         map[string]time.Time
 	specialHooks        map[string]EventHook
 	compactionTracker   *CompactionTracker
-	activeSubagentRuns map[string]subagentRunStart
+	activeSubagentRuns  map[string]subagentRunStart
 }
 
 // Builder is a concise alias used by new Go callers.
@@ -562,6 +562,9 @@ func (b *ProjectionBuilder) handleToolResultDone(loopID string, state *TurnState
 		parallel = &value
 	}
 	status := ToolStatusFromResult(result)
+	if event.Payload["_tool_pending"] == true {
+		status = ToolPending
+	}
 	if pycompat.Truthy(event.Payload["is_error"]) || pycompat.Truthy(event.Payload["error"]) {
 		status = ToolError
 	}

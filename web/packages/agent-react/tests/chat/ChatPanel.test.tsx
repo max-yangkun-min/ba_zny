@@ -261,7 +261,7 @@ describe("ChatPanel 队列面板", () => {
     expect(chatWiring.inputProps?.maxWidthClassName).toContain("max-w-3xl")
   })
 
-  it("输入框提交声明运行中排队（这个宿主渲染了队列面板）", async () => {
+  it("输入框默认发送引导消息", async () => {
     fakeSession("queue-session")
     act(() => renderPanel(<ChatPanel sessionId="queue-session" renderMode="lite" />))
 
@@ -273,7 +273,7 @@ describe("ChatPanel 队列面板", () => {
 
     expect(chatWiring.send).toHaveBeenCalledWith(
       "排队这条",
-      expect.objectContaining({ mode: "executing", model: "m", queueWhenRunning: true }),
+      expect.objectContaining({ mode: "executing", model: "m", queueWhenRunning: undefined }),
     )
   })
 

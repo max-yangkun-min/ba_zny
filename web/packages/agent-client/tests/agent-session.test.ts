@@ -1422,7 +1422,7 @@ describe("AgentSession + SessionHub", () => {
       id: "call", tool_name: "Bash", arguments: "", status: "pending",
     })
     sendDelta(2, [runnerStream.wire[2]])
-    expect(session.getState().turns[0]?.tool_calls[0]?.arguments).toBe('{"command":')
+    expect(session.getState().turns[0]?.tool_calls[0]?.arguments).toBe("")
     for (let i = 3; i < runnerStream.wire.length; i++) sendDelta(i, [runnerStream.wire[i]])
     const durable = runnerStream.turn as TurnProjection
     const live = session.getState().turns[0]
@@ -2284,6 +2284,20 @@ describe("AgentSession + SessionHub", () => {
     })
   })
 
+  it.each([false, true])("attachApp 运行中发送沿用当前上下文，排队=%s", async (queueWhenRunning) => {
+    const socket = new FakeSocket()
+    const client = makeClient(socket)
+    const session = await new SessionHub(client).connect("s-app-active")
+    const getContext = vi.fn(() => ({ route: "/books" }))
+    await session.attachApp({ getContext })
+    socket.fire("chat:start", { session_id: "s-app-active" })
+    await expect(session.send("继续分析", { queueWhenRunning })).resolves.toBe(true)
+    expect(getContext).not.toHaveBeenCalled()
+    expect(socket.emittedEvents("chat:send")[0].data).toMatchObject({
+      message: "继续分析", app_context: undefined, queue_when_running: queueWhenRunning,
+    })
+  })
+
   it("getContext 未完成时拒绝第二次发送", async () => {
     const socket = new FakeSocket()
     const client = makeClient(socket)
@@ -2420,7 +2434,7 @@ describe("AgentSession + SessionHub", () => {
     ])
   })
 
-  it("没有声明 queueWhenRunning 时运行中提交仍在本地被拒，不打扰服务端", async () => {
+  it("默认运行中发送引导消息，并在接收确认后完成乐观消息", async () => {
     const socket = new FakeSocket()
     const client = makeClient(socket)
     const hub = new SessionHub(client)
@@ -2429,10 +2443,10 @@ describe("AgentSession + SessionHub", () => {
     socket.fire("chat:start", { session_id: "s1" })
     expect(session.getState().isStreaming).toBe(true)
 
-    await expect(session.send("不声明的提交")).resolves.toBe(false)
+    await expect(session.send("调整方向")).resolves.toBe(true)
 
-    expect(socket.emittedEvents("chat:send")).toHaveLength(0)
-    expect(session.getState().messages.at(-1)).toMatchObject({ role: "error" })
+    expect(socket.emittedEvents("chat:send")).toHaveLength(1)
+    expect(session.getState().messages.at(-1)).toMatchObject({ role: "user", status: "completed" })
     expect(session.getState().isStreaming).toBe(true)
   })
 

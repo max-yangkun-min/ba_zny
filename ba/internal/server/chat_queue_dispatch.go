@@ -210,7 +210,11 @@ func (d *queueDispatcher) publish(ctx context.Context, user string, item chatque
 	var err error
 	delivered := false
 	if item.Status == chatqueue.Delivering {
-		payload, _ := json.Marshal(map[string]string{"run_id": *item.RunID, "message": item.Content})
+		values := map[string]string{"run_id": *item.RunID, "message": item.Content}
+		if item.RequestID != nil {
+			values["client_request_id"] = *item.RequestID
+		}
+		payload, _ := json.Marshal(values)
 		err = q.command(ctx, item.SessionID, runner.Command{ID: item.ID, Kind: "AppendInput", Payload: payload})
 		delivered = true
 	} else {

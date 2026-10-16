@@ -166,15 +166,12 @@ func TestS1StopDuringFinalSnapshotWaitsAndEndsInterrupted(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("final snapshot did not start")
 	}
-	modelContext := <-observed
+	<-observed
 	if _, err := queue.SendCommand(context.Background(), "s1", runner.Command{ID: "snapshot-stop-command", Kind: "StopRun", Payload: json.RawMessage(`{"run_id":"snapshot-stop"}`)}); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-modelContext.Done():
-	case <-ctx.Done():
-		t.Fatal("StopRun did not cancel run during snapshot")
-	}
+	waitStopReceipt(t, "stop observed during final snapshot", func() bool { return !stopReceiptWatcherPresent() })
+
 	select {
 	case err := <-finished:
 		t.Fatalf("run released before final snapshot: %v", err)

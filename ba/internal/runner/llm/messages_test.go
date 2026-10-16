@@ -182,3 +182,25 @@ func TestToolImagePlacementPreservesBatchAndHistory(t *testing.T) {
 		}
 	}
 }
+
+func TestLateToolResultReplacesPendingPairAndMergesSteers(t *testing.T) {
+	input := []any{
+		map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"id": "slow", "type": "function", "function": map[string]any{"name": "Work", "arguments": "{}"}}}},
+		map[string]any{"role": "tool", "tool_call_id": "slow", "content": `{"_tool_pending":true}`, "_tool_pending": true},
+		map[string]any{"role": "user", "content": "first"},
+		map[string]any{"role": "user", "content": "second"},
+		map[string]any{"role": "tool", "tool_call_id": "slow", "content": `{"_tool_pending":true,"actual":42}`},
+	}
+	before, _ := json.Marshal(input)
+	got, err := NormalizeMessages(input, MessageOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || got[1].(map[string]any)["content"] != `{"_tool_pending":true,"actual":42}` || got[2].(map[string]any)["content"] != "first\n\nsecond" {
+		t.Fatalf("invalid late result sequence: %v", got)
+	}
+	after, _ := json.Marshal(input)
+	if !bytes.Equal(before, after) {
+		t.Fatal("normalization changed durable input")
+	}
+}

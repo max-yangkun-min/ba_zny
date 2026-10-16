@@ -24,6 +24,7 @@ type MessageOptions struct {
 // provider messages. It removes history metadata, handles images, and repairs
 // interrupted tool batches without changing the durable conversation.
 func NormalizeMessages(messages []any, options MessageOptions) ([]any, error) {
+	messages = ResolvePendingResults(messages)
 	result := make([]any, 0, len(messages))
 	seenIDs := make(map[string]bool)
 	reservedIDs := make(map[string]bool)

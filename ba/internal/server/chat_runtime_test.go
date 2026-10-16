@@ -417,3 +417,51 @@ func TestGoAnswerRetryUsesDurableRunIdentity(t *testing.T) {
 		})
 	}
 }
+
+func TestGoDefaultSendSteersRunningSession(t *testing.T) {
+	for _, input := range []struct {
+		name    string
+		message any
+	}{
+		{"string", "change direction"},
+		{"text-parts", []any{map[string]any{"type": "text", "text": "change "}, map[string]any{"type": "text", "text": "direction"}}},
+	} {
+		t.Run(input.name, func(t *testing.T) {
+			c, _ := chatRuntimeFixture(t)
+			c.business.control = func(context.Context, string) (runnerControlState, error) {
+				return runnerControlState{Source: "runner", RunID: "active", Status: "running"}, nil
+			}
+			c.business.reconcile = func(context.Context, string) error { return nil }
+			var commands []runner.Command
+			c.business.command = func(_ context.Context, _ string, command runner.Command) error {
+				commands = append(commands, command)
+				return nil
+			}
+			value, err := c.handlers()["chat:send"](context.Background(), socketiogateway.Identity{UserID: "u"}, []any{map[string]any{"session_id": "s1", "client_request_id": "steer-request", "message": input.message}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ack, err := value.(socketiogateway.PendingBusiness).Wait()
+			if err != nil || ack.(map[string]any)["status"] != "accepted" {
+				t.Fatalf("ack=%v err=%v", ack, err)
+			}
+			if len(commands) != 1 || commands[0].Kind != "AppendInput" {
+				t.Fatalf("commands=%+v", commands)
+			}
+			var payload map[string]string
+			if err := json.Unmarshal(commands[0].Payload, &payload); err != nil {
+				t.Fatal(err)
+			}
+			if payload["run_id"] != "active" || payload["client_request_id"] != "steer-request" || payload["message"] != "change direction" {
+				t.Fatalf("payload=%v", payload)
+			}
+		})
+	}
+}
+
+func TestSteeringTextPartsDoNotDropImages(t *testing.T) {
+	payload := map[string]json.RawMessage{"message": json.RawMessage(`[{"type":"text","text":"change direction"},{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}}]`)}
+	if _, ok := plainChatInput(payload); ok {
+		t.Fatal("mixed content entered the text-only steering path")
+	}
+}

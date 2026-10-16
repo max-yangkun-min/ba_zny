@@ -29,13 +29,21 @@ func (r *runState) prepareInput(inputCtx context.Context, content any) (any, err
 }
 
 func (r *runState) startWatchers() {
+	r.steers = make(chan steerNotice, 128)
+	r.consumedSteers = map[string]bool{}
+	r.toolWake = make(chan struct{}, 1)
 	r.workCtx, r.cancelWork = context.WithCancel(r.ctx)
 	r.watchCtx, r.cancelWatch = context.WithCancel(r.ctx)
 	r.watchDone = make(chan struct{})
 	r.activeHandle = r.handle
 	go func() {
 		defer close(r.watchDone)
-		r.observedStop = r.activeHandle.WatchStop(r.watchCtx, r.claim.Request.RunID, r.compacting.Load, func() { r.stopRequested.Store(true); r.cancelWork() })
+		r.observedStop = r.activeHandle.WatchStop(r.watchCtx, r.claim.Request.RunID, r.compacting.Load, func() { r.stopRequested.Store(true); r.cancelWork() }, func(id string) {
+			select {
+			case r.steers <- steerNotice{id: id, at: time.Now()}:
+			case <-r.watchCtx.Done():
+			}
+		})
 	}()
 }
 

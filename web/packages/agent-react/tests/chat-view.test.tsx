@@ -632,7 +632,7 @@ describe("ChatView 页面协作（React）", () => {
     await waitFor(() => expect(textarea.value).toContain("选中点位"))
   })
 
-  it("运行中提交走发送路径（排队由服务端判定），面板展示权威快照并按顺序接线", async () => {
+  it("运行中默认提交引导消息，面板展示权威快照并按顺序接线", async () => {
     let session: AgentSession | null = null
     const client = makeFakeClient({ turns: [] })
     renderWithClient(
@@ -669,7 +669,7 @@ describe("ChatView 页面协作（React）", () => {
     await waitFor(() =>
       expect(send).toHaveBeenCalledWith(
         "排队这条",
-        expect.objectContaining({ mode: "executing", queueWhenRunning: true }),
+        expect.objectContaining({ mode: "executing", queueWhenRunning: false }),
       ),
     )
 

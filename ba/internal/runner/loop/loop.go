@@ -240,6 +240,16 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 	if err := r.prepareRuntime(); err != nil {
 		return err
 	}
+	// Register resource cleanup before the finalizer so owned tool results are persisted first.
+	defer func() {
+		if r.cancelWork != nil {
+			r.cancelWork()
+		}
+		r.joinTools()
+		if r.tool != nil {
+			_ = r.tool.Close()
+		}
+	}()
 	defer func() {
 		defer func() { r.stopRenew() }()
 		if recovered := recover(); recovered != nil {
@@ -275,11 +285,6 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 	if finished, err := r.prepareSpec(); finished || err != nil {
 		return err
 	}
-	defer func() {
-		if r.tool != nil {
-			_ = r.tool.Close()
-		}
-	}()
 	if err := r.admit(); err != nil || r.handle == nil {
 		return err
 	}
@@ -386,7 +391,7 @@ func argumentKeys(arguments map[string]any) []string {
 func modelMessage(message map[string]any) map[string]any {
 	message = sessions.RuntimeMessage(message)
 	result := make(map[string]any)
-	for _, key := range []string{"role", "content", "tool_calls", "tool_call_id", "name", "_reasoning", "_reasoning_details", "reasoning_details"} {
+	for _, key := range []string{"role", "content", "tool_calls", "tool_call_id", "name", "_reasoning", "_reasoning_details", "reasoning_details", "_tool_pending"} {
 		if value, ok := message[key]; ok {
 			result[key] = value
 		}

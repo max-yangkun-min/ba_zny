@@ -99,7 +99,7 @@ export function LightComposer({
       <ChatInput
         value={value}
         onValueChange={setValue}
-        onSend={(text) => onSend(text || refs.map((ref) => `@${ref.label}`).join(" "), { refs: pluginRefsForSend(refs, session?.getState().turns) })}
+        onSend={(text, queueWhenRunning) => onSend(text || refs.map((ref) => `@${ref.label}`).join(" "), { queueWhenRunning, refs: pluginRefsForSend(refs, session?.getState().turns) })}
         hasAttachments={refs.length > 0}
         onKeyDown={(event) => {
           if (query === null || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return

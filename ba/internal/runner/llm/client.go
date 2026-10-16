@@ -21,6 +21,8 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/observability"
 )
 
+var ErrSteered = errors.New("model generation yielded to user input")
+
 var ErrIdle = errors.New("LLM produced no output before the idle timeout")
 var ErrContextLengthExceeded = errors.New("LLM context length exceeded")
 
@@ -108,7 +110,7 @@ func New() *Client {
 	return &Client{HTTP: &http.Client{
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		Transport: &http.Transport{
-			Proxy: http.ProxyFromEnvironment,
+			Proxy:               http.ProxyFromEnvironment,
 			DialContext:         (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
 			TLSHandshakeTimeout: 10 * time.Second,
 			ForceAttemptHTTP2:   true,
@@ -152,6 +154,19 @@ func (c *Client) httpClient(verifyTLS *bool) (*http.Client, error) {
 // A final failure returns only that attempt's partial message for the loop to
 // persist as failed/interrupted without executing any unfinished tool calls.
 func (c *Client) Complete(ctx context.Context, req Request, onDelta func(DeltaEvent)) (Message, error) {
+	deliveredCalls := map[string]bool{}
+	if onDelta != nil {
+		emit := onDelta
+		onDelta = func(delta DeltaEvent) {
+			if delta.Reset {
+				clear(deliveredCalls)
+			}
+			if delta.Type == "llm:tool_call:created" {
+				deliveredCalls[delta.ID] = true
+			}
+			emit(delta)
+		}
+	}
 	observability.LLMStart()
 	defer observability.LLMEnd()
 	started := time.Now()
@@ -165,6 +180,10 @@ func (c *Client) Complete(ctx context.Context, req Request, onDelta func(DeltaEv
 			err = ctx.Err()
 		} else if err == nil && message.Content == "" && len(message.ToolCalls) == 0 {
 			err = errEmptyResponse
+		}
+		if errors.Is(context.Cause(ctx), ErrSteered) {
+			message = Message{}
+			err = ErrSteered
 		}
 		c.observeAttempt(ctx, req, captured, message, err, attemptStarted, attempt, reasoningFallbackUsed)
 		if ctx.Err() != nil {
@@ -209,6 +228,20 @@ func (c *Client) Complete(ctx context.Context, req Request, onDelta func(DeltaEv
 			observability.LLMError()
 		} else {
 			message = patchQwen35InlineTools(message, req.Model, requestMessages(req))
+			if onDelta != nil {
+				for index, call := range message.ToolCalls {
+					created := DeltaEvent{Type: "llm:tool_call:created", ID: call.ID, Name: call.Function.Name}
+					if index == 0 && message.Content == "" && message.Reasoning == "" {
+						created.FirstTokenMS = message.FirstTokenMS
+						created.StartedAt = message.StartedAt
+						created.Model = message.Model
+					}
+					if !deliveredCalls[call.ID] {
+						onDelta(created)
+					}
+					onDelta(DeltaEvent{Type: "llm:tool_call:arguments:delta", ID: call.ID, ArgumentsDelta: call.Function.Arguments})
+				}
+			}
 		}
 		return message, redactProviderError(req, err)
 	}

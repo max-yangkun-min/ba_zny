@@ -9,11 +9,6 @@
       "type": "llm:tool_call:created"
     },
     {
-      "arguments_delta": "{\"command\":",
-      "id": "call",
-      "type": "llm:tool_call:arguments:delta"
-    },
-    {
       "content": "before ",
       "type": "llm:content:delta"
     },
@@ -26,7 +21,7 @@
       "type": "llm:content:delta"
     },
     {
-      "arguments_delta": "\"pwd\"}",
+      "arguments_delta": "{\"command\":\"pwd\"}",
       "id": "call",
       "type": "llm:tool_call:arguments:delta"
     }
@@ -242,15 +237,6 @@
     },
     {
       "payload": {
-        "arguments_delta": "{\"command\":",
-        "id": "call",
-        "loop_name": "root",
-        "turn_id": "turn1"
-      },
-      "type": "llm:tool_call:arguments:delta"
-    },
-    {
-      "payload": {
         "content": "before ",
         "loop_name": "root",
         "turn_id": "turn1"
@@ -274,13 +260,13 @@
       "type": "llm:content:delta"
     },
     {
+      "type": "llm:tool_call:arguments:delta",
       "payload": {
-        "arguments_delta": "\"pwd\"}",
-        "id": "call",
         "loop_name": "root",
-        "turn_id": "turn1"
-      },
-      "type": "llm:tool_call:arguments:delta"
+        "turn_id": "turn1",
+        "id": "call",
+        "arguments_delta": "{\"command\":\"pwd\"}"
+      }
     }
   ]
 }

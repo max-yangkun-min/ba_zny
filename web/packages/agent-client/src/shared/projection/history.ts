@@ -127,7 +127,7 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
         if (owner && toolCall) {
           toolCall.status = message._error
             ? "error"
-            : inferToolStatus(String(message.content ?? ""))
+            : message._tool_pending === true ? "pending" : inferToolStatus(String(message.content ?? ""))
           toolCall.result = message.content ?? ""
           attachToolEvidence(toolCall, message._evidence)
           const duration = numberOrNull(message._duration_ms)
@@ -136,11 +136,9 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
             toolCall.started_at = message._started_at
           }
           if (message._ran_in_parallel === true) toolCall.ran_in_parallel = true
-          owner.blocks.push({
-            type: "tool_result",
-            content: message.content ?? "",
-            tool_call_id: toolCallId,
-          })
+          const existing = owner.blocks.find(block => block.type === "tool_result" && block.tool_call_id === toolCallId)
+          if (existing) existing.content = message.content ?? ""
+          else owner.blocks.push({ type: "tool_result", content: message.content ?? "", tool_call_id: toolCallId })
         }
         continue
       }
@@ -220,7 +218,7 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
               : String(rawContent ?? "")
         const status = data.is_error === true
           ? "error"
-          : inferToolStatus(typeof content === "string" ? content : JSON.stringify(content))
+          : data._tool_pending === true ? "pending" : inferToolStatus(typeof content === "string" ? content : JSON.stringify(content))
         setToolCallStatus(owner, toolCallId, status, content, null)
         if (!owner.blocks.some((block) => block.type === "tool_result" && block.tool_call_id === toolCallId)) {
           owner.blocks.push({ type: "tool_result", content, tool_call_id: toolCallId })

@@ -294,7 +294,7 @@ export function ChatPanel({
   )
   const sendNewUserMessage = useCallback(
     (message: MessageContent, options?: ChatSendOptions) =>
-      sendUserMessage(message, mode, undefined, { ...options, queueWhenRunning: true }),
+      sendUserMessage(message, mode, undefined, options),
     [mode, sendUserMessage],
   )
   const answerQuestion = useCallback(

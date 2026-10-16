@@ -1,6 +1,5 @@
 package projections
 
-
 import (
 	"bytes"
 	"encoding/json"
@@ -463,11 +462,14 @@ func resolveHistoryDisplayName(base func(string) string, name string) string {
 // source_loop object in Python; keeping the optional source here lets the
 // history reducer use the same enrichment as the live path without changing
 // the long-standing helper signature used by other slices.
-func AttachToolResultToProjectionWithSource(projection *TurnProjection, toolCallID string, result any, durationMS *int, ranInParallel *bool, isError bool, sourceLoop map[string]string, startedAt *string) {
+func AttachToolResultToProjectionWithSource(projection *TurnProjection, toolCallID string, result any, durationMS *int, ranInParallel *bool, isError bool, sourceLoop map[string]string, startedAt *string, pending ...bool) {
 	if projection == nil {
 		return
 	}
 	status := ToolStatusFromResult(result)
+	if len(pending) > 0 && pending[0] {
+		status = ToolPending
+	}
 	if isError {
 		status = ToolError
 	}

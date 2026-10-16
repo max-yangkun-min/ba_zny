@@ -31,7 +31,10 @@ func (r *runState) prepareSteps() {
 func (r *runState) runStep(index int) (bool, error) {
 	e := r.e
 
-	if index > 0 && e.draining.Load() {
+	if finished, err := r.collectTools(); finished || err != nil {
+		return true, err
+	}
+	if index > 0 && e.draining.Load() && len(r.pendingTools) == 0 {
 		return true, r.handoff(index)
 	}
 
@@ -49,14 +52,18 @@ func (r *runState) runStep(index int) (bool, error) {
 	if err := r.review.collect(); err != nil {
 		return true, err
 	}
-	_, stopped, err := r.drainInputs()
+	inputCount, stopped, err := r.drainInputs()
 	if err != nil {
 		return true, err
 	}
 	if stopped {
 		return true, r.endRun(sessions.RunOutcome{Status: "interrupted", FinishReason: "user_stop"})
 	}
-	if r.spec.CompactionRatio > 0 && !r.compactedThisRun {
+	if inputCount > 0 {
+		// A new direction supersedes a finish/pause deferred by outstanding tools.
+		r.pendingPause, r.pendingTerminal = nil, nil
+	}
+	if r.spec.CompactionRatio > 0 && !r.compactedThisRun && len(r.pendingTools) == 0 {
 		if compactTip, compactErr := r.compact(r.branchTip, "auto"); compactErr == nil {
 			r.compactedThisRun = true
 			if err := r.rehydrateAfterCompaction(compactTip); err != nil {
@@ -70,6 +77,25 @@ func (r *runState) runStep(index int) (bool, error) {
 		} else if !errors.Is(compactErr, compaction.ErrSkipped) && e.Logger != nil {
 			e.Logger.Warn("pre-request compaction failed", "session_id", r.lookup.SessionID, "error_type", fmt.Sprintf("%T", compactErr))
 		}
+	}
+	r.steerDeadline = time.Time{}
+	if (r.pendingPause != nil || r.pendingTerminal != nil) && len(r.pendingTools) > 0 && r.workCtx.Err() == nil {
+		r.awaitToolsOrInput()
+		if index+1 >= r.maxTurns {
+			r.maxTurns = index + 2
+		}
+		return false, nil
+	}
+	if r.pendingPause != nil {
+		return true, r.endRun(pausedOutcome(r.pendingPause))
+	}
+	if r.pendingTerminal != nil {
+		structured, _ := json.Marshal(r.pendingTerminal)
+		status := "completed"
+		if message, _ := r.pendingTerminal["err_msg"].(string); strings.TrimSpace(message) != "" {
+			status = "failed"
+		}
+		return true, r.finishAndCompact(sessions.RunOutcome{Status: status, FinishReason: "terminal_tool", StructuredResult: structured})
 	}
 	stepStarted := time.Now()
 	if r.resuming || index > r.firstIndex {
@@ -106,6 +132,25 @@ func (r *runState) runStep(index int) (bool, error) {
 		return true, err
 	}
 	answer, finished, err := r.completeModel(start, boundary)
+	if errors.Is(err, llm.ErrSteered) {
+		boundary.BranchTip = r.branchTip
+		end, _ := sessions.StepEntry("step_end", boundary)
+		if _, err := r.handle.Append(r.ctx, end); err != nil {
+			return true, err
+		}
+		_, stopped, err := r.drainInputs()
+		r.steerDeadline = time.Time{}
+		if err != nil {
+			return true, err
+		}
+		if stopped {
+			return true, r.endRun(sessions.RunOutcome{Status: "interrupted", FinishReason: "user_stop"})
+		}
+		if index+1 >= r.maxTurns {
+			r.maxTurns = index + 2
+		}
+		return false, nil
+	}
 	if finished || err != nil {
 		return true, err
 	}
@@ -148,6 +193,28 @@ func (r *runState) runStep(index int) (bool, error) {
 		}
 	}
 	_ = start
+	if count, stopped, err := r.drainInputs(); err != nil {
+		return true, err
+	} else if stopped {
+		return true, r.endRun(sessions.RunOutcome{Status: "interrupted", FinishReason: "user_stop"})
+	} else if count > 0 {
+		r.pendingPause, r.pendingTerminal = nil, nil
+		if shouldReviewText(answer.Content) {
+			r.review.schedule("text_output")
+		}
+		if index+1 >= r.maxTurns {
+			r.maxTurns = index + 2
+		}
+		observability.Step("supplement", time.Since(stepStarted))
+		return false, nil
+	}
+	if len(r.pendingTools) > 0 && (terminal != nil || pause != nil || len(answer.ToolCalls) == 0) {
+		r.awaitToolsOrInput()
+		if index+1 >= r.maxTurns {
+			r.maxTurns = index + 2
+		}
+		return false, nil
+	}
 	if terminal != nil {
 		structured, err := json.Marshal(terminal)
 		if err != nil {
@@ -212,20 +279,7 @@ func (r *runState) runStep(index int) (bool, error) {
 			structured, _ := json.Marshal(result)
 			return true, r.finishAndCompact(sessions.RunOutcome{Status: "failed", FinishReason: "missing_result", StructuredResult: structured})
 		}
-		if count, stopped, err := r.drainInputs(); err != nil {
-			return true, err
-		} else if stopped {
-			return true, r.endRun(sessions.RunOutcome{Status: "interrupted", FinishReason: "user_stop"})
-		} else if count > 0 {
-			if shouldReviewText(answer.Content) {
-				r.review.schedule("text_output")
-			}
-			if index+1 >= r.maxTurns {
-				r.maxTurns = index + 2
-			}
-			observability.Step("supplement", time.Since(stepStarted))
-			return false, nil
-		}
+
 		observability.Step("completed", time.Since(stepStarted))
 		if r.workCtx.Err() != nil {
 			if _, _, err := r.drainInputs(); err != nil {
@@ -258,6 +312,9 @@ func (r *runState) completeModel(start sessions.Entry, boundary sessions.StepBou
 		PayloadImageRefs: payloadImageRefs(r.lookup.SessionID, r.imageCache),
 	})
 	onDelta := func(delta llm.DeltaEvent) {
+		if delta.Type == "llm:tool_call:arguments:delta" {
+			return
+		}
 		if delta.Reset {
 			deltaSeq = 0
 			_ = e.Redis.Publish(llmCtx, runner.Event{SessionID: r.lookup.SessionID,
@@ -269,7 +326,7 @@ func (r *runState) completeModel(start sessions.Entry, boundary sessions.StepBou
 		_ = e.Redis.Publish(llmCtx, runner.Event{SessionID: r.lookup.SessionID,
 			Kind: "llm_delta", StepLogSeq: start.LogSeq, DeltaSeq: deltaSeq, Payload: payload})
 	}
-	answer, err := e.Model.Complete(llmCtx, request, onDelta)
+	answer, err := r.sample(llmCtx, request, onDelta)
 	overflowFailure := ""
 	traceClosed := false
 	for recovery := 0; recovery < 3 && errors.Is(err, llm.ErrContextLengthExceeded) && r.workCtx.Err() == nil; recovery++ {
@@ -294,7 +351,7 @@ func (r *runState) completeModel(start sessions.Entry, boundary sessions.StepBou
 			llmCtx, finishLLM = e.Tracing.Start(r.workCtx, "llm.request", "llm.response", r.lookup.SessionID, r.claim.Request.RunID,
 				map[string]any{"model": r.spec.Provider.Model, "message_count": len(retry), "tool_count": len(tools)})
 			traceClosed = false
-			answer, err = e.Model.Complete(llmCtx, request, onDelta)
+			answer, err = r.sample(llmCtx, request, onDelta)
 			if errors.Is(err, llm.ErrContextLengthExceeded) {
 				overflowFailure = "当前模型暂时未能继续处理，请重试；已有对话仍保留"
 			}
@@ -310,6 +367,12 @@ func (r *runState) completeModel(start sessions.Entry, boundary sessions.StepBou
 	}
 	if err == nil && strings.TrimSpace(answer.Content) == "" && len(answer.ToolCalls) == 0 {
 		err = errors.New("模型未返回有效内容，请重试")
+	}
+	if errors.Is(err, llm.ErrSteered) {
+		answer = llm.Message{}
+		finishLLM(map[string]any{"status": "steered"})
+		_ = e.Redis.Publish(r.ctx, runner.Event{SessionID: r.lookup.SessionID, Kind: "llm_reset", StepLogSeq: start.LogSeq})
+		return answer, false, err
 	}
 	if err != nil {
 		if r.workCtx.Err() == nil {

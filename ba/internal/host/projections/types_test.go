@@ -71,7 +71,7 @@ func TestToolStatusFromResult(t *testing.T) {
 		in   any
 		want ToolCallStatus
 	}{
-		{`{"error":"bad"}`, ToolError}, {`{"result":{"error":"bad"}}`, ToolError}, {`"Cancelled by user"`, ToolCancelled}, {`plain`, ToolDone},
+		{`{"error":"bad"}`, ToolError}, {`{"result":{"error":"bad"}}`, ToolError}, {`"Cancelled by user"`, ToolCancelled}, {`plain`, ToolDone}, {`{"_tool_pending":true,"actual":42}`, ToolDone},
 	} {
 		if got := ToolStatusFromResult(tc.in); got != tc.want {
 			t.Errorf("%v: got %q want %q", tc.in, got, tc.want)
@@ -199,5 +199,27 @@ func TestSnapshotDurationOnlyComesFromModelTiming(t *testing.T) {
 	}
 	if got.DurationMS == nil || *got.DurationMS != 0 {
 		t.Fatalf("real zero duration must survive: %#v", got.DurationMS)
+	}
+}
+
+func TestPendingToolMetadataDoesNotConsumeResultContent(t *testing.T) {
+	r := NewHistoryReducer(NewProjectionBuilder(nil, nil))
+	entries := []map[string]any{
+		{"kind": "message", "id": "assistant", "message": map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"id": "slow", "type": "function", "function": map[string]any{"name": "Work", "arguments": "{}"}}}}},
+		{"kind": "message", "id": "pending", "message": map[string]any{"role": "tool", "tool_call_id": "slow", "content": `{"_tool_pending":true}`, "_tool_pending": true}},
+	}
+	if err := r.Append(entries, nil); err != nil {
+		t.Fatal(err)
+	}
+	if r.Turns()[0].ToolCalls[0].Status != ToolPending {
+		t.Fatal("pending metadata lost")
+	}
+	actual := `{"_tool_pending":true,"actual":42}`
+	if err := r.Append([]map[string]any{{"kind": "message", "id": "real", "message": map[string]any{"role": "tool", "tool_call_id": "slow", "content": actual}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	call := r.Turns()[0].ToolCalls[0]
+	if call.Status != ToolDone || call.Result != actual {
+		t.Fatalf("actual content misread: %+v", call)
 	}
 }

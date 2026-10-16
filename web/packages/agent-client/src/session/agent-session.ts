@@ -143,8 +143,7 @@ export interface SendOptions {
   refs?: import("../schemas/plugin-refs").MessageRef[]
   topicAssetRefs?: TopicAssetRef[]
   /**
-   * 声明"会话在跑就把这条消息放进等待队列"。默认不排队、运行中直接报错：
-   * 是否真的入队由服务端按运行状态判定（等待回答时发送即作答，不会被误排队）。
+   * 默认发送引导消息；显式为 true 时等待当前运行结束（等待回答时发送仍作答）。
    */
   queueWhenRunning?: boolean
 }
@@ -747,7 +746,6 @@ export class AgentSession {
   async send(content: MessageContent, options: SendOptions = {}): Promise<boolean> {
     this.runtime.ensureConnected()
     if (
-      (this.state.isStreaming && options.queueWhenRunning !== true) ||
       this.state.activeCompaction ||
       this.sendPending ||
       this.manualCompactionRequest
@@ -908,7 +906,6 @@ export class AgentSession {
     const contextAttachments = options.contextAttachments ? snapshotContextAttachments(options.contextAttachments) : undefined
     await this.ensureIdleBeforeSend()
     if (
-      (this.state.isStreaming && options.queueWhenRunning !== true) ||
       this.state.activeCompaction ||
       this.manualCompactionRequest
     ) {
@@ -918,7 +915,8 @@ export class AgentSession {
       return false
     }
     let appContext: Record<string, unknown> | undefined
-    if (this.getAppContext) {
+    // Active-run input inherits the admitted application snapshot.
+    if (this.getAppContext && !this.state.isStreaming) {
       try {
         const rawContext = await this.getAppContext()
         if (!isRecord(rawContext)) {
@@ -1030,6 +1028,14 @@ export class AgentSession {
             : "消息未被服务端接受",
           typeof response?.code === "string" ? response.code : undefined,
         )
+      }
+      if (optimisticTurnId) {
+        this.update((state) => {
+          const next = withTurns(state, state.turns.map((turn) =>
+            turn.turn_id === optimisticTurnId ? { ...turn, status: "completed" } : turn,
+          ))
+          return { ...next, askAnswers: state.askAnswers }
+        })
       }
       return true
     } catch (error) {

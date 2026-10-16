@@ -12,6 +12,7 @@ import (
 	"sync"
 	"unicode/utf8"
 
+	"github.com/blade-hq/blade-agent/ba/internal/host/chatqueue"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
@@ -157,6 +158,38 @@ func (c *chatRuntime) send(ctx context.Context, id socketiogateway.Identity, sid
 		return nil, err
 	}
 	busy := state.Status == "running" || state.MaintenanceRunID != "" || (state.Busy && state.Status != "completed" && state.Status != "failed" && state.Status != "interrupted")
+	var queueWhenRunning bool
+	_ = json.Unmarshal(payload["queue_when_running"], &queueWhenRunning)
+	if state.Source == "runner" && state.Status == "running" && state.RunID != "" && !queueWhenRunning {
+		if text, ok := plainChatInput(payload); ok {
+			requestID := pending.request
+			if requestID == "" {
+				requestID = rid
+			}
+			request := &requestID
+			queued, err := c.business.enqueue(ctx, sid, text, request, nil)
+			if err != nil {
+				return nil, err
+			}
+			for _, item := range queued.Items {
+				if item.RequestID != nil && *item.RequestID == requestID {
+					if item.Status != chatqueue.Delivering {
+						if snapshot, err := c.business.deliver(ctx, sid, item.ID, item.Version); err != nil {
+							// The accepted input remains in the durable queue if the run just ended.
+							if snapshot.SessionID == "" {
+								snapshot = queued
+							}
+							ack := queueAck("queued", snapshot, "")
+							ack["running"] = busy
+							return ack, nil
+						}
+					}
+					return map[string]any{"status": "accepted", "chat_run_id": state.RunID}, nil
+				}
+			}
+			return map[string]any{"status": "accepted", "chat_run_id": state.RunID}, nil
+		}
+	}
 	if busy || snapshot.Paused && state.Status != "waiting_for_input" {
 		if text, ok := queueableChatInput(payload); ok {
 			var request *string
@@ -254,8 +287,29 @@ func queueableChatInput(payload map[string]json.RawMessage) (string, bool) {
 	if !enabled {
 		return "", false
 	}
+	return plainChatInput(payload)
+}
+
+func plainChatInput(payload map[string]json.RawMessage) (string, bool) {
 	var message string
-	if json.Unmarshal(payload["message"], &message) != nil || strings.TrimSpace(message) == "" {
+	if json.Unmarshal(payload["message"], &message) != nil {
+		var parts []struct {
+			Type string  `json:"type"`
+			Text *string `json:"text"`
+		}
+		if json.Unmarshal(payload["message"], &parts) != nil {
+			return "", false
+		}
+		var text strings.Builder
+		for _, part := range parts {
+			if part.Type != "text" || part.Text == nil {
+				return "", false
+			}
+			text.WriteString(*part.Text)
+		}
+		message = text.String()
+	}
+	if strings.TrimSpace(message) == "" {
 		return "", false
 	}
 	options := map[string]json.RawMessage{}

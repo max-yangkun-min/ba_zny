@@ -321,7 +321,7 @@ test("层序：宿主先加载的普通 CSS 也能压过 SDK 兜底（不需要 
 
   expect(styles.scrollPaddingLeft).toBe("3px")
   expect(styles.bubbleBackground).toBe("rgb(255, 0, 0)")
-  expect(styles.bubbleRadius).toBe("20px")
+  expect(styles.bubbleRadius).toBe("24px")
 })
 
 test("层序：SDK 自己那几条要压过工具类的规则仍然生效", async ({ page }) => {

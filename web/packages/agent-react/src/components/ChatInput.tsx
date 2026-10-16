@@ -1,11 +1,12 @@
 import { ArrowUp, Loader2, Square } from "lucide-react"
 import { useRef, useState, type CSSProperties, type KeyboardEvent } from "react"
+import { isQueueShortcut, queueShortcutLabel } from "../lib/message-shortcuts"
 import { cn } from "../lib/utils"
 
 interface Props {
   value: string
   onValueChange: (value: string) => void
-  onSend: (text: string) => boolean | Promise<boolean>
+  onSend: (text: string, queueWhenRunning?: boolean) => boolean | Promise<boolean>
   onStop: () => void
   isStreaming: boolean
   isStopping?: boolean
@@ -73,13 +74,13 @@ export function ChatInput({
     (trimmed.length > 0 || hasAttachments) &&
     (!isStreaming || (queueWhileRunning && !hasAttachments && !isStopping))
 
-  const handleSend = async () => {
+  const handleSend = async (queueWhenRunning = false) => {
     if (!canSend || sending.current) return
     sending.current = true
     setIsSending(true)
     const submitted = value
     try {
-      const accepted = await onSend(trimmed)
+      const accepted = await onSend(trimmed, queueWhenRunning)
       if (accepted === false) return
       if (latestValue.current === submitted) onValueChange("")
     } finally {
@@ -98,7 +99,7 @@ export function ChatInput({
       keyCode: event.nativeEvent.keyCode,
     }, false)) {
       event.preventDefault()
-      void handleSend()
+      void handleSend(isQueueShortcut(event))
     }
   }
 
@@ -148,17 +149,17 @@ export function ChatInput({
           {isStreaming ? (
             <>
               {queueWhileRunning ? (
-                <button type="button" onClick={handleSend} disabled={!canSend} aria-label="加入排队" title="加入排队" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] disabled:opacity-40"><ArrowUp size={15} /></button>
+                <button type="button" onClick={() => void handleSend()} disabled={!canSend} aria-label="发送引导消息" title="发送引导消息" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] disabled:opacity-40"><ArrowUp size={15} /></button>
               ) : null}
               <button type="button" onClick={onStop} disabled={isStopping} aria-label={isStopping ? "正在停止" : "停止回复"} title={isStopping ? "正在停止" : "停止回复"} className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--muted))] text-[hsl(var(--foreground))] transition-opacity hover:opacity-90 disabled:opacity-60">{isStopping ? <Loader2 size={14} className="animate-spin" /> : <Square size={12} fill="currentColor" />}</button>
             </>
           ) : (
             <button
               type="button"
-              onClick={handleSend}
+              onClick={() => void handleSend()}
               disabled={!canSend}
-              aria-label="发送消息"
-              title="发送消息"
+              aria-label="发送引导消息"
+              title="发送引导消息"
               className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
             >
               <ArrowUp size={15} />
@@ -166,6 +167,7 @@ export function ChatInput({
           )}
         </div>
       </div>
+      {trimmed && canSend && !hasAttachments && <div className="mx-auto mt-1 max-w-[748px] text-right text-[11px] text-[hsl(var(--muted-foreground))]">{queueShortcutLabel()} · 排队消息</div>}
     </div>
   )
 }

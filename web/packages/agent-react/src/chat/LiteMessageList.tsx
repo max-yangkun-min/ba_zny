@@ -40,6 +40,7 @@ type TextRow = {
   text: string
   entryIds: string[]
   failed?: boolean
+  sending?: boolean
   citations?: Record<number, CitationEntry>
 }
 type MemoryRefsRow = { type: "memory-refs"; key: string; refs: NonNullable<ChatMessage["memory_refs"]> }
@@ -152,6 +153,7 @@ export function buildLiteRows({
             type: "text",
             key: block.message.render_id ?? block.key,
             role,
+            sending: role === "user" && block.message.status === "streaming",
             text,
             entryIds: block.message.entry_id ? [block.message.entry_id] : [],
           }
@@ -599,7 +601,7 @@ function PlainTextMessage({
   if (row.role === "user") {
     return (
       <div className="flex justify-end">
-        <div className="max-w-[82%] rounded-[18px] rounded-br-[6px] border border-[hsl(var(--user-msg-border))] bg-[hsl(var(--user-msg-bg))] px-4 py-3 text-sm leading-6 text-[hsl(var(--user-msg-fg))]">
+        <div className={`max-w-[82%] rounded-[24px] bg-[hsl(var(--user-msg-bg))] px-4 py-2.5 text-base leading-[1.7] transition-colors duration-200 ${row.sending ? "text-[hsl(var(--muted-foreground))]" : "text-[hsl(var(--user-msg-fg))]"}`}>
           {markdown}
         </div>
       </div>

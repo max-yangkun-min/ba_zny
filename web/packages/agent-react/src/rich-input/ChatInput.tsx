@@ -1,3 +1,4 @@
+import { isQueueShortcut, queueShortcutLabel } from "../lib/message-shortcuts"
 import { PluginMention, isPluginSuggestionItem } from "./extensions/plugin-mention"
 import { getPluginSuggestionItems, pluginRefsForSend } from "./lib/plugin-suggestions"
 import { collectMessageMentions } from "./lib/composer-content"
@@ -1122,7 +1123,7 @@ export function ChatInput({
 
   const stableAppendFiles = useEffectEvent((files: FileList | File[]) => appendFiles(files))
 
-  const stableHandleSubmit = useEffectEvent(() => handleSubmit())
+  const stableHandleSubmit = useEffectEvent((queueWhenRunning = false) => handleSubmit(queueWhenRunning))
 
   const getEditorState = useEffectEvent(() => ({
     input,
@@ -1438,7 +1439,7 @@ export function ChatInput({
             if (state.connectionStatus !== "connected") {
               return true
             }
-            void state.handleSubmit()
+            void state.handleSubmit(isQueueShortcut(event))
             return true
           }
 
@@ -1629,7 +1630,12 @@ export function ChatInput({
     }
   }, [activeSessionId, isRecording])
 
-  const handleSubmit = async () => {
+  const hasRunningSendBlockers = () => {
+    const json = editor?.getJSON()
+    return composerAttachments.length > 0 || collectMessageMentions(json).length > 0 || collectTopicAssetMentions(json).length > 0
+  }
+
+  const handleSubmit = async (queueWhenRunning = false) => {
     if (connectionStatus !== "connected") {
       return
     }
@@ -1644,12 +1650,9 @@ export function ChatInput({
       notifyChat(environment, "info", "当前回复尚未结束，请等待本轮结束后再发送")
       return
     }
-    if (isStreaming) {
-      const json = editor?.getJSON()
-      if (composerAttachments.length > 0 || collectMessageMentions(json).length > 0 || collectTopicAssetMentions(json).length > 0) {
-        notifyChat(environment, "info", "当前回复尚未结束，带附件或引用的消息请等待本轮结束后再发送")
-        return
-      }
+    if (isStreaming && hasRunningSendBlockers()) {
+      notifyChat(environment, "info", "当前回复尚未结束，带附件或引用的消息请等待本轮结束后再发送")
+      return
     }
     if (!isStreaming) {
       const modelGate = gateSendWhileModelLoading(isModelLoading, hasComposerContent)
@@ -1842,6 +1845,7 @@ export function ChatInput({
       try {
         accepted = await onSend(nextPayload, {
           targetSessionId: uploadTargetSessionId,
+          queueWhenRunning,
           model: submitModels.sendModel,
           thinkingOverride:
             thinkingAvailable && selectedReasoningLevel ? true : undefined,
@@ -1971,6 +1975,9 @@ export function ChatInput({
     isSubmitting ||
     hasUploadingFiles ||
     (!input.trim() && !hasValidAttachments && !hasRenderedAttachments && !hasPendingContexts)
+
+  const showQueueShortcut = Boolean(input.trim()) && !isSendDisabled && !isStopping && !isRecording &&
+    (!isStreaming || (queueWhileRunning && !hasRunningSendBlockers()))
 
   return (
     <>
@@ -2387,6 +2394,7 @@ export function ChatInput({
                 ) : null}
               </div>
               <div className="flex min-h-10 items-center gap-1.5">
+                {showQueueShortcut && <span className="mr-1 text-[11px] text-[hsl(var(--muted-foreground))]">{queueShortcutLabel()} · 排队消息</span>}
                 {slotBeforeSend}
                 {!isStreaming && !isCompacting && asrEnabled && (isRecording || isVoiceStarting || !hasComposerContent) ? (
                   <button
@@ -2414,10 +2422,10 @@ export function ChatInput({
                     {submitWhileRunning ? (
                       <button
                         type="button"
-                        onClick={handleSubmit}
+                        onClick={() => void handleSubmit()}
                         disabled={isSendDisabled || isRecording}
-                        aria-label="加入排队"
-                        title="加入排队"
+                        aria-label="发送引导消息"
+                        title="发送引导消息"
                         className="flex h-10 w-10 items-center justify-center rounded-full bg-[hsl(213_94%_55%)] text-white disabled:opacity-25"
                       >
                         {isSubmitting ? <Loader2 size={16} className="animate-spin" /> : <Send size={16} />}
@@ -2451,15 +2459,15 @@ export function ChatInput({
                 ) : !isRecording && hasComposerContent ? (
                   <button
                     type="button"
-                    onClick={handleSubmit}
+                    onClick={() => void handleSubmit()}
                     disabled={isSendDisabled}
-                    aria-label="发送消息"
+                    aria-label="发送引导消息"
                     title={
                       isModelLoading
                         ? "正在加载模型配置"
                         : !hasAvailableModel
                           ? modelAvailabilityMessage
-                          : "发送消息"
+                          : "发送引导消息"
                     }
                     className="flex h-10 w-10 items-center justify-center rounded-full bg-[hsl(213_94%_55%)] text-white transition-colors duration-[120ms] ease-out hover:bg-[hsl(213_94%_48%)] disabled:opacity-25"
                   >

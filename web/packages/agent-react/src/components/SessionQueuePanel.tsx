@@ -253,7 +253,7 @@ export function SessionQueuePanel({
                   requeuePending.current = false
                   setRequeueing(false)
                 }
-              }}>作为新消息排队</button>}
+              }}>作为排队消息发送</button>}
             </div>
           </div>
         )}
@@ -404,7 +404,7 @@ export function SessionQueuePanel({
                       <button
                         type="button"
                         aria-label={`立刻发送第 ${position} 条`}
-                        title={deliverable ? "立刻发送" : "当前没有可接收补充的任务"}
+                        title={deliverable ? "发送引导消息" : "当前没有可接收补充的任务"}
                         disabled={busy || !deliverable}
                         onClick={() => onDeliver(item)}
                         className={LABEL_BUTTON}

@@ -298,6 +298,7 @@ func annotateImageParts(message map[string]any) {
 }
 
 func repairToolSequences(messages []any) []any {
+	messages = llm.ResolvePendingResults(messages)
 	result := make([]any, 0, len(messages))
 	for i := 0; i < len(messages); i++ {
 		message := messages[i].(map[string]any)

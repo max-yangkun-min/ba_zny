@@ -80,7 +80,7 @@ func TestStreamFailureReturnsOnlyVisiblePartialMessage(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			message, err := New().Complete(ctx, Request{URL: server.URL, Model: "m"}, func(delta DeltaEvent) {
-				if failure == "cancel" && delta.Type == "llm:tool_call:arguments:delta" {
+				if failure == "cancel" && delta.Type == "llm:content:delta" {
 					cancel()
 				}
 			})

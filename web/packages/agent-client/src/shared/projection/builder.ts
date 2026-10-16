@@ -870,7 +870,7 @@ export class ClientProjectionBuilder {
     const streamedResult = state.toolCalls.find((toolCall) => toolCall.id === toolCallId)?.result
     const content =
       payload.content_from_deltas === true ? (streamedResult ?? "") : payload.content ?? ""
-    const status = payload.is_error === true ? "error" : toolStatusFromResult(content)
+    const status = payload.is_error === true ? "error" : payload._tool_pending === true ? "pending" : toolStatusFromResult(content)
     const rawDuration = payload.duration_ms
     const durationMs =
       typeof rawDuration === "number" && rawDuration >= 0

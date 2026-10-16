@@ -50,7 +50,11 @@ func (q queueBusiness) deliver(ctx context.Context, sid, id string, version int6
 	}
 	item.Status, item.RunID, item.Error = chatqueue.Delivering, &state.RunID, nil
 	item.Version++
-	payload, err := json.Marshal(map[string]string{"run_id": state.RunID, "message": item.Content})
+	values := map[string]string{"run_id": state.RunID, "message": item.Content}
+	if item.RequestID != nil {
+		values["client_request_id"] = *item.RequestID
+	}
+	payload, err := json.Marshal(values)
 	if err == nil {
 		err = q.command(deliveryCtx, sid, runner.Command{ID: item.ID, Kind: "AppendInput", Payload: payload})
 	}

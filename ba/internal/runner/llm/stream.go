@@ -22,7 +22,6 @@ type streamBlock struct {
 type streamToolCall struct {
 	call    ToolCall
 	args    strings.Builder
-	pending []string
 	created bool
 }
 
@@ -111,20 +110,13 @@ func (s *streamAccumulator) appendTool(index int, id, kind, name, arguments stri
 	}
 	if arguments != "" {
 		call.args.WriteString(arguments)
-		call.pending = append(call.pending, arguments)
 	}
 	// Providers may send arguments before the call identity. Do not invent an
-	// ID or show an unaddressable tool; flush those fragments once identified.
+	// ID or show an unaddressable tool. Parameters remain private until completion.
 	if !call.created && call.call.ID != "" && call.call.Function.Name != "" {
 		call.created = true
 		s.blocks = append(s.blocks, &streamBlock{kind: "tool_call", call: call})
 		s.emit(DeltaEvent{Type: "llm:tool_call:created", ID: call.call.ID, Name: call.call.Function.Name})
-	}
-	if call.created {
-		for _, fragment := range call.pending {
-			s.emit(DeltaEvent{Type: "llm:tool_call:arguments:delta", ID: call.call.ID, ArgumentsDelta: fragment})
-		}
-		call.pending = nil
 	}
 }
 

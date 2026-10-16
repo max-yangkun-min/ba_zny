@@ -331,7 +331,8 @@ func (r *HistoryReducer) Append(entries, annotations []map[string]any) error {
 			entryID = b.nextTurnID(role)
 		}
 		if role == "tool" {
-			if index, ok := r.lastAssistant[loopID]; ok && index < len(r.projections) {
+			toolID := asString(message["tool_call_id"])
+			if index, ok := r.toolTurns[toolID]; ok && index < len(r.projections) && r.projections[index].LoopID == loopID {
 				result := valueOr(message["content"], "")
 				duration := truncatedNonNegativeIntPtr(message["_duration_ms"])
 				var parallel *bool
@@ -347,7 +348,7 @@ func (r *HistoryReducer) Append(entries, annotations []map[string]any) error {
 				if sourceLoop == nil {
 					sourceLoop = SourceLoopFor(loopID, b.LoopDescriptions)
 				}
-				AttachToolResultToProjectionWithSource(r.touch(index), toolID, result, duration, parallel, pycompat.Truthy(message["_error"]), sourceLoop, startedAt)
+				AttachToolResultToProjectionWithSource(r.touch(index), toolID, result, duration, parallel, pycompat.Truthy(message["_error"]), sourceLoop, startedAt, message["_tool_pending"] == true)
 				applyToolEvidence(r.touch(index).ToolCalls, toolID, message["_evidence"], ToolDone)
 			}
 			for _, event := range EventsFromRecord(entry) {

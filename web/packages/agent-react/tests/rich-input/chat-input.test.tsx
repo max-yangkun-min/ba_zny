@@ -103,6 +103,7 @@ describe("富输入运行中提交", () => {
   it("没有队列面板的宿主：运行中不给排队入口，草稿保留", async () => {
     const onSend = vi.fn(() => true)
     renderRunning(onSend, { queueWhileRunning: false })
+    expect(container.textContent).not.toContain("排队消息")
     await pressEnter()
 
     expect(onSend).not.toHaveBeenCalled()
@@ -120,6 +121,7 @@ describe("富输入运行中提交", () => {
   it("运行中带附件不能提交（队列条目只存正文）", async () => {
     const onSend = vi.fn(() => true)
     renderRunning(onSend, { withAttachment: true })
+    expect(container.textContent).not.toContain("排队消息")
     await pressEnter()
 
     expect(onSend).not.toHaveBeenCalled()

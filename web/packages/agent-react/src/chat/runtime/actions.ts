@@ -45,8 +45,7 @@ export interface ChatSendExtras {
   whatif?: SendOptions["whatif"]
   replayDecision?: SendOptions["replayDecision"]
   /**
-   * 声明「会话在跑就把这条消息放进等待队列」。只有渲染了队列面板、能展示等待消息的宿主才该传：
-   * 没有面板时排队等于消息凭空消失。
+   * 默认发送引导消息；显式为 true 时，等待当前运行结束后处理。
    */
   queueWhenRunning?: boolean
 }

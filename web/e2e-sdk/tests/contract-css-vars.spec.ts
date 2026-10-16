@@ -360,18 +360,20 @@ function partBorder(page: Page, id: string, part: string) {
   )
 }
 
-test("契约·CSS 变量：Tailwind 边框与阴影在 Shadow DOM 里可见（输入区上边框、输入框卡片、用户气泡、弹出层）", async ({ page }) => {
+test("契约·CSS 变量：Tailwind 边框与阴影在 Shadow DOM 里可见（输入区上边框、输入框卡片、弹出层）", async ({ page }) => {
   // #3080：Tailwind 的 border / shadow / ring 工具类都靠 @property 注册的 --tw-* 变量，
   // @property 在 Shadow DOM 里不生效，曾导致 <blade-chat> 里所有 Tailwind 边框线型为 none、阴影消失。
   await openPage(page)
   await mount(page, "borders")
   await sendAndSettle(page, "borders", "边框", "echo: 边框")
 
-  for (const part of ["input", "input-inner", "user-bubble"]) {
+  for (const part of ["input", "input-inner"]) {
     const border = await partBorder(page, "borders", part)
     expect(border?.style, part).toBe("solid")
     expect(Number.parseFloat(border?.width ?? "0"), part).toBeGreaterThan(0)
   }
+  // #3677：普通用户气泡采用 PA 的无边框样式。
+  expect(Number.parseFloat((await partBorder(page, "borders", "user-bubble"))?.width ?? "0")).toBe(0)
   await page.locator("#borders").getByRole("button", { name: /插件/ }).first().click()
   await expect
     .poll(() =>

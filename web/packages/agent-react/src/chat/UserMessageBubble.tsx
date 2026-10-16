@@ -1,7 +1,6 @@
 import { ContextAttachmentPills } from "./ContextAttachmentPills"
 import { MessageImage } from "../components/MessageImage"
 import { chatErrorForDisplay } from "@blade-hq/agent-client"
-import { Loader2 } from "lucide-react"
 import { useEffect, useState } from "react"
 import { useOptionalBladeClient } from "../context"
 import { extractTextAttachments, getFileParts, getImageParts, getTextContent } from "@blade-hq/agent-client/internal"
@@ -259,27 +258,19 @@ export function UserMessageBubble({ message, className }: UserMessageProps) {
         {trimmedClean && (
           customBubble != null ? customBubble : <div
             part="user-bubble"
-            className="blade-chat-user-bubble max-w-full rounded-[20px] rounded-br-[6px] border border-[hsl(var(--user-msg-border))] bg-[hsl(var(--user-msg-bg))] px-[18px] py-[13px] text-sm leading-[1.65] text-[hsl(var(--user-msg-fg))]">
+            className={cn("blade-chat-user-bubble max-w-full rounded-[24px] bg-[hsl(var(--user-msg-bg))] px-4 py-2.5 text-base leading-[1.7] transition-colors duration-200",
+              isSending(message) ? "text-[hsl(var(--muted-foreground))]" : "text-[hsl(var(--user-msg-fg))]")}>
             <MarkdownContent
-              className={USER_MESSAGE_MARKDOWN_CLASS}
+              className={cn(USER_MESSAGE_MARKDOWN_CLASS, "text-inherit [&_strong]:text-inherit [&_p]:text-inherit")}
               controls={{ code: true }}
             >
               {cleanText}
             </MarkdownContent>
           </div>
         )}
-        {trimmedClean &&
-          (isSending(message) ? (
-            <div className="flex items-center gap-1 pr-1 text-[11px] font-medium text-[hsl(var(--muted-foreground))/0.85]">
-              <Loader2 size={12} className="animate-spin" aria-hidden="true" />
-              <span>发送中</span>
-            </div>
-          ) : (
-            <MessageActions
-              content={cleanText}
-              className="opacity-0 [@media(hover:none)]:opacity-100 transition-opacity group-hover:opacity-100"
-            />
-          ))}
+        {trimmedClean && !isSending(message) && (
+          <MessageActions content={cleanText} className="opacity-0 transition-opacity group-hover:opacity-100 [@media(hover:none)]:opacity-100" />
+        )}
       </div>
     </div>
   )

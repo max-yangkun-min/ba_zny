@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/url"
 	"sync/atomic"
+	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
@@ -18,7 +19,20 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
 )
 
+type steerNotice struct {
+	id string
+	at time.Time
+}
+
 type runState struct {
+	activeTools                   map[*scheduledTool]bool
+	steers                        chan steerNotice
+	consumedSteers                map[string]bool
+	steerDeadline                 time.Time
+	pendingPause, pendingTerminal map[string]any
+	pendingTools                  []*scheduledTool
+	toolWake                      chan struct{}
+
 	configurationStamp                                                             sessions.ConfigurationStamp
 	prepared                                                                       serverapi.PreparedRun
 	review                                                                         *planReviewer
@@ -94,6 +108,10 @@ func (r *runState) afterSnapshotOutcome(outcome sessions.RunOutcome) sessions.Ru
 }
 
 func (r *runState) endOwned(endCtx context.Context, owned *runner.RunHandle, outcome sessions.RunOutcome) error {
+	var toolErr error
+	if len(r.activeTools) > 0 {
+		toolErr = r.closeTools(endCtx, owned)
+	}
 
 	r.snapshotCurrent(owned)
 	if state := CWDStateFromContext(r.ctx); state != nil {
@@ -110,7 +128,7 @@ func (r *runState) endOwned(endCtx context.Context, owned *runner.RunHandle, out
 	if err == nil {
 		r.runStatus = outcome.Status
 	}
-	return errors.Join(stopErr, err)
+	return errors.Join(toolErr, stopErr, err)
 }
 
 func (r *runState) compact(tip, trigger string) (string, error) {
@@ -127,6 +145,14 @@ func (r *runState) drainInputs() (int, bool, error) {
 
 	entries, stopped, err := r.handle.DrainRunCommands(r.ctx, r.claim.Request.RunID, r.branchTip, false)
 	for _, entry := range entries {
+		var commandID string
+		_ = json.Unmarshal(entry.Extra["command_id"], &commandID)
+		if commandID != "" {
+			if r.consumedSteers == nil {
+				r.consumedSteers = map[string]bool{}
+			}
+			r.consumedSteers[commandID] = true
+		}
 		r.branchTip = entry.ID
 		var message map[string]any
 		if json.Unmarshal(entry.Message, &message) == nil {
