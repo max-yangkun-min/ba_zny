@@ -41,6 +41,8 @@ export interface SessionPluginConfigFormProps {
   failure: string | null
   onSubmit: (draft: SessionPluginConfigDraft) => void
   onCancel: () => void
+  submitLabel?: string
+  submittingLabel?: string
 }
 
 interface ConfigFormContext {
@@ -310,6 +312,8 @@ export function SessionPluginConfigForm({
   failure,
   onSubmit,
   onCancel,
+  submitLabel = "保存",
+  submittingLabel = "保存中…",
 }: SessionPluginConfigFormProps) {
   const [initial] = useState(() => createConfigDraft(config))
   const [values, setValues] = useState(initial.values)
@@ -426,7 +430,7 @@ export function SessionPluginConfigForm({
             取消
           </button>
           <button type="submit" disabled={submitting}>
-            {submitting ? "保存中…" : "保存"}
+            {submitting ? submittingLabel : submitLabel}
           </button>
         </div>
       </Form>

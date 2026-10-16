@@ -1264,3 +1264,21 @@ def test_chrome_cli_resolves_new_arm64_playwright_layout(tmp_path) -> None:
             f"布局 {relative} 没解析出可执行文件（实际 {result.stdout.strip()!r}）；"
             "候选列表可能又写死成了另一代 Playwright 的目录命名"
         )
+
+
+def test_duplicate_urls_do_not_attach_to_a_page():
+    source = CHROME_CLI.read_text(encoding="utf-8")
+    start = source.index("def resolve_page_ids(")
+    end = source.index("\n\n#: browserd", start)
+    scope = {"_all_target_infos": lambda browser: [
+        {"type": "page", "url": "https://same.example", "targetId": "a"},
+        {"type": "page", "url": "https://same.example", "targetId": "b"},
+    ]}
+    exec(source[start:end], scope)
+    class Page:
+        url = "https://same.example"
+    class Context:
+        pages = [Page(), Page()]
+        def new_cdp_session(self, page):
+            raise AssertionError("ambiguous renderer must never be attached")
+    assert scope["resolve_page_ids"](object(), Context()) == {}

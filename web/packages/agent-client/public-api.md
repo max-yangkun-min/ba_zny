@@ -416,11 +416,14 @@ url: string | null | undefined
 ## `ConnectorsResource` (class)
 
 ```ts
+bindBrowserAuthorizationFrame: (frame: HTMLIFrameElement, name: string) => () => void
+browserAuthorizationUrl: (name: string) => string
 connect: (name: string, update: SessionPluginConfigUpdate & { session_id?: string; }, init?: RequestInit) => Promise<ConnectorConnectionView>
 disconnect: (name: string) => Promise<ConnectorConnectionView>
 list: (init?: RequestInit) => Promise<{ connectors: AccountConnector[]; }>
 listForSession: (sessionId: string, init?: RequestInit) => Promise<{ connectors: AccountConnector[]; }>
 read: (name: string, init?: RequestInit) => Promise<ConnectorConnectionView>
+startBrowserAuthorization: (name: string, sessionId?: string) => Promise<{ session_id: string; view: ConnectorConnectionView; }>
 verify: (name: string) => Promise<ConnectorConnectionView>
 ```
 

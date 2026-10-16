@@ -113,11 +113,12 @@ export function useManualControl(sessionId: string) {
       )
     }
     manualControlQueueRef.current = manualControlQueueRef.current.then(run)
+    return manualControlQueueRef.current
   }
   const stopFollow = () => {
     followPausedRef.current = false
     setFollowPaused(false)
-    notifyManualControl("stop")
+    return notifyManualControl("stop")
   }
   const pauseFollow = () => {
     if (!followPausedRef.current) {

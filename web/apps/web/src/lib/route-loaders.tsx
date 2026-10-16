@@ -248,3 +248,5 @@ export const anonymousSessionPageRoute = createRouteLoader(
   () => import("../pages/AnonymousSessionPage"),
   "AnonymousSessionPage",
 )
+
+export const connectorAuthorizationPageRoute = createRouteLoader(["/connector-auth/:name"], () => import("@/pages/ConnectorAuthorizationPage"), "ConnectorAuthorizationPage")

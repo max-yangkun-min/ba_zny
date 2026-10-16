@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -92,6 +93,7 @@ func (h *connectorHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tool := pkg.Connector.Lifecycle.Verify
+	loginSession := ""
 	if r.Method == http.MethodPut {
 		var update struct {
 			pluginconfig.Update
@@ -104,8 +106,21 @@ func (h *connectorHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if pkg.Connector.Authorization != nil {
-			writeJSONError(w, 422, "请使用网页登录入口连接此账号")
-			return
+			var ownedSession string
+			if update.SessionID == "" {
+				writeJSONError(w, 403, "请使用自己的沙盒登录页面完成认证")
+				return
+			}
+			lookupErr := h.store.DB.QueryRowContext(ctx, `SELECT id FROM sessions WHERE id=$1 AND user_id=$2`, update.SessionID, user).Scan(&ownedSession)
+			if errors.Is(lookupErr, sql.ErrNoRows) {
+				writeJSONError(w, 403, "请使用自己的沙盒登录页面完成认证")
+				return
+			}
+			if lookupErr != nil {
+				writeJSONError(w, 503, "登录服务暂时不可用，请稍后重试")
+				return
+			}
+			loginSession = update.SessionID
 		}
 		var revision int64
 		if contract == nil || len(contract.Fields) == 0 {
@@ -141,6 +156,9 @@ func (h *connectorHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	identity := sessionmcp.Identity{UserID: user, SessionID: "user:" + user}
+	if loginSession != "" {
+		identity.SessionID = loginSession
+	}
 	result, err := h.dispatcher.AdmitAndDispatch(ctx, identity, "plugin:"+name+"/"+tool.Server, tool.Tool, map[string]any{}, sessionmcp.ConnectionPurpose)
 	if err != nil {
 		var admission sessionmcp.AdmissionError

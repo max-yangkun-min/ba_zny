@@ -15,10 +15,12 @@ import {
 import "@/agent/cards/register"
 import { holdSocketConnection } from "@/agent/sockets/startup-connection-gate"
 import { QueryClient } from "@tanstack/react-query"
-import { StrictMode } from "react"
+import { lazy, Suspense, StrictMode, useEffect, useState } from "react"
 import { createRoot } from "react-dom/client"
 import { Toaster } from "sonner"
 import { App } from "./App"
+import { Router, Route } from "wouter"
+import { isConnectorAuthFrame, receiveConnectorFrameIdentity, connectorFrameClientOptions, getConnectorAuthBasePath } from "./lib/connector-auth-frame"
 import "./app.css"
 import { AppCrashBoundary } from "./components/common/AppCrashBoundary"
 import { appDevBoardProjectQueryKey } from "./components/layout/app-dev-board-project"
@@ -57,7 +59,17 @@ const queryClient = new QueryClient({
 
 ;(globalThis as { __agentQueryClient?: QueryClient }).__agentQueryClient = queryClient
 
-const client = bootstrapBladeClient({ baseUrl: "" })
+const connectorBasePath = getConnectorAuthBasePath(window.location.pathname)
+const client = bootstrapBladeClient({ baseUrl: connectorBasePath === null ? "" : `${window.location.origin}${connectorBasePath}`, ...(isConnectorAuthFrame ? connectorFrameClientOptions() : {}) })
+const connectorIdentity = isConnectorAuthFrame ? receiveConnectorFrameIdentity().then((token) => { client.setToken(token); return "" }).catch((error) => error instanceof Error ? error.message : "登录入口无效，请从连接器设置重新打开") : null
+const ConnectorFramePage = lazy(() => import("./pages/ConnectorAuthorizationPage").then((module) => ({ default: module.ConnectorAuthorizationPage })))
+function ConnectorFrameEntry() {
+ const [ready,setReady]=useState(false)
+ const [failure,setFailure]=useState("")
+ useEffect(() => { let disposed=false; connectorIdentity?.then((error) => {if(!disposed){if(error)setFailure(error);else setReady(true)}});return()=>{disposed=true} },[])
+ if(failure)return <main role="alert" className="p-4">{failure}</main>
+ return ready ? <Suspense fallback={<p>正在准备登录页面…</p>}><Router base={getConnectorAuthBasePath(window.location.pathname) ?? ""}><Route path="/connector-auth/:name" component={ConnectorFramePage} /></Router></Suspense> : <p>正在确认登录身份…</p>
+}
 getSocket().setStreamTokens(useRenderModeStore.getState().renderMode !== "lite")
 
 useRenderModeStore.subscribe((state, previous) => {
@@ -144,10 +156,11 @@ async function loadRuntimeConfig() {
   }
 }
 
-void startAppBootstrap()
-
-void loadRuntimeConfig()
-void initializePlatformEndpoints()
+if (!isConnectorAuthFrame) {
+ void startAppBootstrap()
+ void loadRuntimeConfig()
+ void initializePlatformEndpoints()
+}
 
 const OVERSIZED_FILE_TOASTER_ID = "oversized-file-toast"
 
@@ -186,7 +199,7 @@ function mountApp() {
       <BladeClientProvider client={client}>
         <AuthQueryClientProvider>
           <AppCrashBoundary>
-            <App />
+            {isConnectorAuthFrame ? <ConnectorFrameEntry /> : connectorBasePath === null ? <App /> : <Router base={connectorBasePath}><App /></Router>}
           </AppCrashBoundary>
           <AppToaster />
         </AuthQueryClientProvider>

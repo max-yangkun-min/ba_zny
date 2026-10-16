@@ -21,11 +21,18 @@ export {
   isTerminalBrowserStreamError,
 } from "./browser-mirror/browser-mirror-utils"
 
-export function BrowserMirror({ sessionId }: { sessionId: string }) {
+export function BrowserMirror({ sessionId, initialManual = false, onControlReady }: { sessionId: string; initialManual?: boolean; onControlReady?: (control: { release: () => Promise<void>; resume: () => void }) => void }) {
   const stageRef = useRef<HTMLDivElement>(null)
   const [stage, setStage] = useState({ w: 0, h: 0 })
   const { followPaused, followPausedRef, notifyManualControl, pauseFollow, stopFollow } =
     useManualControl(sessionId)
+  // Login pages are explicitly opened for the user to enter credentials.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: start once per login panel, using its existing controller lifecycle
+  useEffect(() => { if (initialManual) pauseFollow() }, [sessionId, initialManual])
+  // The user explicitly hands control back before the connector verifies login.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: provide this panel's release function, not a new controller
+  useEffect(() => { onControlReady?.({ release: () => stopFollow(), resume: () => pauseFollow() }) }, [sessionId, onControlReady])
+  // agent 最近活跃标签（WS 的 active 广播写入），退出接管时跳回。
   const agentActiveRef = useRef("")
   const health = useBrowserHealth(sessionId)
   const { tabs, setTabs, target, setTarget, newTab, closeTab, onUserTabClick, followNewTab } = useBrowserTabs({

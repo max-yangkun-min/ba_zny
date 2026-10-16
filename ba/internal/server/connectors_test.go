@@ -290,4 +290,56 @@ func TestSandboxConnectorsWithoutHub(t *testing.T) {
 		t.Fatal("long slug failed preparation", err)
 	}
 
+	manifest["name"] = "public"
+	// Browser authentication must reject foreign/missing sessions before
+	// revoking a connection or preparing any runtime.
+	// A fresh login session has no chat connector selection: connecting must
+	// not depend on activation, and must not implicitly activate business tools.
+	if _, err := db.Exec(`UPDATE sessions SET plugin_selection='[]' WHERE id='one'`); err != nil {
+		t.Fatal(err)
+	}
+	extension["connector"].(map[string]any)["authorization"] = map[string]any{"type": "browser", "url": "https://accounts.example/login"}
+	raw, _ = json.Marshal(manifest)
+	if err := os.WriteFile(manifestPath, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	beforeWarmups := warmups
+	var beforeRevision, afterRevision int64
+	if err := db.QueryRow(`SELECT revision FROM connector_connection WHERE owner_id='alice' AND connector_id=?`, publicName).Scan(&beforeRevision); err != nil {
+		t.Fatal(err)
+	}
+	for _, loginSession := range []string{"", "foreign", "missing"} {
+		body, _ := json.Marshal(map[string]any{"session_id": loginSession, "set": []any{}, "remove": []any{}})
+		call("PUT", "/connection", publicName, "", string(body), 403)
+	}
+	func() {
+		original := store.DB
+		closed, err := sql.Open("sqlite", ":memory:")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := closed.Close(); err != nil {
+			t.Fatal(err)
+		}
+		store.DB = closed
+		defer func() { store.DB = original }()
+		call("PUT", "/connection", publicName, "", `{"session_id":"one","set":[],"remove":[]}`, 503)
+	}()
+	if err := db.QueryRow(`SELECT revision FROM connector_connection WHERE owner_id='alice' AND connector_id=?`, publicName).Scan(&afterRevision); err != nil || afterRevision != beforeRevision || warmups != beforeWarmups {
+		t.Fatal("rejected login mutated connection/runtime", err)
+	}
+	view = call("GET", "/connection", publicName, "", "", 200)
+	if !strings.Contains(view.Body.String(), `"authorization":{"type":"browser"`) {
+		t.Fatal("missing browser login declaration", view.Body.String())
+	}
+	call("PUT", "/connection", publicName, "", `{"session_id":"one","set":[],"remove":[]}`, 200)
+	var selection string
+	if err := db.QueryRow(`SELECT plugin_selection FROM sessions WHERE id='one'`).Scan(&selection); err != nil || selection != "[]" {
+		t.Fatal("connecting changed chat activation", selection, err)
+	}
+	for _, purpose := range []sessionmcp.Purpose{sessionmcp.AgentPurpose, sessionmcp.WebPurpose, sessionmcp.ResourcePurpose, sessionmcp.EntityPurpose} {
+		if _, err := store.Admit(ctx, sessionmcp.Identity{UserID: "alice", SessionID: "one"}, "plugin:"+publicName+"/erp", purpose); err == nil {
+			t.Fatal("connection bypassed business activation", purpose)
+		}
+	}
 }

@@ -51,6 +51,44 @@ export class ConnectorsResource {
     })
   }
 
+  browserAuthorizationUrl(name: string): string {
+    return new URL(`connector-auth/${encodeURIComponent(name)}`, `${this.client.options.baseUrl.replace(/\/$/, "")}/`).toString()
+  }
+
+  /** One-use, one-minute identity handoff to this client's trusted Blade origin.
+   * Tokens travel only through a source/origin-bound message, never a URL/storage. */
+  bindBrowserAuthorizationFrame(frame: HTMLIFrameElement, name: string): () => void {
+    const nonce = Array.from(crypto.getRandomValues(new Uint8Array(32)), (value) => value.toString(16).padStart(2, "0")).join("")
+    const url = new URL(this.browserAuthorizationUrl(name), window.location.href)
+    url.searchParams.set("embedded", "1")
+    url.searchParams.set("handoff", nonce)
+    url.searchParams.set("parent_origin", window.location.origin)
+    const receive = (event: MessageEvent) => {
+      if (event.origin !== url.origin || event.source !== frame.contentWindow || event.data?.type !== "blade:connector-auth-ready" || event.data?.nonce !== nonce) return
+      cleanup()
+      frame.contentWindow?.postMessage({ type: "blade:connector-auth-identity", nonce, token: this.client.token }, url.origin)
+    }
+    const timeout = window.setTimeout(() => cleanup(), 60_000)
+    const cleanup = () => { window.clearTimeout(timeout); window.removeEventListener("message", receive) }
+    window.addEventListener("message", receive)
+    frame.src = url.toString()
+    return cleanup
+  }
+
+  async startBrowserAuthorization(name: string, sessionId?: string): Promise<{ session_id: string; view: ConnectorConnectionView }> {
+    const view = await this.read(name)
+    if (view.authorization?.type !== "browser") throw new Error("该连接器没有网页登录入口")
+    const id = sessionId ?? (await this.client.sessions.createSessionWithRequest({
+      intent: `连接 ${view.display_name || "业务系统"}`, memory_enabled: false,
+    })).session_id
+    // Existing browser endpoints enforce ownership for both fresh and reused sessions.
+    await this.client.json("POST", `/api/sessions/${encodeURIComponent(id)}/browser/wake`, {})
+    const tabs = await this.client.json<{ data?: Array<{ url: string }> }>("GET", `/api/sessions/${encodeURIComponent(id)}/browser/tabs`)
+    const hasBusinessTab = tabs.data?.some(({ url }) => url && url !== "about:blank" && !/^http:\/\/(?:127\.0\.0\.1|localhost):9223\/home(?:[/?#]|$)/.test(url))
+    if (!sessionId || !hasBusinessTab) await this.client.json("POST", `/api/sessions/${encodeURIComponent(id)}/browser/tabs`, { url: view.authorization.url })
+    return { session_id: id, view }
+  }
+
   verify(name: string): Promise<ConnectorConnectionView> {
     return this.client.json("POST", `/api/connectors/${encodeURIComponent(name)}/connection:verify`)
   }
