@@ -192,15 +192,15 @@ export class BladeRuntime {
         // never persist a remote response, which may contain MCP credentials.
         const detail = error instanceof Error ? error.message : '';
         if (status === 422 && /(?:Solution.*快照|运行技能不可用|运行技能副本|本地运行副本|运行副本含符号链接)/s.test(detail)) {
-          const reason = /冲突|符号链接/.test(detail) ? '助手文件存在冲突，需要管理员检查并恢复。' : '助手所需文件缺失或不完整，需要管理员恢复。';
+          const reason = /冲突|符号链接/.test(detail) ? '助手文件存在冲突。' : '助手所需文件缺失或不完整。';
           this.configurationFailures.set(conversation.id, {
             rules: JSON.stringify(rules ?? null),
-            message: `助手暂时无法接收新消息：${reason}消息已保留，修复后点击“重试发送”。`,
+            message: `助手无法接收新消息：${reason}消息已保留，自动重试已暂停；重复重试不会修复此问题。部署人员请核对 BA 用户对应的 Blade OS HOME、会话运行技能目录与冻结技能副本，保留已有文件并修复缺失或冲突。修复后重启 PA 服务，系统会重新检查配置并继续发送原消息。`,
           });
           this.store.event(conversation.owner);
         }
         this.store.debug(conversation.owner, conversation.id, 'configuration_error', {
-          version, phase, status, message: this.configurationError(conversation.id) ?? '会话配置同步未确认，保留原配置与待发送指令，稍后重新查询并重试',
+          version, phase, status, baSessionId: conversation.ba_id, message: this.configurationError(conversation.id) ?? '会话配置同步尚未成功，待发送消息已保留；PA 将自动重新查询并重试。如持续失败，请管理员检查配置与服务状态。',
         }, `configuration-error:${version}:${phase}:${status}`);
       }
       return false;
