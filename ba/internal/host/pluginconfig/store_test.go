@@ -25,6 +25,10 @@ func fixture(t *testing.T) (*Store, *Contract, Identity) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Exec(`CREATE TABLE connector_connection(owner_id TEXT,connector_id TEXT,org_id TEXT,package_digest TEXT,config_revision BIGINT,revision BIGINT,status TEXT,state_ciphertext TEXT,account_label TEXT,verified_at TEXT,PRIMARY KEY(owner_id,connector_id))`); err != nil {
+		t.Fatal(err)
+	}
+
 	store, err := New(context.Background(), db, filepath.Join(dir, "secrets"), filepath.Join(dir, "control"))
 	if err != nil {
 		t.Fatal(err)
@@ -188,5 +192,21 @@ func TestSharedProcessStartsBeforePersonalLogin(t *testing.T) {
 	env, revision, err = s.LoadGlobalConfig(context.Background(), id, "demo", c)
 	if err != nil || env["API_KEY"] != "second" || revision != 2 {
 		t.Fatal(env, revision, err)
+	}
+}
+
+func TestOrdinaryConnectorExtensionDoesNotPermitEmptyConfig(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "plugin.json"), []byte(`{"extensions":{"cn.com.bladeai.agent":{"connector":true,"config":{"schema":"config.json","fields":{}}}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "config.json"), []byte(`{"type":"object","properties":{}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadContract(root); !errors.Is(err, ErrContract) {
+		t.Fatal("ordinary extension bypassed config validation", err)
+	}
+	if _, err := LoadConnectorContract(root); err != nil {
+		t.Fatal("explicit local connector config failed", err)
 	}
 }

@@ -59,6 +59,9 @@ type Admission struct {
 	Evidence           []EntityTool
 	DisplayName, Icon  string
 	Sensitive          []string
+	Connector          *ConnectorDefinition
+	ConnectionState    map[string]any
+	ConnectionRevision int64
 }
 
 type Entry struct {
@@ -122,13 +125,21 @@ func (d *Dispatcher) List(ctx context.Context, identity Identity) ([]Entry, erro
 }
 
 func invocationMeta(identity Identity, admitted Admission) mcp.Meta {
-	return mcp.Meta{
+	meta := mcp.Meta{
 		Namespace + "user":                identity.UserID,
 		Namespace + "session":             identity.SessionID,
 		Namespace + "credentials":         admitted.Credentials,
 		Namespace + "credential_revision": admitted.CredentialRevision,
 		Namespace + "files":               admitted.Files,
 	}
+	if admitted.Connector != nil {
+		if admitted.Connector.Authorization != nil {
+			meta[Namespace+"browser_session"] = identity.SessionID
+		}
+		meta[Namespace+"connection_state"] = admitted.ConnectionState
+		meta[Namespace+"connection_revision"] = admitted.ConnectionRevision
+	}
+	return meta
 }
 
 func connectionID(identity Identity, admitted Admission) connectionKey {
@@ -165,14 +176,14 @@ func (d *Dispatcher) acquire(ctx context.Context, identity Identity, admitted Ad
 			}
 			if admitted.Transport == "stdio" {
 				d.mu.Unlock()
-				return nil, domainError("插件正在更新，请稍后重试")
+				return nil, ErrUpdating
 			}
 		}
 	}
 	entry := d.connections[key]
 	if entry != nil && entry.retired {
 		d.mu.Unlock()
-		return nil, domainError("插件正在更新，请稍后重试")
+		return nil, ErrUpdating
 	}
 	owner := entry == nil
 	if owner {
@@ -210,7 +221,7 @@ func (d *Dispatcher) acquire(ctx context.Context, identity Identity, admitted Ad
 		if err != nil {
 			return nil, err
 		}
-		return nil, domainError("插件正在更新，请稍后重试")
+		return nil, ErrUpdating
 	}
 	return entry, nil
 }
@@ -309,7 +320,49 @@ func (d *Dispatcher) AdmitAndDispatch(ctx context.Context, identity Identity, id
 	return d.dispatch(ctx, identity, admitted, name, arguments, purpose)
 }
 
+// ErrUpdating means no new tool call has started: the old stdio process is draining.
+const ErrUpdating AdmissionError = "插件正在更新，请稍后重试"
+
+func (d *Dispatcher) acquireForPurpose(ctx context.Context, identity Identity, admitted Admission, purpose Purpose) (*connection, error) {
+	if purpose != ConnectionPurpose && purpose != CatalogPurpose {
+		return d.acquire(ctx, identity, admitted, 20*time.Second)
+	}
+	wait, cancel := context.WithTimeout(ctx, 120*time.Second)
+	defer cancel()
+	for {
+		entry, err := d.acquire(wait, identity, admitted, 20*time.Second)
+		if !errors.Is(err, ErrUpdating) {
+			return entry, err
+		}
+		select {
+		case <-wait.Done():
+			return nil, ErrUpdating
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
 func (d *Dispatcher) dispatch(ctx context.Context, identity Identity, admitted Admission, name string, arguments map[string]any, purpose Purpose) (*mcp.CallToolResult, error) {
+	if admitted.Connector != nil {
+		if locker, ok := d.authority.(interface {
+			LockConnectorDispatch(context.Context, Identity, string) (func(), error)
+		}); ok {
+			unlock, err := locker.LockConnectorDispatch(ctx, identity, admitted.ID)
+			if err != nil {
+				return nil, err
+			}
+			if unlock != nil {
+				defer unlock()
+			}
+			// The prior admission can have waited behind another state-returning call.
+			fresh, err := d.admitted(ctx, identity, admitted.ID, purpose)
+			if err != nil {
+				return nil, err
+			}
+			admitted = fresh
+		}
+	}
+
 	if purpose == EntityPurpose {
 		declared := (admitted.Mentions != nil && admitted.Mentions.Server == admitted.Server && admitted.Mentions.Tool == name) || (admitted.Context != nil && admitted.Context.Server == admitted.Server && admitted.Context.Tool == name)
 		if !declared {
@@ -323,7 +376,7 @@ func (d *Dispatcher) dispatch(ctx context.Context, identity Identity, admitted A
 	if err != nil || len(encoded) > 4<<20 {
 		return nil, errors.New("工具参数不可用或超过上限")
 	}
-	entry, err := d.acquire(ctx, identity, admitted, 20*time.Second)
+	entry, err := d.acquireForPurpose(ctx, identity, admitted, purpose)
 	if err != nil {
 		return nil, err
 	}
@@ -388,6 +441,19 @@ func (d *Dispatcher) dispatch(ctx context.Context, identity Identity, admitted A
 		return nil, err
 	}
 	var fileMetadata map[string]any
+	if admitted.Connector != nil {
+		private := result.Meta[Namespace+"connection_state"]
+		if recorder, ok := d.authority.(interface {
+			RecordConnectionResult(context.Context, Identity, Admission, Purpose, *mcp.CallToolResult) error
+		}); ok {
+			if err := recorder.RecordConnectionResult(ctx, identity, admitted, purpose, result); err != nil {
+				return nil, err
+			}
+		} else {
+			return nil, domainError("连接器状态服务暂时不可用")
+		}
+		admitted.Sensitive = append(admitted.Sensitive, connectionSecrets(private)...)
+	}
 	if files != nil && !result.IsError {
 		metadata, fileErr := files.Finish()
 		if fileErr != nil {
@@ -395,7 +461,7 @@ func (d *Dispatcher) dispatch(ctx context.Context, identity Identity, admitted A
 		}
 		fileMetadata = metadata
 	}
-	if result.IsError {
+	if result.IsError && admitted.Connector == nil {
 		status, _ := result.Meta[Namespace+"auth"].(map[string]any)
 		if status["status"] == "login_required" {
 			if err := d.authority.Expire(ctx, identity, admitted); err != nil {
@@ -426,6 +492,20 @@ func (d *Dispatcher) ReadResource(ctx context.Context, identity Identity, id, ur
 	}
 	result, err := entry.session.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri, Meta: invocationMeta(identity, admitted)})
 	d.release(identity, admitted, entry, err != nil)
+	if result != nil {
+		result.Meta = nil
+		for _, resource := range result.Contents {
+			if resource == nil {
+				continue
+			}
+			ui, hasUI := resource.Meta["ui"]
+			redactResource(resource, admitted.Sensitive)
+			// Preserve only the public MCP App presentation/CSP contract.
+			if hasUI {
+				resource.Meta = mcp.Meta{"ui": redactValue(ui, admitted.Sensitive)}
+			}
+		}
+	}
 	return result, err
 }
 

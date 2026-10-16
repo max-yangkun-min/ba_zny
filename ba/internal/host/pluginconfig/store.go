@@ -50,7 +50,7 @@ type Update struct {
 
 func New(ctx context.Context, db *sql.DB, secrets, control string) (*Store, error) {
 	var count int
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM plugin_configuration`).Scan(&count); err != nil {
+	if err := db.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM plugin_configuration) + (SELECT COUNT(*) FROM connector_connection WHERE state_ciphertext<>'')`).Scan(&count); err != nil {
 		return nil, err
 	}
 	keys, err := LoadKeys(secrets, control, count > 0)

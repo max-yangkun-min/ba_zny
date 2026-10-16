@@ -402,3 +402,20 @@ class PluginConfigurationRow(Base):
     ciphertext = sa.Column(sa.Text, nullable=False)
     revision = sa.Column(sa.BigInteger, nullable=False)
     status = sa.Column(sa.Text, nullable=False)
+
+
+class ConnectorConnectionRow(Base):
+    """One account connection per user and connector; Go owns the values."""
+
+    __tablename__ = "connector_connection"
+
+    owner_id = sa.Column(sa.Text, primary_key=True)
+    connector_id = sa.Column(sa.Text, primary_key=True)
+    org_id = sa.Column(sa.Text, nullable=False)
+    package_digest = sa.Column(sa.Text, nullable=False)
+    config_revision = sa.Column(sa.BigInteger, nullable=False)
+    revision = sa.Column(sa.BigInteger, nullable=False)
+    status = sa.Column(sa.Text, nullable=False)
+    state_ciphertext = sa.Column(sa.Text, nullable=False)
+    account_label = sa.Column(sa.Text, nullable=False)
+    verified_at = sa.Column(sa.Text, nullable=False)

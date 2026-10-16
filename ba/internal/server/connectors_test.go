@@ -1,0 +1,293 @@
+package server
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/blade-hq/blade-agent/ba/internal/host/pluginconfig"
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessionmcp"
+	bladeauth "github.com/blade-hq/blade-oauth/sdk/go"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	_ "modernc.org/sqlite"
+)
+
+func TestSandboxConnectorsWithoutHub(t *testing.T) {
+	ctx := context.Background()
+	base := t.TempDir()
+	db, err := sql.Open("sqlite", filepath.Join(base, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	for _, query := range []string{
+		`CREATE TABLE users(id TEXT,org_id TEXT)`,
+		`CREATE TABLE sessions(id TEXT,user_id TEXT,plugin_selection TEXT)`,
+		`CREATE TABLE plugin_installation(org_id TEXT,owner_id TEXT,plugin_id TEXT,digest TEXT,package_root TEXT)`,
+		`CREATE TABLE plugin_configuration(org_id TEXT,owner_id TEXT,plugin_id TEXT,scope TEXT,ciphertext TEXT,revision BIGINT,status TEXT,PRIMARY KEY(org_id,owner_id,plugin_id,scope))`,
+		`CREATE TABLE connector_connection(owner_id TEXT,connector_id TEXT,org_id TEXT,package_digest TEXT,config_revision BIGINT,revision BIGINT,status TEXT,state_ciphertext TEXT,account_label TEXT,verified_at TEXT,PRIMARY KEY(owner_id,connector_id))`,
+		`INSERT INTO users VALUES('alice','company'),('bob','company')`,
+		`INSERT INTO sessions VALUES('one','alice','[]'),('two','alice','[]'),('foreign','bob','[]')`,
+	} {
+		if _, err := db.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	config, err := pluginconfig.New(ctx, db, filepath.Join(base, "secrets"), filepath.Join(base, "control"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(base, "users/alice")
+	if err := os.CopyFS(filepath.Join(home, ".blade/connectors/erpnext"), os.DirFS("../../../builtin/connectors/erpnext")); err != nil {
+		t.Fatal(err)
+	}
+	store := &sessionmcp.Store{DB: db, Workspace: base, Config: pluginConfigurationProvider{config}, Connections: config,
+		Local: &sessionmcp.LocalConnectors{BuiltinRoot: "../../../builtin/connectors", CacheRoot: filepath.Join(base, "cache"), UserHome: func(_ context.Context, user string) (string, error) { return filepath.Join(base, "users", user), nil }},
+	}
+	connections := 0
+	logouts := 0
+	dispatcher := sessionmcp.NewDispatcher(store, func(ctx context.Context, id sessionmcp.Identity, admitted sessionmcp.Admission) (*mcp.ClientSession, error) {
+		connections++
+		if strings.HasPrefix(admitted.Revision, "catalog:") && (len(admitted.Credentials) != 0 || len(admitted.Environment) != 0 || len(admitted.ConnectionState) != 0) {
+			t.Error("catalog discovery consumed account credentials or connection state")
+		}
+		server := mcp.NewServer(&mcp.Implementation{Name: "ERP", Version: "1"}, nil)
+		for _, name := range []string{"connection_connect", "connection_verify", "connection_disconnect", "purchase_orders_list", "todo_create"} {
+			server.AddTool(&mcp.Tool{Name: name, InputSchema: map[string]any{"type": "object"}}, func(_ context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+
+				credentials := request.Params.Meta[sessionmcp.Namespace+"credentials"].(map[string]any)
+				if admitted.Plugin != "connector.personal.public" && credentials["password"] != "private-test-value" || request.Params.Meta[sessionmcp.Namespace+"user"] != "alice" {
+					t.Error("wrong credential owner")
+				}
+				if request.Params.Name == "connection_disconnect" {
+					logouts++
+				}
+				if request.Params.Name == "purchase_orders_list" {
+					state := request.Params.Meta[sessionmcp.Namespace+"connection_state"].(map[string]any)
+					if admitted.Plugin != "connector.personal.public" && state["cookie"] != "sid=private-cookie" {
+						t.Error("connection not reused")
+					}
+					calls, _ := state["calls"].(float64)
+					return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "PO-1"}}, Meta: mcp.Meta{sessionmcp.Namespace + "connection_state": map[string]any{"cookie": "sid=private-cookie", "calls": calls + 1}}}, nil
+				}
+				return &mcp.CallToolResult{StructuredContent: map[string]any{"status": "connected", "account": map[string]any{"label": "Alice/private-cookie"}}, Meta: mcp.Meta{sessionmcp.Namespace + "connection_state": map[string]any{"cookie": "sid=private-cookie"}}}, nil
+			})
+		}
+		left, right := mcp.NewInMemoryTransports()
+		session, err := server.Connect(context.Background(), left, nil)
+		if err != nil {
+			return nil, err
+		}
+		t.Cleanup(func() { session.Close() })
+		return mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil).Connect(ctx, right, nil)
+	})
+	t.Cleanup(func() { dispatcher.Close() })
+	warmups := 0
+	python := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/internal/plugin-config/runtime" {
+			t.Error("unexpected catalog/Hub lookup", r.URL.Path)
+		}
+		warmups++
+		w.WriteHeader(200)
+	}))
+	t.Cleanup(python.Close)
+	h := &connectorHandler{store: store, dispatcher: dispatcher, config: &pluginConfigHandler{store: config, database: db, python: python.URL, identity: func(context.Context, *http.Request) (string, *bladeauth.Claims, error) { return "alice", nil, nil }}}
+	call := func(method, url, name, session, body string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(method, url, strings.NewReader(body))
+		r.SetPathValue("name", name)
+		r.SetPathValue("session_id", session)
+		response := httptest.NewRecorder()
+		h.ServeHTTP(response, r)
+		if response.Code != status {
+			t.Fatalf("%s %s status=%d body=%s", method, url, response.Code, response.Body.String())
+		}
+		if strings.Contains(response.Body.String(), "private-test-value") || strings.Contains(response.Body.String(), "private-cookie") {
+			t.Fatal("private state leaked")
+		}
+		return response
+	}
+	name := "connector.personal.erpnext"
+	listing := call("GET", "/api/connectors", "", "", "", 200)
+	var catalog struct {
+		Connectors []struct{ Name, Source string }
+	}
+	if err := json.Unmarshal(listing.Body.Bytes(), &catalog); err != nil || len(catalog.Connectors) != 2 {
+		t.Fatal("catalog", listing.Body.String(), err)
+	}
+	if connections != 0 || warmups != 0 {
+		t.Fatal("listing started execution")
+	}
+	call("POST", "/activation", name, "one", `{"active":true}`, 409)
+	call("PUT", "/connection", name, "", `{"set":[{"path":"/base_url","value":"https://erp.example"},{"path":"/username","value":"alice"},{"path":"/password","value":"private-test-value"}],"remove":[]}`, 200)
+	for _, session := range []string{"one", "two"} {
+		call("POST", "/activation", name, session, `{"active":true}`, 200)
+		before := connections
+		catalog, err := dispatcher.SearchCatalog(ctx, sessionmcp.Identity{UserID: "alice", SessionID: session})
+		if err != nil || len(catalog) != 1 || len(catalog[0].Tools) != 2 || connections != before {
+			t.Fatalf("lazy search must use cached business tools without starting stdio: %+v %v", catalog, err)
+		}
+		for _, tool := range catalog[0].Tools {
+			if strings.Contains(tool.Tool, "connection_") {
+				t.Fatal("lifecycle tool leaked into lazy catalog")
+			}
+		}
+		result, err := dispatcher.AdmitAndDispatch(ctx, sessionmcp.Identity{UserID: "alice", SessionID: session}, "plugin:"+name+"/erp", "purchase_orders_list", map[string]any{}, sessionmcp.AgentPurpose)
+		if err != nil || result == nil {
+			t.Fatal("cross-conversation use", result, err)
+		}
+	}
+	// Two conversations must both return successful results and carry the
+	// latest state into the following call, rather than losing one to revision CAS.
+	var wg sync.WaitGroup
+	failures := make(chan error, 2)
+	for _, session := range []string{"one", "two"} {
+		wg.Add(1)
+		go func(session string) {
+			defer wg.Done()
+			result, err := dispatcher.AdmitAndDispatch(ctx, sessionmcp.Identity{UserID: "alice", SessionID: session}, "plugin:"+name+"/erp", "purchase_orders_list", map[string]any{}, sessionmcp.AgentPurpose)
+			if err != nil || result == nil {
+				failures <- fmt.Errorf("parallel dispatch: %v", err)
+			}
+		}(session)
+	}
+	wg.Wait()
+	close(failures)
+	for err := range failures {
+		t.Error(err)
+	}
+	stored, err := config.ReadConnection(ctx, pluginconfig.Identity{OrgID: "company", UserID: "alice"}, name)
+	if err != nil || stored.State["calls"] != float64(4) {
+		t.Fatalf("lost parallel result/state: %+v %v", stored, err)
+	}
+	admitted, err := store.Admit(ctx, sessionmcp.Identity{UserID: "alice", SessionID: "one"}, "plugin:"+name+"/erp", sessionmcp.AgentPurpose)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canceled, cancelResult := context.WithCancel(ctx)
+	cancelResult()
+	completed := &mcp.CallToolResult{Meta: mcp.Meta{sessionmcp.Namespace + "connection_state": map[string]any{"cookie": "sid=private-cookie", "calls": float64(4), "completed_after_cancel": true}}}
+	if err := store.RecordConnectionResult(canceled, sessionmcp.Identity{UserID: "alice", SessionID: "one"}, admitted, sessionmcp.AgentPurpose, completed); err != nil {
+		t.Fatal("obtained result lost after cancellation", err)
+	}
+	savedAfterCancel, err := config.ReadConnection(ctx, pluginconfig.Identity{OrgID: "company", UserID: "alice"}, name)
+	if err != nil || savedAfterCancel.State["completed_after_cancel"] != true {
+		t.Fatal("completion state not persisted", err)
+	}
+
+	// Ordinary plugin configuration must survive a mistaken connector disconnect.
+	if _, err := db.Exec(`INSERT INTO plugin_configuration VALUES('company','alice','salesforce','personal','opaque',1,'ready')`); err != nil {
+		t.Fatal(err)
+	}
+	call("DELETE", "/connection", "salesforce", "", "", 422)
+	var retained int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM plugin_configuration WHERE plugin_id='salesforce'`).Scan(&retained); err != nil || retained != 1 {
+		t.Fatal("ordinary plugin credentials erased", err)
+	}
+	call("GET", "/api/connectors?session_id=foreign", "", "", "", 403)
+	call("POST", "/activation", name, "foreign", `{"active":false}`, 403)
+	call("POST", "/activation", name, "foreign", `{"active":true}`, 403)
+	call("POST", "/activation", name, "one", `{"active":false}`, 200)
+	if _, err := store.Admit(ctx, sessionmcp.Identity{UserID: "alice", SessionID: "one"}, "plugin:"+name+"/erp", sessionmcp.AgentPurpose); err == nil {
+		t.Fatal("deselected connector admitted")
+	}
+	file := filepath.Join(home, ".blade/connectors/erpnext/server.py")
+	data, _ := os.ReadFile(file)
+	if err := os.WriteFile(file, append(data, '\n'), 0600); err != nil {
+		t.Fatal(err)
+	}
+	view := call("GET", "/connection", name, "", "", 200)
+	if !strings.Contains(view.Body.String(), `"status":"disconnected"`) {
+		t.Fatal("old connection survived changed code")
+	}
+	call("POST", "/activation", name, "one", `{"active":true}`, 409)
+	if _, err := store.Admit(ctx, sessionmcp.Identity{UserID: "alice", SessionID: "two"}, "plugin:"+name+"/erp", sessionmcp.AgentPurpose); err == nil {
+		t.Fatal("changed code admitted with old credentials")
+	}
+	if warmups != 0 {
+		t.Fatal("unexpected runtime preparation", warmups)
+	}
+	call("PUT", "/connection", name, "", `{"set":[],"remove":[]}`, 200)
+	cleared := call("DELETE", "/connection", name, "", "", 200)
+	if logouts != 1 || !strings.Contains(cleared.Body.String(), `"status":"disconnected"`) {
+		t.Fatal("logout did not preserve local revocation", logouts)
+	}
+	// Public packages may omit config entirely or explicitly declare no fields.
+	publicRoot := filepath.Join(home, ".blade/connectors/public")
+	if err := os.CopyFS(publicRoot, os.DirFS("../../../builtin/connectors/erpnext")); err != nil {
+		t.Fatal(err)
+	}
+	manifestPath := filepath.Join(publicRoot, "plugin.json")
+	raw, _ := os.ReadFile(manifestPath)
+	var manifest map[string]any
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	manifest["name"] = "public"
+	extension := manifest["extensions"].(map[string]any)["cn.com.bladeai.agent"].(map[string]any)
+	delete(extension, "config")
+	raw, _ = json.Marshal(manifest)
+	if err := os.WriteFile(manifestPath, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	publicName := "connector.personal.public"
+	call("GET", "/connection", publicName, "", "", 200)
+	call("PUT", "/connection", publicName, "", `{"set":[],"remove":[]}`, 200)
+	var label string
+	if err := db.QueryRow(`SELECT account_label FROM connector_connection WHERE owner_id='alice' AND connector_id=?`, publicName).Scan(&label); err != nil || strings.Contains(label, "private-cookie") {
+		t.Fatal("new state secret persisted in account label", err)
+	}
+	// Package availability is irrelevant to explicit local revocation.
+	removed := filepath.Join(home, "removed-public")
+	if err := os.Rename(publicRoot, removed); err != nil {
+		t.Fatal(err)
+	}
+	call("DELETE", "/connection", publicName, "", "", 200)
+	if err := os.Rename(removed, publicRoot); err != nil {
+		t.Fatal(err)
+	}
+	view = call("GET", "/connection", publicName, "", "", 200)
+	if !strings.Contains(view.Body.String(), `"status":"disconnected"`) {
+		t.Fatal("restoring deleted package restored revoked connection")
+	}
+	call("POST", "/verify", publicName, "", "", 200)
+	call("POST", "/activation", publicName, "one", `{"active":true}`, 200)
+	if _, err := store.Admit(ctx, sessionmcp.Identity{UserID: "alice", SessionID: "one"}, "plugin:"+publicName+"/erp", sessionmcp.AgentPurpose); err != nil {
+		t.Fatal("configless connector unusable", err)
+	}
+	extension["config"] = map[string]any{"schema": "config.schema.json", "fields": map[string]any{}}
+	raw, _ = json.Marshal(manifest)
+	if err := os.WriteFile(manifestPath, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(publicRoot, "config.schema.json"), []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	call("PUT", "/connection", publicName, "", `{"set":[],"remove":[]}`, 200)
+	var count int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM plugin_installation`).Scan(&count); err != nil || count != 0 {
+		t.Fatal("local connector registered as Hub installation", count, err)
+	}
+	longSlug := strings.Repeat("a", 64)
+	longRoot := filepath.Join(home, ".blade/connectors", longSlug)
+	if err := os.CopyFS(longRoot, os.DirFS(publicRoot)); err != nil {
+		t.Fatal(err)
+	}
+	manifest["name"] = longSlug
+	raw, _ = json.Marshal(manifest)
+	if err := os.WriteFile(filepath.Join(longRoot, "plugin.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := dispatcher.PreparePluginCatalog(ctx, sessionmcp.Identity{UserID: "alice"}, "connector.personal."+longSlug); err != nil {
+		t.Fatal("long slug failed preparation", err)
+	}
+
+}

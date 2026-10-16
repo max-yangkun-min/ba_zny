@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 121 个公开声明。
+共 125 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -19,6 +19,19 @@ last_seen_at: string | null | undefined
 online: boolean
 os: string | null | undefined
 workspace: string | null | undefined
+```
+
+## `AccountConnector` (interface)
+
+```ts
+active: boolean
+authorization: { type: "browser"; url: string; } | null | undefined
+connection: ConnectorConnection
+description: string
+display_name: string
+name: string
+operations: number
+source: "personal" | "builtin"
 ```
 
 ## `ActiveCompactionState` (interface)
@@ -211,6 +224,7 @@ blob: (method: HttpMethod, path: string) => Promise<Blob>
 buildAuthedUrl: (path: string) => string
 chatGroups: ChatGroupsResource
 computers: ComputersResource
+connectors: ConnectorsResource
 connectToolProvider: (options: ToolProviderOptions) => ToolProvider
 fetch: (method: HttpMethod, path: string, init?: BladeFetchInit, isRetry?: boolean) => Promise<Response>
 forAnonymousSession: (sessionId: string) => BladeClient
@@ -376,6 +390,38 @@ setEnabled: (sessionId: string, computer: string, enabled: boolean) => Promise<S
 
 ```ts
 export type ConnectionStatus = "connecting" | "connected" | "reconnecting" | "disconnected"
+```
+
+## `ConnectorConnection` (interface)
+
+```ts
+account_label: string
+revision: number
+status: "disconnected" | "connected" | "auth_required"
+verified_at: string
+```
+
+## `ConnectorConnectionView` (interface)
+
+```ts
+authorization: { type: "browser"; url: string; } | null | undefined
+config: SessionPluginConfigState
+connection: ConnectorConnection
+description: string | undefined
+display_name: string | undefined
+name: string
+url: string | null | undefined
+```
+
+## `ConnectorsResource` (class)
+
+```ts
+connect: (name: string, update: SessionPluginConfigUpdate & { session_id?: string; }, init?: RequestInit) => Promise<ConnectorConnectionView>
+disconnect: (name: string) => Promise<ConnectorConnectionView>
+list: (init?: RequestInit) => Promise<{ connectors: AccountConnector[]; }>
+listForSession: (sessionId: string, init?: RequestInit) => Promise<{ connectors: AccountConnector[]; }>
+read: (name: string, init?: RequestInit) => Promise<ConnectorConnectionView>
+verify: (name: string) => Promise<ConnectorConnectionView>
 ```
 
 ## `contentPreview` (function)

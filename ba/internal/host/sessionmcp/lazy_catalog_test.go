@@ -13,17 +13,21 @@ import (
 type catalogAuthority struct{ entries []Entry }
 
 func TestStdioConnectionIncludesColdPreparationBudget(t *testing.T) {
-	d := NewDispatcher(catalogAuthority{}, func(ctx context.Context, _ Identity, _ Admission) (*mcp.ClientSession, error) {
-		deadline, ok := ctx.Deadline()
-		if !ok || time.Until(deadline) < 110*time.Second {
-			t.Error("stdio preparation inherited the short MCP setup deadline")
-		}
-		return nil, errors.New("fixture finished")
-	})
-	defer d.Close()
-	_, err := d.acquire(context.Background(), Identity{"alice", "one"}, Admission{ID: "plugin:demo/local", Transport: "stdio"}, 20*time.Second)
-	if err == nil {
-		t.Fatal("fixture should fail connection")
+	for _, purpose := range []Purpose{AgentPurpose, ConnectionPurpose, CatalogPurpose} {
+		t.Run(string(purpose), func(t *testing.T) {
+			d := NewDispatcher(catalogAuthority{}, func(ctx context.Context, _ Identity, _ Admission) (*mcp.ClientSession, error) {
+				deadline, ok := ctx.Deadline()
+				if !ok || time.Until(deadline) < 110*time.Second {
+					t.Error("stdio preparation inherited the short MCP setup deadline")
+				}
+				return nil, errors.New("fixture finished")
+			})
+			defer d.Close()
+			_, err := d.acquireForPurpose(context.Background(), Identity{"alice", "one"}, Admission{ID: "plugin:demo/local", Transport: "stdio"}, purpose)
+			if err == nil {
+				t.Fatal("fixture should fail connection")
+			}
+		})
 	}
 }
 

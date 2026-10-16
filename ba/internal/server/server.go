@@ -17,6 +17,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"syscall"
@@ -99,6 +100,10 @@ var routes = []route{
 	{name: "app_tools_connect", path: "/api/app-tools/connect", methods: []string{http.MethodGet}},
 	{path: "/socket.io", acceptTrailingSlash: true, methods: []string{http.MethodGet, http.MethodPost, http.MethodOptions}},
 	{path: "/api/plugins/catalog", methods: []string{http.MethodGet}},
+	{path: connectorListPath, methods: []string{http.MethodGet}},
+	{path: connectorConnectionPath, methods: []string{http.MethodGet, http.MethodPut, http.MethodDelete}},
+	{path: connectorVerifyPath, methods: []string{http.MethodPost}},
+	{path: connectorActivationPath, methods: []string{http.MethodPost}},
 	{path: pluginConfigPath, methods: []string{http.MethodGet, http.MethodPut}},
 	{path: pluginConfigPreparePath, methods: []string{http.MethodPost}},
 	{path: pluginFilesPath, methods: []string{http.MethodGet, http.MethodPut}},
@@ -730,7 +735,12 @@ func Run(args []string) error {
 		log.Printf("session console unavailable: %v", consoleErr)
 	}
 	consoleHandler := &sessionConsoleHandler{service: consoleService, database: database, identity: consoleAuth}
-	pluginConfigStore, pluginConfigErr := pluginconfig.New(ctx, database, pluginconfig.SecretsDir, pluginconfig.ControlDir)
+	secretsDir, controlDir := pluginconfig.SecretsDir, pluginconfig.ControlDir
+	if runtime.GOOS == "darwin" {
+		// Native development has no /app volume; keep its keys in this workspace.
+		secretsDir, controlDir = filepath.Join(configuration.Workspace, ".plugin-secrets"), filepath.Join(configuration.Workspace, ".plugin-control")
+	}
+	pluginConfigStore, pluginConfigErr := pluginconfig.New(ctx, database, secretsDir, controlDir)
 	if pluginConfigErr != nil {
 		log.Printf("plugin config unavailable: %v", pluginConfigErr)
 	}
@@ -769,7 +779,7 @@ func Run(args []string) error {
 		return user, err
 	})
 	defer appTools.Close()
-	pluginStore := &sessionmcp.Store{DB: database, Postgres: driver == sessions.PostgreSQL, Workspace: configuration.Workspace, Config: pluginConfigurationProvider{store: pluginConfigStore}}
+	pluginStore := &sessionmcp.Store{DB: database, Postgres: driver == sessions.PostgreSQL, Workspace: configuration.Workspace, Config: pluginConfigurationProvider{store: pluginConfigStore}, Connections: pluginConfigStore}
 	hostGateway := newPluginHostGateway(pluginStore, pluginConfigStore)
 	pluginStore.Hosted = hostGateway.admission
 	pluginConfigHTTP.host = hostGateway
@@ -785,6 +795,7 @@ func Run(args []string) error {
 		return fmt.Errorf("runner finalization query: %w", err)
 	}
 	pluginDispatcher := sessionmcp.NewDispatcher(pluginStore, appToolConnector(appTools, hostGateway.connector(pluginConnector(serviceKey, database, driver == sessions.PostgreSQL, runnerQuery))))
+	connectorHTTP := &connectorHandler{config: pluginConfigHTTP, store: pluginStore, dispatcher: pluginDispatcher}
 	defer pluginDispatcher.Close()
 	pluginHTTP := &pluginDispatchHandler{DB: database, Postgres: driver == sessions.PostgreSQL, Dispatcher: pluginDispatcher, Store: pluginStore, Identity: consoleAuth, Notify: hostGateway.notify}
 	pluginInternal := &pluginDispatchHandler{DB: database, Postgres: driver == sessions.PostgreSQL, Dispatcher: pluginDispatcher, Store: pluginStore, Notify: hostGateway.notify}
@@ -809,6 +820,25 @@ func Run(args []string) error {
 		return fmt.Errorf("configure history version resolver: %w", err)
 	}
 	sessionReader.SetUserIDResolver(versionResolver.ResolveUserID, versionResolver.usesBladeOS())
+	pluginStore.Local = &sessionmcp.LocalConnectors{
+		BuiltinRoot: filepath.Join(configuration.RepoRoot, "builtin", "connectors"),
+		CacheRoot:   filepath.Join(configuration.Workspace, ".connector-cache"),
+		UserHome: func(ctx context.Context, user string) (string, error) {
+			owner, err := versionResolver.ResolveUserID(ctx, user)
+			if err != nil {
+				return "", err
+			}
+			if versionResolver.usesBladeOS() {
+				home := filepath.Join(versionResolver.userFilesRoot, owner)
+				info, err := os.Lstat(home)
+				if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+					return "", sessions.ErrResolvedUserHomeMissing
+				}
+				return home, nil
+			}
+			return filepath.Join(configuration.Workspace, "users", localUserHomeName(owner)), nil
+		},
+	}
 	projector, err := NewBuilderProjectorFactory(func() *projections.ProjectionBuilder {
 		return projections.NewBuilder(projections.BuilderOptions{
 			DisplayNameResolver: projections.DefaultToolDisplayName,
@@ -1016,6 +1046,8 @@ func Run(args []string) error {
 	}
 	for i := range activeRoutes {
 		switch activeRoutes[i].path {
+		case connectorListPath, connectorConnectionPath, connectorVerifyPath, connectorActivationPath:
+			activeRoutes[i].handler = connectorHTTP
 		case "/api/sandbox/execute":
 			activeRoutes[i].handler = auth.RequireAuthenticated(authClient, SandboxExecuteHandler(func(ctx context.Context, user string) (string, error) {
 				return resolveBSSSandboxUserID(ctx, database, driver == sessions.PostgreSQL, user)

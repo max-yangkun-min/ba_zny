@@ -41,7 +41,14 @@ func InvocationClient(identity Identity, admitted Admission) *mcp.Client {
 					meta[key] = value
 				}
 				for key, value := range invocationMeta(identity, admitted) {
-					if key == Namespace+"files" && method == "tools/call" {
+					// tools/call metadata is built by the dispatcher after this pooled
+					// client was created. Its file grants belong to this call, not the
+					// connection. Business arguments cannot supply transport metadata.
+					if method == "tools/call" && (key == Namespace+"files" || key == Namespace+"connection_state" || key == Namespace+"connection_revision") {
+						continue
+					}
+					if key == Namespace+"connection_state" || key == Namespace+"connection_revision" {
+						// These are call-specific, never a pooled client's snapshot.
 						continue
 					}
 					meta[key] = value

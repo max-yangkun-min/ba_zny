@@ -24,7 +24,7 @@ func TestHostedDesiredRequiresCurrentNonemptyOrganization(t *testing.T) {
 		`CREATE TABLE users(id TEXT,org_id TEXT)`,
 		`INSERT INTO users VALUES('member','org'),('unassigned',''),('moved','other')`,
 		`CREATE TABLE plugin_installation(org_id TEXT,owner_id TEXT,plugin_id TEXT,digest TEXT,package_root TEXT)`,
-		`CREATE TABLE plugin_configuration(org_id TEXT,owner_id TEXT,plugin_id TEXT,scope TEXT,ciphertext TEXT,revision BIGINT,status TEXT)`,
+		`CREATE TABLE connector_connection(owner_id TEXT,connector_id TEXT,org_id TEXT,package_digest TEXT,config_revision BIGINT,revision BIGINT,status TEXT,state_ciphertext TEXT,account_label TEXT,verified_at TEXT,PRIMARY KEY(owner_id,connector_id))`, `CREATE TABLE plugin_configuration(org_id TEXT,owner_id TEXT,plugin_id TEXT,scope TEXT,ciphertext TEXT,revision BIGINT,status TEXT)`,
 	} {
 		if _, err = db.Exec(query); err != nil {
 			t.Fatal(err)

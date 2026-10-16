@@ -1,0 +1,276 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"sort"
+	"strconv"
+	"time"
+
+	"github.com/blade-hq/blade-agent/ba/internal/auth"
+	"github.com/blade-hq/blade-agent/ba/internal/host/pluginconfig"
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessionmcp"
+)
+
+const connectorListPath = "/api/connectors"
+const connectorConnectionPath = "/api/connectors/{name}/connection"
+const connectorVerifyPath = "/api/connectors/{name}/connection:verify"
+
+type connectorHandler struct {
+	config     *pluginConfigHandler
+	dispatcher *sessionmcp.Dispatcher
+	store      *sessionmcp.Store
+}
+
+func (h *connectorHandler) packageFor(r *http.Request, id pluginconfig.Identity, name string) (string, string, *sessionmcp.Package, error) {
+	root, digest, pkg, err := h.store.PackageFor(r.Context(), id.UserID, id.OrgID, name)
+	if err != nil || pkg == nil || pkg.Connector == nil {
+		return "", "", nil, errors.New("连接器声明不可用")
+	}
+	return root, digest, pkg, nil
+}
+
+func (h *connectorHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	auth.ApplyCORS(w, r)
+	w.Header().Set("Cache-Control", "no-store")
+	user, _, err := h.config.identity(r.Context(), r)
+	if err != nil {
+		auth.WriteAuthFailure(w, err)
+		return
+	}
+	if h.config.store == nil {
+		configFailure(w, h.config.failure)
+		return
+	}
+	id, err := h.config.identityForUser(r.Context(), user)
+	if err != nil {
+		configFailure(w, err)
+		return
+	}
+	if h.config.organization != nil {
+		current, lookupErr := h.config.organization(r.Context(), r)
+		if lookupErr != nil {
+			configFailure(w, lookupErr)
+			return
+		}
+		if _, syncErr := h.store.SyncOrganization(r.Context(), user, current); syncErr != nil {
+			configFailure(w, syncErr)
+			return
+		}
+		id.OrgID = current
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 150*time.Second)
+	defer cancel()
+	r = r.WithContext(ctx)
+	if r.PathValue("session_id") != "" {
+		h.activate(w, r, id)
+		return
+	}
+	if r.URL.Path == connectorListPath {
+		h.list(w, r, id)
+		return
+	}
+	name := r.PathValue("name")
+	if r.Method == http.MethodDelete {
+		if !sessionmcp.ValidConnectorName(name) {
+			writeJSONError(w, 422, "连接器名称无效")
+			return
+		}
+		h.disconnect(w, r, id, name)
+		return
+	}
+	root, digest, pkg, err := h.packageFor(r, id, name)
+	if err != nil {
+		writeJSONError(w, 422, "连接器尚未准备好，请刷新列表后重试")
+		return
+	}
+	contract, err := pluginconfig.LoadConnectorContract(root)
+	if err != nil || contract.HasScope("global") {
+		configFailure(w, pluginconfig.ErrContract)
+		return
+	}
+	tool := pkg.Connector.Lifecycle.Verify
+	if r.Method == http.MethodPut {
+		var update struct {
+			pluginconfig.Update
+			SessionID string `json:"session_id,omitempty"`
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&update) != nil {
+			configFailure(w, pluginconfig.ErrContract)
+			return
+		}
+		if pkg.Connector.Authorization != nil {
+			writeJSONError(w, 422, "请使用网页登录入口连接此账号")
+			return
+		}
+		var revision int64
+		if contract == nil || len(contract.Fields) == 0 {
+			if len(update.Set) != 0 || len(update.Remove) != 0 || update.ExpectedRevision != nil && *update.ExpectedRevision != "0" {
+				configFailure(w, pluginconfig.ErrContract)
+				return
+			}
+			if err := h.config.store.ClearConnection(ctx, id, name); err != nil {
+				configFailure(w, err)
+				return
+			}
+		} else {
+			state, err := h.config.store.Update(ctx, id, name, "personal", contract, update.Update)
+			if err != nil {
+				configFailure(w, err)
+				return
+			}
+			revision, _ = strconv.ParseInt(*state.Revision, 10, 64)
+		}
+		if _, err := h.config.store.BeginConnection(ctx, id, name, digest, revision); err != nil {
+			configFailure(w, err)
+			return
+		}
+		tool = pkg.Connector.Lifecycle.Connect
+	} else if r.Method != http.MethodPost {
+		h.view(w, r, id, name, root, digest, contract, pkg)
+		return
+	}
+	// Local connectors bypass Hub installation. Prepare their immutable tool
+	// catalog on explicit connection so later lazy search never starts stdio.
+	if err := h.dispatcher.PreparePluginCatalog(ctx, sessionmcp.Identity{UserID: user}, name); err != nil {
+		writeJSONError(w, 503, "连接器工具目录未能准备，请重试")
+		return
+	}
+	identity := sessionmcp.Identity{UserID: user, SessionID: "user:" + user}
+	result, err := h.dispatcher.AdmitAndDispatch(ctx, identity, "plugin:"+name+"/"+tool.Server, tool.Tool, map[string]any{}, sessionmcp.ConnectionPurpose)
+	if err != nil {
+		var admission sessionmcp.AdmissionError
+		if errors.As(err, &admission) {
+			writeJSONError(w, 502, string(admission))
+			return
+		}
+		writeJSONError(w, 502, "连接验证未完成，请重试；原连接状态已更新")
+		return
+	}
+	if result.IsError {
+		raw, _ := json.Marshal(result.StructuredContent)
+		var failure struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		}
+		_ = json.Unmarshal(raw, &failure)
+		if failure.Message == "" {
+			failure.Message = "认证失败或目标不可达，请检查填写信息"
+		}
+		writeUserJSON(w, 422, map[string]any{"detail": failure.Message})
+		return
+	}
+	h.view(w, r, id, name, root, digest, contract, pkg)
+}
+
+func (h *connectorHandler) disconnect(w http.ResponseWriter, r *http.Request, id pluginconfig.Identity, name string) {
+	ctx := r.Context()
+	identity := sessionmcp.Identity{UserID: id.UserID, SessionID: "user:" + id.UserID}
+	root, digest, pkg, packageErr := h.packageFor(r, id, name)
+	var logout *sessionmcp.Admission
+	if packageErr == nil && pkg.Connector.Lifecycle.Disconnect != nil {
+		hook := pkg.Connector.Lifecycle.Disconnect
+		connection, err := h.config.store.ReadConnection(ctx, id, name)
+		if err == nil && connection.Status == "connected" && connection.Digest == digest {
+			admitted, err := h.store.Admit(ctx, identity, "plugin:"+name+"/"+hook.Server, sessionmcp.ConnectionPurpose)
+			if err == nil {
+				logout = &admitted
+			}
+		}
+	}
+	if err := h.config.store.ClearConnection(ctx, id, name); err != nil {
+		configFailure(w, err)
+		return
+	}
+	if logout != nil {
+		logoutCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		_ = h.dispatcher.Disconnect(logoutCtx, identity, *logout)
+		cancel()
+	}
+	if packageErr == nil {
+		if contract, err := pluginconfig.LoadConnectorContract(root); err == nil {
+			h.view(w, r, id, name, root, digest, contract, pkg)
+			return
+		}
+	}
+	connection, err := h.config.store.ReadConnection(ctx, id, name)
+	if err != nil {
+		configFailure(w, err)
+		return
+	}
+	reason := "连接器包暂时不可用，连接已断开"
+	config := &pluginconfig.State{State: "error", Reason: &reason, Values: map[string]any{}, WriteOnly: []string{}, Errors: []map[string]string{}}
+	writeUserJSON(w, 200, map[string]any{"name": name, "config": config, "connection": connection})
+}
+
+func (h *connectorHandler) view(w http.ResponseWriter, r *http.Request, id pluginconfig.Identity, name, root, digest string, contract *pluginconfig.Contract, pkg *sessionmcp.Package) {
+	config, err := h.config.store.Read(r.Context(), id, name, "personal", contract)
+	if err != nil {
+		configFailure(w, err)
+		return
+	}
+	connection, err := h.config.store.ReadConnection(r.Context(), id, name)
+	if err != nil {
+		configFailure(w, err)
+		return
+	}
+	if !connectionMatches(connection, config, digest) {
+		connection.Status, connection.AccountLabel = "disconnected", ""
+	}
+	if config.Schema == nil {
+		config.Schema = map[string]any{"type": "object", "properties": map[string]any{}}
+	}
+	writeUserJSON(w, 200, map[string]any{"name": name, "config": config, "connection": connection, "authorization": pkg.Connector.Authorization, "display_name": pkg.DisplayName, "description": pkg.Description})
+}
+
+func connectionMatches(connection *pluginconfig.Connection, config *pluginconfig.State, digest string) bool {
+	revision := "0"
+	if config.Revision != nil {
+		revision = *config.Revision
+	}
+	return strconv.FormatInt(connection.ConfigRevision, 10) == revision && connection.Digest == digest
+}
+
+func (h *connectorHandler) list(w http.ResponseWriter, r *http.Request, id pluginconfig.Identity) {
+	if h.store.Local == nil {
+		writeJSONError(w, 503, "连接器目录暂时不可用")
+		return
+	}
+	selected, err := h.selected(r.Context(), id.UserID, r.URL.Query().Get("session_id"))
+	if err != nil {
+		writeJSONError(w, 403, "只能查看自己的对话连接器")
+		return
+	}
+	catalog, err := h.store.Local.List(r.Context(), id.UserID)
+	if err != nil {
+		writeJSONError(w, 503, "连接器目录暂时不可用，请重试")
+		return
+	}
+	items := []map[string]any{}
+	sort.Slice(catalog, func(i, j int) bool { return catalog[i].Name < catalog[j].Name })
+	for _, item := range catalog {
+		contract, err := pluginconfig.LoadConnectorContract(item.Root)
+		if err != nil || contract.HasScope("global") {
+			continue
+		}
+		config, err := h.config.store.Read(r.Context(), id, item.Name, "personal", contract)
+		if err != nil {
+			configFailure(w, err)
+			return
+		}
+		connection, err := h.config.store.ReadConnection(r.Context(), id, item.Name)
+		if err != nil {
+			configFailure(w, err)
+			return
+		}
+		if !connectionMatches(connection, config, item.Digest) {
+			connection.Status, connection.AccountLabel = "disconnected", ""
+		}
+		items = append(items, map[string]any{"name": item.Name, "display_name": item.Package.DisplayName, "description": item.Package.Description, "source": item.Source, "connection": connection, "operations": len(item.Package.Connector.Operations), "active": selected[item.Name], "authorization": item.Package.Connector.Authorization})
+	}
+	writeUserJSON(w, 200, map[string]any{"connectors": items})
+}

@@ -87,6 +87,8 @@ export type {
 export { ChatGroupsResource } from "./resources/chat-groups"
 export type { ChatGroup, ChatGroupRole, ChatGroupMember, ChatGroupTask, CreateChatGroupTask, UpdateChatGroupTask, ChatGroupAsset, ChatGroupAssetList } from "./resources/chat-groups"
 export { PluginsResource } from "./resources/plugins"
+export { ConnectorsResource } from "./resources/connectors"
+export type { AccountConnector, ConnectorConnection, ConnectorConnectionView } from "./resources/connectors"
 export type { PluginCatalogEntry } from "./resources/plugins"
 export type { SiteVisitsResource, SiteVisitsSummary } from "./resources/site-visits"
 export type {

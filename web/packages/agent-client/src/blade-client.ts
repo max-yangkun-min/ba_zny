@@ -24,6 +24,7 @@ import { ComputersResource } from "./resources/computers"
 import { ModelsResource } from "./resources/models"
 import { SessionsResource } from "./resources/sessions"
 import { PluginsResource } from "./resources/plugins"
+import { ConnectorsResource } from "./resources/connectors"
 import { ChatGroupsResource } from "./resources/chat-groups"
 import { SiteVisitsResource } from "./resources/site-visits"
 import { SessionHub } from "./session/hub"
@@ -73,6 +74,7 @@ export class BladeClient {
   readonly sessions: SessionsResource
   /** 按用户读取的插件目录与图标；没有会话时也能用。 */
   readonly plugins: PluginsResource
+  readonly connectors: ConnectorsResource
   readonly chatGroups: ChatGroupsResource
   /**
    * 全站访问统计：匿名读写，不带 bearer 也不触发登录刷新。
@@ -97,6 +99,7 @@ export class BladeClient {
     this.models = new ModelsResource(this)
     this.sessions = new SessionsResource(this)
     this.plugins = new PluginsResource(this)
+    this.connectors = new ConnectorsResource(this)
     this.chatGroups = new ChatGroupsResource(this)
     this.siteVisits = new SiteVisitsResource(this)
     this.hub = new SessionHub(this)

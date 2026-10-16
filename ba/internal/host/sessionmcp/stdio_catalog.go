@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -70,7 +69,7 @@ func (s *Store) CachedTools(ctx context.Context, id Identity, source string) ([]
 // Discovery uses no user configuration, and cannot dispatch business tools.
 func (d *Dispatcher) PreparePluginCatalog(ctx context.Context, id Identity, plugin string) error {
 	store, ok := d.authority.(*Store)
-	if !ok || !validPackageName(plugin) {
+	if !ok || !(validPackageName(plugin) || ValidConnectorName(plugin)) {
 		return errors.New("插件工具目录暂不可用")
 	}
 	id.SessionID = "user:" + id.UserID
@@ -94,7 +93,7 @@ func (d *Dispatcher) PreparePluginCatalog(ctx context.Context, id Identity, plug
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		connection, err := d.acquire(ctx, id, admitted, 120*time.Second)
+		connection, err := d.acquireForPurpose(ctx, id, admitted, CatalogPurpose)
 		if err != nil {
 			return err
 		}

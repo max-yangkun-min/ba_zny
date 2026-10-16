@@ -15,7 +15,11 @@ func (p pluginConfigurationProvider) Load(ctx context.Context, org, user, plugin
 	if p.store == nil {
 		return sessionmcp.Configuration{}, errors.New("插件配置服务暂时不可用")
 	}
-	contract, err := pluginconfig.LoadContract(root)
+	load := pluginconfig.LoadContract
+	if sessionmcp.IsLocalConnector(plugin) {
+		load = pluginconfig.LoadConnectorContract
+	}
+	contract, err := load(root)
 	if err != nil {
 		return sessionmcp.Configuration{}, err
 	}

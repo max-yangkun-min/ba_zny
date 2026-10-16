@@ -13,10 +13,11 @@ import (
 )
 
 type testAuthority struct {
-	mu       sync.Mutex
-	revision string
-	revoked  bool
-	expired  []Identity
+	mu        sync.Mutex
+	revision  string
+	revoked   bool
+	expired   []Identity
+	sensitive []string
 }
 
 func (a *testAuthority) List(ctx context.Context, id Identity) ([]Entry, error) {
@@ -29,7 +30,7 @@ func (a *testAuthority) Admit(_ context.Context, id Identity, source string, pur
 	if source != "cars" || a.revoked || purpose == EntityPurpose {
 		return Admission{}, errors.New("未授权")
 	}
-	return Admission{ID: source, Revision: "global", CredentialRevision: a.revision, Credentials: map[string]any{"password": id.UserID + "-" + a.revision}, IncludeTools: []string{"echo"}}, nil
+	return Admission{ID: source, Revision: "global", CredentialRevision: a.revision, Credentials: map[string]any{"password": id.UserID + "-" + a.revision}, Sensitive: a.sensitive, IncludeTools: []string{"echo"}}, nil
 }
 func (a *testAuthority) Expire(_ context.Context, id Identity, _ Admission) error {
 	a.mu.Lock()

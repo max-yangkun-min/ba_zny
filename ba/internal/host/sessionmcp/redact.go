@@ -3,18 +3,27 @@ package sessionmcp
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func redactText(text string, secrets []string) string {
-	for _, secret := range secrets {
+	// Match the longest original token and never reprocess replacement text.
+	ordered := append([]string(nil), secrets...)
+	sort.Slice(ordered, func(i, j int) bool { return len(ordered[i]) > len(ordered[j]) })
+	pairs := make([]string, 0, 2*len(ordered))
+	for _, secret := range ordered {
 		if secret != "" {
-			text = strings.ReplaceAll(text, secret, "[已隐藏]")
+			pairs = append(pairs, secret, "[已隐藏]")
 		}
 	}
-	return text
+	if len(pairs) == 0 {
+		return text
+	}
+	return strings.NewReplacer(pairs...).Replace(text)
 }
 func redactValue(value any, secrets []string) any {
 	switch value := value.(type) {
@@ -26,10 +35,11 @@ func redactValue(value any, secrets []string) any {
 		}
 		return value
 	case map[string]any:
+		clean := make(map[string]any, len(value))
 		for key, item := range value {
-			value[key] = redactValue(item, secrets)
+			clean[redactText(key, secrets)] = redactValue(item, secrets)
 		}
-		return value
+		return clean
 	default:
 		if value != nil {
 			for _, secret := range secrets {
@@ -41,6 +51,33 @@ func redactValue(value any, secrets []string) any {
 		return value
 	}
 }
+func redactAnnotations(annotations *mcp.Annotations, secrets []string) {
+	if annotations == nil {
+		return
+	}
+	annotations.LastModified = redactText(annotations.LastModified, secrets)
+	for i, role := range annotations.Audience {
+		annotations.Audience[i] = mcp.Role(redactText(string(role), secrets))
+	}
+	if _, hidden := redactValue(annotations.Priority, secrets).(string); hidden {
+		annotations.Priority = 0
+	}
+}
+
+func redactResource(resource *mcp.ResourceContents, secrets []string) {
+	if resource == nil {
+		return
+	}
+	resource.Meta = nil
+	resource.URI = redactText(resource.URI, secrets)
+	resource.MIMEType = redactText(resource.MIMEType, secrets)
+	resource.Text = redactText(resource.Text, secrets)
+	// Resource text may also use the protocol's base64 blob representation.
+	if len(resource.Blob) > 0 && utf8.Valid(resource.Blob) {
+		resource.Blob = []byte(redactText(string(resource.Blob), secrets))
+	}
+}
+
 func redactResult(result *mcp.CallToolResult, secrets []string) {
 	result.Meta = nil
 	for _, content := range result.Content {
@@ -48,17 +85,36 @@ func redactResult(result *mcp.CallToolResult, secrets []string) {
 		case *mcp.TextContent:
 			item.Text = redactText(item.Text, secrets)
 			item.Meta = nil
+			redactAnnotations(item.Annotations, secrets)
 		case *mcp.ImageContent:
 			item.Meta = nil
+			redactAnnotations(item.Annotations, secrets)
+			item.MIMEType = redactText(item.MIMEType, secrets)
 		case *mcp.AudioContent:
 			item.Meta = nil
+			redactAnnotations(item.Annotations, secrets)
+			item.MIMEType = redactText(item.MIMEType, secrets)
 		case *mcp.ResourceLink:
 			item.Meta = nil
+			redactAnnotations(item.Annotations, secrets)
+			item.URI = redactText(item.URI, secrets)
+			item.Name = redactText(item.Name, secrets)
+			item.Title = redactText(item.Title, secrets)
+			item.Description = redactText(item.Description, secrets)
+			item.MIMEType = redactText(item.MIMEType, secrets)
+			for i := range item.Icons {
+				icon := &item.Icons[i]
+				icon.Source = redactText(icon.Source, secrets)
+				icon.MIMEType = redactText(icon.MIMEType, secrets)
+				for n := range icon.Sizes {
+					icon.Sizes[n] = redactText(icon.Sizes[n], secrets)
+				}
+				icon.Theme = mcp.IconTheme(redactText(string(icon.Theme), secrets))
+			}
 		case *mcp.EmbeddedResource:
 			item.Meta = nil
-			if item.Resource != nil {
-				item.Resource.Meta = nil
-			}
+			redactAnnotations(item.Annotations, secrets)
+			redactResource(item.Resource, secrets)
 		}
 	}
 	if len(secrets) > 0 && result.StructuredContent != nil {

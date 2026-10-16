@@ -120,9 +120,14 @@ def _assert_no_drift(path):
         assert compare_metadata(context, db.db_models.Base.metadata) == []
 
 
-def test_alembic_full_sqlite_chain_matches_models(tmp_path):
+@pytest.mark.parametrize(
+    "previous", ["base", "b92fe418c6a0", "3535a1b2c3d4"], ids=["empty", "connectors", "scheduler"]
+)
+def test_alembic_full_sqlite_chain_matches_models(tmp_path, previous):
     path = tmp_path / "full.db"
-    command.upgrade(db._alembic_config(f"sqlite:///{path}"), "head")
+    config = db._alembic_config(f"sqlite:///{path}")
+    command.upgrade(config, previous)
+    command.upgrade(config, "head")
     _assert_no_drift(path)
 
 

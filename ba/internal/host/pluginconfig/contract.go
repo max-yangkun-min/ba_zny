@@ -77,6 +77,16 @@ func packageJSON(root, relative string) (map[string]any, error) {
 	return v, nil
 }
 func LoadContract(root string) (*Contract, error) {
+	return loadContract(root, false)
+}
+
+// LoadConnectorContract is for independently validated local connector packages.
+// Ordinary store plugins retain the non-empty configuration contract.
+func LoadConnectorContract(root string) (*Contract, error) {
+	return loadContract(root, true)
+}
+
+func loadContract(root string, connector bool) (*Contract, error) {
 	manifest, err := packageJSON(root, "plugin.json")
 	if err != nil {
 		return nil, contractError("插件信息文件不可读")
@@ -112,7 +122,7 @@ func LoadContract(root string) (*Contract, error) {
 		Schema string           `json:"schema"`
 		Fields map[string]Field `json:"fields"`
 	}
-	if json.Unmarshal(raw, &config) != nil || config.Schema == "" || len(config.Fields) == 0 {
+	if json.Unmarshal(raw, &config) != nil || config.Schema == "" || config.Fields == nil || len(config.Fields) == 0 && !connector {
 		return nil, ErrContract
 	}
 	doc, err := packageJSON(root, config.Schema)

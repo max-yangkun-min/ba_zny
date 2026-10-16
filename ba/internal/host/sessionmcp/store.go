@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/blade-hq/blade-agent/ba/internal/host/pluginconfig"
 )
 
 type Configuration struct {
@@ -31,13 +33,17 @@ type ConfigProvider interface {
 }
 type packageKey struct{ Root, Digest, Plugin string }
 type Store struct {
-	packageMu sync.Mutex
-	packages  map[packageKey]*Package
-	DB        *sql.DB
-	Postgres  bool
-	Workspace string
-	Config    ConfigProvider
-	Hosted    func(context.Context, string, Admission) Admission
+	connectorLockOnce  sync.Once
+	connectorLockSlots chan struct{}
+	packageMu          sync.Mutex
+	packages           map[packageKey]*Package
+	DB                 *sql.DB
+	Postgres           bool
+	Workspace          string
+	Config             ConfigProvider
+	Hosted             func(context.Context, string, Admission) Admission
+	Connections        *pluginconfig.Store
+	Local              *LocalConnectors
 }
 
 func (s *Store) bind(n int) string {
@@ -77,7 +83,19 @@ func (s *Store) owner(ctx context.Context, id Identity) (string, []string, error
 			}
 			selected = append(selected, name)
 		}
-		return org.String, selected, rows.Err()
+		if err := rows.Err(); err != nil {
+			return "", nil, err
+		}
+		if s.Local != nil {
+			items, err := s.Local.List(ctx, id.UserID)
+			if err != nil {
+				return "", nil, err
+			}
+			for _, item := range items {
+				selected = append(selected, item.Name)
+			}
+		}
+		return org.String, selected, nil
 	}
 	var owner, org sql.NullString
 	var selection sql.NullString
@@ -141,13 +159,16 @@ func (s *Store) Admit(ctx context.Context, id Identity, source string, purpose P
 	if err != nil {
 		return Admission{}, err
 	}
-	if purpose != AgentPurpose && purpose != WebPurpose && purpose != ResourcePurpose && purpose != EntityPurpose && purpose != CatalogPurpose {
+	if purpose != AgentPurpose && purpose != WebPurpose && purpose != ResourcePurpose && purpose != EntityPurpose && purpose != ConnectionPurpose && purpose != CatalogPurpose {
 		return Admission{}, domainError("插件未声明此用途")
 	}
 	if purpose == EntityPurpose && !strings.HasPrefix(source, "plugin:") {
 		return Admission{}, domainError("此来源未声明条目用途")
 	}
 	if strings.HasPrefix(source, "session:") {
+		if purpose == ConnectionPurpose {
+			return Admission{}, domainError("此来源不是已安装的连接器")
+		}
 		unlock, err := s.lockSessionMCP(id)
 		if err != nil {
 			return Admission{}, err
@@ -192,7 +213,10 @@ func (s *Store) Admit(ctx context.Context, id Identity, source string, purpose P
 			break
 		}
 	}
-	if !enabled {
+	// Account connector login precedes chat activation. Its lifecycle may run
+	// in an owned browser session without a chat selection; pluginSources still
+	// resolves the package from this user's catalog and validates the runtime.
+	if !enabled && !(purpose == ConnectionPurpose && IsLocalConnector(plugin)) {
 		return Admission{}, domainError("此插件尚未启用")
 	}
 	sources, err := s.pluginSources(ctx, id, plugin, org, purpose)
@@ -201,6 +225,13 @@ func (s *Store) Admit(ctx context.Context, id Identity, source string, purpose P
 	}
 	for _, item := range sources {
 		if item.ID == source {
+			if purpose == ConnectionPurpose {
+				if item.Connector == nil {
+					return Admission{}, domainError("此插件没有连接器认证声明")
+				}
+				item.IncludeTools = item.Connector.tools(item.Server, purpose)
+				return item, nil
+			}
 			if item.Transport == "hosted" && item.Status != "可用" && item.Status != "未登录" && item.Status != "已过期" {
 				return Admission{}, domainError("插件" + item.Status + "，请稍后重试")
 			}
@@ -255,13 +286,7 @@ func oldAppAlias(session, plugin, server string) string {
 }
 
 func (s *Store) pluginSources(ctx context.Context, id Identity, plugin, org string, purpose Purpose) ([]Admission, error) {
-	var digest string
-	var root sql.NullString
-	err := s.DB.QueryRowContext(ctx, `SELECT digest,package_root FROM plugin_installation WHERE org_id=`+s.bind(1)+` AND owner_id=`+s.bind(2)+` AND plugin_id=`+s.bind(3), org, id.UserID, plugin).Scan(&digest, &root)
-	if err != nil || !root.Valid {
-		return nil, domainError("插件尚未安装或准备完成")
-	}
-	pkg, err := s.loadPackage(root.String, digest, plugin)
+	root, digest, pkg, err := s.PackageFor(ctx, id.UserID, org, plugin)
 	if err != nil {
 		return nil, domainError("插件包暂时不可用")
 	}
@@ -271,7 +296,7 @@ func (s *Store) pluginSources(ctx context.Context, id Identity, plugin, org stri
 	}
 	config := Configuration{Status: "ready"}
 	if s.Config != nil && !catalog {
-		config, err = s.Config.Load(ctx, org, id.UserID, plugin, root.String)
+		config, err = s.Config.Load(ctx, org, id.UserID, plugin, root)
 		if err != nil {
 			return nil, domainError("请先填写插件配置")
 		}
@@ -282,6 +307,20 @@ func (s *Store) pluginSources(ctx context.Context, id Identity, plugin, org stri
 		status = "未登录"
 	case "expired":
 		status = "已过期"
+	}
+	var connection *pluginconfig.Connection
+	if pkg.Connector != nil && !catalog {
+		if s.Connections == nil {
+			return nil, domainError("连接器服务暂时不可用")
+		}
+		connection, err = s.Connections.ReadConnection(ctx, pluginconfig.Identity{OrgID: org, UserID: id.UserID}, plugin)
+		if err != nil {
+			return nil, domainError("连接器状态暂时不可用")
+		}
+		if connection.Status != "connected" || connection.Digest != digest || connection.ConfigRevision != config.PersonalRevision {
+			status = "未登录"
+			connection.State = map[string]any{}
+		}
 	}
 	sources := make([]Admission, 0, len(pkg.Servers))
 	for server, definition := range pkg.Servers {
@@ -299,7 +338,16 @@ func (s *Store) pluginSources(ctx context.Context, id Identity, plugin, org stri
 		if transport == "hosted" {
 			sourceStatus = "暂时不可用"
 		}
-		admitted := Admission{ID: "plugin:" + plugin + "/" + server, Plugin: plugin, Server: server, Description: redactText(pkg.Description, config.Sensitive), Status: sourceStatus, Digest: digest, Revision: strconv.FormatInt(config.GlobalRevision, 10), CredentialRevision: strconv.FormatInt(config.PersonalRevision, 10), Transport: transport, URL: definition.URL, Headers: definition.Headers, Credentials: config.Credentials, Environment: config.Env, Definition: &definition, PackageRoot: root.String, Sensitive: sensitive, Mentions: pkg.Mentions, Context: pkg.Context, Evidence: pkg.Evidence, DisplayName: pkg.DisplayName, Icon: pkg.Icon}
+		admitted := Admission{ID: "plugin:" + plugin + "/" + server, Plugin: plugin, Server: server, Description: redactText(pkg.Description, config.Sensitive), Status: sourceStatus, Digest: digest, Revision: strconv.FormatInt(config.GlobalRevision, 10), CredentialRevision: strconv.FormatInt(config.PersonalRevision, 10), Transport: transport, URL: definition.URL, Headers: definition.Headers, Credentials: config.Credentials, Environment: config.Env, Definition: &definition, PackageRoot: root, Sensitive: sensitive, Mentions: pkg.Mentions, Context: pkg.Context, Evidence: pkg.Evidence, DisplayName: pkg.DisplayName, Icon: pkg.Icon}
+		if pkg.Connector != nil {
+			admitted.Connector = pkg.Connector
+			admitted.IncludeTools = pkg.Connector.tools(server, AgentPurpose)
+		}
+		if connection != nil {
+			admitted.ConnectionRevision = connection.Revision
+			admitted.ConnectionState = connection.State
+			admitted.Sensitive = append(admitted.Sensitive, connectionSecrets(connection.State)...)
+		}
 		if catalog {
 			admitted.Revision = "catalog:" + digest
 		}
@@ -315,6 +363,26 @@ func (s *Store) pluginSources(ctx context.Context, id Identity, plugin, org stri
 		sources = append(sources, Admission{ID: "plugin:" + plugin + "/" + server, Plugin: plugin, Server: server, Description: reason, Status: "暂时不可用"})
 	}
 	return sources, nil
+}
+
+// PackageFor keeps sandbox/builtin connectors independent of Hub installation
+// snapshots while ordinary plugins retain their existing acquisition rules.
+func (s *Store) PackageFor(ctx context.Context, user, org, name string) (string, string, *Package, error) {
+	if IsLocalConnector(name) {
+		if s.Local == nil {
+			return "", "", nil, domainError("连接器目录暂时不可用")
+		}
+		item, err := s.Local.Resolve(ctx, user, name)
+		return item.Root, item.Digest, item.Package, err
+	}
+	var digest string
+	var root sql.NullString
+	err := s.DB.QueryRowContext(ctx, `SELECT digest,package_root FROM plugin_installation WHERE org_id=`+s.bind(1)+` AND owner_id=`+s.bind(2)+` AND plugin_id=`+s.bind(3), org, user, name).Scan(&digest, &root)
+	if err != nil || !root.Valid {
+		return "", "", nil, domainError("插件尚未安装或准备完成")
+	}
+	pkg, err := s.loadPackage(root.String, digest, name)
+	return root.String, digest, pkg, err
 }
 func (s *Store) Expire(ctx context.Context, id Identity, admitted Admission) error {
 	if admitted.Plugin == "" || s.Config == nil {
