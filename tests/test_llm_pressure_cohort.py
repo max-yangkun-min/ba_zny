@@ -137,6 +137,11 @@ async def test_go_producer_fixture_and_sdk_preserve_turn_association(monkeypatch
     wires = fixture["wire"]
     assert wires[0]["type"] == "loop:turn"
     expected_id = wires[0]["payload"]["turn_id"]
+    first_content_at = next(
+        float(index)
+        for index, wire in enumerate(wires, 1)
+        if wire["type"] == "llm:content:delta" and wire["payload"].get("content")
+    )
     batches = [wires[:2], *[[wire] for wire in wires[2:]]]
     envelopes = [{
         "type": "log:delta", "step_log_seq": 1, "delta_seq": index,
@@ -151,7 +156,7 @@ async def test_go_producer_fixture_and_sdk_preserve_turn_association(monkeypatch
 
     result = await run_worker(measure_start=0.0, deadline=10.0)
 
-    assert result.first_token_samples_ms == [4000.0]
+    assert result.first_token_samples_ms == [first_content_at * 1000.0]
     assert result.first_token_turn_ids == [expected_id]
 
 
