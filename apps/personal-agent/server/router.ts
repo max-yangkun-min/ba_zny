@@ -50,7 +50,7 @@ export function createRouter(engine: Engine) {
       engine.wake();
       return { ok: true };
     }),
-    artifacts: authenticated.input(z.object({ limit: z.number().int().min(1).max(100).default(40), cursor: z.object({ sequence: z.number().int().positive(), id: z.uuid() }).optional() })).query(({ ctx, input }) => engine.store.artifacts(ctx.owner, input.limit, input.cursor)),
+    artifacts: authenticated.input(z.object({ limit: z.number().int().min(1).max(100).default(40), cursor: z.object({ createdAt: z.iso.datetime(), sequence: z.number().int().positive(), id: z.uuid() }).optional() })).query(({ ctx, input }) => engine.store.artifacts(ctx.owner, input.limit, input.cursor)),
     history: authenticated.input(z.object({ before: z.number().int().positive() })).query(({ ctx, input }) => engine.store.messages(ctx.owner, input.before)),
     reset: authenticated.input(z.object({ conversationId: z.uuid() })).mutation(async ({ ctx, input }) => {
       if (engine.isResetting(ctx.owner)) throw new TRPCError({ code: 'CONFLICT', message: '正在重置助手，请稍候' });

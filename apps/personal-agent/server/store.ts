@@ -280,17 +280,22 @@ export class Store {
   }
   file(owner: string, fileId: string) { return this.get<Attachment>('SELECT id,name,mime,size FROM files WHERE owner=? AND id=?', owner, fileId); }
   artifacts(owner: string, limit = 40, cursor?: ArtifactCursor) {
-    const rows = this.all<Artifact>(`SELECT f.id,f.name,f.mime,f.size,m.created_at AS createdAt,MAX(m.sequence) AS sequence
-      FROM messages m JOIN json_each(m.attachments) a
-      JOIN files f ON f.id=json_extract(a.value,'$.id') AND f.owner=m.owner
-      WHERE m.owner=? AND m.role='assistant'
-      GROUP BY f.id
-      HAVING MAX(m.sequence)<? OR (MAX(m.sequence)=? AND f.id<?)
-      ORDER BY sequence DESC,f.id DESC LIMIT ?`, owner,
-    cursor?.sequence ?? Number.MAX_SAFE_INTEGER, cursor?.sequence ?? Number.MAX_SAFE_INTEGER, cursor?.id ?? '', limit + 1);
+    const rows = this.all<Artifact>(`WITH deliveries AS (
+      SELECT json_extract(a.value,'$.id') AS file_id,m.created_at,m.sequence
+      FROM messages m JOIN json_each(m.attachments) a WHERE m.owner=? AND m.role='assistant'
+      UNION ALL
+      SELECT a.value,w.updated_at,w.rowid
+      FROM work_activities w JOIN json_each(w.refs,'$.fileIds') a WHERE w.owner=?
+    ), published AS (
+      SELECT f.id,f.name,f.mime,f.size,MAX(d.created_at) AS createdAt,MAX(d.sequence) AS sequence
+      FROM deliveries d JOIN files f ON f.id=d.file_id AND f.owner=? GROUP BY f.id
+    ) SELECT * FROM published
+      WHERE createdAt<? OR (createdAt=? AND (sequence<? OR (sequence=? AND id<?)))
+      ORDER BY createdAt DESC,sequence DESC,id DESC LIMIT ?`, owner, owner, owner,
+    cursor?.createdAt ?? '\uffff', cursor?.createdAt ?? '\uffff', cursor?.sequence ?? Number.MAX_SAFE_INTEGER, cursor?.sequence ?? Number.MAX_SAFE_INTEGER, cursor?.id ?? '', limit + 1);
     const items = rows.slice(0, limit);
     const last = items.at(-1);
-    return { items, nextCursor: rows.length > limit && last ? { sequence: last.sequence, id: last.id } : null };
+    return { items, nextCursor: rows.length > limit && last ? { createdAt: last.createdAt, sequence: last.sequence, id: last.id } : null };
   }
   async saveFile(owner: string, name: string, mime: string, bytes: Buffer, conversationId: string): Promise<Attachment> {
     const fileId = id(); const path = join(this.filesDir, fileId);

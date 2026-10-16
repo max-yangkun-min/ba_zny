@@ -57,3 +57,33 @@ test('生成内容鉴权同时隔离消息与文件 owner，重置后清空自�
     assert.equal((await s.caller('bob').artifacts({ limit: 6 })).items.length, 1);
   } finally { s.close(); }
 });
+
+test('仅工作成果交付的文件进入生成内容，两处引用去重且分页隔离上传与其他用户文件', async () => {
+  const s = setup();
+  try {
+    const main = s.store.main('alice');
+    const [chat, work, other, upload] = await Promise.all([
+      s.store.saveFile('alice', 'chat.html', 'text/html', Buffer.from('chat'), main.id),
+      s.store.saveFile('alice', 'README.md', 'text/markdown', Buffer.from('# 工作成果'), main.id),
+      s.store.saveFile('bob', 'private.md', 'text/markdown', Buffer.from('private'), s.store.main('bob').id),
+      s.store.saveFile('alice', 'input.txt', 'text/plain', Buffer.from('input'), main.id),
+    ]);
+    s.store.insertMessage('alice', 'assistant', '交付', [chat]);
+    s.store.insertMessage('alice', 'user', '上传', [upload]);
+    const at = '2026-10-17T00:00:00.000Z';
+    s.store.run("UPDATE messages SET created_at=? WHERE owner='alice'", at);
+    s.store.run('INSERT INTO work_activities VALUES(?,?,?,?,?,?,?,?)', main.id, 'alice', '报告', '# 成果', 'succeeded', JSON.stringify({fileIds:[chat.id,work.id,other.id],taskIds:[],messageSequences:[],stepIds:[]}), at, at);
+    const found: string[] = [];
+    let cursor: ArtifactCursor | undefined;
+    do {
+      const page = await s.caller('alice').artifacts({ limit: 1, cursor });
+      found.push(...page.items.map(file => file.id));
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor);
+    assert.equal(found.length, 2);
+    assert.deepEqual(new Set(found), new Set([chat.id, work.id]));
+    assert.deepEqual(s.store.artifacts('bob').items, []);
+    await s.store.reset('alice');
+    assert.deepEqual(s.store.artifacts('alice').items, []);
+  } finally { s.close(); }
+});

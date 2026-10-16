@@ -4,7 +4,7 @@ export type TaskStatus = 'queued' | 'running' | 'waiting' | 'succeeded' | 'faile
 export type DeliveryStatus = 'pending' | 'sent' | 'failed' | 'uncertain';
 export interface Attachment { id: string; name: string; mime: string; size: number }
 export interface Artifact extends Attachment { sequence: number; createdAt: string }
-export type ArtifactCursor = Pick<Artifact, 'sequence' | 'id'>;
+export type ArtifactCursor = Pick<Artifact, 'createdAt' | 'sequence' | 'id'>;
 export interface UserMessage {
   id: string;
   sequence: number;
