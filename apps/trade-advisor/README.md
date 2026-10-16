@@ -28,6 +28,8 @@ pnpm --filter @agent/trade-advisor start
 
 构建输出在 `dist/web` 与 `dist/server`。`start` 启动 Node 与 Python，Node 在 http://127.0.0.1:21031 同时提供页面、业务 API、CLI 静态资源与深链。`preview` 仅用于验证生产前端，需要已启动的 Node 后端。本期不提供镜像或发版流程。
 
+`dev` 和 `build` 从当前安装的 `@blade-hq/agent-react` 发布包复制完整聊天样式到 `public/agent-chat.css`，不需要构建仓库内的 SDK。
+
 `deploy/trade-advisor.service` 提供独立 Linux 服务配置示例：运行账号为 `trade-advisor`，运行目录为 `/opt/trade-advisor/current`，持久数据为 `/opt/trade-advisor/data`（在运行目录建立 `data` 软链接）。调整 Node/Python 路径后安装服务文件。首次初始化凭证在持久目录 `bootstrap.secret`，不要写入日志或提交。示例显式使用北京时间，SDK 库目录需允许运行账号写入其私有 ini。Python 与 SDK 依赖应装在本应用独立虚拟环境，避免影响其他服务。
 
 ## 所有权与数据
