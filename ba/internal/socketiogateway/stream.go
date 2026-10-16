@@ -193,10 +193,10 @@ func (g *Gateway) deliver(r record) {
 		}
 		match := r.To == nil || to[sid]
 		if !match {
-			for _, room := range p.socket.Rooms().Keys() {
+			for _, room := range p.rooms() {
 				name := string(room)
 				if unavailable[name] {
-					p.socket.Conn().Close(true)
+					p.close()
 				}
 				if to[name] && (allowed[name] == nil || allowed[name][p.user]) {
 					match = true
@@ -221,9 +221,9 @@ func (g *Gateway) deliver(r record) {
 					_ = g.call(ctx, worker, "ack", map[string]any{"correlation": correlation, "args": encode(values)}, &result)
 				}()
 			}))
-			_ = p.socket.Timeout(30*time.Second).Emit(r.Event, send...)
+			_ = p.emitAck(30*time.Second, r.Event, send...)
 		} else {
-			_ = p.socket.Emit(r.Event, send...)
+			_ = p.emit(r.Event, send...)
 		}
 	}
 }
@@ -262,7 +262,7 @@ func (g *Gateway) control(r record) {
 		members := []map[string]string{}
 		g.mu.RLock()
 		for sid, p := range g.peers {
-			if p.socket.Rooms().Has(socket.Room(r.Room)) {
+			if p.hasRoom(r.Room) {
 				members = append(members, map[string]string{"sid": sid, "user_id": p.user, "worker": p.worker})
 			}
 		}
@@ -279,9 +279,9 @@ func (g *Gateway) control(r record) {
 		}
 		g.mu.RLock()
 		for _, p := range g.peers {
-			if p.user == r.UserID && p.socket.Rooms().Has(socket.Room(r.Room)) {
-				p.socket.Leave(socket.Room(r.Room))
-				_ = p.socket.Emit("room:evicted", args...)
+			if p.user == r.UserID && p.hasRoom(r.Room) {
+				p.leave(r.Room)
+				_ = p.emit("room:evicted", args...)
 			}
 		}
 		g.mu.RUnlock()
@@ -294,13 +294,13 @@ func (g *Gateway) control(r record) {
 			if err != nil || (members != nil && !members[p.user]) {
 				ok = false
 			} else {
-				p.socket.Join(socket.Room(r.Room))
+				p.join(r.Room)
 				data = true
 			}
 		}
 	case "leave":
 		if p != nil {
-			p.socket.Leave(socket.Room(r.Room))
+			p.leave(r.Room)
 		}
 		data = true
 	case "rooms":
@@ -308,7 +308,7 @@ func (g *Gateway) control(r record) {
 			ok = false
 		} else {
 			rooms := []string{}
-			for _, room := range p.socket.Rooms().Keys() {
+			for _, room := range p.rooms() {
 				rooms = append(rooms, string(room))
 			}
 			data = rooms
@@ -317,7 +317,7 @@ func (g *Gateway) control(r record) {
 		data = p != nil
 	case "disconnect":
 		if p != nil {
-			p.socket.Conn().Close(true)
+			p.close()
 		}
 		data = true
 	default:
@@ -362,7 +362,7 @@ func (g *Gateway) heartbeat() {
 			}
 
 			if exists, err := g.redis.Exists(ctx, prefix+"sid:"+sid).Result(); err == nil && exists == 0 {
-				p.socket.Conn().Close(true)
+				p.close()
 				continue
 			}
 			if err := g.register(ctx, sid, p); err != nil {
@@ -373,7 +373,7 @@ func (g *Gateway) heartbeat() {
 				continue
 			}
 			if len(workers) == 0 {
-				p.socket.Conn().Close(true)
+				p.close()
 				continue
 			}
 			_ = g.redis.Expire(ctx, prefix+"workers:"+sid, lease).Err()
@@ -394,7 +394,7 @@ func (g *Gateway) heartbeat() {
 				if workerDialFailed(err) {
 					for _, sid := range sids {
 						if p := peers[sid]; p != nil {
-							p.socket.Conn().Close(true)
+							p.close()
 						}
 					}
 				}
@@ -406,13 +406,13 @@ func (g *Gateway) heartbeat() {
 					ownerGeneration := p.owners[worker]
 					g.mu.RUnlock()
 					if (p.worker == worker && p.generation.Load() != nil && p.generation.Load() != response.Generation) || (ownerGeneration != "" && ownerGeneration != response.Generation) {
-						p.socket.Conn().Close(true)
+						p.close()
 					}
 				}
 			}
 			for _, sid := range response.Missing {
 				if p := peers[sid]; p != nil {
-					p.socket.Conn().Close(true)
+					p.close()
 				}
 			}
 		}

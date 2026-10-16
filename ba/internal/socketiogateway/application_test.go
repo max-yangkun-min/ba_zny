@@ -1,0 +1,246 @@
+package socketiogateway
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/alicebob/miniredis/v2"
+	"github.com/blade-hq/blade-agent/ba/internal/apprpc"
+	"github.com/blade-hq/blade-agent/ba/internal/auth"
+	"github.com/gorilla/websocket"
+	"github.com/redis/go-redis/v9"
+	"github.com/zishang520/socket.io/servers/socket/v3"
+)
+
+func TestApplicationTransportDisconnectReleasesSharedRouting(t *testing.T) {
+	for _, cause := range []string{"transport", "rpc"} {
+		t.Run(cause, func(t *testing.T) {
+			mini := miniredis.RunT(t)
+			options := &redis.Options{Addr: mini.Addr()}
+			g, err := New(context.Background(), options, []string{"http://127.0.0.1:1"}, []byte("service-key"), func(context.Context, *http.Request) (Identity, error) { return Identity{UserID: "alice"}, nil }, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer g.Close()
+			tools := apprpc.New(context.Background(), options, nil)
+			defer tools.Close()
+			w := httptest.NewRecorder()
+			g.ApplicationTicket(w, httptest.NewRequest("POST", "/", strings.NewReader(`{"application_id":"app"}`)))
+			var ticket struct {
+				Token string `json:"token"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &ticket); err != nil {
+				t.Fatal(err)
+			}
+			server := httptest.NewServer(g.ApplicationHandler(tools))
+			defer server.Close()
+			dialer := websocket.Dialer{Subprotocols: []string{"blade-application", "blade-channel." + ticket.Token}}
+			conn, _, err := dialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+			for i := 0; i < 20; i++ {
+				if err := conn.WriteJSON(applicationFrame{ID: fmt.Sprint(i), User: fmt.Sprintf("invalid-%d", i), Method: "user/bind", Params: json.RawMessage(`{"token":"alice","user_id":"bob"}`)}); err != nil {
+					t.Fatal(err)
+				}
+				var rejected applicationFrame
+				if err := conn.ReadJSON(&rejected); err != nil || rejected.Error == nil {
+					t.Fatalf("invalid bind: %v %+v", err, rejected)
+				}
+			}
+			if _, users := g.ApplicationStats(); users != 0 {
+				t.Fatal("failed binds retained users")
+			}
+			// A binding request also waits for the routing session to finish initialization.
+			if err := conn.WriteJSON(applicationFrame{ID: "bind", User: "alice", Method: "user/bind", Params: json.RawMessage(`{"token":"alice","user_id":"alice"}`)}); err != nil {
+				t.Fatal(err)
+			}
+			_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+			var response applicationFrame
+			if err := conn.ReadJSON(&response); err != nil || response.Error != nil {
+				t.Fatalf("bind: %v %+v", err, response.Error)
+			}
+			if connections, users := g.ApplicationStats(); connections != 1 || users != 1 {
+				t.Fatalf("connections=%d users=%d", connections, users)
+			}
+			if err := conn.WriteJSON(applicationFrame{ID: "unbind", User: "alice", Method: "user/unbind"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := conn.ReadJSON(&response); err != nil || response.Error != nil {
+				t.Fatalf("unbind: %v %+v", err, response)
+			}
+			if _, users := g.ApplicationStats(); users != 0 {
+				t.Fatal("unbound user retained")
+			}
+			if cause == "rpc" {
+				tools.Close()
+			} else {
+				g.CloseApplicationConnections()
+			}
+			if conn.ReadJSON(&response) == nil {
+				t.Fatal("transport remained open")
+			}
+			// Gateway close joins the handlers and removes every application registration.
+			g.Close()
+			if connections, _ := g.ApplicationStats(); connections != 0 {
+				t.Fatal("application retained after close")
+			}
+			if connections, _ := tools.ConnectionStats(); connections != 0 {
+				t.Fatal("shared tool subscription retained")
+			}
+		})
+	}
+}
+
+func TestApplicationTicketRequiresUserCredentialAndBackendOrigin(t *testing.T) {
+	g := &Gateway{key: []byte("service-key"), authSlots: make(chan struct{}, 1), auth: func(_ context.Context, r *http.Request) (Identity, error) {
+		if r.Header.Get("Authorization") == "Bearer busy" {
+			return Identity{}, &auth.UpstreamError{Status: 503}
+		}
+		if r.Header.Get("Authorization") != "Bearer alice" {
+			return Identity{}, auth.ErrUnauthorized
+		}
+		return Identity{UserID: "alice"}, nil
+	}}
+	for _, item := range []struct {
+		token, origin string
+		status        int
+	}{
+		{"busy", "", 503}, {"", "", 401}, {"alice", "https://app.example", 403}, {"alice", "", 200},
+	} {
+		r := httptest.NewRequest("POST", "/api/app-channels", strings.NewReader(`{"application_id":"app"}`))
+		r.Header.Set("Authorization", "Bearer "+item.token)
+		r.Header.Set("Origin", item.origin)
+		w := httptest.NewRecorder()
+		g.ApplicationTicket(w, r)
+		if w.Code != item.status {
+			t.Fatalf("status %d, want %d", w.Code, item.status)
+		}
+		if w.Code == 200 && w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal("ticket cached")
+		}
+	}
+}
+
+func TestApplicationBindingRejectsMismatchedIdentityAndRevokesReplacedToken(t *testing.T) {
+	g := &Gateway{authSlots: make(chan struct{}, 1), auth: func(_ context.Context, r *http.Request) (Identity, error) {
+		if r.Header.Get("Cookie") != "" {
+			t.Error("ambient cookie forwarded")
+		}
+		if r.Header.Get("Authorization") != "Bearer alice" {
+			return Identity{}, errors.New("invalid credential")
+		}
+		return Identity{UserID: "alice"}, nil
+	}}
+	r := httptest.NewRequest("GET", "/", nil)
+	r.Header.Set("Cookie", "ambient=bob")
+	a := &applicationConnection{gateway: g, ctx: context.Background(), request: r, providers: map[string]string{}, out: make(chan []byte, 8)}
+	u := &applicationUser{}
+	bind := func(token, id string) error {
+		params, _ := json.Marshal(map[string]string{"token": token, "user_id": id})
+		_, err := a.control(u, applicationFrame{Method: "user/bind", User: "user", Params: params})
+		return err
+	}
+	if bind("alice", "bob") == nil {
+		t.Fatal("claimed identity accepted")
+	}
+	if bind("alice", "alice") != nil {
+		t.Fatal("valid user rejected")
+	}
+	if bind("expired", "alice") == nil {
+		t.Fatal("invalid replacement accepted")
+	}
+	if u.token != "" {
+		t.Fatal("old token retained after credential replacement")
+	}
+	if _, err := a.control(u, applicationFrame{Method: "socket/connect"}); err == nil {
+		t.Fatal("revoked binding remained usable")
+	}
+}
+
+func TestApplicationAckCannotCrossUsers(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a := &applicationConnection{ctx: ctx, cancel: cancel, acks: map[string]*applicationAck{}}
+	called := 0
+	a.acks["ack"] = &applicationAck{user: "alice", timer: time.NewTimer(time.Hour), callback: socket.Ack(func(args []any, err error) {
+		called++
+		if err != nil || len(args) != 1 {
+			t.Error("invalid ACK")
+		}
+	})}
+	params, _ := json.Marshal(encode([]any{"received"}))
+	a.receive(applicationFrame{Method: "event/ack", User: "bob", AckID: "ack", Params: params})
+	if called != 0 || a.acks["ack"] == nil {
+		t.Fatal("another user consumed ACK")
+	}
+	a.receive(applicationFrame{Method: "event/ack", User: "alice", AckID: "ack", Params: params})
+	if called != 1 || len(a.acks) != 0 {
+		t.Fatal("owner ACK not consumed exactly once")
+	}
+}
+
+func TestApplicationOverloadPreservesAckAndEventFailureChannels(t *testing.T) {
+	for _, requestID := range []string{"request", ""} {
+		t.Run(fmt.Sprintf("ack=%t", requestID != ""), func(t *testing.T) {
+			a := &applicationConnection{ctx: context.Background(), out: make(chan []byte, 1), users: map[string]*applicationUser{}, pending: map[string]bool{}, slots: make(chan struct{}, 128)}
+			for i := 0; i < cap(a.slots); i++ {
+				a.slots <- struct{}{}
+			}
+			params, _ := json.Marshal(map[string]any{"event": "session:subscribe", "args": encode([]any{map[string]any{"session_id": "session", "mode": "status"}})})
+			a.receive(applicationFrame{ID: requestID, User: "alice", Method: "socket/event", Params: params})
+			var result applicationFrame
+			select {
+			case raw := <-a.out:
+				if err := json.Unmarshal(raw, &result); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				t.Fatal("overloaded event was dropped without notification")
+			}
+			if result.User != "alice" {
+				t.Fatal("failure crossed users")
+			}
+			if requestID != "" {
+				if result.ID != requestID || result.Error == nil || result.Error.Code != "busy" {
+					t.Fatalf("invalid ACK: %+v", result)
+				}
+			} else {
+				if result.Event != "system:error" || result.Args == nil {
+					t.Fatalf("invalid event: %+v", result)
+				}
+				values, err := decode(*result.Args)
+				if err != nil || values.([]any)[0].(map[string]any)["code"] != "busy" {
+					t.Fatalf("invalid failure payload: %v %v", values, err)
+				}
+			}
+			if len(a.pending) != 0 {
+				t.Fatal("rejected request retained")
+			}
+		})
+	}
+}
+
+func TestApplicationAuthenticationTimeoutCanRetryWithoutReplayingCommands(t *testing.T) {
+	for _, method := range []string{"user/bind", "socket/connect", "socket/event"} {
+		want := "auth_busy"
+		if method == "socket/event" {
+			want = "request_failed"
+		}
+		if got := applicationErrorCode(method, context.DeadlineExceeded); got != want {
+			t.Fatalf("%s: got %s want %s", method, got, want)
+		}
+	}
+	if got := applicationErrorCode("user/bind", auth.ErrUnauthorized); got != "unauthorized" {
+		t.Fatal("invalid credentials became retryable")
+	}
+}

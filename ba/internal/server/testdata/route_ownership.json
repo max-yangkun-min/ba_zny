@@ -16,6 +16,22 @@
     "upgrade": true
   },
   {
+    "name": "application-ticket",
+    "method": "POST",
+    "uri": "/api/app-channels",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "application-websocket",
+    "method": "GET",
+    "uri": "/api/app-channels/connect",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": true
+  },
+  {
     "name": "session-list",
     "method": "GET",
     "uri": "/api/sessions",

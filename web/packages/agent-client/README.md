@@ -861,3 +861,21 @@ await session.sendPrepared(request)
 ```
 
 每条消息最多 20 份资料，ID 不重复，每份正文最多 64000 个 Unicode 字符，整个资料 JSON 最多 256 KiB，超限拒绝。文件沿用指定会话的鉴权与路径解析，不接受外部 URL；仅有 `name` 的文件显示不可用。带资料的可靠消息作为独立一轮排队，不能走只传正文的「立即补充」。原生智能体目前不支持此通道。
+
+## 后端应用共享连接
+
+PA 等后端服务使用 `BladeApplicationClient`，全部用户共享两条按需建立的 WebSocket。
+每个用户仍使用自己的 bearer token；REST 请求和会话权限按用户隔离。
+
+```ts
+const application = new BladeApplicationClient({ baseUrl: "http://ba:8020" })
+const client = application.forUser(userId, { token: userToken })
+const session = await client.hub.connect(sessionId)
+// 服务退出时释放全部通道
+application.dispose()
+```
+
+`forUser` 缓存同一用户的客户端；凭据更新调用该客户端的 `setToken`，退出调用 `logoutToken`。
+`connectionCount` 返回当前已建立的物理连接数。重连恢复订阅和工具注册，业务命令与工具动作不重放。
+`ApplicationUserTransport` 是该客户端注入 `BladeClientOptions.applicationTransport` 的传输契约。
+普通 `BladeClient` 继续使用原有 Socket.IO 和工具连接。

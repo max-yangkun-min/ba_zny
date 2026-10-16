@@ -37,8 +37,8 @@ const limitsEnvName = "BLADE_AGENT_HTTP_ADMISSION_LIMITS"
 func OrdinaryTotal() int { return envLimits()[groupOrdinary].total }
 
 const (
-	groupOrdinary = 0
-	groupControl  = 1
+	groupOrdinary  = 0
+	groupControl   = 1
 	groupTransport = 2
 )
 
@@ -163,7 +163,7 @@ func requestGroup(r *http.Request) int {
 // of owner-routing configuration or caller-supplied Upgrade headers.
 func IsAgentTransport(r *http.Request) bool {
 	path := strings.TrimRight(r.URL.Path, "/")
-	if path == "/api/app-tools/connect" {
+	if path == "/api/app-tools/connect" || path == "/api/app-channels/connect" {
 		return r.Method == http.MethodGet
 	}
 	if path == "/socket.io" {

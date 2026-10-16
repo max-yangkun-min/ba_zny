@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 120 个公开声明。
+共 121 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -187,6 +187,14 @@ status: number
 statusText: string
 ```
 
+## `BladeApplicationClient` (class)
+
+```ts
+connectionCount: number
+dispose: () => void
+forUser: (userId: string, options: Omit<BladeClientOptions, "baseUrl" | "applicationTransport" | "anonymousSessionId">) => BladeClient
+```
+
 ## `BladeChatMountRenderers` (interface)
 
 ```ts
@@ -235,6 +243,7 @@ token: string | null
 
 ```ts
 anonymousSessionId: string | undefined
+applicationTransport: ApplicationUserTransport | undefined
 baseUrl: string
 commandTransport: ((event: string, payload: Record<string, unknown>, send: () => Promise<Record<string, unknown>>, scope?: { anonymousSessionId: string; }) => Promise<Record<string, unknown>>) | undefined
 fetchImpl: typeof fetch | undefined

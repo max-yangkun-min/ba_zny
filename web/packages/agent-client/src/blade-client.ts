@@ -1,3 +1,4 @@
+import type { ApplicationUserTransport } from "./application-client"
 import { SandboxResource } from "./resources/sandbox"
 import { ToolProvider, type ToolProviderOptions } from "./tool-provider"
 import { SDK_NAME, SDK_VERSION } from "./version"
@@ -47,6 +48,8 @@ export interface BladeClientOptions {
   tokenStorage?: TokenStorageMode
   /** Host-owned command transport; event subscriptions stay on the normal socket. */
   commandTransport?: (event: string, payload: Record<string, unknown>, send: () => Promise<Record<string, unknown>>, scope?: { anonymousSessionId: string }) => Promise<Record<string, unknown>>
+  /** Backend shared application transport, installed by BladeApplicationClient. */
+  applicationTransport?: ApplicationUserTransport
   fetchImpl?: typeof fetch
   onRefreshSuccess?: () => void | Promise<void>
 }
@@ -132,6 +135,7 @@ export class BladeClient {
     const nextToken = this.resolveToken()
     if (token === null) for (const provider of this.toolProviders) provider.dispose()
     if (previousToken !== nextToken) {
+      this.options.applicationTransport?.invalidate()
       for (const provider of this.toolProviders) {
         if (nextToken) provider.reconnect()
         else provider.dispose()
@@ -219,7 +223,7 @@ export class BladeClient {
 
   socket(): TypedSocket {
     if (!this.socketInstance) {
-      this.socketInstance = createSocket({
+      this.socketInstance = this.options.applicationTransport?.socket() ?? createSocket({
         baseUrl: this.options.baseUrl,
         token: () => this.resolveSocketToken(),
       })

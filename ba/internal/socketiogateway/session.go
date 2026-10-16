@@ -23,7 +23,7 @@ func (g *Gateway) ConfigureSession(options runnerstream.Factory, access runnerst
 		p := g.peers[sid]
 		g.mu.RUnlock()
 		if p != nil {
-			p.socket.Conn().Close(true)
+			p.close()
 		}
 	})
 }
@@ -40,7 +40,7 @@ func (g *Gateway) sendRunner(ctx context.Context, sid, id string, events []map[s
 	defer deadline.Stop()
 	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
-	for !p.socket.Conn().Transport().Writable() {
+	for !p.writable() {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -51,12 +51,12 @@ func (g *Gateway) sendRunner(ctx context.Context, sid, id string, events []map[s
 	}
 	payload := map[string]any{"session_id": id, "events": events, "replayed": replayed, "server_time": time.Now().UTC().Format(time.RFC3339Nano)}
 	if delivered == nil {
-		return p.socket.Emit("turn:events", payload)
+		return p.emit("turn:events", payload)
 	}
 	if _, pending := p.deliveryPending.LoadOrStore(id, struct{}{}); pending {
-		return p.socket.Emit("turn:events", payload)
+		return p.emit("turn:events", payload)
 	}
-	err := p.socket.Timeout(30*time.Second).Emit("turn:events", payload, socket.Ack(func(values []any, err error) {
+	err := p.emitAck(30*time.Second, "turn:events", payload, socket.Ack(func(values []any, err error) {
 		p.deliveryPending.Delete(id)
 		if err != nil {
 			return

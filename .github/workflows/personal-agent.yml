@@ -6,6 +6,9 @@ on:
     branches: [main]
     paths:
       - 'apps/personal-agent/**'
+      - 'ba/**'
+      - 'go.work'
+      - 'go.work.sum'
       - 'web/packages/agent-client/**'
       - 'web/package.json'
       - 'web/pnpm-lock.yaml'
@@ -38,6 +41,19 @@ jobs:
       - name: Build application and SDK
         working-directory: web
         run: pnpm --fail-if-no-match --filter @agent/personal-agent... build
+      - name: Configure private Go dependencies
+        uses: ./.github/actions/private-go
+        with:
+          ssh-private-key: ${{ secrets.BLADE_OAUTH_READ_SSH_KEY }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: ba/go.mod
+          cache-dependency-path: ba/go.sum
+      - name: Build shared-channel integration backend
+        working-directory: ba
+        run: go build -o "$RUNNER_TEMP/ba-application-fixture" ./internal/socketiogateway/testdata/application
+      - name: Verify shared channels with 100 users
+        run: node web/packages/agent-client/scripts/test-application-channel.mjs "$RUNNER_TEMP/ba-application-fixture" 100
       - name: Test application
         working-directory: web
         run: pnpm --fail-if-no-match --filter @agent/personal-agent test

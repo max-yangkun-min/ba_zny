@@ -71,16 +71,16 @@ func serveRuntimeUnavailable(w http.ResponseWriter, status int, detail string) {
 }
 
 type route struct {
-	name           string
-	path           string
-	methods        []string
-	handler        http.Handler
-	excludedValues map[string]map[string]struct{}
-	excludedPrefixes []string
-	publicSharing    bool
+	name                string
+	path                string
+	methods             []string
+	handler             http.Handler
+	excludedValues      map[string]map[string]struct{}
+	excludedPrefixes    []string
+	publicSharing       bool
 	acceptTrailingSlash bool
-	templateOwned bool
-	nginxMethods []string
+	templateOwned       bool
+	nginxMethods        []string
 }
 
 const (
@@ -94,6 +94,8 @@ const (
 
 var routes = []route{
 	{name: "sandbox_execute", path: "/api/sandbox/execute", methods: []string{http.MethodPost}},
+	{name: "app_channel_ticket", path: "/api/app-channels", methods: []string{http.MethodPost}},
+	{name: "app_channel_connect", path: "/api/app-channels/connect", methods: []string{http.MethodGet}},
 	{name: "app_tools_connect", path: "/api/app-tools/connect", methods: []string{http.MethodGet}},
 	{path: "/socket.io", acceptTrailingSlash: true, methods: []string{http.MethodGet, http.MethodPost, http.MethodOptions}},
 	{path: "/api/plugins/catalog", methods: []string{http.MethodGet}},
@@ -1133,6 +1135,12 @@ func Run(args []string) error {
 	}
 
 	for i := range activeRoutes {
+		if activeRoutes[i].path == "/api/app-channels" {
+			activeRoutes[i].handler = http.HandlerFunc(socketGateway.ApplicationTicket)
+		}
+		if activeRoutes[i].path == "/api/app-channels/connect" {
+			activeRoutes[i].handler = socketGateway.ApplicationHandler(appTools)
+		}
 		if activeRoutes[i].path == "/socket.io" || activeRoutes[i].path == "/socket.io/" {
 			activeRoutes[i].handler = socketGateway.Handler()
 		}
@@ -1231,7 +1239,7 @@ func Run(args []string) error {
 		),
 	))))
 	srv := &http.Server{
-		Addr: *listen,
+		Addr:              *listen,
 		Handler:           gatewayListenerHandler(internalHandler, publicHandler),
 		ReadHeaderTimeout: 10 * time.Second,
 	}

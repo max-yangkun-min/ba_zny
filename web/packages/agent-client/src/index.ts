@@ -1,3 +1,4 @@
+export { BladeApplicationClient } from "./application-client"
 
 export { BladeClient } from "./blade-client"
 export type { BladeClientOptions, UploadProgress } from "./blade-client"

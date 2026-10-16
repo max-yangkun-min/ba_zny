@@ -46,6 +46,7 @@ type Authenticate func(context.Context, *http.Request) (Identity, error)
 type RoomMembers func(context.Context, string) (map[string]bool, error)
 type peer struct {
 	socket          *socket.Socket
+	transport       peerTransport
 	worker, user    string
 	identity        Identity
 	generation      atomic.Value
@@ -55,31 +56,32 @@ type peer struct {
 	owners          map[string]string
 }
 type Gateway struct {
-	ctx         context.Context
-	cancel      context.CancelFunc
-	io          *socket.Server
-	redis       *redis.Client
-	reader      *redis.Client
-	http        *http.Client
-	auth        Authenticate
-	roomMembers RoomMembers
-	key         []byte
-	workers     []string
-	instance    string
-	mu          sync.RWMutex
-	peers       map[string]*peer
-	authSlots   chan struct{}
-	jobs        chan struct{}
-	controls    chan struct{}
-	userJobs    map[string]int
-	sequence    atomic.Uint64
-	nextWorker  atomic.Uint64
-	wg          sync.WaitGroup
-	stopping    atomic.Bool
-	closeOnce   sync.Once
-	runner      *runnerstream.Manager
-	route       func(context.Context, string) (string, error)
-	business    map[string]BusinessHandler
+	ctx          context.Context
+	cancel       context.CancelFunc
+	io           *socket.Server
+	redis        *redis.Client
+	reader       *redis.Client
+	http         *http.Client
+	auth         Authenticate
+	roomMembers  RoomMembers
+	key          []byte
+	workers      []string
+	instance     string
+	mu           sync.RWMutex
+	peers        map[string]*peer
+	applications map[*applicationConnection]bool
+	authSlots    chan struct{}
+	jobs         chan struct{}
+	controls     chan struct{}
+	userJobs     map[string]int
+	sequence     atomic.Uint64
+	nextWorker   atomic.Uint64
+	wg           sync.WaitGroup
+	stopping     atomic.Bool
+	closeOnce    sync.Once
+	runner       *runnerstream.Manager
+	route        func(context.Context, string) (string, error)
+	business     map[string]BusinessHandler
 }
 
 func newSocketServer() *socket.Server {
@@ -105,7 +107,7 @@ func New(ctx context.Context, options *redis.Options, workers []string, key []by
 	readerOptions := *options
 	readerOptions.PoolSize = 1
 	readerOptions.MinIdleConns = 0
-	g := &Gateway{ctx: ctx, cancel: cancel, redis: redis.NewClient(options), reader: redis.NewClient(&readerOptions), http: &http.Client{Transport: &http.Transport{MaxIdleConns: 64, MaxIdleConnsPerHost: 16, IdleConnTimeout: 60 * time.Second}}, auth: authenticate, roomMembers: roomMembers, key: key, workers: workers, instance: hex.EncodeToString(id), peers: map[string]*peer{}, authSlots: make(chan struct{}, 20), jobs: make(chan struct{}, 128), controls: make(chan struct{}, 8), userJobs: map[string]int{}}
+	g := &Gateway{ctx: ctx, cancel: cancel, redis: redis.NewClient(options), reader: redis.NewClient(&readerOptions), http: &http.Client{Transport: &http.Transport{MaxIdleConns: 64, MaxIdleConnsPerHost: 16, IdleConnTimeout: 60 * time.Second}}, auth: authenticate, roomMembers: roomMembers, key: key, workers: workers, instance: hex.EncodeToString(id), peers: map[string]*peer{}, applications: map[*applicationConnection]bool{}, authSlots: make(chan struct{}, 20), jobs: make(chan struct{}, 128), controls: make(chan struct{}, 8), userJobs: map[string]int{}}
 	g.io = newSocketServer()
 	after, err := g.redis.Get(ctx, prefix+"tail").Result()
 	if err != nil && err != redis.Nil {
@@ -213,10 +215,6 @@ func (g *Gateway) authenticate(s *socket.Socket, next func(*socket.ExtendedError
 		return
 	}
 	sid := string(s.Id())
-	identity.SocketID = sid
-	firstWorker := int((g.nextWorker.Add(1) - 1) % uint64(len(g.workers)))
-	worker := g.workers[firstWorker]
-	p := &peer{socket: s, worker: worker, user: identity.UserID, identity: identity, owners: map[string]string{}}
 	var pending atomic.Int64
 	size := func(frame *packet.Packet) int64 {
 		if b, ok := frame.Data.(interface{ Len() int }); ok {
@@ -234,6 +232,22 @@ func (g *Gateway) authenticate(s *socket.Socket, next func(*socket.ExtendedError
 			pending.Add(-size(frame))
 		}
 	})
+	p := &peer{socket: s}
+	if err := g.attachPeer(req, identity, p, sid); err != nil {
+		fail(err)
+		return
+	}
+	s.SetData(p)
+	next(nil)
+}
+func (g *Gateway) attachPeer(req *http.Request, identity Identity, p *peer, sid string) error {
+	identity.SocketID = sid
+	firstWorker := int((g.nextWorker.Add(1) - 1) % uint64(len(g.workers)))
+	worker := g.workers[firstWorker]
+	p.worker = worker
+	p.user = identity.UserID
+	p.identity = identity
+	p.owners = map[string]string{}
 	g.mu.Lock()
 	g.peers[sid] = p
 	g.mu.Unlock()
@@ -245,15 +259,15 @@ func (g *Gateway) authenticate(s *socket.Socket, next func(*socket.ExtendedError
 	}
 	if err := g.register(g.ctx, sid, p); err != nil {
 		cleanup()
-		fail(err)
-		return
+		return err
 	}
 	body := map[string]any{"sid": sid, "event": "connect", "args": encode([]any{map[string]any{"blade_identity": map[string]any{"user_id": identity.UserID, "username": identity.Username, "name": identity.Name, "token": identity.Token}, "HTTP_HOST": req.Host, "HTTP_X_FORWARDED_HOST": req.Header.Get("X-Forwarded-Host"), "HTTP_X_FORWARDED_PROTO": req.Header.Get("X-Forwarded-Proto")}, nil})}
-	ctx, cancel = context.WithTimeout(g.ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(g.ctx, 5*time.Second)
 	var result struct {
 		Generation string         `json:"generation"`
 		Session    map[string]any `json:"session"`
 	}
+	var err error
 	for offset := range g.workers {
 		worker = g.workers[(firstWorker+offset)%len(g.workers)]
 		p.worker = worker
@@ -266,8 +280,7 @@ func (g *Gateway) authenticate(s *socket.Socket, next func(*socket.ExtendedError
 	if err != nil {
 		cleanup()
 		go g.disconnectBusiness(sid, worker)
-		fail(err)
-		return
+		return err
 	}
 	p.generation.Store(result.Generation)
 	p.session = result.Session
@@ -275,8 +288,7 @@ func (g *Gateway) authenticate(s *socket.Socket, next func(*socket.ExtendedError
 	if host := result.Session["access_host"]; host != nil {
 		p.identity.AccessHost, _ = json.Marshal(host)
 	}
-	s.SetData(p)
-	next(nil)
+	return nil
 }
 func (g *Gateway) register(ctx context.Context, sid string, p *peer) error {
 	record, _ := json.Marshal(map[string]string{"instance": g.instance, "user_id": p.user, "worker": p.worker})
@@ -296,161 +308,165 @@ func (g *Gateway) connection(a ...any) {
 					args = args[:len(args)-1]
 				}
 			}
-			started := time.Now()
-			stage := "stopping"
-			reply := func(v []any, err error) {
-				if err != nil {
-					g.logFailure(event, sid, sessionID(event, args), stage, started, err)
-					v = []any{map[string]any{"ok": false, "status": "error", "code": "service_unavailable", "message": "本次操作结果暂时无法确认，请查看当前状态。"}}
-				}
-				if ack != nil {
-					ack(v, nil)
-				} else if err != nil {
-					_ = s.Emit("system:error", v[0])
-				}
-			}
-			if g.stopping.Load() {
-				reply(nil, errors.New("stopping"))
-				return
-			}
-			if id := sessioncap.SessionID(p.user); id != "" && !anonymousEventAllowed(event, args, id) {
-				if ack != nil {
-					ack([]any{map[string]any{"ok": false, "status": "error", "code": "access_denied", "message": "会话链接只允许访问对应的匿名会话"}}, nil)
-				}
-				return
-			}
-			stage = "admission"
-			release, admitted := g.admit(p.user, event)
-			if !admitted {
-				reply(nil, errors.New("business busy"))
-				return
-			}
-			budget := 30 * time.Second
-			if event == "chat:send" || event == "chat:compact" {
-				budget = 120 * time.Second
-			}
-			if strings.HasPrefix(event, "chat:queue:") || event == "chat:append" {
-				budget = 10 * time.Second
-			}
-			if strings.HasPrefix(event, "session:") {
-				budget = 5 * time.Second
-			}
-			ctx, cancel := context.WithTimeout(g.ctx, budget)
-			if handler := g.business[event]; handler != nil {
-
-				stage = "business_handler"
-				value, err := handler(ctx, p.identity, args)
-				if !errors.Is(err, ErrPythonBusiness) {
-					complete := func(value any, err error) {
-						defer cancel()
-						defer release()
-						var upstream *auth.UpstreamError
-						if errors.As(err, &upstream) && upstream.Status == http.StatusForbidden {
-							message := "证书校验失败：证书无效或已过期"
-							_ = s.Emit("system:error", map[string]any{"session_id": sessionID(event, args), "message": message})
-							reply([]any{map[string]any{"status": "error", "message": message}}, nil)
-							return
-						}
-						reply([]any{value}, err)
-					}
-					if pending, ok := value.(PendingBusiness); ok && err == nil {
-						g.wg.Add(1)
-						go func() { defer g.wg.Done(); value, err := pending.Wait(); complete(value, err) }()
-					} else {
-						complete(value, err)
-					}
-					return
-				}
-			}
-			stage = "owner_route"
-			worker, err := g.eventWorker(ctx, sid, p, event, args)
-			if err != nil {
-				cancel()
-				release()
-				reply(nil, err)
-				return
-			}
-			body := map[string]any{"sid": sid, "event": event, "args": encode(args), "request_id": fmt.Sprintf("%s-%d", g.instance, g.sequence.Add(1)), "budget": budget.Seconds()}
-			finish := func(op string, b any) {
-				defer cancel()
-				defer release()
-				var result wireValue
-				err := g.call(ctx, worker, op, b, &result)
-				if err != nil {
-					reply(nil, err)
-					return
-				}
-				stage = "response_wire"
-				value, err := decode(result)
-				if err != nil {
-					reply(nil, err)
-					return
-				}
-				stage = "response_ack"
-				values, ok := value.([]any)
-				if !ok {
-					reply(nil, errors.New("invalid business ACK"))
-					return
-				}
-				reply(values, nil)
-			}
-			if event == "asr:audio" {
-				finish("call", body)
-				return
-			}
-			stage = "batch"
-			if event == "session:subscribe_batch" {
-				wait, err := g.beginBatch(ctx, sid, p, args)
-				if err != nil {
-					cancel()
-					release()
-					reply(nil, err)
-					return
-				}
-				g.wg.Add(1)
-				go func() {
-					defer g.wg.Done()
-					defer cancel()
-					defer release()
-					values, err := wait()
-					reply(values, err)
-				}()
-				return
-			}
-			var accepted map[string]any
-			if err := g.call(ctx, worker, "begin", body, &accepted); err != nil {
-				cancel()
-				release()
-				reply(nil, err)
-				return
-			}
-			g.wg.Add(1)
-			go func() { defer g.wg.Done(); finish("result", map[string]any{"request_id": body["request_id"]}) }()
+			g.dispatch(p, sid, event, args, ack)
 		})
 	}
-	s.On("disconnect", func(...any) {
-		g.mu.Lock()
-		delete(g.peers, sid)
-		g.mu.Unlock()
-		if g.runner != nil {
-			g.runner.Unsubscribe(sid, "")
+	s.On("disconnect", func(...any) { g.detachPeer(sid, p) })
+}
+func (g *Gateway) dispatch(p *peer, sid, event string, args []any, ack socket.Ack) {
+	started := time.Now()
+	stage := "stopping"
+	reply := func(v []any, err error) {
+		if err != nil {
+			g.logFailure(event, sid, sessionID(event, args), stage, started, err)
+			v = []any{map[string]any{"ok": false, "status": "error", "code": "service_unavailable", "message": "本次操作结果暂时无法确认，请查看当前状态。"}}
 		}
-		go func() {
-			g.redis.Del(context.Background(), prefix+"sid:"+sid, prefix+"workers:"+sid)
-			g.disconnectBusiness(sid, p.worker)
-			g.mu.RLock()
-			owners := make([]string, 0, len(p.owners))
-			for owner := range p.owners {
-				owners = append(owners, owner)
-			}
-			g.mu.RUnlock()
-			for _, owner := range owners {
-				if owner != p.worker {
-					g.disconnectBusiness(sid, owner)
+		if ack != nil {
+			ack(v, nil)
+		} else if err != nil {
+			_ = p.emit("system:error", v[0])
+		}
+	}
+	if g.stopping.Load() {
+		reply(nil, errors.New("stopping"))
+		return
+	}
+	if id := sessioncap.SessionID(p.user); id != "" && !anonymousEventAllowed(event, args, id) {
+		if ack != nil {
+			ack([]any{map[string]any{"ok": false, "status": "error", "code": "access_denied", "message": "会话链接只允许访问对应的匿名会话"}}, nil)
+		}
+		return
+	}
+	stage = "admission"
+	release, admitted := g.admit(p.user, event)
+	if !admitted {
+		reply(nil, errors.New("business busy"))
+		return
+	}
+	budget := 30 * time.Second
+	if event == "chat:send" || event == "chat:compact" {
+		budget = 120 * time.Second
+	}
+	if strings.HasPrefix(event, "chat:queue:") || event == "chat:append" {
+		budget = 10 * time.Second
+	}
+	if strings.HasPrefix(event, "session:") {
+		budget = 5 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(g.ctx, budget)
+	if handler := g.business[event]; handler != nil {
+
+		stage = "business_handler"
+		value, err := handler(ctx, p.identity, args)
+		if !errors.Is(err, ErrPythonBusiness) {
+			complete := func(value any, err error) {
+				defer cancel()
+				defer release()
+				var upstream *auth.UpstreamError
+				if errors.As(err, &upstream) && upstream.Status == http.StatusForbidden {
+					message := "证书校验失败：证书无效或已过期"
+					_ = p.emit("system:error", map[string]any{"session_id": sessionID(event, args), "message": message})
+					reply([]any{map[string]any{"status": "error", "message": message}}, nil)
+					return
 				}
+				reply([]any{value}, err)
 			}
+			if pending, ok := value.(PendingBusiness); ok && err == nil {
+				g.wg.Add(1)
+				go func() { defer g.wg.Done(); value, err := pending.Wait(); complete(value, err) }()
+			} else {
+				complete(value, err)
+			}
+			return
+		}
+	}
+	stage = "owner_route"
+	worker, err := g.eventWorker(ctx, sid, p, event, args)
+	if err != nil {
+		cancel()
+		release()
+		reply(nil, err)
+		return
+	}
+	body := map[string]any{"sid": sid, "event": event, "args": encode(args), "request_id": fmt.Sprintf("%s-%d", g.instance, g.sequence.Add(1)), "budget": budget.Seconds()}
+	finish := func(op string, b any) {
+		defer cancel()
+		defer release()
+		var result wireValue
+		err := g.call(ctx, worker, op, b, &result)
+		if err != nil {
+			reply(nil, err)
+			return
+		}
+		stage = "response_wire"
+		value, err := decode(result)
+		if err != nil {
+			reply(nil, err)
+			return
+		}
+		stage = "response_ack"
+		values, ok := value.([]any)
+		if !ok {
+			reply(nil, errors.New("invalid business ACK"))
+			return
+		}
+		reply(values, nil)
+	}
+	if event == "asr:audio" {
+		finish("call", body)
+		return
+	}
+	stage = "batch"
+	if event == "session:subscribe_batch" {
+		wait, err := g.beginBatch(ctx, sid, p, args)
+		if err != nil {
+			cancel()
+			release()
+			reply(nil, err)
+			return
+		}
+		g.wg.Add(1)
+		go func() {
+			defer g.wg.Done()
+			defer cancel()
+			defer release()
+			values, err := wait()
+			reply(values, err)
 		}()
-	})
+		return
+	}
+	var accepted map[string]any
+	if err := g.call(ctx, worker, "begin", body, &accepted); err != nil {
+		cancel()
+		release()
+		reply(nil, err)
+		return
+	}
+	g.wg.Add(1)
+	go func() { defer g.wg.Done(); finish("result", map[string]any{"request_id": body["request_id"]}) }()
+}
+func (g *Gateway) detachPeer(sid string, p *peer) {
+	g.mu.Lock()
+	delete(g.peers, sid)
+	g.mu.Unlock()
+	if g.runner != nil {
+		g.runner.Unsubscribe(sid, "")
+	}
+	go func() {
+		g.redis.Del(context.Background(), prefix+"sid:"+sid, prefix+"workers:"+sid)
+		g.disconnectBusiness(sid, p.worker)
+		g.mu.RLock()
+		owners := make([]string, 0, len(p.owners))
+		for owner := range p.owners {
+			owners = append(owners, owner)
+		}
+		g.mu.RUnlock()
+		for _, owner := range owners {
+			if owner != p.worker {
+				g.disconnectBusiness(sid, owner)
+			}
+		}
+	}()
 }
 func (g *Gateway) disconnectBusiness(sid, worker string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -466,12 +482,18 @@ func (g *Gateway) resync() {
 	}
 	g.mu.RUnlock()
 	for _, p := range peers {
-		p.socket.Conn().Close(true)
+		p.close()
 	}
 }
 func (g *Gateway) Close() {
 	g.closeOnce.Do(func() {
 		g.stopping.Store(true)
+		g.mu.RLock()
+		for app := range g.applications {
+			app.cancel()
+			_ = app.conn.Close()
+		}
+		g.mu.RUnlock()
 		deadline := time.Now().Add(30 * time.Second)
 		for len(g.jobs)+len(g.controls) > 0 && time.Now().Before(deadline) {
 			time.Sleep(10 * time.Millisecond)

@@ -1,4 +1,4 @@
-import { BladeClient, type AgentSession, type ToolProvider, type ProviderTool, type UpdateSessionConfigurationRequest, getTextContent } from '@blade-hq/agent-client';
+import { BladeApplicationClient, BladeClient, type AgentSession, type ToolProvider, type ProviderTool, type UpdateSessionConfigurationRequest, getTextContent } from '@blade-hq/agent-client';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DISABLED_TOOLS, type Config } from './config.js';
@@ -6,6 +6,7 @@ import { Store, hash, type ConversationRow } from './store.js';
 import { MAIN_TOOLS, WORKER_TOOLS } from './tools.js';
 
 export class BladeRuntime {
+  private application: BladeApplicationClient;
   private providers = new Map<string, ToolProvider>();
   private clients = new Map<string, BladeClient>();
   private sessions = new Map<string, Promise<AgentSession>>();
@@ -16,13 +17,16 @@ export class BladeRuntime {
   private configurationSyncs = new Map<string, Promise<boolean>>();
   private baseSolutionFiles?: { path: string; content: string }[];
   private groups = new Map<string, Promise<string>>();
-  constructor(private store: Store, private config: Config, private observe: (conversation: ConversationRow, session: AgentSession) => void, private tools?: (conversation: ConversationRow) => ProviderTool[]) {}
+  constructor(private store: Store, private config: Config, private observe: (conversation: ConversationRow, session: AgentSession) => void, private tools?: (conversation: ConversationRow) => ProviderTool[]) { this.application = new BladeApplicationClient({ baseUrl: config.baUrl }); }
   client(owner: string) {
     let client = this.clients.get(owner);
-    if (!client) { client = new BladeClient({ baseUrl: this.config.baUrl, token: this.store.token(owner), tokenStorage: 'memory' }); this.clients.set(owner, client); }
+    if (!client) { client = this.application.forUser(owner, { token: this.store.token(owner), tokenStorage: 'memory' }); this.clients.set(owner, client); }
     return client;
   }
-  updateToken(owner: string) { this.clients.get(owner)?.setToken(this.store.token(owner)); }
+  updateToken(owner: string) {
+    this.clients.get(owner)?.setToken(this.store.token(owner));
+    for (const conversation of this.store.all<ConversationRow>('SELECT * FROM conversations WHERE owner=?', owner)) this.sessions.delete(conversation.id);
+  }
   private group(owner: string): Promise<string> {
     const saved = this.store.get<{ group_id: string }>('SELECT group_id FROM workspace_groups WHERE owner=?', owner);
     if (saved) return Promise.resolve(saved.group_id);
@@ -256,5 +260,5 @@ export class BladeRuntime {
     const text = last ? getTextContent(last.content) : '';
     return full ? text : text.slice(0, 16000);
   }
-  dispose() { for (const provider of this.providers.values()) provider.dispose(); this.providers.clear(); for (const client of this.clients.values()) { client.hub.disposeAll(); client.socket().disconnect(); } this.clients.clear(); this.sessions.clear(); this.configured.clear(); this.configurationFailures.clear(); }
+  dispose() { for (const provider of this.providers.values()) provider.dispose(); this.providers.clear(); for (const client of this.clients.values()) { client.hub.disposeAll(); client.socket().disconnect(); } this.application.dispose(); this.clients.clear(); this.sessions.clear(); this.configured.clear(); this.configurationFailures.clear(); }
 }

@@ -85,7 +85,7 @@ export class ToolProvider {
       const token = this.client.token
       if (!token) throw new Error("Tool provider requires a token")
       const encoded = btoa(Array.from(new TextEncoder().encode(token), byte => String.fromCharCode(byte)).join("")).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
-      socket = new WebSocket(endpoint, ["blade-rpc", `blade-bearer.${encoded}`])
+      socket = this.client.options.applicationTransport?.provider() ?? new WebSocket(endpoint, ["blade-rpc", `blade-bearer.${encoded}`])
     }
     catch { this.fail(new Error("Tool provider WebSocket unavailable")); this.schedule(); return }
     this.socket = socket
