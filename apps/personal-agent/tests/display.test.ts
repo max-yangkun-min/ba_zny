@@ -137,7 +137,7 @@ test('持续工作等待 90 秒才观察，长消息按完整字符分段且无�
     const observations = payload.contextAttachments.slice(1) as { content: string; id: string }[];
     assert.equal(observations.length, 2);
     assert.ok(observations.every(c => Array.from(c.content).length <= 60000));
-    assert.ok(observations.map(c => c.content).join('').includes(content));
+    assert.ok(observations.map(c => c.content.slice(c.content.indexOf('\n') + 1)).join('').includes(content));
     assert.ok(observations.every(c => c.id.includes(started.batch_id!)));
   } finally { s.close(); }
 });
@@ -214,5 +214,32 @@ test('整理失败清理已导入文件，重试不累积隐藏副本；成功�
     assert.equal((await tool.handler(input, context)).isError, undefined);
     assert.equal(s.store.get<{ n: number }>('SELECT count(*) n FROM files')!.n, 1);
     assert.equal(readdirSync(s.store.filesDir).length, 1);
+  } finally { s.close(); }
+});
+
+
+test('未提交就结束后的新唤醒重新提供冻结记录，同一批次和可靠投递内容保持稳定', () => {
+  const s = setup();
+  try {
+    s.store.insertMessage('alice', 'user', '只写一个标题', []);
+    s.engine.display.tick('alice', Date.now() + 10_000);
+    const first = s.store.work.state('alice');
+    const payload = (command: string) => JSON.parse(s.store.get<{payload: string}>('SELECT payload FROM commands WHERE id=?',command)!.payload);
+    const before = payload(first.command_id!);
+    s.store.run("UPDATE commands SET status='sent' WHERE id=?", first.command_id!);
+    s.store.run("UPDATE conversations SET status='completed' WHERE id=?",first.conversation_id!);
+    s.store.insertMessage('alice','assistant','完成后的新结果',[]);
+    s.engine.display.tick('alice',first.started_at + 60_001);
+    const next = s.store.work.state('alice'), after = payload(next.command_id!);
+    assert.equal(next.batch_id,first.batch_id);
+    assert.equal(next.through,first.through);
+    assert.equal(next.cursor,0);
+    assert.equal(after.contextAttachments[0].id,before.contextAttachments[0].id);
+    assert.equal(after.contextAttachments[1].id,before.contextAttachments[1].id);
+    assert.notEqual(after.contextAttachments[1].content,before.contextAttachments[1].content);
+    const body = (content: string) => content.slice(content.indexOf('\n') + 1);
+    assert.equal(body(after.contextAttachments[1].content),body(before.contextAttachments[1].content));
+    assert.doesNotMatch(after.contextAttachments[1].content,/完成后的新结果/);
+    assert.deepEqual(payload(next.command_id!),after);
   } finally { s.close(); }
 });
