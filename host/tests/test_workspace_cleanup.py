@@ -79,7 +79,6 @@ def test_mountinfo_decodes_escaped_paths(monkeypatch):
 
 @pytest.mark.docker
 def test_real_bind_mount_survives_repeated_purge():
-    # Same-filesystem binds deliberately defeat a st_dev-only implementation.
     script = r'''
 import subprocess
 from pathlib import Path

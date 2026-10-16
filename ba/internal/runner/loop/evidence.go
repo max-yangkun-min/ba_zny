@@ -20,8 +20,6 @@ type savedEvidence struct {
 	Branch     string `json:"branch"`
 }
 
-// Root and child messages share the locked append-only log. Include inactive
-// branches so rewind/resume never reuse a label already saved in the session.
 func withEvidenceCounter(ctx context.Context, entries []sessions.Entry) context.Context {
 	counter := new(atomic.Int64)
 	for _, entry := range entries {
@@ -54,7 +52,6 @@ func attachEvidence(ctx context.Context, message map[string]any, result ToolResu
 		fmt.Fprintf(&labels, "[%d] %s\n%s\n", evidence.N, item.Title, clipText(item.Text, 2000))
 	}
 	message["_evidence"] = saved
-	// This same compact provider view is saved and restored by modelHistory.
 	runtime := result.Output + labels.String()
 	if len(result.ExtraContent) == 0 {
 		message["_runtime_content"] = runtime

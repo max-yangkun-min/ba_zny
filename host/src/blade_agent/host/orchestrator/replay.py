@@ -83,8 +83,6 @@ def validate_replay_source(
     info = session_manager.index.get(source_session_id)
     status = getattr(getattr(info, "status", None), "value", None)
     if status in {"running", "streaming"}:
-        # 回放素材取自源会话的历史。这一轮还没落盘就派生，回放会读到半截历史，
-        # 一句都放不出来就自己结束了。
         raise ReplayModeError("对话还在进行中，等这一轮结束再回放")
 
     store = session_manager.history_store(source_session_id)
@@ -154,8 +152,6 @@ async def _complete_replay_write(write: Any, *args: Any) -> Any:
     try:
         return await asyncio.shield(task)
     except asyncio.CancelledError:
-        # The Go playback holder keeps draining while this callback unwinds.
-        # A cancelled observer must not leave a synchronous HTTP write behind.
         from ..resources.runtime import _drain
         await _drain(task)
         raise
@@ -278,8 +274,6 @@ async def run_replay_slice(
         if replay_slice.next_source_entry_id is None:
             next_state = mark_autonomous(next_state, reason="completed")
         await _complete_replay_write(session_manager.index.update_status, session_id, SessionStatus.COMPLETED)
-        # 读-合并-写必须在一把锁里：拆成两步的话，中间那次 PATCH（用户改倍速
-        # 或退出）会被这一轮的旧快照覆盖，正是这个合并要防的事。
         next_state = (
             await _complete_replay_write(
                 session_manager.merge_replay_state, session_id,
@@ -379,16 +373,11 @@ def _emit_replayed_entry(
             session_id,
             loop_name=loop_name,
             tool_call_id=str(data.get("tool_call_id") or ""),
-            # 与实时作答事件一致：带上回放写入的条目 id 和作答数据，
-            # 一直在线的回放观看者据此物化作答，不必等本轮结束对账
             entry_id=entry_id,
             answer_data=dict(data),
         )
 
 
-# 回放状态有两个写入者：用户（改倍速 / 退出）和回放引擎（每轮推进进度）。
-# 各自拥有不同字段，引擎回写时不能碰用户那几个，否则这一轮开始时的旧值会把
-# 播放期间的操作盖掉——界面显示改成功了，下一轮又弹回去。
 _USER_OWNED_REPLAY_FIELDS = ("speed", "status", "autonomous_reason")
 
 
@@ -403,7 +392,6 @@ def _merge_user_replay_changes(
     for field in _USER_OWNED_REPLAY_FIELDS:
         if field in latest:
             merged[field] = latest[field]
-    # 这一轮把录制内容放完了，引擎自己也要转自主——用户没主动退出时以它为准。
     if (
         next_state.get("status") == "autonomous"
         and latest.get("status") != "autonomous"
@@ -474,10 +462,6 @@ async def _replay_assistant_message(
             loop_name="root",
             id=str(tool_call.get("id") or ""),
             function=tool_call.get("function") or {},
-            # 和上面的正文 delta、下面的 response:done 一样标出来：这一支发的
-            # 也是重放的历史内容，前端靠它把回放排除在"实时解码速度"之外。
-            # 漏掉的话，工具调用多的历史消息回放时，输入框会显示一个由回放节奏
-            # 决定的速度。
             turn_id=turn_id,
             replayed=True,
         )
@@ -585,8 +569,6 @@ def _visible_source_entries(
     source_session_id: str,
 ) -> list[dict[str, Any]]:
     entries = session_manager.history_store(source_session_id).entries()
-    # Replay folds children into their recorded parent result. Keep the saved
-    # sources with that result without executing or reloading the old plugin.
     child_evidence: dict[str, list[dict[str, Any]]] = {}
     for entry in entries:
         message = entry.get("message")

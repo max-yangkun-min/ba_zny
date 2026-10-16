@@ -4,12 +4,6 @@ import { Popover, PopoverContent, PopoverTrigger } from "@blade-hq/ui/composites
 import { Settings, Trash2 } from "lucide-react"
 import { type ReactNode, useState } from "react"
 
-/**
- * 标题栏：改名、调智能体连续发言上限、删除。
- *
- * 上限放在这里是因为它和这个空间怎么用直接相关——纯人讨论几乎碰不到，全靠智能体
- * 轮转的推演一轮就四五条，撞上了要能就地调，而不是去某个设置页翻。
- */
 export function RoomHeader({
   room,
   onRename,
@@ -21,7 +15,6 @@ export function RoomHeader({
   onRename: (name: string) => void
   onLimitChange: (limit: number) => void
   onDelete: () => void
-  /** 排在设置按钮前面的额外按钮：手机宽度下用来拉出公屏、成员与文件。 */
   actions?: ReactNode
 }) {
   const [editing, setEditing] = useState(false)

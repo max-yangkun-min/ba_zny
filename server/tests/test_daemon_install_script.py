@@ -33,13 +33,10 @@ def test_windows_moves_the_running_binary_aside_before_replacing_it() -> None:
 def test_windows_tells_the_user_what_to_do_when_the_binary_is_locked() -> None:
     script = windows_script()
     assert "请先停止连接程序再重装" in script
-    # 挪不动就得把下了一半的 .new 清掉，不然下次安装会拿它当成品
     assert "Remove-Item $staged" in script
 
 
 def test_windows_statements_survive_being_flattened_to_one_line() -> None:
-    # 一键安装是 ScriptBlock::Create((curl.exe ...))，某些组合会把换行吃掉；
-    # 每条语句自己带分号，压成一行才还能解析。
     for line in windows_script().splitlines():
         stripped = line.strip()
         if not stripped:

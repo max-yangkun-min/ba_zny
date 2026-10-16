@@ -1,6 +1,5 @@
 import type { AgentSession } from '@blade-hq/agent-client';
 
-/** Fetched data belongs to app_context; the user turn contains only the task. */
 export async function sendAnalysisTask(
   session: Pick<AgentSession, 'attachApp' | 'send'>,
   requestText: string,

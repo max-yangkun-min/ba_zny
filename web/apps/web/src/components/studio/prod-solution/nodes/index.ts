@@ -17,7 +17,6 @@ export const NODE_TYPE_LABELS: Record<string, string> = {
   while: "循环",
 }
 
-/** 在组件外部定义，避免每次渲染重新创建 */
 export const nodeTypes: NodeTypes = {
   start: StartNode,
   end: EndNode,

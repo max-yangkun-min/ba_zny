@@ -35,10 +35,6 @@ def _drop_column_if_exists(table_name: str, column_name: str) -> None:
 def upgrade() -> None:
     _add_column_if_missing("users", sa.Column("display_name", sa.Text(), nullable=True))
 
-    # These columns were kept only for old Gitea/import bookkeeping. Current
-    # project Git state is read from the workspace repository itself, so the ORM
-    # no longer declares them. Drop defensively because some environments already
-    # removed code_source/source_repo_url in d3e4f5a6b7c8.
     for column_name in (
         "gitea_host",
         "gitea_pat",

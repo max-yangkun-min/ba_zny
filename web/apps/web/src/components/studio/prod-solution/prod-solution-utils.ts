@@ -111,17 +111,14 @@ export function writeStoredAssistantOpen(key: string, open: boolean) {
   try {
     window.localStorage.setItem(key, open ? "open" : "closed")
   } catch {
-    // Ignore storage errors.
   }
 }
 
-/** 发布前的本地结构校验：返回错误文案，通过时返回 null。 */
 export function validateDagForPublish(steps: DagPayload["steps"]): string | null {
   const starts = steps.filter((s) => s.type === "start")
   const ends = steps.filter((s) => s.type === "end")
   if (starts.length !== 1) return `必须有且仅有 1 个开始节点，当前有 ${starts.length} 个`
   if (ends.length < 1) return "至少需要 1 个结束节点"
-  // 检查从开始节点出发能否到达所有结束节点
   const stepMap = new Map(steps.map((s) => [s.id, s]))
   const reachable = new Set<string>()
   const queue = [starts[0].id]
@@ -139,7 +136,6 @@ export function validateDagForPublish(steps: DagPayload["steps"]): string | null
   }
   const unreachableEnds = ends.filter((e) => !reachable.has(e.id))
   if (unreachableEnds.length > 0) return "存在从开始节点无法到达的结束节点"
-  // 检查是否有非结束的叶子节点（没有出边且不是 end 类型）
   for (const step of steps) {
     if (step.type === "end" || step.type === "start") continue
     const hasOut = (step.next?.length ?? 0) + (step.branches?.length ?? 0) +

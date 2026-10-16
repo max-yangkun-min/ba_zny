@@ -228,8 +228,6 @@ class _BackgroundFollowUpManager:
         self.confirmed.append(task_id)
 
     async def wait_for_completion(self) -> bool:
-        # Mirrors the registry: once nothing is left running, waiting is a
-        # no-op rather than a repeated stall on every later turn.
         if not self._completed_tasks:
             return False
         self.wait_calls += 1

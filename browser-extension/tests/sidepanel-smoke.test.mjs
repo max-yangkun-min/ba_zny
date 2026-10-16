@@ -10,7 +10,6 @@ const manifest = JSON.parse(
 );
 const background = await readFile(path.join(extensionDir, "background.js"), "utf8");
 const visualIndicator = await readFile(path.join(extensionDir, "visual-indicator.js"), "utf8");
-// background.js 模块化后，部分能力迁到 src/bg/*.js。合并源码用于"能力仍存在于 SW 体系"的断言。
 const bgDir = path.join(extensionDir, "src/bg");
 let backgroundModules = background;
 if (existsSync(bgDir)) {
@@ -260,9 +259,6 @@ assert.match(
   /engine\.chat/,
   "extension chat route should reuse the BA engine chat path",
 );
-// The retired Python bridge no longer owns projection or chat:end emission.
-// Current SDK/control transport is covered by sidepanel-send-contract and
-// sidepanel-sdk-contract; runner projection remains a backend contract.
 assert.match(
   baClientJs,
   /createBrowserExtensionSession/,
@@ -368,8 +364,6 @@ assert.doesNotMatch(
   /listBrowserExtensionSessions|restoreSessionTab/,
   "extension chat adapter should not expose sidepanel history or cross-session restore workflows in MVP",
 );
-// Creation/binding and accepted-first-send ordering are behavioral assertions
-// in sidepanel-send-contract and sidepanel-sdk-contract, not source shapes.
 assert.match(
   sidepanelReactTsx,
   /function PendingTabChat[\s\S]*让 Blade Agent 帮你处理这个页面[\s\S]*onSubmit/s,
@@ -490,7 +484,6 @@ assert.match(
   /sidepanel:unbindSession/,
   "background should support unbinding all tabs for a sidepanel session",
 );
-// Unbound tabs, including late open commands, are exercised by bg-control.test.mjs.
 
 assert.match(
   baClientJs,
@@ -564,7 +557,6 @@ assert.match(
   "custom select polling should wait for the requested option instead of stopping at unrelated options",
 );
 
-// Human input and delayed takeover cancellation are covered by the control behavior tests.
 
 assert.match(
   background,

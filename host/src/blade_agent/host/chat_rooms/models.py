@@ -44,8 +44,6 @@ class RoomStage:
 
 EMPTY_STAGE = RoomStage(file_name="", holder_member_id="", since="")
 
-# 默认允许的连续智能体消息数。纯人讨论里几乎碰不到；全智能体轮转的场景（一轮
-# 四五条）够走三四轮，撞上了再按房间调大。
 DEFAULT_AGENT_TURN_LIMIT = 20
 AGENT_TURN_LIMIT_MAX = 500
 
@@ -106,14 +104,9 @@ class ChatRoomMember:
             "id": self.id,
             "kind": self.kind,
             "display_name": self.display_name,
-            # 原始名：智能体是来源快照，人由服务层填成账号当前名字。
             "source_name": self.source_name,
             "avatar_url": self.avatar_url,
-            # 智能体配的图标名（sparkles / briefcase…）。和 avatar_url 是两回事：
-            # 那个必须是图片地址，这个是预设图标的名字。
             "icon": self.icon,
-            # 归属者：人是他自己，智能体是拉它进来的人。界面据此标注"谁的智能体"，
-            # 也让人看得见自己名下的智能体在替谁干活、账单算谁的。
             "owner_user_id": self.user_id,
             "delivery_mode": self.delivery_mode,
             "joined_at": self.joined_at,

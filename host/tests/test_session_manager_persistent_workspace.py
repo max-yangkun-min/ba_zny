@@ -35,7 +35,6 @@ def test_persistent_session_uses_per_session_workspace_under_user_home(tmp_path:
 
     workspace_b = mgr.sandbox_workspace_for_session("sess-b")
     workspace_c = mgr.sandbox_workspace_for_session("sess-c")
-    # Each persistent session gets its own workspace dir under the user home
     assert workspace_b != workspace_c
     assert "sess-b" in str(workspace_b)
     assert "sess-c" in str(workspace_c)

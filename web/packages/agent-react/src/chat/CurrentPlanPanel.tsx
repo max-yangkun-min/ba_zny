@@ -24,11 +24,8 @@ export function CurrentPlanPanelContent({
   hideTodo = false,
 }: {
   messages: ChatMessage[]
-  /** 会话是否还在执行；停止或加载历史时进度里的步骤不再转圈。 */
   running?: boolean
-  /** 仅当前这次消息变更来自实时成功的 update_plan 时为 true。 */
   autoReveal?: boolean
-  /** Key the plan block by session so switching sessions resets its local UI state. */
   sessionId?: string
   hideTodo?: boolean
 }) {
@@ -70,8 +67,6 @@ export function CurrentPlanPanel({
   const revealRevision = usePlanRevealRevision(sessionId)
   const { current, updating } = useMemo(() => getPlanUpdateDisplayState(messages), [messages])
   const hasPlanUpdate = current !== null || updating
-  // 每个会话记一份「已经展开过的计数」：只有实时成功的 update_plan 让计数前进时才自动展开。
-  // 会话实例可能先于它的状态快照公开；尚无计划时不能提前消费该会话在 bootstrap 窗口收到的展开信号。
   const revealBaselinesRef = useRef(new Map([[sessionId, revealRevision]]))
   if (!revealBaselinesRef.current.has(sessionId)) revealBaselinesRef.current.set(sessionId, revealRevision)
   const autoReveal = (revealBaselinesRef.current.get(sessionId) ?? 0) !== revealRevision

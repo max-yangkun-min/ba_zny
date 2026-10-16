@@ -64,7 +64,6 @@ class BladeSandboxGrpcClient:
 
     def _get_channel(self) -> grpc.aio.Channel:
         if self._channel is None:
-            # 同 LAN 内网调用，鉴权靠 IP 白名单 + 共享 token，不需要 TLS。
             self._channel = grpc.aio.insecure_channel(self._target)
         return self._channel
 
@@ -76,7 +75,6 @@ class BladeSandboxGrpcClient:
             await self._channel.close()
             self._channel = None
 
-    # ------------------------------------------------------------ Lifecycle
 
     async def lookup(self, *, user_id: str, sandbox_type: str = "") -> lifecycle_pb2.EnsureRunningResponse:
         stub = lifecycle_pb2_grpc.LifecycleServiceStub(self._get_channel())
@@ -180,7 +178,6 @@ class BladeSandboxGrpcClient:
             timeout=_QUICK_TIMEOUT,
         )
 
-    # ------------------------------------------------------------ Exec
 
     async def exec_start(
         self, container_id: str, cmd: Sequence[str], *, terminal: bool = False,
@@ -241,12 +238,9 @@ class BladeSandboxGrpcClient:
                 env=dict(env or {}),
             ),
             metadata=self._metadata(),
-            # 命令本身的超时由服务端按 timeout_sec 判定，这里的 RPC deadline 只是
-            # 给它留够跑完+回包的时间，不能比 timeout_sec 还紧。
             timeout=timeout + 10.0,
         )
 
-    # ------------------------------------------------------------ File
 
     async def file_stat(self, container_id: str, path: str) -> file_pb2.StatResponse:
         stub = file_pb2_grpc.FileServiceStub(self._get_channel())
@@ -317,7 +311,6 @@ class BladeSandboxGrpcClient:
             timeout=_QUICK_TIMEOUT,
         )
 
-    # ------------------------------------------------------------ Skill
 
     async def reconcile_builtin_skills(
         self, fingerprint: str
@@ -414,9 +407,6 @@ class BladeSandboxGrpcClient:
                     data=piece, fingerprint=fingerprint if is_last else ""
                 )
 
-        # blade CLI 二进制比内置 skill 的 tar 大不少（十几 MB），用独立、更宽松的
-        # 超时——_LIFECYCLE_TIMEOUT（60s）本来就是给这类流式推送用的，够用，
-        # 单独列出来只是让调用方看到这条注释、知道这个量级是预期内的。
         return await stub.PushBladeCLI(
             _chunks(), metadata=self._metadata(), timeout=_LIFECYCLE_TIMEOUT
         )

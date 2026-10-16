@@ -666,7 +666,6 @@ def test_is_token_rejection_distinguishes_browserd_json_error_envelope() -> None
     指出的真实场景：陈旧 UI 请求带着别的会话的 tab id 反复撞上跨会话拒绝）。"""
     import blade_agent.server.routes.session_browser as mod
 
-    # browserd 应用层拒绝：JSON 信封 → 不是 token 问题，不该触发自愈。
     assert (
         mod._is_token_rejection(
             mod.Response(
@@ -676,12 +675,8 @@ def test_is_token_rejection_distinguishes_browserd_json_error_envelope() -> None
         )
         is False
     )
-    # token 中间件拒绝：纯文本 → 是 token 问题，应该触发自愈。
     assert mod._is_token_rejection(mod.Response(content=b"forbidden\n", status_code=403)) is True
-    # 空 body（现有测试用的桩响应）同样不是合法 JSON，按 token 问题处理。
     assert mod._is_token_rejection(mod.Response(content=b"", status_code=403)) is True
-    # 合法 JSON 但不是 browserd 的错误信封形状（没有 error 键）：不当成应用层
-    # 拒绝误判，仍按 token 问题处理，宁可多自愈一次也不漏掉真实的 token 失效。
     assert mod._is_token_rejection(mod.Response(content=b'{"ok":false}', status_code=403)) is True
 
 
@@ -821,7 +816,7 @@ async def test_self_heal_browserd_bounded_by_timeout(monkeypatch) -> None:
     class _Engine:
         async def warmup_user_sandbox(self, *args, **kwargs):
             del args, kwargs
-            await release.wait()  # 模拟卡在 _start_browserd_process 的等待里
+            await release.wait()
 
     original_get_engine = mod.get_engine
     original_get_pool = deps.get_sandbox_port_pool
@@ -892,7 +887,7 @@ async def test_self_heal_browserd_timeout_does_not_cancel_shared_warmup(
         other_waiter = asyncio.ensure_future(
             mod.get_engine().warmup_user_sandbox(force=True)
         )
-        await asyncio.sleep(0)  # 让 other_waiter 先跑起来、创建共享 Task
+        await asyncio.sleep(0)
         outcome = await mod._self_heal_browserd("sess-a", "user-1")
         await asyncio.wait_for(shared_done.wait(), timeout=1)
         await other_waiter
@@ -945,7 +940,6 @@ async def test_self_heal_browserd_retains_task_after_timeout_and_logs_late_failu
             outcome = await mod._self_heal_browserd("sess-a", "user-1")
             assert outcome.healed is False
             assert outcome.timed_out is True
-            # 超时返回后，后台任务还在被强引用，不能被提前回收。
             assert len(mod._background_heal_tasks) == 1
 
             release.set()

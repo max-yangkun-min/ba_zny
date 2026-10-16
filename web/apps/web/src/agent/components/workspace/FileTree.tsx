@@ -141,8 +141,6 @@ export function FileTree({
     queryKey: ["file-tree", ...(queryKeyScope ?? [sessionId]), rootPath],
     queryFn: () => listDir(sessionId!, rootPath),
     enabled: !!sessionId,
-    // 不轮询：工作区变化由 workspace 事件推送并失效 ["file-tree", sessionId]，
-    // 一轮回复结束时上面的 effect 再兜底刷新一次。
   })
 
   const handleOpenFile = useEffectEvent(async (path: string, name: string) => {

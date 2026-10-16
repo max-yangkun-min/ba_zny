@@ -13,9 +13,6 @@ import (
 
 var argumentFence = regexp.MustCompile("(?is)```(?:json)?\\s*(.*?)```")
 
-// parseToolArguments preserves the retained Python parser's bounded tolerance:
-// fenced/wrapped JSON and a missing tail can be repaired, invalid input cannot
-// silently become a real tool invocation with empty arguments.
 func parseToolArguments(raw string) (map[string]any, error) {
 	text := strings.TrimSpace(raw)
 	if text == "" {

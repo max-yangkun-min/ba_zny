@@ -157,7 +157,6 @@ def row_to_info(
                 clean_solution_id, builtin_names=BUILTIN_SOLUTION_IDS,
             )
         except SolutionRefError:
-            # The filesystem-aware migration owns unqualified snapshot IDs.
             solution_identity = SessionSolutionIdentity.from_snapshot(clean_solution_id)
         else:
             solution_identity = SessionSolutionIdentity.from_source_ref(source_ref)

@@ -111,9 +111,6 @@ def _harness(
     return Harness(TestClient(app), store)
 
 
-# ---- 列表 ----
-
-
 def test_list_returns_every_computer_with_two_independent_columns(tmp_path: Path) -> None:
     harness = _harness(
         tmp_path,
@@ -128,9 +125,7 @@ def test_list_returns_every_computer_with_two_independent_columns(tmp_path: Path
     by_id = {c["id"]: c for c in body["computers"]}
 
     assert len(by_id) == 2
-    # 在线但未启动
     assert (by_id["dmi_1"]["online"], by_id["dmi_1"]["enabled"]) == (True, False)
-    # 离线但本会话可用——两列互不影响
     assert (by_id["dmi_2"]["online"], by_id["dmi_2"]["enabled"]) == (False, True)
 
 
@@ -159,15 +154,12 @@ def test_list_rejects_unknown_session(tmp_path: Path) -> None:
     assert harness.client.get("/api/sessions/s1/computers").status_code == 404
 
 
-# ---- 详情 ----
-
-
 def test_info_exposes_the_anchors_the_agent_needs(tmp_path: Path) -> None:
     harness = _harness(tmp_path, instances=[_instance("dmi_1", "mac-studio")])
     body = harness.client.get("/api/sessions/s1/computers/mac-studio").json()
 
     assert body["id"] == "dmi_1"
-    assert body["home"] == "/Users/kim"  # 从 blade_home 反推
+    assert body["home"] == "/Users/kim"
     assert body["workspace"] == "/Users/kim/work"
     assert body["allowed_paths"] == ["~/"]
     assert body["os"] == "darwin"
@@ -210,9 +202,6 @@ def test_duplicate_labels_ask_for_an_id(tmp_path: Path) -> None:
     assert response.status_code == 409
     detail = response.json()["detail"]
     assert "dmi_1" in detail and "dmi_2" in detail
-
-
-# ---- 启动 / 停止 ----
 
 
 def test_start_then_stop(tmp_path: Path) -> None:
@@ -292,9 +281,6 @@ def test_response_label_keeps_the_stored_value(tmp_path: Path) -> None:
     assert label == "mac\x1b[31m-studio"
 
 
-# ---- 执行与文件操作 ----
-
-
 class FakeRegistry:
     """记录下发给 daemon 的 RPC，并按 method 回放预设结果。"""
 
@@ -340,8 +326,7 @@ def test_exec_anchors_at_home_and_uses_agent_access(tmp_path: Path) -> None:
     ).json()
 
     assert body["output"] == "hi"
-    assert body["cwd"] == "/Users/kim"  # 不传 cwd 落在主目录
-    # prepare 先于 execute：取消请求赶在执行开始前到达也要能生效
+    assert body["cwd"] == "/Users/kim"
     assert registry.methods() == ["prepare_execution", "execute_command"]
     params = registry.params_for("execute_command")
     assert params["agent_access"] is True

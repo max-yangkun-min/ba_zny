@@ -50,7 +50,6 @@ def _build_compactor(store: JsonlHistoryStore, session_dir: Path) -> Compactor:
 def _seed_long_history(store: JsonlHistoryStore) -> tuple[str, str]:
     user1 = _append_message(store, "user", "A" * 18_000)
     _append_message(store, "assistant", "B" * 18_000)
-    # RunSkillTool 调用链（归档规则仅接受 RunSkillTool 的大结果）
     store.append(
         {
             "kind": "message",

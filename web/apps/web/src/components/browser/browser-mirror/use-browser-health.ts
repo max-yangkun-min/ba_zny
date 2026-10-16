@@ -5,8 +5,6 @@ import {
 import { useEffect, useRef, useState } from "react"
 import { browserApi } from "./browser-api"
 
-// 浏览器连接健康状态：已连接/启动失败提示/休眠/轮询停止，以及重连、唤醒和休眠期间的
-// 低频自愈探测。
 export function useBrowserHealth(sessionId: string) {
   const [connected, setConnected] = useState(false)
   const [healthMsg, setHealthMsg] = useState("")
@@ -17,11 +15,6 @@ export function useBrowserHealth(sessionId: string) {
   const pollFailuresRef = useRef(0)
   const [wakePending, setWakePending] = useState(false)
   const [wakeError, setWakeError] = useState("")
-  // 面板允许在 browserd 还没就绪（沙盒/browserd 尚未起来，探测拿到 503）时就挂载
-  // （RightPanel 对"要不要显示标签"用的是更宽松的判定），第一次连接经常直接失败。
-  // reconnectGen 是重试计数器，进 WS effect（useBrowserStream）依赖数组，配合那里的指数退避定时器触发
-  // 重连；跟 target/sessionId 变化触发的"有意关闭重连"共用同一个 effect，靠
-  // wsRef.current === ws 的守卫天然区分开（有意切换时 wsRef 已经指向新连接）。
   const [reconnectGen, setReconnectGen] = useState(0)
   const reconnectAttemptsRef = useRef(0)
   const reconnectTimerRef = useRef(0 as ReturnType<typeof setTimeout> | 0)
@@ -37,8 +30,6 @@ export function useBrowserHealth(sessionId: string) {
   }
 
   const markBrowserUnavailable = (message: string) => {
-    // 只停 /tabs 轮询。WS 启动重连有自己的 8 次退避，browserd 晚几秒起来
-    // 时还要靠那条路径连上；这里清 reconnectTimer 会把还在起的镜像掐死。
     pollStoppedRef.current = true
     setPollStopped(true)
     setHealthMsg(message || "浏览器暂时连不上")
@@ -71,8 +62,6 @@ export function useBrowserHealth(sessionId: string) {
     setWakeError("")
     try {
       await browserApi(sessionId, "POST", "/wake")
-      // 后端只有在持久容器恢复、browserd 端点可解析且健康检查通过后才返回
-      // 204。到这里再重连，避免恢复失败时马上发一条注定得到 410 的 WS。
       reconnectBrowser()
     } catch (error) {
       setWakeError((error as Error).message || "浏览器恢复失败，请稍后重试")
@@ -100,8 +89,6 @@ export function useBrowserHealth(sessionId: string) {
         if (!cancelled) reconnectBrowser()
       } catch (error) {
         if (cancelled || isBrowserDormantError(error)) return
-        // 非 410 的探测失败（网络抖动、启动期 502/503）不代表已恢复，也不
-        // 代表还在休眠——保持现状，下一轮再探，不误判成"已恢复"。
       }
     }
     const timer = setInterval(() => {

@@ -47,8 +47,6 @@ func (p pluginConfigurationProvider) Load(ctx context.Context, org, user, plugin
 	return out, nil
 }
 
-// A secret field may itself contain an object or array. Redact its values,
-// rather than only the Go formatting of the complete object.
 func secretStrings(value any) []string {
 	switch v := value.(type) {
 	case map[string]any:

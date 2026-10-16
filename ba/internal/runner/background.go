@@ -263,7 +263,6 @@ func readSmall(root *os.Root, name string) ([]byte, error) {
 	return data, err
 }
 
-// backgroundNotified distinguishes a missing marker from an unreadable one.
 func backgroundNotified(root *os.Root) (bool, error) {
 	_, err := root.Stat("notified")
 	if errors.Is(err, os.ErrNotExist) {
@@ -272,8 +271,6 @@ func backgroundNotified(root *os.Root) (bool, error) {
 	return err == nil, err
 }
 
-// loggedBackgroundErrors keeps the scanner, which runs every few seconds, from
-// repeating the same warning for a task that stays broken.
 var loggedBackgroundErrors sync.Map
 
 func logBackgroundError(operation string, task BackgroundTask, err error) {
@@ -585,9 +582,6 @@ func backgroundInputPresent(entries []sessions.Entry, notificationID string) boo
 	return false
 }
 
-// appendBackgroundInput must run while the session writer is held. It repairs
-// the crash window between run_start and the wake message before marking the
-// task notified, and is safe to repeat for an already-written input.
 func appendBackgroundInput(ctx context.Context, writer *sessions.Writer, workspace string, req RunRequest) (*sessions.Entry, error) {
 	task, err := ReadBackgroundTask(workspace, req.SessionID, req.BackgroundTaskID)
 	if err != nil {

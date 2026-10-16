@@ -13,8 +13,6 @@ import pytest
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-# 真正的 app-localhost.conf 是本机自己改的、已 gitignore；仓库里跟踪的是这份示例，
-# 部署照着它抄。断言要盯跟踪的那份，否则本机有没有那个文件会决定测试过不过。
 APP_LOCALHOST_NGINX_CONFIG = (
     REPO_ROOT / "docker" / "nginx" / "app-localhost.conf.example"
 )
@@ -32,12 +30,6 @@ ROUTE_OWNERSHIP_CASES = json.loads(
         encoding="utf-8"
     )
 )
-
-
-
-
-
-
 
 
 def test_runtime_nginx_lets_go_route_regexes_own_api() -> None:
@@ -59,7 +51,6 @@ def test_runtime_nginx_lets_go_route_regexes_own_api() -> None:
     server = _location_block(template, "    server {")
     assert "location /api/ {" in server
 
-    # Every regex location the template declares, matched the way nginx does.
     samples = [
         "/api/version",
         "/api/user/preferences/ui.hide_todo",
@@ -78,10 +69,7 @@ def test_runtime_nginx_lets_go_route_regexes_own_api() -> None:
         for sample in samples:
             assert not pattern.search(sample), f"{opener} 会抢走 {sample}"
 
-    # A `^~` on /api/ is the other half of the same defect.
     assert "location ^~ /api/ {" not in template
-    # The internal bridge stays explicitly blocked, and stays a `^~` so that no
-    # future regex can expose it.
     assert "location ^~ /api/internal/ { return 404; }" in template
 
 
@@ -99,8 +87,6 @@ def test_runtime_image_uses_supervised_entrypoint_and_healthcheck() -> None:
     entrypoint = RUNTIME_ENTRYPOINT.read_text(encoding="utf-8")
     assert 'if (($# > 0)); then\n    exec "$@"' in entrypoint
     assert "trap 'handle_signal 143' TERM" in entrypoint
-    # 单容器多 uvicorn 由 entrypoint 监督：只处理进程退出，带退避重启，
-    # 超过上限整体退出让容器重启策略接手。
     assert "max_worker_restarts=" in entrypoint
     assert "http_worker_pids[exited_index]=" in entrypoint
     assert "--host 127.0.0.1" in entrypoint
@@ -109,7 +95,6 @@ def test_runtime_image_uses_supervised_entrypoint_and_healthcheck() -> None:
     assert "BLADE_AGENT_HEALTHCHECK_URL" in healthcheck
     assert "http://127.0.0.1:$public_port/api/health" in healthcheck
     assert "urls=(" not in healthcheck
-
 
 
 def _write_executable(path: Path, content: str) -> None:
@@ -214,8 +199,6 @@ while :; do sleep 0.05; done
             "BLADE_NGINX_TEMPLATE_PATH": str(template),
             "BLADE_NGINX_CONFIG_PATH": str(tmp_path / "nginx.conf"),
             "BLADE_AGENT_PORT": "18080",
-            # daemon worker 在 internal_port - 1，所以 internal 不能紧挨 public，
-            # 否则 daemon 端口会撞上对外端口、被 entrypoint 的守卫拦下。
             "BLADE_AGENT_INTERNAL_PORT": "18090",
             "FRONTEND_DIST_DIR": str(frontend_dist),
         }
@@ -253,7 +236,6 @@ def test_start_server_forwards_signal_to_wrapper_descendants(
     state_dir = tmp_path / "state"
     state_dir.mkdir()
     _write_executable(bin_dir / "make", "#!/usr/bin/env bash\nexit 0\n")
-    # Keep the test offline: the local Redis container is faked as ready.
     _write_executable(
         bin_dir / "docker", '#!/usr/bin/env bash\n[ "$1" = exec ] && echo PONG\nexit 0\n'
     )
@@ -359,11 +341,8 @@ def test_runtime_entrypoint_rejects_reserved_go_port(
 @pytest.mark.parametrize(
     ("internal_port", "expected_message"),
     [
-        # daemon = internal-1 = public：紧挨着配就会撞。
         ("18081", "collides with BLADE_AGENT_PORT"),
-        # daemon = internal-1 = 18021，Go 的端口。
         ("18022", "collides with Go port 18021"),
-        # daemon 掉到 1024 以下。
         ("1024", "below 1024"),
     ],
 )
@@ -579,22 +558,14 @@ def test_shared_route_ownership_matrix_matches_shipped_nginx(case: dict) -> None
 def test_daemon_worker_only_exists_for_multiple_workers(
     tmp_path: Path, workers: str
 ) -> None:
-    # 单 worker 必须还是一个进程。daemon worker 一旦拆出去，DaemonRegistry 的
-    # 每一处进程内读取都会跨进程——终端订阅、在线判定、密钥吊销都在那条路径
-    # 上。所以"不设 BLADE_AGENT_PYTHON_WORKERS 的部署行为不变"这句话，靠的就
-    # 是这里不多起那个进程。
     env, state_dir = _fake_runtime_env(tmp_path)
     env["BLADE_AGENT_PYTHON_WORKERS"] = workers
     count = int(workers)
     base = int(env["BLADE_AGENT_INTERNAL_PORT"])
     expected_ports = {str(base + 2 * i) for i in range(count)}
     if count > 1:
-        # daemon worker 在业务阶梯**下方**，不在它之后——排在之后会被缩容
-        # 撞上旧业务端口（#2789）。
         expected_ports.add(str(base - 1))
 
-    # 自己一个进程组：收尾时整组一起杀，不依赖 entrypoint 的信号转发——
-    # 本用例断言的是启动拓扑，不该被关闭语义的平台差异带偏。
     script = _signal_script(RUNTIME_ENTRYPOINT, tmp_path / "entrypoint.sh", readiness="")
     process = subprocess.Popen(
         [str(script)], env=env, start_new_session=True
@@ -674,7 +645,6 @@ def test_runtime_nginx_pins_the_browser_channel_to_one_worker(path: str) -> None
     marker = f"location = {path} "
     assert marker in template, f"{path} 必须是精确匹配 location，否则会被 /api/ 前缀接走"
     location = template.split(marker, 1)[1].split("\n        }", 1)[0]
-    # 和 /ws/daemon 同一个理由：单 worker 时必须能指回业务进程，不能写死。
     assert "${BLADE_AGENT_DAEMON_UPSTREAM}" in location
     assert "blade_agent_daemon_worker" not in location
     assert "blade-agent-proxy.conf" in location, "WebSocket 升级头来自这个 include"

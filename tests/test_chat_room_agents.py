@@ -99,9 +99,6 @@ def _decide(monkeypatch: pytest.MonkeyPatch, answer: bool) -> None:
     monkeypatch.setattr(chat_room_agents, "_should_engage", fake)
 
 
-# -- 核心性质：不理就无痕 ---------------------------------------------------
-
-
 def test_declining_leaves_no_trace_anywhere(
     store: ChatRoomStore,
     engaged: list[tuple[str, list[int]]],
@@ -151,9 +148,6 @@ def test_cursor_only_advances_after_engaging(
     _notify(room_id, message)
 
     assert store.builtin_ingested_seq(agent_id) == 1
-
-
-# -- 平台闸门 ---------------------------------------------------------------
 
 
 def test_agent_never_wakes_itself(
@@ -272,11 +266,9 @@ def test_delivery_pauses_after_too_many_agent_messages(
     for _ in range(room.agent_turn_limit):
         _say(store, room_id, first, "@小法 接着说", **mention_second)
 
-    # 自上一条人类消息之后已经有 MAX 条智能体消息了，这条不再投递。
     _notify(room_id, _say(store, room_id, first, "@小法 再来", **mention_second))
     assert engaged == []
 
-    # 有人说话，计数归零，恢复投递。
     _notify(room_id, _say(store, room_id, human_id, "我来说一句"))
 
     assert sorted(call[0] for call in engaged) == sorted([first, second.id])
@@ -318,9 +310,6 @@ def test_removed_member_is_skipped(
     _notify(room_id, _say(store, room_id, human_id, "在吗"))
 
     assert engaged == []
-
-
-# -- 唤醒判定 ---------------------------------------------------------------
 
 
 def test_mentioned_member_skips_the_gate(
@@ -366,9 +355,6 @@ def test_gate_failure_wakes_the_member(
     assert asyncio.run(chat_room_agents._should_engage(member, views)) is True
 
 
-# -- 成本控制与游标：同一成员的多次通知必须串行、限流、且看得到触发消息 ----------
-
-
 @pytest.fixture(autouse=True)
 def _clear_wake_state():
     """每个用例从干净的限制窗口开始。
@@ -402,7 +388,6 @@ def test_wake_limit_stops_a_burst_from_becoming_a_cost_bomb(
 
     monkeypatch.setattr(chat_room_agents.asyncio, "create_task", counting_create_task)
 
-    # 同一个时间窗里连发，超过上限的那些不该再产生任务。
     for i in range(limit + 3):
         _notify(room_id, _say(store, room_id, human_id, f"第 {i} 条"))
 
@@ -419,7 +404,6 @@ def test_wake_limit_lets_the_next_window_through(
     for _ in range(chat_room_agents.AGENT_WAKE_MAX_PER_WINDOW + 2):
         assert chat_room_agents._wake_allowed(agent_id) in (True, False)
 
-    # 把窗口起点挪到过去，等价于等够了时间。
     start, count = chat_room_agents._WAKE_RECORDS[agent_id]
     chat_room_agents._WAKE_RECORDS[agent_id] = (
         start - chat_room_agents.AGENT_WAKE_WINDOW_SECONDS - 1,
@@ -450,7 +434,6 @@ def test_backlog_beyond_one_page_still_sees_the_triggering_message(
         mentions=[Mention(kind="agent", member_id=agent_id)],
     )
 
-    # 游标停在 0（沉默很久之后突然被叫醒）。
     pending = chat_room_agents._pending_since(store, room_id, 0)
 
     assert pending, "必须取到消息"
@@ -470,7 +453,6 @@ def test_backlog_never_skips_the_prefix(store: ChatRoomStore) -> None:
 
     pending = chat_room_agents._pending_since(store, room_id, 0)
 
-    # 一页装不下就接着取，直到把游标之后的都覆盖上。
     assert [int(m.seq) for m in pending] == list(range(1, total + 1))
 
 
@@ -487,7 +469,6 @@ def test_backlog_over_the_page_cap_resumes_without_gaps(
     first = chat_room_agents._pending_since(store, room_id, 0)
     assert [int(m.seq) for m in first] == list(range(1, cap + 1))
 
-    # 模拟 _engage：游标推进到这一批的末尾，下一轮从那里继续，正好接上。
     cursor = int(first[-1].seq)
     second = chat_room_agents._pending_since(store, room_id, cursor)
     assert [int(m.seq) for m in second] == list(range(cap + 1, total + 1))
@@ -525,7 +506,6 @@ def test_concurrent_notifications_do_not_double_deliver(
     delivered: list[int] = []
 
     async def slow_decide(member, views):  # noqa: ANN001, ANN202
-        # 故意让出事件循环：这是竞态的窗口。
         await asyncio.sleep(0)
         return True
 
@@ -545,7 +525,6 @@ def test_concurrent_notifications_do_not_double_deliver(
 
     asyncio.run(run())
 
-    # 第一次推进游标之后，第二次不该再看到任何没读过的消息。
     assert len(delivered) == 1, f"同一批消息被投递了 {len(delivered)} 次：{delivered}"
 
 

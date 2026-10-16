@@ -38,7 +38,6 @@ test('SQLite initializes once, preserves ownership and enforces user/strategy pe
     await request('PATCH',`/api/records/users/${second.id}`,{disabled:true},admin.token);
     assert.equal((await request('GET','/api/auth/me',undefined,two)).status,401);
     assert.equal((await app.inject({method:'POST',url:'/api/auth/login',headers:{origin:'https://wrong.example'},payload:{username:'admin',password:'test-password-123'}})).statusCode,403);
-    // Reopen with the same data: no schema reset and login remains valid.
     await app.close();
     const reopened = await createApp(directory);
     try {assert.equal(reopened.store.needsBootstrap(),false);assert.equal(reopened.store.authenticate(admin.token).username,'admin');assert.equal(reopened.store.list(reopened.store.user(first.id)!,'recommendations').length,1);} finally {await reopened.app.close();}

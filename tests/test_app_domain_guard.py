@@ -54,7 +54,6 @@ def test_app_origin_to_platform_host_loses_cookie(client: TestClient) -> None:
 
 
 def test_app_origin_keeps_bearer_token(client: TestClient) -> None:
-    # SDK 接入的应用在应用子域上用 bearer 调平台,这是正当路径
     body = _get(
         client, host="agent.example.com", origin=APP_ORIGIN, authorization="Bearer t"
     )
@@ -114,7 +113,6 @@ def test_websocket_from_app_origin_loses_cookie(client: TestClient) -> None:
     ],
 )
 def test_app_host_rejects_non_login_auth_paths(client: TestClient, path: str) -> None:
-    # 应用 JS 同源打 /api/auth/sdk/authorize 就能拿子域 cookie 静默换出 PAT
     resp = client.get(
         path,
         headers={
@@ -153,7 +151,6 @@ def test_platform_host_keeps_auth_paths_when_sharing_the_app_domain(
             "/api/auth/providers", headers={"host": f"{name}.dev003.example.com"}
         )
         assert resp.status_code != 403, name
-    # 同一个域下的应用子域仍然被拦住
     for host in (
         "21070-s1-test.dev003.example.com",
         "app-chronometer-0tle0pkc.dev003.example.com",
@@ -165,14 +162,12 @@ def test_platform_host_keeps_cookie_when_sharing_the_app_domain(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     c = _make_client(monkeypatch, "https://dev003.example.com")
-    # 平台站之间互相调用不剥 cookie
     body = _get(
         c,
         host="agent.dev003.example.com",
         origin="https://hub.dev003.example.com",
     )
     assert body["cookie"] == "blade_session=secret"
-    # 应用子域打平台站仍然剥
     body = _get(
         c,
         host="agent.dev003.example.com",
@@ -198,13 +193,7 @@ def test_guard_wraps_socketio_on_full_app(
     workspace.mkdir()
     skills.mkdir()
     app = create_app(workspace=workspace)
-    # 断言守卫在链路里的位置，而不是它与 BackendMarker 相邻：中间可以再插别名
-    # 只观察流量的中间件（HTTPMetrics 就是一个），守卫包住 socket.io 这个不变
-    # 量不受影响。按相邻关系断言会让任何新增中间件都失败，而那并不是本用例要
-    # 保护的行为。
     assert _wraps(app, AppDomainOriginGuard), _chain_of(app)
-    # BackendMarker 仍然在最外层：它负责给每个响应（包括 Socket.IO 轮询和准入
-    # 拒绝）盖上后端标识。
     assert isinstance(app, BackendMarker)
 
 

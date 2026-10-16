@@ -27,7 +27,6 @@ depends_on = None
 
 
 def upgrade() -> None:
-    # 同一个 (room_id, user_id, kind='user') 有多行活跃时保留最早加入的那行。
     op.execute(
         sa.text(
             """
@@ -48,7 +47,6 @@ def upgrade() -> None:
             """
         )
     )
-    # 同一个 (room_id, display_name) 有多行活跃时同样保留最早的那行。
     op.execute(
         sa.text(
             """

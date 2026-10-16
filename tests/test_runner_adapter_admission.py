@@ -79,8 +79,6 @@ async def test_plain_child_answer_uses_go_state_and_actual_internal_transport(mo
         body = json.loads(request.content)
         calls.append((operation, body))
         if operation == "state":
-            # Keep a second question pending after the first answer, to prove
-            # the resume submission cannot auto-answer another child.
             return httpx.Response(200, json={"status":"waiting_for_input", "admission_log_seq":12,
                 "pending_child_question":{"tool_call_id":"next-child" if answered else "child-question"}})
         assert operation == "answer"

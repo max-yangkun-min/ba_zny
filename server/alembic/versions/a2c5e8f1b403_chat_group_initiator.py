@@ -10,8 +10,6 @@ depends_on = None
 
 def upgrade() -> None:
     op.add_column("chat_groups", sa.Column("initiator", sa.Text(), nullable=True))
-    # Historical creation sources were not recorded. Only classify nonempty
-    # groups whose members are all explicitly SDK-initiated.
     op.execute("""
         UPDATE chat_groups SET initiator = 'sdk'
         WHERE initiator IS NULL

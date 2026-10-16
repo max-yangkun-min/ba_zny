@@ -107,7 +107,6 @@ describe("userMessage 渲染器的边界", () => {
   } as UserChatMessage
 
   it("只替换气泡：消息行与附件仍由组件渲染", () => {
-    // 行容器是消息顶置（PinLatestUserMessage）的选择器，替换掉它新消息就不会被顶到顶部。
     const html = renderChatStatic(
       <ChatCustomizationProvider
         value={{ renderers: { userMessage: () => <div data-testid="custom-bubble">自定义气泡</div> } }}

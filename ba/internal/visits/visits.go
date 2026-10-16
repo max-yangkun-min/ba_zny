@@ -1,17 +1,3 @@
-// Package visits implements the anonymous whole-site page-view counter behind
-// the builtin web app's chat header.
-//
-// The endpoint deliberately stays outside the authentication chain: Gateway is
-// installed in front of owner routing, admission budgets and the Python
-// fallback, and neither the handler nor the aggregator reads the login cookie,
-// resolves a user or calls the OAuth SDK. Deduplication uses one separate
-// anonymous cookie, and the counters live in a dedicated SQLite file beside the
-// business database, so a statistics failure can never block a page or a chat
-// request.
-//
-// The supported deployment shape is a single replica: the numbers come from
-// this process's in-memory snapshot and the file only preserves them across
-// restarts.
 package visits
 
 import (
@@ -26,43 +12,26 @@ import (
 )
 
 const (
-	// Timezone is the reporting day boundary. Asia/Shanghai has been a fixed
-	// UTC+8 offset without daylight saving since 1991, so a fixed zone is exact
-	// and also works in images that ship no IANA timezone database.
 	Timezone = "Asia/Shanghai"
 
-	// Path is the only path this package answers.
 	Path = "/api/site-visits"
 
-	// FileName is the statistics database inside the workspace.
 	FileName = "chat_visits.db"
 
-	// VisitorCookieName is the anonymous dedup cookie. It is unrelated to the
-	// login session cookie.
 	VisitorCookieName = "blade_visit_id"
 
-	// visitorIDBytes is rendered as lowercase hex, so a visitor id is exactly
-	// visitorIDHexLen characters long and never grows the visitor table.
 	visitorIDBytes  = 16
 	visitorIDHexLen = visitorIDBytes * 2
 
-	cookieMaxAge = 365 * 24 * 60 * 60 // seconds; Max-Age wins over Expires.
+	cookieMaxAge = 365 * 24 * 60 * 60
 
 	queueCapacity    = 4096
 	flushInterval    = time.Second
 	flushBatchSize   = 256
 	maxPendingEvents = 8192
-	// maxPendingDays bounds the memory a broken store can accumulate: normally
-	// one day is pending, and only an uncommittable rollover adds a second.
 	maxPendingDays = 4
 
-	// commitTimeout covers busy_timeout of the statistics database.
 	commitTimeout = 5 * time.Second
-	// shutdownTimeout bounds how long Close waits for the worker. Every database
-	// call in the worker is bounded by commitTimeout and one flush uses a single
-	// deadline, so the worker always finishes within two of them: an in-flight
-	// flush plus the final drain-and-commit. The wait is a backstop against a
-	// worker that cannot make progress at all, not the primary bound.
 	shutdownTimeout = 2*commitTimeout + time.Second
 
 	recoverMinBackoff = time.Second
@@ -71,21 +40,13 @@ const (
 	logInterval = time.Minute
 )
 
-// shanghai is the fixed reporting zone. It is not loaded from the tzdata
-// database so the day boundary cannot silently fall back to UTC in a minimal
-// image.
 var shanghai = time.FixedZone(Timezone, 8*60*60)
 
-// visitEvent is one accepted page view. Only the anonymous visitor id and the
-// receive time cross the queue: no request, response writer, cookie header or
-// context is kept for later use.
 type visitEvent struct {
 	visitorID  string
 	receivedAt time.Time
 }
 
-// civilDay is a calendar date in the reporting zone. Comparing dates stays
-// allocation-free on the hot path; only a rollover formats the label.
 type civilDay struct {
 	year  int
 	month time.Month
@@ -125,22 +86,15 @@ type Snapshot struct {
 	TotalPV  int64     `json:"total_pv"`
 	AsOf     time.Time `json:"as_of"`
 
-	// day is the reporting day the values belong to. Handlers compare it with
-	// the current day to notice midnight without waiting for traffic.
 	day civilDay
 }
 
-// pendingDay is the part of one reporting day that is not committed yet.
-// Keeping it per day lets a rollover start the new day while the outgoing day
-// waits for a retry, so a failing store cannot move views to the wrong day.
 type pendingDay struct {
 	label    string
 	pv       int64
 	visitors []string
 }
 
-// rateLimited reports one line per category per minute. A broken store or a
-// saturated queue must be visible in the log without flooding it.
 type rateLimited struct {
 	mu     sync.Mutex
 	logger *log.Logger
@@ -216,8 +170,6 @@ func Open(options Options) (*Service, error) {
 	return service, nil
 }
 
-// run owns the aggregation state from here on: HTTP handlers only enqueue
-// events and read the published snapshot.
 func (s *Service) run() {
 	defer close(s.done)
 	ticker := time.NewTicker(flushInterval)
@@ -236,9 +188,6 @@ func (s *Service) run() {
 			s.aggregator.flush(now)
 			s.aggregator.publish(now)
 		case <-s.stop:
-			// A cancelled signal must never skip the last commit: normal shutdown
-			// drains everything already queued and commits what it can before the
-			// database closes.
 			s.drainQueue(len(s.events))
 			s.aggregator.flushForced(time.Now())
 			return
@@ -246,9 +195,6 @@ func (s *Service) run() {
 	}
 }
 
-// drainQueue processes a bounded batch so continuous producers cannot starve
-// snapshot publication, persistence or shutdown. Once HTTP has stopped, Close
-// drains the entire remaining queue instead.
 func (s *Service) drainQueue(limit int) {
 	for range limit {
 		select {
@@ -293,10 +239,6 @@ func (s *Service) Close() {
 	select {
 	case <-s.done:
 	case <-time.After(shutdownTimeout):
-		// The worker is still inside a bounded database call. Closing the file
-		// now would tear it down under a live writer and lose exactly the batch
-		// this path exists to commit, so the handle is left open: the process is
-		// exiting, and an open file is strictly safer than a torn-down one.
 		s.log.printf("close", "the worker did not stop within the shutdown budget; leaving the statistics database open")
 		return
 	}

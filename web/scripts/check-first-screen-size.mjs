@@ -34,8 +34,6 @@ const reportPath = join(appRoot, "first-screen-report.json")
 
 const reportOnly = process.argv.includes("--report")
 
-// 首页、登录页和普通文本对话都不该下载这些库的运行时代码或 worker。
-// 直接访问终端、图表页或含实际预览的分享页时才允许加载对应能力。
 const HEAVY_LIBRARIES = [
   { name: "monaco-editor", match: /(^|\/)node_modules\/monaco-editor\// },
   { name: "@monaco-editor/react", match: /(^|\/)node_modules\/@monaco-editor\/react\// },
@@ -64,7 +62,6 @@ function readJson(path, label) {
 const report = readJson(reportPath, "构建报告")
 const indexHtml = readFileSync(join(distDir, "index.html"), "utf8")
 
-/** index.html 里浏览器一定会取的资源：入口 module script + 所有 modulepreload。 */
 function entryAndPreloadedAssets() {
   const scripts = []
   for (const tag of indexHtml.matchAll(/<script\b[^>]*>/g)) {
@@ -76,7 +73,6 @@ function entryAndPreloadedAssets() {
     process.exit(2)
   }
 
-  // modulepreload 和 preload as=script 都是浏览器照单全收的，两者都要算进首屏。
   const preloaded = []
   for (const tag of indexHtml.matchAll(/<link\b[^>]*>/g)) {
     const isModulePreload = /\brel="modulepreload"/.test(tag[0])
@@ -88,11 +84,6 @@ function entryAndPreloadedAssets() {
   return { entry: scripts[0], preloaded }
 }
 
-/**
- * 转成构建报告里的 chunk 键（`assets/xxx.js`）。
- * 不能假设部署在站点根：`base: "./"` 时 href 是 `./assets/x.js`，非根 base 时是
- * `/preview/assets/x.js`。都按最后一个 `assets/` 之后的部分取。
- */
 function toAssetName(url) {
   const clean = url.split("?")[0].split("#")[0]
   const marker = "/assets/"
@@ -111,7 +102,6 @@ if (!chunks[entryAsset]) {
   process.exit(2)
 }
 
-/** 从某个起点出发、按静态 import 边递归走到的全部 chunk。 */
 function walkStatic(startAssets) {
   const visited = new Set()
   const queue = [...startAssets]
@@ -133,8 +123,6 @@ for (const asset of preloadedAssets) {
   }
 }
 
-// 递归静态 import。起点是入口 chunk **和** index.html 预取的 chunk：预取的 chunk
-// 自己也会静态 import 别的 chunk，只把预取的文件名并进集合会漏掉它们。
 const staticClosure = walkStatic([entryAsset, ...preloadedAssets])
 
 const firstScreen = new Set(staticClosure)
@@ -159,7 +147,6 @@ for (const asset of firstScreenFiles) {
   firstScreenBytes += size
 }
 
-/** chunk → 它包含的重库。按真实源模块 id 归属，不认 chunk 文件名。 */
 function heavyLibrariesOf(asset) {
   const modules = chunks[asset]?.modules ?? []
   const found = []
@@ -202,8 +189,6 @@ for (const asset of firstScreenFiles) {
   firstScreenWorkers.set(asset, [...referenced])
 }
 
-// 按需加载侧：从首屏 chunk 出发走完整个动态闭包，而不是只看一跳——否则
-// docx-preview 这类「按需 chunk 再静态依赖的库」根本不会出现在报告里。
 const dynamicClosure = new Map()
 const dynamicQueue = []
 for (const asset of firstScreenFiles) {
@@ -216,8 +201,6 @@ for (const asset of firstScreenFiles) {
 }
 while (dynamicQueue.length > 0) {
   const asset = dynamicQueue.pop()
-  // 静态和动态边都跟：Monaco 的语言 chunk 是「按需 chunk 再动态 import」出来的，
-  // 只跟静态边会让它们整批不出现在报告里，而报告自称走完了整个动态闭包。
   for (const next of [...(chunks[asset]?.imports ?? []), ...(chunks[asset]?.dynamicImports ?? [])]) {
     if (firstScreen.has(next) || dynamicClosure.has(next)) continue
     dynamicClosure.set(next, asset)
@@ -269,8 +252,6 @@ if (firstScreenWorkers.size === 0) {
   }
 }
 
-// 只列出「按需加载」这一侧的构成，用来看清重库各自被谁拉走。它判断不了下载时机：
-// 启动时预热写成 import() 时同样出现在这里，那种情况靠生产浏览器网络记录发现。
 console.log("按需加载侧的重库（不在首屏静态闭包；不含下载时机判断）：")
 if (dynamicHeavy.size === 0) {
   console.log("  （无）")

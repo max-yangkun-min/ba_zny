@@ -21,7 +21,7 @@ import (
 func insecureLoopbackTransport() http.RoundTripper {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
-	transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} // #nosec G402 -- loopback target, see above
+	transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
 	transport.DialContext = (&net.Dialer{Timeout: 5 * time.Second}).DialContext
 	transport.ResponseHeaderTimeout = 0
 	transport.MaxIdleConnsPerHost = 128
@@ -29,16 +29,10 @@ func insecureLoopbackTransport() http.RoundTripper {
 	return transport
 }
 
-// modifyResponse applies the response half of the contract: the platform's
-// header and cookie rules, and the preview notice.
 func (p *SandboxPortProxy) modifyResponse(original *http.Request, injectTip bool) func(*http.Response) error {
 	return func(response *http.Response) error {
 		appCookies := response.Header.Values("Set-Cookie")
-		// Python drops every Set-Cookie and then re-adds only the application's
-		// own. Doing the same here keeps one rule in one place.
 		response.Header.Del("Set-Cookie")
-		// Not hop-by-hop by RFC, but Python removes them, and this gateway
-		// answers as the same origin the viewer sees.
 		response.Header.Del("Date")
 		response.Header.Del("Server")
 
@@ -57,13 +51,8 @@ func (p *SandboxPortProxy) modifyResponse(original *http.Request, injectTip bool
 	}
 }
 
-// maxPreviewTipBody bounds the buffering the notice requires. A larger HTML
-// document is streamed untouched rather than held in memory.
 const maxPreviewTipBody = 8 << 20
 
-// injectPreviewTip puts the preview notice into an HTML page. It is idempotent:
-// a page that already carries the marker is left alone, so a proxy chain or a
-// re-entrant request cannot stack notices.
 func (p *SandboxPortProxy) injectPreviewTip(response *http.Response) error {
 	peek, err := io.ReadAll(io.LimitReader(response.Body, maxPreviewTipBody+1))
 	if err != nil {
@@ -71,7 +60,6 @@ func (p *SandboxPortProxy) injectPreviewTip(response *http.Response) error {
 		return err
 	}
 	if len(peek) > maxPreviewTipBody || !looksLikeHTML(peek) {
-		// Put the bytes back and let the stream continue untouched.
 		response.Body = struct {
 			io.Reader
 			io.Closer
@@ -97,11 +85,6 @@ func looksLikeHTML(content []byte) bool {
 		sample = sample[:4096]
 	}
 	sample = bytes.TrimLeft(sample, "\xef\xbb\xbf \t\r\n")
-	// Python decodes the sample as UTF-8 and treats a decode failure as "not
-	// HTML". Keeping that rule matters beyond equivalence: the notice carries
-	// Chinese text and the rewritten response declares charset=utf-8, so
-	// injecting into a GBK page would corrupt the whole document rather than
-	// just add a banner.
 	if !utf8.Valid(sample) {
 		return false
 	}

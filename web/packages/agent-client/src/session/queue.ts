@@ -127,10 +127,6 @@ function toQueuedMessage(value: unknown): QueuedMessage | null {
   return item
 }
 
-/**
- * 把一份线格式载荷归一化成快照；结构不合法返回 null。
- * `session_id` 缺失时用 `fallbackSessionId` 补（ack 与广播都会带上它，补值只为防御）。
- */
 function toQueueSnapshot(value: unknown, fallbackSessionId: string): SessionQueueSnapshot | null {
   if (!isRecord(value)) return null
   if (

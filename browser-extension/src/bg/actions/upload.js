@@ -1,11 +1,8 @@
 import { executeScript } from "../control.js";
-// 动作：文件上传（经 CDP DOM.setFileInputFiles 写入 input[type=file]，含路径安全校验与回读验证）。
-// 拆分自 background.js（见 docs/specs/260710-browser-control-optimization/background-refactor-plan.md）。
 import { parseFrameRef } from "../util.js";
 import { cdp } from "../cdp.js";
 import { moveCursorToUploadTarget } from "./cursor.js";
 
-/** 校验上传路径：拒绝空值、通配符、目录。纯函数。 */
 export function isSafeUploadPath(path) {
   const value = String(path || "").trim();
   if (!value) return { ok: false, error: "upload requires --path", code: "file_not_found" };

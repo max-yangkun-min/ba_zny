@@ -62,14 +62,9 @@ export function CenterPanel({
   const isStreaming = useSessionState(activeSessionId, (s) => s.isStreaming)
   const [, navigate] = useLocation()
 
-  // 历史回溯入口：对话页和软件工厂都是走这条路径拿到入口的。
-  // 状态里记住是哪个会话打开的，切换会话时弹层自然消失，不用副作用去关。
   const [rewind, setRewind] = useState<{ sessionId: string; anchorRect: DOMRect | null } | null>(
     null,
   )
-  // 技能编辑器的回溯语义不一样（可以连技能文件一起恢复，时间线不分叉），要按会话
-  // 认，不能只看调用方有没有传 onDoubleEscape——它的 embed 布局就没有传，光看
-  // handler 会把通用回溯装到技能编辑器会话上，把旧对话配上新文件。
   const canRewind =
     !onDoubleEscape && !isSkillEditorSession(activeSession) && activeSession?.viewer_role !== "viewer"
 
@@ -114,9 +109,6 @@ export function CenterPanel({
 
   return (
     <div className="flex h-full flex-col">
-      {/* 「+」菜单里的「创建后台任务」落在这里：派发事件的是这个组件，接住它的弹层
-          也挂在这里，两边永远配对。逐个布局去挂会漏——软件工厂的项目对话页
-          （/p/:projectId/chat/:sessionId）就漏过一次，菜单点了什么都不发生。 */}
       <SessionTaskCreateHost sessionId={activeSessionId} />
       <ChatView
         sessionId={activeSessionId}

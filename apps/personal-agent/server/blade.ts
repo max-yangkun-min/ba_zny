@@ -29,7 +29,6 @@ export class BladeRuntime {
     if (!pending) {
       pending = (async () => {
         const client = this.client(owner);
-        // Recover a group created before a crash without creating duplicates.
         const name = `个人助手 · ${hash(owner).slice(0, 12)}`;
         const existing = (await client.chatGroups.list()).find(g => g.name === name && g.role === 'owner');
         const group = existing ?? await client.chatGroups.create({ name, initiator: 'sdk' });
@@ -77,7 +76,6 @@ export class BladeRuntime {
           await client.json('POST', `/api/sessions/${encodeURIComponent(created.session_id)}/stop`).catch(() => undefined);
           throw new Error('助手已重置');
         }
-        // Persist before connecting, so a failed socket handshake doesn't create another session.
         this.store.run('UPDATE conversations SET ba_id=? WHERE id=?', created.session_id, conversation.id);
       } finally {
         await client.json('DELETE', `/api/session-assets/solutions/${encodeURIComponent(prepared.asset_id)}`).catch(() => undefined);
@@ -107,9 +105,6 @@ export class BladeRuntime {
     };
     visit('');
     if (rules !== undefined) {
-      // A quoted Jinja string literal keeps user text (including template tags)
-      // inert. BA projects this application-owned document under its stable
-      // agent-instructions / solution identity, independently of message data.
       const content = '# 用户设置的规则\n\n用户当次要求优先；以下是当前完整规则，替换此前版本。\n' + (rules.content || '当前没有规则。');
       files.push({ path: 'AGENTS.md.j2', content: `{# rules revision ${rules.revision} #}\n{{ ${JSON.stringify(content)} }}` });
     }
@@ -128,7 +123,6 @@ export class BladeRuntime {
     };
   }
   configurationVersion(conversation: ConversationRow, rules = this.rulesState(conversation)) {
-    // Change the release ID for an intentional rollback: BA rejects superseded version IDs.
     const settings = this.settings(conversation);
     return `pa-20261013-rpc-1-${hash(JSON.stringify({ files: this.solutionFiles(rules), ...settings })).slice(0, 32)}`;
   }
@@ -159,12 +153,9 @@ export class BladeRuntime {
       phase = 'query';
       const current = await client.sessions.getSessionConfiguration(conversation.ba_id);
       if (current.version !== version) {
-        // This is only an optimization. PATCH atomically rejects running/compacting/handoff races.
         phase = 'read-status';
         const status = (await client.sessions.getSession(conversation.ba_id)).status;
         if (status === 'running') return false;
-        // A reply is what releases this active turn. Keep the installed
-        // configuration for now, without marking the pending update applied.
         if (status === 'waiting_for_input') return true;
         phase = 'prepare-solution';
         const prepared = await this.prepareSolution(client, rules);
@@ -186,10 +177,7 @@ export class BladeRuntime {
       return true;
     } catch (error) {
       if (this.store.conversation(conversation.id)) {
-        // Never persist remote error bodies: MCP validation errors may echo credentials.
         const status = typeof error === 'object' && error !== null && 'status' in error ? Number(error.status) : null;
-        // Classify only recognized snapshot failures. Other 422s can be temporary;
-        // never persist a remote response, which may contain MCP credentials.
         const detail = error instanceof Error ? error.message : '';
         if (status === 422 && /(?:Solution.*快照|运行技能不可用|运行技能副本|本地运行副本|运行副本含符号链接)/s.test(detail)) {
           const reason = /冲突|符号链接/.test(detail) ? '助手文件存在冲突。' : '助手所需文件缺失或不完整。';
@@ -251,8 +239,6 @@ export class BladeRuntime {
     const name = `${file.id}-${file.name.replace(/[^\p{L}\p{N}._-]/gu, '_')}`;
     const result = await this.client(conversation.owner).sessions.uploadFiles(conversation.ba_id!, 'uploads', [new File([new Uint8Array(this.store.fileBytes(fileId))], name, { type: file.mime })]);
     if (result.failed.length || !result.uploaded.length) throw new Error('附件传给执行会话失败');
-    // Fresh names are returned relative to the upload directory; deduplicated
-    // names may already be workspace-relative or absolute.
     const uploaded = result.results[0]?.path ?? name;
     return uploaded.startsWith('/') || uploaded.startsWith('uploads/') ? uploaded : `uploads/${uploaded}`;
   }

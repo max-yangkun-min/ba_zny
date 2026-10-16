@@ -108,7 +108,6 @@ def ensure_solution_from_registry(
     except SolutionNotFound as exc:
         raise HTTPException(404, str(exc)) from exc
     except RemoteSolutionManifestError as exc:
-        # 方案包内容不合法是可预期的校验失败,按 422 返回,不要作为服务端故障上报监控。
         logger.warning(
             "invalid remote solution manifest: registry_id=%s field=%s value=%r",
             exc.registry_id,

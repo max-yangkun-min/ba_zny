@@ -9,9 +9,6 @@ import (
 	"strings"
 )
 
-// The value comes from the trusted Python handshake, never the event payload.
-// Keep the same atomic file contract as Python's SessionAccessHostStore so all
-// input entrances publish the current origin before either queueing or preparing.
 func refreshSessionAccessHost(workspace, sid string, value json.RawMessage) error {
 	if len(value) == 0 || string(value) == "null" {
 		return nil

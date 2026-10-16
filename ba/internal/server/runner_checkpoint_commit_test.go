@@ -78,8 +78,6 @@ func assertCheckpointWriterHeld(t *testing.T, workspace string, before os.FileIn
 func TestRunnerCheckpointTruncateFailureSkipsFileCleanup(t *testing.T) {
 	c, writes := finalizationFixture(t)
 	historyPath, before := seedCheckpointCommitHistory(t, writes)
-	// These stand in for the retained callback's file snapshots: only the
-	// finalize operation may prune later or replace the target snapshot.
 	snapshots := map[string]string{"target": "original target", "later": "original later"}
 	var operations []string
 	query := maintenanceQueryFunc(func(ctx context.Context, in, out any) error {
@@ -87,8 +85,6 @@ func TestRunnerCheckpointTruncateFailureSkipsFileCleanup(t *testing.T) {
 		operations = append(operations, operation)
 		switch operation {
 		case "checkpoint":
-			// A nonempty directory forces the actual TruncateTo temporary-file
-			// cleanup to fail before replacing session.jsonl, without a test hook.
 			blocked := filepath.Join(filepath.Dir(historyPath), ".session.jsonl.truncate.tmp")
 			if err := os.Mkdir(blocked, 0700); err != nil {
 				t.Fatal(err)

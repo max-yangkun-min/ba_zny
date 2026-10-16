@@ -73,8 +73,6 @@ func OpenWriter(workspace, sessionID string, publish Publisher) (*Writer, error)
 func (w *Writer) repairAndLoad() error {
 	f, err := w.root.OpenFile("session.jsonl", os.O_CREATE|os.O_RDWR, 0600)
 	if err == nil {
-		// Persist the directory entry on every open, not only on creation: an
-		// earlier open may have created the file and then failed this sync.
 		err = syncRootDir(w.root)
 	}
 	if err != nil {
@@ -113,7 +111,6 @@ func (w *Writer) repairAndLoad() error {
 	var last uint64
 	var skipped uint64
 	for i, raw := range lines[:len(lines)-1] {
-		// Legacy entries use physical line numbers, including lines ReadFrom skips.
 		if seq := uint64(i + 1); seq > w.next {
 			w.next = seq
 		}
@@ -277,15 +274,11 @@ func (w *Writer) Append(ctx context.Context, entry Entry) (Entry, error) {
 	if err == nil {
 		_, err = f.Write(append(data, '\n'))
 		if err != nil {
-			// Remove a partial line; a reader never sees it as a complete record.
 			w.failed = true
 			if truncateErr := f.Truncate(offset); truncateErr != nil {
 				err = errors.Join(err, truncateErr)
 			}
 		} else if err = f.Sync(); err != nil {
-			// Keep the complete line: a concurrent reader may already have
-			// consumed it, so removing it would let a reopened writer reuse
-			// this log_seq for different content.
 			w.failed = true
 		}
 	} else {
@@ -297,8 +290,6 @@ func (w *Writer) Append(ctx context.Context, entry Entry) (Entry, error) {
 	}
 	w.next = entry.LogSeq
 	if closeErr != nil {
-		// The line is already synced, so the append is committed; a close
-		// error must not make callers treat it as unwritten.
 		log.Printf("session history close failed after sync (log_seq=%d): %v", entry.LogSeq, closeErr)
 	}
 	if w.publish != nil {
@@ -352,8 +343,6 @@ func (w *Writer) TruncateWithCommand(ctx context.Context, target, commandID stri
 			return Entry{}, fmt.Errorf("invalid history line")
 		}
 		if len(entries) == 0 {
-			// ReadFrom ignores this complete legacy line, so the rewritten
-			// history can omit it. The truncate record keeps the old high water.
 			continue
 		}
 		rows = append(rows, row{raw, entries[0]})
@@ -391,8 +380,6 @@ func (w *Writer) TruncateWithCommand(ctx context.Context, target, commandID stri
 	out.Write(control)
 	out.WriteByte('\n')
 	temp := ".session.jsonl.truncate.tmp"
-	// A crash before rename can leave this temporary file behind. The lock
-	// guarantees that no live writer owns it now.
 	if err := w.root.Remove(temp); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return Entry{}, err
 	}
@@ -413,22 +400,17 @@ func (w *Writer) TruncateWithCommand(ctx context.Context, target, commandID stri
 		return Entry{}, err
 	}
 	if err = renameImageFile(w.root, temp, "session.jsonl"); err != nil {
-		// Rename may have succeeded before syncing the directory failed. The
-		// on-disk high water is now uncertain, so this writer cannot continue.
 		w.failed = true
 		w.root.Remove(temp)
 		return Entry{}, err
 	}
 	w.next++
 	w.epoch++
-	// The inode was atomically replaced. Rebuild through the same tail parser
-	// on the next read; no old branch records survive this replacement.
 	w.entries, w.offset, w.line, w.identity = nil, 0, 0, ""
 	entry := Entry{Kind: "truncate", LogSeq: w.next, TargetID: target, Extra: map[string]json.RawMessage{}}
 	if commandID != "" {
 		entry.Extra["command_id"], _ = json.Marshal(commandID)
 	}
-	// Keep an empty root target in the published record, same as the durable row.
 	entry.Extra["target_id"], _ = json.Marshal(target)
 	entry.Extra["epoch"], _ = json.Marshal(w.epoch)
 	entry.Extra["previous_high_log_seq"], _ = json.Marshal(w.next - 1)

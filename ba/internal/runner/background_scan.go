@@ -35,8 +35,6 @@ func (r Redis) ScanBackground(ctx context.Context, workspace string) error {
 			logBackgroundError("open history", task, err)
 			continue
 		}
-		// The completed task may have been consumed by a run while we waited
-		// for the session lock. Re-read its marker and log under that lock.
 		completion, ready, err = CheckBackgroundTask(task)
 		if err != nil {
 			logBackgroundError("scan completion", task, err)
@@ -64,8 +62,6 @@ func (r Redis) ScanBackground(ctx context.Context, workspace string) error {
 			RunID: BackgroundRunID(task), Kind: "start", BackgroundTaskID: task.TaskID,
 			NotificationID: BackgroundNotificationID(task),
 			Input:          &ChatInput{StartReason: "background-completion"}}
-		// This short Redis marker only throttles unclaimed duplicate deliveries.
-		// The notification ID and run_start in the log provide durable dedupe.
 		key := "bg:queued:" + request.RunID
 		claimed, err := r.Client.SetNX(ctx, key, "1", 20*time.Second).Result()
 		if err == nil && claimed {

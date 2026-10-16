@@ -112,8 +112,6 @@ class OperationsAnalyticsRunner:
         provider = None
         session_created = False
         def prepare(batch_started_at: datetime) -> tuple[dict[str, Any], str]:
-            # Keep SQL, filesystem and the synchronous runner history facade
-            # together off-loop. Cancellation waits for this unit before cleanup.
             nonlocal provider, session_created
             _reset_output_dir(output)
             provider = self.engine.create_temporary_sandbox_provider(
@@ -155,7 +153,6 @@ class OperationsAnalyticsRunner:
             descriptor = {"type": "operations_analytics", "params": {
                 "output_dir": str(output), "container_dir": provider.CONTAINER_SESSION_DIR,
             }}
-            # Persist identity before create_session's history write can fail.
             headless_validators.save(manager, session_id, descriptor)
             manager.create_session(
                 session_id,
@@ -163,8 +160,6 @@ class OperationsAnalyticsRunner:
                 user_id=analyst_user_id,
                 model=self.engine.model,
                 is_headless=True,
-                # SessionManager stores a host path for the execution runtime;
-                # the provider maps it to its container-visible cwd.
                 workspace_path=str(output),
                 materialize_workspace=False,
                 ba_version=None,
@@ -219,8 +214,6 @@ class OperationsAnalyticsRunner:
             raise
         finally:
             parse_errors: list[str] = []
-            # The bounded join may return before durable terminal proof. Freeze
-            # the already-validated result and original outcome for its owner.
             snapshot = (settlement_status, settlement_error, raw, submitted_path)
 
             def settle(conn, _owner, _ticket):
@@ -240,8 +233,6 @@ class OperationsAnalyticsRunner:
                     session_created = True
                     await cleanup_analytics_session(self.engine, session_id)
                     return
-                # Preparation failed before session creation or run admission.
-                # Only this owner can hold these local, never-submitted files.
                 if provider is not None:
                     await stop_temporary_provider(provider)
                     runtime.clear_sandbox_provider(session_id)

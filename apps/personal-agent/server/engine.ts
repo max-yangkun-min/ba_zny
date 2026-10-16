@@ -28,16 +28,12 @@ export class Engine {
   prepareMain(owner: string) {
     if (this.closed || this.resetting.has(owner)) return;
     const main = this.store.main(owner);
-    // connect() shares its pending session with sends and repeated page loads.
-    // Do not take the processing lock: a user send can wait on the same promise.
     const work = this.blade.connect(main.id).catch(error => {
-      // A debug event would refresh snapshot and immediately retry preparation.
       console.error('PA main preparation failed:', this.safeError(error));
     }).finally(() => { this.inFlight.delete(work); });
     this.inFlight.add(work);
   }
   private busy = new Set<string>();
-  /** Turns currently running, so shutdown can wait for them to finish. */
   private inFlight = new Set<Promise<unknown>>();
   private resetting = new Set<string>();
   isResetting(owner: string) { return this.resetting.has(owner); }
@@ -46,7 +42,6 @@ export class Engine {
     const conversations = this.store.all<ConversationRow>('SELECT * FROM conversations WHERE owner=?', owner);
     let cleared = false;
     try {
-      // Revoking old identities first prevents in-flight callbacks from publishing again.
       const main = this.store.reset(owner);
       cleared = true;
       for (const conversation of conversations) {
@@ -77,8 +72,6 @@ export class Engine {
   start() { this.timer = setInterval(() => { this.wake(); void this.schedules.tick().catch(error => console.error(this.safeError(error))); }, 3000); this.wake(); }
   wake() {
     if (this.closed) return;
-    // Pushed events first: they carry their own owner, so they do not need the
-    // conversation scan below.
     this.deliverPushes();
     const conversations = this.store.all<ConversationRow>(`SELECT c.* FROM conversations c WHERE
       (c.ba_id IS NOT NULL AND c.status IN ('running','waiting_for_input'))
@@ -95,22 +88,12 @@ export class Engine {
       this.inFlight.add(work);
     }
   }
-  /** Hand each owner's pending pushed events to their assistant.
-   *
-   * Runs after a push and on the regular poll. The planner waits at least two
-   * seconds from the first stored event before enqueuing its source batch.
-   */
   private deliverPushes() {
-    // The wake loop can fire once more while shutdown is in progress; the store
-    // may already be closed by then, so this has to be a no-op rather than a
-    // best-effort write.
     if (this.closed) return;
     for (const owner of this.store.pushOwners()) {
       if (this.resetting.has(owner)) continue;
       const pending = this.store.pendingPushes(owner);
       if (!pending.length) continue;
-      // The main conversation is created on demand, so an owner who has only
-      // ever pushed still gets one to deliver into.
       const conversationId = this.store.main(owner).id;
       for (const turn of planPushes(owner, conversationId, pending)) {
         if (!this.store.conversation(conversationId)) continue;
@@ -125,11 +108,6 @@ export class Engine {
       }
     }
   }
-  /** Stop accepting new work and let the running turns finish.
-   *
-   * `process()` is fire-and-forget, so without waiting here a turn still holding
-   * a session would write to a store that has already been closed.
-   */
   async drain() {
     this.closed = true;
     clearInterval(this.timer);
@@ -165,8 +143,6 @@ export class Engine {
       if (!this.store.conversation(conversation.id)) return;
       task = conversation.task_id ? this.store.task(conversation.owner, conversation.task_id) : undefined;
       if (task?.status === 'stopping' || task?.status === 'stopped') break;
-      // BA treats ordinary text as the answer to a pending question. Only an
-      // actual user reply may resume it; keep internal events and receipts queued.
       const waitingForUser = () => command.kind !== 'user' && session.getState().status === 'waiting_for_input';
       if (waitingForUser()) continue;
       const payload = JSON.parse(command.payload) as { content: string; contextAttachments?: ContextAttachment[]; messageId?: string; attachments?: string[]; replyTo?: string; prepared?: PreparedSend };
@@ -184,21 +160,17 @@ export class Engine {
       if (!this.store.conversation(conversation.id)) return;
       task = conversation.task_id ? this.store.task(conversation.owner, conversation.task_id) : undefined;
       if (task?.status === 'stopping' || task?.status === 'stopped') break;
-      // Rules may have changed while model options or uploads were loading.
       if (!await this.blade.ensureConfiguration(conversation)) break;
       if (waitingForUser()) continue;
       try {
         payload.prepared = session.prepareSend(content, { mode: 'executing', ...modelOptions, ...(payload.contextAttachments ? { contextAttachments: payload.contextAttachments } : {}) });
       } catch (error) {
         if (command.kind !== 'result') throw error;
-        // No network submission happened: this is a definite validation failure,
-        // not an uncertain delivery. Preserve the full receipt without truncation.
         const message = `内部回执未发送：${this.safeError(error)}`;
         this.store.run("UPDATE commands SET status='failed',error=? WHERE id=?", message, command.id);
         this.store.debug(command.owner, conversation.id, 'error', { message, commandId: command.id });
         continue;
       }
-      // Commit the immutable SDK request before any network submission.
       this.store.run('UPDATE commands SET payload=? WHERE id=?', JSON.stringify(payload), command.id);
       await this.deliverPrepared(command, session, payload.prepared);
     }
@@ -215,7 +187,6 @@ export class Engine {
       this.store.event(command.owner);
       throw new Error(receipt.message ?? '消息接收结果待确认，将使用同一请求 ID 重试');
     }
-    // Acceptance is durable even if resuming execution fails afterward.
     this.markSent(command);
     const queue = session.getState().queue;
     if (command.kind !== 'result' && queue.paused && receipt.queueStatus === 'pending') {
@@ -250,7 +221,6 @@ export class Engine {
           this.store.event(conversation.owner);
         }
         this.store.run('UPDATE conversations SET status=?,error=? WHERE id=?', state.isStreaming ? 'running' : state.status ?? 'created', state.errorMessage, conversation.id);
-        // Whitelist observable fields: raw reasoning, credentials and transport metadata aren't persisted.
         for (const message of state.messages) {
           if (!message.entry_id) continue;
           this.store.debug(conversation.owner, conversation.id, message.role, {
@@ -273,9 +243,6 @@ export class Engine {
     const pending = this.store.get<{ n: number }>("SELECT count(*) n FROM commands WHERE conversation_id=? AND status IN ('pending','uncertain')", conversation.id)!.n;
     const state = session.getState();
     if (pending || state.queue.items.some(i => i.status === 'pending' || i.status === 'delivering' || i.status === 'claimed')) return;
-    // send() acknowledges acceptance before the new turn appears in the SDK
-    // projection. A completed snapshot from the previous generation is not a
-    // completion receipt for the just-accepted instruction.
     const instruction = this.store.get<CommandRow>("SELECT * FROM commands WHERE conversation_id=? AND kind='instruction' ORDER BY rowid DESC LIMIT 1", conversation.id);
     if (instruction) {
       const payload = JSON.parse(instruction.payload) as { prepared?: PreparedSend };

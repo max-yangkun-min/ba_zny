@@ -6,7 +6,6 @@ import { useState } from "react"
 import { OptionSelect } from "./OptionSelect"
 import { CODE_BLOCK_STYLE } from "./runtime-shared"
 
-// 「添加电脑」里的安装说明：平台选择、按安装方式分的命令页签、常用命令速查。
 
 type OsTab = "macOS" | "Linux" | "Windows"
 
@@ -14,14 +13,11 @@ let _cachedArch: string | null = null
 
 function detectArch(): string {
   if (_cachedArch) return _cachedArch
-  // Chrome 93+ 支持 userAgentData.getHighEntropyValues，能拿到真实架构
-  // 但它是异步的，这里先用同步 fallback，异步结果回来后更新缓存
   const uad = (navigator as { userAgentData?: { architecture?: string } }).userAgentData
   if (uad?.architecture) {
     _cachedArch = uad.architecture === "arm" ? "arm64" : "amd64"
     return _cachedArch
   }
-  // fallback: UA 字符串判断
   const ua = navigator.userAgent.toLowerCase()
   if (ua.includes("arm64") || ua.includes("aarch64")) {
     _cachedArch = "arm64"
@@ -43,7 +39,6 @@ function detectArch(): string {
       }
     }
   } catch {
-    // ignore
   }
   _cachedArch = "amd64"
   return "amd64"
@@ -64,10 +59,6 @@ function getInstructions(os: OsTab, serverOrigin: string, key: string, arch = de
   const platform = platformForOs(os, arch)
   const binaryName = os === "Windows" ? "blade.exe" : "blade"
   const downloadUrl = `${serverOrigin}/api/daemon/download/${platform}`
-  // Windows 不允许写正在运行的 exe：重装时直接覆盖会报「文件被另一个程序占用」。
-  // 先下到 .new，把正在跑的那个改名挪到 .old（改名允许，进程照跑），再把 .new 移到位。
-  // 服务端的一键安装脚本（routes/daemon.py 的 install_script）和 blade 自升级的
-  // upgrade_windows.go swapBinary() 是同一套动作，三处要一起改。
   const downloadCmd = os === "Windows"
     ? `$dir = Join-Path $HOME '.local\\bin'; New-Item -ItemType Directory -Force $dir | Out-Null; $target = Join-Path $dir '${binaryName}'; Remove-Item \"$target.old\" -Force -ErrorAction SilentlyContinue; Invoke-WebRequest -Uri '${downloadUrl}' -OutFile \"$target.new\"; if (Test-Path $target) { Move-Item $target \"$target.old\" -Force -ErrorAction Stop }; Move-Item \"$target.new\" $target -Force; $userPath = [Environment]::GetEnvironmentVariable('Path', 'User'); if (-not (($userPath -split ';') -contains $dir)) { [Environment]::SetEnvironmentVariable('Path', (($dir, $userPath) -join ';'), 'User') }; $env:Path = \"$dir;$env:Path\"`
     : `mkdir -p "$HOME/.local/bin" && curl -L ${downloadUrl} -o "$HOME/.local/bin/${binaryName}.tmp" && chmod +x "$HOME/.local/bin/${binaryName}.tmp" && mv -f "$HOME/.local/bin/${binaryName}.tmp" "$HOME/.local/bin/${binaryName}"`
@@ -154,18 +145,14 @@ function InstallCommandTabs({
   daemonKey: string
   platform: string
   manual: string
-  /** 装好之后的启动命令。手动下载那栏要用它收尾。 */
   run: string
 }) {
   const [method, setMethod] = useState<InstallMethod>("curl")
   const isDownload = method === "download"
-  // download 这一栏给的是文件不是命令，下面的命令框对它没有意义。
   const content = isDownload
     ? ""
     : method === "manual"
       ? manual
-      // 注释说清这一条做了什么：命令很长，光看看不出它会一路装到启动。
-      // sh 和 PowerShell 的行注释都是 #，两个平台通用。
       : `# 一键下载安装启动\n${onlineInstallCommand(os, serverOrigin, daemonKey, platform, method)}`
   const [copied, setCopied] = useState(false)
 
@@ -180,7 +167,6 @@ function InstallCommandTabs({
       onValueChange={(value) => setMethod(value as InstallMethod)}
       className="space-y-2"
     >
-      {/* 平台在上面的下拉里选，这里再报一次：命令是长的，复制之前得能确认装的是哪个 */}
       <div className="text-[11px] text-muted-foreground">
         安装电脑连接程序（{platform}）
       </div>
@@ -202,7 +188,6 @@ function InstallCommandTabs({
           </TabsTrigger>
         ))}
       </TabsList>
-      {/* 各页签共用下面这一块，只按当前方式换内容，所以只渲染当前值的面板 */}
       <TabsContent value={method}>
       {isDownload ? (
         <div className="space-y-1.5 rounded-lg bg-muted px-3 py-2">
@@ -215,15 +200,12 @@ function InstallCommandTabs({
             下载电脑连接程序（{platform}）
           </a>
           <div className="text-[11px] text-muted-foreground">
-            {/* 安装脚本会自己解隔离；手动下载的没人做这件事，不说用户会卡在这里 */}
             {os === "macOS"
               ? "下载后放进 PATH 并加可执行权限；macOS 首次运行会拦截，需要执行 xattr -d com.apple.quarantine <文件>。"
               : os === "Windows"
                 ? "下载后放进 PATH 即可；首次运行 SmartScreen 可能拦截，选择「仍要运行」。已经装过并且正在运行时，覆盖会提示文件被占用——先在上面的电脑列表里停止它，或改用一键安装（会自动替换）。"
                 : "下载后放进 PATH 并执行 chmod +x。"}
           </div>
-          {/* 光下载下来还不算装好，最后这条才是让它连上后端的那一步。
-              复用 getInstructions 里的 run，别在这儿另写一份。 */}
           <div
             className="whitespace-pre-wrap break-all rounded-lg px-3 py-2 font-mono text-[11px] leading-5"
             style={CODE_BLOCK_STYLE}
@@ -256,12 +238,6 @@ function InstallCommandTabs({
   )
 }
 
-/**
- * 装完之后常用的几条命令。
- *
- * 只列真实存在的命令与参数——照着这里敲不通比不写更糟。connect 用当前的后端地址
- * 和密钥填好，其余的参数写成占位符，因为 ID 要先 list 出来才知道。
- */
 function CommonCommands({
   serverOrigin,
   daemonKey,
@@ -269,8 +245,6 @@ function CommonCommands({
   serverOrigin: string
   daemonKey: string
 }) {
-  // 默认只露最常用的两条：连上、看状态。装完当下就需要这两个，其余的等出问题
-  // 或者要换版本时才用得上，一次全铺开反而看不清重点。
   const [expanded, setExpanded] = useState(false)
 
   const commands: Array<{ command: string; description: string }> = [
@@ -293,8 +267,6 @@ function CommonCommands({
   return (
     <div className="space-y-2">
       <div className="text-[11px] text-muted-foreground">常用命令</div>
-      {/* 所有命令放一个框：它们是一份速查表，逐条分块反而看不出这是同一组东西。
-          注释在上、命令在下，跟在终端里写脚本的样子一致。 */}
       <div
         className="whitespace-pre-wrap break-all rounded-lg px-3 py-2 font-mono text-[11px] leading-5"
         style={CODE_BLOCK_STYLE}
@@ -306,14 +278,11 @@ function CommonCommands({
           </div>
         ))}
         {expanded ? (
-          // 占位符说明也是注释，跟在最后一条命令后面，不另起一块浅色文字。
-          // 三个占位符各不相同，照着 list 抄对应的那一列就行。
           <div className="mt-2 opacity-60">
             # &lt;ID&gt; 是 blade daemon list 的第一列，&lt;PID&gt; 和
             &lt;MACHINE_ID&gt; 各是同名的那一列
           </div>
         ) : null}
-        {/* 展开按钮也放框里：它管的是这个框的内容，挪到外面会显得像跟整段有关 */}
         <Button
           type="button"
           onClick={() => setExpanded(!expanded)}
@@ -337,13 +306,6 @@ const ARCH_OPTIONS = [
   { value: "amd64", label: "x86_64" },
 ]
 
-/**
- * 安装说明：一个选择器，默认停在当前系统。
- *
- * 原来分成「当前系统」和「其他版本」两块，同样的内容写了两遍——两边都要改、
- * 容易只改一边。而且给别人装的时候，用户得先意识到"我要的不是当前系统"才会
- * 去展开另一块。合成一个之后，切换系统就是换个下拉。
- */
 export function PlatformInstructions({ serverOrigin, daemonKey }: { serverOrigin: string; daemonKey: string }) {
   const detected = detectPlatform()
   const currentOs: OsTab = detected.startsWith("darwin")
@@ -362,7 +324,6 @@ export function PlatformInstructions({ serverOrigin, daemonKey }: { serverOrigin
 
   return (
     <div className="space-y-2">
-      {/* 下载链接已经移进「手动下载」那一栏，这里只剩平台选择 */}
       <div className="flex flex-wrap items-center gap-2">
         <OptionSelect
           aria-label="系统"
@@ -380,8 +341,6 @@ export function PlatformInstructions({ serverOrigin, daemonKey }: { serverOrigin
           className="rounded border border-border bg-card px-2 py-1 text-[11px] text-foreground outline-none dark:bg-card"
           itemClassName="text-[11px]"
         />
-        {/* 只在停在本机平台时标一下。切走之后不提示："安装电脑连接程序（linux-amd64）"
-            那一行已经说清了装的是哪个平台，再补一句反而是噪音。 */}
         {isCurrent ? (
           <span className="text-[11px] text-muted-foreground">
             适配当前系统（{platformLabel(currentOs, currentArch)}）

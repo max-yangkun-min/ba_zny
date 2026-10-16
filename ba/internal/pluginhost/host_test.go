@@ -109,7 +109,6 @@ func TestSignedProxyAndDrain(t *testing.T) {
 	done := make(chan struct{})
 	go func() { h.ServeHTTP(httptest.NewRecorder(), request); close(done) }()
 	<-entered
-	// An update rejects new calls before waiting for the active call to finish.
 	h.mu.Lock()
 	i.status.State = "updating"
 	h.mu.Unlock()

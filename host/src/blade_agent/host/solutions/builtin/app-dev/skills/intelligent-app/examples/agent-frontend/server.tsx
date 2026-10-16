@@ -10,7 +10,6 @@ const PORT = Number(process.env.PORT || 3100)
 createServer(async (req, res) => {
   const orders = handleOrdersRequest(req.url ?? "")
   if (orders) {
-    // 智能体在自己的沙盒里跨源调用，要允许
     res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Access-Control-Allow-Origin": "*" })
     res.end(JSON.stringify(orders))
     return

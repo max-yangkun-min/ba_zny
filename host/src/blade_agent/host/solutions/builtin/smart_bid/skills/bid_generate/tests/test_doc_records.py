@@ -65,7 +65,6 @@ def test_make_task_ready_with_documents():
     roles = {d["role"] for d in task["documents"]}
     assert any("招标文件原文" in r for r in roles), roles
     assert any("历史投标参考件" in r for r in roles), roles
-    # 招标文件应排在第一（项目级权威来源）
     assert "招标文件原文" in task["documents"][0]["role"], task["documents"][0]
 
 
@@ -121,7 +120,6 @@ def test_fill_plan_uses_document_records_over_raw():
     refs = task["references"]
     assert refs and "organized" in refs[0], refs
     assert refs[0]["organized"]["facts"]["投标人名称"] == "示范建设有限公司", refs
-    # 原始正文不应出现在任务里（已被整理事实替代）
     assert "不该被读到" not in json.dumps(task, ensure_ascii=False)
 
 

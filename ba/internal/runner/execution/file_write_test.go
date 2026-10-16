@@ -17,7 +17,6 @@ import (
 	"github.com/blade-hq/blade-agent/daemonrpc"
 )
 
-// Exercise exactly the staged protocol, without giving adapters a one-shot fallback.
 type fileWriteRecorder struct {
 	params  map[string]any
 	content []byte
@@ -56,7 +55,6 @@ func (r *fileWriteRecorder) reply(t *testing.T, method string, params map[string
 	}
 }
 
-// Arbitrary bytes, including UTF-8 and CRLF split at chunk boundaries.
 
 func TestFileWriteRejectsMalformedRepliesAndAborts(t *testing.T) {
 	for _, tc := range []struct{ name, method, reply string }{
@@ -264,7 +262,6 @@ func TestSandboxCommitCancellationAfterAdmissionIsUnknown(t *testing.T) {
 		if method == "commit_file_write" {
 			close(admitted)
 			<-finishCommit
-			// Model local I/O finishing after the caller stopped waiting.
 			committed = true
 			return nil
 		}

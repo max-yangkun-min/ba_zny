@@ -92,7 +92,6 @@ export const installPreviewRuntime = (options: PreviewRuntimeOptions): (() => vo
       try {
         context = await getElementContext(element)
       } catch {
-        // Source discovery is best-effort; the element selection remains useful without it.
       }
       const rect = element.getBoundingClientRect()
       const source = context

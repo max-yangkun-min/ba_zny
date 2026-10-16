@@ -19,9 +19,6 @@ interface Session {
 }
 
 const STARTUP_TIMEOUT_MS = 6000
-// 批式 provider（如 Qwen）要等整段转写跑完才会发 asr:closed，可能 5–10s；
-// 流式 provider（火山）通常 <1s 就到 closed。给一个够宽的兜底，正常路径由
-// asr:closed 事件即时 resolve，不会真的等够这么久。
 const STOP_TIMEOUT_MS = 30000
 const FLUSH_ACK_TIMEOUT_MS = 200
 
@@ -31,8 +28,6 @@ function matchesRequest(data: unknown, requestId: string): boolean {
 }
 
 export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResult {
-  // 语音识别走会话之外的产品事件（asr:*），直接用 client 的实时连接；取连接放在用时，
-  // 后端地址变了 client 会换掉底层连接
   const client = useBladeClient()
   const clientRef = useRef(client)
   clientRef.current = client
@@ -86,7 +81,6 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
     stoppingRef.current = true
     setStatus("stopping")
 
-    // 尾部 <100ms 的音频 flush，等 worklet 回 ack 再继续
     await new Promise<void>((resolve) => {
       const timer = setTimeout(resolve, FLUSH_ACK_TIMEOUT_MS)
       s.flushAck = () => {
@@ -101,7 +95,6 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
       }
     })
 
-    // 等 closed，期间保持 partial/final 监听活着以收尾部识别结果；超时兜底
     const socket = getSocket()
     await new Promise<void>((resolve) => {
       let settled = false
@@ -120,7 +113,6 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
       socket.emit("asr:stop", { request_id: s.requestId })
     })
 
-    // 等服务端 final/closed 到齐后再 off partial/final/error 并释放资源
     disposeSession(s)
     if (sessionRef.current === s) {
       sessionRef.current = null
@@ -221,7 +213,6 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
       source = ctx.createMediaStreamSource(stream)
       workletNode = new AudioWorkletNode(ctx, "pcm-processor")
 
-      // 等后端 ready（带作用域）
       await new Promise<void>((resolve, reject) => {
         let settled = false
         const finish = (ok: boolean, err?: string) => {
@@ -255,7 +246,6 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
       })
       if (checkCancelled()) return
 
-      // 订阅运行期事件（按 request_id 过滤）
       const onPartial = (data: unknown) => {
         if (!matchesRequest(data, requestId)) return
         const text = (data as { text?: string })?.text
@@ -304,7 +294,6 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
         }
         if (msg.type !== "audio") return
         if (!(msg.pcm instanceof ArrayBuffer) || msg.pcm.byteLength === 0) return
-        // RMS ~ 0..0.3 for typical speech；放大到 0..1 区间给 UI 用
         setLevel(Math.min(1, msg.level * 4))
         socket.emit("asr:audio", { pcm: msg.pcm, request_id: requestId })
       }
@@ -325,8 +314,6 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
     }
   }, [reportError, disposeSession, getSocket])
 
-  // 组件卸载时停止录音与正在进行的 start 流程，避免 MediaStream / AudioContext /
-  // socket listener / 后端 bridge 泄漏
   useEffect(() => {
     return () => {
       startAbortRef.current?.abort()

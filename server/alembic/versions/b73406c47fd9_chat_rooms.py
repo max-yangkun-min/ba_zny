@@ -6,9 +6,6 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "b73406c47fd9"
-# 接在 main 当前的 head 上。本迁移最初基于 0a1b2c3d4e5f（session_versions），
-# 而 main 从那之后又叠了一长串迁移；两边各自延伸会形成第二个 head，
-# `alembic upgrade head` 直接报 Multiple head revisions。
 down_revision = "c5e1a70d3f82"
 branch_labels = None
 depends_on = None

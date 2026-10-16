@@ -41,9 +41,6 @@ func InvocationClient(identity Identity, admitted Admission) *mcp.Client {
 					meta[key] = value
 				}
 				for key, value := range invocationMeta(identity, admitted) {
-					// tools/call metadata is built by the dispatcher after this pooled
-					// client was created. Its file grants belong to this call, not the
-					// connection. Business arguments cannot supply transport metadata.
 					if key == Namespace+"files" && method == "tools/call" {
 						continue
 					}
@@ -80,9 +77,6 @@ func (t *SignedTransport) RoundTrip(request *http.Request) (*http.Response, erro
 	return t.Base.RoundTrip(copyRequest)
 }
 
-// The SDK SSE stream retains its Connect context. Only connection setup follows
-// the caller's deadline; after setup the pool, rather than an expired tool call,
-// owns the stream and closes it when its identity/revision retires.
 type persistentSSE struct{ inner *mcp.SSEClientTransport }
 
 func (t *persistentSSE) Connect(ctx context.Context) (mcp.Connection, error) {

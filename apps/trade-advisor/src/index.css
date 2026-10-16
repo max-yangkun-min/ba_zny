@@ -2,8 +2,7 @@
 @tailwind components;
 @tailwind utilities;
 
-/* blade-chat 消息列表滚动修复（必须无层 + important：style.css 是无层规则，
-   @layer 内规则优先级低于它，放 @layer 里会被覆盖导致消息列表不滚动、撑开输入框） */
+
 .blade-chat-messages-scroll {
   overflow-y: auto !important;
   flex: 1 1 0% !important;
@@ -18,17 +17,17 @@
   html, body, #root { height: 100%; }
   body {
     font-feature-settings: "ss01", "cv11";
-    /* 排版优化：中文渲染更清晰，字重不发虚 */
+
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
     letter-spacing: 0.01em;
   }
-  /* 数字/金额统一等宽对齐，避免列表里跳动了 */
+
   .font-mono, code, kbd, samp { font-variant-numeric: tabular-nums; }
-  /* 标题字重与字距（中文标题需要略紧一点才好看） */
+
   h1, h2, h3 { letter-spacing: -0.011em; }
-  /* 移动端触控优化：去掉 300ms 点击延迟，文字大小不小于 12px */
+
   @media (max-width: 1023px) {
     html { -webkit-tap-highlight-color: transparent; }
     button, [role="button"], input, select, textarea { touch-action: manipulation; }
@@ -36,27 +35,27 @@
 }
 
 @layer components {
-  /* ---------- 卡片：参考稿风格，细边框、几乎无阴影 ---------- */
+
   .card {
     @apply bg-white border border-line rounded-lg;
   }
   .card-pad { @apply p-6; }
 
-  /* ---------- 按钮 ---------- */
+
   .btn { @apply inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded text-sm font-medium transition-colors whitespace-nowrap; }
   .btn-primary { @apply btn bg-brand text-white hover:bg-brand-dark; }
   .btn-ghost { @apply btn text-ink-700 hover:bg-canvas-soft; }
   .btn-line { @apply btn border border-ink-200 text-ink-700 bg-white hover:bg-canvas-soft hover:border-ink-300; }
   .btn-dark { @apply btn bg-ink-900 text-white hover:bg-ink-800; }
 
-  /* ---------- 表单 ---------- */
+
   .input {
     @apply w-full px-3 py-2 text-sm rounded border border-ink-200 bg-white text-ink-900
            placeholder:text-ink-400 focus:outline-none focus:border-brand focus:shadow-ring;
   }
   .label { @apply text-xs text-ink-500 mb-1.5 block; }
 
-  /* ---------- 标签 ---------- */
+
   .chip { @apply inline-flex items-center gap-1 px-2 py-0.5 rounded text-2xs border; }
   .chip-bull { @apply chip bg-brand-soft text-bull border-brand/25; }
   .chip-bear { @apply chip bg-green-50 text-bear border-green-200; }
@@ -66,7 +65,7 @@
   .chip-amber { @apply chip bg-brand-soft text-bull border-brand/25; }
   .chip-violet { @apply chip bg-canvas-soft text-ink-600 border-line; }
 
-  /* ---------- 表格（参考稿以表格为主）---------- */
+
   .tbl { @apply w-full text-sm; }
   .tbl thead th {
     @apply text-left text-2xs font-normal text-ink-400 py-3 px-4 border-b border-line whitespace-nowrap;
@@ -74,24 +73,24 @@
   .tbl tbody td { @apply py-4 px-4 border-b border-line text-ink-800 align-middle; }
   .tbl tbody tr:last-child td { @apply border-b-0; }
   .tbl tbody tr:hover { @apply bg-canvas-sunk; }
-  /* 主行强调（参考稿：左侧红条） */
+
   .tbl tr.row-hot > td:first-child { @apply border-l-2 border-l-brand; }
 
-  /* ---------- 指标数字（参考稿大号数字）---------- */
+
   .metric-value { @apply text-3xl font-semibold text-ink-900 leading-none tabular-nums; }
   .metric-label { @apply text-2xs text-ink-500 mt-2; }
 
-  /* ---------- 分区标题 ---------- */
+
   .sec-title { @apply text-lg font-semibold text-ink-900; }
 
-  /* ---------- 侧边栏菜单项 ---------- */
+
   .side-item {
     @apply flex items-center gap-2.5 px-4 py-2.5 text-sm rounded text-ink-600
            hover:bg-canvas-soft hover:text-ink-900 transition-colors;
   }
   .side-item-active { @apply bg-brand-soft text-brand font-medium; }
 
-  /* ---------- 旧命名兼容（页面仍在用）---------- */
+
   .tab { @apply px-3 py-1.5 text-sm rounded cursor-pointer; }
   .tab-active { @apply tab bg-canvas-soft text-ink-900 font-medium; }
   .tab-idle { @apply tab text-ink-500 hover:text-ink-800; }
@@ -103,9 +102,7 @@
 ::-webkit-scrollbar-thumb { background: #D4D4D4; border-radius: 8px; }
 ::-webkit-scrollbar-thumb:hover { background: #B0B0B0; }
 
-/* ---------- Blade Agent 对话面板：可拖动分割线 ----------
-   感应区 12px，视觉上只画 1px 的线（居中伪元素）；双击恢复默认宽度。
-   必须无层声明：组件样式（style.css）是无层规则，放 @layer 里会被覆盖。 */
+
 .blade-resizer {
   flex: 0 0 12px;
   cursor: col-resize;
@@ -126,7 +123,7 @@
 .blade-resizer:hover::after { opacity: 0.4; }
 .blade-resizer:focus-visible::after { opacity: 0.6; background: #2563EB; }
 
-/* 触控与窄屏：交互目标至少40px，表格在卡片内滚动。 */
+
 button, a, input, select { min-height: 40px; }
 button { min-width: 40px; }
 a { display: inline-flex; align-items: center; }
@@ -143,7 +140,7 @@ button, input, select { max-width: 100%; }
 
 input[type="checkbox"] { min-width: 16px; width: 16px; min-height: 16px; }
 
-/* 应用只保留一个滚动区，动态视口适配地址栏和软键盘。 */
+
 .app-screen { height: 100dvh; overflow: hidden; }
 .app-content { overscroll-behavior-y: contain; scrollbar-gutter: stable; }
 .page-content { overflow-wrap: anywhere; }
@@ -171,7 +168,7 @@ button:focus-visible, a:focus-visible, tr[tabindex]:focus-visible, .table-scroll
   .market-overview > div { min-width: 0; }
   button, [role="button"], .input, select { min-height: 44px; }
   button { min-width: 44px; }
-  input:not([type="checkbox"]):not([type="radio"]), select, textarea { font-size: 16px !important; } /* iOS 聚焦时不自动缩放 */
+  input:not([type="checkbox"]):not([type="radio"]), select, textarea { font-size: 16px !important; }
   .btn { white-space: normal; line-height: 1.4; }
   .mobile-stock-list, .mobile-stock-list tbody { display: block; width: 100%; }
   .mobile-stock-list thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -200,7 +197,7 @@ button:focus-visible, a:focus-visible, tr[tabindex]:focus-visible, .table-scroll
 .sector-picker button[aria-label^="整组选择"]::before { content: ""; position: absolute; width: 20px; height: 20px; border: 1px solid #d4d4d4; border-radius: 4px; }
 .sector-picker button[aria-pressed="true"]::before { background: #c82027; border-color: #c82027; }
 .sector-picker button[aria-pressed="mixed"]::before { background: #fff1f2; border-color: #c82027; }
-/* 弹层不能继承页面 space-y 的兄弟间距，否则 fixed 面板会偏移出屏。 */
+
 .modal-backdrop { margin: 0 !important; }
 @media (max-width: 1023px) {
   .page-content input:not([type="checkbox"]):not([type="radio"]),
@@ -208,7 +205,7 @@ button:focus-visible, a:focus-visible, tr[tabindex]:focus-visible, .table-scroll
   .modal-surface input, .modal-surface textarea, .modal-surface select,
   .sector-picker input, .assistant-overlay textarea { font-size: 16px !important; }
 }
-/* V2 pages grow with their content; keep document scrolling available. */
+
 html { overflow-x: clip; overflow-y: auto; }
 body, #root { height: auto; min-height: 100%; overflow: visible; }
 #root { min-height: 100dvh; }

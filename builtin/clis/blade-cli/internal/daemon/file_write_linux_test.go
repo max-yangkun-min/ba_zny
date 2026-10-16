@@ -70,7 +70,6 @@ func TestStagedWriteCommitOutlivesAbortAndDrainsAtShutdown(t *testing.T) {
 		close(committed)
 	}()
 	t.Cleanup(func() {
-		// Also unblock the writer when an assertion fails before the normal read.
 		reader, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 		if err == nil {
 			defer reader.Close()
@@ -81,8 +80,6 @@ func TestStagedWriteCommitOutlivesAbortAndDrainsAtShutdown(t *testing.T) {
 			}
 		}
 	})
-	// The FIFO makes local open block deterministically; no filesystem hook or
-	// timing sleep is needed to observe the already-taken commit.
 	deadline := time.Now().Add(3 * time.Second)
 	for {
 		s.fileWriteMu.Lock()

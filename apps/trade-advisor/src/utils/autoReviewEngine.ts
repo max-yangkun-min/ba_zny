@@ -1,16 +1,10 @@
 import { sendAnalysisTask } from "../agent/analysis-request";
-// 自动复盘引擎（模块级单例，复用 Blade Agent 会话）
-// 流程：1) 拉取推荐股票的次日实际行情+规则引擎评分（/api/gap-up/review-analyze）
-//       2) 创建独立 AI 会话，注入复盘 Skill 上下文
-//       3) LLM 对比「推荐依据 vs 实际表现」找差异原因，输出结构化改进建议
-//       4) 保存 auto_reviews 记录（未应用状态），由用户在 UI 上一键应用
 
 import { STOCK_SKILLS } from "../agent/skills";
 import { client as bladeClient, FIXED_MODEL } from "../blade";
 import { declareSessionApp } from "../agent/context";
 import { dataClient } from "../data-client";
 
-// ---------- 状态 ----------
 export type ReviewStage =
   | "idle" | "fetching" | "auth" | "creating" | "analyzing" | "done" | "error";
 
@@ -85,7 +79,7 @@ function attachProcessListener(session: any) {
           }
         }
       }
-    } catch { /* ignore */ }
+    } catch {   }
   });
 }
 
@@ -130,20 +124,17 @@ function parseReviewResult(resp: string | any): any {
     return o;
   }
   const text = String(resp || "");
-  // 先尝试整体是 JSON
   try {
     const obj = JSON.parse(text);
     if (typeof obj === "object") return parseReviewResult(obj);
-  } catch { /* fallthrough */ }
-  // 再尝试提取 {...} JSON 块
+  } catch {   }
   const m = text.match(/\{[\s\S]*\}/);
   if (m) {
     try {
       const obj = JSON.parse(m[0]);
       if (typeof obj === "object") return parseReviewResult(obj);
-    } catch { /* fallthrough */ }
+    } catch {   }
   }
-  // 兜底：把原始回复当报告保存，同时提示无法提取结构化建议
   return {
     report: text.trim() ? text.slice(0, 3000) : "AI 未返回复盘报告（可能是空回复）",
     suggestions: [],
@@ -151,8 +142,6 @@ function parseReviewResult(resp: string | any): any {
   };
 }
 
-// 从 数据库 读取所选 Skill 的最新提示词（一键应用改进后自动生效）
-// skillName: 推荐记录所用 Skill 名（默认 stock-gap-up）
 async function getSkillPromptByName(skillName?: string | null): Promise<{ prompt: string | null; description: string | null; found: boolean }> {
   const name = skillName || "stock-gap-up";
   try {
@@ -163,10 +152,9 @@ async function getSkillPromptByName(skillName?: string | null): Promise<{ prompt
   } catch { return { prompt: null, description: null, found: false }; }
 }
 
-// ---------- 主入口：自动复盘找原因 ----------
 export async function runAutoReview(input: {
-  rec: any;                    // 推荐记录
-  reviewResults: any[];        // 该记录已录入的复盘（次日开盘结果）
+  rec: any;
+  reviewResults: any[];
   onSaved?: (autoReview: any) => void;
 }): Promise<any> {
   if (state.stage === "fetching" || state.stage === "creating" || state.stage === "analyzing" || state.stage === "auth") {
@@ -180,14 +168,12 @@ export async function runAutoReview(input: {
   addStep("开始自动复盘：拉取推荐股票的次日实际表现…", "info");
 
   try {
-    // 0) 客户端就绪
     if (!_client) {
       const c = bladeClient;
       if (!c) throw new Error("Blade Agent 未就绪，请先打开 AI 助手面板完成连接");
       _client = c;
     }
 
-    // 1) 解析推荐记录
     const picks = (() => {
       const v = (input.rec as any).picks;
       if (Array.isArray(v)) return v;
@@ -201,7 +187,6 @@ export async function runAutoReview(input: {
     const codes = picks.map((p: any) => String(p.code || "")).filter(Boolean);
     if (codes.length === 0) throw new Error("该推荐记录没有可复盘的股票");
 
-    // 2) 拉取次日行情 + 规则引擎评分（含当前配置）
     patch({ stage: "fetching" });
     const fresh = Date.now();
     const ra = await fetch(`/api/gap-up/review-analyze?codes=${encodeURIComponent(codes.join(","))}&fresh=${fresh}`, { cache: "no-store" })
@@ -211,7 +196,6 @@ export async function runAutoReview(input: {
     if (stocks.length === 0) throw new Error("次日行情拉取失败，请确认行情网关可用");
     addStep(`次日行情就绪：${stocks.length} 只（今开/昨收/技术面/规则评分）`, "done");
 
-    // 3) 组装复盘输入：推荐依据 vs 实际表现 + 规则引擎评分 + 配置
     const reviewedBySymbol = new Map<string, any>();
     (input.reviewResults || []).forEach((r: any) => reviewedBySymbol.set(r.symbol, r));
     const picksWithResult = picks.map((p: any) => {
@@ -221,17 +205,15 @@ export async function runAutoReview(input: {
         code: p.code, name: p.name, sector: p.sector,
         expected_gap: p.expected_gap, gap_prob: p.gap_prob,
         reasons: p.reasons || [], risks: p.risks || [],
-        six_dim: p.six_dim || null,   // 2026-08-24：推荐时六维评分（复盘对比维度分值 vs 实际表现）
+        six_dim: p.six_dim || null,
         actual: rv ? {
           gap_pct: rv.gap_pct, open_price: rv.open_price, prev_close: rv.prev_close, hit: rv.hit, note: rv.note,
-          // 2026-08-24 新口径：9:30-9:50 窗口（冲高/末时点/命中）
           window_high_pct: rv.window_high_pct, at_end_pct: rv.at_end_pct, window_hit: rv.window_hit,
         } : null,
         live: live ? {
           last: live.quote?.last, open: live.quote?.open, prev_close: live.quote?.prev_close,
           change_pct: live.quote?.change_pct, time: live.quote?.time,
           score: live.score, reasons: live.reasons, flags: live.flags,
-          // 2026-08-24：实时拉取的 9:30-9:50 窗口数据（新口径复盘原料）
           window: live.window ? {
             window_high_pct: live.window.window_high_pct, at_end_pct: live.window.at_end_pct,
             window_high: live.window.window_high, at_end: live.window.at_end,
@@ -248,7 +230,6 @@ export async function runAutoReview(input: {
       };
     });
 
-    // 4) 授权 + 创建会话（注入推荐所用 Skill 的最新提示词作为上下文）
     await ensureAuth(_client);
     patch({ stage: "creating" });
     const usedSkillName = (input.rec as any).skill_id || "stock-gap-up";
@@ -265,13 +246,12 @@ export async function runAutoReview(input: {
         files: [{ path: "SKILL.md", content: `# ${usedSkillName}\n\n${skillDescription}\n\n${skillPrompt}` }],
       }],
     });
-    try { await declareSessionApp(session); } catch { /* 可选 */ }
+    try { await declareSessionApp(session); } catch {   }
     _session = session;
     patch({ stage: "analyzing" });
     attachProcessListener(session);
     addStep("会话就绪 ✓，AI 开始找差异原因…", "done");
 
-    // 5) 发送复盘 prompt
     const userMsg = JSON.stringify({
       task: "你是A股短线交易复盘分析师。下面是一次「9:30-9:50 窗口上涨推荐」的完整回放：推荐日的市场快照与推荐依据（picks），以及次日实际表现（live 实时行情/9:30-9:50窗口走势/规则引擎评分、actual 已录入的复盘结果）。\n" +
         "【命中口径（2026-08-24 用户确认）】命中 = 次日 9:30-9:50 窗口内最高价较昨收冲高 ≥ window_hit_min_pct（默认1.0%），且 9:50 时点价较昨收不深跌（≥ window_end_floor_pct，默认-1.0%）。即：盘中冲高到 1% 以上就算有溢价可卖（高开低走但仍有溢价也算命中）；若开盘高开但 9:50 前就跌破-1%则不算命中。\n" +
@@ -294,7 +274,6 @@ export async function runAutoReview(input: {
         total: picksWithResult.length,
         reviewed: picksWithResult.filter((p: any) => p.actual).length,
         hits: picksWithResult.filter((p: any) => p.actual?.hit).length,
-        // 2026-08-24 窗口口径：有窗口数据的命中数（live.window.hit）
         window_hits: picksWithResult.filter((p: any) => p.live?.window?.hit).length,
         window_total: picksWithResult.filter((p: any) => p.live?.window).length,
       },

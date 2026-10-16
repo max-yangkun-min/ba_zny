@@ -10,12 +10,9 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// blade agent run —— 工作流编译产物里 wf.agent() 的传输层。
-// prompt 从 stdin 读;POST /api/sessions/{sid}/agents:run,带 BLADE_WORKFLOW_RUN_ID 头,
-// 后端以本次工作流的工具调用为锚点派子智能体并等它完成;stdout 只输出子智能体最终文本。
 
 const agentRunTimeout = 60 * time.Minute
-const agentPromptMaxBytes = 256 * 1024 // 与服务端 AgentRunRequest.prompt 上限一致
+const agentPromptMaxBytes = 256 * 1024
 
 type agentRunResp struct {
 	Output string `json:"output"`
@@ -43,8 +40,6 @@ func newAgentRunCmd() *cobra.Command {
 				return err
 			}
 			runID := strings.TrimSpace(os.Getenv("BLADE_WORKFLOW_RUN_ID"))
-			// prompt 出自工作流编译产物(外部内容),读入前就封顶——不给"塞满内存
-			// 再被服务端 422"的机会
 			raw, err := io.ReadAll(io.LimitReader(os.Stdin, agentPromptMaxBytes+1))
 			if err != nil {
 				return fmt.Errorf("read prompt: %w", err)

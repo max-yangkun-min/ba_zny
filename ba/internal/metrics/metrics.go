@@ -1,9 +1,3 @@
-// Package metrics exports the gateway's Prometheus exposition endpoint.
-//
-// The Go gateway is the single scrape target for the deployment: it publishes
-// its own counters and splices in the Python server's /metrics body, so a
-// Prometheus job never has to know that two processes sit behind one address.
-// See python.go for why that merge is textual rather than a re-export.
 package metrics
 
 import (
@@ -20,12 +14,8 @@ import (
 	dto "github.com/prometheus/client_model/go"
 )
 
-// namespace matches the Python server's metric prefix so one scrape reads as a
-// single service rather than two unrelated exporters.
 const namespace = "blade_agent"
 
-// subsystemGo marks gateway-owned series. Python's own counters carry no
-// subsystem, so the two halves never collide on a name.
 const subsystemGo = "go"
 
 var (
@@ -84,9 +74,6 @@ var (
 		Help:      "Requests forwarded to the Python fallback by status class.",
 	}, []string{"route", "method", "status"})
 
-	// Admission rejections mirror the Python http_admission counters. They are
-	// the leading indicator of a capacity problem, and the gateway is the layer
-	// that sees a request before any owner routing or authentication.
 	admissionRejectedTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace,
 		Subsystem: subsystemGo,
@@ -138,8 +125,6 @@ var (
 	})
 )
 
-// dbPoolSampleInterval matches diag.WatchDBPool so both sampling paths observe
-// the pool on the same cadence and their numbers stay comparable.
 const dbPoolSampleInterval = 30 * time.Second
 
 func init() {
@@ -185,17 +170,12 @@ func ObserveAdmissionActive(group string, delta int) {
 		gauge.Inc()
 		return
 	}
-	// A gauge rejects going below zero, and a double release would panic. The
-	// read-modify-write is not atomic, but the only consequence of losing that
-	// race is a gauge left one too high, which the next acquire corrects.
 	if gaugeValue(gauge) <= 0 {
 		return
 	}
 	gauge.Dec()
 }
 
-// gaugeValue reads a gauge's current value, used only to keep the decrement
-// path from going below zero.
 func gaugeValue(gauge prometheus.Gauge) float64 {
 	metric := &dto.Metric{}
 	if err := gauge.Write(metric); err != nil {
@@ -286,13 +266,6 @@ func Handler(pythonMetricsURLs ...string) http.Handler {
 		EnableOpenMetrics:   false,
 		MaxRequestsInFlight: 4,
 		ErrorHandling:       promhttp.ContinueOnError,
-		// Compression is disabled deliberately. This handler renders into a
-		// buffer that ServeMerged then appends the Python exposition to; a
-		// compressed Go body followed by plaintext would leave
-		// Content-Encoding: gzip advertising a stream that is not valid gzip,
-		// and a scraper that asked for gzip (Prometheus does) would reject the
-		// whole scrape. The merged body is served uncompressed; see
-		// ServeMerged for why re-compressing is not worth it.
 		DisableCompression: true,
 	})
 	token := strings.TrimSpace(os.Getenv(tokenEnvName))
@@ -313,9 +286,6 @@ const (
 	headerWWWAuthenticate = "WWW-Authenticate"
 )
 
-// tokenMatches accepts the token as a bearer credential or as a ?token=
-// parameter. Prometheus cannot set an arbitrary header on a scrape, but it can
-// put a parameter in the target URL, so both spellings have to work.
 func tokenMatches(r *http.Request, token string) bool {
 	if value, ok := bearerToken(r.Header.Get(headerAuthorization)); ok && constantTimeEqual(value, token) {
 		return true
@@ -332,7 +302,6 @@ func bearerToken(header string) (string, bool) {
 	return value, value != ""
 }
 
-// constantTimeEqual keeps a wrong guess from being narrowed down by timing.
 func constantTimeEqual(a, b string) bool {
 	if len(a) != len(b) {
 		return false

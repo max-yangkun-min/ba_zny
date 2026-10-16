@@ -49,7 +49,6 @@ from .plugin_display import (
 
 logger = logging.getLogger(__name__)
 
-# (session_id, skill_id) → (宿主上的技能目录, 沙盒里的技能目录);None = 未安装/无权访问
 ResolveSkillDir = Callable[[str, str], Awaitable[tuple[Path, str] | None]]
 
 @dataclass(frozen=True, slots=True)
@@ -75,19 +74,11 @@ def _bound_skills(steps: tuple[FlowStep, ...]) -> set[str]:
     return out
 
 
-# Internal result used when an activation finishes after a newer deselection
-# (or re-selection) committed.  It must never be exposed as a successful
-# readiness transition or resurrect a plugin in the prompt projection.
 _PLUGIN_ACTIVATION_STALE = "plugin_activation_stale"
 
-# Internal result used when a plugin declares configuration the user has not
-# provided yet.  The package and its Skills are prepared and the choice stays
-# committed. Only configuration-independent schema discovery is allowed here.
 _PLUGIN_ACTIVATION_NEEDS_CONFIG = "plugin_activation_needs_config"
 _PLUGIN_CONFIG_REQUIRED_STATUS = "config-required"
 _PLUGIN_CONFIG_REQUIRED_REASON = "插件需要先填写配置"
-#: Public status vocabulary. The stored marker stays internal so a future
-#: readiness concept can reuse the slot without leaking into the SDK.
 _PUBLIC_PLUGIN_STATUS = {_PLUGIN_CONFIG_REQUIRED_STATUS: "required"}
 _GO_SNAPSHOT_MAX_AGE = 24 * 60 * 60
 
@@ -99,11 +90,9 @@ def _public_plugin_status(stored: str) -> str:
 def _orphan_snapshot(path: Path, active: set[str], now: float) -> bool:
     if not path.is_dir() or not path.name.startswith(".run-") or path.name in active:
         return False
-    # Go runs live in another process, so this worker's WorkflowRuns cannot see them.
     if not path.name.startswith(".run-go-"):
         return True
     try:
-        # copytree preserves the source mtime, but ctime starts at snapshot creation.
         return now - path.stat().st_ctime > _GO_SNAPSHOT_MAX_AGE
     except OSError:
         return False
@@ -171,17 +160,13 @@ class ResourceRuntime:
         self._prepare_session = prepare_session
         self._prepare_mcp = prepare_mcp
         self._forget_mcp = forget_mcp
-        # 账号级插件目录:只依赖用户身份,不依赖会话激活(首页连接器面板要用)。
-        # 未注入时为 None:Host 单独使用时没有 server 组合层的用户缓存根。
         self.plugin_catalog = plugin_catalog
         self._closing_sessions: set[str] = set()
         self._closing_counts: dict[str, int] = {}
         self._activation_locks: dict[tuple[str, str], asyncio.Lock] = {}
         self._activation_epochs: dict[tuple[str, str], int] = {}
         self._activation_tasks: dict[str, set[asyncio.Task]] = {}
-        # 展示元数据只随包 digest 变化，进程内按 "最后一个包" 缓存即可。
         self._display_cache: dict[tuple[str, str, str], tuple[PluginDisplay, PluginIcon | None]] = {}
-        # 凭据由 Go 网关保存；Python 激活仅查询脱敏的配置摘要。
         self.config = PluginConfigService(
             store_for=lambda session_id: self.store_for(session_id),
         )
@@ -232,7 +217,6 @@ class ResourceRuntime:
         """追加非插件资源变更回调(例如工作流/Hook 的运行时投影同步)。"""
         self._on_change = cb
 
-    # ------------------------------------------------------------ 存储
 
     def store_for(self, session_id: str) -> ResourceStore:
         root = self._runtime_state_dir(session_id)
@@ -298,10 +282,8 @@ class ResourceRuntime:
         selected: set[str] | None = None,
     ) -> dict[str, Any]:
         store = store or self.store_for(session_id)
-        store.dir("plugins", name)  # Validate before constructing any status/projection path.
+        store.dir("plugins", name)
         publication = store.get("plugins", name)
-        # A published Host record can outlive a user-deleted package. Probe it
-        # through the same no-follow descriptor chain used by readiness.
         package_state = "missing"
         try:
             fd = os.open(store.root, store._directory_flags())
@@ -333,26 +315,16 @@ class ResourceRuntime:
             try:
                 self._validate_plugin_readiness(store, name)
             except (PackageError, OSError):
-                # Listing is read-only. It must report a broken projection so
-                # the selector can offer retry, but never restore or overwrite
-                # sandbox edits behind the user's back.
                 readiness_error = "插件暂不可用，请重试"
         display, icon = self._plugin_display(store, name) if prepared else (PluginDisplay(), None)
         digest = str(getattr(publication, "digest", "") or "")
         return {
             "name": name,
-            # 列表只报本地已知事实：没有读过用户文件时是 unchecked，绝不用旧
-            # 缓存伪报 configured，也不为它启动沙盒或下载整包。
             "config": self.config.declare(session_id, name),
-            # 展示字段与技术 ID 分开：ID 仍然用于路径、授权、缓存与调用。
             "display_name": display.display_name,
-            # 只有图标真的可读才给 token：缺图/坏图直接回退通用图标，不让前端
-            # 为一个注定 404 的请求白跑一趟。
             "icon": icon_token(display, digest) if icon is not None else None,
             "installed": installed,
             "active": name in (selected if selected is not None else self.selected_plugins(session_id)),
-            # The runtime tree is writable by the sandbox. Do not follow a
-            # replacement symlink while assembling picker state.
             "projected": projected,
             "projection_source": "session_activation" if prepared else None,
             "status": "error" if readiness_error else (
@@ -368,8 +340,6 @@ class ResourceRuntime:
         }
 
     async def list_plugins(self, session_id: str, *, registry_token_for: Callable[[], Awaitable[str | None]] | None = None) -> list[dict[str, Any]]:
-        # Opening the picker reads BH only. It never starts account sync or
-        # downloads packages, even when the selected package is missing locally.
         selected = self.selected_plugins(session_id)
         if self._prepare_session is not None:
             try:
@@ -385,9 +355,6 @@ class ResourceRuntime:
         except InvalidPluginListError:
             raise
         except HubError:
-            # Keep the persisted choices operable while BH is down. An active
-            # local entry remains enabled in the selector, so it can still be
-            # deselected without waiting for network recovery.
             return await asyncio.to_thread(lambda: [
                 {
                     **self._plugin_status(session_id, name, installed=None, store=store, statuses=statuses, selected=selected),
@@ -477,9 +444,6 @@ class ResourceRuntime:
     async def set_plugin_active(self, session_id: str, name: str, active: bool, *, registry_token_for: Callable[[], Awaitable[str | None]] | None = None) -> dict[str, Any]:
         if session_id in self._closing_sessions:
             raise asyncio.CancelledError
-        # Persist no external name unless it is a safe, single path segment.
-        # This is deliberately independent of a session Store: a cold worker
-        # must establish the authoritative user HOME only after this commit.
         ResourceStore.validate_resource_name("plugins", name)
         task = asyncio.current_task()
         tasks = self._activation_tasks.setdefault(session_id, set())
@@ -488,8 +452,6 @@ class ResourceRuntime:
         try:
             if self._select_plugin is None:
                 raise RuntimeError("会话插件存储未配置")
-            # Commit intent before every network await. Even a slow BH list
-            # must not overwrite a newer deselection when it finally returns.
             selection_write = asyncio.create_task(
                 asyncio.to_thread(self._select_plugin, session_id, name, active)
             )
@@ -518,9 +480,6 @@ class ResourceRuntime:
                             session_id, item, registry_token_for, activation_epoch=epoch
                         )
                 except (HubError, OSError, SandboxCreateError):
-                    # Home preparation can fail before a Store exists. The
-                    # committed choice remains visible; a later retry starts
-                    # preparation again from the authoritative HOME.
                     failure = "插件暂不可用，请重试"
                     if home_prepared:
                         with contextlib.suppress(OSError):
@@ -538,17 +497,12 @@ class ResourceRuntime:
                     "status": (PLUGIN_MCP_UNSUPPORTED_RUNTIME if failure == PLUGIN_MCP_UNSUPPORTED_RUNTIME
                                else "error" if failure is not None else "valid"), "reason": failure,
                 }
-            # A deselection is database-only: it must not resurrect a cold
-            # worker's local HOME or query BH. The picker refresh supplies
-            # current readiness details separately.
             return {"name": name, "active": False, "status": "not_prepared", "reason": None}
         finally:
             if task is not None:
                 tasks.discard(task)
 
     async def _record_plugin_error(self, session_id: str, name: str, reason: str) -> str:
-        # Readiness reporting must survive an unwritable/full status volume.
-        # A missing session still propagates: deletion must never be undone.
         with contextlib.suppress(OSError, SessionSkillMutationLockError):
             status = PLUGIN_MCP_UNSUPPORTED_RUNTIME if reason == PLUGIN_MCP_UNSUPPORTED_RUNTIME else "error"
             await self._plugin_store_io(
@@ -591,17 +545,12 @@ class ResourceRuntime:
             raw = None
             if package is None:
                 if staging_digest is not None:
-                    # The Host staging record binds the trusted source. A
-                    # cache miss may not refill its missing targets, even
-                    # if Hub currently reports the same digest.
                     raise PackageError("插件暂存包不可用")
                 token = await registry_token_for() if registry_token_for else await self._token_for(session_id)
                 if not token:
                     raise HubError("请先登录插件商店")
                 raw = await self.sync._client_factory(token).download("plugins", item.name)
             def install() -> bool:
-                # Check quota and existence under the shared session lock
-                # before persisting either the cache or prepared content.
                 if store.get("plugins", item.name) is not None:
                     return True
                 retry_staging = store.plugin_staging_digest(item.name) is not None
@@ -658,9 +607,6 @@ class ResourceRuntime:
             failure = await self._prepare_plugin_package(session_id, item, registry_token_for)
             if failure is not None:
                 return await self._record_plugin_error(session_id, item.name, failure)
-            # 配置闸门在 MCP 之前、Skill 投影之后：包与 Skill 已经准备好，选择也
-            # 已经提交，但缺配置的插件不建立 MCP 连接，也不把 Skill 当作可用能力
-            # 广播出去（见 pending_plugin_config）。
             config_state = await self.config.state_for_activation(session_id, item.name)
             if not self._activation_is_current(session_id, item.name, activation_epoch):
                 return _PLUGIN_ACTIVATION_STALE
@@ -674,9 +620,6 @@ class ResourceRuntime:
                 )
                 return _PLUGIN_ACTIVATION_NEEDS_CONFIG
             if self._prepare_mcp is not None:
-                # MCP readiness is durable per-server state. A failed server
-                # remains visible and retryable without reversing DB selection
-                # or invalidating the plugin's independent Skills.
                 await self._prepare_mcp(session_id, item.name, store.dir("plugins", item.name))
                 if not self._activation_is_current(session_id, item.name, activation_epoch):
                     return _PLUGIN_ACTIVATION_STALE
@@ -690,8 +633,6 @@ class ResourceRuntime:
         except (HubError, PackageError, OSError, ValueError, SessionSkillMutationLockError):
             if not self._activation_is_current(session_id, item.name, activation_epoch):
                 return _PLUGIN_ACTIVATION_STALE
-            # Package errors may contain untrusted URLs or runtime details.
-            # Keep user intent and return a stable, non-secret failure message.
             logger.warning("plugin %s preparation failed", item.name, exc_info=True)
             return await self._record_plugin_error(session_id, item.name, "插件暂不可用，请重试")
         return None
@@ -794,7 +735,6 @@ class ResourceRuntime:
         崩一次的残留也会在下一次同步时清掉,不必等下一次运行。
         """
         async with self.sync.state(session_id).store_lock:
-            # 旧版工作流快照只剩回收:固定流程不再建快照,没有活跃的 run
             active: set[str] = set()
 
             def _reap() -> None:
@@ -809,11 +749,8 @@ class ResourceRuntime:
             await asyncio.to_thread(_reap)
 
     def list_workflows(self, session_id: str) -> list[dict[str, Any]]:
-        # 独立的工作流资源已并入 skill(flows/*.yaml):/ 菜单不再有「工作流」一组。
-        # 路由与前端分组随后一并拆除,这里先按空列表兼容。
         return []
 
-    # ------------------------------------------------------------ hooks
 
     def hook_runner_for(
         self,
@@ -833,16 +770,13 @@ class ResourceRuntime:
             return None
         return HookRunner(
             [],
-            settings_payloads=configs,  # 已验证快照直传,不给 TOCTOU 二次读窗口
+            settings_payloads=configs,
             llm_request_hooks=llm_request_hooks,
             command_executor=executor,
             event_budget_seconds=LIMITS.hook_event_budget_seconds,
-            # 安装包是外部内容:只放行 command(在会话运行时里执行);python 类型
-            # 会在本进程 import 执行,对外部内容开放等于任意代码执行。
             allowed_entry_types=frozenset({"command"}),
         )
 
-    # ------------------------------------------------------------ workflow(skill 固定流程)
 
     async def prepare_flow(
         self,
@@ -876,8 +810,6 @@ class ResourceRuntime:
             return f"技能「{skill_id}」没有名为 {flow_name} 的流程(flows/{flow_name}.yaml)"
         label = f"技能「{skill_id}」" + ("" if flow_name == "main" else f" · 流程 {flow_name}")
 
-        # 步骤绑定的技能先就位:调用者没装/看不到的在起跑前报清楚,而不是跑到一半让
-        # 子智能体拿着空的技能上下文瞎干。分享一个流程技能不连带分享它引用的技能。
         for bound in sorted(_bound_skills(flow.steps) - {skill_id}):
             try:
                 ready = await self._resolve_skill_dir(session_id, bound)
@@ -886,16 +818,14 @@ class ResourceRuntime:
             if ready is None:
                 return f"{label}的流程用到的技能「{bound}」未安装或无权访问"
 
-        # 声明的输入参数:必填缺失在起跑前就报清楚(带说明),模型按提示补参重试。
         provided: dict[str, str] = {}
         for key, value in (inputs or {}).items():
             if not isinstance(key, str) or value is None:
-                continue  # null 语义就是"没提供",不能灌进去变成字面 "None"
+                continue
             provided[key] = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
         declared = {item["name"] for item in flow.inputs}
         unknown = sorted(set(provided) - declared)
         if unknown:
-            # 拼错的参数名不能悄悄丢掉、带着默认值把有副作用的步骤跑完
             listing = "、".join(f"{item['name']}({item.get('description') or '无说明'})" for item in flow.inputs)
             return f"{label}的流程没有输入参数 {'、'.join(unknown)}。" + (
                 f"它声明的参数: {listing}。请改正参数名后重试。" if listing else "它没有声明输入参数,不要传 inputs。"
@@ -924,7 +854,6 @@ class ResourceRuntime:
         )
         env = {
             **await asyncio.to_thread(self._env_for, session_id),
-            # 命令步骤在会话工作区里跑;技能自己的 scripts/ 等靠这个变量定位
             "BLADE_SKILL_DIR": sandbox_dir,
         }
         return FlowPlan(flow=flow, label=label, ctx=ctx, note=note, env=env)
@@ -943,8 +872,6 @@ class ResourceRuntime:
                         task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
 
-        # Do not reopen the session until file IO and activation tasks have
-        # drained, including cancellation of the deletion request itself.
         pending = asyncio.create_task(cleanup())
         try:
             await asyncio.shield(pending)
@@ -954,7 +881,6 @@ class ResourceRuntime:
             if interrupted:
                 raise asyncio.CancelledError
             raise
-        # 保留会话激活选择，删除回滚时可原样恢复；成功删除后会话已不可再访问。
 
     def uncancel_session(self, session_id: str) -> None:
         """删除后续步骤失败时恢复仍可用会话的资源屏障。"""

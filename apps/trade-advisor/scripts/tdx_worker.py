@@ -16,7 +16,7 @@ def execute(req):
     ini = Path(spec.origin).parent / "lib/TdxAiData.ini"
     cfg = configparser.ConfigParser(
         strict=False
-    )  # 原生库会追加大小写重复的ini键，读取后统一重写。
+    )
     cfg.read(ini)
     if not cfg.has_section("Token"):
         cfg.add_section("Token")
@@ -71,7 +71,6 @@ def execute(req):
             "change_pct": (number(s["Now"]) / number(s["LastClose"]) - 1) * 100,
         }
     if key == "limit_events":
-        # 分页覆盖所有非负涨幅：低价ST四舍五入后的涨停幅度可能低于4%，不可用4%截断。
         ranks = []
         start = 0
         while start < 20000:
@@ -122,7 +121,6 @@ def execute(req):
                     and number(m["FCAmo"]) > 0
                 ):
                     confirmed.append(c)
-        # 时间取快照+日期；不以服务器采集时间代替源时间。
         m = tqs.get_more_info("600000.SH", ["HqDate"])
         s = tqs.get_market_snapshot("600000.SH", ["RefreshTime"])
         at = source_time(m["HqDate"], s["RefreshTime"])
@@ -206,7 +204,6 @@ def execute(req):
                 continue
         return result
     if key == "sector_tree":
-        # 全部板块（含行业/概念/地域/风格），由上层按代码段筛行业板块
         sectors = tqs.get_sector_list(list_type=1)
         if hasattr(sectors, "to_dict"):
             sectors = sectors.to_dict("records")
@@ -243,6 +240,5 @@ if __name__ == "__main__":
                 encoded = json.dumps({"data": execute(req)}, ensure_ascii=False, allow_nan=False)
             except Exception:
                 encoded = json.dumps({"error": "通达信连接失败或数据不足"}, ensure_ascii=False)
-            # Only the controlled protocol is written to the original stdout.
             out.write(encoded + "\n")
             out.flush()

@@ -150,7 +150,6 @@ export function ChatPanel({
   const environment = useChatEnvironment()
   const globalRenderMode = useChatRenderMode()
   const requested = requestedRenderMode ?? globalRenderMode
-  // 精简模式要虚拟列表，开发者视图要宿主注入的组件；缺了就按普通模式显示
   const renderMode: ChatRenderMode =
     requested === "lite" && !environment.useVirtualizer
       ? "normal"
@@ -172,11 +171,8 @@ export function ChatPanel({
   const viewerRole = useSessionState(sessionId, (state) => state.viewerRole)
   const stateError = useSessionState(sessionId, (state) => state.errorMessage)
   const nextBefore = useSessionState(sessionId, (state) => state.nextBefore)
-  // 往前翻页时列表顶部要有反馈（加载中状态由会话实例给出）。
   const historyLoadingOlder = useSessionState(sessionId, (state) => state.loadingOlder)
   const historyLoadRevision = useSessionState(sessionId, (state) => state.historyRevision)
-  // 外部改写 timeline（rewind / checkout / 修复重载）只推进这个计数：消息导航目录
-  // 要据此当场作废，而定位自己换窗口不算改写。
   const historyRewriteRevision = useSessionState(sessionId, (state) => state.timelineRevision)
   const activeCompaction = useSessionState(sessionId, (state) => state.activeCompaction)
   const compactionPending = useSessionState(sessionId, (state) => state.compactionPending)
@@ -194,21 +190,10 @@ export function ChatPanel({
     resumeQueue,
   } = useChatActions(sessionId)
   const [isRevealing, setIsRevealing] = useState(false)
-  // 服务端已经说完了（isStreaming 已经是 false），但打字机式显示节流还没把
-  // 已到达的内容播完时，输入框也要继续保持"运行中"——不能只看 isStreaming，
-  // 否则输入框会先于文字完成而翻回可输入状态，跟屏幕上"还在打字"的观感
-  // 不一致。只影响输入框展示，FullMessageList 内部的实时判断不受影响。
   const isStreamingDisplay = isStreaming || isRevealing
   const detail = useChatSessionDetail(sessionId)
-  // 回放期间即使内容在增长也不进入打字机式节流，直接整段显示：这是"流式
-  // 与历史必须产生相同结果"这条硬规则的一部分，节流只在真正的实时直播里
-  // 生效。判定规则跟回放条共用同一个 useSessionReplay。
   const { isReplay } = useSessionReplay(sessionId)
   const isLoadingHistory = useIsSessionHistoryLoading(sessionId)
-  // 队列面板自己上报它是否占位。不能用 isQueuePanelVisible 在宿主侧复算：
-  // 面板还有本地 editing 状态（编辑到一半、那条等待消息被服务端拿走时仍要
-  // 留在原地保住草稿），宿主看不到它，复算会在那个窗口把输入框上角恢复成
-  // 圆角、接缝上露出尖角。
   const [queuePanelVisible, setQueuePanelVisible] = useState(false)
   const loadOlder = useCallback(
     async (beforeCommit?: () => void) => {
@@ -234,8 +219,6 @@ export function ChatPanel({
       return current
     })
   }, [nextBefore, sessionId])
-  // Mount the sentinel when the first cursor arrives, then keep its loader
-  // stable even when subsequent commits advance or exhaust that cursor.
   const onLoadOlder =
     paginationActivation.sessionId === sessionId && paginationActivation.activated
       ? loadOlder
@@ -243,8 +226,6 @@ export function ChatPanel({
   const mode = providedMode ?? stateMode ?? "executing"
   const sessionStatus = stateStatus ?? detail?.status
   const isViewer = (viewerRole ?? detail?.viewer_role) === "viewer"
-  // 手动整理从点击到结束事件之间一直算「正在整理」：确认前由占位 activeCompaction 表示，
-  // 确认后到开始事件之间由 compactionPending 表示。
   const isCompacting = activeCompaction != null || compactionPending
   const postChatFollowup = useMemo(() => latestPostChatFollowup(turns), [turns])
   const [resultFeedback, setResultFeedback] = useState<ResultFeedback[]>([])
@@ -312,7 +293,6 @@ export function ChatPanel({
     [sendUserMessage],
   )
   const sendNewUserMessage = useCallback(
-    // 输入框提交走服务端排队；这个面板渲染了队列面板，等待消息看得见。
     (message: MessageContent, options?: ChatSendOptions) =>
       sendUserMessage(message, mode, undefined, { ...options, queueWhenRunning: true }),
     [mode, sendUserMessage],
@@ -326,7 +306,6 @@ export function ChatPanel({
     },
     [mode, sendUserMessage],
   )
-  // 上移/下移最终都提交完整 pending 顺序（服务端按 ordered_ids 整体替换）。
   const moveQueuedMessage = useCallback(
     (item: QueuedMessage, delta: -1 | 1) => {
       const ordered = nextQueuedOrder(queue.items, item.id, delta)
@@ -335,7 +314,6 @@ export function ChatPanel({
     },
     [queue, reorderQueuedMessages],
   )
-  // MCP 应用发来的消息放进输入框，随下一条消息发送；只读身份与切走的会话不接收
   const composer = useComposerBridge(sessionId)
   const handleMcpAppMessage = useCallback(
     (message: { sessionId: string; label: string; content: string }) => {
@@ -371,12 +349,6 @@ export function ChatPanel({
       <CurrentPlanPanel sessionId={sessionId} className="border-b border-[hsl(var(--border))] px-4" />
     ) : null,
     maxWidthClassName: cn("max-w-3xl", classNames?.chatInputInner),
-    // 队列面板此刻占位时，输入框上两角改直角，跟它拼成一条完整轮廓。
-    // 用面板自己上报的状态，不在宿主侧复算。
-    //
-    // 必须真的**相邻**才算：`composerBanner`（走 statusBarAddon）渲染在
-    // 面板与圆角框之间，两张卡片并不挨着，这时去掉圆角只会让输入框看起来
-    // 缺了个角，却没有东西跟它对上。
     mergesWithPanelAbove: queuePanelVisible && !composerBanner,
     className: classNames?.chatInputRoot,
     innerClassName: classNames?.chatInputInner,
@@ -419,8 +391,6 @@ export function ChatPanel({
             )}
             {!isViewer && <ConnectionBanner connection={connection} />}
             {banner}
-            {/* 所有会话界面都经过这里，逐个布局挂会漏。只读身份也要显示——"这是一场回放"是会话事实，
-                藏起来会让分享出去的回放看着像真实运行；控件由 canControl 禁用。 */}
             <SessionReplayBar sessionId={sessionId} onExit={onExitReplay} />
             {errorMessage && (
               <div
@@ -504,11 +474,9 @@ export function ChatPanel({
             ) : null}
             {!isViewer && (
               <>
-                {/* 队列面板贴在输入框上方：等待消息只在这里呈现，不再混进聊天记录。 */}
                 <SessionQueuePanel
                   key={sessionId}
                   snapshot={queue}
-                  // 只有正在运行的任务能接收「立刻发送」；服务端在没有可接收任务时返回冲突。
                   canDeliver={isStreaming}
                   pendingItemId={pendingQueueItemId}
                   notice={queueNotice}
@@ -519,15 +487,8 @@ export function ChatPanel({
                   onMove={moveQueuedMessage}
                   onReorder={(orderedIds) => void reorderQueuedMessages(queue.revision, orderedIds)}
                   onDeliver={(item) => void deliverQueuedMessage(item.id, item.version)}
-                  // 中间夹着 banner 时面板下两角不该切平：那段横线渲染在面板与圆角框
-                  // 之间，两者并不相接。判据和输入框的 mergesWithPanelAbove 同源。
                   mergesWithInputBelow={!composerBanner}
-                  // 宽度必须跟下面输入框是同一个来源：输入框内层是
-                  // `mx-auto ${maxWidthClassName} ${innerClassName}`，其中
-                  // maxWidthClassName 默认 max-w-3xl、软件工厂通过 chatInputInner
-                  // 覆盖成 max-w-[748px]!。
                   contentWidthClassName={cn("max-w-3xl", classNames?.chatInputInner)}
-                  // 面板的左右内边距必须跟输入框根节点一致（默认 px-5）。
                   rootClassName={classNames?.queuePanelRoot}
                   onVisibleChange={setQueuePanelVisible}
                 />

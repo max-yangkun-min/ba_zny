@@ -3,9 +3,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { FileAreaTab } from "../FileAreaTabBar"
 import { buildPlainFileAreaTabs, resolveActivePlainFileAreaTab } from "./tab-resolution"
 
-/**
- * 普通聊天会话图标页签顶栏的页签列表、选中态与切换逻辑。从 RightPanel 原样搬出。
- */
 export function usePlainFileAreaTab({
   activeSessionId,
   storeTab,
@@ -29,7 +26,6 @@ export function usePlainFileAreaTab({
   setStoreTab: (tab: ActiveRightTab, sessionId?: string | null) => void
   clearRightPanelTabUnread: (tab: string) => void
 }) {
-  // 是否停在规划页签；预览/代码的区分只由 filePreviewMode 承担，避免双份状态。
   const [planTabActive, setPlanTabActive] = useState(false)
   const filePreviewMode = useUiStore((state) => state.filePreviewMode)
   const setFilePreviewMode = useUiStore((state) => state.setFilePreviewMode)
@@ -58,7 +54,6 @@ export function usePlainFileAreaTab({
   const handlePlainTabSelect = useCallback(
     (next: FileAreaTab) => {
       setPlanTabActive(next === "plan")
-      // 写回 URL 的 right_panel，刷新和分享都回到同一个页签。
       onManualTabChange?.(next)
       if (next === "board") {
         clearRightPanelTabUnread("vibe-board")
@@ -70,7 +65,6 @@ export function usePlainFileAreaTab({
         return
       }
       if (next === "browser") {
-        // 手动点浏览器 = 想查看对应实时面板，与 store 同步；清掉未读徽标。
         clearRightPanelTabUnread(next)
         setStoreTab(next, activeSessionId)
       } else if (
@@ -86,7 +80,6 @@ export function usePlainFileAreaTab({
       }
       if (next === "preview" || next === "code") {
         setFilePreviewMode(next === "code" ? "source" : "preview")
-        // 回到文件区保留用户选中的文件，只清除顶层未读提示。
         if (useUiStore.getState().rightPanelUnreadTabs.includes("files")) {
           clearRightPanelTabUnread("files")
         }
@@ -100,18 +93,14 @@ export function usePlainFileAreaTab({
       setStoreTab,
     ],
   )
-  // 切换会话：回到预览页签，清掉上个会话残留的 源码/规划 选择。
   // biome-ignore lint/correctness/useExhaustiveDependencies: activeSessionId 是触发源而非读取值
   useEffect(() => {
     setPlanTabActive(false)
     setFilePreviewMode("preview")
   }, [activeSessionId, setFilePreviewMode])
-  // 首次出现规划内容时自动展示（与旧 TabBar 的 situation 默认行为对齐）。
   useEffect(() => {
     if (hasPlan) setPlanTabActive(true)
   }, [hasPlan])
-  // 文件交付卡片 / 新产物 reveal 会 bump rightTabActivationId 并把 store 页签切到
-  // preview——plain 顶栏不读 activeRightTab，这里同步离开规划页签，否则点卡片没反应。
   const plainActivationRef = useRef(rightTabActivationId)
   useEffect(() => {
     if (plainActivationRef.current === rightTabActivationId) return

@@ -35,7 +35,6 @@ export async function extractErrorDetail(response: Response): Promise<string | u
       if (text) return text
     }
   } catch {
-    // 读取失败时忽略，使用默认提示
   }
   return undefined
 }

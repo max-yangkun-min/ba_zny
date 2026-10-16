@@ -51,9 +51,6 @@ func (e *Engine) Serve(ctx context.Context) error {
 	}
 	returnClaim := func(claim runner.PendingRun) {
 		if claim.Reclaimed {
-			// Keep taken-over work pending under this runner: once it leaves the
-			// registry another runner reclaims it again and still sees the lost
-			// owner. Resubmitting would turn it into a fresh start.
 			return
 		}
 		for e.Redis.ReturnRun(lifeCtx, claim) != nil {
@@ -75,16 +72,11 @@ func (e *Engine) Serve(ctx context.Context) error {
 					var pending *PreclaimError
 					var permanent *PermanentError
 					isPending, isPermanent := errors.As(err, &pending), errors.As(err, &permanent)
-					// A dependency may cancel preparation while Serve is still live.
-					// Only an owned run's cancellation has already settled its delivery.
 					if err == nil || (errors.Is(err, context.Canceled) && !isPending && !isPermanent) {
 						return
 					}
-					// Provider and tool errors can include credential-bearing URLs.
 					logRunFailure(logger, claim.Request.SessionID, claim.Request.RunID, err)
 					if isPermanent {
-						// Keep the rejection decision: retry only its idempotent durable
-						// write/ack, not preparation or execution of the rejected request.
 						for {
 							if ctx.Err() != nil {
 								returnClaim(claim)
@@ -96,8 +88,6 @@ func (e *Engine) Serve(ctx context.Context) error {
 							}
 							logger.Error("failed to close invalid run", "session_id", claim.Request.SessionID, "error_type", fmt.Sprintf("%T", endErr))
 							if !retryablePreclaim(endErr) {
-								// An invalid history still needs repair/recovery; never ack it
-								// without a durable result or loop forever on corrupt data.
 								return
 							}
 							select {
@@ -178,8 +168,6 @@ func logRunFailure(logger *slog.Logger, sessionID, runID string, err error) {
 		if status.Code >= 100 && status.Code <= 599 {
 			fields = append(fields, "http_status", status.Code)
 		}
-		// Keep only fixed routes. Error text, response bodies and arbitrary URLs
-		// can contain credentials, including when preparation wraps the error.
 		switch status.Path {
 		case "/internal/runner/prepare", "/internal/daemon/call":
 			fields = append(fields, "internal_route", status.Path)

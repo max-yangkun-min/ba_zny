@@ -52,8 +52,6 @@ export function AppDevDraftLayout({ session, sessionId }: AppDevDraftLayoutProps
 
   useRightPanelReveal(revealRightPanel)
 
-  // 面板常驻挂载，用折叠代替条件卸载才有过渡可言——跟 AppShell.tsx/
-  // 项目页（ProjectWorkspace.tsx）的右侧面板同一个修法。移动端不渲染右侧面板。
   const rightPanel = useCollapsiblePanel({
     panelId: "factory-draft-results",
     open: showRightPanel,
@@ -74,7 +72,6 @@ export function AppDevDraftLayout({ session, sessionId }: AppDevDraftLayoutProps
   }, [isCompactScreen, isMobile])
 
   const saveAsProject = () => {
-    // 保存成功与否由项目关联查询确认，这里只发起请求，不记成功事件。
     void sendSessionMessage(
       sessionId,
       "请把当前成果保存为一个长期维护的软件工厂项目。请先读取 project-management Skill，并严格按照 Skill 的流程执行。",

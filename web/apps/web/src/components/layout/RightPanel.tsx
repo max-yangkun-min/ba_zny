@@ -67,15 +67,11 @@ export function RightPanel({
   sessionId?: string | null
   compactLayout?: boolean
   workspaceMode?: boolean
-  // 调用方明确要求打开的页签（路由 / URL 参数），会强制切过去。
   workspaceInitialTab?: string
-  // 没有更好选择时的默认落位建议：只在当前页签对这个会话不可用时才生效。
   workspaceDefaultTab?: string
   workspaceTabActivationId?: number
   projectMessageContext?: ProjectMessageContext | null
-  // URL 里 `right_panel=board/<卡片号>` 指定要展开的看板卡片。
   boardTaskId?: number | null
-  // 用户手动点右侧页签时回调（自动跳转不触发），用于把页签写进 URL 以便刷新恢复。
   onManualTabChange?: (tabId: string) => void
 } = {}) {
   const globalActiveSessionId = useSessionStore((state) => state.activeSessionId)
@@ -94,7 +90,6 @@ export function RightPanel({
   const activeSessionIdRef = useRef(activeSessionId)
   activeSessionIdRef.current = activeSessionId
   const routedStoreTab = storeTab === "preview" && activeSessionId ? "files" : storeTab
-  // 右侧页签状态跨会话保留，但镜像连接不能跟着旧会话的选择进入新会话。
   const browserSelectedInSession = Boolean(activeSessionId && browserSelectedSessionId === activeSessionId)
   const requestedTab = localTab ?? routedStoreTab
   const tab = requestedTab === "browser" && !browserSelectedInSession ? "files" : requestedTab
@@ -118,7 +113,6 @@ export function RightPanel({
         clearRightPanelTabUnread(next)
       }
       setTabState(next)
-      // 用户手动选的页签跨刷新、跨会话记住；自动跳转不走这里，不会污染记忆。
       rememberRightTab(next)
       onManualTabChange?.(next)
     },
@@ -152,7 +146,6 @@ export function RightPanel({
 
   const hasBrowserMirror = useBrowserMirrorAvailable(activeSessionId)
 
-  // Check if there are planning messages to decide whether to show the "规划" tab
   const messages = useSessionState(activeSessionId, (state) => state.messages)
   const planMessages = useMemo(() => extractLatestPlanMessages(messages), [messages])
   const hasPlan = planMessages.length > 0
@@ -168,7 +161,6 @@ export function RightPanel({
     !hasExtraTabs &&
     !activeSessionId &&
     artifacts.length === 0
-  // Refetch skill file status when streaming completes
   useEffect(() => {
     if (activationRef.current === rightTabActivationId) return
     activationRef.current = rightTabActivationId
@@ -219,8 +211,6 @@ export function RightPanel({
         result.push(["vibe-board", "看板（任务进度）"])
       }
     } else if (showAppDevBoard && appDevBoardProject) {
-      // 普通对话只有真的派过任务才有看板。软件工厂那边页签常驻（上面那支），
-      // 这里不能给每个对话都挂一个点开永远空着的页签。
       result.push(["vibe-board", "看板（任务进度）"])
     }
     if (!workspaceMode) return result
@@ -254,20 +244,14 @@ export function RightPanel({
     setTabState(workspaceInitialTab)
   }, [setTabState, workspaceInitialTab, workspaceTabActivationId])
 
-  // 恢复用户上次选的页签，整个生命周期只做一次：再灌一次会把他当下的操作顶掉。
-  // 路由明确指定页签时（深链接进 /p/:id/git 之类）让位给它，并且**不**记成已恢复——
-  // 否则从这种深链接进来的用户，在本次页面里永远等不到自己的页签。
-  // 记住的页签对这个会话可能无效，交给 resolveEffectiveTab 兜底。
   const restoredRightTabRef = useRef(false)
   useEffect(() => {
     if (restoredRightTabRef.current || workspaceInitialTab) return
     restoredRightTabRef.current = true
     const remembered = readStoredRightTab()
-    // 浏览器是实时连接，跨会话/刷新恢复旧页签会无意唤醒 Chrome。
     if (remembered && remembered !== "browser") setTabState(remembered)
   }, [setTabState, workspaceInitialTab])
 
-  // 普通聊天会话用图标页签顶栏；软件工厂 / 技能测试保留原有动态页签。
   const isPlainChat = Boolean(activeSessionId) && !isAppDev && !hasSkillTest && !hasExtraTabs
   const { plainTabs, activePlainTab, handlePlainTabSelect } = usePlainFileAreaTab({
     activeSessionId,
@@ -298,13 +282,9 @@ export function RightPanel({
           tabs={plainTabs}
           activeTab={activePlainTab}
           onSelect={handlePlainTabSelect}
-          // 旧 TabBar 的 files 未读徽标语义：面板折叠期间来了新文件 → 预览页签亮点；
-          // 后台浏览器活动只提示更新。
           unreadTabs={[
             ...(unreadTabs.includes("files") ? (["preview"] as FileAreaTab[]) : []),
             ...(unreadTabs.includes("browser") ? (["browser"] as FileAreaTab[]) : []),
-            // 看板事件把 vibe-board 标成未读；普通对话这套页签栏
-            // 用的是 board 这个名字，不映射的话这个红点永远出不来、也永远消不掉。
             ...(unreadTabs.includes("vibe-board") ? (["board"] as FileAreaTab[]) : []),
           ]}
           actions={actions}

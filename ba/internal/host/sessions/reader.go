@@ -211,9 +211,6 @@ func (r *Reader) sessionFilters(o ListOptions) ([]string, []any) {
 	var w []string
 	add := func(s string, v any) { args = append(args, v); w = append(w, s+r.bind(len(args))) }
 	if o.ViewerUserID != nil {
-		// The general session list is owner-scoped. Shared/project-member access
-		// is intentionally reserved for direct detail reads, so list pagination
-		// cannot leak another user's metadata.
 		add("user_id = ", *o.ViewerUserID)
 	} else if o.UserID != nil {
 		add("user_id = ", *o.UserID)
@@ -499,8 +496,6 @@ func (r *Reader) FindExtraInfoByTaskID(ctx context.Context, taskID string) ([]Ex
 			return nil, err
 		}
 		value, decodeErr := decodeJSONObject([]byte(raw))
-		// The Python index skips a stale/malformed row whose stored JSON is not
-		// an object, even when its task-index row still exists.
 		if decodeErr != nil {
 			continue
 		}

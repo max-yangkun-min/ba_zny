@@ -141,7 +141,6 @@ func TestChildResumePreservesModelImageFilters(t *testing.T) {
 				}
 			}
 			persistChildAnswer(t, workspace, "question-1", "yes")
-			// A fresh engine must restore the filter from durable history alone.
 			resumed := &Engine{Redis: queue, Server: server, Model: model, NewTools: engine.NewTools,
 				Workspace: workspace, RunnerID: "runner-1", UserLimit: 2}
 			second := claimChildRun(t, queue, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "r2", Kind: "start"})

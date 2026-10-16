@@ -1,4 +1,3 @@
-// Package sessionmcp owns outbound MCP connections for Python agent workers.
 package sessionmcp
 
 import (
@@ -208,8 +207,6 @@ func (t *pinnedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, errors.New("MCP request left its configured endpoint")
 	}
 	if req.Method == http.MethodDelete {
-		// The SDK closes sessions with a detached context. Keep that cleanup
-		// inside the Python bridge deadline even when the server stalls.
 		ctx, cancel := context.WithTimeout(req.Context(), time.Second)
 		defer cancel()
 		req = req.Clone(ctx)

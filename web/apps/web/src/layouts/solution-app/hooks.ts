@@ -6,7 +6,6 @@ import type { SolutionAppState } from "@/agent"
 
 const STATE_FILE_PATH = ".ui/state.json"
 
-/** 会话工作区里的 `.ui/state.json`（Solution 应用的流水线与指标）；读不到或解析失败时为 null。 */
 export function solutionAppStateQueryOptions(sessionId: string | null) {
   return queryOptions({
     queryKey: queryKeys.solutionApps.state(sessionId),

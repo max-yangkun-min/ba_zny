@@ -98,8 +98,6 @@ test('background pause/resume retains session, reloads page and fails closed', a
   const call = (message, tabId = activeTabId) => new Promise((resolve) => runtime.onMessage.listeners[0]({ tabId, windowId: 1, ...message }, { tab: tab(tabId) }, resolve));
   const execute = (tabId, action = 'scroll') => socket.onmessage({ data: JSON.stringify({ type: 'execute', id: 'cmd', action, tab_id: tabId, args: { y: 300 } }) });
   await new Promise((resolve) => setImmediate(resolve));
-  // Native new-tab events may carry an opener even though no page initiated
-  // a navigation. That relationship alone must never grant task membership.
   chrome.tabs.onCreated.listeners[0]({ ...tab(3), openerTabId: 1, url: 'chrome://newtab/' });
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(groupIds.has(3), false, 'ordinary new tab must remain ungrouped despite its opener');
@@ -123,8 +121,6 @@ test('background pause/resume retains session, reloads page and fails closed', a
   assert.equal((await call({ type: 'sidepanel:bindCurrentTab', sessionId: 'original' })).success, false);
   await socket.onmessage({ data: JSON.stringify({ type: 'auth_ok', user: {} }) });
   await execute(1); assert.equal(sent.at(-1).code, 'control_paused');
-  // Logout removes transport bindings, but a paused group remains the same
-  // conversation after authentication is restored. Resume performs the rebind.
   await call({ type: 'sidepanel:logout' });
   assert.deepEqual(session.data.bindings, {});
   await local.set({ apiKey: 'test', auth: { accessToken: 'test' } });
@@ -162,7 +158,6 @@ test('background pause/resume retains session, reloads page and fails closed', a
   holdSend = null;
   await call({ type: 'browser:resumeControl' });
   await call({ type: 'HUMAN_TAKEOVER' });
-  // All side-panel sends now use the standard command boundary, which still fences pause.
   assert.equal((await call({ type: 'sidepanel:command', event: 'chat:send', payload: { session_id: 'original', message: 'late' } })).success, false);
   holdSend = null;
   await call({ type: 'browser:resumeControl' });

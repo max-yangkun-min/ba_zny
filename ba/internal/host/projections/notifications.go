@@ -1,8 +1,5 @@
 package projections
 
-// System notification projection helpers. Notifications are ordinary
-// system-role turns with a single system_notification block; keeping the
-// constructor centralized prevents streaming/history shape drift.
 
 import (
 	"fmt"
@@ -12,11 +9,9 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/pycompat"
 )
 
-// backgroundTaskStatus follows the SDK/Python projection contract.
 func backgroundTaskStatus(payload map[string]any) string {
 	tasks, ok := payload["tasks"].([]any)
 	if !ok {
-		// Go producers may retain the concrete map slice type.
 		if typed, valid := payload["tasks"].([]map[string]any); valid {
 			tasks = make([]any, len(typed))
 			for i, task := range typed {
@@ -104,10 +99,6 @@ func optionalDetail(value *string) any {
 	return *value
 }
 
-// specialNotification contains the lifecycle notifications that are emitted
-// as standalone turns by the Python builder. It returns nil for events whose
-// projection depends on an active assistant turn (agent:end and
-// workspace:changed are handled by the builder proper).
 func (b *ProjectionBuilder) specialNotification(eventType, loopID string, payload map[string]any) *TurnProjection {
 	if b == nil {
 		return nil
@@ -119,8 +110,6 @@ func (b *ProjectionBuilder) specialNotification(eventType, loopID string, payloa
 		if description != nil {
 			b.LoopDescriptions[loopID] = *description
 		}
-		// Remember the child run so the matching agent:end can attach a real
-		// RunTiming even though the end payload carries no run_id.
 		if startedAt := notificationOptionalString(payload["started_at"]); startedAt != nil {
 			runID := loopID
 			if value := notificationOptionalString(payload["run_id"]); value != nil {
@@ -176,11 +165,8 @@ func (b *ProjectionBuilder) specialNotification(eventType, loopID string, payloa
 		turn = BuildSystemNotificationTurn(b.nextSequence(), b.nextTurnID("bg:tasks_completed"), loopID, eventType, backgroundTaskStatus(payload), "Background tasks completed ("+itoa(count)+")", detail, map[string]any{"task_ids": taskIDs, "count": count})
 	case "agent:end":
 		if b.ActiveTurns[loopID] != nil {
-			// The active-turn branch (handleAgentEnd) settles the run.
 			return nil
 		}
-		// A child log can end after its parent turn was already finalized;
-		// still settle the run onto whatever parent tool call is published.
 		b.settleSubagentRun(loopID, payload)
 		ok := agentOK(payload)
 		description := notificationOptionalString(payload["description"])
@@ -213,10 +199,6 @@ func (b *ProjectionBuilder) specialNotification(eventType, loopID string, payloa
 	return &turn
 }
 
-// agentOK mirrors Python's “bool(payload.get("ok", True))“ rather than
-// accepting only a JSON boolean. Runtime producers send booleans, but history
-// replay and older adapters can surface numeric/string values; preserving
-// Python truthiness keeps the terminal status stable across those paths.
 func agentOK(payload map[string]any) bool {
 	if payload == nil {
 		return true
@@ -255,8 +237,6 @@ func toString(value any) string {
 }
 
 func fmtSprint(value any) string {
-	// Kept in a tiny helper so notification formatting does not pull the
-	// builder's permissive identifier conversion into the public API.
 	return fmt.Sprint(value)
 }
 

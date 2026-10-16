@@ -108,8 +108,6 @@ func (d *Dispatcher) archiveApp(ctx context.Context, id Identity, source, name, 
 		return nil, err
 	}
 	sourceID := hex.EncodeToString(random[:])
-	// Keep only standard UI resource hints. Private namespace metadata stays out
-	// of cards, history and model input, including the raw tool result metadata.
 	resourceMeta := mcp.Meta{}
 	if value, ok := resource.Meta["ui"]; ok {
 		resourceMeta["ui"] = redactValue(value, admitted.Sensitive)

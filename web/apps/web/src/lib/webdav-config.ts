@@ -13,9 +13,6 @@ function isBrowser() {
   return typeof window !== "undefined" && typeof window.localStorage !== "undefined"
 }
 
-// 只保留仍在使用中的字段。历史 settings.json / localStorage 里可能还有已下线的
-// backendUrl，这里既不读取也不迁移：下次正常保存时它自然消失，也不会因此清掉
-// 同一份配置里仍然有效的 browserUrl。
 function normalizeConfig(config: Partial<FrontendConfig> | null | undefined): FrontendConfig {
   return {
     browserUrl:
@@ -56,7 +53,7 @@ export function getStoredConfigSnapshot() {
 
 export async function readConfig(): Promise<FrontendConfig> {
   try {
-    const response = await fetch(CONFIG_URL, { // SDK-EXEMPT: frontend WebDAV config is served outside the backend SDK
+    const response = await fetch(CONFIG_URL, {
       method: "GET",
       headers: {
         Accept: "application/json",
@@ -84,7 +81,7 @@ export async function writeConfig(config: FrontendConfig): Promise<boolean> {
   writeLocalConfig(normalizedConfig)
 
   try {
-    const response = await fetch(CONFIG_URL, { // SDK-EXEMPT: frontend WebDAV config is served outside the backend SDK
+    const response = await fetch(CONFIG_URL, {
       method: "PUT",
       headers: {
         "Content-Type": "application/json",

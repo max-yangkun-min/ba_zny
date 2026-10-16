@@ -36,8 +36,6 @@ if TYPE_CHECKING:
     import docker.models.containers
 
 logger = logging.getLogger(__name__)
-# Docker 调用一律走专用线程池，不占默认 executor（聊天热路径也在那上面）。
-# 名字保留为 _to_thread：测试按这个名字 monkeypatch。见 _docker_threads。
 _to_thread = docker_to_thread
 
 
@@ -130,9 +128,6 @@ class DockerContainerCreateMixin:
                 )
             ] = {"bind": BACKGROUND_MOUNT_PATH, "mode": "rw"}
         if self._user_home_host_path is None:
-            # Fallback deployments keep the user workspace tree on the host
-            # while HOME itself remains a named volume. Mount the whole tree so
-            # every session can use its own child cwd in the shared container.
             volumes[str(Path(workspace_str).parent)] = {
                 "bind": str(Path(self.CONTAINER_SESSION_DIR).parent),
                 "mode": "rw",
@@ -206,10 +201,6 @@ class DockerContainerCreateMixin:
         nano_cpus = self._cpu_nano_limit(docker_info)
         if nano_cpus is not None:
             run_kwargs["nano_cpus"] = nano_cpus
-        # 放宽 seccomp：沙盒内 headless Chrome/node 才能创建线程
-        # （详见 SandboxConfig.browser_seccomp 注释）。只对 default 沙盒放宽——
-        # browserd/Chrome 只在 default 沙盒里跑（见 _ensure_browserd），非 default
-        # （skill 专用容器）不需要这层放宽，不该无谓扩大它们的 syscall 过滤面。
         if sandbox_type == "default" and self._config.browser_seccomp:
             run_kwargs["security_opt"] = [f"seccomp={self._config.browser_seccomp}"]
         if self._storage_quota_supported(docker_info):
@@ -219,25 +210,6 @@ class DockerContainerCreateMixin:
                 f"{container_port}/tcp": host_port
                 for host_port, container_port in port_bindings
             }
-        # 给 browserd 的固定端口 9223 一个 docker 自动分配的宿主端口。只对 default 沙盒
-        # 发布——browserd 只在 default 沙盒里启动（见 _ensure_browserd），非 default
-        # （skill 专用容器）发布了也没有 browserd 监听，白占一个宿主端口。
-        # 默认只绑 127.0.0.1：后端与沙盒同宿主（host 网络部署），经 loopback 即可达；
-        # 端口独立于用户 dev server 端口池，LLM 永不撞它；创建后由 _ensure_browserd 探测落盘。
-        # bridge 网络部署（后端在独立容器、经宿主网关 IP 访问）时，把发布地址改到宿主可达
-        # 地址（配 BLADE_BROWSERD_PUBLISH_HOST，如网关 IP 或 0.0.0.0），并同步把代理连接地址
-        # 配到 BLADE_BROWSERD_PROXY_HOST——browserd 已有 token 鉴权（见 browserd/auth.go），
-        # 非 loopback 来源无 token 一律 403，绑到可达地址不再等于裸奔。
-        #
-        # 平台自己固定占用的容器内端口（browserd）如果跟调用方显式声明的
-        # port_bindings 撞了容器端口，上面 dict 推导式已经把那条 port_bindings 记录
-        # 写进了 run_kwargs["ports"]（键是 "{container_port}/tcp"）——这里 setdefault
-        # 不会生效（键已存在），会直接覆盖调用方的映射，静默改写掉开发者声明的端口，
-        # 沙盒建出来后开发者以为自己的端口发布了，实际上被平台的端口顶替；容器里
-        # 开发者自己的进程和 browserd 还会在容器内部争抢同一个监听端口
-        # （谁先绑成功谁赢，另一个直接起不来）。这违反"平台提供通道，不改写用户和
-        # 开发者的东西"这条边界（AGENTS.md「做决定的方式」，Codex review 指出）——
-        # 显式拒绝，不能悄悄覆盖。
         if sandbox_type == "default":
             if f"{BROWSERD_PORT}/tcp" in run_kwargs.get("ports", {}):
                 raise SandboxCreateError(
@@ -259,7 +231,6 @@ class DockerContainerCreateMixin:
             except ValueError as exc:
                 raise SandboxCreateError(str(exc)) from exc
             run_kwargs.setdefault("ports", {})[f"{RUNNER_DAEMON_PORT}/tcp"] = (execution_host, None)
-        # GPU render node 仅向 default 沙盒开放；不存在时静默跳过。
         if sandbox_type == "default":
             render_node = detect_dri_render_node()
             if render_node:
@@ -329,7 +300,6 @@ class DockerContainerCreateMixin:
             )
 
         if self._is_persistent:
-            # 持久容器会跨 session/版本复用，需要刷新状态和镜像 digest。
             try:
                 await asyncio.wait_for(_to_thread(container.reload), timeout=10)
             except (asyncio.TimeoutError, Exception) as exc:

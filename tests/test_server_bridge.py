@@ -579,9 +579,6 @@ async def test_socket_bridge_orders_next_run_after_delayed_chat_end(
     )
     await asyncio.wait_for(invalidation_started.wait(), timeout=1)
 
-    # Production creates one SocketBridge per run.  The second bridge must
-    # still join the first bridge's per-session FIFO while its terminal task is
-    # waiting on the durable marker.
     next_bridge = SocketBridge(sio, "session-1", session_shared=True)
     next_bridge.on_event(
         Event(
@@ -597,9 +594,6 @@ async def test_socket_bridge_orders_next_run_after_delayed_chat_end(
             payload={"chat_run_id": "run-2", "content": "next"},
         )
     )
-    # Force the delta into the shared FIFO while the terminal task is still
-    # waiting.  This mirrors a subsequent run beginning before persistence of
-    # the prior run's invalidation has completed.
     next_bridge._flush_raw_events()
     await asyncio.sleep(0)
     assert not any(event == "chat:end" for event, _payload, _room in sio.emitted)
@@ -659,8 +653,6 @@ async def test_socket_bridge_orders_next_run_after_delayed_chat_end(
             for event, payload, emitted_room in sio.emitted
             if emitted_room == room
         ]
-        # Viewer/status rooms receive the typed terminal and start in the same
-        # FIFO even though the raw delta is owner-room-only for this test.
         assert room_events.index("chat:end") < room_events.index("chat:start")
 
 
@@ -788,7 +780,6 @@ async def test_socket_bridge_emits_compaction_events_as_raw_events() -> None:
     bridge._flush_raw_events()
     await asyncio.sleep(0)
 
-    # Main room now receives raw events via turn:events, not turn:patch
     turn_events_emissions = [
         (event, payload, room) for event, payload, room in sio.emitted if event == "turn:events"
     ]
@@ -817,7 +808,6 @@ async def test_socket_bridge_emits_raw_events_for_ask_user_answer() -> None:
     bridge._flush_raw_events()
     await asyncio.sleep(0)
 
-    # Main room now receives raw events via turn:events
     turn_events_emissions = [
         (event, payload, room) for event, payload, room in sio.emitted if event == "turn:events"
     ]
@@ -1418,7 +1408,6 @@ def test_bridge_accepts_chat_end_for_each_run() -> None:
     bridge._mark_chat_ended(_event("chat:end", chat_run_id="run-1"))
     assert bridge._already_ended(_event("chat:end", chat_run_id="run-1")) is True
 
-    # Second run on the same bridge.
     assert bridge._already_ended(_event("chat:end", chat_run_id="run-2")) is False
     bridge._mark_chat_ended(_event("chat:end", chat_run_id="run-2"))
     assert bridge._already_ended(_event("chat:end", chat_run_id="run-2")) is True
@@ -1463,10 +1452,8 @@ def test_raw_event_frames_keep_frames_under_limit_with_accurate_sizes() -> None:
     assert len(frames) > 1
     for payload, size in frames:
         encoded = len(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
-        # 报告给 metric 的大小必须就是这一帧真实的序列化体积
         assert size == encoded
         assert size <= _RAW_SOCKET_PAYLOAD_LIMIT
-    # 分帧不得丢事件、不得重排
     assert [event for payload, _ in frames for event in payload["events"]] == events
 
 
@@ -1503,10 +1490,6 @@ def _serialization_ratio(count: int) -> float:
         serialized_bytes += len(result)
         return result
 
-    # 只替换 bridge 模块里的 json 名字绑定。早先这里打的是 stdlib json 模块本身
-    # 的 dumps 属性，补丁期间任何后台线程的 json.dumps 都会被计进来——一旦这个
-    # 文件将来引入会调 json 的守护线程（exporter、watchdog 之类），测试就会静默
-    # 变 flaky。
     with mock.patch.object(bridge_module, "json", SimpleNamespace(dumps=counting_dumps)):
         bridge._raw_event_frames(events)
 
@@ -1530,9 +1513,7 @@ def test_raw_event_frames_serialize_each_event_once() -> None:
     small = _serialization_ratio(8000)
     large = _serialization_ratio(32000)
 
-    # 线性实现约等于 1.0 倍；旧写法在 N=8000 时实测约 2025 倍
     assert small < 3
-    # 规模翻两番，比值必须持平
     assert large < small * 1.5
 
 

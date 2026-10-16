@@ -73,9 +73,7 @@ export function isReasoningRevealingForMessage(
   isRevealing: boolean,
   isStopping = false,
 ): boolean {
-  // 用户点了停止：思考文字已整段显示，标签跟着立刻切到完成态，不等服务端回包。
   if (isStopping) return false
-  // 思考文字已追平不代表模型思考结束；正文或工具调用开始后才只看播放进度。
   const hasContent = message?.content != null && message.content.length > 0
   return isRevealing || Boolean(message?.reasoning && !hasContent && !message.tool_calls?.length)
 }
@@ -230,12 +228,6 @@ function MessageListBody({
   const assistantMessagesCacheRef = useRef(new Map<string, ChatMessage[]>())
   const stickContextRef = useRef<StickToBottomContext | null>(null)
 
-  // 打字机式显示节流：服务端到达速率天然不均匀（一次推 5 个字、一次推 20
-  // 个字），直接原样渲染会显得忽快忽慢。只对"当前最新一条助手消息"生效——
-  // 历史里更早的消息内容早就定型了，不会再变化，谈不上节流的必要。子 loop
-  // 的消息（buildMessageListBlocks 会按 loop_name 过滤掉，不进主时间线）
-  // 要排除，否则可能选中一条根本不会渲染在这里的消息，真正在渲染的那条
-  // 反而没人管。
   const latestAssistantIndex = (() => {
     for (let i = messages.length - 1; i >= 0; i -= 1) {
       const candidate = messages[i]
@@ -269,31 +261,16 @@ function MessageListBody({
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: flushNow 引用稳定（useCallback 空依赖），只在 isStopping 变化时触发即可。
   useEffect(() => {
-    // 用户点了停止：立刻整段显示已到达内容，不等 chat:stop 的服务端回包。
     if (isStopping) {
       contentReveal.flushNow()
       reasoningReveal.flushNow()
     }
   }, [isStopping])
 
-  // 顶层结构（哪些消息分到哪个 block、分隔线、导航条目……）只应该在服务端
-  // 真的推来新内容时才重算——打字机节流每一帧都会变的只是"最新这条助手
-  // 消息显示到第几个字"，不该牵动整个历史。以前这里用 revealedMessages（把
-  // 已经吐出来的文字套回 messages 数组）喂给 buildMessageListBlocks，等于
-  // 节流每推进一帧、就要对全部历史重新 filter/group/build 一遍——历史越长
-  // 单帧越贵，长会话下这就是"打字卡一下吐一坨"、连带顶置纠正/滚动帧被
-  // 挤掉产生抖动的根子。现在 renderBlocks 直接建在稳定的 messages 上，
-  // 真正逐帧变化的显示文字改成只在渲染这一条助手消息时才现算现用（见
-  // MessageListContent 的 revealTargetMessage/revealedContentText 等 prop），
-  // 不再经过这条 useMemo 链路。
   const renderBlocks = useMemo(() => {
     const blocks = buildMessageListBlocks({
       messages: messages.filter((message) => message.kind !== "compaction"),
       agentLoopNames: agentLoopNameSet,
-      // 服务端可能已经说完了（sessionIsStreaming 变 false），但打字机节流
-      // 还没把最后这点内容追平——block.isStreaming 驱动一大批"完成态"展示
-      // 逻辑（折叠/展开、思考过程是否显示等），提前关掉会出现"字还没打完，
-      // 这堆状态已经按完成态收起来了"这种跟视觉进度对不上的观感。
       sessionIsStreaming: sessionIsStreaming || isRevealingAny,
       showContexts: false,
     })
@@ -344,9 +321,6 @@ function MessageListBody({
     return null
   }, [renderBlocks])
 
-  // 分享页用的是 token 伪会话（share:<token>），服务端没有它的会话目录，而它的
-  // 历史本来就是整份加载的：导航条目直接由已加载窗口推出来。长会话不能这么推——
-  // 窗口外的发言根本没有来源，那正是要目录接口的原因。
   const isSharedSession = sessionId.startsWith("share:")
   const sharedNavItems = useMemo<TurnNavItem[]>(
     () => (isSharedSession ? turnNavItemsFromMessages(messages) : []),
@@ -377,14 +351,6 @@ function MessageListBody({
     return null
   }, [renderBlocks])
   const latestUserAnchorId = latestUserBlock?.anchorId ?? null
-  // anchorId 是 `chat-entry-${entry_id}`——乐观发言被服务端确认时 entry_id 会
-  // 从 local-user-xxx 换成正式 ID，anchorId（连带它对应的 DOM id）跟着变,这是
-  // 故意的（下面 DOM 查找需要跟着这个变化去找同一行现在的新 id）。但"这一轮
-  // 顶置的目标是不是还是同一条发言"这件事不能用会变的 anchorId 判断,要用
-  // render_id——它是这一行消息的稳定标识,乐观态和确认态之间不会变
-  // （跟 SDK 的 useMessagePin targetKey、这个文件里 revealTargetKey 用的是
-  // 同一个稳定性假设）。用 anchorId 兜底只是为了纯 LLM 消息这种没有 render_id
-  // 的场景。
   const latestUserStableId = latestUserBlock?.message.render_id ?? latestUserAnchorId
   const latestUserIsOptimistic = latestUserBlock?.message.entry_id?.startsWith("local-user-") ?? false
   const effectiveNewUserMessageKey = latestUserIsOptimistic
@@ -427,35 +393,13 @@ function MessageListBody({
   const newTurnAnimationFrameRef = useRef<number | null>(null)
   const newTurnAnimationCleanupRef = useRef<(() => void) | null>(null)
   const isAnimatingNewTurnRef = useRef(false)
-  /** 顶置期间是否按住了滚动库的跟随到底，用来在空白收完时交还一次。 */
   const heldStickToBottomRef = useRef(false)
-  /**
-   * 顶置期间我们自己最近一次把 scrollTop 写成了什么。原生 "scroll" 事件不
-   * 区分谁写的——我们自己的 scrollTo/rAF 动画会触发它，用户拖滚动条/键盘
-   * 翻页/触控板惯性也会触发它。拿当前 scrollTop 跟这个值比对，偏离超过
-   * 容差就是别人动了它（真实的手动滚动，需要让位）；没偏离就只是自己刚才
-   * 那次写入的回声，顺手再按一次 stopScroll 防止 use-stick-to-bottom 在
-   * 这个间隙里抢跑（见下面 handlePinScrollEcho 的说明）。
-   */
   const pinnedScrollTopRef = useRef<number | null>(null)
-  /**
-   * 本轮“最新发言顶置”是否仍在生效。用户点“滚动到底部”是明确放弃顶置，
-   * 置 false 后 spacer 维护停止，否则它会在流式期间每帧 stopScroll 掉滚动库的
-   * 跟随动画，把“滚动到底部”掐死在半路。不能只靠 observedLatestUserAnchorRef
-   * 做开关：乐观 entry 被服务端 entry 替换时 placement effect 会重写它。
-   */
   const newTurnPinActiveRef = useRef(false)
   const appliedNewUserMessageKeyRef = useRef<string | null>(null)
   const observedLatestUserAnchorRef = useRef<string | null>(
     latestUserIsOptimistic ? null : latestUserAnchorId,
   )
-  // 专门跟踪"这一轮顶置的目标发言，本身有没有真的换成另一条"——不能复用
-  // observedLatestUserAnchorRef，那个存的是会随 entry_id 确认而改变的 anchorId，
-  // 乐观态确认成服务端态这个完全正常的过程本身就会让它"看起来变了"，导致
-  // 下面 acknowledgedSameTarget 的判断把"确认"误判成"回滚/换了新发言"，
-  // 顶置在发言刚被服务端确认的那一刻（往往在助手还没开始生成任何内容之前）
-  // 就被提前释放掉——这正是"发出去顶到最上面、确认成功后又弹回去"这个 bug
-  // 的根因。
   const observedLatestUserStableIdRef = useRef<string | null>(
     latestUserIsOptimistic ? null : latestUserStableId,
   )
@@ -464,7 +408,6 @@ function MessageListBody({
   const [scrollContainerElement, setScrollContainerElement] = useState<HTMLElement | null>(null)
   const loadingOlderRef = useRef(false)
 
-  // 没注入虚拟列表（SDK / <blade-chat>）时没有「虚拟前缀」，所有消息块都按常驻行渲染
   const virtualizationEnabled = Boolean(useChatEnvironment().useVirtualizer)
   const stablePrefixEnd = useMemo(
     () => (virtualizationEnabled ? findStablePrefixEnd(renderBlocks) : 0),
@@ -501,9 +444,6 @@ function MessageListBody({
     scrollMargin: virtualScrollMargin,
   })
 
-  // 跨页定位的时序（点已加载的直接滚、点未加载的先定位再滚）由 agent-react 的
-  // 共享 hook 负责，内置 Web 与 SDK 用同一份；这里只提供数据源、虚拟列表的挂载
-  // 动作，以及定位前"先停掉自动滚动"的钩子。
   const {
     items: turnNavItems,
     activeEntryId: activeNavEntryId,
@@ -513,8 +453,6 @@ function MessageListBody({
     selectEntry: selectNavEntry,
   } = useTurnNavigation({
     sessionId,
-    // 目录只在最新一条用户发言变化时重拉：往上翻页补进更早的发言、助手继续输出都
-    // 不改目录，却会把正在进行的定位误判成过期。窗口被整段替换是另一回事，见 rewriteKey。
     reloadKey: latestUserSpeechEntryId(messages),
     rewriteKey: historyRewriteRevision,
     loadTurnIndex: isSharedSession
@@ -523,33 +461,24 @@ function MessageListBody({
         ? () => session.loadTurnIndex()
         : undefined,
     fallbackItems: sharedNavItems,
-    // 会话实例还没建好时没有历史窗口可换，定位按失败处理
     locateEntry: (entryId) => session?.locateEntry(entryId) ?? Promise.resolve(false),
-    // 改选一条已加载的发言时不发定位请求，前一次在途的定位得在这里作废。
     cancelPendingLocate: () => session?.cancelPendingLocate(),
     getLoadedEntryElement: (entryId) => {
       const root = containerRef.current
       return root ? findEntryAnchor(root, entryId) : null
     },
-    // 已加载窗口里有这条发言就算"已加载"，哪怕它的行还在虚拟前缀的挂载范围之外：
-    // 那些发言该由宿主挂出来再滚，不该发定位请求（分享页更没有定位接口）。
     isEntryLoaded: (entryId) => entryIdToBlockIndex.has(entryId),
     revealEntry: (entryId) => {
-      // 目标落在虚拟前缀里时行还没挂出来：借虚拟器把它滚进视口，下一帧就能查到。
       const blockIndex = entryIdToBlockIndex.get(entryId)
       if (blockIndex === undefined || blockIndex >= stablePrefixEnd) return
       virtualizer.scrollToIndex(blockIndex, { align: "start" })
     },
     beforeSeek: () => {
-      // 与旧导航一致：定位期间不能让"新轮置顶动画"和"跟随到底"继续写 scrollTop，
-      // 它们会把视口从目标行上拽走。
       stopNewTurnScrollAnimation()
       stickContextRef.current?.stopScroll()
     },
   })
 
-  // 视口跟踪给出的是助手轮的 anchorId，导航条目是用户发言的 entry id：换成它所属
-  // 的那条发言，刻度轨的"正在看哪一轮"才对得上。
   const activeViewportEntryId = useMemo(() => {
     if (!activeTurnId) return null
     const blockIndex = turnIdToBlockIndex.get(activeTurnId)
@@ -570,7 +499,6 @@ function MessageListBody({
           ? `${postChatFollowup.assistant_entry_id}:${postChatFollowup.recaption ?? ""}:${postChatFollowup.suggestions.join("\u0001")}`
           : ""
       }|${
-        // 产物卡片也占高度：漏了它，卡片出现后虚拟列表不会重新测量这一行。
         (postChatFollowup?.final_artifacts ?? [])
           .map((artifact) => artifact.target)
           .join(",")
@@ -581,9 +509,6 @@ function MessageListBody({
   )
 
   const followupTurnId = useMemo(() => {
-    // 跟 tool_calls 一样：本轮小结是"这轮说完之后"才有意义的东西，正文还在
-    // 打字的时候就冒出来，会显得比正文本身先说完，等正文/推理都追平了再放
-    // 出来。
     if (isRevealingAny) return null
     if (!postChatFollowup) return null
     if (postChatFollowup.assistant_entry_id) {
@@ -629,16 +554,10 @@ function MessageListBody({
       return
     }
     const containerRect = container.getBoundingClientRect()
-    // 从同步维护的已挂载集合里选，不用 IntersectionObserver 的相交集合：
-    // 虚拟行重建时旧元素同步移除、新元素的相交回调却要下一帧才送达，
-    // 间隙里测量会看不到当前 turn，高亮被旁的 turn 或 fallback 抢走一帧就是闪。
-    // 视口内外的过滤由 selectActiveTurnAtViewportPosition 按 rect 自己做。
     const visibleTurns = Array.from(mountedTurnElementsRef.current, ([turnId, element]) => {
       const rect = element.getBoundingClientRect()
       return { turnId, top: rect.top, bottom: rect.bottom }
     })
-    // 已滚到底时直接高亮最后一轮：上一轮还在视口里且更贴近 15% 线时，
-    // 按距离规则高亮会错停在倒数第二条。
     const atBottom =
       container.scrollTop + container.clientHeight >=
       container.scrollHeight - NAV_AT_BOTTOM_EPSILON_PX
@@ -834,8 +753,6 @@ function MessageListBody({
     [virtualizer],
   )
 
-  // 虚拟前缀之前还有别的内容（如空态提示、加载占位），虚拟定位必须计入它的真实偏移。
-  // 思考增量只改变不换行的字数标签，不改变列表高度；不能让每个 delta 都重测整段历史。
   // biome-ignore lint/correctness/useExhaustiveDependencies: layoutSignature 和 stickyTurnAnchorId 会改变前缀的实际顶部偏移。
   useLayoutEffect(() => {
     const prefix = virtualPrefixRef.current
@@ -868,14 +785,6 @@ function MessageListBody({
           target.getBoundingClientRect().top - scrollContainer.getBoundingClientRect().top
         const drift = currentOffset - anchor.viewportOffset
         scrollContainer.scrollTop += drift
-        // 顶置还生效时，这次写入也要更新 pinnedScrollTopRef——不然下面那个
-        // 监听原生 scroll 事件的 effect 会把这次"锚点上方漂移修正"误判成
-        // "用户在自己手动滚动"，当场把顶置释放掉；释放后下一个打字机节流帧
-        // 又会重新建立顶置、再触发一次跳转，来回拉扯就是抖动。这个误判只有
-        // 锚点上方真的压着历史内容时才会触发——第一条发言前面没有历史，
-        // stablePrefixEnd 不会变化，这个 effect 根本不会跑；第二条及以后
-        // 前面已经有真实历史，才会命中，这也是抖动只在第二条发言之后出现
-        // 的原因。
         if (newTurnPinActiveRef.current) pinnedScrollTopRef.current = scrollContainer.scrollTop
         return true
       }
@@ -888,11 +797,9 @@ function MessageListBody({
     },
   )
 
-  // 边界移动前保存逻辑锚点，移动后用同一持久 block 恢复阅读位置。
   // biome-ignore lint/correctness/useExhaustiveDependencies: restoreBoundaryAnchor 是 Effect Event，React 要求不放进依赖数组。
   useLayoutEffect(() => {
     const previousStablePrefixEnd = previousStablePrefixEndRef.current
-    // 新发言的滚动动画每帧都会重新定位，此时恢复旧锚点只会把画面拽回去。
     if (
       previousStablePrefixEnd !== null &&
       previousStablePrefixEnd !== stablePrefixEnd &&
@@ -959,30 +866,11 @@ function MessageListBody({
       currentScrollTop: container.scrollTop,
     })
     spacer.style.height = `${spacerHeight}px`
-    // 这块空白让“发言贴顶”正好落在滚动条最底部，use-stick-to-bottom 会据此
-    // 认定用户想跟随流式，重新接管滚动：它按内容增量往下弹，我们按锚点收空白
-    // 把页面夹回来，就是持续抖动。空白还在时把它按住，锚点由我们独占。
     const stick = stickContextRef.current
     if (spacerHeight > 0) {
       if (stick?.state.isAtBottom) stick.stopScroll()
       heldStickToBottomRef.current = true
     } else if (heldStickToBottomRef.current) {
-      // 空白从"有"收到"没有"——回复内容已经长到填满/超出一屏，顶置这轮的
-      // 任务完成，真正释放顶置（releaseNewTurnPin），不能只清
-      // heldStickToBottomRef：调用方 scheduleNewTurnSpacerUpdate 在打字机
-      // 节流的每一帧都会重新调用这个函数，只要 newTurnPinActiveRef 还是
-      // true 就会继续把 targetScrollTop 算出来并强制 scrollTo 回锚点位置——
-      // 回复一旦比一屏长（比如一张大表格），空白早早收完之后这个强制回位
-      // 每帧都在触发，用户想手动往下滚看后面的内容会被立刻纠正回去，观感
-      // 就是"生成过程中滑不下去、也不跟着生成节奏走"。真正释放之后
-      // newTurnPinActiveRef 变 false，scheduleNewTurnSpacerUpdate 下一次调用
-      // 会在最前面直接短路，不再打扰用户接下来的手动滚动——用户停在哪就
-      // 停在哪，之后新增内容要不要跟着滚交给用户自己滚动/或者
-      // use-stick-to-bottom 原生的贴底判定决定。
-      // 只在这个"曾经顶住、现在收完"的转折点触发一次，不能只看
-      // "spacerHeight 当前是不是 0"：刚建立顶置的第一帧，历史内容本来就
-      // 可能已经让整份文档够长（spacerHeight 天然就是 0），这时候还没有
-      // 真的把新发言滚上去过，不能提前放弃这一次的落位。
       heldStickToBottomRef.current = false
       releaseNewTurnPin()
     }
@@ -998,16 +886,6 @@ function MessageListBody({
     }
     newTurnSpacerFrameRef.current = window.requestAnimationFrame(() => {
       newTurnSpacerFrameRef.current = null
-      // 这里不能只调 updateNewTurnSpacer——那个只负责收缩锚点"下方"的尾部
-      // spacer，补偿的是"回复内容变多了"这种增长。锚点"上方"如果还压着一大段
-      // 虚拟压缩的历史（stablePrefix，用 estimateSize 估算高度占位、还没真实
-      // 挂载测量过），一旦顶置把锚点滚到视口顶部附近、这些历史行的边界几行
-      // 因为落进 overscan 范围而第一次真实挂载测量，估算值被修正，虚拟列表
-      // 总高度一变，锚点在容器里的真实位置也会跟着挪——这时候只收尾部 spacer
-      // 完全没用，因为问题出在锚点上方，不是下方。必须重新用 placeLatestUserAtTop
-      // 找锚点当前的真实位置、重新把滚动条钉过去；锚点位置没变时这就是个
-      // 无害的空操作（目标值等于当前值），不会在正常的尾部内容增长时多余地
-      // 重新滚动或播放动画。
       placeLatestUserAtTop(anchorId)
     })
   })
@@ -1036,8 +914,6 @@ function MessageListBody({
     }
   }, [])
 
-  // 自己驱动滚动而不用原生 smooth：回复流式渲染时布局一直在变，
-  // 每帧要重新测目标位置，原生动画会停在过时的位置上。
   const animateNewTurnScroll = useEffectEvent(
     (container: HTMLElement, anchorId: string, targetScrollTop: number) => {
       stopNewTurnScrollAnimation()
@@ -1045,7 +921,6 @@ function MessageListBody({
       const startedAt = performance.now()
       isAnimatingNewTurnRef.current = true
 
-      // 滚轮和触摸即使没滚动成功（已经到边界）也是明确的接管意图，当场让位。
       const abortByUser = () => stopNewTurnScrollAnimation()
       container.addEventListener("wheel", abortByUser, { passive: true })
       container.addEventListener("touchstart", abortByUser, { passive: true })
@@ -1060,8 +935,6 @@ function MessageListBody({
       let writtenScrollTop: number | null = null
       const step = (now: number) => {
         newTurnAnimationFrameRef.current = null
-        // 上一帧写进去的位置被别人改了，说明用户在自己滚（拖滚动条、键盘翻页等
-        // 不发 wheel 的方式也包含在内），让位给他。
         if (
           writtenScrollTop !== null &&
           Math.abs(container.scrollTop - writtenScrollTop) > MANUAL_SCROLL_TOLERANCE_PX
@@ -1070,14 +943,6 @@ function MessageListBody({
           return
         }
         const nextTarget = updateNewTurnSpacer(anchorId)?.targetScrollTop ?? latestTarget
-        // 目标锚点位置中途大幅挪动时（典型场景：虚拟列表把锚点上方一段还在用
-        // estimateSize 估算高度的历史行第一次真实挂载测量，估算值被修正，总
-        // 高度一变锚点跟着挪），不能直接拿新目标去套用"从最初位置起算"的缓动
-        // 曲线——那样等于在原本快走完的进度上强行叠加一大截新距离，缓出曲线
-        // 后段本来就接近终点、对新距离几乎不再有平滑效果，观感就是一帧内
-        // 直接"贴"过去，跟真的瞬间跳变没区别。目标一旦挪动超过容差，就把这
-        // 一帧写入前的当前位置当成新起点、现在这一刻当成新的开始时间，让缓动
-        // 重新从"这里"平滑地走到新目标，而不是从"动画最初的起点"硬套。
         if (Math.abs(nextTarget - latestTarget) > MANUAL_SCROLL_TOLERANCE_PX) {
           currentFrom = writtenScrollTop ?? container.scrollTop
           currentStartedAt = now
@@ -1089,7 +954,6 @@ function MessageListBody({
           targetScrollTop: latestTarget,
           elapsedMs,
         })
-        // 读回真实值：浏览器会按物理像素取整，也可能把目标夹到可滚动范围内。
         writtenScrollTop = container.scrollTop
         pinnedScrollTopRef.current = writtenScrollTop
         if (elapsedMs < NEW_TURN_SCROLL_DURATION_MS) {
@@ -1146,13 +1010,6 @@ function MessageListBody({
     }
   }, [])
 
-  /**
-   * 释放“最新发言顶置”：用户点“滚动到底部”时顶置使命结束。取消待执行的
-   * 顶置滚动/动画，收掉尾部空白，关掉 spacer 维护，让滚动库的 scrollToBottom
-   * 动画不再被 updateNewTurnSpacer 的 stopScroll 打断。
-   * 不回退去重守卫（applied/observed）：释放后锚点变化（乐观 entry 被服务端
-   * entry 替换）不应该重新触发顶置；下一次真实发言会重新开启。
-   */
   const releaseNewTurnPin = useCallback(() => {
     if (!newTurnPinActiveRef.current) return
     newTurnPinActiveRef.current = false
@@ -1175,14 +1032,6 @@ function MessageListBody({
     if (spacer) {
       const currentHeight = spacer.getBoundingClientRect().height
       if (currentHeight > 0) {
-        // 回复很短、还没等到内容自然长满一屏、spacer 还很大就说完了（比如
-        // 服务端很快就返回 chat:end）——这时候直接把 spacer 瞬间归零，
-        // scrollHeight 会在同一帧里骤降这么多，浏览器会把 scrollTop 硬夹回
-        // 新的可滚动范围内，观感就是页面"哗"一下弹走（真实长会话里实测到
-        // 这个瞬间弹跳能有好几千像素）。给这一次归零单独套一个短暂的 CSS
-        // 过渡，让浏览器的夹紧跟着这个过渡逐帧发生，看起来是平滑地收下去，
-        // 不是瞬间跳走。过渡结束后清掉 transition，不影响生成期间
-        // updateNewTurnSpacer 每一帧直接赋值高度的正常路径。
         spacer.style.transition = "height 220ms ease-out"
         spacer.style.height = "0px"
         window.setTimeout(() => {
@@ -1239,39 +1088,15 @@ function MessageListBody({
     return () => container.removeEventListener("scroll", handleScroll)
   }, [scrollContainerElement, releaseNewTurnPin])
 
-  // 这里不能带 cleanup：重渲染会在滚动帧执行前把它取消掉，新发言就永远停在原地。
-  // 待执行的帧统一由 cancelPendingNewTurnScroll 在下一次发言和卸载时清理。
   // biome-ignore lint/correctness/useExhaustiveDependencies: placeLatestUserAtTop 是 Effect Event，React 要求不放进依赖数组。
   useEffect(() => {
     if (!effectiveNewUserMessageKey) {
-      // 服务端确认会把 local-user 行替换成同一个 render_id 的服务端行，但
-      // anchorId（`chat-entry-${entry_id}`）本身会跟着 entry_id 一起变——用
-      // anchorId 判断"是不是同一条发言"，会把"确认"误判成"回滚/换了新发言"：
-      // 这个判断要用 render_id（latestUserStableId），确认前后不变；真正回滚
-      // 时 latestUserStableId 才会退回上一行，才释放 spacer。
       const acknowledgedSameTarget =
         newTurnPinActiveRef.current &&
         latestUserStableId != null &&
         observedLatestUserStableIdRef.current === latestUserStableId
       observedLatestUserStableIdRef.current = latestUserStableId
       observedLatestUserAnchorRef.current = latestUserAnchorId
-      // 用户发言被服务端确认/替换的时机跟"回复是不是还在生成"是两条独立的时间线——
-      // 之前只看前者，回复其实还在流式往下写的时候就把顶置释放掉了：spacer 被
-      // 一下子清零，use-stick-to-bottom 发现自己"在底部"，对接下来还在涌入的
-      // 内容直接跟着往下弹，就是"顶到最上面又弹下去"这个 bug。
-      //
-      // 加了打字机式显示节流之后，"回复是不是还在生成"这件事本身也拆成了两条
-      // 独立时间线：sessionIsStreaming 是服务端真的有没有在生成，isRevealingAny
-      // 是打字机节流有没有追平已到达的内容——服务端可能已经说完了
-      // （sessionIsStreaming 变 false），但节流还在慢慢播最后那点差量。这时候
-      // releaseNewTurnPin 照样会把 spacer 立刻清零，跟上面同一个 bug 又犯了一遍，
-      // 只是触发条件从"服务端还在吐字"变成了"节流还没追平"。两个信号都要等到
-      // 熄灭才能真正算"这轮彻底显示完了"。
-      //
-      // 锚点还没被回滚（acknowledgedSameTarget 为真）且回复仍在生成/追平中时
-      // 才继续保持顶置；只要锚点真的变了（回滚），或者两个信号都熄灭了，就该
-      // 释放——写成 && 会让锚点没回滚的正常场景（哪怕回复早就生成完了）永远
-      // 进不了释放分支，顶置泄漏到下一轮，正常结束的短回复反而滚不回底部。
       if (!acknowledgedSameTarget || (!sessionIsStreaming && !isRevealingAny)) releaseNewTurnPin()
       return
     }
@@ -1282,7 +1107,6 @@ function MessageListBody({
     }
     if (!latestUserAnchorId || observedLatestUserAnchorRef.current === latestUserAnchorId) return
 
-    // 先取消上一轮再置守卫：取消会回退守卫，顺序反了就把这一轮的守卫也清掉了。
     cancelPendingNewTurnScroll()
     appliedNewUserMessageKeyRef.current = effectiveNewUserMessageKey
     observedLatestUserAnchorRef.current = latestUserAnchorId
@@ -1306,7 +1130,6 @@ function MessageListBody({
     sessionIsStreaming,
   ])
 
-  // 回复增长时逐步收回多余空白，但不改变用户当前的手动阅读位置。
   // biome-ignore lint/correctness/useExhaustiveDependencies: layoutSignature 是唯一触发条件；scheduleNewTurnSpacerUpdate 是 Effect Event。
   useEffect(() => {
     scheduleNewTurnSpacerUpdate()
@@ -1331,9 +1154,6 @@ function MessageListBody({
     scheduleNewTurnSpacerUpdate()
   }, [contentReveal.displayedText, reasoningReveal.displayedText])
 
-  // 只在卸载时清理定位任务。依赖变化时若 key 已登记，重新执行的 effect
-  // 会直接返回；此时取消上一轮 rAF 会让定位永久丢失。StrictMode 的模拟
-  // 卸载还需重置 key，让下一轮挂载重新安排定位。
   useEffect(() => () => {
     if (startScrollFrameRef.current != null) {
       window.cancelAnimationFrame(startScrollFrameRef.current)
@@ -1448,7 +1268,6 @@ function MessageListBody({
     const entryId = scrollEntryId
     const blockIndex = entryIdToBlockIndex.get(entryId)
     const isVirtualTarget = blockIndex !== undefined && blockIndex < stablePrefixEnd
-    // 虚拟器尚未拿到当前滚动元素时 scrollToIndex 是空操作，等挂载完成后再消费这个 key。
     if (
       isVirtualTarget &&
       (!scrollContainerElement || scrollContainerElement !== scrollContainerRef.current)
@@ -1505,7 +1324,6 @@ function MessageListBody({
       {turnNavItems.length > 1 ? (
         <TurnNavRail
           items={turnNavItems}
-          // 视口所在的那一轮优先；没有测量结果时（还没滚动过、或正在定位）用选中/最后一条。
           activeTurnId={activeViewportEntryId ?? activeNavEntryId ?? lastNavTurnId}
           onSelectTurn={selectNavEntry}
           loadingTurnId={navLoadingEntryId}
@@ -1521,7 +1339,6 @@ function MessageListBody({
         resize={stickyTurn ? { damping: 0.8, stiffness: 0.08, mass: 1 } : "instant"}
         targetScrollTop={shouldAnchorEntry ? getAnchorTargetScrollTop : undefined}
       >
-        {/* 原型：正文左右留白 40px、顶部 40px；窄屏收窄到 20px 保证可读宽度。 */}
         <StickToBottom.Content
           part="messages-scroll"
           className={cn(
@@ -1615,8 +1432,6 @@ function MessageListContent({
   sessionId: string
   sessionStatus?: string
   isReasoningRevealing: boolean
-  /** 打字机节流当前作用的目标助手消息（引用等值）——只有它需要在渲染时
-   *  现套显示文字，其余历史消息原样使用 renderBlocks 里已经算好的内容。 */
   revealTargetMessage?: ChatMessage
   revealedContentText: string
   revealedReasoningText: string
@@ -1656,20 +1471,10 @@ function MessageListContent({
     }
     return -1
   }, [renderBlocks])
-  // 只对"打字机节流当前目标"这一条消息现套显示文字，O(这一个 turn 里的
-  // 消息数)，不碰其余历史——真正的性能修复点在调用方（renderBlocks 不再
-  // 依赖每帧变化的显示文字），这里只是把套用逻辑从"喂给 buildMessageListBlocks
-  // 之前"挪到"渲染这一条时才做"。
   const applyReveal = (message: ChatMessage): ChatMessage => {
     if (message !== revealTargetMessage) return message
     const content = typeof message.content === "string" ? revealedContentText : message.content
     const reasoning = message.reasoning != null ? revealedReasoningText : message.reasoning
-    // 同一条助手消息可以既有正文又带 tool_calls（比如问答卡片）——tool_calls
-    // 不走这层节流，一到达就整段渲染。模型只会在写完正文之后才发起工具
-    // 调用，如果正文还没播完就把 tool_calls 原样透出去，会出现"正文还在
-    // 慢慢打字，工具卡片却已经完整弹出来"这种跟生成顺序倒挂的观感。这里
-    // 不是把正文强行贴平去迁就 tool_calls（那样闪一大段更难看），而是反过来
-    // 按住 tool_calls，等正文/推理都按正常节奏播完了再放出来。
     const toolCalls = isRevealingAny ? undefined : message.tool_calls
     return { ...message, content, reasoning, tool_calls: toolCalls }
   }
@@ -1714,13 +1519,9 @@ function MessageListContent({
     }
 
     if (block.type === "assistant_turn") {
-      // 只有包含当前打字机节流目标的那个 turn 才需要现套一遍：block.messages
-      // 大概率只有一两条消息（O(这个 turn) 而不是 O(全部历史)），不包含目标时
-      // 直接复用原数组引用，连这次遍历本身都省掉分配。
       const displayMessages = revealTargetMessage && block.messages.includes(revealTargetMessage)
         ? block.messages.map(applyReveal)
         : block.messages
-      // 必须使用全局索引；局部虚拟索引会把规划退出卡与错误的 nextBlock 配对。
       const nextBlock = renderBlocks[globalBlockIndex + 1]
       const hasExitPlan = displayMessages.some((message) =>
         message.tool_calls?.some(
@@ -1862,7 +1663,6 @@ function MessageListContent({
         }}
       >
         {RenderBlockView(block, globalBlockIndex)}
-        {/* 绝对定位项不参与父级 flex gap，用零高子项继承同一 gap 并纳入测量。 */}
         {isVirtual && globalBlockIndex < stablePrefixEnd - 1 ? (
           <div aria-hidden="true" className="h-0 shrink-0" />
         ) : null}
@@ -1929,7 +1729,6 @@ function MessageListContent({
   )
 }
 
-/** 历史消息还在路上时的占位：大会话要等几秒，空白页面会被误认为是空对话。 */
 function HistoryLoadingPlaceholder() {
   return (
     <div className="flex flex-col gap-9" aria-busy="true" aria-live="polite">
@@ -1961,8 +1760,6 @@ function ScrollToBottomButton({ onBeforeScroll }: { onBeforeScroll?: () => void 
     <button
       type="button"
       onClick={() => {
-        // 先释放“最新发言顶置”：否则流式期间 spacer 维护会每帧 stopScroll，
-        // 把滚动库的到底动画掐死在半路（只往下滚一点就停）。
         onBeforeScroll?.()
         scrollToBottom()
       }}

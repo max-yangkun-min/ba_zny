@@ -45,44 +45,19 @@ export function AgentBoardPanel({
   variant?: BoardVariant
   initialTaskId?: number | null
   initialView?: "board" | "list"
-  // columns 变体：隐藏内部「看板/列表」切换（外层 tab 已固定视图）。
   hideViewToggle?: boolean
-  // columns 变体：隐藏自带的头部条（外层已有 tab 栏时避免双 header）。
   hideHeader?: boolean
-  // 列表视图：按创建时间倒序平铺（时间线），而非按状态列分组。
   listChronological?: boolean
   routeBase?: string
   surface?: "card" | "embedded"
-  /**
-   * External-driven modal dialog: when set, the panel renders ONLY the task
-   * detail dialog (modal overlay) for this task and nothing else — used by the
-   * task tree to reuse this dialog on node click. Closing calls
-   * ``onExternalDialogClose`` so the caller can unmount / clear its state.
-   */
   externalDialogTaskId?: number | null
   externalCreate?: boolean
-  /**
-   * Origin session for a task created through ``externalCreate``. The task tree
-   * opens this form from a session node; without the session the new task is
-   * filed under the project root instead of the conversation it came from.
-   */
   externalCreateOriginSessionId?: string | null
   onExternalDialogClose?: () => void
-  /**
-   * When set (compact variant), the panel only shows tasks derived from this
-   * session (``origin_session_id === currentSessionId``). Multi-user boards
-   * can grow large; the right-side panel stays scoped to the active session,
-   * while the full picture opens via the header icon.
-   */
   currentSessionId?: string | null
-  /**
-   * Compact variant only: show all tasks assigned to the current user (any
-   * status), ignoring session scope. Used by the「指派给我」right-panel tab.
-   */
   mineOnly?: boolean
 }) {
   const [, navigate] = useLocation()
-  // 对话自己的看板只有主人一个成员，只能派给智能体（见 useTaskDialog）。
   const isConversationBoard = Boolean(project?.owner_session_id)
   const [startingTaskId, setStartingTaskId] = useState<number | null>(null)
   const [myTasksOnly, setMyTasksOnly] = useState(false)
@@ -98,8 +73,6 @@ export function AgentBoardPanel({
     queryFn: () => fetchAgentConfigs(projectId),
     enabled: !!projectId,
   })
-  // 指派人只能从项目成员里选：``/assignable-users`` 列的是同组织全量花名册，
-  // 而服务端对非项目成员的指派直接 400——列出来的人必须是真的能指派的人。
   const projectMembersQuery = useQuery({
     queryKey: queryKeys.agentBoard.members(projectId),
     queryFn: () => fetchProjectMembers(projectId),
@@ -165,8 +138,6 @@ export function AgentBoardPanel({
       setActionError("")
       try {
         const { session_id } = await startBoardTask(projectId, task.id)
-        // 整页跳转（等于触发一次刷新）：新会话页所有状态都从服务端重新拉，
-        // 避免 SPA 导航下 session store / 列表缓存未同步导致的"页面不对、要手动刷新"。
         const params = new URLSearchParams({
           focus: "start",
           draft: buildTaskChatDraft(task),
@@ -204,8 +175,6 @@ export function AgentBoardPanel({
 
   return (
     <div className="contents">
-      {/* externalCreate / externalDialogTaskId：调用方只要那个弹层，不要看板本体
-          （比如聊天输入框「+」菜单里直接建任务）。 */}
       {externalDialogTaskId != null || externalCreate ? null : isRouteTaskDetail ? (
         !dialog.dialogState ? (
           <div className="grid h-full min-h-0 place-items-center bg-card text-sm text-muted-foreground">

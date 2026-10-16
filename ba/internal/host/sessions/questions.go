@@ -189,8 +189,6 @@ func PendingQuestions(history History) []PendingQuestion {
 	for _, question := range latest {
 		questions = append(questions, question)
 	}
-	// Before the Go runner, a child question could be represented only by
-	// run_end pause data. It is visible but cannot be resumed by a Go child.
 	if id, _ := rootPause["tool_call_id"].(string); id != "" {
 		if source, _ := rootPause["source_loop"].(map[string]any); source != nil {
 			found := false
@@ -201,8 +199,6 @@ func PendingQuestions(history History) []PendingQuestion {
 				}
 			}
 			loopName, _ := source["name"].(string)
-			// A known Go child excluded by its branch/ended fence is not a
-			// pre-switch child. Do not resurrect it through the legacy fallback.
 			if !found && started[loopName] == "" {
 				questions = append(questions, PendingQuestion{ToolCallID: id, LoopName: loopName,
 					Pause: rootPause, Legacy: true, Sequence: waiting.LogSeq})

@@ -543,11 +543,6 @@ async def test_server_rest_socket_projection_e2e(tmp_path: Path) -> None:
             assert bash_tool["tool_name"] == "Bash"
             assert bash_tool["status"] == "done"
 
-            # This fixture deliberately runs the Python uvicorn app directly;
-            # the workspace file routes are owned by the Go gateway after the
-            # stage-1 cut-over and are exercised by the Go/box e2e suite.
-            # Seed the file in the fixture workspace instead of asserting a
-            # route that this Python-only process no longer mounts.
             session_workspace = tmp_path / "workspace" / session_id / "workspace"
             session_workspace.joinpath("note.txt").write_text(
                 "hello from file", encoding="utf-8"
@@ -688,15 +683,6 @@ async def test_server_bash_via_sandbox_service_e2e(
             token = await _register_user(base_url, username=username)
             session_id = await _create_session(base_url, token, intent="sandbox-service-e2e")
 
-            # 这份 e2e 套件里 "turn:start"/"turn:end" 这类逐事件 socket 名字已经不是
-            # 当前实现的真实形状了（bridge.py::_emit_routed_events 现在把事件打包发
-            # 一个批量的 "turn:events"，个体事件名只在早期 SDK 兼容层才重新拆出来）；
-            # 真机测的时候连同基线用的 sibling 测试（test_server_socket_askuser_
-            # resume_e2e）一起在这台机器上跑过，两个都收不到 "turn:end"——这是这份
-            # 测试文件本身的既有 staleness，跟 sandbox_service_enabled 无关，不在本次
-            # 改动范围内修。这里改成等真正稳定存在的 "chat:end"，再用 REST 历史接口
-            # 校验 Bash 工具调用真的执行成功、输出正确——一样是走真实 server/Engine/
-            # SandboxServiceProvider，只是不依赖这条已经过时的事件名。
             collector = _SocketCollector()
             sio = socketio.AsyncClient()
             collector.bind(sio)
@@ -745,11 +731,6 @@ async def test_server_bash_via_sandbox_service_e2e(
             )
             assert final_reply is not None
 
-        # 真正证明走的是 SandboxServiceProvider 而不是本机 DockerSandboxProvider：
-        # container_name 是真实 blade-sandbox（独立 Go 进程）自己的命名约定
-        # （ContainerName，blade-sandbox/internal/driver/docker/spec.go），只有它自己
-        # 的 EnsureRunning 会建出这个名字的容器——DockerSandboxProvider 走完全不同的
-        # 命名规则，两者不可能混淆，这不是靠日志推断，是直接查真实 docker 状态。
         inspect = subprocess.run(
             ["docker", "inspect", container_name],
             capture_output=True,

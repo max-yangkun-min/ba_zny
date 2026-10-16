@@ -1,11 +1,8 @@
 import { Fragment, type ReactNode } from "react"
 
 interface HighlightedTextProps {
-  /** 待渲染的原始文本（已清洗）。 */
   text: string
-  /** 高亮关键词；空字符串等同于不高亮。大小写不敏感匹配。 */
   query: string
-  /** 命中部分包裹的 className，缺省给一个温和的黄色背景。 */
   highlightClassName?: string
 }
 

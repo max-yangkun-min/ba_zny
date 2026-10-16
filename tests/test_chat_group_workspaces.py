@@ -182,7 +182,7 @@ def test_delete_respects_file_choice(tmp_path, delete_files, delete_group):
     assert (path / "shared.txt").exists() is not delete_files
     assert (engine.get_session(ids[1]) is None) is delete_group
     if not delete_group:
-        assert path.is_dir()  # Remaining sessions retain a valid cwd.
+        assert path.is_dir()
         (path / "next.txt").write_text("continue")
         assert (
             engine.session_manager.sandbox_workspace_for_session(ids[1]) / "next.txt"

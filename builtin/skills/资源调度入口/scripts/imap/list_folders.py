@@ -40,12 +40,10 @@ def main():
             if item is None:
                 continue
             decoded = item.decode("utf-8", errors="replace") if isinstance(item, bytes) else str(item)
-            # Parse folder name from IMAP LIST response: (\\flags) "delimiter" "name"
             match = re.match(r'\(.*?\)\s+"(.*)"\s+"?(.*?)"?\s*$', decoded)
             if match:
                 folders.append(match.group(2))
             else:
-                # Fallback: take last part
                 parts = decoded.rsplit('"', 2)
                 if len(parts) >= 2:
                     folders.append(parts[-2])

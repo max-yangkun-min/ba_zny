@@ -1,5 +1,3 @@
-// Package platformtools defines the platform-owned lazy tool catalog.
-// It is separate from installed plugins and contains no runtime credentials.
 package platformtools
 
 import (

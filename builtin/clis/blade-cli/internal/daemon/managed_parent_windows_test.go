@@ -35,8 +35,6 @@ func TestWatchManagedParentStopsAfterParentExit(t *testing.T) {
 	defer cancel()
 	go watchManagedParent(ctx, child.Process.Pid, cancel)
 
-	// Give OpenProcess/WaitForSingleObject a chance to attach before the child
-	// is terminated; the watcher itself polls at 500ms.
 	time.Sleep(100 * time.Millisecond)
 	if err := child.Process.Kill(); err != nil {
 		t.Fatal(err)

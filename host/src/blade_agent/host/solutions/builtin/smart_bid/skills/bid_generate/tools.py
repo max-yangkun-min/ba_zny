@@ -91,8 +91,6 @@ async def prepare_tender_workspace(
     search_roots = [session_path, Path.cwd()]
     tender_path = _resolve_input(tender_file, kind="tender", search_roots=search_roots)
 
-    # 资质图片目录可选：用户没显式给目录时，下方 _uploaded_image_sources 会扫描
-    # 整个会话（含 上传文件）收集图片，不再依赖写死的演示盘符路径。
     qual_path: Path | None = None
     if qualification_dir:
         try:
@@ -135,9 +133,6 @@ async def prepare_tender_workspace(
             if image.is_file() and image.suffix.lower() in IMAGE_EXTS:
                 image_sources.append(image)
     image_sources.extend(_uploaded_image_sources(Path(session_dir)))
-    # 全部扁平化复制到 公司资质/ 下。原嵌套（公司资料/人员证件/八大员证书/...）
-    # 会让子智能体复述路径时反复出错（在中文/数字之间插入空格）。
-    # 去重按文件内容指纹，避免两张同名同大小的不同图片被误删。
     for image in image_sources:
         fingerprint = _content_fingerprint(image)
         if fingerprint in seen_images:
@@ -153,8 +148,6 @@ async def prepare_tender_workspace(
     _write_json(workspace / "资质图片清单.json", images)
 
     reference_docs = _collect_reference_docx(session_path, copied_tender)
-    # 不再抽 reference 字段——参考 Word 内容由 prepare_template_fill_plan 时
-    # 直接喂给 fill_plan 子智能体，本工具只列文件清单作为后续 fork 的输入。
     reference_report = {
         "reference_doc_count": len(reference_docs),
         "reference_docs": [str(path) for path in reference_docs],
@@ -355,8 +348,6 @@ async def inspect_bid_fill_requirements(
 
     from docx import Document
 
-    # 在模板副本上预演填写：fill_plan 主填 + 已确认值兜底 + 残留清理，
-    # 与 create_bid_docx 同一套流程，但只用于扫描剩余空位，不落盘。
     doc = Document(str(template_path))
     fields = _build_bid_fields(
         session_dir=base_dir,
@@ -405,9 +396,6 @@ async def prepare_template_fill_plan(
     tender_path = _resolve_output_tender(base_dir, tender_file)
     workspace = _skill_workspace(base_dir)
 
-    # —— 顺序依赖守卫（修正"步骤 3/4 可并行"的错误）——
-    # 本步骤会把图片识别字段（身份证号/营业执照号等）打进 fill 任务 JSON，
-    # 必须在步骤 3 的 collect_image_insights 之后调用，否则子智能体拿到的是空字段。
     images = _resolve_image_paths(base_dir, None)
     image_record_count = len(load_image_insights(workspace).get("records", []))
     if len(images) > 1 and image_record_count < len(images):
@@ -425,7 +413,6 @@ async def prepare_template_fill_plan(
             ensure_ascii=False,
         )
 
-    # 优先用步骤 2.5 整理好的"文档资料"替代直接读原始 Word；没有则回退到直接读参考 Word。
     document_records = load_document_records(workspace)
     references = _collect_reference_docx(base_dir, tender_path)
     manifest = make_fill_plan_task(
@@ -500,10 +487,6 @@ async def create_bid_docx(
         images=images,
         manual_fields=_coerce_str_dict(bid_letter_fields),
     )
-    # 不再用旧 fields 做"关键字段缺失"前置拦截：fill_plan 才是填写主来源，
-    # 旧 fields 看不到 fill_plan 提取的值，会把已提取字段误判为缺失并暂停生成。
-    # 真正还缺什么以落盘后扫描的 remaining_placeholders 为准（见本函数末尾）。
-    # ---- 纯 LLM 填写：读 fill_plan.json 并应用 ----
     workspace = _skill_workspace(base_dir)
     plan = load_fill_plan(workspace)
     if plan is None:
@@ -517,15 +500,11 @@ async def create_bid_docx(
             },
             ensure_ascii=False,
         )
-    # 完整填写流程（与 inspect_bid_fill_requirements 预演共用 apply_all_fills，口径一致）：
-    #   fill_plan 主填 → 投标函关键词兜底 → 通用确认值落位 → 提示残留清理。
-    # 兜底只填仍为空的 slot，不覆盖已写入值；已确认/已抽取字段不会因 plan 不稳被退给用户手填。
     fills = apply_all_fills(doc, fields, plan)
     apply_result = fills["apply_result"]
     fallback_result = fills["fallback_result"]
     confirmed_filled = fills["confirmed_filled"]
     residue_cleanup_count = fills["residue_cleanup_count"]
-    # 兼容旧字段，让下游报告读起来一致
     bid_letter_result = {
         "filled_count": apply_result["filled_count"] + fallback_result.get("filled_count", 0),
         "failed_count": apply_result["failed_count"],
@@ -543,8 +522,6 @@ async def create_bid_docx(
     inserted_image_sections: dict[str, str] = {}
     uncertain_images: list[dict[str, str]] = []
     if append_qualification_images:
-        # 图片插入位置由 fill_plan 子智能体决定（image_plan: 图片→锚点段落）；
-        # plan 未覆盖的图片由 apply_image_plan 兜底追加到文末附件分区。
         image_plan = extract_image_plan(plan)
         inserted_images, inserted_image_titles, inserted_image_sections, uncertain_images = apply_image_plan(
             doc,
@@ -560,11 +537,7 @@ async def create_bid_docx(
     doc.save(str(output_path))
     removed_image_history_parts = await asyncio.to_thread(_request_child_image_filter, base_dir)
 
-    # 落盘后再扫一遍输出 docx，找出仍然空着的占位符（带 label 的才上报）。
-    # 这是完整性闭环：主智能体看到 remaining_placeholders 非空就回到步骤 6 问用户，
-    # 用新值重调 create_bid_docx，直到 remaining_placeholders 为空。
     remaining_placeholders = scan_unfilled_placeholders(Document(str(output_path)))
-    # 按字段折叠成一字段一项给 AskUserQuestion 用，避免同一字段在多个段落里被问多次
     remaining_confirmation_items = unfilled_field_summary(remaining_placeholders)
     remaining_field_count = len({item["field"] for item in remaining_confirmation_items})
 

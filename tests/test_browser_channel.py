@@ -22,10 +22,6 @@ from blade_agent.server.browser.manager import (
 
 pytestmark = pytest.mark.usefixtures("offline_app_runtime")
 
-# ---------------------------------------------------------------------------
-# BrowserChannelManager 单测
-# ---------------------------------------------------------------------------
-
 
 def _collector():
     sent: list[dict] = []
@@ -60,7 +56,7 @@ async def test_open_routes_to_latest_client_and_binds() -> None:
     sent_old, send_old = _collector()
     sent_new, send_new = _collector()
     manager.register_client("u1", "ext-old", send_old)
-    await asyncio.sleep(0.01)  # 保证 connected_at 有先后
+    await asyncio.sleep(0.01)
     new_client = manager.register_client("u1", "ext-new", send_new)
 
     task = asyncio.ensure_future(
@@ -82,7 +78,6 @@ async def test_open_routes_to_latest_client_and_binds() -> None:
         "url": "https://a.com",
         "title": None,
     }
-    # open 成功后通知插件刷新绑定状态
     assert {"type": "bound", "tab_id": 42, "session_id": "sess-1"} in sent_new
 
 
@@ -205,7 +200,6 @@ async def test_late_result_from_other_connection_dropped() -> None:
     )
     await asyncio.sleep(0)
     command_id = next(iter(manager._pending))
-    # 来自其他连接的回包被丢弃，Future 不被 resolve
     manager.resolve_result(other, command_id, {"ok": True, "data": {}, "error": None})
     assert not task.done()
     manager.resolve_result(client, command_id, {"ok": True, "data": {}, "error": None})
@@ -238,7 +232,6 @@ async def test_bind_takeover_cancels_inflight_and_notifies_old_client() -> None:
         manager.send_command(user_id="u1", session_id="sess-1", action="click", args={})
     )
     await asyncio.sleep(0)
-    # 同一会话被另一个插件实例上的 tab 接管
     await manager.bind(new_client, tab_id=9, session_id="sess-1")
     with pytest.raises(BrowserChannelError) as exc:
         await task
@@ -297,11 +290,6 @@ async def test_tab_closed_fails_inflight() -> None:
     with pytest.raises(BrowserChannelError) as exc:
         await task
     assert exc.value.code == "tab_closed"
-
-
-# ---------------------------------------------------------------------------
-# WebSocket + REST 集成测试
-# ---------------------------------------------------------------------------
 
 
 class _FakeEngine:
@@ -511,7 +499,6 @@ async def test_command_full_roundtrip_rest_handler(monkeypatch) -> None:
 
     async def plugin_send(message: dict) -> None:
         if message["type"] == "execute":
-            # 模拟插件异步执行后回包
             async def reply() -> None:
                 manager.resolve_result(
                     client,

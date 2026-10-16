@@ -21,7 +21,6 @@ from pathlib import Path
 from typing import Iterable
 
 SOURCE_ROOTS = (Path("core/src"), Path("host/src"), Path("server/src"))
-# Only native build inputs require a full staged rebuild; gate wiring does not.
 BUILD_CONFIG_PATHS = frozenset(
     {
         "cicd/Dockerfile",
@@ -151,9 +150,6 @@ def _compile_modules(
     Options.docstrings = False
     compile_args: list[str] = []
     if sys.platform.startswith("linux"):
-        # CPython API calls dominate these extension modules.  -O2 keeps runtime
-        # performance while avoiding the disproportionate build time and debug
-        # data size of the Python toolchain's default -O3/-g combination.
         compile_args = [
             "-O2",
             "-g0",

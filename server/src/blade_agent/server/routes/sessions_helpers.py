@@ -150,8 +150,6 @@ def _session_to_dict(
         "sandbox_version": getattr(session, "sandbox_version", None),
         "chat_group_id": getattr(session, "chat_group_id", None),
     }
-    # session_env 可能含 API token 等凭证，仅在明确需要的 detail/update 响应中返回，
-    # 不进入 list/search 等汇总响应，避免凭证被批量序列化和缓存。
     if anonymous_session_id(session.user_id):
         d["anonymous"] = True
     if include_env and is_owner and not anonymous_session_id(session.user_id):
@@ -287,9 +285,6 @@ async def ensure_session_user_home_async(engine: Any, session: Any) -> Path | No
     if not callable(ensure_user_home):
         return None
     await engine.ensure_user_home_async(session.user_id)
-    # Local development intentionally stays unregistered and keeps the
-    # historical per-session .root mapping. Blade OS resolution registers the
-    # authoritative shared HOME as a side effect.
     return session_manager.user_home_for_session(session_id)
 
 
@@ -301,8 +296,6 @@ def _sandbox_context(
 ) -> SandboxContext:
     sandbox = engine.session_manager.sandbox_workspace_for_session(session.id).resolve()
     if not is_session_owner(session.user_id, user_id):
-        # Shared viewers may access the shared session workspace, never the
-        # owner's persistent HOME or sibling session workspaces.
         user_home = None
     if user_home is None:
         user_home = sandbox / ".root"

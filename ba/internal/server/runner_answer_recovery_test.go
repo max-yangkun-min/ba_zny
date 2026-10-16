@@ -31,8 +31,6 @@ func TestPreparedAnswerRecoveryClassificationSurvivesLostResponse(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			// The first response was lost. A retry must not reclassify the
-			// durable answer even if its requested ID and policy differ.
 			retryPolicy := tc.policy == nil || !*tc.policy
 			retry, err := PrepareRunnerAnswer(ctx, workspace, queue, "s1", "alice", "q-s1", answer, "different-retry-id", &retryPolicy)
 			if err != nil || retry != receipt {
@@ -195,8 +193,6 @@ func TestRecoveredAnswerRetainsReceiptAdmissionFence(t *testing.T) {
 					t.Fatalf("missing rejection: %v", err)
 				}
 			}
-			// A repeated recovery delivery of the rejected ID is acknowledged
-			// by existing StartClaim terminal handling without executing again.
 			handle, err = queue.StartClaim(ctx, workspace, "worker", 1, claims[0], spec,
 				func(context.Context, []sessions.Entry) error { t.Fatal("terminal delivery executed twice"); return nil })
 			if err != nil || handle != nil {

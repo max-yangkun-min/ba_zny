@@ -31,7 +31,6 @@ def test_postgres_upgrade_multiworker_members_and_task_numbers(tmp_path, monkeyp
     cfg = Config(str(repo / "server/alembic.ini"))
     cfg.set_main_option("script_location", str(repo / "server/alembic"))
     cfg.set_main_option("sqlalchemy.url", url)
-    # Exercise the real deployment migration from the exact pre-feature head.
     command.upgrade(cfg, "a2c5e8f1b403")
     engine = sa.create_engine(url, poolclass=NullPool)
     with engine.begin() as connection:

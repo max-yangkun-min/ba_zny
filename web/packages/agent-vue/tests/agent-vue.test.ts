@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { createApp, defineComponent, effectScope, h, nextTick, ref, shallowRef } from "vue"
 import { BladeChat, type BladeChatInstance, defineMountRenderer, useAgentSession } from "../src"
 
-/** 最小的会话替身：只实现 getState / subscribe。 */
 function fakeSession(sessionId: string) {
   let state = { messages: [], isStreaming: false } as unknown as SessionState
   const listeners = new Set<() => void>()
@@ -124,7 +123,6 @@ describe("BladeChat", () => {
     await expect(chat.value?.getChat()).resolves.toBe(session)
     expect(window.BladeAgent.getChat).toHaveBeenCalledWith(element)
 
-    // 换后端：换一个新元素，不沿用旧后端的会话状态
     baseUrl.value = "http://other-blade.test"
     await nextTick()
     const next = host.querySelector("blade-chat") as FakeBladeChat

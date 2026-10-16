@@ -4,9 +4,7 @@ import { ArrowUpRight, Bot, Kanban, ListPlus, Loader2, MessageSquare, Minus, Plu
 import { useState } from "react"
 import { DIM, STATUS_CLASS, STATUS_LABEL, type TaskStartInput, type TaskStatus } from "./types"
 
-// ── custom nodes ──────────────────────────────────────────────────────────
 
-// 连线端点：左侧（入边）隐藏黑点；右侧（出边）当有后代时做成圆形折叠控件。
 interface CollapseData {
   hasChildren?: boolean
   collapsed?: boolean
@@ -14,18 +12,11 @@ interface CollapseData {
   onCreateTask?: () => void
 }
 
-// 能悬停的设备：悬停节点时在右侧列间距里浮出「新建任务」。触屏上没有悬停，这个按钮常显
-// 会压住下一列（它约 124px 宽，列间距只有 60px），所以触屏上隐藏它，改用节点内的「更多」。
 function NodeCreateButton({ onCreateTask }: { onCreateTask?: () => void }) {
   if (!onCreateTask) return null
   return <button type="button" title="新建任务" onClick={(e) => { e.stopPropagation(); onCreateTask() }} className="group absolute -right-[124px] top-1/2 z-[100] flex -translate-y-1/2 items-center opacity-0 transition-opacity hover:opacity-100 [div:hover>&]:opacity-100 [@media(hover:none)]:hidden"><span className="h-px w-4 bg-border" /><span className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground shadow-md hover:bg-muted"><ListPlus size={16} />新建任务</span></button>
 }
 
-/**
- * 触屏设备上的节点操作入口：节点里一个「更多」按钮，点开给出「在这次对话下新建任务」。
- * 放在节点内部，不占列间距；能悬停的设备上不显示（display:none，不影响布局）。
- * `nodrag nopan` 让点按钮时 React Flow 不把它当成拖动节点或平移画布。
- */
 function NodeTouchActions({
   onCreateTask,
   className,
@@ -99,7 +90,6 @@ function RootNode({ data }: { data: { label: string } & CollapseData }) {
   )
 }
 
-// 对话节点：柔和的"气泡"观感——圆角、muted 底、左侧圆形头像图标，明显区别于看板卡。
 function SessionNode({
   data,
 }: {
@@ -138,8 +128,6 @@ function SessionNode({
   )
 }
 
-// 看板节点：硬朗的卡片——左侧蓝色强调条 + 状态 pill，明显区别于对话气泡。
-// 智能体执行会话（headless）直接嵌进卡片底部，不再单独成节点。
 function TaskNode({
   data,
 }: {
@@ -159,7 +147,6 @@ function TaskNode({
   } & CollapseData
 }) {
   const [starting, setStarting] = useState(false)
-  // 需要我处理时整卡高亮：我的任务且待办→「我的待办」；我派发且待确认→「待我确认」。
   const isMyTodo = Boolean(data.isMine) && data.status === "todo"
   const isMyReview = Boolean(data.isReviewer) && data.status === "review"
   const highlight = isMyTodo || isMyReview

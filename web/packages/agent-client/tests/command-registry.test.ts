@@ -36,7 +36,6 @@ describe("CommandRegistry", () => {
     expect(handler).toHaveBeenCalledTimes(2)
     expect(handler.mock.calls.map(([payload]) => payload)).toEqual([{ seq: 1 }, { seq: 2 }])
 
-    // 补投后缓冲清空：第二个 handler 不再收到旧指令
     const late = vi.fn()
     registry.onCommand("map.highlight", late)
     expect(late).not.toHaveBeenCalled()
@@ -65,7 +64,6 @@ describe("CommandRegistry", () => {
     const handler = vi.fn()
     registry.onCommand("noisy", handler)
     expect(handler).toHaveBeenCalledTimes(20)
-    // 最旧的 seq 1、2 被丢弃，保留 3..22
     expect(handler.mock.calls[0][0]).toEqual({ seq: 3 })
     expect(handler.mock.calls.at(-1)?.[0]).toEqual({ seq: 22 })
   })

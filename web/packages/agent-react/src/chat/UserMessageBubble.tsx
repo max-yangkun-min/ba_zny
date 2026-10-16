@@ -40,13 +40,6 @@ interface UserMessageProps {
 export const USER_MESSAGE_MARKDOWN_CLASS =
   "prose prose-invert chat-prose max-w-none [&_li>p]:inline [&_li>p]:whitespace-pre-wrap [&_p]:whitespace-pre-wrap"
 
-/**
- * 把内联图片判定统一到 preview-dispatch 的 IMAGE_EXTS（R6 / PR7 fix）：
- * 避免"规则 A 判定非图片 → 落到 pill → 规则 B 判定是图片 → handleTextAttachmentPreview
- * 早返回"的死胡同，让 svg/heic/apng/avif 这类扩展名也有明确的预览入口。
- * name 先于 uploadedPath：服务端重命名后的路径可能丢掉扩展名，而用户上传时的
- * 原文件名是权威源。
- */
 function isImageTextAttachment(name: string, uploadedPath?: string): boolean {
   return isImageFilename(name) || isImageFilename(uploadedPath ?? "")
 }
@@ -55,7 +48,6 @@ function sessionFilePath(sessionId: string, filePath: string): string {
   return `/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(filePath)}`
 }
 
-/** 用户消息里以文字附件形式出现的图片：逐个读成 blob 地址（失败的记为 null），卸载时回收。 */
 function useAttachmentImageUrls(sessionId: string | null, filePaths: string[]): Array<string | null | undefined> {
   const client = useOptionalBladeClient()
   const key = sessionId && client && filePaths.length > 0 ? `${sessionId}\n${filePaths.join("\n")}` : null
@@ -83,7 +75,6 @@ const isSending = (message: ChatMessage) => message.status === "streaming"
 export function UserMessageBubble({ message, className }: UserMessageProps) {
   const activeSessionId = useCurrentChatSessionId()
   const client = useOptionalBladeClient()
-  // 自定义用户消息渲染器只替换气泡：消息行与图片 / 文件附件仍由这里渲染（消息顶置依赖行容器）
   const customBubble = useChatCustomization()?.renderers?.userMessage?.({ message })
   const _textContent = getTextContent(message.content)
   const fileParts = getFileParts(message.content)
@@ -105,8 +96,6 @@ export function UserMessageBubble({ message, className }: UserMessageProps) {
     </div>
   ) : null
 
-  // what-if 重跑 prompt：压成小徽章 + 步骤跳转 chip + 用户真正输入气泡。
-  // 只有在没有附件/图片时走这条快路——有附件说明是混合消息，保留完整渲染。
   const whatifParsed =
     trimmedClean &&
     imageParts.length === 0 &&
@@ -114,7 +103,6 @@ export function UserMessageBubble({ message, className }: UserMessageProps) {
     textAttachments.length === 0
       ? parseWhatIfPrompt(cleanText)
       : null
-  // 自定义渲染器优先：重跑提示也交给它（它拿到的是原始消息）
   if (whatifParsed && customBubble == null) {
     return (
       <div part="user-row" className="blade-chat-user-row flex justify-end">
@@ -162,7 +150,6 @@ export function UserMessageBubble({ message, className }: UserMessageProps) {
   ]
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
 
-  // R6：文本/未知附件预览 state
   const [preview, setPreview] = useState<{
     filename: string
     url: string
@@ -172,23 +159,14 @@ export function UserMessageBubble({ message, className }: UserMessageProps) {
     attachment: { name: string; uploadedPath?: string },
   ) => {
     if (!activeSessionId || !client) return
-    // uploadedPath 缺失兜底：历史会话里 [附件: xxx] 行没有附带"已上传到工作区路径"
-    // 后缀时，前端的 extractTextAttachments 拿不到 uploadedPath。但文件实际落在
-    // session workspace 根目录，用原文件名当路径即可。和图片附件的兜底策略保持一致。
     const pathForUrl = attachment.uploadedPath ?? attachment.name
     const url = client.buildAuthedUrl(sessionFilePath(activeSessionId, pathForUrl))
     const kind = dispatchPreview(attachment.name, url).kind
-    // 图片附件正常情况下已经被 isImageTextAttachment 过滤到 imageTextAttachments，
-    // 走 inline lightbox；但如果规则将来再次分叉或边缘情况，兜底也把它塞给
-    // ImageLightbox（single-image 模式）而不是静默无反应。
     if (kind === "image") {
       const existingIdx = lightboxImages.findIndex((img) => img.src === url)
       if (existingIdx >= 0) {
         setLightboxIndex(existingIdx)
       } else {
-        // 动态追加一条 image 到 lightbox（临时）：由于 lightboxImages 是每次
-        // render 重新计算的派生值，这里写 state 不合适——改成把 attachment 的
-        // 信息落到 preview state 以 "default" mode 显示，让用户至少能下载。
         setPreview({ filename: attachment.name, url, mode: "default" })
       }
       return
@@ -279,7 +257,6 @@ export function UserMessageBubble({ message, className }: UserMessageProps) {
           {topicAssetPills}
           <ContextAttachmentPills attachments={message.context_attachments} />
         {trimmedClean && (
-          // 原型：不对称圆角（指向发送侧的一角收窄），无边框、无内阴影。
           customBubble != null ? customBubble : <div
             part="user-bubble"
             className="blade-chat-user-bubble max-w-full rounded-[20px] rounded-br-[6px] border border-[hsl(var(--user-msg-border))] bg-[hsl(var(--user-msg-bg))] px-[18px] py-[13px] text-sm leading-[1.65] text-[hsl(var(--user-msg-fg))]">
@@ -319,7 +296,6 @@ export function ErrorMessageBlock({
   const looksLikeModelUnavailable = /no source matches this model|404/i.test(text)
   return (
     <div part="error-row" className={cn("blade-chat-error-row flex min-w-0 justify-start", className)}>
-      {/* 错误在消息流里不用红色：它多数是可重试的临时状况，红色会把整段对话变成事故现场。 */}
       <div className="min-w-0 max-w-full whitespace-pre-wrap break-words border-l-[3px] border-[hsl(var(--border))] px-3 py-1 text-left text-sm leading-7 text-[hsl(var(--muted-foreground))] [overflow-wrap:anywhere]">
         {text}
         {looksLikeModelUnavailable ? (

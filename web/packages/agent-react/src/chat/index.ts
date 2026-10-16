@@ -1,4 +1,3 @@
-// 聊天组件（第一方内部）：由 internal.ts 整体转出。本文件由脚本按各模块的导出生成，新增模块后重新生成。
 export { AgentLoopBlock } from "./AgentLoopBlock"
 export { AskUserQuestionBlock, parseAskUserQuestion, parseAskUserQuestionError } from "./AskUserQuestionBlock"
 export type { AskUserQuestionData, AskUserQuestionError, AskUserAnswerData } from "./AskUserQuestionBlock"

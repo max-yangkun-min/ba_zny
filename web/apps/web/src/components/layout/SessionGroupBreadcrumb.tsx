@@ -2,7 +2,6 @@ import { chatGroupsApi, useSessionDetail, useSessionStore } from "@/agent"
 import { useQuery } from "@tanstack/react-query"
 import { Link } from "wouter"
 
-/** Shows the owning chat group for group sessions and links back to it. */
 export function SessionGroupBreadcrumb({ className = "" }: { className?: string }) {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const groupId = useSessionDetail(activeSessionId)?.chat_group_id ?? null

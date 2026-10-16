@@ -7,7 +7,6 @@ import { useState } from "react"
 import { toast } from "sonner"
 import { BladeHomeHint, type DaemonInstance } from "./runtime-shared"
 
-// 「我的电脑」里单台电脑的详情卡片（远程电脑、云电脑沙盒）与连接程序升级入口。
 
 type UpgradeCheck = {
   current_version?: string | null
@@ -22,16 +21,6 @@ type UpgradeCheck = {
 type CliSessionSummary = { session_id: string; done: boolean }
 type CliSessionList = { sessions: CliSessionSummary[] }
 
-/**
- * 「检测升级」。
- *
- * 分两步：先检测再升级，不做成一键。升级会重启连接程序、打断那台电脑上正在跑的
- * 命令和会话，用户有权先知道会付出什么代价再决定。
- *
- * 判断依据是二进制的 sha256 而不是版本号——dev 构建的版本号全是 "dev"，比不出来。
- * 所以文案是「与服务端版本不一致」而不是「有新版本」：哈希判断不了新旧，
- * 开发机上的连接程序完全可能比服务端还新。
- */
 function DaemonUpgradeButton({
   instance,
   onDone,
@@ -210,15 +199,12 @@ export function DaemonCard({
   })
 
   return (
-    // 用 div 而不是原生 button：行内嵌了重命名输入框和操作按钮，
-    // 套在 button 里是非法嵌套。
     <div
       className={`${embedded
         ? "flex w-full items-center gap-3 px-4 py-3 text-left transition-colors"
         : "flex w-full items-center gap-3 rounded-xl border-2 px-4 py-2.5 text-left transition-colors"
       } ${
         instance.online
-            // 原来的 hover:border-[hsl(var(--primary))/0.4] 是无效声明，悬停时边框色回到 currentColor，这里写成等价形式
             ? "border-border bg-card hover:border-current"
             : "border-border bg-card opacity-60"
       }`}
@@ -286,8 +272,6 @@ export function DaemonCard({
           <span className="truncate">
             {instance.workspace || instance.hostname || ""}
           </span>
-          {/* 这里是这台电脑在后端的记录号（dmi_ 开头），排查问题时和日志、
-              /api/daemon/instances 对得上。整机指纹放右下角的「设备签名」。 */}
           <span className="shrink-0 font-mono text-[10px] opacity-50">{instance.id}</span>
         </div>
         <div className="mt-0.5 flex min-w-0 items-center gap-3 text-[11px] text-muted-foreground">
@@ -302,8 +286,6 @@ export function DaemonCard({
               <BladeHomeHint />
           </div>
         ) : null}
-        {/* 设备签名单独占一行：它是整机指纹，长度接近一个 UUID，
-            跟别的信息挤在同一行只会把那些信息压成截断。 */}
         <div className="mt-0.5 flex min-w-0">
           <span
             className="truncate font-mono text-[10px] text-muted-foreground opacity-50"
@@ -353,11 +335,6 @@ export function DaemonCard({
   )
 }
 
-/**
- * 云沙盒那一栏的详情卡片，纯展示。
- *
- * 智能体固定使用的沙盒信息。
- */
 export function SandboxCard({
   description,
   versionLabel,

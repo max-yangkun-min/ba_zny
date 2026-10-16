@@ -17,11 +17,6 @@ import sqlalchemy as sa
 from blade_agent.host.db_models import Base
 
 
-# ---------------------------------------------------------------------------
-# auth.py / api_keys.py（工作包 02）
-# ---------------------------------------------------------------------------
-
-
 class AuthUser(Base):
     __tablename__ = "users"
 
@@ -29,10 +24,9 @@ class AuthUser(Base):
     username = sa.Column(sa.Text, nullable=False, unique=True)
     password_hash = sa.Column(sa.Text, nullable=False, server_default="")
     created_at = sa.Column(sa.Text, nullable=False)
-    avatar_url = sa.Column(sa.Text, nullable=True)  # 历史 ALTER 补列
-    display_name = sa.Column(sa.Text, nullable=True)  # 历史 ALTER 补列
-    # 组织归属，从 bo 的组织接口同步（空串=未归属）。用于「同组织才可互相指派」。
-    org_id = sa.Column(sa.Text, nullable=True)  # 历史 ALTER 补列
+    avatar_url = sa.Column(sa.Text, nullable=True)
+    display_name = sa.Column(sa.Text, nullable=True)
+    org_id = sa.Column(sa.Text, nullable=True)
 
 
 class DaemonInstanceRow(Base):
@@ -76,7 +70,6 @@ class SessionComputerRow(Base):
 
     session_id = sa.Column(sa.Text, nullable=False)
     daemon_id = sa.Column(sa.Text, nullable=False)
-    # 冗余存一份：校验隔离时不必先 join daemon_instances，用户注销时能一把删干净。
     user_id = sa.Column(sa.Text, nullable=False)
     enabled = sa.Column(sa.Boolean, nullable=False, server_default=sa.true())
     created_at = sa.Column(sa.Text, nullable=False)
@@ -91,7 +84,7 @@ class OAuthAccount(Base):
         sa.Index("idx_oauth_accounts_union_id", "union_id"),
     )
 
-    id = sa.Column(sa.Integer, primary_key=True, autoincrement=True)  # 原 AUTOINCREMENT
+    id = sa.Column(sa.Integer, primary_key=True, autoincrement=True)
     user_id = sa.Column(sa.Text, nullable=False)
     provider = sa.Column(sa.Text, nullable=False)
     provider_user_id = sa.Column(sa.Text, nullable=False)
@@ -165,7 +158,6 @@ class UserApiKey(Base):
     __tablename__ = "user_api_keys"
     __table_args__ = (
         sa.Index("idx_user_api_keys_user", "user_id", "revoked_at"),
-        # 活跃 key 按 hash 查的 partial index —— 两个方言各给一次 where
         sa.Index(
             "idx_user_api_keys_hash_active",
             "key_hash",
@@ -177,13 +169,13 @@ class UserApiKey(Base):
     id = sa.Column(sa.Text, primary_key=True)
     user_id = sa.Column(sa.Text, nullable=False)
     name = sa.Column(sa.Text, nullable=False)
-    key_hash = sa.Column(sa.Text, nullable=False, unique=True)  # 全表 UNIQUE(非 partial)
+    key_hash = sa.Column(sa.Text, nullable=False, unique=True)
     key_prefix = sa.Column(sa.Text, nullable=False)
     key_suffix = sa.Column(sa.Text, nullable=False)
     created_at = sa.Column(sa.Text, nullable=False)
     last_used_at = sa.Column(sa.Text, nullable=True)
     revoked_at = sa.Column(sa.Text, nullable=True)
-    plaintext = sa.Column(sa.Text, nullable=True)  # 历史 ALTER 补列;业务依赖,不能丢
+    plaintext = sa.Column(sa.Text, nullable=True)
     managed = sa.Column(
         sa.Boolean,
         nullable=False,
@@ -214,18 +206,13 @@ class SdkAuthorizationToken(Base):
     created_at = sa.Column(sa.Text, nullable=False)
 
 
-# ---------------------------------------------------------------------------
-# prod_solution_store.py（工作包 03）
-# ---------------------------------------------------------------------------
-
-
 class ProdSolutionRow(Base):
     __tablename__ = "prod_solution"
 
-    id = sa.Column(sa.Text, primary_key=True)  # ps_{uuid4hex[:12]}
+    id = sa.Column(sa.Text, primary_key=True)
     name = sa.Column(sa.Text, nullable=False)
     description = sa.Column(sa.Text, nullable=True)
-    status = sa.Column(sa.Text, nullable=False, server_default="draft")  # draft/published
+    status = sa.Column(sa.Text, nullable=False, server_default="draft")
     current_dag_version = sa.Column(sa.Integer, nullable=False, server_default=sa.text("0"))
     current_architecture_version = sa.Column(
         sa.Integer, nullable=False, server_default=sa.text("0")
@@ -233,9 +220,8 @@ class ProdSolutionRow(Base):
     created_by = sa.Column(sa.Text, nullable=False)
     created_at = sa.Column(sa.Text, nullable=False)
     updated_at = sa.Column(sa.Text, nullable=False)
-    # —— 以下 6 列是历史 _ensure_column 补的(prod_solution_store.py:127-133) ——
-    session_id = sa.Column(sa.Text, nullable=True)  # legacy
-    ai_assist = sa.Column(sa.Boolean, nullable=False, server_default=sa.false())  # legacy
+    session_id = sa.Column(sa.Text, nullable=True)
+    ai_assist = sa.Column(sa.Boolean, nullable=False, server_default=sa.false())
     flow_session_id = sa.Column(sa.Text, nullable=True)
     flow_ai_assist = sa.Column(sa.Boolean, nullable=False, server_default=sa.false())
     architecture_session_id = sa.Column(sa.Text, nullable=True)
@@ -249,14 +235,14 @@ class ProdSolutionDag(Base):
         sa.Index("idx_prod_solution_dag_solution_version", "prod_solution_id", "version"),
     )
 
-    id = sa.Column(sa.Integer, primary_key=True, autoincrement=True)  # 纯代理键,业务从不读
+    id = sa.Column(sa.Integer, primary_key=True, autoincrement=True)
     prod_solution_id = sa.Column(sa.Text, nullable=False)
     version = sa.Column(sa.Integer, nullable=False)
     nodes_json = sa.Column(sa.Text, nullable=False)
-    edges_json = sa.Column(sa.Text, nullable=False)  # 遗留,恒 '[]'
+    edges_json = sa.Column(sa.Text, nullable=False)
     viewport_json = sa.Column(sa.Text, nullable=True)
     change_message = sa.Column(sa.Text, nullable=True)
-    change_type = sa.Column(sa.Text, nullable=False)  # save/workspace/publish/rollback
+    change_type = sa.Column(sa.Text, nullable=False)
     rollback_from_version = sa.Column(sa.Integer, nullable=True)
     is_published = sa.Column(sa.Boolean, nullable=False, server_default=sa.false())
     created_by = sa.Column(sa.Text, nullable=False)
@@ -288,11 +274,6 @@ class ProdSolutionArchitecture(Base):
     created_at = sa.Column(sa.Text, nullable=False)
 
 
-# ---------------------------------------------------------------------------
-# workspace_assistant_store.py（工作包 03）
-# ---------------------------------------------------------------------------
-
-
 class ProdWorkspaceAssistantSession(Base):
     __tablename__ = "prod_workspace_assistant_session"
     __table_args__ = (
@@ -305,11 +286,6 @@ class ProdWorkspaceAssistantSession(Base):
     session_id = sa.Column(sa.Text, nullable=False)
     created_at = sa.Column(sa.Text, nullable=False)
     updated_at = sa.Column(sa.Text, nullable=False)
-
-
-# ---------------------------------------------------------------------------
-# services/multica.py（工作包 03）
-# ---------------------------------------------------------------------------
 
 
 class MulticaUserTokenMap(Base):
@@ -370,24 +346,18 @@ class QueuedChatMessageRow(Base):
         sa.Index("idx_queued_chat_messages_session", "session_id", "status", "position"),
     )
 
-    id = sa.Column(sa.Text, primary_key=True)  # qm_{uuid4hex[:12]}
+    id = sa.Column(sa.Text, primary_key=True)
     session_id = sa.Column(sa.Text, nullable=False)
     client_request_id = sa.Column(sa.Text, nullable=True)
     position = sa.Column(sa.Integer, nullable=False)
     content = sa.Column(sa.Text, nullable=False)
     version = sa.Column(sa.Integer, nullable=False, server_default=sa.text("1"))
-    # pending | delivering | claimed | consumed | cancelled
     status = sa.Column(sa.Text, nullable=False)
     target_run_id = sa.Column(sa.Text, nullable=True)
     execution_id = sa.Column(sa.Text, nullable=True)
     error = sa.Column(sa.Text, nullable=True)
     created_at = sa.Column(sa.Text, nullable=False)
     updated_at = sa.Column(sa.Text, nullable=False)
-
-
-# ---------------------------------------------------------------------------
-# admin_dashboard/rollup.py（运营中心趋势预聚合）
-# ---------------------------------------------------------------------------
 
 
 class AdminTrendDaily(Base):
@@ -400,7 +370,7 @@ class AdminTrendDaily(Base):
 
     __tablename__ = "admin_trend_daily"
 
-    day = sa.Column(sa.Text, primary_key=True)  # 北京时间日期 YYYY-MM-DD
+    day = sa.Column(sa.Text, primary_key=True)
     calls = sa.Column(sa.Integer, nullable=False, server_default=sa.text("0"))
     errors = sa.Column(sa.Integer, nullable=False, server_default=sa.text("0"))
     latency_bins = sa.Column(sa.Text, nullable=False, server_default="{}")
@@ -415,7 +385,7 @@ class AdminTrendDailyUser(Base):
         sa.Index("idx_admin_trend_daily_user_user", "user_id"),
     )
 
-    day = sa.Column(sa.Text, primary_key=True)  # 北京时间日期 YYYY-MM-DD
+    day = sa.Column(sa.Text, primary_key=True)
     user_id = sa.Column(sa.Text, primary_key=True)
 
 

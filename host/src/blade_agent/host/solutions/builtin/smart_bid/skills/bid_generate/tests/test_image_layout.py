@@ -38,12 +38,10 @@ def _doc_with_toc_and_body():
     from docx import Document
 
     d = Document()
-    # 目录页：含"目录"标题 + 条目"三、其他资料"（不能被当成锚点）
     d.add_paragraph("目    录")
     d.add_paragraph("一、投标函")
     d.add_paragraph("三、其他资料")
     d.add_page_break()
-    # 正文章节
     d.add_paragraph("一、投标人基本情况表").runs[0].bold = True
     d.add_paragraph("我方已研究招标文件全部内容。")
     d.add_paragraph("六、其他资料").runs[0].bold = True
@@ -55,24 +53,18 @@ def test_enumerate_anchors_excludes_toc_entries():
     d = _doc_with_toc_and_body()
     anchors = enumerate_image_anchors(d)
     texts = [a["text"] for a in anchors]
-    # 目录页的"三、其他资料"不应出现（这是之前把图插进目录的根因）
     assert "三、其他资料" not in texts, texts
-    # 正文章节应出现
     assert "六、其他资料" in texts, texts
     assert "一、投标人基本情况表" in texts, texts
-    # anchor_id 形如 a{index}
     assert all(a["anchor_id"].startswith("a") for a in anchors), anchors
 
 
 def test_extract_image_plan_tolerant():
-    # 标准
     assert extract_image_plan({"image_plan": [{"filename": "x.png", "after_anchor_id": "a6"}]}) == [
         {"filename": "x.png", "after_anchor_id": "a6"}
     ]
-    # 别名 key
     got = extract_image_plan({"images": [{"file": "y.png", "anchor": "a3"}]})
     assert got == [{"filename": "y.png", "after_anchor_id": "a3"}], got
-    # 无图片计划
     assert extract_image_plan({"entries": []}) == []
 
 
@@ -89,7 +81,6 @@ def test_apply_image_plan_inserts_at_chosen_anchor():
     ]
     ins, titles, sections, uncertain = apply_image_plan(d, plan, imgs, width=Cm(10))
     assert ins == 2 and not uncertain, (ins, uncertain)
-    # 两张图都标 llm_anchor（按锚点插入，不是兜底）
     assert all(v == "llm_anchor" for v in sections.values()), sections
 
 
@@ -97,14 +88,12 @@ def test_unplaced_images_appended_to_appendix_with_numbering():
     """默认（image_plan 空）：图片统一追加到"其他资料"分区之后，按 附件一、附件二 顺延编号。"""
     from docx.shared import Cm
 
-    d = _doc_with_toc_and_body()  # 含正文 "六、其他资料" + 说明段
+    d = _doc_with_toc_and_body()
     imgs = _make_pngs(["营业执照.png", "安全生产许可证.png"])
     ins, titles, sections, uncertain = apply_image_plan(d, [], imgs, width=Cm(10))
     assert ins == 2 and not uncertain, (ins, uncertain)
-    # 顺延编号
     assert any(t.startswith("附件一：") for t in titles), titles
     assert any(t.startswith("附件二：") for t in titles), titles
-    # 追加位置在正文"六、其他资料"之后（不在目录页）
     texts = [p.text for p in d.paragraphs]
     other_idx = next(i for i, t in enumerate(texts) if t.strip() == "六、其他资料")
     att_idx = next(i for i, t in enumerate(texts) if t.startswith("附件一："))

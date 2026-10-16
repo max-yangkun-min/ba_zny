@@ -23,16 +23,10 @@ type windowsStableDirectory struct {
 }
 
 func openWindowsStableDirectory(path string) (*windowsStableDirectory, error) {
-	// The configured root is trusted by the server and may legitimately live
-	// below a system alias. Check only the selected leaf here; descendants are
-	// checked relative to an already-pinned directory in child/openFile.
 	configuredPath, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
 	}
-	// Preserve an extended-length prefix for I/O. It is significant to Win32
-	// path parsing (for example, names with trailing dots/spaces); comparison
-	// helpers normalize only their temporary copies.
 	configuredPath = filepath.Clean(configuredPath)
 	info, err := os.Lstat(configuredPath)
 	if err != nil {
@@ -70,9 +64,6 @@ func (d *windowsStableDirectory) close() {
 	}
 }
 
-// verify confirms that the path selected by the server still names the same
-// directory as the initial handle. A replacement with another directory
-// inside the workspace must be rejected just as an external junction is.
 func (d *windowsStableDirectory) verify() error {
 	if d == nil || d.file == nil {
 		return ErrPathChanged
@@ -220,8 +211,6 @@ func openSessionHistoryDirectory(workspace, sessionID string) (*windowsStableDir
 	}
 	defer sessionDir.close()
 
-	// SessionManager's modern-layout predicate requires both directories. A
-	// present session missing either one is an indexed legacy session.
 	workspaceLayout, err := sessionDir.child("workspace")
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, ErrLegacySessionLayout
@@ -242,7 +231,6 @@ func openSessionHistoryDirectory(workspace, sessionID string) (*windowsStableDir
 
 	historyDir, err := bladeDir.child("history")
 	if errors.Is(err, os.ErrNotExist) {
-		// A modern session can be observed before its first history write.
 		return nil, errHistoryNotCreated
 	}
 	if err != nil {

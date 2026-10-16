@@ -387,7 +387,7 @@
   }
 }
 
-/* Animate only real sampled digits and the running status indicator. */
+
 .console-number { display: inline-block; font: inherit; color: inherit; white-space: nowrap; }
 .console-digit-slot { display: inline-block; overflow: hidden; vertical-align: bottom; line-height: 1.25; }
 .console-digit { display: inline-block; animation: console-digit-in 480ms cubic-bezier(.16, 1, .3, 1) both; }
@@ -412,7 +412,7 @@
   .session-console *, .session-console *::after { animation: none !important; transition: none !important; }
 }
 
-/* Monitor dimensions stay wide at every viewport; the stand is outside. */
+
 .console-grid, .console-grid.density-12, .console-grid.density-24, .console-grid.density-40 {
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
   align-items: start;
@@ -460,8 +460,7 @@
   .computer-actions button { padding: 3px 5px; }
 }
 
-/* Physical enclosure: glass bezel, brushed aluminium chin and tapered foot.
-   Only the hardware uses neutral metal; screen colours follow the app theme. */
+
 .computer-frame {
   position: relative;
   padding: 3px 3px 0;
@@ -512,7 +511,7 @@
   .sandbox-meters strong { font-size: 19px; }
 }
 
-/* Perspective and layout are independent segmented controls. */
+
 .console-actions { flex-wrap: wrap; }
 .console-view { margin: 0; min-width: 0; gap: 2px; padding: 3px; border: 1px solid var(--console-line); border-radius: 9px; }
 .console-view button { border: 0; padding: 6px 9px; }

@@ -20,7 +20,6 @@ const OPTIONS = {
   lineNumbersMinChars: 3,
   guides: { indentation: true, bracketPairs: true, highlightActiveIndentation: true },
   folding: true,
-  // Windows Chrome 的 ui-monospace 即 Consolas；行高 1.55 左右排版才紧凑。
   fontSize: 13,
   lineHeight: 20,
   fontFamily: 'Consolas, ui-monospace, "SF Mono", SFMono-Regular, Menlo, "Microsoft YaHei", monospace',

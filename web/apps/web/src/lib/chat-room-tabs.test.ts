@@ -32,7 +32,6 @@ describe("openTab", () => {
 
 describe("closeTab", () => {
   it("关掉当前标签回公屏", () => {
-    // 跳到相邻标签还得解释为什么是左边那个；回公屏是唯一不需要解释的选择。
     const state = openTab(openTab(INITIAL_TABS, "a.pdf"), "b.md")
     expect(closeTab(state, "b.md")).toEqual({ tabs: ["a.pdf"], active: PUBLIC_TAB })
   })

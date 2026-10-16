@@ -71,7 +71,6 @@ def test_issue_worked_example_ttft_and_decode() -> None:
             stream_duration_ms=300,
             usage={"prompt_tokens": 10, "completion_tokens": 30},
         ),
-        # 只有真实请求边界、没有 TTFT 也没有 usage：不进 TTFT/解码/token 分母。
         _assistant("a3-no-token", duration_ms=50),
     ]
     reported = fold_session_stats(_snapshot(entries=entries))
@@ -171,7 +170,6 @@ def test_failed_and_cancelled_requests_do_not_enter_success_averages() -> None:
     assert requests["success"] == 1
     assert requests["error"] == 1
     assert requests["cancelled"] == 1
-    # 失败/取消耗时计入总耗时样本，但不进 TTFT/解码平均。
     assert reported["total"]["model_duration_ms"]["sample_count"] == 3
     assert reported["total"]["model_duration_ms"]["total"] == 1400
     assert reported["total"]["ttft_ms"]["sample_count"] == 1
@@ -184,7 +182,6 @@ def test_usage_only_legacy_message_is_not_a_request_sample() -> None:
         "role": "assistant", "content": "x", "_usage": {"prompt_tokens": 5, "completion_tokens": 5},
     }}
     reported = fold_session_stats(_snapshot(entries=[legacy]))
-    # 旧消息只有 usage 时不能据此编造请求状态。
     assert reported["total"]["model_requests"]["sample_count"] == 0
     assert reported["total"]["prompt_tokens"]["total"] == 5
 
@@ -212,7 +209,6 @@ def test_compaction_is_listed_separately_and_does_not_reduce_samples() -> None:
     total = reported["total"]
     assert total["compaction_duration_ms"]["sample_count"] == 1
     assert total["compaction_duration_ms"]["total"] == 5000
-    # 压缩不得减少旧的模型/工具样本，也不并入它们的平均。
     assert total["model_requests"]["sample_count"] == 1
     assert total["tool_duration_ms"]["sample_count"] == 1
     assert total["tool_duration_ms"]["total"] == 300
@@ -237,7 +233,6 @@ def test_deprecated_and_rewound_runs_are_excluded() -> None:
             "run_id": "r1", "scope": "chat", "anchor_entry_id": "kept",
             "started_at": "2026-01-01T00:00:00+00:00", "duration_ms": 1000, "status": "completed",
         }},
-        # anchor 已不在有效条目里 → 这次运行被 rewind 掉。
         {"kind": "run_timing", "loop_name": "root", "data": {
             "run_id": "r2", "scope": "chat", "anchor_entry_id": "rewound",
             "started_at": "2026-01-01T00:00:00+00:00", "duration_ms": 9000, "status": "completed",
@@ -265,7 +260,6 @@ def test_deprecated_and_rewound_runs_are_excluded() -> None:
     assert reported["main"]["chat_turn_duration_ms"]["sample_count"] == 1
     assert reported["subagents"]["subagent_run_duration_ms"]["total"] == 400
     assert reported["subagents"]["subagent_run_count"] == 1
-    # 首 token 投递延迟与 provider TTFT 分开统计。
     assert reported["main"]["first_token_delivery_ms"]["value"] == 20.0
     assert reported["main"]["ttft_ms"]["value"] == 1.0
 
@@ -290,7 +284,6 @@ def test_total_merges_raw_fractions_instead_of_averaging_averages() -> None:
     entries = [_assistant("m1", duration_ms=100, first_token_ms=100)]
     children = [_assistant("c1", duration_ms=300, first_token_ms=300, loop_name="agent:aa")]
     reported = fold_session_stats(_snapshot(entries=entries, child_entries=children))
-    # main=100ms(1 样本) 与 subagents=300ms(1 样本) 的 total 必须是 200ms。
     assert reported["main"]["ttft_ms"]["value"] == 100.0
     assert reported["subagents"]["ttft_ms"]["value"] == 300.0
     assert reported["total"]["ttft_ms"]["value"] == 200.0
@@ -414,8 +407,6 @@ def test_deprecated_run_anchor_does_not_feed_turn_average() -> None:
     reported = fold_session_stats(
         _snapshot(entries=entries, annotations=annotations)
     )
-    # 两条运行都挂在 a1 上，但 a1 没有被排除，所以两条都算——这里验证的是
-    # 「anchor 本身被 deprecated」时才丢弃。
     assert reported["main"]["chat_turn_duration_ms"]["sample_count"] == 2
 
     dropped = fold_session_stats(

@@ -47,9 +47,6 @@ from paths_io import (
 )
 
 
-# --------------------------------------------------------------------------- #
-# 输出路径解析（模板 / 招标文件 / 资质图片）
-# --------------------------------------------------------------------------- #
 def _session_search_roots(session_dir: Path) -> list[Path]:
     """会话内可作为相对路径锚点的目录，供 _resolve_input 容错匹配。
 
@@ -68,7 +65,7 @@ def _resolve_output_template(session_dir: Path, template_file: str) -> Path:
                 template_file, kind="template", search_roots=_session_search_roots(session_dir)
             )
         except FileNotFoundError:
-            pass  # 显式路径解析失败时，回退到步骤 2 拆出来的模板
+            pass
     extracted = prepared_dir / EXTRACTED_TEMPLATE_NAME
     if extracted.is_file() and extracted.stat().st_size > 0:
         return extracted
@@ -93,13 +90,11 @@ def _resolve_output_tender(session_dir: Path, tender_file: str) -> Path | None:
                 tender_file, kind="tender", search_roots=_session_search_roots(session_dir)
             )
         except FileNotFoundError:
-            pass  # 显式路径解析失败时，回退到步骤 2 已复制好的招标文件
+            pass
     for suffix in ("*.docx", "*.doc", "*.pdf"):
         for candidate in sorted(prepared_dir.glob(suffix)):
             if candidate.is_file() and candidate.stat().st_size > 0:
                 return candidate
-    # 兜底：从会话目录里按关键词自动发现招标文件；找不到返回 None。
-    # （不再指向任何写死的演示盘符路径。）
     try:
         return _resolve_input("", kind="tender", search_roots=_session_search_roots(session_dir))
     except FileNotFoundError:
@@ -136,9 +131,6 @@ def _resolve_image_paths(session_dir: Path, qualification_images: Any) -> list[P
     return paths
 
 
-# --------------------------------------------------------------------------- #
-# Run/段落级填写原语
-# --------------------------------------------------------------------------- #
 def _replace_text_in_runs(paragraph: Any, replacements: dict[str, str]) -> bool:
     changed = False
     for run in paragraph.runs:
@@ -179,12 +171,6 @@ def _fill_first_field_slot(paragraph: Any, value: str) -> bool:
     return False
 
 
-# --------------------------------------------------------------------------- #
-# 通用确认值填充：把用户确认的值落到任意"带 label 且仍空"的占位
-# （段落下划线 / 表格格），按字段 canonical 匹配——覆盖所有字段，让确认循环收敛。
-# --------------------------------------------------------------------------- #
-# 智能体回传确认值时常给 key 加这些前缀（如"公司地址"），匹配前先剥掉。
-# 注意：法定代表人/委托代理人/项目负责人 这类**有区分意义**的前缀不剥。
 _CONFIRM_KEY_PREFIXES = ("公司", "投标人", "投标单位", "本公司", "我公司", "我方", "贵公司")
 
 
@@ -234,7 +220,6 @@ def _fill_remaining_labeled_slots(doc: Any, fields: dict[str, str]) -> int:
     if not lookup:
         return 0
     filled = 0
-    # —— 段落 ——
     for paragraph in doc.paragraphs:
         runs = _paragraph_unfilled_slots(paragraph)
         if not runs:
@@ -252,7 +237,6 @@ def _fill_remaining_labeled_slots(doc: Any, fields: dict[str, str]) -> int:
         if value:
             _set_placeholder_run(runs[0], value)
             filled += 1
-    # —— 表格 ——
     for table in doc.tables:
         for row in table.rows:
             cells = _unique_row_cells(row)
@@ -442,7 +426,7 @@ def apply_all_fills(doc: Any, fields: dict[str, str], plan: Any) -> dict[str, An
     抽成一处可避免 inspect_bid_fill_requirements 与 create_bid_docx 两份拷贝长期漂移
     （否则两边判定口径不一致，预演说"还缺"落盘后却已填，反复问用户）。
     """
-    from llm_fill import apply_fill_plan  # 延迟导入避免模块环
+    from llm_fill import apply_fill_plan
 
     apply_result = apply_fill_plan(doc, plan)
     fallback_result = _auto_fill_bid_letter(doc, fields)
@@ -499,9 +483,6 @@ def _cleanup_known_field_residue(doc: Any, fields: dict[str, str]) -> int:
     return count
 
 
-# --------------------------------------------------------------------------- #
-# 封面字段填写
-# --------------------------------------------------------------------------- #
 def _replace_cover_fields(doc: Any, fields: dict[str, str]) -> int:
     count = 0
     project_name = _field_value(fields, "招标项目名称")
@@ -537,12 +518,8 @@ def _fill_common_name_id_line(
     text = paragraph.text.strip()
     if "姓名" not in text and "身份证号码" not in text:
         return False
-    # 用 _run_is_field_slot 收集（含已填 run）以保持位置稳定：第 0 个空位=姓名、第 1 个=身份证号。
     slots = [run for run in paragraph.runs if _run_is_field_slot(run)]
     if "性别" in text and "身份证号码" in text:
-        # 按位置对齐写入：姓名→第 0 个空位，身份证号→第 1 个空位。
-        # 缺值就**跳过该空位**（不要像旧实现那样 filter 掉空姓名后 zip 错位，把身份证号挤进姓名位）；
-        # 且只填仍为空的占位（_run_is_unfilled_slot），避免覆盖 apply_fill_plan 已填对的值。
         if len(slots) < 2:
             return False
         wrote = False
@@ -569,9 +546,6 @@ def _fill_common_date_line(paragraph: Any, bid_date: str) -> bool:
     return False
 
 
-# --------------------------------------------------------------------------- #
-# 表格填写
-# --------------------------------------------------------------------------- #
 def _cell_text(cell: Any) -> str:
     return "\n".join(paragraph.text for paragraph in cell.paragraphs).strip()
 
@@ -732,9 +706,6 @@ def _auto_fill_known_bid_tables(doc: Any, fields: dict[str, str]) -> int:
                 elif "是否存在" in row_text:
                     count += int(_fill_first_empty_cell_after_label(cells, ("是否存在",), "不存在招标文件第2章投标须知第4.3款规定的任何一种情形（第10项除外）。"))
         if "建造师注册编号" in table_text or "注册建造师执业资格等级" in table_text:
-            # 项目负责人简要情况表：label 列顺序在不同模板里会变（如 姓名｜性别｜身份证号码 vs
-            # 姓名｜身份证号码｜性别 vs 姓名｜身份证号码｜职务），所以一律用 label-driven 查找，
-            # 不再做 cells[1] / cells[3] 这种位置硬编码（之前的 bug：性别栏被写成身份证号）。
             for row in table.rows:
                 cells = _unique_row_cells(row)
                 count += int(_fill_first_empty_cell_after_label(cells, ("姓名", "姓 名"), manager))
@@ -776,9 +747,6 @@ def _auto_fill_table_fields(doc: Any, fields: dict[str, str]) -> int:
     return count
 
 
-# --------------------------------------------------------------------------- #
-# 通用字段（封面 + 法人 / 授权 / 项目负责人段落）
-# --------------------------------------------------------------------------- #
 def _auto_fill_common_template_fields(doc: Any, fields: dict[str, str]) -> int:
     count = 0
     project_label = _project_label(fields)
@@ -851,9 +819,6 @@ def _auto_fill_common_template_fields(doc: Any, fields: dict[str, str]) -> int:
     return count
 
 
-# --------------------------------------------------------------------------- #
-# 投标函主流程
-# --------------------------------------------------------------------------- #
 def _find_bid_letter_range(doc: Any) -> tuple[int, int] | None:
     paragraphs = doc.paragraphs
     for index, paragraph in enumerate(paragraphs):

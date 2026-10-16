@@ -55,7 +55,6 @@ func TestBeginRecoversLostResponseWithoutReplayingOtherOperations(t *testing.T) 
 						_, _ = w.Write([]byte(`{"accepted":`))
 						w.(http.Flusher).Flush()
 					}
-					// Drop even after acceptance, not merely before any request was sent.
 					conn, _, err := w.(http.Hijacker).Hijack()
 					if err != nil {
 						t.Error(err)

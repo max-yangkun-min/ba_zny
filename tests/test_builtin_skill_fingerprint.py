@@ -14,8 +14,6 @@ def test_fingerprint_matches_uploaded_files_in_go_path_order(tmp_path: Path) -> 
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(name, encoding="utf-8")
 
-    # Reproduce the receiver's sort after extracting the transmitted archive,
-    # independently of pathlib's component ordering used by the old sender.
     digest = hashlib.sha256()
     with tarfile.open(fileobj=io.BytesIO(_build_tar(tmp_path))) as archive:
         for entry in sorted(archive.getmembers(), key=lambda member: member.name):

@@ -71,7 +71,6 @@ export function useFollowupInteraction(): (event: FollowupInteractionEvent) => v
       try {
         callback?.(event)
       } catch {
-        // 宿主的分析回调不得阻断交互。
       }
     },
     [callback],

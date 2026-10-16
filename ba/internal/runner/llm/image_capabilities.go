@@ -11,9 +11,6 @@ var ErrImageInputUnsupported = errors.New("当前模型不支持图片输入，�
 
 type imageCapabilityKey struct{ endpoint, model, epoch string }
 
-// Match Python's process-local endpoint/model override. The frozen epoch comes
-// from its existing reset points; credentials never enter the durable policy.
-// A small FIFO bounds process memory, including obsolete reset epochs.
 var textOnlyModels = struct {
 	sync.RWMutex
 	keys  map[imageCapabilityKey]struct{}

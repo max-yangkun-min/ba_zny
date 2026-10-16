@@ -136,7 +136,6 @@ export const SkillCompletionMenu = forwardRef<SkillCompletionMenuRef, SkillCompl
                     >
                       <span className="flex items-center gap-1.5">
                         <span className="text-sm font-medium">{skillDisplayName(item)}</span>
-                        {/* 主体是固定流程的技能:运行时不即兴、不中途问人,先让用户知道。 */}
                         {item.hasFlow ? (
                           <span
                             title="这个技能按固定流程执行:步骤事先编排好,运行中不会即兴发挥,也不会中途问你"
@@ -145,7 +144,6 @@ export const SkillCompletionMenu = forwardRef<SkillCompletionMenuRef, SkillCompl
                             ⚡ 固定流程
                           </span>
                         ) : null}
-                        {/* 未安装的 Hub 技能选中后要多走一步安装，先让用户看见。 */}
                         {item.installed === false ? (
                           <span className="shrink-0 rounded-full bg-[hsl(var(--muted))] px-1.5 py-px text-[10px] text-[hsl(var(--muted-foreground))]">
                             未安装

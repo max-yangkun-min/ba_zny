@@ -47,7 +47,6 @@ function readEntries(storageKey: string | null): InputHistoryEntry[] {
       return []
     }
 
-    // Session-local old formats deliberately expire rather than guessing identity from names.
     return parsed.flatMap((value) => {
       const entry = copyEntry(value)
       return entry ? [entry] : []
@@ -90,7 +89,6 @@ export function useInputHistory(sessionId: string | null, client?: BladeClient) 
       try {
         window.sessionStorage.setItem(storageKey, JSON.stringify(nextEntries))
       } catch {
-        // 忽略 sessionStorage 写入失败，避免打断输入流程
       }
     },
     [storageKey, generation],

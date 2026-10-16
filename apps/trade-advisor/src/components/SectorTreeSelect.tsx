@@ -1,18 +1,9 @@
-// ============================================================
-// 板块下拉树选择器（一级行业 → 二级细分）
-// ------------------------------------------------------------
-// 2026-10-07 用户重构要求：
-//   - 板块严格对应同花顺行业分类（非概念）
-//   - 有细分的作为下级，下拉式选择
-//   - 红黑白三色，简洁不花哨
-// ============================================================
 
 import { useState, useRef, useEffect, useMemo } from "react";
 import { useDialogFocus } from "./ModalShell";
 import { type SectorNode } from "../sector-tree";
 
 interface Props {
-  /** 已选中的板块名（含一级和二级） */
   selected: string[];
   onChange: (next: string[]) => void;
 }
@@ -53,7 +44,6 @@ export default function SectorTreeSelect({ selected, onChange }: Props) {
   useEffect(() => { void refresh(); }, []);
   const stats = { lv1: tree.length, lv2: tree.reduce((n, s) => n + (s.children?.length || 0), 0) };
 
-  // 点击外部关闭
   useEffect(() => {
     if (!open) return;
     const onDoc = (e: MouseEvent) => {
@@ -67,7 +57,6 @@ export default function SectorTreeSelect({ selected, onChange }: Props) {
     onChange(selected.includes(name) ? selected.filter((x) => x !== name) : [...selected, name]);
   };
 
-  /** 整组勾选/取消：含一级名 + 其所有二级 */
   const toggleGroup = (lv1: string, children?: string[]) => {
     const all = children?.length ? children : [lv1];
     const isOn = all.every((x) => selected.includes(x));
@@ -82,7 +71,6 @@ export default function SectorTreeSelect({ selected, onChange }: Props) {
     setExpanded((p) => (p.includes(name) ? p.filter((x) => x !== name) : [...p, name]));
   };
 
-  // 搜索过滤：命中一级名或二级名
   const filtered = useMemo(() => {
     const kw = keyword.trim().toLowerCase();
     if (!kw) return tree;
@@ -97,14 +85,12 @@ export default function SectorTreeSelect({ selected, onChange }: Props) {
       .filter(Boolean) as typeof tree;
   }, [keyword, tree]);
 
-  // 搜索时自动展开命中的组
   useEffect(() => {
     if (keyword.trim()) setExpanded(filtered.map((n) => n.name));
   }, [keyword, filtered]);
 
   return (
     <div className={`relative ${open ? "sector-open" : ""}`} ref={boxRef}>
-      {/* 触发按钮 */}
       <button
         type="button"
         className="w-full flex items-center justify-between px-3 py-2 text-sm bg-white border border-line rounded hover:border-ink-300 transition-colors"
@@ -128,12 +114,10 @@ export default function SectorTreeSelect({ selected, onChange }: Props) {
         <span className="text-ink-400 text-xs shrink-0 ml-2">{open ? "▲" : "▼"}</span>
       </button>
 
-      {/* 下拉面板 */}
       {open && (
         <>
         <button type="button" className="sector-backdrop lg:hidden" aria-label="关闭行业选择" onClick={() => setOpen(false)} />
         <div id="sector-picker" ref={sheetRef} tabIndex={-1} role="dialog" aria-label="选择行业板块" className="sector-picker absolute z-40 left-0 right-0 mt-1 bg-white border border-line rounded shadow-card max-h-[420px] overflow-hidden flex flex-col">
-          {/* 搜索 + 工具 */}
           <div className="p-2 border-b border-line space-y-2 shrink-0">
             <input
               className="input !text-xs"
@@ -155,7 +139,6 @@ export default function SectorTreeSelect({ selected, onChange }: Props) {
             </div>
           </div>
 
-          {/* 列表 */}
           <div className="overflow-y-auto flex-1">
             {filtered.length === 0 && (
               <div className="p-4 text-xs text-ink-500 text-center">无匹配板块</div>
@@ -169,7 +152,6 @@ export default function SectorTreeSelect({ selected, onChange }: Props) {
 
               return (
                 <div key={node.name} className="border-b border-line/60 last:border-b-0">
-                  {/* 一级行 */}
                   <div className="flex items-center gap-2 px-3 py-2 hover:bg-canvas-sunk">
                     {kids.length > 0 ? (
                       <button
@@ -213,7 +195,6 @@ export default function SectorTreeSelect({ selected, onChange }: Props) {
                     )}
                   </div>
 
-                  {/* 二级行 */}
                   {isOpen && kids.length > 0 && (
                     <div className="pl-9 pr-3 dataClient-2 flex flex-wrap gap-1.5">
                       {kids.map((k) => {
@@ -240,7 +221,6 @@ export default function SectorTreeSelect({ selected, onChange }: Props) {
             })}
           </div>
 
-          {/* 底部 */}
           <div className="px-3 py-2 border-t border-line bg-canvas-sunk flex items-center gap-2 shrink-0">
             <span className="text-2xs text-ink-500">
               按同花顺行业分组；成分来源见分析结果
@@ -259,7 +239,6 @@ export default function SectorTreeSelect({ selected, onChange }: Props) {
 
       {selectionNotice && <div role="status" className="mt-2 text-xs text-ink-500">{selectionNotice}</div>}
       {error && <div role="alert" className="mt-2 text-xs text-brand">{error}<button className="btn-line ml-2" onClick={refresh}>重试</button></div>}
-      {/* 已选标签（面板外速览） */}
       {selected.length > 0 && (
         <div className="mt-2 flex flex-wrap gap-1">
           {selected.map((s) => (

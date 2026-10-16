@@ -1,4 +1,3 @@
-// 保留 Web 导入门面；纯消息规则由 agent-client 唯一维护。
 export {
   buildMessageContent,
   extractTextAttachments,

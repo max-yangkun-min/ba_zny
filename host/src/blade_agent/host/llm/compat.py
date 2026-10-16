@@ -35,18 +35,8 @@ ThinkingRequestFormatSetting = Literal[
 ]
 ReplayReasoningMode = Literal["keep", "textify", "drop"]
 
-# 关闭思考有四种互不相同的语义，必须在配置里显式区分，否则「关掉了还在思考」
-# 无法从配置上判断是服务端行为还是我们没关。
-#
-# - ``disable``：发送明确的关闭开关（``thinking.type=disabled``、
-#   ``enable_thinking=false`` 等）。服务端被告知不要思考，是真关。
-# - ``effort_none``：接口仍处于开启状态，只是请求最低强度（``effort=none``）。
-#   服务端可以合法地继续返回 reasoning，强制思考的服务会直接拒绝。
-# - ``omit``：不发送任何思考相关字段。服务端默认是什么就是什么，无法保证关闭。
-# - ``unsupported``：服务端明确拒绝关闭（例如强制思考的端点）。不应提供关闭选项。
 ThinkingOffMode = Literal["disable", "effort_none", "omit", "unsupported"]
 
-# 面向管理员的业务说明，用于界面标记「关」到底关掉了什么。
 THINKING_OFF_MODE_LABELS: dict[ThinkingOffMode, str] = {
     "disable": "关闭（服务端收到明确关闭指令）",
     "effort_none": "关闭（仅请求最低思考强度，可能仍有思考）",
@@ -56,7 +46,6 @@ THINKING_OFF_MODE_LABELS: dict[ThinkingOffMode, str] = {
 
 ReasoningLevel = Literal["off", "minimal", "low", "medium", "high", "xhigh", "max"]
 
-# Ordered from the shallowest to the deepest reasoning request.
 REASONING_LEVELS: tuple[ReasoningLevel, ...] = (
     "off",
     "minimal",
@@ -143,7 +132,6 @@ class OpenAICompat:
         if not supported:
             return None
         target = REASONING_LEVELS.index(level)
-        # 距离相同时选更深的一档：用户要的是"至少这么多思考"。
         nearest = min(
             supported,
             key=lambda item: (
@@ -163,7 +151,6 @@ class OpenAICompat:
         """
         if self.thinking_off_mode is not None:
             return self.thinking_off_mode
-        # 发布尔/枚举开关的格式是真关。
         if self.thinking_request_format in {
             "deepseek_thinking",
             "zai_thinking",
@@ -172,13 +159,11 @@ class OpenAICompat:
             "sglang_chat_template",
         }:
             return "disable"
-        # 只有 effort 一个旋钮的格式，关就是要求最低强度。
         if self.thinking_request_format in {
             "openai_reasoning_effort",
             "openrouter_reasoning",
         }:
             return "effort_none"
-        # 没有可用的开关参数，只能不表态。
         return "omit"
 
     @property
@@ -217,14 +202,11 @@ class OpenAICompat:
         else:
             effort = self.effort_for(level) if enabled else None
 
-        # 关闭请求先按 off_mode 分开，再套各格式的字段名。这样「真关」和
-        # 「仅最低强度」不会因为共用一段 if-else 而被写成同一个请求。
         if not enabled:
             if self.off_mode == "disable":
                 self._apply_disable_switch(extra_body)
             elif self.off_mode == "effort_none":
                 self._apply_effort_none(extra_body, kwargs)
-            # omit / unsupported：不发送任何思考字段。
             return extra_body, kwargs
 
         if self.thinking_request_format == "openrouter_reasoning":
@@ -299,7 +281,6 @@ _DEEPSEEK_LEVELS: tuple[tuple[ReasoningLevel, str], ...] = (
     ("high", "high"),
     ("max", "max"),
 )
-# Z.AI 把 low/medium/high 都落到 high，只有 max 是独立档。
 _ZAI_LEVELS: tuple[tuple[ReasoningLevel, str], ...] = (
     ("low", "high"),
     ("medium", "high"),
@@ -318,12 +299,10 @@ OPENROUTER_COMPAT = OpenAICompat(
     family="openrouter",
     thinking_request_format="openrouter_reasoning",
     thinking_levels=_OPENROUTER_LEVELS,
-    # 开启 thinking 后，多轮 tool 请求里历史 assistant 必须带回 reasoning_content。
     requires_reasoning_replay=True,
     replay_assistant_reasoning_content=True,
     replay_reasoning_details=True,
 )
-# 月之暗面官方 OpenAI-compatible（模型 id 多为 kimi-*，不是 OpenRouter 的 moonshotai/ 前缀）
 MOONSHOT_OFFICIAL_COMPAT = OpenAICompat(
     family="moonshot-official",
     # Moonshot 官方接口当前没有通用的布尔切换参数；保留响应回放兼容性，
@@ -332,14 +311,12 @@ MOONSHOT_OFFICIAL_COMPAT = OpenAICompat(
     requires_reasoning_replay=True,
     replay_assistant_reasoning_content=True,
 )
-# DeepSeek 官方 API（api.deepseek.com）
 DEEPSEEK_OFFICIAL_COMPAT = OpenAICompat(
     family="deepseek-official",
     thinking_request_format="deepseek_thinking",
     thinking_levels=_DEEPSEEK_LEVELS,
     requires_reasoning_replay=True,
     replay_assistant_reasoning_content=True,
-    # 思考模式下发送 tool_choice 会被直接拒绝。
     supports_tool_choice=False,
     max_tokens_field="max_tokens",
 )
@@ -389,7 +366,6 @@ SGLANG_QWEN_COMPAT = OpenAICompat(
     max_tokens_field="max_tokens",
 )
 
-# 方言 id → 规则。id 与 family 相同，便于管理员在界面上直接选择。
 DIALECTS: dict[str, OpenAICompat] = {
     "default": DEFAULT_COMPAT,
     "openai": OPENAI_COMPAT,
@@ -436,8 +412,6 @@ class DialectRule:
     strip_model_prefix: str = ""
 
 
-# 顺序敏感：后端指纹 > Base URL > 仅凭模型名。仅凭模型名的规则相当于兜底，
-# 因为中转站会把各家模型挂在同一个地址下。
 DIALECT_RULES: tuple[DialectRule, ...] = (
     DialectRule(dialect="sglang-qwen", backends=("sglang", "vllm")),
     DialectRule(dialect="openrouter", base_url_hints=("openrouter.ai",)),
@@ -597,7 +571,6 @@ def resolve_dialect(
         match = suggest_dialect(model, api_base, backend)
     compat = match.spec
 
-    # 已识别供应商时只覆盖请求字段；未知代理服务则采用所选供应商的完整回放规则。
     if thinking_request_format != "auto":
         overrides.append(f"thinking_request_format={thinking_request_format}")
         compat = (
@@ -606,8 +579,6 @@ def resolve_dialect(
             else replace(compat, thinking_request_format=thinking_request_format)
         )
 
-    # 模型级关闭方式（探测结论或管理员配置）优先于方言推导。放在
-    # thinking_request_format 之后，因为关闭方式看的是最终生效的格式。
     if thinking_off_mode in ("disable", "effort_none", "omit", "unsupported"):
         compat = replace(compat, thinking_off_mode=thinking_off_mode)  # type: ignore[arg-type]
         overrides.append(f"thinking_off_mode={thinking_off_mode}")

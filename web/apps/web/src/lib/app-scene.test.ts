@@ -22,7 +22,6 @@ describe("resolveAppScene", () => {
       "/p/proj-1/chat/sess-1",
       "/studio/app-dev",
       "/agent-board/proj-1/chat/sess-1",
-      // 草稿会话在关联出项目之前一直停在这条路由上
       "/sol/app-dev/sess/abc-123",
     ]) {
       expect(resolveAppScene(path).id).toBe("software-factory")
@@ -37,7 +36,6 @@ describe("resolveAppScene", () => {
       "/plan-dev",
       "/memories",
       "/sol/general_chat/sess/abc-123",
-      // 前缀相同但不是同一路由，不能误判成软件工厂
       "/projectsomething",
       "/plan-dev/detail",
     ]) {

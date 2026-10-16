@@ -5,16 +5,7 @@ export type SkillManagerTab = "all" | "workspace" | "upload" | "bladehub"
 
 interface SkillLibraryState {
   skillManagerTab: SkillManagerTab
-  /**
-   * BladeHub 已导入技能：{ sessionId: { skillId: dirName } }。
-   * 放在 store 里是因为 BladeHubTab 按条件挂载，切 Tab 会卸载组件，状态留在组件里
-   * 切回来就变回「导入」按钮。按 sessionId 分组避免换会话串味。
-   */
   importedSkillsBySession: Record<string, Record<string, string>>
-  /**
-   * 本地上传解析出的技能：{ sessionId: [skillId, ...] }。「本地上传」Tab 只展示这些，
-   * 与智能体在工作区里造的、从 BladeHub 导入的区分开。持久化到 localStorage，刷新不丢。
-   */
   locallyUploadedSkillsBySession: Record<string, string[]>
   setSkillManagerTab: (tab: SkillManagerTab) => void
   markSkillImported: (sessionId: string, skillId: string, dirName: string) => void
@@ -23,7 +14,6 @@ interface SkillLibraryState {
   unmarkSkillUploadedLocally: (sessionId: string, skillId: string) => void
 }
 
-/** 方案编辑器「技能」视图的记录。只持久化本地上传标记，localStorage 键名沿用旧 store 的。 */
 export const useSkillLibraryStore = create<SkillLibraryState>()(
   persist(
     (set) => ({
@@ -55,7 +45,6 @@ export const useSkillLibraryStore = create<SkillLibraryState>()(
         if (skillIds.length === 0) return
         set((state) => {
           const existing = state.locallyUploadedSkillsBySession[sessionId] ?? []
-          // 保留顺序、去重
           const merged = [...existing]
           for (const id of skillIds) {
             if (!merged.includes(id)) merged.push(id)

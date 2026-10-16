@@ -15,8 +15,6 @@ import {
   type RequestParamsFormState,
 } from "./model-request-params"
 
-// 模型配置页的类型、常量与纯函数。组件拆在同目录的 ModelConfigPanel / ModelCatalogSidebar /
-// ModelEditor / ModelInspectorPanel / ModelProviderSheet / ModelConfigFields 里。
 
 export interface ServiceFormState {
   baseUrl: string
@@ -79,7 +77,6 @@ export const EMPTY_MODEL_FORM: ModelFormState = {
 
 export const REASONING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const
 
-/** 「关」在各方言下实际发送到请求里的内容，供管理员核对。 */
 const OFF_MODE_REQUEST_SUMMARY: Record<ThinkingOffMode, string> = {
   disable: "thinking: disabled",
   effort_none: "effort: none",
@@ -87,7 +84,6 @@ const OFF_MODE_REQUEST_SUMMARY: Record<ThinkingOffMode, string> = {
   unsupported: "（不提供）",
 }
 
-/** 「关」在各方言下的实际含义，用于把区别直接标在界面上。 */
 export const OFF_MODE_NOTICES: Record<ThinkingOffMode, string> = {
   disable: "关闭：向服务端发送明确的关闭指令。",
   effort_none: "关闭：仅请求最低思考强度，部分服务仍可能输出思考内容。",
@@ -131,14 +127,6 @@ export function resolveReasoningEffortMap(
   return { ...(dialect || {}) }
 }
 
-/**
- * 「关」是开关语义，不是思考强度档位。
- *
- * 它能不能选、选下去发什么，取决于方言的 `thinking_off_mode`，与
- * `thinking_level_map` 无关——后者只描述开启思考后的各档强度。
- * 早期实现按「映射值非空」过滤，导致所有方言的「关」都被隐藏，
- * 管理员只能选最低档强度，看上去就像关不掉思考。
- */
 export function resolveThinkingOffPresentation(
   offMode: ThinkingOffMode | undefined,
 ): { mode: ThinkingOffMode; selectable: boolean; notice: string; requestSummary: string } {
@@ -158,7 +146,6 @@ interface ModelAvailabilityPresentation {
   canEnable: boolean
 }
 
-/** “运行过检测”和“检测通过”是两个不同状态。 */
 export function getModelAvailabilityPresentation(
   model: Pick<
     RuntimeModelConfig["model"],
@@ -190,7 +177,6 @@ export function getModelAvailabilityPresentation(
   }
 }
 
-/** 不可用于即时对话的模型即使收到旧的 enabled=true，也必须显示为关闭。 */
 export function isModelEnabledForDisplay(
   model: Pick<RuntimeModelConfig["model"], "chat_availability" | "enabled">,
 ): boolean {
@@ -278,7 +264,6 @@ export const THINKING_OPTIONS: Array<{ value: ThinkingRequestFormat; label: stri
   },
 ]
 
-/** 与后端 OpenAICompat.off_mode 的推导规则保持一致（见 host/llm/compat.py）。 */
 export const THINKING_FORMAT_OFF_MODE: Record<
   Exclude<ThinkingRequestFormat, "auto">,
   ThinkingOffMode
@@ -304,7 +289,6 @@ export function parseJsonObject(value: string): Record<string, unknown> {
   }
 }
 
-/** 列表里的启停开关：沿用已保存的全部字段，只改 enabled。 */
 export function modelTogglePayload(
   item: RuntimeModelConfig,
   enabled: boolean,
@@ -337,7 +321,6 @@ export function modelTogglePayload(
   }
 }
 
-/** 保存表单：调用方已校验过模型 ID、上下文上限与请求体 JSON。 */
 export function modelSavePayload(
   modelId: string,
   providerId: string,
@@ -373,7 +356,6 @@ export function modelSavePayload(
   }
 }
 
-/** 请求预览用的草稿参数（表单未保存时发给 dry-run）。 */
 export function draftRequestParamsFromForm(form: ModelFormState) {
   return {
     dialect: form.params.dialect,
@@ -401,7 +383,6 @@ export function draftRequestParamsFromForm(form: ModelFormState) {
   }
 }
 
-/** 检查器「配置 JSON」：当前表单保存后运行时读到的完整配置。 */
 export function buildEffectiveConfig(
   form: ModelFormState,
   {

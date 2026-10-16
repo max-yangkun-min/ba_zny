@@ -17,8 +17,6 @@ func answerMessage(answer llm.Message) map[string]any {
 	return message
 }
 
-// The provider may fail after the user has seen text, thinking or tool creation.
-// Persist that same turn and pair every incomplete tool without executing it.
 func appendInterruptedAssistant(ctx context.Context, handle *runner.RunHandle, loopName, parent, turnID, parentCallID string, answer llm.Message, interrupted bool) (string, error) {
 	if interrupted && answer.Content == "" && answer.Reasoning == "" && len(answer.ToolCalls) == 0 {
 		return parent, nil

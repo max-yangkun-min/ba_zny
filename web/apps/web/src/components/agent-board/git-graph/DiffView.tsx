@@ -1,4 +1,3 @@
-// 朴素 diff 渲染：按行首字符染色。内容大小由服务端截断闸保证（200K 字符 / 5000 行）。
 
 export function DiffView({
   type,

@@ -84,8 +84,6 @@ func (c *Client) LazyTools(ctx context.Context, lookup Lookup, active map[string
 		return nil, err
 	}
 	sources = append(sources, platformSources(true)...)
-	// Search only deferred tools. Exclude the eager functions actually loaded,
-	// retaining tools that exceeded the existing eager definition budget.
 	eager := lazytools.EagerNames(active)
 	for index := range sources {
 		selected := []lazytools.Tool{}

@@ -5,19 +5,13 @@ import { useState } from "react"
 import { AGENT_ICON_OPTIONS, type AgentIconOption } from "@/lib/agent-icons"
 
 interface IconPickerPopoverProps {
-  /** 选中的图标名（见 lib/agent-icons.ts）；空串表示「无图标」。 */
   value: string
   onChange: (value: string) => void
   options?: AgentIconOption[]
-  /** 网格第一格给「无图标」，选中后 value 为空串。 */
   allowNone?: boolean
   triggerClassName?: string
 }
 
-/**
- * 按名字选图标的网格弹层：智能体配置与首页常用语共用一份。
- * 选中即关闭；Esc、点外部关闭，关闭后焦点回到触发按钮。
- */
 export function IconPickerPopover({
   value,
   onChange,

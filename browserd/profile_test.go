@@ -61,7 +61,6 @@ func TestPrepareProfileKeepsDataWithinTTL(t *testing.T) {
 	mustPrepare(t, dir, 168*time.Hour, created)
 	marker := writeMarker(t, dir)
 
-	// 第二天（TTL 内）：数据在，stamp 不变（创建时间起算的硬上限）
 	mustPrepare(t, dir, 168*time.Hour, created.Add(24*time.Hour))
 	if _, err := os.Stat(marker); err != nil {
 		t.Fatalf("TTL 内数据被误清: %v", err)
@@ -78,7 +77,6 @@ func TestPrepareProfileWipesExpired(t *testing.T) {
 	mustPrepare(t, dir, 168*time.Hour, created)
 	marker := writeMarker(t, dir)
 
-	// 明年：整目录清除重建，stamp 重置为新时刻
 	now := created.Add(365 * 24 * time.Hour)
 	mustPrepare(t, dir, 168*time.Hour, now)
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
@@ -110,7 +108,6 @@ func TestPrepareProfileCorruptStampWipesWhenTTLOn(t *testing.T) {
 	marker := writeMarker(t, dir)
 	writeStamp(t, dir, "not-a-number")
 
-	// 坏 stamp 按过期处理：否则坏 stamp = 永不过期，破坏 TTL 硬上限的可预测性
 	now := time.Unix(1_700_000_000, 0)
 	mustPrepare(t, dir, 168*time.Hour, now)
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
@@ -143,7 +140,6 @@ func TestPrepareProfileRemovesSingletonLocks(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	mustPrepare(t, dir, 168*time.Hour, now)
 
-	// SingletonLock 是 Chrome 写的悬空符号链接（hostname-pid），其余是普通文件
 	if err := os.Symlink("somehost-12345", filepath.Join(dir, "SingletonLock")); err != nil {
 		t.Fatal(err)
 	}
@@ -176,12 +172,6 @@ func TestNormalizeBrowserAuthURL(t *testing.T) {
 	}
 }
 
-// fakeChrome 是一台够用的假 Chrome：能列标签、能按 CDP 的 PUT /json/new 开标签、
-// 能关标签，并在标签的 WebSocket 上应答 Runtime.evaluate。localStorage 用 map 存，
-// 按 origin 隔离，这样断言可以直接看"某个 origin 最后到底存了什么"，而不是数 CDP
-// 调用条数。
-// fakeChrome 只需要装两件事：浏览器级 CDP 端点，以及 Storage.setCookies。
-// cookie 是浏览器级状态，注入不碰任何标签页——tabOpens 就是用来钉死这一点的。
 type fakeChrome struct {
 	server *httptest.Server
 
@@ -285,7 +275,6 @@ func (f *fakeChrome) setFailNext(fail bool) {
 	f.mu.Unlock()
 }
 
-// useFakeChrome 把全局的 CDP 地址和各处落盘路径指向测试自己的临时环境。
 func useFakeChrome(t *testing.T, chrome *fakeChrome) {
 	t.Helper()
 	oldBase, oldPath, oldOwnersFile := CDPBase, browserAuthPath, ownersFile
@@ -395,7 +384,6 @@ func TestSyncBrowserAuthSkipsRepeatUntilConfigChanges(t *testing.T) {
 		t.Fatalf("换 token 后应重写，实际写了 %d 次", setCalls)
 	}
 
-	// Chrome 重启：同步标记被重置，cookie 要重新写进新实例。
 	resetBrowserAuthSync()
 	if err := syncBrowserAuth(); err != nil {
 		t.Fatalf("重启后同步失败: %v", err)

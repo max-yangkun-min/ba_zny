@@ -35,7 +35,6 @@ func TestTCPAttachmentReadConfinesSymlinkTargets(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// The explicit tool path can read it; only external markers require confinement.
 	sendTCP(t, conn, "explicit", "sandbox-secret", "read_file", readFileParams{Path: filepath.Join(root, "escape.png"), AgentAccess: true, MaxBytes: 101})
 	if frame := readTCP(t, conn, reader); frame.OK == nil || !*frame.OK {
 		t.Fatalf("explicit tool read unexpectedly restricted: %+v", frame)

@@ -16,13 +16,8 @@ interface EnvBucketEditorProps {
   isSaving: boolean
   onSave: (env: Record<string, string>) => void
   emptyHint?: string
-  // 当前桶里某 key 也存在于一个更高优先级的桶（同名覆盖）；这里给出对方的值用于提示。
-  // 例：在「平台」editor 里，传 user.global 同名 key → 显示「被你的「我的」覆盖（→ X）」
   overriddenBy?: Record<string, string>
-  // 当前桶里某 key 也存在于一个更低优先级的桶（自己在覆盖）；这里给出对方的值用于提示。
-  // 例：在「我的」editor 里，传平台同名 key → 显示「覆盖了平台默认值 X」
   overrides?: Record<string, string>
-  // 是否只读（隐藏保存/重置/添加/删行按钮）
   readonly?: boolean
   presets?: EnvPreset[]
 }
@@ -48,7 +43,6 @@ function isMaskedByName(key: string): boolean {
 }
 
 export function EnvBucketEditor(props: EnvBucketEditorProps) {
-  // 用桶内容做 key，确保父组件切换数据时表单完整重置。
   const initialKey = useMemo(() => JSON.stringify(props.env), [props.env])
   return <EditorBody key={initialKey} {...props} />
 }

@@ -195,13 +195,11 @@ export function FolderNode({
           </div>
         </CollapsibleContent>
       </div>
-      {/* 放在行外：确认框里的点击沿组件树冒泡，放进行里会触发行的打开 / 选中。 */}
       {confirmDialog}
     </Collapsible>
   )
 }
 
-// 与 FolderNode 互相递归，放在同一文件里避免循环引用。
 function LazyDirChildren({
   dirPath,
   expandedDirs,

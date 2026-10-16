@@ -36,8 +36,6 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from blade_agent.host.app_domain import host_from_header, is_app_host
 
 _AUTH_PREFIX = "/api/auth/"
-# 应用子域自己登录需要的路径(blade_auth_client 的 login / casdoor 回调 / logout);
-# /api/auth/sdk/* 、/me、/refresh 等都不在其列。
 _APP_HOST_AUTH_ALLOW = frozenset(
     {"/api/auth/login", "/api/auth/oauth/casdoor/callback", "/api/auth/logout"}
 )

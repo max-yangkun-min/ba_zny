@@ -22,11 +22,9 @@ def _doc():
     from docx import Document
 
     d = Document()
-    # 段落型：地址：____
     p = d.add_paragraph()
     p.add_run("地址：")
     p.add_run("________").underline = True
-    # 表格型：统一社会信用代码 / 注册资本 / 开户银行（这些是 _auto_fill_bid_letter 填不了的）
     t = d.add_table(rows=3, cols=2)
     t.rows[0].cells[0].text = "统一社会信用代码"
     t.rows[1].cells[0].text = "注册资本"

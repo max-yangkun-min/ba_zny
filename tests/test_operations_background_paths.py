@@ -49,7 +49,6 @@ async def _spec_and_mounts(tmp_path, monkeypatch, kind):
         owner.session_manager.register_user_home("alice", user_home)
         session_id = owner.create_session("Ordinary", user_id="alice")
         worker = _make_engine(tmp_path)
-        # Both workers see the same authoritative HOME used by the BSS mount.
         worker.session_manager.register_user_home("alice", user_home)
         provider = SandboxServiceProvider(
             object(),
@@ -63,8 +62,6 @@ async def _spec_and_mounts(tmp_path, monkeypatch, kind):
         if kind == "volume":
             monkeypatch.setattr(worker, "_uses_home_volume", lambda _: True)
     provider = worker._execution_runtime.runtime_for_session(session_id).sandbox.provider
-    # This helper only inspects the runner spec and host mounts. Sandbox
-    # lifecycle and wrapper staging are covered by the provider's own tests.
     monkeypatch.setattr(provider, "_ensure_container", AsyncMock())
     monkeypatch.setattr(
         provider._background, "stage_wrapper_for_sandbox", AsyncMock()
@@ -127,8 +124,6 @@ async def test_operations_background_wrapper_writes_result_visible_to_owner(tmp_
         "cwd": spec["cwd"], "created_at": time.time(),
     })
     wrapper = Path(__file__).resolve().parents[1] / "host/src/blade_agent/host/sandbox/_bg_wrapper.sh"
-    # Run the production wrapper in a real process group against the OS home
-    # shared with the BSS sandbox.
     result = await asyncio.to_thread(subprocess.run, [
         "setsid", "sh", str(wrapper), task_id, nonce, str(cwd), "-c",
     ], env={**os.environ, "BLADE_BG_ROOT": str(control_root)}, capture_output=True, timeout=5)

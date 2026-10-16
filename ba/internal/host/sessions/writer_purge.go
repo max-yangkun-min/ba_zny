@@ -14,9 +14,6 @@ func OpenPurgeWriter(workspace, sessionID string) (*Writer, error) {
 	if err := validateHistorySessionID(sessionID); err != nil {
 		return nil, err
 	}
-	// Unlike a normal writer this accepts an incomplete layout. Preserve the
-	// project-cleanup boundary: shared user homes and platform state are never
-	// orphan sessions, even if no sessions row has that name.
 	if strings.EqualFold(sessionID, "users") || strings.HasPrefix(sessionID, ".") {
 		return nil, ErrPathOutsideRoot
 	}

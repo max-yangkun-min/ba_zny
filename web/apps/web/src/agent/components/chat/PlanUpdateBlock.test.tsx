@@ -372,7 +372,6 @@ describe("PlanUpdateBlock", () => {
       tool_calls: [attempt],
     }
 
-    // running=true 模拟用户已经发起了新一轮：会话在跑，但这次更新本身早就停了。
     const html = renderToStaticMarkup(
       <CurrentPlanPanelContent messages={[leftoverMessage]} running={true} />,
     )

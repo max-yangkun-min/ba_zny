@@ -62,8 +62,6 @@ async def test_browser_disconnect_cancels_and_drains_app_call(monkeypatch):
 
     async def disconnected():
         await started.wait()
-        # BaseHTTPMiddleware's receive also checkpoints before consuming a
-        # queued disconnect; Request.is_disconnected polling cancels here.
         await asyncio.sleep(0)
         return {"type": "http.disconnect"}
 

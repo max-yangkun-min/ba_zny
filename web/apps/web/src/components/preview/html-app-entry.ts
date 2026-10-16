@@ -1,4 +1,3 @@
-/** Vite app entry documents need the app server to transform their module graph. */
 export function isViteAppEntryHtml(filePath: string | undefined, content: string): boolean {
   const fileName = filePath?.split(/[\\/]/).pop()?.toLowerCase()
   if (fileName !== "index.html") return false

@@ -20,7 +20,6 @@ function record(overrides: Partial<WaterfallRecord>): WaterfallRecord {
     lane: overrides.lane ?? "model",
     kind: overrides.kind ?? "model",
     label: overrides.label ?? "记录",
-    // null 是有意义的值（起点缺失），不能用 ?? 吞掉。
     startMs: "startMs" in overrides ? (overrides.startMs ?? null) : 0,
     durationMs: "durationMs" in overrides ? (overrides.durationMs ?? null) : null,
     ordinal: overrides.ordinal ?? 0,
@@ -36,7 +35,6 @@ function record(overrides: Partial<WaterfallRecord>): WaterfallRecord {
 
 describe("区间覆盖并集", () => {
   it("保留重叠：A=[0,100] B=[20,40] C=[150,200] 去空档后 C 从 100 开始", () => {
-    // 逐条串联会把 B 算成独立一段，并集不会。
     const union = coverageUnion([
       { start: 0, end: 100 },
       { start: 20, end: 40 },
@@ -60,7 +58,6 @@ describe("区间覆盖并集", () => {
     expect(spans.A).toEqual({ start: 0, end: 100 })
     expect(spans.B).toEqual({ start: 20, end: 40 })
     expect(spans.C).toEqual({ start: 100, end: 150 })
-    // 父子重叠不消失。
     expect(spans.B!.start).toBeGreaterThan(spans.A!.start)
     expect(spans.B!.end).toBeLessThan(spans.A!.end)
   })
@@ -129,7 +126,6 @@ describe("子行打包", () => {
       "actual",
     )
     const byId = Object.fromEntries(layout.placed.map((item) => [item.record.id, item.lane]))
-    // outer 与 overlap 时间重叠 → 不同子行；serial 在 outer 结束后开始 → 回到第一行。
     expect(byId.outer).toBe(0)
     expect(byId.overlap).toBe(1)
     expect(byId.serial).toBe(0)
@@ -255,13 +251,11 @@ describe("记录映射", () => {
     ])
     expect(records[0].firstTokenMs).toBeNull()
     expect(records[0].startMs).toBeNull()
-    // 只有 first_token 没有 stream_duration 也不算可用拆分样本。
     expect(records[1].firstTokenMs).toBeNull()
   })
 
   it("旧会话的落盘时刻不算真实起点，时间模式按未知处理", () => {
     const records = buildWaterfallRecords([
-      // 有 started_at 但没有生产者标记 → 起点未知，不画到时间轴上。
       turn({ turn_id: "legacy", started_at: "2026-01-01T00:00:03.000Z" }),
       turn({
         turn_id: "real",

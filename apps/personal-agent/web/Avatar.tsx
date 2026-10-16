@@ -21,7 +21,7 @@ export function Avatar({ small = false, state = 'idle' }: { small?: boolean; sta
     for (const [name, video] of videos.current) {
       if (name === shown && !reducedMotion && visible) {
         video.currentTime = 0;
-        void video.play().catch(() => { /* Poster remains visible if autoplay is unavailable. */ });
+        void video.play().catch(() => {   });
       }
       else video.pause();
     }

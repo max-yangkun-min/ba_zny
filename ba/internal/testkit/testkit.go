@@ -1,4 +1,3 @@
-// Package testkit loads migration fixtures and compares JSON responses.
 package testkit
 
 import (

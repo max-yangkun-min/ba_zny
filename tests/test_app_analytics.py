@@ -73,7 +73,6 @@ def test_short_id_is_stable_across_redeploys(tmp_path: Path) -> None:
     )
     first = store.get_by_service_key("app/blade-app-demo", "owner")
     assert first is not None and first.short_id
-    # 重新发布(端口都可能变),short_id 保持不变
     store.ensure_app(
         service_key="app/blade-app-demo",
         owner_id="owner",
@@ -131,10 +130,8 @@ def test_get_app_by_short_id_only_returns_live_apps(tmp_path: Path) -> None:
     hit = store.get_app_by_short_id(short_id)
     assert hit is not None
     assert hit["service_url"] == "http://127.0.0.1:25010/"
-    # 任意登录用户可访问,不做归属校验
     assert hit["owner_id"] == "owner"
 
-    # enabled 是统计/展示维度,发布域名反代只看部署状态。
     store.ensure_app(
         service_key="app/blade-app-demo",
         owner_id="owner",
@@ -144,7 +141,6 @@ def test_get_app_by_short_id_only_returns_live_apps(tmp_path: Path) -> None:
     )
     assert store.get_app_by_short_id(short_id) is not None
 
-    # 非 running 不再可达。
     store.ensure_app(
         service_key="app/blade-app-demo",
         owner_id="owner",
@@ -154,11 +150,9 @@ def test_get_app_by_short_id_only_returns_live_apps(tmp_path: Path) -> None:
     )
     assert store.get_app_by_short_id(short_id) is None
 
-    # 未知 / 非法 short_id 返回 None
     assert store.get_app_by_short_id("zzzzzzzz") is None
     assert store.get_app_by_short_id("BAD") is None
 
-    # 下线后不再可达
     store.ensure_app(
         service_key="app/blade-app-demo",
         owner_id="owner",
@@ -186,7 +180,7 @@ def test_ensure_app_keeps_latest_app_name(tmp_path: Path) -> None:
     store.ensure_app(service_key="app/blade-app-demo", owner_id="owner", app_name="")
     row = store.get_by_service_key("app/blade-app-demo", "owner")
     assert row is not None
-    assert row.app_name == "新名字"  # 没传新值时不清空已有的
+    assert row.app_name == "新名字"
 
 
 def test_static_analytics_list_route_is_not_shadowed(tmp_path: Path) -> None:
@@ -350,7 +344,7 @@ def test_cleanup_expired_events(tmp_path: Path) -> None:
     store = get_analytics_store()
     store.register_app(app_id="app_cleanup", owner_id="owner")
     store.ingest([_event("app_cleanup", "recent", "v")])
-    with store._sessionmaker() as session:  # bounded storage invariant, not public API behavior
+    with store._sessionmaker() as session:
         session.add(
             AppAnalyticsEvent(
                 event_id="old",

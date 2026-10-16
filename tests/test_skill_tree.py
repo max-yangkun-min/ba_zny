@@ -77,14 +77,10 @@ def test_cycle_detection():
         _make_skill(skills_dir, "C", "叶子")
         reg = _hub_registry(skills_dir)
         tree = reg.build_skill_tree("A")
-        # A -> B -> [A (cycle via ancestors), C]
-        # root refs=[B], ancestors={}
-        # B expanded, ancestors={B}, B refs=[A, C]
-        # A expanded, ancestors={B,A}, A refs=[B], B in ancestors -> cycle
         lines = tree.split("\n")
         assert lines[0] == "1 B"
         assert lines[1] == "1.1 A"
-        assert "(循环引用)" in lines[2]  # A refs B, B is ancestor
+        assert "(循环引用)" in lines[2]
         assert lines[3] == "1.2 C"
 
 
@@ -132,7 +128,6 @@ def test_unresolvable_refs_skipped():
         _make_skill(skills_dir, "也存在", "叶子")
         reg = _hub_registry(skills_dir)
         tree = reg.build_skill_tree("根")
-        # [[不存在]] is skipped, numbering is contiguous
         assert tree == "1 存在\n2 也存在"
 
 
@@ -144,7 +139,6 @@ def test_prose_wikilinks_ignored():
         _make_skill(skills_dir, "技能B", "叶子")
         reg = _hub_registry(skills_dir)
         tree = reg.build_skill_tree("技能A")
-        # "wikilink" is not a registered skill, so skipped
         assert tree == "1 技能B"
 
 

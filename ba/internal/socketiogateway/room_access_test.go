@@ -58,7 +58,6 @@ func TestCommittedRevocationBlocksStaleRoomAndLaterJoin(t *testing.T) {
 	if _, frame, err := conn.ReadMessage(); err != nil || !strings.Contains(string(frame), "before") {
 		t.Fatalf("authorized delivery %s %v", frame, err)
 	}
-	// Keep the stale room deliberately: eviction has not reached this gateway.
 	revoked.Store(true)
 	g.deliver(record{Op: "emit", Event: "room:message", To: room, Args: encode([]any{"private-after-revocation"})})
 	g.control(record{Op: "leave", SID: sid, Room: room})

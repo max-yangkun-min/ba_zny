@@ -39,8 +39,6 @@ func TestNonStreamFallbackExecutesToolOnceAndPersistsResponse(t *testing.T) {
 			fmt.Fprint(w, `{"choices":[{"message":{"content":"checking","reasoning_details":[{"type":"reasoning.encrypted","data":"opaque","signature":"signed"}],"tool_calls":[{"id":"read-1","type":"function","function":{"name":"Read","arguments":"{}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":3}}`)
 			return
 		}
-		// The next model turn remains an ordinary streaming request. Its history
-		// contains exactly the accepted JSON result, never the discarded first one.
 		if body["stream"] != true {
 			t.Errorf("mode leaked to next turn: %v", body["stream"])
 		}

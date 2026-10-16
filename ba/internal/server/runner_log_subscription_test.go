@@ -85,7 +85,6 @@ func TestRunnerLogReplayMatchesRESTAndIsReadOnly(t *testing.T) {
 	if string(gotJSON) != string(expectedJSON) {
 		t.Fatalf("replay=%s REST=%s", gotJSON, expectedJSON)
 	}
-	// Delivery retry must produce the same suffix even though the file offset advanced.
 	retry, err := reader.Read(context.Background(), 0)
 	if err != nil || !reflect.DeepEqual(retry, records) {
 		t.Fatalf("retry=%v error=%v", retry, err)
@@ -108,7 +107,6 @@ func TestRunnerLogReplayLegacyTailAndAtomicTruncate(t *testing.T) {
 	if err != nil || len(records) != 1 || records[0]["log_seq"] != uint64(1) {
 		t.Fatalf("records=%v err=%v", records, err)
 	}
-	// Truncate replaces the inode and skips deleted sequence numbers.
 	replacement := path + ".new"
 	data := "{\"kind\":\"message\",\"id\":\"u1\",\"message\":{\"role\":\"user\",\"content\":\"hello\"}}\n{\"kind\":\"truncate\",\"log_seq\":20,\"epoch\":1,\"previous_high_log_seq\":19}\n"
 	if err := os.WriteFile(replacement, []byte(data), 0600); err != nil {
@@ -197,7 +195,6 @@ func TestRunnerLogReplayPartialDeliveryKeepsSnapshots(t *testing.T) {
 	if err != nil || len(records) != 3 {
 		t.Fatalf("records=%v err=%v", records, err)
 	}
-	// Only the first envelope was delivered before a failure.
 	if got := len(replayTurns(records[:1])); got != 2 {
 		t.Fatalf("first envelope snapshots=%d, want 2", got)
 	}

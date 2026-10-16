@@ -17,11 +17,6 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 )
 
-// The server gate stays blocked while the test first observes WatchStop running,
-// then observes it finish after receiving a real StopRun. This establishes that
-// its cancellation callback completed before the server returns its error,
-// without adding a product testing hook or assuming a fixed scheduling delay.
-// These tests must remain sequential because the watcher snapshot is global.
 func stopReceiptWatcherPresent() bool {
 	buf := make([]byte, 1<<20)
 	n := runtime.Stack(buf, true)
@@ -109,8 +104,6 @@ func TestStopRunReceiptSurvivesPostWatchFailure(t *testing.T) {
 			waitStopReceipt(t, "WatchStop started", stopReceiptWatcherPresent)
 			retainedCommands := map[string]runner.Command{}
 			if test.stop {
-				// A fatal-error finalizer must not apply this queued supplement
-				// or acknowledge another run's StopRun while settling our stop.
 				for _, command := range []runner.Command{
 					{ID: "keep-supplement", Kind: "AppendInput", Payload: json.RawMessage(`{"run_id":"stop-receipt-r1","message":"must remain queued"}`)},
 					{ID: "keep-future-stop", Kind: "StopRun", Payload: json.RawMessage(`{"run_id":"future-run"}`)},
@@ -211,7 +204,6 @@ func TestStopRunReceiptSurvivesPostWatchFailure(t *testing.T) {
 				model.calls.Load() != 0 || service.calls.Load() != wantCalls {
 				t.Fatal("run delivery, leases, or execution did not settle as expected")
 			}
-			// Use the original claim only. Do not submit/reissue a run or command.
 			prepared := false
 			duplicate, err := queue.StartClaim(check, workspace, engine.RunnerID, engine.UserLimit, claim, nil,
 				func(context.Context, []sessions.Entry) error {

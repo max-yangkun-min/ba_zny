@@ -18,7 +18,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// 这些子命令都要求电脑先被本次会话 start 过，且当前在线；两个前提由服务端强制。
 
 const (
 	remoteExecDefaultTimeout = 120 * time.Second
@@ -70,7 +69,6 @@ type computerReport struct {
 	Sections map[string]map[string]any `json:"sections"`; Warnings []string `json:"warnings"`
 }
 
-// remoteComputerOpsCommands 挂在 remote-computer 下，与 list/info/start/stop 平级。
 func remoteComputerOpsCommands() []*cobra.Command {
 	return []*cobra.Command{
 		newRemoteExecCmd(),
@@ -150,7 +148,6 @@ func newRemoteExecCmd() *cobra.Command {
 			}
 
 			executionID := newExecutionID()
-			// 本地被 Ctrl-C 时把取消送到那台电脑去，别把远程进程留在那儿跑。
 			stop := onInterrupt(func() {
 				_ = api.Delete(
 					computersPath(sid, args[0], "exec", executionID), nil,
@@ -187,7 +184,6 @@ func newRemoteExecCmd() *cobra.Command {
 				return client.NewTimeoutError("命令超时")
 			}
 			if out.ExitCode != 0 {
-				// 退出码原样透传，让调用方能按远程命令的成败分支。
 				return &client.Error{Kind: client.ErrUnknown, Status: out.ExitCode,
 					Message: fmt.Sprintf("远程命令退出码 %d", out.ExitCode)}
 			}
@@ -224,7 +220,6 @@ func renderExecResult(data any) string {
 	return b.String()
 }
 
-// onInterrupt 在 SIGINT/SIGTERM 时跑一次 fn。返回值用于解除监听。
 func onInterrupt(fn func()) func() {
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
@@ -449,8 +444,6 @@ func newRemoteCpCmd() *cobra.Command {
 	return c
 }
 
-// runRemoteFsCall 把"取会话 → 建客户端 → POST → 渲染"这段收在一处，
-// 免得九个子命令各抄一遍。
 func runRemoteFsCall(
 	cmd *cobra.Command,
 	session string,
@@ -506,7 +499,6 @@ func derefAny(pointer any) any {
 	}
 }
 
-// newExecutionID 只需要在一台 daemon 的并发执行之间唯一，不引第三方依赖。
 func newExecutionID() string {
 	buf := make([]byte, 16)
 	if _, err := rand.Read(buf); err != nil {

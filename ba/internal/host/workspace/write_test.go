@@ -296,9 +296,6 @@ func TestMutationRejectsRootCreatedAfterMissingPin(t *testing.T) {
 	if pinned.file != nil {
 		t.Fatal("fixture root unexpectedly existed when pinned")
 	}
-	// The pathname becomes populated after the resolver snapshot. A mutation
-	// must still use the snapshot and fail closed rather than opening this new
-	// object (or a symlink installed at the same name).
 	if err := os.Mkdir(workspacePath, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -332,8 +329,6 @@ func TestEnsureDirectoryRejectsRootCreatedAfterMissingPin(t *testing.T) {
 	if pinned.file != nil {
 		t.Fatal("fixture root unexpectedly existed when pinned")
 	}
-	// Populate the pathname only after the resolver snapshot. EnsureDirectory
-	// must use that snapshot and fail closed instead of creating a new root.
 	if err := os.Mkdir(workspacePath, 0o755); err != nil {
 		t.Fatal(err)
 	}

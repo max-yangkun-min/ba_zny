@@ -37,7 +37,6 @@ export interface UseReplayResult {
   error: Error | null
 }
 
-/** 正在创建回放会话的源会话；按会话共享，多个 useReplay 实例也只会建出一个。 */
 const replayCreating = new Set<string>()
 
 /**
@@ -63,19 +62,15 @@ export function useReplay(session: AgentSession | null): UseReplayResult {
 
   const [replay, setReplay] = useState<SessionState["replay"]>(null)
   const [viewerRole, setViewerRole] = useState<SessionState["viewerRole"]>(null)
-  // 运行中的会话不能当回放素材（服务端也这么判），跑完要重新问一次能不能回放。
   const [sourceRunning, setSourceRunning] = useState(false)
   const [mismatch, setMismatch] = useState<ReplayMismatch | null>(null)
-  // 加载中不能当"支持"用：慢网络下一打开就点，会绕过这道检查发出必然失败的请求。
   const [preview, setPreview] = useState<
     { status: "loading" } | { status: "ready"; supported: boolean; reason: string | null }
   >({ status: "loading" })
   const [isStarting, setIsStarting] = useState(false)
   const [error, setError] = useState<Error | null>(null)
-  // 还没开始回放时倍速只是个本地选择，startReplay 时才带给服务端。
   const [draftSpeed, setDraftSpeed] = useState<ReplaySpeed>(DEFAULT_REPLAY_SPEED)
 
-  // 回放状态跟着会话快照走；AgentSession 在 bootstrap 时就填好了初始值。
   useEffect(() => {
     if (!session) {
       setReplay(null)
@@ -93,10 +88,6 @@ export function useReplay(session: AgentSession | null): UseReplayResult {
     return session.subscribe(pull)
   }, [session])
 
-  // 换会话才重置这些：倍速是跟着源会话走的选择，上一个会话选的 1x 不该带过来；
-  // 冲突和错误同理。在渲染期比较而不是用 effect——effect 会先渲染一帧旧值，
-  // 而且不能和下面的 preview 查询合并（那个还要跟着运行状态重跑，会把用户
-  // 刚选的倍速冲掉）。
   const [lastSessionId, setLastSessionId] = useState(sessionId)
   if (sessionId !== lastSessionId) {
     setLastSessionId(sessionId)
@@ -121,8 +112,6 @@ export function useReplay(session: AgentSession | null): UseReplayResult {
         })
       })
       .catch(() => {
-        // 查不到就放行，让服务端在真正创建时把关——但那是"问过了没结论"，
-        // 和"还没问"不是一回事，后者必须继续禁用。
         if (alive) setPreview({ status: "ready", supported: true, reason: null })
       })
     return () => {
@@ -163,9 +152,6 @@ export function useReplay(session: AgentSession | null): UseReplayResult {
   const exitToAutonomous = useCallback(async () => {
     if (!session) return
     setError(null)
-    // 冲突还没决定就点退出：那条消息已经发出去、输入框锁着，只改回放状态的话
-    // 卡片会留在屏幕上、对话卡死。"不回放了"对应的决定就是让它真的运行，
-    // 而 continue_replay 本身就会转自主，不用再 PATCH 一次。
     const pending = mismatch
     if (pending) {
       pending.resolve("continue_replay")
@@ -181,8 +167,6 @@ export function useReplay(session: AgentSession | null): UseReplayResult {
   const startReplay = useCallback(
     async (speed?: ReplaySpeed) => {
       if (!sessionId) throw new Error("当前没有可回放的会话")
-      // 不能只看 isStarting：state 在同一次渲染里还没更新，多个组件各挂一个
-      // hook 实例时也各有各的 state。
       if (replayCreating.has(sessionId)) throw new Error("正在创建回放会话，请稍候")
       replayCreating.add(sessionId)
       setIsStarting(true)

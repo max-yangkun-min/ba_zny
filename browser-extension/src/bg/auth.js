@@ -4,14 +4,10 @@
 // 属编排层，暂留 background.js，不在本模块。
 import { DEFAULT_BA_URL } from "../../config.js";
 
-/** 规整服务器地址，去掉尾部斜杠，用于等值比较。 */
 export function normServerUrl(url) {
   return (url || "").replace(/\/+$/, "");
 }
 
-/** 读取本地配置；补齐 clientId、serverUrl，并把 auth.accessToken 兜底成 apiKey。
- * 校验登录身份与连接服务器是否匹配：auth 必须由当前连接的服务器（authServerUrl）签发，
- * 否则视为过期会话直接清除，避免出现"连接地址是 A、账号是 B"的错位。 */
 export async function getConfig() {
   const data = await chrome.storage.local.get(["serverUrl", "apiKey", "clientId", "auth", "authServerUrl"]);
   if (!data.clientId) {
@@ -39,7 +35,6 @@ export async function getConfig() {
   return data;
 }
 
-/** 以 serverUrl 为基址拼接 path，清空 query/hash。 */
 export function apiUrl(serverUrl, path) {
   const url = new URL(serverUrl);
   url.pathname = url.pathname.replace(/\/$/, "") + path;
@@ -48,12 +43,10 @@ export function apiUrl(serverUrl, path) {
   return url.toString();
 }
 
-/** 过期时间戳（毫秒）。 */
 export function authExpiresAt(expiresInSeconds) {
   return Date.now() + Number(expiresInSeconds || 0) * 1000;
 }
 
-/** 区分临时鉴权过载与凭据失效；429 绝不能触发本地登录态清理。 */
 export function authRefreshFailure(response) {
   if (response?.status === 429) {
     const raw = response.headers?.get?.("Retry-After");
@@ -86,7 +79,6 @@ export function authRefreshSupersededError() {
   return error;
 }
 
-/** 合并并发refresh，并在服务端Retry-After窗口内阻止再次请求。 */
 export class AuthRefreshCoordinator {
   #inFlight = null;
   #retry = null;
@@ -133,7 +125,6 @@ export class AuthRefreshCoordinator {
   }
 }
 
-/** 把服务端授权响应规范化为内部 auth 结构。 */
 export function normalizeAuthPayload(payload) {
   const user = payload.user || {
     id: payload.user_id,
@@ -150,8 +141,6 @@ export function normalizeAuthPayload(payload) {
   };
 }
 
-/** 校验并持久化 auth（含 apiKey 兜底）。serverUrl 为签发该 auth 的服务器，
- * 一并记下（authServerUrl）供 getConfig 校验身份与连接地址是否匹配。 */
 export async function saveAuth(payload, serverUrl) {
   const auth = normalizeAuthPayload(payload);
   if (!auth.accessToken || !auth.refreshToken) {
@@ -165,7 +154,6 @@ export async function saveAuth(payload, serverUrl) {
   return auth;
 }
 
-/** 包装 chrome.identity.launchWebAuthFlow 为 Promise。 */
 export function launchWebAuthFlow(details) {
   return new Promise((resolve, reject) => {
     chrome.identity.launchWebAuthFlow(details, (redirectUrl) => {

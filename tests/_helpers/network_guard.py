@@ -15,7 +15,7 @@ _installed = False
 
 def _check_host(host: object) -> None:
     if host is None or host == "":
-        return  # Passive/local socket setup, not a remote destination.
+        return
     if isinstance(host, bytes):
         host = host.decode("ascii", errors="replace")
     value = str(host).lower()
@@ -75,7 +75,6 @@ class _MetadataHTTPGuard:
         except ValueError:
             pass
         if local:
-            # Explicit loopback wire fixtures still exercise the real transport.
             return getattr(self._httpx, method.lower())(url, **kwargs)
 
         def blocked(request):
@@ -95,8 +94,6 @@ class _MetadataHTTPGuard:
 
 
 def install_metadata_transport_guards() -> None:
-    # Only these producer modules are scoped; not the global HTTPX package and
-    # not the production model client. Explicit per-test mocks override them.
     from blade_agent.host.llm import config, model_capabilities
     guard = _MetadataHTTPGuard()
     config.httpx = guard

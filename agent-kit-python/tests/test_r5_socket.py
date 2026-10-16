@@ -116,7 +116,7 @@ async def test_reconnect_uses_durable_cursor_and_flattens_all_events_once():
     stream = client.subscribe("s1")
     await stream.__aenter__()
     fake.raw("s1", record(9, "message", {"type": "first", "payload": {}}, {"type": "second", "payload": {}}))
-    fake.raw("s1", record(10, "context"))  # Invisible records still advance.
+    fake.raw("s1", record(10, "context"))
     delta = {"type": "log:delta", "step_log_seq": 11, "delta_seq": 1, "payload": {
         "events": [{"type": "llm:content:delta", "payload": {"content": "text"}}],
     }}
@@ -179,7 +179,7 @@ async def test_timeout_before_ack_never_sends_session_wide_stop(monkeypatch):
         await client.run("s1", "task", RunOptions(timeout_secs=0.01))
     assert not fake.stops()
     fake.acks[0]({"status": "accepted", "chat_run_id": "run-1"})
-    await asyncio.sleep(0)  # The completed cleanup's late-ticket callback.
+    await asyncio.sleep(0)
     await asyncio.gather(*client._socket._pending_stops)
     assert fake.stops() == [{"session_id": "s1", "chat_run_id": "run-1"}]
 
@@ -205,7 +205,6 @@ async def test_pre_run_validation_error_is_yielded_before_empty_ack_failure(repl
     stream = client.chat("s1", "task")
     pending = asyncio.create_task(anext(stream))
     await fake.sent.get()
-    # Stale lifecycle/error records can precede this request's rejection.
     fake.end("s1", 1, "old-run")
     fake.handlers["system:error"]({"session_id": "s1", "chat_run_id": "old-run", "message": "old error"})
     error = {"session_id": "s1", "message": "Invalid runtime_env: expected a flat string-to-string object"}
@@ -405,8 +404,6 @@ async def test_client_close_keeps_connection_until_all_same_session_acks_are_sto
     streams = [client.chat("s1", message) for message in ("first", "second")]
     pending = [asyncio.create_task(anext(stream)) for stream in streams]
     assert [await fake.sent.get(), await fake.sent.get()] == ["run-1", "run-2"]
-    # A cancelled caller retains its subscription lease until the in-flight
-    # ACK and targeted stop settle; client shutdown joins that same cleanup.
     pending[0].cancel()
     await asyncio.sleep(0)
     closing = asyncio.create_task(client._socket.close())
@@ -452,7 +449,6 @@ async def test_lost_ack_close_uses_original_deadline_and_warns_without_guessing(
     await stream.close()
     with pytest.raises(StopAsyncIteration):
         await pending
-    # The send budget is already exhausted. close must not grant another 35s.
     stream._send_ack_deadline = asyncio.get_running_loop().time() - 1
     await asyncio.wait_for(client._socket.close(), timeout=0.2)
     assert not fake.connected and not fake.stops()
@@ -636,7 +632,6 @@ async def test_late_ticket_acquires_lease_before_peer_close(monkeypatch):
     with pytest.raises(StopAsyncIteration):
         await pending
     fake.acks[0]({"status": "accepted", "chat_run_id": "late-run"})
-    # No yield between ACK and peer close: ownership must already be retained.
     await observer.close()
     assert await fake.stop_sent.get() == {"session_id": "s1", "chat_run_id": "late-run"}
     assert not any(name == "session:unsubscribe" for name, _ in fake.emits)

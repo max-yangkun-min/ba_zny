@@ -74,7 +74,6 @@ describe("SessionQueuePanel", () => {
     const third = makeItem({ content: "第三条" })
     renderPanel({ snapshot: makeSnapshot([first, second, third]) })
 
-    // 常驻的「待执行 · N」标题行去掉了：条数与顺序看列表本身。
     const rows = screen.getAllByRole("listitem")
     expect(rows).toHaveLength(3)
     expect(rows.map((row) => row.textContent)).toEqual([
@@ -94,7 +93,6 @@ describe("SessionQueuePanel", () => {
     fireEvent.dragOver(rows[0])
     fireEvent.drop(rows[0])
 
-    // 第二条拖到第一条的位置：提交完整 pending 顺序，第一条顺延。
     expect(props.onReorder).toHaveBeenCalledWith([second.id, first.id])
   })
 
@@ -131,7 +129,6 @@ describe("SessionQueuePanel", () => {
     })
     expect(onMove).toHaveBeenCalledWith(first, 1)
 
-    // 两端没有可换的位置：不按上下箭头，也照样不提交请求。
     onMove.mockClear()
     fireEvent.keyDown(screen.getByRole("button", { name: /调整第 1 条的顺序/ }), {
       key: "ArrowUp",
@@ -236,10 +233,8 @@ describe("SessionQueuePanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "保存" }))
 
     expect(onEdit).toHaveBeenCalledWith(item, "改之后")
-    // 快照没变（服务端还没确认，或保存冲突）：编辑器保持打开，用户刚写的正文不丢。
     expect(screen.getByLabelText<HTMLTextAreaElement>("编辑第 1 条消息").value).toBe("改之后")
 
-    // 快照更新不代表本次保存成功；收到命令成功回执后才可以清掉草稿。
     rerender(
       <SessionQueuePanel
         {...base}
@@ -319,10 +314,6 @@ describe("SessionQueuePanel 与输入框对齐", () => {
       />,
     )
 
-    // 内容宽度兜底跟 SDK 输入框的 max-w-[748px] 一致；外层左右留白由
-    // .blade-chat-queue 的 --blade-chat-queue-gutter 给（默认跟随输入框用的
-    // --blade-chat-gutter）——两边各自 mx-auto 居中，padding 不同的话即使
-    // max-width 相同也会整体错开。
     const section = container.querySelector("section")
     expect(section?.className).toContain("blade-chat-queue")
     const wrapper = section?.querySelector("div")
@@ -331,8 +322,6 @@ describe("SessionQueuePanel 与输入框对齐", () => {
   })
 
   it("调用方传入宽度时以传入值为准，不再写死 748", () => {
-    // 内置 Web 的输入框默认 max-w-3xl、软件工厂覆盖成 max-w-[748px]!，
-    // 队列跟着同一个来源走，才不会只有一种布局对得上。
     const { container } = render(
       <SessionQueuePanel
         snapshot={makeSnapshot([makeItem()])}
@@ -367,8 +356,6 @@ describe("SessionQueuePanel 与输入框对齐", () => {
     )
 
     const card = container.querySelector("ul")
-    // rounded-t-[22px] 只圆上两角，下两角是直角：它压在输入框上，若下角也圆
-    // 就会在接缝处露出两个尖角。
     expect(card?.className).toContain("rounded-t-[22px]")
     expect(card?.className).not.toContain("rounded-[22px]")
   })
@@ -414,7 +401,6 @@ describe("队列与输入框的接缝", () => {
     expect(section?.className).toContain("blade-chat-queue")
     expect(section?.className).not.toMatch(/\bpx-\d/)
     expect(section?.className).not.toMatch(/\bp-[0-9\[]/)
-    // 上下留白是面板自己的（pt-2），左右交给变量；都写死就没法对齐。
     expect(section?.className).toContain("pt-2")
     expect(section?.getAttribute("style")).toBeNull()
   })
@@ -422,8 +408,6 @@ describe("队列与输入框的接缝", () => {
 
 describe("SessionQueuePanel 占位上报", () => {
   it("面板占位时上报 true，空队列上报 false", () => {
-    // 宿主靠这个回调决定输入框上两角要不要改直角。面板自己有本地 editing
-    // 状态，宿主复刻不出来，所以必须由面板上报。
     const onVisibleChange = vi.fn()
     const { unmount } = render(
       <SessionQueuePanel
@@ -440,13 +424,10 @@ describe("SessionQueuePanel 占位上报", () => {
     )
     expect(onVisibleChange).toHaveBeenCalledWith(true)
     unmount()
-    // 卸载时必须上报 false，否则宿主会一直以为面板还在占位、输入框缺角。
     expect(onVisibleChange).toHaveBeenLastCalledWith(false)
   })
 
   it("中间夹着内容时面板下两角也圆起来", () => {
-    // 面板下两角的直角是"被下面的输入框接住"的表示。中间夹着别的内容时
-    // （MCP 暂存、内置 Web 的 banner）两者并不相接，露出直角看起来像被削掉一角。
     const { container } = render(
       <SessionQueuePanel
         snapshot={makeSnapshot([makeItem()])}
@@ -504,8 +485,6 @@ describe("SessionQueuePanel 占位上报", () => {
 
 describe("SessionQueuePanel 占位上报", () => {
   it("面板占位时上报 true，卸载时回到 false", () => {
-    // 宿主靠这个回调决定输入框上两角要不要改成直角。面板自己有本地 editing
-    // 状态，宿主复刻不出来，所以必须由面板上报。
     const onVisibleChange = vi.fn()
     const { unmount } = render(<SessionQueuePanel
       snapshot={makeSnapshot([makeItem()])}
@@ -520,7 +499,6 @@ describe("SessionQueuePanel 占位上报", () => {
     />)
     expect(onVisibleChange).toHaveBeenCalledWith(true)
     unmount()
-    // 卸载时必须上报 false，否则宿主会一直以为面板还占着位、输入框缺角。
     expect(onVisibleChange).toHaveBeenLastCalledWith(false)
   })
 
@@ -532,9 +510,6 @@ describe("SessionQueuePanel 占位上报", () => {
   })
 
   it("宿主传内联箭头回调时重渲不会先报 false 再报 true", () => {
-    // 内联回调每次渲染都是新引用。如果上报 effect 直接依赖回调，每次重渲都会
-    // 先跑清理（false）再跑主体（true）；宿主把状态存进 React state，输入框
-    // 上两角就会一闪一闪。
     const calls: boolean[] = []
     const snapshot = makeSnapshot([makeItem()])
     const { rerender } = render(
@@ -563,7 +538,6 @@ describe("SessionQueuePanel 占位上报", () => {
         onVisibleChange={(v) => calls.push(v)}
       />,
     )
-    // visible 没变就不该再上报，更不该出现 false。
     expect(calls).toEqual([true])
   })
 })

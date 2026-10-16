@@ -82,7 +82,7 @@ async def test_skill_upload_delivers_public_raw_command_and_sdk_recovers_once(
     commands = await endpoint("TestHistoryTurnCommandsFixtureEndpoint")
     turns = await endpoint("TestHistoryTurnsFixtureEndpoint")
     assert [command["delivery_id"] for command in commands] == [first_id, second_id]
-    assert turns["turns"] == []  # Standalone commands intentionally have no display owner.
+    assert turns["turns"] == []
     artifact = tmp_path / "upload-command-parity.json"
     artifact.write_text(json.dumps({"live": live, "reconnect": reconnect, "commands": commands, "turns": turns}))
     sdk = await asyncio.to_thread(subprocess.run, ["pnpm", "--dir", str(root / "web/packages/agent-client"),
@@ -253,8 +253,6 @@ def test_skill_editor_create_and_reset_publish_updated_tree(tmp_path: Path, monk
     with tarfile.open(fileobj=io.BytesIO(rpc.push_session_skills.await_args.args[2])) as archive:
         assert b"FIRST" in archive.extractfile("editor-audit/SKILL.md").read()
     md.write_text(md.read_text().replace("FIRST", "UPDATED"))
-    # This suite's offline history writer only implements upload records;
-    # history reset has its own runner tests. Keep this case on file delivery.
     monkeypatch.setattr(engine.session_manager, "reset_history", lambda _: None)
     response = client.post(
         f"/api/sessions/{test}/reset-skill-test", json={"source_session_id": sid},
@@ -397,7 +395,6 @@ def test_install_partner_skill_preserves_existing_on_mid_write_failure(tmp_path:
     skill_dir = skill_root / make_skill_disk_path("partner", "demo")
     assert (skill_dir / "keep.txt").read_text(encoding="utf-8") == "original\n"
 
-    # 下一次 install 内部冲突（先写 a，再想写 a/b.txt）
     try:
         install_partner_skill(
             skill_root,
@@ -414,10 +411,8 @@ def test_install_partner_skill_preserves_existing_on_mid_write_failure(tmp_path:
     else:
         raise AssertionError("expected PartnerSkillValidationError for path conflict")
 
-    # 既有 skill 必须完好无损
     assert (skill_dir / "SKILL.md").read_text(encoding="utf-8") == "# v1\n"
     assert (skill_dir / "keep.txt").read_text(encoding="utf-8") == "original\n"
-    # 临时 staging 目录也不应残留
     staging_candidates = list(
         (skill_root / "partner").glob(".demo.incoming*")
     )
@@ -821,7 +816,6 @@ def test_session_skills_ignore_upload_staging_dirs(tmp_path: Path) -> None:
         skill_root,
         _request(files=[{"path": "SKILL.md", "content": "---\nname: partner/demo\n---\nok\n"}]),
     )
-    # 模拟正在写入的上传事务：SKILL.md 已落盘，其余文件还没到
     staging = skill_root / "partner" / ".demo.incoming.abc123"
     staging.mkdir(parents=True)
     (staging / "SKILL.md").write_text(

@@ -12,10 +12,6 @@ import type { TurnProjection } from "../src/schemas/projection"
 import { ClientProjectionBuilder } from "../src/shared/projection"
 import { makePatch, makeToolCall, makeTurn, textBlock, thinkingBlock } from "./factories"
 
-/**
- * 流式/历史一致性：同一组 turn 数据，REST 历史一次性 withTurns 与
- * 流式逐条 upsertTurn/applyTurnPatch，最终物化出的 messages 必须等价。
- */
 
 function finalTurns(): TurnProjection[] {
   return [
@@ -52,7 +48,6 @@ function finalTurns(): TurnProjection[] {
   ]
 }
 
-// 深拷贝 turn，隔离两条通道的对象引用（物化层有 WeakMap 缓存）
 function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T
 }
@@ -1106,21 +1101,15 @@ describe("双通道等价性", () => {
   it("REST 一次性加载与流式逐条推进产出等价 messages", () => {
     const [u1, a1, m1] = finalTurns()
 
-    // 通道一：REST 历史
     const restState = withTurns(createInitialSessionState("s1"), clone([u1, a1, m1]))
 
-    // 通道二：流式
     let stream = createInitialSessionState("s1")
-    // 1. 用户发送 → 乐观 turn
     stream = addUserMessage(stream, "帮我统计销售数据")
-    // 2. turn:start 服务端 user turn 替换乐观 turn
     stream = upsertTurn(stream, clone(u1))
-    // 3. turn:start assistant streaming（空内容）
     stream = upsertTurn(
       stream,
       makeTurn({ turn_id: "a1", sequence: 2, status: "streaming", blocks: [] }),
     )
-    // 4. turn:patch 逐步补内容（envelope sequence 全局递增）
     stream = applyTurnPatch(
       stream,
       makePatch(
@@ -1151,12 +1140,9 @@ describe("双通道等价性", () => {
         4,
       ),
     )
-    // 5. turn:end 最终 assistant turn（服务端 sequence 与历史一致）
     stream = upsertTurn(stream, clone(a1))
-    // 6. mode_change turn
     stream = upsertTurn(stream, clone(m1))
 
-    // render_id 只属于当前客户端的乐观合流身份，不是服务端历史语义的一部分。
     expect(stream.messages.map(({ render_id: _renderId, ...message }) => message)).toEqual(
       restState.messages,
     )
@@ -1164,7 +1150,6 @@ describe("双通道等价性", () => {
     expect(stream.activeCompaction).toEqual(restState.activeCompaction)
     expect(stream.agentLoops).toEqual(restState.agentLoops)
 
-    // 双方均物化出 3 条消息：user / assistant(带工具) / mode_change
     expect(restState.messages.map((m) => [m.role, m.kind ?? "message"])).toEqual([
       ["user", "message"],
       ["assistant", "message"],
@@ -1189,7 +1174,6 @@ describe("双通道等价性", () => {
         4,
       ),
     )
-    // 旧 sequence 的 patch 迟到，应被丢弃
     stream = applyTurnPatch(
       stream,
       makePatch(makeTurn({ turn_id: "a1", status: "streaming", blocks: [textBlock("统计")] }), 3),
@@ -1411,13 +1395,11 @@ describe("回答后整理实时与历史一致性", () => {
   })
 
   it("产物卡片两条通道一致，打不开的目标被丢掉", async () => {
-    // recaption 和 suggestions 都为空：只有产物时这条小结也要留下来。
     const followup = {
       assistant_entry_id: "a1",
       recaption: "",
       suggestions: [],
       final_artifacts: [
-        // 绝对路径要留着：项目会话的工作目录用业务名称，取文件那一层认它。
         { kind: "file", target: "/root/年度经营/报告.md", label: "年度总结" },
         { kind: "link", target: "https://demo.example.com/app", label: "在线演示" },
         { kind: "file", target: "明细.xlsx", label: "数据明细" },
@@ -1563,7 +1545,6 @@ describe("压缩降级为截断时的失败状态", () => {
     expect(turn.status).toBe("failed")
     expect(turn.failure_reason).toBe("摘要连续 3 次生成失败")
     expect(turn.fallback_applied).toBe(true)
-    // end 的统计信息仍要合并进来，卡片才有 token 数可显示
     expect(turn.tokens_after).toBe(40)
   })
 
@@ -1638,7 +1619,6 @@ describe("提问卡片的流式与历史一致性", () => {
   const toolName = "builtin:AskUserQuestion"
   const toolResult = JSON.stringify({ questions })
 
-  /** 一次未作答的提问在历史里留下的记录：assistant 的 tool_call + tool 结果消息。 */
   function pausedEntries() {
     return [
       {

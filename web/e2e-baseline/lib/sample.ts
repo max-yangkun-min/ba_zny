@@ -7,14 +7,6 @@ import { createSampleRedactor as createRedactor } from "./sample-redact.mjs"
 // @ts-expect-error 纯 JS 模块，单元测试直接验证
 import { takeStableSnapshot } from "./snapshot-cursor.mjs"
 
-/**
- * 把一次真实会话录成聊天一致性夹具的录制样本（格式见
- * web/packages/agent-client/tests/fixtures/chat-consistency/README.md，`blade-chat-consistency/v1`）。
- *
- * 录制客户端就是被测页面自己：内置 Web 进入会话时发完整订阅（event_format: raw），
- * 它收到的、带本会话 session_id 的帧按顺序就是样本的 frames。REST 快照由测试进程
- * 在运行中按帧数推进定时拉取 `GET /api/sessions/:id/turns`（不带参数），不经过页面，不计入请求基线。
- */
 
 export const SAMPLE_FORMAT = "blade-chat-consistency/v1"
 
@@ -29,13 +21,11 @@ interface Snapshot {
   response: TurnsResponse
 }
 
-/** 请求前后帧数一直对不上、被丢弃的快照：spans 是每次尝试的 [请求前, 返回后] 帧数。 */
 export interface DroppedSnapshot {
   attempts: number
   spans: Array<[number, number]>
 }
 
-/** 带本会话 session_id 的服务端推送；不含订阅应答（ack）与 replayed=true 的回放批次。 */
 export function sessionFrames(frames: SocketFrame[], sessionId: string) {
   return frames
     .filter((f) => f.direction === "received" && !f.event.startsWith("["))
@@ -52,18 +42,12 @@ export function sessionFrames(frames: SocketFrame[], sessionId: string) {
     .map((f) => ({ event: f.event, data: f.payload as Record<string, unknown> }))
 }
 
-/**
- * 运行中按帧数推进拉 REST 快照：每多收到 `step` 帧、或收到 chat:end 时拉一次。
- * `from_frames` 只在请求前后帧数一致时采用（见 snapshot-cursor.mjs）；不一致重试，
- * 仍不一致就丢弃，记在 dropped 里写进样本元数据。
- */
 export function startSnapshotter(
   api: APIRequestContext,
   sessionId: string,
   frames: SocketFrame[],
   step = 3,
 ) {
-  // 会话由这条消息新建，开始前的历史必然为空；README 要求有 from_frames=0 的快照
   const snapshots: Snapshot[] = [
     { from_frames: 0, response: { turns: [], next_before: null, current_mode: "executing" } },
   ]
@@ -96,7 +80,6 @@ export function startSnapshotter(
   })()
   return {
     snapshots,
-    /** 停止定时拉取，再拉一份会话结束后的完整历史（样本要求最后一份是完整历史）。 */
     async finish(): Promise<{ snapshots: Snapshot[]; dropped: DroppedSnapshot[] }> {
       stopped = true
       await loop
@@ -115,7 +98,6 @@ function innerEvents(frame: Frame): Array<{ type?: string; payload?: Record<stri
   return (frame.data.events as Array<{ type?: string; payload?: Record<string, unknown> }>) ?? []
 }
 
-/** 按帧里实际出现的事件粗分类别，写进样本的 categories。 */
 export function detectCategories(frames: Frame[]): string[] {
   const categories = new Set<string>()
   for (const frame of frames) {
@@ -141,10 +123,6 @@ export function detectCategories(frames: Frame[]): string[] {
   return [...categories].sort()
 }
 
-/**
- * 选回放与断线路径的位置，只选有 REST 快照的帧数（README 要求）。
- * 回放：最后一轮 chat:start 之后、收尾批次之前的快照；断线：跨过若干帧，恢复点落在某份快照上。
- */
 export function choosePaths(frames: Frame[], snapshots: Snapshot[]) {
   let lastStart = -1
   frames.forEach((f, i) => {
@@ -166,10 +144,6 @@ export function choosePaths(frames: Frame[], snapshots: Snapshot[]) {
   return paths
 }
 
-/**
- * 样本脱敏（规则见 lib/sample-redact.mjs，与 scripts/redact-sample.mjs 共用）。
- * 被测前端与登录地址的主机名（任意端口）换成 backend.example。
- */
 export function createSampleRedactor(identity: {
   sessionId: string
   placeholderSessionId: string

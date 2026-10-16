@@ -14,14 +14,9 @@ const SCENE_HOME: Record<AppScene["id"], string> = {
 interface SceneBrandProps {
   scene: AppScene
   className?: string
-  /** 侧栏折叠态只留图标 */
   iconOnly?: boolean
 }
 
-/**
- * 技能开发、软件工厂这类独立入口的左上角标识：场景图标 + 场景名 + 版本号。
- * 这两个场景是从 Blade OS 桌面单独打开的应用，不再挂公司品牌 Logo（那是智能助手的位置）。
- */
 export function SceneBrand({ scene, className, iconOnly = false }: SceneBrandProps) {
   const configuredScene = useConfiguredScene(scene)
   return (
@@ -33,7 +28,6 @@ export function SceneBrand({ scene, className, iconOnly = false }: SceneBrandPro
       )}
       title={configuredScene.title}
     >
-      {/* 场景图标是彩色 PNG，去色后才和中性米黄的整体配色一致 */}
       <RecoverableImage
         src={configuredScene.icon}
         fallbackSrc={scene.icon}

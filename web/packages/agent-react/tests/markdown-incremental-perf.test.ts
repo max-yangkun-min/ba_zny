@@ -53,8 +53,8 @@ function benchmarkIncremental(fullText: string, chunkSize: number): number {
 
 describe.skipIf(process.env.RUN_MARKDOWN_INCREMENTAL_PERF !== "1")("增量解析性能基准（不断言，只打印）", () => {
   it("长文档持续追加：整篇重新解析 vs 增量解析", () => {
-    const document = buildLongDocument(40) // 约 40 个"段落"，模拟一次很长的回复
-    const chunkSize = 30 // 模拟服务端每次推 30 个字符的 delta
+    const document = buildLongDocument(40)
+    const chunkSize = 30
 
     const fullReparseMs = benchmarkFullReparse(document, chunkSize)
     const incrementalMs = benchmarkIncremental(document, chunkSize)
@@ -71,15 +71,6 @@ describe.skipIf(process.env.RUN_MARKDOWN_INCREMENTAL_PERF !== "1")("增量解析
     )
   })
 
-  /** 块特别密（大量小标题/列表项/表格）的真实长回复才会暴露的问题——单个
-   * 大块（比如带几行的表格）在被写完之前会持续几十次追加，如果每帧都从
-   * "冻结边界"（需要再跟两个块才推进）开始重新解析，这个大块会跟着被
-   * 反复整段重新解析，累积起来是真实卡顿的来源（在一条 12K 字符、143 个
-   * 顶层块的真实用户回复上实测复现过：修复前最长单帧 36ms、194 帧超过
-   * 5ms；改成"只从上一帧最后一个块的起点开始重新解析"之后，最长单帧
-   * 降到 10ms 左右、0 帧超过 16ms 掉帧线）。这里用合成文档复现同样的
-   * 结构特征（密集小块 + 一张多行表格），验证这条修复本身，不依赖任何
-   * 外部/临时文件。 */
   it("块密集且夹带大表格的长文档：单帧耗时不应该出现明显尖峰", () => {
     const sections: string[] = []
     for (let index = 0; index < 60; index += 1) {

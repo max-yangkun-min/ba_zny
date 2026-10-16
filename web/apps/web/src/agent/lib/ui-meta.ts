@@ -9,7 +9,6 @@ import { toSessionRelativeFilePath } from "./session-file-preview"
 
 export { isUiMeta, resolveBrowserResourceUri, type UiMeta } from "@blade-hq/agent-react/internal"
 
-/** 实时推送、历史预览按钮和资源列表共用文件身份，和文件树/自动预览去重。 */
 export function buildToolUiPreviewTarget(
   ui: UiMeta,
   toolCallId: string,

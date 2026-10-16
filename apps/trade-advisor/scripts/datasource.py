@@ -44,11 +44,6 @@ import urllib.error
 from typing import Any, Callable, Optional
 
 
-# ============================================================
-# 数据源状态记录（用于可观测：谁提供的数据、耗时多少、是否降级）
-# ============================================================
-
-
 class SourceStats:
     """记录各数据源的调用情况，供 /api/gap-up/datasource-status 查询。"""
 
@@ -88,11 +83,6 @@ class SourceStats:
 STATS = SourceStats()
 
 
-# ============================================================
-# Provider 基类
-# ============================================================
-
-
 class Provider:
     """数据源抽象基类。子类实现 fetch()，并声明自己支持哪些能力。"""
 
@@ -113,27 +103,17 @@ class Provider:
         return key in self.capabilities
 
 
-# ============================================================
-# Free Provider：现有免费公开接口（腾讯/新浪/东财）
-#
-# 说明：这个 Provider 不自己实现抓取，而是回调业务模块里已有的 http_get
-#       ——因为现有 5159 行的 gap_up_data.py 已经把这套免费接口调通了，
-#       适配层的职责是"编排与降级"，不是重写它们。
-# ============================================================
-
-
 class FreeProvider(Provider):
     """免费公开接口。实际抓取由注入的 callable 完成（指向现有业务函数）。"""
 
     name = "free"
 
     def __init__(self, dispatch: dict[str, Callable[[dict], Any]]):
-        # dispatch: capability -> 调用现有业务函数的 lambda
         self._dispatch = dispatch or {}
         self.capabilities = set(self._dispatch.keys())
 
     def available(self) -> bool:
-        return True  # 免费源始终"以为"可用，真失败由 Router 捕获
+        return True
 
     def fetch(self, key: str, params: dict) -> Any:
         fn = self._dispatch.get(key)
@@ -158,8 +138,6 @@ class IFinDProvider(Provider):
 
     BASE = "https://quantapi.51ifind.com/api/v1"
 
-    #: iFinD 能覆盖的能力（对应你三个痛点：板块/全市场/实时+历史）
-    # 只声明当前真正实现的接口，不把TODO当已接通。
     capabilities = {"gainers", "quote", "kline", "wencai"}
 
     def __init__(self, refresh_token: str = "", enabled: bool = False):
@@ -169,11 +147,9 @@ class IFinDProvider(Provider):
         self._token_expire: float = 0.0
         self._lock = threading.Lock()
 
-    # ---------- 可用性 ----------
     def available(self) -> bool:
         return self._enabled and bool(self.refresh_token)
 
-    # ---------- Token 管理 ----------
     def _get_access_token(self, force: bool = False) -> str:
         """access_token 有效期 7 天；缓存到内存，过期前 1 小时自动续。"""
         now = time.time()
@@ -209,12 +185,10 @@ class IFinDProvider(Provider):
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.loads(r.read().decode("utf-8", errors="ignore"))
 
-    # ---------- 取数 ----------
     def fetch(self, key: str, params: dict) -> Any:
         if not self.available():
             raise RuntimeError("iFinD 未启用或未配置 refresh_token")
 
-        # 全市场行情：专题报表拿全部A股代码 → 实时行情批量取
         if key == "gainers":
             return self._fetch_gainers(params)
         if key == "sector_dict":
@@ -232,12 +206,10 @@ class IFinDProvider(Provider):
             f"iFinD provider 暂未实现 {key}（接口已预留，按官方文档补 payload 即可）"
         )
 
-    # --- 各能力的实现（payload 依据官方示例；拿到账号后可实测微调）---
 
     def _fetch_gainers(self, params: dict) -> list:
         """全市场实时行情（替代免费涨幅榜的 60 只截断）。"""
         limit = int(params.get("limit") or 100)
-        # 1) 报表取全部A股代码
         rp = self._post(
             "data_pool",
             {
@@ -256,7 +228,6 @@ class IFinDProvider(Provider):
         if not codes:
             raise RuntimeError("iFinD 未取到全市场代码")
         out = []
-        # 2) 分批取实时行情（每批 200 只，避免超时）
         for i in range(0, len(codes), 200):
             batch = codes[i : i + 200]
             rq = self._post(
@@ -274,7 +245,7 @@ class IFinDProvider(Provider):
                         "code": str(rows["thscode"][j])[:6],
                         "last": rows.get("latest", [0] * n)[j],
                         "pct": rows.get("changeRatio", [0] * n)[j],
-                        "hybk": "",  # 行业归属由 iFinD 基础数据补充
+                        "hybk": "",
                         "source": "ifind",
                     }
                 )
@@ -346,11 +317,6 @@ class IFinDProvider(Provider):
         return (r or {}).get("data")
 
 
-# ============================================================
-# Router：统一入口，按优先级路由 + 自动降级
-# ============================================================
-
-
 class DataSourceRouter:
     """
     对外统一取数入口。
@@ -361,7 +327,6 @@ class DataSourceRouter:
     """
 
     def __init__(self, providers: list[Provider]):
-        # 注意：providers 按优先级排列，靠前的优先
         self.providers = [p for p in providers if p is not None]
         self._status_lock = threading.Lock()
         self._status_cache = None
@@ -381,7 +346,6 @@ class DataSourceRouter:
                 STATS.record(p.name, key, True, (time.time() - t0) * 1000)
                 return val
             except NotImplementedError:
-                # 该源声明支持但尚未实现，跳过（不计为故障）
                 continue
             except Exception as e:
                 STATS.record(p.name, key, False, (time.time() - t0) * 1000, str(e))
@@ -467,7 +431,6 @@ def validate_data(key, val):
         except ValueError:
             raise ValueError("报价源时间缺失")
         age = time.time() - ts.timestamp()
-        # 休市仍可显示最近交易数据；实时信号另有60秒门禁。
         if age < 0 or age > 12 * 86400:
             raise ValueError("报价时间超出回退年龄上限")
     if key == "calendar":
@@ -482,10 +445,6 @@ def validate_data(key, val):
         raise ValueError("列表数据不全")
 
 
-# ============================================================
-# 单例装配
-# ============================================================
-
 _router: Optional[DataSourceRouter] = None
 
 
@@ -499,18 +458,17 @@ def build_router(free_dispatch: dict[str, Callable[[dict], Any]]) -> DataSourceR
     free = FreeProvider(free_dispatch)
 
     if mode == "ifind":
-        providers = [ifind, free]  # iFinD 优先，失败回退免费源
+        providers = [ifind, free]
     elif mode == "free":
-        providers = [free]  # 只用免费源
+        providers = [free]
     else:
         providers = [
             ifind,
             free,
-        ]  # auto：iFinD 未配置时 available()=False，自动落到 free
+        ]
 
     from tdx_provider import TDX
 
-    # A 股行情固定通达信，不受旧免费源/iFinD 模式影响。
     for provider in providers:
         provider.capabilities = provider.capabilities - {"quote", "gainers", "kline"}
     providers.insert(0, TDX)

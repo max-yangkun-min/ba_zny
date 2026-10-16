@@ -48,7 +48,6 @@ def register_user_home_path(path: str | Path) -> None:
 
 def _registered_user_home_for(path: Path) -> Path | None:
     resolved = Path(realpath(path))
-    # Walk nearest parents instead of scanning a set that other users extend.
     return next((home for home in (resolved, *resolved.parents)
                  if home in _registered_user_homes), None)
 

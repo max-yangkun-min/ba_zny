@@ -11,8 +11,6 @@ function getProviderLabel(provider: string) {
   return OAUTH_PROVIDER_LABELS[provider] ?? `${provider} 登录`
 }
 
-// OAuth 回跳只允许本站来源。内置 Web 固定连本站后端，禁止再用可配置的后端地址
-// 扩大允许来源——那等于把「登录后跳到哪」交给一条可被覆盖的配置。
 function getPostAuthRedirect() {
   const next = new URLSearchParams(window.location.search).get("next")?.trim()
   if (!next) {
@@ -70,7 +68,6 @@ export function LoginPage() {
         if (cancelled) return
         setProviders(result.providers)
 
-        // 只有一个 provider 时自动跳转（SSO 免登：OAuth 服务器有 session 则直接回跳）
         if (result.providers.length === 1
           && new URLSearchParams(window.location.search).get("logged_out") !== "1") {
           const provider = result.providers[0]

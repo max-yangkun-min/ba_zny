@@ -81,24 +81,9 @@ async def test_builtin_tool_provider_lists_update_plan_and_reads_plan(tmp_path: 
     assert json.loads(ask_result.output)["questions"][0]["question"] == "继续吗？"
     assert handler.events == []
     assert json.loads(exit_result.output)["plan"] == "title: demo\n"
-    # 路径按运行时视角解析后交给 file_system，不是宿主路径
     assert file_system.read_paths == [
         f"{to_display_cwd(tmp_path)}/PLAN.yaml"
     ]
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 @pytest.mark.asyncio

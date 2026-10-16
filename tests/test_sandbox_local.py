@@ -34,7 +34,6 @@ async def test_local_runtime_run_skill_tool_uses_host_interpreter(tmp_path: Path
     result = await runtime.run_skill_tool(skill_dir, "get_python_path", {})
 
     assert result.is_error is False
-    # Should be the host Python (same as test runner)
     import sys
 
     assert sys.executable in result.output or "python" in result.output.lower()
@@ -68,7 +67,6 @@ async def test_local_runtime_session_dir_injection_is_workspace_root(tmp_path: P
     )
 
     assert result.is_error is False
-    # session_dir should be overridden to workspace_root by LocalExecutionRuntime
     assert result.output == str(tmp_path.resolve())
 
 
@@ -86,7 +84,6 @@ def test_runtime_for_session_per_session_lock_no_cross_blocking(tmp_path: Path):
         sandbox_provider_factory=lambda root, _sid: fake_runtime_provider(root),
     )
 
-    # Create sessions A and B concurrently
     results: dict[str, object] = {}
     barrier = threading.Barrier(2)
 
@@ -107,5 +104,4 @@ def test_runtime_for_session_per_session_lock_no_cross_blocking(tmp_path: Path):
     assert "a" in results
     assert "b" in results
     assert results["a"] is not results["b"]
-    # Different sessions have different locks
     assert runtime._session_locks["a"] is not runtime._session_locks["b"]

@@ -1,4 +1,3 @@
-// Package admission bounds HTTP execution and owner forwarding without authenticating requests.
 package admission
 
 import (
@@ -19,20 +18,6 @@ import (
 
 const BusyDetail = "request capacity is busy; retry later"
 
-// Ordinary requests leave capacity for another user and for public/control calls.
-//
-// ordinaryTotal is this gateway's concurrency gate for ordinary traffic. Python
-// runs its own ordinary pool on top of it (deployment total 512, divided by its
-// worker count), so the two layers only stay out of each other's way while the
-// gateway stays the tighter bound. Keep this below
-// 512/python_workers, otherwise Python becomes the binding gate for some worker
-// counts and tuning this value alone stops having any effect.
-//
-// Keep it above ordinaryUser, otherwise one user's own allowance can exhaust
-// the pool and 429 everyone, including themselves.
-//
-// Override with BLADE_AGENT_HTTP_ADMISSION_LIMITS (for example
-// "ordinary=256,control=16"); unset keeps the defaults below.
 const (
 	ordinaryTotal  = 128
 	ordinaryUser   = 20
@@ -41,8 +26,6 @@ const (
 	transportTotal = 64
 )
 
-// limitsEnvName is shared with Python's http_admission so a single deployment
-// value sizes both gates.
 const limitsEnvName = "BLADE_AGENT_HTTP_ADMISSION_LIMITS"
 
 // OrdinaryTotal reports the effective ordinary-pool concurrency budget.
@@ -56,7 +39,6 @@ func OrdinaryTotal() int { return envLimits()[groupOrdinary].total }
 const (
 	groupOrdinary = 0
 	groupControl  = 1
-	// groupTransport has no per-user cap; see AdmitVerifiedUser.
 	groupTransport = 2
 )
 
@@ -88,11 +70,6 @@ func New() *Budgets {
 	}
 }
 
-// envLimits applies BLADE_AGENT_HTTP_ADMISSION_LIMITS over the defaults.
-//
-// Only the totals are overridable: the per-user caps are a product decision,
-// not a sizing knob. Malformed entries are ignored rather than fatal, so a typo
-// degrades to the default instead of refusing to serve traffic.
 func envLimits() [3]limits {
 	limits := [3]limits{
 		{ordinaryTotal, ordinaryUser},
@@ -166,8 +143,6 @@ func requestGroup(r *http.Request) int {
 	if IsAgentTransport(r) || isSandboxPortUpgrade(r) {
 		return 2
 	}
-	// Keep these owner-routable control shapes aligned with Python's
-	// http_admission.request_class. Other Python routes retain its own pools.
 	if r.Method == http.MethodPost {
 		if len(parts) == 5 && parts[0] == "api" && parts[1] == "browser-extension" && parts[2] == "sessions" && parts[4] == "stop" {
 			return 1
@@ -198,18 +173,6 @@ func IsAgentTransport(r *http.Request) bool {
 	return r.Method == http.MethodGet && len(parts) == 5 && parts[0] == "api" && parts[1] == "sessions" && parts[3] == "browser" && parts[4] == "stream"
 }
 
-// isSandboxPortUpgrade reports a WebSocket upgrade to a sandbox preview port.
-//
-// These connections are long-lived — a dev server's hot-reload socket stays
-// open for as long as the page does — and the proxy holds its lease for the
-// whole connection. Charging them to the ordinary pool would let a handful of
-// idle preview tabs consume a user's entire per-user budget and turn their
-// ordinary requests into 429s, which is the kind of failure that only appears
-// under real use.
-//
-// Python takes no admission lease at all for a WebSocket scope, so bounding
-// these is new rather than equivalent. The transport pool is where the other
-// long-lived streams already live, and it has no per-user cap.
 func isSandboxPortUpgrade(r *http.Request) bool {
 	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
 		return false
@@ -235,9 +198,6 @@ func (b *Budgets) Handler(next http.Handler) http.Handler {
 		if b.active[group] >= b.limits[group].total {
 			b.recordRejectionLocked(group, "", family)
 			b.mu.Unlock()
-			// Published after the lock is released: a Prometheus observation takes
-			// its own lock, and holding this one across it would make every
-			// admission decision wait on the metrics registry.
 			metrics.ObserveAdmissionRejection(groupName(group), "global", family)
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("Retry-After", "1")
@@ -250,7 +210,6 @@ func (b *Budgets) Handler(next http.Handler) http.Handler {
 		b.active[group]++
 		lease := &requestLease{budgets: b, group: group, route: family}
 		b.mu.Unlock()
-		// A delta, not the captured count: see ObserveAdmissionActive.
 		metrics.ObserveAdmissionActive(groupName(group), 1)
 		defer lease.close()
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), requestKey{}, lease)))
@@ -267,16 +226,11 @@ func AdmitVerifiedUser(ctx context.Context, userID string) bool {
 	b := lease.budgets
 	group, family, rejected := b.admitLocked(lease, userID)
 	if rejected {
-		// Same reasoning as the global rejection above: the observation happens
-		// after b.mu is released, so a metrics lock never sits inside admission.
 		metrics.ObserveAdmissionRejection(groupName(group), "user", family)
 	}
 	return !rejected
 }
 
-// admitLocked performs the per-user reservation and reports a rejection for the
-// caller to publish. Returning the decision instead of observing inside keeps
-// the metrics call off the locked path.
 func (b *Budgets) admitLocked(lease *requestLease, userID string) (group int, family string, rejected bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -287,7 +241,7 @@ func (b *Budgets) admitLocked(lease *requestLease, userID string) (group int, fa
 		return lease.group, lease.route, lease.user != userID
 	}
 	if b.limits[lease.group].perUser == 0 {
-		return lease.group, lease.route, false // Transport has a global bound, without a second authentication.
+		return lease.group, lease.route, false
 	}
 	key := userKey{lease.group, userID}
 	if b.users[key] >= b.limits[lease.group].perUser {
@@ -299,8 +253,6 @@ func (b *Budgets) admitLocked(lease *requestLease, userID string) (group int, fa
 	return lease.group, lease.route, false
 }
 
-// A single timer batches counts and at most 32 user samples per window. No
-// request writes logs, and a slow log sink cannot spawn more logging workers.
 func (b *Budgets) recordRejectionLocked(group int, userID, family string) {
 	category := groupName(group)
 	kind := "global"
@@ -371,8 +323,5 @@ func (r *requestLease) close() {
 		}
 	}
 	b.mu.Unlock()
-	// The gauge tracks the live lease count, so it is released as well as
-	// acquired; a counter that only ever rose would not show capacity returning
-	// after a burst.
 	metrics.ObserveAdmissionActive(groupName(r.group), -1)
 }

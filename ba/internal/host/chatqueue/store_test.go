@@ -65,8 +65,6 @@ func TestConcurrentPreparedRetryKeepsOneImmutableReceipt(t *testing.T) {
 	if e != nil || r.Status != "accepted" || r.ItemID != v.Items[0].ID {
 		t.Fatalf("%+v %v", r, e)
 	}
-	// Python and Go serialize Unicode differently. Compare JSON values while
-	// retaining full integer precision, not their source encodings.
 	if _, e = s.DB.Exec(`UPDATE prepared_chat_requests SET payload=?`, `{"message":"\u4f60\u597d","options":{"nested":{"n":9007199254740993,"rate":1e-07},"model":"m"}}`); e != nil {
 		t.Fatal(e)
 	}
@@ -92,7 +90,6 @@ func TestLateReceiptWinsOverFailedSendCompensation(t *testing.T) {
 			if e != nil || i == nil {
 				t.Fatalf("%+v %v", i, e)
 			}
-			// Production's Go history consumer settles the receipt in the same queue.
 			if _, e = s.DB.Exec(`UPDATE queued_chat_messages SET status='consumed',version=version+1 WHERE id=?`, i.ID); e != nil {
 				t.Fatal(e)
 			}

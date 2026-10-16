@@ -31,7 +31,6 @@ import { initializePlatformEndpoints } from "./lib/platform-endpoints"
 import { queryKeys } from "./lib/query-keys"
 import { useRenderModeStore } from "./stores/render-mode-store"
 
-// 发版后旧标签页导航到新 chunk 会 404，静默刷新一次拿到新版本
 registerStaleChunkReload()
 
 // 原生壳内：长时间后台后回前台重载，避免一直挂在旧版前端。浏览器里是空操作
@@ -80,7 +79,6 @@ window.addEventListener("blade:workspace-files-changed", (event) => {
       queryKey: appDevBoardProjectQueryKey(sessionId),
     })
   }
-  // SKILL.md 的内容缓存（["session-file", ...]）已由 event-bridge 失效；技能资源由后端从它解析，一起刷新。
   if (!filePath || filePath === "skill_data/SKILL.md") {
     void getActiveQueryClient().invalidateQueries({
       queryKey: queryKeys.sessions.skillInfo(sessionId),
@@ -143,15 +141,11 @@ async function loadRuntimeConfig() {
       siteVisitsVisible: !!siteVisitsVisible,
     })
   } catch {
-    // 配置加载失败不影响主流程
   }
 }
 
-// 启动协调：确认身份 → 放行 socket 连接 → 并行预取资料与页面模块。
-// 幂等，且不挂在组件生命周期上——StrictMode 的挂载/清理取消不了它。
 void startAppBootstrap()
 
-// 运行期配置与平台服务表都是后台任务：拿不到只是少了对应入口，不该让挂载等它们。
 void loadRuntimeConfig()
 void initializePlatformEndpoints()
 
@@ -161,7 +155,6 @@ function AppToaster() {
   const theme = useUiStore((state) => state.theme)
   const effectiveTheme = resolveEffectiveTheme(theme)
 
-  // 桌面客户端里 sonner 默认贴顶，会被 36px 自绘标题栏盖住；下移一条标题栏高度。
   const desktop = isDesktopClient()
   const offset = desktop ? { top: 52 } : undefined
 

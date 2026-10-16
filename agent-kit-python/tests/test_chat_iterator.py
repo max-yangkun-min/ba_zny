@@ -100,7 +100,6 @@ async def test_chat_iterator_yields_until_chat_end() -> None:
     ) in fake.emits
     assert ("chat:send", {"session_id": "s1", "message": "hi"}) in fake.emits
     assert not any(name == "chat:stop" for name, _ in fake.emits)
-    # 共享 dispatcher 常驻；订阅完成后只需从路由表移除即可
     assert "s1" not in client._subs
     assert set(fake.handlers["/"]) == {
         "turn:events", "chat:end",
@@ -194,11 +193,9 @@ async def test_disconnect_then_close_does_not_mask_error() -> None:
 
     task = asyncio.create_task(collect())
     await asyncio.sleep(0)
-    # 触发传输断开 + 后续 close 阶段任何 emit 都炸
     fake._dropped = True
     fake.trigger("disconnect", {})
 
-    # 调用方必须看到 BladeChatError("socket disconnected")，而不是 RuntimeError
     with pytest.raises(BladeChatError, match="socket disconnected"):
         await task
 
@@ -259,7 +256,6 @@ async def test_transport_reconnect_resubscribes_and_deduplicates_replay() -> Non
         },
     ) in fake.emits
 
-    # Server replay may overlap the last delivered event. The SDK must drop it.
     fake.trigger("turn:events", {"session_id": "s1", "events": [
         {"type": "loop:turn", "payload": {}, "stream_sequence": 1},
         {"type": "llm:content:delta", "payload": {"content": "hi"}, "stream_sequence": 2},
@@ -286,13 +282,11 @@ async def test_cancel_before_turn_start_still_emits_stop() -> None:
 
     task = asyncio.create_task(collect())
     await asyncio.sleep(0)
-    # 模拟用户取消（在 turn:start 到达之前）
     task.cancel()
     try:
         await task
     except asyncio.CancelledError:
         pass
-    # 必须发了 chat:stop（server 端任务可能已经在跑）
     assert ("chat:stop", {"session_id": "s1", "chat_run_id": "run-s1"}) in fake.emits
 
 
@@ -309,9 +303,7 @@ async def test_external_close_wakes_blocked_iterator() -> None:
 
     task = asyncio.create_task(collect())
     await asyncio.sleep(0)
-    # 主动关 client（模拟 BladeAgentClient.close() 或用户 break）
     await client.close()
-    # 不应永久挂起
     await asyncio.wait_for(task, timeout=1.0)
 
 
@@ -368,7 +360,6 @@ async def test_sessionless_error_dropped_with_multiple_streams() -> None:
     task_b = asyncio.create_task(collect("b"))
     await asyncio.sleep(0)
     fake.trigger("system:error", {"message": "ambiguous"})
-    # 仍能各自正常结束，没被错误杀掉
     fake.trigger("chat:end", {"session_id": "a", "status": "completed"})
     fake.trigger("chat:end", {"session_id": "b", "status": "completed"})
 

@@ -3,7 +3,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const authState = vi.hoisted(() => ({ currentUserId: "owner-1" as string | null }))
 
-/** 项目列表 fixture。用可变对象而不是写死在 mock 里，用例才能换成"他人邀请"那份。 */
 const projectsFixture = vi.hoisted(() => ({
   value: [
     {
@@ -94,7 +93,6 @@ function designSession(
     ...session(sessionId, originSessionId),
     solution_id: "elite-design",
     biz_role_id: "elite-design-designer",
-    // 服务端以前台身份建专业设计任务的会话，用户要点进去干活。
     is_headless: false,
     ...extra,
   }
@@ -130,8 +128,6 @@ describe("软件工厂侧栏会话树", () => {
   })
 
   it("一张设计卡片只留最新那条会话，返工换掉的旧会话不再显示", () => {
-    // 返工会为同一张卡片建新会话，旧的会话链接行仍然留着。不收敛的话每返工一次
-    // 就多一行，用户点进旧的还能继续聊，而 status/export 顺着卡片解析到新的。
     const tree = buildFactorySessionTree([
       session("chat-1"),
       designSession("design-old", "chat-1", {
@@ -142,7 +138,6 @@ describe("软件工厂侧栏会话树", () => {
         board_task_id: 9,
         created_at: "2026-09-03T00:00:00Z",
       }),
-      // 另一张卡片不受影响。
       designSession("design-other", "chat-1", {
         board_task_id: 10,
         created_at: "2026-09-02T00:00:00Z",
@@ -338,9 +333,6 @@ describe("软件工厂侧栏层级", () => {
     // 那会跟收起态悬浮展开整个侧栏同时触发，两层悬浮内容叠在一起）。弹层默认
     // 关闭，不会把内容渲染进服务端 HTML。
     expect(html.match(/aria-label="历史项目"/g)).toHaveLength(1)
-    // 项目名仍会出现一次，但来源是悬浮展开层（FactoryWorkspaceSidebar 导出的
-    // 包装组件用 collapsed=false 预渲染的完整侧栏，样式隐藏、悬浮才滑出），
-    // 不是这个默认关闭的弹层。
     expect(html).toContain("图书管理系统")
   })
 })
@@ -374,23 +366,9 @@ describe("软件工厂侧栏选中高亮", () => {
       />,
     )
 
-  /**
-   * 统计渲染结果里"整行选中"的次数——底色只应出现在一行上。
-   *
-   * 只数行级的样式组合（项目行/会话行/草稿行都带 `[--hover-row-surface:...]`），
-   * 不数 `hover:bg-sidebar-item-active` 这类悬停态、骨架屏占位块，以及
-   * SidebarAction 那个当前页签自身的底色——它们跟"选中了哪一行"无关。
-   */
   const countHighlightedRows = (html: string) =>
     (html.match(/bg-sidebar-item-active \[--hover-row-surface:/g) ?? []).length
 
-  /**
-   * 取出被高亮那一行里的可读文字（项目名或会话名）。
-   *
-   * 以行级的样式组合（`hover-row` + 行选中底色）当锚点，把 HTML 切成若干段，
-   * 只从"带这个底色的那一段"里剥出文字。断言的是"高亮的到底是哪一行"，而不
-   * 只是"高亮了几个"——只数个数的话，高亮跑到错误的行上仍然会通过。
-   */
   const highlightedRowTexts = (html: string) =>
     html
       .split(/(?=<div[^>]*hover-row)/)
@@ -398,8 +376,6 @@ describe("软件工厂侧栏选中高亮", () => {
       .map((segment) => segment.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim())
 
   it("选中会话时项目行不再跟着高亮，同一时刻只有一行亮着", () => {
-    // 回归：项目行的底色曾经绑在"展开"上，而当前项目默认展开，于是停在
-    // /p/:id/chat/:sid 时项目和会话两行一起亮，看不出选中了谁。
     const html = renderSidebar("chat-1")
     expect(countHighlightedRows(html)).toBe(1)
     expect(highlightedRowTexts(html)).toEqual(["梳理借阅流程"])
@@ -412,12 +388,10 @@ describe("软件工厂侧栏选中高亮", () => {
   })
 
   it("没有选中会话时项目行高亮，展开仍由图标表达", () => {
-    // activeSessionId 为 null 表示停在项目页，此时高亮归项目行。
     const html = renderSidebar(null)
 
     expect(countHighlightedRows(html)).toBe(1)
     expect(highlightedRowTexts(html)).toEqual(["图书管理系统"])
-    // 展开态不再靠底色表达，靠箭头旋转 + 打开的文件夹图标。
     expect(html).toContain("rotate-90")
   })
 })
@@ -440,9 +414,6 @@ describe("软件工厂项目协作身份标签", () => {
     )
 
   beforeEach(() => {
-    // 列表接口只返回我有成员身份的项目，所以"创建者不是我"即被邀请。
-    // 标签上写的是**创建者**（接口只下发 owner，"是谁加我进来的"拿不到），
-    // 所以 fixture 要带上创建者的展示名。
     projectsFixture.value = [
       {
         id: 7,
@@ -459,8 +430,6 @@ describe("软件工厂项目协作身份标签", () => {
   })
 
   it("别人创建的项目标出「<创建者>的项目」", () => {
-    // 不能写"某某邀请"：同一个项目里任何成员都能加人，Bob 把 Charlie 加进
-    // Alice 的项目时，Charlie 看到的是"Alice邀请"，而邀请他的是 Bob。
     authState.currentUserId = "member-1"
     expect(renderProjects()).toContain("刘扬的项目")
   })
@@ -492,8 +461,6 @@ describe("软件工厂项目协作身份标签", () => {
   })
 
   it("标签与删除入口同源：受邀项目不显示项目操作", () => {
-    // 两条判据都只比 user_id。分开写会出现"标着被邀请、却又能删"这种
-    // 自相矛盾的界面。
     authState.currentUserId = "member-1"
     const html = renderProjects()
     expect(html).toContain("刘扬的项目")

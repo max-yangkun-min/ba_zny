@@ -26,11 +26,6 @@ function getFileIcon(fileName: string) {
 interface MessageFileAttachmentListProps {
   files: FileContentPart[]
   className?: string
-  /**
-   * R6：点击 pill 时的预览回调。不传时 pill 保持纯展示（向后兼容，Home /
-   * ChatDev 等复用点零改动）。调用方自己决定 URL 来源 + 渲染什么（lightbox /
-   * FilePreviewDialog / 下载等）。
-   */
   onPreview?: (file: FileContentPart) => void
 }
 

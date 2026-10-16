@@ -14,9 +14,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// resourceID 同时接受 JSON number 和 string——bh 当前实现是 int 自增，
-// 但 web 端 client 已经把 ID 建模为 number|string，未来后端可能切到字符串
-// (UUID / slug)。用 resourceID 这种 polymorphic 类型可以同时兼容。
 type resourceID string
 
 func (r *resourceID) UnmarshalJSON(data []byte) error {
@@ -25,7 +22,6 @@ func (r *resourceID) UnmarshalJSON(data []byte) error {
 		*r = ""
 		return nil
 	}
-	// 去掉 string 的外层引号；number 直接用原值。
 	s = strings.Trim(s, `"`)
 	*r = resourceID(s)
 	return nil
@@ -33,13 +29,9 @@ func (r *resourceID) UnmarshalJSON(data []byte) error {
 
 func (r resourceID) String() string { return string(r) }
 func (r resourceID) MarshalJSON() ([]byte, error) {
-	// 序列化回 JSON 用 string，保留 raw 形态——agent 拿到的 JSON 输出
-	// 不再依赖原始数值类型，跨版本一致。
 	return json.Marshal(string(r))
 }
 
-// resource 字段跟 bh 的 ResourceResponse 对齐。config 是任意 map（含可能的
-// secret 字段，由 reveal 控制是否打印明文）。
 type resourceItem struct {
 	ID          resourceID     `json:"id"`
 	Type        string         `json:"type"`
@@ -59,10 +51,6 @@ type resourceListResp struct {
 	Total int            `json:"total"`
 }
 
-// 字段名启发式判断 secret——和 bh secret_keys.py 的模式保持一致，
-// 让前端/CLI 在拿到 owner 视角的明文 config 时能本地遮显示。额外加上
-// authorization / cookie / bearer / x-auth 等 HTTP header 常见敏感字段，
-// 因为 tool/http 的 config.headers 里会嵌套这类 key。
 var secretKeyRegex = regexp.MustCompile(
 	`(?i)(password|passwd|secret|token|api[-_]?key|access[-_]?key|private[-_]?key|credential|auth[-_]?token|auth[-_]?secret|authorization|cookie|bearer|x-auth|dsn|connection[-_]?string)`,
 )
@@ -87,7 +75,6 @@ func newResourceCmd() *cobra.Command {
 	return c
 }
 
-// ---- list -----------------------------------------------------------------
 
 func newResourceListCmd() *cobra.Command {
 	var (
@@ -119,10 +106,6 @@ func newResourceListCmd() *cobra.Command {
 			if err := cli.Get("/api/registry/resources", q, &resp); err != nil {
 				return err
 			}
-			// reveal=false 时按渲染路径分情况处理 secret：
-			//   - JSON / JQ：strip（递归删 key + 删占位），不进 agent context
-			//   - default text：mask（递归把 value 改成 "***"），保留 key
-			//     给人类视角看到"有 secret"
 			opts := currentFormatOptions()
 			if !reveal {
 				if opts.JSON || opts.JQ != "" {
@@ -147,7 +130,6 @@ func newResourceListCmd() *cobra.Command {
 	return c
 }
 
-// ---- get ------------------------------------------------------------------
 
 func newResourceGetCmd() *cobra.Command {
 	var reveal bool
@@ -156,9 +138,6 @@ func newResourceGetCmd() *cobra.Command {
 		Short: "获取资源详情",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			// 不做 int 校验——bh 当前实现是 int 自增，但未来可能切到字符串
-			// (UUID / slug)。CLI 把 id 原样传给 server route，能不能解析由
-			// server 决定（404 / 400 自然透出来）。
 			if strings.TrimSpace(args[0]) == "" {
 				return fmt.Errorf("resource id is required")
 			}
@@ -171,17 +150,9 @@ func newResourceGetCmd() *cobra.Command {
 				q["reveal"] = "true"
 			}
 			var item resourceItem
-			// 用 PathEscape 处理 id：现在虽然 bh 还是 int，但 resourceID
-			// 类型支持 string，含 `?` `/` `#` 之类的字符直接拼会破坏 URL
-			// 结构（`a?b` 当 query，`org/foo` 当多段路径）。
 			if err := cli.Get("/api/registry/resources/"+url.PathEscape(args[0]), q, &item); err != nil {
 				return err
 			}
-			// reveal=false 时按渲染路径分情况处理 secret：
-			//   - JSON / JQ：strip（递归删 key + 删占位），不进 agent context
-			//   - default text：mask（递归 value → "***"）保留 key，让
-			//     resourceFullBlock 显示 "password = ***" + hint，nested
-			//     如 headers.Authorization 也能遮显
 			opts := currentFormatOptions()
 			if !reveal {
 				if opts.JSON || opts.JQ != "" {
@@ -199,9 +170,6 @@ func newResourceGetCmd() *cobra.Command {
 	return c
 }
 
-// stripSecrets 递归剥 config 里按字段名匹配的 secret——给 reveal=false
-// 时 JSON/JQ 路径的本地兜底，跟 secretKeyRegex 同款判断。包括嵌套 map
-// （如 tool/http 的 config.headers.Authorization）和 slice 元素。
 func stripSecrets(cfg map[string]any) {
 	if cfg == nil {
 		return
@@ -226,10 +194,6 @@ func stripSecretsInValue(v any) {
 	}
 }
 
-// maskSecretsForDisplay 跟 stripSecrets 同款递归遍历，但把匹配 secretKeyRegex
-// 的字段 value 替换成 "***" 而不是删除——给默认 text 渲染路径用。这样
-// nested config（如 headers.Authorization）也能在人类视角的 overview 里
-// 被遮显，不会通过 json.Marshal 整段 nested map 时把 token 直接打到屏幕。
 func maskSecretsForDisplay(cfg map[string]any) {
 	if cfg == nil {
 		return
@@ -254,7 +218,6 @@ func maskSecretsInValue(v any) {
 	}
 }
 
-// ---- rendering ------------------------------------------------------------
 
 func renderResourceList(data any) string {
 	resp, ok := data.(resourceListResp)
@@ -318,7 +281,6 @@ func resourceFullBlock(r resourceItem, reveal bool) string {
 	}
 	b.WriteString("--\n")
 	b.WriteString("config:\n")
-	// 排序输出，避免 map 迭代顺序变动导致差异。
 	keys := make([]string, 0, len(r.Config))
 	for k := range r.Config {
 		keys = append(keys, k)
@@ -333,7 +295,6 @@ func resourceFullBlock(r resourceItem, reveal bool) string {
 		fmt.Fprintf(&b, "  %s = %s\n", k, formatConfigValue(v))
 	}
 	if !reveal {
-		// 给人类一个提示——但只在确实有 secret 字段被遮时才打。
 		for _, k := range keys {
 			if isSecretKey(k) {
 				b.WriteString("\n(use --reveal to show secret values)\n")

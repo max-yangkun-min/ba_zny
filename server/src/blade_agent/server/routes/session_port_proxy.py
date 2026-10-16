@@ -41,12 +41,6 @@ router = APIRouter(tags=["session-port-proxy"])
 _PROXY_HOST = os.environ.get("BLADE_SANDBOX_PORT_PROXY_HOST", "127.0.0.1")
 _TIMEOUT = httpx.Timeout(connect=5.0, read=None, write=30.0, pool=5.0)
 _LIMITS = httpx.Limits(max_connections=512, max_keepalive_connections=128)
-# 这个 client 只连 _PROXY_HOST（loopback/内网代理目标，见 _target_url），从不用于
-# 真正对外的请求，所以走 internal_async_client（不读环境代理，见那边的说明）。
-# verify=False 是这条链路额外需要的：即使上游用 https（health_check 声明过），
-# 证书也是签给应用真实域名的，拿它去验证 127.0.0.1 这个连接目标必然主机名不匹配，
-# 握手直接失败（Codex review 指出的真实问题）。跳过证书校验在这里是安全的：
-# 风险模型是"进程内到同宿主机另一个端口"，不是"经公网连未知服务器"。
 _client = internal_async_client(
     timeout=_TIMEOUT,
     limits=_LIMITS,
@@ -132,18 +126,7 @@ async def _resolve_published_target(label: str) -> tuple[str, int]:
     return resolved
 
 
-# --------------------------------------------------------------------------
-# 子域登录:未登录浏览器访问 → 302 到 SDK 登录端点(/api/auth/login),由它按当前子域
-# host 拼 redirect_uri、跳 Casdoor;Casdoor 已有会话则静默回 code → 回调种该子域自己
-# host-only 的 cookie(跟 agent/hub 各站独立 cookie 完全一致,靠 Casdoor SSO 无缝)。
-# 这些 /api/auth/* 路径由 nginx 直接转到 BA 真路由(不进 /app-proxy,见 app-localhost.conf)。
-# 转发给上游 app 时会把这个 cookie 剥掉——app 永远看不到 blade 凭据(见 _strip_auth_cookie)。
-# --------------------------------------------------------------------------
-
-# SDK 认证路由前缀(app.py: include_router(auth.router, prefix="/api/auth"))。登录端点
-# 是 /api/auth/login,接受 ?next= 决定登录后回跳到哪。
 _SDK_LOGIN_PATH = "/api/auth/login"
-# 应用自己的登录也可能接受 next;这个标记只由平台生成,供 app 子域 nginx 区分平台登录。
 _PLATFORM_LOGIN_MARKER = "blade_login=1"
 
 
@@ -298,11 +281,8 @@ async def _authenticate_app_visitor(connection: Request) -> _AppVisitor:
     """
     bearer = extract_bearer_credential(connection.headers.get("authorization"))
     try:
-        # The shared parser gives authentication and forwarding the same owner.
         return _AppVisitor(await authenticate_request(connection), bool(bearer))
     except HTTPException as exc:
-        # 只有"这条 Bearer 不是平台凭据"才回落;503(JWKS 不可用)之类必须原样抛出,
-        # 否则会被误当成应用 token 而掩盖真实故障。
         if exc.status_code != 401 or not bearer or bearer.startswith(KEY_PREFIX):
             raise
     return _AppVisitor(
@@ -514,18 +494,11 @@ async def _safe_close(websocket: WebSocket, code: int, reason: str) -> None:
         pass
 
 
-# --------------------------------------------------------------------------
-# 已发布应用域名代理：{product_name}-{short_id}.<域名> → nginx → /app-proxy/{label}
-# 沙盒开发端口(/proxy/...)是会话私有、按端口归属校验;这里是「已发布应用」,按 short_id
-# 查发布信息反解 scheme + 宿主端口再转发,一期任意登录用户可访问(见 _resolve_published_target)。
-# --------------------------------------------------------------------------
-
-
 async def _proxy_published_app(request: Request, label: str, path: str) -> Response:
     visitor, challenge = await _proxy_gate(request, _external_url(request, path))
     if challenge is not None:
         return challenge
-    assert visitor is not None  # gate 放行时一定有身份
+    assert visitor is not None
     try:
         scheme, port = await _resolve_published_target(label)
     except HTTPException as exc:

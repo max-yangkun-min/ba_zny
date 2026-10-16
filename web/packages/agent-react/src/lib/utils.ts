@@ -29,7 +29,6 @@ export async function copyToClipboard(text: string): Promise<boolean> {
       await clipboard.writeText(text)
       return true
     } catch {
-      // fall through to the textarea fallback
     }
   }
   if (typeof document === "undefined" || typeof document.execCommand !== "function") {

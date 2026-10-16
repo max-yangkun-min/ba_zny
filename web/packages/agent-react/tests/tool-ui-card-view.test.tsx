@@ -6,7 +6,6 @@ import { AssistantTurnBlock } from "../src/chat/AssistantTurnBlock"
 import { ToolUiCardView } from "../src/components/ToolUiCardView"
 import { BladeProvider } from "../src/context"
 
-/** 组件经 Provider 读会话与环境：渲染时统一套上测试用的 Provider。 */
 const render = (ui: Parameters<typeof rtlRender>[0]) => rtlRender(ui, { wrapper: ChatTestProviders })
 
 function inlineCardMessage(overrides: {
@@ -176,7 +175,6 @@ describe("AssistantTurnBlock MCP App 卡片", () => {
         isStreaming
       />,
     )
-    // 流式中默认 detail；完成后点击摘要也会切到 detail
     expect(container.querySelector('iframe[title="内联卡"]')).toBeTruthy()
   })
 

@@ -84,7 +84,6 @@ def main():
 
         body = get_body(msg)
 
-        # List attachments
         attachments = []
         if msg.is_multipart():
             for part in msg.walk():

@@ -90,7 +90,6 @@ export function FinalArtifactCards({
 }: {
   artifacts: FinalArtifact[]
   sessionId: string
-  /** 所属回复；交互事件（`onFollowupInteraction`）用它指明是哪一轮的成果。 */
   assistantEntryId: string
 }) {
   const [expanded, setExpanded] = useState(false)
@@ -101,7 +100,6 @@ export function FinalArtifactCards({
   const reportedOpened = useRef(new Set<number>())
   const visibleCount = visibleArtifacts.length
 
-  // 每个成果第一次显示时报告一次（展开后显示的也算）
   useEffect(() => {
     for (let artifactIndex = 0; artifactIndex < visibleCount; artifactIndex += 1) {
       const artifact = artifacts[artifactIndex]

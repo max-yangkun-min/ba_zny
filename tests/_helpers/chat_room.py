@@ -31,8 +31,6 @@ def room_wake_model(monkeypatch, offline_model_http):
             text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n",
         )
 
-    # Patch only this module's HTTP constructor, not httpx used by ASGI clients
-    # or any other service. Unexpected model targets fail in respond().
     transport = httpx.MockTransport(respond)
     patched_httpx = SimpleNamespace(**vars(httpx))
     patched_httpx.AsyncClient = lambda **kwargs: httpx.AsyncClient(transport=transport, **kwargs)

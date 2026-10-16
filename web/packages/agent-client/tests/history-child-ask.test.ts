@@ -1,11 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { projectHistory } from "../src/shared/projection/history"
 
-/**
- * 子回路提问：暂停时历史投影按暂停数据把参数改写成带空格的 JSON（待作答形态）；
- * 作答后要和实时投影 onAskUserAnswer 一样恢复成模型原始的紧凑 JSON，否则一直在线的客户端
- * 与从历史加载的客户端看到的同一个工具调用参数不同。
- */
 describe("历史投影：子回路提问作答后的参数", () => {
   it("父工具结果落在 child_pause 后，未作答时仍保持等待", () => {
     const turns = projectHistory([

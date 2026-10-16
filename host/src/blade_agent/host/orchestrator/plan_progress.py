@@ -365,7 +365,6 @@ class PlanProgressTracker:
         config = config.with_extra_headers(
             merge_eval_headers(
                 headers, self._session_id,
-                # plan 跟踪在哪个 loop 跑就归哪个 agent；默认 root → main
                 agent_id=agent_id_from_loop_name(loop_name),
                 agent_kind="main" if loop_name == "root" else "fork",
                 call_role="meta:plan",
@@ -568,14 +567,12 @@ class PlanProgressTracker:
                 continue
             all_done = all(child.get("status") == "done" for child in valid_children)
             if all_done:
-                # Promote parent to done (skip if parent has its own done_when)
                 if step.get("status") != "done" and not step.get("done_when"):
                     step["status"] = "done"
                     step_id = step.get("id")
                     if isinstance(step_id, str):
                         applied[step_id] = "done"
             else:
-                # Demote parent from done if any child is no longer done
                 if step.get("status") == "done" and not step.get("done_when"):
                     step["status"] = "running"
                     step_id = step.get("id")

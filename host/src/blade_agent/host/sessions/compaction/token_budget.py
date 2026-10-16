@@ -80,8 +80,6 @@ class TokenizerMessageTokenCounter:
         self._count_tool_call_reasoning = count_tool_call_reasoning
 
     def count_messages(self, messages: list[dict[str, Any]]) -> TokenCountResult:
-        # An empty usage delta is not a request: do not synthesize a user message
-        # or count a generation prompt that is already included in the baseline.
         if not messages:
             return TokenCountResult(tokens=0, method="exact", model=self._model)
         try:
@@ -396,8 +394,6 @@ def _image_size_from_part(part: dict[str, Any]) -> tuple[int, int] | None:
         if not isinstance(url, str):
             return None
         if url.startswith("/api/sessions/") and "/media/" in url:
-            # A model asset is bounded even when Go cannot decode its original format.
-            # Keep this conservative estimate out of presentation dimensions.
             from ..image_assets import MODEL_IMAGE_MAX_EDGE
             return MODEL_IMAGE_MAX_EDGE, MODEL_IMAGE_MAX_EDGE
         return _size_from_data_url(url)

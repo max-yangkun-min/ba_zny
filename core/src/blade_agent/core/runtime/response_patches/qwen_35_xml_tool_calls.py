@@ -47,8 +47,6 @@ def patch_inline_xml_tool_calls(
 
     content_text = _message_text(message.get("content"))
     reasoning_text = _message_text(message.get("_reasoning"))
-    # 优先修复 content，因为 content 会被写入历史和前端展示；如果 content 没有
-    # XML 工具调用，再检查 reasoning。
     source = "content" if "<tool_call>" in content_text.lower() else "reasoning"
     source_text = content_text if source == "content" else reasoning_text
     if "<tool_call>" not in source_text.lower():
@@ -68,11 +66,8 @@ def patch_inline_xml_tool_calls(
     patched = dict(message)
     patched["tool_calls"] = parsed
     if "<tool_call>" in content_text.lower():
-        # content 中的异常 XML 已经转成 tool_calls，保留会污染历史和用户界面。
         remaining_content = _TOOL_CALL_BLOCK_RE.sub("", content_text).strip()
         patched["content"] = remaining_content
-        # content 的字符串形态无法表达工具调用两侧的正文位置。保留 patch
-        # 解析时得到的显式顺序，供流式完成事件与历史投影共同消费。
         patched["_blocks"] = ordered_blocks
     return patched
 
@@ -130,8 +125,6 @@ def _parse_inline_xml_tool_calls(
     if trailing_text:
         ordered_blocks.append({"type": "text", "text": trailing_text})
 
-    # ``patched["content"]`` 对移除 XML 后的完整字符串做 strip；这里只裁掉
-    # 整体首尾空白，工具之间的文本空白必须保留，才能与 content 严格对账。
     text_indices = [
         index for index, block in enumerate(ordered_blocks) if block["type"] == "text"
     ]

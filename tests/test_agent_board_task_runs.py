@@ -560,7 +560,6 @@ async def test_elite_design_success_keeps_its_workspace(
         engine=FakeEngine(),
     )
 
-    # 后台任务照常收尾，只是不删工作区。
     assert events == ["stop-background", "publish-review"]
 
 
@@ -574,7 +573,6 @@ def test_elite_design_run_is_a_foreground_session() -> None:
     assert task_run_routes._is_elite_design_run(_fake_run(" elite-design ")) is True
     assert task_run_routes._is_elite_design_run(_fake_run("app-dev")) is False
     assert task_run_routes._is_elite_design_run(_fake_run("")) is False
-    # 工作区保留与前台身份是同一个判据，不能各写一份。
     assert task_run_routes._workspace_is_scaffolding(_fake_run("elite-design")) is False
     assert task_run_routes._workspace_is_scaffolding(_fake_run("app-dev")) is True
 
@@ -1012,8 +1010,6 @@ async def test_shared_workspace_runs_can_overlap(
     await asyncio.wait_for(asyncio.gather(*background_sessions.values()), timeout=5)
 
     if capacity_exhausted:
-        # Runner admission now owns capacity; business preparation can precede
-        # rejection, but every rejected run is failed and cleaned up.
         assert events.count("prepare") == 2
         assert not any(event.startswith("chat:") for event in events)
         assert max_active == 0
@@ -1142,7 +1138,6 @@ async def test_board_owner_waits_for_terminal_before_cleanup_or_event(tmp_path, 
     with owned.runner.db.connect() as conn:
         assert conn.execute(sa.text("SELECT state FROM session_run_waiters")).scalar_one() == "waiting"
     assert owned.runner.stop.await_count >= 1
-    # Another run's terminal record is not evidence for this run.
     _append_terminal(owned.runner, RunTicket(ticket.session_id, "other-run"))
     await asyncio.sleep(0.03)
     assert owned.store.get_task_run(owned.run.id).state == expected_pending
@@ -1156,7 +1151,6 @@ async def test_board_owner_waits_for_terminal_before_cleanup_or_event(tmp_path, 
     assert owned.run.session_id not in owned.background
     events = owned.store.list_task_events(owned.run.project_id, owned.run.task_id)
     assert len([event for event in events if event.kind in {"stopped", "run_failed"}]) == 1
-    # A second settlement loses the existing business transition and has no cleanup.
     await task_run_routes._settle_run(owned.run, expected_final, description="duplicate", ticket=ticket)
     owned.engine.stop_all_background_tasks.assert_awaited_once()
 
@@ -1278,7 +1272,6 @@ async def test_startup_retries_settled_cleanup_without_replaying_notifications(t
     owned.engine.stop_all_background_tasks.assert_awaited_once()
     task_run_routes.emit_board_task_changed.assert_not_awaited()
     task_run_routes.notify_origin_session.assert_not_awaited()
-    # Recovery is idempotent and never deletes partial work after failure/stop.
     await task_run_routes.recover_task_runs()
     assert owned.root.exists() is (state != AgentBoardTaskRunState.SUCCEEDED)
     assert len(owned.store.list_task_events(owned.run.project_id, owned.run.task_id)) == 1

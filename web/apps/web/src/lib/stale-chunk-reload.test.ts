@@ -47,8 +47,6 @@ describe("发版后旧标签页的 chunk 加载失败", () => {
     dispatchPreloadError()
     reload.mockClear()
 
-    // 真正持续的 404（不是发版）会走到这里：刷新被防抖挡住，
-    // 此时必须让错误照常冒泡，交给 AppCrashBoundary 出崩溃页。
     const second = dispatchPreloadError()
 
     expect(reload).not.toHaveBeenCalled()

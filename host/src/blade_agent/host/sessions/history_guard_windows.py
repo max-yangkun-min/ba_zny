@@ -73,7 +73,7 @@ def try_history_guard(path: Path) -> Iterator[bool]:
     import winerror
 
     handle = _open_history_lock(Path(os.path.abspath(path)))
-    overlap = pywintypes.OVERLAPPED()  # Offset zero, matching Go's [0, 1) lock.
+    overlap = pywintypes.OVERLAPPED()
     try:
         try:
             # pywin32 takes length low/high; it supplies Win32's reserved=0.

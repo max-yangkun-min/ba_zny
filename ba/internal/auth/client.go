@@ -1,5 +1,3 @@
-// Package auth contains credential verification and the temporary Python bridge.
-// The bridge remains wired until the A5 integration (#2466).
 package auth
 
 import (

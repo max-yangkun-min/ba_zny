@@ -8,8 +8,6 @@ import (
 	"time"
 )
 
-// poolSampleInterval is short enough to place a fault on a timeline and long
-// enough that a day of samples stays readable.
 const poolSampleInterval = 30 * time.Second
 
 // WatchDBPool periodically records connection pool counters for a *sql.DB.
@@ -44,8 +42,6 @@ func WatchDBPool(ctx context.Context, database *sql.DB, name string) {
 	}
 }
 
-// logPoolStats emits one sample. Deltas are reported alongside the totals so a
-// reader can see what happened during this window without diffing by hand.
 func logPoolStats(name string, stats, previous sql.DBStats) {
 	encoded, _ := json.Marshal(map[string]any{
 		"component":          "go",

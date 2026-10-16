@@ -1,9 +1,5 @@
 package projections
 
-// This file mirrors the metadata extraction boundary used by the Python host.
-// Tool output is provider-controlled JSON, so metadata is deliberately parsed
-// only from the documented container locations and is removed before the
-// remaining result is exposed to the model/history projection.
 
 import (
 	"bytes"
@@ -22,16 +18,8 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/pycompat"
 )
 
-// nonFiniteJSONNumber is used only while handling Python's permissive JSON
-// constants. encoding/json intentionally rejects these values, whereas
-// Python's json.loads/json.dumps pair accepts and preserves them.
 type nonFiniteJSONNumber string
 
-// metaDocument keeps the native map representation expected by the projection
-// helpers and, separately, the insertion order of every decoded object. Go's
-// map encoder sorts keys; Python's json.dumps keeps insertion order. Tracking
-// order here makes the sanitized tool string match both semantics without
-// exposing a new ordered-map type in the public API.
 type metaDocument struct {
 	value   map[string]any
 	order   map[uintptr][]string
@@ -44,8 +32,6 @@ type nonFiniteMarkers struct {
 }
 
 func makeNonFiniteMarkers(input []byte) nonFiniteMarkers {
-	// Include a digest so even a provider-controlled string containing the
-	// marker prefix cannot be mistaken for a decoded non-finite token.
 	sum := sha256.Sum256(input)
 	prefix := fmt.Sprintf("\x00blade-json-%x-", sum[:8])
 	return nonFiniteMarkers{
@@ -72,9 +58,6 @@ func (s preservedJSONString) MarshalJSON() ([]byte, error) {
 
 func (s preservedJSONString) String() string { return s.value }
 
-// preservedKeyObject gives encoding/json a hook for object keys containing a
-// preserved lone-surrogate marker. Values have already been pythonized before
-// this wrapper is returned, so their custom JSON encoders remain intact.
 type preservedKeyObject map[string]any
 
 func (m preservedKeyObject) MarshalJSON() ([]byte, error) {
@@ -95,9 +78,6 @@ func (m preservedKeyObject) MarshalJSON() ([]byte, error) {
 		}
 		out.Write(encodedKey)
 		out.WriteByte(':')
-		// Values in this wrapper have already passed pythonizeValueSeen. Calling
-		// marshalPythonValue again would decode a RawMessage containing \ud800 and
-		// turn it back into U+FFFD.
 		encodedValue, err := json.Marshal(m[key])
 		if err != nil {
 			return nil, err
@@ -108,9 +88,6 @@ func (m preservedKeyObject) MarshalJSON() ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-// MetaCandidate is an internal parsed object together with a callback used
-// when the object came from a Bash `output` string. The callback is needed so
-// removing metadata from the detached inner object is reflected in its parent.
 type metaCandidate struct {
 	value     map[string]any
 	writeback func()
@@ -120,9 +97,6 @@ func parseJSONObjectJSON(raw string) (*metaDocument, bool) {
 	if !utf8.ValidString(raw) {
 		return nil, false
 	}
-	// Normalize only bare constants outside JSON strings. The marker strings
-	// are converted back to a private value immediately after decoding, so they
-	// never leak into extracted payloads or sanitized output.
 	markers := makeNonFiniteMarkers([]byte(raw))
 	normalized := normalizeLoneSurrogateEscapes([]byte(raw), markers)
 	normalized = normalizeNonFiniteJSON(normalized, markers)
@@ -198,7 +172,6 @@ func normalizeLoneSurrogateEscapes(data []byte, markers nonFiniteMarkers) []byte
 			i++
 			continue
 		}
-		// Copy the opening quote and process one JSON string at a time.
 		out.WriteByte(data[i])
 		i++
 		for i < len(data) {
@@ -229,8 +202,6 @@ func normalizeLoneSurrogateEscapes(data []byte, markers nonFiniteMarkers) []byte
 				continue
 			}
 			if code >= 0xd800 && code <= 0xdbff {
-				// A high surrogate is paired only with an immediately adjacent
-				// low-surrogate escape. Any other character makes it lone.
 				if i+12 <= len(data) && data[i+6] == '\\' && data[i+7] == 'u' {
 					low, lowOK := parseHexCodeUnit(data, i+8)
 					if lowOK && low >= 0xdc00 && low <= 0xdfff {
@@ -261,10 +232,6 @@ func markerCode(value, prefix string, offset int) (uint16, int, bool) {
 
 const surrogateMarkerBase = "\x00blade-json-"
 
-// genericSurrogateMarker recognizes markers from this document or from a
-// detached nested output document. The latter has its own digest-derived
-// prefix, and object keys cannot carry the preservedJSONString wrapper, so
-// key serialization needs a prefix-independent form of the check.
 func genericSurrogateMarker(value string, offset int) (uint16, int, bool) {
 	if offset < 0 || !strings.HasPrefix(value[offset:], surrogateMarkerBase) {
 		return 0, offset, false
@@ -293,16 +260,10 @@ func genericSurrogateMarker(value string, offset int) (uint16, int, bool) {
 }
 
 func encodePreservedJSONString(value, prefix string) ([]byte, error) {
-	// Encode ordinary segments independently and insert the original escape at
-	// each marker.  Replacing the marker's encoded bytes in one large string
-	// would also replace an unrelated provider string that happened to contain
-	// the same marker text.
 	var out bytes.Buffer
 	out.WriteByte('"')
 	offset := 0
 	for offset < len(value) {
-		// Find the next *valid* marker. A prefix-shaped substring that does not
-		// end in four hex digits is ordinary provider data.
 		markerStart := -1
 		search := offset
 		for search < len(value) {
@@ -380,8 +341,6 @@ func decodeOrderedJSONValue(dec *json.Decoder, doc *metaDocument) (any, error) {
 				if err != nil {
 					return nil, err
 				}
-				// Duplicate keys follow Python's json.loads behavior: the last
-				// value wins, but the first insertion position is retained.
 				if _, exists := seen[key]; !exists {
 					seen[key] = struct{}{}
 					keys = append(keys, key)
@@ -576,8 +535,6 @@ func writePythonJSON(out *bytes.Buffer, value any, order map[uintptr][]string, s
 		out.Write(bytes.TrimSpace(x))
 		return nil
 	}
-	// Handle aliases and caller-constructed maps/slices without making the
-	// common decoded JSON path pay for reflection.
 	rv := reflect.ValueOf(value)
 	if !rv.IsValid() {
 		out.WriteString("null")
@@ -611,8 +568,6 @@ func writePythonJSON(out *bytes.Buffer, value any, order map[uintptr][]string, s
 		out.WriteByte(']')
 		return nil
 	}
-	// Last-resort compatibility path for values supplied directly by Go
-	// callers. pythonizeValue handles the existing projection structs.
 	return writePythonJSON(out, pythonizeValue(value), order, seen)
 }
 
@@ -638,8 +593,6 @@ func writePythonJSONObject(out *bytes.Buffer, value map[string]any, order map[ui
 		}
 		sort.Strings(keyOrder)
 	}
-	// A map may have been edited after parsing. Preserve source order for keys
-	// that remain, then append newly added keys in deterministic order.
 	keys := make([]string, 0, len(value))
 	seenKeys := make(map[string]struct{}, len(value))
 	for _, key := range keyOrder {
@@ -683,8 +636,6 @@ func writeJSONStringKey(out *bytes.Buffer, key string) error {
 }
 
 func encodeJSONString(value string) ([]byte, error) {
-	// Most strings have no private preservation markers. Keep the ordinary
-	// encoder on this fast path; it also handles U+2028/U+2029 normalization.
 	if !containsGenericSurrogateMarker(value) {
 		return pycompat.JSONString(value), nil
 	}
@@ -777,7 +728,6 @@ func normalizeNonFiniteJSON(data []byte, markers nonFiniteMarkers) []byte {
 			for next < len(data) && (data[next] == ' ' || data[next] == '\t' || data[next] == '\r' || data[next] == '\n') {
 				next++
 			}
-			// A token followed by ':' is an object key, not a value.
 			if next < len(data) && data[next] == ':' {
 				afterOK = false
 			}
@@ -851,23 +801,12 @@ func normalizeBridgeItem(value any) (map[string]any, bool) {
 	if !ok {
 		return nil, false
 	}
-	// Python always exposes a payload key, including when the source omitted it.
 	return map[string]any{
 		"action": actionValue.value,
-		// Pydantic's model_dump(mode="json") serializes non-finite floats as
-		// null.  The parser keeps Python's permissive constants as a private
-		// sentinel so the sanitized tool text can retain them; normalize the
-		// detached side-channel payload before it reaches ContentBlock instead.
 		"payload": normalizeProjectionMetaValue(item["payload"]),
 	}, true
 }
 
-// normalizeProjectionMetaValue converts values accepted by Python's JSON
-// parser into the representation emitted by the projection wire models.
-// In particular, NaN/Infinity are valid inputs to Python json.loads but are
-// rendered as JSON null by Pydantic's mode="json" dump.  Tool metadata is
-// otherwise JSON-shaped and therefore only needs recursive map/slice handling
-// here; callers may still provide native float values in tests or adapters.
 func normalizeProjectionMetaValue(value any) any {
 	switch x := value.(type) {
 	case nonFiniteJSONNumber:
@@ -944,8 +883,6 @@ func ExtractToolBridgePayload(output string) (string, []map[string]any) {
 		case []any:
 			items = value
 		default:
-			// Python skips unsupported bridge shapes and leaves `_meta.bridge`
-			// untouched so another consumer can interpret it.
 			continue
 		}
 		for _, item := range items {
@@ -962,14 +899,10 @@ func ExtractToolBridgePayload(output string) (string, []map[string]any) {
 		}
 	}
 
-	// A valid object is normalized even if no metadata was found. This matters
-	// for the persisted tool-result path, where Python rewrites JSON strings.
 	return parsed.dump(parsed.value), bridges
 }
 
 func positiveInt(value any) (int, bool) {
-	// bool is an int subclass in Python; preserve that small but observable
-	// compatibility detail (True -> 1, False is rejected as non-positive).
 	if b, ok := value.(bool); ok {
 		if b {
 			return 1, true
@@ -1035,9 +968,6 @@ func positiveInt(value any) (int, bool) {
 }
 
 func positiveJSONNumber(raw string) (int, bool) {
-	// A JSON integer maps to Python's arbitrary-precision int.  Parse it as a
-	// big.Int first instead of through float64, which would round values near
-	// the machine-int limit and could otherwise produce an overflowed height.
 	if !strings.ContainsAny(raw, ".eE") {
 		n, ok := new(big.Int).SetString(raw, 10)
 		if !ok || n.Sign() <= 0 || n.BitLen() > strconv.IntSize-1 {
@@ -1054,14 +984,9 @@ func positiveFloat(value float64) (int, bool) {
 }
 
 func positiveFloatResult(value float64, err error) (int, bool) {
-	// Python's int(float) truncates toward zero.  It raises for NaN/Infinity;
-	// metadata parsing should instead reject those values and use the default.
 	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) || value <= 0 {
 		return 0, false
 	}
-	// The first value not representable by a signed int is 2^(bits-1).  Use an
-	// exact power-of-two threshold rather than converting MaxInt to float64,
-	// which rounds MaxInt up on 64-bit platforms.
 	if value >= math.Ldexp(1, strconv.IntSize-1) {
 		return 0, false
 	}
@@ -1135,7 +1060,6 @@ func ExtractToolUIPayload(output string) (string, map[string]any) {
 				uri = uriValue.text
 			}
 			if html == "" && uri == "" {
-				// Invalid UI metadata is intentionally retained for the next parser.
 				continue
 			}
 

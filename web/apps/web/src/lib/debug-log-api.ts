@@ -39,7 +39,6 @@ export interface PayloadSummary {
   repair_count?: number
 }
 
-/** 方言决策与历史自愈的留痕：只看请求体看不出"为什么是这个请求体"。 */
 export interface PayloadDecisionTrace {
   dialect?: string
   matched_by?: string

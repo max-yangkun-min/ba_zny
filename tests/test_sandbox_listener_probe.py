@@ -190,7 +190,6 @@ def test_probe_script_parses_real_proc_net_tcp_format(tmp_path) -> None:
     proc = tmp_path / "proc"
     net = proc / "net"
     net.mkdir(parents=True)
-    # 一行 LISTEN(0A) + 一行 ESTABLISHED(01)，后者不该被算成监听。
     (net / "tcp").write_text(
         "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
         "   0: 00000000:527B 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 4242 1 0000 100 0 0 10 0\n"

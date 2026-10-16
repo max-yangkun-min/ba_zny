@@ -90,7 +90,7 @@ async def test_owner_context_cleanup_keeps_identity_until_disconnect_finishes(mo
     await bridge.cleanup("sid")
     assert identities == ["alice"]
     assert not bridge.sessions
-    redis.set.assert_not_awaited()  # Credentials remain process-local.
+    redis.set.assert_not_awaited()
     await bridge.client.aclose()
 
 
@@ -184,8 +184,6 @@ async def test_begin_retry_keeps_original_task_and_result(monkeypatch):
         first = await client.post("/api/internal/socket/begin", json=body)
         assert first.json() == {"accepted": True}
         original = bridge.jobs["one"][1]
-        # Response loss must not turn an already accepted operation into a
-        # rejection even if admission has filled or shutdown has started.
         bridge.stopping = True
         bridge.jobs.update({f"other-{i}": ("other", original) for i in range(511)})
         repeated = await client.post("/api/internal/socket/begin", json=body)

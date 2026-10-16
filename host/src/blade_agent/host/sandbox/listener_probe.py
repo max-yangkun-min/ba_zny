@@ -16,18 +16,9 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-# 摘要只保留可执行文件名和位置参数，丢弃所有选项及其取值。
-#
-# 密钥几乎总是作为选项的值出现（`--requirepass <密码>`、
-# `--IdentityProvider.token=<token>`、`--db-url postgres://user:pw@host/db`），
-# 而且都在命令行靠前的位置——靠截断长度是拦不住的。位置参数一般是脚本名或
-# 模块名，信息量够用又不带凭据。
 _SUMMARY_ARG_LIMIT = 3
 _SUMMARY_LENGTH_LIMIT = 80
-# `-m` 的值是模块名，保留它才说得清跑的是什么（`python3 -m uvicorn`）。
 _SAFE_VALUE_FLAGS = frozenset({"-m"})
-# 摘要会原样拼进 system prompt，而进程 argv 来自不可信的项目代码。换行和反引号
-# 能让它跳出 markdown 列表项、伪造出一行平台指令，所以一律压成空格。
 _UNSAFE_SUMMARY_CHARS = re.compile(r"[\x00-\x1f\x7f`]")
 
 
@@ -105,7 +96,6 @@ for port in sorted(set(inodes.values())):
 print(json.dumps({"listeners": listeners}))
 '''
 
-# heredoc 用引号包住定界符，脚本内容原样送进 python3，不经过 shell 展开。
 LISTENER_PROBE_COMMAND = (
     "python3 - <<'BLADE_LISTENER_PROBE'\n" + _PROBE_SCRIPT + "\nBLADE_LISTENER_PROBE\n"
 )
@@ -128,7 +118,6 @@ def summarize_command(argv: Sequence[str]) -> str:
             if part in _SAFE_VALUE_FLAGS:
                 kept.append(part)
                 continue
-            # `--token=x` 自带取值，`--token x` 的值在下一个位置，两种都要丢掉。
             skip_value = "=" not in part
             continue
         kept.append(part)
@@ -155,8 +144,6 @@ def parse_listener_probe(output: str) -> tuple[PortListener, ...] | None:
         except ValueError:
             continue
         if isinstance(candidate, dict) and "listeners" in candidate:
-            # 取最后一条而不是第一条：脚本的输出是最后打印的，而沙盒里的东西
-            # （site 初始化、劫持的 python3）能在它之前抢先打印。
             payload = candidate
     if payload is None:
         return None

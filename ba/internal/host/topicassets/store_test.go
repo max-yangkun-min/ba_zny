@@ -265,7 +265,6 @@ func TestFailedMetadataRestoresPreviousFile(t *testing.T) {
 func TestOverflowAndInterruptedWriteKeepOriginal(t *testing.T) {
 	s := fixture(t)
 	mustPut(t, s, "a", "old", "editor")
-	// Exercise the exact streaming guard without allocating a 100MB payload.
 	input := &boundedReader{source: bytes.NewReader([]byte("12345")), remaining: 4}
 	if _, err := s.Put(context.Background(), "topic", "editor", "a", "", nil, input); !errors.Is(err, ErrTooLarge) {
 		t.Fatal(err)

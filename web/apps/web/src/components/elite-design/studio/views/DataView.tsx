@@ -16,7 +16,6 @@ export function DataFlowView({ spec }: Props) {
   const activeAlgo = spec.algorithms.find((a) => a.id === algoId)
   const highlighted = new Set(activeAlgo?.dependsOn ?? [])
 
-  // 环形布局：确定性、无依赖
   const pos = useMemo(() => {
     const map: Record<string, { x: number; y: number }> = {}
     const n = entities.length

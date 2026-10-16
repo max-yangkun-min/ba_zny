@@ -33,7 +33,6 @@ func TestSQLiteCancellationKeepsSameConnectionUsable(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer database.Close()
-	// Pin one physical connection so the driver's pool validation cannot hide a leak.
 	conn, err := database.Conn(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -43,7 +42,6 @@ func TestSQLiteCancellationKeepsSameConnectionUsable(t *testing.T) {
 	if err := conn.Raw(func(raw any) error { original = raw; return nil }); err != nil {
 		t.Fatal(err)
 	}
-	// Match the pool's ownership: keep the connection exclusive until rows close.
 	var connectionMu sync.Mutex
 	check := func() error {
 		connectionMu.Lock()
@@ -77,7 +75,6 @@ func TestSQLiteCancellationKeepsSameConnectionUsable(t *testing.T) {
 						case "before_query":
 							cancelQuery()
 						case "during_query":
-							// Vary cancellation across prepare, step and result ownership transfer.
 							timer = time.AfterFunc(time.Duration(1+i%20)*time.Microsecond, cancelQuery)
 						}
 						rows, queryErr := conn.QueryContext(queryCtx, "SELECT id FROM sessions ORDER BY id DESC")
@@ -148,7 +145,6 @@ func TestSQLiteCancellationKeepsSameConnectionUsable(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// A leaked read statement also prevents a different connection from checkpointing WAL.
 	if _, err := writer.ExecContext(ctx, "UPDATE sessions SET id=id WHERE id=1"); err != nil {
 		t.Fatal(err)
 	}

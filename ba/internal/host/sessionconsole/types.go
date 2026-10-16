@@ -1,5 +1,3 @@
-// Package sessionconsole owns the sandbox-only console read model. No collector
-// depends on the number of viewers and no operation creates or wakes a sandbox.
 package sessionconsole
 
 import (
@@ -7,7 +5,6 @@ import (
 	"time"
 )
 
-// Fixed precision keeps SQLite text timestamp comparisons chronologically ordered.
 const timeFormat = "2006-01-02T15:04:05.000000000Z"
 
 type Counts struct {
@@ -24,7 +21,6 @@ type Counts struct {
 	Rate          *float64 `json:"tokens_per_second"`
 }
 
-// Accumulate raw counters once for both catalogued and missing sessions.
 func (c *Counts) add(other Counts) {
 	c.Turns += other.Turns
 	c.Estimated += other.Estimated
@@ -39,7 +35,6 @@ func (c *Counts) add(other Counts) {
 	c.Rate = nil
 }
 
-// Weight all contributing requests by their observed decode duration.
 func (c *Counts) setDecodeRate() {
 	c.Rate = nil
 	if c.DecodeMS > 0 && c.DecodeSamples > 0 {
@@ -100,7 +95,6 @@ func Day(t time.Time) string {
 	return t.In(time.FixedZone("Asia/Shanghai", 8*3600)).Format("2006-01-02")
 }
 func RunState(status, lease string, expiry string, now time.Time) string {
-	// A child-fork resume can run while the persisted state still says waiting.
 	if lease == "running" && parseTime(expiry).After(now) {
 		return "live"
 	}

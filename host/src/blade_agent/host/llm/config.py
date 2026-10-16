@@ -59,7 +59,7 @@ def get_ssl_verify() -> bool:
     return value in {"true", "1", "yes", "on"}
 
 
-_BACKEND_CACHE_TTL = 600  # 10 分钟后重新探测
+_BACKEND_CACHE_TTL = 600
 _backend_cache: dict[str, tuple[str, float]] = {}
 
 
@@ -152,7 +152,7 @@ def verify_tool_call(base_url: str, model: str, api_key: str = "") -> bool:
         return _tool_call_verified[cache_key]
 
     if not base_url or not model:
-        return True  # 无法检测，放行
+        return True
 
     headers: dict[str, str] = {"Content-Type": "application/json"}
     if api_key:
@@ -208,7 +208,7 @@ def verify_tool_call(base_url: str, model: str, api_key: str = "") -> bool:
         return False
     except Exception as exc:
         logger.warning("Tool call verification skipped: %s", exc)
-        return True  # 网络问题等不阻塞启动
+        return True
 
 
 @dataclass(frozen=True, slots=True)
@@ -243,7 +243,6 @@ class LLMProfile:
     supports_reasoning_effort: bool | None = None
     # None 表示跟随方言默认；False 表示服务拒绝 stream_options.include_usage。
     supports_stream_usage: bool | None = None
-    # 运行时可改的请求参数，避免为改一个字段重启 Server。
     max_tokens: int | None = None
     max_tokens_field: str = "auto"
     temperature: float | None = None
@@ -699,9 +698,6 @@ class EngineConfig(BaseSettings):
             backend = detect_backend(self.base_url, self.api_key)
         if backend:
             logger.info("LLM backend detected: %s", backend)
-        # Gateway mode is authenticated with a user PAT at request time. Profile
-        # creation has no session/user context, so probing chat completions here
-        # would send an unauthenticated model request and bypass that policy.
         if (
             probe_service
             and not self.gateway_mode
@@ -782,9 +778,6 @@ class EngineConfig(BaseSettings):
         fast_auth_mode = (
             "fixed_key" if self.fast_api_key.strip() else base_profile.model_auth_mode
         )
-        # 主模型的方言、token 字段、采样与 extra_body 是模型级配置，只有
-        # 快速模型与主模型同名同端点时才可继承；否则交给 LLMProfile 默认值
-        # 按快速模型自动解析，避免把 DeepSeek 专属参数发给 Qwen 这类错配。
         same_target = self.fast_model == self.model and fast_base == self.base_url
         request_params: dict[str, Any] = (
             {**self._request_param_fields(), "reasoning_level": ""}

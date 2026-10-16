@@ -73,15 +73,11 @@ def test_result_feedback_rechecks_eligibility_after_stale_completed_read(
     index.update_status("session-1", SessionStatus.COMPLETED)
     assert index.set_result_feedback_eligibility("session-1", "assistant-1")
 
-    # This is the stale preflight snapshot the old route used to trust. A new
-    # user turn invalidates eligibility before the feedback transaction starts.
     stale_session = index.get("session-1")
     assert stale_session is not None
     assert stale_session.status == SessionStatus.COMPLETED
     index.update_status("session-1", SessionStatus.RUNNING)
 
-    # A separate index instance proves correctness comes from the conditional DB
-    # write rather than this process's in-memory SessionIndex lock.
     result = feedback_writer.upsert_result_feedback(
         user_id="owner",
         session_id="session-1",

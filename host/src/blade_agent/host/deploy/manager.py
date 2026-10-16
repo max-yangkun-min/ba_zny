@@ -96,9 +96,6 @@ class DeployRecord:
     container_id: str
     container_name: str
     is_redeploy: bool = False
-    # blade-os 侧应用归属的用户名。reconcile 补登记桌面图标时必须带上它,否则
-    # blade-os 收到无 username 的 service-token 安装请求 → 落成 owner 为空的全局
-    # app,泄漏到所有用户桌面(见 reconcile)。旧容器无此 label 时为空串。
     username: str = ""
 
 
@@ -425,8 +422,6 @@ class DeployManager:
             "network_mode": "bridge",
             "extra_hosts": spec.extra_hosts,
             "ports": {f"{manifest.port}/tcp": host_port},
-            # 创建时不设置重启策略：应用启动即崩时容器直接退出，
-            # 便于收集报错日志返回给智能体；健康检查通过后再补上 unless-stopped
             "mem_limit": self._mem_limit,
             "cpu_shares": self._cpu_shares,
             "pids_limit": self._pids_limit,
@@ -525,8 +520,6 @@ class DeployManager:
         try:
             exit_code, _output = container.exec_run(command)
         except Exception:
-            # 容器在探测瞬间退出/重启会导致 exec 报 409，视为探测失败，
-            # 由 _wait_for_container_port 的状态检查决定是否终止等待
             return False
         return int(exit_code) == 0
 

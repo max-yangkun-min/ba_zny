@@ -462,7 +462,6 @@ func TestBrowserClickConvertsExplicitScreenshotCoordinatesUsingDisplayedSize(t *
 		}
 		switch got.Action {
 		case "screenshot":
-			// 扩展已把最长边压到 ≤1280：viewport 1411x937 → displayed 1280x850。
 			writeJSON(t, w, map[string]any{
 				"ok": true,
 				"data": map[string]any{
@@ -488,12 +487,10 @@ func TestBrowserClickConvertsExplicitScreenshotCoordinatesUsingDisplayedSize(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 从 displayed(1280x850) 图上读出的坐标，显式声明截图来源后换算到 viewport。
 	_, err = runBrowserForTest(t, server.URL, "browser", "click", "--x", "370", "--y", "820", "--screenshot-coordinates", "--expect-text", "Are you a robot?")
 	if err != nil {
 		t.Fatal(err)
 	}
-	// viewport_x = 370 × 1411/1280 = 408；viewport_y = 820 × 937/850 = 904。
 	if clicked.Args["x"] != float64(408) || clicked.Args["y"] != float64(904) {
 		t.Fatalf("converted screenshot click args = %#v", clicked.Args)
 	}
@@ -510,7 +507,6 @@ func TestBrowserClickAutoConvertIgnoresDevicePixelRatio(t *testing.T) {
 		}
 		switch got.Action {
 		case "screenshot":
-			// DPR=2：物理 2822x1762，但 displayed 与 viewport 决定换算，DPR 不进最终坐标。
 			writeJSON(t, w, map[string]any{
 				"ok": true,
 				"data": map[string]any{
@@ -541,7 +537,6 @@ func TestBrowserClickAutoConvertIgnoresDevicePixelRatio(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// viewport_x = 640 × 1411/1280 = 706；viewport_y = 400 × 881/799 = 441。物理 2822 不参与。
 	if clicked.Args["x"] != float64(706) || clicked.Args["y"] != float64(441) {
 		t.Fatalf("DPR-independent click args = %#v", clicked.Args)
 	}
@@ -557,7 +552,6 @@ func TestBrowserClickErrorsWhenScreenshotMetadataMissingDisplayed(t *testing.T) 
 		}
 		switch got.Action {
 		case "screenshot":
-			// 旧截图元数据无 displayed 字段。
 			writeJSON(t, w, map[string]any{
 				"ok": true,
 				"data": map[string]any{
@@ -601,7 +595,6 @@ func TestBrowserClickTreatsBareCoordinatesAsViewportWithoutScreenshot(t *testing
 		writeJSON(t, w, map[string]any{"ok": true, "data": map[string]any{"success": true}})
 	})
 
-	// 无最近截图元数据：--x/--y 视为 viewport 坐标（read 输出的 rect/point 场景），原样透传。
 	_, err := runBrowserForTest(t, server.URL, "browser", "click", "--x", "120", "--y", "240", "--expect-text", "登录")
 	if err != nil {
 		t.Fatal(err)

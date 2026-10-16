@@ -9,7 +9,6 @@ export function isLoopbackUrl(rawUrl: string): boolean {
   }
 }
 
-/** Blade OS 部署的应用端口段：这些端口在沙盒里要经 host.docker.internal 访问宿主。 */
 const BLADE_OS_DEPLOY_PORT_START = 25001
 const BLADE_OS_DEPLOY_PORT_END = 27000
 

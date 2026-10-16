@@ -4,7 +4,6 @@ import { useUiStore } from "../stores/ui-store"
 
 export { isLoopbackUrl }
 
-/** 在当前会话的沙盒浏览器中新建标签，并切换到浏览器面板。 */
 export async function openInSandboxBrowser(sessionId: string, url: string): Promise<void> {
   try {
     await openInSessionSandboxBrowser(getClient(), sessionId, url)

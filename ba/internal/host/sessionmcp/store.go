@@ -241,7 +241,6 @@ func (s *Store) ResolveAppSource(ctx context.Context, id Identity, source string
 }
 
 func oldAppAlias(session, plugin, server string) string {
-	// Python json.dumps used UTF-8 and its default comma spacing.
 	var encoded bytes.Buffer
 	encoder := json.NewEncoder(&encoded)
 	encoder.SetEscapeHTML(false)
@@ -344,7 +343,6 @@ type sessionSource struct {
 }
 
 func (s *Store) sessionSources(id Identity) ([]sessionSource, error) {
-	// Session ID is checked against SQL before it can select a private file.
 	if id.SessionID == "" || strings.ContainsAny(id.SessionID, "/\\") || id.SessionID == ".." {
 		return nil, domainError("会话 ID 无效")
 	}

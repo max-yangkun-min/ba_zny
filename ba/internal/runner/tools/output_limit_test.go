@@ -52,7 +52,6 @@ func TestCommandToolsShareBoundedTCPExecution(t *testing.T) {
 				if request.Params["max_output_bytes"] != float64(100*1024) {
 					t.Errorf("missing execution cap: %v", request.Params["max_output_bytes"])
 				}
-				// A peer that ignores the requested limit must not grow the tool buffer.
 				for range 32 {
 					if !write(map[string]any{"type": "output", "data_base64": base64.StdEncoding.EncodeToString([]byte(strings.Repeat("x", 8192)))}) {
 						return
@@ -92,8 +91,6 @@ func TestCommandToolsShareBoundedTCPExecution(t *testing.T) {
 	if exit, output, err := d.ExecuteHook(ctx, "hook", "{}", time.Second); err != nil || exit != 0 || len(output) != 100*1024 {
 		t.Fatalf("hook exit=%d output bytes=%d err=%v", exit, len(output), err)
 	}
-	// BgBash uses the same execution adapter without an output callback; excess
-	// launch output is drained and does not change the persisted background job.
 	if result := d.bgBash(ctx, map[string]any{"command": "noisy", "description": "background work"}); result.IsError || result.Interrupted || !strings.Contains(result.Output, `"status":"running"`) {
 		t.Fatalf("BgBash result=%+v", result)
 	}

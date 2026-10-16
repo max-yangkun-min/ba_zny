@@ -11,7 +11,6 @@ import (
 	"time"
 )
 
-// captureLog redirects the standard logger for the duration of fn.
 func captureLog(t *testing.T, fn func()) string {
 	t.Helper()
 	var buffer bytes.Buffer
@@ -134,7 +133,6 @@ func TestFlushSummarisesRepeats(t *testing.T) {
 	if count, _ := entry["count"].(float64); count != 9 {
 		t.Errorf("count = %v, want 9", count)
 	}
-	// A flushed window must start empty, otherwise counts accumulate forever.
 	rp.mu.Lock()
 	remaining := len(rp.counts)
 	rp.mu.Unlock()

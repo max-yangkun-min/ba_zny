@@ -24,9 +24,6 @@ import (
 	"google.golang.org/grpc/metadata"
 )
 
-// sandboxServiceEnvironment executes directly against BSS. The connection is
-// shared by all sessions in this runner process; each RPC remains scoped to the
-// user sandbox id and carries the service token as gRPC metadata.
 type sandboxServiceEnvironment struct {
 	spec        serverapi.SandboxServiceSpec
 	containerID string
@@ -180,8 +177,6 @@ func (s *sandboxServiceEnvironment) Execute(ctx context.Context, cmd Command, ou
 		ContainerId: containerID, Command: command, Cwd: "/root", TimeoutSec: cmd.Timeout.Seconds(), Env: callEnv,
 	})
 	if err != nil {
-		// RunCommand may have started a side-effecting command before its reply
-		// was lost. Do not let the model retry it as if execution never happened.
 		return CommandResult{}, errors.Join(ErrResultUnknown, err)
 	}
 	if resp.GetDaemonAvailable() {
@@ -199,9 +194,6 @@ func bssCallEnvironment(env map[string]string) (string, map[string]string) {
 	if !ok {
 		return "", env
 	}
-	// BSS's command daemon starts a login shell; /etc/profile may reset PATH.
-	// Restore the call-scoped value after startup without putting it or other
-	// environment values in process arguments. Remove the transport-only alias.
 	const key = "BLADE_INTERNAL_EXEC_PATH"
 	copy := make(map[string]string, len(env)+1)
 	for name, value := range env {

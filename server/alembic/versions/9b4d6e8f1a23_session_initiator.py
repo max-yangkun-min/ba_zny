@@ -10,8 +10,6 @@ depends_on = None
 
 def upgrade() -> None:
     op.add_column("sessions", sa.Column("initiator", sa.Text(), nullable=True))
-    # Migration runs once. Only sessions with recorded root calls are classified;
-    # missing history stays unknown and remains visible in the sidebar.
     op.execute("""
         UPDATE sessions SET initiator = COALESCE((
             SELECT source FROM llm_call_metrics

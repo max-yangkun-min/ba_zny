@@ -28,10 +28,6 @@ const AUTH_MODE_OPTIONS: Array<{ value: ModelAuthMode; label: string }> = [
   { value: "none", label: "无需鉴权" },
 ]
 
-/**
- * 添加 / 编辑 Provider 的右侧抽屉。打开时由父组件挂载、关闭时卸载，表单每次打开都
- * 从当前 Provider 重新初始化。测试连接读到的候选模型交给父组件，在「添加模型」里选。
- */
 export function ModelProviderSheet({
   collection,
   providerId,
@@ -42,14 +38,11 @@ export function ModelProviderSheet({
   onCandidates,
 }: {
   collection: RuntimeModelConfigCollection
-  /** null 表示新建 Provider。 */
   providerId: string | null
   onClose: () => void
-  /** 保存、删除后服务端返回的新配置。 */
   onCollection: (collection: RuntimeModelConfigCollection) => void
   onSaved: (providerId: string) => void
   onDeleted: (collection: RuntimeModelConfigCollection) => void
-  /** 测试连接成功时给出候选模型，失败时给 null（清空候选）。 */
   onCandidates: (result: { models: string[]; service_name: string } | null) => void
 }) {
   const provider = collection.providers?.find((item) => item.id === providerId)

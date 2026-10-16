@@ -46,8 +46,6 @@ handlers._license_ok = AsyncMock(return_value=True)
 deps.get_registry_pat_for_user = lambda *args, **kwargs: None
 deps.get_socketio_server = lambda: sio
 app_cli.reconcile_app_background_refs = AsyncMock()
-# Only execution/provider acquisition is stubbed; context files use the shared
-# runtime directory so independent Python processes exercise the real file lock.
 app_cli._session_paths = lambda _, sid: (manager.runtime_state_dir(sid), str(manager.runtime_state_display_path(sid)))
 app_cli.get_app_cli_runtime = lambda _, sid, **kwargs: ({"BLADE_APP_CONTEXT_FILE": f"{manager.runtime_state_display_path(sid)}/app-cli/contexts/{kwargs['context_snapshot_id']}.json"} if "context_snapshot_id" in kwargs else {})
 handlers.register_handlers(sio)

@@ -25,9 +25,6 @@ func secureEntryExists(root, path string, pin *PinnedRoot) (bool, error) {
 	defer parent.Close()
 	entry, _, err := openMutationEntry(parent, name, false)
 	if errors.Is(err, ErrSymlink) {
-		// Lstat-style existence checks treat a final reparse point as an
-		// occupied name.  Do not open it with follow semantics merely to
-		// answer this hint; the eventual exclusive create will reject it.
 		return true, nil
 	}
 	if errors.Is(err, fs.ErrNotExist) {

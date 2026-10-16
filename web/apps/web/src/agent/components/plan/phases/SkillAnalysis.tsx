@@ -11,7 +11,6 @@ function planSkillDisplayName(skill: SkillInfo) {
   return skill.displayName?.trim() || skill.skillId
 }
 
-/** Extract numbered steps from markdown content (e.g. "1. foo\n2. bar") */
 function extractSteps(content: string): string[] {
   return content
     .split("\n")

@@ -5,7 +5,7 @@ package license
 import (
 	"bytes"
 	"crypto/ecdsa"
-	"crypto/sha1" // Existing bdlu2 signing protocol; not a new signature format.
+	"crypto/sha1"
 	"encoding/asn1"
 	"encoding/base64"
 	"encoding/json"
@@ -24,7 +24,6 @@ import (
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 )
 
-// Public verification key only, identical to Python dev_license_unlock.py.
 const unlockPublicKey = `-----BEGIN PUBLIC KEY-----
 MFYwEAYHKoZIzj0CAQYFK4EEAAoDQgAE0pJ8MjBA/C/iVJQ+/2nhxQXObJSTUnm/e0GXJ8JdigAu
 VHTVItpcsN+W8rRSK09SWvgSWBekf4Tuh3I005bS0Q==
@@ -97,9 +96,6 @@ func verifyUnlock(raw, key string, now time.Time) bool {
 	return err == nil && !math.IsNaN(seconds) && !math.IsInf(seconds, 0) && seconds > float64(now.Unix())+float64(now.Nanosecond())/1e9
 }
 
-// Python json.dumps(sort_keys=True, separators=(',', ':'), ensure_ascii=False).
-// Preserve arbitrary precision integers; floats follow Python's repr thresholds,
-// including .0, -0.0 and two-digit signed scientific exponents.
 func canonicalPayload(raw []byte) ([]byte, map[string]any, error) {
 	if !utf8.Valid(raw) || !validSurrogates(raw) {
 		return nil, nil, fmt.Errorf("invalid unicode")

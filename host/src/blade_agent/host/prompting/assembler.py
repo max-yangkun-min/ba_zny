@@ -31,8 +31,6 @@ from blade_agent.host.prompting.types import (
 
 logger = logging.getLogger(__name__)
 
-# One slow source must not hold the whole run hostage. The budget is a
-# constructor parameter, never a deployment environment variable.
 DEFAULT_LOAD_TIMEOUT_SECONDS = 5.0
 
 
@@ -184,7 +182,7 @@ class PromptAssembler:
                     contribution.load(context), self._load_timeout
                 )
             render = contribution.render
-            assert render is not None  # registry guarantees exactly one of the two
+            assert render is not None
             if iscoroutinefunction(render):
                 return contribution, await asyncio.wait_for(
                     render(load_context.snapshot), self._load_timeout

@@ -55,17 +55,16 @@ def test_assignable_users_lists_same_org_members(tmp_path: Path) -> None:
 
 
 def test_assignable_users_filters_to_same_org(tmp_path: Path) -> None:
-    # alice/bob 在 pla，carol 在 other-army，dave 未归属 → alice 只看到 pla 的人。
     client = _make_client(tmp_path)
     for uid in ("alice", "bob", "carol", "dave"):
         _ensure_user(uid)
     get_user_db().set_org_ids(
-        {"alice": "pla", "bob": "pla", "carol": "other-army"}  # dave: 空
+        {"alice": "pla", "bob": "pla", "carol": "other-army"}
     )
     resp = client.get("/api/agent-board/assignable-users", headers=_auth("alice"))
     assert resp.status_code == 200
     ids = {u["id"] for u in resp.json()}
-    assert ids == {"alice", "bob"}  # 含自己；别的组织与未归属的不可见
+    assert ids == {"alice", "bob"}
 
 
 def test_assignable_users_empty_when_unassigned(tmp_path: Path) -> None:
@@ -128,7 +127,6 @@ def test_project_members_and_visibility(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     for uid in ("alice", "bob", "carol", "dave"):
         _ensure_user(uid)
-    # 同组织才邀请得动——未归属组织的人现在谁也邀请不了。
     get_user_db().set_org_ids({uid: "pla" for uid in ("alice", "bob", "carol", "dave")})
     project = get_agent_board_store().create(
         user_id="alice",
@@ -139,7 +137,6 @@ def test_project_members_and_visibility(tmp_path: Path) -> None:
         member_user_ids=["bob"],
     )
 
-    # owner + invited member listed
     members = client.get(
         f"/api/agent-board/projects/{project.id}/members", headers=_auth("alice")
     )
@@ -147,7 +144,6 @@ def test_project_members_and_visibility(tmp_path: Path) -> None:
     roles = {m["user_id"]: m["role"] for m in members.json()}
     assert roles == {"alice": "owner", "bob": "member"}
 
-    # member can view the project; non-member gets 404
     assert (
         client.get(
             f"/api/agent-board/projects/{project.id}", headers=_auth("bob")
@@ -161,11 +157,9 @@ def test_project_members_and_visibility(tmp_path: Path) -> None:
         == 404
     )
 
-    # member appears in bob's project list
     bob_projects = client.get("/api/agent-board/projects", headers=_auth("bob"))
     assert project.id in {p["id"] for p in bob_projects.json()}
 
-    # any member may add another member (全员平权)
     added = client.post(
         f"/api/agent-board/projects/{project.id}/members",
         json={"user_id": "carol"},
@@ -174,14 +168,12 @@ def test_project_members_and_visibility(tmp_path: Path) -> None:
     assert added.status_code == 200
     assert "carol" in {m["user_id"] for m in added.json()}
 
-    # non-owner cannot remove members
     forbidden = client.delete(
         f"/api/agent-board/projects/{project.id}/members/carol",
         headers=_auth("bob"),
     )
     assert forbidden.status_code == 403
 
-    # owner cannot be removed
     assert (
         client.delete(
             f"/api/agent-board/projects/{project.id}/members/alice",
@@ -190,7 +182,6 @@ def test_project_members_and_visibility(tmp_path: Path) -> None:
         == 400
     )
 
-    # owner removes a member
     removed = client.delete(
         f"/api/agent-board/projects/{project.id}/members/carol",
         headers=_auth("alice"),
@@ -213,7 +204,6 @@ def test_task_user_assignment_resolves_username_to_member(tmp_path: Path) -> Non
     )
     base = f"/api/agent-board/projects/{project.id}/board-tasks"
 
-    # username of a member resolves to structured assignee_user_id
     ok = client.post(
         base,
         json={"title": "做设计", "assignee_type": "user", "assignee_name": "user-bob"},
@@ -223,7 +213,6 @@ def test_task_user_assignment_resolves_username_to_member(tmp_path: Path) -> Non
     assert ok.json()["assignee_user_id"] == "bob"
     assert ok.json()["status"] == "todo"
 
-    # a real user who is not a project member is rejected
     rejected = client.post(
         base,
         json={
@@ -235,7 +224,6 @@ def test_task_user_assignment_resolves_username_to_member(tmp_path: Path) -> Non
     )
     assert rejected.status_code == 400
 
-    # free-text label that matches no user stays a plain label (weak, allowed)
     label = client.post(
         base,
         json={"title": "占位", "assignee_type": "user", "assignee_name": "待定"},
@@ -326,7 +314,6 @@ class _FakeEngine:
 
 
 def test_cross_member_session_read_only_access(tmp_path: Path) -> None:
-    # create_app wires deps so get_agent_board_store() resolves to this app's store
     _make_client(tmp_path)
     for uid in ("alice", "bob", "carol"):
         _ensure_user(uid)
@@ -342,14 +329,12 @@ def test_cross_member_session_read_only_access(tmp_path: Path) -> None:
     sid = "sess-alice-0001"
     store.add_session(project.id, sid, "conversation", "", "", "")
 
-    # membership predicate over the session
     assert _is_session_project_member(sid, "bob") is True
     assert _is_session_project_member(sid, "carol") is False
 
-    # a member may read another member's session; a non-member is denied
     engine = _FakeEngine(_FakeSession(user_id="alice"))
-    assert _get_readable_session(engine, sid, "alice").user_id == "alice"  # owner
-    assert _get_readable_session(engine, sid, "bob").user_id == "alice"  # member read
+    assert _get_readable_session(engine, sid, "alice").user_id == "alice"
+    assert _get_readable_session(engine, sid, "bob").user_id == "alice"
     with pytest.raises(HTTPException) as exc:
         _get_readable_session(engine, sid, "carol")
     assert exc.value.status_code == 403
@@ -390,15 +375,11 @@ def test_project_member_can_resolve_board_project_for_owner_session(
 def test_pending_members_stash_and_consume(tmp_path: Path) -> None:
     _make_client(tmp_path)
     store = get_agent_board_store()
-    # stash collaborators against a session before the project exists
     store.set_pending_members("sess-hero", ["bob", "carol", "bob"])
-    # re-setting replaces the previous stash
     store.set_pending_members("sess-hero", ["bob", "dave"])
     taken = store.take_pending_members("sess-hero")
     assert taken == ["bob", "dave"]
-    # consuming clears the stash
     assert store.take_pending_members("sess-hero") == []
-    # applied at project creation
     store.set_pending_members("sess-hero2", ["bob"])
     project = store.create(
         user_id="alice",
@@ -457,7 +438,6 @@ def test_member_cannot_delete_project(tmp_path: Path) -> None:
         create_mode="blank",
         member_user_ids=["bob"],
     )
-    # non-owner member gets 404 on delete (owner-only), project survives
     resp = client.delete(
         f"/api/agent-board/projects/{project.id}", headers=_auth("bob")
     )
@@ -522,8 +502,8 @@ def test_add_member_accepts_colleague_who_never_logged_in(
     一点添加却报用户不存在」。
     """
     client = _make_client(tmp_path)
-    headers = _auth("alice")  # 调用者本地已有
-    newcomer = "1e79ed87-f548-43fe-883b-c034c59f06ad"  # 只在 bo 花名册里
+    headers = _auth("alice")
+    newcomer = "1e79ed87-f548-43fe-883b-c034c59f06ad"
     assert get_user_db().get_by_id(newcomer) is None
     _use_bo_roster(
         monkeypatch,
@@ -544,7 +524,6 @@ def test_add_member_accepts_colleague_who_never_logged_in(
     assert added.status_code == 200, added.text
     members = {m["user_id"]: m for m in added.json()}
     assert newcomer in members
-    # 名字要来自花名册，不能退化成裸 uuid
     assert members[newcomer]["username"] != newcomer
 
 
@@ -605,7 +584,6 @@ def test_provisioned_roster_user_keeps_id_after_real_login(
     provisioned = user_db.get_by_id(sub)
     assert provisioned is not None
 
-    # 之后本人走登录那条路径
     logged_in = user_db.ensure_casdoor_user(sub, "later")
     assert logged_in.id == provisioned.id == sub
 
@@ -646,7 +624,6 @@ def test_departed_colleague_is_rejected_even_though_local_org_is_stale(
     client = _make_client(tmp_path)
     headers = _auth("alice")
     leaver = "e0e0e0e0-0000-4000-8000-000000000004"
-    # 第一天：还在花名册里，被补建、落了 org
     _use_bo_roster(
         monkeypatch,
         _Roster("ceshi", [_RosterMember("alice", "alice"), _RosterMember(leaver, "leaver")]),
@@ -654,7 +631,6 @@ def test_departed_colleague_is_rejected_even_though_local_org_is_stale(
     client.get("/api/agent-board/assignable-users", headers=headers)
     assert get_user_db().get_by_id(leaver) is not None
 
-    # 第二天：已离职，花名册里没有了——但本地那份 org 还挂着
     _use_bo_roster(monkeypatch, _Roster("ceshi", [_RosterMember("alice", "alice")]))
     assert (get_user_db().get_by_id(leaver).org_id or "") == "ceshi"
 
@@ -679,8 +655,6 @@ def test_roster_id_bound_to_different_local_id_is_still_addable(
     client = _make_client(tmp_path)
     headers = _auth("alice")
     user_db = get_user_db()
-    # 造出「本地 id 与 casdoor sub 不一致」的绑定：先占掉 id == sub 这一行（属于别人），
-    # 于是这个 sub 登录时拿不到同名主键，只能另起本地 id，绑定就此分叉。
     sub = "f0f0f0f0-0000-4000-8000-000000000005"
     squatter = user_db.create_oauth_user("squatter", user_id=sub)
     assert squatter.id == sub

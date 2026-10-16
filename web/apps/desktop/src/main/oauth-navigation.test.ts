@@ -57,7 +57,6 @@ describe("OAuth navigation", () => {
     expect(guard.allows(passport.replace("passport.feishu.cn/accounts/page/login", "login.feishu.cn/accounts/trap"), server)).toBe(true)
     expect(guard.allows(feishu.replace("open.feishu.cn", "accounts.feishu.cn"), server)).toBe(true)
     expect(guard.allows("https://oauth.bladeai.com.cn/api/v1/auth/feishu/callback?code=test", server)).toBe(true)
-    // Blade itself is admitted by the same-origin check in index.ts.
     expect(new URL(callback).origin).toBe(new URL(server).origin)
     expect(guard.allows("https://external.example/", server)).toBe(false)
     expect(guard.allows(feishu, "https://other.example")).toBe(false)

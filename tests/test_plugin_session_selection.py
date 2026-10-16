@@ -326,7 +326,6 @@ async def test_slow_bh_list_cannot_restore_a_cancelled_selection(tmp_path, index
 
 @pytest.mark.asyncio
 async def test_recovery_after_selection_commit_exposes_unprepared_selection(tmp_path, index):
-    # Simulate a process stopping between the database commit and preparation.
     index.set_plugin_selected("s1", "demo", True)
     hub = Hub()
     restored = runtime_for(tmp_path, SessionIndex(tmp_path / "db"), hub)
@@ -783,7 +782,6 @@ async def test_reuse_requires_declared_skills_to_remain_readable_without_restori
     assert (await runtime.set_plugin_active("s1", "demo", True))["status"] == "valid"
     skill = runtime.store_for("s1").skill_root() / "demo" / "greet" / "SKILL.md"
 
-    # User edits are not parsed or replaced during an explicit retry.
     skill.write_text("plain user edit without frontmatter", encoding="utf-8")
     assert (await runtime.set_plugin_active("s1", "demo", True))["status"] == "valid"
     assert skill.read_text(encoding="utf-8") == "plain user edit without frontmatter"

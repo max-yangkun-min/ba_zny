@@ -18,7 +18,6 @@ export const STATUS_LABELS: Record<BackgroundTask["status"], string> = {
   succeeded: "已完成",
   cancelled: "已停止",
   failed: "失败",
-  // 不是失败：平台只是不再能追踪这个进程，它可能还在跑。
   lost: "状态未知",
 }
 
@@ -28,7 +27,6 @@ export function statusLabel(status: string) {
 
 export function statusClass(status: string) {
   if (status === "failed") return "border-[hsl(var(--swf-danger)/0.35)] bg-[hsl(var(--swf-danger-soft))] text-[hsl(var(--swf-danger))]"
-  // 琥珀而不是红：状态未知的任务没有确定失败，用红色会让人以为它挂了。
   if (status === "lost") return "border-[hsl(var(--swf-warning)/0.35)] bg-[hsl(var(--swf-warning-soft))] text-[hsl(var(--swf-warning))]"
   if (LIVE_STATUSES.has(status)) return "border-[hsl(var(--swf-border-strong))] bg-[hsl(var(--muted))] text-[hsl(var(--secondary-foreground))]"
   return "border-[hsl(var(--border))] bg-[hsl(var(--muted))]/40 text-[hsl(var(--muted-foreground))]"
@@ -52,8 +50,6 @@ export function splitTasks(tasks: readonly BackgroundTask[], dismissed: readonly
     else historyTasks.push(task)
   }
   historyTasks.sort((a, b) => (b.started_at ?? 0) - (a.started_at ?? 0))
-  // 角标只数 runningCount：异常也进主区，但它是"看一眼"而不是"还在占资源"，
-  // 混进同一个数字会让用户以为还有东西在跑。
   return {
     activeTasks,
     historyTasks,

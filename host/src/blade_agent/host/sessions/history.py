@@ -135,8 +135,6 @@ class JsonlHistoryStore(HistoryStore):
         self._by_id: dict[str, dict[str, Any]] = {}
         self._ordered_ids: list[str] = []
         self._active_branch: str | None = None
-        # Set of entry ids flagged by mark_deprecated events (R5 What-if rerun).
-        # Recomputed on load from the jsonl; mutated in-place by mark_deprecated.
         self._deprecated_ids: set[str] = set()
         self._dir_ensured = False
         self._source_signature = "missing"
@@ -199,12 +197,8 @@ class JsonlHistoryStore(HistoryStore):
         self.append(payload)
 
     def load(self) -> bool:
-        # Readers may race appends but never take the run-long writer lock,
-        # migrate images, repair a tail, or rewrite any bytes.
         try:
             with self._session_file.open("rb") as handle:
-                # Capture the opened file before reading. An append or atomic
-                # replacement must not label older bytes with a newer signature.
                 stat = os.fstat(handle.fileno())
                 source_signature = f"{stat.st_size}:{stat.st_mtime_ns}"
                 history_bytes = handle.read()
@@ -341,7 +335,6 @@ class JsonlHistoryStore(HistoryStore):
             if total > 0:
                 prev_total = total
 
-            # Preview text + content
             preview = ""
             content: Any = message.get("content", "") if isinstance(message, dict) else ""
             if kind == "message":
@@ -513,8 +506,6 @@ class JsonlHistoryStore(HistoryStore):
         file snapshots. The session header and detached annotations are kept;
         rewind markers are dropped. ``active_branch`` is set to ``target``.
         """
-        # append() persists to disk but does not maintain _raw_entries, so
-        # reload from the file to get the full raw set before filtering.
         self.load()
         keep = set(self.ancestor_chain_ids(target))
         removed_ids: list[str] = []
@@ -649,10 +640,6 @@ class JsonlHistoryStore(HistoryStore):
         }
         normalized = self._normalize_entry(event)
         self._persist_raw(normalized)
-        # 走 _apply_loaded_entry 统一路径：除了更新 _deprecated_ids，还会把
-        # 这条事件塞进 _by_id、推进 _active_branch，使后续消息的 parent_id
-        # 链到 mark 事件上，deprecated_ids(branch_tip=...) 才能通过反向追溯
-        # 判断 mark 是否作用于当前分支。
         self._apply_loaded_entry(normalized)
         return new_ids
 
@@ -723,11 +710,6 @@ class JsonlHistoryStore(HistoryStore):
             if kind == "session_header" and raw.get("id") is None:
                 raw["id"] = _generate_id(set(self._by_id))
             return raw
-        # mark/restore_deprecated 需要 id + parent_id 才能参与 branch chain：
-        # deprecated_ids(branch_tip=...) 靠从 tip 反向走 parent_id 来判断
-        # 这条事件是否在分支祖先链里；如果不在链上（例如用户 rewind 到
-        # rerun 之前的 checkpoint），其效果不应被应用。
-        # 下方通用 id/parent_id 分支会统一处理。
 
         entry_id = raw.get("id")
         if not isinstance(entry_id, str) or not entry_id:
@@ -799,12 +781,6 @@ class JsonlHistoryStore(HistoryStore):
                 for item in ids:
                     if isinstance(item, str):
                         self._deprecated_ids.add(item)
-            # 作为 branch-chain 上的一条 entry 持久化，且推进 _active_branch ——
-            # 这样下一条消息的 parent_id 会指向本条 mark_deprecated，从后续
-            # tip 用 branch_tip 反向追溯时能经过这条 mark 事件，按分支作用
-            # 范围判断 deprecated_ids 的归属。
-            # checkpoint 列表在 USER_MESSAGE/TOOL_CALL granularity 下会用
-            # `_is_checkpoint` 把它过滤掉，不会被当作可 rewind 的位置。
             entry_id = raw.get("id")
             if isinstance(entry_id, str):
                 self._by_id[entry_id] = raw

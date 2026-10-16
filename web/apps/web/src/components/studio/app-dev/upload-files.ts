@@ -4,7 +4,6 @@ import {
   MAX_PROJECT_UPLOAD_FILES,
 } from "./project-upload"
 
-/** 新建项目弹窗里「选择文件 / 文件夹 / 拖放」的解析与校验，纯函数，不含界面状态。 */
 export interface UploadedFileEntry {
   key: string
   type: "folder" | "file"

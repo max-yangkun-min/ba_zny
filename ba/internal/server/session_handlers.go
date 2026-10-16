@@ -1,11 +1,5 @@
 package server
 
-// Read-only session list/detail handlers.
-//
-// This file deliberately does not register itself in server.go.  The migration
-// issues split implementation from cut-over: #2217 supplies a complete,
-// independently testable handler and #2218 decides when nginx starts sending
-// GET traffic here.
 
 import (
 	"context"
@@ -36,8 +30,6 @@ const (
 	sessionDetailPath = "/api/sessions/{session_id}"
 
 	defaultSessionPageSize = 20
-	// Python validates only that limit >= 1.  Keep the same contract here;
-	// imposing a smaller Go-only ceiling would make the two read paths diverge.
 	maxSessionPageSize = int(^uint(0) >> 1)
 )
 
@@ -98,10 +90,6 @@ func NewSessionHandler(database *sql.DB, authClient *auth.Client, workspace ...s
 	return h
 }
 
-// defaultSolutionMetadataResolver reads the shipped builtin manifests when the
-// Go process is constructed without an explicit registry adapter.  Cut-over
-// wiring may replace this with a live registry callback; keeping a filesystem
-// fallback ensures identity-only sessions still project real metadata.
 func (h *SessionHandler) defaultSolutionMetadataResolver(_ context.Context, session sessions.Session) (map[string]any, error) {
 	idValue, ref := sessionIdentity(session)
 	id, ok := idValue.(string)
@@ -601,9 +589,6 @@ func (h *SessionHandler) sessionPayload(ctx context.Context, session sessions.Se
 	if isOwner {
 		payload["user_id"] = stringPtrAny(session.UserID)
 	}
-	// Python exposes the owner's allocated sandbox port block on both owner and
-	// shared-session projections.  The port pool stores host/container ports as
-	// an identical mapping; keep the field absent when no allocation exists.
 	if h.reader != nil && session.UserID != nil {
 		if ports, err := h.reader.UserPorts(ctx, *session.UserID); err == nil && len(ports) > 0 {
 			items := make([]map[string]int, 0, len(ports))
@@ -637,8 +622,6 @@ func (h *SessionHandler) addDetailMetadata(ctx context.Context, payload map[stri
 		effectiveSolution, _ := sessionIdentity(session)
 		var preview any = h.readPreviewURL(session.ID)
 		if effectiveSolution == "app-dev" && session.UserID != nil {
-			// app-dev previews are lease-backed; a legacy preview must never
-			// survive after the lease has been released.
 			preview = nil
 			if p, e := h.reader.AppDevPreview(ctx, session.ID, *session.UserID); e != nil {
 				return e
@@ -667,11 +650,6 @@ func (h *SessionHandler) readEnableThinking(sessionID string) any {
 	return sessions.ReadEnableThinking(h.workspace, sessionID)
 }
 
-// openMetadataFile opens a session-owned metadata file relative to a pinned
-// workspace descriptor.  Do not split this into Lstat followed by ReadFile:
-// the snapshot is writable by project code, so that pair leaves a TOCTOU
-// window in which a regular file can be replaced with a symlink.  The sessions
-// package uses openat/O_NOFOLLOW on Unix and handle identity checks on Windows.
 func (h *SessionHandler) openMetadataFile(sessionID, relative string) (*os.File, error) {
 	if h.workspace == "" || validSessionID(sessionID) == "" {
 		return nil, os.ErrNotExist
@@ -680,9 +658,6 @@ func (h *SessionHandler) openMetadataFile(sessionID, relative string) (*os.File,
 	if err != nil {
 		return nil, err
 	}
-	// The workspace itself is selected by the server and may use a host alias
-	// such as /var -> /private/var. Canonicalize that trusted root once; every
-	// user-controlled component below it is then opened without following links.
 	root, err = filepath.EvalSymlinks(root)
 	if err != nil {
 		return nil, err
@@ -719,15 +694,9 @@ func (h *SessionHandler) readPreviewURL(sessionID string) any {
 }
 
 func (h *SessionHandler) readSolutionManifestWithError(ctx context.Context, sessionID string, session sessions.Session, viewerID string) (any, error) {
-	// Sessions without a Solution do not own a session-solution snapshot. Ignore
-	// unrelated filesystem entries under their metadata directory; only inspect
-	// and validate the snapshot when the database says this session has one.
 	if session.SolutionID == nil && len(session.SolutionIdentity) == 0 {
 		return nil, nil
 	}
-	// Open the snapshot once and keep the descriptor through the read. A
-	// preflight Lstat followed by os.ReadFile would allow a project-owned file
-	// to be swapped for a symlink between the two syscalls.
 	snapshotRelative := filepath.Join(".blade", "session-solution", "solution.yaml")
 	snapshotFile, snapshotErr := h.openMetadataFile(sessionID, snapshotRelative)
 	snapshotExists := snapshotErr == nil
@@ -769,9 +738,6 @@ func (h *SessionHandler) readSolutionManifestWithError(ctx context.Context, sess
 	if manifest == nil {
 		return nil, fmt.Errorf("invalid solution snapshot: empty manifest")
 	}
-	// Environment expansion is intentionally limited to user-visible data and
-	// preview fields. Names/descriptions/prompts remain literal, matching the
-	// Python Solution loader's field scope.
 	if value, ok := manifest["data"]; ok {
 		manifest["data"] = expandEnvironmentValues(value)
 	}
@@ -799,9 +765,6 @@ func (h *SessionHandler) readSolutionManifestWithError(ctx context.Context, sess
 	if err != nil {
 		return nil, err
 	}
-	// Resolve the selected role from the complete snapshot before applying the
-	// viewer whitelist. The selected role still determines layout/initial message
-	// even when it is not visible in the filtered role catalogue.
 	var selected map[string]any
 	if session.BizRoleID != nil {
 		for _, role := range roles {
@@ -845,8 +808,6 @@ func (h *SessionHandler) readSolutionManifestWithError(ctx context.Context, sess
 			preview, hasPreview = value, true
 		}
 	}
-	// Match _solution_to_manifest_subset's stable public fields. Unknown
-	// manifest internals (prompts, source paths, secrets) are never projected.
 	result := map[string]any{
 		"id":              valueOr(manifest, "id", derefString(session.SolutionID)),
 		"name":            valueOr(manifest, "name", ""),
@@ -861,9 +822,6 @@ func (h *SessionHandler) readSolutionManifestWithError(ctx context.Context, sess
 	if hasPreview {
 		result["preview"] = preview
 	}
-	// Probe the entry through the same no-follow descriptor path as the other
-	// snapshot files. The layout is only advertised, never read here, but a
-	// symlinked entry must not make an outside file appear as a valid layout.
 	if entry, err := h.openMetadataFile(sessionID, filepath.Join(".blade", "session-solution", "layout", "index.ts")); err == nil {
 		_ = entry.Close()
 		result["layout"] = map[string]any{
@@ -906,9 +864,6 @@ func normalizedOptionalString(value any) any {
 	return s
 }
 
-// normalizedRoleOptionalString is like normalizedOptionalString except that a
-// role's explicit empty string is meaningful: it suppresses the manifest
-// greeting rather than inheriting it.
 func normalizedRoleOptionalString(value any) any {
 	if value == nil {
 		return nil
@@ -919,9 +874,6 @@ func normalizedRoleOptionalString(value any) any {
 	return value
 }
 
-// optionalRoleValue implements the role inheritance contract while retaining
-// an explicitly configured empty string. A missing key and YAML null both
-// mean "inherit"; every concrete value, including "", belongs to the role.
 func optionalRoleValue(role, manifest map[string]any, key string) any {
 	if value, ok := role[key]; ok && value != nil {
 		return value
@@ -956,11 +908,6 @@ func normalizedLayout(value any) any {
 }
 
 func (h *SessionHandler) filterSolutionMetadata(ctx context.Context, metadata map[string]any, session sessions.Session, viewerID string) (map[string]any, error) {
-	// A live registry resolver may cache and reuse its result. Never mutate the
-	// callback-owned map while applying a viewer-specific role whitelist, or a
-	// restricted viewer's first request would permanently remove roles from
-	// subsequent viewers. The projection only changes the top-level roles field,
-	// so a shallow top-level copy plus fresh role maps is sufficient.
 	projected := make(map[string]any, len(metadata))
 	for key, value := range metadata {
 		projected[key] = value
@@ -1061,8 +1008,6 @@ func (h *SessionHandler) readSolutionRoles(sessionID string, manifest map[string
 				return nil, closeErr
 			}
 			if err := yaml.Unmarshal(data, &role); err != nil {
-				// A role file is part of the immutable session snapshot. Treat a
-				// malformed role exactly like a malformed solution manifest.
 				return nil, fmt.Errorf("invalid role snapshot %q: %w", id, err)
 			}
 		} else if !errors.Is(err, os.ErrNotExist) {
@@ -1135,8 +1080,6 @@ func parsePageParamValue(raw string, present bool, name string, defaultValue, mi
 	if !present {
 		return defaultValue, nil
 	}
-	// A present-but-empty scalar query parameter is not the same as an omitted
-	// one in FastAPI/Starlette; it fails integer validation.
 	if raw == "" {
 		if name == "limit" {
 			return 0, fmt.Errorf("%s must be between %d and %d", name, minValue, maxValue)
@@ -1165,10 +1108,6 @@ func optionalTrimmedQuery(value string, present bool) *string {
 }
 
 func formalSolutionIdentity(externalID string) (string, error) {
-	// ``solution_ref_from_external_id`` first recognizes exact builtin names,
-	// then ``hub_solution_ref_from_id`` trims surrounding slashes only for Hub
-	// coordinates. Preserve that distinction: ``/general_chat/`` is not a
-	// builtin identifier and must remain invalid, while ``/org/name/`` is valid.
 	raw := strings.TrimSpace(externalID)
 	lookup := raw
 	builtins := map[string]bool{
@@ -1192,10 +1131,6 @@ func formalSolutionIdentity(externalID string) (string, error) {
 	return string(identity), err
 }
 
-// canonicalJSONMarshal matches Python's ensure_ascii=False identity codec while
-// retaining Go's deterministic map-key ordering. HTML-sensitive escapes emitted
-// by encoding/json are restored because the persisted SQL predicate compares
-// the identity string byte-for-byte.
 func canonicalJSONMarshal(value any) ([]byte, error) {
 	return sessions.CanonicalJSONMarshal(value)
 }
@@ -1283,9 +1218,6 @@ func valueOr(values map[string]any, key string, fallback any) any {
 	return fallback
 }
 
-// writeReaderError answers a session reader failure. Every cause other than a
-// version conflict collapses into an opaque 500, so the original error is
-// reported to diag first — otherwise it leaves no trace anywhere.
 func writeReaderError(w http.ResponseWriter, r *http.Request, sessionID string, err error) {
 	if errors.Is(err, sessions.ErrWorkspaceVersionTooNew) {
 		writeProblem(w, http.StatusConflict, err.Error())

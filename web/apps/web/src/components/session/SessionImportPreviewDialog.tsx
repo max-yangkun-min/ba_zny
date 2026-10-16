@@ -41,7 +41,6 @@ export function ImportPreviewDialog({
         </div>
 
         <Tabs defaultValue={"messages" satisfies TabKey}>
-        {/* Tab 栏 */}
         <TabsList className="flex border-b border-border">
           {tabs.map((tab) => (
             <TabsTrigger
@@ -60,9 +59,7 @@ export function ImportPreviewDialog({
           ))}
         </TabsList>
 
-        {/* Tab 内容 */}
         <div className="max-h-[min(50vh,20rem)] overflow-y-auto px-5 py-4">
-          {/* 用户消息 */}
           <TabsContent value="messages">
             {preview.user_messages.length > 0 ? (
               <div className="space-y-1.5">
@@ -82,7 +79,6 @@ export function ImportPreviewDialog({
             )}
           </TabsContent>
 
-          {/* 涉及 Skill */}
           <TabsContent value="skills">
             {preview.skills.length > 0 ? (
               <div className="space-y-2">

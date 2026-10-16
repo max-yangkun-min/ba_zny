@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """在本地文件中搜索匹配正则表达式的内容。"""
-import argparse, json, os, re
+import argparse
+import json
+import os
+import re
 import glob as globmod
 
 
@@ -45,7 +48,6 @@ def main():
     match_count = 0
     for fp in files:
         if not _under_base(fp):
-            # symlink 跳出 base_path 的文件直接跳过，避免读到允许范围外
             continue
         try:
             with open(fp, "r", encoding=encoding, errors="replace") as fh:

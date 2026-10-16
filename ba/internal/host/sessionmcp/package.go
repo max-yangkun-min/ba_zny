@@ -81,8 +81,6 @@ func LoadPackage(path, expected string) (*Package, error) {
 	var manifestSchema map[string]any
 	_ = json.Unmarshal(pluginSchema, &manifestSchema)
 	properties := manifestSchema["properties"].(map[string]any)
-	// The standard name pattern uses negative lookahead, which Go regex does
-	// not support. validPackageName above enforces those same exclusions.
 	delete(properties["name"].(map[string]any), "pattern")
 	recognized := make(map[string]any)
 	for key, value := range manifest {

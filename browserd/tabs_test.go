@@ -8,9 +8,6 @@ import (
 	"testing"
 )
 
-// newTabRequest 造一个带 {id} PathValue 的请求，CDPBase 指向不可达的假地址——
-// 下游真正的 CDP 操作（tabReload/tabHistory/tabNavigate/closeTab）必然失败，
-// 这里只关心 handler 在失败之前有没有先刷新 tabOwners.used。
 func newTabRequest(t *testing.T, method, path, id, body string) *http.Request {
 	t.Helper()
 	var r *http.Request

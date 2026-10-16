@@ -53,8 +53,6 @@ class _SocketRelay:
                 if callback is not None:
                     callback({"ok": True})
             elif event == "chat:send":
-                # Native and runner chat sends both return the server-owned
-                # run ID. The bridge's terminal event must carry that same ID.
                 if callback is not None:
                     callback({"status": "accepted", "chat_run_id": self.chat_run_id})
                 self.chat_sent.set()

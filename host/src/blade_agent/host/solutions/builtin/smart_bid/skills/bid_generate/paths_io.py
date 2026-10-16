@@ -19,17 +19,9 @@ DOC_EXTS = (".docx", ".doc", ".pdf")
 SKILL_WORKSPACE_NAME = "投标文件生成与编辑"
 LEGACY_SKILL_WORKSPACE_NAME = "招标文件生成与编辑"
 
-# 不再写死任何本机演示盘符路径（见 SKILL.md「禁止使用本机固定盘符路径代替用户上传」）。
-# 默认空串 → 由各工具从会话 `上传文件` / 工作区自动发现招标文件与资质图片。
 DEFAULT_TENDER = ""
 DEFAULT_QUALIFICATIONS = ""
 
-# ── 子智能体「完成开关」（显式二元终止信号）────────────────────────────────
-# 一次性微任务子智能体（文档整理 / 识图 / 智能填写）写完 output_file 后常常不主动收尾，
-# 继续乱调工具或抢跑后续步骤。给它一个**单一、机械、可自检的二元开关**：
-#   初始 = 未完成；写入 output_file 即视为完成 → 开关翻转为 已完成；
-#   一旦开关 = 已完成 → 立即终止，不再调用任何工具、不再输出任何文字。
-# 把「停止」从散落的叮嘱变成一个明确的自检条件，弱指令模型也能照做。
 TASK_FLAG_PENDING = "未完成"
 TASK_FLAG_DONE = "已完成"
 
@@ -60,7 +52,6 @@ def completion_switch_prompt(output_file: str | Path) -> str:
 
 def _win_to_posix(raw: str) -> Path:
     value = raw.strip().strip('"').strip("'")
-    # 兼容反斜杠与正斜杠两种 Windows 写法（`C:\a\b` 与 `C:/a/b`）。
     match = re.match(r"^([A-Za-z]):[\\/](.*)$", value)
     if match:
         drive, rest = match.group(1), match.group(2).replace("\\", "/")
@@ -148,8 +139,6 @@ def _candidate_bases(raw: str, search_roots: list[Path] | None) -> list[Path]:
 
 def _resolve_input(raw: str, *, kind: str, search_roots: list[Path] | None = None) -> Path:
     raw = (raw or "").strip()
-    # raw 为空时不要走字面候选匹配（否则 Path(".") 会把当前目录误当成命中），
-    # 直接进入下方按关键词在会话根里自动发现（仅对 tender/template 有意义）。
     if raw:
         bases = _candidate_bases(raw, search_roots)
         candidates: list[Path] = []
@@ -266,7 +255,6 @@ def _request_child_image_filter(session_dir: Path) -> int:
     """Request a model-only filter; the owning runner appends it before result."""
     from blade_agent.host.sessions.history_writes import pending_history_path, request_history_record
 
-    # The selected workspace can be shared or outside the session directory.
     history = pending_history_path()
     if not history.is_file():
         return 0

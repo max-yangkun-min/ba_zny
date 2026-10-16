@@ -15,7 +15,6 @@ import (
 func ReadTextPage(source io.Reader, offset, limit int) (TextPage, error) {
 	const maxLineChars, maxPageChars = 2000, 20000
 	var result TextPage
-	// Use the same UTF-8 replacement decoder as the runner Edit path.
 	reader := bufio.NewReaderSize(source, 32*1024)
 	digest := md5.New()
 	hashed := bufio.NewWriterSize(digest, 32*1024)
@@ -83,7 +82,7 @@ func ReadTextPage(source io.Reader, offset, limit int) (TextPage, error) {
 	if lineChars > 0 {
 		finishLine()
 	}
-	_ = hashed.Flush() // hash.Hash.Write cannot fail.
+	_ = hashed.Flush()
 	result.Content = output.String()
 	if result.ContentChars > maxPageChars {
 		result.Content = string([]rune(result.Content)[:1200])

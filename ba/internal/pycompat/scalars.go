@@ -1,5 +1,3 @@
-// Package pycompat preserves the Python scalar formats used in history and APIs.
-// Invalid UTF-8 strings follow Go's replacement with U+FFFD.
 package pycompat
 
 import (

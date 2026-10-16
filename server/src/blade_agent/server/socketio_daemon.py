@@ -40,7 +40,6 @@ async def daemon_websocket_handler(
         await websocket.close(code=4001, reason="missing key")
         return
 
-    # Serialize only handshakes for the same machine; other loop tasks stay free.
     async with daemon_registry.handshake_lock(machine_id):
         result = await asyncio.to_thread(daemon_store.verify_key, key)
         if result is None:
@@ -55,7 +54,6 @@ async def daemon_websocket_handler(
 
         await websocket.accept()
 
-        # 自动 upsert 实例
         instance = await run_daemon_store_write(
             daemon_store.upsert_instance,
             user_id=user_id,
@@ -143,7 +141,6 @@ async def _forward_capture_event(msg: dict, *, daemon_id: str, user_id: str) -> 
     session_id = str(msg.get("session_id") or "").strip()
     if not session_id:
         return
-    # At most one indexed query per frame, with all DB work off the event loop.
     allowed = await asyncio.to_thread(
         get_session_computer_store().allows_session_event, session_id, daemon_id, user_id
     )

@@ -28,8 +28,6 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 		return nil, err
 	}
 	started, ended := runState(entries, claim.Request.RunID)
-	// A rejected admission is terminal for this run ID, even if a later
-	// caller reuses it with a fresh version. Do not prepare or reject twice.
 	if ended && !started {
 		if err := writer.Close(); err != nil {
 			return nil, err
@@ -38,16 +36,12 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 	}
 	step := lastStepEnd(entries, claim.Request.RunID)
 	if claim.Request.NotificationID != "" && !started && waitingForAnswer(entries) {
-		// The question owns the next user input. Leave the completion on disk
-		// for a later run's step boundary instead of making a wake turn.
 		if err := writer.Close(); err != nil {
 			return nil, err
 		}
 		return nil, r.AckRun(ctx, claim.ID)
 	}
 	if claim.Request.NotificationID != "" && !started && backgroundInputPresent(entries, claim.Request.NotificationID) {
-		// A user run won the lock and delivered this completion while the
-		// background StartRun was queued. There is no work left for its run.
 		task, readErr := ReadBackgroundTask(workspace, claim.Request.SessionID, claim.Request.BackgroundTaskID)
 		if readErr != nil {
 			writer.Close()
@@ -81,9 +75,6 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 		}
 		return nil, r.AckRun(ctx, claim.ID)
 	}
-	// Duplicates are acknowledged without touching the run: the original may
-	// still be running or handing off. Only a reclaimed delivery (its claimant
-	// left the registry) that is still the latest intent means a crash.
 	var duplicate, interrupt, rewound bool
 	switch claim.Request.Kind {
 	case "start":
@@ -94,8 +85,6 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 		atHandoff := kind == "step_end" && seq == claim.Request.HandoffLogSeq
 		duplicate = !atHandoff
 		interrupt = atHandoff && claim.Reclaimed
-		// A rewind drained by Open may have cut the handoff tip off the active
-		// branch. Continuing would append to a removed node, so stop the run.
 		rewound = atHandoff && !interrupt && step != nil && step.BranchTip != "" &&
 			!onActiveBranch(entries, step.BranchTip)
 	}
@@ -151,8 +140,6 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 	}
 	transferred := false
 	defer func() {
-		// A preparation factory can panic before Run receives its handle.
-		// Resource ownership must still end on this stack in that case.
 		if !transferred {
 			_ = writer.Close()
 			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -160,9 +147,6 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 			_ = lease.Release(cleanupCtx)
 		}
 	}()
-	// Prepare under this same lock, after de-duplication and capacity admission,
-	// but before a durable start or acknowledgement. A transient endpoint change
-	// leaves the original delivery pending; it does not create a failed run.
 	for _, ready := range prepare {
 		if err = ready(ctx, entries); err != nil {
 			return nil, err
@@ -178,8 +162,6 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 			}
 		}
 	}
-	// The log is authoritative. A failed acknowledgement is retried by Close
-	// before the session lock is released.
 	_ = r.AckRun(ctx, claim.ID)
 	var frozen json.RawMessage
 	for _, entry := range entries {
@@ -223,8 +205,6 @@ func onActiveBranch(entries []sessions.Entry, id string) bool {
 	return false
 }
 
-// waitingForAnswer looks only at the active branch: a rewind abandons the
-// later question, even though TruncateTo keeps its run controls.
 func waitingForAnswer(entries []sessions.Entry) bool {
 	latest := sessions.LatestBusinessRun(sessions.AnswerBranchEntries(sessions.HistoryFromEntries(entries)))
 	return latest != nil && sessions.BusinessRunStatus(*latest) == "waiting_for_input"
@@ -253,7 +233,6 @@ func (r Redis) FailClaim(ctx context.Context, workspace string, claim PendingRun
 	writer, err := (HistoryWrites{Workspace: workspace, Queue: r}).Open(ctx, claim.Request.SessionID)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			// A deleted session has no history in which to record a failure.
 			return r.AckRun(ctx, claim.ID)
 		}
 		return err
@@ -266,7 +245,6 @@ func (r Redis) FailClaim(ctx context.Context, workspace string, claim PendingRun
 	started, ended := runState(entries, claim.Request.RunID)
 	manualRequest := claim.Request.Input != nil && claim.Request.Input.StartReason == "manual-compaction"
 	if !ended && !started && manualRequest {
-		// Preparation failed before admission: there is no run to start/end.
 		if _, err := writer.Append(ctx, rejectedRunEntry(claim.Request, reason)); err != nil {
 			return err
 		}
@@ -297,8 +275,6 @@ func (r Redis) FailClaim(ctx context.Context, workspace string, claim PendingRun
 	return r.AckRun(ctx, claim.ID)
 }
 
-// Manual ownership comes from the admitted run, never the current delivery's
-// guessed type; recovery can omit or replace its input envelope.
 func manualRunStarted(entries []sessions.Entry, id string) bool {
 	for _, entry := range entries {
 		if entry.Kind != "run_start" {
@@ -360,7 +336,6 @@ func runState(entries []sessions.Entry, id string) (bool, bool) {
 	return started, ended
 }
 
-// lastControl returns the kind and log_seq of the run's latest step or run record.
 func lastControl(entries []sessions.Entry, id string) (string, uint64) {
 	var kind string
 	var seq uint64
@@ -399,8 +374,6 @@ func (h *RunHandle) EndWithOutcome(ctx context.Context, outcome sessions.RunOutc
 	if err := h.AppendEnd(ctx, outcome); err != nil {
 		return errors.Join(err, h.Close(ctx))
 	}
-	// The durable run_end is authoritative. A Redis release failure expires
-	// with the lease and must not turn a completed run into a failed one.
 	_ = h.Close(ctx)
 	return nil
 }

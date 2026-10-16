@@ -10,10 +10,8 @@ from __future__ import annotations
 
 import os
 
-# Solution that the file-checkpoint feature is scoped to.
 SKILL_EDITOR_SOLUTION_ID = "skill_editor"
 
-# Sentinel snapshot key for "before the first message" (no parent tip yet).
 ROOT_SNAPSHOT_KEY = "__root__"
 
 

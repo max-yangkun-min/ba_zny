@@ -66,7 +66,6 @@ func TestAppDeployUpSendsComposeParamsWhenBothPortsGiven(t *testing.T) {
 	if captured.Compose.PersistContainerPath != "/app/data" {
 		t.Fatalf("persist path = %q", captured.Compose.PersistContainerPath)
 	}
-	// 默认值也要跟着一起发，不能让服务端猜。
 	if captured.Compose.BuildContext != ".." || captured.Compose.Dockerfile != "deploy/Dockerfile" ||
 		captured.Compose.HealthCheckPath != "/" {
 		t.Fatalf("defaults not applied: %#v", captured.Compose)
@@ -74,8 +73,6 @@ func TestAppDeployUpSendsComposeParamsWhenBothPortsGiven(t *testing.T) {
 }
 
 func TestAppDeployUpRejectsMissingPortFlags(t *testing.T) {
-	// 手写 compose 的旧流程已经彻底去掉，--container-port/--host-port 是必填的
-	// ——不给端口对不再是"退回旧流程"，就是直接拒绝。
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Fatal("server 不该被调用——校验该在客户端就失败")
 	}))
@@ -100,9 +97,6 @@ func TestAppDeployUpRejectsOnlyOnePortFlag(t *testing.T) {
 }
 
 func TestAppDeployUpRejectsFlagsWithoutPortPair(t *testing.T) {
-	// --container-port/--host-port 是必填的，不给端口对时任何其他 flag 组合
-	// 都一样直接拒绝，不需要单独对 --env/--dockerfile 这类 compose 专用 flag
-	// 再判一次。
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Fatal("server 不该被调用——校验该在客户端就失败")
 	}))
@@ -115,10 +109,6 @@ func TestAppDeployUpRejectsFlagsWithoutPortPair(t *testing.T) {
 }
 
 func TestAppDeployUpRejectsExplicitEmptyDockerfile(t *testing.T) {
-	// Codex review 指出（P2，已核实为真实 bug）：--dockerfile "" 常见于插值 shell
-	// 变量恰好为空的场景，request 结构体的 json:"dockerfile,omitempty" 会把这个
-	// 字段整个从请求体里删掉，服务端会误以为调用方没传、悄悄套用自己的默认值
-	// deploy/Dockerfile，而不是让服务端已有的"空路径不合法"校验生效。
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Fatal("server 不该被调用——校验该在客户端就失败")
 	}))
@@ -135,13 +125,6 @@ func TestAppDeployUpRejectsExplicitEmptyDockerfile(t *testing.T) {
 }
 
 func TestAppDeployUpPreservesExplicitEmptyBuildContext(t *testing.T) {
-	// Codex review 指出（P2，已核实为真实 bug）：跟 dockerfile 不同，空字符串
-	// 对 build_context 是合法值（意思是"context 就是 deploy/ 目录自己"）。
-	// json:"build_context,omitempty" 之前会把这个显式给出的空值整个从请求体
-	// 删掉，服务端误以为没传、悄悄套用自己的默认值 ".."，构建出跟调用方要求
-	// 完全不同的 context。只断言反序列化后的 Go 值 == "" 不够严谨——"没传这个
-	// 字段"和"传了空字符串"解出来的零值完全一样，必须直接看原始 JSON 里这个
-	// key 存不存在。
 	var rawBody map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := json.NewDecoder(r.Body).Decode(&rawBody); err != nil {

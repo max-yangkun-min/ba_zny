@@ -63,9 +63,7 @@ def test_month_bucket_merges_users_and_latency_across_days(user_db) -> None:
 
     month = _series(user_db, "month", ["active_users", "llm_calls", "llm_latency"])
     assert _point(month["llm_calls"], "2026-09")["v"] == 3
-    # 跨天去重：u2 在两天都有调用，并集只有两个人。
     assert _point(month["active_users"], "2026-09")["v"] == 2
-    # 跨天合并后中位数是 9000 那条，直方图相加不应丢掉任何一天。
     assert abs(_point(month["llm_latency"], "2026-09")["p50"] - 9000) / 9000 <= 0.02
 
     day = _series(user_db, "day", ["active_users", "llm_calls"])
@@ -88,7 +86,6 @@ def test_reconcile_converges_after_metrics_are_deleted(user_db) -> None:
     assert _point(before["llm_calls"], "2026-09-02")["v"] == 2
     assert _point(before["active_users"], "2026-09-02")["v"] == 2
 
-    # 会话删除会级联删掉明细；按天增量累加感知不到删除，重算必须收敛回明细口径。
     with user_db._sessionmaker() as db:
         db.execute(sa.delete(LlmCallMetric))
         db.commit()
@@ -105,8 +102,6 @@ def test_live_refresh_skips_unchanged_days_but_advances_freshness(user_db) -> No
     assert rollup.refresh_live_window(user_db._sessionmaker, now=NOW) == 1
     assert rollup.refresh_live_window(user_db._sessionmaker, now=NOW) == 0
 
-    # 内容没变就不再写库，但 built_at 必须推进：页面「数据更新于 X 前」以它为据，
-    # 不推进就会随着时间一路变旧，看起来像汇总停了。
     later = NOW + timedelta(minutes=5)
     assert rollup.refresh_live_window(user_db._sessionmaker, now=later) == 0
     window = rollup.read_window(user_db._sessionmaker, "2026-09-03", "2026-09-03")
@@ -136,6 +131,6 @@ def test_percentile_reports_bin_upper_bound_within_two_percent() -> None:
         reported = rollup.percentile_from_bins(bins, percentile)
         assert reported is not None
         assert abs(reported - expected) / expected <= 0.02
-        assert reported >= expected  # 回报桶上界，永不低估
+        assert reported >= expected
     assert rollup.percentile_from_bins({}, 0.5) is None
     assert rollup.bin_value(rollup.MAX_BIN) == rollup.BIN_CAP_MS

@@ -3,7 +3,6 @@ import { AGENT_BOARD_API } from "@/components/agent-board/api/base"
 
 const APP_DEV_SOLUTION_ID = "app-dev"
 
-/** Create a conversation and attach it to a software factory project. */
 export async function createProjectConversation(
   projectId: number,
   _prompt: string,
@@ -27,7 +26,6 @@ export async function createProjectConversation(
     }),
   })
   if (!registerResp.ok) {
-    // 一并删掉建会话时创建的默认工作区目录，避免每次重试都留下无人认领的空目录。
     await sessionsApi
       .deleteSession(sessionId, { deleteWorkspace: true })
       .catch(() => undefined)
@@ -36,7 +34,6 @@ export async function createProjectConversation(
   return sessionId
 }
 
-/** Delete a project conversation; files in the project folder are kept. */
 export async function deleteProjectSession(
   projectId: number,
   sessionId: string,

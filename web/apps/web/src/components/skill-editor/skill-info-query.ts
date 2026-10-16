@@ -36,7 +36,6 @@ export interface SkillToolBySkill {
   }
 }
 
-/** `GET /api/sessions/:id/skill-info`：技能编辑会话的元信息与 SKILL.md 里解析出的资源。 */
 export interface SkillInfo {
   skill_id?: string | null
   display_name?: string | null
@@ -50,7 +49,6 @@ export interface SkillInfo {
   tools_by_skill?: SkillToolBySkill[]
 }
 
-/** 技能编辑器里所有读 skill-info 的地方都用这一份，保证同一个 key、同一种解析。 */
 export function skillInfoQueryOptions(sessionId: string | null | undefined) {
   return queryOptions({
     queryKey: queryKeys.sessions.skillInfo(sessionId),

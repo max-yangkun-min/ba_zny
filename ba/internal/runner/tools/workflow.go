@@ -16,14 +16,11 @@ func (d *Dispatcher) RunFlowCommand(ctx context.Context, text string, env map[st
 	var out strings.Builder
 	result, err := d.execution.Execute(ctx, execution.Command{Text: text, CWD: d.cwd(), Env: env, Timeout: timeout},
 		func(chunk []byte) {
-			// The step value is cut to 64KiB later; the execution channel already
-			// keeps at most 100KiB, so this only guards a misbehaving stream.
 			if out.Len() < 128*1024 {
 				out.Write(chunk)
 			}
 		})
 	if errors.Is(err, execution.ErrDisconnected) || errors.Is(err, execution.ErrStopUnconfirmed) {
-		// Outcome unknown, the command may still run: stop the run like Bash does.
 		return out.String(), nil, false, loop.ErrFlowInterrupted
 	}
 	if err != nil {

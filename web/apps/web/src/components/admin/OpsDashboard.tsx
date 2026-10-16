@@ -254,7 +254,6 @@ export function OpsDashboard() {
         method: "POST",
       }),
     onSuccess: () => {
-      // overview 的 key 带筛选后缀，按不带后缀的前缀失效所有筛选下的概况
       void client.invalidateQueries({ queryKey: queryKeys.admin.ops.overviewAll })
       void client.invalidateQueries({ queryKey: queryKeys.admin.ops.batches })
     },
@@ -287,7 +286,6 @@ export function OpsDashboard() {
   })
   useEffect(() => {
     const status = overview.data?.latest_run?.status
-    // 分析结束后失效全部结果数据（不含分析设置，免得冲掉正在编辑的设置表单）
     if (previousStatus.current === "running" && status && status !== "running")
       void client.invalidateQueries({ queryKey: queryKeys.admin.ops.results })
     previousStatus.current = status
@@ -377,8 +375,6 @@ export function OpsDashboard() {
           分析正在进行，完成后会自动刷新所有结果。
         </p>
       ) : null}
-      {/* 分类之间共用概况与部分区块（「管理」的内容分在两处），不是一一对应的页签面板，
-          用单选分段而不是 Tabs：Tabs 会给每个触发器声明一个并不存在的 tabpanel。 */}
       <ToggleGroup
         type="single"
         aria-label="洞察分类"

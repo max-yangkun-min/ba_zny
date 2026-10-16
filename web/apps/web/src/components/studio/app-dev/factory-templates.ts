@@ -1,7 +1,6 @@
 import { appDevTemplatesApi } from "@/agent"
 import { BarChart3, CalendarClock, ClipboardCheck, Users } from "lucide-react"
 
-/** 能力中心模板在软件工厂里的展示形状：列表卡片、详情页、首页模板区共用。 */
 export interface FactoryTemplate {
   id: string
   slug: string
@@ -98,7 +97,6 @@ export function compactText(items: Array<string | undefined | null>, fallback = 
 }
 
 
-// 图标绑在提示词上，不按下标轮询——4 个提示词轮 3 个图标，最后一个必然和第一个撞。
 export const TEMPLATE_PROMPT_CHIPS = [
   { label: "值班排班系统", icon: CalendarClock },
   { label: "巡检工单", icon: ClipboardCheck },

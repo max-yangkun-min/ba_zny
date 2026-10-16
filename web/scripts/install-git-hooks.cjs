@@ -1,7 +1,3 @@
-/**
- * Root `prepare` hook: point git at repo .githooks when cloning a real repo.
- * No-op without .git (Docker, CI, tarball) so `pnpm install` does not need git.
- */
 const { existsSync } = require("node:fs")
 const { join } = require("node:path")
 const { execSync } = require("node:child_process")

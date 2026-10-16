@@ -29,8 +29,6 @@ MODEL_DETAILS_FIELDS = (
 )
 MODEL_PROVIDER_FIELDS = ("provider_headers",)
 ENGINE_MODEL_FIELDS = ("enable_thinking",)
-# 每个模型条目可单独覆盖的请求参数。中转站会把不同家族的模型挂在同一个地址下，
-# 服务级的一套参数管不了它们，因此能力必须绑定"模型 + 路由"。
 MODEL_REQUEST_FIELDS = (
     "dialect",
     "reasoning_level",
@@ -79,8 +77,6 @@ class RuntimeModelOverride:
     dialect: str | None = None
     reasoning_level: str | None = None
     reasoning_effort_map: dict[str, str | None] | None = None
-    # 关闭思考的方式。探测出服务端强制思考（unsupported）时必须能落库，
-    # 否则读取方会退回方言默认的关闭方式并发出被拒绝的关闭参数。
     thinking_off_mode: str | None = None
     supports_developer_role: bool | None = None
     supports_reasoning_effort: bool | None = None
@@ -92,11 +88,8 @@ class RuntimeModelOverride:
     send_tool_choice: bool | None = None
     tool_choice: str | None = None
     extra_body: dict[str, Any] | None = None
-    # 自动测试的结果留痕：没有探测过的模型走保守默认。
     probed_at: str | None = None
     probe_summary: str | None = None
-    # Blade 内部路由身份与 Provider 原始模型 ID 分离，允许不同 Provider
-    # 返回同名模型。默认 Provider 暂时沿用模型 ID，避免当前会话无意义改写。
     config_id: str = ""
     provider_id: str = DEFAULT_PROVIDER_ID
     display_name: str = ""
@@ -173,8 +166,6 @@ class RuntimeModelSettings:
         if self.active_provider_id not in set(provider_ids):
             raise ValueError("当前 Provider 不存在")
 
-        # 现有单 Provider 更新路径仍写顶层字段；在多 Provider API 完成前，
-        # 把它同步回当前 Provider，保证保存连接不会产生两份不同真相。
         active = next(item for item in providers if item.id == self.active_provider_id)
         if (
             active.service_config != self.service_config
@@ -216,8 +207,6 @@ class RuntimeModelSettings:
                 ),
                 None,
             )
-        # 未指定 Provider 时只按路由 ID 精确匹配：不同 Provider 可以有同名
-        # wire 模型，按裸模型名兜底会把 provider-b::gpt 的覆盖漏给默认路由。
         return next(
             (item for item in self.model_overrides if item.route_id == model_id),
             None,
@@ -270,8 +259,6 @@ class RuntimeModelSettingsStore:
                 raise ValueError("saved model settings must be an object")
             if parsed.get("schema_version") == 2:
                 return _settings_from_v2_payload(parsed, fallback)
-            # 仅用于把开发期已经保存的单 Provider 配置迁移到 v2；下一次保存后
-            # 会统一写成多 Provider 结构，不再维护两套写入格式。
             return _settings_from_legacy_payload(parsed, fallback)
         except (KeyError, TypeError, ValueError, json.JSONDecodeError):
             logger.warning(

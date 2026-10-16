@@ -101,7 +101,6 @@ func TestCompleteSharesRetryBudgetAndResetsPartialStreams(t *testing.T) {
 				case 1:
 					w.WriteHeader(http.StatusTooManyRequests)
 				case 2:
-					// A real connection loss before headers, not a fake transport.
 					conn, _, err := w.(http.Hijacker).Hijack()
 					if err != nil {
 						t.Error(err)
@@ -109,8 +108,6 @@ func TestCompleteSharesRetryBudgetAndResetsPartialStreams(t *testing.T) {
 					}
 					_ = conn.Close()
 				default:
-					// Attempt 3 exposes text, reasoning and a complete tool call,
-					// then the HTTP body ends before DONE. None may survive retry.
 					value := fmt.Sprintf("attempt-%d", attempt)
 					fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q,\"reasoning\":%q,\"tool_calls\":[{\"index\":0,\"id\":%q,\"function\":{\"name\":\"Write\",\"arguments\":\"{}\"}}]}}]}\n\n", value, value, value)
 					if attempt == 4 && !exhausted {

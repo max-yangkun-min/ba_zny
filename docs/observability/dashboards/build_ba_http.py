@@ -25,7 +25,6 @@ from pathlib import Path
 from typing import Any
 
 DS = {"type": "prometheus", "uid": "prometheus"}
-# 与现有面板一致：求和速率窗口取 5m，不要引入第二个窗口让两条线口径不同。
 WINDOW = "5m"
 
 
@@ -116,27 +115,13 @@ def stat(
     }
 
 
-# ---- 表达式 ----------------------------------------------------------------
-
 GO = "blade_agent_go_http_request_duration_seconds"
 WS = "blade_agent_go_websocket_connection_duration_seconds"
 PY = "blade_agent_http_request_duration_seconds"
 EP = "blade_agent_http_endpoint_duration_seconds"
 
-# 逐接口面板只看真正的接口：``unrouted:`` 前缀的是没有路由模板的请求（准入拒绝、
-# 未匹配路径）。长连接（Socket.IO 轮询 / SSE）已在服务端不打点，所以面板侧不用管。
 EP_REAL = 'endpoint!~"^unrouted:"'
 
-# 两层对比只能用两边取值相同的 route 族。Go 的 RouteLabel
-# （ba/internal/metrics/middleware.go）和 Python 的 request_route_family
-# （server/src/blade_agent/server/http_admission.py）是各自独立的分类器，只在这
-# 些族上取值一致；其余请求两边给出不同的名字，例如 /api/solutions/... 在 Go 侧是
-# api-other、Python 侧是 other，/app-proxy/... 是 published-app-proxy 对 other。
-# 不限定就会把 "api-other 网关" 和 "other Python" 这两条毫不相关的曲线并排画在
-# 同一个面板里，看起来像对比、其实不是。
-#
-# 根治办法是让两个分类器共用同一张映射表，那是跨 Go/Python 的改动；在那之前面板
-# 只展示对得上的族。改任一侧分类器时，这份名单要跟着更新。
 _SHARED_ROUTE_FAMILIES = (
     "socketio",
     "sessions",
@@ -159,17 +144,6 @@ _SHARED_ROUTE_FAMILIES = (
 )
 SHARED_ROUTE = 'route=~"{}"'.format("|".join(_SHARED_ROUTE_FAMILIES))
 
-# Go 网关的直方图按 handler 的完整生命周期记录，所以长连接的「耗时」是连接寿命。
-# Go 直方图最高有限桶是 60s（ba/internal/metrics/metrics.go），超出的样本全落
-# +Inf，histogram_quantile 会直接报 60s；混进分位数算出来的就不是接口延迟。
-#
-# 只排掉 socketio。它整族都是 HTTP 长轮询，没有别的东西走这个前缀，排掉是干净的。
-#
-# 代理族同时承载普通 HTTP 与 WebSocket；网关将成功升级的 WebSocket 寿命单独
-# 记录在 WS 指标中，因此这里保留代理族的普通 HTTP 延迟。
-#
-# SSE 同理排不掉：它在 Go 侧归属各自的 API 族（agent-board、api-other …），
-# route 粒度与普通 JSON 接口无法区分。
 _LONG_LIVED_FAMILIES = ("socketio",)
 GO_LATENCY_ONLY = 'route!~"{}"'.format("|".join(_LONG_LIVED_FAMILIES))
 
@@ -208,11 +182,8 @@ def build() -> dict[str, Any]:
         pid += 1
         return pid
 
-    # 名字取自指标本身，避免到处手写字符串时拼错成不存在的指标（拼错了面板
-    # 只会显示 No data，不会报错）。
     go_qps = "blade_agent_go_http_requests_total"
 
-    # --- 概览 ---------------------------------------------------------------
     panels.append(row(nid(), "概览（Go 网关入口口径）", 0))
     _percentile_note = (
         "已排除 Socket.IO 轮询："
@@ -263,15 +234,6 @@ def build() -> dict[str, Any]:
         )
     )
 
-    # --- 按接口耗时（网关） -------------------------------------------------
-    # avg 与 p95 并排，是这个面板存在的理由：avg 被快请求拉低、p95 看长尾，
-    # 两者背离（avg 平稳但 p95 抬升）通常意味着少数用户在被拖慢。
-    #
-    # 这一节所有「耗时」口径都带 GO_LATENCY_ONLY。规则只有一条：**这个面板里任何
-    # 读作延迟的数字都不含长连接**。按 route 分组时长连接虽然是独立曲线、不会污染
-    # 别的族，但它贴在 60s 的样子和上面那句「少数用户被拖慢」的读法直接冲突，看板
-    # 上没法要求每个人记住哪几条曲线要换一种读法。连接寿命本身有价值，所以单独给
-    # 它一个面板，而不是丢掉。
     panels.append(row(nid(), "按接口耗时（Go 网关，不含 Socket.IO 轮询）", 5))
     panels.append(
         timeseries(
@@ -374,9 +336,6 @@ def build() -> dict[str, Any]:
         )
     )
 
-    # --- 单接口耗时（Python 路由模板） --------------------------------------
-    # 上面按 route 是 20 个粗分组，只回答「哪个区域慢」；这一段用路由模板，
-    # 回答「哪个接口慢」。两者互补，不是重复。
     panels.append(row(nid(), "单接口耗时（Python 路由模板）", 33))
     panels.append(
         timeseries(
@@ -456,20 +415,6 @@ def build() -> dict[str, Any]:
         )
     )
 
-    # --- 网关 vs Python ------------------------------------------------------
-    # 这两个面板有两层各自独立的口径差异，都不能忽略：
-    #
-    # 1) 标签口径：两边是独立的分类器，只在 _SHARED_ROUTE_FAMILIES 上取值相同，
-    #    所以查询必须用 SHARED_ROUTE 限定，否则画出来的是两条同一面板里互不相干
-    #    的曲线。
-    # 2) 请求总体：即使族名对上了，Go 侧仍覆盖该族的全部网关请求（含它自己答的
-    #    static/health 与 404），Python 侧只覆盖转发给 uvicorn 的那部分。两边的
-    #    平均值属于不同的请求总体，相减得到的是流量构成差异、不是跳数开销，甚至
-    #    会得到负数（实测 sessions 族出现过 -2978ms）。
-    #
-    # 所以这里只并排展示绝对值、各自看趋势；既不相减，也不从两条线的相对高低反推
-    # 时间花在哪一层。真的要拆出跳数开销，需要让 Go 只统计转发给 Python 的请求，
-    # 那是另一件事。
     panels.append(row(nid(), "网关 vs Python（定位慢在哪一层）", 61))
     panels.append(
         timeseries(
@@ -513,7 +458,6 @@ def build() -> dict[str, Any]:
         )
     )
 
-    # --- 并发与准入 ----------------------------------------------------------
     panels.append(row(nid(), "并发与准入", 71))
     panels.append(
         timeseries(
@@ -523,15 +467,6 @@ def build() -> dict[str, Any]:
                 _target(
                     "blade_agent_go_http_in_flight_requests", "网关 {{instance}}", "A"
                 ),
-                # Python 侧按 worker（instance）拆开，不求和：每个 uvicorn 是独立
-                # 进程、独立 registry，Prometheus 抓取时自动附带 instance 标签。
-                # 求和后只能看到全局在途数，看不出「哪个 worker 单独堆了请求」——
-                # 而这正是排查 event loop 被占死时的第一个问题。
-                #
-                # 注意这个值量的是「已被接受、正在占用协程」的请求，不是 uvicorn
-                # accept 队列里的排队数（ASGI 层拿不到队列深度）。判读要和同一
-                # 看板的 event loop lag 一起看：在途高 + lag 高是 event loop 被
-                # 同步代码卡住，在途高 + lag 低则是下游（DB / LLM / 沙盒）慢。
                 _target(
                     "blade_agent_http_in_flight_requests", "Python {{instance}}", "B"
                 ),

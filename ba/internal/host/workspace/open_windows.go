@@ -18,10 +18,6 @@ func openWindowsNoFollow(path string, directory bool) (*os.File, error) {
 	return openWindowsWithFlags(path, directory, windows.FILE_FLAG_OPEN_REPARSE_POINT)
 }
 
-// openWindowsFollow opens a directory through its final reparse point. It is
-// used only to compare the object currently named by a trusted root path with
-// the already-pinned handle; the identity check rejects a replacement before
-// the returned handle can be used for a descendant operation.
 func openWindowsFollow(path string, directory bool) (*os.File, error) {
 	return openWindowsWithFlags(path, directory, 0)
 }
@@ -106,9 +102,6 @@ func verifyWindowsPinnedRoot(pin *PinnedRoot) error {
 	if pin == nil || pin.file == nil {
 		return nil
 	}
-	// Open normally so an explicitly trusted root symlink is compared with the
-	// target captured by OpenTrustedRoot. Untrusted roots are never reparse
-	// points, but using the same helper keeps the identity check symmetric.
 	root, err := openWindowsFollow(filepath.Clean(pin.path), true)
 	if err != nil {
 		return err

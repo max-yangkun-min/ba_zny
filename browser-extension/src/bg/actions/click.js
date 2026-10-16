@@ -1,22 +1,12 @@
 import { executeScript } from "../control.js";
-// 动作：点击（ref 点击 / 坐标点击，含命中校验与控制层拦截）。
-// 拆分自 background.js（见 docs/specs/260710-browser-control-optimization/background-refactor-plan.md）。
-// 需求 1（坐标点击准确）/需求 9.10（click 内 rect 回退）的落点。
 import { sleep, waitFor, parseFrameRef } from "../util.js";
 import { cdp } from "../cdp.js";
 import { hideForToolUse, showAfterToolUse, updateCursor } from "../indicators.js";
 import { getElementCoords } from "./cursor.js";
 import { hitTestPoint, validateCoordinateClickTarget } from "../geometry.js";
 
-/** 动作前可交互轮询的默认上界（ms）。 */
 const ACTIONABLE_TIMEOUT_MS = 4000;
 
-/**
- * 轮询等待 ref 可交互再返回坐标（需求 5.1，治 H1）：元素在淡入/异步挂载中时不再一次判定即
- * 甩回 "run read again"，而是轮询到"可命中（可见 + 未被遮挡）"或超时；首次达成即返回。
- * rect 稳定性由派发紧邻前的 H5 复核保证（见下方 updateCursor 之后），此处不重复延迟。
- * 达成 → { x, y }；超时 → 最后一次 getElementCoords 的可诊断错误。
- */
 async function resolveActionableCoords(tabId, refId, { timeout = ACTIONABLE_TIMEOUT_MS } = {}) {
   let last = null;
   const ok = await waitFor(async () => {
@@ -27,7 +17,6 @@ async function resolveActionableCoords(tabId, refId, { timeout = ACTIONABLE_TIME
   return ok || last || { error: "元素在超时内未变为可交互", code: "element_not_actionable" };
 }
 
-/** 坐标落在 Blade 控制层上时拦截。 */
 export async function rejectIfBladeOverlayAt(tabId, x, y) {
   const result = await executeScript({
     target: { tabId },
@@ -201,9 +190,8 @@ export async function executeClick(tabId, args) {
     }
 
     await updateCursor(tabId, x, y);
-    await sleep(200); // 光标移动动画
+    await sleep(200);
 
-    // 派发紧邻前复核命中点：元素在动画/异步渲染中可能移位，不得沿用数百毫秒前的旧坐标（H5 竞态，根因 A）。
     if (args.ref_id) {
       const fresh = await getElementCoords(tabId, args.ref_id);
       if (!fresh.error && Number.isFinite(fresh.x) && Number.isFinite(fresh.y)) {
@@ -231,13 +219,11 @@ export async function executeClick(tabId, args) {
         type: "mouseReleased", x, y, button: "left", buttons: 1, clickCount: 1, pointerType: "mouse"
       });
     } catch (e) {
-      // 点击可能触发页面导航导致 debugger detach，这是正常的
       if (!String(e).includes("Detached") && !String(e).includes("not attached")) {
         throw e;
       }
     }
 
-    // 等页面可能的导航完成
     await sleep(500);
     return {
       success: true,

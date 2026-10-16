@@ -36,7 +36,6 @@ try {
   const partial={six_dim:{tech:{score:20,hits:[]},fund:{score:null,hits:[]},news:{score:NaN,hits:[]}}};
   assert.equal(buildSixDimRows(partial).total,20); assert.equal(buildScoreSnapshot(partial).valid_dims,1);
   assert.equal(buildScoreSnapshot({gap_prob:56}).six_total,null);
-  // Slow Skill loading must never expose a template as an editable real record.
   const { loadedSkill, needsShortPromptConfirmation } = await compile('../src/utils/skillEdit.ts', 'skillEdit');
   const originalSkill = { id: 'real-skill', prompt: '原'.repeat(14180) };
   assert.equal(loadedSkill(originalSkill, true, null), null);

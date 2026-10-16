@@ -26,8 +26,6 @@ describe("聊天消息滚动锚点", () => {
   })
 
   it("为无法滚到顶部的新消息补足尾部空白", () => {
-    // 多出的 1px 是跟 use-stick-to-bottom 内部"底部 = scrollHeight - 1 -
-    // clientHeight"这个定义对齐，见 calculateTrailingSpacerHeight 里的说明。
     expect(
       calculateTrailingSpacerHeight({
         targetScrollTop: 760,
@@ -62,19 +60,15 @@ describe("聊天消息滚动锚点", () => {
   })
 
   it("空白收完时按用户所在位置决定要不要交还跟随", () => {
-    // 还停在顶置位置：交还，让回复继续跟随到底
     expect(
       shouldHandOverToFollow({ currentScrollTop: 760, targetScrollTop: 760 }),
     ).toBe(true)
-    // 落位取整带来的小误差不算“用户翻上去了”
     expect(
       shouldHandOverToFollow({ currentScrollTop: 748, targetScrollTop: 760 }),
     ).toBe(true)
-    // 自己往下滚过：本来就想跟随
     expect(
       shouldHandOverToFollow({ currentScrollTop: 900, targetScrollTop: 760 }),
     ).toBe(true)
-    // 自己往上翻去看前文：不打扰，也不把人拽到底部
     expect(
       shouldHandOverToFollow({ currentScrollTop: 400, targetScrollTop: 760 }),
     ).toBe(false)
@@ -83,9 +77,7 @@ describe("聊天消息滚动锚点", () => {
   it("只在距离适中且用户未关闭动效时播放滚动动画", () => {
     const base = { fromScrollTop: 0, clientHeight: 600 }
     expect(shouldAnimateNewTurnScroll({ ...base, targetScrollTop: 400 })).toBe(true)
-    // 距离太小，看不出动画
     expect(shouldAnimateNewTurnScroll({ ...base, targetScrollTop: 4 })).toBe(false)
-    // 距离超过 3 屏，滚过去只会晕
     expect(shouldAnimateNewTurnScroll({ ...base, targetScrollTop: 2400 })).toBe(false)
     expect(
       shouldAnimateNewTurnScroll({
@@ -105,7 +97,6 @@ describe("聊天消息滚动锚点", () => {
     expect(
       calculateAnimatedScrollTop({ ...base, elapsedMs: NEW_TURN_SCROLL_DURATION_MS * 2 }),
     ).toBe(900)
-    // 缓出：前半程已经走过一大半路程
     const half = calculateAnimatedScrollTop({
       ...base,
       elapsedMs: NEW_TURN_SCROLL_DURATION_MS / 2,

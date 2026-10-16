@@ -70,8 +70,6 @@ class EngineReplayMixin:
                 state = mark_autonomous(state, reason=reason)
             return state
 
-        # 和回放引擎的回写走同一把锁：分开读写的话，这次 PATCH 会用读到的旧
-        # next_source_entry_id 覆盖引擎刚推进的进度，下一句就会重放上一轮。
         return self._session_manager.merge_replay_state(session_id, merge)
 
     def get_replay_mismatch_payload(
@@ -113,9 +111,6 @@ class EngineReplayMixin:
         try:
             result = await asyncio.shield(operation)
         except asyncio.CancelledError:
-            # Keep the request alive until Go releases its writer. A stop can
-            # reach the callback before it registers the playback task; retry
-            # that registration window against this same outstanding request.
             try:
                 while not operation.done():
                     stopped = await self.runner.maintain_session(session_id, "replay-stop", {})
@@ -123,8 +118,6 @@ class EngineReplayMixin:
                         break
                     await asyncio.wait({operation}, timeout=.025)
             except Exception:
-                # An uncertain stop is not completion. Keep the original
-                # operation and its busy task until the owner really returns.
                 log.warning("replay stop could not be confirmed: session=%s", session_id, exc_info=True)
             result = await asyncio.shield(operation)
         if result.get("interrupted"):

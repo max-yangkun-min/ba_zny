@@ -32,7 +32,6 @@ export function DeleteMemoryDialog({
       }}
     >
       <AlertDialogContent
-        // 沿用迁移前的遮罩（更深、轻微模糊）。
         overlayClassName="bg-black/35 backdrop-blur-[1px] supports-backdrop-filter:backdrop-blur-[1px]"
         onEscapeKeyDown={(event) => {
           if (deletePending) event.preventDefault()
@@ -60,7 +59,6 @@ export function DeleteMemoryDialog({
           >
             取消
           </AlertDialogCancel>
-          {/* 确认不用 AlertDialogAction：它会立刻关弹窗，这里要等删除成功后再关。 */}
           <Button
             type="button"
             disabled={deletePending}

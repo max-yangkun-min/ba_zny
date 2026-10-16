@@ -18,7 +18,6 @@ interface CreateChatGroupDialogProps {
   onCreated: () => Promise<unknown>
 }
 
-/** 桌面和移动端共用同一套主题创建交互与失败恢复。 */
 export function CreateChatGroupDialog({
   open,
   onOpenChange,

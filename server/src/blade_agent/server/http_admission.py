@@ -18,9 +18,6 @@ from .observability import observe_http_admission_active, observe_http_admission
 _DETAIL = "request capacity is busy; retry later"
 _HEADERS = {"Retry-After": "1", "Cache-Control": "no-store"}
 _STATE_KEY = "_http_execution_lease"
-# 与 platform_config_fanout.RELOAD_PATH 同一个值。那边 import 本模块的
-# worker_count()，这里反向 import 会成环，所以两处各写一份并互相注释；
-# tests/test_platform_config_fanout.py 盯着它们一致。
 PLATFORM_CONFIG_RELOAD_PATH = "/internal/platform-config/reload"
 logger = logging.getLogger(__name__)
 
@@ -31,15 +28,6 @@ class Limits:
     per_user: int | None
 
 
-# 这些池的总量和每用户上限都是部署级容量：多 worker 时必须均分，
-# 否则每个进程各拿一整份，实际容量静默放大 N 倍。
-#
-# ``total`` 必须始终大于 ``per_user``：多 worker 下 total 会被均分而
-# per_user 不会（见 scaled_limits），两者大小关系反了就会出现「单个用户
-# 自己就能占满全局闸门」，把包括他自己在内的后续请求全部 429。
-# ordinary 的 512 是部署级总量，4 worker 下每进程 128；per_user 保持 32，
-# 所以不变量在 16 worker（512/16 = 32）以内成立。再往上需要同步调大 total，
-# 否则会重新出现单用户占满全局。
 _DEFAULT_LIMITS = {
     "ordinary": Limits(512, 32),
     "control": Limits(8, 2),
@@ -47,8 +35,6 @@ _DEFAULT_LIMITS = {
     "transport": Limits(64, None),
 }
 
-# 部署级覆盖，形如 ``ordinary=512,control=16``。只改总量，不改每用户上限。
-# 不设即用 _DEFAULT_LIMITS，因此现有部署行为不变。
 _ADMISSION_LIMITS_ENV = "BLADE_AGENT_HTTP_ADMISSION_LIMITS"
 
 
@@ -92,8 +78,6 @@ def worker_count() -> int:
     return value if value > 0 else 1
 
 
-#: 不按 worker 数均分的池。见 ``scaled_limits`` 的说明：这些池的流量按来源
-#: 钉在单个 worker 上，"负载会摊到 N 个 worker"这个均分前提不成立。
 _UNSCALED_POOLS = frozenset({"control"})
 
 
@@ -103,9 +87,6 @@ def _scaled_total(name: str, limit: Limits, count: int) -> int:
     if count > 1 and name not in _UNSCALED_POOLS:
         total = max(1, total // count)
     if limit.per_user is not None and total <= limit.per_user:
-        # 闸门不宽于单用户配额时，单个用户凭自己的配额就能占满它，把包括他
-        # 自己在内的请求全部 429（#2719）。抬到刚好宽一格，并说清楚，免得
-        # 运维按自己填的数字去推算实际容量。
         logger.warning(
             "admission pool %r total %d is not above its per-user cap %d; "
             "raising to %d",
@@ -183,14 +164,10 @@ def request_class(scope: Scope) -> str | None:
     if method == "OPTIONS":
         return "control"
     if path.startswith("/api/internal/socket/"):
-        return None  # Service-authenticated bridge has its own bounded jobs.
+        return None
     if path == "/api/internal/whoami":
-        return None  # B1 has its own independent authentication pool.
+        return None
     if path == PLATFORM_CONFIG_RELOAD_PATH:
-        # 同容器另一个 worker 发来的配置重载通知，不是用户流量。落进 ordinary
-        # 池的话，高负载下它会先被 429 掉，而发送方只记日志、不重试，那个 worker
-        # 就一直停在旧配置上——恰恰是这套扇出要解决的问题。低频、且 nginx 对
-        # /internal/ 一律 404，容器外发不进来。
         return None
     if _is_socketio_path(path):
         return "transport"
@@ -314,7 +291,6 @@ def request_route_family(scope: Scope) -> str:
 
 class HTTPBudgets:
     def __init__(self, limits: dict[str, Limits] | None = None) -> None:
-        # 默认按 worker 数均分，保持部署级总容量不变（见 scaled_limits）。
         self.limits = dict(limits or scaled_limits())
         self.active: dict[str, int] = {}
         self.users: dict[tuple[str, str], int] = {}
@@ -327,9 +303,6 @@ class HTTPBudgets:
         self, group: str, user_id: str | None = None, *, route_family: str = "other"
     ) -> None:
         kind = "user" if user_id is not None else "global"
-        # Published here rather than at the call sites: every rejection path
-        # already funnels through this method, so a new caller cannot forget to
-        # count itself and silently under-report capacity problems.
         observe_http_admission_rejection(group, kind, route_family)
         key = f"{group}.{kind}"
         self._rejections[key] = self._rejections.get(key, 0) + 1

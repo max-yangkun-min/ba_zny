@@ -26,10 +26,7 @@ const CLOSE_DELAY_MS = 140
 
 interface StoreNavGroupProps {
   group: NavStoreGroup
-  /** rail 只有图标，expanded 是完整的导航行；两者的排版差异由调用方给。 */
   variant: "rail" | "expanded"
-  /** 触发行的排版样式（尺寸、间距、排版），不含颜色——颜色跟同一份二级菜单里
-   *  的条目共用，避免高亮态在两条路径上各写一遍。 */
   triggerClassName: string
 }
 
@@ -38,14 +35,6 @@ export function StoreNavGroup({ group, variant, triggerClassName }: StoreNavGrou
   const [open, setOpen] = useState(false)
   const closeTimerRef = useRef<number | null>(null)
   const buttonRef = useRef<HTMLButtonElement | null>(null)
-  // 这次打开是谁发起的，两件事都看它：
-  // · 焦点——Popover 默认"打开时聚焦内容、关闭时把焦点还给触发元素"，那套对键盘和
-  //   点击是对的，对悬停不是：鼠标从侧栏上划过去不该把焦点从聊天输入框抢走。菜单
-  //   已经开着时指针扫过触发行不算重新打开，所以只在"从关到开"的那一次记（否则键盘
-  //   打开着的时候指针掠过就能把键盘意图改掉，随后按 Escape 焦点就没处可还）；
-  // · 点击——悬停已经把菜单打开了，紧接着的那次点击不能再当"切换"（会一开就关，
-  //   而指针还停在触发器上、不会再触发 mouseenter，看起来像点了没反应）；它只把这次
-  //   打开交接给点击，再点一次才关。触屏合成的 mouseenter + click 走的是同一条路。
   const openSourceRef = useRef<"hover" | "activation" | null>(null)
 
   useEffect(
@@ -69,10 +58,6 @@ export function StoreNavGroup({ group, variant, triggerClassName }: StoreNavGrou
     }, CLOSE_DELAY_MS)
   }
 
-  // rail 的悬停已经被"悬浮展开整条侧栏"占用了：UnifiedShell 在 rail 容器上挂
-  // onMouseEnter 展开覆盖层，而覆盖层里就是一份展开态侧栏，带着自己的「商店」行。
-  // 这里再悬停开一个二级菜单，就会和覆盖层里那份同时出现两个菜单。所以 rail 只在
-  // 点击/键盘时打开：鼠标用户走覆盖层里那份，键盘用户（不触发悬浮展开）仍然拿得到。
   const opensOnHover = variant === "expanded"
 
   const openByHover = () => {
@@ -82,8 +67,6 @@ export function StoreNavGroup({ group, variant, triggerClassName }: StoreNavGrou
   }
 
   const openByActivation = (event: React.MouseEvent<HTMLButtonElement>) => {
-    // 键盘（Enter/Space）触发的 click 没有指针的 detail：那种打开要把焦点送进
-    // 菜单，用户才能接着 Tab 到里面的页签，所以按"键盘发起"处理。
     const keyboardInitiated = event.detail === 0
     cancelScheduledClose()
     if (keyboardInitiated) {
@@ -92,7 +75,6 @@ export function StoreNavGroup({ group, variant, triggerClassName }: StoreNavGrou
       return
     }
     if (open && openSourceRef.current === "hover") {
-      // 悬停已经打开了：这次点击保持打开（见 openSourceRef 的注释）。
       openSourceRef.current = "activation"
       return
     }
@@ -100,8 +82,6 @@ export function StoreNavGroup({ group, variant, triggerClassName }: StoreNavGrou
     setOpen((previous) => !previous)
   }
 
-  /** 关掉菜单，并把焦点还给分组行——键盘用户关掉后不该丢掉侧栏里的位置。
-   *  悬停开的那次不算：那一路全程不动焦点（见 onOpenAutoFocus/onCloseAutoFocus）。 */
   const closeAndRestoreFocus = () => {
     const hoverOpened = openSourceRef.current === "hover"
     openSourceRef.current = null
@@ -110,7 +90,6 @@ export function StoreNavGroup({ group, variant, triggerClassName }: StoreNavGrou
     buttonRef.current?.focus({ preventScroll: true })
   }
 
-  // 用户停在这个分组里的任一页签时，分组行整行高亮，跟旁边那些普通页签行一样。
   const active = group.tabs.some((tab) => tab.matchPaths.includes(location))
   const colorClassName = active
     ? "bg-sidebar-item-active text-foreground"
@@ -131,7 +110,6 @@ export function StoreNavGroup({ group, variant, triggerClassName }: StoreNavGrou
           className={cn(
             triggerClassName,
             colorClassName,
-            // button 默认按内容收窄；展开态占满整行，让右侧空白也能悬停或点击。
             variant === "expanded" && "w-full text-left",
           )}
         >
@@ -156,9 +134,6 @@ export function StoreNavGroup({ group, variant, triggerClassName }: StoreNavGrou
         sideOffset={2}
         onMouseEnter={cancelScheduledClose}
         onMouseLeave={scheduleClose}
-        // 悬停开合全程不碰焦点：鼠标从侧栏上划过不该把焦点拽进菜单，也不该在收起
-        // 时把它塞给触发行。键盘/点击打开走 Popover 的默认策略（打开聚焦内容，
-        // 于是 Tab 能接着往链接上走）。
         onOpenAutoFocus={(event) => {
           if (openSourceRef.current === "hover") event.preventDefault()
         }}
@@ -166,8 +141,6 @@ export function StoreNavGroup({ group, variant, triggerClassName }: StoreNavGrou
           if (openSourceRef.current === "hover") event.preventDefault()
         }}
         onEscapeKeyDown={closeAndRestoreFocus}
-        // 点击触发行本身不算"外部点击"：不然点它会被判成 dismiss 收起来，和
-        // onClick 里的开合打架。
         onPointerDownOutside={(event) => {
           if (buttonRef.current?.contains(event.target as Node)) event.preventDefault()
         }}
@@ -207,8 +180,6 @@ function StoreNavGroupItem({
     </>
   )
 
-  // 页签的打开方式仍以管理员配置为准：配成新开标签的，在这里也新开标签。
-  // `aria-current` 让辅助技术知道用户正停在这一项上（跟旁边那些页签行一致）。
   return tab.openMode === "window" ? (
     <a href={tab.href} target="_blank" rel="noreferrer" className={className} onClick={onNavigate} aria-current={active ? "page" : undefined}>
       {content}

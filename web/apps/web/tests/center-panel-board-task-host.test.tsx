@@ -2,9 +2,6 @@
 import { renderToStaticMarkup } from "react-dom/server"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
-// 回归防线：「+」菜单里的「创建后台任务」派发一个 window 事件，接住它的弹层宿主
-// 曾经只挂在 AppShell 上，于是软件工厂的项目对话页（/p/:projectId/chat/:sessionId）
-// 点了菜单什么都不发生、也不报错。派发方是 CenterPanel，宿主就得跟着它走。
 
 const sessionState = vi.hoisted(() => {
   if (!window.matchMedia) {
@@ -73,8 +70,6 @@ describe("CenterPanel 的后台任务创建入口", () => {
     expect(hostProps.current?.sessionId).toBe("session-1")
   })
 
-  // 项目对话页是把 sessionId 直接传进来的，store 里的活跃会话可能是别的会话；
-  // 宿主按 sessionId 过滤事件，两边对不上就永远不弹。
   it("调用方指定会话时，宿主跟着那个会话走", () => {
     sessionState.activeSessionId = "other-session"
     sessionState.sessions = [

@@ -56,7 +56,6 @@ class SkillDeleteResourceRequest(BaseModel):
 
 
 def _write_skill_test_agents_md(test_sandbox: Path, *, skill_id: str) -> None:
-    # 技能测试使用专用 workspace；写在根目录才能被 workspace discovery 选中。
     (test_sandbox / "AGENTS.md").write_text(
         (
             "# SKILL 测试会话\n\n"
@@ -100,13 +99,10 @@ def _sync_skill_data_to_test_session(
     )
     skill_id = resolve_skill_id(source_skill, skill_name) or skill_name
     test_skill_dest = skill_root / canonical_to_disk(skill_id)
-    # 名字来自 frontmatter,不校验就可能 rmtree 到技能根外
     dest, root = test_skill_dest.resolve(), skill_root.resolve()
     if dest == root or not dest.is_relative_to(root):
         raise HTTPException(400, f"技能名不合法: {skill_id}")
 
-    # 上一次的待测技能:改名或首次发布(加了 .skill_id)后目标路径变了,旧副本不删就会和新的
-    # 同时出现在 <available_skills> 里。只删技能根内、记录在案的那一个目录
     marker = skill_root / _UNDER_TEST_MARKER
     try:
         previous = marker.read_text(encoding="utf-8").strip()
@@ -231,8 +227,6 @@ def get_skill_info(
         else {}
     )
 
-    # 是否「编辑已有 skill」会话（由 init-skill-from-registry 打标）——编辑器据此
-    # 切换开场提示词与指南分支，区别于「新建空白 skill」。
     skill_info["editing_existing"] = (
         sandbox / ".agent" / "EDITING_EXISTING_SKILL"
     ).exists()
@@ -268,7 +262,6 @@ def skill_add_resource(
     _get_owned_session(engine, session_id, user_id)
     sandbox = engine.get_session_sandbox(session_id).resolve()
 
-    # Solution 场景用 solution_name/，Skill Editor 场景用 skill_data/
     skill_data_dir = sandbox / "skill_data"
     if not skill_data_dir.exists() or not skill_data_dir.is_dir():
         solution_dir = sandbox / "solution_name"
@@ -440,8 +433,6 @@ def init_skill_from_registry(
         if tmp_dir.exists():
             shutil.rmtree(tmp_dir)
 
-        # 标记本会话是「编辑已有 skill」（从市场拉取现成内容来改），供编辑器切换
-        # 开场提示词与指南分支。放 .agent/ 而非 skill_data/，避免被发布打包进 skill。
         agent_dir = sandbox / ".agent"
         agent_dir.mkdir(parents=True, exist_ok=True)
         (agent_dir / "EDITING_EXISTING_SKILL").write_text("1", encoding="utf-8")
@@ -565,16 +556,7 @@ async def skill_publish(
 
     buf = io.BytesIO(await asyncio.to_thread(_build_skill_zip, skill_data))
 
-    # main-only 发布模型：发布 = 把内容同步到 skill repo 的 main 分支（检索/下载/展示
-    # 都读 main），不打版本 tag、不建 release。bh 两个接口：
-    #   - 首次发布：POST /api/skills（Form display_name/org + file）——bh 据 display_name
-    #     生成拼音 slug 建 repo 并把内容同步到 main；返回 id=org/slug。
-    #   - 再次发布：PUT /api/skills/{org}/{slug}/content（file）——把内容同步到已有 repo
-    #     的 main（repo 须存在）。
-    # 用 .skill_id 记录的 canonical id 区分首发/再发；首发成功后回写 .skill_id。
     published = _parse_published_skill_id(read_skill_id(skill_data))
-    # 发布对话每次都让用户选 org。若该技能已发布到某 org，而这次选了不同的 org，
-    # 不能拿存的旧 org 静默再发（会忽略用户选择、发错地方）——明确拒绝，让用户知情。
     if published is not None and published[0] != body.org:
         raise HTTPException(
             409,
@@ -585,7 +567,6 @@ async def skill_publish(
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(60)) as client:
             if published is not None:
-                # 再次发布：把内容同步到已有 repo 的 main。
                 pub_org, pub_slug = published
                 published_id = f"{pub_org}/{pub_slug}"
                 resp = await client.put(
@@ -596,7 +577,6 @@ async def skill_publish(
                 resp.raise_for_status()
                 upload_result = resp.json()
             else:
-                # 首次发布：bh 据 display_name 生成拼音 slug 建 repo 并同步内容到 main。
                 resp = await client.post(
                     f"{registry_url}/api/skills",
                     headers=request_headers,
@@ -608,11 +588,9 @@ async def skill_publish(
                 )
                 resp.raise_for_status()
                 upload_result = resp.json()
-                # bh 的 UploadResponse.id = "org/slug"（拿 bh 生成的拼音 slug）。
                 published_id = str(upload_result.get("id") or "")
                 if published_id.count("/") != 1:
                     raise HTTPException(502, "registry 未返回有效 skill_id")
-                # 回写 canonical id，下次发布走"同步 main"分支。
                 try:
                     await asyncio.to_thread(
                         (skill_data / SKILL_ID_FILENAME).write_text,

@@ -66,8 +66,6 @@ func (s *Service) Run(ctx context.Context) {
 }
 func (s *Service) Wait() { <-s.done }
 func (s *Service) catalog(ctx context.Context, now time.Time) ([]Session, error) {
-	// One shallow directory listing establishes local presence for sessions that
-	// predate activity leases. Never read their histories to populate the catalog.
 	dirs, err := os.ReadDir(s.store.workspace)
 	if err != nil {
 		return nil, err
@@ -124,8 +122,6 @@ func (s *Service) refresh(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	now := time.Now().UTC()
-	// Read the catalog after deletion maintenance so archived sessions cannot
-	// be replayed from a catalog snapshot taken before their deletion.
 	businessOK := s.maintain(ctx, now) == nil
 	items, e := s.catalog(ctx, now)
 	if e != nil {
@@ -146,8 +142,6 @@ func (s *Service) refresh(ctx context.Context) {
 		c.Sample.Stale = c.Sample.Stale || resourceError
 		resources[c.Sample.ID] = c.Sample
 	}
-	// A shared persistent container is a resource association, never a reason to
-	// merge the session business identities. Ephemeral ownership uses session ID.
 	for i := range items {
 		for _, c := range containers {
 			if c.SessionID == items[i].ID || (c.Persistent && c.UserID != "" && c.UserID == items[i].UserID) {
@@ -158,9 +152,6 @@ func (s *Service) refresh(ctx context.Context) {
 			}
 		}
 	}
-	// Bound background history IO independently of catalog/metrics publication.
-	// Prioritize running/recently updated sessions (including just-finished runs),
-	// then rotate through the full catalog fairly.
 	scanCtx, scanCancel := context.WithTimeout(ctx, 2*time.Second)
 	budget := int64(16 << 20)
 	consume := func(i int, limit int64) {
@@ -209,8 +200,6 @@ func (s *Service) refresh(ctx context.Context) {
 		water = s.snapshot.BusinessAt
 		s.mu.RUnlock()
 	}
-	// Resource health is independent of history progress; never hide a failure
-	// behind the (potentially long-running) lifetime backfill.
 	if resourceError {
 		status = "resources_unavailable"
 	}
@@ -260,8 +249,6 @@ func (s *Service) fail(status string, e error) {
 	s.mu.Unlock()
 }
 
-// Only the trailing completed-call window is displayed. Re-querying that small
-// indexed window naturally includes late commits without a fragile max-id cursor.
 func (s *Service) collectCalls(ctx context.Context, now time.Time) error {
 	since := now.Add(-time.Minute)
 	if since.Before(s.store.started) {
@@ -488,8 +475,6 @@ func (s *Service) sampleLoop(ctx context.Context) {
 	}
 }
 
-// A missing local lease means migration, not deletion. Keep its cursor and
-// identities until the session is actually deleted from the shared catalog.
 func (s *Service) maintain(ctx context.Context, now time.Time) error {
 	if now.Before(s.store.nextMaintenance) {
 		return nil

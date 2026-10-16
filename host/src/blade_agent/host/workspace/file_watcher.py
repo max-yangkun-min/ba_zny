@@ -80,8 +80,6 @@ def iter_visible_files(dir_path: Path) -> Iterator[str]:
         return
 
 
-# More changed paths than this in one poll are reported as "unknown" (None):
-# a listener that would refresh each path is better off refreshing everything.
 MAX_REPORTED_CHANGES = 100
 
 
@@ -182,8 +180,6 @@ class FileWatcher:
         """Take snapshot and compare with previous."""
         try:
             previous = self._last_snapshot
-            # The diff walks every entry, so it runs in the worker thread with
-            # the snapshot instead of on the event loop.
             current_snapshot, changed_paths = await asyncio.to_thread(
                 self._scan_changes, self.workspace_path, previous
             )

@@ -75,13 +75,11 @@ export function ConnectorPanel({
 
   const activation = useSessionPluginActivation({
     client,
-    // 首页不会走这个分支：待选在下面自己处理开关，不碰会话接口。
     sessionId: sessionId ?? "",
     onChange: onPluginsChanged,
   })
   const { reload, items: sessionItems } = activation
 
-  // 会话内展开面板时才拉列表：面板本身随弹层挂载，收起就卸载。
   useEffect(() => {
     if (sessionId) reload()
   }, [reload, sessionId])
@@ -101,7 +99,6 @@ export function ConnectorPanel({
 
   useEffect(() => {
     if (sessionId) return
-    // 首页没有会话：只读账号级目录，不建会话、不激活插件、不启动沙盒。
     void loadPendingCatalog()
   }, [loadPendingCatalog, sessionId])
 
@@ -116,7 +113,6 @@ export function ConnectorPanel({
       active: selected.has(item.name),
     }))
   }, [pendingCatalog, selected, sessionId, sessionItems])
-  // 首页的「配置」入口没有意义：只有已经启用的会话插件才需要改配置。
   const visibleItems = useMemo(
     () => (sessionId
       ? filterConnectorItems(items, query)
@@ -138,8 +134,6 @@ export function ConnectorPanel({
     () => items.filter((item) => item.active),
     [items],
   )
-  // 单向汇报给宿主：只在选中的集合真的变化时通知，避免每次渲染都把宿主刷一遍
-  // （selectedItems 每次都是新数组，所以用名字串当指纹）。
   const onSelectedChangeRef = useRef(onSelectedChange)
   onSelectedChangeRef.current = onSelectedChange
   const latestSelected = useRef(selectedItems)
@@ -177,8 +171,6 @@ export function ConnectorPanel({
       <PanelDivider />
       <PanelTitle>插件</PanelTitle>
       {!sessionId ? (
-        // 首页没有会话，开关只记下「这条消息要带上谁」：不说清楚，用户会以为已经
-        // 生效（issue 明确要求「明确为待选，不宣称已经激活」）。
         <div className="px-3 pb-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
           先选中，发送这条消息时会一并启用
         </div>

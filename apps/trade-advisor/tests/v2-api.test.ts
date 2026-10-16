@@ -20,7 +20,6 @@ test('Browser and MCP identities cannot cross; scripts require platform receipts
     assert.equal((await request('GET','/api/backtests/capabilities',undefined,'invalid')).status,401);
     const availability=await request('GET','/api/backtests/capabilities',undefined,a);
     assert.equal(availability.body.available,false);assert.equal(availability.body.requirements.length,3);
-    // Unavailable historical evaluation must not call a model or reserve a task.
     const beforeJobs=v2.store.jobs(one.id).length,originalNetwork=globalThis.fetch;
     try{
       globalThis.fetch=async()=>{throw new Error('network must not be called');};
@@ -52,7 +51,6 @@ test('Browser and MCP identities cannot cross; scripts require platform receipts
     v2.store.db.prepare('INSERT INTO v2_evidence VALUES(?,?,?)').run(job.id,'fixture-connectivity',JSON.stringify({key:'sandbox_connectivity',source:'test fixture'}));
     const payload={request_id:'result-fixture',result:{summary:'No candidates',picks:[],limitations:[],market_time:'2026-10-14',source:'通达信'}};
     assert.equal((await rpc('submit_result',payload)).body.result.isError,true);
-    // Explicit unit fixture, not evidence of a real BA run.
     v2.store.db.prepare('INSERT INTO v2_tool_events VALUES(?,?,?,?)').run(job.id,'fixture-tool','result',JSON.stringify({executes_script:true,status:'done'}));
     const wrongSource=await rpc('submit_result',{request_id:'wrong-source-fixture',result:{...payload.result,source:'tdx'}});
     assert.equal(wrongSource.body.result.isError,true);assert.match(wrongSource.body.result.content[0].text,/source.*通达信/);

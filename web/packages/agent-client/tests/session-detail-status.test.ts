@@ -2,11 +2,6 @@ import { describe, expect, it, vi } from "vitest"
 import type { SessionStatus } from "../src/schemas/session"
 import { AgentSession, type SessionRuntime } from "../src/session/agent-session"
 
-/**
- * 会话详情请求在途时，实时事件可能改变 status：详情里的 status 只能在请求期间 status
- * 一次都没变过时写入。running → 终态 → running（排队的下一轮紧接着开跑）这种来回，
- * 值相同但已经变过，旧详情不能把正在运行的会话改回终态。
- */
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -55,7 +50,6 @@ describe("会话详情里的 status 写入", () => {
     const session = new AgentSession("s1", makeRuntime(() => detail.promise), "connected")
     session._handleChatStart()
     const pending = (session as unknown as DetailSync).syncSessionFromDetail()
-    // 旧的一轮结束，排队的下一轮紧接着开始；详情拍到的是中间那个终态
     session._handleChatEnd({ status: "completed" })
     session._handleChatStart()
     detail.resolve({ status: "completed" })
@@ -67,10 +61,8 @@ describe("会话详情里的 status 写入", () => {
     const detail = deferred<{ status?: SessionStatus }>()
     const session = new AgentSession("s1", makeRuntime(() => detail.promise), "connected")
     session._handleChatStart()
-    // 断线错过了上一轮的 chat:end；重连应答说不在运行，只清流式标记，status 仍是 running
     session._applyRunningState(false)
     const pending = (session as unknown as DetailSync).syncSessionFromDetail()
-    // 排队的下一轮开始：status 值不变，但这是比详情更新的实时状态
     session._handleChatStart()
     detail.resolve({ status: "completed" })
     await pending

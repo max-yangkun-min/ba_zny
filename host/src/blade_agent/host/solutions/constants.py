@@ -1,8 +1,6 @@
 """Stable identifiers for platform-required solutions."""
 
 GENERAL_CHAT_SOLUTION_ID = "general_chat"
-# 专业设计：一次独立的、要跑很久的委派工作，产出的原型交付后用户还要回去看和继续
-# 改，所以它的工作区不能当一次性脚手架清掉（见 _settle_successful_run）。
 ELITE_DESIGN_SOLUTION_ID = "elite-design"
 BUILTIN_SOLUTION_IDS = frozenset(
     {

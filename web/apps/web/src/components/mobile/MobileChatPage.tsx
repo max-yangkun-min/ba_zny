@@ -35,8 +35,6 @@ export function MobileChatPage() {
   }
 
   const handleOpenFile = async (path: string, name: string) => {
-    // 仅在成功解析到文件后才切全屏预览并关抽屉；失败（文件不存在/请求出错）时留在文件树，
-    // 避免关掉抽屉后展示空预览或上一个文件。
     const opened = await openSessionFileInPreview(activeSessionId, path, name, pushArtifact)
     if (!opened) return
     setMobilePreviewOpen(true)
@@ -67,23 +65,15 @@ export function MobileChatPage() {
         </>
       }
     >
-      {/* 移动端顶栏放不下三项统计，改为标题栏下一行紧凑统计行（见 SiteVisitsBadge）。
-          MobileChatPage 也被方案会话布局复用（ChatRouteBridge），所以和桌面端
-          用同一个展示判据，只在 Chat 三处展示。 */}
       {showsSiteVisits(location) ? <SiteVisitsBadge className="shrink-0 justify-end px-3 pt-1" /> : null}
-      {/* 共用网页版 ChatInput；轻量模式只收起附加控件，仍保留语音、上传、@ 和 /。 */}
       <ChatView
         sessionId={activeSessionId}
         renderMode={renderMode}
         classNames={{
-          // chat-compact：移动端整体收紧字号（见 app.css）
           root: "flex-1 chat-compact",
-          // 收窄两侧留白、拉近气泡间距，手机窄屏下更充分利用宽度
           messageListViewport: "px-2!",
           messageListContent: "px-0",
           messageListInner: "gap-6",
-          // mobile-input-compact：输入框字号/图标调小（见 app.css）
-          // pb-safe：补足底部安全区，避免发送/停止按钮落到 iPhone home indicator 下方
           chatInputRoot: "mobile-input-compact pb-[env(safe-area-inset-bottom)]",
         }}
       />

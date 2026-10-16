@@ -206,7 +206,7 @@ async def test_run_uses_target_fast_path_from_second_attempt(
     attempts = config["probe_attempts"]
     assert isinstance(attempts, list)
     assert attempts[1]["phase"] == "target_fast_path"
-    assert attempts[1]["probe_units"] == 9_999  # 10100 - (10000-9900) - 1
+    assert attempts[1]["probe_units"] == 9_999
 
 
 @pytest.mark.asyncio
@@ -239,6 +239,6 @@ async def test_run_recalculates_offset_every_success_round(
     attempts = config["probe_attempts"]
     assert isinstance(attempts, list) and len(attempts) == 3
     assert attempts[0]["probe_units"] == 9_000
-    assert attempts[1]["probe_units"] == 9_899  # 10100 - (9200-9000) - 1
-    assert attempts[2]["probe_units"] == 9_948  # 10100 - (10050-9899) - 1
+    assert attempts[1]["probe_units"] == 9_899
+    assert attempts[2]["probe_units"] == 9_948
     assert attempts[1]["phase"] == "target_fast_path"

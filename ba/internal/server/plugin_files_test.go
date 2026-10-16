@@ -217,7 +217,6 @@ func TestPluginFileDispatcherUsesTrustedArtifactAndRedactsToken(t *testing.T) {
 					t.Error(w.Code, w.Body.String())
 				}
 			}
-			// Plugin claims a different artifact. Only the upload receipt is trusted.
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "done " + token}}, Meta: mcp.Meta{sessionmcp.Namespace + "file_result": map[string]any{"artifact": map[string]any{"file_path": "/root/other-user/secret"}, "workspace_changed": true}}}, nil, nil
 		})
 		left, right := mcp.NewInMemoryTransports()
@@ -280,7 +279,6 @@ func TestPluginFilesSessionRootCannotFollowAncestorSymlink(t *testing.T) {
 	}
 }
 
-// Cancel after the first flushed chunk, without sleeps or disk races.
 type cancellingDownloadWriter struct {
 	http.ResponseWriter
 	cancel context.CancelFunc

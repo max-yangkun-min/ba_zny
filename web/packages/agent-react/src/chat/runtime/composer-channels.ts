@@ -1,9 +1,4 @@
 import { normalizeTopicAssetRefs, type TopicAssetRef } from "@blade-hq/agent-client"
-/**
- * 输入框与界面其它部分之间的通道（按会话）：待发送的上下文、追加到输入框的文字、代发请求、
- * 下一条消息的模型草稿、回退后的草稿。卡片、预览、方案页面往里放，输入框（轻输入与富输入）
- * 取走——内置 Web、插件与 SDK 用同一份。
- */
 import { useSyncExternalStore } from "react"
 
 export interface PendingContextSignal {
@@ -154,7 +149,6 @@ export const composerChannels = {
     setState((current) => ({ ...current, modelDrafts: withoutKey(current.modelDrafts, sessionId) }))
   },
 
-  /** 回退到某一步后，把那一步的用户原话放回输入框（null 清除）。 */
   setRewindDraft(sessionId: string, text: string | null) {
     setState((current) =>
       text === null
@@ -163,7 +157,6 @@ export const composerChannels = {
     )
   },
 
-  /** 会话被关闭 / 删除：清掉它还没被取走的信号。 */
   clearSession(sessionId: string) {
     setState((current) => ({
       ...current,
@@ -174,7 +167,6 @@ export const composerChannels = {
     }))
   },
 
-  /** 换身份：清空全部通道。 */
   reset() {
     setState(() => ({ topicAssetReferences: {}, pendingContexts: {}, draftAppends: {}, sendRequests: {}, modelDrafts: {}, rewindDrafts: {} }))
   },

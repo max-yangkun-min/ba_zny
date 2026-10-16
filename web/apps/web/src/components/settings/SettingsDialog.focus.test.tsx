@@ -74,8 +74,6 @@ vi.mock("@/agent", () => {
     sessionsApi: { updateSessionMemory: vi.fn() },
     startupPreferencesApi: {
       startupPreferencesQueryKey: ["user-preferences", "startup"],
-      // 与真实实现同形：一次批量请求取回启动偏好。这里逐个转给 getUserPreference 的 mock，
-      // 任一项读失败就整批失败（批量接口的真实行为）。
       startupPreferencesQueryOptions: {
         queryKey: ["user-preferences", "startup"],
         queryFn: () => mocks.getStartupPreferences(),
@@ -117,7 +115,6 @@ let container: HTMLDivElement
 let root: Root
 let queryClient: QueryClient
 
-// 等一帧：SettingsDialog 用 requestAnimationFrame 抢回被 Popover 自动焦点恢复拿走的焦点。
 async function nextFrame() {
   await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
 }
@@ -145,7 +142,6 @@ function findButton(label: string): HTMLButtonElement {
   return button
 }
 
-// 宿主（SettingsDialogHost）的等价接线：直接消费 store 的 open/tab/nonce。
 function Harness() {
   const { open, tab, nonce, setOpen } = useSettingsDialogStore()
   return (
@@ -219,8 +215,6 @@ describe("设置弹窗定位", () => {
     expect(document.activeElement).toBe(findTab("设备与连接"))
   })
 
-  // 偏好那一栏的三个开关都走服务端偏好。读不到就不能写：界面上显示的是默认值，
-  // 写回去会把用户已经开着的偏好静默关掉（见 handleSavePreferences 的注释）。
   function preferenceCheckboxes(): HTMLInputElement[] {
     return Array.from(document.body.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'))
   }
@@ -239,7 +233,6 @@ describe("设置弹窗定位", () => {
   }
 
   it("偏好读不到时，保存不把它们按界面上的默认值写回去", async () => {
-    // 读请求一直不回来：三项都"不知道"，一个都不该写。
     mocks.getUserPreference.mockImplementation(() => new Promise(() => {}))
 
     await openSettingsAndSave()
@@ -271,7 +264,6 @@ describe("设置弹窗定位", () => {
       await nextFrame()
     })
 
-    // 第三个复选框是「用「商店」收纳技能和应用市场」。
     const store = preferenceCheckboxes()[2]
     act(() => store.click())
     act(() => findButton("保存").click())
@@ -296,7 +288,7 @@ describe("设置弹窗定位", () => {
     act(() => store.click())
     expect(preferenceCheckboxes()[2].checked).toBe(true)
 
-    act(() => useSettingsDialogStore.getState().setOpen(false)) // 取消
+    act(() => useSettingsDialogStore.getState().setOpen(false))
     await act(async () => {
       await nextFrame()
     })
@@ -308,7 +300,6 @@ describe("设置弹窗定位", () => {
       await nextFrame()
     })
 
-    // 服务端存的是 false：重新打开就该显示 false，而不是上次没保存的那次勾选。
     expect(preferenceCheckboxes()[2].checked).toBe(false)
   })
 

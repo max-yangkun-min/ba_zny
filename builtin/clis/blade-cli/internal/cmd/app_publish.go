@@ -12,12 +12,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// publishBase 是 blade-agent server 上代理到 blade-os 应用市场接口的固定前缀。
-// 跟 deploy 是两回事：这里管的是市场条目的上架/下架，不影响应用本身是否在运行。
 const publishBase = "/api/market-publish"
 
-// publishUploadTimeout 给截图上传单独放宽超时——上传加 registry 侧建条目可能较慢，
-// 跟 deploy.sh 里 curl 不带超时限制的行为对齐（默认 client 是 30s）。
 const publishUploadTimeout = 60 * time.Second
 
 func newAppPublishCmd() *cobra.Command {
@@ -166,9 +162,6 @@ func newAppPublishUnpublishCmd() *cobra.Command {
 	return c
 }
 
-// newAppPublishScreenshotCmd 上传的截图通常是沙盒里用 chrome 工具对着
-// verify_url 现拍的 PNG，不是真人手动挑图；必须先 publish 成功（已有市场条目）
-// 才能传，具体格式/数量限制由服务端校验，这里不重复做本地校验。
 func newAppPublishScreenshotCmd() *cobra.Command {
 	var file string
 	c := &cobra.Command{

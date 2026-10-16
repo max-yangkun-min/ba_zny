@@ -210,7 +210,6 @@ def fetch(path: str, timeout: int) -> tuple[int, object]:
     headers = {"Accept": "application/json"}
     token = auth_token()
     if token:
-        # 双头：Authorization 为主，X-Gapup-Auth 为备用（平台域名网关可能改写 Authorization）
         headers["Authorization"] = token
         headers["X-Gapup-Auth"] = token
     req = urllib.request.Request(url, headers=headers)
@@ -238,7 +237,7 @@ def fetch(path: str, timeout: int) -> tuple[int, object]:
                 "hint": "额度按北京时间每日重置；可建议用户明天再试或联系管理员调整额度。",
             }
         return exc.code, {"error": f"HTTP {exc.code}", "detail": detail}
-    except Exception as exc:  # 连接失败/超时
+    except Exception as exc:
         return 0, {
             "error": "无法连接数据服务",
             "detail": str(exc),

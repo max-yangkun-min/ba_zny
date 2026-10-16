@@ -66,7 +66,6 @@ class AnonymousSessionStore:
 
     def register(self, session_id: str, created_by: str) -> None:
         with self._sessions.begin() as session:
-            # Serialize count + registration across workers without extra counters.
             if session.bind.dialect.name == "sqlite":
                 session.connection().exec_driver_sql("BEGIN IMMEDIATE")
             else:

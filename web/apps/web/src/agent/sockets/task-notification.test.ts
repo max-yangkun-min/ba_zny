@@ -19,7 +19,6 @@ vi.mock("sonner", () => ({
   }),
 }))
 
-// 启动期偏好走同一份批量缓存；这里按 key 直接给值，断言仍按 key 计数。
 vi.mock("../api/startup-preferences", () => ({
   readStartupPreference: mocks.getUserPreference,
 }))
@@ -34,7 +33,6 @@ vi.mock("./task-notification-target", () => ({
   resolveTaskNotificationTarget: mocks.resolveTarget,
 }))
 
-// 投递在偏好加载 settle 后异步发生；macrotask 冲刷所有微任务。
 const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
 function setHidden(hidden: boolean) {
@@ -97,7 +95,7 @@ describe("notifyTaskEvent", () => {
     mod.notifyTaskEvent({ sessionId: "s1", kind: "completed" })
     await flush()
     expect(mocks.toastSuccess).toHaveBeenCalledOnce()
-    mod.setTaskNotificationIdentity(null) // Stop the background title timer.
+    mod.setTaskNotificationIdentity(null)
   })
 
   it("keeps waiting-for-reply reminders on the current session", async () => {
@@ -144,8 +142,6 @@ describe("notifyTaskEvent", () => {
   })
 
   it("applies a saved disabled pref even when the early load failed", async () => {
-    // P1 回归：bootstrap 期 getClient 未就绪导致首次加载抛错时，
-    // 下次触发必须重试并应用已保存偏好，而不是永远按默认值提醒。
     mocks.getUserPreference
       .mockRejectedValueOnce(new Error("client not initialized"))
       .mockRejectedValueOnce(new Error("client not initialized"))
@@ -153,7 +149,7 @@ describe("notifyTaskEvent", () => {
         Promise.resolve(key === "ui.notify_task_done" ? "false" : null),
       )
     const mod = await loadModule()
-    await mod.loadTaskNotificationPrefs() // 模拟 bootstrap 期失败的一次加载
+    await mod.loadTaskNotificationPrefs()
     expect(mocks.getUserPreference).toHaveBeenCalledTimes(2)
 
     mod.notifyTaskEvent({ sessionId: "s1", kind: "completed" })

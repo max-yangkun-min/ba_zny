@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// 构建供断网环境直接下载的 SDK tgz，并生成机器可读清单。
 import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -12,7 +11,6 @@ const outputDir = process.env.SDK_STATIC_OUTPUT_DIR
   ? join(repoRoot, process.env.SDK_STATIC_OUTPUT_DIR)
   : join(webRoot, "apps", "web", "public", "sdk", "npm")
 const packageVersion = process.env.PACKAGE_VERSION
-// beta/rc 序号不允许前导零，01 不是合法 SemVer prerelease 标识符。
 if (
   !packageVersion ||
   !/^\d+\.\d+\.\d+(?:-(?:beta|rc)\.(?:0|[1-9]\d*))?$/.test(packageVersion)
@@ -35,7 +33,6 @@ execFileSync(process.execPath, [join(toolingRoot, "scripts", "prepare-sdk-publis
 
 const packages = {}
 const packageNames = ["agent-client", "agent-react"]
-// agent-vue 从 #3061 起才有；本脚本也用于更早的维护线
 if (existsSync(join(webRoot, "packages", "agent-vue"))) packageNames.push("agent-vue")
 if (existsSync(join(webRoot, "packages", "app-preview"))) packageNames.push("app-preview")
 for (const pkgName of packageNames) {

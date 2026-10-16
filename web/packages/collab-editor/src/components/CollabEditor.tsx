@@ -298,7 +298,6 @@ function RichTextEditorPane({
       latestContentRef.current = content
       isSyncingContentRef.current = true
       syncMarkdownEditorContent(editor, content)
-      // TipTap 序列化后的 markdown 可能与原始格式不同，通知外部更新 baseline
       const normalized = getMarkdown(editor)
       if (normalized !== content && onBaselineNormalized) {
         onBaselineNormalized(
@@ -443,7 +442,6 @@ export function CollabEditor({
             : "border-b border-[hsl(var(--border))] bg-muted/50 px-4 py-2"
         }
       >
-        {/* 模式受控时（文件区顶栏接管预览/代码切换）：文件名与操作按钮同一行，行高压缩。 */}
         <div className="flex min-w-0 items-center gap-2 text-xs text-[hsl(var(--muted-foreground))]">
           <span className="min-w-0 flex-1 truncate">{filePath}</span>
           {isLoading && <span className="shrink-0 text-[hsl(var(--foreground))]">加载中...</span>}
@@ -502,7 +500,6 @@ export function CollabEditor({
         />
       ) : effectiveMode === "source" ? (
         readOnly && renderCodePreview ? (
-          // 只读源码用代码预览渲染（Monaco：行号/高亮/折叠）；进入编辑后才换回可输入的 textarea。
           <div className="min-h-0 flex-1 overflow-auto bg-[hsl(var(--background))]">
             {renderCodePreview({ content, filePath, placeholder })}
           </div>

@@ -1,7 +1,6 @@
 import {useState} from 'react';
 import {MarkdownContent} from '@blade-hq/agent-react';
 
-/** Presentation only: keep the saved reply and its business meaning intact. */
 export default function StrategyReply({text}:{text:string}){
   const [collapsed,setCollapsed]=useState(false),[copyState,setCopyState]=useState('');
   const long=text.length>700||text.split('\n').length>18;

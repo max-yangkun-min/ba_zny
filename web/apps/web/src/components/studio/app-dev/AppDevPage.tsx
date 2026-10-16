@@ -46,7 +46,6 @@ import {
 import { useProjectUpload } from "./use-project-upload"
 import { validateProjectUploadFiles } from "./upload-files"
 
-/** 建项目成功后进入项目：有首个对话就直接进对话，否则进项目首页。 */
 function projectEntryPath(project: FactoryProject) {
   return project.initialization_session_id
     ? `/p/${project.id}/chat/${project.initialization_session_id}`
@@ -139,8 +138,6 @@ export function AppDevPage() {
   }, [selectedTemplateId, templates])
 
   const projects = projectsQuery.data ?? []
-  // 草稿判定由后端 /drafts 给出（已排除加入项目的会话和后台会话），
-  // 前端不再按项目会话列表反推，避免加载期或某个项目请求失败时把项目对话误标成草稿。
   const draftSessionsQuery = useQuery({
     queryKey: queryKeys.agentBoard.drafts,
     queryFn: fetchFactoryDrafts,
@@ -158,7 +155,6 @@ export function AppDevPage() {
         .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)),
     [draftSessionsQuery.data],
   )
-  // 卡片摘要只要每个项目的任务计数：一次聚合请求拿全部可见项目，不逐项目拉完整任务。
   const taskSummaryQuery = useQuery({
     queryKey: queryKeys.agentBoard.boardTaskSummary,
     queryFn: fetchBoardTaskSummary,

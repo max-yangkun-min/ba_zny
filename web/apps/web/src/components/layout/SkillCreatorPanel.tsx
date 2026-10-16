@@ -61,15 +61,11 @@ export function SkillCreatorPanel() {
   const activeWorkspaceTab = useSkillCreatorStore((state) => state.activeWorkspaceTab)
   const { exists: hasSkillTest } = useCheckSkillFile(activeSessionId)
 
-  // 复用左面板的 skill-info 查询缓存，拿到 SKILL 测试 session id。
-  // 当左面板切到 "SKILL 测试" tab 时，TextEditor 也跟着切到测试 session
-  // 的工作区，文件点击预览才能正确显示。
   const { data: skillInfo } = useSkillInfo(activeSessionId)
   const skillTestSessionId = skillInfo?.skill_test_session_id ?? null
   const workspaceSessionId =
     activeWorkspaceTab === "test" && skillTestSessionId ? skillTestSessionId : activeSessionId
 
-  // Check if there are planning messages to decide whether to show the "规划" tab
   const messages = useSessionState(activeSessionId, (state) => state.messages)
   const planMessages = useMemo(() => extractLatestPlanMessages(messages), [messages])
   const hasPlan = planMessages.length > 0
@@ -89,8 +85,6 @@ export function SkillCreatorPanel() {
     setTab("visualization" as ActiveRightTab)
   }, [activeSessionId, setTab])
 
-  // Skill Editor owns its center panel. Global preview/file events may switch
-  // activeRightTab to ordinary chat tabs; keep the editor on a valid tab.
   const effectiveTab =
     tab === "situation" && !hasPlan
       ? "visualization"
@@ -156,10 +150,6 @@ export function SkillCreatorPanel() {
   )
 }
 
-/**
- * 可视化页签：技能主体是固定流程（flows/main.yaml）时画流程；只有内部流程的混合型技能
- * 照旧画 SKILL.md，顶上列出内部流程，点开进流程图；没有流程时与原来一样。
- */
 function VisualizationTab({
   sessionId,
   onSelectResource,
@@ -169,8 +159,6 @@ function VisualizationTab({
 }) {
   const { names, loading, error, retry } = useSkillFlowNames(sessionId)
   const [openInternal, setOpenInternal] = useState<string | null>(null)
-  // 有未完成的人工编辑就一直显示那条流程（文件没了也一样），直到完成或放弃；
-  // 编辑的是内部流程时，完成后也停在它上面
   const pendingName = useSkillCreatorStore((state) =>
     state.flowEdit?.sessionId === sessionId ? state.flowEdit.name : null,
   )
@@ -186,7 +174,6 @@ function VisualizationTab({
       />
     )
   }
-  // 先知道有没有流程再画：否则固定流程技能会先闪一下 SKILL.md 视图
   if (loading) {
     return (
       <div className="flex h-full items-center justify-center text-muted-foreground">
@@ -241,11 +228,9 @@ function VisualizationTab({
 
 function PlanPanel({ sessionId }: { sessionId: string }) {
   const messages = useSessionState(sessionId, (state) => state.messages)
-  // 与 ChatView 一致：实时状态优先，没有会话实例时退回详情缓存里的状态。
   const liveStatus = useSessionState(sessionId, (state) => state.status)
   const sessionDetail = useSessionDetail(sessionId)
   const sessionStatus = liveStatus ?? sessionDetail?.status
-  // 手选模式优先，其次服务端模式；都没有时这个规划面板按 planning 展示（保持旧默认值）。
   const modeOverride = useSessionStore((state) => state.modeOverrides[sessionId])
   const serverMode = useSessionState(sessionId, (state) => state.mode)
   const mode = modeOverride ?? serverMode ?? "planning"

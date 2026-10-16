@@ -158,7 +158,6 @@ def test_history_signature_keeps_read_snapshot_stale_after_concurrent_change(
         if changed:
             return
         changed = True
-        # The parser already holds its bytes; a writer commits before load ends.
         if change == "append":
             with path.open("a", encoding="utf-8") as handle:
                 handle.write(appended)
@@ -326,8 +325,6 @@ async def test_startup_reconciliation_fences_all_candidates_before_queueing() ->
         reconciliation = asyncio.create_task(runtime.reconcile_startup())
         await asyncio.to_thread(marker_started.wait, 2)
 
-        # The first marker may already be durable, but no candidate is exposed
-        # to the worker until every startup marker has been persisted.
         assert runtime._pending == {}
         assert runtime._queue.empty()
         assert runtime.indexing_for_user("alice") is True
@@ -471,9 +468,6 @@ async def test_startup_reconciliation_rejects_partial_marker_batch(
             return ["s1", "s2"]
 
         def mark_files_stale_many(self, _session_ids: list[str]) -> dict[str, str]:
-            # A concrete writer may intentionally omit a session which was
-            # deleted or moved after candidate collection.  Still queue every
-            # session for which a durable fence was committed.
             return {"s1": "g1"}
 
     runtime = SearchIndexRuntime(PartialStartupIndex())
@@ -664,10 +658,6 @@ def test_search_projection_is_filtered_by_user_at_database_query(
     assert [item.session.id for item in result.items] == ["mine"]
 
 
-
-
-
-
 def test_indexing_status_is_scoped_to_the_authenticated_user() -> None:
     class FakeSessionIndex:
         def get(self, session_id: str):  # noqa: ANN001
@@ -756,8 +746,6 @@ async def test_runtime_retries_failed_marker_before_file_rebuild(
     await runtime.start()
     try:
         await runtime.request_async("s1", files=True)
-        # The failed marker is visible immediately, before the retry thread
-        # has had a chance to commit a generation.
         assert runtime.indexing_for_user("alice") is True
         assert runtime._pending == {}
         assert runtime._queue.empty()
@@ -804,11 +792,6 @@ async def test_runtime_keeps_failed_marker_fail_closed_after_bounded_retry(
     await runtime.start()
     try:
         await runtime.request_async("s1", files=True)
-        # Let the one-shot retry finish. The retry hops through
-        # ``asyncio.to_thread``: a fixed number of zero-second yields does not
-        # advance real time, and on a loaded CI worker the executor thread may
-        # not get scheduled within a handful of yields. Poll with a bounded
-        # real-time budget instead (repo rule: 有上限的条件轮询).
         deadline = asyncio.get_running_loop().time() + 5
         while asyncio.get_running_loop().time() < deadline:
             if len(calls) >= 2 and not runtime._file_retry_tasks:
@@ -862,7 +845,6 @@ async def test_cancelled_request_still_enqueues_after_marker_commit() -> None:
     finally:
         await runtime.stop()
 
-    # The cancelled caller still waits for the shielded persist+enqueue pair.
     assert calls == [
         ("mark-start", "s1"),
         ("mark-done", "s1"),
@@ -911,8 +893,6 @@ def test_disallowed_session_is_not_indexed_or_reconciled(tmp_path: Path) -> None
 
 @pytest.mark.asyncio
 async def test_http_worker_does_not_replace_shared_startup_reconciliation_marker(monkeypatch, tmp_path):
-    # A worker restart must not overwrite the daemon's shared readiness marker
-    # or rescan all sessions merely because fixed session owners disappeared.
     from unittest.mock import Mock
     monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://127.0.0.1:18019")
     monkeypatch.delenv("BLADE_AGENT_IS_DAEMON_WORKER", raising=False)

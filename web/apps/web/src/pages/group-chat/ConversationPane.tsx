@@ -15,9 +15,6 @@ import { MessageText } from "./MessageText"
 import { RoomComposer } from "./RoomComposer"
 import { useRoomMessages } from "./useRoomMessages"
 
-// ---------------------------------------------------------------------------
-// 对话
-// ---------------------------------------------------------------------------
 
 export function ConversationPane({
   roomId,
@@ -28,10 +25,8 @@ export function ConversationPane({
 }: {
   roomId: string
   members: ChatRoomMember[]
-  /** 智能体已连续发言到上限，暂停自动唤醒。 */
   paused: boolean
   onOpenFile: (name: string) => void
-  /** 把消息交给上层：成员详情要按作者筛它做过什么，不必再拉一次。 */
   onMessages: (messages: ChatRoomMessage[]) => void
 }) {
   const { messages, applyIncoming } = useRoomMessages(roomId)
@@ -57,8 +52,6 @@ export function ConversationPane({
   return (
     <div className="flex h-full min-h-0 flex-col">
       {paused && (
-        // 不做成一条消息：它是个状态，会自己解除。做成消息就得考虑谁是作者、
-        // 解除之后那条要不要撤回。
         <div className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-300">
           智能体已连续发言到上限，暂停自动唤醒。你说一句话就会继续；也可以在标题栏
           调高上限。

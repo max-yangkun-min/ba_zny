@@ -22,8 +22,6 @@ from blade_agent.server.deps import (
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
 public_router = APIRouter(tags=["share"])
-# User settings address a user rather than a session, so they need their own
-# router: the prefix above does not apply to them.
 user_settings_router = APIRouter(tags=["user-settings"])
 public_config_router = APIRouter(tags=["config"])
 agent_board_router = APIRouter(prefix="/api/agent-board", tags=["agent-board"])

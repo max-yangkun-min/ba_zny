@@ -27,10 +27,6 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog"
 
-// 这个文件是骨架自检页，不是业务页面——证明 PocketBase SDK、Tailwind、shadcn/ui
-// 组件、react-hook-form + zod 校验这几层接线正确，能跑通编译和基本交互。
-// 开始做具体应用时，把这个文件的内容换成真实业务界面，组件按需从
-// src/components/ui/ 挑，不用重新决策技术栈。
 
 const demoFormSchema = z.object({
   name: z.string().min(1, "请输入名称"),

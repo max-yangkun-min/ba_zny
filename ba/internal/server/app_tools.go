@@ -12,7 +12,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// Application providers use the existing dispatcher, rather than a second runner path.
 func appToolConnector(gateway *apprpc.Gateway, next sessionmcp.Connector) sessionmcp.Connector {
 	return func(ctx context.Context, id sessionmcp.Identity, admitted sessionmcp.Admission) (*mcp.ClientSession, error) {
 		endpoint, err := url.Parse(admitted.URL)
@@ -26,8 +25,6 @@ func appToolConnector(gateway *apprpc.Gateway, next sessionmcp.Connector) sessio
 			Logging: &mcp.LoggingCapabilities{},
 			Tools:   &mcp.ToolCapabilities{ListChanged: true},
 		}})
-		// The dispatcher reads live definitions before each call. Do not freeze
-		// provider tools in this pooled adapter across application reconnects.
 		server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
 			return func(ctx context.Context, method string, request mcp.Request) (mcp.Result, error) {
 				switch method {
@@ -53,7 +50,6 @@ func appToolConnector(gateway *apprpc.Gateway, next sessionmcp.Connector) sessio
 			}
 		})
 		left, right := mcp.NewInMemoryTransports()
-		// Pooled client owns the lifetime. Connect's request context only limits setup.
 		session, err := server.Connect(context.WithoutCancel(ctx), left, nil)
 		if err != nil {
 			return nil, err

@@ -1,6 +1,4 @@
 import { executeScript } from "../control.js";
-// 动作：拖拽（仅坐标模式，CDP 鼠标拖拽为主、DOM pointer/HTML5 拖拽为兜底，含排序命中校验）。
-// 拆分自 background.js（见 docs/specs/260710-browser-control-optimization/background-refactor-plan.md）。
 import { sleep, parseFrameRef } from "../util.js";
 import { cdp } from "../cdp.js";
 import { hideForToolUse, showAfterToolUse, updateCursor, setCursorDragging } from "../indicators.js";

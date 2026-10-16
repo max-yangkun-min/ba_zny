@@ -16,7 +16,6 @@ function updatePlan(id: string, step: string): ToolCallInfo {
 
 const fakeSessions: FakeSession[] = []
 
-/** 登记的会话在用例结束时注销，避免同名会话串到下一个用例。 */
 function track(fake: FakeSession): FakeSession {
   fakeSessions.push(fake)
   return fake

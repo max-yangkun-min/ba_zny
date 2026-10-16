@@ -8,9 +8,6 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/host/agentboard"
 )
 
-// boardTaskSummaryPath lists task counts for every project the caller can see,
-// so the project list page does not read each project's full task list just to
-// count it. The per-project board-tasks route stays on Python unchanged.
 const boardTaskSummaryPath = "/api/agent-board/board-task-summary"
 
 type boardTaskSummaryResponse struct {

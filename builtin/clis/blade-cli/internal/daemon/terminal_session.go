@@ -84,8 +84,6 @@ func (s *Server) startTerminalSession(params terminalStartParams) (map[string]an
 	processArgs := args
 	var bashRCPath string
 	if strings.EqualFold(runtimeID, "bash") || strings.EqualFold(runtimeID, "rt_bash") {
-		// Keep the built-in Bash window visually useful even when the host has no
-		// .bashrc/theme configured. This is intentionally dependency-free.
 		bashRC, rcErr := createBladeBashRC()
 		if rcErr != nil {
 			return nil, fmt.Errorf("create bash theme: %w", rcErr)

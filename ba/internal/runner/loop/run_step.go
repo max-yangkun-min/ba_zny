@@ -147,7 +147,7 @@ func (r *runState) runStep(index int) (bool, error) {
 			return true, r.endRun(sessions.RunOutcome{Status: "interrupted", FinishReason: "user_stop"})
 		}
 	}
-	_ = start // durable step_start is also the delta cursor for future streaming.
+	_ = start
 	if terminal != nil {
 		structured, err := json.Marshal(terminal)
 		if err != nil {

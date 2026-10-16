@@ -14,7 +14,6 @@ import { useQuery } from "@tanstack/react-query"
 import { useMemo, useState, useCallback } from "react"
 import { useLocation, useRoute } from "wouter"
 
-// ── Types ──────────────────────────────────────────────────────────────
 
 interface LayoutNode {
   node: HistoryNode
@@ -22,7 +21,6 @@ interface LayoutNode {
   row: number
 }
 
-// ── Layout algorithm ───────────────────────────────────────────────────
 
 function buildLayout(
   nodes: HistoryNode[],
@@ -31,7 +29,6 @@ function buildLayout(
   if (nodes.length === 0) return { layoutNodes: [], colCount: 0 }
 
   const byId = new Map(nodes.map((n) => [n.id, n]))
-  // Build children map
   const childrenMap = new Map<string, string[]>()
   for (const n of nodes) {
     if (n.parent_id) {
@@ -41,10 +38,8 @@ function buildLayout(
     }
   }
 
-  // Find roots (no parent or parent not in the set)
   const roots = nodes.filter((n) => !n.parent_id || !byId.has(n.parent_id))
 
-  // Walk active branch first to get the main column
   const activePath = new Set<string>()
   if (activeBranch) {
     let cur: string | null = activeBranch
@@ -59,7 +54,6 @@ function buildLayout(
   let nextCol = 0
   let rowCounter = 0
 
-  // BFS-like traversal: process nodes level by level following parent chains
   function walkBranch(startId: string, col: number) {
     let cur: string | null = startId
     while (cur) {
@@ -69,14 +63,12 @@ function buildLayout(
       layoutNodes.push({ node, col, row: rowCounter++ })
 
       const children: string[] = childrenMap.get(cur) ?? []
-      // Sort children: active branch first
       const sorted: string[] = [...children].sort((a, b) => {
         const aActive = activePath.has(a) ? 0 : 1
         const bActive = activePath.has(b) ? 0 : 1
         return aActive - bActive
       })
 
-      // First child continues on this column, rest fork new columns
       cur = null
       for (let i = 0; i < sorted.length; i++) {
         if (nodeCol.has(sorted[i])) continue
@@ -90,7 +82,6 @@ function buildLayout(
     }
   }
 
-  // Start with roots, active path root first
   const sortedRoots = [...roots].sort((a, b) => {
     const aActive = activePath.has(a.id) ? 0 : 1
     const bActive = activePath.has(b.id) ? 0 : 1
@@ -103,13 +94,11 @@ function buildLayout(
     walkBranch(root.id, col)
   }
 
-  // Re-sort by row for consistent rendering
   layoutNodes.sort((a, b) => a.row - b.row)
 
   return { layoutNodes, colCount: nextCol }
 }
 
-// ── Color helpers ──────────────────────────────────────────────────────
 
 const ROLE_COLORS: Record<string, string> = {
   user: "bg-secondary-foreground",
@@ -146,7 +135,6 @@ function roleBadge(node: HistoryNode): string {
   return node.role || "unknown"
 }
 
-// ── Components ─────────────────────────────────────────────────────────
 
 function formatTokens(n: number): string {
   if (n === 0) return "-"
@@ -170,7 +158,6 @@ function NodeDetailDialog({
       }}
     >
       <DialogContent className="flex max-h-[80vh] w-full max-w-2xl flex-col gap-0 overflow-hidden p-0">
-        {/* Header */}
         <DialogHeader className="flex-row items-center justify-between space-y-0 border-b px-4 py-3">
           <div className="flex items-center gap-2">
             <span
@@ -184,9 +171,7 @@ function NodeDetailDialog({
           </div>
         </DialogHeader>
 
-        {/* Body */}
         <div className="flex-1 overflow-auto p-4">
-          {/* Meta info */}
           <div className="mb-4 grid grid-cols-2 gap-2 text-xs">
             <div>
               <span className="text-muted-foreground">类型: </span>
@@ -216,7 +201,6 @@ function NodeDetailDialog({
             </div>
           </div>
 
-          {/* Token info */}
           {node.usage && (
             <div className="mb-4 rounded-lg border border-border p-3">
               <h4 className="mb-2 text-xs font-semibold text-muted-foreground">
@@ -245,7 +229,6 @@ function NodeDetailDialog({
             </div>
           )}
 
-          {/* Tool calls */}
           {node.tool_calls && node.tool_calls.length > 0 && (
             <div className="mb-4">
               <h4 className="mb-2 text-xs font-semibold text-muted-foreground">
@@ -279,7 +262,6 @@ function NodeDetailDialog({
             </div>
           )}
 
-          {/* Content */}
           {node.content && (
             <div>
               <h4 className="mb-2 text-xs font-semibold text-muted-foreground">
@@ -323,7 +305,6 @@ function NodeDetailDialog({
   )
 }
 
-// ── Main Page ──────────────────────────────────────────────────────────
 
 export function HistoryPage() {
   const [, navigate] = useLocation()
@@ -346,12 +327,10 @@ export function HistoryPage() {
     return buildLayout(historyNodes, data.active_branch)
   }, [data, historyNodes])
 
-  // Build a map from each node to the next assistant message's provider prompt usage.
   const nextPromptMap = useMemo(() => {
     const map = new Map<string, number>()
     if (!data) return map
     const nodes = historyNodes
-    // childrenMap: parentId → children nodes
     const childrenOf = new Map<string, HistoryNode[]>()
     for (const n of nodes) {
       if (n.parent_id) {
@@ -360,7 +339,6 @@ export function HistoryPage() {
         childrenOf.set(n.parent_id, arr)
       }
     }
-    // Show only provider prompt usage from the next assistant message.
     for (const n of nodes) {
       const children = childrenOf.get(n.id)
       if (!children) continue
@@ -406,7 +384,6 @@ export function HistoryPage() {
 
   return (
     <div className="flex h-screen flex-col bg-background">
-      {/* Header */}
       <div className="flex shrink-0 items-center gap-3 border-b border-border px-4 py-3">
         <button
           type="button"
@@ -447,7 +424,6 @@ export function HistoryPage() {
         </div>
       </div>
 
-      {/* Legend */}
       <div className="flex shrink-0 items-center gap-4 border-b border-border px-4 py-2 text-xs">
         <span className="text-muted-foreground">图例:</span>
         {Object.entries(ROLE_COLORS).map(([role, color]) => (
@@ -466,7 +442,6 @@ export function HistoryPage() {
         </span>
       </div>
 
-      {/* Content */}
       <div className="flex-1 overflow-auto p-4">
         {isLoading && (
           <div className="flex items-center justify-center py-20 text-sm text-muted-foreground">
@@ -491,7 +466,6 @@ export function HistoryPage() {
               height: filteredLayoutNodes.length * ROW_HEIGHT + 40,
             }}
           >
-            {/* Connection lines (SVG) */}
             <svg
               role="img"
               aria-label="节点连线"
@@ -529,7 +503,6 @@ export function HistoryPage() {
               })}
             </svg>
 
-            {/* Nodes */}
             {filteredLayoutNodes.map((ln, idx) => {
               const isActive = data.active_branch === ln.node.id
               return (
@@ -550,15 +523,12 @@ export function HistoryPage() {
                   onClick={() => handleNodeClick(ln.node)}
                   title={ln.node.id}
                 >
-                  {/* Role dot */}
                   <span
                     className={`inline-block h-2.5 w-2.5 shrink-0 rounded-full ${nodeColor(ln.node)}`}
                   />
-                  {/* Preview */}
                   <span className="min-w-0 flex-1 truncate">
                     {ln.node.preview || ln.node.kind}
                   </span>
-                  {/* Token badges: completion (this node) + prompt (next node) */}
                   <span className="flex shrink-0 items-center gap-1.5 font-mono text-[10px]">
                     {typeof ln.node.usage?.completion_tokens === "number" &&
                       ln.node.usage.completion_tokens > 0 && (
@@ -582,7 +552,6 @@ export function HistoryPage() {
         )}
       </div>
 
-      {/* Detail dialog */}
       {selectedNode && (
         <NodeDetailDialog
           node={selectedNode}

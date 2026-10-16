@@ -83,7 +83,6 @@ export function SolutionGeneratePreviewPanel({ editorSessionId }: { editorSessio
         if (detail) {
           upsertKnownSession(detail)
         }
-        // 这里只需要运行状态（列表状态、完成通知）；会话内容由预览 iframe 自己持有并加载。
         getSocket().watchSessionStatus(previewSessionId)
 
         const initialMessage = detail?.solution?.initial_message

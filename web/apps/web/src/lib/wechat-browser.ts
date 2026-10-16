@@ -12,11 +12,8 @@
 export type WeChatPlatform = "desktop" | "mobile"
 
 export interface WeChatEnvironment {
-  /** 是否在微信（含企业微信）自带的窗口里 */
   isWeChat: boolean
-  /** 是否为企业微信 */
   isWeCom: boolean
-  /** 微信窗口所在平台；不在微信里时为 null */
   platform: WeChatPlatform | null
 }
 

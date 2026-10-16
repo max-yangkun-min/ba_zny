@@ -72,8 +72,6 @@ export function CreateProjectDialog({
       <DialogContent
         showCloseButton={false}
         className="w-full max-w-[760px] gap-0 border-0 bg-transparent p-0 shadow-none"
-        // 之前手写的遮罩本来就没接点击外部/Esc 关闭，只能靠显式按钮——填到一半的
-        // 项目信息不该被意外关闭丢掉。
         onEscapeKeyDown={(event) => event.preventDefault()}
         onPointerDownOutside={(event) => event.preventDefault()}
       >

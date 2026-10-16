@@ -60,8 +60,6 @@ export function healIncompleteMarkdown(text: string): HealResult {
   const { openStack, truncateAt } = scanMarkers(text, protectedRanges)
 
   let healedText = truncateAt === null ? text : text.slice(0, truncateAt)
-  // 栈里剩下的都是扫描到文本末尾时还没等到闭合符的——按后开先闭的顺序
-  // （跟括号匹配一样）在末尾补上对应的闭合符。
   for (let i = openStack.length - 1; i >= 0; i -= 1) {
     healedText += openMarkerText(openStack[i])
   }
@@ -73,19 +71,12 @@ export function healIncompleteMarkdown(text: string): HealResult {
 
 const DELIMITER_RE = /(\*+|_+|`+|!?\[|\])/g
 
-/** 通用（非定界符游程）标记——反引号 run 这类只需要"字符串完全相等
- * 才出栈"的简单配对，没有 flanking/多倍关系这些规则。 */
 interface LiteralMarker {
   kind: "literal"
   marker: string
   start: number
 }
 
-/** `*`/`_` 定界符游程——`length` 是"扫描结束时这个游程还剩多少字符没有
- * 被消耗掉"（一个长度为 3 的游程可能被后面某个闭合游程消耗掉 1 个，
- * 剩下 2 个继续留在栈里）。`canOpen`/`canClose` 是这个游程本身（按它
- * 出现时两侧的 flanking 关系算出来的）的能力，贯穿它被部分消耗的整个
- * 生命周期不变。 */
 interface RunMarker {
   kind: "run"
   char: "*" | "_"
@@ -101,13 +92,6 @@ function openMarkerText(entry: OpenMarker): string {
   return entry.kind === "literal" ? entry.marker : entry.char.repeat(entry.length)
 }
 
-/**
- * 从左到右扫描一遍，返回两样东西：
- * - `openStack`：扫描结束时仍然"开着"、需要在末尾补闭合符的自配对标记
- *   （`**`/`__`/`*`/`_`/反引号 run），按打开的先后顺序排列。
- * - `truncateAt`：第一个找不到 `]` 的 `[`/`![` 的起始位置（这类不参与
- *   补闭合符，直接从这里截断），没有就是 `null`。
- */
 function scanMarkers(
   text: string,
   protectedRanges: Array<[number, number]>,
@@ -115,8 +99,6 @@ function scanMarkers(
   const openStack: OpenMarker[] = []
   let truncateAt: number | null = null
   let cursor = 0
-  // `[`/`![` 不是自配对标记，不进 openStack（它们不参与"补闭合符"机制），
-  // 用这个函数内的局部变量单独追踪"当前有没有还没配对的方括号"。
   let bracketOpen: number | null = null
 
   while (cursor < text.length && truncateAt === null) {
@@ -134,25 +116,12 @@ function scanMarkers(
       const marker = match[0]
       const absoluteStart = cursor + match.index
 
-      // 反斜杠转义让紧跟着的这一个标点变成字面量，不再是潜在的语法起止符——
-      // 对所有标记类型（自配对的强调符号，也包括 `[`/`![`/`]`）一视同仁，
-      // 放在最前面统一拦掉，不要等到具体某种标记的分支里才想起来处理，
-      // 不然对 `\[也不是链接\]` 这种转义括号一样会误判。
       if (isEscaped(text, absoluteStart)) continue
 
       if (marker === "]") {
-        // 配对最近一个还开着的 `[`/`![`（这两种不进 openStack，只用这个
-        // 局部变量单独追踪，见下面 bracketOpen）。
         if (bracketOpen !== null) {
           const openStart = bracketOpen
           bracketOpen = null
-          // `]` 后面紧跟 `(` 是行内链接/图片语法的开始——中间的 URL 没写完
-          // （没有匹配的 `)`）之前，GFM autolink-literal 扩展会把这段裸
-          // URL 文字自己当成一个独立链接提前渲染出来，等 `)` 真正到达、
-          // `[text](url)` 被解析成一个完整的行内链接节点时，这个提前展示
-          // 的自动链接会被整个替换掉——同样是一次"已展示内容又变了"的
-          // 跳变。所以整个 `[...](` 到当前位置都视为还没确定，一起截断，
-          // 不进入这一帧的展示，等 `)` 到达再一起显示。
           const afterBracket = absoluteStart + marker.length
           if (text[afterBracket] === "(") {
             const closingParen = findNextOccurrence(text, ")", afterBracket + 1, protectedRanges)
@@ -165,7 +134,7 @@ function scanMarkers(
         continue
       }
       if (marker === "[" || marker === "![") {
-        if (bracketOpen !== null) continue // 已经有一个更早的方括号还没闭合，忽略嵌套的情况
+        if (bracketOpen !== null) continue
         const closingBracket = findNextOccurrence(text, "]", absoluteStart + marker.length, protectedRanges)
         if (closingBracket === null) {
           truncateAt = absoluteStart
@@ -181,9 +150,6 @@ function scanMarkers(
         continue
       }
 
-      // 剩下的只有未闭合的反引号 run（已闭合的都在 protectedRanges
-      // 里被跳过了）——没有 flanking/多倍关系，继续用简单的"跟栈顶
-      // 字符串完全相等就出栈，否则入栈"。
       const stackTop = openStack[openStack.length - 1]
       if (stackTop && stackTop.kind === "literal" && stackTop.marker === marker) {
         openStack.pop()
@@ -298,8 +264,6 @@ function delimiterCapability(
   const close =
     !beforeSpaceOrNonCjkPunctuation || (beforeNonCjkPunctuation && (afterSpaceOrNonCjkPunctuation || isCjk(after)))
 
-  // `_` 比 `*` 多一条"不能用作词内强调"的限制，两侧都紧贴字母数字/汉字的
-  // `_`（比如 `user_id`）会被这条规则同时判定成不能开也不能闭。
   if (char === "_") {
     return {
       canOpen: open && (isSpaceOrPunctuation(before) || !close),
@@ -331,20 +295,15 @@ function findNextOccurrence(
   return null
 }
 
-/** `*`/`_` 单独出现在行首、后面跟着空格或者到行尾都是同一个字符——
- * 分别对应列表项目符号（`* foo`）和分隔线（`***`/`- - -` 这类）。只有
- * `*`/`_` 这几种会被误判成块级语法，反引号 run 和 `[`/`![` 不会，
- * 不需要检查。`marker` 现在可能是一整个游程（比如 `****`），判断逻辑不
- * 依赖游程长度，跟原来按单字符/双字符区分时行为一致。 */
 function isListOrThematicBreakMarker(text: string, absoluteStart: number, marker: string): boolean {
   if (!"*_".includes(marker[0])) return false
   const lineStart = text.lastIndexOf("\n", absoluteStart - 1) + 1
   const beforeMarker = text.slice(lineStart, absoluteStart)
-  if (!/^ {0,3}$/.test(beforeMarker)) return false // 前面不是行首缩进，肯定不是块级标记
+  if (!/^ {0,3}$/.test(beforeMarker)) return false
 
   const lineEnd = text.indexOf("\n", absoluteStart)
   const restOfLine = text.slice(absoluteStart, lineEnd === -1 ? text.length : lineEnd)
-  if (marker.length === 1 && /^[*_-] /.test(restOfLine)) return true // 列表项目符号
+  if (marker.length === 1 && /^[*_-] /.test(restOfLine)) return true
   const bulletChar = marker[0] === "_" ? "_" : marker[0]
   const thematicBreakRe = new RegExp(`^(?:\\${bulletChar} *){3,}$`)
   return thematicBreakRe.test(restOfLine)
@@ -365,7 +324,6 @@ function isEscaped(text: string, absoluteStart: number): boolean {
   return backslashCount % 2 === 1
 }
 
-/** 找出文本里已经闭合的代码区间（围栏代码块 + 行内代码），扫描标记时跳过。 */
 function findProtectedRanges(text: string): Array<[number, number]> {
   const ranges: Array<[number, number]> = []
   let index = 0

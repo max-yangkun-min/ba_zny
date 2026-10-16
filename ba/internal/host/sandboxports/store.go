@@ -1,6 +1,3 @@
-// Package sandboxports answers which published host ports belong to a user's
-// sandbox. It is read-only: allocation and release stay with the Python pool
-// until the sandbox migration, and the Go gateway never creates schema.
 package sandboxports
 
 import (

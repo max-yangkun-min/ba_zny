@@ -63,7 +63,7 @@ class SandboxPortPool:
         self._host_port_start = host_port_start
         self._host_port_end = host_port_end
         self._host_id = get_host_id()
-        self._lock = threading.Lock()  # 进程内序列化分配、释放和对账
+        self._lock = threading.Lock()
 
         if conn is not None:
             self._sessionmaker = db.sessionmaker_for_connection(conn)
@@ -72,15 +72,7 @@ class SandboxPortPool:
 
         self._ensure_prefilled()
 
-    # ------------------------------------------------------------------
-    # Schema / prefill
-    # ------------------------------------------------------------------
 
-    # (表名, 老单列 PK, 复合 PK 之外的数据列 DDL, 数据列名)。老库 PK 是单列
-    # host_port，必须整表重建成 (host_id, host_port) 复合 PK——新代码
-    # 的 on_conflict_do_*(index_elements=[...]) 冲突目标要求存在完全匹配的唯一
-    # 约束，仅 ADD COLUMN 不改 PK 的话，升级后第一次 upsert 就报
-    # "ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint"。
     _LEGACY_REBUILDS = (
         (
             "sandbox_port_pool",
@@ -107,9 +99,6 @@ class SandboxPortPool:
             s.execute(stmt, rows)
             s.commit()
 
-    # ------------------------------------------------------------------
-    # User block allocation
-    # ------------------------------------------------------------------
 
     def _lock_pool(self, s: Session) -> None:
         if db.is_postgresql(s):
@@ -140,11 +129,8 @@ class SandboxPortPool:
                             return [PortBinding(port, port) for port, _ in block_rows]
                     block_rows = self._user_block(s, user_id, lock_rows=True)
                     if not block_rows:
-                        # A concurrent release may have changed a locked row.
-                        # End that read transaction before taking the pool lock.
                         s.rollback()
                         self._lock_pool(s)
-                        # Another worker may have allocated while we waited.
                         block_rows = self._user_block(s, user_id, lock_rows=True)
                     block = [port for port, _ in block_rows]
                     if not block:
@@ -172,15 +158,11 @@ class SandboxPortPool:
                             .values(user_id=user_id, allocated_at=now, released_at=None)
                         )
                         if db.rowcount(result) != len(ports):
-                            # Another process won some or all slots. Roll back
-                            # the entire block and select again in a fresh txn.
                             s.rollback()
                             continue
                         s.commit()
                         block = ports
                     else:
-                        # Conversation turns renew halfway through the grace period;
-                        # container creation forces renewal before Docker work.
                         now = time.time()
                         if renew or any(
                             allocated_at is None or allocated_at <= now - RENEW_AFTER_SECONDS

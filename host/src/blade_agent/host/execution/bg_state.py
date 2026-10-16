@@ -40,7 +40,6 @@ SYNTHESIZED_RESULT_FILE = "result.synthesized.json"
 STOP_REQUEST_FILE = "stop_request.json"
 NOTIFIED_FILE = "notified"
 
-#: How long a task may sit without a `pgid` file before it counts as failed to start.
 START_GRACE_SECONDS = 20.0
 
 
@@ -59,8 +58,6 @@ TERMINAL_STATUSES = frozenset(
 )
 
 
-# Only definite results justify starting a new agent run. Lost/cancelled
-# notices stay on disk for a later active loop, without keeping a poller alive.
 WAKE_STATUSES = frozenset({BgStatus.SUCCEEDED, BgStatus.FAILED})
 
 
@@ -177,8 +174,6 @@ def prepare_task_dir(task_dir: Path, *, command: str, meta: dict[str, Any]) -> N
     控制文件一律原子写：写了一半的 meta.json 对恢复扫描的破坏性和写了一半的
     result 一样大。
     """
-    # mkdir must be exclusive: a generated ID can collide with an existing
-    # task, including one created by another process. Never remove its state.
     task_dir.mkdir(parents=True, exist_ok=False)
     (task_dir / "artifacts").mkdir(exist_ok=True)
     atomic_write_text(task_dir / CMD_FILE, command)
@@ -288,9 +283,6 @@ def classify_result(
     if result.exit_code == 0:
         return BgStatus.SUCCEEDED, None
     if result.synthesized:
-        # The host inferred this, and recorded which verdict it reached. Trust
-        # that over re-deriving: a decided `failed` must not become `lost` just
-        # because it is being read again later.
         if result.synthesized_status:
             try:
                 status = BgStatus(result.synthesized_status)
@@ -307,9 +299,6 @@ def classify_result(
         return BgStatus.LOST, None
     if result.signal_forwarded and stop_request is not None:
         if stop_request.reason is StopReason.LOG_BUDGET:
-            # An automatic resource kill is not a user cancellation. The agent
-            # needs to see why, so it can shrink the command's output instead of
-            # assuming someone pressed stop.
             return BgStatus.FAILED, FailureReason.LOG_BUDGET_EXCEEDED
         return BgStatus.CANCELLED, None
     return BgStatus.FAILED, None
@@ -352,8 +341,6 @@ def derive_status(
         )
 
     if probe is Probe.UNKNOWN:
-        # Cannot tell. Hold the last known live status rather than inventing a
-        # terminal one; the caller retries on the next sweep.
         status = BgStatus.CANCELLING if stop_request is not None else BgStatus.RUNNING
         return BgSnapshot(meta=meta, status=status, stop_request=stop_request)
 
@@ -361,8 +348,6 @@ def derive_status(
         status = BgStatus.CANCELLING if stop_request is not None else BgStatus.RUNNING
         return BgSnapshot(meta=meta, status=status, stop_request=stop_request)
 
-    # MISMATCH: the wrapper is gone. Callers re-read the result file once before
-    # trusting this, which closes the "exited but rename not yet observed" gap.
     status = BgStatus.CANCELLED if stop_request is not None else BgStatus.LOST
     return BgSnapshot(meta=meta, status=status, stop_request=stop_request)
 

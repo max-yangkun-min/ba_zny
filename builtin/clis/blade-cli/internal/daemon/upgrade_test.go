@@ -73,7 +73,6 @@ func upgradeFixture(t *testing.T, payload []byte) (string, *httptest.Server) {
 	return exe, server
 }
 
-// 直接测 swap + 校验这一段，绕开 os.Executable（测试进程的可执行文件不能动）。
 func applyForTest(t *testing.T, exe, backend, expected string) error {
 	t.Helper()
 	base, err := httpBaseURL(backend)
@@ -174,7 +173,6 @@ func TestPathWritable(t *testing.T) {
 	if pathWritable("") {
 		t.Fatal("空路径必须判为不可写")
 	}
-	// 探测文件不能留下
 	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
 		t.Fatalf("探测留下了额外文件：%d", len(entries))
 	}
@@ -203,7 +201,6 @@ func TestChecksumHelpers(t *testing.T) {
 	}
 }
 
-// ---- 交接式升级 ----
 
 func TestSwapWithBackupRestoresOnFailure(t *testing.T) {
 	dir := t.TempDir()
@@ -212,7 +209,6 @@ func TestSwapWithBackupRestoresOnFailure(t *testing.T) {
 	if err := os.WriteFile(target, []byte("OLD"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// staged 不存在，第二次 rename 必然失败
 	if err := swapWithBackup(filepath.Join(dir, "missing"), target, backup); err == nil {
 		t.Fatal("staged 不存在时必须失败")
 	}
@@ -251,7 +247,7 @@ func TestRestoreBackupIsANoopWithoutBackup(t *testing.T) {
 	if err := os.WriteFile(target, []byte("CURRENT"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	restoreBackup(target+backupSuffix, target) // 没有备份
+	restoreBackup(target+backupSuffix, target)
 	got, _ := os.ReadFile(target)
 	if string(got) != "CURRENT" {
 		t.Fatalf("没有备份时不该动目标：%q", got)
@@ -294,13 +290,11 @@ func TestWaitForSuccessorRequiresConnectedState(t *testing.T) {
 		PID: os.Getpid(), MachineID: "m1", Key: "dk_a",
 		Linked: StateConnecting, AliveAt: 1,
 	})
-	// 复刻真实文件名，让 daemonPIDPath 能找到
 	if err := os.Rename(
 		filepath.Join(home, "daemon-m1-k.pid"), daemonPIDPath(cfg)); err != nil {
 		t.Fatal(err)
 	}
 
-	// 一直是 connecting，等到超时
 	done := make(chan error, 1)
 	go func() { done <- waitForSuccessorWithTimeout(cfg, os.Getpid(), 400*time.Millisecond) }()
 	select {
@@ -383,7 +377,6 @@ func TestApplyUpgradeRefusesWhenBusy(t *testing.T) {
 func TestApplyUpgradeRefusesWithoutConnectConfig(t *testing.T) {
 	dir := t.TempDir()
 	srv := newClientServer(dir, dir)
-	// 没有 clientCfg：不是通过 connect 起来的，没有 backend 可用
 	if _, err := srv.applyUpgrade(upgradeApplyParams{Force: true}); err == nil {
 		t.Fatal("没有连接配置时必须拒绝")
 	}

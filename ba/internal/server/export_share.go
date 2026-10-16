@@ -1,9 +1,5 @@
 package server
 
-// Export and public-share handlers for stage 1-18 (#2225).  They are kept
-// unregistered on purpose; #2226 owns the nginx/HTTP cut-over.  The callbacks
-// make this slice usable with both the current session reader and the history
-// projector introduced by the preceding migration slices.
 
 import (
 	"archive/zip"
@@ -50,10 +46,6 @@ type ExportSource struct {
 
 type ExportSourceResolver func(context.Context, string) (ExportSource, error)
 
-// errExportProjectLookupUnavailable distinguishes an Agent Board metadata
-// lookup failure from client-side export input errors.  The latter are 400s;
-// a database failure must remain a server error instead of being exposed as a
-// malformed request.
 var errExportProjectLookupUnavailable = errors.New("project session metadata lookup unavailable")
 
 type ExportShareOptions struct {
@@ -75,9 +67,6 @@ func (h *ExportShareHandler) CreateShareHandler() http.Handler {
 	if h == nil || h.options.Auth == nil || h.options.Database == nil {
 		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { writeExportError(w, 500, "share auth is not configured") })
 	}
-	// Creating a share only writes the server-local session_shares row. It does
-	// not need a daemon workspace delegate, so desktop-backed sessions keep the
-	// same metadata-only capability as local sessions.
 	return auth.RequireOwnedSession(h.options.Auth, h.options.Database, http.HandlerFunc(h.createShare))
 }
 
@@ -89,8 +78,6 @@ func (h *ExportShareHandler) RevokeShareHandler() http.Handler {
 	if h == nil || h.options.Auth == nil || h.options.Database == nil {
 		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { writeExportError(w, 500, "share auth is not configured") })
 	}
-	// Revocation is likewise scoped to the authenticated session and the local
-	// metadata table; it does not inspect or mutate a daemon workspace.
 	return auth.RequireOwnedSession(h.options.Auth, h.options.Database, http.HandlerFunc(h.revokeShare))
 }
 
@@ -262,10 +249,6 @@ func (h *ExportShareHandler) export(w http.ResponseWriter, r *http.Request) {
 		writeExportSourceError(w, err)
 		return
 	}
-	// Project exports promise an immutable Solution/runtime snapshot. Validate
-	// the complete tree before writing ZIP headers; otherwise a missing manifest
-	// or required SKILL.md would produce a successful-looking archive that the
-	// import path cannot restore.
 	if source.RequireSkillSnapshot {
 		if err := validateExportSolutionSnapshot(source, *session); err != nil {
 			writeExportError(w, http.StatusBadRequest, err.Error())
@@ -305,8 +288,6 @@ func (h *ExportShareHandler) export(w http.ResponseWriter, r *http.Request) {
 		if err := writeExportFileSafe(zw, f); err != nil {
 			var partial *exportPartialError
 			if errors.As(err, &partial) && partial.started {
-				// The ZIP header has already been emitted; continuing would return
-				// a valid-looking archive containing a truncated user file.
 				return
 			}
 			if !f.required {
@@ -417,22 +398,19 @@ func walkExportRoot(root, archive string, required, workspace bool, excludedRoot
 		}
 		rel, _ := filepath.Rel(root, path)
 		parts := strings.Split(filepath.ToSlash(rel), "/")
-		// Import sources are temporary metadata, never part of an export.
 		if len(parts) == 1 && strings.HasSuffix(archive, "/.blade") && strings.HasPrefix(entry.Name(), ".history-import-") && strings.HasSuffix(entry.Name(), ".zip") {
 			if entry.IsDir() {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		// The workspace root is user data; .blade and the metadata filename are
-		// platform-owned and are emitted from their authoritative roots below.
 		if workspace && parts[0] == "session_metadata.json" {
 			return fmt.Errorf("workspace contains reserved name: %s", path)
 		}
 		if workspace && parts[0] == ".blade" {
 			if len(parts) == 1 {
 				if entry.IsDir() {
-					return nil // inspect children; platform cache subdirectories are excluded below
+					return nil
 				}
 				return fmt.Errorf("workspace contains reserved name: %s", path)
 			}
@@ -540,9 +518,6 @@ func writeExportJSON(w http.ResponseWriter, status int, value any) {
 }
 
 func writeExportSourceError(w http.ResponseWriter, err error) {
-	// ResolveSource crosses the storage/runtime boundary. Preserve the same
-	// retryable/not-found statuses as the workspace handlers instead of turning
-	// a temporary Blade OS or database outage into a client-side 400.
 	switch {
 	case errors.Is(err, workspace.ErrUserHomeMissing),
 		errors.Is(err, ErrDaemonLookupUnavailable),

@@ -17,8 +17,6 @@ from .web import (
 )
 from ._util import json_error
 
-# 每条结果附带的正文片段长度。带上它，多数问题一次搜索就够答，
-# 不用再为每个链接跑一轮网页读取。
 _SNIPPET_CHARACTERS = 1200
 
 
@@ -50,7 +48,6 @@ def _coerce_published_after(value: Any) -> str:
     text = str(value).strip()
     if not text:
         return ""
-    # Exa 要 ISO 8601；用户和模型习惯写 YYYY-MM-DD，这里补齐。
     if len(text) == 10:
         return f"{text}T00:00:00.000Z"
     return text
@@ -60,9 +57,6 @@ class SearchToolProvider:
     name = "search"
 
     def __init__(self, config_provider: Callable[[], WebAccessConfig]) -> None:
-        # 存取配置的函数而不是配置本身：一次会话运行会把 provider 复制进自己的
-        # 工具表（ToolRegistry.subset），拿住配置快照的话，管理员换了密钥或者
-        # 关掉检索，正在跑的那轮还会继续用旧的直到结束。
         self._config_provider = config_provider
 
     def list_tools(self) -> list[ToolSpec]:

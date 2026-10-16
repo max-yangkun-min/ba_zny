@@ -15,17 +15,11 @@ import (
 )
 
 const (
-	// 内置 solution（host/.../solutions/builtin/elite-design）的 id 与角色。
 	eliteDesignSolutionID = "elite-design"
 	eliteDesignRoleID     = "elite-design-designer"
-	// 专业设计工作台的内置路由（apps/web 同源相对路径）。左侧对话列表里那条
-	// 设计任务点开的就是它，这里只把地址打印出来，不再推送右侧面板。
 	eliteDesignRoutePrefix = "/elite-design/"
-	// 设计会话工作区里存放原型产物的目录（spec.json + screens/*.html）。
 	eliteDesignSpecDir = "product-spec"
-	// 卡片标题的兜底长度：从需求首行截出来的短名，只为看板上一眼能认出来。
 	eliteDesignTitleMaxRunes = 24
-	// 专业设计很慢，补充内容那一轮同样可能跑很久，默认等待放宽到 30 分钟。
 	eliteDesignSendTimeout = 30 * time.Minute
 )
 
@@ -44,7 +38,6 @@ func newEliteDesignCmd() *cobra.Command {
 	return command
 }
 
-// eliteDesignTask 是本命令族要用到的看板卡片字段，使用平台看板 API。
 type eliteDesignTask struct {
 	ID         int    `json:"id"`
 	ProjectID  int    `json:"project_id"`
@@ -87,8 +80,6 @@ type eliteDesignURLOutput struct {
 	URL       string `json:"url"`
 }
 
-// eliteDesignTitle 从需求里截一个短标题当卡片名：取首个非空行，超长再截断。
-// 显式 --title 永远优先——调用方给的业务名比任何截断都准。
 func eliteDesignTitle(title, prompt string) string {
 	if trimmed := strings.TrimSpace(title); trimmed != "" {
 		return trimmed
@@ -120,7 +111,6 @@ blade elite-design create "$(cat 需求.md)" --title "二手书交易"`,
 			if prompt == "" {
 				return client.NewInputError("需求不能为空")
 			}
-			// 只有真的要派任务时才允许顺带把对话自己的看板建出来。
 			board, err := resolveBoardID(projectID, true)
 			if err != nil {
 				return err
@@ -173,9 +163,6 @@ func renderEliteDesignCreate(data any) string {
 	return b.String()
 }
 
-// loadEliteDesignTask 按任务号读卡片。本命令族对外只暴露"任务号"这一个标识，
-// 设计会话 id 在这里由卡片解析出来——返工和接管会把 session_id 换成最新一次，
-// 让调用方记任务号才不会指向一个已经不干活的旧会话。
 func loadEliteDesignTask(projectID, taskID string) (*client.Client, string, eliteDesignTask, error) {
 	var task eliteDesignTask
 	board, err := resolveProjectID(projectID)
@@ -193,8 +180,6 @@ func loadEliteDesignTask(projectID, taskID string) (*client.Client, string, elit
 	if err := api.Get(kanbanTaskPath(board, id), nil, &task); err != nil {
 		return nil, "", task, err
 	}
-	// 任务号是整个看板共用的编号空间。不认一下 solution，`show`/`play-*` 会把一条
-	// 普通任务会话带进专业设计工作台，`export` 还会去下别的任务会话的 product-spec。
 	if strings.TrimSpace(task.SolutionID) != eliteDesignSolutionID {
 		return nil, "", task, client.NewInputError(
 			"任务 #%d 不是专业设计任务（solution %q），请通过 lazy_tool_search / lazy_tool_run 的 kanban 能力操作它",
@@ -205,7 +190,6 @@ func loadEliteDesignTask(projectID, taskID string) (*client.Client, string, elit
 	return api, board, task, nil
 }
 
-// requireEliteDesignSession 取卡片当前的设计会话；还没开始跑的任务没有会话。
 func requireEliteDesignSession(task eliteDesignTask) (string, error) {
 	sessionID := strings.TrimSpace(task.SessionID)
 	if sessionID == "" {
@@ -315,9 +299,6 @@ func newEliteDesignStatusCmd() *cobra.Command {
 			}
 			sessionID := strings.TrimSpace(task.SessionID)
 			runtimeState := strings.TrimSpace(task.RuntimeState)
-			// 卡片说这一轮的结果，会话说此刻有没有人在改。两个都要看：交付之后
-			// 用户在工作台里继续聊，卡片一直停在 success，只看卡片会在原型改到
-			// 一半时报"已就绪"，让播放和导出拿到半成品。
 			sessionStatus := ""
 			if sessionID != "" {
 				detail, detailErr := getSessionDetail(api, sessionID)
@@ -326,9 +307,6 @@ func newEliteDesignStatusCmd() *cobra.Command {
 				}
 				sessionStatus = strings.TrimSpace(detail.Status)
 			}
-			// 就绪要会话明确停在 completed，不是"不在 running 就算好了"：交付后
-			// 的追加轮次可能停在 waiting_for_input / failed / interrupted，卡片
-			// 却一直是 success，那几种状态下原型都可能只改了一半。
 			sessionEditing := sessionStatus == "running" || sessionStatus == "created"
 			sessionSettled := sessionStatus == "completed"
 			out := eliteDesignStatusOutput{
@@ -338,8 +316,6 @@ func newEliteDesignStatusCmd() *cobra.Command {
 				ErrMsg:        strings.TrimSpace(task.RuntimeErrMsg),
 				SessionID:     sessionID,
 				SessionStatus: sessionStatus,
-				// 只认 success 为就绪。卡片状态 review 只说明这一轮跑完了，
-				// 失败和被停也会落到 review，拿它当就绪会把残缺原型当成交付。
 				Ready: runtimeState == "success" && sessionSettled,
 				Editing: sessionEditing || runtimeState == "queued" || runtimeState == "running" ||
 					(runtimeState == "" && (task.Status == "todo" || task.Status == "running")),
@@ -410,7 +386,6 @@ blade elite-design export 12 --out ./prototype.zip`,
 			if err != nil {
 				return err
 			}
-			// 复用 session copy-dir 的服务端打包：下载设计会话 product-spec/ 目录为 zip。
 			if err := downloadToFile(
 				api,
 				sessionDirectoryDownloadPath(sessionID, eliteDesignSpecDir),
@@ -472,7 +447,6 @@ blade elite-design play-story 12 us-checkout`,
 	return command
 }
 
-// Board API helpers belong to the remaining elite-design commands.
 func addProjectIDFlag(c *cobra.Command, target *string) {
 	c.Flags().StringVar(target, "project-id", "", "项目 ID（不填则用当前对话自己的看板）")
 }

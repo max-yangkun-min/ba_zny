@@ -117,7 +117,6 @@ describe("public config refresh", () => {
     expect(PUBLIC_CONFIG_REFRESH_INTERVAL).toBe(5 * 60_000)
   })
 
-  // 图片自愈和配置刷新是两个节奏：合并成一个常量后，拉长刷新间隔会顺手把 Logo 重试也拖慢。
   it("keeps asset recovery independent from the config refresh interval", () => {
     expect(PUBLIC_ASSET_RECOVERY_INTERVAL).toBe(30_000)
   })

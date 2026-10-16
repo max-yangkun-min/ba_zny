@@ -1,13 +1,6 @@
-/**
- * 开发者视图的全会话统计取数与类型。
- *
- * 这是内置 Web 的诊断能力，不进 SDK（#2581 I5）：类型定义在这里，不放到
- * `@blade-hq/agent-client`，哪怕它只是几个 interface。
- */
 
 import { apiFetch } from "../agent/api/client"
 
-/** 一个统计指标：value 为 null 表示缺少样本，sample_count 是它自己的分母。 */
 export interface SessionStatsMetric {
   value: number | null
   sample_count: number
@@ -21,10 +14,8 @@ export interface SessionStatsGroup {
     cancelled: number
     running: number
   }
-  /** 累加口径：并行与嵌套可能重复覆盖同一段墙钟时间。 */
   model_duration_ms: SessionStatsMetric
   ttft_ms: SessionStatsMetric
-  /** 首 token 投递延迟，与 provider TTFT 分开统计。 */
   first_token_delivery_ms: SessionStatsMetric
   tool_duration_ms: SessionStatsMetric
   compaction_duration_ms: SessionStatsMetric
@@ -50,7 +41,6 @@ export function getSessionStats(
   sessionId: string,
   init?: RequestInit,
 ): Promise<SessionStats> {
-  // 走 apiFetch（BladeClient 的薄封装）：原生 fetch 只靠 cookie，token 用户会 403。
   return apiFetch<SessionStats>(
     `/api/sessions/${encodeURIComponent(sessionId)}/stats`,
     init,

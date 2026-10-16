@@ -12,8 +12,6 @@ from enum import Enum
 import httpx
 
 
-# 两个工具共用这一句：管理员在一次运行中途关掉检索时，工具已经被复制进
-# 该次运行的工具表里撤不掉，只能靠这句话让智能体别再调。
 WEB_ACCESS_DISABLED_MESSAGE = (
     "联网检索当前不可用：没有配置，或者管理员刚刚关闭了它。"
     "本次对话内不会恢复，不要重复调用；需要外部资料时如实告诉用户。"
@@ -40,7 +38,6 @@ class FailureKind(str, Enum):
     """连上了但响应读不懂，例如反爬页面冒充正常返回。"""
 
 
-# 只有这几类换下一条路才有意义。
 RETRYABLE_KINDS = frozenset(
     {
         FailureKind.QUOTA,

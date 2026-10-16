@@ -24,8 +24,6 @@ export class V2Engine {
     if(job.kind==='generate')throw new ApiError('策略创作不读取行情，也不执行选股；请先生成完整草稿，之后单独进行小样本验证。',403);
     if(!Array.isArray(queries)||!queries.length||queries.length>20||queries.some(q=>!q||typeof q.key!=='string'||q.params!==undefined&&(!q.params||typeof q.params!=='object'||Array.isArray(q.params))))throw new ApiError('批量取数需要1至20个 {key,params} 请求');
     const results=[];
-    // The private SDK is serial. A batch removes sandbox command/network overhead,
-    // without overwhelming the provider or weakening per-security checks.
     for(const query of queries){
       this.guard(job);
       try{results.push({key:query.key,params:query.params||{},response:await this.data(job,query.key,query.params)});}
@@ -95,7 +93,6 @@ export class V2Engine {
       const persistTool=(tool:any,stage:string)=>{try{this.guard(job);const command=tool.arguments||'';const body={id:tool.id,name:tool.name,status:tool.status,executes_script:/python(?:3)?\s+[^\n]*compute\.py/.test(command),duration_ms:tool.duration_ms};const saved=this.store.db.prepare('INSERT OR IGNORE INTO v2_tool_events VALUES(?,?,?,?)').run(job.id,tool.id,stage,JSON.stringify(body));if(saved.changes&&stage==='result'&&body.executes_script&&tool.status==='done')this.store.event(job.id,'compute','策略计算脚本已执行，正在核对产物');if(saved.changes)this.store.event(job.id,'tool',`${tool.display_name||tool.name} · ${stage==='start'?'执行中':tool.status||'已返回'}`);}catch{}};
       session.on('toolCall',({toolCall})=>persistTool(toolCall,'start'));session.on('toolResult',({toolCall})=>persistTool(toolCall,'result'));
       for(const message of session.getState().messages)for(const tool of message.tool_calls||[])if(tool.status==='done')persistTool(tool,'result');
-      // SDK connect/create may return before the socket handshake completes.
       if(session.getState().connection!=='connected')await new Promise<void>((resolve,reject)=>{const timeout=setTimeout(()=>{off();reject(new ApiError('连接 Blade Agent 超时',504));},20000);const off=session.subscribe(()=>{if(session.getState().connection==='connected'){clearTimeout(timeout);off();resolve();}});});
       const cli=readFileSync(resolve('public/agent/trade_advisor_cli.py'),'utf8').replace('__APP_URL__',JSON.stringify(this.store.global().publicUrl)).replace('__TASK_CAPABILITY__',JSON.stringify(this.store.capability(job.id)));
       phase='业务 CLI 安装';this.store.event(job.id,'connect','实时连接已就绪，正在安装当前任务的业务 CLI');
@@ -193,8 +190,6 @@ export class V2Engine {
     this.store.finish(job.id,'completed',snapshot,null);return {saved:true,job_id:job.id};
   }
   async evaluate(job:Job){
-    // Historical qualitative decisions require an as-of membership universe.
-    // Today's membership must never silently replace that history.
     if(job.kind==='backtest')throw new ApiError(BACKTEST_CAPABILITIES.message,422);
     const rec=this.store.requireJob(job.owner,job.input.recommendation_id);if(rec.kind!=='recommend'||rec.status!=='completed')throw new ApiError('请选择已保存的推荐快照');
     const {evaluateRecommendation}=await import('./v2-returns.js');
@@ -209,7 +204,7 @@ export class V2Engine {
       for(const row of rows){if(this.working.size>=limit)break;if(this.working.has(row.id))continue;void this.execute(this.store.jobRow(row));}
       const ready=this.store.db.prepare("SELECT j.* FROM v2_jobs j LEFT JOIN v2_delivery d ON d.job_id=j.id WHERE j.status='completed' AND j.kind='recommend' AND j.notified=0 AND COALESCE(d.attempts,0)<3").all() as any[];
       for(const row of ready){const job=this.store.jobRow(row);if(!job.input.subscription_id)continue;try{this.store.deliver(job);}catch{this.store.db.prepare("INSERT INTO v2_delivery VALUES(?,?,'failed',?,1) ON CONFLICT(job_id) DO UPDATE SET status='failed',error=excluded.error,attempts=attempts+1").run(job.id,job.owner,'通知写入失败或账号禁用');}}
-    }catch{/* Next tick retries database/IO failures; tasks keep their persisted state. */}finally{this.pumping=false;}
+    }catch{ }finally{this.pumping=false;}
   }
   calendarCache:{at:number;days:string[]}|null=null;
   async probe(job:Job){
@@ -237,7 +232,6 @@ export class V2Engine {
       try{
         const user=this.store.actor(sub.owner);this.store.binding(user.id);const settings=JSON.parse(sub.body);
         if(clock>sub.time){this.store.db.prepare('INSERT OR IGNORE INTO v2_ticks VALUES(?,?,\'skipped\',NULL,?)').run(sub.id,day,'错过推荐时段，未自动补发');continue;}
-        // Calendar requests use a revocable session capability, never shared app credentials.
         const calendarJob=this.store.createJob(sub.owner,'review',{calendar_only:true},`calendar:${sub.id}:${day}`,null);
         let days:string[];
         try{days=(await this.data(calendarJob,'calendar',{start:day})).data;this.store.finish(calendarJob.id,'completed',{days},null);}catch(e){this.store.finish(calendarJob.id,'failed',null,'交易日历不可用');throw e;}

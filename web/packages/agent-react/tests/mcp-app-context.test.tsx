@@ -52,7 +52,6 @@ it("连续更新按接收顺序提交，不让较早请求覆盖较新状态", a
   const first = update({ content: [{ type: "text", text: "first" }] }, { mcpReq: { id: 1 } })
   await waitFor(() => expect(sessions.updateMcpAppContext).toHaveBeenCalledTimes(1))
   const second = update({ content: [{ type: "text", text: "second" }] }, { mcpReq: { id: 2 } })
-  // Drain the second request's immediately resolved reads without releasing the first.
   await new Promise<void>((resolve) => setTimeout(resolve, 0))
   release()
   await Promise.all([first, second])

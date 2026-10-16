@@ -21,9 +21,6 @@ import (
 
 type queueAttemptKey struct{ session, item string }
 
-// Successful publication is only an in-process optimization. After a restart
-// the same immutable attempt is reconciled and safely redelivered with its old
-// run/command ID. Neither this map nor a Python observer owns execution.
 type queueDispatcher struct {
 	business queueBusiness
 	history  func(context.Context, string) (sessions.History, error)
@@ -62,8 +59,6 @@ func (d *queueDispatcher) scan(ctx context.Context) error {
 
 func (d *queueDispatcher) dispatch(ctx context.Context, sid string, active *sync.Map) error {
 	q := d.business
-	// Physical device turns and recorded replay keep their existing retained
-	// capability; neither may accidentally enter the ordinary runner queue.
 	var user string
 	var replay sql.NullString
 	err := q.store.DB.QueryRowContext(ctx, "SELECT s.user_id,s.replay_state FROM sessions s WHERE s.id="+sqlBind(q.store.Postgres, 1), sid).Scan(&user, &replay)
@@ -129,8 +124,6 @@ func (d *queueDispatcher) dispatch(ctx context.Context, sid string, active *sync
 			}
 		}
 		if item.Status == chatqueue.Delivering && item.RunID != nil && (state.RunID != *item.RunID || state.Status != "running") {
-			// Read terminal proof before consuming, so a receipt appended just before
-			// run_end cannot be released and started as a new input.
 			if err = q.reconcile(ctx, sid); err != nil {
 				return err
 			}
@@ -145,7 +138,7 @@ func (d *queueDispatcher) dispatch(ctx context.Context, sid string, active *sync
 		if item.Status == chatqueue.Claimed && (snapshot.Paused || state.Status == "running" || state.MaintenanceRunID != "" || state.Status == "waiting_for_input") {
 			continue
 		}
-		uncertain := true // Existing claimed/delivering facts survive process restarts.
+		uncertain := true
 		if item.Error != nil {
 			retry, err := q.store.RetryAttempt(ctx, item)
 			if err != nil {
@@ -248,8 +241,6 @@ func (d *queueDispatcher) publish(ctx context.Context, user string, item chatque
 	if err == nil {
 		return nil
 	}
-	// Before the first send, preparation errors are known rejection. Once a send
-	// might exist, only its durable receipt/rejection can release this attempt.
 	var status *serverapi.StatusError
 	definitePreparation := errors.As(err, &status) && status.Code >= 400 && status.Code < 500
 	rejected := !uncertain && ((!delivered && definitePreparation) || errors.Is(err, runner.ErrQueueFull))

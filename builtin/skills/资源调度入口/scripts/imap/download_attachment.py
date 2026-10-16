@@ -76,15 +76,10 @@ def main():
             else:
                 filename = f"attachment_{len(saved) + 1}"
 
-            # 邮件附件文件名可控（含 `../`、绝对路径、Windows 设备名等），
-            # 直接 join output_dir 能写到目录外覆盖任意文件。先 basename
-            # 拿到纯文件名再 join；写之前再 realpath 校验最终路径仍在
-            # output_dir 下，跳过任何尝试越界的附件。
             safe_name = os.path.basename(filename) or f"attachment_{len(saved) + 1}"
             output_dir_real = os.path.realpath(args.output_dir)
             filepath = os.path.realpath(os.path.join(output_dir_real, safe_name))
             if not (filepath == output_dir_real or filepath.startswith(output_dir_real + os.sep)):
-                # 兜底：basename 后理论上不会越界，万一 symlink 等姿势仍逃出去就跳过。
                 continue
 
             payload = part.get_payload(decode=True)

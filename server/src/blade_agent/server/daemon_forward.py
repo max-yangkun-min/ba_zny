@@ -25,16 +25,11 @@ from .internal_http import internal_async_client
 
 logger = logging.getLogger(__name__)
 
-# daemon worker 上暴露的内部端点。非 daemon worker 通过它们转发。
 RPC_PATH = "/internal/daemon/rpc"
 ONLINE_PATH = "/internal/daemon/online"
 ONLINE_BATCH_PATH = "/internal/daemon/online-batch"
-#: 批量在线查询单次能带的最大 id 数。查询串是 GET，得防着超长 URL：
-#: 设备数远超这个值时分批问，仍然比逐台一次连接便宜得多。
 ONLINE_BATCH_MAX_IDS = 200
 
-# RPC 本身的 timeout 由调用方给出；这里只给协议层留一点余量，避免客户端
-# 比服务端更早放弃导致服务端继续等一个已经没人要的结果。
 _TRANSPORT_MARGIN_SECONDS = 5.0
 
 
@@ -184,7 +179,6 @@ def _error_from_response(response: httpx.Response, method: str) -> Exception:
     except ValueError:
         detail = ""
 
-    # 延迟导入避免循环：daemon_registry 会 import 本模块。
     from .daemon_registry import DaemonDisconnected, DaemonVersionError
 
     if response.status_code == 504:

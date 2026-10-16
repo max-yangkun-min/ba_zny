@@ -14,9 +14,7 @@ export function useReferenceCandidates(getScope: () => readonly [BladeClient, un
   if (!ref.current) ref.current = createReferenceCandidateController(readScope, { plugins, topics, files })
   const controller = ref.current
   const [client, identity, session, topic] = getScope()
-  // Cookie-auth hosts may change identity without changing client.token.
   useLayoutEffect(() => onInputCachesReset(client, controller.cancel), [client, controller])
-  // Fixed host scope tuple: client, auth identity, session and topic.
   // biome-ignore lint/correctness/useExhaustiveDependencies: Scope changes invalidate requests even when controller stays stable.
   useLayoutEffect(() => () => controller.cancel(), [controller, client, identity, session, topic])
   return controller

@@ -1,17 +1,5 @@
 import type { ComputerOS } from "@blade-hq/agent-client/internal"
 
-/**
- * 系统标识图标：一台显示器，屏幕里嵌着那个系统的标志。
- *
- * 用内联 SVG 而不是图标库：lucide 已经移除了品牌图标，拿 `AppWindow`、`Terminal`
- * 这类通用图标顶替，用户一眼看不出是哪个系统。内联也顺带满足离线部署要求
- * ——不引外部 CDN、不加新依赖。
- *
- * 三个标志的 viewBox 相差极大（30 / 1920 / 305），所以用**嵌套 svg** 把它们放进
- * 屏幕区域：各自保留原坐标系，由 viewBox 负责缩放，不用手算 transform。
- *
- * 默认 18px 是实际渲染比过的：16px 以下企鹅会糊成一团，看不出是什么。
- */
 
 const WINDOWS_PATH = "M4 4H14V14H4zM16 4H26V14H16zM4 16H14V26H4zM16 16H26V26H16z"
 
@@ -34,7 +22,6 @@ export function OSIcon({
   size = 18,
 }: {
   kind: ComputerOS
-  /** 悬停文案，给出完整的「系统/架构」——图标只够区分大类，架构看不出来。 */
   title: string
   size?: number
 }) {
@@ -62,9 +49,6 @@ export function OSIcon({
         <path d="M8 21h8M12 17v4" />
       </g>
       {shape ? (
-        // 嵌套 svg：每个标志用自己的 viewBox 缩进屏幕，不手算 transform。
-        // aria-hidden：可访问名字由外层的 title / aria-label 给出，
-        // 内层再报一次只会让读屏软件念两遍。
         <svg
           x="7"
           y="6"

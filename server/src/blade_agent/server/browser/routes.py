@@ -83,11 +83,6 @@ def _manager(websocket_or_request) -> BrowserChannelManager:
     return websocket_or_request.app.state.browser_manager
 
 
-# ---------------------------------------------------------------------------
-# WebSocket：插件接入
-# ---------------------------------------------------------------------------
-
-
 @router.websocket("/api/browser/ws")
 async def browser_ws(websocket: WebSocket) -> None:
     await websocket.accept()
@@ -127,7 +122,6 @@ async def browser_ws(websocket: WebSocket) -> None:
         )
         return
     user, record = resolved
-    # v3 PAT 无状态验证，没有本地 record；仅本地 key 才记录 last_used。
     if record is not None:
         get_api_key_last_used_buffer().push(record.id, datetime.now(timezone.utc))
 
@@ -258,11 +252,6 @@ def _binding_allowed(client: BrowserClient, item: Any) -> bool:
     return True
 
 
-# ---------------------------------------------------------------------------
-# REST：blade CLI 调用
-# ---------------------------------------------------------------------------
-
-
 class BrowserCommand(BaseModel):
     session_id: str
     action: str
@@ -318,11 +307,7 @@ async def get_browser_clients(
     return manager.clients_status(user_id=user_id)
 
 
-# ---------------------------------------------------------------------------
-# 插件分发：设置页「高级」区域的下载入口
-# ---------------------------------------------------------------------------
-
-_EXTENSION_IMAGE_DIR = Path("/app/browser-extension")  # release 镜像内的固定路径
+_EXTENSION_IMAGE_DIR = Path("/app/browser-extension")
 _CONFIG_JS_NAME = "config.js"
 _BUILD_ID_LEN = 8
 
@@ -330,7 +315,6 @@ _BUILD_ID_LEN = 8
 def _extension_dir() -> Path | None:
     if _EXTENSION_IMAGE_DIR.is_dir():
         return _EXTENSION_IMAGE_DIR
-    # 本地开发：向上找仓库根目录
     for parent in Path(__file__).resolve().parents:
         candidate = parent / "browser-extension"
         if candidate.is_dir() and (parent / ".git").exists():
@@ -363,9 +347,7 @@ async def download_extension(
     if source is None:
         raise HTTPException(404, "插件目录不存在，请检查部署")
     server_url = _public_server_url(request)
-    # 派生构建标识要遍历整棵插件目录，和打包一样是阻塞 IO，必须放进线程池。
     build_id = await asyncio.to_thread(_extension_build_id, source)
-    # 目录很小，每次现场打包，不做缓存
     content = await asyncio.to_thread(_build_extension_zip, source, server_url, build_id)
     return Response(
         content=content,
@@ -392,7 +374,6 @@ def _packaged_extension_config(config_path: Path, server_url: str, build_id: str
         source,
         count=1,
     )
-    # 注入构建标识：只用于状态展示（「更新已生效」的比对证据），不做版本准入。
     return re.sub(
         r'export const EXTENSION_BUILD_ID = ".*?";',
         f"export const EXTENSION_BUILD_ID = {json.dumps(build_id)};",

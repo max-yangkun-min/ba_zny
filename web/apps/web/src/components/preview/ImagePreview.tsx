@@ -2,8 +2,6 @@ import { apiFetchResponse, getBaseUrl } from "@/agent"
 import { ImageOff, Loader2 } from "lucide-react"
 import { useEffect, useState } from "react"
 
-// 内网离线部署场景：所有图片请求都带 credentials，简化 cookie-hydrated SSO 图片加载；
-// 不考虑外部 CDN CORS 场景（断网环境下不存在）。
 export function ImagePreview({ src }: { src: string }) {
   const [blobUrl, setBlobUrl] = useState<string | null>(null)
   const [error, setError] = useState(false)
@@ -12,7 +10,6 @@ export function ImagePreview({ src }: { src: string }) {
     const ac = new AbortController()
     let objectUrl: string | null = null
 
-    // Reset state on src change
     setBlobUrl(null)
     setError(false)
 

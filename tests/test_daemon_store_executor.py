@@ -52,7 +52,6 @@ def test_daemon_write_burst_keeps_default_executor_available(
 
     async def scenario():
         loop = asyncio.get_running_loop()
-        # More writers than shared workers reproduces the original starvation.
         loop.set_default_executor(
             ThreadPoolExecutor(max_workers=2, thread_name_prefix="shared-test")
         )
@@ -141,8 +140,6 @@ def test_daemon_write_burst_keeps_default_executor_available(
             )
             tasks.append(refresh_task)
             await asyncio.wait_for(refreshed.wait(), 2)
-            # Both an unrelated default-pool task and a real key query must finish
-            # while the write remains blocked, even after its caller is cancelled.
             probe, auth = await asyncio.wait_for(
                 asyncio.gather(
                     asyncio.to_thread(lambda: threading.current_thread().name),

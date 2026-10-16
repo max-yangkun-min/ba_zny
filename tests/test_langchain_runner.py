@@ -254,7 +254,6 @@ def test_runner_describe_action_returns_tool_schemas(tmp_path: Path, tool_dir: P
     assert "explode" in names
     assert "use_injection" in names
 
-    # Each tool must have name, description, and args_schema
     for tool_def in tools:
         assert "name" in tool_def
         assert "description" in tool_def
@@ -270,7 +269,6 @@ def test_runner_uses_tool_path_from_request_json(tmp_path: Path, tool_dir: Path)
     In Docker mode, this would be a container-visible path like
     /opt/blade/skills/<name>/tools.py; in local mode, a host path.
     """
-    # Symlink the tools.py to a different location to simulate container path remapping
     alt_dir = tmp_path / "remapped" / "skill"
     alt_dir.mkdir(parents=True)
     alt_tools = alt_dir / "tools.py"

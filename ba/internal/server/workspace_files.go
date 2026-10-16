@@ -1,9 +1,5 @@
 package server
 
-// This file contains the not-yet-routed handlers for issue #2222.  Keeping
-// registration separate from implementation is intentional: the cutover
-// issue owns the route table and can atomically switch each method from
-// Python to Go.
 
 import (
 	"bytes"
@@ -177,9 +173,6 @@ func (h *WorkspaceFileHandlers) readProtection(next http.Handler, queryToken boo
 	return protected
 }
 
-// workspaceVersionGuard is deliberately nested inside the session ACL. A
-// version check before authentication would disclose layout metadata for a
-// session the caller is not allowed to inspect.
 type daemonResolutionContextKey struct{}
 
 type cachedDaemonResolution struct {
@@ -217,8 +210,6 @@ func workspaceVersionGuard(
 			})
 			r = r.WithContext(ctx)
 			if daemon {
-				// BSS owns the workspace, so the local history loader cannot
-				// inspect its layout. Reuse this classification in the handler.
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -240,15 +231,10 @@ func resolveDaemonDelegate(ctx context.Context, sessionID string, resolver func(
 		return cached.delegate, cached.daemon, nil
 	}
 	if resolver == nil {
-		// A nil classifier is the local-only deployment mode.  Keep the
-		// ordinary resolver usable in that mode; only a classifier that
-		// explicitly identifies a daemon session can require an RPC delegate.
 		return nil, false, nil
 	}
 	userID := authenticatedUserID(ctx)
 	if ownerID, ok := auth.SessionOwnerFromContext(ctx); ok {
-		// ACL middleware authenticates the viewer, but daemon runtime lookup is
-		// keyed by the persisted session owner for shared/project sessions.
 		userID = ownerID
 	}
 	if userID == "" {
@@ -301,8 +287,6 @@ func (h *WorkspaceFileHandlers) listDir(w http.ResponseWriter, r *http.Request) 
 
 func (h *WorkspaceFileHandlers) readFile(w http.ResponseWriter, r *http.Request) {
 	if sessioncap.SessionID(authenticatedUserID(r.Context())) != "" {
-		// SVG and binary/native MIME can be active documents on direct navigation.
-		// Anonymous downloads must never run with the viewer's account origin.
 		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 	}
@@ -326,8 +310,6 @@ func (h *WorkspaceFileHandlers) readFile(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if err := h.Resolver.ServeFileForUser(r.Context(), authenticatedUserID(r.Context()), sessionID, rawPath, w, r, false); err != nil {
-		// ServeFile may have written headers/body for a successful response; all
-		// errors happen before that point in the current implementation.
 		writeWorkspaceError(w, err, false)
 	}
 }
@@ -447,19 +429,8 @@ func routeValues(r *http.Request, valueName string) (sessionID, tail string) {
 	sessionID = r.PathValue("session_id")
 	tail = r.PathValue(valueName)
 	if sessionID != "" {
-		// A wildcard value may intentionally begin with a slash when the
-		// client requested an encoded absolute /root path. Keep it intact so
-		// the workspace resolver can distinguish that namespace from a
-		// relative path.
 		return sessionID, tail
 	}
-	// Unit tests and callers using a custom router do not necessarily populate
-	// PathValue. Parse the stable API prefix as a compatibility fallback. The
-	// file-path value is shared by /files and /serve, so infer the marker from
-	// the URL rather than silently treating /serve as /files.
-	// Parse the escaped path so an encoded slash remains part of the wildcard
-	// value and an encoded slash/backslash in the session id cannot silently
-	// create a second path segment.
 	parts := strings.Split(strings.TrimPrefix(r.URL.EscapedPath(), "/"), "/")
 	if len(parts) < 3 || parts[0] != "api" || parts[1] != "sessions" {
 		return "", ""
@@ -469,18 +440,11 @@ func routeValues(r *http.Request, valueName string) (sessionID, tail string) {
 	if err != nil {
 		return "", ""
 	}
-	// When a handler is mounted behind a router that does not populate
-	// PathValue, the auth middleware falls back to ?session_id. Never let that
-	// compatibility path authorize one session while the URL targets another.
 	if querySession := r.URL.Query().Get("session_id"); querySession != "" && querySession != sessionID {
 		return "", ""
 	}
 	markers := []string{"ls", "download-dir"}
 	if valueName == "workspace_path" {
-		// Upload routes carry the destination directory in the same wildcard
-		// slot as directory listing/archive routes.  Keep the fallback parser
-		// aligned with the production route matcher when handlers are invoked
-		// directly by tests or a custom router without PathValue fields.
 		markers = []string{"ls", "download-dir", "upload"}
 	}
 	if valueName == "file_path" {
@@ -576,8 +540,6 @@ func writeWorkspaceError(w http.ResponseWriter, err error, archive bool) {
 	writeDetailError(w, status, message)
 }
 
-// writeDetailError matches FastAPI's {"detail": "..."} error shape while
-// keeping plain internal errors out of the response body.
 func writeDetailError(w http.ResponseWriter, status int, detail string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)

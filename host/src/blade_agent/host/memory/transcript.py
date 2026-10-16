@@ -22,7 +22,6 @@ def memory_message_text(content: Any) -> str:
 
 
 def memory_message(message: dict[str, Any]) -> dict[str, Any]:
-    # Explicit transcript fields exclude render/debug copies of image content.
     result = {
         key: message[key]
         for key in ("role", "name", "tool_call_id", "tool_calls")

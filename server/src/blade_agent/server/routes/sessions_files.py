@@ -118,7 +118,6 @@ def import_session(
         solution_id=requested_solution_id,
         solution_snapshot=solution_snapshot,
         solution_snapshot_biz_role_id=solution_snapshot_biz_role_id,
-        # Hub 方案（坐标总是 org/name）按请求者判可见；内置方案不取凭证
         registry_token=(
             get_registry_pat_for_user(user_id, bearer_token=auth.token) or auth.token
             if requested_solution_id and "/" in requested_solution_id
@@ -145,17 +144,14 @@ async def preview_as_pdf(
     转换结果按源文件 mtime+size 缓存，避免重复转换。
     需要沙盒镜像内安装 LibreOffice。
     """
-    # 会话鉴权及沙盒路径查询含同步数据库操作，必须在线程池执行（#2785）。
     ctx = await _require_session_sandbox_async(session_id, user_id)
     resolved = _resolve_sandbox_path(ctx.sandbox, file_path, user_home=ctx.user_home)
-    # 路径判定、workspace resolve 和缓存查找是一串 stat/readlink，合成一次线程往返。
     workspace, cached = await asyncio.to_thread(
         _resolve_pdf_cache_hit, resolved, ctx.sandbox
     )
     if cached is not None:
         return FileResponse(cached, media_type="application/pdf", headers={"Cache-Control": "no-cache"})
 
-    # 委托沙盒容器内的 soffice 转换
     engine = get_engine()
     runtime = engine._execution_runtime  # noqa: SLF001
     session_runtime = getattr(runtime, "runtime_for_session", None)

@@ -76,8 +76,6 @@ describe("MarkdownContent", () => {
     const header = container.querySelector(".blade-chat-codeblock-header span")
     expect(header?.textContent).toBe("python")
 
-    // 切到 static（消息说完）之后同样要反映最终的语言，不能停留在流式
-    // 过程中读到的旧值。
     rerender(<MarkdownContent mode="static">{"```python\nprint(1)\n```"}</MarkdownContent>)
     const headerAfterStatic = container.querySelector(".blade-chat-codeblock-header span")
     expect(headerAfterStatic?.textContent).toBe("python")

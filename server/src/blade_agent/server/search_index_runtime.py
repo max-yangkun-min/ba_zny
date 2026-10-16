@@ -19,18 +19,10 @@ from blade_agent.host.sessions.search_index import SessionSearchIndex
 
 logger = logging.getLogger(__name__)
 
-# Small cross-process contract shared with the Go search reader. Keeping this
-# beside ``.sessions.db`` avoids adding a second migration/schema owner during
-# the cutover. Writers replace the file atomically, so readers observe a
-# complete state document or the previous complete document.
 STARTUP_RECONCILIATION_STATE_FILE = ".search-index-startup.json"
 _STARTUP_PENDING = "pending"
 _STARTUP_READY = "ready"
 _STARTUP_ERROR = "error"
-# A failed marker write is retried once after a short delay.  If the retry
-# also fails, the in-memory fail-closed set remains until a later watcher or
-# startup request retries it again.  Keeping this bounded avoids an unbounded
-# timer/task per broken database while still covering transient outages.
 _FILE_MARKER_RETRY_DELAY_SECONDS = 0.25
 
 
@@ -55,22 +47,9 @@ class SearchIndexRuntime:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._request_lock = asyncio.Lock()
         self._request_tasks: set[asyncio.Task[None]] = set()
-        # ``asyncio.to_thread`` cannot be cancelled once its worker has
-        # started.  Keep detached request tasks strongly referenced so a
-        # caller cancellation cannot strand a marker between the DB commit and
-        # queue insertion.
         self._durable_tasks: set[asyncio.Task[None]] = set()
-        # Startup reconciliation runs after readiness and can overlap search
-        # requests.  Keep a short-lived process-local barrier so readers do
-        # not infer "complete" from the first durable marker while the rest of
-        # the startup candidate set is still being fenced.
         self._startup_reconciliation_active = False
         self._startup_reconciliation_generation: str | None = None
-        # A marker write can fail before the database has a chance to record a
-        # durable ``pending:`` generation.  Keep that request fail-closed in
-        # memory and make one bounded retry on the owning loop; subsequent
-        # watcher/startup requests may retry again without an unbounded timer
-        # or per-session retry counter.
         self._failed_file_requests: set[str] = set()
         self._file_retry_tasks: dict[str, asyncio.Task[None]] = {}
 
@@ -108,8 +87,6 @@ class SearchIndexRuntime:
         temporary: str | None = None
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            # Do not follow a malformed state symlink. Removing it is safe:
-            # this filename is owned exclusively by the search runtime.
             if path.is_symlink():
                 path.unlink()
             fd, temporary = tempfile.mkstemp(
@@ -156,16 +133,9 @@ class SearchIndexRuntime:
         if self._worker is None:
             self._stopping = False
             self._loop = asyncio.get_running_loop()
-            # Publish the pending state before the Python app yields
-            # readiness. Go may already be listening on the public port while
-            # this worker is being created, so an old ``ready`` marker must be
-            # invalidated first.
             if _owns_startup_reconciliation():
                 await asyncio.to_thread(self._write_startup_state, _STARTUP_PENDING)
             self._worker = asyncio.create_task(self._run(), name="search-index-worker")
-            # A synchronous integration callback can record a failed marker
-            # before the worker has an owning loop.  Once started, give those
-            # requests the same bounded retry as live watcher callbacks.
             for session_id in tuple(self._failed_file_requests):
                 self._remember_failed_file_request(session_id)
 
@@ -181,9 +151,6 @@ class SearchIndexRuntime:
             await asyncio.gather(*request_tasks, return_exceptions=True)
         while self._durable_tasks:
             durable_tasks = tuple(self._durable_tasks)
-            # Let an in-flight marker write finish and pair itself with a queue
-            # entry before shutting down.  Cancelling it here would recreate
-            # the orphan-marker race that this task set prevents.
             await asyncio.gather(*durable_tasks, return_exceptions=True)
         if worker is None:
             self._pending.clear()
@@ -197,8 +164,6 @@ class SearchIndexRuntime:
         except asyncio.CancelledError:
             pass
         self._pending.clear()
-        # Durable marker writes and one-shot retries have been drained above;
-        # no retry task can publish work after this point.
         self._failed_file_requests.clear()
         self._file_retry_tasks.clear()
         self._loop = None
@@ -213,9 +178,6 @@ class SearchIndexRuntime:
         cancelled = False
         pending_published = False
         try:
-            # ``start`` normally publishes this already. Direct in-process
-            # callers may invoke reconciliation without starting the worker,
-            # so publish it again before any candidate scan can yield.
             pending_published = await asyncio.to_thread(
                 self._write_startup_state, _STARTUP_PENDING
             )
@@ -235,8 +197,6 @@ class SearchIndexRuntime:
             )
         finally:
             self._startup_reconciliation_active = False
-            # A cancelled/stopping process leaves ``pending`` durable so the
-            # next process remains fail-closed until it fences its candidates.
             if not cancelled and not self._stopping:
                 await asyncio.to_thread(
                     self._write_startup_state,
@@ -271,10 +231,6 @@ class SearchIndexRuntime:
                 return None
 
         async def collect_file_projection_sessions() -> list[str] | None:
-            # A retained file projection is itself a startup reconciliation
-            # candidate even when its source workspace has disappeared.  Keep
-            # the method lookup defensive for lightweight index doubles used
-            # by embedders/tests predating this startup fence.
             collector = getattr(self.index, "session_ids_with_file_projections", None)
             if not callable(collector):
                 return []
@@ -319,9 +275,6 @@ class SearchIndexRuntime:
                 return None
             normalized: dict[str, str] = {}
             for session_id, token in result.items():
-                # Invalid entries are a broken writer response, not an
-                # intentionally omitted (deleted/moved) candidate.  Treat
-                # them as a failed batch instead of silently publishing ready.
                 if (
                     not isinstance(session_id, str)
                     or not isinstance(token, str)
@@ -335,12 +288,6 @@ class SearchIndexRuntime:
                 exc_info=True,
             )
             return None
-        # ``mark_files_stale_many`` intentionally skips sessions which
-        # disappeared or moved away between candidate collection and this
-        # call.  Those sessions are already reconciled by the writer (their
-        # derived rows are removed), so a returned set may be a subset of the
-        # candidates.  Returning an unknown/extra ID is still a broken writer
-        # contract and must fail closed rather than queueing an unfenced row.
         expected = set(session_ids)
         if not set(normalized).issubset(expected):
             logger.warning(
@@ -395,28 +342,16 @@ class SearchIndexRuntime:
                 file_candidates,
             )
             if self._stopping:
-                # Keep any committed markers pending for the next startup;
-                # enqueueing onto a worker that is being shut down is unsafe.
                 return False
 
             if file_tokens is None:
-                # No queue entry may be exposed until the complete candidate
-                # set has a durable fence. Leave the state non-ready so Go
-                # continues to fail closed and the next restart retries it.
                 return False
 
-            # A successful batch either fenced a candidate or intentionally
-            # removed it (the concrete writer returns no token for a session
-            # that disappeared or moved away).  Any transient in-memory
-            # failure for those candidates is no longer authoritative.
             self._failed_file_requests.difference_update(file_candidates)
 
             for session_id in stale_ids:
                 file_token = file_tokens.get(session_id)
                 if file_token is None:
-                    # The concrete writer removed a session which disappeared
-                    # during collection.  Do not enqueue even a conversation
-                    # rebuild for that invalid candidate.
                     continue
                 self._enqueue(
                     session_id,
@@ -480,10 +415,6 @@ class SearchIndexRuntime:
             name="search-index-marker-retry",
         )
         self._file_retry_tasks[session_id] = task
-        # A retry may already be inside ``to_thread`` when shutdown begins.
-        # Track it as durable work (rather than cancelling it with ordinary
-        # request wrappers) so stop() waits for the marker write before the
-        # database/runtime is closed.
         self._track_durable_task(task)
 
         def discard(done: asyncio.Task[None]) -> None:
@@ -515,9 +446,6 @@ class SearchIndexRuntime:
                 return
             marker_writer = getattr(self.index, "mark_files_stale", None)
             if not callable(marker_writer):
-                # Production indexes always expose the writer.  Keep the
-                # fail-closed state when a partial embedder does not, so a
-                # later startup/request can retry after it is upgraded.
                 return
             try:
                 candidate_token = await asyncio.to_thread(
@@ -537,8 +465,6 @@ class SearchIndexRuntime:
                 else None
             )
             if file_token is None:
-                # ``None`` is the writer's explicit invalid/disallowed-session
-                # result; its implementation removes any retained rows.
                 self._failed_file_requests.discard(session_id)
                 return
             self._failed_file_requests.discard(session_id)
@@ -570,10 +496,6 @@ class SearchIndexRuntime:
         files: bool,
         file_token: str | None = None,
     ) -> None:
-        # A file request is only safe when its durable generation marker was
-        # committed first. Keep this guard at the queue boundary as well as at
-        # the request entry points so a future caller cannot accidentally
-        # reintroduce an unfenced rebuild.
         if files and not file_token:
             files = False
         if not (conversation or files):
@@ -590,8 +512,6 @@ class SearchIndexRuntime:
         request.conversation |= conversation
         request.files |= files
         if files:
-            # Keep the newest durable generation.  A conversation-only request
-            # must not discard a file generation already waiting in the queue.
             request.file_token = file_token or request.file_token
 
     async def _request_async_impl(
@@ -625,19 +545,11 @@ class SearchIndexRuntime:
                             else None
                         )
                     except Exception:
-                        # Keep the request visible as incomplete and make one
-                        # bounded retry.  A later watcher/startup request can
-                        # retry again if the database remains unavailable.
                         logger.warning(
                             "failed to mark file search projection stale for %s",
                             session_id,
                             exc_info=True,
                         )
-                        # Never fall back to an unfenced file rebuild after a
-                        # durable marker write fails. Such a rebuild could
-                        # overwrite a newer generation's rows and completion
-                        # marker. A later watcher event or startup
-                        # reconciliation can safely retry it.
                         self._remember_failed_file_request(session_id)
                         marker_failed = True
                         files_queued = False
@@ -649,21 +561,12 @@ class SearchIndexRuntime:
                     marker_failed = True
                     files_queued = False
                 if file_token is None:
-                    # A writer may reject a session (for example, after it was
-                    # deleted or moved to another service) by returning no
-                    # token. Treat that like a failed durable write.
                     files_queued = False
                     if not marker_failed:
                         self._failed_file_requests.discard(session_id)
                 else:
-                    # A later successful marker supersedes any earlier failed
-                    # attempt and makes its one-shot retry obsolete.
                     self._failed_file_requests.discard(session_id)
             if self._stopping:
-                # A shutdown may race the blocking marker write.  Do not put
-                # work on a worker that is being drained. Keep a committed
-                # pending marker so the next process startup reconciles the
-                # source instead of advertising stale rows as complete.
                 return
             if not (conversation or files_queued):
                 return
@@ -719,14 +622,9 @@ class SearchIndexRuntime:
         try:
             await asyncio.shield(task)
         except asyncio.CancelledError:
-            # ``shield`` keeps the child alive; wait for the enqueue side of
-            # the pair before propagating cancellation to the caller.
             try:
                 await asyncio.shield(task)
             except BaseException:
-                # Preserve the caller's cancellation even if the durable
-                # operation itself failed while finishing its best-effort
-                # scheduling work.
                 pass
             raise
 
@@ -801,8 +699,6 @@ class SearchIndexRuntime:
         if running_loop is not None:
             return self._schedule_request_task(session_id, conversation, files)
 
-        # Synchronous startup/test callers have no event loop to block.  This
-        # path is only available before the worker has an owner loop.
         if not self._request_is_valid(session_id, conversation, files):
             return
         if running_loop is None:
@@ -860,10 +756,6 @@ class SearchIndexRuntime:
             return True
         if self._active_user_id == user_id:
             return True
-        # A marker write can fail before a durable ``pending:`` row exists.
-        # Keep the owning user's status fail-closed until a later marker write
-        # succeeds (or the session is removed).  Do this before the durable
-        # lookup so the transient failure is visible immediately.
         if user_id and self._failed_file_requests:
             try:
                 for session_id in tuple(self._failed_file_requests):
@@ -894,9 +786,6 @@ class SearchIndexRuntime:
                 if pending_marker_checker(user_id):
                     return True
             except Exception:
-                # A status read must fail closed when the durable marker table
-                # cannot be inspected; serving stale rows as complete is worse
-                # than temporarily showing the indexing indicator.
                 logger.warning(
                     "failed to inspect pending file-search markers for user %s",
                     user_id,
@@ -920,9 +809,6 @@ class SearchIndexRuntime:
                     await asyncio.to_thread(self.index.rebuild_conversation, session_id)
                 if request.files:
                     if request.file_token is None:
-                        # This should be unreachable because _enqueue fences
-                        # file requests, but keep the worker fail-closed if a
-                        # malformed request is ever injected directly.
                         logger.warning(
                             "skipping unfenced file search rebuild for session %s",
                             session_id,
@@ -935,19 +821,12 @@ class SearchIndexRuntime:
                             pending_token=request.file_token,
                         )
                     if not rebuild_committed and request.file_token is not None:
-                        # Keep the generation pending when no replacement was
-                        # committed (for example, a temporarily inaccessible
-                        # workspace). Go must continue reporting incomplete
-                        # results until a later retry succeeds.
                         logger.warning(
                             "file search rebuild did not commit for session %s; "
                             "leaving generation pending",
                             session_id,
                         )
             except asyncio.CancelledError:
-                # ``stop`` may cancel the worker while the blocking rebuild
-                # thread is still running. Leave the durable generation
-                # pending; a restart will reconcile it.
                 raise
             except Exception:
                 logger.warning(
@@ -956,9 +835,6 @@ class SearchIndexRuntime:
                     exc_info=True,
                 )
                 if request.file_token is not None:
-                    # Do not turn a failed projection into a normal timestamp:
-                    # old rows are still stale, so Go must keep reporting
-                    # indexing until a later rebuild commits.
                     logger.warning(
                         "leaving failed file search generation pending for session %s",
                         session_id,

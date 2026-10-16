@@ -107,7 +107,6 @@ export function AdminOverviewPage() {
             type="single"
             aria-label="时间范围"
             value={range}
-            // 单选再点一次会变成空串：范围不存在「都不选」，忽略它
             onValueChange={(value) => value && setRange(value as OverviewRange)}
             className="flex rounded-lg bg-muted p-1"
           >

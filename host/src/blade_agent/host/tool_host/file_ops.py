@@ -499,8 +499,6 @@ class FileToolProvider:
                     "PDF（.pdf）、Word（.docx/.doc）、PowerPoint（.pptx/.ppt）和 Excel（.xlsx/.xls/.xlsb）。"
                     "输出中的行号和 checksum 由工具自动添加，非原始文件内容。"
                     "文档类型（PDF/Word/PowerPoint/Excel）为只读，不可通过 Edit 修改。"
-                    # 大文件的分页/OfficeCLI/DuckDB 处理方式由系统提示的 <tool-guidance> 与
-                    # offset/limit/pages 参数说明统一承载，此处不再重复。
                 ),
                 parameters={
                     "type": "object",
@@ -743,14 +741,9 @@ class FileToolProvider:
                         temp_reader_path.unlink(missing_ok=True)
                     return _wrap_result(ToolResult(output=_image_not_sent_output(display)))
 
-            # --- Step 2: 图片文件（忽略 offset/limit）---
             if (
                 resolved_host_path.suffix.lower() in _IMAGE_EXTENSIONS
             ):
-                # 图片后缀必定命中上面的 should_export_for_local_reader，字节已由
-                # file_system.read_file_bytes 从运行时取回。这里不再回退到宿主读盘：
-                # 那条回退在沙盒会话里读的是 host 上的同名文件，而且是
-                # 同步 IO，会阻塞事件循环。
                 if sandbox_file_bytes is None:
                     if temp_reader_path is not None:
                         temp_reader_path.unlink(missing_ok=True)
@@ -800,7 +793,6 @@ class FileToolProvider:
                     temp_reader_path.unlink(missing_ok=True)
                 return image_result
 
-            # --- Step 3: PDF（Office 文档已在上方交给 OfficeCLI）---
             if detect_document_kind(reader_host_path) == "pdf":
                 try:
                     content, metadata = read_document(reader_host_path, pages=pages)
@@ -925,7 +917,6 @@ class FileToolProvider:
                     temp_reader_path.unlink(missing_ok=True)
                 return _wrap_result(result)
 
-            # --- Step 4: 普通文本文件 ---
             try:
                 with activation_scope(self._file_system, context.session_id):
                     result = await self._file_system.read_file(

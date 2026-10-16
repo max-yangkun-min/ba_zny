@@ -8,7 +8,6 @@ const CONNECTION_ERROR_DELAY_MS = 15_000
 
 type ConnectionNoticePhase = "hidden" | "recovering" | "failed"
 
-/** 短暂断线先静默，避免手机 App 从后台恢复时闪出错误。 */
 function useConnectionNoticePhase(connected: boolean): ConnectionNoticePhase {
   const [phase, setPhase] = useState<ConnectionNoticePhase>("hidden")
   const connectedRef = useRef(connected)

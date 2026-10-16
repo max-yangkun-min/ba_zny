@@ -10,14 +10,12 @@
  */
 
 const IMAGE_EXTS = [
-  // 静态
   ".png",
   ".jpg",
   ".jpeg",
   ".bmp",
   ".svg",
   ".heic",
-  // 动图（<img> 原生播放）
   ".gif",
   ".webp",
   ".apng",

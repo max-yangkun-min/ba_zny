@@ -25,7 +25,6 @@ import { countOpenTasks, countTasks, formatRelativeTime, summarizeTasks } from "
 
 type ProjectAction = (project: FactoryProject) => void
 
-/** 「项目」页：统计、搜索排序工具条、项目卡片网格。卡片操作菜单的开合只在这里管。 */
 export function ProjectListSection({
   projects,
   loading,
@@ -72,7 +71,6 @@ export function ProjectListSection({
       ? projects.filter((project) => projectSearchText(project).includes(keyword))
       : projects
 
-    // 置顶的项目永远排在最前，排序方式只决定其余项目之间的次序。
     return [...filtered].sort((a, b) => {
       if (a.is_favorite !== b.is_favorite) return a.is_favorite ? -1 : 1
       if (sortBy === "name") return a.name.localeCompare(b.name, "zh-CN")

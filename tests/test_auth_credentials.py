@@ -149,8 +149,6 @@ async def test_sdk_network_and_jwks_overload_mapping(monkeypatch, kind, failure)
 
     config = AuthConfig(oauth={"client_id": "ba", "client_secret": "test", "internal_endpoint": "http://oauth"})
     header = base64.urlsafe_b64encode(json.dumps({"alg": "RS256", "kid": "test"}).encode()).rstrip(b"=").decode()
-    # The network fails before signature validation; this merely has a valid
-    # JWT header so the real SDK attempts its JWKS fetch.
     token = "sk-blade-v3-" + "a" * 32 if kind == "pat" else header + ".e30.c2ln"
 
     def respond(request):
@@ -163,8 +161,6 @@ async def test_sdk_network_and_jwks_overload_mapping(monkeypatch, kind, failure)
         event_hooks={"response": [auth_setup._preserve_auth_upstream_error]},
     ) as client:
         auth = BladeAuth(config, provisioner=SimpleNamespace(), http_client=client)
-        # 0.4.20 hands the injected client down to JWKS and PAT alike, so both
-        # paths run through this deterministic transport and response hook.
         monkeypatch.setattr(auth_setup, "_auth", auth)
         monkeypatch.setattr(auth_setup, "_verify_provision_inflight", {})
         request = Request({"type": "http", "method": "GET", "path": "/api/sessions", "query_string": b"",

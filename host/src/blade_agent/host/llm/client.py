@@ -68,23 +68,13 @@ def _reasoning_decision(
     profile: LLMProfile, compat: OpenAICompat | None = None
 ) -> ReasoningDecision:
     level = normalize_reasoning_level(profile.reasoning_level)
-    # ``off`` 是开关语义，不是强度档位：它不需要出现在 reasoning_effort_map 里。
-    # 早期实现把它当普通档位查表，map 里没有就报「不支持该档位」，导致管理页
-    # 填了关闭也无法关掉思考。
     if level == "off":
-        # 服务端根本不能关时不能放行：``unsupported`` 会确定性 400，
-        # ``omit`` 没有可发送的开关（静默不发字段，用户以为关了）。
-        # 两者都按「不支持该档位」处理，让调用方回退到可用档位。
         if compat is not None and not compat.off_supported:
             raise LLMError(
                 f"模型 {profile.model} 不支持关闭思考，请重新选择可用档位。"
             )
         return ReasoningDecision("off")
     if level == "minimal" and not profile.reasoning_effort_map:
-        # Keep the portable request when this dialect can translate it to its
-        # nearest native effort (for example DeepSeek/Z.AI ``high``).  Only
-        # suppress it when no compatibility projection exists or the dialect
-        # has no expressible effort at all.
         if compat is None or compat.effort_for(level) is None:
             return ReasoningDecision(None)
     if level is None or not profile.reasoning_effort_map:
@@ -99,7 +89,6 @@ def _reasoning_decision(
     return ReasoningDecision(level, profile.reasoning_effort_map[level])
 
 
-# 错误类型在 errors.py 定义，这里保留导出，调用方无需关心内部拆分。
 __all__ = [
     "ContextLengthExceeded",
     "EmptyResponseError",
@@ -191,7 +180,6 @@ async def _chat_completion_stream(
     completions = client.chat.completions
     streaming_response = getattr(completions, "with_streaming_response", None)
     if streaming_response is None:
-        # Lightweight test doubles and third-party SDK shims may expose only create().
         yield await completions.create(
             **kwargs,
             extra_body=request_options.get("extra_body"),
@@ -264,8 +252,6 @@ def _result_from_non_stream_completion(
     if reasoning_details and not reasoning:
         reasoning = _reasoning_text_from_details(reasoning_details) or ""
     tool_calls = _stream_field(message, "tool_calls", []) or []
-    # 与流式路径保持一致：推理内容不是用户可见的最终回复。只有正文或
-    # 工具调用才算可用输出，reasoning-only 仍按空响应重试/隔离。
     if not content_text and not tool_calls:
         return None
 
@@ -464,16 +450,11 @@ def _resolve_dialect_for(
             "openai_reasoning_effort",
             "openrouter_reasoning",
         }:
-            # 这两个格式只有 effort 一个旋钮；服务拒绝 effort 字段时
-            # 没有任何可发送的思考开关，整个格式退化为 none。
             compat = replace(compat, thinking_levels=(), thinking_request_format="none")
         else:
             compat = replace(compat, thinking_levels=())
         overrides.append("supports_reasoning_effort=False")
     elif has_manual_reasoning_levels and compat.thinking_request_format == "none":
-        # 自动检测的保守结论不能永久压过管理员后续的显式配置。未知代理
-        # 没有可识别方言时，以 OpenAI reasoning_effort 作为人工映射的
-        # 默认承载格式；管理员仍可通过方言选择改成 OpenRouter 等格式。
         compat = replace(
             compat,
             thinking_request_format="openai_reasoning_effort",
@@ -536,7 +517,6 @@ def _build_request_kwargs(
     kwargs.update(thinking_kwargs)
     if profile.provider_order and "openrouter.ai" in profile.api_base.lower():
         extra_body["provider"] = {"order": profile.provider_order}
-    # 管理员的自由覆盖排在最后，用于应对代理对请求体的魔改。
     if profile.extra_body:
         extra_body.update(profile.extra_body)
     request_options = {"extra_body": extra_body} if extra_body else {}
@@ -559,19 +539,12 @@ def _reasoning_fallback(
         if isinstance(body, dict):
             body = body.get("message", body)
     match = _UNSUPPORTED_REASONING_LEVEL_RE.search(str(body or exc))
-    # OpenAI-compatible builders default an enabled, otherwise unconfigured
-    # reasoning request to ``medium``.  Use that same projected level as the
-    # fallback target instead of losing the retry when the profile is empty.
     requested = normalize_reasoning_level(profile.reasoning_level) or (
         "medium" if profile.enable_thinking else None
     )
     if not match or requested in (None, "off"):
         return None
     raw_list = match.group(1).split(";", 1)[0].strip(" []")
-    # Providers commonly terminate the advertised list with a sentence and
-    # append request metadata (for example ``high. Received: max``).  Keep
-    # that metadata out of the last advertised value even when no semicolon
-    # separates the two sentences.
     raw_list = re.split(r"(?<=[.!?])\s+(?=[A-Za-z])", raw_list, maxsplit=1)[0]
     advertised: list[str] = []
     entries = [
@@ -605,8 +578,6 @@ def _reasoning_fallback(
     ]
     if not allowed:
         return None
-    # 这里只用来取某个被拒的值作对比；off 不参与档位回退（在
-    # _reasoning_decision 里已处理），因此不传 compat 也无影响。
     rejected_wire = _reasoning_decision(profile).wire_value
     candidates = [(level, value) for level, value in allowed if value != rejected_wire]
     if not candidates:
@@ -711,8 +682,6 @@ class OpenAICompatLLMClient(LLMClientProtocol):
         )
         return prepare_messages_for_request(messages, resolution.compat)
 
-    # 空响应和断流共用同一份重试预算：两者都是"这次请求没拿到可用回复"，
-    # 分开计数会让循环上界和分支判断不一致，改动其一就会静默走到另一条错误路径。
     _RESPONSE_MAX_RETRIES = 3
 
     async def complete(
@@ -1015,7 +984,6 @@ class OpenAICompatLLMClient(LLMClientProtocol):
                                         )
                                 acc["pending_argument_deltas"].clear()
                     if first_output_at is not None:
-                        # Exclude transport teardown and local response assembly.
                         stream_duration_ms = round((time.monotonic() - first_output_at) * 1000)
             except APIError as exc:
                 if not _is_provider_empty_stream_error(exc):
@@ -1127,7 +1095,6 @@ class OpenAICompatLLMClient(LLMClientProtocol):
         if finish_reason:
             result["_finish_reason"] = finish_reason
         if stream_duration_ms is not None:
-            # One observed decode span shared by history and operational metrics.
             result["_stream_duration_ms"] = stream_duration_ms
         return result
 

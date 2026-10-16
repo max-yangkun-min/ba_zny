@@ -1,6 +1,5 @@
 import { Loader2 } from "lucide-react"
 
-// Preparation uses the same local indicator in Web, extensions and embedded chat.
 export function isPreparingReply(messages: readonly { role: string; kind?: string }[]): boolean {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]

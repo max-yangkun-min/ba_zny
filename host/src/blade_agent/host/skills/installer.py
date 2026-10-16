@@ -161,7 +161,6 @@ def upload_session_skill(
         overwritten = _remove_existing_target(target)
         os.rename(staging, target)
     except BaseException:
-        # 任何失败都要清理 staging，既有 target 完全不动
         _remove_existing_target(staging)
         raise
 

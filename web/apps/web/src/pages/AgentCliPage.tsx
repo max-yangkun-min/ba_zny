@@ -72,7 +72,6 @@ export function AgentCliPage() {
           setDefaultShellRuntime(isWindowsDaemon(daemon.os) ? "powershell" : "bash")
         }
       } catch {
-        // The terminal-session request below may still provide the daemon OS.
       }
     }
 
@@ -92,7 +91,6 @@ export function AgentCliPage() {
         method: "DELETE",
       })
     } catch {
-      // 关闭路径尽力而为；daemon 侧还需要 TTL 兜底。
     }
   }, [decodedDaemonId])
 
@@ -419,9 +417,6 @@ function TerminalTabView({
       pendingInputRef.current = []
       onStatusRef.current("终端已连接")
     }
-    // 后端先订阅再拉快照，这中间产生的输出会既走实时推送、又落在快照里。
-    // 每条实时分片带的 offset 是它的结束位置，快照的 offset 是快照的结束位置，
-    // 据此把已经被快照覆盖的分片丢掉；快照到达前先攒着，不能直接写进终端。
     let snapshotOffset: number | null = null
     let pendingChunks: { offset?: number; data: string | Uint8Array }[] = []
     const writeLiveChunk = (chunk: { offset?: number; data: string | Uint8Array }) => {

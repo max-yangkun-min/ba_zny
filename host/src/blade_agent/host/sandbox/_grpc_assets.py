@@ -26,8 +26,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# A cold-start burst must not retain one full platform binary per request.
-# Each process uploads at most two asset payloads concurrently.
 _asset_upload_semaphore = asyncio.Semaphore(2)
 
 
@@ -90,8 +88,6 @@ async def put_assets_if_changed(
 
     for asset in mode_only_mismatched:
         target = f"{base}/{asset.name}"
-        # 0775 的只读 bind mount 已满足 0755 所需的可执行权限；无需再对
-        # 只读挂载尝试 chmod（会返回 device or resource busy）。
         if present[target].mode & expected[target].mode == expected[target].mode:
             continue
         chmod_result = await provider._exec_on(

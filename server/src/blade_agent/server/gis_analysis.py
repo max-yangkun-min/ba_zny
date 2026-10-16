@@ -122,7 +122,6 @@ async def run_gis_analysis_chat_background(
         )
         observed_terminal = True
     except asyncio.CancelledError:
-        # This task only observes the runner. Disconnect/shutdown must not stop it.
         raise
     except LegacySessionLayoutError:
         log.warning("legacy session layout rejected for session %s", session_id)

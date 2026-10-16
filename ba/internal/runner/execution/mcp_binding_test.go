@@ -36,8 +36,6 @@ func (s mcpDaemonStarter) Attach(context.Context, *bsspb.AttachRequest, ...grpc.
 }
 
 func TestMCPDaemonStartsWithPrivateCredentialAndReusesAuthenticatedListener(t *testing.T) {
-	// Model Docker's listening port proxy with no daemon behind it: it accepts
-	// TCP and closes the connection until the authenticated BSS Start runs.
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

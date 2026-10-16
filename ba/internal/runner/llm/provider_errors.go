@@ -9,9 +9,6 @@ import (
 	"strings"
 )
 
-// HTTP failures, SSE error frames and JSON errors share the same envelope
-// classifiers. Keep the actual HTTP status: a 200 error must not acquire the
-// broader message-only context/image rejection rules reserved for 400/404.
 func providerResponseError(req Request, status int, body string) error {
 	if imageInputUnsupportedResponse(status, body) {
 		markModelTextOnly(req.URL, req.Model, req.VisionOverrideEpoch)
@@ -40,8 +37,6 @@ func errorDetails(body string) providerErrorDetails {
 	return envelope.Error
 }
 
-// Keep the legacy permanent-error precedence before recognizing throttling by
-// wording. Status alone is not sufficient for OpenAI-compatible gateways.
 func providerErrorCategory(status int, body string) string {
 	details := errorDetails(body)
 	code := strings.ToLower(details.Code)

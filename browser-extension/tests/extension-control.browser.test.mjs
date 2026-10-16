@@ -12,7 +12,6 @@ const require = createRequire(
   new URL("../../web/e2e-sdk/package.json", import.meta.url),
 );
 const { chromium, expect } = require("@playwright/test");
-// Reuse the WebSocket server bundled with the pinned Playwright test runtime.
 const pwRequire = createRequire(require.resolve("@playwright/test"));
 const coreRequire = createRequire(pwRequire.resolve("playwright"));
 const { wsServer } = require(
@@ -21,7 +20,6 @@ const { wsServer } = require(
     "lib/utilsBundle.js",
   ),
 );
-// Socket.IO is installed by the existing workspace test toolchain.
 const socketIoPackage = (await fs.readdir(path.join(root, "web/node_modules/.pnpm"))).find((name) => name.startsWith("socket.io@"));
 const { Server: SocketIOServer } = require(path.join(root, "web/node_modules/.pnpm", socketIoPackage, "node_modules/socket.io"));
 test("unpacked extension preserves conversation through native takeover and resume", async (t) => {
@@ -190,7 +188,6 @@ test("unpacked extension preserves conversation through native takeover and resu
       true,
       "CDP click must not cause human takeover",
     );
-    // Retargeting before replying would cancel the still-pending open on BA.
     const sourceWindowId = await worker.evaluate(async (id) => (await chrome.tabs.get(id)).windowId, (await getGroup()).activeTabId);
     const otherWindow = await worker.evaluate(() => chrome.windows.create({ url: "about:blank", focused: true }));
     const opened = await command("open", { url: url + "/page?agent" });
@@ -226,7 +223,6 @@ test("unpacked extension preserves conversation through native takeover and resu
   assert.equal(resume.path, "/api/browser-extension/sessions/original/send");
     assert.ok(resume.body.browser_safety_context.includes("上海"));
     assert.ok(!resume.body.browser_safety_context.includes("secret-password"));
-    // The native extension must also exclude its own key events.
     await command("click", { x: 160, y: 90 });
     const key = await command("key", { key: "Escape" });
     assert.equal(key.ok, true, JSON.stringify(key));
@@ -262,8 +258,6 @@ test("unpacked extension preserves conversation through native takeover and resu
         animations: "disabled",
       });
     assert.equal((await getGroup()).sessionId, "original");
-    // Real Chrome membership events: human descendants, independent tabs,
-    // native drag-equivalent group/ungroup, cross-task moves, close and end.
     const original = await getGroup();
     const nativeTab = (page) => worker.evaluate(async (url) => (await chrome.tabs.query({})).find((tab) => tab.url === url), page.url());
     const scopes = () => worker.evaluate(async () => (await chrome.storage.session.get("groupAssistantContexts")).groupAssistantContexts);
@@ -276,14 +270,11 @@ test("unpacked extension preserves conversation through native takeover and resu
     await expect(blank.locator("#blade-bot-mini-dock")).toBeVisible();
     assert.equal((await nativeTab(blank)).groupId, -1, "ordinary new tab with an opener must stay outside the task");
     assert.equal(await worker.evaluate(async (id) => (await chrome.storage.session.get("bindings")).bindings[id], blankTab.id), undefined);
-    // The explicit native "new tab in group" / drag-in path still opts in.
     await worker.evaluate(async ({ tabId, groupId }) => chrome.tabs.group({ tabIds: tabId, groupId }), { tabId: blankTab.id, groupId: original.groupId });
     await expect.poll(async () => (await scopes())[original.groupId]?.tabIds.length).toBe(2);
     await expect(blank.locator("#blade-bot-mini-dock")).toContainText("你正在操作");
     await blank.close();
     await expect.poll(async () => (await scopes())[original.groupId]?.tabIds.length).toBe(1);
-    // A page-created blank popup is a descendant even before its later URL
-    // arrives. Do not "fix" manual new tabs by filtering all blank URLs.
     const popupEvent = context.waitForEvent("page");
     await page.evaluate(() => { window.taskPopup = window.open("about:blank"); });
     const popup = await popupEvent;
@@ -358,8 +349,6 @@ test("unpacked extension preserves conversation through native takeover and resu
     await expect(page.locator("h1")).toHaveText("出差申请");
     assert.equal(creates, 2);
     assert.equal(requests.some((r) => r.path.includes("delete")), false);
-    // An open initiated by an existing BA conversation without a browser target
-    // is still allowed to establish its first task group on the server ack.
     socket.send(JSON.stringify({ type: "execute", id: "initial-open", action: "open", args: { url: url + "/page?initial" } }));
     await expect.poll(() => results.has("initial-open")).toBe(true);
     const initial = results.get("initial-open");

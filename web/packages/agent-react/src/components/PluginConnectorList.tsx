@@ -49,7 +49,6 @@ function PluginSwitch({
   checked,
   pending,
   disabled,
-  /** 首页的开关只是"这次输入的待选"，不是"已经启用"，措辞必须跟着分。 */
   draft = false,
   onToggle,
 }: {
@@ -128,8 +127,6 @@ export function PluginConnectorList({
       ) : null}
       {items.map((item) => {
         const label = sessionPluginLabel(item)
-        // 已经启用的行永远可以关掉：包被卸载/不在安装列表里时也得让用户收回授权，
-        // 否则他只能带着一个已经不可用的启用态，还看不到任何解释。
         const actionable = (!disabledReason && item.installed !== false) || item.active
         const pending = Boolean(inFlight[item.name])
         const checked = item.active
@@ -141,16 +138,9 @@ export function PluginConnectorList({
                 sessionId={item.iconSource === "account" ? null : sessionId}
                 plugin={item}
               />
-              {/* 长名称截断但仍能查到全名；开关固定宽度，不挤占文字。 */}
               <span className="min-w-0 flex-1 truncate text-[11px]" title={label}>
                 {label}
               </span>
-              {/* 配置入口就在这一行里，不另起一行写状态：
-                  已配置的用 hover 才出现的「更新配置」（静态态不摆一个天天点不动的
-                  链接，占位常隐所以行内不跳）；没填完/声明有问题的用常显的
-                  「填写配置」——那是用户此刻必须做的事，不能藏在 hover 里。
-                  配置加密存在服务端、按 user_id + 插件寻址（不按会话复制），填过一次
-                  每个会话都带着它，所以入口要一直找得到。 */}
               {item.auth_status === "expired" || item.auth_status === "login_required" || item.auth_status === "unavailable" ? (
                 <button type="button" disabled={!sessionId || busy} onClick={() => onEditConfig(item)} className="shrink-0 text-[10px] underline">
                   {item.auth_status === "expired" ? "登录已过期" : item.auth_status === "unavailable" ? "暂时不可用" : "未登录"}
@@ -183,13 +173,10 @@ export function PluginConnectorList({
                 checked={checked}
                 pending={pending}
                 draft={draft}
-                // 慢准备/慢激活期间开关必须仍然可点：用户是在取消它，不是在排队。
                 disabled={!actionable}
                 onToggle={(next) => onToggle(item, next)}
               />
             </div>
-            {/* 待选行没有服务端状态可言：说它「暂不可用」是凭空吓人。这一行只在
-                会话内、且真的有一个已提交但没跑起来的插件时才出现。 */}
             {!draft && item.active && item.status !== "valid" && item.status !== "required" ? (
               <div className="mt-0.5 flex items-center gap-2 pl-7 text-[10px] text-[hsl(var(--muted-foreground))]">
                 <span>{item.reason || "插件暂不可用"}</span>

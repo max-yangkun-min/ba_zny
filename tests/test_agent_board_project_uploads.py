@@ -613,8 +613,6 @@ async def test_project_bootstrap_reads_uploaded_files_in_project_workspace(
     assert "./docs/需求说明.md" in chat_messages[0]
     assert created_intents == [""]
     assert renamed_projects == []
-    # Runner finalization publishes titles through the durable log. The local
-    # observer must neither generate nor broadcast a competing title update.
     assert emitted_updates == []
     assert emitted_rooms == []
 

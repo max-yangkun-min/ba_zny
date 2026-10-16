@@ -150,7 +150,6 @@ async def test_disconnected_request_does_not_cancel_task_creation(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         await request
     finish.set()
-    # Yield to the admitted task, with no time-based sleeps.
     await asyncio.wait_for(finish.wait(), 1)
     await asyncio.sleep(0)
     assert completed == [True]

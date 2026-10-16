@@ -6,10 +6,6 @@ import { useMobileViewportHeight } from "./use-mobile-viewport-height"
 interface MobileShellProps {
   title?: ReactNode
   actions?: ReactNode
-  /**
-   * 内容区是否是页面的 main landmark。统一外壳里的页面自己渲染 `<main>`，
-   * 这里再包一层会出现嵌套的两个 main，读屏软件按地标导航时结构无效。
-   */
   mainLandmark?: boolean
   children: ReactNode
 }

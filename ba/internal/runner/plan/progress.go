@@ -1,5 +1,3 @@
-// Package plan updates PLAN.yaml after a runner step using the model's
-// update_plan_status tool. File I/O stays in the session execution environment.
 package plan
 
 import (
@@ -112,7 +110,6 @@ func Review(ctx context.Context, files Files, model Model, spec serverapi.RunSpe
 	} else {
 		messages = append(messages, map[string]any{"role": "user", "content": "根据以上对话进展，判断 plan 中哪些 step 的状态发生了变化。"})
 	}
-	// Plan review uses text evidence; never forward session media URLs.
 	options := provider.MessageOptions(credential.PlanLLMAPIBase)
 	options.SupportsVision = false
 	providerMessages, err := llm.NormalizeMessages(messages, options)
@@ -135,8 +132,6 @@ func Review(ctx context.Context, files Files, model Model, spec serverapi.RunSpe
 	if json.Unmarshal([]byte(response.ToolCalls[0].Function.Arguments), &payload) != nil {
 		return nil, nil
 	}
-	// The model judged the initial snapshot. Never overwrite a foreground edit
-	// based on that stale judgment. Keep the check and write under one lock.
 	mu := files.PlanMutex()
 	mu.Lock()
 	defer mu.Unlock()

@@ -6,12 +6,6 @@ import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { NavStoreGroup, ResolvedNavTab } from "@/lib/nav-tabs"
 
-/**
- * 「商店」分组行：悬停展开二级菜单、移开收起、键盘能进、点某项跳过去。
- *
- * 这里测的是我们自己接的那层（悬停开合、rail 不接悬停、关闭后焦点归位），
- * 以及"不能把用户正在输入框里打的字抢走"这条底线。
- */
 
 const navigate = vi.hoisted(() => vi.fn())
 const locationRef = vi.hoisted(() => ({ value: "/chat" }))
@@ -78,7 +72,6 @@ function pointerEvent(type: string): MouseEvent {
   return event
 }
 
-/** React 的 onMouseEnter/onMouseLeave 由 mouseover/mouseout 委托出来。 */
 async function hover(element: Element, type: "mouseover" | "mouseout") {
   await act(async () => {
     element.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true }))
@@ -104,18 +97,12 @@ async function pressKey(key: string, target?: EventTarget) {
   })
 }
 
-/** Radix 的焦点动作排在宏任务里（FocusScope 卸载时的回焦等），放一轮再看结果。 */
 async function settle() {
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 0))
   })
 }
 
-/**
- * 收起的宽限窗口（140ms）用假时钟推过去，不真等。**假时钟要包住整段交互**：
- * 它不会接管已经在真时钟上排好的定时器，中途才挂上，之前那次 mouseout 排下的
- * 收起定时器就推不动了。
- */
 async function withFakeClock(run: () => Promise<void>) {
   vi.useFakeTimers()
   try {
@@ -203,7 +190,6 @@ describe("StoreNavGroup", () => {
     await hover(trigger(), "mouseover")
     expect(document.activeElement).toBe(input)
 
-    // 指针划过链接、再离开链接——这几步在菜单语义的部件里都会把焦点搬到条目上。
     await pointer(links()[0], "pointermove")
     await pointer(links()[0], "pointerleave")
 
@@ -240,7 +226,7 @@ describe("StoreNavGroup", () => {
 
   it("键盘打开：焦点送进菜单，Tab 能接着走", async () => {
     render()
-    await click(trigger(), 0) // Enter/Space 触发的 click 没有指针 detail
+    await click(trigger(), 0)
 
     expect(isOpen()).toBe(true)
     expect(content()!.contains(document.activeElement)).toBe(true)
@@ -298,13 +284,9 @@ describe("StoreNavGroup", () => {
     await act(async () => {
       trigger().dispatchEvent(pointerEvent("pointerdown"))
     })
-    // 真实点击在 pointerdown 之后还会补一个 click：悬停已经把菜单打开了，这一次
-    // 不能再当"切换"用——否则菜单一开就关，而指针还停在触发器上（不会再触发
-    // mouseenter），看起来像点了没反应。它只把这次打开交接给点击。
     await click(trigger())
     expect(isOpen()).toBe(true)
 
-    // 交接之后再点一次才关。
     await click(trigger())
     expect(isOpen()).toBe(false)
   })

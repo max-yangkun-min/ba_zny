@@ -15,7 +15,6 @@ type RewindMode = "both" | "conversation" | "code"
 
 interface SkillRewindPickerProps {
   sessionId: string
-  /** Composer rect from the double-Esc gesture; null centers the popover. */
   anchorRect: DOMRect | null
   onClose: () => void
 }
@@ -45,7 +44,6 @@ function previewText(node: CheckpointNode): string {
   return raw || "(空消息)"
 }
 
-// Full (un-collapsed) message text, restored into the composer after a rewind.
 function previewSource(node: CheckpointNode): string {
   return node.content ?? node.content_preview ?? ""
 }
@@ -53,8 +51,6 @@ function previewSource(node: CheckpointNode): string {
 export function SkillRewindPicker({ sessionId, anchorRect, onClose }: SkillRewindPickerProps) {
   const queryClient = useQueryClient()
   const setRewindDraft = useSessionStore((s) => s.setRewindDraft)
-  // Block restore while the agent is running — it edits skill_data/ live, so a
-  // concurrent restore would race the agent's writes (mirrors SessionDetail).
   const isStreaming = useSessionState(sessionId, (s) => s.isStreaming)
   const commandRef = useRef<HTMLDivElement>(null)
 
@@ -73,8 +69,6 @@ export function SkillRewindPicker({ sessionId, anchorRect, onClose }: SkillRewin
     return list
   }, [data])
 
-  // 列表与模式两屏各是一个 Command（按 view 重新挂载，高亮回到第一项）；挂载后把焦点交给它，
-  // 方向键与回车立刻可用。
   // biome-ignore lint/correctness/useExhaustiveDependencies: view 是有意的触发依赖——换屏后重新聚焦新挂载的 Command
   useEffect(() => {
     commandRef.current?.focus()
@@ -84,28 +78,19 @@ export function SkillRewindPicker({ sessionId, anchorRect, onClose }: SkillRewin
     if (busy || isStreaming) return
     setBusy(true)
     try {
-      // linear=true: skill-editor rewinds drop everything after this point so
-      // the timeline stays fork-free (no branch management).
       const result = await sessionsApi.checkoutSession(sessionId, node.id, "before", mode, true)
       if (mode !== "code") {
-        // Put the rewound message back in the composer to re-send/edit.
         const draft = previewSource(node)
         setRewindDraft(sessionId, draft)
         await reloadSessionHistory(sessionId)
         await queryClient.invalidateQueries({ queryKey: ["checkpoints", sessionId] })
       }
-      // Only refresh files when the backend actually restored them (a session
-      // created before the feature was enabled has no snapshots → no-op).
       if (mode !== "conversation" && result.files_restored) {
         window.dispatchEvent(
           new CustomEvent("blade:workspace-files-changed", { detail: { sessionId } }),
         )
         await queryClient.invalidateQueries({ queryKey: ["file-tree", sessionId] })
       }
-      // A rewind can finish after a delayed/missed chat:end left this tab's
-      // streaming flag stale. Ask the server for the current run state instead
-      // of blindly clearing it, so a real run started from another tab stays locked.
-      // 整窗重载会一并对齐运行状态；恢复了对话的分支上面已经重载过，不再重复。
       if (mode === "code") await reloadSessionHistory(sessionId).catch(() => false)
       if (result.warning) toast.warning(result.warning)
       onClose()
@@ -119,7 +104,6 @@ export function SkillRewindPicker({ sessionId, anchorRect, onClose }: SkillRewin
     setView("modes")
   }
 
-  // 锚点：连按两次 Esc 时输入框的位置，弹层贴着它的上沿展开；没有位置时居中偏下。
   const anchorStyle: CSSProperties = anchorRect
     ? {
         position: "fixed",
@@ -156,7 +140,6 @@ export function SkillRewindPicker({ sessionId, anchorRect, onClose }: SkillRewin
           commandRef.current?.focus()
         }}
         onEscapeKeyDown={(event) => {
-          // 模式屏里 Esc 先退回列表，列表屏里才关闭。
           if (view === "modes") {
             event.preventDefault()
             setView("list")
@@ -174,7 +157,6 @@ export function SkillRewindPicker({ sessionId, anchorRect, onClose }: SkillRewin
             <Command
               key="list"
               ref={commandRef}
-              // cmdk 的方向键 / 回车挂在根上：根要能接住焦点（不进 Tab 序列）。
               tabIndex={-1}
               loop
               shouldFilter={false}
@@ -239,7 +221,6 @@ export function SkillRewindPicker({ sessionId, anchorRect, onClose }: SkillRewin
             <Command
               key="modes"
               ref={commandRef}
-              // cmdk 的方向键 / 回车挂在根上：根要能接住焦点（不进 Tab 序列）。
               tabIndex={-1}
               loop
               shouldFilter={false}

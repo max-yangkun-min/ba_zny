@@ -41,9 +41,6 @@ from .models import (
     RoomStage,
 )
 
-# 一次 seq 冲突重试的上限。冲突只发生在同一房间的并发写入之间，几个并发写者时
-# 重试一两次就能拿到位置；给到 8 次是为了留出突发并发的余量，超过就报错而不是
-# 无限重试——无限重试会把一次写入变成一个不会结束的请求。
 _SEQ_RETRY_LIMIT = 8
 
 
@@ -151,7 +148,6 @@ class ChatRoomStore:
         else:
             self._sessionmaker = db.get_sessionmaker(db_path)
 
-    # -- 房间 ---------------------------------------------------------------
 
     def create_room(
         self,
@@ -286,8 +282,6 @@ class ChatRoomStore:
         if name is not None:
             values["name"] = name
         if agent_turn_limit is not None:
-            # 夹在 [1, 上限]：0 会让智能体一句话也说不出来（第一条就到顶），
-            # 而无上限就等于把这道闸门拆了。
             values["agent_turn_limit"] = max(
                 1, min(int(agent_turn_limit), AGENT_TURN_LIMIT_MAX)
             )
@@ -301,7 +295,6 @@ class ChatRoomStore:
     def delete_room(self, room_id: str) -> bool:
         """硬删房间。成员与消息靠外键级联清理。"""
         with self._lock, self._sessionmaker() as s:
-            # SQLite 默认不强制外键，显式删子表，两个后端行为一致。
             s.query(ChatRoomMessageRow).filter(
                 ChatRoomMessageRow.room_id == room_id
             ).delete(synchronize_session=False)
@@ -316,7 +309,6 @@ class ChatRoomStore:
             s.commit()
             return bool(deleted)
 
-    # -- 成员 ---------------------------------------------------------------
 
     def add_member(
         self,
@@ -398,9 +390,6 @@ class ChatRoomStore:
             try:
                 s.commit()
             except IntegrityError as exc:
-                # 预查和插入之间隔着另一个 worker 的话，预查挡不住。唯一索引会拦下来，
-                # 这里把它翻译回同一个领域异常——上层已经知道怎么处理它（409），
-                # 让它冒成 500 只会把实情藏起来。
                 s.rollback()
                 if kind == "user":
                     raise ChatRoomMemberExists(f"已经在房间里了: {user_id}") from exc
@@ -528,7 +517,6 @@ class ChatRoomStore:
             )
             return None if row is None else _member_of(row)
 
-    # -- 内置适配器自己的游标（不属于房间契约，见 db_models 的说明） -----------
 
     def builtin_ingested_seq(self, member_id: str) -> int:
         with self._lock, self._sessionmaker() as s:
@@ -546,13 +534,10 @@ class ChatRoomStore:
                     )
                 )
             else:
-                # 只前进不后退：并发投递下后完成的那次可能拿的是更早的位置，
-                # 让它把游标拖回去会导致同一批消息被重复写进会话。
                 row.last_ingested_seq = max(int(row.last_ingested_seq or 0), seq)
                 row.updated_at = now
             s.commit()
 
-    # -- 消息 ---------------------------------------------------------------
 
     def append_message(
         self,
@@ -645,8 +630,6 @@ class ChatRoomStore:
             if before is not None:
                 query = query.filter(ChatRoomMessageRow.seq < before)
             if before is not None and after is None:
-                # 向前翻页取的是"紧挨着 before 的那一页"，所以先降序截断再翻回
-                # 升序；直接升序 limit 会拿到房间最开头的一页。
                 rows = (
                     query.order_by(ChatRoomMessageRow.seq.desc()).limit(limit).all()
                 )

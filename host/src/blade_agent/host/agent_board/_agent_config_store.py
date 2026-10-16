@@ -102,7 +102,6 @@ class AgentConfigStoreMixin:
         )
 
     def list_agent_configs(self, project_id: int) -> list[AgentBoardAgentConfig]:
-        # 带懒种子写副作用的"读"方法：按写方法对待（保留锁 + 可写事务）。
         with self._lock, self._sessionmaker() as s:
             self._upgrade_default_agent_config(project_id, s)
             rows = s.execute(
@@ -116,7 +115,6 @@ class AgentConfigStoreMixin:
             if rows:
                 s.commit()
                 return [_row_to_agent_config(r) for r in rows]
-            # Lazy seed for existing projects
             configs = self.seed_default_agents(project_id, s)
             s.commit()
             return configs

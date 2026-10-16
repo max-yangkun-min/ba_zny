@@ -188,7 +188,6 @@ func MigrateImages(workspace, sessionID string, includeSubagents bool) error {
 }
 
 func migrateImageFile(root *os.Root, name, sessionID string) error {
-	// Cheap fast path avoids locking unchanged histories; re-read under the lock.
 	data, err := readImageHistory(root, name)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -225,8 +224,6 @@ func migrateImageFile(root *os.Root, name, sessionID string) error {
 	return nil
 }
 
-// convertImageHistory is shared by offline migration and locked import.
-// It creates image assets but never writes the JSONL file itself.
 func convertImageHistory(root *os.Root, data []byte, sessionID string) ([]byte, error) {
 	var output bytes.Buffer
 	changed := false
@@ -275,7 +272,6 @@ func openImageHistoryLock(root *os.Root, name string) (*os.File, error) {
 var imageNodeType = regexp.MustCompile(`"type"\s*:\s*"image(?:_url)?"`)
 
 func hasInlineImages(data []byte, sessionID string) bool {
-	// Ignore prose and unrelated base64 values before decoding candidate JSONL lines.
 	for _, line := range bytes.Split(data, []byte("\n")) {
 		if !imageNodeType.Match(line) {
 			continue
@@ -318,7 +314,6 @@ func imageValueNeedsMigration(value any, sessionID string) bool {
 	return false
 }
 
-// Share the source contract between migration detection and conversion.
 func inlineImagePayload(node map[string]any) string {
 	if node["type"] == "image_url" {
 		if part, ok := node["image_url"].(map[string]any); ok {
@@ -401,8 +396,6 @@ func externalizeImageValue(root *os.Root, sessionID string, value any) (bool, er
 					part["detail"] = detail
 				}
 			}
-			// Migration preserves original bytes. Let the browser determine display
-			// dimensions, including EXIF orientation; Python derives model metadata.
 			for _, key := range []string{"source", "data", "mimeType", "mime_type"} {
 				delete(node, key)
 			}

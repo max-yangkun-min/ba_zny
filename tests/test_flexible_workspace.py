@@ -122,8 +122,6 @@ def test_porcelain_status_caps_changes_but_still_counts_everything() -> None:
 
     assert total == 51
     assert len(changes) == 10
-    # git 先输出已跟踪的变更再输出未跟踪的，所以截断只会丢未跟踪文件，
-    # `_needs_change_stats` 在截断后的列表上判断仍然准确。
     assert changes[0]["path"] == "tracked.txt"
     assert agent_board_git_routes._needs_change_stats(changes) is True
 
@@ -819,7 +817,6 @@ async def test_sandbox_git_runner_speaks_container_paths(tmp_path: Path) -> None
     )
     command, cwd = calls[-1]
     assert cwd == "/root/智能助手工作空间/app"
-    # 仓库自带的钩子由项目内容决定，平台的维护命令不执行它。
     assert command == "git -c core.hooksPath=/dev/null rev-parse --show-toplevel"
 
     result = ExecuteResult(output="fatal: 坏了", exit_code=128)
@@ -863,7 +860,6 @@ async def test_task_worktree_cleanup_removes_metadata_without_git(
     metadata = Path(_git(worktree, "rev-parse", "--absolute-git-dir"))
     assert metadata.parent.name == "worktrees"
 
-    # Git 操作搬进沙盒后，指针写的会是容器里的绝对路径。
     (worktree / ".git").write_text(
         f"gitdir: /root/{metadata.relative_to(home).as_posix()}\n",
         encoding="utf-8",
@@ -875,7 +871,6 @@ async def test_task_worktree_cleanup_removes_metadata_without_git(
     assert not metadata.exists()
     assert not task_workspace_is_registered(workspace, user_home=home)
     assert str(worktree) not in _git(project, "worktree", "list")
-    # 分支要留给主智能体接手。
     assert _git(project, "rev-parse", "--verify", workspace.branch)
 
 
@@ -1760,8 +1755,6 @@ async def test_project_subdirectory_refuses_branch_checkout(
         "_resolve_project_root",
         lambda *_args: (project, tmp_path, project_root),
     )
-    # checkout 先过「有没有智能体在跑」守卫；这里桩掉两个信号源，
-    # 不依赖同文件其他测试碰巧初始化过的全局 store（分片单跑时没有）
     monkeypatch.setattr(
         agent_board_git_routes,
         "get_agent_board_store",

@@ -184,8 +184,6 @@ func TestServeRetriesRejectedRunWriteWithoutRepeatingPreparation(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("expected history-busy rejection write")
 	}
-	// The endpoint now accepts requests. The existing rejected request must
-	// still finalize once; retrying preparation would execute it unexpectedly.
 	status.Store(http.StatusOK)
 	if err := writer.Close(); err != nil {
 		t.Fatal(err)

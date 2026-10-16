@@ -103,8 +103,6 @@ describe("启动协调", () => {
   })
 
   it("偏好请求挂着不返回也不挡就绪", async () => {
-    // 把偏好请求挂成永不 settle：如果有人把「等配置」写到 markReady 之前，
-    // 这条会超时失败，而只断言「调用过偏好请求」的写法照样通过。
     const pending = new Promise<never>(() => {})
     mocks.hydratePersistentDefault.mockImplementation(() => pending)
     mocks.user = { id: "user-1" }
@@ -124,8 +122,6 @@ describe("启动协调", () => {
   })
 
   it("预取结果能被资料门禁直接复用（同 key 同 queryFn，不会二次取数）", async () => {
-    // 断言的对象必须是「预取和门禁落在同一个 query 上」，而不是「预取参数等于某个
-    // 常量」——后者在门禁换成别的 key 时仍然通过，正是这个组合要防的漂移。
     const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query")
     const { userProfileQueryOptions } = await import("@/components/profile/user-profile-query")
     const { UserProfileGate } = await import("@/components/profile/UserProfileOnboarding")
@@ -134,7 +130,6 @@ describe("启动协调", () => {
     mocks.user = { id: "user-1" }
 
     const { startAppBootstrap } = await loadBootstrap()
-    // bootstrap 通过 getActiveQueryClient() 取 client；这里让它拿到同一个实例
     mocks.prefetchQuery.mockImplementation((options: unknown) =>
       queryClient.prefetchQuery(options as never),
     )
@@ -157,7 +152,6 @@ describe("启动协调", () => {
       )
     })
 
-    // 预取已经填好缓存，门禁同步拿到数据，不会为同一个 key 再发一次请求
     expect(container.textContent).toBe("门禁已放行")
     expect(mocks.getUserProfile).toHaveBeenCalledTimes(1)
     expect(queryClient.getQueryCache().findAll()).toHaveLength(1)

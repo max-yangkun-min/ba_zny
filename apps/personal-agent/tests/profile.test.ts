@@ -101,7 +101,6 @@ test('后台新邮件和身份查询主动刷新名称；未知投递重试冻�
     let cancelled = false; let resolved!: (identity: unknown) => void;
     s.engine.blade.client = () => ({ auth: { getMe: () => new Promise(done => { resolved = done; }) } }) as unknown as BladeClient;
     const sending = mail.send('alice', { ...input, requestId: 'cancelled' }, async () => [], () => { if (cancelled) throw new Error('cancelled'); });
-    // Attachment resolution and identity loading are separate async boundaries.
     await Promise.resolve();
     cancelled = true;
     resolved({ id: 'alice', display_name: '新姓名' });

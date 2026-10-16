@@ -54,8 +54,6 @@ func readRootEntriesAfterAt(workspace, sessionID string, offset int64, line uint
 	return readRootEntriesAfterWithOptions(func(relative string) (*os.File, error) { return openRelativeAt(fd, relative) }, offset, line, identity, materialize)
 }
 
-// openSessionHistoryDirectory is shared by history reads and the writer. Every
-// untrusted session component is opened relative to the preceding directory.
 func openSessionHistoryDirectory(workspace, sessionID string) (int, error) {
 	workspaceFD, err := openDirectoryPathNoFollow(workspace)
 	if err != nil {
@@ -65,8 +63,6 @@ func openSessionHistoryDirectory(workspace, sessionID string) (int, error) {
 
 	sessionFD, err := openDirectoryAt(workspaceFD, sessionID)
 	if errors.Is(err, os.ErrNotExist) {
-		// The session root itself is absent.  This is a normal missing-session
-		// lookup (404), not a present session using the retired layout (410).
 		return -1, os.ErrNotExist
 	}
 	if err != nil {
@@ -74,9 +70,6 @@ func openSessionHistoryDirectory(workspace, sessionID string) (int, error) {
 	}
 	defer unix.Close(sessionFD)
 
-	// SessionManager's modern-layout predicate requires both directories. A
-	// missing session is distinct from an indexed legacy session: the former is
-	// 404, the latter is 410 at the HTTP boundary.
 	if err := requireDirectoryAt(sessionFD, "workspace"); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return -1, ErrLegacySessionLayout
@@ -94,9 +87,6 @@ func openSessionHistoryDirectory(workspace, sessionID string) (int, error) {
 
 	historyFD, err := openDirectoryAt(bladeFD, "history")
 	if errors.Is(err, os.ErrNotExist) {
-		// A modern session can be observed between index creation and the first
-		// history write. Treat it as an empty history, matching ReadHistory's
-		// missing session.jsonl behavior.
 		return -1, errHistoryNotCreated
 	}
 	if err != nil {
@@ -115,9 +105,6 @@ func openSessionHistoryRoot(workspace, sessionID string) (*os.Root, error) {
 	}
 	defer unix.Close(historyFD)
 
-	// os.Root supplies the writer's relative file operations. Check its
-	// directory identity against the descriptor-safe walk before using it:
-	// the path can change between the walk and OpenRoot.
 	root, err := os.OpenRoot(filepath.Join(workspace, sessionID, ".blade", "history"))
 	if err != nil {
 		return nil, err

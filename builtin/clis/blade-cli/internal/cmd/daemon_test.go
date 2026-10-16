@@ -25,7 +25,7 @@ func TestSandboxDaemonTokenIsNotInherited(t *testing.T) {
 	}
 	for _, env := range [][]string{nil, os.Environ()} {
 		child := exec.Command(os.Args[0], "-test.run=^TestSandboxDaemonTokenIsNotInherited$", "--", "token-child")
-		child.Env = env // nil inherits; explicit env mirrors command and terminal spawns.
+		child.Env = env
 		output, err := child.Output()
 		if err != nil {
 			t.Fatalf("child inherited daemon token: %v: %s", err, output)
@@ -40,13 +40,9 @@ func TestDaemonVersionLabel(t *testing.T) {
 	cases := []struct{ version, commit, want string }{
 		{"dev", "bc3ad71d1", "dev (bc3ad71d1)"},
 		{"v2610.0.0", "abc1234", "v2610.0.0 (abc1234)"},
-		// 老记录没有 commit 字段，只显示版本
 		{"dev", "", "dev"},
-		// 未注入时的占位值不该显示出来
 		{"dev", "unknown", "dev"},
-		// 长 sha 截断
 		{"dev", "0123456789abcdef", "dev (012345678)"},
-		// 完全没有版本的老记录
 		{"", "abc", "legacy"},
 	}
 	for _, tc := range cases {
@@ -87,7 +83,6 @@ func TestDaemonListHeadersCoverEveryIdentifyingField(t *testing.T) {
 			t.Fatalf("daemon list 少了 %s 这一列", header)
 		}
 	}
-	// 表头与数据行的格式串必须一致，否则列会错位
 	if strings.Count(text, "%-10s  %-8s  %s  %-30s  %-22s  %-38s  %s") != 1 ||
 		strings.Count(text, "%-10s  %-8d  %s  %-30s  %-22s  %-38s  %s") != 1 {
 		t.Fatal("表头与数据行的列宽对不上")
@@ -101,8 +96,6 @@ func TestDaemonCommandAcceptsTCPOnly(t *testing.T) {
 	cmd := newDaemonCmd()
 	cmd.SetArgs([]string{"--tcp", "127.0.0.1:0", "--workspace", t.TempDir(), "--home", t.TempDir()})
 	err := cmd.Execute()
-	// 缺 token 时 daemon.Run 明确报错，说明命令确实进入了 listen 模式；
-	// 若退回 cmd.Help() 这里会是 nil。
 	if err == nil || !strings.Contains(err.Error(), "tcp token is required") {
 		t.Fatalf("tcp-only dispatch did not reach daemon.Run: err=%v", err)
 	}

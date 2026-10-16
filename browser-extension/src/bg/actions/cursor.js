@@ -1,11 +1,7 @@
 import { executeScript } from "../control.js";
-// 动作公共依赖：ref → 坐标解析、幻影光标移动。
-// 拆分自 background.js（见 docs/specs/260710-browser-control-optimization/background-refactor-plan.md）。
-// click/drag/scroll/upload/type 等动作共用。
 import { sleep, parseFrameRef } from "../util.js";
 import { updateCursor } from "../indicators.js";
 
-/** 解析 ref 元素的可点击坐标（含上传按钮拦截、可见性/遮挡校验）。自包含注入脚本。 */
 export async function getElementCoords(tabId, refId, options = {}) {
   const results = await executeScript({
     target: { tabId },
@@ -108,7 +104,6 @@ export async function getElementCoords(tabId, refId, options = {}) {
   return results[0]?.result || { error: "Script failed" };
 }
 
-/** 把幻影光标移到 ref 元素（失败时回退到 fallbackPoint）。 */
 export async function moveCursorToRef(tabId, refId, fallbackPoint) {
   if (refId) {
     const coords = await getElementCoords(tabId, refId, { allowFileInput: true, visualOnly: true });
@@ -126,7 +121,6 @@ export async function moveCursorToRef(tabId, refId, fallbackPoint) {
   return null;
 }
 
-/** 把光标移到上传触发控件（识别 ant/el upload 结构），失败回退到 ref。 */
 export async function moveCursorToUploadTarget(tabId, refId) {
   if (!refId) return null;
   const parsed = parseFrameRef(refId);
@@ -191,7 +185,6 @@ export async function moveCursorToUploadTarget(tabId, refId) {
   return moveCursorToRef(tabId, refId);
 }
 
-/** 把光标移到当前聚焦元素中心。 */
 export async function moveCursorToFocusedElement(tabId) {
   try {
     const result = await executeScript({

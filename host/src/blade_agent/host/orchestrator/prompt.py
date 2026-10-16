@@ -164,18 +164,12 @@ def _collect_tree_lines(base: Path, *, max_depth: int, max_entries: int) -> list
         if state["truncated"]:
             return
         try:
-            # 先用 islice 限制读取量再排序：避免某个目录条目极多时把整个目录读进来
-            # 全量 stat + 排序。多读一条用于判断是否需要「省略」标记。
             visible = (p for p in dir_path.iterdir() if not p.name.startswith("."))
             capped = list(islice(visible, max_entries + 1))
             children = sorted(
                 capped, key=lambda p: (not _is_real_dir(p), p.name.lower())
             )
         except OSError as error:
-            # 根目录列不出来 = 整次扫描没完成，必须往上抛：吞掉会让上层拿到空
-            # 结果，当成"工作区已确认为空"去追加 removed。
-            # 子目录列不出来是另一回事，那时根目录已经读到了，少一层子节点仍是
-            # 一份真实的树，不该让整棵树降级。
             if depth == 1:
                 raise WorkspaceTreeScanError(str(error)) from error
             return

@@ -22,7 +22,6 @@ vi.hoisted(() => {
   })
 })
 
-// 精简模式的虚拟列表由宿主注入：这里换成把全部行按 100px 排开的桩
 vi.mock("../../src/chat/runtime/environment", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../src/chat/runtime/environment")>()
   return {
@@ -301,8 +300,6 @@ describe("LiteMessageList 新发言顶置", () => {
         ?.getBoundingClientRect().top,
     ).toBe(24)
 
-    // 先排入一次常规维护，再模拟手机软键盘收起；resize 必须把待执行任务
-    // 升级为重新落位，不能因为共用同一个 animation frame 而被丢掉。
     act(() => {
       root.render(
         <LiteMessageList
@@ -324,14 +321,12 @@ describe("LiteMessageList 新发言顶置", () => {
     })
 
     expect(scroller.scrollTop).toBe(800)
-    // useMessagePin 为避免底部 clamp 的 1px 抖动，额外留出 1px。
     expect(Number.parseFloat(spacer.style.height)).toBe(401)
     expect(
       container.querySelector<HTMLElement>("[data-lite-row-key='local-user-request-2']")
         ?.getBoundingClientRect().top,
     ).toBe(24)
 
-    // 内容行消失造成的夹位也必须重新落位，不能只补 spacer。
     scroller.scrollTop = 700
     act(() => {
       root.render(
@@ -362,7 +357,6 @@ describe("LiteMessageList 新发言顶置", () => {
     )
     expect(spacer.style.height).toBe("401px")
 
-    // 不猜滚轮、键盘或 overlay scrollbar；任何真实 scrollTop 偏移都释放顶置。
     scroller.scrollTop = 500
     act(() => {
       scroller.dispatchEvent(new Event("scroll", { bubbles: true }))

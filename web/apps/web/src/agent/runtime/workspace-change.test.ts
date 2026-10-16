@@ -1,11 +1,7 @@
 // @vitest-environment jsdom
-/**
- * 工作区变化的合并与失效范围：连续事件按会话合并一次处理，路径已知时只刷新变化所在的目录。
- */
 import { QueryClient } from "@tanstack/react-query"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-// ui-store 在模块顶层就订阅 matchMedia，先铺最小实现再动态 import 被测模块。
 vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }))
 const { notifyWorkspaceFilesChanged } = await import("./session-effects")
 

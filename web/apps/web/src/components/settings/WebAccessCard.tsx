@@ -13,7 +13,6 @@ import { queryKeys } from "@/lib/query-keys"
 import { Button } from "@blade-hq/ui/composites/button"
 
 interface Draft {
-  /** null 表示没动过密钥输入框，保存时不回传，服务端保留原值。 */
   apiKey: string | null
   proxy: string
 }
@@ -28,7 +27,6 @@ export function WebAccessCard() {
   })
 
   const settings = settingsQuery.data
-  // 服务端的值只做初值，之后交给本地草稿，免得后台刷新把正在输入的内容冲掉。
   const current: Draft = draft ?? { apiKey: null, proxy: settings?.proxy ?? "" }
 
   const buildInput = (): WebAccessInput => ({
@@ -131,8 +129,6 @@ export function WebAccessCard() {
             </div>
             <div className="flex shrink-0 items-center gap-2">
               {settings?.enabled ? (
-                // 密钥框对已配置的密钥显示为空，删不动也就触发不了保存，
-                // 所以关闭必须有自己的入口。
                 <Button
                   type="button"
                   disabled={busy}

@@ -3,9 +3,6 @@ import type { DatabaseResource } from "../../schemas/studio/database"
 import type { ToolResource } from "../../schemas/studio/tool"
 import type { BladeClient } from "@blade-hq/agent-client"
 
-// 走 /api/registry 而不是 /api-registry：生产形态的 nginx（runtime 模板、集群、app-localhost）
-// 只把 /api/ 转给后端，/api-registry/* 会落进 SPA 兜底拿到 200 + index.html，
-// 前端静默失败（#2823）。后端两个前缀是同一批 handler，走 /api/ 下的这一个即可。
 export const REGISTRY_PREFIX = "/api/registry"
 
 const API_TO_FRONTEND_TYPE: Record<string, string> = {
@@ -116,7 +113,6 @@ export class RegistryResource {
     sessionId: string,
     org: string,
   ): Promise<{ success: boolean; skill_id: string }> {
-    // main-only：发布只传 org，内容同步到 main，不再有版本号。
     return this.client.json("POST", `/api/sessions/${encodeURIComponent(sessionId)}/skill-publish`, {
       org,
     })

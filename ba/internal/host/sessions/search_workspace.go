@@ -1,10 +1,5 @@
 package sessions
 
-// Workspace resolution for the read-only file-index status check.  Session
-// rows store paths visible inside the sandbox (normally /root/...), whereas
-// the Go reader runs on the host/container where the user's files are mounted
-// elsewhere.  Keep this mapping aligned with SessionManager's
-// existing_sandbox_workspace_for_session semantics without creating anything.
 
 import (
 	"context"
@@ -70,12 +65,6 @@ func ResolveSessionWorkspace(workspace string, session Session) (string, bool) {
 	if path, ok := resolveSessionWorkspaceWithProductionRootMode(workspace, session, "", false); ok {
 		return path, true
 	}
-	// Sessions created before workspace_path was persisted still use the
-	// canonical runtime alias when a user id is available.
-	// Treat an explicitly persisted empty value the same as NULL.  Older
-	// session rows and a few cleanup paths use ``""`` when no standalone
-	// workspace is bound; keeping it as an authoritative path makes callers
-	// skip the normal per-user default and report a missing workspace instead.
 	if (session.WorkspacePath == nil || strings.TrimSpace(*session.WorkspacePath) == "") &&
 		session.UserID != nil && strings.TrimSpace(*session.UserID) != "" {
 		runtimePath := "/root/智能助手工作空间/" + session.ID
@@ -143,9 +132,6 @@ func ResolveSessionWorkspaceWithResolver(
 	productionRoot := ""
 	if productionOnly {
 		productionRoot = searchUserFilesRoot
-		// A custom host-visible workspace does not depend on the persistent
-		// /opt/box/files mount. Only the canonical /root alias (or the implicit
-		// per-user default) requires an authoritative Blade OS home check.
 		if needsUserHome {
 			if _, ok := resolveSessionUserHomeAtProductionRoot(resolved, productionRoot); !ok {
 				return "", false, ErrResolvedUserHomeMissing
@@ -179,19 +165,9 @@ func ResolveSessionUserHomeWithResolver(
 	if productionOnly && resolver == nil {
 		return "", false, errors.New("production session owner resolver is unavailable")
 	}
-	// Ownerless sessions predate the persistent user-home layout. Their
-	// runtime metadata intentionally lives below <workspace>/<session>/.runtime
-	// and callers should retain that local fallback instead of turning an
-	// unrelated missing owner into a transient user-home failure.
 	if session.UserID == nil || strings.TrimSpace(*session.UserID) == "" {
 		return "", false, nil
 	}
-	// A local deployment deliberately leaves the user home unregistered. The
-	// session workspace may still live below workspace/users/<owner>, but that
-	// directory is a shared storage namespace containing sibling sessions. The
-	// file API must keep using its session-local .root fallback instead of
-	// treating the parent as an authenticated HOME. Only a configured Blade OS
-	// mount is authoritative for a persistent user home.
 	if !productionOnly {
 		return "", false, nil
 	}
@@ -231,20 +207,11 @@ func resolveSessionWorkspaceWithProductionRootMode(
 						return root, true
 					}
 				}
-				// A non-numeric OAuth subject does not name a directory in the
-				// production files mount.  In that case a unique discovered home
-				// is the only host-side mapping available.  Never apply that
-				// heuristic to a numeric subject: if its authoritative directory
-				// is absent, selecting another user's matching session path would
-				// expose the wrong user's files.
 				if productionRoot != "" && !productionOnly && sessionUserID(session) != "" && !allASCIIDigits(sessionUserID(session)) {
 					if root, found := discoverProductionUserWorkspace(productionRoot, relative); found {
 						return root, true
 					}
 				}
-				// A /root path is a sandbox-visible path.  If the production
-				// user-home mount is not present, try the same deterministic local
-				// user-home fallback as Python's SessionManager.
 				if !productionOnly {
 					if root, found := resolveLocalUserWorkspace(workspace, session, relative); found {
 						return root, true
@@ -252,12 +219,6 @@ func resolveSessionWorkspaceWithProductionRootMode(
 				}
 				return "", false
 			}
-			// Non-container absolute paths are already host-visible. Python
-			// resolves these configured paths before handing them to the file
-			// layer, so a symlink-backed project workspace is valid here. The
-			// server pins the selected root with OpenTrustedRoot before any
-			// request touches it; the read-only indexer follows the same
-			// authoritative path semantics.
 			candidate := runtimePath
 			if !filepath.IsAbs(candidate) {
 				candidate = filepath.Join(workspace, candidate)
@@ -290,8 +251,6 @@ func resolveSessionWorkspaceWithProductionRootMode(
 		return "", false
 	}
 
-	// Sessions without a user_id predate the unified user-home layout and use
-	// the legacy per-session workspace under the configured state directory.
 	legacy := filepath.Join(workspace, session.ID, "workspace")
 	if existingSearchDirectory(legacy) {
 		return legacy, true
@@ -334,9 +293,6 @@ func resolveContainerWorkspace(productionRoot string, session Session, relative 
 	if userID == "" {
 		return "", false
 	}
-	// Blade OS currently exposes numeric OS ids in its files mount.  Never
-	// treat a non-numeric OAuth subject as a directory name here; discovery
-	// below only accepts one unique matching production path.
 	if !allASCIIDigits(userID) {
 		return "", false
 	}
@@ -455,19 +411,11 @@ func existingSearchDirectory(path string) bool {
 	return err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0
 }
 
-// existingConfiguredWorkspaceDirectory accepts a symlink leaf because the
-// session/project workspace path is an authoritative configured location.
-// Callers serving files must pin this path through workspace.OpenTrustedRoot;
-// this helper only answers whether the configured target currently resolves to
-// a directory.
 func existingConfiguredWorkspaceDirectory(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.IsDir()
 }
 
-// existingSearchDirectoryUnder checks every component below a trusted anchor,
-// preventing a symlinked user/session directory from redirecting the status
-// probe outside the selected files root.
 func existingSearchDirectoryUnder(anchor, path string) bool {
 	anchorAbs, err := filepath.Abs(anchor)
 	if err != nil {

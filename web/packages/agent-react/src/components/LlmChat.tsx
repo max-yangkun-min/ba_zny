@@ -52,20 +52,14 @@ export function LlmChat({
   onOverrideChange,
   ...options
 }: LlmChatProps) {
-  // 用户在高级设置里填的值盖住调用方传进来的默认值；本轮请求用哪套由这里决定
   const [override, setOverride] = useState<LlmOverride>(() => readOverride(advanced, options.baseURL))
-  // 每次渲染新建对象也没关系：useLlmChat 每轮都把配置写进 ref，send 用的是调用那一刻的值
   const effective = { ...options, ...override }
   const { messages, isStreaming, error, send, stop, reset } = useLlmChat(effective)
   const [inputText, setInputText] = useState("")
   const [stopRequested, setStopRequested] = useState(false)
   const [isRevealing, setIsRevealing] = useState(false)
-  // 服务端已经说完了，但打字机式显示节流还没把已到达的内容播完时，输入框
-  // 也要继续保持"运行中"——只用于按钮展示，不影响下面 onSend 的发送判断
-  // （发送判断只关心是不是真的还在生成，不该被单纯的显示动画卡住）。
   const isStreamingDisplay = isStreaming || isRevealing
 
-  // 句柄引用要稳定：随渲染换新对象的话，宿主放进 useEffect 依赖里会连环重跑
   const handle = useMemo<LlmChatHandle>(
     () => ({
       insertText: (text) => setInputText((prev) => (prev ? `${prev}\n${text}` : text)),
@@ -99,7 +93,6 @@ export function LlmChat({
           </div>
         ) : null}
         {slots?.header}
-        {/* 没有会话：消息直接给列表，生成状态由这里给 */}
         <MessageList
           sessionId=""
           messages={messages}
@@ -127,8 +120,6 @@ export function LlmChat({
           onSend={async (text) => {
             setStopRequested(false)
             if (!text.trim() || isStreaming) return false
-            // 只等"这条已经收下"，不等整段流跑完：等下去的话输入框在整个生成期间都清不掉，
-            // 用户中途敲的下一句还会被清掉。失败通过出错条反馈，不靠输入框。
             void send(text)
             return true
           }}

@@ -761,8 +761,6 @@ def _llm_payloads_rebuild_ddl():
 
 
 def _retired_runtime_tables(conn: sa.Connection) -> None:
-    # The pre-Alembic snapshot and historical migrations still reference these
-    # tables. They are removed at head and are never part of the live metadata.
     metadata = sa.MetaData()
     db_models.Base.metadata.tables["agent_board_project"].to_metadata(metadata)
     sa.Table("session_runtime", metadata,

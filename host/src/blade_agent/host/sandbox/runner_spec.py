@@ -6,9 +6,6 @@ from typing import Any
 def runner_sandbox_spec(provider: Any) -> dict[str, Any]:
     from .sandbox_service_provider import SandboxServiceProvider
 
-    # The Go runner has a native BSS adapter. Do not serialize Docker mounts or
-    # provider internals for this backend; the runner resolves the persistent
-    # sandbox through BSS using its process-level service credentials.
     if isinstance(provider, SandboxServiceProvider):
         sandbox_service = {
             "user_id": provider._sandbox_user_id,

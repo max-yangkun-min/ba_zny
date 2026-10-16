@@ -87,8 +87,6 @@ async def test_fork_pause_resume_converts_plain_text_message_to_answer_payload(m
         assert delivery["input"].start_reason == "ask-user-resume"
         assert delivery["input"].branch_tip == "answer-entry"
         assert delivery["expected_admission_log_seq"] == 30
-        # A second pending child from the post-answer state must not receive
-        # the same text implicitly; the single explicit answer owns this run.
         assert len([call for call in wire.calls if call[0] == "answer"]) == 1
 
 
@@ -105,8 +103,6 @@ async def test_fork_pause_resume_rejects_empty_chat_while_child_pause_is_pending
 
 @pytest.mark.asyncio
 async def test_history_pending_fork_pause_respects_branch_tip(monkeypatch):
-    # The adapter forwards branch selection to Go's PendingQuestions reducer;
-    # actual branch membership and answered filtering are tested in Go state.
     async with _authoritative_adapter(monkeypatch) as wire:
         before = await wire.port.state("s1", branch_tip="before-child", include_pending=True)
         selected = await wire.port.state("s1", branch_tip="child-question", include_pending=True)

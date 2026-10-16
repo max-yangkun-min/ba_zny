@@ -21,7 +21,6 @@ describe("专业设计会话判据", () => {
   })
 
   it("没有项目时不硬拼 /p/ 的壳——那个地址点进去是死链", () => {
-    // 对话自己的任务看板不是软件工厂项目，容器号拼不出 /p/{id} 页面。
     for (const missing of [undefined, null, "", "  "]) {
       expect(eliteDesignStudioPath("sid-1", missing)).toBe("/elite-design/sid-1")
     }

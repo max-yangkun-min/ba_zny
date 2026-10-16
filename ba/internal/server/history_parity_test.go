@@ -102,10 +102,6 @@ func runHistoryFixtureEndpoint(t *testing.T, endpoint string) {
 		t.Fatal(err)
 	}
 
-	// The fixture does not depend on an OAuth deployment. This in-memory upstream
-	// returns the same identity that the Python test assigned to the session,
-	// allowing the production auth middleware to establish owner context and
-	// preserve private Context content in the response without opening a port.
 	identity, err := json.Marshal(map[string]string{"user_id": userID})
 	if err != nil {
 		t.Fatal(err)
@@ -127,9 +123,6 @@ func runHistoryFixtureEndpoint(t *testing.T, endpoint string) {
 		t.Fatal(err)
 	}
 
-	// Use the production builder, not the BasicHistoryProjector fallback: the
-	// fallback exists for local smoke tests and numbers turns from zero, so
-	// parity runs against it would compare the wrong implementation.
 	projector, err := NewBuilderProjectorFactory(func() *projections.ProjectionBuilder {
 		return projections.NewBuilder(projections.BuilderOptions{
 			DisplayNameResolver: projections.DefaultToolDisplayName,

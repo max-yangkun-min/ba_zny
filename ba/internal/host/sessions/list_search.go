@@ -157,7 +157,6 @@ func scanSessionForListQuery(path, qLower string, byteBudget int) (*SnippetInfo,
 				return nil, nil
 			}
 		}
-		// Python skips blank/invalid lines before applying its budget check.
 		if err != nil {
 			if err == io.EOF {
 				return nil, nil

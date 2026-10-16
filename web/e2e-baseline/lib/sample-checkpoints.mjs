@@ -1,4 +1,3 @@
-// 录制样本的检查点完整性。纯函数，单元测试见 unit/sample-checkpoints.test.mjs。
 
 /**
  * 录制样本必须同时带回放与断线两个检查点：缺了的话一致性夹具会按「路径不适用」直接跳过，
@@ -12,7 +11,6 @@ export function missingCheckpoints(paths) {
   return missing.length ? `缺少${missing.join("、")}` : null
 }
 
-/** S4 这份真实样本必须覆盖的事件类别：计划更新、工具成功、未作答的提问（样本名 s4-plan-tool-ask 即由此而来）。 */
 export const REQUIRED_S4_CATEGORIES = ["plan_update", "tool_success", "ask_unanswered"]
 
 /**

@@ -14,8 +14,6 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/socketiogateway"
 )
 
-// queueBusiness shares durable facts with the existing consumer and retained
-// Python dispatcher during the execution-chain migration.
 type queueBusiness struct {
 	store     chatqueue.Store
 	access    runnerstream.Access
@@ -186,7 +184,6 @@ func queueAck(status string, snapshot chatqueue.Snapshot, message string) map[st
 	return v
 }
 
-// All enqueue entrances share the durable fact and channel Context lifecycle.
 func (q queueBusiness) enqueue(ctx context.Context, sid, message string, request *string, options json.RawMessage) (chatqueue.Snapshot, error) {
 	snapshot, err := q.store.Enqueue(ctx, sid, message, request, options)
 	if err != nil || request == nil {

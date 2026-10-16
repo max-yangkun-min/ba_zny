@@ -31,7 +31,6 @@ describe("useReplay", () => {
 
     const { result } = renderHook(() => useReplay(session), { wrapper: wrapper(client) })
 
-    // 加载中：既不是"支持"也不是"不支持"，必须禁用
     expect(result.current.canReplay).toBe(false)
 
     await act(async () => {
@@ -56,7 +55,6 @@ describe("useReplay", () => {
 
   it("源会话跑完后重新问一次能不能回放，不用刷新页面", async () => {
     const session = AgentSession.fromTurns("s1", [])
-    // 模拟真实后端：按会话当前是否在跑来回答
     let sourceRunning = true
     const getReplayPreview = vi.fn(async () =>
       sourceRunning
@@ -80,7 +78,6 @@ describe("useReplay", () => {
     await waitFor(() => expect(result.current.canReplay).toBe(false))
     await waitFor(() => expect(result.current.unsupportedReason).toContain("还在进行中"))
 
-    // 这一轮结束——不重新查的话会一直卡在"不能回放"，只能刷新页面
     sourceRunning = false
     act(() => {
       session._handleChatEnd({ status: "completed" })
@@ -98,12 +95,10 @@ describe("useReplay", () => {
 
     const { result } = renderHook(() => useReplay(session), { wrapper: wrapper(client) })
 
-    // 服务端抛出输入不匹配，卡片挂在界面上等决定
     act(() => {
       session._handleReplayMismatch({ actual_message: "新问题", expected_message: "原问题" })
     })
     await waitFor(() => expect(result.current.mismatch).not.toBeNull())
-    // hook 内部持有的就是这个对象，替换它的 resolve 即可观测到退出时怎么收尾
     const pending = result.current.mismatch
     if (!pending) throw new Error("mismatch 应该已经出现")
     pending.resolve = respond
@@ -113,7 +108,6 @@ describe("useReplay", () => {
     })
 
     expect(respond).toHaveBeenCalledWith("continue_replay")
-    // continue_replay 自身就会转自主，不该再多打一次 PATCH
     expect(exitReplay).not.toHaveBeenCalled()
   })
 })

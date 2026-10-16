@@ -1,6 +1,3 @@
-// tabs.go：标签页管理与健康检查的 REST 接口。移植自 Roam(ttmux) backend/browser/tabs.go，
-// gin 换成标准库。响应结构保持 {"data": ...} / {"error": {"message": ...}}，
-// 前端 BrowserView 移植时零适配。
 package main
 
 import (
@@ -21,7 +18,6 @@ func writeErr(w http.ResponseWriter, status int, msg string) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"message": msg}})
 }
 
-// reply 统一收口：err 非空 → 502，否则 200 ok。
 func reply(w http.ResponseWriter, err error) {
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
@@ -40,14 +36,6 @@ func Health(w http.ResponseWriter, r *http.Request) {
 	statusMu.Lock()
 	e, pw, pu := lastErr, profileWarn, profileUsed
 	statusMu.Unlock()
-	// recording=有录屏在进行。chrome-cli 据此判断"有人在看"：录屏录的是前台标签
-	// （见 record.go），所以录制期间每个动词都要把它操作的标签前置，即使没人打开
-	// 镜像面板。
-	//
-	// **带 ?session= 时只报该会话自己的录制状态**（与 /tabs 的会话隔离视图一致）：
-	// 报全局的话，A 在录屏会让 B 的每条命令也去 activate，把全局前台抢到 B 的页面上，
-	// 而 A 的录制跟的正是全局前台 → A 的录屏里混进 B 的无关页面。
-	// 不带 session 保持全量视图（调试用）。
 	recording := hasActiveRecording()
 	if session := r.URL.Query().Get("session"); session != "" {
 		recording = sessionHasActiveRecording(session)
@@ -55,19 +43,10 @@ func Health(w http.ResponseWriter, r *http.Request) {
 	writeData(w, map[string]any{
 		"alive": alive(), "cdp": CDPBase, "viewers": viewers.Load(), "error": e,
 		"recording": recording,
-		// WP4 登录态持久化：profile=Chrome 实际在用的 user-data-dir；
-		// profile_warning=持久目录回退临时目录的粘性警告（空=正常）
 		"profile": pu, "profile_warning": pw,
 	})
 }
 
-// tabHumanActive 返回指定标签是否处于人工驾驶中——查这个标签**自己归属的会话**
-// （tabOwners.ownerOf），不能用调用方传入的查询参数 session：chrome-cli 的
-// human_active_on() 默认走不带 ?session= 的全量视图（browserd_tabs() scoped=False），
-// 这时查询参数 session=="" 只会查到恒为 false 的匿名桶，导致 humanActive 永远读不到
-// 真实接管状态——这是实测踩到的真 bug，不是假设（人已经点了接管，chrome-cli 那条判断
-// 路径完全不生效，agent 继续操作浏览器）。字段名沿用旧的按标签语义，chrome-cli 读取
-// 方式不用改，但含义已经从"这个标签最近有没有人碰"变成"这个会话现在是不是被接管了"。
 func tabHumanActive(tabID string) bool {
 	return manualControl.active(tabOwners.ownerOf(tabID))
 }
@@ -85,8 +64,6 @@ func Tabs(w http.ResponseWriter, r *http.Request) {
 	out := make([]map[string]any, 0, len(pages))
 	for _, t := range pages {
 		item := map[string]any{"id": t.ID, "title": t.Title, "url": t.URL}
-		// lastUsed（最近使用时刻，UnixMilli）：chrome-cli 在"当前 tab"指针失效时
-		// 用它挑 MRU 兜底，避免回退到最老 tab（把"搜杭州"读成最先打开的西安）。
 		item["lastUsed"] = tabOwners.lastUsed(t.ID)
 		item["humanActive"] = tabHumanActive(t.ID)
 		if session == "" {
@@ -105,18 +82,6 @@ func readURL(r *http.Request) string {
 	return body.URL
 }
 
-// guardTab 校验 tab 归属：请求带 ?session= 且 tab 已归属其他会话 → 403。
-// 返回 tab id 与是否放行。无主 tab 放行（面板/CLI 后续可收养）。
-//
-// 放行即 touchTab：调这个函数的 8 个 handler（ClaimTab/CloseTab/TabBack/
-// TabForward/TabReload/TabActivate/TabTouch/TabNavigate）无一例外都是在对这个
-// 具体标签做点什么，"这个标签刚被用过"对它们全部成立——收拢到这一个入口后，
-// 以后任何新增的标签相关端点只要走 guardTab 就自动拿到正确的冻结节流行为，不
-// 用再指望每个 handler 自己记得调一次 touchTab（这正是这次被 review 反复抓到
-// 的那类"改了一个入口漏了另一个"问题的根治点，见 hibernate.go 顶部注释）。
-// 各 handler 里原本各自补的 touchTab/tabOwners.touch 调用已经删掉，改由这里
-// 统一记账；只留了 activateTab 内部那一次没删——它还被 record.go 的
-// RecordStart 直接调用，不经过 guardTab，删了这个非 HTTP 路径就没人记账了。
 func guardTab(w http.ResponseWriter, r *http.Request) (string, bool) {
 	id := r.PathValue("id")
 	session := r.URL.Query().Get("session")
@@ -130,9 +95,6 @@ func guardTab(w http.ResponseWriter, r *http.Request) (string, bool) {
 	return id, true
 }
 
-// tabCreationLeaseTTL：chrome-cli 的 chrome new 在自己用 Playwright 直接建页面
-// （不经过 NewTab 这条已加锁的路径）之前占的位置能撑多久，见 creationLease 注释。
-// 留够 ctx.new_page() + 认领候选轮询（最多 20 * 100ms）+ 网络往返的余量。
 const tabCreationLeaseTTL = 10 * time.Second
 
 // TabCreationLease 供 chrome-cli 的 `chrome new` 在 ctx.new_page()（自己的
@@ -176,7 +138,7 @@ func NewTab(w http.ResponseWriter, r *http.Request) {
 	}
 	url := readURL(r)
 	if url == "" || url == "about:blank" {
-		url = homeURL() // 新标签默认开导航主页
+		url = homeURL()
 	}
 	session := r.URL.Query().Get("session")
 	enforceTabCaps(session, "")
@@ -279,7 +241,6 @@ func TabNavigate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	url := readURL(r)
-	// "home" 哨兵：前端主页按钮不知道 browserd 内部端口，由此处展开成导航主页地址
 	if url == "home" {
 		url = homeURL()
 	}
@@ -287,6 +248,6 @@ func TabNavigate(w http.ResponseWriter, r *http.Request) {
 		reply(w, nil)
 		return
 	}
-	markFront(id) // 导航即前置，watcher 据此广播让面板跟到该标签（"最近使用"已经在 guardTab 里记过）
+	markFront(id)
 	reply(w, tabNavigate(id, url))
 }

@@ -85,10 +85,8 @@ function parseGrepResult(result?: string | null): {
 
 function parseWebResults(result?: string | null): SearchResultItem[] {
   const value = parseJsonValue(result)
-  // 没搜到结果时返回的是 { results: [], note } 对象，其余情况是结果数组。
   const items = isPlainObject(value) ? toRecordArray(value.results) : toRecordArray(value)
   return items.map((item) => ({
-    // text 是当前字段；description 只为读旧会话保留，那时的结果没有正文片段。
     description:
       typeof item.text === "string"
         ? item.text
@@ -207,7 +205,6 @@ export function SearchRenderer({ toolCall }: ToolRendererProps) {
     )
   }
 
-  // WebFetch 返回的是网页正文纯文本，没有结构可拆，直接展示。
   if (normalizedName === "WebFetch") {
     const url = getStringValue(args, "url")
     const text = resultStr?.trim()

@@ -8,8 +8,6 @@ export interface TabInfo {
 
 type ApiResult<T> = { data?: T; error?: { message?: string } }
 
-// 会话级 REST：走 apiFetch（正确注入 Authorization/cookie，AGENTS.md 要求；
-// getAuthedUrl 的 ?token= 只对 WS 有意义）。路径带 sessionId 前缀。
 export async function browserApi<T>(
   sessionId: string,
   method: string,

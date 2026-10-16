@@ -62,13 +62,9 @@ def _resolve_root(provider: Any) -> Path:
     return Path("/nonexistent/blade-background-root")
 
 POLL_INTERVAL_SECONDS = 1.0
-#: Identity probes cost a `docker exec`; the file poll is what actually detects
-#: completion, so probes run far less often.
 IDENTITY_PROBE_INTERVAL_SECONDS = 15.0
 STOP_TERM_GRACE_SECONDS = 3.0
 STOP_CONFIRM_TIMEOUT_SECONDS = 20.0
-#: How long to wait for a starting task to publish its pgid before a stop can
-#: conclude anything at all about it.
 STOP_STARTING_TIMEOUT_SECONDS = 20.0
 COMPLETION_WAIT_SECONDS = 5.0
 DEFAULT_RETAINED_TERMINAL_TASKS = 50
@@ -77,8 +73,6 @@ DEFAULT_RETAINED_TERMINAL_TASKS = 50
 @dataclass(slots=True)
 class _Entry:
     task_id: str
-    #: Fixed once terminal. `lost` is the sole exception: it means "we do not
-    #: know", so a real result may still correct it.
     terminal: BgSnapshot | None = None
     last_probe: Probe = Probe.UNKNOWN
     last_probe_at: float = 0.0
@@ -130,15 +124,11 @@ class BgTaskRegistry:
     def store(self) -> BgStore:
         return self._store
 
-    # --- snapshots -----------------------------------------------------------
 
     def _known_task_ids(self) -> list[str]:
         return sorted(set(self._entries) | set(self._store.task_ids()))
 
     async def snapshot(self, task_id: str, *, probe: Probe | None = None) -> BgSnapshot | None:
-        # Every read path lands here, so this is the one place that guarantees
-        # a recovering session gets a sweep loop — including the single-task
-        # detail endpoint, which reaches the registry without listing anything.
         self._ensure_poll_task()
         entry = self._entries.get(task_id)
         if entry is not None and entry.terminal is not None:
@@ -224,7 +214,6 @@ class BgTaskRegistry:
             "output_preview": preview,
         }
 
-    # --- queries -------------------------------------------------------------
 
     async def list_tasks(self) -> list[dict[str, Any]]:
         result = []
@@ -262,7 +251,6 @@ class BgTaskRegistry:
             allowance_bonus=1 if exclude else 0,
         )
 
-    # --- delivery ------------------------------------------------------------
 
     def take_agent_notifications(self) -> list[dict[str, Any]]:
         """Terminal tasks the agent has not been told about yet.
@@ -297,7 +285,6 @@ class BgTaskRegistry:
     def is_notified(self, task_id: str) -> bool:
         return self._store.is_notified(task_id)
 
-    # --- lifecycle -----------------------------------------------------------
 
     def register(self, task_id: str) -> None:
         self._entries.setdefault(task_id, _Entry(task_id=task_id))
@@ -308,7 +295,6 @@ class BgTaskRegistry:
         entry.on_complete = on_complete
         self._ensure_poll_task()
 
-    # --- stop ----------------------------------------------------------------
 
     async def stop(
         self, task_id: str, *, reason: StopReason = StopReason.USER_STOP
@@ -323,14 +309,9 @@ class BgTaskRegistry:
                 "task": self.public(snapshot),
             }
 
-        # Intent first: KILL takes the wrapper down with its child, so this file
-        # is the only thing that later separates cancelled from lost.
         self._store.request_stop(task_id, reason, now=self._now())
 
         if snapshot.status is BgStatus.STARTING:
-            # No pgid yet: nothing to signal and nothing to confirm. Declaring
-            # this stopped would be a lie — the detached wrapper may still be
-            # about to launch.
             if not await self._await_pgid(task_id):
                 return {
                     "ok": False,
@@ -446,7 +427,6 @@ class BgTaskRegistry:
             results.append(await self.stop(task_id, reason=StopReason.SESSION_TEARDOWN))
         return results
 
-    # --- probing -------------------------------------------------------------
 
     async def _probe_one(self, pgid: int | None, pattern: str) -> Probe:
         if pgid is None:
@@ -475,7 +455,6 @@ class BgTaskRegistry:
             logger.debug("signal %s to pgid %d failed: %s", sig, pgid, exc)
             return False
 
-    # --- poll loop -----------------------------------------------------------
 
     def _ensure_poll_task(self) -> None:
         """Guarantee a sweep loop exists whenever something needs watching.
@@ -511,8 +490,6 @@ class BgTaskRegistry:
             except Exception:
                 logger.exception("Background registry sweep failed")
             if not self._has_unfinished():
-                # Nothing left to watch. Any later query or launch starts a
-                # fresh loop, so an idle session stops costing a timer.
                 return
             await asyncio.sleep(self._poll_interval)
 
@@ -550,8 +527,6 @@ class BgTaskRegistry:
                 if probe is Probe.MISMATCH:
                     snapshot = self._store.snapshot(task_id, Probe.MISMATCH, now=now)
                     if snapshot is not None:
-                        # _fix_terminal persists before announcing, so a
-                        # callback that re-reads disk sees the same verdict.
                         self._fix_terminal(task_id, snapshot)
 
         await self._enforce_log_budget()
@@ -589,8 +564,6 @@ class BgTaskRegistry:
         terminal.sort()
         for _, task_id in terminal[: len(terminal) - self._retained]:
             self._entries.pop(task_id, None)
-            # The in-memory entry alone is not the cap: ids are re-derived from
-            # disk every sweep, so the directory has to go too.
             self._store.remove_task(task_id)
 
     async def wait_for_completion(self, *, timeout: float = COMPLETION_WAIT_SECONDS) -> bool:

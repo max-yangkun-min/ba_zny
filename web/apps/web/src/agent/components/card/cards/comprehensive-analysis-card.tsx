@@ -119,7 +119,6 @@ export function ComprehensiveAnalysisCard({ card }: CardComponentProps) {
     }
   }, [plans])
 
-  // Radar chart configuration
   const radarSize = 400
   const radarCenter = radarSize / 2
   const radarRadius = radarSize / 2 - 60
@@ -161,7 +160,6 @@ export function ComprehensiveAnalysisCard({ card }: CardComponentProps) {
 
   return (
     <div className="rounded-lg border border-white/10 bg-white/5">
-      {/* Header */}
       <div className="p-4 border-b border-white/10">
         <div className="flex items-center justify-between">
           <h3 className="font-semibold text-lg text-foreground">{title}</h3>
@@ -178,7 +176,6 @@ export function ComprehensiveAnalysisCard({ card }: CardComponentProps) {
       </div>
 
       <div className="p-4 space-y-6">
-        {/* Comparison Table */}
         <div className="overflow-x-auto">
           <table className="w-full text-sm border-collapse">
             <thead>
@@ -291,7 +288,6 @@ export function ComprehensiveAnalysisCard({ card }: CardComponentProps) {
           </table>
         </div>
 
-        {/* Recommended Plan */}
         {displayRecommendedPlan && (
           <div className="p-4 bg-gradient-to-r from-sky-950 to-sky-900 rounded-lg border-2 border-sky-500">
             <div className="flex items-start gap-3">
@@ -338,7 +334,6 @@ export function ComprehensiveAnalysisCard({ card }: CardComponentProps) {
           </div>
         )}
 
-        {/* Alternative Plans */}
         {alternativePlans.length > 0 && (
           <div className="space-y-2">
             <h4 className="text-sm font-semibold text-foreground">备选方案</h4>
@@ -359,7 +354,6 @@ export function ComprehensiveAnalysisCard({ card }: CardComponentProps) {
           </div>
         )}
 
-        {/* Decision Points */}
         {decisionPoints.length > 0 && (
           <div className="space-y-4">
             <h4 className="text-sm font-semibold text-foreground">关键决策点</h4>
@@ -384,7 +378,6 @@ export function ComprehensiveAnalysisCard({ card }: CardComponentProps) {
           </div>
         )}
 
-        {/* Radar Chart */}
         <div className="p-4 bg-white/5 rounded-lg">
           <h4 className="text-sm font-semibold mb-3 text-foreground">综合能力雷达图</h4>
           <div className="flex flex-col items-center">
@@ -396,7 +389,6 @@ export function ComprehensiveAnalysisCard({ card }: CardComponentProps) {
               role="img"
             >
               <title>综合能力雷达图</title>
-              {/* Background circles */}
               {[0.2, 0.4, 0.6, 0.8, 1.0].map((scale, i) => (
                 <circle
                   key={i}
@@ -410,7 +402,6 @@ export function ComprehensiveAnalysisCard({ card }: CardComponentProps) {
                 />
               ))}
 
-              {/* Axes */}
               {axes.map((axis, index) => {
                 const endPoint = getPoint(index, axis.max, axis.max)
                 const labelPoint = getPoint(index, axis.max * 1.2, axis.max)
@@ -439,7 +430,6 @@ export function ComprehensiveAnalysisCard({ card }: CardComponentProps) {
                 )
               })}
 
-              {/* Data polygons for each plan */}
               {plans.map((plan, index) => {
                 const colors = getPlanColor(index)
                 const path = generatePath(plan)
@@ -458,7 +448,6 @@ export function ComprehensiveAnalysisCard({ card }: CardComponentProps) {
                 )
               })}
 
-              {/* Data points */}
               {plans.map((plan, planIndex) => {
                 const colors = getPlanColor(planIndex)
                 const feasibilityScore =
@@ -490,7 +479,6 @@ export function ComprehensiveAnalysisCard({ card }: CardComponentProps) {
               })}
             </svg>
 
-            {/* Legend */}
             <div className="flex gap-6 justify-center flex-wrap">
               {plans.map((plan, index) => {
                 const colors = getPlanColor(index)

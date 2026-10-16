@@ -36,13 +36,8 @@ WEB_SRC = REPO_ROOT / "web/apps/web/src"
 SUBSET_PATH = REPO_ROOT / "web/apps/web/public/fonts/notoserifsc-hero.woff2"
 FONT_URL = "https://github.com/google/fonts/raw/main/ofl/notoserifsc/NotoSerifSC%5Bwght%5D.ttf"
 
-# The factory hero is a single JSX literal, marked so the copy isn't hardcoded here.
 TITLE_MARKER = "data-serif-title"
 
-# The assistant greeting rotates by time of day, so its copy can't live in JSX
-# text — all four variants sit in one array the script reads whole. Miss one and
-# only that time window loses its serif, which is exactly the kind of bug that
-# never shows up in review.
 GREETING_ARRAY = re.compile(
     r"const GREETING_MESSAGES\s*=\s*\[(?P<body>.*?)\]", re.DOTALL
 )
@@ -144,9 +139,6 @@ def build() -> int:
             ["curl", "-sL", "-o", str(source_font), FONT_URL], check=True
         )
 
-        # Pin the variable weight axis to 400. Manus renders its hero title at
-        # Regular, and Chinese serif at heavier weights turns muddy where the
-        # strokes cross.
         print("固定字重到 400…")
         subprocess.run(
             [

@@ -10,7 +10,6 @@ export interface SessionSummary {
   updated_at?: string
 }
 
-/** 会话在侧栏、标题栏里显示的名字。 */
 export function sessionDisplayTitle(session: SessionSummary): string {
   return (session.title || session.intent || "").trim()
 }
@@ -32,10 +31,6 @@ export async function getSession(api: APIRequestContext, id: string): Promise<Se
   return getJson<SessionSummary>(api, `/api/sessions/${encodeURIComponent(id)}`)
 }
 
-/**
- * 挑两个空闲、标题唯一的会话给 S2/S3。每次 S4 都会新建会话，自动挑选的结果会漂移，
- * 需要可比的基线时请用 BASELINE_SESSION_A / BASELINE_SESSION_B 固定下来。
- */
 export async function pickIdleSessions(
   api: APIRequestContext,
   preferred: [string | undefined, string | undefined],
@@ -64,10 +59,6 @@ export async function pickIdleSessions(
   return [a, b]
 }
 
-/**
- * 侧栏里的会话项：可拖拽的 role=button，里面有 title 等于会话标题的文字。
- * 不用会话项自己的 title 属性——它随状态变（「标题 · 已完成 · 9小时前」或「等待输入」）。
- */
 export function sidebarSessionItem(page: Page, session: SessionSummary) {
   const title = sessionDisplayTitle(session).replace(/"/g, '\\"')
   return page
@@ -76,10 +67,6 @@ export function sidebarSessionItem(page: Page, session: SessionSummary) {
     .first()
 }
 
-/**
- * 新账号第一次进来会弹「先让 Blade AI 更懂你」的资料引导（例如刚建的合成账号）。
- * 点「稍后再说」按产品正常途径跳过（服务端记住，之后不再弹），不填任何资料。
- */
 export async function dismissProfileOnboarding(page: Page) {
   const later = page.getByRole("button", { name: "稍后再说", exact: true })
   if (await later.isVisible().catch(() => false)) {
@@ -88,15 +75,10 @@ export async function dismissProfileOnboarding(page: Page) {
   }
 }
 
-/** 首页 / 聊天页的富文本输入框（tiptap）。 */
 export function composer(page: Page) {
   return page.locator(".ProseMirror[contenteditable=true]").first()
 }
 
-/**
- * `GET /api/config/public` 的状态码。它异常（例如 503）时前端会每隔几秒重试，
- * 请求基线里会多出一组噪音，所以每次录制都记下来，对比前先确认前后一致。
- */
 export async function configPublicStatus(api: APIRequestContext): Promise<number | null> {
   try {
     return (await api.get(`${baseUrl}/api/config/public`)).status()

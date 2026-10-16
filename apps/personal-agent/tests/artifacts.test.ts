@@ -23,7 +23,6 @@ test('生成内容按最近交付排序，同一消息的多文件稳定分页�
   try {
     const files = ['report.html', 'report.html', 'chart.png'].map(name => s.store.saveFile('alice', name, 'text/html', Buffer.from('test')));
     s.store.insertMessage('alice', 'assistant', '交付', files);
-    // The two reports share a name but remain distinct files. Move one to the front.
     s.store.insertMessage('alice', 'assistant', '再次交付', [files[1]]);
     const upload = s.store.saveFile('alice', 'upload.txt', 'text/plain', Buffer.from('upload'));
     s.store.insertMessage('alice', 'user', '输入', [upload]);

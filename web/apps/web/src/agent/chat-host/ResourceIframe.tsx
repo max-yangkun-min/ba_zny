@@ -6,11 +6,6 @@ import { useResourceIframeBridge } from "../lib/use-resource-iframe-bridge"
 import { useSessionStore } from "../stores/session-store"
 import { useUiBridgeStore } from "../stores/ui-bridge-store"
 
-/**
- * 内置 Web 的 tool_ui 卡片：MCP 应用走共享的 McpAppCard；老式资源 HTML 走内置 Web 的资源桥接
- * （页面动作、主题同步、桥接调试工具），这部分只有内置 Web 有。经聊天环境注入给 agent-react，
- * 也从 `@/agent` 导出给方案布局用（方案布局按 `ui` 传，聊天环境按 `card` 传）。
- */
 export function ResourceIframe({ ui, card, sessionId }: { ui?: UiMeta; card?: UiMeta; sessionId: string }) {
   const resolved = ui ?? card
   if (!resolved) return null

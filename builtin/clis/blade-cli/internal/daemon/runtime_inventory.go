@@ -26,10 +26,6 @@ type AgentRuntime struct {
 
 var runtimeProbeMu sync.Mutex
 
-// discoverAgentRuntimes reloads the user's login shell environment before
-// looking up providers. A daemon can outlive the shell which started it, so
-// the process PATH is otherwise stale after the user installs a provider or
-// edits ~/.profile.
 func discoverAgentRuntimes(home string) []AgentRuntime {
 	runtimeProbeMu.Lock()
 	defer runtimeProbeMu.Unlock()
@@ -39,10 +35,6 @@ func discoverAgentRuntimes(home string) []AgentRuntime {
 		id, provider, protocol, display, executable string
 		capabilities                                map[string]bool
 	}{
-		// resume 只给真正实现了续接的 provider。Codex 走 resumeNativeCodex 把
-		// thread 交回 app-server；Claude Code、Pi、OpenCode 目前只把 thread id
-		// 存在 Go 结构体里，启动和 Chat 都没把它交回供应商，daemon 重启后新进程
-		// 是空上下文。这里如实标注，不承诺没有的能力。
 		{"rt_codex", "codex", "codex-app-server", "Codex", "codex", map[string]bool{"streaming": true, "approval": true, "resume": true}},
 		{"rt_claude", "claude", "claude-stream-json", "Claude Code", "claude", map[string]bool{"streaming": true}},
 		{"rt_opencode", "opencode", "opencode-json", "OpenCode", "opencode", map[string]bool{"streaming": true}},
@@ -110,8 +102,6 @@ func refreshWindowsShellPath(home string) error {
 		shell, err = exec.LookPath("pwsh.exe")
 	}
 	if err != nil {
-		// Keep the inherited PATH when PowerShell is unavailable. The terminal
-		// itself will report a clear executable error if a provider is selected.
 		return nil
 	}
 	const marker = "__BLADE_DAEMON_PATH__="

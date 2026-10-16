@@ -41,9 +41,6 @@ session_skills_router = APIRouter(prefix="/api/sessions", tags=["skills"])
 
 
 def _registry_token(auth: AuthenticatedUser) -> str | None:
-    # 透传给 Skill Registry 的必须是 user-scoped 凭证。get_registry_pat_for_user 会返回
-    # 本地 key 或 blade-oauth 的用户默认 v3 PAT；auth.token 仅兜底（legacy 本地 key 认证时
-    # auth.token 是 service JWT，不能代表用户，故不能优先用）。
     return (
         get_registry_pat_for_user(auth.user_id, bearer_token=auth.token) or auth.token
     )
@@ -103,8 +100,6 @@ def _raise_skill_error(exc: Exception) -> None:
         raise HTTPException(422, detail) from exc
     if isinstance(exc, SkillExecutionError):
         raise HTTPException(500, {"error": exc.message}) from exc
-    # 兜底其余 SkillUseError 子类（如 SkillNotInstalledError）：用各自 status_code +
-    # message，避免落到下面 raise exc 变成 500。
     if isinstance(exc, SkillUseError):
         message = getattr(exc, "message", None) or str(exc)
         raise HTTPException(
@@ -207,9 +202,6 @@ def get_skill(
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
     engine = get_engine()
-    # 这个 REST 端点 agent 在沙箱里可 curl 到（有 BLADE_API_TOKEN）：用 installed_only
-    # 堵掉「模型绕过 tool、直接拉未安装 skill 真内容」。本地已装/会话 skill 不受影响
-    # （get_skill 命中本地直接返真内容，installed_only 只作用于远程拉取）。
     skill = engine.get_skill(
         skill_id, registry_token=_registry_token(auth), installed_only=True
     )
@@ -232,11 +224,8 @@ async def _upload_session_skill(
         raise HTTPException(403, "Access denied")
 
 
-    # 必须写进会话 Skill 运行根目录：智能体的 <available_skills> 和
-    # GET /api/sessions/{id}/skills 都只扫描这里，写别处等于没上传。
     skill_root = await asyncio.to_thread(engine.session_manager.sandbox_skill_root, session_id)
     try:
-        # 写盘是阻塞 IO，放进线程池，避免大 payload 卡住事件循环和 Socket.IO
         result = await engine.with_session_skills_async(
             session_id,
             lambda: write_session_skill(skill_root, body),

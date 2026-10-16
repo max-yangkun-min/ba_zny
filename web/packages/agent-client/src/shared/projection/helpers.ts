@@ -7,7 +7,6 @@ import type {
 } from "../../schemas/projection"
 import type { TurnState } from "./state"
 
-// --- Tool call upsert ---
 
 export function upsertToolCall(
   state: TurnState,
@@ -65,7 +64,6 @@ export function upsertToolCall(
   }
 }
 
-// --- Tool result application ---
 
 export function applyToolResult(
   state: TurnState,
@@ -161,7 +159,6 @@ function upsertToolResultBlock(
   })
 }
 
-// --- Text block append ---
 
 export function appendTextBlock(
   state: TurnState,
@@ -181,7 +178,6 @@ export function appendTextBlock(
   state.blocks.push({ type: blockType, content: text })
 }
 
-// --- Tool call arguments append ---
 
 export function appendToolCallArguments(
   state: TurnState,
@@ -208,7 +204,6 @@ export function appendToolCallArguments(
   }
 }
 
-// --- AskUserQuestion enrichment ---
 
 function maybeEnrichAskUserResult(
   toolName: string,
@@ -228,7 +223,6 @@ function maybeEnrichAskUserResult(
   }
 }
 
-// --- System notification ---
 
 export function buildSystemNotificationTurn(
   sequence: number,
@@ -286,7 +280,6 @@ export function buildSystemNotificationBlock(
   }
 }
 
-// --- Marker turn ---
 
 export function buildMarkerTurn(
   sequence: number,
@@ -311,7 +304,6 @@ export function buildMarkerTurn(
   }
 }
 
-// --- Compaction turn ---
 
 export function buildCompactionTurn(
   sequence: number,
@@ -463,10 +455,7 @@ export function applyAskUserPauseToTurn(
   const toolCalls = isTurnState ? turn.toolCalls : turn.tool_calls
   const blocks = turn.blocks
 
-  // upsert tool call
   const existingCall = toolCalls.find((call) => call.id === toolCallId)
-  // Pause data describes the question, but the model's tool call is the source
-  // of truth for its name, display name and original arguments.
   const toolName = existingCall?.tool_name || pauseName.split(":").pop() || pauseName
   const displayName = existingCall?.display_name || displayNameResolver(toolName)
   const rawArgs = existingCall?.arguments || JSON.stringify(pauseToolData.arguments ?? {})
@@ -493,7 +482,6 @@ export function applyAskUserPauseToTurn(
     })
   }
 
-  // upsert tool_use block
   let blockFound = false
   for (let i = 0; i < blocks.length; i++) {
     if (blocks[i].type !== "tool_use" || blocks[i].tool_call_id !== toolCallId) continue
@@ -511,10 +499,8 @@ export function applyAskUserPauseToTurn(
     })
   }
 
-  // set status
   setToolCallStatus(turn, toolCallId, "awaiting_answer", result, null)
 
-  // upsert tool_result block
   let resultBlockFound = false
   for (let i = 0; i < blocks.length; i++) {
     if (blocks[i].type !== "tool_result" || blocks[i].tool_call_id !== toolCallId) continue
@@ -533,7 +519,6 @@ export function applyAskUserPauseToTurn(
   }
 }
 
-/** Match the persisted pause projection's JSON spelling while the question is open. */
 function spacedJson(value: string): string {
   try {
     const encode = (item: unknown): string => {
@@ -607,7 +592,6 @@ export function applyChildPauseToParent(
     })
   }
 
-  // upsert tool_use block
   let blockFound = false
   for (let i = 0; i < blocks.length; i++) {
     if (blocks[i].type !== "tool_use" || blocks[i].tool_call_id !== parentToolCallId) continue
@@ -690,11 +674,6 @@ export interface FinalArtifact {
 
 const MAX_FINAL_ARTIFACTS = 20
 
-/**
- * 服务端已经清洗过一遍，这里只挡住渲染不了的形态。绝对路径要留着：会话的真实
- * 工作目录可能是项目目录或用户自己切过的目录，取文件那一层认绝对路径，在这里
- * 拦掉反而会让对的卡片消失。
- */
 function normalizeFinalArtifacts(raw: unknown): FinalArtifact[] {
   if (!Array.isArray(raw)) return []
   const artifacts: FinalArtifact[] = []
@@ -705,7 +684,6 @@ function normalizeFinalArtifacts(raw: unknown): FinalArtifact[] {
     const target = String(record.target ?? "").trim()
     if (!target || seen.has(target)) continue
     const isLink = /^https?:\/\//i.test(target)
-    // 越界路径没有能打开它的形态，留下来只会变成点了报错的卡片。
     if (!isLink && target.split("/").includes("..")) continue
     seen.add(target)
     artifacts.push({

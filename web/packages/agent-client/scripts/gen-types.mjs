@@ -19,7 +19,6 @@ async function main() {
   await generateSocketTypes(JSON.parse(schemaText), outputPath)
 }
 
-// The destination is write-only: previous generated output is never an input.
 export async function generateSocketTypes(schemas, outputPath = socketPath) {
   const declarations = await compilePayloadDeclarations(schemas)
 

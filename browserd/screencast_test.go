@@ -20,8 +20,6 @@ type fakeCDPPage struct {
 	methods      chan string
 }
 
-// newFakeCDPPage 起一个假 Chrome（httptest：/json/version、/json、activate 与 page WS），
-// 供 StreamHandler 测试驱动完整的镜像连接。
 func newFakeCDPPage(t *testing.T, pageID string) *fakeCDPPage {
 	t.Helper()
 	up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
@@ -51,8 +49,6 @@ func newFakeCDPPage(t *testing.T, pageID string) *fakeCDPPage {
 		page.activations <- pageID
 		w.WriteHeader(http.StatusOK)
 	})
-	// 假 CDP 端点：收下 StreamHandler 发来的命令（Page.enable / startScreencast 等）
-	// 直到测试主动掐断连接。
 	mux.HandleFunc("/devtools/page/"+pageID, func(w http.ResponseWriter, r *http.Request) {
 		c, err := up.Upgrade(w, r, nil)
 		if err != nil {
@@ -95,8 +91,6 @@ func newFakeCDPPage(t *testing.T, pageID string) *fakeCDPPage {
 //
 // 用假 Chrome 驱动完整 StreamHandler，掐断 CDP 侧后断言前端连接在限时内收到关闭。
 func TestStreamClosesFrontOnCDPDisconnect(t *testing.T) {
-	// 隔离全局态：CDPBase 指向假 Chrome；tab 归属注册表落到临时目录，
-	// 避免测试 prune 时改写本机真实 browserd 的 /tmp 注册表文件。
 	oldBase, oldOwnersFile, oldOwners := CDPBase, ownersFile, tabOwners
 	defer func() { CDPBase, ownersFile, tabOwners = oldBase, oldOwnersFile, oldOwners }()
 	ownersFile = filepath.Join(t.TempDir(), "owners.json")
@@ -114,7 +108,6 @@ func TestStreamClosesFrontOnCDPDisconnect(t *testing.T) {
 	}
 	defer front.Close()
 
-	// 等 StreamHandler 完成 CDP 拨号，并收到首条下行消息（level 档位标签）确认桥已建好。
 	var cdp *websocket.Conn
 	select {
 	case cdp = <-page.connections:
@@ -126,22 +119,18 @@ func TestStreamClosesFrontOnCDPDisconnect(t *testing.T) {
 		t.Fatalf("未收到首条下行消息: %v", err)
 	}
 
-	// 模拟 Chrome 崩溃：掐断 CDP 连接。
 	_ = cdp.Close()
 
-	// 断言：前端连接必须在限时内被服务端关闭（ReadMessage 返回错误），
-	// 而不是永远只剩 ping/pong 的「假活」。
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		_ = front.SetReadDeadline(deadline)
 		_, _, err := front.ReadMessage()
 		if err == nil {
-			continue // 关闭前可能还有排队中的下行消息，读掉即可
+			continue
 		}
 		if websocket.IsCloseError(err, websocket.CloseGoingAway) {
-			return // 服务端按预期发了 close 帧
+			return
 		}
-		// 其它错误：只要不是本地读超时（说明服务端根本没关），也算连接已断开。
 		if strings.Contains(err.Error(), "timeout") {
 			t.Fatal("CDP 断开后前端 WS 未被服务端关闭（画面冻结假活，issue #1274）")
 		}
@@ -296,7 +285,7 @@ navigated:
 		t.Fatalf("镜像初始化未完成: %v", err)
 	}
 	_ = front.Close()
-	for i := 0; i < 2; i++ { // Page.navigate 的临时 CDP + 镜像长连接
+	for i := 0; i < 2; i++ {
 		select {
 		case <-page.disconnected:
 		case <-time.After(2 * time.Second):
@@ -340,7 +329,7 @@ navigated:
 	if owner := tabOwners.ownerOf("T1"); owner != "" {
 		t.Fatalf("独立 viewer 不应登记会话归属: got=%q", owner)
 	}
-	for i := 0; i < 2; i++ { // Page.navigate 的临时 CDP + 镜像长连接
+	for i := 0; i < 2; i++ {
 		select {
 		case <-page.connections:
 		case <-time.After(2 * time.Second):
@@ -348,7 +337,7 @@ navigated:
 		}
 	}
 	_ = front.Close()
-	for i := 0; i < 2; i++ { // Page.navigate 的临时 CDP + 镜像长连接
+	for i := 0; i < 2; i++ {
 		select {
 		case <-page.disconnected:
 		case <-time.After(2 * time.Second):
@@ -449,13 +438,6 @@ func TestStreamSendsScreenshotFallbackForStaticPage(t *testing.T) {
 	}
 }
 
-// isolateTabOwnersForTest 清空当前 tabOwners 的内容供测试隔离用，但不重新赋值
-// 包变量本身——StreamHandler 收到真实控制消息时会在自己的 goroutine 里调
-// touchTab 读 tabOwners，如果测试直接把 tabOwners 换成一个新指针（哪怕测试
-// 结束时用 defer 换回去），跟这个仍在跑的 goroutine 之间就是对同一个包变量的
-// 无锁并发读写，-race 能抓到（httptest.Server.Close 不保证等 WebSocket 这种
-// 被 Hijack 走的连接对应的 handler goroutine 真正退出）。所有变动都经
-// tabOwners.mu，和 touchTab 内部的加锁路径天然同步，没有这个问题。
 func isolateTabOwnersForTest(t *testing.T) {
 	t.Helper()
 	tabOwners.mu.Lock()
@@ -499,11 +481,6 @@ func TestStreamManualClickRefreshesTabUsage(t *testing.T) {
 		t.Fatalf("未收到首条下行消息: %v", err)
 	}
 
-	// 连接本身已经 touchTab 过一次（见 StreamHandler 里的注释），要验证的是"之后
-	// 真实的点击会不会再刷新一次"，不能拿连接前的旧时间戳当基线——那样就算完全
-	// 不管点击、单靠连接时那一次 touch 也会让断言碰巧通过，测不出这次要修的东西。
-	// 用连接建立后、发送点击前的时间戳当基线，中间睡一小会儿制造毫秒级时间差
-	// （UnixMilli 精度），点击之后的时间戳必须严格晚于它。
 	time.Sleep(5 * time.Millisecond)
 	afterConnect := time.Now().UnixMilli()
 	time.Sleep(5 * time.Millisecond)
@@ -562,8 +539,6 @@ func TestStreamClaimsUnownedExplicitTarget(t *testing.T) {
 		t.Fatalf("显式 target 连接后应该收归发起会话，实际 owner=%q，want=%q", owner, "S1")
 	}
 
-	// 收归之后，同一会话不带 target 重连必须能重新找到这个标签，而不是
-	// 因为查不到"本会话的标签"而新建一个空白的——这才是这个 bug 真正要修的效果。
 	front2, _, err := websocket.DefaultDialer.Dial(
 		"ws"+strings.TrimPrefix(stream.URL, "http")+"/stream?session=S1", nil)
 	if err != nil {

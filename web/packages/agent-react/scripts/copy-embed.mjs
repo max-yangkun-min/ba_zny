@@ -1,6 +1,3 @@
-// 把 IIFE 产物拷入 apps/web/public/sdk/：
-// - blade-agent.<hash8>.js：内容寻址文件名，配合前端托管的强缓存
-// - blade-agent.js：稳定别名（文档与示例引用它），内容与 hash 版一致
 import { createHash } from "node:crypto"
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"

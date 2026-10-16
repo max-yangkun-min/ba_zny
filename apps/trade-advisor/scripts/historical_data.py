@@ -62,7 +62,6 @@ def query(key, value):
         raise ValueError("未接入的历史数据能力")
     p = params(value, key != "calendar")
     cache_key = json.dumps([key, p], sort_keys=True)
-    # Separate process isolates the libraries, their TCP session, and their output.
     with LOCK:
         with database() as c:
             old = c.execute(
@@ -115,7 +114,6 @@ def query(key, value):
         result["sha256"] = hashlib.sha256(
             json.dumps(result, sort_keys=True).encode()
         ).hexdigest()
-        # Keep originals even after a refresh. Never relabel a cache hit as newly fetched.
         with database() as c:
             c.execute(
                 "INSERT INTO evidence(cache_key,body,fetched_at,expires) VALUES(?,?,?,?)",
@@ -152,7 +150,6 @@ def save_members(data, known_at):
 
 
 def membership(name, as_of):
-    # An observation after the requested instant can never backfill that instant.
     stamp = dt.datetime.fromisoformat(as_of)
     if stamp.tzinfo is None:
         raise ValueError("成分查询须指定包含时区的决策时点")

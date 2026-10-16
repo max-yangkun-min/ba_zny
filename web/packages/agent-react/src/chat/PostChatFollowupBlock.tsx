@@ -15,8 +15,6 @@ interface Props {
   onFeedbackSaved?: (feedback: SavedResultFeedback) => void
 }
 
-// 追问建议会在主回复结束后异步到达；这里故意不提供 loading 占位，
-// 等结果真正到达时再显示卡片，避免完成的回复又像重新开始生成。
 export function PostChatFollowupBlock({
   sessionId,
   followup,
@@ -79,11 +77,6 @@ export function PostChatFollowupBlock({
       {followup.suggestions.length > 0 ? (
         <section className="flex flex-col items-start gap-1.5" aria-label="下一步建议">
           <div className="text-xs font-medium text-[hsl(var(--muted-foreground))]">下一步可以</div>
-          {/*
-            grid + w-fit：列宽取最长那条建议，每个 chip 拉伸到同一宽度。chip 各自
-            自适应时右边缘参差，箭头竖排对不齐；等宽后箭头 ml-auto 就整齐了，同时
-            仍然不会撑满整个聊天区。
-          */}
           <div className="grid w-fit max-w-full gap-1.5 sm:max-w-[680px]">
             {followup.suggestions.map((suggestion, suggestionIndex) => (
               <button

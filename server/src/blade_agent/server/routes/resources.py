@@ -95,7 +95,7 @@ async def list_session_workflows(session_id: str, auth: AuthenticatedUser = Depe
     engine = get_engine()
     await asyncio.to_thread(_get_owned_session, engine, session_id, auth.user_id)
     resources = engine.resources
-    resources.sync.ensure(session_id)  # 后台去抖,立即返回本地
+    resources.sync.ensure(session_id)
     workflows = await asyncio.to_thread(resources.list_workflows, session_id)
     return {"workflows": workflows, "sync_version": resources.sync.version(session_id)}
 
@@ -214,7 +214,6 @@ async def get_session_plugin_icon(
     return Response(
         content=icon.content,
         media_type=icon.content_type,
-        # The URL is stable across package updates; the SDK caches by digest.
         headers={"Cache-Control": "private, no-cache"},
     )
 

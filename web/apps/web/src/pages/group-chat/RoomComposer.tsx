@@ -11,9 +11,6 @@ import { Loader2, Send } from "lucide-react"
 import { useMemo, useRef, useState } from "react"
 import { MemberAvatar } from "./MemberAvatar"
 
-// ---------------------------------------------------------------------------
-// 输入框：@ 选人
-// ---------------------------------------------------------------------------
 
 export function RoomComposer({
   members,
@@ -77,7 +74,6 @@ export function RoomComposer({
               <button
                 type="button"
                 onMouseDown={(event) => {
-                  // mousedown 而不是 click：click 之前输入框已经失焦，光标位置就没了。
                   event.preventDefault()
                   choose(member)
                 }}

@@ -1,6 +1,3 @@
-// Run from the repo root: node --test browser-extension/tests/overlay-interaction.browser.test.mjs
-// Uses the existing web/e2e-sdk Playwright dependency. Real layout and pointer events;
-// extension storage / backend messages are mocked so no BA account or server is required.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createRequire } from 'node:module';
@@ -172,7 +169,7 @@ test('page overlays remain movable, quiet and usable across state changes', asyn
     await expect(robot.locator('.blade-bot-robot-body')).toBeFocused();
     await drag(robot.locator('.blade-bot-robot-body'), -180, 160);
     const moved = await robot.boundingBox();
-    await send({ type: 'SHOW_AGENT_INDICATORS' }); // repeated for each browser tool action
+    await send({ type: 'SHOW_AGENT_INDICATORS' });
     await send({ type: 'UPDATE_PHANTOM_CURSOR', x: 700, y: 400 });
     assert.equal((await robot.boundingBox()).x, moved.x);
     await hidden(panel);

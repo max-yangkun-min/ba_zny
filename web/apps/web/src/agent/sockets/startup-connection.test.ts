@@ -43,7 +43,6 @@ function build(client: BladeClient) {
 }
 
 beforeEach(() => {
-  // 门控是模块级单例：每个用例从「未扣住」开始
   releaseSocketConnection()
   routers = []
   useAuthStore.setState({ token: null, socketAuthToken: null, user: null })
@@ -59,11 +58,9 @@ describe("启动连接门控", () => {
     const { client, socket } = fakeClient()
 
     const router = build(client)
-    // 旧 token 还在 localStorage 里，但身份还没确认
     expect(socket.connect).not.toHaveBeenCalled()
     expect(useConnectionStore.getState().status).toBe("disconnected")
 
-    // hydrateFromCookie 拿到身份后会走这里
     router.reconnect()
     expect(socket.connect).not.toHaveBeenCalled()
 

@@ -9,8 +9,6 @@ import { loopTabInShadowRoot } from "#lib/shadow-focus"
 
 export { Dialog, DialogClose, DialogPortal, DialogTrigger } from "#components/dialog"
 
-// 产品弹窗外观：卡片底 + 细边框 + 浮层阴影 + 12px 圆角，遮罩压暗并模糊背景，开合时长跟随
-// 产品动效 token。模态只挂弹层根（见 lib/overlay-container.ts）。
 
 // Radix Portal attaches a ref to its child. React 18 needs explicit forwarding;
 // passing ref through a plain function only works in React 19.
@@ -40,7 +38,6 @@ export function DialogContent({
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   showCloseButton?: boolean
-  /** 遮罩的外观覆盖，例如内容自己铺满视口、不需要再压暗一层时传 `bg-transparent backdrop-blur-none`。 */
   overlayClassName?: string
 }) {
   const overlayRoot = useOverlayRoot()

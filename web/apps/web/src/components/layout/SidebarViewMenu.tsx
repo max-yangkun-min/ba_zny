@@ -15,7 +15,6 @@ export function SidebarViewMenu({ view, onChange, allExpanded, onToggleGroups, o
   onCreateGroup: () => void
 }) {
   const portalContainer = usePortalContainer()
-  // Keep pointer access to the hover sidebar while its menu is open.
   return <DropdownMenu modal={false}>
     <DropdownMenuTrigger asChild>
       <button type="button" aria-label="对话列表设置" title="对话列表设置" className="grid size-7 place-items-center rounded-md hover:bg-sidebar-item-hover data-[state=open]:bg-sidebar-item-active">

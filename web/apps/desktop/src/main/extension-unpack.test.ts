@@ -99,8 +99,6 @@ describe("assertExtractedTreeSafe（解压后整树校验，穿越回归真正�
     try {
       await symlink(outside, join(dir, "link"))
     } catch {
-      // Windows 默认不开启符号链接权限（需要开发者模式/管理员），建不出来就跳过，
-      // 不把环境限制误报成代码问题。
       return
     }
     try {
@@ -133,13 +131,10 @@ describe("commitExtensionDir（原子提交：失败保留旧目录）", () => {
   it("提交失败不清空已有正式目录", async () => {
     const src = await tempDir()
     const dest = await tempDir()
-    // 旧目录已有可用内容
     await writeFile(join(dest, "manifest.json"), '{"manifest_version":3,"name":"Old"}')
     await writeFile(join(dest, "old.txt"), "keep-me")
-    // 新包 manifest 非法 -> 校验失败
     await writeFile(join(src, "manifest.json"), "not json")
     await expect(commitExtensionDir(src, dest)).rejects.toThrow(ExtensionUnpackError)
-    // 旧目录原样保留
     expect(await readFile(join(dest, "old.txt"), "utf8")).toBe("keep-me")
     expect(await readFile(join(dest, "manifest.json"), "utf8")).toBe(
       '{"manifest_version":3,"name":"Old"}',

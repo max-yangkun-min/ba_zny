@@ -20,7 +20,6 @@ import { NodeToolbar } from "./NodeToolbar"
 import { NodePropertyPanel } from "./NodePropertyPanel"
 import { toast } from "sonner"
 
-/** 收集 step 的所有出边目标 ID */
 function collectTargets(step: DslStep): string[] {
   const targets: string[] = []
   if (step.next) targets.push(...step.next)
@@ -31,12 +30,10 @@ function collectTargets(step: DslStep): string[] {
   return targets
 }
 
-/** 拓扑分层布局：根据依赖关系自动计算节点位置 */
 function layoutPositions(steps: DslStep[]): Map<string, { x: number; y: number }> {
   const positions = new Map<string, { x: number; y: number }>()
   if (steps.length === 0) return positions
 
-  // 计算每个节点的入度
   const inDegree = new Map<string, number>()
   for (const step of steps) inDegree.set(step.id, 0)
   for (const step of steps) {
@@ -45,7 +42,6 @@ function layoutPositions(steps: DslStep[]): Map<string, { x: number; y: number }
     }
   }
 
-  // BFS 分层
   const layers: string[][] = []
   const assigned = new Set<string>()
   let frontier = steps.filter((s) => (inDegree.get(s.id) ?? 0) === 0).map((s) => s.id)
@@ -65,7 +61,6 @@ function layoutPositions(steps: DslStep[]): Map<string, { x: number; y: number }
     }
     frontier = [...next]
   }
-  // 未被分层的孤立节点
   for (const step of steps) {
     if (!assigned.has(step.id)) {
       layers.push([step.id])
@@ -86,7 +81,6 @@ function layoutPositions(steps: DslStep[]): Map<string, { x: number; y: number }
   return positions
 }
 
-/** DSL steps → ReactFlow nodes + edges */
 function dslToFlow(dag: DagPayload): { nodes: Node[]; edges: Edge[] } {
   const steps = dag.steps ?? []
   const positions = layoutPositions(steps)
@@ -132,7 +126,6 @@ function dslToFlow(dag: DagPayload): { nodes: Node[]; edges: Edge[] } {
   return { nodes, edges }
 }
 
-/** ReactFlow nodes + edges → DSL steps */
 function flowToDsl(nodes: Node[], edges: Edge[]): DagPayload {
   const outEdges = new Map<string, Edge[]>()
   for (const edge of edges) {
@@ -184,7 +177,6 @@ function SimpleDagFlowEditorInner({ dag, editable, onChange }: SimpleDagFlowEdit
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>(initial.nodes)
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>(initial.edges)
 
-  // dag prop 变化时同步更新内部 nodes/edges 状态（外部驱动，如 AI 写文件后同步）
   const prevDagJsonRef = useRef(JSON.stringify(dag.steps))
   const suppressOnChangeRef = useRef(false)
   useEffect(() => {
@@ -195,7 +187,6 @@ function SimpleDagFlowEditorInner({ dag, editable, onChange }: SimpleDagFlowEdit
     suppressOnChangeRef.current = true
     setNodes(next.nodes)
     setEdges(next.edges)
-    // 延迟解除抑制，让 onNodesChange 触发的 useEffect 跳过
     requestAnimationFrame(() => { suppressOnChangeRef.current = false })
   }, [dag, setNodes, setEdges])
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
@@ -231,14 +222,12 @@ function SimpleDagFlowEditorInner({ dag, editable, onChange }: SimpleDagFlowEdit
       const outEdges = edges.filter((e) => e.source === connection.source)
       const inEdges = edges.filter((e) => e.target === connection.target)
 
-      // 出边限制
       const maxOut: Record<string, number> = { start: 1, end: 0, task: 1, parallel: 99, join: 1, if: 2, while: 1 }
       if (outEdges.length >= (maxOut[sourceType] ?? 1)) {
         if (sourceType === "end") return "结束节点不能有出边"
         return `${NODE_TYPE_LABELS[sourceType]}节点最多 ${maxOut[sourceType]} 条出边`
       }
 
-      // 入边限制
       const maxIn: Record<string, number> = { start: 0, end: 99, task: 1, parallel: 1, join: 99, if: 1, while: 1 }
       if (inEdges.length >= (maxIn[targetType] ?? 1)) {
         if (targetType === "start") return "开始节点不能有入边"

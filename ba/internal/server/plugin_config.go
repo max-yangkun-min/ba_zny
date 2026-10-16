@@ -66,7 +66,6 @@ func configFailure(w http.ResponseWriter, err error) {
 	writeJSONError(w, status, message)
 }
 
-// Only package acquisition stays in Python. Config, validation, ACL and encryption run here.
 func (h *pluginConfigHandler) packageFor(r *http.Request, name string) (string, error) {
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
@@ -153,7 +152,6 @@ func (h *pluginConfigHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 	hostControl := strings.HasSuffix(r.URL.Path, "/host")
 	hosted := hostedPackage(root, name)
 	if needsConfig || hostControl || hosted {
-		// Organization is an authorization boundary, not a permanent profile cache.
 		if h.organization != nil {
 			current, lookupErr := h.organization(r.Context(), r)
 			if lookupErr != nil {
@@ -224,7 +222,6 @@ func (h *pluginConfigHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 	writeUserJSON(w, 200, map[string]any{"plugin": name, "config": state, "can_configure_global": id.Admin && contract.HasScope("global"), "host": h.hostSummary(r.Context(), id.OrgID, name, root)})
 }
 
-// Python activation reads only a summary. The loopback caller cannot request decrypted values.
 func (h *pluginConfigHandler) activation(w http.ResponseWriter, r *http.Request) {
 	if h.store == nil {
 		configFailure(w, h.failure)
@@ -309,8 +306,6 @@ func (h *pluginConfigHandler) catalog(w http.ResponseWriter, r *http.Request) {
 		configFailure(w, pluginconfig.ErrContract)
 		return
 	}
-	// Catalog preparation also publishes account packages. Bind them to the
-	// current organization before Host reads its desired processes.
 	if len(out.Plugins) > 0 && h.organization != nil {
 		if current, lookupErr := h.organization(r.Context(), r); lookupErr == nil {
 			changed, syncErr := (&sessionmcp.Store{DB: h.database}).SyncOrganization(r.Context(), user, current)
@@ -324,7 +319,6 @@ func (h *pluginConfigHandler) catalog(w http.ResponseWriter, r *http.Request) {
 	if err == nil && h.store != nil {
 		statuses, err = h.store.AuthStatuses(r.Context(), id)
 	}
-	// Configuration trouble must not hide installed skills or block the directory.
 	configAvailable := err == nil && h.store != nil
 	for _, entry := range out.Plugins {
 		required, _ := entry["auth_required"].(bool)

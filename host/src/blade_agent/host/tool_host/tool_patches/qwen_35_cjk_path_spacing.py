@@ -27,7 +27,6 @@ _LATIN_CHAR = r"[a-zA-Z0-9]"
 _CJK_SPACE_LATIN = re.compile(rf"({_CJK_CHAR}) +({_LATIN_CHAR})")
 _LATIN_SPACE_CJK = re.compile(rf"({_LATIN_CHAR}) +({_CJK_CHAR})")
 
-# Matches single- or double-quoted strings that contain '/' (likely paths)
 _QUOTED_PATH_RE = re.compile(r""""[^"]*[/][^"]*"|'[^']*[/][^']*'""")
 
 

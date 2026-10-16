@@ -52,7 +52,6 @@ func (w *Writer) ImportHistory(ctx context.Context, data []byte, children map[st
 			epoch = max(epoch, current)
 		}
 	}
-	// Skipped legacy lines also count towards the sequence high water.
 	high = max(high, uint64(len(bytes.Split(bytes.TrimSuffix(data, []byte{'\n'}), []byte{'\n'}))))
 	for name, raw := range children {
 		if filepath.Base(name) != name || strings.ContainsAny(name, `/\`) || !strings.HasPrefix(name, "agent-") || !strings.HasSuffix(name, ".jsonl") {
@@ -66,7 +65,6 @@ func (w *Writer) ImportHistory(ctx context.Context, data []byte, children map[st
 	if err != nil {
 		return Entry{}, err
 	}
-	// Remove old legacy logs while retaining sidecar locks and media.
 	sub, openErr := w.root.Open("subagents")
 	if openErr == nil {
 		names, err := sub.Readdirnames(-1)

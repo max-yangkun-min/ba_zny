@@ -138,10 +138,6 @@ func TestReadUploadMultipartBoundsOversizedPart(t *testing.T) {
 	}
 }
 
-// blockingUploadBody supplies exactly the bounded prefix needed to prove a
-// multipart part is oversized, then blocks every further read until Close is
-// called. A handler that drains the part after the limit would therefore hang
-// this test; the correct path returns promptly and closes the request body.
 type blockingUploadBody struct {
 	mu          sync.Mutex
 	prefix      []byte

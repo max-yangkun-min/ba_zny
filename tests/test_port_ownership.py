@@ -146,8 +146,6 @@ def test_sync_keeps_ownership_when_the_process_runs_outside_every_workspace(
 
     lease = store.list_port_leases(host_id="host-1", runtime_user_id="u1")[0]
     assert (lease.scope_kind, lease.scope_id) == ("project", "1")
-    # 端口确实有人在监听，不该被回收；但既然认不出这个进程属于谁，就不能把它的
-    # 命令行记到这个应用头上——共享沙盒里别的进程也可能占着这个端口。
     assert lease.last_active_at is not None
     assert lease.last_command is None
 

@@ -48,5 +48,4 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    # 回填行与升级后的正常指标结构相同，无法可靠区分，不在降级时删除业务数据。
     pass

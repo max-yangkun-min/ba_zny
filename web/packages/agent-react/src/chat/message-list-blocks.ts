@@ -159,7 +159,6 @@ export function buildMessageListBlocks({
         isStreaming: false,
       })
     }
-    // key 取组内第一条：这一组会边到边变长，key 里带数量或末条 id 同样会重挂。
     const persistentId = messagesInGroup[0].entry_id ?? null
     blocks.push({
       type: "context_group",
@@ -180,8 +179,6 @@ export function buildMessageListBlocks({
 
   for (let visibleIndex = 0; visibleIndex < visible.length; visibleIndex += 1) {
     const message = visible[visibleIndex]
-    // 分组边界由共享 helper 给出：走到新一组的起点，或走到一条非 Context，
-    // 就把上一组收口。中间的 Context 继续攒进当前组。
     if (contextRunStarts.has(visibleIndex) || message.kind !== "context") {
       flushContexts()
     }
@@ -267,7 +264,6 @@ export function buildMessageListBlocks({
           },
         ],
         key: pendingKey,
-        // pending 的 ID 只在前端临时存在，不能进入虚拟器的持久 key。
         persistentId: null,
         anchorId: `chat-turn-${assistantTurnCount}`,
         isStreaming: true,
@@ -330,8 +326,6 @@ export function latestUserSpeechEntryId(messages: ChatMessage[]): string | null 
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]
     if ((message.loop_name ?? "root") !== "root") continue
-    // AskUserQuestion 的回答在这里就是一条 role=user 的消息（entry id 是那一轮的
-    // turn_id），不用另判块类型。
     if (message.role === "user") return message.entry_id ?? null
   }
   return null
@@ -361,13 +355,6 @@ export type VisibleTurnRect = {
   bottom: number
 }
 
-/**
- * 换掉当前高亮项所需的最小领先距离。
- *
- * 停在底部看流式回复时，新内容先把 turn 往下推、跟随滚动下一帧再把它拉回来，
- * turn.top 于是每帧来回摆动几十像素。没有这段余量时，两个距离本来就接近的
- * turn 会在每帧之间反复争到高亮，导航条看上去就是长短两条在闪。
- */
 const ACTIVE_TURN_SWITCH_MARGIN_PX = 32
 
 /** 判定“已滚到底”的容差：浏览器 scrollTop 按物理像素取整会留 1-2px 残差。 */
@@ -387,12 +374,8 @@ export function selectActiveTurnAtViewportPosition({
   containerBottom: number
   fallbackTurnId: string | null
   currentTurnId?: string | null
-  /** 滚动容器已到底。 */
   atBottom?: boolean
 }) {
-  // 滚到底就是在看最后一轮，无条件高亮它：最后一轮很长时它的顶部远离 15%
-  // 线，而上一轮的顶部可能更贴近，按距离规则高亮会错停在倒数第二条。
-  // 这条直通规则也要压过下方的迟滞保护。
   if (atBottom && fallbackTurnId != null) return fallbackTurnId
   const targetY = containerTop + (containerBottom - containerTop) * 0.15
   let bestId: string | null = null
@@ -407,11 +390,7 @@ export function selectActiveTurnAtViewportPosition({
       bestId = turn.turnId
     }
   }
-  // 视口里一个 turn 都没有时保持当前高亮：用户停在某条发言上时，流式布局抖动
-  // 会让边界上的 turn 每帧在相交/不相交之间横跳；候选为空就落到 fallback（最后
-  // 一轮）再弹回来，导航条就是两条在闪。只有从未高亮过时才用 fallback。
   if (bestId == null) return currentTurnId ?? fallbackTurnId
-  // 当前高亮项还在视口里时，新候选要明显更近才换，抖动量不足以翻转结果。
   if (
     currentTurnId != null &&
     currentDistance !== Number.POSITIVE_INFINITY &&

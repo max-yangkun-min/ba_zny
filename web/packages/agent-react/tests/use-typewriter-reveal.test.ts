@@ -2,8 +2,6 @@ import { act, renderHook } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { useTypewriterReveal } from "../src/hooks/use-typewriter-reveal"
 
-// 测试环境的 jsdom rAF 在假定时器下不一定可靠触发，统一走 setTimeout(fn, 33)
-// 那条降级路径并用假定时器推进——确定性，不依赖真实 sleep。
 beforeEach(() => {
   vi.useFakeTimers()
 })
@@ -26,7 +24,6 @@ describe("useTypewriterReveal", () => {
     expect(result.current.displayedText).toBe("你")
 
     rerender({ text: "你好，世界" })
-    // 立即渲染出来的还是截断版本——不管这批到达多少字，界面不会一次性整段贴出来。
     expect(result.current.displayedText).toBe("你")
     expect(result.current.isRevealing).toBe(true)
 
@@ -45,8 +42,6 @@ describe("useTypewriterReveal", () => {
     rerender({ text: "第一段很长的回复内容" })
     expect(result.current.displayedText).not.toBe("第一段很长的回复内容")
 
-    // 调用方这里唯一要做的就是继续把最新的 targetText 传进来（哪怕 turn 已经
-    // completed），不需要额外调用任何方法。
     await act(async () => {
       await vi.advanceTimersByTimeAsync(3000)
     })
@@ -91,7 +86,7 @@ describe("useTypewriterReveal", () => {
       act(() => cb(ts))
     }
 
-    const original = "第一段内容".repeat(40) // 200 字，追平只需要一帧巨大的 dt 就能整段贴平
+    const original = "第一段内容".repeat(40)
     const { result, rerender } = renderHook(
       ({ text }: { text: string }) => useTypewriterReveal(text, true, "a1"),
       { initialProps: { text: "第" } },
@@ -99,30 +94,20 @@ describe("useTypewriterReveal", () => {
     rerender({ text: original })
     expect(result.current.displayedText).not.toBe(original)
 
-    // 第一帧：真正记录下"上一次到达"的时间戳。
     fireQueuedTick(0)
-    // 很久之后才轮到下一帧执行（比如标签页被浏览器限流、或者单纯这一帧
-    // 隔了很久）——这一帧本身的巨大 dt 会把这一段旧内容直接追平，不牵涉
-    // 到达速度估算，不是本用例要验证的路径。
     fireQueuedTick(599_984)
     expect(result.current.displayedText).toBe(original)
     expect(result.current.isRevealing).toBe(false)
 
-    // 追平之后隔了很久，真正的新内容才到达（工具调用/纯 reasoning 期间的
-    // 静默）——但这一帧本身的 dt（距上一次真正执行的帧）很小，是静默期间
-    // 唯一会影响观感的量：估算速度会不会被这段静默拖垮。
     const tail = "尾".repeat(1500)
     act(() => {
       rerender({ text: original + tail })
     })
     fireQueuedTick(600_000)
 
-    // 静默不该让这最后 1500 字被按 REVEAL_MIN_CPS（约每秒 5 个字）播完——
-    // 那样光追平这一段就要 5 分钟。这里按正常帧间隔（16ms）持续推进，断言
-    // 在远小于"按最低速播完"所需时间内就能追平，不含糊地卡一个具体上限。
     let ts = 600_000
     let frames = 0
-    const maxFrames = 1000 // 1000 帧 * 16ms ≈ 16 秒，远小于按最低速追平所需的 5 分钟
+    const maxFrames = 1000
     while (result.current.isRevealing && frames < maxFrames) {
       ts += 16
       fireQueuedTick(ts)
@@ -160,13 +145,10 @@ describe("useTypewriterReveal", () => {
       ({ text }: { text: string }) => useTypewriterReveal(text, true, "a1"),
       { initialProps: { text: "第" } },
     )
-    // 建立起正常的估算速度：几帧、每帧到达量不大，模拟真实逐字流式。
     rerender({ text: "第一二三四" })
     fireQueuedTick(0)
     fireQueuedTick(16)
 
-    // 一次性到达一大段积压内容——两万多字，模拟工具调用/长时间静默后的
-    // 收尾大段文本。
     const bigBurst = "尾".repeat(24000)
     act(() => {
       rerender({ text: `第一二三四${bigBurst}` })
@@ -174,7 +156,7 @@ describe("useTypewriterReveal", () => {
 
     let ts = 16
     let frames = 0
-    const maxFrames = 300 // 300 帧 * 16ms ≈ 4.8 秒，远小于按旧固定上限追平所需的两分钟
+    const maxFrames = 300
     while (result.current.isRevealing && frames < maxFrames) {
       ts += 16
       fireQueuedTick(ts)
@@ -202,8 +184,6 @@ describe("useTypewriterReveal", () => {
     rerender({ text: "第一段很长的回复内容", key: "a1" })
     expect(result.current.displayedText).not.toBe("第一段很长的回复内容")
 
-    // 换成一段全新的内容（比如上一个 block 已经交付完，轮到新的一段）：
-    // 不会显示成"上一段截断内容"的样子，而是这段新内容自己的第一批到达。
     rerender({ text: "全新的一段内容", key: "b1" })
     expect(result.current.displayedText).toBe("全新的一段内容")
     expect(result.current.isRevealing).toBe(false)
@@ -248,12 +228,6 @@ describe("useTypewriterReveal", () => {
   })
 
   it("到达速率快过一帧时不会反复取消重排导致彻底卡住——回归用例，真实长会话里复现过卡住不吐字、之后一次性吐一大段的问题", () => {
-    // 真实 rAF 路径（不是测试环境常用的 setTimeout 降级路径）才会复现这个
-    // 竞态：旧代码的调度 effect 把 targetText 放进依赖数组、cleanup 无条件
-    // 调用 stopTicking，服务端到达间隔一旦比一帧还密，后一次到达总会在前
-    // 一次排的 rAF 真正触发之前把它取消掉重排——tick 永远轮不上执行。这里
-    // 用完全可控的 rAF mock（不主动执行任何排队中的回调），模拟"到达速率
-        // 快过一帧"这个条件。
     const rafQueue = new Map<number, (ts: number) => void>()
     let nextHandle = 1
     const rafSpy = vi
@@ -275,10 +249,6 @@ describe("useTypewriterReveal", () => {
     )
     expect(result.current.displayedText).toBe("第")
 
-    // 模拟服务端连续推来 50 次 delta，每次都比一帧还密——中途从不执行排队
-    // 中的 rAF 回调，只是不断 rerender。每次单独 act()，让 effect 在每次
-    // rerender 后都真正 flush 一次（真实场景里这 50 次到达也是各自独立的
-    // WS 消息任务，不会被合并成一次渲染）。
     let text = "第"
     for (let i = 0; i < 50; i += 1) {
       text += `第${i}段`
@@ -292,18 +262,14 @@ describe("useTypewriterReveal", () => {
     // cancelAnimationFrame 49 次。
     expect(rafSpy).toHaveBeenCalledTimes(1)
     expect(cancelSpy).not.toHaveBeenCalled()
-    // 到达速率快过一帧的这段时间里，显示内容原地不动是预期的（还没到
-    // 让排队中的 tick 真正执行的时机）——不是"卡死"，是还没轮到它跑。
     expect(result.current.displayedText).toBe("第")
 
-    // 到达间隔终于慢下来：让排队中的这一个 tick 真正执行一次。
     act(() => {
       const [[handle, cb]] = rafQueue
       rafQueue.delete(handle)
       cb(1000)
     })
 
-    // 没有永久卡死：一旦轮到执行，确实往前推进了显示内容。
     expect(result.current.displayedText.length).toBeGreaterThan(1)
     expect(result.current.displayedText).not.toBe("第")
 
@@ -332,22 +298,17 @@ describe("useTypewriterReveal", () => {
       act(() => cb(ts))
     }
 
-    const emoji = "😀" // 一对代理项，字符串下标里占 2 个 code unit
+    const emoji = "😀"
     const { result, rerender } = renderHook(
       ({ text }: { text: string }) => useTypewriterReveal(text, true, "a1"),
       { initialProps: { text: "第" } },
     )
     rerender({ text: `第${emoji}后续文字` })
 
-    // 默认 cps=18、首帧 dt 取默认值 16ms，advance 算出来正好是 1——第一帧
-    // 推进到"第"之后、代理对的高代理项那个位置。
     fireQueuedTick(0)
-    // 绝不能是孤立的高代理项：要么还没显示这个字符（回退到"第"），要么
-    // 已经把这一对代理项完整放出来了。
     expect([...result.current.displayedText]).not.toContain(emoji[0])
     expect(result.current.displayedText === "第" || result.current.displayedText.includes(emoji)).toBe(true)
 
-    // 继续推进，最终这一对代理项必须完整、正确地显示出来。
     let ts = 0
     for (let i = 0; i < 20 && result.current.isRevealing; i += 1) {
       ts += 16
@@ -368,7 +329,6 @@ describe("useTypewriterReveal", () => {
     expect(result.current.displayedText).not.toBe("第一段很长的回复内容")
 
     unmount()
-    // 卸载之后再推进定时器不应该抛异常（没有残留的 setState 调用未包装组件）。
     await act(async () => {
       await vi.advanceTimersByTimeAsync(3000)
     })

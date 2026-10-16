@@ -10,7 +10,6 @@ import { type TabInfo, browserApi } from "./browser-api"
 import { BROWSER_TAKEOVER_TAB_SWITCH_MESSAGE, mergeTabs } from "./browser-mirror-utils"
 import type { BrowserHealth } from "./use-browser-health"
 
-// 标签页列表与当前观看目标：/tabs 轮询、MRU 回退、新建/关闭/切换标签。
 export function useBrowserTabs({
   sessionId,
   health,
@@ -38,16 +37,11 @@ export function useBrowserTabs({
     tabsRef.current = tabs
   }, [tabs])
 
-  // 观看目标的最近使用序（MRU，队首=当前，其后=依次上一个操作过的）。关掉当前观看
-  // 的标签时据此回退到"上一个操作过的标签"，而不是最新打开的那个：比如开了 5 个 tab、
-  // 依次看过 tab3 再 tab2，关掉 tab2 应回到 tab3。target 每次变化把它提到队首即可维护。
   const targetMruRef = useRef<string[]>([])
   useEffect(() => {
     if (!target) return
     targetMruRef.current = [target, ...targetMruRef.current.filter((t) => t !== target)].slice(0, 32)
   }, [target])
-  // 从 MRU 里挑一个仍存在于 list 的目标（排除 exclude=正在关掉的那个）；MRU 里都不在了
-  // 才退化到列表首个。
   const pickFallbackTarget = (list: TabInfo[], exclude?: string): string => {
     const ids = new Set(list.map((t) => t.id))
     for (const t of targetMruRef.current) {
@@ -61,7 +55,6 @@ export function useBrowserTabs({
       const r = await browserApi<TabInfo[]>(sessionId, "GET", "/tabs")
       const list = r?.data || []
       setTabs((prev) => mergeTabs(prev, list))
-      // 当前观看的标签还在就不动；没了（被关/被回收）则回退到 MRU 里上一个操作过的。
       setTarget((t) => (list.some((x) => x.id === t) ? t : pickFallbackTarget(list)))
       pollFailuresRef.current = 0
       return true
@@ -77,7 +70,6 @@ export function useBrowserTabs({
         }
         return false
       }
-      // 其它瞬时失败不打扰用户，靠 /health 覆盖层提示
       return false
     }
   }
@@ -122,15 +114,10 @@ export function useBrowserTabs({
   }
 
   const closeTab = async (id: string) => {
-    // 跟 act() 同理：关标签页也是 REST 调用，browserd 会把它标记成"人在操作"，
-    // Agent 模式下不能放行，否则关闭按钮就是"空气墙"上的一个洞。
     if (!followPausedRef.current) {
       toast.info("当前浏览器由 agent 操作，请先点\"接管\"再关闭标签页")
       return
     }
-    // 关掉的是正在观看的标签时，先把 target 切到 MRU 里上一个操作过的标签：让镜像流
-    // 立刻改连新目标，旧连接的 onclose 因 target 已变（wsRef 不再指向它）走"有意关闭"
-    // 分支、不再退避重连到已删除的 target，从根上避免面板顶部弹"标签页不存在"红色报错。
     if (id === target) setTarget(pickFallbackTarget(tabs, id))
     try {
       await browserApi(sessionId, "DELETE", `/tabs/${id}`)
@@ -181,7 +168,6 @@ export function useBrowserTabs({
         }
         setTabs((prev) => mergeTabs(prev, list))
       } catch {
-        // retry
       }
       await new Promise((res) => setTimeout(res, 200))
     }

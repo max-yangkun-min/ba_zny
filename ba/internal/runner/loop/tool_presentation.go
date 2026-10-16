@@ -39,8 +39,6 @@ func presentationCandidates(parsed map[string]any) []metaCandidate {
 }
 func presentationString(value any) string { text, _ := value.(string); return strings.TrimSpace(text) }
 
-// normalizeToolPresentation preserves compact model-visible output and returns
-// the existing durable UI/bridge records. It is shared by root and child tools.
 func normalizeToolPresentation(message map[string]any) []sessions.Entry {
 	if message["role"] != "tool" {
 		return nil

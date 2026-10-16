@@ -1,6 +1,3 @@
-// src/bg/geometry.js 的行为锁定测试（background.js 模块化重构安全网）。
-// 重点覆盖 validateCoordinateClickTarget（纯函数，需求 1 坐标点击命中护栏）。
-// 运行：node browser-extension/tests/bg-geometry.test.mjs
 import assert from "node:assert/strict";
 import { validateCoordinateClickTarget, computeDisplayedSize } from "../src/bg/geometry.js";
 
@@ -52,21 +49,17 @@ check("expected 与实际互相包含也算匹配（双向 includes）", () => {
   assert.equal(validateCoordinateClickTarget(hitTest, "发送"), null);
 });
 
-// computeDisplayedSize：viewport → displayed（最长边 ≤ maxEdge，等比）
 check("viewport 最长边 ≤ maxEdge → 原样返回", () => {
   assert.deepEqual(computeDisplayedSize(1000, 800, 1280), { width: 1000, height: 800 });
   assert.deepEqual(computeDisplayedSize(1280, 720, 1280), { width: 1280, height: 720 });
 });
 check("宽度超限 → 按最长边等比压到 maxEdge", () => {
-  // 1411x937：scale=1280/1411 → 1280x850
   assert.deepEqual(computeDisplayedSize(1411, 937, 1280), { width: 1280, height: 850 });
 });
 check("高度超限 → 按高度等比压到 maxEdge", () => {
-  // 800x1600：scale=1280/1600 → 640x1280
   assert.deepEqual(computeDisplayedSize(800, 1600, 1280), { width: 640, height: 1280 });
 });
 check("DPR 不参与 displayed 计算（只看 viewport CSS 尺寸）", () => {
-  // 无论物理像素多大，displayed 只由 viewport 决定
   assert.deepEqual(computeDisplayedSize(1411, 881, 1280), { width: 1280, height: 799 });
 });
 check("viewport 尺寸未知（0）→ 返回 0（调用方退回物理尺寸）", () => {

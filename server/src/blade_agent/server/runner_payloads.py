@@ -64,8 +64,6 @@ async def enqueue_attempt(raw: bytes, engine: Any) -> dict[str, bool]:
         )
         return record, summary, attempt.duration_ms, attempt.error
 
-    # JSON may contain the complete model context. Parsing and authorization
-    # queries stay off the event loop; the store owns its existing DB/FS worker.
     prepared = await asyncio.to_thread(prepare)
     await engine._payload_log_store.enqueue_completed(*prepared)
     return {"accepted": True}

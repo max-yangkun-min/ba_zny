@@ -73,8 +73,6 @@ async def test_sibling_branch_continuation_reaches_model_with_its_own_config(
         "output_schema": None if headless else SCHEMA, "thinking_override": True,
         "reasoning_level_override": "high",
     })
-    # Both Go runs froze exactly the same pre-run anchor; the later sibling is
-    # retained by checkout, and its controls survive even destructive truncate.
     starts = [e for e in _entries(engine) if e["kind"] == "run_start"]
     assert starts[-1]["run_spec"]["branch_tip"] == starts[-2]["run_spec"]["branch_tip"] == root
     if selection != "explicit":
@@ -177,8 +175,6 @@ async def test_continuation_run_ownership_boundaries(tmp_path, monkeypatch, go_r
     if case == "erased-output":
         await _write(binary, engine, "truncate", target="chosen")
     if case == "legacy":
-        # Legacy history has no frozen run. A partially written final row is
-        # ignored by both readers; configuration comes from the live session.
         with (engine.session_manager.history_dir("s1") / "session.jsonl").open("a") as stream:
             stream.write('{"kind":"run_start"')
     lookup = internal_runner.RunLookup(session_id="s1", user_id="alice", input=internal_runner.ChatInput(start_reason="ask-user-resume"))

@@ -79,13 +79,13 @@ def patched(monkeypatch):
 
 
 async def _send(bg: dict, body: dict):
-    request = SimpleNamespace()  # authenticate_request is patched, request itself is unused
+    request = SimpleNamespace()
     resp = await extension_chat.send_extension_chat(
         "sess-1", extension_chat.ExtensionChatSendRequest(**body), request
     )
     task = bg.get("sess-1")
     if task is not None:
-        await task  # let the fire-and-forget _run() finish so chat() is recorded
+        await task
     return resp
 
 
@@ -104,7 +104,6 @@ async def test_resume_passes_askuser_answer_and_skips_safety_context(patched):
     assert len(engine.chat_calls) == 1
     call = engine.chat_calls[0]
     assert call["askuser_answer"] == answer
-    # 续答不前置运行协议：runtime 消息就是原始答案文本
     assert call["message"] == "关于需要确认的问题，用户的回答如下：\n- 是否提交 -> 确认"
 
 

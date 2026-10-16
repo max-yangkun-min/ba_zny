@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from "vitest"
 import { ChatView } from "../src/components/ChatView"
 import { LlmChat } from "../src/components/LlmChat"
 
-/** 把若干段字符串做成 SSE 响应；分片边界由调用方决定，用来验跨片解析。 */
 function sse(chunks: string[]): Response {
   const encoder = new TextEncoder()
   const stream = new ReadableStream<Uint8Array>({
@@ -15,7 +14,6 @@ function sse(chunks: string[]): Response {
   return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } })
 }
 
-/** 一条只有文本的标准回复。 */
 function textReply(text: string): string[] {
   return [
     `data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`,
@@ -70,7 +68,6 @@ describe("LlmChat（标准 OpenAI 协议）", () => {
     const fetchImpl = vi.fn(async () =>
       sse([
         `data: ${JSON.stringify({ choices: [{ delta: { content: "李航一共" } }] })}\n\n`,
-        // 故意从 JSON 中间劈开
         'data: {"choices":[{"delta":{"content":"下了 2',
         '8500 元"}}]}\n\ndata: [DONE]\n\n',
       ]),
@@ -137,13 +134,11 @@ describe("LlmChat（标准 OpenAI 协议）", () => {
     ask("李航一共下了多少钱")
 
     await waitFor(() => expect(screen.getByText("李航一共 28500 元")).toBeTruthy())
-    // 参数是分片拼起来的
     expect(onToolCall).toHaveBeenCalledWith({
       id: "call_1",
       name: "query_orders",
       arguments: '{"owner":"李航"}',
     })
-    // 第二轮请求体里带回了标准的 tool 消息
     const second = (fetchImpl.mock.calls[1] as unknown as [string, RequestInit])[1]
     expect(JSON.parse(String(second.body)).messages).toEqual([
       { role: "user", content: "李航一共下了多少钱" },
@@ -156,7 +151,6 @@ describe("LlmChat（标准 OpenAI 协议）", () => {
       },
       { role: "tool", tool_call_id: "call_1", content: '{"total":28500}' },
     ])
-    // 执行过程里出现这一次工具调用的工具行（与智能体模式同一套工具卡）。
     await expandLatestExecutionProcess()
     await waitFor(() => expect(document.querySelectorAll('[part="tool-row"]').length).toBe(1))
   })
@@ -278,7 +272,7 @@ describe("LlmChat（标准 OpenAI 协议）", () => {
     ask("绕圈")
 
     await waitFor(() => expect(screen.getByText(/超过 2 轮/)).toBeTruthy())
-    expect(fetchImpl).toHaveBeenCalledTimes(3) // 第 0、1、2 轮，然后停
+    expect(fetchImpl).toHaveBeenCalledTimes(3)
   })
 
   it("工具执行抛错时把原因回喂给模型，不直接崩掉", async () => {
@@ -346,7 +340,6 @@ describe("LlmChat（标准 OpenAI 协议）", () => {
     await waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(2))
 
     const second = (fetchImpl.mock.calls[1] as unknown as [string, RequestInit])[1]
-    // 只留最近 1 轮：上一轮的问答被丢掉
     expect(JSON.parse(String(second.body)).messages).toEqual([
       { role: "user", content: "第二句" },
     ])
@@ -381,7 +374,6 @@ describe("ChatView 的分流", () => {
   })
 
   it("mode=llm 但没给 llm 配置时，报错说清楚缺什么", () => {
-    // 这是接入方写错的场景，要一眼看懂，不能是 undefined 报错
     expect(() => render(<ChatView mode="llm" />)).toThrow(/需要同时传 llm/)
   })
 })
@@ -408,7 +400,6 @@ describe("高级设置：自定义模型服务地址", () => {
     await waitFor(() => expect(fetchImpl).toHaveBeenCalled())
     const [url] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit]
     expect(url).toBe("http://192.168.1.9:31000/v1/chat/completions")
-    // 自定义过要看得出来，否则用户不知道现在连的不是默认服务
     expect(screen.getByText("（已自定义）")).toBeTruthy()
   })
 
@@ -469,14 +460,12 @@ describe("连不上模型服务", () => {
 
     ask("在吗")
 
-    // 地址填错是最常见的故障，界面必须说清是哪台服务
     await waitFor(() => expect(screen.getByText(/连不上模型服务 \/api\/llm\/chat\/completions/)).toBeTruthy())
   })
 })
 
 describe("流里的工具调用分片", () => {
   it("累积后没有函数名的分片直接丢掉，不去调 onToolCall", async () => {
-    // 真实网关会发这种只有 arguments 的分片；把它当成一次调用，宿主只能抛"没有这个函数"
     const fetchImpl = vi.fn(async () =>
       sse([
         `data: ${JSON.stringify({
@@ -520,7 +509,6 @@ describe("异常流与收尾（来自 #1670 review）", () => {
   })
 
   it("声明了 tools 却没有执行入口时，补上 tool 回复，历史不会缺一半", async () => {
-    // 留下没人应答的 tool_calls，下一轮请求会被严格的 OpenAI 兼容服务直接 400
     const fetchImpl = vi
       .fn()
       .mockResolvedValueOnce(
@@ -545,7 +533,6 @@ describe("异常流与收尾（来自 #1670 review）", () => {
 
     const body = JSON.parse(String((fetchImpl.mock.calls[1] as unknown as [string, RequestInit])[1].body))
     const roles = body.messages.map((m: { role: string }) => m.role)
-    // assistant 的 tool_calls 后面必须紧跟 tool 回复
     expect(roles).toEqual(["user", "assistant", "tool", "user"])
   })
 
@@ -571,7 +558,6 @@ describe("异常流与收尾（来自 #1670 review）", () => {
 
     await waitFor(() => expect(screen.getByText(/超过 1 轮/)).toBeTruthy())
     const last = JSON.parse(String((fetchImpl.mock.calls.at(-1) as unknown as [string, RequestInit])[1].body))
-    // 最后一次请求之后补的 tool 回复不该再触发新请求，但历史要是完整的
     expect(last.messages.filter((m: { role: string }) => m.role === "tool").length).toBeGreaterThan(0)
   })
 
@@ -602,7 +588,6 @@ describe("异常流与收尾（来自 #1670 review）", () => {
     ask("二")
     await waitFor(() => expect(seen.length).toBe(2))
 
-    // 两轮都从 call_0 开始的话，工具结果会串到上一轮的卡片上
     expect(seen[0]).not.toBe(seen[1])
   })
 
@@ -618,7 +603,6 @@ describe("异常流与收尾（来自 #1670 review）", () => {
 
     ask("很慢的一句")
 
-    // 流还没回来，输入框就该空了，否则整个生成期间都留着刚发的那句
     await waitFor(() => expect((input() as HTMLTextAreaElement).value).toBe(""))
     release(sse(textReply("回来了")))
     await waitFor(() => expect(screen.getByText("回来了")).toBeTruthy())
@@ -631,7 +615,6 @@ describe("异常流与收尾（来自 #1670 review）", () => {
       JSON.stringify({ apiKey: "sk-old", baseURL: "http://kept/v1" }),
     )
     const fetchImpl = vi.fn(async () => sse(textReply("ok")))
-    // 当前配置没打开 apiKey 字段
     render(<LlmChat {...base} advanced fetchImpl={fetchImpl as unknown as typeof fetch} />)
 
     ask("在吗")
@@ -645,7 +628,6 @@ describe("异常流与收尾（来自 #1670 review）", () => {
 
 describe("中途停止", () => {
   it("保留已经吐出来的内容，不要清成一句「已停止」", async () => {
-    // 发一段就挂住，点停止时按真实 fetch 的行为让流报 AbortError
     const fetchImpl = vi.fn(async (_url: string, init: RequestInit) => {
       const stream = new ReadableStream<Uint8Array>({
         start(controller) {
@@ -667,14 +649,12 @@ describe("中途停止", () => {
     await waitFor(() => expect(screen.getByText(/已经写了一半/)).toBeTruthy())
     fireEvent.click(screen.getByRole("button", { name: /停止/ }))
 
-    // 清掉的话用户刚读到的内容没了，下一轮的上下文也跟着丢
     await waitFor(() => expect(screen.getByText(/已经写了一半（已停止）/)).toBeTruthy())
   })
 })
 
 describe("收尾与中途出错（来自 code-review）", () => {
   it("最后一个事件没有空行结尾也不能丢", async () => {
-    // 不少兼容网关最后一段不补空行、也不发 [DONE]
     const fetchImpl = vi.fn(async () =>
       sse([
         `data: ${JSON.stringify({ choices: [{ delta: { content: "前半段" } }] })}\n\n`,
@@ -700,7 +680,6 @@ describe("收尾与中途出错（来自 code-review）", () => {
     ask("在吗")
 
     await waitFor(() => expect(screen.getByText("上游断连")).toBeTruthy())
-    // 抹掉的话用户刚读的内容没了，重试时模型也看不到这段上下文
     expect(screen.getByText("已经答了一半")).toBeTruthy()
   })
 })
@@ -733,7 +712,6 @@ describe("再一轮 review 指出的收尾问题", () => {
 
     ask("查一下")
 
-    // 没执行却显示"完成"，等于骗人说查过了。摘要统一说「执行完成」后，失败标记落在工具行本身。
     await expandLatestExecutionProcess()
     await waitFor(() => {
       const row = document.querySelector('[part="tool-row"]')

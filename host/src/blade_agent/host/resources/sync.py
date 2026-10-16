@@ -22,15 +22,13 @@ from ..session_skill_mutation import SessionSkillMutationLockError
 
 logger = logging.getLogger(__name__)
 
-# 安装/卸载后的通知(供技能目录失效和非插件运行时投影等)
-Materialized = Callable[[str, str, str, str], Awaitable[None]]  # (session_id, kind, name, "installed"|"removed")
+Materialized = Callable[[str, str, str, str], Awaitable[None]]
 
 
 @dataclass
 class _SessionSync:
     task: asyncio.Task | None = None
-    io: asyncio.Future | None = None  # 在飞的线程级 store 读写(to_thread 不可取消)
-    # 非插件运行时投影通知失败的资源 -> 待补发动作。插件选择不走通知路径。
+    io: asyncio.Future | None = None
     dirty_notify: dict[tuple[str, str], str] = field(default_factory=dict)
     last_run: float = 0.0
     failures: int = 0
@@ -38,8 +36,6 @@ class _SessionSync:
     pending: bool = False
     version: int = 0
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    # 只罩磁盘变更(install/uninstall/cache_put)与快照复制的窄锁:
-    # st.lock 横跨整轮对账含 Hub 网络 IO,拿它当快照锁会让本地工作流陪 Hub 等 20s+
     store_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     cancelled: bool = False
 
@@ -125,8 +121,6 @@ class AccountSync:
                 await st.task
             except (asyncio.CancelledError, Exception):
                 pass
-        # 取消协程掐不断 to_thread 里的工作线程:必须等它落盘完,否则会话删除
-        # 一边 rmtree 运行时目录,线程一边继续 copytree,给已删会话重建资源状态
         if st.io is not None and not st.io.done():
             try:
                 await asyncio.shield(st.io)
@@ -143,7 +137,7 @@ class AccountSync:
         cancel 时 finally 会在线程还在跑的时候就把 st.io 清掉,cancel() 无从等待;
         await 套 shield,协程取消不传染给线程 future。
         """
-        async with st.store_lock:  # 与快照复制互斥,不罩任何网络 IO
+        async with st.store_lock:
             if st.cancelled:
                 raise asyncio.CancelledError
             fut = asyncio.ensure_future(asyncio.to_thread(fn, *args))
@@ -164,8 +158,6 @@ class AccountSync:
                 st.failures += 1
                 st.next_allowed = now + min(LIMITS.sync_backoff_max_seconds, 2.0 ** st.failures)
         if st.pending and not force:
-            # Keep the request until the debounce window expires; otherwise a
-            # change arriving during this run can be lost permanently.
             if time.monotonic() >= st.next_allowed:
                 st.pending = False
                 st.task = asyncio.create_task(self._run_guarded(session_id), name=f"account-sync:{session_id}")
@@ -178,14 +170,11 @@ class AccountSync:
 
     async def _reconcile(self, session_id: str, st: _SessionSync) -> bool:
         store = await self._store_io(st, self._store_for, session_id)
-        # 脏通知补发放在 Hub 请求之前；它只服务工作流/Hook 等非插件投影。
         for (k, n), action in list(st.dirty_notify.items()):
             cur = store.get(k, n)
             if action == "session-reconciled" or (action in {"removed", "deactivated"} and cur is None) or (action in {"installed", "installed-new", "activated", "deactivated"} and cur is not None):
                 await self._notify(session_id, k, n, action, st)
 
-        # 恢复期清扫全部放在 Hub 请求之前:崩在换目录半途的 .old 恢复(cleanup_stray)
-        # 与孤儿运行快照回收都不依赖 Hub 可达——无 token/Hub 离线时资源也要先复活
         if self._pre_reconcile is not None:
             with contextlib.suppress(Exception):
                 await self._pre_reconcile(session_id)
@@ -225,7 +214,7 @@ class AccountSync:
             for name, item in want.items():
                 cur = have.get(name)
                 if cur is not None and cur.source == "manual":
-                    continue  # 手装的不动
+                    continue
                 if cur is not None and cur.digest == item.digest and item.digest:
                     continue
                 try:
@@ -234,8 +223,6 @@ class AccountSync:
                         if package is None:
                             return "missing"
                         try:
-                            # 下载期间可能有手装/卸载落地:安装前用最新状态复核一次,
-                            # 别让循环开头的快照盖掉这期间刚写下的手装标记。
                             fresh = store.get(kind, name)
                             if fresh is not None and fresh.source == "manual":
                                 return "manual"

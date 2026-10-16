@@ -41,8 +41,6 @@ def _result_cache(store):
 
 
 def _result_revision(store) -> tuple:
-    # All workers observe the same database revision. No shared cache writes or
-    # new infrastructure are required; completed batches are immutable.
     with store._sessionmaker() as db:
         batches = tuple(db.execute(sa.select(OpsBatch.id, OpsBatch.finished_at)
             .where(OpsBatch.status == "completed").order_by(OpsBatch.id)).all())
@@ -111,7 +109,6 @@ def _session_dict(row: SessionRow) -> dict[str, Any]:
     }
 
 def _load_sessions(db, ids: Iterable[str]) -> dict[str, SessionRow]:
-    # Bound IN parameters and avoid loading large session JSON fields.
     unique_ids = list(dict.fromkeys(ids))
     sessions = {}
     for offset in range(0, len(unique_ids), 500):
@@ -254,7 +251,6 @@ def capabilities(
                 if row.session_id not in session_set:
                     counter[name] += 1
                     session_set.add(row.session_id)
-    # Keep known low/zero-use platform capabilities visible.
     for name in ("mcp2cli", "langchain2cli"):
         counter.setdefault(name, 0)
         sessions.setdefault(name, set())

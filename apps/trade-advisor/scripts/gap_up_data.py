@@ -34,8 +34,6 @@ import urllib.parse
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
-# ---------------- 规则引擎配置（可调，供自动复盘一键应用改进） ----------------
-# 配置文件路径：环境变量 GAPUP_CONFIG_FILE 优先，否则用脚本同目录（容器内由 docker-compose 挂 volume 持久化）
 CONFIG_FILE = os.environ.get("GAPUP_CONFIG_FILE") or os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
     "data",
@@ -44,199 +42,158 @@ CONFIG_FILE = os.environ.get("GAPUP_CONFIG_FILE") or os.path.join(
 
 DEFAULT_RULES_CONFIG = {
     "weights": {
-        # 第4层 技术面
-        "bull_align": 2,  # 均线多头
-        "above_ma20": 1,  # 站上20日线
-        "macd_gold_cross": 2,  # MACD金叉
-        "macd_above_zero": 1,  # MACD零上
-        "macd_hist_expand": 1,  # 红柱放大
-        "kdj_gold_cross": 1,  # KDJ金叉
-        "kdj_oversold": 1,  # KDJ超卖
-        "chip_conc": 1,  # 筹码集中
-        "above_chip_band": 1,  # 突破密集区
-        "support_above": 1,  # 支撑上方
-        # 量价
-        "vol_ratio_ok": 1,  # 温和放量（量比区间内）
-        "turnover_ok": 1,  # 换手适中（区间内）
-        # 第3层 主力资金意图
-        "main_inflow_pos": 1,  # 主力净流入
-        "inflow_pct_strong": 1,  # 资金占比强
-        "volume_trap_penalty": -2,  # 放量滞涨（出货嫌疑）
-        # 位置 / 超买 / 超跌
-        "high_pos_hard_penalty": -5,  # 60日位置>0.85 高位重罚
-        "high_pos_soft_penalty": -3,  # 60日位置>0.8 偏高
-        "rsi_severe_penalty": -4,  # RSI>90 严重超买
-        "rsi_high_penalty": -3,  # RSI>85 超买
-        "rsi_over_penalty": -2,  # RSI>80 超买
-        "oversold_bonus": 1,  # 超跌
-        # 超跌多日反弹 / 前日大涨次日兑现（2026-08-21 用户补充）
-        "oversold_multi_bonus": 2,  # 超跌多日（近5日跌超阈值且连续下跌）反弹加分
-        # 连续涨幅与回踩恢复（2026-08-26 用户偏好）
-        "consecutive_small_up_bonus": 1,  # 连续小涨、非追高的温和启动加分
-        "pullback_recover_bonus": 2,  # 上升趋势回踩后重新转强加分
-        # 兑现风险为概率级软惩罚（decision.realize_prob_penalty），不从这里扣分，保证候选仍可入选
-        # 确定性 gap_prob 计算权重（规则裁决为主：候选排序/选股完全由代码决定，LLM 只做 ±3 微调）
-        # 权重压低：raw 满分约 18（映射到 88），避免全部顶到上限失去排序区分度
-        "gp_news": 1.5,  # 消息面匹配（快讯命中行业词，权重最高）
-        "gp_inflow": 0.8,  # 主力净流入
-        "gp_inflow_pct": 0.5,  # 资金占比强
-        "gp_vol_ratio": 0.8,  # 量比 1.2-2.5 放量
-        "gp_turnover": 0.5,  # 换手 3-8 健康
-        "gp_bull": 0.8,  # 均线多头+站上20日
-        "gp_macd": 0.5,  # MACD 零上金叉
-        "gp_chip": 0.5,  # 筹码集中/突破密集区
-        "gp_tail_push": 0.8,  # 尾盘温和推升吸筹
-        "gp_oversold": 0.5,  # 超跌反弹组合
-        "gp_oversold_multi": 0.5,  # 超跌多日反弹（近5日跌超阈值+连续下跌）
-        "gp_limit_up_adj": 0.0,  # 板块涨停家数情绪加成（占消息面权重比例）
-        # ---- 2026-08-22 溢价回测实证新增（78日牛熊全覆盖，N=6027） ----
-        # 回测：涨停股次日溢价率 96.8%（高开即溢价）；连板3板+99%、4板100%；
-        #       一字/缩量板幅度最大21%；60日新高98.8%；市值>80亿98%+；科技板块97-100%；PB>6 98.3%
-        "gp_conn_bonus": 1.0,  # 连板≥2 溢价确定性加分（3板+溢价率99%+）
-        "gp_conn_high_bonus": 0.5,  # 连板≥4 额外加分（4板溢价率100%）
-        "gp_one_word_bonus": 1.0,  # 一字/T字板/缩量锁筹加分（幅度最大21%）
-        "gp_newhigh_bonus": 0.8,  # 60日新高加分（溢价率98.8% vs 非新高95.8%）
-        "gp_tech_sector_bonus": 0.8,  # 科技成长板块加分（半导体/软件/元件等溢价率97-100%）
-        "gp_highcap_bonus": 0.5,  # 市值>80亿加分（溢价率98%+ vs <30亿94.3%）
-        "gp_smallcap_shrink": 0.8,  # 大盘缩量时小盘/微盘弹性加分
-        "gp_highpb_bonus": 0.5,  # PB>6 加分（溢价率98.3% 幅度18.7%双高）
-        # 风险项（回测低溢价特征）
-        "gp_lowpos_penalty": -1.0,  # 低位涨停（20日位置<0.3）扣分（溢价率仅86.7%）
-        "gp_zt20_penalty": -0.5,  # 近20日涨停≥5次（高位连板兑现压力）微扣
-        # 炸板按环境调权重（回测：上升段炸板溢价率99.3%强、下降段仅93.1%弱）
-        "gp_zhaban_up_bonus": 0.8,  # 上升段（大盘20日线上）炸板股加分（分歧转一致）
-        "gp_zhaban_down_penalty": -1.5,  # 下降段（大盘20日线下）炸板股扣分（溢价率93.1%幅度仅8.9%）
-        # 强度分级（确定性数值比较，细化排序，权重小只做微调）
-        "gp_inflow_strength": 0.5,  # 资金强势（占比≥7.5% 或净流入≥5000万）
-        "gp_pct_strong": 0.3,  # 涨幅健康强势（3%~9%）
-        "gp_vol_ideal": 0.3,  # 量比理想区间（1.5~2.5）
-        "gp_turnover_ideal": 0.3,  # 换手理想区间（5%~8%）
+        "bull_align": 2,
+        "above_ma20": 1,
+        "macd_gold_cross": 2,
+        "macd_above_zero": 1,
+        "macd_hist_expand": 1,
+        "kdj_gold_cross": 1,
+        "kdj_oversold": 1,
+        "chip_conc": 1,
+        "above_chip_band": 1,
+        "support_above": 1,
+        "vol_ratio_ok": 1,
+        "turnover_ok": 1,
+        "main_inflow_pos": 1,
+        "inflow_pct_strong": 1,
+        "volume_trap_penalty": -2,
+        "high_pos_hard_penalty": -5,
+        "high_pos_soft_penalty": -3,
+        "rsi_severe_penalty": -4,
+        "rsi_high_penalty": -3,
+        "rsi_over_penalty": -2,
+        "oversold_bonus": 1,
+        "oversold_multi_bonus": 2,
+        "consecutive_small_up_bonus": 1,
+        "pullback_recover_bonus": 2,
+        "gp_news": 1.5,
+        "gp_inflow": 0.8,
+        "gp_inflow_pct": 0.5,
+        "gp_vol_ratio": 0.8,
+        "gp_turnover": 0.5,
+        "gp_bull": 0.8,
+        "gp_macd": 0.5,
+        "gp_chip": 0.5,
+        "gp_tail_push": 0.8,
+        "gp_oversold": 0.5,
+        "gp_oversold_multi": 0.5,
+        "gp_limit_up_adj": 0.0,
+        "gp_conn_bonus": 1.0,
+        "gp_conn_high_bonus": 0.5,
+        "gp_one_word_bonus": 1.0,
+        "gp_newhigh_bonus": 0.8,
+        "gp_tech_sector_bonus": 0.8,
+        "gp_highcap_bonus": 0.5,
+        "gp_smallcap_shrink": 0.8,
+        "gp_highpb_bonus": 0.5,
+        "gp_lowpos_penalty": -1.0,
+        "gp_zt20_penalty": -0.5,
+        "gp_zhaban_up_bonus": 0.8,
+        "gp_zhaban_down_penalty": -1.5,
+        "gp_inflow_strength": 0.5,
+        "gp_pct_strong": 0.3,
+        "gp_vol_ideal": 0.3,
+        "gp_turnover_ideal": 0.3,
     },
     "decision": {
         "enabled": True,
-        "exclude_st": True,  # ST/*ST 股票硬排除，不进入候选池/推荐
-        # 规则裁决模式开关（false=回到纯 LLM 选股）
-        "base_min": 62.0,  # 基础概率下限（raw=0）
-        "base_max": 92.0,  # 基础概率上限（raw=raw_full）
-        "base_soft_cap": 94.0,  # 基础概率软上限（分）
-        "raw_full_scale": 14.0,  # raw 满分刻度（映射到 base_max=92）
-        "raw_mid": 9.0,  # raw 中段刻度（映射到 82）
-        "raw_low": 4.0,  # raw 低段刻度（映射到 70，恰为推荐门槛）
-        "prob_at_low": 70.0,  # raw=raw_low 时概率（70 硬门槛）
-        "prob_at_mid": 82.0,  # raw=raw_mid 时概率
-        "news_max_bonus": 1.5,  # 消息面命中加分上限（分）
-        "limit_up_bonus_cap": 2.5,  # 板块涨停家数情绪加分上限（分）
-        "llm_adjust_max": 0.0,  # 核心概率不允许 LLM 改写
-        "min_gap": 70.0,  # 70%优先线；不足 min_picks 时降级放宽补齐
-        # ---- 2026-09-16 v75 用户确认：推荐数量固定区间 [min_picks, top_n]，不随行情减少 ----
-        # 用户原话："无论行情如何，最少推荐三支股票"。落地口径：
-        #   ①top_n=5 为上限（强市按概率可多推，最多5只）；
-        #   ②min_picks=3 为下限——弱市/震荡市不再减少家数，只降仓位与加强风险提示；
-        #   ③不足 min_picks 时【在本次已选板块内】逐级放宽门槛补齐（见 analyze_pool 的
-        #     预筛放宽 + 决策层放宽），不跨板块补数、不使用 ST/涨停股补数；
-        #   ④补齐票标记 is_degraded/is_relaxed 并在 risks 写"低概率/确定性不足/轻仓"。
-        "top_n": 5,  # 规则裁决输出候选数上限（最多5只）
-        "min_picks": 3,  # 无论行情最少推荐只数（弱市也不减，只降仓位）
+        "exclude_st": True,
+        "base_min": 62.0,
+        "base_max": 92.0,
+        "base_soft_cap": 94.0,
+        "raw_full_scale": 14.0,
+        "raw_mid": 9.0,
+        "raw_low": 4.0,
+        "prob_at_low": 70.0,
+        "prob_at_mid": 82.0,
+        "news_max_bonus": 1.5,
+        "limit_up_bonus_cap": 2.5,
+        "llm_adjust_max": 0.0,
+        "min_gap": 70.0,
+        "top_n": 5,
+        "min_picks": 3,
         "close_prediction_enabled": True,
         "candidate_pool_lock": True,
         "candidate_pool_max": 15,
-        "realize_prob_penalty": 5.0,  # 前日大涨兑现概率扣分（软惩罚：候选仍入选，概率降低）
-        "realize_prob_penalty_shrink": 8.0,  # 大盘缩量时前日大涨兑现惩罚加倍（用户规律前提：行情不好=市场缩量）
-        "sector_pump_prob_penalty": 3.0,  # 板块近5日大涨兑现概率扣分（行情不好时次日易兑现）
-        "sector_pump_prob_penalty_shrink": 5.0,  # 大盘缩量时板块大涨兑现惩罚加倍（涨多板块次日分歧）
-        "consecutive_big_up_penalty": 12.0,  # 连续大涨追高风险概率扣分
-        "consecutive_big_up_penalty_shrink": 16.0,  # 缩量环境连续大涨分歧风险加重
-        "same_day_surge_penalty": 6.0,  # 当日涨幅>6%次日兑现风险软惩罚
+        "realize_prob_penalty": 5.0,
+        "realize_prob_penalty_shrink": 8.0,
+        "sector_pump_prob_penalty": 3.0,
+        "sector_pump_prob_penalty_shrink": 5.0,
+        "consecutive_big_up_penalty": 12.0,
+        "consecutive_big_up_penalty_shrink": 16.0,
+        "same_day_surge_penalty": 6.0,
         "same_day_surge_penalty_shrink": 8.0,
         "same_day_surge_exempt_news": 1,
         "momentum_realize_penalty": 4.0,
         "momentum_realize_penalty_shrink": 6.0,
         "negative_news_penalty": 5.0,
-        # ---- 防御板块「避险一日游」风险（2026-08-21 用户补充）----
-        # 大盘弱时资金避险涌入防御板块（银行/石油/煤炭/电力/公用/黄金/白酒等），常一日游、次日低走；
-        # 处理：任何时候都扣分（软惩罚，候选仍入选但概率降低）；有持续消息催化/真实资金吸筹的个股豁免。
-        "defensive_penalty": 4.0,  # 防御板块避险一日游概率扣分（分）
-        "defensive_exempt_news": 1,  # 快讯命中≥该条数时豁免防御板块扣分（有持续催化）
-        "defensive_exempt_inflow": 0.5e8,  # 主力净流入≥该值时豁免（真实资金吸筹，非避险）
-        # ---- 板块轮动 / 业绩支撑错杀修复（2026-08-21 用户补充，缩量存量博弈） ----
-        # 市场缩量、增量资金不足时：前天大跌板块次日大概率补涨、前天大涨板块次日大概率补跌/分歧
-        "sector_oversold_bonus": 1.5,  # 板块近5日跌超阈值 → 补涨预期加分（跌多补涨）
-        "sector_oversold_bonus_shrink": 3.0,  # 大盘缩量+个股缩量同时成立时补涨加分加倍（缩量存量博弈强化）
-        "fundamental_oversold_bonus": 1.5,  # 业绩支撑板块（半导体/医药/新能源等）超跌 → 错杀修复加分（跌多了次日大概率涨）
-        # ---- 科技vs防御跷跷板切换（2026-08-21 用户补充，回测实证） ----
-        # 回测（500天）：科技vs防御当日相关性 r=+0.22（多数同涨同跌，非跷跷板）；
-        # 但「防御强科技弱」次日科技修复 +1.33%（场景4）；「防御跌科技抗跌」次日科技 +0.62% 上涨率58%（场景1）
-        # → 防御走强常是一日游，次日资金回归科技；科技走强次日防御不接力（-0.24%）
-        "seesaw_tech_recover_bonus": 1.0,  # 防御强科技弱次日 → 科技板块个股修复加分（跷跷板切回科技）
-        "seesaw_defense_fade_penalty": 1.5,  # 防御强科技弱次日 → 防御板块个股额外一日游扣分（资金回归科技）
-        "seesaw_tech_antishrink_bonus": 0.8,  # 防御弱科技抗跌 → 科技个股次日加分（资金切科技）
-        # ---- 2026-08-22 溢价回测实证新增（判定口径：次日9:30-9:50溢价概率，替代纯高开概率） ----
-        # 涨停股次日溢价率96.8%、高开率96.3%——高开即溢价，判定口径从"高开概率"扩展为"溢价概率"
-        "premium_mode": True,  # True=溢价概率口径（gap_prob 语义=次日9:30-9:50有溢价可卖概率）
-        # 上升段空头趋势涨停股溢价率仅62.2%（牛市里逆势反弹的涨停最弱）→ 大盘20日线上时扣分
-        "uptrend_weak_penalty": 3.0,  # 大盘上升段(20日线上) + 个股空头趋势 → 概率扣分（回测62.2%）
-        "low_pos_prob_penalty": 2.0,  # 低位涨停（20日位置<0.3）概率扣分（回测溢价率86.7%）
-        # 炸板按大盘环境调权（回测：上升段炸板99.3%强、下降段93.1%幅度8.9%弱）
-        "zhaban_up_prob_bonus": 1.5,  # 上升段炸板股概率加分（分歧转一致，次日续强）
-        "zhaban_down_prob_penalty": 2.0,  # 下降段炸板股概率扣分（熊市炸板=资金分歧无承接）
+        "defensive_penalty": 4.0,
+        "defensive_exempt_news": 1,
+        "defensive_exempt_inflow": 0.5e8,
+        "sector_oversold_bonus": 1.5,
+        "sector_oversold_bonus_shrink": 3.0,
+        "fundamental_oversold_bonus": 1.5,
+        "seesaw_tech_recover_bonus": 1.0,
+        "seesaw_defense_fade_penalty": 1.5,
+        "seesaw_tech_antishrink_bonus": 0.8,
+        "premium_mode": True,
+        "uptrend_weak_penalty": 3.0,
+        "low_pos_prob_penalty": 2.0,
+        "zhaban_up_prob_bonus": 1.5,
+        "zhaban_down_prob_penalty": 2.0,
     },
     "thresholds": {
-        "exclude_st": True,  # ST/*ST 股票硬排除
-        "vol_ratio_min": 1.2,  # 量比下限
-        "vol_ratio_max": 2.5,  # 量比上限
-        "turnover_min": 3.0,  # 换手下限 %
-        "turnover_max": 8.0,  # 换手上限 %
-        "turnover_dump_guard": 10.0,  # 换手>10 防出货
-        "inflow_pct_strong": 3.0,  # 资金占比强阈值 %
-        "high_pos_soft": 0.8,  # 偏高阈值（60日位置）
-        "high_pos_hard": 0.85,  # 高位阈值
-        "rsi_overbought": 80.0,  # 超买阈值
+        "exclude_st": True,
+        "vol_ratio_min": 1.2,
+        "vol_ratio_max": 2.5,
+        "turnover_min": 3.0,
+        "turnover_max": 8.0,
+        "turnover_dump_guard": 10.0,
+        "inflow_pct_strong": 3.0,
+        "high_pos_soft": 0.8,
+        "high_pos_hard": 0.85,
+        "rsi_overbought": 80.0,
         "rsi_overbought_high": 85.0,
         "rsi_overbought_severe": 90.0,
-        "chip_conc_threshold": 0.6,  # 筹码集中阈值
-        "min_score": 5,  # 预筛最低分
-        "shortlist_relax_floor": 12,  # 2026-09-16 v75：预筛结果少于该值时，在【同一已选板块内】放宽 min_score 继续下探，保证能凑齐 min_picks
-        "top_n": 100,  # 预筛送入 LLM 的最大只数
-        "news_bonus_step": 2.5,  # 快讯命中行业词每次加分
-        "limit_up_sentiment_high": 60,  # 板块涨停家数情绪高涨阈值（情绪加成封顶）
-        "limit_up_sentiment_low": 20,  # 板块涨停家数情绪冰点阈值（无加成）
-        "oversold_min_score": 4,  # 超跌保底最低分
-        "oversold_signals_min": 2,  # 超跌保底最少信号数
-        "oversold_multi_min": 4.0,  # 超跌多日：近5日累计跌幅阈值 %
-        "oversold_consec_days": 2,  # 超跌多日：至少连续下跌天数
-        "prev_pct_hot": 7.0,  # 前日大涨阈值 %（>7% 且近5日涨幅大→兑现风险）
-        "chg5_hot": 12.0,  # 近5日累计涨幅过大阈值 %
-        # 连续大涨：至少连续2天单日涨幅≥3%，且近5日累计涨幅≥8%，视为追高不推荐
+        "chip_conc_threshold": 0.6,
+        "min_score": 5,
+        "shortlist_relax_floor": 12,
+        "top_n": 100,
+        "news_bonus_step": 2.5,
+        "limit_up_sentiment_high": 60,
+        "limit_up_sentiment_low": 20,
+        "oversold_min_score": 4,
+        "oversold_signals_min": 2,
+        "oversold_multi_min": 4.0,
+        "oversold_consec_days": 2,
+        "prev_pct_hot": 7.0,
+        "chg5_hot": 12.0,
         "consec_big_up_days": 2,
         "consec_big_up_pct": 3.0,
         "consec_big_up_chg5": 8.0,
         "same_day_surge_pct": 6.0,
-        # 连续小涨：至少连续2天、单日约0.3%-3%，且近5日累计涨幅不过热
         "consec_small_up_days": 2,
         "consec_small_up_min_pct": 0.3,
         "consec_small_up_max_pct": 3.0,
         "consec_small_up_chg5_max": 8.0,
-        # 上升趋势回踩后恢复：近5日先回撤≥1.5%，最新交易日重新上涨≥0.3%
         "pullback_min_pct": 1.5,
         "pullback_recover_min_pct": 0.3,
         "pullback_lookback_days": 5,
-        "sector_chg5_hot": 8.0,  # 板块近5日累计涨幅过大阈值 %（行情不好时次日易兑现）
+        "sector_chg5_hot": 8.0,
         "sector_confirm_top5_min_pct": 1.0,
         "sector_confirm_limitup_min": 1,
         "sector_confirm_fund_sync_min": 0.5,
         "realize_chg3_hot": 8.0,
         "realize_chg20_hot": 35.0,
         "realize_zt20_hot": 5,
-        "realize_exempt_news": 1,  # 消息快讯命中≥该条数时豁免兑现惩罚（板块持续利好发酵除外）
-        # ---- 缩量环境判定（用户规律前提：行情不好=市场缩量） ----
-        "market_vol_shrink": 0.85,  # 大盘缩量：上证当日量/20日均量 < 该值（<0.85=缩量）
+        "realize_exempt_news": 1,
+        "market_vol_shrink": 0.85,
         "market_main_rise_limit_up_min": 60,
         "market_main_rise_vol_ratio_min": 1.10,
         "market_main_rise_index_count_min": 2,
         "market_main_rise_consec_up_days_min": 3,
-        "stock_vol_shrink": 0.9,  # 个股缩量：量比 < 该值
-        "sector_oversold_min": -4.0,  # 板块近5日累计跌幅阈值 %（跌多补涨触发）
-        # 业绩支撑板块白名单（东财行业名 f100 关键词命中；真业绩成长，超跌=错杀修复机会，与防御板块互斥）
+        "stock_vol_shrink": 0.9,
+        "sector_oversold_min": -4.0,
         "fundamental_sector_words": [
             "半导体",
             "芯片",
@@ -268,7 +225,6 @@ DEFAULT_RULES_CONFIG = {
             "机器人",
             "高端装备",
         ],
-        # 科技成长板块（跷跷板识别：科技/成长主线，次日修复优先）
         "tech_sector_words": [
             "半导体",
             "芯片",
@@ -301,10 +257,8 @@ DEFAULT_RULES_CONFIG = {
             "传媒",
             "游戏",
         ],
-        # 跷跷板触发阈值：板块资金流强弱差（科技主力净流入占比 vs 防御板块），元
-        "seesaw_defense_strong_inflow": 0.0,  # 防御板块主力净流入合计 > 科技板块合计（防御强科技弱）
-        "seesaw_tech_weak_ratio": 0.0,  # 科技板块当日涨幅低于防御板块（科技弱防御强）
-        # 防御板块识别（东财行业名 f100 关键词命中，弱市避险资金一日游高发）
+        "seesaw_defense_strong_inflow": 0.0,
+        "seesaw_tech_weak_ratio": 0.0,
         "defensive_sector_words": [
             "银行",
             "保险",
@@ -330,84 +284,56 @@ DEFAULT_RULES_CONFIG = {
             "机场",
             "电信",
         ],
-        # 板块资金「护盘不涨」阈值：板块资金净流入但指数涨幅小 → 避险资金迹象（持续性弱）
-        "defensive_flow_inflow_min": 1.0e8,  # 板块主力净流入≥该值时判定"资金流入"（元）
-        "defensive_flow_pct_max": 0.6,  # 板块指数涨幅≤该值时判定"涨幅偏小"（%）
-        # ---- 2026-08-22 溢价回测实证新增阈值 ----
-        "conn_boards_min": 2,  # 连板≥该值触发溢价加分（回测2板98.3%、3板99%）
-        "conn_boards_high": 4,  # 连板≥该值触发额外加分（4板100%）
-        "one_word_amp": 3.0,  # 一字/T字板当日振幅阈值 %（<3% 且近60日高位）
-        "highcap_min": 80.0,  # 市值加分阈值（亿元，>80亿溢价率98%+）
-        "highpb_min": 6.0,  # PB>6 加分阈值（PB>6溢价率98.3%）
-        "low_pos20_max": 0.3,  # 低位涨停：20日价格位置<该值（溢价率仅86.7%）
-        "zt20_max": 5,  # 近20日涨停次数≥该值（高位连板兑现压力）
-        "zhaban_tag": "zb",  # 炸板股 tag 标识（与候选池 tag 对齐）
-        # ---- 2026-08-24 用户改造：筛"9:30-9:50 窗口内有上涨"而非"开盘高开" ----
-        # 命中口径（用户确认）：窗口内最高价较昨收冲高 ≥ window_hit_min_pct，且窗口末时点
-        #   较昨收不深跌（≥ window_end_floor_pct）。窗口/门槛均可配置，推荐与复盘共用。
-        "window_start": "0930",  # 窗口起始时刻（分钟，HHMM）
-        "window_end": "0950",  # 窗口结束时刻（分钟，HHMM，用户确认用 9:30-9:50）
-        "window_hit_min_pct": 1.0,  # 命中：窗口内冲高幅度门槛 %（覆盖交易成本）
-        "window_end_floor_pct": -1.0,  # 命中：窗口末时点较昨收最低可承受 %（不深跌）
-        # ---- 2026-09-07 三阶段市场判定（作为分析上下文，不作为强约束） ----
-        # 三阶段：主升期(main_rise) / 震荡轮动期(rotation) / 弱市期(weak)
-        # 主升期：复用 market_main_rise_* 条件（已存在），当日大涨可豁免
-        # 弱市期：index_trend=向下 或 涨停<30+连板<3
-        # 震荡轮动期：非主升非弱市
-        # market_regime 注入返回值供 LLM 解读参考，不影响排序权重
-        "weak_limit_up_max": 30,  # 弱市涨停家数上限（<此值+连板<3 且趋势向下=弱市）
-        "weak_max_boards": 3,  # 弱市连板高度上限
+        "defensive_flow_inflow_min": 1.0e8,
+        "defensive_flow_pct_max": 0.6,
+        "conn_boards_min": 2,
+        "conn_boards_high": 4,
+        "one_word_amp": 3.0,
+        "highcap_min": 80.0,
+        "highpb_min": 6.0,
+        "low_pos20_max": 0.3,
+        "zt20_max": 5,
+        "zhaban_tag": "zb",
+        "window_start": "0930",
+        "window_end": "0950",
+        "window_hit_min_pct": 1.0,
+        "window_end_floor_pct": -1.0,
+        "weak_limit_up_max": 30,
+        "weak_max_boards": 3,
     },
-    # ---- 2026-09-11 三层条件概率模型第一层：市场环境评分与推荐数量上限 ----
-    # 2026-09-13 v74 关键修复：以下四段原仅存在于 gap_up_rules_config.json，
-    # 而线上容器配置走独立数据卷（GAPUP_CONFIG_FILE=/app/data/...）：卷首次为空时
-    # load_rules_config 找不到文件 → 回退到这里；若这里也没有这些段，配置会静默丢失，
-    # 导致 prob_calibration 的概率校准（35-75）从未生效、概率虚高 20+ 分。
-    # 因此必须把配置文件的全部段在此给出等价默认值（配置文件的同名字段仍会覆盖默认）。
     "market_filter": {
         "enabled": True,
-        # ---- 2026-09-16 v75：家数不再由市场分层决定 ----
-        # 用户要求"无论行情如何最少推荐三支"，因此以下 max_picks 为【该行情档位下的推荐家数目标】：
-        # 弱市3（=decision.min_picks 保底）、震荡4、强势5（=decision.top_n 上限）。
-        # 无论哪个档位，最终家数都会被 clamp 到 [decision.min_picks, decision.top_n]；
-        # 行情档位同时决定仓位建议 position_ratio（弱市≤20%、震荡30-50%、强势60-80%）。
-        "weak_score_threshold": 40.0,  # <40 弱市（不外推，保底3只，只降仓位）
-        "weak_max_picks": 3,  # 弱市推荐家数目标（=decision.min_picks）
-        "neutral_score_min": 40.0,  # 40~70 震荡市
+        "weak_score_threshold": 40.0,
+        "weak_max_picks": 3,
+        "neutral_score_min": 40.0,
         "neutral_score_max": 70.0,
-        "neutral_max_picks": 4,  # 震荡市推荐家数目标
-        "strong_score_threshold": 70.0,  # >=70 强势市
-        "strong_max_picks": 5,  # 强势市推荐家数目标（=decision.top_n）
-        "trend_weight": 40,  # 标称权重（实际计分见 compute_market_env_score）
+        "neutral_max_picks": 4,
+        "strong_score_threshold": 70.0,
+        "strong_max_picks": 5,
+        "trend_weight": 40,
         "sentiment_weight": 30,
         "volume_weight": 20,
         "profit_effect_weight": 10,
-        "break_rate_strong": 0.15,  # 炸板率低于该值=情绪强
-        "break_rate_weak": 0.35,  # 炸板率高于该值=情绪弱
-        # ---- 2026-09-13 v74 / 2026-09-16 v75：趋势优先 ----
-        # 趋势明确向好时按上限（decision.top_n）推满；弱市也保底 decision.min_picks 只，
-        # 但仓位建议按分层下调（弱市≤20%）。
+        "break_rate_strong": 0.15,
+        "break_rate_weak": 0.35,
         "trend_priority_enabled": True,
-        "trend_priority_top_n": 5,  # 趋势好时按上限推满的家数（=decision.top_n）
-        "trend_priority_above20_min": 2,  # 判定"趋势向好"：至少N个指数站上20日线
-        "trend_priority_bull_align_min": 2,  # 或多头排列指数数≥该值
-        "trend_priority_consec_up_days_min": 2,  # 或有指数连续上涨≥该天数
+        "trend_priority_top_n": 5,
+        "trend_priority_above20_min": 2,
+        "trend_priority_bull_align_min": 2,
+        "trend_priority_consec_up_days_min": 2,
     },
-    # ---- 2026-09-11 三层条件概率模型第二层：板块轮动力评分 ----
     "sector_rotation": {
         "enabled": True,
-        "filter_threshold": 40.0,  # 板块评分<该值 → 板块内个股标记降级
+        "filter_threshold": 40.0,
         "fund_trend_weight": 35,
         "lifecycle_weight": 25,
         "leader_weight": 20,
         "news_catalyst_weight": 20,
-        "fund_consec_inflow_3d": 20,  # 连续3日资金流入加分
+        "fund_consec_inflow_3d": 20,
         "fund_consec_inflow_2d": 12,
         "fund_today_inflow": 8,
-        "fund_consec_outflow_3d": -15,  # 连续3日资金流出扣分
+        "fund_consec_outflow_3d": -15,
     },
-    # ---- 2026-09-11 概率校准（v68 用户确认：使概率接近实际命中率） ----
-    # enabled=True 时，base_gap_prob 走这里的锚点（35~72，软上限75），而不是 decision 段的 62~92。
     "prob_calibration": {
         "enabled": True,
         "base_min": 35.0,
@@ -424,32 +350,31 @@ DEFAULT_RULES_CONFIG = {
         "original_prob_at_mid": 82.0,
         "original_base_soft_cap": 94.0,
     },
-    # ---- 2026-09-13 v73 利率/流动性环境 × 六维结构（压力型，非独立维度） ----
     "rate_environment": {
         "enabled": True,
-        "us_yield_threshold": 4.0,  # 美债收益率≥该值 → duration/valuation 压力
+        "us_yield_threshold": 4.0,
         "us_yield_high": 4.5,
-        "shibor_3m_tighten_bp": 5.0,  # 3月Shibor 5日上行≥该值(bp) → 资金面收紧
+        "shibor_3m_tighten_bp": 5.0,
         "shibor_3m_ease_bp": -5.0,
-        "cny_depreciate_pct": 0.5,  # 人民币5日贬值≥该值(%) → 外资流出压力
-        "rank_strong_pctile": 0.6,  # 池内分位≥该值视为"居前"
+        "cny_depreciate_pct": 0.5,
+        "rank_strong_pctile": 0.6,
         "rank_weak_pctile": 0.4,
-        "rank_gap_pctile": 0.15,  # 两组分位差≥该值才判为背离
-        "rank_min_pool": 5,  # 候选池小于该规模时回退中性判定
+        "rank_gap_pctile": 0.15,
+        "rank_min_pool": 5,
         "catalyst_confirm": 52.0,
-        "high_pb_ref": 6.0,  # 估值暴露度参照：PB≥该值=暴露1.0
+        "high_pb_ref": 6.0,
         "low_pb_ref": 1.5,
-        "smallcap_ref": 60.0,  # 市值<该值(亿) 视为资金链暴露+
-        "resonance_bonus": 1.5,  # 结构共振加分
-        "trend_divergence_penalty": 2.0,  # 趋势-个股背离扣分
+        "smallcap_ref": 60.0,
+        "resonance_bonus": 1.5,
+        "trend_divergence_penalty": 2.0,
         "idiosyncrasy_catalyst_bonus": 1.0,
         "idiosyncrasy_nocatalyst_penalty": 1.5,
-        "duration_weight": 3.0,  # 远期故事依赖 × 利率压力
-        "valuation_weight": 1.5,  # 高估值 × 利率压力
-        "funding_weight": 1.5,  # 资金链弱 × 国内流动性压力
+        "duration_weight": 3.0,
+        "valuation_weight": 1.5,
+        "funding_weight": 1.5,
         "certainty_own_pctile": 0.75,
         "certainty_bonus": 1.5,
-        "adj_max": 4.0,  # 结构调整上限（分）
+        "adj_max": 4.0,
         "note": "六维各维评分基线不同（tech从0累加、chip/fund从50起算），故结构关系用候选池内相对分位判定而非绝对阈值；环境只提供压力类型，个股暴露度由自身数据推断；不新增维度、不做统一权重再分配、不写死赛道名单",
     },
     "updated_at": "",
@@ -521,11 +446,10 @@ UA = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0"
 }
 CACHE: dict = {}
-CACHE_TTL = 20  # 秒（实时行情短缓存，快且新）
+CACHE_TTL = 20
 _lock = threading.Lock()
 
 
-# 最近一次抓取到的有效结果（数据源限流返回"-"占位时回退用，避免把脏数据喂给 LLM）
 class LastGoodCache(dict):
     """统一回退年龄上限：最多60秒；回退响应明确标记，保留原数据时间。"""
 
@@ -587,7 +511,6 @@ def http_get(
     h = dict(UA)
     if headers:
         h.update(headers)
-    # 东财多域名故障转移
     if "eastmoney.com" in url:
         _hosts = list(EM_HOSTS)
         _cur = None
@@ -596,7 +519,6 @@ def http_get(
                 _cur = _m
                 break
         if _cur:
-            # 当前域名先试，失败后依次换备用
             _order = [_cur] + [x for x in _hosts if x != _cur]
             from probe_sources import health_snapshot
 
@@ -662,13 +584,6 @@ def _gbk(text):
     return text.encode("latin1", errors="ignore").decode("gbk", errors="ignore")
 
 
-# ============================================================
-# 数据源适配层接入（2026-10-06）
-# ------------------------------------------------------------
-# 把现有免费接口封装成 FreeProvider 注册进路由；将来配置 iFinD 凭据后
-# 设置 GAPUP_DATASOURCE=ifind（或 IFIND_ENABLED=1）即可自动优先走 iFinD，
-# 失败自动回退免费源。业务函数无需感知。
-# ============================================================
 def _init_datasource_router():
     """构造路由：free provider 的每个能力指向本模块已有的实现函数。"""
     try:
@@ -752,20 +667,15 @@ def _limit_pct(code: str, name: str = "") -> float:
     2026-08-22 用户要求：推荐中不得含当日涨停股（涨停买不到）——两处候选路径统一用此阈值剔除。"""
     code = str(code or "")
     name = str(name or "")
-    # ST/*ST 5%（名称含 ST 或代码带退市标记）
     if "ST" in name.upper():
         return 4.8
-    # 北交所 30%（8/4 开头，且非 900 B股）
     if code.startswith(("8", "4")) and not code.startswith("900"):
         return 29.5
-    # 创业板 300/301/302、科创板 688/689：20%
     if code.startswith(("30", "68")):
         return 19.5
-    # 主板 60/00：10%
     return 9.5
 
 
-# ---------------- 大盘情绪 + 趋势 ----------------
 def fetch_market_temp(force: bool = False, analysis_date: str | None = None):
     """涨停家数 / 连板高度 / 指数均线 → 情绪与趋势"""
     try:
@@ -791,7 +701,6 @@ def fetch_market_temp(force: bool = False, analysis_date: str | None = None):
         "latest_trading_day": latest_date,
     }
     try:
-        # 涨停池统计
         payload = None
         try:
             from datasource import get_router
@@ -824,16 +733,13 @@ def fetch_market_temp(force: bool = False, analysis_date: str | None = None):
         if payload.get("source") == "通达信":
             out["pool_source_time"] = payload["source_time"]
             out["source"] = "通达信涨停事件/通达信指数日K"
-        # 连板高度
         boards = [int(p["lbc"]) for p in pool if p.get("lbc") is not None]
         boards_complete = len(boards) == len(pool)
         out["max_boards"] = (max(boards) if boards else 0) if boards_complete else None
         boards2 = [b for b in boards if b >= 2]
         out["lianban_count"] = len(boards2) if boards_complete else None
-        # 涨停时间分布（10:30 前封死比例）
         early = [p for p in pool if 0 < (p.get("fbt") or 0) <= 103000]
         out["early_seal_ratio"] = round(len(early) / len(pool), 2) if pool else 0
-        # 炸板率近似
         out["break_rate"] = (
             round(
                 sum(
@@ -865,7 +771,6 @@ def fetch_market_temp(force: bool = False, analysis_date: str | None = None):
             }
             for p in pool
         ]
-        # 情绪分级
         n = out["limit_up_count"]
         out["level"] = "强" if n > 60 else ("中" if n >= 30 else "弱")
         if n < 30 or (out["max_boards"] is not None and out["max_boards"] < 3):
@@ -873,7 +778,6 @@ def fetch_market_temp(force: bool = False, analysis_date: str | None = None):
     except Exception as e:
         out["error"] = f"涨停池抓取失败: {e}"
 
-    # 三大指数 20 日均线判断趋势
     for secid, name in [
         ("sh000680", "科创综指"),
         ("sh000688", "科创50"),
@@ -924,7 +828,6 @@ def fetch_market_temp(force: bool = False, analysis_date: str | None = None):
         except Exception:
             pass
 
-    # 趋势判定：跌破20日线 / 空头排列 / 5日跌幅
     idx = out["indexes"]
     if idx:
         below = sum(1 for i in idx if not i["above_ma20"])
@@ -942,14 +845,12 @@ def fetch_market_temp(force: bool = False, analysis_date: str | None = None):
         )
         out["profit_effect"] = profit["value"] if profit else None
         out["profit_effect_evidence"] = profit
-    # 完整抓取成功（有指数数据）才更新 LAST_GOOD；异常/空数据回退最近有效
     out["source_time"] = target_date
     if out["indexes"] and out["limit_up_count"] is not None:
         LAST_GOOD["market"] = out
     else:
         prev = LAST_GOOD.get("market")
         if prev and out["indexes"]:
-            # 涨停池异常但指数正常：保留指数，涨停数据用最近有效值
             merged = dict(prev)
             merged["indexes"] = out["indexes"]
             merged["index_trend"] = out["index_trend"]
@@ -1014,9 +915,7 @@ def fetch_profit_effect(
         return None
 
 
-# ---------------- 个股实时行情（腾讯） ----------------
 def fetch_quote(symbol: str, force: bool = False, allow_tdx: bool = False):
-    # 所有 A 股报价（包括持仓）统一通达信；缺数据不跨源补价。
     try:
         from datasource import get_router
 
@@ -1025,8 +924,6 @@ def fetch_quote(symbol: str, force: bool = False, allow_tdx: bool = False):
         return None
 
 
-# ---------------- 板块资金流（东财 push2delay） ----------------
-# ---------------- 全市场涨幅榜（仅非涨停强势股候选） ----------------
 def fetch_gainers(limit: int = 60, force: bool = False, use_router: bool = True):
     try:
         return _DATASOURCE_ROUTER.get("gainers", {"limit": limit, "force": force})
@@ -1061,7 +958,7 @@ def _sector_flow_from_sina(force: bool = False) -> list:
                     "name": parts[1],
                     "pct_change": _num(
                         parts[5]
-                    ),  # 涨跌幅%（字段顺序：涨跌幅在 index5）
+                    ),
                     "main_inflow": None,
                     "main_inflow_pct": None,
                     "amount": _num(parts[7]) if len(parts) > 7 else 0.0,
@@ -1085,7 +982,6 @@ def fetch_sector_flow(force: bool = False):
         raw = http_get(url, force=force)
         data = json.loads(raw)
         for it in (data.get("data") or {}).get("diff") or []:
-            # 数据源限流：主力净流入返回 "-" 占位 → 回退最近有效数据
             if it.get("f62") == PLACEHOLDER or it.get("f3") == PLACEHOLDER:
                 prev = LAST_GOOD.get("sector_flow")
                 if prev:
@@ -1095,15 +991,14 @@ def fetch_sector_flow(force: bool = False):
                 {
                     "code": it.get("f12"),
                     "name": it.get("f14"),
-                    "main_inflow": it.get("f62", 0) or 0,  # 主力净流入
-                    "pct_change": it.get("f3", 0) or 0,  # 涨跌幅
-                    "main_inflow_pct": it.get("f184", 0) or 0,  # 主力净占比
+                    "main_inflow": it.get("f62", 0) or 0,
+                    "pct_change": it.get("f3", 0) or 0,
+                    "main_inflow_pct": it.get("f184", 0) or 0,
                 }
             )
         if out:
             LAST_GOOD["sector_flow"] = out
             return out
-        # 主源返回空：试新浪行业备源
         alt = _sector_flow_from_sina(force=True)
         if alt:
             LAST_GOOD["sector_flow"] = alt
@@ -1111,7 +1006,6 @@ def fetch_sector_flow(force: bool = False):
         prev = LAST_GOOD.get("sector_flow")
         return prev if prev else out
     except Exception as e:
-        # 东财限流/断连：先试新浪行业备源，再回退最近有效数据
         alt = _sector_flow_from_sina(force=True)
         if alt:
             LAST_GOOD["sector_flow"] = alt
@@ -1122,7 +1016,6 @@ def fetch_sector_flow(force: bool = False):
         return [{"error": str(e)}]
 
 
-# ---------------- 板块分类字典（新浪） ----------------
 def fetch_sector_dict(force: bool = False):
     """板块分类（供前端自选板块）。
 
@@ -1137,7 +1030,7 @@ def fetch_sector_dict(force: bool = False):
             if ifind is not None:
                 return _r.get("sector_dict", {"force": force})
     except Exception:
-        pass  # 任何异常都回退下面的免费实现
+        pass
     return _free_sector_dict(force=force)
 
 
@@ -1177,7 +1070,6 @@ def _free_sector_dict(force: bool = False):
     return out
 
 
-# ---------------- 消息快讯（新浪 7x24） ----------------
 def fetch_news(limit: int = 20, force: bool = False):
     out = []
     try:
@@ -1207,8 +1099,6 @@ def fetch_news(limit: int = 20, force: bool = False):
     return out
 
 
-# ---------------- 板块成分股（东财，全成分含量比/换手/资金） ----------------
-# 东财板块列表缓存（板块名→BK代码，用于按名匹配）
 _SECTOR_LIST: list = []
 
 
@@ -1220,7 +1110,7 @@ def fetch_sector_list(force: bool = False):
     out = []
     seen = set()
     # 东财接口 pz 上限约 100/页，需分页拉全（行业 496 + 概念 504 ≈ 10 页）
-    for fs in ("m:90+t:2", "m:90+t:3"):  # 行业板块 + 概念板块
+    for fs in ("m:90+t:2", "m:90+t:3"):
         for page in range(1, 7):
             try:
                 url = (
@@ -1255,7 +1145,6 @@ def match_sector_codes(sector_names: list, force: bool = False):
         nm = str(name).strip()
         if not nm:
             continue
-        # 先精确匹配，再包含匹配（避免'电子'匹配到几十个）
         exact = [s for s in lst if s["name"] == nm]
         if exact:
             hits.append(exact[0])
@@ -1384,11 +1273,9 @@ def is_sector_industry_compatible(selected_names: list, industry: str) -> bool:
         if any(alias in name for name in names for alias in selected_aliases):
             if any(alias in ind for alias in industry_aliases):
                 return True
-    # 已识别为某个明确行业族，但本次选择没有对应语义时，必须排除。
     known_industries = tuple(alias for _, aliases in profiles for alias in aliases)
     if any(alias in ind for alias in known_industries):
         return False
-    # 未知行业归属无法确认，按用户规则直接排除。
     return False
 
 
@@ -1397,7 +1284,6 @@ def is_sector_industry_compatible(selected_names: list, industry: str) -> bool:
 # 而新浪只有 49 个粗行业（电子器件/生物制药…），两者需映射才能命中。
 # 仅用于备用通道；东财恢复后仍按原精确匹配。
 SINA_SECTOR_ALIAS: dict[str, str] = {
-    # —— 电子 ——
     "半导体": "电子器件",
     "半导体设备": "电子器件",
     "半导体材料": "电子器件",
@@ -1415,7 +1301,6 @@ SINA_SECTOR_ALIAS: dict[str, str] = {
     "PCB / CCL": "电子器件",
     "CPO / 光模块": "电子信息",
     "光通信": "电子信息",
-    # 半导体细分（含斜杠/空格的同花顺叫法，2026-10-07 补齐）
     "HBM / 高带宽存储": "电子器件",
     "HBM": "电子器件",
     "先进封装": "电子器件",
@@ -1430,7 +1315,6 @@ SINA_SECTOR_ALIAS: dict[str, str] = {
     "数字芯片 / SoC": "电子器件",
     "模拟芯片": "电子器件",
     "存储 / HBM": "电子器件",
-    # —— 计算机 / 通信 ——
     "软件开发": "电子信息",
     "IT 服务": "电子信息",
     "计算机设备": "电子信息",
@@ -1445,7 +1329,6 @@ SINA_SECTOR_ALIAS: dict[str, str] = {
     "通信服务": "电子信息",
     "卫星互联网": "电子信息",
     "运营商": "电子信息",
-    # —— 医药 ——
     "化学制药": "生物制药",
     "中药": "生物制药",
     "生物制品": "生物制药",
@@ -1456,7 +1339,6 @@ SINA_SECTOR_ALIAS: dict[str, str] = {
     "医疗器械": "医疗器械",
     "医疗服务": "生物制药",
     "医药商业": "商业百货",
-    # —— 新能源 / 电力设备 ——
     "电池": "电器行业",
     "光伏设备": "电器行业",
     "风电设备": "电器行业",
@@ -1465,7 +1347,6 @@ SINA_SECTOR_ALIAS: dict[str, str] = {
     "电机": "电器行业",
     "氢能源": "化工行业",
     "其他电源设备": "电器行业",
-    # —— 汽车 ——
     "乘用车": "汽车制造",
     "商用车": "汽车制造",
     "汽车零部件": "汽车制造",
@@ -1473,7 +1354,6 @@ SINA_SECTOR_ALIAS: dict[str, str] = {
     "汽车服务": "汽车制造",
     "智能驾驶": "汽车制造",
     "新能源车": "汽车制造",
-    # —— 机械 / 军工 ——
     "通用设备": "机械行业",
     "专用设备": "机械行业",
     "仪器仪表": "仪器仪表",
@@ -1487,7 +1367,6 @@ SINA_SECTOR_ALIAS: dict[str, str] = {
     "军工电子": "电子信息",
     "地面兵装": "机械行业",
     "商业航天": "飞机制造",
-    # —— 有色 / 化工 ——
     "工业金属": "有色金属",
     "贵金属 / 黄金": "有色金属",
     "能源金属 / 锂": "有色金属",
@@ -1501,7 +1380,6 @@ SINA_SECTOR_ALIAS: dict[str, str] = {
     "橡胶": "化工行业",
     "农化制品": "农药化肥",
     "非金属材料": "化工行业",
-    # —— 消费 ——
     "白酒": "酿酒行业",
     "食品加工": "食品行业",
     "饮料乳品": "食品行业",
@@ -1526,7 +1404,6 @@ SINA_SECTOR_ALIAS: dict[str, str] = {
     "包装印刷": "印刷包装",
     "家居用品": "家具行业",
     "文娱用品": "其它行业",
-    # —— 商贸 / 服务 / 传媒 ——
     "一般零售": "商业百货",
     "专业连锁": "商业百货",
     "互联网电商": "商业百货",
@@ -1540,7 +1417,6 @@ SINA_SECTOR_ALIAS: dict[str, str] = {
     "广告营销": "传媒娱乐",
     "出版": "传媒娱乐",
     "数字媒体": "传媒娱乐",
-    # —— 金融 / 地产 / 建筑 ——
     "国有大行": "金融行业",
     "股份制银行": "金融行业",
     "城商行": "金融行业",
@@ -1558,7 +1434,6 @@ SINA_SECTOR_ALIAS: dict[str, str] = {
     "水泥": "水泥行业",
     "玻璃玻纤": "玻璃行业",
     "装修建材": "建筑建材",
-    # —— 周期 / 公用 ——
     "普钢": "钢铁行业",
     "特钢": "钢铁行业",
     "冶钢原料": "钢铁行业",
@@ -1581,7 +1456,6 @@ SINA_SECTOR_ALIAS: dict[str, str] = {
     "化妆品": "化工行业",
     "医疗美容": "医疗器械",
     "个护用品": "化工行业",
-    # —— 一级行业名（板块树顶层选中时用，2026-10-07 补齐）——
     "国防军工": "飞机制造",
     "银行": "金融行业",
     "非银金融": "金融行业",
@@ -1693,15 +1567,12 @@ def _fetch_members_via_sina(sector_names: list, force: bool = False):
         nm = str(name).strip()
         if not nm:
             continue
-        # ① 同花顺细分名 → 新浪粗行业别名（2026-10-07 新增，解决口径不一致）
         alias = SINA_SECTOR_ALIAS.get(nm)
         node = smap.get(alias) if alias else None
         matched_name = alias or nm
-        # ② 精确匹配
         if not node:
             node = smap.get(nm)
             matched_name = nm
-        # ③ 包含匹配
         if not node:
             for k, v in smap.items():
                 if nm in k or k in nm:
@@ -1738,7 +1609,6 @@ def fetch_sector_members_by_names(sector_names: list, force: bool = False):
     membership = []
     missing = []
     nodes = [by_name[name] for name in sector_names]
-    # One SDK process for all cache misses; never pass a TDX code to THS.
     tdx_members = {}
     uncached = [n["name"] for n in nodes if not _fresh_members_cache(n)]
     if uncached:
@@ -1922,7 +1792,6 @@ def fetch_ths_industries(force=False):
         return _THS_CATALOG[0]
     disk = _industry_cache_load("ths_catalog")
 
-    # Only THS identifiers belong in this catalog. Old TDX caches are quarantined by validation.
     def valid(value):
         nodes = value.get("nodes", [])
         return (
@@ -1983,7 +1852,6 @@ def fetch_ths_industries(force=False):
                 + _cache_time_text(disk["saved_at"])
                 + " 的缓存",
             )
-            # 10 分钟后再尝试实时抓取，避免封禁期间每次请求都去撞同花顺
             _THS_CATALOG = (out, time.time() - INDUSTRY_CACHE_TTL + 600)
             return out
         return {
@@ -2043,9 +1911,8 @@ def fetch_sector_members(board_code: str, force: bool = False):
         return [{"error": "行业成分或通达信报价数据不足"}]
 
 
-# ---------------- 个股多源聚合 + 完整性门禁（2026-08-24 用户要求：K线/信息缺失时必须换源补抓，不能在大部分信息缺失下分析） ----------------
 _STOCK_SEARCH_CACHE: dict = {}
-_STOCK_SEARCH_TTL = 3600  # 名称/代码解析缓存 1 小时（股票代码不会频繁变动）
+_STOCK_SEARCH_TTL = 3600
 
 
 def _search_hint_url(kw: str) -> str:
@@ -2062,7 +1929,6 @@ def search_stock(keyword: str, force: bool = False) -> dict:
     cached = _STOCK_SEARCH_CACHE.get(kw)
     if cached and not force and (time.time() - cached[0] < _STOCK_SEARCH_TTL):
         return cached[1]
-    # 纯 6 位数字：直接按规则构造市场前缀，无需搜索
     if kw.isdigit() and len(kw) == 6:
         mkt = (
             "bj"
@@ -2079,7 +1945,6 @@ def search_stock(keyword: str, force: bool = False) -> dict:
             return out
     try:
         raw = http_get(_search_hint_url(kw), decode="gbk", force=force, timeout=6.0)
-        # 返回格式 v_hint="sh~600519~贵州茅台~贵州茅台~GP-A~1~~0~..."
         matched = []
         for m in re.finditer(r'v_hint="([^"]*)"', raw):
             parts = m.group(1).split("~")
@@ -2095,7 +1960,6 @@ def search_stock(keyword: str, force: bool = False) -> dict:
                 except Exception:
                     pass
             matched.append({"code": code, "name": name, "market": mkt})
-        # 去重（同代码只留一条）
         seen, uniq = set(), []
         for s in matched:
             if s["code"] in seen:
@@ -2104,7 +1968,6 @@ def search_stock(keyword: str, force: bool = False) -> dict:
             uniq.append(s)
         out = {"query": kw, "matched": uniq[:8]}
         if not uniq:
-            # 兜底：尝试东财行情接口直接匹配名称
             try:
                 url = (
                     "http://push2delay.eastmoney.com/api/qt/clist/get?pn=1&pz=8&po=1&np=1"
@@ -2170,7 +2033,6 @@ def _today_str() -> str:
     ).strftime("%Y-%m-%d")
 
 
-# ---------------- 个股日K（通达信，用于均线/量能） ----------------
 def fetch_kline_raw(code: str, days: int = 30, force: bool = False):
     try:
         return _DATASOURCE_ROUTER.get(
@@ -2180,8 +2042,6 @@ def fetch_kline_raw(code: str, days: int = 30, force: bool = False):
         return []
 
 
-# 技术面结果缓存（2026-08-25）：日K在非交易时段不更新，同一进程内复用已算好的技术面，
-# 避免并发拉取/换源导致同一只票技术面抖动（曾导致 shortlist 进出、前5名漂移）。
 _TECH_CACHE = LastGoodCache()
 
 
@@ -2195,7 +2055,6 @@ def _batch_daily(codes, force=False):
 
 
 def fetch_kline_analysis(symbol: str, force: bool = False, bars: list | None = None):
-    # 技术信号阈值读取持久化规则配置，支持自动复盘后的参数调整。
     _rule_cfg = load_rules_config()
     _rule_t = _rule_cfg.get("thresholds") or DEFAULT_RULES_CONFIG["thresholds"]
     """个股完整技术面摘要：均线 / MACD / KDJ / 量比 / 换手 / 支撑压力 / 筹码集中度 / 超跌反弹信号。
@@ -2214,13 +2073,11 @@ def fetch_kline_analysis(symbol: str, force: bool = False, bars: list | None = N
     n = len(closes)
     last = closes[-1]
 
-    # ---- 均线 ----
     ma5 = sum(closes[-5:]) / 5
     ma10 = sum(closes[-10:]) / 10
     ma20 = sum(closes[-20:]) / 20
     ma60 = sum(closes[-60:]) / 60 if n >= 60 else sum(closes) / n
 
-    # ---- MACD (12,26,9) ----
     def ema(arr, period):
         if not arr:
             return []
@@ -2237,11 +2094,10 @@ def fetch_kline_analysis(symbol: str, force: bool = False, bars: list | None = N
     dea = ema(dif, 9)
     macd_hist = [(d - s) * 2 for d, s in zip(dif, dea)]
     dif_now, dea_now, hist_now = dif[-1], dea[-1], macd_hist[-1]
-    macd_gold_cross = dif[-2] <= dea[-2] and dif[-1] > dea[-1]  # 今日金叉
-    macd_above_zero = dif_now > 0 and dea_now > 0  # 零轴上方
-    macd_hist_turn = macd_hist[-1] > macd_hist[-2]  # 红柱放大
+    macd_gold_cross = dif[-2] <= dea[-2] and dif[-1] > dea[-1]
+    macd_above_zero = dif_now > 0 and dea_now > 0
+    macd_hist_turn = macd_hist[-1] > macd_hist[-2]
 
-    # ---- KDJ (9,3,3) ----
     kdj_k, kdj_d = 50.0, 50.0
     for i in range(max(0, n - 9), n):
         hh = max(highs[max(0, i - 8) : i + 1])
@@ -2250,38 +2106,32 @@ def fetch_kline_analysis(symbol: str, force: bool = False, bars: list | None = N
         kdj_k = 2 / 3 * kdj_k + 1 / 3 * rsv
         kdj_d = 2 / 3 * kdj_d + 1 / 3 * kdj_k
     kdj_j = 3 * kdj_k - 2 * kdj_d
-    kdj_gold_cross = kdj_k > kdj_d and (kdj_k - kdj_d) < 8  # 金叉且刚形成
-    kdj_oversold = kdj_k < 20 and kdj_d < 20  # 超卖区
+    kdj_gold_cross = kdj_k > kdj_d and (kdj_k - kdj_d) < 8
+    kdj_oversold = kdj_k < 20 and kdj_d < 20
 
-    # ---- 量比 / 换手近似（量比=当日量/5日均量，已有） ----
     vol_ma5 = sum(vols[-6:-1]) / 5 if len(vols) > 6 else sum(vols) / len(vols)
     vol_ratio = vols[-1] / vol_ma5 if vol_ma5 else 0
 
-    # ---- 支撑 / 压力位（近20日高低点 + 均线） ----
     recent_high = max(highs[-20:])
     recent_low = min(lows[-20:])
-    support = max(ma20, recent_low * 0.98)  # 支撑≈20日线或近20日低点下方2%
+    support = max(ma20, recent_low * 0.98)
     resistance = (
         min(recent_high, max(ma5, ma10) * 1.02) if last < recent_high else recent_high
     )
 
-    # ---- 筹码集中度近似（成本分布：用近60日量加权均价 ± 标准差） ----
-    # 近似算法：筹码密集区≈成交密集价格带；集中度 = 1 - (价差 / 均价)
     wsum = sum(v * c for v, c in zip(vols, closes))
     vsum = sum(vols)
-    vwap60 = wsum / vsum if vsum else last  # 60日量加权均价（主力成本）
+    vwap60 = wsum / vsum if vsum else last
     price_std = (
         (sum(v * (c - vwap60) ** 2 for v, c in zip(vols, closes)) / vsum) ** 0.5
         if vsum
         else 0
     )
-    chip_conc = max(0, 1 - price_std / vwap60) if vwap60 else 0  # 集中度 0~1
-    chip_band_low = vwap60 - price_std  # 筹码下沿
-    chip_band_high = vwap60 + price_std  # 筹码上沿
-    above_chip_band = last > chip_band_high  # 股价突破筹码密集区上沿
+    chip_conc = max(0, 1 - price_std / vwap60) if vwap60 else 0
+    chip_band_low = vwap60 - price_std
+    chip_band_high = vwap60 + price_std
+    above_chip_band = last > chip_band_high
 
-    # ---- 超跌反弹信号 ----
-    # RSI(14) 超卖 + 乖离率（BIAS）<-8% + 距60日高点回撤>20%
     gains = [max(0, closes[i] - closes[i - 1]) for i in range(1, n)]
     losses = [max(0, closes[i - 1] - closes[i]) for i in range(1, n)]
     avg_gain = sum(gains[-14:]) / 14 if gains else 0
@@ -2290,8 +2140,7 @@ def fetch_kline_analysis(symbol: str, force: bool = False, bars: list | None = N
     bias5 = (last - ma5) / ma5 * 100
     drawdown60 = (max(highs) - last) / max(highs) * 100 if highs else 0
     oversold = rsi < 30 or bias5 < -8 or drawdown60 > 20
-    oversold_score = sum([rsi < 30, bias5 < -8, drawdown60 > 20])  # 触发几个超跌信号
-    # 连续下跌天数（从最新往回数 close<prev_close 的连续天数，超跌多日判断用）
+    oversold_score = sum([rsi < 30, bias5 < -8, drawdown60 > 20])
     consec_down_days = 0
     for i in range(n - 1, 0, -1):
         if closes[i] < closes[i - 1]:
@@ -2299,7 +2148,6 @@ def fetch_kline_analysis(symbol: str, force: bool = False, bars: list | None = N
         else:
             break
 
-    # 连续上涨与回踩恢复信号（只使用已完成日K，确定性计算）
     daily_pcts = [((closes[i] / closes[i - 1]) - 1) * 100 for i in range(1, n)]
     consec_up_days = 0
     for pct_i in reversed(daily_pcts):
@@ -2334,78 +2182,67 @@ def fetch_kline_analysis(symbol: str, force: bool = False, bars: list | None = N
         and last_day_pct >= float(_rule_t.get("pullback_recover_min_pct", 0.3))
     )
 
-    # ---- 位置 / 累计涨幅 ----
     prev_pct = (
         (closes[-1] / closes[-2] - 1) * 100 if n > 1 else 0
-    )  # 昨日涨幅（前日涨得多→次日兑现风险）
-    chg3 = (last / closes[-4] - 1) * 100 if n > 4 else 0  # 近3日累计涨幅
+    )
+    chg3 = (last / closes[-4] - 1) * 100 if n > 4 else 0
     chg5 = (
         (last / closes[-6] - 1) * 100 if n > 6 else 0
-    )  # 近5日累计涨幅（超跌多日/涨幅过大判断）
+    )
     chg20 = (last / closes[-21] - 1) * 100 if n > 21 else 0
     chg60 = (last / closes[0] - 1) * 100
     low60 = min(x["low"] for x in k)
     high60 = max(x["high"] for x in k)
     pos_in_60 = (last - low60) / (high60 - low60) if high60 > low60 else 0.5
 
-    # ---- 连板数 / 60日新高 / 一字板（2026-08-22 溢价回测实证：连板越高溢价越确定、一字板幅度最大、新高溢价率高） ----
     conn_boards = 0
     for i in range(n - 1, 0, -1):
-        # 连续涨停判定：当日涨幅≥9.4%（近似涨停，20cm按19.4）
         thr = 19.4 if symbol.startswith(("688", "300", "301")) else 9.4
         if (closes[i] / closes[i - 1] - 1) * 100 >= thr:
             conn_boards += 1
         else:
             break
-    new_high60 = last >= high60 * 0.999  # 60日新高（触及或突破）
+    new_high60 = last >= high60 * 0.999
     one_word = (
         last >= high60 * 0.999 and (highs[-1] - lows[-1]) / last < 0.03
-    )  # 一字/T字板（近60日高位+当日振幅<3%）
-    zt20_cnt = 0  # 近20日涨停次数
+    )
+    zt20_cnt = 0
     for i in range(max(0, n - 20), n):
         thr = 19.4 if symbol.startswith(("688", "300", "301")) else 9.4
         if i > 0 and (closes[i] / closes[i - 1] - 1) * 100 >= thr:
             zt20_cnt += 1
-    # 当日振幅（一字板识别补充）
     amp_today = (highs[-1] - lows[-1]) / last * 100 if last else 0
 
     _result = {
         "symbol": symbol,
         "last": round(last, 2),
-        # 均线
         "ma5": round(ma5, 2),
         "ma10": round(ma10, 2),
         "ma20": round(ma20, 2),
         "ma60": round(ma60, 2),
         "bull_align": ma5 > ma10 > ma20,
         "above_ma20": last > ma20,
-        # MACD
         "macd_dif": round(dif_now, 3),
         "macd_dea": round(dea_now, 3),
         "macd_hist": round(hist_now, 3),
         "macd_gold_cross": macd_gold_cross,
         "macd_above_zero": macd_above_zero,
         "macd_hist_expand": macd_hist_turn,
-        # KDJ
         "kdj_k": round(kdj_k, 1),
         "kdj_d": round(kdj_d, 1),
         "kdj_j": round(kdj_j, 1),
         "kdj_gold_cross": kdj_gold_cross,
         "kdj_oversold": kdj_oversold,
-        # 量能
         "vol_ratio": round(vol_ratio, 2),
         "vol_ma5": vol_ma5,
-        # 支撑压力
         "support": round(support, 2),
         "resistance": round(resistance, 2),
         "recent_high": round(recent_high, 2),
         "recent_low": round(recent_low, 2),
-        # 筹码
         "chip_conc": round(chip_conc, 3),
         "chip_band_low": round(chip_band_low, 2),
         "chip_band_high": round(chip_band_high, 2),
         "above_chip_band": above_chip_band,
-        # 超跌 / 位置
         "rsi14": round(rsi, 1),
         "bias5": round(bias5, 1),
         "drawdown_60d": round(drawdown60, 1),
@@ -2414,7 +2251,7 @@ def fetch_kline_analysis(symbol: str, force: bool = False, bars: list | None = N
         "consec_down_days": consec_down_days,
         "prev_pct": round(prev_pct, 1),
         "chg_3d": round(chg3, 1),
-        "chg_5d": round(chg5, 1),  # 昨日涨幅 / 近5日累计涨幅（兑现与超跌多日）
+        "chg_5d": round(chg5, 1),
         "consec_up_days": consec_up_days,
         "consec_big_up_days": consec_big_up_days,
         "last_day_pct": round(last_day_pct, 1),
@@ -2426,7 +2263,6 @@ def fetch_kline_analysis(symbol: str, force: bool = False, bars: list | None = N
         "pos_in_60d": round(pos_in_60, 2),
         "low60": round(low60, 2),
         "high60": round(high60, 2),
-        # 2026-08-22 溢价回测实证新增：连板/新高/一字板/近20日涨停次数/当日振幅
         "conn_boards": conn_boards,
         "new_high60": new_high60,
         "one_word": one_word,
@@ -2441,7 +2277,6 @@ def fetch_kline_analysis(symbol: str, force: bool = False, bars: list | None = N
     return _result
 
 
-# ---------------- 个股尾盘分时（通达信） ----------------
 def fetch_tail(symbol: str):
     data = fetch_intraday(symbol)
     pts = data.get("points") or []
@@ -2531,9 +2366,6 @@ def fetch_intraday(code: str, force: bool = False) -> dict:
     }
 
 
-# ---------------- A02/A03：真实交易日窗口（2026-10-07） ----------------
-# 复盘窗口必须落在推荐日的【下一个真实交易日】9:30-9:50：周末、法定节假日都要处理，
-# 不能只跳周末。交易日历直接读取通达信交易所日历。
 def _trading_days(_code_unused: str = "") -> list:
     try:
         return _DATASOURCE_ROUTER.get("calendar", {"start": "20200101"})
@@ -2551,7 +2383,6 @@ def _next_trading_day(code: str, rec_date: str) -> str | None:
 
 
 def _rec_day_close(code: str, rec_date: str) -> float | None:
-    # 未复权日线与历史分钟同源、同口径；不使用其他日期近似。
     try:
         bars = _DATASOURCE_ROUTER.get(
             "daily",
@@ -2587,7 +2418,6 @@ def fetch_window_for_recommendation(
     cache_key = f"win:{code}:{rec_date}"
     if not force and cache_key in _WINDOW_CACHE:
         cached = _WINDOW_CACHE[cache_key]
-        # 监工纠偏：数据不足的结果只短缓存（2 分钟），可重试；命中/未命中长缓存
         _insufficient_ttl = 120
         if (
             not cached.get("data_insufficient")
@@ -2604,7 +2434,6 @@ def fetch_window_for_recommendation(
         "end_floor_pct": end_floor,
     }
 
-    # 1) 推荐日本身必须是真实交易日（推荐日为周末/节假日=脏数据，显示数据不足）
     days = _trading_days(code)
     if not days:
         out = {
@@ -2625,7 +2454,6 @@ def fetch_window_for_recommendation(
         _WINDOW_CACHE[cache_key] = out
         return out
 
-    # 2) 下一真实交易日（周末/节假日自动顺延）
     next_day = _next_trading_day(code, rec_date)
     if not next_day:
         out = {
@@ -2655,7 +2483,6 @@ def fetch_window_for_recommendation(
         _WINDOW_CACHE[cache_key] = out
         return out
 
-    # 3) 推荐日最终收盘价（同口径未复权；缺失=数据不足，不近似、不补 0）
     base_close = _rec_day_close(code, rec_date)
     if not base_close or base_close <= 0:
         out = {
@@ -2668,7 +2495,6 @@ def fetch_window_for_recommendation(
         _WINDOW_CACHE[cache_key] = out
         return out
 
-    # 4) 下一交易日的窗口分钟数据（通达信未复权分钟，与基准同口径）
     w = _window_from_tdx(code, next_day, ws, we, force=force)
     pts = w.get("prices") or []
     highs = w.get("highs") or []
@@ -2685,8 +2511,6 @@ def fetch_window_for_recommendation(
         _WINDOW_CACHE[cache_key] = out
         return out
 
-    # 5) 窗口末点必须存在（9:50 时点）：必须有 window_end 那一分钟的真实收盘价；
-    #    注意：通达信时刻 "09:50" 与配置 "0950" 归一化后匹配（_window_from_tdx 内已处理）。
     if end_price is None or end_price <= 0:
         out = {
             **base,
@@ -2699,8 +2523,6 @@ def fetch_window_for_recommendation(
         _WINDOW_CACHE[cache_key] = out
         return out
 
-    # 6) 命中判定（监工纠偏）：原始精度先判定，显示才 round——
-    #    round 后再比较会把 0.995% 误判 >= 1%；窗口最高必须用分钟 high，9:50 末价用分钟 close。
     window_high = max(highs)
     window_high_pct_raw = (window_high / base_close - 1) * 100
     at_end = end_price
@@ -2756,7 +2578,7 @@ def _window_from_tdx(
                 prices.append(float(b["close"]))
                 highs.append(float(b["high"]))
                 if hm == window_end:
-                    end_price = float(b["close"])  # 9:50 分钟的真实收盘价
+                    end_price = float(b["close"])
         return {"prices": prices, "highs": highs, "end_price": end_price}
     except Exception:
         return {"prices": [], "highs": [], "end_price": None}
@@ -2769,7 +2591,6 @@ def fetch_minute_window(
     window_start: str | None = None,
     window_end: str | None = None,
 ) -> dict:
-    # 统一到推荐日契约，禁止没有日期的当日分钟与历史收盘混用。
     if not date:
         return {
             "symbol": code,
@@ -2779,15 +2600,6 @@ def fetch_minute_window(
     return fetch_window_for_recommendation(code, date, force)
 
 
-# ---------------- 全量板块分析 + 规则引擎预筛（次日高开五层逻辑） ----------------
-# 用户要求：对所选板块内的【所有】股票进行分析，不能只截取涨幅榜前N。
-# 方案：板块全成分逐只拉 K 线算完整技术面 → 规则引擎按五层逻辑硬指标评分预筛
-#       → 预筛通过者再拉尾盘分时 → 全部喂给 LLM 精挑最多 10 只（前排 1-3 只实买，后排队列供自动复盘）。
-
-# ---------------- 防御板块识别 + 避险一日游风险（2026-08-21 用户补充） ----------------
-# 大盘弱（趋势向下/情绪冰点）时资金避险涌入防御板块（银行/石油/煤炭/电力/公用/黄金/白酒等），
-# 往往一日游、次日低走。识别：个股所属行业（东财 f100）命中防御行业关键词。
-# 处理：任何时候都扣分（软惩罚，候选仍入选但概率降低）；有持续消息催化或真实资金吸筹的个股豁免。
 _DEFENSIVE_CACHE: dict = {}
 
 
@@ -2802,7 +2614,6 @@ def is_defensive_stock(stock: dict, cfg: dict) -> bool:
         return _DEFENSIVE_CACHE[key]
     hybk = str(stock.get("hybk") or "")
     hit = any(w and w in hybk for w in words) if words else False
-    # 行业名可能为空（板块成分接口异常时 fallback），不误伤
     _DEFENSIVE_CACHE[key] = bool(hit) if hybk else False
     return _DEFENSIVE_CACHE[key]
 
@@ -2817,7 +2628,6 @@ def is_fundamental_stock(stock: dict, cfg: dict) -> bool:
     hybk = str(stock.get("hybk") or "")
     if not hybk or not words:
         return False
-    # 防御板块优先判定，避免同一板块既扣防御又加业绩（白酒/食品/银行等不在业绩白名单）
     if is_defensive_stock(stock, cfg):
         return False
     return any(w and w in hybk for w in words)
@@ -2852,7 +2662,6 @@ def defensive_risk_detail(
     exempt_news = int(d.get("defensive_exempt_news", 1))
     exempt_inflow = float(d.get("defensive_exempt_inflow", 0.5e8))
     hits: list = []
-    # 1) 消息催化：命中快讯 ≥ 阈值 → 有持续发酵，豁免
     news_hits = _match_news_hits(stock, news or [], cfg)
     if news_hits >= exempt_news:
         return {
@@ -2861,7 +2670,6 @@ def defensive_risk_detail(
             "exempt_reason": "消息持续催化",
             "hits": hits,
         }
-    # 2) 主力真实吸筹：净流入 ≥ 阈值 → 非避险资金，豁免
     inflow = _num(stock.get("main_inflow"))
     if inflow >= exempt_inflow:
         return {
@@ -2870,7 +2678,6 @@ def defensive_risk_detail(
             "exempt_reason": "主力真实吸筹",
             "hits": hits,
         }
-    # 3) 尾盘温和推升吸筹 → 豁免（主力主动做多迹象）
     tail = stock.get("tail") or {}
     if tail and not tail.get("error"):
         try:
@@ -2915,7 +2722,6 @@ def _score_stock(member: dict, tech: dict, cfg: dict | None = None):
     inflow_pct = _num(member.get("main_inflow_pct"))
     turnover = _num(member.get("turnover"))
     vol_ratio = _num(member.get("vol_ratio"))
-    # ---- 第4层 技术面加分 ----
     if tech.get("bull_align"):
         score += w["bull_align"]
         reasons.append("均线多头")
@@ -2948,14 +2754,12 @@ def _score_stock(member: dict, tech: dict, cfg: dict | None = None):
     if last and support and last > support:
         score += w["support_above"]
         reasons.append("支撑上方")
-    # ---- 量价 ----
     if float(t["vol_ratio_min"]) <= vol_ratio <= float(t["vol_ratio_max"]):
         score += w["vol_ratio_ok"]
         reasons.append("温和放量")
     if float(t["turnover_min"]) <= turnover <= float(t["turnover_max"]):
         score += w["turnover_ok"]
         reasons.append("换手适中")
-    # ---- 第3层 主力资金意图 ----
     if inflow > 0:
         score += w["main_inflow_pos"]
         reasons.append("主力净流入")
@@ -2969,7 +2773,6 @@ def _score_stock(member: dict, tech: dict, cfg: dict | None = None):
     if pct < -3 and vol_ratio > 2 and inflow < 0:
         flags["dump"] = True
         reasons.append("放量下跌⚠")
-    # ---- 高位 / 超跌 ----
     pos = float(tech.get("pos_in_60d", 0.5))
     rsi = float(tech.get("rsi14", 50))
     if pos > float(t["high_pos_hard"]):
@@ -2979,7 +2782,6 @@ def _score_stock(member: dict, tech: dict, cfg: dict | None = None):
     elif pos > float(t["high_pos_soft"]):
         score += w["high_pos_soft_penalty"]
         reasons.append("偏高")
-    # 超买（RSI>80）警惕诱多/冲高回落，次日高开兑现概率低
     if rsi > float(t["rsi_overbought_severe"]):
         score += w["rsi_severe_penalty"]
         reasons.append("严重超买⚠")
@@ -2993,8 +2795,6 @@ def _score_stock(member: dict, tech: dict, cfg: dict | None = None):
         score += w["oversold_bonus"]
         flags["oversold"] = True
         reasons.append("超跌")
-    # ---- 超跌多日反弹（2026-08-21 用户补充）----
-    # 超跌多日的股票有反弹趋势：近5日累计跌幅超过阈值 + 连续下跌天数≥阈值 → 低位吸筹次日可能拉起
     chg5 = float(tech.get("chg_5d", 0))
     prev_pct = float(tech.get("prev_pct", 0))
     consec_down = int(tech.get("consec_down_days", 0))
@@ -3025,22 +2825,12 @@ def _score_stock(member: dict, tech: dict, cfg: dict | None = None):
     if pct > float(t.get("same_day_surge_pct", 6.0)):
         flags["same_day_surge_risk"] = True
         reasons.append("当日大涨兑现风险⚠")
-    # ---- 前日大涨次日兑现风险（2026-08-21 用户补充，软惩罚：仅标记，概率级在 compute_base_gap_prob 扣分）----
-    # 前日相对涨得多→次日容易下跌；特别是大涨板块在行情不好时第二天容易兑现。
-    # 候选仍可入选（不硬剔除），但标记 realize_risk 供概率扣分与 LLM 解读提示。
     if prev_pct >= float(t.get("prev_pct_hot", 7.0)) and chg5 >= float(
         t.get("chg5_hot", 12.0)
     ):
         flags["realize_risk"] = True
         reasons.append("前日大涨兑现⚠")
     return score, reasons, flags
-
-
-# ---------------- 三层条件概率模型：市场环境评分（第一层） ----------------
-# 2026-09-11 重构：自上而下三层条件概率 P(冲高) = P(大盘可交易) * P(板块有表现|大盘) * P(个股冲高|板块)
-# 2026-09-16 v75：市场分层不再决定推荐家数（用户要求“无论行情如何最少推荐三支”）。
-# 分层仍决定【仓位建议 position_ratio】与风险提示强度：弱市≤20%、震荡30-50%、强势60-80%。
-# max_picks 仅作为该分层的参考家数供展示，实际生效家数区间由 decision.min_picks~decision.top_n 控制。
 
 
 def compute_market_env_score(
@@ -3145,10 +2935,6 @@ def compute_market_env_score(
     }
 
 
-# ---------------- 三层条件概率模型：板块轮动力评分（第二层） ----------------
-# 2026-09-11 新增：板块评分作为选股前置过滤器，板块评分<阈值的板块内个股不纳入候选池
-
-
 def compute_sector_rotation_score(
     sector_names: list,
     sector_flow_data: list,
@@ -3242,30 +3028,6 @@ def compute_sector_rotation_score(
     }
 
 
-# ---------------- 利率环境（外部美债 + 国内流动性）与六维结构协同/背离（2026-09-13 v73 重构） ----------------
-# 设计原则（用户明确要求，务必遵守）：
-#   1. 不新增第 7 个维度——六维（tech/chip/fund/news/sentiment/sector）仍是唯一评分框架；
-#      本模块只描述六维之间的"结构关系"与"个股对环境的暴露度"，不产生新维度。
-#   2. 不做"统一权重再分配"，不写死任何赛道/行业名单与固定加分系数；
-#      个股差异完全由【该股六维分值结构 + 该股自身真实数据（PB/资金流/市值/量能）】推断。
-#   3. 趋势与个股的关系是核心（用户强调：看趋势更能找到合适股票，但个股也有其特点）：
-#        · 趋势组 trend = tech 技术 + sector 板块（趋势/轮动是否站在它这边）
-#        · 个股组 own   = chip 筹码 + fund 资金（个股自身筹码/资金特点）
-#        · 催化组 cata  = news 消息 + sentiment 情绪（主题弹性，最依赖远期故事）
-#      趋势强且个股组确认 → 健康共振（趋势与个股相互印证）；
-#      趋势强而个股组背离 → 危险背离（趋势是板块/大盘给的，个股自身筹码资金不支持，
-#                            易高开低走/次日兑现）；
-#      个股组强而趋势弱 → 独立行情（个股有自身特点，需催化确认才可持续）。
-#   4. 环境只提供"压力类型"，个股对压力的暴露度由自身数据决定：
-#        duration 远期贴现压力（美债利率上行的主传导）
-#        valuation 估值压制压力（高利率压高估值）
-#        funding 资金链压力（国内资金面收紧/汇率贬值→外资流出）
-#      高 duration 暴露=靠远期故事/主题弹性（catalyst 强而 own 弱、PB 高）；
-#      高 valuation 暴露=PB 高（真实估值数据，不看行业标签）；
-#      高 funding 暴露=主力资金弱/净流出、缩量、小市值。
-#   5. 全程确定性：相同数据→相同结构与相同调整；调整额有上限、可追溯（写入 base_gap_detail.hits）。
-
-
 def fetch_domestic_liquidity(force: bool = False) -> dict:
     """国内流动性 + 人民币汇率（仅用于利率环境判定，确定性取数）。
     · Shibor：东财 RPT_IMP_INTRESTRATEN（上海银行同业拆借市场），隔夜/1周/1月/3月 + 5日变化
@@ -3274,8 +3036,7 @@ def fetch_domestic_liquidity(force: bool = False) -> dict:
     返回 {shibor:{...}, cny:{...}, available: bool}；任一子项缺失时 available 仍可能为 True（部分可用）。
     """
     out: dict = {"shibor": {}, "cny": {}, "available": False}
-    days = 8  # 取足够天数用于 5 日趋势
-    # 1) Shibor
+    days = 8
     try:
         url = (
             "https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_IMP_INTRESTRATEN"
@@ -3309,15 +3070,14 @@ def fetch_domestic_liquidity(force: bool = False) -> dict:
                 if sh["on"] is not None and old.get("隔夜(O/N)") is not None:
                     sh["chg_on_5d"] = round(
                         (sh["on"] - old.get("隔夜(O/N)")) * 100, 2
-                    )  # bp
+                    )
                 if sh["m3"] is not None and old.get("3月(3M)") is not None:
                     sh["chg_m3_5d"] = round(
                         (sh["m3"] - old.get("3月(3M)")) * 100, 2
-                    )  # bp
+                    )
             out["shibor"] = sh
     except Exception as e:
         out["shibor"] = {"error": str(e)[:80]}
-    # 2) 人民币汇率（在岸 USDCNY）
     try:
         url = (
             "https://vip.stock.finance.sina.com.cn/forex/api/jsonp.php/var%20_x=/"
@@ -3372,7 +3132,6 @@ def detect_rate_environment(us_yield: float, liquidity: dict, cfg: dict) -> dict
             "hits": [],
         }
     hits: list = []
-    # ---- 外部：美债收益率 ----
     th = float(rc.get("us_yield_threshold", 4.0))
     hi = float(rc.get("us_yield_high", 4.5))
     ext_p = 0.0
@@ -3385,7 +3144,6 @@ def detect_rate_environment(us_yield: float, liquidity: dict, cfg: dict) -> dict
             )
         hits.append(f"美债收益率{us_yield:.2f}%(≥{th:.1f}%)，远期贴现与估值压力上升")
     external = {"us_yield": us_yield, "pressure": round(ext_p, 3), "active": ext_p > 0}
-    # ---- 国内：Shibor 趋势 + 汇率 ----
     sh = (liquidity or {}).get("shibor") or {}
     cny = (liquidity or {}).get("cny") or {}
     dom_p = 0.0
@@ -3416,11 +3174,10 @@ def detect_rate_environment(us_yield: float, liquidity: dict, cfg: dict) -> dict
         "notes": dom_notes,
     }
     hits.extend(dom_notes)
-    # ---- 压力类型 ----
     pressures = {
-        "duration": round(ext_p, 3),  # 远期贴现：美债主导
-        "valuation": round(ext_p, 3),  # 估值压制：美债主导
-        "funding": round(dom_p, 3),  # 资金链/外资：国内流动性主导
+        "duration": round(ext_p, 3),
+        "valuation": round(ext_p, 3),
+        "funding": round(dom_p, 3),
     }
     active = max(pressures.values()) > 0
     if not active:
@@ -3457,7 +3214,7 @@ def compute_dim_structure_raw(
         not isinstance((sd.get(k) or {}).get("score"), (int, float))
         for k in ("tech", "chip", "fund", "news", "sentiment", "sector")
     ):
-        return None  # Unknown fund/chip/etc cannot be imputed as zero and used as resonance evidence.
+        return None
 
     def _sc(k: str) -> float:
         return _num((sd.get(k) or {}).get("score"))
@@ -3465,16 +3222,14 @@ def compute_dim_structure_raw(
     trend = round((_sc("tech") + _sc("sector")) / 2, 1)
     own = round((_sc("chip") + _sc("fund")) / 2, 1)
     catalyst = round((_sc("news") + _sc("sentiment")) / 2, 1)
-    gap = round(trend - own, 1)  # 正=趋势强于个股；负=个股强于趋势
+    gap = round(trend - own, 1)
 
-    # 估值暴露（高 PB 在利率压力下受压）
     pb = _num(stock.get("_pb"))
     pb_hi = float(rc.get("high_pb_ref", 6.0))
     pb_lo = float(rc.get("low_pb_ref", 1.5))
     valuation_exposure = (
         round(max(0.0, min((pb - pb_lo) / (pb_hi - pb_lo), 1.0)), 3) if pb > 0 else 0.0
     )
-    # 远期故事依赖：催化组强而个股组弱（靠主题弹性）
     duration_exposure = round(
         max(
             0.0,
@@ -3487,7 +3242,6 @@ def compute_dim_structure_raw(
         ),
         3,
     )
-    # 资金链：主力资金弱/净流出、缩量、小市值 → 依赖外部融资
     inflow_pct = _num(stock.get("main_inflow_pct"))
     vol_ratio = _num(stock.get("vol_ratio"))
     mktcap = _num(stock.get("_mktcap_bn"))
@@ -3573,7 +3327,6 @@ def finalize_dim_structure(
 
         adj = 0.0
         hits: list = []
-        # 文案统一用“池内分位”表述，避免绝对分值因各维基线不同而产生误导
         _tp = f"{trend_pct:.0%}"
         _op = f"{own_pct:.0%}"
         if relation == "resonance":
@@ -3584,7 +3337,7 @@ def finalize_dim_structure(
             )
         elif relation == "trend_led_divergence":
             pen = float(rc.get("trend_divergence_penalty", 2.0))
-            mult = 1.0 + p_dur  # 环境压力越大，背离越危险
+            mult = 1.0 + p_dur
             d = round(pen * mult, 2)
             adj -= d
             hits.append(
@@ -3605,7 +3358,6 @@ def finalize_dim_structure(
         elif relation == "weak_both":
             hits.append(f"趋势与个股双弱(趋势组分位{_tp}/个股组分位{_op})，无结构优势")
 
-        # 环境暴露惩罚：只有环境对应压力存在时才生效（个股差异由各自暴露度决定）
         if active:
             wd = (
                 float(rc.get("duration_weight", 3.0))
@@ -3633,7 +3385,6 @@ def finalize_dim_structure(
                 hits.append(
                     f"资金链偏弱(暴露{_num(exp.get('funding')):.2f})×国内流动性压力-{wf:.1f}"
                 )
-            # 确定性溢价：自身筹码资金真实强时，压力环境反而是相对优势
             if own_pct >= float(rc.get("certainty_own_pctile", 0.75)) and p_dur > 0:
                 cb = float(rc.get("certainty_bonus", 1.5)) * p_dur
                 adj += cb
@@ -3666,11 +3417,6 @@ def finalize_dim_structure(
             "hits": hits,
         }
     return out
-
-
-# 目标：消除 LLM 采样随机性对“选哪只、排序、概率”的影响。
-# 原则：base_gap_prob 由纯确定性公式从行情/技术面/消息面计算，LLM 只允许在其基础上 ±adjust_max 微调。
-# 权重/阈值全部从 cfg 读取，自动复盘一键应用后同样生效。
 
 
 def _match_news_hits(stock: dict, news: list, cfg: dict) -> int:
@@ -3712,7 +3458,6 @@ def _match_news_hits(stock: dict, news: list, cfg: dict) -> int:
         if direct or named:
             hits += step
         elif sector or entity_sector:
-            # 产业链映射低于直接点名，避免海外龙头消息把整个行业过度加热。
             hits += step * 0.5
     return hits
 
@@ -3774,7 +3519,6 @@ def compute_base_gap_prob(
     w = cfg["weights"]
     t = cfg["thresholds"]
     d = cfg.get("decision") or {}
-    # 2026-09-11 概率校准：优先使用 prob_calibration 配置的校准锚点，使系统概率更接近实际命中率
     pc = cfg.get("prob_calibration") or {}
     if pc.get("enabled", False):
         base_min = float(pc.get("base_min", 35.0))
@@ -3798,7 +3542,6 @@ def compute_base_gap_prob(
     limit_up_bonus_cap = float(d.get("limit_up_bonus_cap", 2.5))
     detail: dict = {"components": {}, "hits": []}
 
-    # 1) 技术面/资金/量价硬指标（确定性）
     comp: dict = {}
     _num(stock.get("score"))
     pct = _num(stock.get("pct"))
@@ -3808,22 +3551,15 @@ def compute_base_gap_prob(
     vol_ratio = _num(stock.get("vol_ratio"))
     flags = stock.get("flags") or {}
     tech = tech or {}
-    # ---- 缩量环境判定（2026-08-21 用户补充：行情不好=市场缩量=存量博弈） ----
-    # 大盘缩量：stock._market_vol_ratio 由 analyze_pool 用上证指数当日量/20日均量传入（<market_vol_shrink）
     market_vol_ratio = _num(stock.get("_market_vol_ratio"))
     market_shrink = bool(stock.get("_market_shrink")) or (
         market_vol_ratio > 0
         and market_vol_ratio < float(t.get("market_vol_shrink", 0.85))
     )
-    # 个股缩量：量比 < stock_vol_shrink（个股自身缩量 + 大盘缩量双维度才加倍）
     stock_shrink = 0 < vol_ratio < float(t.get("stock_vol_shrink", 0.9))
     shrink_both = (
         market_shrink and stock_shrink
-    )  # 双维度同时成立 → 存量博弈强化（补涨/分歧加倍）
-    # ---- 2026-09-07 三阶段市场判定读取（自适应牛熊规律） ----
-    # main_rise：牛市主升→兑现惩罚减轻/豁免，趋势延续加分
-    # weak：熊市弱市→兑现惩罚加重，趋势反转/超跌修复加分
-    # rotation：震荡轮动→正常惩罚，板块轮动补涨加分
+    )
     market_regime = str(stock.get("_market_regime") or "rotation")
     is_main_rise = market_regime == "main_rise"
     is_weak = market_regime == "weak"
@@ -3864,7 +3600,6 @@ def compute_base_gap_prob(
         tail_chg = _num(tail.get("tail_chg"))
         last5 = _num(tail.get("last5_chg"))
         tail_vol = _num(tail.get("tail_vol_ratio"))
-        # 尾盘温和推升（尾盘涨幅>0 且 <1.5，最后5分钟非暴力拉升）＝吸筹
         if tail_chg > 0.1 and tail_chg < 1.5 and last5 < 2.5 and tail_vol > 0.15:
             comp["gp_tail_push"] = float(w.get("gp_tail_push", 0.8))
             detail["hits"].append("尾盘温和推升吸筹")
@@ -3874,7 +3609,6 @@ def compute_base_gap_prob(
     if flags.get("oversold") and tech.get("oversold_signals", 0) >= 2:
         comp["gp_oversold"] = float(w.get("gp_oversold", 0.5))
         detail["hits"].append("超跌反弹组合")
-    # 超跌多日反弹（近5日跌超阈值+连续下跌）：低位吸筹次日可能拉起（2026-08-21 用户补充）
     chg5_t = float(tech.get("chg_5d", 0))
     consec_down_t = int(tech.get("consec_down_days", 0))
     if (
@@ -3896,8 +3630,6 @@ def compute_base_gap_prob(
     ):
         comp["gp_pullback_recover"] = float(w.get("pullback_recover_bonus", 2.0))
         detail["hits"].append("上升趋势回踩后转强")
-    # ---- 14:30 预测收盘状态（确定性代理，不把盘中数据伪装成收盘事实） ----
-    # 目标是预测“今日最终收盘质量”，再服务于次日9:30-9:50窗口概率；收盘前只使用已知盘口/尾盘数据。
     close_now = _num(stock.get("last")) or _num(tech.get("last"))
     day_high = _num(stock.get("high")) or _num(tech.get("high"))
     day_low = _num(stock.get("low")) or _num(tech.get("low"))
@@ -3936,7 +3668,6 @@ def compute_base_gap_prob(
         "last5_chg": round(last5_f, 2),
         "needs_close_confirmation": True,
     }
-    # 缩量存量博弈时，小盘/微盘在流动性正常且筹码不差时提高弹性优先级。
     mktcap_pred = _num(stock.get("_mktcap_bn"))
     if (
         market_shrink
@@ -3951,12 +3682,10 @@ def compute_base_gap_prob(
     ) and chg5_t >= float(t.get("consec_big_up_chg5", 8.0)):
         detail["chase_risk"] = True
         detail["hits"].append("连续大涨追高风险⚠")
-    # 当日大涨后次日兑现风险：默认降级优先度；强势主升环境可豁免。
     same_day_surge = pct > float(t.get("same_day_surge_pct", 6.0))
     if same_day_surge:
         detail["same_day_surge_risk"] = True
         detail["hits"].append("当日大涨兑现风险⚠")
-    # 综合兑现风险：近3日急涨、近20日累计过热、近20日涨停过密，作为软风险不硬排除。
     chg3_t = float(tech.get("chg_3d", 0) or 0)
     chg20_t = float(tech.get("chg_20d", 0) or 0)
     zt20_t = int(tech.get("zt20_cnt", 0) or 0)
@@ -3975,7 +3704,6 @@ def compute_base_gap_prob(
         detail["negative_news_hits"] = negative_hits
         detail["hits"].append(f"相关利空消息{negative_hits}条⚠")
 
-    # ---- 板块确认：前5强、涨停、核心表现与资金同步 ----
     sector_confirmation = stock.get("_sector_confirmation") or {}
     if sector_confirmation.get("available"):
         if sector_confirmation.get("confirmed"):
@@ -3987,9 +3715,6 @@ def compute_base_gap_prob(
         else:
             detail["hits"].append("板块确认不足(核心股/涨停/资金未同步)")
 
-    # ---- 板块级轮动：跌多补涨 / 涨多分歧（2026-08-21 用户补充，缩量存量博弈核心规律） ----
-    # 板块近5日累计跌幅超阈值 → 板块补涨预期（前天跌得多的板块次日大概率补涨）；
-    # 大盘缩量+个股缩量（双维度）时存量博弈加剧，补涨力度加倍（资金只能从超跌板块里找机会）
     sector_chg5_t = _num(stock.get("_sector_chg5"))
     if sector_chg5_t <= float(t.get("sector_oversold_min", -4.0)):
         bonus = float(w.get("sector_oversold_bonus", 1.5))
@@ -4002,15 +3727,12 @@ def compute_base_gap_prob(
         else:
             comp["gp_sector_oversold"] = bonus
             detail["hits"].append(f"板块近5日跌{sector_chg5_t:.1f}%补涨+{bonus:.1f}")
-    # 业绩支撑板块（半导体/芯片/医药/新能源/军工等）超跌 → 错杀修复（跌多了次日大概率涨，真业绩有资金承接）
     if is_fundamental_stock(stock, cfg) and sector_chg5_t <= float(
         t.get("sector_oversold_min", -4.0)
     ):
         bonus = float(w.get("fundamental_oversold_bonus", 1.5))
         comp["gp_fund_oversold"] = bonus
         detail["hits"].append(f"业绩支撑板块超跌错杀修复+{bonus:.1f}")
-    # 前日大涨次日兑现风险：软惩罚（不剔除、不进 raw 分，在概率映射后统一扣分）；
-    # 消息快讯命中≥realize_exempt_news 时豁免（板块有持续利好发酵除外）
     prev_pct_t = float(tech.get("prev_pct", 0))
     if prev_pct_t >= float(t.get("prev_pct_hot", 7.0)) and chg5_t >= float(
         t.get("chg5_hot", 12.0)
@@ -4021,12 +3743,10 @@ def compute_base_gap_prob(
         else:
             detail["realize_risk"] = True
             detail["hits"].append("前日大涨兑现风险⚠")
-    # 板块近5日涨幅过大（大涨板块行情不好时次日易兑现）：标记，概率映射后统一扣分
     sector_chg5_t = _num(stock.get("_sector_chg5"))
     if sector_chg5_t >= float(t.get("sector_chg5_hot", 8.0)):
         detail["sector_pump_risk"] = True
         detail["hits"].append("板块近5日大涨⚠")
-    # ---- 强度分级（确定性数值比较，细化排序） ----
     if inflow_pct >= 7.5 or main_inflow >= 5e7:
         comp["gp_inflow_strength"] = float(w.get("gp_inflow_strength", 0.5))
         detail["hits"].append("资金强势")
@@ -4040,8 +3760,6 @@ def compute_base_gap_prob(
         comp["gp_turnover_ideal"] = float(w.get("gp_turnover_ideal", 0.3))
         detail["hits"].append("换手理想区间")
 
-    # ---- 2026-08-22 溢价回测实证：连板/一字/新高/科技板块/市值/PB 加分（78日牛熊全覆盖 N=6027） ----
-    # 回测结论：连板3板+溢价率99%、一字板幅度21%、60日新高98.8%、市值>80亿98%+、科技板块97-100%、PB>6 98.3%
     conn_t = int(tech.get("conn_boards", 0) or 0)
     if conn_t >= int(t.get("conn_boards_high", 4)):
         comp["gp_conn_bonus"] = float(w.get("gp_conn_bonus", 1.0)) + float(
@@ -4051,41 +3769,32 @@ def compute_base_gap_prob(
     elif conn_t >= int(t.get("conn_boards_min", 2)):
         comp["gp_conn_bonus"] = float(w.get("gp_conn_bonus", 1.0))
         detail["hits"].append(f"{conn_t}连板")
-    # 一字/T字板（近60日高位+当日振幅<3%）——缩量锁筹幅度最大
     if tech.get("one_word") or (
         tech.get("amp_today", 99) < float(t.get("one_word_amp", 3.0))
         and tech.get("pos_in_60d", 0) > 0.8
     ):
         comp["gp_one_word_bonus"] = float(w.get("gp_one_word_bonus", 1.0))
         detail["hits"].append("一字/T字板(缩量锁筹)")
-    # 60日新高
     if tech.get("new_high60"):
         comp["gp_newhigh_bonus"] = float(w.get("gp_newhigh_bonus", 0.8))
         detail["hits"].append("60日新高")
-    # 科技成长板块（半导体/软件/元件等溢价率97-100%）
     if is_tech_stock(stock, cfg):
         comp["gp_tech_sector_bonus"] = float(w.get("gp_tech_sector_bonus", 0.8))
         detail["hits"].append("科技成长板块")
-    # 市值>80亿（用候选池传入 _mktcap，单位亿；若无则跳过）
     mktcap_t = _num(stock.get("_mktcap_bn"))
     if mktcap_t >= float(t.get("highcap_min", 80.0)):
         comp["gp_highcap_bonus"] = float(w.get("gp_highcap_bonus", 0.5))
         detail["hits"].append(f"大市值{mktcap_t:.0f}亿")
-    # PB>6（用候选池传入 _pb，若无则跳过）
     pb_t = _num(stock.get("_pb"))
     if pb_t >= float(t.get("highpb_min", 6.0)):
         comp["gp_highpb_bonus"] = float(w.get("gp_highpb_bonus", 0.5))
         detail["hits"].append(f"高PB{pb_t:.1f}")
-    # 低位涨停（20日位置<0.3）——回测溢价率仅86.7%，raw 级扣分
     if tech.get("pos_in_60d", 1) < float(t.get("low_pos20_max", 0.3)):
         comp["gp_lowpos_penalty"] = float(w.get("gp_lowpos_penalty", -1.0))
         detail["hits"].append("低位涨停(溢价偏低)")
-    # 近20日涨停≥5次（高位连板兑现压力）微扣
     if int(tech.get("zt20_cnt", 0) or 0) >= int(t.get("zt20_max", 5)):
         comp["gp_zt20_penalty"] = float(w.get("gp_zt20_penalty", -0.5))
         detail["hits"].append(f"近20日{tech.get('zt20_cnt')}次涨停(高位压力)")
-    # 炸板按大盘环境调权重（回测：上升段炸板99.3%强、下降段93.1%幅度8.9%弱）
-    # 大盘 20 日线之上=上升环境（_market_above_ma20 由 analyze_pool 传入）
     market_above_ma20 = bool(stock.get("_market_above_ma20"))
     if str(stock.get("tag") or "") == str(t.get("zhaban_tag", "zb")) or stock.get(
         "is_zhaban"
@@ -4099,13 +3808,11 @@ def compute_base_gap_prob(
             )
             detail["hits"].append("炸板(下降段溢价弱)")
     raw = sum(comp.values())
-    # 2) 消息面（权重最高，但只在既有确定性基础上加；不引入新随机源）
     news_bonus = min(_match_news_hits(stock, news or [], cfg), news_max_bonus)
     if news_bonus > 0:
         comp["gp_news"] = news_bonus
         detail["hits"].append(f"消息面命中+{news_bonus:.1f}")
         raw += news_bonus
-    # 3) 大盘/板块情绪：涨停家数加成（在 shortlist 组装时由 limit_up_count 传入，存 detail）
     limit_up_count = _num(stock.get("_limit_up_count"))
     if limit_up_count >= float(t.get("limit_up_sentiment_high", 60)):
         lu_bonus = limit_up_bonus_cap
@@ -4125,8 +3832,6 @@ def compute_base_gap_prob(
         detail["hits"].append(f"板块情绪+{lu_bonus:.1f}")
         raw += lu_bonus
 
-    # 4) 映射到概率区间（确定性、三锚点分段线性）
-    #    raw 0→62（base_min），raw_low→prob_at_low(70)，raw_mid→prob_at_mid(82)，raw_full→base_max(92)
     def _map(raw: float) -> float:
         if raw >= raw_mid:
             return prob_at_mid + (base_max - prob_at_mid) * (
@@ -4141,9 +3846,6 @@ def compute_base_gap_prob(
         )
 
     prob = min(_map(raw), base_soft_cap)
-    # 5) 风险项直接压概率（确定性，不用 flags 的布尔加权）
-    # 2026-09-07 自适应牛熊：弱市加重兑现惩罚、主升减轻/豁免、震荡正常
-    # 阶段惩罚系数：weak=1.3（熊市涨多更易被砸）、main_rise=0.5（牛市趋势延续强）、rotation=1.0
     _phase_mult = 1.3 if is_weak else (0.5 if is_main_rise else 1.0)
     pos = float(tech.get("pos_in_60d", 0.5))
     rsi = float(tech.get("rsi14", 50))
@@ -4168,7 +3870,6 @@ def compute_base_gap_prob(
     elif rsi > float(t.get("rsi_overbought", 80)):
         prob -= 2.0
         detail["hits"].append("超买-2")
-    # 连续大涨不追高：概率大幅扣分，并在最终裁决中排除（除非候选池没有其他合格票）
     if detail.get("chase_risk"):
         cp = float(
             d.get(
@@ -4183,10 +3884,6 @@ def compute_base_gap_prob(
         detail["hits"].append(
             f"连续大涨追高-{cp}{'(弱市加重)' if is_weak else '(主升减轻)' if is_main_rise else '(缩量强化)' if market_shrink else ''}"
         )
-    # 前日大涨次日兑现风险（软惩罚）：个股兑现 + 板块大涨兑现叠加扣分
-    # 板块有持续消息利好发酵（realize_exempt_news 命中）时个股部分豁免，板块大涨风险仍提示
-    # 大盘缩量时兑现/分歧惩罚加倍（存量博弈涨多的更容易被兑现砸盘）
-    # 弱市进一步加重（熊市涨多次日更易被砸）、主升减轻（牛市趋势延续强）
     if detail.get("realize_risk"):
         rp = float(
             d.get(
@@ -4252,20 +3949,16 @@ def compute_base_gap_prob(
         np = float(d.get("negative_news_penalty", 5.0))
         prob -= np
         detail["hits"].append(f"相关利空消息-{np}")
-    # ---- 2026-08-22 溢价回测实证概率级风险项 ----
-    # 1) 上升段(大盘20日线上) + 个股空头趋势 → 涨停股次日溢价率仅62.2%（牛市逆势反弹最弱，回测实证）
     market_above_ma20 = bool(stock.get("_market_above_ma20"))
     trend_t = str(tech.get("trend") or "")
     if market_above_ma20 and trend_t == "空头":
         uw = float(d.get("uptrend_weak_penalty", 3.0))
         prob -= uw
         detail["hits"].append(f"上升段空头趋势-{uw}(回测溢价率仅62%)")
-    # 2) 低位涨停（20日位置<0.3）→ 溢价率仅86.7%
     if tech.get("pos_in_60d", 1) < float(t.get("low_pos20_max", 0.3)):
         lp = float(d.get("low_pos_prob_penalty", 2.0))
         prob -= lp
         detail["hits"].append(f"低位涨停-{lp}(溢价率仅87%)")
-    # 3) 炸板下降段 → 概率扣分（熊市炸板=资金分歧无承接，溢价率93.1%幅度仅8.9%）
     if str(stock.get("tag") or "") == str(t.get("zhaban_tag", "zb")) or stock.get(
         "is_zhaban"
     ):
@@ -4277,15 +3970,12 @@ def compute_base_gap_prob(
             zu = float(d.get("zhaban_up_prob_bonus", 1.5))
             prob += zu
             detail["hits"].append(f"炸板(上升段)+{zu}(分歧转一致续强)")
-    # 缩量环境标记（供 LLM 解读：存量博弈，资金只做超跌补涨/高低切换）
     if market_shrink:
         detail["market_shrink"] = True
         detail["hits"].append("大盘缩量(存量博弈)")
     if shrink_both:
         detail["shrink_both"] = True
         detail["hits"].append("大盘+个股双缩量(存量博弈强化)")
-    # 防御板块避险一日游风险（2026-08-21 用户补充，任何时候都扣分，软惩罚）
-    # 大盘弱时避险资金涌入防御板块常一日游、次日低走；有持续催化/真实吸筹/尾盘做多迹象的豁免
     _def = defensive_risk_detail(stock, tech, cfg, news)
     if _def:
         if _def.get("exempt"):
@@ -4299,18 +3989,12 @@ def compute_base_gap_prob(
             detail["hits"].append(
                 f"防御板块避险一日游-{d.get('defensive_penalty', 4.0)}"
             )
-    # 板块资金护盘不涨（2026-08-21 用户补充）：板块主力净流入但板块指数涨不动 → 避险防守非进攻，持续性弱
-    # 仅提示，不额外扣分（避免与防御板块扣分叠加过重），供 LLM 解读与 risk 提示
     if stock.get("_sector_flow_guard"):
         detail["sector_flow_guard"] = True
         detail["hits"].append("板块资金流入但板块涨不动(护盘迹象⚠)")
-    # ---- 科技vs防御跷跷板切换（2026-08-21 用户补充，回测实证） ----
-    # 回测：防御强科技弱（防御资金/涨幅>科技）→ 次日科技修复 +1.33%、防御不接力 -0.24%
-    # 防御弱科技抗跌 → 次日科技 +0.62% 上涨率58%（资金从防御切向科技）
     _seesaw = stock.get("_seesaw") or {}
     _seesaw_mode = _seesaw.get("mode") or "neutral"
     if _seesaw_mode == "defense_strong":
-        # 防御强科技弱 → 次日资金大概率回归科技：科技股加分，防御股额外一日游扣分
         if is_tech_stock(stock, cfg):
             _sb = float(d.get("seesaw_tech_recover_bonus", 1.0))
             prob += _sb
@@ -4320,10 +4004,7 @@ def compute_base_gap_prob(
             prob -= _sf
             detail["hits"].append(f"跷跷板防御一日游-{_sf:.1f}(防御强次日不接力)")
     elif _seesaw_mode == "tech_strong" and is_tech_stock(stock, cfg):
-        # 科技强防御弱：科技动量延续（回测：次日科技 +0.21%，动量弱延续，只提示不加分）
         detail["hits"].append("科技主线延续(防御不接力)")
-    # ---- 2026-09-07 市场阶段自适应加分（牛熊规律不同） ----
-    # 弱市中超跌多日反弹概率更高（资金从超跌修复中找机会），主升中超跌不需要额外加分（趋势已在向上）
     if (
         is_weak
         and flags.get("oversold")
@@ -4331,7 +4012,6 @@ def compute_base_gap_prob(
     ):
         prob += 1.5
         detail["hits"].append("弱市超跌修复+1.5(熊市跌多反弹概率更高)")
-    # 主升期趋势延续加分（均线多头+站上20日线的票在牛市中更易延续）
     if (
         is_main_rise
         and tech.get("bull_align")
@@ -4340,7 +4020,6 @@ def compute_base_gap_prob(
     ):
         prob += 1.0
         detail["hits"].append("主升趋势延续+1.0(牛市多头排列延续性强)")
-    # 市场阶段标记（供 LLM 解读和前端展示）
     detail["market_regime"] = market_regime
     if is_weak:
         detail["hits"].append("市场阶段:弱市(兑现加重×1.3,超跌修复加分)")
@@ -4355,11 +4034,6 @@ def compute_base_gap_prob(
     return prob, detail
 
 
-# =====================================================================
-# 六维评分（2026-08-24 用户重构要求：技术/筹码/资金/消息/情绪/板块）
-# 规则引擎确定性计算六个维度的单项分值（每维 0-100，乘权重后进入总概率），
-# AI 只做每维的文字解读。分值全部从行情/技术面/消息/板块数据确定性得出，相同数据→相同结果。
-# =====================================================================
 SIX_DIM_KEYS = ["tech", "chip", "fund", "news", "sentiment", "sector"]
 
 
@@ -4386,7 +4060,6 @@ def compute_six_dim(
     def _dim(key: str, score: float, hits: list):
         out[key] = {"score": round(max(0.0, min(score, 100.0)), 1), "hits": hits[:6]}
 
-    # ---- 1) 技术面 tech（均线/MACD/KDJ/量价/位置/超跌，满分约 100） ----
     tech_score = 0.0
     th: list = []
     tech_score += 18 if tech.get("bull_align") else 0
@@ -4457,7 +4130,6 @@ def compute_six_dim(
     ) and chg5 >= float(t.get("consec_big_up_chg5", 8.0)):
         tech_score -= 18
         th.append("连续大涨追高风险-18")
-    # 前日大涨兑现风险（技术维度提示）
     if float(tech.get("prev_pct", 0)) >= float(
         t.get("prev_pct_hot", 7.0)
     ) and chg5 >= float(t.get("chg5_hot", 12.0)):
@@ -4465,7 +4137,6 @@ def compute_six_dim(
         th.append("前日大涨兑现风险-10")
     _dim("tech", tech_score, th)
 
-    # ---- 2) 筹码 chip（筹码集中/突破密集区/支撑上方/缩量锁筹/高PB市值） ----
     chip_score = 50.0
     ch: list = []
     if tech.get("chip_conc", 0) >= float(t.get("chip_conc_threshold", 0.6)):
@@ -4504,7 +4175,6 @@ def compute_six_dim(
         ch.append(f"近20日{tech.get('zt20_cnt')}次涨停(兑现压力)-6")
     _dim("chip", chip_score, ch)
 
-    # ---- 3) 资金 fund（主力净流入/占比/强度/尾盘吸筹/诱多/护盘） ----
     fund_score = 50.0
     fh: list = []
     inflow = _num(stock.get("main_inflow"))
@@ -4544,7 +4214,6 @@ def compute_six_dim(
         fh.append("板块资金护盘不涨-6")
     _dim("fund", fund_score, fh)
 
-    # ---- 4) 消息 news（快讯命中/生命周期） ----
     news_score = 40.0
     nh: list = []
     news_hits = _match_news_hits(stock, news or [], cfg)
@@ -4554,10 +4223,8 @@ def compute_six_dim(
         nh.append(f"消息快讯命中{int(news_hits / step)}条(新发酵)")
     else:
         nh.append("无直接消息催化")
-    # 消息生命周期：命中条数多=持续发酵；命中 1 条=新发酵
     if news_hits >= float(t.get("realize_exempt_news", 1)) * 2:
         nh.append("持续发酵中")
-    # 前日大涨但消息豁免兑现
     prev_pct = float(tech.get("prev_pct", 0))
     if (
         prev_pct >= float(t.get("prev_pct_hot", 7.0))
@@ -4568,7 +4235,6 @@ def compute_six_dim(
         nh.append("前日大涨但消息发酵(豁免兑现)")
     _dim("news", news_score, nh)
 
-    # ---- 5) 情绪 sentiment（大盘涨停家数/连板高度/个股人气） ----
     sent_score = 50.0
     sh: list = []
     limit_up_count = _num(stock.get("_limit_up_count"))
@@ -4601,7 +4267,6 @@ def compute_six_dim(
         sh.append("接近涨停(人气高)")
     _dim("sentiment", sent_score, sh)
 
-    # ---- 6) 板块 sector（板块涨跌/轮动/科技防御跷跷板/业绩支撑错杀） ----
     sec_score = 50.0
     sh2: list = []
     sector_confirmation = stock.get("_sector_confirmation") or {}
@@ -4630,7 +4295,6 @@ def compute_six_dim(
     if is_tech_stock(stock, cfg):
         sec_score += 8
         sh2.append("科技成长板块(溢价率高)")
-    # 科技vs防御跷跷板
     seesaw = stock.get("_seesaw") or {}
     seesaw_mode = seesaw.get("mode") or "neutral"
     if seesaw_mode == "defense_strong":
@@ -4642,13 +4306,11 @@ def compute_six_dim(
             sh2.append("防御走强一日游(次日资金回归科技)-10")
     elif seesaw_mode == "tech_strong" and is_tech_stock(stock, cfg):
         sh2.append("科技主线延续(勿追高)")
-    # 防御板块一日游
     if is_defensive_stock(stock, cfg):
         _def = defensive_risk_detail(stock, tech, cfg, news)
         if _def and not _def.get("exempt"):
             sec_score -= 8
             sh2.append("防御板块避险一日游风险-8")
-    # 缩量板块轮动
     market_shrink = bool(stock.get("_market_shrink"))
     if market_shrink:
         sh2.append("大盘缩量(存量博弈·轮动加剧)")
@@ -4884,7 +4546,6 @@ def analyze_pool(
         min_score if min_score is not None else int(_cfg["thresholds"]["min_score"])
     )
     t0 = time.time()
-    # 消息面与大盘涨停家数（确定性裁决的消息加成/情绪加成输入）
     try:
         news_rows = (
             fetch_em_fast_news(force=force, limit=80, days=2)
@@ -4901,8 +4562,6 @@ def analyze_pool(
     try:
         _mk = fetch_market_temp(force=force)
         limit_up_count = _mk.get("limit_up_count")
-        # 大盘缩量指标（2026-08-21 用户补充：行情不好=市场缩量=存量博弈）：
-        # 上证指数当日成交量 / 前20日均量，< market_vol_shrink(0.85) 判定为缩量
         market_vol_ratio = None
         market_above_ma20 = False
         try:
@@ -4912,8 +4571,6 @@ def analyze_pool(
                 _ma20v = sum(_vols[-21:-1]) / 20 if len(_vols) >= 21 else 0
                 if _ma20v > 0:
                     market_vol_ratio = round(_vols[-1] / _ma20v, 3)
-                # 大盘20日线位置（2026-08-22 溢价回测：上升段多头趋势涨停溢价率99.9% vs 空头62.2%；
-                # 上升段炸板99.3%强、下降段93.1%弱 → 用上证指数收盘 vs 20日均线判定上升/下降环境）
                 _closes = [k["close"] for k in _sh]
                 _ma20c = sum(_closes[-20:]) / 20 if len(_closes) >= 20 else 0
                 market_above_ma20 = _closes[-1] > _ma20c if _ma20c > 0 else False
@@ -4925,11 +4582,9 @@ def analyze_pool(
         limit_up_count = None
         market_vol_ratio = None
         market_above_ma20 = False
-    # 大盘缩量判定（2026-08-24 供六维评分 sector 维度使用）
     market_shrink = market_vol_ratio is not None and 0 < market_vol_ratio < float(
         (_cfg.get("thresholds") or {}).get("market_vol_shrink", 0.85)
     )
-    # 强势主升例外：大盘趋势向上、成交量明显放大、涨停情绪高，且至少两大指数连续多日上涨。
     _midx = (_mk.get("indexes") or []) if isinstance(_mk, dict) else []
     _t = _cfg.get("thresholds") or {}
     _main_rise_count = sum(
@@ -4954,10 +4609,6 @@ def analyze_pool(
         and _main_rise_count >= int(_t.get("market_main_rise_index_count_min", 2))
         and _main_rise_consec >= int(_t.get("market_main_rise_consec_up_days_min", 3))
     )
-    # ---- 2026-09-07 三阶段市场判定（用户确认：主升/震荡轮动/弱市分策略选股） ----
-    # 阶段一 main_rise：复用上方 main_rise_mode 判定（已实现）
-    # 阶段三 weak：index_trend=向下 或（涨停<weak_limit_up_max 且 连板<weak_max_boards）
-    # 阶段二 rotation：非主升非弱市（中间地带）
     _weak_limit = float(_t.get("weak_limit_up_max", 30))
     _weak_boards = int(_t.get("weak_max_boards", 3))
     _max_boards_val = int(_mk.get("max_boards") or 0) if isinstance(_mk, dict) else 0
@@ -4982,10 +4633,7 @@ def analyze_pool(
         market_regime = "rotation"
         regime_desc = f"震荡轮动期：趋势{_mk.get('index_trend')}+涨停{limit_up_count if limit_up_count is not None else '—'}家+量比{format(market_vol_ratio, '.2f') if market_vol_ratio is not None else '—'}，板块轮动补涨"
 
-    # ---- 科技vs防御跷跷板信号（2026-08-21 用户补充，回测实证） ----
-    # 用板块资金流比较科技 vs 防御当日强弱：防御主力净流入>科技（防御强科技弱）→
-    # 次日资金大概率回归科技（回测：次日科技+1.33%），防御一日游（次日不接力 -0.24%）
-    seesaw = {}  # {mode: 'tech_strong'|'defense_strong'|'neutral', tech_inflow, defense_inflow, desc}
+    seesaw = {}
     try:
         sector_flow_all = fetch_sector_flow(force=force) or []
     except Exception:
@@ -5010,17 +4658,17 @@ def analyze_pool(
                 def_pct.append(_pc)
         tech_avg_pct = sum(tech_pct) / len(tech_pct) if tech_pct else 0.0
         def_avg_pct = sum(def_pct) / len(def_pct) if def_pct else 0.0
-        seesaw["tech_inflow"] = round(tech_inflow / 1e8, 2)  # 亿元
+        seesaw["tech_inflow"] = round(tech_inflow / 1e8, 2)
         seesaw["defense_inflow"] = round(def_inflow / 1e8, 2)
         seesaw["tech_avg_pct"] = round(tech_avg_pct, 2)
         seesaw["defense_avg_pct"] = round(def_avg_pct, 2)
         if def_inflow > tech_inflow and def_avg_pct > tech_avg_pct:
-            seesaw["mode"] = "defense_strong"  # 防御强科技弱 → 次日科技修复
+            seesaw["mode"] = "defense_strong"
             seesaw["desc"] = (
                 f"防御资金({def_inflow / 1e8:.1f}亿)>科技({tech_inflow / 1e8:.1f}亿)且防御涨({def_avg_pct:.1f}%)>科技({tech_avg_pct:.1f}%)，跷跷板切回科技概率大"
             )
         elif tech_inflow > def_inflow and tech_avg_pct > def_avg_pct:
-            seesaw["mode"] = "tech_strong"  # 科技强防御弱 → 科技动量延续（防御不接力）
+            seesaw["mode"] = "tech_strong"
             seesaw["desc"] = (
                 f"科技资金({tech_inflow / 1e8:.1f}亿)>防御({def_inflow / 1e8:.1f}亿)且科技涨({tech_avg_pct:.1f}%)>防御({def_avg_pct:.1f}%)，科技主线延续"
             )
@@ -5031,8 +4679,6 @@ def analyze_pool(
             )
     except Exception:
         seesaw = {"mode": "neutral", "desc": "板块资金流不可用"}
-    # 严格板块范围：没有选择板块时不分析、不回退全市场，直接返回空候选池。
-    # 这样可以保证未选板块（例如汽车零部件）不会因全市场兜底混入推荐。
     market_wide = not sector_names
     if market_wide:
         sectors = []
@@ -5088,7 +4734,6 @@ def analyze_pool(
         sector_confirmation_map = _build_sector_confirmation(
             members, sector_names, _cfg
         )
-        # 板块匹配失败诊断：匹配不到时不扩展到其他板块。
         if not sectors and sector_names:
             _diag = {
                 "warning": f"板块匹配失败: {sector_names}，未执行跨板块补充",
@@ -5097,14 +4742,12 @@ def analyze_pool(
         else:
             _diag = {}
 
-    # 沿用既有候选范围：本期换行情源，不改变北交所排除规则
     def _is_bj(c):
         return bool(re.match(r"^(92|8|43|83|87)", c))
 
     bj_excluded = sum(1 for m in members if _is_bj(str(m.get("code") or "")))
     pool = [m for m in members if not _is_bj(str(m.get("code") or ""))]
-    # ST/*ST 硬排除：不能仅依赖涨停阈值，否则非涨停 ST 仍会进入候选。
-    _exclude_st = True  # 策略最高优先级硬约束，配置不能关闭
+    _exclude_st = True
     st_excluded = sum(
         1 for m in pool if _exclude_st and is_st_stock(m.get("code"), m.get("name"))
     )
@@ -5126,8 +4769,6 @@ def analyze_pool(
         dict(m, **{k: _num(m.get(k)) for k in _NUM_KEYS if k in m and m[k] is not None})
         for m in pool
     ]
-    # 涨停二次确认（2026-08-22 用户要求：推荐不得含当日涨停，涨停买不到）
-    # 成分股接口已用 _limit_pct 剔除；此处用 member.pct 再兜底一遍（含 ST/北交所），防数据源漏网
     pool = [
         m
         for m in pool
@@ -5136,7 +4777,6 @@ def analyze_pool(
     ]
     limit_up_excluded2 = len(members) - len(pool) - bj_excluded
 
-    # 并发拉全量技术面（K线计算：均线/MACD/KDJ/量比/换手/筹码/支撑压力/超跌）
     codes = [str(m.get("code")) for m in pool]
     daily = _batch_daily(codes, force)
     tech_results: dict = {}
@@ -5164,10 +4804,6 @@ def analyze_pool(
             "elapsed_ms": round((time.time() - t0) * 1000),
         }
 
-    # 板块近5日累计涨幅（2026-08-21 用户补充：大涨板块行情不好时次日易兑现 / 跌多板块次日补涨）
-    # 用已拉取成分股 chg_5d 的中位数近似板块涨幅（中位数抗权重股/上涨股稀释，比均值更贴合“板块整体”）；
-    # 不足 5 只时 None（不判断）。均值也保留供展示。
-    # 2026-08-25：全市场模式（未选板块）时用全部候选的 chg_5d 中位数代表市场整体近5日涨跌氛围。
     sector_chg5s = [float(t.get("chg_5d") or 0) for t in tech_results.values()]
     if len(sector_chg5s) >= 5:
         _sorted = sorted(sector_chg5s)
@@ -5182,9 +4818,6 @@ def analyze_pool(
         sector_chg5_med = None
         sector_chg5_mean = None
 
-    # 板块资金持续性证据（2026-08-21 用户补充：防御板块/避险资金一日游，次日可能直接低走）
-    # 用已有板块资金流数据（sector-flow）识别：板块主力净流入但指数涨幅很小 = 护盘不涨 = 避险资金迹象
-    # （资金进了防御板块但板块指数不动，说明是防守不是进攻，次日持续性弱）
     sector_flow_map: dict = {}
     try:
         for sf in sector_flow_all:
@@ -5204,7 +4837,6 @@ def analyze_pool(
         if _in >= _def_flow_th and abs(_pct) <= _def_flow_pct:
             defensive_flow_sectors.add(_bn)
 
-    # 规则引擎评分
     scored = []
     for m in pool:
         code = str(m.get("code"))
@@ -5223,11 +4855,9 @@ def analyze_pool(
         )
     scored.sort(key=lambda x: (-x["score"], str(x["member"].get("code") or "")))
 
-    # 预筛：score>=min_score 且无出货嫌疑；高位股降权（可能靠消息面翻盘，保留给 LLM 判断）
     shortlist_src = [
         s for s in scored if s["score"] >= min_score and not s["flags"]["dump"]
     ]
-    # 超跌股单独保底：score>=oversold_min_score 且超跌信号>=oversold_signals_min 且非高位 → 也进入（超跌+缩量企稳=次日高开经典组合）
     oversold_backup = [
         s
         for s in scored
@@ -5240,12 +4870,6 @@ def analyze_pool(
     merged = {s["member"]["code"]: s for s in shortlist_src}
     for s in oversold_backup:
         merged.setdefault(s["member"]["code"], s)
-    # ---- 2026-09-16 v75 用户确认：候选不足时【板块内放宽门槛补齐】----
-    # 背景：用户要求无论行情最少推荐三支；若严守 min_score 预筛后入池股票不足，
-    # 决策层就凑不齐 min_picks 只。处理：仍在【本次已选板块范围内】（pool 已做过板块
-    # 语义校验，不会跨板块），逐级下调分数门槛继续下探，直到候选数达到 shortlist_relax_floor
-    # （默认12只，远大于 min_picks，给决策层留出挑选余地），或已无股可加。
-    # 仍然硬排除：出货嫌疑（dump）、ST、涨停股——这些已在更上游剔除，不因补齐而放宽。
     relax_floor = int((_cfg.get("thresholds") or {}).get("shortlist_relax_floor", 12))
     relax_min_score = min_score
     while len(merged) < relax_floor and relax_min_score > 0:
@@ -5266,11 +4890,9 @@ def analyze_pool(
     shortlist_sorted = sorted(
         merged.values(), key=lambda x: (-x["score"], str(x["member"].get("code") or ""))
     )
-    # 2026-09-16 v75：短名单保留放宽下限只数，确保决策层能凑齐 3~5 只（原有 top_n 截断已放宽）
     _shortlist_cap = max(int(top_n), relax_floor)
     shortlist = shortlist_sorted[:_shortlist_cap]
 
-    # 对预筛通过的再拉尾盘分时（第3层主力资金意图：尾盘温和推升/最后5分钟暴力拉升）
     tail_map: dict = {}
 
     def _pull_tail(code):
@@ -5286,7 +4908,6 @@ def analyze_pool(
 
     def _pull_fund(s):
         m = s["member"]
-        # 本次推荐已经统一批量尝试TDX；长分析超过TTL也不逐只重复付费。
         fund = m.get("fund_evidence") or _fetch_stock_fund_em(
             m["code"], m.get("amount"), m.get("time"), force
         )
@@ -5340,7 +4961,6 @@ def analyze_pool(
         m = s["member"]
         code = m.get("code")
         news = news_all
-        # 个股所属行业板块是否命中"资金流入但板块涨不动"（护盘不涨→避险资金迹象）
         _hybk = str(m.get("industry") or "")
         _flow_guard = False
         for _bn in defensive_flow_sectors:
@@ -5382,21 +5002,20 @@ def analyze_pool(
                 "_sector_chg5": sector_chg5_med,
                 "_sector_confirmation": _sector_confirmation,
                 "_sector_flow_guard": _flow_guard,
-                "_market_vol_ratio": market_vol_ratio,  # 大盘缩量判定（缩量环境强化补涨/分歧）
-                "_market_above_ma20": market_above_ma20,  # 大盘20日线之上=上升环境（炸板调权/空头趋势扣分）
-                "_market_regime": market_regime,  # 市场阶段：main_rise/rotation/weak（概率计算参考）
+                "_market_vol_ratio": market_vol_ratio,
+                "_market_above_ma20": market_above_ma20,
+                "_market_regime": market_regime,
                 "_mktcap_bn": m.get(
                     "mktcap_bn"
-                ),  # 总市值（亿，溢价回测：>80亿溢价率98%+）
-                "_pb": m.get("pb"),  # 市净率（溢价回测：PB>6溢价率98.3%）
-                "tag": m.get("tag"),  # 候选类型：zt=涨停 / zb=炸板（炸板按环境调权重）
-                "_seesaw": seesaw,  # 科技vs防御跷跷板信号（防御强→次日科技修复/防御一日游）
+                ),
+                "_pb": m.get("pb"),
+                "tag": m.get("tag"),
+                "_seesaw": seesaw,
             },
             s["tech"],
             _cfg,
             news,
         )
-        # 2026-08-24 六维评分（技术/筹码/资金/消息/情绪/板块，确定性计算）
         six_dim = compute_six_dim(
             {
                 "code": code,
@@ -5424,7 +5043,7 @@ def analyze_pool(
                 "_sector_flow_guard": _flow_guard,
                 "_market_vol_ratio": market_vol_ratio,
                 "_market_shrink": market_shrink,
-                "_market_regime": market_regime,  # 市场阶段（六维评分参考）
+                "_market_regime": market_regime,
                 "_same_day_surge_exempt": main_rise_mode,
                 "_mktcap_bn": m.get("mktcap_bn"),
                 "_pb": m.get("pb"),
@@ -5434,9 +5053,6 @@ def analyze_pool(
             _cfg,
             news,
         )
-        # 2026-09-13 v73 利率环境 × 六维结构：不做统一权重再分配。
-        # 先算出该股六维的原始结构（趋势组/个股组/催化组）与环境暴露度；
-        # 结构关系与调整需在候选池内按相对分位统一判定（见下方 fulls 后的 finalize）。
         _stock_probe = {
             "code": code,
             "pct": m.get("pct"),
@@ -5464,7 +5080,7 @@ def analyze_pool(
             "score": s["score"],
             "score_relaxed": bool(
                 s.get("score_relaxed")
-            ),  # 2026-09-16 v75：因板块内放宽门槛入池
+            ),
             "reasons": s["reasons"],
             "flags": s["flags"],
             "predicted_close": base_detail.get("predicted_close"),
@@ -5474,32 +5090,27 @@ def analyze_pool(
                 base_detail.get("same_day_surge_risk")
                 and not base_detail.get("same_day_surge_exempt")
             ),
-            "six_dim": six_dim,  # 六维评分（技术/筹码/资金/消息/情绪/板块）
-            "_structure_raw": _structure_raw,  # 原始结构（待池内统一 finalize 后写入 six_dim_structure）
+            "six_dim": six_dim,
+            "_structure_raw": _structure_raw,
             "source": m.get("source") or "数据不足",
             "source_time": m.get("time") or s["tech"].get("source_time"),
             "membership_sources": m.get("membership_sources", []),
             "fund_evidence": m.get("fund_evidence"),
             "analysis_date": _mk.get("analysis_date"),
             "tech": s["tech"],
-            "tail": tail_map.get(code),  # 尾盘分时（可能为 null）
-            "market_vol_ratio": market_vol_ratio,  # 大盘量比（前端可展示缩量环境）
+            "tail": tail_map.get(code),
+            "market_vol_ratio": market_vol_ratio,
             "mktcap_bn": m.get("mktcap_bn"),
-            "seesaw": seesaw,  # 跷跷板信号（前端可展示）
-            "market_regime": market_regime,  # 市场阶段：main_rise/rotation/weak
+            "seesaw": seesaw,
+            "market_regime": market_regime,
             "dragon_tiger": {
                 "on_list": code in dragon_tiger_codes,
                 "institutional_net": dragon_tiger_net.get(code, 0),
             }
             if dragon_tiger_codes
-            else None,  # 2026-09-11 龙虎榜数据
+            else None,
         }
 
-    # 2026-09-11 三层条件概率模型重构：自上而下三层过滤
-    # 第一层：市场环境评分（决定最大推荐数量和仓位策略）
-    # 第二层：板块轮动力评分（前置过滤器，评分低于阈值的板块不入选）
-    # 第三层：个股六维评分（现有逻辑不变）
-    # 2026-09-11 新增情报源集成：北向资金/商品期货注入市场环境评分，龙虎榜注入个股评分
     northbound = fetch_northbound_flow(force=force)
     commodities = fetch_commodities(force=force)
     dragon_tiger = fetch_dragon_tiger(force=force)
@@ -5509,10 +5120,6 @@ def analyze_pool(
     )
     nb_net = northbound.get("today_net")
     nb_trend = str(northbound.get("trend") or "unknown")
-    # 外围与利率仍供风险解释/六维结构，不篡改市场40/30/20/10权重。
-    # 重新分层（北向资金/商品可能改变分层）
-    # 2026-09-16 v75：分层只决定【仓位建议/风险强度】，不再裁剪推荐家数——
-    # 实际家数区间固定为 decision.min_picks~decision.top_n（默认 3~5 只），任何行情都至少 min_picks 只。
     mf = _cfg.get("market_filter") or {}
     weak_th = float(mf.get("weak_score_threshold", 40))
     neutral_th = float(mf.get("strong_score_threshold", 70))
@@ -5531,7 +5138,7 @@ def analyze_pool(
         market_env["level"] = "weak" if market_env["score"] is not None else "unknown"
         market_env["max_picks"] = _top_n75
         market_env["position_ratio"] = 0.15
-    market_env["min_picks"] = _min_picks75  # 该行情下最少推荐家数（所有分层一致）
+    market_env["min_picks"] = _min_picks75
     market_env["position_note"] = (
         "强势市场：正常仓位 60-80%"
         if market_env["level"] == "strong"
@@ -5558,7 +5165,6 @@ def analyze_pool(
         _cfg,
         news=news_all,
     )
-    # 龙虎榜数据供个股评分使用（后文 _full 中检查候选是否在龙虎榜上）
     dragon_tiger_codes = {
         str(d.get("code"))
         for d in dragon_tiger
@@ -5569,18 +5175,12 @@ def analyze_pool(
         for d in dragon_tiger
         if isinstance(d, dict) and d.get("code")
     }
-    # 2026-09-13 v73 利率环境判定：外部美债收益率 + 国内流动性（Shibor 趋势/人民币汇率）
-    # 输出“压力类型”（duration 远期贴现 / valuation 估值 / funding 资金链），不输出维度权重、
-    # 不涉及任何行业或个股名单；个股差异由 compute_dim_structure 按其自身数据推断。
     _us_yield_price = (
         _num((commodities.get("us_10y_yield") or {}).get("price")) if commodities else 0
     )
     liquidity = fetch_domestic_liquidity(force=force)
     rate_env = detect_rate_environment(_us_yield_price, liquidity, _cfg)
     fulls = [_full(s) for s in shortlist]
-    # 2026-09-13 v73 六维结构统一判定（池内相对分位，避免六维基线差异导致的失真）：
-    # 结构调整作为确定性、有上限、可追溯的修正项并入概率（保持单一概率口径），
-    # 不新增维度、不写死赛道，个股差异由自身结构与环境暴露度决定。
     _raw_map = {
         f["code"]: f.get("_structure_raw") for f in fulls if f.get("_structure_raw")
     }
@@ -5609,20 +5209,10 @@ def analyze_pool(
     decision_enabled = bool(_d.get("enabled", True))
     decision_top_n = 5
     min_picks = 3
-    # ---- 2026-09-16 v75 用户明确要求：无论行情如何，最少推荐三支 ----
-    # 旧逻辑（v68~v74）：effective_top_n = min(top_n, market_max_picks)，弱市只推1只、震荡2只——
-    # 不符合用户“无论行情最少三家”的要求。
-    # 新逻辑：家数目标 = 行情档位 clamp 到 [min_picks, decision_top_n]——
-    # 弱市=3只（保底）、震荡=4只、强势=5只（上限）；
-    # 行情分层只影响仓位建议（market_filter.position_ratio）与风险提示，
-    # **任何行情下都不会低于 min_picks（默认3只）**；仅当板块内确实无票可补时才会少推。
     mf = _cfg.get("market_filter") or {}
     int(market_env.get("max_picks", decision_top_n))
     effective_top_n = decision_top_n
-    # market_limited：仅当行情档位低于上限时为 True（展示用，不代表家数被压到3以下）
     market_limited = effective_top_n < decision_top_n
-    # ---- 2026-09-13 v74 / 2026-09-16 v75：趋势优先 ----
-    # 趋势明确向好时按上限推满；弱市也保底 min_picks（不因情绪/量能分减少家数）。
     trend_priority = bool(mf.get("trend_priority_enabled", True))
     idxs_p = (_mk.get("indexes") or []) if isinstance(_mk, dict) else []
     idx_trend_p = (
@@ -5634,18 +5224,11 @@ def analyze_pool(
     t_min_above20 = int(mf.get("trend_priority_above20_min", 2))
     t_min_bull = int(mf.get("trend_priority_bull_align_min", 2))
     t_min_consec = int(mf.get("trend_priority_consec_up_days_min", 2))
-    # 趋势向好（任一成立，确定性判定）：
-    #   a) 指数趋势向上 且 至少 N 个指数站上20日线
-    #   b) 至少 M 个指数多头排列（ma5>ma10>ma20）
-    #   c) 至少一个指数连续上涨 ≥ K 个交易日（短周期强势启动）
     trend_good = bool(idxs_p) and (
         (idx_trend_p == "向上" and above20_cnt >= t_min_above20)
         or (bull_align_cnt >= t_min_bull)
         or (consec_up_max >= t_min_consec)
     )
-    # 趋势明显走弱（趋势优先的边界）：指数趋势向下 且 无任何指数站上20日线。
-    # 注：v75 起弱市【不再减少推荐家数】（只降仓位），trend_priority_applied 仅用于
-    # 标记“按上限推满”的场景，供前端/LLM 解读家数是否受趋势支持。
     trend_bad = idx_trend_p == "向下" and above20_cnt == 0
     if trend_priority and trend_good and not trend_bad:
         effective_top_n = max(
@@ -5669,7 +5252,6 @@ def analyze_pool(
         tech_score = _num((dim.get("tech") or {}).get("score"))
         chip_score = _num((dim.get("chip") or {}).get("score"))
         mktcap = _num(x.get("mktcap_bn"))
-        # 缩量时小盘微盘轻微加分（仅作为同分情况下的微调，不是强约束）
         size_bonus = (
             1
             if market_shrink_now
@@ -5678,8 +5260,6 @@ def analyze_pool(
             <= float((_cfg.get("thresholds") or {}).get("smallcap_max", 100.0))
             else 0
         )
-        # 2026-09-13 v73 六维结构参与排序：以结构调整 adj 作为同分裁决键，
-        # 不篡改 base_gap_prob、不新增维度；仅当概率相同时才按结构优劣排序。
         struct_adj = _num((x.get("six_dim_structure") or {}).get("adj"))
         struct_score = _num((x.get("six_dim_structure") or {}).get("structure_score"))
         return (
@@ -5700,27 +5280,20 @@ def analyze_pool(
             if f.get("score_relaxed"):
                 f["score_relaxed_pick"] = True
         fallback = [f for f in valid if f not in decision_picks]
-        # 不足 effective_top_n 时从剩余候选按概率降序补齐，降级票必须显式标记并提示风险。
-        # 2026-09-16 v75：只要候选池还有非追高票，就至少凑满 min_picks（默认3只）——
-        # 弱市同样保底，行情只影响仓位建议（market_filter.position_ratio）。
         for f in fallback:
             if len(decision_picks) >= effective_top_n:
                 break
             f["is_degraded"] = True
-            # 2026-09-16 v75：记录该降级票是否来自“板块内放宽门槛”的补齐
             if f.get("score_relaxed"):
                 f["score_relaxed_pick"] = True
             decision_picks.append(f)
-        # 候选不足 min_picks 时的差额（仅当板块内确实无票可补：候选池真空或只剩追高票）
         picks_short = max(0, min_picks - len(decision_picks))
-        # 第二层过滤：板块轮动评分低于阈值时，所有推荐标记降级（不硬排除但提示风险）
         if sector_rotation.get("filtered"):
             for f in decision_picks:
                 f["sector_filtered"] = True
     else:
         decision_picks = []
         picks_short = 0
-    # 2026-09-16 v75：本次因“板块内放宽门槛”而进入候选池的只数（可追溯）
     relaxed_shortlist_count = len([s for s in shortlist if s.get("score_relaxed")])
     relaxed_pick_count = len([f for f in decision_picks if f.get("score_relaxed_pick")])
 
@@ -5739,47 +5312,45 @@ def analyze_pool(
             "quote_missing": out.get("quote_missing", 0),
             "quote_date_excluded": out.get("quote_date_excluded", 0),
         },
-        "sector_chg5_med": sector_chg5_med,  # 板块近5日涨幅中位数（跌多补涨/涨多分歧判断依据）
-        "sector_chg5_mean": sector_chg5_mean,  # 板块近5日涨幅均值（展示用）
+        "sector_chg5_med": sector_chg5_med,
+        "sector_chg5_mean": sector_chg5_mean,
         "sector_confirmation": sector_confirmation_map,
-        "seesaw": seesaw,  # 科技vs防御跷跷板信号（mode/desc/资金对比）
-        "market_regime": market_regime,  # 市场阶段：main_rise/rotation/weak（上下文，非强约束）
-        "market_regime_desc": regime_desc,  # 市场阶段描述
-        "market_env_score": market_env,  # 2026-09-11 三层条件概率第一层：市场环境评分（含北向资金+商品期货）
-        "sector_rotation_score": sector_rotation,  # 2026-09-11 三层条件概率第二层：板块轮动力评分（含概念板块资金流）
-        "northbound_flow": northbound,  # 2026-09-11 北向资金
-        "dragon_tiger": dragon_tiger,  # 2026-09-11 龙虎榜
-        "commodities": commodities,  # 2026-09-11 商品期货/美债/美元
-        "concept_flow": concept_flow,  # 2026-09-11 概念板块资金流
-        "rate_environment": {  # 2026-09-13 v73 利率环境（外部美债 + 国内流动性；非独立维度）
+        "seesaw": seesaw,
+        "market_regime": market_regime,
+        "market_regime_desc": regime_desc,
+        "market_env_score": market_env,
+        "sector_rotation_score": sector_rotation,
+        "northbound_flow": northbound,
+        "dragon_tiger": dragon_tiger,
+        "commodities": commodities,
+        "concept_flow": concept_flow,
+        "rate_environment": {
             **rate_env,
-            "liquidity": liquidity,  # 国内流动性原数据（Shibor/汇率，可追溯）
+            "liquidity": liquidity,
             "structure_note": "环境只提供压力类型(duration/valuation/funding)，个股差异由 six_dim_structure 按自身数据推断，不做统一权重再分配",
         },
         "limit_up_excluded": "涨停股已在成分股接口剔除（买不到）",
-        "limit_up_excluded2": limit_up_excluded2,  # 涨停二次确认剔除数（2026-08-22 保险）
+        "limit_up_excluded2": limit_up_excluded2,
         "score_threshold": {"min_score": min_score, "top_n": top_n},
         "shortlist_count": len(shortlist),
         "major_events": _build_major_events({"em_fast_news": news_all}),
-        "diagnostics": _diag,  # 板块匹配失败诊断（2026-08-22 新增）
-        "members": [_brief(s) for s in scored],  # 全量明细摘要（证明覆盖所有股票）
+        "diagnostics": _diag,
+        "members": [_brief(s) for s in scored],
         "shortlist": fulls,
-        "decision_picks": decision_picks,  # 规则裁决结果（确定性，前端直接采用）
+        "decision_picks": decision_picks,
         "decision": {
             "enabled": decision_enabled,
             "llm_adjust_max": float(_d.get("llm_adjust_max", 3.0)),
             "min_gap": min_gap,
-            "top_n": effective_top_n,  # 实际生效的最大推荐数
-            "min_picks": min_picks,  # 2026-09-16 v75：无论行情最少推荐只数（默认3）
-            "original_top_n": decision_top_n,  # 原始配置的最大推荐数（默认5）
-            # 2026-09-16 v75：行情档位决定的推荐家数目标（已 clamp 到 min_picks~top_n）
+            "top_n": effective_top_n,
+            "min_picks": min_picks,
+            "original_top_n": decision_top_n,
             "market_limited": market_limited,
             "market_level": market_env.get("level"),
-            "position_ratio": market_env.get("position_ratio"),  # 行情只影响仓位建议
+            "position_ratio": market_env.get("position_ratio"),
             "position_note": market_env.get("position_note"),
-            "picks_short": picks_short,  # 板块内确实凑不足 min_picks 时的差额（0=已满足）
+            "picks_short": picks_short,
             "relaxed_count": len([f for f in decision_picks if f.get("is_degraded")]),
-            # 2026-09-13 v74 / 2026-09-16 v75 趋势优先：趋势向好时按上限推满（不被情绪/量能分拖累）
             "trend_priority_applied": trend_priority_applied,
             "trend_good": trend_good,
             "trend_detail": {
@@ -5795,7 +5366,6 @@ def analyze_pool(
                 and len([f for f in decision_picks if f.get("is_degraded")]) > 0
             ),
         },
-        # 2026-09-16 v75：板块内放宽门槛补齐的可追溯统计（不跨板块、不用 ST/涨停股补数）
         "relaxed_picks": {
             "shortlist_relaxed": relaxed_shortlist_count,
             "picks_relaxed": relaxed_pick_count,
@@ -5807,9 +5377,6 @@ def analyze_pool(
         "elapsed_ms": round((time.time() - t0) * 1000),
         "fetched_at": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
-
-
-# ---------------- 自动复盘：找差异原因 + 生成改进建议（供 LLM 精炼） ----------------
 
 
 def verify_recommendation_windows(
@@ -5847,10 +5414,6 @@ def verify_recommendation_windows(
             if not code:
                 continue
             total_picks += 1
-            # 追加第1轮（监工纠偏）：与 GET /window 共用同一实现
-            # fetch_window_for_recommendation —— 可信交易所日历、次一真实交易日、
-            # 同口径未复权基准、分钟high窗口最高、真实9:50末价、原始精度判定；
-            # 数据不足 → verified=False + data_insufficient，绝不补0、绝不判命中。
             w = fetch_window_for_recommendation(code, rec_date, force=force)
             entry = {
                 "code": code,
@@ -5874,7 +5437,6 @@ def verify_recommendation_windows(
                 verified_picks += 1
                 if w.get("hit"):
                     hit_picks += 1
-                # 概率分档统计（每 10 分一档）：真实命中率 vs 系统概率，用于校准
                 gp = p.get("gap_prob")
                 if gp is not None:
                     band = int(_num(gp) // 10) * 10
@@ -5932,7 +5494,6 @@ def review_analyze(codes: list, force: bool = False):
             tail = fetch_tail(code)
             if tail and tail.get("error"):
                 tail = None
-            # 2026-08-24 新口径：次日 9:30-9:50 分钟窗口（冲高/末时点/命中判定）
             window = fetch_minute_window(code, force=force)
             if window and window.get("error"):
                 window = None
@@ -5949,8 +5510,8 @@ def review_analyze(codes: list, force: bool = False):
             return code, {
                 "code": code,
                 "name": q.get("name", ""),
-                "quote": q,  # 含 open/prev_close/last/change_pct
-                "window": window,  # 9:30-9:50 窗口走势（新口径命中判定）
+                "quote": q,
+                "window": window,
                 "tech": tech,
                 "tail": tail,
                 "score": score,
@@ -5970,9 +5531,6 @@ def review_analyze(codes: list, force: bool = False):
         "elapsed_ms": round((time.time() - t0) * 1000),
         "fetched_at": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
-
-
-# ---------------- 2026-09-11 新增情报源：北向资金/龙虎榜/商品期货/概念板块资金流/全市场个股资金流 ----------------
 
 
 def fetch_northbound_flow(force: bool = False) -> dict:
@@ -6029,7 +5587,6 @@ def fetch_northbound_flow(force: bool = False) -> dict:
             out["today_net"] = out["history"][0]["net"]
             out["today_buy"] = out["history"][0]["buy"]
             out["today_sell"] = out["history"][0]["sell"]
-            # 趋势：近5日累计净流入
             recent = out["history"][:5]
             cum_net = sum(e["net"] for e in recent)
             if cum_net > 100:
@@ -6255,7 +5812,6 @@ def _safe_float(v, default=0.0):
         return default
 
 
-# ---------------- 汇总 ----------------
 def fetch_all(force: bool = False):
     """一次拉全：大盘 + 涨停池 + 板块资金 + 快讯（并发）"""
     t0 = time.time()
@@ -6276,37 +5832,25 @@ def fetch_all(force: bool = False):
     return results
 
 
-# =====================================================================
-# 周度总结分析（2026-08-24 用户重构要求）
-# 场景：每周六自动启动（也可手动点），拉取过去 5 个交易日的
-#   涨停池（含连板/炸板/封单）+ 全市场涨幅榜（非涨停强势股）+ 板块资金流 + 消息快讯，
-# 对候选池逐日计算六维评分与次日窗口概率，聚合统计各维度信号胜率（哪些信号预示次日窗口上涨），
-# 输出供 AI 生成周度总结报告的数据。
-# 覆盖规模：涨停池 500 家/日 × 5 日 + 涨幅榜 100 只/日 × 5 日 ≈ 1000-2000 只次，
-#   并发拉 K 线约 10-30 分钟（比全市场 5000+ 只快很多）。
-# =====================================================================
 def fetch_week_analyze(
     force: bool = False, days: int = 5, max_workers: int = 12
 ) -> dict:
     t0 = time.time()
     cfg = load_rules_config()
-    # ---- 1) 生成过去 N 个交易日日期（跳过周末） ----
     dates: list[str] = []
-    d = time.localtime(time.time() - 86400)  # 从昨天往前找（周六跑=上一交易日为周五）
+    d = time.localtime(time.time() - 86400)
     while len(dates) < days:
         wd = d.tm_wday
-        if wd < 5:  # 周一至周五
+        if wd < 5:
             dates.append(time.strftime("%Y-%m-%d", d))
         d = time.localtime(time.mktime(d) - 86400)
-    dates.reverse()  # 旧→新
+    dates.reverse()
 
-    # ---- 2) 逐日拉涨停池（东财 getTopicZTPool 支持历史日期）+ 板块资金 + 快讯 ----
     day_pools: list[dict] = []
-    all_codes: dict = {}  # code -> 最近一次基础信息
+    all_codes: dict = {}
     news_week: list = []
     midterm_reports: dict = {}
     sector_flow_week: list = []
-    # 周末/节假日涨停池可能为空（无交易），跳过
     for date in dates:
         try:
             raw = http_get(
@@ -6320,7 +5864,7 @@ def fetch_week_analyze(
         except Exception:
             pool = []
         if not pool:
-            continue  # 非交易日
+            continue
         day = {
             "date": date,
             "limit_up_count": len(pool),
@@ -6350,7 +5894,6 @@ def fetch_week_analyze(
     if not day_pools:
         return {"error": "最近无交易日数据（涨停池为空）", "dates": dates}
 
-    # ---- 3) 涨幅榜（最近交易日，非涨停强势股）+ 板块资金 + 快讯（并发） ----
     def _g():
         try:
             return fetch_gainers(120, force=force)
@@ -6371,7 +5914,6 @@ def fetch_week_analyze(
 
     def _mr():
         try:
-            # 中报披露期专项窗口：覆盖近两周，兼容“中报/半年报/半年度报告”等公告写法。
             return fetch_news_search("中报", force=force, limit=100, days=14)
         except Exception as e:
             return {"error": str(e), "items": [], "matched": 0}
@@ -6393,7 +5935,6 @@ def fetch_week_analyze(
                 {"code": code, "name": g.get("name"), "hybk": g.get("industry", "")},
             )
 
-    # ---- 4) 对候选池并发拉 K 线 + 尾盘，算六维评分与窗口概率 ----
     codes = list(all_codes.keys())
     daily = _batch_daily(codes, force)
     tech_map: dict = {}
@@ -6417,21 +5958,18 @@ def fetch_week_analyze(
         for code, tech in ex.map(_pull_tech, codes):
             if tech and not tech.get("error"):
                 tech_map[code] = tech
-    # 只对预筛靠前的拉尾盘（全部拉太慢）
     short_codes = [c for c in codes if tech_map.get(c)][:80]
     with ThreadPoolExecutor(max_workers=8) as ex:
         for code, tail in ex.map(_pull_tail, short_codes):
             if tail and not tail.get("error"):
                 tail_map[code] = tail
 
-    # 大盘环境（涨停家数/趋势/量比，用最近交易日）
     market = {}
     try:
         market = fetch_market_temp(force=force)
     except Exception:
         market = {}
     limit_up_count = float((market or {}).get("limit_up_count") or 0)
-    # 缩量判定（上证量比）
     market_vol_ratio = 0.0
     market_above_ma20 = False
     try:
@@ -6452,7 +5990,6 @@ def fetch_week_analyze(
         < float((cfg.get("thresholds") or {}).get("market_vol_shrink", 0.85))
     )
 
-    # 板块近5日涨幅（用涨停池内个股 chg_5d 中位数近似，按 hybk 分组）
     sector_chg5_map: dict = {}
     hybk_by_code = {c: v.get("hybk", "") for c, v in all_codes.items()}
     chg5_by_sector: dict = {}
@@ -6467,10 +6004,6 @@ def fetch_week_analyze(
             vals_sorted = sorted(vals)
             sector_chg5_map[sec] = round(vals_sorted[len(vals_sorted) // 2], 2)
 
-    # ---- 5) 逐只计算六维评分 + 窗口概率，聚合胜率统计 ----
-    # 说明：由于免费接口无法回溯历史消息/次日分钟数据，"胜率"用规则引擎自身评分分布做近似：
-    #   - 六维综合分（加权）越高的候选，次日窗口上涨概率（base_gap_prob）越高——这是模型内部一致性；
-    #   - 各维度信号命中率与平均 base_gap_prob 对比：信号命中组 vs 未命中组，反映该维度信号对概率的贡献度。
     scored_items: list = []
     dim_signal_stats: dict = {}
     for code, info in all_codes.items():
@@ -6503,14 +6036,12 @@ def fetch_week_analyze(
             "_pb": 0,
             "_seesaw": {},
         }
-        # 涨幅榜补充资金数据（若有）
         for g in gainers_w or []:
             if str(g.get("code")) == code:
                 m["main_inflow"] = g.get("main_inflow", 0)
                 m["main_inflow_pct"] = g.get("main_inflow_pct", 0)
                 m["fund_evidence"] = g.get("fund_evidence")
                 break
-        # 用涨停池里的最新连板数
         for day in reversed(day_pools):
             hit = next((p for p in day["pool"] if str(p.get("code")) == code), None)
             if hit:
@@ -6543,7 +6074,6 @@ def fetch_week_analyze(
                 "main_inflow_pct": m.get("main_inflow_pct"),
             }
         )
-        # 维度信号胜率聚合（近似：命中该信号的平均概率 vs 全部平均）
         for dim_key, dim in (six_dim or {}).items():
             for h in dim.get("hits", []):
                 key = f"{dim_key}:{h.split('(')[0].split('-')[0]}"
@@ -6555,7 +6085,6 @@ def fetch_week_analyze(
                 if len(st["samples"]) < 5:
                     st["samples"].append(f"{info.get('name', '')}({base_prob}%)")
 
-    # 汇总每维平均分 / 信号命中率
     dim_summary = {}
     for dim_key in SIX_DIM_KEYS:
         vals = [
@@ -6608,9 +6137,9 @@ def fetch_week_analyze(
         },
         "candidate_count": len(scored_items),
         "over70_count": sum(1 for it in scored_items if it["base_gap_prob"] > 70),
-        "top_candidates": scored_items[:30],  # 概率最高的 30 只（供 AI 分析特征）
-        "dim_summary": dim_summary,  # 六维平均分（本周候选整体画像）
-        "signal_stats": signal_stats_out[:40],  # 信号胜率表（命中该信号的候选平均概率）
+        "top_candidates": scored_items[:30],
+        "dim_summary": dim_summary,
+        "signal_stats": signal_stats_out[:40],
         "elapsed_ms": round((time.time() - t0) * 1000),
         "fetched_at": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
@@ -6671,17 +6200,6 @@ def main():
         print(json.dumps({"error": f"{cmd} 执行失败: {e}"}, ensure_ascii=False))
 
 
-# =====================================================================
-# 开盘前分析（Premarket）数据抓取
-# 场景：早上 8:00-9:20 开盘前。数据 = 昨日A股收盘快照 + 隔夜美股/中概 + 隔夜消息 + 隔夜公告 + 港股收盘
-# 数据源（均为免费公开接口，沙盒实测可用）：
-#   - 腾讯行情 qt.gtimg.cn   : 美股指数/美股个股/中概股/港股指数（usXXX / hkXXX）
-#   - 新浪 7x24 快讯          : 隔夜（昨日15:00后→今晨）消息流
-#   - 东财公告接口             : 隔夜公司公告（业绩/定增/回购/增持等）
-#   - 东财涨停池/板块资金/涨幅榜（复用 fetch_market_temp / fetch_sector_flow / fetch_gainers）
-# =====================================================================
-
-# 关注的美股科技/半导体龙头（映射 A 股板块）— 腾讯代码
 US_TECH_WATCH = [
     ("usNVDA", "英伟达", "AI芯片/算力"),
     ("usAVGO", "博通", "AI芯片/CPO"),
@@ -6706,7 +6224,6 @@ US_TECH_WATCH = [
     ("usNFLX", "奈飞", "流媒体"),
     ("usCOIN", "Coinbase", "加密货币/金融科技"),
 ]
-# 关注的中概股（映射 A 股板块）— 腾讯代码
 US_CN_WATCH = [
     ("usBABA", "阿里巴巴", "电商/AI云"),
     ("usJD", "京东", "电商/物流"),
@@ -6744,7 +6261,6 @@ def _parse_tx_fields(code: str, line: str) -> dict | None:
     if "=" not in line:
         return None
     key = line.split("=", 1)[0].strip().split("_")[-1].lower()
-    # 去掉 us/hk 市场前缀：usNVDA→nvda、hkHSI→hsi（与 WATCH 列表 code 前缀无关，统一小写比较）
     if key.startswith(("us", "hk")) and len(key) > 2:
         key = key[2:]
     fields = line.split("=", 1)[1].strip().strip('"').split("~")
@@ -6810,7 +6326,6 @@ def fetch_us_watch(force: bool = False) -> dict:
             d = parsed.get(code[2:].lower())
             if d:
                 out["cn"].append({**d, "cn_sector": sector})
-        # 隔夜大涨/大跌榜（供映射 A 股板块）
         all_us = out["tech"] + out["cn"]
         if all_us:
             big_up = [x for x in all_us if x["pct"] >= 3.0]
@@ -6865,7 +6380,6 @@ def fetch_hk_close(force: bool = False) -> dict:
     return out
 
 
-# 公告关键词 → 利好/利空倾向 + 重要度
 ANNO_GOOD_KEYWORDS = [
     "业绩预增",
     "预增",
@@ -6932,9 +6446,7 @@ ANNO_IMPORTANT_KEYWORDS = [
     "分红",
     "扭亏",
 ]
-# 重大公司事件：覆盖国内公告、海外龙头财报/指引/订单/技术进展；事件识别与方向判断分离。
 MAJOR_COMPANY_EVENT_KEYWORDS = [
-    # 中文业绩与财务
     "财报",
     "年报",
     "半年报",
@@ -6961,7 +6473,6 @@ MAJOR_COMPANY_EVENT_KEYWORDS = [
     "自由现金流",
     "资本开支",
     "电话会",
-    # 中文订单、客户与产品技术
     "大额订单",
     "订单增长",
     "订单增加",
@@ -6993,7 +6504,6 @@ MAJOR_COMPANY_EVENT_KEYWORDS = [
     "专利授权",
     "临床进展",
     "获批上市",
-    # 海外英文财报、订单、产品事件
     "earnings",
     "revenue",
     "net income",
@@ -7057,7 +6567,6 @@ MAJOR_COMPANY_BAD_KEYWORDS = [
     "监管调查",
     "临床失败",
 ]
-# 国内/海外上市公司或产品 → A 股受影响方向。仅输出产业链主题，不凭空生成具体代码。
 GLOBAL_EVENT_SECTOR_MAP = [
     (
         (
@@ -7339,7 +6848,6 @@ def fetch_news_search(
             str(item.get(k) or "")
             for k in ("title", "text", "summary", "name", "names", "category")
         )
-        # 用户输入“中报/半年报”时展开为公告常用写法，避免“半年度报告”漏检。
         aliases = {
             "中报": ["中报", "半年报", "半年度报告", "半年度业绩", "半年度业绩说明会"],
             "半年报": [
@@ -7446,7 +6954,6 @@ def fetch_news_search(
             item = normalize(raw, source_key)
             if item:
                 candidates.append(item)
-    # 以来源+时间+标题去重，同一新闻在多个来源出现时优先保留重大度更高者。
     dedup = {}
     for item in candidates:
         key = re.sub(r"\\s+", "", str(item.get("title") or item.get("text") or ""))[
@@ -7517,7 +7024,6 @@ def _anno_tone(title: str) -> tuple[str, int]:
 def _previous_close_cutoff() -> float:
     """返回最近一个周末/工作日收盘后的起点；避免周一漏掉周五晚间公司消息。"""
     now = time.localtime()
-    # 周一回看周五，周日回看周五，其余工作日回看前一日；节假日由来源时间过滤和多页覆盖兜底。
     days_back = 3 if now.tm_wday == 0 else (2 if now.tm_wday == 6 else 1)
     prev = time.time() - days_back * 86400
     p = time.localtime(prev)
@@ -7615,10 +7121,8 @@ def fetch_overnight_news(force: bool = False, limit: int = 60) -> dict:
     """隔夜消息：昨日 15:00 收盘后 → 今晨的快讯（新浪 7x24，分页拉取，按时间过滤）"""
     out = []
     today = _today_str()
-    # 昨收 15:00（考虑周末：周五收盘后的隔夜消息到周一开盘前，跨 3 天）
     yesterday = time.strftime("%Y-%m-%d", time.localtime(time.time() - 86400))
     try:
-        # 拉 2 页（每页 50），覆盖足够长的隔夜窗口
         for page in (1, 2):
             raw = http_get(
                 "https://zhibo.sina.com.cn/api/zhibo/feed?page=%d&page_size=50&zhibo_id=152"
@@ -7635,11 +7139,9 @@ def fetch_overnight_news(force: bool = False, limit: int = 60) -> dict:
                 text = re.sub(r"<[^>]+>", "", rich).strip()
                 if not text:
                     continue
-                # 过滤：只看昨日/今日的快讯（隔夜窗口）
                 day = t[:10]
                 if day != today and day != yesterday:
                     continue
-                # 去掉 09:30-15:00 交易时段的快讯（要的是收盘后→开盘前）
                 hm = t[11:16] if len(t) >= 16 else ""
                 if day == today and hm and "09:30" <= hm <= "15:00":
                     continue
@@ -7677,13 +7179,13 @@ def fetch_premarket_all(force: bool = False) -> dict:
         f3 = ex.submit(fetch_hk_close, force)
         f4 = ex.submit(fetch_announcements, 40, force)
         f5 = ex.submit(fetch_overnight_news, force, 80)
-        f6 = ex.submit(fetch_market_temp, force)  # 昨日涨停池/连板/指数趋势
-        f7 = ex.submit(fetch_sector_flow, force)  # 昨日板块资金
-        f8 = ex.submit(fetch_gainers, 40, force)  # 昨日涨幅榜
-        f9 = ex.submit(fetch_northbound_flow, force)  # 2026-09-11 北向资金
-        f10 = ex.submit(fetch_dragon_tiger, force)  # 2026-09-11 龙虎榜
-        f11 = ex.submit(fetch_commodities, force)  # 2026-09-11 商品期货/美债/美元
-        f12 = ex.submit(fetch_concept_flow, force)  # 2026-09-11 概念板块资金流
+        f6 = ex.submit(fetch_market_temp, force)
+        f7 = ex.submit(fetch_sector_flow, force)
+        f8 = ex.submit(fetch_gainers, 40, force)
+        f9 = ex.submit(fetch_northbound_flow, force)
+        f10 = ex.submit(fetch_dragon_tiger, force)
+        f11 = ex.submit(fetch_commodities, force)
+        f12 = ex.submit(fetch_concept_flow, force)
         results["us_indexes"] = f1.result()
         results["us_watch"] = f2.result()
         results["hk_close"] = f3.result()
@@ -7694,10 +7196,10 @@ def fetch_premarket_all(force: bool = False) -> dict:
             "sector_flow": f7.result(),
             "gainers": f8.result(),
         }
-        results["northbound"] = f9.result()  # 2026-09-11 北向资金
-        results["dragon_tiger"] = f10.result()  # 2026-09-11 龙虎榜
-        results["commodities"] = f11.result()  # 2026-09-11 商品期货
-        results["concept_flow"] = f12.result()  # 2026-09-11 概念板块资金流
+        results["northbound"] = f9.result()
+        results["dragon_tiger"] = f10.result()
+        results["commodities"] = f11.result()
+        results["concept_flow"] = f12.result()
     results["elapsed_ms"] = round((time.time() - t0) * 1000)
     results["fetched_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
     return results
@@ -7744,7 +7246,6 @@ def fetch_em_fast_news(force: bool = False, limit: int = 60, days: int = 2) -> l
                     continue
                 seen.add(code)
                 show = it.get("showTime") or ""
-                # 时间过滤：只留最近 days 天（隔夜窗口足够）
                 if show:
                     try:
                         if (
@@ -7759,7 +7260,6 @@ def fetch_em_fast_news(force: bool = False, limit: int = 60, days: int = 2) -> l
                 text = (title + " " + summary).strip()
                 if not text:
                     continue
-                # 关联股票/板块："90.BKxxxx"=板块 "0.xxxxxx"/"1.xxxxxx"=股票
                 stocks = []
                 sectors = []
                 for s in it.get("stockList") or []:
@@ -7817,7 +7317,6 @@ def fetch_sina_roll_news(force: bool = False, limit: int = 40, days: int = 2) ->
             items = ((data.get("result") or {}).get("data")) or []
             for it in items:
                 t = it.get("intime") or ""
-                # intime 是 unix 时间戳（秒）：1787381874
                 if t.isdigit() and len(t) >= 10:
                     lt = time.localtime(int(t[:10]))
                     t = time.strftime("%Y-%m-%d %H:%M:%S", lt)
@@ -7864,10 +7363,10 @@ def fetch_premarket_intel(force: bool = False, news_only: bool = False) -> dict:
     t0 = time.time()
     results: dict = {}
     with ThreadPoolExecutor(max_workers=10) as ex:
-        f1 = ex.submit(fetch_em_fast_news, force, 80, 2)  # 东财7x24快讯（带股票关联）
-        f2 = ex.submit(fetch_overnight_news, force, 80)  # 新浪7x24隔夜快讯
-        f3 = ex.submit(fetch_sina_roll_news, force, 40, 2)  # 新浪滚动财经
-        f4 = ex.submit(fetch_announcements, 50, force)  # 东财公告
+        f1 = ex.submit(fetch_em_fast_news, force, 80, 2)
+        f2 = ex.submit(fetch_overnight_news, force, 80)
+        f3 = ex.submit(fetch_sina_roll_news, force, 40, 2)
+        f4 = ex.submit(fetch_announcements, 50, force)
         if not news_only:
             f5 = ex.submit(fetch_us_indexes, force)
             f6 = ex.submit(fetch_us_watch, force)
@@ -7888,11 +7387,9 @@ def fetch_premarket_intel(force: bool = False, news_only: bool = False) -> dict:
                 "sector_flow": f9.result(),
                 "gainers": f10.result(),
             }
-    # 统一升级消息标签：先识别重大公司事件，再交给前端/模型；不再让“财报超预期”落成中性低优先级。
     for k in ("em_fast_news", "overnight_news", "sina_roll_news", "announcements"):
         results[k] = [_enrich_news_item(x) for x in (results.get(k) or [])]
     results["major_events"] = _build_major_events(results)
-    # 消息池统计
     pool = []
     for k in ("em_fast_news", "overnight_news", "sina_roll_news"):
         for x in results.get(k) or []:

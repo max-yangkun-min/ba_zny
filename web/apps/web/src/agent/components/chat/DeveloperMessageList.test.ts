@@ -129,7 +129,6 @@ describe("开发者模式消息块", () => {
       turn({ turn_id: "assistant-1", started_at: "2026-01-01T00:00:00.000Z", duration_ms: 1_200, first_token_ms: 200, stream_duration_ms: 1_000, first_token_delivery_ms: 18, blocks: [{ type: "text", content: "完成" }] }),
       turn({ turn_id: "assistant-2", sequence: 2, started_at: "2026-01-01T00:00:02.000Z", duration_ms: 800, first_token_ms: 100, stream_duration_ms: 200, tool_calls: [{ id: "tool-1", tool_name: "fork:Agent", display_name: "子智能体一", arguments: "{}", status: "done", duration_ms: 500, started_at: "2026-01-01T00:00:02.500Z", ran_in_parallel: true, subagent_runs: [{ run_id: "run-1", scope: "subagent", loop_id: "agent:aa", started_at: "2026-01-01T00:00:02.600Z", duration_ms: 400, status: "completed" }] }] }),
     ])
-    // 默认等宽序列：与时间无关，仍能看到全部记录。
     expect(html).toContain("耗时瀑布")
     expect(html).toContain("等宽序列")
     expect(html).toContain("耗时去空档")
@@ -138,8 +137,6 @@ describe("开发者模式消息块", () => {
     expect(html).toContain("输入行")
     expect(html).toContain("模型行")
     expect(html).toContain("工具行")
-    // 稳定复合锚点，供深层定位使用；必须是 list 侧属性，不能和瀑布自己的条
-    // 共用（两者在同一个滚动容器里，共用会导致定位到自己）。
     expect(html).toContain("data-list-record-id=\"model:request:assistant-1\"")
     expect(html).toContain("data-list-record-id=\"tool:call:assistant-2:tool-1\"")
   })
@@ -150,10 +147,8 @@ describe("开发者模式消息块", () => {
     ])
     expect(html).toContain("耗时瀑布")
     expect(html).toContain("1 条记录缺少起点")
-    // 瀑布条用独立属性，避免定位时误命中自己。
     expect(html).toContain("data-waterfall-record-id=")
     expect(html).not.toContain("data-record-id=")
-    // 时间模式被排除，但记录仍在等宽模式下可见。
     expect(html).toContain("data-list-record-id=\"model:request:assistant-1\"")
   })
 
@@ -274,8 +269,6 @@ describe("开发者模式消息块", () => {
       turn({ turn_id: "user-next", role: "user", blocks: [{ type: "text", content: "下一条消息" }] }),
     ])
     expect(html).not.toContain("下一轮上下文")
-    // 分割线是纯视觉 hairline，位于上一轮回复之后、context 行之前。
-    // 页面上还有瀑布图图例等其他 aria-hidden 元素，因此断言要定位到 hairline 本身。
     const divider = 'aria-hidden="true" class="my-2 h-px w-full'
     const dividerIndex = html.indexOf(divider)
     expect(dividerIndex).toBeGreaterThan(-1)
@@ -800,21 +793,16 @@ describe("开发者模式新发言顶置", () => {
       expect(scrollElement).not.toBeNull()
       if (!scrollElement) return
 
-      // 发消息那一刻内容还很短——"贴在顶部"和"贴在底部"在几何上几乎重合，
-      // scrollHeight - scrollTop - clientHeight 天然小于 120。
       const geometry = defineScrollGeometry(scrollElement, {
         scrollTop: 0,
         scrollHeight: 200,
         clientHeight: 600,
       })
 
-      // 模拟 scrollIntoView 平滑滚动动画途中、或者乐观消息被服务端确认后
-      // 重新顶置那一次触发的 scroll 事件——顶置期间这些事件不该改写 followBottom。
       act(() => {
         scrollElement.dispatchEvent(new Event("scroll"))
       })
 
-      // 服务端确认：乐观 turn_id 换成正式 turn_id，回复开始生成，内容变长。
       const confirmedUserTurn = turn({
         ...optimisticUserTurn,
         turn_id: "turn-42",
@@ -844,8 +832,6 @@ describe("开发者模式新发言顶置", () => {
         )
       })
 
-      // 顶置还在生效（isStreaming 仍为 true），"贴底跟随"不该把视口拉到新的
-      // scrollHeight——否则就是这次要修的"顶到顶部又弹回去"。
       expect(scrollElement.scrollTop).toBe(0)
     } finally {
       act(() => root.unmount())
@@ -864,7 +850,6 @@ describe("开发者模式新发言顶置", () => {
     const root = createRoot(container)
 
     try {
-      // 模拟"上面已经有很多回复了"——60 轮历史对话。
       const historyTurns: TurnProjection[] = []
       for (let i = 0; i < 30; i += 1) {
         historyTurns.push(
@@ -912,9 +897,6 @@ describe("开发者模式新发言顶置", () => {
       expect(scrollElement).not.toBeNull()
       if (!scrollElement) return
 
-      // 长历史场景下，发消息那一刻实际内容（scrollHeight）本来就很大——不是
-      // 靠"顶部/底部几何重合"这个巧合去防护，直接给一个跟"贴底"完全不沾边
-      // 的初始滚动状态，验证防护不依赖这个巧合。
       const geometry = defineScrollGeometry(scrollElement, {
         scrollTop: 0,
         scrollHeight: 8000,
@@ -963,14 +945,6 @@ describe("开发者模式新发言顶置", () => {
   })
 
   it("回复长到超出一屏后顶置真正释放——不再没完没了地把手动滚动纠正回去", () => {
-    // 回归用例：真实场景是一张很长的表格（生成耗时十几秒），内容早早超出
-    // 一屏。旧实现的漂移纠正 effect 只要 isBusy 还是 true、pinnedAnchorIdRef
-    // 还在，就会在 [isBusy, turns] 每次变化时把 scrollTop 拽回锚点位置——
-    // 回复一旦比一屏长，这个强制回位会一直触发到整轮结束，用户想手动往下滚
-    // 看后面还在生成的内容会被立刻纠正回去，观感就是"生成过程中滑不下去、
-    // 也不跟着生成节奏走"。这里验证：锚点下方内容一旦已经填满/超出一屏，
-    // 即使 isBusy 还是 true、内容还在继续增长，也不会再把用户手动设置的
-    // scrollTop 纠正回去。
     const scrollIntoViewSpy = vi.fn()
     const originalScrollIntoView = window.HTMLElement.prototype.scrollIntoView
     window.HTMLElement.prototype.scrollIntoView = scrollIntoViewSpy
@@ -1005,9 +979,6 @@ describe("开发者模式新发言顶置", () => {
       expect(scrollElement).not.toBeNull()
       if (!scrollElement) return
 
-      // 锚点距文档顶端 100px（模拟发消息那一刻上面还有一点点边距/历史）；
-      // 容器本身固定在视口 top=0。两者的 rect 都要跟着当前 scrollTop 实时算，
-      // 才能真实反映"纠正 scrollTop 之后，锚点会不会真的贴到顶部"。
       const ANCHOR_ABS_TOP = 100
       window.HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
         if (this === scrollElement) {
@@ -1026,8 +997,6 @@ describe("开发者模式新发言顶置", () => {
         clientHeight: 600,
       })
 
-      // 第一轮：回复刚开始，内容还很短——锚点下方空间不够填满一屏，纠正
-      // effect 应该把 scrollTop 拽到锚点位置（drift=100）。
       act(() => {
         root.render(
           createElement(DeveloperMessageList, {
@@ -1052,8 +1021,6 @@ describe("开发者模式新发言顶置", () => {
       })
       expect(scrollElement.scrollTop).toBe(100)
 
-      // 第二轮：表格长成一张大表格，一下子超出一屏——顶置这轮任务完成，
-      // 应该真正释放（不能只是这一帧刚好没纠正，之后必须永久放手）。
       geometry.setScrollHeight(1400)
       act(() => {
         root.render(
@@ -1078,11 +1045,8 @@ describe("开发者模式新发言顶置", () => {
         )
       })
 
-      // 用户手动往下滚，看后面还在生成的内容。
       scrollElement.scrollTop = 500
 
-      // 内容继续增长（还在流式生成，isStreaming 仍是 true），但顶置应该已经
-      // 真正释放——不能把用户刚才的手动滚动纠正回去。
       geometry.setScrollHeight(2000)
       act(() => {
         root.render(
@@ -1173,9 +1137,6 @@ describe("开发者模式新发言顶置", () => {
         return originalGetBoundingClientRect.call(this)
       }
 
-      // 固定不变——锚点下方空间（300 - 100 = 200）远小于一屏（600），
-      // 全程处于"需要纠正 effect 撑住"的状态，排除"填满一屏后转折点释放"
-      // 这条已有路径的干扰。
       defineScrollGeometry(scrollElement, { scrollTop: 0, scrollHeight: 300, clientHeight: 600 })
 
       act(() => {
@@ -1202,15 +1163,11 @@ describe("开发者模式新发言顶置", () => {
       })
       expect(scrollElement.scrollTop).toBe(100)
 
-      // 拖滚动条：不发 wheel/touchstart，只体现为 scrollTop 被改动 + 原生
-      // scroll 事件（onScroll 就是绑在这个事件上的）。
       act(() => {
         scrollElement.scrollTop = 40
         scrollElement.dispatchEvent(new Event("scroll", { bubbles: true }))
       })
 
-      // 回复继续增长（还在流式生成），但顶置应该已经让位——下一次内容变化
-      // 触发的纠正不应该把用户刚才拖到的位置纠正回去。
       act(() => {
         root.render(
           createElement(DeveloperMessageList, {

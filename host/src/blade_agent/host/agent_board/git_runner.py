@@ -11,8 +11,6 @@ from typing import Protocol
 
 from blade_agent.core.protocols.execution import ExecuteResult
 
-# 平台侧的仓库维护操作一律不执行仓库自带的钩子：钩子由项目内容决定，
-# 不该由平台代它运行（`worktree add` 也会触发 post-checkout）。
 _NO_HOOKS = ("-c", "core.hooksPath=/dev/null")
 _TIMEOUT_SECONDS = 120.0
 _TIMEOUT_MESSAGE = "Git 操作超时，请稍后重试"
@@ -52,7 +50,6 @@ class LocalGitRunner:
                 check=False,
             )
         except subprocess.TimeoutExpired as exc:
-            # 超时按普通 Git 失败处理，调用方的错误分支才能接住并做清理。
             raise RuntimeError(_TIMEOUT_MESSAGE) from exc
         if check and result.returncode != 0:
             detail = result.stderr.strip() or result.stdout.strip() or "Git 操作失败"

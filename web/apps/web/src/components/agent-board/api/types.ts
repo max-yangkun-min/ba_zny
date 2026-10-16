@@ -1,7 +1,3 @@
-/**
- * 软件工厂（agent-board）接口的数据形状。同一份接口数据在各处只有这一套类型，
- * 页面需要精简形状时自己派生，不要再各写一个同名 interface。
- */
 
 export interface AgentBoardProject {
   id: number
@@ -13,14 +9,11 @@ export interface AgentBoardProject {
   created_at: string
   updated_at: string
   is_favorite?: boolean
-  /** 非空表示这是某个对话自己的任务看板：只有主人一个成员，只能派给智能体。 */
   owner_session_id?: string | null
-  /** 创建者展示名 / 登录名，项目列表接口下发。 */
   owner_display_name?: string | null
   owner_username?: string | null
 }
 
-/** `GET /projects/:id/sessions` 的一行：项目里的一次对话。 */
 export interface AgentBoardSession {
   id: number
   project_id: number
@@ -39,7 +32,6 @@ export interface AgentBoardSession {
   workspace_path?: string | null
 }
 
-/** `GET /drafts`：还没加入任何项目的软件工厂对话。 */
 export interface FactoryDraftSession {
   session_id: string
   session_type: string
@@ -57,7 +49,6 @@ export interface BoardTaskTextOutput {
   content: string
 }
 
-/** `GET /projects/:id/board-tasks` 的一项，缓存里存接口原样返回的数组。 */
 export interface BoardTask {
   id: number
   project_id: number
@@ -84,7 +75,6 @@ export interface BoardTask {
   updated_at: string
 }
 
-/** `GET /board-task-summary` 的一项：一个可见项目在各看板列上的任务数。 */
 export interface ProjectTaskSummary {
   project_id: number
   todo: number
@@ -156,7 +146,6 @@ export interface GitWorkingChange {
   index_status: string
   worktree_status: string
   status: "modified" | "staged" | "untracked"
-  /** 未跟踪文件与二进制文件没有行数，显示成「新文件」/「二进制」而不是 +0 -0 */
   additions: number | null
   deletions: number | null
   binary: boolean
@@ -168,7 +157,6 @@ export interface GitStatus {
   project_repo: string
   branch: string
   remote_url: string
-  /** 服务端截断后的变更列表，总数看 total_count */
   changes: GitWorkingChange[]
   total_count?: number
   truncated?: boolean
@@ -186,7 +174,6 @@ export interface GitLogCommit {
 export interface GitLogPage {
   commits: GitLogCommit[]
   next_cursor: number | null
-  /** 首页解析出的 HEAD 快照；后续页带上它，避免浏览期间新提交打乱 skip 游标 */
   head: string | null
 }
 

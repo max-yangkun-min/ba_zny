@@ -1,5 +1,3 @@
-// 未提交变更详情：与 CommitDetail 同构——先看文件清单，点文件再看 diff。
-// 差别只有两点：文件清单来自 git status 而不是某个提交，且多了提交说明与提交动作。
 
 import { queryKeys } from "@/lib/query-keys"
 import { useQuery } from "@tanstack/react-query"
@@ -15,10 +13,6 @@ import {
 import type { GitWorkingChange } from "../api/types"
 import { DiffView } from "./DiffView"
 
-/** 变更条数文案。服务端会截断列表，被截断时要如实显示「已显示 / 总数」。
- *
- * 只有这一个实现：图上的虚节点和右侧详情头都用它，两边各写一份必然会分叉。
- */
 export function formatChangeCount(shown: number, total?: number): string {
   if (total !== undefined && total > shown) return `${shown} / ${total} 个文件`
   return `${shown} 个文件`
@@ -52,10 +46,8 @@ export function WorkingTreeDetail({
 }: {
   projectId: string
   changes: GitWorkingChange[]
-  /** 服务端截断前的变更总数 */
   changeTotal?: number
   onClose: () => void
-  /** 提交/暂存成功后刷新 status 与版本记录 */
   onRefresh: () => void
 }) {
   const [message, setMessage] = useState("chore: 更新项目文件")
@@ -68,7 +60,6 @@ export function WorkingTreeDetail({
   const [stagingPath, setStagingPath] = useState<string | null>(null)
 
   const diffQuery = useQuery({
-    // 二进制文件后端也只会回一个空壳，和提交详情一样直接跳过请求
     queryKey: queryKeys.agentBoard.gitDiff(projectId, selectedFile?.path),
     queryFn: () => fetchGitWorkingFileDiff(projectId, (selectedFile as { path: string }).path),
     enabled: !!selectedFile && !selectedFile.binary,
@@ -78,7 +69,6 @@ export function WorkingTreeDetail({
     (change) => change.index_status !== " " && change.index_status !== "?",
   ).length
   const canCommit = stagedCount > 0 && !!message.trim()
-  // 任何一个 git 写操作在跑时其他按钮全禁用：并发的 add/commit 会撞 index.lock
   const busy = runningAction !== null || stagingPath !== null
 
   const runAction = useCallback(
@@ -113,8 +103,6 @@ export function WorkingTreeDetail({
       try {
         await stageGitFile(projectId, path)
         setActionStatus(`已添加 ${path}`)
-        // onRefresh 会把 status / diff / 版本记录一起作废——暂存把 diff 从工作区
-        // 挪到暂存区，缓存的旧 diff 同样过期
         onRefresh()
       } catch (error) {
         setActionError(formatGitError(error))
@@ -214,8 +202,6 @@ export function WorkingTreeDetail({
               </p>
             ) : null}
 
-            {/* grid item 默认 min-width:auto，长路径会把整行撑出面板，
-                省略号也就永远不触发——这一层和下面的行都必须显式 min-w-0 */}
             {changeTotal !== undefined && changeTotal > changes.length ? (
               <p className="border border-border bg-muted px-2 py-1 text-xs text-muted-foreground">
                 变更太多，只列出前 {changes.length} 个。「添加全部变更」和「提交」仍然覆盖

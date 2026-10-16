@@ -10,7 +10,6 @@ import {
   toggleProviderExpanded,
 } from "./model-config-logic"
 
-/** 模型配置页左栏：新会话默认模型、Provider 与模型目录。 */
 export function ModelCatalogSidebar({
   collection,
   runtimeProviders,

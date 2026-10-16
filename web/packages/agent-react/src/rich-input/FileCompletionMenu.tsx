@@ -54,9 +54,6 @@ interface ParsedQuery {
   filterQuery: string
 }
 
-// 引用文件时一律跳过的条目：依赖目录和编译中间产物。它们对用户没有引用价值，
-// 只会把真正想选的文件淹掉。规则只作用在补全菜单这一侧——`/api/agent-board/ls`
-// 还被软件工厂的「选择云电脑文件夹」用着，那里需要看到完整目录。
 const SKIP_ENTRY_NAMES = new Set(["__pycache__", "node_modules", "venv", "Thumbs.db"])
 const SKIP_ENTRY_SUFFIXES = [".pyc", ".pyo"]
 
@@ -194,8 +191,6 @@ export async function getUserHomeSuggestionItems(client: BladeClient, query: str
   const { dirPath, filterQuery } = parseUserHomeQuery(query)
   let entries: FileEntry[]
   try {
-    // 用户可能手输了 HOME 之外的路径，后端会拒绝；补全菜单安静地给空列表，
-    // 不要把它变成报错弹窗。
     entries = (await listUserHomeDir(client, dirPath)).map((entry) => ({
       ...entry,
       created_at: 0,
@@ -212,8 +207,6 @@ export const FileCompletionMenu = forwardRef<FileCompletionMenuRef, FileCompleti
     ref,
   ) {
     const sessionId = sessionIdProp ?? null
-    // 云电脑模式的条目在 getUserHomeSuggestionItems 里已经按目录和名字过滤过，
-    // 这里不再解析一次路径——分隔符取决于云电脑的操作系统。
     const { dirPath, filterQuery } = useMemo(
       () =>
         scope === "userHome"
@@ -280,7 +273,6 @@ const FileCompletionMenuContent = forwardRef<
 ) {
   const [rawSelectedIndex, setRawSelectedIndex] = useState(0)
   const filteredEntries = useMemo(() => filterEntries(items, filterQuery), [filterQuery, items])
-  // 键盘导航的扁平列表：知识库在前、文件在后，索引连续。
   const navigableItems = useMemo<Array<PluginSuggestionItem | TopicAssetSuggestionItem | FileEntry>>(
     () => [...pluginItems, ...topicItems, ...filteredEntries],
     [filteredEntries, pluginItems, topicItems],

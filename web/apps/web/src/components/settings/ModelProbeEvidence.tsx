@@ -13,7 +13,6 @@ const STATUS_STYLES = {
   skip: { icon: Minus, className: "text-muted-foreground", label: "跳过" },
 } as const
 
-/** 判定基准：宽松服务会静默吞掉未知参数，"没报错"不代表"参数生效"。 */
 export function BackendKindNotice({ strict }: { strict: boolean | null }) {
   if (strict === null) return null
   if (strict) {

@@ -80,8 +80,6 @@ func TestSessionEagerToolsReachModelAndCallMCP(t *testing.T) {
 		write(session, "mcp-tool-catalog.json", map[string]any{"personal-assistant": map[string]any{"tools": catalog}})
 	}
 	store := &sessionmcp.Store{DB: db, Workspace: workspace}
-	// The production connector enforces network policy; the local fixture does
-	// not need external DNS. Admission and dispatcher validation are unchanged.
 	dispatcher := sessionmcp.NewDispatcher(store, func(ctx context.Context, _ sessionmcp.Identity, a sessionmcp.Admission) (*mcp.ClientSession, error) {
 		return mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil).Connect(ctx, &mcp.StreamableClientTransport{Endpoint: a.URL}, nil)
 	})
@@ -258,7 +256,6 @@ func TestSessionEagerToolsReachModelAndCallMCP(t *testing.T) {
 	}
 	write("main", "mcp-tool-catalog.json", map[string]any{"personal-assistant": map[string]any{"tools": catalog}})
 
-	// A persisted lazy snapshot cannot hide changes in the next execution.
 	mcp.AddTool(remote, &mcp.Tool{Name: "new_marker", Description: "new marker"}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
 		return &mcp.CallToolResult{}, nil, nil
 	})
@@ -269,8 +266,6 @@ func TestSessionEagerToolsReachModelAndCallMCP(t *testing.T) {
 
 	write("main", "mcp-sources.json", []map[string]any{{"id": "personal-assistant", "url": mcpServer.URL, "exposure": "lazy", "eager_tools": []string{"send_user_message"}}})
 	checkCount(1)
-	// Catalog refresh changes the next spec; priority and overflow do not
-	// require a network discovery on every run.
 	for i := 0; i < 40; i++ {
 		name := fmt.Sprintf("tool_%02d", i)
 		catalog = append(catalog, &mcp.Tool{Name: name, InputSchema: map[string]any{"type": "object"}})

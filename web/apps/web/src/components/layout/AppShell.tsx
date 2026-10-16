@@ -89,13 +89,8 @@ function FixedBrowserPreviewSync() {
   return null
 }
 
-/** URL 里的页签名 → 右侧面板内部的页签 id。
- *
- * `/p/` 项目页用的是 `board`，普通对话页的看板页签内部叫 `vibe-board`。两处的
- * `right_panel=board` 应该是同一个意思，所以在这里对齐，不让用户去记两套名字。 */
 const RIGHT_PANEL_TAB_ALIASES: Record<string, string> = { board: "vibe-board" }
 
-/** `right_panel=board/12` → 页签 `vibe-board` + 看板卡片 12。 */
 function parseRightPanelParam(raw: string | null): {
   tabId?: string
   boardTaskId: number | null
@@ -138,22 +133,14 @@ export function AppShell() {
   const wasCompactScreenRef = useRef(false)
   const rightPanelRef = usePanelRef()
   const [isRightPanelResizing, setIsRightPanelResizing] = useState(false)
-  // 程序化 collapse/expand（ui-store 里的开合变化）期间置位，让折叠态变化能区分
-  // "用户拖拽把手"与"代码驱动"——跟 UnifiedShell.tsx 的 isSyncingPanelRef 同一个理由：
-  // 代码驱动的收起不该被当成用户主动关闭文件区上报，否则会把 auto-jump 永久关掉。
   const isSyncingRightPanelRef = useRef(false)
-  // null = 分栏挂载后还没回调过；第一次回调是初始布局，不是用户操作（见 handleLayoutChange）。
   const lastRightCollapsedRef = useRef<boolean | null>(null)
-  // 本次挂载里文件区最近一次展开时的宽度（百分比），重新展开时恢复它。
   const lastRightExpandedSizeRef = useRef<number | null>(null)
-  // 聊天列与文件区的宽度只记用户拖出来的值；开合由 ui-store 的 rightPanelCollapsed 决定，
-  // 挂载时按它选初始布局：收起就从收起态挂载，展开且记过宽度就用记下的宽度。
   const { defaultLayout: savedLayout, onLayoutChanged } = useDefaultLayout({
     id: "chat-route-main",
     onlySaveAfterUserInteractions: true,
     storage: safeLayoutStorage,
   })
-  // 分栏每次挂载（首次进入、从窄屏回到宽屏）都按当时的开合重算；窄屏时分栏不渲染。
   // biome-ignore lint/correctness/useExhaustiveDependencies: 只在分栏重新挂载时重算，开合变化由下面的 effect 驱动
   const initialLayout = useMemo(() => {
     if (rightCollapsed) return { [CENTER_PANEL_ID]: 100, [RIGHT_PANEL_ID]: 0 }
@@ -161,9 +148,6 @@ export function AppShell() {
   }, [isCompactScreen])
   const forceAutoJumpOffForCollapse = useUiStore((s) => s.forceAutoJumpOffForCollapse)
   const restoreAutoJumpIfForcedOff = useUiStore((s) => s.restoreAutoJumpIfForcedOff)
-  // 用户手动开合文件区（顶栏按钮、拖把手）：收起时记住用户当下的「自动打开文件」选择再
-  // 强制关闭，避免隐藏面板期间产物事件抢焦点；展开时只有它确实是被这次收起强制关掉的才
-  // 恢复，不是的话（比如用户在设置里显式关掉）不碰它。
   const handleRightPanelCollapsedChange = useCallback(
     (collapsed: boolean, source: "user" | "system") => {
       if (source !== "user") return
@@ -176,7 +160,6 @@ export function AppShell() {
   useEffect(() => {
     if (isCompactScreen && !wasCompactScreenRef.current) {
       setRightPanelCollapsed(true)
-      // 分栏卸载了，回到宽屏重新挂载时的第一次布局回调又是「初始布局」。
       lastRightCollapsedRef.current = null
     }
     wasCompactScreenRef.current = isCompactScreen
@@ -191,8 +174,6 @@ export function AppShell() {
     if (rightCollapsed) {
       panel.collapse()
     } else if (panel.isCollapsed()) {
-      // 不用 expand()：它只恢复这个分栏实例自己记下的上次宽度，从收起态挂载时没有记录，
-      // 会退回最小宽度。依次用本次展开过的宽度、记住的宽度、默认 45%。
       const size =
         lastRightExpandedSizeRef.current ?? savedLayout?.[RIGHT_PANEL_ID] ?? RIGHT_PANEL_DEFAULT_PERCENT
       panel.resize(`${size > 0 ? size : RIGHT_PANEL_DEFAULT_PERCENT}%`)
@@ -200,9 +181,6 @@ export function AppShell() {
     isSyncingRightPanelRef.current = false
   }, [isCompactScreen, rightCollapsed, rightPanelRef])
 
-  // 用户把把手拖到折叠档（或从折叠档拖出来）：库在拖拽中同步回调，代码驱动的
-  // collapse()/expand() 由 isSyncingRightPanelRef 挡掉；分栏挂载时的第一次回调是初始布局，
-  // 也不算用户操作。
   const handleLayoutChange = useCallback((layout: Layout) => {
     const rightSize = layout[RIGHT_PANEL_ID]
     if (rightSize !== undefined && rightSize > 0) lastRightExpandedSizeRef.current = rightSize
@@ -216,22 +194,18 @@ export function AppShell() {
     }
   }, [handleRightPanelCollapsedChange, rightPanelRef, setRightPanelCollapsed])
 
-  // 顶栏放在聊天列内部（与聊天正文同宽），让右侧文件区从最顶部起始。
   const chatHeader = (
     <UnifiedHeader
       centerContent={<SessionTitleBar />}
-      // ChatRouteBridge 也被方案会话布局复用：统计条只在 /chat/:sessionId 展示。
       trailingContent={showsSiteVisits(location) ? <SiteVisitsBadge /> : null}
       onRightPanelCollapsedChange={handleRightPanelCollapsedChange}
     />
   )
 
   return (
-    // 左侧栏外壳由路由外层的 ShellFrame（或方案会话的 DefaultLayout）常驻渲染。
     <>
       <FixedBrowserPreviewSync />
       {isCompactScreen ? (
-        // 窄屏只有一列：顶栏必须常驻，否则没有入口收起文件区。
         <div className="flex h-full min-w-0 flex-col overflow-hidden">
           {chatHeader}
           <div className="min-h-0 flex-1">

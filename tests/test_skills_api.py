@@ -28,7 +28,6 @@ def _make_client(tmp_path: Path) -> tuple[TestClient, str]:
     skills = tmp_path / "skills"
     workspace.mkdir()
     skills.mkdir()
-    # 预埋一个测试 skill
     demo = skills / make_skill_disk_path("demo", "skill")
     demo.mkdir(parents=True)
     (demo / "SKILL.md").write_text(
@@ -70,7 +69,6 @@ def test_get_skill_returns_stages_and_parallel_modes(tmp_path: Path) -> None:
     assert "stages" in body
     assert "parallel_modes" in body
 
-    # stages 结构：包含 id / name / 嵌套 steps[{n, label}]
     assert body["stages"] == [
         {
             "id": "planning",
@@ -87,7 +85,6 @@ def test_get_skill_returns_stages_and_parallel_modes(tmp_path: Path) -> None:
         },
     ]
 
-    # parallel_modes 结构：id / name / prompt_hint
     assert body["parallel_modes"] == [
         {"id": "defense", "name": "防御优先", "prompt_hint": "最大化生存"},
         {"id": "attack", "name": "攻击优先", "prompt_hint": "最大化毁伤"},
@@ -113,7 +110,6 @@ def test_get_skill_without_stages_returns_empty_arrays(tmp_path: Path) -> None:
     resp = client.get("/api/skills/demo/plain", headers=_auth(user.id))
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    # 未声明的 skill：返回空 list 而不是 null 或缺失
     assert body["stages"] == []
     assert body["parallel_modes"] == []
 

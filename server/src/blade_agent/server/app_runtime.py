@@ -66,8 +66,6 @@ def inject_analytics_into_archive(archive: bytes, *, endpoint: str, app_id: str)
                 try:
                     text = content.decode("utf-8")
                 except UnicodeDecodeError:
-                    # Do not rewrite a page whose declared encoding we cannot
-                    # preserve; analytics must never corrupt the application.
                     text = ""
                 if text and _ANALYTICS_MARKER not in text:
                     close = text.lower().rfind("</body>")

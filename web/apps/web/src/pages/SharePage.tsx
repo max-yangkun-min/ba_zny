@@ -21,7 +21,6 @@ export function SharePage({ token }: SharePageProps) {
       try {
         const turns = await sessionsApi.getSharedSession(token)
         if (cancelled) return
-        // 分享页只展示历史：静态会话，不连 socket、不请求会话详情。
         sessionRegistry.registerStatic(
           sessionId,
           AgentSession.fromTurns(sessionId, turns, { viewerRole: "viewer" }),

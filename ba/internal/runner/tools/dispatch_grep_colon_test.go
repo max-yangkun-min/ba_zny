@@ -40,8 +40,6 @@ func TestGrepPOSIXColonPaths(t *testing.T) {
 	}
 }
 
-// Run the dispatcher's actual shell command with a PATH containing exactly one
-// search binary, so the fallback is exercised even when rg is installed.
 type grepColonCommandEnvironment struct {
 	fakeEnvironment
 	searchPath string

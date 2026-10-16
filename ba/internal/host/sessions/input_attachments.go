@@ -70,7 +70,7 @@ func PrepareInputAttachments(ctx context.Context, workspace, sid string, content
 			}
 			if err != nil {
 				continue
-			} // Missing/removed attachments retain their visible file reference.
+			}
 			seen[path] = true
 			if len(payload) > 10*1024*1024 {
 				omitted = append(omitted, "[图片未发送给模型: "+path+"]\n原因: 图片文件超过大小限制。图片已保存到工作区路径: "+path)

@@ -15,7 +15,6 @@ _RETIRED_COLUMNS = ("template_id", "primary_skill_id", "bound_skill_id", "entry_
 
 def upgrade() -> None:
     connection = op.get_bind()
-    # Older unversioned SQLite databases may never have had these columns.
     columns = {
         column["name"] for column in sa.inspect(connection).get_columns("sessions")
     }
@@ -43,8 +42,6 @@ def upgrade() -> None:
             ("", "default", "software_factory", "vibe-coding-v2")
         ),
     )
-    # The old skill-editor template represents an active builtin Solution.
-    # Preserve that feature without retaining its template alias at runtime.
     if "template_id" in columns:
         sessions.append_column(sa.column("template_id", sa.Text()))
         skill_editor = sessions.c.template_id == "skill_editor"
@@ -64,8 +61,6 @@ def upgrade() -> None:
                 biz_role_id=sa.func.coalesce(sessions.c.biz_role_id, "default"),
             )
         )
-    # Structured identities are authoritative. Active legacy Solution IDs stay
-    # for the existing filesystem-aware identity migration (including snapshots).
     connection.execute(
         sessions.update()
         .where(sa.and_(missing_identity, plain_or_retired))

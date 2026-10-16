@@ -60,16 +60,13 @@ export function inferToolStatus(
   try {
     const parsed = JSON.parse(resultStr)
     if (typeof parsed === "object" && parsed !== null) {
-      // Direct error: {"error": "..."}
       if ("error" in parsed && parsed.error) return "error"
-      // 部分工具把输出包装为 {"result": {"error": "..."}, ...}
       const nested = parsed.result
       if (typeof nested === "object" && nested !== null && "error" in nested && nested.error) {
         return "error"
       }
     }
   } catch {
-    // not JSON, treat as success
   }
   return "done"
 }

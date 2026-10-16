@@ -13,8 +13,6 @@ interface AppCrashBoundaryState {
   componentStack: string
   copied: boolean
   error: Error | null
-  // 命中「旧标签页拉不到新 chunk」时先置为 true 渲染空白，等待自动刷新；
-  // 若刷新被防抖跳过（真正持续的错误），再回退为 false 展示崩溃页。
   reloading: boolean
 }
 
@@ -58,8 +56,6 @@ export class AppCrashBoundary extends Component<
   componentDidCatch(error: Error, info: ErrorInfo) {
     const componentStack = info.componentStack ?? ""
 
-    // 发版后旧标签页拉不到新 chunk：静默刷新一次恢复，不上报、不展示崩溃页。
-    // 仅当刷新被防抖跳过（说明是持续错误而非发版）时才回退到崩溃页。
     if (isStaleChunkError(error)) {
       if (reloadForStaleChunk()) {
         return
@@ -112,7 +108,6 @@ export class AppCrashBoundary extends Component<
       return children
     }
 
-    // 等待自动刷新期间渲染空白，避免崩溃页一闪而过
     if (reloading) {
       return null
     }

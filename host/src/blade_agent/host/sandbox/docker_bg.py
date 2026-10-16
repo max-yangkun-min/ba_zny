@@ -39,17 +39,12 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Foreground and background execution used to share one script by coincidence.
-# Their contracts are opposites — foreground streams stdout back through the
-# exec stream and emits a control line, background redirects into a log file and
-# reports via result.json — so they are now two scripts with two mounts.
 FG_WRAPPER_CONTAINER_PATH = "/var/blade/_fg_wrapper.sh"
 BG_WRAPPER_CONTAINER_PATH = "/var/blade/_bg_wrapper.sh"
 BACKGROUND_MOUNT_PATH = "/var/blade/bg"
 BACKGROUND_LOG_PATH_PREFIX = WORKSPACE_PARENT_PATH
 HEARTBEAT_FILE = "/tmp/.blade_last_active"
 
-# Old names kept for the foreground path and existing mount wiring.
 WRAPPER_CONTAINER_PATH = FG_WRAPPER_CONTAINER_PATH
 SUPERVISOR_CONTAINER_PATH = FG_WRAPPER_CONTAINER_PATH
 
@@ -177,7 +172,6 @@ class DockerBackgroundMixin:
         logger.warning("后台任务身份探测失败，但容器仍在运行，稍后重试")
         return Probe.UNKNOWN
 
-    # --- paths ---------------------------------------------------------------
 
     def _background_container_root(self) -> str:
         if self._user_home_host_path is not None:
@@ -236,7 +230,6 @@ class DockerBackgroundMixin:
     def _prepare_bg_wrapper_script(self) -> Path:
         return self._stage_wrapper("_bg_wrapper.sh", "bg_wrapper.sh")
 
-    # Keep old name as alias for callers that reference it
     _prepare_supervisor_script = _prepare_wrapper_script
 
     def _bg_wrapper_mount_source(
@@ -361,7 +354,6 @@ class DockerBackgroundMixin:
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(client.close(), timeout=1.0)
 
-    # --- lifecycle -----------------------------------------------------------
 
     async def start_background(
         self,
@@ -401,8 +393,6 @@ class DockerBackgroundMixin:
             "BLADE_BG_ROOT": self._background_container_root(),
         }
         try:
-            # Preflight belongs in the launching shell so a missing wrapper or
-            # setsid is reported; detached child I/O must not retain RPC pipes.
             result = await self._background_daemon_command(
                 container, sandbox_type,
                 [
@@ -431,8 +421,6 @@ class DockerBackgroundMixin:
                 workdir=self.CONTAINER_SESSION_DIR,
             )
             exec_id = resp["Id"] if isinstance(resp, dict) else resp
-            # Detached: nothing to read, nothing to keep alive. The wrapper
-            # redirects its own output into the bind-mounted log file.
             await docker_to_thread(
                 timed_call, "background.start.docker.exec_start", api.exec_start,
                 exec_id, detach=True,
@@ -440,7 +428,6 @@ class DockerBackgroundMixin:
         except Exception as exc:
             _raise_comm_error(f"启动后台任务失败: {exc}", exc)
 
-    # --- identity ------------------------------------------------------------
 
     async def probe_background_identities(
         self,
@@ -525,7 +512,6 @@ class DockerBackgroundMixin:
             return False
         return exit_code == 0
 
-    # Legacy name retained for the sandbox capability probe.
     def _tracker_check_container_alive(self) -> bool:
         container = self._containers.get("default")
         if container is None:
@@ -545,7 +531,6 @@ class DockerBackgroundMixin:
             return True
         return getattr(container, "status", None) == "running"
 
-    # --- reads ---------------------------------------------------------------
 
     async def read_background_status(self, bg_id: str) -> dict[str, Any] | None:
         task_dir = self._background_dir(bg_id)
@@ -573,9 +558,6 @@ class DockerBackgroundMixin:
                 return normalized
             return "\n".join(normalized.splitlines()[-max(tail, 0) :])
 
-        # 宿主文件读取，不是 Docker 调用，而且日志可以涨到 2 GiB 的容器预算。
-        # 放 Docker 池会占满槽位、把容器创建/exec/恢复排在后面；放默认 executor
-        # 会去挤聊天热路径那八个线程。两边都不能放，走 support 池。
         return await sandbox_support_to_thread(_read)
 
 

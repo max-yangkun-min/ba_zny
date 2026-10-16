@@ -82,7 +82,6 @@ class VolcengineAsrBridge:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            # 连接异常可能包含管理员填写的 user-info/query 凭据；只记录类型并向上层返回固定文案。
             self._ws = None
             log.warning("volcengine asr start failed: %s", type(exc).__name__)
             raise RuntimeError("无法连接豆包 Seed-ASR 服务") from exc

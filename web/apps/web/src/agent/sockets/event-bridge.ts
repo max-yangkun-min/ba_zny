@@ -1,12 +1,3 @@
-/**
- * 内置 Web 的产品事件路由：只处理**非会话**的实时事件（屏幕帧、看板、群聊房间、会话新建广播、
- * 技能变化），以及把 SessionHub 的连接状态与 Hub 级运行事件翻译成界面状态（连接横幅、会话列表缓存、
- * 任务完成通知）。
- *
- * 会话事件（turn:*、chat:*、system:error、session:updated、session:rewind、task:*、artifact:*、bg:*、
- * workspace:files_changed、replay:input_mismatch、system:notification）只由 agent-client 的 SessionHub
- * 监听一次；这里**不**对它们 `socket.on`（#3060 I5）。会话内的副作用见 agent/runtime/session-effects.ts。
- */
 import {
   type BladeClient,
   type ConnectionStatus,
@@ -78,7 +69,6 @@ type AgentBoardFileOpEvent = {
   created_at: string
 }
 
-/** session:updated 载荷（Hub 级事件原文加上 session_id），看板等不在列表里的会话由页面自己消费。 */
 export type SessionUpdatedEvent = {
   session_id?: string
   intent?: string
@@ -97,7 +87,6 @@ export function getCaptureFrame(streamId: string): CaptureFrameEvent | null {
   return captureFrameCache.get(streamId) ?? null
 }
 
-/** 已经据此失效过会话列表的看板任务会话，避免每次卡片状态变化都重拉。 */
 const seenBoardTaskSessions = new Set<string>()
 
 function hasAuthenticatedSession(client: BladeClient) {
@@ -109,10 +98,6 @@ function hasAuthenticatedSession(client: BladeClient) {
   return Boolean(hasValue(storedToken) || hasValue(socketAuthToken) || user)
 }
 
-/**
- * 新会话广播带完整会话对象（与列表项同形）时直接插进已加载的列表首页，不回拉；
- * 判断不了它属于哪些列表时（缺 Solution 身份）退回失效。
- */
 function insertCreatedSession(session: SessionInfo): boolean {
   const queryClient = getSessionQueryClient()
   if (!queryClient) return true
@@ -145,13 +130,11 @@ function insertCreatedSession(session: SessionInfo): boolean {
       { queryKey: queryKeys.chatGroups.sessions(session.chat_group_id) },
       insert,
     )
-    // 分组的会话计数变了
     invalidateChatGroupQueries()
   }
   return true
 }
 
-/** Hub 级 session:updated → 会话缓存。只改写已知字段，不回拉详情。 */
 function applySessionUpdated(event: SessionHubEvents["sessionUpdated"]) {
   const data = event.data as SessionUpdatedEvent
   const patch: Partial<SessionInfo> = {}
@@ -180,7 +163,6 @@ export class AppEventRouter {
   private readonly sessionCreatedListeners = new Set<(session: SessionInfo | undefined) => void>()
   private readonly detachers: Array<() => void> = []
   private wasConnected = false
-  /** 这一次连接尝试开始的时间：握手期间取完的列表不需要补拉（窗口只有握手那几十毫秒）。 */
   private connectAttemptStartedAt = Date.now()
 
   constructor(private readonly client: BladeClient) {
@@ -190,7 +172,6 @@ export class AppEventRouter {
       hub.holdConnection()
       this.detachers.push(onSocketConnectionReleased(() => {
         this.syncNotificationIdentity()
-        // 身份确认后才决定连不连：没有登录就只放开门控，不用旧凭证去连。
         hub.releaseConnection({ connect: hasAuthenticatedSession(client) })
       }))
     }
@@ -221,8 +202,6 @@ export class AppEventRouter {
   private syncNotificationIdentity() {
     if (isSocketConnectionHeld()) return
     const userId = useAuthStore.getState().user?.id
-    // Extension hosts own authentication outside auth-store and rebuild this router on
-    // logout/server changes. The router is their identity boundary.
     setTaskNotificationIdentity(hasAuthenticatedSession(this.client) ? (userId ?? this) : null)
     void loadTaskNotificationPrefs()
   }
@@ -236,17 +215,13 @@ export class AppEventRouter {
     }
     if (this.wasConnected) return
     this.wasConnected = true
-    // 首次连接与重连都补拉连接窗口内可能漏掉的新会话：只刷新在这次连接尝试开始之前就已取完的分页列表，
-    // 不拉全量；握手期间才返回的列表已经足够新，再拉一次只是重复请求。
     refreshSessionListsFetchedBefore(this.connectAttemptStartedAt)
-    // 新连接的 sid 不在任何看板项目 / 群聊房间里：仍被页面订阅的重新加入。
     for (const projectId of this.boardProjectRefCounts.keys()) {
       this.socket.emit(
         "agent-board:project:subscribe",
         { project_id: projectId },
         (response: { ok?: boolean }) => {
           if (!response?.ok) return
-          // 入房间后补取断线期间的变更，后续更新由房间事件继续同步。
           const queryClient = getSessionQueryClient()
           void queryClient?.invalidateQueries({ queryKey: ["agent-board", "project", String(projectId)] })
           void queryClient?.invalidateQueries({ queryKey: ["agent-board", "projects"] })
@@ -260,7 +235,6 @@ export class AppEventRouter {
 
   private handleRunEnded(event: SessionHubEvents["runEnded"]) {
     patchSessionCaches(event.sessionId, { status: sessionStatusFromChatEnd(event.status ?? "completed") })
-    // 只有主运行的两种需要用户处理的终态才通知；排队确认与订阅时重发的旧终态不是新完成。
     const kind: TaskNotifyKind | null =
       event.status === "paused" ? "waiting_input" : event.status === "completed" ? "completed" : null
     if (kind && !event.queued && !event.replayed) {
@@ -315,8 +289,6 @@ export class AppEventRouter {
       invalidateSessionLists()
     })
 
-    // 派看板任务会连带建一条会话，而卡片变化事件是这条会话出现的唯一实时信号：项目会话列表没有轮询，
-    // 不失效它的话新任务要刷新才会出现在左侧对话列表里。只在第一次见到某条会话时失效。
     on("agent-board:board-task:changed", (data: AgentBoardBoardTaskChangedEvent) => {
       const projectId = data?.project_id
       const sessionId = data?.task?.session_id
@@ -338,16 +310,11 @@ export class AppEventRouter {
     })
   }
 
-  /** 需要实时连接（看板、群聊页面在没有会话时也要收事件）。 */
   private ensureConnected() {
     if (!hasAuthenticatedSession(this.client)) return
     this.client.hub.ensureConnected()
   }
 
-  /**
-   * 只要一个会话的运行状态（列表状态、完成通知），不加载内容。用于看板卡片、后台建出的会话等。
-   * 一直保持到换身份。
-   */
   watchSessionStatus(sessionId: string) {
     sessionRegistry.watchStatus(sessionId)
   }
@@ -371,10 +338,6 @@ export class AppEventRouter {
     }
   }
 
-  /**
-   * 订阅一个群聊房间的实时广播。引用计数：同一个房间可能被列表和房间视图同时订阅，先退出的那个
-   * 不该把另一个的广播一起掐掉。
-   */
   subscribeChatRoom(roomId: string) {
     this.ensureConnected()
     const prev = this.chatRoomRefCounts.get(roomId) ?? 0
@@ -411,7 +374,6 @@ export class AppEventRouter {
     return this.listen("room:members_changed", handler)
   }
 
-  /** 自己被移出协同空间。服务端同时会把我们的 sid 踢出实时房间。 */
   onChatRoomEvicted(handler: (data: { room_id?: string }) => void) {
     return this.listen("room:evicted", handler)
   }
@@ -424,10 +386,6 @@ export class AppEventRouter {
     return this.listen("agent-board:file-op", handler)
   }
 
-  /**
-   * 会话属性变更（智能体意图、状态等）。事件由 SessionHub 统一接收，这里转成原始载荷形态交给页面；
-   * 看板任务这类不在侧栏列表里的会话由页面自行消费。
-   */
   onSessionUpdated(handler: (data: SessionUpdatedEvent) => void) {
     this.sessionUpdatedListeners.add(handler)
     return () => {
@@ -435,10 +393,6 @@ export class AppEventRouter {
     }
   }
 
-  /**
-   * 任意已订阅（完整或状态订阅）会话的运行开始 / 结束。事件由 SessionHub 统一接收，这里转给页面
-   * （看板卡片状态等），页面不要自己 `socket.on("chat:*")`。
-   */
   onRunStarted(handler: (event: { session_id: string }) => void) {
     return this.client.hub.on("runStarted", ({ sessionId }) => handler({ session_id: sessionId }))
   }
@@ -447,7 +401,6 @@ export class AppEventRouter {
     return this.client.hub.on("runEnded", ({ sessionId, status }) => handler({ session_id: sessionId, status }))
   }
 
-  /** 新会话广播（用户级）。载荷带会话对象时给出，旧后端只有 id 时为 undefined。 */
   onSessionCreated(handler: (session: SessionInfo | undefined) => void) {
     this.sessionCreatedListeners.add(handler)
     return () => {
@@ -455,7 +408,6 @@ export class AppEventRouter {
     }
   }
 
-  /** 第一方 Web 精简模式：不订阅 token 级事件（运行中的会话等这一轮结束再切换）。 */
   setStreamTokens(streamTokens: boolean) {
     this.client.hub.setStreamTokens(streamTokens)
   }
@@ -476,10 +428,6 @@ export class AppEventRouter {
     this.sessionCreatedListeners.clear()
   }
 
-  /**
-   * 非会话的产品事件（语音识别 asr:* 等）的收发。会话事件不要在这里监听：它们只由 SessionHub 消费，
-   * 需要时订阅 AgentSession 的语义事件。
-   */
   // biome-ignore lint/suspicious/noExplicitAny: socket.io listeners are event-specific and forwarded transparently.
   on(event: string, listener: (...args: any[]) => void) {
     this.socket.on(event, listener)

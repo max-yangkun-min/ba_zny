@@ -25,8 +25,6 @@ type planReviewer struct {
 
 func (r *runState) startReview() *planReviewer {
 	e := r.e
-	// The plan model must never hold up an ordinary LLM/tool step. Keep only
-	// the newest queued conversation, then join the worker before run_end.
 	p := &planReviewer{r: r}
 	reviewCtx, cancelReview := context.WithCancel(r.workCtx)
 	p.cancel = cancelReview
@@ -101,8 +99,6 @@ func (p *planReviewer) collect() error {
 func (p *planReviewer) finalize() error {
 	r := p.r
 	if r.handle.Rewound() {
-		// A rewind moved the branch: a plan update appended now would hang
-		// off the abandoned tip and undo the rewind, so drop pending reviews.
 		if !p.closed {
 			p.cancel()
 			close(p.requests)

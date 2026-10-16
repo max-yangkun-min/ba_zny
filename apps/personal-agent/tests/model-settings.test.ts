@@ -155,7 +155,6 @@ test('管理员目录中的个人模型和独有档位不能成为全局配置',
 test('凭据被拒的账号不阻塞统一配置，瞬时失败则阻止改配置', async () => {
   const s = setup();
   try {
-    // A leftover account whose credentials the server explicitly refused.
     const rejected = () => new BladeApiError(new Response('{"detail":"invalid token"}', { status: 401 }), 'invalid token');
     s.engine.blade.client = owner => ({ auth: { getMe: async () => ({ is_admin: owner === 'admin' }) },
       models: { list: async () => { if (owner === 'bob') throw rejected(); return catalog; } } }) as unknown as BladeClient;
@@ -173,7 +172,6 @@ test('凭据被拒的账号不阻塞统一配置，瞬时失败则阻止改配�
     await assert.rejects(s.caller('admin').modelSettings.save({ model: 'fast', reasoningLevel: null }), /网络超时/);
     assert.equal(s.store.modelSettings()?.model, 'smart', '瞬时失败不得改掉已保存的配置');
 
-    // The caller's own rejection is surfaced too, not silently narrowed.
     s.engine.blade.client = () => ({ auth: { getMe: async () => ({ is_admin: true }) },
       models: { list: async () => { throw rejected(); } } }) as unknown as BladeClient;
     await assert.rejects(s.caller('admin').modelSettings.get(), /invalid token/);

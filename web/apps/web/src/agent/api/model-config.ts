@@ -13,13 +13,6 @@ export type ThinkingRequestFormat =
 
 export type ModelAuthMode = "current_user" | "fixed_key" | "none"
 
-/**
- * 「关掉思考」在各方言里不是同一个请求，必须区分开：
- * - disable：发送明确关闭开关，是真关（如 `thinking.type=disabled`）
- * - effort_none：接口仍开着，只要求最低强度，服务端可能仍输出思考
- * - omit：没有任何可发送的开关，无法保证关闭
- * - unsupported：服务端强制思考，不应提供关闭选项
- */
 export type ThinkingOffMode = "disable" | "effort_none" | "omit" | "unsupported"
 
 export interface RuntimeModelService {
@@ -32,7 +25,6 @@ export interface RuntimeModelService {
   thinking_off_mode_label: string
   thinking_off_supported: boolean
   auth_mode: ModelAuthMode
-  /** 服务级方言只是新增模型条目时的默认值，模型级选择优先。 */
   dialect: string
   suggested_dialect: string
   suggested_matched_by: DialectMatchedBy
@@ -66,7 +58,6 @@ export interface RuntimeModelDetails {
   supports_vision: boolean
   supports_reasoning: boolean
   reasoning_capability_probed: boolean
-  /** "" 表示跟随服务默认；effective_* 是实际生效值。 */
   dialect: string
   effective_dialect: string
   dialect_matched_by: DialectMatchedBy
@@ -75,9 +66,7 @@ export interface RuntimeModelDetails {
   reasoning_level: string
   reasoning_effort_map: Record<string, string | null>
   effective_reasoning_effort_map: Record<string, string | null>
-  /** "" 表示跟随方言推导；探测出服务端强制思考时为 "unsupported"。 */
   thinking_off_mode: string
-  /** 后端解析后的关闭方式，已包含 Provider 级的 format 覆盖。 */
   effective_thinking_off_mode: ThinkingOffMode
   supports_developer_role: boolean
   supports_reasoning_effort: boolean
@@ -184,13 +173,11 @@ export interface ProbeResult {
 export interface ProbeReport {
   model: string
   base_url: string
-  /** true=严格后端（拒绝未知字段），false=宽松后端（静默吞掉）。 */
   strict_backend: boolean | null
   results: ProbeResult[]
   suggested_config: Record<string, unknown>
   warnings: string[]
   credential: string
-  /** 探测到的思考格式对应的方言，应用时直接写入模型配置。 */
   suggested_dialect: string
 }
 
@@ -212,7 +199,6 @@ export interface ProbeRun {
 export interface DryRunResult {
   request_body: Record<string, unknown>
   request_url: string
-  /** 这个请求会用哪个身份发出：平台固定密钥还是发起人自己的访问令牌。 */
   credential: string
   decision_trace: Record<string, unknown>
   repairs: Array<{ kind: string; detail: string }>
@@ -243,7 +229,6 @@ export interface ModelConfigProbe {
 export interface ModelCandidatesRequest {
   service: UpdateRuntimeModelService
   headers?: Record<string, string>
-  /** 编辑已保存 Provider 时传其 ID，草稿未填密钥时复用该 Provider 的已存密钥。 */
   provider_id?: string | null
 }
 
@@ -433,7 +418,6 @@ export function applyModelProbeSuite(
 }
 
 export interface DryRunRequest extends ModelConfigProbe {
-  /** 未保存的参数草稿：预览跟随表单实时更新，不落库。 */
   draft_params?: Record<string, unknown>
 }
 

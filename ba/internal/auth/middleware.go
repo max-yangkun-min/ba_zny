@@ -104,11 +104,6 @@ func requireSessionWithQueryToken(client *Client, database *sql.DB, next http.Ha
 			writeAuthError(w, status, message)
 			return
 		}
-		// Authorize the same canonical path segment that route handlers load.
-		// Some tests and adapters call a handler without a ServeMux, so
-		// PathValue can be empty even when the URL contains /api/sessions/{id}.
-		// Falling back to query session_id first would let a caller authorize one
-		// session and have the downstream handler load another one.
 		sessionID := sessionIDForRequest(r)
 		var owner sql.NullString
 		var shared bool
@@ -118,8 +113,6 @@ func requireSessionWithQueryToken(client *Client, database *sql.DB, next http.Ha
 			return
 		}
 		if err != nil {
-			// The response body is deliberately opaque, so this is the only
-			// place the real failure is still available.
 			diag.Report("session_owner_lookup", err, diag.Fields{
 				Route: r.URL.Path, SessionID: sessionID, UserID: userID,
 			})
@@ -129,7 +122,6 @@ func requireSessionWithQueryToken(client *Client, database *sql.DB, next http.Ha
 		allowed := owner.Valid && owner.String == userID
 		if !owned {
 			if allowed {
-				// Owner access is canonical and does not require a project row.
 			} else if shared {
 				allowed = true
 			} else {
@@ -183,9 +175,6 @@ func sessionIDForRequest(r *http.Request) string {
 	return r.URL.Query().Get("session_id")
 }
 
-// writeAuthError preserves FastAPI's JSON error envelope.  A number of
-// clients (including the browser extension) decode authentication failures as
-// JSON and use the detail to decide whether to refresh credentials.
 func writeAuthError(w http.ResponseWriter, status int, detail string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)

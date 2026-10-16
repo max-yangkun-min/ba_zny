@@ -41,7 +41,6 @@ func TestBoardTaskSummaryHandler(t *testing.T) {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
 
-	// A user who belongs to no project gets an empty list, not null.
 	empty := call(t, NewBoardTaskSummaryHandler(store, extraAuthClient(t, "u2")).Handler(),
 		http.MethodGet, boardTaskSummaryPath, "", nil)
 	if empty.Code != http.StatusOK || strings.TrimSpace(empty.Body.String()) != `{"projects":[]}` {

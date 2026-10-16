@@ -1,7 +1,4 @@
 import { executeScript } from "../control.js";
-// 动作：滚动（滚到 ref 元素 或 按像素滚窗口）。
-// 拆分自 background.js（见 docs/specs/260710-browser-control-optimization/background-refactor-plan.md）。
-// 需求 9（容器内增量滚动 / mouseWheel）的落点。
 import { parseFrameRef } from "../util.js";
 import { moveCursorToRef } from "./cursor.js";
 

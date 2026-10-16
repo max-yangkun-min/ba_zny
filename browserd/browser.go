@@ -1,10 +1,3 @@
-// browser.go：headless Chrome 的生命周期与 CDP 基础操作。
-// 移植自 Roam(ttmux) backend/browser/browser.go，沙盒化改动：
-//   - 永远无头（沙盒无显示器），删平台判断（WSL/macOS）；
-//   - CDP 端口固定（沙盒内独占，无需自动换端口/持久化记录）；
-//   - 启动参数用 M0 实测定稿的裁剪集（进程 13→5-6，cgroup 内存 ~124MB@4tab）；
-//   - 拉起后设 oom_score_adj=1000：配额顶满时内核先杀 Chrome（可无感重启），
-//     而不是用户的 dev server。
 package main
 
 import (
@@ -31,51 +24,25 @@ import (
 // CDPBase 是 Chrome 远程调试根地址，沙盒内固定本机端口。
 var CDPBase = envOr("BLADE_CHROME_CDP", "http://127.0.0.1:9222")
 
-// cdpHTTP 给所有打向 Chrome 的 HTTP 调用兜一个超时。http.Get / http.DefaultClient
-// 没有超时，而 Chrome 会进入"TCP 还 accept、HTTP 不回包"的半死状态（内存压力下实际
-// 发生过，/health 的 lastErr 就是为这类情况准备的）。认证同步是在 browserAuthMu 里
-// 发这些请求的，一旦永久挂住，锁跟着永不释放，launchChrome 和 Shutdown 里的
-// resetBrowserAuthSync 会连同 launchMu / procMu 一起被拖死。
-//
-// DisableKeepAlives：不留 HTTP 连接池。CDP 端口上的连接数会被 hibernate.go 的
-// cdpClientCount() 当成"有没有外部客户端在用"的信号（见 hibernateTick 注释）；
-// 默认 keep-alive 会让 alive()/listPagesOK() 这类频繁调用在 Chrome 那头留一个
-// 长期 ESTABLISHED 的连接，但它不属于 trackCDPConn 记的 ourCDPConns（那个只认
-// WebSocket 连接），也不是真的"外部客户端"——不关掉的话，只要 browserd 自己
-// 刚好查过一次 CDP，hibernateTick 就会把这个连接误判成账不上的外部访问，整轮
-// 跳过，冻结节流形同虚设。回环连接本身握手代价可以忽略，不担心关掉 keep-alive
-// 的性能影响。
 var cdpHTTP = &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
 
-// cdpDialer 同理，给 CDP WebSocket 握手一个比 gorilla 默认值（45s）更贴合本地回环的上限。
 var cdpDialer = &websocket.Dialer{HandshakeTimeout: 10 * time.Second}
 
-// 仅登记「本进程亲手拉起」的 Chrome，用于回收；附着到已存在的 Chrome 时为 nil，不回收。
 var (
 	procMu sync.Mutex
 	chrome *exec.Cmd
 
-	// chromePgid 是「本进程亲手拉起的」那个 Chrome 进程组的 gid（Setpgid:true 下
-	// gid == 主进程 pid）。reapChildren() 只对这一个进程组调用 wait4(-pgid)，
-	// 不是全局 wait4(-1)——browserd 还会用 exec.Command(...).CombinedOutput()
-	// 跑 ffmpeg（见 record.go），那是完全独立的进程组；如果收尸用 wait4(-1) 抢
-	// 收所有子进程，会跟 ffmpeg 自己的 Cmd.Wait() 打架，偶发把编码成功的 ffmpeg
-	// 收尸成"等不到子进程"的报错（Codex review 抓到的真实 P1）。
 	chromePgid int
 
-	launchMu   sync.Mutex // 串行化拉起，避免并发同时各拉一个
-	lastLaunch time.Time  // 冷却防抖：端口没起来时别每次请求都重开
+	launchMu   sync.Mutex
+	lastLaunch time.Time
 
-	// oomBackoffUntil：疑似被系统 OOM killer 杀死后的退避截止时刻。压测实锤：
-	// 内存紧张时立刻重启 Chrome 大概率几秒内又被杀（46 次杀进程/4 分钟，8 并发
-	// 场景），纯粹空转浪费 CPU 并制造更多 chrome-cli 请求撞见"Chrome 刚死"的
-	// 窗口。命中 SIGKILL 就多等一会儿，给内存喘口气，而不是无脑立刻再拉起。
 	oomBackoffUntil time.Time
 
 	statusMu    sync.Mutex
-	lastErr     string // 最近一次 ensureChrome 失败原因，供 /health 回显
-	profileWarn string // 持久 profile 回退警告：粘性，不随启动成功清除（成功≠持久化在生效）
-	profileUsed string // 当前 Chrome 实际使用的 user-data-dir，供 /health 回显
+	lastErr     string
+	profileWarn string
+	profileUsed string
 )
 
 func setLastErr(s string) { statusMu.Lock(); lastErr = s; statusMu.Unlock() }
@@ -99,8 +66,6 @@ func cdpPort() int {
 	return 9222
 }
 
-// chromeExecutable 探测 Chrome 可执行文件：env 显式指定 > 沙盒预装 Playwright 的
-// headless_shell（最瘦）> 完整版 chromium > PATH。
 func chromeExecutable() string {
 	if v := os.Getenv("CHROME_BIN"); v != "" {
 		if _, err := os.Stat(v); err == nil {
@@ -115,7 +80,7 @@ func chromeExecutable() string {
 		filepath.Join(playwrightRoot, "chromium-*", "chrome-linux64", "chrome"),
 	} {
 		if m, _ := filepath.Glob(pattern); len(m) > 0 {
-			return m[len(m)-1] // 多版本取最新
+			return m[len(m)-1]
 		}
 	}
 	for _, name := range []string{"chromium", "chromium-browser", "google-chrome"} {
@@ -146,10 +111,7 @@ type browserAuthConfig struct {
 var (
 	browserAuthMu          sync.Mutex
 	browserAuthFingerprint [sha256.Size]byte
-	// browserAuthApplied：当前 fingerprint 的 cookie 是否已经写进去了。cookie 装的是
-	// 不会过期的 PAT，写一次就一直有效，所以不需要按 origin 记状态、也不需要定期重写。
 	browserAuthApplied bool
-	// browserAuthSyncing：后台同步是否正在进行，见 syncBrowserAuthBestEffort。
 	browserAuthSyncing atomic.Bool
 )
 
@@ -165,18 +127,6 @@ func resetBrowserAuthSync() {
 	browserAuthMu.Unlock()
 }
 
-// syncBrowserAuth 把 provider 写入的当前用户认证状态写成 cookie。
-//
-// 为什么是 cookie 而不是 localStorage：沙盒 Chrome 要用这份登录态的场合是**导航**
-// （SDK 弹出的授权页），而导航带不了 Authorization 头，localStorage 也不参与导航。
-// 历史实现为此绕出过一条 fetch + document.write 的假导航链路，那条链路把服务端下发
-// 的 CSP 一起丢掉了，最终表现是授权页的收尾脚本被 CSP 挡住、窗口关不掉也发不出消息。
-// 换成 cookie 之后导航天然带鉴权，那一整套（引导标签、等文档落地、按 origin 退避、
-// 已同步 origin 记录）都不再需要。
-//
-// cookie 限定在 Server 的授权页路径下（见 CookiePath）。cookie 按域名共享、不区分
-// 端口，不限路径的话，沙盒里智能体开发的应用页（另一个端口）也能带着它调 Server 的
-// 任意接口，授权这道关就形同虚设了。
 func syncBrowserAuth() error {
 	browserAuthMu.Lock()
 	defer browserAuthMu.Unlock()
@@ -208,8 +158,6 @@ func syncBrowserAuth() error {
 		return fmt.Errorf("浏览器认证配置缺少 cookie 名或路径")
 	}
 
-	// Token 为空表示清除登录态：写一条已经过期的同名 cookie，浏览器收到就把它删掉。
-	// 不用 Storage.clearCookies——那会连沙盒里其它站点的 cookie 一起清掉。
 	expires := time.Now().Add(browserAuthCookieMaxAge)
 	if config.Token == "" {
 		expires = time.Now().Add(-time.Hour)
@@ -247,8 +195,6 @@ func syncBrowserAuth() error {
 	return nil
 }
 
-// withBrowser 连到 Chrome 的浏览器级 CDP 端点，执行 fn 后断开。cookie 是浏览器级
-// 状态，不依赖任何标签页，所以这里不需要（也不该）去开一个标签。
 func withBrowser(fn func(*cdp) error) error {
 	resp, err := cdpHTTP.Get(CDPBase + "/json/version")
 	if err != nil {
@@ -277,17 +223,7 @@ func withBrowser(fn func(*cdp) error) error {
 	return fn(&cdp{ws: back})
 }
 
-// syncBrowserAuthBestEffort 同步一次登录态，错误只记日志。
-//
-// background 决定放不放后台：写入路径可能要开一个引导标签并等它加载（见
-// updateBrowserAuthStorage），常规调用方是各 HTTP handler 里的 ensureChrome，不该为
-// 此多等几百毫秒。但 Chrome 刚拉起来那一次必须同步做完——那正是"用户第一次点开应用"
-// 的路径：POST /tabs 先 ensureChrome、紧接着就把应用页开出去，而应用弹出的授权页一
-// 加载就读 localStorage。放后台就成了引导标签和授权页赛跑，赢不赢全看运气。
-// 同一时刻只跑一次：并发进来的都读同一份配置，排队重做没有意义。
 func syncBrowserAuthBestEffort(background bool) error {
-	// 没有配置文件时（绝大多数场景，也包括所有单测）连 goroutine 都不派：省掉无谓的
-	// 后台任务，也避免它活过调用方的生命周期。
 	if _, err := os.Stat(browserAuthPath); err != nil {
 		return nil
 	}
@@ -324,9 +260,6 @@ func normalizeBrowserAuthURL(raw string) (*url.URL, error) {
 	return parsed, nil
 }
 
-// launchArgs 组装启动参数：M0 实测定稿的裁剪集（见仓库 docs 浏览器接入方案 §2.1）。
-// profile 由调用方经 preparedProfileDir 整备（TTL 判定 + 清 Singleton 锁，见 profile.go）。
-// startupURL 是本轮 launch 唯一的中性占位页，供端口就绪后精确识别新建 target。
 func launchArgs(exe, profile, startupURL string) []string {
 	args := []string{
 		"--remote-debugging-port=" + strconv.Itoa(cdpPort()),
@@ -336,36 +269,18 @@ func launchArgs(exe, profile, startupURL string) []string {
 		"--no-first-run", "--no-default-browser-check",
 		// 容器适配：无 user namespace 给 Chrome 套自带沙箱；shm 仅 64MB 必须绕开
 		"--no-sandbox", "--no-zygote", "--disable-dev-shm-usage",
-		// 进程裁剪：站点隔离在沙盒单用户场景无收益
-		// 不能加 --disable-gpu：会连带禁掉 WebGL2（Cesium/deck.gl 等地图库的高亮/特效层依赖），
-		// 只留 WebGL1 靠一条已弃用的自动降级路径能跑；--enable-unsafe-swiftshader 显式选择软件
-		// 渲染（沙盒容器本就没有直通的硬件 GPU），WebGL1/2 都走纯软件光栅化，不会去找硬件 GPU。
 		"--enable-unsafe-swiftshader", "--disable-site-isolation-trials", "--renderer-process-limit=2",
 		"--disable-extensions", "--disable-background-networking", "--disable-sync",
 		"--disable-crash-reporter", "--mute-audio",
-		// 渲染密度默认 1（dpr=2 像素缓冲 ×4）；前端「高清」档经 emulate 消息按需覆盖
 		"--force-device-scale-factor=" + envOr("BROWSERD_SCALE", "1"),
 		"--window-size=" + envOr("BROWSERD_WINDOW", "1280,800"),
-		// 语言/地区：容器 locale 是 C.UTF-8，Chrome 默认 UI=en-US 且请求不带
-		// Accept-Language，搜索引擎按此返回英文结果（中文搜索却出一堆英文）。显式设
-		// 中文 UI + Accept-Language，让 Bing/Baidu 等返回中文结果。可用 env 覆盖适配他区。
 		"--lang=" + envOr("BROWSERD_LANG", "zh-CN"),
 		"--accept-lang=" + envOr("BROWSERD_ACCEPT_LANG", "zh-CN,zh;q=0.9,en;q=0.8"),
-		// 反自动化指纹（降低百度/必应等站点的人机验证触发率；真弹验证码由用户面板接管兜底）：
-		// AutomationControlled 关掉 navigator.webdriver=true；UA 去掉 "HeadlessChrome" 字样
 		"--disable-blink-features=AutomationControlled",
 		"--user-agent=" + envOr("BROWSERD_UA",
 			"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36"),
-		// 自签名 / 内网私有 CA 签发的 HTTPS 证书照常打开。私有化部署的客户内网
-		// （OA、ERP、自建管理后台，以及本平台自己发布出去的应用）用自签名证书是
-		// 常态，而无头 Chrome 没有"仍要继续"那张拦截页可点：navigate 直接以
-		// net::ERR_CERT_AUTHORITY_INVALID 失败，标签页停在一片空白，用户只看到
-		// "打不开"、拿不到任何原因。后端自己的 HTTP 客户端早已默认不校验证书
-		// （llm/config.py 的 get_ssl_verify，SSL_VERIFY 默认 false，LLM、技能仓库、
-		// 知识库都走它），浏览器是这条线上唯一还在拦的一环，这里对齐它。
 		"--ignore-certificate-errors",
 	}
-	// headless_shell 二进制本身即无头（--headless 兼容无害）；完整版 Chrome 需要 --headless=new
 	base := filepath.Base(exe)
 	if base == "headless_shell" || base == "chrome-headless-shell" {
 		args = append(args, "--headless")
@@ -406,8 +321,6 @@ func takeStartupPage() string {
 	return id
 }
 
-// rememberStartupPage 按本次 launch 的唯一 URL 记录 Chrome 启动占位页。
-// Chrome 的 /json/version 可能比初始 page 稍早就绪，短暂轮询避免漏记后又新建一页。
 func rememberStartupPage(startupURL string) {
 	setStartupPage("")
 	for i := 0; i < 10; i++ {
@@ -421,9 +334,6 @@ func rememberStartupPage(startupURL string) {
 	}
 }
 
-// wasOOMKilled 启发式判断进程是否疑似被系统 OOM killer 杀死（收到 SIGKILL）。
-// 不追求 100% 准确（SIGKILL 也可能来自我们自己的 Shutdown() 或用户手动 kill），
-// 命中时只是一个信号：当时内存很紧，立刻重启大概率又是送死。
 func wasOOMKilled(status syscall.WaitStatus) bool {
 	return status.Signaled() && status.Signal() == syscall.SIGKILL
 }
@@ -449,16 +359,12 @@ func reapChildren() {
 		pgid := chromePgid
 		procMu.Unlock()
 		if pgid == 0 {
-			// 还没拉起过 Chrome，没有进程组可等；避免忙等，等下一轮 launchChrome
-			// 设好 chromePgid 再开始收尸。
 			time.Sleep(time.Second)
 			continue
 		}
 		var status syscall.WaitStatus
 		pid, err := syscall.Wait4(-pgid, &status, 0, nil)
 		if err != nil {
-			// ECHILD：这个进程组暂时没有可等的子进程（比如都还活着，或者 Chrome
-			// 已重启换了新 pgid）；其它错误（如 EINTR）同样退避一下再重试。
 			time.Sleep(time.Second)
 			continue
 		}
@@ -477,15 +383,13 @@ func reapChildren() {
 	}
 }
 
-// ensureChrome 确保调试端口可用；不可用则拉起。串行 + 冷却 + 不重复拉起
-// （详细动机见 ttmux 原注释：并发/轮询期间重复拉起会导致多实例互踢）。
 func ensureChrome() error {
 	if alive() {
 		return syncBrowserAuthBestEffort(true)
 	}
 	launchMu.Lock()
 	defer launchMu.Unlock()
-	if alive() { // 双检：等锁期间可能已被别的请求拉起
+	if alive() {
 		return syncBrowserAuthBestEffort(true)
 	}
 	procMu.Lock()
@@ -507,9 +411,6 @@ func ensureChrome() error {
 	backoffUntil := oomBackoffUntil
 	statusMu.Unlock()
 	if wait := time.Until(backoffUntil); wait > 0 {
-		// 刚检测到疑似 OOM 杀死，内存大概率还没缓过来：立刻重启大概率又送死，
-		// 白白多制造一次 OOM 事件和进程 churn（压测实锤 8 并发下这样的抖动很
-		// 频繁）。明确报错让调用方知道要等一等，而不是无声地陷入重启-被杀循环。
 		err := fmt.Errorf("Chrome 疑似刚因内存不足被系统杀死，%.0fs 后再试（避免立刻重启又被杀）", wait.Seconds())
 		setLastErr(err.Error())
 		return err
@@ -524,8 +425,6 @@ func ensureChrome() error {
 	profile := preparedProfileDir()
 	exited, err := launchChrome(exe, profile)
 	if err != nil && exited && profile != tempProfileDir {
-		// 持久 profile 可能损坏或被残留实例占用：回退临时目录再试一次，
-		// 保可用性优先——宁可本次登录态不保留，不能让浏览器起不来。
 		setProfileWarn("持久 profile 启动失败，已回退临时目录（本次登录态不保留）: " + err.Error())
 		_ = prepareProfile(tempProfileDir, 0, time.Now())
 		_, err = launchChrome(exe, tempProfileDir)
@@ -535,35 +434,27 @@ func ensureChrome() error {
 		return err
 	}
 	setLastErr("")
-	// 刚拉起的 Chrome：同步注入完再返回，理由见 syncBrowserAuthBestEffort。
 	return syncBrowserAuthBestEffort(false)
 }
 
-// launchChrome 拉起一个 Chrome 并等调试端口就绪。exited 报告失败时进程是否已退出
-// （随即退出多半是 profile/seccomp/参数问题，调用方据此决定是否换 profile 重试）。
 func launchChrome(exe, profile string) (exited bool, err error) {
 	resetBrowserAuthSync()
 	startupURL := newStartupPageURL()
 	cmd := exec.Command(exe, launchArgs(exe, profile, startupURL)...)
 	cmd.Stdout = nil
 	cmd.Stderr = nil
-	// 自成进程组：回收时可整组 kill（含 renderer/network service 等子进程）
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		return true, fmt.Errorf("拉起 Chrome 失败(可执行路径 %s): %w", exe, err)
 	}
-	// OOM 牺牲顺序：内存顶满时先杀 Chrome（子进程继承此值）。写失败不致命。
 	_ = os.WriteFile(fmt.Sprintf("/proc/%d/oom_score_adj", cmd.Process.Pid), []byte("1000"), 0)
 	lastLaunch = time.Now()
 	procMu.Lock()
 	chrome = cmd
-	chromePgid = cmd.Process.Pid // Setpgid:true 下，进程组 gid == 组长（本进程）的 pid
+	chromePgid = cmd.Process.Pid
 	procMu.Unlock()
-	writeChromePidFile(cmd.Process.Pid) // browserd 自己被重启后仍能找回它，见 Shutdown()
-	// 收尸交给 reapChildren() 统一处理（见该函数注释：只收 Chrome 这一个进程组，
-	// 不影响 ffmpeg 等其它子进程自己的 Cmd.Wait()）。这里只管等端口就绪，
-	// 「chrome == nil」由 reapChildren() 在检测到本进程退出时清空。
-	for i := 0; i < 50; i++ { // 最多等 5s
+	writeChromePidFile(cmd.Process.Pid)
+	for i := 0; i < 50; i++ {
 		if alive() {
 			statusMu.Lock()
 			profileUsed = profile
@@ -582,12 +473,6 @@ func launchChrome(exe, profile string) (exited bool, err error) {
 	return false, fmt.Errorf("Chrome 调试端口 %s 未就绪", CDPBase)
 }
 
-// chromePidFile 记录当前"自己拉起"的 Chrome 主进程 pid，供 browserd 自身被
-// 重启后（self-heal/手动重启）仍能找回并关掉那个孤儿 Chrome——不然新进程实例
-// 内存里的 chrome 变量是 nil，Shutdown() 无从下手：进程其实还在跑、占着 CPU，
-// 但 ShutdownHandler 会误报"本来就没在运行"。只在 launchChrome() 里写，真正
-// 外部、非 browserd 拉起的 Chrome（生命周期不归 browserd 管，不能碰）天然不会
-// 出现在这个文件里，见 findOrphanedChromePid 注释。
 var chromePidFile = "/tmp/blade-chrome-owned.pid"
 
 func writeChromePidFile(pid int) {
@@ -598,17 +483,6 @@ func clearChromePidFile() {
 	_ = os.Remove(chromePidFile)
 }
 
-// findOrphanedChromePid 读回上一个 browserd 实例落盘的 pid，校验它是不是仍然是
-// 我们认识的那个 Chrome（cmdline 里带我们固定塞的 remote-debugging-port，防止
-// pid 被系统回收复用给别的无关进程）后才返回，否则返回 0。
-//
-// 不因为设了 BLADE_CHROME_CDP 就提前放弃：这个 env 只是让 CDPBase/cdpPort()
-// 指到一个非默认端口，不代表 Chrome 一定是外部生命周期——有的沙盒场景会用它
-// 给 browserd 自己拉起的 Chrome 指定端口，browserd 重启后仍然要能凭 pid 文件
-// 找回并关掉自己拉起的孤儿。chromePidFile 只在 launchChrome() 里写（见该函数
-// 注释），真正外部、非 browserd 拉起的 Chrome 天然不会出现在这个文件里，下面
-// 的 pid+cmdline 校验本身就足够分清"是不是我们拉的"，不需要靠 env 是否设置
-// 这种粗粒度的启发式再加一层，加了反而会在前一种场景下漏关自己的孤儿进程。
 func findOrphanedChromePid() int {
 	b, err := os.ReadFile(chromePidFile)
 	if err != nil {
@@ -629,13 +503,6 @@ func findOrphanedChromePid() int {
 	return pid
 }
 
-// browserCloseBudget 是"CDP Browser.close 往返 + 等进程真的退出"这一整套优雅
-// 关闭尝试的总预算，超出直接放弃转 SIGKILL——不能让它借用 cdpHTTP（10s）/
-// cdpDialer（10s 握手）/ call()（5s 读）这几个各自独立的超时叠加到 15s+。
-// chrome-cli 的 shutdown_verb 等 /shutdown 响应本身只给了 10s（见
-// chrome-cli/chrome shutdown_verb），CDP 卡死（Chrome 活着但不应答）时如果
-// Shutdown() 自己先把这 10s 耗光，chrome-cli 会先超时收到假的"浏览器服务不可
-// 达"，其实 browserd 还在正常关闭——这个预算必须明显小于那个 10s 才有意义。
 const browserCloseBudget = 4 * time.Second
 
 // Shutdown 关掉当前在管的 Chrome（整进程组），本进程拉起的、或上一个 browserd
@@ -730,8 +597,6 @@ func closeBrowserGracefully(pid int) bool {
 	}
 }
 
-// processAlive 用 kill -0 探活，不消费退出状态（哪个 goroutine 能 wait 这个 pid
-// 见 reapChildren() 注释）。
 func processAlive(pid int) bool {
 	process, err := os.FindProcess(pid)
 	if err != nil {
@@ -740,14 +605,6 @@ func processAlive(pid int) bool {
 	return process.Signal(syscall.Signal(0)) == nil
 }
 
-// killChromeGroup 硬杀 Chrome 整个进程组，Browser.close 走不通或超时时的兜底。
-// 直接用 -pid 而不是先 syscall.Getpgid(pid) 查出来再杀：这个函数唯一的两个调用
-// 来源（chrome.Process.Pid 和 findOrphanedChromePid()）最终都来自 launchChrome()
-// 里 Setpgid:true 拉起的同一个 Chrome 主进程，pid 本身就是组长、天然等于自己的
-// pgid（见 launchArgs 调用处注释）。如果反过来先查 Getpgid 再杀，一旦传进来的
-// pid 不是组长（比如测试里没设 Setpgid 的假进程，会继承调用方自己的进程组），
-// 就会把 -Getpgid(pid) 解出的那个更大的组一锅端，误杀不相关的进程——曾经真的
-// 因为这样把跑测试的 go test 自己都杀掉过。
 func killChromeGroup(pid int) {
 	_ = syscall.Kill(-pid, syscall.SIGKILL)
 }
@@ -806,8 +663,6 @@ func ShutdownHandler(w http.ResponseWriter, r *http.Request) {
 				"拒绝关闭（不接受 confirm 强制）。等对方关闭面板后再试", n))
 		return
 	}
-	// 从这里到真正 Shutdown() 之间跟 NewTab/ClaimTab 互斥，见 shutdownGuardMu
-	// 注释——不然这次检查刚放行，别的会话的新标签就插进来，紧接着被一并关掉。
 	shutdownGuardMu.Lock()
 	defer shutdownGuardMu.Unlock()
 	if r.URL.Query().Get("confirm") != "1" {
@@ -818,21 +673,6 @@ func ShutdownHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// 真正杀之前在锁内再查一次 viewers、录制和接管：Shutdown() 现在优先走 CDP
-	// 优雅关闭，期间会有真实的网络往返（至多 browserCloseBudget），比之前纯
-	// 信号量级的硬杀多出一个可观的窗口——镜像面板/chrome record start 在这段
-	// 时间内新连上来的观看端、新开始的录制，最上面那几次锁外检查是看不到的
-	// （StreamHandler 的 viewers.Add、RecordStart 的 recActive 登记都不经过
-	// shutdownGuardMu），这里加锁重查就够收窄到几乎无害的量级——RecordStart
-	// 真正登记进 recActive 之前还有 ensureChrome/activateTab/建目录这几步网络
-	// 和文件系统调用垫着，不可能挤进"这次复查"到"下面调用 Shutdown()"之间那
-	// 几条语句的窗口，不需要反过来让 StreamHandler/RecordStart 也去抢这把锁。
-	// ManualControlStart 是例外：它本身就抢 shutdownGuardMu（见 human_control.go
-	// 的注释），跟这次 shutdown 的临界区天然互斥，不存在"锁外新发生、这里复查
-	// 看不到"的问题——接管检查排在锁内复查的第一条就是为它准备的。
-	// wasRunning 取 Shutdown() 自己的返回值，不能用 ownedChromeRunning() 预判——
-	// 后者只认"这个进程实例自己拉起的"，browserd 中途被重启过（self-heal/手动
-	// 重启）时会误判为 false，谎称"本来就没在运行"，其实孤儿 Chrome 还在占 CPU。
 	if manualControl.anyActive() {
 		writeErr(w, http.StatusConflict, "用户正在接管浏览器，不能关闭（不接受 confirm 强制）。等接管结束后再试")
 		return
@@ -851,27 +691,16 @@ func ShutdownHandler(w http.ResponseWriter, r *http.Request) {
 	writeData(w, map[string]any{"ok": true, "wasRunning": wasRunning})
 }
 
-// ownedChromeRunning 报告是否有「本进程拉起且仍在运行」的 Chrome。
 func ownedChromeRunning() bool {
 	procMu.Lock()
 	defer procMu.Unlock()
 	return chrome != nil && chrome.Process != nil
 }
 
-// chromeMightBeRunning 报告"有没有可能存在一个 Chrome 进程"——本进程拉起的、
-// 或者上一个 browserd 实例拉起后自己被重启丢了句柄的孤儿，都算。跟
-// ownedChromeRunning 不同，这个不依赖 CDP/网络可达性，纯粹查进程/pid 文件，
-// Chrome 卡住答不上 /json 也不影响这里的判断。供 otherSessionOwnsTabs 用：
-// 如果连这一步都是"没有"，压根不存在"别的会话在用共享 Chrome"这回事，不该
-// 被 CDP 查询失败的 fail-closed 逻辑误伤成"拒绝"——那种情况下 Shutdown()
-// 本来就会走到"没什么好关的"这条无害空操作分支。
 func chromeMightBeRunning() bool {
 	return ownedChromeRunning() || findOrphanedChromePid() > 0
 }
 
-// cdpClientCount 数 CDP 端口上的既存 TCP 连接（内核表 /proc/net/tcp 中
-// local_port=9222 且 ESTABLISHED 的服务端 socket 数）——用于探测 LLM 的
-// playwright / chrome-cli 是否仍附着，防止空闲回收误杀正在被操作的 Chrome。
 func cdpClientCount() int {
 	b, err := os.ReadFile("/proc/net/tcp")
 	if err != nil {
@@ -881,7 +710,6 @@ func cdpClientCount() int {
 	n := 0
 	for _, line := range strings.Split(string(b), "\n")[1:] {
 		f := strings.Fields(line)
-		// f[1]=local_address f[3]=st（01=ESTABLISHED）
 		if len(f) > 3 && f[3] == "01" && strings.HasSuffix(f[1], want) {
 			n++
 		}
@@ -914,20 +742,11 @@ func browserUA() string {
 	return v.UserAgent
 }
 
-// listPages 返回所有 page 类型的标签页（过滤 service worker / iframe 等其它 target）。
-// 查询失败（连不上/解析失败）跟"真的一个标签都没有"一样返回空列表——大多数
-// 调用方（/tabs 展示、常规操作）不需要区分，Chrome 连不上时展示"空"本来就是
-// 合理的降级。需要区分"没有"和"查不清楚"的场景（比如 ShutdownHandler 判断
-// 有没有别的会话在用）用 listPagesOK。
 func listPages() []target {
 	pages, _ := listPagesOK()
 	return pages
 }
 
-// listPagesOK 同 listPages，但额外报告这次查询本身有没有成功。ok=false 时
-// 调用方不能把它当成"确认没有标签"——尤其是拿它做安全判断的场景（有没有别的
-// 会话在用共享 Chrome），CDP 查询失败时必须能区分出来走保守路径，不然一次
-// 网络抖动/CDP 响应短暂卡住就能悄悄绕过跨会话保护。
 func listPagesOK() (pages []target, ok bool) {
 	resp, err := cdpHTTP.Get(CDPBase + "/json")
 	if err != nil {
@@ -951,19 +770,8 @@ func listPagesOK() (pages []target, ok bool) {
 	return out, true
 }
 
-// shutdownGuardQueryBudget 是 otherSessionOwnsTabs 挂在 chrome shutdown 请求路径
-// 上那次 CDP 查询的预算，明显小于 cdpHTTP 全局的 10s。CDP 卡死（Chrome 活着但
-// /json 不回包）时，这次查询如果借用全局的 10s 超时，chrome-cli 的
-// shutdown_verb 只给 /shutdown 响应等 10s（见 chrome-cli/chrome）——查询本身就
-// 把预算耗光的话，agent 会先超时收到一句笼统的"浏览器服务不可达"，永远看不到
-// ShutdownHandler 真正想给的、更有用的"有别的会话在用、带 --confirm 重试"这条
-// 拒绝理由。跟 closeBrowserGracefully 同样的做法：查询放进 goroutine，用 select
-// 卡住等待，预算到点直接按查询失败处理（fail-closed，语义不变）。
 const shutdownGuardQueryBudget = 4 * time.Second
 
-// listPagesOKBounded 同 listPagesOK，但用 budget 卡住等待上限；超时按查询失败
-// （ok=false）处理，调用方据此走保守路径。那个内部 goroutine 会在自己触发的
-// cdpHTTP 超时后独立收尾，不影响这里提前返回。
 func listPagesOKBounded(budget time.Duration) (pages []target, ok bool) {
 	type result struct {
 		pages []target
@@ -982,8 +790,6 @@ func listPagesOKBounded(budget time.Duration) (pages []target, ok bool) {
 	}
 }
 
-// targetExists 报告给定 target id 当前是否仍是一个可连的 page（用于优雅处理
-// 「正在观看的标签被关掉」——已消失就别再拿旧 id 硬连，回退到会话其它标签）。
 func targetExists(id string) bool {
 	if id == "" {
 		return false
@@ -996,7 +802,6 @@ func targetExists(id string) bool {
 	return false
 }
 
-// targetWS 返回指定标签页的 CDP WebSocket 地址。id 为空 → 第一个 page；一个都没有则新建空白页。
 func targetWS(id string) (string, error) {
 	pages := listPages()
 	for _, t := range pages {
@@ -1040,12 +845,10 @@ func newTab(rawURL string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	markFront(id) // 新标签即前置，watcher 据此广播让面板跟到新标签
+	markFront(id)
 	return id, nil
 }
 
-// newTabQuiet 只新建标签，不动前台焦点。browserd 自用的临时标签（如认证引导页）
-// 走这条，免得几百毫秒的内部动作把镜像画面从用户正在看的标签上抢走。
 func newTabQuiet(rawURL string) (string, error) {
 	u := newTabURL(rawURL)
 	req, err := http.NewRequest(http.MethodPut, u, nil)
@@ -1064,8 +867,6 @@ func newTabQuiet(rawURL string) (string, error) {
 	var t target
 	_ = json.Unmarshal(b, &t)
 	if t.ID == "" {
-		// 空 id 不能当成功返回：调用方拿它去 withTab("") 会连到"列表里第一个标签"，
-		// 也就是用户正在用的那个页面，还会在上面白跑一轮；而 closeTab("") 什么也关不掉。
 		return "", fmt.Errorf("新建标签页没有返回 target id")
 	}
 	return t.ID, nil
@@ -1103,9 +904,6 @@ func markFront(id string) {
 	}
 	frontMu.Unlock()
 	if changed {
-		// 录制跟的就是前台标签，让它立刻跟过去，别等下一次轮询——切标签后紧跟的那条
-		// 命令几十毫秒就执行完了。见 record.go 的 notifyFrontChanged。
-		// 在 frontMu 之外调用：notifyFrontChanged 要拿 recMu，不能嵌套持锁。
 		notifyFrontChanged()
 	}
 }
@@ -1116,19 +914,17 @@ func frontSnapshot() (string, uint64) {
 	return frontID, frontGen
 }
 
-// activateTab 把指定标签页在 Chrome 里前置（让 agent 的前台焦点与正在镜像的一致）。
 func activateTab(id string) error {
 	resp, err := cdpHTTP.Get(CDPBase + "/json/activate/" + id)
 	if err != nil {
 		return err
 	}
 	resp.Body.Close()
-	tabOwners.touch(id) // 激活即"最近使用"，供 LRU 驱逐
-	markFront(id)       // 记为最近前置，watcher 据此广播活跃标签（不依赖 /json 顺序）
+	tabOwners.touch(id)
+	markFront(id)
 	return nil
 }
 
-// call 发一条 CDP 命令并等待匹配 id 的响应（仅用于一次性专用连接）。
 func (c *cdp) call(method string, params map[string]any) (json.RawMessage, error) {
 	c.mu.Lock()
 	c.id++
@@ -1152,7 +948,7 @@ func (c *cdp) call(method string, params map[string]any) (json.RawMessage, error
 			} `json:"error"`
 		}
 		if json.Unmarshal(data, &r) != nil || r.ID != id {
-			continue // 事件(无 id)或其它响应，跳过
+			continue
 		}
 		if r.Error != nil {
 			return nil, fmt.Errorf("%s", r.Error.Message)
@@ -1161,7 +957,6 @@ func (c *cdp) call(method string, params map[string]any) (json.RawMessage, error
 	}
 }
 
-// withTab 临时连到某标签页的 CDP，执行 fn 后断开。
 func withTab(id string, fn func(*cdp) error) error {
 	ws, err := targetWS(id)
 	if err != nil {
@@ -1187,7 +982,6 @@ func tabNavigate(id, url string) error {
 	})
 }
 
-// tabHistory 按 delta（-1 后退 / +1 前进）走导航历史；到边界则静默不动。
 func tabHistory(id string, delta int) error {
 	return withTab(id, func(c *cdp) error {
 		res, err := c.call("Page.getNavigationHistory", nil)

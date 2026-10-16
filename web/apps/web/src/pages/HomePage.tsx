@@ -24,10 +24,8 @@ export function HomePage() {
   }
 
   return (
-    // 左侧栏外壳由路由外层的 ShellFrame 常驻渲染（与聊天页共用一份，切页不重挂载）。
     <>
       <main className="relative flex h-full min-w-0 flex-1 items-center justify-center bg-background px-6 py-8">
-        {/* 顶部右侧：落在 main 的上内边距里，不挤占中间的问候语与输入框 */}
         <SiteVisitsBadge className="absolute top-3 right-4" />
         <HomeContent
           lite={lite}
@@ -59,7 +57,6 @@ export function HomePage() {
           }
         />
       </main>
-      {/* 首条消息前缺配置时的表单宿主；草稿状态在 store 里，挂哪一层都一样。 */}
       <PendingConnectorConfigHost />
     </>
   )

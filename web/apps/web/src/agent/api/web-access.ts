@@ -2,14 +2,12 @@ import { apiFetch } from "./client"
 
 export interface WebAccessSettings {
   enabled: boolean
-  /** 打码后的密钥，仅用于让管理员确认填过什么；不会回传原文。 */
   api_key_preview: string
   base_url: string
   proxy: string
 }
 
 export interface WebAccessInput {
-  /** 不传表示保持原值，传空字符串表示清除。 */
   api_key?: string
   base_url?: string
   proxy?: string

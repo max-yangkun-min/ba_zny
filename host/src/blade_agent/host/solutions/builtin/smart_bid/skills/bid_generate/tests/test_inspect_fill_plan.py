@@ -57,11 +57,8 @@ def test_inspect_skips_fields_filled_by_fill_plan():
     raw = asyncio.run(inspect_bid_fill_requirements.coroutine(session_dir=str(session)))
     report = json.loads(raw)
     asked = {item["field"] for item in report["confirmation_items"]}
-    # 已被 fill_plan 填上的"投标人名称"不应再被问
     assert "投标人名称" not in asked, report
-    # 仍空白的"法定代表人姓名"应被问
     assert any("法定代表人" in f for f in asked), report
-    # 没有任何提问项是空 field（修复前会出现带空值的 template_required_missing）
     for item in report["confirmation_items"]:
         assert item.get("field"), item
     assert report["filled_slot_count"] >= 1, report

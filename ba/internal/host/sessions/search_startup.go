@@ -1,9 +1,5 @@
 package sessions
 
-// The Python search writer and the Go search reader are separate processes.
-// This small file is their durable startup-reconciliation barrier.  It lives
-// beside the workspace database so an old ``ready`` marker cannot survive a
-// restart unnoticed by the Go reader.
 
 import (
 	"bytes"
@@ -30,10 +26,6 @@ type searchStartupState struct {
 	Generation string `json:"generation"`
 }
 
-// readSearchStartupState returns a generation only for a complete, trusted
-// ready document.  Missing, malformed, symlinked, non-regular, and non-ready
-// files deliberately collapse to ready=false: a search response must fail
-// closed while Python's startup reconciliation is unknown.
 func readSearchStartupState(workspace string) (string, bool) {
 	workspace = strings.TrimSpace(workspace)
 	if workspace == "" {

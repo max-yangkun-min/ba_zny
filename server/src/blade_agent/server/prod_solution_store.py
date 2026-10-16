@@ -59,7 +59,6 @@ class ProdSolutionStore:
         self._db_path = db_path
         self._write_lock = threading.Lock()
         if conn is not None:
-            # 测试专用路径：独立连接注入，与共享 engine 缓存隔离（同 auth.UserDB）。
             self._sessionmaker = db.sessionmaker_for_connection(conn)
         else:
             self._sessionmaker = db.get_sessionmaker(db_path)
@@ -890,7 +889,6 @@ class ProdSolutionStore:
             step_type = str(step.get("type", ""))
             if step_type not in {"start", "end", "task", "parallel", "join", "if", "while"}:
                 errors.append({"code": "invalid_type", "message": f"未知步骤类型: {step_type}"})
-            # 检查 next 引用
             for ref_id in step.get("next", []):
                 if str(ref_id) not in id_set:
                     errors.append(

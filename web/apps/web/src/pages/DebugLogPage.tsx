@@ -335,7 +335,6 @@ const MATCHED_BY_LABELS: Record<string, string> = {
   fallback: "未识别，用保守默认",
 }
 
-/** 只看请求体看不出"为什么是这个请求体"，这里给出方言来源与本次自愈。 */
 function DecisionTraceBlock({ trace }: { trace?: PayloadDecisionTrace | null }) {
   if (!trace) return null
   const repairs = trace.repairs ?? []

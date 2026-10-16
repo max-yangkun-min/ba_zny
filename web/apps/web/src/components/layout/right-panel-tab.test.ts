@@ -58,8 +58,6 @@ describe("右侧页签落位优先级", () => {
 })
 
 describe("右侧页签记忆", () => {
-  // 「文件」「任务进度」「文件变更」「版本记录」只在软件工厂工作区出现，走的是组件内的
-  // localTab，不进 activeRightTab。按 ActiveRightTab 过滤会把最常用的「文件」挡在门外。
   it("记得住只在工作区出现的页签，不只是 ActiveRightTab 那几个", () => {
     for (const tab of ["files", "board", "git", "git-history", "vibe-preview", "browser"]) {
       rememberRightTab(tab)

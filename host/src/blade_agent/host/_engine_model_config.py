@@ -16,8 +16,6 @@ from .llm.model_capabilities import (
 )
 
 
-# 只属于某一个模型、绝不能被其他模型继承的请求参数。
-# 服务地址、凭据、超时等是服务级的，可以共享。
 _MODEL_SCOPED_FIELDS: dict[str, Any] = {
     "dialect": "auto",
     "reasoning_level": "",
@@ -74,8 +72,6 @@ def _service_baseline(profile: Any, service_config: EngineConfig | None) -> Any:
 
 class EngineModelConfigMixin:
     def _initialize_model_config(self, config: EngineConfig) -> Any:
-        # `auto` is a runtime selector rather than a provider model ID; resolve
-        # it once while initializing the engine. Other profiles stay offline.
         profile = (
             config.create_profile(probe_service=True)
             if config.model.strip().lower() == "auto"
@@ -90,10 +86,6 @@ class EngineModelConfigMixin:
         self._discovered_model_profiles: dict[str, Any] = {}
         self._provider_baseline_profiles: dict[str, Any] = {}
         self._provider_baseline_configs: dict[str, EngineConfig] = {}
-        # 服务级默认，供目录之外的未知模型回退。server 会把默认模型的
-        # 目录结论合进 supports_vision（见 server/deps.py），合并前的服务级
-        # 默认由 vision_baseline 保留；嵌入方直接构造 Engine 时未设该字段，
-        # 沿用其显式传入的 supports_vision
         self._env_supports_vision = self._vision_baseline_of(config, profile)
         self._service_profile = replace(
             _service_baseline(profile, None),
@@ -128,14 +120,10 @@ class EngineModelConfigMixin:
                 provider_id, wire_model = requested.split("::", 1)
                 baseline = self._provider_baseline_profiles.get(provider_id)
                 if baseline is not None and wire_model:
-                    # 带 Provider 前缀但引擎尚未应用 profile 的路由（目录刚出现
-                    # 的模型）：按其 Provider 连接基线现场构造，不能把整串路由
-                    # ID 当模型名发给默认服务。
                     return replace(
                         baseline, model=wire_model, config_id=requested, backend=""
                     )
             if requested:
-                # 没有单独配置的模型只继承服务级设置，不继承默认模型的方言与参数。
                 return replace(
                     self._service_profile,
                     model=requested,
@@ -152,8 +140,6 @@ class EngineModelConfigMixin:
             configured_model_ids = set(self._model_profiles)
 
             def capability_key(route_id: str, profile: Any) -> str | None:
-                # Server catalogs use the Provider-qualified route id, while
-                # standalone Engine callers still pass wire model ids.
                 if route_id in models.ids:
                     return route_id
                 if profile.model in models.ids:
@@ -225,9 +211,6 @@ class EngineModelConfigMixin:
                 for route_id, profile in self._model_profiles.items()
                 if (key := capability_key(route_id, profile)) is not None
             }
-            # 已从有效目录消失的模型不能继续带着过期的能力结论：
-            # supports_vision 一并回到环境级默认，否则旧的 text-only 结论
-            # 会在策略第一步继续按配置拒绝，远端探测永无机会
             stale_profiles = {
                 route_id: replace(
                     profile,
@@ -284,8 +267,6 @@ class EngineModelConfigMixin:
         """
         if not configs:
             raise ValueError("at least one model config is required")
-        # 配置应用只构造本地 profile，不触发真实服务探测；探测由管理员
-        # ModelProbeRunner 或显式健康检查负责。
         profiles = []
         for item in configs:
             route_id = item.model_config_id or item.model
@@ -321,10 +302,7 @@ class EngineModelConfigMixin:
         with self._model_config_lock:
             self._config = config
             self._profile = profile
-            # Shared with runner queries so both loops use the same tracker model.
             self._plan_progress_profile = plan_progress_profile
-            # 运行期换配置（管理员保存 / 嵌入方 apply）后基线同步刷新，
-            # 不能永远停留在构造时的值。
             self._env_supports_vision = self._vision_baseline_of(config, profile)
             self._service_profile = replace(
                 _service_baseline(profile, service_config),

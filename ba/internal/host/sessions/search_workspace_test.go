@@ -51,8 +51,6 @@ func TestResolveSessionWorkspaceDoesNotDiscoverAnotherHomeForNumericOwner(t *tes
 	if err := os.MkdirAll(otherRoot, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// The session's numeric owner is authoritative.  If that directory is
-	// absent, a matching path below another numeric home must not be selected.
 	session := searchSession("s1", "1", "/root/智能助手工作空间/s1")
 	if resolved, ok := resolveSessionWorkspaceWithProductionRoot(workspace, session, production); ok || resolved != "" {
 		t.Fatalf("another user's production home was accepted: %q ok=%v", resolved, ok)
@@ -163,8 +161,6 @@ func TestResolveSessionWorkspaceUsesSanitizedLocalUserHome(t *testing.T) {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// A local deployment may still persist the container-visible path even
-	// though no /opt/box files mount exists.
 	session := searchSession("s1", userID, "/root/智能助手工作空间/s1")
 	resolved, ok := ResolveSessionWorkspace(workspace, session)
 	if !ok || resolved != root {

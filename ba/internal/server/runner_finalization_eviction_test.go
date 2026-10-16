@@ -25,7 +25,6 @@ func seedEvictionMemories(t *testing.T, c consumer.Consumer, user *string) {
 			created = now.Add(-100 * 24 * time.Hour).Format(time.RFC3339Nano)
 			hits = 0
 		}
-		// All scopes and both record types share one bucket, just as MemoryStore.
 		kind, scope := "memory", "user"
 		if i > 0 && i%2 == 0 {
 			kind, scope = "skill_comment", "skill_comment"

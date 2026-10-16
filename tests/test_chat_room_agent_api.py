@@ -197,7 +197,6 @@ def test_mention_kind_comes_from_the_member_not_the_payload(
         json={
             "session_id": "sess_agent",
             "text": "@自己",
-            # 故意写错：这是个智能体成员，却声明成 user
             "mentions": [{"kind": "user", "member_id": agent_id}],
         },
         headers=_auth("alice"),
@@ -245,9 +244,6 @@ def test_removed_agent_can_no_longer_speak(client: TestClient) -> None:
     )
 
     assert resp.status_code == 404
-
-
-# -- 群文件 -----------------------------------------------------------------
 
 
 def _upload_as_agent(client: TestClient, name: str, body: bytes, text: str = ""):

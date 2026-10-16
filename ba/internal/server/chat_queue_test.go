@@ -135,7 +135,6 @@ func TestPostgresQueueConcurrentReceiversAndReceiptSettlement(t *testing.T) {
 	if err != nil || claim == nil {
 		t.Fatalf("%+v %v", claim, err)
 	}
-	// Settle through the production receipt consumer, rather than mocking its SQL.
 	writer, err := writes.Open(ctx, "s1")
 	if err != nil {
 		t.Fatal(err)
@@ -294,8 +293,6 @@ func TestQueueReadAndEditThroughPublicSocketNeverCallRetiredOwner(t *testing.T) 
 		t.Fatalf("cancel lost immutable receipt %v", response)
 	}
 
-	// Retrying the cancelled request retains its receipt and clears newly
-	// supplied channel Context instead of resurrecting the input.
 	if err = os.WriteFile(contextPath, []byte(`{"context":{"channel":"test"},"queued":false}`), 0600); err != nil {
 		t.Fatal(err)
 	}

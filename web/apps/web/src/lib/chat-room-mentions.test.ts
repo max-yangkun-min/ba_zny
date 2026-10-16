@@ -1,9 +1,3 @@
-/**
- * `@` 选人的输入框记账。
- *
- * 核心是最后一条：提及只能来自"从菜单里选过"，手打 `@名字` 不算。文本匹配在重名、
- * 改名、退群时都会错，而那种错在发出去之前没人看得见。
- */
 import { describe, expect, it } from "vitest"
 
 import {
@@ -40,7 +34,6 @@ describe("findMentionQuery", () => {
   })
 
   it("只看光标之前的内容", () => {
-    // 光标停在 @ 之前，不该因为后面有 @ 就弹菜单
     expect(findMentionQuery("你好 @张三", 2)).toBeNull()
   })
 
@@ -81,7 +74,6 @@ describe("pruneMentions", () => {
   })
 
   it("手打的 @名字 不产生提及", () => {
-    // 提及必须是结构化标识；文本里写了名字但没从菜单选过，就不算。
     expect(pruneMentions("@张三 你看看", [])).toEqual([])
   })
 

@@ -16,7 +16,6 @@ export function isGeneralAssistant(item: ProdAgentRecord | null): boolean {
   )
 }
 
-/** 智能体详情：信息 / 定义 / 运行三个页签。 */
 export function AgentDetailPanel({
   selectedAgent,
   activeDetailTab,

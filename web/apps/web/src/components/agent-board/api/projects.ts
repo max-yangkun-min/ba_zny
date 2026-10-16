@@ -56,7 +56,6 @@ export async function deleteProject(id: number): Promise<void> {
   )
 }
 
-// 后端接口和 is_favorite 字段沿用旧名，界面上一律称「置顶」。
 export async function setProjectPinned(id: number, isPinned: boolean): Promise<FactoryProject> {
   const resp = await apiFetchResponse(`${AGENT_BOARD_API}/projects/${id}/favorite`, {
     method: isPinned ? "PUT" : "DELETE",
@@ -78,7 +77,6 @@ export interface CreateProjectPayload {
   reasoning_level?: string
 }
 
-/** 建项目：服务端同时建好首个项目对话并起首轮，返回值带 `initialization_session_id`。 */
 export async function createProject(
   payload: CreateProjectPayload,
   files?: File[],

@@ -350,8 +350,6 @@ describe("headless stop ACK cleanup", () => {
     const peer = h.resource.runInSession("s1", "peer", { timeoutMs: 100_000 })
     await vi.advanceTimersByTimeAsync(0)
     h.ackSend(1, { status: "accepted", chat_run_id: "peer" })
-    // Deliver the ACK at the exact deadline while the initial cleanup is
-    // still pending, followed by the peer event in the same decoding turn.
     vi.setSystemTime(Date.now() + 35_000)
     h.ackSend()
     h.emit("chat:end", { session_id: "s1", chat_run_id: "peer", status: "completed", result: { result: "peer result" } })

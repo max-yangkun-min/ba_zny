@@ -16,7 +16,6 @@ describe("layoutGraphRows", () => {
   })
 
   it("merge 分出第二条泳道并在分叉点收回", () => {
-    // m 合并了 f；topo 序: m, f, b, a
     const { rows, maxLanes } = layoutGraphRows([
       { sha: "m", parents: ["b", "f"] },
       { sha: "f", parents: ["a"] },
@@ -26,13 +25,11 @@ describe("layoutGraphRows", () => {
     const [m, f, b, a] = rows
     expect(m.lane).toBe(0)
     expect(m.forkTo).toEqual([1])
-    // 分叉目标列只画曲线，不叠加竖线
     expect(m.passLanesBottom).toEqual([])
     expect(f.lane).toBe(1)
     expect(f.passLanesTop).toEqual([0])
     expect(b.lane).toBe(0)
     expect(b.passLanesTop).toEqual([1])
-    // a 是共同祖先：泳道 1 汇入
     expect(a.lane).toBe(0)
     expect(a.mergeFrom).toEqual([1])
     expect(a.hasParent).toBe(false)

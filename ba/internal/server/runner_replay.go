@@ -14,8 +14,6 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 )
 
-// Short file/business operations are owner-independent. Replay uses the
-// existing connection worker so its task and stop reach the same capability.
 type retainedRunnerMaintenance struct {
 	Fallback string
 	Key      []byte
@@ -73,8 +71,6 @@ func RegisterRunnerReplayHandlers(mux *http.ServeMux, writes runner.HistoryWrite
 			return
 		}
 		defer writer.Close()
-		// Settle every older run control before Python marks playback running.
-		// Later replay records contain no root controls and cannot reset it.
 		if err = c.Consume(r.Context(), sid); err != nil {
 			writeRunnerError(w, err)
 			return
@@ -116,8 +112,6 @@ func RegisterRunnerReplayHandlers(mux *http.ServeMux, writes runner.HistoryWrite
 			}()
 		}
 		for {
-			// A stop is addressed by session. Join it under this same writer so
-			// a delayed response can never cancel the next admitted playback.
 			if completed != nil && !stopping {
 				drainErr := writes.Drain(ctx, sid, writer)
 				if err = errors.Join(firstErr, completed.err, drainErr); err != nil {
@@ -136,8 +130,6 @@ func RegisterRunnerReplayHandlers(mux *http.ServeMux, writes runner.HistoryWrite
 				if result.err != nil && firstErr == nil {
 					firstErr = result.err
 				}
-				// False can mean the stop reached Python before task registration.
-				// Keep draining/retrying until that callback actually settles.
 				if result.stopped {
 					stopRequested = false
 				}

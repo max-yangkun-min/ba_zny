@@ -38,8 +38,6 @@ class SessionAccessHostStore:
         return self._root / session_id / "access-host.json"
 
     def set(self, session_id: str, access_host: SessionAccessHost) -> None:
-        # All workers see the latest observed origin. Atomic replace keeps a
-        # concurrent Context reader from observing a partially written file.
         path = self._path(session_id)
         path.parent.mkdir(parents=True, exist_ok=True)
         fd, temporary = tempfile.mkstemp(prefix=".access-host-", dir=path.parent)

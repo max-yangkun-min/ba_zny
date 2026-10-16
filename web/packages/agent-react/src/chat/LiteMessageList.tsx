@@ -32,7 +32,6 @@ import { HistoricalResultFeedback, ResultFeedback } from "./ResultFeedback"
 import { ToolCallBlock as QuestionBlock } from "./ToolCallBlock"
 import { MarkdownContent } from "./markdown/MarkdownContent"
 
-// zustand v5 用 Object.is 比较快照，selector 每次返回新对象会导致无限重渲染。
 
 type TextRow = {
   type: "text"
@@ -41,9 +40,6 @@ type TextRow = {
   text: string
   entryIds: string[]
   failed?: boolean
-  /** 本轮（含子智能体循环）真实检索到的引用证据，只有 assistant 文本行才有——
-   * 跟 AssistantTurnBlock.tsx 的 turnToolCalls/citations 同一套算法，不然轻量
-   * 模式下 插件引用的 [n] 角标只能停在纯文本，点不开、也 hover 不出来源。 */
   citations?: Record<number, CitationEntry>
 }
 type MemoryRefsRow = { type: "memory-refs"; key: string; refs: NonNullable<ChatMessage["memory_refs"]> }
@@ -171,9 +167,6 @@ export function buildLiteRows({
     } else if (block.type === "context_divider") {
       rows.push({ type: "context-divider", key: block.key })
     } else if (block.type === "assistant_turn") {
-      // 含子智能体循环的全部工具调用——跟 AssistantTurnBlock.tsx 的 turnToolCalls
-      // 同一套算法，插件证据要在本轮范围内找，不能只看单条消息自己的调用。
-      // 下面「问题」那段也要用同一份 turnMessages，提到外层的 let 里共用一次计算。
       turnMessages = collectTurnMessages({
         rootMessages: block.messages,
         sessionMessages,
@@ -207,7 +200,6 @@ export function buildLiteRows({
         for (const toolCall of message.tool_calls ?? []) {
           const description = getToolDescription(toolCall)
           const running = getToolTone(toolCall.status) === "running"
-          // 轻量模式只显示行为图标；完成态不保留过程文字。
           if (!description || !running) continue
           rows.push({
             type: "tool-description",
@@ -217,7 +209,6 @@ export function buildLiteRows({
           })
         }
       })
-      // 与完整 Chat/SDK 一致：记忆引用只展示根回合自身，子 Agent 的内部上下文不重复归因。
       const memoryRefs = collectMemoryRefs(block.messages)
       if (memoryRefs.length > 0) {
         rows.push({ type: "memory-refs", key: `memory-refs-${block.key}`, refs: memoryRefs })
@@ -336,7 +327,6 @@ export function LiteMessageList({
       sentinel.remove()
     }
   }, [onLoadOlder, historyLoadRevision])
-  // 普通视图（含 Lite）统一隐藏 Context 变化；开发者视角单独展示。
   const showContexts = false
   const agentLoops = useSessionState(sessionId, (state) => state.agentLoops)
   const askAnswers = useSessionState(sessionId, (state) => state.askAnswers)
@@ -390,8 +380,6 @@ export function LiteMessageList({
     getItemKey: (index) => rows[index]?.key ?? index,
     overscan: 4,
     onChange: (_instance, sync) => {
-      // TanStack Virtual reports async measurement changes with sync=false.
-      // Do not steal the scroll position while the user is actively scrolling.
       if (!sync && stickToBottomRef.current) scrollToLatest()
     },
   })
@@ -660,7 +648,6 @@ function LiteFollowup({
     try {
       await client.sessions.downloadFile(sessionId, target, label)
     } catch {
-      // 下载失败由浏览器交互自然暴露，不影响消息和其他产物。
     } finally {
       setDownloadingPath(null)
     }

@@ -111,8 +111,6 @@ func (b *ContentBlock) UnmarshalJSON(data []byte) error {
 	if b.contentSet {
 		b.contentRaw = append(json.RawMessage(nil), fields["content"]...)
 	} else {
-		// Pydantic applies the field default when content is omitted. Keep
-		// explicit JSON null distinct from that default.
 		b.Content = ""
 	}
 	return nil
@@ -407,8 +405,6 @@ func sameNumber(v *float64, raw json.RawMessage) bool {
 	return err == nil && n == *v
 }
 
-// marshalPythonValue recursively preserves json.Number tokens and formats
-// newly constructed float64 values the way Python's JSON encoder does.
 func marshalPythonValue(v any) ([]byte, error) {
 	return json.Marshal(pythonizeValue(v))
 }
@@ -827,8 +823,6 @@ type TopicAssetRef struct {
 
 func topicAssetRefs(value any) []TopicAssetRef {
 	items, ok := value.([]any)
-	// Match Python's canonical optional-field serialization: missing/null is
-	// null, while an explicit empty selection remains an empty array.
 	if !ok || items == nil {
 		return nil
 	}

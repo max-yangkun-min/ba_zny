@@ -56,9 +56,6 @@ def _llm_context_names(
     messages: list[dict[str, Any]],
     entries: list[dict[str, Any]],
 ) -> list[str]:
-    # The Go model receives provider-normalized messages, which intentionally
-    # omit internal _context/_entry_id metadata. Match the actual persisted
-    # Context content, not an assumed position in the provider request.
     contexts = [entry for entry in entries if entry.get("kind") == "context"]
     names: list[str] = []
     for message in messages:
@@ -117,8 +114,6 @@ async def run_go_context_turn(engine: Engine, binary: Path, session_id: str, mes
     user_id = engine.get_session(session_id).user_id
     service_auth.configure(engine.session_manager.workspace)
     key = service_auth._load_or_create_key().hex()
-    # Execution itself is a no-tool model turn. Its workspace/Context loaders
-    # stay real; binding lookup only avoids creating a Docker container.
     input_fields = {"message": message, **(run_input or {})}
     lookup = internal_runner.RunLookup(
         session_id=session_id, user_id=user_id, input=ChatInput.model_validate(input_fields),

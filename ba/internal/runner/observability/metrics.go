@@ -1,5 +1,3 @@
-// Package observability exports runner metrics from an isolated registry.
-// Go/process collectors are omitted because the 8020 gateway owns those names.
 package observability
 
 import (
@@ -43,7 +41,6 @@ func Handler() http.Handler {
 func RunStart(headless, resuming bool) {
 	chatActive.Inc()
 	runSessions.Inc()
-	// A handoff restores ownership of the same durable run_start.
 	if !resuming {
 		source := "ui"
 		if headless {

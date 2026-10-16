@@ -101,7 +101,6 @@ func TestS1ProviderFailurePersistsStreamedAssistant(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"partial answer\",\"reasoning_content\":\"partial reasoning\"}}]}\n\n"))
 		w.(http.Flusher).Flush()
-		// No DONE: transport failure after actual visible content.
 	}))
 	defer endpoint.Close()
 	engine, queue, workspace, _ := childRunFixture(t, false)
@@ -180,8 +179,6 @@ type s1PlanHookTool struct {
 func (t *s1PlanHookTool) ExecuteHook(ctx context.Context, _ string, _ string, _ time.Duration) (int, string, error) {
 	t.calls++
 	if t.calls == 1 {
-		// A real Stop hook may take time. This barrier makes an incorrectly
-		// scheduled text review visible instead of letting finalize coalesce it.
 		select {
 		case <-t.model.reviewEntered:
 		case <-time.After(100 * time.Millisecond):

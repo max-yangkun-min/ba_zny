@@ -114,8 +114,6 @@ func TestQueueDispatchRestartReusesRunAndReceiptUntilTerminal(t *testing.T) {
 	end, _ := sessions.RunEndEntry(first.RunID, sessions.RunOutcome{Status: "completed"})
 	writer.Append(ctx, end)
 	writer.Close()
-	// Terminal proof clears only this request's private Context even though the
-	// receipt already removed it from the active queue view.
 	root := filepath.Join(writes.Workspace, ".resource-meta", "s1", "channel-context")
 	if err = os.MkdirAll(root, 0700); err != nil {
 		t.Fatal(err)

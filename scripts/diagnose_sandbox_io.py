@@ -132,7 +132,6 @@ def block_topology(device: str, sys_dev_block: Path = Path("/sys/dev/block")) ->
                     }
                 )
             else:
-                # iterdir must surface ENOENT/EACCES; glob can hide unreadable/missing topology.
                 for slave in sorted((resolved / "slaves").iterdir()):
                     node["underlying"].append(
                         {"relation": "slave", "device": read_device(slave / "dev")}
@@ -186,7 +185,6 @@ def cgroup_v2_path(membership: str, records: list[dict[str, str]]) -> Path | Non
         raise ValueError("无效的 cgroup 路径")
     for record in records:
         if record["filesystem"] == "cgroup2" and group.is_relative_to(record["root"]):
-            # A subtree mount hides ancestors: do not claim the full host budget was read.
             if record["root"] != "/":
                 continue
             return Path(record["mount"]) / group.relative_to("/")
@@ -221,7 +219,6 @@ def cgroup_evidence(membership: str, records: list[dict[str, str]]) -> dict:
                 "io.stat",
             )
         }
-        # The root has no io.max; any other missing/unreadable file means incomplete evidence.
         required = [name for name in files if name != "io.max" or current != root]
         complete = complete and all(
             files[name]["status"] == "read" for name in required
@@ -270,7 +267,6 @@ def collect(socket: str, containers: list[str], platform_paths: list[str]) -> di
             read_evidence(Path(f"/proc/{pid}/cgroup")).get("value", "") if pid else ""
         )
         unified = unified_membership(membership)
-        # A mounted Docker socket alone does not prove these /proc and /sys belong to it.
         if not unified or item["Id"] not in unified:
             raise ValueError(
                 "容器 PID/cgroup 与本机不匹配；请在 daemon 宿主选择正在运行的容器采集"
@@ -351,7 +347,6 @@ def main() -> int:
     try:
         report = collect(args.docker_socket, args.containers, args.platform_path)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        # Do not print Docker inspect or stderr: either can contain unrelated private data.
         print(
             json.dumps(
                 {"status": "collection_failed", "error": str(exc)}, ensure_ascii=False

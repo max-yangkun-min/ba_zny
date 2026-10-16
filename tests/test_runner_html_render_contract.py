@@ -34,7 +34,6 @@ def _arguments(case: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _result(case: dict[str, Any]) -> dict[str, Any]:
-    # No filesystem/runtime is configured: the old implementation is pure.
     result = await BuiltinToolProvider(enable_html_render_tool=True).call_tool(
         "RenderHtml",
         _arguments(case),
@@ -48,8 +47,6 @@ async def _result(case: dict[str, Any]) -> dict[str, Any]:
             ui.pop("resourceHTML").encode("utf-8")
         ).hexdigest()
     return {"is_error": result.is_error, "payload": payload}
-
-
 
 
 def test_render_html_schema_keeps_supported_dimensions() -> None:

@@ -52,7 +52,6 @@ def encrypt_runtime_secrets(
         raise ValueError("invalid runtime environment values")
     if registry_token is not None and not isinstance(registry_token, str):
         raise ValueError("invalid registry credential")
-    # One envelope, two separate purposes: registry credentials are never env.
     payload = {"runtime_env": env, "registry_token": registry_token or ""}
     nonce = os.urandom(12)
     raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()

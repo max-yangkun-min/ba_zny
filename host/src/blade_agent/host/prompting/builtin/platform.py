@@ -157,10 +157,6 @@ def register_prompt_sections(
     )
 
     registry.section(name="platform:base", order=100, render=render_base_prompt)
-    # Slow band (100s): endpoints, direct reachability and probed services all
-    # follow the deployment environment, not anything the agent does. Direct
-    # network reach lives here rather than with the runtime atoms because it
-    # tracks the host machine, even though it is read at runtime.
     registry.context(
         name="platform-services",
         order=110,
@@ -189,8 +185,6 @@ def register_prompt_sections(
         order=700,
         render=render_compaction_archive_hint,
     )
-    # 用户偏好过去是 system section，每个 LLM 往返重新读取；现在与其它动态来源
-    # 一起在运行启动时并行加载一次，运行内固定。
     registry.context(
         name="user-profile",
         order=1400,

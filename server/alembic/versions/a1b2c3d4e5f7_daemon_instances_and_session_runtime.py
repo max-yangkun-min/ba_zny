@@ -26,7 +26,6 @@ def _table_exists(name: str) -> bool:
 
 
 def upgrade() -> None:
-    # 幂等：如果表已存在（老环境跑过 4 步迁移），跳过
     if _table_exists("daemon_instances"):
         return
 

@@ -69,8 +69,6 @@ class OperationsAnalyticsScheduler:
         try:
             await run_sync_cancellation_safe(acquire)
         except asyncio.CancelledError:
-            # No runner task exists yet. Wait for acquisition before releasing
-            # exactly its never-submitted lease, including repeated cancellation.
             if batch is not None:
                 await run_sync_cancellation_safe(
                     self.store.release_lease, str(batch.id), self.owner,
@@ -84,11 +82,7 @@ class OperationsAnalyticsScheduler:
         if analyst_user_id is None and self.analyst_user_id_resolver is not None:
             analyst_user_id = self.analyst_user_id_resolver(trigger_type)
         if analyst_user_id is not None or self.analyst_user_id_resolver is not None:
-            # Preserve an explicit empty value so the runner can fail closed
-            # instead of accidentally using the lease owner as a user id.
             self._analyst_user_ids[batch_id] = analyst_user_id or ""
-        # Daily selection is based on the previous successful batch's start,
-        # then applies the five-minute stability window. Manual runs pass None.
         since = None
         if trigger_type == "daily":
             prior = self.store.latest_successful_batch()
@@ -118,8 +112,6 @@ class OperationsAnalyticsScheduler:
         heartbeat = asyncio.create_task(self._heartbeat_loop(batch_id, parent), name=f"ops-analytics-heartbeat:{batch_id}")
         try:
             if self.runner is not None:
-                # The runner's second argument is the authenticated identity
-                # for the analyst session, not the scheduler lease owner.
                 result = self.runner(batch_id, self._analyst_user_ids.get(batch_id, self.owner))
                 if inspect.isawaitable(result):
                     await result
@@ -151,8 +143,6 @@ class OperationsAnalyticsScheduler:
         self._stop.set()
 
     async def run(self) -> None:
-        # Only this process's owner is eligible for recovery. Other instances'
-        # leases remain untouched and can continue or expire naturally.
         await asyncio.to_thread(self.store.recover_owner, self.owner)
         while not self._stop.is_set():
             try:
@@ -179,7 +169,6 @@ class OperationsAnalyticsScheduler:
             return
         if current.hour != hour or current.minute != minute:
             return
-        # A once-per-minute tick should not launch twice in the same minute.
         prior = self.store.latest_successful_batch()
         if prior is not None and str(prior.started_at)[:16] == current.strftime("%Y-%m-%dT%H:%M"):
             return

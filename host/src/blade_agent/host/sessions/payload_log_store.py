@@ -110,21 +110,12 @@ class PayloadLogStore:
         self._block_counts: dict[str, int] = {}
         self._lock = asyncio.Lock()
         self._sessionmaker = db.get_sessionmaker(self._db_path)
-        # db_path 恒为 <workspace>/.sessions.db，配了 PG 时也一样——正文始终落在
-        # workspace 旁边，不跟着数据库后端走。
         self._bodies = PayloadBodyStore.for_workspace(self._db_path.parent)
 
     @classmethod
     def for_workspace(cls, workspace: Path) -> "PayloadLogStore":
         return cls(Path(workspace) / ".sessions.db")
 
-
-
-
-
-    # ------------------------------------------------------------------
-    # 写入队列
-    # ------------------------------------------------------------------
 
     async def enqueue_completed(
         self,
@@ -257,9 +248,6 @@ class PayloadLogStore:
             finally:
                 queue.task_done()
 
-    # ------------------------------------------------------------------
-    # 读取 / 标注（在用：payload 调试面板）
-    # ------------------------------------------------------------------
 
     def list_payloads(
         self,
@@ -338,7 +326,6 @@ class PayloadLogStore:
             ).first()
         if row is None:
             return None
-        # 正文的真源是文件；老行的正文还在库里，回落读它，免得历史记录变成空白页。
         body = self._bodies.read(session_id, payload_id)
         if body is None and row[6] is not None:
             try:
@@ -481,9 +468,6 @@ class PayloadLogStore:
             s.commit()
             return db.rowcount(result) > 0
 
-    # ------------------------------------------------------------------
-    # 写入实现
-    # ------------------------------------------------------------------
 
     def _apply(self, op: str, payload: Any) -> None:
         if op != "completed":
@@ -527,11 +511,8 @@ class PayloadLogStore:
                         PayloadAnnotationRow.payload_id == existing_id
                     )
                 )
-            # 正文写文件，库里只留计数：每轮重写全量消息历史会把主库 WAL 顶爆，
-            # 而列表视图要的本来就只是这两个整数。
             self._bodies.write(record.session_id, record.id, record.request_body)
             if existing_id is not None and existing_id != record.id:
-                # upsert 会把这一行的 id 换成本次的，旧正文文件不再有行指向它。
                 self._bodies.delete(record.session_id, str(existing_id))
             message_count, tools_count = _body_counts(record.request_body)
             insert_stmt = db.dialect_insert(s)(LlmPayload).values(
@@ -672,9 +653,6 @@ class PayloadLogStore:
             )
             s.commit()
 
-    # ------------------------------------------------------------------
-    # 统计（缓存命中率图表）
-    # ------------------------------------------------------------------
 
     def query_cache_stats(
         self,
@@ -747,8 +725,6 @@ class PayloadLogStore:
         total_completion = 0
         total_cached = 0
         total_prompt_with_cache = 0
-        # Include empty chart intervals without creating unbounded responses for
-        # unusually large API ranges. The UI's widest range has 2016 intervals.
         end_time = datetime.fromisoformat(end)
         end_time = (
             end_time.replace(tzinfo=timezone.utc)

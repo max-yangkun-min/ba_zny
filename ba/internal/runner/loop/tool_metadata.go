@@ -1,7 +1,5 @@
 package loop
 
-// File changes refresh the tree. A permanent workspace selection additionally
-// requires the record ID attached only after the server confirms its commit.
 func applyWorkspaceMetadata(message, metadata map[string]any) {
 	if message["_error"] == true || metadata["workspace_changed"] != true {
 		return

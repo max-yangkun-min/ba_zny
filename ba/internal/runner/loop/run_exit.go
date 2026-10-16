@@ -56,7 +56,6 @@ func (r *runState) finishAndCompact(outcome sessions.RunOutcome) error {
 		return err
 	}
 	r.runStatus = outcome.Status
-	// After a rewind, compacting the old tip would reactivate the abandoned branch.
 	if !r.compactedThisRun && !r.handle.Rewound() {
 		if _, err := r.compact(r.branchTip, "auto"); err != nil && !errors.Is(err, compaction.ErrSkipped) && e.Logger != nil {
 			e.Logger.Warn("automatic compaction failed", "session_id", r.lookup.SessionID, "error_type", fmt.Sprintf("%T", err))
@@ -75,7 +74,6 @@ func (r *runState) finishAndCompact(outcome sessions.RunOutcome) error {
 func (r *runState) handoff(index int) error {
 	e := r.e
 
-	// Join existing reviews without running the run-end finalize hook.
 	if !r.review.closed {
 		close(r.review.requests)
 		r.review.closed = true
@@ -105,7 +103,6 @@ func (r *runState) handoff(index int) error {
 	}
 	request := runner.RunRequest{SessionID: r.lookup.SessionID, UserID: r.lookup.UserID,
 		RunID: r.claim.Request.RunID, Kind: "resume", HandoffLogSeq: written.LogSeq, RuntimeEnv: encrypted}
-	// Redis may be temporarily down. Keep ownership and retry without an upper drain limit.
 	for {
 		if _, err = e.Redis.SubmitRun(r.ctx, request); err == nil {
 			break

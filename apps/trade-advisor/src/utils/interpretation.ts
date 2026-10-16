@@ -1,4 +1,3 @@
-/** 自动解读只读已有授权；显式点击才允许打开登录窗口。 */
 export async function authorizeInterpretation(client: any, explicit: boolean): Promise<boolean> {
   if (!client) throw new Error("Blade Agent 服务地址不可用，请检查设置");
   if (client.hasToken()) return true;
@@ -8,7 +7,6 @@ export async function authorizeInterpretation(client: any, explicit: boolean): P
   return true;
 }
 const text = (v: unknown): string => typeof v === "string" ? v : "";
-/** 模型只写独立文字字段，规则对象中的数值、顺序及依据均保持原值。 */
 export function applyInterpretation(rule: any, model: any, raw: string) {
   const rows = Array.isArray(model?.picks) ? model.picks : [];
   const picks = (rule.picks || []).map((p: any) => {

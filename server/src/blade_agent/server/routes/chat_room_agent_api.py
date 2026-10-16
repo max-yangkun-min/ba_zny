@@ -146,14 +146,6 @@ async def say(
     return view
 
 
-# ---------------------------------------------------------------------------
-# 群文件
-#
-# 文件归群。智能体是**拉进自己工作区处理、再把产出写回来**，房间共享存储不挂载
-# 进任何沙盒——这条边界不因为"方便"而打开。
-# ---------------------------------------------------------------------------
-
-
 @router.get("/files")
 def list_files(
     session_id: str = Query(min_length=1, max_length=128),
@@ -182,8 +174,6 @@ def download_file(
 
 @router.post("/files")
 async def upload_file(
-    # session_id / text 走查询串而不是表单字段：这样 multipart 里只有 file 一个
-    # 字段，CLI 可以直接用现成的 PostMultipart，不必给共用 client 加参数。
     session_id: str = Query(min_length=1, max_length=128),
     text: str = Query(default="", max_length=MESSAGE_MAX_LENGTH),
     file: UploadFile = File(...),

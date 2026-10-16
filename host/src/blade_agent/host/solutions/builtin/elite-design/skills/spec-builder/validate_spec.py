@@ -58,7 +58,6 @@ def dup_ids(items, kind: str) -> set:
     return ids
 
 
-# 覆盖 BMP 外常见 emoji 区段（表情/符号/交通/杂项/补充符号），用于软提醒。
 EMOJI_RE = re.compile(
     "[\U0001F300-\U0001FAFF\U00002600-\U000027BF\U0001F1E6-\U0001F1FF←-⇿⬀-⯿]"
 )
@@ -91,7 +90,6 @@ def main() -> int:
     if not screens:
         err("screens 为空——至少要有一屏。")
 
-    # ---- id 全集（含重复检测） ----
     S = dup_ids(screens, "screens")
     M = dup_ids(modules, "modules")
     C = dup_ids(concerns, "concerns")
@@ -99,7 +97,6 @@ def main() -> int:
     E = dup_ids(entities, "dataModel.entities")
     dup_ids(algorithms, "algorithms")
 
-    # 每屏声明的锚点 + 全局锚点并集
     screen_anchors = {s.get("id"): set(s.get("anchors") or []) for s in screens}
     all_anchors = set().union(*screen_anchors.values()) if screen_anchors else set()
 
@@ -113,7 +110,6 @@ def main() -> int:
         if sid in S and aid not in screen_anchors.get(sid, set()):
             err(f"{where} 的 anchorId {aid!r} 不在屏 {sid!r} 的 anchors 里")
 
-    # ---- screens 自身 ----
     for s in screens:
         sid = s.get("id")
         if s.get("moduleId") not in M:
@@ -121,11 +117,9 @@ def main() -> int:
         if not (s.get("anchors") or []):
             warn(f"screen {sid!r} 没有任何 anchor（演示将无处落点）")
 
-    # ---- modules ----
     for m in modules:
         for sid in m.get("screens") or []:
             chk_screen(sid, f"module {m.get('id')!r}.screens")
-    # 孤儿屏：module.screens[] 与 screen.moduleId 双向对账
     listed = set()
     for m in modules:
         listed.update(m.get("screens") or [])
@@ -134,7 +128,6 @@ def main() -> int:
         if sid not in listed:
             warn(f"screen {sid!r} 未被任何 module.screens 收录（孤儿屏）")
 
-    # ---- concerns ----
     for c in concerns:
         for sid in c.get("coveredByScreens") or []:
             chk_screen(sid, f"concern {c.get('id')!r}.coveredByScreens")
@@ -144,7 +137,6 @@ def main() -> int:
         if not (c.get("coveredByScreens") or []):
             warn(f"concern {c.get('id')!r} 没有任何屏承载（coveredByScreens 为空）")
 
-    # ---- assumptions ----
     for a in assumptions:
         sid, aid = a.get("screenId"), a.get("anchorId")
         if aid is None:
@@ -152,15 +144,13 @@ def main() -> int:
         else:
             chk_pair(sid, aid, f"assumption {a.get('id')!r}")
 
-    # ---- moduleTour ----
     for i, t in enumerate(tour):
         chk_pair(t.get("screenId"), t.get("anchorId"), f"moduleTour[{i}]")
         aid = t.get("assumptionId")
         if aid is not None and aid not in A:
             err(f"moduleTour[{i}].assumptionId {aid!r} 不存在")
 
-    # ---- userStories ----
-    concern_hit = set()  # 被 story/tour 突出的 concern
+    concern_hit = set()
     for st in stories:
         if st.get("concernId") is not None:
             if st["concernId"] not in C:
@@ -169,11 +159,10 @@ def main() -> int:
                 concern_hit.add(st["concernId"])
         for j, step in enumerate(st.get("steps") or []):
             chk_pair(step.get("screenId"), step.get("anchorId"), f"userStory {st.get('id')!r}.steps[{j}]")
-    for c in concerns:  # 每个 concern 应被至少一条 story 突出
+    for c in concerns:
         if c.get("id") not in concern_hit:
             warn(f"concern {c.get('id')!r} 未被任何 userStory 突出（concernId 未指向它）")
 
-    # ---- dataModel & algorithms ----
     for r in relations:
         for end in ("from", "to"):
             if r.get(end) not in E:
@@ -183,7 +172,6 @@ def main() -> int:
             if eid not in E:
                 err(f"algorithm {alg.get('id')!r}.dependsOn 的 {eid!r} 不是已知 entity")
 
-    # ---- HTML 契约：文件存在 + data-anchor 齐全 + data-goto 目标合法 ----
     for s in screens:
         sid = s.get("id")
         rel = s.get("file") or f"screens/{sid}.html"
@@ -205,13 +193,11 @@ def main() -> int:
         for call in re.findall(r"\b(?:window\.)?(alert|confirm|prompt)\s*\(", html):
             err(f"{rel} 里出现 {call}()——原生模态框会卡死演示，改用页内 DOM 弹层/toast")
             break
-        # 软提醒：emoji / 跨页 href="#..."
         if EMOJI_RE.search(html):
             warn(f"{rel} 疑似含 emoji——图标请改用内联 SVG")
         if re.search(r'href=["\']#[^"\']+["\'][^>]*data-goto', html):
             warn(f"{rel} 同一元素既有 href=\"#...\" 又有 data-goto，检查是否混淆了同页/跨页")
 
-    # ---- 报告 ----
     for m in WARNS:
         print(f"⚠ WARN  {m}")
     for m in ERRORS:

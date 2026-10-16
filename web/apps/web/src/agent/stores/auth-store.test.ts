@@ -91,7 +91,6 @@ describe("logout", () => {
     expect(userBQueryClient).not.toBe(queryClient)
     expect(userBQueryClient.getQueryData(runtimeConfigKey)).toEqual({ gisMapUrl: "/map" })
 
-    // 模拟用户 A 的任意旧 mutation 在最终清理后才执行 onSuccess。
     queryClient.setQueryData(["prod-workspace-issue", 7, 735], { title: "user-a-issue" })
     expect(userBQueryClient.getQueryData(["prod-workspace-issue", 7, 735])).toBeUndefined()
 

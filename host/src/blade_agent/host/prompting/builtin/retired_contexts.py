@@ -21,10 +21,6 @@ from __future__ import annotations
 from blade_agent.host.prompting.registry import PromptRegistry
 from blade_agent.host.prompting.types import Absent, AssembleContext, ContextResult
 
-# 拆分前的 contribution 名。投影器按 contribution 名找旧条目，所以这里必须
-# 逐字用当时的名字，不能改成新的原子名。
-# `agent-instructions-chat-project` 是聊天项目改名分组之前的名字，同一个道理：
-# 旧会话按旧名发过的快照必须能被撤回。
 RETIRED_CONTRIBUTION_NAMES = (
     "agent-instructions",
     "runtime-context",
@@ -38,6 +34,5 @@ def _render_retired(_context: AssembleContext) -> ContextResult:
 
 
 def register_prompt_sections(registry: PromptRegistry) -> None:
-    # 排在所有现役原子之前：撤回标记先出现，后面才是新的快照。
     for offset, name in enumerate(RETIRED_CONTRIBUTION_NAMES):
         registry.context(name=name, order=10 + offset, render=_render_retired)

@@ -32,9 +32,6 @@ func spawnFakeChrome(t *testing.T, port int) *os.Process {
 	}
 	arg := fmt.Sprintf("--remote-debugging-port=%d", port)
 	cmd := exec.Command(script, arg)
-	// 自成进程组，跟 launchChrome() 里真实拉起 Chrome 的方式一致（pid == pgid）。
-	// killChromeGroup 直接用 -pid 当进程组杀，假进程不设这个的话会继承测试
-	// 进程自己的进程组，杀不掉目标、还可能误伤跑测试的进程本身。
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -75,8 +72,6 @@ func TestFindOrphanedChromePidRejectsPortMismatch(t *testing.T) {
 	chromePidFile = filepath.Join(t.TempDir(), "chrome.pid")
 	CDPBase = "http://127.0.0.1:9222"
 
-	// 落盘的 pid 对应的进程 cmdline 里是别的端口——防止 pid 被系统回收复用给
-	// 无关进程后，Shutdown() 稀里糊涂杀掉一个不相干的进程。
 	proc := spawnFakeChrome(t, 9999)
 	writeChromePidFile(proc.Pid)
 
@@ -144,16 +139,11 @@ func TestShutdownResetsLaunchCooldown(t *testing.T) {
 	oldLastLaunch := lastLaunch
 	t.Cleanup(func() { chromePidFile = old; CDPBase = oldCDPBase; lastLaunch = oldLastLaunch })
 	chromePidFile = filepath.Join(t.TempDir(), "chrome.pid")
-	// CDP 端点指向一个不会真的响应 Browser.close 的假地址（不是真实系统里可能被
-	// 别的进程占用的 9222）：Shutdown() 现在会先尝试 CDP 优雅关闭，这里验证的是
-	// "优雅关闭走不通、回退 SIGKILL" 这条路径，不该依赖宿主机上真实的 CDP 端口。
-	// findOrphanedChromePid 按 cdpPort()（从 CDPBase 解析）校验 pid 文件里记的
-	// 进程 cmdline，所以假 chrome 也要用同一个端口拉起，两边才能对上。
 	CDPBase = fakeCDPUnreachable(t)
 
 	proc := spawnFakeChrome(t, cdpPort())
 	writeChromePidFile(proc.Pid)
-	lastLaunch = time.Now() // 模拟"刚拉起，还在 12 秒防抖窗口内"
+	lastLaunch = time.Now()
 
 	if !Shutdown() {
 		t.Fatal("应该找到并关掉孤儿 Chrome")
@@ -177,16 +167,9 @@ func TestShutdownBoundedWhenCDPWedged(t *testing.T) {
 	t.Cleanup(func() { chromePidFile = old; CDPBase = oldCDPBase })
 	chromePidFile = filepath.Join(t.TempDir(), "chrome.pid")
 
-	// 假 CDP：accept 连接但永远不回包，模拟"活着但卡死"，而不是连接被拒绝
-	// （fakeCDPUnreachable 测的是后者，两种失效模式对 withBrowser 的耗时影响
-	// 完全不同：拒绝是毫秒级快速失败，卡死才会真的把内部超时吃满）。
-	//
-	// t.Cleanup 按后注册先执行：必须先解除 handler 的阻塞、让在途请求能收尾，
-	// srv.Close() 才不会自己卡死在等这个永远不回包的请求上——所以 close(block)
-	// 要后于 srv.Close 注册。
 	block := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
-		<-block // 一直不回包，直到测试清理时关掉
+		<-block
 	}))
 	t.Cleanup(srv.Close)
 	t.Cleanup(func() { close(block) })
@@ -200,7 +183,6 @@ func TestShutdownBoundedWhenCDPWedged(t *testing.T) {
 		t.Fatal("应该找到并关掉孤儿 Chrome")
 	}
 	elapsed := time.Since(start)
-	// 留够调度抖动的余量，但必须明显小于 chrome-cli shutdown_verb 的 10s 客户端超时。
 	if elapsed > 8*time.Second {
 		t.Fatalf("CDP 卡死时 Shutdown() 耗时 %v，超出 chrome-cli 的 10s 客户端超时留的安全余量", elapsed)
 	}
@@ -233,9 +215,6 @@ func TestShutdownClearsOwnershipBeforeAttemptingClose(t *testing.T) {
 		case seenChromeNilBeforeClose <- isNil:
 		default:
 		}
-		// 逼 withBrowser/call 失败，好让 closeBrowserGracefully 回退到 SIGKILL——
-		// 只是为了走到 killChromeGroup 那条路径，这个 handler 本身在两条路径下
-		// （优雅关闭走通与否）都会被调到，不影响上面观测到的时机。
 		w.WriteHeader(http.StatusInternalServerError)
 		_, _ = w.Write([]byte("not json"))
 	}))

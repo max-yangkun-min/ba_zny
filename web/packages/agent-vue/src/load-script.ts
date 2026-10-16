@@ -12,7 +12,6 @@ declare global {
 }
 
 const LOAD_TIMEOUT_MS = 15_000
-/** 整个页面只加载一份：`blade-chat` 只能注册一次，第二份脚本的 BladeAgent 认不出已注册的元素。 */
 let loading: { url: string; promise: Promise<BladeAgentGlobal> } | null = null
 
 /** 后端托管的聊天组件脚本地址：`<baseUrl>/sdk/blade-agent.js`。 */
@@ -32,7 +31,6 @@ export function loadBladeAgent(scriptUrl: string): Promise<BladeAgentGlobal> {
     return Promise.resolve(window.BladeAgent)
   }
   if (loading) {
-    // 别的地址正在加载：它失败了（元素没注册成）再用自己的地址试，别被别人的坏地址连累
     if (loading.url === scriptUrl) return loading.promise
     return loading.promise.catch(() => loadBladeAgent(scriptUrl))
   }

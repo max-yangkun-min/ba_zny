@@ -13,9 +13,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// computer 是一台远程电脑在当前会话眼里的样子。
-// online 与 enabled 是两件独立的事：在不在线由心跳决定，
-// 本会话能不能用它由这次会话有没有 start 过决定。
 type computer struct {
 	ID            string   `json:"id"`
 	Label         string   `json:"label"`
@@ -60,7 +57,6 @@ func newRemoteComputerCmd() *cobra.Command {
 	return c
 }
 
-// computerSessionID 取当前会话。沙盒里由后端注入，--session 用于本地调试。
 func computerSessionID(override string) (string, error) {
 	sid := strings.TrimSpace(override)
 	if sid == "" {
@@ -80,7 +76,6 @@ func computersPath(sessionID string, parts ...string) string {
 	return path
 }
 
-// addComputerSessionFlag 让每个子命令都能覆盖会话，而不必依赖环境变量。
 func addComputerSessionFlag(c *cobra.Command, target *string) {
 	c.Flags().StringVar(target, "session", "", "会话 ID，默认取 "+envSessionID)
 }
@@ -187,18 +182,8 @@ func newRemoteComputerToggleCmd(use, short, long string, enabled bool) *cobra.Co
 	return c
 }
 
-// ---------------- 文本渲染 ----------------
 
-// terminalSafe 剥掉控制字符。
-//
-// 电脑的名字、路径、系统、版本全部由远程 daemon 上报，是外部输入，直接打进终端
-// 可以用 ANSI 转义序列改写整行、也能用换行伪造出一整行不存在的输出。
-//
-// 只在文本渲染时清洗，--json 输出保持原值：那条路径给程序消费，要的是数据保真。
 func terminalSafe(text string) string {
-	// 用 unicode.IsControl 而不是自己划范围：它同时覆盖 C0（U+0000–U+001F）、
-	// DEL 和 C1（U+0080–U+009F）。C1 里的 U+009B 是单字符 CSI，认它的终端上
-	// 一个字符就能起一段转义序列，只挡 0x20 以下会漏掉。
 	return strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return -1
@@ -207,10 +192,6 @@ func terminalSafe(text string) string {
 	}, text)
 }
 
-// daemonVersionOf 是那台电脑上 blade daemon 的版本。
-//
-// 服务端存的就是 daemon 上报的完整串（dev 构建带 commit），这里原样显示，
-// 不在客户端另拼一套格式。
 func daemonVersionOf(c computer) string {
 	if strings.TrimSpace(c.DaemonVersion) == "" {
 		return "未知"
@@ -240,7 +221,6 @@ func computerAvailability(c computer) string {
 	return yesNo(c.Enabled)
 }
 
-// humanizeSince 把时间戳说成人话。列表里"3 天前"比 ISO 时间戳好读得多。
 func humanizeSince(timestamp string, now time.Time) string {
 	if strings.TrimSpace(timestamp) == "" {
 		return "从未"
@@ -262,7 +242,6 @@ func humanizeSince(timestamp string, now time.Time) string {
 	}
 }
 
-// padRight 按显示宽度补齐。中文按两格算，否则中文名字会把列对不齐。
 func padRight(text string, width int) string {
 	pad := width - displayWidth(text)
 	if pad <= 0 {
@@ -288,11 +267,6 @@ func renderComputerList(data any) string {
 	if !ok || len(list.Computers) == 0 {
 		return "还没有连接任何电脑。在 Blade 设置页的「设备与连接」里下载并连接一台，再回来运行本命令。\n"
 	}
-	// 顺序照服务端给的来，不在客户端重排。
-	//
-	// 服务端和 SDK 都已经改成按接入时间排：会自己动的列表比排序不聪明的更难用，
-	// 电脑一上下线、一勾选，用户正要点的那行就在手指底下跑掉了。这里再按
-	// 状态排一遍等于把那个改动废掉。
 	rows := list.Computers
 
 	headers := []string{"名字", "在线", "本会话可用", "系统", "连接程序", "最后在线"}
@@ -322,7 +296,6 @@ func renderComputerList(data any) string {
 	}
 
 	var b strings.Builder
-	// 在这一个出口清洗，而不是指望每个字段都记得自己调一次——逐字段清洗必然漏。
 	writeRow := func(values []string) {
 		parts := make([]string, len(values))
 		for i, value := range values {
@@ -349,7 +322,6 @@ func renderComputerInfo(data any) string {
 		return ""
 	}
 	var b strings.Builder
-	// 同上：在这里收口，调用方不必逐个记得清洗。
 	write := func(label, value string) {
 		value = terminalSafe(value)
 		if strings.TrimSpace(value) == "" {

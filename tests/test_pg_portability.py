@@ -38,7 +38,6 @@ pytestmark = pytest.mark.skipif(
 
 
 _ALL_TABLES = (
-    # server 侧 14 张平台表（PR #1206）
     "user_biz_role_whitelist",
     "user_admins",
     "user_api_keys",
@@ -53,7 +52,6 @@ _ALL_TABLES = (
     "multica_user_token_map",
     "admin_trend_daily",
     "admin_trend_daily_user",
-    # host 侧表（docs/specs/260710-host-pg-migration/）
     "sessions",
     "session_activity_lease",
     "session_search_documents",
@@ -90,7 +88,7 @@ def _pg_env(monkeypatch: pytest.MonkeyPatch):
     from blade_agent.server import db as db_module
 
     db_module.dispose_all()
-    engine = db_module.get_engine(Path("/tmp/unused-init.db"))  # 触发 alembic upgrade head
+    engine = db_module.get_engine(Path("/tmp/unused-init.db"))
     with engine.begin() as conn:
         conn.execute(sa.text(f"TRUNCATE TABLE {', '.join(_ALL_TABLES)} CASCADE"))
     yield
@@ -184,7 +182,6 @@ def test_admin_bootstrap_concurrent_race_serializes_via_advisory_lock() -> None:
     assert len(udb.list_admins()) == 1
 
 
-
 def test_prod_solution_version_chain() -> None:
     from blade_agent.server.prod_solution_store import DagDocument, ProdSolutionStore
 
@@ -254,14 +251,9 @@ def test_multica_email_uniqueness_delete_and_upsert() -> None:
         last_used_at=None,
         last_verified_at=None,
     )
-    assert svc._get_cached_by_user_id("mu1") is None  # 旧 user_id 行被删
+    assert svc._get_cached_by_user_id("mu1") is None
     cached = svc._get_cached_by_email("a@x.com")
     assert cached is not None and cached.user_id == "mu2"
-
-
-# ---------------------------------------------------------------------------
-# 小工具：绕过 store 的懒种子/懒重建副作用，直接摸表做级联/计数断言
-# ---------------------------------------------------------------------------
 
 
 def _raw_count(table: str, **where: object) -> int:
@@ -284,11 +276,6 @@ def _set_memory_fields(store: Any, mem_id: int, **kwargs: object) -> None:
     with store._sessionmaker() as s:
         s.execute(sa.update(MemoryRow).where(MemoryRow.id == mem_id).values(**kwargs))
         s.commit()
-
-
-# ---------------------------------------------------------------------------
-# host 侧：sessions（SessionIndex）—— 02-sessions索引与memory.md §7
-# ---------------------------------------------------------------------------
 
 
 def test_sessions_crud_roundtrip(tmp_path: Path) -> None:
@@ -329,7 +316,7 @@ def test_sessions_crud_roundtrip(tmp_path: Path) -> None:
 
     assert idx.delete("s1") is True
     assert idx.get("s1") is None
-    assert idx.delete("s1") is False  # 二次删除是 no-op，不报错
+    assert idx.delete("s1") is False
 
 
 def test_sessions_upsert_extra_info_cross_table_atomic(tmp_path: Path) -> None:
@@ -344,7 +331,6 @@ def test_sessions_upsert_extra_info_cross_table_atomic(tmp_path: Path) -> None:
     assert {i.session_id for i in idx.find_extra_info_by_task_id("t1")} == {"s1"}
     assert {i.session_id for i in idx.find_extra_info_by_task_id("t2")} == {"s1"}
 
-    # 覆盖写：task 索引整表替换（旧 task_id 从索引消失），created_at 保持不变
     second = idx.upsert_extra_info("s1", {"tasks": [{"task_id": "t3"}]})
     assert second.created_at == first.created_at
     assert idx.find_extra_info_by_task_id("t1") == []
@@ -371,7 +357,6 @@ def test_sessions_create_share_token_collision_retries(
     first = idx.create_share("s1", user_id="u1")
     assert first == "dup-token"
 
-    # 第二次分享撞上第一次用过的 token：捕获 IntegrityError、rollback、换新 token 重试
     second = idx.create_share("s2", user_id="u1")
     assert second == "final-token"
     assert idx.resolve_share("dup-token") == "s1"
@@ -386,14 +371,8 @@ def test_sessions_next_sequence_crosses_blocks_without_duplicates(tmp_path: Path
 
     values = [idx.next_sequence("s1") for _ in range(1100)]
     assert values == list(range(1, 1101))
-    assert len(set(values)) == 1100  # 跨 3 个 512 大小的区块（RETURNING 预留）不重号
+    assert len(set(values)) == 1100
     assert idx.current_sequence("s1") == 1100
-
-
-# ---------------------------------------------------------------------------
-# host 侧：memory（MemoryStore）—— 打分/淘汰排序须与 SQLite 单测同序
-# 场景复用 tests/test_memory_phase1.py::TestScoringOrder / test_evict_keeps_highest_scoring
-# ---------------------------------------------------------------------------
 
 
 def test_memory_scoring_high_hit_count_ranks_higher(tmp_path: Path) -> None:
@@ -439,7 +418,7 @@ def test_memory_scoring_hit_count_capped_at_5(tmp_path: Path) -> None:
 
     _, general = store.list_for_injection(user_id="u1", skill_name=None)
     score_diff = abs(general[0]["score"] - general[1]["score"])
-    assert score_diff < 0.01  # hit_count 超过 5 之后不再带来额外分数优势
+    assert score_diff < 0.01
 
 
 def test_memory_scoring_never_hit_uses_two_dimension_fallback(tmp_path: Path) -> None:
@@ -487,11 +466,6 @@ def test_memory_evict_keeps_highest_scoring(tmp_path: Path) -> None:
     assert remaining == {ids[2], ids[3], ids[4]}
 
 
-# ---------------------------------------------------------------------------
-# host 侧：agent_board —— task_event upsert 语义、级联删清空子表
-# ---------------------------------------------------------------------------
-
-
 def test_agent_board_task_event_upsert_semantics(tmp_path: Path) -> None:
     from blade_agent.host.agent_board.models import AgentBoardTaskStatus
     from blade_agent.host.agent_board.store import AgentBoardStore
@@ -519,12 +493,12 @@ def test_agent_board_task_event_upsert_semantics(tmp_path: Path) -> None:
         project_id=project.id,
         task_id=task.id,
         session_id="s1",
-        source_id="src-1",  # 同一 (task_id, session_id, source_id) —— UNIQUE 冲突走 DO UPDATE
+        source_id="src-1",
         kind="progress",
         description="更新后",
     )
     assert second is not None
-    assert second.id == first.id  # 同一行被更新，不是新插入一行
+    assert second.id == first.id
 
     events = store.list_all_task_events(project.id)
     assert len(events) == 1
@@ -556,12 +530,10 @@ def test_agent_board_project_cascade_delete_clears_children(tmp_path: Path) -> N
     assert len(store.list_sessions(project.id)) == 1
     assert len(store.list_tasks(project.id)) == 1
     assert len(store.list_all_task_events(project.id)) == 1
-    assert _raw_count("agent_board_agent_config", project_id=project.id) > 0  # create() 已种默认 agent
+    assert _raw_count("agent_board_agent_config", project_id=project.id) > 0
 
     assert store.delete_for_user(project.id, "u1") is True
 
-    # 子表行随父行删除被数据库级联清空——不是靠 store 手工再删一遍（直接摸表，
-    # 绕开 list_agent_configs 的懒种子副作用，它会为已删除的 project 重新插入）。
     assert store.list_sessions(project.id) == []
     assert store.list_tasks(project.id) == []
     assert store.list_all_task_events(project.id) == []
@@ -609,10 +581,9 @@ def test_market_version_claim_has_no_lost_update_under_concurrent_writers(
     for t in threads:
         t.join()
 
-    assert tokens[3] is not None  # 版本更大的一方在任何交错顺序下都该成功
+    assert tokens[3] is not None
     assert store.is_market_version_still_claimed(project.id, "listing-race", 3, tokens[3])
     if tokens[2] is not None:
-        # version 2 如果先于 version 3 短暂认领成功过,必须已经被顶替掉。
         assert not store.is_market_version_still_claimed(project.id, "listing-race", 2, tokens[2])
 
 
@@ -656,7 +627,7 @@ def test_market_version_lock_serializes_across_connections() -> None:
     for i, event in enumerate(order):
         if event.endswith("-enter"):
             name = event.split("-")[0]
-            assert order[i + 1] == f"{name}-exit"  # 自己的 enter 后紧跟自己的 exit,不会被别人插队
+            assert order[i + 1] == f"{name}-exit"
 
 
 def test_market_version_lock_does_not_exhaust_shared_connection_pool() -> None:
@@ -701,16 +672,12 @@ def test_market_version_lock_does_not_exhaust_shared_connection_pool() -> None:
         assert all_entered.wait(5), (
             "12 个并发持锁没能全部进入临界区——像是卡在共享池只有 10 个连接上"
         )
-        # 12 把锁都还占着的时候,一次跟锁完全无关的查询应该立即返回,不该
-        # 因为共享池被锁占满而排队等 pool_timeout。
         assert store.list_sessions(projects[0].id) == []
     finally:
         release.set()
         for t in threads:
             t.join(timeout=5)
 
-
-# ---------------------------------------------------------------------------
 
 def test_agent_biz_role_roundtrip(tmp_path: Path) -> None:
     from blade_agent.host.agent_biz_role.store import AgentBizRoleStore
@@ -754,11 +721,6 @@ def test_agent_biz_role_roundtrip(tmp_path: Path) -> None:
 
     store.delete(record.id, user_id="u1")
     assert store.list_for_user("u1") == []
-
-
-# ---------------------------------------------------------------------------
-# host 侧：payload —— 标注 CRUD + purge 级联删
-# ---------------------------------------------------------------------------
 
 
 def test_payload_annotation_crud_and_purge_cascade(tmp_path: Path) -> None:
@@ -807,18 +769,16 @@ def test_payload_annotation_crud_and_purge_cascade(tmp_path: Path) -> None:
     assert updated is not None
     assert updated.comment == "已澄清"
 
-    # 对不存在的 payload 创建标注返回 None（业务层校验：payload 必须先存在）
     assert store.create_annotation("does-not-exist", anchor_text="x", comment="y") is None
 
     assert store.delete_annotation("pl-1", annotation.id) is True
     assert store.list_annotations("pl-1") == []
 
-    # 重新造一条标注，验证 purge（cleanup_loop 用的路径）连带级联删除
     annotation2 = store.create_annotation("pl-1", anchor_text="hello2", comment="c2")
     assert annotation2 is not None
-    store._purge_session_sync("s1")  # purge_session 是它的 asyncio.to_thread 包装
+    store._purge_session_sync("s1")
     assert store.list_payloads("s1") == []
-    assert store.list_annotations("pl-1") == []  # 靠 FK ON DELETE CASCADE，不是手工删
+    assert store.list_annotations("pl-1") == []
 
     index.delete("s1")
     late_record = PayloadRecord(
@@ -835,11 +795,6 @@ def test_payload_annotation_crud_and_purge_cascade(tmp_path: Path) -> None:
         "2026-01-01T00:00:00+00:00",
         "2027-01-01T00:00:00+00:00",
     )["summary"]["total_requests"] == 0
-
-
-# ---------------------------------------------------------------------------
-# host 侧：sandbox_port_pool ——按 host_id 分区的用户端口块
-# ---------------------------------------------------------------------------
 
 
 def test_port_pool_cross_host_isolation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -862,11 +817,6 @@ def test_port_pool_cross_host_isolation(tmp_path: Path, monkeypatch: pytest.Monk
     assert block_a == block_b
     assert pool_a.list_user_block("user-b") == []
     assert pool_b.list_user_block("user-a") == []
-
-
-# ---------------------------------------------------------------------------
-# infra —— Alembic 二次 autogenerate 空 diff；预期表齐全
-# ---------------------------------------------------------------------------
 
 
 def test_session_search_minimal_round_trip_on_pg(tmp_path: Path) -> None:
@@ -972,9 +922,6 @@ def test_old_sqlite_sessions_db_triggers_warning_when_pg_configured(
     sessions_db.parent.mkdir()
     sessions_db.write_bytes(b"fake legacy sqlite file")
 
-    # 警告只在【每个 URL 首次】建 engine 时打一次；autouse fixture 自己已经为这个
-    # URL 建过一次 engine（用于 TRUNCATE 清库），这里 dispose 掉重置状态，让该 URL
-    # 重新走一次"首次建 engine"分支。
     db_module.dispose_all()
     with caplog.at_level(logging.WARNING, logger="blade_agent.host.db"):
         db_module.get_sessionmaker(sessions_db)

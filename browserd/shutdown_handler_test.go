@@ -11,18 +11,6 @@ import (
 	"time"
 )
 
-// isolateShutdownHandlerState 把 ShutdownHandler 会碰到的全局状态（CDPBase、
-// chromePidFile、tabOwners）都重定向到本次测试专属的临时值：ShutdownHandler
-// 内部经 otherSessionOwnsTabs()/livePages() 会真的拿 CDPBase 发一次 HTTP 请求、
-// Shutdown() 会读 chromePidFile——不隔离的话，开发机/CI worker 上如果真有一个
-// 调试用 Chrome 监听着默认的 127.0.0.1:9222，或者 /tmp 下有别的测试/进程留下的
-// 同名 pid 文件，这个测试就可能变得不稳定，甚至误碰到真实进程。
-//
-// CDPBase 指向一个假 CDP（httptest server，/json 直接答一个空列表）而不是干脆
-// 指向一个不存在的端口：otherSessionOwnsTabs 现在查询失败时会保守地当成"有
-// 别的会话"（fail closed，见该函数注释），指向不存在的端口会让"无冲突场景应该
-// 放行"这类用例统统失真，必须让 CDP 查询本身真的成功、返回真的空列表，才能
-// 测到"确认没有别的会话"这条路径。
 func isolateShutdownHandlerState(t *testing.T) {
 	t.Helper()
 	oldCDPBase, oldPidFile := CDPBase, chromePidFile
@@ -69,7 +57,7 @@ func TestShutdownHandlerRejectsViewersEvenWithConfirm(t *testing.T) {
 // 直接杀掉。跟 viewers>0 一样是不留例外的边界，不接受 confirm 绕过。
 func TestShutdownHandlerRejectsTakeoverEvenWithConfirm(t *testing.T) {
 	resetManualControl(t)
-	viewers.Store(0) // 复现"WS 还没连上"这个真实场景：接管中但 viewers 恰好是 0
+	viewers.Store(0)
 	manualControl.start("sess-shutdown-takeover", "ctrl-1")
 
 	req := httptest.NewRequest(http.MethodPost, "/shutdown?session=sess-shutdown-takeover&confirm=1", nil)
@@ -112,8 +100,6 @@ func TestShutdownHandlerAllowsWhenNoViewers(t *testing.T) {
 
 	ShutdownHandler(rec, req)
 
-	// 没有观看端、没有别的会话标签（本测试没有落任何 tabOwners 记录）、没有录制：
-	// 应该放行走到 Shutdown()（Chrome 本来就没跑，返回 wasRunning=false，200）。
 	if rec.Code != http.StatusOK {
 		t.Fatalf("无冲突场景应该放行，got status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -147,7 +133,7 @@ func TestShutdownHandlerFailsClosedWhenCDPUnreachable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("解析假 CDP 端口失败: %v", err)
 	}
-	proc := spawnFakeChrome(t, port) // 让 chromeMightBeRunning() 判真：Chrome 可能真在跑，只是这次查不清楚
+	proc := spawnFakeChrome(t, port)
 	writeChromePidFile(proc.Pid)
 
 	req := httptest.NewRequest(http.MethodPost, "/shutdown", nil)
@@ -175,8 +161,8 @@ func TestShutdownHandlerAllowsNoOpWhenChromeNotRunning(t *testing.T) {
 		chromePidFile = oldPidFile
 		tabOwners = oldOwners
 	})
-	CDPBase = fakeCDPUnreachable(t)                          // Chrome 没在跑，/json 自然连不上
-	chromePidFile = filepath.Join(t.TempDir(), "chrome.pid") // 没有孤儿 pid 文件
+	CDPBase = fakeCDPUnreachable(t)
+	chromePidFile = filepath.Join(t.TempDir(), "chrome.pid")
 	tabOwners = &ownerRegistry{owners: map[string]string{}, used: map[string]int64{}}
 
 	req := httptest.NewRequest(http.MethodPost, "/shutdown", nil)
@@ -232,11 +218,10 @@ func TestShutdownHandlerSerializesWithTabCreation(t *testing.T) {
 	case <-done:
 		t.Fatal("ShutdownHandler 不该在 shutdownGuardMu 被占用期间就跑完——说明它没有真的等这把锁")
 	case <-time.After(20 * time.Millisecond):
-		// 符合预期：这时候锁还没放，ShutdownHandler 应该还在等。
 	}
 
 	<-unlocked
-	<-done // 锁一放开，ShutdownHandler 应该能继续跑完
+	<-done
 }
 
 // TestTabCreationLeaseSerializesWithShutdown 覆盖 TabCreationLease 自己也持有
@@ -267,7 +252,6 @@ func TestTabCreationLeaseSerializesWithShutdown(t *testing.T) {
 	case <-done:
 		t.Fatal("TabCreationLease 不该在 shutdownGuardMu 被占用期间就跑完——说明它没有真的等这把锁")
 	case <-time.After(20 * time.Millisecond):
-		// 符合预期：这时候锁还没放，TabCreationLease 应该还在等。
 	}
 
 	<-unlocked
@@ -308,7 +292,6 @@ func TestManualControlStartSerializesWithShutdown(t *testing.T) {
 	case <-done:
 		t.Fatal("ManualControlStart 不该在 shutdownGuardMu 被占用期间就跑完——说明它没有真的等这把锁")
 	case <-time.After(20 * time.Millisecond):
-		// 符合预期：这时候锁还没放，ManualControlStart 应该还在等。
 	}
 
 	<-unlocked

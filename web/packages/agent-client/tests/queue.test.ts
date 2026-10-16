@@ -44,7 +44,6 @@ function okAck(snapshot: SessionQueueSnapshot): Record<string, unknown> {
   return { status: "ok", ...snapshot }
 }
 
-/** 模拟 socket.io-client：emit 记录事件，timeout().emit 立刻按表回 ack。 */
 class QueueSocket {
   connected = false
   emitted: Array<{ event: string; data: unknown }> = []
@@ -155,7 +154,6 @@ describe("队列快照合并规则", () => {
     expect(shouldApplySnapshot(current, queueSnapshot(3))).toBe(false)
     expect(shouldApplySnapshot(current, queueSnapshot(2))).toBe(false)
     expect(shouldApplySnapshot(current, queueSnapshot(9, [], { session_id: "other" }))).toBe(false)
-    // 还没有任何快照时，第一份（revision 0）也能进来
     expect(shouldApplySnapshot(undefined, queueSnapshot(0))).toBe(true)
   })
 
@@ -203,7 +201,6 @@ describe("队列快照合并规则", () => {
       code: "owner_timeout",
     })
 
-    // 没有 code 的旧服务端仍然工作，且不会多出一个 undefined 字段。
     expect(parseQueueAck({ status: "error", message: "Access denied" }, "s1")).toEqual({
       ok: false,
       conflict: false,
@@ -211,7 +208,6 @@ describe("队列快照合并规则", () => {
       message: "Access denied",
     })
 
-    // 成功响应也一并带上 code（当前为空，但不得因此丢字段）。
     expect(
       parseQueueAck(
         { status: "queued", message: null, ...queueSnapshot(3, [queueItem("a")]) },
@@ -232,12 +228,10 @@ describe("队列广播与本地快照", () => {
     })
     expect(session.getState().queue.revision).toBe(3)
 
-    // 乱序到达的旧快照（含"空队列"），不得把新状态顶回去
     socket.fire("chat:queue:updated", { ...queueSnapshot(2), session_id: "s1" })
     expect(session.getState().queue.revision).toBe(3)
     expect(session.getState().queue.items.map((item) => item.id)).toEqual(["a"])
 
-    // 结构不合法的广播直接丢弃
     socket.fire("chat:queue:updated", { session_id: "s1", revision: 4, items: "nope" })
     expect(session.getState().queue.revision).toBe(3)
   })
@@ -285,7 +279,6 @@ describe("队列广播与本地快照", () => {
     expect(session.getState().queue).toMatchObject({ revision: 2 })
     expect(session.getState().queue.items[0]?.content).toBe("服务端的新正文")
 
-    // error（例如鉴权失败）没有快照：本地队列必须原样保留，不能被清空
     const before = session.getState().queue
     const failed = await session.cancelQueuedMessage("a", 2)
     expect(failed).toEqual({
@@ -344,7 +337,6 @@ describe("队列命令", () => {
         sent.push(data as Record<string, unknown>)
         attempt += 1
         if (attempt === 1) {
-          // 服务端冲突时会带回最新快照（revision 已经前进），客户端据此重排。
           return {
             status: "conflict",
             message: "队列内容已变化，请刷新后重试",
@@ -373,7 +365,6 @@ describe("队列命令", () => {
         sent.push(data as Record<string, unknown>)
         attempt += 1
         if (attempt === 1) {
-          // b 已经被运行领走：最新的 pending 只剩 a 与 c。
           return {
             status: "conflict",
             message: "队列内容已变化，请刷新后重试",
@@ -402,7 +393,6 @@ describe("队列命令", () => {
     const result = await session.reorderQueuedMessages(10, ["a"])
 
     expect(result).toMatchObject({ ok: true, conflict: false, message: null })
-    // 没有可排的东西就不发第二次请求。
     expect(emitWithAck).toHaveBeenCalledTimes(1)
   })
 
@@ -419,7 +409,6 @@ describe("队列命令", () => {
     expect(appended).toHaveLength(1)
     expect(appended[0]?.data).toMatchObject({ session_id: "s1", message: "补充一条" })
 
-    // 等待消息只出现在队列区域
     socket.fire("chat:queue:updated", {
       ...queueSnapshot(1, [queueItem("a", { content: "补充一条" })]),
       session_id: "s1",

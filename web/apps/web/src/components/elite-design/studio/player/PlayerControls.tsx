@@ -5,8 +5,6 @@ export function PlayerControls({ demo }: { demo: DemoController }) {
   const { index, keyframes, playing, stepMs } = demo
   const count = keyframes.length
 
-  // 进度头始终停在当前点 curPct；只有“正向自动播放推进一步”才做 stepMs 线性动画，
-  // 其它一切变化（重播/回到开头/后退/跳转）都是瞬移——这样重播绝不会慢慢倒着走。
   const prevIndex = useRef(index)
   const denom = Math.max(1, count - 1)
   const curPct = (index / denom) * 100

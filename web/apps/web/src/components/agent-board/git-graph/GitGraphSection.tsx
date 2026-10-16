@@ -1,5 +1,3 @@
-// 版本记录（提交历史 GRAPH）：分页加载 + 虚拟列表，滚到哪渲染到哪。
-// 点击版本懒加载文件清单，再点文件懒加载单文件 diff；恢复版本走会话指令预填。
 
 import { PanelSeparator } from "@/components/layout/ResizeHandle"
 import { useMediaQuery } from "@/hooks/use-media-query"
@@ -42,18 +40,11 @@ function laneColor(lane: number) {
   return LANE_COLORS[lane % LANE_COLORS.length]
 }
 
-// 右侧详情宽度（百分比）：可拖，记在本地。
-// 上下限互为补数，两侧能缩到的最小宽度因此一致（都是 25%），谁也不会比对方更窄。
 const DETAIL_WIDTH_KEY = "factory-git-detail-width"
 const DETAIL_WIDTH_DEFAULT = 46
 const DETAIL_WIDTH_MIN = 25
 const DETAIL_WIDTH_MAX = 75
-// 百分比会随外层面板一起缩水，所以再压一道像素下限：外层变窄时两侧都停在这个
-// 宽度上，由容器出横向滚动条，而不是把两栏一起挤没。25% 在常见面板宽度下正好
-// 落在这个量级，所以拖拽手感不变。
 const COLUMN_MIN_PX = 280
-// 每栏的下限是 max(25%, 280px)。分栏组件只收一个值，所以按分栏宽度在两者之间切：
-// 宽度够 280 / 25% = 1120px 时百分比更大，否则像素更大。
 const PERCENT_MIN_FROM_WIDTH = COLUMN_MIN_PX / (DETAIL_WIDTH_MIN / 100)
 const GRAPH_PANEL_ID = "factory-git-graph"
 const DETAIL_PANEL_ID = "factory-git-detail"
@@ -62,8 +53,6 @@ function clampDetailWidth(value: number) {
   return Math.min(DETAIL_WIDTH_MAX, Math.max(DETAIL_WIDTH_MIN, value))
 }
 
-// localStorage 在隐私模式和受限 iframe 里会直接抛 SecurityError；它只是记住一个
-// 宽度偏好，任何失败都退回默认值，不能连累整个面板渲染
 function readDetailWidth() {
   try {
     const stored = Number(localStorage.getItem(DETAIL_WIDTH_KEY))
@@ -79,7 +68,6 @@ function writeDetailWidth(value: number) {
   try {
     localStorage.setItem(DETAIL_WIDTH_KEY, String(Math.round(value)))
   } catch {
-    // 存不下就只在本次会话生效
   }
 }
 
@@ -168,7 +156,6 @@ function GraphRowSvg({
   )
 }
 
-/** 未提交变更的虚节点：空心圆 + 虚线连到下面的 HEAD，表示"还没落成版本"。 */
 function WorkingNodeSvg({
   lane,
   height,
@@ -220,7 +207,6 @@ function CommitDetail({
   const sha = commit.sha
   const [selectedFile, setSelectedFile] = useState<{ path: string; binary: boolean } | null>(null)
 
-  // 元信息（作者/时间/说明）列表里已经有了，这里只懒加载文件清单
   const detailQuery = useQuery({
     queryKey: queryKeys.agentBoard.gitCommit(projectId, sha),
     queryFn: () => fetchGitCommit(projectId, sha),
@@ -353,11 +339,8 @@ export function GitGraphSection({
   restoreDisabledReason,
 }: {
   projectId: string
-  /** 未提交的变更；非空时图顶多出一个虚节点。服务端会截断，总数看 changeTotal */
   changes: GitWorkingChange[]
-  /** 服务端截断前的变更总数 */
   changeTotal?: number
-  /** 提交/暂存后刷新 status 与版本记录 */
   onRefresh: () => void
   onRestore: (shortSha: string) => void
   restoreDisabledReason: string | null
@@ -369,11 +352,8 @@ export function GitGraphSection({
   const [detailWidth, setDetailWidth] = useState(readDetailWidth)
   const [resizing, setResizing] = useState(false)
   const [splitWidth, setSplitWidth] = useState(0)
-  // 窄屏（手机右侧抽屉）上下堆叠、不可拖，版式由 app.css 的 .factory-mobile-panel 规则给出
   const stacked = useMediaQuery("(max-width: 1024px)")
 
-  // 分栏宽度只用来在「25%」和「280px」两种下限间切换（见 PERCENT_MIN_FROM_WIDTH），
-  // ResizeObserver 是外部系统，effect 是标准集成方式
   useEffect(() => {
     const element = splitRef.current
     if (!element || stacked) return
@@ -385,7 +365,6 @@ export function GitGraphSection({
   }, [stacked])
   const columnMinSize = splitWidth >= PERCENT_MIN_FROM_WIDTH ? `${DETAIL_WIDTH_MIN}%` : COLUMN_MIN_PX
 
-  // 松手后记住详情宽度；库在挂载、窗口缩放、面板增减时也会回调，只认用户拖动
   const handleLayoutChanged = (layout: Layout, meta: { isUserInteraction: boolean }) => {
     const size = layout[DETAIL_PANEL_ID]
     if (!meta.isUserInteraction || size === undefined) return
@@ -414,19 +393,15 @@ export function GitGraphSection({
         all.push(commit)
       }
     }
-    // 全量重算泳道：O(n) 纯计算，万级提交也远比渲染便宜
     const layout = layoutGraphRows(all)
     return { commits: all, rows: layout.rows, maxLanes: layout.maxLanes }
   }, [logQuery.data])
 
   const hasWorking = changes.length > 0
-  // 两个选中状态由各自的 setter 互斥维护（点一个就清另一个），这里不再重复判断
   const selectedCommit = selectedSha
     ? (commits.find((c) => c.sha === selectedSha) ?? null)
     : null
 
-  // 提交是高频动作：有未提交变更时默认展开虚节点，别让人多点一次。
-  // 变更清空（刚提交完）后自动收起，避免右侧留一张空面板。
   useEffect(() => {
     setWorkingSelected(hasWorking)
     if (hasWorking) setSelectedSha(null)
@@ -439,7 +414,6 @@ export function GitGraphSection({
     overscan: 12,
   })
 
-  // 虚拟列表滚近底部时拉下一页（虚拟器与查询都是外部系统，effect 是标准集成方式）
   const virtualItems = virtualizer.getVirtualItems()
   const lastVisibleIndex = virtualItems[virtualItems.length - 1]?.index ?? 0
   useEffect(() => {
@@ -448,7 +422,6 @@ export function GitGraphSection({
       lastVisibleIndex >= commits.length - PAGE_SIZE / 4 &&
       logQuery.hasNextPage &&
       !logQuery.isFetchingNextPage &&
-      // 失败后停止自动翻页，改为用户手动重试，避免持续 500 时形成请求循环
       !logQuery.isError
     ) {
       void logQuery.fetchNextPage()
@@ -506,7 +479,6 @@ export function GitGraphSection({
           style={{ height: ROW_HEIGHT }}
           title="未提交的变更"
           onClick={() => {
-            // 必须一并清掉提交选中：否则收起虚节点时旧的提交详情会突然冒出来
             setSelectedSha(null)
             setWorkingSelected(!workingSelected)
           }}
@@ -619,7 +591,6 @@ export function GitGraphSection({
     </div>
   ) : null
 
-  // 左：提交图（顶上是未提交变更的虚节点）；右：点开节点后的详情
   if (stacked) {
     return (
       <div ref={splitRef} className="factory-git-panel flex h-full min-h-0 overflow-x-auto overflow-y-hidden">
@@ -638,7 +609,6 @@ export function GitGraphSection({
     >
       <ResizablePanelGroup
         orientation="horizontal"
-        // 两栏都有像素下限，外层再窄就由外层出横向滚动条，不把两栏一起挤没
         style={{ minWidth: detailOpen ? COLUMN_MIN_PX * 2 + 1 : COLUMN_MIN_PX }}
         onLayoutChanged={handleLayoutChanged}
       >

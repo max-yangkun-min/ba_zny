@@ -25,13 +25,13 @@ type ErrKind int
 
 const (
 	ErrUnknown     ErrKind = iota
-	ErrConfig              // 缺少 URL/Token：退出码 4
-	ErrAuth                // 401/403：退出码 4
-	ErrServer              // 5xx 或解析失败：退出码 5
-	ErrNetwork             // 连接失败/超时：退出码 6
-	ErrInput               // 4xx 业务报错：退出码 2
-	ErrTimeout             // 本地等待超时：退出码 124
-	ErrInterrupted         // 用户中断：退出码 130
+	ErrConfig
+	ErrAuth
+	ErrServer
+	ErrNetwork
+	ErrInput
+	ErrTimeout
+	ErrInterrupted
 )
 
 type Error struct {
@@ -543,12 +543,8 @@ func formatErrorValue(value any) string {
 	return strings.TrimSpace(fmt.Sprint(value))
 }
 
-// maxErrorMessageChars 限制错误消息长度。部署失败等错误会携带容器日志
-// （最多 200 行），智能体需要完整内容才能定位问题，因此上限要足够大；
-// 仍保留兜底截断，防止代理返回的整页 HTML 之类的超大响应刷爆上下文。
 const maxErrorMessageChars = 16000
 
-// 超长时保留开头（错误摘要在最前）和结尾（traceback 的根因在最后），丢弃中间。
 const snippetHeadChars = 4000
 
 func snippet(body string) string {

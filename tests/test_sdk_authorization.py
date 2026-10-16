@@ -84,7 +84,6 @@ def _issue_sdk_pat(client: TestClient) -> str:
     return str(exchanged.json()["access_token"])
 
 
-
 @pytest.mark.parametrize("display_name", [None, "刘扬"])
 def test_sdk_authorization_flow_issues_and_consumes_code(
     sdk_client: TestClient, display_name,
@@ -102,8 +101,6 @@ def test_sdk_authorization_flow_issues_and_consumes_code(
     assert "connect-src 'self'" in authorize.headers["content-security-policy"]
     assert '<form method="post">' in authorize.text
     assert '<form method="post" action=' not in authorize.text
-    # 授权页只做原生表单提交：不再用 fetch + document.write 假装导航。那条链路会把
-    # 服务端下发的 CSP 一起丢掉，导致后续页面的内联脚本被 nonce 不匹配挡下来。
     assert "document.write" not in authorize.text
     assert "replaceDocument" not in authorize.text
     assert "localStorage" not in authorize.text
@@ -144,8 +141,6 @@ def test_sdk_authorization_flow_issues_and_consumes_code(
     assert repeated.status_code == 400
     assert repeated.json() == {"detail": "invalid_or_expired_authorization"}
 
-    # 沙箱内置浏览器把 PAT 放在 API Origin 存储中，授权页用 Bearer 自举；
-    # 不依赖 host 级 Cookie，避免同 hostname 的其它预览端口收到凭据。
     sdk_client.cookies.clear()
     bearer_headers = {"Authorization": f"Bearer {payload['access_token']}"}
     bearer_authorize = sdk_client.get(
@@ -304,7 +299,6 @@ def test_sdk_authorization_login_navigation_preserves_proxy_prefix(
     assert response.status_code == 200
     assert 'new URL("../login", window.location.href)' in response.text
     assert 'loginUrl.searchParams.set("next", window.location.href)' in response.text
-    # 未登录就只是跳登录页。沙盒浏览器不会走到这里——它带着 cookie 导航，直接拿到授权页。
     assert "localStorage" not in response.text
     assert "document.write" not in response.text
 
@@ -348,7 +342,6 @@ def test_authorization_pages_inline_script_matches_own_csp_nonce(
         },
     )
     assert_nonce_matches(completion, "完成页")
-    # 收尾动作就在这段脚本里，它必须真的能跑。
     assert "window.opener.postMessage" in completion.text
     assert "window.close()" in completion.text
 
@@ -372,7 +365,6 @@ def test_sandbox_pat_cookie_authorizes_navigation_only_under_sdk_path(
     assert authorize.status_code == 200
     assert "SDK User" in authorize.text
 
-    # 同一个 cookie 拿去调授权页之外的接口必须无效，否则授权这道关形同虚设。
     assert sdk_client.get("/api/sessions/with-skill-data").status_code == 401
 
 
@@ -384,7 +376,6 @@ def test_sandbox_pat_cookie_rejects_non_v3_value(sdk_client: TestClient) -> None
         params={"client_origin": CLIENT_ORIGIN, "state": STATE},
         follow_redirects=False,
     )
-    # 认不出来就当没登录，走跳登录页那条路，而不是拿一个来路不明的值去鉴权。
     assert response.status_code == 200
     assert "正在前往登录" in response.text
 
@@ -486,13 +477,11 @@ def test_sdk_authorization_supports_opaque_file_origin(
         headers=bearer_headers,
     )
     assert approved.status_code == 200
-    # 定向投递退化为 "*"，但绝不把 PAT 放进回传消息
     assert "postMessage" in approved.text
     assert '"*"' in approved.text
     assert "sk-blade-" not in approved.text
     code = _authorization_code(approved.text)
 
-    # code 绑定 opaque origin：换 token 必须同样声明 "null"
     mismatched = sdk_client.post(
         "/api/auth/sdk/token",
         json={"code": code, "client_origin": CLIENT_ORIGIN, "state": STATE},
@@ -586,9 +575,6 @@ def test_failed_authorization_page_keeps_window_open_and_explains_why(
     assert failed.status_code == 200
     assert '"status": "error"' in failed.text
     assert '"error": "pat_unavailable"' in failed.text
-    # 说清楚发生了什么、下一步做什么
     assert "重新登录 Blade" in failed.text
-    # 窗口留着给用户看
     assert "window.close()" not in failed.text
-    # 但消息还是要发回去，发起方不能一直转圈
     assert "window.opener.postMessage" in failed.text

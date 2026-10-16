@@ -14,8 +14,6 @@ import (
 	"github.com/blade-hq/blade-agent/daemonrpc"
 )
 
-// Immutable package bytes travel over the existing sandbox file channel.
-// Session projections remain user-editable and never serve as MCP executables.
 func prepareMCPPackage(ctx context.Context, client *Client, source, destination string) (string, error) {
 	root, err := os.OpenRoot(source)
 	if err != nil {

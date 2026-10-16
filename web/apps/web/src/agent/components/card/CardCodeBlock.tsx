@@ -14,10 +14,6 @@ export function CardCodeBlock({ className, children, "data-block-offset": blockO
   const { highlightedHtml } = useHighlightedCodeHtml(raw, normalizedLang)
 
   if (!isInline && CardJSON.isCardsLanguage(lang)) {
-    // 增量渲染器不像 streamdown 那样通过 context 广播"当前代码块是否还在
-    // 流式增长"——`CardRenderer` 自己会在 JSON 解析失败时按内容形态兜底
-    // 判断是否仍在流式（`looksIncomplete`），少的只是"提前一步立即显示
-    // 加载态"这个快捷路径，不影响最终一定会正确渲染。
     return <CardRenderer raw={raw} blockPosition={blockOffset} />
   }
 

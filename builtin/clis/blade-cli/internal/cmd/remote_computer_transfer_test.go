@@ -12,18 +12,14 @@ import (
 	"testing"
 )
 
-// transferRelay 模拟服务端：按 offset 顺序收，可注入一次"少收了"来考验续传。
 type transferRelay struct {
 	mu       sync.Mutex
 	received []byte
 	state    string
 	size     int64
 	dropOnce bool
-	// failChunks：接下来 N 次分块请求返回 500
 	failChunks int
-	// commitBeforeFailing：先把内容记下再返回 500，模拟"写进去了但应答丢了"
 	commitBeforeFailing bool
-	// failContent：接下来 N 次取内容返回 500
 	failContent  int
 	contentCalls int
 }
@@ -62,7 +58,6 @@ func (r *transferRelay) handler(t *testing.T) http.HandlerFunc {
 				w.WriteHeader(http.StatusInternalServerError)
 				return
 			}
-			// 注入一次"只收了一半"：客户端必须按返回的 received 续传
 			if r.dropOnce && len(buf) > 1 {
 				r.dropOnce = false
 				buf = buf[:1]
@@ -257,7 +252,6 @@ func TestHumanSize(t *testing.T) {
 	}
 }
 
-// review 修复的回归钉子。
 
 // 没有这层重试的话，一次 5xx 就让整个命令失败、transfer id 丢掉，
 // 重跑从 0 开始——"可续传"在 CLI 这一腿上根本不存在。
@@ -371,7 +365,6 @@ func TestPullFetchesContentInSlices(t *testing.T) {
 	}
 	relay.mu.Lock()
 	defer relay.mu.Unlock()
-	// chunk_size 是 4，12 字节要取 3 次
 	if relay.contentCalls < 3 {
 		t.Fatalf("内容应该分块取，实际只取了 %d 次", relay.contentCalls)
 	}

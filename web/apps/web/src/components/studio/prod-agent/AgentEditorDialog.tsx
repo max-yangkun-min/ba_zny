@@ -18,7 +18,6 @@ import { SegmentedTabs } from "../SegmentedTabs"
 import { STUDIO_LAYOUT_TYPES } from "./layout-types"
 import type { AgentForm, SkillInputMode } from "./use-agent-form"
 
-// 与同一表单里的输入框同高同边框：抵消 SelectTrigger 默认的 h-8、input 色边框与深色半透明底。
 const SELECT_TRIGGER_CLASS =
   "w-full rounded-md border-border bg-background px-3 py-2 text-sm data-[size=default]:h-auto focus-visible:ring-2 focus-visible:ring-ring dark:bg-background dark:hover:bg-background"
 
@@ -32,10 +31,6 @@ const SKILL_INPUT_MODES: ReadonlyArray<{ value: SkillInputMode; label: string }>
 
 type FormSection = "basic" | "template" | "init_script" | "skills" | "preview"
 
-/**
- * 创建 / 编辑智能体。表单草稿由页面持有（见 use-agent-form.ts），这里只负责展示与提交。
- * 对话框只能用显式按钮关闭：草稿字段很多，不能被 Esc / 点外部意外丢掉。
- */
 export function AgentEditorDialog({
   open,
   onOpenChange,
@@ -391,7 +386,6 @@ export function AgentEditorDialog({
                     <PopoverContent
                       align="start"
                       sideOffset={4}
-                      // 联想列表跟着输入走：打开时焦点留在输入框，点输入区不算「点外部」。
                       onOpenAutoFocus={(event) => event.preventDefault()}
                       onInteractOutside={(event) => {
                         if (skillSearchAnchorRef.current?.contains(event.target as Node)) event.preventDefault()

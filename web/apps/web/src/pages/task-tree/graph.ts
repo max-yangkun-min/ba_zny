@@ -4,7 +4,6 @@ import { type Edge, type Node, Position } from "@xyflow/react"
 import type { CSSProperties } from "react"
 import { DIM, type ProjectMeta, type TaskStartInput, type TreeSession, type TreeTask } from "./types"
 
-// ── graph building + layout ────────────────────────────────────────────────
 
 export function buildGraph(
   project: ProjectMeta | null,
@@ -21,8 +20,6 @@ export function buildGraph(
   const edges: Edge[] = []
   const sessionById = new Map(sessions.map((s) => [s.session_id, s]))
 
-  // 智能体（headless）执行会话嵌进它所属的任务卡，不单独成节点。
-  // 建立 agentSessionId → 所属 taskId 映射；这些会话派生的子任务改从任务卡连出。
   const embeddedAgentSessionToTask = new Map<string, number>()
   for (const t of tasks) {
     if (!t.session_id) continue
@@ -30,7 +27,6 @@ export function buildGraph(
     if (bound?.is_headless) embeddedAgentSessionToTask.set(t.session_id, t.id)
   }
 
-  // 被任务绑定为执行会话的（人的）会话，其入边来自任务，不挂根。
   const taskBoundSessions = new Set(
     tasks.map((t) => t.session_id).filter((sid): sid is string => Boolean(sid)),
   )
@@ -44,7 +40,7 @@ export function buildGraph(
   })
 
   for (const s of sessions) {
-    if (embeddedAgentSessionToTask.has(s.session_id)) continue // 嵌进任务卡，跳过
+    if (embeddedAgentSessionToTask.has(s.session_id)) continue
     nodes.push({
       id: `s:${s.session_id}`,
       type: "session",
@@ -56,8 +52,6 @@ export function buildGraph(
         title: s.label?.trim() || "对话",
         owner: s.owner_display_name?.trim() || s.owner_username,
         boardTaskId: s.board_task_id ?? null,
-        // 只有自己的对话能挂新任务：服务端要求 origin 会话属于调用者，别人的
-        // 对话上给了按钮，点下去只会拿到一个 403。
         onCreateTask:
           currentUserId && s.owner_user_id === currentUserId
             ? () => onCreateTask(s.session_id)
@@ -69,7 +63,6 @@ export function buildGraph(
     }
   }
 
-  // origin 会话解析成边的源节点；若 origin 是被嵌入的 agent 会话，则源改为其所属任务卡。
   const originSource = (originSid: string | null): string => {
     if (!originSid) return ROOT
     const ownerTask = embeddedAgentSessionToTask.get(originSid)
@@ -113,7 +106,6 @@ export function buildGraph(
       source: originSource(t.origin_session_id),
       target: `t:${t.id}`,
     })
-    // 只有"人的"执行会话才单独连出一个会话节点
     if (humanSessionId && sessionById.has(humanSessionId)) {
       edges.push({
         id: `e:t${t.id}-${humanSessionId}`,
@@ -123,8 +115,6 @@ export function buildGraph(
     }
   }
 
-  // 折叠：某节点收起时，隐藏它后面（后代）所有节点与相关边；节点上标注
-  // hasChildren/collapsed 供右侧圆形控件显示与切换。
   const childMap = new Map<string, string[]>()
   for (const e of edges) {
     const kids = childMap.get(e.source)
@@ -155,8 +145,6 @@ export function buildGraph(
   const visibleEdges = edges.filter((e) => !hidden.has(e.source) && !hidden.has(e.target))
   const result = layout(visibleNodes, visibleEdges)
 
-  // 整体入场：展开某节点时，其可见后代作为一组，从该节点右侧连接点整体放大铺开。
-  // 每个后代内容层的起点(--dx/--dy)都指向同一个连接点，故所有节点从同一点长出。
   if (lastExpandedId) {
     const appearing = new Set<string>()
     const st = [...(childMap.get(lastExpandedId) ?? [])]
@@ -193,7 +181,6 @@ export function buildGraph(
 
 function layout(nodes: Node[], edges: Edge[]): { nodes: Node[]; edges: Edge[] } {
   const g = new Dagre.graphlib.Graph().setDefaultEdgeLabel(() => ({}))
-  // align: "UL" 让每一层节点靠上对齐、只向下展开（不居中）
   g.setGraph({ rankdir: "LR", align: "UL", nodesep: 12, ranksep: 60, marginx: 24, marginy: 24 })
   const heightOf = (n: Node): number => {
     const dim = DIM[(n.type ?? "session") as keyof typeof DIM] ?? DIM.session
@@ -216,9 +203,6 @@ function layout(nodes: Node[], edges: Edge[]): { nodes: Node[]; edges: Edge[] } 
       targetPosition: Position.Left,
     }
   })
-  // dagre 的同层排序启发式会打乱任务上下顺序。这里强制让「同一父节点下的兄弟
-  // 任务」按 taskId 升序自上而下排列——连同各自的子树（执行会话及其后代）整体
-  // 平移，保证卡片和它的会话始终对齐。会话本身不参与排序。
   const nodeById = new Map(laidOut.map((n) => [n.id, n]))
   const childMap = new Map<string, string[]>()
   const parentOf = new Map<string, string>()
@@ -238,7 +222,6 @@ function layout(nodes: Node[], edges: Edge[]): { nodes: Node[]; edges: Edge[] } 
     }
     return out
   }
-  // 按父节点分组的兄弟任务
   const siblingGroups = new Map<string, (typeof laidOut)[number][]>()
   for (const n of laidOut) {
     if (n.type !== "task") continue
@@ -247,8 +230,6 @@ function layout(nodes: Node[], edges: Edge[]): { nodes: Node[]; edges: Edge[] } 
     if (bucket) bucket.push(n)
     else siblingGroups.set(key, [n])
   }
-  // 各节点到根的深度：兄弟组必须自底向上重排，否则父组测量子树 band 时，子树
-  // 自己那一组还没重排，band 与子树最终范围对不上，导致下一个兄弟子树重叠一两张卡。
   const depthOf = new Map<string, number>()
   const dq: [string, number][] = [["root", 0]]
   while (dq.length) {
@@ -262,7 +243,6 @@ function layout(nodes: Node[], edges: Edge[]): { nodes: Node[]; edges: Edge[] } 
   )
   for (const [, group] of orderedGroups) {
     if (group.length < 2) continue
-    // 每个兄弟任务的子树占用的纵向区间（band）
     const bands = group.map((task) => {
       const ids = subtreeIds(task.id)
       const nodes = ids.map((id) => nodeById.get(id)).filter((n): n is (typeof laidOut)[number] => !!n)
@@ -270,7 +250,6 @@ function layout(nodes: Node[], edges: Edge[]): { nodes: Node[]; edges: Edge[] } 
       const bottom = Math.max(...nodes.map((n) => n.position.y + heightOf(n)))
       return { task, ids, top, height: bottom - top }
     })
-    // 起点用当前最靠上的 band，按 id 顺序依次紧挨着往下码放
     const start = Math.min(...bands.map((b) => b.top))
     const gap = 12
     let cursor = start
@@ -296,9 +275,6 @@ function layout(nodes: Node[], edges: Edge[]): { nodes: Node[]; edges: Edge[] } 
   return { nodes: laidOut, edges: styledEdges }
 }
 
-// 把平移后的视口原点(x,y)钳制在允许范围内：让 extent（图内容+留白）始终不完全
-// 移出视口。extent 为流坐标包围盒；rect 为容器像素尺寸。与 ReactFlow 的
-// translateExtent 语义一致：screen = origin + flow * zoom。
 export function clampPan(
   x: number,
   y: number,
@@ -309,7 +285,6 @@ export function clampPan(
   if (!rect) return { x, y }
   const [[x0, y0], [x1, y1]] = extent
   if (!Number.isFinite(x0) || !Number.isFinite(x1)) return { x, y }
-  // vp.x ∈ [width - x1*zoom, -x0*zoom]；内容比视口小时区间会翻转，取两端夹住即可。
   const clamp1d = (v: number, lo: number, hi: number) =>
     Math.min(Math.max(v, Math.min(lo, hi)), Math.max(lo, hi))
   return {

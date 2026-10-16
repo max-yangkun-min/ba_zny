@@ -211,7 +211,6 @@ const MatrixView = memo(function MatrixView({
         </table>
       </div>
 
-      {/* Comprehensive score summary */}
       <div className="grid grid-cols-2 gap-4">
         {plans.map((plan, index) => {
           const colors = getPlanColor(index)

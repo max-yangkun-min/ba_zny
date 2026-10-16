@@ -117,7 +117,6 @@ func TestSolutionPublishRejectsNonSolutionDir(t *testing.T) {
 	}
 }
 
-// ---- 预编译测试(preCompileCheck) ----
 
 func writeSol(t *testing.T, dir, solYaml string) {
 	t.Helper()
@@ -163,8 +162,6 @@ func TestTailLines(t *testing.T) {
 	}
 }
 
-// writeCustomDockerSolution 造一个 custom 方案：deploy/docker-compose.yaml 里 app service
-// 用 build.context=../app，app/ 下放给定内容的 Dockerfile。预编译会对它跑 docker build。
 func writeCustomDockerSolution(t *testing.T, dockerfile string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -181,7 +178,6 @@ func TestPreCompileFailsOnBadBuild(t *testing.T) {
 	if !dockerAvailable() {
 		t.Skip("no docker")
 	}
-	// scratch 无 shell，RUN 会立即失败——无需联网即可触发 docker build 失败。
 	dir := writeCustomDockerSolution(t, "FROM scratch\nRUN true\n")
 	if err := preCompileCheck(dir); err == nil {
 		t.Fatal("docker build 失败应中止发布")
@@ -192,7 +188,6 @@ func TestPreCompilePassesOnGoodBuild(t *testing.T) {
 	if !dockerAvailable() {
 		t.Skip("no docker")
 	}
-	// scratch + COPY 本地文件，无需联网即可构建成功。
 	dir := writeCustomDockerSolution(t, "FROM scratch\nCOPY Dockerfile /\n")
 	if err := preCompileCheck(dir); err != nil {
 		t.Fatalf("docker build 成功应放行: %v", err)

@@ -1,7 +1,3 @@
-// 共享消息类型，被 lifecycle/exec/skill/telemetry 四个 service 复用。
-// 目录拆分方式参照 containerd（github.com/containerd/containerd/api）：
-// api/services/<name>/v1/*.proto 放各服务的 RPC 定义，跨服务共用的消息单独放这里，
-// 不在每个 service 文件里各自重复定义（见 architecture.html 搭建清单第 0 项）。
 syntax = "proto3";
 
 package blade.sandbox.v1;

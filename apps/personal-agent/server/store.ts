@@ -13,7 +13,6 @@ export const now = () => new Date().toISOString();
 const renderRules = (rules: Pick<Rule, 'text'>[]) => rules.map(rule => rule.text.split('\n')
   .map((line, index) => index === 0 ? `- ${line}` : `  ${line}`).join('\n')).join('\n');
 function checkRulesSize(rules: Pick<Rule, 'text'>[]) {
-  // Bound both Unicode length and JSON byte size below the SDK attachment caps.
   if (Buffer.byteLength(JSON.stringify(renderRules(rules)), 'utf8') > 64_000) {
     throw new Error('规则总内容过长，请先合并或删除已有规则。');
   }
@@ -23,7 +22,6 @@ export interface ConversationRow {
   id: string; owner: string; task_id: string | null; title: string; ba_id: string | null;
   status: string; error: string | null; capability_hash: string; capability: string; created_at: string;
 }
-/** One behaviour rule the user taught the assistant. */
 export interface Rule {
   id: string;
   owner: string;
@@ -32,7 +30,6 @@ export interface Rule {
   updatedAt: string;
 }
 
-/** One event pushed by an external system, as the 事件 list shows it. */
 export interface ChannelEventView {
   id: number;
   eventUid: string;
@@ -44,9 +41,7 @@ export interface ChannelEventView {
   senderName: string;
   content: string;
   mentionsMe: boolean;
-  /** Caller-supplied source name; null on rows that were not pushed. */
   pushSource: string | null;
-  /** The caller's own message id. */
   messageId: string;
   status: string;
   reason: string | null;
@@ -299,23 +294,11 @@ export class Store {
   }
   close() { this.db.close(); }
 
-  /** ---- Pushed events ----
-   *
-   * Events an external system pushed for one owner. Storing and delivering are
-   * separate: the endpoint writes the row, and the wake loop turns pending rows
-   * into an instruction afterwards, so a slow assistant never blocks the caller.
-   */
   pushEvent(event: InboundEvent, owner: string, source: string): { inserted: boolean; id: number } {
-    // Check first so the partial index is a backstop rather than the only guard:
-    // a constraint error mid-batch would lose the events after it.
     const seen = this.get<{ id: number }>(
       'SELECT id FROM channel_events WHERE owner=? AND push_source=? AND message_id=?',
       owner, source, event.messageId);
     if (seen) return { inserted: false, id: seen.id };
-    // `event_uid` carries a UNIQUE constraint, and the uid derived from the
-    // caller's source and message id is only unique within that owner: two
-    // users' systems both numbering from 1 is normal. Namespacing by owner
-    // keeps the global constraint from becoming a cross-user collision.
     const result = this.run(`INSERT INTO channel_events
       (event_uid,delivery_id,account_id,platform,chat_id,chat_type,message_id,sender_id,content,
        origin,occurred_at_ms,observed_at_ms,event_type,mentions_me,raw,status,owner,push_source,push_dedupe,created_at)
@@ -328,24 +311,20 @@ export class Store {
     if (inserted) this.event(owner, 'channel');
     return { inserted, id: Number(result.lastInsertRowid) };
   }
-  /** Pushed events still waiting to reach the assistant, oldest first. */
   pendingPushes(owner: string, limit = 50): { id: number; source: string; receivedAtMs: number; event: InboundEvent }[] {
     return this.all<any>(`SELECT * FROM channel_events
       WHERE owner=? AND push_source IS NOT NULL AND status='pending' ORDER BY id LIMIT ?`, owner, limit)
       .map(row => ({ id: row.id as number, source: row.push_source as string, receivedAtMs: Date.parse(row.created_at), event: this.rowToEvent(row) }));
   }
-  /** Owners with undelivered pushed events, for the wake loop. */
   pushOwners(): string[] {
     return this.all<{ owner: string }>(`SELECT DISTINCT owner FROM channel_events
       WHERE push_source IS NOT NULL AND status='pending' AND owner IS NOT NULL`).map(r => r.owner);
   }
-  /** Mark pushed events handed to the assistant, recording their batch. */
   markPushesRouted(ids: number[], batchKey: string, reason: string) {
     for (const id of ids) {
       this.run("UPDATE channel_events SET status='routed',batch_key=?,reason=? WHERE id=?", batchKey, reason, id);
     }
   }
-  /** Every pushed event for one owner, newest first, for the 事件 list. */
   channelEvents(owner: string, limit = 200): ChannelEventView[] {
     return this.all<any>(`SELECT id,event_uid,platform,chat_id,chat_type,message_id,sender_id,content,
         mentions_me,status,reason,push_source,created_at,raw
@@ -377,12 +356,6 @@ export class Store {
     };
   }
 
-  /** ---- Per-user push tokens ----
-   *
-   * The push endpoint authenticates on a URL-embedded token and resolves it to
-   * exactly one owner, so every event it takes is attributed without the caller
-   * naming an owner.
-   */
   createPushToken(owner: string, label = ''): { id: string; token: string; label: string; createdAt: string } {
     const tokenId = id();
     const token = randomBytes(32).toString('base64url');
@@ -391,7 +364,6 @@ export class Store {
       tokenId, owner, hash(token), this.encrypt(token), label.slice(0, 60), createdAt);
     return { id: tokenId, token, label, createdAt };
   }
-  /** Rotate the secret in place, keeping the row and its label. */
   rotatePushToken(owner: string, tokenId: string): { token: string } | undefined {
     const token = randomBytes(32).toString('base64url');
     const result = this.run('UPDATE push_tokens SET token_hash=?,token_secret=? WHERE id=? AND owner=?',
@@ -404,31 +376,20 @@ export class Store {
   deletePushToken(owner: string, tokenId: string): boolean {
     return Number(this.run('DELETE FROM push_tokens WHERE id=? AND owner=?', tokenId, owner).changes) > 0;
   }
-  /** The tokens this owner can manage, including the secret so the panel can
-   * show the full URL again instead of showing it only once. */
   pushTokens(owner: string): { id: string; label: string; enabled: boolean; createdAt: string; lastUsedAt: string | null; token: string }[] {
     return this.all<any>('SELECT id,label,enabled,created_at,last_used_at,token_secret FROM push_tokens WHERE owner=? ORDER BY created_at DESC', owner)
       .map(r => ({
         id: r.id as string, label: r.label as string, enabled: Boolean(r.enabled),
         createdAt: r.created_at as string, lastUsedAt: (r.last_used_at as string | null) ?? null,
-        // Rows created before the secret was stored are unrecoverable; the panel
-        // is told so rather than being handed a URL that would not work.
         token: r.token_secret ? this.decrypt(r.token_secret as string) : '',
       }));
   }
-  /** Resolve a presented secret to its owner, or undefined when unknown or off. */
   pushTokenOwner(token: string): { id: string; owner: string } | undefined {
     return this.get<{ id: string; owner: string }>(
       'SELECT id,owner FROM push_tokens WHERE token_hash=? AND enabled=1', hash(token));
   }
   touchPushToken(tokenId: string) { this.run('UPDATE push_tokens SET last_used_at=? WHERE id=?', now(), tokenId); }
 
-  /** ---- Behaviour rules ----
-   *
-   * Short statements the user teaches the assistant ("tell me when my manager
-   * messages me"). Stored per owner and rendered into the main role prompt, so
-   * the assistant sees them on every turn without being told again.
-   */
   addRule(owner: string, text: string): Rule {
     const rule: Rule = { id: id(), owner, text: text.trim(), createdAt: now(), updatedAt: now() };
     checkRulesSize([...this.rules(owner), rule]);
@@ -457,12 +418,6 @@ export class Store {
     if (removed) this.event(owner, 'rules');
     return removed;
   }
-  /** Render this owner's rules as the markdown list sent with each main turn.
-   *
-   * Empty when there are none, so the prompt keeps a clean shape. Continuation
-   * lines are indented so a multi-line rule stays one list item instead of
-   * breaking out of the list.
-   */
   rulesRevision(owner: string): number {
     return this.get<{ revision: number }>("SELECT coalesce(max(sequence),0) revision FROM events WHERE owner=? AND kind='rules'", owner)!.revision;
   }

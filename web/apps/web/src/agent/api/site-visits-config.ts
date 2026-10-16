@@ -1,7 +1,6 @@
 import { apiFetch } from "./client"
 
 export interface SiteVisitsSettings {
-  /** Chat 顶部统计条是否展示。访问记录始终开启，不受它影响。 */
   visible: boolean
 }
 

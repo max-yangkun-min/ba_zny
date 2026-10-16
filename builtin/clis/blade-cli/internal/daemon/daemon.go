@@ -37,13 +37,11 @@ type Server struct {
 	sockPath  string
 	workspace string
 	home      string
-	// transferBaseURL 是这个 daemon 实际连通的后端地址，大文件传输用它拼端点。
 	transferBaseURL string
-	// clientCfg 是这个 daemon 的连接配置。升级要用它拼下载地址、拉接班进程。
 	clientCfg              ClientConfig
 	readOnlyRoots          []string
 	mu                     sync.RWMutex
-	extraRoots             []string // client 模式：白名单路径
+	extraRoots             []string
 	stopMu                 sync.RWMutex
 	stopping               bool
 	quiesced               bool
@@ -139,8 +137,6 @@ type executeCommandParams struct {
 	Argv []string `json:"argv,omitempty"`
 }
 
-// boundedCommandOutput keeps draining stdout/stderr after the limit so the
-// child cannot block on a full pipe, without retaining more output in memory.
 type boundedCommandOutput struct {
 	mu        sync.Mutex
 	buffer    bytes.Buffer
@@ -191,10 +187,6 @@ type runningExecution struct {
 }
 
 func Run(ctx context.Context, cfg Config) error {
-	// The sandbox runner daemon only needs its TCP execution channel. A unix
-	// socket is optional and only kept for deployments that still enable the
-	// legacy host-side daemon client; binding one on a bind mount produces
-	// files the container cannot remove on Docker Desktop/OrbStack.
 	if strings.TrimSpace(cfg.SockPath) == "" && cfg.TCPListen == "" {
 		return errors.New("no listen channel configured")
 	}
@@ -244,10 +236,6 @@ func (s *Server) runWithTCP(ctx context.Context, address, token string) error {
 		defer func() {
 			_ = os.Remove(s.sockPath)
 		}()
-		// The daemon runs as root in the sandbox container, while the host backend
-		// connects through the bind-mounted socket as an unprivileged user. The
-		// containing host-owned directory is 0700, so this does not expose the
-		// socket to other host users.
 		if err := os.Chmod(s.sockPath, 0o666); err != nil {
 			fmt.Fprintf(os.Stderr, "warning: chmod socket %s failed: %v\n", s.sockPath, err)
 		}
@@ -290,7 +278,6 @@ func (s *Server) runWithTCP(ctx context.Context, address, token string) error {
 	}()
 
 	if ln == nil {
-		// TCP-only: nothing to accept locally, wait for shutdown.
 		<-stopCtx.Done()
 		return nil
 	}
@@ -652,9 +639,6 @@ func (s *Server) dispatchRuntime(req request) response {
 	}
 }
 
-// roamStatus is deliberately discovery-only. Installation and upgrades are
-// orchestrated by the server after it has selected and verified an asset; the
-// daemon never downloads arbitrary URLs and never falls back to WSL.
 func (s *Server) roamStatus() map[string]any {
 	name := "roam"
 	if runtime.GOOS == "windows" {
@@ -910,7 +894,6 @@ func (s *Server) copyDirectoryWithOptions(sourcePath, targetPath string, relocat
 			count++
 		}
 		if created == 0 {
-			// Keep dangling or cyclic source links even when their target cannot exist.
 			for _, pending := range remaining {
 				if err := os.Symlink(pending.link, pending.destination); err != nil {
 					_ = os.RemoveAll(target)
@@ -1217,8 +1200,6 @@ func (s *Server) removePath(params pathOperationParams) error {
 }
 
 func sameRemovalPath(path, root string) bool {
-	// Match containment's platform case rules and the existing Windows prefix
-	// normalization without following the mutation's symlink leaf.
 	path = normalizeCanonicalPath(path)
 	root = normalizeCanonicalPath(root)
 	return path == root || (runtime.GOOS == "windows" && strings.EqualFold(path, root))
@@ -1314,8 +1295,6 @@ func (s *Server) executeCommandWithOutput(params executeCommandParams, onOutput 
 		if params.Command != "" || len(params.Argv) == 0 || strings.TrimSpace(params.Argv[0]) == "" {
 			return nil, errors.New("provide either command or a nonempty argv, not both")
 		}
-		// Internal controls must not source the user's login profile or BASH_ENV.
-		// Use the same execution lifecycle below, without inserting a shell.
 		cmd = exec.Command(params.Argv[0], params.Argv[1:]...)
 	} else {
 		if command == "" {
@@ -1323,8 +1302,6 @@ func (s *Server) executeCommandWithOutput(params executeCommandParams, onOutput 
 		}
 		if s.eventSink != nil && s.isCaptureCommand(command) {
 			result, err := s.executeCaptureCommand(command, params)
-			// Streaming callers (TCP) receive output only through frames and an
-			// empty final output, the same contract as ordinary commands.
 			if err == nil && onOutput != nil {
 				if out, ok := result["output"].(string); ok && out != "" {
 					onOutput([]byte(out))
@@ -1400,10 +1377,6 @@ func (s *Server) executeCommandWithOutput(params executeCommandParams, onOutput 
 	return daemonrpc.CommandResult{Output: resultOutput, ExitCode: &exitCode, TimedOut: timedOut, Truncated: output.truncated}, nil
 }
 
-// mergeEnvironment applies request-scoped values as overrides.  exec.Cmd.Env
-// is passed verbatim to execve; appending an existing key creates duplicate
-// entries and needlessly counts the old value and the new value against
-// ARG_MAX.  Keep one entry per key while preserving the inherited order.
 func mergeEnvironment(base []string, overrides map[string]string) []string {
 	env := make([]string, 0, len(base)+len(overrides))
 	indexes := make(map[string]int, len(env)+len(overrides))
@@ -1594,8 +1567,6 @@ func (s *Server) resolvePath(rawPath string, includeReadOnly bool) (string, erro
 }
 
 func (s *Server) resolveAgentPath(rawPath string) string {
-	// Agent-originated calls intentionally trust the daemon process permissions.
-	// Platform file operations pass Root and continue through the confined resolver.
 	text := strings.TrimSpace(rawPath)
 	if text == "" {
 		text = "."
@@ -1751,10 +1722,6 @@ func (s *Server) resolveFilePath(
 	return s.resolveProjectPath(rawPath, rawRoot, includeReadOnly)
 }
 
-// openConfinedRootPath pins the workspace directory and returns a relative
-// target. Callers must perform the actual operation through this os.Root; using
-// the returned absolute path with os.Open/OpenFile would reintroduce a symlink
-// check/use race.
 func (s *Server) openConfinedRootPath(rawRoot, fullPath string) (*os.Root, string, error) {
 	lexicalRoot, err := s.resolvePath(rawRoot, false)
 	if err != nil {

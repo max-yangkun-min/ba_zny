@@ -2,11 +2,6 @@ package projections
 
 import "strings"
 
-// defaultToolDisplayNames is the stable part of the Python ToolRegistry that
-// the transitional Go process can resolve without reaching across the
-// process boundary.  Newer history rows persist their display_name, so this
-// table is only the compatibility fallback for old rows and synthetic calls.
-// Keep the values in sync with host/tool_host/* ToolSpec declarations.
 var defaultToolDisplayNames = map[string]string{
 	"AskUserQuestion":         "向用户提问",
 	"Agent":                   "派生子智能体",
@@ -41,9 +36,6 @@ var defaultToolDisplayNames = map[string]string{
 	"platform:run":            "使用平台能力",
 	"workflow:run":            "运行固定流程",
 	"workflow__run":           "运行固定流程",
-	// Runtime spellings for registered providers.  Keep these explicit: an
-	// unknown tool under a known provider must still use Python's plain-name
-	// fallback rather than borrowing an unrelated tool's label.
 	"bash:Bash":               "执行命令",
 	"bash:BgBash":             "后台执行命令",
 	"builtin:AskUserQuestion": "向用户提问",
@@ -62,11 +54,6 @@ var defaultToolDisplayNames = map[string]string{
 	"workspace:CD":            "永久切换工作目录",
 }
 
-// These providers expose a short local name to current LLM requests, but old
-// adapters sometimes persisted the sanitized `provider__local` spelling.
-// Only recognize providers that are part of the stable registry; an arbitrary
-// `custom__tool` must remain
-// untouched because Go cannot know its dynamic display label.
 var knownToolDisplayProviders = map[string]struct{}{
 	"bash":      {},
 	"builtin":   {},
@@ -90,8 +77,6 @@ func DefaultToolDisplayName(runtimeName string) string {
 	}
 	if provider, local, namespaced := strings.Cut(runtimeName, "__"); namespaced {
 		if _, known := knownToolDisplayProviders[provider]; known {
-			// Resolve only an explicitly listed local tool. Unknown tools under a
-			// known provider still follow the raw-name fallback below.
 			if display, ok := defaultToolDisplayNames[provider+":"+local]; ok {
 				return display
 			}
@@ -101,7 +86,5 @@ func DefaultToolDisplayName(runtimeName string) string {
 	if !namespaced {
 		return runtimeName
 	}
-	// This is the same final fallback as Python's
-	// runtime_name.split(":", 1)[-1].
 	return local
 }

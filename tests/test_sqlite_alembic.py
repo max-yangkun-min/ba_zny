@@ -62,7 +62,6 @@ def _legacy(path):
         ):
             table = metadata.tables[name].to_metadata(sa.MetaData())
             if name == "sandbox_port_pool":
-                # The old pool had one host_port PK and no host identity.
                 table = sa.Table(
                     name,
                     sa.MetaData(),
@@ -79,7 +78,6 @@ def _legacy(path):
             elif name == "payload_annotations":
                 table.c.anchor_offset.nullable = False
                 table.c.anchor_length.nullable = False
-                # Reflection of old hand-written PKs reports nullable=True.
                 table.c.id.nullable = True
                 metadata.tables["llm_payloads"].to_metadata(table.metadata)
             else:
@@ -93,7 +91,6 @@ def _legacy(path):
                 str(CreateTable(table).compile(dialect=engine.dialect))
             )
             connection.exec_driver_sql(f'DROP TABLE "{name}_before"')
-            # Match the original create_all+patch destination indexes.
             if name != "sandbox_port_pool":
                 for index in metadata.tables[name].indexes:
                     index.create(connection)

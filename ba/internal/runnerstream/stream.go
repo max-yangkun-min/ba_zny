@@ -1,4 +1,3 @@
-// Package runnerstream shares durable reads while keeping delivery cursors private.
 package runnerstream
 
 import (
@@ -76,8 +75,8 @@ type subscription struct {
 	replayed       bool
 	cancel         context.CancelFunc
 	queue          chan batch
-	bytes          int64  // actor-owned; sender reports consumption through channel
-	collect        *batch // actor-owned batch for one source read
+	bytes          int64
+	collect        *batch
 	consumed       chan int64
 }
 
@@ -88,8 +87,6 @@ func New(ctx context.Context, options *redis.Options, factory Factory, access Ac
 	opts := *options
 	opts.MinIdleConns = 0
 	opts.ContextTimeoutEnabled = true
-	// Nonblocking stream reads share the normal CPU-scaled pool. Restrict only
-	// the independent notification client, not all session actors to two slots.
 	notifyOpts := opts
 	notifyOpts.PoolSize = 2
 	m := &Manager{ctx: ctx, cancel: cancel, redis: redis.NewClient(&opts), notify: redis.NewClient(&notifyOpts), factory: factory, access: access, send: send, drop: drop, sessions: map[string]*session{}}
@@ -143,8 +140,6 @@ func (m *Manager) BeginSubscribe(ctx context.Context, sid, user, id string, scop
 	}
 	s := m.sessionLocked(id)
 	done := make(chan error, 1)
-	// Enqueue under the registry lock so the last unsubscribe cannot retire the
-	// source between lookup and registration.
 	select {
 	case s.commands <- command{sid: sid, user: user, ctx: ctx, scope: scope, after: after, done: done}:
 		m.mu.Unlock()
@@ -261,8 +256,6 @@ func (s *session) run() {
 	}
 }
 
-// A short thinking pause keeps the same P3 reducer and step index. Delivery
-// cursors and authorization belong to subscriptions and are always recreated.
 func (s *session) retireIfIdle(now time.Time) bool {
 	s.manager.mu.Lock()
 	defer s.manager.mu.Unlock()
@@ -280,7 +273,6 @@ func (s *session) retireIfIdle(now time.Time) bool {
 	return true
 }
 
-// Sender cleanup only applies to the subscription that encountered the failure.
 func (s *session) remove(sub *subscription, drop bool) {
 	select {
 	case s.commands <- command{sid: sub.sid, remove: true, expected: sub, drop: drop}:
@@ -304,8 +296,6 @@ func (s *session) sender(ctx context.Context, sub *subscription) {
 			case b = <-sub.queue:
 			}
 		}
-		// Pace active delivery, never idle polling. The first batch is immediate;
-		// queued frames share one fresh ACL check and one Socket.IO packet.
 		if wait := time.Until(sentAt.Add(100 * time.Millisecond)); wait > 0 {
 			timer := time.NewTimer(wait)
 			select {
@@ -344,7 +334,6 @@ func (s *session) sender(ctx context.Context, sub *subscription) {
 			expected = "owner"
 		}
 		if err != nil || access != expected || (sub.scope.Status && access != "owner") {
-			// Never keep a denied batch for later replay to the old identity.
 			sub.cancel()
 			s.remove(sub, false)
 			return
@@ -459,7 +448,6 @@ func number(v any) uint64 {
 	return 0
 }
 
-// One source read is one queue entry, independent of retained token count.
 func (s *session) poll(sub *subscription, refresh bool) error {
 	if sub.collect != nil {
 		return s.project(sub, refresh)
@@ -493,7 +481,7 @@ func (s *session) project(sub *subscription, refresh bool) error {
 	initial := sub.position == ""
 	if initial {
 		tail, err := s.readStream(ctx, "tail", "")
-		if err != nil { // Durable answers continue during a Redis outage.
+		if err != nil {
 			return s.catchup(ctx, sub, false)
 		}
 		sub.position = "0-0"
@@ -632,7 +620,7 @@ func (s *session) catchup(ctx context.Context, sub *subscription, rebuild bool) 
 	events := make([]Wire, 0, len(records))
 	for _, r := range records {
 		seq := number(r["log_seq"])
-		if seq <= sub.cursor { // Rebuild visible snapshots without lowering the SDK cursor.
+		if seq <= sub.cursor {
 			if rebuild {
 				wires, _ := r["events"].([]map[string]any)
 				for _, w := range wires {
@@ -669,7 +657,6 @@ func firstAck(callbacks []func(bool)) func(bool) {
 	return nil
 }
 
-// Cache Redis reads for a poll, shared across subscribers at the same cursor.
 type streamRead struct {
 	rows []redis.XMessage
 	err  error
@@ -702,7 +689,6 @@ func (s *session) readStream(ctx context.Context, op, position string) ([]redis.
 	return r.rows, r.err
 }
 
-// sessionLocked retains one serialized source for both subscriptions and queries.
 func (m *Manager) sessionLocked(id string) *session {
 	s := m.sessions[id]
 	if s == nil {

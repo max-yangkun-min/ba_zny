@@ -20,8 +20,6 @@ func TestRunnerSchemaPreparationConcurrentFallbacks(t *testing.T) {
 		t.Run(fmt.Sprintf("pg=%v", pg), func(t *testing.T) {
 			c, writes := finalizationFixtureDB(t, pg)
 			if pg {
-				// Warm separate physical connections so connection startup
-				// cannot serialize away concurrent catalog creation.
 				c.DB.SetMaxIdleConns(8)
 				var connections []*sql.Conn
 				for range 8 {
@@ -35,11 +33,8 @@ func TestRunnerSchemaPreparationConcurrentFallbacks(t *testing.T) {
 					connection.Close()
 				}
 			} else {
-				// Match the production SQLite writer pool.
 				c.DB.SetMaxOpenConns(1)
 			}
-			// Exercise first creation, not only IF NOT EXISTS on an existing
-			// schema: PostgreSQL's catalog inserts can otherwise hide the race.
 			for _, table := range []string{"session_event_progress", "session_pending_finalization", "session_memory_index_pending", "session_run_waiters", "session_event_scan"} {
 				if _, err := c.DB.Exec("DROP TABLE " + table); err != nil {
 					t.Fatal(err)
@@ -108,8 +103,6 @@ func TestRunnerSchemaPreparationConcurrentFallbacks(t *testing.T) {
 			if response := request(ctx, "status"); !strings.Contains(response.Body.String(), `"ready":false`) {
 				t.Fatalf("schema preparation activated recovery: %s", response.Body)
 			}
-			// A peer already selected its timeout fallback while the daemon
-			// was slow, but its request reaches Go only after activation.
 			waiting, sendPeer := make(chan struct{}), make(chan struct{})
 			releasePeer := sync.OnceFunc(func() { close(sendPeer) })
 			defer releasePeer()
@@ -138,7 +131,6 @@ func TestRunnerSchemaPreparationConcurrentFallbacks(t *testing.T) {
 			if response := request(ctx, "status"); !strings.Contains(response.Body.String(), `"ready":true`) {
 				t.Fatalf("late peer reset recovery readiness: %s", response.Body)
 			}
-			// A real daemon restart still resets readiness before recovery.
 			if response := request(ctx, "prepare"); response.Code != http.StatusOK {
 				t.Fatalf("daemon restart preparation: %d %s", response.Code, response.Body)
 			}
@@ -153,8 +145,6 @@ func TestRunnerSchemaPreparationConcurrentFallbacks(t *testing.T) {
 			}
 			request(ctx, "activate")
 
-			// A failed callback must release the existing maintenance lock and
-			// keep recovery unready; the next explicit attempt can succeed.
 			failed, fail := context.WithCancel(ctx)
 			fail()
 			if response := request(failed, "prepare"); response.Code != http.StatusBadRequest {

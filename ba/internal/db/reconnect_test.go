@@ -64,7 +64,6 @@ func TestSQLitePragmasSurviveConnectionReplacement(t *testing.T) {
 				if _, err := conn.ExecContext(ctx, "INSERT INTO child(parent_id) VALUES(999)"); err == nil {
 					t.Error("orphan insert accepted")
 				}
-				// Force database/sql to discard the physical connection, as on a driver failure.
 				_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 				_ = conn.Close()
 			}

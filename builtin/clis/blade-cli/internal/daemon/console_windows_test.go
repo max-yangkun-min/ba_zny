@@ -23,7 +23,6 @@ func TestCommandProcessGroupHidesConsole(t *testing.T) {
 	if !cmd.SysProcAttr.HideWindow {
 		t.Error("缺 HideWindow：子进程会被分配到新的控制台窗口并弹出来")
 	}
-	// 进程组标志不能被新增的 HideWindow 挤掉：执行中的命令靠它整组终止。
 	flags := cmd.SysProcAttr.CreationFlags
 	if flags&createNewProcessGroup == 0 {
 		t.Error("缺 CREATE_NEW_PROCESS_GROUP：取消执行时没法整组终止")
@@ -47,7 +46,6 @@ func TestHideConsoleMergesExistingFlags(t *testing.T) {
 		t.Error("hideConsole 覆盖了已有的 CreationFlags")
 	}
 
-	// 完全没设过 SysProcAttr 时也要能work（nil 解引用会 panic）。
 	bare := exec.Command("cmd.exe", "/c", "exit")
 	hideConsole(bare)
 	if bare.SysProcAttr == nil || !bare.SysProcAttr.HideWindow {

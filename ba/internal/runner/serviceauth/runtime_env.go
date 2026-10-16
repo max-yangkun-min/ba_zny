@@ -12,8 +12,6 @@ import (
 	"errors"
 )
 
-// RuntimeEnv uses HKDF-SHA256 (empty salt, this dedicated info), AES-256-GCM,
-// and standard base64(nonce || ciphertext || tag). AAD is JSON [session, run].
 const runtimeEnvInfo = "blade-agent/runtime-env/v1"
 
 func runtimeEnvCipher(key []byte) (cipher.AEAD, error) {

@@ -43,7 +43,7 @@ def test_first_claim_succeeds_and_marks_pending(tmp_path: Path) -> None:
     token = store.try_claim_market_version(project.id, _L1, 1, stale_after_seconds=300)
     assert token is not None
     assert store.is_market_version_still_claimed(project.id, _L1, 1, token) is True
-    assert store.get_last_known_market_version(project.id, _L1) is None  # 认领≠完成
+    assert store.get_last_known_market_version(project.id, _L1) is None
 
 
 def test_same_version_cannot_be_claimed_twice(tmp_path: Path) -> None:
@@ -60,7 +60,7 @@ def test_newer_version_can_be_claimed_over_pending_older_one(tmp_path: Path) -> 
     token2 = store.try_claim_market_version(project.id, _L1, 2, stale_after_seconds=300)
     assert token1 is not None
     assert token2 is not None
-    assert store.is_market_version_still_claimed(project.id, _L1, 1, token1) is False  # 被 2 顶替了
+    assert store.is_market_version_still_claimed(project.id, _L1, 1, token1) is False
     assert store.is_market_version_still_claimed(project.id, _L1, 2, token2) is True
 
 
@@ -84,11 +84,9 @@ def test_complete_ignored_when_claim_was_superseded(tmp_path: Path) -> None:
     token2 = store.try_claim_market_version(project.id, _L1, 2, stale_after_seconds=300)
     store.complete_market_version(project.id, _L1, 2, token2)
 
-    store.complete_market_version(project.id, _L1, 1, token1)  # 过期结果,应该被忽略
+    store.complete_market_version(project.id, _L1, 1, token1)
 
-    assert store.get_last_known_market_version(project.id, _L1) == 2  # 没被 1 倒退
-    # complete(2) 已经把 pending 清空了;这次多余的 complete(1) 不该把 pending
-    # 错误地设成 1——用 1/token1 去查"仍在认领中"应该是 False。
+    assert store.get_last_known_market_version(project.id, _L1) == 2
     assert store.is_market_version_still_claimed(project.id, _L1, 1, token1) is False
 
 
@@ -109,7 +107,7 @@ def test_release_ignored_when_claim_was_superseded(tmp_path: Path) -> None:
     token1 = store.try_claim_market_version(project.id, _L1, 1, stale_after_seconds=300)
     token2 = store.try_claim_market_version(project.id, _L1, 2, stale_after_seconds=300)
 
-    store.release_market_version_claim(project.id, _L1, 1, token1)  # 该被忽略
+    store.release_market_version_claim(project.id, _L1, 1, token1)
 
     assert store.is_market_version_still_claimed(project.id, _L1, 2, token2) is True
 
@@ -129,7 +127,7 @@ def test_fresh_pending_claim_cannot_be_reclaimed(tmp_path: Path) -> None:
     store = AgentBoardStore(tmp_path / "sessions.db")
     project = _make_project(store)
     store.try_claim_market_version(project.id, _L1, 1, stale_after_seconds=300)
-    _backdate_pending(store, project.id, seconds_ago=10)  # 远没到 300s 的阈值
+    _backdate_pending(store, project.id, seconds_ago=10)
 
     assert store.try_claim_market_version(project.id, _L1, 1, stale_after_seconds=300) is None
 
@@ -148,14 +146,12 @@ def test_reclaimed_stale_version_gets_a_distinct_token(tmp_path: Path) -> None:
     assert original_token is not None
     assert reclaimed_token is not None
     assert original_token != reclaimed_token
-    # 原任务醒过来后拿自己手里的旧 token 去查,应该被判定"已经不是 owner"了。
     assert store.is_market_version_still_claimed(project.id, _L1, 1, original_token) is False
     assert store.is_market_version_still_claimed(project.id, _L1, 1, reclaimed_token) is True
 
-    # 原任务(拿旧 token)哪怕这时候才跑完想去 complete/release,也不该生效。
     store.complete_market_version(project.id, _L1, 1, original_token)
     assert store.get_last_known_market_version(project.id, _L1) is None
-    assert store.is_market_version_still_claimed(project.id, _L1, 1, reclaimed_token) is True  # 没被打扰
+    assert store.is_market_version_still_claimed(project.id, _L1, 1, reclaimed_token) is True
 
 
 def test_listing_id_mismatch_resets_tracking(tmp_path: Path) -> None:
@@ -168,12 +164,10 @@ def test_listing_id_mismatch_resets_tracking(tmp_path: Path) -> None:
     store.complete_market_version(project.id, _L1, 5, old_token)
     assert store.get_last_known_market_version(project.id, _L1) == 5
 
-    # 新 listing,版本号从 1 开始——数值上比旧 listing 的 5 小,但因为
-    # listing_id 变了,应该被当成全新序列,能正常认领成功。
     new_token = store.try_claim_market_version(project.id, _L2, 1, stale_after_seconds=300)
     assert new_token is not None
-    assert store.get_last_known_market_version(project.id, _L1) is None  # 旧 listing 的记录已经被替换
-    assert store.get_last_known_market_version(project.id, _L2) is None  # 新 listing 还没 complete
+    assert store.get_last_known_market_version(project.id, _L1) is None
+    assert store.get_last_known_market_version(project.id, _L2) is None
 
 
 def test_listing_id_mismatch_makes_stale_old_claim_harmless(tmp_path: Path) -> None:
@@ -187,7 +181,7 @@ def test_listing_id_mismatch_makes_stale_old_claim_harmless(tmp_path: Path) -> N
     new_token = store.try_claim_market_version(project.id, _L2, 1, stale_after_seconds=300)
     assert new_token is not None
 
-    store.complete_market_version(project.id, _L1, 1, old_token)  # listing 已经不对了,应该被忽略
+    store.complete_market_version(project.id, _L1, 1, old_token)
     assert store.get_last_known_market_version(project.id, _L2) is None
     assert store.is_market_version_still_claimed(project.id, _L2, 1, new_token) is True
 
@@ -232,9 +226,6 @@ def test_first_claim_conflict_lets_higher_version_win_via_update(
     def _lose_race_to_a_concurrent_writer(self: Session, *args: object, **kwargs: object) -> None:
         call_count["n"] += 1
         if call_count["n"] == 1:
-            # 模拟"另一个实例"在我们的 SELECT 之后、INSERT 之前抢先插入
-            # 成功了 version=2 这一行——用独立 session 真正落地这一行,
-            # 再让我们自己这次 commit 报冲突。
             with store._sessionmaker() as other:
                 other.add(
                     AgentBoardProjectMarketVersion(
@@ -255,7 +246,7 @@ def test_first_claim_conflict_lets_higher_version_win_via_update(
 
     token = store.try_claim_market_version(project.id, _L1, 3, stale_after_seconds=300)
 
-    assert token is not None  # 版本 3 顶替掉了刚插入的版本 2
+    assert token is not None
     assert store.is_market_version_still_claimed(project.id, _L1, 3, token)
 
 

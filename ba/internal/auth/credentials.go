@@ -83,9 +83,6 @@ func cookieCredential(headers []string, name string) Credential {
 	return Credential{Token: cookies[0].Value, Source: CookieSource}
 }
 
-// Parse only the token field: net/url.ParseQuery drops malformed escapes and
-// rejects semicolons, whereas Python keeps these explicit values. A malformed
-// selected value is an invalid QuerySource credential, never a Cookie fallback.
 func queryCredential(raw string) Credential {
 	var selected Credential
 	for _, pair := range strings.Split(raw, "&") {

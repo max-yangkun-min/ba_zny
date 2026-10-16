@@ -44,12 +44,9 @@ export interface HomeSessionItemProps {
   isEditing: boolean
   titleDraft: string
   titleSaving: boolean
-  /** Compact rows are used only in the sidebar. */
   compact?: boolean
   showInitiator?: boolean
-  /** Topic label shown in personal session lists. */
   topicLabel?: string
-  /** 当前搜索关键词；非空时驱动标题与片段的高亮渲染。 */
   highlightQuery?: string
   onNavigate: () => void
   onBeginEdit: () => void
@@ -97,8 +94,6 @@ export function HomeSessionItem({
   const isPinned = Boolean(session.is_pinned)
   const isRunning = session.status === "running"
   const isWaitingForInput = session.status === "waiting_for_input"
-  // running/waiting_for_input 已经有图标传达状态了，悬浮提示只需要一句话，
-  // 不用把 label · status · 时间 全部拼起来。
   const hoverTitle = isWaitingForInput ? "等待输入" : isRunning ? "工作中" : null
 
   async function handleTogglePin(event: ReactMouseEvent) {
@@ -108,7 +103,6 @@ export function HomeSessionItem({
     try {
       await onTogglePin()
     } catch (error) {
-      // 不阻塞 UI；告知用户即可。
       const message = error instanceof Error ? error.message : "操作失败"
       toast.error(`${isPinned ? "取消置顶" : "置顶"}失败：${message}`)
     } finally {
@@ -167,8 +161,6 @@ export function HomeSessionItem({
       }
       className={cn(
         compact ? "py-1.5" : "py-2",
-        // 操作条下面垫的渐变面要跟行当前的底色一致：平时继承外层（侧栏底色，或页面上覆盖的值），
-        // 悬停、选中时跟着换。触屏上「更多」按钮常显，不悬停时也看得到这层面。
         "group hover-row flex w-full flex-col rounded-[9px] px-[9px] text-left transition-colors",
         !isEditing &&
           "cursor-pointer text-foreground/92 hover:bg-sidebar-item-hover hover:text-foreground hover:[--hover-row-surface:hsl(var(--sidebar-item-hover))] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
@@ -255,7 +247,6 @@ export function HomeSessionItem({
               </span>
             ) : null}
           </div>
-          {/* 操作条浮在标题上，不占据未悬停时的宽度。 */}
           <HoverRowActions className="gap-0.5 rounded-md" visible={pinning || deleteOpen}>
             {onReference ? <TopicAddButton onAdd={onReference} /> : null}
             {session.viewer_role !== "viewer" ? <SessionBranchesButton session={session} sessionId={session.id} onCheckout={onNavigate} /> : null}

@@ -1,7 +1,3 @@
-/**
- * Plays a sequence of MockEvents as a static AgentSession (sessionRegistry.registerStatic),
- * simulating the turn projection stream for UI development without a backend.
- */
 import { AgentSession } from "@blade-hq/agent-client"
 import type { TurnProjection } from "@/agent"
 import { sessionRegistry, useSessionStore } from "@/agent"
@@ -10,7 +6,6 @@ import type { MockEvent } from "./chat-mock"
 const pendingTurns = new Map<string, TurnProjection>()
 const turnCounters = new Map<string, number>()
 
-/** 每个模拟会话的回合列表与流式标记；每次变化都重新登记一个静态会话实例。 */
 const mockTurns = new Map<string, TurnProjection[]>()
 const mockStreaming = new Map<string, boolean>()
 
@@ -32,7 +27,6 @@ function upsertMockTurn(sessionId: string, turn: TurnProjection) {
   publish(sessionId)
 }
 
-/** 清空一个模拟会话（切换场景 / 重置）。 */
 export function resetMockSession(sessionId: string) {
   for (const key of [...pendingTurns.keys()]) {
     if (key.startsWith(`${sessionId}:`)) pendingTurns.delete(key)
@@ -216,10 +210,6 @@ function dispatch(sessionId: string, event: MockEvent) {
         tool_call_id: event.toolCallId,
         tool_name: event.name,
       })
-      // Complete this turn only when all tool calls have results,
-      // so multi-tool responses don't lose later tool_result events.
-      // Keep turns with pause tools (ExitPlanMode, AskUserQuestion) open
-      // to match production projection behavior.
       const PAUSE_TOOLS = new Set(["ExitPlanMode", "AskUserQuestion"])
       const allDone = turn.tool_calls.every((tc) => tc.status !== "pending")
       const hasPauseTool = turn.tool_calls.some((tc) => PAUSE_TOOLS.has(tc.tool_name))
@@ -240,13 +230,10 @@ function dispatch(sessionId: string, event: MockEvent) {
       if (event.reasoning && !turn.blocks.some((block) => block.type === "thinking")) {
         turn.blocks.push({ type: "thinking", content: event.reasoning })
       }
-      // Upsert tool_calls: merge response_done data while preserving status/result
-      // from earlier tool_call_created + tool_result events.
       if (event.toolCalls?.length) {
         for (const tc of event.toolCalls) {
           const existing = turn.tool_calls.find((t) => t.id === tc.id)
           if (existing) {
-            // Backfill arguments but keep status/result from tool_result
             existing.arguments = tc.function.arguments
           } else {
             turn.tool_calls.push({
@@ -273,7 +260,6 @@ function dispatch(sessionId: string, event: MockEvent) {
       break
 
     case "error": {
-      // 错误说明挂在最新一个回合上（与历史里失败回合的错误说明同一种呈现）
       const turns = mockTurns.get(sessionId) ?? []
       const latest = turns.at(-1)
       if (latest) upsertMockTurn(sessionId, { ...latest, status: "failed", error_message: event.message })

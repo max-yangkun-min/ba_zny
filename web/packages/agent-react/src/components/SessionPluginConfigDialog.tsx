@@ -23,7 +23,6 @@ interface FailureDetail {
   code?: string
 }
 
-/** The server never echoes submitted values; read only the located reasons. */
 async function readFailure(error: unknown): Promise<FailureDetail> {
   const response = (error as { response?: Response } | undefined)?.response
   if (!response || typeof response.json !== "function") {
@@ -41,7 +40,6 @@ async function readFailure(error: unknown): Promise<FailureDetail> {
       }
     }
   } catch {
-    // 响应体不可读时只给稳定文案，不把原始内容带进界面。
   }
   return { message: "配置未保存，请稍后重试" }
 }
@@ -83,7 +81,6 @@ function ConfigDialogState({
         const next = await client.sessions.getSessionPluginConfig(sessionId, plugin.name, { signal: abort.signal }, scope)
         if (!abort.signal.aborted) setHost(next.host ?? null)
       } catch {
-        // Preserve the last business status while the connection recovers.
       }
       if (!abort.signal.aborted) timer = setTimeout(refresh, 2000)
     }
@@ -188,9 +185,6 @@ function ConfigDialogState({
           event.preventDefault()
           onClose()
         }}
-        // 原生 <dialog> 的 Esc 只在它自己拿到按键时才发 cancel；嵌在 Popover 里时
-        // 上层的关闭逻辑会先吃掉这次按键，于是"按 Esc 什么也没发生"。模态框必须能
-        // 用 Esc 关掉，所以这里自己接一次（重复触发无害，onClose 是幂等的）。
         onKeyDown={(event) => {
           if (event.key !== "Escape") return
           event.preventDefault()

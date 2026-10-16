@@ -16,13 +16,6 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 )
 
-// A skill's fixed flow (flows/<name>.yaml) runs here, step by step, the same
-// way host/resources/runtime.py::_interpret_flow runs it under the Python
-// loop. Python prepares and validates the flow (single rule set); this file
-// only executes it: agent steps are child runs, command steps run in the
-// session workspace, parallel branches run concurrently, choice picks a
-// branch. Every step's terminal state is a durable workflow_step record so a
-// cancel or a reload keeps the timeline.
 
 type workflowServer interface {
 	PrepareFlow(context.Context, serverapi.Lookup, string, string, map[string]any) (serverapi.FlowPlan, error)
@@ -37,13 +30,13 @@ const (
 	flowStepTimeout   = 300 * time.Second
 	flowForksParallel = 8
 	flowForksTotal    = 500
-	flowTextCap       = 4096      // step descriptions / logs / persisted outputs
-	flowValueCap      = 64 * 1024 // step values and env values (bytes)
+	flowTextCap       = 4096
+	flowValueCap      = 64 * 1024
 	// All values one command references, together: Linux refuses (E2BIG) an
 	// exec whose argv+environment passes ARG_MAX (2 MiB here), and the run's
 	// own environment needs room too.
 	flowStepEnvCap     = 512 * 1024
-	flowLineBudget     = 16 * 1024 // [workflow] lines kept for the tool result
+	flowLineBudget     = 16 * 1024
 	flowEventsPerRun   = 2000
 	flowChoiceQuestion = "\n\n只回答 yes 或 no,不要其他内容。"
 )
@@ -146,8 +139,6 @@ func (e *Engine) runWorkflow(ctx context.Context, handle *runner.RunHandle, tool
 		_ = e.Redis.Publish(publishCtx, runner.Event{SessionID: spec.SessionID, Kind: kind, Payload: encoded})
 	}
 	f.record = func(kind string, payload map[string]any) error {
-		// Runtime records stay off the branch chain and follow their branch
-		// through parent_tip (projections.associatedRuntimeRecord).
 		payload["workflow_run_id"] = workflowRunID
 		encoded, err := json.Marshal(payload)
 		if err != nil {
@@ -170,7 +161,6 @@ func (e *Engine) runWorkflow(ctx context.Context, handle *runner.RunHandle, tool
 	return result
 }
 
-// run executes the plan; status is done / error / cancelled for the end record.
 func (f *flowRun) run(parent context.Context) (ToolResult, string) {
 	ctx, cancel := context.WithTimeout(parent, flowTimeout)
 	defer cancel()
@@ -194,7 +184,6 @@ func (f *flowRun) run(parent context.Context) (ToolResult, string) {
 		}
 	}
 	final := last
-	// An early stop's output is the result; the template would render skipped steps empty.
 	if strings.TrimSpace(f.plan.Result) != "" && !stopped {
 		final = strings.TrimSpace(f.format(f.plan.Result))
 	}
@@ -209,8 +198,6 @@ func (f *flowRun) run(parent context.Context) (ToolResult, string) {
 		Metadata: map[string]any{"workflow_run_id": f.workflowRunID}}, "done"
 }
 
-// failStatus: a failure whose step record could not be written interrupts the
-// run (history state unknown), so the end record says cancelled, not error.
 func failStatus(result ToolResult) (ToolResult, string) {
 	if result.Interrupted {
 		return result, "cancelled"
@@ -219,8 +206,6 @@ func failStatus(result ToolResult) (ToolResult, string) {
 }
 
 func (f *flowRun) fail(step *serverapi.FlowStep, message string) ToolResult {
-	// The failure line is only streamed when a step record carries it, so a
-	// reload can rebuild exactly what streamed.
 	if step != nil {
 		seq := f.log(step.ID, "失败: "+message)
 		f.mu.Lock()
@@ -292,8 +277,6 @@ func (f *flowRun) runStep(ctx context.Context, step *serverapi.FlowStep) (string
 	case err == nil:
 		f.setValue(step.ID, out)
 		if f.persist(step, "done", out) != nil {
-			// Durable history is now incomplete: stop like any history-write failure
-			// rather than let a partial step list become the reload's timeline.
 			return "", ErrFlowInterrupted
 		}
 		return out, nil
@@ -304,15 +287,11 @@ func (f *flowRun) runStep(ctx context.Context, step *serverapi.FlowStep) (string
 		}
 	case errors.As(err, &failed):
 		if failed.step != step {
-			// A leaf failed inside this container: the container needs a terminal
-			// state too; the failure message lives on the leaf only.
 			if f.persist(step, "error", "") != nil {
 				return "", ErrFlowInterrupted
 			}
 		}
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		// The flow timeout cut this step: an error, not a user cancel. No output,
-		// so a reload adds no 失败 line the live run never showed.
 		if f.persist(step, "error", "") != nil {
 			return "", ErrFlowInterrupted
 		}
@@ -345,12 +324,8 @@ func (f *flowRun) agent(ctx context.Context, step *serverapi.FlowStep, prompt st
 	if description == "" {
 		description = "工作流步骤"
 	}
-	// Steps run on their own prompt: no parent summary, where the in-flight
-	// workflow call would read as an interrupted run (seen on 226).
 	result := f.e.runChild(ctx, f.handle, childTool, f.spec, f.credential, f.runID, f.parentTip, nil, f.callID,
 		map[string]any{"description": description, "prompt": prompt + flowStepNote(step.Skill != ""), "skill_id": step.Skill, "max_turns": 60, "_workflow": true})
-	// An unknown child outcome stays an interruption even while this branch is
-	// being cancelled by a failing sibling.
 	if result.Interrupted {
 		return "", ErrFlowInterrupted
 	}
@@ -368,9 +343,6 @@ func (f *flowRun) agent(ctx context.Context, step *serverapi.FlowStep, prompt st
 }
 
 func (f *flowRun) command(ctx context.Context, step *serverapi.FlowStep, shell string, refs []string) (string, *int, error) {
-	// Start from this run's own environment (what every other tool in the run
-	// gets). The plan's copy came from whichever server worker answered prepare
-	// and may be stale; only the flow's skill dir is taken from it.
 	env := make(map[string]string, len(f.toolEnv)+len(refs)+1)
 	for key, value := range f.toolEnv {
 		env[key] = value
@@ -391,28 +363,19 @@ func (f *flowRun) command(ctx context.Context, step *serverapi.FlowStep, shell s
 			"命令步骤引用的前序结果合计 %d 字节,超过上限 %d 字节;请少引用几个,或让前序步骤把结果写进文件再读",
 			total, flowStepEnvCap)}
 	}
-	// A subshell keeps multi-statement commands together and a trailing
-	// comment from swallowing the closing parenthesis.
 	output, code, timedOut, err := f.executor.RunFlowCommand(ctx, "("+shell+"\n)", env, flowStepTimeout)
 	if err != nil {
-		// A stop that could not be confirmed stays an interruption even when
-		// this branch was being cancelled.
 		if ctx.Err() != nil && !errors.Is(err, ErrFlowInterrupted) {
 			return "", nil, ctx.Err()
 		}
 		if errors.Is(err, ErrFlowInterrupted) {
 			return "", nil, err
 		}
-		// An ordinary execution error (rejected, malformed result) fails this step,
-		// so it gets its record like any failed command.
 		return "", nil, &flowStepFailed{step, clipRunes("命令步骤执行失败: "+err.Error(), 2000)}
 	}
 	if timedOut {
-		// The command can be 100K characters; the failure goes back to the model.
 		return "", nil, &flowStepFailed{step, fmt.Sprintf("命令步骤 %s 超时(%ds): %s", step.ID, int(flowStepTimeout.Seconds()), clipRunes(step.Command, 200))}
 	}
-	// Values are capped in bytes: the execution channel keeps 100KiB of output,
-	// so 64KiB holds for any text, multibyte included.
 	return clipBytes(output, flowValueCap), code, nil
 }
 
@@ -428,13 +391,11 @@ func (f *flowRun) parallel(ctx context.Context, step *serverapi.FlowStep) (strin
 			defer wg.Done()
 			results[i], errs[i] = f.runSteps(branchCtx, step.Branches[i])
 			if errs[i] != nil {
-				cancel() // one branch failed: the others stop and record cancelled
+				cancel()
 			}
 		}(i)
 	}
 	wg.Wait()
-	// An unknown outcome in any branch outranks everything else, the flow
-	// deadline included: a command may still be running, so the run must stop.
 	for _, err := range errs {
 		if errors.Is(err, ErrFlowInterrupted) {
 			return "", err
@@ -477,7 +438,6 @@ func (f *flowRun) choice(ctx context.Context, step *serverapi.FlowStep) (string,
 	return "", nil
 }
 
-// ---------------------------------------------------------------- live + durable
 
 func (f *flowRun) next() int {
 	f.order++
@@ -493,11 +453,6 @@ func (f *flowRun) keepLine(text string) {
 	f.lineChars += len([]rune(snippet)) + 12
 }
 
-// log and announce publish while holding the lock: parallel branches must
-// stream in the same order their seq numbers are handed out, or a reload
-// (sorted by seq) would not match what streamed.
-// log streams one line of a step (stepID): parallel outputs do not arrive in
-// announcement order, so the client files them by step, not by position.
 func (f *flowRun) log(stepID, text string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -536,8 +491,6 @@ func (f *flowRun) persist(step *serverapi.FlowStep, status, output string) error
 	if err := f.record("workflow_step", data); err != nil {
 		return err
 	}
-	// Live views learn the step's terminal status too (control steps have no
-	// output line to infer it from); the SDK updates the announced step.
 	f.publish("workflow:step", map[string]any{"step_id": data["step_id"], "status": status})
 	return nil
 }
@@ -548,14 +501,11 @@ func (f *flowRun) setValue(id, value string) {
 	f.mu.Unlock()
 }
 
-// flowFormatCap bounds an expanded template, like the Python fmt: a template
-// repeating a large value thousands of times is cut, not built in full first.
 const flowFormatCap = 256 * 1024
 
 func (f *flowRun) format(template string) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	// Counted in characters, like Python's fmt, so both runners cut at the same place.
 	var out strings.Builder
 	last, count := 0, 0
 	write := func(piece string) bool {
@@ -625,9 +575,6 @@ func clipBytes(value string, limit int) string {
 
 func utf8RuneStart(b byte) bool { return b&0xC0 != 0x80 }
 
-// flowStepNote tells an agent step it is one scheduled step of a flow (same
-// wording as the Python runtime): without it the child found the flow's own
-// skill in its catalog and went to read it instead of doing the task.
 func flowStepNote(boundSkill bool) string {
 	note := "\n\n(这是固定流程里由平台调度的一步:直接完成上面的任务并给出结果,不要重跑流程"
 	if boundSkill {

@@ -1,11 +1,3 @@
-/**
- * 协同房间的 REST client。
- *
- * 一律走 `apiFetch`（`BladeClient` 的薄封装，带 bearer token）。原生 `fetch` 只靠
- * 浏览器 cookie，token 用户和 cookie 用户不一致时后端会按错误的 user_id 处理。
- *
- * 服务端说明见 docs/specs/260901-chat-rooms/design.md。
- */
 import { apiFetch } from "@/agent"
 
 export interface ChatRoom {
@@ -16,26 +8,18 @@ export interface ChatRoom {
   updated_at: string
 }
 
-/** 成员对客户端的形状。**没有 session_id**——房间只记录谁说了什么。 */
 export interface ChatRoomMember {
   id: string
   kind: "user" | "agent"
-  /** 协同空间里大家怎么称呼它。可改，对话里显示的就是这个。 */
   display_name: string
-  /** 它本来叫什么：智能体是来源名，人是账号上的当前名字。 */
   source_name: string
-  /** 头像图片地址。**只会是 URL**；智能体的预设图标名在 `icon`。 */
   avatar_url: string
-  /** 智能体的预设图标名（sparkles / briefcase…）。人类成员为空。 */
   icon: string
-  /** 人是他自己；智能体是拉它进来的人（它的账单算谁的）。 */
   owner_user_id: string
-  /** 归属者的展示名。界面显示这个，不显示 id。 */
   owner_display_name: string
   delivery_mode: "duty" | "mention_only" | "muted"
   joined_at: string
   removed_at: string | null
-  /** 这会儿在不在干活。只是状态，不暴露它的会话——协同空间只记录发言。 */
   working: boolean
 }
 
@@ -53,25 +37,21 @@ export interface ChatRoomMention {
   kind: "user" | "agent"
   member_id: string
   display_name: string
-  /** 已退出房间：保留提及记录，但渲染成不可点击。 */
   removed: boolean
 }
 
 export interface ChatRoomMessage {
   id: string
   room_id: string
-  /** 房间内单调递增，是增量拉取与去重的唯一依据。 */
   seq: number
   author: ChatRoomMessageAuthor
   text: string
   mentions: ChatRoomMention[]
-  /** 协同文件引用。文件本身在房间共享存储里，这里只是引用。 */
   attachments: Array<{ name: string; size: number }>
   in_reply_to_seq: number | null
   created_at: string
 }
 
-/** 共享大屏当前放着什么。null = 没人在演示，各看各的。 */
 export interface RoomStage {
   file_name: string
   holder_member_id: string
@@ -81,14 +61,11 @@ export interface RoomStage {
 export interface ChatRoomDetail extends ChatRoom {
   members: ChatRoomMember[]
   stage: RoomStage | null
-  /** 自上一条人类消息之后允许智能体连续发多少条。到顶停止自动唤醒。 */
   agent_turn_limit: number
   agent_messages_since_human: number | null
-  /** 已经到顶了：智能体不会再被自动叫醒，直到有人说句话。 */
   agent_paused: boolean
 }
 
-/** 改协同空间的名字 / 智能体连续发言上限。任何成员都能改。 */
 export function updateRoom(
   roomId: string,
   patch: { name?: string; agent_turn_limit?: number },
@@ -99,11 +76,6 @@ export function updateRoom(
   })
 }
 
-/**
- * 把一个协同文件放上共享大屏，所有人的屏幕跟着变；空文件名 = 下屏。
- *
- * 抢得动，但服务端会在消息流里落一条通知——这就是"打招呼"。
- */
 export function showOnStage(
   roomId: string,
   fileName: string,
@@ -163,12 +135,6 @@ export function removeMember(
   )
 }
 
-/**
- * 拉协同消息。`after` 增量、`before` 向前翻页。
- *
- * 断线重连、订阅之前的空档，都靠 `after=<自己见过的最大 seq>` 补齐——和智能体
- * 成员走的是同一条路径，前端不需要另一套补偿机制。
- */
 export function listMessages(
   roomId: string,
   params: { after?: number; before?: number; limit?: number } = {},
@@ -197,13 +163,6 @@ export function sendMessage(
   )
 }
 
-/**
- * 按 seq 合并新消息，返回升序去重的结果。
- *
- * 实时广播和增量拉取会重叠——广播到的那条，补拉时多半也会再拿到一次。平台只保证
- * seq 稳定，去重是消费方自己的事，所以这件事必须有一个地方做对，而不是散在
- * 各个组件里。
- */
 export function mergeMessages(
   existing: readonly ChatRoomMessage[],
   incoming: readonly ChatRoomMessage[],
@@ -219,7 +178,6 @@ export function latestSeq(messages: readonly ChatRoomMessage[]): number {
   return messages.length === 0 ? 0 : messages[messages.length - 1].seq
 }
 
-/** 可以拉进房间的智能体候选。候选范围由服务端定死：只有自己名下的。 */
 export interface ChatRoomAgentCandidate {
   agent_ref: string
   name: string
@@ -237,7 +195,6 @@ export function listAgentCandidates(
 export function addAgentMember(
   roomId: string,
   agentRef: string,
-  /** 在这个协同空间里叫什么。留空用它自己的名字。 */
   nickname = "",
 ): Promise<ChatRoomMember> {
   return apiFetch<ChatRoomMember>(
@@ -246,7 +203,6 @@ export function addAgentMember(
   )
 }
 
-/** 协同文件。文件归群，不归任何人的工作区。 */
 export interface ChatRoomFile {
   name: string
   size: number
@@ -269,7 +225,6 @@ export async function uploadRoomFile(
 ): Promise<{ file: ChatRoomFile; message: ChatRoomMessage }> {
   const form = new FormData()
   form.append("file", file)
-  // 不设 Content-Type：交给浏览器带上 multipart 的 boundary，手写会漏掉它。
   return apiFetch<{ file: ChatRoomFile; message: ChatRoomMessage }>(
     `/api/rooms/${encodeURIComponent(roomId)}/files`,
     { method: "POST", body: form },
@@ -287,7 +242,6 @@ export function deleteRoomFile(
 }
 
 
-/** 改一个成员在本协同空间里的显示名。权限同移除：房主或该成员的归属者。 */
 export function renameMember(
   roomId: string,
   memberId: string,

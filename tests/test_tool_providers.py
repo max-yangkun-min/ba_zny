@@ -884,7 +884,6 @@ async def test_project_write_emits_workspace_relative_artifact_path(tmp_path: Pa
     )
 
     assert handler.events[0].payload["file_path"] == "report.txt"
-    # workspace:changed 事件带同一个相对路径，前端据此只刷新这个文件。
     assert result.metadata["changed_paths"] == ["report.txt"]
 
 

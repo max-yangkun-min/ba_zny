@@ -33,7 +33,6 @@ class RunnerInternalClient:
     def request_sync(
         self, operation: str, payload: dict[str, Any] | None = None, *, timeout: float | None = 30,
     ) -> dict[str, Any]:
-        # Fail explicitly if a synchronous legacy caller was left on the hot path.
         try:
             asyncio.get_running_loop()
         except RuntimeError:

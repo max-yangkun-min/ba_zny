@@ -19,7 +19,6 @@ import (
 
 const (
 	maxTCPRequestBytes = 1 << 20
-	// A runner that stops reading must not leave command output blocked forever.
 	tcpWriteTimeout = 30 * time.Second
 )
 
@@ -27,7 +26,6 @@ type tcpRequest = daemonrpc.TCPRequest[json.RawMessage]
 
 type tcpFrame = daemonrpc.TCPFrame[any]
 
-// TCP is a separate, opt-in transport using the same command and file handlers as Unix.
 func (s *Server) handleTCPConn(conn net.Conn, token string) {
 	s.handleTCPConnWithWriteTimeout(conn, token, tcpWriteTimeout)
 }
@@ -39,8 +37,8 @@ func (s *Server) handleTCPConnWithWriteTimeout(conn net.Conn, token string, writ
 	scanner.Buffer(make([]byte, 4096), maxTCPRequestBytes)
 	var writeMu sync.Mutex
 	var pendingMu sync.Mutex
-	pending := make(map[string]string)    // request ID -> execution ID, if any
-	prepared := make(map[string]struct{}) // prepared on this connection, not yet consumed
+	pending := make(map[string]string)
+	prepared := make(map[string]struct{})
 	closed := false
 	var closeOnce sync.Once
 	closeConnection := func() {
@@ -63,8 +61,6 @@ func (s *Server) handleTCPConnWithWriteTimeout(conn net.Conn, token string, writ
 			s.closeFileWriteOwner(owner)
 			mcpOwner.close()
 			for id, preparePending := range executions {
-				// Pending commands need a tombstone if they have not started yet;
-				// preparations already recorded by this connection can be removed.
 				go func() { _, _ = s.cancelExecution(id, preparePending) }()
 			}
 		})
@@ -102,8 +98,6 @@ func (s *Server) handleTCPConnWithWriteTimeout(conn net.Conn, token string, writ
 			_ = write(tcpFrame{ID: req.ID, Type: daemonrpc.FrameResult, OK: &failed, Code: "bad_request", Error: "id and method are required"})
 			return
 		}
-		// Hash both sides before comparing so unequal token lengths follow the
-		// same constant-time comparison path. Never include a token in replies.
 		got, want := sha256.Sum256([]byte(req.Token)), sha256.Sum256([]byte(token))
 		if req.Token == "" || subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
 			_ = write(tcpFrame{ID: req.ID, Type: daemonrpc.FrameResult, OK: &failed, Code: "unauthorized", Error: "unauthorized"})
@@ -147,7 +141,6 @@ func (s *Server) handleTCPConnWithWriteTimeout(conn net.Conn, token string, writ
 				if err := json.Unmarshal(req.Params, &params); err != nil {
 					resp = response{OK: false, Code: "bad_params", Error: err.Error()}
 				} else {
-					// Reject new commands during shutdown, as on Unix.
 					err := s.checkAccepting()
 					if err != nil {
 						resp = errorResponse(err)
@@ -200,7 +193,6 @@ func (s *Server) handleTCPConnWithWriteTimeout(conn net.Conn, token string, writ
 						}
 						pendingMu.Unlock()
 						if wasClosed {
-							// The disconnect may have happened while dispatch prepared it.
 							_, _ = s.cancelExecution(id, false)
 						}
 					}
@@ -215,8 +207,6 @@ func (s *Server) handleTCPConnWithWriteTimeout(conn net.Conn, token string, writ
 	}
 }
 
-// A positive reply means the process has actually exited. A signal alone is
-// insufficient for the runner to advance to its next step safely.
 func (s *Server) cancelExecutionAndWait(id string, preparePending bool) (bool, error) {
 	if strings.TrimSpace(id) == "" {
 		return false, errors.New("execution_id is required")

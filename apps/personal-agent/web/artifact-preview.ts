@@ -20,7 +20,6 @@ export function useArtifactPreview(file: Attachment, visible: boolean) {
       if (!response.ok) throw new Error('缩略图暂不可用');
       const blob = await response.blob();
       if (kind === 'image') return { image: new Blob([blob], { type: file.mime }) };
-      // Parse metadata without executing document scripts or loading external resources.
       const text = await blob.text();
       const doc = new DOMParser().parseFromString(text, 'text/html');
       const title = (doc.querySelector('h1')?.textContent || doc.title).trim();

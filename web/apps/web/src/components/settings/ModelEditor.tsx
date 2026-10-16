@@ -46,7 +46,6 @@ export interface ModelEditorProps {
   effectiveReasoningEffortMap: Record<string, string | null>
 }
 
-/** 模型配置页中栏：当前模型的身份、能力、请求默认值与兼容设置。 */
 export function ModelEditor({
   collection,
   currentProvider,
@@ -267,7 +266,6 @@ export function ModelEditor({
               <Card title="每次请求的默认值" description="会话可以临时覆盖；这里定义当前模型的起始值。">
                 <div className="grid gap-5 sm:grid-cols-2">
                   <SelectField label="默认思考强度" value={modelForm.params.reasoningLevel} onChange={(reasoningLevel) => updateParams(onModelFormChange, { reasoningLevel })} options={[{ value: "", label: "跟随服务默认" }, ...(offSelectable ? [{ value: "off", label: reasoningLevelLabel("off") }] : []), ...REASONING_LEVELS.filter((level) => {
-                    // 「关」不参与映射表过滤，它由方言 off_mode 决定（见上）。
                     if (level === "off") return false
                     const mapped = effectiveReasoningEffortMap[level]
                     return typeof mapped === "string" && mapped.trim() && mapped.trim().toLowerCase() !== "null"

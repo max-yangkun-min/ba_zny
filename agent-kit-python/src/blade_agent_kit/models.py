@@ -164,8 +164,6 @@ class Checkpoints:
         if isinstance(data, list):
             items = [dict(item) for item in data if isinstance(item, dict)]
             return cls(items=items, leaf_id=None, raw={"items": items})
-        # server 端 engine.list_checkpoints() 返回 {"nodes": [...], "leaf_id": ...}；
-        # 兜底兼容 items / checkpoints 这两个早期/其它路径可能用到的字段名。
         raw_items = data.get("nodes")
         if not isinstance(raw_items, list):
             raw_items = data.get("items", data.get("checkpoints", []))

@@ -21,8 +21,6 @@ async def test_observer_follows_atomic_replacement_and_partial_utf8(tmp_path, mo
     start = {"kind": "run_start", "run_id": "r", "log_seq": 1}
     old = _jsonl(start, {"kind": "message", "message": {"content": "old" * 1000}})
     path.write_bytes(old)
-    # TruncateWithCommand retains controls, rewrites the selected branch, and
-    # appends its receipt in a new file. Its size need not shrink.
     replacement = _jsonl(start, {"kind": "truncate", "log_seq": 3},
                          {"kind": "run_end", "run_id": "other", "status": "failed"})
     terminal = _jsonl({"kind": "run_end", "run_id": "r", "status": "interrupted",
@@ -94,8 +92,6 @@ def test_tail_uses_open_file_identity_during_path_replacement(tmp_path, monkeypa
         return stream
 
     monkeypatch.setattr(Path, "open", open_then_replace)
-    # This poll still owns the old inode. Pairing its offset with path.stat()
-    # would remember the new inode and skip its same-length terminal forever.
     assert tail.terminal() is None
     result = tail.terminal()
     assert result is not None and result.status == "interrupted"
@@ -117,8 +113,6 @@ def test_tail_rebuilds_observation_state_after_rewrite(tmp_path, rewrite):
     assert tail.terminal() is None
     assert tail.submitted_arguments == {"result_path": "old.yaml"}
     assert tail.compaction_record is not None
-    # Rewind retains run controls while removing branch messages. Replaying
-    # the retained start must not resurrect a removed submission/compaction.
     replacement = _jsonl(start, {"kind": "truncate", "log_seq": 6})
     before = path.stat()
     if rewrite == "replace":
@@ -198,7 +192,6 @@ async def test_manual_compaction_observer_reads_its_compaction_terminal(tmp_path
     assert result["new_branch_tip"] == "compact-tip"
     assert result["summary_text"] == "summary"
     assert result["tokens_before"] == 1000
-    # A maintenance terminal must not masquerade as an ordinary chat result.
     assert dispatch._LogTail(path, "manual").terminal() is None
 
 

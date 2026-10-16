@@ -39,7 +39,7 @@ func NormalizeMessages(messages []any, options MessageOptions) ([]any, error) {
 		if !ok {
 			return nil, errors.New("conversation message must be an object")
 		}
-		if message["role"] == "tool" { // orphan result
+		if message["role"] == "tool" {
 			continue
 		}
 		prepared, err := normalizeMessage(message, options)
@@ -96,8 +96,6 @@ func NormalizeMessages(messages []any, options MessageOptions) ([]any, error) {
 	return mergeAdjacentUsers(result), nil
 }
 
-// Reserve existing IDs before allocating replacements so a repaired call never
-// takes an ID belonging to a later call. Result queues are local to one batch.
 func normalizeToolCalls(message map[string]any, messageIndex int, seen, reserved map[string]bool) ([]string, map[string][]string, error) {
 	ids := toolCallIDs(message["tool_calls"])
 	renames := make(map[string][]string, len(ids))
@@ -123,8 +121,6 @@ func normalizeToolCalls(message map[string]any, messageIndex int, seen, reserved
 			id = ids[index]
 			index++
 		} else {
-			// Anonymous results cannot be correlated with these calls. Leave
-			// them out of renames so the caller supplies interrupted results.
 			base := fmt.Sprintf("call_%d_%d", messageIndex, order)
 			id = base
 			for suffix := 0; seen[id] || reserved[id]; suffix++ {
@@ -197,8 +193,6 @@ func normalizeToolCalls(message map[string]any, messageIndex int, seen, reserved
 	return normalizedIDs, renames, nil
 }
 
-// Partial stream arguments are retained in history. Repair the request copy,
-// preserving malformed text so the model can decide whether to retry it.
 func normalizeToolArguments(value any) (any, error) {
 	switch arguments := value.(type) {
 	case nil:
@@ -226,8 +220,6 @@ func normalizeToolArguments(value any) (any, error) {
 	return value, nil
 }
 
-// Merge after tool image placement so the observation stays after every result
-// and joins any following context contributions and user input in their order.
 func mergeAdjacentUsers(messages []any) []any {
 	result := messages[:0]
 	for _, raw := range messages {
@@ -267,8 +259,6 @@ func mergeAdjacentUsers(messages []any) []any {
 	return result
 }
 
-// Tool results stay contiguous (including repaired missing results). Providers
-// using user_message receive one observation after the complete tool batch.
 func placeToolImages(message map[string]any, options MessageOptions) []any {
 	parts, ok := message["content"].([]any)
 	if !ok || options.SupportsVision && options.ToolResultImageMode == "inline" {
@@ -311,7 +301,6 @@ func normalizeMessage(original map[string]any, options MessageOptions) (map[stri
 			message[key] = value
 		}
 	}
-	// The Python request boundary filled absent/null content for every role.
 	if message["content"] == nil {
 		message["content"] = ""
 	}
@@ -360,8 +349,6 @@ func normalizeMessage(original map[string]any, options MessageOptions) (map[stri
 				}
 				url = resolved
 			}
-			// Match ImageAssetStore.materialize: display metadata belongs to
-			// history. Strict providers accept only URL and optional detail.
 			copyImage := map[string]any{"url": url}
 			if detail, present := image["detail"]; present {
 				copyImage["detail"] = detail

@@ -15,7 +15,6 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 )
 
-// A safe diagnostic must inspect types without invoking any error formatter.
 type unformattedRunError struct{ cause error }
 
 func (e *unformattedRunError) Error() string { panic("error text must not be logged") }

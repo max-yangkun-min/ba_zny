@@ -772,9 +772,6 @@ func TestChildLoopRecordsAndPairsParentCall(t *testing.T) {
 	}
 }
 
-// parallelChildBarrier holds both child model requests until the test has
-// observed them. A serialized implementation cannot pass by merely creating
-// two completed child records after one another.
 type parallelChildBarrier struct {
 	delegate Model
 	started  chan string
@@ -862,9 +859,6 @@ func TestAdjacentForksKeepValidChildAndInvalidArguments(t *testing.T) {
 			claim := claimChildRun(t, queue, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "r1", Kind: "start"})
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			// The valid fork starts a goroutine before the parent rejects the
-			// next fork. Both result writes must use the same mutex; Wait only
-			// orders the later reads, not these two writes, even on a fast run.
 			if err := engine.Run(ctx, claim); err != nil {
 				t.Fatal(err)
 			}

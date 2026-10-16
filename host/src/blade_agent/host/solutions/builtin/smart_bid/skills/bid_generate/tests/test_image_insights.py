@@ -79,7 +79,6 @@ def test_only_construction_engineer_maps_project_manager():
     loaded = load_image_insights(workspace)
     fields = loaded["fields"]
     assert fields.get("项目负责人姓名") == "吴章鹏", fields
-    # 安全员证的姓名不得污染项目负责人字段
     assert "张慧英" not in fields.values(), fields
     assert "陈少军" not in fields.values(), fields
 
@@ -123,7 +122,6 @@ def test_project_manager_own_safety_b_cert_is_picked_up():
     loaded = load_image_insights(workspace)
     fields = loaded["fields"]
     assert fields.get("项目负责人姓名") == "吴章鹏", fields
-    # 只有项目负责人本人的 B 证编号才会进入安全证书字段
     assert fields.get("项目负责人安全证书编号") == "B999", fields
     assert fields.get("安全生产考核合格证书") == "B999", fields
 
@@ -148,7 +146,6 @@ def test_placeholder_in_brackets_is_filtered():
     loaded = load_image_insights(workspace)
     fields = loaded["fields"]
     assert fields.get("职称") == "中级工程师", fields
-    # 带括号的占位词不得进入候选池
     assert "学历" not in fields, fields
     assert "毕业院校" not in fields, fields
     assert "证书编号" not in fields, fields
@@ -208,7 +205,6 @@ def test_cert_holder_alias_flat_format():
     loaded = load_image_insights(workspace)
     fields = loaded["fields"]
     assert fields.get("项目负责人姓名") == "吴章鹏", fields
-    # 安全员证的姓名不得污染
     assert "张慧英" not in fields.values(), fields
 
 
@@ -216,8 +212,8 @@ def test_clean_value_basics():
     assert clean_value("（待确认）") == ""
     assert clean_value("(待补充)") == ""
     assert clean_value("暂无") == ""
-    assert clean_value("无锡市") == "无锡市"  # 不能误删
-    assert clean_value("（部分内容）") == "（部分内容）"  # 真实内容保留
+    assert clean_value("无锡市") == "无锡市"
+    assert clean_value("（部分内容）") == "（部分内容）"
     assert clean_value("<值或空>") == ""
 
 
@@ -280,8 +276,6 @@ def test_make_image_reading_batches_default_content_mode_still_forks():
     manifest = make_image_reading_batches(workspace=ws, images=images)
     assert manifest["status"] == "ready", manifest
     assert manifest["batch_count"] >= 1
-    # 不再传 forbid_user_questions（避免父 fork 后丢失 AskUserQuestion）；
-    # 子智能体不提问由其提示词约束
     assert "forbid_user_questions" not in manifest["batches"][0]["agent_arguments"], manifest
     assert manifest["batches"][0]["agent_arguments"]["prompt"]
 

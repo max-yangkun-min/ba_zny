@@ -45,14 +45,6 @@ func Middleware(next http.Handler) http.Handler {
 	})
 }
 
-// knownMethods is the fixed set of method label values.
-//
-// The HTTP grammar allows any token as a method, and this middleware runs
-// before authentication, so a caller can send an unlimited number of distinct
-// extension methods. Using r.Method directly as a label would create a
-// permanent series per token per route in four vectors — an unauthenticated
-// request stream could exhaust the gateway's memory. Anything outside the
-// standard set is reported as "other".
 var knownMethods = map[string]bool{
 	http.MethodGet:     true,
 	http.MethodHead:    true,
@@ -90,8 +82,6 @@ func RouteLabel(r *http.Request) string {
 		return "root"
 	}
 	parts := strings.Split(path, "/")
-	// WebSocket upgrades to sandbox preview ports share a single family: the
-	// session id and port in the path are per-connection, not per-route.
 	if len(parts) >= 1 && parts[0] == "proxy" {
 		return "sandbox-port-proxy"
 	}
@@ -121,10 +111,6 @@ func RouteLabel(r *http.Request) string {
 		return "api-other"
 	}
 	if len(parts) == 1 {
-		// Static assets and the SPA fallback are one family: both are the
-		// frontend bundle and both are answered by the same handler. The
-		// observability family name matches Python's request_route_family so a
-		// panel can group both layers by the same value.
 		switch parts[0] {
 		case "metrics":
 			return "observability"
@@ -135,16 +121,9 @@ func RouteLabel(r *http.Request) string {
 	if len(parts) >= 1 && parts[0] == "app-proxy" {
 		return "published-app-proxy"
 	}
-	// Anything unmatched is one family. A published app or a static asset path
-	// would otherwise create a series per URL.
 	return "static"
 }
 
-// statusRecorder observes the status code and byte count of a response.
-//
-// http.ResponseWriter has no way to read back what was written, and the status
-// is only known once the handler writes it. Wrapping is the only way to label
-// by status without changing every handler's signature.
 type statusRecorder struct {
 	http.ResponseWriter
 	status           int

@@ -41,8 +41,6 @@ func (s *runnerStreamSource) refreshRoot() (bool, error) {
 			}
 		}
 	}
-	// Root progress survives a later child scan error. A retry must not reuse
-	// the catch-up cached before those records were consumed.
 	if s.cache == nil || len(s.reader.entries) != previous || replaced {
 		s.cache = map[streamProjectionKey][]map[string]any{}
 	}
@@ -64,8 +62,6 @@ func (s *runnerStreamSource) Refresh(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	// Stat child logs even when no root record or Redis notification was added.
-	// WalkDir never follows links; actual reads retain the descriptor-safe reader.
 	path := filepath.Join(s.reader.Workspace, s.reader.SessionID, ".blade", "history", "subagents")
 	var b strings.Builder
 	err = filepath.WalkDir(path, func(path string, d fs.DirEntry, err error) error {
@@ -89,7 +85,6 @@ func (s *runnerStreamSource) Refresh(ctx context.Context) (bool, error) {
 	}
 	children := b.String()
 	changed := s.children != "" && s.children != children
-	// First addition must also rebuild after an earlier empty child directory.
 	if s.cache != nil && s.children != children {
 		changed = true
 	}
@@ -123,7 +118,6 @@ func (s *runnerStreamSource) Read(ctx context.Context, after uint64, scope runne
 			}
 		}
 		s.observeDurable(records)
-		// Different reconnect cursors share the reducer, not unlimited suffixes.
 		if len(s.cache) >= 16 {
 			clear(s.cache)
 		}

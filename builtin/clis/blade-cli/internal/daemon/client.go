@@ -47,7 +47,6 @@ type Client struct {
 	conn             *websocket.Conn
 	mu               sync.Mutex
 	allowedPaths     []string
-	// 上次把心跳写进 pid 文件的时间，用来节流写盘。
 	lastLinkWrite time.Time
 }
 
@@ -83,23 +82,14 @@ type daemonPIDInfo struct {
 
 // daemon 进程的三种状态。
 const (
-	// StateConnecting 进程活着，但还没连上后端——刚启动，或者掉线正在重连。
 	StateConnecting = "connecting"
-	// StateRunning 进程活着且连着后端，正常干活。
 	StateRunning = "running"
-	// StateDead 进程没了。pid 文件还在，说明它不是被正常停掉的。
 	StateDead = "dead"
-	// StateStopped 被 kill 主动停掉。记录留着供 start 还原配置。
-	//
-	// 和 dead 分开：dead 是"它自己没的"，stopped 是"我们停的"，前者值得提醒
-	// 用户清理，后者是正常状态。
 	StateStopped = "stopped"
 )
 
-// 心跳多久没刷新就不再认为它在正常运行。服务端每 30 秒 ping 一次，漏 3 拍。
 const linkStaleAfter = 90 * time.Second
 
-// 进程自己每 aliveInterval 刷一次存活戳，超过 aliveStaleAfter 没刷就当它不在了。
 const (
 	aliveInterval   = 15 * time.Second
 	aliveStaleAfter = 60 * time.Second
@@ -130,8 +120,6 @@ type ClientStatus struct {
 	State string
 }
 
-// currentExecutable 返回当前二进制路径，解析不出来时返回空串而不是报错——
-// 它只用于展示和诊断，不该让它挡住 daemon 启动。
 func currentExecutable() string {
 	exe, err := os.Executable()
 	if err != nil {
@@ -140,7 +128,6 @@ func currentExecutable() string {
 	return exe
 }
 
-// recordID 由 machine_id 与 key 派生出稳定短 id。
 func recordID(machineID, key string) string {
 	sum := sha256.Sum256([]byte(machineID + "\x00" + key))
 	return hex.EncodeToString(sum[:4])
@@ -159,9 +146,6 @@ func RunClient(ctx context.Context, cfg ClientConfig) error {
 	if err != nil {
 		return fmt.Errorf("abs workspace: %w", err)
 	}
-	// 回填解析后的绝对路径：记录里存的必须是真正在用的工作区，不是命令行原样。
-	// 不回填的话，没传 --workspace 的 daemon 记录里是空的，restart 时就不带这个
-	// 参数，子进程改用 os.Getwd()——工作区会被悄悄挪到执行 restart 时所在的目录。
 	cfg.Workspace = workspace
 
 	hostname, _ := os.Hostname()
@@ -193,15 +177,11 @@ func RunClient(ctx context.Context, cfg ClientConfig) error {
 
 	server := newClientServer(workspace, home)
 	defer server.shutdownRuntimes()
-	// 大文件传输另开 HTTP 连接，地址用这里实际连通的 backend，不用服务端下发的
-	// ——反向代理后面服务端看到的是内网地址。归一成 http(s)：--backend 可以是
-	// ws://，直接拿去发 HTTP 请求会报 unsupported protocol scheme。
 	transferBase, err := httpBaseURL(cfg.Backend)
 	if err != nil {
 		return fmt.Errorf("resolve transfer base URL: %w", err)
 	}
 	server.transferBaseURL = transferBase
-	// 升级要用它拼下载地址、按原配置拉接班进程。
 	server.clientCfg = cfg
 
 	client := &Client{
@@ -297,7 +277,6 @@ func (c *Client) connectAndRun(ctx context.Context, cfg ClientConfig) error {
 		return context.Canceled
 	}
 
-	// 上报带 commit 的完整版本：设置页和 computers 接口显示的都是这个值。
 	wsURL, err := buildWSURL(cfg.Backend, cfg.Key, cfg.Workspace, cfg.Hostname, cfg.BladeHome, cfg.MachineID, VersionLabel(Version, Commit))
 	if err != nil {
 		return err
@@ -326,13 +305,11 @@ func (c *Client) connectAndRun(ctx context.Context, cfg ClientConfig) error {
 
 	fmt.Fprintln(os.Stderr, "connected")
 	c.markClientLinkState(cfg, StateRunning)
-	// 这条连接结束就意味着又在重连了，别把状态留在"运行中"骗人。
 	defer c.markClientLinkState(cfg, StateConnecting)
 	inventoryCtx, stopInventory := context.WithCancel(ctx)
 	defer stopInventory()
 	go c.runtimeInventoryLoop(inventoryCtx)
 
-	// 消息循环
 	for {
 		if ctx.Err() != nil {
 			return nil
@@ -354,14 +331,12 @@ func (c *Client) connectAndRun(ctx context.Context, cfg ClientConfig) error {
 			c.handleConnected(msg)
 		case "ping":
 			c.sendJSON(map[string]string{"type": "pong"})
-			// 借服务端的 ping 刷新时间戳：没有它就分不出"连着"和"卡死了"。
 			c.refreshLinkState(cfg)
 		case "config_update":
 			c.handleConfigUpdate(msg)
 		case "terminal_input", "terminal_resize":
 			c.handleTerminalStreamMessage(msgType, msg)
 		default:
-			// RPC 请求（有 id + method 字段）
 			if _, hasID := msg["id"]; hasID {
 				if _, hasMethod := msg["method"]; hasMethod {
 					go c.handleRPCRequest(msgBytes, conn, owner)
@@ -483,8 +458,6 @@ func (c *Client) handleRPCRequest(raw []byte, conn *websocket.Conn, owner *fileW
 		fmt.Fprintf(os.Stderr, "[rpc] %s %s FAIL: %s (%v)\n", req.Method, summary, resp.Error, elapsed.Round(time.Millisecond))
 	}
 
-	// A request and its reply belong to the connection that admitted it. Never
-	// send a late result on a replacement connection after reconnecting.
 	c.mu.Lock()
 	writeErr := errors.New("daemon connection was replaced")
 	if c.conn == conn {
@@ -586,7 +559,6 @@ func buildWSURL(backend, key, workspace, hostname, bladeHome, machineID, daemonV
 	case "http":
 		u.Scheme = "ws"
 	case "ws", "wss":
-		// 已经是 ws scheme
 	default:
 		u.Scheme = "ws"
 	}
@@ -632,10 +604,6 @@ const (
 	daemonMachineIDFile = "daemon-machine-id"
 	daemonMachineIDEnv  = "BLADE_DAEMON_MACHINE_ID"
 	daemonChildEnv      = "BLADE_DAEMON_CHILD"
-	// daemonHandoverEnv 标记这个进程是升级时接班的那一个。
-	//
-	// 平时新进程启动会按单例逻辑把已有的那个杀掉；交接升级里那正是我们要留着的
-	// 后路——新的连上之前，老的必须一直活着。
 	daemonHandoverEnv = "BLADE_DAEMON_HANDOVER"
 )
 
@@ -731,19 +699,13 @@ func RelaunchClient(bladeHome string, record ClientStatus) (int, error) {
 	if strings.TrimSpace(cfg.Workspace) != "" {
 		args = append(args, "--workspace", cfg.Workspace)
 	}
-	// 托管实例 restart/start 之后仍是托管：丢了 --managed 会让接起来的进程变回
-	// 「非托管」，服务端又能对它做原地自升级，绕过「走客户端安装包更新」的门。
 	if cfg.Managed {
 		args = append(args, "--managed")
 	}
-	// 同时恢复父进程监控参数：丢了 --managed-parent-pid，重启出来的托管实例就
-	// 不会 watchManagedParent，桌面客户端退出后它会成为孤儿 daemon 继续接受任务。
 	if cfg.ManagedParentPID > 0 {
 		args = append(args, "--managed-parent-pid", strconv.Itoa(cfg.ManagedParentPID))
 	}
 	cmd := exec.Command(exe, args...)
-	// 子进程标记：不让它再走一次 detach 分支，否则会无限套娃。
-	// 同时钉住身份，让它写回同一条记录。
 	cmd.Env = append(os.Environ(),
 		daemonChildEnv+"=1",
 		daemonMachineIDEnv+"="+record.MachineID,
@@ -754,8 +716,6 @@ func RelaunchClient(bladeHome string, record ClientStatus) (int, error) {
 	if err := cmd.Start(); err != nil {
 		return 0, fmt.Errorf("start daemon: %w", err)
 	}
-	// 写回原来那个文件，别按 cfg 重新推导路径：子进程起来后也会写它自己的
-	// 记录，两边算出不同路径的话，一次启动会留下两条记录、两个 ID。
 	if err := writeRecordAt(record.Path, cmd.Process.Pid, record); err != nil {
 		_ = cmd.Process.Kill()
 		return 0, err
@@ -763,11 +723,6 @@ func RelaunchClient(bladeHome string, record ClientStatus) (int, error) {
 	return cmd.Process.Pid, nil
 }
 
-// writeRecordAt 按已有记录的配置写一条新状态：换 PID、版本换成当前二进制的。
-//
-// 不去读原文件：restart 时旧进程退出会把它自己的记录删掉（releaseClientSingleton），
-// 要求文件必须存在的话，restart 会变成"停掉了、记录没了、也没起来"——最糟的结果。
-// 配置我们手里就有，直接写。
 func writeRecordAt(path string, pid int, record ClientStatus) error {
 	info := daemonPIDInfo{
 		PID:              pid,
@@ -791,10 +746,6 @@ func writeRecordAt(path string, pid int, record ClientStatus) error {
 	return os.WriteFile(path, data, 0o600)
 }
 
-// waitForExit 等一个进程真的退出，最多等 timeout。
-//
-// restart 要先停再起：不等的话新旧两个进程会短暂同时活着抢同一条记录，
-// 谁最后写谁赢，结果不确定。
 func waitForExit(pid int, timeout time.Duration) {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
@@ -839,8 +790,6 @@ func releaseClientSingleton(cfg ClientConfig) {
 
 func stopExistingClient(cfg ClientConfig) error {
 	if os.Getenv(daemonHandoverEnv) == "1" {
-		// 接班进程不许杀前任：升级失败时要靠它继续顶着。
-		// 前任会在确认我们连上之后自己退出。
 		return nil
 	}
 	path := daemonPIDPath(cfg)
@@ -851,18 +800,12 @@ func stopExistingClient(cfg ClientConfig) error {
 		}
 		return nil
 	}
-	// 同一条记录上已有实例：只有托管实例接管托管实例。桌面客户端不杀用户
-	// 独立启动的 daemon——那是用户自己的连接，客户端只能提示「已有连接」。
-	// 非托管实例（CLI 手动 connect）仍按原行为杀掉同记录的旧实例。
 	if cfg.Managed && !info.Managed {
 		return fmt.Errorf(
 			"本机已有同服务器、同账号的非托管 daemon 在运行（pid=%d），请先用 blade daemon kill 停掉它",
 			info.PID,
 		)
 	}
-	// 和 kill 走同一道守卫：PID 存在不等于它还是我们的 daemon。进程异常退出后
-	// PID 会被系统回收给别的程序，无条件 terminate 会打死无关进程（SIGTERM 还会
-	// 升级到 SIGKILL）。上一轮只加固了 kill，漏了这条路径。
 	if target, safe := signalTarget(info, time.Now()); safe {
 		terminateProcess(target)
 	}
@@ -870,10 +813,6 @@ func stopExistingClient(cfg ClientConfig) error {
 	return nil
 }
 
-// runAliveTicker 无论连没连上都持续刷存活戳。
-//
-// 连接状态那条只在连上时才刷，所以一个一直连不上后端的 daemon 光靠它会被当成
-// 已经死了；而存活戳的用途是"这条记录的主人还在不在"，跟连没连上无关。
 func runAliveTicker(ctx context.Context, update func()) {
 	ticker := time.NewTicker(aliveInterval)
 	defer ticker.Stop()
@@ -899,7 +838,6 @@ func touchAlive(cfg ClientConfig) {
 	}
 }
 
-// refreshLinkState 节流刷新心跳时间戳。每 30 秒来一次 ping，没必要每次都写盘。
 func (c *Client) refreshLinkState(cfg ClientConfig) {
 	now := time.Now()
 	c.mu.Lock()
@@ -913,8 +851,6 @@ func (c *Client) refreshLinkState(cfg ClientConfig) {
 	}
 }
 
-// markLinkState 把连接状态落到 pid 文件，供 `blade daemon list` 读取。
-// 进程自己是唯一知道"连上没有"的人，光看进程活着分不出"正在重连"和"正常干活"。
 func markLinkState(cfg ClientConfig, state string) {
 	path := daemonPIDPath(cfg)
 	info, ok := readPIDInfo(path)
@@ -942,7 +878,6 @@ func writePIDFile(cfg ClientConfig, pid int) error {
 		Managed:          cfg.Managed,
 		ManagedParentPID: cfg.ManagedParentPID,
 		Exe:              currentExecutable(),
-		// 刚落地时还没连上，先记连接中；连上之后再翻成运行中。
 		Linked: StateConnecting, LinkedAt: time.Now().Unix(),
 		AliveAt: time.Now().Unix(),
 	}
@@ -1030,10 +965,6 @@ func ListClients(bladeHome string) []ClientStatus {
 	return result
 }
 
-// deriveClientState 由"进程还在不在"和"最后一次确认连着是什么时候"推出状态。
-//
-// 连不上后端就是连接中——它一直在重试。心跳过期也算连接中而不是运行中：
-// 进程可能卡死或者悄悄掉线了，这时候说"运行中"是在骗人。
 func deriveClientState(info daemonPIDInfo, alive bool, now time.Time) string {
 	if info.Linked == StateStopped {
 		return StateStopped
@@ -1069,13 +1000,8 @@ func PruneDeadClients(bladeHome string) int {
 	return removed
 }
 
-// recordIsOurs 判断这条记录的主人是不是还活着。
-//
-// 老版本写的记录没有存活戳，只能退回"PID 还在就算数"——那是升级前的既有行为，
-// 不因为升级把用户正在跑的 daemon 变成不可管理。新记录一律按存活戳判。
 func recordIsOurs(info daemonPIDInfo, now time.Time) bool {
 	if info.Linked == StateStopped {
-		// 我们自己停的，进程已经不在了。那个 PID 可能已经归别人。
 		return false
 	}
 	if info.AliveAt == 0 {
@@ -1084,11 +1010,6 @@ func recordIsOurs(info daemonPIDInfo, now time.Time) bool {
 	return now.Sub(time.Unix(info.AliveAt, 0)) <= aliveStaleAfter
 }
 
-// signalTarget 返回可以安全发信号的 PID。
-//
-// PID 存在不等于它是我们的 daemon：进程异常退出后 PID 会被回收给别的程序。
-// 只对存活戳还新鲜的记录发信号，否则宁可不动——错杀一个无关进程比留一条
-// 记录不清理糟糕得多。
 func signalTarget(info daemonPIDInfo, now time.Time) (int, bool) {
 	if info.PID <= 0 || !processAlive(info.PID) {
 		return 0, false
@@ -1110,29 +1031,18 @@ func KillClient(bladeHome string, pid int) error {
 		}
 		if target, safe := signalTarget(info, now); safe {
 			terminateProcess(target)
-			// 记录留着：blade daemon start <ID> 要靠它还原配置。删掉的话
-			// start 只对崩溃的 daemon 有效，对主动停掉的反而找不到——
-			// 而"停了再起来"恰恰是 start 最常见的用途。用 prune 显式清理。
 			markStopped(path, info)
 			return nil
 		}
-		// 记录的主人已经不在了，PID 可能被系统回收给了别的程序。
-		// 只清记录，不发信号。
 		_ = os.Remove(path)
 		return nil
 	}
 	return fmt.Errorf("daemon client (PID %d) not found", pid)
 }
 
-// markStopped 把记录标成"已停止"，保留配置供 start 还原。
-//
-// 状态字段清空后 deriveClientState 会判成 dead（进程确实没了），列表里显示
-// "死掉了"，但配置还在，start <ID> 能按它拉起来。
 func markStopped(path string, info daemonPIDInfo) {
 	info.Linked = StateStopped
 	info.LinkedAt = 0
-	// 存活戳清零并不足以收回发信号的资格：老记录没有这个字段，recordIsOurs
-	// 对 0 会返回 true。所以用显式的 stopped 状态来判定。
 	info.AliveAt = 0
 	data, err := json.Marshal(info)
 	if err != nil {
@@ -1159,7 +1069,6 @@ func KillAllClients(bladeHome string) int {
 			killed++
 			continue
 		}
-		// 主人已经不在的记录直接清掉，不发信号。
 		_ = os.Remove(path)
 	}
 	return killed
@@ -1179,9 +1088,6 @@ func safeFileToken(s string) string {
 }
 
 func loadOrCreateMachineID(bladeHome string) (string, error) {
-	// 重启拉起的子进程带着父进程指定的身份：pid 文件名由 machine id 和 key 拼成，
-	// 子进程要是自己重新推导，就会写出第二份记录、同一个 daemon 出现两个 ID。
-	// 让父子按构造对齐，而不是靠两边算出来碰巧一样。
 	if pinned := strings.TrimSpace(os.Getenv(daemonMachineIDEnv)); pinned != "" {
 		return pinned, nil
 	}

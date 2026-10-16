@@ -12,8 +12,6 @@ import (
 	"github.com/blade-hq/blade-agent/daemonrpc"
 )
 
-// This operation returns the Read tool's bounded display page, never the
-// source file. Binary reads and attachment reads retain read_file.
 type textReadParams = daemonrpc.TextReadParams
 
 type textReadResult = daemonrpc.TextPage

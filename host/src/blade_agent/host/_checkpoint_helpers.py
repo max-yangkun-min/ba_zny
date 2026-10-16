@@ -33,8 +33,6 @@ class CheckpointHelperMixin:
         return FileSnapshotStore(root)
 
     def _skill_data_dir(self, session_id: str) -> Path:
-        # Persistent skill_editor sessions resolve skill_data under the shared
-        # user home, so use the sandbox workspace, NOT user_workspace().
         return self.get_session_sandbox(session_id) / "skill_data"
 
     async def _resnapshot_current_tip(

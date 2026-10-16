@@ -24,32 +24,24 @@ import "@blade-hq/agent-react/style.full.css"
 import { useCallback, useEffect, useImperativeHandle, useState, type Ref } from "react"
 
 export interface LlmPaneField {
-  /** 与后端 settings 的字段名一致 */
   id: string
   label: string
-  /** password 的当前值只回掩码，组件从 `${id}Masked` 读 */
   type?: "text" | "password"
   placeholder?: string
-  /** 填了就渲染成下拉：从这个接口取 { default, models:[{id,label}] }，取不到自动退回输入框 */
   optionsEndpoint?: string
 }
 
 export interface LlmAssistantPaneHandle {
-  /** 把一段文字填进输入框（业务区点某一行时用） */
   prefill(text: string): void
 }
 
 export interface LlmAssistantPaneProps {
   title?: string
-  /** 空状态里那句"这个助手能做什么"，用业务语言写 */
   intro: string
-  /** 空状态给的可点建议，别让用户对着空输入框发呆 */
   suggestions?: string[]
   settingsHint: string
   settingsFields: LlmPaneField[]
-  /** 系统提示词 */
   system?: string
-  /** 让模型能查你自己系统的数据：声明在这里，执行在 onToolCall 里 */
   tools?: ChatCompletionTool[]
   onToolCall?: (call: LlmToolCall) => Promise<unknown>
   ref?: Ref<LlmAssistantPaneHandle>
@@ -60,7 +52,6 @@ interface SettingsResponse {
   model?: string
   baseUrl?: string
   authMode?: "blade" | "custom"
-  /** 后端配了 Blade 地址才有，有它才显示"用 Blade 账号登录" */
   bladeLogin?: { baseUrl: string }
   [key: string]: unknown
 }
@@ -72,10 +63,7 @@ const API = {
   llm: "/api/llm",
 }
 
-/** 弹窗授权：浏览器只经手一次性 code，后端拿它换令牌，令牌不进前端。 */
 async function loginWithBlade(baseUrl: string): Promise<string | null> {
-  // 不要用 crypto.randomUUID：应用常常跑在 http + 局域网 IP 上，那不是安全上下文，
-  // randomUUID 直接不存在。getRandomValues 在非安全上下文也有。
   const bytes = new Uint8Array(24)
   crypto.getRandomValues(bytes)
   const state = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")
@@ -101,7 +89,6 @@ async function loginWithBlade(baseUrl: string): Promise<string | null> {
       else resolve(value as string)
     }
     function onMessage(event: MessageEvent) {
-      // 回调页在后端域名下，只信任来自它、且 state 匹配的消息
       if (event.origin !== expectedOrigin) return
       const data = event.data as { type?: string; state?: string; status?: string; code?: string; error?: string }
       if (data?.type !== "blade-agent:sdk-auth" || data.state !== state) return
@@ -119,8 +106,6 @@ async function loginWithBlade(baseUrl: string): Promise<string | null> {
   })
   const data = (await resp.json()) as { ok?: boolean; error?: string; warning?: string }
   if (!resp.ok || !data.ok) throw new Error(data.error || `登录失败（${resp.status}）`)
-  // warning 是"配了一半"（比如没取到默认模型），凭据已经存下了。这里不能当失败抛出去，
-  // 否则调用方跳过回读，界面还停在旧状态，用户接着改一项就会被后端当成换地址驳回。
   return data.warning ?? null
 }
 
@@ -152,14 +137,11 @@ export function LlmAssistantPane({
       if (!field.optionsEndpoint) continue
       try {
         const catalog = await fetch(field.optionsEndpoint).then((r) => r.json())
-        // 列表空了要把旧的清掉：从 Blade 切回"自己填"之后接口会返回空列表，
-        // 留着旧目录的话这一项还是个下拉，用户根本没法填别家服务的模型名。
         setOptions((prev) => ({
           ...prev,
           [field.id]: Array.isArray(catalog?.models) ? catalog.models : [],
         }))
       } catch {
-        // 取不到就退回输入框，不挡住用户
         setOptions((prev) => ({ ...prev, [field.id]: [] }))
       }
     }
@@ -171,8 +153,6 @@ export function LlmAssistantPane({
   }, [refresh])
 
   const save = async () => {
-    // 后端要的是完整的一组配置，缺字段直接 400。用户只改一项时，其余的用当前值补齐，
-    // 不能让他为了换个模型把地址重敲一遍（密钥留空表示不改，不在这里补）。
     const merged: Record<string, string> = {}
     for (const field of settingsFields) {
       if (field.type === "password") continue
@@ -301,7 +281,6 @@ export function LlmAssistantPane({
             llm={{
               // 后端只补密钥再转发，协议还是标准 OpenAI，所以密钥不进浏览器
               baseURL: API.llm,
-              // 模型来自设置，不写死
               model: settings?.model ?? "",
               system,
               tools,

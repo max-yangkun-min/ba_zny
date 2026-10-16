@@ -5,11 +5,10 @@
 import assert from "node:assert/strict";
 
 let cdpCalls = [];
-let hitResult = { code: "ok", hit: {}, clickable: {} }; // hitTestPoint 返回值
-let orderResults = []; // getDragOrderSignatureFromPoint 依次返回
+let hitResult = { code: "ok", hit: {}, clickable: {} };
+let orderResults = [];
 let orderDefault = null;
 
-// 按注入函数源码路由，稳定应对 drag 编排中数量众多、次序敏感的 executeScript。
 globalThis.chrome = {
   debugger: {
     onDetach: { addListener() {} },
@@ -27,18 +26,18 @@ globalThis.chrome = {
         return [{ result: orderResults.length ? orderResults.shift() : orderDefault }];
       }
       if (src.includes("DataTransfer") && src.includes("dragstart")) {
-        return [{ result: { ok: true } }]; // performDomPointerDrag 兜底
+        return [{ result: { ok: true } }];
       }
       if (src.includes("is_large_container")) {
-        return [{ result: hitResult }]; // hitTestPoint
+        return [{ result: hitResult }];
       }
       if (src.includes("bestPointIn") || src.includes("findDragHandle")) {
-        return [{ result: { point: { x: 1, y: 1 }, hit: {} } }]; // resolveViewportPoint ref 模式（坐标测试不触发）
+        return [{ result: { point: { x: 1, y: 1 }, hit: {} } }];
       }
       if (src.includes("layout_seq")) {
-        return [{ result: { url: "about:blank", layout_seq: 1 } }]; // getCoordinateEpoch
+        return [{ result: { url: "about:blank", layout_seq: 1 } }];
       }
-      return [{ result: { viewport_width: 1200, viewport_height: 800, visual_viewport_width: 1200, visual_viewport_height: 800 } }]; // getViewportMetrics
+      return [{ result: { viewport_width: 1200, viewport_height: 800, visual_viewport_width: 1200, visual_viewport_height: 800 } }];
     },
   },
   tabs: { sendMessage: async () => {} },
@@ -69,7 +68,6 @@ const check = async (name, fn) => {
 const mouseEvents = () => cdpCalls.filter((c) => c.method === "Input.dispatchMouseEvent");
 const mouseTypes = () => mouseEvents().map((e) => e.params.type);
 
-// ---- 纯助手 ----
 
 await check("orderChanged：顺序变化 / 不变 / 空", () => {
   assert.equal(orderChanged({ items: ["A", "B"] }, { items: ["B", "A"] }), true);
@@ -122,7 +120,7 @@ await check("formatPathPoint：坐标取整，缺省 kind 为空串", () => {
 await check("activationPoint：沿方向前移，距离夹在 [10,18]", () => {
   assert.deepEqual(activationPoint({ x: 0, y: 0 }, { x: 100, y: 0 }), { x: 10, y: 0 });
   const far = activationPoint({ x: 0, y: 0 }, { x: 1000, y: 0 });
-  assert.equal(far.x, 18); // 1000*0.08=80 → 夹到 18
+  assert.equal(far.x, 18);
 });
 
 await check("normalizeViewportPoint：夹取到视口并取整", () => {
@@ -131,7 +129,6 @@ await check("normalizeViewportPoint：夹取到视口并取整", () => {
   assert.deepEqual(normalizeViewportPoint(600.4, 400.6, m), { x: 600, y: 401 });
 });
 
-// ---- executeDrag 编排 ----
 
 await check("传入 ref 参数 → 拒绝，要求坐标", async () => {
   const r = await executeDrag(1, { from_x: 1, from_y: 1, to_x: 2, to_y: 2, item_ref: "e1" });
@@ -160,7 +157,7 @@ await check("坐标命中控制层 → 拦截，不派发拖拽", async () => {
 });
 
 await check("坐标拖拽使排序变化 → success 且 verified", async () => {
-  orderResults = [{ items: ["A", "B"] }, { items: ["B", "A"] }]; // before / after
+  orderResults = [{ items: ["A", "B"] }, { items: ["B", "A"] }];
   const r = await executeDrag(1, { from_x: 10, from_y: 20, to_x: 300, to_y: 400 });
   assert.equal(r.success, true);
   assert.equal(r.verified, true);
@@ -171,7 +168,7 @@ await check("坐标拖拽使排序变化 → success 且 verified", async () => 
 });
 
 await check("坐标拖拽但排序未变 → 派发成功但标记未验证", async () => {
-  orderDefault = { items: ["A", "B"] }; // 前后一致 → 未变
+  orderDefault = { items: ["A", "B"] };
   const r = await executeDrag(1, { from_x: 10, from_y: 20, to_x: 300, to_y: 400 });
   assert.equal(r.success, true);
   assert.equal(r.verified, false);

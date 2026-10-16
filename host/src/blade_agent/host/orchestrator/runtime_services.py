@@ -247,7 +247,6 @@ class RuntimeQueryServices:
             try:
                 return await asyncio.to_thread(resolve_topic_asset_refs, self._session_manager.workspace, session_id, user_id, topic_asset_refs)
             except Exception:
-                # A failed new selection must never restore a previous message's selection.
                 refs = normalize_topic_asset_refs(topic_asset_refs)
                 return TopicAssetSelection(refs, "该资产已不可访问" if refs else "")
 
@@ -351,8 +350,6 @@ class RuntimeQueryServices:
 
             services = replace(services, application_runtime=load_app_runtime)
 
-        # 房间现场不随 runtime_notes_active 走：它只在协同空间叫醒智能体时才有值，
-        # 不是一个「本轮注不注运行时说明」的开关问题。
         if room_note is not None:
 
             async def load_chat_room(_ctx: ContextLoadContext) -> str | None:
@@ -408,8 +405,6 @@ class RuntimeQueryServices:
                 or previous_group.value is None
                 or current_group.value.content != previous_group.value.content
             ):
-                # An explicit move while waiting for an answer starts work in a
-                # different directory. Reload its instructions instead of restoring A.
                 reuse_frozen = False
         if reuse_frozen and load_context is not None:
             frozen = list(frozen_contexts_from_values(load_context.prior))

@@ -1,10 +1,5 @@
 package server
 
-// previewTipScript is the notice a sandbox preview carries: the environment
-// shuts down when nobody uses it, and the user has to restart it from the
-// session. Copied byte for byte from _PREVIEW_TIP_SCRIPT in
-// server/src/blade_agent/server/routes/session_port_proxy.py — the marker
-// attribute is what makes injection idempotent, so the two must not drift.
 const previewTipScript = `<script data-blade-preview-tip="1">
 (function () {
   var key = "blade-preview-tip-dismissed:" + location.origin + location.pathname;

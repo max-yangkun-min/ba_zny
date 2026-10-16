@@ -34,7 +34,6 @@ function toolCall(id: string) {
 }
 
 describe("开发者记录表过滤", () => {
-  // root: 用户消息 → assistant(tool: agent-1) → 子 loop 的 turn
   const rootTurns = [
     turn({ turn_id: "u1", role: "user" }),
     turn({ turn_id: "a1", tool_calls: [toolCall("agent-1")] }),
@@ -81,7 +80,6 @@ describe("开发者记录表过滤", () => {
   })
 
   it("context 合并行按区间集合判断：只看命中集合，不取 min/max 把空档算作活跃", () => {
-    // 一行里合并了三个 context turn，只命中中间那个。
     const contextRow: DeveloperRow = {
       key: "ctx",
       showDivider: false,
@@ -95,13 +93,11 @@ describe("开发者记录表过滤", () => {
       rows: [contextRow],
       childTurnsByToolCallId: new Map(),
     })
-    // 命中中间一条 → 整行保留（它是直接命中，不是结构保留）。
     const hitMiddle = filterDeveloperRows([contextRow], contextIndex, {
       turnIds: ["ctx-2"],
       toolCallIds: [],
     })
     expect([...hitMiddle.visibleKeys]).toEqual(["ctx"])
-    // 完全没有命中 → 行被过滤掉，不会被当成"中间空档"而误命中。
     const hitNone = filterDeveloperRows([contextRow], contextIndex, {
       turnIds: ["ctx-9"],
       toolCallIds: [],

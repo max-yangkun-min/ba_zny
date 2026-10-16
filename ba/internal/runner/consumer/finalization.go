@@ -30,7 +30,6 @@ type Finalization struct {
 func (c Consumer) enqueueFinalization(ctx context.Context, tx *sql.Tx, sid string, end sessions.Entry, readMetadata func() (sessions.History, error)) error {
 	var runID string
 	_ = json.Unmarshal(end.Extra["run_id"], &runID)
-	// Legacy malformed controls still update state, but have no source run to finalize.
 	if runID == "" {
 		return nil
 	}
@@ -83,8 +82,6 @@ func (c Consumer) enqueueFinalization(ctx context.Context, tx *sql.Tx, sid strin
 			break
 		}
 	}
-	// A rewind can occur before run_end. Its abandoned messages must not be
-	// replaced with the older branch's conversation when registering work.
 	if !contributed {
 		return nil
 	}
@@ -97,9 +94,6 @@ func (c Consumer) enqueueFinalization(ctx context.Context, tx *sql.Tx, sid strin
 	return err
 }
 
-// Generation uses RunSpec for the current configuration and Entries for the
-// frozen conversation. Keep control semantics without duplicating every
-// run's prompts, tool schemas and credentials in the queue payload.
 func finalizationEntries(entries []sessions.Entry) []sessions.Entry {
 	result := append([]sessions.Entry(nil), entries...)
 	for i, entry := range result {
@@ -196,8 +190,6 @@ func (f Finalizer) Process(ctx context.Context, sid, runID string) error {
 		if tx != nil {
 			tx.Rollback()
 		}
-		// Cancellation can start database/sql's own rollback. Conn.Close waits
-		// for that rollback even when Tx.Rollback already returns ErrTxDone.
 		conn.Close()
 		if guard != nil {
 			guard.Close()
@@ -207,8 +199,6 @@ func (f Finalizer) Process(ctx context.Context, sid, runID string) error {
 	if err != nil {
 		return err
 	}
-	// Only the effects phase locks progress. A slow model must not block normal
-	// run_start/run_end consumption. Lock order matches the consumer.
 	if f.Postgres {
 		var seq int64
 		if err = tx.QueryRowContext(ctx, `SELECT log_seq FROM session_event_progress WHERE session_id=$1 FOR UPDATE`, sid).Scan(&seq); err != nil {
@@ -231,9 +221,6 @@ func (f Finalizer) Process(ctx context.Context, sid, runID string) error {
 			return err
 		}
 	}
-	// Acquire after Submit so no history write re-enters the guard. Never
-	// wait while holding SQL row locks: a busy owner leaves the saved result
-	// for the next attempt. Followup and memory effects share this boundary.
 	guard, err = sessions.TryHistoryGuard(f.Workspace, sid)
 	if errors.Is(err, sessions.ErrHistoryBusy) {
 		return ErrFinalizationDeferred
@@ -241,8 +228,6 @@ func (f Finalizer) Process(ctx context.Context, sid, runID string) error {
 	if err != nil {
 		return err
 	}
-	// ApplyTx revalidates its source under the guard, which remains held until
-	// the effects transaction has committed or finished rollback.
 	if err = f.ApplyTx(ctx, tx, job, output); err != nil {
 		return err
 	}
@@ -295,14 +280,10 @@ func decodeFinalization(sid, runID, payload, result string) (Finalization, Final
 	if err == nil && (job.SessionID != sid || job.RunID != runID) {
 		err = errors.New("stored finalization source does not match its key")
 	}
-	// ready distinguishes a persisted empty result from a new memory phase.
 	return job, output, result != "", err
 }
 
 func (f Finalizer) generateResult(ctx context.Context, sid, runID string) error {
-	// Generation performs no durable effects and may wait on a model for a long
-	// time. Never retain a transaction/connection here: SQLite has one pooled
-	// connection, and PostgreSQL should not retain row locks across model calls.
 	var payload, result string
 	err := f.DB.QueryRowContext(ctx, `SELECT payload,result FROM session_pending_finalization WHERE session_id=`+f.bind(1)+` AND run_id=`+f.bind(2), sid, runID).Scan(&payload, &result)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -326,9 +307,6 @@ func (f Finalizer) generateResult(ctx context.Context, sid, runID string) error 
 	if err != nil {
 		return err
 	}
-	// Another worker may have generated this phase, advanced it to memory, or
-	// pruned the source meanwhile. First committed result wins; stale pure work
-	// is discarded without changing the new phase or resurrecting a deleted job.
 	_, err = f.DB.ExecContext(ctx, `UPDATE session_pending_finalization SET result=`+f.bind(1)+` WHERE session_id=`+f.bind(2)+` AND run_id=`+f.bind(3)+` AND payload=`+f.bind(4)+` AND result=''`, string(data), sid, runID, payload)
 	return err
 }

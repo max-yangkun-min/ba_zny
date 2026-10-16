@@ -139,7 +139,6 @@ async def test_missing_config_keeps_selection_but_skips_mcp(tmp_path, index):
     assert prepared == []
     assert index.get_plugin_selection("s1") == {"demo"}
     assert channel.writes == 0
-    # 包与 Skill 投影已经就绪，但能力清单不能说它可用
     assert runtime.pending_plugin_config("s1") == {"demo"}
     listed = {item["name"]: item for item in await runtime.list_plugins("s1")}
     assert listed["demo"]["config"] == "unchecked"
@@ -163,7 +162,6 @@ async def test_saving_config_does_not_touch_mcp_and_the_next_activation_finishes
     assert prepared == []
 
     runtime.config.state = "configured"
-    # 保存配置本身不重启 MCP、不清缓存
     assert prepared == []
     assert (await runtime.config.read("s1", "demo")).values == {}
 
@@ -181,7 +179,6 @@ async def test_pure_skill_plugin_config_gate_uses_the_same_readiness(tmp_path, i
 
     blocked = await runtime.set_plugin_active("s1", "demo", True)
     assert blocked["status"] == "required"
-    # 只拦 MCP 是不够的：纯 Skill 插件同样不能在缺配置时被当作可用能力
     assert runtime.pending_plugin_config("s1") == {"demo"}
 
     runtime.config.state = "configured"

@@ -13,9 +13,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// newPbCmd is the `blade pocketbase`（别名 `pb` / `db`）command group: 按项目管理 PocketBase
-// 后端实例（一个沙盒多个项目、各起一份），外加发布前安全审计。
-// 见 docs/specs/260719-pocketbase-integration/。
 func newPbCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:     "pocketbase",
@@ -80,8 +77,6 @@ func newPbAuditCmd() *cobra.Command {
 	return c
 }
 
-// loadCollections reads collections from a schema file, or from the live instance.
-// Live 模式（无文件）需要超管鉴权：GET /api/collections 对未鉴权返回 401。
 func loadCollections(args []string, pbURL, identity, password string) ([]pbclient.Collection, error) {
 	if len(args) == 1 && strings.TrimSpace(args[0]) != "" {
 		data, err := os.ReadFile(args[0])
@@ -94,21 +89,16 @@ func loadCollections(args []string, pbURL, identity, password string) ([]pbclien
 		}
 		return cols, nil
 	}
-	// 显式 flag 优先，其次是部署目标环境变量，最后才允许回退到本地实例。
-	// 若等 pbclient.New 再解析环境变量，本地实例会提前覆盖 POCKETBASE_URL。
 	pbURL = strings.TrimSpace(pbURL)
 	if pbURL == "" {
 		pbURL = strings.TrimSpace(os.Getenv(pbclient.EnvURL))
 	}
-	// 只有确认 instance.json 指向当前项目的 PocketBase 进程时，才自动采用本地地址和
-	// .pb/superuser.json。不能只看 PID 是否存活：PID 复用时会把超管口令发给错误服务。
 	if proj, perr := os.Getwd(); perr == nil {
 		if inst, running := instanceRunning(proj); running {
 			localURL := pbBaseURL(inst.Port)
 			if pbURL == "" {
 				pbURL = localURL
 			}
-			// 显式审计其它实例时，绝不能把当前项目的本地凭据带过去。
 			if strings.TrimRight(pbURL, "/") == localURL && (identity == "" || password == "") {
 				if su, serr := readPBSuperuser(proj); serr == nil {
 					if identity == "" {
@@ -149,7 +139,6 @@ func loadCollections(args []string, pbURL, identity, password string) ([]pbclien
 	return cols, nil
 }
 
-// parseCollections accepts either a bare array or a {"items": [...]} wrapper.
 func parseCollections(data []byte) ([]pbclient.Collection, error) {
 	trimmed := strings.TrimSpace(string(data))
 	if strings.HasPrefix(trimmed, "[") {
@@ -273,7 +262,6 @@ func validateCollections(cols []pbclient.Collection) error {
 	return nil
 }
 
-// --- audit gate (pure logic, unit-tested) ---
 
 type auditFinding struct {
 	Severity   string `json:"severity"` // block | warn
@@ -298,15 +286,10 @@ func (r auditReport) blockCount() int {
 	return n
 }
 
-// ruleIsOpen checks PocketBase's explicit public marker. It intentionally does
-// not interpret arbitrary rule expressions; app-specific semantics belong to
-// the agent-authored permission matrix described by the PocketBase Skill.
 func ruleIsOpen(r pbclient.Rule) bool {
 	return r != nil && strings.TrimSpace(*r) == ""
 }
 
-// ruleIsAnyAuth checks the canonical rule that grants every signed-in user
-// access. It catches a common unsafe default without becoming a rule parser.
 func ruleIsAnyAuth(r pbclient.Rule) bool {
 	if r == nil {
 		return false
@@ -319,8 +302,6 @@ func normalizeRule(rule string) string {
 	return strings.Join(strings.Fields(rule), "")
 }
 
-// auditCollections applies the publish security gate. publicCols lists collections
-// explicitly declared as public-submit forms (anonymous create allowed).
 func auditCollections(cols []pbclient.Collection, publicCols []string) auditReport {
 	public := map[string]bool{}
 	for _, name := range publicCols {
@@ -335,11 +316,9 @@ func auditCollections(cols []pbclient.Collection, publicCols []string) auditRepo
 		if c.System {
 			continue
 		}
-		isView := c.Type == "view" // 只读表：仍有读规则要查，只是没有写/账号规则
+		isView := c.Type == "view"
 		isAuth := c.Type == "auth"
 
-		// 只检查 PocketBase 明确的公开标记与常见的 canonical 宽读规则。
-		// owner/team/role 等业务语义由 Agent 根据应用需求生成权限矩阵实测。
 		for _, rr := range []struct {
 			name string
 			rule pbclient.Rule
@@ -352,8 +331,6 @@ func auditCollections(cols []pbclient.Collection, publicCols []string) auditRepo
 			}
 		}
 
-		// 文件字段 protected：未开启时文件可被 URL 直接下载（绕过记录读规则）。
-		// 静态门禁不推断文件是否业务公开；统一要求 protected，避免漏判。
 		for _, f := range c.Fields {
 			if f.Type != "file" || f.Protected {
 				continue
@@ -362,10 +339,9 @@ func auditCollections(cols []pbclient.Collection, publicCols []string) auditRepo
 		}
 
 		if isView {
-			continue // 只读表没有写/账号规则，读检查已完成
+			continue
 		}
 
-		// 公开写：create/update/delete 为空串 = 任何人可写。
 		for _, rr := range []struct {
 			name string
 			rule pbclient.Rule
@@ -382,8 +358,6 @@ func auditCollections(cols []pbclient.Collection, publicCols []string) auditRepo
 			if !ruleIsOpen(rr.rule) {
 				continue
 			}
-			// auth collection create is judged by the account-specific block below
-			// (public registration), to avoid a redundant double finding.
 			if rr.name == "create" && isAuth {
 				continue
 			}
@@ -394,8 +368,6 @@ func auditCollections(cols []pbclient.Collection, publicCols []string) auditRepo
 			add("block", c.Name, rr.name, "公开可写：规则为空串，PocketBase 允许匿名写入")
 		}
 
-		// 账号表专属：公开注册 + 过宽 manageRule
-		// 注意：--public 是"公开表单提交"意图，不适用于账号注册——auth 表公开注册一律拦
 		if isAuth {
 			if ruleIsOpen(c.CreateRule) {
 				add("block", c.Name, "create", "公开注册：账号表 createRule 为空串（--public 不豁免账号注册）")

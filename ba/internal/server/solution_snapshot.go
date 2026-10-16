@@ -1,9 +1,5 @@
 package server
 
-// Validation for the immutable Solution data that is included in a project
-// session export.  The Python exporter used the Engine's
-// get_session_solution_snapshot() before it started a response; the Go
-// exporter must make the same decision before writing ZIP headers.
 
 import (
 	"encoding/json"
@@ -25,21 +21,12 @@ var exportSolutionLayoutTypes = map[string]struct{}{
 	"solution-editor": {}, "solution-editor2": {},
 }
 
-// removedSolutionLayoutTypes are layouts whose frontend was removed (#3059).
-// Existing Solutions may still declare them; they are treated as "default"
-// with a warning instead of being rejected, matching REMOVED_LAYOUT_TYPES in
-// host/src/blade_agent/host/solutions/manifest.py.
 var removedSolutionLayoutTypes = map[string]struct{}{
 	"blade-coa": {}, "chat-preview": {}, "chat-only": {},
 }
 
-// warnedRemovedLayouts keeps the session-detail projection from logging the
-// same removed layout on every request: one warning per value per process.
 var warnedRemovedLayouts sync.Map
 
-// fallbackRemovedLayout maps a removed layout to "default". Both the export
-// validation and the session-detail projection (normalizedLayout) use it, so
-// every Go path that reads a manifest layout_type falls back the same way.
 func fallbackRemovedLayout(layout string) (string, bool) {
 	if _, removed := removedSolutionLayoutTypes[layout]; removed {
 		return "default", true
@@ -53,8 +40,6 @@ func warnRemovedLayoutOnce(layout string) {
 	}
 }
 
-// normalizeSnapshotLayoutType is the single place that decides whether a
-// manifest layout_type is accepted for export. Removed layouts fall back to "default".
 func normalizeSnapshotLayoutType(layout, label string) (string, error) {
 	if fallback, removed := fallbackRemovedLayout(layout); removed {
 		log.Printf("solution snapshot: %s layout_type %q is removed, treated as default", label, layout)
@@ -66,10 +51,6 @@ func normalizeSnapshotLayoutType(layout, label string) (string, error) {
 	return layout, nil
 }
 
-// validateExportSolutionSnapshot verifies the files that the import path uses
-// to reconstruct a project Solution.  It intentionally runs only for the
-// strict (project) export mode; ordinary chat/draft exports retain their
-// best-effort behavior when a disposable built-in snapshot is absent.
 func validateExportSolutionSnapshot(source ExportSource, session sessions.Session) error {
 	if !source.RequireSkillSnapshot {
 		return nil
@@ -83,21 +64,8 @@ func validateExportSolutionSnapshot(source ExportSource, session sessions.Sessio
 	if err := requireSnapshotDirectory(skillRoot, "session Skill snapshot"); err != nil {
 		return err
 	}
-	// Built-in Solutions are immutable resources shipped with the image.  New
-	// sessions intentionally persist only their setup/skill snapshot and keep
-	// the Solution package in the registry, so they do not have a
-	// `.blade/session-solution` directory at all.  The Python exporter accepts
-	// that layout and restores the built-in package by its source reference.
-	// A missing snapshot is therefore valid only for an explicitly built-in
-	// session; if the directory exists, validate it below so a partial/corrupt
-	// copy is never silently exported.
 	if _, err := os.Lstat(snapshotRoot); errors.Is(err, os.ErrNotExist) {
 		if sessionUsesBuiltinSolution(session) {
-			// Built-in sessions may not persist the immutable Solution tree: the
-			// Python recovery path materializes it from the image registry.  Their
-			// runtime Skill tree is still part of the export contract, however.
-			// Validate the small provenance manifest that recovery writes so an
-			// arbitrary/partial directory cannot be marked as a valid snapshot.
 			return validateBuiltinSkillSnapshot(skillRoot, session)
 		}
 		return fmt.Errorf("Solution snapshot is unavailable: %w", err)
@@ -251,10 +219,6 @@ func validateExportSolutionSnapshot(source ExportSource, session sessions.Sessio
 		return fmt.Errorf("session role %q does not exist in Solution snapshot", selectedID)
 	}
 
-	// A Solution's imported skills are shared by every role. The selected role's
-	// local/imported paths are the only runtime copy required for this session;
-	// all roles' manifests and local source files above are still validated so
-	// load_snapshot cannot fail later on an unselected malformed role.
 	requiredRuntimeSkills := append([]string(nil), solutionImported...)
 	requiredRuntimeSkills = append(requiredRuntimeSkills, selected.importedSkills...)
 	for _, skillID := range selected.localSkills {
@@ -269,9 +233,6 @@ func validateExportSolutionSnapshot(source ExportSource, session sessions.Sessio
 		if !validSnapshotSkillID(skillID) {
 			return fmt.Errorf("invalid runtime skill id %q", skillID)
 		}
-		// Keep this defensive de-duplication even though the manifest collision
-		// check above rejects duplicate declarations. It makes the required-path
-		// walk stable if a future loader permits an equivalent alias.
 		if previous, exists := seen[skillID]; exists {
 			return fmt.Errorf("selected role %q has skill path conflict for %q (%s and runtime)", selectedID, skillID, previous)
 		}
@@ -313,8 +274,6 @@ func sessionUsesBuiltinSolution(session sessions.Session) bool {
 	_, rawRef := sessionIdentity(session)
 	ref, ok := rawRef.(map[string]any)
 	if !ok {
-		// The pre-identity column used "default" for the shipped general-chat
-		// Solution.  Keep that legacy alias on the same built-in recovery path.
 		return session.SolutionID != nil && strings.TrimSpace(*session.SolutionID) == "default"
 	}
 	source, _ := ref["source"].(string)
@@ -353,13 +312,6 @@ func validateBuiltinSkillSnapshot(skillRoot string, session sessions.Session) er
 			return fmt.Errorf("built-in Skill snapshot manifest generation is missing %s", key)
 		}
 	}
-	// The generation only has to belong to this session. Its versions are
-	// deliberately not compared with the image registry: the Python importer
-	// (upgrade_builtin_solution_skill_snapshot) removes the archived managed
-	// skills and re-syncs the built-in Solution before validating, so a
-	// session left on an older generation still imports correctly. Rejecting
-	// it here would force users to reopen every old session after an image
-	// upgrade before they can export it.
 	expectedID, err := sessionSolutionManifestID(session)
 	if err != nil {
 		return err
@@ -450,9 +402,6 @@ func optionalSnapshotString(value map[string]any, key string) (string, bool) {
 		return "", false
 	}
 	text = strings.TrimSpace(text)
-	// The Python manifest loader treats an optional empty string as absent
-	// (`_optional_str` returns None). Preserve that distinction for role-level
-	// layout_type/initial_mode instead of rejecting an otherwise valid snapshot.
 	if text == "" {
 		return "", false
 	}
@@ -482,10 +431,6 @@ func snapshotStringList(value map[string]any, key string, required bool, label s
 	return result, nil
 }
 
-// validateSnapshotOptionalFields mirrors the field-shape checks performed by
-// the Python Solution/role manifest loaders. Unknown keys remain allowed: the
-// loader deliberately ignores extension fields, while recognized fields must
-// not silently change type during a cross-language export/import round trip.
 func validateSnapshotOptionalFields(value map[string]any, label string, solution bool) error {
 	for _, key := range []string{"description", "initial_message"} {
 		if raw, ok := value[key]; ok && raw != nil {

@@ -201,8 +201,6 @@ func TestRenderHtmlEngineSurvivesPlatformOutage(t *testing.T) {
 				t.Fatalf("card contract changed: %+v", card)
 			}
 
-			// A fresh reconnect reader and REST's history builder must recover the
-			// same card, rather than leaving the UI only in an ephemeral result.
 			reader := server.RunnerLogReader{Workspace: workspace, SessionID: "s1"}
 			records, err := reader.Read(ctx, 0)
 			if err != nil {
@@ -243,7 +241,6 @@ func TestRenderHtmlEngineSurvivesPlatformOutage(t *testing.T) {
 	}
 }
 
-// File-only platform UI remains usable while the Python callback is down.
 type platformHTMLTestEnvironment struct{ fakeEnvironment }
 
 func (*platformHTMLTestEnvironment) ReadWorkspaceFile(context.Context, string, string, int) ([]byte, error) {

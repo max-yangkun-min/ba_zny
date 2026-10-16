@@ -40,7 +40,6 @@ func smallWebP(t *testing.T, lossless bool) []byte {
 	t.Helper()
 	encoded := "UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoIAAQAAUAmJaQAA3AA/vz0AAA="
 	if lossless {
-		// An 8x4 RGBA fixture encoded losslessly, including alpha.
 		encoded = "UklGRhwAAABXRUJQVlA4TA8AAAAvB8AAEAcQ/Y8CBiKi/wEA"
 	}
 	raw, err := base64.StdEncoding.DecodeString(encoded)
@@ -53,8 +52,6 @@ func smallWebP(t *testing.T, lossless bool) []byte {
 func TestPrepareRunnerImageRejectsWebPCanvasFrameMismatch(t *testing.T) {
 	for _, lossless := range []bool{false, true} {
 		raw := extendedWebP(smallWebP(t, lossless)[12:], 1, 1, nil)
-		// Both dimensions are tiny: safely demonstrate the dependency accepts
-		// the inconsistent canvas and returns a differently sized pixel image.
 		config, _, err := image.DecodeConfig(bytes.NewReader(raw))
 		if err != nil || config.Width != 1 || config.Height != 1 {
 			t.Fatalf("test canvas: %+v %v", config, err)
@@ -72,8 +69,6 @@ func TestPrepareRunnerImageRejectsWebPCanvasFrameMismatch(t *testing.T) {
 }
 
 func TestRunnerWebPChecksActualFrameHeaderWithoutPixelDecode(t *testing.T) {
-	// Never pass these headers to image.Decode or PrepareRunnerImage: this
-	// test intentionally invokes only the allocation-free header preflight.
 	const width, height = 10_000, 10_000
 	vp8Header := []byte{0x10, 0, 0, 0x9d, 0x01, 0x2a}
 	vp8Header = binary.LittleEndian.AppendUint16(vp8Header, width)

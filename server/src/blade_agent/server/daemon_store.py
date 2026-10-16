@@ -33,8 +33,6 @@ ID_PREFIX = "dmi_"
 PREF_KEY = "daemon.key"
 
 
-# Store writes already serialize on DaemonStore._lock. Queue them without parking
-# default-executor threads on that lock. Running transactions finish on cancellation.
 _DAEMON_STORE_WRITES = ThreadPoolExecutor(max_workers=1, thread_name_prefix="daemon-store")
 
 
@@ -146,7 +144,6 @@ class DaemonStore:
     def _session(self) -> Session:
         return self._sessionmaker()
 
-    # ---- 密钥管理（单 key，存 user_preferences）----
 
     def generate_key(self, user_id: str) -> str:
         """生成新密钥，作废旧的。返回明文。"""
@@ -203,7 +200,6 @@ class DaemonStore:
             return None
         return (str(row[0]), key)
 
-    # ---- 实例管理（自动 upsert）----
 
     def upsert_instance(
         self,
@@ -237,13 +233,6 @@ class DaemonStore:
                 values: dict = {"last_seen_at": now}
                 if hostname is not None:
                     values["hostname"] = hostname
-                    # 只有名字还是自动跟着 hostname 走的时候才更新它。用户改过名之后
-                    # 再冲掉，改名就等于没生效——重连一次就回去了，而按显示的名字
-                    # 寻址会开始 404。
-                    #
-                    # 库里还没记过 hostname 的行（老 schema 留下的）也算自动：它的
-                    # label 本来就是当年自动登记的，让第一次上报的 hostname 认领它。
-                    # 代价是"老行改名后还没重连过"这一种情况会被冲掉一次，之后收敛。
                     automatic = not current_hostname or current_label == label_from_hostname(
                         current_hostname
                     )
@@ -297,8 +286,6 @@ class DaemonStore:
             rows = s.execute(
                 sa.select(*_COLUMNS)
                 .where(DaemonInstanceRow.user_id == user_id)
-                # 按接入时间排，不按最后在线时间：后者会让列表随着谁上下线不断
-                # 重排，用户刷新一次页面顺序就变了。
                 .order_by(DaemonInstanceRow.created_at.asc(), DaemonInstanceRow.id.asc())
             ).all()
         return [_row_to_instance(r) for r in rows]

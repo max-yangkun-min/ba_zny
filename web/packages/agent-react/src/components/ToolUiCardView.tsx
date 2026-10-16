@@ -80,7 +80,6 @@ function FileCard({ card, sessionId, path }: { card: ToolUiCard; sessionId: stri
   </div>
 }
 
-// 默认 base 与 apps/web ResourceIframe 一致；文件引用使用不含令牌的文件目录。
 function injectBaseTag(html: string, baseUrl = `${window.location.origin}/`): string {
   const base = `<base href="${baseUrl.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}">`
   const headIdx = html.toLowerCase().indexOf("<head")

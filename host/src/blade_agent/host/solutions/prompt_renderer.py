@@ -81,8 +81,6 @@ class SolutionRenderContext:
 
 
 def compile_template(source: str, *, name: str) -> jinja2.Template:
-    # 提示词模板写错是方案包的内容问题,和 solution.yaml 字段非法同类。统一转成
-    # SolutionLoadError,调用方才能把它和权限/IO 这类环境故障区分开。
     try:
         template = _ENV.from_string(source)
     except jinja2.TemplateSyntaxError as exc:

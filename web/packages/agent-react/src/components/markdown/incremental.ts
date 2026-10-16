@@ -2,13 +2,8 @@ import type { Root, RootContent } from "mdast"
 import type { HealResult } from "./heal-incomplete"
 import { parseMarkdown } from "./parse"
 
-/** 补了闭合符、还没被真正的闭合符证实的行内格式化节点类型——`markPendingNodes`
- * 只给这几种打"待确认"标记，其余节点类型不受影响。 */
 const PENDING_NODE_TYPES = new Set(["strong", "emphasis", "inlineCode"])
 
-/** 递归标记"起始偏移落在补的闭合符影响范围内"的行内格式化节点——渲染层
- * （`render.tsx`）据此加一个"待确认"的展示态属性，纯样式层面的区分，
- * 不影响标签结构，真正的闭合符到达后这个标记自然消失。 */
 function markPendingNodes(node: unknown, fromOffset: number): void {
   if (!node || typeof node !== "object") return
   const record = node as Record<string, unknown>
@@ -103,12 +98,6 @@ interface DefinitionScanState {
   fenceLength: number
 }
 
-/** 按行扫描 `input` 里 `fromOffset` 之后的部分，判断是否出现过定义语法——
- * 跳过围栏代码块内部的内容，代码示例里出现 `[ref]: url` 这种形状的文本
- * 不算数（这本身是个 markdown 渲染器项目，模型给这类教学示例的概率不低，
- * 按字面匹配会永久误判成"文档里有定义语法"）。只推进到"完整行"——最后
- * 一行只要还没被 `\n` 收尾就每次都重新看，可能刚好长出闭合的 `]:` 或者
- * 刚好长成一个围栏起始行。 */
 function scanForDefinitionSyntax(input: string, fromOffset: number, initial: DefinitionScanState): DefinitionScanState {
   let scanFrom = fromOffset
   let insideFencedCode = initial.insideFencedCode
@@ -144,9 +133,6 @@ function scanForDefinitionSyntax(input: string, fromOffset: number, initial: Def
   return { hasDefinition: false, scanOffset: scanFrom, insideFencedCode, fenceChar, fenceLength }
 }
 
-/** 更新 `cache` 的定义语法检测状态并返回是否命中——直接读写传入的
- * `cache` 对象，调用方随后会把这份 cache（连同其它字段）整体存回去，
- * 这里提前改的这几个字段不会被后续赋值覆盖。 */
 function updateDefinitionScan(cache: ParseCache, input: string): boolean {
   if (cache.hasDefinition) return true
   const result = scanForDefinitionSyntax(input, cache.definitionScanOffset, {
@@ -175,9 +161,6 @@ export function countStableBlocks(blockCount: number): number {
   return Math.max(0, blockCount - 2)
 }
 
-/** 递归地把节点及其子节点的 position.offset 平移 delta——尾部单独解析出来
- * 的节点，offset 是相对尾部文本的，需要平移回相对完整输入的绝对偏移，
- * 后续渲染层按偏移做缓存 key 才不会跟冻结前缀的块撞在一起。 */
 function shiftPositions(node: unknown, delta: number): void {
   if (!node || typeof node !== "object") return
   const record = node as Record<string, unknown>
@@ -201,15 +184,6 @@ export interface IncrementalResult {
   cache: ParseCache
 }
 
-/**
- * GFM 表格语法要求看到完整的分隔行（`| --- | --- |`）才能被识别成表格——
- * 分隔行写完之前，哪怕表头行已经写完，也只能被解析成普通段落（字面显示
- * 竖线文字）。这段还没确定的段落在流式过程中会先原样吐出竖线文字、
- * 分隔行一凑齐又整个跳变成表格，观感是先闪一段乱码文字再突然变表格。
- *
- * 只对*尚不稳定*的尾部段落做这个判断——一旦冻结（后面已经跟了两个块，
- * 确定不会再变成表格），原样正常显示，不影响真正就是普通段落的内容。
- */
 const PENDING_TABLE_LINE_RE = /^ {0,3}\|/
 
 function looksLikePendingTable(node: RootContent): boolean {
@@ -241,17 +215,6 @@ const EMPTY_DEFINITION_STATE: DefinitionScanState = {
   fenceLength: 0,
 }
 
-/** 只对"最后一个块"（真正还在增长的那个前沿）做未闭合标记补全——空行
- * 已经把它前面的块终结了，行内格式化的作用域不会跨越空行，那些块内部
- * 有没有未闭合标记是已经确定的事实（真没闭合就该按字面量展示，不是
- * "还没写完"），不需要也不应该被 healTail 影响。之前的实现对*整段*
- * 尾部文本（可能包含好几个已经封口的块）一起 heal，补的闭合符加在整段
- * 文本的最末尾，而不是"实际未闭合标记所在的那个块"的末尾——比如
- * "First **bold\n\nSecond" 会把 `**` 错误地""借"到 Second 段落末尾去
- * 闭合，两段都因此渲染错误。只处理最后一个块，从根上避免这类跨块污染，
- * 也让"冻结时展示的版本要不要保留"这个问题变得没有意义：会被冻结的块
- * 从来不是这里处理的对象，天然不存在"冻结时是补全过的、下一帧又变回
- * 原始节点"的落差。 */
 function healLastBlock(
   sourceText: string,
   blocks: RootContent[],
@@ -263,22 +226,13 @@ function healLastBlock(
   if (start === undefined) return blocks
   const lastBlockText = sourceText.slice(start)
   const healed = healTail(lastBlockText)
-  if (healed.text === lastBlockText) return blocks // 没有需要补的地方，原样返回，保留节点引用不变
+  if (healed.text === lastBlockText) return blocks
   const healedRoot = parseMarkdown(healed.text)
   if (healed.pendingFromOffset !== null) markPendingNodes(healedRoot, healed.pendingFromOffset)
   shiftPositions(healedRoot, start)
   return [...blocks.slice(0, lastIndex), ...healedRoot.children]
 }
 
-/** 根据已经解析好的 `blocks`（原始、未经 heal 处理）算出这一帧要渲染的
- * 内容并推进缓存——`input`/`hasDefinition` 等字段已经在调用方确定好，
- * 这里只负责：算冻结边界（供 `suppressPendingTableTail` 用，纯展示层面
- * 的判断，不影响下一帧重新解析从哪里切）、按需 heal 最后一个块。
- * `healLastBlock` 只可能换掉数组最后一个元素，冻结边界（倒数第三个块
- * 及之前）必然落在最后一个元素之前，所以冻结前缀部分不管有没有 heal 都
- * 是同一批节点引用，不需要单独维护一份"已展示版本"跟 `blocks` 区分开。
- * `input === cache.input`（内容没变，重复调用）和真正推进了一帧走的是
- * 同一套逻辑，避免内容没变化时露出跟推进时不一致的展示。 */
 function renderFromBlocks(
   baseCache: ParseCache,
   blocks: RootContent[],
@@ -294,9 +248,6 @@ function renderFromBlocks(
 
 function fullReparse(input: string, healTail?: (text: string) => HealResult): IncrementalResult {
   const root = parseMarkdown(input)
-  // 这条路径本来就要为整篇重新解析付出一次 O(N) 的代价（不管是不是因为
-  // 检测到了定义语法），顺带在这里把定义语法的扫描状态重新建立一遍不会
-  // 增加量级——只有增量路径那条"每帧都要跑一次"的高频路径才需要省这个。
   const definitionScan = scanForDefinitionSyntax(input, 0, EMPTY_DEFINITION_STATE)
   const baseCache: ParseCache = {
     blocks: root.children,
@@ -339,9 +290,6 @@ export function incrementalParse(
   if (!input.startsWith(cache.input)) {
     return fullReparse(input, options.healTail)
   }
-  // 只有确认是纯追加之后，`cache.definitionScanOffset` 记录的偏移量才是
-  // 对得上 `input` 的——纯替换/内容变短的情况已经在上面 fullReparse 掉了，
-  // 不会带着上一轮的扫描进度去切一段不相关内容的字符串。
   if (updateDefinitionScan(cache, input)) {
     return fullReparse(input, options.healTail)
   }

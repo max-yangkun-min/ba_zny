@@ -18,11 +18,6 @@ from tests._helpers import make_skill_disk_path
 from tests._helpers.fake_sandbox import FakeSandboxRuntimeProvider
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-
 class FakeSkillRunner:
     def __init__(self) -> None:
         self.calls: list[tuple[Path, str, dict[str, Any], dict[str, Any] | None]] = []
@@ -147,11 +142,6 @@ def _write_skill(skills_dir: Path, dir_name: str | Path, skill_name: str) -> Non
     )
 
 
-# ---------------------------------------------------------------------------
-# Task 13: activate_session context var routing
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.asyncio
 async def test_activate_session_routes_by_session_id(tmp_path: Path) -> None:
     """With activate_session, runtime routes by session_id, not path parsing."""
@@ -165,7 +155,6 @@ async def test_activate_session_routes_by_session_id(tmp_path: Path) -> None:
         sandbox_provider_factory=lambda d, sid: FakeSandboxRuntimeProvider(d),
     )
 
-    # Write file via session context — even though path is relative
     with runtime.activate_session("test-session"):
         result = await runtime.write_file(str(session_dir / "note.txt"), "hello")
         assert result.path.endswith("note.txt")
@@ -189,7 +178,6 @@ async def test_activate_session_overrides_path_routing(tmp_path: Path) -> None:
         sandbox_provider_factory=lambda d, sid: FakeSandboxRuntimeProvider(d),
     )
 
-    # Even though path points to session-a, activation routes to session-b
     with runtime.activate_session("session-b"):
         rt = runtime._runtime_for_path(str(session_a / "file.txt"))
         assert rt.workspace_root == session_b.resolve()
@@ -211,7 +199,6 @@ async def test_activate_session_context_resets_after_exit(tmp_path: Path) -> Non
     with runtime.activate_session("session-a"):
         assert runtime._runtime_for_path(str(session_a / "x")).workspace_root == session_a.resolve()
 
-    # After context exit, should still work via path
     rt = runtime._runtime_for_path(str(session_a / "x"))
     assert rt.workspace_root == session_a.resolve()
 
@@ -249,17 +236,11 @@ async def test_file_tool_provider_activates_session_context(tmp_path: Path) -> N
     assert fs.activations == ["s-file"]
 
 
-# ---------------------------------------------------------------------------
-# Task 14: session skill lookup does not depend on cwd
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.asyncio
 async def test_session_skill_resolved_via_runtime_not_cwd(tmp_path: Path) -> None:
     """Session skill lookup uses runtime_resolver, not cwd."""
     session_root = tmp_path / "session"
     session_root.mkdir()
-    # Create session skill
     _write_skill(session_root / ".agents" / "skills", "demo", "demo")
 
     runner = FakeSkillRunner()
@@ -274,7 +255,6 @@ async def test_session_skill_resolved_via_runtime_not_cwd(tmp_path: Path) -> Non
     payload = await service.run_skill_tool("s1", "demo", "demo_tool", {"x": "test"})
 
     assert payload["result"] == {"value": 42}
-    # Skill was found via runtime_resolver, not by walking cwd
     assert runner.calls[0][0] == session_root / ".agents" / "skills" / "demo"
     assert runner.calls[0][3] is not None
     assert runner.calls[0][3]["session_dir"] == str(session_root)
@@ -290,7 +270,6 @@ async def test_different_sessions_same_skill_name_no_cross_contamination(
     session_a.mkdir(parents=True)
     session_b.mkdir(parents=True)
 
-    # Both sessions have a skill named "demo" with different tools.py content
     _write_skill(session_a / ".agents" / "skills", "demo", "demo")
     _write_skill(session_b / ".agents" / "skills", "demo", "demo")
 
@@ -310,7 +289,6 @@ async def test_different_sessions_same_skill_name_no_cross_contamination(
     await service.run_skill_tool("a", "demo", "demo_tool", {"x": "from-a"})
     await service.run_skill_tool("b", "demo", "demo_tool", {"x": "from-b"})
 
-    # Each call should route to the correct session's skill directory
     assert runner.calls[0][0] == session_a / ".agents" / "skills" / "demo"
     assert runner.calls[1][0] == session_b / ".agents" / "skills" / "demo"
 
@@ -340,15 +318,7 @@ async def test_session_skill_overrides_builtin(tmp_path: Path) -> None:
     )
 
     assert payload["result"] == {"value": 42}
-    # Should use the SESSION skill, not the builtin
     assert runner.calls[0][0] == session_root / ".agents" / "skills" / make_skill_disk_path("demo", "skill")
-
-
-# ---------------------------------------------------------------------------
-# Task 12: _consume_stream error propagation (unit-level mock)
-# ---------------------------------------------------------------------------
-# Full stream error tests require Docker; here we validate the SandboxExecChunk
-# contract at import level.
 
 
 def test_sandbox_exec_chunk_supports_stderr_error() -> None:
@@ -358,11 +328,6 @@ def test_sandbox_exec_chunk_supports_stderr_error() -> None:
     chunk = SandboxExecChunk(kind="stderr", data="Stream error: connection reset")
     assert chunk.kind == "stderr"
     assert "Stream error" in chunk.data
-
-
-# ---------------------------------------------------------------------------
-# Task 13: Engine.chat() activates session context
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -449,26 +414,6 @@ async def test_engine_chat_activates_session_on_runtime(
     assert active_reads == ["target"]
 
 
-# ---------------------------------------------------------------------------
-# Task 11: _ensure_container raises when unhealthy container removal fails
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# Task 19 (F14): deps cache includes image_digest in key
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# Task 20 (F15): container.reload() timeout protection
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# Task 16 (F11): per-session lock in runtime_for_session
-# ---------------------------------------------------------------------------
-
-
 def test_runtime_for_session_uses_per_session_lock(tmp_path: Path) -> None:
     """runtime_for_session uses per-session locks, not a global lock."""
     workspace = tmp_path / "workspace"
@@ -480,11 +425,9 @@ def test_runtime_for_session_uses_per_session_lock(tmp_path: Path) -> None:
         sandbox_provider_factory=lambda d, sid: FakeSandboxRuntimeProvider(d),
     )
 
-    # Verify per-session lock infrastructure exists
     assert hasattr(runtime, "_session_locks")
     assert hasattr(runtime, "_locks_guard")
 
-    # Create two sessions — should get different locks
     runtime.runtime_for_session("a")
     runtime.runtime_for_session("b")
 
@@ -521,6 +464,5 @@ def test_runtime_for_session_concurrent_same_session_no_duplicate(
     for t in threads:
         t.join()
 
-    # All threads should get the exact same runtime instance
     assert len(results) == 4
     assert all(r is results[0] for r in results)

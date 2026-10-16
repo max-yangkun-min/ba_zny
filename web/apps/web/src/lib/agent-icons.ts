@@ -1,10 +1,3 @@
-/**
- * 智能体图标：配置里存的是**名字**（`sparkles` / `briefcase`…），不是图片地址。
- *
- * 这份映射原来写死在 `ProdAgentPage.tsx` 里。协同空间的成员头像也要按同一组名字
- * 渲染，所以抽出来共用——两处各维护一份的话，在一边加了新图标、另一边就会把它
- * 渲染成兜底样式，而且没人会注意到。
- */
 import {
   BookOpen,
   Bot,
@@ -60,7 +53,6 @@ export const AGENT_ICON_OPTIONS: AgentIconOption[] = [
 
 const BY_NAME = new Map(AGENT_ICON_OPTIONS.map((item) => [item.value, item.icon]))
 
-/** 认不出的名字（老数据、配置里手填的）一律退回 Bot，而不是渲染成空白。 */
 export function resolveAgentIcon(name: string | undefined | null): LucideIcon {
   return BY_NAME.get((name ?? "").trim()) ?? Bot
 }

@@ -6,13 +6,6 @@
  * 在普通浏览器里这些代码是惰性的空操作。
  */
 
-/**
- * 后台停留超过这个时长再回前台就重载。
- *
- * 壳只加载远程页面，前端发版后重开 App 即最新；但 App 从后台恢复时 WebView 不会
- * 重新加载，用户可能挂着旧版跑很久。这是「壳很薄所以几乎不用升级」这个策略能成立
- * 的前提之一。
- */
 const RELOAD_AFTER_BACKGROUND_MS = 30 * 60 * 1000
 
 type AppPlugin = {
@@ -31,7 +24,6 @@ function getCapacitor(): CapacitorGlobal | undefined {
   return (window as unknown as { Capacitor?: CapacitorGlobal }).Capacitor
 }
 
-/** 是否运行在原生壳内。浏览器里恒为 false。 */
 export function isNativeShell(): boolean {
   return Boolean(getCapacitor()?.isNativePlatform?.())
 }

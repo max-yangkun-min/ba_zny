@@ -1,16 +1,12 @@
-// 板块分类目录（2026-08-24 用户重构要求：科技/医药/AI 等板块分类更合理、更好选）
-// 将 THS 行业+概念+风格+地域板块按「投资主线」归类为 13 个大类，每类带图标和关键词映射。
-// 用途：推荐页板块选择器按大类分组展示，可整组勾选/取消，选中即真实过滤候选池。
 
 export interface SectorCatalog {
   key: string;
   name: string;
   icon: string;
   desc: string;
-  keywords: string[];   // 命中关键词（板块名包含即归入该类）
+  keywords: string[];
 }
 
-// 关键词命中优先级：靠前的类优先匹配（AI > 科技 > 医药 > ...）
 export const SECTOR_CATALOG: SectorCatalog[] = [
   {
     key: "ai",
@@ -105,7 +101,6 @@ export const SECTOR_CATALOG: SectorCatalog[] = [
   },
 ];
 
-// 按大类给板块名归类（返回第一个命中类；命中 AI 类的会先匹配 AI）
 export function classifySector(name: string): string {
   for (const cat of SECTOR_CATALOG) {
     for (const kw of cat.keywords) {
@@ -115,7 +110,6 @@ export function classifySector(name: string): string {
   return "other";
 }
 
-// 大类展示信息
 export function catalogMeta(key: string): SectorCatalog {
   return SECTOR_CATALOG.find((c) => c.key === key) ?? SECTOR_CATALOG[SECTOR_CATALOG.length - 1];
 }

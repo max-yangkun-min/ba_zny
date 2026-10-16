@@ -1,4 +1,3 @@
-// Test client: consume the actual StartRun stream and query a different Python worker.
 package main
 
 import (

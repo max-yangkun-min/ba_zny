@@ -40,7 +40,6 @@ export function SolutionGenerateWorkspace({
 
   const embedMode = new URLSearchParams(window.location.search).get("embed") === "1"
 
-  // Get session info for solution creator workspace
   const { data: sessionInfo } = useQuery({
     queryKey: ["session", sessionId, "skill-creator"],
     queryFn: () => sessionsApi.getSession(sessionId!),
@@ -60,13 +59,10 @@ export function SolutionGenerateWorkspace({
   const resetDiffStatus = useCoEditStore((state) => state.resetDiffStatus)
   const pendingDiffs = useMemo(() => Object.values(pendingDiffMap), [pendingDiffMap])
 
-  // Track initialization per session to prevent StrictMode double-execution
   const initializedSessionRef = useRef<string | null>(null)
   const coEditSessionRef = useRef<string | null>(null)
-  // 快照「是否要自动发开场白」：本 effect 因等待 sessionInfo 会重跑，只在第一次进来时读一次并锁定。
   const autoStartRef = useRef<{ session: string; value: boolean } | null>(null)
 
-  // Initialize session and trigger the first assistant reply on mount
   useEffect(() => {
     if (!sessionId || initializedSessionRef.current === sessionId) return
 
@@ -84,7 +80,6 @@ export function SolutionGenerateWorkspace({
 
     initializedSessionRef.current = sessionId
 
-    // 真正发送时才领取资格：等待详情期间首屏加载完成、离开再回来都不会丢失或重复。
     if (shouldAutoStart && initialMessage && sessionRegistry.consumeAutoStart(sessionId)) {
       const storageKey = `pending_files:${sessionId}`
       const raw = sessionStorage.getItem(storageKey)
@@ -105,14 +100,12 @@ export function SolutionGenerateWorkspace({
             message = parts
           }
         } catch {
-          // ignore parse error
         }
       }
 
       void sendSessionMessage(sessionId, message, "executing")
     }
 
-    // 从 localStorage 恢复"提取Solution"传递的上下文和补充要求（跨窗口）
     const extractKey = `extract_skill:${sessionId}`
     const extractRaw = localStorage.getItem(extractKey)
     if (extractRaw) {
@@ -130,7 +123,6 @@ export function SolutionGenerateWorkspace({
           bridgeStore.addDraftAppend(sessionId, data.draftAppend)
         }
       } catch {
-        // ignore parse error
       }
     }
   }, [initialMessage, initialMessageOverride, sessionId, sessionInfo])
@@ -163,7 +155,6 @@ export function SolutionGenerateWorkspace({
     coEditSessionRef.current = sessionId ?? null
   }, [clearDiffs, clearQuotes, sessionId])
 
-  // 回复结束 / 出错时结算协同编辑的待发修改：订阅会话实例的语义事件（实例由聊天视图持有）。
   const session = useSessionHandle(sessionId)
   useEffect(() => {
     if (!session) {
@@ -228,7 +219,6 @@ export function SolutionGenerateWorkspace({
   const rightPanelCollapsed = useUiStore((s) => s.rightPanelCollapsed)
   const setRightPanelCollapsed = useUiStore((s) => s.setRightPanelCollapsed)
   const [isRightPanelResizing, setIsRightPanelResizing] = useState(false)
-  // 面板常驻挂载，用折叠代替条件卸载才有过渡可言——跟 AppShell.tsx 右侧面板同一个修法。
   const rightPanel = useCollapsiblePanel({
     panelId: "solution-generate-right",
     open: !rightPanelCollapsed,
@@ -252,7 +242,6 @@ export function SolutionGenerateWorkspace({
     )
   }
 
-  // In embed mode, only show center panel
   if (embedMode) {
     return (
       <div className="studio flex h-screen flex-col bg-background">

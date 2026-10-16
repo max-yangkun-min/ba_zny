@@ -23,8 +23,6 @@ from blade_agent.host.db_models import SessionRow
 from .daemon_store import DaemonInstance
 from .db_models import SessionComputerRow
 
-# 心跳每 30 秒一次（socketio_daemon.py 的 HEARTBEAT_INTERVAL）。漏 3 拍算离线：
-# 调小了会让正常网络抖动被显示成离线，调大了离线电脑会一直挂着"在线"。
 ONLINE_TTL_SECONDS = 90
 
 
@@ -46,7 +44,6 @@ def is_online(last_seen_at: str | None, now: datetime | None = None) -> bool:
         return False
     if seen.tzinfo is None:
         seen = seen.replace(tzinfo=timezone.utc)
-    # 时钟偏差导致 last_seen_at 落在未来时算在线：那说明刚刚才写过。
     return ((now or _now()) - seen).total_seconds() < ONLINE_TTL_SECONDS
 
 
@@ -155,8 +152,6 @@ def resolve_computer(instances: list[DaemonInstance], ref: str) -> DaemonInstanc
     by_id = next((i for i in instances if i.id == text), None)
     if by_id is not None:
         return by_id
-    # 两边都 strip 再比：改名接口会 strip，但 hostname 推出来的 label 不会，
-    # 于是"列表里显示的名字"照着敲会 404——看得见却用不了。
     folded = text.casefold()
     hits = [i for i in instances if i.label.strip().casefold() == folded]
     if len(hits) > 1:

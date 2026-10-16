@@ -21,9 +21,6 @@ from paths_io import _write_json
 EXTRACTED_TEMPLATE_NAME = "招标文件自动拆分投标文件模板.docx"
 
 
-# --------------------------------------------------------------------------- #
-# doc → docx 转换
-# --------------------------------------------------------------------------- #
 def _to_windows_path(path: Path) -> str:
     result = subprocess.run(
         ["wslpath", "-w", str(path)],
@@ -141,9 +138,6 @@ def _convert_doc_with_libreoffice(src: Path, output_dir: Path) -> Path | None:
     return target
 
 
-# --------------------------------------------------------------------------- #
-# docx 文本读取
-# --------------------------------------------------------------------------- #
 def _read_docx_text(path: Path, *, max_chars: int = 20000) -> str:
     try:
         from docx import Document
@@ -175,9 +169,6 @@ def _read_document_preview(path: Path, *, max_chars: int = 20000) -> str:
     return f"已收集文件：{path.name}。请使用文件读取工具继续解析全文。"
 
 
-# --------------------------------------------------------------------------- #
-# 招标文件 → 投标文件模板拆分
-# --------------------------------------------------------------------------- #
 def _extract_bid_template_from_tender(tender_path: Path, output_dir: Path) -> tuple[Path, dict[str, Any]]:
     """Split the bid document template section from the tender document itself."""
     if tender_path.suffix.lower() != ".docx":
@@ -214,13 +205,9 @@ def _extract_bid_template_from_tender(tender_path: Path, output_dir: Path) -> tu
 
 
 def _find_bid_template_start_paragraph(doc: Any) -> Any | None:
-    # 优先：投标文件封面标题"投 标 文 件"（去空格后恰为"投标文件"）。
-    # 这样会从第一份投标文件封面起拆，**跳过"第X章 投标文件格式"章节标题/说明页**——
-    # 那是招标文件的章节包装，不属于投标人要填写的模板本身。
     for paragraph in doc.paragraphs:
         if "".join(paragraph.text.split()) == "投标文件":
             return paragraph
-    # 兜底：显式封面标记 / 章节标题（老式招标文件用）
     start_patterns = (
         "（用于资格文件封面）",
         "(用于资格文件封面)",
@@ -235,9 +222,6 @@ def _find_bid_template_start_paragraph(doc: Any) -> Any | None:
     return None
 
 
-# --------------------------------------------------------------------------- #
-# python-docx 段落/run 原语 —— template_fill 与 image_layout 共享
-# --------------------------------------------------------------------------- #
 def _run_is_field_slot(run: Any) -> bool:
     text = run.text or ""
     return bool(run.underline) or bool(text) and set(text) <= {"_", "＿", " "}

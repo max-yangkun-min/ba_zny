@@ -87,7 +87,6 @@ it("edits on the canvas, then writes the flow and the SKILL.md chart back and te
   click(button("人工编辑"))
   expect(button("完成，回到对话")).toBeTruthy()
 
-  // 节点库点一下 = 加到末尾；新节点被选中，没填完整不能完成
   click(button("命令沙盒里直接跑"))
   expect(container.textContent).toContain("未填完整")
   expect(button("完成，回到对话").disabled).toBe(true)
@@ -95,7 +94,6 @@ it("edits on the canvas, then writes the flow and the SKILL.md chart back and te
   type(command, "echo {{b}}")
   expect(container.textContent).not.toContain("未填完整")
 
-  // 把新步骤拖到最前面：{{b}} 在那里还没有值，节点标红
   const drop = new Event("drop", { bubbles: true, cancelable: true })
   Object.defineProperty(drop, "dataTransfer", {
     value: { types: ["application/x-blade-flow-step"], getData: () => JSON.stringify({ kind: "move", id: "s1" }) },

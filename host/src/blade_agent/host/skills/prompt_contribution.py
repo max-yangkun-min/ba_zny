@@ -192,13 +192,9 @@ async def load_skill_references(context: ContextLoadContext) -> Present | Absent
             missing.append(skill_id)
         else:
             selected.append(skill)
-    # Reuse the exact catalog path rules, including existing runtime namespaces.
-    # Catalog rendering can inspect manifests, so keep it off the event loop.
     catalog = ""
     if selected:
         try:
-            # Finish before the assembler's 5s budget so failure still publishes
-            # this message's identities rather than retaining a prior selection.
             catalog = await asyncio.wait_for(
                 asyncio.to_thread(_render_catalog_text, replace(snapshot, skills=tuple(selected))),
                 timeout=4,

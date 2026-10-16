@@ -40,10 +40,7 @@ def query_engine(tmp_path, monkeypatch, offline_model_metadata):
     manager.create_session("s1", "task", user_id="alice")
     engine = make_context_engine(tmp_path, manager)
     bind_query_sandbox(engine, monkeypatch)
-    # The Go gateway is a separate process; keep its publication boundary offline.
     engine._resources._go_plugins = SimpleNamespace(installed=AsyncMock(), package=AsyncMock())
-    # This query test never opens a real execution transport. Prompt, store,
-    # account sync, token scope and hook discovery remain the production code.
     monkeypatch.setattr(deps, "_api_key_store", None)
     return engine
 
@@ -63,8 +60,6 @@ async def test_first_run_query_syncs_hooks_before_building_real_spec(
     engine = query_engine
     store = engine._resources.store_for("s1")
     if old_hook:
-        # Shared files can outlive a query worker. Its first run must replace
-        # an older account package before constructing the new run snapshot.
         cached = store.cache_put("hooks", "guard", "old", _hook_package("echo old"))
         store.install("hooks", "guard", "old", cached)
     seen_tokens = []
@@ -159,7 +154,6 @@ async def test_first_run_query_keeps_three_second_bound_and_background_sync(quer
     try:
         await asyncio.wait_for(entered.wait(), timeout=1)
         assert not query.done()
-        # Exercise the real timeout rather than substituting a fake wait_for.
         spec = await asyncio.wait_for(query, timeout=5)
         assert 2.8 <= time.monotonic() - started < 5
         assert spec["session_id"] == "s1"

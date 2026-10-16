@@ -31,7 +31,6 @@ from blade_agent.host.prompting.types import (
 async def load_chat_room(context: ContextLoadContext) -> ContextResult:
     fetcher = context.services.chat_room
     if fetcher is None:
-        # 续跑沿用上一版：这一轮没带房间现场不代表智能体已经离开空间。
         if context.previous_value is not None:
             return Present(context.previous_value)
         return Absent()

@@ -85,7 +85,6 @@ class _Posted(list):
         super().__init__()
         self.lock = threading.Lock()
         self.client_kwargs: dict = {}
-        #: 每次 post 先在这里等一下，用来验证投递是并发而不是逐个等。
         self.gate: threading.Barrier | None = None
 
     def install(self, monkeypatch: pytest.MonkeyPatch, *, status: int = 200) -> None:
@@ -103,16 +102,12 @@ class _Posted(list):
 
             def post(self, url, json=None):  # noqa: ANN001, ANN202
                 if posted.gate is not None:
-                    # 串行投递时这里会卡到 barrier 超时，直接把回归暴露出来。
                     posted.gate.wait(timeout=5)
                 with posted.lock:
                     posted.append((url, json))
                 return SimpleNamespace(status_code=status)
 
         monkeypatch.setattr(platform_config_fanout.httpx, "Client", FakeClient)
-
-
-# -- 开关与退化 -------------------------------------------------------------
 
 
 def test_fanout_is_off_for_a_single_worker() -> None:
@@ -133,9 +128,6 @@ def test_publish_sends_nothing_when_disabled(monkeypatch: pytest.MonkeyPatch) ->
     publish_reload("model")
 
     assert posted == []
-
-
-# -- 寻址 -------------------------------------------------------------------
 
 
 def test_peers_follow_the_entrypoint_port_layout(
@@ -191,9 +183,6 @@ def test_publish_posts_the_kind_to_every_peer(
     ]
 
 
-# -- 尽力而为 ---------------------------------------------------------------
-
-
 def test_publish_never_raises_when_a_peer_is_dead(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -216,7 +205,7 @@ def test_publish_never_raises_when_a_peer_is_dead(
 
     monkeypatch.setattr(platform_config_fanout.httpx, "Client", DeadClient)
 
-    publish_reload("model")  # 不抛异常即通过
+    publish_reload("model")
 
 
 def test_internal_client_ignores_environment_proxies(
@@ -251,7 +240,7 @@ def test_publish_delivers_to_all_peers_concurrently(
     monkeypatch.setenv("BLADE_AGENT_SERVICE_URL", "http://127.0.0.1:18020")
     posted = _Posted()
     posted.install(monkeypatch)
-    posted.gate = threading.Barrier(3)  # 4 个 worker，除掉自己还剩 3 个
+    posted.gate = threading.Barrier(3)
 
     publish_reload("model")
 
@@ -270,9 +259,6 @@ def test_publish_does_not_retry_a_rejecting_peer(
     publish_reload("model")
 
     assert len(posted) == 1
-
-
-# -- 接收端 -----------------------------------------------------------------
 
 
 def test_reload_reads_the_database_rather_than_the_payload(
@@ -313,7 +299,7 @@ def test_concurrent_reloads_never_apply_a_stale_snapshot(
     class SlowStore:
         def load(self) -> WebAccessConfig:
             index = next(loads)
-            snapshot = current["value"]  # 进来时看到的库状态
+            snapshot = current["value"]
             if index == 0:
                 entered_first_load.set()
                 assert release_first_load.wait(timeout=5)
@@ -334,8 +320,6 @@ def test_concurrent_reloads_never_apply_a_stale_snapshot(
     current["value"] = "new"
     second = threading.Thread(target=apply_reload, args=("web_access",))
     second.start()
-    # 有界的反向等待：第二次必须被挡在锁外面，连库都还没读。没有锁的话它会
-    # 立刻读到 new 并抢先装好，于是这里会等到。
     assert entered_second_load.wait(timeout=0.5) is False
 
     release_first_load.set()
@@ -358,7 +342,7 @@ def test_reload_is_not_charged_to_the_user_request_budget() -> None:
     落进 ordinary 池的话，高负载下它会先被 429 掉，而发送方只记日志、不重试，
     那个 worker 就一直停在旧配置上——恰恰是这套扇出要解决的问题。
     """
-    assert PLATFORM_CONFIG_RELOAD_PATH == RELOAD_PATH  # 两处常量必须一致
+    assert PLATFORM_CONFIG_RELOAD_PATH == RELOAD_PATH
     scope = {"type": "http", "path": RELOAD_PATH, "method": "POST"}
 
     assert request_class(scope) is None
@@ -395,9 +379,6 @@ def test_model_reload_clears_the_stale_text_only_mark(
     apply_reload("model")
 
     assert is_model_marked_text_only("https://gateway.example/v1", "gateway/a") is False
-
-
-# -- 三个写入口都要通知 -----------------------------------------------------
 
 
 def _auth(user_id: str) -> AuthenticatedUser:
@@ -478,7 +459,6 @@ def test_save_without_any_usable_model_still_notifies_peers(
     monkeypatch.delenv("API_KEY", raising=False)
     monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "2")
     monkeypatch.setenv("BLADE_AGENT_SERVICE_URL", "http://127.0.0.1:18020")
-    # 只有 Batch 路由：目录非空，但一个能聊天的都没有。
     monkeypatch.setattr(
         "blade_agent.server.model_catalog.fetch_model_capabilities",
         lambda **_kwargs: ExtractedModels(ids=["gateway/a:batch"]),
@@ -605,11 +585,9 @@ def test_local_save_waits_for_an_in_flight_reload(
                 ).status_code
             )
 
-    with config_apply_lock("model"):  # 模拟一个还在进行中的重载
+    with config_apply_lock("model"):
         request = threading.Thread(target=save)
         request.start()
-        # 有界的反向等待：保存必须被挡在装进 Engine 之前。共用锁失效的话它会
-        # 立刻装好，于是这里会等到。
         assert applied.wait(timeout=0.5) is False
 
     request.join(timeout=5)

@@ -446,8 +446,6 @@ async def upgrade_user_computer(
     except Exception:
         previous_version = None
 
-    # Upgrade replaces the container system layer; HOME belongs to the user.
-    # Explicit reset is the only operation allowed to remove its named volume.
     restart_result = await restart_user_computer(
         user_id, client, sandbox_type=None, lock=lock
     )

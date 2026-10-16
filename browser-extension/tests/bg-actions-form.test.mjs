@@ -7,12 +7,12 @@ import assert from "node:assert/strict";
 
 let cdpCalls = [];
 let cursorCalls = [];
-let coordsResult = { x: 100, y: 200 }; // moveCursorTo* / getElementCoords
+let coordsResult = { x: 100, y: 200 };
 let selectResult = null;
 let fillPrepareResult = null;
 let fillVerifyResult = null;
 let chooseResult = null;
-let choiceCandidates = []; // findChoiceCandidatesInFrame 结果数组（含 frameId）
+let choiceCandidates = [];
 
 globalThis.chrome = {
   debugger: {
@@ -27,12 +27,12 @@ globalThis.chrome = {
   scripting: {
     executeScript: async ({ func }) => {
       const s = String(func);
-      if (s.includes("assignRef")) return choiceCandidates; // findChoiceCandidatesInFrame
+      if (s.includes("assignRef")) return choiceCandidates;
       if (s.includes("looksSelectable")) return [{ result: selectResult }];
-      if (s.includes("useCdpInsertText")) return [{ result: fillPrepareResult }]; // fill prepare
-      if (s.includes("semanticClickChoice")) return [{ result: chooseResult }]; // choose main
+      if (s.includes("useCdpInsertText")) return [{ result: fillPrepareResult }];
+      if (s.includes("semanticClickChoice")) return [{ result: chooseResult }];
       if (s.includes("current_text") && s.includes("isEditableNode")) return [{ result: fillVerifyResult }];
-      return [{ result: coordsResult }]; // 光标定位注入脚本
+      return [{ result: coordsResult }];
     },
   },
   tabs: {
@@ -56,7 +56,6 @@ const check = async (name, fn) => {
   console.log(`  ✓ ${name}`);
 };
 
-// ---- select ----
 
 await check("select 缺 ref_id → 报错", async () => {
   const r = await executeSelect(1, {});
@@ -77,7 +76,6 @@ await check("select 找不到选项 → 透传 option_not_found", async () => {
   assert.equal(r.code, "option_not_found");
 });
 
-// ---- fill ----
 
 await check("fill 缺 ref_id → 报错", async () => {
   const r = await executeFill(1, { text: "hi" });
@@ -118,7 +116,6 @@ await check("fill 校验不一致 → fill_verification_failed", async () => {
   assert.equal(r.current_text, "world");
 });
 
-// ---- choose ----
 
 await check("choose 无 ref_id 无 option → option_not_found", async () => {
   const r = await executeChoose(1, {});

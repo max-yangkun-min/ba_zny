@@ -2,9 +2,6 @@ import { useReactFlow } from "@xyflow/react"
 import { type RefObject, useEffect } from "react"
 import { clampPan } from "./graph"
 
-// WASD 平移画板：W 整体上移、S 下移、A 左移、D 右移（Shift 加速）。
-// rAF 逐帧平移，按住可持续平滑移动；输入框内不拦截。
-// 这是画布快捷键，不是弹层的 Esc/点外关闭，所以保留 window 级键盘监听。
 export function useWasdPan(
   flowWrapperRef: RefObject<HTMLDivElement | null>,
   extentRef: RefObject<[[number, number], [number, number]]>,

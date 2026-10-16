@@ -17,7 +17,6 @@ import {
 interface DiffLine {
   type: "added" | "removed" | "unchanged"
   value: string
-  /** 变更后的行号；被删除的行在新内容里不存在，所以为 null */
   line: number | null
 }
 

@@ -20,10 +20,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// portProxyResolver stands in for the local authentication chain so these tests
-// pin the proxy's behaviour rather than the chain's.
 type portProxyResolver struct {
-	// byToken decides the outcome for the credential the chain selects.
 	byToken map[string]portProxyIdentity
 }
 
@@ -54,7 +51,6 @@ func (p *portProxyResolver) ResolveCredential(
 type portProxyFixture struct {
 	proxy    *SandboxPortProxy
 	upstream *httptest.Server
-	// seen captures what the sandbox port received on the last request.
 	seen chan *http.Request
 }
 
@@ -145,8 +141,6 @@ func portOfURL(u *url.URL) (int, error) {
 	return value, err
 }
 
-// request drives the proxy the way the router would: path values come from the
-// route match, not from parsing the URL.
 func (f *portProxyFixture) request(t *testing.T, method, path string, body io.Reader) *http.Request {
 	t.Helper()
 	upstreamURL, err := url.Parse(f.upstream.URL)
@@ -267,8 +261,6 @@ func TestPortProxyOwnership(t *testing.T) {
 		wantBody   string
 	}{
 		"unknown session": {"missing", "", "platform-pat", "", http.StatusNotFound, "Session not found"},
-		// A closing daemon session keeps its daemon identity. Reading it as a
-		// sandbox would proxy a desktop session to an unrelated local container.
 		"port out of range": {"owned", "99999", "platform-pat", "", http.StatusNotFound, "端口不存在"},
 		"another user":      {"owned", "", "other-user", "", http.StatusForbidden, "Access denied"},
 		"port not in block": {"owned", "30999", "platform-pat", "", http.StatusForbidden, "端口不属于当前会话用户的沙盒"},
@@ -329,8 +321,6 @@ func TestPortProxyUnauthenticatedChallenge(t *testing.T) {
 				if !strings.Contains(body, "需要授权") || !strings.Contains(body, "/api/auth/login") {
 					t.Fatalf("body = %s, want the authorize page", body)
 				}
-				// The login link must return the viewer to the address they
-				// typed, not to the internal /proxy/ path nginx rewrote it to.
 				if !strings.Contains(body, url.QueryEscape("http://preview.example.com/app/page")) {
 					t.Fatalf("body = %s, want next= to point at the external URL", body)
 				}
@@ -401,7 +391,6 @@ func TestPortProxyPreviewTip(t *testing.T) {
 			t.Fatalf("Cache-Control = %q, want no-store", response.Header().Get("Cache-Control"))
 		}
 
-		// The notice can only be injected into a body we receive in full.
 		forwarded := fixture.lastUpstream(t)
 		if forwarded.Header.Get("Accept-Encoding") != "identity" ||
 			forwarded.Header.Get("If-None-Match") != "" || forwarded.Header.Get("If-Modified-Since") != "" {
@@ -515,10 +504,6 @@ func TestPortProxyForwardsRequestBody(t *testing.T) {
 	}
 }
 
-// hijackingEcho is a sandbox service that speaks a raw upgraded protocol: the
-// handshake is HTTP, everything after it is bytes. A WebSocket looks exactly
-// like this to a proxy, which is why the test does not need a WebSocket
-// library to prove the pump works.
 func hijackingEcho(t *testing.T) http.HandlerFunc {
 	t.Helper()
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -557,8 +542,6 @@ func hijackingEcho(t *testing.T) http.HandlerFunc {
 	}
 }
 
-// routed serves the proxy the way the router does, so a test can reach it over
-// a real connection instead of a recorder.
 func (f *portProxyFixture) routed(t *testing.T) *httptest.Server {
 	t.Helper()
 	upstreamURL, err := url.Parse(f.upstream.URL)
@@ -748,7 +731,6 @@ func TestWithoutAuthQueryTouchesOnlyTheToken(t *testing.T) {
 // the whole document into mojibake instead of adding a banner. Python reaches
 // the same answer by failing to decode the sample.
 func TestPortProxyLeavesNonUTF8PagesAlone(t *testing.T) {
-	// "<html><body>中文" with the Chinese bytes in GBK.
 	page := append([]byte("<html><body>"), 0xd6, 0xd0, 0xce, 0xc4)
 	page = append(page, []byte("</body></html>")...)
 	fixture := newPortProxyFixture(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -784,7 +766,6 @@ func TestSandboxPortProxyRoutesAreOwnedButNotGenerated(t *testing.T) {
 			t.Fatalf("%s is not owned by the Go router; the development fallback would still hand it to Python", target)
 		}
 	}
-	// A published application is a different route family and stays on Python.
 	if ownsRoute(httptest.NewRequest(http.MethodGet, "/app-proxy/my-app-k3m9/index.html", nil)) {
 		t.Fatal("/app-proxy/ must stay with Python until the publish chain migrates")
 	}

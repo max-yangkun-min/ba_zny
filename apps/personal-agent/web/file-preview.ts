@@ -11,8 +11,6 @@ export function htmlPreviewDocument(content: string, interactive = true) {
   const charset = document.createElement('meta');
   charset.setAttribute('charset', 'utf-8');
   document.head.prepend(charset, policy);
-  // A frame inserted into a modal can initially have a zero-sized viewport.
-  // Notify responsive artifacts after layout, including later modal resizes.
   const layout = document.createElement('script');
   layout.textContent = `(() => {
     let width = 0, height = 0;

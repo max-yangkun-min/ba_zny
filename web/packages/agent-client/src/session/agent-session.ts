@@ -176,7 +176,6 @@ export interface DeliveryReceipt {
 
 const COMMAND_RESTORE_RETRY_BASE_MS = 1_000
 const COMMAND_RESTORE_RETRY_MAX_MS = 30_000
-/** 队列命令的 ack 超时：操作会改变服务端状态，等太久不如尽早把"结果未知"交给 UI。 */
 const QUEUE_ACK_TIMEOUT_MS = 10_000
 let fallbackRequestCounter = 0
 
@@ -189,7 +188,6 @@ function createClientRequestId(): string {
 }
 
 
-/** 从抛出的错误里取出可展示文案与机器可读原因；认不出的用兜底文案。 */
 function describeSessionError(
   error: unknown,
   fallback: string,
@@ -252,7 +250,6 @@ function isCursorInvalidError(error: unknown): boolean {
   )
 }
 
-/** 队列命令的传输层失败（超时 / 断线）：结果未知，UI 应保留草稿并提示重试。 */
 function queueRequestFailure(error: unknown): QueueOperationResult {
   const failure =
     error instanceof AgentSessionError
@@ -316,10 +313,8 @@ export class AgentSession {
   readonly sessionId: string
 
   private state: SessionState
-  /** status 每变化一次加一（单调递增）。异步读取会话详情时据此判断请求期间状态是否变过，避免 running→终态→running 这类来回被误认为「没变」。 */
   private statusRevision = 0
 
-  /** 实时事件写入 status 时调用：值不变也要记一次，才能识别请求期间收到过更新的状态。 */
   private noteLiveStatus(): void {
     this.statusRevision += 1
   }
@@ -336,15 +331,10 @@ export class AgentSession {
 
   private joined = false
   private joinPending: Promise<void> | null = null
-  // bootstrap 与每次 reconnect 共用一条订阅生命周期队列。它们都会重置 join
-  // 状态并临时设置 replay source，禁止并发，否则较早操作的 finally 会清掉
-  // 较晚操作仍在使用的来源上下文。
   private subscriptionQueue: Promise<unknown> = Promise.resolve()
   private replaceQueue: Promise<unknown> = Promise.resolve()
   private timelineEpoch = 0
-  /** 定位请求的流水号：被后一次选择取代的那次定位不再提交窗口（见 locateEntry）。 */
   private locateToken = 0
-  /** 在途那次定位的请求句柄。**只**服务定位：权威刷新不共用它（见 cancelPendingLocate）。 */
   private locateAbort: AbortController | null = null
   private pagingGeneration = 0
   private liveRevision = 0
@@ -353,14 +343,7 @@ export class AgentSession {
   private readonly pendingOptimisticTurnIds = new Set<string>()
   private olderPending: Promise<void> | null = null
   private replaceInFlight = 0
-  // 回放控制请求排成一条队列。连着点"5x"再点"退出回放"时，并发发出去的两个
-  // 请求响应可能乱序回来，晚到的旧值会把已经退出的会话又显示成回放中；用
-  // 序号丢弃过期响应又会在失败时留下中间态。串行执行就没有这些情况：每个
-  // 响应都是当时最新的，失败也只影响自己。
   private replayQueue: Promise<unknown> = Promise.resolve()
-  // Historical snapshots and live commands share one delivery barrier. A
-  // repair closes the barrier before joining, snapshots the raw command log
-  // after the join, then releases buffered commands in socket arrival order.
   private commandRestoreQueue: Promise<unknown> = Promise.resolve()
   private commandRecoveryGeneration = 0
   private commandRestoreRetryAttempt = 0
@@ -373,32 +356,18 @@ export class AgentSession {
   private pendingReplayRefs: import("../schemas/plugin-refs").MessageRef[] | undefined
   private pendingReplayTopicAssetRefs: TopicAssetRef[] | undefined
   private recentChatEndAt = 0
-  /**
-   * 最近一次已经通过 `error` 事件投递过的服务端失败（`message` + `code`）。
-   *
-   * `chat:send` 被代理时服务端会先发 `system:error`、再用同一条失败回 ack，两条
-   * 通道都会到达这里：前者走 `_handleSystemError`，后者走发送失败的回滚。不去重
-   * 的话调用方会收到两次同一个 `error`（重复提示、重试逻辑跑两遍）。
-   *
-   * 带代际边界，只认「本次 `emitWithAck` 等待期间」投递的那一条：否则队列/停止
-   * 失败留下的标记会一直挂着，之后一次无关的订阅失败只是文案码相同就被当成
-   * 重复而静音。用单调递增的代际号而不是时间戳，同一毫秒内的两条也不会混淆。
-   */
   private lastDeliveredSystemError: { message: string; code?: string; generation: number } | null =
     null
-  /** 每次投递 `system:error` 递增，用于判定某条失败是否属于本次等待。 */
   private systemErrorGeneration = 0
   private subscriptionReplaySource: "bootstrap_replay" | "reconnect_replay" | null = null
   private disposed = false
   private getAppContext: AttachAppOptions["getContext"] | null = null
   private sendPending = false
   private manualCompactionRequest: ManualCompactionRequest | null = null
-  /** Reload requests from retracts/epoch changes; done only when a reload started after the latest one succeeds. */
   private epochReloadRequested = 0
   private epochReloadDone = 0
   private epochReloadRunning = false
 
-  /** 手动整理的在途标记，同时写进状态（界面据此保持「正在整理」，见 SessionState.compactionPending）。 */
   private setManualCompactionRequest(request: ManualCompactionRequest | null): void {
     this.manualCompactionRequest = request
     const pending = request !== null
@@ -412,14 +381,8 @@ export class AgentSession {
     if (request.runId === null) request.finishedBeforeAck.add(runId)
     else if (request.runId === runId) this.setManualCompactionRequest(null)
   }
-  /** 最近一次还在等服务端结果的发送请求 id；排队中断的 chat:end 据此判断回滚是否过期。 */
   private pendingChatRequestId: string | null = null
-  /** workflow_run_id → 触发它的 workflow:run 工具调用 id（只有 run:start 事件带工具调用 id）。 */
   private readonly workflowRunToolCalls = new Map<string, string>()
-  /**
-   * 第一方 Web 的精简模式传输优化：订阅时是否要 token 级事件。null 表示宿主没设置，订阅时不带这个字段。
-   * `desiredStreamTokens` 是宿主最新的选择；运行中不切换，等这一轮结束再重订阅。
-   */
   private desiredStreamTokens: boolean | null = null
   private joinedStreamTokens: boolean | null = null
 
@@ -470,11 +433,8 @@ export class AgentSession {
         emitWithAck: async () => readonlyError(),
         ensureConnected: readonlyError,
         fetchTurnsPage: async () => ({ turns, nextBefore: null, currentMode: "executing" }),
-        // 静态会话（分享页）没有会话目录接口，宿主用已加载的历史兜底条目。
         fetchTurnIndex: async () => ({ sessionId, items: [] }),
         fetchCommands: async () => [],
-        // 静态历史没有回放身份可言，给个空详情即可，不要抛错——_bootstrap
-        // 不会跑到这里，但保持只读语义一致。
         fetchSessionInfo: async () => ({ replay_state: null }),
         updateReplay: async () => readonlyError(),
         listDir: async () => readonlyError(),
@@ -494,7 +454,6 @@ export class AgentSession {
     return session
   }
 
-  // ---------------------------------------------------------------- 状态订阅
 
   /** 返回当前会话快照。引用稳定：状态未变化时返回同一对象。 */
   getState(): SessionState {
@@ -510,10 +469,6 @@ export class AgentSession {
     if (this.disposed) return Promise.resolve()
     if (this.olderPending) return this.olderPending
     if (this.replaceInFlight > 0) {
-      // A sentinel may fire for an intermediate successful repair while a
-      // later queued repair is still pending. Carry that one-shot trigger to
-      // the final authoritative window instead of requiring a new
-      // intersection transition.
       return this.replaceQueue.then(() => this.loadOlderHistory(options))
     }
     const before = this.state.nextBefore
@@ -543,14 +498,11 @@ export class AgentSession {
           generation === this.pagingGeneration &&
           this.state.nextBefore === before
         ) {
-          // 游标失效 = timeline 已被别处改写：作废导航目录，整窗换成最新一页。
           this.invalidateTimeline()
           this.update((state) => ({ ...state, timelineRevision: state.timelineRevision + 1 }))
           await this.replaceFromHistory()
           return
         }
-        // Keep the current window and cursor. A later sentinel entry or an
-        // explicit caller retry can safely try the same stable anchor again.
       })
       .finally(() => {
         if (this.olderPending !== request) return
@@ -645,11 +597,6 @@ export class AgentSession {
     this._applyRunningState(response.is_running, liveRevision)
   }
 
-  /**
-   * timeline 被整体改写（rewind / checkout / 释放）：推进纪元，并把在途定位请求一并中止
-   * ——它已经属于旧 timeline，却还占着替换队列，会让改写后的权威窗口排在后面等它跑完。
-   * 作废号仍然保留：中止只是让它更早结束。
-   */
   private invalidateTimeline(): void {
     this.timelineEpoch += 1
     this.locateAbort?.abort()
@@ -692,7 +639,6 @@ export class AgentSession {
     this.setState(fn(this.state))
   }
 
-  // ---------------------------------------------------------------- 语义事件
 
   /** 监听语义事件（底层逃生舱，见 events.ts）。返回取消函数。 */
   on<K extends keyof AgentSessionEvents>(
@@ -719,7 +665,6 @@ export class AgentSession {
     return this.commands.onCommand(action, handler)
   }
 
-  // ---------------------------------------------------------------- 动作
 
   /**
    * 声明当前应用提供的页面上下文和业务 CLI。
@@ -760,8 +705,6 @@ export class AgentSession {
       }, QUEUE_ACK_TIMEOUT_MS)
       const result = parseQueueAck(response, this.sessionId)
       if (result.snapshot) this.update((state) => withQueue(state, result.snapshot!))
-      // A generic error can happen after the database commit (e.g. broadcast
-      // failure). Only an explicit conflict proves this submission was refused.
       if (!result.ok) return {
         requestId: request.requestId,
         status: response?.status === "conflict" ? "rejected" : "unknown",
@@ -803,8 +746,6 @@ export class AgentSession {
   /** 发送一条消息。字符串或多模态内容均可。 */
   async send(content: MessageContent, options: SendOptions = {}): Promise<boolean> {
     this.runtime.ensureConnected()
-    // 只有声明了 queueWhenRunning 的调用方才能把运行中提交交给服务端；其余调用方
-    // 维持原有的本地拒绝，不把运行中的一轮打成失败。
     if (
       (this.state.isStreaming && options.queueWhenRunning !== true) ||
       this.state.activeCompaction ||
@@ -890,12 +831,9 @@ export class AgentSession {
       if (!snapshot) break
       const pending = snapshot.items.filter(canEditQueuedMessage)
       const live = new Set(pending.map((item) => item.id))
-      // 用户拖出来的次序优先，只保留还在队列里的；服务端新出现的条目补在后面。
       const next = ids.filter((id) => live.has(id))
       for (const item of pending) if (!next.includes(item.id)) next.push(item.id)
       if (next.length === 0) {
-        // 队列已经被清空（条目都开始执行了）：这次拖动没有可排的东西，按成功返回
-        // 最新快照让界面同步，而不是给用户报一句他无法处理的「刷新后重试」。
         return { ok: true, conflict: false, snapshot, message: null }
       }
       revision = snapshot.revision
@@ -943,10 +881,6 @@ export class AgentSession {
     return this.runQueueCommand("chat:queue:list", { session_id: this.sessionId })
   }
 
-  /**
-   * 发出一条队列命令并安装 ack 里的快照。
-   * 传输层失败（超时 / 断线）会 reject，由调用方决定是否重试。
-   */
   private async requestQueueAck(
     event: string,
     payload: Record<string, unknown>,
@@ -959,7 +893,6 @@ export class AgentSession {
     return result
   }
 
-  /** 队列命令的对外入口：传输失败只体现为失败结果，不向调用方抛异常。 */
   private async runQueueCommand(
     event: string,
     payload: Record<string, unknown>,
@@ -1055,7 +988,6 @@ export class AgentSession {
       context_attachments: contextAttachments,
       refs: options.refs,
       topic_asset_refs: options.topicAssetRefs,
-      // 运行中提交不必由客户端挑命令：服务端按会话运行状态决定直接执行还是入队。
       queue_when_running: options.queueWhenRunning === true,
     }
     try {
@@ -1073,15 +1005,10 @@ export class AgentSession {
       )
       return false
     }
-    // 本次等待的起点：只有这之后投递的 system:error 才可能是本条 ack 的重复件。
     const waitStartedAt = this.systemErrorGeneration
     try {
       const response = await this.runtime.emitWithAck("chat:send", payload, 30_000)
       if (response?.status === "queued") {
-        // 服务端按运行状态把这条消息改道进了等待队列：撤掉乐观消息交给队列面板。
-        // ack 里的 running 是服务端判定那一刻的快照，可能已经被这期间到达的
-        // chat:end 顶掉，所以只拿它撤销我们的乐观流式置位（确认没有运行），
-        // 不用它把流式标记顶上去——那会留下"正在生成"却没有运行可收尾。
         this.discardOptimisticSend(
           optimisticTurnId,
           askUserAnswer,
@@ -1129,7 +1056,6 @@ export class AgentSession {
     wasStreaming: boolean,
     message: string,
     code?: string,
-    /** 本次等待开始时的代际号；不传表示没有可去重的窗口（如订阅失败）。 */
     waitStartedAt?: number,
   ): void {
     this.discardOptimisticSend(
@@ -1138,18 +1064,10 @@ export class AgentSession {
       optimisticAskAnswer,
       previousAskAnswer,
     )
-    // 同内置 Web AgentSocket.send：只撤销本次提交设置的乐观运行状态。
-    // 已有运行的状态交给事件更新，既不误停，也不复活已结束的运行。
     this.update((current) =>
       addErrorMessage(wasStreaming ? current : { ...current, isStreaming: false }, message),
     )
     if (!wasStreaming) this.applyDesiredStreamTokens()
-    // 发送/订阅失败以前只有聊天流里的一条红字，调用方拿不到机器可读原因；
-    // error 事件本就承诺覆盖"发送失败"，把 code 一起带出去。
-    //
-    // 但服务端代理失败时会先发 system:error 再回同一个失败 ack，那条已经投递过
-    // 了；这里再 emit 一次会让调用方收到重复的 error（重复提示、重试跑两遍）。
-    // 只认本次等待窗口内投递、且文案与 code 都相同的那一条。
     const delivered = this.lastDeliveredSystemError
     if (
       waitStartedAt !== undefined &&
@@ -1164,7 +1082,6 @@ export class AgentSession {
     this.emitter.emit("error", { message, ...(code ? { code } : {}) })
   }
 
-  /** 撤回一次乐观提交：移除乐观消息、恢复提问作答、清掉回放草稿。 */
   private discardOptimisticSend(
     optimisticTurnId: string | null,
     askUserAnswer: Record<string, unknown> | undefined,
@@ -1181,11 +1098,6 @@ export class AgentSession {
     this.pendingReplayRefs = undefined
     this.pendingReplayTopicAssetRefs = undefined
     this.update((current) => {
-      // withTurns 第一个参数要传已经去掉这条乐观 turn 的 current（而不是原始
-      // current）：withTurns 内部会把"这批 incoming 没认领的本地乐观 turn"
-      // 保留下来（应对真正的全量快照场景），如果这里传原始 current，它会把
-      // 我们刚刚主动要撤回的这条乐观 turn 当成"还没被认领"重新拼回去，等于
-      // 撤回失败。
       const filtered = optimisticTurnId
         ? current.turns.filter((turn) => turn.turn_id !== optimisticTurnId)
         : current.turns
@@ -1217,8 +1129,6 @@ export class AgentSession {
   async stop(): Promise<Record<string, unknown>> {
     const request = this.manualCompactionRequest
     if (request) {
-      // Reuse the existing bounded ACK wait. Never cancel a different run just
-      // because this request has not received its server-owned ID yet.
       const ack = await request.ack
       if (ack.status !== "accepted") return ack
       if (this.manualCompactionRequest !== request) return { status: "idle" }
@@ -1231,8 +1141,6 @@ export class AgentSession {
     const cancelled = response.cancelled_client_request_ids
     if (response.status === "stopped" && Array.isArray(cancelled) &&
         this.pendingChatRequestId !== null && cancelled.includes(this.pendingChatRequestId)) {
-      // Replay can be stopped before any playback event exists. Only settle
-      // the acknowledged request; an older stop must not clear a newer send.
       this.pendingChatRequestId = null
       this.update((state) => ({ ...withoutOptimisticUserTurns(state, cancelled), isStreaming: false }))
       this.applyDesiredStreamTokens()
@@ -1351,25 +1259,18 @@ export class AgentSession {
     return this.disposed
   }
 
-  // ------------------------------------------------------- Hub 回调（内部）
 
-  /** @internal 连接状态变化（同 client 下所有会话共享一条连接）。 */
   _setConnection(connection: ConnectionStatus): void {
     if (this.state.connection === connection) return
     this.update((s) => ({ ...s, connection }))
   }
 
-  /**
-   * @internal 服务端广播的权威队列快照。
-   * 结构不合法或 revision 不新的一律丢弃，绝不用旧快照覆盖新状态。
-   */
   _handleQueueUpdated(payload: unknown): void {
     if (!isSessionQueueSnapshot(payload)) return
     const snapshot = payload
     this.update((state) => withQueue(state, snapshot))
   }
 
-  /** @internal socket 重连后由 Hub 调用：重新加入房间并补数。 */
   _rejoinAfterReconnect(): Promise<void> {
     // 边界快照必须在收到 connect 时同步取得。队列实际开始前到达的 live turn
     // 也属于本次重连后的新变化，历史补数不能把它清掉。
@@ -1392,8 +1293,6 @@ export class AgentSession {
           this.subscriptionReplaySource = null
           this.scheduleHistoricalCommandRestore(commandRecoveryGeneration)
         }
-        // 回放状态和历史一起补：断线期间错过的 session:updated（别处退出了回放、
-        // 改了倍速）不补的话，快照会一直停在旧值。
         await Promise.all([
           this.refreshAuthoritativeHistory({
             liveRevisionAtStart: reconnectLiveRevision,
@@ -1402,16 +1301,13 @@ export class AgentSession {
           this.syncSessionFromDetail({ fresh: true }),
         ])
       } catch {
-        // 重连补数尽力而为；后续 Socket 重连仍会再次尝试
       }
     })
   }
 
-  /** @internal 首次连接：加载历史 + 加入房间。 */
   _bootstrap(): Promise<void> {
     const commandRecoveryGeneration = this.beginCommandRecovery()
     return this.enqueueSubscription(async () => {
-      // Load history and detail together; replay reconciliation reuses this request.
       const statusRevisionAtDetail = this.statusRevision
       const fetchDetail = () => this.runtime.fetchSessionInfo(this.sessionId, { fresh: false })
       const [, detail] = await Promise.all([
@@ -1429,10 +1325,6 @@ export class AgentSession {
         this.subscriptionReplaySource = null
       }
       this.scheduleHistoricalCommandRestore(commandRecoveryGeneration)
-      // 回放状态必须在进房间之后读：进房间之前别的标签页改了倍速或退出了回放，那条 session:updated
-      // 我们还没订阅、收不到，快照会一直停在旧值。只有回放会话会变（普通会话不会变成回放会话），
-      // 所以回放会话（或进房间前没取到详情）进房间后再取一次最新详情；其余直接用进房间前那份。
-      // 拉一次而不是等推送，是为了让 connect() 返回时第一帧就知道自己在不在回放。
       await Promise.all([
         detail && !detail.replay_state
           ? Promise.resolve(this.applySessionDetail(detail, statusRevisionAtDetail))
@@ -1442,30 +1334,25 @@ export class AgentSession {
     })
   }
 
-  /** 订阅生命周期串行执行；一次失败只由自己的调用方观察，不截断后续重连。 */
   private enqueueSubscription(operation: () => Promise<void>): Promise<void> {
     const run = this.subscriptionQueue.then(operation)
     this.subscriptionQueue = run.catch(() => undefined)
     return run
   }
 
-  /** 改回放是 owner 专属（服务端 PATCH 走 _get_owned_session）。 */
   private get canControlReplay(): boolean {
     return this.state.viewerRole !== "viewer"
   }
 
-  /** 拉一次会话详情，填会话状态、回放状态、只读身份和运行时类型；失败不挡启动。 */
   private async syncSessionFromDetail(options: { fresh: boolean }): Promise<void> {
     const statusRevisionAtRequest = this.statusRevision
     try {
       const info = await this.runtime.fetchSessionInfo(this.sessionId, options)
       this.applySessionDetail(info, statusRevisionAtRequest)
     } catch {
-      // 会话详情拿不到不影响对话本身，回放控件不显示即可。
     }
   }
 
-  /** 安装一份会话详情；`statusRevisionAtRequest` 是发出请求时的状态修订号。 */
   private applySessionDetail(info: SessionDetailSnapshot, statusRevisionAtRequest: number): void {
     if (this.disposed) return
     const replay = toReplaySnapshot(info.replay_state)
@@ -1474,8 +1361,6 @@ export class AgentSession {
       ...s,
       replay,
       viewerRole,
-      // 请求期间 status 变过（哪怕又变回原值）就说明实时事件比这份详情更新，不覆盖。
-      // child_pause 已让提问进入等待态，而稍旧的详情仍可能写着 running。
       status: this.statusRevision === statusRevisionAtRequest &&
         !(s.status === "waiting_for_input" && info.status === "running" &&
           s.turns.some((turn) => turn.tool_calls.some((call) => call.status === "awaiting_answer")))
@@ -1496,7 +1381,6 @@ export class AgentSession {
     await this.applyReplayControl({ status: "autonomous" })
   }
 
-  /** 把一次回放控制请求排进队列；前一个完成后才发出，响应直接安装。 */
   private applyReplayControl(
     payload: { speed?: ReplaySpeed; status?: "autonomous" },
   ): Promise<void> {
@@ -1504,18 +1388,15 @@ export class AgentSession {
       const result = await this.runtime.updateReplay(this.sessionId, payload)
       this.update((s) => ({ ...s, replay: toReplaySnapshot(result) }))
     })
-    // 队列本身不能被一次失败打断，否则后续控制永远排不上。
     this.replayQueue = run.catch(() => undefined)
     return run
   }
 
-  /** @internal */
   _handleTurnStart(turn: TurnProjection): void {
     this.markRunningIfIdle()
     this.applyTurn(turn)
   }
 
-  /** @internal */
   _handleTurnPatch(patch: PatchEnvelope): void {
     this.markRunningIfIdle()
     if (patch.data.workspace_changed) {
@@ -1532,7 +1413,6 @@ export class AgentSession {
     this.schedulePatchFlush()
   }
 
-  /** @internal */
   _handleTurnEnd(turn: TurnProjection): void {
     this.applyTurn(turn)
   }
@@ -1541,33 +1421,24 @@ export class AgentSession {
     if (this.disposed || this.epochReloadRunning || this.epochReloadDone >= this.epochReloadRequested) return
     const target = this.epochReloadRequested
     this.epochReloadRunning = true
-    // A subscription retract already belongs to the active log stream. Do not
-    // resubscribe while reconciling it: a new subscription emits another retract.
     void this.reloadHistoryWindow()
       .then((replaced) => { if (replaced) this.epochReloadDone = Math.max(this.epochReloadDone, target) })
       .catch(() => undefined)
       .finally(() => {
         this.epochReloadRunning = false
-        // A newer request still needs an attempt even if this one failed.
-        // Never retry the same failed target without another delivery.
         if (this.epochReloadRequested > target) this.runEpochReload()
       })
   }
 
-  /** @internal 历史回放通道（event_format: raw）。 */
   _handleTurnEvents(incoming: RawEvent[], replayed = false): void {
     const delivery = this.logCursor.consume(incoming)
     let events = delivery.events
     if (delivery.reload) {
       this.activeReplayPlaybackId = null
-      // Drop the transient builder and let REST replace its uncommitted output.
-      // Capture the reload boundary before processing newer live events.
       this.projectionBuilder.reset()
       this.pendingTurnPatches.clear()
       this.epochReloadRequested += 1
     }
-    // The cursor has already accepted the new epoch, so a failed reload is
-    // retried on the next delivery instead of being lost.
     this.runEpochReload()
     for (const event of events) {
       const playbackId = typeof event.payload.playback_id === "string" ? event.payload.playback_id : null
@@ -1587,8 +1458,6 @@ export class AgentSession {
         this.activeReplayPlaybackId = null
         const status = event.payload.status === "interrupted" ? "interrupted" :
           event.payload.status === "failed" ? "failed" : "completed"
-        // Durable snapshots already replaced their overlays. Never synthesize
-        // a raw chat:end that could finalize stale temporary builder state.
         this._handleChatEnd({ status })
       }
       if (event.type === "log:notification") {
@@ -1628,10 +1497,6 @@ export class AgentSession {
     events = events.filter((event) => event.type !== "turn:snapshot" && event.type !== "log:notification" && !event.type.startsWith("replay:"))
     if (!events.length) return
     for (const event of events) this.handleManualCompactionFinished(event)
-    // Commands are transport semantics, not display semantics. Consume the
-    // canonical raw delivery before projection so standalone commands (no
-    // tool_call_id/display owner) still reach the host page. If a visible
-    // block is projected afterwards, the same delivery id deduplicates it.
     this.dispatchRawCommands(events)
     const terminalChatEndStatus = extractTerminalChatEndStatus(events)
     if (
@@ -1673,7 +1538,6 @@ export class AgentSession {
     }
   }
 
-  /** @internal */
   _handleChatStart(): void {
     this.noteLiveStatus()
     this.update((s) => ({
@@ -1684,15 +1548,9 @@ export class AgentSession {
     }))
   }
 
-  /**
-   * @internal 返回 false 表示这是一条过期的排队回滚（被取消的是更早的请求，当前运行不受影响），
-   * Hub 据此不把它当成一次运行结束广播出去。
-   */
   _handleChatEnd(payload: ChatEndPayload = {}): boolean {
     const status = payload.status ?? "completed"
     if (payload.queued === true) {
-      // 排队中断：服务端取消了排队中的发送。撤回对应的乐观发言；在途的那次发送不在取消列表里时，
-      // 这条是更早一次排队的回滚，不能把当前运行收尾。
       const cancelled = Array.isArray(payload.cancelled_client_request_ids)
         ? payload.cancelled_client_request_ids.filter((id): id is string => typeof id === "string")
         : []
@@ -1709,7 +1567,6 @@ export class AgentSession {
     this.noteLiveStatus()
     this.flushPatches()
     if (payload.queued === true) {
-      // 排队的发送从未开跑，历史里没有新内容，不回拉。
       this.finishStreaming(status)
       this.recentChatEndAt = Date.now()
       this.emitter.emit("chatEnd", { status })
@@ -1719,7 +1576,6 @@ export class AgentSession {
     return true
   }
 
-  /** @internal */
   _handleSystemError(message: string, code?: string): void {
     this.pendingChatRequestId = null
     this.noteLiveStatus()
@@ -1750,17 +1606,14 @@ export class AgentSession {
     })
   }
 
-  /** @internal */
   _handleTaskUpdated(tasks: unknown[]): void {
     this.emitter.emit("taskListUpdated", { tasks })
   }
 
-  /** @internal */
   _handleWorkspaceFilesChanged(filePath?: string, paths?: string[] | null): void {
     this.emitter.emit("workspaceChanged", paths?.length ? { filePath, paths } : { filePath })
   }
 
-  /** @internal */
   _handleSessionUpdated(data: {
     workspace_path?: string
     chat_group_id?: string | null
@@ -1787,7 +1640,6 @@ export class AgentSession {
     })
   }
 
-  /** @internal */
   _handleRewind(checkpointId: string): void {
     this.invalidateTimeline()
     this.invalidateOlderPaging()
@@ -1803,7 +1655,6 @@ export class AgentSession {
     this.emitter.emit("rewind", { checkpointId })
   }
 
-  /** @internal */
   _handleReplayMismatch(data: { actual_message?: string; expected_message?: string }): void {
     const message = this.pendingReplayMessage ?? data.actual_message ?? ""
     const mode = this.pendingReplayMode
@@ -1863,7 +1714,6 @@ export class AgentSession {
     }
   }
 
-  /** @internal */
   _handleSystemNotification(loopId: string, notification: Record<string, unknown>): void {
     const notificationType =
       typeof notification.notification_type === "string"
@@ -1907,17 +1757,14 @@ export class AgentSession {
     }
   }
 
-  /** @internal */
   _handleBackgroundTask(task: AgentSessionEvents["backgroundTask"]): void {
     this.emitter.emit("backgroundTask", task)
   }
 
-  /** @internal */
   _handleArtifact(data: Record<string, unknown>, kind: "created" | "updated", replayed = false): void {
     const filePath = typeof data.file_path === "string" ? data.file_path : ""
     if (!filePath) return
     this._handleWorkspaceFilesChanged(filePath)
-    // Subscription catch-up refreshes files without reopening old previews.
     if (replayed) return
     this.emitter.emit("artifact", {
       filePath,
@@ -1930,9 +1777,7 @@ export class AgentSession {
     })
   }
 
-  /** @internal 加入房间的应答里带 is_running，据此校准流式状态。 */
   _applyRunningState(isRunning: boolean, liveRevisionAtJoin = this.liveRevision): void {
-    // 回放事件先于订阅应答到达；应答里的 is_running 可能早于 child_pause 收尾。
     const hasPendingQuestion = this.state.turns.some((turn) =>
       turn.tool_calls.some((call) => call.status === "awaiting_answer"),
     )
@@ -1941,13 +1786,10 @@ export class AgentSession {
       this.update((s) => ({ ...s, status: "running", isStreaming: true }))
     } else if (this.state.isStreaming) {
       this.update((s) => ({ ...s, isStreaming: false }))
-      // 这也是一次权威刷新（"我看它还在跑，其实已经结束了"）：同样要按用户的窗口意图取窗口，
-      // 否则它排在重连补数前面先把窗口换成最新一页，把用户正在看的那段挤出去。
       void this.refreshAuthoritativeHistory({ liveRevisionAtStart: liveRevisionAtJoin })
     }
   }
 
-  // ---------------------------------------------------------------- 内部实现
 
   private markRunningIfIdle(): void {
     if (!this.state.isStreaming) {
@@ -1967,7 +1809,6 @@ export class AgentSession {
     this.applyDesiredStreamTokens()
   }
 
-  /** 实时 workflow:* 事件叠加到对应工具调用的时间线上（见 workflow.ts 的来源规则）。 */
   private applyWorkflowEvents(events: RawEvent[]): void {
     for (const event of events) {
       if (!isWorkflowEvent(event.type)) continue
@@ -1983,10 +1824,6 @@ export class AgentSession {
     }
   }
 
-  /**
-   * @internal 宿主改了 token 订阅偏好（精简模式）。空闲时立即重订阅；运行中等这一轮结束再换，
-   * 避免在输出中途丢掉 token 流。
-   */
   _setStreamTokens(enabled: boolean): void {
     this.desiredStreamTokens = enabled
     if (!this.state.isStreaming) this.applyDesiredStreamTokens()
@@ -2006,7 +1843,6 @@ export class AgentSession {
   private completeChat(status: string): void {
     this.finishStreaming(status)
     this.recentChatEndAt = Date.now()
-    // 运行结束的对账不能把用户刚定位到的那段历史挤出去（见 refreshAuthoritativeHistory）。
     void this.refreshAuthoritativeHistory()
     this.emitter.emit("chatEnd", { status })
   }
@@ -2098,7 +1934,6 @@ export class AgentSession {
     }
   }
 
-  /** turn 数据落地后统一派生语义事件（指令 / 工具调用 / 消息 / 模式 / 预览 / OOM）。 */
   private emitTurnDerivedEvents(
     previous: SessionState,
     turn: TurnProjection,
@@ -2241,14 +2076,6 @@ export class AgentSession {
     this.emitter.emit("sandboxOom", { toolCallId: key })
   }
 
-  /**
-   * 权威刷新（运行结束 / 重连补数）：**按当前窗口第一条发言取窗口**，不再另记"用户想看哪段"。
-   *
-   * 窗口本身就是"用户在看哪段"：首屏就是最新一页，向上翻页 / 定位之后首条就是用户滚到的位置。
-   * 直接拿 `from_entry_id = 当前窗口第一条 turn_id` 去取，运行结束、重连补数、翻页之后的对账
-   * 是同一条规则，不需要意图、锚点、已落地锚点这些状态；窗口首条已经不在分支上（404 / 409）时
-   * 回落到最新一页。
-   */
   private refreshAuthoritativeHistory(options: {
     liveRevisionAtStart?: number
     modeRevisionAtStart?: number
@@ -2257,7 +2084,6 @@ export class AgentSession {
     const locateTokenAtStart = this.locateToken
     return this.replaceFromHistory({
       ...options,
-      // 锚点在**这次操作真正开始**时采样：排队期间用户可能刚定位过，那时窗口首条才是他要的。
       fromEntryId: () => {
         const anchor = this.state.turns[0]?.turn_id
         return anchor?.startsWith("local-user-") ? undefined : anchor
@@ -2267,10 +2093,7 @@ export class AgentSession {
       },
     }).then((located) => {
       if (located || !entryGone) return located
-      // 期间用户又点了别的（流水号变了）：这次回落不再插队——队列里已经有新的定位，
-      // 它提交之后我再拿最新一页盖上去，用户那次点击就白点了。
       if (this.locateToken !== locateTokenAtStart) return false
-      // 窗口首条已经不在当前分支上了（rewind / checkout 换了分支）：回落到最新一页。
       return this.replaceFromHistory(options)
     })
   }
@@ -2292,9 +2115,6 @@ export class AgentSession {
     const operationEpoch = this.timelineEpoch
     const liveRevisionAtStart = options.liveRevisionAtStart ?? this.liveRevision
     const modeRevisionAtStart = options.modeRevisionAtStart ?? this.modeRevision
-    // Invalidate immediately so the current window cannot accept a late
-    // older page while this replacement waits in the queue, and release its
-    // dedupe ownership before a repaired cursor can become visible.
     this.invalidateOlderPaging()
     this.replaceInFlight += 1
     const operation = async (): Promise<boolean> => {
@@ -2312,9 +2132,6 @@ export class AgentSession {
       try {
         if (this.disposed || operationEpoch !== this.timelineEpoch) return false
         if (options.isStale?.()) return false
-        // A previous queued replace may have committed after this replace was
-        // requested. Re-establish the boundary when this operation actually
-        // starts so its window cannot leak an older request into this one.
         this.invalidateOlderPaging()
         previousNextBefore = this.state.nextBefore
         this.update((state) => ({ ...state, nextBefore: null, loadingOlder: false }))
@@ -2326,8 +2143,6 @@ export class AgentSession {
           fromEntryId ? { fromEntryId } : undefined,
           signal ? { signal } : undefined,
         )
-        // 定位期间 timeline 被重写（rewind / checkout）时这份窗口已经属于旧分支：
-        // 丢掉它，当前列表保持原样。用户在途中改选了别的发言同理。
         if (this.disposed || operationEpoch !== this.timelineEpoch) {
           restoreCursor()
           return false
@@ -2369,8 +2184,6 @@ export class AgentSession {
           }))
         }
         if (options.suppressErrors === false) throw error
-        // Keep the visible snapshot. Reconnect, terminal repair, or explicit
-        // reload will enqueue another authoritative replace.
         return false
       } finally {
         this.replaceInFlight -= 1
@@ -2412,17 +2225,10 @@ export class AgentSession {
             toolCallId: command.toolCallId,
           })
         }
-        // A newer reconnect has already installed another observation
-        // boundary. Its snapshot must decide when the shared live suffix is
-        // safe to release; an older response may only seed dedupe state.
         if (generation !== this.commandRecoveryGeneration) return
         this.commandRestoreRetryAttempt = 0
         this.flushBufferedCommands(generation)
       } catch {
-        // Keep the barrier closed: releasing its live suffix would make a
-        // later authoritative prefix arrive out of order. Retry this
-        // generation in the background so a healthy socket does not leave the
-        // command lane frozen forever.
         if (
           !this.disposed &&
           generation === this.commandRecoveryGeneration &&
@@ -2448,8 +2254,6 @@ export class AgentSession {
 
   private flushBufferedCommands(generation: number): void {
     const pending = [...(this.bufferedCommandDeliveries ?? [])]
-    // Keep a barrier installed while invoking user handlers: they may
-    // synchronously emit another command, reconnect, or dispose this session.
     this.bufferedCommandDeliveries = []
     let index = 0
     while (index < pending.length) {
@@ -2475,7 +2279,6 @@ export class AgentSession {
     }
   }
 
-  /** 首次订阅前的 REST 历史建立语义事件基线，随后同一工具的订阅回放不再投递。 */
   private seedToolCallDeliveryBaseline(turns: TurnProjection[]): void {
     for (const turn of turns) {
       for (const toolCall of turn.tool_calls) {
@@ -2530,8 +2333,6 @@ export class AgentSession {
   }
 
   private async ensureIdleBeforeSend(): Promise<void> {
-    // 客户端已知有运行在跑时不能走这段"修好上一轮收尾"的停止逻辑：它发的 chat:stop
-    // 会取消正在跑的那一轮并暂停消息队列。运行中提交交给服务端判定排队即可。
     if (this.state.isStreaming) return
     if (Date.now() - this.recentChatEndAt > 3000) return
     const deadline = Date.now() + 3000

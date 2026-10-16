@@ -35,9 +35,6 @@ from typing import Any, NoReturn
 from urllib.parse import unquote
 from xml.etree import ElementTree as ET
 
-# --------------------------------------------------------------------------
-# container / payload decoding
-# --------------------------------------------------------------------------
 
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 MAX_INPUT_BYTES = 32 * 1024 * 1024
@@ -108,7 +105,6 @@ def _inflate(payload: str) -> str | None:
             )
         except Exception:
             continue
-        # draw.io URL-encodes before deflating; unquote is a no-op if it didn't.
         return unquote(text)
     return None
 
@@ -137,7 +133,7 @@ def _png_embedded_xml(data: bytes) -> str | None:
                 value = rest
             elif ctype == b"zTXt":
                 value = _decompress_limited(rest[1:], 15)
-            else:  # iTXt: compression flag, method, lang, translated key, text
+            else:
                 flag = rest[0:1]
                 tail = rest[2:].split(b"\x00", 2)[-1]
                 value = _decompress_limited(tail, 15) if flag == b"\x01" else tail
@@ -190,10 +186,6 @@ def load_mxfile(path: Path) -> str:
     _fail(f"{path.name}: not a draw.io file (no mxfile, mxGraphModel, or payload)")
 
 
-# --------------------------------------------------------------------------
-# style + label helpers
-# --------------------------------------------------------------------------
-
 BR_RE = re.compile(r"<br\s*/?>|</p\s*>|</div\s*>", re.IGNORECASE)
 TAG_RE = re.compile(r"<[^>]+>")
 
@@ -237,7 +229,6 @@ SHAPE_FAMILIES = (
     ("mxgraph.archimate", "archimate"),
 )
 
-# style key -> canonical shape name, checked in order
 SHAPE_KEYS = (
     ("swimlane", "swimlane"),
     ("ellipse", "ellipse"),
@@ -291,11 +282,6 @@ def shape_family(shape: str) -> str:
     if shape.startswith("shape:"):
         return "custom"
     return shape
-
-
-# --------------------------------------------------------------------------
-# IR model
-# --------------------------------------------------------------------------
 
 
 @dataclass
@@ -387,7 +373,6 @@ def parse_page(diagram: ET.Element, index: int) -> Page:
             f"page {index}: cell limit exceeded (max {MAX_CELLS_PER_PAGE})"
         )
 
-    # Pass 1: collect raw cells, unwrapping <object>/<UserObject> containers.
     raw: dict[str, dict[str, Any]] = {}
     order: list[str] = []
     for element in root:
@@ -416,7 +401,6 @@ def parse_page(diagram: ET.Element, index: int) -> Page:
         raw[cid] = {"cell": cell, "attrs": attrs, "value": value}
         order.append(cid)
 
-    # Pass 2: vertices (absolute geometry resolved after the pass).
     edge_label_parts: dict[str, list[str]] = {}
     relative_offsets: dict[str, tuple[float, float]] = {}
     for cid in order:
@@ -428,7 +412,6 @@ def parse_page(diagram: ET.Element, index: int) -> Page:
             continue
         if cell.get("vertex") != "1":
             continue
-        # An edge label is a vertex parented to an edge; fold it into the edge.
         parent_entry = raw.get(parent or "")
         parent_is_edge = bool(
             parent_entry and parent_entry["cell"].get("edge") == "1"
@@ -470,7 +453,6 @@ def parse_page(diagram: ET.Element, index: int) -> Page:
 
     node_map = page.node_map
 
-    # Resolve absolute geometry + depth iteratively and reuse resolved prefixes.
     resolved_by_id: dict[str, tuple[float, float, int]] = {}
     for node in page.nodes:
         chain: list[Node] = []
@@ -510,7 +492,6 @@ def parse_page(diagram: ET.Element, index: int) -> Page:
             parent.children.append(node.id)
             parent.container = True
 
-    # Pass 3: edges.
     for cid in order:
         entry = raw[cid]
         cell = entry["cell"]
@@ -584,11 +565,6 @@ def parse_file(path: Path) -> list[Page]:
     return [parse_page(d, i) for i, d in enumerate(diagrams)]
 
 
-# --------------------------------------------------------------------------
-# structural analysis — signals, not decisions
-# --------------------------------------------------------------------------
-
-
 def _has_cycle(nodes: list[Node], edges: list[Edge]) -> bool:
     adjacency: dict[str, list[str]] = {n.id: [] for n in nodes}
     for edge in edges:
@@ -658,7 +634,6 @@ def analyze(page: Page) -> dict[str, Any]:
     sinks = [name_of(n) for n in leaves if n.in_degree and not n.out_degree]
     orphans = [name_of(n) for n in leaves if not n.in_degree and not n.out_degree]
 
-    # Type candidates, strongest signal first. Advisory only.
     candidates: list[str] = []
     if shapes.get("lifeline"):
         candidates.append("sequence")
@@ -685,8 +660,6 @@ def analyze(page: Page) -> dict[str, Any]:
     seen: set[str] = set()
     candidates = [c for c in candidates if not (c in seen or seen.add(c))]
 
-    # Collapse candidates: containers whose children are all leaves, and
-    # fan-out clusters — the first things to merge when simplifying.
     collapsible = [
         {
             "id": c.id,
@@ -723,11 +696,6 @@ def analyze(page: Page) -> dict[str, Any]:
         "over_node_budget": len(drawable) > 9,
         "over_edge_budget": len(edges) > 12,
     }
-
-
-# --------------------------------------------------------------------------
-# rendering the digest
-# --------------------------------------------------------------------------
 
 
 def _escape_markdown(text: str) -> str:

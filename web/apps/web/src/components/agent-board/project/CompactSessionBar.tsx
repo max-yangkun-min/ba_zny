@@ -1,7 +1,6 @@
 import type { AgentBoardSession } from "@/components/agent-board/api/types"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@blade-hq/ui/composites/select"
 
-/** 窄屏（≤900px、非手机）时顶部的对话切换条：选对话、新建、在对话与成果之间切换。 */
 export function CompactSessionBar({
   sessions,
   activeSessionId,

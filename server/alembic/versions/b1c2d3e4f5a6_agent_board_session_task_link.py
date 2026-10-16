@@ -12,9 +12,6 @@ branch_labels: str | None = None
 depends_on: str | None = None
 
 
-# 老库里的看板会话没有这两列，只能从任务和运行记录倒推一次。任务这头只留得住
-# 最新一次运行的会话，历史会话得靠运行记录；被人工接管替换掉的会话两头都查不到，
-# 保持空值，表现和加这个字段之前一样。
 _BACKFILL_FROM_TASK = """
 UPDATE agent_board_session
 SET board_task_id = (

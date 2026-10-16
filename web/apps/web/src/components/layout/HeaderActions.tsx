@@ -23,7 +23,6 @@ import {
 import { useState } from "react"
 import { useLocation } from "wouter"
 
-// 覆盖 shadcn 菜单项默认的紧凑样式，保持原来的整行菜单外观（14px 图标、11px 文字、悬停底色）。
 const MENU_ITEM_CLASS =
   "gap-2 rounded-none px-3 py-2 text-[11px] focus:bg-accent [&_svg:not([class*='size-'])]:size-3.5"
 

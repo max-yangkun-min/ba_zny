@@ -115,9 +115,9 @@ func TestManualControlSurvivesOneOfTwoControllersExiting(t *testing.T) {
 func TestManualControlStartIsIdempotentPerController(t *testing.T) {
 	r := &manualControlRegistry{sessions: map[string]map[string]time.Time{}}
 	r.start("sess-a", "ctrl-1")
-	r.start("sess-a", "ctrl-1") // 模拟重试：同一个 controller 重复 start
 	r.start("sess-a", "ctrl-1")
-	r.stop("sess-a", "ctrl-1") // 一次真实的退出接管
+	r.start("sess-a", "ctrl-1")
+	r.stop("sess-a", "ctrl-1")
 	if r.active("sess-a") {
 		t.Fatal("同一 controller 重复 start 应该是幂等的，一次 stop 就该完全解除")
 	}
@@ -163,8 +163,8 @@ func TestManualControlLeaseExpiresWithoutRenewal(t *testing.T) {
 func TestManualControlRenewalResetsLease(t *testing.T) {
 	r := &manualControlRegistry{sessions: map[string]map[string]time.Time{}}
 	r.start("sess-a", "ctrl-1")
-	r.sessions["sess-a"]["ctrl-1"] = time.Now().Add(-manualControlLeaseTTL + time.Second) // 快过期了
-	r.start("sess-a", "ctrl-1")                                                           // 续约
+	r.sessions["sess-a"]["ctrl-1"] = time.Now().Add(-manualControlLeaseTTL + time.Second)
+	r.start("sess-a", "ctrl-1")
 	if !r.active("sess-a") {
 		t.Fatal("续约后不该判定为过期")
 	}
@@ -203,7 +203,6 @@ func manualControlRequest(method, path string) *http.Request {
 	return httptest.NewRequest(method, path, nil)
 }
 
-// resetManualControl 清空全局 manualControl 登记，避免测试之间互相污染。
 func resetManualControl(t *testing.T) {
 	t.Helper()
 	manualControl.mu.Lock()
@@ -219,9 +218,6 @@ func resetManualControl(t *testing.T) {
 func TestManualControlStartHandlerMarksActiveAndStopsRecording(t *testing.T) {
 	resetManualControl(t)
 
-	// 顺带验证"接管开始体面收尾录制"：该会话没有进行中的录制时，ManualControlStart
-	// 不应该报错或 panic——stopRecordingForSession 内部要正确处理"没有录制"这个
-	// 常见路径（大多数接管场景下根本没有录屏在跑）。
 	oldRecActive := recActive
 	recMu.Lock()
 	recActive = map[string]*recorder{}

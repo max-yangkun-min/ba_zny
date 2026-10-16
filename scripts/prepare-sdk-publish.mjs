@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// 为 Blade 前端包生成 npm 发布目录
-// （<包>/publish/：dist + README + 重写过版本与 exports 的 package.json）。
-// workspace:* 依赖改写为同版本号，保证两包同步发布可安装。
 import {
   cpSync,
   existsSync,
@@ -17,8 +14,6 @@ import { builtinModules, createRequire } from "node:module"
 
 const toolingRoot = join(dirname(fileURLToPath(import.meta.url)), "..")
 const repoRoot = process.env.BLADE_SOURCE_ROOT || toolingRoot
-// Release tooling may come from current main while source is an older ref.
-// Strict declaration packing is a contract owned by that source revision.
 const strictDeclarations = existsSync(join(repoRoot, "scripts", "check-sdk-pack.mjs"))
 if (!strictDeclarations) {
   console.warn("[legacy SDK] declaration-validation-not-supported: source has no packed checker; preserving historical dependency stripping/packing")
@@ -89,11 +84,9 @@ function collectDependencyTree(source, collected = new Map()) {
   }
   return collected
 }
-// Inspect only published declaration roots and their reached local files. JS
-// bundling does not remove the external types referenced by those declarations.
 function declarationDependencies(pkgDir, pkg) {
   const requireFromPackage = createRequire(join(pkgDir, "package.json"))
-  const ts = requireFromPackage("typescript") // TS5 compiler API, not native TS7
+  const ts = requireFromPackage("typescript")
   const roots = Object.values(pkg.publishConfig.exports)
     .map((entry) => typeof entry === "object" ? entry.types : undefined)
     .filter(Boolean).map((entry) => join(pkgDir, entry))
@@ -114,7 +107,6 @@ function declarationDependencies(pkgDir, pkg) {
   return dependencies
 }
 const packageNames = ["agent-client", "agent-react"]
-// agent-vue 从 #3061 起才有；本脚本也用于更早的维护线
 if (existsSync(join(repoRoot, "web", "packages", "agent-vue"))) {
   packageNames.push("agent-vue")
 }

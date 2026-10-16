@@ -1,14 +1,6 @@
 import type { Page } from "@playwright/test"
 import { FROZEN_NOW } from "./stabilize"
 
-/**
- * 管理员页面（运营中心、LLM 观测、会话控制台）截图用的冻结数据。
- *
- * 这些页面展示的是全平台的实时统计和所有用户的会话，换哪个管理员账号看都一样，
- * 所以不靠合成账号，而是把统计接口的响应换成这里的固定合成数据：数字、时间、会话都不随后端变化，
- * 页面结构（卡片、图表、列表）又能完整画出来。只替换统计接口，登录、权限、页面框架仍走真实后端。
- * 接口字段变了要同步改这里，否则截图会跟着变。
- */
 
 const NOW = FROZEN_NOW.getTime()
 const HOUR = 3_600_000
@@ -39,7 +31,6 @@ const overview = {
   definitions: {},
 }
 
-/** 最近 24 小时（截止冻结时间）每小时一个点，数值按固定公式生成，形状有起伏又完全确定。 */
 function cacheStats() {
   const timeseries = Array.from({ length: 24 }, (_, index) => {
     const requests = 40 + ((index * 37) % 90)
@@ -90,7 +81,6 @@ const CONSOLE_USERS = [
   { id: "demo-user-2", username: "demo_legal", display_name: "法务示例用户" },
 ]
 
-/** 会话控制台卡片：全是非运行态（运行态会按秒刷新计时），共享一台合成沙盒。 */
 function consoleSnapshot() {
   const cards = [
     { intent: "整理本月报销单据", user: 0, state: "completed", turns: 6, artifacts: 2, age: 2 },
@@ -154,17 +144,14 @@ async function fulfillJson(page: Page, pattern: string, body: () => unknown) {
   )
 }
 
-/** 运营中心总览：`GET /api/admin/dashboard/summary`。 */
 export function freezeAdminOverview(page: Page) {
   return fulfillJson(page, "**/api/admin/dashboard/summary?*", () => overview)
 }
 
-/** LLM 观测：`GET /api/stats/cache`。 */
 export function freezeLlmObservation(page: Page) {
   return fulfillJson(page, "**/api/stats/cache?*", cacheStats)
 }
 
-/** 会话控制台（管理员卡片视图）：`GET /api/sessions/console/snapshot` 与 `/api/sessions/console/users`。 */
 export async function freezeSessionsConsole(page: Page) {
   await fulfillJson(page, "**/api/sessions/console/snapshot?*", consoleSnapshot)
   await fulfillJson(page, "**/api/sessions/console/users", () => ({ items: CONSOLE_USERS }))

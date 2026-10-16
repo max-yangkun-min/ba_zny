@@ -145,8 +145,6 @@ func TestEagerAndLazyInvocationAreExclusive(t *testing.T) {
 			if result.IsError || result.Output != "delivered" || calls.Load() != 1 {
 				t.Fatalf("eager direct call failed: %+v", result)
 			}
-			// A sibling not actually loaded, including eager budget overflow,
-			// belongs to lazy even when its source also contains eager tools.
 			input["tool"] = lazytools.ID("session:personal-assistant", "overflow")
 			result = d.Call(context.Background(), "root", "lazy:run", "overflow", input)
 			if result.IsError || calls.Load() != 2 {

@@ -80,8 +80,6 @@ func TestS1ChildRepeatedQuestionsKeepFrozenToolsAndVisibleAnswers(t *testing.T) 
 			}
 			answer, _ := json.Marshal([]string{"first answer", "second answer"}[i-1])
 			input = &runner.ChatInput{BranchTip: history.ActiveBranch, StartReason: "ask-user-resume", Message: answer}
-			// Mirror the Python RunSpec query's explicit branch selection instead
-			// of letting fakeServer keep returning the original user-1 tip.
 			remote.spec.BranchTip = input.BranchTip
 			remote.spec.Raw, _ = json.Marshal(remote.spec)
 		}

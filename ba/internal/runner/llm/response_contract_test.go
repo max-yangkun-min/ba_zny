@@ -76,8 +76,6 @@ func TestResponseToolIDsStayUniqueAndStableAcrossFragments(t *testing.T) {
 						fn["arguments"] = "{"
 						raw, _ := json.Marshal(map[string]any{"tool_calls": []any{call}})
 						fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":%s}]}\n\n", raw)
-						// Repeating the provider's original id in a later delta must not undo
-						// its repaired identity or emit a second created event.
 						fn["arguments"] = "}"
 						raw, _ = json.Marshal(map[string]any{"tool_calls": []any{call}})
 						fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":%s}]}\n\n", raw)

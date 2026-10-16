@@ -5,8 +5,6 @@ import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-// 每次用例都用一份全新的模块实例：endpoints / loading 是模块级单例，
-// 共享实例会让第二个用例读到第一个用例的结果。
 async function loadModule() {
   vi.resetModules()
   return import("./platform-endpoints")

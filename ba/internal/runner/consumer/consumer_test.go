@@ -96,8 +96,6 @@ func TestConsumerIdempotentAndStartupReconciliation(t *testing.T) {
 	if err = w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	// The session remains terminal throughout the downtime. Only the history
-	// mtime makes it eligible for reconciliation.
 	if err = c.Reconcile(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -257,8 +255,6 @@ func TestConsumerReceivesLiveNotification(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- c.Run(ctx, r) }()
-	// Bounded polling: Run reconciles before subscribing, which is slow on a
-	// loaded CI machine. The loop still returns as soon as the state appears.
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		counts, err := client.PubSubNumSub(context.Background(), "runner:events").Result()
@@ -350,8 +346,6 @@ func TestConsumerIncrementalSkipAndTruncateReplacement(t *testing.T) {
 	if err := c.Consume(ctx, "s1"); err != nil {
 		t.Fatal(err)
 	}
-	// The skipped line must remain before the cursor until the next valid
-	// record arrives; its physical position accounts for the sequence gap.
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
 		t.Fatal(err)
@@ -431,8 +425,6 @@ func TestConsumerDoesNotMaterializeExternalResults(t *testing.T) {
 	if err = c.Consume(ctx, "s1"); err != nil {
 		t.Fatal(err)
 	}
-	// Even cold catch-up must ignore tool bodies; only finalization materializes
-	// its selected branch. A later batch must not reopen the old result either.
 	if err = os.WriteFile(toolFile, []byte{0xff}, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -499,7 +491,6 @@ func TestMetadataSnapshotIsSharedWithinBatchAndRefreshedForNextBatch(t *testing.
 		}
 		lengths = append(lengths, len(history.Entries))
 		if len(lengths) == 1 {
-			// A live append must not change the snapshot midway through catch-up.
 			appendMessage("three")
 		}
 		again, err := readMetadata()
@@ -541,7 +532,6 @@ func TestConsumerInvalidatesSearchOncePerCatchup(t *testing.T) {
 	if err := c.Consume(ctx, "s1"); err != nil {
 		t.Fatal(err)
 	}
-	// Another batch still advances the cursor without rewriting a stale cache.
 	appendRecord(t, w, "message", nil)
 	if err := c.Consume(ctx, "s1"); err != nil {
 		t.Fatal(err)

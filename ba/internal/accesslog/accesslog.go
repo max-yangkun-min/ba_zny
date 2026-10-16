@@ -1,4 +1,3 @@
-// Package accesslog records best-effort HTTP attribution, never credentials or bodies.
 package accesslog
 
 import (

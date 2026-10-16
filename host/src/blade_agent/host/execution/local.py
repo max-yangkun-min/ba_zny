@@ -83,7 +83,6 @@ class LocalExecutionRuntime(ExecutionRuntime):
             SandboxServiceProvider,
         )
 
-        # BSS and Docker providers own sandbox execution.
         if (
             not isinstance(provider, SandboxServiceProvider)
             and not self._sandbox.supports_deps_install()
@@ -131,10 +130,6 @@ class LocalExecutionRuntime(ExecutionRuntime):
     async def drop_session_async(self, session_id: str) -> None:
         unconfirmed = await self.stop_all_backgrounds()
         if unconfirmed:
-            # Do not silently drop these. Their control directories still hold
-            # the identity and stop request needed to recognise the process, and
-            # they are deliberately left on disk rather than deleted with the
-            # session.
             logger.warning(
                 "session %s dropped with %d background task(s) whose stop was not "
                 "confirmed; control state retained: %s",
@@ -222,8 +217,6 @@ class LocalExecutionRuntime(ExecutionRuntime):
         env: Mapping[str, str] | None = None,
         on_complete: Callable[[dict[str, object]], None] | None = None,
     ) -> str:
-        # Internal callers may still provide task_id; BgBash intentionally does not expose it.
-        # 必须校验格式以防"/tmp/x" 或 "../" 等路径穿越破坏 .agent/bg_tasks 边界。
         if isinstance(task_id, str) and task_id.strip():
             try:
                 bg_id = validate_background_id(task_id)
@@ -232,11 +225,6 @@ class LocalExecutionRuntime(ExecutionRuntime):
         else:
             bg_id = self._next_bg_id()
 
-        # Budgets are a platform invariant; which task to stop is the agent's call.
-        # Checked twice on purpose: the count and the launch are not atomic, so
-        # two sessions sharing one container could both pass a pre-check. The
-        # second check runs once this task's control directory exists, which is
-        # what makes it visible to everyone else's count.
         await self._sandbox_background_manager.check_admission()
 
         await self._sandbox.start_background(
@@ -248,19 +236,12 @@ class LocalExecutionRuntime(ExecutionRuntime):
             owner=owner,
             env=self._command_env(env),
         )
-        # The registry poller is what notices completion, but the callback is
-        # still the only immediate path to `bg:tasks_completed` and the agent
-        # wake-up. A task that outlives its parent run — the user stops the
-        # foreground chat, the command keeps going — has nothing else to
-        # announce it until the next unrelated interaction.
         if on_complete is not None:
             self._sandbox_background_manager.watch(bg_id, on_complete)
         self._sandbox_background_manager.register(bg_id)
         try:
             await self._sandbox_background_manager.check_admission(exclude=bg_id)
         except BackgroundLimitExceeded:
-            # Lost the race. Roll this one back rather than let the container
-            # quietly exceed the limit it is supposed to enforce.
             await self._sandbox_background_manager.stop(
                 bg_id, reason=StopReason.SESSION_TEARDOWN
             )
@@ -337,8 +318,6 @@ class LocalExecutionRuntime(ExecutionRuntime):
         injections: dict[str, Any] | None = None,
         env: Mapping[str, str] | None = None,
     ) -> ToolResult:
-        # 容器全局技能（/root/.agents/skills）只存在于容器内，宿主上探测
-        # 该路径在 Linux 上还可能因 /root 无权限抛 PermissionError，整体跳过预检
         if not self._is_container_global_skill_dir(skill_dir):
             tool_path = self._host_tool_path(skill_dir)
             if not tool_path.exists():
@@ -393,17 +372,13 @@ class LocalExecutionRuntime(ExecutionRuntime):
         session_dir = self.workspace_root
         container_session_dir = sandbox.container_session_dir
 
-        # 容器内 tool_path：区分 builtin skill 和 session skill
         container_tool_path = self.container_tool_path(skill_dir)
 
-        # 将 runner 脚本复制到 workspace（容器可见）。每次技能工具调用都会走到，
-        # 建目录 + 复制一起放线程池，不要摊回事件循环。
         runner_dir = self._runtime_state_root / "runner"
         host_runner = Path(__file__).with_name("langchain_runner.py")
         dest_runner = runner_dir / "langchain_runner.py"
         await asyncio.to_thread(_stage_runner_script, host_runner, dest_runner)
 
-        # session_dir 注入使用容器内路径
         injections["session_dir"] = container_session_dir
         host_skill_state_dir = Path(
             str(
@@ -424,7 +399,6 @@ class LocalExecutionRuntime(ExecutionRuntime):
             injections=injections,
         )
 
-        # 计算容器内的 request/result/runner 路径
         container_runner = self._container_path(dest_runner)
         container_request = self._container_path(request_path)
 
@@ -436,8 +410,6 @@ class LocalExecutionRuntime(ExecutionRuntime):
             cwd=".",
             timeout=120,
             env={
-                # 容器不继承宿主 os.environ，用户 env 必须显式注入；
-                # 用户 env 先写，控制变量后写，确保控制变量不被覆盖。
                 **user_env,
                 "SESSION_DIR": container_session_dir,
                 "SKILL_STATE_DIR": container_skill_state_dir,
@@ -455,8 +427,6 @@ class LocalExecutionRuntime(ExecutionRuntime):
     def container_skill_location(self, skill_dir: Path) -> tuple[str, str]:
         """返回 (source_root, 容器内 skill 目录)。"""
 
-        # 全局 skill：md_path 本就是容器路径 /root/.agents/skills/<name>，
-        # 直接作为容器内目录返回（宿主不可见，不参与 resolve/relative_to）。
         skill_dir_posix = skill_dir.as_posix()
         if skill_dir_posix == "/root/.agents/skills" or skill_dir_posix.startswith(
             "/root/.agents/skills/"
@@ -469,7 +439,6 @@ class LocalExecutionRuntime(ExecutionRuntime):
         if skill_dir_resolved.is_relative_to(self._runtime_state_root):
             return "session", self._container_path(skill_dir_resolved)
 
-        # session skill: workspace/.agents/skills/<name>/
         agent_skills = workspace_root / ".agents" / "skills"
         try:
             rel = skill_dir_resolved.relative_to(agent_skills)
@@ -643,9 +612,6 @@ class _RuntimeBackgroundManager:
     async def wait_for_completion(
         self, *, timeout: float = COMPLETION_WAIT_SECONDS
     ) -> bool:
-        # Must stay bounded. Passing None through here would make the registry's
-        # asyncio.wait_for unbounded, so one stuck background command would hold
-        # the whole run open and never emit chat:end.
         return await self._registry.wait_for_completion(timeout=timeout)
 
     async def stop(self, task_id: str) -> dict[str, object]:

@@ -34,7 +34,6 @@ export async function loadDevelopingSessions({
   }
 
   for (const item of legacySkillSessions) {
-    // Solution 列表不能混入同样带 skill_data 的 Skill Editor 会话。
     if (solutionId && item.session.solution_id !== solutionId) continue
     const existing = merged.get(item.session.id)
     merged.set(item.session.id, {

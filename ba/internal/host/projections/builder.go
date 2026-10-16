@@ -57,8 +57,6 @@ type streamBuffer struct {
 	state      *TurnState
 }
 
-// subagentRunStart is the (run_id, started_at) pair remembered from
-// agent:start until the matching agent:end settles the run.
 type subagentRunStart struct {
 	runID     string
 	startedAt string
@@ -93,8 +91,6 @@ type ProjectionBuilder struct {
 	lastPatchAt         map[string]time.Time
 	specialHooks        map[string]EventHook
 	compactionTracker   *CompactionTracker
-	// activeSubagentRuns maps a child loop name to the run started by
-	// agent:start; agent:end settles and removes it.
 	activeSubagentRuns map[string]subagentRunStart
 }
 
@@ -238,8 +234,6 @@ func (b *ProjectionBuilder) OnEventWithError(event Event) (ProjectionEventResult
 	}
 	loopID := stringOrDefault(event.Payload["loop_name"], "root")
 
-	// Flush a contiguous delta stream before any event that can observe or
-	// replace state.  Reset is special: its buffered fragments are discarded.
 	if !isStreamDeltaEvent(event.Type, event.Payload) && event.Type != "llm:stream:reset" {
 		b.applyStreamBuffer(loopID)
 	}
@@ -248,10 +242,6 @@ func (b *ProjectionBuilder) OnEventWithError(event Event) (ProjectionEventResult
 		return hook(b, event), nil
 	}
 	if strings.HasPrefix(event.Type, "compaction:") {
-		// The Python reducer returns before allocating a sequence when the event
-		// does not carry a non-empty string compaction id.  Keep malformed events
-		// from consuming the global cursor so the next valid projection retains
-		// the same sequence number on both paths.
 		compactionID, valid := event.Payload["compaction_id"].(string)
 		if !valid || compactionID == "" {
 			return nil, nil
@@ -289,20 +279,12 @@ func (b *ProjectionBuilder) OnEventWithError(event Event) (ProjectionEventResult
 		if err != nil || turn == nil {
 			return nil, err
 		}
-		// A compaction is a visible historical turn, but it is not the mutable
-		// turn for its loop.  Keep it addressable by id while leaving the latest
-		// assistant snapshot in place: child-answer, workspace, and late-delivery
-		// events use those indexes to find a turn they can actually mutate.
 		b.rememberHistoricalProjection(turn)
 		return *turn, nil
 	}
 	if event.Type == "loop:ask_user_answer" {
 		return b.handleAskUserAnswer(loopID, event)
 	}
-	// These markers and patches are meaningful even when no assistant turn is
-	// currently active (for example a mode switch emitted between turns).  Keep
-	// them ahead of the active-turn gate below so replay and live delivery see
-	// the same event sequence.
 	switch event.Type {
 	case "subagent:timing":
 		if run, ok := event.Payload["run"].(RunTiming); ok {
@@ -397,8 +379,6 @@ func (b *ProjectionBuilder) OnEventWithError(event Event) (ProjectionEventResult
 
 	state := b.ActiveTurns[loopID]
 	if state == nil {
-		// Tool UI is emitted after tool:result:done, which may have finalized
-		// the owning turn already. Preserve its terminal status in that case.
 		if event.Type == "loop:tool_ui" {
 			toolID := asString(event.Payload["tool_call_id"])
 			ui := mapValue(event.Payload["ui"])
@@ -417,8 +397,6 @@ func (b *ProjectionBuilder) OnEventWithError(event Event) (ProjectionEventResult
 		if event.Type == "chat:end" {
 			delete(b.PendingMemoryInject, loopID)
 		}
-		// Special marker events intentionally have no behavior in this branch;
-		// standalone notifications were handled above.
 		return nil, nil
 	}
 
@@ -475,8 +453,6 @@ func (b *ProjectionBuilder) OnEventWithError(event Event) (ProjectionEventResult
 	case "agent:end":
 		return b.handleAgentEnd(loopID, state, event)
 	default:
-		// tool start/approval and all special branches are intentionally left
-		// for their dedicated issue.  They do not mutate ordinary turns here.
 		return nil, nil
 	}
 }
@@ -533,9 +509,6 @@ func (b *ProjectionBuilder) startTurn(loopID string, event Event) TurnProjection
 
 func (b *ProjectionBuilder) applyLateDelivery(loopID string, payload map[string]any) (ProjectionEventResult, error) {
 	targetID := asString(payload["turn_id"])
-	// A delivery acknowledgement can arrive while the turn is still active.
-	// Update the authoritative TurnState first; mutating only the last snapshot
-	// loses the metric on the next content/tool patch or finalization.
 	if active := b.ActiveTurns[loopID]; active != nil && (targetID == "" || active.TurnID == targetID) {
 		b.applyFirstTokenTiming(active, payload)
 		return b.syncPatch(active)
@@ -553,9 +526,6 @@ func (b *ProjectionBuilder) applyLateDelivery(loopID string, payload map[string]
 	copy := cloneProjection(*projection)
 	copy.Sequence = b.nextSequence()
 	copy.FirstTokenDeliveryMS = &duration
-	// An acknowledgement may refer to an older finalized turn after a newer
-	// turn has started.  Keep the historical index fresh, but never move the
-	// loop's current/latest pointer backwards.
 	b.TurnsByID[copy.TurnID] = &copy
 	if latest := b.LatestTurns[copy.LoopID]; latest != nil && latest.TurnID == copy.TurnID {
 		b.LatestTurns[copy.LoopID] = &copy
@@ -595,9 +565,6 @@ func (b *ProjectionBuilder) handleToolResultDone(loopID string, state *TurnState
 	if pycompat.Truthy(event.Payload["is_error"]) || pycompat.Truthy(event.Payload["error"]) {
 		status = ToolError
 	}
-	// Child AskUserQuestion results carry the source loop in the Python
-	// projection.  Enrich before mutating the authoritative state so both the
-	// tool call and its visible result block receive the same value.
 	if text, ok := result.(string); ok {
 		result = MaybeEnrichAskUserResult(
 			toolNameForState(state, toolCallID),
@@ -625,11 +592,6 @@ func (b *ProjectionBuilder) handleChildPause(loopID string, state *TurnState, ev
 		}
 		return b.syncPatch(state)
 	}
-	// Normalize the complete event once and pass that normalized payload down
-	// to the shared helper.  Older emitters put source_loop/child identifiers at
-	// the event level rather than inside pause_tool_data; passing the raw nested
-	// map here would silently drop those fields before the child tool result is
-	// synthesized.
 	normalizedPause, childLoopName, childToolCallID, description := NormalizeChildPause(event.Payload, loopID)
 	pending := b.PendingChildPauses[childToolCallID]
 	parentLoopName := asString(event.Payload["parent_loop_name"])
@@ -655,9 +617,6 @@ func (b *ProjectionBuilder) handleChildPause(loopID string, state *TurnState, ev
 	if childToolCallID == "" {
 		return b.syncPatch(state)
 	}
-	// NormalizeChildPause has already copied the nested object; add the
-	// fallback values selected above before ApplyChildPause performs its public
-	// (idempotent) normalization pass.
 	normalizedPause["child_loop_name"] = childLoopName
 	normalizedPause["tool_call_id"] = childToolCallID
 	if description != "" {
@@ -666,8 +625,6 @@ func (b *ProjectionBuilder) handleChildPause(loopID string, state *TurnState, ev
 	if description != "" {
 		b.LoopDescriptions[childLoopName] = description
 	}
-	// The event's loop is normally the child. If a transport reports it on the
-	// parent, use the explicit child loop to locate the authoritative state.
 	childTurn := b.ActiveTurns[childLoopName]
 	if childTurn == nil && loopID == childLoopName {
 		childTurn = state
@@ -789,10 +746,6 @@ func (b *ProjectionBuilder) handleAgentEnd(loopID string, state *TurnState, even
 	return b.finalize(loopID, status, event.Timestamp)
 }
 
-// settleSubagentRun converts one finished child run into a RunTiming attached
-// to the parent tool call. The (run_id, started_at) pair remembered from
-// agent:start wins; the payload fields are the fallback for events replayed
-// without a matching start.
 func (b *ProjectionBuilder) settleSubagentRun(loopID string, payload map[string]any) {
 	started, ok := b.activeSubagentRuns[loopID]
 	if ok {
@@ -840,8 +793,6 @@ func runStatusIsKnown(value string) bool {
 	return false
 }
 
-// runTimingFromAnnotation normalizes one detached `kind == "run_timing"`
-// record into a RunTiming plus the parent tool call it belongs to.
 func runTimingFromAnnotation(annotation, data map[string]any) (RunTiming, string, bool) {
 	runID := asString(data["run_id"])
 	scope := asString(data["scope"])
@@ -866,10 +817,6 @@ func runTimingFromAnnotation(annotation, data map[string]any) (RunTiming, string
 	}, asString(data["parent_fork_tool_call_id"]), true
 }
 
-// attachSubagentRun appends a child span to the parent tool call. It updates
-// both the authoritative active state (so later snapshots keep the span) and
-// every already-published projection that carries the call. A projection seen
-// through both the latest and the by-id index is only appended once.
 func (b *ProjectionBuilder) attachSubagentRun(parentToolCallID string, run RunTiming) {
 	if parentToolCallID == "" {
 		return
@@ -926,10 +873,6 @@ func (b *ProjectionBuilder) modeChangeContent(from, to any) map[string]string {
 }
 
 func (b *ProjectionBuilder) workspaceChangedPatch(loopID string, payload map[string]any) PatchEnvelope {
-	// A workspace change is one projection update even when it carries both the
-	// refreshed active turn and the top-level patch metadata.  Allocate one
-	// sequence and use it for both objects; consuming two sequence values makes
-	// clients treat the embedded turn as a later update than its envelope.
 	sequence := b.nextSequence()
 	data := map[string]any{}
 	workspaceChanged := map[string]any{
@@ -944,8 +887,6 @@ func (b *ProjectionBuilder) workspaceChangedPatch(loopID string, payload map[str
 			workspaceChanged["workspace_path"] = *path
 		}
 	}
-	// Files the tool changed, relative to the workspace. Absent when the tool
-	// does not know (Bash and friends); listeners then refresh everything.
 	if raw, ok := payload["paths"].([]any); ok {
 		paths := make([]string, 0, len(raw))
 		for _, item := range raw {
@@ -1152,7 +1093,6 @@ func (b *ProjectionBuilder) applyStreamTiming(state *TurnState, payload map[stri
 	if value := roundedNonNegativeIntPtr(payload["stream_duration_ms"]); value != nil {
 		state.StreamDurationMS = value
 	}
-	// The done payloads carry the real provider-request span (#2581 A1).
 	if value, ok := payload["started_at"].(string); ok && value != "" {
 		state.ModelStartedAt = &value
 	}
@@ -1225,9 +1165,6 @@ func (b *ProjectionBuilder) FlushPendingDeltas() []PatchEnvelope {
 		return nil
 	}
 	patches := make([]PatchEnvelope, 0, len(b.streamBuffers))
-	// Map iteration order is deliberately randomized by Go.  Preserve the
-	// arrival order of independent loops so a trailing flush cannot reorder
-	// Socket.IO patches relative to their source events.
 	order := append([]string(nil), b.streamBufferOrder...)
 	for _, loopID := range order {
 		buffer := b.streamBuffers[loopID]
@@ -1286,10 +1223,6 @@ func (b *ProjectionBuilder) rememberProjection(loopID string, projection *TurnPr
 	b.LastTurnIDs[loopID] = copy.TurnID
 }
 
-// rememberHistoricalProjection stores a visible projection without changing
-// the per-loop mutable-turn indexes.  Compaction turns are emitted in the
-// stream and must remain available through TurnsByID, but they cannot receive
-// patches or answer/child-pause state transitions.
 func (b *ProjectionBuilder) rememberHistoricalProjection(projection *TurnProjection) {
 	if projection == nil {
 		return
@@ -1298,10 +1231,6 @@ func (b *ProjectionBuilder) rememberHistoricalProjection(projection *TurnProject
 	b.TurnsByID[copy.TurnID] = &copy
 }
 
-// isMutableAssistantTurn distinguishes ordinary assistant snapshots from
-// visible history markers. Markers intentionally share the assistant message
-// wire envelope for client compatibility, but they cannot receive tool-result,
-// pause, or timing mutations after a reconnect.
 func isMutableAssistantTurn(turn *TurnProjection) bool {
 	if turn == nil || turn.Role != RoleAssistant || turn.Kind != KindMessage {
 		return false
@@ -1414,23 +1343,11 @@ func (b *ProjectionBuilder) Bootstrap(store any, branchTip ...*string) error {
 	}
 	entries, allEntries, _, branchSelected, entriesErr := historyEntries(store, tip)
 	if entriesErr == nil {
-		// Use the same visible merged snapshot as FromHistory. A child answer
-		// can live in a separate subagent log; collecting only the root entries
-		// would leave Bootstrap's pending map stale even though the rebuilt
-		// turns correctly show both sides as done.
 		b.PendingChildPauses = CollectPendingChildPauses(mergeChildContinuations(entries, allEntries, branchSelected))
 	}
-	// History rebuild is pure; bootstrap additionally publishes the latest
-	// projection per loop so live events can continue from the same state.
 	for i := range turns {
 		turn := cloneProjection(turns[i])
 		b.TurnsByID[turn.TurnID] = &turn
-		// Only a real assistant message is mutable after bootstrap.  History
-		// markers deliberately use RoleAssistant/KindMessage as their wire
-		// shape, so role/kind alone is not enough to identify one.  Keeping all
-		// immutable projections in TurnsByID while leaving this index pointed at
-		// the last ordinary assistant turn lets answer/workspace/late-delivery
-		// events resume the same state they had before reconnect.
 		if !isMutableAssistantTurn(&turn) {
 			continue
 		}
@@ -1498,10 +1415,6 @@ func (b *ProjectionBuilder) NewHistoryReducer(store any) (*HistoryReducer, error
 	return reducer, nil
 }
 
-// clearPendingAskUserPause finds the assistant turn that owns a child pause
-// even when a later continuation has become lastAssistant[loop]. History
-// stores child turns as independent messages, so indexing only the latest one
-// can otherwise leave the original AskUserQuestion pending after an answer.
 func clearPendingAskUserPause(projections []TurnProjection, loopID, toolCallID string) {
 	if toolCallID == "" {
 		return
@@ -1523,12 +1436,6 @@ func clearPendingAskUserPause(projections []TurnProjection, loopID, toolCallID s
 	}
 }
 
-// clearAnsweredChildPause rebuilds the same synthetic tool-result block that
-// a live child_pause emits before marking the answered call done. Without that
-// intermediate projection, a child log reconstructed after its root answer
-// has a different block shape (and often a stale pending status) from the live
-// stream. The lookup is by tool-call id rather than lastAssistant because a
-// child may have one or more continuation turns after the paused turn.
 func clearAnsweredChildPause(projections []TurnProjection, loopID, toolCallID string, pausePayload map[string]any, displayNameResolver func(string) string) {
 	if toolCallID == "" {
 		return
@@ -1578,33 +1485,14 @@ func historyEntries(store any, branchTip *string) ([]map[string]any, []map[strin
 	}
 	branchSelected := branchTip != nil
 	methodBacked := historyEntriesMethodBacked(store)
-	// A file-backed sessions.History is an immutable flat snapshot.  Unlike a
-	// live HistoryStore it cannot answer Entries(nil) from an in-memory cursor,
-	// so recover the cursor encoded by rewind_marker/activate_branch records
-	// before invoking the legacy field adapter.  Keep an explicitly supplied tip
-	// authoritative (including an explicit empty tip).
 	if branchTip == nil {
-		// A method-based store owns branch selection itself.  The optional
-		// snapshot hint is only for legacy field/slice adapters (notably
-		// sessions.History), whose Entries method is absent.
 		if !methodBacked {
 			if provider, ok := activeBranchTipProvider(store); ok {
 				branchTip = provider
-				// A snapshot provider exposes the cursor needed to select the
-				// primary chain, but old snapshots without any branch-control
-				// record still rely on the compatibility rule that directly-owned,
-				// rootless child logs remain visible.  Once a rewind/branch marker
-				// is present, the derived cursor is authoritative and child logs
-				// must be associated with that selected branch.
 				branchSelected = snapshotHasBranchControl(store)
 			}
 		}
 	}
-	// A method-backed history store owns the meaning of a nil branch tip.  In
-	// the production adapter Entries(nil) means "the active branch", while
-	// AllEntries() is the complete append-only log.  Keep child-log merging
-	// strict even when the caller did not pass an explicit tip; otherwise an
-	// abandoned rootless subagent file can leak into the selected projection.
 	if branchTip == nil && methodBacked {
 		branchSelected = true
 	}
@@ -1613,28 +1501,16 @@ func historyEntries(store any, branchTip *string) ([]map[string]any, []map[strin
 		return nil, nil, nil, branchSelected, err
 	}
 	all, _ := invokeEntries(store, "AllEntries", nil)
-	// A store without an AllEntries method still has a complete branch slice in
-	// `primary`; retain it as the starting point before adding child logs.
 	if len(all) == 0 {
 		all, _ = cloneEntries(primary)
 	}
-	// sessions.ReadHistory returns child logs in a Subagents field rather than
-	// exposing an AllEntries method. Fold those directly-owned logs into the
-	// snapshot consumed by the projection reducer; otherwise a perfectly valid
-	// history silently loses every child turn on reload.
 	if children, err := subagentEntries(store); err == nil && len(children) > 0 {
 		all = appendUniqueEntries(all, children...)
 	}
 	annotations, annotationErr := invokeEntries(store, "Annotations", nil)
 	if annotationErr != nil {
-		// Older adapters expose only AllEntries. Filter detached records from
-		// that snapshot as a safe compatibility fallback; never make a missing
-		// optional method fail history projection.
 		annotations = detachedAnnotations(all)
 	} else if len(annotations) == 0 {
-		// A few transitional stores return an empty Annotations method while
-		// still carrying records in AllEntries. Fill only when the explicit
-		// method yielded no records.
 		annotations = detachedAnnotations(all)
 	}
 	return primary, all, annotations, branchSelected, nil
@@ -1654,10 +1530,6 @@ func historyEntriesMethodBacked(store any) bool {
 	return value.MethodByName("Entries").IsValid()
 }
 
-// snapshotHasBranchControl reports whether a legacy in-memory history
-// snapshot contains an explicit branch selection boundary.  Normal message
-// entries advance the cursor but do not, by themselves, make unmarked legacy
-// child logs unsafe to display; rewind and inactive-branch records do.
 func snapshotHasBranchControl(store any) bool {
 	entries, err := invokeEntries(store, "AllEntries", nil)
 	if err != nil {
@@ -1667,10 +1539,6 @@ func snapshotHasBranchControl(store any) bool {
 		if stringOrDefault(entry["kind"], "") == "rewind_marker" {
 			return true
 		}
-		// Only an explicitly inactive entry selects an alternative branch.
-		// Deprecation bookkeeping advances the append-only cursor but does not
-		// change which legacy rootless child logs are visible; likewise
-		// activate_branch:true is the normal/default path, not a branch switch.
 		if active, present := entry["activate_branch"].(bool); present && !active {
 			return true
 		}
@@ -1678,10 +1546,6 @@ func snapshotHasBranchControl(store any) bool {
 	return false
 }
 
-// activeBranchTipProvider safely probes the optional snapshot adapter.  A
-// typed nil pointer can still satisfy the interface; avoid invoking its value
-// receiver so malformed callers receive the normal history-store error below
-// instead of a reflection panic.
 func activeBranchTipProvider(store any) (*string, bool) {
 	value := reflect.ValueOf(store)
 	if !value.IsValid() {
@@ -1699,9 +1563,6 @@ func activeBranchTipProvider(store any) (*string, bool) {
 	}
 	tip := provider.ActiveBranchTip()
 	if tip == nil {
-		// Presence of the adapter means the snapshot is authoritative.  Treat
-		// a nil result as an empty active branch rather than silently exposing
-		// the whole flat log.
 		empty := ""
 		return &empty, true
 	}
@@ -1797,7 +1658,6 @@ func invokeEntries(store any, methodName string, branchTip *string) ([]map[strin
 	}
 	method := reflect.ValueOf(store).MethodByName(methodName)
 	if !method.IsValid() {
-		// Accept a plain struct with an Entries field (sessions.History).
 		value := reflect.ValueOf(store)
 		for value.Kind() == reflect.Pointer {
 			if value.IsNil() {
@@ -1820,10 +1680,6 @@ func invokeEntries(store any, methodName string, branchTip *string) ([]map[strin
 				}
 				return applyBranchTip(entries, branchTip), nil
 			}
-			// A plain History-like struct commonly has Entries plus detached
-			// Annotations but no AllEntries field. For AllEntries, the node
-			// entries are still a useful compatibility snapshot; for
-			// Annotations an absent field must remain an optional method.
 			if methodName == "AllEntries" {
 				field = value.FieldByName("Entries")
 				if field.IsValid() && field.CanInterface() {
@@ -1931,9 +1787,6 @@ func detachedAnnotations(entries []map[string]any) []map[string]any {
 	return result
 }
 
-// applyBranchTip is used only for legacy struct/slice stores that expose all
-// nodes as a field. Method-based stores remain authoritative for branch
-// selection. A missing tip returns an unchanged ordered snapshot.
 func applyBranchTip(entries []map[string]any, branchTip *string) []map[string]any {
 	if branchTip == nil {
 		return entries
@@ -2015,26 +1868,13 @@ func mergeChildContinuations(primary, all []map[string]any, branchSelected ...bo
 	if len(all) == 0 {
 		return primary
 	}
-	// An ordinary reload has no explicit branch selection.  Keep the historical
-	// behavior of showing directly-owned rootless child logs even when older
-	// writers did not persist a fork marker.  Strict association is needed only
-	// for an explicit branch tip, where unrelated child logs from abandoned
-	// branches must be excluded.
 	strictBranch := len(branchSelected) > 0 && branchSelected[0]
 	childLoops := make(map[string]struct{})
-	// Keep track of loops that are demonstrably attached to the selected root
-	// branch.  A sessions.History snapshot stores subagent files separately;
-	// their first records are rootless (no parent_id), so blindly admitting one
-	// record per loop leaks children from abandoned branches into a rewind.
 	associatedLoops := make(map[string]struct{})
 	primaryIDs := make(map[string]struct{})
 	primaryWithoutIDs := make(map[string]struct{})
 	rootForkCalls := make(map[string]struct{})
 	pausedChildLoops := make(map[string]struct{})
-	// Index every persisted entry once.  Child logs can be linked through
-	// parent_id rather than carrying the fork marker on each row; association
-	// checks below must be able to walk that chain without rebuilding this
-	// index for every candidate.
 	entryByID := make(map[string]map[string]any, len(all))
 	for _, entry := range all {
 		if id := asString(entry["id"]); id != "" {
@@ -2068,10 +1908,6 @@ func mergeChildContinuations(primary, all []map[string]any, branchSelected ...bo
 			}
 		}
 	}
-	// A sessions.History snapshot may have child logs only in Subagents, so no
-	// non-root loop appears in the primary chain. Discover only loops that can
-	// be tied to a selected root fork/pause or to a parent chain reaching the
-	// selected root entries. Unattached rootless logs are intentionally omitted.
 	if len(childLoops) == 0 {
 		for _, entry := range all {
 			if id := asString(entry["id"]); id != "" {
@@ -2110,9 +1946,6 @@ func mergeChildContinuations(primary, all []map[string]any, branchSelected ...bo
 		}
 		_, child := childLoops[loop]
 		_, parentIncluded := included[parent]
-		// The first record in a separate subagent log has no parent_id in the
-		// root tree. Once that record is included, its own descendants are
-		// admitted through the normal parent chain.
 		rootlessChild := child && parent == ""
 		_, associated := associatedLoops[loop]
 		if !isPrimary && !(child && (parentIncluded || (rootlessChild && associated))) &&
@@ -2151,9 +1984,6 @@ func associatedRuntimeRecord(entry map[string]any, primaryIDs, rootForkCalls map
 	return parentCall != "" && ok
 }
 
-// historyToolCalls returns assistant tool-call objects from a persisted entry.
-// It deliberately accepts both the canonical {id,function:{...}} shape and
-// the flatter compatibility shape used by older fixtures.
 func historyToolCalls(entry map[string]any) []map[string]any {
 	message := mapValue(entry["message"])
 	if message == nil {
@@ -2162,9 +1992,6 @@ func historyToolCalls(entry map[string]any) []map[string]any {
 	return mapSlice(message["tool_calls"])
 }
 
-// childPauseAssociation extracts the child loop and parent fork id from a
-// persisted child_pause marker. It is kept permissive because old writers put
-// these fields either beside or inside pause_tool_data.
 func childPauseAssociation(entry map[string]any) (childLoop, parentFork string) {
 	if stringOrDefault(entry["kind"], "") != "child_pause" {
 		return "", ""
@@ -2185,8 +2012,6 @@ func childPauseAssociation(entry map[string]any) (childLoop, parentFork string) 
 	if childLoop == "" {
 		source := mapValue(payload["source_loop"])
 		if source == nil {
-			// ParseChildPauseEntry accepts the legacy layout where source_loop
-			// lives beside pause_tool_data in the enclosing data object.
 			source = mapValue(data["source_loop"])
 		}
 		childLoop = asString(source["name"])
@@ -2194,9 +2019,6 @@ func childPauseAssociation(entry map[string]any) (childLoop, parentFork string) 
 	return childLoop, parentFork
 }
 
-// childEntryParentForkID reads the parent fork marker attached to child
-// assistant messages by the fork runtime. Both the message-level private
-// field and a top-level compatibility field are accepted.
 func childEntryParentForkID(entry map[string]any) string {
 	if value := asString(entry["_parent_fork_tool_call_id"]); value != "" {
 		return value
@@ -2211,10 +2033,6 @@ func childEntryParentForkID(entry map[string]any) string {
 	return asString(message["parent_fork_tool_call_id"])
 }
 
-// childEntryAttachedToRoot reports whether a child record has an explicit
-// fork association or a parent_id chain that reaches the selected root
-// branch. The walk is cycle-safe and also handles child files whose first
-// record is rootless while a later record carries the fork marker.
 func childEntryAttachedToRoot(entry map[string]any, byID map[string]map[string]any, primaryIDs map[string]struct{}, rootForkCalls map[string]struct{}) bool {
 	if fork := childEntryParentForkID(entry); fork != "" {
 		if _, ok := rootForkCalls[fork]; ok {
@@ -2393,10 +2211,6 @@ func hasExplicitZone(value time.Time) bool {
 	if value.IsZero() {
 		return false
 	}
-	// A time.Time carrying the process-local location is the usual result of a
-	// naive runtime datetime. Any non-local location (including explicit UTC)
-	// remains aware. When parsing makes naive and UTC indistinguishable, the
-	// transport can override this inference with Event.TimestampHasZone.
 	return value.Location() != time.Local
 }
 
@@ -2407,7 +2221,6 @@ func eventHasExplicitZone(event Event) bool {
 	return hasExplicitZone(event.Timestamp)
 }
 
-// Evidence comes only from durable runner fields or the trusted replay event.
 func applyToolEvidence(calls []ToolCallProjection, id string, evidence any, status ToolCallStatus) {
 	for i := range calls {
 		if calls[i].ID == id {

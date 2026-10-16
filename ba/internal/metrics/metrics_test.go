@@ -12,14 +12,9 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/observability"
 )
 
-// renderRegistry returns the exposition text the package registry currently
-// produces. Asserting on the rendered body rather than on internal counters
-// keeps the test honest about what a scrape would actually observe.
 func renderRegistry(t *testing.T) string {
 	t.Helper()
 	recorder := httptest.NewRecorder()
-	// An empty Python URL disables the merge, so the body is only this
-	// package's own metrics.
 	Handler("").ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("metrics handler returned %d", recorder.Code)
@@ -27,8 +22,6 @@ func renderRegistry(t *testing.T) string {
 	return recorder.Body.String()
 }
 
-// requestFor builds a GET request for a path, the shape every RouteLabel input
-// reaches the middleware in.
 func requestFor(path string) *http.Request {
 	return httptest.NewRequest(http.MethodGet, path, nil)
 }
@@ -103,7 +96,6 @@ func TestHandlerMergesGoAndPythonExposition(t *testing.T) {
 	handler := Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		Handler(python.URL).ServeHTTP(w, r)
 	}))
-	// Two scrapes: the first populates the gateway's own request counter.
 	handler.ServeHTTP(httptest.NewRecorder(), requestFor("/metrics"))
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, requestFor("/metrics"))
@@ -118,8 +110,6 @@ func TestHandlerMergesGoAndPythonExposition(t *testing.T) {
 	if !strings.Contains(body, `blade_agent_http_requests_total{method="GET",route="search",status="200"} 3`) {
 		t.Fatalf("Python metrics missing from the merged body:\n%s", body)
 	}
-	// The gateway's whole family must be emitted before Python's block starts,
-	// or the family's samples interleave and Prometheus rejects the scrape.
 	goHelp := strings.Index(body, "# HELP blade_agent_go_http_requests_total ")
 	pythonHelp := strings.Index(body, "# HELP blade_agent_http_requests_total Total HTTP requests")
 	if goHelp < 0 || pythonHelp < 0 || goHelp > pythonHelp {
@@ -131,9 +121,6 @@ func TestHandlerMergesGoAndPythonExposition(t *testing.T) {
 }
 
 func TestRouteLabelBoundsCardinality(t *testing.T) {
-	// Two different sessions must reduce to one label. A per-session label is
-	// the failure this guards: the series count then grows with traffic and the
-	// gateway's memory grows with it.
 	cases := []struct {
 		path string
 		want string
@@ -168,8 +155,6 @@ func TestMergeExpositionKeepsFamiliesParseable(t *testing.T) {
 	local := "# HELP a alpha\n# TYPE a gauge\na 1\n"
 	python := "# HELP b beta\n# TYPE b counter\nb 2\n"
 	merged := mergeExposition(local, []string{python})
-	// The blank line separator is what keeps the last Go sample from running
-	// into Python's first comment; without it the whole scrape fails to parse.
 	if !strings.Contains(merged, "a 1\n\n# HELP b beta") {
 		t.Fatalf("samples and comments are not separated:\n%q", merged)
 	}
@@ -209,8 +194,6 @@ func TestMergeExpositionSumsAcrossWorkers(t *testing.T) {
 	}
 	merged := mergeExposition("", []string{worker("3"), worker("4"), worker("5")})
 
-	// One TYPE line for the family, not one per worker: a duplicate TYPE makes
-	// Prometheus reject the entire scrape.
 	if count := strings.Count(merged, "# TYPE blade_agent_http_requests_total "); count != 1 {
 		t.Fatalf("family TYPE emitted %d times, want 1:\n%s", count, merged)
 	}
@@ -334,8 +317,6 @@ func TestServeMergedDegradesWhenPythonIsDown(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	ServeMerged(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil), collector, local)
 
-	// A dead Python must not take the metrics endpoint down with it: the Go half
-	// is still the gateway's own health.
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", recorder.Code)
 	}
@@ -354,8 +335,6 @@ func TestServeMergedPropagatesLocalFailure(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	ServeMerged(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil), collector, local)
 
-	// Half an exposition is worse than a clean failure: Prometheus records a
-	// non-200 as a failed scrape and the operator sees it as up==0.
 	if recorder.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500", recorder.Code)
 	}
@@ -379,9 +358,6 @@ func TestMiddlewareRecordsStatusAndRoute(t *testing.T) {
 	if got := recorder.Body.String(); got != "teapot" {
 		t.Fatalf("body = %q, want teapot", got)
 	}
-	// The middleware must be transparent: it wraps the writer to observe the
-	// status, so a body that changed or a status that leaked from the wrapper
-	// would break every response.
 	if !strings.Contains(renderRegistry(t), `route="search"`) {
 		t.Fatal("the search route family was not recorded")
 	}
@@ -389,8 +365,6 @@ func TestMiddlewareRecordsStatusAndRoute(t *testing.T) {
 
 func TestMiddlewareCountsImplicitOKStatus(t *testing.T) {
 	handler := Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Writing without WriteHeader is a 200; the wrapper must infer it
-		// rather than recording the zero value.
 		_, _ = w.Write([]byte("ok"))
 	}))
 	recorder := httptest.NewRecorder()
@@ -402,8 +376,6 @@ func TestMiddlewareCountsImplicitOKStatus(t *testing.T) {
 }
 
 func TestMiddlewareKeepsFlusherReachable(t *testing.T) {
-	// Streaming responses depend on the wrapper exposing Flush; a wrapper that
-	// hides it turns a working stream into a buffered or broken response.
 	handler := Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		flusher, ok := w.(http.Flusher)
 		if !ok {
@@ -426,8 +398,6 @@ func TestTokenGuard(t *testing.T) {
 		t.Fatalf("status = %d, want 401 without a token", unauthorized.Code)
 	}
 
-	// Prometheus can put a parameter in the target URL but cannot set an
-	// arbitrary header, so both spellings have to work.
 	for name, request := range map[string]*http.Request{
 		"query parameter": httptest.NewRequest(http.MethodGet, "/metrics?token=s3cret", nil),
 		"bearer header":   httptest.NewRequest(http.MethodGet, "/metrics", nil),
@@ -467,8 +437,6 @@ func TestPythonMetricsURL(t *testing.T) {
 	if got := PythonMetricsURL("127.0.0.1", "18020"); got != "http://127.0.0.1:18020/metrics" {
 		t.Fatalf("PythonMetricsURL = %q", got)
 	}
-	// An empty port disables the merge instead of producing a target that would
-	// silently scrape the wrong process.
 	if got := PythonMetricsURL("127.0.0.1", ""); got != "" {
 		t.Fatalf("PythonMetricsURL with no port = %q, want empty", got)
 	}
@@ -498,7 +466,6 @@ func TestWorkerMetricsURLsFollowsTheEntrypointLayout(t *testing.T) {
 			t.Errorf("urls[%d] = %q, want %q", index, urls[index], want[index])
 		}
 	}
-	// The odd ports belong to the Go gateway and must never be scraped.
 	for _, url := range urls {
 		if strings.Contains(url, ":18021/") || strings.Contains(url, ":18023/") {
 			t.Errorf("a Go gateway port must not be scraped: %q", url)
@@ -507,14 +474,11 @@ func TestWorkerMetricsURLsFollowsTheEntrypointLayout(t *testing.T) {
 }
 
 func TestWorkerMetricsURLsEdgeCases(t *testing.T) {
-	// An unparseable or missing port yields no targets rather than a bad URL.
 	for _, port := range []string{"", "not-a-port", "0"} {
 		if urls := WorkerMetricsURLs("127.0.0.1", port, 2); len(urls) != 0 {
 			t.Errorf("port %q produced %v, want none", port, urls)
 		}
 	}
-	// A worker count below 1 still yields the primary worker: the gateway must
-	// not end up with no Python metrics because of a bad config value.
 	if urls := WorkerMetricsURLs("127.0.0.1", "18020", 0); len(urls) != 1 {
 		t.Errorf("workers=0 produced %v, want the primary worker only", urls)
 	}
@@ -557,8 +521,6 @@ func TestHandlerServesUncompressedBodyWhileMerging(t *testing.T) {
 		t.Fatalf("the merged body must not claim an encoding it does not have: %q", encoding)
 	}
 	body := recorder.Body.String()
-	// The body must be readable plaintext containing both halves. If it were
-	// gzip, this assertion would fail on the binary header.
 	if !strings.Contains(body, "py_metric 7") {
 		t.Fatalf("the python half is not present as plaintext:\n%q", body)
 	}
@@ -638,7 +600,6 @@ func TestMethodLabelIsBounded(t *testing.T) {
 			t.Errorf("extension method %q became a label value", method)
 		}
 	}
-	// All of them must have collapsed into the single bounded value.
 	if !strings.Contains(body, `method="other",route="search"`) {
 		t.Fatalf("extension methods did not collapse into \"other\":\n%s", body)
 	}
@@ -664,8 +625,6 @@ func TestAdmissionGaugeIsOrderIndependent(t *testing.T) {
 		t.Fatalf("gauge settled at %v, want 0", value)
 	}
 
-	// A gauge must not go below zero: an over-release would otherwise panic or
-	// report a nonsensical negative concurrency.
 	ObserveAdmissionActive("control", -1)
 	ObserveAdmissionActive("control", -1)
 	if value := gaugeValueFor(t, "control"); value < 0 {
@@ -673,7 +632,6 @@ func TestAdmissionGaugeIsOrderIndependent(t *testing.T) {
 	}
 }
 
-// gaugeValueFor reads one pool's current lease gauge from the rendered body.
 func gaugeValueFor(t *testing.T, group string) float64 {
 	t.Helper()
 	prefix := "blade_agent_go_http_admission_active_requests{group=\"" + group + "\"}"
@@ -719,7 +677,7 @@ func TestWorkerMetricsURLsIncludeTheDaemonWorker(t *testing.T) {
 		"http://127.0.0.1:18022/metrics",
 		"http://127.0.0.1:18024/metrics",
 		"http://127.0.0.1:18026/metrics",
-		"http://127.0.0.1:18019/metrics", // daemon worker: internalPort-1
+		"http://127.0.0.1:18019/metrics",
 	}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("WorkerMetricsURLs = %v, want %v", got, want)

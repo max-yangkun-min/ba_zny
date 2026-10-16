@@ -142,12 +142,10 @@ def _tables():
 def upgrade() -> None:
     if op.get_bind().dialect.name != "sqlite":
         return
-    # copy_from describes the frozen target, not the retired source columns.
-    # Bootstrap has already supplied every target column; all values copy intact.
     for name, table in _tables().items():
         with op.batch_alter_table(name, copy_from=table, recreate="always"):
             pass
 
 
 def downgrade() -> None:
-    pass  # Old placeholder columns have no supported consumer.
+    pass

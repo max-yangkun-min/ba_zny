@@ -112,7 +112,7 @@ def test_session_index_migration_keeps_solution_rows_template_free(
     conn.commit()
     conn.close()
 
-    _index = SessionIndex(workspace)  # 构造的迁移副作用才是本测试的断言对象
+    _index = SessionIndex(workspace)
     raw = sqlite3.connect(str(db_path))
     row = raw.execute(
         "SELECT solution_id FROM sessions WHERE id=?",
@@ -134,7 +134,6 @@ def test_session_index_persists_monotonic_sequence(tmp_path: Path) -> None:
     assert index.next_sequence("session-1") == 2
     assert index.current_sequence("session-1") == 2
 
-    # 重启后从 DB 预留水位继续：允许跳过未用完的区间，但必须严格递增。
     reopened = SessionIndex(workspace)
     assert reopened.next_sequence("session-1") > 2
 
@@ -160,9 +159,7 @@ def test_session_index_sequence_reserves_blocks(tmp_path: Path) -> None:
     block_size = SessionIndex._SEQUENCE_BLOCK_SIZE
     values = [index.next_sequence("session-1") for _ in range(block_size + 1)]
 
-    # 区间内连续无空洞，跨区间仍严格递增
     assert values == list(range(1, block_size + 2))
-    # 第一个区间预留后 DB 水位为 block_size，用尽后再预留翻倍
     raw = sqlite3.connect(str(workspace / ".sessions.db"))
     row = raw.execute(
         "SELECT last_sequence FROM sessions WHERE id=?", ("session-1",)
@@ -271,7 +268,7 @@ def test_delete_session_recovers_readonly_workspace_permissions(tmp_path: Path) 
             readonly_file.chmod(0o600)
 
     assert not (session_root / "workspace").exists()
-    assert (session_root / ".blade" / "history").is_dir()  # writer lock root survives deletion
+    assert (session_root / ".blade" / "history").is_dir()
     assert not resource_meta.exists()
 
 
@@ -302,7 +299,7 @@ def test_delete_session_keeps_local_persistent_workspace(tmp_path: Path) -> None
     assert manager.delete_session("session-1") is True
 
     assert not (manager.session_root("session-1") / "workspace").exists()
-    assert manager.history_dir("session-1").is_dir()  # Go keeps the sidecar inode
+    assert manager.history_dir("session-1").is_dir()
     assert persistent_workspace.exists()
     assert (persistent_workspace / "report.txt").read_text(
         encoding="utf-8"
@@ -327,7 +324,7 @@ def test_delete_session_keeps_all_registered_persistent_workspaces(
     assert manager.delete_session("session-1") is True
 
     assert not (manager.session_root("session-1") / "workspace").exists()
-    assert manager.history_dir("session-1").is_dir()  # Go keeps the sidecar inode
+    assert manager.history_dir("session-1").is_dir()
     assert deleted_workspace.exists()
     assert (deleted_workspace / "deleted.txt").read_text(encoding="utf-8") == "deleted"
     assert remaining_workspace.exists()
@@ -469,7 +466,6 @@ def test_latest_solution_create_only_resolves_viewer_token_for_hub_refs(
                 "intent", user_id="user-1", solution_input=CreateWithLatestSolution(ref)
             )
 
-    # 内置方案不取凭证；Hub 方案按当前用户的凭证判可见
     assert seen == [
         (BuiltinSolutionRef(name="general_chat"), None),
         (HubSolutionRef(org="blade", name="r"), "user-token"),
@@ -631,9 +627,6 @@ def test_engine_create_session_initializes_skill_data_for_skill_editor_solution(
 def test_engine_create_session_retries_on_session_id_collision(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    # SessionIndex.create() 现在经 SQLAlchemy 抛 sqlalchemy.exc.IntegrityError（而非
-    # 裸 sqlite3.IntegrityError）；这里验证 _engine_session_create.py 的重试分支
-    # 确实能捕获到新异常类型并重试，而不是让它originally未被捕获直接冒泡。
     engine = _make_engine(tmp_path)
     existing_id = "dup-session-id"
     engine.create_session("first", user_id="user-1")
@@ -780,7 +773,6 @@ def test_session_local_solution_survives_restart(
         == "uploaded prompt"
     )
 
-    # 模拟 Server 重启丢失 session-local 内存，随后只能从会话快照恢复。
     engine._session_local_solutions.pop(session_id, None)
 
     restored = engine.get_session_solution(session_id)
@@ -1649,8 +1641,6 @@ def test_engine_default_session_uses_general_chat_solution(tmp_path: Path) -> No
     assert not (
         engine.session_manager.blade_meta_dir(session_id) / "session-solution"
     ).exists()
-    # 最新 PromptBuilder 约定业务 Solution 才接管完整 prompt；
-    # general_chat 保持空快照并继续使用平台默认 prompt。
     assert snapshot["prompt_source"] == ""
     system_prompt, _model, _thinking = engine._build_session_prompt_context(session_id)
     assert "## 行为约束" in system_prompt
@@ -1678,11 +1668,6 @@ def test_engine_default_template_alias_uses_general_chat_solution(
     assert info.biz_role_id == "default"
 
 
-# ---------------------------------------------------------------------------
-# PR3 · Engine.get_tasks：历史回放 Task 数组
-# ---------------------------------------------------------------------------
-
-
 def test_engine_get_tasks_returns_empty_when_no_plan_status_in_history(
     tmp_path: Path,
 ) -> None:
@@ -1701,7 +1686,6 @@ def test_engine_get_tasks_flattens_plan_yaml_from_history(tmp_path: Path) -> Non
     engine, _workspace = _build_engine(tmp_path)
     session_id = engine.create_session("intent", user_id="u1")
 
-    # 模拟 planning 结束后 finalize_planning 写入的 plan_status 事件
     history = engine.session_manager.history_store(session_id)
     plan_yaml = (
         "title: demo\n"
@@ -1727,13 +1711,10 @@ def test_engine_get_tasks_flattens_plan_yaml_from_history(tmp_path: Path) -> Non
     )
 
     tasks = engine.get_tasks(session_id)
-    # DFS 展平：[1, 1.1, 2]
     assert [t["number"] for t in tasks] == ["1", "1.1", "2"]
-    # running → in_progress 状态映射
     assert tasks[0]["status"] == "in_progress"
     assert tasks[1]["status"] == "pending"
     assert tasks[2]["status"] == "done"
-    # 每条 task 都带 goal（来自 step.label）
     assert tasks[0]["goal"] == "first"
     assert tasks[2]["goal"] == "second"
 
@@ -1744,8 +1725,6 @@ def _bind_test_history_writer(monkeypatch):
     initialize = SessionManager.__init__
     def initialize_with_writer(self, *args, **kwargs):
         initialize(self, *args, **kwargs)
-        # Share the explicit unit owner: CAS failure never purges files, and
-        # its real ORM/files callback remains inside the local history guard.
         stub = Engine.__new__(Engine)
         stub._session_manager = self
         bind_offline_history(self, maintenance_owner=stub)

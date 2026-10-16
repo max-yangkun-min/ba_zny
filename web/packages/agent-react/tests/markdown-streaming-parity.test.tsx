@@ -50,8 +50,6 @@ function extractInlineFormatting(container: HTMLElement, options: { confirmedOnl
     del: [...container.querySelectorAll('del, [data-streamdown="strikethrough"]')]
       .filter(isConfirmed)
       .map((el) => el.textContent),
-    // 行内代码可能出现在代码块的 <pre><code> 里，只看不在 <pre> 里的
-    // <code>，避免代码块本身的控件差异干扰。
     inlineCode: [...container.querySelectorAll('code, [data-streamdown="inline-code"]')]
       .filter((el) => !el.closest("pre"))
       .filter(isConfirmed)
@@ -60,15 +58,7 @@ function extractInlineFormatting(container: HTMLElement, options: { confirmedOnl
   }
 }
 
-/** 文档写完（不存在未闭合标记，healTail 不需要补任何东西）时，两边对
- * "结构上到底是不是加粗/斜体/删除线/行内代码/链接"这个判断必须一致。
- * 这是真正决定正确性的地方——时机差异是预期之内的，结构判断分歧才是 bug。 */
 function assertFinalStateParity(name: string, document: string) {
-  // 用 static（非流式）模式渲染完整文档——streaming 模式下 streamdown
-  // 自己的"未闭合标记"启发式一次性喂入完整字符串会有节点错乱的已知问题
-  // （比如把后面所有加粗都判断成未闭合），跟增量健壮性无关，不是这里要
-  // 验证的对象；static 模式两边都是对"完整文档"做一次性标准解析，才是
-  // 公平的结构判断对照。
   const streamdownRender = render(
     <Streamdown mode="static" plugins={{ cjk }}>
       {document}
@@ -77,7 +67,6 @@ function assertFinalStateParity(name: string, document: string) {
   const newRender = render(<MarkdownRenderer mode="static">{document}</MarkdownRenderer>)
   try {
     const expected = extractInlineFormatting(streamdownRender.container)
-    // 删除线语法已移除，不再沿用 streamdown 的删除线结构。
     expected.del = []
     const actual = extractInlineFormatting(newRender.container)
     if (document.includes("~~")) expect(newRender.container.textContent).toContain("~~")
@@ -88,13 +77,6 @@ function assertFinalStateParity(name: string, document: string) {
   }
 }
 
-/** 逐字符推进，只看自己的渲染结果：任何一步里"已确认（非 pending）"的
- * 加粗/斜体/删除线/行内代码，到了下一步必须原样还在（同样的文字、同样
- * 数量，不会消失也不会变成别的）——这是"已输出就代表固定了，不应该出现
- * 格式上的变化"这条硬约束的可验证版本。链接只在真正解析出 `(url)` 后才
- * 会出现，出现时已经是确定形态，同样纳入这条不变量。 */
-/** 按 JSON 序列化后的值分组计数——多重集比较用，避免"少了一个又多了一个
- * 内容相同的元素"被 `.some()` 式的存在性检查误判为没有变化。 */
 function countByValue(items: unknown[]): Map<string, number> {
   const counts = new Map<string, number>()
   for (const item of items) {
@@ -129,9 +111,6 @@ function assertConfirmedFormattingIsMonotonic(name: string, document: string) {
   }
 }
 
-/** 覆盖尽量多的真实场景组合：多处加粗/斜体交替、加粗紧跟着另一个加粗、
- * 加粗内部还有行内代码、链接夹在加粗里、删除线、CJK 标点紧贴标记两侧
- * （中文场景没有空格分隔，边界判定更容易出错）。 */
 const PARITY_CORPUS: Record<string, string> = {
   单个加粗: "这是**一处加粗内容**，后面还有更多文字。",
   多个加粗依次出现: "第一个**加粗一**，然后第二个**加粗二**，最后正常结尾。",

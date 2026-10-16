@@ -1,4 +1,3 @@
-// Package tools dispatches ordinary chat tools to their execution owner.
 package tools
 
 import (
@@ -242,7 +241,6 @@ func environmentError(err error) loop.ToolResult {
 	return toolError(err.Error())
 }
 
-// A missing commit acknowledgement must not look like a safe-to-retry write.
 func fileMutationError(err error) loop.ToolResult {
 	result := environmentError(err)
 	if !result.Interrupted && errors.Is(err, execution.ErrResultUnknown) {
@@ -383,9 +381,6 @@ func (d *Dispatcher) command(ctx context.Context, command, cwd string, timeout t
 	return loop.ToolResult{Output: message, IsError: result.TimedOut || result.ExitCode != nil && *result.ExitCode != 0, Truncated: result.Truncated}
 }
 
-// Sandbox execution streams chunks before returning the complete output.
-// The final result is authoritative; appending it to streamed chunks would
-// duplicate every Bash, hook, and command result in the model context.
 func completedOutput(final, streamed string) string {
 	if final != "" {
 		return final
@@ -411,7 +406,6 @@ func (d *Dispatcher) resolvePath(path string) string {
 func (d *Dispatcher) resolvePathWithEnv(path string, env map[string]string) string {
 	home := d.spec.RuntimeHome
 	if home == "" {
-		// Older persisted sandbox runs lack runtime_home.
 		home = "/root"
 	}
 	if configuredHome := env["HOME"]; configuredHome != "" {
@@ -537,13 +531,10 @@ func (d *Dispatcher) grep(ctx context.Context, callID string, args map[string]an
 		if line == "" {
 			continue
 		}
-		// Skip the drive-letter colon, but retain it in the returned path.
 		prefix := ""
 
 		parts := strings.SplitN(line, ":", 3)
 
-		// Both POSIX producers separate filenames with NUL, so colons
-		// in a filename cannot be mistaken for the line number.
 		filename, match, ok := strings.Cut(line, "\x00")
 		if !ok {
 			continue

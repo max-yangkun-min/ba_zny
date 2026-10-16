@@ -107,7 +107,6 @@ export function LLMObservationPage() {
     }))
   }, [data])
 
-  // hooks 必须在提前返回之前调用完，否则权限变化时 hook 数量不一致会让组件崩溃
   if (!isAdmin) return <Redirect to="/chat" />
 
   const summary = data?.summary
@@ -118,7 +117,6 @@ export function LLMObservationPage() {
       <div className="flex items-center justify-between border-b border-border px-6 py-4">
         <h1 className="text-lg font-semibold">LLM 观测</h1>
         <div className="flex items-center gap-2">
-          {/* 单选再点一次会变成空串：这里不存在「都不选」，忽略它 */}
           <ToggleGroup
             type="single"
             aria-label="时间范围"

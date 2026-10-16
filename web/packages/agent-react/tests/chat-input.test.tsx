@@ -3,7 +3,6 @@ import { useState } from "react"
 import { describe, expect, it, vi } from "vitest"
 import { ChatInput } from "../src/components/ChatInput"
 
-/** 受控包装：把内部 value 状态补上，专注测交互行为。 */
 function Harness({
   onSend = () => true,
   onStop = () => {},
@@ -190,14 +189,10 @@ describe("ChatInput", () => {
 })
 
 describe("队列面板占位时输入框与它拼成一条轮廓", () => {
-  // 面板比输入框窄，上角留着圆弧会从两侧露出尖角。ChatPanel 把"面板占位且与输入框相邻"
-  // 算成 mergesWithPanelAbove 传下来（见 tests/chat/ChatPanel.test.tsx），这里测输入框自己的表现。
   it("面板占位时去掉上内边距并收起全宽上边框", () => {
     render(<ChatInput value="" onValueChange={() => {}} onSend={() => true} onStop={() => {}} isStreaming={false} mergesWithPanelAbove />)
     const input = document.querySelector(".blade-chat-input") as HTMLElement | null
     expect(input?.className ?? "").toContain("pt-0")
-    // 走内联 CSS 变量而不是 `border-t-0`：上边框只由 style.css 读这个变量的那条规则给，
-    // 元素上不挂边框工具类（见 ChatInput 里的说明）。
     expect(input?.style.getPropertyValue("--blade-chat-input-top-border")).toBe("0")
   })
 

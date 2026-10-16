@@ -53,8 +53,5 @@ describe("嵌套的分组卡片", () => {
     expect(html).toContain("group-open/context-group:rotate-180")
     expect(html).toContain("group-open/context-card:rotate-180")
 
-    // 打包样式表那侧的同一个问题（`.blade-chat-context-card[open] .chevron`
-    // 后代选择器）在 src/style.css 里收窄成了直接子代选择器，那是纯 CSS 字符串
-    // 改动，读一眼就能确认，不在这里配断言。
   })
 })

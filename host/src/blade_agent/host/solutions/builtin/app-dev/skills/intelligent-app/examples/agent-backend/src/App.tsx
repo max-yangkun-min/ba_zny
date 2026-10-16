@@ -1,5 +1,3 @@
-// 示例只负责拼装：左边业务区是你自己的界面，右边直接用 AgentChatPanel 组件。
-// 和模式一的差别只有两处：多了"重开一段对话"，以及历史归智能体的会话管（不用覆盖请求体）。
 import { useRef, useState } from "react"
 import { AgentChatPanel, type AgentChatPanelHandle } from "./components/AgentChatPanel"
 

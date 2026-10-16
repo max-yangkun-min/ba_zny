@@ -28,8 +28,6 @@ logger = logging.getLogger(__name__)
 
 LABEL_SESSION = "blade.session_id"
 LABEL_TYPE = "blade.sandbox_type"
-# Published app containers intentionally reuse blade.session_id for ownership,
-# but their lifecycle is managed by DeployManager, not sandbox orphan reaping.
 LABEL_DEPLOY = "blade.deploy"
 _STOPPED_PERSISTENT_RETENTION_SEC = 24 * 60 * 60
 
@@ -115,10 +113,6 @@ async def reap_orphans(
     if release_port_block is not None and port_lock_root is None:
         raise ValueError("port_lock_root is required when releasing port blocks")
 
-    # 进程级共享客户端：每次扫描都 docker.from_env() 会向 daemon 发一次版本协商
-    # 请求（实测中位 12.9 ms），而这是周期任务，它整个握手都落在事件循环上。
-    # 共享客户端只在进程内首次构造一次，且构造本身也放到 Docker 线程池上。
-    # 客户端归进程所有，这里不再 close——连接池由它自己复用。
     try:
         client = await docker_to_thread(get_process_docker_client)
     except Exception as exc:
@@ -185,7 +179,6 @@ async def cleanup_legacy_containers(
             if labels.get(LABEL_PERSISTENT) != "true" and container.status == "running":
                 continue
             try:
-                # A publishing upgrade candidate must never be force-removed.
                 await run_async_cancellation_safe(docker_to_thread(
                     container.remove, **({} if container.name.startswith("blade-upgrade-") else {"force": True})
                 ))
@@ -219,7 +212,6 @@ async def _reap_containers(
     from ..sessions.anonymous import anonymous_session_id
 
     for container in containers:
-        # Anonymous sandboxes remain retained until a cleanup policy is agreed.
         if anonymous_session_id(container.labels.get(LABEL_USER_ID)):
             skipped += 1
             continue
@@ -227,8 +219,6 @@ async def _reap_containers(
             skipped += 1
             continue
 
-        # Sleeping containers use Docker's stop timestamp, not the last activity
-        # heartbeat: a sandbox may be stopped only moments after an old heartbeat.
         if (
             container.labels.get(LABEL_PERSISTENT) == "true"
             and container.status in {"created", "exited"}
@@ -293,7 +283,6 @@ async def _reap_containers(
                         if not idle:
                             skipped += 1
                             continue
-                        # 拿到锁后重新读取心跳，避免 ensure 在锁外刚刚更新过。
                         try:
                             await docker_to_thread(container.reload)
                         except docker.errors.NotFound:
@@ -306,8 +295,6 @@ async def _reap_containers(
                             skipped += 1
                             continue
                         if container.status == "running":
-                            # 停掉即"休眠"：代理推导端点时看到容器存在但没在跑
-                            # 就报 410，不需要额外写标记文件。
                             await run_async_cancellation_safe(docker_to_thread(container.stop, timeout=10))
                             reaped += 1
                             logger.info(
@@ -321,12 +308,9 @@ async def _reap_containers(
                         else:
                             skipped += 1
                         continue
-                # 缺 user_id 时无法拿锁，保守跳过避免误停。
                 skipped += 1
                 continue
 
-            # Temporary runs hold the same session lock; a stale heartbeat alone
-            # cannot authorize killing a still-active Go run.
             user_id = container.labels.get(LABEL_USER_ID) or ""
             async with (user_port_lifecycle_lock(port_lock_root or Path.cwd(), user_id),
                         idle_user_histories(user_id, history_paths_for_user) as idle):

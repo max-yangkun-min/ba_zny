@@ -26,8 +26,6 @@ from starlette.websockets import WebSocketDisconnect
 
 logger = logging.getLogger(__name__)
 
-# 必须小于 blade CLI 的 HTTP 超时（30s），保证超时由 server 以 504 语义返回，
-# 而不是 CLI 先断连报网络错误
 COMMAND_TIMEOUT_SECONDS = 25.0
 
 SendFn = Callable[[dict[str, Any]], Awaitable[None]]
@@ -97,7 +95,6 @@ class BrowserChannelManager:
         self._tab_index: dict[tuple[str, str, int], str] = {}
         self._pending: dict[str, _PendingCommand] = {}
 
-    # ---------- 连接生命周期 ----------
 
     def register_client(
         self, user_id: str, client_id: str, send: SendFn, build_id: str | None = None
@@ -109,7 +106,7 @@ class BrowserChannelManager:
     def unregister_client(self, client: BrowserClient) -> None:
         user_clients = self._clients.get(client.user_id, {})
         if user_clients.get(client.client_id) is not client:
-            return  # 同 client_id 的新连接已顶替，旧连接的清理不再生效
+            return
         user_clients.pop(client.client_id, None)
         if not user_clients:
             self._clients.pop(client.user_id, None)
@@ -124,7 +121,6 @@ class BrowserChannelManager:
         ]:
             self._remove_binding(session_id)
 
-    # ---------- 绑定管理（均由插件消息触发） ----------
 
     async def restore_bindings(
         self, client: BrowserClient, bindings: list[dict[str, Any]]
@@ -174,7 +170,7 @@ class BrowserChannelManager:
 
         for old in displaced:
             if old.client_id == client.client_id and old.tab_id == tab_id:
-                continue  # 同一 tab 重新绑定，不算接管
+                continue
             self._fail_pending(
                 lambda p, sid=old.session_id: p.session_id == sid,
                 BrowserChannelError(
@@ -219,7 +215,6 @@ class BrowserChannelManager:
         if binding is not None:
             self._tab_index.pop((binding.user_id, binding.client_id, binding.tab_id), None)
 
-    # ---------- 命令下发 ----------
 
     async def send_command(
         self,
@@ -286,10 +281,6 @@ class BrowserChannelManager:
                 f"浏览器插件 {int(timeout)} 秒内未返回结果。页面可能卡住，可用 screenshot 查看状态。",
             ) from None
         except (OSError, RuntimeError, WebSocketDisconnect) as exc:
-            # WebSocket 断线与 receive loop 的 unregister 不是原子操作：命令
-            # 可能刚选中一个 client，send_json 才发现底层连接已关闭。这个
-            # 竞态属于插件离线，不应冒成未处理异常（REST 500/Sentry），也
-            # 不应让 CLI 等满 25 秒才得到 command_timeout。
             logger.info(
                 "browser command send failed; treating client as offline user=%s client=%s: %s",
                 client.user_id,
@@ -297,10 +288,6 @@ class BrowserChannelManager:
                 exc,
             )
             self.unregister_client(client)
-            # unregister_client() fails this command's future together with any
-            # other in-flight commands. Consume that exception before replacing
-            # it with the send-side error, otherwise asyncio reports an
-            # un-retrieved Future exception for every disconnect race.
             if future.done() and not future.cancelled():
                 future.exception()
             raise _offline_error() from exc
@@ -355,7 +342,6 @@ class BrowserChannelManager:
             raise _offline_error()
         return max(clients.values(), key=lambda c: c.connected_at)
 
-    # ---------- 状态查询 ----------
 
     def status(self, *, user_id: str, session_id: str) -> dict[str, Any]:
         clients = [

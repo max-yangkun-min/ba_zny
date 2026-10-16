@@ -12,7 +12,6 @@ from blade_agent.server import deps
 from blade_agent.server.computer_transfer_store import ComputerTransferStore
 from blade_agent.server.routes import computer_transfers
 
-# 复用隔壁的夹具：server/tests 不是包，用绝对导入（pytest 会把测试目录放进 sys.path）
 from test_remote_computers_routes import FakeRegistry, _harness, _instance
 
 
@@ -41,9 +40,6 @@ def _start_push(client, size: int, digest: str | None = None):  # noqa: ANN202
     return client.post(
         "/api/sessions/s1/computers/dmi_1/transfers", json=body
     )
-
-
-# ---- push：CLI 上传，电脑来取 ----
 
 
 def test_push_uploads_in_chunks_and_reports_the_resume_point(env) -> None:
@@ -89,11 +85,10 @@ def test_commit_hands_the_file_to_the_computer(env) -> None:
     client.put(f"{base}/chunk?offset=0", content=payload)
 
     delivering = client.post(f"{base}/commit").json()
-    # 只等一个应答；真正落盘在那台电脑上后台跑，完成由它回报
     assert delivering["state"] == "delivering"
     assert "transfer_pull" in registry.methods()
     params = registry.params_for("transfer_pull")
-    assert params["path"] == "/Users/kim/a.bin"  # 相对路径钉在主目录上
+    assert params["path"] == "/Users/kim/a.bin"
     assert params["token"]
 
     token = transfers.get(transfer["id"]).token
@@ -126,9 +121,6 @@ def test_commit_catches_corruption_before_delivering(env) -> None:
     assert response.status_code == 409
     assert "校验和" in response.json()["detail"]
     assert "transfer_pull" not in registry.methods()
-
-
-# ---- pull：电脑上传，CLI 来取 ----
 
 
 def test_pull_asks_the_computer_to_push_and_serves_the_result(env) -> None:
@@ -177,9 +169,6 @@ def test_pull_rejects_a_directory(env) -> None:
     )
     assert response.status_code == 400
     assert "打包" in response.json()["detail"]
-
-
-# ---- 票据 ----
 
 
 def test_daemon_endpoints_reject_a_wrong_token(env) -> None:
@@ -251,9 +240,6 @@ def test_daemon_can_report_failure_instead_of_leaving_the_cli_polling(env) -> No
     assert "磁盘满了" in state["error"]
 
 
-# ---- 归属隔离 ----
-
-
 def test_another_session_cannot_touch_the_transfer(env) -> None:
     client, _, _ = env
     transfer = _start_push(client, 3).json()
@@ -268,9 +254,6 @@ def test_delete_cleans_up_the_temp_file(env) -> None:
     assert path.exists()
     client.delete(f"/api/sessions/s1/computers/dmi_1/transfers/{transfer['id']}")
     assert not path.exists()
-
-
-# ---- review 修复的回归钉子 ----
 
 
 def test_transfer_is_bound_to_its_computer(tmp_path: Path) -> None:
@@ -296,7 +279,6 @@ def test_transfer_is_bound_to_its_computer(tmp_path: Path) -> None:
         json={"direction": "push", "remote_path": "a.bin", "size": 3},
     ).json()
 
-    # 同一个会话，换一台电脑的地址
     wrong = harness.client.get(
         f"/api/sessions/s1/computers/dmi_2/transfers/{created['id']}"
     )
@@ -363,11 +345,9 @@ def test_reads_keep_a_transfer_out_of_the_idle_sweep(env) -> None:
         content=b"hello",
     )
 
-    # 假装它已经闲置很久了
     transfer = transfers.get(created["id"])
     transfer.updated_at = _now() - TRANSFER_IDLE_TIMEOUT - timedelta(minutes=1)
 
-    # 一次读应该把它拉回"活动"
     client.get(
         f"/api/sessions/s1/computers/dmi_1/transfers/{created['id']}/content?offset=0&length=5"
     )

@@ -69,7 +69,6 @@ class EngineSessionCreateMixin:
         try:
             value = resolver()
         except Exception:
-            # Version metadata is observational only and must never block a session.
             return None
         if value is None:
             return None
@@ -183,16 +182,9 @@ class EngineSessionCreateMixin:
                     solution=session_solution,
                     solution_identity=identity,
                 )
-        # HTTP/SDK callers always provide the authenticated user. A stable
-        # local owner keeps direct Engine embedding and unit tests usable.
         user_id = user_id or "-1"
         if model is None or not model.strip():
             model = self.resolve_default_model(user_id)
-        # session_solution 是调用方已经加载好的 Solution 实例(例如 solution
-        # test session 端点从 source sandbox 加载出来的草稿),优先用它做
-        # session-bound lookup,跳过 ``reload_solution_registry()`` 之后
-        # 又从 registry 重新 .get 的路径 —— 那个路径会因为 reload 丢掉
-        # 草稿而返回 None,导致测试会话刚开起来就 unknown solution_id。
         persist_session_solution = isinstance(solution_input, CreateWithSolutionPackage)
         if isinstance(solution_input, CreateFromSessionSnapshot):
             persist_session_solution = not isinstance(
@@ -206,7 +198,6 @@ class EngineSessionCreateMixin:
             solution = solution_input.solution
             solution_identity = solution_input.solution_identity
         elif isinstance(solution_input, CreateWithLatestSolution):
-            # 只有 Hub 方案要按当前用户判可见；内置方案不提前取凭证
             if (
                 registry_token is None
                 and user_id
@@ -242,11 +233,7 @@ class EngineSessionCreateMixin:
                 resolved_biz_role_id = self._resolve_solution_biz_role(
                     solution, biz_role_id
                 )
-            # Validate against the existing builtin catalog or the user's installed Hub skill.
             if materialize_workspace and user_id:
-                # Select the authoritative home before SessionManager can
-                # materialize any workspace. Keep this inside the staged
-                # solution cleanup scope so a failed lookup cannot leak it.
                 self._ensure_user_home(user_id)
         except Exception:
             if solution is not None:
@@ -289,9 +276,6 @@ class EngineSessionCreateMixin:
                         chat_group_id=chat_group_id,
                     )
                 except IntegrityError as exc:
-                    # sessions 表除 id 主键外无其它约束，这里的 IntegrityError
-                    # 只可能是 session_id 撞车——按 dialect 拼消息不可移植，
-                    # 直接当唯一冲突重试即可。
                     if session_id is not None or attempt == attempts - 1:
                         raise RuntimeError(
                             "无法分配唯一的会话 ID"
@@ -306,11 +290,6 @@ class EngineSessionCreateMixin:
         if created_session_id is None:
             raise RuntimeError("创建会话失败")
         session_id = created_session_id
-        # 草稿 solution 挂到 session-local 字典,后续 _run_chat /
-        # _is_registry_allowed / fork 等路径都从 get_session_solution() 优先
-        # 读这里,绕过 reload_solution_registry() 把草稿丢掉的问题。
-        # 显式传入的草稿和从 Hub 刚下载的方案都绑定到会话快照；BA 内置方案继续
-        # 直接读取镜像内资源，不做无意义复制。
         if persist_session_solution and solution is not None:
             self._session_local_solutions[session_id] = solution
         try:
@@ -324,8 +303,6 @@ class EngineSessionCreateMixin:
                     session_id,
                     self._session_manager.user_workspace(session_id),
                 )
-            # 用户文件写入持久 Workspace；Skill 运行副本写入 ~/.blade/runtime，
-            # 两者不能再依赖同一个 session_dir 子目录。
             user_workspace = self._session_manager.sandbox_workspace_for_session(
                 session_id
             )
@@ -462,8 +439,6 @@ class EngineSessionCreateMixin:
             else:
                 shutil.rmtree(target)
         shutil.copytree(source, target, symlinks=True)
-        # 后续运行必须读取会话自己的固定版本，不能继续引用会被下一次 Hub 刷新
-        # 覆盖的 BA 公共下载目录。
         rebound_solution = self._solution_registry.load_snapshot(
             solution.id,
             target,
@@ -500,7 +475,6 @@ class EngineSessionCreateMixin:
 
         def publish() -> None:
             if commit_configuration is not None:
-                # The configuration callback owns its full publication boundary.
                 replace()
                 return
             if self._session_manager.index.get(session_id) is None:
@@ -514,8 +488,6 @@ class EngineSessionCreateMixin:
                 try:
                     replace()
                 finally:
-                    # A standalone reset changes actual fields without claiming
-                    # a configuration version. Invalidate caches and preparations.
                     write_private_json(path, {**metadata, "publication_generation": generation + 1})
 
         self.run_session_skill_mutation(session_id, publish)
@@ -541,8 +513,6 @@ class EngineSessionCreateMixin:
             biz_role_id,
         )
 
-        # Preservation is a domain guarantee, including direct callers that
-        # did not pass through configuration's earlier Solution pre-read.
         previous_solution = self._read_session_solution(session_id) if preserve_user_skills else None
         is_builtin = isinstance(solution_identity.source_ref, BuiltinSolutionRef)
         solution_target = (
@@ -600,14 +570,10 @@ class EngineSessionCreateMixin:
                 manifest_path = skill_target / ".sources.json"
                 manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
                 if "solution_managed_skills" not in manifest:
-                    # Pre-upgrade snapshots recorded only the basic manifest.
-                    # The bound Solution defines ownership; stage the new manifest
-                    # without modifying the old tree until publication succeeds.
                     old_info = self._session_manager.index.get(session_id)
                     if old_info is None:
                         raise ValueError("找不到会话的旧技能信息")
                     if old_info.solution_identity is None:
-                        # With no declaration, every existing Skill is user-owned.
                         old_managed = set()
                     elif previous_solution is None:
                         raise ValueError("无法从会话方案确定旧技能的管理路径")
@@ -797,9 +763,6 @@ class EngineSessionCreateMixin:
             if callable(runtime_path)
             else str(staged_solution_dir)
         )
-        # 持久 session 下 workspace_dir 是 user 级共享路径，落到 _runtime_for_path
-        # 时无法从 path 反推 session_id（会主动 raise）。必须先 activate_session
-        # 让 contextvar 提供真实 session_id。
         activate = getattr(runtime, "activate_session", None)
         scope = activate(session_id) if callable(activate) else contextlib.nullcontext()
         with scope:

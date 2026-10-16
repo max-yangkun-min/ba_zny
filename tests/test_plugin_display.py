@@ -88,9 +88,6 @@ def index(tmp_path):
     return result
 
 
-# ------------------------------------------------------------ 声明解析
-
-
 def test_display_metadata_is_read_from_the_agent_namespace():
     display = read_plugin_display(
         manifest(display_name="演示数据中心", icon="assets/icon.png").encode()
@@ -101,7 +98,6 @@ def test_display_metadata_is_read_from_the_agent_namespace():
 def test_absent_or_foreign_metadata_falls_back_to_the_technical_id():
     assert read_plugin_display(manifest().encode()) == PluginDisplay()
     assert read_plugin_display(b"{not json") == PluginDisplay()
-    # 别的命名空间不是插件的展示协议
     other = json.dumps({
         "$schema": MANIFEST_DIALECT,
         "name": "demo",
@@ -141,9 +137,6 @@ def test_icon_token_is_absent_without_an_icon():
     assert icon_token(PluginDisplay(icon="icon.png"), "") == "icon.png"
 
 
-# ------------------------------------------------------------ 图标读取
-
-
 def test_package_icon_is_served_with_a_type_from_its_magic_bytes(tmp_path):
     (tmp_path / "icon.png").write_bytes(PNG)
     icon = read_plugin_icon(tmp_path, "icon.png")
@@ -168,15 +161,11 @@ def test_icon_is_refused_when_it_escapes_or_is_not_an_image(tmp_path):
         read_plugin_icon(package, "link.png")
     with pytest.raises(PluginDisplayError):
         read_plugin_icon(package, "notes.txt")
-    # SVG 需要单独的交付语义，本期按无效图标回退通用图标
     with pytest.raises(PluginDisplayError):
         read_plugin_icon(package, "vector.svg")
     for missing in ("missing.png", "/etc/passwd"):
         with pytest.raises(PluginDisplayError):
             read_plugin_icon(package, missing)
-
-
-# ------------------------------------------------------------ 列表与接口
 
 
 @pytest.mark.asyncio
@@ -238,7 +227,6 @@ async def test_display_fields_never_leak_into_activation_or_paths(tmp_path, inde
 
     assert result["name"] == "demo"
     assert "display_name" not in result and "icon" not in result
-    # 技术 ID 仍然是唯一的路径与授权身份
     assert runtime.store_for("s1").dir("plugins", "demo").is_dir()
 
 
@@ -264,9 +252,6 @@ async def test_same_display_name_different_ids_stay_separate(tmp_path, index):
     assert listed["crm-a"]["icon"] != listed["crm-b"]["icon"]
     assert runtime.plugin_icon("s1", "crm-a").content == runtime.plugin_icon("s1", "crm-b").content
     assert index.get_plugin_selection("s1") == {"crm-a", "crm-b"}
-
-
-# ------------------------------------------------------------ REST
 
 
 @pytest.mark.asyncio

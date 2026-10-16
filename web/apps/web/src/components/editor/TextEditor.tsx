@@ -19,7 +19,6 @@ import { fetchSessionFileText, setSessionFileText } from "@/lib/session-file-que
 
 export type EditorSaveStatus = "idle" | "saving" | "saved" | "error"
 
-/** 工具栏插槽拿到的编辑状态：技能编辑器用下面的默认工具栏，方案编辑器传自己的。 */
 export interface TextEditorToolbarState {
   file: OpenedFile
   saveStatus: EditorSaveStatus
@@ -31,9 +30,7 @@ export interface TextEditorToolbarState {
 interface TextEditorProps {
   sessionId: string
   defaultFilePath?: string
-  /** 不传时用技能编辑器的工具栏，保存失败弹 toast；传了由调用方自己展示保存状态。 */
   renderToolbar?: (state: TextEditorToolbarState) => ReactNode
-  /** 文件标签页上的「未保存」标记。 */
   dirtyMark?: ReactNode
 }
 
@@ -105,10 +102,6 @@ function SkillEditorToolbar({ file, saveStatus, save }: TextEditorToolbarState) 
 
 const DEFAULT_DIRTY_MARK = <span className="shrink-0 text-emerald-400">●</span>
 
-/**
- * 会话工作区文件的文本编辑器：技能编辑器与方案编辑器共用这一份（打开默认文件、标签页、
- * 保存、Ctrl+S、放弃编辑），差别只在工具栏与未保存标记。
- */
 export function TextEditor({
   sessionId,
   defaultFilePath,
@@ -135,12 +128,10 @@ export function TextEditor({
   const editorContainerRef = useRef<HTMLDivElement>(null)
   const defaultFileRequestRef = useRef<string | null>(null)
 
-  // Get files for current session
   const sessionFiles = Object.entries(openedFiles)
     .filter(([key]) => key.startsWith(`${sessionId}:`))
     .map(([, file]) => file)
 
-  // Get current file - check if activeFile belongs to current session
   const currentFile =
     activeFile?.startsWith(`${sessionId}:`) ? openedFiles[activeFile] : null
   const defaultFileKey = defaultFilePath ? `${sessionId}:${defaultFilePath}` : null
@@ -166,11 +157,6 @@ export function TextEditor({
       openFile(sessionId, defaultFilePath, "", true)
     }
 
-    // fetch 不绑定 effect cleanup:openFile/setActiveFile 会改 store 触发本 effect 重跑,
-    // 若用 cleanup 的 cancelled 标记取消,会误杀这次正在进行的 fetch,导致内容永远加载
-    // 不出来(竞态——表现为进文本编辑卡在「等待内容加载」,手动点一次文件才好)。
-    // 改用 defaultFileRequestRef 守卫:fetch 完成时只要这次请求仍是当前请求(ref 未被
-    // 别的文件/会话抢占)就应用结果;会话切换会改写 ref,旧请求结果自然被丢弃。
     void (async () => {
       try {
         const content = await fetchSessionFileText(sessionId, defaultFilePath)
@@ -225,7 +211,6 @@ export function TextEditor({
         removeDiff(filePath)
       }
       completeSave(sessionId, filePath, savedContent)
-      // 只读展示（技能可视化等）读同一份缓存：写入已保存内容，不必重拉。
       setSessionFileText(sessionId, filePath, savedContent)
       if (filePath === "skill_data/SKILL.md") {
         await queryClient.invalidateQueries({ queryKey: queryKeys.sessions.skillInfo(sessionId) })
@@ -240,7 +225,6 @@ export function TextEditor({
     } catch (error) {
       console.error("Failed to save file:", error)
       if (!renderToolbar) {
-        // 默认工具栏没有失败态，用 toast 告诉用户。
         toast.error("保存失败")
         setSaveStatus("idle")
         return
@@ -259,7 +243,6 @@ export function TextEditor({
     revertToBaseline(sessionId, currentFile.path)
   })
 
-  // Handle Ctrl+S keyboard shortcut
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key === "s") {
@@ -336,7 +319,6 @@ export function TextEditor({
 
       {renderToolbar ? renderToolbar(toolbarState) : <SkillEditorToolbar {...toolbarState} />}
 
-      {/* Editor content */}
       <div ref={editorContainerRef} className="relative min-h-0 flex-1">
         <CollabEditor
           content={currentFile.content}

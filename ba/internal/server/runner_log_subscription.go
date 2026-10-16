@@ -1,5 +1,3 @@
-// RunnerLogReader prepares authorized Socket.IO catch-up data. It installs no
-// routes or workers. Callers serialize reads for one subscription.
 package server
 
 import (
@@ -87,14 +85,10 @@ func (r *RunnerLogReader) Refresh() (bool, error) {
 		case "session_header", "run_start", "step_start", "step_end", "loop_started", "loop_ended", "run_end", "truncate", "rewind_marker":
 			isNode = false
 		}
-		// Rootless child files are displayed after every root node. A new
-		// node changes that existing tail's sequence, so this is an order
-		// rewrite rather than an append to the visible projection.
 		if r.trailingChildren && (isNode || entry.Kind == "loop_started" || entry.Kind == "loop_ended") {
 			replaced = true
 		}
 		if isNode && entry.ID != "" {
-			// A different parent selects another chain, even without a marker.
 			if r.branchTip != "" && entry.ParentID != r.branchTip {
 				replaced = true
 			}
@@ -140,8 +134,6 @@ func (r *RunnerLogReader) ReadCached(ctx context.Context, after uint64) ([]map[s
 		return nil, err
 	}
 	first := sort.Search(len(p.records), func(i int) bool { return p.records[i]["log_seq"].(uint64) > after })
-	// Only the requested suffix is copied. Wire snapshots are already detached
-	// from the reducer; sharing immutable nested values cannot cross scopes.
 	pending := make([]map[string]any, 0, len(p.records)-first)
 	snapshots := map[string]projections.TurnProjection{}
 	for _, record := range p.records[first:] {
@@ -162,8 +154,6 @@ func (r *RunnerLogReader) ReadCached(ctx context.Context, after uint64) ([]map[s
 		pending = append(pending, copy)
 	}
 	if initial && after > 0 && !r.StatusOnly {
-		// Bootstrap/reconnect may start inside old history. This one-time
-		// baseline is not used on ordinary appends or temporary tokens.
 		end := sort.Search(len(r.entries), func(i int) bool { return r.entries[i].LogSeq > after })
 		projector, _ := NewBuilderProjectorFactory(func() *projections.ProjectionBuilder {
 			return projections.NewBuilder(projections.BuilderOptions{DisplayNameResolver: projections.DefaultToolDisplayName})
@@ -256,8 +246,6 @@ func (r *RunnerLogReader) updateProjection(ctx context.Context, p *durableProjec
 		if err = json.Unmarshal(raw, &record); err != nil {
 			return err
 		}
-		// Preserve numeric spelling for the REST reducer; public record/control
-		// envelopes retain their existing JSON decoder and Go value shapes.
 		var reducerRecord map[string]any
 		decoder := json.NewDecoder(bytes.NewReader(raw))
 		decoder.UseNumber()
@@ -290,9 +278,6 @@ func (r *RunnerLogReader) updateProjection(ctx context.Context, p *durableProjec
 		if entry.Kind == "run_end" && runID == p.activeManualRun {
 			p.activeManualRun = ""
 		}
-		// Admission rejection never creates a business run. Both this receipt
-		// and an admitted manual run's durable end settle the accepted ticket,
-		// including runner loss before a compaction record could be written.
 		if entry.Kind == "run_rejected" && record["start_reason"] == "manual-compaction" {
 			control = notification("compaction:error", map[string]any{
 				"run_id": runID, "trigger": "manual", "reason": record["reason"], "admitted": false,
@@ -333,20 +318,13 @@ func (r *RunnerLogReader) updateProjection(ctx context.Context, p *durableProjec
 		if !r.StatusOnly {
 			if visible {
 				for _, event := range projections.EventsFromRecord(record) {
-					// Turn snapshots carry everything shown inside turns. Forward only
-					// events whose client effects live outside them.
 					switch event.Type {
 					case "loop:tool_bridge":
-						// Commands also exist without a display turn (skill uploads).
-						// Preserve the raw owner-only delivery and its history ID;
-						// the SDK deduplicates it against /turn-commands and blocks.
 						if r.IncludeContext {
 							events = append(events, map[string]any{"type": event.Type, "payload": event.Payload})
 						}
 					case "task:updated", "workflow:run:start", "workflow:run:end", "bg:tasks_completed",
 						"compaction:end", "compaction:error", "compaction:abort", "workspace:changed", "artifact:created":
-						// Manual terminals are control notifications, including on
-						// archived branches and status-only subscriptions.
 						if (record["kind"] == "compaction" || record["kind"] == "tool_result_archive") && control != nil {
 							continue
 						}
@@ -359,7 +337,6 @@ func (r *RunnerLogReader) updateProjection(ctx context.Context, p *durableProjec
 			events = append(events, control)
 		}
 		record["events"] = events
-		// Redact a fresh map before it enters the scope-owned reducer.
 		redactContext(record, r.IncludeContext)
 		redactContext(reducerRecord, r.IncludeContext)
 		records = append(records, record)
@@ -399,7 +376,6 @@ func (r *RunnerLogReader) ProjectTemporary(event map[string]any) ([]map[string]a
 	if event["kind"] == "replay:playback" {
 		return r.projectReplayPlayback(event)
 	}
-	// These are transient status/progress events, with no root step cursor.
 	switch event["kind"] {
 	case "compaction:start", "compaction:error", "compaction:abort", "bg:started", "workflow:log", "workflow:step":
 		payload, _ := event["payload"].(map[string]any)
@@ -481,8 +457,6 @@ func (r *RunnerLogReader) ProjectTemporary(event map[string]any) ([]map[string]a
 	return events, nil
 }
 
-// Replay playback has its own ephemeral lifecycle. It never creates root
-// run_start/run_end records and cannot affect R4 business consumption.
 func (r *RunnerLogReader) projectReplayPlayback(event map[string]any) ([]map[string]any, error) {
 	events := make([]map[string]any, 0, 2)
 	wire, _ := event["payload"].(map[string]any)

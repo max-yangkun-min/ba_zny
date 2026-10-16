@@ -15,10 +15,6 @@ import re
 from typing import Any
 
 
-# --------------------------------------------------------------------------- #
-# 标签 → canonical 字段映射
-# 复用 template_fill._field_for_table_label 的逻辑，并补充段落上常见的标签写法。
-# --------------------------------------------------------------------------- #
 def _canonical_field_for_label(raw_label: str) -> str:
     """把模板上的标签（含括号注释、表格 label）归一化到业务字段名。"""
     if not raw_label:
@@ -27,7 +23,6 @@ def _canonical_field_for_label(raw_label: str) -> str:
     if not text:
         return ""
 
-    # —— 项目类 ——
     if "招标项目名称" in text or text == "项目名称" or "项目名称及标段" in text or text == "项目名称及标段":
         return "招标项目名称"
     if "招标项目编号" in text or text == "项目编号":
@@ -37,7 +32,6 @@ def _canonical_field_for_label(raw_label: str) -> str:
     if "招标人名称" in text or text == "招标人":
         return "招标人名称"
 
-    # —— 投标人主体 ——
     if "投标人名称" in text or text in {"投标人", "单位名称", "公司名称", "企业名称"}:
         return "投标人名称"
     if "统一社会信用代码" in text:
@@ -73,19 +67,16 @@ def _canonical_field_for_label(raw_label: str) -> str:
     if "手机号码" in text or text in {"手机", "联系电话", "联系方式", "电话"}:
         return "手机号码"
 
-    # —— 法定代表人 ——
     if "法定代表人" in text and "身份证" in text:
         return "法定代表人身份证号"
     if "法定代表人" in text and ("姓名" in text or text == "法定代表人"):
         return "法定代表人姓名"
 
-    # —— 委托代理人 ——
     if "委托代理人" in text and "身份证" in text:
         return "委托代理人身份证号"
     if "委托代理人" in text and ("姓名" in text or text == "委托代理人"):
         return "委托代理人姓名"
 
-    # —— 项目负责人 ——
     if "项目负责人" in text and "注册" in text and ("编号" in text or "号" in text):
         return "项目负责人注册编号"
     if "项目负责人" in text and ("身份证" in text):
@@ -103,7 +94,6 @@ def _canonical_field_for_label(raw_label: str) -> str:
     if ("安全生产考核" in text or text in {"B证编号", "安全员B证"}) and "编号" in text:
         return "安全生产考核合格证书"
 
-    # —— 时间 / 工期 ——
     if "工期" in text and ("日历天" in text or "天数" in text or text == "工期"):
         return "工期日历天"
     if "关键节点" in text or "关键工期" in text:
@@ -111,7 +101,6 @@ def _canonical_field_for_label(raw_label: str) -> str:
     if "质量标准" in text or text == "质量":
         return "质量标准"
 
-    # —— 保证金 / 报价 ——
     if "投标保证金" in text and ("大写" in text or "金额大写" in text):
         return "投标保证金大写"
     if "投标保证金" in text:
@@ -121,11 +110,9 @@ def _canonical_field_for_label(raw_label: str) -> str:
     if text in {"投标总价", "报价金额", "报价", "投标报价"} or "投标报价" in text:
         return "投标报价"
 
-    # —— 日期 ——
     if "投标日期" in text or text == "日期":
         return "投标日期"
 
-    # —— 个人简历类（项目负责人简要情况表常见的字段）——
     if text in {"职称", "专业技术职称"}:
         return "职称"
     if "最高学历" in text or text == "学历":
@@ -134,9 +121,6 @@ def _canonical_field_for_label(raw_label: str) -> str:
     return ""
 
 
-# --------------------------------------------------------------------------- #
-# 模板扫描
-# --------------------------------------------------------------------------- #
 _PAREN_HINT_RE = re.compile(r"[（(]([^（）()]{2,30})[）)]")
 _LABEL_COLON_RE = re.compile(r"^([一-鿿（）()A-Za-z0-9·\-/&\s]{2,30}?)\s*[：:]")
 _SECTION_PATTERNS: tuple[tuple[str, str], ...] = (
@@ -157,13 +141,11 @@ def _looks_like_business_label(text: str) -> bool:
         return False
     if re.search(r"[a-zA-Z]{3,}", text):
         return False
-    # 至少两个汉字
     hanzi = re.findall(r"[一-鿿]", text)
     if len(hanzi) < 2:
         return False
     if re.search(r"[（）()]", text):
         return False
-    # 排除明显的指令性文字
     for stopword in ("以下", "下列", "如下", "见附", "另附", "粘贴", "复印件", "盖章", "签字", "公章", "请", "应", "需"):
         if stopword in text:
             return False
@@ -202,13 +184,7 @@ def _infer_table_section(doc: Any, table: Any) -> str:
     return cursor_section
 
 
-# --------------------------------------------------------------------------- #
-# 顶层入口
-# --------------------------------------------------------------------------- #
-
-
 _HINT_PLACEHOLDER_RE = re.compile(r"^\s*[（(]([^（）()]{1,20})[)）]\s*$")
-# 括号里是动作指令（"盖章"/"签字"/"盖单位公章"等）→ 不是字段提示，禁止当未填位置识别
 _INSTRUCTION_HINTS: tuple[str, ...] = (
     "盖章", "签字", "签名", "公章", "盖名字章", "落款", "印章", "盖单位",
     "复印件", "粘贴", "贴", "附后", "见附", "本页",
@@ -252,13 +228,11 @@ def _run_is_unfilled_slot(run: Any) -> bool:
     from docx_io import _run_is_field_slot
 
     text = run.text or ""
-    # ① 带下划线样式 / 纯下划线占位
     if _run_is_field_slot(run):
         if not text:
             return True
         if set(text) <= _SLOT_BLANK_CHARS:
             return True
-    # ② 中文括号提示式占位（`（项目名称）` 等），即使未加下划线也算未填空位
     if _run_is_hint_placeholder(run):
         return True
     return False
@@ -291,7 +265,6 @@ def _prefix_label_already_has_value(text: str, label: str) -> bool:
     rest = match.group(1).strip()
     if not rest:
         return False
-    # 下一个中文 label 之前已有数字/汉字/字母，即视为当前 label 已填。
     before_next_label = re.split(r"[一-鿿A-Za-z0-9\s]{1,12}[：:]", rest, maxsplit=1)[0].strip()
     sample = before_next_label or rest
     if set(sample) <= _SLOT_BLANK_CHARS:
@@ -328,7 +301,6 @@ def scan_unfilled_placeholders(doc: Any) -> list[dict[str, Any]]:
             }
         )
 
-    # —— 段落级 ——
     current_section = "封面"
     for paragraph in doc.paragraphs:
         text = paragraph.text.strip()
@@ -339,7 +311,6 @@ def scan_unfilled_placeholders(doc: Any) -> list[dict[str, Any]]:
         unfilled_runs = _paragraph_unfilled_slots(paragraph)
         if not unfilled_runs:
             continue
-        # 推断 label：先 `标签：` 前缀，再括号注释，最后看 slot 自身是不是 `（xxx）` 提示
         label = ""
         canonical = ""
         prefix_match = _LABEL_COLON_RE.match(text)
@@ -364,7 +335,7 @@ def scan_unfilled_placeholders(doc: Any) -> list[dict[str, Any]]:
                     canonical = hint_canonical
                     break
         if not canonical:
-            continue  # 无 label → 视为签字/盖章位等，不上报
+            continue
         _push(
             section=current_section,
             label=label,
@@ -373,7 +344,6 @@ def scan_unfilled_placeholders(doc: Any) -> list[dict[str, Any]]:
             preview=text[:80],
         )
 
-    # —— 表格级 ——
     for table_index, table in enumerate(doc.tables):
         section = _infer_table_section(doc, table)
         for row in table.rows:
@@ -383,7 +353,6 @@ def scan_unfilled_placeholders(doc: Any) -> list[dict[str, Any]]:
                 label_text = cell_texts[index]
                 if not label_text:
                     continue
-                # label 候选
                 label_candidate = label_text
                 if "：" in label_text or ":" in label_text:
                     label_candidate = re.split(r"[：:]", label_text, 1)[0].strip()
@@ -391,12 +360,7 @@ def scan_unfilled_placeholders(doc: Any) -> list[dict[str, Any]]:
                     continue
                 canonical = _canonical_field_for_label(label_candidate)
                 if not canonical:
-                    continue  # 不在 canonical 映射里的不上报，避免误报"工程概况"这种业绩行
-                # 只检查紧邻右侧的值单元格。
-                #
-                # 原实现会向右扫 3 格；在“传 真 | 0595... | 网 址 | 空”
-                # 这种一行多组 label/value 的表格中，会越过已填写的传真值，
-                # 把后面的“网址”空格误判成“传真未填”。
+                    continue
                 if index + 1 >= len(cells):
                     continue
                 value_cell = cells[index + 1]

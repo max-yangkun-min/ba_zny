@@ -108,7 +108,6 @@ def test_port_lease_migration_keeps_ownership_of_running_apps(tmp_path: Path) ->
     store = AgentBoardStore(db_path)
 
     leases = store.list_port_leases(host_id="host-1", runtime_user_id="u1")
-    # 一个项目的多个服务各留一条，不合并；草稿会话的归属也保持不变。
     assert [
         (item.scope_kind, item.scope_id, item.host_port, item.last_command)
         for item in leases
@@ -118,8 +117,6 @@ def test_port_lease_migration_keeps_ownership_of_running_apps(tmp_path: Path) ->
         ("session", "s-9", 21127, "frontend"),
     ]
     assert leases[0].preview_path == "/app"
-    # 迁移会回填 last_active_at：存量租约的 acquired_at 可能是几周前，不回填的话
-    # 升级后第一次申请端口就会把这个用户其它应用的端口全部收走。
     assert all(item.last_active_at is not None for item in leases)
 
 
@@ -400,7 +397,6 @@ def test_board_session_link_backfill_recovers_task_and_origin(
             ).fetchall()
         }
 
-    # 最新一次运行的会话从任务这头就能查到，历史会话只能靠运行记录
     assert rows["run-2-session"] == (task.id, "origin-chat")
     assert rows["run-1-session"] == (task.id, "origin-chat")
     assert rows["plain-chat"] == (None, None)

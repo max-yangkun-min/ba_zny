@@ -80,11 +80,6 @@ const LEGACY_PROJECT_TAB_PATHS: Record<string, string> = {
 }
 
 
-// 路由表顺序是 `<Switch>` 的匹配顺序。下面的分组只为了摆下夹在中间的重定向，不是
-// 匹配规则的一部分，因为模式都带 `$` 锚定、彼此不重叠。
-//
-// 分组的唯一硬约束：`AppDevPage` 同时服务 `/studio/app-dev` 和 `/projects/*`，必须
-// 排在 `/studio/*` 这条兜底重定向之前，否则 `/studio/app-dev` 会被重定向吃掉。
 const SHELL_PAGE_ROUTES = [
   planDevPageRoute,
   chatDevPageRoute,
@@ -123,16 +118,13 @@ const MAIN_PAGE_ROUTES = [
   groupChatPageRoute,
 ]
 
-// 过渡宿主和意图预热共用的完整表：两层路由都在这一份里，宿主按 pathname 决定要等哪些模块。
 const PAGE_ROUTES = [anonymousSessionPageRoute, ...SHELL_PAGE_ROUTES, ...MAIN_PAGE_ROUTES]
 export function App() {
-  // 公开配置轮询的唯一入口：定时器是 per-observer 的，只能挂在全站唯一挂载一次的根上。
   usePublicConfigAutoRefresh()
   useSceneBranding()
   const openSettings = useSettingsDialogStore((state) => state.openSettings)
   const connectorActions = useMemo<ConnectorActions>(
     () => ({
-      // 「连接电脑」直接落到设置里的「设备与连接」，不去应用市场。
       onConnectComputer: () => openSettings("runtime"),
     }),
     [openSettings],
@@ -141,14 +133,9 @@ export function App() {
   const appReady = useAppReady()
   const user = useAuthStore((s) => s.user)
 
-  // 未登录（或 embed）时内层路由渲染的是登录页/嵌入视图，等页面模块只会白下载：
-  // 深链 /admin 会在登录页出现前把 AdminPage 和它背后的 recharts 拉下来。外层路由
-  // 与登录状态无关（/plan-dev、/chat-dev、elite-design 未登录也能直接进），照常等。
   const gateMainRoutes = Boolean(user) && !isEmbed
   const routeLoaders = gateMainRoutes ? PAGE_ROUTES : [anonymousSessionPageRoute, ...SHELL_PAGE_ROUTES]
 
-  // 全站访问统计的唯一入口：首屏加载与客户端导航共用；不等登录 bootstrap，
-  // 分享页、登录页这类入口也必须计入。
   usePageViewTracking()
 
   useEffect(() => {
@@ -157,12 +144,8 @@ export function App() {
 
   return (
     <BrandingThemeProvider>
-      {/* 连接器面板里的「连接电脑 / 添加连接器」需要宿主的路由和设置弹窗：挂在这里，
-          首页、对话页、移动端共用同一套动作。 */}
       <ConnectorActionsProvider value={connectorActions}>
-        {/* 挂在路由外层,分享页等所有入口都能提示换用 Chrome / Edge */}
         <WeChatBrowserGuide />
-        {/* 桌面客户端自绘标题栏：常驻 overlay，覆盖登录页/设置弹窗等无 GlobalHeader 的页面 */}
         <DesktopTitleBar />
         {appReady ? (
           <RouteTransition loaders={routeLoaders}>
@@ -176,18 +159,12 @@ export function App() {
         ) : (
           <AppLoading />
         )}
-        {/* 路由外层：首页、对话页、移动端抽屉等各种入口共用同一个设置弹窗实例。 */}
         <SettingsDialogHost />
       </ConnectorActionsProvider>
     </BrandingThemeProvider>
   )
 }
 
-/**
- * 重定向路由自己渲染不出内容（wouter 的 `<Redirect>` 返回 null）。骨架留在原地，
- * 否则等待跳转目标的 chunk 期间整屏是空白——「深链首次访问无旧内容时用骨架」这条
- * 就是在这里被满足的。`Redirect` 是挂载时跳一次，反复重渲染不会重复跳。
- */
 function RedirectRoute({ to }: { to: string }) {
   return (
     <>
@@ -230,7 +207,6 @@ function ChatProjectRedirectRoute({ params }: { params: { projectId?: string } }
   return <RedirectRoute to={`/chat/groups/${params.projectId}${window.location.search}`} />
 }
 
-// 保留查询串：blade-os 用 `/?kb=<id>` 跳过来预填 @知识库。
 function RootRedirectRoute() {
   return <RedirectRoute to={`/chat${window.location.search}`} />
 }
@@ -261,12 +237,10 @@ function MainApp() {
     return <EmbedView sessionId={embedSessionId} />
   }
 
-  // 左侧栏外壳挂在路由外层常驻（见 ShellFrame）：外壳页之间切换只换主区。
   const routes = (
     <ShellFrame>
       <Switch>
         {routeElements(MAIN_PAGE_ROUTES)}
-        {/* 回放入口按 URL 里的一次性 sourceSessionId 建会话再跳转，没有独立页面模块 */}
         <Route
           path="/sol/:solutionId/sess/:sourceSessionId/replay/new"
           component={SolutionReplayRoute}
@@ -276,7 +250,6 @@ function MainApp() {
         <Route path="/studio/*" component={StudioFallbackRoute} />
         <Route path="/p/:projectId/service" component={ProjectPublishRedirectRoute} />
         <Route path="/p/:projectId/services" component={ProjectPublishRedirectRoute} />
-        {/* 老版项目路由：全部重定向到 /p/:projectId 规范路由，保留 query 参数 */}
         <Route path="/agent-board/:projectId/chat/:sessionId" component={LegacyProjectChatRoute} />
         <Route path="/agent-board/:projectId/:tab" component={LegacyProjectTabRoute} />
         <Route path="/agent-board/:projectId" component={LegacyProjectRoute} />
@@ -367,7 +340,6 @@ function ReplayRouteBridge({
 
   if (replaySessionQuery.data) {
     const nextPath = getSolutionSessionRoute(solutionId, replaySessionQuery.data.session_id)
-    // 目标会话页是懒加载的：跳转期间保留卡片，否则等待它的 chunk 时整屏空白。
     return (
       <>
         <Redirect to={nextPath} />

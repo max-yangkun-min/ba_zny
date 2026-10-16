@@ -226,7 +226,6 @@ async def _dispatch_task_run(run_id: int) -> None:
     def _ensure_user_ports(session_id: str, _workspace: Path) -> None:
         index = engine.session_manager.index
         source = index.get(source_id) if source_id else None
-        # Headless is an execution mode, not the application that owns this task.
         initiator = "ui"
         if source_id and source is None:
             initiator = "unknown"
@@ -244,9 +243,6 @@ async def _dispatch_task_run(run_id: int) -> None:
         if session is not None:
             get_sandbox_port_pool().ensure_user_block(session.user_id)
 
-    # 专业设计任务不是"后台执行现场"：用户要在左侧对话列表里看到它、点进工作台
-    # 继续跟设计智能体聊。所以它建的是一条前台会话，标题也直接用任务标题——
-    # 「看板任务 - 」那个前缀是给围观后台执行用的（同 start_board_task 的人工接管）。
     foreground = _is_elite_design_run(run)
     session_id = await asyncio.to_thread(
         engine.create_session,
@@ -305,8 +301,6 @@ async def _load_run_workspace(
     run: AgentBoardTaskRun,
     *,
     runtime: ProjectRuntime,
-    # 只有"要接着在这个现场干活"的调用方才传它（派活/返工）。事后对账读的是已经
-    # 发生过的那个现场，工作区搬没搬家都不影响那份交接报告。
     project_workspace_path: str | None = None,
 ) -> TaskWorkspace | None:
     persisted = run.execution_json.strip()
@@ -321,9 +315,6 @@ async def _load_run_workspace(
         and workspace.project_workspace_path
         and workspace.project_workspace_path != project_workspace_path
     ):
-        # 返工会复用上一轮的现场（`reuse_execution=True`），但那份记录里钉着当时的
-        # 工作区。容器跟着对话换过目录之后再返工，复用就会改到旧目录去——丢掉这份
-        # 记录，让它按现在的工作区重新开一个。
         logger.info(
             "[agent-board] run=%d workspace moved (%s -> %s), starting fresh",
             run.id,
@@ -538,8 +529,6 @@ async def _settle_run(
     if ticket is None:
         ticket = await _waiter_ticket(run)
         if ticket is None and await _has_registered_waiter(run):
-            # An interrupted/settled marker still belongs to core recovery.
-            # A fabricated no-marker ticket would bypass its terminal barrier.
             return False
     ticket = ticket or new_ticket(run.session_id or "")
     settled_runs = []
@@ -577,8 +566,6 @@ def board_run_after_settle(
     settled = None
 
     async def complete() -> None:
-        # Only the SQL winner owns side effects. A bounded join may return
-        # while the runner is stopping, so none of these belong to the caller.
         nonlocal cleanup_done, workspace_done, synced, published, notified, settled
         if settled is None:
             settled = await asyncio.to_thread(store.get_task_run, run_id)
@@ -604,7 +591,7 @@ def board_run_after_settle(
         if session_id and get_background_sessions().get(session_id) is background:
             get_background_sessions().pop(session_id, None)
         if not cleaned:
-            return  # A newer task generation or session turn owns these resources.
+            return
         task = await asyncio.to_thread(store.get_task, settled_run.task_id, settled_run.project_id)
         if task is None:
             return
@@ -635,7 +622,7 @@ async def _guarded_board_cleanup(
         if current is None or current.id != run.id or not current.state.is_terminal:
             return False
         if not run.session_id:
-            return True  # The task never acquired a runner session.
+            return True
         if ticket.session_id != run.session_id:
             return False
         latest = None
@@ -657,9 +644,6 @@ async def _guarded_board_cleanup(
         if latest is not None:
             return (latest.get("run_id") == ticket.run_id
                     and latest.get("kind") in {"run_end", "run_rejected"})
-        # A settled marker with no business controls is the durable result of
-        # definite non-delivery. The writer lock and current-generation check
-        # fence a newer session turn while replaying that crash-gap cleanup.
         manager = getattr(engine.runner, "_owned_run_settlements", None)
         if manager is not None and ticket in manager.not_delivered:
             return True
@@ -676,7 +660,6 @@ async def _guarded_board_cleanup(
                 return False
             await cleanup()
             return True
-        # The only authority needed is this exact session's writer sidecar.
         async with idle_user_histories(session_id, lambda _: [
             (session_id, engine.runner.history_path(session_id)),
         ]) as idle:
@@ -689,8 +672,6 @@ async def _guarded_board_cleanup(
             await cleanup()
             return True
 
-    # Do not release the writer guard while a cancelled filesystem or process
-    # cleanup is still running in another task/thread.
     return await run_async_cancellation_safe(guarded())
 
 
@@ -926,8 +907,6 @@ async def stop_task_run(
             await dispatch
 
     if run.session_id:
-        # 用户/来源会话要求停止这个 run：同样暂停该会话的等待消息队列，
-        # 不能让队列在任务被停掉之后接着把下一条跑起来。
         await get_session_message_queue().pause_if_active(
             run.session_id, reason=PAUSE_REASON_USER_STOP
         )
@@ -966,12 +945,7 @@ async def align_container_with_owner(project: AgentBoardProject) -> AgentBoardPr
         return project
     engine = get_engine()
     if engine.session_manager.index.get(owner_session_id) is None:
-        # 对话已经没了，容器的工作目录再也没人能对齐——而且它可能刚被
-        # delete_workspace 删掉。这时候排上来的 run 不能再跑，让它失败。
         raise RuntimeError("任务所属的对话已删除")
-    # A lifecycle fence is a hard admission boundary. Returning the old
-    # project here would let a queued task create a new session against a
-    # daemon workspace that is being deleted.
     await session_runtime(owner_session_id, project.user_id)
     return get_agent_board_store().get_or_create_session_container(
         owner_session_id,
@@ -1036,7 +1010,6 @@ async def stop_container_board_work(
         current = store.get_task_run(run.id)
         if (current is None or not current.state.is_terminal
                 or _has_local_settlement(current.session_id)):
-            # A stop request is not proof the workspace is safe to delete.
             failed += 1
         else:
             stopped += 1
@@ -1109,13 +1082,9 @@ async def recover_task_runs() -> dict[str, int]:
         has_local_background = (
             background is not None and not background.done()
         )
-        # Core recovery owns every registered waiter, including its late
-        # terminal and interruption-only continuation. Session status cannot
-        # supersede that authority or reconstruct a successful outcome.
         if run.session_id and await _has_registered_waiter(run):
             deferred += 1
             continue
-        # Cover the earlier business-row/session-created window too.
         if (run.session_id or run.state == AgentBoardTaskRunState.STARTING) and not has_local_background:
             if await _settle_run(
                 run,
@@ -1232,8 +1201,6 @@ async def recover_task_runs() -> dict[str, int]:
 
 
 def _task_run_owned_by_current_service(run: AgentBoardTaskRun) -> bool:
-    # Startup/device recovery is a single existing daemon service unit. Live
-    # business settlement remains fenced by session_run_waiters and SQL CAS.
     from blade_agent.host.worker_roles import is_multi_worker, is_daemon_worker
     return not is_multi_worker() or is_daemon_worker()
 

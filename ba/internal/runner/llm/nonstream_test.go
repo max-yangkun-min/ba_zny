@@ -199,7 +199,6 @@ func TestNonStreamFallbackSharesTotalRetryBudget(t *testing.T) {
 				t.Errorf("retry policy=%v", body)
 			}
 			if calls == 3 {
-				// An in-band JSON rate limit shares the budget with both fallbacks.
 				fmt.Fprint(w, `{"error":{"message":"rate limit reached"}}`)
 			} else {
 				w.WriteHeader(503)

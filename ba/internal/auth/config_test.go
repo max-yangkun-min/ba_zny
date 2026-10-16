@@ -152,7 +152,6 @@ func TestMockConstructorRejectsAmbiguousUsers(t *testing.T) {
 }
 
 func TestLegacyBooleanAndMockLoginValidation(t *testing.T) {
-	// Exercise env fallback rather than the YAML-wins case above.
 	writeConfig(t, "oauth:\n  client_id: ba\n  client_secret: test\n  mock: true\n  mock_user: {sub: '-1'}\n")
 	for _, value := range []string{"yes", "on", "y"} {
 		t.Setenv("COOKIE_SECURE", value)

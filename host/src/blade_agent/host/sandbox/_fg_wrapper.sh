@@ -1,19 +1,6 @@
 #!/bin/sh
-# Foreground command wrapper for `docker exec`.
 # Usage: _fg_wrapper.sh <execution_id> <cwd> [shell_flag] [control_prefix]
 # The command to run must be pre-written to $BG_ROOT/<execution_id>/cmd.sh.
-#
-# Split from _bg_wrapper.sh: the two have opposite contracts and used to share
-# one script by coincidence. Foreground execution needs stdout to flow back
-# through the exec stream, emits a control line carrying the pgid so the host
-# can cancel precisely, and polls a `cancel` marker. Background execution
-# redirects into a log file and reports through result.json instead.
-#
-# Responsibilities (and nothing more):
-#   1. setsid — isolate user command in its own process group
-#   2. Emit the control line with the pgid, then write pgid to disk
-#   3. Honour the host-owned `cancel` marker
-#   4. Write exitcode; stdout/stderr flow through the exec stream to the host
 
 set -eu
 
@@ -32,8 +19,6 @@ CMD_FILE="$BG_DIR/cmd.sh"
 
 cd "$CWD" || exit 1
 
-# Run user command in a new process group (setsid).
-# The inner sh writes its own PID (which equals the new PGID) before exec.
 # stdbuf forces line-buffered stdout/stderr so output appears promptly
 # (without it, Python/Node in pipe mode use block buffering and logs stay
 # empty until the buffer fills or the process exits).
@@ -67,9 +52,6 @@ handle_cancel_signal() {
 }
 trap handle_cancel_signal TERM INT
 
-# Keep enforcing the host-owned cancellation marker after launch.  The Docker
-# output consumer may itself be cancelled before it receives the control line,
-# so the wrapper must not rely on the host learning CHILD/PGID in time.
 monitor_cancel() {
   while kill -0 "$CHILD" 2>/dev/null; do
     if [ -e "$BG_DIR/cancel" ]; then

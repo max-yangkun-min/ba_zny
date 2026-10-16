@@ -20,17 +20,10 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/sessioncap"
 )
 
-// The Python SessionManager uses this exact replacement rule for its local
-// user-home fallback. Keep it here instead of using filepath.Base: an OAuth
-// subject is data, not a path component, and replacing separators preserves
-// the one-to-one-ish layout without allowing traversal.
 var localUserHomeSafeRE = regexp.MustCompile(`[^A-Za-z0-9_.-]+`)
 
 const defaultUserFilesRoot = "/opt/box/files/users"
 
-// sessionOwnerReader is deliberately narrower than sessions.Reader. It keeps
-// the resolver independently testable while the production reader remains the
-// single source of indexed session ownership.
 type sessionOwnerReader interface {
 	Get(context.Context, string) (*sessions.Session, error)
 }
@@ -45,10 +38,6 @@ type sessionVersionResolverOptions struct {
 	HTTPClient     *http.Client
 }
 
-// sessionVersionPathResolver maps an indexed session owner to the runtime
-// metadata location used by SessionManager.workspace_version_file(). Positive
-// Blade OS mappings are cached for the process lifetime, matching the Python
-// SessionManager's successful user-home registration cache.
 type sessionVersionPathResolver struct {
 	reader         sessionOwnerReader
 	workspace      string
@@ -131,7 +120,6 @@ func (r *sessionVersionPathResolver) Resolve(ctx context.Context, sessionID stri
 		return "", fmt.Errorf("resolve session owner: %w", err)
 	}
 	if session == nil || session.UserID == nil || *session.UserID == "" {
-		// Ownerless sessions use FileHistoryLoader's session-local probes.
 		return "", nil
 	}
 	ownerID := strings.TrimSpace(*session.UserID)
@@ -140,8 +128,6 @@ func (r *sessionVersionPathResolver) Resolve(ctx context.Context, sessionID stri
 	}
 	osID, err := r.ResolveUserID(ctx, ownerID)
 	if err != nil {
-		// Once Blade OS is configured, silently using the local UUID path
-		// could miss the authoritative version file. Fail closed instead.
 		return "", err
 	}
 	userHome := filepath.Join(r.workspace, "users", localUserHomeName(osID))

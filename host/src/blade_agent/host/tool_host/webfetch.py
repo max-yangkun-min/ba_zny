@@ -17,7 +17,6 @@ from .web import (
 from .web.exa_client import FetchedPage
 from ._util import json_error
 
-# 一次读取返回的正文上限。再长的页面截断并告诉智能体要什么再问。
 _MAX_CHARACTERS = 20000
 
 
@@ -25,7 +24,6 @@ class WebFetchProvider:
     name = "webfetch"
 
     def __init__(self, config_provider: Callable[[], WebAccessConfig]) -> None:
-        # 见 SearchToolProvider：这里存函数而不是配置快照，理由相同。
         self._config_provider = config_provider
 
     def list_tools(self) -> list[ToolSpec]:
@@ -116,8 +114,6 @@ def _render(page: FetchedPage) -> str:
     lines.append(page.text)
     if len(page.text) >= _MAX_CHARACTERS:
         lines.append("")
-        # 别在这里许诺"再问一次就能拿到后面"——这个工具没有翻页参数，
-        # 重试只会拿到同一段开头。给一条真能走通的路。
         lines.append(
             "（这个页面很长，以上只是开头部分，本工具取不到后面的内容。"
             "要找的信息如果不在上面，改用 WebSearch 限定 domains 搜这个站点，"

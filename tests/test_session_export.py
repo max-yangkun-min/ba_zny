@@ -51,8 +51,6 @@ class _FakeEngine:
         self.session_manager = _FakeSessionManager(skill_root, metadata_root)
 
     def get_session_sandbox(self, _session_id: str) -> Path:
-        # 真实的 sandbox_workspace_for_session 直接返回该会话/项目自己的沙盒目录，
-        # 不再嵌套在额外的 workspace/ 子目录下。
         return self._sandbox
 
     def get_session(self, _session_id: str):
@@ -120,7 +118,6 @@ def test_export_streams_zip_in_chunks_with_media_uncompressed(tmp_path: Path) ->
     workspace = session_root / "workspace"
     workspace.mkdir(parents=True)
     workspace.joinpath("notes.md").write_text("hello world", encoding="utf-8")
-    # 不可压缩内容，模拟视频文件；够大以产出多个分片
     workspace.joinpath("clip.mp4").write_bytes(os.urandom(2_000_000))
 
     files_by_root, explicit_sources = _prepare_session_export(session_root, "0521-test")
@@ -130,7 +127,6 @@ def test_export_streams_zip_in_chunks_with_media_uncompressed(tmp_path: Path) ->
         )
     )
 
-    # 流式：分多次产出，而不是一坨憋到最后
     assert len(chunks) > 1, "导出应边打包边分片产出"
 
     data = b"".join(chunks)
@@ -140,9 +136,7 @@ def test_export_streams_zip_in_chunks_with_media_uncompressed(tmp_path: Path) ->
         assert "0521-test/workspace/notes.md" in infos
         assert "0521-test/workspace/clip.mp4" in infos
         assert "0521-test/session_metadata.json" in infos
-        # 媒体文件用 STORED，不浪费 CPU 做无效压缩
         assert infos["0521-test/workspace/clip.mp4"].compress_type == zipfile.ZIP_STORED
-        # 文本文件仍走 DEFLATED
         assert (
             infos["0521-test/workspace/notes.md"].compress_type == zipfile.ZIP_DEFLATED
         )
@@ -428,7 +422,6 @@ def test_build_archived_session_input_returns_none_when_skill_snapshot_partial_a
     """
     skill_dir = tmp_path / "session-skills"
     skill_dir.mkdir()
-    # 故意不创建 my-skill/SKILL.md，模拟快照不完整
 
     result = _session_import_export._build_archived_session_input(
         _fake_solution_requiring_local_skill("app-dev"),
@@ -471,7 +464,6 @@ def test_build_response_streams_and_sets_download_headers(tmp_path: Path) -> Non
 
     assert response.media_type == "application/zip"
     assert "attachment" in response.headers["content-disposition"]
-    # 流式响应不预先缓冲整包，因此不带 Content-Length
     assert "content-length" not in response.headers
 
 
@@ -627,8 +619,6 @@ async def test_export_then_import_round_trips_workspace_and_metadata_separately(
             return target_metadata_root
 
         def import_history(self, session_id, history, *, children, assets):
-            # Emulate the explicit Go import boundary. Read paths must never
-            # perform this conversion. The Go operation has lock tests.
             assert session_id == "session-b"
             history_dir = target_metadata_root / "history"
             for relative, stream in assets.items():
@@ -663,8 +653,6 @@ async def test_export_then_import_round_trips_workspace_and_metadata_separately(
     assert result["session_id"] == "session-b"
     assert (target_sandbox / "notes.md").read_text() == "hello"
     assert not (target_sandbox / ".blade").exists(), "元数据不应混进沙盒工作区"
-    # The archive is self-contained: neither the original session nor its
-    # runtime metadata may be consulted when displaying/sending imported images.
     shutil.rmtree(source_sandbox)
     shutil.rmtree(source_history_dir.parent)
     target_history = target_metadata_root / "history"
@@ -717,13 +705,9 @@ def test_import_does_not_overwrite_fresh_setup_with_stale_archived_metadata(
             return target_sandbox
 
         def load_solution_snapshot(self, _package_name, _snapshot_dir, **_kwargs):
-            # 归档里 session-solution/ 存在，_load_archived_session_solution 会
-            # 走到这里加载"归档声明的 Solution"本身——返回什么不重要，重要的是
-            # 后面因为缺技能快照、非强制模式，最终不会被采用。
             return object()
 
         def create_session(self, _intent, **_kwargs):
-            # 模拟 create_session 正常初始化时会为新会话写好自己的 session-setup.json。
             target_metadata_root.mkdir(parents=True, exist_ok=True)
             (target_metadata_root / "session-setup.json").write_text(
                 '{"solution_identity":{"solution_id":"app-dev-FRESH"}}',
@@ -1033,10 +1017,6 @@ def test_required_snapshot_file_cannot_be_silently_skipped(
 
     monkeypatch.setattr(Path, "open", fake_open)
 
-    # 文件列表收集（_prepare_session_export）只走 scandir/is_dir/is_file，不会
-    # 真的打开文件，所以这里能顺利拿到文件列表；真正读取文件内容失败发生在
-    # 实际流式打包（_iter_session_export_zip）阶段，属于打包期间的 I/O 竞态，
-    # 没法在 _prepare_session_export 里提前校验掉，所以仍然是裸 RuntimeError。
     files_by_root, explicit_sources = _prepare_session_export(
         session_root,
         "session",

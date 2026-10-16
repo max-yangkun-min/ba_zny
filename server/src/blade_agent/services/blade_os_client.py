@@ -16,7 +16,7 @@ from blade_agent.server.internal_http import shared_verify_context
 logger = logging.getLogger(__name__)
 
 BLADE_APP_ID_PREFIX = "blade-app-"
-_UPLOAD_TIMEOUT = 60.0  # 传 zip 比普通 JSON 调用慢，单独放宽超时
+_UPLOAD_TIMEOUT = 60.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,11 +90,6 @@ class BladeOsClient:
             return set()
         return _extract_blade_app_ids(result.data)
 
-    # ------------------------------------------------------------------
-    # 统一服务生命周期(services/managed)——软件工厂 compose 部署迁移用。
-    # 这里始终是 server 端持有 service token 主动调用 blade-os，沙盒容器
-    # 从不接触 BLADE_OS_SERVICE_TOKEN 本身(见 app_publish.py 的调用方)。
-    # ------------------------------------------------------------------
 
     async def upload_deployment(
         self,
@@ -179,15 +174,6 @@ class BladeOsClient:
         )
         if not result.ok:
             if result.state == "not_found":
-                # 这是列表查询接口,查不到匹配行时服务端返回 200 + 空列表,不会
-                # 用 404 表达"这个项目没有部署"——404 只可能是路由/鉴权这类查询
-                # 本身没问对(_request() 的通用 404 映射,文案是"用户或路由不
-                # 存在"),跟"确认查到了、结果是空"是两个完全不同的信号。原样
-                # 透传成 not_found 的话,调用方(deploy_to_blade_os 的先查后建、
-                # delete 重试自愈)会把"这次查询本身失败了"误判成"确认没有部署",
-                # 继续往下创建/标记删除——复现的正是这次改动要修的生产 bug 本身
-                # (Codex review #1729 指出的真问题)。改映射成 server_error,让
-                # 调用方按查询失败处理、直接中止,不能静默当成"没有"。
                 return BladeOsResult(ok=False, reason=result.reason, state="server_error")
             return result
         items = result.data if isinstance(result.data, list) else []
@@ -270,11 +256,6 @@ class BladeOsClient:
             params["category"] = category
         return await self._request("GET", "/api/v1/internal/icons/search", params=params)
 
-    # ------------------------------------------------------------------
-    # 应用市场(market)——软件工厂对话式发布(spec 260723 v4)。跟上面
-    # services/managed 那组是两回事:那组管的是"服务本身是否上线/可访问",
-    # 这里管的是"已经上线的服务要不要在市场里给其他用户发现/安装"。
-    # ------------------------------------------------------------------
 
     async def get_market_categories(self) -> BladeOsResult:
         if not self.is_configured():
@@ -437,13 +418,6 @@ class BladeOsClient:
                 response.status_code,
                 body_text,
             )
-            # 401/403 不只有"service token 本身无效"这一种情况——像市场发布/下架这类
-            # 带业务归属校验的接口,同样用 403 表达"鉴权通过了但这个操作不允许"(比如
-            # 不是条目归属人)。这两种情况调用方需要的下一步动作完全不同,不能都塞成
-            # 一句不带任何细节的"鉴权失败"——那样出问题时,不管是运维查 service token
-            # 配置,还是排查业务权限,都得回头翻服务端日志才能知道具体是哪一种,跟其余
-            # 分支(404/422/其它 4xx)一样把响应体原样带上,让调用方(agent/日志)直接
-            # 看到服务端给出的具体原因。
             reason = f"鉴权/权限失败（HTTP {response.status_code}）: {body_text}" if body_text.strip() else "鉴权失败"
             return BladeOsResult(ok=False, reason=reason, state="auth_failed")
         if response.status_code >= 400:

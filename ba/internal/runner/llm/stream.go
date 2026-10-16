@@ -101,8 +101,6 @@ func (s *streamAccumulator) appendTool(index int, id, kind, name, arguments stri
 		s.calls[index] = call
 	}
 	if id != "" && call.call.ID == "" {
-		// Allocate once per stream index, before publishing the first event. Later
-		// fragments may repeat the provider's duplicate ID and must not undo it.
 		call.call.ID = uniqueToolCallID(id, s.usedToolIDs)
 	}
 	if kind != "" {
@@ -170,8 +168,6 @@ func (s *streamAccumulator) finish(finished time.Time) (Message, error) {
 	return message, invalid
 }
 
-// The scope is this request's selected conversation, as in repair_messages.
-// Failed attempts create a fresh set; no cross-run or cross-child registry.
 func priorToolCallIDs(messages []any) map[string]bool {
 	seen := map[string]bool{}
 	for _, raw := range messages {

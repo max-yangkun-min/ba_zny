@@ -46,9 +46,6 @@ class LangChainToolAdapter:
         injections: dict[str, Any] | None = None,
         env: Mapping[str, str] | None = None,
     ) -> ToolResult:
-        # session_dir 用于 SessionExecutionRuntime 路由到正确的 per-session runtime。
-        # 实际传给 runner 的 session_dir 由 LocalExecutionRuntime 统一决定
-        # （本地用 workspace_root，Docker 用 container_session_dir）。
         final_injections = {"session_dir": str(Path(context.cwd))}
         if injections:
             final_injections.update(injections)

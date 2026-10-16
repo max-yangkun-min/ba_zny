@@ -26,7 +26,6 @@ vi.hoisted(() => {
 import { sessionRegistry } from "./session-registry"
 import { useAgentSession, useIsSessionHistoryLoading } from "./use-agent-session"
 
-/** 真实 SessionHub + 假 socket / REST：历史请求可以手动放行。 */
 function fakeClient() {
   const emitted: Array<{ event: string; data: unknown }> = []
   const socket = {
@@ -120,7 +119,6 @@ describe("会话登记表", () => {
       releaseHistory()
       await settle()
     })
-    // 加载态标记随第一次加载清掉；开场白资格与加载先后无关，只能被领取一次
     expect(sessionRegistry.isFresh("fresh-1")).toBe(false)
     expect(sessionRegistry.hasAutoStart("fresh-1")).toBe(true)
     expect(sessionRegistry.consumeAutoStart("fresh-1")).toBe(true)
@@ -147,7 +145,6 @@ describe("会话登记表", () => {
       releaseHistory()
       await settle()
     })
-    // 最久没用的 r2 被挤出：退订完整房间、改订状态
     expect(emitted).toContainEqual({ event: "session:unsubscribe", data: { session_id: "r2" } })
     expect(emitted).toContainEqual({ event: "session:subscribe", data: { session_id: "r2", mode: "status" } })
     expect(sessionRegistry.get("r2")).toBeUndefined()

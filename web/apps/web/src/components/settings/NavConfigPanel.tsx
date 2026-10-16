@@ -23,7 +23,6 @@ interface NavConfigResponse {
   tabs: NavTabSetting[]
 }
 
-/** 面板的一行。def 为 null 时是管理员自定义的链接页签。 */
 interface DraftTab {
   def: NavTabDef | null
   id: string
@@ -35,8 +34,6 @@ interface DraftTab {
 }
 
 function normalizeOpenMode(def: NavTabDef | null, raw: string | undefined): NavTabOpenMode {
-  // 链接页签（def 为 null）只有新开标签一种模式，历史存过 panel 的也归一到
-  // window——否则 draft 与保存序列化的值不一致，保存后 dirty 永远为真。
   if (!def) return "window"
   if (raw === "panel" || raw === "window") return raw
   return def.defaultOpenMode ?? "panel"
@@ -66,9 +63,6 @@ function buildDraft(configured: NavTabSetting[]): DraftTab[] {
       draft.push({
         def,
         id: def.id,
-        // 未配置过的页签跟侧栏一样用注册表默认：默认不展示的（如还在验证
-        // 阶段的协同）在面板里也应该是关着的，否则一打开面板就显示成
-        // “展示”，保存一下反而把它打开了。
         visible: def.defaultVisible !== false,
         name: "",
         icon: "",
@@ -88,9 +82,6 @@ export function NavConfigPanel() {
   const hubEnabled = useRuntimeFeaturesStore((state) => state.hubEnabled)
   const [draft, setDraft] = useState<DraftTab[] | null>(null)
   useEffect(() => {
-    // 只在首次加载（或错误重试后）初始化 draft。保存成功后的 setQueryData 不能
-    // 重建 draft：保存期间控件仍可编辑，重建会把请求返回前的新编辑悄悄丢掉。
-    // dirty 判断拿 draft 和 query.data 比，两种情况都能算对。
     setDraft((current) => (current === null && query.data ? buildDraft(query.data.tabs) : current))
   }, [query.data])
 
@@ -103,8 +94,6 @@ export function NavConfigPanel() {
       }),
     onSuccess: (data) => {
       queryClient.setQueryData(queryKeys.admin.nav, data)
-      // 侧栏经 useNavEntries 读 runtime store（平时由 /api/config 启动时填充），
-      // 这里同步一份，管理员自己的导航立即生效；其他用户刷新后生效。
       useRuntimeFeaturesStore.getState().setFeatures({ navTabs: data.tabs })
     },
   })
@@ -365,7 +354,6 @@ function NavTabRow({
         type="single"
         aria-label="打开方式"
         value={row.openMode}
-        // 单选再点一次会变成空串：打开方式不存在「都不选」，忽略它
         onValueChange={(value) => value && onPatch({ openMode: value as NavTabOpenMode })}
         className="flex shrink-0 items-center rounded-md bg-muted p-0.5"
       >

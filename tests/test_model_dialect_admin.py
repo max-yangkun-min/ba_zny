@@ -497,9 +497,6 @@ def test_probe_apply_keeps_previous_probe_trace_when_editing(
     assert override.probe_summary == "上次探测结论"
 
 
-# --- probe suite ---------------------------------------------------------
-
-
 class _FakeService:
     """A tiny OpenAI-compatible service whose strictness can be toggled."""
 
@@ -793,7 +790,6 @@ async def test_probe_zero_detects_a_lenient_proxy() -> None:
     assert strictness.status == "warn"
     assert "宽松后端" in strictness.conclusion
 
-    # 五种思考格式都没报错，但都没产生推理内容，因此不能瞎选一个。
     thinking = next(item for item in report.results if item.id == "thinking_format")
     assert thinking.status == "warn"
     assert thinking.suggests["thinking_request_format"] == "none"
@@ -1683,9 +1679,6 @@ def test_dry_run_shows_the_request_without_opening_a_session(
     assert payload["decision_trace"]["matched_by"] == "explicit"
 
 
-# --- 单用户（固定密钥）与多用户（各自访问令牌）两种接入方式 ---------------
-
-
 def test_dry_run_never_touches_the_network(
     user_db: UserDB,
     monkeypatch: pytest.MonkeyPatch,
@@ -1721,7 +1714,6 @@ def test_dry_run_reports_the_per_user_token_mode(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     user_db.grant_admin("admin")
-    # 网关接入：平台不存密钥，每个用户用自己的访问令牌。
     startup = EngineConfig(model="house-model", base_url=GATEWAY, api_key="sk-blade-x")
     store = RuntimeModelSettingsStore(user_db)
     _stub_catalog(monkeypatch, "house-model")
@@ -1771,7 +1763,6 @@ def test_probe_suite_uses_the_admin_token_in_per_user_mode(
     assert seen == [{"api_key": "pat-admin", "X-User-ID": "admin"}]
     payload = response.json()
     assert payload["credential"] == "当前管理员的访问令牌"
-    # 方言是 wire format，与调用者身份无关，不应因为用了管理员令牌就加告警。
     assert payload["warnings"] == []
 
 
@@ -1905,7 +1896,6 @@ def test_model_params_are_platform_wide_not_per_user(
     settings = store.load_settings(startup)
     override = settings.get_override("house-model")
     assert override is not None and override.dialect == "zai-glm"
-    # 网关模式下平台不保存密钥，但模型参数照样保存并生效。
     assert settings.service_config.api_key == ""
 
 
@@ -2081,7 +2071,6 @@ def test_unconfigured_model_does_not_inherit_the_default_model_parameters(
     engine = _Engine()
     engine.apply_model_configs((glm,), default_model="glm-4.7", service_config=service)
 
-    # 目录里出现了一个没有单独配置的 DeepSeek。
     engine.apply_discovered_model_capabilities(
         ExtractedModels(ids=["glm-4.7", "deepseek-chat"])
     )
@@ -2097,7 +2086,6 @@ def test_unconfigured_model_does_not_inherit_the_default_model_parameters(
         assert unconfigured.dialect == "auto"
         assert unconfigured.max_tokens is None
         assert unconfigured.extra_body == {}
-        # 服务级设置照常继承。
         assert unconfigured.api_base == GATEWAY
         assert unconfigured.api_key == "sk-fixed"
 
@@ -2111,7 +2099,6 @@ async def test_thinking_format_needs_control_not_just_correlation() -> None:
 
     class _AlwaysThinking(_FakeService):
         def _thinking_requested(self, body: dict[str, Any]) -> bool:
-            # 默认就思考；只有 reasoning_effort=none 才停。
             return body.get("reasoning_effort") != "none"
 
     report = await _run_probes(_AlwaysThinking(strict=False, thinking_format=None))
@@ -2121,7 +2108,6 @@ async def test_thinking_format_needs_control_not_just_correlation() -> None:
     assert thinking.suggests["thinking_request_format"] == "openai_reasoning_effort"
     assert report.suggested_config["supports_reasoning"] is True
     assert report.suggested_dialect == "openai-reasoning"
-    # 多种格式看起来都命中时，要把这个事实告诉管理员。
     assert "靠关掉后推理是否消失验证" in thinking.detail
     attempts = thinking.request["attempts"]
     assert sum(1 for item in attempts if item["reasoning_returned"]) > 1
@@ -2131,7 +2117,7 @@ async def test_thinking_format_needs_control_not_just_correlation() -> None:
 async def test_no_format_controls_thinking_is_reported_honestly() -> None:
     class _Uncontrollable(_FakeService):
         def _thinking_requested(self, _body: dict[str, Any]) -> bool:
-            return True  # 永远思考，关不掉
+            return True
 
     report = await _run_probes(_Uncontrollable(strict=False, thinking_format=None))
 
@@ -2172,7 +2158,6 @@ async def test_dialect_hint_is_tried_first_but_evidence_decides() -> None:
             thinking = body.get("thinking") or {}
             return thinking.get("clear_thinking") is False
 
-    # 提示猜对：直接命中，不必试遍所有格式。
     service = _OnlyZaiControls(strict=False, thinking_format=None)
     report = await _run_probes(service, dialect_hint="zai-glm")
     assert report.suggested_dialect == "zai-glm"
@@ -2181,7 +2166,6 @@ async def test_dialect_hint_is_tried_first_but_evidence_decides() -> None:
     ).request["attempts"]
     assert attempts[0]["dialect"] == "zai-glm"
 
-    # 提示猜错：仍然落到真正控制得住的那一种。
     wrong = await _run_probes(
         _OnlyZaiControls(strict=False, thinking_format=None), dialect_hint="deepseek-official"
     )

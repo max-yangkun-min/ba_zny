@@ -1,10 +1,3 @@
-/**
- * 内置 Web 给 agent-react 聊天组件的基础注入：客户端与宿主动作（BladeProvider）、会话来源（登记表）、
- * 聊天环境里不带重依赖的部分（渲染模式、会话详情、提示、各类面板动作）。挂在应用根部。
- *
- * 虚拟列表、代码高亮、mermaid、富输入、开发者视图这些重依赖在 `ChatRuntimeEnvironment`
- * （chat-environment.tsx）里，由聊天页的 chunk 引入，不进首屏。
- */
 import type { BladeClient } from "@blade-hq/agent-client"
 import {
   BladeProvider,
@@ -41,7 +34,6 @@ const staticEnvironment: Omit<ChatEnvironment, "renderMode"> = {
     else toast.error(message, toastOptions)
   },
   openToolPreview: ({ sessionId, toolCall, card, title }) => {
-    // 只读缓存、不发请求：会话的 solution_id 不会变，进入会话时 bootstrap 已先取好详情
     const isAppDev = findCachedSession(sessionId)?.solution_id === "app-dev"
     if (isAppDevApplicationPreview(card, isAppDev)) {
       useUiStore.getState().setActiveRightTab("vibe-preview")

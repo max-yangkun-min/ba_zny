@@ -25,15 +25,8 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// authChainStore mirrors the columns the landing transaction requires. A file
-// database is used rather than ":memory:" because the store opens its own
-// connection for the write transaction.
 func authChainStore(t *testing.T) *users.Store {
 	t.Helper()
-	// Open it the way the server does. A fixture on the SQLite defaults runs
-	// with synchronous=FULL — an fsync per commit — which makes the landing
-	// transaction slower here than in production and turns a loaded CI runner
-	// into spurious "user database is busy" failures.
 	dsn, err := db.SQLiteDSN(filepath.Join(t.TempDir(), "users.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -144,7 +137,6 @@ func TestLocalChainRegistersTheVerifiedUserAgainstARealLease(t *testing.T) {
 	var checked bool
 	handler := budgets.Handler(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		checked = true
-		// Whoever got here first owns the lease's user slot.
 		if !admission.AdmitVerifiedUser(r.Context(), "another-user") {
 			t.Fatal("the lease refused its first user")
 		}
@@ -395,7 +387,6 @@ func TestClientWithResolverNeverCallsWhoami(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Before the switch the bridge answers, which is today's production path.
 	if _, err := client.UserID(context.Background(), bearer("token")); err != nil {
 		t.Fatal(err)
 	}
@@ -492,8 +483,6 @@ cookie:
 	if chain.cookieName == "" {
 		t.Fatal("the chain must read its cookie name from the deployment configuration")
 	}
-	// The assembled configuration is also what routes that call blade-oauth on
-	// the caller's behalf are wired from, so it travels back with the chain.
 	if oauth.OAuth.ClientID != "ba" {
 		t.Fatalf("returned configuration = %+v, want the loaded deployment config", oauth.OAuth)
 	}

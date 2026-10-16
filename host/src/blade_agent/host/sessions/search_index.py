@@ -80,8 +80,6 @@ def _visible_message_body(entries: Iterable[dict[str, object]]) -> str:
         if not text or text.startswith(FILE_REF_PREFIX):
             continue
         if "<system-reminder>" in text.lower():
-            # A reminder can be embedded alongside visible text. Keep only the
-            # ordinary text rather than copying internal prompt material.
             import re
 
             text = re.sub(
@@ -107,8 +105,6 @@ def _history_signature_matches(path: Path, indexed_signature: str) -> bool:
     try:
         current_signature = history_stat_signature(path)
     except (OSError, PermissionError):
-        # Preserve best-effort reconciliation when a history source is temporarily
-        # inaccessible; the next successful scan can evaluate it again.
         return True
     if indexed_signature == current_signature:
         return True
@@ -129,7 +125,6 @@ def _history_signature_matches(path: Path, indexed_signature: str) -> bool:
             if not line.strip():
                 continue
             entry = json.loads(line)
-            # Detached annotations do not change the searchable conversation body.
             if (
                 not isinstance(entry, dict)
                 or entry.get("kind") not in DETACHED_ANNOTATION_KINDS
@@ -250,8 +245,6 @@ class SessionSearchIndex:
             self.delete_session(session_id)
             return False
         root = self.session_workspace(session_id)
-        # A missing or symlink root means this instance cannot access the source.
-        # A real empty directory is different and must still receive a marker.
         if not root.is_dir() or root.is_symlink():
             return False
         path_iter = iter_visible_files(root)
@@ -284,8 +277,6 @@ class SessionSearchIndex:
                     current_marker is None
                     or str(current_marker.indexed_at) != expected_marker
                 ):
-                    # A newer request owns the marker.  Leave its projection
-                    # untouched; the newer queued rebuild will replace it.
                     return False
             db_session.execute(
                 sa.delete(SessionSearchFileRow).where(
@@ -307,8 +298,6 @@ class SessionSearchIndex:
                     ],
                 )
             if expected_marker is None:
-                # Direct/manual rebuilds retain the historical unconditional
-                # behavior.  Runtime rebuilds always use the guarded branch.
                 db_session.execute(
                     sa.delete(SessionSearchFileIndexRow).where(
                         SessionSearchFileIndexRow.session_id == session_id
@@ -322,10 +311,6 @@ class SessionSearchIndex:
                     )
                 )
             else:
-                # Publish completion only while this generation still owns the
-                # marker.  Concurrent invalidation is serialized by the DB;
-                # rowcount 0 means a newer generation won and this transaction
-                # must not publish its file rows.
                 updated = db_session.execute(
                     sa.update(SessionSearchFileIndexRow)
                     .where(
@@ -417,8 +402,6 @@ class SessionSearchIndex:
         # boundary to concurrent search readers.
         dml_chunk_size = 200
         with self._sessionmaker() as db_session:
-            # Keep stale rows from sessions that disappeared or moved away
-            # from this service from being returned by the search reader.
             for offset in range(0, len(invalid), dml_chunk_size):
                 invalid_chunk = invalid[offset : offset + dml_chunk_size]
                 db_session.execute(
@@ -689,8 +672,6 @@ class SessionSearchIndex:
             )
             if not self.session_allowed(info.id):
                 continue
-            # Title is preferred when both fields match, matching the result
-            # ordering and keeping one conversation row per session.
             matched = "title" if lowered in info.intent.lower() else "content"
             body_text = str(row[len(session_columns)] or "")
             items.append(

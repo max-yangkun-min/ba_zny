@@ -210,8 +210,6 @@ func TestTCPStopsAllCommandsWhenClientStopsReading(t *testing.T) {
 		}
 	}
 
-	// The writer waits until both commands are running. After that the client
-	// leaves every output frame unread, so the server's write must time out.
 	sendTCP(t, clientConn, "write", "sandbox-secret", "execute_command", map[string]any{
 		"execution_id": "writer", "command": "while [ ! -f release ]; do sleep 0.01; done; while :; do printf output; done", "cwd": workspace,
 	})

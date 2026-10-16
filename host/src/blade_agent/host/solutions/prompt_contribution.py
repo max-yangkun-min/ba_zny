@@ -136,10 +136,6 @@ def render_solution_instruction_body(context: AssembleContext) -> str:
     return ""
 
 
-# System-only rules from builtin/night_build/roles/default/AGENTS.md.j2,
-# sections "重要注意事项" and "你应该怎么做".
-# 原文分别是无序列表项和有序列表第 2 项，抽出来独立成块后统一成无序列表，
-# 规则文字未改。
 _NIGHT_BUILD_SYSTEM_RULES = """\
 - **你只应在明确理解用户意图后才执行破坏性操作**（如 deep-clean、重装系统）
 - **确认再操作**：执行前简要说明要做什么、影响范围，获得用户确认"""

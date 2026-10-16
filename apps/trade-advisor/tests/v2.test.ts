@@ -58,7 +58,6 @@ test('V2 owner boundaries, quota reservation, cancellation, immutable versions a
     old.deleteUser(admin,a.id);
     assert.equal(old.user(a.id),null);
     assert.equal((old.db.prepare('SELECT COUNT(*) n FROM v2_jobs WHERE owner=?').get(a.id) as any).n,0);
-    // Original release deletes users directly; the additive trigger must preserve that behavior.
     old.db.prepare('DELETE FROM users WHERE id=?').run(b.id);
     assert.equal(old.db.prepare('SELECT id FROM v2_jobs WHERE id=?').get(legacyDeleteJob.id),undefined);
   }finally{old.close();rmSync(dir,{recursive:true,force:true});}

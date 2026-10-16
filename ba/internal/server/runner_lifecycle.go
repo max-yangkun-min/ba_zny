@@ -98,8 +98,6 @@ func (m *RunnerMaintenance) DetectOrphans(ctx context.Context, now time.Time) (i
 	var failures []error
 	for _, sid := range ids {
 		seen[sid] = true
-		// Open is R2's nonblocking lock + drain. Keep it through the final status
-		// check and both writes so a new run cannot begin in the observed gap.
 		w, err := m.Writes.Open(ctx, sid)
 		if errors.Is(err, sessions.ErrHistoryBusy) {
 			delete(m.absent, sid)
@@ -138,7 +136,6 @@ func (m *RunnerMaintenance) DetectOrphans(ctx context.Context, now time.Time) (i
 			if now.Sub(observed.since) < 2*time.Minute {
 				return nil
 			}
-			// Stable message ID covers a crash after the hint but before run_end.
 			hintID := "orphan:" + rid
 			exists := false
 			for _, e := range history.Entries {

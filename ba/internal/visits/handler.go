@@ -21,13 +21,9 @@ func Gateway(service *Service, next http.Handler) http.Handler {
 	return gateway(service, next, time.Now)
 }
 
-// gateway is Gateway with an injectable clock so tests can cross the reporting
-// day boundary without waiting for it.
 func gateway(service *Service, next http.Handler, now func() time.Time) http.Handler {
 	handler := &statsHandler{service: service, now: now}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// nginx dispatches both slash spellings here, and the browser sends the
-		// visitor cookie for both because its path is the endpoint itself.
 		if path := strings.TrimSuffix(r.URL.Path, "/"); path != Path {
 			next.ServeHTTP(w, r)
 			return
@@ -41,14 +37,9 @@ type statsHandler struct {
 	now     func() time.Time
 }
 
-// unavailableDetail is the short body reported while the statistics store is
-// unusable. It is deliberately not a login redirect or a 401: a failed counter
-// must not look like an authentication problem.
 const unavailableDetail = "site visits are unavailable"
 
 func (h *statsHandler) serve(w http.ResponseWriter, r *http.Request) {
-	// Counters change every second and the anonymous cookie must not be cached
-	// together with a stale snapshot by any intermediary.
 	w.Header().Set("Cache-Control", "no-store")
 	switch r.Method {
 	case http.MethodGet:
@@ -56,15 +47,11 @@ func (h *statsHandler) serve(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPost:
 		h.record(w, r)
 	default:
-		// The protocol answer does not depend on the store: an unsupported
-		// method is a 405 whether or not statistics are currently available.
 		w.Header().Set("Allow", http.MethodGet+", "+http.MethodPost)
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
 }
 
-// read serves the snapshot without setting the visitor cookie and without
-// touching a counter.
 func (h *statsHandler) read(w http.ResponseWriter) {
 	if h.service == nil {
 		writeError(w, http.StatusServiceUnavailable, unavailableDetail)
@@ -88,13 +75,9 @@ func (h *statsHandler) record(w http.ResponseWriter, r *http.Request) {
 		http.SetCookie(w, visitorCookie(visitorID, requestIsHTTPS(r)))
 	}
 	if !h.service.Record(visitorID, now) {
-		// Storage or the queue is unavailable. The client must not retry: a page
-		// view is not worth a request storm, and the response stays small.
 		writeError(w, http.StatusServiceUnavailable, unavailableDetail)
 		return
 	}
-	// 202: the snapshot is the current state and deliberately makes no promise
-	// that this view is already folded in or already persisted.
 	h.writeSnapshot(w, http.StatusAccepted)
 }
 
@@ -110,9 +93,6 @@ func writeError(w http.ResponseWriter, status int, detail string) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"detail": detail})
 }
 
-// readVisitorID returns the anonymous dedup id of the request, generating one
-// when the cookie is missing or malformed. Only this cookie takes part in
-// deduplication: the login cookie is never read, validated or forwarded.
 func readVisitorID(r *http.Request) (string, bool, error) {
 	if cookie, err := r.Cookie(VisitorCookieName); err == nil && validVisitorID(cookie.Value) {
 		return cookie.Value, false, nil
@@ -124,9 +104,6 @@ func readVisitorID(r *http.Request) (string, bool, error) {
 	return hex.EncodeToString(raw), true, nil
 }
 
-// validVisitorID accepts exactly the shape this package issues. Anything else
-// is regenerated, so a truncated or hostile cookie cannot grow the table or
-// merge two browsers into one visitor.
 func validVisitorID(value string) bool {
 	if len(value) != visitorIDHexLen {
 		return false
@@ -152,8 +129,6 @@ func visitorCookie(value string, secure bool) *http.Cookie {
 	}
 }
 
-// requestIsHTTPS reports the browser-visible scheme. TLS usually terminates at
-// the ingress in front of the gateway, so the forwarded header decides there.
 func requestIsHTTPS(r *http.Request) bool {
 	if r.TLS != nil {
 		return true

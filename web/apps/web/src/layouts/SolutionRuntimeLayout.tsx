@@ -27,7 +27,6 @@ export function SolutionRuntimeLayout({
   const solutionId = session.solution_id ?? routeSolutionId
   useOpenSessionFileQuery(sessionId)
 
-  // 向后兼容：旧会话的 solution_generate 在数据库里存的 layout_type 还是 skill-editor
   if (solutionId === "solution_generate") {
     return <SolutionGenerateLayout sessionId={sessionId} initialMessage={session.solution?.initial_message} />
   }
@@ -97,6 +96,5 @@ function reportUnknownLayoutType(context: {
     tags: { area: "solution-shell" },
     extra: context,
   })
-  // TODO: 接入统一错误监控后替换为项目级 reportError。
   console.error(error, context)
 }

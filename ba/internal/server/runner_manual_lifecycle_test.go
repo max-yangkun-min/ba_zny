@@ -26,7 +26,6 @@ func TestManualAcceptedThenAdmissionRejectedIsReplayable(t *testing.T) {
 			if _, err := writes.Queue.SubmitRun(ctx, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "accepted", Kind: "start", Input: input, ExpectedAdmissionLogSeq: &expected}); err != nil {
 				t.Fatal(err)
 			}
-			// Another public operation changes the history after enqueue, before claim.
 			w, err := writes.Open(ctx, "s1")
 			if err != nil {
 				t.Fatal(err)
@@ -205,11 +204,10 @@ func TestManualRecoveryKeepsAdmissionBoundary(t *testing.T) {
 					if err != nil || h == nil {
 						t.Fatalf("handle=%v err=%v", h, err)
 					}
-					// Simulate process loss after its actual run_start, without a run_end.
 					if err = h.Close(ctx); err != nil {
 						t.Fatal(err)
 					}
-					claim.Request.Input = nil // Recovery must use the admitted durable source.
+					claim.Request.Input = nil
 				}
 				for range 2 {
 					if stage == "reclaimed" {

@@ -32,8 +32,6 @@ if TYPE_CHECKING:
     import docker.models.containers
 
 logger = logging.getLogger(__name__)
-# Docker 调用一律走专用线程池，不占默认 executor（聊天热路径也在那上面）。
-# 名字保留为 _to_thread：测试按这个名字 monkeypatch。见 _docker_threads。
 _to_thread = docker_to_thread
 
 # 沙盒环境描述烘焙在不被遮蔽的 /opt/blade（见 Dockerfile）。
@@ -60,7 +58,6 @@ class DockerFileDaemonMixin:
         if self._daemon_token_resolver is None:
             raise SandboxDaemonError("sandbox execution credentials are unavailable")
         container = await self._ensure_container("default")
-        # This refreshes Docker state and authenticates even for a cached provider.
         await self._ensure_daemon_started(container)
         return self._runner_binding(container)
 
@@ -109,7 +106,6 @@ class DockerFileDaemonMixin:
             f"{RUNNER_DAEMON_PORT}/tcp"
         ) or []
         if not mapping or not mapping[0].get("HostPort"):
-            # Running legacy containers are never force-killed to publish a port.
             raise SandboxDaemonError("sandbox execution port is unavailable; stop the old container before retrying")
         host = os.environ.get("BLADE_BROWSERD_PROXY_HOST") or mapping[0].get("HostIp") or "127.0.0.1"
         if ":" in host:
@@ -231,7 +227,6 @@ class DockerFileDaemonMixin:
                 try:
                     for chunk in bits:
                         total += len(chunk)
-                        # Bound archive overhead too, including PAX metadata.
                         if max_bytes is not None and total > max_bytes + 1024 * 1024:
                             raise ValueError("文件超过读取大小上限")
                         chunks.append(chunk)
@@ -395,11 +390,6 @@ class DockerFileDaemonMixin:
             container_id = container.id or container.short_id or ""
             client = self._daemon_clients.get(container_id)
             if client is not None and not client.is_closed and client.is_busy:
-                # One client owns one ordered request/response stream.  Reuse it
-                # and let SandboxDaemonClient serialize on its lock instead of
-                # switching a concurrent command to Docker exec.  Mixing the
-                # two execution paths makes latency unpredictable and can
-                # expose a stale Docker workdir while the daemon path is valid.
                 record_docker_client_call("daemon.client.busy_wait")
                 return client
             client = await self._ensure_daemon(container=container)
@@ -558,8 +548,6 @@ class DockerFileDaemonMixin:
             token = await sandbox_support_to_thread(self._daemon_token_resolver, container_id)
             environment = {"BLADE_SANDBOX_DAEMON_TOKEN": token}
             tcp_option = f"--tcp 0.0.0.0:{RUNNER_DAEMON_PORT} "
-        # Probe failure is not proof of death. A live runner daemon may own
-        # another session's command. Never signal it from request preparation.
         live_pid_action = (
             "if tr '\\0' ' ' < /proc/\"$old_pid\"/cmdline 2>/dev/null | "
             "grep -F '/usr/local/bin/blade daemon ' >/dev/null; then exit 75; fi; "
@@ -613,10 +601,9 @@ class DockerFileDaemonMixin:
             await _to_thread(container.reload)
             try:
                 await self._ping_runner_daemon(container)
-                return  # Another worker's daemon/run remains untouched.
+                return
             except (OSError, TimeoutError, SandboxDaemonError, asyncio.IncompleteReadError):
                 pass
-            # Do not kill a live daemon just because its TCP route is unavailable.
             probe = self._new_daemon_client(container.id)
             try:
                 await asyncio.wait_for(probe.ping(), timeout=1.0)

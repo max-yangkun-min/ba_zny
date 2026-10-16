@@ -271,7 +271,6 @@ func TestBackgroundWakeWaitsForQuestionAnswer(t *testing.T) {
 	end, _ := sessions.RunEndEntry("question-run", sessions.RunOutcome{Status: "waiting_for_input"})
 	compactStart, _ := sessions.RunStartEntry("compact", json.RawMessage(`{"start_reason":"manual-compaction"}`))
 	compactEnd, _ := sessions.RunEndEntry("compact", sessions.RunOutcome{Status: "completed", CompactionRun: true})
-	// A waiting run always carries the assistant message that asked the question.
 	ask := sessions.Entry{Kind: "message", ID: "ask-1", ParentID: "user-1", LoopName: "root",
 		Message: json.RawMessage(`{"role":"assistant","content":"which option?"}`)}
 	for _, entry := range []sessions.Entry{start, ask, end, compactStart, compactEnd} {
@@ -507,7 +506,6 @@ func TestBackgroundScanWaitsForAnswerAfterCompaction(t *testing.T) {
 	end, _ := sessions.RunEndEntry("question-run", sessions.RunOutcome{Status: "waiting_for_input"})
 	compactStart, _ := sessions.RunStartEntry("compact", json.RawMessage(`{"start_reason":"manual-compaction"}`))
 	compactEnd, _ := sessions.RunEndEntry("compact", sessions.RunOutcome{Status: "completed", CompactionRun: true})
-	// A waiting run always carries the assistant message that asked the question.
 	ask := sessions.Entry{Kind: "message", ID: "ask-1", ParentID: "user-1", LoopName: "root",
 		Message: json.RawMessage(`{"role":"assistant","content":"which option?"}`)}
 	for _, entry := range []sessions.Entry{start, ask, end, compactStart, compactEnd} {
@@ -636,7 +634,6 @@ func TestBackgroundRepeatedScanAndTake(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				// Use the real drain with a held writer, without starting a run.
 				handle := &RunHandle{writer: writer}
 				if wantInputs > 0 {
 					if err := os.Remove(filepath.Join(dir, "notified")); err != nil {
@@ -729,7 +726,6 @@ func TestBackgroundMarkerWriteFailureDoesNotRepeatInput(t *testing.T) {
 
 func TestBackgroundNotifiedStatError(t *testing.T) {
 	_, task := backgroundFileFixture(t)
-	// A self-referencing symlink produces a real non-ENOENT Stat error.
 	if err := os.Symlink("notified", filepath.Join(task.HostRoot, task.TaskID, "notified")); err != nil {
 		t.Fatal(err)
 	}

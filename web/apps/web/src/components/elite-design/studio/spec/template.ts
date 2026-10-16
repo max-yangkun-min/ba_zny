@@ -1,6 +1,3 @@
-// 极简模板引擎：把屏幕 html 里的 {{binding}} 按 mockState 渲染。
-// 支持：{{ path }}、{{#each list}}...{{/each}}（内含 this / @index）、{{#if path}}...{{else}}...{{/if}}
-// 纯前端、无依赖。故意保持小而可读——它只服务假数据演示。
 
 type Ctx = Record<string, unknown>
 
@@ -68,7 +65,7 @@ function parse(tokens: ReturnType<typeof tokenize>, start = 0, stop?: string): {
       nodes.push({ kind: 'if', path: tk.expr!, body: thenPart.nodes, elseBody })
       i = end + 1
     } else {
-      i++ // 未知/闭合标签，跳过
+      i++
     }
   }
   return { nodes, end: i }

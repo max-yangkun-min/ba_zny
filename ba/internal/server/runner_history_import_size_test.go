@@ -104,7 +104,6 @@ func TestRunnerImportStaged49MiBUsesSmallRequest(t *testing.T) {
 	if err != nil || !os.SameFile(before, after) {
 		t.Fatal("sidecar changed")
 	}
-	// The Go operation does not take ownership of deleting the caller's file.
 	if err = os.Remove(filepath.Join(c.Workspace, "s1", ".blade", name)); err != nil {
 		t.Fatal(err)
 	}

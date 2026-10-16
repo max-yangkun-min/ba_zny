@@ -15,9 +15,6 @@ function getFileIcon(fileName: string) {
 
 interface TextAttachmentPillsProps {
   attachments: ParsedTextAttachment[]
-  /**
-   * R6：点击 pill 时的预览回调。不传时保持纯展示（向后兼容）。
-   */
   onPreview?: (attachment: ParsedTextAttachment) => void
 }
 

@@ -14,16 +14,15 @@ import { client as bladeClient, FIXED_MODEL } from "../blade";
 import { declareSessionApp } from "../agent/context";
 import { dataClient } from "../data-client";
 
-// ---------- 状态 ----------
 export type IntelStage =
-  | "idle"        // 空闲
-  | "fetching"    // 抓取多源消息池
-  | "auth"        // 连接/授权 Blade Agent
-  | "creating"    // 创建会话
-  | "analyzing"   // 大模型分析中
-  | "saving"      // 存档到 Skill 库/数据库
-  | "done"        // 完成
-  | "error";      // 失败
+  | "idle"
+  | "fetching"
+  | "auth"
+  | "creating"
+  | "analyzing"
+  | "saving"
+  | "done"
+  | "error";
 
 export interface IntelStep {
   ts: number;
@@ -70,7 +69,6 @@ function addStep(text: string, kind: IntelStep["kind"] = "info") {
   emit();
 }
 
-// ---------- 历史记录（存档可回顾） ----------
 export async function loadIntelHistory(): Promise<any[]> {
   try {
     const list = await dataClient.collection("premarket_intels").getList<any>(1, 30, {
@@ -110,7 +108,6 @@ async function saveIntelResult(result: any, poolStats: any): Promise<string | nu
   }
 }
 
-// ---------- 授权（缓存 token） ----------
 async function ensureAuth(client: any): Promise<void> {
   const has = typeof client.hasToken === "function" ? client.hasToken() : !!(client.auth && client.auth.token);
   if (has) return;
@@ -120,7 +117,6 @@ async function ensureAuth(client: any): Promise<void> {
   addStep("授权完成 ✓", "done");
 }
 
-// ---------- 抓取多源消息池（每次点击重新抓取，绕过缓存） ----------
 async function fetchIntelData() {
   const t0 = Date.now();
   const fresh = Date.now();
@@ -139,7 +135,6 @@ async function fetchIntelData() {
   return { data, fetched_ms: ms, fetched_at: new Date().toLocaleTimeString("zh-CN", { hour12: false }) };
 }
 
-// ---------- 创建独立会话（注入 stock-intel Skill） ----------
 async function getSession(client: any): Promise<any> {
   patch({ stage: "creating" });
   addStep("创建 AI 会话（注入 stock-intel 利好利空全景分析 Skill）…", "info");
@@ -152,7 +147,7 @@ async function getSession(client: any): Promise<any> {
       chosenPrompt = updated.file_markdown;
       addStep(`已加载 Skill 库新版「stock-intel」`, "info");
     }
-  } catch { /* Skill 库不可用时用内置默认 */ }
+  } catch {   }
   const session = await client.sessions.create({
       config: { model: FIXED_MODEL },
     intent: "利好利空全景分析",
@@ -163,12 +158,11 @@ async function getSession(client: any): Promise<any> {
   });
   try {
     await declareSessionApp(session);
-  } catch { /* 可选 */ }
+  } catch {   }
   addStep("会话就绪 ✓（分析框架：stock-intel 利好利空全景分析）", "done");
   return session;
 }
 
-// ---------- 订阅实时过程（按 entry_id 去重） ----------
 const _seenEntries = new Set<string>();
 
 function attachProcessListener(session: any) {
@@ -198,11 +192,10 @@ function attachProcessListener(session: any) {
           }
         }
       }
-    } catch { /* ignore */ }
+    } catch {   }
   });
 }
 
-// ---------- 发送并等待（带过程，最多 240s） ----------
 async function sendAndWait(session: any, text: string): Promise<string> {
   if (typeof session.send !== "function") throw new Error("SDK 不支持直接发送");
   const ok = await sendAnalysisTask(session, text, "请完成本次利好利空全景分析。");
@@ -236,20 +229,16 @@ async function sendAndWait(session: any, text: string): Promise<string> {
   throw new Error("等待 AI 回复超时（360s）");
 }
 
-// ---------- 解析结果 ----------
 function parseIntelResult(resp: string | any): any {
   if (typeof resp === "object" && resp !== null) return resp;
   const text = String(resp || "");
-  // 1) 优先：完整 JSON 对象
   const m = text.match(/\{[\s\S]*\}/);
   if (m) {
     try {
       const parsed = JSON.parse(m[0]);
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
-    } catch { /* fallthrough */ }
+    } catch {   }
   }
-  // 2) 兼容：AI 可能输出 Markdown 报告（如 “## 二、利好板块 ### 1. 机器人/具身智能 - 驱动”），
-  //    尝试提取结构化标题，避免结果全空。
   const extract = (head: string): any[] => {
     const lines = text.split(/\n+/).map((l) => l.trim()).filter(Boolean);
     const out: any[] = [];
@@ -276,7 +265,6 @@ function parseIntelResult(resp: string | any): any {
           } else if (last.drivers) last.drivers.push(clean.slice(0, 80));
           continue;
         }
-        // 非列表行（如 ### 2. …）也当作新条目
         if (out.length === 0 && line.length > 2) {
           out.push({ name: line.replace(/[#\d.、\s]+/, "").slice(0, 30), drivers: [], heat: 50 });
         }
@@ -286,7 +274,6 @@ function parseIntelResult(resp: string | any): any {
   };
   const bullSectors = extract("利好板块");
   const bearSectors = extract("利空板块");
-  // summary 用全文（截断 1500）
   return {
     summary: text.replace(/\n{2,}/g, "\n").slice(0, 1500),
     bull_sectors: bullSectors.length ? bullSectors : [],
@@ -298,7 +285,6 @@ function parseIntelResult(resp: string | any): any {
   };
 }
 
-// ---------- 主入口：一键利好利空全景分析 ----------
 export async function runIntelAnalysis(): Promise<any> {
   if (state.stage === "fetching" || state.stage === "creating" || state.stage === "analyzing" || state.stage === "saving" || state.stage === "auth") {
     return state.result;
@@ -313,7 +299,6 @@ export async function runIntelAnalysis(): Promise<any> {
   addStep("开始利好利空全景分析…", "info");
 
   try {
-    // 0) 客户端就绪
     const client = _client;
     if (!client) {
       const c = bladeClient;
@@ -321,21 +306,17 @@ export async function runIntelAnalysis(): Promise<any> {
       _client = c;
     }
 
-    // 1) 抓多源消息池
     patch({ stage: "fetching" });
     const { data } = await fetchIntelData();
     const ps = data.pool_stats || {};
     patch({ dataInfo: `消息池：东财7x24 ${ps.em_fast ?? 0} 条 · 新浪 ${(ps.sina_724 ?? 0) + (ps.sina_roll ?? 0)} 条 · 公告 ${ps.announcements ?? 0} 条 · 利好 ${ps.bull ?? 0} / 利空 ${ps.bear ?? 0}` });
 
-    // 2) 授权
     await ensureAuth(_client);
 
-    // 3) 创建会话
     const session = await getSession(_client);
     patch({ sessionId: session.sessionId, stage: "analyzing" });
     attachProcessListener(session);
 
-    // 4) 组装 prompt（多源消息池全量给 LLM）
     const em = data.em_fast_news || [];
     const on = data.overnight_news || [];
     const sr = data.sina_roll_news || [];
@@ -351,7 +332,6 @@ export async function runIntelAnalysis(): Promise<any> {
       ...sr.map((x: any) => ({ source: "新浪滚动", time: `${x.date} ${x.time}`, title: x.title, text: x.text, tone: x.tone, importance: x.importance, stocks: x.stocks, mapped_sectors: x.mapped_sectors, is_major: x.is_major, event_type: x.event_type, company_entities: x.company_entities, evidence_terms: x.evidence_terms })),
       ...ann.map((x: any) => ({ source: "东财公告", time: x.time, title: x.title, text: x.text || x.title, code: x.code, codes: x.codes, name: x.name, names: x.names, tone: x.tone, importance: x.importance, is_major: x.is_major, event_type: x.event_type, mapped_sectors: x.mapped_sectors, impact_sectors: x.impact_sectors, evidence_terms: x.evidence_terms })),
     ];
-    // 重大事件和高重要度消息优先，再按时间倒序；避免普通快讯挤掉业绩/订单公告。
     const cleanNews = newsList
       .filter((x: any) => x.text && !x.text.startsWith("["))
       .sort((a: any, b: any) => (Number(b.is_major) - Number(a.is_major)) || ((b.importance || 0) - (a.importance || 0)) || (b.time || "").localeCompare(a.time || ""));
@@ -361,7 +341,7 @@ export async function runIntelAnalysis(): Promise<any> {
       fetched_at: data.fetched_at,
       pool_stats: ps,
       major_events: (data.major_events || []).slice(0, 20),
-      news_pool: cleanNews.slice(0, 150),   // 全量消息池（含预标 tone），控制条数避免 AI 超时
+      news_pool: cleanNews.slice(0, 150),
       announcements: (ann || []).slice(0, 50).map((x: any) => ({
         code: x.code, codes: x.codes, name: x.name, names: x.names, title: x.title, text: x.text, category: x.category,
         tone: x.tone, importance: x.importance, time: x.time, is_major: x.is_major, event_type: x.event_type,
@@ -393,7 +373,6 @@ export async function runIntelAnalysis(): Promise<any> {
     const parsed = parseIntelResult(resp);
     const result = { ...parsed, raw: typeof resp === "string" ? resp : JSON.stringify(resp) };
 
-    // 5) 存档到数据库（可回顾）
     const savedId = await saveIntelResult(result, ps);
     const history = await loadIntelHistory();
 
@@ -413,7 +392,6 @@ export async function runIntelAnalysis(): Promise<any> {
   }
 }
 
-// ---------- 供 UI 调用的工具 ----------
 export function resetIntel() {
   patch({ stage: "idle", steps: [], result: null, error: null, savedId: null });
 }

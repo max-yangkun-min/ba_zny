@@ -9,8 +9,6 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// fixture mirrors the columns Alembic owns. Only one connection is allowed
-// because a modernc ":memory:" database is per-connection.
 func fixture(t *testing.T) *Store {
 	t.Helper()
 	database, err := sql.Open("sqlite", ":memory:")

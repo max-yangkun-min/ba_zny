@@ -9,7 +9,6 @@ import {
 import { AssigneeAvatar, StatusFlowIcon } from "./board-ui"
 import type { TaskDialogController } from "./use-task-dialog"
 
-/** 任务弹窗右栏：状态、负责人选择、标签与执行信息。 */
 export function TaskAside({
   dialog,
   isConversationBoard,

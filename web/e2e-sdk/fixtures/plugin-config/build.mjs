@@ -11,7 +11,6 @@ import { fileURLToPath } from "node:url"
 
 const here = dirname(fileURLToPath(import.meta.url))
 const outdir = resolve(process.argv[2] ?? join(here, "dist"))
-// esbuild 属于 agent-react 的开发依赖；从那个包的位置解析，e2e-sdk 不必再多一份依赖。
 const agentReact = resolve(join(here, "..", "..", "..", "packages", "agent-react"))
 const require = createRequire(join(agentReact, "package.json"))
 const { build } = require(require.resolve("esbuild", { paths: [agentReact] }))
@@ -24,8 +23,6 @@ if (!existsSync(cssPath)) {
 }
 const css = readFileSync(cssPath, "utf8")
 
-// 用 stdin + resolveDir 让 workspace 内的包能按 agent-react 的位置解析，
-// 不必把入口文件临时拷进包里。
 await build({
   stdin: {
     contents: readFileSync(join(here, "main.tsx"), "utf8"),

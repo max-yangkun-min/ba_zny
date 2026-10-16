@@ -116,7 +116,6 @@ export function sortComputers(computers: SessionComputer[]): SessionComputer[] {
   return [...computers].sort((a, b) => {
     const byCreated = (a.created_at ?? "").localeCompare(b.created_at ?? "")
     if (byCreated !== 0) return byCreated
-    // created_at 相同时才用名字兜底，保证顺序确定
     return a.label.localeCompare(b.label)
   })
 }

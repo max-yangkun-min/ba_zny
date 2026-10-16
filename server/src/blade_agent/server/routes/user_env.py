@@ -14,7 +14,6 @@ import re
 
 from fastapi import HTTPException
 
-# 环境变量名必须是合法 shell 标识符，否则在子进程 env 构造时会被忽略或报错。
 _ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _MAX_ENTRIES = 100
 _MAX_NAME_LEN = 128

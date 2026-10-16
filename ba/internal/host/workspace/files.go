@@ -1,7 +1,3 @@
-// Package workspace implements the read side of the session workspace file
-// API.  It deliberately has no knowledge of HTTP or authentication so that
-// the same path and archive rules can be used by the Go server and by
-// differential tests.
 package workspace
 
 import (
@@ -27,11 +23,6 @@ import (
 var (
 	ErrOutsideRoot = errors.New("workspace path is outside root")
 	ErrSymlink     = errors.New("workspace path contains a symbolic link")
-	// errDanglingSymlink is a symlink-specific form of ErrSymlink used while
-	// listing a directory.  Python's list endpoint keeps a dangling link as a
-	// file-like entry, even though attempts to read it are rejected.  Keeping a
-	// distinct sentinel lets List tolerate that one child without weakening the
-	// fail-closed handling for links that escape the workspace or form cycles.
 	errDanglingSymlink = &danglingSymlinkError{}
 	ErrNotRegular      = errors.New("workspace target is not a regular file")
 	ErrNotDirectory    = errors.New("workspace target is not a directory")
@@ -56,9 +47,6 @@ const (
 	MaxArchiveBytes = 512 << 20
 )
 
-// Python's list_dir intentionally hides only these names.  The larger set
-// below is used by download-dir, where generated dependencies are never user
-// data and can be very large.
 var hiddenDirNames = map[string]struct{}{"__pycache__": {}}
 var archiveIgnoredDirNames = map[string]struct{}{
 	"__pycache__": {}, ".cache": {}, ".git": {}, ".mypy_cache": {},
@@ -120,10 +108,6 @@ func (r Resolver) pinRoot(path string, trusted *PinnedRoot) (*PinnedRoot, error)
 		return nil, err
 	}
 	abs = filepath.Clean(abs)
-	// Do not cache a descriptor selected from an ordinary pathname.  The
-	// operation owns the returned descriptor and closes it after all opens have
-	// been completed; this avoids both descriptor leaks and stale workspace
-	// identities after session cleanup.
 	return pinUntrustedRoot(abs)
 }
 
@@ -183,10 +167,6 @@ func (r Resolver) resolveTarget(ctx context.Context, userID, sessionID, rawPath 
 	if err != nil {
 		return resolvedPath{}, err
 	}
-	// Keep this decision based on the authoritative path selected by the
-	// session manager, before canonicalizing a trusted root symlink. A custom
-	// project workspace must not accidentally claim the conventional
-	// /root/智能助手工作空间/<session> URL alias.
 	allowSessionAlias := sessionWorkspaceAliasAllowed(workspaceRoot, sessionID)
 	var workspacePin *PinnedRoot
 	if r.OwnedTrustedSessionWorkspace != nil {
@@ -225,12 +205,6 @@ func (r Resolver) resolveTarget(ctx context.Context, userID, sessionID, rawPath 
 	rootPin := workspacePin
 	userHome := false
 
-	// URL paths are POSIX-like even on Windows.  Reject both separators in
-	// traversal components so a request cannot become unsafe after a platform
-	// conversion.  A leading slash is handled below as a supported canonical
-	// /root/智能助手工作空间/<session> alias.  The parent directory and sibling
-	// sessions remain part of the authenticated /root namespace and must not be
-	// mistaken for this session's alias.
 	if aliasPath, ok := sessionWorkspaceAlias(rawPath, sessionID, allowSessionAlias); ok {
 		rawPath = aliasPath
 	} else if homePath, ok := userHomePath(rawPath); ok {
@@ -242,12 +216,6 @@ func (r Resolver) resolveTarget(ctx context.Context, userID, sessionID, rawPath 
 		if r.AllowUserHome != nil {
 			allowPersistentHome = r.AllowUserHome(ctx)
 		}
-		// Python deliberately maps a shared-session viewer's /root namespace to
-		// the session-local sandbox/.root directory.  It must not resolve the
-		// viewer's persistent home, but rejecting the namespace outright would
-		// break existing shared-session file URLs.  Pin the .root child from the
-		// already-authoritative workspace descriptor so this fallback cannot be
-		// redirected by a pathname replacement.
 		if !allowPersistentHome {
 			homePin, homeErr := pinSessionLocalRoot(workspacePin)
 			if homeErr != nil {
@@ -308,10 +276,6 @@ func (r Resolver) resolveTarget(ctx context.Context, userID, sessionID, rawPath 
 
 	candidate := root
 	for index, part := range parts {
-		// .blade belongs to session metadata, not the user workspace.  Check
-		// before touching the filesystem so a missing path is still forbidden.
-		// Only the session-root component is reserved; a nested project may
-		// legitimately contain a directory named .blade.
 		if !userHome && index == 0 && isProtectedMetadataName(part) {
 			_ = rootPin.Close()
 			return resolvedPath{}, ErrOutsideRoot
@@ -337,9 +301,6 @@ func rejectProtectedMetadataPath(root, path string) error {
 	return nil
 }
 
-// userHomePath recognizes the container-visible /root namespace.  The
-// session workspace alias is handled before this function, so
-// /root/智能助手工作空间/<session> remains session-local.
 func userHomePath(raw string) (string, bool) {
 	p := filepath.ToSlash(raw)
 	if p == "/root" {
@@ -380,10 +341,6 @@ func safeParts(raw string) ([]string, error) {
 func sessionWorkspaceAliasAllowed(workspaceRoot, sessionID string) bool {
 	clean := filepath.Clean(workspaceRoot)
 	parent := filepath.Dir(clean)
-	// The local layout is <root>/<session>/workspace. The container-visible
-	// layout is /root/智能助手工作空间/<session>. Do not infer an alias merely
-	// from a matching basename: project and daemon workspaces may be named after
-	// the session while living under an unrelated parent.
 	return (filepath.Base(clean) == "workspace" && filepath.Base(parent) == sessionID) ||
 		(filepath.Base(clean) == sessionID && filepath.Base(parent) == "智能助手工作空间")
 }
@@ -439,9 +396,6 @@ func (r Resolver) ListForUserWithHidden(ctx context.Context, userID, sessionID, 
 		return nil, err
 	}
 	defer resolved.pin.Close()
-	// Python resolves descendant symlinks for read operations. Keep the
-	// resolved target constrained to the already-authoritative root, then use
-	// no-follow descriptor traversal beneath that canonical path.
 	readPath, err := resolvePinnedReadTarget(resolved.pin, resolved.root, resolved.path)
 	if err != nil {
 		return nil, err
@@ -453,8 +407,6 @@ func (r Resolver) ListForUserWithHidden(ctx context.Context, userID, sessionID, 
 	}
 	entries, err := readDirectoryNoFollow(resolved.root, readPath, resolved.pin)
 	if err != nil {
-		// Python's list endpoint treats both a missing path and an existing
-		// non-directory as an empty listing.
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, ErrNotDirectory) {
 			return []ListEntry{}, nil
 		}
@@ -466,9 +418,6 @@ func (r Resolver) ListForUserWithHidden(ctx context.Context, userID, sessionID, 
 		if infoErr != nil {
 			continue
 		}
-		// Name-based hiding happens before resolving a symlink, matching
-		// Python's `_should_hide_workspace_entry` and avoiding an unnecessary
-		// access decision for dot-prefixed implementation files.
 		if (!showHidden && hiddenEntryName(entry.Name())) ||
 			(!resolved.userHome && readPath == resolved.root && isProtectedMetadataName(entry.Name())) {
 			continue
@@ -479,18 +428,11 @@ func (r Resolver) ListForUserWithHidden(ctx context.Context, userID, sessionID, 
 		linkedPath := filepath.Join(readPath, entry.Name())
 		displayTarget := linkedPath
 		if isSymlink {
-			// Python keeps readable links that resolve inside the workspace in
-			// the listing (as file-like entries). Resolve the target before
-			// exposing it so an escaping link fails closed. A dangling link is
-			// the one intentional exception: Python's lstat-based projection
-			// keeps it visible instead of aborting the whole directory listing.
 			canonical, linkErr := resolvePinnedReadTarget(resolved.pin, resolved.root, linkedPath)
 			if linkErr != nil {
 				if !errors.Is(linkErr, errDanglingSymlink) {
 					return nil, linkErr
 				}
-				// Keep the lstat metadata and lexical path for the dangling
-				// entry. OpenRegular will still reject it as ErrSymlink.
 				linkedInfo = info
 			} else {
 				var statErr error
@@ -507,13 +449,8 @@ func (r Resolver) ListForUserWithHidden(ctx context.Context, userID, sessionID, 
 				displayTarget = canonical
 			}
 		} else if !mode.IsDir() && !mode.IsRegular() {
-			// Refuse sockets/FIFOs instead of turning a listing into an unsafe
-			// read target.
 			continue
 		}
-		// Python checks the visible entry name first, then follows a symlink
-		// for the suffix check (Path.is_file()). Preserve that detail so a
-		// visible link named `report.pyc` is hidden just like the Python route.
 		if !resolved.userHome && rejectProtectedMetadataPath(resolved.root, displayTarget) != nil {
 			continue
 		}
@@ -523,8 +460,6 @@ func (r Resolver) ListForUserWithHidden(ctx context.Context, userID, sessionID, 
 		created := fileCreatedAt(info)
 		result = append(result, ListEntry{
 			Name: entry.Name(), Path: displayEntryPath(resolved.root, displayTarget, resolved.userHome),
-			// A symlink is intentionally file-like even when its target is a
-			// directory, matching Python's `is_dir() and not is_symlink()`.
 			IsDir: mode.IsDir() && !isSymlink, CreatedAt: created,
 			Tags: func() []string {
 				if mode.IsDir() || (isSymlink && linkedInfo.Mode().IsDir()) {
@@ -541,17 +476,10 @@ func (r Resolver) ListForUserWithHidden(ctx context.Context, userID, sessionID, 
 			}(),
 		})
 	}
-	// Python sorts solely by creation time.  Stable sorting keeps the
-	// filesystem's deterministic name order for equal timestamps.
 	sort.SliceStable(result, func(i, j int) bool { return result[i].CreatedAt < result[j].CreatedAt })
 	return result, nil
 }
 
-// statResolvedEntry obtains metadata through the same descriptor-relative
-// no-follow primitives used for content reads. Calling os.Stat(canonical)
-// here would re-follow a path after EvalSymlinks and could observe an
-// attacker-controlled replacement outside the root during a concurrent
-// rename.
 func statResolvedEntry(root, path string, pins ...*PinnedRoot) (os.FileInfo, error) {
 	file, fileErr := openRegularNoFollow(root, path, pins...)
 	if fileErr == nil {
@@ -625,9 +553,6 @@ func shouldHide(name string, info, resolvedInfo os.FileInfo) bool {
 }
 
 func readDirectoryNoFollow(root, path string, pins ...*PinnedRoot) ([]os.DirEntry, error) {
-	// The platform helper opens all components with no-follow semantics.  Use
-	// the descriptor for enumeration so a parent-directory symlink cannot race
-	// the lstat check and redirect the listing.
 	directory, err := openDirectoryNoFollow(root, path, pins...)
 	if err != nil {
 		return nil, err
@@ -746,9 +671,6 @@ func (r Resolver) ServeFileForUser(ctx context.Context, userID, sessionID, rawPa
 		serveContentWithValidator(w, req, name, info, f)
 		return nil
 	}
-	// Validate the complete stream before committing headers.  This keeps the
-	// Python contract for an invalid UTF-8 byte late in a large text file while
-	// retaining bounded memory and streaming the successful response.
 	if err := validateUTF8(f); err != nil {
 		if !errors.Is(err, errInvalidUTF8) {
 			return err
@@ -758,9 +680,6 @@ func (r Resolver) ServeFileForUser(ctx context.Context, userID, sessionID, rawPa
 		}
 		w.Header().Set("Content-Type", mimeType)
 		w.Header().Set("Cache-Control", "no-cache")
-		// The validator only moved the descriptor offset. Rewind the same
-		// descriptor instead of reopening by path; reopening would race a
-		// replacement and could pair the old metadata with new content.
 		if _, err := f.Seek(0, io.SeekStart); err != nil {
 			return err
 		}
@@ -769,7 +688,6 @@ func (r Resolver) ServeFileForUser(ctx context.Context, userID, sessionID, rawPa
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
-	// Reset to the beginning after validation; io.Copy streams and bounds memory.
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
@@ -777,17 +695,10 @@ func (r Resolver) ServeFileForUser(ctx context.Context, userID, sessionID, rawPa
 	return err
 }
 
-// serveContentWithValidator deliberately does not pass modtime to
-// http.ServeContent. Its built-in Last-Modified comparison truncates to whole
-// seconds and can return a false 304 after a rapid same-size rewrite. A
-// high-resolution ETag retains conditional requests without that stale-file
-// window.
 func serveContentWithValidator(w http.ResponseWriter, req *http.Request, name string, info os.FileInfo, content io.ReadSeeker) {
 	validator := fmt.Sprintf("\"%x-%x-%x\"", info.ModTime().UnixNano(), info.Size(), info.Mode())
 	w.Header().Set("ETag", validator)
 	if !info.ModTime().IsZero() {
-		// Keep the response metadata compatible with FileResponse while the
-		// zero modtime passed below disables its lossy IMS precondition check.
 		w.Header().Set("Last-Modified", info.ModTime().UTC().Format(http.TimeFormat))
 	}
 	http.ServeContent(w, req, name, time.Time{}, content)
@@ -830,9 +741,6 @@ func (r Resolver) ArchiveForUser(ctx context.Context, userID, sessionID, rawPath
 		return "", "", err
 	}
 	defer resolved.pin.Close()
-	// Resolve trusted parent links like Python's follow_leaf=False path
-	// resolver, but keep the requested final component no-follow so a symlink
-	// passed as the directory itself is still rejected.
 	archiveRoot, err := resolvePinnedArchiveDirectory(resolved.pin, resolved.root, resolved.path)
 	if err != nil {
 		return "", "", err
@@ -935,8 +843,6 @@ func collectArchiveFiles(workspaceRoot, root string, pins ...*PinnedRoot) ([]arc
 				if _, ignored := archiveIgnoredDirNames[name]; ignored {
 					continue
 				}
-				// Python's collector uses a LIFO directory stack. Keep that
-				// ordering so ZIP entry order is stable and interchangeable.
 				pending = append(pending, pendingDirectory{path: filepath.Join(dir, name), relative: rel})
 				continue
 			}
@@ -962,8 +868,6 @@ func addArchiveFile(zw *zip.Writer, root, path, relative string, expectedSize, r
 	if expectedSize < 0 || expectedSize > remaining {
 		return 0, ErrArchiveTooLarge
 	}
-	// Re-open through the same descriptor-relative no-follow path used by the
-	// read endpoint. The pre-scan is intentionally not trusted across a race.
 	file, info, err := openArchiveRegular(root, path, pins...)
 	if err != nil {
 		return 0, err
@@ -982,9 +886,6 @@ func addArchiveFile(zw *zip.Writer, root, path, relative string, expectedSize, r
 	if err != nil {
 		return 0, err
 	}
-	// Read one byte beyond the scanned size. If a file grows after the
-	// metadata pre-scan, the temporary archive is discarded by the caller
-	// instead of allowing an unbounded copy to consume disk/CPU.
 	limited := io.LimitReader(file, expectedSize+1)
 	copied, err := io.Copy(dest, limited)
 	if err != nil {
@@ -1011,8 +912,6 @@ func openArchiveRegular(root, path string, pins ...*PinnedRoot) (*os.File, os.Fi
 
 func contentType(name string) string {
 	ext := strings.ToLower(filepath.Ext(name))
-	// Keep common user-visible formats deterministic across minimal Linux and
-	// macOS images whose mime database differs.
 	if t := mediaMIME[ext]; t != "" {
 		return t
 	}
@@ -1051,10 +950,6 @@ var presentationMIME = map[string]bool{
 }
 
 func readTags(root, path string, pins ...*PinnedRoot) []string {
-	// Open the target through the descriptor-relative no-follow path before
-	// reading metadata. A path-based xattr lookup could follow a symlink that
-	// is swapped in after directory enumeration and disclose tags from outside
-	// the workspace.
 	file, err := openRegularNoFollow(root, path, pins...)
 	if err != nil {
 		return []string{}
@@ -1064,14 +959,9 @@ func readTags(root, path string, pins ...*PinnedRoot) []string {
 }
 
 func readTagsFromFile(file *os.File) []string {
-	// xattrs are best-effort, matching Python's behavior on filesystems that
-	// do not support them.  Keep parsing strict and bounded to avoid treating
-	// arbitrary metadata as an unbounded response field.
 	for _, name := range []string{"user.blade_agent.tags", "com.blade-agent.tags"} {
 		if data, ok := getXattr(file, name); ok {
 			var value any
-			// Python's read_file_tags treats malformed JSON/UTF-8 metadata as
-			// absent; it must not expose arbitrary xattr bytes as a user tag.
 			if !utf8.Valid(data) || json.Unmarshal(data, &value) != nil {
 				return []string{}
 			}
@@ -1101,9 +991,6 @@ func normalizeTags(value any) []string {
 			values = append(values, tag)
 		}
 	case map[string]any:
-		// Python accepts any iterable JSON value; for an object that means its
-		// keys. This is unusual metadata but preserving the behavior keeps the
-		// projection deterministic.
 		keys := make([]string, 0, len(x))
 		for key := range x {
 			keys = append(keys, key)

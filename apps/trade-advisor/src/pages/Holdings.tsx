@@ -1,21 +1,10 @@
 import ModalShell from "../components/ModalShell";
-// ============================================================
-// 持仓监控（参考稿 05/06/07）
-// - 4 个指标卡：持仓市值 / 浮动盈亏 / 预警条件 / 回撤阈值
-// - 我的持仓表格（成本/现价、持仓/可卖、浮动盈亏、状态）
-// - 选中持仓的分时图（标注最高价与 VWAP）
-// - 右侧：高点风险监测（冲高回撤 / VWAP 下破 / 量价与行业同步转弱）
-// - 添加持仓 / 调整信号参数 弹窗
-//
-// 数据：实时行情走 /api/gap-up/quote/<code>，分时走 /api/gap-up/intraday/<code>
-// ============================================================
 
 import { useEffect, useMemo, useState, useRef } from "react";
 import { Header } from "../components/ui";
 import { assessHighRisk, shanghaiNow, DEFAULT_PARAMS, type SignalParams, type HighRiskResult } from "../utils/highRisk";
 import { useAppData, getHoldings, addHolding as persistHolding, updateHolding as persistHoldingUpdate, deleteHolding as deleteStoredHolding } from "../store";
 
-/** 持仓记录（本地存储，手工录入） */
 interface Holding {
   id?: string;
   code: string;
@@ -34,8 +23,6 @@ function loadParams(): SignalParams {
 }
 
 export default function HoldingsPage() {
-  // 追加第2轮（监工纠偏）：主存储改为【应用数据库】——页面以 数据库 记录为主，
-  // localStorage 仅作迁移来源/备份，不再是主路径；查询失败明确显示，绝不冒充空表。
   const [holdings, setHoldings] = useState<Holding[]>([]);
   const [loadErr, setLoadErr] = useState("");
   const [opErr, setOpErr] = useState("");
@@ -75,35 +62,30 @@ export default function HoldingsPage() {
     return () => { clearInterval(t); clearInterval(c); };
   }, []);
 
-  // 持久化（追加第2轮）：初始加载 数据库；localStorage 仅迁移来源，不再自动回写主存储
   useEffect(() => { void refreshHoldings(); }, []);
-  useEffect(() => { try { localStorage.setItem(LS_PARAMS, JSON.stringify(params)); } catch { /* ignore */ } }, [params]);
+  useEffect(() => { try { localStorage.setItem(LS_PARAMS, JSON.stringify(params)); } catch {   } }, [params]);
 
-  // 默认选中第一只
   useEffect(() => {
     if (!activeCode && holdings.length > 0) setActiveCode(holdings[0].code);
   }, [holdings, activeCode]);
 
-  /** 拉取实时行情（10 秒轮询；A05：失败清除该股有效报价，不沿用旧值） */
   useEffect(() => {
     if (paused || holdings.length === 0) return;
     let cancelled = false;
 
     const pull = async () => {
-      // A05：本轮未成功的股，从报价表中【移除】而非保留旧值冒充最新
       const next: Record<string, any> = {};
       await Promise.all(
         holdings.map(async (h) => {
           try {
             const r = await fetch(`/api/gap-up/quote/${h.code}`);
-            if (!r.ok) return;                    // 失败 → 不写入，旧报价由下方整体替换清除
+            if (!r.ok) return;
             const d = await r.json();
             if (d && typeof d.last === "number" && d.last > 0) next[h.code] = d;
-          } catch { /* 单只失败 → 该股本轮无有效报价 */ }
+          } catch {   }
         })
       );
       if (!cancelled) {
-        // 整表替换：本轮拉取成功的才保留（失败/缺失的股回到「无报价」状态）
         setQuotes(next);
         setErr(Object.keys(next).length < holdings.length ? "部分行情不可用，10 秒后自动重试；可点击刷新" : "");
         setLastPullTs(Date.now());
@@ -121,7 +103,6 @@ export default function HoldingsPage() {
     };
   }, [holdings, paused]);
 
-  /** 分时与报价同一轮询（A04/A06：选中股每轮一起拉；带日期/时效校验） */
   useEffect(() => {
     if (paused || !activeCode || holdings.length === 0) return;
     let cancelled = false;
@@ -131,7 +112,6 @@ export default function HoldingsPage() {
         const r = await fetch(`/api/gap-up/intraday/${activeCode}`);
         if (!r.ok) {
           if (!cancelled) {
-            // 追加第2轮：拉取失败必须【清除该股旧分时】，不留旧值冒充最新
             setIntraday((p) => { const n = { ...p }; delete n[activeCode]; return n; });
             setIntradayMeta(null);
             setIntradayErr("分时拉取失败，已清旧分时");
@@ -146,7 +126,6 @@ export default function HoldingsPage() {
           setIntradayErr("分时数据为空，已清旧分时");
           return;
         }
-        // 追加第2轮：分时用【该分时源自己的日期】（Asia/Shanghai，非请求/UTC日历）
         const { date: shToday } = shanghaiNow();
         const dDate = typeof d.date === "string" ? d.date : "";
         if (!dDate) {
@@ -165,7 +144,6 @@ export default function HoldingsPage() {
         setIntradayErr(dDate !== shToday ? `最近交易日分时：${dDate}，仅供查看，不产生实时信号` : "");
       } catch {
         if (!cancelled) {
-          // 追加第2轮：异常同样清旧分时，失败明确显示，不冒充最新
           setIntraday((p) => { const n = { ...p }; delete n[activeCode]; return n; });
           setIntradayMeta(null);
           setIntradayErr("分时拉取异常，已清旧分时");
@@ -180,7 +158,6 @@ export default function HoldingsPage() {
     return () => { cancelled = true; document.removeEventListener("visibilitychange", visible); window.clearInterval(t); };
   }, [activeCode, paused, holdings.length, lastPullTs]);
 
-  // ---- 汇总指标（A06：没有效报价的股不贡献市值/盈亏，不以成本兜底；全部无报价→“—”）----
   const total = useMemo(() => {
     let marketValue = 0;
     let pnl = 0;
@@ -189,7 +166,6 @@ export default function HoldingsPage() {
     for (const h of holdings) {
       const q = quotes[h.code];
       cost += h.cost * h.qty;
-      // 仅当该股当前持有【本轮拉取】的有效报价时才计入；失败/缺失不贡献、不兌底
       if (q && typeof q.last === "number" && q.last > 0) {
         marketValue += q.last * h.qty;
         pnl += (q.last - h.cost) * h.qty;
@@ -205,7 +181,6 @@ export default function HoldingsPage() {
   }, [holdings, quotes]);
 
   const active = holdings.find((h) => h.code === activeCode) ?? null;
-  // A04：「更新于」显示行情源时间（quote.time，腾讯 f[30]），不用请求时间冒充
   const lastQuoteSourceTime = useMemo(() => {
     const raw = (activeCode && quotes[activeCode]?.time) ||
       Object.values(quotes).map((q: any) => q?.time || "").sort().slice(-1)[0] || "";
@@ -217,8 +192,6 @@ export default function HoldingsPage() {
   }, [quotes, activeCode]);
   const risk: HighRiskResult | null = useMemo(() => {
     if (!active) return null;
-    // 追加第2轮：vwap_valid=false（新浪源无成交额）时，把分时点的 avg/amount 清空传入，
-    // 引擎内拿不到真实量额 → VWAP=null，不输出 VWAP/均价线信号（绝不用价格平均数近似）
     const rawPts = intraday[active.code] ?? [];
     const pts = intradayMeta && !intradayMeta.vwapValid
       ? rawPts.map((p: any) => ({ ...p, avg: null, amount: null }))
@@ -226,14 +199,13 @@ export default function HoldingsPage() {
     return assessHighRisk(paused ? null : quotes[active.code], pts, params, { now: new Date(clock), tradingDays: calendar?.days, calendarFetchedAt: calendar?.fetchedAt, intraday: intradayMeta });
   }, [active, quotes, intraday, intradayMeta, params, calendar, clock, activeCode, paused]);
 
-  // 追加第2轮：新增/删除都写 数据库（主存储）；写库失败 → 明确显示、不装保存成功、不套用本地值
   const addHolding = async (h: Holding) => {
     setOpErr("");
     try {
       const dup = holdings.some((x) => x.code === h.code);
       if (dup) { setOpErr(`持仓 ${h.code} 已存在，未重复添加`); return; }
       await persistHolding(h.code, h.name, { cost: h.cost, qty: h.qty });
-      await refreshHoldings();       // 以 数据库 读回为准，不套本地假值
+      await refreshHoldings();
       setActiveCode(h.code);
       setAddOpen(false);
     } catch (e: any) {
@@ -278,7 +250,6 @@ export default function HoldingsPage() {
         {!dataReady && !loadErr && <span className="text-ink-400 ml-2">· 持仓数据加载中…</span>}
       </div>
 
-      {/* 指标卡 */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-0 border border-line rounded-lg divide-x divide-line overflow-hidden bg-white">
         <Metric label="持仓市值" value={total.marketValue !== null ? fmtMoney(total.marketValue) : "—"} sub={total.marketValue !== null ? `按实时行情估算（${total.priced}/${holdings.length} 只有价）` : "无有效报价，不以成本兌底"} />
         <Metric
@@ -293,7 +264,6 @@ export default function HoldingsPage() {
 
       <div className="grid xl:grid-cols-[1fr_380px] gap-6 items-start">
         <div className="space-y-6">
-          {/* 持仓表格 */}
           <div className="card">
             <div className="px-6 py-4 border-b border-line flex items-center justify-between">
               <h2 className="sec-title">我的持仓</h2>
@@ -323,7 +293,6 @@ export default function HoldingsPage() {
                   {holdings.map((h) => {
                     const q = quotes[h.code];
                     const last = typeof q?.last === "number" && q.last > 0 ? q.last : null;
-                    // A06：无有效报价 → 盈亏不计算（显示「—」），不以成本兌底
                     const pnl = last !== null && h.cost > 0 && h.qty > 0 ? (last - h.cost) * h.qty : null;
                     const r = assessHighRisk(q, intraday[h.code] ?? [], params);
                     const activeRow = h.code === activeCode;
@@ -380,7 +349,6 @@ export default function HoldingsPage() {
             )}
           </div>
 
-          {/* 分时图 */}
           {active && (
             <div className="card">
               <div className="px-6 py-4 border-b border-line flex items-center justify-between">
@@ -401,7 +369,6 @@ export default function HoldingsPage() {
           )}
         </div>
 
-        {/* 右侧：高点风险监测 */}
         <div className="card">
           <div className="px-6 py-4 border-b border-line flex items-center justify-between">
             <h2 className="sec-title">高点风险监测</h2>
@@ -416,7 +383,6 @@ export default function HoldingsPage() {
             </div>
           ) : (
             <>
-              {/* 当前状态 */}
               <div className="px-6 py-5 border-b border-line">
                 <div className="flex items-baseline justify-between">
                   <span className="text-sm text-ink-500">当前价</span>
@@ -438,7 +404,6 @@ export default function HoldingsPage() {
                 )}
               </div>
 
-              {/* 信号明细 */}
               <div className="divide-y divide-line">
                 {risk.signals.map((s) => (
                   <div key={s.key} className="px-6 py-4">
@@ -453,7 +418,6 @@ export default function HoldingsPage() {
                 ))}
               </div>
 
-              {/* 建议动作 */}
               <div className="px-6 py-4 bg-brand-soft border-t border-line">
                 <div className="text-xs text-bull leading-relaxed">
                   <b>{risk.stateLabel}：</b>{risk.action}
@@ -488,7 +452,6 @@ export default function HoldingsPage() {
   );
 }
 
-/* ---------------- 分时图（SVG，标注最高价与 VWAP） ---------------- */
 function IntradayChart({
   points, prevClose, high, vwap,
 }: {
@@ -521,28 +484,22 @@ function IntradayChart({
         .join(" ")
     : "";
 
-  // 最高点位置
   const hiIdx = prices.indexOf(Math.max(...prices));
   const hiVal = prices[hiIdx];
 
   return (
     <div>
       <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-56">
-        {/* 昨收基准线 */}
         {prevClose !== undefined && (
           <line x1={PAD} x2={W - PAD} y1={y(prevClose)} y2={y(prevClose)}
                 stroke="#DEDEDE" strokeWidth="1" strokeDasharray="4 4" />
         )}
-        {/* VWAP 线 */}
         {vwap != null && (
           <line x1={PAD} x2={W - PAD} y1={y(vwap)} y2={y(vwap)}
                 stroke="#9B9B9B" strokeWidth="1" strokeDasharray="3 3" />
         )}
-        {/* 价格线 */}
         <path d={path} fill="none" stroke="#C8102E" strokeWidth="2" strokeLinejoin="round" />
-        {/* 均价线 */}
         {avgPath && <path d={avgPath} fill="none" stroke="#9B9B9B" strokeWidth="1.5" />}
-        {/* 最高点标记 */}
         <circle cx={x(hiIdx)} cy={y(hiVal)} r="4" fill="#C8102E" />
       </svg>
       <div className="flex items-center justify-between text-2xs text-ink-400 mt-1">
@@ -562,7 +519,6 @@ function IntradayChart({
   );
 }
 
-/* ---------------- 指标卡 ---------------- */
 function Metric({ label, value, sub, tone }: { label: string; value: string; sub?: string; tone?: "bull" | "bear" }) {
   const color = tone === "bull" ? "text-bull" : tone === "bear" ? "text-bear" : "text-ink-900";
   return (
@@ -574,7 +530,6 @@ function Metric({ label, value, sub, tone }: { label: string; value: string; sub
   );
 }
 
-/* ---------------- 添加持仓弹窗 ---------------- */
 function AddHoldingModal({ onClose, onSubmit }: { onClose: () => void; onSubmit: (h: Holding) => void }) {
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
@@ -582,7 +537,6 @@ function AddHoldingModal({ onClose, onSubmit }: { onClose: () => void; onSubmit:
   const [qty, setQty] = useState("");
   const [busy, setBusy] = useState(false);
 
-  // 输入代码后自动带出名称与现价
   const lookup = async () => {
     const c = code.trim();
     if (!/^\d{6}$/.test(c)) return;
@@ -592,9 +546,8 @@ function AddHoldingModal({ onClose, onSubmit }: { onClose: () => void; onSubmit:
       if (r.ok) {
         const d = await r.json();
         if (d?.name) setName(d.name);
-        // 成本由用户实际成交录入，不以最新报价填充。
       }
-    } catch { /* ignore */ }
+    } catch {   }
     setBusy(false);
   };
 
@@ -644,7 +597,6 @@ function AddHoldingModal({ onClose, onSubmit }: { onClose: () => void; onSubmit:
   );
 }
 
-/* ---------------- 信号参数弹窗 ---------------- */
 function ParamModal({
   params, onClose, onApply,
 }: { params: SignalParams; onClose: () => void; onApply: (p: SignalParams) => void }) {
@@ -689,7 +641,6 @@ function ParamModal({
   );
 }
 
-/* ---------------- 通用弹窗 ---------------- */
 function Modal({ title, children, onClose }: { title: string; children: React.ReactNode; onClose: () => void }) {
   return (
     <ModalShell onClose={onClose} label="持仓对话框" className="max-w-md">

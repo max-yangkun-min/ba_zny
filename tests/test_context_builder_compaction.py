@@ -220,14 +220,13 @@ def test_context_builder_compaction_endpoint_in_child_loop_preserves_root_tail(
         store,
         "summary of root + child",
         start_entry_id=root_user_id,
-        end_entry_id=child_assistant_id,  # 端点落在 child loop
+        end_entry_id=child_assistant_id,
     )
     _append_message(store, "user", "root after compaction")
     _append_message(store, "assistant", "root reply")
 
     context = ContextBuilder(store).build_llm_context(branch_tip=store.active_branch)
 
-    # 期望：compaction summary 替换原范围，之后的 root 消息保留
     assert [m.get("role") for m in context] == ["user", "user", "assistant"]
     assert context[0]["content"] == "summary of root + child"
     assert context[1]["content"] == "root after compaction"
@@ -364,7 +363,6 @@ def test_context_builder_ignores_cancelled_or_skipped_compaction(tmp_path: Path)
         store = JsonlHistoryStore(tmp_path / status, local_writes=True)
         _append_message(store, "user", "before")
         _append_message(store, "assistant", "answer")
-        # Metadata-only record, as written when a manual compaction is cancelled.
         store.append(
             {
                 "kind": "compaction",

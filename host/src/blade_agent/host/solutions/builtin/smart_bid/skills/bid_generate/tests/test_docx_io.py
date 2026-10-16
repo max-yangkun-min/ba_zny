@@ -24,7 +24,7 @@ def test_start_skips_chapter_title_page():
     d = Document()
     d.add_paragraph("第8章  投标文件格式")
     d.add_paragraph("本章给出投标文件的商务文件与资格文件格式，投标人按格式编制。")
-    d.add_paragraph("投 标 文 件")  # 封面标题（带空格）
+    d.add_paragraph("投 标 文 件")
     d.add_paragraph("投标文件内容：　　　商务文件")
 
     start = _find_bid_template_start_paragraph(d)
@@ -52,7 +52,6 @@ def test_chapter_title_alone_not_mistaken_for_cover():
     d = Document()
     d.add_paragraph("第8章  投标文件格式")
     start = _find_bid_template_start_paragraph(d)
-    # 没有真正封面 → 兜底命中"投标文件格式"模式，起点仍是这一段（无更优选择）
     assert start is not None and "投标文件格式" in start.text, start
 
 

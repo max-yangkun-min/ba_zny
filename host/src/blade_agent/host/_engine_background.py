@@ -60,8 +60,6 @@ class EngineBackgroundMixin:
         status = await manager.get_status(internal_id)
         if status is None:
             return None
-        # Reading the log is deliberately stateless: it must never count as the
-        # agent having been told the task finished.
         output = manager.get_output(internal_id, tail=tail)
         public = self._public_background_task(session_id, dict(status), debug=debug)
         lines = [] if output is None else output.splitlines()
@@ -85,12 +83,8 @@ class EngineBackgroundMixin:
         public: dict[str, Any] = {
             "id": internal_id,
             "description": str(status.get("description") or ""),
-            # REST is now the frontend's only source, so the normal projection
-            # has to carry everything the UI renders — not just the debug view.
             "command": status.get("command"),
             "log_path": status.get("log_path"),
-            # Real status passes through. Collapsing cancelled/lost into a
-            # generic "done" is what made the UI lie about outcomes.
             "status": status.get("status"),
             "failure_reason": status.get("failure_reason"),
             "elapsed_seconds": status.get("elapsed_seconds"),
@@ -149,8 +143,6 @@ class EngineBackgroundMixin:
 
     async def stop_all_background_tasks(self, session_id: str) -> None:
         """Stop every background command owned by one session."""
-        # A cold recovery constructs the runtime and reads provider metadata.
-        # Keep that work off-loop and retain callers until construction exits.
         manager = await run_sync_cancellation_safe(self._get_bg_manager, session_id)
         if manager is None:
             return

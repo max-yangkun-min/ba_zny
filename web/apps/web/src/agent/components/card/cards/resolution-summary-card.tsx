@@ -111,7 +111,6 @@ export function ResolutionSummaryCard({ card }: CardComponentProps) {
         </h3>
       </div>
       <div className="space-y-6 px-6 pb-6 pt-4">
-        {/* Basic Stats */}
         <div>
           <h4 className="mb-3 flex items-center gap-2 text-sm font-medium">
             <Activity className="h-4 w-4" />
@@ -141,7 +140,6 @@ export function ResolutionSummaryCard({ card }: CardComponentProps) {
           </div>
         </div>
 
-        {/* Validation Results */}
         <div>
           <h4 className="mb-3 flex items-center gap-2 text-sm font-medium">
             <Target className="h-4 w-4" />
@@ -179,7 +177,6 @@ export function ResolutionSummaryCard({ card }: CardComponentProps) {
           </div>
         </div>
 
-        {/* Action Distribution */}
         {actionTypes && Object.keys(actionTypes).length > 0 && (
           <div>
             <h4 className="mb-3 text-sm font-medium">消解动作分布</h4>
@@ -204,7 +201,6 @@ export function ResolutionSummaryCard({ card }: CardComponentProps) {
           </div>
         )}
 
-        {/* Resource Utilization */}
         {resourceStats.length > 0 && (
           <div>
             <h4 className="mb-3 flex items-center gap-2 text-sm font-medium">
@@ -240,7 +236,6 @@ export function ResolutionSummaryCard({ card }: CardComponentProps) {
           </div>
         )}
 
-        {/* Summary Status */}
         <div className="rounded-lg bg-[hsl(var(--secondary))] p-4">
           <h4 className="mb-2 text-sm font-medium">消解总结</h4>
           <div className="space-y-1">

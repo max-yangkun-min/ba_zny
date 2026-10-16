@@ -90,7 +90,6 @@ def serialized_worker(result):
 @pytest.mark.asyncio
 async def test_measured_first_tokens_keep_aligned_turn_ids(monkeypatch):
     install_client(monkeypatch, [
-        # This chat starts in warmup, even though its token arrives afterward.
         [(1.0, turn("warmup")), (11.0, content(content="warmup")), (12.0, finished())],
         [(12.25, turn("turn-1")), (12.5, content(content="")),
          (13.0, content(content="first")),
@@ -133,14 +132,11 @@ async def test_missing_first_token_id_stays_null(monkeypatch, turn_id):
 
 @pytest.mark.asyncio
 async def test_go_producer_fixture_and_sdk_preserve_turn_association(monkeypatch):
-    # Verified by Go's TestStreamPresentationMatchesSharedWire and
-    # TestRunnerStreamPresentationMatchesFixtureAndREST producer tests.
     fixture_path = Path(__file__).resolve().parents[1] / "ba/internal/runner/testdata/stream_presentation.json"
     fixture = json.loads(fixture_path.read_text())
     wires = fixture["wire"]
     assert wires[0]["type"] == "loop:turn"
     expected_id = wires[0]["payload"]["turn_id"]
-    # The first projected delta includes loop:turn; later deltas stand alone.
     batches = [wires[:2], *[[wire] for wire in wires[2:]]]
     envelopes = [{
         "type": "log:delta", "step_log_seq": 1, "delta_seq": index,

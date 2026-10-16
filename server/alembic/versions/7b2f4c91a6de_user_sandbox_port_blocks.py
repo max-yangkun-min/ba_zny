@@ -21,7 +21,6 @@ def upgrade() -> None:
     op.add_column(
         "sandbox_port_pool", sa.Column("lease_session_id", sa.Text(), nullable=True)
     )
-    # Old reservations belonged to containers that startup cleanup removes.
     op.execute(
         "UPDATE sandbox_port_pool SET session_id = NULL, container_port = NULL, "
         "allocated_at = NULL, user_id = NULL, lease_session_id = NULL"

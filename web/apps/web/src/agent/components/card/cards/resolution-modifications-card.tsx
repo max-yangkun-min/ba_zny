@@ -177,7 +177,6 @@ export function ResolutionModificationsCard({ card }: CardComponentProps) {
         </div>
       </div>
       <div className="px-6 pb-6 pt-4">
-        {/* Tabs */}
         <div className="mb-4 grid w-full grid-cols-2 rounded-lg bg-[hsl(var(--muted))] p-1">
           <button
             type="button"

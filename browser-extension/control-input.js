@@ -1,4 +1,3 @@
-// Runs in the isolated world in every frame, including cross-origin frames.
 (() => {
   if (globalThis.__bladeHumanControl) return;
   const state = globalThis.__bladeHumanControl = { expected: new Map(), attached: false, paused: false };
@@ -27,6 +26,5 @@
       state.paused = Boolean(message.paused);
     }
   });
-  // Frames can appear or navigate after the top-level page has connected.
   chrome.runtime.sendMessage({ type: "bot:syncState" }).catch(() => {});
 })();

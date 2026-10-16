@@ -35,7 +35,6 @@ from .store import PackageError, ResourceStore
 
 logger = logging.getLogger(__name__)
 
-#: 惰性补齐展示资源不能变成一次小型下载风暴:一次目录读取最多同时下几个包。
 MAX_DOWNLOADS = 4
 
 
@@ -121,7 +120,6 @@ class PluginCatalog:
         self._client_factory = client_factory
         self._max_downloads = max(1, max_downloads)
 
-    # ------------------------------------------------------------ 目录
 
     async def list_for_user(
         self, user_id: str, *, token: str | None
@@ -182,7 +180,6 @@ class PluginCatalog:
             raise PluginDisplayError("插件没有可用的图标")
         return icon
 
-    # ------------------------------------------------------------ 内部
 
     def _store_for(self, user_id: str) -> ResourceStore:
         """A store whose plugin cache root is the user-level package cache.
@@ -208,8 +205,6 @@ class PluginCatalog:
                 try:
                     ResourceStore.validate_resource_name("plugins", item.name)
                 except PackageError as exc:
-                    # A malformed remote identity is not a recoverable outage,
-                    # but it must not be echoed back to the caller either.
                     raise HubError("installed 响应插件名称非法") from exc
                 by_name[item.name] = item
         return list(by_name.values())
@@ -237,8 +232,6 @@ class PluginCatalog:
             display, icon = await asyncio.to_thread(_display_and_icon, package)
             auth_required = await asyncio.to_thread(_auth_required, package)
         except (HubError, PackageError, OSError, ValueError):
-            # One unreadable or unfetchable package degrades to the technical ID
-            # and the shared placeholder. The rest of the list stays usable.
             logger.warning("plugin %s display metadata unavailable", item.name, exc_info=True)
             display, icon = PluginDisplay(), None
             auth_required = False

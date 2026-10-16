@@ -15,8 +15,6 @@ from ..paths import session_workspace_display_path
 
 _ALIAS_RE = re.compile(r"[^a-z0-9]+")
 _TEMPLATE_RE = re.compile(r"\$\{([^}]+)\}")
-# Executed in the sandbox, not in the Host. exec preserves stdio and signals.
-# Workspace is deliberately not saved in baked.json: a session can move folders.
 _STDIO_LAUNCH = """import json,os,re,sys
 p=json.loads(sys.argv[1]); roots={"SKILL_DIR":sys.argv[2],"SESSION_DIR":os.environ["SESSION_DIR"]}
 def expand(v): return re.sub(r"\\$\\{(SKILL_DIR|SESSION_DIR)\\}",lambda m:roots[m[1]],v)
@@ -147,7 +145,6 @@ def ensure_local_mcp_executable(skill_dir: Path) -> None:
     if not entry.is_relative_to(root):
         raise ValueError("mcp.json command escapes Skill directory")
     if not entry.is_file():
-        # Some Skills create their entry during dependency installation.
         return
     mode = entry.stat().st_mode & 0o777
     if not mode & 0o111:
@@ -172,8 +169,6 @@ def _runtime(payload: dict[str, Any], skill_dir: str) -> dict[str, Any]:
                 skill_dir,
             ]
         ),
-        # All manifest env values are set by the launcher, after resolving the
-        # current Workspace. Baking any of them here would freeze old paths.
         "env": {},
     }
 
@@ -206,8 +201,6 @@ def build_mcp_runtime(
     manifest = skill_dir / "mcp.json"
     if manifest.is_file():
         if runtime_skill_dir is None:
-            # Lightweight callers without a runtime must provide a workspace-
-            # relative Skill. Never silently emit an unmapped Host path.
             relative = skill_dir.resolve().relative_to(workspace.resolve())
             runtime_skill_dir = f"{session_workspace_display_path(session_id, workspace)}/{relative.as_posix()}"
         runtime = _runtime(load_mcp_manifest(manifest), runtime_skill_dir)

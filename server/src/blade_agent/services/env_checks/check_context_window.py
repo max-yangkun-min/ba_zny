@@ -36,7 +36,6 @@ ProgressReporter = Callable[[dict[str, object]], Awaitable[None] | None]
 
 
 def _build_probe_text(target_units: int) -> str:
-    # 使用固定短词重复，避免 w123 这类模式在不同 tokenizer 下被异常拆分。
     return " ".join([_PROBE_WORD] * target_units)
 
 
@@ -281,14 +280,12 @@ async def run(cfg: EngineConfig, progress: ProgressReporter | None = None) -> Ch
                 )
                 raise
 
-        # 理论上不可达，给类型检查兜底。
         return False, "probe failed", {}, False
 
     target_total_tokens = _pick_target_total_tokens(cfg.context_window, cfg.context_window)
     non_overflow_failure_reason = ""
     phase = "exponential"
 
-    # 先指数探测，找到 [low(pass), high(fail)] 区间
     current = _MIN_PROBE_TOKENS
     while current <= _MAX_PROBE_TOKENS:
         ok, reason, usage, overflow = await _run_probe(current, phase=phase)
@@ -299,14 +296,12 @@ async def run(cfg: EngineConfig, progress: ProgressReporter | None = None) -> Ch
                 usage_overhead = max(0, measured_total - current)
                 fast_candidate = max(1, target_total_tokens - usage_overhead - _TARGET_MARGIN_TOKENS)
                 if fast_candidate <= current:
-                    # 每轮都按偏差修正；若已逼近目标则小步 +1 持续推进直到触发超限。
                     fast_candidate = current + 1
                 fast_candidate = min(fast_candidate, _MAX_PROBE_TOKENS)
                 if fast_candidate > current:
                     current = fast_candidate
                     phase = "target_fast_path"
                     continue
-                # 已到探测上限且无法继续推进，按下界返回。
                 break
             current *= 2
             phase = "exponential"
@@ -323,7 +318,6 @@ async def run(cfg: EngineConfig, progress: ProgressReporter | None = None) -> Ch
         config["probe_attempts"] = probe_attempts
         return ("fail", f"探测中断: {non_overflow_failure_reason}", config, "稍后重试，或检查模型服务日志")
 
-    # 如果直到上限都未触发溢出，则给出下界
     if high == 0:
         config["attempts"] = attempts
         config["estimated_max_probe_units"] = low

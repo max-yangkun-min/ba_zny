@@ -48,11 +48,8 @@ class UserProvisionBusy(Exception):
     """A competing writer exhausted the bounded database budget."""
 
 
-# 哨兵 user_id：平台级环境变量桶的归属（所有真实 user_id 为 UUID，不会撞）。
-# 平台桶在合并优先级中位于最低，能被用户 global / skill 桶 / runtime_env 等覆盖。
 PLATFORM_USER_ID = "__platform__"
 _PLATFORM_ADMIN_ROLES = frozenset({"admin", "superadmin"})
-# 运维显式授予的来源：BO 的表态管不着它们
 _EXPLICIT_ADMIN_SOURCES = frozenset({"env", "manual"})
 
 
@@ -146,9 +143,6 @@ def claims_to_dict(claims: Any) -> dict[str, Any]:
     「管理员是谁」在两条链路上会得出不同结论。
     """
     roles = _claim_value(claims, "roles")
-    # CasdoorClaims normalizes the provider's singular `role` into `roles`,
-    # but accepting both shapes here also covers central-session/PAT payloads
-    # returned by older blade-oauth versions.
     role = _claim_value(claims, "role")
     if role is None and isinstance(roles, (list, tuple)) and roles:
         role = roles[0]
@@ -205,8 +199,6 @@ def resolve_admin(user_db: UserDB, auth: AuthenticatedUser) -> bool:
         auth.user_id,
         email=str(claims.get("email") or ""),
         platform_admin=platform_admin_claim(auth.claims),
-        # API Key 请求带不出 BO 的表态：能读不能兜底提权，否则表空时任何一个
-        # 普通用户拿自己的 key 打一次管理接口，就把自己写成了管理员。
         allow_bootstrap=not auth.via_api_key,
     )
 
@@ -236,9 +228,6 @@ class UserDB:
         self._admin_bootstrap_lock = threading.Lock()
         self._provision_budget_seconds = 0.5
         if conn is not None:
-            # 测试专用路径：调用方注入了独立连接（通常是 ``:memory:``），与共享
-            # engine 缓存完全隔离——db_path 在这个分支只作展示用，不参与 URL
-            # 解析（多个测试可共用同一个 db_path 常量而互不串数据）。
             self._sessionmaker = db.sessionmaker_for_connection(conn)
         else:
             self._sessionmaker = db.get_sessionmaker(db_path)
@@ -252,10 +241,6 @@ class UserDB:
             raise ValueError("user transaction budget must be positive")
         self._provision_budget_seconds = seconds
 
-
-    # ------------------------------------------------------------------
-    # Admin
-    # ------------------------------------------------------------------
 
     def ensure_admin_from_env_or_bootstrap(
         self,
@@ -283,16 +268,11 @@ class UserDB:
                 s.commit()
             return True
         if platform_admin is False:
-            # BO 明说不是管理员：既不能 bootstrap，也要撤掉此前由 BO/兜底授予的
-            # 权限（BO 后台降级后必须跟着掉）。env 白名单是运维显式配置，上面
-            # 已经先返回，不受这里影响。
             with self._session() as s:
                 row = s.get(UserAdmin, user_id)
                 if row is None:
                     return False
-                # 绝大多数请求都是普通用户，先读一次避免把纯判定变成写事务。
                 if row.source not in ("oauth", "bootstrap"):
-                    # env / manual 是运维显式动作，不由 BO 撤销。
                     return True
                 s.delete(row)
                 s.commit()
@@ -301,8 +281,6 @@ class UserDB:
         if not allow_bootstrap:
             return self.is_admin(user_id)
 
-        # 原 BEGIN IMMEDIATE 保护的是从这里开始的"判断 admin_count==0 + 写入"——
-        # 单进程用 Lock 序列化；PG 下额外拿 advisory lock 防跨进程 bootstrap 竞态。
         with self._admin_bootstrap_lock:
             with self._session() as s:
                 if db.is_postgresql(s):
@@ -311,8 +289,6 @@ class UserDB:
                         {"k": db.PG_ADMIN_BOOTSTRAP_LOCK_KEY},
                     )
                 elif s.get_bind().dialect.name == "sqlite":
-                    # SQLite must lock before the first read: process-local
-                    # locks cannot protect bootstrap across server workers.
                     s.connection().exec_driver_sql("BEGIN IMMEDIATE")
                 if self._is_admin(s, user_id):
                     s.commit()
@@ -371,8 +347,6 @@ class UserDB:
             user_id=user_id, source=source, created_at=datetime.now(timezone.utc).isoformat()
         )
         if source in _EXPLICIT_ADMIN_SOURCES:
-            # env / manual 是运维显式动作，要能覆盖已有的 oauth / bootstrap 来源，
-            # 否则 BO 把这个人降级时，连运维手动授予的权限一起删掉。
             stmt = stmt.on_conflict_do_update(index_elements=["user_id"], set_={"source": source})
         else:
             stmt = stmt.on_conflict_do_nothing(index_elements=["user_id"])
@@ -384,9 +358,6 @@ class UserDB:
     def _admin_count(self, s: Session) -> int:
         return int(s.execute(sa.select(sa.func.count()).select_from(UserAdmin)).scalar_one())
 
-    # ------------------------------------------------------------------
-    # Biz role whitelist
-    # ------------------------------------------------------------------
 
     def get_biz_role_whitelist(self, user_id: str, solution_id: str) -> list[str] | None:
         with self._session() as s:
@@ -425,9 +396,6 @@ class UserDB:
                 )
             s.commit()
 
-    # ------------------------------------------------------------------
-    # Preferences / env buckets
-    # ------------------------------------------------------------------
 
     _PROFILE_CHOICES_PREFIX = "multi:v1:"
 
@@ -439,7 +407,6 @@ class UserDB:
         if not raw:
             return []
         if not raw.startswith(cls._PROFILE_CHOICES_PREFIX):
-            # Profiles saved before multi-select stored one untagged plain-text choice.
             return [raw]
         try:
             parsed = json.loads(raw.removeprefix(cls._PROFILE_CHOICES_PREFIX))
@@ -590,8 +557,6 @@ class UserDB:
                 s,
                 user_id,
                 insert_values={"onboarding_handled": False, **values},
-                # Deliberately exclude onboarding_handled: clear preserves the
-                # existing state.
                 update_values=values,
             )
             s.commit()
@@ -703,9 +668,6 @@ class UserDB:
             )
             s.commit()
 
-    # ------------------------------------------------------------------
-    # Users / OAuth
-    # ------------------------------------------------------------------
 
     def get_by_id(self, user_id: str) -> User | None:
         with self._session() as s:
@@ -888,8 +850,6 @@ class UserDB:
 
     @staticmethod
     def _user_id_in_use(s: Session, user_id: str) -> bool:
-        # A dangling binding reserves its BA ID for same-ID recovery. Reusing
-        # that ID for a different identity would give both users the same ACL.
         return bool(s.scalar(sa.select(sa.or_(
             sa.exists().where(AuthUser.id == user_id),
             sa.exists().where(OAuthAccount.user_id == user_id),
@@ -998,7 +958,6 @@ class UserDB:
         until: float,
         cancelled: threading.Event | None,
     ) -> Any:
-        # Pin one physical connection until connection-local settings are restored.
         engine = self._sessionmaker.kw["bind"]
 
         def check_budget() -> None:
@@ -1008,8 +967,6 @@ class UserDB:
                 raise UserProvisionBusy("user database budget exhausted")
 
         with engine.connect() as connection:
-            # A synchronous pool checkout cannot be interrupted. Never allow a
-            # cancelled/expired checkout to perform late provisioning writes.
             check_budget()
             sqlite = connection.dialect.name == "sqlite"
             old_timeout = None
@@ -1152,7 +1109,7 @@ class UserDB:
                     .values(display_name=normalized)
                 )
         result = self._get_by_id(s, user.id)
-        assert result is not None  # This transaction has just created or updated it.
+        assert result is not None
         return OAuthProvisionResult(result, was_created)
 
     def ensure_casdoor_user(

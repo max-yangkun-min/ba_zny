@@ -42,8 +42,6 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, room_wake_model) -> 
     return client
 
 
-# 邀请要过 ``resolve_member_ids`` 的同组织校验（和看板加成员同一条路），所以测试
-# 里的用户必须归属同一个组织，否则加人一律 403。
 _TEST_ORG_ID = "test-org"
 
 
@@ -87,9 +85,6 @@ def _send(client: TestClient, room_id: str, user_id: str, text: str, **kw: Any) 
     )
     assert resp.status_code == 200, resp.text
     return resp.json()
-
-
-# -- 房间与成员 -------------------------------------------------------------
 
 
 def test_creator_becomes_a_member_and_sees_the_room(client: TestClient) -> None:
@@ -224,9 +219,6 @@ def test_outsider_cannot_remove_a_member(client: TestClient) -> None:
     )
 
     assert resp.status_code == 403
-
-
-# -- 消息 -------------------------------------------------------------------
 
 
 def test_seq_starts_at_one_and_increments(client: TestClient) -> None:
@@ -491,9 +483,6 @@ def test_concurrent_sends_do_not_share_a_seq(client: TestClient) -> None:
     assert sorted(seqs) == list(range(1, 11))
 
 
-# -- 加智能体 ---------------------------------------------------------------
-
-
 @pytest.fixture
 def stub_agent_session(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """把"为智能体建运行现场"打桩。
@@ -510,8 +499,6 @@ def stub_agent_session(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     created: list[str] = []
 
     async def fake(*, engine, record, user_id, bearer_token, intent=None):  # noqa: ANN001, ANN202
-        # 每次调用都是一个新会话——同一款智能体拉多个时，每个实例有自己的运行
-        # 现场，不共用。按 record.id 生成会造出"两个实例共用一个会话"的假象。
         session_id = f"sess_{record.id}_{len(created)}"
         created.append(session_id)
         return session_id, "prod_agent"
@@ -557,7 +544,6 @@ def test_candidates_only_list_your_own_agents(client: TestClient) -> None:
         f"/api/rooms/{room_id}/candidates/agents", headers=_auth("alice")
     ).json()["items"]
 
-    # 通用助手人人可加，不算"自己名下的"；bob 的智能体不该出现。
     own = [c["agent_ref"] for c in items if c["agent_ref"] != "bladeai-general-assistant"]
     assert mine in own
     assert theirs not in own
@@ -591,7 +577,6 @@ def test_added_agent_belongs_to_whoever_added_it(client: TestClient, stub_agent_
 
     assert member["kind"] == "agent"
     assert member["display_name"] == "小法"
-    # 它跑在 bob 的沙盒里、账单算 bob 的，所以归属必须是 bob 而不是房间创建者。
     assert member["owner_user_id"] == "bob"
 
 
@@ -749,9 +734,7 @@ def test_same_agent_can_join_twice_under_different_names(
     agents = [m for m in members if m["kind"] == "agent"]
 
     assert {m["display_name"] for m in agents} == {"盯报销", "盯发票"}
-    # 每个实例有自己的运行现场，不共用。
     assert len(set(stub_agent_session)) == 2
-    # 都还认得出本来是哪一款。
     assert {m["source_name"] for m in agents} == {"小财"}
 
 
@@ -986,9 +969,6 @@ def test_message_author_carries_the_icon(
     assert items[-1]["author"]["icon"] == "briefcase"
 
 
-# -- 改名与移除权限 ---------------------------------------------------------
-
-
 def test_owner_of_an_agent_can_rename_it(
     client: TestClient, stub_agent_session: list[str]
 ) -> None:
@@ -1008,7 +988,6 @@ def test_owner_of_an_agent_can_rename_it(
 
     assert resp.status_code == 200
     assert resp.json()["display_name"] == "合规顾问"
-    # 改的是群内名，原始名还在——不然改完认不出这本来是哪一款。
     assert resp.json()["source_name"] == "小法"
 
 
@@ -1237,14 +1216,10 @@ def test_busy_check_failure_reads_as_idle(
     assert all(m["working"] is False for m in members)
 
 
-# -- 房间设置 ---------------------------------------------------------------
-
-
 def test_room_can_be_renamed(client: TestClient) -> None:
     room_id = _create_room(client, "alice", "旧名字")
     _add_user(client, room_id, "alice", "bob")
 
-    # 任何成员都能改——和加人一样是协作设置，只有删除是创建者独有的。
     resp = client.patch(
         f"/api/rooms/{room_id}", json={"name": "中途岛推演"}, headers=_auth("bob")
     )

@@ -23,7 +23,6 @@ export function FilePreviewTab({
 }: {
   sessionId: string
   compactLayout?: boolean
-  /** 预览/代码切换由文件区顶栏接管（普通聊天场景）。 */
   modeControlledByTabBar?: boolean
   appDevPreviewSessionId?: string
 }) {
@@ -42,7 +41,6 @@ export function FilePreviewTab({
   const [homeExpandedDirs, setHomeExpandedDirs] = useState<Set<string>>(() => new Set(["/root"]))
   const closeTimerRef = useRef<number | null>(null)
   const autoOpenSwitchId = useId()
-  // 预览与文件树的宽度按用户拖出来的值记住。
   const { defaultLayout, onLayoutChanged } = useDefaultLayout({
     id: "right-panel-file-preview",
     storage: safeLayoutStorage,
@@ -148,7 +146,6 @@ export function FilePreviewTab({
             <span>我的文件</span>
           </button>
         </div>
-        {/* 图钉表达"固定"语义：固定中高亮实心，未固定灰色描边。 */}
         {treePinned ? (
           <button
             type="button"
@@ -198,9 +195,7 @@ export function FilePreviewTab({
     </div>
   )
 
-  // Keep the tree visible until a file is opened, without changing the user's pin preference.
   if (treePinned || artifacts.length === 0) {
-    // 原型 1b：宽预览 + 右侧窄文件树，默认较窄但可拖动调整宽度。
     return (
       <ResizablePanelGroup
         orientation="horizontal"

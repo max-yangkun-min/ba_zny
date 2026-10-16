@@ -11,7 +11,6 @@ interface Props {
   active: boolean
 }
 
-/** Stable pseudo-random size class for word cloud variety */
 function sizeClass(name: string): string {
   const hash = name.split("").reduce((acc, c) => acc + c.charCodeAt(0), 0)
   const sizes = ["text-xs", "text-sm", "text-[15px]"]

@@ -1,9 +1,3 @@
-// dist 体积门禁：前端产物整个进镜像，镜像层导出和推送的耗时直接跟它成正比，
-// 而体积长大不会有任何报错信号——2026-08 就是这样悄悄多出 21MB 没人用的图标。
-//
-// 用法：
-//   node scripts/check-dist-size.mjs          # 校验 apps/web/dist
-//   node scripts/check-dist-size.mjs --report # 只打印构成，不判定
 import { readdirSync, statSync } from "node:fs"
 import { dirname, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"

@@ -58,13 +58,10 @@ export function readOverride(
     const raw = localStorage.getItem(storageKeyFor(settings, baseURL))
     if (!raw) return {}
     const stored = JSON.parse(raw) as LlmOverride
-    // 只认当前还允许改的字段：宿主把密钥字段关掉之后，之前存下的密钥不能继续
-    // 被悄悄发出去（同一个 storageKey 被别处写过也一样）。
     return Object.fromEntries(
       Object.entries(stored).filter(([key]) => normalized[key as keyof LlmOverride]),
     ) as LlmOverride
   } catch {
-    // 隐私模式等场景读不到就当没设过
     return {}
   }
 }
@@ -81,13 +78,11 @@ function writeOverride(
     if (Object.keys(override).length === 0) localStorage.removeItem(key)
     else localStorage.setItem(key, JSON.stringify(override))
   } catch {
-    // 写不进去就退化成只在本次会话有效
   }
 }
 
 interface Props {
   settings: boolean | LlmAdvancedSettings
-  /** 组件拿到的默认值，用来做占位提示与"恢复默认" */
   defaults: { baseURL: string; model: string }
   override: LlmOverride
   onChange: (next: LlmOverride) => void
@@ -147,7 +142,6 @@ export function LlmAdvancedSettingsBar({ settings, defaults, override, onChange 
             <button
               type="button"
               onClick={() => {
-                // 空字符串等于没改，不要把空值当成覆盖发出去
                 const next = Object.fromEntries(
                   Object.entries(draft).filter(([, value]) => String(value ?? "").trim() !== ""),
                 ) as LlmOverride

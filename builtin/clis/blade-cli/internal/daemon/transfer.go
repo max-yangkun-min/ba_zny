@@ -13,12 +13,6 @@ import (
 	"time"
 )
 
-// 大文件不走控制连接：那条 WebSocket 是共享的，一条大消息会把心跳一起堵住，
-// 而在线判定就挂在心跳上。这里另开独立的 HTTP 连接搬数据，凭据是控制连接下发的
-// 一次性票据。
-//
-// 两个 RPC 都只做"收到了"的应答，真正的搬运在后台跑，终态回报给服务端——
-// 同步等完会让服务端挂起一个超长的 RPC future，而且客户端全程看不到进度。
 
 const (
 	transferMaxAttempts = 5
@@ -36,11 +30,9 @@ type transferParams struct {
 	Size      int64  `json:"size"`
 	ChunkSize int64  `json:"chunk_size"`
 
-	// baseURL 由 RPC 分发时填入，不来自线上数据。
 	baseURL string `json:"-"`
 }
 
-// url 拼出这次传输的端点基址。
 func (p transferParams) url() string {
 	return strings.TrimRight(p.baseURL, "/") + p.Endpoint
 }
@@ -56,7 +48,6 @@ func transferClient() *http.Client {
 	return &http.Client{Timeout: transferHTTPTimeout}
 }
 
-// startTransferPush 把本地文件分块推到服务端（会话侧的 pull 方向）。
 func (s *Server) startTransferPush(params transferParams) error {
 	path, err := s.resolveTransferPath(params.Path)
 	if err != nil {
@@ -81,8 +72,6 @@ func (s *Server) runTransferPush(params transferParams, path string) error {
 	defer file.Close()
 
 	client := transferClient()
-	// 空文件一个块都不会发，服务端永远停在 uploading，CLI 轮询到六小时超时。
-	// 显式发一个零长度的块，让它走到 ready。
 	if info, err := file.Stat(); err == nil && info.Size() == 0 {
 		_, sendErr := s.sendChunkWithRetry(client, params, 0, nil)
 		return sendErr
@@ -93,8 +82,6 @@ func (s *Server) runTransferPush(params transferParams, path string) error {
 	for {
 		n, readErr := file.ReadAt(buf, offset)
 		if n > 0 {
-			// 每块独立重试。服务端按 offset 顺序收，重复提交会被拒，
-			// 所以重试前先问它收到哪儿了，从那里接着传。
 			committed, sendErr := s.sendChunkWithRetry(client, params, offset, buf[:n])
 			if sendErr != nil {
 				return sendErr
@@ -110,7 +97,6 @@ func (s *Server) runTransferPush(params transferParams, path string) error {
 	}
 }
 
-// sendChunkWithRetry 返回服务端确认的已提交位置，它是权威的续传点。
 func (s *Server) sendChunkWithRetry(
 	client *http.Client, params transferParams, offset int64, chunk []byte,
 ) (int64, error) {
@@ -118,7 +104,6 @@ func (s *Server) sendChunkWithRetry(
 	for attempt := 0; attempt < transferMaxAttempts; attempt++ {
 		if attempt > 0 {
 			time.Sleep(transferRetryBase * time.Duration(1<<uint(attempt-1)))
-			// 重试之前对齐续传点：上一次可能已经写进去了，只是应答没回来。
 			if committed, err := fetchTransferOffset(client, params); err == nil {
 				if committed >= offset+int64(len(chunk)) {
 					return committed, nil
@@ -147,7 +132,6 @@ func (s *Server) sendChunkWithRetry(
 			return offset + int64(len(chunk)), nil
 		}
 		lastErr = fmt.Errorf("上传分块失败：%s %s", resp.Status, string(body))
-		// 4xx 是业务性拒绝（票据无效、位置对不上），重试没有意义。
 		if resp.StatusCode/100 == 4 && resp.StatusCode != http.StatusRequestTimeout {
 			return offset, lastErr
 		}
@@ -155,7 +139,6 @@ func (s *Server) sendChunkWithRetry(
 	return offset, lastErr
 }
 
-// startTransferPull 从服务端分块取下来写到本地（会话侧的 push 方向）。
 func (s *Server) startTransferPull(params transferParams) error {
 	path, err := s.resolveTransferPath(params.Path)
 	if err != nil {
@@ -172,14 +155,9 @@ func (s *Server) startTransferPull(params transferParams) error {
 }
 
 func (s *Server) runTransferPull(params transferParams, path string) error {
-	// 建目录放在真正创建文件的地方，别让这个函数依赖调用方先铺好路。
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	// 先写临时文件再改名：中途失败不会在目标位置留下半个文件。
-	// 名字里带 transfer id：两个 push 打到同一个远程路径时，共用同名临时文件会
-	// 互相覆盖，而且一个 rename 之后另一个还在写已经改名的 inode——传输报成功，
-	// 内容却是坏的。
 	temp := fmt.Sprintf("%s.%s.blade-partial", path, params.TransferID)
 	file, err := os.Create(temp)
 	if err != nil {
@@ -245,7 +223,6 @@ func fetchChunkWithRetry(
 	return nil, lastErr
 }
 
-// fetchTransferOffset 问服务端已经收到哪儿了。这是续传的权威依据。
 func fetchTransferOffset(client *http.Client, params transferParams) (int64, error) {
 	endpoint := fmt.Sprintf("%s/state?token=%s", params.url(), url.QueryEscape(params.Token))
 	resp, err := client.Get(endpoint)
@@ -276,8 +253,6 @@ func reportTransferComplete(params transferParams) {
 	postTransferSignal(endpoint)
 }
 
-// postTransferSignal 尽力回报终态。报不上去也只能算了——服务端有闲置回收兜底，
-// 但客户端会一直轮询到超时，所以这里值得多试两次。
 func postTransferSignal(endpoint string) {
 	client := &http.Client{Timeout: 30 * time.Second}
 	for attempt := 0; attempt < 3; attempt++ {
@@ -294,8 +269,6 @@ func postTransferSignal(endpoint string) {
 	}
 }
 
-// resolveTransferPath 与文件类 RPC 用同一套解析：智能体发起的操作按 daemon 进程
-// 权限来，不额外设围栏。
 func (s *Server) resolveTransferPath(raw string) (string, error) {
 	if raw == "" {
 		return "", fmt.Errorf("path is required")

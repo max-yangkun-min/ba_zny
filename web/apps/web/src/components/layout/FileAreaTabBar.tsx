@@ -29,7 +29,6 @@ const TAB_META: Record<FileAreaTab, { label: string; icon: LucideIcon }> = {
   preview: { label: "预览", icon: MonitorPlay },
   code: { label: "原文", icon: Code2 },
   browser: { label: "浏览器", icon: Globe },
-  // 文案和 /p/ 页那个页签保持一致，同一块面板不该有两个名字。
   board: { label: "任务进度", icon: Kanban },
   dashboard: { label: "仪表盘", icon: PieChart },
   database: { label: "数据库", icon: Database },
@@ -37,9 +36,6 @@ const TAB_META: Record<FileAreaTab, { label: string; icon: LucideIcon }> = {
   settings: { label: "设置", icon: Settings },
 }
 
-/**
- * 文件区顶栏：选中项显示「图标 + 文字」，未选中只显示图标。
- */
 export function FileAreaTabBar({
   tabs,
   activeTab,
@@ -51,9 +47,7 @@ export function FileAreaTabBar({
   tabs: FileAreaTab[]
   activeTab: FileAreaTab
   onSelect: (tab: FileAreaTab) => void
-  /** 有未读内容的页签（如面板折叠期间产生的新文件），显示提示圆点。 */
   unreadTabs?: FileAreaTab[]
-  /** 正在后台运行的页签，显示右上角运行点。 */
   runningTabs?: FileAreaTab[]
   actions?: React.ReactNode
 }) {

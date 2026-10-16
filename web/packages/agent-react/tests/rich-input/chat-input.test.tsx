@@ -59,7 +59,6 @@ async function pressEnter() {
     if (!element) throw new Error("输入区未就绪")
     return element as HTMLElement
   })
-  // Tiptap 的 onCreate 在 DOM 挂载后的下一次任务执行，等待 editorRef 就绪。
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 0))
   })
@@ -185,11 +184,9 @@ describe("富输入模型选择", () => {
       act(() => button.dispatchEvent(new MouseEvent("click", { bubbles: true })))
     }
     clickButton((button) => button.getAttribute("aria-label") === "添加内容")
-    // 模型选择器在「添加内容」菜单里，先显示默认模型
     clickButton((button) => button.textContent?.includes("模型 A") === true)
     clickButton((button) => button.textContent?.includes("模型 B") === true)
     expect(setPreferredModel).toHaveBeenCalledWith("model-b")
-    // 菜单开着时回车不发送，先收起
     clickButton((button) => button.getAttribute("aria-label") === "添加内容")
 
     await pressEnter()
@@ -201,8 +198,6 @@ describe("富输入模型选择", () => {
 describe("富输入模型配置加载中", () => {
   afterEach(() => resetTestEnvironment())
 
-  // #3103：发送按钮在模型配置加载时是禁用的，但回车不经过按钮；以前直接 return，
-  // 用户按了回车什么都没发生。现在不发送，但要告诉用户稍后再发，草稿保留。
   it("按回车不发送，提示稍后再发，草稿保留", async () => {
     const notify = vi.fn()
     setTestEnvironment({ notify })
@@ -245,7 +240,6 @@ describe("富输入接住页面协作", () => {
     try {
       render(<ChatInput sessionId="s-collab" onSend={() => true} onStop={() => {}} isStreaming={false} inputLabel="输入消息" />)
       await vi.waitFor(() => expect(handlers.has("insertTextRequested")).toBe(true))
-      // 编辑器就绪后再送
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 0))
       })
@@ -263,7 +257,6 @@ describe("富输入接住页面协作", () => {
 
 describe("topic reference lifetime in the shared composer", () => {
   beforeEach(() => {
-    // jsdom has no layout APIs for a text Range; ProseMirror scrolls to restored pills.
     Object.defineProperty(Range.prototype, "getClientRects", { configurable: true, value: () => [] })
     Object.defineProperty(Range.prototype, "getBoundingClientRect", { configurable: true, value: () => new DOMRect() })
   })

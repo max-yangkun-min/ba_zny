@@ -7,7 +7,6 @@ LDFLAGS := -s -w
 build:
 	go build -trimpath -ldflags "$(LDFLAGS)" -o dist/blade-browserd .
 
-# 为本机架构交叉编译沙盒用的 Linux 静态二进制（产物 dist/blade-browserd，供后端注入沙盒）。
 build-all:
 	@case "$$(uname -m)" in arm64|aarch64) goarch=arm64 ;; *) goarch=amd64 ;; esac; \
 	GOOS=linux GOARCH=$$goarch CGO_ENABLED=0 \
@@ -25,7 +24,6 @@ lint:
 clean:
 	rm -rf dist/
 
-# Slow static analysis runs locally and in the weekly workflow, never in PR CI.
 staticlint:
 	staticcheck ./...
 	../scripts/check_go_deadcode.sh linux: darwin:

@@ -14,7 +14,6 @@ type ResourceViewProps = {
   sessionId: string
 }
 
-// ===== Tab definitions =====
 
 const SKILL_TABS: { id: SkillManagerTab; label: string; icon: typeof FileText }[] = [
   { id: "all", label: "全部技能", icon: FileText },
@@ -23,7 +22,6 @@ const SKILL_TABS: { id: SkillManagerTab; label: string; icon: typeof FileText }[
   { id: "bladehub", label: "BladeHub", icon: Cloud },
 ]
 
-// ===== Main component =====
 
 // Tab 用 Radix Tabs 原语（shadcn Tabs 的底层）：拿到方向键切换与 tab/tabpanel 语义，
 // 外观沿用这里的胶囊样式，不套 @blade-hq/ui 的 TabsTrigger 默认外观。
@@ -37,12 +35,10 @@ export function SolutionResourceView({ sessionId }: ResourceViewProps) {
       onValueChange={(value) => setSkillManagerTab(value as SkillManagerTab)}
       className="flex h-full min-h-0 flex-col bg-background"
     >
-      {/* Header */}
       <div className="shrink-0 border-b border-border px-4 py-3">
         <h2 className="text-sm font-semibold text-foreground">技能管理</h2>
       </div>
 
-      {/* 4 Tabs */}
       <TabsPrimitive.List className="flex shrink-0 gap-1 border-b border-border px-4 py-2">
         {SKILL_TABS.map((tab) => {
           const Icon = tab.icon
@@ -64,7 +60,6 @@ export function SolutionResourceView({ sessionId }: ResourceViewProps) {
         })}
       </TabsPrimitive.List>
 
-      {/* Content */}
       <div className="min-h-0 flex-1 overflow-y-auto">
         <TabsPrimitive.Content value="all" className="outline-none">
           <AllSkillsTab sessionId={sessionId} />
@@ -83,7 +78,6 @@ export function SolutionResourceView({ sessionId }: ResourceViewProps) {
   )
 }
 
-// ===== Tab 1: 全部注册的技能 =====
 
 function AllSkillsTab({ sessionId }: { sessionId: string }) {
   const { expandedIds, toggleExpanded } = useExpandedIds()
@@ -123,7 +117,6 @@ function AllSkillsTab({ sessionId }: { sessionId: string }) {
   )
 }
 
-// ===== Tab 2: 工作区制作 =====
 
 function WorkspaceSkillsTab({ sessionId }: { sessionId: string }) {
   const { expandedIds, toggleExpanded } = useExpandedIds()

@@ -53,7 +53,6 @@ func TestHistoryImportSourcePinnedAfterCallerUnlinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer source.Close()
-	// Linux cancellation/transport-loss boundary: the open descriptor owns data.
 	if err = os.Remove(name); err != nil {
 		t.Fatal(err)
 	}

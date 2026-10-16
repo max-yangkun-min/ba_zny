@@ -19,8 +19,6 @@ func (s *sandbox) writeFile(ctx context.Context, params daemonrpc.BeginFileWrite
 	})
 }
 
-// All runner writes use this bounded transport, including empty and small files.
-// Only commit mutates the target; abort removes staging and never rolls it back.
 func writeFileChunks(ctx context.Context, params daemonrpc.BeginFileWriteParams, content []byte, call func(context.Context, string, any) (json.RawMessage, error)) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -74,10 +72,8 @@ func writeFileChunks(ctx context.Context, params daemonrpc.BeginFileWriteParams,
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	// Never retry commit: a lost response can mean the target was already written.
 	raw, err = call(ctx, daemonrpc.MethodCommitFileWrite, daemonrpc.WriteIDParams(begin))
 	if err != nil {
-		// Cancellation stops waiting, not an admitted local filesystem write.
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return resultUnknown{err}
 		}

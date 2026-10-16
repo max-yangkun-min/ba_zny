@@ -2,13 +2,6 @@ import { splitMentionSegments } from "@/lib/chat-room-message-text"
 import type { ChatRoomMention } from "@/lib/chat-rooms-api"
 import { useMemo } from "react"
 
-/**
- * 消息正文，把 `@某人` 高亮出来。
- *
- * 只高亮**服务端认下来的那些提及**——正文里随手写的 `@不存在的人` 保持普通样式，
- * 不然看起来像通知到了、其实没有。已退出的成员用灰色：提及记录保留，但那个人
- * 已经不在了。
- */
 export function MessageText({
   text,
   mentions,

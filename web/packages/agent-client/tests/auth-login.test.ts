@@ -66,7 +66,6 @@ describe("SDK 弹窗登录", () => {
     } as MessageEvent)
     expect(json).not.toHaveBeenCalled()
 
-    // callback payload 可演进；只要 type/state/code 契约仍成立就应保持兼容。
     onMessage?.({
       origin: "http://testserver:8020",
       source: popup,
@@ -91,7 +90,6 @@ describe("SDK 弹窗登录", () => {
     sendSuccess()
     expect(popup.close).toHaveBeenCalledOnce()
 
-    // 换取令牌慢到远超原先「关窗后 400ms」的判定窗口
     await vi.advanceTimersByTimeAsync(5_000)
     releaseToken()
 
@@ -102,9 +100,7 @@ describe("SDK 弹窗登录", () => {
     vi.useFakeTimers()
     const { login, popup, sendSuccess, releaseToken } = startLogin()
 
-    // 完成页 350ms 后自己关窗，此时主页面还没收到回调消息
     popup.closed = true
-    // 关窗监视已经 tick 到，并排好了「判定为用户放弃」的定时器
     await vi.advanceTimersByTimeAsync(600)
 
     sendSuccess()
@@ -127,7 +123,6 @@ describe("SDK 弹窗登录", () => {
   })
 })
 
-/** 起一个弹窗登录，并把弹窗、回调与换取令牌的时机交给测试自己控制。 */
 function startLogin() {
   let onMessage: ((event: MessageEvent) => void) | undefined
   const popup = {
@@ -206,7 +201,6 @@ describe("授权失败时的窗口与文案", () => {
     } as unknown as MessageEvent)
 
     await expect(login).rejects.toThrow(/重新登录 Blade/)
-    // 授权页那一屏写了原因和下一步，关掉之后用户手里只剩一个错误码
     expect(popup.close).not.toHaveBeenCalled()
   })
 })

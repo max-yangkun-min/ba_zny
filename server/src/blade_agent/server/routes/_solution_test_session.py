@@ -73,14 +73,9 @@ def copy_solution_name_to_test_session(
     if not source_solution.exists() or not source_solution.is_dir():
         return False
 
-    # Copy solution_name to test session workspace
     test_solution = test_sandbox / "solution_name"
     if test_solution.exists():
         shutil.rmtree(test_solution)
-    # symlinks=True:保留软链而不是跟随。solution_name 里的软链如果指向
-    # host 敏感文件(例如 references/secret -> /workspace/.../.env),默认
-    # copytree 会跟随并把目标内容写进测试 workspace,绕过 export/register
-    # 路径加上的 symlink 防护。这里跟 register 端保持同样的处理方式。
     shutil.copytree(source_solution, test_solution, symlinks=True)
     return True
 
@@ -157,8 +152,6 @@ def resolve_test_biz_role_id(
                 f"unknown biz_role_id {requested_biz_role_id!r}; available: {valid}",
             )
         return requested_biz_role_id
-    # 单角色或多角色都取第一个作为默认值，避免测试流程被阻塞。
-    # 用户可以在前端通过传 biz_role_id 切换角色。
     return roles[0].id
 
 
@@ -184,17 +177,10 @@ def resync_test_session_solution(
     if solution is None:
         return False
 
-    # 读取创建 test session 时写入的 biz_role_id
     saved_role_id: str | None = None
     role_id_file = source_sandbox / ".agent" / "SOLUTION_TEST_BIZ_ROLE_ID"
     if role_id_file.exists():
         saved_role_id = role_id_file.read_text(encoding="utf-8").strip() or None
-        # 用户编辑 source 时可能改了 roles 列表,这时旧 test session 留下的
-        # ``SOLUTION_TEST_BIZ_ROLE_ID`` 可能已经不在 solution.roles 里
-        # (例:之前 source 只有 default,后来改成 3 个 biz role)。
-        # 留着会让下面的 resolve_test_biz_role_id 直接 422,把整个 reset
-        # 拖垮,用户既看不到新 solution_name 也进不了测试。
-        # 过期 role id 删掉后,resolver 会回退到第一个角色。
         valid_role_ids = {role.id for role in solution.roles}
         if saved_role_id not in valid_role_ids:
             try:

@@ -12,7 +12,6 @@ import (
 	"testing"
 )
 
-// eliteDesignTaskServer 起一个只认看板卡片读写的假服务端，供本文件各用例复用。
 func eliteDesignTaskServer(t *testing.T, task map[string]any, captured *map[string]any) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -58,14 +57,12 @@ func TestEliteDesignCreateDispatchesBoardTask(t *testing.T) {
 	if captured["biz_role_id"] != "elite-design-designer" {
 		t.Fatalf("biz_role_id = %v, want elite-design-designer", captured["biz_role_id"])
 	}
-	// 需求原样进描述，不被压缩成标题。
 	if captured["description"] != "做一个二手书交易 app" {
 		t.Fatalf("description = %v", captured["description"])
 	}
 	if captured["title"] != "做一个二手书交易 app" {
 		t.Fatalf("title = %v", captured["title"])
 	}
-	// 不再推送右侧面板：输出里不能再有 _meta.ui。
 	if strings.Contains(out, "_meta") || strings.Contains(out, "resourceUri") {
 		t.Fatalf("create should not push a preview panel anymore: %s", out)
 	}
@@ -146,8 +143,6 @@ func TestEliteDesignCommandsRejectTaskWithoutSession(t *testing.T) {
 }
 
 func TestEliteDesignRejectsForeignTaskId(t *testing.T) {
-	// 任务号是整个看板共用的编号空间：不认 solution，show/play-* 会把普通任务会话
-	// 带进专业设计工作台，export 还会去下别人的 product-spec。
 	server := eliteDesignTaskServer(t, map[string]any{
 		"id": 12, "project_id": 7, "status": "review",
 		"solution_id": "app-dev", "session_id": "other-sid",
@@ -207,10 +202,6 @@ func TestEliteDesignPlayCommandsPrintPlaybackUrl(t *testing.T) {
 }
 
 func TestEliteDesignStatusReportsTaskProgress(t *testing.T) {
-	// 就绪要卡片和会话两个都对：
-	//   - 卡片状态不区分成败，run 失败、被停也会落到 review，所以只认 runtime_state=success；
-	//   - 交付之后用户还能在工作台里继续改，那些轮次不产生新 run，卡片一直停在
-	//     success，只看卡片会在改到一半时报"已就绪"。
 	cases := []struct {
 		name          string
 		status        string
@@ -223,7 +214,6 @@ func TestEliteDesignStatusReportsTaskProgress(t *testing.T) {
 		{"生成中", "running", "running", "", "running", "设计中"},
 		{"交付", "review", "success", "", "completed", "已就绪"},
 		{"交付后又在工作台里改", "review", "success", "", "running", "设计中"},
-		// 追加轮次停在这几种终态时卡片仍是 success，但原型可能只改了一半。
 		{"追加轮次在等用户回答", "review", "success", "", "waiting_for_input", "没有成功交付"},
 		{"追加轮次失败", "review", "success", "", "failed", "没有成功交付"},
 		{"追加轮次被打断", "review", "success", "", "interrupted", "没有成功交付"},
@@ -332,7 +322,6 @@ func TestEliteDesignSendUsesTaskSession(t *testing.T) {
 	if !strings.Contains(err.Error(), "already has a running chat") {
 		t.Fatalf("error = %v, want running-session guard", err)
 	}
-	// 任务号先换成会话号，再落到会话上——这是本命令族对外只暴露任务号的关键一步。
 	if len(requestedPaths) < 2 || requestedPaths[1] != "/api/sessions/design-sid" {
 		t.Fatalf("requested paths = %v", requestedPaths)
 	}

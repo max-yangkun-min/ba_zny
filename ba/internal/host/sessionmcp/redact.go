@@ -42,8 +42,6 @@ func redactValue(value any, secrets []string) any {
 	}
 }
 func redactResult(result *mcp.CallToolResult, secrets []string) {
-	// Private and transport metadata has no model/App meaning. Only the
-	// separately inspected, bounded tool/resource UI declarations are retained.
 	result.Meta = nil
 	for _, content := range result.Content {
 		switch item := content.(type) {
@@ -75,7 +73,6 @@ func redactResult(result *mcp.CallToolResult, secrets []string) {
 	}
 }
 
-// Use the same metadata boundary for inspected and directly exposed tools.
 func redactToolDefinition(tool *mcp.Tool, secrets []string) {
 	tool.Title = redactText(tool.Title, secrets)
 	tool.Description = redactText(tool.Description, secrets)

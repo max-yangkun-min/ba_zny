@@ -112,8 +112,6 @@ def test_get_cached_by_email_picks_most_recently_updated(svc: AgentPlatformServi
         last_used_at=None,
         last_verified_at=None,
     )
-    # 不同 email/name 组合，同一 user_id 不会命中 "existing" 匹配，走独立插入路径；
-    # 但因为 email 唯一性清理（DELETE user_id!=? AND email=?），u1 的旧行会被删除。
     svc._save_mapping(
         user_id="u2",
         email="shared@x.com",

@@ -25,7 +25,6 @@ from ecdsa import VerifyingKey
 
 logger = logging.getLogger(__name__)
 
-# license_server 的 secp256k1 公钥（与 license 证书同一把私钥的公钥；仅用于验签旁路密串）。
 _PUBLIC_KEY_PEM = """-----BEGIN PUBLIC KEY-----
 MFYwEAYHKoZIzj0CAQYFK4EEAAoDQgAE0pJ8MjBA/C/iVJQ+/2nhxQXObJSTUnm/e0GXJ8JdigAu
 VHTVItpcsN+W8rRSK09SWvgSWBekf4Tuh3I005bS0Q==
@@ -33,7 +32,6 @@ VHTVItpcsN+W8rRSK09SWvgSWBekf4Tuh3I005bS0Q==
 
 _PREFIX = "bdlu2"
 
-# 缓存 (是否放行, 缓存有效到的 unix 秒)；放行结果只缓存到密串 exp，过期后重新验签。
 _cached: tuple[bool, float] | None = None
 
 
@@ -64,7 +62,6 @@ def _verify_passphrase(raw: str) -> float | None:
         return None
     try:
         payload = json.loads(_b64url_decode(payload_b64))
-        # 用 canonical 重算，防 payload 段被重排/加空格绕过（签名对 canonical 生效）
         VerifyingKey.from_pem(_PUBLIC_KEY_PEM).verify(
             _b64url_decode(sig_b64), _canonical_payload(payload)
         )
@@ -90,7 +87,6 @@ def is_dev_unlocked() -> bool:
         unlocked, until = _cached
         if not unlocked or until > now:
             return unlocked
-        # 已过缓存的 exp → 丢弃缓存，重新判定
         _cached = None
     if os.environ.get("BLADE_ENV", "").strip().lower() == "production":
         _cached = (False, 0.0)

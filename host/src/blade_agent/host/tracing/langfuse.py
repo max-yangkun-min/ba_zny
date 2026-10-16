@@ -106,8 +106,6 @@ class LangfuseTracingProvider:
                 as_type="span",
             )
         else:
-            # standalone 调用没有 on_chat_start，trace 不会被打上 session_id——
-            # 只有这里能补上，否则 Langfuse 按会话过滤时永远找不到这条 trace。
             span = self._client.start_observation(
                 trace_context={"trace_id": self._trace_id_for(chat_run_id)},
                 name=f"turn:{loop_name}",

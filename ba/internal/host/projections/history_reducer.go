@@ -29,7 +29,7 @@ type HistoryReducer struct {
 	latestRootMessage     int
 	dirty                 map[int]bool
 	toolTurns             map[string]int
-	workflowCalls         map[string]string // workflow_run_id → its workflow:run tool call
+	workflowCalls         map[string]string
 	savedAnnotations      map[int][]map[string]any
 	RecordsProcessed      uint64
 }
@@ -268,8 +268,6 @@ func (r *HistoryReducer) Append(entries, annotations []map[string]any) error {
 			continue
 		}
 		if kind == "workflow_run_started" || kind == "workflow_run_ended" {
-			// An interrupted flow writes its end record but no tool result:
-			// settle the call from the end record, as the live run:end did.
 			data := mapValue(entry["data"])
 			runID := asString(data["workflow_run_id"])
 			if kind == "workflow_run_started" {
@@ -290,7 +288,6 @@ func (r *HistoryReducer) Append(entries, annotations []map[string]any) error {
 			continue
 		}
 		if kind == "workflow_step" {
-			// A fixed-flow step: attach it to the workflow:run call it belongs to.
 			if data := mapValue(entry["data"]); data != nil {
 				toolID := asString(data["tool_call_id"])
 				if i, ok := r.toolTurns[toolID]; ok && r.projections[i].LoopID == stringOrDefault(entry["loop_name"], "root") {
@@ -300,8 +297,6 @@ func (r *HistoryReducer) Append(entries, annotations []map[string]any) error {
 			continue
 		}
 		if kind != "" && kind != "message" && kind != "planning_summary" && kind != "tool_result" {
-			// Special kinds belong to #2212/#2213.  Leave them visible to a
-			// future history adapter rather than guessing their semantics here.
 			continue
 		}
 		loopID := stringOrDefault(entry["loop_name"], "root")
@@ -338,9 +333,6 @@ func (r *HistoryReducer) Append(entries, annotations []map[string]any) error {
 		if role == "tool" {
 			if index, ok := r.lastAssistant[loopID]; ok && index < len(r.projections) {
 				result := valueOr(message["content"], "")
-				// Persisted tool messages use Python's explicit int() cast,
-				// which truncates toward zero; live tool-result events use
-				// round() in handleToolResultDone below.
 				duration := truncatedNonNegativeIntPtr(message["_duration_ms"])
 				var parallel *bool
 				if value, ok := message["_ran_in_parallel"].(bool); ok {
@@ -398,10 +390,6 @@ func (r *HistoryReducer) Append(entries, annotations []map[string]any) error {
 			continue
 		}
 		if role == "system" {
-			// Persisted system messages (for example the reaper reason for
-			// forcibly stopping a runaway session) are user-visible history.
-			// Keep them as completed system turns instead of dropping them via
-			// the assistant-only branch below.
 			content := valueOr(message["content"], "")
 			turn := TurnProjection{ID: entryID, Sequence: b.nextSequence(), TurnID: entryID, LoopID: loopID, Kind: KindMessage, Role: RoleSystem, Status: StatusCompleted, Blocks: []ContentBlock{{Type: ContentText, Content: content}}, ToolCalls: []ToolCallProjection{}, DurationMS: nil, StartedAt: optionalStringValue(entry["timestamp"])}
 			r.projections = append(r.projections, turn)
@@ -435,9 +423,6 @@ func (r *HistoryReducer) Append(entries, annotations []map[string]any) error {
 			r.latestRootMessage = len(r.projections) - 1
 		}
 	}
-	// Reapply pauses after all loops have been reduced. This is intentionally
-	// limited to pauses that remain pending: an answer later in the selected
-	// branch must not resurrect either side of an already-cleared pause.
 	if reconcileChildren {
 		for _, deferred := range r.deferredChildPauses {
 			_, _, childTool, _ := NormalizeChildPause(deferred.payload, "")
@@ -447,18 +432,10 @@ func (r *HistoryReducer) Append(entries, annotations []map[string]any) error {
 			_, childLoop, _, _ := NormalizeChildPause(deferred.payload, "")
 			if r.answeredChild[childTool] {
 				delete(r.pendingChild, childTool)
-				// The root history can contain the answer before the separately
-				// persisted child log.  In that order ClearChildPause has no child
-				// projection to update, so finish the reconstructed child call here.
-				// Preserve a real tool result if one was already attached; only a
-				// pending/awaiting call needs the synthetic answer transition.
 				if i, ok := r.toolTurns[childTool]; ok {
 					r.touch(i)
 					clearAnsweredChildPause(r.projections[i:i+1], childLoop, childTool, deferred.payload, b.displayNameResolver)
 				}
-				// An answer can precede the child_pause record in a recovered
-				// snapshot. In that order applying the pause above may have marked the
-				// parent Agent call awaiting again; clear only that matching call.
 				if i, ok := r.toolTurns[deferred.parentTool]; ok {
 					r.touch(i)
 					clearPendingAskUserPause(r.projections[i:i+1], deferred.parentLoop, deferred.parentTool)
@@ -506,10 +483,6 @@ func (r *HistoryReducer) Append(entries, annotations []map[string]any) error {
 			r.savedAnnotations[i] = append(r.savedAnnotations[i], annotation)
 		}
 	}
-	// Detached annotations are intentionally applied after node reduction. This
-	// mirrors Python's history dispatcher: timing records can refer to either
-	// entry, while follow-up metadata targets
-	// the terminal root assistant turn.
 	for _, annotation := range annotations {
 		kind := stringOrDefault(annotation["kind"], "")
 		data := mapValue(annotation["data"])
@@ -525,8 +498,6 @@ func (r *HistoryReducer) Append(entries, annotations []map[string]any) error {
 		case "run_timing":
 			events := EventsFromRecord(annotation)
 			if len(events) == 0 || events[0].Type != "subagent:timing" {
-				// User-chat spans only feed statistics folding, never the
-				// projection contract.
 				continue
 			}
 			run, ok := events[0].Payload["run"].(RunTiming)
@@ -564,8 +535,6 @@ func (r *HistoryReducer) Append(entries, annotations []map[string]any) error {
 			latest.PostChatFollowup = NormalizePostChatFollowup(data, latest.TurnID)
 		}
 	}
-	// A root AskUserQuestion can be persisted without an explicit answer
-	// annotation. Reapply the same awaiting state used by the live reducer.
 	if index, ok := r.lastAssistant["root"]; ok && r.dirty[index] && index >= 0 && index < len(r.projections) {
 		root := r.touch(index)
 		for _, call := range append([]ToolCallProjection(nil), root.ToolCalls...) {
@@ -583,11 +552,6 @@ func (r *HistoryReducer) Append(entries, annotations []map[string]any) error {
 			if call.Arguments != "" {
 				_ = decodeUseNumber([]byte(call.Arguments), &arguments)
 			}
-			// AskUserQuestion arguments can be repaired by the tool-result
-			// path (for example when the model emitted a JSON string instead
-			// of an array).  Preserve the repaired questions when rebuilding
-			// history, just as the Python projection does; otherwise the
-			// question card silently comes back with an empty list after reload.
 			if resultText, ok := call.Result.(string); ok && resultText != "" {
 				var resultArguments map[string]any
 				if decodeUseNumber([]byte(resultText), &resultArguments) == nil {
@@ -602,8 +566,6 @@ func (r *HistoryReducer) Append(entries, annotations []map[string]any) error {
 	return nil
 }
 
-// Snapshot only containers that the reducer can mutate after publication.
-// Scalar pointers and metadata replaced as a whole remain immutable.
 func cloneHistoryTurn(turn TurnProjection) TurnProjection {
 	copy := turn
 	copy.Blocks = append([]ContentBlock{}, turn.Blocks...)

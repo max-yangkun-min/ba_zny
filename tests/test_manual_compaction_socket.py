@@ -127,8 +127,6 @@ async def test_public_compaction_socket_wire_receives_ack_before_sdk_deadline(ma
         manual_socket.client._client = httpx.AsyncClient(transport=httpx.MockTransport(
             lambda request: httpx.Response(503, text="private runner failure"),
         ))
-    # Authentication is isolated above; do not start the application's unrelated
-    # external services. The event registration and ACK serializer remain real.
     manual_socket.sio.on("connect", lambda sid, environ, auth=None: True)
     manual_socket.sio.on("disconnect", lambda sid, reason=None: None)
     app = socketio.ASGIApp(manual_socket.sio)

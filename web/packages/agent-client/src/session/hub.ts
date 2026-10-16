@@ -58,7 +58,6 @@ export class SessionHub {
   private readonly client: BladeClient
   private readonly sessions = new Map<string, AgentSession>()
   private readonly bootstrapPending = new Map<string, Promise<AgentSession>>()
-  /** 每个会话当前有多少方持有（connect 一次 +1，dispose 一次 -1）。 */
   private readonly holdCounts = new Map<string, number>()
   private connection: ConnectionStatus = "disconnected"
   private readonly connectionListeners = new Set<(status: ConnectionStatus) => void>()
@@ -67,19 +66,12 @@ export class SessionHub {
   private readonly authBusyReconnect = new AuthBusyReconnect()
   private readonly hubEmitter = new Emitter<SessionHubEvents>()
   private options: SessionHubOptions = { restoreHistoricalCommands: true }
-  /** token 订阅偏好（第一方 Web 精简模式）；null 表示不设置，订阅时不带字段。 */
   private streamTokens: boolean | null = null
-  /** 状态订阅（mode: "status"）的持有计数。 */
   private readonly statusWatchCounts = new Map<string, number>()
   private readonly statusLogCursors = new Map<string, LogCursor>()
   private readonly replayPlaybackIds = new Map<string, string>()
-  /** 启动连接门控：扣住期间只登记「需要连接」，放开后连一次。 */
   private connectionHeld = false
   private connectDeferred = false
-  /**
-   * 宿主显式要过连接（ensureConnected / reconnect，例如只收产品事件的页面）。有会话、状态订阅或这个需求时，
-   * 鉴权忙碌的临时拒绝都要按服务端建议重试，否则连接会一直停在断开，直到别的动作碰巧重连。
-   */
   private connectionDemanded = false
 
 
@@ -100,10 +92,6 @@ export class SessionHub {
     return this.hubEmitter.on(name, handler)
   }
 
-  /**
-   * @internal 第一方 Web 的精简模式传输优化：订阅时是否要 token 级事件。
-   * 空闲会话立即重订阅，运行中的会话等这一轮结束。
-   */
   setStreamTokens(enabled: boolean): void {
     if (this.streamTokens === enabled) return
     this.streamTokens = enabled
@@ -121,7 +109,6 @@ export class SessionHub {
     if (count === 0) {
       this.ensureBound()
       this.ensureConnected()
-      // 已经完整订阅的会话本来就收得到这些事件；完整订阅释放时再补状态订阅（见 release）。
       if (!this.sessions.has(sessionId)) this.emitStatusSubscribe([sessionId])
     }
     let released = false
@@ -203,7 +190,6 @@ export class SessionHub {
       try {
         options.setup?.(existing)
       } catch (error) {
-        // setup 属于本次持有；失败只归还这一份，不影响其它使用方。
         existing.dispose()
         throw error
       }
@@ -227,7 +213,6 @@ export class SessionHub {
     try {
       return await bootstrap
     } catch (error) {
-      // 启动失败的会话不留给任何人，连同其它在途持有一起清掉
       this.forceRelease(session)
       throw error
     } finally {
@@ -246,8 +231,6 @@ export class SessionHub {
 
   /** 手动重连（例如登录态变化后）。 */
   reconnect(): void {
-    // 登录态可能早于首个 AgentSession 初始化；必须先绑定连接监听，
-    // 否则 connect 事件会在 hub 尚未监听时丢失，状态永久停在 connecting。
     this.ensureBound()
     this.connectionDemanded = true
     this.authBusyReconnect.cancel()
@@ -274,26 +257,18 @@ export class SessionHub {
   disposeAll(): void {
     this.authBusyReconnect.cancel()
     this.bootstrapPending.clear()
-    // 状态订阅与其续传游标同样属于旧身份
     this.statusWatchCounts.clear()
     this.statusLogCursors.clear()
     for (const session of [...this.sessions.values()]) {
-      // 换身份后旧会话一律作废，不看还有几方持有
       this.forceRelease(session)
     }
   }
 
-  /**
-   * @internal 底层 socket 被换掉时由 BladeClient 调用（如 setBaseUrl）。
-   * 事件监听器绑在旧 socket 实例上，换新实例后必须重绑，否则所有
-   * turn:* / chat:* 事件都会静默丢弃。
-   */
   _handleSocketReplaced(): void {
     this.authBusyReconnect.cancel()
     this.bound = false
     this.setConnection("disconnected")
     if (!this.needsConnection()) return
-    // 已有会话：在新 socket 上重建监听；连接成功事件会重新加入房间并补数
     this.ensureBound()
     this.ensureConnected()
   }
@@ -331,15 +306,10 @@ export class SessionHub {
     }
   }
 
-  /** 记一份持有。 */
   private hold(sessionId: string): void {
     this.holdCounts.set(sessionId, (this.holdCounts.get(sessionId) ?? 0) + 1)
   }
 
-  /**
-   * 归还一份持有；还剩别的持有者时返回 false，让 AgentSession 保持可用。
-   * 归零才退订房间并从路由表移除。
-   */
   private release(session: AgentSession): boolean {
     const remaining = (this.holdCounts.get(session.sessionId) ?? 0) - 1
     if (remaining > 0) {
@@ -355,7 +325,6 @@ export class SessionHub {
     }
     // biome-ignore lint/suspicious/noExplicitAny: session:unsubscribe 是后端自定义事件
     ;(this.client.socket() as any).emit("session:unsubscribe", { session_id: session.sessionId })
-    // 退订会离开这个会话的所有房间（含状态房间）；仍有状态订阅时补回来。
     if (this.statusWatchCounts.has(session.sessionId)) this.emitStatusSubscribe([session.sessionId])
     else this.statusLogCursors.delete(session.sessionId)
     if (this.client.options.anonymousSessionId && !this.needsConnection()) this.disconnect()
@@ -389,7 +358,6 @@ export class SessionHub {
     })
   }
 
-  /** 不管还有几方持有都立即释放（启动失败、切换身份）。 */
   private forceRelease(session: AgentSession): void {
     this.holdCounts.delete(session.sessionId)
     session.dispose()
@@ -417,7 +385,6 @@ export class SessionHub {
     }
   }
 
-  /** 事件带 session_id 时精确路由；缺省时按当前唯一活跃会话兜底。 */
   private route(sessionId: string | null | undefined): AgentSession[] {
     if (sessionId) {
       const session = this.sessions.get(sessionId)
@@ -441,12 +408,9 @@ export class SessionHub {
       if (isReconnect) {
         for (const session of this.sessions.values()) {
           void session._rejoinAfterReconnect()
-          // 队列广播不会重放：断线期间错过的入队 / 编辑只能主动补一次。
-          // 不放进 _rejoinAfterReconnect 的订阅串行队列，避免慢 ack 拖住重订阅。
           void session.refreshQueue()
         }
       }
-      // 新连接的 sid 不在任何状态房间里：没有完整订阅的状态订阅会话一次补齐。
       this.emitStatusSubscribe(
         [...this.statusWatchCounts.keys()].filter((sessionId) => !this.sessions.has(sessionId)),
       )
@@ -560,7 +524,6 @@ export class SessionHub {
         for (const session of this.route(data?.session_id)) {
           if (!session._handleChatEnd(data ?? {})) stale = true
         }
-        // 过期的排队回滚（取消的是更早的请求，当前运行还在）不是运行结束，不广播给列表状态与通知。
         if (data?.session_id && !stale) {
           this.hubEmitter.emit("runEnded", {
             sessionId: data.session_id,
@@ -592,7 +555,6 @@ export class SessionHub {
         }
       },
     )
-    // 队列广播只发给 owner 房间；快照本体就是载荷，旧 revision 由会话实例丢弃。
     socket.on("chat:queue:updated", (data: Record<string, unknown> & { session_id?: string }) => {
       for (const session of this.route(data?.session_id)) session._handleQueueUpdated(data)
     })

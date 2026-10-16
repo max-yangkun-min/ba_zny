@@ -133,7 +133,6 @@ def parse_bars(raw, minute=False):
 
 def sdk_quotes(tqs, codes, names=None):
     names = dict(names or {})
-    # 成分批量报价已有名称；单只查询补基础信息，不依赖有缺项的混合市场批量基础信息。
     if len(codes) == 1 and codes[0] not in names:
         info = tqs.get_stock_info(codes[0]) or {}
         names[codes[0]] = info.get("Name")
@@ -208,7 +207,6 @@ def execute(tqs, key, p):
         start = date if minute else str(p.get("start") or "").replace("-", "")
         end = date if minute else str(p.get("end") or today).replace("-", "")
         count = -1 if (minute or start) else max(1, min(int(p.get("days", 60)), 1000))
-        # 原生结果保留 Date/Time，避免 SDK 无 pandas 时丢掉时间，也不填充缺失分钟。
         raw = tqs._clean(
             tqs._tdx().get_his_dats(
                 code,

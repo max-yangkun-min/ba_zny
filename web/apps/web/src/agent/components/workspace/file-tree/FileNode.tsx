@@ -184,7 +184,6 @@ export function FileNode({
           ) : null}
         </TreeRowMenu>
       </div>
-      {/* 放在行外：确认框里的点击沿组件树冒泡，放进行里会触发行的打开 / 选中。 */}
       {confirmDialog}
     </>
   )

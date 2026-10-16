@@ -24,7 +24,6 @@ def remove_group_workspace(path: Path, *, keep_root: bool) -> bool:
         except FileNotFoundError:
             return False
         try:
-            # Keep an open handle: a rename or symlink swap cannot redirect IO.
             for name in os.listdir(root_fd):
                 try:
                     mode = os.stat(name, dir_fd=root_fd, follow_symlinks=False).st_mode

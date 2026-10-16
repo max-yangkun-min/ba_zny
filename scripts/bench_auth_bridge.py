@@ -88,8 +88,6 @@ async def sample(capacity: int) -> dict:
                 )
                 return response.status_code, (time.perf_counter() - started) * 1000
 
-            # One previously unseen user, twenty simultaneous first-page identity
-            # requests. This is an offline burst model, not a captured browser trace.
             cold = await asyncio.gather(*(request("cold-user") for _ in range(20)))
             good = [elapsed for status, elapsed in cold if status == 200]
             cold_result = {
@@ -98,14 +96,11 @@ async def sample(capacity: int) -> dict:
                 "p95_ms": round(sorted(good)[max(0, int(len(good) * 0.95) - 1)], 2),
                 "users_created": len(user_db.list_user_ids()),
             }
-            # Hold the verifier so arrival speed or machine load cannot hide
-            # unbounded admission. Cancel admitted requests, then prove reuse.
             verifier.calls = verifier.peak = 0
             verifier.release = asyncio.Event()
             verifier.started.clear()
             tasks = [asyncio.create_task(request(f"burst-{i}")) for i in range(128)]
             await verifier.started.wait()
-            # Let every request either enter the verifier or receive 429.
             async with asyncio.timeout(5):
                 while sum(task.done() for task in tasks) < 128 - capacity:
                     await asyncio.sleep(0)

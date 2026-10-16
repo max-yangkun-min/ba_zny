@@ -57,7 +57,6 @@ def test_process_allocations_retry_lost_slots_without_partial_commit(tmp_path, m
         assert len(allocations["first"]) == len(allocations["second"]) == 10
         assert set(allocations["first"]).isdisjoint(allocations["second"])
         for user_id, returned in allocations.items():
-            # A failed conditional UPDATE must not leave an extra partial block.
             assert [binding.host_port for binding in pool.list_user_block(user_id)] == returned
     finally:
         for process in processes:
@@ -174,5 +173,5 @@ def test_postgresql_allocation_branches_keep_existing_advisory_locks(tmp_path, m
     statement, parameters = session.execute.call_args_list[0].args
     assert str(statement) == "SELECT pg_advisory_xact_lock(:k)"
     assert parameters == {"k": sandbox_port_pool.db.PG_PORT_POOL_LOCK_KEY}
-    assert session.execute.call_count == 2  # Existing PG lock, then conditional claim.
+    assert session.execute.call_count == 2
     session.commit.assert_called_once()

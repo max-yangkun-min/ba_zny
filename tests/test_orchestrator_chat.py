@@ -37,7 +37,6 @@ from tests._helpers.replay import (
 
 
 class _RecordingEventHandler:
-    # Kept as a small shared event recorder for fork contract tests.
     def __init__(self):
         self.events: list[Event] = []
 
@@ -230,7 +229,6 @@ async def test_real_runner_preserves_context_and_user_message(chat_query, monkey
     result = await run_go_context_turn(f.engine, go_replay_baseline_binary, f.sid, "请核对报告", "final-output", monkeypatch,
                                        run_input={"model_override": "override-model", "thinking_override": False, "reasoning_level_override": "high"})
     records = result["records"]
-    # 验证实际发送给模型的值；run_start 不再持久化整份执行配置。
     assert result["model"] == "override-model"
     assert result["thinking"] == {"reasoning_effort": "none"}
     assert records[-1]["status"] == "completed"
@@ -246,8 +244,6 @@ async def test_real_runner_preserves_context_and_user_message(chat_query, monkey
     assert "remote-skill" not in json.dumps(users, ensure_ascii=False)
     assert "final-output" in json.dumps(records, ensure_ascii=False)
     assert sum(record["kind"] == "run_end" for record in records) == 1
-    # The Consumer commits hit_count and first initiator atomically, after this
-    # actual step receipt (TestRunnerInitiatorAndMemoryHitsCommitOnlyWithConsumption).
     step = next(record for record in records if record["kind"] == "step_start")
     assert step["memory_hit_ids"] == [memory_id]
 
@@ -301,7 +297,6 @@ async def test_runner_history_retains_complete_interaction(chat_query, monkeypat
     assert any(message["role"] == "assistant" and message["content"] == "assistant-output" for message in messages)
     calls = {call["id"] for message in messages for call in message.get("tool_calls", [])}
     assert any(message["role"] == "tool" and message["tool_call_id"] in calls for message in messages)
-    # R4 consumes this durable interaction snapshot; RunResult has no local pending tuple.
 
 
 @pytest.mark.asyncio
@@ -314,7 +309,6 @@ async def test_plan_progress_credentials_are_frozen_separately(chat_query):
     assert spec["plan_progress_provider"]["max_tokens"] == 512
     assert credentials["plan_llm_api_key"] == "tracker-secret"
     assert "tracker-secret" not in json.dumps(spec)
-    # Go tracing records bounded run/session metadata instead of Python callback objects.
 
 
 @pytest.mark.asyncio
@@ -345,7 +339,6 @@ async def test_chat_orchestrator_stop_cancels_only_target_session(chat_query):
     assert await f.engine.stop(f.sid)
     f.runner.stop.assert_awaited_once_with(RunTicket(f.sid, "run-a"))
     assert (await f.runner.state("other")).ticket == RunTicket("other", "run-b")
-    # Targeted command execution is verified by TestStopRunCancelsInflightLLMAndPairsStep.
 
 
 @pytest.mark.asyncio
@@ -378,8 +371,6 @@ async def test_chat_without_user_message_skips_memory_recall(chat_query):
 async def test_background_wake_source_survives_live_event_and_history(chat_query, monkeypatch, go_replay_baseline_binary, start_reason):
     f = chat_query
     if start_reason == "background-completion":
-        # The Go background scanner is the only producer of completion input.
-        # Its real append path is different from an arbitrary user's text.
         await _go_test("^TestBackgroundCompletionWakesEndedRun$")
         await _go_test("^TestBackgroundCompletionEventCarriesPublicSnapshotFields$", "./internal/runner")
         return

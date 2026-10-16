@@ -56,8 +56,6 @@ describe("resolveAskQuestionState", () => {
     ).toEqual({ awaitingAnswer: false, answered: false })
   })
 
-  // 会话在等下一个问题的答案时，历史里已答过的旧提问不能跟着变回可作答。
-  // 历史加载不会带回 answerData，只能靠工具状态区分。
   it("已完成的提问保持只读", () => {
     expect(
       resolveAskQuestionState({

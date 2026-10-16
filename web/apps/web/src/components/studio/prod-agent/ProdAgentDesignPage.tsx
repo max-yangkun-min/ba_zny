@@ -207,8 +207,6 @@ function LayoutMenu({
   onSetCreatingLayout: (value: boolean) => void
   onSetLayoutMenuOpen: (value: boolean) => void
 }) {
-  // 用 Popover 而不是 DropdownMenu：菜单底部带「新建布局」输入框，菜单的键盘导航与
-  // 悬停抢焦点会打断输入。
   return (
     <Popover open={layoutMenuOpen} onOpenChange={onSetLayoutMenuOpen}>
       <PopoverTrigger asChild>

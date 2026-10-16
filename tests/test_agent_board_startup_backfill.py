@@ -43,7 +43,6 @@ def test_settled_database_needs_no_further_writes(tmp_path: Path) -> None:
     settled = store._startup_backfill_fingerprint()
     assert settled == "0-0", settled
 
-    # A second store over the same database must find nothing left to do.
     assert AgentBoardStore(db)._startup_backfill_fingerprint() == "0-0"
 
 
@@ -72,7 +71,6 @@ def test_fingerprint_comes_from_the_database_not_the_marker(tmp_path: Path) -> N
     payload = json.loads(marker.read_text(encoding="utf-8"))
     assert payload["fingerprint"] == "0-0"
 
-    # Re-open with outstanding work and a marker that claims otherwise.
     with store._sessionmaker() as session:
         session.execute(sa.text("DELETE FROM agent_board_project_member"))
         session.commit()

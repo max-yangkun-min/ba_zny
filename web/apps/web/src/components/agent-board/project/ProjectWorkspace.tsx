@@ -49,10 +49,6 @@ import { useWorkspacePanels } from "./use-workspace-panels"
 const LAYOUT_BUTTON_CLASS =
   "grid shrink-0 place-items-center rounded-[8px] text-foreground/92 transition-colors hover:bg-sidebar-item-hover"
 
-/**
- * 软件工厂项目工作台：左侧项目侧栏，中间是项目首页 / 成员 / 任务视图或当前对话，
- * 右侧是对话的成果面板（文件、预览、任务进度、版本记录）。
- */
 export function ProjectWorkspace({
   projectId,
   project,
@@ -94,7 +90,6 @@ export function ProjectWorkspace({
   const queryClient = useQueryClient()
   const currentUserId = useAuthStore((s) => s.user?.id)
   const [activeSessionId, setActiveSessionIdRaw] = useState<string | null>(urlSessionId)
-  // 点标题旁看板任务号 → 弹出该任务详情浮层（复用 AgentBoardPanel 的外部弹层）。
   const [boardDialogTaskId, setBoardDialogTaskId] = useState<number | null>(null)
   const [isRightPanelResizing, setIsRightPanelResizing] = useState(false)
   const [mobileOpeningSessionId, setMobileOpeningSessionId] = useState<string | null>(null)
@@ -124,8 +119,6 @@ export function ProjectWorkspace({
     enabled: projectHome && !!projectId,
   })
   const boardTasks = useMemo(() => boardTasksQuery.data ?? [], [boardTasksQuery.data])
-  // 只统计「本对话直接派生」且正在跑的智能体任务，不含项目内其它对话的任务。
-  // 进度条文案是「你这轮对话派出去的任务」，所以按会话过滤
   const runningAgentTaskCount = boardTasks.filter(
     (task) =>
       task.assignee_type === "agent" &&
@@ -133,8 +126,6 @@ export function ProjectWorkspace({
       task.origin_session_id != null &&
       task.origin_session_id === activeSessionId,
   ).length
-  // 切分支的安全门禁和「轮次结束刷新版本记录」要的是「这个项目里还有没有智能体
-  // 在写文件」，跟当前看的是哪个会话无关：别的对话派出去的任务写的是同一个工作区。
   const runningProjectAgentTaskCount = boardTasks.filter(
     (task) => task.assignee_type === "agent" && task.status === "running",
   ).length
@@ -166,8 +157,6 @@ export function ProjectWorkspace({
     setActiveSessionId,
     taskBySessionId,
   })
-  // 项目首页与任务/成员/我的待办等项目级视图都不默认选中任何对话（避免选到
-  // 别人的会话显示奇怪）；只有真正的对话视图才在无指定会话时回落到第一个。
   const activeSession =
     projectHome || projectView !== null
       ? null
@@ -217,10 +206,6 @@ export function ProjectWorkspace({
     if (!activeSession) return
     setActiveSession(activeSession.session_id)
   }, [activeSession, setActiveSession])
-  // The project list is authoritative immediately, while session detail is
-  // fetched asynchronously. Sync its workspace before the composer can
-  // handle a file drop, including when the detail request is transiently
-  // unavailable.
   useLayoutEffect(() => {
     applyProjectSessionWorkspace(
       activeSession
@@ -233,7 +218,6 @@ export function ProjectWorkspace({
           }
         : null,
       patchSessionCaches,
-      // 文件预览按详情缓存里的工作目录归一路径：详情已在缓存里就改写，否则先写一份种子详情。
       (sessionId) => getCachedSessionDetail(sessionId) !== undefined,
       upsertKnownSession,
     )
@@ -256,10 +240,6 @@ export function ProjectWorkspace({
         ),
       })
     }
-    // 「指派给我」与「成员」已迁移到项目首页卡片（/p/:id/my-todos、/p/:id/members），
-    // 不再作为右侧面板 tab。
-    // 「文件变更」已并入「版本记录」：未提交的变更是图顶那个虚节点，
-    // 提交说明、文件清单和 diff 都在同一套详情里，没有 .git 时给初始化入口。
     tabs.push({
       id: "git",
       label: "版本记录",
@@ -269,7 +249,6 @@ export function ProjectWorkspace({
           sessionId={activeSession?.session_id ?? null}
           runningWorkerCount={runningProjectAgentTaskCount}
           restoreSession={
-            // 看板任务的后台会话是只读围观视图，不能作为恢复指令的目标
             activeSession && !isWorkerTaskSession(activeSession)
               ? { id: activeSession.session_id }
               : null

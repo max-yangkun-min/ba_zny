@@ -21,8 +21,6 @@ func (s *Server) shutdownRuntimes() {
 	}
 }
 
-// Quiesce the existing receiver before process exit or handover. A transport
-// reconnect does not call this: it keeps the same ownership and running work.
 func (s *Server) shutdownRuntimeProcesses(ctx context.Context) error {
 	s.shutdownMu.Lock()
 	defer s.shutdownMu.Unlock()
@@ -44,8 +42,6 @@ func (s *Server) shutdownRuntimeProcesses(ctx context.Context) error {
 	for _, execution := range executions {
 		go execution.terminate()
 	}
-	// Request process cancellation before waiting on a taken local file commit;
-	// blocked filesystem IO must not consume the deadline before those signals.
 	if err := s.shutdownFileWrites(ctx); err != nil {
 		return err
 	}
@@ -67,7 +63,6 @@ func (s *Server) shutdownRuntimeProcesses(ctx context.Context) error {
 	return nil
 }
 
-// Only a handover that confirmed the successor is gone may resume.
 func (s *Server) resumeAfterConfirmedRollback() {
 	s.shutdownMu.Lock()
 	s.stopMu.Lock()

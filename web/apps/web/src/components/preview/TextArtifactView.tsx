@@ -24,7 +24,6 @@ interface TextArtifactViewProps {
   target: PreviewTarget
   state: TextArtifactDraftState
   onStateChange: (nextState: TextArtifactDraftState) => void
-  /** 预览/代码切换由文件区顶栏接管（普通聊天）；其余场景保留编辑器内置切换器。 */
   modeControlledByTabBar?: boolean
   compactLayout?: boolean
 }
@@ -44,7 +43,6 @@ function CodeArtifactPreview({
   placeholder: string
   compact?: boolean
 }) {
-  // 代码预览用 Monaco（VSCode 同款内核）：行号、缩进竖线、括号对、折叠都由它原生提供。
   return (
     <Suspense
       fallback={
@@ -269,7 +267,6 @@ export function TextArtifactView({
     </>
   )
 
-  // 图标按钮 + title 提示：窄面板下不再折行堆叠；行高压缩保持单行。
   const previewActionButtonClass =
     "grid h-7 w-7 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
 
@@ -279,7 +276,6 @@ export function TextArtifactView({
         type="button"
         onClick={() => {
           const entering = !stateRef.current.isEditing
-          // 顶栏受控场景下，预览页签没有可编辑区域：进入编辑时同步切到源码（代码页签）。
           if (entering && modeControlledByTabBar) {
             setFilePreviewMode("source")
           }
@@ -293,7 +289,6 @@ export function TextArtifactView({
         aria-label={state.isEditing ? "退出编辑" : "编辑文件"}
         aria-pressed={state.isEditing}
         className={
-          // 编辑中：同一支笔高亮显示（斜杠笔会被误读成"禁止编辑"）。
           state.isEditing
             ? "grid h-7 w-7 place-items-center rounded-md bg-primary/10 text-primary transition-colors hover:bg-primary/15"
             : previewActionButtonClass

@@ -15,7 +15,6 @@ import {
 } from "./board-model"
 import { AssigneeAvatar, EmptyBoardGuidance, EmptyColumnPlaceholder, StatusFlowIcon } from "./board-ui"
 
-/** 全屏看板的泳道视图：人工任务可拖到别的列改状态，智能体任务由智能体推进、不能拖。 */
 export function BoardColumns({
   projectId,
   tasks,

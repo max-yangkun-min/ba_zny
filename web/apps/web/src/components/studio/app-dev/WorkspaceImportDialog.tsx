@@ -79,7 +79,6 @@ export function WorkspaceImportDialog({
   initialMode?: WorkspaceImportMode
   compact?: boolean
   onClose: () => void
-  /** mode 是用户最终提交时选的那个，不是打开时的初始值。 */
   onImported: (project: ImportedWorkspaceProject, mode: WorkspaceImportMode) => void | Promise<void>
 }) {
   const [mode, setMode] = useState<WorkspaceImportMode>(initialMode)
@@ -180,9 +179,6 @@ export function WorkspaceImportDialog({
       <DialogContent
         showCloseButton={false}
         className={`w-full max-w-[620px] ${compact ? "factory-import-dialog-compact" : ""}`}
-        // 之前手写的遮罩本来就没接点击外部/Esc 关闭，只能靠显式按钮——填到一半的
-        // 文件夹选择/Git 地址/上传内容不该被意外关闭丢掉，onOpenChange 上那层守卫
-        // 只挡了 submitting 期间，这里补上填表阶段的保护。
         onEscapeKeyDown={(event) => event.preventDefault()}
         onPointerDownOutside={(event) => event.preventDefault()}
       >

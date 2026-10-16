@@ -22,7 +22,6 @@ export function MobileFileDrawer({
   listDir,
   onOpenFile,
 }: MobileFileDrawerProps) {
-  // 工作空间（本会话生成的文件，根 "."）/ 我的文件（跨会话持久文件，根 "/root"），与桌面一致。
   const [browseLocation, setBrowseLocation] = useState<BrowseLocation>("workspace")
   const rootPath = browseLocation === "workspace" ? "." : "/root"
 

@@ -10,8 +10,6 @@ import (
 	"unicode"
 )
 
-// Match the existing Python registry rule: only qwen3.5 model names use this
-// provider-specific repair. Native tool_calls always win over inline text.
 var qwenToolBlock = regexp.MustCompile(`(?is)<tool_call>\s*(.*?)\s*</tool_call>`)
 var qwenFunctionBlock = regexp.MustCompile(`(?is)<function=([A-Za-z_][\w:.-]*)>\s*(.*?)\s*</function>`)
 var qwenParameterBlock = regexp.MustCompile(`(?is)<parameter=([A-Za-z_][\w:.-]*)>\s*(.*?)\s*</parameter>`)
@@ -41,7 +39,6 @@ func patchQwen35InlineTools(message Message, model string, messages []any) Messa
 				name, value := parameter[1], strings.TrimSpace(parameter[2])
 				arguments[name] = qwenParameterValue(name, value)
 			}
-			// Missing or malformed parameter blocks are not an executable call.
 			if len(arguments) == 0 {
 				continue
 			}
@@ -66,8 +63,6 @@ func patchQwen35InlineTools(message Message, model string, messages []any) Messa
 	}
 	message.ToolCalls = calls
 	if !inContent {
-		// The original adapter keeps reasoning intact for provider replay and
-		// appends the recovered call after its streamed thinking/text blocks.
 		for _, call := range calls {
 			message.Blocks = append(message.Blocks, ResponseBlock{"type": "tool_call", "id": call.ID, "name": call.Function.Name, "arguments": call.Function.Arguments})
 		}
@@ -93,8 +88,6 @@ func patchQwen35InlineTools(message Message, model string, messages []any) Messa
 			clean = append(clean, block)
 		}
 	}
-	// Keep thinking blocks while replacing only the original text/tool region,
-	// as the existing response-patch + loop presentation reducer does.
 	var blocks []ResponseBlock
 	inserted := false
 	for _, block := range message.Blocks {

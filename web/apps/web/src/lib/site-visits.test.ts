@@ -6,7 +6,6 @@ vi.mock("@/agent", () => ({
   getBootstrappedClient: () => ({ siteVisits: { record: mocks.record, summary: mocks.summary } }),
 }))
 
-/** 超过宽限窗即可，让"停留后被计一次"的断言与具体常量无关。 */
 const PAST_GRACE_MS = 5000
 
 function snapshot(asOf: string, todayPv: number) {
@@ -20,10 +19,6 @@ function snapshot(asOf: string, todayPv: number) {
   }
 }
 
-/**
- * 每个用例都重新加载模块：`site-visits` 里有"上一次路径"、待计页面和跳板标记
- * 这些模块级状态，静态 import 无法把它们重置回初始值，用例之间会互相污染。
- */
 async function loadModule() {
   vi.resetModules()
   return await import("./site-visits")
@@ -68,7 +63,6 @@ describe("计入访问的落地页清单", () => {
     }
 
     for (const path of [
-      // 重定向与创建跳板（落地页在清单里，中间这一跳不计）
       "/",
       "/studio",
       "/studio/unknown-tab",
@@ -77,16 +71,13 @@ describe("计入访问的落地页清单", () => {
       "/p/86/services",
       "/agent-board/86/chat/s1",
       "/open-solution",
-      // 旧名分组路由已改成重定向，只算落地页那一次
       "/chat/projects/86",
       "/open-solution/app-dev",
       "/sess/s1/replay/new",
       "/sol/app-dev/sess/s1/replay/new",
-      // 内部调试页
       "/chat-dev",
       "/plan-dev",
       "/debug/s1",
-      // 404 与接口
       "/debug",
       "/not-a-page",
       "/p/86/git/extra",
@@ -118,7 +109,6 @@ describe("页面访问上报", () => {
     const { reportPageView } = await loadModule()
 
     reportPageView("/chat")
-    // 严格模式的 effect 重放与路由内部的重复通知都不是新的访问。
     reportPageView("/chat")
     expect(mocks.record).not.toHaveBeenCalled()
 
@@ -159,14 +149,12 @@ describe("页面访问上报", () => {
   it("被标记为中间页的路径不计，只计最终落地页", async () => {
     const { markHopNavigation, reportPageView } = await loadModule()
 
-    // 草稿会话地址被自动改写成项目会话地址：只发一次 PV。
     reportPageView("/sol/app-dev/sess/s1")
     markHopNavigation("/sol/app-dev/sess/s1")
     reportPageView("/p/86/chat/s1")
     vi.advanceTimersByTime(PAST_GRACE_MS)
     expect(mocks.record).toHaveBeenCalledTimes(1)
 
-    // 会话地址被改写成 /sol/... 的规范地址：同样只发一次。
     reportPageView("/chat/s2")
     markHopNavigation("/chat/s2")
     reportPageView("/sol/app-dev/sess/s2")
@@ -177,8 +165,6 @@ describe("页面访问上报", () => {
   it("跳板标记早于页面登记（子组件 effect 先于父组件）时同样不计中间页", async () => {
     const { markHopNavigation, reportPageView } = await loadModule()
 
-    // 桥接组件在父组件的观察入口之前就判定了要改写：中间路径根本没被登记，
-    // 也不能计；只有最终落地页计一次。
     markHopNavigation("/chat/s3")
     reportPageView("/chat/s3")
     expect(mocks.record).not.toHaveBeenCalled()
@@ -195,7 +181,6 @@ describe("页面访问上报", () => {
     vi.advanceTimersByTime(PAST_GRACE_MS)
     expect(mocks.record).toHaveBeenCalledTimes(1)
 
-    // 宽限窗已过，这一页早已计过，迟到的标记不再回撤任何计数。
     markHopNavigation("/chat")
     reportPageView("/skills")
     vi.advanceTimersByTime(PAST_GRACE_MS)

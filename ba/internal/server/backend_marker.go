@@ -6,18 +6,11 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/metrics"
 )
 
-// Requests reaching a deployment are answered by two implementations during the
-// Go migration: this gateway and the Python FastAPI app behind it. backendHeader
-// reports which one produced the response, so a client or an operator reading a
-// response no longer has to infer it from the route table.
 const (
 	backendHeader = "X-Blade-Backend"
 	backendGo     = "go"
 )
 
-// markBackend stamps the gateway's own name at the outer boundary, covering
-// every locally produced response including routing errors and admission
-// rejections. Proxied responses drop it again in serveUpstream.
 func markBackend(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(backendHeader, backendGo)
@@ -25,15 +18,6 @@ func markBackend(next http.Handler) http.Handler {
 	})
 }
 
-// serveUpstream hands the request to a reverse proxy after removing the local
-// mark. ReverseProxy copies upstream headers with Add, so keeping the gateway's
-// value would emit two backends for a response the upstream actually produced.
-//
-// This is the single choke point for every request the gateway passes to
-// Python, so it is also where the forwarded-request metric is recorded. A
-// deployment running a mixed-version migration reads this series against
-// blade_agent_go_http_requests_total to see how much traffic each
-// implementation still answers.
 func serveUpstream(proxy http.Handler, w http.ResponseWriter, r *http.Request) {
 	w.Header().Del(backendHeader)
 	recorder := &upstreamStatusRecorder{ResponseWriter: w}
@@ -41,9 +25,6 @@ func serveUpstream(proxy http.Handler, w http.ResponseWriter, r *http.Request) {
 	metrics.ObserveUpstream(metrics.RouteLabel(r), metrics.MethodLabel(r.Method), recorder.statusOrOK())
 }
 
-// upstreamStatusRecorder observes the proxied status without altering the
-// response. WebSocket upgrades reach here too, so Flush and Unwrap stay
-// reachable.
 type upstreamStatusRecorder struct {
 	http.ResponseWriter
 	status int

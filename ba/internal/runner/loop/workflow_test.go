@@ -29,8 +29,6 @@ func (s *flowFixtureServer) PrepareFlow(_ context.Context, _ serverapi.Lookup, s
 	return s.plan, nil
 }
 
-// flowFixtureTool answers command steps from a script keyed by the command
-// text; a missing entry blocks until the context ends (cancellation tests).
 type flowFixtureTool struct {
 	mu       sync.Mutex
 	script   map[string]flowCommandResult
@@ -41,8 +39,8 @@ type flowFixtureTool struct {
 type flowCommandResult struct {
 	output    string
 	code      int
-	interrupt bool // outcome unknown (execution channel dropped)
-	onCancel  bool // with interrupt: block until cancelled, then report the stop unconfirmed
+	interrupt bool
+	onCancel  bool
 	execErr   string
 	timedOut  bool
 }
@@ -146,13 +144,11 @@ func TestFlowRunsCommandThenChildWithValuesAndRecords(t *testing.T) {
 		records[0]["log_seq"] != float64(2) || records[1]["step_kind"] != "agent" || records[1]["output"] != "child done" {
 		t.Fatalf("records=%v", records)
 	}
-	// The child's own messages mention the expanded prompt.
 	history, _ := sessions.ReadRootHistoryAt(workspace, "s1")
 	encoded, _ := json.Marshal(history)
 	if !strings.Contains(string(encoded), "child prompt: 猫 hi") {
 		t.Fatalf("child prompt not expanded: %s", encoded)
 	}
-	// The Go projection attaches the steps to the call and live events exist.
 	turns, err := projections.NewBuilder(projections.BuilderOptions{}).FromHistory(history)
 	if err != nil {
 		t.Fatal(err)
@@ -175,7 +171,7 @@ func TestFlowRunsCommandThenChildWithValuesAndRecords(t *testing.T) {
 	if !kinds["workflow:step"] || !kinds["workflow:log"] || !kinds["workflow_run_started"] || !kinds["workflow_run_ended"] {
 		t.Fatalf("live kinds=%v", kinds)
 	}
-	_ = attached // the synthetic history here has no workflow:run assistant turn to attach to
+	_ = attached
 }
 
 func TestFlowParallelFailureCancelsSiblings(t *testing.T) {
@@ -223,7 +219,6 @@ func TestFlowInterruptionOutranksSiblingFailure(t *testing.T) {
 		"(boom\n)": {output: "bad", code: 3},
 		"(lost\n)": {interrupt: true, onCancel: true},
 	}}
-	// a fails, b is cancelled and its stop cannot be confirmed
 	plan := serverapi.FlowPlan{Label: "技能「org/demo」", Steps: []serverapi.FlowStep{{ID: "fan", Type: "parallel", Branches: [][]serverapi.FlowStep{
 		{{ID: "a", Type: "command", Shell: "boom", Command: "boom"}},
 		{{ID: "b", Type: "command", Shell: "lost", Command: "lost"}},
@@ -310,8 +305,6 @@ func TestCancelledFlowRecordsInflightStepAndEnd(t *testing.T) {
 }
 
 func TestFlowRecordsReplayLiveOrder(t *testing.T) {
-	// Records land at terminal time (container after its branches); seq/log_seq
-	// must sort them back into the streamed order.
 	tool := &flowFixtureTool{script: map[string]flowCommandResult{"(a\n)": {output: "A"}, "(b\n)": {output: "B"}}}
 	plan := serverapi.FlowPlan{Label: "技能「org/demo」", Steps: []serverapi.FlowStep{{ID: "fan", Type: "parallel", Branches: [][]serverapi.FlowStep{
 		{{ID: "a", Type: "command", Shell: "a", Command: "a"}},
@@ -352,11 +345,10 @@ func TestFlowRecordsReplayLiveOrder(t *testing.T) {
 		switch event.Kind {
 		case "workflow:step":
 			if payload["status"] != nil {
-				continue // terminal-status update of an announced step, not an announcement
+				continue
 			}
 			live = append(live, "step:"+payload["step_id"].(string))
 		case "workflow:log":
-			// every output line names its step (parallel outputs arrive out of order)
 			if id, _ := payload["step_id"].(string); id == "" {
 				t.Fatalf("workflow:log without step_id: %v", payload)
 			}
@@ -390,7 +382,6 @@ func TestFlowStepRecordFailureInterruptsRun(t *testing.T) {
 		forks: make(chan struct{}, 1), values: map[string]string{}, announced: map[string]int{}, logSeqs: map[string]int{},
 	}
 	result, status := f.run(context.Background())
-	// History would be missing a step: stop instead of running b on top of it.
 	if !result.Interrupted || status != "cancelled" || len(tool.commands) != 1 {
 		t.Fatalf("result=%+v status=%s commands=%v", result, status, tool.commands)
 	}
@@ -414,8 +405,6 @@ func TestPersistedStepPublishesItsTerminalStatus(t *testing.T) {
 }
 
 func TestFailedStepWhoseRecordIsLostEndsCancelled(t *testing.T) {
-	// The step fails and its error record cannot be written: the run is
-	// interrupted, so the end record must not claim a plain failure.
 	tool := &flowFixtureTool{script: map[string]flowCommandResult{"(a\n)": {execErr: "rejected"}}}
 	f, _ := recordingFlow(tool, []serverapi.FlowStep{{ID: "a", Type: "command", Shell: "a", Command: "a"}})
 	f.record = func(kind string, _ map[string]any) error {
@@ -430,7 +419,6 @@ func TestFailedStepWhoseRecordIsLostEndsCancelled(t *testing.T) {
 	}
 }
 
-// recordingFlow runs command-only plans without an engine and keeps the step records.
 func recordingFlow(tool *flowFixtureTool, steps []serverapi.FlowStep) (*flowRun, *[]map[string]any) {
 	var records []map[string]any
 	var mu sync.Mutex
@@ -459,7 +447,7 @@ func TestFlowCommandExecutionErrorIsRecordedOnItsStep(t *testing.T) {
 }
 
 func TestFlowTimeoutRecordsTheRunningStepAsError(t *testing.T) {
-	tool := &flowFixtureTool{script: map[string]flowCommandResult{}} // blocks until the deadline
+	tool := &flowFixtureTool{script: map[string]flowCommandResult{}}
 	f, records := recordingFlow(tool, []serverapi.FlowStep{{ID: "slow", Type: "command", Shell: "sleep", Command: "sleep"}})
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
@@ -487,7 +475,6 @@ func TestFlowCommandUsesTheRunEnvironment(t *testing.T) {
 	tool := &flowFixtureTool{script: map[string]flowCommandResult{"(env\n)": {output: "ok"}}}
 	f, _ := recordingFlow(tool, []serverapi.FlowStep{{ID: "e", Type: "command", Shell: "env", Command: "env"}})
 	f.toolEnv = map[string]string{"RUN_TOKEN": "fresh"}
-	// prepare answered by another worker: stale values besides the skill dir
 	f.plan.Env = map[string]string{"RUN_TOKEN": "stale", "BLADE_SKILL_DIR": "/s"}
 	if result, _ := f.run(context.Background()); result.IsError {
 		t.Fatalf("result=%+v", result)
@@ -498,8 +485,6 @@ func TestFlowCommandUsesTheRunEnvironment(t *testing.T) {
 }
 
 func TestFlowCommandRefusesAnOversizedEnvironmentBeforeRunning(t *testing.T) {
-	// Each value passes its own cap, but together they would make exec fail
-	// with E2BIG; the step fails with a readable reason and never runs.
 	refs := make([]string, 0, 10)
 	tool := &flowFixtureTool{script: map[string]flowCommandResult{"(cat\n)": {output: "ran"}}}
 	f, records := recordingFlow(tool, []serverapi.FlowStep{{ID: "big", Type: "command", Shell: "cat", Command: "cat"}})
@@ -519,7 +504,7 @@ func TestFlowCommandRefusesAnOversizedEnvironmentBeforeRunning(t *testing.T) {
 }
 
 func TestFlowCommandValueIsCappedInBytesAndTimeoutNamesTheStep(t *testing.T) {
-	wide := strings.Repeat("中", 65536) // 192KiB of UTF-8, more than the execution channel keeps
+	wide := strings.Repeat("中", 65536)
 	long := strings.Repeat("y", 100_000)
 	tool := &flowFixtureTool{script: map[string]flowCommandResult{"(wide\n)": {output: wide}}}
 	f, _ := recordingFlow(tool, nil)
@@ -550,7 +535,7 @@ func TestFlowDeadlineDoesNotHideAnUnconfirmedStop(t *testing.T) {
 
 func TestFlowFormatCountsCharacters(t *testing.T) {
 	f, _ := recordingFlow(&flowFixtureTool{}, nil)
-	prompt := strings.Repeat("中", 100_000) // under the cap in characters, over it in bytes
+	prompt := strings.Repeat("中", 100_000)
 	if got := f.format(prompt); got != prompt {
 		t.Fatalf("len=%d", len([]rune(got)))
 	}

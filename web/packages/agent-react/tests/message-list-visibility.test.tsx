@@ -4,7 +4,6 @@ import type { ChatMessage } from "@blade-hq/agent-client"
 import { describe, expect, it } from "vitest"
 import { MessageList } from "../src/chat/MessageList"
 
-/** 组件经 Provider 读会话与环境：渲染时统一套上测试用的 Provider。 */
 const render = (ui: Parameters<typeof rtlRender>[0]) => rtlRender(ui, { wrapper: ChatTestProviders })
 
 describe("SDK MessageList 常规模式可见性", () => {
@@ -74,7 +73,6 @@ it("后台唤醒显示说明卡片，隐藏内部原文和用户操作", () => {
   expect(container.querySelector("[data-background-wakeup] button")).toBeNull()
   rerender(<MessageList messages={[{ ...message }]} isStreaming={false} sessionId="wake-session" />)
   expect(container.querySelectorAll("[data-background-wakeup]")).toHaveLength(1)
-  // 其他内部通知不能被顺带放出来。
   rerender(<MessageList messages={[{ ...message, blocks: [] }]} isStreaming={false} sessionId="wake-session" />)
   expect(container.querySelector("[data-background-wakeup]")).toBeNull()
   expect(container.textContent).not.toContain("bg-secret")

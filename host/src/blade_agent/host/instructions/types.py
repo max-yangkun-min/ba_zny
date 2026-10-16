@@ -71,9 +71,6 @@ class InstructionFileSystem(Protocol):
 @dataclass(frozen=True, slots=True)
 class InstructionDiscoveryConfig:
     host_file_system: InstructionFileSystem
-    # Runtime sources use one batch adapter. Discovery never invokes this field
-    # directly when it contains that adapter; prompt_contribution splits runtime
-    # and local snapshot work before calling the local discovery functions.
     workspace_file_system: Any
     home_file_system: Any | None = None
     home_root: Path | None = None

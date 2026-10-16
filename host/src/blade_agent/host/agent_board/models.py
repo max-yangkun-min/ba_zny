@@ -44,9 +44,6 @@ class AgentBoardTaskRunState(StrEnum):
         }
 
 
-# 还没跑完的 run：这些 run 由 recover_task_runs 在启动时接管，它们的会话此刻是
-# "看板正在执行的现场"。多处要判这件事（残留会话结算的豁免、用户资料主体、
-# 启动恢复），从 is_terminal 取反生成一份，枚举加状态不会漏掉某一处。
 NONTERMINAL_TASK_RUN_STATES: tuple[AgentBoardTaskRunState, ...] = tuple(
     state for state in AgentBoardTaskRunState if not state.is_terminal
 )

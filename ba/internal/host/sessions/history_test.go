@@ -354,8 +354,6 @@ func TestReadRootHistoryAtIgnoresUnreadableSubagent(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(historyRoot, "session.jsonl"), []byte(`{"kind":"message","id":"root"}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// A malformed child must not prevent the root-only read used by messages
-	// and history endpoints from returning the otherwise-valid root log.
 	if err := os.WriteFile(filepath.Join(historyRoot, "subagents", "agent-broken.jsonl"), []byte{0xff}, 0o600); err != nil {
 		t.Fatal(err)
 	}

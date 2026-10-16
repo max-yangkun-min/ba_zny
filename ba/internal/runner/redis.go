@@ -1,5 +1,3 @@
-// Package runner provides the transport and ownership primitives for the
-// future Go agent loop. Nothing in this package is wired into production.
 package runner
 
 import (
@@ -108,8 +106,6 @@ func (input *ChatInput) UnmarshalJSON(raw []byte) error {
 	if err := json.Unmarshal(encoded, &forwarded); err != nil {
 		return err
 	}
-	// A frozen RunSpec has additional server-owned fields. Retain presence only
-	// for ChatInput fields omitted by the typed encoding, never those extras.
 	fields := reflect.TypeOf(value)
 	for i := 0; i < fields.NumField(); i++ {
 		name := strings.Split(fields.Field(i).Tag.Get("json"), ",")[0]
@@ -227,8 +223,6 @@ func (r Redis) ClaimNew(ctx context.Context, runnerID string, count int) ([]Pend
 // old owner's file lock during a planned handoff.
 func (r Redis) ClaimStale(ctx context.Context, runnerID string, minIdle time.Duration, count int) ([]PendingRun, error) {
 	var ids []string
-	// Page through the whole pending list: live claimants at the front must not
-	// hide stale entries behind them.
 	for start := "-"; len(ids) < count; {
 		pending, err := r.Client.XPendingExt(ctx, &redis.XPendingExtArgs{Stream: pendingRuns, Group: runnerGroup, Idle: minIdle, Start: start, End: "+", Count: int64(count)}).Result()
 		if err != nil {
@@ -261,9 +255,6 @@ func (r Redis) ClaimStale(ctx context.Context, runnerID string, minIdle time.Dur
 	return decodeRuns([]redis.XStream{{Messages: msgs}}, true)
 }
 
-// replaceRun returns a delivery to the queue in one step: it adds a copy and
-// removes the old entry, so the stream length is unchanged and the queue cap
-// never blocks a draining runner.
 var replaceRun = redis.NewScript(`
 local id=redis.call('XADD',KEYS[1],'*','payload',ARGV[3])
 local n=redis.call('XACK',KEYS[1],ARGV[1],ARGV[2])
@@ -451,12 +442,7 @@ type RunHandle struct {
 	writer       *sessions.Writer
 	lease        Lease
 	runID        string
-	// claimID is acknowledged again on Close, while the session lock is still
-	// held, in case the first acknowledgement after run_start failed. Otherwise
-	// the delivery could later be reclaimed and treated as a lost runner.
 	claimID string
-	// rewound is set when a truncate or rewind marker moved the branch during
-	// this run; branch-advancing finalization must then be skipped.
 	rewound bool
 }
 
@@ -530,7 +516,6 @@ func (r Redis) PruneDeadLease(ctx context.Context, sid string) error {
 	return releaseLease.Run(ctx, r.Client, []string{leaseKey(sid), userLeaseKey(parts[1])}, value, sid).Err()
 }
 
-// nextStreamID returns the smallest ID after id, so a range can continue past it.
 func nextStreamID(id string) string {
 	ms, seq, _ := strings.Cut(id, "-")
 	n, _ := strconv.ParseUint(seq, 10, 64)

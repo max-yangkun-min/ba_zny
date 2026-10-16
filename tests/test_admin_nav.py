@@ -100,8 +100,6 @@ def test_link_tab_url_round_trip_and_scheme_guard(user_db: UserDB) -> None:
     assert response.status_code == 200
     assert response.json()["tabs"][0]["url"] == "http://{HOST}:30500/"
 
-    # url 会原样进所有用户的 href/iframe src，伪协议必须在存储前挡掉；
-    # 残缺地址（http://、https://?x、含空格）保存成功后只会静默失效，同样拒绝。
     for bad_url in (
         "javascript:alert(1)",
         "http://",

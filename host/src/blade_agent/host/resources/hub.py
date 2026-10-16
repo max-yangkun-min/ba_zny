@@ -47,8 +47,6 @@ class HubClient:
             with httpx.Client(timeout=self._timeout, verify=get_ssl_verify()) as client:
                 resp = client.get(f"{self._base}/api/registry/installed", headers=self._headers())
         except httpx.HTTPError as exc:
-            # 断连/超时/传输中断都归一成 HubError,落进对账的"记失败退避"路径,
-            # 不能让裸传输异常杀死同步任务或漏进用户等待的工具调用
             raise HubError(f"GET /api/registry/installed 传输失败: {exc}") from exc
         if resp.status_code != 200:
             raise HubError(f"GET /api/registry/installed → {resp.status_code}")
@@ -56,9 +54,6 @@ class HubClient:
             data = resp.json()
         except ValueError as exc:
             raise HubError("installed 响应不是合法 JSON") from exc
-        # 响应形状也是外部输入:顶层非对象/条目非对象/extras 非对象都要归成 HubError,
-        # 否则 AttributeError/TypeError 不在对账的捕获集里,后台任务直接死掉,
-        # 强制同步还会把异常抛进用户正在等的工具调用。
         if not isinstance(data, dict):
             raise HubError("installed 响应顶层不是对象")
         items: list[InstalledItem] = []

@@ -468,7 +468,6 @@ function externalSolutionRef(
   if (parts.length === 2 && parts.every(Boolean)) {
     return { source: "hub", org: parts[0], name: parts[1] }
   }
-  // Let the Server compatibility adapter return the canonical, actionable error.
   return undefined
 }
 
@@ -667,7 +666,6 @@ export class SessionsResource {
       )
     }
 
-    // 会话创建时 Server 已把声明式 Solution 持久化到会话目录，临时资产不再需要。
     await this.cleanupSolutionAsset(solutionRequest.session_solution_asset_id)
 
     try {
@@ -873,8 +871,6 @@ export class SessionsResource {
     if (options.before !== undefined) query.set("before", options.before)
     if (options.fromEntryId !== undefined) query.set("from_entry_id", options.fromEntryId)
     const suffix = query.size ? `?${query}` : ""
-    // 走 jsonFromInit 而不是 json：定位要能在用户改选下一条时中止在途请求
-    // （排队中的新一次不该等着它），所以这里要把调用方的 AbortSignal 带下去。
     const page = await this.client.jsonFromInit<{
       turns: TurnProjection[]
       next_before: string | null
@@ -1134,8 +1130,6 @@ export class SessionsResource {
     for (const entry of entries) {
       formData.append("files", entry.file, entry.name)
     }
-    // webkitdirectory 选择的文件带 webkitRelativePath；拖入的文件夹把相对路径放在 name 里。
-    // 任一形式包含目录分隔符时都发送 paths，供服务端重建目录结构。
     const relativePaths = entries.map((e) => e.file.webkitRelativePath || e.name)
     if (relativePaths.some((p) => p.includes("/"))) {
       formData.append("paths", JSON.stringify(relativePaths))

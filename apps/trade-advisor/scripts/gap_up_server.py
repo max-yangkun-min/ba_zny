@@ -19,7 +19,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gap_up_data as gud
 from user_security import install as install_security
 
-# 结果缓存（默认 10s，避免并发重复抓；带 fresh= 参数时强制重新抓取）
 _cache: dict = {}
 _lock = threading.Lock()
 CACHE_TTL = 10
@@ -49,25 +48,20 @@ def fix_cjk(s: str) -> str:
     """
     if not s:
         return s
-    # 已是合法 UTF-8 中文（无替换符、无 latin1 乱码特征）→ 原样返回
     if "\ufffd" not in s:
-        # 乱码特征：大量 Latin-1 补充区字符（如 å/¯/¼/ä 这类高位单字节被当成字符）
         _latinish = sum(1 for c in s if 0xA0 <= ord(c) <= 0xFF)
         _cjk = sum(1 for c in s if 0x4E00 <= ord(c) <= 0x9FFF)
         if _cjk > 0 and _latinish == 0:
-            return s  # 正常中文，直接返回，不做任何还原
+            return s
         if _latinish == 0:
-            return s  # 纯 ASCII / 不含可疑字符
-    # 乱码特征：出现 \x 转义序列
+            return s
     if "\\x" in s:
         try:
             return s.encode("latin1", errors="ignore").decode("utf-8", errors="ignore")
         except Exception:
             pass
-    # GBK 误读 UTF-8（如 半→°ë°è）：仅当还原后不再含乱码且结果与原串不同才采用
     try:
         _fixed = s.encode("latin1", errors="ignore").decode("utf-8", errors="ignore")
-        # 还原结果必须“更像正常中文”才采纳：无替换符且中文变多
         if _fixed and "\ufffd" not in _fixed:
             _cjk_new = sum(1 for c in _fixed if 0x4E00 <= ord(c) <= 0x9FFF)
             _cjk_old = sum(1 for c in s if 0x4E00 <= ord(c) <= 0x9FFF)
@@ -80,7 +74,7 @@ def fix_cjk(s: str) -> str:
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
-        pass  # 静默
+        pass
 
     def _json(self, obj, code=200):
         if code == 200 and obj is None:
@@ -178,14 +172,11 @@ class Handler(BaseHTTPRequestHandler):
                         {"error": "通达信配置失败，请检查输入和持久目录权限"}, 400
                     )
                 return
-            # P1（2026-09-13 v74）：批量校验推荐记录的次日 9:30-9:50 窗口命中结果，产出可回写标签。
-            # body: {items: [{id, date, picks: [...]}], date?: "YYYY-MM-DD", fresh?: true}
             if path == "/api/gap-up/verify-windows":
                 items = body.get("items") or []
                 if not isinstance(items, list):
                     self._json({"error": "items 必须为数组"}, 400)
                     return
-                # 只校验有 id 的记录，最多 200 条（防止全量拉行拖垮接口）
                 norm = [
                     {
                         "id": it.get("id"),
@@ -212,8 +203,6 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": f"POST 处理失败: {e}"}, 500)
 
     def do_GET(self):
-        # 解析查询参数：?fresh=<时间戳> 表示本次请求强制绕过缓存重新抓取；
-        # 注意 keep_blank_values=True：`?reset` 这类无值参数默认会被 parse_qs 丢弃，导致分支永不生效
         query = urllib.parse.parse_qs(
             urllib.parse.urlsplit(self.path).query, keep_blank_values=True
         )
@@ -272,16 +261,12 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/gap-up/sector-dict":
                 out = cached("dict", gud.fetch_sector_dict, force)
             elif path == "/api/gap-up/datasource-status":
-                # 2026-10-06 适配层：查看各数据源可用性与调用统计（故障排查用）
                 out = gud.router_status()
             elif path == "/api/gap-up/sector-list":
-                # 2026-08-24：东财全部板块列表（行业+概念），供前端板块分类器过滤
                 out = cached(
                     "sector_list", lambda: gud.fetch_sector_list(force=force), force
                 )
             elif path == "/api/gap-up/weekly-analyze":
-                # 2026-08-24：周度总结分析（周六自动/手动），涨停池+涨幅榜+板块资金候选池
-                # 统计各维度信号胜率 + 候选池画像，供 AI 生成周度总结报告
                 out = cached(
                     "week_analyze", lambda: gud.fetch_week_analyze(force=force), force
                 )
@@ -294,7 +279,6 @@ class Handler(BaseHTTPRequestHandler):
                     force,
                 )
             elif path == "/api/gap-up/pool-analyze":
-                # 全量板块分析：选中板块全成分逐只技术面 + 规则引擎预筛（供 LLM 精挑）
                 names = query.get("names", [""])
                 ns = [fix_cjk(n) for n in names[0].split(",") if n.strip()]
                 if query.get("async") == ["1"]:
@@ -307,7 +291,7 @@ class Handler(BaseHTTPRequestHandler):
                         self._quota_run,
                     )
                     self._quota_run = (
-                        None  # The job owns the reservation until completion.
+                        None
                     )
                     self._json({"job_id": job_id, "status": "running"}, 202)
                     return
@@ -324,7 +308,6 @@ class Handler(BaseHTTPRequestHandler):
                     self._json({"error": "分析任务不存在或已过期，请重新运行"}, 404)
                     return
             elif path == "/api/gap-up/review-analyze":
-                # 自动复盘：对推荐记录里的股票拉实时行情+技术面+规则引擎评分（供 LLM 找差异原因）
                 codes = query.get("codes", [""])
                 cs = [fix_cjk(c) for c in codes[0].split(",") if c.strip()]
                 out = cached(
@@ -333,12 +316,10 @@ class Handler(BaseHTTPRequestHandler):
                     force,
                 )
             elif path == "/api/gap-up/premarket":
-                # 开盘前分析：昨日A股收盘快照 + 隔夜美股/中概 + 隔夜消息 + 隔夜公告 + 港股收盘
                 out = cached(
                     "premarket", lambda: gud.fetch_premarket_all(force=force), force
                 )
             elif path == "/api/gap-up/premarket/intel":
-                # 利好利空全景分析：多源消息池（东财7x24+新浪7x24+新浪滚动+公告+美股映射+昨日盘面）
                 out = cached(
                     "premarket_intel",
                     lambda: gud.fetch_premarket_intel(force=force),
@@ -351,7 +332,6 @@ class Handler(BaseHTTPRequestHandler):
                     force,
                 )
             elif path == "/api/gap-up/news-search":
-                # 消息面搜索：按关键词过滤东财7x24实时快讯（输入 keyword，实时抓取）
                 kw = fix_cjk(query.get("keyword", [""])[0] or "").strip()
                 lim = int(query.get("limit", ["40"])[0] or "40")
                 if not kw:
@@ -371,7 +351,6 @@ class Handler(BaseHTTPRequestHandler):
                     force,
                 )
             elif path == "/api/gap-up/search-stock":
-                # 2026-08-24 个股预测：名称/代码→股票解析（腾讯 smartbox，支持代码/名称/拼音）
                 kw = fix_cjk(query.get("keyword", [""])[0] or "").strip()
                 if not kw:
                     self._json(
@@ -384,7 +363,6 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 out = gud.search_stock(kw, force=force)
             elif path.startswith("/api/gap-up/single/"):
-                # 2026-08-24 个股预测：多源聚合 + 完整性门禁（K线/分时/行情缺失自动换源补抓，仍不足则拒绝分析）
                 code = path.rsplit("/", 1)[1]
                 out = gud.fetch_single_stock(code, force=force)
             elif path == "/api/gap-up/premarket/us":
@@ -436,13 +414,6 @@ class Handler(BaseHTTPRequestHandler):
                 code = path.rsplit("/", 1)[1]
                 out = gud.fetch_quote(code) or {"error": "无此股票"}
             elif path == "/api/gap-up/window":
-                # A02/A03（2026-10-07）：复盘窗口接口。语义变更：
-                #   · date=推荐日（必传语义；缺省=今天）。返回【推荐日的下一个真实交易日】
-                #     9:30-9:50 窗口表现，命中基准=推荐日最终收盘价。
-                #   · 缺收盘/缺历史分钟/缺 9:50 点 → data_insufficient=true + reason，不补 0。
-                #   · 周末/节假日自动顺延（交易日历来自真实日K）。
-                #   · 服务层缓存键 = win:{code}:{rec_date}（代码+日期，fetch_window_for_recommendation 内部实现）。
-                #   · 兼容：不带 date 仍可用（走 fetch_minute_window 当日口径），复盘页必须带 date。
                 code = fix_cjk(query.get("code", [""])[0] or "").strip()
                 if not code:
                     self._json(
@@ -459,7 +430,6 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     out = gud.fetch_minute_window(code, date=None, force=force)
             elif path == "/api/gap-up/quotes":
-                # 2026-09-09 持仓监控：批量实时行情查询（逗号分隔代码）
                 codes_raw = fix_cjk(query.get("codes", [""])[0] or "").strip()
                 if not codes_raw:
                     self._json(
@@ -472,13 +442,12 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 codes = [c.strip() for c in codes_raw.split(",") if c.strip()]
                 results = []
-                for c in codes[:20]:  # 最多 20 只
+                for c in codes[:20]:
                     q = gud.fetch_quote(c, force=force)
                     if q:
                         results.append(q)
                 out = {"quotes": results, "count": len(results)}
             elif path.startswith("/api/gap-up/intraday/"):
-                # 2026-09-10 持仓监控：个股当日分时数据（供前端迷你分时图）
                 code = path.rsplit("/", 1)[1]
                 out = gud.fetch_intraday(code, force=force)
             elif path == "/health":
@@ -513,9 +482,6 @@ class Handler(BaseHTTPRequestHandler):
 
 install_security(Handler)
 
-# 周六自动周度分析（2026-08-24 用户重构要求）：每周六 08:00 自动跑一次周度数据抓取+统计，
-# 结果写入文件（data/weekly_report.json），前端可读；不依赖用户手动点击。
-# 线程常驻：每 30 秒检查一次是否到周六 08:00-08:05 窗口且本周未跑过。
 _DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 WEEKLY_REPORT_FILE = _DATA_DIR / "weekly_report.json"
 WEEKLY_MARK_FILE = _DATA_DIR / ".weekly_mark"
@@ -525,11 +491,9 @@ _weekly_lock = threading.Lock()
 def _run_weekly_if_due():
     try:
         now = time.localtime()
-        # 周六(5) 且 08:00-08:05 窗口
         if now.tm_wday != 5 or now.tm_hour != 8 or now.tm_min > 5:
             return
         with _weekly_lock:
-            # 幂等：当天已跑过则跳过
             try:
                 if (
                     WEEKLY_MARK_FILE.exists()
@@ -576,7 +540,6 @@ def main():
     from historical_data import start_monitor
 
     start_monitor()
-    # 周六自动周度分析后台线程
     threading.Thread(target=_weekly_thread, daemon=True).start()
     print("周六自动周度分析定时器已启动（每周六 08:00）", flush=True)
     try:

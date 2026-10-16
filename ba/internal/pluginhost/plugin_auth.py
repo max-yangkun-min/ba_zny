@@ -39,8 +39,6 @@ class PluginAuth:
             if not message.get("more_body"):
                 break
         headers = {k.decode().lower(): v.decode() for k, v in scope["headers"]}
-        # Probe identity is a per-generation capability and only admits protocol
-        # setup/introspection. It cannot submit business calls or personal meta.
         probe = headers.get("x-blade-plugin-probe") == os.environ["BLADE_PLUGIN_PROBE"]
         if probe:
             try:

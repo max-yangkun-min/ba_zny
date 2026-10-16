@@ -93,8 +93,6 @@ export function contextProjectionData(
 export function getContextDisplayState(
   context: ContextProjectionData,
 ): ContextDisplayState {
-  // 后端为每个原子给了具体标题，优先用它。按 kind 查的表只是老历史条目的兜底：
-  // 同一个 kind 下现在有多个原子（三份说明、两块运行环境），标题不能再按 kind 定。
   const title =
     nonEmptyString(context.display_title) ??
     BUILTIN_CONTEXT_TITLES[context.context_kind] ??

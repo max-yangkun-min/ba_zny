@@ -44,8 +44,6 @@ class GrpcBackgroundController:
 
     def _container_ref(self, sandbox_type: str) -> str:
         target_type = sandbox_type or self._provider._sandbox_type or "default"
-        # BA 重启后本地 ID 缓存为空，BSS 创建的容器名称仍然稳定。
-        # 只做探测和发信号，不调用 EnsureRunning，以免状态查询启动已停止的容器。
         return self._provider._container_ids.get(target_type) or (
             f"blade-user-{self._provider._user_id}-{target_type}"
         )

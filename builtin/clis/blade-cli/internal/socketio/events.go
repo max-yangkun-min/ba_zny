@@ -53,7 +53,6 @@ func decodeAck(payload string) (map[string]any, error) {
 	return result, nil
 }
 
-// controlEvents reads the same durable envelope consumed by the other SDKs.
 func controlEvents(event Event) []Event {
 	if isControlEvent(event.Name) {
 		return []Event{event}

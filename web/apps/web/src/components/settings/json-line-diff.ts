@@ -3,7 +3,6 @@ export interface DiffLine {
   text: string
 }
 
-/** 基于 LCS 的行级 diff。配置 JSON 只有几十行，O(n*m) 足够。 */
 export function diffLines(before: string[], after: string[]): DiffLine[] {
   const n = before.length
   const m = after.length

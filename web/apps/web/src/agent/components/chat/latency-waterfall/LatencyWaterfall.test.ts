@@ -32,7 +32,6 @@ function turn(overrides: Partial<TurnProjection>): TurnProjection {
   } as TurnProjection
 }
 
-/** 六条记录：等宽序列模式下域为 [0,6)，每条占 1。 */
 function turns(): TurnProjection[] {
   return [
     turn({ turn_id: "u1", role: "user", started_at: "2026-01-01T00:00:00.000Z" }),
@@ -72,7 +71,6 @@ describe("耗时瀑布拖选阈值", () => {
   beforeEach(() => {
     container = document.createElement("div")
     document.body.appendChild(container)
-    // jsdom 的所有布局都是 0；给轨道一个固定宽度，让屏幕像素坐标有意义。
     const original = Element.prototype.getBoundingClientRect
     vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
       this: Element,
@@ -115,8 +113,6 @@ describe("耗时瀑布拖选阈值", () => {
   }
 
   it("默认等宽序列模式的拖选按屏幕像素判断阈值", () => {
-    // 等宽序列的域是 [0,6)：同样 120px 的拖拽只相当于 1.2 个域单位。
-    // 若阈值误用域单位，1.2 < 3 会被当成点击而不产生选区。
     const element = track()
     act(() => {
       element.dispatchEvent(pointer("pointerdown", 60, 1))
@@ -128,7 +124,6 @@ describe("耗时瀑布拖选阈值", () => {
     expect(last.range).not.toBeNull()
     expect(last.records).not.toBeNull()
     expect((last.records ?? []).length).toBeGreaterThan(0)
-    // 拖选的区间必须落在等宽序列的域 [0,6) 内且非零宽。
     expect(last.range!.end).toBeGreaterThan(last.range!.start)
     expect(last.range!.end).toBeLessThanOrEqual(6)
   })
@@ -140,7 +135,6 @@ describe("耗时瀑布拖选阈值", () => {
       element.dispatchEvent(pointer("pointermove", 62, 1))
       element.dispatchEvent(pointer("pointerup", 62, 0))
     })
-    // 只有"清除选区"的那一次调用，不得提交任何区间。
     expect(filterCalls.filter((call) => call.range !== null)).toHaveLength(0)
   })
 
@@ -156,7 +150,6 @@ describe("耗时瀑布拖选阈值", () => {
       container.querySelectorAll<HTMLButtonElement>("fieldset button"),
     ).find((button) => button.textContent === "真实时间轴")
     act(() => switchButton?.click())
-    // 切模式清空选区（提交 null），记录选中由宿主保留。
     expect(filterCalls.at(-1)?.range).toBeNull()
     expect(window.localStorage.getItem("blade.developer.waterfall.mode")).toBe("actual")
   })

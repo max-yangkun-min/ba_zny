@@ -82,8 +82,6 @@ func ensureMCPDaemon(ctx context.Context, service bsspb.ExecServiceClient, conta
 	if listening, err := probe(); listening {
 		return err
 	}
-	// The CLI consumes/unsets this variable before it can spawn user commands.
-	// Never put the token in command arguments, package files, or the master key.
 	script := "if ! pgrep -af '^/usr/local/bin/blade daemon --tcp 0.0.0.0:9225 ' >/dev/null; then nohup /usr/local/bin/blade daemon --tcp 0.0.0.0:9225 --workspace /root --home /root >/tmp/blade-daemon-9225.log 2>&1 </dev/null & fi"
 	started, err := service.Start(ctx, &bsspb.StartRequest{ContainerId: container,
 		Cmd: []string{"/bin/sh", "-c", script}, Env: map[string]string{"BLADE_SANDBOX_DAEMON_TOKEN": token}})
@@ -136,7 +134,6 @@ func sandboxServiceHostname(target string) (string, error) {
 		if host := u.Hostname(); host != "" {
 			return host, nil
 		}
-		// gRPC DNS targets commonly use dns:///host:port.
 		value = strings.TrimPrefix(u.Path, "/")
 	}
 	if host, _, err := net.SplitHostPort(value); err == nil {

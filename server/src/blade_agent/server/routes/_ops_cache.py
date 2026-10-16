@@ -16,8 +16,6 @@ class OpsResultCache:
         self._revision: tuple | None = None
 
     def get(self, key: tuple, revision: Callable[[], tuple], compute: Callable[[], Any]) -> Any:
-        # Sync FastAPI routes run in the thread pool. Serialize cold computations
-        # within this worker, without blocking its asyncio event loop.
         with self._lock:
             current = revision()
             if current != self._revision:
@@ -27,7 +25,7 @@ class OpsResultCache:
             if cached is not None and monotonic() < cached[0]:
                 self._entries.move_to_end(key)
                 return cached[1]
-            result = compute()  # Failed requests are never cached.
+            result = compute()
             self._entries[key] = (monotonic() + TTL_SECONDS, result)
             self._entries.move_to_end(key)
             while len(self._entries) > MAX_ENTRIES:

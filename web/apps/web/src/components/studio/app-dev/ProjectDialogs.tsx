@@ -37,8 +37,6 @@ export function EditProjectDialog({
       <DialogContent
         showCloseButton={false}
         className="w-full max-w-[560px] p-8"
-        // 之前手写的遮罩本来就没接点击外部/Esc 关闭，只能靠显式按钮——填到一半的
-        // 项目信息不该被意外关闭丢掉。
         onEscapeKeyDown={(event) => event.preventDefault()}
         onPointerDownOutside={(event) => event.preventDefault()}
       >
@@ -161,8 +159,6 @@ export function ProjectInfoDialog({ project, onClose }: { project: FactoryProjec
   const boardSessions = sessions.filter((s) => s.session_type === "agent_board_task")
   const otherSessions = sessions.filter((s) => s.session_type !== "agent_board_task")
 
-  // 专业设计任务直接开工作台。走项目聊天页会先开一个中间标签页，再被项目页
-  // 二次弹到工作台，一次点击留下两个标签。
   const openSession = (session: { session_id: string; solution_id?: string | null }) => {
     const target = isEliteDesignSession(session)
       ? eliteDesignStudioPath(session.session_id, project.id)
@@ -197,7 +193,6 @@ export function ProjectInfoDialog({ project, onClose }: { project: FactoryProjec
             <InfoRow label="项目标识" value={projectSlug(project)} />
           </div>
 
-          {/* 会话列表 */}
           {sessionsQuery.isLoading ? (
             <div className="mt-5 flex items-center gap-2 text-xs text-muted-foreground">
               <Loader2 size={12} className="animate-spin" />
@@ -232,7 +227,6 @@ export function ProjectInfoDialog({ project, onClose }: { project: FactoryProjec
             </div>
           ) : null}
 
-          {/* 导出完整项目 */}
           <div className="mt-5 flex justify-end border-t border-border pt-3">
             <button
               type="button"

@@ -1,6 +1,3 @@
-// Package agentboard reads the software-factory (Agent Board) tables that the
-// Python server owns. Schema ownership stays with Alembic: this package only
-// reads existing columns, never writes and never runs a migration.
 package agentboard
 
 import (
@@ -39,15 +36,6 @@ func NewStore(database *sql.DB, postgres bool) *Store {
 	return &Store{DB: database, PostgreSQL: postgres}
 }
 
-// taskSummaryQuery follows AgentBoardStore.list_for_member: a project is
-// visible to every member (the owner is a member row too), and task containers
-// (owner_session_id set) are not software-factory projects. The LEFT JOIN keeps
-// projects without tasks, so the caller sees zeros instead of a missing entry.
-//
-// Non-done rows are grouped in SQL. Done rows keep their updated_at so the
-// auto-archive rule can be applied in Go: the column is ISO text written by
-// Python, and comparing it as a string in SQL would depend on every writer
-// using the same format.
 const taskSummaryQuery = `SELECT p.id, t.status,
 	CASE WHEN t.status IN ('done','completed') THEN t.updated_at END,
 	COUNT(t.id)
@@ -115,9 +103,6 @@ func (s *Store) TaskSummaries(ctx context.Context, userID string, now time.Time)
 	return result, nil
 }
 
-// boardColumn mirrors AgentBoardTaskStatus.from_db, including the legacy
-// spellings. An unknown value counts as todo, which is what the Web task
-// summary already does with such a task.
 func boardColumn(status string) string {
 	switch status {
 	case "running", "in_progress":
@@ -133,9 +118,6 @@ func boardColumn(status string) string {
 	}
 }
 
-// isoLayouts cover what Python's datetime.fromisoformat accepts in practice
-// for this column: Python writes datetime.now(timezone.utc).isoformat(), and
-// older rows may lack the offset or use a space separator.
 var isoLayouts = []string{
 	time.RFC3339Nano,
 	"2006-01-02T15:04:05.999999999",
@@ -144,9 +126,6 @@ var isoLayouts = []string{
 	"2006-01-02",
 }
 
-// parseISOTime follows _parse_iso_datetime: a value without an offset is UTC,
-// and an unparseable value is reported as missing (the task is then never
-// auto-archived).
 func parseISOTime(value string) (time.Time, bool) {
 	value = strings.TrimSpace(value)
 	for _, layout := range isoLayouts {
@@ -157,8 +136,6 @@ func parseISOTime(value string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// query rewrites "?" placeholders to $N on PostgreSQL, matching the users and
-// userprefs stores.
 func (s *Store) query(q string) string {
 	if !s.PostgreSQL {
 		return q

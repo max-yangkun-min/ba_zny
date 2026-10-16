@@ -2,7 +2,6 @@ import { isStaleChunkError, reloadForStaleChunk } from "@/lib/stale-chunk-reload
 import { Component, type ReactNode } from "react"
 
 interface Props {
-  /** 局部提示里出现的名字，例如「预览」。 */
   label: string
   children: ReactNode
 }
@@ -30,8 +29,6 @@ export class ChunkErrorBoundary extends Component<Props, State> {
   }
 
   componentDidCatch(error: unknown): void {
-    // 只有「旧标签页拉不到新 chunk」才值得整页刷新一次。其它渲染/生命周期错误刷新只会
-    // 重演一次，还会丢掉用户没保存的内容——那类错误停在下面这块局部提示上就够。
     if (isStaleChunkError(error)) {
       reloadForStaleChunk()
     }

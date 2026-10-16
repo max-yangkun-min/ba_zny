@@ -27,7 +27,6 @@ import { isRecord } from "../type-guards"
 import { createTurnState, PAUSE_TOOL_NAMES, snapshot, toolStatusFromResult, type TurnState } from "./state"
 import { buildContextTurn } from "./context"
 
-// Keep aligned with host/projections/_notifications.py::background_task_status.
 function backgroundTaskStatus(payload: Record<string, unknown>): "done" | "error" {
   const tasks = Array.isArray(payload.tasks) ? payload.tasks : []
   return tasks.some((task) => isRecord(task) && (
@@ -154,7 +153,6 @@ function replaceTextContent(state: TurnState, content: string): void {
 }
 
 function applyResponseBlockOrder(state: TurnState, value: unknown): boolean {
-  // Keep this decision path aligned with ProjectionBuilder._apply_response_block_order.
   if (!Array.isArray(value)) return false
   const ordered: TurnState["blocks"] = []
   for (const item of value) {
@@ -188,10 +186,8 @@ export class ClientProjectionBuilder {
   private latestTurns = new Map<string, TurnProjection>()
   private turnsById = new Map<string, TurnProjection>()
   private loopDescriptions = new Map<string, string>()
-  /** loop_name → 正在运行的子智能体起点，agent:end 结算并挂到父工具调用上。 */
   private activeSubagentRuns = new Map<string, { runId: string; startedAt: string }>()
   private pendingChildPauses = new Map<string, ChildPauseInfo>()
-  /** 作答后子回路续跑，最终回复就是随后落盘的父 Agent 工具结果。 */
   private answeredChildParents = new Map<string, { parentLoopName: string; parentToolCallId: string }>()
   private pendingMemoryRefs = new Map<string, { turnId: string; refs: MemoryRef[] }>()
   private activeCompactions = new Map<string, Record<string, unknown>>()
@@ -364,7 +360,6 @@ export class ClientProjectionBuilder {
     if (active?.turnId === turn.turn_id) this.activeTurns.delete(turn.loop_id)
     this.turnsById.set(turn.turn_id, turn)
     const latest = this.latestTurns.get(turn.loop_id)
-    // A late annotation for an older turn must not displace a newer live turn.
     if ((!active || active.turnId === turn.turn_id) &&
         (!latest || latest.turn_id === turn.turn_id || turn.sequence >= latest.sequence)) {
       this.latestTurns.set(turn.loop_id, turn)
@@ -394,7 +389,6 @@ export class ClientProjectionBuilder {
     this.turnsById = turnsById
   }
 
-  // --- Event handlers ---
 
   private onMemoryInject(
     loopId: string,
@@ -430,12 +424,6 @@ export class ClientProjectionBuilder {
     let turnId = String(payload.turn_id ?? this.nextTurnId(`turn:${loopId}`))
     let memoryRefs: MemoryRef[] | null = null
 
-    // 记忆锚点只认它自己那一轮（和后端 `ProjectionBuilder._consume_memory_inject`
-    // 同一套规则）：memory:inject:done 带的 turn_id 就是本次 chat 首个模型回合的 id。
-    // 无条件让「下一个 loop:turn」领走的话，首个模型回合之前插入的 turn（例如
-    // 其他先行工具回合）会被改写成同一个 id，随后真正的
-    // 首轮回合按 id 替换，检索卡片就被回答覆盖了。老事件里 turn_id 可能为空，那时
-    // 保留「下一个回合领走」的旧行为。
     const pending = this.pendingMemoryRefs.get(loopId)
     if (pending && (!pending.turnId || pending.turnId === turnId)) {
       this.pendingMemoryRefs.delete(loopId)
@@ -638,7 +626,6 @@ export class ClientProjectionBuilder {
     }
     const parentLoopId = parent?.parentLoopName
 
-    // clear child pause
     if (pending) {
       this.pendingChildPauses.delete(toolCallId)
       const childTurn =
@@ -654,7 +641,6 @@ export class ClientProjectionBuilder {
       setToolCallStatus(parentTurn, parent.parentToolCallId, "done", null, null)
     }
 
-    // clear direct ask-user pause
     const directTurn = this.activeTurns.get(loopId) ?? this.latestTurns.get(loopId)
     restoreAnsweredAskUserJson(directTurn, toolCallId)
     setToolCallStatus(directTurn, toolCallId, "done", null, null)
@@ -744,7 +730,6 @@ export class ClientProjectionBuilder {
     return [{ kind: "upsert", turn }]
   }
 
-  // --- Delta / streaming events ---
 
   private onDelta(
     state: TurnState,
@@ -761,7 +746,6 @@ export class ClientProjectionBuilder {
     state: TurnState,
     payload: Record<string, unknown>,
   ): ProjectionUpdate[] | null {
-    // Compatibility with servers that used created for argument fragments.
     if ("arguments_delta" in payload) {
       return this.onToolCallArgumentsDelta(state, payload)
     }
@@ -796,7 +780,6 @@ export class ClientProjectionBuilder {
     if (typeof payload.usage === "object" && payload.usage !== null) {
       state.usage = { ...(payload.usage as Record<string, unknown>) }
     }
-    // apply tool calls from full response
     const toolCalls = payload.tool_calls
     if (Array.isArray(toolCalls)) {
       for (const raw of toolCalls) {
@@ -869,7 +852,6 @@ export class ClientProjectionBuilder {
     ) {
       state.streamDurationMs = Math.round(payload.stream_duration_ms)
     }
-    // 只有生产者上报的真实请求区间才写进投影；缺失时保持 null（#2581 A1/I1）。
     if (typeof payload.started_at === "string" && payload.started_at) {
       state.modelStartedAt = payload.started_at
       state.modelStartedAtReported = true
@@ -957,8 +939,6 @@ export class ClientProjectionBuilder {
     const bridge = payload.bridge
     if (typeof bridge !== "object" || bridge === null) return null
     const toolCallId = String(payload.tool_call_id ?? "")
-    // A command without an owning tool call is still delivered by
-    // AgentSession from the raw event, but it has no chat display projection.
     if (!toolCallId || !state.toolCalls.some((toolCall) => toolCall.id === toolCallId)) return null
     state.blocks.push({
       type: "tool_bridge",
@@ -1025,7 +1005,6 @@ export class ClientProjectionBuilder {
       description: description || existing?.description || "",
     })
 
-    // apply to child
     applyAskUserPauseToTurn(
       state,
       ptd,
@@ -1035,7 +1014,6 @@ export class ClientProjectionBuilder {
       this.displayNameResolver,
     )
 
-    // apply to parent
     const parentTurn =
       this.activeTurns.get(parentLoopName) ?? this.latestTurns.get(parentLoopName)
     if (parentTurn) {
@@ -1237,9 +1215,6 @@ export class ClientProjectionBuilder {
         this.activeCompactions.set(compactionId, current)
     }
 
-    // 降级为截断时 compaction:error 后面紧跟着 compaction:end，若让 end 覆盖，
-    // 用户就再也看不到这次整理失败过。failed 是终态：同一个 compaction_id 一旦
-    // 失败就保持失败，下一轮压缩是新的 compaction_id，不受影响。
     const failed = this.failedCompactions.get(compactionId)
     if (failed && status !== "failed") {
       current = { ...failed, ...current }
@@ -1250,7 +1225,6 @@ export class ClientProjectionBuilder {
     return [{ kind: "upsert", turn }]
   }
 
-  // --- Internal helpers ---
 
   private syncPatch(state: TurnState): ProjectionUpdate[] {
     const turn = snapshot(state, this.nextSeq(), "streaming")
@@ -1317,7 +1291,6 @@ export class ClientProjectionBuilder {
   }
 }
 
-// --- Utility functions ---
 
 function optStr(value: unknown): string | null {
   if (value == null || value === "") return null

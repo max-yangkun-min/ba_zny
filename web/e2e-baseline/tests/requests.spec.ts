@@ -59,7 +59,6 @@ test.describe.configure({ mode: "serial" })
 const baseOrigin = new URL(baseUrl).origin
 const jsonPath = join(outDir, `requests-${label}.json`)
 const mdPath = join(outDir, `requests-${label}.md`)
-/** 本次运行的开始时间：过滤重跑时用它区分哪些场景是这次跑的。 */
 const runStartedAt = new Date().toISOString()
 
 let api: APIRequestContext
@@ -73,7 +72,6 @@ test.afterAll(async () => {
   await api?.dispose()
 })
 
-/** S2/S3 用的两个空闲会话，用到时才挑（只跑 S4 时不需要）。 */
 function idleSessions() {
   sessionsPromise ??= pickIdleSessions(api, [sessionA, sessionB])
   return sessionsPromise
@@ -84,7 +82,6 @@ async function saveScenario(id: string, scenario: unknown, params: Record<string
   const report = existsSync(jsonPath)
     ? JSON.parse(await readFile(jsonPath, "utf8"))
     : { meta: {}, scenarios: {} }
-  // 过滤重跑只替换选中的场景，所以来源跟着场景走；顶层只记最后一次运行跑了哪些场景
   const previousRun = report.meta?.lastRun
   const runScenarios = previousRun?.startedAt === runStartedAt ? previousRun.scenarios : []
   report.meta = {
@@ -97,7 +94,6 @@ async function saveScenario(id: string, scenario: unknown, params: Record<string
       scenarios: [...new Set([...runScenarios, id])].sort(),
     },
   }
-  // box 可能被别人中途升级，混了版本的基线不可比，所以每个场景各记一次后端版本与公开配置状态
   report.scenarios[id] = {
     ...(scenario as object),
     params,
@@ -108,7 +104,6 @@ async function saveScenario(id: string, scenario: unknown, params: Record<string
       runStartedAt,
       backendVersion: await backendVersion(api),
       configPublicStatus: await configPublicStatus(api),
-      // queryKeys 记录了不带参数的调用（report.mjs 的 NO_QUERY）；早期场景没有这个标记
       recordsNoQuery: true,
     },
   }
@@ -116,7 +111,6 @@ async function saveScenario(id: string, scenario: unknown, params: Record<string
   await writeFile(mdPath, `${reportMarkdown(report)}\n`)
 }
 
-/** 录制中等空闲；超时时在途请求已由记录器写进报告的 idleTimeouts，这里再打个时间标记。 */
 async function waitIdle(recorder: RequestRecorder) {
   const { idle } = await recorder.waitForIdle(idleMs, idleMaxMs)
   if (!idle) recorder.mark(`未在 ${idleMaxMs / 1000}s 内静默`)
@@ -165,7 +159,6 @@ test("S3 两个会话间来回切换 3 次", async ({ page }) => {
   recorder.start()
   for (let round = 1; round <= 3; round += 1) {
     for (const target of [b, a]) {
-      // 点在标题左侧：行右端浮着悬停操作按钮（对话分支、移动等），点正中会点到它们
       await sidebarSessionItem(page, target).click({ position: { x: 40, y: 12 } })
       await expect(page).toHaveURL((url) => url.pathname === sessionPath(target))
       recorder.mark(`第${round}轮 → ${target === a ? "A" : "B"}`)
@@ -180,8 +173,6 @@ test("S3 两个会话间来回切换 3 次", async ({ page }) => {
 })
 
 test.describe("S4", () => {
-  // 会话样本只能用合成账号录：配置了就整个 S4 用它登录（请求统计与样本同一账号），
-  // 没配置时 S4 仍用主账号记请求统计，到写样本前的账号守卫处失败
   test.use({ storageState: sampleAccount ? sampleStatePath : storageStatePath })
 
   test("S4 会话运行中 60 秒（同时录制会话样本）", async ({ page, playwright }) => {
@@ -192,7 +183,6 @@ test.describe("S4", () => {
     await page.goto("/chat")
     await expect(composer(page)).toBeVisible({ timeout: 30_000 })
     await recorder.waitForIdle(idleMs, idleMaxMs)
-    // 合成账号第一次登录会弹资料引导，在开始记录前跳过（跳过请求不计入 S4）
     await dismissProfileOnboarding(page)
     await recorder.waitForIdle(idleMs, idleMaxMs)
 
@@ -217,19 +207,14 @@ test.describe("S4", () => {
       account: sampleAccount ? "synthetic" : "main",
     })
 
-    // ---- 会话样本：运行中按帧数拉 REST 快照，等会话结束后落盘 ----
-    // 快照从拿到会话 ID 起就在后台跑（见上方 snapshotter），这里等 chat:end 后收尾
     const ended = await waitForChatEnd(page, recorder.frames, sessionId, s4SettleMaxMs)
     const { snapshots, dropped } = await snapshotter.finish()
     recorder.stopFrames()
     if (!ended) {
-      // 没等到 chat:end 的样本是截断的：最后一份快照不是完整历史，一致性夹具会拿它比出假差异。
-      // 夹具加载时只校验格式，所以在这里拦住：不写样本，让用例失败。S4 的请求统计已在上面保存。
       const reason = `${s4SettleMaxMs / 1000}s 内没有等到会话 ${sessionId} 的 chat:end，样本不完整，未写出（已有样本保持不变）。S4 请求统计已保存；可调大 BASELINE_S4_SETTLE_MAX_MS 后重跑 pnpm record。`
       test.info().annotations.push({ type: "sample-skipped", description: reason })
       throw new Error(reason)
     }
-    // 账号守卫：会话样本收录任意帧和历史，只有合成账号录的才能写成样本（脱敏器只作兜底）
     const me = await getJson<Record<string, unknown>>(s4Api, "/api/auth/me")
     const problem = sampleAccountProblem(me, sampleAccount)
     if (problem) {
@@ -251,8 +236,6 @@ test.describe("S4", () => {
 })
 
 test.describe("软件工厂", () => {
-  // 工厂项目只能用合成账号下的合成项目（BASELINE_FACTORY_PROJECT），整组用合成账号登录；
-  // 没配置时跳过，不回退到主账号里的真实项目
   test.use({ storageState: sampleAccount ? sampleStatePath : storageStatePath })
 
   test("S5 打开软件工厂项目列表 /projects", async ({ page }) => {
@@ -279,7 +262,6 @@ test.describe("软件工厂", () => {
     recorder.mark("输入框可见")
     await waitIdle(recorder)
     recorder.mark("首次静默")
-    // 固定停留窗口：轮询按时间触发，只等静默看不出来
     const remaining = factoryDwellMs - recorder.now()
     if (remaining > 0) await page.waitForTimeout(remaining)
     const scenario = await recorder.stop({
@@ -294,7 +276,6 @@ async function waitForChatEnd(page: Page, frames: SocketFrame[], sessionId: stri
   const deadline = Date.now() + maxMs
   while (Date.now() < deadline) {
     if (sessionFrames(frames, sessionId).some((f) => f.event === "chat:end")) {
-      // 结束事件后通常还有少量收尾推送（标题、状态），多等一会儿
       await page.waitForTimeout(3_000)
       return true
     }
@@ -332,10 +313,8 @@ async function writeSample(
       recorded_at: new Date().toISOString(),
       frontend_commit: commit,
       backend_version: await backendVersion(sampleApi),
-      // 账号类型（不写账号名）：写样本前已核对是 BASELINE_SAMPLE_ACCOUNT 指定的普通权限合成账号
       account: "synthetic",
       session_ended: true,
-      // REST 快照只在请求前后帧数一致时采用；一直对不上而丢弃的记在这里
       snapshot_cursor: "stable-before-after",
       dropped_snapshots: dropped,
     },

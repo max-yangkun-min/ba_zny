@@ -137,7 +137,6 @@ def test_publish_validation_accepts_real_skill_content() -> None:
 def test_skill_zip_entry_clamps_pre_1980_mtime(tmp_path: Path) -> None:
     source = tmp_path / "SKILL.md"
     source.write_text("content", encoding="utf-8")
-    # ZIP's DOS timestamp cannot represent dates before 1980.
     os.utime(source, (0, 0))
 
     archive = io.BytesIO()
@@ -157,7 +156,7 @@ def test_resyncing_a_renamed_test_skill_removes_the_previous_copy(tmp_path: Path
     source.mkdir(parents=True)
     (tmp_path / "test").mkdir()
     root = tmp_path / "runtime" / "skills"
-    (root / "builtin-x").mkdir(parents=True)  # 与待测技能无关的技能原样保留
+    (root / "builtin-x").mkdir(parents=True)
     md = "---\nname: {name}\ndescription: 演示\n---\n"
 
     def sync(name: str) -> str | None:
@@ -233,7 +232,6 @@ class _SkillTestEngine:
         self.sessions = {"source": SimpleNamespace(user_id="user-1")}
         self.deleted: list[str] = []
         self.reset: list[str] = []
-        # 技能根在会话运行时目录,不在工作区(与真 SessionManager 一致)
         self.session_manager = SimpleNamespace(
             sandbox_skill_root=lambda session_id: root / "runtime" / session_id / "skills"
         )

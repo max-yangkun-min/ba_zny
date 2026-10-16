@@ -76,8 +76,6 @@ async def test_finalization_project_wire_matches_go_fixture(monkeypatch, has_pro
     source = job()
     source["entries"][1]["id"] = "r1-assistant"
     result = await finalization.generate_finalization(engine, source)
-    # The Go finalizer consumes these same Python-produced data shapes. A real
-    # project ID is a JSON number; no project omits the field entirely.
     fixture = Path(__file__).resolve().parents[1] / "ba/internal/runner/testdata/finalization_project.json"
     expected = json.loads(fixture.read_text())["with_project" if has_project else "without_project"]
     assert json.loads(json.dumps(result))["data"] == expected
@@ -163,14 +161,11 @@ async def test_followup_does_not_wait_for_memory_idle_window(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("elapsed,ready", [(0, False), (9, False), (10, True), (20, True)])
 async def test_memory_idle_window_uses_frozen_run_end_after_restart(monkeypatch, elapsed, ready):
-    # Real RunEndEntry wire shape; the Go producer/Writer/Consumer counterpart is
-    # TestFinalizationKeepsRunEndTimeForMemoryIdleWindow.
     run_end = {"kind": "run_end", "output": "", "run_id": "r1", "status": "completed",
                "timestamp": "2026-09-30T00:00:00.123456789Z", "turns_used": 0}
     ended_at = datetime.fromisoformat(run_end["timestamp"])
     source = job(task="memory")
     source["run_id"], source["run_end"] = run_end["run_id"], run_end
-    # A long task has already passed ten minutes since its user's message.
     source["entries"][0]["timestamp"] = (ended_at - timedelta(minutes=20)).isoformat()
     saved = json.dumps(source)
     monkeypatch.setattr(finalization, "should_start_memory_review", partial(
@@ -181,7 +176,6 @@ async def test_memory_idle_window_uses_frozen_run_end_after_restart(monkeypatch,
             return {"role": "assistant", "content": "no memory needed"}
 
     for _ in range(2):
-        # Reloading after restart retains the original end time, not a new now.
         engine = fixture_engine(memory=True, llm=LLM())
         if ready:
             result = await finalization.generate_finalization(engine, json.loads(saved))

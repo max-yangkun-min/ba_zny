@@ -22,7 +22,6 @@ import { createMonacoWorker } from "@/lib/monaco-worker-routing"
  */
 let configured = false
 
-/** GitHub Light / GitHub Dark 的代码配色。 */
 const GITHUB_LIGHT_RULES = [
   { token: "keyword", foreground: "cf222e" },
   { token: "keyword.flow", foreground: "cf222e" },
@@ -80,7 +79,6 @@ export function setupMonaco() {
 
   loader.config({ monaco })
 
-  // 背景透明让容器主题色透出；行号、缩进竖线用弱灰，避免喧宾夺主。
   monaco.editor.defineTheme("blade-light", {
     base: "vs",
     inherit: true,

@@ -64,7 +64,6 @@ await check("executeType 无 ref → CDP insertText 输入文本", async () => {
 await check("executeType 无 ref + clearFirst → 先 Ctrl+A 再 insertText", async () => {
   await executeType(1, { text: "new", clearFirst: true });
   const evs = keyEvents();
-  // Ctrl+A 的 keyDown/keyUp，modifiers=2
   assert.ok(evs.some((e) => e.params.code === "KeyA" && e.params.modifiers === 2));
   assert.equal(insertTexts()[0].params.text, "new");
 });
@@ -80,7 +79,6 @@ await check("executeType macOS ref + clearFirst → 先 Meta+A 再 insertText", 
 });
 
 await check("executeType ref 焦点错位 → 透传 focus_target_mismatch，不发 insertText", async () => {
-  // 注入函数（executeScript mocked）返回焦点守卫拦截；SW 侧应直接透传、不派发 CDP 输入。
   scriptResult = [{ result: { error: "聚焦位置不在目标区", code: "focus_target_mismatch", focused_label: "标题" } }];
   const r = await executeType(1, { ref_id: "ref_7", text: "正文内容" });
   assert.equal(r.code, "focus_target_mismatch");

@@ -26,7 +26,7 @@ def test_close_is_idempotent_and_store_still_usable(tmp_path: Path) -> None:
     )
 
     store.close()
-    store.close()  # 幂等，不应抛错
+    store.close()
 
     fetched = store.get(project.id)
     assert fetched is not None

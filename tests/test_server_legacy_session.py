@@ -48,7 +48,6 @@ class _LegacyChatEngine:
     has_running_chat = EngineRuntimeMixin.has_running_chat
 
     def __init__(self) -> None:
-        # chat:send 的排队判定会读会话状态（是否在等待回答），最小假引擎也要有这个契约。
         self.session_manager = SimpleNamespace(index=SimpleNamespace(
             get=lambda _sid: None, update_status=Mock(),
         ))

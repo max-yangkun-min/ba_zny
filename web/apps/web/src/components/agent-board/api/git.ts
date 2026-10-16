@@ -4,7 +4,6 @@ import type { GitBranches, GitCommitDetail, GitFileDiff, GitLogPage, GitStatus }
 
 export const GIT_LOG_PAGE_SIZE = 100
 
-// git 接口失败时把服务端原文（多半是 JSON detail）抛出去，由 formatGitError 解析展示。
 async function gitRequest(path: string, init?: RequestInit): Promise<Response> {
   const resp = await apiFetchResponse(`${AGENT_BOARD_API}/projects/${path}`, init)
   if (!resp.ok) throw new Error(await resp.text())

@@ -56,14 +56,6 @@ interface Props {
   sessionId: string
   messages: ChatMessage[]
   isStreaming?: boolean
-  /**
-   * 打字机式显示节流下，"正文还没播完"跟"思考过程本身有没有说完"是两条
-   * 独立时间线——正文通常比思考过程晚播完很久。"正在思考"/"已思考" 这个
-   * 标签只该看思考过程自己有没有播完，不能被 isStreaming（含正文节流）
-   * 拖着一起等正文播完才翻，否则会出现"正文都在吐字好几秒了，还显示正在
-   * 思考"这种跟视觉进度对不上的观感。不传时按旧行为处理（等价于思考过程
-   * 跟 isStreaming 同步）。
-   */
   isReasoningRevealing?: boolean
   isLastTurn?: boolean
   askAnswers?: Record<string, AskUserAnswerData>
@@ -84,10 +76,8 @@ const EMPTY_AGENT_LOOPS: Record<string, { toolCallId: string; workflowRunId?: st
 // for the lifetime of this page without making it a global preference.
 const turnDisplayModeMemory = new Map<string, TurnDisplayMode>()
 
-// 暂时隐藏轮次底部的文件交付卡片；保留组件，待交互方案优化后恢复。
 const SHOW_FILE_DELIVERY_CARDS = false
 
-// 与豆包一致：运行中默认展开，完成后默认收起；失败仍默认展开供用户定位。
 export function defaultTurnDisplayMode({
   forceExpanded,
   hasActionableToolCall,
@@ -100,7 +90,6 @@ export function defaultTurnDisplayMode({
   return forceExpanded || hasActionableToolCall || isStreaming ? "detail" : "compact"
 }
 
-// 与 packages/agent-react 的同名同签名函数保持一致；这里不从 SDK 根入口导出内部语义。
 export function resolveTurnDisplayMode({
   isStreaming: _isStreaming,
   displayMode,
@@ -157,7 +146,6 @@ export function getExecutionDurationMs({
   return Math.max(knownDuration, now - startedAt)
 }
 
-// 与 packages/agent-react 的同名同签名函数保持一致。
 function findLastExceptionalEvent(messages: ChatMessage[]) {
   for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex -= 1) {
     const messageStatus = messages[messageIndex].status
@@ -174,7 +162,6 @@ function findLastExceptionalEvent(messages: ChatMessage[]) {
   return null
 }
 
-// 与 packages/agent-react 的同名同签名函数保持一致：只把当前未回答的问题标成等待输入。
 function executionSummaryLabel({
   messages,
   isStreaming,
@@ -210,9 +197,6 @@ function executionSummaryLabel({
     ? `执行完成 ${formatExecutionDuration(durationMs)}`
     : "执行完成"
   const lastExceptionalEvent = findLastExceptionalEvent(messages)
-  // 工具/命令执行失败是常态（find 没找到、命令返回非零等），回合摘要不据此改写文案：
-  // 摘要只说「跑完了 + 用时」，失败细节留给展开的执行过程。
-  // 中断是另一回事——用户主动停下的回合不能显示成正常完成。
   if (lastExceptionalEvent?.status === "cancelled") {
     const recovered = messages
       .slice(lastExceptionalEvent.messageIndex + 1)
@@ -361,7 +345,6 @@ function AssistantTurnBlockBase({
         (toolCall) =>
           formatToolName(toolCall.name) !== "AskUserQuestion" &&
           !isPlanUpdateTool(toolCall) &&
-          // 工作流运行由折叠区外的 WorkflowRunBlock 承载,折叠区内不再计入/展示
           !isWorkflowRunToolName(toolCall.name),
       ),
     [allToolCalls],
@@ -371,14 +354,12 @@ function AssistantTurnBlockBase({
       allToolCalls.filter((toolCall) => isWorkflowRunToolName(toolCall.name)).map((tc) => tc.id),
     [allToolCalls],
   )
-  // 工作流运行也要订阅子消息:步骤 fork 写的文件同样属于本回合的交付
   const hasAgentToolCall = useMemo(
     () =>
       allToolCalls.some((toolCall) => formatToolName(toolCall.name) === "Agent") ||
       workflowRunToolCallIds.length > 0,
     [allToolCalls, workflowRunToolCallIds],
   )
-  // 只记住有会话、有发言 id 的轮次：没有会话的对话（纯模型聊天）各实例的轮次序号会撞在一起
   const firstEntryId = rawMessages[0]?.entry_id
   const displayModeMemoryKey = sessionId && firstEntryId ? `${sessionId}:${firstEntryId}` : null
   const sessionMessages = useSessionState(sessionId, (state) =>
@@ -435,9 +416,6 @@ function AssistantTurnBlockBase({
     () => getPersistentAskUserQuestions(assistantTurnMessages),
     [assistantTurnMessages],
   )
-  // 工作流步骤 fork 的工具调用:它们不经 collectTurnMessages(那条链只从 Agent
-  // 调用生根),但步骤里写的文件同样是本回合交付。只并进工具调用集合,不并进
-  // assistantTurnMessages——执行轨迹由 WorkflowRunBlock 承载,并进去会重复渲染。
   const workflowChildToolCalls = useMemo(() => {
     if (workflowRunToolCallIds.length === 0) return []
     const loopNames = new Set(
@@ -452,7 +430,6 @@ function AssistantTurnBlockBase({
       .filter((message) => message.loop_name && loopNames.has(message.loop_name))
       .flatMap((message) => message.tool_calls ?? [])
   }, [agentLoops, sessionMessages, workflowRunToolCallIds])
-  // 含子智能体循环的全部工具调用（文件交付卡片需要看到 fork Agent 写入的文件）。
   const turnToolCalls = useMemo(
     () => [...assistantTurnMessages.flatMap((m) => m.tool_calls ?? []), ...workflowChildToolCalls],
     [assistantTurnMessages, workflowChildToolCalls],
@@ -469,8 +446,6 @@ function AssistantTurnBlockBase({
     () => collectPreviewToolUiCards(assistantTurnMessages),
     [assistantTurnMessages],
   )
-  // 本轮触发的固定流程运行:块渲染在「执行过程」折叠区里、工具行之后——
-  // 固定流程技能和普通技能一样,执行轨迹都在折叠区,总结在外面。
   const workflowRunToolCalls = useMemo(
     () =>
       messages
@@ -491,7 +466,6 @@ function AssistantTurnBlockBase({
             (toolCall) =>
               !isPlanUpdateTool(toolCall) &&
               formatToolName(toolCall.name) !== "AskUserQuestion" &&
-              // 工作流运行由 WorkflowRunBlock 独占渲染,compact 内联再画一遍会重复
               !isWorkflowRunToolName(toolCall.name),
           ),
         )
@@ -524,8 +498,6 @@ function AssistantTurnBlockBase({
     resourceBlocks.length > 0
   const client = useOptionalBladeClient()
   const executionDurationMs = getExecutionDurationMs({
-    // 根消息的 duration 已覆盖等待子智能体的墙钟时间，不能再累计 turnMessages
-    // 里收集到的子循环，否则嵌套和并行 Agent 都会重复计时。
     messages,
     isStreaming,
   })
@@ -538,7 +510,6 @@ function AssistantTurnBlockBase({
   const liveExecutionDurationMs = isStreaming
     ? getExecutionDurationMs({
         messages, isStreaming,
-        // Direct LLM mode has no Blade session and generates its own local timestamps.
         now: sessionId ? getServerTime(client, clock) : Date.now(),
       })
     : executionDurationMs
@@ -730,11 +701,9 @@ function AssistantTurnBlockBase({
         customization={customization}
       />
       {SHOW_FILE_DELIVERY_CARDS && level === 1 && (
-        // 用合并后的轮次消息：子智能体（fork Agent）写入的文件也要出交付卡片。
         <FileDeliveryCards toolCalls={turnToolCalls} sessionId={sessionId} />
       )}
       {level === 1 && !isStreaming && finalMessageText ? (
-        // 反馈行（原型）：轮次底部的复制入口。
         <MessageActions content={finalMessageText} className="-mt-1.5" />
       ) : null}
     </div>
@@ -851,7 +820,6 @@ function DetailedToolCallList({
           )
         }
         const { toolCall } = item
-        // 固定流程由 WorkflowRunBlock 独占渲染:自定义工具组件也不能再画一遍
         if (isWorkflowRunToolName(toolCall.name)) return null
         return customization?.components?.ToolCall ? (
           <customization.components.ToolCall
@@ -913,7 +881,6 @@ function AssistantMessages({
   hideAskUserQuestions?: boolean
   hideMessageContentFor?: ChatMessage | null
   customization?: ChatViewCustomization
-  /** 整轮（含子 Agent 循环）工具调用，透传给每一步的 AssistantMessageContent 接引用角标。 */
   turnToolCalls?: ToolCallInfo[]
 }) {
   const isDeveloperMode = useChatRenderMode() === "developer"
@@ -925,10 +892,6 @@ function AssistantMessages({
     isRenderableAssistantMessage(message, isStreaming && index === messages.length - 1)
       ? (() => {
           const isStreamingLastMessage = isStreaming && index === messages.length - 1
-          // "正在思考"/"已思考" 只看思考过程自己有没有播完，不能跟着
-          // isStreamingLastMessage 一起被正文节流拖着——正文通常比思考过程晚
-          // 播完很久，用广义的 isStreamingLastMessage 会让这个标签在正文还在
-          // 打字的这几秒里一直显示"正在思考"。
           const isReasoningStreamingLastMessage = isStreamingLastMessage && isReasoningRevealing
           const reasoning = message.reasoning
           const showReasoning =
@@ -1123,18 +1086,11 @@ function AssistantMessageContent({
   sessionId: string
   reasoning?: string
   className?: string
-  /** 正文在执行过程里（字号更小）；自定义正文渲染器据此区分。 */
   compact?: boolean
-  /** 本轮（含子 Agent 循环）全部工具调用，用于把 插件证据接到答案里的 [n] 角标上。
-   * 不传则退化成只用这条消息自己的 tool_calls（第二处调用点：折叠详情逐步展示，
-   * 那里天然就是"当前消息自己的调用"）。*/
   toolCalls?: ToolCallInfo[]
 }) {
   const renderAssistantText = useChatCustomization()?.renderers?.assistantText
   const effectiveToolCalls = toolCalls ?? message.tool_calls
-  // useMemo 而非每次渲染直接算：MarkdownContent 的 resolvedChildren/resolvedComponents
-  // 依赖 citations 的引用相等来跳过重算，流式渲染期间每帧算一个新对象会让那层
-  // memoization 形同虚设。
   const citations = useMemo(
     () => buildCitationsFromToolCalls(effectiveToolCalls),
     [effectiveToolCalls],
@@ -1241,12 +1197,6 @@ function AssistantText({
     >
       <CardContext.Provider value={cardCtx}>
         <MarkdownContent
-          // 只有这条消息真的还在实时接收内容时才用 streaming 模式——已经
-          // 结束的历史消息（不管是刚说完还是从 REST 历史加载）必须走
-          // static 一次性解析，否则"疑似正在长成表格、还没确定"的尾部段落
-          // 永远等不到"后面再跟两个块才能冻结"这个条件（回复已经说完，
-          // 不会再有新块），会被 suppressPendingTableTail 永久隐藏——回归
-          // 用例：一段普通话正好以竖线开头收尾，说完之后这段话再也不显示。
           mode={isStreaming ? "streaming" : "static"}
           sessionId={sessionId}
           className="prose prose-invert chat-prose inline max-w-none [&_li>p]:inline [&_p:last-child]:inline"

@@ -9,7 +9,6 @@ import { Sheet, SheetClose, SheetContent, SheetTitle } from "@blade-hq/ui/compos
 import { MOBILE_SHEET_OVERLAY_CLASS } from "./mobile-sheet"
 
 interface MobileFilePreviewProps {
-  /** 关闭预览时的回调；缺省仅关闭预览。聊天页传入"关闭并打开文件树"。 */
   onClose?: () => void
 }
 
@@ -21,8 +20,6 @@ export function MobileFilePreview({ onClose }: MobileFilePreviewProps = {}) {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const active = activeIndex >= 0 ? artifacts[activeIndex] : undefined
 
-  // 挂载时清掉可能从别处（如 solution 会话里点文件卡的 matchMedia 分支）泄漏的悬空标志，
-  // 避免进入移动聊天页时凭旧标志误弹全屏预览。正常流程下用户点击才置 true，不受影响。
   useEffect(() => {
     setOpen(false)
   }, [setOpen])
@@ -39,7 +36,6 @@ export function MobileFilePreview({ onClose }: MobileFilePreviewProps = {}) {
 
   return (
     <Sheet open={open} onOpenChange={(next) => !next && handleClose()}>
-      {/* 全屏预览：铺满视口，不留抽屉边框 */}
       <SheetContent
         overlayClassName={MOBILE_SHEET_OVERLAY_CLASS}
         side="bottom"

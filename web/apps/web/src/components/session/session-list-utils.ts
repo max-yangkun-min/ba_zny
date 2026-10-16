@@ -82,7 +82,6 @@ export function filterSessionsBySelectedSolution(
     .filter((session) => sessionMatchesSelectedSolution(session, selectedSolution))
 }
 
-/** Show the current session even when it lies beyond the loaded created_at pages. */
 export function withCurrentSession(sessions: SessionInfo[], current: SessionInfo | undefined): SessionInfo[] {
   if (!current || !shouldShowSessionInHistory(current)) return sessions
   const index = sessions.findIndex((session) => session.id === current.id)
@@ -189,7 +188,6 @@ export function groupSessionsByTime(
   }
   for (const key of SESSION_GROUPS) {
     if (buckets[key].length === 0) continue
-    // 旧会话可按 YYYY-MM 拆成月份分组（原型样式），其余时间桶保持原标签。
     if (key === "older" && monthGroupOlder) {
       let currentMonth: string | null = null
       for (const session of buckets[key]) {

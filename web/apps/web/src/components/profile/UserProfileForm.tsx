@@ -425,7 +425,6 @@ function ChoiceOption({
       className={`flex min-h-10 cursor-pointer items-center gap-2.5 rounded-lg border px-3 py-2 text-sm transition-colors disabled:cursor-not-allowed ${
         checked
           ? "border-current text-foreground"
-          // 原来的 hover:bg-[hsl(var(--accent))/0.55] 是无效声明，悬停时背景被置空（透明），这里写成等价形式
           : "border-border bg-card text-foreground hover:bg-transparent"
       } ${disabled ? "cursor-not-allowed opacity-60" : ""}`}
     >

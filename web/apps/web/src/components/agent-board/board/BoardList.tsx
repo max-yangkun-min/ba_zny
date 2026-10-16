@@ -13,7 +13,6 @@ import {
 } from "./board-model"
 import { AssigneeAvatar, StatusFlowIcon } from "./board-ui"
 
-/** 全屏看板的列表视图；`listChronological` 时按创建时间倒序平铺（时间线）。 */
 export function BoardList({
   boardColumns,
   filteredTasks,

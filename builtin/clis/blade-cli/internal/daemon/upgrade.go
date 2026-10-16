@@ -12,19 +12,6 @@ import (
 	"time"
 )
 
-// daemon 的自我升级。
-//
-// 判断该不该升级**比的是二进制内容的 sha256，不是版本号**：dev 构建的版本号全是
-// "dev"，比不出来；而语义化版本比较要处理 dev / rc / 回退各种情况。真正要回答的
-// 问题是"你跑的这个二进制和服务端要发的那个是不是同一个"——这是相等判断。
-//
-// 代价要说清楚：哈希只能判断"不一样"，判断不了"更旧"。开发机上的 daemon 可能比
-// 服务端还新，所以文案是「与服务端提供的版本不一致」，不是「有新版本」。
-//
-// 安全边界：这条链路本质是远程代码执行。指令走已鉴权的控制连接，下载只从 daemon
-// 自己配置的 backend 拼地址（RPC 只给路径，不给完整 URL，否则就成了"服务端能让
-// daemon 从任意地址下载并执行"）。sha256 防的是传输损坏，**防不住恶意服务端**
-// ——那要靠代码签名，目前没有。
 
 const (
 	upgradeDownloadTimeout = 10 * time.Minute
@@ -93,8 +80,6 @@ func (s *Server) Probe() UpgradeProbe {
 	probe.RunningCommands = len(s.running)
 	s.runningMu.Unlock()
 
-	// 这两个 map 各有自己的锁，别拿 s.mu 去读——那把锁保护的是 extraRoots，
-	// 用错了读到的是没有同步保证的状态。
 	s.terminalMu.Lock()
 	probe.TerminalSessions = len(s.terminalSessions)
 	s.terminalMu.Unlock()
@@ -165,10 +150,6 @@ func shortSum(sum string) string {
 	return sum
 }
 
-// pathWritable 判断当前用户能不能替换这个文件。
-//
-// 看的是**所在目录**能不能写：替换用的是 rename，需要的是目录的写权限，
-// 不是文件本身的。
 func pathWritable(path string) bool {
 	if path == "" {
 		return false

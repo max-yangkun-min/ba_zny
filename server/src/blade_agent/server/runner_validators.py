@@ -11,8 +11,6 @@ def load(engine: Any, session_id: str) -> dict[str, Any] | None:
     descriptor = headless_validators.load(engine.session_manager, session_id)
     if descriptor is not None:
         return descriptor
-    # Board workspace/generation already lives in its business database; do not
-    # serialize the local Git closure or duplicate mutable workspace metadata.
     store = deps.get_agent_board_store_optional()
     if store is None:
         return None

@@ -8,10 +8,6 @@ import { InvitedProjectBadge } from "./InvitedProjectBadge"
 import { FactorySidebarProjectsLoading } from "./sidebar-loading"
 import type { FactorySessionTree, SidebarProject, SidebarSession } from "./session-tree"
 
-/**
- * 收起态的「历史项目」弹层。只用点击开合（不挂 hover）：跟收窄 rail 悬浮展开整个侧栏是
- * 两套不冲突的交互，之前挂过 onMouseEnter 自动展开会跟悬浮展开同时触发，两层悬浮内容叠在一起。
- */
 export function SidebarHistoryPopover({
   open,
   onOpenChange,
@@ -35,7 +31,6 @@ export function SidebarHistoryPopover({
   sessionTreeByProjectId: Map<number, FactorySessionTree>
   sessionsByProjectId: Map<number, SidebarSession[]>
   isSessionsLoading: (projectId: number) => boolean
-  /** 这个弹层里被折叠的项目（默认全展开），跟主列表的展开状态是两份独立状态 */
   collapsedProjectIds: Set<number>
   onCollapsedProjectIdsChange: Dispatch<SetStateAction<Set<number>>>
   currentUserId?: string
@@ -79,8 +74,6 @@ export function SidebarHistoryPopover({
           ) : (
             visibleProjects.map((project) => {
               const expanded = !collapsedProjectIds.has(project.id)
-              // 这个悬浮层是收起态的快速跳转入口，只列根对话；看板对话要展开
-              // 侧栏才看得到，跟展开态的规则保持一致。
               const sessions =
                 sessionTreeByProjectId.get(project.id)?.roots ??
                 sessionsByProjectId.get(project.id) ??

@@ -43,13 +43,11 @@ def test_list_orders_pinned_first_then_recently_pinned(tmp_path: Path) -> None:
     index.create("normal-2", "normal two", user_id="u1")
 
     index.set_pinned("old-pinned", True)
-    # 让 pinned_at 之间产生肉眼可分辨的差距，避免相同时间戳让排序不稳定。
     time.sleep(0.01)
     index.set_pinned("recent-pinned", True)
 
     rows = index.list(user_id="u1")
     ids = [row.id for row in rows]
-    # 先置顶组（按 pinned_at DESC），再普通组（按 created_at DESC）。
     assert ids[0] == "recent-pinned"
     assert ids[1] == "old-pinned"
     assert set(ids[2:]) == {"normal-1", "normal-2"}
@@ -66,7 +64,6 @@ def test_list_after_unpin_returns_to_time_group(tmp_path: Path) -> None:
 
     index.set_pinned("a", False)
     after_unpin = [row.id for row in index.list(user_id="u1")]
-    # 取消置顶后回到时间倒序：b 比 a 后建，排在前。
     assert after_unpin[0] == "b"
 
 

@@ -9,7 +9,6 @@ interface RecoverableImageProps
   retryInterval?: number
 }
 
-/** 加载配置图片失败时显示内置图片，并定时重试配置地址。 */
 export function RecoverableImage({
   src,
   fallbackSrc,

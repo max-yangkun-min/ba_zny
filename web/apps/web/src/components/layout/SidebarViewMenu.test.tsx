@@ -23,7 +23,6 @@ it("滑杆菜单通过子菜单切换 SDK 筛选和显示方式", async () => {
     expect(sdk.getAttribute("aria-checked")).toBe("false")
     await act(async () => sdk.click())
     expect(onChange).toHaveBeenCalledWith({ showSdk: true })
-    // Closing returns focus on the next task; reopening before that can close the new menu.
     await act(async () => {
       await vi.waitFor(() => expect(document.activeElement).toBe(trigger))
     })

@@ -38,10 +38,7 @@ _HTTP_LIMITS = httpx.Limits(
     max_keepalive_connections=20,
     keepalive_expiry=30.0,
 )
-# 无法从 token 解析出 exp 时的兜底缓存时长，也作为所有缓存的上限，
-# 保证 license 状态变化最迟这么久后被下游感知。
 _MAX_CACHE_TTL = 300.0
-# 缓存条目数达此阈值时，写入前清理过期条目（轮换的登录 token 会不断新增 key）。
 _CACHE_PRUNE_THRESHOLD = 128
 
 
@@ -83,7 +80,6 @@ class LicenseClient:
         self._service_token = (
             service_token or os.environ.get("BLADE_AGENT_LICENSE_SERVICE_TOKEN", "")
         )
-        # 缓存整机 license 校验结果；key 用登录 token（不同 token 各自计时）。
         self._lock = threading.Lock()
         self._cache: dict[str, tuple[float, LicenseValidateResult]] = {}
         self._http_client = httpx.AsyncClient(
@@ -180,15 +176,12 @@ class LicenseClient:
 
         result = await self._validate_singleflight()
 
-        # 只缓存 valid：unknown 是"暂不确定"，invalid 要允许证书恢复后立刻翻正。
         if result.state == "valid":
             now = time.time()
             ttl = _token_ttl(token)
             if ttl > 0:
                 cache_key = token or ""
                 with self._lock:
-                    # 顺手清理已过期条目：缓存 key 是轮换的登录 token，否则
-                    # 长跑进程会为每个见过的 token 永久留一条（过期 secret 也驻留内存）。
                     if len(self._cache) >= _CACHE_PRUNE_THRESHOLD:
                         for k in [k for k, (exp, _) in self._cache.items() if exp <= now]:
                             del self._cache[k]
@@ -219,7 +212,6 @@ class LicenseClient:
             return
         if result.state == "invalid":
             raise LicenseCheckFailed(result.message or "证书无效，服务不可用")
-        # state == unknown 且无 valid 缓存可命中（否则上面已 return）→ fail-close。
         if result.state == "unknown":
             logger.warning("license unknown 且无宽限凭据，fail-close 拒绝：%s", result.message)
         raise LicenseCheckFailed(

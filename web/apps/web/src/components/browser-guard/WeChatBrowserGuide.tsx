@@ -19,7 +19,6 @@ function rememberDismissed() {
   try {
     sessionStorage.setItem(DISMISSED_KEY, "1")
   } catch {
-    // 隐私模式下写入会失败，忽略即可，最多本次会话再提示一次
   }
 }
 
@@ -70,7 +69,6 @@ function WeChatBrowserGuideDialog({ onDismiss }: { onDismiss: () => void }) {
 
   return (
     <>
-      {/* 指向窗口右上角的「···」，微信在各平台都把这个菜单放在右上角；固定在视口角落，不属于弹窗卡片本身 */}
       {createPortal(
         <div className="pointer-events-none fixed top-3 right-4 z-[100] flex items-center gap-2 text-white">
           <span className="text-sm font-medium">从这里打开</span>

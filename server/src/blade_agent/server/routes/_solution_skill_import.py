@@ -35,7 +35,6 @@ def _register_bladehub_skill(
         report["warnings"].append(f"目录不存在: {skill_dir}")
         return report
 
-    # 找到 versions/ 里最新的版本目录，把里面的内容提上来
     versions_dir = skill_dir / "versions"
     if versions_dir.is_dir():
         version_dirs = sorted(
@@ -52,24 +51,19 @@ def _register_bladehub_skill(
                     report["normalizations"].append(
                         f"提起 versions/{latest.name}/{item.name} → {item.name}"
                     )
-            # 删 versions/ 整层
             shutil.rmtree(versions_dir)
             report["normalizations"].append("删除 versions/ 目录")
 
-    # 删 metadata.json（Solution 不需要）
     meta_file = skill_dir / "metadata.json"
     if meta_file.is_file():
         meta_file.unlink()
         report["normalizations"].append("删除 metadata.json")
 
-    # 删 __pycache__/
     pycache = skill_dir / "__pycache__"
     if pycache.is_dir():
         shutil.rmtree(pycache)
         report["normalizations"].append("删除 __pycache__/")
 
-    # 如果提起后 SKILL.md 有两份（根目录 + versions 里的），根目录的优先保留
-    #（versions 里的 SKILL.md 被提到根目录时不会覆盖根目录已有的）
 
     return report
 

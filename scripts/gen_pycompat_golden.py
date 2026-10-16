@@ -24,5 +24,4 @@ result = {
     "values": [{"raw": raw, "str": str(sorted_maps(json.loads(raw))), "repr": repr(sorted_maps(json.loads(raw))), "ordered_repr": repr(json.loads(raw)), "json": dump(json.loads(raw)), "omitted_json": dump({k: v for k, v in json.loads(raw).items() if k != "tool_call_id"}) if isinstance(json.loads(raw), dict) else dump(json.loads(raw)), "truthy": bool(json.loads(raw))} for raw in values],
 }
 path = Path(__file__).resolve().parents[1] / "ba/internal/pycompat/testdata/golden.json"
-# One record per line keeps the checked-in fixture reviewable without padding.
 path.write_text("{\n" + ",\n".join(f'  "{key}": [\n' + ",\n".join("    " + json.dumps(row, ensure_ascii=True) for row in rows) + "\n  ]" for key, rows in result.items()) + "\n}\n")

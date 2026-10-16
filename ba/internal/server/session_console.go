@@ -16,8 +16,6 @@ import (
 
 type consoleIdentity func(context.Context, *http.Request) (string, *bladeauth.Claims, error)
 
-// Console identity uses the same selection, revocation, admission and license
-// chain. Only verified claims are used; a request cannot supply admin metadata.
 func (c *localAuthChain) consoleIdentity(ctx context.Context, r *http.Request) (string, *bladeauth.Claims, error) {
 	id, _, claims, e := c.resolveVerified(ctx, r, false)
 	return id, claims, e
@@ -33,8 +31,6 @@ func (h *sessionConsoleHandler) admin(ctx context.Context, id string, claims *bl
 	if claims == nil {
 		return false, errors.New("verified claims unavailable")
 	}
-	// Match resolve_admin's read decision. Bootstrap/grant writes remain with
-	// their existing identity endpoints; monitoring never grants permissions.
 	declared := claims.IsAdmin != nil || claims.Role != "" || len(claims.Roles) > 0
 	if claims.IsAdmin != nil && *claims.IsAdmin {
 		return true, nil

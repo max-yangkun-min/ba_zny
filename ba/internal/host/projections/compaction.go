@@ -1,8 +1,5 @@
 package projections
 
-// Compaction projection helpers.  The Python projection keeps compaction
-// events as a separate system turn and remembers a failed/fallback compaction
-// so that the following `compaction:end` cannot silently turn it into success.
 
 import (
 	"encoding/json"
@@ -95,9 +92,6 @@ func CompactionSummaryPreview(content any, limit int) *string {
 	}
 	preview := strings.Join(clean, " ")
 	runes := []rune(preview)
-	// Match Python's `preview[:limit]` exactly, including its (mostly
-	// defensive) negative-limit behavior. The production caller uses 200,
-	// while keeping this helper faithful makes malformed fixtures predictable.
 	if limit >= 0 {
 		if len(runes) > limit {
 			runes = runes[:limit]
@@ -145,10 +139,6 @@ func BuildCompactionTurn(options CompactionTurnOptions) (TurnProjection, error) 
 		ratio = &value
 	}
 
-	// Keep the source list length separate from the filtered wire list. Python
-	// derives archived_count from the original list (even when malformed
-	// members are omitted from archived_files), so using len(files) would make
-	// the count drift on partially corrupt history.
 	files, filesIsList, filesSourceCount := objectList(options.ArchivedFiles)
 	toolCalls, _, _ := objectList(options.ArchivedToolCalls)
 	count, countOK := asInt(options.ArchivedCount)
@@ -168,9 +158,6 @@ func BuildCompactionTurn(options CompactionTurnOptions) (TurnProjection, error) 
 	}
 	fallback, fallbackOK := options.FallbackApplied.(bool)
 
-	// Compaction is its own span, not a model request.  Prefer the real
-	// started_at over the event timestamp, and keep duration_ms null when the
-	// record has no measurement (#2581 A2/I8).
 	startedAt := compactionTimestamp(options.Timestamp, options.TimestampHasZone)
 	if value, ok := options.StartedAt.(string); ok && value != "" {
 		real := value
@@ -298,8 +285,6 @@ func asInt(value any) (int, bool) {
 		return intFromFloat(x)
 	case json.Number:
 		text := x.String()
-		// Prefer exact integer parsing so large values do not silently round
-		// through float64 before conversion.
 		if i, err := strconv.ParseInt(text, 10, 64); err == nil {
 			return intFromInt64(i)
 		}
@@ -329,10 +314,6 @@ func intFromFloat(value float64) (int, bool) {
 		return 0, false
 	}
 	truncated := math.Trunc(value)
-	// Compare the truncated value, because Python's int(float) truncates
-	// toward zero.  On 64-bit platforms float64(maxInt) rounds up to 2^63,
-	// so use the half-open [minInt, 2^63) range explicitly; a direct int
-	// conversion of 2^63 would wrap to minInt.
 	if strconv.IntSize == 64 {
 		if truncated < -9223372036854775808.0 || truncated >= 9223372036854775808.0 {
 			return 0, false
@@ -550,13 +531,6 @@ func (tracker *CompactionTracker) project(eventType, loopID string, timestamp ti
 	return &turn, nil
 }
 
-// compactionHasExplicitZone is deliberately local to this helper so the
-// special projection slice can build independently of the ordinary builder
-// slice (which has its own similarly named adapter helper).
 func compactionHasExplicitZone(value time.Time) bool {
-	// Runtime events are created from Python's naive datetime.now(), which the
-	// Go adapter represents with time.Local.  Treat that location as naive even
-	// when the local zone happens to have a non-zero offset.  A caller parsing an
-	// aware wire timestamp can override this with TimestampHasZone explicitly.
 	return value.Location() != time.Local
 }

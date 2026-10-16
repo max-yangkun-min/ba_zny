@@ -10,10 +10,6 @@ interface DiffCardPayload {
   language?: string
 }
 
-/**
- * Simple line-level diff computation.
- * Returns an array of change entries with type and line content.
- */
 interface DiffChange {
   type: "added" | "removed" | "unchanged"
   value: string
@@ -23,11 +19,9 @@ function computeDiff(oldText: string, newText: string): DiffChange[] {
   const oldLines = oldText.split("\n")
   const newLines = newText.split("\n")
 
-  // LCS-based diff for reasonable-length inputs
   const m = oldLines.length
   const n = newLines.length
 
-  // Build LCS table
   const dp: number[][] = Array.from({ length: m + 1 }, () => Array(n + 1).fill(0))
   for (let i = 1; i <= m; i++) {
     for (let j = 1; j <= n; j++) {
@@ -39,7 +33,6 @@ function computeDiff(oldText: string, newText: string): DiffChange[] {
     }
   }
 
-  // Backtrack to find changes
   const result: DiffChange[] = []
   let i = m
   let j = n
@@ -74,7 +67,6 @@ export function DiffCard({ card }: CardComponentProps) {
 
   const changes = computeDiff(oldContent, newContent)
 
-  // Build side-by-side line arrays for split view
   const leftLines: Array<{ num: number | null; text: string; type: DiffChange["type"] }> = []
   const rightLines: Array<{ num: number | null; text: string; type: DiffChange["type"] }> = []
 
@@ -99,7 +91,6 @@ export function DiffCard({ card }: CardComponentProps) {
 
   return (
     <div className="rounded-lg border border-white/10 bg-white/5">
-      {/* Header */}
       <div className="p-3 border-b border-white/10 flex items-center justify-between">
         <h3 className="font-semibold text-foreground">{card.title || "Diff Viewer"}</h3>
         <button
@@ -113,9 +104,7 @@ export function DiffCard({ card }: CardComponentProps) {
 
       <div className="overflow-auto">
         {splitView ? (
-          /* Split (side-by-side) view */
           <div className="grid grid-cols-2 divide-x divide-white/10">
-            {/* Left header */}
             <div className="px-3 py-1.5 text-xs font-semibold text-muted-foreground border-b border-white/10 bg-muted">
               {oldTitle}
             </div>
@@ -123,7 +112,6 @@ export function DiffCard({ card }: CardComponentProps) {
               {newTitle}
             </div>
 
-            {/* Left column */}
             <pre className="p-0 font-mono text-xs leading-5 overflow-x-auto">
               {leftLines.map((line, i) => (
                 <div
@@ -149,7 +137,6 @@ export function DiffCard({ card }: CardComponentProps) {
               ))}
             </pre>
 
-            {/* Right column */}
             <pre className="p-0 font-mono text-xs leading-5 overflow-x-auto">
               {rightLines.map((line, i) => (
                 <div
@@ -176,7 +163,6 @@ export function DiffCard({ card }: CardComponentProps) {
             </pre>
           </div>
         ) : (
-          /* Unified view */
           <pre className="p-0 font-mono text-xs leading-5 overflow-x-auto">
             {changes.map((change, i) => {
               const prefix = change.type === "added" ? "+ " : change.type === "removed" ? "- " : "  "

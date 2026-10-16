@@ -5,13 +5,6 @@ import { FileText } from "lucide-react"
 import { timeOf } from "./format"
 import { MemberAvatar } from "./MemberAvatar"
 
-/**
- * 点开一个智能体：它这会儿在干什么、在这个空间里做过什么。
- *
- * 只用协同空间自己有的数据（成员状态 + 它的发言与产出）——**不打开它的会话**。
- * 协同空间只记录谁说了什么，它的工具调用和思考过程不往这里同步，这个 dialog
- * 也不该成为绕过那条边界的后门。
- */
 export function MemberDetailDialog({
   member,
   messages,

@@ -46,7 +46,6 @@ func TestPluginConfigHTTPAuthorityAndSecretRedaction(t *testing.T) {
 		yes := user == "admin"
 		return user, &bladeauth.Claims{IsAdmin: &yes}, nil
 	}}
-	// First login provisions a user before the organization directory has been read.
 	if _, err = db.Exec(`UPDATE users SET org_id=NULL WHERE id='alice'`); err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +84,6 @@ func TestPluginConfigHTTPAuthorityAndSecretRedaction(t *testing.T) {
 	if err = db.QueryRow(`SELECT org_id,package_root FROM plugin_installation WHERE owner_id='alice'`).Scan(&installedOrg, &installedRoot); err != nil || installedOrg != "org" || installedRoot != "/prepared" {
 		t.Fatal("first-login installation lost", installedOrg, installedRoot, err)
 	}
-	// A cached organization must not let an administrator keep writing the old tenant.
 	h.organization = func(context.Context, *http.Request) (string, error) { return "new-org", nil }
 	if w := call("admin", "admin-session", "global", "PUT", `{"set":[{"path":"/key","value":"new-secret"}]}`); w.Code != 200 {
 		t.Fatal(w.Code, w.Body)
@@ -94,7 +92,6 @@ func TestPluginConfigHTTPAuthorityAndSecretRedaction(t *testing.T) {
 	if err = db.QueryRow(`SELECT revision FROM plugin_configuration WHERE org_id='org' AND scope='global'`).Scan(&revision); err != nil || revision != 1 {
 		t.Fatal("old organization modified", revision, err)
 	}
-	// Host controls must use verified current organization, even with a stale profile.
 	if _, err = db.Exec(`UPDATE users SET org_id='org' WHERE id='admin'`); err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +121,6 @@ func TestPluginConfigHTTPAuthorityAndSecretRedaction(t *testing.T) {
 	if w := call("admin", "admin-session", "global", "GET", ""); w.Code != 409 {
 		t.Fatal(w.Code, w.Body)
 	}
-	// Config-free activation does not need an organization, identity lookup or a usable key.
 	if err = os.WriteFile(filepath.Join(root, "plugin.json"), []byte(`{}`), 0600); err != nil {
 		t.Fatal(err)
 	}

@@ -24,7 +24,6 @@ export function ProjectTasksView({
   subTab: TaskSubTab
 }) {
   const [, navigate] = useLocation()
-  // tree / time-line 点任务 → 共享 modal 详情浮层（复用 AgentBoardPanel）。
   const [dialogTaskId, setDialogTaskId] = useState<number | null>(null)
 
   return (

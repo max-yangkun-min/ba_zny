@@ -128,9 +128,6 @@ def before_send(event, hint):
 
 
 def sentry_release() -> str:
-    # 与侧栏徽章同源：发版流水线把同一份 tag（含 v 前缀）写进
-    # BLADE_AGENT_VERSION / VITE_APP_VERSION。这里不走 server_version() 的去 v，
-    # 否则前后端 Sentry release 对不上，按版本过滤会漏一边。
     return (os.environ.get("BLADE_AGENT_VERSION") or "").strip() or server_version()
 
 

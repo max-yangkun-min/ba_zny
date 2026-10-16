@@ -136,7 +136,6 @@ function SurvivalEffectCardComponent({ card }: CardComponentProps) {
         </div>
       </div>
       <div className="space-y-6 px-6 pb-6">
-        {/* Comparison Table */}
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-sm">
             <thead>
@@ -201,7 +200,6 @@ function SurvivalEffectCardComponent({ card }: CardComponentProps) {
           </table>
         </div>
 
-        {/* Loss Rate Comparison Chart */}
         <div className="space-y-3">
           <h4 className="text-sm font-semibold">损失率对比（越低越好）</h4>
           {plans.map((plan, index) => {
@@ -228,7 +226,6 @@ function SurvivalEffectCardComponent({ card }: CardComponentProps) {
           })}
         </div>
 
-        {/* Detailed Stats Grid */}
         <div className="grid grid-cols-3 gap-4">
           {plans.map((plan, index) => {
             const colors = planColors[plan.planType] || defaultPlanColor
@@ -291,7 +288,6 @@ function SurvivalEffectCardComponent({ card }: CardComponentProps) {
           })}
         </div>
 
-        {/* Risk Level Summary */}
         <div className="grid grid-cols-3 gap-4">
           {Object.entries(riskLevelConfig).map(([level, config]) => {
             const count = plans.filter((p) => p.riskLevel === level).length
@@ -309,7 +305,6 @@ function SurvivalEffectCardComponent({ card }: CardComponentProps) {
           })}
         </div>
 
-        {/* Analysis Text */}
         {analysis && (
           <div className="rounded-lg border border-sky-800 bg-sky-950 p-4">
             <div className="flex gap-2">

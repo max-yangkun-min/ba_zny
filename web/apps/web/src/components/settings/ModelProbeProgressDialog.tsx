@@ -6,10 +6,6 @@ import {
   DialogTitle,
 } from "@blade-hq/ui/composites/dialog"
 
-/**
- * 自动检测进行中的进度弹窗。检测跑完（或失败）之前不能关：Esc 和点外都拦住，
- * 结束后由 ModelProbeReport 卸载它。
- */
 export function ModelProbeProgressDialog({ run }: { run: ProbeRun | undefined }) {
   return (
     <Dialog open>

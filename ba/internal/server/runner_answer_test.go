@@ -57,7 +57,6 @@ func TestRunnerAnswerWriteThenDeliveryRecovery(t *testing.T) {
 	if err := queue.Init(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// Fail only delivery, after backlog has been read and answer persisted.
 	hook := &answerDeliveryFailure{fail: true}
 	queue.Client.(*redis.Client).AddHook(hook)
 	answer := map[string]any{"tool_call_id": "q1", "answer": "选 A"}
@@ -330,7 +329,6 @@ func TestRunnerAnswerKeepsOldChildQuestionExpired(t *testing.T) {
 	}
 }
 
-// Redis transport failure after a durable answer, rather than before backlog drain.
 type answerDeliveryFailure struct{ fail bool }
 
 func (h *answerDeliveryFailure) DialHook(next redis.DialHook) redis.DialHook {

@@ -68,5 +68,4 @@ def test_packaged_config_injects_server_and_build_id(tmp_path: Path) -> None:
     out = _packaged_extension_config(config, "https://agent.bladeai.com.cn", "deadbeef")
     assert 'export const DEFAULT_BA_URL = "https://agent.bladeai.com.cn";' in out
     assert 'export const EXTENSION_BUILD_ID = "deadbeef";' in out
-    # 其它配置行不被吞掉
     assert 'export const EXTENSION_AUTH_CLIENT_ID = "blade-browser-extension";' in out

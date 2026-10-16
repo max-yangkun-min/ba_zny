@@ -67,7 +67,6 @@ func TestConfigurationUpdateOwnsWriterWithoutChangingHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	writer.Close()
-	// Handoff releases the physical writer, but the same run must keep its spec.
 	if response = request(); response.Code != 409 {
 		t.Fatalf("open business run: %d", response.Code)
 	}

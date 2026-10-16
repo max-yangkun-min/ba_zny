@@ -442,7 +442,6 @@ export function TopicAssetPreview({
     setLoaded(null)
     setError(null)
     setDownloading(false)
-    // Text is bounded, supported media needs its bytes, and other formats are download-only.
     if (textFile || image || pdf) {
       const request = textFile
         ? chatGroupsApi.readAssetPreview(groupId, asset.path, controller.signal)

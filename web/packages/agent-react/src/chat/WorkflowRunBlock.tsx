@@ -7,25 +7,17 @@ import type { ChatMessage, ToolCallInfo } from "@blade-hq/agent-client/internal"
 import { AgentLoopBlock } from "./AgentLoopBlock"
 
 interface Props {
-  /** 触发这次运行的 workflow:run 工具调用。 */
   toolCall: ToolCallInfo
   sessionId: string
 }
 
 const EMPTY_ENTRIES: WorkflowRunEntry[] = []
 
-/** 工作流步骤 fork 没有真父工具调用,合成一个最小 ToolCallInfo 喂 AgentLoopBlock。
- * id 用 loopName——AgentLoopBlock 靠 info.toolCallId === toolCall.id 找回子消息,
- * 而 rebuildAgentLoops 已把工作流 loop 的 toolCallId 也设成 loopName,两边对上。
- * desc 优先用步骤组的描述(来自 wf.log 行,持久在工具结果里):fork 描述不落史,
- * 回合一结束 rebuild 就回落「工作流步骤」,标题连同 {{ref}} 胶囊一起丢——
- * 而 group.desc 在完成态/刷新后都还原得出来。 */
 function synthToolCall(loopName: string, info: AgentLoopInfo, desc?: string): ToolCallInfo {
   return {
     id: loopName,
     name: "Agent",
     arguments: JSON.stringify({ description: desc || info.description }),
-    // error/cancelled/awaiting_answer 原样透传:失败的步骤卡不能渲染成绿色完成态
     status:
       info.status === "running"
         ? "pending"
@@ -44,7 +36,6 @@ type StepGroup = {
   desc: string
   stepId: string
   stepKind: string
-  /** 落史的终态(刷新重建时有);实时运行中没有,由运行状态推断。 */
   status?: string
   logs: string[]
 }
@@ -81,8 +72,6 @@ export function groupWorkflowEntries(entries: readonly WorkflowRunEntry[]): {
   return { prelude, groups }
 }
 
-/** 一张步骤卡的状态:有落史终态用它;运行中有输出的命令步骤已完成、其余在跑;
- * 整次运行跑完则都算完成;失败/取消的运行里没有终态的步骤不下结论。 */
 function stepStatus(group: StepGroup, runStatus: string): string | undefined {
   if (group.status) return group.status
   if (runStatus === "running") return group.stepKind === "step" && group.logs.length > 0 ? "done" : "running"
@@ -100,14 +89,8 @@ function StatusIcon({ status }: { status?: string }) {
 const CONTAINER_LABEL: Record<string, string> = { parallel: "并行", choice: "条件", end: "结束" }
 
 const EMPTY_OUTPUT_LOG_RE = /输出[:：]\s*[（(]空[)）]\s*$/
-// 编译器发的两种终止行原文(flow.py):裸「结束流程」与 else_stop 的
-// 「条件不满足,结束流程(sid)」。只认这两种——命令输出里正常出现「结束流程耗时
-// 2 秒」这类文字不能被当成终止行整条丢掉。
 const TERMINATOR_LOG_RE = /^(?:结束流程|条件不满足[,，]结束流程\([^)]*\))$/
 
-/** 只留有信息量的日志行:空行、「└ 输出: (空)」占位、「结束流程」提示都是噪音——
- * 终止统一由块底部的「⏹ 流程到此结束」行表达,不管流程是走到 end 节点结束
- * 还是自然跑完,观感一致。 */
 function meaningfulLogs(logs: string[]): string[] {
   return logs.filter(
     (log) =>
@@ -135,7 +118,6 @@ const REF_TOKEN_RE = /\{\{([a-z][a-z0-9_]{0,31})\}\}/g
 
 type RefInfo = { label: string; value: string }
 
-/** 某个 fork loop 的最终输出文本(引用胶囊的 tooltip 用)。 */
 function lastAssistantText(messages: ChatMessage[], loopName: string): string {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]
@@ -152,8 +134,6 @@ function lastAssistantText(messages: ChatMessage[], loopName: string): string {
   return ""
 }
 
-/** 把文本里的 {{ref}} 渲染成引用胶囊:label 用被引步骤的描述摘要,
- * hover 的 title 显示它的实际输出/参数值——与 bh 编辑器的胶囊视觉呼应。 */
 function RefTokenText({ text, refs }: { text: string; refs: Map<string, RefInfo> }) {
   const parts: ReactNode[] = []
   let cursor = 0
@@ -185,8 +165,6 @@ function RefTokenText({ text, refs }: { text: string; refs: Map<string, RefInfo>
  * 渲染在触发它的回合的「执行过程」折叠区里,和普通技能的工具调用同一个位置。
  */
 export function WorkflowRunBlock({ toolCall, sessionId }: Props) {
-  // SDK 按工具调用 id 给出这次运行:运行中是实时事件累积的时间线,工具调用结束后按工具结果里的
-  // [workflow] 行重建(与历史同源),名称取自工具参数。所以这里不再自己解析输出或兜底名称。
   const run = useSessionState(sessionId, (state) => state.workflowRuns[toolCall.id])
   const agentLoops = useSessionState(sessionId, (state) => state.agentLoops)
   const sessionMessages = useSessionState(sessionId, (state) => state.messages)
@@ -203,15 +181,9 @@ export function WorkflowRunBlock({ toolCall, sessionId }: Props) {
   const output = resultText(toolCall.result)
   const { prelude, groups } = useMemo(() => groupWorkflowEntries(run?.entries ?? EMPTY_ENTRIES), [run?.entries])
 
-  // 每个 step 组配它的子智能体卡:描述匹配优先(编译器把同一 desc 同时打进
-  // wf.log 行与 fork description);描述失配时(刷新后 fork 描述不落史,统一回落
-  // "工作流步骤")按序兜底——但只在 kind==="agent" 的组之间(新词表带 (子智能体)
-  // 后缀),command 步骤永远不会被错抢。仍配不上的 loop 统一在块尾渲染兜底。
   const { groupLoops, leftoverLoops } = useMemo(() => {
     const remaining = [...stepLoops]
     const assigned = groups.map((group) => {
-      // desc 匹配也只在 agent 组里做:描述不保证唯一,command/choice 组与后面
-      // 的 agent 步骤同名时会把 loop 抢走,后面的 agent 兜底救不回来
       if (group.stepKind !== "agent") return null
       const index = remaining.findIndex(
         (candidate) => candidate.info.description === (group.desc || group.stepId),
@@ -225,8 +197,6 @@ export function WorkflowRunBlock({ toolCall, sessionId }: Props) {
     return { groupLoops: assigned, leftoverLoops: remaining }
   }, [groups, stepLoops])
 
-  // {{ref}} 胶囊的解析表:步骤 id → 描述摘要(label)+实际输出(tooltip);
-  // 调用参数(inputs)→ 参数名 + 传入值。
   const refInfos = useMemo(() => {
     const map = new Map<string, RefInfo>()
     try {
@@ -237,7 +207,6 @@ export function WorkflowRunBlock({ toolCall, sessionId }: Props) {
         }
       }
     } catch {
-      // arguments 流式中途可能不是完整 JSON,忽略即可
     }
     groups.forEach((group, index) => {
       if (!group.stepId) return
@@ -252,8 +221,6 @@ export function WorkflowRunBlock({ toolCall, sessionId }: Props) {
   }, [toolCall.arguments, groups, groupLoops, sessionMessages])
   const renderRefText = (text: string) => <RefTokenText text={text} refs={refInfos} />
 
-  // 成功跑完的最终输出(结果模板/命令产物):工具结果里非 [workflow] 的行。
-  // 步骤卡只有 300 字预览,原文必须留一个可展开的口子,不能整个吞掉。
   const finalOutput = useMemo(
     () =>
       output
@@ -264,7 +231,6 @@ export function WorkflowRunBlock({ toolCall, sessionId }: Props) {
     [output],
   )
 
-  // run 与这条工具调用出自同一份会话状态,正常总是存在;缺失只可能是会话实例还没建好,按运行中显示。
   const status = run?.status ?? "running"
   const running = status === "running"
   const stepCount = groups.length || stepLoops.length
@@ -323,7 +289,6 @@ export function WorkflowRunBlock({ toolCall, sessionId }: Props) {
                 </div>
               )
             }
-            // 每一步都画出来(并行组、条件、还没出输出的命令也是流程的一部分),带状态
             const container = CONTAINER_LABEL[group.stepKind]
             return (
               <div
@@ -371,7 +336,6 @@ export function WorkflowRunBlock({ toolCall, sessionId }: Props) {
             </details>
           )}
           {status === "done" && hasStepContent && (
-            // 统一的终止行:正常跑完(不管是 end 节点还是自然走完)都有,观感一致
             <div className="py-0.5 text-center text-[11px] text-[hsl(var(--muted-foreground))]">
               ⏹ 流程到此结束
             </div>

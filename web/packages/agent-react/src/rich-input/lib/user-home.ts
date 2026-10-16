@@ -7,10 +7,8 @@ export interface UserHomeEntry {
   is_dir: boolean
 }
 
-/** Cache directory listings during one completion interaction. */
 const CACHE_TTL_MS = 15_000
 
-/** 按 client 分开（不同后端、不同身份互不串），换身份时经 `resetInputCaches` 清空。 */
 interface HomeCaches {
   dirs: Map<string, { at: number; entries: Promise<UserHomeEntry[]> }>
 }

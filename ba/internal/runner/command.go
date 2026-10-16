@@ -116,7 +116,6 @@ func (h *RunHandle) DrainRunCommands(ctx context.Context, runID, parentID string
 				}
 			}
 			if !ended {
-				// A future run's command belongs to that run, not this one.
 				continue
 			}
 			if command.Kind != "AppendInput" {
@@ -155,8 +154,6 @@ func (h *RunHandle) DrainRunCommands(ctx context.Context, runID, parentID string
 			if value, ok := content.(string); ok {
 				content = "<user-supplement>" + value + "</user-supplement>"
 			} else if parts, ok := content.([]any); ok {
-				// Enclose the whole prepared supplement, including images, without
-				// changing the parts retained in display content.
 				wrapped := make([]any, 0, len(parts)+2)
 				wrapped = append(wrapped, map[string]any{"type": "text", "text": "<user-supplement>"})
 				wrapped = append(wrapped, parts...)

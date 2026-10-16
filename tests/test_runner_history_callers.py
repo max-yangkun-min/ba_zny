@@ -404,7 +404,7 @@ async def test_replay_cancel_drains_inflight_write_before_owner_returns():
     task.cancel()
     await asyncio.sleep(0)
     assert not task.done()
-    task.cancel()  # A disconnect may race the explicit Stop request.
+    task.cancel()
     await asyncio.sleep(0)
     assert not task.done()
     release.set()

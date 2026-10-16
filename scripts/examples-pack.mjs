@@ -20,10 +20,8 @@ for (const old of readdirSync(vendorDir).filter((f) => f.endsWith(".tgz"))) {
   rmSync(join(vendorDir, old))
 }
 
-// CI 已构建同一工作树的 SDK dist；保留默认开发入口的自动构建。
 if (!process.argv.includes("--skip-build")) {
   console.log("\n=== 构建 SDK 包 ===")
-  // prepare-sdk-publish 为存在的发布包生成目录；Vue/app-preview 也要先有 dist
   const buildPackages = ["agent-client", "agent-react", "agent-vue", "app-preview"]
     .filter((name) => existsSync(join(webDir, "packages", name, "package.json")))
   execSync(`pnpm ${buildPackages.map((name) => `--filter @blade-hq/${name}`).join(" ")} build`, {
@@ -57,7 +55,6 @@ for (const f of tgzFiles) {
   console.log(`  vendor/${f}`)
 }
 
-// Reuse the release preparation and the same tarballs used by the example.
 if (process.argv.includes("--check")) {
   execFileSync(process.execPath, [join(root, "scripts/check-sdk-pack.mjs"),
     ...packages.map((name) => join(vendorDir, `blade-hq-${name}-${PACKAGE_VERSION}.tgz`))], {

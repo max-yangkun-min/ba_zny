@@ -88,8 +88,6 @@ func Search(sources []Source, query string, limit int) []Tool {
 	return matches
 }
 
-// English identifiers split at camelCase boundaries; Chinese text uses bigrams
-// instead of treating an entire sentence as one token.
 func searchTerms(text string) []string {
 	terms := []string{}
 	word := []rune{}

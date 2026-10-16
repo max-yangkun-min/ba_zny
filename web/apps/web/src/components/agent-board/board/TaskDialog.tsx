@@ -5,10 +5,6 @@ import { TaskActivity } from "./TaskActivity"
 import { TaskAside } from "./TaskAside"
 import type { TaskDialogController } from "./use-task-dialog"
 
-/**
- * 任务详情 / 新建。路由详情（/tasks/:id）是页内整块布局；其余场景是模态弹窗，
- * Esc 和点遮罩等同于右上角关闭。
- */
 export function TaskDialog({
   dialog,
   project,

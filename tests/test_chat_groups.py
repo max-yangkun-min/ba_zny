@@ -79,7 +79,6 @@ def test_session_requests_reject_legacy_chat_project_id() -> None:
     with pytest.raises(ValueError):
         UpdateSessionRequest(chat_project_id="grp-2")
 
-    # 新字段名照常可用，语义不变：显式传 null 仍是"移出分组"。
     update = UpdateSessionRequest(chat_group_id=None)
     assert update.chat_group_id is None
     assert "chat_group_id" in update.model_fields_set

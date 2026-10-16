@@ -31,8 +31,6 @@ class SolutionRegistry:
         self._solutions: dict[str, Solution] = {}
         self._builtin_sources: dict[str, Path] = {}
         self._invalid_solutions: dict[str, str] = {}
-        # 同时留下原始异常:调用方需要区分"方案包写错了"和"加载时机器出问题了",
-        # 光看 str(exc) 分不出来。
         self._invalid_errors: dict[str, Exception] = {}
 
     @classmethod
@@ -358,7 +356,6 @@ def _validate_local_skill_refs(
             )
         for skill_id in role.local_skills:
             _validate_relative_skill_id(skill_id, solution_dir / "roles" / role.id / "role.yaml")
-            # skills/<id>/ 或 skills/builtin/<id>/ 任一存在即可
             if not (resolve_local_skill_dir(solution_dir / "skills", skill_id) / "SKILL.md").is_file():
                 raise SolutionLoadError(
                     f"{solution_dir / 'roles' / role.id / 'role.yaml'} local_skills: "

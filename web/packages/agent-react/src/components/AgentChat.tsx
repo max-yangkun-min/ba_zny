@@ -34,7 +34,6 @@ function isUnauthorizedError(error: Error | null): boolean {
   return error instanceof BladeApiError && error.status === 401
 }
 
-/** 登录引导卡片：未持有令牌或令牌失效时展示，按钮走弹窗授权。 */
 function LoginCard({ client, onLoggedIn }: { client: BladeClient; onLoggedIn: () => void }) {
   const [loggingIn, setLoggingIn] = useState(false)
   const [loginError, setLoginError] = useState<string | null>(null)
@@ -80,7 +79,6 @@ function LoginCard({ client, onLoggedIn }: { client: BladeClient; onLoggedIn: ()
  */
 export function AgentChat(props: AgentChatProps) {
   const client = useBladeClient()
-  // attempt 作为会话子树的 key：登录成功后整体重挂载，重新走连接/创建流程
   const [attempt, setAttempt] = useState(0)
   const [needLogin, setNeedLogin] = useState(() => !client.hasToken())
 
@@ -126,14 +124,11 @@ function ChatSessionView({
     createOptions,
     onSessionCreated,
   })
-  // 开箱即用的聊天界面自带回放冲突处理：不接的话，用它打开回放会话说错话会走"无人监听"兜底
-  // 静默转成真实运行。回放条（倍速、退出）在聊天面板里。
   const replay = useReplay(session)
   const [notice, setNotice] = useState<string | null>(null)
   const source = useSingleSessionSource(session, !session || state === null)
   const resolvedSessionId = session?.sessionId
   const isViewer = state?.viewerRole === "viewer"
-  // 出错条只说当前会话的事：换了会话、或回放状态真的变了（重试成功）就清掉
   const replaySpeed = state?.replay?.speed
   const replaying = state?.replay?.isReplay
   // biome-ignore lint/correctness/useExhaustiveDependencies: 这几个值只作为清除时机
@@ -148,7 +143,6 @@ function ChatSessionView({
     onSessionReadyRef.current = onSessionReady
   }, [onSessionReady])
 
-  // 会话就绪后交还实例
   useEffect(() => {
     const handler = onSessionReadyRef.current
     if (!session || !hasOnSessionReady || !handler || readySessionRef.current === session) return
@@ -156,14 +150,12 @@ function ChatSessionView({
     handler(session)
   }, [session, hasOnSessionReady])
 
-  // 令牌失效（401）时回到登录引导
   useEffect(() => {
     if (isUnauthorizedError(error)) {
       onUnauthorized()
     }
   }, [error, onUnauthorized])
 
-  // 注册宿主页面指令：卸载或 commands 变化时反注册
   useEffect(() => {
     if (!session || !commands) return
     const unsubscribes = Object.entries(commands).map(([action, handler]) =>
@@ -174,11 +166,9 @@ function ChatSessionView({
     }
   }, [session, commands])
 
-  // 回放控制失败（改倍速 / 退出）也要让人看见，否则点了毫无反馈
   const environment = useMemo<ChatEnvironment>(
     () => ({
       notify: (kind, message) => {
-        // 失败留在出错条里，之后的成功提示把它清掉
         setNotice(kind === "error" ? message : null)
       },
     }),

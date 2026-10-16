@@ -1,11 +1,9 @@
-// 示例只负责拼装：左边业务区是你自己的界面，右边直接用 AssistantPane 组件。
 import { useRef, useState } from "react"
 import { AssistantPane, type AssistantPaneHandle } from "./components/AssistantPane"
 import { baUrl, client, resetBaUrl, saveBaUrl } from "./blade.tsx"
 import { buildOrderSkill } from "./order-skill.tsx"
 import { ORDERS } from "./orders.tsx"
 
-// 智能体在自己的沙盒里，回调地址必须是它访问得到的，所以用页面自己的来源
 const APP_URL = location.origin
 
 export function App() {
@@ -46,7 +44,6 @@ export function App() {
             disabled={!selectedId || !ready}
             onClick={() => {
               const order = ORDERS.find((o) => o.id === selectedId)
-              // 由用户点击触发才 attach，用户没打算问的东西不该进上下文
               if (order) void pane.current?.attach(`订单 ${order.id}`, order)
             }}
           >
@@ -66,9 +63,7 @@ export function App() {
           onSaveBaseUrl={saveBaUrl}
           onResetBaseUrl={resetBaUrl}
           intent="订单助手"
-          // 建会话时把 Skill 一起交上去：智能体据此回调本应用的订单接口
           session={{ skills: [buildOrderSkill(APP_URL)] }}
-          // 智能体 → 页面：action 是技能作者和页面开发者之间约定的暗号
           commands={{
             "order.focus": (payload: unknown) => {
               const { orderId } = payload as { orderId: string }

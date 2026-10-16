@@ -363,7 +363,6 @@ def test_create_session_reuses_viewer_token_for_imports(monkeypatch) -> None:
         )
 
     assert response.status_code == 200
-    # 判可见取过一次，导入 skill 时复用，不再取第二次
     assert len(calls) == 1
     assert engine.create_kwargs[0]["registry_token"] == "user-hub-token"
 
@@ -383,7 +382,6 @@ def test_create_session_skips_token_when_only_other_role_imports(monkeypatch) ->
     token_calls: list[object] = []
 
     async def viewer_token_only(auth):
-        # 只用于判方案可见；选中的角色不导入 Skill，不能把凭证再交给 create_session
         token_calls.append(auth)
         return "user-hub-token"
 

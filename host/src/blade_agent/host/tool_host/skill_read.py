@@ -21,7 +21,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-
 class SkillReadToolProvider:
     name = "skill"
 
@@ -29,7 +28,6 @@ class SkillReadToolProvider:
         self,
         service_resolver: Callable[[], "SkillUseService | None"],
     ) -> None:
-        # 延迟解析：Engine 注册 provider 时 SkillUseService 尚未创建
         self._service_resolver = service_resolver
 
     def list_tools(self) -> list[ToolSpec]:

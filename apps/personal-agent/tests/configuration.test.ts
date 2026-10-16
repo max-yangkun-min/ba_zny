@@ -165,7 +165,6 @@ test('规则通过方案指令稳定身份同步，未变不重复发布，改�
     const restarted = new BladeRuntime(s.store, s.config, () => {}); restarted.client = () => s.client;
     await restarted.ensureConfiguration(s.conversation);
     assert.equal(s.requests.length, 4, '重启不重复发布已确认的规则版本');
-    // Worker solutions never include the owner-specific global document.
     s.store.run('INSERT INTO tasks(id,owner,title,instruction,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?)', 'task', 'alice', '任务', '处理', 'queued', 'now', 'now');
     const created = s.store.createConversation('alice', '任务', 'task');
     s.store.run('UPDATE conversations SET ba_id=? WHERE id=?', 'worker-ba', created.id);

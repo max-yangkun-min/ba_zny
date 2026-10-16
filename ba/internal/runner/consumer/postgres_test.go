@@ -17,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 )
 
-// Each test owns a schema; never truncate or migrate the caller's database.
 func pgFixture(t *testing.T) Consumer {
 	t.Helper()
 	url := os.Getenv("BLADE_AGENT_TEST_PG_URL")

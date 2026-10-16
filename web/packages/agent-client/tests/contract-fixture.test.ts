@@ -35,7 +35,6 @@ function uiView(turn: TurnProjection) {
 function checkFixture(fixture: Fixture) {
   const builder = new ClientProjectionBuilder()
   const latest = new Map<string, ReturnType<typeof uiView>>()
-  // Deliberately process each event. Batch coalescing must not hide duplicate terminals.
   for (const event of fixture.events) {
     for (const update of builder.processEvent(event) ?? []) {
       if (update.kind === "upsert") latest.set(update.turn.turn_id, uiView(update.turn))

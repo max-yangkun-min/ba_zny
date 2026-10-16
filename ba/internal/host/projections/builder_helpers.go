@@ -1,8 +1,5 @@
 package projections
 
-// This file contains the pure, allocation-bounded pieces shared by the live
-// event reducer and the history adapter.  It deliberately has no filesystem,
-// network, or process dependencies; callers own persistence and transport.
 
 import (
 	"bytes"
@@ -89,8 +86,6 @@ func BuildContextTurn(entry map[string]any, sequence int, fallbackTurnID func() 
 	if sources == nil {
 		sources = []any{}
 	} else {
-		// The Python projection copies the list so a caller cannot mutate the
-		// persisted entry through the returned turn.
 		sources = append([]any(nil), sources...)
 	}
 	var contextContent any
@@ -104,7 +99,7 @@ func BuildContextTurn(entry map[string]any, sequence int, fallbackTurnID func() 
 	if value, ok := display["summary"].(string); ok {
 		displaySummary = stringPtr(value)
 	}
-	durationMS := 0 // Context cards match the Python live/history protocol.
+	durationMS := 0
 	turn := &TurnProjection{
 		ID: entryID, Sequence: sequence, TurnID: entryID, LoopID: loopID,
 		Kind: KindContext, Role: RoleSystem, Status: StatusCompleted,
@@ -251,8 +246,6 @@ func ProjectionFromAssistantMessage(options ProjectionFromAssistantMessageOption
 		}
 	}
 	if pycompat.Truthy(message["_error"]) {
-		// A failed LLM response may contain a half-written canonical tool call;
-		// the stream path drops that call as well.
 		filtered := blocks[:0]
 		for _, block := range blocks {
 			if block.Type != ContentToolUse {
@@ -279,9 +272,6 @@ func ProjectionFromAssistantMessage(options ProjectionFromAssistantMessageOption
 	if rawUsage := mapValue(message["_usage"]); rawUsage != nil {
 		usage = cloneMapDeep(rawUsage)
 	}
-	// Real timing wins: a persisted `_started_at` is the provider-request
-	// start.  options.StartedAt is only the legacy session fallback (the entry
-	// persistence time) and must not impersonate the real start (#2581 A1).
 	startedAt := options.StartedAt
 	reportedTiming := false
 	if value, ok := message["_started_at"].(string); ok && value != "" {
@@ -353,11 +343,6 @@ func BlocksFromHistoryMessage(message map[string]any, displayName func(string) s
 	return blocks
 }
 
-// persistedToolDisplayNames keeps labels local to one assistant message. A
-// runtime tool can be re-registered with another label later in the session;
-// indexing by name across the whole history would then rewrite earlier calls.
-// IDs are authoritative. Name fallbacks are used only when that name has one
-// unambiguous label in this message, otherwise the stable resolver wins.
 type persistedToolDisplayNames struct {
 	callByID       map[string]string
 	blockByID      map[string]string
@@ -943,8 +928,6 @@ func decodeProjectionOrderedJSONValue(decoder *json.Decoder) (orderedJSONValue, 
 func (value *orderedJSONValue) setObjectField(key string, fieldValue orderedJSONValue) {
 	for index := range value.object {
 		if value.object[index].key == key {
-			// Match Python dict assignment: replacing a duplicate key keeps its
-			// original insertion position.
 			value.object[index].value = fieldValue
 			return
 		}
@@ -1033,10 +1016,6 @@ func nonEmptyContextString(value any) (string, bool) {
 	return text, ok && text != ""
 }
 
-// strictIntegerValue follows Python's `isinstance(value, int) and not bool`
-// check used for Context order. JSON adapters that decode into float64 are
-// accepted when the value is mathematically integral; fractional, non-finite,
-// and boolean values remain invalid.
 func strictIntegerValue(value any) (int, bool) {
 	switch typed := value.(type) {
 	case int:
@@ -1074,8 +1053,6 @@ func strictIntegerValue(value any) (int, bool) {
 		}
 		return int(typed), true
 	case json.Number:
-		// ParseInt rejects decimal/exponent spellings, matching a JSON integer
-		// decoded by Python's json module rather than a float.
 		n, err := strconv.ParseInt(string(typed), 10, 64)
 		if err != nil {
 			return 0, false
@@ -1256,8 +1233,6 @@ func cloneAny(value any) any {
 	}
 }
 
-// attachWorkflowStep appends one workflow_step record to the matching tool
-// call of an assistant turn (Python _history_dispatch._attach_workflow_step).
 func attachWorkflowStep(turn *TurnProjection, data map[string]any) {
 	toolCallID := asString(data["tool_call_id"])
 	for i := range turn.ToolCalls {
@@ -1277,12 +1252,11 @@ func attachWorkflowStep(turn *TurnProjection, data map[string]any) {
 	}
 }
 
-// workflowOrder accepts only an integer, like Python's isinstance(v, int).
 func workflowOrder(value any) *int {
 	switch value.(type) {
 	case json.Number, float64, float32, int, int64, int32:
 	default:
-		return nil // bool, string, null: not an order
+		return nil
 	}
 	n, ok := numberFloat(value)
 	if !ok || n != math.Trunc(n) || math.IsInf(n, 0) {

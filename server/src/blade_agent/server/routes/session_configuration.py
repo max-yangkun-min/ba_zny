@@ -116,8 +116,6 @@ def _owned_sandbox(engine: Any, sid: str, user: str) -> Any:
         raise HTTPException(403, "Access denied")
     if info.replay_state is not None:
         raise HTTPException(422, "回放会话不支持配置升级")
-    # Each Python worker starts with an empty Home cache. Resolve it before
-    # taking runtime Skill locks or validating the existing Solution snapshot.
     ensure_session_user_home(engine, info)
     return info
 
@@ -132,8 +130,6 @@ def _configuration(engine: Any, sid: str) -> dict[str, Any]:
     info = engine.get_session(sid)
     setup = manager.read_session_setup_snapshot(sid) or {}
     if isinstance(info.solution_ref, BuiltinSolutionRef):
-        # Built-ins follow the current image; setup records the last Skill refresh.
-        # Project versions without making this query materialize runtime resources.
         solution = engine.solution_registry.get(info.solution_ref.name)
         setup = {
             **setup,
@@ -339,8 +335,6 @@ async def upgrade_configuration_owned(
             )
             original = await asyncio.to_thread(engine.get_session_solution, sid)
 
-            # These creation-time policies render System Sections. Upgrading
-            # instructions must not change the immutable conversation prefix.
             def system_policy(value: Any) -> tuple[bool, bool, bool]:
                 return (
                     getattr(value, "skill_tools_enabled", True),
@@ -423,7 +417,6 @@ def _commit(
 
     @contextmanager
     def publication():
-        # Acquire only after Solution/Skill preparation and network downloads.
         with (
             private_file_lock(root.parent, "mcp-lifecycle.lock"),
             private_file_lock(root, "configuration.lock"),
@@ -483,7 +476,6 @@ def _commit(
                     biz_role_id=resolved_role,
                 )
             if sources is not None:
-                # Empty is a real replacement, unlike creation's save_sources([]).
                 write_private_json(
                     root / "mcp-sources.json",
                     [
@@ -526,8 +518,6 @@ def _commit(
                     path.unlink(missing_ok=True)
                 else:
                     path.write_bytes(content)
-            # A preparation may have observed resources before this rollback.
-            # Advance again so caches loaded during publication are also invalidated.
             write_private_json(
                 root / "session-configuration.json",
                 {**previous, "publication_generation": generation + 1},
@@ -554,8 +544,6 @@ def _commit(
         else:
             with publication():
                 publish()
-        # The durable commit has succeeded. A response read must never unwind
-        # the Solution replacement callback and restore already committed files.
         with private_file_lock(root, "configuration.lock"):
             result["configuration"] = _configuration(engine, sid)
         return result

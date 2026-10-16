@@ -73,7 +73,6 @@ class ProbeApplyRequest(BaseModel):
     supports_reasoning: bool | None = None
     supports_stream_usage: bool | None = None
     reasoning_effort_map: dict[str, str | None] | None = None
-    # 探测出服务端强制思考时由建议带上，使结论能落库并在请求编译时生效。
     thinking_off_mode: str = ""
     chat_availability: Literal["available", "unsupported", "unhealthy"] | None = None
     summary: Annotated[str, Field(max_length=500)] = ""
@@ -268,7 +267,6 @@ async def run_probe_suite(
         raise HTTPException(status_code=422, detail="请先保存模型服务连接")
     api_key, headers = _probe_auth(settings, auth, provider.id)
 
-    # 管理员已经选过方言时先试它；仍要通过实证验证，猜错会自动落到别的格式。
     runner = ModelProbeRunner(
         base_url=base_url,
         api_key=api_key,
@@ -317,15 +315,12 @@ def dry_run_model_request(
     if not provider.service_config.base_url.strip():
         raise HTTPException(status_code=422, detail="请先保存模型服务连接")
 
-    # 不放行 model / model_config_id：草稿只能调参数，不能改路由目标。
     draft_allowed = (*MODEL_REQUEST_FIELDS, "context_window", "supports_vision")
     draft = {
         key: value
         for key, value in (body.draft_params or {}).items()
         if key in draft_allowed
     }
-    # 与保存后的语义对齐：草稿里显式为 None 的字段表示“清空覆盖”，
-    # 既不能沿用已保存的旧值，也不能把 None 塞进配置，而是回落服务默认值。
     params: dict[str, Any] = dict(override.request_params()) if override else {}
     for key, value in draft.items():
         if value is None:
@@ -340,8 +335,6 @@ def dry_run_model_request(
         raise HTTPException(
             status_code=422, detail="参数草稿无效，请检查数值字段"
         ) from exc
-    # 只是展示请求体，绝不能触网：固定密钥模式下探测会真实计费，
-    # 而按用户令牌模式在请求之外根本没有可用凭据。
     profile = config.create_profile(probe_service=False)
     resolution = _resolve_dialect_for(profile, supports_vision=profile.supports_vision)
     repairs: list[Repair] = []

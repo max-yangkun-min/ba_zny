@@ -1,4 +1,3 @@
-// 矢量箭头（用于开合拉手），跟随 currentColor。
 export function Chevron({ dir, size = 14 }: { dir: 'left' | 'right' | 'up' | 'down'; size?: number }) {
   const points = {
     left: '15 18 9 12 15 6',

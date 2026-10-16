@@ -73,8 +73,6 @@ export function McpAppCard({ sessionId, sourceId, client: suppliedClient, onMess
   const [height, setHeight] = useState(360)
 
   useLayoutEffect(() => {
-    // A modal dialog escapes transformed chat containers without reparenting
-    // the iframe. Non-modal show() keeps the same document inline on collapse.
     const dialog = panel.current
     if (!dialog) return
     dialog.close()
@@ -161,7 +159,6 @@ export function McpAppCard({ sessionId, sourceId, client: suppliedClient, onMess
         deliveredMessages.add(requestId)
         return {}
       }
-      // App 保存的状态只落库，不追加聊天、不触发 agent turn；下一个新的运行才读它。
       const deliveredContextUpdates = new Set<string>()
       let contextUpdates: Promise<unknown> = Promise.resolve()
       bridge.onupdatemodelcontext = async ({ content, structuredContent }, extra) => {
@@ -184,7 +181,6 @@ export function McpAppCard({ sessionId, sourceId, client: suppliedClient, onMess
             content: body,
           }, { signal: controller.signal })
         }
-        // 同一卡片按接收顺序提交，避免旧请求的 CAS 重试覆盖后到的新状态。
         const update = contextUpdates.then(async () => {
           if (disposed) throw new Error("应用已关闭")
           if (deliveredContextUpdates.has(requestId)) return {}
@@ -197,7 +193,6 @@ export function McpAppCard({ sessionId, sourceId, client: suppliedClient, onMess
           deliveredContextUpdates.add(requestId)
           return {}
         })
-        // 单次失败仍返回给 App，但不能阻塞后续状态更新。
         contextUpdates = update.catch(() => undefined)
         return update
       }

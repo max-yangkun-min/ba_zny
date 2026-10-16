@@ -10,8 +10,6 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// fixture creates the Alembic-owned columns this package reads. Only one
-// connection is allowed because a modernc ":memory:" database is per-connection.
 func fixture(t *testing.T) *sql.DB {
 	t.Helper()
 	database, err := sql.Open("sqlite", ":memory:")
@@ -61,11 +59,11 @@ func TestTaskSummariesFollowMembershipAndSkipContainers(t *testing.T) {
 	database := fixture(t)
 	now := time.Date(2026, 9, 25, 12, 0, 0, 0, time.UTC)
 	recent := now.Add(-time.Hour).Format(time.RFC3339Nano)
-	addProject(t, database, 1, "alice", false)        // own project
-	addProject(t, database, 2, "bob", false, "alice") // alice collaborates
-	addProject(t, database, 3, "bob", false)          // alice is not a member
-	addProject(t, database, 4, "alice", true)         // task container, not a project
-	addProject(t, database, 5, "alice", false)        // no tasks at all
+	addProject(t, database, 1, "alice", false)
+	addProject(t, database, 2, "bob", false, "alice")
+	addProject(t, database, 3, "bob", false)
+	addProject(t, database, 4, "alice", true)
+	addProject(t, database, 5, "alice", false)
 	addTask(t, database, 1, "running", recent)
 	addTask(t, database, 1, "review", recent)
 	addTask(t, database, 2, "todo", recent)
@@ -99,11 +97,11 @@ func TestTaskSummariesMatchPythonStatusRules(t *testing.T) {
 	now := time.Date(2026, 9, 25, 12, 0, 0, 0, time.UTC)
 	addProject(t, database, 1, "alice", false)
 	addTask(t, database, 1, "done", now.Add(-time.Hour).Format(time.RFC3339Nano))
-	addTask(t, database, 1, "done", "2026-09-23T12:00:00.000001+00:00")      // just under 48h: done
-	addTask(t, database, 1, "done", "2026-09-23T12:00:00+00:00")             // exactly 48h: archive
-	addTask(t, database, 1, "completed", "2026-09-20T08:00:00.123456+08:00") // legacy, old: archive
-	addTask(t, database, 1, "done", "2026-09-20 08:00:00")                   // no offset is UTC: archive
-	addTask(t, database, 1, "done", "not a timestamp")                       // unparseable: never archived
+	addTask(t, database, 1, "done", "2026-09-23T12:00:00.000001+00:00")
+	addTask(t, database, 1, "done", "2026-09-23T12:00:00+00:00")
+	addTask(t, database, 1, "completed", "2026-09-20T08:00:00.123456+08:00")
+	addTask(t, database, 1, "done", "2026-09-20 08:00:00")
+	addTask(t, database, 1, "done", "not a timestamp")
 	addTask(t, database, 1, "archived", "2026-09-25T00:00:00+00:00")
 	addTask(t, database, 1, "in_progress", "2026-09-25T00:00:00+00:00")
 	addTask(t, database, 1, "in_review", "2026-09-25T00:00:00+00:00")

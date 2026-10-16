@@ -2,7 +2,6 @@ export { attachClientToStores, bootstrapBladeClient, getBootstrappedClient } fro
 export { BladeContext } from "./context"
 export { BladeClientProvider, useBladeClient } from "./provider"
 export type { BladeClientProviderProps } from "./provider"
-// Schemas
 
 export * as apiKeysApi from "./api/api-keys"
 export * as appDevTemplatesApi from "./api/app-dev-templates"
@@ -10,7 +9,6 @@ export type { ApiKeyCreateResponse, ApiKeyPublic } from "./api/api-keys"
 export * as authApi from "./api/auth"
 export * as envBucketsApi from "./api/env-buckets"
 export type { EnvBucket, PlatformEnvBucket } from "./api/env-buckets"
-// API
 export {
   apiFetch,
   apiFetchResponse,
@@ -109,9 +107,7 @@ export {
   getSocket,
   setOnWorkspaceFilesChanged,
 } from "./api/socket"
-// 会话运行时（agent-client SessionHub / AgentSession 的内置 Web 接入层）
 export * from "./runtime"
-// Hooks
 export { useBackgroundTasks } from "./hooks/use-background-tasks"
 export { useGisState, useRuntimeConfig } from "./hooks/use-gis"
 export { useCheckSkillFile } from "./hooks/use-check-skill-file"
@@ -124,7 +120,6 @@ export {
 } from "./hooks/use-session-replay"
 export { useModelConfig, usePreferredModel } from "./hooks/use-model-preferences"
 export { useSkills } from "./hooks/use-skills"
-// 富输入的部件（首页输入框、方案布局）直接来自 agent-react/rich-input
 export {
   ATTACHMENT_SIZE_LIMIT_BYTES,
   buildEditorDocument,
@@ -178,7 +173,6 @@ export {
   useDataSources,
   useToolProviders,
 } from "./hooks/use-registry"
-// Utilities
 export { cn, copyToClipboard } from "@/lib/utils"
 export {
   buildStepRanges,
@@ -247,7 +241,6 @@ export { MarkdownContent } from "@/agent/chat-host/markdown-environment"
 export { CardCodeBlock } from "./components/card/CardCodeBlock"
 export { ChatInput } from "./chat-host/ChatInput"
 export { ChatView, type ChatViewProps } from "./chat-host/ChatView"
-// 方案布局（运行时加载）经 `@blade-hq/agent-kit/react` 用 `kit.MessageList`：套上内置 Web 的完整聊天环境
 export { MessageList } from "./chat-host/exports"
 export { ResourceIframe } from "./chat-host/ResourceIframe"
 export type { SkillMentionAvailability } from "./lib/chat"
@@ -326,13 +319,11 @@ export type {
   GisTarget,
   RuntimeConfig,
 } from "./schemas/gis"
-// Card system
 export { cardRegistry, CardJSON } from "./lib/card-registry"
 export type { Card, CardComponent, CardComponentProps } from "./lib/card-registry"
 export { CardContext, useCardContext } from "@blade-hq/agent-react/internal"
 export { useCardStateStore } from "./stores/card-state-store"
 export { useCardState } from "./hooks/use-card-state"
-// Stores
 export { useAuthStore } from "./stores/auth-store"
 export { useBackgroundStore } from "./stores/background-store"
 export { type ConnectionStatus, useConnectionStore } from "./stores/connection-store"
@@ -349,5 +340,4 @@ export {
   useUiStore,
 } from "./stores/ui-store"
 
-// Types
 export type * from "./types"

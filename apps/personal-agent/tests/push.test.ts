@@ -1,10 +1,3 @@
-/** Checks for the per-user push endpoint.
- *
- * Two properties matter most here, and both are the kind that fail silently:
- * a push must be attributed to the token's owner (never to whoever happens to
- * be the sole user), and a replay must not double-store. The rest asserts the
- * response codes a caller is told to branch on.
- */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -14,8 +7,6 @@ import { AgentSession } from '@blade-hq/agent-client';
 import type { Engine } from '../server/engine.js';
 import { Store, hash } from '../server/store.js';
 
-// createApp() listens on import unless this flag is present, and a running dev
-// server already holds the port. Set it before the dynamic import below.
 process.argv.push('--no-listen');
 const { createApp } = await import('../server/index.js');
 
@@ -58,7 +49,6 @@ test('a pushed event is stored under the token owner', async () => {
     const events = store.channelEvents('u1');
     assert.equal(events.length, 1);
     assert.equal(events[0].content, '一条外部事件');
-    // The event must be owned outright, not left for the NULL-owner fallback.
     const row = store.get<{ owner: string }>('SELECT owner FROM channel_events WHERE message_id=?', 'om_1');
     assert.equal(row?.owner, 'u1');
   } finally { await cleanup(); }
@@ -80,7 +70,6 @@ test('a token only ever writes to its own owner, whatever the body claims', asyn
   const { app, engine, store, cleanup } = await makeApp([{ id: 'u1', name: '用户一' }, { id: 'u2', name: '用户二' }]);
   try {
     const first = store.createPushToken('u1', '');
-    // A body carrying someone else's identity fields must not move the event.
     const response = await app.inject({
       method: 'POST', url: `/api/push/${first.token}`,
       payload: body({ account_id: 'u2', sender_id: 'u2', owner: 'u2' }),
@@ -109,8 +98,6 @@ test('different sources numbering from 1 do not collide', async () => {
   try {
     const created = store.createPushToken('u1', '');
     const url = `/api/push/${created.token}`;
-    // Two independent systems both calling their first message "1" is normal,
-    // so the pair has to identify the message, not the id alone.
     assert.equal((await app.inject({ method: 'POST', url, payload: body({ source: 'ci', message_id: '1' }) })).statusCode, 200);
     assert.equal((await app.inject({ method: 'POST', url, payload: body({ source: 'monitor', message_id: '1' }) })).statusCode, 200);
     assert.equal(store.channelEvents('u1').length, 2);
@@ -135,7 +122,6 @@ test('the source is recorded as given, without interpretation', async () => {
   try {
     const created = store.createPushToken('u1', '');
     await app.inject({ method: 'POST', url: `/api/push/${created.token}`, payload: body({ source: '  我的监控  ' }) });
-    // Trimmed, but otherwise untouched: no mapping, no validation against a list.
     assert.equal(store.channelEvents('u1')[0].pushSource, '我的监控');
   } finally { await cleanup(); }
 });
@@ -157,9 +143,6 @@ test('the full URL can be read back later', async () => {
   const { store, cleanup } = await makeStore();
   try {
     const created = store.createPushToken('u1', '我的系统');
-    // The panel lists tokens through a fresh read, so the secret has to survive
-    // a round trip through the database rather than living only in the return
-    // value of createPushToken.
     const [listed] = store.pushTokens('u1');
     assert.equal(listed.id, created.id);
     assert.equal(listed.label, '我的系统');
@@ -176,7 +159,6 @@ test('rotating an address invalidates the one it replaced', async () => {
     assert.notEqual(rotated.token, created.token);
     assert.equal(store.pushTokenOwner(created.token), undefined);
     assert.equal(store.pushTokenOwner(rotated.token)?.owner, 'u1');
-    // The row survives, so the list keeps one entry under the same id.
     const listed = store.pushTokens('u1');
     assert.equal(listed.length, 1);
     assert.equal(listed[0].id, created.id);
@@ -201,8 +183,6 @@ test('the stored secret is not readable without the key file', async () => {
     const created = store.createPushToken('u1', '');
     const row = store.get<{ token_hash: string; token_secret: string }>(
       'SELECT token_hash,token_secret FROM push_tokens WHERE id=?', created.id)!;
-    // The hash is one-way and the ciphertext is not the plaintext, so a copy of
-    // the database alone does not hand anyone a working address.
     assert.equal(row.token_hash, hash(created.token));
     assert.notEqual(row.token_secret, created.token);
     assert.ok(!row.token_secret.includes(created.token));
@@ -235,15 +215,12 @@ test('a push is queued as an instruction for the owner assistant', async () => {
     const created = store.createPushToken('u1', '');
     await app.inject({ method: 'POST', url: `/api/push/${created.token}`, payload: body({ content: '构建失败' }) });
     routePending(store, engine);
-    // The wake loop turns the stored event into an instruction on the main
-    // conversation, which is the same path channel traffic uses.
     const queued = store.all<{ content: string; conversation_id: string }>(
       "SELECT json_extract(payload,'$.contextAttachments[0]') content,conversation_id FROM commands WHERE kind='instruction'");
     assert.equal(queued.length, 1);
     assert.match(queued[0].content, /外部事件推送/);
     assert.match(queued[0].content, /构建失败/);
     assert.equal(queued[0].conversation_id, store.main('u1').id);
-    // Handed off, not left pending, so it cannot be delivered twice.
     assert.equal(store.get<{ n: number }>(
       "SELECT count(*) n FROM channel_events WHERE status='pending'")!.n, 0);
   } finally { await cleanup(); }
@@ -269,7 +246,6 @@ test('one source burst is delivered as a single instruction', async () => {
     const created = store.createPushToken('u1', '');
     const response = await app.inject({
       method: 'POST', url: `/api/push/${created.token}`,
-      // One request, so they share a batch window and travel together.
       payload: { events: [
         body({ source: 'ci', message_id: '1', content: '第一条' }),
         body({ source: 'ci', message_id: '2', content: '第二条' }),
@@ -345,8 +321,6 @@ test('the event reaches the owner event list, not the pipeline fallback', async 
     const events = store.channelEvents('u1');
     assert.equal(events[0].content, '外部推送');
     assert.equal(events[0].pushSource, 'ci');
-    // Handed to the assistant, and the event list says so rather than leaving it
-    // looking undelivered.
     assert.equal(events[0].status, 'routed');
     assert.match(events[0].reason ?? '', /外部推送/);
   } finally { await cleanup(); }
@@ -360,8 +334,6 @@ test('事件通知带上“默认不打扰”的默认值', async () => {
     routePending(store, engine);
     const queued = store.get<{ content: string }>(
       "SELECT json_extract(payload,'$.contextAttachments[0]') content FROM commands WHERE kind='instruction'")!;
-    // 通知是模型做判断时读到的最近一段文字，因此默认值必须写在这里，
-    // 不能只靠提示词里的长段说明。
     assert.match(queued.content, /默认不要打扰用户/);
     assert.match(queued.content, /只有真正紧急的事态才发消息/);
   } finally { await cleanup(); }
@@ -371,7 +343,6 @@ test('the push route is exempt from the browser-origin check', async () => {
   const { app, engine, store, cleanup } = await makeApp([{ id: 'u1', name: '用户一' }]);
   try {
     const created = store.createPushToken('u1', '');
-    // A caller from another machine sends no Origin header at all.
     const response = await app.inject({
       method: 'POST', url: `/api/push/${created.token}`,
       payload: body(), headers: { origin: 'http://elsewhere.test' },

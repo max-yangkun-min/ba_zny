@@ -25,8 +25,6 @@ def test_metrics_render_includes_chat_and_stream_metrics() -> None:
     assert observability._chat_completed_total.labels(status="completed")._value.get() == ended + 1
     assert observability._llm_delta_chars_total._value.get() == chars + len("hello")
     assert observability._chat_active._value.get() == active
-    # The Go runner owns these historic families. Python must not register or
-    # re-emit a second runtime series while observing replay/Socket transport.
     for prefix in ("blade_agent_chat_", "blade_agent_llm_delta_", "blade_agent_stage_duration_", "blade_agent_stream_first_delta_"):
         assert not any(line.startswith(prefix) for line in metrics.splitlines())
 

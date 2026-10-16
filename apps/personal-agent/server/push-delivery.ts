@@ -1,11 +1,8 @@
-/** Message-scoped event data travels through BA Context, never user text. */
 import type { ContextAttachment } from '@blade-hq/agent-client';
 import type { InboundEvent } from './event-payload.js';
 
 export const PUSH_BATCH_WINDOW_MS = 2000;
 export const PUSH_PRIORITY = 10;
-// SDK attachments share a 256 KiB budget. Leave room for the fixed label and
-// guidance; the resulting Socket.IO request is also below BA's 1,000,000 bytes.
 export const PUSH_CONTEXT_DATA_BYTES = 200_000;
 export const PUSH_TRIGGER = '请按 external-events Skill 处理新收到的外部事件资料。';
 
@@ -20,8 +17,6 @@ export interface PushTurn {
   contextAttachments: ContextAttachment[];
 }
 
-/** Keep upstream fields as structured, untrusted data. Raw is only an audit
- * field and is not duplicated into the assistant context. */
 export function pushEventData(source: string, event: InboundEvent) {
   const { raw: _raw, ...data } = event;
   return { source, ...data };
@@ -34,8 +29,6 @@ export function pushBatchKey(owner: string, source: string, at: number, windowMs
   return `${owner}:${source}:${Math.floor(at / windowMs)}`;
 }
 
-/** Per-source batches wait for their first event's persisted window. Split only
- * between events, preserving each event intact within the Context budget. */
 export function planPushes(
   owner: string,
   conversationId: string,

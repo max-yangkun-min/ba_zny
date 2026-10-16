@@ -240,8 +240,6 @@ async def test_linear_truncate_io_failure_preserves_target_and_future_snapshots(
 
     async def fail_truncate(*args):
         result = await prepare(*args)
-        # The real Go writer cannot remove a nonempty staging directory. This
-        # fails before its atomic replacement while keeping history readable.
         staging = history_path.parent / ".session.jsonl.truncate.tmp"
         staging.mkdir()
         (staging / "blocker").write_text("fault injection", encoding="utf-8")

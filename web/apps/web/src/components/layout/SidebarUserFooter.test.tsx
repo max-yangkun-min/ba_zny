@@ -22,7 +22,6 @@ vi.mock("@/agent/routes", () => ({ MEMORIES_ROUTE: "/memories" }))
 vi.mock("@/components/settings/settings-dialog-store", () => ({
   useSettingsDialog: () => ({ openSettings: vi.fn() }),
 }))
-// 账号菜单本身不是这条用例的对象，去掉 Radix 才不用为静态渲染铺 jsdom。
 vi.mock("@blade-hq/ui/composites/popover", () => ({
   Popover: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   PopoverTrigger: ({ children }: { children: React.ReactNode }) => <>{children}</>,
@@ -47,7 +46,6 @@ describe("侧栏底部账号区", () => {
     const html = renderFooter()
 
     expect(html).toContain("张三")
-    // 徽标要挨着名字，不是被推到行尾贴着「⋯」：名字那段 span 关掉之后紧跟着就是徽标。
     expect(html).toMatch(/张三<\/span><span[^>]*>管理员<\/span>/)
     expect(html).toContain('aria-label="账号详情：张三（管理员）"')
   })

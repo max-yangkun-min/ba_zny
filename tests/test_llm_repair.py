@@ -52,7 +52,6 @@ def test_healthy_history_is_left_alone() -> None:
 
 
 def test_interrupted_tool_call_gets_a_synthetic_result() -> None:
-    # 智能体被中断、审批被拒、进程崩溃都会留下没有结果的 tool_call。
     messages = [{"role": "user", "content": "跑一下"}, _assistant("c1")]
 
     repaired, repairs = repair_messages(messages)
@@ -75,7 +74,6 @@ def test_partially_answered_parallel_calls_are_completed_in_order() -> None:
 
 
 def test_orphan_tool_result_is_dropped() -> None:
-    # 无法凭空造出发起调用的 assistant，只能丢弃。
     messages = [{"role": "user", "content": "继续"}, _tool("ghost")]
 
     repaired, repairs = repair_messages(messages)
@@ -316,9 +314,6 @@ def test_message_and_tool_repairs_inherit_source_entry_ids() -> None:
     assert by_kind["synthetic_tool_result"].source_entry_ids == ("assistant-entry",)
 
 
-# --- fuzzing -------------------------------------------------------------
-# 残缺历史的组合太多，写不完手写用例；随机生成再断言不变量恒成立。
-
 _ROLES = ("user", "assistant", "tool", "system", "wizard")
 
 
@@ -345,7 +340,6 @@ def _random_message(rng: random.Random, index: int) -> Any:
     return {"role": role, "content": rng.choice(["文本", None, ""])}
 
 
-# Keep representative mixed histories; named regressions above protect concrete semantics.
 @pytest.mark.parametrize("seed", (0, 1, 2, 3, 4, 8, 9, 10, 11, 15, 21, 24, 28, 42, 53))
 def test_fuzzed_history_always_becomes_sendable(seed: int) -> None:
     rng = random.Random(seed)

@@ -277,15 +277,6 @@ def _make_user_profile_subject_resolver(
         session = engine.session_manager.index.get(session_id)
         if session is None:
             return None
-        # Agent Board task runs execute on project-owner resources, but a shared
-        # project does not currently persist the human execution subject. Do not
-        # mistake the resource owner for that person.
-        #
-        # 判据是"有没有还没跑完的 run"，不是 is_headless：专业设计任务的会话是
-        # 前台的（要进左侧对话列表），拿 is_headless 认会把项目所有者的个人资料
-        # 注进一次执行主体未知的后台执行里。反过来，run 跑完之后那条会话就是它
-        # 主人自己的普通会话，资料照常生效。
-        # 先判项目链接：绝大多数会话根本不挂项目，这一问就短路了。
         if agent_board_store.get_by_session(session_id) and (
             agent_board_store.has_open_task_run(session_id)
         ):
@@ -335,7 +326,6 @@ def _make_env_resolver(user_db: UserDB, runtime_store: RuntimeEnvStore, engine: 
         runtime_env: dict[str, str] | None = None,
     ) -> dict[str, str]:
         merged: dict[str, str] = {}
-        # 平台桶：所有用户共享，优先级最低，可被任何用户级配置覆盖
         merged.update(user_db.get_env_bucket(PLATFORM_USER_ID, "global"))
         user_id = engine._resolve_session_user_id(session_id)
         blade_cli_env: dict[str, str] = {}
@@ -465,13 +455,7 @@ def init_deps(
     _nav_store = NavSettingsStore(user_db)
     _sentry_store = SentrySettingsStore(user_db)
     _site_visits_store = SiteVisitsSettingsStore(user_db)
-    # 管理员保存过的 DSN 覆盖环境变量；没保存过就继续用环境变量。
-    # 必须在引擎构造前装好：启动早期的异常也要按当前配置上报或关闭。
-    # 坏配置不能挡启动，否则设置页也进不去。
     _sentry_store.apply(_sentry_store.load(), fail_open=True)
-    # Profile writes can land on a different server process from the session
-    # owner. Until invalidation is shared across processes, a positive local TTL
-    # would violate the "next LLM turn sees the save/clear" contract.
     user_profile_provider = UserProfileProvider(
         user_db.get_user_profile,
         ttl_seconds=0,
@@ -503,8 +487,6 @@ def init_deps(
                 if default_catalog_item is not None
                 else model_settings.service_config.supports_vision
             ),
-            # 合并前的服务级默认：供引擎给目录之外的未知模型回退，
-            # 不能让默认模型的目录结论顶替它
             "vision_baseline": model_settings.service_config.supports_vision,
         },
     )
@@ -521,7 +503,6 @@ def init_deps(
     from .model_runtime import apply_runtime_model_settings
 
     apply_runtime_model_settings(engine, model_settings, catalog)
-    # AccountSync 的持久 PAT 解析属于 Server 凭据体系,组合层注入,Host 不反向依赖 Server
     engine.set_account_pat_resolver(
         lambda user_id: get_registry_pat_for_user_async(user_id)
     )
@@ -543,8 +524,6 @@ def init_deps(
 
     _runner_internal_client = RunnerInternalClient()
     redis_url = os.environ.get("BLADE_RUNNER_REDIS_URL")
-    # Keep redis-py's 100-connection budget, but let bursts reuse a returned
-    # connection instead of failing delivery/stop with MaxConnectionsError.
     _runner_redis = (
         redis.Redis.from_pool(
             redis.BlockingConnectionPool.from_url(
@@ -589,7 +568,6 @@ def init_deps(
     session_message_queue.set_dispatch_router(route_queue_dispatch)
     _agent_board_store = agent_board_store
     _chat_room_store = ChatRoomStore(workspace / ".sessions.db")
-    # 群文件归群，和会话工作区分开放，删房间时整个目录一起清掉。
     _chat_room_file_store = ChatRoomFileStore(workspace / "rooms")
     engine.set_user_profile_subject_resolver(
         _make_user_profile_subject_resolver(engine, agent_board_store)
@@ -629,7 +607,6 @@ def init_deps(
             current = lease.scope_kind == scope_kind and lease.scope_id == scope_id
             inventory[lease.host_port] = {
                 "state": "assigned" if current else "occupied",
-                # 只说自己端口上跑的是什么；其他应用的运行细节不进提示词。
                 "command": (lease.last_command or "") if current else "",
                 "preview_url": (
                     app_domain.sandbox_port_preview_url(
@@ -650,14 +627,12 @@ def init_deps(
     )
     _runtime_model_config_store = runtime_model_config_store
     _runtime_sandbox_limits_store = RuntimeSandboxLimitsStore(user_db)
-    # 管理员配过的沙盒资源上限要在启动时就装回引擎，否则重启一次就退回默认值。
     engine.apply_sandbox_limits(_runtime_sandbox_limits_store.load_limits())
     engine.set_sandbox_io_limits_reader(_runtime_sandbox_limits_store.load_io_limits)
     engine._session_capacity_reader = lambda: (
         get_runtime_sandbox_limits_store().load_limits().max_active_sessions_per_user
     )
     _web_access_store = WebAccessSettingsStore(user_db)
-    # 同理：没配过就不注册联网检索工具，配过的要在启动时装回去。
     engine.apply_web_access_config(_web_access_store.load())
     _model_catalog_service = model_catalog_service
     _startup_model_config = startup_config
@@ -666,7 +641,6 @@ def init_deps(
     _daemon_store = DaemonStore(workspace / ".sessions.db")
     _daemon_registry = DaemonRegistry()
     _session_computer_store = SessionComputerStore(workspace / ".sessions.db")
-    # 大文件中转的临时文件放 workspace 下，跟着部署走，不污染系统临时目录。
     _computer_transfer_store = ComputerTransferStore(workspace / ".transfers")
     from .search_index_runtime import SearchIndexRuntime, build_search_index
 
@@ -686,7 +660,6 @@ def init_deps(
         )
     )
     mark_stage("store_construct")
-    # 启动迁移：吊销遗留的活跃 v2 key，避免它们被 legacy 分支按 hash 旁路放行。
     _migrated_v2 = _api_key_store.revoke_active_v2_keys()
     if _migrated_v2:
         logger.info("revoked %d leftover active v2 api key(s) on startup", _migrated_v2)
@@ -872,8 +845,6 @@ def validate_model_selection(model_id: str, user_id: str | None = None) -> str:
     selected_item = catalog.get(selected)
     if not selected or selected_item is None or not selected_item.chat_available:
         raise ValueError(f"模型“{selected or model_id}”当前不可用，请重新选择")
-    # current_user Provider 的模型能力来自调用者自己的目录。选择通过后立即将同一份
-    # 目录结论应用到运行时，避免后续按匿名 Provider 基线重建 profile 而丢失图片能力。
     get_engine().apply_discovered_model_capabilities(catalog.as_extracted_models())
     return selected
 
@@ -1154,8 +1125,6 @@ def compose_blade_cli_env(
         env["BLADE_API_URL"] = rewrite_loopback_proxy(base)
 
     store = _api_key_store
-    # 沙盒内 blade CLI 回调本服务需要 token：优先用历史本地 key；如果调用方传入
-    # 当前请求 bearer，则向 blade-oauth 现签一枚用户级 PAT。
     from blade_agent.host.sessions.anonymous import anonymous_session_id, session_token
 
     anonymous_id = anonymous_session_id(user_id)
@@ -1165,7 +1134,6 @@ def compose_blade_cli_env(
     else:
         logger.warning("blade cli env: no token available for user %s", user_id)
 
-    # 沙盒透传宿主代理时，直连 host-gateway 的后端需要加入 NO_PROXY。
     if "host.docker.internal" in env.get("BLADE_API_URL", ""):
         no_proxy = _append_no_proxy(
             os.environ.get("NO_PROXY") or os.environ.get("no_proxy")
@@ -1407,10 +1375,6 @@ def get_registry_pat_for_user(
         if plaintext is None or store is None:
             return plaintext or synced or stored
 
-        # Socket authentication may be the first authenticated request for a user
-        # (for example a client connecting directly with a blade-oauth PAT). Keep
-        # the resolved PAT so session-scoped chat, compaction, title, and memory tasks
-        # can resolve the same user credential after the connect request ends.
         try:
             store.sync_runtime_pat(user_id, plaintext)
         except ApiKeyAlreadyExists as exc:

@@ -210,7 +210,6 @@ def test_schema_object_can_use_model_json_schema() -> None:
             return {"type": "object", "properties": {"answer": {"type": "string"}}}
 
     assert HeadlessRunner(FakeClient([]))._client is not None
-    # Exercise through run's conversion path without needing a live event stream.
     from blade_agent_kit.headless import _schema_to_json_schema
 
     assert _schema_to_json_schema(Model) == {

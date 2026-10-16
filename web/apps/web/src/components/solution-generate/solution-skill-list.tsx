@@ -18,7 +18,6 @@ export type SkillEntry = {
 
 type LsEntry = { name: string; is_dir: boolean }
 
-/** `solution_name/skills/` 下的技能目录名（去掉解析中的 `__pending__`）。 */
 export async function listSolutionSkillDirs(sessionId: string): Promise<string[]> {
   const entries = await apiFetch<LsEntry[]>(
     `/api/sessions/${encodeURIComponent(sessionId)}/ls/solution_name/skills`,
@@ -26,14 +25,11 @@ export async function listSolutionSkillDirs(sessionId: string): Promise<string[]
   return entries.filter((e) => e.is_dir && e.name !== "__pending__").map((e) => e.name)
 }
 
-/** 技能目录变化后要刷新的列表：各 Tab 的目录列表与左侧技能元信息。 */
 export function invalidateSolutionSkillLists(queryClient: QueryClient, sessionId: string) {
   void queryClient.invalidateQueries({ queryKey: queryKeys.solutionEditor.skillDirs(sessionId) })
   void queryClient.invalidateQueries({ queryKey: queryKeys.solutionEditor.skillsMeta(sessionId) })
 }
 
-// 共用 hook：拉 solution_name/skills/ 下所有 skill 的目录 + 每个 SKILL.md 内容，
-// 返回统一的 SkillEntry 列表。三个 Tab（全部 / 工作区 / 本地上传）都复用。
 export function useSolutionSkills(
   sessionId: string,
   scope: string,
@@ -115,7 +111,6 @@ export function useSolutionSkills(
   return { entries, dirsLoading, filesLoading, allDirs: skillIds }
 }
 
-/** 展开/收起的技能 id 集合。 */
 export function useExpandedIds() {
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set())
   const toggleExpanded = (id: string) => {
@@ -129,10 +124,6 @@ export function useExpandedIds() {
   return { expandedIds, toggleExpanded }
 }
 
-/**
- * 删除 `solution_name/skills/<id>/`：先二次确认，成功后刷新技能列表、关系图谱与 BladeHub 已安装列表。
- * 返回的 `dialog` 要渲染在调用方组件树里。
- */
 export function useDeleteSolutionSkill(sessionId: string, onDeleted?: (skillId: string) => void) {
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const queryClient = useQueryClient()
@@ -154,7 +145,6 @@ export function useDeleteSolutionSkill(sessionId: string, onDeleted?: (skillId: 
       })
       onDeleted?.(skillId)
       invalidateSolutionSkillLists(queryClient, sessionId)
-      // 同步关系图谱和 BladeHub
       void queryClient.invalidateQueries({
         queryKey: queryKeys.solutionEditor.relationshipGraph(sessionId),
       })

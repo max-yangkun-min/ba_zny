@@ -59,7 +59,6 @@ func TestMetadataCursorDedupAndRestart(t *testing.T) {
 	if _, _, e = s.consume(context.Background(), item, 1<<20); e != nil {
 		t.Fatal(e)
 	}
-	// Atomic rewrite must replay safely; append a partial record then finish it.
 	data["run_id"] = "run2"
 	data["start_reason"] = "user"
 	line, _ := json.Marshal(map[string]any{"kind": "run_timing", "timestamp": now.Format(time.RFC3339Nano), "data": data})
@@ -173,7 +172,6 @@ func TestPausedUserInteractionCompletesOnceAfterResume(t *testing.T) {
 		enc.Encode(map[string]any{"kind": "run_timing", "timestamp": now.Format(time.RFC3339Nano), "data": map[string]any{"node_id": "node", "run_id": v.run, "scope": "chat", "status": v.status, "start_reason": v.reason}})
 	}
 	file.Close()
-	// Filesystems can report only whole-second mtime even for a just-written file.
 	coarse := now.Truncate(time.Second)
 	if e = os.Chtimes(filepath.Join(dir, "session.jsonl"), coarse, coarse); e != nil {
 		t.Fatal(e)
@@ -290,7 +288,6 @@ func TestLifetimeBackfillReopensOldCursorAndRetainsEstimatedTurns(t *testing.T) 
 	if err = os.WriteFile(filepath.Join(dir, "session.jsonl"), []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}
-	// Simulate an existing observation-only collector which skipped this history.
 	if _, err = s.db.Exec(`DELETE FROM settings WHERE key='lifetime_v1'; INSERT INTO cursors VALUES('old',?,'',0)`, len(content)); err != nil {
 		t.Fatal(err)
 	}

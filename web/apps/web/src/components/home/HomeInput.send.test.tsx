@@ -127,8 +127,6 @@ async function pressEnter(editor: HTMLElement) {
 }
 
 describe("HomeInput 回车发送", () => {
-  // #3103：冷启动时模型配置还在加载，发送按钮是禁用的，但回车不经过按钮，
-  // 以前直接 return——用户按了回车什么都没发生，也不知道为什么。
   it("模型配置加载中按回车：不发送、提示稍后再发，草稿保留", async () => {
     modelState.loading = true
     const info = vi.spyOn(toast, "info").mockImplementation(() => "")

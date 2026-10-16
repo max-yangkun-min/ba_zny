@@ -30,7 +30,7 @@ function loadWidth(): number {
     const raw = localStorage.getItem(CHAT_WIDTH_KEY);
     const parsed = raw ? Number(raw) : NaN;
     if (Number.isFinite(parsed) && parsed > 0) return clampWidth(parsed);
-  } catch { /* 存储不可用时用默认宽度 */ }
+  } catch {   }
   return DEFAULT_WIDTH;
 }
 
@@ -47,10 +47,6 @@ function useIsNarrow(): boolean {
   return narrow;
 }
 
-/**
- * 默认界面布局：左边业务界面、右边对话面板、中间可拖动分割线。
- * 视口 < 1024px 时对话面板改为覆盖式全宽抽屉，分割线隐藏。
- */
 export default function AssistantPanel({
   children,
   open,
@@ -66,7 +62,7 @@ export default function AssistantPanel({
   widthRef.current = width;
 
   const persistWidth = useCallback((px: number) => {
-    try { localStorage.setItem(CHAT_WIDTH_KEY, String(px)); } catch { /* 存储不可用时忽略 */ }
+    try { localStorage.setItem(CHAT_WIDTH_KEY, String(px)); } catch {   }
   }, []);
 
   const startResize = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
@@ -76,14 +72,13 @@ export default function AssistantPanel({
     const startX = event.clientX;
     const startWidth = widthRef.current;
     const onMove = (moveEvent: PointerEvent) => {
-      // 面板在右边：指针左移变宽
       setWidth(clampWidth(startWidth + (startX - moveEvent.clientX)));
     };
     const onUp = () => {
       handle.removeEventListener("pointermove", onMove);
       handle.removeEventListener("pointerup", onUp);
       document.body.style.userSelect = "";
-      try { persistWidth(widthRef.current); } catch { /* 忽略 */ }
+      try { persistWidth(widthRef.current); } catch {   }
     };
     handle.addEventListener("pointermove", onMove);
     handle.addEventListener("pointerup", onUp);
@@ -145,7 +140,6 @@ export default function AssistantPanel({
   );
 }
 
-// ---------------- 对话面板 ----------------
 
 type PanelState =
   | { kind: "no-url"; error: string }
@@ -169,8 +163,6 @@ function ChatPanel({ onClose, overlay }: { onClose: () => void; overlay: boolean
   });
   const sessionRef = useRef<AgentSession | null>(null);
 
-  // 拉历史会话：只列本应用 Solution 下、且属于当前登录用户的会话
-  // （solution_id 按用户隔离，不同应用用户互相看不到对方的对话）
   const loadSessions = useCallback(async (): Promise<SessionInfo[]> => {
     if (!client || !authed) return [];
     try {
@@ -187,7 +179,6 @@ function ChatPanel({ onClose, overlay }: { onClose: () => void; overlay: boolean
     }
   }, [authed]);
 
-  // 有 token 时自动带入最近一次会话（不要每次进应用都自动新建会话）
   useEffect(() => {
     if (!client || !authed) return;
     let cancelled = false;
@@ -200,7 +191,7 @@ function ChatPanel({ onClose, overlay }: { onClose: () => void; overlay: boolean
         setCurrentTitle(titleOf(latest));
         setPanel({ kind: "ready", sessionId: latest.id });
       } else {
-        setPanel({ kind: "need-auth" }); // 无历史会话：展示新建引导
+        setPanel({ kind: "need-auth" });
       }
     })();
     return () => { cancelled = true; };
@@ -255,7 +246,6 @@ function ChatPanel({ onClose, overlay }: { onClose: () => void; overlay: boolean
     await declareSessionApp(session);
   }, []);
 
-  // 会话标题由服务端在第一轮对话后生成，打开菜单时重新拉一次
   useEffect(() => {
     if (!menuOpen) return;
     void loadSessions().then((items) => {
@@ -275,7 +265,6 @@ function ChatPanel({ onClose, overlay }: { onClose: () => void; overlay: boolean
 
   return (
     <>
-      {/* 面板工具条：会话菜单（左）· 标题（中）· 设置（右） */}
       <div className="h-11 shrink-0 border-b border-line flex items-center gap-1 px-2">
         <button
           className="btn-ghost !px-2 !text-base"
@@ -421,7 +410,6 @@ function Notice({
   );
 }
 
-// ---------------- 设置弹窗：服务地址 + 对话模型 ----------------
 
 function SettingsDialog({ open, onClose, authed }: { open: boolean; onClose: () => void; authed: boolean }) {
   const [urlDraft, setUrlDraft] = useState(baUrl);
@@ -455,7 +443,7 @@ function SettingsDialog({ open, onClose, authed }: { open: boolean; onClose: () 
 
   const applyUrl = () => {
     try {
-      saveBaUrl(urlDraft); // 保存后刷新页面，按新地址重建唯一客户端
+      saveBaUrl(urlDraft);
     } catch (error) {
       setUrlError(errorText(error, "服务地址无效"));
     }
@@ -504,7 +492,6 @@ function SettingsDialog({ open, onClose, authed }: { open: boolean; onClose: () 
   );
 }
 
-// ---------------- 小工具 ----------------
 
 function titleOf(session: SessionInfo): string {
   return (session.intent || "").trim() || "新对话";

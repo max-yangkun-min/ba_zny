@@ -159,7 +159,6 @@ class ReviewTests(unittest.TestCase):
             def fetch(self, key, params):
                 return self.value
 
-        # 用最近源时间，仅测路由完整性，非线上数据。
         from datetime import datetime, timezone, timedelta
 
         stamp = (

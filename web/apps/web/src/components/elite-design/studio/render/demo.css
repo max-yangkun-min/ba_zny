@@ -13,14 +13,13 @@
   --soft: #6b6a66;
   --line: #e9e9e8;
   --accent2: #0063e6;
-  /* 实心主色块上的文字色：浅色主题是白字，深色主题下主色变亮要换成深字 */
+
   --on-accent: #ffffff;
   --warn: #8b5a00;
   --warn-soft: rgba(139, 90, 0, 0.12);
   --danger: #c62734;
   --danger-soft: rgba(198, 39, 52, 0.1);
-  /* 实心语义色块（警告/危险）上的文字色，与 --on-accent 分开：语义色和主色的
-     明暗走向不一定一致，混用会在改其中一方时安静地把对比度改没。 */
+
   --on-semantic: #ffffff;
   --shadow: 0 8px 24px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.04);
 
@@ -51,7 +50,7 @@
   }
 }
 
-/* ---- 演示台（原型占满右侧） ---- */
+
 .demo-view { display: flex; flex-direction: column; height: 100%; width: 100%; min-height: 0; }
 .demo-topbar {
   display: flex; align-items: center; gap: 10px;
@@ -62,8 +61,7 @@
 .toolbar-spacer { flex: 1; }
 .free-nav { flex-wrap: wrap; min-height: auto; padding: 8px 12px; gap: 8px; }
 .toggle { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--soft); cursor: pointer; }
-/* 模块跳页提示 */
-/* 换页节点：居中偏上的"进入 XXX 页面"卡片，该步期间持续显示 */
+
 .page-enter-card {
   position: absolute; top: 22%; left: 50%; transform: translateX(-50%);
   background: var(--accent2); color: var(--on-accent); padding: 11px 26px; border-radius: 12px;
@@ -74,23 +72,20 @@
 @keyframes pageEnterIn { from { opacity: 0; transform: translate(-50%, -8px); } to { opacity: 1; transform: translate(-50%, 0); } }
 .demo-bottom { position: relative; z-index: 2; flex-shrink: 0; padding: 7px 14px; background: var(--surface); box-shadow: 0 -5px 8px -2px rgba(0, 0, 0, 0.10); display: flex; align-items: center; gap: 14px; }
 .demo-bottom .player { flex: 1; min-width: 0; }
-/* 固定宽度的信息位。故事名、页面名、步数都会随播放变长变短，若让它们按内容撑开，
-   后面的播放按钮就会跟着左右平移——用户抬手去点的一瞬间按钮已经挪开了。
-   这里宽度只跟容器走、不跟内容走，超出的文字省略。 */
+
 .demo-bottom-info { flex: 0 0 clamp(180px, 30%, 420px); min-width: 0; display: flex; align-items: center; gap: 10px; overflow: hidden; }
 .pageinfo { display: inline-flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px; color: var(--ink); white-space: nowrap; }
 .pageinfo .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent2); flex-shrink: 0; }
-/* 省略号要挂在文字自己的盒子上：.pageinfo / .story-chip 是 flex 容器，
-   text-overflow 对它们无效，超长时会直接硬切掉半个字。 */
+
 .pageinfo-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .pageinfo .sub { color: var(--soft); flex-shrink: 0; }
 .story-chip { display: inline-flex; align-items: center; gap: 4px; min-width: 0; font-size: 12px; font-weight: 600; color: var(--accent2); background: color-mix(in srgb, var(--accent2) 12%, transparent); border-radius: var(--demo-radius-pill); padding: 3px 10px; white-space: nowrap; }
 .story-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
-/* 应用内：原型全铺 */
+
 .demo-frame { position: relative; flex: 1; min-height: 0; overflow: hidden; background: var(--surface-2); }
 .pt-iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: var(--surface); }
-/* 导出壳：原型卡片 */
+
 .frame {
   position: relative;
   min-height: 320px;
@@ -103,7 +98,7 @@
 .demo-overlay, .overlay { position: absolute; inset: 0; pointer-events: none; z-index: 10; }
 .empty-stage, .empty { display: grid; place-items: center; height: 100%; color: var(--soft); }
 
-/* 聚光灯：发光框（不压暗其余区域） */
+
 .spotlight {
   position: absolute;
   border: 2px solid var(--accent2);
@@ -122,7 +117,7 @@
   50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent2) 40%, transparent), 0 0 30px 8px color-mix(in srgb, var(--accent2) 65%, transparent), inset 0 0 14px color-mix(in srgb, var(--accent2) 26%, transparent); }
 }
 
-/* 当前页面指示（缓解模块演示跳页突兀） */
+
 .screen-badge {
   position: absolute;
   top: 10px; left: 10px;
@@ -152,7 +147,7 @@
   font-size: 14px;
   font-weight: 500;
   line-height: 1.65;
-  /* 强投影 + 主色细描边，让白框在白页面上明显"浮"起来 */
+
   box-shadow:
     0 0 0 1px color-mix(in srgb, var(--accent2) 28%, transparent),
     0 16px 40px rgba(15, 17, 28, 0.30),
@@ -162,7 +157,7 @@
 }
 .callout-assume { display: block; margin-top: 6px; font-size: 11px; color: var(--accent2); font-weight: 600; }
 
-/* 假设标注 */
+
 .assume-marker {
   position: absolute;
   width: 20px; height: 20px;
@@ -181,7 +176,7 @@
 @keyframes pulse { 0%,100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--warn) 50%, transparent); } 50% { box-shadow: 0 0 0 7px transparent; } }
 @media (prefers-reduced-motion: reduce) { .assume-marker.active, .assume-marker.assume-marker-active { animation: none; } .spotlight, .callout, .sim-cursor { transition: none; } }
 
-/* 模拟鼠标 */
+
 .sim-cursor {
   position: absolute;
   transform: translate(-2px, -2px);
@@ -196,7 +191,7 @@
   padding: 3px 8px; border-radius: 6px;
   white-space: nowrap;
 }
-/* 逐字输入：末尾闪烁光标 */
+
 .type-caret {
   display: inline-block; width: 1px; height: 1em;
   margin: 0 1px; vertical-align: -2px;
@@ -205,7 +200,7 @@
 }
 @keyframes typeCaret { 0%, 100% { opacity: 1; } 50% { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .type-caret { animation: none; } }
-/* 点击光圈效果 + 鼠标"按下"回弹 */
+
 .click-ripple {
   position: absolute;
   width: 14px; height: 14px;
@@ -251,10 +246,10 @@
   z-index: 12;
 }
 .subtitle-intro { display: block; font-size: 0.82em; font-weight: 700; color: color-mix(in srgb, var(--accent2) 45%, #fff); margin-bottom: 4px; letter-spacing: 0.02em; }
-/* 独立的开场标题卡（这一步只显示"现在开始演示 X"，不带步骤字幕） */
+
 .subtitle-bar-intro .subtitle-intro { font-size: 1.05em; margin-bottom: 0; }
 
-/* ---- 播放器（压到最底下，单行） ---- */
+
 .player { display: flex; align-items: center; gap: 8px; }
 .player-empty { color: var(--soft); font-size: 13px; }
 .player-transport, .transport { display: flex; align-items: center; gap: 8px; }
@@ -269,13 +264,13 @@
 }
 .pbtn:disabled { opacity: 0.4; cursor: default; }
 .pbtn-play { background: var(--accent2); color: var(--on-accent); border-color: var(--accent2); }
-/* 步数从 1/9 变成 10/12 时宽度会变，右侧"回到开头"按钮会跟着移动——同上，给它一个下限宽度。 */
+
 .player-count, .pcount { margin-left: 6px; min-width: 4.5em; text-align: center; color: var(--soft); font-size: 13px; font-variant-numeric: tabular-nums; }
 
 .timeline { position: relative; height: 22px; margin: 0 14px; flex: 1; }
 .tl-track { position: absolute; top: 9px; left: 0; right: 0; height: 4px; background: var(--line); border-radius: 100px; }
 .tl-fill { position: absolute; top: 9px; left: 0; height: 4px; background: var(--accent2); border-radius: 100px; }
-/* 会随播放移动的"进度头"，让进度条灵动起来 */
+
 .tl-head {
   position: absolute; top: 11px;
   width: 9px; height: 9px; border-radius: 50%;
@@ -301,7 +296,7 @@
 .keynode-done .keynode-dot { background: var(--accent2); border-color: var(--accent2); }
 .keynode-active .keynode-dot { background: var(--surface); border-color: var(--accent2); transform: scale(1.4); }
 
-/* ---- 关切点 bar ---- */
+
 .concern-bar { display: flex; align-items: center; gap: 12px; padding: 10px 0; flex-wrap: wrap; }
 .concern-lead { font-size: 12px; letter-spacing: 0.08em; color: var(--soft); font-weight: 600; white-space: nowrap; }
 .concern-list { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -315,7 +310,7 @@
 .src-user { background: color-mix(in srgb, var(--accent2) 15%, transparent); color: var(--accent2); }
 .src-assumed { background: var(--warn-soft); color: var(--warn); }
 
-/* ---- chips ---- */
+
 .chips, .algo-tabs { display: flex; gap: 8px; flex-wrap: wrap; }
 .chip {
   padding: 5px 12px; border-radius: 100px;
@@ -324,7 +319,7 @@
 }
 .chip-active { background: var(--accent2); color: var(--on-accent); border-color: var(--accent2); }
 
-/* ---- 数据视图 ---- */
+
 .data-view { display: grid; grid-template-columns: 1.3fr 1fr; gap: 16px; height: 100%; width: 100%; min-height: 0; padding: 16px; box-sizing: border-box; }
 @media (max-width: 820px) { .data-view { grid-template-columns: 1fr; } }
 .data-graph, .data-algos { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); padding: 14px; overflow: auto; min-height: 0; }
@@ -358,7 +353,7 @@
 .algo-notes li { font-size: 12px; color: var(--soft); line-height: 1.7; }
 .algo-notes li::marker { color: var(--accent2); }
 
-/* 谢幕遮罩 */
+
 .curtain { position: absolute; inset: 0; z-index: 25; display: grid; place-items: center; background: rgba(15, 17, 28, 0.72); animation: curtainIn 0.4s ease; pointer-events: auto; }
 @keyframes curtainIn { from { opacity: 0; } to { opacity: 1; } }
 .curtain-box { text-align: center; color: #fff; display: flex; flex-direction: column; align-items: center; gap: 8px; }
@@ -370,7 +365,7 @@
 .curtain-ghost { display: inline-flex; align-items: center; gap: 5px; border: 1px solid rgba(255,255,255,0.35); background: transparent; color: #fff; border-radius: 100px; padding: 10px 18px; font-size: 13px; font-weight: 600; cursor: pointer; }
 .curtain-ghost:hover { background: rgba(255,255,255,0.12); }
 
-/* 假设弹层 */
+
 .assume-pop { position: absolute; inset: 0; background: rgba(0,0,0,0.35); display: grid; place-items: center; z-index: 30; }
 .assume-pop-body { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 18px; max-width: 340px; box-shadow: var(--shadow); }
 .assume-pop-title { font-weight: 700; margin-bottom: 6px; }

@@ -85,7 +85,6 @@ it("切换模式关闭已展开的补全菜单并保留输入内容", async () =
     useDismissSkillSuggestionsOnModeChange(editor)
     return null
   }
-  // 与内置 Web 一样：渲染模式经聊天环境传给富输入
   function Harness() {
     const [renderMode, setRenderMode] = useState<ChatEnvironment["renderMode"]>("developer")
     setMode = setRenderMode

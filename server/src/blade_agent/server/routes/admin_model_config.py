@@ -172,7 +172,6 @@ class ModelConfigCollectionResponse(BaseModel):
     providers: list[ProviderConfigResponse] = Field(default_factory=list)
     active_provider_id: str = "default"
     items: list[ModelConfigResponse]
-    # 方言选项由后端下发，界面不再硬编码，避免与规则表漂移。
     dialects: list[DialectOptionResponse] = []
     default_model_id: str
     default_source: str
@@ -268,8 +267,6 @@ class ModelDetailsInput(BaseModel):
     def normalize_reasoning_effort_map(
         cls, value: dict[str, str | None]
     ) -> dict[str, str | None]:
-        # 配置 JSON 中的 null 和界面手工输入的 "null" 都表示不支持，
-        # 不能把字符串 "null" 当作真实 effort 发给 Provider。
         return {
             level: (
                 None
@@ -471,8 +468,6 @@ def _entry_response(
                 else aliases.get(item.wire_model, item.wire_model)
             ),
             display_name=(override.display_name if override is not None else ""),
-            # 管理表单保存管理员的启用意图；是否能进入聊天列表由
-            # chat_availability 单独表达。重新启用文本能力后可自动恢复。
             enabled=item.configured_enabled,
             chat_availability=item.chat_availability,
             disabled_reason=item.disabled_reason,
@@ -642,8 +637,6 @@ def _model_override_from_body(
             if item.route_id != resolved_config_id
         ),
     )
-    # 判定“目录模型还是自定义模型”要用与页面加载一致的凭据读目录，
-    # 否则 current_user Provider 下同一个模型会被匿名目录误判为自定义。
     gateway_item = catalog_service.get(
         settings_without_model,
         user_auth=user_auth,
@@ -663,8 +656,6 @@ def _model_override_from_body(
         if gateway_item is not None
         else "unknown"
     )
-    # 未检测（unknown）不是不可用：手动填写或已有配置的模型可以先启用，
-    # 只有探测明确判定不支持/不健康时才由系统阻止使用。
     enabled = body.enabled and availability not in {"unsupported", "unhealthy"}
     manually_disabled = existing is not None and existing.enabled and not body.enabled
     return RuntimeModelOverride(
@@ -750,7 +741,6 @@ def _model_override_from_body(
         send_tool_choice=body.send_tool_choice,
         tool_choice=body.tool_choice or None,
         extra_body=body.extra_body or None,
-        # 探测留痕由自动测试写入，编辑表单不应把它清掉。
         probed_at=existing.probed_at if existing else None,
         probe_summary=existing.probe_summary if existing else None,
     )
@@ -867,30 +857,17 @@ def _save_and_apply(
     default_model, _ = resolve_platform_default(settings, catalog)
     if not default_model:
         if catalog.models and not any(item.chat_available for item in catalog.models):
-            # 目录可能只包含 Batch-only 或刚被探针判定为不可聊天的模型。
-            # 管理配置仍需保存，但不能把空模型集合应用到正在运行的 Engine。
             with config_apply_lock("model"):
                 store.save_settings(settings)
-            # 这条分支同样存了库，所以同样要通知。本 worker 的 Engine 没换
-            # （没有可用模型可装）不等于其他 worker 无事可做：_save_and_apply
-            # 开头已经清掉了本进程的 text-only 标记，不通知的话其余 worker 的
-            # 旧结论还留着。判据是"库变没变"，不是"Engine 换没换"。
             publish_reload("model")
             return settings, catalog
         raise HTTPException(
             status_code=422,
             detail="模型服务没有返回可用模型，请检查连接后重试",
         )
-    # 和收到的重载共用一把锁。不共用的话，本 worker 上一个还卡在目录刷新里的
-    # 重载会在这次保存之后把**旧**快照装上去，而那次保存的扇出不发给自己，
-    # 于是本 worker 一直停在旧配置上（见 config_apply_lock 的注释）。
     with config_apply_lock("model"):
         apply_runtime_model_settings(engine, settings, catalog)
         store.save_settings(settings)
-    # 本进程已经装好了，但多 worker 下另外几个进程还拿着启动时那份：不通知它们，
-    # 新加的 Provider 在它们眼里不存在，用户被分过去就是 404（#1645）。
-    # 必须在存库之后——它们收到通知后自己回库里读。投递放在锁外：它最长是一个
-    # 超时，占着锁只会白白挡下别人发来的重载。
     publish_reload("model")
     return settings, catalog
 

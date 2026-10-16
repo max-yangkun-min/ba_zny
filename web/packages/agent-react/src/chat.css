@@ -1,9 +1,3 @@
-/*
- * 聊天组件共用的非 Tailwind 规则（Markdown 排版、入场动画、扫光）。内置 Web 与插件经 agent/style.css
- * 引入这一份；<blade-chat> 与 npm 样式由 scripts/gen-embed-styles.mjs 放进 blade-chat-overrides 层。
- * 只写聊天组件自己用到的规则，页面级补丁不放这里。
- */
-
 [data-theme="light"] .prose-invert {
   --tw-prose-body: hsl(var(--foreground));
   --tw-prose-headings: hsl(var(--foreground));
@@ -25,9 +19,7 @@
   color: hsl(var(--primary));
 }
 
-/* --- chat markdown density: 收紧块间距，避免松散 ---------------- */
-/* typography 插件默认 p/li/heading 外边距偏大（1.25em/0.5em），聊天里读起来太松。
-   plain 选择器特异性高于插件的 :where()，可直接覆盖。 */
+
 .chat-prose p {
   margin-top: 0.5em;
   margin-bottom: 0.5em;
@@ -85,12 +77,7 @@
   margin-bottom: 1.2em;
 }
 
-/* 未闭合的加粗/斜体/行内代码，在闭合符真正到达前先按最终标签
- * 渲染、只用透明度标出"待确认"——内容和标签结构全程不变，闭合符到达后
- * 这条规则自然不再匹配，恢复完全不透明，DOM 节点没有被替换过。这个属性
- * 只由 MarkdownRenderer 引擎自己产出，不区分调用方用的是哪套 prose 外壳
- * （`.chat-prose`/`.prose`/`.lite-chat-markdown`/无外壳），不按外壳类名
- * 逐个补，直接全局生效。 */
+
 [data-markdown-pending="true"] {
   opacity: 0.6;
 }
@@ -108,7 +95,7 @@
   overflow-x: auto;
 }
 
-/* Message entrance animation */
+
 @keyframes msg-in {
   from {
     opacity: 0;
@@ -124,7 +111,7 @@
   animation: msg-in 0.15s ease-out forwards;
 }
 
-/* Running-state sweep, borrowed from deepseek-harness's ReasoningRow. */
+
 .status-sweep::after {
   content: "";
   position: absolute;
@@ -153,7 +140,7 @@
   }
 }
 
-/* 流式等待的扫光文字（ai-elements/shimmer.tsx） */
+
 @keyframes blade-shimmer-sweep {
   from {
     background-position: 100% center;

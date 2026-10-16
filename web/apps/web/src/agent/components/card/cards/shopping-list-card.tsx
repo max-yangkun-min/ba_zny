@@ -39,7 +39,6 @@ export function ShoppingListCard({ card }: CardComponentProps) {
 
   return (
     <div className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 shadow-sm">
-      {/* 卡片标题 */}
       <div className="mb-4 flex items-center justify-between">
         {card.title && (
           <h3 className="text-lg font-semibold text-[hsl(var(--foreground))]">{card.title}</h3>
@@ -49,7 +48,6 @@ export function ShoppingListCard({ card }: CardComponentProps) {
         </span>
       </div>
 
-      {/* 商品列表 */}
       <div className="mb-4 space-y-3">
         {payload.items.map((item, index) => (
           <div
@@ -97,7 +95,6 @@ export function ShoppingListCard({ card }: CardComponentProps) {
         ))}
       </div>
 
-      {/* 总价信息 */}
       <div className="border-t border-[hsl(var(--border))] pt-3">
         <div className="flex items-center justify-between">
           <span className="font-medium text-[hsl(var(--foreground))]">总计</span>

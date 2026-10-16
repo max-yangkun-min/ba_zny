@@ -14,12 +14,6 @@ import { cn } from "@/lib/utils"
 import { Button } from "@blade-hq/ui/composites/button"
 import { Tabs, TabsList, TabsTrigger } from "@blade-hq/ui/composites/tabs"
 
-/**
- * 应用市场页：两个选项卡区分来源——「市场应用」是 blade-os 市场目录
- * （经 ba server 只读转发，未接入 blade-os 时整卡不展示），「自有应用」
- * 是当前账号发布的应用（本地台账，不依赖 blade-os）。只做浏览和打开，
- * 下线/统计留在「管理已发布应用」（/apps），安装到桌面留在 blade-os。
- */
 export function AppsMarketPage() {
   return (
     <main className="h-full min-w-0 overflow-y-auto bg-background">
@@ -49,8 +43,6 @@ type SourceTab = "market" | "own"
 export function AppsMarketContent() {
   const [, navigate] = useLocation()
   const osEnabled = useRuntimeFeaturesStore((state) => state.osEnabled)
-  // osEnabled 由 /api/config 异步填充，直达本页时首帧可能还是 false——默认 tab
-  // 用派生值，用户没点过就跟着 osEnabled 走，点过以用户选择为准。
   const [userTab, setUserTab] = useState<SourceTab | null>(null)
   const tab: SourceTab = userTab ?? (osEnabled ? "market" : "own")
   const [keyword, setKeyword] = useState("")
@@ -110,7 +102,6 @@ export function AppsMarketContent() {
   )
 }
 
-/** tabler 图标 ba 侧不装依赖，统一降级成同色系色块 + 名称首字符。 */
 const ICON_BACKGROUNDS: Record<string, string> = {
   blue: "bg-sky-600",
   green: "bg-emerald-600",
@@ -138,7 +129,6 @@ function MarketIcon({ listing }: { listing: MarketListing }) {
   )
 }
 
-/** 300ms 防抖：搜索词透传服务端 q（上游在截断前过滤），避免只筛到前 200 条快照。 */
 function useDebouncedValue(value: string, delayMs = 300): string {
   const [debounced, setDebounced] = useState(value)
   useEffect(() => {
@@ -168,8 +158,6 @@ function MarketListingsGrid({ keyword }: { keyword: string }) {
 
   const openListing = async (listing: MarketListing) => {
     setOpeningId(listing.id)
-    // 先同步开窗再异步取地址：window.open 放在 await 之后会超出浏览器的
-    // 用户手势窗口，被当弹窗拦截且无任何提示。
     const popup = window.open("about:blank", "_blank")
     if (popup) popup.opener = null
     try {
@@ -215,8 +203,6 @@ function MarketListingsGrid({ keyword }: { keyword: string }) {
   return (
     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
       {listings.map((listing) => {
-        // 上游已带 available（背后服务是否 running），停掉的应用直接渲染成
-        // 不可点，别先开一个空白窗再告诉用户不可用。
         const openable = listing.available !== false
         return (
         <button
@@ -324,8 +310,6 @@ function OwnAppsGrid({ keyword, onManage }: { keyword: string; onManage: () => v
 
 function OwnAppCard({ app }: { app: PublishedApp }) {
   const url = resolveAppUrl(app.url)
-  // 判定与 PublishedAppsPage 的 disabledLink 一致：非运行中不给打开；
-  // blade-os 部署被删后 url 可能为空，点了会开出一份当前页面。
   const openable = app.status === "running" && Boolean(url)
   const cardClass =
     "group flex flex-col gap-3 rounded-xl border border-border bg-card p-[18px] text-left transition-colors"

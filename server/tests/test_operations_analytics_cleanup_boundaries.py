@@ -55,7 +55,7 @@ async def test_cancel_during_runtime_drop_finishes_every_cleanup_stage(tmp_path,
     await asyncio.wait_for(entered.wait(), 3)
     task.cancel()
     await asyncio.sleep(0)
-    task.cancel()  # Repeated shutdown cancellation still cannot split cleanup.
+    task.cancel()
     assert not task.done()
     release.set()
     with pytest.raises(asyncio.CancelledError):

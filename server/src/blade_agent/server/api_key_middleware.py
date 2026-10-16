@@ -63,12 +63,7 @@ _AUTH_WHITELIST: tuple[str, ...] = (
     "/api/health",
     "/api/version",
     "/api/frontend_config",
-    # Published applications report anonymous page views without the author's
-    # session credentials; the collector validates the public app identity.
     "/api/app-runtime/v1/events",
-    # 大文件中转：daemon 另开一条 HTTP 连接搬数据，它手上只有控制连接下发的一次性
-    # 票据，没有用户的 API key。票据与单次传输绑定、不可猜、会过期，是这条通道的
-    # 全部凭据——端点自己校验，不走这层。
     "/api/daemon/transfers",
 )
 """这些路径上跳过 API key 解析，由各自原有的鉴权 / 公开策略处理。"""
@@ -161,9 +156,6 @@ class ApiKeyAuthMiddleware(BaseHTTPMiddleware):
         if token is None or not token.startswith(KEY_PREFIX):
             return await call_next(request)
 
-        # v3 PAT：blade-oauth 中心化校验 + 即时 provision。验签后再查吊销表：
-        # blade-oauth 身份 PAT 不在本地表 → 纯无状态放行；
-        # 用户自助创建的本地 key 落表，被吊销则拒、活跃则同时记 last_used。
         if token.startswith(KEY_V3_PREFIX):
             try:
                 require_current_user_key(token, self._store)
@@ -185,8 +177,6 @@ class ApiKeyAuthMiddleware(BaseHTTPMiddleware):
             record = self._store.lookup_by_plaintext(token)
             request.state.api_key_user = user
             request.state.api_key_token = token
-            # v3 PAT 是 BO 验签过的完整身份，admin claims 必须原样带下去——
-            # 裁成 {sub,email} 的话，BO 管理员用 PAT 访问会被判成普通用户。
             request.state.api_key_claims = claims_to_dict(claims)
             if record is not None:
                 request.state.api_key_record = record

@@ -1,6 +1,5 @@
 import type { TabInfo } from "./browser-api"
 
-// 清晰度档位（存 localStorage）。'auto'=自适应，数字=固定 JPEG 质量。
 export type Quality = number | "auto"
 export const QKEY = "blade.browser.quality"
 export const QUALITY_OPTS: { label: string; value: Quality }[] = [
@@ -48,10 +47,6 @@ export function buildControllerId() {
   return `browser-mirror-${Date.now()}-${Math.random().toString(36).slice(2)}`
 }
 
-// 接管期间把 controller id 存进 sessionStorage 的 key——只在这个标签页内、
-// 刷新前有效（跟 sessionStorage 本身的生命周期一致）。见 controllerIdRef 的
-// 注释：这是为了让刷新页面后的重新挂载能认出"这可能是上一个实例留下的、
-// 没来得及释放的租约"。
 export function controllerStorageKey(sessionId: string) {
   return `blade-browser-mirror-controller:${sessionId}`
 }
@@ -75,7 +70,6 @@ export function isPageReload(): boolean {
   }
 }
 
-// browserd 自带导航主页的 URL 形如 http://127.0.0.1:<port>/home；地址栏显示为空。
 export function isHomeUrl(u: string): boolean {
   return /^https?:\/\/127\.0\.0\.1:\d+\/home$/.test(u)
 }

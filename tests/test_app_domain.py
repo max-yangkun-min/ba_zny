@@ -67,12 +67,10 @@ def test_published_app_url_slugs_decorative_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("BLADE_APP_DOMAIN", "app.localhost")
-    # 英文名转 slug
     assert (
         app_domain.published_app_url("My Cool App!", "k3m9x2ab")
         == "http://my-cool-app-k3m9x2ab.app.localhost"
     )
-    # 全中文名 slug 为空 → 直接使用 short_id(路由只认 short_id,前缀只是装饰)
     assert (
         app_domain.published_app_url("我的应用", "k3m9x2ab")
         == "http://k3m9x2ab.app.localhost"
@@ -86,7 +84,6 @@ def test_published_app_url_requires_short_id(monkeypatch: pytest.MonkeyPatch) ->
 
 def test_sandbox_port_from_host_roundtrips(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("BLADE_APP_DOMAIN", "app.localhost:81")
-    # sandbox_port_url 的主机名部分反解回端口(URL 里的 :81 是 nginx 端口,不参与)
     assert (
         app_domain.sandbox_port_from_host("21000-2026-0818-0350-gm5p58zq-test.app.localhost")
         == 21000
@@ -97,11 +94,8 @@ def test_sandbox_port_from_host_rejects_non_matching(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("BLADE_APP_DOMAIN", "app.localhost:81")
-    # 已发布应用形态(没有 -test)不算沙盒端口
     assert app_domain.sandbox_port_from_host("my-app-k3m9x2ab.app.localhost") is None
-    # 别的域名
     assert app_domain.sandbox_port_from_host("21000-s-test.other.localhost") is None
-    # 端口段不是数字
     assert app_domain.sandbox_port_from_host("abc-s-test.app.localhost") is None
 
 
@@ -116,9 +110,7 @@ def test_is_app_host(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("BLADE_APP_DOMAIN", "https://apps.example.com:81/")
     assert app_domain.is_app_host("3000-s1-test.apps.example.com")
     assert app_domain.is_app_host("My-App-K3M9X2AB.apps.example.com.")
-    # 不带装饰前缀的已发布应用就是裸 short_id
     assert app_domain.is_app_host("k3m9x2ab.apps.example.com")
-    # 域名本身、别的域、只是前缀像都不算
     assert not app_domain.is_app_host("apps.example.com")
     assert not app_domain.is_app_host("agent.example.com")
     assert not app_domain.is_app_host("evil-apps.example.com")
@@ -137,7 +129,6 @@ def test_platform_services_share_the_app_domain(
     for name in ("agent", "os", "hub", "oauth", "gitea", "llm"):
         assert not app_domain.is_app_host(f"{name}.dev003.example.com"), name
     assert not app_domain.is_app_host("dev003.example.com")
-    # 应用侧不受影响
     assert app_domain.is_app_host("21070-2026-0920-0717-abc-test.dev003.example.com")
     assert app_domain.is_app_host("app-chronometer-0tle0pkc.dev003.example.com")
     assert app_domain.is_app_host("0tle0pkc.dev003.example.com")
@@ -154,7 +145,6 @@ def test_platform_staging_host_is_not_a_sandbox(
     assert not app_domain.is_app_host("agent-test.dev003.example.com")
     assert not app_domain.is_app_host("hub-test.dev003.example.com")
     assert not app_domain.is_app_host("test.dev003.example.com")
-    # 端口号超范围的也不是沙盒生成得出来的
     assert not app_domain.is_app_host("99999-s1-test.dev003.example.com")
     assert app_domain.is_app_host("21070-s1-test.dev003.example.com")
     assert app_domain.is_app_host("1-s1-test.dev003.example.com")
@@ -193,7 +183,6 @@ def test_published_domain_separate_from_preview_domain(
     monkeypatch.setenv("BLADE_PUBLISHED_APP_DOMAIN", "https://example.site")
     assert app_domain.published_app_domain() == "example.site"
     assert app_domain.published_app_scheme() == "https"
-    # 预览仍在预览域,发布走发布域
     assert (
         app_domain.sandbox_port_url(3000, "s1")
         == "https://3000-s1-test.apps.example.com"
@@ -202,12 +191,10 @@ def test_published_domain_separate_from_preview_domain(
         app_domain.published_app_url("My App", "k3m9x2ab")
         == "https://my-app-k3m9x2ab.example.site"
     )
-    # 两个域下形如应用地址的子域都算应用页面
     assert app_domain.is_app_host("3000-s1-test.apps.example.com")
     assert app_domain.is_app_host("my-app-k3m9x2ab.example.site")
     assert not app_domain.is_app_host("example.site")
     assert not app_domain.is_app_host("agent.example.site")
-    # 沙盒端口反解只认预览域
     assert app_domain.sandbox_port_from_host("3000-s1-test.example.site") is None
 
 
@@ -228,7 +215,6 @@ def test_invalid_published_domain_does_not_fall_back_to_preview_domain(
     monkeypatch.setenv("BLADE_PUBLISHED_APP_DOMAIN", "htps://example.site")
     assert app_domain.published_app_domain() is None
     assert app_domain.published_app_url("x", "k3m9x2ab") is None
-    # 只有空白值才回退
     monkeypatch.setenv("BLADE_PUBLISHED_APP_DOMAIN", "   ")
     assert app_domain.published_app_domain() == "apps.example.com"
 

@@ -285,14 +285,11 @@ def test_registered_home_lookup_uses_nearest_parent_without_enumerating_users(tm
         def __iter__(self):
             iterator = super().__iter__()
             yield next(iterator)
-            # Deterministically reproduce another request registering a home
-            # between two iterations, as observed in the 300-user load.
             self.add(tmp_path / "concurrently-added")
             yield from iterator
 
     outer = tmp_path / "users"
     home = outer / "alice"
-    # A parent may itself be registered; the closest home must own the path.
     monkeypatch.setattr(paths, "_registered_user_homes", GrowingHomes([outer, home]))
     assert paths._registered_user_home_for(home / "documents" / "nested") == home
     paths.register_user_home_path(outer / "bob")

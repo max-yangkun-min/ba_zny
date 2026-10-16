@@ -33,7 +33,6 @@ function newPreferences(identity: unknown) {
 let preferences = newPreferences(null)
 const deliveredKeys = new Set<string>()
 
-/** Called only after the host has confirmed identity; null disables delivery. */
 export function setTaskNotificationIdentity(identity: unknown): void {
   if (preferences.identity === identity) return
   preferences = newPreferences(identity)
@@ -63,15 +62,12 @@ export function loadTaskNotificationPrefs(): Promise<void> {
   const state = preferences
   if (state.identity === null) return Promise.resolve()
   warmAudioOnce()
-  // Each channel owns its request: an optional system preference must never
-  // delay or discard the core opt-in. Defer calls to catch sync failures too.
   if (!state.loaded && !state.pending) {
     state.pending = Promise.resolve().then(() => readStartupPreference(TASK_NOTIFY_PREF_KEY)).then((value) => {
       if (preferences !== state) return
       if (!state.configured.has("enabled")) state.enabled = value !== "false"
       state.loaded = true
     }).catch(() => {
-      // Retry on the next event, without bypassing an unknown saved opt-out.
     }).finally(() => { state.pending = null })
   }
   if (!state.systemLoaded && !state.systemPending) {
@@ -80,13 +76,11 @@ export function loadTaskNotificationPrefs(): Promise<void> {
       if (!state.configured.has("system")) state.system = value === "true"
       state.systemLoaded = true
     }).catch(() => {
-      // In-app delivery remains available; unknown system preferences stay off.
     }).finally(() => { state.systemPending = null })
   }
   return state.pending ?? Promise.resolve()
 }
 
-/** 系统级通知的前置条件：HTTPS/localhost 安全上下文 + 非扩展页面 + 浏览器支持。 */
 export function isSystemNotifySupported(): boolean {
   return (
     typeof window !== "undefined" &&
@@ -124,7 +118,6 @@ export function notifyTaskEvent(args: {
   })
 }
 
-// activeSessionId may outlive the chat page, so Web must check the route too.
 function isViewingSession(sessionId: string): boolean {
   if (document.hidden) return false
   if (window.location.protocol === "chrome-extension:") {
@@ -150,7 +143,6 @@ function deliverTaskEvent(args: {
     deliveredKeys.add(args.dedupeKey)
   }
 
-  // Mark the event above as handled even when the user has already seen it.
   if (args.kind === "completed" && isViewingSession(args.sessionId)) return
 
   const sessionLabel = target.title
@@ -188,7 +180,6 @@ function navigateToTarget(target: string): void {
   }
 }
 
-// ---- 标题闪烁 + favicon 角标 ----
 
 let savedTitle: string | null = null
 let flashTimer: number | null = null
@@ -273,12 +264,10 @@ function restoreChrome(): void {
   }
 }
 
-// ---- 提示音 ----
 
 let audioCtx: AudioContext | null = null
 let audioWarmed = false
 
-// AudioContext 需要一次用户手势才能真正出声；在首个 pointerdown 上预热。
 function warmAudioOnce(): void {
   if (typeof document === "undefined" || audioWarmed) return
   audioWarmed = true
@@ -289,7 +278,6 @@ function warmAudioOnce(): void {
         audioCtx ??= new AudioContext()
         void audioCtx.resume().catch(() => {})
       } catch {
-        // 无音频设备或被策略禁用：静默跳过提示音。
       }
     },
     { once: true },
@@ -319,11 +307,9 @@ function chime(): void {
       osc.stop(t0 + 0.16)
     }
   } catch {
-    // 音频不可用时提醒的其余通道不受影响。
   }
 }
 
-// ---- 系统级通知 ----
 
 function fireSystemNotification(
   sessionLabel: string,
@@ -347,6 +333,5 @@ function fireSystemNotification(
       notification.close()
     }
   } catch {
-    // 某些运行环境（扩展页、被策略禁用）构造会抛错，静默降级为站内提醒。
   }
 }

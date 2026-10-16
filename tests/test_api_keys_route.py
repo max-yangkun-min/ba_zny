@@ -90,10 +90,6 @@ def test_mock_pat_can_be_verified_without_shared_registry() -> None:
     assert claims["email"] == "shared@example.com"
     assert claims["typ"] == "pat"
 
-# ---------------------------------------------------------------------------
-# REST 层：/api/user/api-keys/*
-# ---------------------------------------------------------------------------
-
 
 def test_post_returns_plaintext_and_masked_consistent(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
@@ -107,7 +103,6 @@ def test_post_returns_plaintext_and_masked_consistent(tmp_path: Path) -> None:
     assert body["key"]["name"] == "laptop"
     assert body["key"]["masked"].startswith("sk-blade-")
     assert body["key"]["last_used_at"] is None
-    # masked 必须能拼回 plaintext 的前 12 + 后 4
     prefix, suffix = body["key"]["masked"].split("...")
     assert body["plaintext"].startswith(prefix)
     assert body["plaintext"].endswith(suffix)
@@ -180,9 +175,7 @@ def test_list_returns_keys_created_for_this_user(tmp_path: Path) -> None:
     resp = client.get("/api/user/api-keys/", headers=_casdoor_auth("u1"))
     assert resp.status_code == 200
     names = {item["name"] for item in resp.json()}
-    # mock 模式下同一用户只有一条固定 key，列表里只有手动建的 a
     assert names == {"a"}
-    # 不应泄露 u2 的 key
     assert "u2-key" not in names
 
 
@@ -234,8 +227,6 @@ def test_delete_removes_from_list(tmp_path: Path) -> None:
 
 def test_delete_allows_last_api_key(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
-    # 新模型下空 key 状态合法（身份令牌由 blade-oauth v3 PAT 提供），
-    # 因此允许吊销最后一个本地 key（泄露的唯一 key 必须能撤销）。
     created = client.post(
         "/api/user/api-keys/", headers=_casdoor_auth("u1"), json={"name": "only"}
     ).json()
@@ -283,7 +274,6 @@ def test_quota_enforcement_returns_409_in_real_mode(tmp_path: Path, monkeypatch)
 
     monkeypatch.setattr(deps, "_issue_blade_oauth_pat", fake_issue)
     headers = _casdoor_auth("u1")
-    # 无自动建 key，手工造满 20 个上限
     for i in range(20):
         assert (
             client.post(
@@ -343,14 +333,8 @@ def test_mock_user_reuses_fixed_key_after_delete(tmp_path: Path) -> None:
     assert body["key"]["name"] == "recreated"
 
 
-# ---------------------------------------------------------------------------
-# Middleware 层：Bearer sk-blade-... 解析
-# ---------------------------------------------------------------------------
-
-
 def _provision_user_and_key(client: TestClient, user_id: str) -> tuple[str, str]:
     """先用 casdoor 登录建用户，再直接造一个 v3 key 返回 plaintext。"""
-    # 触发 provisioner 把用户写入 users 表
     resp = client.get("/api/user/api-keys/", headers=_casdoor_auth(user_id))
     assert resp.status_code == 200
     plaintext = get_auth().issue_personal_access_token(
@@ -369,7 +353,7 @@ def test_skill_store_stats_uses_user_scoped_v3_pat(tmp_path: Path, monkeypatch) 
     """下游 Skill Registry 调用使用 user-scoped 的 v3 PAT（get_registry_pat_for_user
     即时签发），而非 cookie JWT 或 service token。"""
     client = _make_client(tmp_path)
-    cookie_headers = _casdoor_auth("u1")  # 触发 provisioner 建用户 + casdoor 绑定
+    cookie_headers = _casdoor_auth("u1")
 
     captured: dict[str, str | None] = {}
 
@@ -393,7 +377,6 @@ def test_blade_cli_env_mints_v3_pat_when_no_local_key(tmp_path: Path) -> None:
     """v3/JWT 用户本地没有任何 key（不再自动建）；沙盒 CLI env 应即时签发一枚
     临时 v3 PAT 注入 BLADE_API_TOKEN，保证沙盒内 blade CLI 能回调本服务。"""
     client = _make_client(tmp_path)
-    # 触发 provisioner 写入 users + casdoor 绑定
     assert (
         client.get("/api/user/api-keys/", headers=_casdoor_auth("u1")).status_code
         == 200
@@ -485,7 +468,6 @@ def test_authenticated_request_replaces_stale_runtime_pat_for_background_tasks(
     fresh = f"{KEY_V3_PREFIX}{'b' * 32}"
     store.sync_runtime_pat("user-1", stale)
     monkeypatch.setattr(deps, "_fetch_runtime_pat", lambda *_args, **_kwargs: fresh)
-    # 新启动的 runner 上 monotonic 可能小于同步 TTL；没有时间戳不能被当成刚同步。
     monkeypatch.setattr(deps.time, "monotonic", lambda: 60.0)
 
     assert (
@@ -725,7 +707,6 @@ def test_bearer_api_key_authenticates_user(tmp_path: Path) -> None:
 
     resp = client.get("/api/user/api-keys/", headers=_bearer(plaintext))
     assert resp.status_code == 200
-    # 用 API key 进来也应该能列到自己的 key
     items = resp.json()
     assert any(item["name"] == "test-key" for item in items)
 
@@ -762,7 +743,6 @@ def test_revoked_local_v3_key_returns_401_with_revoked(tmp_path: Path) -> None:
 
     deps.get_api_key_store().revoke("u1", created["key"]["id"])
 
-    # 本地 v3 key 验签虽过，但吊销表命中 → 401（区别于无状态的 blade-oauth 身份 PAT）
     resp = client.get("/api/user/api-keys/", headers=_bearer(plaintext))
     assert resp.status_code == 401
     assert resp.json()["detail"] == "api key revoked"
@@ -793,7 +773,6 @@ def test_bearer_api_key_takes_precedence_over_casdoor(tmp_path: Path) -> None:
     """
     client = _make_client(tmp_path)
     _, owner_key = _provision_user_and_key(client, "u_owner")
-    # 直接用 owner_key 调用 list，期望看到的是 owner 的 key 列表
     resp = client.get("/api/user/api-keys/", headers=_bearer(owner_key))
     assert resp.status_code == 200
     items = resp.json()
@@ -803,7 +782,6 @@ def test_bearer_api_key_takes_precedence_over_casdoor(tmp_path: Path) -> None:
 def test_non_sk_blade_bearer_falls_through_to_casdoor(tmp_path: Path) -> None:
     """前缀不是 sk-blade- 的 Bearer 应继续走 SDK 鉴权（casdoor JWT）。"""
     client = _make_client(tmp_path)
-    # 用 casdoor token 走完整流程 → 必须成功
     resp = client.get("/api/user/api-keys/", headers=_casdoor_auth("u1"))
     assert resp.status_code == 200
 
@@ -812,7 +790,6 @@ def test_whitelisted_path_bypasses_api_key_check(tmp_path: Path) -> None:
     """白名单上的路径（如 /api/healthz）即使带乱七八糟的 Bearer 也不影响响应。"""
     client = _make_client(tmp_path)
     resp = client.get("/api/healthz", headers=_bearer("sk-blade-junk"))
-    # /api/healthz 是公开路径；只要不是 401 即说明 middleware 没干预
     assert resp.status_code != 401
 
 
@@ -820,7 +797,6 @@ def test_last_used_buffered_and_flushed(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     record_id, plaintext = _provision_user_and_key(client, "u1")
 
-    # 调用一次成功请求 → buffer 里应有这个 key_id
     resp = client.get("/api/user/api-keys/", headers=_bearer(plaintext))
     assert resp.status_code == 200
 
@@ -910,7 +886,6 @@ def test_restoring_a_user_created_key_leaves_it_deletable(tmp_path: Path) -> Non
     restored = store.lookup_by_plaintext(manual)
     assert restored is not None
     assert restored.managed is False, "被标成 managed 之后用户就删不掉了"
-    # 还能正常删掉
     store.revoke("user-1", restored.id)
     assert store.first_active_v3_plaintext("user-1") is None
 
@@ -929,7 +904,6 @@ def test_runtime_pat_sync_keeps_a_single_managed_row_after_readopting(tmp_path: 
     store.revoke_by_ids([old_record.id])
     store.sync_runtime_pat("user-1", newer)
 
-    # blade-oauth 回滚后又下发了旧的那枚
     store.sync_runtime_pat("user-1", old)
 
     active = [k for k in store.list_active("user-1") if k.managed]

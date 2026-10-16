@@ -16,7 +16,6 @@ class _Facade(ForkResumeMixin):
         self.runner = port
 
 
-
     def _get_existing_modern_session(self, sid):
         return SimpleNamespace(id=sid, user_id="u", model=None)
 
@@ -104,10 +103,6 @@ async def test_dispatch_preserves_declared_context_and_keeps_secrets_outside_inp
     await facade._chat("s", "work")
     request = port.submit.call_args.args[0]
     assert "topic_asset_refs" not in request.input and "topic_asset_note" not in request.input
-
-
-# Plain child answers are selected by Go controls in the adapter, rather than a
-# second Python DAG scanner; real transport coverage is in adapter_admission.
 
 
 @pytest.mark.asyncio

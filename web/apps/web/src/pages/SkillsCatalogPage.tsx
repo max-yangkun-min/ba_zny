@@ -7,13 +7,6 @@ import { toast } from "sonner"
 import { storeSkillCards, type SkillCardModel } from "@/lib/skill-cards"
 import { cn } from "@/lib/utils"
 
-/**
- * 技能页：能力中心技能商店的目录（含未安装，条目带 is_installed）。
- * 内置 skill 是平台能力，不属于用户可见的技能概念，永远不出现在这里；
- * `/` 菜单（对话内调技能）不归这个页面管。管理与编辑留在技能编辑器。
- * 命名带 Catalog 是为了避开 components/studio/skills/SkillsPage.tsx（技能编辑
- * 会话落地页）这个既有的同名组件。
- */
 export function SkillsCatalogPage() {
   return (
     <main className="h-full min-w-0 overflow-y-auto bg-[hsl(var(--background))]">
@@ -53,15 +46,11 @@ export function SkillsCatalogContent() {
   }, [skills, keyword, installFilter])
 
   const loading = storeQuery.isPending
-  // 透传层用 ok=false 表达"没拿到结果"（上游失败/凭证缺失），和 HTTP 错误
-  // 同等对待；ok=true 的空列表就是真空商店，不再拿独立的 stats 请求二次
-  // 否决（那个请求自己挂了会把合法空态说成"连不上"）。
   const failed = storeQuery.isError || storeQuery.data?.ok === false
   const retryAll = () => {
     void storeQuery.refetch()
   }
 
-  // 点击未安装技能：先真的安装（hub star），成功后再进对话直接使用。
   const installMutation = useMutation({
     mutationFn: (skillId: string) => skillsApi.installStoreSkill(skillId),
   })
@@ -77,7 +66,6 @@ export function SkillsCatalogContent() {
     installMutation.mutate(skill.id, {
       onSuccess: () => {
         void queryClient.invalidateQueries({ queryKey: ["bladehub-store-skills"] })
-        // 已装技能的其他消费方（如 SolutionResourceView 的 30s 缓存）一起失效。
         void queryClient.invalidateQueries({ queryKey: ["bladehub-installed-skills"] })
         goChat(true)
       },

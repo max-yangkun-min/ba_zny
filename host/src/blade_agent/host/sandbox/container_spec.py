@@ -73,7 +73,6 @@ def build_sandbox_container_spec(
     )
 
 
-# P3 is an internal execution channel, separate from user dev-server ports.
 RUNNER_DAEMON_PORT = 9225
 
 

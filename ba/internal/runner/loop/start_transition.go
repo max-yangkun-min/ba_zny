@@ -15,8 +15,6 @@ type startTransitionServer interface {
 	CommitStartFiles(context.Context, serverapi.Lookup) error
 }
 
-// applyStartTransition runs only after claim admission. Rejected or unclaimed
-// requests cannot change mode, mark history deprecated, or rename artifacts.
 func applyStartTransition(ctx context.Context, handle *runner.RunHandle, server Server, lookup *serverapi.Lookup, spec *serverapi.RunSpec) error {
 	var input struct {
 		ModeOverride string          `json:"mode_override"`

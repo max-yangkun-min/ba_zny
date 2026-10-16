@@ -50,12 +50,6 @@ import {
   type WaterfallRecord,
 } from "./latency-waterfall/records"
 
-/**
- * 行容器对应的记录锚点。
- *
- * context 合并行会在每个 ContextEvent 上单独挂锚点（一行可能对应多个输入点），
- * 这里对它返回空串。
- */
 function rowListRecordId(row: DeveloperRow): string {
   const turn = row.turn
   if (!turn) return ""
@@ -217,9 +211,6 @@ function contextKindLabel(kind: string): string {
 }
 
 function ContextEvent({ turn, showRawContext }: { turn: TurnProjection; showRawContext: boolean }) {
-  // Raw context is useful for diagnosis, but it is still secondary to the
-  // conversation. Keep every newly mounted context block collapsed so the
-  // initial state is identical for streaming, history replay, and refresh.
   const [open, setOpen] = useState(false)
   const context = contextProjectionData(turn)
   if (!context) return null
@@ -245,19 +236,10 @@ function ContextEvent({ turn, showRawContext }: { turn: TurnProjection; showRawC
   )
 }
 
-/**
- * 一批上下文注入折叠成一行。会话首轮会一次注入十几个原子，逐条一行会把
- * 真正的对话挤出屏幕。
- *
- * 展开状态的 key 用组内第一条的 turn_id：流式时这一组会边到边变长，
- * key 里带数量或末条 id 会让用户展开的面板被收回去。
- */
 function ContextGroup({ turns, showRawContext }: { turns: TurnProjection[]; showRawContext: boolean }) {
   const [open, setOpen] = useState(false)
   const contexts = turns.map(contextProjectionData).filter((item) => item !== null)
   if (contexts.length === 0) return null
-  // 单条也走这个外壳，不在数量变化时换成 ContextEvent：流式时第二条到达会让
-  // 这一行的组件类型变掉，React 重挂 <details>，用户刚展开的行会被收起来。
   const group = getContextGroupDisplayState(contexts)
   return (
     <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)} className="group py-1.5">
@@ -361,41 +343,16 @@ function UserEvent({ turn }: { turn: TurnProjection }) {
   )
 }
 
-/**
- * 这个视图没有 use-stick-to-bottom，也没有 MessageList.tsx 那套 spacer
- * 顶置机制——纯粹是"贴底就跟着滚"。发消息那一刻内容还短，贴底自然落在
- * 视口靠上的位置；之后思考/工具调用/回复不断变长，贴底会一路把视口往下
- * 拽，观感上就是"发出去先到顶部，然后又弹到底部"，用户明确不想要这个
- * "弹下来"。
- *
- * isBusy（这一轮是不是还在生成/打字机节流还没追平）为 true 期间，新用户
- * 发言出现时改成把它滚到视口顶部附近，并且不再让下面的"贴底跟随"效果
- * 生效，直到这一轮彻底结束——结束时只是重新允许跟随，不主动弹到底部，
- * 停在哪就是哪，符合用户"到顶部就行，不用弹下去"的诉求。
- */
 function useDeveloperScroll(turns: TurnProjection[], isBusy: boolean) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const followBottom = useRef(true)
   const lastUserTurnIdRef = useRef<string | null>(null)
   const pinnedAnchorIdRef = useRef<string | null>(null)
-  /** 漂移纠正是不是曾经真的需要挪动过——只有"曾经需要、现在不需要了"这个
-   *  转折点才该释放顶置，不能只看"这一帧算出来要不要挪"：详见下面纠正
-   *  effect 里的说明。 */
   const pinDriftHeldRef = useRef(false)
-  /** 顶置期间我们自己最近一次把 scrollTop 纠正成了什么，用来在 onScroll 里
-   *  区分"这次 scroll 事件是不是我们自己刚才那次纠正的回声"——不是的话就是
-   *  用户在拖滚动条/键盘翻页，见下面 onScroll 里的说明。 */
   const pinnedScrollTopRef = useRef<number | null>(null)
   const latestTurn = turns.at(-1)
   useLayoutEffect(() => {
     if (!isBusy || !latestTurn || latestTurn.role !== "user") return
-    // 乐观发言被服务端确认时 turn_id 会从本地临时 id 换成正式 id（DOM 元素
-    // 没变,只是它的 id 属性变了）——pinnedAnchorIdRef 要跟着这个变化更新,
-    // 不然下面的漂移纠正 effect 会拿着一个已经不存在的旧 id 去找元素,直接
-    // 失效。但"是不是真的来了一条新发言、要不要重新走一遍建立顶置的流程
-    // （重置 followBottom、重新播放 scrollIntoView 动画）"不能用这个会变的
-    // turn_id 判断,要用确认前后不变的 client_render_id——不然每次确认都会
-    // 被误判成"新发言来了",把还在播的平滑滚动动画打断重放一次。
     pinnedAnchorIdRef.current = latestTurn.turn_id
     const stableId = latestTurn.client_render_id ?? latestTurn.turn_id
     if (lastUserTurnIdRef.current === stableId) return
@@ -407,24 +364,6 @@ function useDeveloperScroll(turns: TurnProjection[], isBusy: boolean) {
       .getElementById(`developer-entry-${latestTurn.turn_id}`)
       ?.scrollIntoView({ behavior: "smooth", block: "start" })
   }, [isBusy, latestTurn])
-  // 上面那次定位只是"这一刻"贴顶——这个视图没有虚拟列表，但历史很长时整段
-  // 未做窗口化的 turns 都要重新渲染，原生 scrollIntoView 的平滑动画、乐观
-  // 消息换成正式 turn_id 之类的时机都可能让锚点实际位置跟目标产生偏差，只
-  // 定位一次扛不住这些扰动。这里每次内容变化（含打字机节流的每一帧推进）
-  // 都重新核对一次锚点当前是否还贴着顶部，不是就直接纠正回去（不用动画,
-  // 避免连续纠正时反复播放动画），不依赖"只信第一次定位"这个脆弱假设。
-  //
-  // 但回复一旦长过一屏（比如一张大表格，生成耗时十几秒），锚点下方的内容
-  // 早早就填满/超出视口——这时候继续每帧都把 scrollTop 拽回锚点位置，
-  // 用户想手动往下滚看后面还在生成的内容会立刻被弹回去，观感就是"生成
-  // 过程中滑不下去、也不跟着生成节奏走"（跟 MessageList.tsx 那套 spacer
-  // 顶置机制曾经犯过的是同一个 bug：只有 spacerHeight 收到 0 才代表"回复
-  // 已经填满屏幕，顶置任务完成"，不是"这一帧算出来的漂移是不是 0"）。这里
-  // 用等价的量重新表达同一个判据：锚点纠正到位后,它下方还剩多少可滚动的
-  // 空间（scrollHeight - 纠正后的锚点 scrollTop）,如果已经够填满一屏
-  // （>= clientHeight）,说明不用再靠我们把锚点摁在原位——新长出来的内容
-  // 直接在下面继续长,当前视口看到的东西不会被打扰,用户想不想滚下去看
-  // 交给他自己。
   // biome-ignore lint/correctness/useExhaustiveDependencies: turns 只是用来在每次内容变化时重新触发这次核对，effect 内部并不直接读它。
   useLayoutEffect(() => {
     if (!isBusy || !pinnedAnchorIdRef.current) return
@@ -441,9 +380,6 @@ function useDeveloperScroll(turns: TurnProjection[], isBusy: boolean) {
       return
     }
     if (!pinDriftHeldRef.current) return
-    // 转折点：曾经需要靠纠正把锚点摁住，现在回复已经长到填满一屏了——
-    // 真正释放，把 pinnedAnchorIdRef 清空，让这个 effect 后续调用直接
-    // 在最前面短路，不用等到 isBusy 变 false 才停手。
     pinDriftHeldRef.current = false
     pinnedAnchorIdRef.current = null
     pinnedScrollTopRef.current = null
@@ -461,15 +397,6 @@ function useDeveloperScroll(turns: TurnProjection[], isBusy: boolean) {
     scrollRef.current.scrollTop = scrollRef.current.scrollHeight
   }, [turns])
   const onScroll = () => {
-    // 顶置生效期间不能让这里的几何判定覆盖 followBottom：发消息那一刻内容
-    // 还很短，"贴在顶部"和"贴在底部"在几何上几乎是同一个位置（都满足
-    // scrollHeight - scrollTop - clientHeight < 120）。上面 scrollIntoView
-    // 的平滑滚动动画本身也会连续触发 scroll 事件——不管是这个动画途中，还是
-    // 乐观消息被服务端确认换成正式 turn_id 后重新顶置那一次，只要这里不设
-    // 防护，就会在动画/服务端确认的过程中把 followBottom 悄悄改回 true，
-    // 下一次 turns 变化（哪怕只是新增一个"参考了历史经验"）就会被下面那个
-    // "贴底跟随" effect 拉走，观感上就是"顶到顶部又弹回去"。isBusy 期间只信
-    // 顶置自己的判断，不接受这里的被动几何推断。
     if (isBusy) {
       // 但"只信顶置自己的判断"不代表要把用户的手动滚动也吞掉——上面纠正
       // effect 只在内容变化时触发（ResizeObserver/turns 变化），拖滚动条、
@@ -495,12 +422,6 @@ function useDeveloperScroll(turns: TurnProjection[], isBusy: boolean) {
   return { scrollRef, onScroll }
 }
 
-/**
- * 把连续的 Context turn 合成一行，其余 turn 各占一行。
- *
- * 分组判定来自 agent-client 的 groupAdjacentContextRuns，三个展示面共用同一份，
- * 这里只负责排版。分隔线按「组」插一条，不是组内每条都插。
- */
 function buildDeveloperRows(rootTurns: TurnProjection[]): DeveloperRow[] {
   const runs = groupAdjacentContextRuns(
     rootTurns.map((turn) => (turn.kind === "context" ? turn.context_kind ?? "" : null)),
@@ -546,7 +467,6 @@ function toolsForTurn(turn: TurnProjection): Map<string, ToolCallInfo> {
   return toolCalls
 }
 
-/** Use the same saved evidence as the SDK views, across model requests in one user turn. */
 export function developerCitationsByTurn(
   rootTurns: TurnProjection[],
   children: ReadonlyMap<string, TurnProjection[]>,
@@ -605,9 +525,7 @@ function TurnTimeline({
   onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
   childTurnsByToolCallId: ReadonlyMap<string, TurnProjection[]>
   citationsByTurn: ReadonlyMap<string, Record<number, CitationEntry>>
-  /** 打字机式显示节流当前作用的目标 turn（当前最新一条根时间线助手 turn）。 */
   revealingTurnId?: string | null
-  /** 节流是否还没追平——只对 revealingTurnId 命中的 turn 有意义。 */
   isRevealingAny?: boolean
 }) {
   if (turn.kind === "context") return <ContextEvent turn={turn} showRawContext={!isViewer} />
@@ -640,15 +558,6 @@ function TurnTimeline({
   const events: React.ReactNode[] = []
   for (const [index, block] of turn.blocks.entries()) {
     if (block.type === "thinking") {
-      // streaming 之前只看 turn.status，一个 turn 里可以有好几段 thinking，
-      // 中间穿插工具调用、text block——只要整个 turn 没跑完，所有 thinking
-      // block 全部共享同一个 streaming=true，包括早就被后续内容盖过去的旧
-      // thinking block，导致它们一直显示"正在思考"而不是历史预览。加上
-      // "是不是这个 turn 里最后一个 block"：后面一旦出现任何新 block，就说明
-      // 真实生成已经越过了这段思考，不管整个 turn 有没有结束都该翻转。
-      // isRevealingAny 只在这一段恰好是当前打字机节流的目标（revealingTurnId
-      // 命中）时才生效——节流还没把这段思考播完之前也保持"正在思考"，跟正文
-      // 那边的处理是同一个道理。
       const isLastBlock = index === turn.blocks.length - 1
       const isRevealTarget = isLastBlock && turn.turn_id === revealingTurnId
       const streaming = isLastBlock && (turn.status === "streaming" || (isRevealTarget && isRevealingAny))
@@ -937,31 +846,16 @@ export function DeveloperMessageList({
   onResultFeedbackSaved?: (feedback: SavedResultFeedback) => void
   onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
   onLoadOlder?: (beforeCommit?: () => void) => Promise<boolean>
-  /**
-   * 正在往前取更早的记录。
-   *
-   * `loadOlderHistory` 只把 store 里的标志置位，本身不触发渲染；顶部不显示
-   * 反馈时，用户看到的是"滚到顶了但列表不动"，像是卡住。
-   */
   isLoadingOlder?: boolean
   historyLoadRevision?: number
-  /** 用户点了停止（还没等服务端确认）——打字机式显示节流要立刻整段显示已到达内容。 */
   isStopping?: boolean
-  /** 节流是否还没追平目标全文——调用方需要跟 isStreaming 做 || 判断输入框状态。 */
   onRevealingChange?: (revealing: boolean) => void
-  /** 是否正在回放而非真正的实时直播——回放期间不进入节流，直接整段显示。 */
   isReplay?: boolean
 }) {
   const askAnswers = useSessionState(sessionId, (state) => state.askAnswers)
   const agentLoops = useSessionState(sessionId, (state) => state.agentLoops)
   const rootTurns = turns.filter((turn) => (turn.loop_id || "root") === "root")
 
-  // 打字机式显示节流：服务端到达速率天然不均匀，直接原样渲染会显得忽快
-  // 忽慢。只对"当前最新一条根时间线助手 turn 里最后一个 block（如果是
-  // text/thinking）"生效——block 是按生成顺序追加的，最后一个 block 如果
-  // 是 text/thinking 就一定是当前还在增长的那一段；一旦模型往下写了新的
-  // block（工具调用等），前一个 text/thinking 天然就不再是最后一个，这里
-  // 也就不会再对它节流，不需要额外处理"工具调用抢跑在正文前面"的问题。
   const latestAssistantTurn = [...rootTurns]
     .reverse()
     .find((turn) => turn.role === "assistant" && turn.kind !== "context" && turn.kind !== "compaction")
@@ -986,8 +880,6 @@ export function DeveloperMessageList({
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: flushNow 引用稳定（useCallback 空依赖），只在 isStopping/latestAssistantTurnStatus 变化时触发即可。
   useEffect(() => {
-    // 用户点了停止：立刻整段显示已到达内容，不等服务端回包。
-    // turn 中断/出错：同样立刻贴平，不需要为异常结束保持平滑收尾。
     if (isStopping || latestAssistantTurnStatus === "interrupted" || latestAssistantTurnStatus === "failed") {
       contentReveal.flushNow()
       reasoningReveal.flushNow()
@@ -1128,11 +1020,6 @@ export function DeveloperMessageList({
     }
   }, [onLoadOlder, historyLoadRevision, scrollRef])
 
-  // 先由未过滤的完整窗口建立行与归属，再按选中记录集合过滤。顺序反了就会破坏
-  // 子智能体归属和 context 分组（#2581 C1/I6）。这里用 revealedRootTurns
-  // （而不是 rootTurns）——两者结构完全一致，只是最新那个助手 turn 的最后
-  // 一个 block 内容换成了打字机节流已经追平的那部分，用 rootTurns 会让这批
-  // 新加的行过滤逻辑绕过节流，直接把还没到显示节奏的全文摆出来。
   const allRows = buildDeveloperRows(revealedRootTurns)
   const rowIndex = buildDeveloperRowIndex({ rows: allRows, childTurnsByToolCallId })
   const [selectedRecordId, setSelectedRecordId] = useState<string | null>(null)
@@ -1149,8 +1036,6 @@ export function DeveloperMessageList({
     (record: WaterfallRecord) => {
       const container = scrollRef.current
       if (!container) return
-      // 只用 list 侧锚点：瀑布自己的条也在同一个滚动容器里，共用属性会把自己
-      // 当成目标，导致深层记录永远展不开、列表也不滚动。
       const target =
         container.querySelector<HTMLElement>(
           `[data-list-record-id="${CSS.escape(record.id)}"]`,
@@ -1161,7 +1046,6 @@ export function DeveloperMessageList({
             )
           : null)
       if (!target) return
-      // 深层记录要逐层展开 <details>，等 DOM 更新后再在列表容器内定位。
       openAncestorDetails(target)
       requestAnimationFrame(() => {
         const top = container.getBoundingClientRect().top
@@ -1193,7 +1077,6 @@ export function DeveloperMessageList({
       ) || "用户提问",
     }))
   const handleSelectPrompt = (turnId: string) => {
-    // 导航目标可能正被区间过滤隐藏：先解除过滤，再执行原定位。
     if (hasFilter) {
       setHitRecords(null)
       requestAnimationFrame(() => {

@@ -14,14 +14,8 @@ import (
 	"time"
 )
 
-// pythonScrapeTimeout bounds the internal fetch. A slow or hung Python worker
-// must not turn a Prometheus scrape into an outage of the metrics endpoint
-// itself: the Go half is always available, and the merged body degrades to it.
 const pythonScrapeTimeout = 5 * time.Second
 
-// maxPythonMetricsBytes caps the merged body. Python's exposition is a few
-// hundred KB at most; the bound exists so a malfunctioning upstream cannot make
-// the gateway allocate without limit while answering a scrape.
 const maxPythonMetricsBytes = 8 << 20
 
 // PythonCollector fetches the Python server's exposition bodies and appends them
@@ -57,8 +51,6 @@ func NewPythonCollector(urls ...string) *PythonCollector {
 		urls: cleaned,
 		client: &http.Client{
 			Timeout: pythonScrapeTimeout,
-			// A redirect would silently move the scrape to an unrelated host;
-			// the upstream address is deployment configuration, not a hint.
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
@@ -66,13 +58,6 @@ func NewPythonCollector(urls ...string) *PythonCollector {
 	}
 }
 
-// fetchAll scrapes every worker and returns their bodies in a stable order.
-//
-// A worker that fails is skipped rather than failing the scrape: the metrics
-// endpoint must keep reporting the workers that are healthy, and the
-// metrics_merge_total series records which workers were missed.
-// fetchAll scrapes every upstream concurrently, so an unreachable one (for
-// example the idle runner slot) costs one timeout rather than adding up.
 func (c *PythonCollector) fetchAll(ctx context.Context) []string {
 	results := make([]string, len(c.urls))
 	var wg sync.WaitGroup
@@ -95,8 +80,6 @@ func (c *PythonCollector) fetchAll(ctx context.Context) []string {
 	return bodies
 }
 
-// fetch returns one worker's exposition body, or ok=false when it could not be
-// obtained. A failure is never fatal to the scrape.
 func (c *PythonCollector) fetch(ctx context.Context, url string) (string, bool) {
 	started := time.Now()
 	defer func() { mergedScrapeDuration.Observe(time.Since(started).Seconds()) }()
@@ -117,9 +100,6 @@ func (c *PythonCollector) fetch(ctx context.Context, url string) (string, bool) 
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
 		return "", false
 	}
-	// Read one byte past the cap so an oversized body is detected rather than
-	// silently truncated into invalid exposition text (a half-written line would
-	// make the whole scrape fail to parse).
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxPythonMetricsBytes+1))
 	if err != nil {
 		mergedScrapeTotal.WithLabelValues("read_error").Inc()
@@ -147,9 +127,6 @@ func ServeMerged(w http.ResponseWriter, r *http.Request, collector *PythonCollec
 		status = http.StatusOK
 	}
 	if status != http.StatusOK {
-		// The local handler answers non-200 for a rendering failure. Forward it
-		// untouched rather than merging: half an exposition is worse than a
-		// clean error Prometheus records as a failed scrape.
 		copyHeaders(w.Header(), recorder.header)
 		w.WriteHeader(status)
 		_, _ = w.Write(buffer.Bytes())
@@ -165,29 +142,11 @@ func ServeMerged(w http.ResponseWriter, r *http.Request, collector *PythonCollec
 	copyHeaders(header, recorder.header)
 	header.Set("Content-Type", recorder.header.Get("Content-Type"))
 	header.Del("Content-Length")
-	// The merged body changes on every scrape; a cached copy would pin one
-	// process's counters and hide a restart.
 	header.Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.WriteString(w, body)
 }
 
-// mergeExposition joins the gateway's body with one or more Python workers'
-// bodies into a single valid document.
-//
-// Prometheus' text format requires every sample of a metric family to appear
-// contiguously, with the family's HELP and TYPE emitted exactly once. Simply
-// appending N workers' bodies violates both: each worker exports the same
-// families, so a scraped metric name would repeat its TYPE line and its samples
-// would be interleaved with other families — the whole scrape is then rejected
-// as a duplicate metric.
-//
-// Each Python worker owns an independent registry, so a counter like
-// http_requests_total is per-process and the deployment total is their sum.
-// Samples with identical label sets are therefore added; everything else is
-// preserved. This is the same aggregation a Prometheus multiprocess collector
-// performs, done at the exposition layer because the Go gateway is the one
-// process that can see all the workers.
 func mergeExposition(local string, pythonBodies []string) string {
 	if !strings.HasSuffix(local, "\n") {
 		local += "\n"
@@ -199,8 +158,6 @@ func mergeExposition(local string, pythonBodies []string) string {
 	var builder strings.Builder
 	builder.Grow(len(local) + 4096)
 	builder.WriteString(local)
-	// A blank line separates the gateway's last sample from Python's first
-	// comment; without it the two would concatenate into one unparseable line.
 	builder.WriteString("\n")
 	for _, name := range familyOrder {
 		builder.WriteString(families[name].String())
@@ -208,13 +165,9 @@ func mergeExposition(local string, pythonBodies []string) string {
 	return builder.String()
 }
 
-// metricFamily accumulates one Python family across all workers.
 type metricFamily struct {
 	help   string
 	typeID string
-	// samples preserves first-seen order so the output is stable across
-	// scrapes; a map alone would reorder the exposition on every request and
-	// make diffs unreadable.
 	order  []string
 	values map[string]float64
 }
@@ -239,9 +192,6 @@ func (f *metricFamily) String() string {
 	return builder.String()
 }
 
-// aggregateFamilies merges the workers' bodies into per-family documents.
-//
-// Returns the family names in first-seen order plus the aggregated families.
 func aggregateFamilies(bodies []string) ([]string, map[string]*metricFamily) {
 	order := make([]string, 0, 32)
 	families := make(map[string]*metricFamily, 32)
@@ -265,8 +215,6 @@ func aggregateFamilies(bodies []string) ([]string, map[string]*metricFamily) {
 					family.typeID = line
 				}
 			case strings.HasPrefix(line, "#"):
-				// Another comment form; dropped because comments play no part in
-				// the parsed value and would only be duplicated per worker.
 			default:
 				name, labels, value, ok := parseSample(line)
 				if !ok {
@@ -293,7 +241,6 @@ func ensureFamily(families map[string]*metricFamily, order *[]string, name strin
 	return family
 }
 
-// familyNameOf extracts the metric name from a HELP or TYPE line.
 func familyNameOf(line string, prefixLen int) string {
 	rest := line[prefixLen:]
 	if index := strings.IndexByte(rest, ' '); index >= 0 {
@@ -302,11 +249,6 @@ func familyNameOf(line string, prefixLen int) string {
 	return rest
 }
 
-// parseSample splits `name{labels} value` into its name, label set and value.
-//
-// The label set is kept verbatim as the aggregation key: two samples combine
-// exactly when their full label sets are textually identical, which is the same
-// equality Prometheus applies to a metric.
 func parseSample(line string) (name, labels string, value float64, ok bool) {
 	index := strings.LastIndexByte(line, ' ')
 	if index <= 0 {
@@ -337,8 +279,6 @@ func formatFloat(value float64) string {
 	return strconv.FormatFloat(value, 'f', -1, 64)
 }
 
-// bufferingResponseWriter captures the local handler's output so it can be
-// combined with Python's before any byte reaches the client.
 type bufferingResponseWriter struct {
 	header http.Header
 	body   *bytes.Buffer
@@ -408,8 +348,6 @@ func WorkerMetricsURLs(host, internalPort string, workers int) []string {
 	for index := 0; index < workers; index++ {
 		urls = append(urls, PythonMetricsURL(host, strconv.Itoa(base+2*index)))
 	}
-	// Single-worker deployments have no separate daemon process; base-1 is
-	// nobody's port there and scraping it would only log transport errors.
 	if workers > 1 && base-1 > 0 {
 		urls = append(urls, PythonMetricsURL(host, strconv.Itoa(base-1)))
 	}

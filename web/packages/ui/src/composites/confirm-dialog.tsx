@@ -31,7 +31,6 @@ interface PendingConfirm extends ConfirmOptions {
  * 关闭后焦点回到打开前聚焦的元素（Radix FocusScope 的默认行为），Esc 与点「取消」都按取消处理。
  */
 export function useConfirmDialog() {
-  // 文案与开合分开存：关闭动画期间仍显示刚才的文案，不闪成空白。
   const [options, setOptions] = React.useState<ConfirmOptions | null>(null)
   const [open, setOpen] = React.useState(false)
   const pendingRef = React.useRef<PendingConfirm | null>(null)
@@ -44,7 +43,6 @@ export function useConfirmDialog() {
   }, [])
 
   const confirm = React.useCallback((next: ConfirmOptions) => {
-    // 上一个还没答就又来一个：旧的按取消处理，不留悬空的 Promise。
     pendingRef.current?.resolve(false)
     return new Promise<boolean>((resolve) => {
       pendingRef.current = { ...next, resolve }

@@ -51,7 +51,7 @@ class ReplayPlaybackObserver:
         kind = self._LIFECYCLE.get(event.type)
         if kind is None:
             if event.type not in self._OVERLAYS:
-                return  # durable annotations are delivered only by the log
+                return
             kind = event.type
         self._queue.put_nowait(
             {
@@ -70,8 +70,6 @@ class ReplayPlaybackObserver:
 
     async def _publish(self) -> None:
         try:
-            # Read-only and safe while Go owns the replay writer. This is a
-            # fence against a later ordinary run, not a fabricated log record.
             state = await self.client.request(
                 "state", {"session_id": self.session_id}, timeout=5
             )
@@ -96,8 +94,6 @@ class ReplayPlaybackObserver:
         except asyncio.CancelledError:
             raise
         except Exception:
-            # Redis is optional for playback overlays just as for runner deltas.
-            # History receipts and replay execution must still complete.
             self._closed = True
             log.warning(
                 "replay temporary delivery unavailable: session=%s",

@@ -18,10 +18,8 @@ import com.getcapacitor.BridgeActivity;
  * 而那正是最需要切换环境的时刻。
  */
 public class MainActivity extends BridgeActivity implements SensorEventListener {
-    /** 合加速度阈值，单位 g。1g 是静止状态，日常走动约 1.3g。 */
     private static final float SHAKE_THRESHOLD_G = 2.7f;
 
-    /** 一次摇动会连续触发多帧，冷却期内只认第一次。 */
     private static final long SHAKE_COOLDOWN_MS = 1500;
 
     private SensorManager sensorManager;
@@ -41,7 +39,6 @@ public class MainActivity extends BridgeActivity implements SensorEventListener 
         }
         Sensor accelerometer = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
         if (accelerometer != null) {
-            // 只在前台监听，避免后台白耗电
             sensorManager.registerListener(this, accelerometer, SensorManager.SENSOR_DELAY_UI);
         }
     }
@@ -71,7 +68,6 @@ public class MainActivity extends BridgeActivity implements SensorEventListener 
         lastShakeAt = now;
 
         runOnUiThread(() -> {
-            // pick=1 让引导页停下等用户选，而不是倒计时后跳回原来那个环境
             String target = getBridge().getLocalUrl() + "/index.html?pick=1";
             getBridge().getWebView().loadUrl(target);
         });
@@ -79,6 +75,5 @@ public class MainActivity extends BridgeActivity implements SensorEventListener 
 
     @Override
     public void onAccuracyChanged(Sensor sensor, int accuracy) {
-        // 精度变化与摇动判定无关
     }
 }

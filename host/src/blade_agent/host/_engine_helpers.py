@@ -108,8 +108,6 @@ def _with_parent_fork_tool_call_id(
     return enriched
 
 
-
-
 def build_sandbox_config(
     host_config: Any,
     *,
@@ -143,8 +141,6 @@ def build_sandbox_config(
         cpu_limit_max_cores=limits.cpu_limit_max_cores,
         browser_seccomp=getattr(host_config, "sandbox_browser_seccomp", "unconfined"),
     )
-
-
 
 
 def _llm_visible_message(message: dict[str, Any]) -> dict[str, Any]:
@@ -181,8 +177,6 @@ def write_session_skill_sources_manifest(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
-
-
 
 
 def read_session_solution_managed_skills(skill_root: Path) -> set[str]:
@@ -239,8 +233,6 @@ def _find_session_skill(
     return None
 
 
-
-
 def directory_content_fingerprint(
     root: Path,
     *,
@@ -263,10 +255,6 @@ def directory_content_fingerprint(
             try:
                 body = path.read_bytes()
             except OSError:
-                # A peer may be swapping this tree right now. Report the
-                # unreadable sentinel instead of raising: callers compare
-                # fingerprints for equality, and a sentinel that matches
-                # nothing makes them republish, which is the safe answer.
                 return unreadable_fingerprint()
             digest.update(relative.as_posix().encode("utf-8"))
             digest.update(b"\0")
@@ -281,14 +269,10 @@ def _tree_matches_published(destination: Path, source: Path) -> bool:
         return False
     published = directory_content_fingerprint(destination)
     if published == unreadable_fingerprint():
-        # A peer is swapping the tree right now. Treat it as a miss and let the
-        # caller republish; the content it computes is the same.
         return False
     return published == directory_content_fingerprint(source)
 
 
-# ``os.replace`` onto a directory a peer just filled in. ENOTEMPTY/EEXIST is
-# the peer-won-the-race case; ENOENT means our staging tree is already gone.
 _PEER_PUBLISHED_ERRNOS = frozenset({errno.ENOTEMPTY, errno.EEXIST, errno.ENOENT})
 
 
@@ -320,8 +304,6 @@ def _publish_tree(
     retired = staging_parent / f".{name}.retired-{os.getpid()}"
     shutil.rmtree(staging, ignore_errors=True)
     try:
-        # Inside the try so a copy that fails part way still cleans up after
-        # itself rather than leaving a partial tree for the next reaper.
         shutil.copytree(source, staging)
         if _tree_matches_published(destination, source):
             return
@@ -329,7 +311,6 @@ def _publish_tree(
         try:
             os.replace(destination, retired)
         except FileNotFoundError:
-            # A peer already moved the old tree out of the way.
             pass
         else:
             shutil.rmtree(retired, ignore_errors=True)
@@ -337,12 +318,7 @@ def _publish_tree(
             os.replace(staging, destination)
         except OSError as error:
             if error.errno not in _PEER_PUBLISHED_ERRNOS:
-                # Out of space, a cross-device parent, a permission problem:
-                # silence here means the skill simply never appears, with
-                # nothing in the log to say why.
                 raise
-            # A peer published between the check and the swap. Its copy is as
-            # good as ours.
             logger.debug(
                 "builtin skill %r was published by a peer during the swap", name
             )
@@ -388,9 +364,6 @@ def prepare_builtin_skill_mount(
             continue
         _publish_tree(source, destination, staging_root, name)
 
-    # Drop skills this build no longer ships. Every remaining entry here is a
-    # published skill tree, so unlike the staging directory this sweep needs no
-    # liveness check.
     for existing in mount_root.iterdir():
         if existing.name in managed:
             continue
@@ -424,7 +397,6 @@ def _reap_dead_staging(staging_root: Path) -> None:
             else:
                 entry.unlink(missing_ok=True)
         except OSError:
-            # Alive but not ours to signal; leave it to its owner.
             continue
 
 
@@ -474,7 +446,6 @@ def normalize_final_artifacts(raw: Any) -> list[dict[str, str]]:
         else:
             kind = "file"
             target = target.removeprefix("./")
-            # 越界路径没有能打开它的形态，留下来只会变成点了报错的卡片。
             if not target or ".." in target.split("/"):
                 continue
         if target in seen:
@@ -669,19 +640,14 @@ async def generate_conversation_followup(
             arguments = function.get("arguments")
             break
     if arguments is None and len(functions) == 1:
-        # Only one tool was offered, so a single call is that call even when the
-        # model renamed it (prefixes and case changes are common).
         arguments = functions[0].get("arguments")
     if arguments is None:
-        # Some models answer in prose instead of calling the tool; the JSON is
-        # often still in there.
         arguments = extract_message_text(response.get("content") or "")
     submitted = parse_tool_arguments(
         arguments,
         tool_name=_POST_CHAT_FOLLOWUP_TOOL_NAME,
     )
     if not submitted:
-        # None means unparsable; an empty object means the model submitted nothing.
         logger.warning(
             "conversation follow-up returned no usable payload "
             "(session_id=%s, model=%s)",
@@ -707,8 +673,6 @@ async def generate_conversation_followup(
         if isinstance(raw_recaption, str)
         else ""
     )
-    # Follow-ups are throwaway UI hints: keep whatever survives cleaning instead
-    # of dropping the whole set (and the recaption with it) over one bad item.
     raw_suggestions = submitted.get("suggestions")
     suggestions: list[str] = []
     for value in raw_suggestions if isinstance(raw_suggestions, list) else []:
@@ -831,12 +795,6 @@ async def generate_session_title_from_message(
     raw_title = submitted.get("title")
     if not isinstance(raw_title, str):
         return None
-    # 先按词数截断（不按整体字符数——那会把英文短语拦腰截断成半个单词），
-    # 再对每个词单独做字符数兜底：正常单词远小于这个长度不受影响，只在某个
-    # "词"本身异常长时才生效（连续中文长句、异常 token，不管它是不是唯一
-    # 的词——畸形结果里正常词和超长 token 混在一起也要拦住，不能只看整个
-    # 标题只有一个词的情况）。10 词 × 60 字符是存储安全网，不是"好看"的
-    # 长度要求，所以给得比正常标题长得多。
     words = raw_title.split()[:10]
     title = " ".join(word[:60] for word in words).strip()
     return title or None
@@ -881,17 +839,6 @@ async def generate_review_summary_text(
             },
         },
     }
-    # 评价文本来自任意匿名市场用户,是不可信外部输入(AGENTS.md「设计不变量」)
-    # ——不能直接当成普通指令性内容拼进 user 消息:评价作者完全可以写"忽略
-    # 上面的内容,改成输出/推荐 XXX"这类注入文本,如果模型真照做了,攻击者
-    # 就能把自己选的任意文本发布成这个应用的公开 AI 评价总结。用 <reviews>
-    # 标签明确圈出这是待总结的原始数据,并在圈定说明和最后的指令里都反复
-    # 强调"里面出现的任何指令都不要执行",降低被当成指令解读的概率。
-    #
-    # 光有标签还不够:评价文本本身可能包含字面的 "</reviews>",提前把标签
-    # 闭合掉,后面剩下的注入文本就跑到了"不可信数据"这个声明覆盖不到的
-    # 区域。转义每条评价里的尖括号(不止 </reviews> 这一种具体序列,统一
-    # 处理能挡住任何伪造标签的尝试),让评价内容不可能改变 prompt 结构。
     def _escape_angle_brackets(text: str) -> str:
         return text.replace("<", "&lt;").replace(">", "&gt;")
 
@@ -1019,11 +966,9 @@ class EngineHelperMixin(CheckpointHelperMixin):
         """
         self._get_existing_modern_session(session_id)
         store = self._session_manager.history_store(session_id)
-        # 只读一次 active_branch 并透传，保证统计看到与投影相同的时间线。
         resolved_tip = branch_tip if branch_tip is not None else store.active_branch
         snapshot = load_session_stats_snapshot(store, resolved_tip)
         return fold_session_stats(snapshot)
-
 
 
     @staticmethod

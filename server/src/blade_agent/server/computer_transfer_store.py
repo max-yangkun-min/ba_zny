@@ -25,11 +25,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-# 2 GB。独立连接不受控制通道 16 MiB 帧上限约束，这个数是给磁盘中转和耐心划的线。
 MAX_TRANSFER_BYTES = 2 * 1024 * 1024 * 1024
-# 单块大小。太小则往返次数多，太大则一次失败要重传的多。
 DEFAULT_CHUNK_BYTES = 8 * 1024 * 1024
-# 传输闲置多久算废弃，由清理任务回收临时文件。
 TRANSFER_IDLE_TIMEOUT = timedelta(minutes=30)
 
 TOKEN_BYTES = 32
@@ -82,7 +79,6 @@ class ComputerTransferStore:
         self._transfers: dict[str, Transfer] = {}
         self._by_token: dict[str, str] = {}
 
-    # ---- 生命周期 ----
 
     def create(
         self,
@@ -102,7 +98,6 @@ class ComputerTransferStore:
                 f"文件大小超过 {MAX_TRANSFER_BYTES // (1024 * 1024 * 1024)} GB 上限"
             )
         transfer_id = f"tr_{secrets.token_hex(12)}"
-        # 票据就是这条 HTTP 通道的全部凭据，必须不可猜。
         token = secrets.token_urlsafe(TOKEN_BYTES)
         handle, raw_path = tempfile.mkstemp(prefix=f"{transfer_id}-", dir=self._root)
         os.close(handle)
@@ -144,7 +139,6 @@ class ComputerTransferStore:
         transfer.temp_path.unlink(missing_ok=True)
         return True
 
-    # ---- 写入 ----
 
     def append_chunk(self, transfer: Transfer, offset: int, data: bytes) -> Transfer:
         """按 offset 顺序追加。乱序直接拒绝——续传的语义就是"从已提交处继续"。
@@ -194,7 +188,6 @@ class ComputerTransferStore:
                 digest.update(block)
         return digest.hexdigest() == transfer.sha256
 
-    # ---- 清理 ----
 
     def sweep(self, *, now: datetime | None = None) -> int:
         """回收闲置太久的传输，以及磁盘上没有记录认领的孤儿文件。

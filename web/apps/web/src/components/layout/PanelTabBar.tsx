@@ -2,10 +2,6 @@ import { cn } from "@/lib/utils"
 import { Tabs, TabsList, TabsTrigger } from "@blade-hq/ui/composites/tabs"
 import type { LucideIcon } from "lucide-react"
 
-/**
- * 编辑器右侧面板顶部的分段页签条（技能编辑、方案生成共用）。
- * 只负责切换，页签内容由调用方按当前值自行渲染。
- */
 export function PanelTabBar({
   items,
   value,

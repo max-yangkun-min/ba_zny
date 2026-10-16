@@ -106,7 +106,6 @@ def _isolate_from_real_host_state(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ssp_module.GrpcBrowserdController, "ensure_alive", _noop_browserd_alive)
 
 
-
 @dataclass
 class FakeBladeSandboxGrpcClient:
     """记录调用、按需返回预设的 exec/file 响应。"""
@@ -128,8 +127,6 @@ class FakeBladeSandboxGrpcClient:
     reset_success: bool = True
     restart_success: bool = True
     upgrade_success: bool = True
-    # 默认 daemon 不可用——跟没配 DaemonSocketHostDir 时的真实行为一致，让原有
-    # 那批测 Start+Attach 兜底路径的用例不用改就继续覆盖那条路径。
     run_command_response: SimpleNamespace | None = None
     close_calls: int = 0
     session_pushes: list[tuple[str, str, bytes, str]] = field(default_factory=list)
@@ -254,7 +251,7 @@ async def test_start_rechecks_running_container() -> None:
     provider = SandboxServiceProvider(client, user_id="u1", image_tag="sandbox:test")
 
     await provider.start()
-    await provider.start()  # 空闲回收可能已停容器，再次使用必须重新确保运行
+    await provider.start()
 
     assert len(client.ensure_running_calls) == 2
     assert provider.id == "c1"
@@ -481,7 +478,7 @@ async def test_execute_command_rejects_invalid_env_key() -> None:
         await provider.execute_command(
             "echo hello", cwd="/root", timeout=5, env={"FOO; rm -rf /": "x"}
         )
-    assert client.exec_start_calls == []  # 校验应该在拼命令之前就拦下，不能已经派发了
+    assert client.exec_start_calls == []
 
 
 @pytest.mark.asyncio
@@ -504,8 +501,8 @@ async def test_execute_command_collects_multiple_chunks() -> None:
 @pytest.mark.asyncio
 async def test_execute_command_times_out_and_sends_sigkill() -> None:
     client = FakeBladeSandboxGrpcClient(
-        attach_chunks=[_chunk(stdout=b"still running\n")],  # 永远不 closed
-        attach_delay=10,  # 比超时长，确保触发超时分支
+        attach_chunks=[_chunk(stdout=b"still running\n")],
+        attach_delay=10,
     )
     provider = SandboxServiceProvider(client, user_id="u1")
 
@@ -521,8 +518,8 @@ async def test_execute_command_sends_sigkill_when_task_is_cancelled() -> None:
     取消（比如用户点了"停止"）不会走那个分支——asyncio.CancelledError 不是
     TimeoutError，命令会在容器里裸奔到底，跟"停止"的用户预期完全对不上。"""
     client = FakeBladeSandboxGrpcClient(
-        attach_chunks=[_chunk(stdout=b"still running\n")],  # 永远不 closed
-        attach_delay=10,  # 远大于测试会等待的时间，确保是外部取消而不是自然完成/超时
+        attach_chunks=[_chunk(stdout=b"still running\n")],
+        attach_delay=10,
     )
     provider = SandboxServiceProvider(client, user_id="u1")
 
@@ -636,7 +633,7 @@ async def test_execute_command_uses_daemon_fast_path_when_available() -> None:
     assert result.exit_code == 0
     assert not result.timed_out
     assert len(client.run_command_calls) == 1
-    assert client.exec_start_calls == []  # 完全没走 Start+Attach 兜底
+    assert client.exec_start_calls == []
     call = client.run_command_calls[0]
     assert "mkdir -p" in call["command"] and "cd " in call["command"] and "echo hello" in call["command"]
     assert call["env"] == {"FOO": "bar"}
@@ -674,8 +671,8 @@ async def test_execute_command_falls_back_when_daemon_unavailable() -> None:
 
     assert result.output == "hello\n"
     assert result.exit_code == 0
-    assert len(client.run_command_calls) == 1  # 先试过 daemon
-    assert len(client.exec_start_calls) == 1  # 确认退化到了 Start+Attach
+    assert len(client.run_command_calls) == 1
+    assert len(client.exec_start_calls) == 1
 
 
 @pytest.mark.asyncio
@@ -689,7 +686,7 @@ async def test_reset_clears_cached_container_id_on_success() -> None:
 
     assert ok is True
     assert client.reset_calls == [{"user_id": "u1", "confirmed": True}]
-    assert provider.id != "c1"  # 缓存的 container_id 被清空，下次会重新 ensure_running
+    assert provider.id != "c1"
 
 
 @pytest.mark.asyncio
@@ -701,7 +698,7 @@ async def test_reset_keeps_cached_container_id_on_failure() -> None:
     ok = await provider.reset(confirmed=True)
 
     assert ok is False
-    assert provider.id == "c1"  # 失败不清空，不然下次会误以为要重建
+    assert provider.id == "c1"
 
 @pytest.mark.asyncio
 async def test_default_sandbox_registers_development_ports() -> None:

@@ -23,12 +23,8 @@ TOOL_RESULT_ARCHIVE_KIND = "tool_result_archive"
 IMAGE_PART_INDICES_FIELD = "_image_part_indices"
 _IMAGE_PART_TYPES = frozenset({"image_url", "image"})
 
-# Prefix injected into content of deprecated entries (R5.9). Kept as a Chinese
-# tag so the LLM gets an unambiguous cue that these messages should be ignored
-# and a full rerun is required.
 DEPRECATED_PREFIX = "[已作废 · whatif 重跑] "
 
-# Same JSON shape as core.runtime.loop._error_result(loop._TOOL_INTERRUPT_USER_MESSAGE).
 _SYNTHETIC_INTERRUPT_TOOL_CONTENT = json.dumps(
     {"error": "执行已被中止（用户选择了停止）。"},
     ensure_ascii=False,
@@ -93,7 +89,6 @@ class ContextBuilder:
         try:
             result = hook(branch_tip=branch_tip)
         except TypeError:
-            # Legacy signature without branch_tip — call without kwarg.
             result = hook()
         if isinstance(result, frozenset):
             return result
@@ -113,11 +108,6 @@ class ContextBuilder:
         intermediate = self._apply_planning_folding(entries)
         archived = self._apply_tool_result_archives(intermediate)
         folded = self._apply_compaction_folding(archived)
-        # 注意：root 过滤必须放在所有 folding 之后。compaction.summary_range 的
-        # start/end 端点可能指向 child loop 的 entry，先按 loop_name 过滤会让
-        # _apply_compaction_folding 找不到端点 → 回退成 entries[last_compaction_index:]
-        # → 砍掉 compaction 之前的 root 消息。先 fold 后过滤，端点查找用的是完整
-        # entries，过滤只影响最终 LLM 看到的内容。
         return self._root_context_entries(folded)
 
     def build_child_llm_context(
@@ -385,10 +375,6 @@ class ContextBuilder:
             if index == last_compaction_index:
                 continue
             if start_index <= index <= end_index:
-                # A forced retry happens after the current direct user entry
-                # is already durable. Keep Context snapshots inside that
-                # folded range in place so the retry branch remains
-                # Context -> direct user without appending a duplicate user.
                 source = entry.get("source")
                 is_diff_context = (
                     entry.get("kind") == "context"
@@ -575,8 +561,6 @@ class ContextBuilder:
                     continue
                 new_content.append(part)
             if not prefixed:
-                # No text part existed — prepend a synthetic one so the LLM
-                # still sees the marker even for multi-modal entries.
                 new_content.insert(0, {"type": "text", "text": DEPRECATED_PREFIX.strip()})
             return new_content
         return DEPRECATED_PREFIX + str(content)
@@ -586,7 +570,7 @@ class ContextBuilder:
         if kind == "tool_result":
             content = payload.get("content")
             if isinstance(content, list):
-                return content  # 保留多模态结构（text + image_url）
+                return content
             return str(content or "")
         answer = payload.get("answer")
         if isinstance(answer, str) and answer.strip():

@@ -1,4 +1,3 @@
-// Identity resets also clear histories while no input component is mounted.
 let generation = 0
 
 export function getInputHistoryGeneration(): number {
@@ -14,6 +13,5 @@ export function resetInputHistoryStorage(): void {
       if (key.startsWith("input-history:")) window.sessionStorage.removeItem(key)
     }
   } catch {
-    // Blocked storage must not prevent clearing mounted input caches.
   }
 }

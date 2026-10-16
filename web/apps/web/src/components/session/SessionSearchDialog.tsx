@@ -19,7 +19,6 @@ interface SessionSearchDialogProps {
   onClose: () => void
 }
 
-/** 全局搜索弹窗：搜索对话标题、可见对话内容和工作区文件名。 */
 export function SessionSearchDialog({ open, onClose }: SessionSearchDialogProps) {
   const user = useAuthStore((state) => state.user)
   const [, navigate] = useLocation()

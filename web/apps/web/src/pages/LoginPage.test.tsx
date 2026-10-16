@@ -24,7 +24,6 @@ it.each([true, false])("主动退出=%s，刷新后只在普通访问时自动�
   const container = document.createElement("div")
   const root = createRoot(container)
   try {
-    // 每次重新挂载代表刷新；退出标记仍由当前 URL 提供。
     await act(async () => root.render(<LoginPage />))
     if (loggedOut) {
       expect(location.href).toBe("http://localhost/login")

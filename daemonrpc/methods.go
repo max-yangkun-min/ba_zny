@@ -1,4 +1,3 @@
-// Package daemonrpc owns the wire contract shared by the runner and daemon.
 package daemonrpc
 
 const (

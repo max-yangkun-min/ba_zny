@@ -27,8 +27,6 @@ export class LogCursor {
         if (!positive(event.log_seq) || event.log_seq <= this.sequence) continue
         const nested = event.payload.events
         if (!Array.isArray(nested)) continue
-        // The server sends one envelope per record, including records with no
-        // visible event. Several derived events can share the same log_seq.
         if (positive(event.payload.epoch) && event.payload.epoch !== this.epoch) {
           this.epoch = event.payload.epoch
           this.deltas.clear()

@@ -22,7 +22,6 @@ import "core-js/actual/string/replace-all"
 import "core-js/actual/object/group-by"
 import "@formatjs/intl-segmenter/polyfill.js"
 
-// crypto.randomUUID：Chrome 92+ 才有，且只在安全上下文（https / localhost）暴露；内网 http 部署拿不到。
 const cryptoRef = globalThis.crypto as (Crypto & { randomUUID?: () => string }) | undefined
 if (cryptoRef && typeof cryptoRef.randomUUID !== "function") {
   cryptoRef.randomUUID = () => {

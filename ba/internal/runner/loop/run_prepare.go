@@ -61,7 +61,6 @@ func (r *runState) prepareSpec() (bool, error) {
 			return true, readErr
 		}
 		if boundary == nil || r.claim.Reclaimed {
-			// Duplicates and lost claimants still use the locked P4 decision table.
 			_, err = e.Redis.StartClaim(r.ctx, e.Workspace, e.RunnerID, e.UserLimit, r.claim, nil)
 			return true, err
 		}
@@ -79,8 +78,6 @@ func (r *runState) prepareSpec() (bool, error) {
 		if boundary.WorkspaceRoot != "" {
 			r.spec.WorkspaceRoot = boundary.WorkspaceRoot
 		}
-		// Keep all input options from this run, including channel identity and
-		// continuation reason. The original message is already in history.
 		var input runner.ChatInput
 		if err = json.Unmarshal(frozen, &input); err != nil {
 			return true, err
@@ -112,14 +109,10 @@ func (r *runState) prepareSpec() (bool, error) {
 			return true, err
 		}
 	}
-	r.lookup.RuntimeEnv = nil // Only the preparation request needs the decrypted environment.
+	r.lookup.RuntimeEnv = nil
 	if r.spec.SessionID != r.lookup.SessionID || r.spec.UserID != r.lookup.UserID || len(r.spec.Raw) == 0 {
 		return true, errors.New("server returned a mismatched or empty run spec")
 	}
-	// PrepareRun has authorized and frozen this message's asset selection.
-	// Every later Context load, including post-compaction rehydration, must
-	// use that snapshot instead of resolving the original references again.
-	// Keep claim.Request.Input unchanged: it owns display/new-message scope.
 	frozenInput := runner.ChatInput{}
 	if len(r.lookup.Input) > 0 {
 		if err := json.Unmarshal(r.lookup.Input, &frozenInput); err != nil {
@@ -138,15 +131,12 @@ func (r *runState) prepareSpec() (bool, error) {
 	r.checkpointsEnabled = r.spec.FileCheckpointsEnabled && (r.claim.Request.Input == nil || r.claim.Request.Input.StartReason != "manual-compaction")
 	r.headless, r.outputSchema = r.spec.Headless, r.spec.OutputSchema
 	r.credentials, r.env, r.atoms = r.prepared.Credential, r.prepared.Env, r.prepared.Atoms
-	// Context queries need the keys of this run, not another worker's environment cache.
 	keys := make([]string, 0, len(r.env))
 	for key := range r.env {
 		keys = append(keys, key)
 	}
 	slices.Sort(keys)
 	r.lookup.EnvironmentKeys = &keys
-	// Prepare execution before ownership: a temporary outage must leave the
-	// delivery pending, with no run_end or acknowledgement.
 	r.ctx = context.WithValue(r.ctx, planLockKey{}, new(sync.Mutex))
 	r.ctx = context.WithValue(r.ctx, cwdStateKey{}, NewCWDState(r.spec.CWD, r.spec.WorkspaceRoot))
 	r.needsTools = r.resuming || r.claim.Request.Input == nil || r.claim.Request.Input.StartReason != "manual-compaction"
@@ -157,7 +147,6 @@ func (r *runState) prepareSpec() (bool, error) {
 func (r *runState) admit() error {
 	e := r.e
 	var err error
-	// Only ciphertext is transported; runtimeEnv and refreshed credentials stay in memory.
 	r.handle, err = e.Redis.StartClaim(r.ctx, e.Workspace, e.RunnerID, e.UserLimit, r.claim, r.spec.Raw, func(prepareCtx context.Context, lockedEntries []sessions.Entry) error {
 		if !r.resuming {
 			stamp, readErr := sessions.ReadConfigurationStamp(e.Workspace, r.lookup.SessionID)
@@ -169,8 +158,6 @@ func (r *runState) admit() error {
 			}
 		}
 		if r.claim.Request.Input != nil && r.claim.Request.Input.BranchTip != "" && !slices.ContainsFunc(lockedEntries, func(entry sessions.Entry) bool { return entry.ID == r.claim.Request.Input.BranchTip }) {
-			// Preserve R2's visible invalid-branch run_start/run_end pair, but
-			// do not prepare execution for a tip already removed by Drain.
 			if e.draining.Load() {
 				return errDraining
 			}
@@ -181,8 +168,6 @@ func (r *runState) admit() error {
 			return bindingErr
 		}
 
-		// Tool environment was prepared for this exact sandbox before claim.
-		// A replacement needs a new preparation attempt before opening tools.
 		if fresh.ContainerID != r.spec.ContainerID {
 			return &PreclaimError{Err: errors.New("prepared sandbox binding changed")}
 		}
@@ -213,13 +198,8 @@ func (r *runState) admit() error {
 	}
 	explicitTip := r.claim.Request.Input != nil && r.claim.Request.Input.BranchTip != ""
 	if r.claim.Request.NotificationID != "" || (!r.resuming && !explicitTip) {
-		// PrepareRun froze the tip before StartClaim drained queued writes or
-		// appended a background completion. Without an explicit tip from the
-		// caller, the freshly read log tip is the active branch for every path.
 		r.spec.BranchTip = r.history.ActiveBranch
 	}
-	// Selection and validity are separate: a caller may select an existing
-	// inactive branch, but no path may append to a tip removed by the drain.
 	if r.spec.BranchTip != "" && !slices.ContainsFunc(r.history.Entries, func(entry sessions.Entry) bool {
 		return entry.ID == r.spec.BranchTip
 	}) {

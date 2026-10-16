@@ -33,8 +33,6 @@ def _create_legacy_sessions_table(db_path: Path) -> sqlite3.Connection:
 
 
 def test_add_solution_id_migration_is_idempotent(tmp_path: Path) -> None:
-    # 补列逻辑现在挂在构造期（_ensure_sqlite_legacy_columns），"幂等"改成
-    # 验证反复打开同一个库不报错、solution_id 列始终都在。
     SessionIndex(tmp_path)
     SessionIndex(tmp_path)
 
@@ -53,12 +51,6 @@ def test_create_table_contains_solution_id(tmp_path: Path) -> None:
     raw.close()
 
     assert {"solution_id", "solution_identity_json"} <= columns
-
-
-
-
-
-
 
 
 def test_legacy_chat_projects_are_renamed_to_chat_groups(tmp_path: Path) -> None:
@@ -90,7 +82,6 @@ def test_legacy_chat_projects_are_renamed_to_chat_groups(tmp_path: Path) -> None
     raw.close()
 
     index = SessionIndex(tmp_path)
-    # 老库可能先被 create_all 建出空 chat_groups，所以两个顺序都要保住数据。
     SessionIndex(tmp_path)
 
     info = index.get("s1")
@@ -112,7 +103,6 @@ def test_legacy_chat_projects_are_renamed_to_chat_groups(tmp_path: Path) -> None
     raw.close()
 
     assert groups == [("grp-1", "营销", "只看中文")]
-    # 旧表名不再留兼容视图：列名已经变了，视图保护不到旧镜像。
     assert objects == {"chat_groups": "table"}
     assert "chat_group_id" in columns
     assert "chat_project_id" not in columns
@@ -219,10 +209,6 @@ def test_existing_workspace_path_column_is_not_backfilled(tmp_path: Path) -> Non
     raw.close()
 
     assert workspace_path == (None,)
-
-
-
-
 
 
 def test_migrates_hub_coordinate_and_upgrades_snapshot_manifest(tmp_path: Path) -> None:
@@ -585,9 +571,6 @@ def test_existing_groups_are_classified_once_from_all_members(tmp_path: Path, mi
                 ChatGroupTaskRow,
             )
 
-            # These tables did not exist in the pre-topic schema. Keeping them
-            # while renaming their parent would retarget their FKs to the old
-            # table, an artificial downgrade state no historical database had.
             topic_tables = (
                 ChatGroupMemberRow.__table__,
                 ChatGroupTaskRow.__table__,
@@ -601,7 +584,6 @@ def test_existing_groups_are_classified_once_from_all_members(tmp_path: Path, mi
             conn.exec_driver_sql("ALTER TABLE chat_groups RENAME TO chat_projects")
             conn.exec_driver_sql("DROP INDEX idx_chat_groups_user_updated")
             conn.exec_driver_sql("ALTER TABLE sessions RENAME COLUMN chat_group_id TO chat_project_id")
-            # Startup create_all creates the destination before copying old rows.
             ChatGroupRow.__table__.create(conn)
             for table in topic_tables:
                 table.create(conn)
@@ -617,13 +599,10 @@ def test_existing_groups_are_classified_once_from_all_members(tmp_path: Path, mi
         with index._sessionmaker.kw["bind"].begin() as conn:
             with Operations.context(MigrationContext.configure(conn)):
                 upgrade()
-    # Engine initializes the group store after SessionIndex has imported the
-    # legacy rows; the store then performs the one-time owner migration.
     store = ChatGroupStore(tmp_path)
     assert {g.name: g.initiator for g in store.list("user")} == {
         "sdk": "sdk", "mixed": None, "unknown": None, "unset": None, "empty": None,
     }
-    # Restart must neither reclassify an ambiguous group nor clear an SDK mark.
     with sqlite3.connect(tmp_path / ".sessions.db") as conn:
         conn.execute("UPDATE sessions SET initiator = 'sdk' WHERE chat_group_id = ?", (groups["mixed"].id,))
         conn.execute("UPDATE sessions SET initiator = 'ui' WHERE chat_group_id = ?", (groups["sdk"].id,))

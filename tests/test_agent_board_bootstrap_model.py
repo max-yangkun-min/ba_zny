@@ -48,7 +48,6 @@ async def test_bootstrap_observer_cancel_preserves_actual_run(
         @staticmethod
         async def chat(*_args: object, **_kwargs: object) -> None:
             submitted.append(_kwargs)
-            # A submitted runner can continue while this observer is cancelled.
             await asyncio.Event().wait()
 
         @staticmethod

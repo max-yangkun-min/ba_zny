@@ -8,9 +8,6 @@ import (
 	"unicode/utf8"
 )
 
-// These are the existing PreparedSendOptions/MessageContext wire fields. Keep
-// absent fields absent and omit nullable model fields, matching Pydantic's
-// exclude_unset/exclude_none payload before recording its immutable receipt.
 type preparedQueueOptions struct {
 	Mode        *string                  `json:"mode"`
 	Model       *string                  `json:"model"`
@@ -120,8 +117,6 @@ func normalizePreparedOptions(raw json.RawMessage) (json.RawMessage, error) {
 			}
 		}
 	}
-	// The attachment budget excludes default empty file lists, just as the
-	// existing MessageContext validator's exclude_defaults serialization does.
 	if attachments, ok := values["context_attachments"].([]any); ok {
 		budget := make([]map[string]any, len(attachments))
 		for i, value := range attachments {

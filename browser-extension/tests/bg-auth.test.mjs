@@ -1,8 +1,5 @@
-// src/bg/auth.js 的行为锁定测试（background.js 模块化重构安全网）。
-// 运行：node browser-extension/tests/bg-auth.test.mjs
 import assert from "node:assert/strict";
 
-// --- chrome mock ---
 let store = {};
 let webAuthResult = { redirectUrl: "https://x/#code=abc", error: null };
 globalThis.chrome = {
@@ -46,7 +43,6 @@ await check("authExpiresAt = now + 秒*1000（近似）", () => {
   const before = Date.now();
   const got = authExpiresAt(60);
   assert.ok(got >= before + 60000 && got <= Date.now() + 60000 + 50);
-  // undefined/0 视为 0 秒，约等于 now
   assert.ok(Math.abs(authExpiresAt(undefined) - Date.now()) <= 50);
 });
 
@@ -125,7 +121,7 @@ await check("logout或新登录会废止在途refresh，旧响应不能回写凭
     wroteOldAuth = true;
   });
   await Promise.resolve();
-  coordinator.invalidate(); // logout/login/setConfig 都走同一代际废止入口
+  coordinator.invalidate();
   assert.equal(requestSignal.aborted, true);
   release();
   await assert.rejects(oldRefresh, /登录状态已变化/);
@@ -150,7 +146,7 @@ await check("normalizeAuthPayload 无 user 时从扁平字段构造", () => {
   const n = normalizeAuthPayload({ access_token: "a", refresh_token: "r", user_id: "u2", username: "bob" });
   assert.equal(n.user.id, "u2");
   assert.equal(n.user.username, "bob");
-  assert.equal(n.tokenType, "Bearer"); // 缺省
+  assert.equal(n.tokenType, "Bearer");
 });
 
 await check("saveAuth 持久化并返回 auth", async () => {
@@ -173,8 +169,8 @@ await check("getConfig 补 clientId、默认 serverUrl、兜底 apiKey", async (
   store = {};
   const cfg = await getConfig();
   assert.ok(cfg.clientId.startsWith("ext_"));
-  assert.ok(cfg.serverUrl); // 有默认值
-  assert.ok(store.clientId); // 已持久化
+  assert.ok(cfg.serverUrl);
+  assert.ok(store.clientId);
 
   store = {
     serverUrl: "https://ba.test",
@@ -182,7 +178,7 @@ await check("getConfig 补 clientId、默认 serverUrl、兜底 apiKey", async (
     authServerUrl: "https://ba.test/",
   };
   const authedCfg = await getConfig();
-  assert.equal(authedCfg.apiKey, "tok"); // 从同一服务器的 auth.accessToken 兜底
+  assert.equal(authedCfg.apiKey, "tok");
 });
 
 await check("getConfig 保留同一服务器签发的身份", async () => {

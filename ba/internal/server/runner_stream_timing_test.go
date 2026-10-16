@@ -55,13 +55,11 @@ func TestStreamTimingRequiresOwnerACKAndMatchingDurableTurn(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	// A snapshot without the producer timestamp cannot confirm this ACK.
 	records[0]["events"].([]map[string]any)[0]["payload"].(map[string]any)["turn"] = projections.TurnProjection{TurnID: "t1", FirstTokenMS: &first}
 	s.observeDurable(records)
 	if s.timing.turns["t1"] != nil {
 		t.Fatal("kept timing for a different durable timestamp")
 	}
-	// Retained replay frames and reset are not delivery measurements.
 	event["kind"] = "llm_reset"
 	if s.Observe(event, wires) != nil {
 		t.Fatal("reset manufactured ACK")

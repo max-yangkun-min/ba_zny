@@ -10,9 +10,7 @@ export type AppSceneId = "assistant" | "skill-editor" | "software-factory"
 
 export interface AppScene {
   id: AppSceneId
-  /** 浏览器标签标题，同时也是左上角显示的场景名 */
   title: string
-  /** 场景图标，左上角和浏览器标签图标共用同一张图 */
   icon: string
 }
 
@@ -52,11 +50,6 @@ export function applyAgentAppearance(scene: AppScene, appearance: AgentAppearanc
   return scene
 }
 
-/**
- * 两个场景的会话都可能跑在 /sol/:solutionId/sess/:sessionId 上：技能开发的会话一直在
- * 这条路由，软件工厂的草稿会话在关联出项目之前也停在这里（关联后 SolutionShell 才把
- * 它重定向到 /p/:projectId）。所以光看路径前缀不够，还要认 solutionId。
- */
 const SKILL_EDITOR_SOLUTION_ID = "skill_editor"
 const SOFTWARE_FACTORY_SOLUTION_ID = "app-dev"
 
@@ -64,14 +57,12 @@ const SKILL_EDITOR_PREFIXES = ["/studio/skill-editor"]
 
 const SOFTWARE_FACTORY_PREFIXES = ["/projects", "/p", "/studio/app-dev", "/agent-board"]
 
-/** "/p" 匹配 "/p" 和 "/p/xxx"，但不匹配 "/plan-dev" */
 function matchesPrefix(pathname: string, prefix: string): boolean {
   return pathname === prefix || pathname.startsWith(`${prefix}/`)
 }
 
 function solutionIdFromPath(pathname: string): string | null {
   const segments = pathname.split("/")
-  // ["", "sol", "<solutionId>", ...]
   if (segments[1] !== "sol" || !segments[2]) return null
   return solutionIdFromRoute(segments[2])
 }

@@ -182,9 +182,6 @@ func decodeMessage(raw json.RawMessage) map[string]any {
 	decoder := json.NewDecoder(strings.NewReader(string(n)))
 	decoder.UseNumber()
 	_ = decoder.Decode(&m)
-	// Python's history reader keeps non-finite values in message.content and
-	// _extract_text renders them as ``nan``/``inf`` text. Normalize unrelated
-	// fields to null for safe decoding, but retain that user-visible content.
 	if start, end, ok := objectFieldRange(raw, "content"); ok {
 		var content any
 		if json.Unmarshal(normalizeCheckpointContentNonFinite(raw[start:end]), &content) == nil {
@@ -287,10 +284,6 @@ func extractMessageText(v any) string {
 				if present {
 					b.WriteString(pycompat.Str(text))
 				} else {
-					// Python's part.get("text", "") uses an empty string when
-					// the field is absent, but renders an explicit null as
-					// ``None``. Keep that distinction for malformed/newer
-					// content parts too.
 					b.WriteString("")
 				}
 			}

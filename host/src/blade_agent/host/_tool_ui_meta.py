@@ -36,8 +36,6 @@ def extract_tool_ui_payload(output: str) -> tuple[str, dict[str, Any] | None]:
         return output, None
 
     candidates = collect_meta_candidates(parsed)
-    # The runtime consumes this CLI receipt before normalization. It must not
-    # enter model-visible output or persisted messages, including non-UI calls.
     for candidate, writeback in candidates:
         receipt = candidate.get("mcp2cliCall")
         if (
@@ -49,7 +47,6 @@ def extract_tool_ui_payload(output: str) -> tuple[str, dict[str, Any] | None]:
             candidate.pop("mcp2cliCall")
             writeback()
 
-    # Try both aliases independently; the other key may hold business metadata.
     for candidate, writeback in candidates:
         for meta_key in ("_meta", "meta"):
             raw_meta = candidate.get(meta_key)

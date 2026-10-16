@@ -64,10 +64,6 @@ func (s *TurnState) Snapshot(sequence int, status TurnStatus, finishedAt time.Ti
 	if err := ValidateTurnStatus(status); err != nil {
 		return TurnProjection{}, err
 	}
-	// The model span is only the persisted provider-request timing.  Python
-	// never derives it from the turn's UI lifecycle (finished_at), so a turn
-	// without a real payload keeps duration_ms = null; finishedAt stays in the
-	// signature for callers that pass the loop lifecycle time.
 	blocks := append([]ContentBlock{}, s.Blocks...)
 	tools := append([]ToolCallProjection{}, s.ToolCalls...)
 	for i := range tools {
@@ -84,8 +80,6 @@ func (s *TurnState) Snapshot(sequence int, status TurnStatus, finishedAt time.Ti
 	if s.MemoryRefs != nil {
 		refs = append([]MemoryRef{}, s.MemoryRefs...)
 	}
-	// The real provider-request start wins when a payload supplied one; the
-	// loop:turn timestamp is only the legacy fallback.
 	started := pycompat.ISOFormat(s.StartedAt)
 	if !s.StartedAtHasZone {
 		started = started[:len(started)-6]

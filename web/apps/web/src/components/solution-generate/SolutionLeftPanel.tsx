@@ -34,25 +34,20 @@ export function SolutionLeftPanel({ sessionId }: SolutionLeftPanelProps) {
   const [addingResource, setAddingResource] = useState(false)
   const queryClient = useQueryClient()
 
-  // skill-info 里的 SKILL 测试会话；solution-info 里的 Solution 测试会话（solution_generate 场景）
   const { data: skillInfo } = useSkillInfo(sessionId)
   const { data: solutionInfo } = useQuery(solutionInfoQueryOptions(sessionId))
 
   const skillTestSessionId = skillInfo?.skill_test_session_id ?? null
   const solutionTestSessionId = solutionInfo?.solution_test_session_id ?? null
-  // 优先用 solution test session（solution_generate 场景），否则用 skill test session
   const testSessionId = solutionTestSessionId || skillTestSessionId
   const activeWorkspaceTab = useSolutionGenerateStore((s) => s.activeWorkspaceTab)
   const setActiveWorkspaceTab = useSolutionGenerateStore((s) => s.setActiveWorkspaceTab)
   const setSolutionTestSessionId = useSolutionGenerateStore((s) => s.setTestSessionId)
-  // 把 solutionTestSessionId 写入全局 store，供 SolutionGeneratePage 读取以切换聊天会话
   useEffect(() => {
     if (solutionInfo === undefined) return
     setSolutionTestSessionId(solutionTestSessionId)
   }, [solutionInfo, solutionTestSessionId, setSolutionTestSessionId])
   const workspaceTabSessionRef = useRef<string | null>(null)
-  // 切换 skill session 时，把工作区 tab 重置为 "definition"，避免上一会话遗留的
-  // "test" 选择直接套到新会话上、默认进入测试工作区。
   useEffect(() => {
     if (workspaceTabSessionRef.current === sessionId) return
     workspaceTabSessionRef.current = sessionId
@@ -119,7 +114,6 @@ export function SolutionLeftPanel({ sessionId }: SolutionLeftPanelProps) {
             type="single"
             value={effectiveWorkspaceTab}
             onValueChange={(value) => {
-              // 单选：再点当前项会传空串，保持原样
               if (value) setActiveWorkspaceTab(value as WorkbenchTab)
             }}
             aria-label="工作区"
@@ -160,7 +154,6 @@ export function SolutionLeftPanel({ sessionId }: SolutionLeftPanelProps) {
         {hasAvailableResources ? null : null}
       </div>
 
-      {/* Add Resource Confirm Dialog */}
       {selectedResource && (
         <SolutionAddResourceDialog
           item={selectedResource.item}

@@ -12,13 +12,6 @@ import {
   saveSettings,
 } from "./settings"
 
-/**
- * 桌面主进程：窗口、托盘、单实例、本地设置、导航守卫与本机 daemon 托管。
- *
- * 壳加载的是所选服务器的远程 Web；本地设置页与离线页是壳自己的 file:// 页面。
- * 主进程是进程所有权、当前服务器和用户主动断开状态的唯一持有者；Web 的在线
- * 展示是投影，不自行再启动进程。
- */
 
 interface ServerState {
   url: string
@@ -46,20 +39,13 @@ function preloadPath(): string {
 }
 
 function iconPath(): string {
-  // 托盘/窗口图标必须来自随包目录：打包只收 dist/**（icon 经 copy-renderer 放进
-  // dist/renderer/assets/），源码目录 assets/ 不会进安装包。托盘图标拿不到时退回
-  // nativeImage.createEmpty() 只影响图标显示，不该让应用起不来。
   return join(__dirname, "..", "renderer", "assets", "icon.png")
 }
 
 function rendererPage(name: string): string {
-  // 本地页面编译后被 copy-renderer 放进 dist/renderer/，而打包只收 dist/**：
-  // 这里必须指向 dist/renderer，而不是源码目录 renderer/——否则安装后的客户端
-  // 打开设置页/离线页会 404。
   return join(__dirname, "..", "renderer", name)
 }
 
-/** 判断一个 URL 是否属于当前 Blade 服务器的同源内容。 */
 function isBladeOrigin(url: string): boolean {
   try {
     return new URL(url).origin === new URL(serverState.url).origin
@@ -110,9 +96,6 @@ function createMainWindow(): BrowserWindow {
     width: 1280,
     height: 800,
     icon: iconPath(),
-    // 自绘标题栏：窗口控制按钮和拖拽区由远端 Web 的标题栏 overlay 提供（见
-    // apps/web 的 DesktopTitleBar），这里只去掉系统边框并保留最小化/最大化/关闭
-    // 的 IPC 通道。设置/离线窗口是 file:// 本地页、不可缩放，仍用系统标题栏。
     frame: false,
     webPreferences: {
       preload: preloadPath(),
@@ -123,7 +106,6 @@ function createMainWindow(): BrowserWindow {
     },
   })
 
-  // 最大化/还原状态推给 renderer，供标题栏按钮切换图标。
   win.on("maximize", () => {
     win.webContents.send("desktop:maximized-changed", true)
   })
@@ -131,7 +113,6 @@ function createMainWindow(): BrowserWindow {
     win.webContents.send("desktop:maximized-changed", false)
   })
 
-  // 关闭窗口收进托盘，不退出应用（完整退出走托盘菜单）。
   win.on("close", (event) => {
     if (!quitting) {
       event.preventDefault()
@@ -143,9 +124,7 @@ function createMainWindow(): BrowserWindow {
     }
   })
 
-  // 远程页面加载失败：展示本地离线页（重试 / 改地址），不空白。
   win.webContents.on("did-fail-load", (_event, errorCode, _errorDescription, validatedURL, isMainFrame) => {
-    // ERR_ABORTED(-3) 是正常导航中断，不误判为失败。
     if (!isMainFrame || errorCode === -3) {
       return
     }
@@ -205,9 +184,6 @@ async function applyServer(next: string): Promise<{ ok: boolean; url: string | n
   if (!normalized) {
     return { ok: false, url: null, reason: "请输入有效的 http 或 https 服务地址" }
   }
-  // 切换服务器：先停当前客户端管理的本机连接，再加载新服务器并确认身份。
-  // 必须等旧 daemon 真正回收完再装载新页面，否则旧进程可能在新身份 connect 之后
-  // 才退出，撞上「同一时刻两个 daemon」或把新连接的状态覆盖掉。
   await extensionManager.invalidatePreparation()
   await daemonManager.shutdown()
   serverState = { url: normalized, source: "user" }
@@ -245,7 +221,6 @@ function createTray(): void {
   tray.on("click", () => showMainWindow())
 }
 
-/** 主窗口也提供可见的设置入口；不能要求用户先发现托盘图标。 */
 function createApplicationMenu(): void {
   const template: Electron.MenuItemConstructorOptions[] = [
     {
@@ -282,7 +257,6 @@ function quit(): void {
     return
   }
   quitting = true
-  // 完整退出：停止并回收客户端拥有的 daemon，不留仍能接受任务的孤儿进程。
   void daemonManager.shutdown().finally(() => {
     daemonShutdownComplete = true
     app.quit()
@@ -301,24 +275,19 @@ function notifyWindowHidden(): void {
   }
 }
 
-/** IPC 守卫：只有随包设置/离线页的顶层 frame 能调设置类接口。 */
 function assertLocalPage(event: Electron.IpcMainInvokeEvent): boolean {
   const frameUrl = event.senderFrame?.url ?? ""
   return event.senderFrame === event.sender.mainFrame && isLocalPage(frameUrl)
 }
 
-/** IPC 守卫：只有当前 Blade 服务器的顶层页面能调本机连接接口。 */
 function assertBladePage(event: Electron.IpcMainInvokeEvent): boolean {
   const frameUrl = event.senderFrame?.url ?? ""
-  // 顶层 frame 的 URL 应等于当前服务器地址（或它的子页面）。子 frame / iframe
-  // 一律拒绝；外部 OAuth 页与普通外链的 origin 不等于 serverState.url 也拒绝。
   if (event.senderFrame !== event.sender.mainFrame) {
     return false
   }
   return isBladeOrigin(frameUrl)
 }
 
-/** 单实例：再次启动唤起已有窗口，不重复建窗。 */
 const gotLock = app.requestSingleInstanceLock()
 if (!gotLock) {
   app.quit()
@@ -331,8 +300,6 @@ if (!gotLock) {
     showMainWindow()
   })
 
-  // 覆盖系统关机、任务栏退出等绕过自定义菜单的正常退出路径。第一次
-  // before-quit 会被拦截，等 daemon 真正结束后再次调用 app.quit 放行。
   app.on("before-quit", (event) => {
     if (daemonShutdownComplete) {
       return
@@ -343,8 +310,6 @@ if (!gotLock) {
 
   void app.whenReady().then(() => {
     if (prepareForUninstall) {
-      // NSIS 卸载器只会请求当前客户端退出，不按进程名杀进程；正常启动
-      // 时仍走完整的窗口/托盘初始化流程。
       quit()
       return
     }
@@ -406,20 +371,16 @@ if (!gotLock) {
       return extensionManager.openBrowser(browser)
     })
 
-    // —— 本机连接（仅当前 Blade 顶层页面）——
     ipcMain.handle("desktop:connect-machine", async (event, identity: MachineIdentity) => {
       if (!assertBladePage(event)) {
         throw new Error("无权执行此操作")
       }
-      // server origin 来自主进程设置，不信任网页传来的任意地址。
       await daemonManager.connect(serverState.url, identity)
     })
     ipcMain.handle("desktop:disconnect-machine", async (event) => {
       if (!assertBladePage(event)) {
         throw new Error("无权执行此操作")
       }
-      // Web 侧的 disconnect 只来自退出账号/凭据失效这类身份变化：断开但不置「主动
-      // 断开」——否则下次登录的自动连接会被上次退出的残留标记挡掉。主动断开走托盘。
       await daemonManager.disconnectForAuthChange()
     })
     ipcMain.handle("desktop:get-machine-status", (event) => {
@@ -429,12 +390,10 @@ if (!gotLock) {
       return daemonManager.getStatus()
     })
 
-    // —— 插件包（Blade 顶层页面下载后交主进程落盘）——
     ipcMain.handle("desktop:prepare-extension", async (event, zipBytes: Uint8Array) => {
       if (!assertBladePage(event)) {
         throw new Error("无权执行此操作")
       }
-      // serverUrl 从主进程状态取，不信任网页传来的任意地址。
       await extensionManager.prepareFromZip(zipBytes, serverState.url)
     })
     ipcMain.handle("desktop:get-extension-status", (event) => {
@@ -444,7 +403,6 @@ if (!gotLock) {
       return extensionManager.getStatus()
     })
 
-    // —— 自绘标题栏窗口控制（仅当前 Blade 顶层页面；本地 file:// 页面不开放）——
     ipcMain.handle("desktop:window-minimize", (event) => {
       if (!assertBladePage(event)) {
         throw new Error("无权执行此操作")
@@ -470,7 +428,6 @@ if (!gotLock) {
       if (!assertBladePage(event)) {
         throw new Error("无权执行此操作")
       }
-      // 走主窗口的 close handler：quitting=false 时收进托盘，与系统标题栏 X 行为一致。
       BrowserWindow.fromWebContents(event.sender)?.close()
     })
     ipcMain.handle("desktop:window-is-maximized", (event) => {
@@ -480,7 +437,6 @@ if (!gotLock) {
       return BrowserWindow.fromWebContents(event.sender)?.isMaximized() ?? false
     })
 
-    // 覆盖 window.open 出来的同源子窗口：它们不经过 createMainWindow。
     app.on("web-contents-created", (_event, contents) => {
       attachNavigationGuards(contents)
     })

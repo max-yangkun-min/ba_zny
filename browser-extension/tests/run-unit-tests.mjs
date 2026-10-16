@@ -1,4 +1,3 @@
-// Explicit offline gate: browser integration tests have their own script.
 import { existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -34,7 +33,6 @@ const nodeTests = [
 ].map((name) => `browser-extension/tests/${name}`);
 const sdkTest = 'browser-extension/tests/sidepanel-sdk-contract.test.ts';
 const vitest = 'web/packages/agent-client/node_modules/vitest/vitest.mjs';
-// Missing paths or an empty selection must fail instead of silently skipping.
 if (nodeTests.length === 0) throw new Error('No extension unit tests selected');
 for (const file of [...nodeTests, sdkTest, vitest]) {
   if (!existsSync(path.join(root, file))) throw new Error(`Missing extension test input: ${file}`);

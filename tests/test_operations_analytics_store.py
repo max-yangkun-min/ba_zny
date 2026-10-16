@@ -99,7 +99,6 @@ def test_pending_waiter_preserves_business_and_exclusive_lease_on_expiry_and_rec
     assert current.status == "running" and current.finished_at is None
     assert current.lease_key == LEASE_KEY
     assert not store.heartbeat(batch.id, "one", now=expired)
-    # Only the same transaction that settles the waiter may finish the batch.
     with database.begin() as conn:
         store.finish_batch_in_transaction(conn, batch.id, status="interrupted")
         conn.execute(sa.text("UPDATE session_run_waiters SET state='settled'"))
@@ -186,7 +185,7 @@ def test_heartbeat_is_one_update_and_waiter_schema_presence_is_cached(tmp_path, 
     store = OperationsAnalyticsStore(tmp_path / "sessions.db")
     batch = store.acquire_batch("manual", "one")
     engine = _add_waiter(store, batch)
-    assert not store.release_lease(batch.id, "one")  # Detect schema once.
+    assert not store.release_lease(batch.id, "one")
     monkeypatch.setattr(sa, "inspect", lambda *_: (_ for _ in ()).throw(AssertionError("repeated schema inspection")))
     assert not store.release_lease(batch.id, "one")
     statements = []

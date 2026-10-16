@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// Validate the actual examples/release tarballs, outside the workspace. Internal
-// imports are first-party smoke coverage, not additions to the public API report.
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
@@ -12,19 +10,13 @@ import { fileURLToPath } from "node:url"
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const require = createRequire(join(root, "web/packages/agent-react/package.json"))
 const { buildSync } = require("esbuild")
-// TS5 owns the JS compiler API; native TS7 owns package typecheck/build:dts.
 const ts = require("typescript")
 const tarballs = process.argv.slice(2).map((path) => resolve(path))
 assert.equal(tarballs.length, 2, "Provide the agent-client and agent-react tarballs")
-// macOS tmpdir may use /var while realpath resolves /private/var. Compare
-// canonical paths so the isolation checks use the same directory identity.
 const consumer = realpathSync(mkdtempSync(join(tmpdir(), "blade-sdk-consumer-")))
 try {
-  // Frozen workspace installs cache package files, not necessarily registry
-  // metadata. Pack installed peers locally so the proof stays fully offline.
   const peerFiles = {}
   const domRequire = createRequire(require.resolve("react-dom/package.json"))
-  // Node ambient types are a declared project dev dependency, not NODE_PATH.
   const nodeTypesManifest = realpathSync(join(root, "web/packages/agent-react/node_modules/@types/node/package.json"))
   const reactTypesRequire = createRequire(require.resolve("@types/react/package.json"))
   const peers = new Map()
@@ -71,7 +63,6 @@ try {
     'import "@blade-hq/agent-react/style.full.css";',
     'import "@blade-hq/agent-react/chat.css";',
   ]).join("\n"))
-  // Bundling visits real JS and CSS graphs, including their external imports.
   const result = buildSync({
     entryPoints: [entry], absWorkingDir: consumer, bundle: true,
     platform: "browser", format: "esm", outdir: join(consumer, "out"),
@@ -90,8 +81,6 @@ try {
     assert.match(resolved.resolvedFileName, /\/dist\/.*\.d\.ts$/)
     assert.ok(readFileSync(resolved.resolvedFileName, "utf8").length > 0)
   }
-  // Compile one small consumer and the entire reached declaration graph. The
-  // first-party type imports are smoke checks, not a public compatibility list.
   const typeEntry = join(consumer, "types-consumer.ts")
   writeFileSync(typeEntry, [
     'import { BladeClient, AgentSession } from "@blade-hq/agent-client";',

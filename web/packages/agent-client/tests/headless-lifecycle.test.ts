@@ -145,7 +145,6 @@ describe("headless durable lifecycle", () => {
     h.emit("system:error", { session_id: "s1", chat_run_id: "other", message: "wrong run" })
     h.emit("system:error", error)
     h.emit("system:error", { session_id: "s1", message: "later error" })
-    // An error alone cannot settle an accepted peer or this unacknowledged call.
     expect(h.socket.emit.mock.calls.filter(([event]) => event === "session:unsubscribe")).toHaveLength(0)
     h.ackAt(0, ack)
     await rejected
@@ -241,8 +240,6 @@ describe("headless durable lifecycle", () => {
     const rejected = expect(second).rejects.toThrow()
     await h.ready()
     h.emit("connect")
-    // The newly attached call has no cursor yet; restoring only the first
-    // call's cursor could skip the second call's already persisted result.
     expect(h.socket.emit).toHaveBeenLastCalledWith("session:subscribe", { session_id: "s1", event_format: "raw" })
     if (outcome === "rejected") h.ackAt(1, { status: "error", message: "busy" })
     else {

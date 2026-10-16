@@ -110,7 +110,6 @@ async def test_business_and_recovery_marker_rollback_together(lifecycle_db, tmp_
     try:
         assert await lifecycle.interrupt_waited_runs(lifecycle_db, None, manager.adapter.history_path, failing, settlements=manager) == 1
         await asyncio.wait_for(attempted.wait(), 2)
-        # The write is rolled back before another connection can inspect it.
         def inspect():
             with lifecycle_db.begin() as conn:
                 if lifecycle_db.dialect.name == "sqlite":
@@ -191,8 +190,6 @@ async def test_schema_waits_for_daemon_marker_without_local_prepare(tmp_path, mo
     monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://daemon")
     calls = []
     def daemon_prepares():
-        # The peer finishes during the first poll; use the actual daemon helper
-        # to publish its marker rather than hand-writing a fake ready file.
         monkeypatch.setenv("BLADE_AGENT_IS_DAEMON_WORKER", "1")
         try:
             worker_roles.prepare_once(workspace_root=tmp_path, key="runner-event-schema-v1",
@@ -220,8 +217,6 @@ async def test_lifecycle_schema_preparation_keeps_recovery_owned_by_daemon(
         calls.append(operation)
     async def request(operation, **kwargs):
         calls.append(operation)
-        # Go is available before recovery is ready. The HTTP worker must
-        # still wait after preparing schema, without taking over activation.
         return {"ready": calls.count("maintenance/status") >= 3}
     async def sleep(seconds):
         ready_polls.append(seconds)
@@ -274,13 +269,11 @@ async def test_schema_timeout_peer_can_arrive_after_daemon_activation(
     try:
         await asyncio.wait_for(peer_waiting.wait(), 3)
         assert preparation_clock.elapsed == worker_roles.DEFAULT_WAIT_SECONDS
-        # The slow daemon completes after the peer has timed out and chosen
-        # its fallback, but before that fallback reaches the Go handler.
         with monkeypatch.context() as daemon:
             daemon.setenv("BLADE_AGENT_IS_DAEMON_WORKER", "1")
             await lifecycle.prepare_runner_schema(tmp_path, lambda: None)
         assert (tmp_path / ".blade" / "ready-runner-event-schema-v1.json").exists()
-        ready = True  # daemon recovery/Activate finished
+        ready = True
     finally:
         send_peer.set()
         await asyncio.wait_for(peer, 3)
@@ -410,7 +403,6 @@ def prepare_replacement_index(db):
             conn.execute(sa.text("PRAGMA foreign_keys=ON"))
         conn.execute(sa.text("CREATE TABLE session_memory_index_pending(memory_id BIGINT PRIMARY KEY,payload TEXT NOT NULL)"))
         conn.execute(sa.text("CREATE TABLE memories(id BIGINT PRIMARY KEY,mem0_id TEXT,disabled BOOLEAN)"))
-        # Go has already committed replacement and its index work atomically.
         conn.execute(sa.text("INSERT INTO memories VALUES(1,'old',TRUE),(2,NULL,FALSE)"))
         conn.execute(sa.text("CREATE TABLE commit_parent(id BIGINT PRIMARY KEY)"))
         conn.execute(sa.text("CREATE TABLE commit_child(parent_id BIGINT REFERENCES commit_parent(id) DEFERRABLE INITIALLY DEFERRED)"))
@@ -434,8 +426,6 @@ async def test_vector_replacement_commit_and_delete_failures_are_retryable(lifec
         target = "UPDATE memories SET mem0_id" if failure == "index-commit" else "DELETE FROM session_memory_index_pending"
         if armed and target in statement:
             armed = False
-            # Both DBs reject this at the actual driver COMMIT, after all SQL
-            # statements and external calls in that transaction have completed.
             conn.execute(sa.text("INSERT INTO commit_child VALUES(404)"))
     sa.event.listen(lifecycle_db, "after_cursor_execute", fail_commit)
     try:
@@ -456,8 +446,6 @@ async def test_vector_replacement_commit_and_delete_failures_are_retryable(lifec
     assert await drain_memory_indexes(lifecycle_db, service) == 0
     assert "old" not in service.vectors
     assert service.add_calls == (2 if failure == "index-commit" else 1)
-    # A successful deletion followed by a failed SQL commit/response must not
-    # become a permanent retry on mem0's missing-ID error.
     assert len(service.delete_calls) == (2 if failure == "before-delete" else 1)
     with lifecycle_db.connect() as conn:
         actual_id = conn.execute(sa.text("SELECT mem0_id FROM memories WHERE id=2")).scalar_one()
@@ -485,8 +473,6 @@ async def test_vector_cleanup_survives_removed_canonical_rows(lifecycle_db, monk
 
 
 def test_mem0_public_get_and_delete_missing_id_contract(tmp_path, monkeypatch):
-    # Exercise installed mem0 methods rather than assuming delete is idempotent.
-    # Only vector IO is fake; no model, network, or real user collection is used.
     monkeypatch.setenv("MEM0_DIR", str(tmp_path / "mem0"))
     monkeypatch.setenv("MEM0_TELEMETRY", "false")
     from mem0 import Memory
@@ -541,8 +527,6 @@ async def test_vector_replacement_cleanup_keeps_evicted_target(lifecycle_db, mon
     from blade_agent.server.runner_finalization import drain_memory_indexes
     monkeypatch.setattr(lifecycle, "is_multi_worker", lambda: False)
     prepare_replacement_index(lifecycle_db)
-    # MemoryStore.add evicts before supersede. Go captures the old vector in
-    # the same insert/eviction transaction, so cleanup survives that deletion.
     with lifecycle_db.begin() as conn:
         payload = json.loads(conn.execute(sa.text("SELECT payload FROM session_memory_index_pending WHERE memory_id=2")).scalar_one())
         payload["target_mem0_id"] = "old"
@@ -594,7 +578,6 @@ async def test_lexical_index_drain_retries_without_external_index(tmp_path, monk
 
     def fail_commit(conn, cursor, statement, parameters, context, executemany):
         nonlocal armed
-        # Prove queue SQL runs off-loop, including rollback and retry.
         assert threading.get_ident() != event_thread
         if armed and "DELETE FROM session_memory_index_pending" in statement:
             armed = False

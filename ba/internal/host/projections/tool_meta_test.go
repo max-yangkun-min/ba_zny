@@ -58,7 +58,6 @@ func TestExtractToolMetaInvalidAndNoMatchSemantics(t *testing.T) {
 			t.Fatalf("ui input=%q got=%q %#v", input, sanitized, ui)
 		}
 	}
-	// A valid object with no metadata is normalized, as in Python's json.dumps.
 	sanitized, bridges := ExtractToolBridgePayload(`{"x":1}`)
 	if sanitized != `{"x": 1}` || bridges != nil {
 		t.Fatalf("no match=%s %#v", sanitized, bridges)
@@ -71,9 +70,6 @@ func TestExtractToolBridgePayloadRemovesValidShapeEvenWhenItemsAreInvalid(t *tes
 		t.Fatalf("invalid bridge items should produce nil payload: %#v", bridges)
 	}
 	if sanitized != `{"_meta":{},"keep": true}` && sanitized != `{"keep": true}` {
-		// The implementation may omit an empty _meta object; either form has the
-		// same Python-visible semantics only when _meta was emptied.  Keep this
-		// assertion structural below so formatting does not hide a leak.
 		var got map[string]any
 		if err := json.Unmarshal([]byte(sanitized), &got); err != nil {
 			t.Fatal(err)
@@ -112,8 +108,6 @@ func TestExtractToolMetaPreservesLineSeparatorRunes(t *testing.T) {
 		t.Fatalf("line separator runes were lost: %q", sanitized)
 	}
 
-	// A literal backslash-u sequence is data and must not be converted to a
-	// line-separator rune during the same replacement pass.
 	literal := `{"value":"\\u2028","_meta":{"ui":{"resourceHTML":"x"}}}`
 	literalSanitized, _ := ExtractToolUIPayload(literal)
 	if !strings.Contains(literalSanitized, `"value": "\\u2028"`) {
@@ -144,8 +138,6 @@ func TestExtractToolMetaMatchesPythonNumberAndKeyOrderNormalization(t *testing.T
 	if len(bridges) != 1 {
 		t.Fatalf("bridges=%#v", bridges)
 	}
-	// json.loads/json.dumps keeps insertion order and normalizes parsed float
-	// values (1e3 -> 1000.0, 1.2300 -> 1.23, -0 -> 0).
 	want := `{"z": 1000.0, "a": 1.23, "zero": 0}`
 	if sanitized != want {
 		t.Fatalf("sanitized=%q want=%q", sanitized, want)
@@ -315,8 +307,6 @@ func TestExtractToolUIPayloadPreservesLoneSurrogateDescriptorStrings(t *testing.
 }
 
 func TestExtractToolMetaSurrogateMarkerLikeLiteralRemainsData(t *testing.T) {
-	// The exact digest prefix is not known until parsing. This checks that a
-	// prefix-shaped but malformed suffix is never interpreted as a surrogate.
 	input := `{"text":"\u0000blade-json-deadbeefdeadbeef-surrogate-nothex","_meta":{"ui":{"resourceHTML":"x"}}}`
 	got, _ := ExtractToolUIPayload(input)
 	if !strings.Contains(got, `blade-json-deadbeefdeadbeef-surrogate-nothex`) {

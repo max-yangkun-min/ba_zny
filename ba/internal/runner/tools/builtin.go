@@ -117,9 +117,6 @@ func decodeQuestions(value any) ([]any, bool) {
 	return nil, false
 }
 
-// Some models serialize questions as a JSON string but leave quotation marks
-// inside question text unescaped. Match the narrow repair used by the Python
-// tool: escape only quotes that cannot close the current JSON string.
 func repairUnescapedQuestionQuotes(value string) (string, bool) {
 	runes := []rune(value)
 	var output strings.Builder

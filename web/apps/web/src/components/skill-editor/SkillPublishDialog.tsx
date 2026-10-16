@@ -17,7 +17,6 @@ import { Upload } from "lucide-react"
 import { useState } from "react"
 import { queryKeys } from "@/lib/query-keys"
 
-/** 把当前技能编辑会话里的技能发布到某个组织。 */
 export function SkillPublishDialog({ sessionId, onClose }: { sessionId: string; onClose: () => void }) {
   const [org, setOrg] = useState("")
   const [publishing, setPublishing] = useState(false)
@@ -61,8 +60,6 @@ export function SkillPublishDialog({ sessionId, onClose }: { sessionId: string; 
     >
       <DialogContent
         className="w-full max-w-md gap-0 rounded-2xl p-0"
-        // 之前手写的遮罩本来就没接点击外部/Esc 关闭，只能靠显式按钮——选到一半的
-        // 发布组织不该被意外关闭丢掉。
         onEscapeKeyDown={(event) => event.preventDefault()}
         onPointerDownOutside={(event) => event.preventDefault()}
       >

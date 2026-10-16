@@ -138,7 +138,6 @@ async def test_one_person_two_credentials_share_a_single_entry(user_db, monkeypa
         user, _ = await auth_setup.verify_and_provision(token)
         assert user.id == "alice-sub"
 
-    # 缓存只挡住落库，凭证验证仍逐请求执行——这是它与 #2486 删掉的整包缓存的分界。
     assert verified == ["cookie-jwt", "sk-blade-v3-pat", "cookie-jwt"]
     assert calls == ["alice-sub"]
 
@@ -167,7 +166,6 @@ def test_entries_stay_bounded():
         cache.put(_provision_fingerprint(claims), user)
 
     assert len(cache._entries) <= 2
-    # 淘汰按到期时间从早到晚，最后写入的一定还在。
     assert cache.get(_provision_fingerprint(CasdoorClaims(sub="sub-3"))) is users[-1]
 
 

@@ -8,8 +8,6 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/socketiogateway"
 )
 
-// The database owns membership. A cached Socket.IO room alone cannot grant
-// access after revocation, even if its eviction command has not arrived.
 func socketRoomMembers(database *sql.DB) socketiogateway.RoomMembers {
 	return func(ctx context.Context, room string) (map[string]bool, error) {
 		id, private := strings.CutPrefix(room, "chat-room:")

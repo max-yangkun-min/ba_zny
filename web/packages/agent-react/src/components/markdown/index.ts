@@ -54,12 +54,6 @@ export function MarkdownRenderer({
   const cacheRef = useRef<ParseCache>(createParseCache())
   const blockCacheRef = useRef(new WeakMap<object, ReactNode>())
   const groupIdentityMapRef = useRef(new WeakMap<object, object>())
-  // 冻结块跳过重新渲染靠的是"块对象引用没变就直接复用缓存的元素"，但缓存的
-  // 元素是拿*当时*的 components/allowedTags/rawHtmlPlugins/codeBlockOverrides
-  // 建出来的——这几个是调用方可以在任意一次渲染之间换掉的正常 prop（不是
-  // 常量），换了之后如果还命中旧缓存，已经冻结的块会一直用旧配置渲染，
-  // 新配置永远生效不到已经冻结的那部分内容上。这四个只要有一个换了引用，
-  // 就整体清空两张缓存表，让所有块按新配置重新走一遍。
   const rendererConfigRef = useRef<{
     allowedTags: typeof allowedTags
     components: typeof components
@@ -85,8 +79,6 @@ export function MarkdownRenderer({
     cacheRef.current = result.cache
     root = result.root
   } else {
-    // static 模式不复用增量缓存——下一次切回 streaming 时应该从头判断是不是
-    // 前缀延伸，不能带着 static 模式下的缓存状态。
     cacheRef.current = createParseCache()
     root = parseMarkdown(children)
   }

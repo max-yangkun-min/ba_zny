@@ -22,8 +22,6 @@ func boundDocumentOutput(value string) string {
 	return value[:cut] + note
 }
 
-// Keep this guidance aligned with Python's _office_cli_guidance: the same
-// conversion, bounded preview and range commands are visible to the model.
 func officeGuidance(path, ext, outline, preview string, available bool) loop.ToolResult {
 	kind := strings.TrimPrefix(ext, ".")
 	labels := map[string]string{

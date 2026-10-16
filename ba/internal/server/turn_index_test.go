@@ -119,7 +119,6 @@ func TestTurnIndexReadsUserSpeechWithoutToolResults(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "tool-results", "user.txt"), []byte("user speech"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	// Invalid bytes prove that the metadata-only endpoint does not expand tools.
 	if err := os.WriteFile(filepath.Join(root, "tool-results", "tool.txt"), []byte{255}, 0600); err != nil {
 		t.Fatal(err)
 	}

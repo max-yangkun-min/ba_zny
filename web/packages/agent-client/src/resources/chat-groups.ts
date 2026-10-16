@@ -125,8 +125,6 @@ export class ChatGroupsResource {
     try {
       return await this.client.json("POST", `${this.path(groupId)}/tasks`, payload)
     } catch (error) {
-      // Startup errors retain the task and return structured detail. Preserve the
-      // response for SDK callers while showing the service's actionable message.
       if (error instanceof BladeApiError && error.status === 502) {
         const data = await error.response
           .clone()
@@ -174,7 +172,6 @@ export class ChatGroupsResource {
         { signal, headers: { Range: `bytes=0-${limit - 1}` } },
       )
     } catch (error) {
-      // Some HTTP servers reject ranges on empty files; Go serves them as empty 200 responses.
       if (
         error instanceof BladeApiError && error.status === 416 &&
         error.response.headers.get("content-range") === "bytes */0"
@@ -200,14 +197,12 @@ export class ChatGroupsResource {
         }
         const remaining = limit - bytes
         overflow = value.byteLength > remaining
-        // Copy only the retained prefix; a view could keep a large backing buffer alive.
         const chunk = value.slice(0, remaining)
         chunks.push(chunk)
         bytes += chunk.byteLength
       }
       signal?.throwIfAborted()
     } finally {
-      // Cap even a server/proxy that ignores Range, and stop further network reads.
       if (!ended) await reader.cancel().catch(() => undefined)
       reader.releaseLock()
     }

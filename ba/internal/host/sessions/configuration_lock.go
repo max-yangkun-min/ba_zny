@@ -33,8 +33,6 @@ func LockSessionDetails(workspace, sessionID string) (func(), error) {
 func lockConfigurationDirectory(directory string) (func(), error) {
 	root, err := os.OpenRoot(directory)
 	if errors.Is(err, os.ErrNotExist) {
-		// An absent directory is an empty snapshot. Callers must return
-		// that snapshot instead of reopening a directory created concurrently.
 		return nil, nil
 	}
 	if err != nil {

@@ -75,7 +75,6 @@ def test_visibility_round_trip(user_db: UserDB) -> None:
 
 
 def test_non_admin_cannot_read_or_write(user_db: UserDB) -> None:
-    # 先让库里存在管理员，否则首个请求者会被 bootstrap 成管理员（见 resolve_admin）。
     user_db.grant_admin("boss")
     client = _client(user_db=user_db, store=SiteVisitsSettingsStore(user_db), user_id="member")
 

@@ -36,8 +36,6 @@ func TestRenderHTMLSharedPythonContract(t *testing.T) {
 				fixture.Arguments["html"] = strings.Repeat(fixture.Arguments["html"].(string), fixture.HTMLRepeat)
 			}
 			for _, runtimeType := range []string{"sandbox", "daemon"} {
-				// Nil API and execution make any callback, filesystem or command
-				// access fail. Both execution environments share the pure formatter.
 				d := &Dispatcher{spec: serverapi.RunSpec{}}
 				for _, name := range []string{"RenderHtml", "builtin:RenderHtml"} {
 					result := d.Call(context.Background(), "root", name, "html", fixture.Arguments)

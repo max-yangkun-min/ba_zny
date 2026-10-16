@@ -60,7 +60,6 @@ async def submit_waited_run(
     created = False
     def register() -> None:
         nonlocal created
-        # Reuse the server's ownership check before writing a classification row.
         from .routes.internal_runner import RunLookup, _owned_session
         _owned_session(engine, RunLookup(session_id=session_id, user_id=user_id))
         with db.begin() as conn:
@@ -72,8 +71,6 @@ async def submit_waited_run(
     try:
         await run_sync_cancellation_safe(register)
     except BaseException:
-        # The registration worker has finished; delivery has not begun. Keep
-        # its marker for the same settlement CAS if it committed before cancel.
         if created and not_delivered is not None:
             not_delivered(ticket)
         raise
@@ -82,7 +79,6 @@ async def submit_waited_run(
             delivery_started(ticket)
         return await deliver_run(transport, ticket, payload)
     except RunDeliveryRejected:
-        # A rejected retry does not disprove an earlier delivery of this ticket.
         if created and not_delivered is not None:
             not_delivered(ticket)
         raise
@@ -196,7 +192,6 @@ class OwnedRunSettlements:
         existing = self.tasks.get(ticket)
         if existing is not None:
             return existing
-        # No await before registration: cancellation cannot lose the transfer.
         task = asyncio.create_task(
             self._finish(ticket, owner, callback, after_settle, recovery),
             name=f"owned-run-settlement:{ticket.session_id}:{ticket.run_id}",
@@ -212,7 +207,6 @@ class OwnedRunSettlements:
                              exc_info=done.exception())
         task.add_done_callback(finished)
         if self.closing:
-            # Shutdown has already handed all unproved markers to recovery.
             task.cancel()
         return task
 
@@ -251,8 +245,6 @@ class OwnedRunSettlements:
                                  ticket.session_id, ticket.run_id)
             if not stop_sent:
                 try:
-                    # One accepted command is sufficient. Retrying it forever
-                    # would fill the queue for an admission that never existed.
                     async with asyncio.timeout(5):
                         await self.adapter.stop(ticket)
                     stop_sent = True
@@ -294,8 +286,6 @@ class OwnedRunSettlements:
         async def commit() -> bool:
             if marker is not None:
                 return await settle_waited_run(self.adapter.db, ticket, checked_callback, expected_state=expected_state)
-            # Only preparation failures have no marker. Recheck inside the same
-            # transaction; a newly registered owner must not be bypassed.
             def unsubmitted():
                 with self.adapter.db.begin() as conn:
                     if self.adapter.db.dialect.name == "sqlite":
@@ -322,8 +312,6 @@ class OwnedRunSettlements:
         if not won:
             return False
         if after_settle is not None:
-            # SQL is already committed. Only this winner retries cleanup, never
-            # the business callback. Surviving session metadata covers restart.
             while True:
                 try:
                     await after_settle()
@@ -344,8 +332,6 @@ class OwnedRunSettlements:
         _, pending = await asyncio.wait(tasks, timeout=self.shutdown_seconds)
         for task in pending:
             task.cancel()
-        # Never turn a failed terminal observation into an unbounded shutdown
-        # gather. Cancellation-safe SQL may finish its already-started unit.
         if pending:
             await asyncio.wait(pending, timeout=0)
             logger.warning("owned run shutdown left %d continuations for recovery", len(pending))
@@ -408,8 +394,6 @@ class RunnerLifecycle:
         return None
 
     async def _wait_go_available(self) -> None:
-        # Fresh workspaces need Python's existing DB bootstrap before Go opens
-        # its stores. Both processes launch first; only recovery waits here.
         import httpx
         async with asyncio.timeout(60):
             while True:
@@ -418,7 +402,7 @@ class RunnerLifecycle:
                     return
                 except httpx.HTTPStatusError as error:
                     if not 500 <= error.response.status_code < 600:
-                        raise  # Authentication/configuration failures are not readiness.
+                        raise
                 except httpx.TransportError:
                     pass
                 await asyncio.sleep(0.1)
@@ -428,16 +412,12 @@ class RunnerLifecycle:
             return
         if is_multi_worker() and not is_daemon_worker():
             return
-        # Go owns event consumption, maintenance and finalization after activate.
-        # Only retained Python business capabilities stay on this worker.
         self.tasks = [
             asyncio.create_task(self._dispatch_queue(), name="runner-queue-dispatch"),
             asyncio.create_task(self._memory_indexes(), name="runner-memory-index"),
         ]
 
     async def _dispatch_queue(self) -> None:
-        # Device turns and recorded replay retain their physical connection/task
-        # state. Ordinary queue input belongs to Go.
         while True:
             try:
                 await self._dispatch_waiting_messages()
@@ -448,8 +428,6 @@ class RunnerLifecycle:
             await asyncio.sleep(5)
 
     async def _wait_python_ready(self) -> None:
-        # Match the existing Go auth/query target: actual Python worker, never
-        # the public nginx address (which deliberately rejects /internal/*).
         import httpx
         port = int(os.environ.get("BLADE_AGENT_INTERNAL_PORT", "18020"))
         if not 1 <= port <= 65535:

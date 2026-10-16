@@ -1,7 +1,3 @@
-// src/bg/actions/cursor.js 的行为锁定测试（background.js 模块化重构安全网）。
-// 注入脚本在页面内运行，无法在 node 执行；此处 mock executeScript 返回值，
-// 验证 getElementCoords 取值与 moveCursorTo* 的编排逻辑（含 updateCursor 调用）。
-// 运行：node browser-extension/tests/bg-actions-cursor.test.mjs
 import assert from "node:assert/strict";
 
 let scriptResult = [{ result: { x: 100, y: 200 } }];

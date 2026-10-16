@@ -2,7 +2,6 @@ import { useEffect, useState } from "react"
 import { useRoute, useSearch } from "wouter"
 import { type ProjectTab, type ProjectView, TASK_TAB_KEYS, type TasksSubTab } from "./project-model"
 
-/** 软件工厂项目页 `/p/:projectId/*` 的路由状态：当前页签、会话、任务视图与一次性草稿。 */
 export function useProjectRoute() {
   const [, paramsProjectTask] = useRoute("/p/:projectId/tasks/:taskId")
   const [, paramsProjectTasks] = useRoute("/p/:projectId/tasks")
@@ -37,11 +36,10 @@ export function useProjectRoute() {
           ? "publish"
           : "chat"
   const urlSessionId = paramsProjectChatSession?.sessionId ?? null
-  // /tasks/<段> 既可能是 4 个 tab 关键字，也可能是数字任务 id（任务详情）。
   const taskSegment = paramsProjectTask?.taskId ?? ""
   const isTaskTabKeyword = (TASK_TAB_KEYS as readonly string[]).includes(taskSegment)
   const tasksSubTab: TasksSubTab | null = paramsProjectTasks
-    ? "types" // 裸 /tasks 默认状态看板
+    ? "types"
     : isTaskTabKeyword
       ? (taskSegment as TasksSubTab)
       : null
@@ -58,7 +56,6 @@ export function useProjectRoute() {
   const [chatDraft, setChatDraft] = useState<{ sessionId: string; text: string } | null>(() =>
     urlSessionId && draftFromUrl ? { sessionId: urlSessionId, text: draftFromUrl } : null,
   )
-  // 草稿只认一次：记下后从 URL 摘掉，刷新不会再把它塞回输入框
   useEffect(() => {
     if (!draftFromUrl || !urlSessionId || typeof window === "undefined") return
     setChatDraft({ sessionId: urlSessionId, text: draftFromUrl })

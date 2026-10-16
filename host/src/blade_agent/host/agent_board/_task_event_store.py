@@ -22,7 +22,6 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-# Sentinel for "argument not provided" so callers can pass an explicit ``None``.
 _UNSET = object()
 
 

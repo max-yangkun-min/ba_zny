@@ -6,7 +6,6 @@ import { BladeProvider } from "../src/context"
 import { resolveAskQuestionState, ToolCallBlock } from "../src/chat/ToolCallBlock"
 import { makeFakeClient, makeTurn, renderWithClient } from "./helpers"
 
-/** 真实会话（不是 `fromTurns` 的静态历史）用的最小 runtime：只有历史这一次取数有内容。 */
 function realSessionWithWindow(turns: ReturnType<typeof makeTurn>[]): AgentSession {
   const runtime = {
     emitEvent: () => {},
@@ -33,14 +32,11 @@ describe("ChatView", () => {
       makeTurn({ role: "user", blocks: [{ type: "text", content: "第二问" }] }),
     ]
     const session = realSessionWithWindow(turns)
-    // 真实会话要先走一次首屏加载（假 client 的 hub 不像真 client 那样替我们做）。
     await session._bootstrap()
     const client = makeFakeClient({ session })
     renderWithClient(<ChatView sessionId="real-session" />, client)
 
     await waitFor(() => expect(screen.getByText("第一问")).toBeTruthy())
-    // 目录是空的（真实会话只有目录接口说了算）：窗口里那两条用户发言不该被摆上轨道——
-    // rewind / checkout 之后窗口里正是旧分支的发言，那些 entry id 已经点不到了。
     expect(document.querySelectorAll("[data-nav-entry-id]")).toHaveLength(0)
   })
 
@@ -71,7 +67,6 @@ describe("ChatView", () => {
       expect(screen.getByText(/报表已经生成完毕/)).toBeTruthy()
     })
     expect(screen.getByRole("button", { name: "会话插件" })).toBeTruthy()
-    // 有消息时不出现空状态
     expect(screen.queryByText("开始对话")).toBeNull()
   })
 
@@ -232,7 +227,6 @@ describe("ChatView", () => {
     renderWithClient(<ChatView sessionId="s1" />, client)
 
     await waitFor(() => expect(screen.getByText("已整理季度数据并生成报告。")).toBeTruthy())
-    // 成果卡片：宿主没有工作区预览时，下载经 client 取文件（带鉴权），不在链接里拼令牌
     const downloadButton = screen.getByRole("button", { name: "下载文件：季度经营分析报告" })
     fireEvent.click(downloadButton)
     await waitFor(() => {
@@ -487,7 +481,6 @@ describe("AskUserQuestion", () => {
     )
   })
 
-  // 会话在等下一个问题的答案时，历史里已答过的旧提问不能跟着变回可作答。
   it("已完成的提问在会话等待输入时保持只读", () => {
     const onAnswer = vi.fn()
     render(
@@ -670,7 +663,6 @@ describe("ChatView 页面协作（React）", () => {
 
     await waitFor(() => expect(screen.getAllByRole("listitem")).toHaveLength(2))
 
-    // 运行中回车走同一条发送路径：直接执行还是入队由服务端按会话状态决定。
     const textarea = screen.getByLabelText("聊天输入")
     fireEvent.change(textarea, { target: { value: "排队这条" } })
     fireEvent.keyDown(textarea, { key: "Enter" })
@@ -681,7 +673,6 @@ describe("ChatView 页面协作（React）", () => {
       ),
     )
 
-    // 键盘调整顺序：按面板顺序算出完整的 pending id 顺序提交
     fireEvent.keyDown(screen.getByRole("button", { name: /调整第 2 条的顺序/ }), {
       key: "ArrowUp",
       altKey: true,

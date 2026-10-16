@@ -15,7 +15,6 @@ import { StatusFlowIcon } from "./board-ui"
 const VIEW_TOGGLE_ITEM_CLASS =
   "inline-flex h-7 items-center gap-1.5 rounded-[8px] px-3 text-xs font-medium text-muted-foreground hover:text-foreground data-[state=on]:bg-card data-[state=on]:text-foreground"
 
-/** 全屏看板的头部条：看板/列表切换、任务数、「我的待办」开关与状态筛选。 */
 export function BoardHeader({
   hideViewToggle,
   fullView,
@@ -50,7 +49,6 @@ export function BoardHeader({
         <ToggleGroup
           type="single"
           value={fullView}
-          // 单选组再点一次当前项会传空值：视图不能被取消，忽略它
           onValueChange={(value) => {
             if (value === "board" || value === "list") onFullViewChange(value)
           }}

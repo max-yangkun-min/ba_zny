@@ -8,9 +8,6 @@ import (
 	"time"
 )
 
-// Keep this policy aligned with MemoryStore._EVICTION_LIMIT and _evict_locked.
-// It is per exact user_id (NULL is its own bucket), across scopes and record
-// types. Disabled rows neither compete for the limit nor get deleted.
 const finalizationMemoryLimit = 100
 
 func evictFinalizationMemories(ctx context.Context, tx *sql.Tx, pg bool, userID *string, now time.Time) error {
@@ -58,7 +55,6 @@ func evictFinalizationMemories(ctx context.Context, tx *sql.Tx, pg bool, userID 
 	if err != nil {
 		return err
 	}
-	// Python sorted is stable; equal scores retain the database's input order.
 	sort.SliceStable(candidates, func(i, j int) bool { return candidates[i].score > candidates[j].score })
 	for _, row := range candidates[min(finalizationMemoryLimit, len(candidates)):] {
 		if _, err = tx.ExecContext(ctx, `DELETE FROM memories WHERE id=`+sqlBind(pg, 1)+` AND disabled=FALSE`, row.id); err != nil {

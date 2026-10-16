@@ -25,7 +25,6 @@ _ACTIVITY_IO = ThreadPoolExecutor(max_workers=2, thread_name_prefix="session-act
 
 
 async def _activity_io(func, *args):
-    # Activity IO has its own bounded executor, separate from chat file IO.
     return await asyncio.get_running_loop().run_in_executor(_ACTIVITY_IO, partial(func, *args))
 
 
@@ -74,8 +73,6 @@ class SessionActivityLeaseStore:
         token = uuid.uuid4().hex
         with self._sessionmaker() as session:
             if max_active_sessions is not None:
-                # Acquire the write transaction before reading in SQLite. PG
-                # serializes admissions for one user across workers/instances.
                 if not db.is_postgresql(session):
                     session.execute(sa.text("BEGIN IMMEDIATE"))
                 user_id = session.scalar(sa.select(SessionRow.user_id).where(SessionRow.id == session_id))
@@ -224,8 +221,6 @@ async def sandbox_activity(db_path: Path, session_id: str, limit_reader: Callabl
                 break
             try:
                 if not await _activity_io(store.heartbeat, session_id, token):
-                    # An expired slot may already belong to another run. Never
-                    # revive it or let its old execution continue uncounted.
                     logging.getLogger(__name__).warning("Stopping chat after activity lease loss: %s", session_id)
                     if owner_task is not None and not finished.is_set():
                         owner_task.cancel("会话运行状态已失联，请重新启动任务")
@@ -246,14 +241,10 @@ async def sandbox_activity(db_path: Path, session_id: str, limit_reader: Callabl
                 try:
                     await run_async_cancellation_safe(_activity_io(store.release, session_id, token))
                 except SQLAlchemyError:
-                    # An ended turn must not become failed because cleanup is
-                    # unavailable. Its lease expires without further heartbeats.
                     logging.getLogger(__name__).warning("Session activity release failed", exc_info=True)
                 token = None
 
     try:
-        # Shield acquisition through cancellation so its late result cannot
-        # leave an occupied slot without the matching finally cleanup.
         try:
             await run_async_cancellation_safe(_activity_io(acquire))
         except SQLAlchemyError as exc:

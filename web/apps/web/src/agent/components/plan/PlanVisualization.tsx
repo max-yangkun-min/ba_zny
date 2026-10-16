@@ -11,7 +11,6 @@ import type { Phase, PlanData, SkillCatalogItem } from "@blade-hq/agent-react/in
 
 interface Props {
   messages: ChatMessage[]
-  /** All skill names from the registry, used as word cloud background in Phase 1 */
   allSkillNames?: SkillCatalogItem[]
   onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
   sessionStatus?: string
@@ -54,7 +53,6 @@ export function PlanVisualization({
   const latestAskQuestion = data.askQuestions[data.askQuestions.length - 1]
   const hasPhaseData = latestIdx >= 0
 
-  // Determine which interactive surface to show based on the last pause tool
   const showAskQuestion =
     latestAskQuestion &&
     isWaitingForInput &&
@@ -62,7 +60,6 @@ export function PlanVisualization({
     onAnswer
 
   const [selectedTab, setSelectedTab] = useState<number | null>(null)
-  // Reset manual selection when a new planning cycle starts (latestIdx drops backward)
   const prevLatestRef = useRef(latestIdx)
   if (latestIdx < prevLatestRef.current) {
     setSelectedTab(null)
@@ -75,7 +72,6 @@ export function PlanVisualization({
     <div className="flex flex-col gap-4 rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card)/0.4)] p-5">
       {hasPhaseData && (
         <>
-          {/* Phase indicator bar */}
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-1">
               {PHASE_LABELS.map((p, i) => {
@@ -153,7 +149,6 @@ export function PlanVisualization({
               })}
             </div>
 
-            {/* Controls */}
             <div className="flex items-center gap-1">
               {hasError && (
                 <span className="rounded-full bg-[hsl(var(--destructive)/0.12)] px-2.5 py-1 text-xs font-medium text-[hsl(var(--destructive))]">
@@ -168,7 +163,6 @@ export function PlanVisualization({
             </div>
           </div>
 
-          {/* Phase content — conditional rendering instead of absolute overlay */}
           <div className="min-h-0">
             {viewIdx === 0 && (
               <SkillDiscovery
@@ -198,7 +192,6 @@ export function PlanVisualization({
         </>
       )}
 
-      {/* AskUserQuestion standalone card (when no phase data) */}
       {!hasPhaseData && showAskQuestion && (
         <AskUserQuestionBlock data={latestAskQuestion.data} answered={false} toolCallId={latestAskQuestion.toolCallId} sessionStatus={sessionStatus ?? ""} onAnswer={onAnswer} />
       )}

@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// 对比两份请求基线 JSON，输出 Markdown 差异表（场景 × 接口，前 / 后 / 变化）。
-// 用法：node scripts/compare-requests.mjs <before.json> <after.json> [--all] [--out diff.md]
-//   --all  同时列出次数没变的接口和静态资源
 import { readFile, writeFile } from "node:fs/promises"
 import { compareReports } from "../lib/report.mjs"
 

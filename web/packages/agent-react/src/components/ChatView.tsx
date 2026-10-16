@@ -33,8 +33,6 @@ export interface ChatViewProps extends AgentChatProps {
  * `<AgentChat>` 或 `<LlmChat>`。
  */
 export function ChatView(props: ChatViewProps) {
-  // 参数保持单个 props、在函数体里解构：公共面报告会把参数列表原样印出来，
-  // 在参数位置解构会让签名行发生变化，而这一行是接入方看兼容性的依据。
   const { mode, llm, onLlmReady, ...rest } = props
   if (mode === "llm") {
     if (!llm) {

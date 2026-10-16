@@ -175,7 +175,7 @@
 @media(hover:none) { .task-ba-link,.message-actions button{opacity:1;transform:none} }
 @keyframes modal-appear { from { opacity:0; transform:translateY(6px) scale(.99); } to { opacity:1; transform:translateY(0) scale(1); } }
 
-/* Keep controls and overflow local to the surface being used. */
+
 .workspace { min-height:0; }
 .conversation { min-height:0; scrollbar-gutter:stable; }
 .message { position:relative; }
@@ -212,7 +212,7 @@ select:focus-visible { outline:2px solid #92b3fa; outline-offset:2px; }
 @media(pointer:coarse) { .message-actions button{width:36px;height:40px}.assistant .message-bubble{max-width:calc(100% - 84px)} }
 .quoted-message { overflow-wrap:anywhere; white-space:normal; }
 
-/* Composer support surfaces share its width and local control feedback. */
+
 .composer-note,.composer-quote,.pending-files { max-width:var(--composer-width); }
 .pending-files button { display:grid; place-items:center; width:20px; height:20px; border-radius:50%; transition:background-color .14s ease; }
 .pending-files button:hover { background:#ffffff10; }
@@ -225,7 +225,7 @@ select:focus-visible { outline:2px solid #92b3fa; outline-offset:2px; }
 
 .schedule-list{display:grid;gap:16px;min-width:0}.schedule-card{padding:16px;border:1px solid var(--color-line,#303135);border-radius:14px;min-width:0}.schedule-title{display:grid;gap:6px;width:100%;text-align:left;overflow-wrap:anywhere}.schedule-title span,.schedule-title small{color:var(--color-muted,#8a8c94)}.schedule-actions{display:flex;flex-wrap:wrap;gap:12px;margin:12px 0}.schedule-actions button{padding:6px 10px;border:1px solid var(--color-line,#303135);border-radius:8px}.schedule-details{display:grid;gap:12px;border-top:1px solid var(--color-line,#303135);padding-top:14px;margin-top:14px}.schedule-details pre{max-height:260px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}.schedule-details summary{cursor:pointer}.schedule-list button:disabled{opacity:.45;cursor:default}
 
-/* ---- 设置：规则与推送接口 ---- */
+
 .settings-shell { display: flex; gap: 14px; align-items: flex-start; text-align: left; }
 .settings-rail { display: grid; gap: 4px; flex-shrink: 0; }
 .settings-rail button { border: 0; background: transparent; color: #cfd4dd; font-size: 12.5px; padding: 6px 10px; border-radius: 7px; text-align: left; white-space: nowrap; }
@@ -279,7 +279,7 @@ select:focus-visible { outline:2px solid #92b3fa; outline-offset:2px; }
 .push-test-body input { min-width: 0; flex: 1; border-radius: 8px; border: 1px solid #454b57; background: #1c1e23; padding: 6px 9px; font-size: 12px; color: #e6e8ec; }
 .push-test-result { flex-basis: 100%; margin: 0; }
 
-/* The navigation stays centered independently of the bottom account controls. */
+
 .rail { position:relative; justify-content:center; gap:0; }
 .rail-brand { position:absolute; top:20px; margin:0; }
 .rail-main { display:flex; flex-direction:column; align-items:center; gap:18px; max-height:calc(100dvh - 190px); overflow-y:auto; scrollbar-width:none; padding:4px; }
@@ -310,7 +310,7 @@ select:focus-visible { outline:2px solid #92b3fa; outline-offset:2px; }
 .artifact-library-empty p { max-width:340px; font-size:14px; }
 @media(max-width:640px) { .artifact-library{padding:24px 18px}.artifact-library h1{font-size:24px}.artifact-grid{grid-template-columns:minmax(0,1fr);gap:18px}.rail-main{gap:12px}.rail-recent{gap:10px}.rail-main>.icon-button,.recent-artifact{width:36px;height:36px} }
 
-/* A quiet floating header; only the first messages reserve its space. */
+
 .chat::before { content:""; position:absolute; inset:0 0 auto; height:124px; z-index:1; pointer-events:none; background:linear-gradient(to bottom,#111213 0%,#111213f5 58%,#11121300 100%); }
 .assistant-profile.floating .connection-label { display:inline-flex; max-width:220px; padding:3px 9px; border-radius:999px; background:#242527eb; line-height:18px; }
 .empty-chat { --welcome-top:clamp(36px,8dvh,80px); }
@@ -332,7 +332,7 @@ select:focus-visible { outline:2px solid #92b3fa; outline-offset:2px; }
 
 .assistant-profile.floating .assistant-action { display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
 
-/* File previews share one compact header in both entry points. */
+
 .file-preview-modal .modal-title { flex:1; }
 .file-preview-modal h2 { min-width:0; flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .file-preview-modal > header { margin-bottom:16px; padding-bottom:14px; }

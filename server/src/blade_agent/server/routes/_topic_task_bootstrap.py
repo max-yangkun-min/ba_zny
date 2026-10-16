@@ -36,8 +36,6 @@ async def start_topic_task(
     session_id = ""
     background: asyncio.Task[None] | None = None
     admitted: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-    # The HTTP observer can disconnect before admission finishes. Retrieve late
-    # failures even then; cleanup belongs to run(), not to the HTTP lifetime.
     admitted.add_done_callback(
         lambda done: done.exception() if not done.cancelled() else None
     )
@@ -69,8 +67,6 @@ async def start_topic_task(
                 nonlocal started, admission_error
                 if event.session_id != session_id:
                     return
-                # Engine scopes this callback to the submitted run's ticket.
-                # No SocketBridge forwarding: R5 is the only socket publisher.
                 if event.type == "chat:start" and admission_error is None:
                     started = True
                     if not admitted.done():
@@ -103,15 +99,11 @@ async def start_topic_task(
                         getattr(result, "error", None) or "助手没有接受任务消息"
                     )
             except asyncio.CancelledError:
-                # This may happen during server shutdown after submission. Do
-                # not interrupt, mark terminal, or delete the actual runner.
                 if not admitted.done():
                     admitted.cancel()
                 raise
             except Exception as exc:
                 if not started:
-                    # Accepted or uncertain delivery can outlive the HTTP
-                    # observer before its local start confirmation arrives.
                     if not isinstance(exc, (RunDeliveryError, RunObservationError)):
                         with contextlib.suppress(Exception):
                             await engine.delete_session_async(session_id)
@@ -134,8 +126,6 @@ async def start_topic_task(
         await asyncio.shield(admitted)
         return session_id
     except BaseException:
-        # Once dispatched, run() owns startup-failure cleanup. Cancelling an
-        # HTTP observer must leave both its background observer and run intact.
         if session_id and background is None:
             with contextlib.suppress(Exception):
                 await engine.delete_session_async(session_id)

@@ -24,19 +24,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// The A6 (#2467) acceptance cases that take real time or a real PostgreSQL:
-// the sixty second hot-request run, the ten second central revocation deadline
-// and the identity transaction matrix. They are behind the "acceptance" build
-// tag because a sixty second test does not belong in `go test ./...`.
-//
-//	go test -tags acceptance ./internal/server/ -run TestCapacity -v
-//	BLADE_TEST_POSTGRES_URL=postgresql://... go test -tags acceptance ./internal/server/ -run TestCapacityPostgres -v
-//
-// Hardware, versions and measured numbers belong in the acceptance record, not
-// in an assertion comment: p99 from one machine does not transfer to another.
 
-// hotRequestProfile is the contract's fixed load: 100 users, 50 requests per
-// second, at most 50 in flight, for 60 seconds.
 type hotRequestProfile struct {
 	users       int
 	rate        int
@@ -52,8 +40,6 @@ func defaultHotProfile() hotRequestProfile {
 		users: 100, rate: 50, inFlight: 50, duration: time.Minute,
 		maxP99: 500 * time.Millisecond, minSuccess: 0.999, upstreamLat: 5 * time.Millisecond,
 	}
-	// A shorter run is for iterating on the harness; the recorded acceptance
-	// figures must come from the full duration.
 	if raw := os.Getenv("BLADE_TEST_HOT_DURATION"); raw != "" {
 		parsed, err := time.ParseDuration(raw)
 		if err == nil && parsed > 0 {
@@ -63,9 +49,6 @@ func defaultHotProfile() hotRequestProfile {
 	return profile
 }
 
-// capacitySessionDB gives every load-test user one small session to read. A
-// file database with WAL is used rather than the shared in-memory one: fifty
-// concurrent readers through a single connection would measure the fixture.
 func capacitySessionDB(t *testing.T, owners []string) *sql.DB {
 	t.Helper()
 	database, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "sessions.db")+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
@@ -121,8 +104,6 @@ func TestCapacityHotSessionDetail(t *testing.T) {
 	}
 	gateway := newAcceptanceGateway(t, oauth, &fakeLicense{}, nil, capacitySessionDB(t, subjects))
 
-	// A hot run measures steady state, so every user is landed first. The cold
-	// path has its own case.
 	for i, token := range tokens {
 		request := httptest.NewRequest(http.MethodGet, "/api/sessions/session-"+subjects[i], nil)
 		request.Header.Set("Authorization", "Bearer "+token)
@@ -149,8 +130,6 @@ func TestCapacityHotSessionDetail(t *testing.T) {
 		select {
 		case inFlight <- struct{}{}:
 		default:
-			// Falling behind the arrival rate is a capacity failure in its own
-			// right; it must be reported rather than absorbed as latency.
 			dropped.Add(1)
 			continue
 		}
@@ -208,10 +187,7 @@ func TestCapacityHotSessionDetail(t *testing.T) {
 func TestCapacityCentralRevocationWithinTenSeconds(t *testing.T) {
 	const deadline = 10 * time.Second
 	for name, issue := range map[string]func(*fakeOAuth, *testing.T) string{
-		// A web JWT is verified locally and revoked through introspection.
 		"jwt": func(oauth *fakeOAuth, t *testing.T) string { return oauth.issueJWT(t, "revoked-jwt") },
-		// An opaque PAT is resolved centrally, so its revocation is the
-		// userinfo endpoint refusing it.
 		"pat": func(oauth *fakeOAuth, t *testing.T) string { return oauth.issuePAT(t, "revoked-pat") },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -243,8 +219,6 @@ func TestCapacityCentralRevocationWithinTenSeconds(t *testing.T) {
 	}
 }
 
-// postgresStore opens the configured PostgreSQL and gives the test its own
-// schema, so a run never touches an existing deployment's rows.
 func postgresStore(t *testing.T) *users.Store {
 	t.Helper()
 	url := strings.TrimSpace(os.Getenv("BLADE_TEST_POSTGRES_URL"))
@@ -273,8 +247,6 @@ func postgresStore(t *testing.T) *users.Store {
 			t.Fatal(err)
 		}
 	}
-	// search_path is connection state and the pool opens more connections under
-	// load, so pin it in the DSN instead of on one session.
 	pinned, err := sql.Open("pgx", url+pgOptionsSeparator(url)+"options=-csearch_path%3D"+schema)
 	if err != nil {
 		t.Fatal(err)
@@ -340,8 +312,6 @@ func TestCapacityPostgresIdentityTransactions(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// A different subject whose value equals an existing BA id must get its
-		// own row: the binding key is (provider, subject), not the id.
 		second, err := store.Resolve(ctx, identity("pg-collision-other", first.ID))
 		if err != nil {
 			t.Fatal(err)
@@ -383,8 +353,6 @@ func TestCapacityPostgresIdentityTransactions(t *testing.T) {
 	})
 }
 
-// withDatabaseName points a connection URL at another database on the same
-// server, so a test can work in one it created and drops afterwards.
 func withDatabaseName(raw, name string) (string, error) {
 	parsed, err := neturl.Parse(raw)
 	if err != nil {
@@ -431,9 +399,6 @@ func TestCapacityMixedLanguageLanding(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer admin.Close()
-		// A dedicated database, not a schema: Python builds the schema by
-		// running the real migrations, and Alembic's config parser rejects the
-		// percent-escapes a search_path DSN needs.
 		name := fmt.Sprintf("blade_auth_mixed_%d", time.Now().UnixNano())
 		if _, err := admin.Exec("CREATE DATABASE " + name); err != nil {
 			t.Fatal(err)
@@ -456,8 +421,6 @@ func TestCapacityMixedLanguageLanding(t *testing.T) {
 	})
 }
 
-// The Python half of the mixed test calls the same provisioner the login route
-// uses, so a disagreement here is a real cross-language disagreement.
 const mixedProvisionScript = `
 import sys, pathlib
 from blade_agent.server.auth import UserDB
@@ -488,7 +451,6 @@ func mixedLanguageLanding(t *testing.T, repoRoot, databasePath, databaseURL stri
 		if err != nil {
 			return "", fmt.Errorf("python provisioner failed: %w\n%s", err, output)
 		}
-		// Logging on the Python side may precede the answer.
 		lines := strings.Split(strings.TrimSpace(string(output)), "\n")
 		return lines[len(lines)-1], nil
 	}
@@ -501,7 +463,6 @@ func mixedLanguageLanding(t *testing.T, repoRoot, databasePath, databaseURL stri
 		return user.ID, err
 	}
 
-	// The first Python call also creates the schema.
 	landed, err := python("mixed-python-first")
 	if err != nil {
 		t.Fatal(err)
@@ -514,8 +475,6 @@ func mixedLanguageLanding(t *testing.T, repoRoot, databasePath, databaseURL stri
 		t.Fatalf("Go resolved %q for a subject Python landed as %q", goSide, landed)
 	}
 
-	// The other direction: a subject Go landed first must not be duplicated by
-	// the Python provisioner.
 	goFirst, err := resolve("mixed-go-first")
 	if err != nil {
 		t.Fatal(err)
@@ -528,7 +487,6 @@ func mixedLanguageLanding(t *testing.T, repoRoot, databasePath, databaseURL stri
 		t.Fatalf("Python resolved %q for a subject Go landed as %q", pythonSecond, goFirst)
 	}
 
-	// And both at once, on subjects neither side has seen.
 	subjects := []string{"mixed-race-a", "mixed-race-b", "mixed-race-c"}
 	var wg sync.WaitGroup
 	goIDs := make([]string, len(subjects))

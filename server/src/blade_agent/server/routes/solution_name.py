@@ -80,11 +80,6 @@ def _user_hub_token(auth: AuthenticatedUser) -> str | None:
     ) or auth.token
 
 
-# ---------------------------------------------------------------------------
-#  Models
-# ---------------------------------------------------------------------------
-
-
 class SkillAddResourceRequest(BaseModel):
     """Request body for adding a resource to a solution skill."""
 
@@ -105,11 +100,6 @@ class SkillDeleteResourceRequest(BaseModel):
     subtype: str
     id: str = ""
     name: str = ""
-
-
-# ---------------------------------------------------------------------------
-#  Solution metadata
-# ---------------------------------------------------------------------------
 
 
 @router.get("/{session_id}/check-solution-file")
@@ -136,11 +126,6 @@ def get_solution_info(
     return build_solution_info_response(sandbox)
 
 
-# ---------------------------------------------------------------------------
-#  Solution packaging (zip export for sharing)
-# ---------------------------------------------------------------------------
-
-
 _SOLUTION_PACKAGE_EXCLUDED_DIRS = frozenset(
     {
         "__pycache__",
@@ -159,10 +144,7 @@ _SOLUTION_PACKAGE_EXCLUDED_FILES = frozenset(
     }
 )
 
-# skill_registry 的 solution_name 校验规则（solutions.py:52）。不匹配就直接
-# 拒发布,提示用户改 id。
 _SOLUTION_NAME_RE = re.compile(r"^[A-Za-z0-9][\w.-]*$")
-# solution.yaml 占位文本 —— 跟 skill-publish 一样,占位状态禁止发布。
 _SOLUTION_PLACEHOLDER_MARKERS = ("待完善", "（待完善）")
 
 
@@ -205,14 +187,10 @@ def _build_solution_zip_bytes(
     solution_name_dir = solution_name_dir.resolve()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         for file_path in sorted(solution_name_dir.rglob("*")):
-            # 跳过软链：避免 solution_name 里塞一个指向宿主文件的软链，
-            # 把 /workspace 或 .env 等敏感文件塞进 zip。
             if file_path.is_symlink():
                 continue
             if not file_path.is_file():
                 continue
-            # 防御性：即使 rglob 也会包含符号链接解析后的路径，
-            # 这里再确认每个解析后的实路径都在 solution_name_dir 内。
             try:
                 real_path = file_path.resolve(strict=True)
                 real_path.relative_to(solution_name_dir)
@@ -223,7 +201,6 @@ def _build_solution_zip_bytes(
                 continue
             if rel.name in _SOLUTION_PACKAGE_EXCLUDED_FILES:
                 continue
-            # 防御 zip entry 路径遍历：禁用绝对路径 / 父目录引用。
             rel_posix = rel.as_posix()
             if rel_posix.startswith("/") or ".." in Path(rel_posix).parts:
                 continue
@@ -295,11 +272,6 @@ def solution_package(
     )
 
 
-# ---------------------------------------------------------------------------
-#  Solution publish (upload to skill registry / store)
-# ---------------------------------------------------------------------------
-
-
 class SolutionPublishRequest(BaseModel):
     org: str
     name: str
@@ -341,8 +313,6 @@ async def solution_publish(
     if not registry_enabled(registry_url):
         raise HTTPException(503, "skill registry disabled")
 
-    # skill_registry 的 solution_name 必须 ASCII 兼容:跟它自己的校验一致
-    # (skill_registry/solutions/routers/solutions.py:52),否则那边会 400。
     if not _SOLUTION_NAME_RE.match(body.name):
         raise HTTPException(
             400,
@@ -360,8 +330,6 @@ async def solution_publish(
         raise HTTPException(422, f"Hub Solution 坐标不合法：{exc}") from exc
     canonical_id = solution_ref_manifest_id(solution_ref)
 
-    # 草稿允许使用临时 ID；发布边界把上传产物规范为 org/name。Hub 收到的
-    # package 坐标与 solution.yaml.id 始终一致，而用户无需手工修改草稿。
     payload = await asyncio.to_thread(
         _build_solution_zip_bytes,
         solution_name_dir,
@@ -393,11 +361,6 @@ async def solution_publish(
         "solution_id": canonical_id,
         "message": upload_result.get("message", "ok"),
     }
-
-
-# ---------------------------------------------------------------------------
-#  Solution test session API
-# ---------------------------------------------------------------------------
 
 
 @router.post("/{session_id}/create-solution-test-session")
@@ -444,10 +407,6 @@ def create_solution_test_session(
         if not source_solution_dir.exists() or not source_solution_dir.is_dir():
             raise HTTPException(400, "solution_name/ not found in source session")
 
-        # 1. 加载 Solution(不写全局 registry)。改用 session_solution= 参数把
-        # 草稿挂到新 test session 的 session-local 字典,绕过
-        # engine.create_session 内部 reload_solution_registry() 丢掉草稿的
-        # 边界,也避免用户的草稿进全局 registry 撞 builtin / 别人的 draft。
         solution = load_test_session_solution_only(
             engine=engine, source_sandbox=source_sandbox
         )
@@ -456,9 +415,6 @@ def create_solution_test_session(
 
         biz_role_id = resolve_test_biz_role_id(engine, solution, requested_biz_role_id)
 
-        # 2. pre_workspace_hook:在 engine 写任何文件之前,把用户最新编辑的
-        # solution_name/ 整包复制到 test session 工作区。init 脚本的默认
-        # 输出(如果有)会被这一步覆盖。
         def copy_solution_name_before_setup(
             test_session_id: str, user_workspace: Path
         ) -> None:
@@ -468,11 +424,6 @@ def create_solution_test_session(
                 test_sandbox=test_sandbox,
             )
 
-        # 3. 直接走 engine 的标准 solution-bound 流程:
-        # - 写 session-setup snapshot(里面装 AGENTS.md.j2 的 prompt)
-        # - materialize_solution_skills 把 Solution 的 skill 准备到 test session
-        # - _run_solution_init 跑 Solution 的 init 脚本
-        # session_solution 走 session-local lookup,reload 不会丢。
         registry_kwargs = (
             {"registry_token": _user_hub_token(auth)}
             if solution_imports_skills(solution, biz_role_id)
@@ -487,11 +438,6 @@ def create_solution_test_session(
             **registry_kwargs,
         )
 
-        # 重要：engine.create_session() 内部会执行 Solution 的 init/run.sh，
-        # 该脚本会创建 solution_name/ 目录并写入初始模板文件。这会把
-        # pre_workspace_hook 刚刚复制过来的用户编辑内容覆盖掉。
-        # 所以这里必须在 init 脚本执行完之后，再把用户编辑的 solution_name/
-        # 复制一遍，确保测试会话看到的是用户当前编辑的版本。
         copy_solution_name_to_test_session(
             source_sandbox=source_sandbox,
             test_sandbox=engine.get_session_sandbox(test_session_id).resolve(),
@@ -538,7 +484,6 @@ def reset_solution_test(
     if source_session_id:
         _get_owned_session(engine, source_session_id, user_id)
 
-    # 如果传了新的 biz_role_id，覆盖保存的文件
     new_role_id = body.get("biz_role_id")
     if isinstance(new_role_id, str) and new_role_id.strip() and source_session_id:
         source_sandbox = engine.get_session_sandbox(source_session_id).resolve()
@@ -564,8 +509,6 @@ def reset_solution_test(
             )
         if not success:
             return {"success": False}
-        # The replacement swaps the Skill snapshot after every download succeeds.
-        # Reset only history so a failed download leaves the old session usable.
         return {"success": reset_solution_test_state(engine, session_id, clear_skills=False)}
     return {"success": reset_solution_test_state(engine, session_id)}
 
@@ -587,7 +530,6 @@ def init_solution_test(
     source_sandbox = engine.get_session_sandbox(source_session_id).resolve()
     test_sandbox = engine.get_session_sandbox(session_id).resolve()
 
-    # 如果传了新的 biz_role_id，覆盖保存的文件
     new_role_id = body.get("biz_role_id")
     if isinstance(new_role_id, str) and new_role_id.strip():
         agent_dir = source_sandbox / ".agent"
@@ -614,11 +556,6 @@ def init_solution_test(
         return {"success": False}
 
 
-# ---------------------------------------------------------------------------
-#  Skill writes in the session sandbox
-# ---------------------------------------------------------------------------
-
-
 def _solution_skill_context(session_id: str, user_id: str) -> tuple[Any, Path, str]:
     engine = get_engine()
     _get_owned_session(engine, session_id, user_id)
@@ -633,16 +570,12 @@ async def _run_solution_skill_command(
     runtime = await asyncio.to_thread(
         engine._execution_runtime.runtime_for_session, session_id
     )
-    # Transport selection and no-replay on daemon failure belong to the runtime.
-    # A login profile can change cwd or exit before running the supplied command.
-    # Re-enter the authoritative workspace after it, and require completion proof.
     completion = f"\n__solution_skill_{uuid.uuid4().hex}__\n"
     script = (
         f"command cd -- {shlex.quote(cwd)} || exit $?;\n"
         f"{command}\n"
         f"printf '%s' {shlex.quote(completion)}"
     )
-    # Replace the login shell so its EXIT trap cannot append output after completion.
     result = await runtime.run_command(
         f"exec /bin/sh -c {shlex.quote(script)}", cwd=cwd, timeout=timeout
     )
@@ -687,27 +620,21 @@ async def solution_import_skill(
         if not resolved:
             raise HTTPException(404, f"Skill '{skill_id}' not found")
 
-        # 解析到磁盘的临时目录后，搬到 solution_name/skills/<display_name>/
         resolved_dir = await asyncio.to_thread((tmp_root / resolved.dir_name).resolve)
         if not await asyncio.to_thread(resolved_dir.exists):
             raise HTTPException(
                 500, f"Resolved skill directory missing: {resolved_dir}"
             )
 
-        # 注册代码：把 BladeHub 格式转换为 Solution 标准（在 mv 进
-        # solution_name/skills/ 之前做），改完以后交给会话 runtime 搬过去。
         import_report = await asyncio.to_thread(
             _register_bladehub_skill, resolved_dir, resolved
         )
 
-        # 文件夹名优先用中文 display_name（跟 BladeHub 列表一致），
-        # 退到 dir_name（拼音 slug），最后用 skill_id 的最后一段。
         folder_name = (
             (resolved.display_name or "").strip()
             or resolved.dir_name
             or (resolved.skill_id or skill_id).rsplit("/", 1)[-1]
         )
-        # 文件系统安全：禁掉路径分隔符和控制字符
         invalid_chars = '/\\<>:"|?*'
         safe_folder = (
             "".join(
@@ -719,12 +646,6 @@ async def solution_import_skill(
         if safe_folder in (".", ".."):
             raise HTTPException(400, "invalid skill folder name")
 
-        # 在容器里以 root 身份执行：
-        # 1) 确保 solution_name/skills/ 存在（可能未初始化）
-        # 2) 删旧的目标目录（如果有）
-        # 3) mv 临时目录到 solution_name/skills/<safe_folder>
-        # 4) 写 .skill_id 文件
-        # 5) 只删当前 skill 的临时目录，不动 .tmp_skills 里其他内容
         resolved_skill_id = resolved.skill_id or skill_id
         bash_script = (
             f"set -e; "
@@ -767,12 +688,10 @@ async def solution_import_skill(
             "dir_name": safe_folder,
             "target_path": f"solution_name/skills/{safe_folder}",
             "description": resolved.description,
-            # 注册审计报告（前端可以展示给用户看）
             "normalizations": import_report.get("normalizations", []),
             "warnings": import_report.get("warnings", []),
             "preserved_extras": import_report.get("preserved_extras", []),
             "source_version": import_report.get("source_version", ""),
-            # 机器可读的结构化注册元数据（写在 registration.json 里）
             "registration": import_report.get("registration", {}),
             "report_path": f"solution_name/skills/{safe_folder}/_import_report.json",
             "registration_path": f"solution_name/skills/{safe_folder}/registration.json",
@@ -865,11 +784,6 @@ async def solution_delete_skill(
         raise HTTPException(500, f"Failed to delete solution skill: {exc}") from exc
 
 
-# ---------------------------------------------------------------------------
-#  Solution relationship graph (legacy endpoint, kept for compatibility)
-# ---------------------------------------------------------------------------
-
-
 @router.get("/{session_id}/solution-relationship-graph")
 def get_solution_relationship_graph(
     session_id: str,
@@ -898,7 +812,6 @@ def get_solution_relationship_graph(
             "relationships": [],
         }
 
-    # 1. 读 solution.yaml
     solution_yaml = solution_dir / "solution.yaml"
     solution: dict[str, Any] = {}
     if solution_yaml.exists():
@@ -911,7 +824,6 @@ def get_solution_relationship_graph(
     solution_name = str(solution.get("name") or "")
     solution_desc = str(solution.get("description") or "")
 
-    # 2. 读 roles/
     roles_dir = solution_dir / "roles"
     roles: list[dict[str, Any]] = []
     role_manifest_ids: list[str] = []
@@ -932,13 +844,9 @@ def get_solution_relationship_graph(
             role_id = str(role_raw.get("id") or role_dir.name)
             role_manifest_ids.append(role_id)
 
-            # 读 AGENTS.md.j2 提取摘要
             prompt_path = role_dir / "AGENTS.md.j2"
             prompt_summary = ""
             prompt_full = ""
-            # 跟 _read_resource_file_content / user_solution 一致:跳过 symlink
-            # 防止用户塞一个 AGENTS.md.j2 -> /workspace/.env 把 host 敏感
-            # 文件读进 relationship graph payload。
             if prompt_path.is_file() and not prompt_path.is_symlink():
                 try:
                     prompt_path.resolve(strict=True).relative_to(sandbox.resolve())
@@ -952,7 +860,6 @@ def get_solution_relationship_graph(
             if prompt_full:
                 try:
                     lines = prompt_full.strip().splitlines()
-                    # 去掉 frontmatter 和空行，取前 10 行有意义的内容作为摘要
                     content_lines = [
                         line
                         for line in lines
@@ -978,7 +885,6 @@ def get_solution_relationship_graph(
                 }
             )
 
-    # 如果 solution.yaml 里有 roles 列表但没找到 role.yaml，用角色名兜底
     raw_role_ids = solution.get("roles") or []
     for raw_role in raw_role_ids:
         if isinstance(raw_role, dict):
@@ -1002,7 +908,6 @@ def get_solution_relationship_graph(
                 }
             )
 
-    # 3. 读 skills/ —— 使用 build_skill_node 提取每个 skill 的完整元数据
     skills_dir = solution_dir / "skills"
     skills: list[dict[str, Any]] = []
     skill_map: dict[str, int] = {}
@@ -1017,14 +922,10 @@ def get_solution_relationship_graph(
             skill_map[node["id"]] = len(skills)
             skills.append(node)
 
-    # 4. 读 resources：仅 solution 根目录 data/、resource/、references/
     resources = load_solution_root_resources(solution_dir)
 
-    # 5. 构建 relationships
     relationships: list[dict[str, Any]] = []
 
-    # 角色 → 技能
-    # role.yaml 的 local_skills/imported_skills 同时决定运行期可用技能和图谱边。
     for role in roles:
         explicit_ids = list(role.get("local_skills") or []) + list(
             role.get("imported_skills") or []
@@ -1043,7 +944,6 @@ def get_solution_relationship_graph(
                     }
                 )
 
-    # 技能 → 资源（若 SKILL.md 正文引用了根目录资源路径）
     skill_resource_pairs: set[tuple[str, str]] = set()
     for skill in skills:
         sid = str(skill.get("id") or "").strip()
@@ -1070,7 +970,6 @@ def get_solution_relationship_graph(
                     }
                 )
 
-    # solution → resource（根目录资源归属 Solution）
     solution_node_id = solution_id or solution_name or "solution"
     for res in resources:
         rid = str(res.get("id") or "").strip()
@@ -1086,7 +985,6 @@ def get_solution_relationship_graph(
             }
         )
 
-    # 技能 → 技能（引用/调用）
     skill_id_set = set(skill_map.keys())
     for skill in skills:
         sid = str(skill.get("id") or "").strip()
@@ -1094,7 +992,6 @@ def get_solution_relationship_graph(
         if not sid or not body:
             continue
         for ref in extract_skill_references(body):
-            # 只画"当前 Solution 内存在的 skill"的引用，避免一堆悬空节点
             if ref in skill_id_set and ref != sid:
                 relationships.append(
                     {
@@ -1106,7 +1003,6 @@ def get_solution_relationship_graph(
                     }
                 )
 
-    # solution → role (所有在 solution.yaml 里声明的角色)
     for role in roles:
         relationships.append(
             {
@@ -1118,7 +1014,6 @@ def get_solution_relationship_graph(
             }
         )
 
-    # solution → skill (所有技能)
     for skill in skills:
         relationships.append(
             {
@@ -1137,7 +1032,6 @@ def get_solution_relationship_graph(
             "description": solution_desc,
         },
         "roles": roles,
-        # strip internal fields
         "skills": [{k: v for k, v in s.items() if k != "_raw_body"} for s in skills],
         "resources": resources,
         "relationships": relationships,

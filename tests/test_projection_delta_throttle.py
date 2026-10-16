@@ -11,7 +11,6 @@ from blade_agent.core.events import Event
 from blade_agent.server.bridge import SocketBridge, _RAW_EVENT_FLUSH_INTERVAL
 
 
-
 @pytest.mark.asyncio
 async def test_socket_bridge_trailing_flush_emits_suppressed_deltas() -> None:
     class _FakeSocketServer:
@@ -32,14 +31,11 @@ async def test_socket_bridge_trailing_flush_emits_suppressed_deltas() -> None:
     send("llm:content:delta", {"loop_name": "root", "content": "好"})
     await asyncio.sleep(_RAW_EVENT_FLUSH_INTERVAL + 0.05)
 
-    # main room 现在通过 turn:events 转发原始事件（不走 projection builder）
     batches = [payload for name, payload, _room in sio.emitted if name == "turn:events"]
     assert len(batches) >= 1
-    # loop:turn 与紧随其后的 delta 合并为一个短批次。
     first_events = batches[0]["events"]
     assert any(e["type"] == "loop:turn" for e in first_events)
 
-    # 尾部冲刷后，所有 delta 都已通过 turn:events 发出。
     batches = [payload for name, payload, _room in sio.emitted if name == "turn:events"]
     all_events = [e for b in batches for e in b["events"]]
     delta_events = [e for e in all_events if e["type"] == "llm:content:delta"]
@@ -419,7 +415,6 @@ def test_agent_board_partial_arguments_accumulate_with_throttle() -> None:
             },
         )
 
-    # 首个 delta 立即返回（前端尽快看到预览），窗口内后续 delta 只累积
     assert bridge._accumulated_partial_arguments(arg_event(0, "file:Write", '{"file_path":')) == '{"file_path":'
     assert bridge._accumulated_partial_arguments(arg_event(0, "file:Write", '"a.txt",')) is None
     bridge._agent_board_partial_emit_at["session-1:0"] = 0.0
@@ -428,11 +423,9 @@ def test_agent_board_partial_arguments_accumulate_with_throttle() -> None:
         == '{"file_path":"a.txt","content":"hi"}'
     )
 
-    # 非文件操作工具不累积
     assert bridge._accumulated_partial_arguments(arg_event(1, "Bash", '{"command":"ls"}')) is None
     assert "session-1:1" not in bridge._agent_board_tool_call_arguments
 
-    # response:done 清理累积器（index=0 的键必须能对上）
     bridge._clear_partial_argument_accumulators(
         Event(
             type="llm:response:done",

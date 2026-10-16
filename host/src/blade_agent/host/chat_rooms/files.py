@@ -20,12 +20,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import BinaryIO
 
-# 单个文件上限。群文件是用来交换材料的，不是网盘；大到这个量级的东西该走别的路。
 MAX_FILE_BYTES = 100 * 1024 * 1024
 MAX_NAME_LENGTH = 120
 
-# 文件名里允许留下的字符。其余一律换成 "-"：既挡掉路径分隔符和控制字符，
-# 也避免各操作系统对特殊字符的不同处理在后面变成古怪的 bug。
 _UNSAFE_NAME_CHARS = re.compile(r"[^\w.\-（）()\[\]【】 ]", re.UNICODE)
 
 
@@ -55,7 +52,6 @@ def safe_file_name(raw: str) -> str:
     残留，所以不需要再单独挡一遍。
     """
     name = unicodedata.normalize("NFC", raw).strip()
-    # 只取最后一段：既处理 "a/b/c.txt" 也处理 Windows 的 "a\\b\\c.txt"
     name = name.replace("\\", "/").rsplit("/", 1)[-1]
     name = _UNSAFE_NAME_CHARS.sub("-", name)
     name = name.strip(". ")
@@ -78,8 +74,6 @@ class ChatRoomFileStore:
         self._root = Path(root)
 
     def room_dir(self, room_id: str) -> Path:
-        # room_id 由服务端生成（room_<hex>），不接受外部输入，所以这里只做一次
-        # 兜底断言而不是完整校验——真出现异常值说明上游已经坏了，早失败早发现。
         if "/" in room_id or ".." in room_id:
             raise ChatRoomFileError(f"invalid room id: {room_id}")
         return self._root / room_id
@@ -115,9 +109,6 @@ class ChatRoomFileStore:
         directory = self.room_dir(room_id)
         directory.mkdir(parents=True, exist_ok=True)
         target = directory / safe
-        # 临时文件必须每次唯一。用固定的 ``.<name>.part`` 时，两个人同时传同名文件
-        # 会写到同一个路径：一个把另一个的内容截断，先完成的那次 ``replace`` 又把
-        # 路径搬走，后一个直接 FileNotFoundError。
         handle_fd, partial_name = tempfile.mkstemp(
             dir=directory, prefix=f".{safe}.", suffix=".part"
         )
@@ -135,7 +126,6 @@ class ChatRoomFileStore:
                             f"文件超过 {MAX_FILE_BYTES // (1024 * 1024)}MB 上限"
                         )
                     handle.write(chunk)
-            # replace 是原子的：读的人要么看到旧版、要么看到完整新版，不会看到半个。
             partial.replace(target)
         except BaseException:
             partial.unlink(missing_ok=True)

@@ -63,9 +63,6 @@ def rewrite_loopback_proxy(value: str) -> str:
     """
     if not value:
         return value
-    # urlparse 不会抛，但访问 .hostname / .port / .username / .password 在 netloc
-    # 含非数字端口（如未展开的 ${PORT} 模板）时会 raise ValueError。整个解析过程
-    # 统一兜底：任何异常都当作"不可改写"，保留原值，避免拖垮容器启动。
     try:
         parsed = urlparse(value)
         hostname = parsed.hostname

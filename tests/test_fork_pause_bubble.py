@@ -45,8 +45,6 @@ async def test_fork_pause_bubbles_child_askuser_and_registers_pause_state(
     child_loop = pause["source_loop"]["name"]
     assert child_loop.startswith("agent:")
 
-    # Selection is owned by the same Go reducer used for answer validation;
-    # Python must not maintain a second branch/control scanning algorithm.
     assert len(result["pending_questions"]) == 1
     pending = result["pending_questions"][0]
     assert pending["LoopName"] == child_loop
@@ -69,8 +67,6 @@ async def test_fork_pause_bubbles_child_askuser_and_registers_pause_state(
     history = manager.history_store("s1")
     child_entries = [entry for entry in history.all_entries() if entry.get("loop_name") == child_loop]
     child_messages = [entry["message"] for entry in child_entries if entry.get("kind") == "message"]
-    # The initial task is frozen in loop_spec (verified above); the answer is a
-    # durable message. Both survive worker replacement without a local registry.
     assert len(child_messages) == 1 and child_messages[0]["role"] == "assistant"
     assert child_messages[0]["tool_calls"][0]["id"] == "ask-fixture"
     timing = next(entry for entry in child_entries if entry.get("kind") == "run_timing")

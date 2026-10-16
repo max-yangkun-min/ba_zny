@@ -5,7 +5,6 @@ import { BladeProvider } from "../src/context"
 
 let idCounter = 0
 
-/** 构造一条最小可用的 TurnProjection（字段对齐 agent-client tests/factories）。 */
 export function makeTurn(overrides: Partial<TurnProjection> = {}): TurnProjection {
   idCounter += 1
   const turnId = overrides.turn_id ?? `turn-${idCounter}`
@@ -37,10 +36,6 @@ interface FakeClientOptions {
   putResultFeedback?: BladeClient["sessions"]["putResultFeedback"]
 }
 
-/**
- * 构造测试用的假 client：hub.connect 直接返回 AgentSession.fromTurns
- * 的静态会话，绕过网络与 Socket.IO。
- */
 export function makeFakeClient(options: FakeClientOptions = {}): BladeClient {
   const {
     hasToken = true,
@@ -61,7 +56,6 @@ export function makeFakeClient(options: FakeClientOptions = {}): BladeClient {
       ((path: string) => `https://blade.example.com${path}?token=test-token`),
     sessions: {
       create: async () => AgentSession.fromTurns("created-session", turns),
-      // ChatView 自带回放处理，会查这个会话能不能当回放来源
       getReplayPreview: async (sessionId: string) => ({
         session_id: sessionId,
         supported: true,
@@ -100,7 +94,6 @@ export function makeFakeClient(options: FakeClientOptions = {}): BladeClient {
   return fake as unknown as BladeClient
 }
 
-/** 在 BladeProvider 里渲染被测组件（结果通过 screen 查询）。 */
 export function renderWithClient(ui: ReactNode, client: BladeClient): void {
   render(<BladeProvider client={client}>{ui}</BladeProvider>)
 }

@@ -106,7 +106,6 @@ async def test_index_and_document_have_distinct_families():
     await invoke(app, path="/api/sessions/session-one/files/a.png")
     await invoke(app, path="/api/sessions/session-two/files/b.png")
     body = metrics_text()
-    # 两个不同 session 归入同一个标签值，计数累加。
     assert 'route="workspace-transfer"' in body
     assert "session-one" not in body
     assert "session-two" not in body
@@ -161,9 +160,6 @@ async def test_websocket_scopes_pass_through_untouched():
     before = _socketio_sample_count()
     await HTTPMetrics(app)({"type": "websocket", "path": "/socket.io/"}, receive, send)
     assert seen == ["websocket"]
-    # 对比前后计数而不是断言标签不存在：registry 是进程全局的，同 worker 里任何
-    # 另一个测试都会注册 socketio 标签，断言“不存在”会变成depends-on-执行顺序的
-    # 脆弱用例（在 CI 分片里就翻过车）。
     assert _socketio_sample_count() == before
 
 
@@ -176,21 +172,12 @@ async def test_endpoint_metric_stays_within_the_gateway_scrape_cap():
     """
     from blade_agent.server.observability import _http_endpoint_duration
 
-    # 与 ba/internal/metrics/python.go 的 maxPythonMetricsBytes 一致。
     cap_mib = 8.0
-    # Go 网关拒收整个暴露体，而不只是新指标，所以要给其余指标留出余量。
     budget_mib = 6.0
 
-    # _upper_bounds 已包含 +Inf，bucket 行数就是它的长度，不要再 +1。
     buckets = len(_http_endpoint_duration._upper_bounds)
-    # 每组合的样本行：每个 bucket 一行，加 _sum/_count/_created。
     lines_per_combination = buckets + 3
-    # 每行实测约 150 字节（endpoint 模板 + method + status + le 都不短）。
-    # 这个数是反推出来的，不是拍的：14 bucket 的配置实测 8.4 MiB、6 bucket 实测
-    # 5.2 MiB，两者都反推回 ~150 字节/行。改成 61 会让用例失去拦截能力（加回
-    # 14 bucket 也能通过），所以不要把它改小。
     bytes_per_line = 150
-    # 从实际注册路由推导，不让新加的 Registry/Hub 透传点悄悄逃过预算。
     from blade_agent.server.app import create_app
     from blade_agent.server.http_metrics import _STATUS_CLASSES
 
@@ -208,10 +195,8 @@ async def test_endpoint_metric_stays_within_the_gateway_scrape_cap():
         for path, method in route_methods
         if path.startswith(("/app-proxy", "/api-registry", "/api/registry", "/api/workflows"))
     }
-    # 平台自己的每条接口通常只产生少数固定状态码。
     statuses_per_endpoint = 6
     platform_combinations = (len(route_methods) - len(forwarding)) * statuses_per_endpoint
-    # 透传接口同时可能产生平台本地错误和任意上游状态分级，两边分别预算。
     proxy_combinations = len(forwarding) * len(_STATUS_CLASSES)
     proxy_local_combinations = len(forwarding) * statuses_per_endpoint
 
@@ -226,8 +211,6 @@ async def test_endpoint_metric_stays_within_the_gateway_scrape_cap():
         f" + 代理本地 {proxy_local_combinations} 组合。"
     )
 
-    # 反向断言：若代理侧改回保留注册表精确码，这个预算会被击穿。这条是上面那个
-    # 上界之所以成立的理由，不是多余的重复。
     from blade_agent.server.http_metrics import _KNOWN_STATUSES
 
     if_registry_applied = (
@@ -250,39 +233,26 @@ def test_status_label_is_bounded_for_proxied_applications():
     """
     from blade_agent.server.http_metrics import _KNOWN_STATUSES, status_label
 
-    # 注册表里的码一律保持原样：这个指标带 status 就是为了区分 401 / 404 / 422，
-    # 而且短名单会在某个 handler 开始返回 415 / 416 / 501 / 重定向时静默降级。
     for code in (200, 301, 302, 307, 308, 404, 415, 416, 422, 501, 503):
         assert status_label(code) == str(code), code
-    # 499 不在 IANA 注册表里，但本服务会返回（session_route_proxy）。
     assert status_label(499) == "499"
 
-    # 用户应用返回的任意码收敛到分级，不新开 series。
-    # 注册表之外的码收敛到分级，不新开 series。
     assert status_label(419) == "4xx"
     assert status_label(599) == "5xx"
     assert status_label(299) == "2xx"
 
-    # 上游产生的响应一律只留分级：状态码由对方决定，保留精确码会让一个上游就能
-    # 遍历整张注册表，把逐接口直方图的 bucket 组数撑爆。
     for code in (200, 404, 415, 501):
         assert status_label(code, upstream=True) == f"{code // 100}xx", code
     assert status_label(999, upstream=True) == "other"
 
-    # 超出 HTTP 状态码范围的一律归一。
     assert status_label(0) == "other"
     assert status_label(999) == "other"
 
-    # 取值总数有界，且远小于「601 模板 × 每接口若干状态」的预算假设。
     reachable = {status_label(code) for code in range(-10, 1000)}
     assert reachable <= {str(c) for c in _KNOWN_STATUSES} | {
         "1xx", "2xx", "3xx", "4xx", "5xx", "other",
     }
     assert len(reachable) <= len(_KNOWN_STATUSES) + 6
-
-    # route 族计数器与逐接口直方图共用这个有界标签规则。
-
-
 
 
 def test_frontend_config_is_a_real_endpoint_not_a_catch_all():
@@ -409,11 +379,9 @@ async def test_socketio_long_polling_is_not_recorded_as_endpoint_latency():
     await app(scope, receive, send)
 
     body = metrics_text()
-    # 新指标里不应出现任何 socketio 形状的 endpoint 值。
     for line in body.splitlines():
         if line.startswith("blade_agent_http_endpoint_duration_seconds"):
             assert "socketio" not in line, line
-    # route 族仍然记录，连接占用情况不会丢。
     assert 'route="socketio"' in body
 
 
@@ -440,7 +408,6 @@ async def test_streaming_responses_are_not_recorded_as_endpoint_latency():
     await invoke(app, path="/api/agent-board/projects/p1/board-tasks/t1/events")
     assert _endpoint_sample_total() == before, "SSE 不应进入逐接口指标"
 
-    # 对照：同样路径但普通 JSON 响应必须照常记录，说明拦截的是流式而不是路径。
     async def json_app(scope, receive, send):
         await send(
             {
@@ -541,8 +508,6 @@ async def test_socketio_polling_is_counted_by_the_real_app():
     await invoke("/api/search", "GET")
     after = _route_sample_total("socketio") + _route_sample_total("search")
 
-    # 用增量而不是绝对计数：registry 是进程全局的，同 worker 里其他测试也会给这两个
-    # 路由族加数，写死绝对值会让用例依赖执行顺序（CI 分片里已经因此翻过一次车）。
     assert after - before == 2, (
         f"两次请求应各记一次，实际增加了 {after - before} 次："
         "路由挂在最外层不能把业务请求重复计一次"
@@ -611,11 +576,8 @@ def test_endpoint_label_falls_back_to_the_route_family():
     class _Route:
         path = "/api/{full_path:path}"
 
-    # 路由表里根本没有（Socket.IO 轮询、准入拒绝、未匹配）。用前缀区分，
-    # 避免与真实存在的同名路由模板混淆。
     assert endpoint_label({}, "socketio") == "unrouted:socketio"
     assert endpoint_label({"route": None}, "other") == "unrouted:other"
-    # 兜底路由：模板本身不表达是哪个接口，继续用族。
     assert endpoint_label({"route": _Route()}, "other") == "unrouted:other"
 
 
@@ -672,7 +634,6 @@ async def test_session_ids_do_not_become_endpoint_labels():
     await hit("/api/sessions/endpoint-probe-two/stats")
 
     body = metrics_text()
-    # 两个不同 session 归入同一条模板 series。
     assert 'endpoint="/api/sessions/{session_id}/stats"' in body
     assert "endpoint-probe-one" not in body
     assert "endpoint-probe-two" not in body
@@ -711,7 +672,6 @@ async def test_unmatched_paths_are_not_reported_as_an_endpoint():
     await app(scope, receive, send)
 
     body = metrics_text()
-    # 兜底路由与未匹配路径都带上 unrouted: 前缀，面板能按前缀过滤掉。
     assert "unmatched-probe-xyz" not in body
     assert 'endpoint="/api/{full_path:path}"' not in body
     assert 'endpoint="unrouted:other"' in body
@@ -733,7 +693,6 @@ async def test_endpoint_metric_records_non_success_status():
     scope = {
         "type": "http",
         "method": "GET",
-        # 未鉴权时会返回 401/403，正好验证非 2xx 落到独立标签。
         "path": "/api/sessions/status-probe/stats",
         "headers": [],
         "query_string": b"",

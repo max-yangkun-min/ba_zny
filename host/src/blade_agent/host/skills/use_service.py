@@ -47,7 +47,6 @@ _SKILL_TREE_MAX_ENTRIES = 200
 _SKILL_TREE_MAX_CHARS = 20_000
 _XML_TEXT_ESCAPES = {"&": "&amp;", "<": "&lt;", ">": "&gt;"}
 
-# 容器技能读取 .py 时的文件分隔标记，几乎不会和真实源码冲突。
 _PYFILE_MARKER = "===BLADE_PYFILE:"
 
 
@@ -261,7 +260,6 @@ class SkillUseService:
         self._session_skill_display_root_resolver = session_skill_display_root_resolver
 
 
-
     @staticmethod
     def _has_mcp_runtime(meta: SkillMeta) -> bool:
         if getattr(meta, "source_kind", "host") != "host":
@@ -296,8 +294,6 @@ class SkillUseService:
             runtime = self._kernel._resolve_runtime(session_id)
             provider = getattr(getattr(runtime, "sandbox", None), "provider", None)
             if isinstance(provider, SandboxServiceProvider):
-                # Go tools call BSS directly, so no Python execution follows
-                # use/update to publish the newly materialized files for us.
                 await provider.sync_session_skills()
         except Exception as exc:
             raise SkillExecutionError(f"同步 Skill 到运行环境失败：{exc}") from exc
@@ -305,14 +301,10 @@ class SkillUseService:
     def _plugin_mcp_supported(self, session_id: str) -> bool:
         """Whether the sandbox runtime is available for MCP."""
         if self._kernel._runtime_resolver is None:
-            # Lightweight callers/tests without a runtime resolver retain the
-            # historical descriptor-only behavior; no command is executed here.
             return True
         try:
             runtime = self._kernel._resolve_runtime(session_id)
         except Exception:
-            # A disconnected or expired daemon must fail closed. Do not let a
-            # transient runtime lookup error turn into a host-side MCP command.
             return False
         if runtime is None:
             return False
@@ -801,9 +793,6 @@ class SkillUseService:
                 raise SkillExecutionError(f"Skill MCP 运行配置无效：{exc}") from exc
             if mcp_runtime is not None:
                 payload["mcp"] = mcp_runtime
-            # Hub use only needs to materialize the Skill and register its MCP
-            # server. The agent reads SKILL.md from ``path``; returning its full
-            # body and parsing tools here wastes bandwidth and context.
             return payload
 
         payload["content"] = content
@@ -988,8 +977,6 @@ class SkillUseService:
         exec_fn = self._kernel._container_exec_fn(session_id)
         if exec_fn is None:
             return []
-        # 容器技能在沙盒里，无法直接读文件系统。一次性把技能目录下所有 .py 抓回来
-        # 构造内存读取器，让 AST 摘要能跟随 tools.py 的 re-export 到子模块。
         files = await _read_container_py_files(exec_fn, skill_dir)
         if not files:
             return []
@@ -1066,7 +1053,6 @@ class SkillUseService:
             f"{skill_id.replace('/', '__')}-{tool_name}-{uuid.uuid4().hex[:8]}.json"
         )
         result_path = result_dir / filename
-        # 超过内联上限才落盘，正好是内容最大的那一批，不能在事件循环上写。
         await asyncio.to_thread(_spill_skill_result, result_path, encoded)
         rt = self._kernel._resolve_runtime(session_id)
         return {

@@ -68,7 +68,6 @@ async def test_verified_user_flood_leaves_other_user_and_stop_capacity(
 
     inner.router.routes.insert(0, inner.router.routes.pop())
 
-    # Replace only the stop action's body; keep its real URL class and auth dependency.
     @inner.post(stop_route)
     async def stop(user_id: str = Depends(deps.get_current_user_id_with_query_token)):
         return {"user_id": user_id}
@@ -252,7 +251,7 @@ async def test_rejection_logs_are_batched_and_user_samples_are_bounded(
     assert len(pools._samples) == 32
     assert not caplog.records
     assert len(scheduled) == 1 and scheduled[0][0] == 10
-    scheduled[0][1]()  # Timer fires after the burst, without another rejection.
+    scheduled[0][1]()
     records = [
         record
         for record in caplog.records
@@ -308,7 +307,6 @@ async def test_docker_health_uses_bounded_control_capacity(tmp_path, monkeypatch
             transport=httpx.ASGITransport(app=app), base_url="http://test"
         ) as client:
             assert (await client.get("/api/health")).json()["status"] == "ok"
-            # Neither a health subpath nor another method receives this reserve.
             assert (await client.get("/api/health/runtime")).status_code == 429
             assert (await client.post("/api/health")).status_code == 429
             control = pools.begin("control", "other")
@@ -428,8 +426,6 @@ async def test_template_query_key_charges_resource_user_before_hub_io(
         headers["Authorization"] = f"Bearer {other_jwt}"
     elif companion == "key-bearer":
         headers["Authorization"] = f"Bearer {keys['media-b']}"
-    # Simulate B's already-full quota: it must not change media's established
-    # query-key A precedence, even though a supplied header key is still verified.
     held_b = pools.begin("ordinary", "other")
     assert held_b is not None and held_b.admit("media-b")
     started, release = asyncio.Event(), asyncio.Event()
@@ -477,7 +473,6 @@ async def test_template_query_key_charges_resource_user_before_hub_io(
             assert hub_users == ["media-a"]
             other = await request("media-c")
             assert other.status_code == 200 and other.content == b"media-c"
-            # Query-key precedence never made an invalid header key acceptable.
             invalid = await request(
                 "media-c", {"Authorization": "Bearer sk-blade-missing"}
             )
@@ -512,8 +507,6 @@ async def test_template_query_key_charges_resource_user_before_hub_io(
                 assert hub_users == ["media-a", "media-c"]
                 monkeypatch.setattr(api_key_middleware, "verify_and_provision", auth_setup.verify_and_provision)
                 held_b.close()
-                # Ordinary JWT query handling still gives an already-verified
-                # header API key priority through authenticate_request's state.
                 jwt_query = auth_harness.issue_token(
                     sub="media-a", preferred_username="media-a"
                 )

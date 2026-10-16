@@ -101,7 +101,6 @@ def check_context(fixture: dict[str, Any]) -> None:
             record["id"] = f"context-{len(entries)}"
             entries.append(record)
         if step["name"] == "unavailable":
-            # Python exposes a retained diagnostic; Go persists no new record.
             assert [(item.action, item.reason) for item in projection.projected] == [
                 ("retained", "unavailable")
             ]

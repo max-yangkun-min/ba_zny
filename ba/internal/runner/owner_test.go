@@ -26,7 +26,6 @@ func TestStartClaimDecisionTable(t *testing.T) {
 	}{
 		{"new start", "start", false, false, false, false, false, true, false, 0},
 		{"new start already ended", "start", false, true, false, false, true, false, false, 1},
-		// A fresh duplicate may belong to a live or handing-off run: acknowledge only.
 		{"new start duplicate", "start", false, true, false, false, false, false, false, 0},
 		{"new resume", "resume", false, true, true, false, false, true, false, 0},
 		{"new resume already ended", "resume", false, true, true, false, true, false, false, 1},

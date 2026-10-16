@@ -1054,13 +1054,11 @@ func TestBladeHomeResolvesLocalPaths(t *testing.T) {
 	bladeHome := filepath.Join(t.TempDir(), ".blade")
 	os.MkdirAll(bladeHome, 0o755)
 
-	// client 模式：home = ~/.blade，server 发送 ~/.blade/... 路径
 	server := &Server{
 		workspace: workspace,
 		home:      bladeHome,
 	}
 
-	// ~/.blade/智能助手工作空间/sess1 可以解析
 	sessionDir := filepath.Join(bladeHome, "智能助手工作空间", "sess1")
 	resolved, err := server.resolvePath(sessionDir, false)
 	if err != nil {
@@ -1070,7 +1068,6 @@ func TestBladeHomeResolvesLocalPaths(t *testing.T) {
 		t.Fatalf("mismatch: got %q want %q", resolved, sessionDir)
 	}
 
-	// workspace 下的路径也能解析
 	wsFile := filepath.Join(workspace, "hello.txt")
 	resolved, err = server.resolvePath(wsFile, false)
 	if err != nil {
@@ -1080,7 +1077,6 @@ func TestBladeHomeResolvesLocalPaths(t *testing.T) {
 		t.Fatalf("mismatch: got %q want %q", resolved, wsFile)
 	}
 
-	// 其他绝对路径仍被拒绝
 	if _, err := server.resolvePath("/etc/passwd", false); err == nil {
 		t.Fatal("expected /etc/passwd to be rejected")
 	}
@@ -1167,8 +1163,6 @@ func TestRunTCPOnlyDoesNotCreateUnixSocket(t *testing.T) {
 		})
 	}()
 
-	// Give the runner a moment to reach its accept loop, then confirm no socket
-	// file appeared and that cancellation stops it cleanly.
 	time.Sleep(200 * time.Millisecond)
 	if _, err := os.Stat(socketPath); !os.IsNotExist(err) {
 		t.Fatalf("unexpected unix socket at %s: %v", socketPath, err)

@@ -13,7 +13,6 @@
   <link rel="stylesheet" href="/sdk/style.full.css" />
 </head>
 <body>
-  <!-- 骨架用组件真实的类名：这里验的是产物 CSS 的层序，不是组件行为。 -->
   <div class="blade-chat">
     <div class="blade-chat-messages-scroll px-4">
       <div class="blade-chat-user-row flex justify-end">
@@ -23,7 +22,6 @@
       </div>
     </div>
   </div>
-  <!-- 窄容器 + 代码块：overrides 层里那几条要压过组件自己的工具类，才不会被 utilities 层吃掉 -->
   <div class="blade-chat" id="narrow" style="width: 320px">
     <div class="blade-chat-user-row flex justify-end">
       <div class="blade-chat-user-col flex max-w-[72%] flex-col items-end gap-3">

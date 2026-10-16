@@ -96,6 +96,5 @@ def replace_credential(meta_dir: Path, secret_dir: Path, source_id: str, token: 
     path = secret_dir / "mcp-credentials.json"
     with private_file_lock(secret_dir, "mcp-credentials.lock"):
         secrets = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-        # Missing means intentionally anonymous; null means explicitly revoked.
         secrets[source_id] = token
         write_private_json(path, secrets)

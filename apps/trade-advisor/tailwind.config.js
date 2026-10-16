@@ -4,34 +4,31 @@ export default {
   theme: {
     extend: {
       colors: {
-        // ========== 见微 Market Insight 设计系统 ==========
-        // 白底为主 + 近黑文字 + 正红强调（2026-10-07 按参考稿重建）
         ink: {
-          900: "#1A1A1A",   // 标题
+          900: "#1A1A1A",
           800: "#2B2B2B",
-          700: "#3D3D3D",   // 正文
+          700: "#3D3D3D",
           600: "#5A5A5A",
-          500: "#767676",   // 次要
-          400: "#9B9B9B",   // 辅助
-          300: "#C4C4C4",   // 边框（深）
-          200: "#DEDEDE",   // 边框（浅）
+          500: "#767676",
+          400: "#9B9B9B",
+          300: "#C4C4C4",
+          200: "#DEDEDE",
           100: "#EDEDED",
         },
         canvas: {
           DEFAULT: "#FFFFFF",
           card: "#FFFFFF",
-          soft: "#F7F7F7",   // 浅灰底
+          soft: "#F7F7F7",
           sunk: "#FAFAFA",
-          side: "#FCFCFC",   // 侧边栏
+          side: "#FCFCFC",
         },
         brand: {
-          DEFAULT: "#C8102E",  // 正红（参考稿红）
-          soft: "#FDF0F2",     // 浅红底（选中态）
+          DEFAULT: "#C8102E",
+          soft: "#FDF0F2",
           dark: "#A00D25",
-          line: "#F3D3D8",     // 红边框浅色
+          line: "#F3D3D8",
         },
         accent: { DEFAULT: "#C8102E", soft: "#FDF0F2", dark: "#A00D25" },
-        // A 股：红涨绿跌
         bull: "#C8102E",
         bear: "#0E8A43",
         line: "#E5E5E5",
@@ -59,19 +56,17 @@ export default {
         mono: ["SF Mono", "JetBrains Mono", "ui-monospace", "SFMono-Regular", "Menlo", "Consolas", "monospace"],
       },
       fontSize: {
-        // 参考稿规格：页面标题 30 / 区块标题 18 / 正文 14 / 辅助 13 / 标注 12
         "2xs": ["12px", { lineHeight: "1.5" }],
         xs: ["13px", { lineHeight: "1.6" }],
         sm: ["14px", { lineHeight: "1.65" }],
         base: ["15px", { lineHeight: "1.7" }],
-        lg: ["18px", { lineHeight: "1.5" }],      // 区块标题
+        lg: ["18px", { lineHeight: "1.5" }],
         xl: ["20px", { lineHeight: "1.45" }],
         "2xl": ["24px", { lineHeight: "1.35" }],
-        "3xl": ["30px", { lineHeight: "1.25" }],  // 页面标题
+        "3xl": ["30px", { lineHeight: "1.25" }],
         "4xl": ["36px", { lineHeight: "1.2" }],
       },
       boxShadow: {
-        // 参考稿几乎不用阴影，靠边框区分层次
         soft: "0 1px 2px rgba(0,0,0,0.03)",
         card: "0 1px 3px rgba(0,0,0,0.05)",
         pop: "0 4px 16px rgba(0,0,0,0.08)",

@@ -70,7 +70,6 @@ describe("flow draft", () => {
     expect(placementError(steps, inBranch, 1, "end")).toMatch("并行分支")
     expect(placementError(steps, TOP, 1, "end")).toMatch("最后")
     expect(placementError(steps, { parentId: "gate", key: "yes" }, 1, "end")).toBeNull()
-    // 挪进自己的分支 / 挪到不允许的位置：原样返回
     expect(moveTo(steps, "fan", inBranch, 0)).toBe(steps)
     expect(moveTo(steps, "gate", inBranch, 0)).toBe(steps)
     const moved = moveTo(steps, "ops", TOP, 0)
@@ -85,7 +84,6 @@ describe("flow draft", () => {
   it("only offers references that are guaranteed to have a value", () => {
     const { steps, inputs } = parseFlowYaml("main", SOURCE)
     expect(refsBefore(steps, "dev", inputs).map((ref) => ref.id)).toEqual(["week", "git"])
-    // 并行组跑完后组内都可引用；choice 分支里的不行，只有 choice 自己
     const withEnd = insertAt(steps, TOP, 3, newStep("end", "done"))
     expect(refsBefore(withEnd, "done", inputs).map((ref) => ref.id)).toEqual(["week", "git", "dev", "ops", "fan", "gate"])
     expect(stepProblems(steps, { ...steps[0], command: "echo {{ops}}" }, inputs)).toEqual([
@@ -100,7 +98,6 @@ describe("flow draft", () => {
     expect(countChanges(steps, added)).toBe(1)
     expect(countChanges(steps, moveTo(steps, "gate", TOP, 0))).toBe(1)
     expect(countChanges(steps, steps)).toBe(0)
-    // 挪到别的列表算一处；加一条空分支也算
     expect(countChanges(steps, moveTo(steps, "git", { parentId: "fan", key: 0 }, 0))).toBe(1)
     const fan = steps[1]
     expect(countChanges(steps, [steps[0], { ...fan, branches: [...(fan.branches ?? []), []] }, steps[2]])).toBe(1)
@@ -110,7 +107,7 @@ describe("flow draft", () => {
     const { steps } = parseFlowYaml("main", SOURCE)
     const chart = flowMermaid(steps)
     expect(chart.startsWith("flowchart TD")).toBe(true)
-    expect(chart).not.toMatch(/[[({][^\])}\n]*"[^\])}\n]*[\])}]/) // 节点文本里没有英文双引号
+    expect(chart).not.toMatch(/[[({][^\])}\n]*"[^\])}\n]*[\])}]/)
     expect(chart).toContain("stop_gate([结束])")
     expect(chart).toContain("n_gate -->|否| stop_gate")
     expect(chart).toContain("n_gate -->|是| n_flag")
@@ -209,7 +206,6 @@ describe("flow draft", () => {
     expect(next).toContain("description: |\n  ## 执行流程\n  写在描述里\n---")
     expect(next).not.toContain("a --> b")
     expect(next.match(/```mermaid/g)).toHaveLength(1)
-    // frontmatter 里没配对的 ``` 不影响正文
     const odd = withFlowSection(md.replace("  写在描述里", "  ```"), steps)
     expect(odd.match(/## 执行流程/g)).toHaveLength(2)
     expect(odd).not.toContain("a --> b")
@@ -246,7 +242,6 @@ describe("flow draft", () => {
     expect(stepProblems(flow.steps, { ...flow.steps[0], command: "echo {{ git }}" })).toEqual([
       "引用 {{ git }} 不是合法的步骤 id（花括号里不能有空格）",
     ])
-    // 不写进文件的字段不挡「完成」
     expect(stepProblems(flow.steps, { ...flow.steps[0], prompt: "{{nope}}" })).toEqual([])
   })
 })

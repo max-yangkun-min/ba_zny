@@ -4,7 +4,6 @@ import type {
   SessionPluginConfigState,
 } from "@blade-hq/agent-client/internal"
 import { Validator as JsonSchemaValidator, type Schema } from "@cfworker/json-schema"
-// The root barrel also loads RJSF's AJV-based test registry; use the exported runtime entries.
 import Form from "@rjsf/core/lib/components/Form.js"
 import getDefaultRegistry from "@rjsf/core/lib/getDefaultRegistry.js"
 import type {
@@ -60,7 +59,6 @@ const validator: ValidatorType<unknown, RJSFSchema, ConfigFormContext> = {
     try {
       const candidate = new JsonSchemaValidator(withIdRefPrefix(schema) as Schema, "2020-12")
       candidate.addSchema(structuredClone(rootSchema) as Schema, ROOT_SCHEMA_PREFIX)
-      // RJSF represents blank optional fields as undefined; JSON omits those properties.
       return candidate.validate(data === undefined ? undefined : JSON.parse(JSON.stringify(data))).valid
     } catch {
       return false
@@ -74,7 +72,6 @@ const validator: ValidatorType<unknown, RJSFSchema, ConfigFormContext> = {
   },
 }
 
-// Move shared object fields into each alternative to avoid duplicate controls and IDs in RJSF.
 function presentationSchema(schema: RJSFSchema): RJSFSchema {
   const { default: _default, ...withoutDefault } = schema
   let result = withoutDefault
@@ -114,7 +111,6 @@ function presentationSchema(schema: RJSFSchema): RJSFSchema {
   return result
 }
 
-// Keep template identity stable so edits do not remount the branch inputs.
 function ConfigMultiSchemaField(props: MultiSchemaFieldTemplateProps<unknown, RJSFSchema, ConfigFormContext>) {
   return (
     <div className="rjsf-field">

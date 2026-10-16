@@ -1,19 +1,11 @@
-/* Studio 布局样式（从 SOURCE product_design 的 studio.css 移植）。
-   原文件里的全局 body 与 html 规则会污染整个 apps/web，这里统一收敛到 elite-studio-root 包裹层，
-   只在本路由内生效；其余类名（rail、ctrl、stage、edge-tab 等）本就是类作用域，原样保留。
-   演示层 tokens 与样式来自 render 目录的 demo.css，由页面模块与本文件一并导入。 */
 
-/* 最外层：左边是软件工厂侧栏（整页工作台仍要能回到别的对话），右边是工作台本体。
-   侧栏自己带宽度，工作台占满剩下的部分。 */
 .elite-studio-shell {
   height: 100vh;
   display: flex;
   overflow: hidden;
 }
 
-/* 包裹层：等价于 SOURCE 的 body + .app，撑满视口、建立三栏 flex 布局与栏宽变量。
-   min-width:0 不能省——里面是定宽栏 + 舞台，不写的话弹性子项按内容撑开，会把
-   侧栏挤出视口。 */
+
 .elite-studio-root {
   height: 100vh;
   flex: 1 1 0;
@@ -52,7 +44,7 @@
   -webkit-font-smoothing: antialiased;
 }
 
-/* ---- 通用侧栏 ---- */
+
 .rail {
   flex-shrink: 0;
   display: flex;
@@ -61,14 +53,14 @@
   background: var(--surface);
   transition: margin 0.25s ease;
   position: relative;
-  z-index: 2; /* 让侧栏阴影盖在中间原型之上 */
+  z-index: 2;
 }
 .rail-right { width: var(--rail-r); box-shadow: -5px 0 8px -2px rgba(0, 0, 0, 0.12); }
 .elite-studio-root.right-closed .rail-right { margin-right: calc(-1 * var(--rail-r) - 1px); }
-/* 左栏：设计对话，可收起 */
+
 .rail-left { width: var(--rail-l); box-shadow: 5px 0 8px -2px rgba(0, 0, 0, 0.12); }
 .elite-studio-root.left-closed .rail-left { margin-left: calc(-1 * var(--rail-l) - 1px); }
-/* 对话栏标题条，沿用控制台标题的视觉 */
+
 .elite-chat-head {
   flex-shrink: 0;
   padding: 12px 14px;
@@ -180,7 +172,7 @@
   -webkit-line-clamp: 2;
 }
 
-/* 统一开合拉手：展开/收起是同一种贴边拉手，只是位置滑动 + 箭头翻转，保证协调一致 */
+
 .edge-tab {
   position: absolute; z-index: 45;
   display: flex; align-items: center; justify-content: center;
@@ -188,14 +180,14 @@
   cursor: pointer; line-height: 1;
   transition: left 0.25s ease, right 0.25s ease, width 0.15s ease, height 0.15s ease, color 0.15s ease, background 0.15s ease;
 }
-/* 竖向（左右栏）：垂直居中，细长；阴影方向与所在面板一致，像面板伸出来的一块 */
+
 .edge-tab-v { top: 50%; transform: translateY(-50%); width: 15px; height: 96px; }
 .edge-tab-v:hover { width: 18px; }
 .edge-tab-right { right: var(--rail-r); border-radius: 6px 0 0 6px; box-shadow: -5px 0 8px -2px rgba(0, 0, 0, 0.12); }
 .elite-studio-root.right-closed .edge-tab-right { right: 0; }
 .edge-tab-left { left: var(--rail-l); border-radius: 0 6px 6px 0; box-shadow: 5px 0 8px -2px rgba(0, 0, 0, 0.12); }
 .elite-studio-root.left-closed .edge-tab-left { left: 0; }
-/* 横向（底部）：水平居中，细长，向上凸出、上圆角 */
+
 .edge-tab-h { left: 50%; transform: translateX(-50%); width: 96px; height: 15px; border-radius: 6px 6px 0 0; box-shadow: 0 -5px 8px -2px rgba(0, 0, 0, 0.10); }
 .edge-tab-h:hover { height: 18px; }
 .edge-tab-bottom-closed { bottom: 0; }
@@ -208,7 +200,7 @@
 }
 .ghost-btn:hover { border-color: var(--accent2); color: var(--accent2); }
 
-/* ---- 中央舞台 ---- */
+
 .stage-col { flex: 1; min-width: 0; display: flex; position: relative; }
 .stage-area { flex: 1; display: flex; flex-direction: column; height: 100%; min-width: 0; }
 
@@ -283,7 +275,7 @@
   }
 }
 
-/* 演示台空状态：占位骨架（会话尚未生成原型时） */
+
 .stage-ph { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 24px; min-width: 0; }
 .stage-ph-window { width: min(760px, 92%); border: 1px solid var(--line, #e9e9e8); border-radius: 14px; overflow: hidden; background: var(--surface, #fafafa); box-shadow: 0 8px 30px rgba(20, 22, 34, 0.08); }
 .stage-ph-bar { display: flex; align-items: center; gap: 6px; padding: 10px 14px; border-bottom: 1px solid var(--line, #e9e9e8); background: var(--surface-2, #f0f0ef); }
@@ -304,7 +296,7 @@
 @media (prefers-reduced-motion: reduce) { .sk::after { animation: none; } }
 .stage-ph-cap { color: var(--soft, #6b6a66); font-size: 13px; text-align: center; max-width: 460px; line-height: 1.6; }
 
-/* ---- 右侧演示控制 ---- */
+
 .ctrl { display: flex; flex-direction: column; height: 100%; overflow-y: auto; }
 .ctrl-head {
   display: flex; align-items: center; justify-content: space-between;
@@ -348,7 +340,7 @@
 .concern-col .src { margin-top: 3px; }
 .concern-text { flex: 1; min-width: 0; }
 
-/* ---- 空状态（原型尚未生成） ---- */
+
 .elite-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 40px; text-align: center; }
 .elite-empty-title { font-size: 18px; font-weight: 700; color: var(--ink); }
 .elite-empty-sub { font-size: 13px; color: var(--soft); line-height: 1.7; max-width: 420px; margin: 0; }

@@ -75,7 +75,6 @@ class SocketClient:
             os.environ.get("BLADE_AGENT_SOCKET_WAIT_TIMEOUT_SECS", "10")
         )
         self._sio: Any | None = None
-        # session_id -> 该 session 上活跃的订阅集合
         self._subs: dict[str, set[EventSubscription]] = {}
         self._connect_lock = asyncio.Lock()
         self._handlers_registered = False
@@ -121,15 +120,11 @@ class SocketClient:
     async def close(self) -> None:
         if self._close_task is None or self._close_task.done():
             self._close_task = asyncio.create_task(self._close_transport())
-        # A cancelled caller must not tear down the transport while cleanup is
-        # still waiting for its bounded, real server acknowledgment.
         await asyncio.shield(self._close_task)
 
     async def _close_transport(self) -> None:
         try:
             async with asyncio.timeout(_ACK_TIMEOUT_SECONDS):
-                # Start all closes together: one slow ACK must not prevent a
-                # different accepted run from receiving its targeted stop.
                 await asyncio.gather(*(stream.close(send_stop=True)
                                        for subs in list(self._subs.values()) for stream in list(subs)))
                 while self._pending_stops:
@@ -179,9 +174,6 @@ class SocketClient:
         sio.on("turn:events", self._dispatch_raw_events)
         sio.on("system:error", self._dispatch_error)
         sio.on("chat:error", self._dispatch_error)
-        # 传输层断开（server 重启、网络中断等）必须唤醒所有挂在 queue.get() 上的
-        # 迭代器，否则 async for 会永久阻塞——server 不会再发任何 chat:end，
-        # routing 表里的订阅也不会自然消化。
         sio.on("disconnect", self._dispatch_disconnect)
         sio.on("connect_error", self._dispatch_disconnect)
         sio.on("connect", self._dispatch_connect)
@@ -203,9 +195,6 @@ class SocketClient:
                 streams = [stream for stream in subs if not stream._closed]
                 if not streams:
                     continue
-                # The server has one subscription per socket/session. Resume
-                # from the oldest local cursor; every stream deduplicates its
-                # own overlap, so a newer observer cannot skip a peer's gap.
                 stream = min(streams, key=lambda item: item._cursor.sequence)
                 payload = stream._subscribe_payload(resume=True)
                 payload["after_sequence"] = min(item._last_stream_sequence for item in streams)
@@ -269,9 +258,6 @@ class SocketClient:
             for stream in bucket:
                 stream._enqueue_error(event)
             return
-        # Observer-only subscriptions can still receive a session-less error.
-        # Chat sends use their ACK for validation failures and a run ID for
-        # asynchronous failures; an unscoped error cannot terminate that run.
         active = [s for subs in self._subs.values() for s in subs if not s._closed]
         if len(active) == 1:
             active[0]._enqueue_error(event)
@@ -295,8 +281,6 @@ class EventSubscription:
         self._started = False
         self._finished = False
         self._iterator: AsyncIterator[Event] | None = None
-        # Only a rejected chat:send ACK means no run was accepted. Runtime
-        # errors remain scoped to the accepted run and can be stopped safely.
         self._rejected = False
         self._sio: Any | None = None
         self._last_stream_sequence = 0
@@ -347,11 +331,6 @@ class EventSubscription:
         self._closed = True
         if self._ack_waiter is not None and not self._ack_waiter.done():
             self._ack_waiter.set_exception(_SubscriptionClosed())
-        # Closed streams reject events but retain subscription ownership until
-        # their stop ACK settles. Early unsubscribe destroys the owner proxy.
-        # 推入终止哨兵，让正在 await queue.get() 的 _iterate() 能退出。
-        # 已经停止迭代的场景（自然结束或异常退出）这条 sentinel 没有消费者，
-        # 一直留在队列里也无害。
         self._queue.put_nowait(_CLOSED)
         self._close_deadline = asyncio.get_running_loop().time() + _ACK_TIMEOUT_SECONDS
         self._close_task = asyncio.create_task(self._close_subscription())
@@ -366,16 +345,12 @@ class EventSubscription:
                 if self._sio is not None and not self._sio.connected:
                     logger.warning("transport disconnected for session %s; targeted stop is unconfirmed", self.session_id)
                     return
-                # One cleanup budget covers a pending send ACK and then the
-                # targeted stop ACK; a late send does not earn a second budget.
                 async with asyncio.timeout_at(deadline):
                     await self._wait_send_ack_before_disconnect(deadline=deadline)
         except (TimeoutError, asyncio.CancelledError):
             logger.warning("cleanup deadline expired for session %s; %s", self.session_id,
                            "run acceptance and targeted stop are unconfirmed" if self._chat_run_id is None else "targeted stop is unconfirmed")
         finally:
-            # A stop task owns its lease independently, including a genuinely
-            # late ticket observed at this cleanup's deadline boundary.
             if self._stop_task is None or self._stop_task.done():
                 await self._release_subscription()
 
@@ -384,8 +359,6 @@ class EventSubscription:
             return
         self._client._untrack(self)
         if self._sio is not None:
-            # Stop delivery is already settled or explicitly unconfirmed.
-            # Final unsubscribe must not replace the caller's original error.
             try:
                 if self.session_id not in self._client._subs:
                     await self._sio.emit("session:unsubscribe", {"session_id": self.session_id})
@@ -416,9 +389,6 @@ class EventSubscription:
         self._started = True
         started = time.monotonic()
         self._sio = await self._client.connect()
-        # 注意：先 track 再发 subscribe，避免在 subscribe 与 track 之间漏掉事件。
-        # 若 emit 抛异常（连接中途断开等），必须回滚 track，否则 SocketClient._subs
-        # 会留下 orphan 订阅，污染后续路由和"活跃流数"统计。
         self._client._track(self)
         try:
             subscribe_started = time.monotonic()
@@ -479,15 +449,10 @@ class EventSubscription:
                         else:
                             self._enqueue(item)
                     if self._stop_requested and self._close_task is not None:
-                        # Acquire stop ownership in this callback, not in a
-                        # deferred continuation that a peer can unsubscribe.
                         remaining = self._close_deadline - asyncio.get_running_loop().time()
                         self._start_stop_task(timeout=remaining if remaining > 0 else _ACK_TIMEOUT_SECONDS)
                 else:
                     self._rejected = True
-                    # Pre-run validation can emit a scoped error and return no
-                    # ACK payload. Preserve yield-then-raise through the queue;
-                    # an error from another accepted run cannot reject this one.
                     rejection = next((item for item in pending
                                       if not result and isinstance(item, _ErrorItem)
                                       and item.event.session_id == self.session_id
@@ -501,8 +466,6 @@ class EventSubscription:
             if not future.done():
                 future.set_result(result)
 
-        # Keep the callback live after cancellation/timeout so an accepted run
-        # whose ACK arrives late can still receive exactly one targeted stop.
         try:
             await self._sio.emit(name, payload, callback=received)
             result = await asyncio.wait_for(asyncio.shield(future), timeout=_ACK_TIMEOUT_SECONDS)
@@ -532,8 +495,6 @@ class EventSubscription:
         if not self._stop_requested or self._rejected or self._chat_run_id is None or self._sio is None:
             return None
         if self._stop_task is None:
-            # Every attempt owns its lease before yielding, independently of
-            # whether local close is waiting, expiring, or already complete.
             self._client._track(self)
             self._stop_task = asyncio.create_task(self._send_targeted_stop(_ACK_TIMEOUT_SECONDS if timeout is None else timeout))
             self._client._pending_stops.add(self._stop_task)
@@ -564,7 +525,6 @@ class EventSubscription:
                     or result.get("ok") is False
                     or ("chat_run_id" in result and result["chat_run_id"] != self._chat_run_id)):
                 raise BladeChatError(str(result.get("message") or result) if isinstance(result, dict) else "missing or malformed stop ACK")
-            # ACK confirms delivery feedback, never durable run termination.
         except asyncio.CancelledError:
             logger.warning("targeted stop ACK wait ended for session %s run %s; stop is unconfirmed", self.session_id, self._chat_run_id)
             return
@@ -621,8 +581,6 @@ class EventSubscription:
             return
         if self._ack_waiter is not None and not self._ack_waiter.done():
             self._ack_waiter.set_exception(BladeChatError("socket disconnected"))
-        # Transport failure bypasses the run filter and wakes every iterator;
-        # close still attempts only the accepted run's targeted stop.
         self._queue.put_nowait(
             _ErrorItem(
                 SystemError(

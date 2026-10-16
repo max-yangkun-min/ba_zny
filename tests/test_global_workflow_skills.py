@@ -11,7 +11,6 @@ from blade_agent.host._engine_helpers import prepare_builtin_skill_mount
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
-
 def test_builtin_skills_are_materialized_once_under_workspace(tmp_path: Path) -> None:
     source = tmp_path / "source"
     first = source / "first"
@@ -103,13 +102,9 @@ def test_builtin_skills_materialize_under_concurrent_workers(tmp_path: Path) -> 
             assert copied.read_text(encoding="utf-8") == (
                 f"skill {index} page {page}\n" * 40
             )
-    # Staging must never live inside the published mount: the sweep at the end
-    # of prepare_builtin_skill_mount deletes everything there that is not a
-    # shipped skill, which would take out a peer's in-flight copy.
     assert sorted(e.name for e in mount.iterdir()) == sorted(
         f"skill-{index}" for index in range(6)
     )
-    # No staging or retired leftovers may survive a clean run.
     staging_root = workspace / ".builtin-skills.staging"
     leftovers = [
         entry.name

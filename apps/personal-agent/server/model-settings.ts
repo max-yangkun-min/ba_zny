@@ -55,7 +55,6 @@ export class ModelSettingsService {
       if (matches.some(option => !option)) return [];
       const thinkingAvailable = matches.every(option => option!.thinkingAvailable);
       const reasoningLevels = (model.reasoningLevels ?? []).filter(level => matches.every(option => option!.reasoningLevels?.includes(level)));
-      // A selectable level on only some accounts is not a shared policy.
       if (matches.some(option => option!.reasoningLevels?.length) && !reasoningLevels.length) return [];
       return [{ ...model, thinkingAvailable, reasoningLevels,
         defaultReasoningLevel: reasoningLevels.includes(model.defaultReasoningLevel ?? '') ? model.defaultReasoningLevel : reasoningLevels.find(level => level !== 'off') }];

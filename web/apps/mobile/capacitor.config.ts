@@ -31,12 +31,9 @@ const config: CapacitorConfig = {
       "192.168.*",
       "10.*",
     ],
-    // Android 侧的明文放行由 network_security_config.xml 控制，
-    // 不依赖这里生成的全局 usesCleartextTraffic（networkSecurityConfig 优先级更高）。
     cleartext: true,
   },
   ios: {
-    // 明文域名下 WKWebView 仍需允许内联媒体播放
     limitsNavigationsToAppBoundDomains: false,
   },
 }

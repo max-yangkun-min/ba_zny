@@ -29,8 +29,6 @@ func lastRootMessageTip(entries []sessions.Entry) string {
 	return ""
 }
 
-// pendingChild is reconstructed only from durable records. There is no
-// process-local pause registry, so a new runner can continue the same child.
 func pendingChild(history sessions.History) (childSpec, childPause, string, int, int) {
 	questions := sessions.PendingQuestions(history)
 	children := make([]sessions.PendingQuestion, 0, len(questions))
@@ -120,8 +118,6 @@ func (e *Engine) resumeChild(ctx context.Context, handle *runner.RunHandle, tool
 		}
 	}
 	for _, entry := range history.Entries {
-		// Image filters target entry IDs across loops, including filters written
-		// after this child paused. Keep them for the shared model projection.
 		if entry.Kind == "model_image_filter" {
 			childEntries = append(childEntries, entry)
 			continue
@@ -133,9 +129,6 @@ func (e *Engine) resumeChild(ctx context.Context, handle *runner.RunHandle, tool
 			var message map[string]any
 			if json.Unmarshal(entry.Message, &message) == nil && message["role"] == "tool" {
 				if id, _ := message["tool_call_id"].(string); answeredCalls[id] {
-					// Go persists a child answer tool row to extend the child
-					// branch. Python reconstructs that row from ask_user_answer;
-					// show only the synthetic copy to the model.
 					continue
 				}
 			}
@@ -143,8 +136,6 @@ func (e *Engine) resumeChild(ctx context.Context, handle *runner.RunHandle, tool
 		childEntries = append(childEntries, entry)
 	}
 	childEntries = append(childEntries, answerEntry)
-	// Rebuild only from frozen child sources and this child's durable branch.
-	// An explicit empty atom snapshot remains empty; never query live sources.
 	childTip, contextRecords, err := appendChildContext(ctx, handle, frozen.ContextAtoms, loopName, answerEntry.ID, childEntries)
 	if err != nil {
 		return "", ToolResult{}, true, err
@@ -165,8 +156,6 @@ func (e *Engine) resumeChild(ctx context.Context, handle *runner.RunHandle, tool
 	answerMessage := map[string]any{"role": "tool", "tool_call_id": pause.ChildPauseToolCallID,
 		"name": "builtin:AskUserQuestion", "content": answer,
 		"_parent_fork_tool_call_id": frozen.ParentCallID}
-	// Keep the durable answer in the visible branch. Starting from the old
-	// assistant tip would silently abandon its answer when this child resumes.
 	written, err := appendLoopMessage(ctx, handle, loopName, childTip, answerMessage)
 	if err != nil {
 		return "", ToolResult{}, true, err
@@ -181,8 +170,6 @@ func (e *Engine) resumeChild(ctx context.Context, handle *runner.RunHandle, tool
 		return "", ToolResult{}, true, err
 	}
 	if tip := sessions.HistoryFromEntries(entries).ActiveBranch; tip != "" {
-		// The parent continues after the completed child's chain, including
-		// every answered question, rather than forking before those answers.
 		parentTip = tip
 	}
 	parentResult := map[string]any{"role": "tool", "tool_call_id": frozen.ParentCallID,

@@ -15,7 +15,6 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def _sqlite_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    # 显式清空，防止其它测试残留的 PG env 泄漏进来影响本文件（本文件只测 SQLite 分支）。
     monkeypatch.delenv("BLADE_AGENT_DATABASE_URL", raising=False)
 
 
@@ -43,7 +42,6 @@ def test_userdb_repairs_missing_avatar_plaintext_and_managed_columns(tmp_path: P
 
     from blade_agent.server.auth import UserDB
 
-    # 老库缺 users.avatar_url / user_api_keys.plaintext / managed，构造时应自动补齐。
     udb = UserDB(db_path)
     user = udb.create_oauth_user("alice", "https://example.com/a.png")
     assert user.avatar_url == "https://example.com/a.png"
@@ -52,7 +50,7 @@ def test_userdb_repairs_missing_avatar_plaintext_and_managed_columns(tmp_path: P
 
     aks = ApiKeyStore(db_path)
     rec, plaintext = aks.create_with_plaintext(user.id, "k1", "sk-blade-v3-" + "y" * 40)
-    assert rec.plaintext == plaintext  # plaintext 列可读写，未缺列报错
+    assert rec.plaintext == plaintext
     assert rec.managed is False
     _reset_db_cache()
 
@@ -94,7 +92,6 @@ def test_prod_solution_store_repairs_missing_columns_and_backfills(tmp_path: Pat
         )
         """
     )
-    # 老库里已有一条 v1(未来我们要求它有一条自动补出的 architecture v1)
     conn.execute(
         "INSERT INTO prod_solution (id, name, status, current_dag_version, created_by,"
         " created_at, updated_at) VALUES ('ps_old1', 'Legacy', 'draft', 1, 'u1', 't0', 't0')"
@@ -104,12 +101,12 @@ def test_prod_solution_store_repairs_missing_columns_and_backfills(tmp_path: Pat
 
     from blade_agent.server.prod_solution_store import ProdSolutionStore
 
-    store = ProdSolutionStore(db_path)  # 老库缺 6 个补列 + current_architecture_version
+    store = ProdSolutionStore(db_path)
     sol = store.get_prod_solution("ps_old1")
-    assert sol["current_architecture_version"] == 1  # 自动回填成 1，而不是停留在 0
+    assert sol["current_architecture_version"] == 1
     arch = store.get_current_architecture("ps_old1")
     assert arch["version"] == 1
-    assert arch["nodes"][0]["id"] == "root"  # 默认根节点回填正确
+    assert arch["nodes"][0]["id"] == "root"
     _reset_db_cache()
 
 
@@ -132,7 +129,7 @@ def test_multica_repairs_missing_token_hash_and_last_verified_at(tmp_path: Path)
 
     from blade_agent.services.multica import AgentPlatformService
 
-    svc = AgentPlatformService(db_path)  # 老库缺 token_hash / last_verified_at
+    svc = AgentPlatformService(db_path)
     rec = svc._save_mapping(
         user_id="u1",
         email="a@x.com",
@@ -256,7 +253,6 @@ def test_daemon_store_handles_legacy_required_key_column(tmp_path: Path) -> None
     assert created.machine_id == "machine-1"
     assert created.label == "Mac"
 
-    # 同一用户注册第二台机器：旧库 key 列带 UNIQUE，占位值必须每行唯一，否则撞约束。
     second = store.upsert_instance(
         "u1",
         "machine-2",
@@ -342,16 +338,16 @@ def test_payload_annotations_not_null_anchor_columns_relaxed(tmp_path: Path) -> 
 
     from blade_agent.host.sessions.payload_log_store import PayloadLogStore
 
-    store = PayloadLogStore(db_path)  # 应整表重建，旧数据保留，NOT NULL 放开
+    store = PayloadLogStore(db_path)
     new_annotation = store.create_annotation(
         "p1", anchor_text="new text", anchor_offset=None, anchor_length=None, comment="new"
     )
-    assert new_annotation is not None  # 写 NULL 不再报 NOT NULL 违例
+    assert new_annotation is not None
     with sqlite3.connect(str(db_path)) as raw:
         old_row = raw.execute(
             "SELECT anchor_text, anchor_offset FROM payload_annotations WHERE id='a1'"
         ).fetchone()
-    assert old_row == ("old text", 0)  # 旧数据整表重建后原样保留
+    assert old_row == ("old text", 0)
     _reset_db_cache()
 
 
@@ -392,19 +388,19 @@ def test_llm_payloads_request_body_not_null_relaxed(tmp_path: Path) -> None:
     from blade_agent.host.sessions import PayloadRecord
     from blade_agent.host.sessions.payload_log_store import PayloadLogStore
 
-    store = PayloadLogStore(db_path)  # 应整表重建：列可空、旧数据保留
+    store = PayloadLogStore(db_path)
 
     with sqlite3.connect(str(db_path)) as raw:
         schema = raw.execute("PRAGMA table_info(llm_payloads)").fetchall()
         body = next(row for row in schema if row[1] == "request_body_json")
-        assert body[3] == 0  # notnull 已放开
+        assert body[3] == 0
         assert raw.execute(
             "SELECT anchor_text FROM payload_annotations WHERE id='a1'"
-        ).fetchone() == ("old text",)  # 外键未被 CASCADE 清掉
+        ).fetchone() == ("old text",)
         assert raw.execute("PRAGMA foreign_key_check").fetchall() == []
         assert raw.execute(
             "SELECT request_body_json FROM llm_payloads WHERE id='p1'"
-        ).fetchone() == ("{}",)  # 旧正文原样保留
+        ).fetchone() == ("{}",)
 
     store._apply(
         "completed",
@@ -425,7 +421,7 @@ def test_llm_payloads_request_body_not_null_relaxed(tmp_path: Path) -> None:
     with sqlite3.connect(str(db_path)) as raw:
         assert raw.execute(
             "SELECT request_body_json FROM llm_payloads WHERE id='p2'"
-        ).fetchone() == (None,)  # 写 NULL 不再报 NOT NULL 违例
+        ).fetchone() == (None,)
     _reset_db_cache()
 
 
@@ -490,7 +486,6 @@ def test_ops_batch_repairs_missing_analysis_range_columns(tmp_path: Path) -> Non
     assert batch.analysis_start is None
     assert batch.analysis_end is None
 
-    # Re-run startup repair instead of relying on the in-process ready cache.
     _reset_db_cache()
     store = OperationsAnalyticsStore(db_path)
     assert store.get_batch("batch-1") is not None

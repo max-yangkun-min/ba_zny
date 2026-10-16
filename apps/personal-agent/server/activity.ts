@@ -1,8 +1,6 @@
 import type { SessionState } from '@blade-hq/agent-client';
 import type { AssistantActivity } from '../shared/types.js';
 
-// The avatar reflects current work; the task card retains the latest described
-// tool in this turn, including while the model thinks between tool calls.
 export function describeActivity(state: Pick<SessionState, 'status' | 'connection' | 'isStreaming' | 'messages'>): Omit<AssistantActivity, 'updatedAt'> {
   if (state.connection !== 'connected') return { phase: 'reconnecting', description: '正在重新连接' };
   if (state.status === 'waiting_for_input') return { phase: 'waiting', description: '等待补充信息' };
@@ -17,7 +15,7 @@ export function describeActivity(state: Pick<SessionState, 'status' | 'connectio
         if (typeof args?.description === 'string' && args.description.trim()) {
           latestDescription = args.description.trim(); break;
         }
-      } catch { /* Streaming arguments may not yet be valid JSON. */ }
+      } catch {   }
     }
     if (latestDescription) break;
   }

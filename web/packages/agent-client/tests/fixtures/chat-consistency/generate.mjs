@@ -28,8 +28,6 @@ const SAMPLES_DIR = join(HERE, "samples")
 const FORMAT = "blade-chat-consistency/v1"
 const FIXTURE_USER = "fixture-user"
 
-// 与 ba/internal/host/projections/display_names.go 的表一致；服务端会把它写进
-// llm:tool_call:created / llm:response:done 的 display_name，新会话也持久化在 tool_calls 里。
 const DISPLAY_NAMES = {
   AskUserQuestion: "向用户提问",
   Agent: "派生子智能体",
@@ -39,7 +37,6 @@ const DISPLAY_NAMES = {
   workflow__run: "运行固定流程",
 }
 
-// 服务端工具注册表解析出来的 provider 名（tool:result:done 的 function.name 与 tool 条目的 name）。
 const RESOLVED_NAMES = {
   AskUserQuestion: "builtin:AskUserQuestion",
   Agent: "fork:Agent",
@@ -77,13 +74,11 @@ class Scenario {
     return `2026-09-24T02:${minutes}:${seconds}.000000+00:00`
   }
 
-  /** 与 HistoryStore._generate_id 同形的 8 位十六进制 id（确定性）。 */
   entryId() {
     this.entryCounter += 1
     return `e${this.entryCounter.toString(16).padStart(7, "0")}`
   }
 
-  /** 历史 turn id 形态：首轮是 uuid4，后续是 turn:<loop>:<n>:<hex>。 */
   turnId(loop, turnNumber) {
     this.turnCounter += 1
     const hex = this.turnCounter.toString(16).padStart(12, "0")
@@ -111,7 +106,6 @@ class Scenario {
     this.steps.push({ persist: record })
   }
 
-  /** 原始事件进入待发批次（bridge.py 按 200ms 攒批）。 */
   emit(type, payload) {
     this.pending.push({ type, payload })
   }
@@ -124,7 +118,6 @@ class Scenario {
     this.pending = []
   }
 
-  /** 控制事件（chat:start / chat:end / system:error / 队列广播 …）：先冲掉已攒的原始事件。 */
   control(event, data) {
     this.flush()
     this.steps.push({ frame: { event, data: { session_id: this.sessionId, ...data } } })
@@ -136,7 +129,6 @@ class Scenario {
   }
 }
 
-// ---------------------------------------------------------------- 场景积木
 
 function startRun(s, userText) {
   const chatRunId = s.chatRunId()
@@ -169,10 +161,6 @@ function toolCallRecord(call) {
   }
 }
 
-/**
- * 一次模型回合：loop:turn → 思考/正文增量 → 工具调用增量 → 落盘 assistant 条目 → llm:response:done。
- * 返回 turn_id（与落盘的 assistant entry id 相同）。
- */
 function modelTurn(s, options) {
   const loop = options.loop ?? "root"
   const state = options.loopState ?? s.run
@@ -222,7 +210,6 @@ function modelTurn(s, options) {
     blocks.push({ type: "tool_call", id: call.id, name: call.name, arguments: call.arguments })
   }
   if (options.interruptStreaming) {
-    // 用户在流式输出途中点了停止（loop.py 的 CancelledError 分支）：落盘带 _interrupted 的半截消息。
     s.persist({
       id: turnId,
       kind: "message",
@@ -240,7 +227,6 @@ function modelTurn(s, options) {
     return turnId
   }
   if (options.failStreaming) {
-    // 模型请求中途异常：落盘带 _error 的半截消息，随后 chat.py 发 system:error + chat:end(failed)。
     s.persist({
       id: turnId,
       kind: "message",
@@ -285,7 +271,6 @@ function modelTurn(s, options) {
   return turnId
 }
 
-/** 工具执行完成：落盘 role=tool 条目，再发 tool:result:done（loop.py _apply_tool_result 的顺序）。 */
 function toolResult(s, options) {
   const loop = options.loop ?? "root"
   const resolved = RESOLVED_NAMES[options.name] ?? options.name
@@ -315,7 +300,6 @@ function toolResult(s, options) {
   })
 }
 
-/** chat:end：原始事件先随最后一批下发，再发控制事件（bridge._flush_raw_events_then_chat_end）。 */
 function endRun(s, status, extra = {}) {
   const payload = {
     status,
@@ -336,7 +320,6 @@ function splitDeltas(text) {
   return parts
 }
 
-// ---------------------------------------------------------------- 场景
 
 const scenarios = []
 
@@ -364,7 +347,6 @@ define(
   (s) => {
     startRun(s, "华东和华南哪个区域的增速更快？")
     s.flush()
-    // 断线区间跨过推理增量那一批：这是 llm:thinking:delta 唯一的专门样本，重连路径不能被跳过
     s.mark("disconnect")
     modelTurn(s, {
       thinking: "需要比较两个区域的同比增速：华东 12%，华南 9%。",
@@ -411,7 +393,6 @@ define(
     modelTurn(s, {
       toolCalls: [{ id: "call_read_1", name: "Read", arguments: '{"file_path": "报表/三月.xlsx"}' }],
     })
-    // file_ops 工具失败时返回 {"error": ...} 且 is_error=True（tool_host/_util.py）。
     toolResult(s, {
       id: "call_read_1",
       name: "Read",
@@ -424,7 +405,6 @@ define(
       text: "三月报表不存在，我让助手换个方式处理。",
       toolCalls: [{ id: "call_agent_bad", name: "Agent", arguments: '{"prompt": "汇总一月和二月"}' }],
     })
-    // fork.py 参数校验失败：纯文本结果 + is_error=True，文本本身不含 error 字段。
     toolResult(s, { id: "call_agent_bad", name: "Agent", content: "description 参数必填", isError: true })
     s.flush()
     s.mark("replay_join")
@@ -446,7 +426,6 @@ define(
     s.flush()
     s.mark("replay_join")
     s.mark("disconnect")
-    // 用户点停止：loop.py 给未完成的工具补一条中断结果（_error_result → {"error": ...}，is_error=True）。
     toolResult(s, {
       id: "call_clean_1",
       name: "Bash",
@@ -463,7 +442,6 @@ define(
   { title: "正文输出中取消", categories: ["stream_cancelled"] },
   (s) => {
     startRun(s, "写一份完整的季度总结")
-    // 停止发生在流式输出途中：没有 llm:response:done，落盘 _interrupted 的半截消息。
     modelTurn(s, {
       text: "第三季度总结：一、营收",
       flushAfterText: true,
@@ -509,7 +487,6 @@ function askRun(s) {
   })
   s.flush()
   s.mark("replay_join")
-  // AskUserQuestion 正常执行：结果条目落盘 + tool:result:done，随后 chat:end(paused) 带 pause_tool_data。
   toolResult(s, { id: "call_ask_1", name: "AskUserQuestion", content: ASK_RESULT, durationMs: 0 })
   endRun(s, "paused", {
     finish_reason: "paused",
@@ -538,8 +515,6 @@ define(
   (s) => {
     askRun(s)
     s.mark("disconnect")
-    // fork_resume.py：根回路作答先落 ask_user_answer 条目并发带条目 id 和作答数据的事件，
-    // 再按普通发言跑下一轮。
     const answer = "关于需要确认的问题，用户的回答如下：\n- 汇总口径用哪一种？ -> 按财务月"
     const answerData = { tool_call_id: "call_ask_1", selections: { 0: [1] }, custom: {}, answer }
     const entryId = s.persist({
@@ -609,10 +584,6 @@ define(
   },
 )
 
-/**
- * server/session_message_queue.py QueuedMessage.to_payload：target_run_id / error 只在非空时出现，
- * client_request_id 与 execution_id 是内部字段不外发。
- */
 function queueItem(id, content, position, version, status = "pending", extra = {}) {
   return {
     id,
@@ -660,7 +631,6 @@ define(
     })
     modelTurn(s, { text: "上周共 312 张工单。" })
     endRun(s, "completed")
-    // 空闲后服务端领取队首条目并直接开跑：队列快照先变空，再出现这条发言。
     s.control("chat:queue:updated", snapshot(5, []))
     startRun(s, "顺便按渠道和优先级拆一下")
     s.flush()
@@ -675,15 +645,12 @@ define(
   "queue-delivery",
   { title: "等待队列：立即补充、停止后暂停、接续启动失败", categories: ["queue", "queue_paused"] },
   (s) => {
-    // 队列快照形态见 session_message_queue.py QueueSnapshot.to_payload；每次写库都 _bump_revision，
-    // 但只有显式 _broadcast 的快照才会以 chat:queue:updated 发给客户端。
     const snapshot = (revision, items, pauseReason = null) => ({
       revision,
       paused: pauseReason !== null,
       pause_reason: pauseReason,
       items,
     })
-    // socketio_chat_handlers._run：new_chat_run_id() 生成 run_<12 位十六进制>，登记为本轮的队列运行标识。
     const runId = "run_00000000a001"
     const deliverText = "顺便把汇总发给财务"
     const chartText = "再生成一份图表"
@@ -693,7 +660,6 @@ define(
       toolCalls: [{ id: "call_export_1", name: "Bash", arguments: '{"command": "python export.py", "description": "导出报表"}' }],
     })
     s.control("chat:queue:updated", snapshot(1, [queueItem("qd1", deliverText, 0, 1)]))
-    // 立即补充（deliver）：pending → delivering，绑定当前运行（target_run_id），version + 1。
     s.control(
       "chat:queue:updated",
       snapshot(2, [queueItem("qd1", deliverText, 0, 2, "delivering", { targetRunId: runId })]),
@@ -707,7 +673,6 @@ define(
         queueItem("qd2", chartText, 1, 1),
       ]),
     )
-    // 用户点停止：工具补中断结果，chat:end(interrupted)。
     toolResult(s, {
       id: "call_export_1",
       name: "Bash",
@@ -715,22 +680,15 @@ define(
       isError: true,
     })
     endRun(s, "interrupted")
-    // on_run_finished(interrupted)：release_deliveries 把没被接收的补充退回等待（去掉 target_run_id，
-    // version + 1，revision 4，不广播），再 pause_if_active(user_stop)（revision 5，广播）。
     s.control(
       "chat:queue:updated",
       snapshot(5, [queueItem("qd1", deliverText, 0, 3), queueItem("qd2", chartText, 1, 1)], "user_stop"),
     )
-    // 用户点「继续执行」：resume 清除暂停（revision 6，广播）并触发调度。
     s.control(
       "chat:queue:updated",
       snapshot(6, [queueItem("qd1", deliverText, 0, 3), queueItem("qd2", chartText, 1, 1)]),
     )
-    // claim_next：队首被领取（claimed 不在队列视图里，version + 1，revision 7，广播）。
     s.control("chat:queue:updated", snapshot(7, [queueItem("qd2", chartText, 1, 1)]))
-    // run_starter 返回 {"status": "error", "message": str(exc)}（socketio_chat_handlers 启动异常分支）：
-    // revert_claim 退回等待并写入 error（version + 1，revision 8，广播），
-    // 再 pause_if_active(run_failed)（revision 9，广播）。
     const startError = "沙盒启动失败：工作区挂载超时"
     s.control(
       "chat:queue:updated",
@@ -759,8 +717,6 @@ define(
     modelTurn(s, { text: "这是一个面向财务团队的报销系统升级项目。" })
     endRun(s, "completed")
     s.mark("disconnect")
-    // engine.switch_mode（executing → planning，不需要 finalize_planning）：先落 mode_change 条目，
-    // 再发 mode:change（loop_name=root，from/to 为 ModeId 字符串）。运行之外发生，照常经 bridge 攒批下发。
     const entryId = s.persist({ kind: "mode_change", loop_name: "root", data: { from: "executing", to: "planning" } })
     s.emit("mode:change", { loop_name: "root", from: "executing", to: "planning", entry_id: entryId })
     s.flush()
@@ -945,7 +901,6 @@ define(
       toolCalls: [{ id: "call_wf_1", name: "workflow__run", arguments: '{"name": "月度汇总"}' }],
     })
     s.flush()
-    // resources/runtime.py：工作流事件不带 loop_name，按 workflow_run_id 聚合。
     s.emit("workflow:run:start", { workflow_run_id: "wfr-1", tool_call_id: "call_wf_1", name: "月度汇总" })
     s.emit("workflow:step", { workflow_run_id: "wfr-1", step_id: "s1", desc: "读取销售表", kind: "step" })
     s.emit("workflow:log", { workflow_run_id: "wfr-1", text: "  └ 共 12 行" })
@@ -997,7 +952,6 @@ define(
   (s) => {
     startRun(s, "继续分析上面的数据")
     s.flush()
-    // compactor.py：compaction:* 不带 loop_name；压缩条目在 compaction:end 之前落盘。
     s.emit("compaction:start", {
       compaction_id: "cmp-1",
       tokens_before: 96000,
@@ -1048,8 +1002,6 @@ define(
   },
 )
 
-// 多页历史：服务端每页 3 个回合（history.page_size），8 个回合分三页。历史 / 回放路径进入会话时
-// 只拿到最新一页，要连续「加载更早一页」才能补齐；实时 / 重连路径全程在线，窗口里本来就是全量。
 define(
   "multi-page",
   { title: "多页历史", categories: ["history_pages"], pageSize: 3 },
@@ -1099,7 +1051,6 @@ define(
   },
 )
 
-// ---------------------------------------------------------------- Go 历史投影
 
 let goBinary = null
 
@@ -1120,7 +1071,6 @@ function projectWithGo(workDir, sessionId, entries) {
   const workspace = mkdtempSync(join(workDir, "ws-"))
   const historyDir = join(workspace, sessionId, ".blade", "history")
   mkdirSync(historyDir, { recursive: true })
-  // Go 加载器要求现代布局：会话根目录下同时有 workspace/ 与 .blade/。
   mkdirSync(join(workspace, sessionId, "workspace"), { recursive: true })
   writeFileSync(
     join(historyDir, "session.jsonl"),
@@ -1144,7 +1094,6 @@ function projectWithGo(workDir, sessionId, entries) {
   return response
 }
 
-// ---------------------------------------------------------------- 输出
 
 function buildSample(definition, workDir) {
   const s = new Scenario(definition.name, definition.meta)
@@ -1154,7 +1103,6 @@ function buildSample(definition, workDir) {
 
   const frames = []
   const entries = []
-  /** 每条落盘条目之前已经发出的帧数。 */
   const framesBeforeEntry = []
   const marks = {}
   for (const step of s.steps) {
@@ -1165,10 +1113,6 @@ function buildSample(definition, workDir) {
     if (step.frame) frames.push(step.frame)
     if (step.mark) marks[step.mark] = frames.length
   }
-  // 快照 k：服务端已发出 k 帧时 REST 返回的历史。只包含已经随某一帧宣告过的落盘
-  // （条目之后至少发出过一帧），即 REST 不超前于 socket：运行结束时的对账拿不到
-  // 下一轮（用户稍后才作答/发言）的条目，中途对照也是同一时刻的同一份数据。
-  // 全部帧发完之后（k = 帧数）所有条目可见。
   const countAt = (k) =>
     k >= frames.length ? entries.length : framesBeforeEntry.filter((before) => before < k).length
   const snapshots = []

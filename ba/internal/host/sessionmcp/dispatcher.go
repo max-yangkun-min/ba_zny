@@ -135,7 +135,6 @@ func connectionID(identity Identity, admitted Admission) connectionKey {
 }
 
 func (d *Dispatcher) acquire(ctx context.Context, identity Identity, admitted Admission, setupTimeout time.Duration) (*connection, error) {
-	// Stdio connection includes first-use sandbox preparation for every purpose.
 	if admitted.Transport == "stdio" && setupTimeout < 120*time.Second {
 		setupTimeout = 120 * time.Second
 	}

@@ -391,8 +391,6 @@ async def test_use_skill_fallback_keeps_captured_registry_token(
         return httpx.Response(200, json={"content": content})
 
     def get_tree_content(url, **kwargs):
-        # Skill tree lookup is separate from the resolve/search stubs below.
-        # Keep the real request/response parser, with no socket transport.
         settings = {name: kwargs.pop(name) for name in ("verify", "timeout") if name in kwargs}
         with httpx.Client(transport=httpx.MockTransport(tree_content), trust_env=False, **settings) as client:
             return client.get(url, **kwargs)
@@ -718,8 +716,6 @@ async def test_builtin_skill_id_cannot_be_shadowed_by_session_content(
     assert "shadow body" not in payload["content"]
 
 
-
-
 @pytest.mark.asyncio
 async def test_update_skill_only_replaces_existing_session_skill(
     tmp_path: Path,
@@ -1009,6 +1005,5 @@ def test_tools_ast_follows_reexport_into_submodules(tmp_path: Path) -> None:
     summaries = summarize_skill_tools(skill_dir)
 
     assert [s.name for s in summaries] == ["acquire", "assess"]
-    # 注入参数被过滤，零参数工具 properties 为空
     assert summaries[0].signature["properties"] == {}
     assert "weights" in summaries[1].signature["properties"]

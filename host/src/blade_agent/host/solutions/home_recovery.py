@@ -39,8 +39,6 @@ def recover_home_skills(
                 raise HomeSkillRecoveryError(
                     f"会话运行技能副本不完整且存在内容冲突，请保留并检查双方目录：{target}；{source}"
                 ) from exc
-        # Without declarations we cannot infer missing files. Existing
-        # authoritative content wins; never merge an older copy into it.
         return False
     if source == target or not source.is_dir() or not any(source.iterdir()):
         if solution is not None:
@@ -74,7 +72,6 @@ def recover_home_skills(
             validate_session_solution_skills(
                 target_root=tree, solution=solution, biz_role_id=role
             )
-        # Recheck after copying, even though all current writers use our lock.
         if target.exists():
             if any(target.iterdir()):
                 raise HomeSkillRecoveryError(f"恢复期间目标已有内容，已保留双方：{target}；{source}")

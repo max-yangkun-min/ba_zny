@@ -71,7 +71,6 @@ export function mergeAllowedTags(custom: AllowedTags | undefined): AllowedTags {
   return merged
 }
 
-/** 会触发可交互跳转/加载的属性——协议黑名单只需要卡在这两个属性上。 */
 const URL_ATTRIBUTES = new Set(["href", "src"])
 
 /**
@@ -81,9 +80,6 @@ const URL_ATTRIBUTES = new Set(["href", "src"])
  * 这一层只兜底"绝对不能允许"的场景。
  */
 export function isDangerousUrl(url: string): boolean {
-  // 浏览器历史上会先剥离 ASCII 控制字符/空白再解析协议头（`java\tscript:`
-  // 这类变体就是利用这一点绕过朴素的字符串匹配），这里先做同样的规范化
-  // 再比较，不给这类变体留空子。
   const normalized = Array.from(url)
     .filter((char) => char.charCodeAt(0) > 0x20)
     .join("")

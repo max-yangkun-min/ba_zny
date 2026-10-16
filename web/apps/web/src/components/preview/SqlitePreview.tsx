@@ -36,12 +36,6 @@ function formatCell(value: string | number | null): string {
   return String(value)
 }
 
-/**
- * SQLite 数据库预览：左边列表、右边表数据。
- *
- * 快速搭建默认用 PocketBase，业务数据都落在 `pb_data/data.db` 里——做完应用想确认
- * 数据真的写进去了，在这里直接看，不用让智能体跑命令行。只读。
- */
 export function SqlitePreview({
   apiPath,
   downloadUrl,
@@ -61,8 +55,6 @@ export function SqlitePreview({
     return <Centered>读取数据库中...</Centered>
   }
   if (error) {
-    // 桌面工作区读不到本地文件路径（后端 409），别的读取失败也一样——总得让用户
-    // 能把文件拿走，不能只留一句错误。
     return (
       <Centered>
         <span>{error instanceof Error ? error.message : "数据库读取失败"}</span>
@@ -162,7 +154,6 @@ export function SqlitePreview({
                     </thead>
                     <tbody>
                       {(data?.rows ?? []).map((row, rowIndex) => (
-                        // 任意表结构没有可用主键，页码 + 行号就是这一页里的稳定身份
                         <tr key={`${page}-${rowIndex}`} className="hover:bg-muted/40">
                           {row.map((cell, cellIndex) => (
                             <td

@@ -20,9 +20,6 @@ from image_insights import title_from_insight
 _NUM_PREFIX_RE = re.compile(r"^[（(]?\s*[0-9一二三四五六七八九十百零]+\s*[）)]?\s*[、.．:：]?\s*")
 
 
-# --------------------------------------------------------------------------- #
-# 图片显示名 / 标题
-# --------------------------------------------------------------------------- #
 def _clean_qualification_image_name(image: Path) -> str:
     """Keep the business description but remove source-file serial/page numbers."""
     title = image.stem.strip()
@@ -35,9 +32,6 @@ def _clean_qualification_image_name(image: Path) -> str:
     return title or original
 
 
-# --------------------------------------------------------------------------- #
-# "其他资料/附件"分区定位 + 附件编号
-# --------------------------------------------------------------------------- #
 def _cn_num(n: int) -> str:
     digits = "零一二三四五六七八九"
     if n <= 10:
@@ -91,7 +85,6 @@ def _find_appendix_anchor(doc: Any) -> Any | None:
             section_idx = i
     if section_idx is None:
         return None
-    # 从该分区标题往后，取到下一个新章节标题前的最后一段（含说明段）
     last = section_idx
     for j in range(section_idx + 1, len(paras)):
         t = paras[j].text.strip()
@@ -107,14 +100,6 @@ def _find_appendix_anchor(doc: Any) -> Any | None:
     return paras[last]
 
 
-# --------------------------------------------------------------------------- #
-# 主流程：按章节插入图片
-# --------------------------------------------------------------------------- #
-
-
-# --------------------------------------------------------------------------- #
-# 按子智能体 image_plan 插图（图片→锚点段落由 LLM 决定，代码只负责内联插入）
-# --------------------------------------------------------------------------- #
 def apply_image_plan(
     doc: Any,
     image_plan: list[dict[str, str]],
@@ -141,7 +126,7 @@ def apply_image_plan(
     titles: list[str] = []
     sections: dict[str, str] = {}
     placed: set[str] = set()
-    chains: dict[int, Any] = {}  # 同锚点多图链式接续
+    chains: dict[int, Any] = {}
 
     def _title_for(img: Path) -> str:
         return title_from_insight(img, image_insights or {}) or _clean_qualification_image_name(img)
@@ -174,7 +159,6 @@ def apply_image_plan(
             )
             placed.add(img.name)
 
-    # 默认：plan 未覆盖的图片 → 统一追加到"其他资料/附件"分区末尾，按 附件N 顺延编号
     uncertain: list[dict[str, str]] = []
     unplaced = [img for img in sorted(images) if img.name not in placed and img.exists()]
     if unplaced:

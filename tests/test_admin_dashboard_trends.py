@@ -46,7 +46,6 @@ def test_collect_trends_buckets_metrics_and_retention(user_db) -> None:
     assert point("sessions_outcome") == {"t": "2026-09-01", "completed": 1, "failed": 1, "interrupted": 0}
     assert point("llm_calls") == {"t": "2026-09-01", "v": 3}
     assert point("llm_errors") == {"t": "2026-09-01", "v": 1}
-    # 分位数按直方图桶的上界回报，契约是「与精确值相差不超过 2%」。
     latency = point("llm_latency")
     assert latency["p50"] is not None and abs(latency["p50"] - 200) / 200 <= 0.02
     assert latency["p95"] is not None and abs(latency["p95"] - 300) / 300 <= 0.02
@@ -72,7 +71,6 @@ def test_range_starts_at_local_midnight_so_series_cover_the_same_window(user_db)
 
     data = collect_trends(user_db._sessionmaker, "7d", "day", ["sessions_created", "llm_calls"], now=NOW)
     counts = {item["metric"]: {point["t"]: point["v"] for point in item["points"]} for item in data["series"]}
-    # 首日 00:00 (+08:00) 之前的调用不算，整日之内的都算；两条序列口径一致。
     assert counts["sessions_created"]["2026-08-27"] == 1
     assert counts["llm_calls"]["2026-08-27"] == 1
 
@@ -103,7 +101,6 @@ def test_trends_rejects_unknown_metric_and_requires_admin(user_db, monkeypatch) 
     client = TestClient(app)
     assert client.get("/api/admin/dashboard/trends?metrics=unknown").status_code == 422
     assert client.get("/api/admin/dashboard/trends?range=365d").status_code == 422
-    # 预聚合表就是跨 worker 的共享缓存，响应里不再有进程内缓存字段，只有数据新鲜度。
     response = client.get("/api/admin/dashboard/trends").json()
     assert "data_fresh_at" in response
     assert "cache" not in response

@@ -1,4 +1,3 @@
-// Package pluginconfig owns encrypted plugin settings; callers supply verified identities.
 package pluginconfig
 
 import (
@@ -22,7 +21,6 @@ type Keys struct {
 	Signing ed25519.PrivateKey
 }
 
-// publish uses an atomic hard link: concurrent gateways cannot replace the winner.
 func publish(dir, name string, data []byte) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
@@ -99,7 +97,6 @@ func LoadKeys(dir, control string, hasCiphertext bool) (*Keys, error) {
 		return nil, err
 	}
 	signing := ed25519.NewKeyFromSeed(seed)
-	// Public trust belongs to the control volume, never the runner identity root.
 	if err = publish(control, "gateway.pub", signing.Public().(ed25519.PublicKey)); err != nil {
 		return nil, err
 	}

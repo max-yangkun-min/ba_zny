@@ -1,6 +1,3 @@
-// home.go：browserd 自带的导航主页（GET /home）。
-// 新标签 / 初始页默认打开它，替代空白页。Chrome 与 browserd 同在沙盒内，
-// 直接 http://127.0.0.1:<browserd_port>/home 加载，无需外部托管。
 package main
 
 import (
@@ -8,7 +5,6 @@ import (
 	"strings"
 )
 
-// homeURL 返回本 browserd 提供的导航主页地址（Chrome 在同容器内经本机端口访问）。
 func homeURL() string {
 	port := addr
 	if i := strings.LastIndex(port, ":"); i >= 0 {

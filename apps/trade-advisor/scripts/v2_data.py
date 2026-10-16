@@ -11,7 +11,6 @@ def industry_tree():
         n for n in response["data"]["nodes"] if str(n.get("code", "")).startswith("881")
     ]
     counts = Counter(n["name"] for n in nodes)
-    # Membership lookup requires an unambiguous name in this same source.
     nodes = [n for n in nodes if counts[n["name"]] == 1]
     if not nodes:
         raise ValueError("通达信行业目录不足，请重试")
@@ -40,7 +39,6 @@ def query(body):
     }:
         raise ValueError("未接入的数据能力")
     if key == "daily":
-        # Never use today's forward-adjusted prices for a historical decision.
         params["adjust"] = "none"
     if key == "industry_members":
         names = params.get("names")
@@ -62,7 +60,6 @@ def query(body):
     if key == "industry_members" and isinstance(data, dict):
         from historical_data import save_members
 
-        # Provider cache is at most 45s. Preserve its original receipt time.
         cached = TDX.cache.get((key, tuple(params.get("names", []))))
         observed = (
             dt.datetime.fromtimestamp(cached[1], dt.timezone.utc)

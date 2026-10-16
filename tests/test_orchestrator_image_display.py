@@ -21,7 +21,6 @@ from tests._helpers.replay import (
 )
 
 
-# Catalog reads are local; actual Go execution and model messages remain real.
 pytestmark = pytest.mark.usefixtures("offline_model_metadata")
 
 
@@ -44,8 +43,6 @@ async def test_gateway_multimodal_policy_uses_session_api_key(monkeypatch, tmp_p
         return SimpleNamespace(resolve_model_id=lambda model: model,
                                supports_image=lambda model, **kwargs: True)
 
-    # Capability resolution remains a real business function; only its remote
-    # catalog read and the durable credential store are isolated.
     monkeypatch.setattr(multimodal_policy, "fetch_model_capabilities", capabilities)
     monkeypatch.setattr(deps, "_api_key_store", SimpleNamespace(first_active_v3_plaintext=lambda uid: "session-pat" if uid == "alice" else None))
     monkeypatch.setattr(deps, "compose_blade_cli_env", lambda *args, **kwargs: {})

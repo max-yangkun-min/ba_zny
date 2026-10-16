@@ -15,24 +15,17 @@ import urllib.error
 
 LISTEN = int(sys.argv[1])
 UPSTREAM = f"http://127.0.0.1:{int(sys.argv[2])}"
-BIZ = sys.argv[3]      # e.g. notes
-AUTH = sys.argv[4]     # e.g. appusers
+BIZ = sys.argv[3]
+AUTH = sys.argv[4]
 
-# Default-deny allowlist. Order: (method_set, compiled_regex).
-# Only declared business/auth/realtime/static + minimal auth endpoints are allowed.
 ALLOW = [
     ({"GET"}, re.compile(r"^/$")),
     ({"GET"}, re.compile(r"^/api/health$")),
-    # realtime (SSE)
     ({"GET", "POST"}, re.compile(r"^/api/realtime$")),
-    # business records CRUD (only the declared collection)
     ({"GET", "POST", "PATCH", "DELETE"}, re.compile(rf"^/api/collections/{re.escape(BIZ)}/records(/[^/]+)?$")),
-    # auth collection: login + refresh ONLY (not management)
     ({"POST"}, re.compile(rf"^/api/collections/{re.escape(AUTH)}/auth-with-password$")),
     ({"POST"}, re.compile(rf"^/api/collections/{re.escape(AUTH)}/auth-refresh$")),
-    # auth records: allow self CRUD path (rules still enforce ownership on backend)
     ({"GET", "POST", "PATCH"}, re.compile(rf"^/api/collections/{re.escape(AUTH)}/records(/[^/]+)?$")),
-    # file download for the business collection
     ({"GET"}, re.compile(rf"^/api/files/{re.escape(BIZ)}/[^/]+/[^/]+$")),
 ]
 

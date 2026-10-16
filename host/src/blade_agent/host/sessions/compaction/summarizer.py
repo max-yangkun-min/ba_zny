@@ -10,10 +10,6 @@ from ...llm.errors import ProviderLLMError
 from .archive import _archive_payload, _build_tool_name_map
 from .types import ArchivedFile, SummarizerError
 
-# 只在"模型成功返回但摘要文本为空"时重试。provider 请求失败不走这个预算：
-# 客户端已经为它支持的瞬时错误跑过自己的退避，摘要层再原样重放同一个请求，
-# 只会把一次确定性失败（参数非法、鉴权、模型不存在）放大成 N 次上游请求
-# （#2695 现场：每次压缩 3 次 400，上游按非法请求风控）。
 _MAX_EMPTY_SUMMARY_ATTEMPTS = 3
 
 SUMMARIZATION_SYSTEM_PROMPT = """\
@@ -119,9 +115,6 @@ class Summarizer:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                # 原样重放同一个请求不会让确定性失败变成成功，只会在上游留下
-                # 一串重复的非法请求。原始异常留在 __cause__ 里，调用方的
-                # exc_info 日志仍然能拿到完整堆栈。
                 raise SummarizerError(
                     f"LLM summary generation failed after {attempts} "
                     f"attempt(s): {_failure_reason(exc)}"

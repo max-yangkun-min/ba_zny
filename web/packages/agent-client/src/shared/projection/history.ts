@@ -51,8 +51,6 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
   const answeredToolCallIds = new Set<string>()
   const turnEntryAliases = new Map<string, TurnProjection>()
   let latestRootMessage: FollowupTurn | null = null
-  // root loop 最后一条 assistant turn，用于收尾时恢复未作答的提问。
-  // 用户发言会清空它：此时提问已经被文字回复带过去了，不该再变回可作答。
   let latestRootAssistant: TurnProjection | null = null
   let sequence = 0
 
@@ -69,7 +67,6 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
     }
     if (kind === "run_timing" && isRecord(entry.data)) {
       const data = entry.data
-      // 子运行区间挂在父工具调用上，仅作外层展示；用户轮区间只供统计折叠使用。
       if (data.scope === "subagent") {
         const parentToolCallId = String(data.parent_fork_tool_call_id ?? "")
         const duration = numberOrNull(data.duration_ms)
@@ -149,9 +146,6 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
       }
       if (role !== "user" && role !== "assistant" && role !== "system") continue
 
-      // _error 只属于 LLM 断流时保存的部分 assistant 消息，里面的
-      // canonical tool_calls 可能仍是半截参数。和 live chat:end failed
-      // 保持一致，不把它们恢复成待执行工具；正文、reasoning 和耗时仍保留。
       const toolCalls = role === "assistant" && !message._error
         ? buildToolCalls(message.tool_calls)
         : []
@@ -176,7 +170,6 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
         tool_calls: toolCalls,
         model: stringOrNull(message.model),
         usage: isRecord(message._usage) ? { ...message._usage } : null,
-        // 模型请求区间来自持久化字段；旧会话缺失时为 null，不用落盘时刻冒充（#2581 A1）。
         duration_ms: numberOrNull(message._duration_ms),
         first_token_ms: numberOrNull(message._first_token_ms),
         stream_duration_ms: numberOrNull(message._stream_duration_ms),
@@ -187,9 +180,6 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
               ? entry.timestamp
               : undefined,
         has_reported_timing: typeof message._started_at === "string",
-        // fork 子会话的父锚点:历史里落在消息级 _parent_fork_tool_call_id。丢掉它,
-        // 刷新后工作流步骤 fork 就配不回 workflow:run 工具调用(普通 Agent fork 有
-        // root Agent 工具调用兜底配对,工作流 fork 没有,子智能体卡会整体消失)。
         parent_fork_tool_call_id: stringOrNull(message._parent_fork_tool_call_id),
       }
 
@@ -240,8 +230,6 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
     }
 
     if (kind === "workflow_step") {
-      // 固定流程解释执行落史的一步:挂到发起 workflow:run 的 tool_call 上,
-      // 与服务端投影(_history_dispatch._attach_workflow_step)保持同构。
       const data = entry.data ?? {}
       const toolCallId = String(data.tool_call_id ?? "")
       const owner = toolOwners.get(toolCallId) ?? findLatestAssistant(turns, loopId)
@@ -306,9 +294,6 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
     } else if (kind === "tool_ui" || kind === "tool_bridge") {
       const data = entry.data ?? {}
       const toolCallId = String(data.tool_call_id ?? "")
-      // Standalone bridge commands have no display owner. They are restored
-      // through the command log and must not be attached to an unrelated
-      // latest assistant turn merely because it happens to be nearby.
       const owner = kind === "tool_bridge"
         ? (toolCallId ? toolOwners.get(toolCallId) : undefined)
         : toolOwners.get(toolCallId) ?? findLatestAssistant(turns, loopId)
@@ -384,7 +369,6 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
       if (toolCallId) answeredToolCallIds.add(toolCallId)
       const pending = pendingChildPauses.get(toolCallId)
       if (pending) {
-        // 与实时投影 onAskUserAnswer 一致：作答后子回路提问的参数恢复成模型原始的紧凑 JSON
         restoreAnsweredAskUserJson(latestAssistantByLoop.get(pending.childLoopId), toolCallId)
         setToolCallStatus(latestAssistantByLoop.get(pending.childLoopId), toolCallId, "done", null, null)
         setToolCallStatus(
@@ -411,8 +395,6 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
     }
   }
 
-  // The parent Agent result is persisted after child_pause. Its done status
-  // must not replace an unanswered child's awaiting_answer state.
   for (const { childToolCallId, pauseToolData, description } of childPauseEntries) {
     const pending = pendingChildPauses.get(childToolCallId)
     if (!pending) continue
@@ -434,10 +416,6 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
     )
   }
 
-  // AskUserQuestion 暂停时历史里会留下一条 tool 结果消息，重建时被 inferToolStatus 判成 done。
-  // 未作答的提问必须还原成 awaiting_answer，否则卡片渲染成已作答、选项点不动。
-  // 与后端 _history_dispatch.py 的 build_turns_from_history 收尾保持一致——两边算不出同一个
-  // 结果时，流式刚置好的状态会在 chat:end 拉历史时被覆盖掉。
   const rootAssistant = latestRootAssistant
   if (rootAssistant) {
     for (const toolCall of rootAssistant.tool_calls) {
@@ -499,8 +477,6 @@ function buildBlocks(
   message: Record<string, unknown>,
   toolCalls: ToolCallProjection[],
 ): ContentBlock[] {
-  // 平台注入的用户消息（如 Factory 项目初始化指引）会带 _display_content：
-  // 完整指令给 LLM，用户只看展示文案。缺了这条会把内部提醒整段泄露到聊天区。
   const displayContent = message.role === "user" ? message._display_content : undefined
   const stored = message._blocks
   const blocks: ContentBlock[] = []

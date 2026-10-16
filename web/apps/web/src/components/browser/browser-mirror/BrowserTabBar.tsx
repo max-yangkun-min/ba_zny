@@ -1,7 +1,6 @@
 import type { TabInfo } from "./browser-api"
 import { tabBtn, toolBtn } from "./browser-mirror-styles"
 
-// 标签栏：平铺所有标签页 + 新建按钮。点击/关闭/新建的权限判断（是否已接管）在调用方。
 export function BrowserTabBar({
   tabs,
   target,
@@ -20,8 +19,6 @@ export function BrowserTabBar({
       className="browser-mirror-tab-row"
       style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 8px 0", flex: "0 0 auto" }}
     >
-      {/* 标签直接平铺，横向滚动兜住溢出。之前折叠成「浏览器 · N 个页面」再点开下拉，
-          要多一次点击才看得到自己开了哪些页面，和真实浏览器的心智也对不上。 */}
       <div style={{ display: "flex", alignItems: "center", gap: 4, flex: 1, minWidth: 0, overflowX: "auto" }}>
         {tabs.map((tab) => (
           <div

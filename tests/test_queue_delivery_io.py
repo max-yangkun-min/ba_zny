@@ -20,7 +20,6 @@ from blade_agent.server.session_message_queue import (
 @pytest.fixture
 def queue(tmp_path):
     store = SessionMessageQueueStore(tmp_path / "queue.db")
-    # Initialize the real schema before observing delivery SQL.
     store.snapshot("s")
     return SessionMessageQueueService(store)
 
@@ -75,7 +74,6 @@ async def test_delivery_queries_and_transition_leave_event_loop(queue, path):
         task = asyncio.create_task(queue.deliver("s", item.id, expected_version=item.version))
         try:
             await asyncio.wait_for(entered.wait(), 1)
-            # This coroutine is running while a real SQL query is blocked.
             assert not task.done()
         finally:
             release.set()
@@ -136,8 +134,6 @@ async def test_notification_cancel_after_commit_completes_send_or_exact_compensa
             queue.store.consume_supplements("s", "r1")
             snapshot = queue.store.snapshot("s")
             receipt.append(snapshot)
-        # The real transaction is committed; the coroutine still lacks its
-        # result, exactly the new cancellation window introduced by to_thread.
         loop.call_soon_threadsafe(committed.set)
         assert release.wait(5), "test did not release the committed delivery"
         return snapshot
@@ -158,8 +154,6 @@ async def test_notification_cancel_after_commit_completes_send_or_exact_compensa
     with off_loop_sql(queue):
         task = asyncio.create_task(queue.append_notification("s", "通知🙂"))
         try:
-            # Wait for the intended cancellation window, not an incidental
-            # one-second SQL/worker scheduling budget on a shared CI host.
             await committed.wait()
             before = await asyncio.to_thread(queue.store.snapshot, "s")
             item = attempts[0]
@@ -203,4 +197,4 @@ async def test_notification_cancel_after_commit_completes_send_or_exact_compensa
         else:
             assert after.status == "consumed" and after.error is None
             current = await asyncio.to_thread(queue.store.snapshot, "s")
-            assert current == receipt[0]  # Late failure cannot even bump revision.
+            assert current == receipt[0]

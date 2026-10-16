@@ -1,9 +1,3 @@
-/**
- * 开发者耗时瀑布：三泳道概览 + 四模式坐标 + 区间筛选。
- *
- * 概览固定在记录滚动区顶部；控件高度与轨道分开，小屏换行。
- * 交互语义见 #2581 B1/B2。
- */
 
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@blade-hq/ui/composites/tooltip"
 import {
@@ -35,7 +29,6 @@ import {
 import { buildWaterfallRecords, type WaterfallLane, type WaterfallRecord } from "./records"
 
 const MODE_STORAGE_KEY = "blade.developer.waterfall.mode"
-/** 概览轨道约 50px 高，小屏换行；泳道多行时按需增高。 */
 const TRACK_HEIGHT_PX = 50
 const ROW_HEIGHT_PX = 8
 const DRAG_THRESHOLD_PX = 3
@@ -58,14 +51,12 @@ const KIND_TONE: Record<string, string> = {
 }
 
 function readStoredMode(): WaterfallMode {
-  // 不可用存储时仍能使用：任何异常都回落到默认等宽序列。
   try {
     const raw = window.localStorage.getItem(MODE_STORAGE_KEY)
     if (raw && WATERFALL_MODES.some((mode) => mode.id === raw)) {
       return raw as WaterfallMode
     }
   } catch {
-    /* 隐私模式等场景忽略 */
   }
   return "sequence"
 }
@@ -82,7 +73,6 @@ function formatClock(value: number | null): string {
 
 interface TooltipState {
   record: WaterfallRecord
-  /** 落点上重叠的全部记录，供逐条选择。 */
   stack: WaterfallRecord[]
   xRatio: number
 }
@@ -92,12 +82,7 @@ export interface LatencyWaterfallProps {
   turns: TurnProjection[]
   selectedRecordId: string | null
   onSelectRecord: (record: WaterfallRecord | null) => void
-  /**
-   * 区间筛选结果；null 表示未筛选。必须是稳定引用（useCallback），
-   * 否则每次渲染都会重放"切会话/切模式清空"逻辑。
-   */
   onFilterChange: (records: WaterfallRecord[] | null, range: Span | null) => void
-  /** 点击记录时定位到右侧记录表。 */
   onLocateRecord?: (record: WaterfallRecord) => void
 }
 
@@ -137,10 +122,8 @@ export function LatencyWaterfall({
     }
   }, [])
 
-  // 卸载时清除悬停定时器，避免在已卸载组件上 setState。
   useEffect(() => clearTooltipTimer, [clearTooltipTimer])
 
-  // 切换会话清空选中与筛选；模式与缩放保留在组件生命周期内。
   const activeSessionRef = useRef(sessionId)
   useEffect(() => {
     if (activeSessionRef.current === sessionId) return
@@ -170,20 +153,17 @@ export function LatencyWaterfall({
     (next: WaterfallMode) => {
       if (next === mode) return
       setMode(next)
-      // 模式切换清除选区和缩放，保留记录选中 ID。
       setZoom(DEFAULT_ZOOM)
       setDraftSelection(null)
       try {
         window.localStorage.setItem(MODE_STORAGE_KEY, next)
       } catch {
-        /* 存储不可用时仍然切换 */
       }
       commitSelection(null)
     },
     [commitSelection, mode],
   )
 
-  // prepend 更早数据：真实时间/序列模式保持选区，压缩模式坐标重排则清除。
   const previousRecordsRef = useRef(records)
   useEffect(() => {
     const previous = previousRecordsRef.current
@@ -195,7 +175,6 @@ export function LatencyWaterfall({
     }
     const grew = records.length > previous.length
     if (grew && mode === "sequence") {
-      // 序列模式下 prepend 会让所有既有 ordinal 平移，旧数值会悄悄过滤成另一段。
       commitSelection(null)
     }
   }, [commitSelection, mode, records, selection])
@@ -241,7 +220,6 @@ export function LatencyWaterfall({
   const onPointerDown = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
       if (event.button === 2) {
-        // 放大后右键拖动平移。
         if (zoom.scale <= 1) return
         panRef.current = {
           pointerId: event.pointerId,
@@ -276,9 +254,6 @@ export function LatencyWaterfall({
       const drag = dragRef.current
       if (!drag || drag.pointerId !== event.pointerId) return
       const ratio = toRatio(ratioToValue(event.clientX), domain)
-      // 阈值是屏幕像素，不是域单位：域在等宽序列模式下只有个位数、在真实时间
-      // 模式下是上万毫秒，用域单位判会让同一个拖拽在不同模式下一会儿生效一会儿
-      // 不生效。
       if (!drag.active && Math.abs(event.clientX - drag.startClientX) < DRAG_THRESHOLD_PX) {
         return
       }
@@ -287,7 +262,6 @@ export function LatencyWaterfall({
         start: drag.startRatio * (domain.end - domain.start) + domain.start,
         end: ratio * (domain.end - domain.start) + domain.start,
       })
-      // 拖到边缘时自动平移，让选区能继续延伸。
       const element = trackRef.current
       const rect = element?.getBoundingClientRect()
       if (rect && rect.width > 0) {
@@ -334,7 +308,6 @@ export function LatencyWaterfall({
 
   const onRecordClick = useCallback(
     (placed: PlacedRecord) => {
-      // 点击记录时先清除会隐藏该目标的区间过滤。
       const range = selection
       if (range && placed.span && !(placed.span.start <= Math.max(range.start, range.end) && placed.span.end >= Math.min(range.start, range.end))) {
         clearSelection()
@@ -350,7 +323,6 @@ export function LatencyWaterfall({
       if (event.button !== 0) return
       const hit = nearestHit(layout, ratioToValue(event.clientX))
       if (!hit) {
-        // 空数据不产生假选择。
         return
       }
       onSelectRecord(hit.record)
@@ -359,7 +331,6 @@ export function LatencyWaterfall({
     [layout, onLocateRecord, onSelectRecord, ratioToValue],
   )
 
-  // 空白处点击的键盘等价操作：聚焦在轨道内任一记录条时也能定位最近记录。
   const onTrackKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>) => {
       if (event.key !== "Enter" && event.key !== " ") return
@@ -391,7 +362,6 @@ export function LatencyWaterfall({
     (placed: PlacedRecord): WaterfallRecord[] => {
       if (!placed.span) return [placed.record]
       const span = placed.span
-      // 同泳道内与该记录区间相交的全部记录，供 tooltip 逐条选择。
       return layout.placed
         .filter(
           (item) =>
@@ -468,7 +438,6 @@ export function LatencyWaterfall({
           {layout.missingStartCount} 条记录缺少起点，未参与时间模式。
         </p>
       ) : null}
-      {/* 概览轨道：指针缩放/拖选。键盘用户通过下方记录条与缩放按钮完成同样操作。 */}
       <div
         ref={trackRef}
         aria-label="耗时瀑布概览"
@@ -566,7 +535,6 @@ export function LatencyWaterfall({
   )
 }
 
-/** 泳道纵向位置与整体高度：按实际行数堆叠，空档由空泳道占位。 */
 function laneGeometry(laneCounts: Record<WaterfallLane, number>): {
   tops: Record<WaterfallLane, number>
   height: number
@@ -677,7 +645,6 @@ function RecordBar({
     >
       {waiting !== null && decode !== null && record.durationMs ? (
         <>
-          {/* 浅色段=首 token 前等待，深色段=最终解码。 */}
           <span
             aria-hidden="true"
             className="absolute inset-y-0 left-0 bg-sky-300"
@@ -694,10 +661,6 @@ function RecordBar({
   )
 }
 
-/**
- * 悬停提示：锚点是轨道底边上、落在记录起点处的一个不可见点，提示内容挂到弹层根；
- * 打开时机仍由轨道的悬停逻辑决定（受控）。
- */
 function HoverTooltip({ tooltip, onClose }: { tooltip: TooltipState | null; onClose: () => void }) {
   return (
     <TooltipProvider delayDuration={0}>
@@ -724,7 +687,6 @@ function HoverTooltip({ tooltip, onClose }: { tooltip: TooltipState | null; onCl
 
 function HoverTooltipBody({ tooltip }: { tooltip: TooltipState }) {
   const { record, stack } = tooltip
-  // tooltip 始终显示原始时刻与耗时，不显示压缩坐标。
   const startMs = record.startMs
   const endMs = startMs !== null && record.durationMs !== null ? startMs + record.durationMs : null
   return (

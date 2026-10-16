@@ -24,25 +24,15 @@ export interface HighRiskSignal {
 }
 
 export interface HighRiskResult {
-  /** 当前价（源报价） */
   last: number;
-  /** 当日最高（源报价） */
   high: number;
-  /** 从最高价回撤 % */
   drawdownPct: number;
-  /** VWAP（真实成交额/成交量；不可得=null） */
   vwap: number | null;
-  /** 相对昨收涨跌 % */
   changePct: number;
-  /** 行情源时间（原始字符串，如 20261006150936；展示用） */
   sourceTime: string;
-  /** 行情日期（YYYY-MM-DD） */
   sourceDate: string;
-  /** 数据是否过期（>60s / 非今天真实交易日 / 拉取失败 / 非交易时段） */
   stale: boolean;
-  /** 过期原因（stale 时必填） */
   staleReason: string;
-  /** 状态（stale 恒为 "stale"，不出任何卖出信号） */
   state: SellState;
   stateLabel: string;
   reasons: string[];
@@ -62,35 +52,28 @@ export const DEFAULT_PARAMS: SignalParams = {
   volShrinkRatio: 0.8,
 };
 
-/** A04：行情时效上限（秒） */
 export const QUOTE_FRESH_SECONDS = 60;
 
 /** 统一 Asia/Shanghai 时区（+08:00）；服务器/浏览器可能是 UTC，绝不能用本地时区解析 */
 const TZ_OFFSET_MS = 8 * 3600 * 1000;
 
-/** 行情源时间（腾讯 f[30]="20261006150936"，即 Asia/Shanghai 时区）→ {date, hhmm, ageSec}
- *  监工纠偏（追加第2轮）：①解析必须带 +08:00；②未来时间不 clamp，直接判过期；
- *  ③ageSec 只在源时间真实晚于 now 时为负——未来源时间视为不可信并返回 null（由上层判过期）。 */
 function parseSourceTime(raw: string, now = new Date()): {
   date: string; hhmm: string; ageSec: number | null;
 } {
   const s = String(raw || "").trim();
   if (/^\d{14}$/.test(s)) {
-    // 源时间为上海时间：补 +08:00 后转 UTC 再比 ageSec，绝不用本地时区
     const iso = `${s.slice(0,4)}-${s.slice(4,6)}-${s.slice(6,8)}T${s.slice(8,10)}:${s.slice(10,12)}:${s.slice(12,14)}+08:00`;
     const t = new Date(iso);
     if (!isNaN(t.getTime())) {
-      const ageSec = Math.floor((now.getTime() - t.getTime()) / 1000);   // 不 clamp
+      const ageSec = Math.floor((now.getTime() - t.getTime()) / 1000);
       return { date: s.slice(0,4)+"-"+s.slice(4,6)+"-"+s.slice(6,8), hhmm: s.slice(8,10)+s.slice(10,12), ageSec };
     }
   }
-  // 兼容 "15:09:36" / "1509" 短格式（无日期 → 无法判交易日，视为过期）
   const m = s.match(/(\d{1,2}):(\d{2})/);
   if (m) return { date: "", hhmm: m[1].padStart(2,"0")+m[2], ageSec: null };
   return { date: "", hhmm: "", ageSec: null };
 }
 
-/** 统一 Asia/Shanghai 时钟（hhmm 字符串 + YYYY-MM-DD）；today 绝不用 UTC date */
 export function shanghaiNow(now = new Date()): { date: string; hhmm: string } {
   const d = new Date(now.getTime() + TZ_OFFSET_MS);
   const p = (n: number) => String(n).padStart(2, "0");
@@ -100,16 +83,11 @@ export function shanghaiNow(now = new Date()): { date: string; hhmm: string } {
   };
 }
 
-/** A04：今天是否 A 股真实交易日（可信交易所日历=上证指数日K；未知→false）。
- *  监工纠偏：仅排除周末不够（节假日），统一用真实日历；日历取不到→未知→不交易。 */
-/** A04：当前是否 A 股连续交易时段（9:30-11:30 / 13:00-15:00，Asia/Shanghai 当前时刻）。
- *  监工纠偏：用【当前时刻】判，不用报价 hhmm（那是源时间，用于时效而非时段）。 */
 function isTradingSession(now = new Date()): boolean {
   const { hhmm } = shanghaiNow(now);
   return (hhmm >= "0930" && hhmm <= "1130") || (hhmm >= "1300" && hhmm <= "1500");
 }
 
-/** 交易时段分钟成交量阈值参考：低于该值视为"无量"（占全天典型均量的比例） */
 const VOLUME_DRY_RATIO = 0.5;
 
 /**
@@ -126,7 +104,6 @@ export function assessHighRisk(
 ): HighRiskResult | null {
   const now = context.now ?? new Date();
 
-  // ---- A05：拉取失败 → 无有效报价，绝不沿用旧值 ----
   if (!quote || !Number.isFinite(quote.last) || quote.last <= 0) {
     return {
       last: NaN, high: NaN, drawdownPct: NaN, vwap: null, changePct: NaN,
@@ -144,21 +121,17 @@ export function assessHighRisk(
   const drawdownPct = high > 0 ? ((high - last) / high) * 100 : 0;
   const changePct = prevClose > 0 ? ((last - prevClose) / prevClose) * 100 : 0;
 
-  // ---- A04：时效四重校验（源时间/未来时间/交易日历/交易时段，统一 Asia/Shanghai）----
   const { date: srcDate, hhmm: srcHHMM, ageSec } = parseSourceTime(String(quote.time || ""), now);
   const sh = shanghaiNow(now);
   const staleChecks: string[] = [];
   if (!srcDate) staleChecks.push("行情源时间缺失或格式无法识别");
   if (ageSec !== null && ageSec < 0) {
-    // 监工纠偏：未来源时间不 clamp，直接判过期（伪时间不可信）
     staleChecks.push(`行情源时间来自未来（${-ageSec}s 后），视为不可信`);
   } else if (ageSec !== null && ageSec > QUOTE_FRESH_SECONDS) {
     staleChecks.push(`行情源时间距今 ${ageSec}s，超过 ${QUOTE_FRESH_SECONDS}s 时效`);
   }
   if (srcDate && srcDate !== sh.date) staleChecks.push(`行情日期 ${srcDate} 不是今天（上海时区）`);
-  // 交易日历：真实日历未知 → 不交易（未知日历不冒充交易中）
   if (!context.tradingDays?.includes(sh.date) || !context.calendarFetchedAt || now.getTime() - context.calendarFetchedAt > 300000) staleChecks.push("今天不是真实交易日（日历未知/周末/节假日）");
-  // 交易时段：用当前时刻判，不用报价 hhmm
   if (!isTradingSession(now)) staleChecks.push("当前非 A 股连续交易时段（9:30-11:30 / 13:00-15:00，上海时区）");
 
   if (!Number.isFinite(quote.high) || quote.high <= 0 || !Number.isFinite(quote.prev_close) || quote.prev_close <= 0) staleChecks.push("报价关键字段缺失");
@@ -168,7 +141,6 @@ export function assessHighRisk(
   if (!minuteValid) staleChecks.push("分时源日期/时效/代码不足，禁止组合信号");
   const stale = staleChecks.length > 0;
 
-  // ---- A07：VWAP 仅用真实成交额/成交量；拿不到 → null，不输出 VWAP 类信号 ----
   let vwap: number | null = null;
   const validPts = points.filter(
     (p) => Number.isFinite(p.amount) && (p.amount as number) >= 0 &&
@@ -179,11 +151,9 @@ export function assessHighRisk(
     const cumVol = validPts.reduce((s, p) => s + (p.vol as number), 0);
     if (cumVol > 0 && cumAmt > 0) vwap = cumAmt / cumVol;
   }
-  // 注意：不再有「价格平均数近似」分支——avg 字段若非真实 VWAP 一律忽略
 
   const signals: HighRiskSignal[] = [];
 
-  // ---- stale：只产出时效说明信号，不出任何卖出信号 ----
   if (stale) {
     signals.push({
       key: "stale", name: "行情时效", hit: true, severity: 1,
@@ -200,9 +170,7 @@ export function assessHighRisk(
     };
   }
 
-  // ---- 以下仅在有效报价+交易时段内评估 ----
 
-  // ① 冲高回撤（移动止盈）
   {
     const hit = drawdownPct >= params.drawdownPct;
     signals.push({
@@ -214,7 +182,6 @@ export function assessHighRisk(
     });
   }
 
-  // ② VWAP 下破确认（仅当真实 VWAP 可得）
   if (vwap !== null && points.length >= params.vwapBars) {
     const tail = points.slice(-params.vwapBars);
     let amount = 0, volume = 0;
@@ -236,7 +203,6 @@ export function assessHighRisk(
     });
   }
 
-  // ③ 量价背离（需真实分钟成交量）
   {
     let hit = false;
     let detail = "无真实分钟成交量数据，不评估量价背离";
@@ -255,7 +221,6 @@ export function assessHighRisk(
     signals.push({ key: "volprice", name: "量价背离", hit, severity: hit ? 2 : 1, detail });
   }
 
-  // ④ 均价线得失（仅真实 VWAP 可得时评估）
   if (vwap !== null) {
     const below = last < vwap;
     signals.push({
@@ -271,7 +236,6 @@ export function assessHighRisk(
     });
   }
 
-  // ⑤ 带量杀跌（A09：交易时段内真检查分钟成交量；非交易时段本函数已提前返回 stale）
   {
     let hit = false;
     let detail = "非交易时段或无分钟成交量，不评估带量杀跌";
@@ -296,7 +260,6 @@ export function assessHighRisk(
     signals.push({ key: "tail", name: "带量杀跌", hit, severity: hit ? 2 : 1, detail });
   }
 
-  // ---- 汇总状态 ----
   const severeHit = signals.filter((s) => s.hit && s.severity === 3).length;
   const midHit = signals.filter((s) => s.hit && s.severity === 2).length;
   const anyHit = signals.filter((s) => s.hit).length;
@@ -325,7 +288,6 @@ export function assessHighRisk(
   };
 }
 
-/** 状态配色（红黑白体系；stale 用中性灰） */
 export const STATE_STYLE: Record<SellState, string> = {
   stale: "chip-neutral",
   hold: "chip-neutral",

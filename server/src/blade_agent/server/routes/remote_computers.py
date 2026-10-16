@@ -38,12 +38,7 @@ from blade_agent.server.session_computer_store import (
 
 from .sessions_helpers import _get_owned_session
 
-# 读方向的天花板是 uvicorn 的 ws_max_size（默认 16 MiB），而 read_file 回的是整块
-# base64，膨胀 4/3。12 MB × 4/3 = 16 MB，再留出 JSON 外壳的余量。超了不是这一个请求
-# 失败，是整条 daemon 连接被 1009 关掉，智能体只会看到"电脑离线"。
 MAX_READ_BYTES = 12 * 1024 * 1024
-# 写方向没有这个天花板：Go 侧用 websocket.DefaultDialer，从不调 SetReadLimit。
-# 复用既有的 daemon 单文件上限。
 MAX_WRITE_BYTES = 32 * 1024 * 1024
 
 DEFAULT_EXEC_TIMEOUT = 120
@@ -166,12 +161,6 @@ def set_computer_enabled(
         [instance], computer_store.links(session_id)
     )
     return _to_response(views[0])
-
-
-# --------------- 执行与文件操作 ---------------
-#
-# 以下接口都要求电脑在线，且必须先被本会话启动（start）。没启动就能操作的话，
-# 用户在界面上取消勾选就等于没收回任何权限。
 
 
 class ExecRequest(BaseModel):
@@ -309,7 +298,6 @@ async def _rpc(
 async def _stat(
     registry: DaemonRegistry, instance: DaemonInstance, native_path: str
 ) -> dict:
-    # path_info 不认 agent_access，所以它受电脑的可访问根目录约束。
     return await _rpc(
         registry, instance, "path_info", {"path": native_path}, timeout=30
     )
@@ -383,8 +371,6 @@ async def exec_command(
     cwd = _anchor(instance, body.cwd or "")
     execution_id = (body.execution_id or "").strip() or uuid.uuid4().hex
 
-    # prepare → execute 两段式：先登记再执行，
-    # 这样取消请求即使赶在执行开始之前到达也能生效。
     await _rpc(
         registry, instance, "prepare_execution", {"execution_id": execution_id}, timeout=15
     )
@@ -477,7 +463,6 @@ async def read_file(
     registry: DaemonRegistry = Depends(deps.get_daemon_registry),
 ) -> ReadResponse:
     native = _anchor(instance, body.path)
-    # 先问大小再决定取不取：超限的文件一旦真的读回来，撑爆的是整条 daemon 连接。
     info = await _stat(registry, instance, native)
     if not info.get("exists"):
         raise HTTPException(404, "文件不存在")

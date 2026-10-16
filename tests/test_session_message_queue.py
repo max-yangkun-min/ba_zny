@@ -64,7 +64,6 @@ def test_enqueue_keeps_order_and_deduplicates_by_request_id(
     assert _contents(snapshot) == [("B", "pending"), ("C", "pending"), ("D", "pending")]
     assert [item.position for item in snapshot.items] == [0, 1, 2]
 
-    # 同一条消息重试（同一个请求标识）只产生一个条目，正文以第一次为准。
     repeated = store.enqueue(SESSION, "D-again", client_request_id="req-1")
     assert _contents(repeated) == _contents(snapshot)
     assert repeated.revision == snapshot.revision
@@ -85,7 +84,6 @@ def test_only_pending_items_can_be_edited(store: SessionMessageQueueStore) -> No
             SESSION, item.id, expected_version=item.version, content="B3"
         )
 
-    # 立即补充之后不再是"尚未开始"，不允许继续按等待消息编辑。
     register_active_chat_run(SESSION, "run_A")
     try:
         delivered = store.deliver(
@@ -113,7 +111,6 @@ async def test_cancelled_queue_item_clears_its_request_context(
     store: SessionMessageQueueStore, tmp_path,
 ) -> None:
     manager = SessionManager(tmp_path / "workspace")
-    # These tests exercise channel-context persistence, not the history transport.
     manager.set_history_writer(lambda sid, operation, payload: {
         "record": {**payload["write"]["record"], "log_seq": 1},
     })
@@ -130,7 +127,6 @@ async def test_channel_queue_item_cannot_be_delivered_into_another_run(
     store: SessionMessageQueueStore, tmp_path,
 ) -> None:
     manager = SessionManager(tmp_path / "workspace")
-    # These tests exercise channel-context persistence, not the history transport.
     manager.set_history_writer(lambda sid, operation, payload: {
         "record": {**payload["write"]["record"], "log_seq": 1},
     })
@@ -155,7 +151,6 @@ async def test_queued_channel_context_survives_prewrite_expiry(
     store: SessionMessageQueueStore, tmp_path,
 ) -> None:
     manager = SessionManager(tmp_path / "workspace")
-    # These tests exercise channel-context persistence, not the history transport.
     manager.set_history_writer(lambda sid, operation, payload: {
         "record": {**payload["write"]["record"], "log_seq": 1},
     })
@@ -227,7 +222,6 @@ def test_reorder_requires_the_current_revision_and_exact_id_set(
             ordered_ids=[ids[0]],
         )
 
-    # 失败的提交不做部分应用：顺序仍是上一次成功的结果。
     assert [item.content for item in store.snapshot(SESSION).items] == ["D", "C", "B"]
 
 
@@ -247,7 +241,6 @@ def test_claim_takes_the_head_once_and_skips_claimed_items(
     assert third is None
     assert store.snapshot(SESSION).items == []
 
-    # 领取是持久化的：同一实例再问一次仍然拿不到它。
     assert store.claim_next(SESSION) is None
     stored = store.item(SESSION, first.id)
     assert stored is not None and stored.status == "claimed"
@@ -273,10 +266,8 @@ def test_consume_supplements_only_takes_delivering_items(
 
     register_active_chat_run(SESSION, "run_A")
     try:
-        # 普通等待消息不会被运行中的接收点拿走。
         assert store.consume_supplements(SESSION, "run_A") == ["内部通知"]
         assert _contents(store.snapshot(SESSION)) == [("普通排队", "pending")]
-        # 已消费的不会再被消费一次。
         assert store.consume_supplements(SESSION, "run_A") == []
 
         pending = store.snapshot(SESSION).items[0]
@@ -299,11 +290,9 @@ def test_delivery_targeted_at_another_run_is_not_consumed(
         SESSION, item.id, expected_version=item.version, target_run_id="run_A"
     )
 
-    # 后一轮不能消费投递给上一轮的补充。
     assert store.consume_supplements(SESSION, "run_B") == []
     assert _contents(store.snapshot(SESSION)) == [("交给 A", "delivering")]
 
-    # 目标运行结束仍未接收：退回等待，正文不丢。
     released = store.release_deliveries(SESSION, "run_A")
     assert _contents(released) == [("交给 A", "pending")]
 
@@ -350,7 +339,6 @@ async def test_dispatch_is_blocked_while_paused_or_running(
 ) -> None:
     starter = _Starter()
     service.set_run_starter(starter)
-    # 入队本身会触发一次调度尝试；这里只验调度决策，所以关掉它。
     await service.enqueue(SESSION, "B", dispatch=False)
 
     await service.pause(SESSION, reason=PAUSE_REASON_USER_STOP)
@@ -398,7 +386,6 @@ async def test_dispatch_reverts_the_claim_when_the_run_fails_to_start(
 async def test_dispatch_reverts_without_pausing_when_the_session_is_busy(
     service: SessionMessageQueueService, store: SessionMessageQueueStore
 ) -> None:
-    # chat:send 在会话已被占用时返回 None：并发争用不是失败，不该暂停用户的队列。
     starter = _Starter(None)
     service.set_run_starter(starter)
     await service.enqueue(SESSION, "B", dispatch=False)
@@ -419,7 +406,7 @@ async def test_run_finished_continues_only_after_normal_completion(
 
     await service.on_run_finished(SESSION, run_id="run_A", status="paused")
     await asyncio.sleep(0)
-    assert starter.calls == []  # 等待用户回答不是正常完成
+    assert starter.calls == []
 
     await service.on_run_finished(SESSION, run_id="run_A", status="completed")
     await wait_until(lambda: bool(starter.calls))
@@ -486,15 +473,13 @@ async def test_restart_recovery_pauses_and_reverts_unconfirmed_deliveries(
     store.deliver(
         SESSION, item.id, expected_version=item.version, target_run_id="run_A"
     )
-    claimed = store.claim_next(SESSION)  # 进程重启前刚被领取的那一条
+    claimed = store.claim_next(SESSION)
     assert claimed is not None
 
     recovered = await service.recover_after_restart()
 
     assert recovered == 1
     snapshot = store.snapshot(SESSION)
-    # 投递中与已领取的条目都退回等待：重启后它们的运行已经不存在了，
-    # 不退回就会永远不执行，也不会出现在用户能看到的队列里。
     assert _contents(snapshot) == [("B", "pending"), ("C", "pending")]
     assert snapshot.paused is True
     assert snapshot.pause_reason == PAUSE_REASON_SERVER_RESTART
@@ -546,7 +531,6 @@ async def test_stop_during_claim_broadcast_prevents_start(service, store) -> Non
         if not snapshot.items:
             await service.pause_if_active(SESSION, reason=PAUSE_REASON_USER_STOP)
 
-    # Stop is injected at the first yield after the durable claim.
     async def broadcast(snapshot):
         service.set_broadcaster(None)
         await stop_after_claim(snapshot)
@@ -623,7 +607,6 @@ async def test_runner_receives_only_selected_supplement_with_durable_command_id(
     assert sent == [(SESSION, "run_A", item.id, "补充")]
     assert _contents(store.snapshot(SESSION)) == [("普通排队", "pending"), ("补充", "delivering")]
     assert store.item(SESSION, item.id).target_run_id == "run_A"
-    # Redis acceptance never marks the message consumed; only log receipt does.
     assert store.item(SESSION, item.id).status == "delivering"
 
 
@@ -703,7 +686,6 @@ async def test_prepared_dispatch_preserves_parameters_and_does_not_block_loop(se
     task = asyncio.create_task(service.enqueue(SESSION, "hello", client_request_id="prepared-1", prepared_options={"mode": "executing", "model": "selected", "context_attachments": [{"id": "r", "label": "报告", "content": "结果"}]}, dispatch=False))
     try:
         assert await asyncio.to_thread(entered.wait, 1)
-        # The database thread is held; an unrelated coroutine still runs.
         await asyncio.sleep(0)
     finally:
         release.set()

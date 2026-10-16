@@ -57,7 +57,6 @@ function manifest(source) {
 
 test("modern release tooling preserves historical source stripping without source gate", (t) => {
   const source = fixture(t, false)
-  // This is the historical inferred declaration edge; private UI is dev-only.
   const declaration = 'export { Collapsible } from "@blade-hq/ui/components/collapsible";\n'
   writeFileSync(join(source, "web/packages/agent-react/dist/index.d.ts"), declaration)
   assert.ok(existsSync(join(toolingRoot, "scripts/check-sdk-pack.mjs")))

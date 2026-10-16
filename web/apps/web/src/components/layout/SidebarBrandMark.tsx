@@ -2,12 +2,6 @@ import { cn } from "@/lib/utils"
 import { APP_VERSION } from "@/lib/app-version"
 import { BrandLogoImages, useBrandLogoState } from "./BrandLogos"
 
-/**
- * 侧栏顶部品牌区：默认 Logo（没配置自定义/co-branding Logo）时用纯图标 +
- * 右侧上下堆叠的"领铄智能／版本号"，不再用一整张带文字的 wordmark 图。
- * 仅配置自定义品牌 Logo 时原样展示整图；名称也已自定义时，在图片旁继续显示
- * 动态名称，避免 Logo 配置意外吞掉名称配置。
- */
 export function SidebarBrandMark({ className }: { className?: string }) {
   const logoState = useBrandLogoState()
   const { branding, usesImageLayout, usesTextIdentity, primaryLogoUrl, onUrlError } = logoState

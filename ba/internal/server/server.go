@@ -70,35 +70,16 @@ func serveRuntimeUnavailable(w http.ResponseWriter, status int, detail string) {
 	})
 }
 
-// routes is the single source of truth for Go-owned paths. Each migration adds
-// a route here and gets both dispatch and nginx configuration from this list.
-// Dynamic segments use the {name} spelling understood by routeMatch. The
-// history slice intentionally owns GET only: writes and unrelated methods stay
-// on Python during the incremental cut-over.
 type route struct {
 	name           string
-	path           string // Named segments may have a literal action suffix.
+	path           string
 	methods        []string
 	handler        http.Handler
 	excludedValues map[string]map[string]struct{}
-	// A catch-all route otherwise swallows every dynamic prefix it also
-	// matches. The SPA fallback must never answer /api/, /frontend_config/ or
-	// /static/: those are dynamic endpoints, and a JSON 404 that turns into
-	// HTML makes a mistyped API call look like a successful page load.
 	excludedPrefixes []string
 	publicSharing    bool
-	// A few Python endpoints deliberately register both slash spellings. Those
-	// routes must not be canonicalized by the generic trailing-slash redirect.
 	acceptTrailingSlash bool
-	// templateOwned marks a route whose nginx location is written by hand in
-	// docker/runtime/nginx.conf.template rather than generated here. Generating
-	// one as well would emit a second, unreachable location: the template's
-	// `^~` prefix wins over any regex this generator can produce.
 	templateOwned bool
-	// A catch-all action route (for example files/{path...}/rename) overlaps
-	// the generic files route in nginx. Its location must dispatch the generic
-	// route's read/write methods as well, while Go still chooses the precise
-	// handler from methods above.
 	nginxMethods []string
 }
 
@@ -196,30 +177,16 @@ var routes = []route{
 	{name: "session_share_revoke", path: "/api/sessions/{session_id}/share/{token}", methods: []string{http.MethodDelete}, publicSharing: true},
 	{name: "public_share", path: "/api/share/{token}", methods: []string{http.MethodGet}, publicSharing: true},
 	{name: "public_share_image", path: "/api/share/{token}/media/{asset_id}", methods: []string{http.MethodGet}, publicSharing: true},
-	// User settings address a user, not a session, so they never enter owner
-	// routing. Both spellings of the preference path stay separate routes:
-	// "/api/user/..." and "/api/users/me/..." are different paths in Python.
 	{name: "user_preferences", path: userPreferencesPath, methods: []string{http.MethodGet}},
 	{name: "user_preference", path: userPreferencePath, methods: []string{http.MethodGet, http.MethodPut}},
 	{name: "user_persistent_default", path: persistentDefaultPath, methods: []string{http.MethodGet, http.MethodPut}},
-	// The collection location also matches the trailing-slash spelling, which
-	// Python routes to its bucket handler with an empty name. Without the write
-	// methods here, nginx would send those two to the removed Python route.
 	{name: "user_env_buckets", path: envBucketsPath, methods: []string{http.MethodGet},
 		nginxMethods: []string{http.MethodGet, http.MethodPut, http.MethodDelete}},
 	{name: "user_env_bucket", path: envBucketPath, methods: []string{http.MethodGet, http.MethodPut, http.MethodDelete}},
-	// Effective user configuration is proxied from blade-oauth rather than read
-	// from this deployment's database; see user_config.go.
 	{name: "user_config", path: userConfigPath, methods: []string{http.MethodGet}},
 	{name: "public_config", path: publicConfigPath, methods: []string{http.MethodGet}},
-	// Task counts for the project list; the per-project board-tasks route and
-	// every other agent-board route stay on Python.
 	{name: "agent_board_task_summary", path: boardTaskSummaryPath, methods: []string{http.MethodGet}},
 	{name: "public_config_asset", path: publicConfigAssetPath, methods: []string{http.MethodGet}},
-	// The sandbox development port proxy. Its nginx location is the template's
-	// hand-written `^~ /proxy/` prefix, so nothing is generated for these two;
-	// the entries exist so the Go router owns the paths and the development
-	// fallback stops handing them to Python.
 	{
 		name: "sandbox_port_proxy", path: sandboxPortProxyPath,
 		methods: sandboxPortProxyMethods, templateOwned: true,
@@ -228,47 +195,17 @@ var routes = []route{
 		name: "sandbox_port_proxy_path", path: sandboxPortProxyDeepPath,
 		methods: sandboxPortProxyMethods, templateOwned: true,
 	},
-	// The anonymous statistics endpoint is registered here for one reason: it
-	// makes nginx dispatch the path to Go instead of Python. The request itself
-	// is answered by visits.Gateway in front of owner routing, admission and the
-	// fallback, so the endpoint never enters the authentication chain (see Run).
-	//
-	// Every method is dispatched to Go — Python has no such route, and an
-	// unsupported method has to be a 405 from the handler that owns the path
-	// instead of a 404 from the fallback.
 	{
 		name:         "site_visits",
 		path:         visits.Path,
 		methods:      []string{http.MethodGet, http.MethodPost},
 		nginxMethods: []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead, http.MethodOptions},
 	},
-	// Prometheus scrape target. This route exists so nginx dispatches /metrics to
-	// the gateway rather than to the Python fallback: the gateway is the single
-	// exporter and folds Python's own body into its response. Without an entry
-	// here the path is not Go-owned, so a scrape would silently reach Python and
-	// the gateway's counters would never be collected at all.
-	//
-	// It is deliberately not in the admission pools. A scrape every 15-60s is
-	// negligible, and charging it to the control pool would make a busy gateway
-	// drop its own metrics exactly when they matter most. HEAD is included so a
-	// liveness probe can check the endpoint without pulling the body.
 	{
 		name:    "metrics",
 		path:    "/metrics",
 		methods: []string{http.MethodGet, http.MethodHead},
 	},
-	// SPA deep links (for example /chat/{session_id}) have no file on disk, so
-	// the gateway answers them with the built index.html and the application
-	// routes itself. This entry is last because it matches almost everything;
-	// every specific route above wins by being tested first. The excluded
-	// prefixes keep dynamic endpoints out of it, and HEAD is included because a
-	// page probe that receives 405 while GET returns 200 reads as an outage.
-	//
-	// nginx sends only paths with no file behind them here, but a direct
-	// `ba serve` or a future deployment can reach this route with any path, and
-	// answering a dynamic endpoint with the app shell is a silent failure: the
-	// client sees HTML where it expects JSON. The list therefore stands on its
-	// own; nothing outside this file mirrors it.
 	{
 		name:          "spa_fallback",
 		path:          SPAFallbackPath,
@@ -281,7 +218,6 @@ var routes = []route{
 	},
 }
 
-// Action endpoints retain their literal suffix after the named segment.
 func routeParameter(part string) (name, suffix string, ok bool) {
 	if !strings.HasPrefix(part, "{") {
 		return "", "", false
@@ -314,19 +250,6 @@ func routeMatch(pattern, path string) (map[string]string, bool) {
 			}
 			end := len(pathParts) - remaining
 			wildcard := strings.Join(pathParts[pathIndex:end], "/")
-			// A path converter is introduced by a slash. An empty value is
-			// therefore valid only when that separator is present in the URL;
-			// otherwise /files/rename would incorrectly match the empty path in
-			// /files/{file_path...}/rename. Keep the distinction that splitPath
-			// intentionally removes for ordinary route comparisons.
-			// Starlette's `path` converter retains a trailing slash in a
-			// non-empty value. Preserve it for handlers that normalize paths
-			// themselves instead of silently changing the requested object.
-			// splitPath removes the final delimiter so ordinary route matching
-			// can apply a single slash policy. For a path converter, however,
-			// that delimiter is part of the captured value whenever the
-			// converter already has at least one segment. Thus `/files//`
-			// captures `/`, while `/files/` captures the empty string.
 			if remaining == 0 && end > pathIndex && strings.HasSuffix(path, "/") {
 				wildcard += "/"
 			}
@@ -367,12 +290,6 @@ func routeMatch(pattern, path string) (map[string]string, bool) {
 	return values, true
 }
 
-// emptyWildcardSeparator reports whether an empty path-converter value was
-// explicitly delimited in the request. For a final converter this is the
-// trailing slash (/files/); for a converter followed by a literal it is the
-// empty segment in /files//rename. Without this check, the segment-oriented
-// matcher would collapse /files/rename into the rename route with an empty
-// file path, unlike Starlette's path converter.
 func emptyWildcardSeparator(path string, pathParts []string, pathIndex, remaining int) bool {
 	if remaining == 0 {
 		if !strings.HasSuffix(path, "/") {
@@ -380,8 +297,6 @@ func emptyWildcardSeparator(path string, pathParts []string, pathIndex, remainin
 		}
 		prefix := "/" + strings.Join(pathParts[:pathIndex], "/")
 		trimmed := strings.TrimSuffix(path, "/")
-		// For a root-level converter (`/{path...}`), the mandatory slash is
-		// the entire request and splitPath has no segment to retain.
 		return trimmed == prefix || (pathIndex == 0 && path == "/")
 	}
 	return pathIndex < len(pathParts) && pathParts[pathIndex] == ""
@@ -400,10 +315,6 @@ func ownsRoute(r *http.Request) bool {
 	return ownsRouteIn(routes, r)
 }
 
-// routeServesRequest reports whether a route entry owns this request.  The
-// search fallback on the session list hands a matching request back to Python;
-// both the ownership decision and the handler lookup must agree, or a request
-// that "belongs to Python" still reaches the Go handler.
 func routeServesRequest(candidate route, r *http.Request) bool {
 	return routeMatches(candidate, r.URL.Path)
 }
@@ -447,9 +358,6 @@ func redirectTrailingSlashIn(table []route, w http.ResponseWriter, r *http.Reque
 	if r.URL.Path == "/" || !strings.HasSuffix(r.URL.Path, "/") {
 		return false
 	}
-	// A method that is already accepted by the slash spelling must be served as
-	// requested.  This is important for final path converters: `/files/a/` is a
-	// real file-path request, not an alias for `/files/a`.
 	if ownsRouteIn(table, r) {
 		return false
 	}
@@ -514,8 +422,6 @@ func goHandlerIn(table []route, r *http.Request) http.Handler {
 	return nil
 }
 
-// routeMatches excludes collection names from the generic detail route.
-// Console has its own explicit Go route; import remains on Python.
 func routeMatches(candidate route, path string) bool {
 	_, ok := matchRoute(candidate, path)
 	return ok
@@ -553,14 +459,6 @@ func routeMatchesValues(candidate route, values map[string]string) bool {
 	return true
 }
 
-// excludedPrefixMatches reports whether the request path belongs to a prefix the
-// candidate must not serve. It inspects the request path rather than a captured
-// value because a prefix exclusion is about the shape of the URL, not about one
-// dynamic segment.
-//
-// The captured value is checked as well: for a final path converter an empty
-// first segment lands inside the value, so `//api/sessions` yields
-// spa_path="/api/sessions" and a prefix test on the URL alone would miss it.
 func excludedPrefixMatches(candidate route, path string, values map[string]string) bool {
 	for _, prefix := range candidate.excludedPrefixes {
 		if path == prefix || strings.HasPrefix(path, prefix+"/") {
@@ -575,7 +473,6 @@ func excludedPrefixMatches(candidate route, path string, values map[string]strin
 	return false
 }
 
-// isInternalPath covers whole segments, not similarly named public paths.
 func isInternalPath(path string) bool {
 	return path == "/api/internal" || strings.HasPrefix(path, "/api/internal/") ||
 		path == "/internal" || strings.HasPrefix(path, "/internal/")
@@ -585,26 +482,14 @@ func router(fallback *httputil.ReverseProxy) http.Handler {
 	return routerWithRoutes(routes, fallback)
 }
 
-// routerWithRoutes builds a handler against an immutable route snapshot. Run
-// creates one snapshot per process so handler wiring and feature filters do
-// not mutate the package-global route declarations (which are also used by
-// route generation and tests).
 func routerWithRoutes(table []route, fallback *httputil.ReverseProxy) http.Handler {
 	return routerWithRoutesPolicy(table, fallback, false)
 }
 
-// routerWithRoutesPolicy adds process-wide routing policy around a route
-// snapshot.  Public-sharing routes are removed from the active snapshot when
-// the feature is disabled, but a development fallback may still point at an
-// older Python process that exposes those routes.  Keep the disabled decision
-// at the gateway boundary so an upstream cannot re-enable a feature by
-// accident during a rolling or local mixed-version run.
 func routerWithRoutesPolicy(table []route, fallback *httputil.ReverseProxy, publicSharingDisabled bool) http.Handler {
 	return routerWithSessionAdmission(table, fallback, publicSharingDisabled)
 }
 
-// gatewayListenerHandler is also the packaged topology's only Go listener.
-// Private operations share its existing /api/internal control-plane boundary.
 func gatewayListenerHandler(internal, public http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/internal/plugin-config/state" || strings.HasPrefix(r.URL.Path, "/api/internal/session-mcp/") || strings.HasPrefix(r.URL.Path, "/api/internal/runner/") {
@@ -636,9 +521,6 @@ func routerWithSessionAdmission(table []route, fallback *httputil.ReverseProxy, 
 			_ = json.NewEncoder(w).Encode(notFound{Error: "route not found"})
 			return
 		}
-		// Internal bridges are private to the container network.
-		// nginx hides it from external clients, but the development gateway can
-		// be reached directly; never let its Python fallback expose that route.
 		if isInternalPath(r.URL.Path) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusNotFound)
@@ -665,8 +547,6 @@ func routerWithSessionAdmission(table []route, fallback *httputil.ReverseProxy, 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, sessionRoute := sessionIDForRouting(r.URL.Path)
 		if admission.IsAgentTransport(r) || (sessionRoute && r.Method != http.MethodOptions) {
-			// Hold the shared budget through session fallback responses and agent
-			// streams. Native Go handlers reuse this same admission context.
 			limited.ServeHTTP(w, r)
 			return
 		}
@@ -681,11 +561,6 @@ func gatewayCORS(next http.Handler) http.Handler {
 	})
 }
 
-// stripUpstreamCORS removes response fields that are owned by the outer Go
-// gateway. ReverseProxy copies upstream headers with Add, so retaining the
-// owner's CORS fields would emit multiple origins/credentials values after a
-// cross-instance hop. Other Vary tokens and preflight capability headers stay
-// intact for the client.
 func stripUpstreamCORS(response *http.Response) error {
 	if response == nil {
 		return nil
@@ -773,35 +648,18 @@ func Run(args []string) error {
 		return fmt.Errorf("open database %s: %w", db.RedactURL(configuration.DatabaseURL), err)
 	}
 	defer database.Close()
-	// Every Go-served route takes a connection from this pool, so its counters
-	// are the cheapest evidence available when the gateway fails as a whole.
-	// Published under the same name diag.WatchDBPool uses in the container log,
-	// so a log line and a Prometheus series can be lined up on the same clock.
 	go diag.WatchDBPool(ctx, database, "sessions")
 	go metrics.WatchDBPool(ctx, database, "sessions")
 	pythonPort := os.Getenv("BLADE_AGENT_INTERNAL_PORT")
 	if pythonPort == "" {
 		pythonPort = "18020"
 	}
-	// The metrics merge reads Python's exposition over the same loopback address
-	// every other Python-bound request uses. Built from the port rather than
-	// from the fallback URL: a development fallback may carry a path prefix,
-	// which would turn the scrape into a request for a prefixed /metrics path
-	// that Python does not serve.
-	//
-	// Every worker is scraped, not just the first. Each Python process owns its
-	// own registry, so a multi-worker deployment that only queried
-	// internalPort would silently report a fraction of its traffic.
 	pythonMetricsURLs := metrics.WorkerMetricsURLs("127.0.0.1", pythonPort, metrics.PythonWorkerCount())
 	for _, url := range strings.Split(*runnerMetricsURL, ",") {
 		if url = strings.TrimSpace(url); url != "" {
 			pythonMetricsURLs = append(pythonMetricsURLs, url)
 		}
 	}
-	// In local development the fallback may point at a non-default Python
-	// address.  Authentication must be delegated to that same upstream;
-	// otherwise a request can be proxied to one process while its identity is
-	// checked against another.
 	fallback, authBaseURL, err := fallbackTarget(*fallbackURL, pythonPort)
 	if err != nil {
 		return err
@@ -820,17 +678,7 @@ func Run(args []string) error {
 	if strings.HasPrefix(configuration.DatabaseURL, "postgres") {
 		driver = sessions.PostgreSQL
 	}
-	// Identity resolution happens here, in one place, because every middleware
-	// and handler already goes through authClient. See useLocalAuthChain.
-	//
-	// oauthEndpoint stays empty when the switch is reverted: routes that act on
-	// the caller's behalf against blade-oauth then have no credential either,
-	// and answer 502 instead of calling an unknown host.
 	var oauthEndpoint string
-	// oauthConfig stays zero when the switch is reverted. The only thing read
-	// from it below is the platform cookie family, and the SDK accessors then
-	// return their documented defaults — which strips more than a deployment's
-	// custom names would, never less.
 	var oauthConfig bladeauth.Config
 	var consoleAuth consoleIdentity
 	var socketAuth socketiogateway.Authenticate
@@ -939,8 +787,6 @@ func Run(args []string) error {
 	pluginHTTP := &pluginDispatchHandler{DB: database, Postgres: driver == sessions.PostgreSQL, Dispatcher: pluginDispatcher, Store: pluginStore, Identity: consoleAuth, Notify: hostGateway.notify}
 	pluginInternal := &pluginDispatchHandler{DB: database, Postgres: driver == sessions.PostgreSQL, Dispatcher: pluginDispatcher, Store: pluginStore, Notify: hostGateway.notify}
 	extraInfoHandler := NewSessionExtraInfoHandler(database, driver, authClient)
-	// User settings share the gateway's database handle; the store only reads
-	// and writes existing tables (#2201 forbids migrations on the Go side).
 	userSettingsStore := userprefs.NewStore(database, driver == sessions.PostgreSQL)
 	preferenceHandlers := NewUserPreferenceHandlers(userSettingsStore, authClient)
 	envHandlers := NewUserEnvHandlers(userSettingsStore, authClient)
@@ -960,10 +806,6 @@ func Run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("configure history version resolver: %w", err)
 	}
-	// All host-side persistent paths must use the same OAuth-subject to Blade
-	// OS user-id mapping as history runtime metadata.  Install it once on the
-	// shared reader so search/indexing and HTTP file/export callbacks cannot
-	// accidentally join /opt/box/files/users with the authentication id.
 	sessionReader.SetUserIDResolver(versionResolver.ResolveUserID, versionResolver.usesBladeOS())
 	projector, err := NewBuilderProjectorFactory(func() *projections.ProjectionBuilder {
 		return projections.NewBuilder(projections.BuilderOptions{
@@ -1005,10 +847,6 @@ func Run(args []string) error {
 				return "", workspace.ErrSessionMissing
 			}
 			if !versionResolver.usesBladeOS() {
-				// Local deployments intentionally leave the persistent user home
-				// unregistered. Keep /root scoped to this session's fallback
-				// directory instead of exposing workspace/users/<owner>, which also
-				// contains sibling sessions.
 				mapped, resolveErr := resolveSessionWorkspacePathWithResolver(
 					ctx, configuration.Workspace, sessionReader, id,
 					versionResolver.ResolveUserID, false,
@@ -1032,13 +870,7 @@ func Run(args []string) error {
 			}
 			return mapped, nil
 		},
-		// SyncResourceIndex intentionally remains unset in the production
-		// resolver. Its current implementation uses ordinary pathname I/O;
-		// wiring it here would reintroduce a symlink/TOCTOU boundary into an
-		// otherwise descriptor-pinned mutation. A future implementation may
-		// opt in once it accepts the mutation's pinned root descriptor.
 	}
-	// Workspace handlers authenticate sessions before accessing sandbox files.
 	var bssClient bsspb.FileServiceClient
 	var bssToken string
 	target := strings.TrimSpace(os.Getenv("BLADE_SERVICE_SANDBOX_URL"))
@@ -1073,7 +905,6 @@ func Run(args []string) error {
 	workspaceWrite := NewWorkspaceWriteHandlers(workspaceOptions)
 	fileOrigin := strings.TrimRight(os.Getenv("BLADE_SERVICE_AGENT_URL"), "/")
 	if fileOrigin == "" {
-		// The production Go listener is container-local; plugins reach nginx.
 		publicPort := strings.TrimSpace(os.Getenv("BLADE_AGENT_PORT"))
 		if publicPort == "" {
 			publicPort = "8020"
@@ -1095,17 +926,12 @@ func Run(args []string) error {
 	}}
 	pluginDispatcher.Files = pluginFiles
 	if !versionResolver.usesBladeOS() {
-		// Local deployments intentionally have no persistent Blade OS home. Make
-		// both handlers use the descriptor-pinned session-local .root fallback;
-		// pinSessionLocalRoot materializes it safely when needed.
 		allowSessionLocalRoot := func(context.Context) bool { return false }
 		workspaceRead.Resolver.AllowUserHome = allowSessionLocalRoot
 		workspaceWrite.Resolver.AllowUserHome = allowSessionLocalRoot
 	}
 	topicSessionFiles := workspaceRead.Resolver
 	if versionResolver.usesBladeOS() {
-		// Topic submit establishes exact session ownership itself. Preserve
-		// the local deployment's explicit false policy/.root fallback below.
 		topicSessionFiles.AllowUserHome = func(context.Context) bool { return true }
 	}
 	topicAssetHandler := (&TopicAssetHandlers{
@@ -1143,10 +969,6 @@ func Run(args []string) error {
 					return ExportSource{}, errors.New("session workspace is unavailable")
 				}
 			}
-			// Export walks the root by pathname and rejects a symlink root. Pin
-			// the authoritative configured workspace first, then pass its
-			// canonical target to the archive walker just as Python's
-			// Path.resolve() did.
 			workspacePin, pinErr := workspace.OpenTrustedRoot(workspaceRoot)
 			if pinErr != nil {
 				return ExportSource{}, errors.New("session workspace is unavailable")
@@ -1158,11 +980,6 @@ func Run(args []string) error {
 			if reqErr != nil {
 				return ExportSource{}, fmt.Errorf("%w: %v", errExportProjectLookupUnavailable, reqErr)
 			}
-			// Python only makes a project export strict when the session has a
-			// solution identity (legacy solution_id values are normalized to an
-			// identity by SessionIndex).  Older project rows can legitimately
-			// lack both fields; treating their optional snapshot as required
-			// would turn an otherwise valid export into a misleading 400.
 			requireSnapshot := isProjectSession && sessionHasSolutionIdentity(*s)
 			skillSnapshot, homeErr := resolveSessionSkillSnapshot(
 				ctx, configuration.Workspace, id, *s, versionResolver,
@@ -1259,7 +1076,6 @@ func Run(args []string) error {
 		case "/api/sessions/{session_id}/share-file":
 			activeRoutes[i].handler = workspaceWrite.ShareHandler()
 		case "/api/sessions/{session_id}/checkpoints":
-			// Checkpoints use the owned session’s server-local history log.
 			activeRoutes[i].handler = auth.RequireOwnedSession(
 				authClient, database, http.HandlerFunc(checkpointHandler.Checkpoints),
 			)
@@ -1286,11 +1102,6 @@ func Run(args []string) error {
 		case envBucketPath:
 			activeRoutes[i].handler = envHandlers.BucketHandler()
 		case SPAFallbackPath:
-			// A deployment without a built index must not answer client routes at
-			// all. Leaving the handler nil keeps the route unowned, so the request
-			// falls through to the previous owner instead of returning a 404 for
-			// every page. The entrypoint already refuses to start without a build;
-			// this covers a direct `ba serve` run against a bare tree.
 			if frontendHandler.Available() {
 				activeRoutes[i].handler = frontendHandler
 			}
@@ -1305,17 +1116,10 @@ func Run(args []string) error {
 		case sandboxPortProxyPath, sandboxPortProxyDeepPath:
 			activeRoutes[i].handler = portProxy.Handler()
 		case "/metrics":
-			// The gateway is the deployment's only scrape target: this handler
-			// renders the Go registry and appends the Python server's own body, so
-			// Prometheus needs one job and never has to discover the uvicorn port.
 			activeRoutes[i].handler = metrics.Handler(pythonMetricsURLs...)
 		}
 	}
 
-	// Anonymous whole-site page views. A failure to open the statistics file is
-	// reported and degraded to a 503 on that one endpoint: it must never stop the
-	// gateway from serving sessions. Close runs after the HTTP server stopped
-	// accepting requests, so the last batch is drained and committed first.
 	visitsService, visitsErr := visits.Open(visits.Options{Workspace: configuration.Workspace})
 	if visitsErr != nil {
 		log.Printf("site visits are disabled: %v", visitsErr)
@@ -1428,15 +1232,6 @@ func Run(args []string) error {
 	))))
 	srv := &http.Server{
 		Addr: *listen,
-		// visits.Gateway sits outside owner routing, admission budgets and the
-		// Python fallback. The statistics endpoint is anonymous by design, and
-		// routing it through the authentication chain would make a page view
-		// depend on login state and on the OAuth SDK.
-		//
-		// metrics.Middleware wraps the whole chain, including visits and the
-		// Python fallback, so every request is counted exactly once no matter
-		// which layer answers it. Placing it inside the router would leave
-		// forwarded requests invisible on the Go side.
 		Handler:           gatewayListenerHandler(internalHandler, publicHandler),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -1480,10 +1275,6 @@ func Run(args []string) error {
 	}
 }
 
-// sessionHasSolutionIdentity mirrors SessionIndex's compatibility projection
-// used by the Python exporter: a current serialized identity wins, while a
-// legacy non-empty solution_id is still a snapshot identity after normalization.
-// Empty and JSON-null values are deliberately treated as absent.
 func sessionHasSolutionIdentity(session sessions.Session) bool {
 	identity := strings.TrimSpace(string(session.SolutionIdentity))
 	if identity != "" && identity != "null" {
@@ -1492,11 +1283,6 @@ func sessionHasSolutionIdentity(session sessions.Session) bool {
 	return session.SolutionID != nil && strings.TrimSpace(*session.SolutionID) != ""
 }
 
-// resolveSessionSkillSnapshot returns the runtime skill snapshot used by
-// session export. Local deployments keep user homes unregistered so /root can
-// remain session-local; the runtime state itself still follows the same local
-// <workspace>/users/<owner> layout as SessionManager. Blade OS deployments use
-// the authoritative resolved home instead.
 func resolveSessionSkillSnapshot(
 	ctx context.Context,
 	workspaceRoot, sessionID string,
@@ -1550,8 +1336,6 @@ func fallbackTarget(raw, pythonPort string) (*httputil.ReverseProxy, string, err
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return nil, "", fmt.Errorf("invalid --dev-fallback URL: %q", raw)
 	}
-	// Authentication is exposed at the Python app root, independent of any
-	// path/query/fragment supplied for the reverse-proxy target.
 	authBase := u.Scheme + "://" + u.Host
 	return newCORSStrippingReverseProxy(u), authBase, nil
 }
@@ -1574,13 +1358,6 @@ func GenerateRoutes(args []string) error {
 
 func generateNginxLocations() error {
 	for _, route := range mergedNginxRoutes() {
-		// The SPA fallback is not a generated location. A generated one would
-		// render as `location ~ ^/.*$`, which nginx prefers over the plain
-		// prefix locations that own /api/ and the other dynamic prefixes, so it
-		// would answer JSON endpoints with HTML — and over `location /` as
-		// well, so it would answer every static asset with the app shell. The
-		// template owns the fallback itself, as a named location that only the
-		// try_files chain reaches; see docker/runtime/nginx.conf.template.
 		if route.templateOwned {
 			continue
 		}
@@ -1601,27 +1378,11 @@ func generateNginxLocations() error {
 	return nil
 }
 
-// nginxPythonFallbackVariable names the nginx variable that answers "which
-// Python upstream takes the requests Go does not serve".  It must stay a
-// variable rather than a literal upstream name: the target depends on the
-// worker count, which is a runtime setting, while this file is generated at
-// build time and committed (CI re-runs `make routes` and rejects any drift).
-// docker/runtime/nginx.conf.template defines the variable and entrypoint.sh
-// picks its value — the single-worker upstream, or the hashed worker pool.
-// Emitting a fixed upstream here pinned every fallback request, session
-// creation among them, to one worker no matter how many were running (#2756).
 const nginxPythonFallbackVariable = "$blade_agent_python_upstream"
 
-// generateNginxMaps emits only http-context directives.  The generated route
-// locations are included inside the server block, where nginx's `map`
-// directive is illegal; keeping this companion file separate makes `nginx -t`
-// validate the same layout that the runtime image consumes.
 func generateNginxMaps() error {
 	methodVariables := make(map[string][]string)
 	for _, candidate := range mergedNginxRoutes() {
-		// Keep the maps aligned with the generated locations: a template-owned
-		// route has no generated location, so a method map for it would be
-		// emitted and never referenced.
 		if candidate.templateOwned {
 			continue
 		}
@@ -1734,8 +1495,6 @@ func nginxMethodVariable(candidate route) string {
 	if len(parts) == 0 {
 		parts = []string{"any"}
 	}
-	// Keep generated variable names below nginx's default variables_hash
-	// bucket size.  Routes sharing a method set intentionally share a map.
 	return "$ba_" + strings.Join(parts, "_")
 }
 
@@ -1778,10 +1537,6 @@ func nginxLocationForRoute(candidate route) (string, error) {
 				if name == "" || strings.ContainsAny(name, "{}") {
 					return "", fmt.Errorf("invalid route parameter %q", part)
 				}
-				// Starlette's `path` converter is `.*`: an empty value is
-				// meaningful for `/files/`, `/serve/`, and `/download-dir/`.
-				// The slash before the converter remains mandatory, so the
-				// no-slash spelling still falls through to Python's 307.
 				b.WriteString(".*")
 				continue
 			}
@@ -1810,24 +1565,11 @@ func nginxLocationForRoute(candidate route) (string, error) {
 			b.WriteString(regexp.QuoteMeta(suffix))
 			continue
 		}
-		// A literal dot is a real path segment in Python
-		// (/preferences/sandbox.persistent_default) and QuoteMeta escapes it, so
-		// it is allowed. The remaining metacharacters stay rejected: they would
-		// mean the author wrote a pattern where a literal was expected, and
-		// quoting that silently is worse than refusing to generate.
 		if strings.ContainsAny(part, `\\^$*+?()[{|`) {
 			return "", fmt.Errorf("invalid route segment %q", part)
 		}
 		b.WriteString(regexp.QuoteMeta(part))
 	}
-	// Match FastAPI's redirect-slashes behavior in the outer nginx layer too;
-	// the Go handler receives the slash form and emits the canonical 307. Action
-	// routes with a non-final path converter (files/{path...}/rename and /copy)
-	// deliberately accept the slash spelling here as well. Their nginxMethods
-	// sends the generic file methods to Go, where method-aware dispatch keeps
-	// GET/PUT/DELETE on the generic route while POST is redirected by the action
-	// route. Without this optional slash, a POST /rename/ is caught by the
-	// generic files location and falls through to Python instead of redirecting.
 	b.WriteString("/?")
 	b.WriteByte('$')
 	return b.String(), nil

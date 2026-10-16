@@ -104,15 +104,10 @@ class WorkspaceWatcherRegistry:
     ) -> None:
         payload: dict[str, object] = {"session_id": session_id}
         if file_paths:
-            # Changed paths relative to the workspace (directories end with
-            # "/"). Absent when unknown or too many: listeners refresh all.
             payload["file_paths"] = file_paths
         try:
             from .deps import get_search_index_runtime
 
-            # Persist the invalidation before notifying clients.  The Go search
-            # route can otherwise observe the old completion marker during the
-            # small window between this callback and the background worker.
             await get_search_index_runtime().request_async(session_id, files=True)
         except Exception:
             logger.debug(

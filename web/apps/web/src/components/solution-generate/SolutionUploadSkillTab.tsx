@@ -13,20 +13,16 @@ import {
   useSolutionSkills,
 } from "./solution-skill-list"
 
-// 稳定空数组：Zustand selector 必须返回相同引用，避免每次渲染触发 selector 重算
 const EMPTY_ARR: readonly string[] = Object.freeze([])
 
-/** 解析超时：两分钟还没出现新技能目录就收尾。 */
 const PARSE_TIMEOUT_MS = 120_000
 
 type WorkspaceFilesChangedDetail = { sessionId?: string; filePath?: string }
 
-/** 没带路径（整体变更）或路径落在技能目录下的文件变更，才可能带来新技能。 */
 function touchesSkillsDir(filePath: string | undefined) {
   return !filePath || filePath.includes("solution_name/skills")
 }
 
-// ===== Tab 3: 本地上传 =====
 
 export function SolutionUploadSkillTab({ sessionId }: { sessionId: string }) {
   const [uploading, setUploading] = useState(false)
@@ -36,7 +32,6 @@ export function SolutionUploadSkillTab({ sessionId }: { sessionId: string }) {
   const fileInputRef = useRef<HTMLInputElement>(null)
   const queryClient = useQueryClient()
 
-  // 持久化的「本会话本地上传过的 skill id」清单
   const locallyUploaded = useSkillLibraryStore(
     (s) => s.locallyUploadedSkillsBySession[sessionId] ?? EMPTY_ARR,
   )
@@ -44,22 +39,18 @@ export function SolutionUploadSkillTab({ sessionId }: { sessionId: string }) {
   const unmarkSkillUploadedLocally = useSkillLibraryStore((s) => s.unmarkSkillUploadedLocally)
 
   const { deletingId, handleDelete, dialog } = useDeleteSolutionSkill(sessionId, (skillId) =>
-    // 同时从本地上传清单里移除
     unmarkSkillUploadedLocally(sessionId, skillId),
   )
 
-  // 用 store 里的本地上传 id 当过滤器传给 hook —— 只展示本次会话本地上传的 skill
   const { entries, dirsLoading } = useSolutionSkills(
     sessionId,
     "upload-tab",
     locallyUploaded.length > 0
       ? (ids) => {
-          // 取「本地上传标记的 id」跟「磁盘上仍存在的 skill」的交集
-          // 上传的 id 即使在磁盘上被删了也不该显示
           const idSet = new Set(ids)
           return locallyUploaded.filter((id) => idSet.has(id))
         }
-      : () => [], // 还没上传过任何 skill：返回空数组避免不必要的 SKILL.md 拉取
+      : () => [],
   )
 
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -84,32 +75,23 @@ export function SolutionUploadSkillTab({ sessionId }: { sessionId: string }) {
   const handleParse = async () => {
     if (uploadedFiles.length === 0) return
 
-    // 先快照一份「解析前已有的 skill 列表」，解析完成后用 diff 找出新增的、本地上传的 skill
     let preParseSnapshot: string[] = []
     try {
       preParseSnapshot = await listSolutionSkillDirs(sessionId)
     } catch {
-      // 忽略：第一次上传时拉目录失败不要阻塞解析
     }
-    // 必须跟 preParseSnapshot 严格 diff：如果 solution 解析前就已经有 skill 目录，
-    // 首次检查拿到的 dirs 也会包含非 __pending__ 项，不 diff 会立即判完成、
-    // 但 parser 可能还没真正处理完本次上传。
     const preSet = new Set(preParseSnapshot)
     const listNewDirs = async () =>
       (await listSolutionSkillDirs(sessionId)).filter((d) => !preSet.has(d))
 
     setParsing(true)
     try {
-      // Send message to agent via socket to parse uploaded files
       const fileList = uploadedFiles.join("、")
       void sendSessionMessage(
         sessionId,
         `请帮我解析上传到工作区的文件（${fileList}），使用 skill_parser 技能将它们解析成标准格式的技能，注册到 solution_name/skills/ 下。`,
       )
 
-      // 等新技能目录出现：跟着服务端推送的工作区文件变更检查，不再定时轮询。
-      // 监听不随本 Tab 卸载而停——用户切到别的 Tab 时解析仍在进行，出现的新技能
-      // 仍要记进「本地上传」清单；两分钟超时后一定收尾，不会常驻。
       let watching = true
       let checking = false
       let recheck = false
@@ -134,7 +116,6 @@ export function SolutionUploadSkillTab({ sessionId }: { sessionId: string }) {
             setParsing(false)
           }
         } catch {
-          // 目录还没建出来或列目录瞬时失败：继续等下一次文件变更，两分钟超时统一收尾。
         } finally {
           checking = false
           if (recheck && watching) {
@@ -150,10 +131,8 @@ export function SolutionUploadSkillTab({ sessionId }: { sessionId: string }) {
       }
       window.addEventListener("blade:workspace-files-changed", onFilesChanged)
 
-      // Timeout after 2 minutes
       setTimeout(() => {
         stopWatching()
-        // 超时也做一次 diff（保险）
         void (async () => {
           try {
             const newLocal = await listNewDirs()
@@ -161,10 +140,7 @@ export function SolutionUploadSkillTab({ sessionId }: { sessionId: string }) {
               markSkillsUploadedLocally(sessionId, newLocal)
             }
           } catch {
-            // 忽略
           } finally {
-            // 超时也要清掉解析状态:之前只在检查命中时 setParsing(false),
-            // 2 分钟没新 skill 出来时 UI 会卡在 "解析中..." 直到刷新页面。
             setParsing(false)
           }
         })()
@@ -184,7 +160,6 @@ export function SolutionUploadSkillTab({ sessionId }: { sessionId: string }) {
   return (
     <div className="p-3">
       {dialog}
-      {/* Upload area */}
       <label className="block cursor-pointer rounded-lg border-2 border-dashed border-border p-6 text-center transition-colors hover:border-purple-500/40 hover:bg-purple-500/5">
         <input
           ref={fileInputRef}
@@ -201,7 +176,6 @@ export function SolutionUploadSkillTab({ sessionId }: { sessionId: string }) {
         </p>
       </label>
 
-      {/* Upload progress */}
       {uploading && (
         <div className="mt-3 flex items-center gap-2 text-xs text-muted-foreground">
           <Loader2 className="h-3 w-3 animate-spin" />
@@ -209,7 +183,6 @@ export function SolutionUploadSkillTab({ sessionId }: { sessionId: string }) {
         </div>
       )}
 
-      {/* Uploaded files list */}
       {uploadedFiles.length > 0 && !uploading && (
         <div className="mt-3 space-y-3">
           <div className="text-xs font-medium text-foreground">
@@ -250,7 +223,6 @@ export function SolutionUploadSkillTab({ sessionId }: { sessionId: string }) {
         </div>
       )}
 
-      {/* 已解析的技能列表：解析完成后显示，可以从这里删除不需要的 skill */}
       {entries.length > 0 && (
         <div className="mt-5 space-y-2">
           <div className="flex items-center justify-between">
@@ -274,7 +246,6 @@ export function SolutionUploadSkillTab({ sessionId }: { sessionId: string }) {
         </div>
       )}
 
-      {/* 本次会话还没本地上传过任何 skill，给个空态提示 */}
       {locallyUploaded.length === 0 && !parsing && !dirsLoading && (
         <div className="mt-5 rounded-lg border border-dashed border-border bg-muted/30 p-4 text-center text-xs text-muted-foreground">
           本次会话还没本地上传过技能。上传并解析后，识别出来的 skill 会出现在这里。

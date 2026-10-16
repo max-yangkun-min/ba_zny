@@ -29,8 +29,6 @@ func TestTransportPolicyHealthyBodyProgressHasNoTotalDeadline(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				attempts.Add(1)
 				_, _ = io.Copy(io.Discard, r.Body)
-				// The first complete SSE frame or JSON document arrives after
-				// the budget. Only raw body reads can keep the request alive.
 				ticker := time.NewTicker(50 * time.Millisecond)
 				defer ticker.Stop()
 				chunk := (len(body) + 11) / 12
@@ -58,7 +56,7 @@ func TestTransportPolicyHealthyBodyProgressHasNoTotalDeadline(t *testing.T) {
 			message, err := New().Complete(ctx, req, nil)
 			wantAttempts := int32(1)
 			if mode == "JSON-fallback" {
-				wantAttempts = 2 // Existing explicit non-stream fallback.
+				wantAttempts = 2
 			}
 			if err != nil || message.Content != content || attempts.Load() != wantAttempts || time.Since(started) <= timeout {
 				t.Fatalf("healthy %s stream was limited: message=%+v err=%v attempts=%d elapsed=%v", mode, message, err, attempts.Load(), time.Since(started))
@@ -227,7 +225,7 @@ func TestTransportPolicyParentCancellationWinsInactivity(t *testing.T) {
 	attempts := 0
 	client.HTTP.Transport = policyRoundTripper(func(r *http.Request) (*http.Response, error) {
 		attempts++
-		<-r.Context().Done() // Let the inactivity watchdog fire first.
+		<-r.Context().Done()
 		cancel()
 		return nil, r.Context().Err()
 	})

@@ -19,9 +19,6 @@ func markQueueRequestContext(workspace, sid, request string) error {
 	return updateQueueRequestContext(workspace, sid, request, true)
 }
 
-// Channel Context is server-private metadata, never a sandbox mount. Use the
-// same global lifecycle and per-directory locks as Python's SessionManager.
-// Database changes commit before acquiring these file locks.
 func updateQueueRequestContext(workspace, sid, request string, queued bool) error {
 	if sid == "" || sid == "." || sid == ".." || strings.ContainsAny(sid, "/\\") {
 		return errors.New("invalid session ID")
@@ -74,7 +71,6 @@ func updateQueueRequestContext(workspace, sid, request string, queued bool) erro
 		return err
 	}
 	var value map[string]json.RawMessage
-	// Validated channel payloads are below 256 KiB; leave room for JSON escaping.
 	err = json.NewDecoder(io.LimitReader(file, 1<<20)).Decode(&value)
 	file.Close()
 	if err != nil {
@@ -127,8 +123,6 @@ func queueRequestContextExists(workspace, sid, request string) (bool, error) {
 	return err == nil, err
 }
 
-// Runs after consumption commits and releases SQL locks. Most sessions have
-// no channel Context; avoid loading their histories at all.
 func cleanupTerminalQueueContexts(workspace, sid string) error {
 	if sid == "" || sid == "." || sid == ".." || strings.ContainsAny(sid, "/\\") {
 		return errors.New("invalid session ID")

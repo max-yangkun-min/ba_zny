@@ -1,4 +1,3 @@
-// Test-only bridge for Python/Go encryption interoperability.
 package main
 
 import (

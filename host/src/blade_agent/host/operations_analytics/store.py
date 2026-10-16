@@ -77,7 +77,7 @@ def parse_analysis_yaml(raw: str) -> ParsedAnalysis:
     result = ParsedAnalysis()
     try:
         document = yaml.safe_load(raw)
-    except Exception as exc:  # yaml scanner/parser errors
+    except Exception as exc:
         result.fatal_error = f"YAML 解析失败: {exc}"
         return result
     if not isinstance(document, dict):
@@ -142,9 +142,6 @@ class OperationsAnalyticsStore:
         self._runner_waiters_present = False
 
     def _waiter_backed(self, session):
-        # Runner schema can be prepared after this store is constructed. Cache
-        # only its presence; standalone store users need no runner table. This
-        # check is not on the heartbeat path.
         if not self._runner_waiters_present:
             self._runner_waiters_present = sa.inspect(session.connection()).has_table("session_run_waiters")
         if not self._runner_waiters_present:
@@ -163,15 +160,12 @@ class OperationsAnalyticsStore:
         current = now or _now()
         started = _iso(current)
         with self._sessionmaker() as session:
-            # The unique lease key makes the write itself the arbitration point.
             active = session.scalar(sa.select(OpsBatch).where(OpsBatch.lease_key == LEASE_KEY))
             if active is not None:
                 expires = datetime.fromisoformat(str(active.lease_expires_at))
                 if expires > current:
                     return None
                 if session.scalar(sa.select(self._waiter_backed(session)).where(OpsBatch.id == active.id)):
-                    # A timed-out lease does not prove the runner stopped. Keep
-                    # exclusivity until its terminal settlement clears the key.
                     return None
                 active.status = "interrupted"
                 active.finished_at = started
@@ -322,20 +316,17 @@ class OperationsAnalyticsStore:
 
     def ingest_yaml(self, batch_id: str, raw: str, *, source_path: Path | None = None, connection: sa.Connection | None = None) -> ParsedAnalysis:
         parsed = parse_analysis_yaml(raw)
-        # An externally owned transaction is never committed or rolled back here.
         session_scope = (sa.orm.Session(bind=connection, join_transaction_mode="rollback_only")
                          if connection is not None else self._sessionmaker())
         with session_scope as session:
             batch = session.get(OpsBatch, batch_id)
             if batch is None:
                 raise KeyError(batch_id)
-            batch.result_yaml = raw  # retain even when parsing fails
+            batch.result_yaml = raw
             batch.parse_error = parsed.fatal_error or ("字段类型错误: " + ", ".join(parsed.errors) if parsed.errors else None)
             if parsed.fatal_error:
                 session.flush() if connection is not None else session.commit()
                 return parsed
-            # A submitted file may be retried. Clear this batch's projection
-            # first so the retry is idempotent (other batches remain intact).
             issue_ids = sa.select(OpsIssue.id).where(OpsIssue.batch_id == batch_id)
             session.execute(sa.delete(OpsIssueSession).where(OpsIssueSession.issue_id.in_(issue_ids)))
             session.execute(sa.delete(OpsIssue).where(OpsIssue.batch_id == batch_id))

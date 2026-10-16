@@ -62,8 +62,6 @@ func newRoomFilesGetCmd() *cobra.Command {
 			}
 			target := out
 			if target == "" {
-				// 默认落在当前目录、同名。协同文件名是平面的（服务端已规范化），
-				// 不会带路径分隔符，所以这里不会写到工作区外面去。
 				target = filepath.Base(args[0])
 			}
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {

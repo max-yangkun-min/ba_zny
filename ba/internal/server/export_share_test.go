@@ -453,8 +453,6 @@ func TestExportValidatesProjectSolutionSnapshotBeforeWritingZip(t *testing.T) {
 		return response, nil
 	}
 
-	// A required project snapshot must be rejected before the ZIP response is
-	// started when even the manifest is absent.
 	response, _ := request()
 	if response.Code != http.StatusBadRequest {
 		t.Fatalf("missing manifest status=%d body=%s", response.Code, response.Body.String())
@@ -619,8 +617,6 @@ func TestExportAllowsBuiltinProjectWithoutPersistedSolutionSnapshot(t *testing.T
 }`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// An older generation still exports: the importer re-syncs built-in
-	// managed skills to the current image before validating them.
 	resp = httptest.NewRecorder()
 	h.export(resp, req)
 	if resp.Code != http.StatusOK {

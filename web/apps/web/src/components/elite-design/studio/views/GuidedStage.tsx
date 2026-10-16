@@ -24,18 +24,14 @@ interface Props {
   onNextView?: () => void
 }
 
-// 演示模式的中央舞台：自动播放 + overlay + 底部进度条。
 export function GuidedStage({ spec, mode, storyIds, showAssumptions, moduleIds, stepMs, subtitleFs, autoPlay, showBottom = true, onToggleBottom, onPlayingChange, onExport, onNextView }: Props) {
   const [picked, setPicked] = useState<Assumption | null>(null)
   const demo = useDemo(spec, mode, storyIds, moduleIds, stepMs, autoPlay)
 
-  // 把播放状态上报给上层，用于固化到 URL
   useEffect(() => {
     onPlayingChange?.(demo.playing)
   }, [demo.playing, onPlayingChange])
 
-  // 键盘快捷键：空格 播放/暂停，← → 上一步/下一步（在输入框里打字时不触发）。
-  // 同时挂到 window 和原型 iframe 内文档上——否则焦点落在原型里时按键收不到。
   const handleKey = useCallback(
     (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null
@@ -64,7 +60,6 @@ export function GuidedStage({ spec, mode, storyIds, showAssumptions, moduleIds, 
   const screenAssumptions = spec.assumptions.filter((a) => a.screenId === demo.screenId)
   const activeAssumptionId = demo.current?.assumptionId
 
-  // 默认只显示干净原型；开始播放（或已推进）后才叠加演示 overlay
   const active = demo.playing || demo.index > 0
 
   const markers =
@@ -135,9 +130,6 @@ export function GuidedStage({ spec, mode, storyIds, showAssumptions, moduleIds, 
 
       {showBottom && (
         <div className="demo-bottom">
-          {/* 左侧信息固定占位：故事名、页面名和步数都会随播放变长变短，直接放进
-              flex 行里会把后面的播放按钮一起推着走，用户瞄准时按钮已经挪开了。
-              这里给信息区一个与内容无关的宽度，长了就省略，播放按钮的横坐标恒定。 */}
           <div className="demo-bottom-info">
             {mode === 'story' && demo.current?.storyName && (
               <span className="story-chip">

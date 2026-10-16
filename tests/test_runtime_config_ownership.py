@@ -38,7 +38,6 @@ def test_python_workspace_process_dotenv_precedence(
         monkeypatch.setenv("WORKSPACE_PATH", process)
     env_file = tmp_path / ".env"
     env_file.write_text(f"WORKSPACE_PATH={dotenv}\n", encoding="utf-8")
-    # Use the same dotenv entry point/options as the existing Python settings.
     load_dotenv(env_file)
     resolved = app_module._resolve_repo_relative_path(
         os.environ.get("WORKSPACE_PATH"), default_relative="workspace",
@@ -65,7 +64,6 @@ def test_python_workspace_expands_existing_path_forms(tmp_path, monkeypatch, con
     ids=["default", "empty-is-explicit", "explicit"],
 )
 async def test_python_to_go_transport_url_is_constructor_owned(base, expected):
-    # Construction and cleanup only; no request or network connection is made.
     client = runner_client.RunnerInternalClient() if base is None else runner_client.RunnerInternalClient(base)
     try:
         assert client.base_url == expected

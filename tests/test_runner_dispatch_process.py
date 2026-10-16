@@ -20,7 +20,6 @@ from blade_agent.server.runner_dispatch import ChatInput, submit_run
 
 def _query_worker(workspace, pipe):
     service_auth.configure(Path(workspace))
-    # This worker has never received the request environment.
     engine = SimpleNamespace(
         get_session=lambda _: SimpleNamespace(user_id="alice", session_env={}),
         _resolve_session_user_id=lambda _: "alice",
@@ -79,7 +78,6 @@ def test_real_redis_separate_workers_and_go_decrypt(tmp_path):
     try:
         address = subprocess.check_output(["docker", "port", container, "6379"], text=True).strip()
         redis_url = "redis://" + address
-        # Redis readiness is bounded; no fixed host ports or arbitrary long sleeps.
         import redis
         client = redis.from_url(redis_url)
         deadline = time.monotonic() + 5

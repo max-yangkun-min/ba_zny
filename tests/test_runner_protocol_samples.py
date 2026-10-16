@@ -18,8 +18,6 @@ SAMPLES = Path(__file__).resolve().parents[1] / "ba/internal/runner/testdata"
 
 def test_previous_query_input_sample() -> None:
     sample = json.loads((SAMPLES / "protocol_previous.json").read_text())
-    # Pydantic is the real server request parser. False and optional fields
-    # must survive rather than being replaced by a default or dropped.
     lookup = RunLookup.model_validate(sample["lookup"])
     assert lookup.input is not None
     assert lookup.input.model_dump() == sample["lookup"]["input"]
@@ -73,7 +71,6 @@ def test_go_log_samples_in_python_history(version: str, tmp_path: Path) -> None:
     history_file = history_dir / "session.jsonl"
     history_file.write_text("".join(json.dumps(record) + "\n" for record in sample["records"]))
     store = JsonlHistoryStore(tmp_path)
-    # Controls are intentionally hidden from the conversation projection.
     visible = store.entries()
     expected_messages = [record for record in sample["records"] if record["kind"] == "message"]
     assert [entry["message"] for entry in visible] == [entry["message"] for entry in expected_messages]

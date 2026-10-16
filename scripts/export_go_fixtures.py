@@ -134,8 +134,6 @@ def redact(value: Any, *, workspace: Path, strict: bool = False) -> Any:
             key_text = str(key)
             output_key = "<redacted>" if strict and PROVIDER_TOKEN.search(key_text) else key
             if strict and key_text.lower() in STRUCTURAL_KEYS:
-                # Preserve protocol shape, but never trust a retained value
-                # (nested objects still recurse through the same policy).
                 if isinstance(item, str):
                     result[output_key] = _redact_structural_string(key_text, item, workspace)
                 else:
@@ -164,7 +162,6 @@ def redact(value: Any, *, workspace: Path, strict: bool = False) -> Any:
                 return "<redacted>"
             return _dump_json(redact(parsed, workspace=workspace, strict=strict), ensure_ascii=False, sort_keys=True)
         except json.JSONDecodeError:
-            # Ordinary logs may not be JSON; sanitize them as free text below.
             pass
 
         decoder = json.JSONDecoder(parse_int=_RawNumber, parse_float=_RawNumber)
@@ -197,8 +194,6 @@ def redact(value: Any, *, workspace: Path, strict: bool = False) -> Any:
         text = URL_CREDENTIAL.sub(lambda match: f"{match.group('prefix')}<redacted>@", text)
         text = EMAIL_ADDRESS.sub("<redacted-email>", text)
         credential_redacted = text != credential_before
-        # A quote/value left after a replacement indicates malformed or
-        # escaped quoting; do not preserve any surrounding untrusted text.
         if credential_redacted and re.search(r"<redacted>[\"'][A-Za-z0-9_./+=-]", text):
             return "<redacted>"
         if credential_redacted:
@@ -209,9 +204,6 @@ def redact(value: Any, *, workspace: Path, strict: bool = False) -> Any:
             text,
         ):
             return text
-        # Free-form history/tool content is untrusted.  If credential
-        # semantics remain after the structured/known-format passes, retain
-        # no surrounding text: a blacklist cannot prove the value is safe.
         if strict:
             return "<redacted>"
         if re.search(
@@ -357,7 +349,6 @@ def export_fixture(workspace: Path, session_ids: list[str], destination: Path) -
                 )
             target = destination / "sessions" / session_id / ".blade" / "history"
             files.extend(_copy_tree(source, target, workspace, f"sessions/{session_id}/.blade/history/"))
-            # Also support the legacy location while it is still readable.
             legacy_history = workspace / session_id / ".agent" / "session.jsonl"
             if legacy_history.is_file() or legacy_history.is_symlink():
                 for component in [workspace / session_id, workspace / session_id / ".agent", legacy_history]:

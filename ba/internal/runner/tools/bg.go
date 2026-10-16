@@ -93,12 +93,9 @@ func (d *Dispatcher) bgBash(ctx context.Context, args map[string]any) loop.ToolR
 		"cwd": cwd, "run_nonce": nonce, "owner": nil,
 		"log_path":   filepath.ToSlash(filepath.Join(d.spec.BgContainerRoot, taskID, "combined.log")),
 		"created_at": float64(time.Now().UnixNano()) / 1e9}
-	// Resource references share the background task's durable lifetime. Only
-	// identifiers are stored here; the environment can contain credentials.
 	resources := map[string]string{
 		"context_snapshot_id": strings.TrimSuffix(path.Base(env["BLADE_APP_CONTEXT_FILE"]), ".json"),
 	}
-	// Python resolves the internal app-bin marker into PATH before tool setup.
 	for _, bin := range strings.Split(env["PATH"], ":") {
 		parent := path.Dir(bin)
 		if path.Base(bin) == "bin" && path.Base(path.Dir(parent)) == "generations" && path.Base(path.Dir(path.Dir(parent))) == "app-cli" {
@@ -114,8 +111,6 @@ func (d *Dispatcher) bgBash(ctx context.Context, args map[string]any) loop.ToolR
 	if err := writeBackgroundFile(taskRoot, "cmd.sh", []byte(command), 0700); err != nil {
 		return toolError("无法保存后台任务")
 	}
-	// The monitor runs in the sandbox beside the wrapper. It keeps the log
-	// bound active after the parent chat ends or the server is restarted.
 	monitor := backgroundBudgetScript(d.spec.BgContainerRoot, taskID, nonce)
 	if err := writeBackgroundFile(taskRoot, "budget.sh", []byte(monitor), 0700); err != nil {
 		return toolError("无法保存后台任务")
@@ -138,8 +133,6 @@ func (d *Dispatcher) bgBash(ctx context.Context, args map[string]any) loop.ToolR
 	env["BLADE_BG_ROOT"] = d.spec.BgContainerRoot
 	result, err := d.execution.Execute(ctx, execution.Command{Text: launch, CWD: cwd, Env: env, Timeout: 10 * time.Second}, nil)
 	if err != nil || result.ExitCode == nil {
-		// The wrapper may already be running. The control files are needed
-		// to observe its eventual result after an uncertain launch response.
 		created = true
 		return loop.ToolResult{Interrupted: true}
 	}

@@ -37,9 +37,6 @@ func WithRunnerQueueSettlement(c consumer.Consumer, broadcast ...func(context.Co
 				_ = json.Unmarshal(entry.Extra["run_id"], &run)
 				_ = json.Unmarshal(entry.Extra["origin_socket_id"], &origin)
 				_ = json.Unmarshal(entry.Extra["headless"], &headless)
-				// Prepared queue inputs settle through their own durable
-				// receipt. Legacy raw sends still need their request-scoped
-				// error notification when no Python observer remains.
 				if request != "" && origin != "" && command == "" && !headless {
 					if err := broadcast[0](ctx, "system:error", origin, map[string]any{"session_id": sid, "chat_run_id": run, "client_request_id": request, "message": "会话状态已变化，消息未能开始，请重试"}); err != nil {
 						return err

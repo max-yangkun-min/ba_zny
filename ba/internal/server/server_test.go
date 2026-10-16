@@ -161,8 +161,6 @@ func TestSessionRoutesOwnQueriesAndKeepSpecialPathsOnFallback(t *testing.T) {
 		{name: "session import special route", method: http.MethodGet, path: "/api/sessions/import", want: false},
 		{name: "session import preview special route", method: http.MethodGet, path: "/api/sessions/preview-import", want: false},
 		{name: "skill data special route", method: http.MethodGet, path: "/api/sessions/with-skill-data", want: false},
-		// 定位请求也归 Go：带 from_entry_id 的切片与校验已搬进 Go handler，
-		// 不再按查询串分流给 Python。
 		{name: "turns default page", method: http.MethodGet, path: "/api/sessions/session-1/turns?limit=2", want: true},
 		{name: "turns older page", method: http.MethodGet, path: "/api/sessions/session-1/turns?before=t2", want: true},
 		{name: "turns locate", method: http.MethodGet, path: "/api/sessions/session-1/turns?from_entry_id=t2", want: true},
@@ -207,7 +205,6 @@ func TestRouterServesTurnsLocateInGo(t *testing.T) {
 			t.Fatalf("locate request %s must be owned by Go", uri)
 		}
 	}
-	// 直接走 router（不走 nginx）时，定位请求不该落到 Python 回退上。
 	rec := httptest.NewRecorder()
 	router(proxy).ServeHTTP(
 		rec,
@@ -233,9 +230,6 @@ func TestRunRouteSnapshotDoesNotMutateGlobalDeclarations(t *testing.T) {
 			t.Fatalf("global route %q received a handler from local snapshot", candidate.path)
 		}
 	}
-	// Deep-copying method/exclusion slices matters as much as copying the
-	// outer structs: a later per-run filter or handler setup must not alter the
-	// declarations used by another server instance.
 	if len(active) > 0 {
 		active[0].methods = append(active[0].methods, "PATCH")
 		if len(routes[0].methods) == len(active[0].methods) {
@@ -282,8 +276,6 @@ func TestNginxLocationRendersSessionPatterns(t *testing.T) {
 	if err != nil || got != want {
 		t.Fatalf("detail location=%q err=%v want %q", got, err, want)
 	}
-	// The generic helper remains useful for unnamed routes and must not inherit
-	// session-specific exclusions.
 	got, err = nginxLocation(sessionDetailPath)
 	if err != nil || got != `location ~ ^/api/sessions/[^/]+/?$` {
 		t.Fatalf("generic location=%q err=%v", got, err)
@@ -320,8 +312,6 @@ func TestGenerateNginxMapsUsesHttpContextAndMethodFallback(t *testing.T) {
 	if strings.Contains(output, " if (") || strings.Contains(output, "proxy_pass http://blade_agent_go") {
 		t.Fatalf("map output contains server-context dispatch: %s", output)
 	}
-	// 兜底目标一旦退回成写死的 upstream 名，多 worker 部署下创建会话等请求会重新
-	// 钉在主 worker 上，而配置本身仍然合法、nginx 也不报错（#2756）。
 	if strings.Contains(output, "blade_agent_uvicorn") {
 		t.Fatalf("map output pins a single worker upstream: %s", output)
 	}
@@ -329,8 +319,6 @@ func TestGenerateNginxMapsUsesHttpContextAndMethodFallback(t *testing.T) {
 
 func TestGenerateNginxRoutesServesTurnsLocateThroughMethodMap(t *testing.T) {
 	turns := routeByName(t, "sessions_turns")
-	// 定位搬进 Go 后，这条路由不再需要按查询串分流的专用变量：
-	// default 分支的用途就剩"方法不匹配时回落 Python"。
 	upstream := nginxUpstreamVariable(turns)
 	if upstream != "$ba_get" {
 		t.Fatalf("turns upstream=%q want the shared method map", upstream)
@@ -344,7 +332,6 @@ func TestGenerateNginxRoutesServesTurnsLocateThroughMethodMap(t *testing.T) {
 		t.Fatalf("turns location does not proxy through $ba_get: %s", locations)
 	}
 
-	// 生成物里不应再出现任何 $args 分流的 map：唯一的使用者就是定位。
 	maps := captureStdout(t, generateNginxMaps)
 	if strings.Contains(maps, "$ba_sessions_turns") {
 		t.Fatalf("generated maps still route turns by query string:\n%s", maps)
@@ -491,7 +478,6 @@ func TestRouterBlocksDisabledPublicSharingBeforeFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// This is the same snapshot Run builds when BLADE_PUBLIC_SHARING is off.
 	h := routerWithRoutesPolicy(filterPublicSharingRoutes(cloneRoutes(routes)), proxy, true)
 	for _, tc := range []struct {
 		method, path string
@@ -554,7 +540,6 @@ func TestRouterServesSiteVisitsBeforeFallbackAndAuthentication(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer service.Close()
-	// This is the same composition Run builds around the business gateway.
 	h := gatewayCORS(visits.Gateway(service, routerWithRoutes(cloneRoutes(routes), proxy)))
 
 	for _, tc := range []struct {
@@ -563,7 +548,6 @@ func TestRouterServesSiteVisitsBeforeFallbackAndAuthentication(t *testing.T) {
 	}{
 		{http.MethodPost, "/api/site-visits", http.StatusAccepted},
 		{http.MethodPost, "/api/site-visits/", http.StatusAccepted},
-		// No login cookie, and an unrelated one the endpoint must ignore.
 		{http.MethodGet, "/api/site-visits", http.StatusOK},
 		{http.MethodPut, "/api/site-visits", http.StatusMethodNotAllowed},
 		{http.MethodOptions, "/api/site-visits", http.StatusMethodNotAllowed},
@@ -580,8 +564,6 @@ func TestRouterServesSiteVisitsBeforeFallbackAndAuthentication(t *testing.T) {
 		t.Fatalf("the statistics endpoint reached the Python fallback %d times", got)
 	}
 
-	// The fallback still answers what it owns, so the assertions above prove the
-	// dispatch order rather than a server that never proxies anything.
 	response := httptest.NewRecorder()
 	h.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/unmigrated-route", nil))
 	if response.Code != http.StatusOK || calls.Load() != 1 {
@@ -633,9 +615,6 @@ func TestWorkspaceRouteValuesDecodeWildcardWithoutReinterpretingSession(t *testi
 
 func TestWorkspaceRouteValuesPreserveAbsoluteWildcardFromServeMux(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/sessions/s1/ls/root/%E6%96%87%E6%A1%A3", nil)
-	// This is the value net/http's wildcard matcher exposes after decoding an
-	// encoded slash; SetPathValue avoids its canonical-path redirect while
-	// testing the handler boundary directly.
 	req.SetPathValue("session_id", "s1")
 	req.SetPathValue("workspace_path", "/root/文档")
 	session, tail := routeValues(req, "workspace_path")
@@ -1231,7 +1210,7 @@ func TestWorkspaceWildcardRouteBoundaries(t *testing.T) {
 			name:    "rename path slash is not an alias",
 			pattern: "/api/sessions/{session_id}/files/{file_path...}/rename",
 			path:    "/api/sessions/s1/files/docs/rename/",
-			matched: true, // routeMatch captures it; routeMatches applies slash policy.
+			matched: true,
 			key:     "file_path",
 			value:   "docs",
 		},
@@ -1287,9 +1266,6 @@ func TestWorkspaceRouteTrailingSlashAliases(t *testing.T) {
 }
 
 func TestWorkspaceActionTrailingSlashDispatchesByMethod(t *testing.T) {
-	// The action location in nginx also receives the generic file methods. Go
-	// must then preserve the file-path interpretation for those methods while
-	// applying FastAPI's redirect-slashes behavior to POST actions.
 	table := cloneRoutes(routes)
 	var genericCalls, actionCalls int
 	for i := range table {

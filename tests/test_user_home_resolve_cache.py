@@ -28,20 +28,20 @@ def test_failure_is_negatively_cached(monkeypatch):
         rt._resolve_user_home_host_path(session)
     with pytest.raises(rt.UserHomeUnavailableError):
         rt._resolve_user_home_host_path(session)
-    assert calls == ["u1"]  # 第二次走负缓存，不再打 blade-os
+    assert calls == ["u1"]
 
 
 def test_success_is_not_negatively_cached(monkeypatch, tmp_path):
     """成功不进本模块缓存（正结果归 SessionManager），且清掉遗留的失败标记。"""
     monkeypatch.setenv("BLADE_SERVICE_OS_URL", "http://blade-os")
     rt._user_home_fail_cache.clear()
-    rt._user_home_fail_cache["u2"] = 0.0  # 预置一个已过期的失败标记（monotonic 恒 > 0）
+    rt._user_home_fail_cache["u2"] = 0.0
 
     monkeypatch.setattr(rt, "_resolve_user_home_uncached", lambda *a: tmp_path)
     session = SimpleNamespace(user_id="u2")
 
     assert rt._resolve_user_home_host_path(session) == tmp_path
-    assert "u2" not in rt._user_home_fail_cache  # 成功后过期的失败标记被清除
+    assert "u2" not in rt._user_home_fail_cache
 
 
 def test_no_base_url_returns_none_without_resolving(monkeypatch):
@@ -57,7 +57,7 @@ def test_no_base_url_returns_none_without_resolving(monkeypatch):
 
     monkeypatch.setattr(rt, "_resolve_user_home_uncached", fake)
     assert rt._resolve_user_home_host_path(SimpleNamespace(user_id="u3")) is None
-    assert called is False  # 未配 blade-os 时直接返回，不触发解析或缓存
+    assert called is False
 
 
 def test_transient_not_found_is_retried(monkeypatch, tmp_path):

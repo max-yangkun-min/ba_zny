@@ -160,7 +160,6 @@ def test_verify_protected_passes_when_only_excluded_sources_remain(
     pkg.mkdir(parents=True)
     (root / "host/src").mkdir(parents=True)
     (root / "server/src").mkdir(parents=True)
-    # Only an excluded bootstrap source and a compiled extension remain.
     (pkg / "__init__.py").write_text("", encoding="utf-8")
     (pkg / "events.cpython-312-x86_64-linux-gnu.so").write_text("", encoding="utf-8")
 

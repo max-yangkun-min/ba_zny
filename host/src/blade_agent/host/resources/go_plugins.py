@@ -58,8 +58,6 @@ class GoPluginPublisher:
         try:
             await self.request("prepare-catalog", {"session_id": session_id, "source": name})
         except (ValueError, OSError, httpx2.HTTPError):
-            # Metadata discovery must not block installation of independent Skills
-            # or filling in configuration. Search reports the missing directory.
             logger.warning("plugin tool catalog preparation unavailable: %s", name, exc_info=True)
 
 

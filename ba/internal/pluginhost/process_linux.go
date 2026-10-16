@@ -36,7 +36,6 @@ func Child(cwd, command string, args []string) error {
 			return err
 		}
 	}
-	// These paths are plugin-controlled; create them only after dropping privileges.
 	for _, dir := range []string{os.Getenv("HOME"), os.Getenv("TMPDIR")} {
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			return err

@@ -13,11 +13,6 @@ import pytest
 from blade_agent.host.memory import MemoryStore
 
 
-# ---------------------------------------------------------------------------
-# Fixtures
-# ---------------------------------------------------------------------------
-
-
 @pytest.fixture
 def memory_store() -> MemoryStore:
     conn = sqlite3.connect(":memory:")
@@ -36,11 +31,6 @@ def _set_field(store: MemoryStore, mem_id: int, **kwargs: object) -> None:
             vals,
         )
         store._conn.commit()
-
-
-# ---------------------------------------------------------------------------
-# MemoryStore CRUD
-# ---------------------------------------------------------------------------
 
 
 def test_memory_lifecycle_preserves_fields_and_partial_updates(
@@ -234,7 +224,6 @@ class TestUserOverride:
         )
         assert any(c["id"] == mid for c in viewer_candidates)
 
-        # 对没手动开过的第三个用户毫无影响，仍是默认禁用。
         other_candidates = memory_store.list_active_memory_candidates(
             user_id="someone-else",
             scope="biz_role",
@@ -264,7 +253,6 @@ class TestUserOverride:
         mid = self._add_shared(memory_store, owner_user_id="author")
         memory_store.set_user_override(mid, "viewer", False)
 
-        # 订阅生效：viewer 能搜到。
         before = memory_store.list_active_memory_candidates(
             user_id="viewer",
             scope="biz_role",
@@ -273,7 +261,6 @@ class TestUserOverride:
         )
         assert any(c["id"] == mid for c in before)
 
-        # 作者禁用自己的贡献。
         memory_store.update(mid, user_id="author", disabled=1)
 
         after = memory_store.list_active_memory_candidates(
@@ -284,7 +271,6 @@ class TestUserOverride:
         )
         assert not any(c["id"] == mid for c in after)
 
-        # 作者自己看到的也是禁用（不受自己覆盖影响，作者没有覆盖这回事）。
         author_view = memory_store.get_visible(
             mid, user_id="author", shared_scopes=("biz_role",)
         )
@@ -294,7 +280,6 @@ class TestUserOverride:
         mid = self._add_shared(memory_store)
         memory_store.set_user_override(mid, "viewer", False)
 
-        # 所有者视角（get，owner-only 语义）拿到的仍是原始未禁用状态。
         owner_view = memory_store.get(mid, user_id="owner")
         assert owner_view["disabled"] is False or owner_view["disabled"] == 0
 
@@ -303,21 +288,18 @@ class TestUserOverride:
     ):
         mid = self._add_shared(memory_store, owner_user_id="author")
 
-        # 没手动开过：默认禁用。
         viewer_view = memory_store.get_visible(
             mid, user_id="viewer", shared_scopes=("biz_role",)
         )
         assert viewer_view is not None
         assert bool(viewer_view["disabled"]) is True
 
-        # 作者本人：默认启用。
         author_view = memory_store.get_visible(
             mid, user_id="author", shared_scopes=("biz_role",)
         )
         assert author_view is not None
         assert bool(author_view["disabled"]) is False
 
-        # 手动开过的用户：启用，且只影响这个用户自己。
         memory_store.set_user_override(mid, "viewer", False)
         viewer_view_after = memory_store.get_visible(
             mid, user_id="viewer", shared_scopes=("biz_role",)
@@ -354,7 +336,6 @@ class TestUserOverride:
     ):
         mid = self._add_shared(memory_store, owner_user_id="author")
 
-        # 默认对 viewer 禁用，所以出现在 disabled 过滤里，不出现在 active 里。
         items, total = memory_store.list_page(
             "viewer",
             include_all_users=False,
@@ -373,7 +354,6 @@ class TestUserOverride:
         )
         assert total_active == 0
 
-        # 手动开启后反过来。
         memory_store.set_user_override(mid, "viewer", False)
         _items, total_active_after = memory_store.list_page(
             "viewer",
@@ -392,7 +372,6 @@ class TestUserOverride:
         （见 #1677 review）。"""
         mid = self._add_shared(memory_store, owner_user_id="author")
 
-        # viewer 没 opt-in：include_all_users=True 时仍应该被算作"活跃"。
         items, total = memory_store.list_page(
             "viewer",
             include_all_users=True,
@@ -404,7 +383,6 @@ class TestUserOverride:
         assert items[0]["id"] == mid
         assert bool(items[0]["disabled"]) is False
 
-        # 作者真的禁用了：include_all_users=True 下应该消失。
         memory_store.update(mid, user_id="author", disabled=1)
         items_after, total_after = memory_store.list_page(
             "viewer",
@@ -432,20 +410,17 @@ class TestUserOverride:
             owner="frontend-design",
         )
 
-        # viewer 没 opt-in：不该被注入。
         skill_memories, _general = memory_store.list_for_injection(
             user_id="viewer", skill_name="frontend-design", limit=20
         )
         assert not any(m["id"] == mid for m in skill_memories)
 
-        # viewer opt-in 之后：应该被注入。
         memory_store.set_user_override(mid, "viewer", False)
         skill_memories_after, _general2 = memory_store.list_for_injection(
             user_id="viewer", skill_name="frontend-design", limit=20
         )
         assert any(m["id"] == mid for m in skill_memories_after)
 
-        # 对没 opt-in 过的第三个用户毫无影响。
         skill_memories_other, _general3 = memory_store.list_for_injection(
             user_id="someone-else", skill_name="frontend-design", limit=20
         )

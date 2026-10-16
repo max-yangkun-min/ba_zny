@@ -71,7 +71,6 @@ export function SessionsConsolePage() {
   const [rotate, setRotate] = useState(false)
   const [hover, setHover] = useState(false)
   const [anonymous, setAnonymous] = useState(false)
-  // 用 state 持有根节点：既用于请求全屏，也要作为下拉弹层的挂载点喂给 PortalContainerProvider。
   const [root, setRoot] = useState<HTMLElement | null>(null)
   const [, navigate] = useLocation()
   const effectiveMode = admin ? mode : "list"
@@ -163,8 +162,6 @@ export function SessionsConsolePage() {
       }
     }
     const handleEscape = (e: KeyboardEvent) => {
-      // 下拉框打开时按 Esc 只关下拉框：Radix 关闭弹层时会 preventDefault，这里据此跳过，
-      // 与原生 select 的 Esc 不冒泡到页面一致。
       if (e.key === "Escape" && !e.defaultPrevented) {
         setPresentation(false)
       }
@@ -190,7 +187,6 @@ export function SessionsConsolePage() {
     try {
       await root?.requestFullscreen()
     } catch {
-      /* Fixed presentation layout also works without the browser fullscreen API. */
     }
   }
   return (

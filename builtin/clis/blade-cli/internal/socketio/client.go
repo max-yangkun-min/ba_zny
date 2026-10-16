@@ -1,5 +1,3 @@
-// Package socketio implements the small Engine.IO v4 / Socket.IO subset used by
-// Blade chat control. It reads chat controls from durable log envelopes and ignores token payloads.
 package socketio
 
 import (
@@ -216,8 +214,6 @@ func (c *Client) readLoop() {
 				select {
 				case c.events <- control:
 				default:
-					// A long history must not prevent reading the send receipt.
-					// The existing REST fallback reconciles an overflow.
 					c.reportError(errors.New("chat control backlog; query session history"))
 				case <-c.done:
 					return

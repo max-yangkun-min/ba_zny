@@ -5,7 +5,6 @@ import { type ReactNode, useId } from "react"
 import { OptionSelect, type SelectOption } from "./OptionSelect"
 import { OFF_MODE_NOTICES, THINKING_FORMAT_OFF_MODE, THINKING_OPTIONS } from "./model-config-logic"
 
-// 模型配置页的表单小件。
 
 export function CapabilityCard({
   label,
@@ -34,16 +33,11 @@ export function CapabilityCard({
   )
 }
 
-/** 轨道 38×22、滑块 16px 的开关外观（模型与 Provider 的启停共用）。 */
 const MODEL_SWITCH_CLASS =
   "flex h-[22px] w-[38px] shrink-0 rounded-full p-[3px] transition-colors data-[state=checked]:bg-primary data-[state=unchecked]:bg-swf-border-strong"
 const MODEL_SWITCH_THUMB_CLASS =
   "block h-4 w-4 rounded-full bg-white shadow-sm transition-transform data-[state=checked]:translate-x-4 data-[state=unchecked]:translate-x-0"
 
-/**
- * 整行可点的开关：说明文字与开关放在同一个 label 里，点行内任意位置都切换。
- * 行的外观（边框、尺寸）由 className 给出。
- */
 export function SwitchRow({
   checked,
   disabled,
@@ -186,12 +180,6 @@ export function ThinkingFormatField({
   const id = useId()
   const effective = THINKING_OPTIONS.find((item) => item.value === effectiveValue)
   const selected = THINKING_OPTIONS.find((item) => item.value === value)
-  // 所选格式决定了「关」是怎么关的，这里直接标出来，避免管理员以为
-  // 所有格式的关闭效果都一样。
-  //
-  // 优先用待保存的 value（管理员刚选的），只在 value 是 auto 时才回退到
-  // effectiveValue：后者在保存/重拉完成前仍是旧值，否则把 OpenRouter 改成
-  // 不发送开关时会继续显示旧的关闭方式。
   const offModeSource = value === "auto" ? effective?.value : value
   const effectiveOffMode =
     offModeSource && offModeSource !== "auto"

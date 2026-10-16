@@ -205,8 +205,6 @@ export function SessionBranchPicker({
                       side="right"
                       sideOffset={8}
                       className={cn(
-                        // z-[60]：这张图会被放进回溯弹层（z-50 且背景不透明），
-                        // 消息预览不抬到弹层之上就会被它的背景吃掉。
                         "z-[60] rounded-md border border-border bg-popover px-2 py-1 text-xs text-foreground shadow-md",
                         !node.isVirtual && node.isCurrent && "font-semibold",
                       )}
@@ -372,7 +370,6 @@ function buildEdgePath(fromX: number, fromY: number, toX: number, toY: number): 
     return `M ${fromX} ${fromY} L ${toX} ${toY}`
   }
 
-  // Branch line: horizontal from parent to child column, then vertical down
   const r = Math.min(5, Math.abs(toX - fromX), Math.abs(toY - fromY))
   const dx = toX > fromX ? 1 : -1
 

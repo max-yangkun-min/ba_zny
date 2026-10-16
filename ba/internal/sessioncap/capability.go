@@ -1,4 +1,3 @@
-// Package sessioncap authenticates link access to registered anonymous sessions.
 package sessioncap
 
 import (

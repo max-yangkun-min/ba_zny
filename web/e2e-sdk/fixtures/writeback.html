@@ -16,7 +16,6 @@
     const backend = new URLSearchParams(location.search).get("backend") || location.origin
     const el = document.createElement("blade-chat")
     el.setAttribute("base-url", backend)
-    // 关键：像 Vue 那样把自动创建的 id 回填成受控属性——曾导致会话被拆掉重连、消息消失
     el.addEventListener("blade-session-created", (e) => {
       el.setAttribute("session-id", e.detail.sessionId)
     })

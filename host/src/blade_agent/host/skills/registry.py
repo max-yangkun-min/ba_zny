@@ -15,8 +15,6 @@ import httpx
 
 from ..llm.config import get_ssl_verify
 
-# Re-exported (see `tests/test_skill_registry_stages.py`, `skills/__init__.py`
-# and `_engine_skills.py` — they still import these privates from `registry`).
 from ._types import ParallelMode, StageSpec, StepSpec  # noqa: F401
 from .frontmatter import (
     extract_parallel_modes as _extract_parallel_modes,  # noqa: F401
@@ -101,8 +99,6 @@ class SkillMeta:
         return tuple(ordered)
 
 
-
-
 async def read_host_skill_md(md_path: str) -> str:
     """读 ``source_kind="host"`` 技能的 SKILL.md。
 
@@ -151,7 +147,6 @@ class SkillRegistry:
 
     def _id_candidates(self, skill_name: str) -> list[str]:
         candidates = [skill_name]
-        # skill_registry 侧常为 ``org/skill``（如 ``data/gis-plot-demo``）；本地扫描得到的 skill_id 多为最后一层目录名
         if "/" in skill_name:
             basename = skill_name.rsplit("/", 1)[-1].strip()
             if basename and basename not in candidates:
@@ -159,11 +154,6 @@ class SkillRegistry:
         if "/" not in skill_name:
             candidates.append(f"{self._DEFAULT_ORG}/{skill_name}")
         return candidates
-
-
-
-
-
 
 
     def get_body(self, name: str, *, prefetched_content: str | None = None) -> str:
@@ -361,16 +351,9 @@ class SkillRegistry:
         提示截断，而不是静默丢掉第 limit+1 条起的技能（可能含已安装的）。
         未配置 registry / 缺少 token / 远程拒绝时返回空结果。
         """
-        # ok=False 表示"没拿到结果"（未配置/无凭证/请求失败），前端据此展示
-        # 可重试的错误态；不能让商店接口单独挂掉伪装成"空商店"。
         failed: dict[str, object] = {"skills": [], "total": 0, "ok": False}
         if not registry_enabled(self._registry_url) or not token:
             return failed
-        # Hub 给组织管理员的列表会并进「管理员可见」的本公司 skill（只读代管视图，
-        # 他的 PAT 装不了也下不了）；商店里只放他自己能装的。过滤后不够 limit
-        # 就接着往后翻，别让这些行占掉一页名额。
-        # ponytail: 最多翻 _STORE_MAX_PAGES 页，翻不完时 total 是上界；Hub 若支持按请求
-        # 排除 admin_view 可去掉翻页。
         try:
             visible: list[dict] = []
             hidden = 0
@@ -402,8 +385,6 @@ class SkillRegistry:
                     else offset + len(skills)
                 )
                 offset += len(skills)
-                # 凑够 limit 也接着翻完，把后面的只读行从 total 里扣掉，免得前端误报
-                # 「还有技能没显示」；目录超过 limit 才会多翻页
                 if not skills or offset >= total:
                     break
             return {
@@ -530,7 +511,6 @@ class SkillRegistry:
             source_dir=dir_path.resolve(),
             stages=stages,
             parallel_modes=parallel_modes,
-            # 扫目录时顺手记下(结果进会话目录缓存),/ 菜单取列表不必再逐个 stat
             has_flow=(dir_path / "flows" / "main.yaml").is_file(),
         )
 
@@ -618,9 +598,6 @@ class SkillRegistry:
             if not skill_id or skill_id in seen:
                 continue
             seen.add(skill_id)
-            # 以安装（star）为准。preinstalled 只是"平台预置精选"标记，预置
-            # 技能可被卸载；卸载后 use 链路 installed_only=True 只能拿到占位
-            # SKILL.md，必须重装——把 preinstalled 并进来会让智能体跳过安装。
             installed = bool(item.get("is_installed"))
             raw_score = item.get("score", 0.0)
             score = float(raw_score) if isinstance(raw_score, int | float) else 0.0
@@ -694,8 +671,6 @@ class SkillRegistry:
                 encoded_path = quote(candidate, safe="/")
                 response = httpx.get(
                     f"{self._registry_url}/api/skills/{encoded_path}",
-                    # installed_only：仅 agent 可达的 REST get 端点传 true，没装回提示
-                    # 文本（get 只返文本、不落盘，无缓存/绑定副作用）。系统/默认 false。
                     params={"installed_only": "true"} if installed_only else None,
                     headers=_registry_auth_headers(registry_token),
                     timeout=10,

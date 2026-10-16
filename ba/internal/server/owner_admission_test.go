@@ -50,9 +50,6 @@ func TestSessionRoutingSharesGlobalBudgetAndReleasesFullResponse(t *testing.T) {
 			defer ownerA.Close()
 			endpoint, _ := url.Parse(ownerA.URL)
 			handler := routerWithSessionAdmission([]route{{path: "/api/sessions/{session_id}/work", methods: []string{"GET"}, handler: blocking}}, newCORSStrippingReverseProxy(endpoint), false)
-			// 按当前 ordinary 预算填满，不写死数量：预算变了的话，写死的循环数
-			// 不再能撞到上限，测试会以超时而不是断言失败收场。缓冲必须同尺寸：
-			// 响应结束时往里写，缓冲满了会把请求本身堵死。
 			ordinaryBudget := admission.OrdinaryTotal()
 			completed := make(chan struct{}, ordinaryBudget)
 			source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -90,10 +87,9 @@ func TestSessionRoutingSharesGlobalBudgetAndReleasesFullResponse(t *testing.T) {
 					t.Fatalf("request %d status=%d (local must not charge twice)", i, resp.StatusCode)
 				}
 			}
-			// Overflow rejects before entering the session handler or fallback.
 			requestCtx, requestCancel := context.WithTimeout(context.Background(), 2*time.Second)
 			req, _ := http.NewRequestWithContext(requestCtx, "GET", source.URL+"/api/sessions/remote-a/work", nil)
-			req.Header.Set("Upgrade", "websocket") // A forged header cannot escape ordinary.
+			req.Header.Set("Upgrade", "websocket")
 			req.Header.Set("Connection", "Upgrade")
 			req.Header.Set("X-Admission-Bypass", "true")
 			resp, err := source.Client().Do(req)
@@ -105,7 +101,6 @@ func TestSessionRoutingSharesGlobalBudgetAndReleasesFullResponse(t *testing.T) {
 			if resp.StatusCode != 429 || resp.Header.Get("Retry-After") != "1" {
 				t.Fatalf("overflow=%d", resp.StatusCode)
 			}
-			// An actual supported raw WS upgrade remains available in the separate pool.
 			ws, err := net.DialTimeout("tcp", strings.TrimPrefix(source.URL, "http://"), 2*time.Second)
 			if err != nil {
 				t.Fatal(err)
@@ -199,7 +194,6 @@ func TestSessionStreamsStayBoundedWithoutOwnerRouting(t *testing.T) {
 					_ = peer.Close()
 				}
 			}()
-			// Repeat after closing the first generation: all 64 leases must be reusable.
 			for generation := 0; generation < 2; generation++ {
 				peers = nil
 				for i := 0; i < 64; i++ {
@@ -230,7 +224,6 @@ func TestSessionStreamsStayBoundedWithoutOwnerRouting(t *testing.T) {
 				if response.StatusCode != 429 || response.Header.Get("Retry-After") != "1" {
 					t.Fatalf("65th stream: status=%d", response.StatusCode)
 				}
-				// A fake Upgrade header must not make other dev fallback paths use this pool.
 				request, _ = http.NewRequest("GET", source.URL+"/dev-only", nil)
 				request.Header.Set("Connection", "Upgrade")
 				request.Header.Set("Upgrade", "websocket")

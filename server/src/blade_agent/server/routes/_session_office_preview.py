@@ -19,15 +19,10 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-# soffice 支持转 PDF 的扩展名（不含已有前端原生预览的 docx/xlsx/pptx 等）
 OFFICE_PREVIEW_EXTENSIONS = {
-    # Visio
     ".vsdx", ".vsd",
-    # ODF（前端 docx-preview/xlsx-js-style 不支持的格式）
     ".odt", ".ods", ".odp", ".odg",
-    # RTF
     ".rtf",
-    # 其他 LibreOffice 支持的格式
     ".wps", ".wpd",
 }
 
@@ -85,13 +80,11 @@ async def convert_to_pdf_in_sandbox(
     key = _cache_key(source)
     cached_pdf = _cache_pdf_path(workspace, source)
 
-    # 计算源文件相对于 workspace 的路径
     try:
         rel_source = source.relative_to(workspace)
     except ValueError:
         raise HTTPException(422, "文件不在会话工作区内，无法转换")
 
-    # 在 key 专属临时目录执行 soffice，避免同名文件并发转换时中间产物冲突
     cache_dir_rel = _CACHE_REL
     tmp_dir_rel = f"{_CACHE_REL}/{key}.tmp"
     stem = source.stem

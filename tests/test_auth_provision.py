@@ -45,7 +45,6 @@ async def test_slow_provision_keeps_loop_live_and_slot_until_worker_finishes(
         second = asyncio.create_task(provisioner.provision_user(claims))
         waiting = asyncio.create_task(provisioner.provision_user(claims))
         tasks.extend([second, waiting])
-        # Let both requests reach the async queue while the worker is blocked.
         await asyncio.sleep(0)
         waiting.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -56,7 +55,7 @@ async def test_slow_provision_keeps_loop_live_and_slot_until_worker_finishes(
         user = await asyncio.wait_for(second, 2)
         assert user.id == "shared-sub"
         assert user_db.list_user_ids() == [user.id]
-        assert len(calls) == 2  # Cancelled waiter never submitted work.
+        assert len(calls) == 2
     finally:
         release.set()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -66,8 +65,6 @@ async def test_slow_provision_keeps_loop_live_and_slot_until_worker_finishes(
 async def test_concurrent_first_login_preserves_binding_profiles_and_mock_key(
     user_db, monkeypatch
 ):
-    # This test accepts the fixture's bounded 5s database budget while keeping
-    # production's 0.5s request-deadline contract covered below.
     provisioner = get_current_auth_harness().build_auth(user_db).provisioner
     provisioner._is_mock_mode = True
     monkeypatch.setattr(
@@ -129,8 +126,6 @@ async def test_first_login_and_roster_share_userdb_boundary(
     from blade_agent.server.db_models import OAuthAccount
     from blade_agent.server.routes import agent_board
 
-    # This case exercises the shared UserDB transaction, not the 0.5s HTTP
-    # deadline. Keep both workers live until the test releases the first one.
     async def run_without_request_deadline(db, work):
         assert db is user_db
         return await asyncio.to_thread(work, None, None)
@@ -199,7 +194,6 @@ async def test_first_login_and_roster_share_userdb_boundary(
         )
         tasks.append(pending)
         await asyncio.wait_for(roster_entered.wait(), 2)
-        # Both entries are live while the first worker holds the domain lock.
         assert not pending.done()
         assert len(create_calls) == 1
         release.set()
@@ -394,9 +388,6 @@ def test_mock_login_does_not_restore_revoked_pat(user_db, monkeypatch):
     monkeypatch.setattr(auth_setup, "get_auth", lambda: SimpleNamespace(issue_personal_access_token=lambda *a, **kw: token))
     provisioner = BladeAgentProvisioner(user_db, is_mock_mode=True)
     claims = CasdoorClaims(sub="mock-sub", name="Alice")
-    # This test covers revoked-token behavior, not the separate 500 ms async
-    # request budget. Exercise the synchronous idempotent provisioning path so
-    # slow CI workers cannot turn an unrelated timing limit into a flaky test.
     user = provisioner._provision_user_sync(claims)
     record = provisioner._api_key_store.lookup_by_plaintext(token)
     provisioner._api_key_store.revoke(user.id, record.id)
@@ -415,7 +406,6 @@ def test_roster_persists_display_name_without_login(user_db, existing_name):
     assert provision_roster_users(user_db, roster) == {"colleague": "colleague"}
     assert user_db.get_by_id("colleague").display_name == "郑宇"
 
-    # Unchanged or incomplete rosters must not write or erase the saved name.
     engine = user_db._sessionmaker.kw["bind"]
     with engine.connect() as lock:
         lock.exec_driver_sql("BEGIN IMMEDIATE")
@@ -451,7 +441,6 @@ def test_roster_org_sync_busy_is_bounded_and_retryable(user_db):
     assert provision_roster_users(user_db, roster) == {"org-user": "org-user"}
     with engine.connect() as lock:
         lock.exec_driver_sql("BEGIN IMMEDIATE")
-        # Once the org is unchanged, the same lock must not cause any write.
         assert provision_roster_users(user_db, roster) == {"org-user": "org-user"}
         lock.rollback()
 
@@ -467,7 +456,6 @@ def test_random_user_id_skips_dangling_binding_reservations(user_db, monkeypatch
         session.commit()
     candidates = iter(["aaaaaaaaaaaa", "bbbbbbbbbbbb"])
     monkeypatch.setattr(auth.uuid, "uuid4", lambda: SimpleNamespace(hex=next(candidates)))
-    # Other providers always allocate a random BA ID.
     new_user = user_db.find_or_create_oauth_user("other", OAuthUserInfo(provider_user_id="new-sub", username="new-user"))
     assert new_user.id == "bbbbbbbbbbbb"
     restored = user_db.ensure_casdoor_user("original", "original")
@@ -508,15 +496,11 @@ async def test_roster_routes_bound_pool_checkout_and_keep_worker_slot(
     from blade_agent.server.auth import AuthenticatedUser
     from blade_agent.server.routes import _org_directory, agent_board
 
-    # Only the route's request deadline is under test. Setup writes must not
-    # inherit the production budget on a busy CI worker.
     user_db.set_provision_budget_seconds(5)
     user_db.ensure_casdoor_user("actor", "Actor")
     if mode == "mock":
         user_db.ensure_casdoor_user("member", "Member")
     before = set(user_db.list_user_ids())
-    # Retain the real 30s pool timeout; only the async request budget can make
-    # the request finish before this occupied connection is released.
     engine = sa.create_engine(f"sqlite:///{user_db._db_path}", pool_size=1, max_overflow=0,
                               pool_timeout=30, connect_args={"check_same_thread": False})
     monkeypatch.setattr(user_db, "_sessionmaker", sessionmaker(bind=engine))
@@ -563,21 +547,18 @@ async def test_roster_routes_bound_pool_checkout_and_keep_worker_slot(
         await entered.wait()
         tick = asyncio.Event()
         loop.call_soon(tick.set)
-        await tick.wait()  # The blocked DB never blocks the loop.
+        await tick.wait()
         assert checkout_calls == [checkout_calls[0]]
         assert checkout_calls[0] != threading.get_ident()
         if finish == "cancel":
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task
-            # 取消后再把时钟推过原来 0.5 秒的请求截止时间并让出一次调度：延迟到期的截止回调
-            # 不能提前释放 worker slot（被阻塞的 worker 还没退出）
             clock_now += 1.0
             deadline_tick = asyncio.Event()
             loop.call_soon(deadline_tick.set)
             await deadline_tick.wait()
         else:
-            # Advance both the request deadline and asyncio.timeout together.
             clock_now += 1.0
             with pytest.raises(HTTPException) as error:
                 await task

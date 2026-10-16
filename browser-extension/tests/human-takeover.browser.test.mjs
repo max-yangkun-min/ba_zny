@@ -53,7 +53,6 @@ test('real browser input yields control without mistaking CDP or assistant UI fo
   await reset(); await page.locator('#page-button').click();
   await expect.poll(() => takeovers().length).toBe(1);
   await page.locator('#field').focus(); await reset(); await page.keyboard.type('人工');
-  // insertText itself has no keydown, so exercise a physical key explicitly.
   await page.keyboard.press('ArrowLeft');
   await expect.poll(() => takeovers().length).toBe(1);
 
@@ -79,7 +78,6 @@ test('real browser input yields control without mistaking CDP or assistant UI fo
   await cdp.send('Input.dispatchKeyEvent', { ...key, type: 'keyUp' });
   await clearKey();
   assert.equal(takeovers().length, 0);
-  // A user's wheel event during an expected agent click must still yield control.
   const clearPending = await expectAgentInput(1, 'Input.dispatchMouseEvent', click);
   await page.mouse.move(700, 400); await page.mouse.wheel(0, 80);
   await expect.poll(() => takeovers().length).toBe(1);

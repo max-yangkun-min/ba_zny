@@ -40,8 +40,6 @@ def test_is_binary_artifact_treats_presentations_as_binary() -> None:
 
 
 def test_resize_image_leaves_within_budget_untouched() -> None:
-    # 扩展侧已把截图压到 ≤1280（displayed 尺寸），host 不得二次缩放，
-    # 否则模型看到的尺寸与 displayed 不符、CLI 坐标换算失真（需求 2）。
     raw = _png_bytes(1280, 800)
     resized_bytes, _mime, original_size, resized_size = resize_image(raw, "shot.png")
     assert resized_bytes is raw
@@ -60,6 +58,5 @@ def test_resize_image_scales_when_over_budget() -> None:
     raw = _png_bytes(2560, 1600)
     _resized_bytes, _mime, original_size, resized_size = resize_image(raw, "shot.png")
     assert original_size == (2560, 1600)
-    # 最长边压到 1280，等比缩放。
     assert max(resized_size) == _IMAGE_MAX_DIMENSION
     assert resized_size == (1280, 800)

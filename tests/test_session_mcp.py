@@ -179,8 +179,6 @@ def test_session_mcp_api_hides_and_rotates_credentials(tmp_path, monkeypatch) ->
         headers=owner, json={"bearer_token": None},
     ).status_code == 200
     assert manager.read_mcp_sources(session_id, include_credentials=True)[0]["credential_revoked"]
-    # Exercise the retained credential cleanup under an explicit fixture owner.
-    # Production invokes this same callback while Go owns the R2 writer.
     import asyncio
     from blade_agent.host.sessions.image_migration import try_history_guard
 

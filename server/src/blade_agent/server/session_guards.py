@@ -114,7 +114,6 @@ async def reap_runaway_sessions(engine: Any, *, now: datetime | None = None) -> 
             if not state.running or state.ticket is None:
                 continue
             await engine.runner.stop(state.ticket)
-            # Only the runner can emit the authoritative terminal record.
             await engine.runner.observe_end(state.ticket)
             await asyncio.to_thread(append_reaper_message, engine, session_id, reason)
             reaped += 1

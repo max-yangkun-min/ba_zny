@@ -4,7 +4,6 @@ import { useQuery } from "@tanstack/react-query"
 import type { ReactNode } from "react"
 import { PreviewLoading } from "./PreviewLoading"
 
-/** Only the visible file reference loads content; late responses stay in their own query. */
 export function SessionFilePreview({ target, children }: {
   target: PreviewTarget
   children: (file: PreviewTarget) => ReactNode
@@ -20,7 +19,6 @@ export function SessionFilePreview({ target, children }: {
     retry: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
-    // A reference means the current file, not the snapshot from an earlier opening.
     staleTime: 0,
   })
   if (!sessionId || file.isError) {

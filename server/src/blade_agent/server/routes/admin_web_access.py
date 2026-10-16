@@ -88,15 +88,10 @@ def update_web_access(
     engine: Engine = Depends(deps.get_engine),
 ) -> WebAccessResponse:
     del auth
-    # 和收到的重载共用一把锁：本进程里所有会改动这类配置的路径都要拿它，
-    # 否则一个还在进行中的重载可能把旧值装在这次保存之后（见 config_apply_lock）。
     with config_apply_lock("web_access"):
         config = _merge(store.load(), payload)
         store.save(config)
-        # 工具的有无跟着配置走，这里立刻生效，不用重启。
         engine.apply_web_access_config(config)
-    # 不通知的话，联网检索工具在其余 worker 上仍然不存在（或仍然存在），见 #1645。
-    # 投递放在锁外。
     publish_reload("web_access")
     return _to_response(config)
 

@@ -20,7 +20,6 @@ function projectedPage(turns: TurnProjection[]): {
   return { turns, nextBefore: null, currentMode: "executing" as const }
 }
 
-/** 模拟 socket.io-client 的 Socket：on/emit/timeout().emit/connect/disconnect/io.on。 */
 class FakeSocket {
   connected = false
   active = false
@@ -89,7 +88,6 @@ class FakeSocket {
     this.connected = false
   }
 
-  /** 模拟服务端推送事件。 */
   fire(event: string, ...args: unknown[]): void {
     for (const fn of [...(this.handlers.get(event) ?? [])]) fn(...args)
   }
@@ -248,7 +246,6 @@ describe("AgentSession + SessionHub", () => {
       }),
     ).toBe(true)
 
-    // turn:start → 立即落地并进入流式状态
     socket.fire("turn:start", {
       ...makeTurn({ turn_id: "a1", sequence: 2, status: "streaming", blocks: [textBlock("你")] }),
       session_id: "s1",
@@ -256,7 +253,6 @@ describe("AgentSession + SessionHub", () => {
     expect(session.getState().isStreaming).toBe(true)
     expect(session.getState().messages.at(-1)?.content).toBe("你")
 
-    // turn:patch → 批处理（rAF / 33ms setTimeout），不立即生效
     socket.fire("turn:patch", {
       ...makePatch(
         makeTurn({ turn_id: "a1", status: "streaming", blocks: [textBlock("你好，世")] }),
@@ -268,7 +264,6 @@ describe("AgentSession + SessionHub", () => {
     await sleep(60)
     expect(session.getState().messages.at(-1)?.content).toBe("你好，世")
 
-    // turn:end → 立即落地最终内容
     socket.fire("turn:end", {
       ...makeTurn({
         turn_id: "a1",
@@ -673,9 +668,6 @@ describe("AgentSession + SessionHub", () => {
   })
 
   it("连两次同一会话只归还一次时不退订，仍能收到服务端事件", async () => {
-    // StrictMode 双跑、路由抖动都会走这条路径：第二次 connect 复用同一实例，
-    // 第一次的结果被判定过期而 dispose。若按一次持有释放，房间就被退订，
-    // 之后 chat 照样发得出去、turn/chat 事件却全部收不到，UI 永远停在"正在生成"。
     const socket = new FakeSocket()
     const client = makeClient(socket)
     const hub = new SessionHub(client)
@@ -774,14 +766,12 @@ describe("AgentSession + SessionHub", () => {
       return original(sessionId)
       // biome-ignore lint/suspicious/noExplicitAny: 测试替身只需保持调用签名
     }) as any
-    // 进房间之前别处改了倍速：这条 session:updated 我们还收不到，只能靠进房间后的那次详情补上
     socket.beforeAck = (event) => {
       if (event === "session:subscribe") replayStates["s-replay"] = { status: "replay", speed: 5 }
     }
 
     const session = await new SessionHub(client).connect("s-replay")
 
-    // 进房间前那次只用来确定运行时类型；回放会话在进房间后一定再取一次
     expect(subscribedBeforeFetch.at(-1)).toBe(true)
     expect(session.getState().replay?.speed).toBe(5)
   })
@@ -829,7 +819,6 @@ describe("AgentSession + SessionHub", () => {
       sourceSessionId: "s0",
     })
 
-    // 转自主之后 isReplay 必须落回 false，否则界面会一直显示"回放中"
     socket.fire("session:updated", {
       session_id: "s1",
       replay_state: { status: "autonomous", speed: 2, source_session_id: "s0" },
@@ -881,7 +870,7 @@ describe("AgentSession + SessionHub", () => {
     ) => {
       if (payload.speed) {
         order.push("speed")
-        await sleep(20) // 倍速慢，但排在前面，必须先完成
+        await sleep(20)
         return { replay_state: { status: "replay", speed: payload.speed } }
       }
       order.push("exit")
@@ -889,7 +878,6 @@ describe("AgentSession + SessionHub", () => {
       // biome-ignore lint/suspicious/noExplicitAny: 测试替身只需保持调用签名
     }) as any
 
-    // 用户点 5x 后立刻点退出：串行保证退出在倍速之后才发出
     const speeding = session.setReplaySpeed(5)
     const exiting = session.exitReplay()
     await Promise.all([speeding, exiting])
@@ -931,11 +919,9 @@ describe("AgentSession + SessionHub", () => {
     )
     const session = await new SessionHub(client).connect("s-shared")
 
-    // 回放身份是会话事实，只读也该看得到
     expect(session.getState().replay?.isReplay).toBe(true)
     expect(session.getState().viewerRole).toBe("viewer")
 
-    // 改回放是 owner 专属，服务端 PATCH 会 403，本地就挡掉
     await session.setReplaySpeed(5)
     await session.exitReplay()
     expect(client.sessions.updateReplaySession).not.toHaveBeenCalled()
@@ -1010,13 +996,11 @@ describe("AgentSession + SessionHub", () => {
       ...makePatch(makeTurn({ turn_id: "a1", status: "streaming", blocks: [textBlock("部分")] }), 2),
       session_id: "s1",
     })
-    // 不等待批处理窗口，直接 turn:end
     socket.fire("turn:end", {
       ...makeTurn({ turn_id: "a1", sequence: 3, status: "completed", blocks: [textBlock("最终")] }),
       session_id: "s1",
     })
     expect(session.getState().messages.at(-1)?.content).toBe("最终")
-    // 批处理窗口过后旧 patch 不回退（sequence 去重）
     await sleep(60)
     expect(session.getState().messages.at(-1)?.content).toBe("最终")
   })
@@ -1040,7 +1024,6 @@ describe("AgentSession + SessionHub", () => {
     expect(s1.getState().messages.map((m) => m.content)).toEqual(["给一号"])
     expect(s2.getState().messages.map((m) => m.content)).toEqual(["给二号"])
 
-    // 多会话时缺省 session_id 的事件不广播给任何会话
     socket.fire("turn:start", {
       ...makeTurn({ turn_id: "t3", sequence: 9, blocks: [textBlock("无主")] }),
     })
@@ -1305,7 +1288,6 @@ describe("AgentSession + SessionHub", () => {
     })
     expect(session.getState().isStreaming).toBe(true)
 
-    // 同一批里旧轮小结之后紧跟新一轮的用户发言：新一轮已经开始，不能被旧轮小结收尾。
     socket.fire("turn:events", {
       session_id: "s1",
       events: [
@@ -1388,7 +1370,6 @@ describe("AgentSession + SessionHub", () => {
 
     await expect(compacting).resolves.toMatchObject({ status: "accepted" })
     expect(session.getState().activeCompaction).toBeNull()
-    // 确认后到结束事件之间，界面仍靠 compactionPending 保持「正在整理」
     expect(session.getState().compactionPending).toBe(true)
     socket.fire("turn:events", {
       session_id: "s1",
@@ -1416,7 +1397,6 @@ describe("AgentSession + SessionHub", () => {
     send([{ type: "log:record", log_seq: 3, payload: { kind: "message", events: [
       { type: "turn:snapshot", payload: { turn: durable } },
     ] } }])
-    // The unrelated loop still owns its uncommitted temporary state.
     send([{ type: "llm:content:delta", payload: { loop_name: "agent:child", content: " continues" } }])
     expect(session.getState().turns.find((turn) => turn.turn_id === "turn-child")?.blocks).toContainEqual(textBlock("child continues"))
     send([{ type: "log:record", log_seq: 4, payload: { kind: "run_end", events: [
@@ -1446,8 +1426,6 @@ describe("AgentSession + SessionHub", () => {
     for (let i = 3; i < runnerStream.wire.length; i++) sendDelta(i, [runnerStream.wire[i]])
     const durable = runnerStream.turn as TurnProjection
     const live = session.getState().turns[0]
-    // Temporary optional fields and serialized projection nulls are equivalent;
-    // compare every rendered block field, retaining the actual interleaving.
     const blocks = (turn: TurnProjection) => turn.blocks.map((block) => [
       block.type, block.content, block.tool_call_id ?? null,
       block.tool_name ?? null, block.display_name ?? null, block.delivery_id ?? null,
@@ -1650,8 +1628,6 @@ describe("AgentSession + SessionHub", () => {
     socket.beforeAck = (event) => {
       if (event !== "session:subscribe") return
       subscriptions += 1
-      // RunnerLogSubscriptions replaces every subscription and starts it with
-      // a retract and replay. Bound a regression so it cannot starve this test.
       if (subscriptions > 6) return
       socket.fire("turn:events", { session_id: "s1", replayed: true,
         events: [{ type: "log:retract", payload: {} }, ...(history.s1 ? records : [])] })
@@ -1673,8 +1649,6 @@ describe("AgentSession + SessionHub", () => {
       expect(subscriptions).toBe(1)
       expect(session.getState().turns).toEqual(turns)
 
-      // User-requested reload still checks running state once; its server
-      // retract must not restart that public operation or reopen old artifacts.
       expect(await session.reloadHistory()).toBe(true)
       await sleep(0)
       expect(subscriptions).toBe(2)
@@ -2031,7 +2005,6 @@ describe("AgentSession + SessionHub", () => {
     expect(handler).toHaveBeenCalledTimes(1)
     expect(handler).toHaveBeenCalledWith({ poi: 7 }, { toolCallId: "tc-bridge" })
 
-    // 同一指令随 turn:end 重复到达 → 去重，不重复触发
     socket.fire("turn:end", { ...bridgeTurn, session_id: "s1" })
     expect(handler).toHaveBeenCalledTimes(1)
   })
@@ -2095,11 +2068,8 @@ describe("AgentSession + SessionHub", () => {
     const malformed = makeTurn({
       turn_id: "bad-ui", sequence: 1,
       blocks: [
-        // 缺 height：渲染守卫同样不收，事件层不得单独放行
         { type: "tool_ui", tool_call_id: "c1", content: { target: "preview", resourceHTML: "<p>x</p>" } },
-        // target 非法
         { type: "tool_ui", tool_call_id: "c2", content: { target: "sidebar", height: 240, resourceHTML: "<p>x</p>" } },
-        // mcpApp 来源身份残缺
         { type: "tool_ui", tool_call_id: "c3", content: { target: "preview", height: 240, resourceHTML: "<p>x</p>", mcpApp: { sourceId: "x" } } },
       ],
     })
@@ -2380,7 +2350,6 @@ describe("AgentSession + SessionHub", () => {
 
     socket.ackResponses["chat:send"] = {
       status: "queued",
-      // 服务端判定时确实有运行在跑：客户端据此保持流式标记。
       running: true,
       session_id: "s1",
       revision: 3,
@@ -2407,14 +2376,12 @@ describe("AgentSession + SessionHub", () => {
       message: "插不进去的话",
       queue_when_running: true,
     })
-    // 乐观消息撤回：正文只出现在队列面板，不伪装成已发送的聊天记录。
     expect(
       session.getState().turns.some(
         (turn) => turn.role === "user" && turn.turn_id.startsWith("local-user-"),
       ),
     ).toBe(false)
     expect(session.getState().queue.items.map((item) => item.content)).toEqual(["插不进去的话"])
-    // 流式标记取自服务端的权威运行状态。
     expect(session.getState().isStreaming).toBe(true)
   })
 
@@ -2475,14 +2442,12 @@ describe("AgentSession + SessionHub", () => {
     const hub = new SessionHub(client)
     const session = await hub.connect("s1")
 
-    // 上一轮刚结束（3 秒窗口内）→ 队列紧接着起下一轮，客户端知道有运行在跑。
     socket.fire("chat:start", { session_id: "s1" })
     socket.fire("chat:end", { session_id: "s1", status: "completed" })
     socket.fire("chat:start", { session_id: "s1" })
 
     await expect(session.send("运行中这条", { queueWhenRunning: true })).resolves.toBe(true)
 
-    // 这段"修好上一轮收尾"的等待会发 chat:stop，那会取消正在跑的一轮并暂停队列。
     expect(socket.emittedEvents("chat:stop")).toHaveLength(0)
   })
 
@@ -2515,7 +2480,6 @@ describe("AgentSession + SessionHub", () => {
     socket.deferAcks = true
     const sending = session.send("运行中这条", { queueWhenRunning: true })
     await vi.waitFor(() => expect(socket.emittedEvents("chat:send")).toHaveLength(1))
-    // 服务端判定之后、ack 到达之前，这一轮结束了：ack 里的 running 已经过期。
     socket.fire("chat:end", { session_id: "s1", status: "interrupted" })
     expect(session.getState().isStreaming).toBe(false)
 
@@ -2627,15 +2591,11 @@ describe("AgentSession + SessionHub", () => {
   })
 
   it("代理失败先发 system:error 再回同一失败 ack 时只投递一次 error", async () => {
-    // socketio_chat_handlers 在转发 chat:send 失败时先 _reply system:error，
-    // 再用同一个 route_failure_reply 回 ack。两条通道都会到达这里，调用方
-    // 不应该因此收到两次 error（重复提示、重试逻辑跑两遍）。
     const socket = new FakeSocket()
     const session = await new SessionHub(makeClient(socket)).connect("s1")
     const onError = vi.fn()
     session.on("error", onError)
 
-    // 真实时序：system:error 在 send 等待 ack 期间、ack 落地前到达。
     socket.ackResponses["chat:send"] = {
       status: "error",
       message: "连接已中断，请重新发送。",
@@ -2643,7 +2603,6 @@ describe("AgentSession + SessionHub", () => {
     }
     socket.beforeAck = (event, data) => {
       if (event !== "chat:send") return
-      // 服务端先推 system:error，紧接着同一个失败作为 ack 返回。
       socket.fire("system:error", {
         message: "连接已中断，请重新发送。",
         code: "route_broken",
@@ -2660,7 +2619,6 @@ describe("AgentSession + SessionHub", () => {
   })
 
   it("后续不同原因的 ack 失败仍会投递 error", async () => {
-    // 去重只针对紧随 system:error 的那一条 ack；不能把它变成永久静音。
     const socket = new FakeSocket()
     const session = await new SessionHub(makeClient(socket)).connect("s1")
     const onError = vi.fn()
@@ -2686,8 +2644,6 @@ describe("AgentSession + SessionHub", () => {
   })
 
   it("上一条残留的 system:error 不会静音后续无关的发送失败", async () => {
-    // 队列/停止失败会写下去重标记；若它没有时间边界，之后一次恰好文案与 code
-    // 相同的发送失败就会被当成重复件而静音，调用方永远拿不到 error。
     const socket = new FakeSocket()
     const session = await new SessionHub(makeClient(socket)).connect("s1")
     const onError = vi.fn()
@@ -2700,7 +2656,6 @@ describe("AgentSession + SessionHub", () => {
     })
     expect(onError).toHaveBeenCalledTimes(1)
 
-    // 很久之后（超出本次等待窗口）才发起的发送，拿到同样文案与 code 的失败 ack。
     session._handleChatEnd({ status: "completed" })
     socket.ackResponses["chat:send"] = {
       status: "error",
@@ -2709,7 +2664,6 @@ describe("AgentSession + SessionHub", () => {
     }
     await expect(session.send("再试一次")).resolves.toBe(false)
 
-    // 这属于一次新的失败，必须投递：1 次旧的 + 1 次新的。
     expect(onError).toHaveBeenCalledTimes(2)
   })
 
@@ -2735,7 +2689,6 @@ describe("AgentSession + SessionHub", () => {
       session_id: "s1",
     })
     expect(session.getState().messages).toHaveLength(countAfterDispose)
-    // dispose 时向服务端发退订
     expect(
       socket
         .emittedEvents("session:unsubscribe")
@@ -2758,7 +2711,6 @@ describe("AgentSession + SessionHub", () => {
     const socket = new FakeSocket()
     const client = makeClient(socket)
     const session = await new SessionHub(client).connect("s1")
-    // 断线期间错过了 chat:end：本地仍停在流式中
     socket.fire("chat:start", { session_id: "s1" })
     expect(session.getState().isStreaming).toBe(true)
     const historyCalls = vi.mocked(client.sessions.getSessionTurnsPage).mock.calls.length
@@ -2808,7 +2760,6 @@ describe("socket 实例被替换（setBaseUrl）", () => {
   it("换 socket 后重绑监听，事件不会静默丢弃", async () => {
     const oldSocket = new FakeSocket()
     let current: FakeSocket = oldSocket
-    // 模拟 BladeClient.setBaseUrl：换掉 socket 实例
     const client = {
       options: { baseUrl: "http://test.local" },
       requestCommand: BladeClient.prototype.requestCommand,
@@ -2822,13 +2773,11 @@ describe("socket 实例被替换（setBaseUrl）", () => {
     const session = await hub.connect("s1")
     oldSocket.fire("connect")
 
-    // 换 socket（等价于 setBaseUrl 内部行为），并通知 hub 重绑
     const newSocket = new FakeSocket()
     current = newSocket
     hub._handleSocketReplaced()
     newSocket.fire("connect")
 
-    // 新 socket 上的事件必须能到达会话；不重绑的话这里会静默丢弃
     newSocket.fire("turn:start", {
       ...makeTurn({
         turn_id: "t1",
@@ -2849,7 +2798,6 @@ describe("socket 实例被替换（setBaseUrl）", () => {
 describe("历史里的指令补投", () => {
   it("重开会话时，历史里的 tool_bridge 指令要能恢复", async () => {
     const socket = new FakeSocket()
-    // 会话历史里有一条"高亮地图"指令：页面重开后地图应能恢复高亮
     const history = [
       makeTurn({
         turn_id: "t1",
@@ -2865,7 +2813,6 @@ describe("历史里的指令补投", () => {
     const hub = new SessionHub(client)
     const session = await hub.connect("s1")
 
-    // onCommand 在历史加载之后才注册——缓冲必须补投
     const received: unknown[] = []
     session.onCommand("map.highlight", (payload) => received.push(payload))
     await sleep(0)
@@ -2894,7 +2841,6 @@ describe("历史里的指令补投", () => {
     session.onCommand("map.highlight", (payload) => received.push(payload))
     await sleep(0)
 
-    // chat:end 会再拉一次历史补数，指令不该被投第二遍
     socket.fire("chat:end", { session_id: "s1", status: "completed" })
     await sleep(10)
 

@@ -3,7 +3,6 @@ import { useConfirmDialog } from "@blade-hq/ui/composites/confirm-dialog"
 import { GitBranch, Trash2 } from "lucide-react"
 import { formatDateTime } from "./prod-solution-utils"
 
-/** 编辑器右上角的历史版本面板：点版本进入预览，预览中可恢复到草稿或删除。 */
 export function SolutionHistoryPanel({
   items,
   selectedVersion,

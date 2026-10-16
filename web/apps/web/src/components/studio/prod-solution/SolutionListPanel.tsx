@@ -135,8 +135,6 @@ export function SolutionListPanel({
         <DialogContent
           showCloseButton={false}
           className="w-full max-w-lg p-5"
-          // 之前手写的遮罩本来就没接点击外部/Esc 关闭，只能靠显式按钮——填到一半的
-          // 方案信息不该被意外关闭丢掉。
           onEscapeKeyDown={(event) => event.preventDefault()}
           onPointerDownOutside={(event) => event.preventDefault()}
         >

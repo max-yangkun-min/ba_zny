@@ -1,4 +1,3 @@
-// Test-only Python/Go unified-envelope interoperability bridge.
 package main
 
 import (

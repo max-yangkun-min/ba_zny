@@ -26,7 +26,6 @@ export interface TopicAssetNode {
   fileCount: number
 }
 
-/** Explicit empty directories and file-implied ancestors share one tree. */
 export function buildTopicAssetTree(items: readonly ChatGroupAsset[]): TopicAssetNode[] {
   const nodes = new Map<string, TopicAssetNode>()
   for (const asset of items) {

@@ -2,8 +2,6 @@ import { renderToStaticMarkup } from "react-dom/server"
 import type { ReactNode } from "react"
 import { describe, expect, it, vi } from "vitest"
 
-// CenterPanel 用 wouter 做「已安装技能 → /skills」的导航；这两个用例是 SSR 渲染，
-// 没有真实路由环境，只给一个不跳转的桩。
 vi.mock("wouter", () => ({ useLocation: () => ["/", () => {}], useSearch: () => "", useParams: () => ({}) }))
 
 
@@ -94,7 +92,6 @@ describe("AppShell right panel", () => {
   })
 
   it("keeps the file panel toggle in lite mode", () => {
-    // 轻量模式只精简对话内容；如果以后又拆出独立布局，也必须保留顶栏开关和右侧面板槽。
     renderModeState.renderMode = "lite"
 
     const html = renderToStaticMarkup(<AppShell />)

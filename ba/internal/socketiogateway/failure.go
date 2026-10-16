@@ -9,7 +9,6 @@ import (
 	"time"
 )
 
-// Keep internal failures distinct without returning worker details to clients.
 type workerCallError struct {
 	stage, worker, op string
 	status            int
@@ -43,6 +42,5 @@ func (g *Gateway) logFailure(event, sid, session, stage string, started time.Tim
 	if errors.As(err, &call) {
 		stage, worker, op, status = call.stage, call.worker, call.op, call.status
 	}
-	// Never log args, response bodies, identity or raw exceptions.
 	log.Printf("socket_operation_failed event=%q sid=%q session=%q stage=%q worker=%q op=%q status=%d kind=%q elapsed_ms=%d", event, sid, session, stage, worker, op, status, failureKind(err), time.Since(started).Milliseconds())
 }

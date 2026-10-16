@@ -59,7 +59,6 @@ func TestRunnerOrphanGapAndCleanupGuard(t *testing.T) {
 		t.Fatalf("hints=%d", hints)
 	}
 	ok, err = WithIdleRunnerSessions(c.Workspace, []string{"s1"}, func() error {
-		// The action still holds the guard; a new writer cannot start during cleanup.
 		if w, err := sessions.OpenWriter(c.Workspace, "s1", nil); err != sessions.ErrHistoryBusy {
 			if w != nil {
 				w.Close()
@@ -116,8 +115,6 @@ func TestRunnerMaintenanceDrainsHistoryWithoutNewRun(t *testing.T) {
 func TestRunnerMaintenanceSkipsHistoriesWithoutPendingCommands(t *testing.T) {
 	c, writes := finalizationFixture(t)
 	ctx := context.Background()
-	// XDEL leaves an empty stream. Neither it nor sessions without a stream
-	// should cause a history open, file repair or sidecar lock creation.
 	id, err := writes.Queue.SendCommand(ctx, "s1", runner.Command{ID: "done", Kind: "AppendRecord", Payload: json.RawMessage(`{}`)})
 	if err != nil {
 		t.Fatal(err)

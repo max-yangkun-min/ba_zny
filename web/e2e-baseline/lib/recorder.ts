@@ -22,7 +22,6 @@ export interface SocketFrame {
   bytes: number
 }
 
-/** 一次空闲等待到达上限时仍未结束的请求（方法 + 路径模板）。 */
 export interface IdleTimeout {
   atMs: number
   requests: string[]
@@ -30,7 +29,6 @@ export interface IdleTimeout {
 
 export interface IdleResult {
   idle: boolean
-  /** 未静默时，仍在途的请求（方法 + 路径模板，按出现次数去重排序）。 */
   pending: string[]
 }
 
@@ -39,11 +37,6 @@ interface EventStat {
   bytes: number
 }
 
-/**
- * 解析一帧 socket.io（engine.io v4 over WebSocket）文本帧。
- * `42["event",payload]`、`42/ns,["event",payload]`、`4217["event",...]`（带 ack id）
- * 解析成事件；心跳（2/3）、连接包（40）等返回控制包名。
- */
 export function parseSocketFrame(text: string): { event: string; payload: unknown } {
   if (text === "2") return { event: "[ping]", payload: null }
   if (text === "3") return { event: "[pong]", payload: null }
@@ -76,7 +69,6 @@ function isLongLived(url: string, resourceType: string): boolean {
 export class RequestRecorder {
   private records: RequestRecord[] = []
   private pendingSizes: Promise<void>[] = []
-  /** 在途的普通请求（不含 socket.io、EventSource、WebSocket 这类长连接）。 */
   private inflight = new Set<Request>()
   private t0 = 0
   private recording = false
@@ -185,7 +177,6 @@ export class RequestRecorder {
     record.failed = request.failure()?.errorText ?? "failed"
   }
 
-  /** 普通请求结束（完成或失败）：移出在途集合，并从这一刻重新计算静默时长。 */
   private settleRequest(request: Request) {
     if (this.inflight.delete(request)) this.lastActivity = Date.now()
   }
@@ -228,19 +219,10 @@ export class RequestRecorder {
     }
   }
 
-  /** 停止保留原始帧（`keepFrames` 时从 `start()` 起一直保留，跨过 `stop()`，供录样本用）。 */
   stopFrames() {
     this.capturingFrames = false
   }
 
-  /**
-   * 等到网络静默：所有普通请求都已结束（完成或失败），且最后一个结束之后又安静了 `quietMs`。
-   * 只排除 socket.io、EventSource、WebSocket 这类长连接；其余请求不管挂多久都算忙，
-   * 直到结束或整体等待达到 `maxMs`。
-   *
-   * 达到 `maxMs` 时返回 `idle: false` 和仍在途的请求；录制中还会记进报告的 `idleTimeouts`，
-   * 不静默丢掉——这时的请求统计和截图都可能缺了一部分响应。
-   */
   async waitForIdle(quietMs: number, maxMs: number): Promise<IdleResult> {
     const deadline = Date.now() + maxMs
     while (Date.now() < deadline) {

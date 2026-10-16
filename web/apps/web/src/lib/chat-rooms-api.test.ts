@@ -1,10 +1,3 @@
-/**
- * 群消息的合并与去重。
- *
- * 平台只保证 seq 单调稳定，去重是消费方自己的事。实时广播和增量补拉必然重叠
- * （广播到的那条，补拉时多半会再拿到一次），所以这件事必须有唯一一个地方做对，
- * 而不是散在各个组件里各写一遍。
- */
 import { describe, expect, it } from "vitest"
 
 import {
@@ -49,7 +42,6 @@ describe("mergeMessages", () => {
   })
 
   it("同一个 seq 以后到的为准", () => {
-    // 补拉拿到的是服务端当前状态，比手里的旧副本新。
     const merged = mergeMessages([message(1, "旧")], [message(1, "新")])
 
     expect(merged.map((m) => m.text)).toEqual(["新"])
@@ -62,7 +54,6 @@ describe("mergeMessages", () => {
   })
 
   it("乱序到达也能排好", () => {
-    // 广播不保证顺序，补拉又可能带来更早的空档消息。
     const merged = mergeMessages([], [message(5), message(1), message(3)])
 
     expect(merged.map((m) => m.seq)).toEqual([1, 3, 5])

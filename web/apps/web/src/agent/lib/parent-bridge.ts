@@ -162,12 +162,6 @@ export function attachHostBridgeListener(getState: () => HostBridgeStateSnapshot
     switch (envelope.action) {
       case "installSkill":
       case "uploadSessionSkill":
-        // uploadSessionSkill 属于高权限操作（会把可执行代码写入会话 skills 目录），
-        // 收紧信任边界：只接受带 direction=host-to-agent 的 __bladeBridge 信封。
-        // 这样一来：
-        //  - 外部 host 页面通过标准 envelope 推送 → 允许
-        //  - 内嵌 _meta.ui 卡片通过标准 envelope 推送 → 允许
-        //  - 任何 legacy __resourceBridge 或缺失 direction 的消息 → 拒绝
         if (!envelope.canonical || envelope.direction !== "host-to-agent") {
           tap(
             "uploadSessionSkill rejected: requires __bladeBridge envelope with direction=host-to-agent",

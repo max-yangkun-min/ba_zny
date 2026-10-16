@@ -15,19 +15,11 @@ import (
 
 const fileTagXattr = "user.blade_agent.tags"
 
-// Keep metadata reads bounded. Common Unix filesystems cap individual xattrs
-// below this limit; the list itself is not bounded by the kernel, so reject an
-// unexpectedly large list rather than silently dropping attributes or
-// allocating unbounded data.
 const (
 	maxXattrValueSize = 1024 * 1024
 	maxXattrListSize  = 1024 * 1024
 )
 
-// setTagsOnFile mirrors host.file_tags.set_file_tags: tags are normalized and
-// encoded once, then written through the already-open descriptor.  Xattrs are
-// optional metadata, so unsupported/permission errors are treated as a
-// best-effort no-op; unexpected errors remain visible to the caller.
 func setTagsOnFile(file *os.File, tags []string) error {
 	normalized := normalizeTags(tags)
 	if len(normalized) == 0 {
@@ -49,10 +41,6 @@ func setTagsOnFile(file *os.File, tags []string) error {
 	return nil
 }
 
-// copyFileMetadata keeps copied entries observably equivalent to Python's
-// shutil.copy2/copytree implementation. The destination is already open, so
-// timestamps are applied through its descriptor; upload tags are optional and
-// remain best-effort on filesystems without xattr support.
 func copyFileMetadata(source, destination *os.File) error {
 	if source == nil || destination == nil {
 		return os.ErrInvalid
@@ -72,24 +60,15 @@ func copyFileMetadata(source, destination *os.File) error {
 	if err := unix.Futimes(int(destination.Fd()), when); err != nil {
 		return err
 	}
-	// copystat copies xattrs before chmod: setting an attribute on a read-only
-	// destination can fail with EACCES even when the open descriptor is valid.
 	if err := copyXattrs(source, destination); err != nil {
 		return err
 	}
-	// shutil.copy2/copystat preserves the complete permission mask, including
-	// setuid/setgid and sticky bits. os.FileMode stores those three flags in
-	// high bits rather than in the low Unix mode word, so translate them before
-	// the descriptor-relative fchmod instead of masking the FileMode directly.
 	if err := unix.Fchmod(int(destination.Fd()), unixModeFromFileMode(info.Mode())); err != nil {
 		return err
 	}
 	return nil
 }
 
-// copyXattrs mirrors shutil._copyxattr while staying descriptor-relative.
-// Unsupported/permission failures are optional metadata failures; unexpected
-// errors remain visible to the caller instead of silently losing data.
 func copyXattrs(source, destination *os.File) error {
 	names, err := listXattrNames(source)
 	if err != nil {
@@ -194,10 +173,6 @@ func readXattrValue(file *os.File, name string) ([]byte, error) {
 	return nil, fmt.Errorf("extended attribute %q changed while reading", name)
 }
 
-// unixModeFromFileMode converts Go's portable FileMode representation back to
-// the low Unix mode word expected by fchmod.  The ordinary permission bits are
-// kept by Perm; the special bits need an explicit mapping because
-// os.ModeSetuid/os.ModeSetgid/os.ModeSticky live outside that low word.
 func unixModeFromFileMode(mode os.FileMode) uint32 {
 	permissions := uint32(mode.Perm())
 	if mode&os.ModeSetuid != 0 {

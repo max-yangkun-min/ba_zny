@@ -15,15 +15,12 @@ import (
 	"github.com/blade-hq/blade-agent/daemonrpc"
 )
 
-// These bound abandoned uploads, not file size. A desktop connection is shared
-// by many sessions, so its upload allowance must permit concurrent tool calls.
 const (
 	fileWriteIdleTimeout = 5 * time.Minute
 	maxOwnerFileWrites   = 64
 	maxPendingFileWrites = 256
 )
 
-// Only the transport creates owners. closed and all upload fields use fileWriteMu.
 type fileWriteOwner struct{ closed bool }
 
 type beginFileWriteParams struct {
@@ -111,8 +108,6 @@ func (s *Server) fileWriteRequest(req request) response {
 		offset := w.offset
 		return response{OK: true, Result: daemonrpc.WriteChunkResult{NextOffset: &offset}}
 	}
-	// Taking the upload is the commit boundary. Disconnect/abort can no longer
-	// close its source; shutdown waits for this one local write to finish.
 	delete(s.fileWrites, p.WriteID)
 	w.timer.Stop()
 	if s.fileWriteActive == 0 {
@@ -133,7 +128,6 @@ func (s *Server) fileWriteRequest(req request) response {
 	if w.offset != *w.params.Size || hex.EncodeToString(w.digest.Sum(nil)) != w.params.SHA256 {
 		return errorResponse(rpcFailure("bad_params", "write size or checksum does not match"))
 	}
-	// Re-resolve the frozen destination and confinement immediately before IO.
 	if err := s.checkAccepting(); err != nil {
 		return errorResponse(err)
 	}
@@ -153,7 +147,6 @@ func (s *Server) beginFileWrite(req request) response {
 	if err != nil || len(digest) != sha256.Size || hex.EncodeToString(digest) != p.SHA256 {
 		return errorResponse(rpcFailure("bad_params", "sha256 must be 64 lowercase hexadecimal characters"))
 	}
-	// Content is sent only in bounded chunks; do not retain unrelated wire data.
 	p.ContentBase64 = ""
 	if err := s.checkAccepting(); err != nil {
 		return errorResponse(err)
@@ -182,7 +175,7 @@ func (s *Server) beginFileWrite(req request) response {
 			return errorResponse(err)
 		}
 	}
-	file, err := os.CreateTemp(s.fileWriteDir, "upload-") // private 0600 spool
+	file, err := os.CreateTemp(s.fileWriteDir, "upload-")
 	if err != nil {
 		return errorResponse(err)
 	}
@@ -201,7 +194,7 @@ func (s *Server) expireFileWrite(id string) {
 	defer s.fileWriteMu.Unlock()
 	if w := s.fileWrites[id]; w != nil {
 		if remaining := w.expires.Sub(s.fileWriteTime()); remaining > 0 {
-			w.timer.Reset(remaining) // an old callback may race a successful chunk
+			w.timer.Reset(remaining)
 		} else {
 			s.discardFileWriteLocked(id, w)
 		}
@@ -249,8 +242,6 @@ func (s *Server) shutdownFileWrites(ctx context.Context) error {
 	}
 	s.fileWriteMu.Lock()
 	defer s.fileWriteMu.Unlock()
-	// Only our private directory is removed. Crash leftovers rely on OS temp
-	// cleanup; there is no cross-process sweep, persistent upload or replay log.
 	err := os.RemoveAll(s.fileWriteDir)
 	s.fileWriteDir = ""
 	return err

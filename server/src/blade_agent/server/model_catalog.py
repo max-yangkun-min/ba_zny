@@ -68,8 +68,6 @@ class EffectiveModel:
     def chat_available(self) -> bool:
         return (
             self.enabled
-            # 未检测不是不可用：管理员可以先使用已配置模型，再把检测结果
-            # 作为兼容性增强项补上。只有明确不支持或当前不健康才阻断聊天。
             and self.chat_availability not in {"unsupported", "unhealthy"}
             and self.supports_text
         )
@@ -143,8 +141,6 @@ class ModelCatalogService:
                 continue
             key = f"{provider.id}|{config.base_url.rstrip('/')}"
             if provider.auth_mode == "current_user":
-                # 按用户令牌拉取的模型清单可能因人而异，快照必须按凭据指纹
-                # 隔离，避免一个用户的目录被其他用户复用（租户隔离不变量）。
                 fingerprint = (
                     hashlib.sha256(user_auth[0].encode("utf-8")).hexdigest()[:16]
                     if user_auth
@@ -256,8 +252,6 @@ def _build_provider_catalog(
         if item.provider_id == provider.id and item.custom
     }
     if capabilities is None:
-        # 没有 /models 快照时，持久化 override 是进程重启后唯一可靠的目录来源。
-        # 普通网关模型的 override 也是管理员已保存的模型，不能只保留 custom。
         candidate_ids.update(overrides)
         default_override = settings.get_override(settings.admin_default_model_id or "")
         if default_override is not None and default_override.provider_id == provider.id:
@@ -341,8 +335,6 @@ def _build_provider_catalog(
             chat_availability = "unsupported"
             disabled_reason = "该模型仅支持批处理"
         elif "text" not in modalities:
-            # Blade 的聊天入口始终会发送用户文本。图片能力可以独立保留，
-            # 但没有文本输入能力的模型不能作为聊天模型使用。
             chat_availability = "unsupported"
             disabled_reason = "未启用文本输入，不能用于对话"
         models.append(

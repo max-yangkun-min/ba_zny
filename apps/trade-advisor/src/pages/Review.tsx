@@ -1,19 +1,4 @@
 import ModalShell from "../components/ModalShell";
-// ============================================================
-// 推荐复盘（参考稿 08/09 + A02/A03/A18 对齐，2026-10-07）
-// ------------------------------------------------------------
-// 字段对齐（后端真实返回）：hit / at_end / at_end_pct / window_high_pct / base_close / data_insufficient
-//   · 旧字段 window_hit / window_close 已废弃（后端从未返回）
-// 请求：必须带 date=推荐日；后端按推荐日的【下一个真实交易日】取 9:30-9:50 窗口
-//   · 周末、节假日由后端交易日历顺延（非周末纯减法）
-// 缓存键：win:{code}:{rec_date}（代码+日期，服务层实现；前端同码不同日不串数据）
-// 命中口径（与策略文档 20261007 一致，文档 SHA 不变）：
-//   窗口最高价较【推荐日最终收盘价】≥1% 且 9:50 时点 ≥ -1%
-// 缺数据：缺最终收盘 / 缺历史分钟 / 缺 9:50 点 → "数据不足"，绝不补 0、绝不判命中
-// 命名：T+1 收盘 → 9:50 窗口末价（标签对齐）
-// 六维/总分：只读推荐当时保存的 gap_prob 与 six_dim；旧记录缺失显示"数据不足"，
-//   绝不调用当前规则重算（buildRuleScores 不再用于复盘评分）。
-// ============================================================
 
 import { useEffect, useMemo, useState } from "react";
 import { Header } from "../components/ui";
@@ -27,10 +12,8 @@ interface Row {
   createdAt: string;
   name: string;
   code: string;
-  /** 推荐当时保存的总分（gap_prob）；旧记录缺失为 null → "数据不足" */
   scoreSaved: number | null;
   validDimsSaved: number | null;
-  /** 推荐当时保存的六维分数；旧记录缺失为 null */
   sixDimSaved: Record<string, { score: number | null; hits: string[] }> | null;
   skillId?: string;
   reasons: string[];
@@ -39,7 +22,6 @@ interface Row {
   dataTime: string;
 }
 
-/** 六维中文名 */
 const DIM_LABEL: Record<string, string> = {
   tech: "技术面", chip: "筹码面", fund: "资金面",
   news: "消息面", sentiment: "情绪面", sector: "板块面",
@@ -55,7 +37,6 @@ export default function ReviewPage() {
   useEffect(() => { const visible = () => { if (!document.hidden) setRetry(n => n + 1); }; document.addEventListener("visibilitychange", visible); return () => document.removeEventListener("visibilitychange", visible); }, []);
   const [range, setRange] = useState<"20" | "50" | "all">("20");
 
-  // 把推荐记录展平成行（同代码不同推荐日 = 不同行、不同缓存键）
   const rows: Row[] = useMemo(() => {
     const out: Row[] = [];
     const list = [...recommendations].sort((a, b) =>
@@ -66,11 +47,9 @@ export default function ReviewPage() {
       try {
         const v = typeof rec.picks === "string" ? JSON.parse(rec.picks) : rec.picks;
         if (Array.isArray(v)) picks = v;
-      } catch { /* 旧记录JSON损坏时不构造虚假候选 */ }
+      } catch {   }
       for (const p of picks) {
         if (!p?.code || p.code === "__EMPTY__") continue;
-        // A20：冻结总分只读 score_snapshot.six_total（真实六维合计）。
-        // gap_prob 是概率，不是总分，绝不拿它冒充；旧记录无快照 → 数据不足，不重算。
         const snap = p.score_snapshot;
         const scoreSaved = snap && typeof snap.six_total === "number" && isFinite(snap.six_total)
           ? Math.round(snap.six_total)
@@ -107,7 +86,6 @@ export default function ReviewPage() {
     return rows.slice(0, parseInt(range));
   }, [rows, range]);
 
-  // 按 代码+推荐日 去重请求（A03：缓存键=代码+日期；同代码不同推荐日分别请求）
   useEffect(() => {
     const keys = Array.from(new Set(shown.map((r) => `${r.code}|${r.date}`)));
     if (keys.length === 0) return;
@@ -137,7 +115,6 @@ export default function ReviewPage() {
     return () => { cancelled = true; };
   }, [shown, retry]);
 
-  // 汇总指标：只统计有效窗口（data_insufficient 的样本不入统计，绝不补 0）
   const stats = useMemo(() => {
     let n = 0, up = 0, sumRet = 0, hitCnt = 0;
     for (const r of shown) {
@@ -184,7 +161,6 @@ export default function ReviewPage() {
         {verifying && <span className="text-ink-400 ml-2">· 正在核验窗口表现…</span>}
       </div>
 
-      {/* 指标卡 */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-0 border border-line rounded-lg divide-x divide-line overflow-hidden bg-white">
         <Metric label="推荐样本" value={String(stats.sample)} sub={`有效窗口 ${stats.valid} 条`} />
         <Metric
@@ -206,7 +182,6 @@ export default function ReviewPage() {
         />
       </div>
 
-      {/* 推荐表格 */}
       <div className="card">
         <div className="px-6 py-4 border-b border-line flex items-center justify-between">
           <h2 className="sec-title">最近一批推荐</h2>
@@ -294,7 +269,6 @@ export default function ReviewPage() {
         </div>
       </div>
 
-      {/* 底部说明 */}
       <div className="grid md:grid-cols-2 gap-6">
         <div className="card px-6 py-5">
           <h3 className="text-base font-semibold text-ink-900 mb-4">复盘记录什么</h3>
@@ -319,7 +293,6 @@ export default function ReviewPage() {
   );
 }
 
-/* ---------------- 归因回放弹窗 ---------------- */
 function AttributionModal({ row, win, onClose }: { row: Row; win: any; onClose: () => void }) {
   const insufficient = win?.data_insufficient === true || win?.error != null;
   const winPct = win && !win.data_insufficient && typeof win.window_high_pct === "number"

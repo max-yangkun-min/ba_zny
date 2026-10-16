@@ -5,7 +5,6 @@ import { PrototypeStage } from '@/components/elite-design/studio/render/Prototyp
 import { buildInteractionMap } from '@/components/elite-design/studio/player/interactions'
 import { applyMutations, clone } from '@/components/elite-design/studio/render/state'
 
-// 自由游览：没有进度条，用户自己点原型。点击行为从故事投影而来（点了会改数据 / 会跳页）。
 export function FreeStage({ spec }: { spec: ProductSpec }) {
   const map = useMemo(() => buildInteractionMap(spec), [spec])
   const firstScreen = spec.modules[0]?.screens[0] ?? spec.screens[0]?.id ?? ''
@@ -23,7 +22,7 @@ export function FreeStage({ spec }: { spec: ProductSpec }) {
   useEffect(() => {
     setStates(Object.fromEntries(spec.screens.map((s) => [s.id, clone(s.mockState ?? {})])))
     setScreenId(firstScreen)
-  }, [firstScreen, spec.screens]) // 换 spec 时重置
+  }, [firstScreen, spec.screens])
 
   const onAnchorClick = (anchorId: string) => {
     const it = map[screenId]?.[anchorId]
@@ -34,7 +33,6 @@ export function FreeStage({ spec }: { spec: ProductSpec }) {
     if (it.next) setScreenId(it.next)
   }
 
-  // 原型内导航元素 data-goto="<screenId>" → 直接切到该屏
   const onGoto = (id: string) => {
     if (screenById(spec, id)) setScreenId(id)
   }

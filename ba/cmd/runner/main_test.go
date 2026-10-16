@@ -42,8 +42,6 @@ func TestWorkspaceOptionUsesSharedConfigDefaults(t *testing.T) {
 			}
 			oldArgs, oldFlags := os.Args, flag.CommandLine
 			t.Cleanup(func() { os.Args, flag.CommandLine = oldArgs, oldFlags })
-			// Invalid Redis stops startup after workspace preparation, before any
-			// client or listener starts. The real CLI/config path remains exercised.
 			os.Args = []string{"runner", "--redis-url=invalid", "--server-url=http://unused.invalid"}
 			if tc.explicit {
 				os.Args = append(os.Args, "--workspace="+tc.workspaceFlag)

@@ -7,8 +7,6 @@ import pytest
 from blade_agent.host.llm import ContextLengthExceeded, LLMProfile, OpenAICompatLLMClient
 
 
-# Declare only model catalog HTTP; complete still runs the real client and its
-# overflow/error normalization against the explicit provider exceptions below.
 pytestmark = pytest.mark.usefixtures("offline_model_metadata")
 
 

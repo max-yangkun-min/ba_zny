@@ -26,7 +26,6 @@ def _create(store: ApiKeyStore, user_id: str, name: str) -> tuple[ApiKeyRecord, 
 @pytest.fixture
 def db_path(tmp_path: Path) -> Path:
     db = tmp_path / "store.sqlite"
-    # 触发 UserDB._ensure_schema()，建出 user_api_keys 表
     UserDB(db)
     return db
 
@@ -72,7 +71,6 @@ def test_lookup_returns_none_after_revoke(store: ApiKeyStore) -> None:
     record, plaintext = _create(store, "u1", "laptop")
     store.revoke("u1", record.id)
     assert store.lookup_by_plaintext(plaintext) is None
-    # active list 也应不再包含
     assert all(item.id != record.id for item in store.list_active("u1"))
 
 
@@ -80,12 +78,10 @@ def test_revoke_rejects_cross_user(store: ApiKeyStore) -> None:
     record, _ = _create(store, "u1", "laptop")
     with pytest.raises(ApiKeyNotFound):
         store.revoke("attacker", record.id)
-    # 受害者 key 仍可用
     assert store.list_active("u1")[0].id == record.id
 
 
 def test_revoke_allows_last_active_key(store: ApiKeyStore) -> None:
-    # 新模型下空 key 状态合法，允许吊销最后一个本地 key。
     record, _ = _create(store, "u1", "only")
 
     store.revoke("u1", record.id)
@@ -156,14 +152,12 @@ def test_create_enforces_quota_per_user(store: ApiKeyStore) -> None:
         _create(store, "u1", f"k-{i}")
     with pytest.raises(ApiKeyQuotaExceeded):
         _create(store, "u1", "overflow")
-    # 别的用户不受影响
     _create(store, "u2", "ok")
 
 
 def test_revoked_key_does_not_count_against_quota(store: ApiKeyStore) -> None:
     records = [_create(store, "u1", f"k-{i}")[0] for i in range(MAX_KEYS_PER_USER)]
     store.revoke("u1", records[0].id)
-    # 撤销腾出名额后允许新建
     fresh, _ = _create(store, "u1", "fresh")
     assert fresh.id != records[0].id
 
@@ -188,14 +182,13 @@ def test_touch_last_used_persists_timestamp(store: ApiKeyStore) -> None:
 
 
 def test_touch_last_used_empty_is_noop(store: ApiKeyStore) -> None:
-    store.touch_last_used({})  # 不应抛异常
+    store.touch_last_used({})
 
 
 def test_hash_uniqueness_via_distinct_keys(store: ApiKeyStore) -> None:
     _, k1 = _create(store, "u1", "a")
     _, k2 = _create(store, "u1", "b")
     assert k1 != k2
-    # 各自能查到
     assert store.lookup_by_plaintext(k1) is not None
     assert store.lookup_by_plaintext(k2) is not None
 

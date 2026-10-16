@@ -159,7 +159,6 @@ def create_api_key(
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    # 注意：plaintext 仅在响应体中返回一次，禁止打日志
     return ApiKeyCreateResponse(key=_to_public(record), plaintext=plaintext)
 
 

@@ -57,7 +57,6 @@ import httpx
 
 WHOAMI_PATH = "/api/internal/whoami"
 
-# 按 detail 归类，而不是状态码——三道闸都返回 429，只有 detail 能区分是哪一道。
 LIMITER_BY_DETAIL = {
     "authentication service is busy; retry later": "bridge-admission (20 在途 whoami)",
     "authentication refresh is busy; retry later": "verify-slots (20 个不同 token)",
@@ -176,7 +175,6 @@ async def one_call(
 
 
 def make_client(args: argparse.Namespace, concurrency: int) -> httpx.AsyncClient:
-    # 连接池要够宽，否则压的是本地连接数而不是服务端的闸。
     limits = httpx.Limits(
         max_connections=max(concurrency * 2, 64),
         max_keepalive_connections=max(concurrency * 2, 64),
@@ -184,7 +182,7 @@ def make_client(args: argparse.Namespace, concurrency: int) -> httpx.AsyncClient
     return httpx.AsyncClient(
         timeout=httpx.Timeout(args.timeout),
         limits=limits,
-        trust_env=False,  # 别被 shell 里的 HTTP_PROXY 劫持去走代理
+        trust_env=False,
     )
 
 
@@ -281,7 +279,6 @@ async def run_storm(args: argparse.Namespace, tokens: list[str | None]) -> Repor
             )
             aborted += sum(1 for s in burst.samples if s.label.startswith("client-abort"))
             report.samples.extend(burst.samples)
-            # 不留间隔：重试必须落在取消窗口内才有意义。
             retry = Report()
             await asyncio.gather(
                 *(

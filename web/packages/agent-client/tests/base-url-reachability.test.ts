@@ -29,7 +29,6 @@ describe("浏览器里的 baseUrl 校验", () => {
   it.each([
     "https://blade.example.com",
     "http://192.168.130.22:8020",
-    // 本机开发就该用 localhost，不是配置错误。
     "http://localhost:8020",
     "http://127.0.0.1:8020",
   ])("其余地址原样保留：%s", (baseUrl) => {

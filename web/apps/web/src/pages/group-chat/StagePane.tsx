@@ -5,24 +5,7 @@ import { roomFileUrl, type ChatRoomMember, type RoomStage } from "@/lib/chat-roo
 import { Button } from "@blade-hq/ui/composites/button"
 import { Monitor, MonitorUp, X } from "lucide-react"
 
-// ---------------------------------------------------------------------------
-// 中央：工作显示区
-// ---------------------------------------------------------------------------
 
-/**
- * 协同空间里那块大屏。
- *
- * 显示的是**协同文件**，不是任何智能体会话的窥视口——房间只记录谁说了什么，
- * 智能体的工作现场不往这里同步。所以"展示"这件事的实现就是"把文件放加入协同空间，
- * 再选中它"，和文件空间是同一套东西的两个面。
- */
-/**
- * 中央的多标签查看区。
- *
- * **公屏是第一个标签，固定存在、不可关**：它跟着大家走，别人换了内容这里就变。
- * 自己点开的文件各占一个标签，只有自己看得到。两者分开而不是互相覆盖——不然
- * "我想单独翻一眼别的文件"和"我想看大家正在演示什么"会互相打断。
- */
 export function StagePane({
   roomId,
   stage,
@@ -37,7 +20,6 @@ export function StagePane({
   roomId: string
   stage: RoomStage | null
   members: ChatRoomMember[]
-  /** 自己打开的文件标签，按打开顺序。 */
   tabs: string[]
   activeTab: string
   onActivate: (tab: string) => void

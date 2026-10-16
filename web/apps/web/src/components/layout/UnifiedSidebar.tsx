@@ -60,7 +60,6 @@ import {
 
 const SESSION_PAGE_SIZE = 20
 const SIDEBAR_PRIMARY_TEXT_CLASS = "text-[14px]"
-/** 导航项：原型为 14px / 图标 18px / padding 9px / radius 9px。 */
 const SIDEBAR_NAV_ITEM_CLASS =
   "flex items-center gap-[11px] rounded-[9px] px-[9px] py-[9px] text-[14px] transition-colors"
 interface GroupSidebarItemProps {
@@ -68,9 +67,6 @@ interface GroupSidebarItemProps {
   expanded: boolean
   onToggle: () => void
   onDropSession: (sessionId: string) => Promise<void>
-  /** 正在这个主题下建会话的主题 id，null 表示没有在建的。建会话要等一次请求
-   *  再跳转，同一时刻只放一行出去——两行同时在飞会各建出一个空会话，两个完成
-   *  回调还会抢着把用户带走。 */
   creatingGroupId: string | null
   onCreateSession: () => Promise<void>
   active: boolean
@@ -85,8 +81,6 @@ function GroupSidebarItem({ group, expanded, onToggle, onDropSession, creatingGr
   const [loading, setLoading] = useState(false)
   const creating = creatingGroupId === group.id
   const createDisabled = creatingGroupId !== null
-  // 标题本身要"开合 + 跳转"两件事一起做，不能再用 <a>/<Link> 包住文字：
-  // 那样点标题只会跳走，想开合只能去够左边那个 28px 的箭头。
   const [, navigate] = useLocation()
   const sessionsQuery = useInfiniteQuery({
     queryKey: queryKeys.chatGroups.sidebarSessions(group.id),
@@ -111,9 +105,6 @@ function GroupSidebarItem({ group, expanded, onToggle, onDropSession, creatingGr
           "hover-row flex min-w-0 items-center gap-1 rounded-[9px] text-[13px] transition-colors",
           active ? "bg-sidebar-item-active" : "hover:bg-sidebar-item-hover",
           draggingOver && "bg-sidebar-item-active ring-1 ring-ring",
-          // 操作条底下的渐变要跟这一行当前的底色是同一个面：选中态和拖入态是
-          // active，其余情况只在悬停时才是 hover——所以非选中态要把面也挂在
-          // hover 上（见 app.css 里 .hover-row 的用法）。
           active || draggingOver
             ? "[--hover-row-surface:hsl(var(--sidebar-item-active))]"
             : "hover:[--hover-row-surface:hsl(var(--sidebar-item-hover))]",
@@ -143,9 +134,6 @@ function GroupSidebarItem({ group, expanded, onToggle, onDropSession, creatingGr
         <button
           type="button"
           onClick={() => {
-            // 点标题 = 开合 + 跳转。先开合再跳转：跳转要走路由，开合是本地
-            // 状态，顺序反过来也不会丢，但先开合能让原地展开的动画立刻响应，
-            // 不用等路由切完。
             onToggle()
             void navigate(`/chat/groups/${group.id}`)
           }}
@@ -156,7 +144,6 @@ function GroupSidebarItem({ group, expanded, onToggle, onDropSession, creatingGr
           <span className="min-w-0 flex-1 truncate">{group.name}</span>
           <span className="shrink-0 pr-1 text-[11px] text-muted-foreground">{group.member_count} 人</span>
         </button>
-        {/* 悬停才出现的行内操作，浮在标题右端（见 app.css 的 .hover-row）。 */}
         <HoverRowActions className="pr-1" visible={creating} inlineOnTouch>
           <button
             type="button"
@@ -189,18 +176,8 @@ function GroupSidebarItem({ group, expanded, onToggle, onDropSession, creatingGr
 interface UnifiedSidebarProps {
   mode?: SidebarMode
   onToggleMode?: () => void
-  /** rail 悬浮展开的覆盖层会额外挂一份 mode="expanded" 的实例——它跟真正的
-   * 收窄 rail 同时挂载,两份都装一遍全局快捷键会让按一次 Cmd/Ctrl+K 触发两次
-   * 导航。真正交互的那份（rail 本身、非悬浮场景下唯一的展开态实例）留 true,
-   * 悬浮覆盖层这份纯展示的传 false。 */
   installGlobalShortcuts?: boolean
-  /** 这份实例是悬浮展开覆盖层（而不是真正受控的展开态）：真实的折叠/展开
-   * 状态其实还是 rail，点顶部那个"收起侧边栏"按钮实际触发的是
-   * `onToggleMode`——对悬浮层来说这个 toggle 会把 rail 真的翻成展开态（等
-   * 于把悬浮"钉"住），跟按钮上写的"收起"正好相反，所以这份实例要把文案换成
-   * 如实描述这个动作的"固定展开"。 */
   isHoverPeekOverlay?: boolean
-  /** Hidden hover overlays stay mounted for list continuity, but must dismiss menus. */
   isVisible?: boolean
   expandedGroupIds?: Set<string>
   onExpandedGroupIdsChange?: (value: Set<string> | ((current: Set<string>) => Set<string>)) => void
@@ -229,8 +206,6 @@ export function UnifiedSidebar({
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null)
   const [titleDraft, setTitleDraft] = useState("")
   const [titleSaving, setTitleSaving] = useState(false)
-  // 只用点击开合（不挂 hover），跟 rail 悬浮展开整条侧栏是两套不冲突的交互——
-  // 之前挂过 onMouseEnter 自动展开，会跟悬浮展开同时触发，两层悬浮内容叠在一起。
   const [historyOpen, setHistoryOpen] = useState(false)
   const { data: chatGroupsData, isPending: chatGroupsPending, isError: chatGroupsError, refetch: refetchChatGroups } = useQuery({
     queryKey: ["chat-groups"],
@@ -272,8 +247,6 @@ export function UnifiedSidebar({
       enabled: Boolean(user),
     })
 
-  // Cmd/Ctrl+K 新建对话，跟"新建对话"这一行本身绑定的动作一致（导航到 /chat，
-  // 由 /chat 路由自己的 effect 清空当前会话），不单独重复一份"新建"逻辑。
   useEffect(() => {
     if (!installGlobalShortcuts) return
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -289,7 +262,6 @@ export function UnifiedSidebar({
     location.startsWith("/chat/") && !location.startsWith("/chat/groups/")
       ? location.slice("/chat/".length)
       : null
-  // 当前路由里的会话可能还不在已加载的分页里；它的详情与进入会话时的请求是同一份缓存。
   const routedSession = useSessionDetail(routedSessionId)
   const allLoadedSessions = useMemo(
     () => withCurrentSession(data?.pages.flatMap((page) => page.items) ?? [], routedSession),
@@ -380,9 +352,6 @@ export function UnifiedSidebar({
   }
 
   async function handleCreateSessionInGroup(groupId: string) {
-    // 建会话要等一次请求再跳转，同一时刻只放一行出去：两行同时在飞会各建出
-    // 一个空会话，两个完成回调还会抢着把用户带走。锁在模块级的 store 里——
-    // 它得比这份侧栏活得久（见 stores/group-session-create-store）。
     if (creatingGroupId) return
     setCreatingGroupId(groupId)
     try {
@@ -395,7 +364,6 @@ export function UnifiedSidebar({
   }
 
   function renderGroupSession(session: SessionInfo) {
-    // 会话事件（状态、标题等）会直接改写已加载的列表行（patchSessionCaches），行数据本身就是最新的。
     const displaySession = session
     return <HomeSessionItem
       compact
@@ -426,8 +394,6 @@ export function UnifiedSidebar({
   ) {
     const wasActive = location === `/chat/${session.id}`
     await deleteSessionEverywhere(session.id, { deleteWorkspace })
-    // 旧的 deleteSession 删掉当前会话时会切到下一个会话或清空当前会话；会话缓存版只管数据，界面状态
-    // 在这里保持。路由就在这个会话上时下面会回到 /chat（首页自己清空当前会话），不必先切过去。
     const sessionStore = useSessionStore.getState()
     if (!wasActive && sessionStore.activeSessionId === session.id) {
       const nextId = allLoadedSessions.find((item) => item.id !== session.id)?.id
@@ -531,7 +497,6 @@ export function UnifiedSidebar({
   )
 
   if (mode === "rail") {
-    // 排版和颜色分开：主题行要把颜色换成自己的选中态，排版得跟旁边那些按钮一致。
     const railButtonLayoutClass =
       "flex h-9 w-full items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
     const railButtonClass = cn(
@@ -543,8 +508,6 @@ export function UnifiedSidebar({
 
     return (
       <aside className="group/rail flex h-full w-full flex-col items-center border-r border-sidebar-border bg-sidebar-bg px-2 py-3">
-        {/* 静止显示 Logo，鼠标进入整条细长条（或键盘聚焦到它）时换成展开图标。
-            触发范围取整条侧栏而不是 Logo 本身，省得为了展开还要瞄准那 32 像素。 */}
         <button
           type="button"
           onClick={onToggleMode}
@@ -634,10 +597,6 @@ export function UnifiedSidebar({
   }
 
   return (
-    // @container：面板拖到极窄时，文字截断到只剩一两像素会裂成看不出字形的残片
-    // （比整行换行更难看）。低于阈值直接不渲染文字/徽标，只留图标，跟折叠态的
-    // 纯图标 rail 视觉呼应，而不是硬挤出截断到快消失的文字。挂在整个侧栏根节点，
-    // 下面 nav 的导航项、主题区块的错误态文案都吃同一个容器宽度。
     <aside className="@container flex h-full w-full flex-col border-r border-sidebar-border bg-sidebar-bg px-2.5 py-3">
       <div className="flex items-center justify-between gap-2 px-1 pb-3">
         <div className="flex min-w-0 flex-1 items-center gap-1.5">

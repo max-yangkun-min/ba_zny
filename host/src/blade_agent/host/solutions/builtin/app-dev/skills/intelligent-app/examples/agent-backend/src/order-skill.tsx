@@ -1,14 +1,8 @@
-// 交给智能体的 Skill：告诉它怎么调用这个应用自己的订单接口。
-// Skill 只写"什么时候用、参数怎么给、有哪些坑"，真正干活的是应用自己的 API。
-//
-// 建会话时通过 skills 传进去，只属于这个会话，不进 skill registry。
 export function buildOrderSkill(appBaseUrl: string) {
   return {
-    // 必须是小写的「组织/名称」两段式
     name: "demo/order-query",
     files: [
       {
-        // 必须有根目录 SKILL.md
         path: "SKILL.md",
         content: `---
 name: 订单查询

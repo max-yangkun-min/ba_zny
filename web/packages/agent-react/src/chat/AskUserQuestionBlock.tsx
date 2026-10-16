@@ -24,7 +24,6 @@ interface SourceLoopInfo {
 
 const CUSTOM_TEXTAREA_MAX_HEIGHT = 160
 
-// Keep this behavior aligned with agent-react's AskUserQuestionBlock.
 function resizeCustomTextarea(textarea: HTMLTextAreaElement) {
   textarea.style.height = "auto"
   textarea.style.height = `${Math.min(textarea.scrollHeight, CUSTOM_TEXTAREA_MAX_HEIGHT)}px`
@@ -32,7 +31,6 @@ function resizeCustomTextarea(textarea: HTMLTextAreaElement) {
     textarea.scrollHeight > CUSTOM_TEXTAREA_MAX_HEIGHT ? "auto" : "hidden"
 }
 
-// Keep this hook's name, signature, and behavior aligned with agent-react.
 function useAutoResizeTextarea(value: string) {
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
@@ -58,7 +56,6 @@ function useAutoResizeTextarea(value: string) {
   return textareaRef
 }
 
-// Keep this formatter's name, signature, and behavior aligned with agent-react.
 function indentAnswerContinuationLines(answer: string) {
   return answer.replaceAll("\n", "\n  ")
 }
@@ -85,7 +82,6 @@ export function AskUserQuestionBlock({
   answerData,
   onAnswer,
 }: Props) {
-  // Per-question state: selected option indices or custom text
   const [selections, setSelections] = useState<Map<number, Set<number>>>(new Map())
   const [customTexts, setCustomTexts] = useState<Map<number, string>>(new Map())
   const [usingCustom, setUsingCustom] = useState<Set<number>>(new Set())
@@ -150,7 +146,6 @@ export function AskUserQuestionBlock({
       next.set(qIdx, current)
       return next
     })
-    // Clear custom for this question
     setUsingCustom((prev) => {
       const next = new Set(prev)
       next.delete(qIdx)
@@ -398,7 +393,6 @@ function QuestionCard({
           )
         })}
 
-        {/* "Other" multiline input */}
         {answered && !isCustom ? null : (
           <div
             className={cn(
@@ -490,7 +484,6 @@ export function parseAskUserQuestion(
   try {
     const parsed = JSON.parse(toolResult)
     let questions = parsed?.questions
-    // 容错：LLM 偶尔将 questions 输出为 JSON 字符串而非数组
     if (typeof questions === "string") {
       try {
         questions = JSON.parse(questions)
@@ -505,7 +498,6 @@ export function parseAskUserQuestion(
       }
     }
   } catch {
-    // not JSON
   }
   return null
 }

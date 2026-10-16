@@ -48,7 +48,6 @@ type EntityCandidates struct {
 	Errors []string     `json:"errors"`
 }
 
-// Only the immutable package determines automatic entity calls.
 func (d *Dispatcher) entityCall(ctx context.Context, id Identity, source string, read bool, args map[string]any) (*mcp.CallToolResult, Admission, error) {
 	admitted, err := d.admitted(ctx, id, source, EntityPurpose)
 	if err != nil {
@@ -222,7 +221,6 @@ func (d *Dispatcher) EntityContext(ctx context.Context, id Identity, refs []Enti
 		}(source, ids)
 	}
 	wg.Wait()
-	// Stable ordering lets Projector suppress unchanged content.
 	slices.Sort(parts)
 	slices.Sort(versions)
 	return map[string]any{"refs": refs, "content": strings.Join(parts, "\n\n"), "version": strings.Join(versions, ";")}, nil

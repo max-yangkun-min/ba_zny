@@ -129,8 +129,6 @@ async def send_extension_chat(session_id: str, body: ExtensionChatSendRequest, r
         has_resume or message is not None or not (body.browser_safety_context or "").strip()
     ):
         raise HTTPException(status_code=422, detail="browser resume requires context and no user message")
-    # Explicit browser continuation has no fabricated user turn. AskUser answers
-    # remain a separate resume path; ordinary messages must still be non-empty.
     if not has_resume and not body.resume_browser and message in ("", None, []):
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="message is required")
 
@@ -167,12 +165,9 @@ async def send_extension_chat(session_id: str, body: ExtensionChatSendRequest, r
             try:
                     model_override = await asyncio.to_thread(resolve_session_model, session_model, auth.user_id)
             except AssertionError:
-                # Lightweight callers/tests may not initialize model dependencies;
-                # the engine will use the persisted session model directly.
                 model_override = None
                 should_update_model = False
             except ValueError:
-                # If no fallback is configured, let the engine report its normal error.
                 model_override = None
                 should_update_model = False
             if model_override is not None:
@@ -196,8 +191,6 @@ async def send_extension_chat(session_id: str, body: ExtensionChatSendRequest, r
         )
         or auth.token
     )
-    # Runtime notes use the standard application Context contribution. They must
-    # never be prefixed onto a user message or stored as a synthetic user turn.
     runtime_note = body.browser_safety_context if not has_resume else None
 
     resume_answer = body.askuser_answer if has_resume else None
@@ -207,8 +200,6 @@ async def send_extension_chat(session_id: str, body: ExtensionChatSendRequest, r
         terminal_status: str | None = None
         try:
             if body.resume_browser:
-                # Do not dispatch waiting messages before this continuation's
-                # real admission. Its terminal result triggers queue handoff.
                 await get_session_message_queue().resume(session_id, dispatch=False)
             result = await engine.chat(
                 session_id,
@@ -222,7 +213,6 @@ async def send_extension_chat(session_id: str, body: ExtensionChatSendRequest, r
             )
             terminal_status = result.status
         except asyncio.CancelledError:
-            # The runner owns its lifetime; this is only a local observer.
             raise
         except Exception as exc:
             log.exception("browser extension chat failed session=%s", session_id)
@@ -258,7 +248,6 @@ async def stop_extension_chat(session_id: str, request: Request) -> JSONResponse
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied for session")
     if not _is_browser_extension_session(session):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Session is not a browser assistant session")
-    # 主动停止同时暂停队列：停止之后的调度尝试一律不再领取下一条。
     await get_session_message_queue().pause_if_active(
         session_id, reason=PAUSE_REASON_USER_STOP
     )

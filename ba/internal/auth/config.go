@@ -43,8 +43,6 @@ func LoadConfig(repoRoot string) (bladeauth.Config, error) {
 			data["oauth"] = value
 		}
 	}
-	// Only the legacy flat environment settings supported by Python are filled;
-	// explicit YAML leaves always win, including false and zero.
 	envFields := map[string]string{
 		"CASDOOR_CLIENT_ID": "oauth.client_id", "CASDOOR_CLIENT_SECRET": "oauth.client_secret",
 		"BLADE_AGENT_LICENSE_SERVICE_TOKEN": "oauth.service_key",
@@ -220,8 +218,6 @@ func LoadConfig(repoRoot string) (bladeauth.Config, error) {
 	if err := normalizeConfigBooleans(data); err != nil {
 		return bladeauth.Config{}, err
 	}
-	// JSON decoding retains exact string identity types; YAML decoding directly
-	// into SDK Claims would silently coerce numeric sub values to strings.
 	encoded, err := json.Marshal(data)
 	if err != nil {
 		return bladeauth.Config{}, fmt.Errorf("invalid OAuth configuration")
@@ -251,8 +247,6 @@ func LoadConfig(repoRoot string) (bladeauth.Config, error) {
 		}
 		cfg.OAuth.InternalEndpoint = endpoint
 	}
-	// SDK zero means default, while Python explicit zero means no revocation
-	// cache. A negative TTL disables cache reuse without changing online checks.
 	if cfg.Verify.RevocationCacheTTLSeconds == 0 {
 		cfg.Verify.RevocationCacheTTLSeconds = -1
 	}
@@ -374,7 +368,6 @@ func configBool(value any) (bool, error) {
 	return false, fmt.Errorf("invalid boolean")
 }
 
-// Python's existing settings parser accepts these common environment booleans.
 func pythonBool(value string) (bool, error) {
 	switch strings.ToLower(value) {
 	case "1", "true", "t", "yes", "y", "on":

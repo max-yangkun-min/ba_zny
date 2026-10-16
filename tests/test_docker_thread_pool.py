@@ -30,9 +30,6 @@ from blade_agent.host.sandbox._docker_threads import (
 
 _SANDBOX_DIR = Path(_docker_client.__file__).parent
 
-#: 不属于 Docker API 的两个模块：``local.py`` 起本地子进程，``sandbox.py`` 的
-#: ``_grep`` 读文件系统。它们留在默认 executor 上是对的——不是它们把循环饿死的，
-#: 搬过来只会让这个池子的容量规划失去意义。
 _NON_DOCKER_MODULES = {"local.py", "sandbox.py"}
 
 
@@ -50,19 +47,15 @@ def _docker_modules() -> list[Path]:
     )
 
 
-#: 把同步调用送进线程的几个入口。
 _DISPATCHERS = {
     "asyncio.to_thread": "default",
-    "to_thread": "docker",  # 模块/局部别名，指向 docker_to_thread
+    "to_thread": "docker",
     "_to_thread": "docker",
     "docker_to_thread": "docker",
     "sandbox_support_to_thread": "support",
-    # _docker_assets 把派发入口作为参数传进来，局部统一叫 call；默认就是
-    # docker_to_thread，调用方可以换成自己的（测试里是同步执行）。
     "call": "docker",
 }
 
-#: 一眼就是 Docker API 的调用目标前缀，自动归类，不必逐条登记。
 _DOCKER_TARGET_PREFIXES = (
     "container.",
     "client.",
@@ -73,35 +66,16 @@ _DOCKER_TARGET_PREFIXES = (
     "get_client()",
 )
 
-#: 不是 Docker API、必须显式表态的目标 -> 允许的池子。
-#:
-#: 这张表是本文件的重点。真正的规则不是"模块里不许出现 asyncio.to_thread"，而是
-#: **Docker 调用归 Docker 池，不是 Docker 的不许占它**。批量替换 to_thread 时最容易
-#: 出的错就是把非 Docker 的阻塞工作顺手扫进来——这个 PR 里线上 review 连着两轮各
-#: 抓到一处（后台日志读取）。
-#:
-#: 没登记的目标一律判失败：新增调用必须先想清楚它属于哪一类，而不是等 review 抓。
 _NON_DOCKER_TARGETS = {
-    # 对沙盒内 daemon 的同步 HTTP（各带 2 秒超时），见 _docker_threads 的说明。
     "resolver": "support",
-    # 新建持久容器前按用户重新预留端口块：数据库查询，不是 Docker 调用。
     "self._port_bindings_resolver": "support",
-    # Runner token derivation reads the service key; user guards enumerate DB
-    # sessions and flock their host sidecars. Neither is a Docker operation.
     "self._daemon_token_resolver": "support",
     "acquire": "support",
-    # 删除容器后释放端口块：数据库写入。
     "release_port_block": "support",
-    # 用户级端口生命周期文件锁：宿主文件 flock，非阻塞短轮询。
     "_acquire": "support",
-    # 宿主文件读取，日志可涨到容器 2 GiB 预算。
     "_read": "support",
-    # 宿主控制目录的递归删除：前台执行结束和取消清理各一处，和 Docker daemon
-    # 无关，不许占 Docker 池。
     "shutil.rmtree": "support",
-    # 后台任务控制目录的建目录 + 原子写，纯宿主文件操作。
     "bg.prepare_task_dir": "support",
-    # Push assets to BSS: local file reads and deterministic archive creation.
     "binary_path.read_bytes": "support",
     "asset.source.read_bytes": "support",
     "source.read_bytes": "support",
@@ -112,21 +86,14 @@ _NON_DOCKER_TARGETS = {
     "self.stage_wrapper": "support",
     "path.parent.mkdir": "support",
     "os.open": "support",
-    # BSS background task control files are host filesystem I/O.
     "write": "support",
     "read": "support",
-    # 在 server 里接 RuntimeSandboxLimitsStore，会同步查一次 UserDB。
     "self._current_io_policy": "support",
-    # 挂载策略只读宿主标记和用户目录，不访问 Docker daemon。
     "self._home_mount_policy_check": "support",
-    # 下面这些是某次 Docker 操作自身的步骤（读宿主产物、打包、解包、算参数），
-    # 紧挨着它们的 Docker 调用跑，拆到别的池子只会多一次调度。
-    # 构造/取回进程级 Docker 客户端：首次会向 daemon 发一次版本协商请求，本身
-    # 就是一次 Docker 往返，归 Docker 池。
     "get_process_docker_client": "docker",
     "self._get_client": "docker",
-    "self._validate_temporary_container": "docker",  # inspects server mounts to resolve bind sources
-    "read_persistent_container_version": "docker",  # inspects the user's container
+    "self._validate_temporary_container": "docker",
+    "read_persistent_container_version": "docker",
     "resolve_newest_local_sandbox_image": "docker",
     "self._cache_image_digest": "docker",
     "_expected_states": "docker",
@@ -137,8 +104,8 @@ _NON_DOCKER_TARGETS = {
     "self._post_host_resources": "docker",
     "self._fresh_io_create_options": "docker",
     "self._run_container_with_io_fallback": "docker",
-    "local_upgrade_target": "docker",  # local image list/inspect
-    "upgrade_sleeping_container": "docker",  # inspect/create/remove/rename transaction
+    "local_upgrade_target": "docker",
+    "upgrade_sleeping_container": "docker",
 }
 
 

@@ -1,4 +1,3 @@
-// mockState 的读写与声明式改动。所有交互都靠它就地改内存态、再重渲染——纯前端假数据。
 import type { Mutation } from '@/components/elite-design/studio/spec/schema'
 
 type Obj = Record<string, unknown>

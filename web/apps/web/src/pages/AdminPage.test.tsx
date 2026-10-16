@@ -39,10 +39,6 @@ vi.mock("wouter", () => ({
 
 import { AdminPage } from "./AdminPage"
 
-/**
- * 页签内容是按需加载的，同步渲染只看得到骨架。用流式渲染等 Suspense 落地，
- * 断言仍然落在「这个页签渲染出了什么」上。
- */
 async function renderPage(): Promise<string> {
   const chunks: string[] = []
   const sink = new Writable({

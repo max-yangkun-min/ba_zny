@@ -5,7 +5,6 @@ interface BufferedCommand {
   meta: { toolCallId?: string }
 }
 
-/** 每个 action 在 handler 注册前最多缓冲的指令条数，超出丢最旧的。 */
 const BUFFER_LIMIT_PER_ACTION = 20
 
 /**

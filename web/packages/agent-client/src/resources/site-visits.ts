@@ -47,7 +47,6 @@ export class SiteVisitsResource {
     try {
       const response = await (this.client.options.fetchImpl ?? fetch)(url.toString(), {
         method,
-        // 访客 Cookie 是唯一的去重依据，必须随请求往返。
         credentials: "include",
         signal: controller.signal,
       })

@@ -188,10 +188,8 @@ def test_download_rejects_invalid_manifest_as_content_error(
     assert error.field == "initial_mode"
     assert error.value == "chatting"
     assert error.allowed == ("executing", "planning")
-    # 校验消息不应把服务端绝对路径泄露给调用方。
     assert str(tmp_path) not in error.reason
     assert error.reason.startswith("solution.yaml")
-    # 非法包不能留在用户目录里，否则下次扫描会反复报错。
     assert not (tmp_path / "fpv-mission-planner").exists()
 
 
@@ -349,7 +347,6 @@ def test_manifest_user_message_leads_with_business_wording() -> None:
     assert "无法打开方案" in head
     assert "请联系方案作者更新后重新发布" in head
     assert "yanbingzheng/fpv-mission-planner" in head
-    # 字段名/枚举值属于作者排查信息，不应出现在给使用者看的正文里。
     assert "initial_mode" not in head
     assert "executing" not in head
     assert "initial_mode" in diagnostic
@@ -530,7 +527,6 @@ def test_ensure_from_registry_returns_422_for_invalid_manifest(
 
     assert response.status_code == 422
     detail = response.json()["detail"]
-    # 前端只展示字符串 detail，所以必须返回可读文案而不是结构体。
     assert isinstance(detail, str)
     assert "无法打开方案" in detail
     assert "initial_mode" in detail

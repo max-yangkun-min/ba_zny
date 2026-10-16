@@ -1,5 +1,3 @@
-// Replay integration probe: the real Go loop queries Python Context services.
-// Only the model and unused execution tools are deterministic test doubles.
 package main
 
 import (

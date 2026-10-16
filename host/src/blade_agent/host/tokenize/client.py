@@ -40,23 +40,18 @@ class TokenizerClient:
         "qwen3.5": "qwen3.5",
     }
     _MODEL_ID_RULES: tuple[tuple[str, str], ...] = (
-        # DeepSeek V4 系列使用官方 encoding/encoding_dsv4.py
         ("deepseek-v4", "deepseek-v4"),
         ("deepseekv4", "deepseek-v4"),
         ("deepseek/deepseek-v4", "deepseek-v4"),
-        # Qwen 3.5/3.6 系列共用 qwen3.5 tokenizer
         ("qwen3.6", "qwen3.5"),
         ("qwen3.5", "qwen3.5"),
-        # GLM 5.x 与 4.7-Flash 归到 glm5
         ("glm-5", "glm5"),
         ("glm5", "glm5"),
         ("glm-4.7-flash", "glm5"),
-        # GLM 4.5/4.6/4.7/4.5v/4.6v 归到 glm4.5
         ("glm-4.7", "glm4.5"),
         ("glm-4.6", "glm4.5"),
         ("glm-4.5", "glm4.5"),
         ("glm4.5", "glm4.5"),
-        # MiniMax M2 系列
         ("minimax-m2", "minimax-m2"),
         ("minimax m2", "minimax-m2"),
     )
@@ -92,10 +87,6 @@ class TokenizerClient:
 
     def __init__(self, config: TokenizerClientConfig | None = None) -> None:
         self.config = config or TokenizerClientConfig()
-        # model 来源链路：
-        # .env 的 MODEL_ID -> EngineConfig.model (host/llm/config.py)
-        # -> Engine._build_tokenizer_client() 传入 TokenizerClientConfig.model
-        # -> 这里做 tokenizer 目录匹配（支持按 MODEL_ID 关键词映射）。
         self.model_dir = self._resolve_model_dir(self.config.model)
 
         base_dir = Path(__file__).resolve().parent / "data" / self.model_dir
@@ -401,19 +392,14 @@ class TokenizerClient:
             "extra_context": extra_context,
         }
 
-        # total: full count with all messages + tools
         total = self.count_tokens_from_messages(messages, tools=tools, **common_kwargs)
 
-        # Split messages by role
         non_system_messages = [m for m in messages if m.get("role") != "system"]
 
-        # user_tokens: non-system messages, no tools
         user_tokens = self.count_tokens_from_messages(non_system_messages, tools=None, **common_kwargs)
 
-        # system_tokens: differential between all messages and non-system messages (no tools)
         system_tokens = self.estimate_system_tokens(messages, **common_kwargs)
 
-        # tools_tokens: use dummy messages to isolate the tools overhead
         tools_tokens = self.estimate_tools_tokens(tools=tools, **common_kwargs)
 
         prompt = self.build_prompt_from_messages(

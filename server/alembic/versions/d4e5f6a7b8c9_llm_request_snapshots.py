@@ -72,8 +72,6 @@ def upgrade() -> None:
             """
         ).bindparams(cutoff=cutoff)
     )
-    # llm_payloads 从旧的逐调用日志收敛为每个 agent 的最新调试快照；统计指标必须
-    # 在删除旧行之前复制到 append-only 表，否则升级前曲线会不可恢复地丢失。
     op.execute(
         """
         DELETE FROM llm_payloads AS old

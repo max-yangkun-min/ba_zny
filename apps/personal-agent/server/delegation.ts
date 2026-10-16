@@ -2,12 +2,6 @@ import type { ContextAttachment } from "@blade-hq/agent-client";
 import type { Task } from '../shared/types.js';
 import { Store, id, now } from './store.js';
 
-/** The application owns user messages. Delegation implementations own execution and result delivery.
- * All methods are owner-scoped; callers are authenticated before this port is invoked.
- * delegate/append accept work durably and return without waiting for execution.
- * append reuses the execution conversation, including after a successful/failed run.
- * stop permanently cancels this task and its pending inputs. Only the main agent can invoke it.
- */
 export interface DelegationPort {
   delegate(owner: string, input: { title: string; instruction: string; attachments?: string[]; contextAttachments?: ContextAttachment[] }): Task;
   get(owner: string, taskId: string): Task | undefined;

@@ -30,7 +30,6 @@ from blade_agent.server.daemon_store import DaemonInstance
 
 from .remote_computers import _anchor, _operable_dep, _rpc, _stat
 
-# 老 daemon 不认新 RPC 时回给 CLI 的信号，让它自己决定要不要回落到 base64 单文件通道。
 UPGRADE_CODE = "daemon_upgrade_required"
 
 
@@ -137,8 +136,6 @@ def _ticket_transfer(
     return transfer
 
 
-# --------------- 会话侧（带用户 token）---------------
-
 session_router = APIRouter(
     prefix="/api/sessions/{session_id}/computers/{computer_ref}/transfers",
     tags=["computers"],
@@ -194,9 +191,6 @@ async def create_transfer(
         raise HTTPException(400, str(exc)) from exc
 
     if body.direction == "pull":
-        # 只下发路径，不下发完整 URL：反向代理后面 request.base_url 拿到的是内网
-        # 地址，daemon 连不上——控制连接明明在线，传输却必然失败。daemon 自己知道
-        # 它是从哪个地址连上来的，让它拼。
         try:
             await _rpc(
                 registry,
@@ -213,7 +207,6 @@ async def create_transfer(
             )
         except HTTPException as exc:
             store.delete(transfer.id)
-            # 版本过低翻出一个可识别的码，CLI 据此回落到 base64 单文件通道。
             if exc.status_code == 409 and "版本" in str(exc.detail):
                 raise HTTPException(409, UPGRADE_CODE) from exc
             raise
@@ -230,7 +223,6 @@ def get_transfer(
 ) -> TransferResponse:
     """``received`` 就是续传点：断线重来先读它，从那里接着传。"""
     transfer = _owned_transfer(transfer_id, session_id, user_id, store, instance.id)
-    # 客户端还在轮询就说明它没放弃，别让清扫把正在用的传输删掉。
     store.touch(transfer)
     return _to_response(transfer)
 
@@ -303,8 +295,6 @@ async def commit_push(
 
     store.mark(transfer, "delivering")
     try:
-        # 只等一个"收到了"的应答，真正的搬运在那台电脑上后台跑，完成或失败由它回报。
-        # 同步等完的话，2 GB 会挂起一个近两小时的 RPC future，而且 CLI 全程看不到进度。
         await _rpc(
             registry,
             instance,
@@ -338,11 +328,6 @@ def delete_transfer(
     _owned_transfer(transfer_id, session_id, user_id, store, instance.id)
     store.delete(transfer_id)
 
-
-# --------------- daemon 侧（只认票据）---------------
-#
-# 这些路径在 API key 中间件的白名单里：daemon 手上只有控制连接下发的一次性票据，
-# 没有用户凭据。票据与单次传输绑定、不可猜、会过期。
 
 daemon_router = APIRouter(prefix="/api/daemon/transfers", tags=["daemon"])
 

@@ -1,10 +1,8 @@
-// AudioWorklet processor：聚合 Float32 帧为 Int16 PCM，每 ~100ms post 一次
-// 主线程发 'flush' 会把剩余 buffer 立刻 post 出来并回一个 'flushed' ack
 
 class PCMProcessor extends AudioWorkletProcessor {
   constructor() {
     super()
-    this.targetSamples = 1600 // 100ms @ 16kHz
+    this.targetSamples = 1600
     this.buffer = new Float32Array(0)
     this.port.onmessage = (ev) => {
       if (ev.data === "flush") {

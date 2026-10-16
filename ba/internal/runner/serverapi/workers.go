@@ -27,8 +27,6 @@ func NewGateway(baseURL string, key []byte) (*Client, error) {
 	return c, nil
 }
 
-// workerPool is shared by Client copies. Only TCP connection establishment can
-// fail over: an HTTP request that reached a worker is never replayed elsewhere.
 type workerPool struct {
 	urls      []*url.URL
 	addresses []string
@@ -93,8 +91,6 @@ func NewPool(workers []string, key []byte) (*Client, error) {
 }
 
 func (c *Client) requestBase() string {
-	// Plugin/platform calls deliberately copy Client and replace baseURL with the
-	// Go gateway authority. Those calls must never enter the Python worker pool.
 	if c.pool == nil || c.baseURL != c.pool.urls[0].String() {
 		return c.baseURL
 	}

@@ -16,10 +16,6 @@ func openRegularNoFollow(root, path string, pins ...*PinnedRoot) (*os.File, erro
 	if pin == nil || pin.file == nil {
 		return nil, fs.ErrNotExist
 	}
-	// Use the pinned directory handle for every component. Checking ancestors
-	// with os.Lstat and then reopening a pathname permits a concurrent junction
-	// replacement to redirect a read (including into an in-root .blade tree)
-	// while still satisfying a final containment check.
 	parts, err := mutationRelativeParts(root, path, pin)
 	if err != nil {
 		return nil, err

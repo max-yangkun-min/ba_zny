@@ -35,7 +35,6 @@ export interface ExtensionStatus {
 }
 
 export interface DesktopBridge {
-  // —— 本地页面 ——
   getServer(): Promise<{ url: string; source: "user" | "default" }>
   setServer(url: string): Promise<SetServerResult>
   retryLoad(): Promise<void>
@@ -44,14 +43,11 @@ export interface DesktopBridge {
   getExtensionFolder(): Promise<string>
   copyExtensionFolder(): Promise<void>
   openExtensionBrowser(browser: "chrome" | "edge"): Promise<void>
-  // —— Blade 顶层页面 ——
   connectMachine(identity: MachineIdentity): Promise<void>
   disconnectMachine(): Promise<void>
   getMachineStatus(): Promise<MachineStatus>
-  // —— 插件包（Blade 顶层页面下载、主进程落盘）——
   prepareExtension(zipBytes: Uint8Array): Promise<void>
   getExtensionStatus(): Promise<ExtensionStatus>
-  // —— 自绘标题栏窗口控制（仅 Blade 顶层页面）——
   windowMinimize(): Promise<void>
   windowToggleMaximize(): Promise<{ maximized: boolean }>
   windowClose(): Promise<void>

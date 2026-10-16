@@ -27,7 +27,7 @@ func nextFailureCount(path string) (int, error) {
 		return 0, err
 	}
 	if len(raw) > 0 {
-		_ = json.Unmarshal(raw, &state) // Corrupt state starts a fresh count, as in Python.
+		_ = json.Unmarshal(raw, &state)
 	}
 	count := max(0, state.ConsecutiveFailures) + 1
 	now := time.Now().UTC().Format(time.RFC3339Nano)

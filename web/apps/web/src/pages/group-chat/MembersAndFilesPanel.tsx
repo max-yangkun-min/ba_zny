@@ -32,17 +32,13 @@ export function MembersAndFilesPanel({
   roomId: string
   members: ChatRoomMember[]
   createdBy: string
-  /** 自己看一眼，不影响别人。 */
   onOpenFile: (name: string) => void
-  /** 放上共享大屏，所有人跟着变。 */
   onShare: (name: string) => void
   onOpenMember: (memberId: string) => void
 }) {
   const queryClient = useQueryClient()
   const currentUserId = useAuthStore((state) => state.user?.id)
   const [picking, setPicking] = useState<"user" | "agent" | null>(null)
-  // 选中一个智能体之后先停在这里填昵称——同一个智能体在不同协同空间里可以叫
-  // 不同名字，而且这个名字是加入时的快照，之后来源改名不影响它。
   const [pendingAgent, setPendingAgent] = useState<ChatRoomAgentCandidate | null>(null)
   const [nickname, setNickname] = useState("")
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -52,7 +48,6 @@ export function MembersAndFilesPanel({
     queryFn: () => apiFetch<DirectoryUser[]>("/api/agent-board/assignable-users"),
     enabled: picking === "user",
   })
-  // 智能体候选由服务端定范围（只有自己名下的、且不在房间里的），前端不过滤。
   const { data: agentCandidates } = useQuery({
     queryKey: ["chat-room", roomId, "agent-candidates"],
     queryFn: () => listAgentCandidates(roomId),
@@ -109,7 +104,6 @@ export function MembersAndFilesPanel({
 
   return (
     <div className="flex h-full min-h-0 flex-col border-l border-border">
-      {/* 成员 */}
       <div className="flex min-h-0 flex-1 flex-col">
         <div className="border-b border-border px-3 py-2 text-sm font-medium">
           成员 · {members.length}
@@ -257,7 +251,6 @@ export function MembersAndFilesPanel({
         </div>
       </div>
 
-      {/* 协同文件 */}
       <div className="flex min-h-0 flex-1 flex-col border-t border-border">
         <div className="flex items-center gap-2 border-b border-border px-3 py-1.5">
           <span className="flex-1 text-xs font-medium">协同文件</span>
@@ -280,7 +273,6 @@ export function MembersAndFilesPanel({
             onChange={(event) => {
               const file = event.target.files?.[0]
               if (file) upload.mutate(file)
-              // 清空，不然同一个文件选第二次不触发 change
               event.target.value = ""
             }}
           />
@@ -294,7 +286,6 @@ export function MembersAndFilesPanel({
             (files?.items ?? []).map((file) => (
               <li
                 key={file.name}
-                // 悬停才出现的上屏/删除按钮浮在行尾（hover-row），不占文件名的宽度。
                 className="hover-row flex items-center gap-1.5 rounded-md px-1.5 py-1 [--hover-row-surface:hsl(var(--background))] hover:bg-accent hover:[--hover-row-surface:hsl(var(--accent))]"
               >
                 <FileText size={13} className="shrink-0 text-muted-foreground" />

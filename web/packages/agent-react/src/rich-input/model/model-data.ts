@@ -34,7 +34,6 @@ export function useClientModelCatalog(): InputModelCatalog {
   const { data, isLoading, isFetching, refetch } = useClientQuery<ModelCatalogResponse>(
     CATALOG_KEY,
     (client) => client.json("GET", "/api/config/models"),
-    // 模型服务在设置里随时可改：打开选择器时总是重新拉一次（见 ModelSelector）
     { staleMs: 0 },
   )
   return {

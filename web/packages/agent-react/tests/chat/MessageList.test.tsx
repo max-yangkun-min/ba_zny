@@ -17,9 +17,6 @@ import type { ChatMessage } from "@blade-hq/agent-client/internal"
 import type { ResultFeedback } from "@blade-hq/agent-client/internal"
 import type { ChatViewCustomization } from "../../src/chat/customization"
 
-// MessageList 挂载时会经会话实例（AgentSession.loadTurnIndex）拉一次消息导航目录（右侧刻度轨的条目就是它）。
-// 默认目录为空——刻度轨不渲染，只关心消息区的用例不用管它；要覆盖刻度轨的用例
-// 往 turnIndexSource.items 里塞条目。
 const turnIndexSource = {
   items: [] as Array<{ entryId: string; preview: string }>,
   calls: 0,
@@ -60,7 +57,6 @@ const virtualState = vi.hoisted(() => ({
   requireScrollElement: false,
 }))
 
-// 虚拟列表由宿主经 ChatEnvironment 注入：这里注入一个只挂 virtualState.indexes 指定行的桩。
 function useVirtualizerStub(options: ChatVirtualizerOptions): ChatVirtualizer {
   const optionsRef = useRef(options)
   optionsRef.current = options
@@ -161,8 +157,6 @@ import {
 import { NEW_TURN_SCROLL_DURATION_MS } from "../../src/chat/scroll-anchor"
 import * as messageListBlocksModule from "../../src/chat/message-list-blocks"
 
-// 跨页定位是会话实例（AgentSession.locateEntry）的动作：测试里登记一个带 spy 的假会话，
-// 才能断言"点已加载的发言一次请求都不发""点窗口外的发言只发一次"。
 const locateHistoryWindow = vi.fn<(sessionId: string, entryId: string) => Promise<boolean>>()
 const fakeSessions = new Map<string, FakeSession>()
 
@@ -182,7 +176,6 @@ function fakeSession(sessionId: string): FakeSession {
   return fake
 }
 
-/** 会话的流式状态由 AgentSession 维护；测试直接改假会话的状态。 */
 function setStreaming(sessionId: string, isStreaming: boolean) {
   fakeSession(sessionId).update({ isStreaming })
 }
@@ -303,19 +296,16 @@ function completeTurns(count: number): ChatMessage[] {
   ]).flat()
 }
 
-/** 目录桩：条目 id 就是用户发言的 entry id，与 MessageList 的目录口径一致。 */
 function turnIndexFrom(messages: ChatMessage[]) {
   return messages
     .filter((item) => item.role === "user" && item.entry_id)
     .map((item) => ({ entryId: item.entry_id as string, preview: String(item.content) }))
 }
 
-/** 刻度轨上的导航刻度；定位失败时的"重试"按钮不在其中。 */
 function railMarkers(container: HTMLElement) {
   return Array.from(container.querySelectorAll<HTMLButtonElement>("nav button[data-nav-id]"))
 }
 
-/** 目录桩是异步的：等它落地并提交一次，刻度轨才会有条目。 */
 async function flushAsyncWork() {
   await act(async () => {})
 }
@@ -369,7 +359,6 @@ beforeEach(() => {
   turnIndexSource.items = []
   turnIndexSource.calls = 0
   locateHistoryWindow.mockReset()
-  // 默认按"定位失败"收尾：漏改的用例不会悄悄走到真实 store 动作上打网络。
   locateHistoryWindow.mockResolvedValue(false)
   fakeSession("message-list-test")
   setTestEnvironment({ useVirtualizer: useVirtualizerStub })
@@ -599,8 +588,6 @@ describe("MessageList hybrid rendering", () => {
     const view = renderMessageList(messages, { scrollToEntryKey: "assistant-1-followup" })
     mountedRoots.push(view)
 
-    // 深链要跳的发言落在虚拟前缀里：先按全局 blockIndex 粗定位，再把那一行挂出来。
-    // 刻度轨点击是另一条路径（目录 + 跨页定位），不在这里。
     expect(virtualState.scrollToIndex).toHaveBeenCalledWith(1, { align: "start" })
   })
 
@@ -722,7 +709,6 @@ describe("MessageList 打字机式显示节流", () => {
     const view = renderMessageList([thinking], props)
     mountedRoots.push(view)
 
-    // 首批思考文字立即显示完，但模型还在思考，不能提前切到完成态。
     expect(view.container.textContent).toContain("正在思考")
 
     const moreThinking = { ...thinking, reasoning: "先分析，再检查相关数据" }
@@ -748,9 +734,7 @@ describe("MessageList 打字机式显示节流", () => {
     expect(isReasoningRevealingForMessage({ ...thinking, content: "开始回答" }, false)).toBe(false)
     expect(isReasoningRevealingForMessage({ ...thinking, tool_calls: [toolCall] }, false)).toBe(false)
     expect(isReasoningRevealingForMessage({ ...thinking, content: "开始回答" }, true)).toBe(true)
-    // 空数组正文也算正文还没开始
     expect(isReasoningRevealingForMessage({ ...thinking, content: [] }, false)).toBe(true)
-    // 用户点了停止：立刻显示已思考
     expect(isReasoningRevealingForMessage(thinking, true, true)).toBe(false)
   })
 
@@ -766,8 +750,6 @@ describe("MessageList 打字机式显示节流", () => {
         message("assistant", "a1", { content: "第一段很长的回复内容", status: "streaming" }),
       ])
     })
-    // 立即渲染出来的还是截断版本——不管这批到达多少字，界面不会一次性
-    // 整段贴出来。
     expect(view.container.textContent).not.toContain("第一段很长的回复内容")
 
     act(() => {
@@ -830,7 +812,6 @@ describe("MessageList 打字机式显示节流", () => {
         { isReplay: true },
       )
     })
-    // 回放期间即使内容在增长也不进入播放路径，直接整段显示。
     expect(view.container.textContent).toContain("第一段很长的回复内容")
   })
 
@@ -844,8 +825,6 @@ describe("MessageList 打字机式显示节流", () => {
       }),
     ])
     mountedRoots.push(view)
-    // 只有 root loop 的消息会走 buildMessageListBlocks 的主时间线；子 loop
-    // 的消息不在这里渲染，选节流目标时也不该选中它。
     expect(view.container.textContent).toContain("根消息")
   })
 })
@@ -875,8 +854,6 @@ describe("MessageList active turn observer", () => {
 
   it("连续滚动时保持 15% 语义，并在虚拟项卸载时注销旧元素", async () => {
     virtualState.indexes = [0, 1, 2, 3]
-    // 刻度轨条目是服务端目录里的用户发言 entry id，而视口测量给出的是助手轮的
-    // anchorId：高亮要对得上，靠的是把后者换算成它所属的那条发言。
     const messages = completeTurns(10)
     turnIndexSource.items = turnIndexFrom(messages)
     const positions = new Map([
@@ -955,8 +932,6 @@ describe("MessageList active turn observer", () => {
       reasoning: "正在分析中",
     }
     view.render(nextMessages, { sessionId })
-    // React 对虚拟行 ref 的正常重绑发生在同步 render 内；这里关心的是字数变化后
-    // 是否又额外安排了全局位置测量和尾部 spacer 测量。
     measureSpy.mockClear()
     act(() => vi.runAllTimers())
 
@@ -1004,10 +979,8 @@ describe("MessageList active turn observer", () => {
 describe("MessageList 新发言滚动", () => {
   const ANCHORED_SCROLL_TOP = 976
 
-  /** 让新发言停在容器下方 1000px 处，并按 16ms 一帧推进 rAF 以观察动画中间态。 */
   function setupNewUserMessage({ strict = false }: { strict?: boolean } = {}) {
     virtualState.indexes = []
-    // fake timers 不接管 performance.now，动画时钟要自己跟着帧走。
     let frameClock = 0
     vi.spyOn(performance, "now").mockImplementation(() => frameClock)
     vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) =>
@@ -1085,20 +1058,12 @@ describe("MessageList 新发言滚动", () => {
     act(() => vi.advanceTimersByTime(32))
     expect(scrollContainer.scrollTop).toBeGreaterThan(0)
 
-    // 拖滚动条和键盘滚动都不发 wheel/touchstart，只体现为 scrollTop 被改动。
     scrollContainer.scrollTop = 200
     act(() => vi.advanceTimersByTime(NEW_TURN_SCROLL_DURATION_MS + 32))
     expect(scrollContainer.scrollTop).toBe(200)
   })
 
   it("顶置动画进行到一半时锚点因虚拟列表重新估算大幅挪动——重新起算缓动，不在一帧内瞬间跳变", () => {
-    // 回归用例：真实长会话里，锚点上方一段历史行原本用 estimateSize 估算高度
-    // 占位，顶置把新发言滚到视口顶部附近时这些行第一次落进 overscan 被真实
-    // 挂载测量，估算被修正，锚点在文档里的绝对位置随之大幅挪动。旧代码里
-    // animateNewTurnScroll 每帧只重新算 targetScrollTop，却始终拿动画最初的
-    // fromScrollTop/startedAt 去套缓出曲线——一旦这次挪动发生在动画快结束、
-    // 缓出曲线进度已经接近 1 的时候，几乎不再对新增的距离做平滑，表现就是
-    // 一帧内直接瞬间跳变（跟用户观察到的"抖着抖着直接弹下来"是同一路径）。
     virtualState.indexes = []
     let frameClock = 0
     let anchorAbsoluteTop = 1000
@@ -1130,36 +1095,21 @@ describe("MessageList 新发言滚动", () => {
     Object.defineProperty(scrollContainer, "clientHeight", { configurable: true, value: 800 })
     Object.defineProperty(scrollContainer, "scrollHeight", { configurable: true, value: 3000 })
 
-    // 跑到动画接近尾声：缓出曲线进度已经很高，几乎贴平原目标（976）。
     act(() => vi.advanceTimersByTime(NEW_TURN_SCROLL_DURATION_MS - 32))
     const beforeRetarget = scrollContainer.scrollTop
     expect(beforeRetarget).toBeGreaterThan(800)
 
-    // 锚点绝对位置大幅下移，新目标比原目标多出约 2000px。
     anchorAbsoluteTop = 3000
 
     act(() => vi.advanceTimersByTime(16))
     const singleFrameJump = Math.abs(scrollContainer.scrollTop - beforeRetarget)
-    // 没有重新起算：这一帧几乎会把新增的 2000px 距离直接吃掉。
-    // 重新起算后，这一帧只应该走完新一轮缓动曲线最初一小段。
     expect(singleFrameJump).toBeLessThan(400)
 
-    // 继续推进，最终仍应平滑地落到新目标位置。
     act(() => vi.advanceTimersByTime(NEW_TURN_SCROLL_DURATION_MS + 32))
     expect(Math.round(scrollContainer.scrollTop)).toBe(2976)
   })
 
   it("空白还没收完（仍在撑住）期间，拖动滚动条也要立刻让位，不用等空白收完", () => {
-    // 回归用例：旧代码只在 animateNewTurnScroll 那次一次性跳转动画里挂了
-    // wheel/touchstart 的让位监听，动画一结束就没人再听用户的手动滚动了；
-    // 只要 spacer 还没收完（回复还没长到填满一屏），updateNewTurnSpacer 会在
-    // 打字机节流的每一帧把 scrollTop 强制纠正回锚点位置，用户拖滚动条这种
-    // 不发 wheel/touchstart、只体现为 scrollTop 被改动的操作，在"动画已结束
-    // 但空白还没收完"这段窗口期完全没有退出通道——观感就是"生成到一定
-    // 程度之前拖不动滚动条"。这里刻意把 scrollHeight 钉死在一个常量（不像
-    // "打字机式显示节流逐帧推进时"那个用例那样让它随时间增长），确保空白
-    // 全程不会自然收完——排除掉"空白收完后释放"那条已有防护，只验证这条
-    // 新增的"手动滚动随时能让位"防护本身。
     virtualState.indexes = []
     let frameClock = 0
     vi.spyOn(performance, "now").mockImplementation(() => frameClock)
@@ -1202,8 +1152,6 @@ describe("MessageList 新发言滚动", () => {
       "[data-test-scroll-container='true']",
     ) as HTMLElement
     Object.defineProperty(scrollContainer, "clientHeight", { configurable: true, value: 800 })
-    // 固定不变——spacer 全程保持正数（976 + 800 - 1200 = 576），不会自然
-    // 收完，排除掉"空白收完后释放"这条已有路径的干扰。
     Object.defineProperty(scrollContainer, "scrollHeight", { configurable: true, value: 1200 })
 
     act(() => vi.advanceTimersByTime(NEW_TURN_SCROLL_DURATION_MS + 64))
@@ -1213,13 +1161,9 @@ describe("MessageList 新发言滚动", () => {
     expect(Number.parseFloat(spacer.style.height)).toBeGreaterThan(0)
     expect(scrollContainer.scrollTop).toBe(ANCHORED_SCROLL_TOP)
 
-    // 拖滚动条：不发 wheel/touchstart，只体现为 scrollTop 被改动 + 原生
-    // scroll 事件。
     scrollContainer.scrollTop = 200
     act(() => scrollContainer.dispatchEvent(new Event("scroll")))
 
-    // 回复还在继续生成（打字机节流还在逐帧追赶），但顶置应该已经让位——
-    // 后续的纠正调度不应该把用户刚才拖到的位置纠正回去。
     for (let i = 0; i < 5; i += 1) {
       act(() => vi.advanceTimersByTime(300))
       expect(scrollContainer.scrollTop).toBe(200)
@@ -1254,15 +1198,6 @@ describe("MessageList 新发言滚动", () => {
   })
 
   it("释放顶置时空白还很大，归零要过渡而不是瞬间夹紧滚动条——回归用例，真实长会话里复现过几千像素的弹跳", () => {
-    // 回归用例：真实场景是回复很短，还没等到内容自然长满一屏、spacer 还很
-    // 大就说完了（服务端确认 + sessionIsStreaming/isRevealingAny 同时变
-    // false，走 confirm-branch 的"彻底结束"释放分支）。旧实现无条件
-    // `spacer.style.height = "0px"`，scrollHeight 在同一帧里骤降 spacer
-    // 那么多，浏览器会把 scrollTop 硬夹回新的可滚动范围——真实长会话里
-    // 实测到这个瞬间弹跳能有好几千像素，就是用户说的"抖动之后直接弹下去
-    // 了"。这里验证：spacer 还很大时释放，归零要走一个短暂的 CSS 过渡
-    // （而不是瞬间赋值），过渡结束后再清掉 transition，不影响生成期间
-    // 正常的逐帧赋值路径。
     virtualState.indexes = []
     let frameClock = 0
     vi.spyOn(performance, "now").mockImplementation(() => frameClock)
@@ -1302,9 +1237,6 @@ describe("MessageList 新发言滚动", () => {
     expect(Number.parseFloat(spacer.style.height)).toBeGreaterThan(0)
     expect(spacer.style.transition).toBe("")
 
-    // 回复很短，直接说完：服务端确认（entry_id 换正式 ID，render_id 不变）
-    // 且这一轮彻底结束（sessionIsStreaming 变 false）——此时 spacer 依然
-    // 很大，因为回复内容从没长到需要它自然收缩。
     act(() => setStreaming("message-list-test", false))
     view.render([
       ...completeTurns(3),
@@ -1313,21 +1245,13 @@ describe("MessageList 新发言滚动", () => {
     act(() => vi.advanceTimersByTime(16))
 
     expect(spacer.style.height).toBe("0px")
-    // 释放这一刻不是瞬间归零，套了一个过渡，浏览器的夹紧会跟着这个过渡
-    // 逐帧发生，不是同一帧里骤降。
     expect(spacer.style.transition).not.toBe("")
 
-    // 过渡结束后清掉 transition，不留尾巴影响下一轮正常的逐帧赋值路径。
     act(() => vi.advanceTimersByTime(300))
     expect(spacer.style.transition).toBe("")
   })
 
   it("乐观用户消息被服务端确认（entry_id 变化但 render_id 不变）时不释放顶置——回归用例，真实浏览器复现过这个 bug", () => {
-    // 根因：判断"顶置目标是不是同一条发言"之前用的是 anchorId（`chat-entry-${entry_id}`）。
-    // 但乐观发言被服务端确认时，entry_id 会从 local-user-xxx 换成正式 ID——
-    // anchorId 跟着变，导致这个判断把"正常确认"误判成"目标变了/被回滚"，
-    // 在助手还没开始生成任何内容之前就把顶置提前释放掉。用 render_id（确认
-    // 前后不变）才是正确的稳定标识。
     virtualState.indexes = []
     let frameClock = 0
     vi.spyOn(performance, "now").mockImplementation(() => frameClock)
@@ -1366,8 +1290,6 @@ describe("MessageList 新发言滚动", () => {
     ) as HTMLElement
     expect(Number.parseFloat(spacer.style.height)).toBeGreaterThan(0)
 
-    // 服务端确认：entry_id 换成正式 ID，render_id 不变，回复仍在生成
-    // （sessionIsStreaming 还是 true）——顶置不该被释放。
     act(() => setStreaming("message-list-test", true))
     view.render([
       ...completeTurns(3),
@@ -1380,18 +1302,6 @@ describe("MessageList 新发言滚动", () => {
   })
 
   it("打字机节流逐帧推进期间不重新构建全部历史的 render block——长会话下每帧全量重算是卡顿的根因", () => {
-    // 回归用例：真实长会话（几十条历史消息）里实测到，打字机节流每一帧都会
-    // 触发 buildMessageListBlocks 对全部历史消息重新 filter/group/build 一遍
-    // （因为旧代码把 revealedMessages——套了当前显示文字的消息数组——喂给它，
-    // 这个数组每帧都是新引用），历史越长单帧越贵，实测长会话下出现
-    // 150ms+ 的掉帧（正常应 ~16.7ms），表现为"吐字卡一下吐好多"，也给
-    // use-stick-to-bottom 内部的自动跟随重新武装开了竞态窗口，间接导致
-    // "顶置抖动后弹到底部"。
-    //
-    // 这里验证修复：buildMessageListBlocks 只应该在 messages 这个 prop 真的
-    // 变化时调用（对应服务端真实推送新数据，频率远低于 60fps），不应该跟着
-    // 打字机节流的每一帧重新调用——不管会话历史有多长，每帧的开销都应该
-    // 只取决于"当前正在显示的这一条消息"，不取决于历史总量。
     virtualState.indexes = []
     let frameClock = 0
     vi.spyOn(performance, "now").mockImplementation(() => frameClock)
@@ -1442,14 +1352,10 @@ describe("MessageList 新发言滚动", () => {
     })
 
     buildSpy.mockClear()
-    // 推进几十帧，纯靠打字机节流本身的每帧推进（不重新 render messages）。
     for (let i = 0; i < 30; i += 1) {
       act(() => vi.advanceTimersByTime(16))
     }
 
-    // 这几十帧里 messages 这个 prop 从未变化过——buildMessageListBlocks
-    // 不应该被重新调用；调用一次都不该有，因为 renderBlocks 的 useMemo
-    // 依赖里根本不包含每帧都变的显示文字。
     expect(buildSpy).not.toHaveBeenCalled()
 
     buildSpy.mockRestore()
@@ -1484,10 +1390,6 @@ describe("MessageList 新发言滚动", () => {
       return rect(2000, 2100)
     })
 
-    // 先给一小段首批内容——命中 hook 的"第一批立即整段显示"分支,把 revealedLen
-    // 推到大于 0；紧接着 render 一版长得多的内容,模拟"服务端又推了一大批"，
-    // 这样才会真正进入按估算速度逐帧追赶的动画循环（而不是每次都命中"首次
-    // 到达直接整段显示"分支，那样测的就不是这次要验证的持续追赶行为了）。
     const longReply = "回".repeat(400)
     const view = renderMessageList([
       ...completeTurns(3),
@@ -1508,11 +1410,6 @@ describe("MessageList 新发言滚动", () => {
       "[data-test-scroll-container='true']",
     ) as HTMLElement
     Object.defineProperty(scrollContainer, "clientHeight", { configurable: true, value: 800 })
-    // scrollHeight 直接跟着动画时钟（frameClock，每帧固定 +16）线性增长，模拟
-    // "内容持续在长高"——特意不挂到容器实际文字长度上，避免 completeTurns(3)
-    // 这些历史消息的基础长度干扰，只想单纯验证"时间推进、没有别的触发信号时，
-    // spacer 会不会跟着收缩"。封顶在一个远小于 clientHeight 的值，保证一直
-    // 处于"内容还没填满、需要 spacer 撑住顶置"的区间。
     Object.defineProperty(scrollContainer, "scrollHeight", {
       configurable: true,
       get: () => 1200 + Math.min(frameClock, 5000) * 0.3,
@@ -1525,9 +1422,6 @@ describe("MessageList 新发言滚动", () => {
     const afterPin = Number.parseFloat(spacer.style.height)
     expect(afterPin).toBeGreaterThan(0)
 
-    // 后面这几百毫秒里没有再 render 新的 messages（layoutSignature 不变），
-    // 也没有手动触发任何 resize 回调——唯一在变的只有打字机节流内部的显示
-    // 进度。spacer 应该跟着持续收缩，不能停在刚建立顶置那一刻的高度不动。
     const heights: number[] = [afterPin]
     for (let i = 0; i < 5; i += 1) {
       act(() => vi.advanceTimersByTime(300))
@@ -1541,14 +1435,6 @@ describe("MessageList 新发言滚动", () => {
   })
 
   it("回复长到超出一屏、空白收完后顶置真正释放——不再没完没了地把手动滚动纠正回去", () => {
-    // 回归用例：真实场景是一张很长的表格（生成耗时十几秒），内容早早超出
-    // 一屏，spacer 很快收到 0。旧实现只清了 heldStickToBottomRef，
-    // newTurnPinActiveRef 还是 true——scheduleNewTurnSpacerUpdate 在打字机
-    // 节流的每一帧都会重新调用 placeLatestUserAtTop，把 scrollTop 强制纠正
-    // 回锚点位置：用户想手动往下滚看后面还在生成的内容，会在下一帧就被弹
-    // 回去，观感就是"生成过程中滑不下去、也不跟着生成节奏走"。这里验证：
-    // spacer 收到 0 之后，即使内容还在继续增长、用户把 scrollTop 改到别处，
-    // 也不会再被强制纠正回去。
     virtualState.indexes = []
     let frameClock = 0
     vi.spyOn(performance, "now").mockImplementation(() => frameClock)
@@ -1591,9 +1477,6 @@ describe("MessageList 新发言滚动", () => {
       "[data-test-scroll-container='true']",
     ) as HTMLElement
     Object.defineProperty(scrollContainer, "clientHeight", { configurable: true, value: 800 })
-    // 跟前一个用例故意封顶在"远小于一屏"不同：这里让它涨过
-    // targetScrollTop(976) + clientHeight(800) = 1776，模拟"一张大表格，内容
-    // 早早超出一屏"。
     let mockedScrollHeight = 1200
     Object.defineProperty(scrollContainer, "scrollHeight", {
       configurable: true,
@@ -1606,16 +1489,12 @@ describe("MessageList 新发言滚动", () => {
     ) as HTMLElement
     expect(Number.parseFloat(spacer.style.height)).toBeGreaterThan(0)
 
-    // 内容长成一张大表格，一下子超出一屏——spacer 应该收到 0。
     mockedScrollHeight = 3000
     act(() => vi.advanceTimersByTime(300))
     expect(spacer.style.height).toBe("0px")
 
-    // 用户手动往下滚，看后面还在生成的内容。
     scrollContainer.scrollTop = 50
 
-    // 内容继续增长（还在流式生成），但顶置应该已经真正释放——不能把用户
-    // 刚才的手动滚动纠正回去。
     mockedScrollHeight = 4000
     act(() => vi.advanceTimersByTime(300))
     act(() => vi.advanceTimersByTime(300))
@@ -1658,16 +1537,10 @@ describe("MessageList 新发言滚动", () => {
     const pinnedScrollTop = scrollContainer.scrollTop
     expect(pinnedScrollTop).toBe(ANCHORED_SCROLL_TOP)
 
-    // 上方内容的估算高度被真实测量修正——锚点的绝对位置往下挪了 400px，
-    // scrollTop 还没变，锚点在屏幕上的位置会跟着往下漂移。触发 ResizeObserver
-    // （对应真实场景里某一行第一次真实挂载测量时触发的回调），验证顶置会重新
-    // 核对锚点当前位置、把 scrollTop 也跟着纠正过去，而不是放任锚点漂走。
     prefixHeight = 1400
     act(() => {
       for (const observer of FakeResizeObserver.instances) observer.trigger([scrollContainer])
     })
-    // 400px 的纠正距离超过了动画的最小触发阈值，会走跟建立顶置时同一条自驱动
-    // 动画路径（而不是瞬间跳过去）——等动画跑完再断言最终落点。
     act(() => vi.advanceTimersByTime(NEW_TURN_SCROLL_DURATION_MS + 64))
 
     expect(scrollContainer.scrollTop).toBe(pinnedScrollTop + 400)
@@ -1714,8 +1587,6 @@ describe("MessageList 刻度轨跨页定位", () => {
     mountedRoots.push(view)
     await flushAsyncWork()
 
-    // 已加载窗口只有 3 条用户发言，轨上却有 10 条：多出来的只能来自目录——
-    // 窗口外的发言在本地推不出来。
     expect(railMarkers(view.container).map((button) => button.dataset.navId)).toEqual(
       Array.from({ length: 10 }, (_, index) => `user-${index + 1}`),
     )
@@ -1733,7 +1604,6 @@ describe("MessageList 刻度轨跨页定位", () => {
     const marker = railMarkers(view.container).find((button) => button.dataset.navId === "user-2")
     act(() => marker?.click())
 
-    // 目标行已经挂出来了：定位请求一次都不该发，目录也不用重拉。
     expect(locateHistoryWindow).not.toHaveBeenCalled()
     expect(turnIndexSource.calls).toBe(1)
     const row = view.container.querySelector("[data-entry-id='user-2']") as HTMLElement
@@ -1743,7 +1613,6 @@ describe("MessageList 刻度轨跨页定位", () => {
 
   it("点击窗口外的发言只发一次定位请求，并显示正在定位", async () => {
     turnIndexSource.items = turnIndexFrom(completeTurns(10))
-    // 定位还挂在网上：这正是"正在定位"提示该出现的时刻。
     locateHistoryWindow.mockImplementation(() => new Promise<boolean>(() => {}))
     const view = renderMessageList(completeTurns(3))
     mountedRoots.push(view)
@@ -1755,7 +1624,6 @@ describe("MessageList 刻度轨跨页定位", () => {
     expect(locateHistoryWindow).toHaveBeenCalledTimes(1)
     expect(locateHistoryWindow).toHaveBeenCalledWith("message-list-test", "user-9")
     expect(view.container.textContent).toContain("正在定位到这条发言…")
-    // 窗口还没到、行也不在：这一帧先别滚，滚错位置比不滚更糟。
     expect(vi.mocked(HTMLElement.prototype.scrollIntoView)).not.toHaveBeenCalled()
   })
 
@@ -1776,7 +1644,6 @@ describe("MessageList 刻度轨跨页定位", () => {
       view.container.querySelectorAll<HTMLButtonElement>("nav button"),
     ).find((button) => button.textContent === "重试")
     expect(retry).toBeDefined()
-    // 失败不动滚动，也不换窗口：已经加载的发言还在原处。
     expect(vi.mocked(HTMLElement.prototype.scrollIntoView)).not.toHaveBeenCalled()
     expect(view.container.querySelector("[data-entry-id='user-1']")).not.toBeNull()
     expect(view.container.querySelector("[data-entry-id='user-3']")).not.toBeNull()
@@ -1797,7 +1664,6 @@ describe("MessageList 刻度轨跨页定位", () => {
           resolveLocate = resolve
         }),
     )
-    // 初始窗口只有最后两轮：目标 user-2 不在窗口里，轨上也点得到它。
     const view = renderMessageList(completeTurns(10).slice(16))
     mountedRoots.push(view)
     await flushAsyncWork()
@@ -1807,8 +1673,6 @@ describe("MessageList 刻度轨跨页定位", () => {
     )
     expect(locateHistoryWindow).toHaveBeenCalledTimes(1)
 
-    // 定位提交 = 服务端把窗口换成「user-2 到最新」：这里用一次重渲染模拟这次提交，
-    // 目标行（虚拟前缀里的第一条）随后真的挂出来。
     virtualState.indexes = [0]
     act(() => {
       view.render(completeTurns(10).slice(2))
@@ -1827,7 +1691,6 @@ describe("MessageList 刻度轨跨页定位", () => {
     expect(row).not.toBeNull()
     expect(row.classList.contains("blade-turn-nav-flash")).toBe(true)
     expect(vi.mocked(HTMLElement.prototype.scrollIntoView).mock.contexts).toContain(row)
-    // 全程只有那一次定位请求：窗口不是被外部改写的，目录不用重拉。
     expect(locateHistoryWindow).toHaveBeenCalledTimes(1)
     expect(turnIndexSource.calls).toBe(1)
   })
@@ -1836,8 +1699,6 @@ describe("MessageList 刻度轨跨页定位", () => {
     const view = renderMessageList(completeTurns(3), { sessionId: "share:token" })
     mountedRoots.push(view)
 
-    // 分享页是 token 伪会话，服务端没有它的目录接口；它的历史本来就是整份加载的，
-    // 才推得出窗口里这几条。
     expect(turnIndexSource.calls).toBe(0)
     expect(railMarkers(view.container).map((button) => button.dataset.navId)).toEqual([
       "user-1",

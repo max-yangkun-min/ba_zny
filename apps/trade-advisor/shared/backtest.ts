@@ -1,4 +1,3 @@
-// Enable historical evaluation only after these requirements are implemented and verified.
 export type BacktestCapabilities={available:boolean;message:string;requirements:ReadonlyArray<{id:string;name:string;status:string;description:string}>};
 export const BACKTEST_CAPABILITIES:BacktestCapabilities={
   available:false,

@@ -19,7 +19,7 @@ func TestDetachedChildLeavesOurProcessGroup(t *testing.T) {
 		t.Fatal("没有设置 Setsid：daemon 会留在启动它的终端会话里，关窗口时收到 SIGHUP")
 	}
 
-	cmd := exec.Command("/bin/cat") // 读 stdin，管道不关就一直活着，不需要 sleep
+	cmd := exec.Command("/bin/cat")
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatalf("stdin pipe: %v", err)
@@ -33,7 +33,6 @@ func TestDetachedChildLeavesOurProcessGroup(t *testing.T) {
 		_ = cmd.Wait()
 	}()
 
-	// Start 返回时子进程已经 execve 完毕，setsid 早于 exec，这里读到的是最终状态。
 	childPgid, err := syscall.Getpgid(cmd.Process.Pid)
 	if err != nil {
 		t.Fatalf("getpgid child: %v", err)

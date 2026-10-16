@@ -109,7 +109,6 @@ def test_overview_aggregates_bounded_data_and_has_definitions(
         lambda: datetime(2026, 9, 2, 12, tzinfo=timezone.utc),
         raising=False,
     )
-    # Keep the test independent from the route module's private database accessor.
     monkeypatch.setattr(admin_dashboard, "_sessionmaker", lambda: user_db._sessionmaker)
     client = _client(user_db, monkeypatch)
 

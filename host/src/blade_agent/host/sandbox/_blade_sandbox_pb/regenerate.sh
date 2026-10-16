@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# 重新生成 blade-sandbox-service 的 Python gRPC stub——.proto 改了之后重新跑这个。
-#
-# 跟 blade-os 那份不同：blade-agent 要用到 blade-sandbox-service 全部 4 个 service
-# （Lifecycle/Exec/File/Skill——SandboxServiceProvider 需要执行命令、读写文件、
-# 推送内置 skill），不是只有 telemetry/lifecycle 两个。
 set -euo pipefail
 
 BLADE_SANDBOX_REPO="${BLADE_SANDBOX_REPO:-$HOME/workspace/blade-sandbox-service}"

@@ -16,7 +16,6 @@ import {
   setTestEnvironment,
 } from "./test-harness"
 
-// ChatPanel 挂载时会拉一次结果反馈；给一个永不返回的桩，只测面板自己的接线。
 const mockBladeClient = {
   sessions: {
     listResultFeedback: () => new Promise<never>(() => {}),
@@ -51,13 +50,11 @@ const chatWiring = {
   inputProps: undefined as ComposerProps | undefined,
 }
 
-/** 输入框走环境注入：只记下面板传给它的 props。 */
 function ComposerStub(props: ComposerProps) {
   chatWiring.inputProps = props
   return <div />
 }
 
-// 精简模式要宿主给虚拟列表，缺了会降级成普通模式；列表本身被桩掉，这里只需占位。
 const virtualizerStub = (() => ({}) as ChatVirtualizer) as () => ChatVirtualizer
 
 vi.mock("../../src/chat/ConnectionBanner", () => ({ ConnectionBanner: () => null }))
@@ -114,7 +111,6 @@ beforeEach(() => {
 
 const fakeSessions: FakeSession[] = []
 
-/** 登记一个静态会话（队列等状态取自 chatQueue）；测试结束统一注销。 */
 function fakeSession(sessionId: string, initial: Parameters<typeof registerFakeSession>[1] = {}) {
   const fake = registerFakeSession(sessionId, { queue: chatQueue.snapshot, ...initial }, { send: chatWiring.send })
   fakeSessions.push(fake)
@@ -261,10 +257,7 @@ describe("ChatPanel 队列面板", () => {
     fakeSession("queue-session")
     act(() => renderPanel(<ChatPanel sessionId="queue-session" renderMode="lite" />))
 
-    // 队列面板比输入框窄一圈，贴在上面；输入框上角若还是圆弧，那两段弧会从
-    // 面板两侧露出来，就是用户看到的两个尖角。
     expect(chatWiring.inputProps?.mergesWithPanelAbove).toBe(true)
-    // 队列内容和输入框必须用同一个宽度来源，否则两种布局里总有一种对不齐。
     expect(chatWiring.inputProps?.maxWidthClassName).toContain("max-w-3xl")
   })
 
@@ -297,7 +290,6 @@ describe("ChatPanel 队列面板", () => {
     act(() => renderPanel(<ChatPanel sessionId="queue-session" renderMode="lite" />))
 
     expect(container.textContent).not.toContain("待执行")
-    // 上面没面板时输入框要守住原来四个圆角，不能无缘无故缺了上两角。
     expect(chatWiring.inputProps?.mergesWithPanelAbove).toBe(false)
   })
 })

@@ -29,9 +29,6 @@ from ..skills.builtin_source import builtin_skills_root
 
 logger = logging.getLogger(__name__)
 
-# 跟 blade-sandbox 的 UserDataMountPath（internal/driver/docker/spec.go）以及
-# blade-agent 自己的 CONTAINER_AGENT_HOME（container_paths.py）三方对齐——
-# 三个仓库分别独立定义同一个约定值，不是互相 import（跨仓库没有共享包）。
 _SANDBOX_ROOT = "/root"
 
 # POSIX 环境变量名规则。校验后交给 Docker Exec 的原生 Env 参数，避免把令牌
@@ -87,9 +84,6 @@ class SandboxServiceProvider:
         self._container_ids: dict[str, str] = {}
         self._workspace_ready_path: str | None = None
         self._ensure_lock = asyncio.Lock()
-        # browserd_host_port：EnsureRunning 每次都会回，不需要单独一次 RPC 去问；
-        # 只在 sandbox_type=="default" 时非 0（见 blade-sandbox-service
-        # BuildContainerSpec 的说明）。
         self._browserd_host_port: int = 0
         self._browserd = GrpcBrowserdController(self)
         self._deps = GrpcDepsController(self)
@@ -183,21 +177,12 @@ class SandboxServiceProvider:
                     self._container_id = container_id
                     self._browserd_host_port = resp.browserd_host_port
                 return container_id
-            # 跟 docker.py::_ensure_persistent_container 的复用分支对齐（829 行
-            # 附近）：blade CLI/langchain2cli/legacy MCP adapter 每次 EnsureRunning
-            # 落到"本地 container_id 缓存是冷的"这条路径都无条件核对一遍（内部按
-            # 摘要比对，没变就是一次探测、不会真的重传）——这三个文件不是"用户点了
-            # 才需要"的增值能力，跟 browserd 的按需自愈语义不一样，是任何工具调用
-            # 都可能依赖的基础设施，缺失就是硬报错，不吞异常。
             try:
                 self._workspace_ready_path = None
                 await self._ensure_workspace(container_id)
                 await ensure_sandbox_cli_assets(self, container_id)
-                # Browserd is an idempotent default-sandbox component.
                 await self._browserd.ensure(container_id, sandbox_type=target_type)
             except Exception:
-                # Do not memoize a container whose required assets failed to
-                # install. The retained provider must retry on its next use.
                 self._container_ids.pop(target_type, None)
                 if target_type == "default":
                     self._container_id = None
@@ -337,8 +322,6 @@ class SandboxServiceProvider:
         daemon_command = self._daemon_command(command, cwd=cwd)
         daemon_env = env
         if env is not None and "PATH" in env:
-            # Login profiles may reset PATH. Keep the requested value in an
-            # environment-only alias and restore it after shell startup.
             daemon_env = {**env, "BLADE_INTERNAL_EXEC_PATH": env["PATH"]}
             daemon_command = (
                 'export PATH="$BLADE_INTERNAL_EXEC_PATH"; '
@@ -390,18 +373,10 @@ class SandboxServiceProvider:
         except TimeoutError:
             timed_out = True
         finally:
-            # 不只是 TimeoutError——调用方任务被取消（比如用户点了"停止"）时也要
-            # 真的把容器里的进程杀掉，不能让它继续跑。真机验证过原版
-            # DockerSandboxProvider（docker_exec.py::execute_stream 的 finally 块）
-            # 就是这么做的：只要流没有正常走到 chunk.closed 就尝试终止，不区分是
-            # 超时还是外部取消——之前这里只在 TimeoutError 分支发信号，asyncio
-            # 任务取消（CancelledError）不会走那个 except，命令会在容器里裸奔到底。
             if not finished:
                 try:
                     await self._client.exec_signal(exec_id, "SIGKILL")
                 except Exception:
-                    # 不是无所谓的兜底：这里失败意味着"调用方以为命令被停/超时
-                    # 杀掉了，其实还在容器里跑"，必须留痕，不能悄悄吞掉。
                     logger.warning(
                         "sandbox exec_signal(SIGKILL) 失败，命令可能仍在容器里运行: exec_id=%s",
                         exec_id,
@@ -432,9 +407,6 @@ class SandboxServiceProvider:
             env=env,
         )
         if resp.daemon_available:
-            # daemon 这条快路径本来就不是真正的增量流式协议（跟 blade-agent 原版
-            # 行为一致：一次性拿完整结果再合成一个 stdout + end），换来的是一个
-            # 数量级的延迟改善，这个取舍在原版实现里早就做过了，不是这次新引入的。
             if resp.output:
                 yield SandboxExecChunk(kind="stdout", data=resp.output)
             yield SandboxExecChunk(
@@ -552,7 +524,6 @@ class SandboxServiceProvider:
         return await self._background.read_log(bg_id, tail=tail)
 
     async def read_baked_agents_md(self) -> str | None:
-        # Instructions come from the authoritative shared HOME, not the image.
         return None
 
     def cold_agents_md(self) -> str | None:
@@ -576,16 +547,8 @@ class SandboxServiceProvider:
             self._workspace_ready_path = None
             await self._client.close()
             return
-        # 持久沙盒的生命周期不跟单次会话绑定——空闲回收交给 blade-sandbox 自己的
-        # reaper（internal/reaper），这里不主动做任何事。
         return
 
-    # ------------------------------------------------------------ 生命周期（非协议方法，供集成阶段用）
-    #
-    # 下面几个不是 SandboxProvider 协议要求的方法——协议只管"怎么用沙盒"，reset/
-    # restart/upgrade 是"云电脑维护"自助操作的语义，属于更上层（_engine_computer.py）
-    # 的职责。这里先把底层调用暴露出来，接入 blade-agent 自助端点是阶段4后续步骤，
-    # 这次不做那部分调用方改造。
 
     async def reset(self, *, confirmed: bool) -> bool:
         resp = await self._client.reset(self._sandbox_user_id, confirmed=confirmed, sandbox_type=self._sandbox_type)

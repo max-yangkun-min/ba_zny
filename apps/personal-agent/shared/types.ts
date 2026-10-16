@@ -25,7 +25,6 @@ export interface Conversation { configurationError?: string; activity?: Assistan
 export interface Profile { id: string; name: string; avatar: string | null; isAdmin?: boolean }
 export interface ModelSettings { model: string; reasoningLevel: NonNullable<PreparedSendOptions['reasoningLevel']> | null; thinking: boolean }
 export interface Snapshot { messages: UserMessage[]; tasks: Task[]; conversations: Conversation[]; cursor: number }
-/** One event pushed by an external system, as the 事件 list shows it. */
 export interface ChannelEvent {
   id: number;
   eventUid: string;
@@ -37,9 +36,7 @@ export interface ChannelEvent {
   senderName: string;
   content: string;
   mentionsMe: boolean;
-  /** Caller-supplied source name; null on rows that were not pushed. */
   pushSource: string | null;
-  /** The caller's own message id. */
   messageId: string;
   status: string;
   reason: string | null;

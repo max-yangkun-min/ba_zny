@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// workflow_step records (a skill's fixed flow) attach to the workflow:run call,
-// mirroring Python tests/test_projection_workflow_step.py.
 func workflowHistory(steps ...map[string]any) []map[string]any {
 	entries := []map[string]any{{
 		"id": "a1", "kind": "message", "loop_name": "root",
@@ -49,7 +47,7 @@ func TestWorkflowStepsAttachToToolCallInOrder(t *testing.T) {
 }
 
 func TestWorkflowStepForUnknownCallIsIgnored(t *testing.T) {
-	record := stepRecord("s1", "done", "step", "", "1") // a string is not an order
+	record := stepRecord("s1", "done", "step", "", "1")
 	record["tool_call_id"] = "missing"
 	turns, err := NewBuilder(BuilderOptions{}).FromHistory(workflowHistory(record))
 	if err != nil {
@@ -77,8 +75,6 @@ func TestWorkflowStepRecordWithParentTipIsAssociated(t *testing.T) {
 }
 
 func TestInterruptedWorkflowIsSettledFromItsEndRecord(t *testing.T) {
-	// An interrupted flow writes workflow_run_ended(cancelled) and no tool result;
-	// a REST rebuild must not leave the call running.
 	entries := workflowHistory(stepRecord("s1", "cancelled", "step", "", json.Number("1")))
 	entries = append(entries[:1], append([]map[string]any{{"kind": "workflow_run_started", "loop_name": "root",
 		"data": map[string]any{"workflow_run_id": "r1", "tool_call_id": "tc1", "name": "技能「org/x」"}}}, entries[1:]...)...)

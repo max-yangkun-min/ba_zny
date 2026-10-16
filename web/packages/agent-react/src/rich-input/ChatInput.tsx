@@ -129,10 +129,8 @@ import {
 } from "./input-keyboard"
 import { ComposerAttachmentViewport } from "./ComposerAttachmentViewport"
 
-/** 「从其他会话导入」列出的最近会话数。 */
 const RECENT_SESSION_LIMIT = 50
 
-/** Max gap between the two Escape presses that open the rewind gesture. */
 const DOUBLE_ESCAPE_MS = 450
 
 export type { ChatSendOptions }
@@ -267,7 +265,6 @@ function getFileExtension(file: File): string {
 }
 
 function isClipboardPastedFile(file: File): boolean {
-  // Browsers assign generic names like "image.png" for pasted clipboard images
   return /^image\.\w+$/.test(file.name)
 }
 
@@ -280,8 +277,6 @@ async function getUploadFileName(file: File): Promise<string> {
   return file.name || "未命名文件"
 }
 
-// 从操作系统拖入时，dataTransfer.files 不包含文件夹内容。改用 webkitGetAsEntry 递归
-// 读取目录，把相对路径写进 File.name（如 "myfolder/sub/a.txt"），上传时据此重建目录结构。
 async function collectDroppedFiles(dataTransfer: DataTransfer): Promise<File[]> {
   const entries = Array.from(dataTransfer.items)
     .map((item) => item.webkitGetAsEntry())
@@ -297,7 +292,6 @@ async function readDroppedEntry(entry: FileSystemEntry, parentPath = ""): Promis
       (entry as FileSystemFileEntry).file(resolve, reject),
     )
     const relativeName = parentPath ? `${parentPath}/${file.name}` : file.name
-    // globalThis.File：本文件从 lucide 导入了同名 File 图标，会遮蔽 DOM 的 File 构造函数
     return [new globalThis.File([file], relativeName, { type: file.type, lastModified: file.lastModified })]
   }
   if (!entry.isDirectory) return []
@@ -532,11 +526,9 @@ function AddContextDialog({
       return
     }
     setShowSessionPicker(true)
-    // 列表在弹窗里只取一次：来回展开不再重复请求
     if (sessionsLoaded) return
     setLoadingSessions(true)
     try {
-      // 最近的会话就够挑选，不翻全量
       const { items: list } = await client.sessions.listSessionsPaginated({ limit: RECENT_SESSION_LIMIT, offset: 0 })
       setSessions(
         list
@@ -633,7 +625,6 @@ function AddContextDialog({
         setIsImportProcessing(false)
       }
     } catch {
-      // ignore
     } finally {
       setIsImportProcessing(false)
       setImportingId(null)
@@ -665,7 +656,6 @@ function AddContextDialog({
         </div>
 
         <div className="px-5 py-4 space-y-3">
-          {/* 操作按钮行 */}
           <div className="relative">
             <button
               type="button"
@@ -705,7 +695,6 @@ function AddContextDialog({
             )}
           </div>
 
-          {/* 标签 */}
           <div>
             <label htmlFor="ctx-label" className="block text-xs font-medium text-[hsl(var(--foreground))] mb-1">
               标签
@@ -719,7 +708,6 @@ function AddContextDialog({
             />
           </div>
 
-          {/* 内容 */}
           <div>
             <label htmlFor="ctx-content" className="block text-xs font-medium text-[hsl(var(--foreground))] mb-1">
               内容
@@ -880,7 +868,6 @@ function updateSuggestionPosition(
 
   const width = Math.min(420, window.innerWidth - 16)
   const left = Math.min(Math.max(8, rect.left), window.innerWidth - width - 8)
-  // Always place above the cursor, anchored to bottom
   const bottom = window.innerHeight - rect.top + 4
 
   element.style.display = "block"
@@ -945,9 +932,6 @@ export function ChatInput({
   const resolvedInputLabel = inputLabel?.trim() || "输入消息"
   const initialInput = externalDraft?.value ?? initialDraft ?? ""
   const [input, setInputInternal] = useState(initialInput)
-  // Mirror every setInput into the optional external channel so the caller
-  // can persist the draft across view
-  // switches. The internal useState stays the source of truth for tiptap.
   const setInput = useEffectEvent((value: string) => {
     setInputInternal(value)
     externalDraft?.setValue(value)
@@ -973,9 +957,6 @@ export function ChatInput({
   const appliedInitialDraftRef = useRef<string | null>(null)
   useEffect(() => {
     if (externalDraftValue == null) return
-    // inputRef 读当前 internal 值；updater callback 里做 diff 是 render-phase
-    // 副作用，React 19 的 useEffectEvent 检查会把之后同步触发的 editor.onUpdate
-    // 判为 "被 render 调用"，这里改成 effect 体内直接 diff + 写。
     if (inputRef.current === externalDraftValue) return
     if (editorRef.current) {
       replaceEditorText(editorRef.current, externalDraftValue)
@@ -985,7 +966,6 @@ export function ChatInput({
   useEffect(() => {
     const key = initialDraftKey ?? initialDraft ?? ""
     if (!initialDraft || !key || appliedInitialDraftKeyRef.current === key) return
-    // 用户自己打的字不覆盖；框里还是上一次预填、没动过时，换成新的
     if (inputRef.current === initialDraft) appliedInitialDraftRef.current = initialDraft
     if (inputRef.current.trim() && inputRef.current !== appliedInitialDraftRef.current) {
       appliedInitialDraftKeyRef.current = key
@@ -1016,10 +996,6 @@ export function ChatInput({
       })
     },
   )
-  // Reverse sync for attachments — same reasoning as the draft channel above:
-  // no "non-empty → empty" guard, because session switching legitimately needs
-  // to clear the previous session's attachments and the migrate path never
-  // actually goes through an empty intermediate.
   const externalAttachmentsValue = externalAttachments?.value
   const composerAttachmentsRef = useRef(composerAttachments)
   composerAttachmentsRef.current = composerAttachments
@@ -1052,7 +1028,6 @@ export function ChatInput({
   const localImageUrlsRef = useRef(new Map<string, string>())
   const currentChatSessionId = useCurrentChatSessionId()
   const activeSessionId = sessionIdProp ?? currentChatSessionId
-  // 会话详情（技能编辑会话显示「添加上下文」）；宿主不注入时为空
   const currentSession = useChatSessionDetail(activeSessionId)
   const model = useComposerModel(activeSessionId)
   const {
@@ -1103,7 +1078,6 @@ export function ChatInput({
 
   const getMentionSuggestionItems = useEffectEvent(
     async (query: string): Promise<SkillSuggestionItem[]> => {
-      // 技能清单读取失败时返回空建议，避免未处理的异常
       const skillItems = await getSlashSuggestions(query, {
         client,
         sessionId: getSessionId(),
@@ -1125,9 +1099,6 @@ export function ChatInput({
       return
     }
 
-    // Files are always staged as `pending` with the raw File handle; upload happens
-    // at submit time so that no-active-session hosts
-    // can create the session via `ensureSession` and still upload to workdir.
     const pendingFileAttachments: FileComposerAttachment[] = await Promise.all(
       accepted.map(async (file) => {
         const uploadName = await getUploadFileName(file)
@@ -1186,7 +1157,6 @@ export function ChatInput({
         gapcursor: false,
         heading: false,
         horizontalRule: false,
-        // 输入框是纯文本输入区，关掉自动识别链接，避免点击输入的网址直接跳转
         link: false,
         orderedList: false,
       }),
@@ -1444,10 +1414,6 @@ export function ChatInput({
             return true
           }
 
-          // Opt-in rewind gesture: two quick Escapes on the
-          // composer. Reached only after the mention-menu early-returns above,
-          // so the first Esc still closes an open "/" or "@" menu. No-op (and
-          // identical to today) when onDoubleEscape is not provided.
           if (
             state.onDoubleEscape &&
             event.key === "Escape" &&
@@ -1514,7 +1480,6 @@ export function ChatInput({
 
   const submittingRef = useRef(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
-  // 等待消息的归属与顺序都在服务端；这里只负责提交。
 
   useEffect(() => {
     let changed = false
@@ -1554,8 +1519,6 @@ export function ChatInput({
     }
   }, [])
 
-  // 页面协作（`AgentSession.insertText` / `attach`，跟进建议与 MCP 应用在宿主没接输入框通道时也走这里）：
-  // 转进输入框通道，和卡片、预览放进来的内容走同一条路
   const sessionHandle = useSessionHandle(activeSessionId)
   const restoredPluginSelection = useRef<string | null>(null)
   useEffect(() => {
@@ -1576,7 +1539,6 @@ export function ChatInput({
   useEffect(() => {
     if (!sessionHandle || !activeSessionId) return
     const offInsert = sessionHandle.on("insertTextRequested", ({ text }) => {
-      // 跟进建议以换行开头表示另起一段；空输入框里不留空行
       const separate = /^\n/.test(text)
       composerChannels.addDraftAppend(activeSessionId, separate ? text.replace(/^\n+/, "") : text, separate)
     })
@@ -1645,8 +1607,6 @@ export function ChatInput({
     applySendRequests()
   }, [applySendRequests, sendRequests])
 
-  // ASR 语音输入：partial 实时替换、final 落定；录音中锁定编辑器
-  // 宿主不提供语音时不显示麦克风
   const asrEnabled = services.voiceEnabled === true
   const voice = useTiptapVoiceInput({
     editorRef,
@@ -1656,8 +1616,6 @@ export function ChatInput({
   })
   const { isRecording, level: voiceLevel } = voice
   const isVoiceStarting = voice.status === "starting"
-  // session 切换时强制停录音，避免回调打到错会话。
-  // 流式生成期间允许继续录音，语音结果会照常写入当前输入框。
   const voiceStopRef = useRef(voice.stop)
   voiceStopRef.current = voice.stop
 
@@ -1679,17 +1637,13 @@ export function ChatInput({
       notifyChat(environment, "info", developer ? "对话正在整理中，请稍后再发送" : "正在处理，请稍后再发送")
       return
     }
-    // 停止还在路上时不再受理提交：服务端的停止会先暂停队列，这时的消息只会被搁置。
     if (isStopping) {
       return
     }
-    // 运行中提交的排队由服务端判定；没有队列面板的宿主不给入口，避免消息进了队列却看不见。
     if (isStreaming && !queueWhileRunning) {
       notifyChat(environment, "info", "当前回复尚未结束，请等待本轮结束后再发送")
       return
     }
-    // 附件与 @ 知识库没有排队语义，运行中提交会被服务端拒绝，挡在提交前并保留输入框
-    // 避免字段丢失。
     if (isStreaming) {
       const json = editor?.getJSON()
       if (composerAttachments.length > 0 || collectMessageMentions(json).length > 0 || collectTopicAssetMentions(json).length > 0) {
@@ -1698,7 +1652,6 @@ export function ChatInput({
       }
     }
     if (!isStreaming) {
-      // 回车不经过禁用的发送按钮：有内容时要说明为什么没发，不能静默吞掉（#3103）。
       const modelGate = gateSendWhileModelLoading(isModelLoading, hasComposerContent)
       if (modelGate.blocked) {
         if (modelGate.hint) notifyChat(environment, "info", modelGate.hint)
@@ -1721,8 +1674,6 @@ export function ChatInput({
     }
     submittingRef.current = true
     setIsSubmitting(true)
-    // Freeze the model at submit start. Uploads and onBeforeSend may await, but
-    // this message must keep the selector choice visible when the user sent it.
     const submitModels = model.freezeForSubmit()
     try {
       const json = editor?.getJSON()
@@ -1815,8 +1766,6 @@ export function ChatInput({
                   },
                 },
               )
-              // Map pending file id → server result synchronously,
-              // so buildSubmitPayload sees the correct server-deduped names.
               const uploadResultById = uploadedPathsById(pendingFiles, result.results)
               updatedAttachments = composerAttachments.map((a) => {
                 if (!pendingFiles.some((pending) => pending.id === a.id)) return a
@@ -1857,8 +1806,6 @@ export function ChatInput({
         }
       }
 
-      // 运行中与空闲走同一条发送路径：直接执行还是进等待队列由服务端按会话状态判定，
-      // 正文里的附件与知识库引用照常交给发送通道。
       const activePendingContexts = pendingContexts ?? []
       const nextPayload = await buildSubmitPayload(
         text,
@@ -1890,9 +1837,6 @@ export function ChatInput({
         resetComposer()
         return true
       }
-      // 乐观清空：消息离手立即清空输入框，不等服务端 ack（弱网/握手慢时
-      // ack 可达数秒，旧文本滞留会让用户以为没发出去）。失败时用提交时的
-      // 编辑器快照 json 恢复原文（保留技能/文件提及药丸）与附件。
       const composerWasReset = resetSubmittedComposer()
       let accepted: boolean
       try {
@@ -1903,7 +1847,6 @@ export function ChatInput({
             thinkingAvailable && selectedReasoningLevel ? true : undefined,
           reasoningLevel:
             thinkingAvailable ? selectedReasoningLevel || undefined : undefined,
-          // 只有用户显式 @ 知识库才传选择；纯文本不附加知识库指令。
           refs: pluginRefsForSend(refs, sessionHandle?.getState().turns), topicAssetRefs: topicAssetRefs.length > 0 ? topicAssetRefs : undefined,
         })
       } catch (error) {
@@ -1911,7 +1854,6 @@ export function ChatInput({
         accepted = false
       }
       if (!accepted) {
-        // 等待期间用户可能已开始输入新内容，此时不用旧快照覆盖。
         if (
           composerWasReset &&
           editor &&
@@ -1974,7 +1916,6 @@ export function ChatInput({
   const typewriterPlayedRef = useRef(false)
   const isTypingRef = useRef(false)
 
-  // 首次挂载时播放一遍打字机（只跑一次，不随 fullPlaceholder/isPlanning 变化重放）。
   // biome-ignore lint/correctness/useExhaustiveDependencies: 只读挂载时的 fullPlaceholder 起点，之后的变化交给下面那个 effect
   useEffect(() => {
     if (!typewriterPlaceholder || typewriterPlayedRef.current) return
@@ -2002,7 +1943,6 @@ export function ChatInput({
     }
   }, [typewriterPlaceholder])
 
-  // 打字机播放完（或没启用/被 reduced-motion 跳过）之后，占位符文案照常跟随 prop 变化。
   useEffect(() => {
     if (isTypingRef.current) return
     setTypedPlaceholder(fullPlaceholder)
@@ -2021,11 +1961,7 @@ export function ChatInput({
     (attachment) => attachment.status === "uploading",
   )
   const hasValidAttachments = composerAttachments.some((attachment) => attachment.status !== "failed")
-  // 运行中提交由服务端决定排队：宿主有队列面板、且不在停止流程中才给入口。
   const submitWhileRunning = isStreaming && !isStopping && queueWhileRunning
-  // 输入框有没有"可发送的东西"，跟发不发得出去（连接/模型/上传状态）是两回事——
-  // 只用这个决定发送区显示麦克风还是发送按钮，isSendDisabled 那些原因不该让
-  // 已经打了字的用户又看回麦克风。
   const hasComposerContent = Boolean(input.trim()) || hasValidAttachments || hasRenderedAttachments || hasPendingContexts
   const isSendDisabled =
     connectionStatus !== "connected" ||
@@ -2038,7 +1974,6 @@ export function ChatInput({
 
   return (
     <>
-      {/* 输入区不自己刷底色，直接透出所在面板的背景，跟上面的消息区保持同色 */}
       <div className={`px-5 pb-3 pt-0 ${className ?? ""}`}>
         <div className={`mx-auto ${maxWidthClassName} ${innerClassName ?? ""}`}>
           {statusBarAddon ? (
@@ -2059,7 +1994,6 @@ export function ChatInput({
             onDrop={(event) => {
               event.preventDefault()
               setDragging(false)
-              // 文件树拖拽引用：插入 fileMention 药丸到编辑器
               const fileRef = event.dataTransfer.getData("application/blade-file-ref")
               if (fileRef) {
                 try {
@@ -2078,10 +2012,9 @@ export function ChatInput({
                       { type: "text", text: " " },
                     ])
                   }
-                } catch { /* ignore malformed data */ }
+                } catch {   }
                 return
               }
-              // 从操作系统拖入：递归展开文件夹后再上传，与拖入文件保持一致
               void collectDroppedFiles(event.dataTransfer).then((files) => {
                 if (files.length > 0) void stableAppendFiles(files)
               })
@@ -2089,8 +2022,6 @@ export function ChatInput({
           >
             <div
               className={`overflow-visible border bg-[hsl(var(--card))] transition-[box-shadow,border-color] duration-300 ${
-                // 上方贴着队列面板时上两角改直角：面板比输入框窄一圈，上角留着
-                // 22px 圆弧的话，这两段弧会从面板两侧露出来，就是截图里的尖角。
                 mergesWithPanelAbove ? "rounded-b-[22px]" : "rounded-[22px]"
               } ${
                 isRecording
@@ -2099,8 +2030,6 @@ export function ChatInput({
                     ? dragging || isEditorFocused
                       ? "border-[hsl(var(--swf-warning)/0.6)]"
                       : "border-[hsl(var(--swf-warning)/0.3)]"
-                    // 全站阴影只给浮层，这里是唯一例外——常驻一圈浅蓝软光，聚焦/拖拽时
-                    // 更明显，见 DESIGN.md 判据二。只用在这一个容器，不要照抄到别处。
                     : dragging || isEditorFocused
                       ? "border-[hsl(213_94%_60%/0.55)] shadow-[0_0_0_3px_hsl(213_94%_60%/0.16),0_8px_24px_-6px_hsl(213_94%_60%/0.3)]"
                       : "border-[hsl(213_94%_60%/0.28)] shadow-[0_0_0_2px_hsl(213_94%_60%/0.08),0_4px_14px_-6px_hsl(213_94%_60%/0.16)]"
@@ -2212,7 +2141,6 @@ export function ChatInput({
               )}
               <EditorContent editor={editor} />
             </div>
-            {/* 原型：输入框内不再有分隔线，文本区与操作行同处一个圆角容器。 */}
             <div className="flex items-center justify-between px-4 pb-3 pt-1">
               <div className="flex items-center gap-2">
                 <input
@@ -2415,7 +2343,6 @@ export function ChatInput({
                     ) : null}
                     {!lite ? (
                       <div className="flex items-center gap-2 px-3 py-2">
-                        {/* shrink-0：ModelSelector 较宽时 flex 会把图标压成小点。 */}
                         <Sparkles size={14} className="shrink-0" aria-hidden="true" />
                         <span className="shrink-0">模型</span>
                         <ModelSelector
@@ -2459,22 +2386,8 @@ export function ChatInput({
                   <BackgroundTasksPill sessionId={activeSessionId} />
                 ) : null}
               </div>
-              {/* min-h-10 对齐发送/麦克风按钮（h-10）：没有输入内容、语音又未
-                  配置时，这个插槽一个按钮都不渲染，右侧会塌缩成 0 高——这一行
-                  的高度这时候完全由左侧 36px（h-9）的图标撑起；一旦输入内容
-                  出现，40px 的发送按钮把这个插槽顶到 40px，成了行内最高的
-                  元素，整行跟着变高 4px。把 min-h-10 钉在这个插槽本身（而不是
-                  外层整行——外层本来就因为 padding 早就超过 40px，min-height
-                  在那个层级压根不生效），让它在没有任何按钮时也先占住这份
-                  高度，输入前后不再跳动。 */}
               <div className="flex min-h-10 items-center gap-1.5">
                 {slotBeforeSend}
-                {/* 没在流式/整理/录音时，输入框空着就是麦克风、有内容就是发送——
-                    跟麦克风合并成一个槽位，不常驻两个按钮并排。
-
-                    语音未配置时这里什么都不渲染：不给禁用图标、不给斜线、不留空位。
-                    一个永远点不动的按钮只是噪音，点一下还弹"请联系管理员"，那是把
-                    配置问题丢给用户。 */}
                 {!isStreaming && !isCompacting && asrEnabled && (isRecording || isVoiceStarting || !hasComposerContent) ? (
                   <button
                     type="button"

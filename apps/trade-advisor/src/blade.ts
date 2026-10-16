@@ -8,18 +8,14 @@
 
 import { BladeClient } from "@blade-hq/agent-client";
 
-/** 应用稳定 ID：localStorage key 与会话归属都用它 */
 export const APP_ID = "trade-advisor";
 
-/** 默认服务地址：Blade Agent 生产服务 */
 export { DEFAULT_BA_URL, normalizeBaUrl, loadBaUrl, BA_URL_STORAGE_KEY } from "./utils/bladeUrl";
 import { normalizeBaUrl, loadBaUrl, BA_URL_STORAGE_KEY } from "./utils/bladeUrl";
 
 
-/** 新建对话使用的模型（Blade Agent 没有修改已有会话模型的接口，只能在新建时生效） */
 export const FIXED_MODEL = "rr/gpt-6.1-sol";
 export const MODEL_STORAGE_KEY = `blade-app:${APP_ID}:model`;
-/** 对话面板宽度 */
 export const CHAT_WIDTH_KEY = `blade-app:${APP_ID}:chat-width`;
 
 export const { value: baUrl, error: baUrlLoadError } = loadBaUrl();
@@ -28,7 +24,6 @@ function clientErrorOf(error: unknown): string {
   return error instanceof Error ? error.message : "Blade Agent 服务地址不可用";
 }
 
-/** 唯一客户端；地址缺失或 SDK 拒绝时保持为 null，界面照常渲染 */
 export let client: BladeClient | null = null;
 let _clientError = baUrlLoadError;
 
@@ -57,10 +52,8 @@ export function loadPreferredModel(): string {
 }
 
 export function savePreferredModel(_model: string) {
-  // 应用统一使用固定模型，不接受浏览器偏好覆盖。
 }
 
-// 业务引擎（分析/复盘/周度等）通过全局引用复用同一个客户端，避免各自 new
 if (typeof window !== "undefined" && client) {
   (window as any).__bladeClient = client;
   (window as any).__bladeReady = true;

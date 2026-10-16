@@ -32,8 +32,6 @@ def test_resolver_http_keeps_overload_distinct_from_invalid_credentials(
     async def verify(token):
         nonlocal calls
         calls += 1
-        # Preserve middleware priority: the extension's first verification succeeds,
-        # then its route's resolver encounters a newly saturated refresh pool.
         if entry == "extension" and calls == 1:
             return user, CasdoorClaims(sub=user.id)
         if busy:

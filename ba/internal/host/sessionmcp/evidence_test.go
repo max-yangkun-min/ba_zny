@@ -21,7 +21,6 @@ func TestEvidenceAdmissionAndCredentialRemoval(t *testing.T) {
 	if len(items) != 2 || items[0].Plugin != "library" || items[0].Digest != "sha256:old" || items[0].URL != "" || items[1].URL == "" || strings.Contains(items[0].Text, "private-password") {
 		t.Fatalf("unsafe snapshot: %#v", items)
 	}
-	// Duplicate item IDs remain independent occurrences, not keyed-map overwrites.
 	for _, tc := range []struct {
 		name, tool string
 		mutate     func(*mcp.CallToolResult)

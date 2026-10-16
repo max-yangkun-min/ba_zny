@@ -1,9 +1,3 @@
-/** Settings: what the assistant should do, and how to push events to it.
- *
- * Two panes, both editable from here, and both the same data the assistant
- * itself reads and writes in conversation — the rules in particular are one
- * list, not a separate setting.
- */
 import { ModelSettings } from './ModelSettings';
 import { EmailSettings } from './EmailSettings';
 import { useState } from 'react';
@@ -17,7 +11,6 @@ export function SettingsPanel({ accountId, accountName, onError, onLogout, onRes
   onError: (message: string) => void;
   onLogout: () => void;
   onReset: () => void;
-  /** True while a reset is in flight, so the button cannot be pressed twice. */
   resetBusy: boolean;
   logoutBusy: boolean;
   logoutError?: string;
@@ -43,7 +36,6 @@ export function SettingsPanel({ accountId, accountName, onError, onLogout, onRes
   </div>;
 }
 
-/** Who the assistant is connected as, and the two account-level actions. */
 function AssistantPane({ accountName, onLogout, onReset, resetBusy, logoutBusy, isAdmin }: {
   accountName: string; onLogout: () => void; onReset: () => void; resetBusy: boolean; logoutBusy: boolean; isAdmin?: boolean;
 }) {
@@ -61,11 +53,6 @@ function AssistantPane({ accountName, onLogout, onReset, resetBusy, logoutBusy, 
   </section>;
 }
 
-/** Long-lived rules the assistant follows.
- *
- * The same data the assistant writes when it hears "以后遇到…就…": this list is
- * how the user reviews and corrects what was recorded, not a separate setting.
- */
 function RulesPane({ onError }: { onError: (message: string) => void }) {
   const client = useQueryClient();
   const [text, setText] = useState('');
@@ -146,7 +133,6 @@ function PushPane({ onError }: { onError: (message: string) => void }) {
     mutationFn: () => api.createPushToken.mutate({ label: label.trim() }),
     onSuccess: data => {
       setLabel('');
-      // A brand new address is what the user came for, so show it straight away.
       setRevealed(current => new Set(current).add(data.id));
       void refresh();
     },
@@ -231,12 +217,6 @@ function PushPane({ onError }: { onError: (message: string) => void }) {
   </section>;
 }
 
-/** Send one test event through the address the user is looking at.
- *
- * It posts to the real endpoint rather than a dry-run route, so a success means
- * the whole path works: token, storage, and the delivery to the assistant. The
- * event it sends is a normal one, so it also shows up in the 事件 list.
- */
 function TestPush({ url, source, onError }: { url: string; source: string; onError: (message: string) => void }) {
   const client = useQueryClient();
   const [open, setOpen] = useState(false);
@@ -251,8 +231,6 @@ function TestPush({ url, source, onError }: { url: string; source: string; onErr
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           source: label,
-          // A fresh id every time: the endpoint dedupes on (source, message_id),
-          // so reusing one would look like a replay.
           message_id: `test-${Date.now()}`,
           content: content.trim() || '这是一条测试事件',
           platform: label,

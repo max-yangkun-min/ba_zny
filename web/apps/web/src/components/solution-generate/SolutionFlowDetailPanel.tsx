@@ -11,7 +11,6 @@ import {
 import { GRAPH_RESOURCE_THEME, GRAPH_ROLE_THEME, GRAPH_SKILL_THEME, GRAPH_SOLUTION_THEME } from "./solution-flow-graph"
 import { Field, Label, SkillDetailBody } from "./solution-flow-skill-detail"
 
-// ===== Detail Panel =====
 
 export type DetailItem = {
   kind: "solution" | "role" | "skill" | "resource"
@@ -52,7 +51,6 @@ export function DetailPanel({ item, onClose }: { item: DetailItem | null; onClos
 
   return (
     <div className="absolute right-3 top-3 bottom-3 z-20 flex w-[420px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-xl border border-border bg-card shadow-2xl backdrop-blur-sm animate-in slide-in-from-right-4 fade-in duration-200">
-      {/* Header */}
       <div className="flex shrink-0 items-center justify-between border-b border-border px-4 py-3">
         <div className="flex items-center gap-2">
           {kind === "solution" && (
@@ -84,7 +82,6 @@ export function DetailPanel({ item, onClose }: { item: DetailItem | null; onClos
         </button>
       </div>
 
-      {/* Content */}
       <div className={`min-h-0 flex-1 p-4 ${kind === "role" || kind === "resource" ? "flex flex-col overflow-hidden" : "overflow-y-auto"}`}>
         {kind === "solution" && (
           <div className="space-y-3">

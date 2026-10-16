@@ -21,9 +21,6 @@ async function setup() {
   const { app, store, engine } = await createApp(testConfig({ dataDir: directory, publicUrl: 'http://localhost:5173' }));
   engine.wake = () => {};
   engine.blade.ensureProvider = async () => {};
-  // `process` reaches the model catalog through modelSettings. Without this the
-  // send paths below would call a real BA and depend on the network, leaving the
-  // assertions untested whenever that host is unreachable.
   engine.modelSettings.catalog = async () => ({ default: 'test-model', models: [{ id: 'test-model', label: 'test-model' }] });
   for (const owner of ['alice', 'bob']) store.saveUser({ id: owner, name: owner, avatar: null }, `test-${owner}-secret`);
   const address = await app.listen({ host: '127.0.0.1', port: 0 });
@@ -171,7 +168,6 @@ test('登录回调受 state 与来源保护；HTTP MCP 入口已删除且附件�
     const start = await fetch(`${s.address}/api/auth/start`, { method: 'POST', headers: { Origin: 'http://localhost:5173', 'Content-Type': 'application/json' }, body: '{}' });
     assert.equal(start.status, 200);
     const auth = await start.json() as { url: string; state: string };
-    // The authorization page follows the configured endpoint, not a fixed server.
     assert.equal(new URL(auth.url).origin, TEST_BA_URL);
     assert.equal(new URL(auth.url).searchParams.get('client_origin'), 'http://localhost:5173');
     assert.ok(start.headers.get('set-cookie')?.includes('HttpOnly'));
@@ -597,7 +593,6 @@ test('取消 RPC 能终止已经开始读取的真实附件响应流', { timeout
   const started = new Promise<void>(resolve => { reading = resolve; });
   const server = createServer((_request, reply) => {
     response = reply; reply.writeHead(200); reply.write('first chunk');
-    // Keep the response open until the request is aborted.
   });
   t.after(async () => {
     response?.destroy(); server.closeAllConnections();

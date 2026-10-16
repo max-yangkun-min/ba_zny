@@ -11,7 +11,6 @@ export interface CitationEntry {
   itemId?: string
 }
 
-/** 判断两条证据是不是"同一份"——用于识别一轮内不同调用返回了相同内容的命中。 */
 function sameEvidence(a: CitationEntry, b: CitationEntry): boolean {
   return (
     a.title === b.title &&
@@ -48,8 +47,6 @@ export function buildCitationsFromToolCalls(
   return map
 }
 
-/** Saved sources travel in trusted projection fields, so refresh and replay
- * need no plugin connection. Numbers and call identity are assigned by runner. */
 function parsePluginEvidence(call: ToolCallInfo): CitationEntry[] | undefined {
   const items = call.evidence
   if (!Array.isArray(items)) return undefined
@@ -63,7 +60,7 @@ function parsePluginEvidence(call: ToolCallInfo): CitationEntry[] | undefined {
       try {
         const parsed = new URL(entry.url)
         if (["https:", "http:"].includes(parsed.protocol) && !parsed.username && !parsed.password) url = parsed.href
-      } catch { /* The saved text remains viewable without a source link. */ }
+      } catch {   }
     }
     return [{ n: Number(entry.n), title: entry.title, text: entry.text, snapshot: true,
       toolCallId: String(entry.tool_call_id), itemId: entry.id, previewUrl: url }]

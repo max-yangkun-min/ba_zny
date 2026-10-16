@@ -1,21 +1,13 @@
-// Blade Agent 会话声明（Solution + Role + Skill）
-//
-// 用声明式会话一次交付完整角色与技能：SDK 自动准备 Solution、创建会话、安装 Skill。
-// Solution 的 id 即应用稳定 ID，历史会话列表据此过滤（listSessionsPaginated({ solution_id })）。
 
 import type { SessionDefinition, TextFile } from "@blade-hq/agent-client";
 import { FIXED_MODEL } from "../blade";
 import { STOCK_SKILLS } from "./skills";
 import { currentUserId, sessionEnv } from "./context";
 
-/** 应用基础 id：实际会话归属 id 为 `${SOLUTION_ID}-${当前用户 应用用户 ID}`，
- *  历史列表按用户专属 id 过滤，不同应用用户互相看不到对方的对话。 */
 export const SOLUTION_ID = "trade-advisor";
-/** 当前登录用户的专属 Solution id（会话隔离锚点） */
 export function solutionIdForUser(userId: string = currentUserId()): string {
   return `${SOLUTION_ID}-${userId}`;
 }
-/** 业务角色 id */
 export const ROLE_ID = "stock-advisor";
 
 const AGENTS_MD = `# 股票交易分析助手
@@ -82,7 +74,6 @@ layout_type: default
 initial_mode: executing
 `;
 
-/** Solution 文件集（相对 Solution 根目录）；id 按当前用户隔离 */
 export function solutionFiles(userId: string = currentUserId()): TextFile[] {
   return [
     { path: "solution.yaml", content: solutionYaml(solutionIdForUser(userId)) },
@@ -91,7 +82,6 @@ export function solutionFiles(userId: string = currentUserId()): TextFile[] {
   ];
 }
 
-/** 把应用内置 Skill 转成 SDK 安装声明（name 必须是 组织/名称 小写格式） */
 export function skillDefinitions(skills: typeof STOCK_SKILLS = STOCK_SKILLS) {
   return skills.map((skill) => ({
     name: `myorg/${skill.name}`,
@@ -104,11 +94,6 @@ export function skillDefinitions(skills: typeof STOCK_SKILLS = STOCK_SKILLS) {
   }));
 }
 
-/**
- * 构造一个完整的声明式会话：Solution（角色）+ 全部内置 Skill + 模型 + 用户身份 env。
- * 智能体界面与各业务引擎共用，保证会话归属一致、历史列表可过滤。
- * env 携带当前登录用户的 应用 token：CLI 以该身份调用网关，额度由服务端强制。
- */
 export function buildSessionDefinition(options?: {
   model?: string;
   intent?: string;

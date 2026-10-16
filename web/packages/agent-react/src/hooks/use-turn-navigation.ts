@@ -8,32 +8,14 @@ import {
 } from "@blade-hq/agent-client/internal"
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
 
-/** 高亮停留时长；到点自动褪掉，不改变滚动位置。 */
 const HIGHLIGHT_MS = 1600
 /** 高亮用的类名。样式在 agent-react 的 style.css 与内置 Web 的 app.css 各有一份。 */
 export const TURN_NAV_HIGHLIGHT_CLASS = "blade-turn-nav-flash"
-/**
- * 定位成功后最多等几帧再找目标行（前台约 0.3 秒）。
- *
- * 数据到了不等于行在页面上：React 要先提交，虚拟列表还要重排、把目标行挂出来，
- * 实测要好几帧。等不到就不滚动——滚错比不滚更糟，用户再点一次即可。
- * 用帧数而不是墙钟：后台标签页的 rAF 会被节流，按时间算会在这里停很久。
- */
 const MAX_FRAMES_AFTER_LOCATE = 20
 const LOCATE_FAILED_MESSAGE = "没能定位到这条发言，请重试。"
-/**
- * 定位请求成功了、窗口也已经换成「目标到最新」，只是没能在列表里找到那一行。
- *
- * 这时**不**回滚窗口：换窗口是数据层一次原子提交（内置 Web 的 store / SDK 的
- * `replaceFromHistory`），"行没挂出来"只是渲染侧的问题，为它再回滚等于让用户看两次窗口
- * 跳动；而窗口首条就是目标，向上翻页的游标也在，原消息并没有丢。提示说清楚发生了什么，
- * 重试一次通常就能找到那一行。
- */
 const LOCATE_OFFSCREEN_MESSAGE = "已加载到这条发言所在的历史，但没能滚动到它，请重试。"
-/** 轨道标题的截断长度，与服务端目录的 `_TURN_PREVIEW_MAX_LEN` 一致。 */
 const TURN_TITLE_MAX_LEN = 80
 
-/** 用户要求减少动效时用瞬时定位，别硬推平滑滚动。 */
 function prefersReducedMotion(): boolean {
   return (
     typeof window !== "undefined" &&
@@ -42,8 +24,6 @@ function prefersReducedMotion(): boolean {
   )
 }
 
-// 用执行器形式：rAF 只能给回调，拿不到可用的 resolver 对象；fs 侧的 lib 目标
-// 也还没有 Promise.withResolvers。
 function nextFrame(): Promise<void> {
   return new Promise((resolve) => {
     if (typeof window === "undefined" || typeof window.requestAnimationFrame !== "function") {
@@ -54,7 +34,6 @@ function nextFrame(): Promise<void> {
   })
 }
 
-/** 高亮定时器句柄：浏览器里是 number、Node 类型下是对象，只用来清掉它。 */
 type HighlightTimer = ReturnType<typeof setTimeout>
 
 /**
@@ -210,9 +189,6 @@ export function useTurnNavigation({
   reloadKey,
   rewriteKey,
 }: TurnNavigationOptions): TurnNavigationResult {
-  // 回调进 ref：宿主不必为了稳定引用包 useCallback。**在提交阶段更新**——渲染期赋值会把一份
-  // 可能被丢弃的渲染里的数据源暴露给在途的定位续跑（它可能据此滚动 / 揭示），并发渲染下尤其明显。
-  // 更新排在下面那条身份作废之后：换会话那一提交里，作废要先读到**旧**数据源的取消回调。
   const callbacks = useRef({
     getLoadedEntryElement,
     isEntryLoaded,
@@ -232,22 +208,15 @@ export function useTurnNavigation({
   const [activeEntryId, setActiveEntryId] = useState<string | null>(null)
   const [failedEntryId, setFailedEntryId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  // 定位失败往往意味着目录过期（rewind / checkout 换了分支，这条 entry id 已经不在
-  // 当前 timeline 上）。失败后重新拉一次目录，重试才有意义。
   const [indexRefresh, setIndexRefresh] = useState(0)
 
-  // 两条在途结果的请求号：定位与目录各一条流水。任何作废都同时推进两格，
-  // 晚到的结果发现自己号旧了就丢弃。
   const seekSeq = useRef(0)
   const indexSeq = useRef(0)
-  //: 目录成功加载过的最后一份。刷新失败时留着它继续画轨道——同一 timeline 的目录
-  //: 仍然有效，整条轨道消失比多显示一条旧发言更糟。
   const indexRef = useRef<{ sessionId: string | null; items: TurnNavItem[] }>({
     sessionId: null,
     items: [],
   })
   const highlightTimer = useRef<HighlightTimer | undefined>(undefined)
-  //: 当前高亮的行。换目标时要主动摘掉它——只取消定时器会把类名永远留在上一行上。
   const highlightedRef = useRef<HTMLElement | null>(null)
 
   const clearHighlight = useCallback(() => {
@@ -257,8 +226,6 @@ export function useTurnNavigation({
     highlightedRef.current = null
   }, [])
 
-  // 卸载时作废在途结果：不推进号的话，被放弃的定位回来还会去 setState、动滚动。
-  // 数据层的那次定位也要一起取消：它占着替换队列，宿主切回这个会话时初始历史得排在它后面。
   useEffect(
     () => () => {
       seekSeq.current += 1
@@ -268,8 +235,6 @@ export function useTurnNavigation({
     [],
   )
 
-  // 会话或 timeline 换了：在途结果一律作废，同时让数据层中止那次定位。依赖只用来触发作废，
-  // reloadKey 不在这里——它只是「可能变了」，刷新期间先照旧显示。
   // biome-ignore lint/correctness/useExhaustiveDependencies: sessionId / rewriteKey 不是 effect 里读的值，而是"换命了"的信号。
   useLayoutEffect(() => {
     seekSeq.current += 1
@@ -302,29 +267,22 @@ export function useTurnNavigation({
     const load = callbacks.current.loadTurnIndex
     indexSeq.current += 1
     const seq = indexSeq.current
-    // 没有目录来源也要记下会话：轨道条目按会话归属判定（见返回值里的 items），
-    // 缺了这一格会让兜底条目在切会话后的那一帧就露出来。
     const owner = sessionId ?? null
     if (!load || sessionId == null) {
       indexRef.current = { sessionId: owner, items: [] }
       setIndex({ sessionId: owner, items: [] })
       return
     }
-    // 换了会话就只认本会话那一份；timeline 重写那份已由上面的作废 effect 清掉。
     const keep = indexRef.current.sessionId === sessionId ? indexRef.current.items : []
     setIndex({ sessionId, items: keep })
     load()
       .then((items) => {
         if (seq !== indexSeq.current) return
-        // 目录的字段名与刻度轨的视图模型不同：只在这里转一次，宿主拿到的就是
-        // 能直接渲染的条目。
         const navItems = items.map((item) => ({ id: item.entryId, title: item.preview }))
         indexRef.current = { sessionId, items: navItems }
         setIndex({ sessionId, items: navItems })
       })
       .catch(() => {
-        // 刷新失败保留同一会话已有的一份：同一 timeline 的目录仍然有效，整条轨道
-        // 消失比多显示一条旧发言更糟。
         if (seq !== indexSeq.current) return
         setIndex({ sessionId, items: keep })
       })
@@ -332,7 +290,6 @@ export function useTurnNavigation({
 
   const flashEntry = useCallback(
     (element: HTMLElement) => {
-      // 先真正摘掉上一行的高亮再换：只取消定时器的话，上一次点的发言会一直亮着。
       clearHighlight()
       element.classList.add(TURN_NAV_HIGHLIGHT_CLASS)
       highlightedRef.current = element
@@ -354,15 +311,11 @@ export function useTurnNavigation({
       const seq = seekSeq.current
       setError(null)
       setFailedEntryId(null)
-      // 上一次定位的加载态在这里就退掉：它已经被作废，晚到的结果不会再清它。
       setLoadingEntryId(null)
-      // 作废要落到数据层：不然前一次在途的定位晚回来照样换窗口。
       callbacks.current.cancelPendingLocate?.()
       setActiveEntryId(entryId)
-      // 宿主在这里放弃自己的滚动控制，之后的滚动才不会被"新轮置顶动画 / 跟随到底"抢走。
       callbacks.current.beforeSeek?.(entryId)
 
-      // 目标行已经挂出来了：直接滚动 + 高亮，一次网络请求都不发。
       const loaded = callbacks.current.getLoadedEntryElement(entryId)
       if (loaded) {
         flashEntry(loaded)
@@ -370,8 +323,6 @@ export function useTurnNavigation({
       }
 
       const seek = async () => {
-        // 目标在已加载窗口里、只是还没挂出来（虚拟列表的挂载范围）时，让宿主把它挂
-        // 出来就行——这类发言本来就不该发定位请求，分享页更没有定位接口可用。
         if (callbacks.current.isEntryLoaded?.(entryId)) {
           for (let frame = 0; frame < MAX_FRAMES_AFTER_LOCATE; frame += 1) {
             callbacks.current.revealEntry?.(entryId)
@@ -383,9 +334,6 @@ export function useTurnNavigation({
               return
             }
           }
-          // 已经在窗口里却挂不出来（宿主没实现 revealEntry、或虚拟列表就是没排到它）：
-          // 到此为止。**不能**落到定位——"已加载就不发请求"是这个入口的约定，而且分享页这类
-          // 没有定位接口的宿主会被推去发一次注定失败的请求，再报一句误导人的定位失败。
           setFailedEntryId(entryId)
           setError(LOCATE_OFFSCREEN_MESSAGE)
           return
@@ -397,8 +345,6 @@ export function useTurnNavigation({
         try {
           located = await callbacks.current.locateEntry(entryId)
         } catch {
-          // 宿主用 fetch 直接实现这个回调时会 reject：那也是一次定位失败，
-          // 不能让它把加载态挂在轨道上、还不能重试。
           located = false
         }
         if (seq !== seekSeq.current) return
@@ -416,7 +362,6 @@ export function useTurnNavigation({
             flashEntry(element)
             return
           }
-          // 定位提交后目标行可能还没挂出来：请宿主把它挂出来，下一帧再找。
           callbacks.current.revealEntry?.(entryId)
           await nextFrame()
           if (seq !== seekSeq.current) return

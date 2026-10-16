@@ -825,10 +825,6 @@ func TestBuilderHistoryRoutesSpecialEntries(t *testing.T) {
 }
 
 func TestBuilderHistoryReappliesChildPauseAfterSeparateSubagentLog(t *testing.T) {
-	// sessions.ReadHistory keeps child logs in History.Subagents. The root
-	// child_pause marker can consequently precede the child assistant message
-	// in the flattened snapshot; the final projection must still match the
-	// live awaiting_answer state on both sides of the fork.
 	history := sessions.History{
 		Entries: []sessions.Entry{
 			sessionEntry(t, `{"id":"root","kind":"message","loop_name":"root","message":{"role":"assistant","tool_calls":[{"id":"fork-1","function":{"name":"Agent","arguments":"{}"}}]}}`),
@@ -970,8 +966,6 @@ func TestVisibleHistoryKeepsUnlinkedChildOnOrdinaryReload(t *testing.T) {
 		},
 		Subagents: map[string][]sessions.Entry{
 			"legacy": {
-				// Older child logs have no parent_id or fork marker. They remain
-				// visible on an ordinary (non-branch-selected) history reload.
 				sessionEntry(t, `{"id":"legacy-child","kind":"message","loop_name":"agent:legacy","message":{"role":"assistant","content":"旧子任务"}}`),
 			},
 		},
@@ -1003,8 +997,6 @@ func TestVisibleHistoryDoesNotTreatDeprecationMetadataAsBranchSelection(t *testi
 			},
 		},
 	}
-	// Keep the local variable so this fixture documents that true is the normal
-	// activation value; the JSON decoder stores it as a pointer in Entry.
 	history.Entries[3].ActivateBranch = &active
 	turns, err := NewBuilder(BuilderOptions{}).FromHistory(history)
 	if err != nil {

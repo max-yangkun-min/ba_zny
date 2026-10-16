@@ -49,7 +49,6 @@ function PluginSelectorList({
   const controller = useSessionPluginActivation({ client, sessionId, onChange })
   const { reload } = controller
 
-  // 展开才查询：收起时整个列表连同它的请求一起卸载。
   useEffect(() => {
     reload()
   }, [reload])

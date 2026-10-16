@@ -11,7 +11,6 @@ interface Payload { apiKey: string; key: string; message: Record<string, unknown
 interface Delivery { digest: string; payload: string; created_at: number; provider_id: string | null; status: string }
 class EmailRejected extends Error {}
 
-/** PA owns identities and receipts; only this server-side module knows the provider key. */
 export class EmailService {
   private pending = new Map<string, Promise<Record<string, unknown>>>();
   constructor(private store: Store, private fetcher: typeof fetch = fetch, private clock = Date.now, private refreshProfile: (owner: string) => Promise<unknown> = async () => {}) {}
@@ -72,19 +71,16 @@ export class EmailService {
       row = this.row(owner, input.requestId)!;
     }
     if (row.status === 'rejected') {
-      // All preceding attempts were definitely rejected. Keep the content, but allow repaired credentials.
       const payload: Payload = JSON.parse(this.store.decrypt(row.payload));
       payload.apiKey = settings.apiKey;
       payload.key = `pa-email/${randomUUID()}`;
       this.store.run("UPDATE email_deliveries SET payload=?,created_at=?,status='prepared' WHERE owner=? AND request_id=?", this.store.encrypt(JSON.stringify(payload)), this.clock(), owner, input.requestId);
       row = this.row(owner, input.requestId)!;
     }
-    // Provider idempotency expires after 24h. Never turn an uncertain old request into a new send.
     if (row.status === 'uncertain' && this.clock() - row.created_at >= 23 * 3600_000) throw new Error('该邮件发送结果待确认，已超过安全重试期限，请人工核查；不要更换 requestId 重发');
     guard();
     if (!this.settings().enabled) throw new Error('邮件发送已停用，请联系管理员');
     const payload: Payload = JSON.parse(this.store.decrypt(row.payload));
-    // A crash or lost response after this write leaves an uncertain attempt, never a known rejection.
     this.store.run("UPDATE email_deliveries SET status='uncertain',created_at=? WHERE owner=? AND request_id=?", row.status === 'prepared' ? this.clock() : row.created_at, owner, input.requestId);
     let data: Record<string, unknown>;
     try { data = await this.request('POST', '/emails', payload.apiKey, payload.message, payload.key); }
@@ -93,11 +89,9 @@ export class EmailService {
         this.store.run("UPDATE email_deliveries SET status='rejected' WHERE owner=? AND request_id=?", owner, input.requestId);
         throw new Error(`${error.message}；该邮件明确未发送，修正配置后可使用原 requestId 重试；若修改收件人、正文或附件，请作为新邮件使用新 requestId`);
       }
-      // A rejection now says nothing about an earlier uncertain attempt. Preserve its key and deadline.
       throw error;
     }
     if (typeof data.id !== 'string' || !data.id) throw new Error('邮件发送结果待确认，请使用原 requestId 重试');
-    // Preserve the accepted fact even if the caller stopped or reset while the request was in flight.
     this.store.run('UPDATE email_deliveries SET provider_id=? WHERE owner=? AND request_id=?', data.id, owner, input.requestId);
     return { requestId: input.requestId, emailId: data.id, status: 'accepted' };
   }
@@ -106,7 +100,6 @@ export class EmailService {
     if (!row) throw new Error('找不到该邮件发送记录');
     if (row.status === 'rejected') return { requestId, status: 'rejected', message: '服务商明确未接受该邮件，修正配置后可使用原 requestId 和原参数重试' };
     if (!row.provider_id) return { requestId, status: 'uncertain', message: '尚无服务商接受回执；可在安全期限内使用原 requestId 和原参数重试，不要创建新 ID' };
-    // Read-only lookup uses the current key, so administrators can repair query permissions after sending.
     const apiKey = this.settings().apiKey;
     if (!apiKey) throw new Error('请管理员配置具有 Full access 权限的邮件服务密钥以查询结果');
     const data = await this.request('GET', `/emails/${encodeURIComponent(row.provider_id)}`, apiKey);

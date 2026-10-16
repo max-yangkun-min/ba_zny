@@ -53,8 +53,6 @@ def _package(
 @pytest.fixture
 def session(tmp_path, monkeypatch):
     engine = _make_engine(tmp_path)
-    # Configuration tests read the host-owned Solution snapshot; they do not
-    # start a user sandbox or discover its Home/Workspace instructions.
     monkeypatch.setattr(engine, "_instruction_runtime_for_session", lambda _: None)
     bind_offline_history(engine.session_manager)
     package = engine.solution_registry.load_from_dir(
@@ -129,7 +127,6 @@ async def test_upgrade_preserves_history_user_skills_and_next_run_configuration(
     engine, sid = session
     manager = engine.session_manager
     history = manager.history_dir(sid) / "session.jsonl"
-    # Durable old conversation and compaction are preserved byte-for-byte.
     with history.open("a", encoding="utf-8") as file:
         file.write(
             json.dumps(
@@ -206,7 +203,6 @@ async def test_upgrade_preserves_history_user_skills_and_next_run_configuration(
     )
     assert (manager.sandbox_skill_root(sid) / "audit" / "SKILL.md").is_file()
     assert manager.read_session_setup_snapshot(sid)["prompt_source"] == "NEW_ROLE_RULE"
-    # Same target is a no-op, even when caller retries with its original CAS.
     payload["configuration"]["expected_revision"] = 0
     assert (await config.upgrade_configuration_owned(engine, payload))["revision"] == 1
     assert discovery.await_count == 0
@@ -215,7 +211,6 @@ async def test_upgrade_preserves_history_user_skills_and_next_run_configuration(
     with pytest.raises(HTTPException) as conflict:
         await config.upgrade_configuration_owned(engine, payload)
     assert conflict.value.status_code == 409
-    # The real runner query sees the new rules, not only the saved package.
     lookup = internal_runner.RunLookup(
         session_id=sid, user_id="alice", input=internal_runner.ChatInput(message="next")
     )
@@ -376,7 +371,6 @@ async def test_invalid_mcp_and_user_skill_collision_leave_old_configuration(
 @pytest.mark.asyncio
 async def test_partial_update_clear_and_cross_worker_cache(session, tmp_path):
     engine, sid = session
-    # Second worker has already cached the old immutable Solution.
     worker = Engine(
         workspace_path=engine.session_manager.workspace,
         config=EngineConfig(
@@ -1076,7 +1070,6 @@ async def test_runner_cold_home_and_split_runtime_recovery(session, tmp_path, mo
         calls.append(threading.get_ident())
         return home
 
-    # The cache can already contain the Solution read under the old HOME.
     engine.get_session_solution(sid)
     monkeypatch.setattr(engine, '_resolve_user_home_host_path', resolve)
     await asyncio.to_thread(internal_runner._read_owned_session, engine, sid, 'alice')
@@ -1274,8 +1267,6 @@ async def test_async_workspace_consumers_bind_cold_home_off_loop(session, tmp_pa
         monkeypatch.setattr(skill_data, 'get_engine', lambda: engine)
         monkeypatch.setattr(skill_data, 'normalized_registry_url', lambda: 'http://registry.test')
         monkeypatch.setattr(skill_data, 'registry_enabled', lambda _: True)
-        # No skill_data exists: the ordinary validation error must be reached,
-        # rather than a cold worker failing to bind HOME before reading it.
         with pytest.raises(HTTPException, match='skill_data directory not found') as error:
             await skill_data.skill_publish(sid, skill_data.SkillPublishRequest(org='demo'), None,
                 AuthenticatedUser(user_id='alice', username='', avatar_url=None, token=''))
@@ -1443,8 +1434,6 @@ async def test_skill_read_scans_recover_before_prepare(session, tmp_path, monkey
     if entry == 'stats':
         from concurrent.futures import ThreadPoolExecutor
         def remote_count(_token):
-            # Hub latency must not hold the local tree's lock. A second thread
-            # can acquire it immediately while the remote query is in progress.
             with ThreadPoolExecutor(max_workers=1) as pool:
                 assert pool.submit(engine.run_session_skill_mutation, sid, lambda: True,
                     timeout=0).result(timeout=2)

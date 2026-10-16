@@ -42,9 +42,6 @@ async def ensure_sandbox_cli_assets(provider: SandboxServiceProvider, container_
     （browserd/chrome 才是；沙盒里没有 blade CLI 意味着很多工具直接不能用，不是
     体验降级）。
     """
-    # BSS 可以将 blade CLI 从宿主机只读挂载到这个路径。此时该文件由 BSS
-    # 管理，BA 不能通过 FileService 覆盖挂载点；镜像版本变化时两端摘要也
-    # 可能暂时不同。其它两个资产仍由 BA 安装。
     mount_check = await provider._exec_on(
         container_id,
         "grep -Fq ' /usr/local/bin/blade ' /proc/self/mountinfo && test -x /usr/local/bin/blade",

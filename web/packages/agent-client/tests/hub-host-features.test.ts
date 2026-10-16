@@ -1,9 +1,4 @@
 import { getServerTime } from "../src/server-clock"
-/**
- * 宿主（内置 Web）切到 AgentSession 时补齐的能力：原生运行时的投影规则、排队中断的 chat:end、
- * 经验引用保留、token 订阅偏好、状态订阅与 Hub 级事件、历史指令开关。
- * 这些行为此前只在内置 Web 旧运行时里有，用例从它的 event-bridge 测试移过来。
- */
 import { describe, expect, it, vi } from "vitest"
 import { BladeClient } from "../src/blade-client"
 import type { TurnProjection } from "../src/schemas/projection"
@@ -240,7 +235,6 @@ describe("token 订阅偏好（精简模式）", () => {
     await settle()
     expect(tokensOf(socket, "lite-3")).toEqual([true])
 
-    // 运行中换到新会话：新会话直接用用户最新的偏好，不等旧会话这一轮结束
     await hub.connect("lite-4")
     expect(tokensOf(socket, "lite-4")).toEqual([false])
 
@@ -301,7 +295,6 @@ describe("状态订阅与 Hub 级事件", () => {
     const socket = new FakeSocket()
     const hub = new SessionHub(makeClient(socket).client)
     const first = await hub.connect("again-1")
-    // 离开时降为状态订阅（内置 Web 保留区淘汰的做法）
     hub.watchStatus("again-1")
     first.dispose()
     expect(socket.emitted.at(-1)).toEqual({ event: "session:subscribe", data: { session_id: "again-1", mode: "status" } })
@@ -486,7 +479,6 @@ describe("runner log subscriptions (production Python events have no cursor)", (
       payload: { events: [], epoch: 1 } }] })
     await settle()
     expect(getSessionTurnsPage.mock.calls.length).toBeGreaterThan(reads)
-    // A failed epoch reload is retried on the next delivery.
     getSessionTurnsPage.mockRejectedValueOnce(new Error("offline"))
     socket.fire("turn:events", { session_id: "log-full", events: [{ type: "log:record", log_seq: 21,
       payload: { events: [], epoch: 2 } }] })
@@ -517,15 +509,12 @@ describe("runner log subscriptions (production Python events have no cursor)", (
     const latestTurn = makeTurn({ turn_id: "latest", blocks: [textBlock("新分支")] })
     getSessionTurnsPage.mockResolvedValue({ turns: [latestTurn], nextBefore: null, currentMode: "executing" })
     let finish: () => void = () => undefined
-    // Inject failures at the internal window operation; the public reload also
-    // checks running state and must not be used by subscription reconciliation.
     const reload = vi.spyOn(session as unknown as { reloadHistoryWindow(): Promise<boolean> }, "reloadHistoryWindow")
     if (outcome === "throw") {
       reload.mockImplementationOnce(() => new Promise((_resolve, reject) => {
         finish = () => reject(new Error("reload failed"))
       }))
     } else {
-      // Real REST failures become false inside replaceFromHistory.
       getSessionTurnsPage.mockImplementationOnce(() => new Promise((resolve, reject) => {
         finish = () => outcome === "false" ? reject(new Error("offline"))
           : resolve({ turns: [oldTurn], nextBefore: null, currentMode: "executing" })
@@ -544,7 +533,6 @@ describe("runner log subscriptions (production Python events have no cursor)", (
     await settle()
     expect(reload).toHaveBeenCalledTimes(newer === "none" ? 1 : 2)
     expect(session.getState().turns).toEqual(newer === "none" || retryFails ? [oldTurn] : [latestTurn])
-    // Failure of the current target waits for a delivery; it never retries itself.
     socket.fire("turn:events", { session_id: "log-reload", events: [{ type: "log:record", log_seq: 21, payload: { events: [] } }] })
     await settle()
     expect(reload).toHaveBeenCalledTimes(retryFails ? 3 : 2)

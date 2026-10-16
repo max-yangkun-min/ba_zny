@@ -37,7 +37,6 @@ def call(name, arguments):
             raise ValueError(result["content"][0]["text"])
         return result.get("structuredContent", result)
     except Exception as error:
-        # Never print headers or credentials as part of network errors.
         print(
             json.dumps(
                 {

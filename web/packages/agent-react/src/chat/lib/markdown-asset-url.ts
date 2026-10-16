@@ -34,7 +34,6 @@ export function resolveSessionMarkdownAssetUrl(
   try {
     path = decodeURIComponent(rawPath)
   } catch {
-    // Keep malformed escapes as literal file names.
   }
 
   const baseDir = baseFilePath?.slice(0, baseFilePath.lastIndexOf("/") + 1) ?? ""

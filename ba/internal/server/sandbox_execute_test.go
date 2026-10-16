@@ -32,7 +32,6 @@ func TestSandboxExecutionUsesAuthenticatedOwner(t *testing.T) {
 		return execution.CommandResult{ExitCode: &code, Output: "facts"}, nil
 	}))
 	bodies := []string{`{"script":"exit 3","cwd":"/root/work"}`, `{"script":"exit 3","cwd":"/root/work","user_id":"bob"}`}
-	// Valid PA scripts must survive both UTF-8 and worst-case JSON escaping.
 	for _, script := range []string{strings.Repeat("中", 200000), strings.Repeat("\x01", 200000)} {
 		body, err := json.Marshal(map[string]string{"script": script, "cwd": "/root/work"})
 		if err != nil {

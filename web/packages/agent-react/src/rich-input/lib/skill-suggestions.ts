@@ -10,11 +10,9 @@ interface SkillSummary {
   description: string
   builtin?: boolean
   local: boolean
-  /** 主体是固定流程(flows/main.yaml)。旧后端不返回时为 undefined。 */
   has_flow?: boolean
 }
 
-/** 该账号在 Hub 已安装的技能（`/api/skills/installed`，透传 Hub 列表）。 */
 interface InstalledSkill {
   id: string
   display_name?: string | null
@@ -23,7 +21,6 @@ interface InstalledSkill {
 }
 
 interface SkillSearchResult extends SkillSummary {
-  /** 本地技能恒为 true；Hub 结果为该账号是否已安装。 */
   installed: boolean
 }
 
@@ -48,24 +45,13 @@ function toItem(skill: SkillSearchResult | SkillSummary): SkillSuggestionSkillIt
     displayName: skill.display_name,
     description: skill.description,
     local: skill.local,
-    // 本地技能天然可用。搜索结果带后端算好的安装状态，列表接口没有这个字段
-    // 时按 local 推断。
     installed: "installed" in skill ? skill.installed : skill.local,
     hasFlow: skill.has_flow === true,
   }
 }
 
-/**
- * `/` 菜单每敲一个字都会重新问一次候选。会话技能、本机技能列表、同一个搜索词的结果
- * 在一轮连续输入里不会变，按键缓存一小段时间：缓存的是 Promise，并发的几次按键也
- * 合并成一次请求。失败不留缓存。缓存的是未按显示模式过滤的原始列表，切换模式立即生效。
- */
 const CACHE_TTL_MS = 15_000
 
-/**
- * 缓存与在途状态按 client 分开（不同后端、不同 BladeProvider 互不串），换身份时经
- * `resetInputCaches` 清空。
- */
 interface SuggestionCaches {
   requests: Map<string, { at: number; request: Promise<unknown> }>
   searchSeq: number
@@ -113,24 +99,15 @@ async function loadSessionSkills({ client, sessionId, renderMode }: SkillSuggest
   }
 }
 
-/** 首页空词补全最多等 Hub 已装列表多久（毫秒）。 */
 const HUB_WAIT_MS = 600
 
-/** 空搜索词时最多列出多少个技能。菜单可滚动，这只是防极端情况的上限。 */
 const DEFAULT_SUGGESTION_LIMIT = 50
 
-/**
- * 空搜索词时给什么。会话内是「这个会话已经加载的技能」；首页没有会话，
- * 给的是本机可用技能加上这个账号在 Hub 装过的技能（固定流程技能多半从 Hub 装来，
- * 以前靠单独的「工作流」一组露出），让用户先看见有哪些能选，再继续输入过滤。
- */
 async function getDefaultSuggestions(options: SkillSuggestionOptions): Promise<SkillSuggestionSkillItem[]> {
   if (options.sessionId) {
     return (await loadSessionSkills(options)).map(toItem)
   }
   const { client, renderMode } = options
-  // Hub 不通时失败也缓存成空列表（TTL 内不反复等）；本地技能不等 Hub，最多等一小会儿，
-  // 没回来就先给本地，请求在缓存里继续，下次打开菜单就有
   const installedRequest = cached(client, "installed-skills", () =>
     client.json<InstalledSkill[]>("GET", "/api/skills/installed").catch(() => [] as InstalledSkill[]),
   )
@@ -151,7 +128,6 @@ async function getDefaultSuggestions(options: SkillSuggestionOptions): Promise<S
         installed: true,
         has_flow: skill.has_flow,
       }))
-    // 各自封顶再拼：本地技能多也不能把 Hub 装的（常是固定流程）挤出菜单
     return [
       ...visibleSkills(local, renderMode).slice(0, DEFAULT_SUGGESTION_LIMIT),
       ...visibleSkills(hub, renderMode).slice(0, DEFAULT_SUGGESTION_LIMIT),
@@ -169,7 +145,6 @@ export async function getSlashSuggestions(
   return getSkillSuggestions(query, options)
 }
 
-/** 搜索词停顿多久才问服务端。 */
 const SEARCH_DEBOUNCE_MS = 150
 
 export async function getSkillSuggestions(
@@ -181,7 +156,6 @@ export async function getSkillSuggestions(
     return getDefaultSuggestions(options)
   }
 
-  // 连续输入时只让最后一个搜索词去问服务端；被后续按键取代的这次只给本会话的匹配
   const caches = cachesFor(options.client)
   const seq = ++caches.searchSeq
   const q = trimmed.toLowerCase()

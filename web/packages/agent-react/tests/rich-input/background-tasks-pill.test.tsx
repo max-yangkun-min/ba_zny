@@ -51,7 +51,6 @@ function click(element: Element | null | undefined) {
   })
 }
 
-/** 入口按钮永远是第一个 button。 */
 function entryButton() {
   return container.querySelector("button")
 }
@@ -159,7 +158,6 @@ describe("卡片信息层级", () => {
 
 describe("隐藏最后一条异常", () => {
   beforeEach(() => {
-    // 关键组合：没有运行中的任务垫着，隐藏之后主区会变空。
     tasksState.tasks = [task("bg-gone", "lost", 2_000), task("bg-ok", "succeeded", 1_000)]
     render()
     click(entryButton())

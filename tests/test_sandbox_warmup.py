@@ -230,11 +230,9 @@ async def test_warmup_force_bypasses_ready_cache(
     await engine.warmup_user_sandbox("u1", source="connect")
     assert calls == 1
 
-    # 未强制：命中 ready-cache，不重新跑。
     await engine.warmup_user_sandbox("u1", source="chat:send")
     assert calls == 1
 
-    # 强制：跳过 ready-cache，真跑一次，且 force=True 必须原样传到 _ensure_container。
     await engine.warmup_user_sandbox("u1", source="browser:self-heal", force=True)
     assert calls == 2
     assert force_values == [False, True]
@@ -270,17 +268,13 @@ async def test_warmup_failed_force_invalidates_stale_ready_cache(
     _patch_provider(monkeypatch, _Provider)
     engine = _WarmupEngine(tmp_path)
 
-    # 先来一次成功的普通 warmup，留下一条还没到期的 ready-cache。
     await engine.warmup_user_sandbox("u1", source="connect")
     assert calls == 1
 
-    # 自愈触发的强制 warmup 失败——这次调用本身照旧不受旧缓存影响（真跑了）。
     with pytest.raises(RuntimeError, match="BSS unavailable"):
         await engine.warmup_user_sandbox("u1", source="browser:self-heal", force=True)
     assert calls == 2
 
-    # 关键断言：强制失败之后，普通调用方不该继续命中那条已经被证明过时的
-    # 缓存——必须重新真跑一次，而不是直接短路返回。
     await engine.warmup_user_sandbox("u1", source="chat:send")
     assert calls == 3
 

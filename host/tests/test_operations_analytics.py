@@ -144,7 +144,6 @@ def test_rewound_failure_is_not_counted(tmp_path: Path) -> None:
         {"kind": "rewind_marker", "timestamp": "2026-09-01T00:07:00Z", "target_id": None},
         *_bash_rows("echo recovered", {"exit_code": 0}, timestamp="2026-09-01T00:08:00Z"),
     ]
-    # The second assistant/tool pair starts a fresh branch at the root.
     rows[-2]["id"] = "a2"
     rows[-2]["parent_id"] = None
     rows[-1]["id"] = "t2"

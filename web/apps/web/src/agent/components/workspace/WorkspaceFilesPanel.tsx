@@ -40,9 +40,7 @@ interface WorkspaceFilesPanelProps {
   onShareFile?: (path: string, name: string) => Promise<void>
   onSync?: () => Promise<void>
   allowDelete?: boolean
-  /** Optional slot above the file tree (e.g. phase progress in host app). */
   topSlot?: ReactNode
-  /** Custom file open handler; used when enableEditor is false if provided. */
   onOpenFile?: (path: string, name: string) => Promise<void>
   listDir?: (sessionId: string, dirPath: string) => Promise<WorkspaceFileEntry[]>
   queryKeyScope?: readonly unknown[]

@@ -1,16 +1,10 @@
 import { sendAnalysisTask } from "../agent/analysis-request";
-// 周度总结引擎（模块级单例，复用 Blade Agent 会话）
-// 流程：1) 拉取周度数据（/api/gap-up/weekly-analyze：涨停池+涨幅榜+板块资金候选池，统计各维度信号胜率）
-//       2) 创建独立 AI 会话，注入 stock-gap-up Skill 上下文
-//       3) LLM 基于统计数据生成周度总结报告（本周市场特征、信号有效性、下周策略建议）
-//       4) 保存 weekly_reports 记录（数据库），供回顾对比
 
 import { STOCK_SKILLS } from "../agent/skills";
 import { client as bladeClient, FIXED_MODEL } from "../blade";
 import { declareSessionApp } from "../agent/context";
 import { dataClient } from "../data-client";
 
-// ---------- 状态 ----------
 export type WeeklyStage =
   | "idle" | "fetching" | "auth" | "creating" | "analyzing" | "done" | "error";
 
@@ -84,7 +78,7 @@ function attachProcessListener(session: any) {
           }
         }
       }
-    } catch { /* ignore */ }
+    } catch {   }
   });
 }
 
@@ -119,7 +113,6 @@ async function sendAndWait(session: any, text: string): Promise<string> {
   throw new Error("等待 AI 回复超时（300s）");
 }
 
-// ---------- 主入口：周度总结 ----------
 export async function runWeeklyAnalysis(input: { skillId?: string | null } = {}): Promise<any> {
   if (state.stage === "fetching" || state.stage === "creating" || state.stage === "analyzing" || state.stage === "auth") {
     return state.result;
@@ -132,14 +125,12 @@ export async function runWeeklyAnalysis(input: { skillId?: string | null } = {})
   addStep("开始周度总结：抓取本周涨停池/涨幅榜/板块资金候选池…", "info");
 
   try {
-    // 0) 客户端就绪
     if (!_client) {
       const c = bladeClient;
       if (!c) throw new Error("Blade Agent 未就绪，请先打开 AI 助手面板完成连接");
       _client = c;
     }
 
-    // 1) 拉取周度数据（涨停池+涨幅榜+板块资金候选池，统计信号胜率）
     patch({ stage: "fetching" });
     const fresh = Date.now();
     addStep("抓取近 5 个交易日涨停池/涨幅榜/板块资金/快讯…（约 10-30 分钟，请耐心等待）", "info");
@@ -149,7 +140,6 @@ export async function runWeeklyAnalysis(input: { skillId?: string | null } = {})
     if (!wa?.candidate_count) throw new Error("周度数据为空，请确认行情网关可用（涨停池为空可能是非交易日）");
     addStep(`周度数据就绪：${wa.range?.start} ~ ${wa.range?.end}，候选 ${wa.candidate_count} 只，>70% 候选 ${wa.over70_count} 只 · 中报消息 ${wa.midterm_reports?.matched ?? 0} 条`, "done");
 
-    // 2) 授权 + 创建会话（注入 stock-gap-up Skill 提示词）
     await ensureAuth(_client);
     patch({ stage: "creating" });
     const usedSkillName = input.skillId || "stock-gap-up";
@@ -164,13 +154,12 @@ export async function runWeeklyAnalysis(input: { skillId?: string | null } = {})
         files: [{ path: "SKILL.md", content: `# ${usedSkillName}\n\n${baseSkill?.description || ""}\n\n${skillPrompt}` }],
       }],
     });
-    try { await declareSessionApp(session); } catch { /* 可选 */ }
+    try { await declareSessionApp(session); } catch {   }
     _session = session;
     patch({ stage: "analyzing" });
     attachProcessListener(session);
     addStep("会话就绪 ✓，AI 生成周度总结报告…", "done");
 
-    // 3) 发送周度分析 prompt
     const userMsg = JSON.stringify({
       task: "你是A股短线交易策略分析师。下面是一周（近5个交易日）的A股行情数据快照：涨停池逐日明细（含连板/炸板/封单）、全市场涨幅榜非涨停强势股、板块资金流、消息快讯、近两周上市公司中报/半年报专项消息，以及系统规则引擎对候选池的六维评分（技术/筹码/资金/消息/情绪/板块）与信号胜率统计。\n" +
         "请完成三件事：\n" +
@@ -227,7 +216,6 @@ export async function runWeeklyAnalysis(input: { skillId?: string | null } = {})
   }
 }
 
-// 供 UI 判断是否运行中
 export function weeklyBusy(): boolean {
   return ["fetching", "creating", "analyzing", "auth"].includes(state.stage);
 }

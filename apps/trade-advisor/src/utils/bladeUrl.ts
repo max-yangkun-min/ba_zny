@@ -17,7 +17,6 @@ export function loadBaUrl(): { value: string; error: string } {
   try {
     fallback = DEFAULT_BA_URL ? normalizeBaUrl(DEFAULT_BA_URL) : "";
   } catch {
-    // 注入值缺失或无效时保持可渲染，由用户在设置里填写
   }
   let saved: string | null = null;
   let storageError = "";
@@ -34,7 +33,7 @@ export function loadBaUrl(): { value: string; error: string } {
   try {
     const value = normalizeBaUrl(saved);
     if (new URL(value).hostname === "beta.bladeai.com.cn") {
-      try { localStorage.setItem(BA_URL_STORAGE_KEY, DEFAULT_BA_URL); } catch { /* 默认地址仍可使用 */ }
+      try { localStorage.setItem(BA_URL_STORAGE_KEY, DEFAULT_BA_URL); } catch {   }
       return { value: DEFAULT_BA_URL, error: "" };
     }
     return { value, error: "" };

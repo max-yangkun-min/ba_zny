@@ -98,7 +98,6 @@ def test_extract_tool_bridge_payload_invalid_json_passes_through() -> None:
 
 
 def test_extract_tool_bridge_payload_inside_bash_output() -> None:
-    # Bash 工具把命令 stdout 包进 `output` 字符串字段
     inner = json.dumps({
         "message": "ok",
         "_meta": {"bridge": {"action": "map.highlight", "payload": {"ids": [1]}}},

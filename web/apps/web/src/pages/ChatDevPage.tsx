@@ -1,10 +1,3 @@
-/**
- * Standalone development page for Chat UI components.
- * Access at /chat-dev
- *
- * Plays mock event sequences into a static AgentSession to render MessageList
- * without a real backend connection.
- */
 import { useSessionState } from "@/agent"
 import { MessageList } from "@blade-hq/agent-react/internal"
 import { ChatRuntimeEnvironment } from "@/agent/chat-host/chat-environment"
@@ -23,7 +16,6 @@ export function ChatDevPage() {
     resetMockSession(MOCK_SESSION_ID)
   }, [])
   const activeScenarioDef = activeScenario ? mockScenarios[activeScenario] : null
-  // After planning scenarios complete playback, simulate "waiting_for_input" if ExitPlanMode was called
   const isPlanningScenarioDone =
     activeScenarioDef?.group === "planning" && !playing && !isStreaming
   const sessionStatus = isPlanningScenarioDone ? "waiting_for_input" : isStreaming ? "running" : "idle"
@@ -33,12 +25,10 @@ export function ChatDevPage() {
   }, [])
 
   const play = useCallback(async (scenarioKey: string) => {
-    // Abort any previous playback
     abortRef.current?.abort()
     const ac = new AbortController()
     abortRef.current = ac
 
-    // Reset the mock session
     resetMockSession(MOCK_SESSION_ID)
 
     setActiveScenario(scenarioKey)

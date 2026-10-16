@@ -26,7 +26,6 @@ interface ImportPreview {
   workspace_paths: string[]
 }
 
-// ── Directory Tree Node ──────────────────────────────────────────────────
 
 function DirTreeNode({
   dir,
@@ -172,7 +171,6 @@ function nameToFolderName(name: string): string {
     .slice(0, 60)
 }
 
-/** Prefer the archive's recorded project directory when it is a user path. */
 export function resolveImportProjectFolder(originalPath: string, projectName: string): string {
   const normalized = normalizeContainerPath(originalPath.trim())
   if (normalized.startsWith("/root/") && normalized.slice("/root/".length)) {
@@ -181,7 +179,6 @@ export function resolveImportProjectFolder(originalPath: string, projectName: st
   return nameToFolderName(projectName) || "imported-project"
 }
 
-// ── Export Dialog ──────────────────────────────────────────────────────────
 
 interface ExportProgress {
   step: string
@@ -208,7 +205,6 @@ export function ExportProjectDialog({
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set())
   const [loadingDirs, setLoadingDirs] = useState(false)
 
-  // 加载根目录列表，默认选中项目根目录
   useEffect(() => {
     let cancelled = false
     setLoadingDirs(true)
@@ -289,7 +285,6 @@ export function ExportProjectDialog({
             return true
           }
         } catch {
-          // ignore parse errors
         }
         return false
       }
@@ -316,8 +311,6 @@ export function ExportProjectDialog({
       <DialogContent
         showCloseButton={false}
         className="w-full max-w-[500px] p-8"
-        // onOpenChange 只挡了 exporting 期间，勾选文件这个阶段也不该被 Esc/点击
-        // 外部意外关闭——之前手写的遮罩本来就没接这两种隐式关闭。
         onEscapeKeyDown={(event) => event.preventDefault()}
         onPointerDownOutside={(event) => event.preventDefault()}
       >
@@ -348,7 +341,6 @@ export function ExportProjectDialog({
             {includeSessions ? "将导出所有会话的完整对话记录" : "仅导出项目文件和看板数据"}
           </p>
 
-          {/* 工作空间目录树选择器 */}
           <div className="rounded-[12px] border border-border bg-muted/30 p-4">
             <div className="mb-2 flex items-center justify-between">
               <p className="text-sm font-medium text-foreground">选择要导出的工作空间目录</p>
@@ -431,7 +423,6 @@ export function ExportProjectDialog({
   )
 }
 
-// ── Import Dialog ─────────────────────────────────────────────────────────
 
 const PROJECT_FILES_KEY = "__project__"
 
@@ -458,12 +449,9 @@ export function ImportProjectDialog({
   const [loading, setLoading] = useState(false)
   const [importing, setImporting] = useState(false)
   const [error, setError] = useState("")
-  // 统一管理所有目录的目标路径（含项目文件 __project__ 和各 workspace dir）
   const [dirTargets, setDirTargets] = useState<Record<string, string>>({})
-  // 各目录的存在检测结果
   const [existsMap, setExistsMap] = useState<Record<string, boolean>>({})
 
-  // 构造统一的目录列表：项目文件 + workspace dirs
   const allDirEntries = preview
     ? [
         {
@@ -482,7 +470,6 @@ export function ImportProjectDialog({
       ]
     : []
 
-  // debounce 检查各目录是否已存在
   useEffect(() => {
     const targets = Object.entries(dirTargets).filter(([, v]) => v.trim())
     if (targets.length === 0) return
@@ -549,8 +536,6 @@ export function ImportProjectDialog({
       <DialogContent
         showCloseButton={false}
         className="w-full max-w-[560px] p-8"
-        // onOpenChange 只挡了 importing 期间，选文件/映射路径这个阶段也不该被
-        // Esc/点击外部意外关闭——之前手写的遮罩本来就没接这两种隐式关闭。
         onEscapeKeyDown={(event) => event.preventDefault()}
         onPointerDownOutside={(event) => event.preventDefault()}
       >

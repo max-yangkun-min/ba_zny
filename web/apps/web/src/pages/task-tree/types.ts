@@ -1,4 +1,3 @@
-// 任务派生树的数据类型、状态文案与节点尺寸常量。
 
 export const API = "/api/agent-board"
 
@@ -57,7 +56,6 @@ export const STATUS_CLASS: Record<TaskStatus, string> = {
   archive: "bg-muted text-muted-foreground",
 }
 
-// ── node dimensions (used by dagre + render) ──────────────────────────────
 export const DIM = {
   root: { w: 150, h: 88 },
   session: { w: 220, h: 66 },

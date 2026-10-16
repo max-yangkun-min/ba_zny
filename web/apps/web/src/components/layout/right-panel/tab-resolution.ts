@@ -26,19 +26,14 @@ export function buildPlainFileAreaTabs({
 }: {
   hasPlan: boolean
   hasBrowserMirror: boolean
-  /** 这个对话真的派过后台任务才有看板，没派过不挂一个点开永远空着的页签。 */
   hasTaskBoard?: boolean
 }): FileAreaTab[] {
   return [
-    // 规划不属于文件区页签，但普通聊天进过规划模式后仍需要入口，否则是功能回退。
     ...(hasPlan ? (["plan"] as FileAreaTab[]) : []),
     "preview",
     "code",
-    // 浏览器镜像：普通聊天会话也要能围观 agent 操作沙盒浏览器（health 可用时才显示）。
     ...(hasBrowserMirror ? (["browser"] as FileAreaTab[]) : []),
-    // 这个对话派出去的后台任务和它们的进度。
     ...(hasTaskBoard ? (["board"] as FileAreaTab[]) : []),
-    // 仪表盘/数据库/文件存储/设置 尚未实现，先隐藏；实现后再加回（FileAreaTabBar 已支持）。
   ]
 }
 

@@ -7,7 +7,6 @@ const start = source.indexOf('async function openSidePanelForGroupTab(');
 const end = source.indexOf('\nasync function ', start + 1);
 assert.ok(start >= 0 && end > start);
 
-// Exercise the production helper without starting the whole service worker.
 for (const failure of [null, 'open', 'setOptions', 'missing-open', 'disabled']) {
   for (const windowId of [12, undefined]) {
     const calls = [];

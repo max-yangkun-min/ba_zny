@@ -18,7 +18,7 @@ func resetHibernateState(t *testing.T) {
 	old := hibernateIdleTimeout
 	hibernateIdleTimeout = 2 * time.Minute
 	oldFile := frozenTabsFile
-	frozenTabsFile = filepath.Join(t.TempDir(), "frozen-tabs.json") // 别写真实的 /tmp 落盘路径
+	frozenTabsFile = filepath.Join(t.TempDir(), "frozen-tabs.json")
 	t.Cleanup(func() {
 		hibernateIdleTimeout = old
 		frozenTabsFile = oldFile
@@ -111,7 +111,7 @@ func TestMarkWatchedRefCounts(t *testing.T) {
 
 func TestUnmarkWatchedNeverGoesNegative(t *testing.T) {
 	resetHibernateState(t)
-	unmarkWatched("tab-a") // 没有对应的 markWatched，不该 panic 或产生负计数
+	unmarkWatched("tab-a")
 	if isWatched("tab-a") {
 		t.Fatal("从没标记过，不该是 watched 状态")
 	}
@@ -162,7 +162,6 @@ func TestFrozenTabsPersistAcrossRestart(t *testing.T) {
 	resetHibernateState(t)
 	setFrozen("tab-a", true)
 
-	// 模拟 browserd 重启：重新从盘上加载，而不是复用内存里的 frozenTabs。
 	reloaded := loadFrozenTabs()
 	if !reloaded["tab-a"] {
 		t.Fatal("重启后应该还记得 tab-a 是冻结状态")
@@ -249,15 +248,12 @@ func TestHibernateTickRewakesTabTouchedDuringFreezeCall(t *testing.T) {
 				return
 			}
 			if msg.Method == "Page.setWebLifecycleState" && msg.Params["state"] == "frozen" {
-				// 模拟并发：freezeTab 的请求已经发出、还没收到回包这个窗口期，
-				// 智能体的下一条操作先一步 touch 了这个标签。
 				tabOwners.touch("T1")
 			}
 			_ = c.WriteJSON(map[string]any{"id": msg.ID, "result": map[string]any{}})
 		}
 	})
 
-	// 标签闲置已久，第一次核对本该冻结。
 	stale := time.Now().Add(-3 * time.Minute).UnixMilli()
 	tabOwners.mu.Lock()
 	tabOwners.used["T1"] = stale
@@ -329,7 +325,6 @@ func TestHibernateTickIgnoresOwnTrackedCDPConnections(t *testing.T) {
 
 	stale := time.Now().Add(-3 * time.Minute).UnixMilli()
 
-	// 场景 1：只有 browserd 自己账上的连接（trackCDPConn 记过账）——不该跳过。
 	held, _, err := websocket.DefaultDialer.Dial(wsBase+"/held", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -347,7 +342,6 @@ func TestHibernateTickIgnoresOwnTrackedCDPConnections(t *testing.T) {
 	release()
 	held.Close()
 
-	// 场景 2：多一条没被记账的连接（模拟外部 CDP 客户端）——该整轮跳过。
 	setFrozen("T1", false)
 	extra, _, err := websocket.DefaultDialer.Dial(wsBase+"/held", nil)
 	if err != nil {
@@ -364,12 +358,6 @@ func TestHibernateTickIgnoresOwnTrackedCDPConnections(t *testing.T) {
 		t.Fatal("多出一条没被记账的连接（模拟外部 CDP 客户端）时，这一轮该整体跳过，不该冻结")
 	}
 
-	// 场景 3：那条没被记账的连接实际是 chrome-cli daemon（正在挂着心跳连接）——
-	// 不该因为它就整轮跳过，闲置标签该正常冻结。复现了 Codex review 抓到的真实
-	// bug：chrome-cli daemon 复用同一条 Playwright CDP 连接跨命令存活，之前没有
-	// 心跳机制的话，只要这条连接还开着（哪怕已经空闲很久），hibernateTick 就会
-	// 把它误判成账不上的外部客户端，2 分钟闲置冻结在正常 agent 使用场景下形同
-	// 虚设。
 	daemonHeartbeats.Add(1)
 	t.Cleanup(func() { daemonHeartbeats.Add(-1) })
 
@@ -425,8 +413,6 @@ func TestCDPClientHeartbeatTracksConnectionLifetime(t *testing.T) {
 		t.Fatalf("心跳连接建立后应该计数为 1，got=%d", n)
 	}
 
-	// 模拟 daemon 断开（不管是正常退出、还是被 os._exit(1)/OOM 硬杀，效果都是
-	// 底层连接被操作系统关掉）：取消客户端 context，让底层连接断开。
 	cancel()
 	deadline := time.Now().Add(2 * time.Second)
 	for daemonHeartbeats.Load() != 0 && time.Now().Before(deadline) {

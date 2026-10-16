@@ -30,7 +30,6 @@ def win32_api(monkeypatch):
         state.calls.append(("open", path, access, share, disposition, flags))
         if path in state.missing:
             raise WindowsError(2)
-        # Ancestors stay pinned until the leaf has been opened and checked.
         assert all(not handle.closed for handle in state.handles)
         handle = SimpleNamespace(path=path, closed=False)
 

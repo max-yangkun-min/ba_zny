@@ -1,15 +1,8 @@
-/**
- * Accessibility Tree Generator
- * 注入到所有页面的 content script，生成页面结构化表示。
- * 每个元素分配一个 ref_id，供 Agent 引用和操作。
- */
 (function () {
-  // 全局状态：元素 ↔ ref_id 双向映射
   if (!window.__piElementMap) window.__piElementMap = {};
   if (!window.__piElementReverseMap) window.__piElementReverseMap = new WeakMap();
   if (!window.__piRefCounter) window.__piRefCounter = 0;
 
-  /** HTML 标签 → ARIA role 映射 */
   const TAG_ROLE_MAP = {
     a: "link",
     button: "button",
@@ -37,7 +30,6 @@
     label: "label",
   };
 
-  /** input[type] → role 特殊映射 */
   const INPUT_TYPE_ROLE = {
     submit: "button",
     button: "button",
@@ -46,7 +38,6 @@
     file: "button",
   };
 
-  /** 需要脱敏的 autocomplete 值 */
   const SENSITIVE_AUTOCOMPLETE = [
     "current-password",
     "new-password",
@@ -56,7 +47,6 @@
     "cc-exp",
   ];
 
-  /** 不应该遍历的标签 */
   const SKIP_TAGS = new Set([
     "script",
     "style",
@@ -66,7 +56,6 @@
     "noscript",
   ]);
 
-  /** 可交互元素标签 */
   const INTERACTIVE_TAGS = new Set([
     "a",
     "button",
@@ -77,7 +66,6 @@
     "summary",
   ]);
 
-  /** 地标元素标签 */
   const LANDMARK_TAGS = new Set([
     "h1",
     "h2",
@@ -94,9 +82,6 @@
     "aside",
   ]);
 
-  // 可编辑性靠行为信号识别，而非标签白名单（需求 4.5）：
-  // isContentEditable 由浏览器沿祖先链计算，覆盖飞书/语雀/Notion 等自研 contenteditable 正文；
-  // role=textbox/searchbox、aria-multiline 覆盖用 ARIA 声明的自定义编辑器。
   function isBehaviorEditable(el) {
     if (!el || el.nodeType !== 1) return false;
     if (
@@ -120,8 +105,6 @@
   }
 
   function getRole(el) {
-    // 主措施（需求 6.1）：规范级 ARIA 角色优先，覆盖 slider/spinbutton 等手搓映射盲区、穿透 input[type]。
-    // 引擎缺失（bundle 未加载）或仅得 generic 时，回退到显式 role / 行为信号 / TAG_ROLE_MAP。
     const spec = globalThis.__bladeAria?.role?.(el);
     if (spec && spec !== "generic") return spec;
 
@@ -133,7 +116,6 @@
       const type = el.getAttribute("type") || "text";
       return INPUT_TYPE_ROLE[type] || "textbox";
     }
-    // 自研 contenteditable 正文无标准标签/角色，用行为信号暴露为可输入目标
     if (isBehaviorEditable(el)) return "textbox";
     return spec || TAG_ROLE_MAP[tag] || "generic";
   }
@@ -142,7 +124,7 @@
   // 提示智能体改走视觉引擎（截图 + 坐标），不得静默漏掉（需求 6.7 / 9.6）。
   function isNeedsVisualCandidate(el) {
     if (el.tagName?.toLowerCase?.() !== "canvas") return false;
-    if (getLabel(el)) return false; // 有 aria-label 的 canvas 走图表 summary
+    if (getLabel(el)) return false;
     const rect = el.getBoundingClientRect();
     return rect.width >= 40 && rect.height >= 40;
   }
@@ -155,7 +137,6 @@
     return SENSITIVE_AUTOCOMPLETE.some((s) => ac.includes(s));
   }
 
-  /** 获取元素的直接文本子节点内容 */
   function directText(el) {
     let text = "";
     for (const child of el.childNodes) {
@@ -164,12 +145,10 @@
     return text.trim();
   }
 
-  /** 获取元素的可读标签文本 */
   function getLabel(el) {
     const tag = el.tagName.toLowerCase();
     const role = el.getAttribute("role") || "";
 
-    // select 特殊处理
     if (tag === "select") {
       if (isSensitive(el)) return "[value redacted]";
       const selected =
@@ -177,14 +156,11 @@
       if (selected?.textContent) return selected.textContent.trim();
     }
 
-    // 主措施（需求 6.1）：规范级可访问名优先，覆盖 aria-labelledby/describedby 等手写 label 逻辑漏掉的来源。
-    // 敏感字段（密码等）仍走下方脱敏分支，不用可访问名。
     if (!isSensitive(el)) {
       const specName = globalThis.__bladeAria?.accessibleName?.(el);
       if (specName?.trim()) return specName.trim().substring(0, 200);
     }
 
-    // 依次尝试各种标签来源
     const aria = el.getAttribute("aria-label");
     if (aria?.trim()) return aria.trim();
 
@@ -197,7 +173,6 @@
     const alt = el.getAttribute("alt");
     if (alt?.trim()) return alt.trim();
 
-    // 通过 label[for] 关联
     if (el.id) {
       const lbl = document.querySelector(`label[for="${el.id}"]`);
       if (lbl) {
@@ -206,7 +181,6 @@
       }
     }
 
-    // 包裹 label，例如 <label>姓名 <input /></label>
     const wrappingLabel = el.closest?.("label");
     if (wrappingLabel) {
       const cloned = wrappingLabel.cloneNode(true);
@@ -215,7 +189,6 @@
       if (text) return text.replace(/\s+/g, " ");
     }
 
-    // input 特殊处理
     if (tag === "input") {
       const type = el.getAttribute("type") || "";
       if (type === "submit" && el.value?.trim()) return el.value.trim();
@@ -227,7 +200,6 @@
     if (tag === "textarea" && isSensitive(el))
       return el.value ? "[value redacted]" : "";
 
-    // 按钮、链接的文本。组件库按钮常把文字包在 span 内，直接文本会为空。
     if (["button", "a", "summary"].includes(tag) || ["treeitem", "option", "menuitem", "menuitemcheckbox", "menuitemradio"].includes(role)) {
       const bt = directText(el);
       if (bt) return bt;
@@ -235,13 +207,11 @@
       if (text) return text.substring(0, 100);
     }
 
-    // 标题
     if (tag.match(/^h[1-6]$/)) {
       const ht = el.textContent;
       if (ht?.trim()) return ht.trim().substring(0, 100);
     }
 
-    // 通用：有足够长的直接文本
     const dt = directText(el);
     if (dt && dt.length >= 3) {
       return dt.length > 100 ? dt.substring(0, 100) + "..." : dt;
@@ -539,8 +509,6 @@
       .join("\n");
   }
 
-  // 页面滚动上下文（需求 6.6）：让智能体判断"视口外是否还有内容、是否需要滚动"，
-  // 而不是把视口外元素误判为"不存在"。
   function scrollContext() {
     const doc = document.scrollingElement || document.documentElement;
     if (!doc) return {};
@@ -560,8 +528,6 @@
     const activeRegion = active && active !== document.body
       ? (getLabel(active) || getRole(active) || active.tagName.toLowerCase())
       : "";
-    // 标注当前拥有光标/焦点的可编辑区（需求 4.6）：让智能体明确"往哪里输"，
-    // 也是 type 聚焦守卫的观察侧对照。
     const focusedEditable = active && active !== document.body && isBehaviorEditable(active)
       ? {
           label: cleanText(getLabel(active) || directVisibleText(active, 60), 60),
@@ -1030,7 +996,6 @@
     );
   }
 
-  /** 为元素分配或获取 ref_id */
   function assignRef(el) {
     let ref = window.__piElementReverseMap.get(el);
     if (ref) {
@@ -1501,15 +1466,12 @@
           }
           line += ` [${ref}]`;
 
-          // 附加有用属性
           const href = el.getAttribute("href");
           if (href) line += ` href="${href}"`;
           const type = el.getAttribute("type");
           if (type) line += ` type="${type}"`;
           const ph = el.getAttribute("placeholder");
           if (ph) line += ` placeholder="${ph}"`;
-          // Accessible names describe the field, not its current value. Preserve manual edits
-          // in a fresh read while retaining the existing sensitive-field redaction boundary.
           if (["input", "textarea"].includes(el.tagName.toLowerCase()) &&
               !isSensitive(el) && !["checkbox", "radio", "file"].includes(el.type)) {
             const value = String(el.value || "").replace(/\s+/g, " ");
@@ -1532,8 +1494,6 @@
           if (expanded !== null) line += ` expanded="${expanded}"`;
           const selected = el.getAttribute("aria-selected");
           if (selected !== null) line += ` selected="${selected}"`;
-          // 状态入主快照（需求 6.3）：aria-checked 优先，回退原生 checkbox/radio 的 .checked，
-          // 不再只在专用 summary 里可读。
           let checked = el.getAttribute("aria-checked");
           if (checked === null) {
             const inputType = (el.getAttribute("type") || "").toLowerCase();
@@ -1542,7 +1502,6 @@
             }
           }
           if (checked !== null) line += ` checked="${checked}"`;
-          // 原生 readonly / aria-readonly（输入只读状态）
           if (el.readOnly === true || el.getAttribute("aria-readonly") === "true") line += " readonly";
           // 无语义 canvas / 大面积视觉区：标 needs_visual，提示改走视觉引擎（截图 + 坐标，需求 6.7/9.6）
           if (isNeedsVisualCandidate(el)) line += " needs_visual";
@@ -1556,7 +1515,6 @@
 
           lines.push(line);
 
-          // select 的 option 子项
           if (el.tagName.toLowerCase() === "select" && !isSensitive(el)) {
             for (const opt of el.options) {
               let optLine = " ".repeat(level + 1) + "option";
@@ -1576,7 +1534,6 @@
           }
         }
 
-        // 递归子元素（select 已处理则跳过）
         const tag = el.tagName.toLowerCase();
         if (!(tag === "select" && isSensitive(el))) {
           const nextLevel = include ? level + 1 : level;
@@ -1596,7 +1553,6 @@
         }
       }
 
-      // 入口：聚焦 refId 或从 body 开始
       if (refId) {
         const ref = window.__piElementMap[refId];
         const root = ref?.deref();
@@ -1618,7 +1574,6 @@
         walk(document.body, 0);
       }
 
-      // 清理已失效的引用
       for (const key in window.__piElementMap) {
         if (!window.__piElementMap[key].deref())
           delete window.__piElementMap[key];
@@ -1634,7 +1589,6 @@
       }
 
       if (maxChars && output.length > maxChars) {
-        // 截断到最后一个完整行
         const truncated = output.slice(0, maxChars);
         const lastNewline = truncated.lastIndexOf("\n");
         output = (lastNewline > 0 ? truncated.slice(0, lastNewline) : truncated) +

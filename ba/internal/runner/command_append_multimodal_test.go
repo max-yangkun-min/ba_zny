@@ -70,8 +70,6 @@ func TestDrainRunCommandsWrapsWholePreparedSupplement(t *testing.T) {
 					}
 					return encoded.Bytes(), nil
 				})
-				// Spare capacity exposes in-place slice append; shared maps expose
-				// changes to any original part, including nested image metadata.
 				if parts, ok := prepared.([]any); ok {
 					backing = make([]any, len(parts)+2)
 					copy(backing, parts)

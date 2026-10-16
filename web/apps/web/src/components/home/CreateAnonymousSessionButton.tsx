@@ -3,7 +3,6 @@ import { BladeApiError } from "@blade-hq/agent-client"
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@blade-hq/ui/composites/dialog"
 import { useState } from "react"
 
-/** Desktop and mobile share authenticated creation and creator-only management. */
 export function CreateAnonymousSessionButton() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)

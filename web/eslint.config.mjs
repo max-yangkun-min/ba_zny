@@ -28,7 +28,6 @@ export default tseslint.config(
       "compat/compat": "error",
       "no-restricted-syntax": [
         "error",
-        // Popover API: Chrome 114+
         {
           selector: "MemberExpression[property.name='showPopover']",
           message: "HTMLElement.showPopover() requires Chrome 114+. Use state-driven visibility instead.",

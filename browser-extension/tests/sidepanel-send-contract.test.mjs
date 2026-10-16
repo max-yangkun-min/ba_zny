@@ -110,7 +110,7 @@ test('pause and removed ownership reject before transport; observer closure does
   const active = commandFixture(); const release = active.hold();
   const pending = active.run({ event: 'chat:send', payload });
   await new Promise((resolve) => setImmediate(resolve));
-  active.leave(); // Side-panel observation disappearing does not cancel a background-owned request.
+  active.leave();
   release(); await pending;
   assert.equal(active.sent.length, 1);
 });

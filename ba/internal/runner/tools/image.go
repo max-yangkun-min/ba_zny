@@ -36,8 +36,6 @@ func (d *Dispatcher) readImage(path, _ string, data []byte) loop.ToolResult {
 // ReadInputAttachment uses the same bound execution and live cwd as tools.
 // The caller owns image normalization; this boundary never reads host paths.
 func (d *Dispatcher) ReadInputAttachment(ctx context.Context, path string) ([]byte, error) {
-	// Markers are external input, unlike an explicit model Read tool call.
-	// Validate in the bound filesystem namespace before resolvePath expands it.
 	candidate := path
 
 	if candidate == "" || strings.HasPrefix(candidate, "/") || strings.HasPrefix(candidate, "$") || strings.HasPrefix(candidate, "~") {
@@ -54,7 +52,5 @@ func (d *Dispatcher) ReadInputAttachment(ctx context.Context, path string) ([]by
 	if err != nil {
 		return nil, err
 	}
-	// At most limit+1 bytes lets the shared preparer retain its explicit
-	// oversized-image note without reading or storing an oversized original.
 	return data, nil
 }

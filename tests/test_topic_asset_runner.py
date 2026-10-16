@@ -192,8 +192,6 @@ async def test_go_child_inherits_root_selection(
 def test_topic_input_wire_preserves_declared_fields_and_serialization_options(
     topic_fields,
 ):
-    # Added optional inputs must not materialize in an older wire request;
-    # supplied false, empty and null values retain their existing meanings.
     supplied = {"message": "read it", "thinking_override": False, **topic_fields}
     parsed = ChatInput.model_validate(supplied)
     baseline = ChatInput(message="read it", thinking_override=False).model_dump()
@@ -225,7 +223,6 @@ def test_topic_input_wire_preserves_declared_fields_and_serialization_options(
     assert parsed.model_dump(
         include={"topic_asset_refs", "topic_asset_note", "thinking_override"}
     ) == {"thinking_override": False, **topic_fields}
-    # Runtime defaults remain available without becoming new wire fields.
     if "topic_asset_refs" not in topic_fields:
         assert parsed.topic_asset_refs == []
     if "topic_asset_note" not in topic_fields:

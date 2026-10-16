@@ -8,8 +8,6 @@
     blade-chat { display: block; height: 480px; border: 1px solid #ccc; }
   </style>
   <script>
-    // 冻结契约门禁（tests/contract.spec.ts）专用页面：只按接入文档的写法使用
-    // <blade-chat>，把对外事件原样记下来供用例断言，不碰任何内部实现。
     window.__readyEvents = []
     window.addEventListener("blade-agent:ready", (event) => {
       window.__readyEvents.push({
@@ -21,10 +19,6 @@
     const params = new URLSearchParams(location.search)
     window.__backend = params.get("backend") || location.origin
 
-    /**
-     * 按属性表创建 <blade-chat>，挂上两个元素事件的记录器后插入页面。
-     * styleText：接入文档第 4 层写法，作为元素的直接 <style> 子元素注入 Shadow DOM。
-     */
     window.mountChat = (attrs = {}, styleText = "") => {
       const el = document.createElement("blade-chat")
       for (const [name, value] of Object.entries(attrs)) el.setAttribute(name, value)
@@ -47,7 +41,6 @@
     }
   </script>
   <script>
-    // ?no-sdk=1：不带主脚本，用来验证异步注入场景下的 blade-agent:ready。
     if (!new URLSearchParams(location.search).has("no-sdk")) {
       document.write('<script src="/sdk/blade-agent.js"><\/script>')
     }

@@ -8,7 +8,6 @@ vi.mock("./task-notification", async () => ({
   notifyTaskEvent: vi.fn(),
 }))
 
-/** 真实 SessionHub + 假 socket：任务提醒由 Hub 级 runEnded 事件驱动，socket 事件只由 Hub 监听。 */
 function fakeClient() {
   const handlers = new Map<string, Array<(...args: unknown[]) => void>>()
   const socket = {
@@ -51,7 +50,6 @@ let routers: AppEventRouter[] = []
 function build(client: BladeClient) {
   const router = new AppEventRouter(client)
   routers.push(router)
-  // Hub 在需要连接时才绑定 socket 监听（与生产一致：路由器构造时已 ensureConnected）
   client.hub.ensureConnected()
   return router
 }

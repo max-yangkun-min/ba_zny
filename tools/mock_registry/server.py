@@ -29,9 +29,6 @@ logger = logging.getLogger(__name__)
 
 app = FastAPI(title="Mock Skill Registry")
 
-# ---------------------------------------------------------------------------
-# CJK bigram tokenizer
-# ---------------------------------------------------------------------------
 
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 _NON_CJK_WORD_RE = re.compile(r"[a-zA-Z0-9]+")
@@ -44,24 +41,17 @@ def tokenize(text: str) -> list[str]:
     - Non-CJK words: lowercased whole words (e.g. "CI/CD" -> ["ci", "cd"])
     """
     tokens: list[str] = []
-    # Extract CJK bigrams
     cjk_chars = _CJK_RE.findall(text)
     for i in range(len(cjk_chars) - 1):
         tokens.append(cjk_chars[i] + cjk_chars[i + 1])
-    # Also keep individual CJK chars for single-char queries
     tokens.extend(cjk_chars)
-    # Extract non-CJK words
     tokens.extend(w.lower() for w in _NON_CJK_WORD_RE.findall(text))
     return tokens
 
 
-# ---------------------------------------------------------------------------
-# Skill data & BM25 index
-# ---------------------------------------------------------------------------
-
 _SKILLS: dict[str, dict[str, Any]] = {}
 _BM25: BM25Okapi | None = None
-_SKILL_NAMES: list[str] = []  # parallel to BM25 corpus
+_SKILL_NAMES: list[str] = []
 
 
 def _parse_frontmatter(text: str) -> dict[str, str]:
@@ -111,7 +101,6 @@ def _load_skills_from_dir(skills_dir: Path) -> None:
             "dist-tags": {"latest": "1.0.0"},
         }
 
-    # Build BM25 index
     corpus: list[list[str]] = []
     _SKILL_NAMES = []
     for name, pkg in _SKILLS.items():
@@ -125,18 +114,12 @@ def _load_skills_from_dir(skills_dir: Path) -> None:
     logger.info("Loaded %d skills from %s, BM25 index built", len(_SKILLS), skills_dir)
 
 
-# Load on startup
 _skills_dir = Path(os.environ.get("SKILLS_DIR", "agent_env/skills"))
 _load_skills_from_dir(_skills_dir)
 
 
 def _now_iso() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
-
-
-# ---------------------------------------------------------------------------
-# Search
-# ---------------------------------------------------------------------------
 
 
 @app.get("/-/v1/search")
@@ -147,7 +130,6 @@ def search(
 ) -> dict:
     """Search packages using BM25 ranking."""
     if not text or _BM25 is None:
-        # No query: return all (paginated)
         all_names = list(_SKILLS.keys())[from_ : from_ + size]
         objects = []
         for name in all_names:
@@ -158,7 +140,6 @@ def search(
     query_tokens = tokenize(text)
     scores = _BM25.get_scores(query_tokens)
 
-    # Pair scores with skill names, filter zero scores, sort desc
     scored = [(scores[i], _SKILL_NAMES[i]) for i in range(len(_SKILL_NAMES)) if scores[i] > 0]
     scored.sort(key=lambda x: x[0], reverse=True)
 
@@ -183,11 +164,6 @@ def _make_search_object(name: str, pkg: dict, score: float) -> dict:
         },
         "score": {"final": score},
     }
-
-
-# ---------------------------------------------------------------------------
-# Package metadata
-# ---------------------------------------------------------------------------
 
 
 def _build_version_info(name: str, version: str, pkg: dict) -> dict:
@@ -244,11 +220,6 @@ def get_package_version(package: str, version: str) -> dict:
     if version not in pkg["versions"]:
         raise HTTPException(404, f"Version '{version}' not found for '{package}'")
     return _build_version_info(package, version, pkg)
-
-
-# ---------------------------------------------------------------------------
-# Tarball download
-# ---------------------------------------------------------------------------
 
 
 @app.get("/{package}/-/{tarball_name}")

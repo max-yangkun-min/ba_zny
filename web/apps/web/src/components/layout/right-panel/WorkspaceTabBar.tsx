@@ -5,8 +5,6 @@ import type { ComponentType, ReactNode } from "react"
 
 const WORKSPACE_TAB_ICONS: Record<string, ComponentType<{ size?: number }>> = {
   "vibe-preview": Monitor,
-  // 和普通对话页那套页签栏用同一个图标：History 是带箭头的时钟、Clock3 是时钟，
-  // 两个挤在一起分不出来，而「版本记录」就在旁边。
   board: Kanban,
   "my-tasks": UserCheck,
   git: History,

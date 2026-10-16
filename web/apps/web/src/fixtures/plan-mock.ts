@@ -1,19 +1,8 @@
-/**
- * Mock data for Plan UI development.
- *
- * Simulates a complete plan flow:
- *   user message → assistant calls plan tool → planner sub-loop
- *   (search_skills + get_skill_content) → plan result → assistant follow-up
- */
 import type { ChatMessage } from "@/agent"
 
 export const PLAN_MOCK_SESSION_ID = "plan-dev-mock"
 
-/**
- * Complete message sequence representing a finished plan flow.
- */
 export const planMockMessages: ChatMessage[] = [
-  // 1. User request
   {
     role: "user",
     content:
@@ -23,7 +12,6 @@ export const planMockMessages: ChatMessage[] = [
     loop_name: "root",
   },
 
-  // 2. Assistant decides to call plan tool
   {
     role: "assistant",
     content:
@@ -48,7 +36,6 @@ export const planMockMessages: ChatMessage[] = [
     ],
   },
 
-  // 3. Planner sub-loop: first turn — search for skills
   {
     role: "assistant",
     content: "我来帮你完成这个任务。首先需要收集相关的 skill 信息。\n",
@@ -79,7 +66,6 @@ export const planMockMessages: ChatMessage[] = [
     ],
   },
 
-  // 4. Planner sub-loop: second turn — fetch skill details
   {
     role: "assistant",
     content: "",
@@ -126,7 +112,6 @@ export const planMockMessages: ChatMessage[] = [
     ],
   },
 
-  // 5. Planner sub-loop: final turn — output plan
   {
     role: "assistant",
     content: [

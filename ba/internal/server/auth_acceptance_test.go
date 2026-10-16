@@ -26,32 +26,17 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/license"
 )
 
-// This file holds the A6 (#2467) acceptance cases that finish in seconds. The
-// timed ones — the 60 second hot-request run, the ten second revocation
-// deadline and the PostgreSQL matrix — live in auth_capacity_test.go behind the
-// "acceptance" build tag so the default `go test ./...` stays fast.
-//
-// What makes these acceptance rather than unit tests: the SDK verifier, the
-// landing transaction, the admission wrapper and the route table are all the
-// real ones, and blade-oauth is replaced by an HTTP server rather than by a
-// stub inside the process. Everything the chain claims about latency, upstream
-// status codes and cache lifetime is therefore measured across a socket.
 
-// fakeOAuth serves the three blade-oauth endpoints the SDK actually calls:
-// JWKS for RS256 web tokens, PAT userinfo for opaque v3 tokens, and token
-// introspection for online revocation.
 type fakeOAuth struct {
 	server                    *httptest.Server
 	mu                        sync.Mutex
 	patSubjects               map[string]string
 	revoked                   map[string]bool
-	latency                   atomic.Int64 // added to every answer, in nanoseconds
-	forcedStatus              atomic.Int64 // when set, the status every answer uses
+	latency                   atomic.Int64
+	forcedStatus              atomic.Int64
 	patCalls, introspectCalls atomic.Int64
 }
 
-// One key for the whole package: generating RSA keys per test would cost more
-// than the tests themselves.
 var (
 	acceptanceKeyOnce sync.Once
 	acceptanceKey     *rsa.PrivateKey
@@ -89,8 +74,6 @@ func newFakeOAuth(t *testing.T) *fakeOAuth {
 	return oauth
 }
 
-// answer applies the injected latency and any forced upstream status, and
-// reports whether the caller still has to produce a body.
 func (o *fakeOAuth) answer(w http.ResponseWriter) bool {
 	if delay := time.Duration(o.latency.Load()); delay > 0 {
 		time.Sleep(delay)
@@ -138,8 +121,6 @@ func (o *fakeOAuth) serveIntrospect(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"active": !revoked})
 }
 
-// issuePAT mints an opaque v3 PAT the way blade-oauth does: the body carries no
-// claims, so only this server knows which subject it belongs to.
 func (o *fakeOAuth) issuePAT(t *testing.T, subject string) string {
 	t.Helper()
 	body := make([]byte, 16)
@@ -167,7 +148,6 @@ func (o *fakeOAuth) issueJWT(t *testing.T, subject string) string {
 	return signed
 }
 
-// issueExpiredJWT mints a token that was valid until the given duration ago.
 func (o *fakeOAuth) issueExpiredJWT(t *testing.T, subject string, expiredFor time.Duration) string {
 	t.Helper()
 	token := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
@@ -189,9 +169,6 @@ func (o *fakeOAuth) revoke(token string) {
 	o.mu.Unlock()
 }
 
-// acceptanceGateway is the gateway a migrated request actually traverses: the
-// route table with its admission wrapper, the session handler's own ACL, and an
-// auth.Client whose identity comes from the local chain instead of Python.
 type acceptanceGateway struct {
 	http.Handler
 	chain     *localAuthChain
@@ -212,9 +189,6 @@ func acceptanceConfig(oauth *fakeOAuth) bladeauth.Config {
 	}
 }
 
-// newAcceptanceGateway wires the real chain into the real router. python is the
-// upstream the bridge would have called; every test here asserts it is never
-// reached, and one of them keeps it deliberately blocked.
 func newAcceptanceGateway(
 	t *testing.T, oauth *fakeOAuth, licenses licenseChecker, python http.Handler, sessions *sql.DB,
 ) *acceptanceGateway {
@@ -239,8 +213,6 @@ func newAcceptanceGateway(
 		python.ServeHTTP(w, r)
 	}))
 	t.Cleanup(upstream.Close)
-	// A short client timeout keeps a blocked Python from holding the test open;
-	// the point of the switch is that nothing waits on it at all.
 	client, err := auth.NewClient(upstream.URL, &http.Client{Timeout: 500 * time.Millisecond}, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -300,10 +272,6 @@ func TestAcceptanceIdentityNeverWaitsForPython(t *testing.T) {
 			}
 		}), nil)
 
-	// The negative control: a bridge client against an equally blocked Python
-	// cannot answer, so a clean pass below is the switch working rather than a
-	// lucky upstream. It gets its own server to keep the gateway's whoami count
-	// at a plain zero.
 	control := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		select {
 		case <-blocked:
@@ -322,19 +290,12 @@ func TestAcceptanceIdentityNeverWaitsForPython(t *testing.T) {
 	existing := oauth.issuePAT(t, "isolation-existing")
 	warmUpStarted := time.Now()
 	if warmUp := gateway.do(acceptanceRequest(existing)); warmUp.Code != http.StatusOK {
-		// The elapsed time is what tells a 503 apart: the database phase gives
-		// up at 500ms and the whole chain at 2s, so a failure at either bound
-		// points at a different cause. Without it a CI failure here is a guess.
 		t.Fatalf("warm-up status = %d after %s: %s",
 			warmUp.Code, time.Since(warmUpStarted).Round(time.Millisecond), warmUp.Body.String())
 	}
 	for name, token := range map[string]string{
-		// Same subject, same SDK cache entry: the warmest possible request.
 		"existing user": existing,
-		// No user row yet: the landing transaction runs inside the budget.
 		"first-time user": oauth.issuePAT(t, "isolation-first-time"),
-		// A known subject behind a new token: the user row is warm, the SDK
-		// cache is not, so this request goes out to blade-oauth.
 		"cold credential cache": oauth.issuePAT(t, "isolation-existing"),
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -358,8 +319,6 @@ func TestAcceptanceIdentityNeverWaitsForPython(t *testing.T) {
 // each land exactly one user.
 func TestAcceptanceColdIdentitiesFinishInsideTheBudget(t *testing.T) {
 	oauth := newFakeOAuth(t)
-	// A healthy but not instant provider: this is the round trip the cold path
-	// pays twice over (PAT verification, then the landing transaction).
 	oauth.latency.Store(int64(20 * time.Millisecond))
 	gateway := newAcceptanceGateway(t, oauth, &fakeLicense{}, nil, nil)
 
@@ -464,7 +423,6 @@ func TestAcceptanceCancellationReleasesOnlyItsOwnWaiter(t *testing.T) {
 	go func() {
 		survivor <- gateway.do(acceptanceRequest(token)).Code
 	}()
-	// Let the shared upstream call start before the second waiter joins it.
 	time.Sleep(50 * time.Millisecond)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -567,7 +525,6 @@ func TestAcceptanceLicenseGate(t *testing.T) {
 	if checks.Load() != 1 {
 		t.Fatalf("license checks = %d, want one", checks.Load())
 	}
-	// A valid result is cached per token, so the second request does not go out.
 	if code := gateway.do(acceptanceRequest(token)).Code; code != http.StatusOK {
 		t.Fatalf("status = %d on the cached path", code)
 	}
@@ -577,8 +534,6 @@ func TestAcceptanceLicenseGate(t *testing.T) {
 
 	t.Run("a restarted process with an unreachable service refuses", func(t *testing.T) {
 		service.Close()
-		// A new client is what a Go restart looks like: no cache, no grace
-		// inherited from Python.
 		restarted := license.New(service.URL, "service-token")
 		defer restarted.Close()
 		gateway.chain.license = restarted

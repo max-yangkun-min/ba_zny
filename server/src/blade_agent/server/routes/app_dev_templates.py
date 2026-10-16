@@ -82,8 +82,6 @@ async def list_app_dev_templates(
     return await asyncio.to_thread(list_hub_templates, safe_offset, safe_limit, headers)
 
 
-# 起步骨架的单段下载路由：project-management SKILL.md 写死了这个 URL，且它是本地
-# 打包资产、不走 Hub。字面路由，必须声明在 /{owner}/{slug} 动态路由之前。
 @router.get(f"/{BUNDLED_STARTER_TEMPLATE_SLUG}/download")
 async def download_bundled_starter_template(
     auth_user: AuthenticatedUser = Depends(get_current_auth),
@@ -118,8 +116,6 @@ async def get_app_dev_template_media(
     media_path: str,
     request: Request,
 ):
-    # 素材由 <img>/<video> 直接引用，凭证只能走 query token：可能是 sk-blade-* API
-    # key，也可能是普通 JWT。两条路都要换出一份能让 BH 认人的 header。
     token = (request.query_params.get("token") or "").strip()
     if token.startswith("sk-blade-"):
         resolved = await resolve_api_key_user(
@@ -129,11 +125,8 @@ async def get_app_dev_template_media(
         )
         if resolved is None:
             raise HTTPException(401, "Unauthorized")
-        # resolve_api_key_user 的返回类型标成 object，与 extension_auth 一致地 cast 回 User
         user = cast(User, resolved[0])
         require_http_user_capacity(request, user.id)
-        # API key 不是 BH 认得的 bearer，只能换成该用户的 PAT；换不到就只能匿名，
-        # 私有模板的素材会 404（BH 不接受 sk-blade-* 作身份）。
         auth_headers = await _hub_headers(str(user.id))
     else:
         auth_headers = await _hub_headers_for(
@@ -160,9 +153,6 @@ async def download_app_dev_template(
     slug: str,
     auth_user: AuthenticatedUser = Depends(get_current_auth),
 ):
-    # 起步骨架随代码打包在本地，不转发 Blade Hub——它是每个新项目都会走的核心路径，
-    # 不能因为 Hub 不在线/拉不到（尤其离线部署）就跟着不可用。Hub 列表里同 id 的
-    # 卡片走到这里时也用本地包。
     if (
         owner == BUNDLED_STARTER_TEMPLATE_OWNER
         and slug == BUNDLED_STARTER_TEMPLATE_SLUG

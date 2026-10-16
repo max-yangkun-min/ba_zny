@@ -27,10 +27,7 @@ _LEASE_COLUMNS = (
     AppDevPortLeaseRow.last_active_at,
     AppDevPortLeaseRow.last_command,
 )
-# 刚申请到端口的服务需要时间安装依赖和启动，这段时间内不判定它为停止。
 PORT_LEASE_RECLAIM_GRACE_SECONDS = 60
-# 服务停止多久之后归还端口。要能容忍开发过程中的重启和构建间隔，
-# 否则智能体每次重启服务都会换端口，这个功能就失去意义了。
 PORT_LEASE_IDLE_RECLAIM_SECONDS = 30 * 60
 
 
@@ -211,18 +208,14 @@ class PortLeaseStoreMixin:
             for row in rows:
                 observed = by_port[int(row.host_port)]
                 seen.add(int(row.host_port))
-                # 端口确实有人在监听，不该被回收——不管监听的是不是它自己的进程。
                 row.last_active_at = now
                 row.updated_at = now
                 scope = observed.scope
                 if scope is None:
-                    # 工作目录落不到任何应用，无法确认这个进程是不是这个应用起的，
-                    # 所以不把命令行记到它头上。
                     continue
                 if (str(row.scope_kind), str(row.scope_id)) != (scope.kind, scope.id):
                     row.scope_kind = scope.kind
                     row.scope_id = scope.id
-                    # 预览是上一个主人登记的，跟着端口交给新主人就会泄露它的地址。
                     row.preview_path = None
                 if observed.command:
                     row.last_command = observed.command
@@ -231,8 +224,6 @@ class PortLeaseStoreMixin:
                 if port in seen or observed.scope is None:
                     continue
                 if not _scope_still_exists(session, observed.scope):
-                    # 候选应用是在这次请求开始时读出来的，中途可能已经被删除。
-                    # 给一个不存在的应用建归属，这个端口就再也回收不掉了。
                     continue
                 session.add(
                     AppDevPortLeaseRow(
@@ -341,9 +332,6 @@ class PortLeaseStoreMixin:
                 None,
             )
             if selected_port is None:
-                # 端口块用完了才动别人的租约，而且挑最久没活动的那个——按端口号
-                # 从小到大挑的话，21000 上那个应用会被反复挑中。申请方自己的租约
-                # 不在候选里：它要更多端口，不该靠拆自己已有的服务来满足。
                 reclaimable = sorted(
                     (
                         (_last_seen_at(lease), port, lease)

@@ -6,7 +6,6 @@ ARG BASE_IMAGE=ghcr.io/blade-hq/blade-agent-base:1
 
 FROM ${NODE_IMAGE} AS web-build
 
-# 多架构构建时 amd64/arm64 并行执行，缓存挂载 id 按架构区分，避免抢同一把锁
 ARG TARGETARCH
 ARG NPM_CONFIG_REGISTRY=https://registry.npmmirror.com
 ARG VITE_APP_VERSION=
@@ -89,7 +88,6 @@ COPY daemonrpc /app/daemonrpc
 WORKDIR /app/ba
 COPY ba/go.mod ./
 COPY ba ./
-# Keep private repository source out of exported intermediate build layers.
 RUN --mount=type=secret,id=blade_oauth_ssh_key \
     test "$(GOFLAGS= go list -f '{{join .GoFiles " "}}' ./internal/license | grep -o dev_disabled.go)" = dev_disabled.go && \
     GOFLAGS= CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${BLADE_AGENT_VERSION}" -o /out/ba ./cmd/ba && \
@@ -97,8 +95,6 @@ RUN --mount=type=secret,id=blade_oauth_ssh_key \
     go clean -modcache -cache
 
 
-# browserd：沙盒浏览器镜像服务（后端创建沙盒时注入，见 host/sandbox/_docker_browserd.py）。
-# 运行镜像无 Go，缺了这层产物 default_browserd_binary_path 解析不到 → 浏览器功能静默失效。
 FROM ${GOLANG_IMAGE} AS browserd-build
 
 ARG TARGETARCH
@@ -145,26 +141,17 @@ RUN --mount=type=cache,id=blade-agent-uv-cache-${TARGETARCH},target=/root/.cache
     uv sync --frozen --no-dev --no-install-workspace
 
 COPY builtin ./builtin
-# blade-cli 的 Go 源码不进运行时：一是没必要把源码发出去（在最终阶段 rm 只是藏进后
-# 一层，前一层的 blob 里还在，docker save 就能捞出来），二是它留在 dist 旁边会让
-# default_blade_cli_binary_path 的陈旧判定误判成"要重编"，而运行时镜像没有 Go，
-# 编不出来就返回 None，沙盒直接拿不到 blade。编译在 blade-cli-build 阶段单独做，
-# 它从构建上下文另拷一份源码，不受这里影响。
 RUN rm -rf builtin/clis/blade-cli
 COPY core ./core
 COPY host ./host
 COPY server ./server
 COPY docs/specs/260901-operations-analytics/analyst-prompt.txt ./docs/specs/260901-operations-analytics/analyst-prompt.txt
 COPY scripts/build_native_extensions.py ./scripts/build_native_extensions.py
-# license 开发旁路模块绝不进镜像（spec 260707-license-fail-close §5A.3）：COPY 后立即
-# 剔除，终态另有 import 断言兜底。
 RUN rm -f server/src/blade_agent/services/dev_license_unlock.py
 
 RUN --mount=type=cache,id=blade-agent-uv-cache-${TARGETARCH},target=/root/.cache/uv,sharing=locked \
     uv sync --frozen --no-dev
 
-# 预热 tokenizer 资源：构建期下载并固化到镜像，避免运行时首次请求再联网下载。
-# 当前固定覆盖五个模型目录，且把已校验资产复制进最终会被 COPY 的源码层。
 RUN --mount=type=cache,id=blade-agent-uv-cache-${TARGETARCH},target=/root/.cache/uv,sharing=locked \
     .venv/bin/python - <<'PY'
 from blade_agent.host.tokenize.client import TokenizerClient, TokenizerClientConfig
@@ -187,7 +174,6 @@ for model in ("qwen3.5", "glm4.5", "glm5", "minimax-m2", "deepseek-v4"):
 PY
 
 
-# ── 可选源码保护阶段：把 core + host + server 编译为目标架构 CPython 扩展 ──
 FROM python-build AS python-final
 
 ARG ENCRYPT=false
@@ -226,9 +212,6 @@ COPY --from=python-final /app /app
 COPY --from=blade-cli-build /out/ /app/builtin/clis/blade-cli/dist/
 COPY --from=ba-build /out/ba /usr/local/bin/ba
 COPY --from=ba-build /out/plugin-hostd /usr/local/bin/plugin-hostd
-# 沙盒浏览器两件套：browserd（镜像服务）+ chrome CLI（LLM 操作通道，Python 单文件）。
-# 路径须能被 _docker_helpers 的父目录遍历解析到
-# （/app/browserd/dist、/app/builtin/clis/chrome-cli）。
 COPY --from=browserd-build /out/ /app/browserd/dist/
 COPY builtin/clis/chrome-cli/chrome /app/builtin/clis/chrome-cli/chrome
 COPY --from=web-build /app/web/apps/web/dist /app/web/apps/web/dist
@@ -247,13 +230,10 @@ RUN apt-get update && \
     rm -f /etc/nginx/sites-enabled/default /etc/nginx/conf.d/default.conf && \
     mkdir -p /app/data/frontend_config /app/workspace
 
-# 终态自校验（§5A.3）：先 sanity import 证明断言环境可用，再断言 license 开发旁路
-# 模块既无源文件也不可导入（剔除回归=构建失败）。
 RUN /app/.venv/bin/python -c "import blade_agent.services.license_client" && \
     test ! -e /app/server/src/blade_agent/services/dev_license_unlock.py && \
     ! /app/.venv/bin/python -c "import blade_agent.services.dev_license_unlock" 2>/dev/null
 
-# 最终 runtime 层断言五类 tokenizer 资产仍在，且离线初始化成功。
 RUN PYTHONDONTWRITEBYTECODE=1 /app/.venv/bin/python - <<'PY'
 from pathlib import Path
 from blade_agent.host.tokenize.client import TokenizerClient, TokenizerClientConfig
@@ -268,8 +248,6 @@ for model in ("qwen3.5", "glm4.5", "glm5", "minimax-m2", "deepseek-v4"):
     TokenizerClient(TokenizerClientConfig(model=model, download_missing=False))
 PY
 
-# 镜像内置兜底 oauth yaml(mock 模式 + 静态登录页)。运维要换真 Casdoor:
-#   bind mount /app/oauth_config.yaml + 设 OAUTH_CONFIG_YAML_PATH 显式覆盖
 COPY configs/oauth_config.mock.yaml /app/oauth_config.yaml
 
 VOLUME ["/app/data/frontend_config", "/app/data/plugin-secrets", "/app/data/plugin-control"]

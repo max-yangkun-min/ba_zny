@@ -1,9 +1,3 @@
-// 公共面报告：用 TypeScript 编译器枚举包入口的全部公开声明（含类成员签名），
-// 生成 public-api.md。CI 用 --check 校验报告与源码一致 + 每个声明在 README 有锚点。
-//
-// 用法：
-//   node scripts/public-api-report.mjs packages/agent-client          # 生成/更新报告
-//   node scripts/public-api-report.mjs packages/agent-client --check  # CI 校验
 import { readFileSync, writeFileSync, existsSync } from "node:fs"
 import { createRequire } from "node:module"
 import { join, resolve } from "node:path"
@@ -17,7 +11,6 @@ if (!pkgDir || !existsSync(join(pkgDir, "package.json"))) {
   process.exit(2)
 }
 
-// 注意用 typescript 5（JS 实现，有编译器 API）；typescript-native 是 Go 移植，无 JS API
 const ts = require(
   require.resolve("typescript", { paths: [pkgDir] }),
 )
@@ -42,9 +35,7 @@ const moduleSymbol = checker.getSymbolAtLocation(source)
 const exports = checker.getExportsOfModule(moduleSymbol)
 
 const lines = []
-/** 声明源不在本包 src 下的 re-export（如 agent-react re-export agent-client）：
- * README 覆盖率检查放宽为「上游包的 README 覆盖即可」。 */
-const reexported = new Map() // name -> 上游包目录
+const reexported = new Map()
 for (const symbol of [...exports].sort((a, b) => a.name.localeCompare(b.name))) {
   const target = symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol
   const decl = target.declarations?.[0]
@@ -67,8 +58,6 @@ for (const symbol of [...exports].sort((a, b) => a.name.localeCompare(b.name))) 
   lines.push("")
 
   if (kind === "class" || kind === "interface") {
-    // 展开成员签名：公共面校验必须细到实例方法/属性，
-    // 否则"新增一个方法但没写文档"拦不住
     const type = checker.getDeclaredTypeOfSymbol(target)
     const members = checker
       .getPropertiesOfType(type)
@@ -83,8 +72,6 @@ for (const symbol of [...exports].sort((a, b) => a.name.localeCompare(b.name))) 
     for (const member of members) {
       const memberDecl = member.declarations[0]
       const memberType = checker.getTypeOfSymbolAtLocation(member, decl)
-      // Global fetch overloads vary with unrelated test dependencies. Preserve
-      // this standard type query; SDK-owned queries still expand their signatures.
       const declaredFetch =
         (ts.isPropertySignature(memberDecl) || ts.isPropertyDeclaration(memberDecl)) &&
         memberDecl.type && ts.isTypeQueryNode(memberDecl.type) &&
@@ -108,7 +95,6 @@ for (const symbol of [...exports].sort((a, b) => a.name.localeCompare(b.name))) 
   lines.push("")
 }
 
-// typeToString 会带绝对路径的 import("...") 前缀，跨机器不可复现，统一剥掉
 const cleaned = lines.map((line) => line.replace(/import\("[^"]+"\)\./g, ""))
 lines.length = 0
 lines.push(...cleaned)
@@ -133,7 +119,6 @@ if (checkMode) {
     console.error("  请运行 node scripts/public-api-report.mjs 更新报告并确认 README 已同步。")
     process.exit(1)
   }
-  // README 覆盖率：每个公开声明的名字必须出现在 README 中
   const readmePath = join(pkgDir, "README.md")
   const readme = existsSync(readmePath) ? readFileSync(readmePath, "utf8") : ""
   const readmeCache = new Map()
@@ -156,8 +141,6 @@ if (checkMode) {
     console.error(`✘ ${pkgName} 以下公开声明未出现在 README.md：${missing.join(", ")}`)
     process.exit(1)
   }
-  // exports map 校验：每个公开子路径都必须是有意的（在 README 中出现），
-  // 防止内部子路径悄悄成为公共面
   const exportsMap = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8")).exports ?? {}
   const undocumentedPaths = Object.keys(exportsMap).filter(
     (key) => key !== "." && !readme.includes(key.replace("./", "")),

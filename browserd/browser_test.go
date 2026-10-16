@@ -12,11 +12,6 @@ import (
 	"testing"
 )
 
-// fakeCDPUnreachable 起一个真实的 httptest server 让 CDPBase 指过去，/json 故意
-// 答一段非法内容——用来稳定触发 listPagesOK() 的失败路径，不依赖"猜一个应该
-// 没人监听的固定端口"这种运气。固定端口号有风险：开发机/CI worker 上一旦真有
-// 什么东西监听在那个端口，测试要么等 cdpHTTP 超时、要么走错分支（因为 /json
-// 不报错了，只是答的不是预期内容）。
 func fakeCDPUnreachable(t *testing.T) string {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -170,9 +165,6 @@ func TestLaunchArgsUsesHeadlessShellModeForBothPlaywrightNames(t *testing.T) {
 }
 
 func TestNewTabURLEscapesFragment(t *testing.T) {
-	// 回归测试：直接拼接 rawURL（不转义）会让 Go 把 # 之后的部分当成本次
-	// HTTP 请求自身的 fragment 处理掉，永远不会出现在发给 Chrome 的请求里——
-	// hash 路由类 SPA 打开新标签会丢了 # 后面的路由。
 	got := newTabURL("http://localhost:5173/#/settings")
 
 	if strings.Contains(got, "#") {
@@ -182,8 +174,6 @@ func TestNewTabURLEscapesFragment(t *testing.T) {
 		t.Fatalf("newTabURL 应包含转义后的完整目标 URL（含 fragment），got=%q", got)
 	}
 
-	// 转义后的 query 部分本身要能被标准库正确解析、还原出原始 URL——
-	// 端到端确认这条路径真的"可逆"，不是只看起来没有裸 #。
 	parsed, err := url.Parse(got)
 	if err != nil {
 		t.Fatalf("newTabURL 结果不是合法 URL: %v", err)

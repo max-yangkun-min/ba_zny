@@ -54,8 +54,6 @@ func TestStreamPresentationMatchesSharedWire(t *testing.T) {
 	if len(deltas) == 0 || deltas[0].FirstTokenMS == nil || deltas[0].StartedAt != message.StartedAt || *deltas[0].FirstTokenMS != *message.FirstTokenMS {
 		t.Fatalf("live and durable first output timing differ: deltas=%v message=%v", deltas, message)
 	}
-	// Only observed clock values vary; every actual provider delta, block,
-	// call identity/argument, usage and model field matches the shared fixture.
 	deltas[0].FirstTokenMS, deltas[0].StartedAt = fixture.Deltas[0].FirstTokenMS, fixture.Deltas[0].StartedAt
 	message.StartedAt, message.DurationMS = fixture.Message.StartedAt, fixture.Message.DurationMS
 	message.FirstTokenMS, message.StreamDurationMS = fixture.Message.FirstTokenMS, fixture.Message.StreamDurationMS

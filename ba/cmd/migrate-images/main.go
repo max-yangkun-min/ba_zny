@@ -1,5 +1,3 @@
-// migrate-images is run while the server and runner are stopped during the
-// runtime switch. Repeating it is safe: MigrateImages skips converted files.
 package main
 
 import (

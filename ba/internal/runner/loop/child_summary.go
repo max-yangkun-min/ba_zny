@@ -16,8 +16,6 @@ func preview(value string, limit int) string {
 	return value
 }
 
-// The Python fork sends a compact account of completed parent tool calls.
-// Full parent messages would duplicate history and change the child's context.
 func parentHistorySummary(messages []any) string {
 	var history []map[string]any
 	for _, item := range messages {

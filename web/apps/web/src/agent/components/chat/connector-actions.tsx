@@ -10,7 +10,6 @@ import { createContext, useContext, type ReactNode } from "react"
  * 宿主没提供某项能力时，对应入口**不渲染**——留一个点了没反应的按钮比没有更糟。
  */
 export interface ConnectorActions {
-  /** 打开设置里的「设备与连接」。 */
   onConnectComputer?: () => void
 }
 
@@ -26,7 +25,6 @@ export function ConnectorActionsProvider({
   return <ConnectorActionsContext.Provider value={value}>{children}</ConnectorActionsContext.Provider>
 }
 
-/** 当前宿主支持哪些连接器动作；未提供时字段为 undefined。 */
 export function useConnectorActions(): ConnectorActions {
   return useContext(ConnectorActionsContext)
 }

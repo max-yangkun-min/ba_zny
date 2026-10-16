@@ -1,4 +1,3 @@
-// Package pluginhost owns hosted processes, not user sessions or database access.
 package pluginhost
 
 import (

@@ -21,8 +21,6 @@ func (c *Client) PrepareChatInput(ctx context.Context, input, output any) error 
 }
 
 func (c *Client) prepareInput(ctx context.Context, path string, input, output any) error {
-	// Home provisioning can take as long as full runner preparation. Preserve
-	// caller cancellation while allowing the same bounded preparation budget.
 	prepareCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
 	return c.post(prepareCtx, "/internal/runner/"+path, input, output)

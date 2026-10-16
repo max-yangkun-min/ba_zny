@@ -11,8 +11,6 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 )
 
-// The queue ID remains the runner command receipt key. Redis acceptance alone
-// never consumes an input; an uncertain delivery keeps the frozen attempt.
 func (q queueBusiness) deliver(ctx context.Context, sid, id string, version int64) (chatqueue.Snapshot, error) {
 	conflict := func(message string) (chatqueue.Snapshot, error) {
 		snapshot, err := q.store.Snapshot(ctx, sid)
@@ -44,8 +42,6 @@ func (q queueBusiness) deliver(ctx context.Context, sid, id string, version int6
 			return conflict("这条渠道消息需要在下一轮单独处理，不能立即补充")
 		}
 	}
-	// Complete publication or record compensation even if the socket disconnects
-	// after committing delivering. Bound this work independently of the caller.
 	deliveryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	snapshot, err := q.store.Deliver(deliveryCtx, sid, id, version, &state.RunID)
@@ -74,8 +70,6 @@ func (q queueBusiness) deliver(ctx context.Context, sid, id string, version int6
 		}
 		return snapshot, err
 	}
-	// The run may finish between the state read and the queue transition. Consume
-	// its receipts first, then release only deliveries for that finished run.
 	current, err := q.control(deliveryCtx, sid)
 	if err != nil {
 		return snapshot, err

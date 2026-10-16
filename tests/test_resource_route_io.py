@@ -31,7 +31,6 @@ def _invoke(endpoint):
 
 
 async def _heartbeat_until(event):
-    # Independent loop work must run while the storage worker is held open.
     async with asyncio.timeout(2):
         while not event.is_set():
             await asyncio.sleep(0)
@@ -54,7 +53,6 @@ async def test_owner_lookup_yields_and_denies_before_resource_work(monkeypatch, 
         assert release.wait(3), "test did not release storage"
         return None if owner is None else SimpleNamespace(user_id=owner)
 
-    # No resources attribute: a denied lookup must never reach resource work.
     monkeypatch.setattr(routes, "get_engine", lambda: SimpleNamespace(get_session=get_session))
     task = asyncio.create_task(_invoke(endpoint))
     try:

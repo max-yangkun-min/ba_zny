@@ -34,7 +34,6 @@ describe("splitMentionSegments", () => {
   })
 
   it("长名字优先，不会把「海军」留在正文里", () => {
-    // 和服务端解析提及是同一条规则。
     const segments = splitMentionSegments("@日本海军 行动", [
       mention("日本"),
       mention("日本海军"),
@@ -46,7 +45,6 @@ describe("splitMentionSegments", () => {
   })
 
   it("正文里没被结构化提及的 @ 不高亮", () => {
-    // 服务端没把它当提及，界面染蓝会让人以为通知到了。
     expect(splitMentionSegments("@查无此人 在吗", []).map((s) => s.text)).toEqual([
       "@查无此人 在吗",
     ])

@@ -4,7 +4,6 @@ import * as clientInternal from "@blade-hq/agent-client/internal"
 import * as chat from "./chat"
 import type { ChatMessage, MessageContent } from "../schemas/message"
 
-// 同一组样本同时经过 Web 门面与 SDK 入口，防止再次引入分叉实现。
 const implementations = [
   { name: "Web", helpers: chat },
   { name: "SDK", helpers: { ...client, ...clientInternal } },

@@ -1,5 +1,3 @@
-// Package serverapi is the runner's authenticated query channel to server.
-// Calls are bounded and never retried: an unavailable server is a tool error.
 package serverapi
 
 import (
@@ -41,10 +39,10 @@ func New(baseURL string, key []byte) (*Client, error) {
 		return nil, errors.New("server URL and service key are required")
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = nil // Service credentials must never follow environment proxies.
+	transport.Proxy = nil
 	return &Client{baseURL: strings.TrimRight(baseURL, "/"), key: append([]byte(nil), key...),
 		http: &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse // A service query must stay at its configured authority.
+			return http.ErrUseLastResponse
 		}}}, nil
 }
 
@@ -245,8 +243,6 @@ func (c *Client) post(ctx context.Context, path string, input, output any) error
 	if err != nil {
 		return err
 	}
-	// These calls use the existing authenticated internal HTTP channel, not
-	// Redis. Scope propagation also covers lookups built by children/tools.
 	credential, scoped := ctx.Value(registryTokenKey{}).(runCredential)
 	token := credential.token
 	if scoped && strings.HasPrefix(path, "/internal/runner/") {
@@ -279,8 +275,6 @@ func (c *Client) post(ctx context.Context, path string, input, output any) error
 	if response.StatusCode != http.StatusOK {
 		errorLimit := int64(4096)
 		if strings.HasPrefix(path, "/api/internal/runner/plugins/") {
-			// MCP responses can be 4 MiB. Leave room for the JSON envelope
-			// and error prefixes, using the normal response budget.
 			errorLimit = 8 << 20
 		}
 		text, _ := io.ReadAll(io.LimitReader(response.Body, errorLimit))
@@ -288,7 +282,7 @@ func (c *Client) post(ctx context.Context, path string, input, output any) error
 	}
 	limit := int64(8 << 20)
 	if path == "/internal/runner/prepare" {
-		limit *= 7 // The bundle replaces seven individually bounded responses.
+		limit *= 7
 	}
 	if err := json.NewDecoder(io.LimitReader(response.Body, limit)).Decode(output); err != nil {
 		return err
@@ -433,8 +427,6 @@ func (c *Client) decodeRunSpec(ctx context.Context, lookup Lookup, raw json.RawM
 			fields["tool_names"], _ = json.Marshal(spec.ToolNames)
 			raw, err = json.Marshal(fields)
 		}
-		// The host mount path is only needed in this process. Keep it out of
-		// run_start, which is part of the user-visible durable history.
 		var frozen map[string]json.RawMessage
 		if err == nil {
 			err = json.Unmarshal(raw, &frozen)
@@ -482,9 +474,6 @@ func (c *Client) GetChildSpec(ctx context.Context, lookup Lookup, loopName, prom
 
 func (c *Client) PrepareFlow(ctx context.Context, lookup Lookup, skillID, flow string, inputs map[string]any) (FlowPlan, error) {
 	var plan FlowPlan
-	// Preparing may download the skill and, one after another, every skill its
-	// steps bind to (the Python runner awaits the same work uncapped): allow for
-	// several downloads, not one snapshot.
 	callCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	err := c.post(callCtx, "/internal/runner/workflow-prepare", map[string]any{
@@ -550,8 +539,6 @@ func (c *Client) ResolveToolEnv(ctx context.Context, lookup Lookup) (map[string]
 	return value.Env, err
 }
 
-// CallDaemon lets server locate the bound desktop daemon. The request never
-// supplies a daemon ID; server verifies both session and device ownership.
 
 type PlatformToolResult struct {
 	Result struct {

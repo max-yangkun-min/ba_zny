@@ -26,7 +26,6 @@ function useSkillCatalog() {
   })
 }
 
-/** Filter saved references for display; callers keep the original IDs for saving. */
 export function useSkillIdFilter() {
   const mode = useRenderModeStore((state) => state.renderMode)
   const { data } = useSkillCatalog()

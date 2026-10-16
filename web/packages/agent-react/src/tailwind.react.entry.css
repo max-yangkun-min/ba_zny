@@ -10,10 +10,10 @@
  * Tailwind 认不出，静默生成不出 CSS——跟 tailwind.entry.css 同样的问题，这份 entry 单独维护，
  * 得单独补一次。 */
 @import "tw-animate-css";
-/* 主题 token 挂在聊天根节点 .blade-chat 上，不碰宿主的 :root（见 packages/ui/src/styles/scoped.css）。 */
+
 @import "@blade-hq/ui/styles/scoped.css";
 @import "@blade-hq/ui/styles/theme.css";
-/* 聊天正文用 typography 的 prose 排版（与内置 Web 同一套） */
+
 @plugin "@tailwindcss/typography";
 @source "./components";
 @source "./chat";

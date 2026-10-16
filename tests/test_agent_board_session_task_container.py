@@ -76,7 +76,6 @@ def test_plain_chat_gets_its_own_board_on_first_use(tmp_path: Path) -> None:
     assert first.status_code == 200, first.text
     assert first.json()["owner_session_id"] == "chat-1"
 
-    # 第二次要拿到同一个看板，不能每次调用都新建一个。
     second = client.get(
         "/api/agent-board/sessions/chat-1/task-container", headers=_auth()
     )
@@ -419,7 +418,6 @@ def test_probe_does_not_create_a_board(tmp_path: Path) -> None:
     assert probe.json() is None
     assert get_agent_board_store().get_by_owner_session("chat-14") is None
 
-    # 智能体真的派了任务之后（CLI 走的是会创建的那条），探测就能看到它。
     store = get_agent_board_store()
     container = store.get_or_create_session_container(
         "chat-14",
@@ -451,7 +449,6 @@ def test_probe_is_read_only_and_does_not_align_the_container(tmp_path: Path) -> 
         "chat-16", user_id="u1", name="合同审阅", workspace_path="/root/合同审阅"
     )
 
-    # 对话自己 cd 了。
     get_engine().session_manager.index.update_workspace_path(
         "chat-16", "/root/合同审阅-二季度"
     )
@@ -463,7 +460,6 @@ def test_probe_is_read_only_and_does_not_align_the_container(tmp_path: Path) -> 
 
     assert probe.status_code == 200, probe.text
     assert probe.json()["id"] == container.id
-    # 探测没有把工作区对齐过去——对齐是创建路径的责任（见下面的同名用例）。
     assert probe.json()["workspace_path"] == "/root/合同审阅"
     assert store.get(container.id).workspace_path == "/root/合同审阅"
 

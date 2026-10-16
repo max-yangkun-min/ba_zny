@@ -6,12 +6,9 @@ import ssl
 import sys
 import urllib.request
 
-# ── 配置 ──────────────────────────────────────────────────
-# TODO: 替换为实际的私有化部署地址和模型
 MODEL_ID = "minimax/minimax-m2.5"
 API_KEY = "sk-xxx"
 BASE_URL = "https://openrouter.ai/api/v1"
-# ──────────────────────────────────────────────────────────
 
 TOOLS = [
     {

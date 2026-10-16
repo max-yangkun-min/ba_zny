@@ -81,7 +81,6 @@ def read_manifest_bytes(path: Path | str, cap: int, *, dir_fd: int | None = None
         os.close(fd)
 
 
-
 def read_manifest_nofollow(path: Path, cap: int) -> bytes | None:
     """同 read_manifest_bytes,但绝对路径逐级 O_NOFOLLOW 打开:沙盒把中间目录
     (如 flows/)换成软链也跟不出去。path 须是 resolve() 过的规范路径——规范路径
@@ -137,15 +136,10 @@ def extract_package(raw: bytes, dest: Path) -> None:
                         if written > LIMITS.unpacked_bytes:
                             raise PackageError("解压后总大小超限")
                         out.write(chunk)
-                # ZIP Unix attributes carry executable files (e.g. MCP entrypoints).
-                # Restore only ordinary execute bits, never setuid/setgid/sticky.
                 executable = (info.external_attr >> 16) & 0o111
                 if executable:
                     target.chmod((target.stat().st_mode & 0o777) | executable)
             except (zipfile.BadZipFile, RuntimeError, NotImplementedError) as exc:
-                # 中央目录合法但成员损坏(CRC 错/加密/不支持的压缩法):统一归成
-                # PackageError——不在对账捕获集里的裸异常会杀死后台同步任务,
-                # 强制同步还会把它抛进用户正在等的工具调用
                 raise PackageError(f"包成员损坏或不受支持: {info.filename}: {exc}") from exc
     except BaseException:
         import shutil

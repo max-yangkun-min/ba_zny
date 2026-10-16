@@ -23,7 +23,6 @@ from .bg_state import BgMeta, BgResult, BgSnapshot, Probe, StopReason, StopReque
 
 logger = logging.getLogger(__name__)
 
-#: Upper bound on a single tail read, whatever the caller asks for.
 MAX_TAIL_BYTES = 1 << 20
 
 
@@ -43,7 +42,6 @@ class BgStore:
     def log_path(self, task_id: str) -> Path:
         return self.task_dir(task_id) / bg.LOG_FILE
 
-    # --- enumeration ---------------------------------------------------------
 
     def task_ids(self) -> list[str]:
         if not self._root.is_dir():
@@ -69,7 +67,6 @@ class BgStore:
                 continue
             yield task_id, meta
 
-    # --- reads ---------------------------------------------------------------
 
     def read_meta(self, task_id: str) -> BgMeta | None:
         return bg.read_meta(self.task_dir(task_id))
@@ -103,7 +100,7 @@ class BgStore:
             with path.open("rb") as handle:
                 if size > window:
                     handle.seek(size - window)
-                    handle.readline()  # drop the partial first line
+                    handle.readline()
                 chunk = handle.read(window)
         except (FileNotFoundError, NotADirectoryError, OSError):
             return []
@@ -126,8 +123,6 @@ class BgStore:
             content = self.log_path(task_id).read_text(encoding="utf-8", errors="replace")
         except (FileNotFoundError, NotADirectoryError, OSError):
             return ""
-        # Joined from lines so the return value matches the tailed form and has
-        # no trailing newline either way.
         return "\n".join(content.replace("\r\n", "\n").splitlines())
 
     def snapshot(self, task_id: str, probe: Probe, *, now: float) -> BgSnapshot | None:
@@ -137,14 +132,9 @@ class BgStore:
         task_dir = self.task_dir(task_id)
         snapshot = bg.derive_status(task_dir, meta=meta, probe=probe, now=now)
         if probe is Probe.MISMATCH and snapshot.result is None:
-            # The wrapper renames result.json before exiting, so a process we
-            # just found missing may have published in the gap between the two
-            # reads. One re-read closes it; without this the task would be
-            # declared lost while its real result sits on disk.
             snapshot = bg.derive_status(task_dir, meta=meta, probe=probe, now=now)
         return snapshot
 
-    # --- writes --------------------------------------------------------------
 
     def create_task(
         self,

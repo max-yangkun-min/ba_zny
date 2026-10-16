@@ -105,8 +105,6 @@ func TestTCPPlanningWriteRejectsPlanSymlink(t *testing.T) {
 			}
 			candidate := "title: New plan\nobjective: Ship safely\nsteps:\n- label: Verify\n"
 			if test.operation == "edit_candidate" {
-				// Edit reads through the ordinary agent API before submitting its
-				// complete replacement through the confined planning write API.
 				sendTCP(t, conn, "read", "sandbox-secret", "read_file", readFileParams{
 					Path: plan, AgentAccess: true,
 				})

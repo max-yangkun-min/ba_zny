@@ -30,11 +30,6 @@ from blade_agent.server.deps import (
 router = APIRouter(prefix="/api/memories", tags=["memories"])
 
 
-# ---------------------------------------------------------------------------
-# Response / request models
-# ---------------------------------------------------------------------------
-
-
 class MemoryResponse(BaseModel):
     id: int
     type: str
@@ -102,22 +97,11 @@ class BatchBody(BaseModel):
     ids: list[int] = Field(..., min_length=1, max_length=100)
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-
-# 角色记忆和技能记忆写给所有人用，检索侧本来就跨用户召回，所以记忆页也必须让所有人
-# 看得到——否则用户在对话里看到「参考了历史经验」，点进来却是 0 条。
 SHARED_SCOPES = ("biz_role", "skill_comment")
 
 
 def _to_response(mem: dict[str, Any], *, user_id: str | None = None) -> MemoryResponse:
     is_owner = user_id is None or mem.get("user_id") == user_id
-    # 作者已经禁用了共享行本身时，任何人的个人化覆盖都救不活它（见 store.py
-    # _override_alias_and_expr）——这种情况下不该再给非所有者展示一个点了也
-    # 没用的启停按钮。base_disabled 缺失（如走了没带这列的旧查询路径）时按
-    # 未禁用处理，不影响原有 owner-only 场景。
     base_disabled = bool(mem.get("base_disabled", False))
     can_toggle = is_owner or (mem.get("scope") in SHARED_SCOPES and not base_disabled)
     return MemoryResponse(
@@ -173,7 +157,6 @@ def _validate_biz_role_owner(
     engine = get_engine()
     staged_solution = None
     try:
-        # 只有 Hub 方案（坐标总是 org/name）按当前用户判可见；内置方案不取凭证
         viewer_token = (
             get_registry_pat_for_user(auth.user_id, bearer_token=auth.token) or auth.token
             if "/" in solution_id
@@ -211,11 +194,6 @@ def _validate_biz_role_owner(
     finally:
         if staged_solution is not None:
             engine.release_staged_solution(staged_solution)
-
-
-# ---------------------------------------------------------------------------
-# Routes
-# ---------------------------------------------------------------------------
 
 
 @router.post("", response_model=MemoryResponse, status_code=201)
@@ -335,7 +313,6 @@ def list_memories(
     if status:
         kwargs["status"] = status
     if skill_name is not None:
-        # "__none__" is a sentinel meaning "general only" (skill_name IS NULL).
         kwargs["skill_name"] = None if skill_name == "__none__" else skill_name
 
     items, total = store.list_page(user_id, **kwargs)
@@ -365,8 +342,6 @@ def update_memory(
 ):
     user_id = auth.user_id
     store = _get_memory_store()
-    # Build update kwargs — only include explicitly provided fields.
-    # Use model_fields_set to distinguish "not sent" from "sent as null".
     update_kwargs: dict[str, Any] = {}
     provided = body.model_fields_set
     if "content" in provided:
@@ -374,7 +349,7 @@ def update_memory(
     if "type" in provided:
         update_kwargs["type"] = body.type
     if "skill_name" in provided:
-        update_kwargs["skill_name"] = body.skill_name  # may be None (clear to general)
+        update_kwargs["skill_name"] = body.skill_name
     for field in ("record_type", "scope", "owner", "topic", "write_reason"):
         if field in provided:
             update_kwargs[field] = getattr(body, field)
@@ -459,9 +434,6 @@ def patch_memory(
         except MemoryServiceError as exc:
             raise HTTPException(502, str(exc)) from exc
     else:
-        # 非所有者只能改共享记忆（biz_role/skill_comment）在自己这边的启停——
-        # get_visible 已经把可见范围限定在"自己的 + 共享的"，走到这里必然是
-        # 后者。只写个人化覆盖，不碰原记录，其他用户看到的状态不受影响。
         store.set_user_override(memory_id, user_id, body.disabled)
 
     mem = store.get_visible(memory_id, user_id=user_id, shared_scopes=SHARED_SCOPES)
@@ -496,7 +468,6 @@ def batch_operation(
 ):
     store = _get_memory_store()
     if body.action == "delete":
-        # 走 service 逐条删，向量库那边才会跟着清干净；没有 service 时退回批量 SQL。
         service = _get_memory_service()
         if service is not None:
             count = sum(
@@ -517,7 +488,6 @@ def batch_operation(
             if mem.get("user_id") == user_id:
                 owned_ids.append(memory_id)
             else:
-                # get_visible 已限定可见范围，非所有者能看到的只剩共享记忆。
                 shared_ids.append(memory_id)
         count = 0
         if owned_ids:

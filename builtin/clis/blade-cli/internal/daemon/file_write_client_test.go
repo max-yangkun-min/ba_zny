@@ -89,8 +89,6 @@ func TestWebSocketStagedWriteConnectionLifetime(t *testing.T) {
 	if r := call(second, "commit_file_write", map[string]string{"write_id": id}); r.Code != "file_write_missing" {
 		t.Fatalf("new connection reused old handle: %+v", r)
 	}
-	// A delayed old-connection request must neither open a spool nor send its
-	// result over the new socket. The next reply must be for the next request.
 	raw, _ := json.Marshal(map[string]any{"id": "late", "method": "begin_file_write", "params": p})
 	c.handleRPCRequest(raw, oldConnection, oldOwner)
 	r = call(second, "begin_file_write", p)

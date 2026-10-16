@@ -17,7 +17,6 @@ export {
   SheetTrigger,
 } from "#components/sheet"
 
-// CLI 生成的 sheet 没有导出遮罩，这里按同样式补一份。
 function SheetOverlay({ className, ...props }: React.ComponentProps<typeof SheetPrimitive.Overlay>) {
   return (
     <SheetPrimitive.Overlay
@@ -43,7 +42,6 @@ export function SheetContent({
 }: React.ComponentProps<typeof SheetPrimitive.Content> & {
   side?: "top" | "right" | "bottom" | "left"
   showCloseButton?: boolean
-  /** 遮罩的补充样式（如产品抽屉更深的压暗）。 */
   overlayClassName?: string
 }) {
   const overlayRoot = useOverlayRoot()

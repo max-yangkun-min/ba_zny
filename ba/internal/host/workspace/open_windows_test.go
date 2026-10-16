@@ -23,9 +23,6 @@ func TestWindowsReadWalkUsesPinnedRootHandle(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// OpenTrustedRoot returns a handle to the directory object, not merely its
-	// pathname. Rename that object away and install a different tree at the old
-	// pathname before issuing the read.
 	pinned, err := OpenTrustedRoot(root)
 	if err != nil {
 		t.Fatal(err)

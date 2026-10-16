@@ -51,7 +51,6 @@ def _engine_with(store: Any, *, user_id: str = "owner", shared: bool = False) ->
 
 def test_engine_stats_returns_measured_metrics(tmp_path: Path) -> None:
     store = _recorded_store(tmp_path)
-    # run_timing 注解挂在首条 assistant 条目上，代表一次用户轮。
     first_id = str(store.entries()[-1]["id"])
     store.append_annotation(
         {
@@ -83,7 +82,6 @@ def test_engine_stats_reports_missing_samples_as_null(tmp_path: Path) -> None:
     store = JsonlHistoryStore(tmp_path, local_writes=True)
     store.append({"kind": "message", "message": {"role": "assistant", "content": "old"}})
     payload = _engine_with(store).get_session_stats("session-1")
-    # 没有真实请求边界 → 不是样本，也不编造平均值。
     assert payload["main"]["model_requests"]["value"] is None
     assert payload["main"]["ttft_ms"]["value"] is None
     assert payload["total"]["tool_duration_ms"]["value"] is None
@@ -109,7 +107,6 @@ def test_stats_route_allows_shared_viewer(monkeypatch) -> None:
 def test_stats_route_rejects_other_user(monkeypatch) -> None:
     engine = _engine_with(None, user_id="owner", shared=False)
     monkeypatch.setattr(sessions, "get_engine", lambda: engine)
-    # 授权判定在 sessions_helpers 里：非 owner、未分享、也非协作项目成员 → 403。
     monkeypatch.setattr(
         sessions_helpers, "_is_session_project_member", lambda *args: False
     )

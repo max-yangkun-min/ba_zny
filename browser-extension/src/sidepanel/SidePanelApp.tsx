@@ -55,7 +55,6 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
     if (context?.sessionId) {
       setSessionId(context.sessionId)
     } else {
-      // An unrelated page has no group context. Never retain another page's conversation.
       setSessionId(null)
     }
     return { state, page, context }
@@ -93,13 +92,11 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
       }
       const taskText = typeof message === "string" ? message : Array.isArray(message) ? message.map((part) => "text" in part ? part.text : "").join(" ") : ""
       await nameTaskGroup(taskText)
-      // Same SDK mapping and background command transport as every later message.
       const session = await client.hub.connect(preparedSessionId)
       let accepted: boolean
       try {
         accepted = await session.send(message, { ...options, model: options.model || undefined, mode: "executing" })
       } finally {
-        // This releases our observer, not the accepted server-owned run.
         session.dispose()
       }
       if (!accepted) throw new Error("发送失败，请稍后重试")
@@ -238,9 +235,6 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
   const isLoggedIn = Boolean(extensionState?.hasAuth)
 
   return (
-    // Chrome's native side-panel bar (icon + name + pin + close) is the top chrome; we don't repeat
-    // it. Our content floats below it as a rounded canvas card — the float comes from a soft shadow
-    // on a clean (non-tinted) base, not a gray frame.
     <div className="blade-sidepanel relative flex h-screen min-w-0 flex-col p-2 text-foreground">
       <div className="blade-sidepanel-canvas relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl bg-background">
         {notice && (

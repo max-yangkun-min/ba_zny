@@ -158,7 +158,6 @@ def test_import_keeps_multiple_workspace_dirs_separate(tmp_path: Path) -> None:
 
     assert (proj_a_host_dir / "a.txt").read_text(encoding="utf-8") == "from proj-a\n"
     assert (proj_b_host_dir / "b.txt").read_text(encoding="utf-8") == "from proj-b\n"
-    # 两个目录不能被合并：各自只包含自己的文件
     assert not (proj_a_host_dir / "b.txt").exists()
     assert not (proj_b_host_dir / "a.txt").exists()
 

@@ -1,9 +1,5 @@
 package projections
 
-// Child-fork pause projection helpers. A paused AskUserQuestion in a child
-// loop is represented twice: the child tool waits for an answer, while the
-// parent Agent/fork call points at that child question. Keeping this logic in
-// one helper is important for REST/history and streaming parity.
 
 import (
 	"bytes"
@@ -55,11 +51,6 @@ func NormalizeChildPause(payload map[string]any, fallbackChildLoopName string) (
 	if childLoopName != "" && description != "" {
 		pauseToolData["source_loop"] = map[string]any{"name": childLoopName, "description": description}
 	}
-	// Keep the resolved identifiers on the returned object.  The public helper
-	// is intentionally re-normalizing (so callers can pass either an event or
-	// a nested pause object), and without these fields an old payload that kept
-	// `child_pause_tool_call_id` only at the event level would lose its id on the
-	// second normalization pass.
 	if childLoopName != "" {
 		if _, exists := pauseToolData["child_loop_name"]; !exists {
 			pauseToolData["child_loop_name"] = childLoopName
@@ -88,9 +79,6 @@ func ParseChildPauseEntry(entry map[string]any) (parentLoopName, parentToolCallI
 		parentLoopName = "root"
 	}
 	parentToolCallID = pauseStringValue(data["parent_fork_tool_call_id"])
-	// Persisted writers have historically placed child identifiers and
-	// source-loop metadata either beside or inside pause_tool_data. Normalize
-	// both shapes before the history reducer consumes the payload.
 	normalized := pauseCloneObject(pausePayload)
 	for _, key := range []string{"child_loop_name", "child_pause_tool_call_id", "description", "source_loop"} {
 		if _, exists := normalized[key]; !exists {
@@ -317,10 +305,6 @@ func askUserResultFromPausePayload(pauseToolData map[string]any, childLoopName, 
 	if questions == nil {
 		questions = []any{}
 	}
-	// Build the two known object levels explicitly. Python's json.dumps keeps
-	// insertion order (`questions` then `source_loop`, and `loop_name` then
-	// `description`), which is observable because this synthetic result is a
-	// string stored in history. Generic map encoding would sort those keys.
 	questionsJSON := pausePythonJSON(questions)
 	result := `{"questions": ` + questionsJSON
 	if childLoopName != "" {
@@ -373,10 +357,6 @@ func pauseArgumentsValue(value any) any {
 	return value
 }
 
-// pauseStringValue follows the history payload's `str(value or "")`
-// normalization for scalar values while avoiding surprising map/slice text
-// in identifiers. Runtime JSON decoders normally provide strings, but old
-// fixtures occasionally contain numeric IDs.
 func pauseStringValue(value any) string {
 	if value == nil {
 		return ""
@@ -525,9 +505,6 @@ func pauseNewToolBlock(blockType ContentBlockType, content any, toolCallID, tool
 	return block
 }
 
-// pythonJSON emits ensure_ascii=False and Python's default separators. It is
-// used for JSON strings nested inside tool results, where whitespace is part
-// of the persisted string and therefore cannot be discarded.
 func pausePythonJSON(value any) string {
 	// Go maps do not retain insertion order.  AskUserQuestion payloads do,
 	// however, have a stable schema order in Python (question/header/options/
@@ -587,8 +564,6 @@ func encodePauseJSON(value any) (string, error) {
 		}
 		return encodePauseJSON(items)
 	}
-	// Normalize numeric values exactly as the rest of the projection package
-	// does, then disable Go's HTML escaping for strings such as "<订单>".
 	normalized, err := marshalPythonValue(value)
 	if err != nil {
 		return "", err

@@ -73,7 +73,6 @@ def test_load_auth_config_rejects_missing_client_secret(
         {
             "oauth": {
                 "client_id": "blade-agent",
-                # client_secret 缺失 —— pydantic 应该 400
                 "internal_endpoint": "http://127.0.0.1:19000",
             }
         },

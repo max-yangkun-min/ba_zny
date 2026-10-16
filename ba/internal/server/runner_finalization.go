@@ -22,8 +22,6 @@ import (
 func NewRunnerConsumer(db *sql.DB, workspace string, postgres bool) consumer.Consumer {
 	c := consumer.Consumer{DB: db, Workspace: workspace, Postgres: postgres}
 	c.ApplyBatchTx = func(ctx context.Context, tx *sql.Tx, _ string, entries []sessions.Entry) error {
-		// Memory rows are shared across sessions. Aggregate the whole batch,
-		// then acquire every shared row in a stable order, not per step/run.
 		hits := map[int64]int{}
 		for _, entry := range entries {
 			if entry.Kind != "step_start" {
@@ -58,8 +56,6 @@ func NewRunnerConsumer(db *sql.DB, workspace string, postgres bool) consumer.Con
 	}
 	c.ApplyTx = func(ctx context.Context, tx *sql.Tx, sid string, entry sessions.Entry, readMetadata func() (sessions.History, error)) error {
 		if entry.Kind == "planning_summary" {
-			// Only this projection needs its text. Keep ordinary tool bodies out
-			// of event consumption while resolving externalized long summaries.
 			entries := []sessions.Entry{entry}
 			if err := sessions.MaterializeRootEntriesAt(workspace, sid, entries); err != nil {
 				return err
@@ -77,8 +73,6 @@ func NewRunnerConsumer(db *sql.DB, workspace string, postgres bool) consumer.Con
 			return err
 		}
 		if entry.Kind == "run_start" && sessions.BusinessRunStatus(entry) != "" {
-			// Match SessionIndex.update_status: a new business run invalidates
-			// the prior answer even if its own followup later fails or is empty.
 			var spec struct {
 				Headless bool `json:"headless"`
 			}
@@ -112,8 +106,6 @@ func NewRunnerConsumer(db *sql.DB, workspace string, postgres bool) consumer.Con
 		if control := sessions.ActiveBusinessRun(sessions.HistoryFromEntries(prefix)); control != nil {
 			status = sessions.BusinessRunStatus(*control)
 		}
-		// Rewind invalidates feedback even if both branches have the same status.
-		// For run_end, only correct a physical tail from an abandoned branch.
 		_, err = tx.ExecContext(ctx, `UPDATE sessions SET status=`+sqlBind(postgres, 1)+`,feedback_eligible_entry_id=NULL WHERE id=`+sqlBind(postgres, 2)+` AND (status<>`+sqlBind(postgres, 3)+` OR `+sqlBind(postgres, 4)+`='rewind_marker')`, status, sid, status, entry.Kind)
 		return err
 	}
@@ -227,8 +219,6 @@ func NewRunnerFinalizer(c consumer.Consumer, writes runner.HistoryWrites, genera
 			return out, err
 		}
 		if !source.runCurrent || (data.AssistantID != "" && (source.latestUser != data.UserID || source.latestAssistant != data.AssistantID)) {
-			// Titles still use the original branch and SQL CAS. Suggestions and
-			// feedback belong only to the current business run and exchange.
 			out.Records = nil
 			data.AssistantID = ""
 			if !source.runCurrent {
@@ -266,8 +256,6 @@ func NewRunnerFinalizer(c consumer.Consumer, writes runner.HistoryWrites, genera
 				return err
 			}
 		}
-		// A message-less new run still supersedes feedback and memory. This
-		// source check and the SQL commit share the history guard in Process.
 		if !source.runCurrent {
 			return nil
 		}
@@ -292,7 +280,7 @@ func NewRunnerFinalizer(c consumer.Consumer, writes runner.HistoryWrites, genera
 			if op.SourceSession != job.SessionID {
 				return errors.New("memory source does not match finalization")
 			}
-			if op.LegacyID != nil { // Existing fallback extraction merges content in place.
+			if op.LegacyID != nil {
 				if _, err = tx.ExecContext(ctx, `UPDATE memories SET content=`+b(1)+`,updated_at=`+b(2)+` WHERE id=`+b(3), op.Content, now, *op.LegacyID); err != nil {
 					return err
 				}
@@ -312,8 +300,6 @@ func NewRunnerFinalizer(c consumer.Consumer, writes runner.HistoryWrites, genera
 					op.Owner = *op.SkillName
 				}
 			}
-			// MemoryService.replace_memory captures the old vector before add,
-			// since add's eviction may remove its canonical target row.
 			op.TargetMem0ID = nil
 			if op.Action == "replace" && op.TargetMemoryID != nil {
 				var old sql.NullString
@@ -339,8 +325,6 @@ func NewRunnerFinalizer(c consumer.Consumer, writes runner.HistoryWrites, genera
 					return err
 				}
 			}
-			// External vector effects have their own durable progress. S1 must drain
-			// this queue through the existing memory service, keyed by canonical ID.
 			if recordType == "memory" && op.Action != "legacy_add" {
 				payload, _ := json.Marshal(op)
 				if _, err = tx.ExecContext(ctx, `INSERT INTO session_memory_index_pending(memory_id,payload) VALUES(`+b(1)+`,`+b(2)+`) ON CONFLICT(memory_id) DO NOTHING`, id, string(payload)); err != nil {
@@ -363,9 +347,6 @@ func finalizationSource(c consumer.Consumer, job consumer.Finalization) (finaliz
 	if err != nil {
 		return finalizationSourceState{}, err
 	}
-	// Branch ancestry permits source titles to fill an empty name, but only
-	// the current business run can set feedback or apply its memory snapshot.
-	// Message-less runs must invalidate both even when exchange IDs are equal.
 	latest := sessions.ActiveBusinessRun(h)
 	var rid string
 	if latest != nil {

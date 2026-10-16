@@ -89,10 +89,6 @@ function useProjectMembers(projectId: number, currentUserId: string | undefined,
   return { members, memberIds, iAmOwner, candidates, onToggle, busy }
 }
 
-/**
- * 项目内成员管理：头像组展示全部成员，点击打开管理弹层。任意成员可加人，
- * 仅创建者（owner）可移除其他成员，创建者本人不可移除。
- */
 export function ProjectMembers({
   projectId,
   currentUserId,
@@ -200,10 +196,6 @@ export function ProjectMembers({
   )
 }
 
-/**
- * 面板版成员管理（用于 chat 页右侧「成员」tab）：常驻展示成员列表 + 内联搜索添加，
- * 与头像组弹层共用同一套 API 与展示逻辑。
- */
 export function ProjectMembersPanel({
   projectId,
   currentUserId,
@@ -254,7 +246,6 @@ export function ProjectMembersPanel({
                         key={u.id}
                         type="button"
                         disabled={busy}
-                        // 用 mousedown 阻止输入框先失焦，保证候选点击能触发
                         onMouseDown={(e) => e.preventDefault()}
                         onClick={() => onToggle(u)}
                         className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-accent disabled:opacity-50"

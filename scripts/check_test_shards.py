@@ -69,7 +69,6 @@ def _format_difference(difference: Counter[str]) -> str:
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="blade-test-shards-") as temp_dir:
         root = Path(temp_dir)
-        # Match the CI runner's four CPUs instead of starting seven cold imports.
         with ThreadPoolExecutor(max_workers=4) as pool:
             expected_future = pool.submit(_collect, root / "all.json")
             shard_futures = [

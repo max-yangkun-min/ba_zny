@@ -23,8 +23,6 @@ def _names(tf_bytes: bytes) -> set[str]:
 
 
 def _clean_src(tmp_path: Path) -> Path:
-    # conftest 的 autouse fixture 会往 tmp_path 写入 oauth_config.yaml，
-    # 用独立子目录作为打包源，避免干扰文件计数。
     src = tmp_path / "src"
     src.mkdir()
     return src
@@ -59,7 +57,6 @@ def test_prunes_ignored_dirs(tmp_path: Path) -> None:
 
     names = _names(buf.getvalue())
     assert "root/project_files/main.py" in names
-    # node_modules 下任何文件都不应进入包
     assert not any("node_modules" in n for n in names)
     assert not any("/.git/" in n for n in names)
     assert not any("/.pb/" in n for n in names)
@@ -128,7 +125,7 @@ def test_symlink_target_recorded(tmp_path: Path, monkeypatch) -> None:
     target = src / "real.cjs"
     target.write_text("// real", encoding="utf-8")
     link = src / "tool"
-    link.symlink_to(target.name)  # 相对链接
+    link.symlink_to(target.name)
 
     real_is_file = Path.is_file
 

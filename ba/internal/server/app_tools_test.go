@@ -62,7 +62,6 @@ func TestApplicationProviderUsesDispatcherAdmission(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Mirror the actual Python source/catalog storage read by Go admission.
 	for path, value := range map[string]string{filepath.Join(meta, "mcp-sources.json"): `[{"id":"pa","url":"blade-rpc://pa-main","include_tools":["echo"]}]`, filepath.Join(secrets, "mcp-credentials.json"): `{"pa":"` + secret + `"}`} {
 		if err = os.WriteFile(path, []byte(value), 0600); err != nil {
 			t.Fatal(err)

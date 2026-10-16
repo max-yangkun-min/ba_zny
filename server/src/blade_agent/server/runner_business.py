@@ -36,9 +36,6 @@ def settle_board_run(
         AgentBoardTaskRun.id == run_id,
     ).with_for_update()).scalar_one_or_none()
     if current == AgentBoardTaskRunState.STOPPING:
-        # An explicit stop can win after the observer read the business row.
-        # Close that same fenced run instead of settling its waiter while
-        # leaving the task stuck in stopping.
         state = AgentBoardTaskRunState.STOPPED
         description = "智能体任务已停止，可能保留部分修改"
     run = TaskRunStoreMixin.finish_task_run_in_transaction(

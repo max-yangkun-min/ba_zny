@@ -28,7 +28,6 @@ export const backgroundTaskDismissals = {
     state = { ...state, [sessionId]: [...existing, taskId] }
     emit()
   },
-  /** 换身份：清空。 */
   reset() {
     state = {}
     emit()

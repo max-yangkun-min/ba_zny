@@ -75,7 +75,6 @@ func TestPBStateRoundTrip(t *testing.T) {
 	if err != nil || su.Identity != "a@b.com" || su.Password != "secret" {
 		t.Fatalf("superuser round-trip failed: %+v %v", su, err)
 	}
-	// 凭据文件必须是 0600
 	info, _ := os.Stat(filepath.Join(pbStateDir(dir), "superuser.json"))
 	if info.Mode().Perm() != 0o600 {
 		t.Fatalf("superuser.json perm = %v, want 0600", info.Mode().Perm())
@@ -145,7 +144,6 @@ func TestEnsurePBGitignore(t *testing.T) {
 	if !hasExactLine("pb_data/") || !hasExactLine(".pb/") {
 		t.Fatalf("gitignore missing entries: %q", text)
 	}
-	// 幂等：再调一次不应重复追加
 	if err := ensurePBGitignore(dir); err != nil {
 		t.Fatal(err)
 	}
@@ -171,11 +169,9 @@ func TestPidAliveSelf(t *testing.T) {
 }
 
 func TestPbProcIsOursRejectsNonPocketbase(t *testing.T) {
-	// 当前测试进程不是 pocketbase → 不该被认成本项目实例
 	if pbProcIsOurs(os.Getpid(), 12345, t.TempDir()) {
 		t.Fatal("non-pocketbase process should not be recognized as ours")
 	}
-	// 已死/不存在的 pid
 	if pbProcIsOurs(999999, 12345, t.TempDir()) {
 		t.Fatal("dead pid should not be ours")
 	}
@@ -207,7 +203,6 @@ func TestInstanceRunningStalePid(t *testing.T) {
 	if err := os.MkdirAll(pbStateDir(dir), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// 记录一个"活着但不是 pocketbase"的 pid（当前进程），模拟容器重启后 pid 复用
 	if err := writePBInstance(dir, &pbInstanceState{Port: 12345, PID: os.Getpid()}); err != nil {
 		t.Fatal(err)
 	}

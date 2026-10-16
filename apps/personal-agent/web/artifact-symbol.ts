@@ -1,7 +1,5 @@
 import { BrainCircuit, ChartNoAxesCombined, Compass, GraduationCap, HeartPulse, Lightbulb, ListChecks, Newspaper, NotebookPen, Presentation, Sparkles, Utensils } from 'lucide-react';
 
-// Like BOS app icons: a small, local catalog selected by the content title,
-// independent of the document's format. This is only a visual hint.
 export function artifactSymbol(title: string) {
   const catalog = [
     [/大模型|人工智能|智能体|机器学习|\b(?:ai|llm|agent)\b/i, BrainCircuit],

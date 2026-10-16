@@ -229,15 +229,9 @@ class DaemonRegistry:
     ) -> dict:
         conn = self.get(daemon_id)
         if conn is None:
-            # 多 worker 下连接可能在本进程之外：转给持有它的 daemon worker，
-            # 而不是直接报“未连接”。本地命中时下面的路径不变。
             if daemon_forward.is_forwarding_enabled():
                 return await daemon_forward.forward_rpc(daemon_id, method, params, timeout)
             raise DaemonDisconnected(f"daemon {daemon_id} not connected")
-        # 只有较新的 daemon 才实现这些方法。是否支持由 daemon 自己的应答决定
-        # （下面的 unknown_method 分支），不看它自报的版本号：按版本号预判会把
-        # 能正常应答的自建或回移 daemon 直接挡在外面。这个集合只用来在失败时
-        # 换一句"请升级 daemon"的提示。
         newer_daemon_methods = {
             "runtime_inventory_refresh",
             "terminal_session_start", "terminal_session_list", "terminal_session_input", "terminal_session_poll",

@@ -50,7 +50,7 @@ def test_readable_detail_is_visible(monkeypatch: pytest.MonkeyPatch) -> None:
     ensure_solution_visible(HUB, "acme", "review", viewer_token="pat-a")
 
     assert calls[0][1]["headers"] == {"Authorization": "Bearer pat-a"}
-    assert len(calls) == 1  # 详情读得到就不翻列表
+    assert len(calls) == 1
 
 
 def test_deployed_solution_found_in_list_is_visible(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -213,7 +213,7 @@ def test_store_total_excludes_admin_rows_on_later_pages(monkeypatch: pytest.Monk
     result = registry.list_store_skills("pat-admin", limit=2)
 
     assert [item["id"] for item in result["skills"]] == ["org-a/a", "org-a/b"]
-    assert result["total"] == 2  # 后一页的只读行不算，不误报截断
+    assert result["total"] == 2
 
 
 def test_malformed_hub_list_is_a_remote_error(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -318,7 +318,6 @@ def test_session_import_passes_requester_token_for_hub_solutions(
     )
 
     assert captured["user_id"] == "u1"
-    # 新用户还没存过 PAT 也要带上请求凭证判可见；内置方案不取
     assert captured["registry_token"] == expected
     assert pat_calls == (["u1"] if expected else [])
 
@@ -337,7 +336,6 @@ def test_lightweight_engine_without_latest_resolver_has_no_viewer_token(
         ref=None,
         id="general_chat",
     )
-    # 没有 solution_for_new_session 的轻量引擎：Hub 方案交给 create_session 自己解析
     engine = SimpleNamespace(solution_registry=SimpleNamespace(get=lambda _name: solution))
 
     async def no_token(_auth):
@@ -402,6 +400,5 @@ def test_board_validates_hub_solution_as_project_owner(monkeypatch: pytest.Monke
         )
     )
 
-    # 任务以 owner 身份执行：按 owner 判可见，不把成员自己的凭证当成 owner 的
     assert pat_calls == [("owner", None)]
     assert seen == [("acme/review", "pat-owner")]

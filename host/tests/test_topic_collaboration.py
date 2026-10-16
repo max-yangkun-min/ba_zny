@@ -54,7 +54,6 @@ def test_creator_field_never_grants_ownership(tmp_path):
             .values(role="owner")
         )
         session.commit()
-    # Restart must not backfill creator ownership again.
     groups = ChatGroupStore(tmp_path)
     assert groups.require_topic_role(group.id, "owner", "owner") == "owner"
     with pytest.raises(TopicAccessError) as error:
@@ -338,7 +337,6 @@ def test_legacy_topic_import_precedes_owner_backfill(tmp_path, store_first):
         groups.require_topic_role("legacy-topic", "original-owner", "owner") == "owner"
     )
     assert groups.get("legacy-topic", "original-owner").instructions == "Introduction"
-    # Once migrated, another startup must not recreate a removed creator row.
     groups.add_members("legacy-topic", "original-owner", ["new-owner"], "viewer")
     with groups._sessionmaker() as session:
         session.execute(

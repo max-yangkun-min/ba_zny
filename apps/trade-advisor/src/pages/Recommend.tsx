@@ -11,26 +11,22 @@ import {
   interpretCurrentRecommendation, runAnalysis, subscribeAnalyze, getAnalyzeState, resetAnalyze,
 } from "../utils/analyzeEngine";
 
-// ============ 类型 ============
 
-// 板块池选项（行业/概念含二级 + 自定义）
 interface SectorOption {
   name: string;
   cat: "industry" | "concept" | "custom";
-  cls: string;   // 所属大分类 key
-  top: boolean;  // 顶层板块（一级行业/顶层概念）：整组勾选只勾这些，避免全量过载
+  cls: string;
+  top: boolean;
 }
 
-// 自定义板块持久化键（刷新/重启不丢失）
 const LS_CUSTOM_SECTORS = "gap-up.customSectors";
 const LS_SELECTED_SECTORS = "gap-up.selectedSectors";
 const LS_SELECTED_CATS = "gap-up.selectedCats";
-const LS_CUSTOM_CAT_MAP = "gap-up.customCatMap";   // 自定义板块 → 大分类 key（拖拽归类结果）
-const LS_EXPANDED_CATS = "gap-up.expandedCats";    // 展开的大分类
-// 所选分析 Skill 持久化键（默认 = 当前分析方法 stock-gap-up）
+const LS_CUSTOM_CAT_MAP = "gap-up.customCatMap";
+const LS_EXPANDED_CATS = "gap-up.expandedCats";
+
 const LS_SELECTED_SKILL = "gap-up.selectedSkill";
 
-// 六维中文名与颜色
 export const SIX_DIM_META: Record<string, { label: string; color: string; bg: string }> = {
   tech: { label: "技术", color: "text-ink-600", bg: "bg-ink-50" },
   chip: { label: "筹码", color: "text-ink-600", bg: "bg-ink-50" },
@@ -48,7 +44,7 @@ function loadLS(key: string): string[] {
   } catch { return []; }
 }
 function saveLS(key: string, arr: string[]) {
-  try { localStorage.setItem(key, JSON.stringify(arr)); } catch { /* ignore */ }
+  try { localStorage.setItem(key, JSON.stringify(arr)); } catch {   }
 }
 function loadLSMap(key: string): Record<string, string> {
   try {
@@ -58,10 +54,9 @@ function loadLSMap(key: string): Record<string, string> {
   } catch { return {}; }
 }
 function saveLSMap(key: string, o: Record<string, string>) {
-  try { localStorage.setItem(key, JSON.stringify(o)); } catch { /* ignore */ }
+  try { localStorage.setItem(key, JSON.stringify(o)); } catch {   }
 }
 
-// ============ 主页面 ============
 export default function RecommendPage() {
   const { skills } = useAppData();
   const [selectedSectors, setSelectedSectors] = useState<string[]>(() => loadLS(LS_SELECTED_SECTORS));
@@ -83,7 +78,6 @@ export default function RecommendPage() {
   const [expandedLog, setExpandedLog] = useState(false);
   const [snapshot, setSnapshot] = useState<any>(getAnalyzeState());
 
-  // 可选 Skill（与次日窗口上涨兼容）+ 默认 Skill
   const compatibleSkills = useMemo(() => getCompatibleSkills(skills), [skills]);
   const defaultSkill = useMemo(() => getDefaultSkill(skills), [skills]);
   const [selectedSkill, setSelectedSkill] = useState<string>(() => {
@@ -96,15 +90,14 @@ export default function RecommendPage() {
     if (!valid) {
       const fallback = defaultSkill?.name ?? compatibleSkills[0]?.name ?? "stock-gap-up";
       setSelectedSkill(fallback);
-      try { localStorage.setItem(LS_SELECTED_SKILL, fallback); } catch { /* ignore */ }
+      try { localStorage.setItem(LS_SELECTED_SKILL, fallback); } catch {   }
     }
   }, [compatibleSkills, selectedSkill, defaultSkill]);
   const selectSkill = (name: string) => {
     setSelectedSkill(name);
-    try { localStorage.setItem(LS_SELECTED_SKILL, name); } catch { /* ignore */ }
+    try { localStorage.setItem(LS_SELECTED_SKILL, name); } catch {   }
   };
 
-  // 订阅分析引擎状态（模块级，切页不中断）
   useEffect(() => {
     const unsub = subscribeAnalyze(() => setSnapshot(getAnalyzeState()));
     return unsub;
@@ -115,14 +108,12 @@ export default function RecommendPage() {
       snapshot.stage === "fetching" || snapshot.stage === "auth" ||
       snapshot.stage === "creating" || snapshot.stage === "analyzing"
     );
-    // 分析中/开始新分析 → 重置已保存标记；分析完成 → 引擎已自动写入复盘，标记为已保存
     if (snapshot.stage === "done") setSaved(!!snapshot.result?.recommendation_id);
     else setSaved(false);
   }, [snapshot.stage, snapshot.result?.recommendation_id]);
 
   const analyzingNow = analyzing;
 
-  // 板块池（THS 行业+概念 全量含二级 + 自定义，按大类分组）
   const sectorOptions = useMemo(() => {
     const map = new Map<string, SectorOption>();
     customSectors.forEach((n) => {
@@ -131,7 +122,6 @@ export default function RecommendPage() {
     return [...map.values()].sort((a, b) => a.cls.localeCompare(b.cls) || a.name.localeCompare(b.name));
   }, [customSectors, customCatMap]);
 
-  // 按大类分组
   const sectorsByCat = useMemo(() => {
     const m = new Map<string, SectorOption[]>();
     sectorOptions.forEach((s) => {
@@ -142,7 +132,6 @@ export default function RecommendPage() {
     return m;
   }, [sectorOptions]);
 
-  // 搜索命中（跨大类）
   const searchHits = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return [];
@@ -157,7 +146,6 @@ export default function RecommendPage() {
     });
   };
 
-  // 大类整组勾选/取消：只勾顶层板块（一级行业+顶层概念），二级需展开后单独勾选
   const toggleCat = (key: string) => {
     const members = (sectorsByCat.get(key) ?? []).filter((s) => s.top).map((s) => s.name);
     const isOn = selectedCats.includes(key);
@@ -176,7 +164,6 @@ export default function RecommendPage() {
     });
   };
 
-  // 展开/折叠大类
   const toggleExpand = (key: string) => {
     setExpandedCats((p) => {
       const next = new Set(p);
@@ -186,7 +173,6 @@ export default function RecommendPage() {
     });
   };
 
-  // 全选/清空（全选 = 全部顶层板块，避免二级全量过载）
   const selectAll = () => {
     const tops = sectorOptions.filter((s) => s.top).map((s) => s.name);
     setSelectedSectors(tops);
@@ -201,7 +187,6 @@ export default function RecommendPage() {
     saveLS(LS_SELECTED_CATS, []);
   };
 
-  // 添加自定义板块（持久化；自动归类到大类）
   const addCustomSector = () => {
     const name = newSector.trim();
     if (!name) return;
@@ -220,7 +205,6 @@ export default function RecommendPage() {
     setNewSector("");
   };
 
-  // 删除自定义板块（持久化）
   const removeCustomSector = (name: string) => {
     setCustomSectors((p) => {
       const next = p.filter((x) => x !== name);
@@ -240,7 +224,6 @@ export default function RecommendPage() {
     });
   };
 
-  // ===== 拖拽：自定义板块 → 大板块归类 =====
   const onDragStartSector = (name: string) => (e: React.DragEvent) => {
     dragName.current = name;
     e.dataTransfer.effectAllowed = "move";
@@ -263,7 +246,6 @@ export default function RecommendPage() {
     setHotInfo(`已把「${name}」归入「${catalogMeta(catKey).name}」`);
   };
 
-  // ===== 一键按当日热点选板块（板块资金流主力净流入排序 → 勾选热点大类） =====
   const pickHotSectors = async () => {
     if (hotLoading) return;
     setHotLoading(true);
@@ -274,7 +256,6 @@ export default function RecommendPage() {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const list = (await res.json()) || [];
       const flows = Array.isArray(list) ? list : [];
-      // 按大类汇总主力净流入（亿）
       const inflowByCat = new Map<string, number>();
       flows.forEach((f: any) => {
         const cls = classifySector(String(f.name || ""));
@@ -285,7 +266,6 @@ export default function RecommendPage() {
       const hot = ranked.filter(([k]) => k !== "other").slice(0, 3);
       if (hot.length === 0) throw new Error("未识别到热点大类");
       const hotKeys = hot.map(([k]) => k);
-      // 整组勾选热点大类的顶层板块
       const membersToAdd: string[] = [];
       hotKeys.forEach((k) => {
         (sectorsByCat.get(k) ?? []).forEach((s) => {
@@ -309,20 +289,18 @@ export default function RecommendPage() {
     }
   };
 
-  // ===== 一键分析（调用模块级引擎，切页不中断）=====
-  // 未选板块时禁止运行：不调 pool-analyze（不扣次），也不输出空仓结果。
   const [sectorMissing, setSectorMissing] = useState(false);
   const onAnalyze = async () => {
     if (analyzingNow || snapshot.interpreting) return;
     if (!selectedSectors.length) {
       setSectorMissing(true);
-      setTimeout(() => setSectorMissing(false), 4000); // 提示 4 秒后自动消失
+      setTimeout(() => setSectorMissing(false), 4000);
       return;
     }
     resetAnalyze();
     try {
       await runAnalysis({ selectedSectors, skillId: selectedSkill });
-    } catch { /* 错误已在引擎里记录 */ }
+    } catch {   }
   };
 
   const result = snapshot.result as GapResult | null;
@@ -331,7 +309,6 @@ export default function RecommendPage() {
   return (
     <div className="space-y-6">
       <QuotaNotice />
-      {/* 页面头 */}
       <div className="flex items-start justify-between gap-4">
         <div>
           <h1 className="text-3xl font-semibold text-ink-900">隔日上涨推荐</h1>
@@ -342,7 +319,6 @@ export default function RecommendPage() {
         </div>
       </div>
 
-      {/* 演示提示 */}
       <div className="text-xs text-ink-500">
         <span className="text-brand mr-1">●</span>
         公开行情 · 规则引擎六维评分 → 大模型解读；缺失字段显示数据不足
@@ -350,10 +326,8 @@ export default function RecommendPage() {
         {snapshot.error && <span className="text-bull ml-2">分析失败：{snapshot.error}</span>}
       </div>
 
-      {/* 行情判断卡（参考稿 01/02）*/}
       <MarketJudgeCard result={result} />
 
-      {/* 筛选区：行业树 + 策略 + 运行推荐 */}
       <div className="card">
         <div className="px-6 py-5 space-y-4">
           <div className="flex flex-wrap items-start gap-6">
@@ -406,7 +380,6 @@ export default function RecommendPage() {
         </div>
       </div>
 
-      {/* 执行过程（折叠） */}
       {(analyzingNow || snapshot.steps.length > 0) && (
         <div className="card">
           <button
@@ -448,7 +421,6 @@ export default function RecommendPage() {
         </div>
       )}
 
-      {/* 候选股票表格 + 推荐依据面板 */}
       <ResultView
         result={result}
         onSaved={() => setSaved(true)}
@@ -460,7 +432,6 @@ export default function RecommendPage() {
   );
 }
 
-// ============ 行情判断卡（参考稿：大盘 / 科技综指 + 判断依据弹窗）============
 function MarketJudgeCard({ result }: { result: GapResult | null }) {
   const [open, setOpen] = useState(false);
   const [market, setMarket] = useState<any>(null);
@@ -559,10 +530,7 @@ function MarketJudgeCard({ result }: { result: GapResult | null }) {
   );
 }
 
-// ============ 六维结构标签（2026-09-13 v73：趋势组 vs 个股组协同/背离） ============
 
-// ============ 六维评分条 ============
-// ============ 六维结构标签（2026-09-13 v73：趋势组 vs 个股组协同/背离） ============
 const STRUCT_META: Record<string, { label: string; cls: string; title: string }> = {
   resonance: { label: "结构共振", cls: "bg-green-100 text-green-700 border-green-300", title: "趋势(技术/板块)与个股(筹码/资金)相互确认，高质量结构" },
   trend_led_divergence: { label: "⚠ 趋势-个股背离", cls: "bg-red-100 text-red-700 border-red-300", title: "趋势由板块/大盘带起，但个股筹码资金不确认，存在高开低走/次日兑现风险" },
@@ -609,7 +577,6 @@ function SixDimBar({ dims }: { dims: GapPick["six_dim"] }) {
   );
 }
 
-// ============ 结果视图（参考稿：候选表格 + 右侧推荐依据）============
 function ResultView({ result, onSaved, saved, skillId, analyzing }: {
   result: GapResult | null; onSaved: () => void; saved: boolean; skillId?: string; analyzing?: boolean;
 }) {
@@ -629,7 +596,6 @@ function ResultView({ result, onSaved, saved, skillId, analyzing }: {
 
   const saveRecord = async () => {
     try {
-      // A20：保存时冻结评分快照（六维分/总分/有效维度数/概率/契约版本/冻结时间）
       const frozen = picks.map((p) => ({ ...p, score_snapshot: buildScoreSnapshot(p) }));
       await saveToReview({
         date: result?.date || new Date().toLocaleDateString("sv-SE", {timeZone: "Asia/Shanghai"}),
@@ -654,7 +620,6 @@ function ResultView({ result, onSaved, saved, skillId, analyzing }: {
         </div>
   );
 
-  // 未分析
   if (!result && !analyzing) {
     return (
       <div className="card px-6 py-16 text-center">
@@ -675,7 +640,6 @@ function ResultView({ result, onSaved, saved, skillId, analyzing }: {
     );
   }
 
-  // 空仓
   if (isEmpty) {
     return (
       <div className="card px-6 py-12 text-center">
@@ -695,7 +659,6 @@ function ResultView({ result, onSaved, saved, skillId, analyzing }: {
 
   return (
     <div className="grid xl:grid-cols-[1fr_400px] gap-6 items-start">
-      {/* 左：候选股票表格 */}
       <div ref={candidatesRef} className="card scroll-mt-3">
         <div className="px-6 py-4 border-b border-line flex items-center justify-between">
           <h2 className="sec-title">
@@ -719,7 +682,6 @@ function ResultView({ result, onSaved, saved, skillId, analyzing }: {
           <tbody>
             {picks.map((p, i) => {
               const active = i === activeIdx;
-              // A20：候选表评分列=六维合计（仅有效维度；缺失不计分），与右侧依据面板同源
               const { total, validCount } = buildSixDimRows(p);
               const pctNum = typeof p.gap_prob === "number" ? p.gap_prob : null;
               return (
@@ -760,13 +722,11 @@ function ResultView({ result, onSaved, saved, skillId, analyzing }: {
           </tbody>
         </table>
 
-        {/* 底部说明 */}
         <div className="px-6 py-4 border-t border-line flex items-center justify-between text-2xs text-ink-400">
           <span>六维合计（仅有效维度）· 缺失显示「数据不足」</span>
           <span>概率为规则引擎估计，未经回测校准</span>
         </div>
 
-        {/* 保存到复盘 */}
         <div className="px-6 py-4 border-t border-line flex items-center justify-between gap-4 bg-canvas-soft">
           <div>
             <div className="text-sm text-ink-900">推荐有依据，也要有复盘</div>
@@ -778,7 +738,6 @@ function ResultView({ result, onSaved, saved, skillId, analyzing }: {
         </div>
       </div>
 
-      {/* 右：推荐依据面板 */}
       <div ref={detailRef} tabIndex={-1} aria-label="当前股票推荐依据" className="scroll-mt-3 outline-none">
         <button className="btn-line mb-3 lg:hidden" onClick={() => candidatesRef.current?.scrollIntoView({ block: "start" })}>← 返回候选股票</button>
         <PickDetail pick={picks[activeIdx] ?? null} />
@@ -786,5 +745,3 @@ function ResultView({ result, onSaved, saved, skillId, analyzing }: {
     </div>
   );
 }
-
-// ============ 六维评分条 ============

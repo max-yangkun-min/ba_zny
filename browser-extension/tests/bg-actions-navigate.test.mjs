@@ -1,9 +1,5 @@
-// src/bg/actions/navigate.js 的行为锁定测试（background.js 模块化重构安全网）。
-// 就绪判定改为轮询 tab.status=complete + document.readyState=complete（需求 5，替代盲 sleep）。
-// 运行：node browser-extension/tests/bg-actions-navigate.test.mjs
 import assert from "node:assert/strict";
 
-// navigate.js 间接 import cdp.js（顶层注册 chrome.debugger.onDetach），需先注入 chrome mock。
 let tabsUpdate = [];
 let tabsCreate = [];
 let getResult = { status: "complete", url: "https://final", title: "T" };

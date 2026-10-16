@@ -41,7 +41,6 @@ function LocationProbe() {
   return <output>{location}</output>
 }
 
-// 落地页与编辑会话有独立顶栏：渲染两处真实消费方，避免只测场景判定而漏掉入口。
 it.each([
   { path: "/studio/skill-editor", base: "", Page: SkillsPage },
   { path: "/sol/skill_editor/sess/example", base: "", Page: GlobalHeader },

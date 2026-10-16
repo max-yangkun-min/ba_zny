@@ -1,8 +1,5 @@
 #!/usr/bin/env bash
 
-# 用法: cicd/release_changelog.sh <current_version> [current_ref]
-# 输出: stdout 输出 changelog 文本（含标题行 + 多行 commit 列表）
-# 依赖: gh cli（需 GH_TOKEN 环境变量）+ git
 
 set -euo pipefail
 

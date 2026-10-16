@@ -23,13 +23,11 @@ export function SkillTestPanel() {
       setError(null)
 
       try {
-        // 读 skill-info 里的测试会话 ID：与左侧面板共用缓存，新鲜时不再发请求。
         const skillInfo = await queryClient.fetchQuery(skillInfoQueryOptions(activeSessionId))
 
         let currentTestSessionId = skillInfo?.skill_test_session_id ?? undefined
         let wasJustCreated = false
 
-        // If test session doesn't exist, create one
         if (!currentTestSessionId) {
           const createResponse = (await apiFetch(
             `/api/sessions/${encodeURIComponent(activeSessionId)}/create-skill-test-session`,
@@ -41,9 +39,6 @@ export function SkillTestPanel() {
 
         setTestSessionId(currentTestSessionId)
 
-        // 让左侧工作区面板拿到 skill_test_session_id 后渲染出
-        // "SKILL 测试工作区" tab。仅在新建时才需要 invalidate，
-        // 复用现有 session 时左面板的 skill-info 查询已经包含它。
         if (wasJustCreated) {
           queryClient.invalidateQueries({
             queryKey: queryKeys.sessions.skillInfo(activeSessionId),

@@ -6,7 +6,6 @@ const PROJECT_BRIDGE_KEY_PREFIX = "agent-board-project-session-init"
 
 export type ProjectTab = "chat" | "board" | "code" | "git" | "publish"
 export type ProjectView = "members" | "my-todos" | "tasks"
-/** `/p/:id/tasks/<段>` 里的页签关键字；其余段是数字任务 id（任务详情）。 */
 export const TASK_TAB_KEYS = ["tree", "types", "time-line", "my-todos"] as const
 export type TasksSubTab = (typeof TASK_TAB_KEYS)[number]
 

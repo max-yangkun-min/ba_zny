@@ -27,8 +27,6 @@ WRAPPER = (
     / "host/src/blade_agent/host/sandbox/_bg_wrapper.sh"
 )
 
-# Poll instead of sleeping on a fixed budget so the tests stay fast when the
-# machine is idle and still pass when it is loaded.
 POLL_INTERVAL = 0.05
 POLL_TIMEOUT = 20.0
 
@@ -62,7 +60,6 @@ def run_wrapper(
     env = {**os.environ, "BLADE_BG_ROOT": str(bg_root)}
     argv = ["sh", str(WRAPPER), task_id, nonce, cwd, "-lc"]
     if background:
-        # New session so the test can signal the whole group like the host does.
         return subprocess.Popen(argv, env=env, start_new_session=True)
     return subprocess.run(argv, env=env, capture_output=True, timeout=POLL_TIMEOUT)
 
@@ -163,8 +160,6 @@ def test_result_is_withheld_while_the_child_ignores_term(tmp_path: Path) -> None
     bg_root, task_dir = prepare(tmp_path, command)
     proc = run_wrapper(bg_root, "bg-test", background=True)
     try:
-        # The child has installed its trap before the signal; pgid alone only
-        # proves that the wrapper exists, not that the child ignores TERM yet.
         assert wait_for(ready.exists)
         pgid = int((task_dir / "pgid").read_text())
         os.killpg(pgid, signal.SIGTERM)

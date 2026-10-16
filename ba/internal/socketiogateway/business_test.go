@@ -120,8 +120,6 @@ func TestGoBusinessEventBypassesRetiredPythonOwnerAndPreservesSocketIdentity(t *
 	if _, frame, err := conn.ReadMessage(); err != nil || !strings.Contains(string(frame), "system:error") {
 		t.Fatalf("origin did not receive rejection: %s %v", frame, err)
 	}
-	// The ordered relay barrier proves the other connection did not get the
-	// rejection; no timing-based negative assertion is needed.
 	if _, frame, err := other.ReadMessage(); err != nil || !strings.Contains(string(frame), "fixture:barrier") {
 		t.Fatalf("unrelated connection received rejection: %s %v", frame, err)
 	}

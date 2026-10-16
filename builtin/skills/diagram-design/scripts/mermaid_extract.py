@@ -32,9 +32,6 @@ from typing import Any, NoReturn
 MAX_SOURCE_BYTES = 4 * 1024 * 1024
 MAX_NODES = 2000
 MAX_EDGES = 5000
-# One logical flowchart statement, whether it spans lines or shares a line
-# with others. Real statements are a few hundred characters at most; the cap
-# keeps per-statement parsing work bounded.
 MAX_STATEMENT_CHARS = 4096
 SUPPORTED_KINDS = "flowchart, sequenceDiagram, stateDiagram-v2, erDiagram"
 UNSUPPORTED_KINDS = {
@@ -53,9 +50,6 @@ UNSUPPORTED_KINDS = {
 }
 MARKDOWN_SUFFIXES = {".md", ".markdown", ".mdown", ".mkd"}
 MERMAID_SUFFIXES = {".mmd", ".mermaid"}
-# ER entity names start with a letter (any script) or underscore. The regex
-# shapes the token; _er_name enforces the first character, because \w also
-# matches non-decimal numerals such as "²" and "½" that \d does not exclude.
 ER_IDENTIFIER = r"[^\W\d][\w.-]*"
 
 
@@ -320,8 +314,6 @@ def _prepared_lines(block: SourceBlock) -> list[tuple[int, str]]:
         line_number = block.source_line + offset
         stripped = raw.strip()
         if offset <= frontmatter_end:
-            # Mermaid's `--- title: ... ---` frontmatter is source config; the
-            # redraw discards it the same way it discards `%%{init}%%`.
             prepared.append((line_number, ""))
             continue
         if in_directive:
@@ -461,10 +453,6 @@ def _logical_statements(
         combined = "\n".join(pending)
         statements = _split_top_level(combined, ";")
         complete = _statement_complete(combined)
-        # Everything before the last top-level semicolon is finished even while
-        # a quote or bracket after it stays open, so only that open statement is
-        # carried to the next line. Each statement is bounded on its own, and
-        # the open one is bounded before the next line joins and rescans it.
         for statement in statements if complete else statements[:-1]:
             if len(statement) > MAX_STATEMENT_CHARS:
                 _statement_too_long(start_line)
@@ -653,20 +641,6 @@ def _edge_operators(text: str) -> list[_Operator]:
     operators: list[_Operator] = []
     occupied: list[tuple[int, int]] = []
 
-    # Labeled links carry the label between the opening and closing operator:
-    # `A-- text -->B`, `A-. retry .-> B`, `A== critical ==> B`, and the
-    # undirected forms of each. The compact form drops the spaces —
-    # `B--yes-->C` — and may retain a left arrow/circle/cross marker, as in
-    # `A<--yes-->B` or `A o--yes--o B`. The spaced form consumes exactly one
-    # whitespace character next to each operator; any further padding falls
-    # inside the label span, which `clean_label` strips, so the operator
-    # boundaries are never ambiguous. For the dash and equals forms, the
-    # compact label may not contain whitespace, and the operator characters
-    # themselves may not open one (keeping `A----->B` unlabeled and
-    # `A --o B --> C` two separate links). The dotted form's closing operator
-    # always opens with a literal `.`, which a dash/equals label can't
-    # produce, so its compact label may contain internal whitespace (as in
-    # `A-.next candidate.->B`) without that ambiguity.
     text_edge = re.compile(
         r"(?P<opening>"
         r"<(?:--|==)"
@@ -696,19 +670,10 @@ def _edge_operators(text: str) -> list[_Operator]:
             if opening.startswith(("x", "o")):
                 prefix = mask[:operator_start]
                 if not prefix.strip() or trailing_operator.search(prefix):
-                    # Here x/o is the endpoint before a regular opening
-                    # operator, not a left marker: `x--yes-->B` or
-                    # `A-->x--go-->B`.
                     operator_start += 1
                     opening = opening[1:]
             token = opening + match.group("closing")
             style, arrowhead, bidirectional, undirected = _operator_style(token)
-            # Read the label from the whole span between the operators rather
-            # than from the matched group. The mask blanks quoted spans, so a
-            # quoted label — `A-- "text" -->B` — leaves the spaced group
-            # nothing but blanks to settle on, and slicing that group returns
-            # a stray quote instead of the text. `clean_label` strips the
-            # padding and quotes.
             operators.append(
                 _Operator(
                     operator_start,
@@ -854,9 +819,6 @@ def _parse_sequence(
         r"(?:\s+as\s+(.+))?$",
         re.I,
     )
-    # Endpoints may be bare ids or multi-word names introduced by a quoted
-    # `participant "Alice Smith"` declaration; the lazy id keeps `A-->>B`
-    # from swallowing dashes into the source.
     message_re = re.compile(
         r"^([\w.:-]+?(?: [\w.:-]+)*?)(?:\(\))?\s*"
         r"(<<--?>>|--?>>|--?>|--?\)|--?x)"
@@ -876,12 +838,9 @@ def _parse_sequence(
             bare = participant.group(4)
             alias = participant.group(5)
             if quoted is not None:
-                # `participant "Alice Smith" as A` — messages use the alias,
-                # the quoted string is the display name.
                 node_id = alias or quoted
                 label = quoted
             else:
-                # `participant A as Alice` — the bare token is the id.
                 node_id = bare
                 label = alias or bare
             diagram.add_node(
@@ -919,8 +878,6 @@ def _parse_sequence(
         message = message_re.match(text)
         if message:
             source, token, target, label = message.groups()
-            # Auto-add endpoints only when undeclared, so an earlier
-            # `actor`/`participant` declaration keeps its shape and label.
             for endpoint in (source, target):
                 if endpoint not in diagram.node_map:
                     diagram.add_node(endpoint, endpoint, "lifeline")
@@ -930,7 +887,7 @@ def _parse_sequence(
                 arrowhead = "async"
             elif token.endswith(">>"):
                 arrowhead = "arrow"
-            else:  # `->` / `-->` are open arrows with no arrowhead
+            else:
                 arrowhead = "none"
             diagram.add_edge(
                 source,
@@ -993,8 +950,6 @@ def _parse_state(
             r"note\s+(?:left|right)\s+of\s+[^\s:]+(?:\s*:\s*(.*))?", text, re.I
         )
         if note:
-            # A colon marks a single-line note; otherwise ignore its opaque body
-            # through `end note` before interpreting states, edges or braces.
             note_start = line_number if note.group(1) is None else None
             continue
         if _discard_nonsemantic(diagram, text):
@@ -1018,7 +973,6 @@ def _parse_state(
         if alias:
             label, node_id, opening = alias.groups()
             diagram.add_node(node_id, clean_label(label), "container" if opening else "state", parent, container=bool(opening))
-            # A renaming alias discards earlier descriptions; later ones build on it.
             if node_id not in pending_descriptions:
                 descriptions.pop(node_id, None)
             if opening:
@@ -1066,7 +1020,6 @@ def _parse_state(
     if note_start is not None:
         _fail(f"unterminated state note at line {note_start}")
 
-    # Materialize each accumulated label once; later explicit aliases still win.
     for node_id, parts in pending_descriptions.items():
         label = "\n".join(parts)
         if label:

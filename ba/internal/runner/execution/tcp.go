@@ -1,4 +1,3 @@
-// Package execution speaks the sandbox daemon's authenticated TCP protocol.
 package execution
 
 import (
@@ -91,7 +90,6 @@ func (c *Client) read() {
 			select {
 			case channel <- frame:
 			default:
-				// A stalled consumer must not block cancellation responses.
 				c.mu.Unlock()
 				c.failPending()
 				_ = c.conn.Close()

@@ -21,7 +21,6 @@ export function runtimeFailure(message:string|null,credential=''){
   return executionFailure(new Error(message),'智能体运行',credential);
 }
 
-/** Public SDK inline declaration, following connect-blade-agent-frontend operations.md. */
 export function sessionDefinition(job:Job){
   const p=job.input.package;
   const creation=job.kind==='generate';

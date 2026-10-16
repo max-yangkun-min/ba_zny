@@ -41,8 +41,6 @@ func platformListXattrNames(fd, maxSize int) ([]string, error) {
 		buffer := make([]byte, size)
 		got, err := unix.FlistxattrNS(fd, ns.id, buffer)
 		if errors.Is(err, unix.ERANGE) {
-			// The namespace changed between size queries. Refuse a partial list;
-			// the caller can retry the enclosing operation if needed.
 			return nil, fmt.Errorf("extended attribute list changed while reading")
 		}
 		if err != nil {

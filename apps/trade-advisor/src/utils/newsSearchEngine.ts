@@ -1,24 +1,19 @@
 import { sendAnalysisTask } from "../agent/analysis-request";
-// 消息面定向搜索引擎（模块级单例）
-// 场景：盘前/盘中，输入股票或板块关键词，点击后实时抓取东财7x24快讯（本地按关键词过滤），
-//       注入 stock-intel Skill 调大模型研判消息面对应板块/股票的利好利空（输出双清单），存档可回顾。
-// 与 intelEngine 完全同构：实时抓取(?fresh=) + 独立 AI 会话 + 过程日志按 entry_id 去重 + 双清单解析。
 
 import { STOCK_SKILLS } from "../agent/skills";
 import { client as bladeClient, FIXED_MODEL } from "../blade";
 import { declareSessionApp } from "../agent/context";
 import { dataClient } from "../data-client";
 
-// ---------- 状态 ----------
 export type NewsSearchStage =
-  | "idle"        // 空闲
-  | "fetching"    // 抓取并过滤实时快讯
-  | "auth"        // 连接/授权 Blade Agent
-  | "creating"    // 创建会话
-  | "analyzing"   // 大模型分析中
-  | "saving"      // 存档到 Skill 库/数据库
-  | "done"        // 完成
-  | "error";      // 失败
+  | "idle"
+  | "fetching"
+  | "auth"
+  | "creating"
+  | "analyzing"
+  | "saving"
+  | "done"
+  | "error";
 
 export interface NewsSearchStep {
   ts: number;
@@ -37,7 +32,7 @@ export interface NewsSearchState {
   history: any[];
   startedAt: number | null;
   elapsedMs: number;
-  keyword: string;          // 当前搜索关键词
+  keyword: string;
 }
 
 let state: NewsSearchState = {
@@ -66,7 +61,6 @@ function addStep(text: string, kind: NewsSearchStep["kind"] = "info") {
   emit();
 }
 
-// ---------- 历史记录（按关键词过滤，存档可回顾） ----------
 export async function loadNewsSearchHistory(keyword?: string): Promise<any[]> {
   try {
     const q = keyword ? `keyword="${keyword}"` : "";
@@ -109,7 +103,6 @@ async function saveNewsSearchResult(result: any, kw: string, poolStats: any): Pr
   }
 }
 
-// ---------- 授权（缓存 token） ----------
 async function ensureAuth(client: any): Promise<void> {
   const has = typeof client.hasToken === "function" ? client.hasToken() : !!(client.auth && client.auth.token);
   if (has) return;
@@ -119,7 +112,6 @@ async function ensureAuth(client: any): Promise<void> {
   addStep("授权完成 ✓", "done");
 }
 
-// ---------- 抓取并过滤实时快讯（每次点击重新抓取，绕过缓存） ----------
 async function fetchSearchData(keyword: string) {
   const t0 = Date.now();
   const fresh = Date.now();
@@ -141,7 +133,6 @@ async function fetchSearchData(keyword: string) {
   return { data, fetched_ms: ms, fetched_at: new Date().toLocaleTimeString("zh-CN", { hour12: false }) };
 }
 
-// ---------- 创建独立会话（注入 stock-intel Skill，聚焦关键词） ----------
 async function getSession(client: any, keyword: string): Promise<any> {
   patch({ stage: "creating" });
   addStep(`创建 AI 会话（注入 stock-intel 利好利空研判 Skill，聚焦「${keyword}」）…`, "info");
@@ -154,7 +145,7 @@ async function getSession(client: any, keyword: string): Promise<any> {
       chosenPrompt = updated.file_markdown;
       addStep(`已加载 Skill 库新版「stock-intel」`, "info");
     }
-  } catch { /* Skill 库不可用时用内置默认 */ }
+  } catch {   }
   const session = await client.sessions.create({
       config: { model: FIXED_MODEL },
     intent: `消息面搜索分析：${keyword}`,
@@ -165,12 +156,11 @@ async function getSession(client: any, keyword: string): Promise<any> {
   });
   try {
     await declareSessionApp(session);
-  } catch { /* 可选 */ }
+  } catch {   }
   addStep("会话就绪 ✓（分析框架：stock-intel 利好利空研判）", "done");
   return session;
 }
 
-// ---------- 订阅实时过程（按 entry_id 去重） ----------
 const _seenEntries = new Set<string>();
 
 function attachProcessListener(session: any) {
@@ -200,11 +190,10 @@ function attachProcessListener(session: any) {
           }
         }
       }
-    } catch { /* ignore */ }
+    } catch {   }
   });
 }
 
-// ---------- 发送并等待（带过程，最多 360s） ----------
 async function sendAndWait(session: any, text: string): Promise<string> {
   if (typeof session.send !== "function") throw new Error("SDK 不支持直接发送");
   const ok = await sendAnalysisTask(session, text, "请完成本次关键词消息研判。");
@@ -238,19 +227,16 @@ async function sendAndWait(session: any, text: string): Promise<string> {
   throw new Error("等待 AI 回复超时（360s）");
 }
 
-// ---------- 解析结果（复用 intel 双清单结构，补充关键词上下文） ----------
 function parseResult(resp: string | any): any {
   if (typeof resp === "object" && resp !== null) return resp;
   const text = String(resp || "");
-  // 1) 优先：完整 JSON 对象
   const m = text.match(/\{[\s\S]*\}/);
   if (m) {
     try {
       const parsed = JSON.parse(m[0]);
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
-    } catch { /* fallthrough */ }
+    } catch {   }
   }
-  // 2) 兼容：AI 可能输出 Markdown 报告，尝试提取结构化标题
   const extract = (head: string): any[] => {
     const lines = text.split(/\n+/).map((l) => l.trim()).filter(Boolean);
     const out: any[] = [];
@@ -295,7 +281,6 @@ function parseResult(resp: string | any): any {
   };
 }
 
-// ---------- 主入口：消息面定向搜索分析 ----------
 export async function runNewsSearchAnalysis(keyword: string): Promise<any> {
   const kw = (keyword || "").trim();
   if (!kw) throw new Error("请输入搜索关键词（股票名/代码/板块/热点主题）");
@@ -312,7 +297,6 @@ export async function runNewsSearchAnalysis(keyword: string): Promise<any> {
   addStep(`开始消息面搜索分析：${kw}…`, "info");
 
   try {
-    // 0) 客户端就绪
     const client = _client;
     if (!client) {
       const c = bladeClient;
@@ -320,7 +304,6 @@ export async function runNewsSearchAnalysis(keyword: string): Promise<any> {
       _client = c;
     }
 
-    // 1) 抓取并过滤实时快讯
     patch({ stage: "fetching" });
     const { data } = await fetchSearchData(kw);
     const items = data.items || [];
@@ -340,15 +323,12 @@ export async function runNewsSearchAnalysis(keyword: string): Promise<any> {
       return state.result;
     }
 
-    // 2) 授权
     await ensureAuth(_client);
 
-    // 3) 创建会话
     const session = await getSession(_client, kw);
     patch({ sessionId: session.sessionId, stage: "analyzing" });
     attachProcessListener(session);
 
-    // 4) 组装 prompt（命中的快讯全量给 LLM，聚焦关键词）
     const userMsg = JSON.stringify({
       task: `这是针对「${kw}」的消息面定向研判任务，仅依据本次提供的 matched_news 数据独立判断，不要参考或沿用任何历史对话结论。` +
         `分析目标：围绕「${kw}」（可能是股票/板块/热点主题）实时抓取的东财7x24快讯，逐条判定利好/利空并落到具体板块和股票，输出利好板块/利空板块/利好个股/利空个股双清单。` +
@@ -383,7 +363,6 @@ export async function runNewsSearchAnalysis(keyword: string): Promise<any> {
       })),
     };
 
-    // 5) 存档到数据库（可回顾）
     const savedId = await saveNewsSearchResult(result, kw, {
       keyword: kw, matched: items.length,
       bull: bull, bear: bear, with_stock: items.filter((x: any) => (x.stocks || []).length).length,
@@ -406,7 +385,6 @@ export async function runNewsSearchAnalysis(keyword: string): Promise<any> {
   }
 }
 
-// ---------- 供 UI 调用的工具 ----------
 export function resetNewsSearch() {
   patch({ stage: "idle", steps: [], result: null, error: null, savedId: null });
 }

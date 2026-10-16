@@ -81,7 +81,6 @@ async def test_uncertain_supplement_retries_same_payload_during_active_run(queue
     assert [call.args for call in sender.await_args_list] == [("s", "r1", item.id, "original")] * 2
     assert queue.store.item("s", item.id).status == "delivering"
     assert queue.store.item("s", item.id).error is None
-    # A confirmed enqueue waits for a receipt; each tick must not add commands.
     await queue.dispatch_next("s")
     assert sender.await_count == 2
     assert queue.store.consume_supplements("s", "r1") == ["original"]

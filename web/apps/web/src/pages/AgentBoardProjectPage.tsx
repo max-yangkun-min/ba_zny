@@ -14,8 +14,6 @@ export function AgentBoardProjectPage() {
   const [, navigate] = useLocation()
   const queryClient = useQueryClient()
 
-  // 全新项目刚创建、后端记录还没落库时第一次请求可能 404：有限重试，
-  // 不再「拿不到就每 2s 无限轮询」（请求出错时会一直轮下去）。
   const projectQuery = useQuery({
     queryKey: queryKeys.agentBoard.project(projectId),
     queryFn: () => fetchProject(projectId),
@@ -44,9 +42,6 @@ export function AgentBoardProjectPage() {
   const headerGitQuery = useQuery({
     queryKey: queryKeys.agentBoard.gitStatus(projectId),
     queryFn: () => fetchGitStatus(projectId),
-    // 只有明确访问 git tab 或项目首页（首页展示「待确认文件」卡片与 Git 仓库区块）
-    // 才拉这份数据；chat/board/code/publish 页都不发，避免为不展示的数据白跑这个
-    // 昂贵的接口。git tab 自身的查询由 GitHistoryPanel 挂载时负责。
     enabled: !!projectId && (activeTab === "git" || isProjectHome),
   })
   const handleProjectNameChange = useCallback(

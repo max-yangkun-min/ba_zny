@@ -53,5 +53,4 @@ async def idle_user_histories(
     try:
         yield acquired
     finally:
-        # Closing sidecar FDs is immediate and cannot starve behind Docker IO.
         stack.close()

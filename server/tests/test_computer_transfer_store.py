@@ -56,7 +56,6 @@ def test_resume_continues_from_the_committed_offset(store: ComputerTransferStore
     """断线重来时客户端先读 received，从那里接着传——这就是续传点。"""
     transfer = _create(store, size=9)
     store.append_chunk(transfer, 0, b"abc")
-    # 假装这里断了，客户端重连后读到 received=3
     assert transfer.received == 3
     store.append_chunk(transfer, transfer.received, b"def")
     store.append_chunk(transfer, transfer.received, b"ghi")

@@ -25,7 +25,6 @@ func TestIdleSourceRetainedUntilExpiry(t *testing.T) {
 	if s.retireIfIdle(now) || s.retireIfIdle(now.Add(time.Minute)) || m.sessions[s.id] != s {
 		t.Fatal("thinking pause discarded the shared source")
 	}
-	// A subscription queued at expiry must win over retirement.
 	s.commands <- command{sid: "new"}
 	if s.retireIfIdle(now.Add(2 * time.Minute)) {
 		t.Fatal("retired a source with a queued subscriber")
@@ -108,7 +107,6 @@ func TestLateJoinCatchupGapAndUnpublishedTerminal(t *testing.T) {
 			t.Fatal(w)
 		}
 	}
-	// Skip a temporary frame: do not concatenate an incomplete answer.
 	add(302)
 	m.mu.Lock()
 	s := m.sessions["s1"]
@@ -117,7 +115,6 @@ func TestLateJoinCatchupGapAndUnpublishedTerminal(t *testing.T) {
 	if receive(t, ch)[0]["type"] != "log:retract" {
 		t.Fatal("gap kept an incomplete overlay")
 	}
-	// fsync succeeded but both XADD and PubSub were lost. The repair uses JSONL.
 	source.mu.Lock()
 	source.records = append(source.records, Wire{"kind": "run_end", "log_seq": uint64(5), "events": []Wire{{"type": "chat:end", "payload": Wire{"status": "completed"}}}})
 	source.mu.Unlock()
@@ -177,7 +174,6 @@ func TestRevocationAndSlowSubscriberDoNotBlockAnotherViewer(t *testing.T) {
 	m.mu.Lock()
 	s := m.sessions["s1"]
 	m.mu.Unlock()
-	// Actor queues are bounded in bytes and messages, independent of sender IO.
 	slow := s.subs["slow"]
 	for i := 0; i < 129; i++ {
 		if err := s.enqueue(slow, []Wire{{"type": "progress", "payload": Wire{}}}); err != nil {
@@ -239,9 +235,7 @@ func TestReplacementIgnoresCancelledSenderCleanup(t *testing.T) {
 	m.mu.Lock()
 	s := m.sessions["s1"]
 	m.mu.Unlock()
-	// Force stale cleanup before the barrier, independent of sender scheduling.
 	s.remove(&subscription{sid: "same"}, true)
-	// A subsequent subscription command acts as a barrier after the stale cleanup.
 	if err := m.Subscribe(context.Background(), "barrier", "u", "s1", scope, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +244,6 @@ func TestReplacementIgnoresCancelledSenderCleanup(t *testing.T) {
 		t.Fatalf("replacement socket dropped: %s", sid)
 	default:
 	}
-	// Drain the barrier subscriber bootstrap, then verify the replacement is live.
 	select {
 	case <-delivered:
 	case <-time.After(time.Second):
@@ -297,8 +290,6 @@ func TestQueuedFramesShareFreshAccessCheck(t *testing.T) {
 	m.mu.Lock()
 	s := m.sessions["s"]
 	m.mu.Unlock()
-	// Sender is blocked, so this setup does not race actor-owned queue accounting.
-	// These frames model the token rows accumulated before the next authorized send.
 	sub := &subscription{sid: "a", user: "u", scope: Scope{Context: true}, queue: make(chan batch, 128), consumed: make(chan int64, 128), cancel: func() {}}
 	for i := 0; i < 100; i++ {
 		sub.queue <- batch{events: []Wire{{"type": "log:delta"}}, size: 1}
@@ -491,7 +482,6 @@ func TestBeginSubscribeKeepsUnsubscribeOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = m.Query(context.Background(), "session", func(Source) (any, bool, error) {
-		// Query runs behind unsubscribe on the same actor.
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		if len(m.sessions["session"].subs) != 0 {

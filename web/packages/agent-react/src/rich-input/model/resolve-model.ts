@@ -156,9 +156,6 @@ export function useResolvedModel(activeSessionModel?: string | null): {
     reasoningLevels: selectedModel?.reasoningLevels ?? [],
     defaultReasoningLevel: selectedModel?.defaultReasoningLevel ?? "",
     modelAvailabilityMessage,
-    // Undefined means the catalog is still loading or the model does not
-    // publish this optional capability. In either case keep existing upload
-    // behavior until the server has explicitly said images are unsupported.
     supportsImage:
       selectedModel?.supportsImage ?? selectedModel?.inputModalities?.includes("image"),
   }

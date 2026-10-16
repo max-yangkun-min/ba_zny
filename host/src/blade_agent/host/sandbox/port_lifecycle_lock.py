@@ -81,5 +81,4 @@ async def user_port_lifecycle_lock(root: Path, user_id: str) -> AsyncIterator[No
     try:
         yield
     finally:
-        # LOCK_UN is immediate; releasing on-loop avoids support-pool starvation.
         _release(fd)

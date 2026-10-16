@@ -63,7 +63,6 @@ export class Store {
     const user: Data = {...body, role:'admin', daily_limit:20, disabled:false};
     if (!user.password) throw new ApiError('请设置密码');
     const credentials = await this.userValues(user);
-    // Hashing is async; recheck after it before the atomic SQLite write.
     if (!this.needsBootstrap()) throw new ApiError('初始化入口已关闭', 403);
     this.insertUser(user, credentials);
     unlinkSync(this.secretFile);
@@ -80,7 +79,6 @@ export class Store {
     const data: Data = {role:'user', daily_limit:defaultLimit, disabled:false, ...body};
     if (!data.password) throw new ApiError('请设置密码');
     const credentials = await this.userValues(data);
-    // Authorization may have changed while scrypt yielded.
     this.admin(this.authenticateActor(actor));
     return this.insertUser(data, credentials);
   }

@@ -1,6 +1,5 @@
 import {ApiError} from './store.js';
 
-/** Descriptive raw-price statistics, never simulated profit or adjusted history. */
 export function reviewMetrics(input:any[],cutoff:string){
  const bars=input.filter(b=>b.date<=cutoff&&Number.isFinite(b.close)&&b.close>0).sort((a,b)=>a.date.localeCompare(b.date));
  const last=bars.at(-1);if(!last)throw new ApiError('没有可用日K，不能形成股票跟踪结论',422);

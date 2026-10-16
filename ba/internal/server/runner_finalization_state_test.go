@@ -454,8 +454,6 @@ func TestRunnerFollowupRejectsNewMessageLessRun(t *testing.T) {
 					if title != wantTitle || feedback.Valid != want || pending != 0 || generated != 1 {
 						t.Fatalf("title=%q feedback=%+v pending=%d generated=%d wantFeedback=%v", title, feedback, pending, generated, want)
 					}
-					// R2 commands remain annotations of their original exchange; SQL
-					// effects recheck after Submit. Already-stale Filter output is not sent.
 					if moment == "before-generation" || moment == "generation" {
 						h, err := sessions.ReadRootMetadataAt(c.Workspace, "s1")
 						if err != nil {

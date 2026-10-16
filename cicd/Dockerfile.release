@@ -5,7 +5,6 @@ ARG BASE_IMAGE=ghcr.io/blade-hq/blade-agent-base:1
 
 FROM ${PYTHON_IMAGE} AS python-base
 
-# 多架构构建时 amd64/arm64 并行执行，缓存挂载 id 按架构区分，避免抢同一把锁
 ARG TARGETARCH
 ARG APT_MIRROR=mirrors.tuna.tsinghua.edu.cn
 
@@ -55,8 +54,6 @@ ARG TARGETARCH
 
 COPY host/src/blade_agent/host/tokenize host/src/blade_agent/host/tokenize
 
-# 预热 tokenizer 资源：构建期下载并固化到镜像，避免运行时首次请求再联网下载。
-# 该 stage 只依赖 tokenizer 代码/模板；普通业务代码变动不会打掉下载缓存。
 ARG SOURCE_DATE_EPOCH=1704067200
 
 RUN --mount=type=cache,id=blade-agent-uv-cache-${TARGETARCH},target=/root/.cache/uv,sharing=locked \
@@ -113,7 +110,6 @@ COPY daemonrpc /app/daemonrpc
 WORKDIR /app/ba
 COPY ba/go.mod ./
 COPY ba ./
-# Keep private repository source out of exported intermediate build layers.
 RUN --mount=type=secret,id=blade_oauth_ssh_key \
     test "$(GOFLAGS= go list -f '{{join .GoFiles " "}}' ./internal/license | grep -o dev_disabled.go)" = dev_disabled.go && \
     GOFLAGS= CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${BLADE_AGENT_VERSION}" -o /out/ba ./cmd/ba && \
@@ -121,8 +117,6 @@ RUN --mount=type=secret,id=blade_oauth_ssh_key \
     go clean -modcache -cache
 
 
-# browserd：沙盒浏览器镜像服务（后端创建沙盒时注入，见 host/sandbox/_docker_browserd.py）。
-# 运行镜像无 Go，缺了这层产物 default_browserd_binary_path 解析不到 → 浏览器功能静默失效。
 FROM ${GOLANG_IMAGE} AS browserd-build
 
 ARG TARGETARCH
@@ -140,19 +134,12 @@ FROM python-base AS python-build
 ARG TARGETARCH
 
 COPY builtin ./builtin
-# blade-cli 的 Go 源码不进运行时：一是没必要把源码发出去（在最终阶段 rm 只是藏进后
-# 一层，前一层的 blob 里还在，docker save 就能捞出来），二是它留在 dist 旁边会让
-# default_blade_cli_binary_path 的陈旧判定误判成"要重编"，而运行时镜像没有 Go，
-# 编不出来就返回 None，沙盒直接拿不到 blade。编译在 blade-cli-build 阶段单独做，
-# 它从构建上下文另拷一份源码，不受这里影响。
 RUN rm -rf builtin/clis/blade-cli
 COPY core ./core
 COPY host ./host
 COPY server ./server
 COPY docs/specs/260901-operations-analytics/analyst-prompt.txt ./docs/specs/260901-operations-analytics/analyst-prompt.txt
 COPY scripts/build_native_extensions.py ./scripts/build_native_extensions.py
-# license 开发旁路模块绝不进镜像（spec 260707-license-fail-close §5A.3）：COPY 后立即
-# 剔除，终态另有 import 断言兜底（见最后自校验 RUN）。
 RUN rm -f server/src/blade_agent/services/dev_license_unlock.py
 COPY --from=tokenizer-data /app/host/src/blade_agent/host/tokenize/data \
     /app/host/src/blade_agent/host/tokenize/data
@@ -161,16 +148,10 @@ RUN --mount=type=cache,id=blade-agent-uv-cache-${TARGETARCH},target=/root/.cache
     uv sync --frozen --no-dev
 
 
-# ── 可选源码保护阶段：把 core + host + server 编译为目标架构 CPython 扩展 ──
 FROM python-build AS python-final
 
 ARG ENCRYPT=false
 
-# 构建器只在临时目录生成 C/目标文件，交付目录仅保留 strip 后的 .so。
-# Cython/setuptools 由 uv tool 隔离，不写入运行时 .venv。
-# 发版流水线可能已在构建 runner 上预编译(见 app-image-release.yml)：那种情况下
-# 源码树已是 .so，编译步骤发现无 .py 可编会自动跳过，此处仍保留 in-Docker 编译作为
-# 正确性兜底。--verify-protected 断言无未受保护的 .py 残留，守住源码保护不变量。
 RUN if [ "$ENCRYPT" = "true" ]; then \
       uv tool run \
         --python /usr/local/bin/python \
@@ -183,7 +164,6 @@ RUN if [ "$ENCRYPT" = "true" ]; then \
     find core host server -exec touch -h -d "@${SOURCE_DATE_EPOCH}" {} +
 
 
-# 从 python-final 中剥离 tokenizer data（60MB），使其在 runtime 中成为独立稳定层
 FROM python-final AS python-final-slim
 
 RUN rm -rf /app/host/src/blade_agent/host/tokenize/data
@@ -213,7 +193,6 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/* && \
     rm -f /etc/nginx/sites-enabled/default /etc/nginx/conf.d/default.conf
 
-# ── 稳定层（依赖不变时跨版本完全复用） ──
 # 用 RUN --mount 替代 COPY --from：COPY --from 会为隐式创建的父目录写入构建时间戳，
 # 导致文件内容相同但层 digest 不同，跨版本无法复用。每个 artifact 独立一层，
 # 保留缓存粒度（单个依赖变化不会导致全部重拉）。
@@ -222,13 +201,11 @@ ARG SOURCE_DATE_EPOCH=1704067200
 # 每个 RUN --mount 都需在末尾归零 /mnt 和 /etc（mount 操作会更新它们的 mtime）。
 # 各 artifact 独立一层，保留缓存粒度。
 
-# 层 1: Python 主 venv（最大最稳定）
 RUN --mount=from=python-base,source=/app/.venv,target=/mnt/venv,readonly \
     cp -a /mnt/venv /app/.venv && \
     find /app -exec touch -h -d "@${SOURCE_DATE_EPOCH}" {} + && \
     for d in /mnt /etc; do touch -d "@${SOURCE_DATE_EPOCH}" "$d" 2>/dev/null || true; done
 
-# 层 2: Docker CLI + Compose（~50MB）
 RUN --mount=from=docker-cli,source=/usr/local/bin/docker,target=/mnt/docker,readonly \
     --mount=from=docker-cli,source=/usr/local/libexec/docker/cli-plugins/docker-compose,target=/mnt/docker-compose,readonly \
     install -m 755 /mnt/docker /usr/local/bin/docker && \
@@ -239,14 +216,12 @@ RUN --mount=from=docker-cli,source=/usr/local/bin/docker,target=/mnt/docker,read
     for d in /usr/local /usr/local/bin /usr/local/libexec /mnt /etc; do \
         touch -d "@${SOURCE_DATE_EPOCH}" "$d" 2>/dev/null || true; done
 
-# 层 3: Tokenizer 预热数据（~60MB）
 RUN --mount=from=tokenizer-data,source=/app/host/src/blade_agent/host/tokenize/data,target=/mnt/tok-data,readonly \
     mkdir -p /app/host/src/blade_agent/host/tokenize && \
     cp -a /mnt/tok-data /app/host/src/blade_agent/host/tokenize/data && \
     find /app/host -exec touch -h -d "@${SOURCE_DATE_EPOCH}" {} + && \
     for d in /app /mnt /etc; do touch -d "@${SOURCE_DATE_EPOCH}" "$d" 2>/dev/null || true; done
 
-# 层 4: .pth 链接 + blade-agent 入口脚本（tiny）
 RUN MAIN_SP=$(PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -c "import site; print(site.getsitepackages()[0])") && \
     printf '%s\n' /app/core/src /app/host/src /app/server/src \
         > "$MAIN_SP/blade-agent.pth" && \
@@ -259,25 +234,17 @@ RUN MAIN_SP=$(PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -c "import site; print(
         /app/.venv/bin/blade-agent /app/.venv/bin && \
     { touch -d "@${SOURCE_DATE_EPOCH}" /etc 2>/dev/null || true; }
 
-# ── 易变层（每次发版都会变） ──
-# host 取自 python-final-slim（已剥离 tokenizer data），避免 60MB 数据重复进入易变层
 COPY --from=python-final /app/builtin /app/builtin
 COPY --from=python-final /app/pyproject.toml /app/uv.lock /app/
 COPY --from=python-final-slim /app/core /app/core
 COPY --from=python-final-slim /app/host /app/host
 COPY --from=python-final-slim /app/server /app/server
-# 源码已在 python-build 阶段剪掉（见那里的注释），这里只放编译好的二进制
 COPY --from=blade-cli-build /out/ /app/builtin/clis/blade-cli/dist/
 COPY --from=ba-build /out/ba /usr/local/bin/ba
 COPY --from=ba-build /out/plugin-hostd /usr/local/bin/plugin-hostd
-# 沙盒浏览器两件套：browserd（镜像服务）+ chrome CLI（LLM 操作通道，Python 单文件）。
-# 路径须能被 _docker_helpers 的父目录遍历解析到
-# （/app/browserd/dist、/app/builtin/clis/chrome-cli）。
 COPY --from=browserd-build /out/ /app/browserd/dist/
 COPY builtin/clis/chrome-cli/chrome /app/builtin/clis/chrome-cli/chrome
 COPY web/apps/web/dist /app/web/apps/web/dist
-# 低版本浏览器构建产物（VITE_LEGACY_BROWSERS=1）。部署时 FRONTEND_DIST_DIR 指向它即可切换，
-# nginx / Go 网关 / Python 静态服务都读这一个变量。见 docs/legacy-browser-build.md。
 COPY web/apps/web/dist-legacy /app/web/apps/web/dist-legacy
 COPY browser-extension /app/browser-extension
 COPY --chmod=755 docker/runtime/entrypoint.sh /app/docker/runtime/entrypoint.sh
@@ -298,13 +265,10 @@ RUN --mount=from=python-final,source=/app/docs/specs/260901-operations-analytics
         /app/docs /app/docs/specs /app/docs/specs/260901-operations-analytics \
         /app/docs/specs/260901-operations-analytics/analyst-prompt.txt /mnt
 
-# 终态自校验（§5A.3）：先 sanity import 证明断言环境可用，再断言 license 开发旁路
-# 模块既无源文件也不可导入。剔除逻辑回归（漏 rm / 改名换路径）= 构建直接失败。
 RUN /app/.venv/bin/python -c "import blade_agent.services.license_client" && \
     test ! -e /app/server/src/blade_agent/services/dev_license_unlock.py && \
     ! /app/.venv/bin/python -c "import blade_agent.services.dev_license_unlock" 2>/dev/null
 
-# 最终 runtime 层离线断言五类 tokenizer 资产和初始化均存在。
 RUN PYTHONDONTWRITEBYTECODE=1 /app/.venv/bin/python - <<'PY'
 from pathlib import Path
 from blade_agent.host.tokenize.client import TokenizerClient, TokenizerClientConfig
@@ -319,8 +283,6 @@ for model in ("qwen3.5", "glm4.5", "glm5", "minimax-m2", "deepseek-v4"):
     TokenizerClient(TokenizerClientConfig(model=model, download_missing=False))
 PY
 
-# 镜像内置兜底 oauth yaml(mock 模式 + 静态登录页)。运维要换真 Casdoor:
-#   bind mount /app/oauth_config.yaml + 设 OAUTH_CONFIG_YAML_PATH 显式覆盖
 COPY configs/oauth_config.mock.yaml /app/oauth_config.yaml
 
 VOLUME ["/app/data/frontend_config"]

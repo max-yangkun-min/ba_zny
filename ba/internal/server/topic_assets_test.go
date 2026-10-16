@@ -358,8 +358,6 @@ func TestTopicAssetHTTPPreviewRangeAndFullDownload(t *testing.T) {
 		}
 	})
 	t.Run("empty_file_ignores_valid_range", func(t *testing.T) {
-		// ServeContent intentionally returns 200, not 416, for an empty file:
-		// clients are allowed to send a fixed bounded Range before knowing size.
 		status, headers, content := read(t,
 			"/api/chat-groups/topic/assets/file?path=empty.txt", "viewer", previewRange)
 		if status != http.StatusOK || len(content) != 0 || headers.Get("Content-Length") != "0" || headers.Get("Content-Range") != "" {

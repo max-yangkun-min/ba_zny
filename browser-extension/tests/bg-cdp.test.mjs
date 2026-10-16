@@ -1,9 +1,5 @@
-// src/bg/cdp.js 的行为锁定测试（background.js 模块化重构安全网）。
-// cdp.js 依赖 chrome.debugger，故先注入 mock 再动态 import。
-// 运行：node browser-extension/tests/bg-cdp.test.mjs
 import assert from "node:assert/strict";
 
-// --- chrome.debugger mock ---
 const calls = { attach: [], detach: [], send: [] };
 let detachListener = null;
 let sendImpl = async () => ({ ok: true });
@@ -51,7 +47,7 @@ await check("attachDebugger 首次附着并记录", async () => {
 
 await check("attachDebugger 已附着则去重（不重复 attach）", async () => {
   await attachDebugger(1);
-  assert.deepEqual(calls.attach, [1]); // 仍只有一次
+  assert.deepEqual(calls.attach, [1]);
 });
 
 await check("detachDebugger 解除并清除记录", async () => {
@@ -88,7 +84,7 @@ await check("cdp 遇 Detached 错误：清记录、重附、重发", async () =>
   };
   const r = await cdp(3, "Input.foo");
   assert.deepEqual(r, { retried: true });
-  assert.equal(calls.send.length, 2); // 失败一次 + 重试一次
+  assert.equal(calls.send.length, 2);
   assert.ok(calls.attach.includes(3));
   sendImpl = async () => ({ ok: true });
 });
@@ -111,13 +107,11 @@ await check("onDetach 监听清除对应 tab 记录", async () => {
 await check("cdp 命令超时 → 主动 detach 并抛 command_timeout（根因 D1）", async () => {
   await attachDebugger(11);
   calls.detach.length = 0;
-  // sendCommand 永不 resolve，模拟页面挂起
   sendImpl = () => new Promise(() => {});
   await assert.rejects(
     () => cdp(11, "Page.navigate", {}, { timeout: 30 }),
     (e) => e.code === "command_timeout",
   );
-  // 超时后应主动 detach 解锁
   assert.ok(calls.detach.includes(11));
   sendImpl = async () => ({ ok: true });
 });

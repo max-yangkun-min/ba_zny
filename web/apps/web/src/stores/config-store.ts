@@ -64,13 +64,10 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
 
   hydratePersistentDefault: async () => {
     try {
-      // 与其他启动期偏好同一次批量读取；值原样返回，只有 "true" 算开启（与专用路由的归一规则一致）。
       const persistentDefault =
         (await startupPreferencesApi.readStartupPreference("sandbox.persistent_default")) === "true"
       set({ persistentDefault, persistentDefaultLoaded: true })
     } catch {
-      // 不标 loaded —— 拉取失败时不假装已经拿到服务端偏好，调用方还有机会重试。
-      // 初值是 true（持久模式），所以失败时界面显示的是「未确认」而不是某个具体值。
     }
   },
 
@@ -91,7 +88,5 @@ if (typeof window !== "undefined") {
     if (!initialized && !loading) {
       void loadConfig()
     }
-    // 注意：persistentDefault 的拉取不放这里 —— 它依赖 cookie 鉴权，
-    // 由 lib/bootstrap-app.ts 在身份确认后再触发。
   })
 }

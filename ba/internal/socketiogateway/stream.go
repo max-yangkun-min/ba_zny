@@ -119,7 +119,6 @@ func (g *Gateway) relay(after string) {
 		if len(rows) == 256 {
 			continue
 		}
-		// XREAD is only a wakeup. The atomic snapshot catches even an empty trim.
 		_, err = g.reader.XRead(g.ctx, &redis.XReadArgs{Streams: []string{prefix + "out", after}, Count: 1, Block: time.Second}).Result()
 		if err != nil && err != redis.Nil && g.ctx.Err() == nil {
 			select {
@@ -242,7 +241,6 @@ func (g *Gateway) control(r record) {
 			ctx, cancel := context.WithTimeout(g.ctx, 4*time.Second)
 			wait, err := g.runner.BeginSubscribe(ctx, r.SID, p.user, r.SessionID, runnerstream.Scope{Context: r.Context, Status: r.Mode == "status", Tokens: r.Tokens}, r.After)
 			if err == nil {
-				// Enqueue in relay order; only completion waits independently.
 				g.wg.Add(1)
 				go func() {
 					defer g.wg.Done()
@@ -359,7 +357,6 @@ func (g *Gateway) heartbeat() {
 		g.mu.RUnlock()
 		byWorker := map[string][]string{}
 		for sid, p := range peers {
-			// The connect handler has not published worker state yet.
 			if p.generation.Load() == nil {
 				continue
 			}
@@ -385,7 +382,6 @@ func (g *Gateway) heartbeat() {
 			}
 		}
 		cancel()
-		// Fixed-worker and owner generations both cover the same browser sid.
 		for worker, sids := range byWorker {
 			ctx, cancel := context.WithTimeout(g.ctx, 2*time.Second)
 			var response struct {
@@ -404,8 +400,6 @@ func (g *Gateway) heartbeat() {
 				}
 				continue
 			}
-			// Compare each connection: a new connection already carries the new
-			// generation and must survive the first heartbeat after worker restart.
 			for _, sid := range sids {
 				if p := peers[sid]; p != nil {
 					g.mu.RLock()

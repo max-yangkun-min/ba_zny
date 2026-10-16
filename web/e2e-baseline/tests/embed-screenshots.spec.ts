@@ -8,11 +8,6 @@ import { freezeMotion, prepareVariant, VARIANTS, waitFonts } from "../lib/stabil
 // @ts-expect-error 纯 JS 模块
 import { startMockServer } from "../../e2e-sdk/mock-server.mjs"
 
-/**
- * `<blade-chat>` 示例页截图：复用 e2e-sdk 的协议级 mock 后端和 static.html 夹具，
- * 不依赖真实后端和登录。blade-agent.js 来自 `pnpm --filter @blade-hq/agent-react build:embed`
- * （内置 Web 的完整 build 也会产出到 apps/web/public/sdk/）。
- */
 
 const webRoot = join(packageRoot, "..")
 const embedArtifact = join(webRoot, "apps", "web", "public", "sdk", "blade-agent.js")
@@ -21,10 +16,6 @@ const fixture = join(webRoot, "e2e-sdk", "fixtures", "static.html")
 let server: { close: () => Promise<unknown> }
 let origin = ""
 
-/**
- * 找一个空闲端口。不写死：e2e-sdk 的用例也在本机起 mock 后端，端口会被它们占用。
- * 页面上不显示端口，换端口不影响截图。
- */
 async function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const probe = createServer()

@@ -80,7 +80,6 @@ def server_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
 
 @pytest.fixture
 def api_token(server_url: str) -> str:
-    # 当前 server 没有测试鉴权 bypass；issue #747 解除阻塞后保留此真实 API 路径。
     response = httpx.post(
         f"{server_url}/api/user/api-keys/",
         json={"name": "agent-kit-python e2e"},

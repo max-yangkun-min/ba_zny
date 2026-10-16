@@ -18,16 +18,12 @@ func (h History) ActiveBranchTip() *string {
 		case "session_header":
 			continue
 		case "rewind_marker":
-			// Entry's typed TargetID is empty for a null or missing target,
-			// matching JsonlHistoryStore's reset-to-no-branch behavior.
 			active = entry.TargetID
 			continue
 		}
 		if entry.ID == "" {
 			continue
 		}
-		// mark_deprecated and restore_deprecated are branch-chain records in
-		// the Python store, so they follow the ordinary activation rule.
 		if entry.ActivateBranch == nil || *entry.ActivateBranch {
 			active = entry.ID
 		}

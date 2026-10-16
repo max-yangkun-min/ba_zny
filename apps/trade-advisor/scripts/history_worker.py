@@ -152,7 +152,6 @@ def fetch(key, p):
                     missing.append(
                         {"reason": "缺少实施公告日期", "ex_date": event["ex_date"]}
                     )
-        # Dividends are a supplement, not a certificate covering all rights issues/splits.
         return {
             "data": {
                 "events": events,

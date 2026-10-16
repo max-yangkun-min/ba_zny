@@ -23,8 +23,6 @@ func TestAdmitVerifiedUserPreservesDecisionTable(t *testing.T) {
 	}
 }
 
-// newLease builds a lease exactly as Budgets.Handler does, and registers it as
-// active so close() stays balanced.
 func newLease(b *Budgets, group int, route string) *requestLease {
 	b.mu.Lock()
 	b.active[group]++
@@ -89,9 +87,6 @@ func TestAdmitLockedDecisionTable(t *testing.T) {
 		if admit(budgets, overflow, "u1") {
 			t.Fatalf("the per-user cap of %d did not reject the next request", limit)
 		}
-		// Release one reservation the way a completed request would, and prove the
-		// next request fits again. Doing it through close() would also dec the
-		// active count, which this lease never incremented.
 		budgets.mu.Lock()
 		budgets.users[userKey{groupOrdinary, "u1"}]--
 		budgets.mu.Unlock()

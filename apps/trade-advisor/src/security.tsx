@@ -6,7 +6,6 @@ export function clearPrivateStorage() {
   for (const storage of [localStorage, sessionStorage]) {
     for (const key of Object.keys(storage)) {
       if (key.startsWith('gap-up.') || key.startsWith('blade-sdk') || key.includes('session') || key.startsWith('blade-app:')) {
-        // 服务地址不是用户私有信息；保留部署配置。
         if (!key.endsWith(':ba-url')) storage.removeItem(key);
       }
     }
@@ -16,10 +15,9 @@ let leaving = false;
 export async function logout() {
   if (leaving) return;
   leaving = true;
-  try { await dataClient.send('/api/auth/logout', {method:'POST'}); } catch { /* Clear local identity even if disconnected. */ }
+  try { await dataClient.send('/api/auth/logout', {method:'POST'}); } catch {   }
   clearPrivateStorage();
   dataClient.authStore.clear();
-  // 完整重载销毁所有模块级分析缓存、订阅、在途任务及AI面板。
   window.location.replace('/');
 }
 export function installGatewayAuth() {
@@ -28,8 +26,6 @@ export function installGatewayAuth() {
     const url = new URL(input instanceof Request ? input.url : String(input), location.href);
     if (url.origin !== location.origin || !url.pathname.startsWith('/api/gap-up/')) return original(input, init);
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
-    // 双头注入：Authorization 为主；X-Gapup-Auth 为备用（平台域名网关若改写
-    // Authorization，应用网关仍可从备用头取得用户身份，避免登录后全部 401）。
     if (dataClient.authStore.token) {
       headers.set('Authorization', dataClient.authStore.token);
       headers.set('X-Gapup-Auth', dataClient.authStore.token);

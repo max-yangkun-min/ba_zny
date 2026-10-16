@@ -37,14 +37,10 @@ const PORT = 8681
 const origin = `http://localhost:${PORT}`
 let server: { close: () => Promise<unknown> }
 
-/** 来源：packages/agent-react/README.md「CSS 变量清单」表格。只允许新增。 */
 const COLOR_VARIABLES = [
-  // 基础色
   "--background", "--foreground", "--card", "--card-foreground", "--popover", "--popover-foreground",
-  // 语义色
   "--primary", "--primary-foreground", "--muted", "--muted-foreground", "--accent",
   "--accent-foreground", "--destructive", "--border", "--ring",
-  // 用户消息专用
   "--user-msg-bg", "--user-msg-fg", "--user-msg-border",
 ] as const
 const LAYOUT_VARIABLES = [
@@ -52,7 +48,6 @@ const LAYOUT_VARIABLES = [
   "--blade-chat-queue-gutter", "--blade-chat-pin-spacer", "--blade-chat-input-top-border",
 ] as const
 
-/** 覆盖用的显著值（HSL 三元组，与 README 规定的格式一致）。 */
 const OVERRIDE_HSL = "271 91% 37%"
 
 test.beforeAll(async () => {
@@ -65,7 +60,6 @@ test.afterAll(async () => {
   await server?.close()
 })
 
-// ------------------------------------------------------------------ 工具
 
 type ChatWindow = Window & {
   mountChat: (attrs?: Record<string, string>, styleText?: string) => HTMLElement & { __ready: unknown[] }
@@ -89,7 +83,6 @@ async function openPage(page: Page) {
   await page.goto(`${origin}/contract.html`)
 }
 
-/** 挂一个 <blade-chat id=...>，等它就绪。 */
 async function mount(page: Page, id: string, attrs: Record<string, string> = {}, styleText = "") {
   await page.evaluate(
     ([elementId, url, extra, style]) => {
@@ -104,7 +97,6 @@ async function mount(page: Page, id: string, attrs: Record<string, string> = {},
   )
 }
 
-/** 用 getChat().send 发一条消息，等 mock 回复并收尾（chat:end 在回复出现后 50ms）。 */
 async function sendAndSettle(page: Page, id: string, content: unknown, reply: string) {
   const accepted = await page.evaluate(
     async ([elementId, message]) => {
@@ -118,7 +110,6 @@ async function sendAndSettle(page: Page, id: string, content: unknown, reply: st
   await page.waitForTimeout(300)
 }
 
-/** 某个 <blade-chat> 里某个 part 的计算样式 / 位置。 */
 function partMetrics(page: Page, id: string, part: string) {
   return page.evaluate(
     ([elementId, name]) => {
@@ -140,7 +131,6 @@ function partMetrics(page: Page, id: string, part: string) {
   )
 }
 
-// ------------------------------------------------------------------ 用例
 
 test("契约·CSS 变量：清单与 agent-react README「CSS 变量清单」表格一致", async () => {
   const readme = await readFile(readmePath, "utf8")
@@ -156,7 +146,6 @@ test("契约·CSS 变量：每个颜色变量在元素上覆盖后，至少一�
   test.setTimeout(90_000)
   await openPage(page)
 
-  // 一页里放齐各种会话状态，让每个变量都有真实渲染的消费者
   const askSample = await loadSample("ask-unanswered")
   const queueSample = await loadSample("queue")
   const errorSample = await loadSample("error-turn")
@@ -193,7 +182,6 @@ test("契约·CSS 变量：每个颜色变量在元素上覆盖后，至少一�
                   assistant_entry_id: turn.turn_id,
                   recaption: "已完成",
                   suggestions: ["再来一版"],
-                  // 成果卡片：--card-foreground 的消费者
                   final_artifacts: [{ kind: "link", target: "https://example.com/report", label: "季度报表" }],
                   feedback_eligible: false,
                   feedback_scope: "latest_result",
@@ -211,8 +199,6 @@ test("契约·CSS 变量：每个颜色变量在元素上覆盖后，至少一�
         ),
     }),
   }
-  // 关掉过渡与动画（用接入文档第 4 层的内嵌 <style>）：否则覆盖变量后颜色是渐变过去的，
-  // 取样时可能还停在旧值，上一个变量撤销时的回弹也会被误算到下一个变量头上
   const still = "*, *::before, *::after { transition: none !important; animation: none !important; }"
   for (const [id, sessionId] of Object.entries(sessions)) {
     await mount(page, id, { "session-id": sessionId }, still)
@@ -220,7 +206,6 @@ test("契约·CSS 变量：每个颜色变量在元素上覆盖后，至少一�
   await mount(page, "basic", {}, still)
   advanceSampleSession(errorSession, errorFrame + 1)
 
-  // 带附件的消息、canonical 引用消息（服务端 what-if 重跑的文本格式）
   await sendAndSettle(
     page,
     "basic",
@@ -245,9 +230,7 @@ test("契约·CSS 变量：每个颜色变量在元素上覆盖后，至少一�
     ].join("\n"),
     "echo: 以下消息",
   )
-  // 打开会话插件列表（弹出层）
   await page.locator("#basic").getByRole("button", { name: /插件/ }).first().click()
-  // 提问卡：在「其他」里输入自定义答案（选中态 + 聚焦环），鼠标停在一个未选中的选项上（悬停态）
   await page.locator("#ask").getByRole("textbox", { name: "自定义回答" }).fill("按周汇总")
   await page.locator("#ask").locator('[part="ask-option"]').last().hover()
 
@@ -278,7 +261,6 @@ test("契约·CSS 变量：每个颜色变量在元素上覆盖后，至少一�
       )
     })
 
-  // 等界面稳定：连续两次取样一致
   await expect
     .poll(
       async () => {
@@ -288,7 +270,6 @@ test("契约·CSS 变量：每个颜色变量在元素上覆盖后，至少一�
       { timeout: 10_000 },
     )
     .toBe(true)
-  // 两次基线之间本来就在变的（计时等）不算消费者
   const baseline = await snapshot()
   const noisy = new Set(
     (await snapshot()).flatMap((entry, index) => (entry.value !== baseline[index]?.value ? [index] : [])),
@@ -320,13 +301,11 @@ test("契约·CSS 变量：--blade-chat-gutter / --blade-chat-turn-gap 按 READM
   await sendAndSettle(page, "custom", "间距", "echo: 间距")
   await sendAndSettle(page, "plain", "间距", "echo: 间距")
 
-  // 消息区与输入区左右留白都跟 gutter 走
   for (const part of ["messages-scroll", "input"]) {
     expect((await partMetrics(page, "custom", part))?.paddingLeft, part).toBe("37px")
     expect((await partMetrics(page, "custom", part))?.paddingRight, part).toBe("37px")
     expect((await partMetrics(page, "plain", part))?.paddingLeft, part).not.toBe("37px")
   }
-  // 轮次间距：用户消息与其后的助手回复之间的空白
   const turnGap = async (id: string) => {
     const user = await partMetrics(page, id, "user-row")
     const assistant = await partMetrics(page, id, "assistant-turn")
@@ -369,7 +348,6 @@ test("契约·CSS 变量：--blade-chat-pin-spacer 覆盖后，消息区底部�
     .toBe(53)
 })
 
-/** 某个 part 的边框计算样式（上边）。 */
 function partBorder(page: Page, id: string, part: string) {
   return page.evaluate(
     ([elementId, name]) => {
@@ -394,7 +372,6 @@ test("契约·CSS 变量：Tailwind 边框与阴影在 Shadow DOM 里可见（�
     expect(border?.style, part).toBe("solid")
     expect(Number.parseFloat(border?.width ?? "0"), part).toBeGreaterThan(0)
   }
-  // 会话插件列表是带 shadow-lg 的弹出层
   await page.locator("#borders").getByRole("button", { name: /插件/ }).first().click()
   await expect
     .poll(() =>
@@ -452,7 +429,6 @@ test("契约·CSS 变量：深色主题下在元素上覆盖颜色变量，Shado
     })
 
   const before = await pick()
-  // 前提：确实是深色主题，且各区块本来不是覆盖色
   expect(Object.values(before)).not.toContain(override)
   const tag = await page.addStyleTag({
     content: `#dark { --background: ${OVERRIDE_HSL}; --foreground: ${OVERRIDE_HSL}; --user-msg-bg: ${OVERRIDE_HSL}; --border: ${OVERRIDE_HSL}; }`,

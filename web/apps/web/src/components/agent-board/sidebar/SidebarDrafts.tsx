@@ -5,7 +5,6 @@ import { cn } from "@/lib/utils"
 import { ChevronRight, MessageSquare, Trash2 } from "lucide-react"
 import type { SidebarSession } from "./session-tree"
 
-/** 侧栏底部的草稿区：还没加入项目的软件工厂对话，可展开收起。 */
 export function SidebarDrafts({
   drafts,
   expanded,

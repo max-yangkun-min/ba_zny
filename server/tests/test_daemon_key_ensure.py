@@ -34,7 +34,6 @@ def store(tmp_path: Path) -> DaemonStore:
 def test_get_or_create_returns_existing_key_without_rotation(store: DaemonStore) -> None:
     existing = store.generate_key("u1")
     assert store.get_or_create_key("u1") == existing
-    # 值没变：没有写成新 key
     assert store.get_key("u1") == existing
 
 
@@ -42,7 +41,6 @@ def test_get_or_create_creates_when_missing(store: DaemonStore) -> None:
     key = store.get_or_create_key("u1")
     assert key.startswith("dk_")
     assert store.get_key("u1") == key
-    # 幂等：再取仍是同一个
     assert store.get_or_create_key("u1") == key
 
 
@@ -86,7 +84,6 @@ class _EnsureFakeStore:
         self.rotated = False
 
     def get_or_create_key(self, user_id: str) -> str:
-        # 复用真实 store 的原子逻辑太绕；这里只验证路由语义：已有就返回，缺了补。
         if not self.key:
             self.key = f"dk_{user_id}"
         return self.key

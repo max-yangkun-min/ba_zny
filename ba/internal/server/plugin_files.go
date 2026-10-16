@@ -21,8 +21,6 @@ import (
 const pluginFilesPath = "/api/plugin-files/{operation}"
 const pluginFileLimit = int64(64 << 20)
 
-// Grants live only during a dispatcher call. A gateway restart invalidates
-// outstanding grants; completed artifacts use ordinary session file ACLs.
 type pluginFileService struct {
 	mu      sync.Mutex
 	grants  map[string]*pluginFileGrant
@@ -89,8 +87,6 @@ func (s *pluginFileService) Begin(ctx context.Context, id sessionmcp.Identity, a
 	c.resolver = workspace.NewResolver(pin.Path())
 	c.resolver.SessionWorkspace = func(context.Context, string) (string, error) { return pin.Path(), nil }
 	c.resolver.TrustedSessionWorkspace = func(context.Context, string) (*workspace.PinnedRoot, error) { return pin, nil }
-	// Check all inputs before publishing grants. Consumption repeats the strict
-	// descriptor-relative open, so replacement cannot expand the boundary.
 	for _, name := range request.Read {
 		file, info, err := c.resolver.OpenRegularStrict(ctx, id.UserID, id.SessionID, name)
 		if err != nil {
@@ -159,7 +155,6 @@ func (c *pluginFileCall) Close() {
 	c.pin.Close()
 }
 
-// Reject oversized and cancelled streams before the staged file commits.
 type boundedPluginReader struct {
 	reader          io.Reader
 	ctx             context.Context
@@ -233,8 +228,6 @@ func (s *pluginFileService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Type", workspace.ContentType(grant.path))
 		w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
-		// Transfer only the size we checked; growth cannot extend the grant.
-		// Abort on a short read or cancellation so a partial body is not success.
 		if _, err := io.CopyN(w, &boundedPluginReader{reader: file, ctx: c.ctx, remaining: pluginFileLimit}, info.Size()); err != nil {
 			panic(http.ErrAbortHandler)
 		}

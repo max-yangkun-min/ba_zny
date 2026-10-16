@@ -47,7 +47,6 @@ async function buildConversationText(
 
       const toolName = (tc.tool_name || "").toLowerCase()
       const looksLikeReadFile = toolName.includes("read") || toolName.includes("file")
-      // TODO: 当前压缩规则仍偏粗糙（仅基于长度/工具名），后续可改为结构化解析与按 token 预算动态裁剪。
       const shouldCompress =
         rawResultStr.length > CONTEXT_INLINE_THRESHOLD ||
         (looksLikeReadFile && rawResultStr.length > CONTEXT_INLINE_THRESHOLD)
@@ -286,12 +285,6 @@ function GenerateAppDialog({
   )
 }
 
-/**
- * 回放这个对话。
- *
- * 回放是小众功能，入口收在输入框的加号菜单里；点开才在这里选倍速。
- * 它会派生一个新会话，源会话原样不动。
- */
 function ReplaySessionDialog({
   sessionId,
   onClose,
@@ -314,7 +307,6 @@ function ReplaySessionDialog({
         if (alive) setPreview({ supported: result.supported, reason: result.reason ?? null })
       })
       .catch(() => {
-        // 查不到就放行，让真正创建那步把关
         if (alive) setPreview({ supported: true, reason: null })
       })
     return () => {
@@ -330,7 +322,6 @@ function ReplaySessionDialog({
       const replaySessionId = await startReplaySessionOnce(sessionId, speed)
       if (!replaySessionId) return
       onClose()
-      // 带方案的会话进 /chat 会被 ChatRouteBridge 自动转到 /sol/.../sess/...
       window.location.href = `/chat/${replaySessionId}`
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "开启回放对话失败")

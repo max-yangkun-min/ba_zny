@@ -26,7 +26,6 @@ vi.mock("../../src/chat/markdown/MarkdownContent", () => ({
   MarkdownContent: ({ children }: { children: ReactNode }) => <>{children}</>,
 }))
 
-// 内联 tool_ui 卡片由宿主注入渲染器：换成只显示标题的桩
 setTestEnvironment({
   ToolUiCard: ({ card }: { card: { title?: string } }) => (
     <div data-testid="inline-resource">{card.title ?? "内联结果"}</div>
@@ -97,10 +96,6 @@ describe("AssistantTurnBlock 流式思考", () => {
   })
 
   it("isReasoningRevealing=false 时即使 isStreaming 仍为 true 也显示已思考", () => {
-    // 正文通常比思考过程晚播完很多：isStreaming 这个 turn 级别的信号可能因为
-    // 正文的打字机节流还没追平而继续保持 true 好一阵子，但思考过程自己已经
-    // 播完了。isReasoningRevealing 就是给这种情况用的独立信号，"正在思考"/
-    // "已思考" 只该看它，不该被广义的 isStreaming 拖着。
     const html = renderChatStatic(
       <AssistantTurnBlock
         turnKey="turn-1"
@@ -1744,7 +1739,6 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
     fireEvent.click(summary)
     expect(summary.getAttribute("aria-expanded")).toBe("true")
     expect(screen.queryByRole("button", { name: "已思考" })).toBeNull()
-    // 常规模式只显示行为图标与状态，不展示"命令执行：…"这类开发者标签
     expect(screen.queryByText("命令执行：分析订单数据")).toBeNull()
     expect(screen.queryByText("文件：/workspace/销售报告.md")).toBeNull()
     const agentToggle = screen.getByText("收集竞品信息").closest("button")!
@@ -1986,8 +1980,6 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
   })
 })
 
-// 提问工具既可以从专区渲染器出去，也可能被通用工具渲染器接管——两者的优先级是
-// 公开契约（README 写明），配错会让接入方拿到一张点不动的提问卡。
 describe("AssistantTurnBlock 渲染器分派", () => {
   const questionTurn: ChatMessage[] = [
     {

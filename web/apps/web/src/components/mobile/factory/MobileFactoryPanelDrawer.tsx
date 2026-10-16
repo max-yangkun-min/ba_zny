@@ -20,12 +20,7 @@ export function MobileFactoryPanelDrawer({
   showHeader = true,
   children,
 }: MobileFactoryPanelDrawerProps) {
-  // 右侧「项目内容」抽屉里再打开的模态（如看板任务弹窗）挂到抽屉内部：抽屉带 transform
-  // （translate-x-0，原手写抽屉同样如此），fixed 定位的弹窗就铺满抽屉而不是整个视口，
-  // 同时仍在 `.factory-mobile-panel` 下，吃到移动端的紧凑样式。左侧抽屉是侧栏，它的搜索、
-  // 删除确认要照常铺满视口，不挂。
   const [overlayRoot, setOverlayRoot] = useState<HTMLDivElement | null>(null)
-  // CLI 生成的 Sheet 宽度、上限都挂在 data-[side=…] 变体上，覆盖时必须用同一个变体
   const widthClass =
     side === "left"
       ? "data-[side=left]:w-[min(84vw,320px)] data-[side=left]:sm:max-w-none data-[side=left]:border-r-0"
@@ -37,7 +32,6 @@ export function MobileFactoryPanelDrawer({
         side={side}
         showCloseButton={false}
         aria-describedby={undefined}
-        // 保持原抽屉的压暗程度与过渡时长（组件默认遮罩只有 10% 黑）
         overlayClassName="bg-black/40 backdrop-blur-sm duration-(--motion-duration-slow)"
         className={`${widthClass} translate-x-0 gap-0 overflow-hidden border-0 bg-background p-0 text-[length:inherit] text-foreground shadow-[var(--swf-shadow-overlay)] duration-(--motion-duration-slow)`}
         style={{

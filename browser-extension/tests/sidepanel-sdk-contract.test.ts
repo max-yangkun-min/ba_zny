@@ -36,7 +36,6 @@ describe("side-panel standard SDK send mapping", () => {
     const session = new AgentSession("session-1", runtime, "connected")
     const options = { model: "model", thinkingOverride: false, reasoningLevel: "high", topicAssetRefs: [{ topic_id: "topic", path: "folder/file.txt" }], mode: "executing", queueWhenRunning: true }
     try {
-      // Execute the real host callback, not a copy of its options mapping.
       const source = readFileSync(new URL("../src/sidepanel/SidePanelApp.tsx", import.meta.url), "utf8")
       const callback = source.slice(source.indexOf("  const sendFirstMessage = useCallback("), source.indexOf("\n  const beforeSend =", source.indexOf("  const sendFirstMessage = useCallback(")))
       const context = { groupId: 7, openedAt: "today", activeTabId: 1, tabIds: [1], windowId: 10 }
@@ -49,7 +48,6 @@ describe("side-panel standard SDK send mapping", () => {
         setSessionId(id: string) { expect(id).toBe("session-1"); firstSendOrder.push("revealed") },
         refreshShellState: async () => {}, setNotice() {},
       }
-      // Keep this observer alive to test the subsequent send on the same SDK instance.
       runtime.onDispose = () => false
       const firstSend = new Function(...Object.keys(bindings), `${stripTypeScriptTypes(callback)}; return sendFirstMessage`)(...Object.values(bindings))
       expect(await firstSend("same input", options)).toBe(true)

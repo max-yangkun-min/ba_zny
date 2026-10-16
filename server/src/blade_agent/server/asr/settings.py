@@ -39,7 +39,6 @@ class AsrSettings:
             return bool(self.base_url.strip())
         if self.provider == "volcengine":
             return bool(self.api_key.strip())
-        # 未知 provider 只能保持禁用，绝不能误路由到某个默认服务。
         return False
 
     @classmethod
@@ -103,12 +102,9 @@ class AsrSettingsStore:
         for key, value in changes.items():
             if value is not None:
                 values[key] = value.strip() if isinstance(value, str) else value
-        # provider 切换时若管理员没有重新填写密钥，清掉旧 provider 的凭据，
-        # 避免把 Qwen/SiliconFlow 密钥发送给 Volcengine（或反向发送）。
         if "provider" in changes and values["provider"] != previous_provider:
             if changes.get("api_key") is None:
                 values["api_key"] = ""
-            # 两个 provider 的地址协议不同；未重新填写时回到目标 provider 的默认值。
             if changes.get("base_url") is None:
                 values["base_url"] = ""
         settings = AsrSettings(**values)  # type: ignore[arg-type]

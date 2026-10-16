@@ -34,10 +34,6 @@ import {
 
 export type { ProbeCurrentValues, ProbeDraftMetadata, ProbeDraftPatch } from "./model-probe-logic"
 
-/**
- * 自动测试：发一组真实的小请求，看服务实际接受什么。
- * 结果不会自动生效——探测也会误判，必须管理员确认后应用。
- */
 export function ModelProbeReport({
   modelId,
   disabled,
@@ -96,7 +92,6 @@ export function ModelProbeReport({
   })
 
   const applyMutation = useMutation({
-    // 有勾选建议时只写表单草稿；没有配置建议时才立即记录检测结论。
     mutationFn: async () => {
       if (!probeReportMatchesModel(report, modelId)) {
         throw new Error("测试结果与当前模型不一致，请重新测试")

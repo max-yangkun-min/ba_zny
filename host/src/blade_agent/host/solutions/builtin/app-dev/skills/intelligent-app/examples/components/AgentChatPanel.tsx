@@ -19,34 +19,26 @@
 import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from "react"
 
 export interface ChatPanelField {
-  /** 与后端 settings 的字段名一致 */
   id: string
   label: string
-  /** password 的当前值只回掩码，组件从 `${id}Masked` 读 */
   type?: "text" | "password"
   placeholder?: string
-  /** 填了就渲染成下拉：从这个接口取 { default, models:[{id,label}] }，取不到自动退回输入框 */
   optionsEndpoint?: string
 }
 
 export interface AgentChatPanelHandle {
-  /** 把一段文字填进输入框（业务区点某一行时用） */
   prefill(text: string): void
   send(text: string): void
 }
 
 export interface AgentChatPanelProps {
   title?: string
-  /** 空状态里那句"这个助手能做什么"，用业务语言写 */
   intro: string
-  /** 空状态给的可点建议，别让用户对着空输入框发呆 */
   suggestions?: string[]
   settingsHint: string
   settingsFields: ChatPanelField[]
-  /** 多一个"重开一段对话"按钮（智能体会话卡住时用得上） */
   resettable?: boolean
   endpoints?: { settings?: string; test?: string; chat?: string; reset?: string; bladeLogin?: string }
-  /** 发消息时的请求体，默认 { message }；模式一要带整段历史就覆盖它 */
   buildChatBody?: (text: string, history: ChatMessage[]) => unknown
   ref?: Ref<AgentChatPanelHandle>
 }
@@ -61,7 +53,6 @@ interface SettingsResponse {
   authMode?: "blade" | "custom"
   baseUrl?: string
   model?: string
-  /** 后端配了 Blade 登录才有值 */
   bladeLogin?: { baseUrl: string } | null
   [key: string]: unknown
 }
@@ -80,7 +71,6 @@ interface Turn {
   steps?: Step[]
   streaming?: boolean
   error?: string
-  /** 失败时用它重发 */
   source?: string
 }
 
@@ -173,7 +163,6 @@ const CSS = `
 .bacp-tip{margin:8px 2px 0;font-size:11.5px;color:var(--bacp-faint)}
 `
 
-// 样式随组件走，copy 一个文件就够；重复挂载只注入一次
 function useStyleOnce() {
   useEffect(() => {
     if (document.getElementById(STYLE_ID)) return
@@ -184,14 +173,7 @@ function useStyleOnce() {
   }, [])
 }
 
-/**
- * 弹窗走 Blade 授权页拿一次性 code，交给后端换 Key。
- * 协议对齐 server/routes/sdk_auth.py：authorize 弹窗 → postMessage 回 code → 后端兑换 PAT。
- * 浏览器只经手 code，密钥全程不进前端。
- */
 async function loginWithBlade(baseUrl: string, endpoint: string): Promise<void> {
-  // 不要用 crypto.randomUUID：应用常常跑在 http + 局域网 IP 上，那不是安全上下文，
-  // randomUUID 直接不存在。getRandomValues 在非安全上下文也有。
   const bytes = new Uint8Array(24)
   crypto.getRandomValues(bytes)
   const state = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")
@@ -206,8 +188,6 @@ async function loginWithBlade(baseUrl: string, endpoint: string): Promise<void> 
   const expectedOrigin = new URL(baseUrl).origin
   const code = await new Promise<string>((resolve, reject) => {
     const timer = setTimeout(() => finish(new Error("登录超时，请重试")), 5 * 60 * 1000)
-    // 回调页是 postMessage 之后才自己关窗的，消息可能还在路上；立刻判失败会把
-    // 成功的登录报成"窗口已关闭"。SDK 里有同样的回归测试，这里照它留一拍缓冲。
     let closeTimer: ReturnType<typeof setTimeout> | undefined
     const watch = setInterval(() => {
       if (!popup.closed || closeTimer !== undefined) return
@@ -222,7 +202,6 @@ async function loginWithBlade(baseUrl: string, endpoint: string): Promise<void> 
       else resolve(value as string)
     }
     function onMessage(event: MessageEvent) {
-      // 回调页在后端域名下，只信任来自它、且 state 匹配的消息
       if (event.origin !== expectedOrigin) return
       const data = event.data as {
         type?: string
@@ -285,7 +264,6 @@ export function AgentChatPanel({
   const logRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const nextId = useRef(1)
-  // 历史给 buildChatBody 用；组件自身不假设后端要不要它
   const historyRef = useRef<ChatMessage[]>([])
 
   const scrollDown = useCallback(() => {
@@ -296,12 +274,10 @@ export function AgentChatPanel({
   const call = useCallback(async (url: string, init?: RequestInit) => {
     const resp = await fetch(url, init)
     const data = await resp.json()
-    // 失败时显示后端给的真实原因，不要换成一句"暂时无法使用"
     if (!resp.ok) throw new Error(data.error || `请求失败（${resp.status}）`)
     return data
   }, [])
 
-  // 登录成功后也要再读一次，否则界面还停在"尚未配置"，用户看不出到底配了什么
   const refreshSettings = useCallback(async () => {
     const s: SettingsResponse = await call(api.settings)
     const next: Record<string, string> = {}
@@ -314,14 +290,12 @@ export function AgentChatPanel({
     setMasks(nextMasks)
     setBlade(s.bladeLogin ?? null)
     setAuthMode(s.authMode ?? "custom")
-    // 有候选列表的字段（比如模型）顺便拉一次，让用户从列表里选而不是手打
     for (const f of settingsFields) {
       if (!f.optionsEndpoint) continue
       try {
         const list = await call(f.optionsEndpoint)
         setOptions((prev) => ({ ...prev, [f.id]: list.models ?? [] }))
       } catch {
-        // 拉不到就保持输入框
       }
     }
     return s
@@ -344,7 +318,6 @@ export function AgentChatPanel({
         setSettingsOpen(true)
       }
     })()
-    // 只在挂载时读一次
   }, [])
 
   const send = useCallback(
@@ -375,7 +348,6 @@ export function AgentChatPanel({
             buildChatBody ? buildChatBody(content, historyRef.current) : { message: content },
           ),
         })
-        // 还没进入流式就失败的，按普通 JSON 错误处理
         if (!resp.ok) throw new Error((await resp.json()).error || `请求失败（${resp.status}）`)
 
         const reader = resp.body!.getReader()
@@ -390,7 +362,6 @@ export function AgentChatPanel({
           for (const block of blocks) {
             const event = block.match(/^event: (.+)$/m)?.[1]
             const data = JSON.parse(block.match(/^data: (.+)$/m)?.[1] ?? "{}")
-            // 流已经开始才出错，只能靠事件告诉前端；不要静默收场装作答完了
             if (event === "failed") throw new Error(data.error)
             if (event === "delta") {
               answer += data.text
@@ -430,7 +401,6 @@ export function AgentChatPanel({
         historyRef.current = [...historyRef.current, { role: "assistant", content: answer }]
         patch((t) => ({ ...t, streaming: false }))
       } catch (err) {
-        // 失败的这轮不进历史，否则下一轮会把半截回答当成事实
         historyRef.current = historyRef.current.slice(0, -1)
         setStatus({ text: "出错了", state: "bad" })
         patch((t) => ({ ...t, streaming: false, error: (err as Error).message }))
@@ -515,7 +485,6 @@ export function AgentChatPanel({
         <div className="bacp-panel">
           <p className="bacp-hint">{settingsHint}</p>
 
-          {/* 默认这条路：点一下登录，Key 自动配好，用户一个字不用填 */}
           {blade && (
             <div className="bacp-login">
               <button
@@ -525,10 +494,7 @@ export function AgentChatPanel({
                   setSettingsMsg({ text: "正在打开登录页…" })
                   try {
                     await loginWithBlade(blade.baseUrl, api.bladeLogin)
-                    // 立刻回读，把地址、模型和掩码显示出来——否则界面仍是"尚未配置"
                     const s = await refreshSettings()
-                    // 登录成功不等于配齐了：拿到了密钥但没取到模型时仍然发不出消息，
-                    // 这时候显示"已连接"会让用户对着一个必然失败的输入框
                     if (s.configured) {
                       setSettingsMsg({
                         text: `已用 Blade 账号配好：${s.baseUrl ?? ""} · ${s.model ?? ""}`,
@@ -655,7 +621,6 @@ export function AgentChatPanel({
                   复制
                 </button>
                 {turn.error && (
-                  // 失败必须能一键再来，让用户对着红字干瞪眼是最不友好的
                   <button
                     type="button"
                     onClick={() => {

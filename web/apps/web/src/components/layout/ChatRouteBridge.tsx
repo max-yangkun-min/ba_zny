@@ -31,7 +31,6 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true }: 
   const isMobile = useIsMobile()
   const renderMode = useRenderModeStore((state) => state.renderMode)
   const [isReady, setIsReady] = useState(false)
-  // 最近一次真正显示出来的会话，切换期间用来保留原内容。
   const displayedSessionIdRef = useRef<string | null>(null)
   const [location, navigate] = useLocation()
   useOpenSessionFileQuery(sessionId)
@@ -78,13 +77,11 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true }: 
         if (!redirectSolutionSessions || !solutionId || isGeneralChatSolutionId(solutionId)) {
           return false
         }
-        // 把 /chat/<id> 改写成它的规范地址：中间路径不计 PV，只计最终落地页。
         markHopNavigation(location)
         navigate(`/sol/${solutionRouteSegment(solutionId)}/sess/${sessionId}${window.location.search}`)
         return true
       }
 
-      // 已加载的列表行或详情缓存里有这个会话（例如刚新建、从侧栏点进来）就不再请求详情。
       const existingSession = findCachedSession(sessionId)
       if (routeSolutionSession(existingSession?.solution_id)) {
         return
@@ -93,7 +90,6 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true }: 
 
       if (!hasSession) {
         try {
-          // 取到的详情写进会话缓存；随后 setActiveSession 触发的会话 bootstrap 复用这一份，不再重复请求。
           const sessionDetail = await fetchSessionDetail(sessionId)
           if (sessionDetail && !cancelled) {
             if (routeSolutionSession(sessionDetail.solution_id)) {
@@ -189,7 +185,6 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true }: 
           bridgeStore.addSendRequest(sessionId)
         }
       } catch {
-        // ignore parse error
       }
     }
 
@@ -202,8 +197,6 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true }: 
   if (targetReady) {
     displayedSessionIdRef.current = sessionId
   }
-  // 切换会话时，目标会话就绪前继续显示当前已显示的会话（外壳与原内容都不动），就绪后
-  // 一次换过去；没有已显示的会话（从首页进入、深链首次打开）才显示骨架（外壳内只占主区）。
   const shownSessionId = targetReady
     ? sessionId
     : displayedSessionIdRef.current !== null && displayedSessionIdRef.current === activeSessionId
@@ -213,9 +206,5 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true }: 
     return <PageLoadingSkeleton label="正在加载会话" />
   }
 
-  // 路由是否需要把 Solution 会话改写到 /sol/...，和最终采用哪套移动布局是两件事。
-  // DefaultLayout 会关闭重定向，但在手机上仍应使用键盘感知的 MobileShell。
-  // 以会话为 key：每个会话的聊天列与文件区各自一份组件状态，换会话时整体重建，
-  // 不把上一个会话的展开目录、预览页签带过去（外壳在路由外层，不受影响）。
   return isMobile ? <MobileChatPage key={shownSessionId} /> : <AppShell key={shownSessionId} />
 }

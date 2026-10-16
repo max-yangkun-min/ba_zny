@@ -21,14 +21,10 @@ ALLOWED_LAYOUT_TYPES = frozenset(
         "skill-editor",
         "solution-app",
         "custom",
-        # Legacy / internal editor layouts.
         "solution-editor",
         "solution-editor2",
     }
 )
-# 已下线的布局（#3059）：前端不再有对应界面。已有 Solution 仍可能声明它们，
-# 解析时按 default 处理并记警告，不报错——报错会让用户生成的 Solution 打不开。
-# Go 侧 ba/internal/server/solution_snapshot.go 的 removedSolutionLayoutTypes 与此保持一致。
 REMOVED_LAYOUT_TYPES = frozenset({"blade-coa", "chat-preview", "chat-only"})
 ALLOWED_INITIAL_MODES = frozenset({"planning", "executing"})
 
@@ -84,8 +80,6 @@ def _load_ui_config(solution_dir: Path) -> dict[str, Any] | None:
     ui_json_path = solution_dir / "ui.json"
     if not ui_json_path.is_file():
         return None
-    # 读不到文件是环境问题,不是方案包写错了。和上面读 solution.yaml 一样让 OSError 原样
-    # 抛出去,调用方才能把它当成服务端故障而不是内容错误。
     source = ui_json_path.read_text(encoding="utf-8")
     try:
         data = json.loads(source)

@@ -259,7 +259,6 @@ def _metadata_built_at(metadata_path: Path) -> float:
 
 
 def _read_export_name(layout_dir: Path) -> str:
-    # V1 固定导出名。保留函数边界，后续可解析 layoutManifest。
     return "SolutionLayout"
 
 

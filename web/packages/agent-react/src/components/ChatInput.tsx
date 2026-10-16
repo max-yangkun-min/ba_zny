@@ -3,32 +3,18 @@ import { useRef, useState, type CSSProperties, type KeyboardEvent } from "react"
 import { cn } from "../lib/utils"
 
 interface Props {
-  /** 受控输入内容（由 ChatView 持有，便于 attach/insertText 注入）。 */
   value: string
   onValueChange: (value: string) => void
   onSend: (text: string) => boolean | Promise<boolean>
   onStop: () => void
   isStreaming: boolean
   isStopping?: boolean
-  /**
-   * 宿主是否渲染了队列面板。没有面板时不给"运行中提交"入口：消息进了队列却看不见，
-   * 比明确提示用户等一等更糟。ChatSurface 按 queuePanel 是否存在传入。
-   */
   queueWhileRunning?: boolean
-  /**
-   * 上方紧贴着一个比自己窄的面板（队列面板）时置 true：上两角改直角。
-   *
-   * 面板比输入框窄一圈，输入框上角留圆弧的话，那两段弧会从面板两侧露出来，
-   * 看着就是两个尖角。跟内置 Web 的 ChatInput 是同一个判据。
-   */
   mergesWithPanelAbove?: boolean
   placeholder?: string
   className?: string
-  /** 输入框卡片（`.blade-chat-input-inner`）：边框、圆角、底色在这里。 */
   innerClassName?: string
-  /** 文本输入框（`.blade-chat-textarea`）。 */
   textareaClassName?: string
-  /** 右侧按钮组（`.blade-chat-input-toolbar`）。 */
   toolbarClassName?: string
   queueKey?: string
   hasAttachments?: boolean
@@ -42,8 +28,6 @@ interface ChatInputKeyboardEvent {
   keyCode?: number
 }
 
-// Keep these predicates in sync with apps/web/src/agent/components/chat/input-keyboard.ts.
-// They intentionally stay local to this package so the SDK remains independently buildable.
 function isImeCompositionKey(event: ChatInputKeyboardEvent): boolean {
   return event.isComposing || event.keyCode === 229
 }
@@ -84,7 +68,6 @@ export function ChatInput({
   const sending = useRef(false)
   const [isSending, setIsSending] = useState(false)
   void queueKey
-  // 运行中提交交给服务端排队：只有宿主有队列面板、且带附件时不能排队（队列条目只存正文）。
   const canSend =
     !isSending &&
     (trimmed.length > 0 || hasAttachments) &&
@@ -108,7 +91,6 @@ export function ChatInput({
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     onKeyDown?.(event)
     if (event.defaultPrevented) return
-    // 输入法组合中回车用于选字，不能触发发送。
     if (shouldSubmitChatInput({
       key: event.key,
       shiftKey: event.shiftKey,
@@ -122,10 +104,6 @@ export function ChatInput({
 
   return (
     <div
-      // 上边框只由 style.css 的 `.blade-chat-input { border-top: var(--blade-chat-input-top-border, …) }`
-      // 给，元素上不能再挂 `border-t` 这类工具类：工具类在 utilities 层，会压过那条规则，
-      // 接入方覆盖 --blade-chat-input-top-border 就看不到效果（#3080）。占位时收起上边框
-      // 也走同一个变量（内联声明优先级最高）。
       style={
         mergesWithPanelAbove
           ? ({ "--blade-chat-input-top-border": "0" } as CSSProperties)
@@ -140,8 +118,6 @@ export function ChatInput({
         className,
       )}
     >
-      {/* 上方有队列面板时，上两角改直角并与面板同宽收口；圆角取 1.375rem(22px)
-          与面板卡片的 rounded-t-[22px] 对齐，两者才是同一条轮廓。 */}
       <div
         part="input-inner"
         className={cn(
@@ -155,7 +131,6 @@ export function ChatInput({
           onChange={(event) => onValueChange(event.target.value)}
           onKeyDown={handleKeyDown}
           onInput={(event) => {
-            // 内容驱动的高度自适应：先复位再按 scrollHeight 撑开，上限约 8 行
             const el = event.currentTarget
             el.style.height = "auto"
             el.style.height = `${Math.min(el.scrollHeight, 192)}px`
@@ -169,8 +144,6 @@ export function ChatInput({
             textareaClassName,
           )}
         />
-        {/* 发送/停止按钮的容器。它只是给这一组按钮一个锚点，多包一层不改变布局：
-            外层 items-end 对齐的仍是 32px 高的按钮，内外两层 gap 都是 0.5rem。 */}
         <div part="input-toolbar" className={cn("blade-chat-input-toolbar flex shrink-0 items-center gap-2", toolbarClassName)}>
           {isStreaming ? (
             <>

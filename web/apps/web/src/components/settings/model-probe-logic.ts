@@ -1,7 +1,5 @@
 import type { ApplyProbeRequest, ProbeReport } from "@/agent"
 
-// 自动检测的纯逻辑：判定何时显示进度、如何把检测结果变成表单建议与写回请求。
-// 组件在 ModelProbeReport.tsx，证据展示在 ModelProbeEvidence.tsx。
 
 export function probeReportMatchesModel(
   report: ProbeReport | null,
@@ -33,7 +31,6 @@ export interface ProbeCurrentValues {
   reasoningEffortMap: Record<string, string | null>
 }
 
-/** 勾选的建议只写入左侧表单草稿，由页面顶部的“保存”统一持久化。 */
 export interface ProbeDraftPatch {
   dialect?: string
   maxTokensField?: string

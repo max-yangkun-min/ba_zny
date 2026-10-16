@@ -21,7 +21,6 @@ interface MemoryCreateDialogProps {
 
 type MemoryScope = "user" | "biz_role" | "skill_comment"
 
-// 与同弹窗里的输入框同尺寸：38px 高、圆角、卡片底，聚焦只变边框色。
 const SELECT_TRIGGER_CLASS =
   "!h-[38px] w-full rounded-lg border-border bg-card px-3 text-sm text-foreground focus:border-ring focus-visible:ring-0 dark:bg-card dark:hover:bg-card"
 
@@ -99,12 +98,9 @@ export function MemoryCreateDialog({
         closeDialog()
       }}
     >
-      {/* 弹窗高度封顶、表单区自己滚：窗口矮或表单变长时，底部的取消/保存不能被裁掉。 */}
       <DialogContent
         showCloseButton={false}
         className="flex max-h-[calc(100vh-2rem)] w-full max-w-md flex-col gap-0 overflow-hidden p-0"
-        // 之前手写的遮罩本来就没接点击外部/Esc 关闭，只能靠显式按钮——填到一半的
-        // 记忆内容不该被意外关闭丢掉。
         onEscapeKeyDown={(event) => event.preventDefault()}
         onPointerDownOutside={(event) => event.preventDefault()}
       >

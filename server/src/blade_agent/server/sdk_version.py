@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import os
 
-#: `GET /api/version` 报告的 SDK 断点，仅供接入方自查，Server 不再据此拒绝连接。
 MIN_SDK_VERSION = "1.1.1"
 
 def server_version() -> str:

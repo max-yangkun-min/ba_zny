@@ -52,8 +52,6 @@ _SCOPE_ORDER = {
     "solution-role": 2,
     "workspace": 3,
 }
-# 按变化速度分组：Solution 与角色说明在会话建立时定下（中变化），
-# 用户的 home 与项目内说明随时可能被改写（快变化）。
 _SCOPE_GROUPS: dict[str, tuple[str, ...]] = {
     "solution": ("solution", "solution-role"),
     "home": ("home",),
@@ -124,8 +122,6 @@ def build_instruction_inputs(
             and getattr(provider, "CONTAINER_SESSION_DIR", "")
         ):
             shared_roots.insert(0, (str(Path(provider.CONTAINER_SESSION_DIR).parent), provider.root.parent))
-        # Only the server-owned shared HOME maps to host files. Container-only
-        # directories never turn into arbitrary host paths or start a sandbox.
         def shared_path(value: str) -> Path | None:
             expanded = _expand_runtime_home(value, runtime_home)
             for visible, source in shared_roots:
@@ -236,10 +232,7 @@ class _LoadedInstructions:
 
     blocks: tuple[InstructionBlock, ...] = ()
     diagnostics: tuple[Any, ...] = ()
-    # Discovery failures belong to their source scopes; shared_error is reserved
-    # for failures of the final rendering shared by all instruction atoms.
     shared_error: str | None = None
-    # 单份文件读失败或模板渲染失败可以按 scope 归因，只影响所属的那个原子。
     scope_errors: dict[str, str] = field(default_factory=dict)
 
 
@@ -296,9 +289,6 @@ async def _load_instructions(context: AssembleContext) -> _LoadedInstructions:
         try:
             solution_body = render_solution_instruction_body(context)
         except Exception:
-            # 角色模板渲染失败只影响方案说明。提前 return 会把已经读好的 home 和
-            # workspace 文档一起丢掉，它们的原子会看到空内容返回 Absent，
-            # 于是用户的全局说明和项目说明被标成 removed——反而比不修更糟。
             role_render_errors["solution-role"] = "agent-instructions-render-failed"
             solution_body = ""
         if solution_body.strip():
@@ -435,7 +425,6 @@ async def _render_instruction_group(
             return Unavailable(error_code=error_code)
 
     blocks = [block for block in loaded.blocks if block.scope in scopes]
-    # 诊断按 scope 全量带上，包括没被采纳的——UI 靠它显示哪个文件被拒绝、为什么。
     sources = [
         _display_source(item) for item in loaded.diagnostics if item.scope in scopes
     ]
@@ -448,8 +437,6 @@ async def _render_instruction_group(
             source=ContextSource(
                 kind="agent-instructions",
                 form="instructions",
-                # 旧 workspace key 曾混入项目指令。新 key 让纯工作区快照拥有
-                # 独立身份；旁边的迁移 contribution 负责有条件撤回旧快照。
                 key="workspace-files" if group == "workspace" else group,
             ),
             display={
@@ -685,8 +672,6 @@ def _without_empty_documents(
 
 
 def register_prompt_sections(registry: PromptRegistry) -> None:
-    # Solution 说明在会话建立时定下（中变化）；用户的 home 与项目说明
-    # 随时可能被改写（快变化），所以分处两个号段。
     registry.context(
         name="agent-instructions-solution",
         order=350,

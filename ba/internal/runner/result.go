@@ -6,8 +6,6 @@ import (
 	"time"
 )
 
-// completeOutcome preserves the fields used by process-local callers. Read the
-// run's own records, including steps produced before a planned handoff.
 func completeOutcome(entries []sessions.Entry, runID string, outcome sessions.RunOutcome, now time.Time) sessions.RunOutcome {
 	active := false
 	for _, entry := range entries {

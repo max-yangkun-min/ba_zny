@@ -48,10 +48,8 @@ interface SkillSection {
   rawContent: string
 }
 
-// Section category types
 type SectionCategory = "purpose" | "steps" | "warnings" | "prerequisites" | "tools" | "generic"
 
-// Keywords to categorize sections
 const SECTION_KEYWORDS: Record<SectionCategory, string[]> = {
   purpose: ["目的", "目标", "简介", "概述", "介绍", "说明", "何时使用"],
   steps: ["步骤", "流程", "执行", "操作", "过程", "方法"],
@@ -61,7 +59,6 @@ const SECTION_KEYWORDS: Record<SectionCategory, string[]> = {
   generic: [],
 }
 
-// Categorize a section by its title
 function categorizeSection(title: string): SectionCategory {
   const normalizedTitle = title.trim()
   for (const [category, keywords] of Object.entries(SECTION_KEYWORDS)) {
@@ -75,7 +72,6 @@ function categorizeSection(title: string): SectionCategory {
   return "generic"
 }
 
-// Get icon and color for category
 function getCategoryStyle(category: SectionCategory) {
   switch (category) {
     case "purpose":
@@ -97,7 +93,6 @@ function getCategoryStyle(category: SectionCategory) {
   }
 }
 
-// Parse markdown content into sections with subsections
 function parseSkillMarkdown(rawContent: string): {
   name: string
   description: string
@@ -113,7 +108,6 @@ function parseSkillMarkdown(rawContent: string): {
     sections: [],
   }
 
-  // Parse YAML header
   let content = rawContent
   if (rawContent.startsWith("---")) {
     const endIndex = rawContent.indexOf("---", 3)
@@ -127,7 +121,6 @@ function parseSkillMarkdown(rawContent: string): {
     }
   }
 
-  // Parse sections by ## headers
   const sectionRegex = /^##\s+(.+)$/gm
   const sectionMatches: Array<{ title: string; start: number; end: number }> = []
   for (const match of content.matchAll(sectionRegex)) {
@@ -138,7 +131,6 @@ function parseSkillMarkdown(rawContent: string): {
     const nextStart = i < sectionMatches.length - 1 ? sectionMatches[i + 1].start : content.length
     const sectionContent = content.slice(m.end, nextStart).trim()
 
-    // Parse subsections by ### headers within this section
     const subsectionRegex = /^###\s+(.+)$/gm
     const subsectionMatches: Array<{ title: string; start: number; end: number }> = []
     for (const subMatch of sectionContent.matchAll(subsectionRegex)) {
@@ -149,7 +141,6 @@ function parseSkillMarkdown(rawContent: string): {
     let mainContent: string[] = []
 
     if (subsectionMatches.length > 0) {
-      // Content before first subsection
       const beforeFirst = sectionContent.slice(0, subsectionMatches[0].start).trim()
       if (beforeFirst) {
         mainContent = beforeFirst
@@ -158,7 +149,6 @@ function parseSkillMarkdown(rawContent: string): {
           .filter((l) => l.length > 0)
       }
 
-      // Parse each subsection
       subsectionMatches.forEach((sub, j) => {
         const subNextStart = j < subsectionMatches.length - 1 ? subsectionMatches[j + 1].start : sectionContent.length
         const subContent = sectionContent.slice(sub.end, subNextStart).trim()
@@ -173,7 +163,6 @@ function parseSkillMarkdown(rawContent: string): {
         })
       })
     } else {
-      // No subsections, all content is main content
       mainContent = sectionContent
         .split("\n")
         .map((l) => l.trim())
@@ -191,7 +180,6 @@ function parseSkillMarkdown(rawContent: string): {
   return result
 }
 
-// Get icon for resource type
 function getResourceIcon(item: ResourceItem) {
   const filename = item._filename || ""
   const subtype = item.subtype || ""
@@ -214,7 +202,6 @@ function getResourceIcon(item: ResourceItem) {
   return <Settings size={16} />
 }
 
-// Get color for resource type
 function getResourceColor(_item: ResourceItem, index: number) {
   const colors = [
     "border-blue-500 text-blue-400",
@@ -226,7 +213,6 @@ function getResourceColor(_item: ResourceItem, index: number) {
   return colors[index % colors.length]
 }
 
-// Get display name for resource
 function getResourceName(item: ResourceItem) {
   if (item.name) return item.name
   if (item.id) return item.id
@@ -252,7 +238,6 @@ function InlineMarkdown({ text }: { text: string }) {
   )
 }
 
-// Render content lines (list items or plain text)
 
 function ContentLines({ lines, category }: { lines: string[]; category: SectionCategory }) {
   if (lines.length === 0) return null
@@ -260,7 +245,6 @@ function ContentLines({ lines, category }: { lines: string[]; category: SectionC
   const hasListItems = lines.some((l) => /^[-*]\s/.test(l))
   const hasNumberedItems = lines.some((l) => /^\d+\.\s/.test(l))
 
-  // For warnings/prerequisites, render with colored indicators
   if (category === "warnings" || category === "prerequisites") {
     const items = hasListItems
       ? lines.filter((l) => /^[-*]\s/.test(l))
@@ -290,7 +274,6 @@ function ContentLines({ lines, category }: { lines: string[]; category: SectionC
     )
   }
 
-  // For list items, render as bullet points
   if (hasListItems || hasNumberedItems) {
     const items = lines.filter((l) => /^[-*\d.]\s/.test(l))
     return (
@@ -310,7 +293,6 @@ function ContentLines({ lines, category }: { lines: string[]; category: SectionC
     )
   }
 
-  // Plain text
   return (
     <p className="text-xs leading-relaxed text-muted-foreground">
       <InlineMarkdown text={lines.join(" ")} />
@@ -318,15 +300,11 @@ function ContentLines({ lines, category }: { lines: string[]; category: SectionC
   )
 }
 
-// Render section content based on its type
 function SectionContent({ section, category }: { section: SkillSection; category: SectionCategory }) {
   const { content, subsections, rawContent } = section
 
-  // If section contains a fenced mermaid code block, render diagram alongside surrounding text
   if (/^```mermaid\s*$/m.test(rawContent)) {
     const parts = rawContent.split(/```mermaid\s*\n([\s\S]*?)```/)
-    // Keep paragraphs, links and inline formatting around the diagram intact.
-    // ContentLines drops non-list lines whenever the same block has a list.
     return (
       <div className="space-y-2">
         {parts.map((part, i) =>
@@ -345,29 +323,23 @@ function SectionContent({ section, category }: { section: SkillSection; category
     )
   }
 
-  // If has subsections, handle specially based on category
   if (subsections.length > 0) {
-    // Steps category with subsections: render as flow diagram
     if (category === "steps") {
       return (
         <div className="space-y-3">
-          {/* Main content if any */}
           {content.length > 0 && (
             <ContentLines lines={content} category={category} />
           )}
-          {/* Steps flow */}
           <div className="flex flex-wrap items-center gap-2">
             <div className="rounded-full bg-purple-500/30 px-3 py-1 text-xs text-purple-300">
               开始
             </div>
             {subsections.map((sub, i) => {
-              // Extract step name from title like "步骤 1：创建射击任务" -> "创建射击任务"
               let stepName = sub.title
               const colonIdx = Math.max(stepName.indexOf("："), stepName.indexOf(":"))
               if (colonIdx > 0) {
                 stepName = stepName.slice(colonIdx + 1).trim()
               }
-              // Shorten if too long
               if (stepName.length > 10) {
                 stepName = `${stepName.slice(0, 10)}...`
               }
@@ -392,20 +364,15 @@ function SectionContent({ section, category }: { section: SkillSection; category
       )
     }
 
-    // Tools category with subsections: render as tool cards
     if (category === "tools") {
       return (
         <div className="space-y-3">
-          {/* Main content if any */}
           {content.length > 0 && (
             <ContentLines lines={content} category={category} />
           )}
-          {/* Tool cards */}
           <div className="grid gap-2">
             {subsections.map((sub, i) => {
-              // Tool name is the title (may include params like "check_status(task_id: str)")
               const toolName = sub.title
-              // Description is the content
               const description = sub.content.join(" ").slice(0, 100) + (sub.content.join(" ").length > 100 ? "..." : "")
               return (
                 <div
@@ -427,14 +394,11 @@ function SectionContent({ section, category }: { section: SkillSection; category
       )
     }
 
-    // Generic subsections: render with titles
     return (
       <div className="space-y-3">
-        {/* Main content if any */}
         {content.length > 0 && (
           <ContentLines lines={content} category={category} />
         )}
-        {/* Subsections */}
         {subsections.map((sub, i) => (
           <div key={i} className="border-l-2 border-border pl-3">
             <h4 className="mb-1 text-xs font-medium text-foreground">{sub.title}</h4>
@@ -445,11 +409,9 @@ function SectionContent({ section, category }: { section: SkillSection; category
     )
   }
 
-  // No subsections - check content type
   const hasListItems = content.some((l) => /^[-*]\s/.test(l))
   const hasNumberedItems = content.some((l) => /^\d+\.\s/.test(l))
 
-  // For steps category with numbered items (no subsections), render as flow
   if (category === "steps" && hasNumberedItems) {
     const numberedItems = content.filter((l) => /^\d+\.\s/.test(l))
     return (
@@ -484,7 +446,6 @@ function SectionContent({ section, category }: { section: SkillSection; category
     )
   }
 
-  // For tools category, render as tool badges
   if (category === "tools") {
     const toolItems = hasListItems
       ? content.filter((l) => /^[-*]\s/.test(l))
@@ -496,7 +457,6 @@ function SectionContent({ section, category }: { section: SkillSection; category
       <div className="flex flex-wrap gap-2">
         {toolItems.map((line, i) => {
           const text = line.replace(/^[-*\d.]\s*/, "").replace(/\*\*/g, "").trim()
-          // Extract tool name (before colon)
           const toolName = text.includes(":")
             ? text.split(":")[0].trim()
             : text.includes("：")
@@ -516,7 +476,6 @@ function SectionContent({ section, category }: { section: SkillSection; category
     )
   }
 
-  // Default: use ContentLines
   return <ContentLines lines={content} category={category} />
 }
 
@@ -525,7 +484,6 @@ export function SkillVisualization({
   hideResources = false,
   allowCanvasWheel = false,
 }: SkillVisualizationProps) {
-  // SKILL.md 与编辑器共用一份缓存（见 lib/session-file-query.ts）
   const { data: skillContent, isLoading: contentLoading } = useQuery(
     sessionFileTextQueryOptions(sessionId, SKILL_MD_PATH),
   )
@@ -557,9 +515,7 @@ export function SkillVisualization({
 
   return (
     <div className="flex h-full min-h-0 overflow-auto p-4">
-      {/* Left main content */}
       <div className="flex-1 pr-4">
-        {/* Header */}
         <div className="mb-4 flex items-center gap-3">
           <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-purple-500/20 text-purple-400">
             <FileText size={16} />
@@ -577,7 +533,6 @@ export function SkillVisualization({
           </div>
         </div>
 
-        {/* Sections */}
         <div className="space-y-4">
           {parsed.sections.length > 0 ? (
             parsed.sections.map((section, index) => {
@@ -607,10 +562,8 @@ export function SkillVisualization({
         </div>
       </div>
 
-      {/* Right sidebar - Tools & Resources */}
       {!hideResources && (
         <div className="w-56 shrink-0 space-y-4">
-          {/* Embedded Tools Section */}
           {skillInfo?.tools_by_skill && skillInfo.tools_by_skill.length > 0 && (
             <div>
               <div className="mb-2 flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-muted-foreground">
@@ -657,7 +610,6 @@ export function SkillVisualization({
             </div>
           )}
 
-          {/* Resources Section */}
           <div>
             <div className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
               关联资源

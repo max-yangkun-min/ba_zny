@@ -17,19 +17,11 @@ import yaml
 log = logging.getLogger(__name__)
 
 
-# 关系图谱用的 skill 提取辅助函数。
-# 设计目标：在不真正 import tools.py 的前提下（避免副作用）拿到尽可能多的元数据，
-# 让前端的技能卡片和详情面板有足够信息可展示。
-
 _FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n(.*)$", re.DOTALL)
-# 工作区里有些老 SKILL.md 没写 `---` 分隔符，直接以 `name: ...` 起头。
-# 这种格式这里兜底解析：取开头连续若干行 `key: value`（允许嵌套/列表），
-# 直到遇到空行或 `## ` 标题为止。
 _FRONTMATTER_LOOSE_RE = re.compile(r"^([A-Za-z_][\w\-]*\s*:[^\n]*(?:\n[ \t]+[^\n]*)*)", re.MULTILINE)
 _MERMAID_FENCE_RE = re.compile(r"```mermaid\s*\n(.*?)\n```", re.DOTALL)
 _H2_SECTION_RE = re.compile(r"^##\s+(.+?)\s*$", re.MULTILINE)
 
-# 段落标题归一化映射：不同技能模板用的标题略有差异，统一成查询 key
 _SECTION_ALIASES = {
     "何时使用": "when_to_use",
     "使用场景": "when_to_use",
@@ -46,7 +38,6 @@ _SECTION_ALIASES = {
     "验证方式": "verification",
 }
 
-# AST 提取 tools.py 时跳过这些「被注入」的形参（由 runtime 注入，LLM 看不见）
 _INJECTED_PARAM_NAMES = {"session_dir", "self", "cls"}
 
 
@@ -67,7 +58,6 @@ def split_frontmatter(content: str) -> tuple[dict[str, Any], str]:
         if isinstance(data, dict):
             return data, match.group(2)
 
-    # 宽松兜底：开头第一行是 `key: value` 时，扫连续 key-value 块当 frontmatter。
     if not content or content[0] not in ("a", "b", "c", "d", "e", "f", "g", "h", "i",
                                           "j", "k", "l", "m", "n", "o", "p", "q", "r",
                                           "s", "t", "u", "v", "w", "x", "y", "z",
@@ -88,22 +78,18 @@ def split_frontmatter(content: str) -> tuple[dict[str, Any], str]:
         if i == 0:
             front_lines.append(line)
             continue
-        # 续行（以空格/tab 开头）算作上一条 key 的值
         if stripped == "" or line.startswith((" ", "\t")):
             if stripped == "":
                 body_start = i
                 break
             front_lines.append(line)
             continue
-        # 遇到 `## ` 标题就停
         if stripped.startswith("## "):
             body_start = i
             break
-        # 遇到下一个 `key: value` 算新的 frontmatter 条目
         if re.match(r"^[A-Za-z_][\w\-]*\s*:", line):
             front_lines.append(line)
             continue
-        # 其他非 key-value、非空、非缩进、非标题的内容 → 视为正文开始
         body_start = i
         break
     else:
@@ -137,7 +123,6 @@ def extract_sections(body: str) -> dict[str, str]:
             continue
         start = m.end()
         end = matches[i + 1].start() if i + 1 < len(matches) else len(body)
-        # 去掉相邻的代码块 fence 和首尾空行
         content = body[start:end].strip()
         sections[key] = content
     return sections
@@ -183,7 +168,6 @@ def extract_steps(body: str, frontmatter: dict[str, Any]) -> list[dict[str, Any]
         steps.sort(key=lambda x: x["n"])
         return steps
 
-    # 降级：先定位 workflow 段（如果存在），只在该段里扫编号
     workflow_section = find_workflow_section(body)
     scan_text = workflow_section if workflow_section is not None else body
 
@@ -197,12 +181,10 @@ def extract_steps(body: str, frontmatter: dict[str, Any]) -> list[dict[str, Any]
         except ValueError:
             continue
         label = m.group(2).strip()
-        # 跳过过长的行（可能是说明，不是步骤名）
         if len(label) > 200:
             label = label[:200] + "…"
         steps.append({"n": n, "label": label})
     steps.sort(key=lambda x: x["n"])
-    # 去重（同一编号多次出现只保留第一条）
     seen: set[int] = set()
     deduped = [s for s in steps if not (s["n"] in seen or seen.add(s["n"]))]
     return deduped
@@ -216,7 +198,6 @@ def find_workflow_section(body: str) -> str | None:
         idx = body.find(marker)
         if idx == -1:
             continue
-        # 段落到下一个 ## 开头为止
         start = idx + len(marker)
         rest = body[start:]
         next_h2 = re.search(r"^##\s+", rest, re.MULTILINE)
@@ -247,10 +228,8 @@ def extract_tools_from_tools_py(tools_py_path: Path) -> list[dict[str, Any]]:
         decorator_names: list[str] = []
         override_name: str | None = None
         for dec in node.decorator_list:
-            # @tool
             if isinstance(dec, ast.Name) and dec.id == "tool":
                 decorator_names.append("tool")
-            # @tool(...)
             elif isinstance(dec, ast.Call):
                 func = dec.func
                 func_name = None
@@ -260,20 +239,17 @@ def extract_tools_from_tools_py(tools_py_path: Path) -> list[dict[str, Any]]:
                     func_name = func.attr
                 if func_name == "tool":
                     decorator_names.append("tool")
-                    # 提取 name="xxx" / name='xxx'
                     for kw in dec.keywords:
                         if kw.arg == "name" and isinstance(kw.value, ast.Constant):
                             override_name = str(kw.value.value)
         if "tool" not in decorator_names:
             continue
 
-        # 描述：docstring 第一段
         description = ""
         docstring = ast.get_docstring(node)
         if docstring:
             description = docstring.strip().split("\n\n", 1)[0].strip()
 
-        # 参数：排除注入字段
         args = node.args
         param_names: list[str] = []
         for arg in list(args.args) + list(args.kwonlyargs):
@@ -324,7 +300,7 @@ def read_skill_origin(skill_dir: Path) -> tuple[str | None, str | None]:
                 origin = value
         except Exception:
             pass
-    return origin, None  # source_kind 由调用方结合 frontmatter 决定
+    return origin, None
 
 
 def extract_bladehub_metadata(skill_dir: Path) -> dict[str, Any]:
@@ -351,7 +327,6 @@ def extract_bladehub_metadata(skill_dir: Path) -> dict[str, Any]:
         "entry_file": "SKILL.md",
     }
 
-    # 1) metadata.json
     metadata_json = skill_dir / "metadata.json"
     if metadata_json.is_file():
         try:
@@ -372,14 +347,12 @@ def extract_bladehub_metadata(skill_dir: Path) -> dict[str, Any]:
                             "version": ver,
                             "created_at": str(v.get("created_at") or ""),
                         })
-                    # 按 created_at 倒序（最新的在前）
                     versions.sort(key=lambda x: x["created_at"], reverse=True)
                     out["versions"] = versions
                     out["version_count"] = len(versions)
         except Exception as exc:
             log.debug("failed to parse metadata.json in %s: %s", skill_dir.name, exc)
 
-    # 2) references/ 目录（递归收集所有文件，相对路径）
     references_dir = skill_dir / "references"
     if references_dir.is_dir():
         for f in sorted(references_dir.rglob("*")):
@@ -387,7 +360,6 @@ def extract_bladehub_metadata(skill_dir: Path) -> dict[str, Any]:
                 rel = f.relative_to(references_dir).as_posix()
                 out["references"].append(rel)
 
-    # 3) data/ 目录（递归收集，与 references 区别只在语义）
     data_dir = skill_dir / "data"
     if data_dir.is_dir():
         for f in sorted(data_dir.rglob("*")):
@@ -395,17 +367,14 @@ def extract_bladehub_metadata(skill_dir: Path) -> dict[str, Any]:
                 rel = f.relative_to(data_dir).as_posix()
                 out["data_files"].append(rel)
 
-    # 4) versions/ 目录
     versions_dir = skill_dir / "versions"
     if versions_dir.is_dir():
         out["has_versions_dir"] = True
 
-    # 5) 入口文件探测
     if (skill_dir / "COMMAND.md").is_file() and not (skill_dir / "SKILL.md").is_file():
         out["has_command_md"] = True
         out["entry_file"] = "COMMAND.md"
     elif (skill_dir / "COMMAND.md").is_file() and (skill_dir / "SKILL.md").is_file():
-        # 两者都有：COMMAND.md 优先（与 registry_download.py 行为一致）
         out["has_command_md"] = True
         out["entry_file"] = "COMMAND.md"
 
@@ -414,7 +383,6 @@ def extract_bladehub_metadata(skill_dir: Path) -> dict[str, Any]:
 
 def extract_bladehub_frontmatter(frontmatter: dict[str, Any]) -> dict[str, Any]:
     """从 frontmatter 里抠出 BladeHub 特有的字段（与默认规范不一样）。"""
-    # sandbox.type 可能是嵌套 dict 或平铺字符串
     sandbox_type: str | None = None
     sandbox_raw = frontmatter.get("sandbox")
     if isinstance(sandbox_raw, dict):
@@ -424,12 +392,10 @@ def extract_bladehub_frontmatter(frontmatter: dict[str, Any]) -> dict[str, Any]:
     elif isinstance(sandbox_raw, str) and sandbox_raw.strip():
         sandbox_type = sandbox_raw.strip()
     if not sandbox_type:
-        # 兼容旧的平铺 key
         flat = frontmatter.get("sandbox.type") or frontmatter.get("sandbox_type")
         if isinstance(flat, str) and flat.strip():
             sandbox_type = flat.strip()
 
-    # allowed-tools：数组或逗号/空格分隔的字符串都支持
     allowed_tools: list[str] = []
     raw_tools = frontmatter.get("allowed-tools") or frontmatter.get("allowed_tools")
     if isinstance(raw_tools, list):
@@ -437,7 +403,6 @@ def extract_bladehub_frontmatter(frontmatter: dict[str, Any]) -> dict[str, Any]:
             if isinstance(t, str) and t.strip():
                 allowed_tools.append(t.strip())
     elif isinstance(raw_tools, str):
-        # 逗号、分号或空白都当分隔符
         import re as _re
         allowed_tools = [s.strip() for s in _re.split(r"[,;\s]+", raw_tools) if s.strip()]
 
@@ -526,26 +491,21 @@ def build_skill_node(skill_dir: Path, skills_dir: Path) -> dict[str, Any] | None
         source = "local"
         source_label = "工作区"
 
-    # BladeHub 特有元数据：metadata.json / references / data / versions / COMMAND.md
     bladehub_meta = extract_bladehub_metadata(skill_dir)
     bladehub_fm = extract_bladehub_frontmatter(frontmatter)
 
     return {
-        # 标识
         "id": name,
         "dir": skill_dir.name,
         "name": name,
-        # 描述
         "description": description,
         "summary": summary,
-        # 数量徽标
         "tool_count": len(tools),
         "script_count": len(scripts),
         "resource_count": len(resources),
         "step_count": len(steps),
         "reference_count": len(bladehub_meta["references"]),
         "data_file_count": len(bladehub_meta["data_files"]),
-        # 状态
         "has_tools": bool(tools),
         "has_scripts": bool(scripts),
         "has_resources": bool(resources),
@@ -557,8 +517,7 @@ def build_skill_node(skill_dir: Path, skills_dir: Path) -> dict[str, Any] | None
         "is_builtin": is_builtin,
         "source": source,
         "source_label": source_label,
-        # 详情
-        "tools": tool_names,  # 兼容旧字段（纯名字列表）
+        "tools": tool_names,
         "tool_details": tools,
         "scripts": scripts,
         "skill_resources": resources,
@@ -567,7 +526,6 @@ def build_skill_node(skill_dir: Path, skills_dir: Path) -> dict[str, Any] | None
         "sections": sections,
         "origin_skill_id": origin_skill_id,
         "frontmatter_keys": sorted(str(k) for k in frontmatter.keys()),
-        # BladeHub 特有：版本 + 附加资源 + frontmatter 透传
         "latest_version": bladehub_meta["latest_version"],
         "release_version": bladehub_meta["release_version"],
         "version_count": bladehub_meta["version_count"],
@@ -579,7 +537,6 @@ def build_skill_node(skill_dir: Path, skills_dir: Path) -> dict[str, Any] | None
         "entry_file": bladehub_meta["entry_file"],
         "sandbox_type": bladehub_fm["sandbox_type"],
         "allowed_tools": bladehub_fm["allowed_tools"],
-        # raw text for relationship graph (skill->skill references)
         "_raw_body": body,
     }
 
@@ -610,7 +567,6 @@ def extract_skill_references(skill_body: str) -> list[str]:
             value = (m.group(1) or "").strip()
             if value:
                 refs.append(value)
-    # de-dup while keeping order
     seen: set[str] = set()
     out: list[str] = []
     for r in refs:
@@ -620,10 +576,6 @@ def extract_skill_references(skill_body: str) -> list[str]:
         out.append(r)
     return out
 
-
-# ---------------------------------------------------------------------------
-#  Solution 根目录资源扫描（关系图谱「资源」列）
-# ---------------------------------------------------------------------------
 
 _SOLUTION_RESOURCE_DIRS = ("data", "resource", "references")
 _SKIP_RESOURCE_DIR_NAMES = frozenset({"__pycache__", ".git", "node_modules", ".venv", "venv"})
@@ -704,16 +656,10 @@ def load_solution_root_resources(solution_dir: Path) -> list[dict[str, Any]]:
         if not root.is_dir():
             continue
         for file_path in sorted(root.rglob("*")):
-            # 跳过软链:solution_name 下塞一个软链指向 host 敏感文件
-            # (例如 references/secret -> /workspace/.../.env),默认 rglob /
-            # is_file() 会跟随软链并把目标内容读进 graph payload,
-            # 绕过 export/register/copy 路径上的 symlink 防护。
             if file_path.is_symlink():
                 continue
             if not file_path.is_file():
                 continue
-            # 防御性二次校验:即使 is_file() 不跟随,解析后实路径仍可能
-            # 落在 solution_dir 之外(例如 mounted bind),这里确认一下。
             try:
                 file_path.resolve(strict=True).relative_to(solution_dir_resolved)
             except (OSError, ValueError):

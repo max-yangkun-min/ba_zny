@@ -39,8 +39,6 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    # 回滚只恢复约束形态。正文在文件里，这里没有可回填的来源，
-    # 因此先把仍为 NULL 的行填成空对象，避免 NOT NULL 直接失败。
     op.execute(
         "UPDATE llm_payloads SET request_body_json = '{}' "
         "WHERE request_body_json IS NULL"

@@ -1,12 +1,8 @@
-// src/bg/actions/upload.js 的行为锁定测试（background.js 模块化重构安全网）。
-// isSafeUploadPath 为纯函数直接断言；executeUpload 按注入函数源码 + CDP method 路由，
-// 覆盖路径校验、目标非 file input、CDP setFileInputFiles、回读验证成功/未收到文件等分支。
-// 运行：node browser-extension/tests/bg-actions-upload.test.mjs
 import assert from "node:assert/strict";
 
-let cdpResults = {}; // method -> 返回值
+let cdpResults = {};
 let cdpCalls = [];
-let targetResult = { ok: true }; // 标记 upload 目标脚本
+let targetResult = { ok: true };
 let verifyResult = { files: [{ name: "b.txt", size: 10, type: "", readable: true }], expectedName: "b.txt" };
 
 globalThis.chrome = {
@@ -23,10 +19,10 @@ globalThis.chrome = {
   scripting: {
     executeScript: async ({ func }) => {
       const s = String(func);
-      if (s.includes("removeAttribute")) return [{ result: undefined }]; // finally 清理标记
-      if (s.includes("data-blade-upload-target")) return [{ result: targetResult }]; // 定位并打标
-      if (s.includes("probeFile") || s.includes("FileReader")) return [{ result: verifyResult }]; // 回读验证
-      return [{ result: coordsResult }]; // moveCursorToUploadTarget / moveCursorToRef
+      if (s.includes("removeAttribute")) return [{ result: undefined }];
+      if (s.includes("data-blade-upload-target")) return [{ result: targetResult }];
+      if (s.includes("probeFile") || s.includes("FileReader")) return [{ result: verifyResult }];
+      return [{ result: coordsResult }];
     },
   },
   tabs: { sendMessage: async () => {} },
@@ -53,7 +49,6 @@ const check = async (name, fn) => {
   console.log(`  ✓ ${name}`);
 };
 
-// ---- isSafeUploadPath 纯函数 ----
 
 await check("isSafeUploadPath：空/通配符/目录/合法", () => {
   assert.equal(isSafeUploadPath("").ok, false);
@@ -64,7 +59,6 @@ await check("isSafeUploadPath：空/通配符/目录/合法", () => {
   assert.deepEqual(isSafeUploadPath("  /a/b.txt  "), { ok: true, path: "/a/b.txt" });
 });
 
-// ---- executeUpload ----
 
 await check("upload 缺 ref_id → element_not_found", async () => {
   const r = await executeUpload(1, { path: "/a/b.txt" });

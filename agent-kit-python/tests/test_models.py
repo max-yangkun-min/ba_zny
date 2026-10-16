@@ -34,7 +34,6 @@ def test_dir_entry_and_checkpoints_from_payload() -> None:
         {"name": "a.txt", "path": "a.txt", "is_dir": False, "created_at": 1.5, "tags": ["用户上传"]}
     )
     checkpoints_list = Checkpoints.from_payload([{"id": "c1"}])
-    # server engine.list_checkpoints() 返回的真实结构
     checkpoints_nodes = Checkpoints.from_payload({"nodes": [{"id": "n1"}], "leaf_id": "n1"})
 
     assert entry.name == "a.txt"
@@ -93,6 +92,5 @@ async def test_list_models_exposes_gateway_base_url(monkeypatch) -> None:
 
     catalog = await client.list_models()
     assert catalog.default == "deepseek-v3"
-    # 网关端口各部署不同，只能从这里读，不能推算
     assert catalog.base_url == "http://gateway.test:31000/v1"
     assert [m.id for m in catalog.models] == ["deepseek-v3"]

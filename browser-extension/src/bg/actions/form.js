@@ -1,7 +1,4 @@
 import { executeScript } from "../control.js";
-// 动作：表单选择类交互——select（原生/自定义下拉、autocomplete 兜底）、
-// fill（文本框/contenteditable 富文本，需求 4 富文本输入落点）、choose（单选/多选/评分/树/穿梭框等）。
-// 拆分自 background.js（见 docs/specs/260710-browser-control-optimization/background-refactor-plan.md）。
 import { sleep, parseFrameRef } from "../util.js";
 import { cdp, attachDebugger } from "../cdp.js";
 import { updateCursor } from "../indicators.js";
@@ -194,7 +191,6 @@ export async function executeSelect(tabId, args) {
         })).filter((item) => item.text || item.value);
       };
 
-      // 轮询到选项出现或超时（治 M4：慢菜单固定 sleep(250) 后选项未出现即误报 option_not_found）。
       let items = [];
       let match = null;
       const optionDeadline = Date.now() + 2000;

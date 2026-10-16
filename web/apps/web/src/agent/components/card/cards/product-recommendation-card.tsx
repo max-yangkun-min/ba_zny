@@ -57,7 +57,6 @@ export function ProductRecommendationCard({ card }: CardComponentProps) {
 
   return (
     <div className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 shadow-sm">
-      {/* 卡片标题 */}
       <div className="mb-4 flex items-center justify-between">
         {card.title && (
           <h3 className="text-lg font-semibold text-[hsl(var(--foreground))]">{card.title}</h3>
@@ -69,14 +68,12 @@ export function ProductRecommendationCard({ card }: CardComponentProps) {
         )}
       </div>
 
-      {/* 搜索结果统计 */}
       {payload.totalCount && (
         <p className="mb-3 text-sm text-[hsl(var(--muted-foreground))]">
           共找到 {payload.totalCount} 个相关商品，显示前 {payload.products.length} 个
         </p>
       )}
 
-      {/* 商品网格 */}
       <div className="mb-4 grid grid-cols-1 gap-4 md:grid-cols-2">
         {payload.products.map((product, index) => (
           <div

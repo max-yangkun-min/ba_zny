@@ -157,7 +157,6 @@ def test_saved_limits_reach_the_engine_without_a_restart(user_db: UserDB) -> Non
     assert response.status_code == 200
     assert engine.applied[-1].cpu_limit_max_cores == 8.0
     assert engine.applied[-1].persistent_mem_limit == "6g"
-    # 重启后走的是 store，两条路径必须给出同一个值。
     assert store.load_limits().persistent_mem_limit == "6g"
     assert store.load_limits().max_active_sessions_per_user == 3
 
@@ -244,7 +243,6 @@ def test_saving_model_config_does_not_reset_sandbox_limits() -> None:
     )
     Engine.apply_sandbox_limits(engine, SandboxResourceLimits(cpu_limit_max_cores=8.0))
 
-    # 模拟 apply_model_configs：用启动配置重建的对象整体替换 _config。
     engine._config = EngineConfig()
 
     assert Engine.sandbox_limits.fget(engine).cpu_limit_max_cores == 8.0

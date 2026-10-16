@@ -10,11 +10,6 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/host/workspace"
 )
 
-// resolveSessionWorkspacePath mirrors SessionManager.workspace_display_path
-// and then translates its runtime-visible path into the host namespace used by
-// the Go file handlers.  The order is part of the storage contract:
-// execution workspace, persisted session workspace, project workspace, and
-// finally the normal per-session default.
 func resolveSessionWorkspacePath(
 	ctx context.Context,
 	root string,
@@ -39,10 +34,6 @@ func resolveSessionWorkspacePathWithResolver(
 	if err != nil || session == nil {
 		return "", workspace.ErrSessionMissing
 	}
-	// Select exactly one non-empty source before mapping it. If the selected
-	// authoritative path is unavailable, do not silently fall through to an
-	// older path: that would make a stale execution/session binding access a
-	// different user's project directory.
 	var runtimePath string
 	if runtimePath, err = reader.ExecutionWorkspace(ctx, sessionID); err != nil {
 		return "", err
@@ -60,10 +51,6 @@ func resolveSessionWorkspacePathWithResolver(
 	if strings.TrimSpace(runtimePath) != "" {
 		selected.WorkspacePath = stringPointer(strings.TrimSpace(runtimePath))
 	}
-	// Ownerless rows predate the unified user-home mount.  Preserve their
-	// historical per-session workspace even when the production owner resolver
-	// is installed; there is no authenticated subject to translate and the
-	// write handlers rely on this path being creatable when it does not exist.
 	if strings.TrimSpace(runtimePath) == "" &&
 		(selected.UserID == nil || strings.TrimSpace(*selected.UserID) == "") {
 		return filepath.Join(root, sessionID, "workspace"), nil
@@ -73,9 +60,6 @@ func resolveSessionWorkspacePathWithResolver(
 			ctx, root, selected, ownerResolver, productionOnly,
 		)
 		if mapErr != nil {
-			// Blade OS is the authority for the persistent /root mount.  A
-			// lookup failure must not fall back to the OAuth subject or a local
-			// guessed directory.
 			return "", fmt.Errorf("%w: resolve session user home: %v", workspace.ErrUserHomeMissing, mapErr)
 		}
 		if ok {

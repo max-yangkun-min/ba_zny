@@ -12,8 +12,6 @@ const result = spawnSync('pnpm', ['--filter', '@agent/personal-agent', '--prod',
 if (result.error) throw result.error;
 if (result.status !== 0) process.exit(result.status ?? 1);
 
-// Workspace exports point at TypeScript for development. Only the portable
-// deployment copy uses the SDK's existing published JavaScript entry points.
 const sdkRoot = realpathSync(join(output, 'node_modules/@blade-hq/agent-client'));
 if (!sdkRoot.startsWith(output + sep)) throw new Error('SDK deployment must be isolated from the source workspace');
 const manifestPath = join(sdkRoot, 'package.json');

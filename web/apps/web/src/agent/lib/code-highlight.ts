@@ -5,7 +5,6 @@ import {
   type SupportedCodeLanguage,
 } from "@blade-hq/agent-react/internal"
 
-// 语言名与扩展名的映射只有一份（agent-react），这里只负责 shiki 高亮本身。
 export { getCodeLanguageFromFilename, normalizeCodeLanguage, type SupportedCodeLanguage }
 
 const DARK_THEME = "github-dark-default"

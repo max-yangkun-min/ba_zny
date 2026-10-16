@@ -26,8 +26,6 @@ func resolveBSSSandboxUserID(ctx context.Context, database *sql.DB, postgres boo
 	if ownerID == "" {
 		return "", errors.New("session owner is empty")
 	}
-	// Anonymous sandbox identities are deliberately isolated and do not have an
-	// OAuth account row. They must use the same synthetic identity as Python.
 	if sessioncap.SessionID(ownerID) != "" {
 		return ownerID, nil
 	}
@@ -49,9 +47,6 @@ func resolveBSSSandboxUserID(ctx context.Context, database *sql.DB, postgres boo
 	return subject, nil
 }
 
-// bssWorkspaceFiles keeps BA's authenticated file routes on the same user
-// volume that executes the session. The BSS FileService is the only storage
-// access used here; no BA-local workspace fallback is permitted.
 type bssWorkspaceFiles struct {
 	client        bsspb.FileServiceClient
 	lifecycle     bsspb.LifecycleServiceClient
@@ -154,8 +149,6 @@ func (d *bssWorkspaceFiles) resolve(raw string) (string, error) {
 	if full != "/root" && !strings.HasPrefix(full, "/root/") {
 		return "", fs.ErrPermission
 	}
-	// A shared-session viewer is scoped to the session workspace. Only the
-	// owner retains the historical ability to browse the wider user home.
 	if d.viewerID != d.ownerID && full != d.root && !strings.HasPrefix(full, strings.TrimSuffix(d.root, "/")+"/") {
 		return "", fs.ErrPermission
 	}
@@ -468,9 +461,6 @@ func (d *bssWorkspaceFiles) Upload(ctx context.Context, raw string, files []Daem
 	if err := d.ensure(ctx); err != nil {
 		return DaemonUploadResult{}, err
 	}
-	// Upload may be the first operation in a session, before the runner has
-	// created its workspace. Mkdir is idempotent and avoids realpath -e failing
-	// on that first attachment; keep it off ordinary reads and writes.
 	if _, err := d.client.Mkdir(d.rpcContext(ctx), &bsspb.MkdirRequest{
 		ContainerId: d.containerIDValue(), Path: d.root, WorkspaceRoot: d.confinementRoot(),
 	}); err != nil {

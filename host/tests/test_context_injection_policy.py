@@ -302,7 +302,6 @@ def test_refresh_republishes_with_a_model_visible_reason(tmp_path: Path) -> None
         tip=tip,
     )
     assert _decisions(restored) == [("published", "restored")]
-    # 机器可读原因逐条落在历史条目上，流式与历史读的是同一批条目。
     assert [entry["data"]["reason"] for entry in _context_entries(store, tip)] == [
         "initial",
         "changed",
@@ -345,7 +344,6 @@ def test_sibling_contributions_claiming_one_identity_do_not_double_inject(
     if policy == "once":
         assert len(visible) == 1
     else:
-        # refresh 行为不变：按 order 各自发布，后者在正文里声明取代同 key 的快照。
         assert len(visible) == 2 and "正文二" in visible[1]
 
 
@@ -373,7 +371,6 @@ def test_once_publishes_again_when_the_source_identity_changes(
     assert _decisions(other) == [("published", "initial")]
     assert other.projected[0].visible_entry_id is None
     assert other.projected[0].supersedes_entry_id is None
-    # 旧 identity 的条目不被误撤回，两条各自可见。
     assert len(_context_entries(store, tip)) == 2
     assert len(_visible_contexts(builder, tip)) == 2
 
@@ -419,7 +416,6 @@ def test_once_uniqueness_comes_from_branch_history_not_process_memory(
     )
     assert _decisions(first) == [("published", "initial")]
 
-    # 另一个 worker / 重启后的进程：全新 projector，只拿到同一份分支历史。
     restarted = ContextProjector()
     second = restarted.project(
         session_id=SESSION,
@@ -440,14 +436,12 @@ def test_branch_change_recomputes_prior_without_process_memory(
 ) -> None:
     store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     builder = ContextBuilder(store)
-    # 故意复用同一个 projector 实例，让它已经"见过"这个 session 和 identity。
     projector = ContextProjector()
     first, _tip = _loop(
         store, builder, projector, _expected(_present("正文一")), tip=None
     )
     assert _decisions(first) == [("published", "initial")]
 
-    # 同 session 的另一条分支上什么都没发布过；进程内记忆在这里必须不起作用。
     other_builder = ContextBuilder(JsonlHistoryStore(tmp_path / "other-branch", local_writes=True))
     moved = projector.project(
         session_id=SESSION,

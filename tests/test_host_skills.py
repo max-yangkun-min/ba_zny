@@ -27,8 +27,6 @@ def _write_skill_doc(
     )
 
 
-
-
 def test_session_skill_catalog_is_cached_until_explicitly_invalidated(
     tmp_path: Path,
 ) -> None:
@@ -217,8 +215,6 @@ def test_skill_registry_auto_search_and_session_skill_listing(tmp_path: Path) ->
     skipped = registry.auto_search("你好", session_dir=session_dir)
 
     assert [item.skill_id for item in session_skills] == ["session/skill-b"]
-    # Local Skills are already present in <available_skills>; automatic recall
-    # searches Blade Hub only and therefore returns nothing while offline.
     assert auto_results == []
     assert skipped == []
 

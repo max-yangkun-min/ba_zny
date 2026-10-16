@@ -1,25 +1,9 @@
 #!/usr/bin/env bash
-# 在 Linux 容器里跑 blade-agent 的 Python 测试，规避本机 macOS 的平台差异
-# （/etc→/private/etc、/var/folders→/private/var/folders 等符号链接，以及缺 setsid /
-#  GNU find 的用例——这些在本机 macOS 上会挂，但在 Linux / CI 上是绿的）。
-#
-# 测的是**当前工作树**（含未提交改动）：仓库以只读挂载再拷进容器，绝不写回本机
-# （避免 Linux 编出来的原生扩展 .so 覆盖本机 macOS 的产物）。
-#
-# 用法：
-#   scripts/test-linux.sh                                   # 默认跑本机 macOS 会挂、Linux 应绿的那几个用例
-#   scripts/test-linux.sh tests/test_org_directory.py -q    # 跑指定测试
-#   scripts/test-linux.sh -k assignable -q
-#   scripts/test-linux.sh tests/ -n 4 -q                    # 跑全量（较慢）
-#
-# 首次装依赖（build-essential + uv sync）稍慢；之后 venv 与 uv 下载缓存用命名卷保留，
-# 重复运行很快。BLADE_TEST_IMAGE 可换基础镜像。
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IMAGE="${BLADE_TEST_IMAGE:-python:3.12-bookworm}"
 
-# 默认目标：与 local_check.sh 的非 Linux 排除项保持一致（依赖 GNU find）。
 if [ "$#" -eq 0 ]; then
   set -- -q \
     "tests/test_flexible_workspace.py::test_cd_copies_all_files_and_persists_workspace_change" \

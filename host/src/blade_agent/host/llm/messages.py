@@ -152,7 +152,6 @@ def prepare_messages_for_request(
                 and bool(reasoning_details)
             )
             if has_reasoning_details:
-                # 合并旧历史里按 SSE 事件分开落盘的正文/签名片段；不改写片段内容。
                 converted["reasoning_details"] = merge_reasoning_detail_fragments(
                     [], reasoning_details
                 )
@@ -167,7 +166,6 @@ def prepare_messages_for_request(
                     and compat.replay_assistant_reasoning_content
                     and message.get("tool_calls")
                 ):
-                    # 少数模型同一轮只出 tool_calls、流里未单独给推理段，仍须带空串以满足校验。
                     converted["reasoning_content"] = ""
             elif compat.replay_reasoning_mode == "textify" and reasoning:
                 content = converted.get("content", "")
@@ -198,9 +196,8 @@ def prepare_messages_for_request(
             converted.get("content"), list
         ):
             if compat.supports_image_input and compat.tool_result_image_mode == "inline":
-                pass  # 保留多模态 content list
+                pass
             elif compat.supports_image_input and compat.tool_result_image_mode == "user_message":
-                # 提取图片，tool message 只保留文本
                 image_parts = []
                 text_parts = []
                 for part in converted["content"]:
@@ -214,7 +211,6 @@ def prepare_messages_for_request(
                     pending_tool_images.extend(image_parts)
                 continue
             else:
-                # 不支持图片或 disabled：降级为纯文本
                 text_parts = [
                     p.get("text", "") for p in converted["content"]
                     if isinstance(p, dict) and p.get("type") == "text"
@@ -223,7 +219,6 @@ def prepare_messages_for_request(
         result.append(converted)
     _flush_pending_tool_images()
 
-    # 发送前的最后一步：无论上一轮出了什么错，都必须修复成一个合法请求。
     repaired, applied = repair_messages(result, compat)
     if applied:
         if repairs is not None:

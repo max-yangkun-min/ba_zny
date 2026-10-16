@@ -83,8 +83,6 @@ describe("groupSessionsByTime older-month groups", () => {
   }
 
   it("keeps older sessions accessible in month groups", () => {
-    // 相对"现在"（session-utils 内部拿系统时间）足够久远的两个不同月份，
-    // 保证都落进 older 桶而不是 today/yesterday/week。
     const groups = groupSessionsByTime(
       [sessionAt("a", "2020-01-15T00:00:00Z"), sessionAt("b", "2020-02-15T00:00:00Z")],
       { monthGroupOlder: true },

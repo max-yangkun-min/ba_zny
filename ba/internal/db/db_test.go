@@ -49,7 +49,6 @@ func TestFreshSQLiteReadinessRetry(t *testing.T) {
 	}
 	defer writer.Close()
 	writer.SetMaxOpenConns(1)
-	// The migration writer must tolerate the reader's initial WAL setup.
 	if _, err := writer.ExecContext(ctx, "PRAGMA busy_timeout=5000"); err != nil {
 		t.Fatal(err)
 	}

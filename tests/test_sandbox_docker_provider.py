@@ -146,14 +146,12 @@ def test_default_blade_cli_binary_path_keeps_binary_when_build_unavailable(
     blade_binary.parent.mkdir(parents=True)
     module_path.write_text("", encoding="utf-8")
     blade_binary.write_bytes(_linux_elf_header_for_current_arch())
-    # 源码比二进制新 → 判定为陈旧，会去尝试构建
     source = cli_dir / "main.go"
     source.write_text("package main\n", encoding="utf-8")
     future = blade_binary.stat().st_mtime + 60
     os.utime(source, (future, future))
 
     monkeypatch.setattr(docker_helpers_module, "__file__", str(module_path))
-    # 没有可用的 Go
     monkeypatch.setattr(docker_helpers_module, "resolve_go_binary", lambda: None)
 
     assert (

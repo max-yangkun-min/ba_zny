@@ -18,8 +18,6 @@ _REQUEST_ID = re.compile(r"[!-~]{1,512}")
 
 
 def _wire_tool_result(result: dict[str, Any]) -> dict[str, Any]:
-    # Python's default model_dump includes absent protocol fields as null;
-    # the App SDK requires them omitted. Nested business nulls stay intact.
     return CallToolResult.model_validate(result).model_dump(
         mode="json", by_alias=True, exclude_none=True, exclude_unset=True,
     )
@@ -240,7 +238,6 @@ class MCPAppToolCalls:
         if not isinstance(tool_name, str) or not tool_name or not isinstance(arguments, dict):
             raise MCPAppCallbackError("应用工具请求无效")
         card = await asyncio.to_thread(self._card, session_id, source_id)
-        # Reject an unsupported current runtime before claiming an App action.
         await self._mcp.check(session_id, card["serverAlias"])
         allowed_tool_names = card["appToolNames"]
         if tool_name not in allowed_tool_names:
@@ -253,7 +250,6 @@ class MCPAppToolCalls:
         if state == "completed" and isinstance(response, dict):
             return MCPAppCallResult(response=response, replayed=True)
         if state == "pending":
-            # A second concurrent delivery must not become a second side effect.
             if not claimed:
                 return MCPAppCallResult(self._error("应用请求正在处理，请勿重复提交"), replayed=True)
         elif state == "unknown":
@@ -261,8 +257,6 @@ class MCPAppToolCalls:
         else:
             raise MCPAppCallbackError("应用请求留档无效")
 
-        # A process crash after the atomic claim is kept as unknown rather than
-        # calling an action a second time on refresh.
         try:
             result = await self._mcp.call_tool(
                 session_id, card["serverAlias"], tool_name, arguments,

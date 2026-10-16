@@ -29,9 +29,6 @@ from blade_agent.services.app_publish import (
 router = APIRouter(prefix="/api/market-publish", tags=["market-publish"])
 logger = logging.getLogger(__name__)
 
-# 截图由会话沙盒上传，仍必须在 Agent 这一跳限制大小：不能先把任意大的
-# multipart 文件读进进程内存，再依赖下游 Blade OS 拒绝。与 Blade OS 的市场
-# 截图限制保持一致，但这里只读取上限加一个字节，以便尽早拒绝大文件。
 _SCREENSHOT_MAX_BYTES = 5 * 1024 * 1024
 _SCREENSHOT_ALLOWED_MIME = {"image/png", "image/jpeg", "image/webp"}
 
@@ -46,8 +43,6 @@ class MarketPublishRequest(BaseModel):
 
 
 def _http_error(exc: PublishError) -> HTTPException:
-    # 三态区分放在字符串匹配之前:网络抖动/blade-os 自身问题不该跟"真的没有
-    # 部署记录"用同一个 404,那会诱导 agent 把连不上误判成部署失败去重新 up。
     if isinstance(exc, BladeOsUnreachableError):
         return HTTPException(status_code=503, detail=str(exc))
     if isinstance(exc, BladeOsUpstreamError):

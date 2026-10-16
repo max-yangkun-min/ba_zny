@@ -22,7 +22,6 @@ export function UserProfileGate({
   children: ReactNode
 }) {
   const profileQuery = useQuery(userProfileQueryOptions(userId))
-  // 失败提示在 effect 里按回调更新通知，回调要稳定；react-query 的 refetch 本身是稳定引用。
   const { refetch } = profileQuery
   const retryProfile = useCallback(() => void refetch(), [refetch])
 
@@ -66,10 +65,6 @@ export function UserProfileGate({
 
 const PROFILE_LOAD_FAILURE_TOAST_ID = "user-profile-load-failure"
 
-/**
- * 资料读取失败时的提示：不挡住主应用，右上角常驻一条带「重试」的通知，
- * 读取成功（本组件卸载）时收起。重试中同一条通知改成「正在重试…」，不叠加新通知。
- */
 function ProfileLoadFailureNotice({
   retrying,
   onRetry,
@@ -77,18 +72,15 @@ function ProfileLoadFailureNotice({
   retrying: boolean
   onRetry: () => void
 }) {
-  // 通知是 sonner 在组件树外维护的，只能在 effect 里同步显示与收起。
   useEffect(() => {
     toast("暂时无法读取“我的资料”，不影响继续使用。", {
       id: PROFILE_LOAD_FAILURE_TOAST_ID,
       duration: Number.POSITIVE_INFINITY,
-      // 原来的浮条关不掉；这条提示是失败时唯一的重试入口，关掉了就再也找不回来。
       dismissible: false,
       closeButton: false,
       action: {
         label: retrying ? "正在重试…" : "重试",
         onClick: (event) => {
-          // 阻止 sonner 点完动作就收起：重试失败时这条提示还要留着。
           event.preventDefault()
           if (!retrying) onRetry()
         },

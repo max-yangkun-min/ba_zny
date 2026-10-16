@@ -100,7 +100,6 @@ func (s *configurationRaceServer) PrepareRun(ctx context.Context, lookup servera
 	if err != nil || lookup.Section != "" || s.upgraded {
 		return prepared, err
 	}
-	// The upgrade wins the same writer after this delivery has frozen revision 0.
 	guard, err := sessions.TryHistoryGuard(s.workspace, lookup.SessionID)
 	if err != nil {
 		s.t.Fatal(err)

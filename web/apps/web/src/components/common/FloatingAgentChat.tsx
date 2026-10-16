@@ -28,7 +28,6 @@ type FloatingAgentChatContext = {
 }
 
 export type FloatingAgentChatFileWatch = {
-  /** 相对会话工作区的路径。 */
   path: string
   enabled?: boolean
   onChange: (content: string, context: FloatingAgentChatContext) => void | Promise<void>
@@ -117,7 +116,6 @@ export function FloatingAgentChat({
   }, [onOpenChange])
 
   const loadSession = useCallback(async (nextSessionId: string) => {
-    // 详情写进会话缓存；历史由下面渲染的 ChatView 持有会话时自己加载。
     const detail = await fetchSessionDetail(nextSessionId)
     getSocket().watchSessionStatus(nextSessionId)
     loadedSessionRef.current = nextSessionId
@@ -206,7 +204,6 @@ export function FloatingAgentChat({
     initialPromptSentRef.current = promptKey
 
     const sendInitialPrompt = async () => {
-      // 会话里已经有发言就不再发初始提示词。历史在会话实例就绪后才可用，所以等它就绪再判断。
       const hasTurns = await withSession(resolvedSessionId, async (session) => session.getState().turns.length > 0)
       if (hasTurns) return
       window.sessionStorage.setItem(promptKey, "1")
@@ -236,8 +233,6 @@ export function FloatingAgentChat({
     sessionKey,
   ])
 
-  // 被监听的会话文件：挂载时读一次，之后只在工作区变化推送（workspace 事件）提到这个文件、
-  // 或没说清变了哪些文件时重读；内容变化才回调 onChange，单次失败交给 onError。
   const queryClient = useQueryClient()
   useQueries({
     queries: watchFiles.map((watcher) => ({
@@ -267,8 +262,6 @@ export function FloatingAgentChat({
     })),
   })
   const watchedPaths = watchFiles.map((watcher) => watcher.path).join("\n")
-  // 有监听文件时一直持有会话：面板收起（对话视图卸载）期间智能体仍可能在改这些文件，
-  // 持有才能继续收到工作区变化推送。
   useEffect(() => {
     if (!resolvedSessionId || !watchedPaths) return
     return sessionRegistry.acquire(resolvedSessionId)
@@ -329,7 +322,6 @@ export function FloatingAgentChat({
   return (
     <Popover open={open}>
       <div className={cn("fixed bottom-4 right-4 z-40", className)}>
-        {/* 面板锚点：容器底边往上 56px、右对齐，与原来 absolute bottom-14 right-0 的位置一致 */}
         <PopoverAnchor asChild>
           <div aria-hidden="true" className="pointer-events-none absolute bottom-14 right-0 h-0 w-0" />
         </PopoverAnchor>
@@ -345,7 +337,6 @@ export function FloatingAgentChat({
             {triggerLabel ?? title}
           </button>
         )}
-        {/* 常驻浮动面板：只由触发器和关闭按钮开合，点面板外、按 Esc 都不关闭，打开时也不抢焦点。 */}
         <PopoverContent
           asChild
           side="top"
@@ -429,7 +420,6 @@ function watchFileQueryKey(sessionId: string | null, path: string) {
   return ["floating-agent-chat", "watch-file", sessionId, path] as const
 }
 
-/** 推送里的路径与监听路径是否指同一个文件（都相对工作区，容忍前导 `./`）。 */
 function isSameWorkspacePath(changedPath: string, watchedPath: string) {
   const normalize = (value: string) => value.replace(/^\.\//, "").replace(/^\/+/, "")
   const changed = normalize(changedPath)

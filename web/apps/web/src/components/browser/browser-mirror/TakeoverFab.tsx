@@ -20,9 +20,6 @@ export function TakeoverFab({
     <div
       className={`bv-fab${active ? " is-active" : ""}`}
       // biome-ignore lint/a11y/useSemanticElements: 故意不用原生 <button>——原生控件的渲染链路
-      // （appearance、聚焦框、平台差异）跟自定义的 overflow:hidden + 圆角裁切一直在打架，
-      // appearance:none 都压不住，实测切成 div + role="button" 才彻底解决。键盘可达性靠
-      // tabIndex/onKeyDown 手动补齐，不是漏掉了。
       role="button"
       tabIndex={0}
       aria-label={active ? "退出接管" : "接管浏览器"}

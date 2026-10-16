@@ -39,7 +39,6 @@ func TestMessageImageAuthorizationAndRevalidation(t *testing.T) {
 	dir := filepath.Join(workspace, "s1", ".blade", "history", "media")
 	os.MkdirAll(dir, 0700)
 	asset := strings.Repeat("a", 64)
-	// An untrusted image MIME declaration must not turn this origin into an HTML host.
 	os.WriteFile(filepath.Join(dir, asset), []byte("<html><script>alert(1)</script></html>"), 0600)
 	handler, err := NewHistoryHandler(staticHistoryLoader{}, nil)
 	if err != nil {
@@ -113,7 +112,7 @@ func TestSharedImagesUseLiveTokenAndCannotSelectAnotherSession(t *testing.T) {
 		r := httptest.NewRequest("GET", "/api/share/"+token+"/media/"+asset, nil)
 		r.SetPathValue("token", token)
 		r.SetPathValue("asset_id", asset)
-		r.SetPathValue("session_id", "other") // Must be ignored in favor of the token's session.
+		r.SetPathValue("session_id", "other")
 		r.Header.Set("If-None-Match", etag)
 		w := httptest.NewRecorder()
 		h.PublicImagesHandler(workspace).ServeHTTP(w, r)

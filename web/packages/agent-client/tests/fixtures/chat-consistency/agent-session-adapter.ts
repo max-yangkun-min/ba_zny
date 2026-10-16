@@ -1,7 +1,3 @@
-/**
- * AgentSession 一侧的薄适配器：用真实的 SessionHub + AgentSession，只把 socket 与 REST 换成 FakeServer。
- * 导出统一的 RuntimeSnapshot，供一致性测试比对。
- */
 import { BladeClient } from "../../../src/blade-client"
 import type { AgentSession } from "../../../src/session/agent-session"
 import type { SessionState } from "../../../src/session/state"
@@ -25,7 +21,6 @@ export type AgentSessionSnapshot = SemanticView & {
 }
 
 export function createAgentSessionAdapter(): RuntimeAdapter<AgentSessionSnapshot> & {
-  /** 原始会话状态（内置 Web 一侧用它算 MessageList 渲染计划）。 */
   state(): SessionState
 } {
   let session: AgentSession | null = null
@@ -54,7 +49,6 @@ export function createAgentSessionAdapter(): RuntimeAdapter<AgentSessionSnapshot
       if (!session) throw new Error("会话尚未打开")
       const state = session.getState()
       const view = {} as Record<SemanticField, unknown>
-      // 按 SEMANTIC_FIELDS 逐个导出：SessionState 的字段直接取，只有 messages / queue 走专门的归一化。
       for (const field of SEMANTIC_FIELDS) view[field] = canonical(state[field])
       return {
         ...view,

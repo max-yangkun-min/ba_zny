@@ -516,7 +516,6 @@ export function KillChainCard({ card }: CardComponentProps) {
 
   return (
     <div className="border border-white/10 rounded-lg shadow-lg bg-white/5">
-      {/* 头部区域 */}
       <div
         className={cn(
           "p-4 border-b border-white/10 flex items-center justify-between",
@@ -584,7 +583,6 @@ export function KillChainCard({ card }: CardComponentProps) {
         </div>
       </div>
 
-      {/* F2T2EA 杀伤链规划区域 */}
       <div className="p-4">
         <div className="flex items-center justify-between mb-4">
           <h4 className="font-semibold text-base text-zinc-200">F2T2EA 杀伤链规划</h4>
@@ -603,7 +601,6 @@ export function KillChainCard({ card }: CardComponentProps) {
         </div>
       </div>
 
-      {/* 再攻击计划 */}
       {payload.restrike_plan && (
         <div className="border-t border-white/10 p-4">
           <button
@@ -667,7 +664,6 @@ export function KillChainCard({ card }: CardComponentProps) {
         </div>
       )}
 
-      {/* 风险管理 */}
       {payload.risk_management && (
         <div className="border-t border-white/10 p-4">
           <button
@@ -737,7 +733,6 @@ export function KillChainCard({ card }: CardComponentProps) {
         </div>
       )}
 
-      {/* 底部操作区 */}
       <div className="border-t border-white/10 p-3 flex items-center justify-center gap-3 text-sm">
         <button type="button" className="text-sky-400 hover:text-sky-300">
           [规划详情]

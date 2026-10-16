@@ -106,8 +106,6 @@ func (r *runState) resumeOrPause() (bool, error) {
 	hookConfigs := r.prepared.Configs
 	r.hookRunner = hooks.New(hookConfigs, hookExecutor)
 	r.workCtx = context.WithValue(r.workCtx, hookConfigKey{}, hookConfigs)
-	// Pending child questions belong to the selected branch, not whichever
-	// physical branch happened to be active before this admission.
 	if r.spec.BranchTip != "" {
 		r.history.ActiveBranch = r.spec.BranchTip
 	}
@@ -123,8 +121,6 @@ func (r *runState) resumeOrPause() (bool, error) {
 		return e.resumeChild(r.workCtx, r.handle, r.tool,
 			r.claim.Request.RunID, lastRootMessageTip(r.history.ActiveBranchEntries()), r.history)
 	}(); resumed {
-		// Python resumes the child directly, then the parent with message=None.
-		// Neither continuation runs ChatStart for the original root message.
 		r.childContinuation = true
 		if resumeErr != nil {
 			return true, resumeErr
@@ -149,7 +145,7 @@ func (r *runState) resumeOrPause() (bool, error) {
 		if tip != "" {
 			r.history.ActiveBranch = tip
 		}
-		r.chatInput = nil // the answer belongs to the child, not a new root turn.
+		r.chatInput = nil
 	}
 	if _, pendingPause, _, _, pending := pendingChild(r.history); pending > 0 {
 		finished := r.handle
@@ -173,8 +169,6 @@ func (r *runState) writeTurnInput() (bool, error) {
 	whatif := !r.resuming && r.claim.Request.Input != nil &&
 		len(r.claim.Request.Input.WhatIf) > 0 && string(r.claim.Request.Input.WhatIf) != "null"
 	if r.childContinuation || r.claim.Request.NotificationID != "" || whatif {
-		// Admission can change input/files; a resumed child can change workspace context.
-		// Refresh the durable input snapshot without repeating resource synchronization.
 		lookup := r.lookup
 		lookup.Section = "context"
 		lookup.Resume = true
@@ -233,9 +227,6 @@ func (r *runState) writeTurnInput() (bool, error) {
 					Role string `json:"role"`
 				}
 				if json.Unmarshal(entry.Message, &message) == nil && message.Role == "user" {
-					// The late supplement already supplied this queue item.
-					// Keep its current descendants (including fresh Context),
-					// rather than appending Q again or rewinding to its ID.
 					alreadyWritten = true
 					break
 				}
@@ -265,8 +256,6 @@ func (r *runState) writeTurnInput() (bool, error) {
 				}
 			}
 			message := map[string]any{"role": "user", "content": displayContent, "_display_content": displayContent}
-			// Only the normalized identities are historical display metadata.
-			// Frozen authoritative content stays in run_start's Raw RunSpec.
 			if len(r.spec.ContextAttachments) > 0 && string(r.spec.ContextAttachments) != "null" {
 				message["context_attachments"] = r.spec.ContextAttachments
 			}
@@ -361,7 +350,6 @@ func (r *runState) writeTurnInput() (bool, error) {
 			}
 			return true, err
 		}
-		// Configured hooks can change skills or workspace prompt sources.
 		if len(r.prepared.Configs) > 0 {
 			if updated, err := r.e.Server.RenderSystemSections(r.ctx, r.lookup, r.spec); err == nil && updated != "" {
 				r.spec.SystemPrompt = updated

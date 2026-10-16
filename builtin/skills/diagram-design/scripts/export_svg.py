@@ -43,9 +43,6 @@ GOOGLE_FONTS_IMPORT = (
     "&amp;display=swap');"
 )
 
-# Page chrome that must not follow a diagram fragment out of its host document.
-# The bare `svg { width; min-width }` rule is page layout too (see
-# is_chrome_selector); `svg .zone` and `svg text` are diagram rules.
 CHROME_SELECTOR_RE = re.compile(
     r"^(?:"
     r"\*|html|body|main|header|footer|h1|h2|h3|p"
@@ -53,16 +50,10 @@ CHROME_SELECTOR_RE = re.compile(
     r")(?:\s|:|,|$)",
     re.IGNORECASE,
 )
-# A selector that starts at the <svg> element: `svg .zone`, `svg text`, `svg>g`.
 SVG_TYPE_PREFIX_RE = re.compile(r"^svg(?![\w-])", re.IGNORECASE)
-# Inherited properties the page sets on `body` that SVG content relies on:
-# `stroke="currentColor"` reads `color`, and text without its own font rule
-# reads `font-family`.
 BODY_INHERITED_RE = re.compile(r"(?:^|;)\s*(color|font-family)\s*:\s*([^;]+)", re.IGNORECASE)
 CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 
-# HTML-only attribute syntax that strict XML rejects: a valueless attribute
-# (`<g data-motion-item>`) or an unquoted value (`data-step=1`).
 XML_OPAQUE_OPEN_RE = re.compile(r"<!--|<!\[CDATA\[")
 START_TAG_RE = re.compile(
     r"<([A-Za-z][\w:.-]*)"
@@ -96,22 +87,15 @@ DEFS_ID_TAGS = (
 )
 
 STYLE_BLOCK_RE = re.compile(r"<style\b[^>]*>(.*?)</style\s*>", re.IGNORECASE | re.DOTALL)
-# Opening and closing <svg> tags, so nested icon <svg> elements can be
-# balanced instead of ending the diagram at the first </svg>.
 SVG_TAG_RE = re.compile(
     r"<svg(?=[\s/>])(?:[^>\"']|\"[^\"]*\"|'[^']*')*>|</svg\s*>", re.IGNORECASE
 )
-# Consume every tag, including quoted attributes, before checking whether it
-# changes the namespace of a style. Tag-looking attribute values are literal.
 HTML_TOKEN_RE = re.compile(
     r"<!--.*?(?:-->|$)|<!\[CDATA\[.*?(?:\]\]>|$)|"
     r"<(?P<close>/)?(?P<tag>[A-Za-z][^\s/>]*)"
     r"(?:[^>\"']|\"[^\"]*\"|'[^']*')*>", re.IGNORECASE | re.DOTALL
 )
 CDATA_SECTION_RE = re.compile(r"<!\[CDATA\[(.*?)\]\]>", re.DOTALL)
-# Each alternative starts on a different character, and a comment cannot run
-# past its first "*/", so a failed match backtracks linearly, not
-# exponentially (an unfinished final rule followed by many comments).
 CSS_RULE_ATOM = r'''(?:/\*(?:[^*]|\*(?!/))*\*/|\\[\s\S]|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|/(?!\*)|[^{}"'\\/])'''
 RULE_RE = re.compile(rf"({CSS_RULE_ATOM}+)\{{({CSS_RULE_ATOM}*)\}}", re.DOTALL)
 RGBA_ATTR_RE = re.compile(
@@ -174,8 +158,6 @@ def mask_opaque_html(source: str, *, styles: bool = False) -> str:
         if not name or (end > token.end() and (styles or name != "style")):
             out.append(" " * (end - token.start()))
         else:
-            # Keep tag names and boundaries, but do not expose markup-looking
-            # quoted attribute values to consumers of the masked source.
             suffix = "/>" if token.group(0).endswith("/>") else ">"
             attr_start = token.end("tag")
             out.append(source[token.start():attr_start])
@@ -227,8 +209,6 @@ def xml_safe_comments(svg: str) -> str:
                 out.append(svg[opener.start():])
                 break
             body = svg[opener.end():close_at]
-            # Browsers end these comments earlier than the next "-->", so the
-            # markup after them is live; rewriting would silently drop it.
             if body.startswith((">", "->")) or "--!>" in body:
                 raise ValueError(
                     "exported SVG has a comment a browser closes early "
@@ -288,7 +268,6 @@ def xmlify_attributes(svg: str) -> str:
     return _rewrite_start_tags(svg, _xml_start_tag)
 
 
-# HTML named references that browsers decode even without a trailing semicolon.
 LEGACY_ENTITY_NAMES = tuple(name for name in html_entities.entities.html5 if not name.endswith(";"))
 
 
@@ -299,8 +278,6 @@ def normalize_html_entities(svg: str) -> str:
         r"(?P<opening><(?P<tag>style|script)\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>)"
         r".*?</(?P=tag)\s*>", re.DOTALL | re.IGNORECASE,
     )
-    # Terminated names first; then HTML's legacy names, which also decode
-    # without a semicolon (longest first, so "&notin" is not read as "&not").
     named = re.compile(
         r"&(?:[A-Za-z][A-Za-z0-9]+;|(?P<legacy>"
         + "|".join(sorted((re.escape(name) for name in LEGACY_ENTITY_NAMES), key=len, reverse=True))
@@ -314,7 +291,6 @@ def normalize_html_entities(svg: str) -> str:
             return original
         if match.group("legacy") is not None:
             following = match.string[match.end() : match.end() + 1]
-            # HTML leaves these undecoded inside attribute values.
             if in_attribute and (following == "=" or following.isalnum()):
                 return original
             decoded = html_entities.entities.html5[match.group("legacy")]
@@ -518,19 +494,13 @@ def scope_selector(selector: str, root_id: str) -> str:
         if not part:
             continue
         if part == ":root" or part.startswith(":root"):
-            # `:root { … }` and rare `:root .x` → bind tokens to the SVG root.
             remainder = part[len(":root") :].strip()
             scoped.append(f"#{root_id}" + (f" {remainder}" if remainder else ""))
         elif root_bound_compound(part, root_id):
-            # A compound such as `.diagram#root` already names the SVG itself.
             scoped.append(part)
         elif part.startswith("#"):
-            # Already an ID selector — leave alone (title/desc IDs stay global).
             scoped.append(part)
         elif SVG_TYPE_PREFIX_RE.match(part):
-            # The exported root is the <svg> itself, so `svg .zone` becomes
-            # `#root .zone` (`#root svg .zone` would match nothing). A bare
-            # `svg` in a mixed list is page layout and is dropped.
             rest = part[len("svg") :]
             if rest:
                 scoped.append(f"#{root_id}{rest}")
@@ -554,7 +524,6 @@ def body_inherited_css(selector: str, body: str, root_id: str) -> str:
 
 def escape_css_for_xml(css: str) -> str:
     """Escape XML-sensitive characters in CSS embedded inside an SVG <style>."""
-    # Order matters: amp first so we do not re-escape entities we just wrote.
     return css.replace("&", "&amp;").replace("<", "&lt;")
 
 
@@ -599,19 +568,13 @@ def diagram_css_from_html(html: str, root_id: str, original_root_id: str = "") -
         if (token.group("tag") or "").lower() != "style" or token.group("close"):
             continue
         block = html[token.end():body_end]
-        # foreignObject/desc/title children are HTML; a nested svg re-enters
-        # SVG. CDATA-looking strings in HTML styles must remain literal.
         if in_svg:
             block = CDATA_SECTION_RE.sub(lambda match: match.group(1), block)
-        # A comment before a rule would otherwise become part of its selector
-        # (`/* Tokens */ :root` is not recognised as `:root`).
         block = CSS_COMMENT_RE.sub("", block)
         for match in RULE_RE.finditer(block):
             selector = match.group(1).strip()
             if original_root_id:
                 selector = retarget_root_selector(selector, original_root_id, root_id)
-            # Retarget before collapsing whitespace: a hex escape consumes one
-            # terminator, so a second space may be the descendant combinator.
             selector = " ".join(selector.split())
             body = match.group(2).strip()
             if not selector or not body:
@@ -621,7 +584,6 @@ def diagram_css_from_html(html: str, root_id: str, original_root_id: str = "") -
                 kept.append(escape_css_for_xml(inherited))
             if is_chrome_selector(selector):
                 continue
-            # Escape rule text before it lands in SVG XML (e.g. content:"R&D").
             kept.append(
                 escape_css_for_xml(f"{scope_selector(selector, root_id)} {{ {body} }}")
             )
@@ -667,7 +629,6 @@ def merge_style_into_defs(svg: str, style_css: str, system_fonts: bool = False) 
         insert_at = defs_match.end()
         return svg[:insert_at] + "\n      " + style_tag + svg[insert_at:]
 
-    # Keep the authored first-child title/desc ahead of a newly created defs.
     open_match = re.match(r"<svg\b[^>]*>", svg, re.IGNORECASE)
     assert open_match is not None
     insert_at = leading_accessibility_end(svg, open_match.end())
@@ -701,9 +662,6 @@ def find_defs_ids(svg: str) -> list[str]:
     return found
 
 
-# Markup that can carry defs references: <style> blocks, tags (attribute
-# values), and comments, which may hold an optional commented-out block.
-# CDATA and <script> are matched so they are skipped, not rewritten.
 REFERENCE_REGION_RE = re.compile(
     r"(?P<skip><!\[CDATA\[.*?\]\]>|<script\b.*?</script\s*>)"
     r"|<!--.*?-->|<style\b[^>]*>.*?</style\s*>"
@@ -732,8 +690,6 @@ def namespace_defs_ids(svg: str, prefix: str) -> str:
     )
 
     def rewrite_raw_url(match: re.Match[str]) -> str:
-        # CSS text with XML references already resolved (or CDATA, which has
-        # none): compare and write the ID unescaped; the caller escapes.
         if match.group("ident") not in ids:
             return match.group(0)
         return f"url({match.group('quote')}#{prefix}-{match.group('ident')}{match.group('quote')})"
@@ -762,8 +718,6 @@ def namespace_defs_ids(svg: str, prefix: str) -> str:
         name, attrs, end = tag.groups()
         return "<" + name + TAG_ATTR_RE.sub(attribute, attrs) + end + ">"
 
-    # A complete tag consumes all quoted values before any URL-like metadata
-    # can be considered separately. Every original reference is visited once.
     comment_tokens = re.compile(START_TAG_RE.pattern + "|" + url_ref.pattern, re.DOTALL)
 
     def rewrite_comment_token(match: re.Match[str]) -> str:
@@ -793,9 +747,6 @@ def namespace_defs_ids(svg: str, prefix: str) -> str:
                 )
             return raw_url_ref.sub(rewrite_raw_url, css)
 
-        # CDATA content is raw text: rewrite it inside its markers without XML
-        # decoding or escaping. Only the text outside CDATA is XML-decoded and
-        # re-escaped.
         content = style.group(1)
         parts: list[str] = []
         pos = 0
@@ -804,8 +755,6 @@ def namespace_defs_ids(svg: str, prefix: str) -> str:
             parts.append("<![CDATA[" + retarget(cdata.group(1)) + "]]>")
             pos = cdata.end()
         parts.append(escape_css_for_xml(retarget(decode_xml_references(content[pos:]))))
-        # URLs in the style body were rewritten per segment above; only the
-        # tags around it still go through the XML-level rewrite.
         return (url_ref.sub(rewrite_url, region[:style.start(1)]) + "".join(parts)
                 + url_ref.sub(rewrite_url, region[style.end(1):]))
 
@@ -843,8 +792,6 @@ def _css_paint_may_target_descendants(selector: str, children: list[ET.Element])
     """Exclude provably unrelated simple selectors; preserve unknown CSS cascades."""
     for branch in selector.split(","):
         terminal = re.split(r"[\s>+~]+", branch.strip())[-1]
-        # Unsupported selectors remain conservative, including escaped names,
-        # attribute selectors and pseudo-classes that can affect descendant paint.
         if not re.fullmatch(r"(?:[A-Za-z][\w-]*|\*)?(?:[.#][\w-]+)*", terminal) or not terminal:
             return True
         tag = re.match(r"^[A-Za-z][\w-]*", terminal)
@@ -863,8 +810,6 @@ def _css_paint_may_target_descendants(selector: str, children: list[ET.Element])
 def normalize_rgba_presentation_attrs(svg: str) -> str:
     """Split rgba paint and combine its alpha with existing presentation opacity."""
 
-    # A parent's paint and opacity may be inherited independently. Converting
-    # its color alpha into opacity would also change children overriding paint.
     try:
         elements = list(ET.fromstring(svg).iter())
         descendants = {
@@ -872,7 +817,7 @@ def normalize_rgba_presentation_attrs(svg: str) -> str:
             for index, element in enumerate(elements) if len(element)
         }
     except ET.ParseError:
-        return svg  # The existing final XML validator supplies the public error.
+        return svg
     opacity_counts = {"fill-opacity": 0, "stroke-opacity": 0}
     styles = list(STYLE_BLOCK_RE.findall(svg))
 
@@ -917,12 +862,6 @@ def normalize_rgba_presentation_attrs(svg: str) -> str:
                 continue
             _, r, g, b, alpha = rgba.groups()
             opacity_name = f"{prop}-opacity"
-            # Presentation opacity may be overridden by CSS or inherited from
-            # another element. Preserve the color alpha when that cascade is
-            # unresolved instead of replacing it with opaque RGB.
-            # Converting a parent is safe when descendants inherit its paint.
-            # Preserve alpha if a descendant overrides that paint, including
-            # a conservatively detected stylesheet or inline declaration.
             inline_paint = re.search(
                 rf"(?:^|[;{{])\s*{prop}\s*:",
                 _decoded_css_property_text(element.get("style", "")), re.I,
@@ -947,7 +886,7 @@ def normalize_rgba_presentation_attrs(svg: str) -> str:
                     original = values[opacity_name].strip()
                     amount = float(original.rstrip("%")) / (100 if original.endswith("%") else 1)
                 except ValueError:
-                    continue  # Keep paint intact when the opacity cannot be resolved here.
+                    continue
                 if not math.isfinite(amount):
                     continue
                 opacity = format(min(1, max(0, amount)) * max(0, min(1, float(alpha))), ".12g")
@@ -1005,7 +944,6 @@ def export_svg_document(html: str, source_path: Path, system_fonts: bool = False
     svg = ensure_xmlns(svg)
     opening = START_TAG_RE.match(svg)
     assert opening is not None
-    # Compare the decoded ID: CSS escapes resolve to characters, not to markup.
     original_root_id = next(
         (decode_xml_references(attr.group(4)[1:-1]) for attr in TAG_ATTR_RE.finditer(opening.group(2))
          if attr.group(2) == "id" and attr.group(4) is not None),
@@ -1019,7 +957,6 @@ def export_svg_document(html: str, source_path: Path, system_fonts: bool = False
     svg = normalize_rgba_presentation_attrs(svg)
     assert_export_gate(svg)
     document = '<?xml version="1.0" encoding="UTF-8"?>\n' + svg + "\n"
-    # Catch any remaining XML-breaking characters in carried content.
     try:
         ET.fromstring(document)
     except ET.ParseError as exc:

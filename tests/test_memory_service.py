@@ -52,8 +52,6 @@ def _store() -> MemoryStore:
 def test_memory_store_migrates_anonymous_user_memory_owner_to_empty_string(
     tmp_path: Path,
 ) -> None:
-    # 走真实文件路径（非 conn= 注入）：legacy 补列/回填只在 db_path-only 分支跑
-    # （conn= 分支是"建全新 schema"的测试专用旁路，见 MemoryStore.__init__）。
     db_path = tmp_path / ".sessions.db"
     conn = sqlite3.connect(str(db_path))
     conn.execute(
@@ -447,17 +445,14 @@ def test_memory_service_search_biz_role_across_users() -> None:
     )
     service = MemoryService(store=store, client=FakeMem0Client())
 
-    # 作者本人：默认就能搜到自己写的共享记忆。
     author_results = service.search_memory(
         query="规范", user_id="author", scope="biz_role", owner=owner
     )
     assert len(author_results) == 1
 
-    # 其他用户没手动启用过：默认搜不到（opt-in）。
     results = service.search_memory(query="规范", user_id="reader", scope="biz_role", owner=owner)
     assert len(results) == 0
 
-    # 手动启用后才搜得到，且检索请求本身不按 user_id 过滤。
     store.set_user_override(memory_id, "reader", False)
     results_after_optin = service.search_memory(
         query="规范", user_id="reader", scope="biz_role", owner=owner

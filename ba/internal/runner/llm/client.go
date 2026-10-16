@@ -1,4 +1,3 @@
-// Package llm sends OpenAI-compatible streaming chat requests for the runner.
 package llm
 
 import (
@@ -107,11 +106,9 @@ type Client struct {
 
 func New() *Client {
 	return &Client{HTTP: &http.Client{
-		// Keep provider credentials and request bodies at the configured URL.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		Transport: &http.Transport{
 			Proxy: http.ProxyFromEnvironment,
-			// Bound connection setup separately from a long provider response.
 			DialContext:         (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
 			TLSHandshakeTimeout: 10 * time.Second,
 			ForceAttemptHTTP2:   true,
@@ -128,8 +125,6 @@ func (c *Client) httpClient(verifyTLS *bool) (*http.Client, error) {
 	if verifyTLS == nil || *verifyTLS {
 		return base, nil
 	}
-	// Configure one reusable opt-out transport without changing the verified
-	// client's transport or TLS config while other requests are using them.
 	c.insecureHTTPOnce.Do(func() {
 		roundTripper := base.Transport
 		if roundTripper == nil {
@@ -144,7 +139,7 @@ func (c *Client) httpClient(verifyTLS *bool) (*http.Client, error) {
 		if transport.TLSClientConfig == nil {
 			transport.TLSClientConfig = &tls.Config{}
 		}
-		transport.TLSClientConfig.InsecureSkipVerify = true // Explicit provider configuration.
+		transport.TLSClientConfig.InsecureSkipVerify = true
 		client := *base
 		client.Transport = transport
 		c.insecureHTTP = &client
@@ -169,8 +164,6 @@ func (c *Client) Complete(ctx context.Context, req Request, onDelta func(DeltaEv
 		if ctx.Err() != nil {
 			err = ctx.Err()
 		} else if err == nil && message.Content == "" && len(message.ToolCalls) == 0 {
-			// Match the provider contract before repairing Qwen inline tools:
-			// reasoning by itself is not a usable completed response.
 			err = errEmptyResponse
 		}
 		c.observeAttempt(ctx, req, captured, message, err, attemptStarted, attempt, reasoningFallbackUsed)
@@ -272,8 +265,6 @@ func redactProviderError(req Request, err error) error {
 	}
 	secrets := []string{req.APIKey}
 	for _, value := range req.Headers {
-		// Provider authentication may use any configured header name. Redact
-		// its value only in diagnostics; classifiers still inspect the cause.
 		secrets = append(secrets, value)
 		if parts := strings.Fields(value); len(parts) == 2 {
 			secrets = append(secrets, parts[1])
@@ -328,8 +319,6 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 		payload[key] = value
 	}
 	for key, value := range req.ExtraBody {
-		// Preserve the administrator's final override, as in the Python
-		// request builder, including the explicit non-stream fallback.
 		payload[key] = value
 	}
 	streaming := payload["stream"] != false
@@ -360,8 +349,6 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 		if completed || stalled {
 			return
 		}
-		// Reset can race an already queued callback. Recheck progress under
-		// the same lock before cancelling a still-active provider request.
 		if remaining := time.Until(deadline); remaining > 0 {
 			timer.Reset(remaining)
 			return
@@ -440,8 +427,6 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 		return Message{}, providerResponseError(req, response.StatusCode, message)
 	}
 	reader := bufio.NewReader(response.Body)
-	// A few OpenAI-compatible gateways return a JSON completion despite a
-	// streaming request. Detect the actual envelope, even without its header.
 	for {
 		first, peekErr := reader.Peek(1)
 		if peekErr != nil || !strings.ContainsRune(" \t\r\n", rune(first[0])) {
@@ -565,8 +550,6 @@ func (c *Client) inactivityTimeout(requestTimeout time.Duration) (time.Duration,
 	return requestTimeout, context.DeadlineExceeded
 }
 
-// Observe bytes before SSE/JSON buffering so partial frames keep the attempt
-// alive. Upload reads measure bytes supplied to net/http, not socket writes.
 type progressReadCloser struct {
 	io.ReadCloser
 	progress func()

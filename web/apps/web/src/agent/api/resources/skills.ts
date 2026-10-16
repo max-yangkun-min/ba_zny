@@ -13,8 +13,6 @@ export interface GlobalSkillStats {
   installed_skill_count: number
 }
 
-// 远程 registry 已安装 skill 的最小字段集。
-// 后端原样透传 registry 的 /api/me/skills 响应里的 skills 数组。
 export interface InstalledRegistrySkill {
   id: string
   name: string
@@ -24,7 +22,6 @@ export interface InstalledRegistrySkill {
   is_preset?: boolean
   preinstalled?: boolean
   org_display_name?: string | null
-  // True 表示该 skill 自带 tools.py（代码型）。旧版 bh 不返回此字段时为 undefined。
   has_tools?: boolean
 }
 
@@ -39,15 +36,12 @@ export class SkillsResource {
     return this.client.jsonFromInit("/api/skills/installed", init)
   }
 
-  /** 技能商店可见技能（含未安装，条目带 is_installed）+ 商店总数，导航「技能」页用。
-   * ok=false 表示商店没拿到结果（凭证缺失/上游失败），要展示错误态而不是空商店。 */
   listStoreSkills(
     init?: RequestInit,
   ): Promise<{ skills: InstalledRegistrySkill[]; total: number; ok: boolean }> {
     return this.client.jsonFromInit("/api/skill-store/catalog", init)
   }
 
-  /** 用户级安装（hub star），技能页"安装并使用"用，不依赖会话。 */
   installStoreSkill(skillId: string, init?: RequestInit): Promise<{ ok: boolean }> {
     return this.client.jsonFromInit("/api/skill-store/install", {
       method: "POST",

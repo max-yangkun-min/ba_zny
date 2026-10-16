@@ -79,8 +79,6 @@ async def test_python_close_only_cancels_retained_business_units(monkeypatch):
     await owner.close()
     assert cancelled == {"queue", "memory"} and not owner.tasks
     assert all(task.done() for task in original)
-    # Closing the Python worker never cancels a Go maintenance HTTP request:
-    # those units now belong to Go and have no Python-owned request lifetime.
     client.request.assert_not_awaited()
 
 
@@ -98,8 +96,6 @@ async def test_register_cancel_waits_for_db_thread_before_caller_settlement(tmp_
     def get_session(_):
         lookups.append(True)
         if len(lookups) == 2:
-            # Envelope preparation is read-only; cancellation must drain the
-            # later registration worker that can commit a durable waiter.
             entered.set()
             assert release.wait(3)
         return SimpleNamespace(user_id="alice")

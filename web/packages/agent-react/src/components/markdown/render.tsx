@@ -91,7 +91,6 @@ export function collectDefinitions(root: Root): Map<string, Definition> {
     const record = node as Record<string, unknown>
     if (record.type === "definition") {
       const definition = record as unknown as Definition
-      // CommonMark：重复的引用标签取第一个定义，不是最后一个。
       if (!definitions.has(definition.identifier)) definitions.set(definition.identifier, definition)
     }
     const children = record.children
@@ -147,10 +146,6 @@ export function collectFootnoteMetadata(root: Root): FootnoteMetadata {
 }
 
 
-/** `incremental.ts` 的 `markPendingNodes` 给"补了闭合符、还没被真正闭合符
- * 证实"的行内格式化节点打的标记——渲染层只加一个 `data-markdown-pending`
- * 属性给调用方按需做样式区分（比如降低透明度），不影响标签本身；真正的
- * 闭合符到达后这个属性自然消失，DOM 节点全程不会被替换。 */
 function pendingProps(node: object): Record<string, unknown> {
   return (node as { pending?: boolean }).pending ? { "data-markdown-pending": "true" } : {}
 }
@@ -227,11 +222,6 @@ function groupCustomTags(
           attributes: filterAttributes(wrapped.tagName, wrapped.attributes, context.allowedTags),
           children: innerRoot.children,
         })
-        // 结束标签后面还跟着别的内容——CommonMark 的 HTML 块规则会把"标签
-        // 后面紧跟的更多行"一起吞进同一个节点，不只是这一个标签而已（比如
-        // `<details>` 整段合并进来的 value 里，`<summary>...</summary>`
-        // 后面还接着正文）。剩下这段递归当独立的 markdown 重新解析，再走
-        // 一遍同样的分组逻辑——它自己内部也可能还包着别的自定义标签。
         if (wrapped.remainder.trim().length > 0) {
           const remainderRoot = parseMarkdown(wrapped.remainder)
           result.push(...groupCustomTags(remainderRoot.children, context))
@@ -277,10 +267,6 @@ function parseWrappedHtmlBlock(
       depth -= 1
       continue
     }
-    // 找到跟开始标签同一层的结束标签——CommonMark 的 HTML 块规则会把
-    // "结束标签后面紧跟的更多行"一起吞进同一个节点（直到真正遇到空行
-    // 才算这个 html 块结束），不是只有这一个标签，后面这段交给调用方
-    // 当独立内容重新处理。
     return {
       tagName,
       attributes: openTagParsed.attributes,
@@ -368,8 +354,6 @@ function renderNode(
     case "table": {
       const table = node as Table
       const [headRow, ...bodyRows] = table.children
-      // 宽表格要横向滚动而不是撑破窄容器——包一层带 overflow-x 的外壳，
-      // `style.css` 的 `.blade-chat-table-wrapper` 规则负责实际的滚动样式。
       return createElement(
         "div",
         { key, className: "blade-chat-table-wrapper" },
@@ -392,15 +376,6 @@ function renderNode(
     case "code": {
       const code = node as Code
       const rawOverride = code.lang ? ownLookup(context.codeBlockOverrides, code.lang) : undefined
-      // 这个代码块是不是"当前这一帧最后一块、围栏可能还没写完"——只在这种
-      // 时候暂缓覆盖组件接管，见 RenderContext.lastTopLevelNode 的注释。
-      // 不能只跟顶层最后一个节点做引用相等：嵌套在 blockquote/list 里的
-      // 代码块永远不可能等于顶层节点本身（它的容器才是），引用相等会让
-      // 嵌套场景永远判定成"已经确定"，覆盖组件照样对着每一帧的半截内容
-      // 反复挂载。改成比较绝对字符偏移——这个代码块的结束位置如果正好等于
-      // 当前解析前沿（顶层最后一个节点的结束位置），说明它是"贴着文档
-      // 当前末尾"的内容，不管嵌套多深都可能还在增长；一旦后面确定跟上了
-      // 别的内容，两个偏移量就不会再相等。
       const mightStillBeGrowing =
         context.isStreaming &&
         code.position?.end.offset !== undefined &&
@@ -412,12 +387,6 @@ function renderNode(
         renderIntrinsic(
           context,
           "code",
-          // 用字符偏移量而不是行号：增量解析里冻结前缀和尾部是分两次单独
-          // 解析的（`incremental.ts` 的 `shiftPositions` 只搬移了 offset，
-          // 没有跟着搬移 line/column），尾部重新解析出来的节点 line 永远从
-          // 1 数起，冻结边界一推进这个值就会变，两个不同位置的代码块也
-          // 可能撞上同一个相对行号——offset 全程是相对整篇输入的绝对值，
-          // 才是跨帧稳定、真正唯一的标识。
           { className, "data-block-offset": code.position?.start.offset },
           "code",
           `${code.value}\n`,
@@ -450,8 +419,6 @@ function renderNode(
       const link = node as Link
       const href = sanitizeUrl(link.url)
       const children = renderChildren(link.children, context)
-      // 危险协议整个链接都不生成——不是"给个没有 href 的 <a>"，那样看起来
-      // 还是可点的普通文字，反而更容易被当成正常链接误导用户。
       if (href === undefined) return createElement(Fragment, { key }, ...children)
       return renderIntrinsic(context, "a", { href, title: link.title ?? undefined }, key, children)
     }
@@ -465,7 +432,7 @@ function renderNode(
       const reference = node as LinkReference
       const children = renderChildren(reference.children, context)
       const definition = context.definitions.get(reference.identifier)
-      if (!definition) return createElement(Fragment, { key }, ...children) // 理论上不会发生，见 RenderContext.definitions 注释
+      if (!definition) return createElement(Fragment, { key }, ...children)
       const href = sanitizeUrl(definition.url)
       if (href === undefined) return createElement(Fragment, { key }, ...children)
       return renderIntrinsic(context, "a", { href, title: definition.title ?? undefined }, key, children)
@@ -486,9 +453,6 @@ function renderNode(
     case "break":
       return renderIntrinsic(context, "br", {}, key)
     case "footnoteReference": {
-      // 编号/引用点 id 都由 `collectFootnoteMetadata` 在渲染前对完整树
-      // 独立收集好——按块缓存命中时会跳过这个 case，不能再依赖"渲染时
-      // 顺手数第几次出现"这种副作用，见 RenderContext 里两个字段的注释。
       const reference = node as FootnoteReference
       const number = context.footnoteOrder.get(reference.identifier) ?? 0
       const refId = context.footnoteRefIdByNode.get(reference) ?? `fnref-${reference.identifier}`
@@ -501,8 +465,6 @@ function renderNode(
       )
     }
     case "footnoteDefinition":
-      // 定义内容不在这里内联渲染——`renderFootnotesSection` 统一在文末
-      // 渲染，元数据同样由 `collectFootnoteMetadata` 提前收集好。
       return null
     case "definition":
     case "yaml":
@@ -517,8 +479,6 @@ function renderListItem(item: ListItem, list: List, context: RenderContext, inde
   const isTask = typeof checked === "boolean"
   const spread = list.spread ?? true
   const content = item.children.map((child, childIndex) => {
-    // 紧凑列表（`spread: false`）项内的单个段落拆包成纯行内内容，不额外
-    // 包一层 `<p>`——对齐现有 streamdown/GFM 渲染器的紧凑列表 DOM 结构。
     if (!spread && child.type === "paragraph") {
       return createElement(Fragment, { key: childIndex }, ...renderChildren(child.children, context))
     }
@@ -602,8 +562,6 @@ function renderCustomElement(
         renderChildren(node.children as RootContent[], context),
       )
     }
-    // 没有声明渲染组件的自造自定义标签：不生成任何 DOM，只保留纯文本子
-    // 内容，避免裸标签本身泄露到界面上。
     return createElement(Fragment, { key }, ...renderChildren(node.children as RootContent[], context))
   }
   return createElement(
@@ -643,8 +601,6 @@ function renderHtmlNode(node: Html, context: RenderContext, key: string | number
 
 export function renderFootnotesSection(context: RenderContext): ReactNode {
   if (context.footnoteDefinitions.size === 0) return null
-  // 按引用点第一次出现的顺序排列，跟 <ol> 天然的 1/2/3 编号对上；正文里
-  // 没被引用过的孤立定义（理论上不该出现，但防御性地排到最后）。
   const entries = [...context.footnoteDefinitions.values()].sort((a, b) => {
     const orderA = context.footnoteOrder.get(a.identifier) ?? Number.MAX_SAFE_INTEGER
     const orderB = context.footnoteOrder.get(b.identifier) ?? Number.MAX_SAFE_INTEGER
@@ -658,8 +614,6 @@ export function renderFootnotesSection(context: RenderContext): ReactNode {
       "ol",
       { key: "list" },
       entries.map((definition) => {
-        // 同一个脚注可能被引用不止一次，每一次引用都要有自己能跳回去的
-        // 回链——只渲染一条的话，第二次及之后的引用点找不到路回到正文。
         const refIds = context.footnoteRefIds.get(definition.identifier) ?? [`fnref-${definition.identifier}`]
         return createElement(
           "li",
@@ -708,14 +662,6 @@ export function renderMdastRoot(
   })
 }
 
-/** 分组出来的自定义标签（`blade-custom-element`）本身是 `groupCustomTags`
- * 每帧现造的新对象，不能直接拿它做缓存 key（永远 miss）；用它的第一个子
- * 块的对象引用做 key 倒是能跨帧稳定，但那个子块在"还没等到闭合标签、
- * 尚未被分组"的更早那几帧里，本来就以自己的身份当过顶层块的缓存 key——
- * 直接复用会撞上那次缓存下的、没有包在分组元素里的旧渲染结果，导致分组
- * 元素和它后面的其余子块被整个吞掉。这里额外做一层"第一个子块 -> 专属
- * 分组身份对象"的映射，分组渲染只用这个专属身份当 key，跟子块自己的
- * 身份互不相干，就不会撞上子块单独渲染时缓存下的旧结果。 */
 function blockCacheKey(
   node: RootContent | CustomElementNode,
   groupIdentityMap?: WeakMap<object, object>,

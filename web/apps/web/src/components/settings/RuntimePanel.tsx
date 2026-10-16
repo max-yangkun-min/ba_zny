@@ -21,14 +21,8 @@ import {
   supportsRoam,
 } from "./runtime-shared"
 
-// 管理页「运行资源」按需加载的是本模块，资源限制面板从这里转出。
 export { SandboxLimitsPanel } from "./SandboxLimitsPanel"
 
-/**
- * 设备变更后统一失效电脑相关缓存：设置里的「设备与连接」列表，以及账号电脑清单
- * （首页与对话详情的连接器菜单读同一份缓存）。后者不失效的话，用户连接/移除电脑后
- * 要刷新页面才能在各处菜单看到变化。
- */
 function invalidateComputerCaches(queryClient: QueryClient) {
   void queryClient.invalidateQueries({ queryKey: queryKeys.computers.daemonList })
   void queryClient.invalidateQueries({ queryKey: queryKeys.computers.accountComputers })
@@ -36,14 +30,11 @@ function invalidateComputerCaches(queryClient: QueryClient) {
 
 export function RuntimePanel({ children }: { children?: ReactNode }) {
   const queryClient = useQueryClient()
-  // 内置 Web 固定连本站后端：设备命令和下载链接都用当前站点来源，避免 API 已经
-  // 同源、提示用户复制的命令却还指着旧地址。
   const serverOrigin = window.location.origin
 
   const listQuery = useQuery({
     queryKey: queryKeys.computers.daemonList,
     queryFn: () => apiFetch<DaemonListResponse>("/api/daemon/instances"),
-    // 后端没有设备上下线的推送，只能轮询（会话顶栏读的也是这份缓存）。
     refetchInterval: 5000,
   })
 
@@ -125,7 +116,6 @@ export function RuntimePanel({ children }: { children?: ReactNode }) {
         </div>
       ) : null}
 
-      {/* 我的电脑 */}
       <div className="text-[11px] font-medium tracking-wide text-muted-foreground">
         我的电脑
       </div>
@@ -177,11 +167,9 @@ export function RuntimePanel({ children }: { children?: ReactNode }) {
         </Tabs>
       )}
 
-      {/* 底部：密钥 + 启动命令 + 下载 */}
       <div className="space-y-3 rounded-xl border border-border bg-card p-4">
         <div className="text-xs font-medium text-foreground">添加电脑</div>
 
-        {/* 密钥 */}
         <div className="space-y-1.5">
           <div className="flex items-center justify-between">
             <div className="text-[11px] text-muted-foreground">连接密钥</div>
@@ -229,7 +217,6 @@ export function RuntimePanel({ children }: { children?: ReactNode }) {
           )}
         </div>
 
-        {/* 按系统区分的说明 */}
         {!listQuery.isLoading && daemonKey ? <PlatformInstructions serverOrigin={serverOrigin} daemonKey={daemonKey} /> : null}
       </div>
 

@@ -69,7 +69,6 @@ import { bootstrapBladeClient } from "../../agent/bootstrap"
 import { BladeClientProvider } from "../../agent/provider"
 import { HomeInput } from "./HomeInput"
 
-// HomeInput 里的连接器入口、语音要取客户端，先完成第一方装配。
 bootstrapBladeClient({ baseUrl: "http://localhost" })
 
 let container: HTMLDivElement

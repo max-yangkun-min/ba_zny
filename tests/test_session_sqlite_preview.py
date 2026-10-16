@@ -63,7 +63,6 @@ def test_read_table_summarizes_blobs_and_truncates_long_text(sample_db: Path) ->
 
 
 def test_read_table_rejects_unknown_table(sample_db: Path) -> None:
-    # 表名不在 sqlite_master 里就直接拒绝，不会被拼进 SQL 执行。
     with pytest.raises(SqliteReadError, match="没有这张表"):
         read_table(sample_db, "users; DROP TABLE users", offset=0, limit=10)
 
@@ -131,7 +130,6 @@ def test_unbounded_view_query_is_interrupted(tmp_path: Path) -> None:
 
     import blade_agent.server.routes._session_sqlite as sqlite_preview
 
-    # 把预算压到 0.5 秒，免得单测真的等满 5 秒。
     original = sqlite_preview.QUERY_TIME_BUDGET_SECONDS
     sqlite_preview.QUERY_TIME_BUDGET_SECONDS = 0.5
     try:

@@ -1,4 +1,3 @@
-// Package lazytools owns the model-facing tool identifier and catalog projection.
 package lazytools
 
 import (
@@ -70,7 +69,6 @@ func Text(sources []Source) string {
 	}
 	const notice = "\n来源目录已截断；lazy_tool_search 仍搜索全部可用来源。\n"
 	prefix := string(runes[:catalogTextRunes-len([]rune(notice))])
-	// Cut at a row boundary rather than showing a partial tool identifier.
 	if end := strings.LastIndex(prefix, "\n"); end >= 0 {
 		prefix = prefix[:end]
 	}

@@ -37,8 +37,6 @@ logger = logging.getLogger(__name__)
 
 KINDS = ("plugins", "workflows", "hooks")
 
-# name/digest 直接来自 Hub 响应,要当不可信输入:只允许单段安全字符,
-# 否则 cache_root/kind/name/digest 拼路径可被绝对路径或 .. 带出根目录。
 _SAFE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 # Linux linkat(2) flags. `os` does not export them on every platform, and the
@@ -113,8 +111,6 @@ class ResourceStore:
         self.cache_root = cache_root
         self.plugin_cache_root = plugin_cache_root or cache_root
         self._cache_mutations = SessionSkillMutationCoordinator()
-        # Runtime callers pass a server-owned root. Direct embedders fall back
-        # to the host temp area, never a sibling of a sandbox-visible tree.
         self.meta_root = (
             meta_root
             if meta_root is not None
@@ -127,12 +123,8 @@ class ResourceStore:
         return self.meta_root / kind / f"{name}.json"
 
     def _plugin_status_path(self, plugin: str) -> Path:
-        # Keep availability reports separate from publication records: names may
-        # themselves end in `.status`, so suffix-derived namespaces collide.
         return self.meta_root / "plugin-status" / f"{_safe_segment(plugin, what='插件名')}.json"
 
-
-    # ------------------------------------------------------------ 查询
 
     @staticmethod
     def validate_resource_name(kind: str, name: str) -> str:
@@ -191,7 +183,6 @@ class ResourceStore:
         """内容被篡改:清账本 digest,下轮对账重装干净副本。"""
         self._meta_path(kind, name).unlink(missing_ok=True)
 
-    # ------------------------------------------------------------ 缓存
 
     def _cache_dir(self, kind: str, name: str, digest: str) -> Path:
         if kind not in KINDS:
@@ -266,7 +257,6 @@ class ResourceStore:
     def discard_cache_snapshot(path: Path) -> None:
         shutil.rmtree(path, ignore_errors=True)
 
-    # ------------------------------------------------------------ 安装/卸载
 
     def _write_json_atomically(self, path: Path, payload: dict | list) -> None:
         """Publish a host-only record in one replace operation."""
@@ -431,8 +421,6 @@ class ResourceStore:
             if exc.errno not in {errno.EXDEV, errno.EPERM, errno.EOPNOTSUPP}:
                 raise
 
-        # Cross-device publication may only use an unnamed inode. A random
-        # dot file under the mounted target would still be sandbox-writable.
         tmpfile_flag = getattr(os, "O_TMPFILE", 0)
         if not tmpfile_flag or os.name != "posix":
             raise PackageError("当前系统不支持安全跨设备插件发布")
@@ -464,8 +452,6 @@ class ResourceStore:
         """
         libc = ctypes.CDLL(None, use_errno=True)
         encoded_leaf = ctypes.c_char_p(os.fsencode(leaf))
-        # Prefer the unprivileged route; keep AT_EMPTY_PATH as a fallback for
-        # environments without a mounted /proc.
         attempts = (
             (_AT_FDCWD, ctypes.c_char_p(os.fsencode(f"/proc/self/fd/{descriptor}")), _AT_SYMLINK_FOLLOW),
             (descriptor, ctypes.c_char_p(b""), _AT_EMPTY_PATH),
@@ -512,8 +498,6 @@ class ResourceStore:
             try:
                 self._publish_staged_runtime_file(tmp, ("plugins", plugin), relative)
             except OSError as exc:
-                # Only an already-visible blocking path is preserved. Storage
-                # faults must retain staging rather than publish a partial set.
                 if exc.errno not in {errno.EEXIST, errno.ELOOP, errno.ENOTDIR}:
                     raise
             finally:
@@ -555,8 +539,6 @@ class ResourceStore:
             private_staging.append(tmp)
             self._copy_staged_tree_create_only(tmp, ("skills", plugin, skill))
             self._remove_private_staging(tmp)
-        # Durable ownership marker lets daemon projection and prompt builders
-        # distinguish trusted plugin namespaces from ordinary session Skills.
         marker = self.skill_root() / plugin / ".plugin-owner"
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.touch(exist_ok=True)
@@ -568,16 +550,10 @@ class ResourceStore:
         name = self.validate_resource_name("plugins", name)
         existing = self._plugin_record(name)
         if existing is not None and existing["state"] == "published":
-            # Publication is immutable from the runtime tree's perspective.
-            # A retry may update host-only status, but cannot repair user files.
             return self._plugin_installed(existing)
         if existing is not None and existing["digest"] != digest:
-            # A staging record pins both inventory and source digest. Mixing a
-            # newer BH package into its missing targets would publish a hybrid.
             raise PackageError("插件暂存版本与当前安装版本不一致")
 
-        # The first durable fact is the trusted package intent and its immutable
-        # direct-Skill inventory. Neither is derived from the writable runtime.
         validate_plugin_manifest(package, expected_name=name)
         if existing is None:
             inventory = self.plugin_skill_inventory_from_package(package)
@@ -613,14 +589,10 @@ class ResourceStore:
             )
             if not self._projection_files_present(name, tuple(record["projection_files"])):
                 raise PackageError("插件技能投影不完整")
-            # Both target paths are now either newly present or intentionally
-            # preserved. One atomic host record flip makes the plugin usable.
             record = dict(record)
             record["state"] = "published"
             self._write_plugin_record(record)
         except BaseException:
-            # Never delete or roll back a visible package/projection. Only the
-            # private staging directories created in this call may be cleaned.
             for tmp in private_staging:
                 self._remove_private_staging(tmp)
             raise
@@ -662,8 +634,6 @@ class ResourceStore:
     def uninstall(self, kind: str, name: str) -> None:
         name = self.validate_resource_name(kind, name)
         if kind == "plugins":
-            # Selection/account changes never authorize deletion of a visible
-            # session tree. Forget only host publication metadata.
             self._meta_path(kind, name).unlink(missing_ok=True)
             with contextlib.suppress(OSError):
                 self._set_plugin_status(name, "missing", "插件未安装或已从账号安装集合移除")
@@ -719,12 +689,6 @@ class ResourceStore:
 
     def cleanup_stray(self) -> int:
         n = 0
-        # Plugin staging is owned by an in-flight session mutation. This generic
-        # sync cleanup runs outside that lock, so it must never guess whether a
-        # host-only staging directory is orphaned. Failed calls remove their own
-        # staging; session deletion purges the whole server-owned metadata root.
-        # Workflows/hooks retain the last-good swap recovery protocol. Plugins
-        # are deliberately absent: their visible files are never rollback data.
         for base in (self.root / "workflows", self.root / "hooks"):
             if not base.is_dir():
                 continue
@@ -749,7 +713,6 @@ class ResourceStore:
                     n += 1
         return n
 
-    # ------------------------------------------------------------ 插件 → 技能池投影
 
     def skill_root(self) -> Path:
         return self.root / "skills"
@@ -877,15 +840,11 @@ def validate_plugin_manifest_bytes(raw: bytes, *, expected_name: str | None = No
         extensions = data.pop("extensions", {})
         if not isinstance(extensions, dict):
             logger.warning("plugin.json extensions 不是对象，忽略")
-        # Namespace contents belong to their client implementation, not core
-        # validation. Unsupported namespaces must not be validated (§8.1).
     err = next(Draft202012Validator(schema).iter_errors(data), None)
     if err is not None:
         location = ".".join(str(p) for p in err.path) or "根对象"
         label = {"additionalProperties": "additional properties", "required": "required property"}.get(err.validator, err.validator)
         raise PackageError(f"插件 manifest 校验失败({location}): {label}: {err.message}")
-    # JSON Schema uses regex search; Python `$` also accepts a final newline.
-    # The normative name character set applies to the entire value.
     if not re.fullmatch(schema["properties"]["name"]["pattern"], data["name"]):
         raise PackageError("插件 manifest 校验失败(name): 名称包含非法字符")
     if expected_name is not None and data.get("name") != expected_name:

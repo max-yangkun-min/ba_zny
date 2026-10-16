@@ -7,11 +7,9 @@ import { EmptyState } from "./panel-states"
 
 export function PlanPanel({ sessionId }: { sessionId: string }) {
   const messages = useSessionState(sessionId, (state) => state.messages)
-  // 运行状态以会话实例为准，实例还没收到状态时退回详情缓存里的值。
   const liveStatus = useSessionState(sessionId, (state) => state.status)
   const detailStatus = useSessionDetail(sessionId)?.status
   const sessionStatus = liveStatus ?? detailStatus
-  // 规划面板在没有任何模式信息时按「规划」展示，所以不用 useSessionMode（它默认 executing）。
   const modeOverride = useSessionStore((state) => state.modeOverrides[sessionId])
   const serverMode = useSessionState(sessionId, (state) => state.mode)
   const mode = modeOverride ?? serverMode ?? "planning"

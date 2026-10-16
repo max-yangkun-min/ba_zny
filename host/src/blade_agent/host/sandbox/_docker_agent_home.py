@@ -18,9 +18,6 @@ GLOBAL_AGENTS_MD = "/root/.agents/AGENTS.md"
 BAKED_AGENTS_MD_SOURCE = "/opt/blade/sandbox-meta/AGENTS.md"
 BLADE_HOME_DIR = "/root/.blade"
 SANDBOX_DESCRIPTION_PATH = "/root/.blade/SANDBOX_DESC.md"
-# 烘焙说明的首行，从这份文档存在起就没变过。用它认出"这是平台写的拷贝"，
-# 比逐字节对比当前镜像可靠：持久化 HOME 会跨镜像版本存活，而说明正文每次
-# 升级都可能变，只对比当前版本会把旧版本的平台拷贝永远留在那里。
 LEGACY_PLATFORM_COPY_BACKUP = "/root/.agents/AGENTS.md.platform-backup"
 DEFAULT_GIT_USER_NAME = "Blade User"
 GIT_EMAIL_DOMAIN = "users.noreply.blade.local"

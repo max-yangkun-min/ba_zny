@@ -79,7 +79,6 @@ async def sample(
 
         @app.get("/socket.io/")
         async def polling(request: Request):
-            # Only models simultaneous HTTP transport requests, not Engine.IO frames.
             return await work(request, "transport")
 
         gate = HTTPAdmission(app, budgets=pools, rejection_app=overload_response())

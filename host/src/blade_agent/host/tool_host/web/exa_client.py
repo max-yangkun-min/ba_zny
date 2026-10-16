@@ -14,7 +14,6 @@ from .errors import FailureKind, WebAccessError, from_httpx
 logger = logging.getLogger(__name__)
 
 _SEARCH_TIMEOUT = 45.0
-# 实时抓取要等 Exa 现场跑一遍，实测常规页面 7 秒上下，留足余量。
 _LIVECRAWL_TIMEOUT = 120.0
 
 SOURCE = "Exa"
@@ -128,8 +127,6 @@ class ExaClient:
             "urls": urls,
             "text": {"maxCharacters": max_characters},
         }
-        # Exa 默认吃缓存。政策法规这类内容发布后不改，缓存足够；
-        # 要最新版本时由智能体显式要求，代价是慢一个数量级。
         body["livecrawl"] = "always" if live else "fallback"
 
         payload = await self._post(
@@ -138,8 +135,6 @@ class ExaClient:
             timeout=_LIVECRAWL_TIMEOUT if live else _SEARCH_TIMEOUT,
         )
 
-        # id 是我们请求时给的地址，url 是 Exa 跟完重定向后的地址，两者可能不同。
-        # 两个键都记上，否则跟过重定向的页面会被当成抓取失败。
         texts: dict[str, dict[str, Any]] = {}
         for item in payload.get("results") or []:
             if isinstance(item, dict):
@@ -178,9 +173,6 @@ class ExaClient:
         self, path: str, body: dict[str, Any], *, timeout: float
     ) -> dict[str, Any]:
         url = f"{self._config.base_url}{path}"
-        # 代理地址写错时 AsyncClient 在构造阶段就抛 ValueError。这一段单独拿出来，
-        # 免得配置问题被后面的 json 解析兜住，报成"响应不是合法 JSON"——
-        # 设置页的测试连接就是靠这个说法给管理员指路的，报偏了就没用了。
         try:
             client = httpx.AsyncClient(
                 headers={

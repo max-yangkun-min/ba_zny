@@ -69,7 +69,7 @@ class TestAssignStepIds:
         assert isinstance(result, list)
         assert "id" not in result[0]
         assert result[1]["id"] == "2"
-        assert not isinstance(result[2], dict)  # int element unchanged
+        assert not isinstance(result[2], dict)
         assert result[3]["id"] == "4"
         assert "id" not in result[3]["children"][0]
         assert result[3]["children"][1]["id"] == "4.2"
@@ -105,8 +105,6 @@ class TestValidatePlanYamlStatus:
             "steps": [{"label": "no status"}],
         }
         assert validate_plan_yaml(data) == []
-
-
 
 
 def test_load_tasks_from_plan_yaml_maps_running_to_in_progress() -> None:
@@ -312,24 +310,6 @@ def test_extract_plan_yaml_from_history_entries_replays_legacy_edit_file_path() 
     )
 
     assert plan_yaml == "title: demo\nobjective: new\nsteps: []\n"
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 def test_validate_plan_yaml_valid_done_when() -> None:

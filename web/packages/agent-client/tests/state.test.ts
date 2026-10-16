@@ -31,10 +31,6 @@ describe("addUserMessage / upsertTurn 乐观更新", () => {
   })
 
   it("乐观 turn 创建时就自带 render_id，不用等服务端确认才有值", () => {
-    // 回归用例：确认前 render_id 是 undefined、确认后才被 reconciliation 补上
-    // 一个新值——这个"从无到有"的跳变本身就会被下游消费者（如
-    // MessageList.tsx 的顶置逻辑）误判成"目标换了"。乐观创建时就自赋，
-    // 确认前后才是同一个字符串，不是"从无到有"。
     const state = addUserMessage(createInitialSessionState("s1"), "你好")
     const optimisticTurnId = state.turns[0].turn_id
     expect(state.turns[0].client_render_id).toBe(optimisticTurnId)
@@ -393,14 +389,6 @@ describe("addUserMessage / upsertTurn 乐观更新", () => {
 
 describe("reconcileHistoricalUserTurns 全量快照重建", () => {
   it("快照比本地刚发的乐观消息更旧时，不能把这条消息丢掉——回归用例，真实场景里表现为顶置被误判成锚点回滚而提前释放", () => {
-    // 场景：上一轮回复 A 刚结束，用户马上发了新一句 B（本地乐观 turn 已经
-    // 加进 state.turns），但服务端这时候推来的全量快照还是 A 结束时刻拍的，
-    // 不包含 B（快照生成那一刻 B 还没到达服务端）。旧代码
-    // reconcileHistoricalUserTurns 完全以 incomingTurns 为准重建整个列表，
-    // B 会被整个丢掉，直到下一次增量事件才重新出现——这段"消失又出现"的
-    // 窗口期里，MessageList.tsx 顶置逻辑里"最新用户发言"会短暂退回 A，被
-    // 误判成"锚点回滚"，把刚为 B 建立的顶置提前释放掉，表现就是"有时候顶
-    // 到最上面，有时候直接贴在上一轮下面继续生成"。
     const staleSnapshot = [
       makeTurn({ turn_id: "u1", role: "user", sequence: 1, blocks: [textBlock("第一句")] }),
       makeTurn({ turn_id: "a1", role: "assistant", sequence: 2 }),
@@ -795,7 +783,6 @@ describe("markInterrupted / markFailed", () => {
     const message = state.messages.find((m) => m.entry_id === "a1")
     expect(message?.status).toBe("interrupted")
     expect(message?.tool_calls?.map((tc) => tc.status)).toEqual(["cancelled", "cancelled", "done"])
-    // 非 streaming turn 不受影响
     expect(state.turns.find((t) => t.turn_id === "done1")?.status).toBe("completed")
   })
 

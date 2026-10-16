@@ -7,13 +7,9 @@ import { BladeProvider } from "../context"
 import { MountHostContext, mountRenderersToReact } from "../lib/mount-renderers"
 import type { ChatViewRenderers } from "../chat/customization"
 
-// IIFE 构建时由 tsup 以文本形式内联（见 tsup.embed.config.ts）。
-// embed-styles.css 由 gen-embed-styles.mjs 生成：手写基础样式 + Tailwind
-// 编译出的组件工具类，注入 Shadow DOM 后与宿主页面样式互不干扰。
 // @ts-expect-error 由构建期 loader 处理
 import styleText from "./embed-styles.css"
 
-/** 同一 base-url 共享一个 BladeClient（一条连接、一份鉴权）。 */
 const clientPool = new Map<string, BladeClient>()
 
 function clientFor(baseUrl: string): BladeClient {
@@ -47,7 +43,6 @@ export class BladeChatElement extends HTMLElement {
   /** 当前会话（连接完成后可用）；BladeAgent.getChat() 依赖它。 */
   session: AgentSession | null = null
   private sessionWaiters: SessionWaiter[] = []
-  /** 自动创建的会话 id：attribute 变化触发的重渲染要继续用它，避免重复建会话。 */
   private autoCreatedSessionId: string | null = null
   private mountRenderers: BladeChatMountRenderers | null = null
   /** 转换后的 React 渲染器按渲染器对象缓存，避免每次渲染重建挂载内容。 */
@@ -74,7 +69,6 @@ export class BladeChatElement extends HTMLElement {
       const element = this
       this.reactRenderers = {
         source: this.mountRenderers,
-        // 会话 id 在调用时读：自动建出的会话不会触发重渲染
         value: mountRenderersToReact(this.mountRenderers, {
           get sessionId() {
             return element.session?.sessionId ?? element.getAttribute("session-id") ?? undefined
@@ -86,7 +80,6 @@ export class BladeChatElement extends HTMLElement {
   }
 
   connectedCallback(): void {
-    // 元素升级前就被赋过值的 renderers 会成为实例自有属性、挡住上面的 setter，这里接管过来
     if (Object.prototype.hasOwnProperty.call(this, "renderers")) {
       const value = (this as { renderers?: BladeChatMountRenderers | null }).renderers
       Reflect.deleteProperty(this, "renderers")
@@ -100,8 +93,6 @@ export class BladeChatElement extends HTMLElement {
       this.mountPoint = document.createElement("div")
       this.mountPoint.className = "blade-chat-host"
       this.shadow.appendChild(this.mountPoint)
-      // 放在 shadow root 顶层、聊天根节点之外：模态弹层用 position: fixed，祖先带 transform
-      // 就会改变定位参照，这里不挂任何样式，保证它没有 transform。
       this.overlayRoot = document.createElement("div")
       this.overlayRoot.setAttribute("data-blade-overlay-root", "")
       this.shadow.appendChild(this.overlayRoot)
@@ -110,13 +101,6 @@ export class BladeChatElement extends HTMLElement {
     this.render()
   }
 
-  /**
-   * 自定义样式口子：<blade-chat> 的直接 <style> 子元素会被拷入 Shadow DOM，
-   * 排在内置样式之后（同优先级时后者胜）。配合内置的 .blade-chat-* 类名、
-   * ::part()（每个可见区块都带与锚点同名的 part，如
-   * blade-chat::part(user-bubble)）与 CSS 变量（--primary / --background 等，
-   * 页面直接对 blade-chat 元素设置即可穿透），无需构建工具即可深度定制。
-   */
   private adoptUserStyles(): void {
     if (!this.shadow) return
     for (const styleEl of Array.from(this.querySelectorAll(":scope > style"))) {
@@ -129,7 +113,6 @@ export class BladeChatElement extends HTMLElement {
   }
 
   disconnectedCallback(): void {
-    // React 卸载会触发 useAgentSession 的清理（延迟归还会话引用）
     this.root?.unmount()
     this.root = null
     this.session = null
@@ -159,7 +142,6 @@ export class BladeChatElement extends HTMLElement {
     const baseUrl = this.getAttribute("base-url")
     if (!baseUrl || !this.mountPoint) return
     const sessionId = this.getAttribute("session-id") ?? this.autoCreatedSessionId ?? undefined
-    // model 属性：自动建会话时指定模型（不指定则用后端默认模型）
     const model = this.getAttribute("model") ?? undefined
     // theme 属性：Shadow DOM 里的选择器匹配不到宿主页面上的 data-theme，
     // 所以深浅主题只能由这个属性传进来，由 ChatView 落到聊天根节点上。
@@ -174,7 +156,6 @@ export class BladeChatElement extends HTMLElement {
           MountHostContext.Provider,
           { value: this },
           createElement(
-          // createElement 的 props 参数不含 children，这里以窄化后的组件类型走"第三参传 children"
           BladeProvider as FunctionComponent<{ client: BladeClient }>,
           { client: clientFor(baseUrl) },
           createElement(ChatView, {

@@ -32,7 +32,6 @@ export function MyTodosView({
       t.status === "todo" &&
       !t.session_id,
   )
-  // 待我确认：我是任务来源会话（origin_session）的拥有者；点进去回到 origin 对话确认。
   const toReview = tasks.filter(
     (t) => t.status === "review" && t.origin_owner_user_id === currentUserId,
   )

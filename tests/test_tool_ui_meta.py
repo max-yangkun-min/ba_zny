@@ -96,12 +96,10 @@ def test_extract_tool_ui_payload_without_resource_is_rejected() -> None:
         json.dumps({"_meta": {"ui": {"target": "inline"}}})
     )
     assert ui is None
-    # _meta.ui 未命中规则时不剥离
     assert "_meta" in json.loads(sanitized)
 
 
 def test_extract_tool_ui_payload_inside_bash_output() -> None:
-    # Bash 工具把命令 stdout 包进 `output` 字符串字段；命令输出本身是带 _meta 的 JSON
     inner = json.dumps({"_meta": {"ui": {"resourceURI": "http://baidu.com"}}})
     sanitized, ui = extract_tool_ui_payload(
         json.dumps({
@@ -112,10 +110,8 @@ def test_extract_tool_ui_payload_inside_bash_output() -> None:
     )
     assert ui == {"resourceUri": "http://baidu.com", "target": "preview", "height": 240}
     parsed = json.loads(sanitized)
-    # 外层 bash 元信息原样保留
     assert parsed["command"] == "echo ..."
     assert parsed["exit_code"] == 0
-    # 内层 output 里的 _meta 已被剥离（写回 output 字段）
     assert "_meta" not in json.loads(parsed["output"])
 
 

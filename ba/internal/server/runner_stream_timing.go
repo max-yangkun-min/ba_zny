@@ -129,8 +129,6 @@ func (s *runnerStreamSource) observeDurable(records []map[string]any) {
 	}
 }
 
-// Called with the timing mutex held. A bounded, best-effort write never blocks
-// projections or message delivery. No timestamp is saved without a real ACK.
 func (s *runnerStreamSource) persistTiming(candidate *streamTiming) {
 	t := s.timing
 	if !candidate.claimed || !candidate.durable || candidate.submitted {

@@ -100,15 +100,10 @@ def finish(task_dir: Path, **fields: object) -> None:
 
 def make_registry(provider: FakeProvider, **kwargs) -> BgTaskRegistry:
     kwargs.setdefault("clock", lambda: 150.0)
-    # Zero timeouts: the stop protocol is driven by observed state, so the
-    # tests exercise the same branches without waiting on wall-clock deadlines.
     kwargs.setdefault("stop_term_grace_seconds", 0.0)
     kwargs.setdefault("stop_confirm_timeout_seconds", 0.0)
     kwargs.setdefault("stop_poll_interval_seconds", 0.0)
     return BgTaskRegistry(provider, **kwargs)
-
-
-# --- stop tells the truth ----------------------------------------------------
 
 
 async def test_stop_reports_failure_when_process_survives(provider: FakeProvider) -> None:
@@ -119,7 +114,7 @@ async def test_stop_reports_failure_when_process_survives(provider: FakeProvider
     """
     seed(provider)
     registry = make_registry(provider)
-    provider.probe_result = Probe.MATCH  # never dies
+    provider.probe_result = Probe.MATCH
 
     result = await registry.stop("bg-1")
 
@@ -167,7 +162,6 @@ async def test_stop_escalates_to_kill_then_synthesizes(provider: FakeProvider) -
     assert [sig for _, sig in provider.signals] == ["TERM", "KILL"]
     snapshot = await registry.snapshot("bg-1")
     assert snapshot is not None
-    # Cancelled, not lost: the stop request on disk supplies the reason.
     assert snapshot.status is BgStatus.CANCELLED
 
 
@@ -218,9 +212,6 @@ async def test_stop_unknown_task_reports_not_found(provider: FakeProvider) -> No
     result = await registry.stop("bg-nope")
     assert result["ok"] is False
     assert result["reason"] == "not_found"
-
-
-# --- delivery semantics ------------------------------------------------------
 
 
 async def test_reading_logs_does_not_consume_the_notification(provider: FakeProvider) -> None:
@@ -306,9 +297,6 @@ async def test_unknown_identity_probes_back_off_without_marking_task_lost(
     assert not registry._entries["bg-1"].terminal
 
 
-# --- terminal fixation -------------------------------------------------------
-
-
 async def test_terminal_state_survives_container_loss(provider: FakeProvider) -> None:
     task_dir = seed(provider)
     finish(task_dir, exit_code=0)
@@ -344,9 +332,6 @@ async def test_completion_callback_fires_once(provider: FakeProvider) -> None:
     assert seen[0]["status"] == "succeeded"
 
 
-# --- classification passthrough ---------------------------------------------
-
-
 async def test_status_payload_keeps_cancelled_distinct_from_failed(
     provider: FakeProvider,
 ) -> None:
@@ -361,9 +346,6 @@ async def test_status_payload_keeps_cancelled_distinct_from_failed(
     status = await registry.get_status("bg-1")
     assert status is not None
     assert status["status"] == "cancelled"
-
-
-# --- budgets -----------------------------------------------------------------
 
 
 async def test_concurrency_limit_reports_current_tasks(provider: FakeProvider) -> None:
@@ -391,9 +373,6 @@ async def test_total_log_budget_is_enforced(provider: FakeProvider) -> None:
 
     with pytest.raises(BackgroundLimitExceeded):
         await registry.check_admission()
-
-
-# --- recovery ----------------------------------------------------------------
 
 
 async def test_registry_rebuilds_from_disk_without_prior_state(provider: FakeProvider) -> None:
@@ -426,9 +405,6 @@ async def test_store_of_missing_root_is_empty(tmp_path: Path) -> None:
     from blade_agent.host.execution.bg_store import BgStore
 
     assert list(BgStore(tmp_path / "absent").iter_meta()) == []
-
-
-# --- eviction ----------------------------------------------------------------
 
 
 async def test_notified_terminal_tasks_are_evicted_past_the_cap(provider: FakeProvider) -> None:
@@ -540,9 +516,6 @@ async def test_budget_falls_back_to_own_root_for_other_layouts(tmp_path: Path) -
     await registry.check_admission()
 
 
-# --- the starting window -----------------------------------------------------
-
-
 async def test_stop_refuses_to_conclude_while_task_is_still_starting(
     provider: FakeProvider,
 ) -> None:
@@ -565,7 +538,6 @@ async def test_stop_refuses_to_conclude_while_task_is_still_starting(
     assert result["ok"] is False
     assert result["reason"] == "starting"
     assert provider.signals == []
-    # The intent is still recorded, so a later stop knows this was a cancel.
     assert bg.read_stop_request(task_dir) is not None
 
 
@@ -626,8 +598,6 @@ async def test_stale_unverified_sibling_stops_consuming_the_allowance(
     stale = seed(sibling, "bg-old", created_at=0.0)
     (stale / bg.PGID_FILE).write_text("999", encoding="utf-8")
 
-    # Clock far past the staleness window: the sibling directory can no
-    # longer be assumed running, so it must stop holding the allowance.
     registry = make_registry(own, max_concurrent=1, clock=lambda: 10_000_000.0)
 
     await registry.check_admission()
@@ -704,9 +674,6 @@ async def test_summaries_do_not_read_the_whole_log(provider: FakeProvider) -> No
     assert status["output_lines_count"] == 200_000
 
 
-# --- polling survives a restart ----------------------------------------------
-
-
 async def test_query_starts_polling_for_tasks_left_by_a_previous_process(
     provider: FakeProvider,
 ) -> None:
@@ -718,9 +685,8 @@ async def test_query_starts_polling_for_tasks_left_by_a_previous_process(
     """
     seed(provider)
     registry = make_registry(provider)
-    provider.probe_result = Probe.MISMATCH  # process is gone
+    provider.probe_result = Probe.MISMATCH
 
-    # A plain query is the only thing that happens when a user reopens the page.
     await registry.list_tasks()
     await registry.sweep()
 
@@ -795,8 +761,6 @@ async def test_passive_terminal_notices_do_not_keep_polling(provider: FakeProvid
     assert registry.is_notified("bg-1") is False
     await registry.aclose()
 
-    # Releasing the poller must not erase the notice. A new active session
-    # reads the same terminal status from disk without needing the old runtime.
     restored = make_registry(provider)
     pending = restored.take_agent_notifications()
     assert len(pending) == 1

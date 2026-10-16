@@ -1,4 +1,3 @@
-// Package loop owns one ordinary chat run at a time under the P4 session lock.
 package loop
 
 import (
@@ -144,7 +143,6 @@ func callWithHooks(ctx context.Context, hookRunner *hooks.Runner, sessionID, nam
 	if ctx.Err() == nil {
 		after := hookRunner.Run(ctx, hooks.Event{Name: "PostToolUse", SessionID: sessionID, ToolName: name, ToolInput: args, ToolResult: result.Output})
 		if after.Decision == "deny" {
-			// Keep Interrupted: an unknown execution outcome must still stop the run.
 			result = ToolResult{Output: after.Reason, IsError: true, Interrupted: result.Interrupted}
 		} else if after.ToolResult != nil {
 			result.Output = *after.ToolResult
@@ -155,9 +153,6 @@ func callWithHooks(ctx context.Context, hookRunner *hooks.Runner, sessionID, nam
 
 var errWorkspaceCommit = errors.New("workspace change confirmation failed")
 
-// commitToolRecords is the acceptance boundary for tool effects. A denied
-// post-hook result has no records, and in-memory state is applied only after
-// the durable records and workspace confirmation succeed.
 func commitToolRecords(ctx context.Context, handle *runner.RunHandle, tool Tool, server Server,
 	lookup serverapi.Lookup, loopName, branchTip string, result *ToolResult) (string, error) {
 	committedWorkspace := false
@@ -176,8 +171,6 @@ func commitToolRecords(ctx context.Context, handle *runner.RunHandle, tool Tool,
 			if record.Extra == nil {
 				record.Extra = make(map[string]json.RawMessage)
 			}
-			// This is the server's durable input to the commit request. Only
-			// the later successful tool result may announce a selected workspace.
 			record.Extra["requires_confirmation"] = json.RawMessage(`true`)
 		}
 		written, err := handle.Append(ctx, record)
@@ -257,11 +250,9 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 			r.handle = nil
 		}
 		if runErr != nil && r.handle != nil {
-			// The error belongs to this session. Keep the process and other runs alive.
 			endCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			outcome := sessions.RunOutcome{Status: r.runStatus, FinishReason: "runner_error", Error: llm.SafeProviderErrorMessage(runErr)}
-			// A manual compaction run must not change the session's business status.
 			outcome.CompactionRun = r.claim.Request.Input != nil && r.claim.Request.Input.StartReason == "manual-compaction"
 			if r.headless {
 				outcome.Status = "failed"
@@ -392,8 +383,6 @@ func argumentKeys(arguments map[string]any) []string {
 	return keys
 }
 
-// History stores UI metadata alongside messages. Providers receive only the
-// OpenAI message fields; in particular _error and timing are projection data.
 func modelMessage(message map[string]any) map[string]any {
 	message = sessions.RuntimeMessage(message)
 	result := make(map[string]any)
@@ -413,8 +402,6 @@ func modelMessage(message map[string]any) map[string]any {
 	return result
 }
 
-// prepareConversation supplies the session-owned image resolver to the shared
-// provider message boundary. Root and child requests use the same conversion.
 func prepareConversation(prompt string, messages []any, provider serverapi.Provider,
 	apiBase, workspace, sessionID string, imageCache map[string]string) ([]any, error) {
 	input := make([]any, 0, len(messages)+1)
@@ -443,7 +430,6 @@ func prepareConversation(prompt string, messages []any, provider serverapi.Provi
 	return llm.NormalizeMessages(input, options)
 }
 
-// Reuse the debug payload image contract without copying model binaries.
 func payloadImageRefs(sessionID string, cache map[string]string) map[string]string {
 	if len(cache) == 0 {
 		return nil
@@ -489,7 +475,6 @@ func newID(prefix string) string {
 	return prefix + ":" + hex.EncodeToString(data[:])
 }
 
-// messageText mirrors Python's message_text_for_memory: plain text of a user message.
 func messageText(message any) string {
 	switch value := message.(type) {
 	case string:

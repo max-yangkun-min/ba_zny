@@ -42,7 +42,6 @@ def _memory_text(result: Any) -> str:
 async def load_memory_context(context: ContextLoadContext) -> ContextResult:
     query = context.user_query
     if query is None:
-        # 没有新 query 时不重新检索，也不撤回上一版：后台唤醒保留上次召回。
         if context.previous_value is not None:
             return Present(context.previous_value)
         return Absent()

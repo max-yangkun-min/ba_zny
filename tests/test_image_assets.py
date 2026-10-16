@@ -31,7 +31,6 @@ def inline(raw):
 
 
 def opaque_screenshot():
-    # An opaque RGBA PNG under the old 3 MiB/2000px limits, like browser captures.
     image = Image.frombytes("L", (800, 400), random.Random(7).randbytes(800 * 400))
     output = io.BytesIO()
     image.convert("RGBA").save(output, "PNG", compress_level=0)
@@ -46,7 +45,6 @@ def test_wire_budget_reencodes_existing_assets_without_dropping_images(tmp_path)
     manifest = store.root / f"{asset}.model-v1.json"
     meta = json.loads(manifest.read_bytes())
     meta.pop("encoding_revision")
-    # Reproduce an already-generated .84 derivative, not only a new upload.
     (store.root / f"{asset}.model-v1").write_bytes(raw)
     manifest.write_text(json.dumps(meta))
     messages = [{"role": "user", "content": [part] * 4}]
@@ -119,7 +117,6 @@ def test_resource_preserves_original_and_reuses_bounded_wire_cache(
     monkeypatch.setattr(base64, "b64encode", lambda _: pytest.fail("cache miss"))
     with ThreadPoolExecutor(max_workers=4) as pool:
         assert list(pool.map(store.wire_url, [url] * 8)) == [first] * 8
-    # A deleted or differently scoped resource cannot be retrieved from the cache.
     with pytest.raises(ValueError):
         ImageAssetStore(tmp_path / "other").wire_url(url)
     (store.root / url.rsplit("/", 1)[1]).unlink()
@@ -244,7 +241,6 @@ def test_history_copy_read_does_not_rebind_images(tmp_path):
     shutil.rmtree(original)
     imported = JsonlHistoryStore(restored, local_writes=True)
     url = imported.entries()[0]["message"]["content"][0]["image_url"]["url"]
-    # Rebinding belongs to explicit ImportHistory, never a GET/read.
     assert "/sessions/old/" in url
     assert (restored / ".blade/history/session.jsonl").read_bytes() == original_history
 

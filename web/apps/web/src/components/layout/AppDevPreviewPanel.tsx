@@ -117,20 +117,16 @@ export function AppDevPreviewPanel({
   projectContext,
 }: AppDevPreviewPanelProps) {
   const isStreaming = useSessionState(sessionId, (state) => state.isStreaming)
-  // 事件实时改写的会话详情缓存（状态、查看权限），比下面 8 秒轮询的快照更及时。
   const liveSession = useSessionDetail(sessionId)
   const [requestedSessionId, setRequestedSessionId] = useState<string | null>(null)
   const [pendingRequestSessionId, setPendingRequestSessionId] = useState<string | null>(null)
   const startRequested = requestedSessionId === sessionId
   const queryClient = useQueryClient()
-  // 预览地址只会在智能体执行命令时登记，没有推送：只在这个会话流式期间轮询，
-  // 流式结束再补拉一次，空闲时不再每 8 秒打一次会话详情。
   const { data: session, isLoading: isSessionLoading } = useQuery({
     queryKey: queryKeys.appDev.previewSession(sessionId),
     queryFn: ({ signal }) => sessionsApi.getSession(sessionId, { signal }),
     refetchInterval: isStreaming ? 8000 : false,
   })
-  // 检测流式的下降沿（外部 store 状态），ref + effect 是标准做法
   const wasStreamingRef = useRef(isStreaming)
   useEffect(() => {
     if (wasStreamingRef.current && !isStreaming) {
@@ -240,7 +236,6 @@ export function AppDevPreviewPanel({
   )
 }
 
-// ── 未就绪占位 ────────────────────────────────────────────────
 
 export function PreviewNotReady({
   reason,
@@ -253,7 +248,6 @@ export function PreviewNotReady({
   reason: string
   title?: string
   actionLabel?: string
-  /** 智能体处理中。为 true 时不渲染操作按钮。 */
   actionPending?: boolean
   actionDisabled?: boolean
   onAction?: () => void
@@ -267,8 +261,6 @@ export function PreviewNotReady({
         <p className="text-sm font-medium text-foreground">{title}</p>
         <p className="mt-1 text-xs leading-5 text-muted-foreground">{reason}</p>
       </div>
-      {/* 智能体正在处理时按钮整个不渲染，而不是显示成 loading 态：
-          这时候点它也没用，聊天区已经在表达"正在处理"了。 */}
       {actionLabel && onAction && !actionPending ? (
         <button
           type="button"
@@ -284,7 +276,6 @@ export function PreviewNotReady({
   )
 }
 
-// ── 浏览器容器 ────────────────────────────────────────────────
 
 type Viewport = "desktop" | "mobile"
 
@@ -297,7 +288,6 @@ function PreviewBrowser({
 }) {
   const [viewport, setViewport] = useState<Viewport>("desktop")
   const [iframeUrl, setIframeUrl] = useState(baseUrl)
-  // 地址栏只显示 path 部分，不含 origin
   const [inputPath, setInputPath] = useState(() => previewPath(baseUrl))
   const [refreshKey, setRefreshKey] = useState(0)
   const [fullscreen, setFullscreen] = useState(false)
@@ -561,7 +551,6 @@ function PreviewBrowser({
   )
 }
 
-// ── 导航栏 ────────────────────────────────────────────────────
 
 interface NavBarProps {
   viewport: Viewport
@@ -600,7 +589,6 @@ function NavBar({
 }: NavBarProps) {
   return (
     <div className="app-dev-preview-toolbar flex items-center gap-2 border-b border-border bg-card px-3 py-2">
-      {/* 视口切换 */}
       <div className="flex shrink-0 items-center gap-0.5 rounded-lg border border-border p-0.5">
         <button
           type="button"
@@ -628,7 +616,6 @@ function NavBar({
         </button>
       </div>
 
-      {/* 地址栏 */}
       <div className="flex min-w-0 flex-1 items-center gap-1 rounded-lg border border-border bg-muted px-2 py-1">
         <button
           type="button"
@@ -680,9 +667,6 @@ function NavBar({
         <button
           type="button"
           onClick={onStartSelection}
-          // 用 aria-disabled 而不是 disabled：原生 disabled 连 click 都不派发，用户点了
-          // 完全没反应，只有悬停一秒才出 title，触屏上则什么都看不到。这里保持可点，
-          // 由 onStartSelection 弹一条说明。
           aria-disabled={!selectionReady}
           title={selectionHint}
           className={`flex shrink-0 items-center gap-1 rounded-lg border border-border px-2 py-1.5 text-xs transition-colors ${
@@ -696,7 +680,6 @@ function NavBar({
         </button>
       )}
 
-      {/* 全屏 */}
       <button
         type="button"
         onClick={() => setFullscreen(!fullscreen)}

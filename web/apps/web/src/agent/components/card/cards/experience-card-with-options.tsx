@@ -130,14 +130,12 @@ function ExperienceCardWithOptionsInner({ card, sendMessage }: CardComponentProp
 
   return (
     <div className="w-full overflow-hidden rounded-lg border-2 border-[hsl(var(--primary)/0.3)] shadow-lg transition-shadow duration-300 hover:shadow-xl">
-      {/* 标题栏 */}
       <div className="border-b-2 border-[hsl(var(--primary)/0.2)] bg-gradient-to-br from-[hsl(var(--primary)/0.15)] via-[hsl(var(--primary)/0.1)] to-[hsl(var(--primary)/0.05)] px-6 pb-4 pt-5">
         <h3 className="bg-gradient-to-r from-[hsl(var(--primary))] via-[hsl(var(--primary)/0.8)] to-[hsl(var(--primary)/0.6)] bg-clip-text text-center text-lg font-bold text-transparent">
           敌方策略：{payload.header.strategy_name}
         </h3>
       </div>
 
-      {/* 经验内容部分 */}
       {payload.sections.map((section, sectionIndex) => {
         const colors = sectionColors[sectionIndex % sectionColors.length]
         const isLast =
@@ -174,16 +172,13 @@ function ExperienceCardWithOptionsInner({ card, sendMessage }: CardComponentProp
         )
       })}
 
-      {/* 学习确认选项部分 */}
       {payload.learning_options && (
         <div className="border-t-2 border-[hsl(var(--primary)/0.1)] bg-gradient-to-br from-[hsl(var(--muted)/0.4)] via-[hsl(var(--muted)/0.3)] to-[hsl(var(--muted)/0.2)] p-5">
-          {/* 问题文本 */}
           <div className="mb-4 flex items-start gap-2 rounded-lg border-l-4 border-[hsl(var(--primary)/0.4)] bg-[hsl(var(--primary)/0.05)] p-3 text-sm font-semibold text-[hsl(var(--foreground))]">
             <span className="mt-1.5 inline-block h-1.5 w-1.5 rounded-full bg-[hsl(var(--primary))]" />
             <span className="flex-1">{payload.learning_options.question}</span>
           </div>
 
-          {/* 选项列表 */}
           <div className="flex flex-col gap-3">
             {payload.learning_options.options.map((option, index) => {
               const isSelected = selectedOption === option.value
@@ -244,7 +239,6 @@ function ExperienceCardWithOptionsInner({ card, sendMessage }: CardComponentProp
             })}
           </div>
 
-          {/* 提示文本 */}
           {!selectedOption && (
             <div className="mt-3 rounded-lg border border-[hsl(var(--border)/0.3)] bg-[hsl(var(--muted)/0.3)] px-3 py-2 text-center text-xs text-[hsl(var(--muted-foreground))]">
               请选择您的决策

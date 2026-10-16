@@ -202,7 +202,6 @@ def specs():
             "https://q.10jqka.com.cn/thshy/detail/code/" + code + "/",
             "members",
         )
-    # 已切换的 A 股行情接口不再作为生产健康来源探测。
     return [
         v
         for v in s
@@ -465,7 +464,6 @@ def run(rounds=3, timeout=6):
             field_completeness=sum(a["field_completeness"] for a in attempts) / rounds,
         )
 
-    # Historical pool targets follow the source's actual last two trading dates, not calendar days.
     try:
         from tdx_provider import TDX
 
@@ -528,7 +526,7 @@ def start_health_monitor():
                 with _health_lock:
                     _health = result
             except Exception:
-                pass  # retain dated snapshot; UI marks it stale after 600 seconds
+                pass
             time.sleep(300)
 
     __import__("threading").Thread(

@@ -1,4 +1,3 @@
-/** Editing must start from a persisted record after loading succeeds. */
 export function loadedSkill<T extends { id: string; prompt: string }>(
   record: T | null | undefined, loading: boolean, error: string | null,
 ): T | null {

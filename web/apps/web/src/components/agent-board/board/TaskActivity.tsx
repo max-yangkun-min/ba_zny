@@ -12,7 +12,6 @@ import {
 import { AssigneeAvatar, StatusFlowIcon } from "./board-ui"
 import type { TaskDialogController } from "./use-task-dialog"
 
-/** 任务弹窗左栏：状态、标题与描述、对话与活动，编辑态底部是评审意见输入。 */
 export function TaskActivity({ dialog }: { dialog: TaskDialogController }) {
   const {
     dialogState,

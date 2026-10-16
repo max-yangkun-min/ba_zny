@@ -18,11 +18,6 @@ class Base(DeclarativeBase):
     pass
 
 
-# ---------------------------------------------------------------------------
-# sessions/index.py :: SessionIndex（工作包 02）
-# ---------------------------------------------------------------------------
-
-
 class SessionRow(Base):
     __tablename__ = "sessions"
     __table_args__ = (
@@ -44,16 +39,16 @@ class SessionRow(Base):
     last_sequence = sa.Column(sa.Integer, nullable=False, server_default=sa.text("0"))
     model = sa.Column(sa.Text, nullable=True)
     shared = sa.Column(sa.Boolean, nullable=False, server_default=sa.false())
-    replay_state = sa.Column(sa.Text, nullable=True)  # JSON-as-text
+    replay_state = sa.Column(sa.Text, nullable=True)
     is_pinned = sa.Column(sa.Boolean, nullable=False, server_default=sa.false())
     pinned_at = sa.Column(sa.Text, nullable=True)
     is_example = sa.Column(sa.Boolean, nullable=False, server_default=sa.false())
     memory_enabled = sa.Column(sa.Boolean, nullable=False, server_default=sa.true())
     is_persistent = sa.Column(sa.Boolean, nullable=True, server_default=sa.false())
-    initiator = sa.Column(sa.Text, nullable=True)  # Application ownership: ui / sdk / unknown.
+    initiator = sa.Column(sa.Text, nullable=True)
     is_headless = sa.Column(sa.Boolean, nullable=False, server_default=sa.false())
-    session_env = sa.Column(sa.Text, nullable=True)  # JSON-as-text
-    plugin_selection = sa.Column(sa.Text, nullable=True)  # Internal session meta; JSON list
+    session_env = sa.Column(sa.Text, nullable=True)
+    plugin_selection = sa.Column(sa.Text, nullable=True)
     compaction_ratio = sa.Column(sa.Float, nullable=True)
     workspace_id = sa.Column(sa.Text, nullable=True)
     workspace_path = sa.Column(sa.Text, nullable=True)
@@ -290,23 +285,15 @@ class RoomSubscription(Base):
     __tablename__ = "room_subscriptions"
     __table_args__ = (
         sa.Index("idx_room_subscriptions_room", "room_id"),
-        # 清理过期行时按心跳扫描。
         sa.Index("idx_room_subscriptions_heartbeat", "heartbeat_at"),
     )
 
     room_id = sa.Column(sa.Text, primary_key=True)
     user_id = sa.Column(sa.Text, primary_key=True)
-    # 一个用户可能同时开着多个标签页、落在多个 worker 上，所以同一
-    # (room_id, user_id) 可以有多行，各记一个 worker。
     service_url = sa.Column(sa.Text, primary_key=True)
     heartbeat_at = sa.Column(sa.Text, nullable=False)
     """最后一次心跳时间。超过 TTL 视为该 worker 已不在线。"""
     created_at = sa.Column(sa.Text, nullable=False)
-
-
-# ---------------------------------------------------------------------------
-# memory/store.py :: MemoryStore（工作包 02）
-# ---------------------------------------------------------------------------
 
 
 class MemoryRow(Base):
@@ -356,11 +343,6 @@ class MemoryUserOverride(Base):
     updated_at = sa.Column(sa.Text, nullable=False)
 
 
-# ---------------------------------------------------------------------------
-# sessions/payload_log_store.py :: PayloadLogStore（请求快照 + 调用统计）
-# ---------------------------------------------------------------------------
-
-
 class LlmPayload(Base):
     __tablename__ = "llm_payloads"
     __table_args__ = (
@@ -374,10 +356,7 @@ class LlmPayload(Base):
     chat_run_id = sa.Column(sa.Text, nullable=True)
     seq = sa.Column(sa.Integer, nullable=False)
     model = sa.Column(sa.Text, nullable=False)
-    # 正文搬到 workspace/.payloads 下的文件（见 sessions/_payload_bodies.py）。
-    # 这一列只为老库保留，新写入一律为 NULL——每轮重写全量消息历史会把主库 WAL 顶爆。
     request_body_json = sa.Column(sa.Text, nullable=True)
-    # 列表视图只要这两个计数；此前它为了算这两个整数把每行完整正文都捞出来解析一遍。
     message_count = sa.Column(sa.Integer, nullable=True)
     tools_count = sa.Column(sa.Integer, nullable=True)
     response_summary_json = sa.Column(sa.Text, nullable=True)
@@ -390,7 +369,6 @@ class LlmPayload(Base):
     completion_tokens = sa.Column(sa.Integer, nullable=True)
     cached_tokens = sa.Column(sa.Integer, nullable=True)
     request_url = sa.Column(sa.Text, nullable=True)
-    # 方言决策与历史自愈的留痕：只看请求体看不出"为什么是这个请求体"。
     decision_trace_json = sa.Column(sa.Text, nullable=True)
 
 
@@ -433,16 +411,11 @@ class PayloadAnnotation(Base):
     anchor_text = sa.Column(sa.Text, nullable=False)
     anchor_offset = sa.Column(
         sa.Integer, nullable=True
-    )  # 老库曾 NOT NULL，重建迁移已放开
+    )
     anchor_length = sa.Column(sa.Integer, nullable=True)
     comment = sa.Column(sa.Text, nullable=False)
     created_at = sa.Column(sa.Text, nullable=False)
     updated_at = sa.Column(sa.Text, nullable=False)
-
-
-# ---------------------------------------------------------------------------
-# Retired custom scenarios: preserve existing rows/schema; no runtime consumer.
-# ---------------------------------------------------------------------------
 
 
 class QuickScenario(Base):
@@ -463,18 +436,13 @@ class QuickScenario(Base):
     updated_at = sa.Column(sa.Text, nullable=False)
 
 
-# ---------------------------------------------------------------------------
-# agent_biz_role/store.py :: AgentBizRoleStore（工作包 03）
-# ---------------------------------------------------------------------------
-
-
 class AgentBizRole(Base):
     __tablename__ = "agent_biz_role"
     __table_args__ = (
         sa.Index("idx_agent_biz_role_user_created", "user_id", "created_at"),
     )
 
-    id = sa.Column(sa.Text, primary_key=True)  # 应用生成 abr_<uuid12>
+    id = sa.Column(sa.Text, primary_key=True)
     user_id = sa.Column(sa.Text, nullable=False)
     name = sa.Column(sa.Text, nullable=False)
     icon = sa.Column(sa.Text, nullable=False, server_default="")
@@ -511,11 +479,6 @@ class AgentBizRoleSolution(Base):
     synced_at = sa.Column(sa.Text, nullable=False)
 
 
-# ---------------------------------------------------------------------------
-# agent_board/store.py :: AgentBoardStore（工作包 03）
-# ---------------------------------------------------------------------------
-
-
 class AgentBoardProject(Base):
     __tablename__ = "agent_board_project"
     __table_args__ = (
@@ -544,13 +507,6 @@ class AgentBoardProject(Base):
     created_at = sa.Column(sa.Text, nullable=False)
     updated_at = sa.Column(sa.Text, nullable=False)
     is_favorite = sa.Column(sa.Boolean, nullable=False, server_default=sa.false())
-    # 会话任务容器：普通对话没有软件工厂项目，也要能派子任务，于是给它建一条不可见的
-    # 项目行当任务归属。设了这一列就是容器，为空才是真正的软件工厂项目。
-    #
-    # 容器**不写 agent_board_session 行**：`get_by_session()` 是全仓库"这个会话属于
-    # 软件工厂项目"的判定（工作区解析、端口租约 scope、全文索引、导出、共享查看都靠
-    # 它分支），容器要是走那条路，普通对话会被静默当成项目会话——搜索索引不再建、
-    # 工作目录也不让改。所以容器只能从这一列反查。
     owner_session_id = sa.Column(sa.Text, nullable=True)
 
 
@@ -577,7 +533,7 @@ class AgentBoardProjectMember(Base):
         nullable=False,
     )
     user_id = sa.Column(sa.Text, nullable=False)
-    role = sa.Column(sa.Text, nullable=False, server_default="member")  # owner | member
+    role = sa.Column(sa.Text, nullable=False, server_default="member")
     is_favorite = sa.Column(sa.Boolean, nullable=False, server_default=sa.false())
     added_by = sa.Column(sa.Text, nullable=True)
     added_at = sa.Column(sa.Text, nullable=False)
@@ -670,10 +626,6 @@ class AgentBoardSession(Base):
     solution_id = sa.Column(sa.Text, nullable=False, server_default="")
     biz_role_id = sa.Column(sa.Text, nullable=False, server_default="")
     created_at = sa.Column(sa.Text, nullable=False)
-    # 这条会话是为哪个看板任务开的、当时是从哪次对话发起的。建链接时写一次就不再
-    # 改：任务上的 session_id 会被返工和接管覆盖，任务上的 origin_session_id 会在
-    # 改派给人时被清空，都不能当作会话身份的来源。没有外键，任务删掉之后这条会话
-    # 的来历也该留着。
     board_task_id = sa.Column(sa.Integer, nullable=True)
     board_task_origin_session_id = sa.Column(sa.Text, nullable=True)
 
@@ -699,15 +651,13 @@ class AppDevPortLeaseRow(Base):
 
     id = sa.Column(sa.Integer, primary_key=True, autoincrement=True)
     host_id = sa.Column(sa.Text, nullable=False)
-    scope_kind = sa.Column(sa.Text, nullable=False)  # "session" | "project"
+    scope_kind = sa.Column(sa.Text, nullable=False)
     scope_id = sa.Column(sa.Text, nullable=False)
     runtime_user_id = sa.Column(sa.Text, nullable=False)
     host_port = sa.Column(sa.Integer, nullable=False)
     preview_path = sa.Column(sa.Text, nullable=True)
     acquired_at = sa.Column(sa.Text, nullable=False)
-    # 最近一次在沙盒里观测到这个端口有服务监听的时间；从未观测到时为空。
     last_active_at = sa.Column(sa.Text, nullable=True)
-    # 最近一次观测到的命令行摘要，服务停止后保留，用来说明这个端口上跑过什么。
     last_command = sa.Column(sa.Text, nullable=True)
     created_at = sa.Column(sa.Text, nullable=False)
     updated_at = sa.Column(sa.Text, nullable=False)
@@ -753,12 +703,11 @@ class AgentBoardTask(Base):
     title = sa.Column(sa.Text, nullable=False, server_default="")
     description = sa.Column(
         sa.Text, nullable=False, server_default=""
-    )  # 历史 ALTER 补列
+    )
     status = sa.Column(sa.Text, nullable=False, server_default="unassigned")
     assignee_type = sa.Column(sa.Text, nullable=False, server_default="user")
     assignee_name = sa.Column(sa.Text, nullable=False, server_default="")
-    # 弱关联：指派给用户时的结构化标识，仅供通知与"我的待办"提示，不作发起门禁
-    assignee_user_id = sa.Column(sa.Text, nullable=True)  # 历史 ALTER 补列
+    assignee_user_id = sa.Column(sa.Text, nullable=True)
     agent_config_id = sa.Column(
         sa.Integer,
         sa.ForeignKey("agent_board_agent_config.id", ondelete="SET NULL"),
@@ -770,9 +719,7 @@ class AgentBoardTask(Base):
     execution_json = sa.Column(sa.Text, nullable=False, server_default="{}")
     created_at = sa.Column(sa.Text, nullable=False)
     updated_at = sa.Column(sa.Text, nullable=False)
-    origin_session_id = sa.Column(sa.Text, nullable=True)  # 历史 ALTER 补列
-    # Current-generation pointer. The run already owns task_id via a cascading
-    # FK; adding the reverse FK would create a migration-order cycle.
+    origin_session_id = sa.Column(sa.Text, nullable=True)
     active_run_id = sa.Column(sa.Integer, nullable=True)
 
 
@@ -850,7 +797,7 @@ class AgentBoardTaskEvent(Base):
     err_msg = sa.Column(sa.Text, nullable=False, server_default="")
     actor = sa.Column(
         sa.Text, nullable=False, server_default="agent"
-    )  # 历史 ALTER 补列
+    )
     payload_json = sa.Column(sa.Text, nullable=False, server_default="")
     created_at = sa.Column(sa.Text, nullable=False)
     run_id = sa.Column(
@@ -858,15 +805,6 @@ class AgentBoardTaskEvent(Base):
         sa.ForeignKey("agent_board_task_run.id", ondelete="CASCADE"),
         nullable=True,
     )
-
-
-# ---------------------------------------------------------------------------
-# services/sandbox_port_pool.py :: SandboxPortPool（工作包 04）
-#
-# 用户已拍板：进 PG，加 host_id 分区列（端口是宿主机本机资源，多实例部署时
-# 按 host_id 隔离；单机部署 host_id 恒定，等价于原语义）。SQLite 存量库无
-# host_id 列，主键不变（单机语义等价），仅补列+回填（01 §2 例外条款）。
-# ---------------------------------------------------------------------------
 
 
 class SandboxPortPoolRow(Base):
@@ -903,19 +841,11 @@ class SessionActivityLeaseRow(Base):
     updated_at = sa.Column(sa.Text, nullable=False)
 
 
-# ---------------------------------------------------------------------------
-# Platform-managed analytics for published applications
-# ---------------------------------------------------------------------------
-
-
 class AppAnalyticsApp(Base):
     __tablename__ = "app_analytics_apps"
 
     app_id = sa.Column(sa.Text, primary_key=True)
     service_key = sa.Column(sa.Text, nullable=True, unique=True, index=True)
-    # 已发布应用对外域名里用的短标识（{product_name}-{short_id}.<域名>）。首次建行时
-    # 生成、之后随重新发布保持不变——行按 service_key(项目派生) 唯一，所以同一项目多次
-    # 发布 short_id 恒定，对外访问地址不会变。老库该列为空，下次发布时补齐。
     short_id = sa.Column(sa.Text, nullable=True, unique=True, index=True)
     owner_id = sa.Column(sa.Text, nullable=False, index=True)
     session_id = sa.Column(sa.Text, nullable=True, index=True)
@@ -947,11 +877,6 @@ class AppAnalyticsEvent(Base):
     received_at = sa.Column(sa.Text, nullable=False)
 
 
-# ---------------------------------------------------------------------------
-# Operations analytics (rebuildable projection)
-# ---------------------------------------------------------------------------
-
-
 class OpsBatch(Base):
     __tablename__ = "ops_batch"
     __table_args__ = (
@@ -973,7 +898,6 @@ class OpsBatch(Base):
     owner = sa.Column(sa.Text, nullable=False)
     heartbeat_at = sa.Column(sa.Text, nullable=False)
     lease_expires_at = sa.Column(sa.Text, nullable=False)
-    # A single non-null value is the database-enforced active lease.
     lease_key = sa.Column(sa.Text, nullable=True)
     result_yaml = sa.Column(sa.Text, nullable=True)
     parse_error = sa.Column(sa.Text, nullable=True)
@@ -1054,11 +978,6 @@ class OpsSettings(Base):
     run_at_utc = sa.Column(sa.Text, nullable=False, server_default="19:00")
 
 
-# ---------------------------------------------------------------------------
-# chat_rooms/store.py :: 群聊房间（docs/specs/260901-chat-rooms/）
-# ---------------------------------------------------------------------------
-
-
 class ChatRoom(Base):
     __tablename__ = "chat_room"
     __table_args__ = (
@@ -1071,18 +990,9 @@ class ChatRoom(Base):
     created_at = sa.Column(sa.Text, nullable=False)
     updated_at = sa.Column(sa.Text, nullable=False)
     archived_at = sa.Column(sa.Text, nullable=True)
-    # 共享大屏：当前上屏的协同文件、谁放上去的、什么时候。
-    # 1:1 于房间，所以直接落在这张表上，不另开一张只有一行的表。
-    # 三个字段同生同灭：空文件名 = 没人在演示。
     stage_file = sa.Column(sa.Text, nullable=False, server_default="")
     stage_holder_member_id = sa.Column(sa.Text, nullable=False, server_default="")
     stage_since = sa.Column(sa.Text, nullable=False, server_default="")
-    # 自上一条人类消息之后，允许智能体连续发多少条。到顶就停止自动唤醒，直到
-    # 有人说话。防的是几个智能体互相接话无限跑下去。
-    #
-    # 做成房间级配置而不是全局常量：一次纯人的讨论里 5 条就该警觉，而一场全靠
-    # 智能体轮转的推演（裁判发情报 → 双方提计划 → 裁判裁决）一轮就四五条，
-    # 同一个数字没法同时服务这两种用法。
     agent_turn_limit = sa.Column(sa.Integer, nullable=False, server_default="20")
 
 
@@ -1100,15 +1010,6 @@ class ChatRoomMember(Base):
     __table_args__ = (
         sa.Index("idx_chat_room_member_room", "room_id"),
         sa.Index("idx_chat_room_member_user", "user_id"),
-        # 两条不变量必须由数据库兑现，不能只靠插入前查一次。
-        #
-        # ``self._lock`` 是**进程内**的（multiprocessing 部署下每个 worker 各持一把），
-        # 所以两个 worker 同时邀请同一个人时都能通过预查，然后都提交——结果同一个人
-        # 在成员表里有两行活跃记录。移除只软删一行，另一行还留着，被“移除”的人仍然
-        # 有权限；名册里也会出现两个同名成员。
-        #
-        # 成员是**软删**（``removed_at`` 可空），所以只能建部分唯一索引：只约束活跃
-        # 行。同一形状的先例见 \`idx_user_api_keys_hash_active\`。
         sa.Index(
             "uq_chat_room_member_active_user",
             "room_id",
@@ -1131,31 +1032,15 @@ class ChatRoomMember(Base):
     room_id = sa.Column(
         sa.Text, sa.ForeignKey("chat_room.id", ondelete="CASCADE"), nullable=False
     )
-    kind = sa.Column(sa.Text, nullable=False)  # "user" | "agent"
-    # kind="user" 时是这个人的 user id；kind="agent" 时是这个智能体的归属者，
-    # 用于解析它的运行资源（会话建在归属者名下）。
+    kind = sa.Column(sa.Text, nullable=False)
     user_id = sa.Column(sa.Text, nullable=False)
-    # kind="agent"：来源智能体标识（AgentBizRole id）。kind="user" 时为空。
     agent_ref = sa.Column(sa.Text, nullable=False, server_default="")
-    # kind="agent"：为这个成员在本房间开的会话。
     session_id = sa.Column(sa.Text, nullable=True)
     display_name = sa.Column(sa.Text, nullable=False)
-    # 头像图片地址。**只放 URL。** 智能体配的是图标名（sparkles / briefcase 之类），
-    # 那是另一回事，放下面的 icon 列——混在一起前端会把图标名当图片地址去加载，
-    # 显示成一个碎图。
     avatar_url = sa.Column(sa.Text, nullable=False, server_default="")
-    # 图标名，来自智能体配置里那组预设（见前端的 AGENT_ICON_OPTIONS）。人类成员为空。
     icon = sa.Column(sa.Text, nullable=False, server_default="")
-    # 来源名：智能体自己配置里的名字，加入时的快照。人类成员为空——他们的原始名
-    # 实时从用户表取，改了账号名成员栏里就该跟着变。
-    #
-    # 和 display_name 分开是因为它们回答的是两个问题：display_name 是"这个协同
-    # 空间里大家怎么称呼它"（可改，对话里用），source_name 是"它本来是谁"
-    # （成员栏里显示，好认出改了名之后到底是哪一个）。
     source_name = sa.Column(sa.Text, nullable=False, server_default="")
-    # "duty" 全部推送 | "mention_only" 仅被提及 | "muted" 不推送。人类成员忽略此列。
     delivery_mode = sa.Column(sa.Text, nullable=False, server_default="duty")
-    # 该成员自己的唤醒判定提示词；空表示用默认。平台不解释它的内容。
     wake_prompt = sa.Column(sa.Text, nullable=False, server_default="")
     added_by = sa.Column(sa.Text, nullable=False)
     joined_at = sa.Column(sa.Text, nullable=False)
@@ -1182,31 +1067,16 @@ class ChatRoomMessage(Base):
     seq = sa.Column(sa.Integer, nullable=False)
     author_member_id = sa.Column(sa.Text, nullable=False)
     text = sa.Column(sa.Text, nullable=False, server_default="")
-    # [{"kind": "user"|"agent", "member_id": "..."}]
     mentions_json = sa.Column(sa.Text, nullable=False, server_default="[]")
-    # 群文件引用：[{"name": "...", "size": 123, "content_type": "..."}]
-    # 文件本身在房间的共享存储里，这里只留引用——消息流因此是自描述的，
-    # 实时广播和历史拉取拿到的是同一份形状。
     attachments_json = sa.Column(sa.Text, nullable=False, server_default="[]")
-    # 智能体发言时它读到哪个位置。人类消息为空。
     in_reply_to_seq = sa.Column(sa.Integer, nullable=True)
     created_at = sa.Column(sa.Text, nullable=False)
-
-
-# ---------------------------------------------------------------------------
-# 内置智能体适配器自己的状态。**不属于房间领域**——房间对智能体的契约里平台不为
-# 任何成员保存读取游标，那是它自己的事。内置适配器恰好跑在同一个进程里，于是把
-# 它自己的游标落在这张独立的表上，而不是塞进 chat_room_member。将来换掉内置适配
-# 器，删这张表即可，房间三张表一行不动。
-# ---------------------------------------------------------------------------
 
 
 class ChatRoomBuiltinAgentState(Base):
     __tablename__ = "chat_room_builtin_agent_state"
 
     member_id = sa.Column(sa.Text, primary_key=True)
-    # 已经写进这个智能体会话的最大群消息 seq。它沉默期间的消息不推进这个值——
-    # 等它真决定开口时，从这里往后一次性补齐，否则一张嘴就缺前因后果。
     last_ingested_seq = sa.Column(sa.Integer, nullable=False, server_default="0")
     updated_at = sa.Column(sa.Text, nullable=False)
 

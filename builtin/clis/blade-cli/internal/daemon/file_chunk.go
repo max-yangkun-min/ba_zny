@@ -21,10 +21,6 @@ type fileChunkParams = daemonrpc.FileChunkParams
 
 type fileChunkResult = daemonrpc.FileChunkResult
 
-// Each request owns just one file descriptor and one bounded chunk. The first
-// request hashes a fixed-size view of the source; the receiver verifies the
-// complete copy before converting it, including same-size source replacements.
-// No remote file handles, transfer tickets, or background tasks survive a call.
 func (s *Server) readFileChunkRequest(raw json.RawMessage) response {
 	var p fileChunkParams
 	if json.Unmarshal(raw, &p) != nil || p.Offset == nil || *p.Offset < 0 ||
@@ -80,9 +76,6 @@ func (s *Server) readFileChunkRequest(raw json.RawMessage) response {
 	return response{OK: true, Result: result}
 }
 
-// A caller cancelling its RPC does not cancel dispatch on the remote daemon.
-// Bound that initial scan locally as well, without a new cancellation protocol.
-// A blocking OS read itself cannot be interrupted by this elapsed-time check.
 func hashFileSource(source io.Reader, size int64, now func() time.Time) (string, error) {
 	deadline := now().Add(120 * time.Second)
 	digest := sha256.New()

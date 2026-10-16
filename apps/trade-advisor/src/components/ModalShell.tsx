@@ -1,6 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
 
-/** 弹层只管理交互；业务表单和保存逻辑留在页面。 */
 export function useDialogFocus(open: boolean, onClose: () => void) {
   const ref = useRef<HTMLDivElement>(null);
   const closeRef = useRef(onClose);
@@ -12,7 +11,6 @@ export function useDialogFocus(open: boolean, onClose: () => void) {
     const focusable = () => [...dialog.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]')].filter(el => el.getClientRects().length);
     dialog.focus();
     const onKey = (event: KeyboardEvent) => {
-      // 内层设置弹窗优先处理，避免同时关闭助手。
       if (dialog.querySelector('[aria-modal="true"]')) return;
       if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeRef.current(); return; }
       if (event.key !== "Tab") return;

@@ -174,8 +174,6 @@ def test_init_sentry_sets_release_from_env_version(monkeypatch) -> None:
     assert captured["release"] == "v1.2.3"
     assert captured["environment"] == "production"
     assert captured["tag:blade.version"] == "v1.2.3"
-    # 探测类失败已经改成 JSONResponse，不再靠全局排除 502/503，
-    # 否则 solutions / api_keys 这类真故障也会进不了 Sentry。
     assert captured["starlette_kwargs"] == {}
     assert captured["fastapi_kwargs"] == {}
 

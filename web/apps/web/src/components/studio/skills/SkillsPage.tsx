@@ -112,13 +112,8 @@ export function SkillEditorLanding() {
   const queryClient = useQueryClient()
   const { confirm, dialog: confirmDialog } = useConfirmDialog()
 
-  // 深链导入：从技能市场（skill_registry）跳转过来时，URL 带 ?skill_id=org/name，
-  // 自动建编辑会话 → 从市场拉取该技能内容 → 进入编辑器。拉取携带用户身份，
-  // 无权的技能后端会返回 4xx，这里展示失败提示。
   const [importingSkillId, setImportingSkillId] = useState<string | null>(null)
   const [importError, setImportError] = useState<{ skillId: string; message: string } | null>(null)
-  // 一次性守卫：组件实例（含 StrictMode 双调用、失败弹窗内的 re-render）只导入一次，
-  // 防止重复建会话。
   const didImportRef = useRef(false)
 
   useEffect(() => {
@@ -128,8 +123,6 @@ export function SkillEditorLanding() {
     didImportRef.current = true
     setImportingSkillId(skillId)
 
-    // 失败后从 URL 去掉 skill_id，避免用户刷新/再回到本页时 remount 又触发一次导入、
-    // 再刷出一个脏会话。成功时已 setLocation 离开本页，URL 自然不再带该参数。
     const stripSkillIdParam = () => {
       const url = new URL(window.location.href)
       url.searchParams.delete("skill_id")
@@ -162,10 +155,6 @@ export function SkillEditorLanding() {
         setLocation(`/sol/skill_editor/sess/${encodeURIComponent(sessionId)}`)
       } catch (error) {
         console.error("Failed to import skill for editing:", error)
-        // 拉取失败：清掉刚建的空会话，否则失败深链会不断刷出脏 session。
-        // 走 deleteSessionEverywhere（API 删除 + 清会话缓存、失效列表），而非裸
-        // sessionsApi.deleteSession——后者只删服务端，最近编辑列表/侧栏会残留幻影会话。
-        // 这条会话还没被设为当前会话，不需要切走。
         if (createdSessionId) {
           void deleteSessionEverywhere(createdSessionId).catch(() => {})
         }
@@ -423,7 +412,6 @@ export function SkillEditorLanding() {
         </section>
       </div>
 
-      {/* 深链导入期间整页遮住、不可关闭：导入完成会直接跳进编辑器，失败才回到本页。 */}
       <Dialog open={importingSkillId !== null}>
         <DialogContent
           showCloseButton={false}

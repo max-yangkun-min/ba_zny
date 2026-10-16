@@ -31,11 +31,8 @@ from ._windows_process_tree import (
 )
 from .protocol import SandboxExecChunk
 
-# 单条管道允许缓冲的原始字节上限（在 execute_command 按 UTF-8 长度截断之前先卡住内存）。
-# headroom 覆盖解码/BOM 等与「字符上限」不完全对齐的情况。
 _RAW_PIPE_BYTE_HEADROOM = 65536
 
-# 单条 stdout/stderr 管道原始字节上限默认（高级配置可覆盖）；渐进增长，非预分配。
 DEFAULT_MAX_PIPE_CAPTURE_BYTES = 10 * 1024 * 1024
 _PROCESS_CANCEL_GRACE_SECONDS = 0.1
 _WINDOWS_PROCESS_CREATION_FLAGS = 0x08000000 | 0x00000200 | 0x00000004
@@ -353,8 +350,6 @@ class LocalSandboxProvider:
 
         exec_kwargs: dict[str, Any] = {}
         if sys.platform == "win32":
-            # 服务进程继承的 stdin 无输入时，子进程可能异常阻塞（常见于 uvicorn）；
-            # 同时为控制台类工具避免额外弹出窗口。
             exec_kwargs["creationflags"] = _WINDOWS_PROCESS_CREATION_FLAGS
         else:
             exec_kwargs["start_new_session"] = True
@@ -462,8 +457,6 @@ class LocalSandboxProvider:
                     break
                 yield chunk
             exit_code, timed_out = waiter.result()
-            # Timeout/output-limit paths already terminated the tree. Reaching
-            # a normal result must preserve intentionally detached children.
             terminate_on_exit = False
             if timed_out:
                 yield SandboxExecChunk(

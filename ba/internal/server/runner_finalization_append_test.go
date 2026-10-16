@@ -54,8 +54,6 @@ func TestRunnerFinalizationRejectsFollowupAfterFilter(t *testing.T) {
 				} else if err != nil {
 					t.Fatal(err)
 				}
-				// Release an active next run without draining: daemon recovery must reject
-				// the same old queued command, even after the newer run has ended.
 				if queued {
 					if err = held.End(ctx, "interrupted", "next ended without messages"); err != nil {
 						t.Fatal(err)

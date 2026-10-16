@@ -58,7 +58,6 @@ func TestCurrentSessionOwnershipCredentialRotationAndRevocation(t *testing.T) {
 	if _, err = store.Admit(ctx, alice, "https://example.com/mcp", AgentPurpose); err == nil {
 		t.Fatal("arbitrary endpoint admitted")
 	}
-	// Local source metadata is independent of the eager tool snapshot.
 	if err := os.WriteFile(filepath.Join(directory, "mcp-tool-catalog.json"), []byte("broken snapshot"), 0600); err != nil {
 		t.Fatal(err)
 	}

@@ -1,8 +1,3 @@
-/**
- * 内置 Web 会话副作用（session-effects）：用真实 SessionHub + AgentSession 配假 socket / 假 client，
- * 经 socket 事件驱动，断言内置 Web 自己的界面动作（预览面板、面板未读、计划揭示、统计失效）。
- * 用例从旧 event-bridge.test.ts 的会话部分移过来。
- */
 import { readFileSync } from "node:fs"
 import { BladeClient, SessionHub, type AgentSession, type TurnProjection } from "@blade-hq/agent-client/internal"
 import { QueryClient } from "@tanstack/react-query"
@@ -19,7 +14,6 @@ class FakeSocket {
   connected = false
   active = false
   emitted: Array<{ event: string; data: unknown }> = []
-  /** 在回 ack 之前调用：模拟服务端在订阅应答前推送回放事件。 */
   beforeAck: ((event: string, data: unknown) => void) | null = null
   private handlers = new Map<string, Set<AnyHandler>>()
   readonly io = { on: (_event: string, _fn: AnyHandler) => undefined }
@@ -77,7 +71,6 @@ class FakeSocket {
 
 const cleanups: Array<() => void> = []
 
-/** 建一个装好会话副作用的 AgentSession；历史取 `history`。 */
 async function connectWithEffects(
   sessionId: string,
   options: { history?: TurnProjection[]; socket?: FakeSocket } = {},
@@ -103,7 +96,6 @@ async function connectWithEffects(
     },
   })
   cleanups.push(() => session.dispose())
-  // 右侧面板是全局共享的，只响应当前会话；需要测后台会话时再显式清掉
   useSessionStore.getState().setActiveSession(sessionId)
   return { session, socket }
 }
@@ -137,7 +129,6 @@ function planTurn(turnId: string, toolCallId: string): TurnProjection {
   }
 }
 
-/** 一次完整的根 update_plan 调用（raw 事件）。 */
 function rawPlanEvents(id: string) {
   return [
     { type: "loop:turn", payload: { loop_name: "root", turn_id: `${id}-turn` } },
@@ -328,8 +319,6 @@ describe("实时任务进度信号", () => {
     expect(sessionRegistry.planRevealRevision(sessionId)).toBe(1)
   })
 
-  // 旧运行时先订阅再取首屏历史，才有「订阅后才回来的 REST 结果吞掉实时信号」的竞态；新运行时进入会话时
-  // 先取历史再订阅，这里改为验证首屏历史为空时，随后实时完成的计划照常揭示一次。
   it("首屏历史为空、随后实时完成的计划揭示一次", async () => {
     const sessionId = "session-rest-live-race"
     const { socket } = await connectWithEffects(sessionId)
@@ -358,7 +347,6 @@ describe("实时任务进度信号", () => {
       }
     }
     await connectWithEffects(sessionId, { socket, history: [planTurn("initial-plan-turn", "initial-plan")] })
-    // 进入会话：历史里已有的计划只建基线；订阅回放里新出现的（运行中刚更新的）展开一次。
     expect(sessionRegistry.planRevealRevision(sessionId)).toBe(1)
 
     socket.disconnect()
@@ -366,7 +354,6 @@ describe("实时任务进度信号", () => {
     socket.connect()
     await vi.waitFor(() => expect(socket.subscribeCount(sessionId)).toBe(2))
     await settle()
-    // 断线重连的回放只更新基线
     expect(sessionRegistry.planRevealRevision(sessionId)).toBe(1)
 
     socket.fire("turn:events", { session_id: sessionId, events: rawPlanEvents("replayed-plan") }, () => undefined)
@@ -386,8 +373,6 @@ describe("chrome shutdown 不该把右侧面板拽回浏览器标签", () => {
       ...bashTurn("turn-shutdown", { id: "call-shutdown", command: "chrome shutdown --confirm", status: "done" }),
       session_id: sessionId,
     })
-    // 正准备关浏览器，面板不该被这条命令自己重新拽出来——不然镜像流一连上
-    // viewers 又变回 >0，关闭这个动作实际就没生效（这正是触发这次改动的 bug）。
     expect(useUiStore.getState().activeRightTab).toBe("situation")
     expect(useUiStore.getState().rightPanelUnreadTabs).not.toContain("browser")
 
@@ -430,11 +415,9 @@ describe("chrome shutdown 不该把右侧面板拽回浏览器标签", () => {
       session_id: sessionId,
     })
 
-    // 第一次到达的增量参数恰好是一条完整、可解析的纯 shutdown：不该提示，这一步是对的。
     socket.fire("turn:start", streamingTurn("chrome shutdown"))
     expect(useUiStore.getState().rightPanelUnreadTabs).not.toContain("browser")
 
-    // 参数继续流入，变成复合命令：这次必须提示未读，不能因为上一步的判断被去重拦住。
     socket.fire("turn:start", streamingTurn("chrome shutdown && chrome new http://localhost:3000"))
     expect(useUiStore.getState().activeRightTab).toBe("situation")
     expect(useUiStore.getState().rightPanelUnreadTabs).toContain("browser")

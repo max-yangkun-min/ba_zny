@@ -122,7 +122,6 @@ class MemberStoreMixin:
             s.commit()
         return db.rowcount(result) > 0
 
-    # ── Pending members (hero-create → lazy project creation) ─────────────────
 
     def set_pending_members(self, session_id: str, user_ids: list[str]) -> None:
         """Stash invited collaborators for a session before its project exists.

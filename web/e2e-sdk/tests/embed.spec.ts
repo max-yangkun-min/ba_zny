@@ -8,8 +8,6 @@ import { startMockServer } from "../mock-server.mjs"
 const here = dirname(fileURLToPath(import.meta.url))
 const fixtures = join(here, "..", "fixtures")
 const embedArtifact = join(here, "..", "..", "apps", "web", "public", "sdk", "blade-agent.js")
-// build:embed 生成的那份（src/style.full.css，会 gitignore）。别用 dist/——那是
-// 完整 build 里 copy-styles.mjs 才拷的，只跑 build:embed 的机器上没有这个文件。
 const styleArtifact = join(here, "..", "..", "packages", "agent-react", "src", "style.full.css")
 
 const BACKEND_PORT = 8631
@@ -21,8 +19,6 @@ let backend: { close: () => Promise<unknown> }
 let pageServer: { close: () => Promise<unknown> }
 
 test.beforeAll(async () => {
-  // 产物与 vendor 就位：blade-agent.js 来自 agent-react 的 build:embed，
-  // vue vendor 拷自本地 node_modules（离线约束：不依赖外部 CDN）
   await mkdir(join(fixtures, "sdk"), { recursive: true })
   await cp(embedArtifact, join(fixtures, "sdk", "blade-agent.js"))
   await cp(styleArtifact, join(fixtures, "sdk", "style.full.css"))
@@ -33,7 +29,6 @@ test.beforeAll(async () => {
     join(fixtures, "vendor", "vue.esm-browser.prod.js"),
   )
 
-  // 同源场景：backend 同时托管静态页；跨域场景：页面在 pageServer、后端在 backend
   backend = await startMockServer({ port: BACKEND_PORT, staticDir: fixtures })
   pageServer = await startMockServer({ port: PAGE_PORT, staticDir: fixtures })
 })
@@ -43,7 +38,6 @@ test.afterAll(async () => {
   await pageServer?.close()
 })
 
-/** 预置 token（等价于登录过），聚焦被测路径；登录弹窗流程单独有用例。 */
 async function seedToken(page: Page, baseUrl: string) {
   await page.addInitScript(
     ([key]) => localStorage.setItem(key, "mock-pat-token"),
@@ -109,7 +103,7 @@ test("登录弹窗：未登录先见登录引导，授权后自动接通", async
 
   const popupPromise = context.waitForEvent("page")
   await loginButton.click()
-  await popupPromise // mock 授权页 postMessage 后自关
+  await popupPromise
   await waitChatReady(page)
   await expect(chat.locator("textarea")).toBeVisible({ timeout: 10_000 })
 })
@@ -151,7 +145,6 @@ test("卸载与重挂载：资源释放、attribute 更新生效", async ({ page
       BladeAgent: { getChat: (el: Element) => Promise<{ sessionId: string }> }
     }
     w.firstChat.remove()
-    // 指定 session-id 重挂载：应连接同一会话而非新建
     const el = w.addChat(sessionId ?? undefined)
     const chat = await w.BladeAgent.getChat(el)
     return chat.sessionId
@@ -197,7 +190,6 @@ test("XSS：消息中的注入脚本不执行", async ({ page }) => {
 
 test("登录取消：关闭弹窗后给出可理解的反馈", async ({ page, context }) => {
   await page.goto(`${backendOrigin}/static.html?nologin=1`)
-  // 拦截授权页，让它不自动完成，模拟用户直接关窗
   await context.route("**/api/auth/sdk/authorize**", (route) =>
     route.fulfill({ contentType: "text/html", body: "<html><body>等待授权</body></html>" }),
   )
@@ -236,7 +228,7 @@ test("file:// 裸 HTML：opaque origin 走完弹窗授权并可对话", async ({
 
   const popupPromise = context.waitForEvent("page")
   await loginButton.click()
-  await popupPromise // mock 授权页对 opaque origin 用 "*" 投递一次性 code
+  await popupPromise
   await waitChatReady(page)
 
   const input = chat.locator("textarea")
@@ -251,7 +243,6 @@ test("受控 sessionId 回填：自动建会话后写回 session-id，消息不�
   await waitChatReady(page)
 
   const chat = chatLocator(page)
-  // 确认 id 已回填成属性（复现 Vue 的受控 prop）
   await expect
     .poll(() => chat.getAttribute("session-id"))
     .not.toBeNull()
@@ -259,7 +250,6 @@ test("受控 sessionId 回填：自动建会话后写回 session-id，消息不�
   const input = chat.locator("textarea")
   await input.fill("回填后发送")
   await input.press("Enter")
-  // 回归点：修复前这里会停在空态、消息消失
   await expect(chat.getByText("echo: 回填后发送")).toBeVisible({ timeout: 10_000 })
 })
 
@@ -288,8 +278,6 @@ test("样式定制：语义锚点、::part 与内嵌 <style> 都能压过 SDK �
   const chat = chatLocator(page)
   const input = chat.locator("textarea")
   await input.fill("样式")
-  // 点发送按钮而不是回车：按钮组在 .blade-chat-input-toolbar 这一层容器里，
-  // 顺手证明外面多包的一层没有挡住点击。
   await page.locator("blade-chat").first().locator('[part="input-toolbar"] button').click()
   await expect(chat.getByText("echo: 样式")).toBeVisible({ timeout: 10_000 })
 
@@ -301,10 +289,8 @@ test("样式定制：语义锚点、::part 与内嵌 <style> 都能压过 SDK �
       return node ? getComputedStyle(node).getPropertyValue(property) : null
     }
     return {
-      // ::part()：页面外层的样式生效
       assistantTextSize: pick("assistant-text", "font-size"),
       toolbarGap: pick("input-toolbar", "gap"),
-      // 内嵌 <style>：用锚点写的普通 CSS 生效
       assistantTextColor: pick("assistant-text", "color"),
       inputInnerBorder: pick("input-inner", "border-top-color"),
       partCount: shadow.querySelectorAll("[part]").length,
@@ -316,7 +302,6 @@ test("样式定制：语义锚点、::part 与内嵌 <style> 都能压过 SDK �
   expect(styles.toolbarGap).toBe("20px")
   expect(styles.assistantTextColor).toBe("rgb(0, 128, 0)")
   expect(styles.inputInnerBorder).toBe("rgb(0, 0, 255)")
-  // part 不是只加在少数几个元素上：接入方要能选到每个主要区块
   expect(styles.partCount).toBeGreaterThan(8)
   expect(styles.anchorCount).toBeGreaterThan(8)
 })
@@ -328,11 +313,8 @@ test("层序：宿主先加载的普通 CSS 也能压过 SDK 兜底（不需要 
     const scroll = getComputedStyle(document.querySelector(".blade-chat-messages-scroll") as Element)
     const bubble = getComputedStyle(document.querySelector(".blade-chat-user-bubble") as Element)
     return {
-      // style.css 的兜底（components 层）让位给宿主的普通规则
       scrollPaddingLeft: scroll.paddingLeft,
-      // 组件自带的 Tailwind 工具类（utilities 层）同样让位
       bubbleBackground: bubble.backgroundColor,
-      // SDK 自己的工具类仍然生效：宿主没覆盖的圆角还是组件的
       bubbleRadius: bubble.borderTopLeftRadius,
     }
   })
@@ -352,7 +334,6 @@ test("层序：SDK 自己那几条要压过工具类的规则仍然生效", asyn
     const pre = narrow.querySelector(".blade-chat-codeblock-body") as HTMLElement
     return {
       containerWidth: narrow.clientWidth,
-      // 窄容器里放宽用户消息：必须压过 max-w-[72%]
       colMaxWidth: getComputedStyle(col).maxWidth,
       // 围栏代码块里的 <code> 不带内联 code 的留白（streamdown 给的 px-1.5 py-0.5 必须被压掉），
       // 字号继承 prose 的 0.9em
@@ -364,8 +345,6 @@ test("层序：SDK 自己那几条要压过工具类的规则仍然生效", asyn
   })
 
   expect(styles.containerWidth).toBeLessThan(480)
-  // 组件真实带着 max-w-[72%]（fixture 里也照抄了这个类），所以这条只有在
-  // blade-chat-overrides 排在 utilities 之后时才成立
   expect(styles.colMaxWidth).toBe("88%")
   expect(styles.codePaddingLeft).toBe("0px")
   expect(styles.codeBackground).toBe("rgba(0, 0, 0, 0)")
@@ -384,7 +363,6 @@ test("层序：移动端聚焦不缩放的守卫压过 text-sm", async ({ browse
 
   const size = await page.evaluate(() => {
     const textarea = document.querySelector("#narrow .blade-chat-textarea") as HTMLElement
-    // 组件上带的 text-sm 是 14px，低于 iOS 的 16px 聚焦缩放阈值
     return { fontSize: getComputedStyle(textarea).fontSize, coarse: matchMedia("(hover: none) and (pointer: coarse)").matches }
   })
 

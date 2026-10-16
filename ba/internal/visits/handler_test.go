@@ -11,7 +11,6 @@ import (
 	"time"
 )
 
-// recordedSnapshot decodes the statistics body of a handler response.
 type recordedSnapshot struct {
 	Date     string `json:"date"`
 	Timezone string `json:"timezone"`
@@ -34,8 +33,6 @@ func discardLogger() *log.Logger {
 	return log.New(io.Discard, "", 0)
 }
 
-// waitFor polls a condition with a bounded deadline instead of sleeping for a
-// fixed duration: the aggregation worker is asynchronous.
 func waitFor(t *testing.T, what string, condition func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
@@ -59,8 +56,6 @@ func TestGatewaySetsTheAnonymousCookieOnceAndDoesNotNeedLogin(t *testing.T) {
 	})
 	gateway := Gateway(service, next)
 
-	// No login cookie at all, and the request carries an unrelated, expired one:
-	// the endpoint must not look at it.
 	first := httptest.NewRequest(http.MethodPost, Path, nil)
 	first.Header.Set("Cookie", "session=expired-unrelated-value")
 	recorder := httptest.NewRecorder()
@@ -86,8 +81,6 @@ func TestGatewaySetsTheAnonymousCookieOnceAndDoesNotNeedLogin(t *testing.T) {
 		t.Fatalf("unexpected cookie lifetime or secure flag: %+v", visitor)
 	}
 
-	// The same cookie is reused: a returning visitor must not be handed a new
-	// identity, or every page view would count as a new visitor.
 	second := httptest.NewRequest(http.MethodPost, Path, nil)
 	second.AddCookie(visitor)
 	recorder = httptest.NewRecorder()
@@ -243,8 +236,6 @@ func TestGatewayServesTheTrailingSlashSpelling(t *testing.T) {
 	})
 	gateway := Gateway(service, next)
 
-	// nginx dispatches both spellings to Go; the cookie path covers both, so the
-	// counted visitor stays the same.
 	recorder := httptest.NewRecorder()
 	gateway.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, Path+"/", nil))
 	if recorder.Code != http.StatusAccepted {
@@ -286,8 +277,6 @@ func TestGatewayWithoutAServiceStillServesOtherPaths(t *testing.T) {
 			t.Fatalf("%s: Cache-Control=%q, want no-store", method, cache)
 		}
 	}
-	// An unsupported method stays a protocol answer even while statistics are
-	// unavailable.
 	recorder := httptest.NewRecorder()
 	gateway.ServeHTTP(recorder, httptest.NewRequest(http.MethodPut, Path, nil))
 	if recorder.Code != http.StatusMethodNotAllowed {
@@ -331,8 +320,6 @@ func TestGatewayProjectsTheNewReportingDayWithoutTraffic(t *testing.T) {
 	aggregator.flushForced(clock.at)
 	aggregator.publish(clock.at)
 
-	// The handler is driven directly here so the assertions do not race with the
-	// worker that Open would start.
 	gateway := gateway(&Service{aggregator: aggregator}, http.NotFoundHandler(), clock.now)
 	recorder := httptest.NewRecorder()
 	gateway.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, Path, nil))

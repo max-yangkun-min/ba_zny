@@ -33,8 +33,6 @@ func Open(ctx context.Context, spec serverapi.RunSpec, api *serverapi.Client, ke
 		}
 		return environment, nil
 	}
-	// BSS may provide its already-created sandbox daemon binding for transports
-	// that need the daemon protocol. BA only connects; BSS retains lifecycle and Docker ownership.
 	if spec.SandboxAddress != "" && spec.ContainerID != "" {
 		token, err := serviceauth.DaemonToken(key, spec.ContainerID)
 		if err != nil {
@@ -51,7 +49,7 @@ func Open(ctx context.Context, spec serverapi.RunSpec, api *serverapi.Client, ke
 
 type sandbox struct{ client *Client }
 
-func (s *sandbox) EnsureRunning(context.Context) error { return nil } // The run spec names an already prepared sandbox.
+func (s *sandbox) EnsureRunning(context.Context) error { return nil }
 func (s *sandbox) Close() error                        { return s.client.Close() }
 
 func (s *sandbox) Execute(ctx context.Context, cmd Command, onOutput func([]byte)) (CommandResult, error) {

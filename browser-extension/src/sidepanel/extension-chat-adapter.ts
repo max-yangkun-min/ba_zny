@@ -156,8 +156,6 @@ export async function unbindSession(sessionId: string): Promise<void> {
 }
 
 export async function getCurrentPageContext(): Promise<BrowserPageContext> {
-  // In a side-panel document currentWindow is its owner, even while another window is focused.
-  // The service worker cannot infer this window, so carry the resolved IDs in its messages.
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
   let domain = ""
   if (tab?.url) {
@@ -226,7 +224,6 @@ export async function createBrowserExtensionSession(
   }
 }
 
-/** Cache successful creation before binding, so a bind failure can retry the same session. */
 export function createBrowserSessionPreparer() {
   const created = new Map<string, Promise<string>>()
   return async (context: GroupAssistantContext, options: BrowserMessageOptions = {}): Promise<string> => {
@@ -284,8 +281,6 @@ export async function nameTaskGroup(title: string): Promise<void> {
 }
 
 export async function sendBrowserCommand(event: string, payload: Record<string, unknown>, send: () => Promise<Record<string, unknown>>, scope?: { anonymousSessionId: string }): Promise<Record<string, unknown>> {
-  // The background channel belongs to the logged-in browser account. Anonymous
-  // sessions keep their own credentials and do not borrow its browser context.
   if (scope?.anonymousSessionId) return send()
   if (event === "chat:queue:list" || event === "chat:queue:request") return send()
   if (event !== "chat:send" && event !== "chat:append" && !event.startsWith("chat:queue:")) return send()

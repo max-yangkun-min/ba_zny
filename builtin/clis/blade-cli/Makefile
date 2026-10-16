@@ -16,13 +16,11 @@ build:
 print-ldflags:
 	@printf '%s\n' '$(LDFLAGS)'
 
-# 为本机架构交叉编译沙盒用的 Linux 二进制（产物 dist/blade，供后端注入沙盒）。
 build-all:
 	@case "$$(uname -m)" in arm64|aarch64) goarch=arm64 ;; *) goarch=amd64 ;; esac; \
 	GOOS=linux GOARCH=$$goarch CGO_ENABLED=0 \
 		go build -trimpath -ldflags "$(LDFLAGS)" -o dist/blade .
 
-# 编译所有平台的 daemon 二进制，供前端下载
 build-daemon:
 	@mkdir -p dist/darwin-arm64 dist/darwin-amd64 dist/linux-arm64 dist/linux-amd64 dist/windows-amd64 dist/windows-arm64
 	CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "$(LDFLAGS)" -o dist/darwin-arm64/blade .
@@ -47,7 +45,6 @@ lint:
 clean:
 	rm -rf dist/
 
-# Slow static analysis runs locally and in the weekly workflow, never in PR CI.
 staticlint:
 	staticcheck ./...
 	../../../scripts/check_go_deadcode.sh linux: darwin: windows:

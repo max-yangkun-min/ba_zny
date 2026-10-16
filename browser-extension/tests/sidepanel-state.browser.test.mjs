@@ -1,4 +1,3 @@
-// Real React rendering; Chrome window/group state and shared chat UI are isolated fixtures.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createRequire } from 'node:module';
@@ -65,12 +64,10 @@ test('panel retains its own conversation, clears unrelated pages and ignores lat
   await expect(a.getByTestId('chat')).toContainText('task-a');
   await a.getByRole('button',{name:'Send test',exact:true}).click();
   await expect.poll(()=>a.evaluate(()=>window.fixture.messages.filter(m=>m.type==='sidepanel:bindCurrentTab').at(-1))).toMatchObject({tabId:1,windowId:10,sessionId:'task-a'});
-  // Same group, new tab: explicit continue remains available and targets this window.
   await a.evaluate(()=>{window.fixture.activeTab=3;window.changed();});
   await expect(a.getByText('这个对话关联的是其他网页')).toBeVisible();
   await a.getByRole('button',{name:'在当前网页继续',exact:true}).click();
   await expect.poll(()=>a.evaluate(()=>window.fixture.messages.filter(m=>m.type==='sidepanel:bindCurrentTab').at(-1))).toMatchObject({tabId:3,windowId:10});
-  // A slow old group refresh must not restore the chat after switching to an unrelated tab.
   await a.evaluate(()=>{window.fixture.activeTab=1;window.fixture.hold=true;window.changed();});
   await expect.poll(()=>a.evaluate(()=>typeof window.releaseContext)).toBe('function');
   await a.evaluate(()=>{window.fixture.activeTab=4;window.changed();});

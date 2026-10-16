@@ -41,7 +41,6 @@ func formatTextPage(path string, page execution.TextPage, offset, limit int) loo
 	chars := page.ContentChars + utf8.RuneCountInString(suffix)
 	output := page.Content + suffix
 	if chars > 20000 {
-		// Include the omitted display tail, checksum and note in guidance's size.
 		guidance := largeTextGuidanceSize(path, output, page.TotalLines, chars, false)
 		return *guidance
 	}

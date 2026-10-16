@@ -17,8 +17,6 @@ import { Loader2, MonitorX, RotateCcw, Settings } from "lucide-react"
 import { useEffect, useState } from "react"
 import { toast } from "sonner"
 
-// 「设备与连接」页里设置弹窗自己提供的部分：云电脑维护（重启 / 升级 / 重置及其确认框）
-// 和浏览器插件下载入口。电脑列表本身在 RuntimePanel。
 
 export async function getResetComputerErrorMessage(error: unknown): Promise<string> {
   return await getComputerActionErrorMessage(error, "重置失败")
@@ -352,7 +350,6 @@ function DesktopExtensionPanel() {
 
   if (!desktop) return null
 
-  // 仍需用户确认一次「加载已解压的扩展程序」，客户端无法代劳。
   const install = async () => {
     setInstalling(true)
     try {

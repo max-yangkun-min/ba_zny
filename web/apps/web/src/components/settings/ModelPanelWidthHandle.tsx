@@ -12,10 +12,6 @@ import {
   type ResizablePanel,
 } from "./model-config-logic"
 
-/**
- * 模型目录与检查器两栏的拖拽宽度。两栏是随断点改变列数的 CSS Grid（窄屏时把手隐藏），
- * 所以宽度自己维护，不走 Resizable。
- */
 export function useModelPanelWidths(compactAtAdmin: boolean) {
   const [panelWidths, setPanelWidths] = useState(DEFAULT_PANEL_WIDTHS)
   const [resizingPanel, setResizingPanel] = useState<ResizablePanel | null>(null)
@@ -51,7 +47,6 @@ export function useModelPanelWidths(compactAtAdmin: boolean) {
     document.body.style.cursor = "ew-resize"
     document.body.style.userSelect = "none"
     setResizingPanel(panel)
-    // 手写把手不经过 ResizeHandle.tsx，要自己成对调用，接入全站拖拽遮罩（app.css）。
     setPanelResizeDragging(true)
 
     const handlePointerMove = (pointerEvent: PointerEvent) => {
@@ -87,7 +82,6 @@ export function useModelPanelWidths(compactAtAdmin: boolean) {
   return { panelWidths, resizingPanel, beginPanelResize, handlePanelResizeKey }
 }
 
-/** 两栏之间的拖拽把手：拖动与方向键都由上面的 hook 处理，接入全站拖拽遮罩。 */
 export function PanelWidthHandle({
   label,
   active,

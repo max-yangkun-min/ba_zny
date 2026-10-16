@@ -94,11 +94,6 @@ export function resolveBrandLogoState({
   }
 }
 
-/**
- * 品牌 Logo 的判定逻辑（有没有配置自定义/co-branding Logo、用哪张默认图）只在这里写一份，
- * `BrandLogos` 和侧栏顶部的 `SidebarBrandMark` 都复用它——不允许各自重新查一遍
- * `/api/users/me/config/logos` 或各写一份 usesDefault 判断。
- */
 export function useBrandLogoState({ compact = false }: { compact?: boolean } = {}) {
   const userId = useAuthStore((state) => state.user?.id)
   const branding = useAgentAppearance()
@@ -112,8 +107,6 @@ export function useBrandLogoState({ compact = false }: { compact?: boolean } = {
     queryKey: ["user-config", userId, "logos"],
     queryFn: () => apiFetch<UserConfigValue>("/api/users/me/config/logos?optional=true"),
     enabled: Boolean(userId),
-    // 取不到时先兜底默认 Logo（data 为空 → usesDefault）。瞬时故障（网络 / 5xx）
-    // 自动重试几次以便服务恢复后切回真 Logo；权限等 4xx 立即回落，不空转。
     retry: (failureCount, error) => {
       const status = (error as { status?: number })?.status
       if (typeof status === "number" && status >= 400 && status < 500) return false

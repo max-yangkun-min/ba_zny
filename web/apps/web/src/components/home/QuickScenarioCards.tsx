@@ -7,7 +7,6 @@ import {
   scenarioEntranceStyle,
 } from "./quick-scenarios/scenario-config"
 
-// 移动端首页（MobileScenarioCards）从这里取内置场景，保持原导入路径不变。
 export { BUILTIN_SCENARIOS }
 
 interface QuickScenarioCardsProps {
@@ -26,7 +25,6 @@ export function QuickScenarioCards({
     try {
       window.localStorage.setItem(HIDDEN_BUILTIN_KEY, JSON.stringify(next))
     } catch {
-      // 隐私模式下写不进去：本次仍然生效，只是下次打开又会回来。
     }
   }
 
@@ -37,8 +35,6 @@ export function QuickScenarioCards({
       <div className="flex w-full flex-col items-center gap-2">
         <div className="flex w-full flex-wrap items-center justify-center gap-2">
           {visibleBuiltins.map(({ icon: Icon, label, prompt }, index) => (
-            // 悬停才出现的移除键，形态与自定义卡片的删除键一致（绝对定位浮在角上，
-            // 不占布局宽度——否则那一角在不悬停时也是空的，把标题挤窄）。
             <div key={label} style={scenarioEntranceStyle(index)} className="home-scenario-in group relative inline-flex">
               <button
                 type="button"

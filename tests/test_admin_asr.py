@@ -102,7 +102,6 @@ def test_admin_can_change_provider_protocol_and_stream_without_restart(
     assert body["stream"] is True
     assert body["source"] == "saved"
 
-    # The store is read again for the next recording; no process restart is involved.
     assert store.load().provider == "qwen"
     assert store.load().api_key == "runtime-key"
     assert store.load().stream is True

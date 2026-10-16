@@ -17,12 +17,10 @@ function isResourceBridgeMessage(
   )
 }
 
-// inline target 的 height 上下限，避免恶意/失误内容把 iframe 撑爆或缩没
 const INLINE_HEIGHT_MIN = 80
 const INLINE_HEIGHT_MAX = 6000
 const INLINE_HEIGHT_PADDING = 8
 
-/** Shared legacy HTML actions, theme messages and iframe registration. */
 export function useResourceIframeBridge({ iframeRef, sessionId, ui, resourceUri }: {
   iframeRef: RefObject<HTMLIFrameElement | null>
   sessionId?: string
@@ -36,10 +34,8 @@ export function useResourceIframeBridge({ iframeRef, sessionId, ui, resourceUri 
   const isStreaming = useSessionState(sessionId, (state) => state.isStreaming)
   const theme = useUiStore((state) => state.theme)
   const iframeLabel = ui.title ?? resourceUri ?? "工具界面"
-  // 由 iframe 内容自报的高度（resize 消息）。null 表示沿用工具声明的 ui.height。
   const [autoHeight, setAutoHeight] = useState<number | null>(null)
 
-  // 工具更换 / 切换会话时重置自报高度（依赖列举的内容变化即触发重置）
   // biome-ignore lint/correctness/useExhaustiveDependencies: 此处依赖只用于触发重置，body 内无需引用
   useEffect(() => {
     setAutoHeight(null)
@@ -72,7 +68,6 @@ export function useResourceIframeBridge({ iframeRef, sessionId, ui, resourceUri 
       iframeLabel,
     })
 
-    // inline target 下，iframe 内容可通过 resize 消息上报真实高度，由 host 实时贴合
     if (event.data.action === "resize" && ui.target !== "preview") {
       const payload = event.data.payload
       const rawHeight =

@@ -58,7 +58,6 @@ func TestRemoteComputerListShowsBothColumns(t *testing.T) {
 	if !strings.Contains(out, "在线") || !strings.Contains(out, "本会话可用") {
 		t.Fatalf("missing columns:\n%s", out)
 	}
-	// 已启动的排在前面：手边有什么要一眼看到
 	macIdx := strings.Index(out, "mac-studio")
 	oldIdx := strings.Index(out, "old-box")
 	if macIdx < 0 || oldIdx < 0 || macIdx > oldIdx {
@@ -238,7 +237,6 @@ func TestTerminalSafeStripsControlCharacters(t *testing.T) {
 	cases := map[string]struct{ in, want string }{
 		"c0-escape": {"mac\x1b[31m-studio\n", "mac[31m-studio"},
 		"del":       {"mac\x7flab", "maclab"},
-		// U+009B 是单字符 CSI：认它的终端上一个字符就能起一段转义序列。
 		"c1-csi":   {"mac\u009b31mlab", "mac31mlab"},
 		"c1-range": {"mac\u0085lab", "maclab"},
 		"kept":     {"老王的 Mac-1.0", "老王的 Mac-1.0"},
@@ -328,7 +326,6 @@ func TestHumanizeSince(t *testing.T) {
 	}
 }
 
-// runRootWithStdin 与 runRootForTest 相同，另外把 input 作为标准输入喂给命令。
 func runRootWithStdin(t *testing.T, apiURL, input string, args ...string) (string, error) {
 	t.Helper()
 	t.Setenv("BLADE_API_URL", apiURL)

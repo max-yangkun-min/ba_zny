@@ -44,10 +44,6 @@ function normalizeSkillSearchResults(
   return normalized
 }
 
-/**
- * 创建/编辑智能体对话框的表单草稿。状态放在页面层：关掉对话框再打开仍保留上次填的内容
- * （与拆分前一致）；编辑已有智能体时用 `loadRecord` 灌入。
- */
 export function useAgentForm(catalogSolutions: ProdAgentCatalogSolution[]) {
   const [name, setName] = useState("")
   const [icon, setIcon] = useState("")
@@ -191,7 +187,6 @@ export function useAgentForm(catalogSolutions: ProdAgentCatalogSolution[]) {
     setPreviewRows((prev) => prev.map((row, i) => (i === index ? { ...row, [field]: value } : row)))
   }
 
-  /** 提交时的技能与预览地址（创建与编辑共用）。 */
   function buildSubmission() {
     const normalizedRawRows = rawSkillRows
       .map((row) => ({ name: row.name.trim(), content: row.content }))

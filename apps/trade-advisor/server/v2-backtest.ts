@@ -17,8 +17,6 @@ function indexBars(rows:HistoricalBar[]){
  return result;
 }
 
-/** Deterministic accounting only. Decisions must come from isolated historical BA sessions.
- * This function never substitutes current membership or recalculates model decisions. */
 export function calculateHistoricalPortfolio(input:HistoricalInput){
  const a=checkAssumptions(input.assumptions),{start,end}=input;
  if(!day(start)||!day(end)||start>end)throw new ApiError('历史区间无效');
@@ -51,7 +49,6 @@ export function calculateHistoricalPortfolio(input:HistoricalInput){
   if(!b)return '价格缺失或停牌';
   if(b.volume<=0)return '停牌，无成交量';
   if(!Number.isFinite(reference)||!reference||reference<=0)return '参考成交价格缺失';
-  // Daily bars cannot prove an order filled at a limit price. Be conservative.
   if(!Number.isFinite(b.limit_up)||!Number.isFinite(b.limit_down))return '历史涨跌停价格未核验';
   if(b.high===b.low)return '单价封板，不能假设成交';
   if(side==='buy'&&reference>=b.limit_up!-1e-8)return '参考价达到涨停价';
@@ -61,7 +58,6 @@ export function calculateHistoricalPortfolio(input:HistoricalInput){
  for(const date of days){
   const previous=calendar[calendar.indexOf(date)-1],decision=decisions.get(previous);
   const pending=decision?.picks.filter(p=>p.action==='buy')||[];
-  // Open orders use only yesterday's frozen decisions, before today's closing exits.
   const submitted=new Set<string>();
   for(const pick of pending){
    const security=code(pick.code);

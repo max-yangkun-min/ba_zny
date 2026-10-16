@@ -1,16 +1,4 @@
-/* 行内「悬停才出现」的操作按钮条。
 
-   这类按钮绝不能占布局宽度：`opacity-0` 的按钮照样撑开盒子，把同一行的名字挤成截断，
-   而那块空间在不悬停时永远是空的——软件工厂侧栏的项目名就这么被吃掉了小半行。
-   这里让操作条脱离文档流浮在行的右端，下面垫一层同色渐变盖住文字，名字平时吃满整行。
-
-   用法：行容器加 `hover-row`，操作条用 `HoverRowActions` 组件（它渲染 `hover-row-actions`，
-   并在触屏设备上换成始终可见的「更多」按钮，见 components/common/HoverRowActions.tsx）。
-   行背景不是侧栏底色时，在行容器上覆盖 `--hover-row-surface`，例如
-   `[--hover-row-surface:hsl(var(--card))]`，渐变才接得上。
-   行底色随状态变时，这个面要跟着在同一个状态里换（见 UnifiedSidebar 的分组行）。
-   需要常显（如正在执行的按钮）时给组件传 `visible`（渲染成 `data-visible="true"`）。
-   一个 `hover-row` 里不要再套另一个 `hover-row`——外层悬停会把内层的操作条一起点亮。 */
 .hover-row {
   position: relative;
 }

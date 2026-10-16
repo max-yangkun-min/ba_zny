@@ -45,5 +45,4 @@ class WorkflowToolProvider:
         ]
 
     async def call_tool(self, tool_name: str, arguments: dict[str, Any], *, context: ToolCallContext) -> ToolResult:
-        # 与 fork 一样只保留工具定义;执行归 runner,这里不能再起一套流程
         return ToolResult(output="固定流程由 runner 执行", is_error=True)

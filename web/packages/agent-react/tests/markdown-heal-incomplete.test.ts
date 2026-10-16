@@ -1,12 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { healIncompleteMarkdown } from "../src/components/markdown/heal-incomplete"
 
-/**
- * 直接对 `healIncompleteMarkdown` 的文本输出做断言——流式对照测试
- * （markdown-streaming-parity.test.tsx）只看 em/strong/del/code 这几种
- * 元素的结构判断，看不出"多补了一个不该补的字面星号"这类只影响原始
- * 文本、不影响最终结构判断的问题，需要单独覆盖。
- */
 describe("healIncompleteMarkdown", () => {
   it("组合加粗斜体（***text***）已经完整闭合时不额外补星号——回归用例：正则把 *** 拆成 ** + *，闭合时顺序对不上栈顶会被误判成还没闭合", () => {
     const result = healIncompleteMarkdown("这是***重要结论***，请留意。")
@@ -46,8 +40,6 @@ describe("healIncompleteMarkdown", () => {
 
   it("组合加粗斜体未写完时正确补出剩余部分——三星号只写了开头两个字符对应的内容，结尾没写完", () => {
     const result = healIncompleteMarkdown("这是***重要结论还没写完")
-    // 补全后重新解析应当能得到跟真正闭合等价的字符总量（3 个星号），
-    // 不强制要求具体补成什么样的组合，只要求解析结果正确闭合。
     expect(result.text.endsWith("***")).toBe(true)
     expect(result.pendingFromOffset).not.toBeNull()
   })

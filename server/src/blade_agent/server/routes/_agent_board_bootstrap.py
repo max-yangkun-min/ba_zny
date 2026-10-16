@@ -128,7 +128,6 @@ async def start_project_bootstrap(
                     refs=refs or [],
                 )
         except asyncio.CancelledError:
-            # Cancelling the local observer does not interrupt the runner.
             raise
         except Exception as exc:
             logger.exception(

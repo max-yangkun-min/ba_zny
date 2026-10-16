@@ -50,7 +50,6 @@ export function Badge({ label, value, accent }: { label: string; value: string; 
   )
 }
 
-// ===== Skill Detail Body (rich view for skill kind) =====
 
 export const SECTION_LABELS: Record<string, string> = {
   when_to_use: "何时使用",
@@ -62,7 +61,6 @@ export const SECTION_LABELS: Record<string, string> = {
   verification: "验证方式",
 }
 
-// 折叠段：默认展开前两个（何时使用、工作流程），其余收起。
 export function CollapsibleSection({
   title,
   defaultOpen = false,
@@ -103,8 +101,6 @@ export function CollapsibleSection({
   )
 }
 
-// 简易 Markdown 渲染（标题 / 段落 / 列表 / 行内代码 / 引用）
-// 避免引入完整 markdown 库，因为 SKILL.md 段落格式相对固定
 export function MiniMarkdown({ source }: { source: string }) {
   const lines = source.split("\n")
   const out: React.ReactNode[] = []
@@ -214,7 +210,6 @@ export function MiniMarkdown({ source }: { source: string }) {
   return <div className="space-y-2">{out}</div>
 }
 
-// 把 `code`、**bold**、_italic_、[[link]] 转成 React 节点
 export function renderInline(text: string): React.ReactNode {
   const tokens: React.ReactNode[] = []
   let key = 0
@@ -263,7 +258,6 @@ export function renderInline(text: string): React.ReactNode {
   return tokens
 }
 
-// Skill 详情主体：分段、可折叠、自带 mermaid 渲染
 export function SkillDetailBody({ data }: { data: Record<string, unknown> }) {
   const skill = data as unknown as SkillNodeData
   const sections = skill.sections || {}
@@ -275,7 +269,6 @@ export function SkillDetailBody({ data }: { data: Record<string, unknown> }) {
 
   return (
     <div className="space-y-3">
-      {/* 标题 + 来源 */}
       <div>
         <div className="flex items-center gap-2">
           <h2 className="text-base font-bold text-foreground">{skill.name}</h2>
@@ -298,7 +291,6 @@ export function SkillDetailBody({ data }: { data: Record<string, unknown> }) {
         )}
       </div>
 
-      {/* 描述 + 摘要 */}
       {skill.description && (
         <p className="text-xs leading-relaxed text-muted-foreground">
           {skill.description}
@@ -310,7 +302,6 @@ export function SkillDetailBody({ data }: { data: Record<string, unknown> }) {
         </div>
       )}
 
-      {/* 数量徽标 */}
       <div className="grid grid-cols-4 gap-1.5">
         <Badge label="步骤" value={`${skill.step_count || 0}`} accent="amber" />
         <Badge label="工具" value={`${skill.tool_count || 0}`} accent="amber" />
@@ -318,7 +309,6 @@ export function SkillDetailBody({ data }: { data: Record<string, unknown> }) {
         <Badge label="资源" value={`${skill.resource_count || 0}`} accent="emerald" />
       </div>
 
-      {/* BladeHub 附加：版本号 / allowed-tools / sandbox / 入口文件 */}
       {(skill.latest_version || (skill.allowed_tools && skill.allowed_tools.length > 0) ||
         skill.sandbox_type || skill.has_command_md) && (
         <div className="rounded-md border border-violet-500/20 bg-violet-500/5 p-2 text-[10px]">
@@ -365,7 +355,6 @@ export function SkillDetailBody({ data }: { data: Record<string, unknown> }) {
         </div>
       )}
 
-      {/* frontmatter 元数据 */}
       {skill.frontmatter_keys && skill.frontmatter_keys.length > 0 && (
         <details className="rounded-md border border-border/40 bg-muted/30 px-2.5 py-1.5 text-[10px]">
           <summary className="cursor-pointer text-muted-foreground hover:text-foreground">
@@ -384,7 +373,6 @@ export function SkillDetailBody({ data }: { data: Record<string, unknown> }) {
         </details>
       )}
 
-      {/* SKILL.md 段落（何时使用 / 工作原则 / 注意事项 等） */}
       {sectionEntries.length > 0 && (
         <div className="space-y-1.5">
           {sectionEntries.map(([key, content], idx) => (
@@ -412,7 +400,6 @@ export function SkillDetailBody({ data }: { data: Record<string, unknown> }) {
         </div>
       )}
 
-      {/* 工作流程步骤 */}
       {steps.length > 0 && (
         <CollapsibleSection
           title="工作流程"
@@ -433,7 +420,6 @@ export function SkillDetailBody({ data }: { data: Record<string, unknown> }) {
         </CollapsibleSection>
       )}
 
-      {/* Mermaid 流程图 */}
       {skill.mermaid && (
         <CollapsibleSection
           title="流程图"
@@ -452,7 +438,6 @@ export function SkillDetailBody({ data }: { data: Record<string, unknown> }) {
         </CollapsibleSection>
       )}
 
-      {/* 工具列表（带描述 + 参数）*/}
       {toolDetails.length > 0 && (
         <CollapsibleSection
           title="工具"
@@ -500,7 +485,6 @@ export function SkillDetailBody({ data }: { data: Record<string, unknown> }) {
         </CollapsibleSection>
       )}
 
-      {/* 脚本列表 */}
       {scripts.length > 0 && (
         <CollapsibleSection
           title="脚本"
@@ -533,7 +517,6 @@ export function SkillDetailBody({ data }: { data: Record<string, unknown> }) {
         </CollapsibleSection>
       )}
 
-      {/* 资源列表 */}
       {skillResources.length > 0 && (
         <CollapsibleSection
           title="依赖资源"
@@ -572,7 +555,6 @@ export function SkillDetailBody({ data }: { data: Record<string, unknown> }) {
         </CollapsibleSection>
       )}
 
-      {/* BladeHub 特有：版本历史（来自 metadata.json）*/}
       {skill.versions && skill.versions.length > 0 && (
         <CollapsibleSection
           title="版本历史"
@@ -606,7 +588,6 @@ export function SkillDetailBody({ data }: { data: Record<string, unknown> }) {
         </CollapsibleSection>
       )}
 
-      {/* BladeHub 特有：附加文档 references/ */}
       {skill.references && skill.references.length > 0 && (
         <CollapsibleSection
           title="附加文档"
@@ -630,7 +611,6 @@ export function SkillDetailBody({ data }: { data: Record<string, unknown> }) {
         </CollapsibleSection>
       )}
 
-      {/* BladeHub 特有：数据文件 data/ */}
       {skill.data_files && skill.data_files.length > 0 && (
         <CollapsibleSection
           title="数据文件"

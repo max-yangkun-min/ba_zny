@@ -225,8 +225,6 @@ async def _delete_chat_group_locked(
     for session in sessions:
         result = await delete_session_owned(
             session.id,
-            # Clear the shared root only after the atomic membership check below.
-            # A concurrently added member must retain its files when deletion fails.
             delete_workspace=(
                 delete_workspace
                 and session.workspace_path != container_group_workspace_path(group_id)
@@ -259,9 +257,6 @@ async def _delete_chat_group_locked(
             _remove_topic_assets, engine.session_manager.workspace, group_id
         )
     except (OSError, HTTPException):
-        # The committed deletion revoked membership before touching files.
-        # Residual files are inaccessible through the API; do not pretend the
-        # topic still exists and ask the user to repeat a completed deletion.
         log.warning(
             "主题已删除，资产目录清理失败，需人工清理: %s",
             engine.session_manager.workspace / "topics" / group_id,
@@ -286,8 +281,6 @@ def _topic_asset_path(workspace: Path, group_id: str) -> Path:
 def _remove_topic_assets(workspace: Path, group_id: str) -> None:
     target = _topic_asset_path(workspace, group_id)
     if target.exists():
-        # rmtree does not follow nested symlinks. The topic and membership have
-        # committed deletion, so Go writers cannot authorize or recreate files.
         shutil.rmtree(target)
 
 
@@ -340,8 +333,6 @@ async def add_topic_members(
     )
     requested = list(dict.fromkeys(body.user_ids))
     resolved = await resolve_member_ids(requested, auth)
-    # Do not silently discard another organization's users or accept a partial
-    # invitation. Roster aliases may differ from canonical local IDs.
     if len(resolved) != len(requested):
         raise HTTPException(422, "只能邀请同组织的其他成员")
     await asyncio.to_thread(

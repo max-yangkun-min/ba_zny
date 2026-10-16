@@ -15,7 +15,6 @@ import { SessionActionDialogs } from "./SessionActionDialogs"
 
 interface UnifiedHeaderProps {
   centerContent?: ReactNode
-  /** 右侧操作区最前面的附加内容（例如站点访问统计）。 */
   trailingContent?: ReactNode
   onRightPanelCollapsedChange?: (collapsed: boolean, source: "user" | "system") => void
 }
@@ -81,7 +80,6 @@ export function UnifiedHeader({
           }`}
         >
           {centerContent}
-          {/* 连接正常是常态，不占顶栏；仅在重连/断开等异常时提示。 */}
           {connectionStatus !== "connected" && (
             <div
               className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2 text-[12px] ${connectionMeta.pillClass}`}

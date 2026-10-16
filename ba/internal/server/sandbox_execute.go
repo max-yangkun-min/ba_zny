@@ -25,7 +25,6 @@ func SandboxExecuteHandler(resolve func(context.Context, string) (string, error)
 			CWD     string  `json:"cwd"`
 			Timeout float64 `json:"timeout"`
 		}
-		// Covers PA's 200k-character script even after JSON escaping (up to 6 bytes/character).
 		r.Body = http.MaxBytesReader(w, r.Body, 2*1024*1024)
 		decoder := json.NewDecoder(r.Body)
 		decoder.DisallowUnknownFields()
@@ -42,7 +41,6 @@ func SandboxExecuteHandler(resolve func(context.Context, string) (string, error)
 			return
 		}
 		result, err := execute(r.Context(), storageID, input.Script, input.CWD, time.Duration(input.Timeout*float64(time.Second)))
-		// Preserve unknown/failed execution as an error; never fabricate an exit code.
 		var executionError *string
 		if err != nil {
 			message := err.Error()

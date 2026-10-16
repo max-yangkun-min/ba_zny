@@ -64,8 +64,6 @@ func (r *runState) snapshotFiles(tip string) {
 	if tip != "" {
 		key = &tip
 	}
-	// A cancelled model/tool must still capture its final files. Do not
-	// detach a timed-out copy while releasing the owning history lock.
 	if err := e.Server.SnapshotSkillFiles(context.WithoutCancel(r.ctx), r.lookup, key); err != nil && e.Logger != nil {
 		e.Logger.Warn("skill file snapshot failed", "session_id", r.lookup.SessionID, "error_type", fmt.Sprintf("%T", err))
 	}
@@ -136,8 +134,6 @@ func (r *runState) drainInputs() (int, bool, error) {
 		}
 	}
 	if err != nil {
-		// Redis outages leave commands queued, but an invalid command or a
-		// failed durable append must end this owned run visibly.
 		var networkErr net.Error
 		var urlErr *url.Error
 		if !errors.As(err, &networkErr) && !errors.As(err, &urlErr) &&
@@ -158,8 +154,6 @@ func (r *runState) rehydrateAfterCompaction(compactTip string) error {
 	if err != nil {
 		return err
 	}
-	// Forced compaction removes the representation, not this run's frozen
-	// assembly. Match Python's rehydrator without re-running any loader.
 	rehydrated, err := contextprojection.Project(r.atoms, fresh)
 	if err != nil {
 		return err

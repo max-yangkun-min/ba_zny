@@ -1,5 +1,3 @@
-// Package context projects server-loaded Context contributions against the
-// durable branch. It does not load domain state or keep per-session memory.
 package context
 
 import (

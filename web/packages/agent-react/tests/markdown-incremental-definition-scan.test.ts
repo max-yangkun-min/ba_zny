@@ -1,13 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { createParseCache, incrementalParse } from "../src/components/markdown/incremental"
 
-/**
- * `hasDefinition` 一旦为 true 就永久放弃增量路径、退化成每帧整篇 O(N)
- * 重新解析——这是这个渲染器最核心的性能优化，一旦被误判就会在代码密集
- * 型回答上悄悄失效，不会报错，只会变慢。回归用例：`[ref]: /example`
- * 这种形状的文本如果出现在围栏代码块内部（教学示例，本身就是个 markdown
- * 渲染器项目，这种示例并不罕见），不应该被当成真的定义语法。
- */
 describe("incrementalParse —— 定义语法检测跳过围栏代码块内部", () => {
   it("围栏代码块内部的 [ref]: 形状文本不会误判成定义语法", () => {
     const cache = createParseCache()

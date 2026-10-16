@@ -1,4 +1,3 @@
-/* Browser smoke checks using the repository's installed Playwright and local Chrome. */
 const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');

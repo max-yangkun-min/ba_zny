@@ -85,8 +85,6 @@ func TestProjectionBuilderOrdinaryStreamAndToolResult(t *testing.T) {
 	if !ok {
 		t.Fatalf("tool result should finalize ordinary turn, got %#v", result)
 	}
-	// No llm:*:done payload carried a real span, so duration_ms stays null
-	// instead of being derived from the event timestamps (#2581 A1).
 	if turn.Status != StatusCompleted || turn.Model == nil || *turn.Model != "gpt-test" || turn.DurationMS != nil {
 		t.Fatalf("unexpected final turn: %#v", turn)
 	}
@@ -120,8 +118,6 @@ func TestModeChangeMarkerUsesPersistedEntryID(t *testing.T) {
 }
 
 func TestAskUserAnswerMarkerKeepsTimestamp(t *testing.T) {
-	// 这条标记在消息列表里是一条用户发言：历史与实时两条投影路径都要带上时间，
-	// 否则同一条回答在不同渲染路径下时间时有时无（长会话目录也跟着丢）。
 	turns, err := NewBuilder(BuilderOptions{}).FromHistory([]map[string]any{{
 		"kind": "ask_user_answer", "id": "ask-history", "loop_name": "root",
 		"timestamp": "2026-09-14T10:05:01Z",
@@ -247,8 +243,6 @@ func TestProjectionBuilderHistoryAndLiveOrdinaryShapeMatch(t *testing.T) {
 	if liveTurn.Status != StatusCompleted || historyTurn.Status != StatusCompleted || liveTurn.Model == nil || historyTurn.Model == nil || *liveTurn.Model != *historyTurn.Model {
 		t.Fatalf("live/history identity mismatch: live=%#v history=%#v", *liveTurn, historyTurn)
 	}
-	// Compare the wire representation rather than Go's dynamic number types;
-	// history uses json.Decoder.UseNumber while a live caller may provide ints.
 	liveWire, err := json.Marshal(liveTurn)
 	if err != nil {
 		t.Fatal(err)
@@ -330,8 +324,6 @@ func TestProjectionBuilderHistorySnapshotDerivesActiveBranch(t *testing.T) {
 		{Kind: "message", ID: "abandoned", ParentID: "root", Message: json.RawMessage(`{"role":"assistant","content":"old"}`)},
 		{Kind: "rewind_marker", TargetID: "root"},
 		{Kind: "message", ID: "active", ParentID: "root", Message: json.RawMessage(`{"role":"assistant","content":"new"}`)},
-		// Python's history store records non-branch-activating entries in the
-		// flat log, but leaves the previous active tip unchanged.
 		{Kind: "message", ID: "inactive", ParentID: "root", ActivateBranch: &activateBranch, Message: json.RawMessage(`{"role":"assistant","content":"not active"}`)},
 	}}
 
@@ -365,8 +357,6 @@ func TestProjectionBuilderHistorySnapshotRewindToEmptyBranch(t *testing.T) {
 }
 
 func TestProjectionBuilderReflectionErrorValueMayBeNonNilable(t *testing.T) {
-	// Methods with a non-error second return are tolerated without calling
-	// reflect.Value.IsNil on an int (which would panic).
 	if _, err := NewBuilder(BuilderOptions{}).FromHistory(nonNilableReflectionStore{}); err != nil {
 		t.Fatalf("non-nilable reflection result should not panic/fail: %v", err)
 	}
@@ -420,7 +410,6 @@ func TestProjectionBuilderModelTimingComesFromDonePayload(t *testing.T) {
 	zero := time.Duration(0)
 	b := NewBuilder(BuilderOptions{DeltaFlushInterval: &zero})
 	b.OnEvent(testEvent("loop:turn", start, map[string]any{"loop_name": "root", "turn_id": "t1"}))
-	// Keep the turn open so the done event syncs instead of finalizing.
 	b.OnEvent(testEvent("llm:tool_call:created", start, map[string]any{
 		"id": "call-1", "function": map[string]any{"name": "Bash", "arguments": "{}"},
 	}))
@@ -440,7 +429,6 @@ func TestProjectionBuilderModelTimingComesFromDonePayload(t *testing.T) {
 	if synced.StartedAt == nil || *synced.StartedAt != "2026-09-05T10:00:00.250000+00:00" {
 		t.Fatalf("payload started_at not projected: %#v", synced.StartedAt)
 	}
-	// llm:stream:reset clears only the stream metrics; the model span stays.
 	reset := b.OnEvent(testEvent("llm:stream:reset", start.Add(2*time.Second), map[string]any{"loop_name": "root"}))
 	resetPatch, ok := reset.(PatchEnvelope)
 	if !ok {
@@ -567,8 +555,6 @@ func TestProjectionBuilderHistoryRunTimingAnnotation(t *testing.T) {
 		t.Fatalf("history=%#v err=%v", turns, err)
 	}
 	runs := turns[0].ToolCalls[0].SubagentRuns
-	// Only the subagent-scope span enters the projection; the chat span is
-	// statistics-only.
 	if len(runs) != 1 {
 		t.Fatalf("runs=%#v", runs)
 	}

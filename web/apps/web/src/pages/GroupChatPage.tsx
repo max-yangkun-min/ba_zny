@@ -1,11 +1,3 @@
-/**
- * 协同。
- *
- * `/group-chat` 房间列表，`/group-chat/:roomId` 房间内。
- *
- * 房间只显示谁说了什么——智能体的工具调用和思考留在它自己的运行现场，不往这里
- * 同步。见 docs/specs/260901-chat-rooms/design.md。
- */
 import {
   PanelSeparator,
   safeLayoutStorage,
@@ -41,8 +33,6 @@ export function GroupChatPage({ params }: { params?: { roomId?: string } }) {
   if (isMobile) return <MobileGroupChat roomId={roomId} />
 
   return (
-    // h-screen 而不是 h-full：路由直接挂在这里，没有定高的父级，h-full 会塌成 0。
-    // overflow-hidden 让滚动只发生在各个面板内部，页面本身不出现滚动条。
     <div className="flex h-screen min-h-0 flex-col overflow-hidden bg-background text-foreground">
       <div className="flex shrink-0 items-center gap-2 border-b border-sidebar-border bg-sidebar-bg px-2 py-1.5 text-sidebar-foreground">
         <button
@@ -85,8 +75,6 @@ export function GroupChatPage({ params }: { params?: { roomId?: string } }) {
 
           <ResizablePanel id="gc-body" style={{ overflow: "hidden" }} minSize="40%">
             {roomId ? (
-              // key：换房间时消息、草稿、大屏选中一起归零，不用手写一堆 reset，
-              // 也不会漏掉某个 state。
               <RoomWorkspace key={roomId} roomId={roomId} />
             ) : (
               <div className="flex h-full flex-col items-center justify-center gap-2 text-sm text-muted-foreground">
@@ -101,14 +89,8 @@ export function GroupChatPage({ params }: { params?: { roomId?: string } }) {
   )
 }
 
-/**
- * 手机宽度：一次只显示一栏。没选房间时整页是房间列表，进了房间整页是对话，
- * 房间列表收进左侧抽屉（和聊天页的历史对话抽屉一样）。
- */
 function MobileGroupChat({ roomId }: { roomId?: string }) {
   const shellRef = useMobileViewportHeight<HTMLDivElement>()
-  // 记下抽屉是在哪个房间打开的：在抽屉里点了别的房间，roomId 一变抽屉就自然关上，
-  // 不用再往房间列表里塞一个"选完了"的回调。
   const [roomsOpenIn, setRoomsOpenIn] = useState<string | null>(null)
 
   return (

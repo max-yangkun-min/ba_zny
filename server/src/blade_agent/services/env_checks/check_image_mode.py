@@ -82,7 +82,6 @@ def _build_messages(mode: str) -> list[dict]:
             },
             {"role": "user", "content": follow_up},
         ]
-    # user_message
     return [
         {"role": "user", "content": "Read the screenshot and tell me its color."},
         assistant_msg,
@@ -167,7 +166,6 @@ async def run(cfg: EngineConfig) -> CheckResult:
     if not cfg.base_url or not cfg.model:
         return ("skip", "BASE_URL 或 MODEL_ID 未配置，跳过", config, "")
 
-    # 探测两种模式
     modes_to_test = ["inline", "user_message"]
     results: dict[str, _ProbeResult] = {}
     for mode in modes_to_test:
@@ -189,7 +187,6 @@ async def run(cfg: EngineConfig) -> CheckResult:
 
     cur_result = results.get(current)
 
-    # 构造摘要
     summary_parts = []
     for m in modes_to_test:
         r = results[m]
@@ -203,7 +200,6 @@ async def run(cfg: EngineConfig) -> CheckResult:
         summary_parts.append(f"{m}: {tag}{marker}")
     summary = "；".join(summary_parts)
 
-    # 判定结果
     if cur_result and cur_result.accepted and cur_result.understood:
         return ("pass", summary, config, "")
 
@@ -214,7 +210,6 @@ async def run(cfg: EngineConfig) -> CheckResult:
             rec = "模型在所有模式下均未能正确识别图片颜色，图片相关功能可能不可靠"
         return ("warn", summary, config, rec)
 
-    # 当前模式 API 都不接受
     if accepted:
         if understood:
             rec = f"当前 {current} 不可用，建议改为 {understood[0]}（已验证图片理解）"

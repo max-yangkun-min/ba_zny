@@ -74,8 +74,6 @@ func TestPlatformRunnerUsesBSSForHistoryTools(t *testing.T) {
 	defer gateway.Close()
 	api, _ := serverapi.New(gateway.URL, make([]byte, 32))
 	api.EnablePluginGateway(gateway.URL)
-	// Runner startup resolves the sandbox through BSS. This history-only test
-	// does not execute commands or require Docker access.
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -101,7 +99,6 @@ func TestPlatformRunnerUsesBSSForHistoryTools(t *testing.T) {
 			t.Fatalf("%s result=%+v", scope, result)
 		}
 	}
-	// Credential identity and current-session owner checks both fail closed.
 	for _, lookup := range []serverapi.Lookup{{SessionID: "private", UserID: "u1"}, {SessionID: "owned", UserID: "u2"}} {
 		_, err := api.PlatformAPI(context.Background(), lookup, "run-token", platformtools.NewRequest("GET", "/api/sessions", nil, nil))
 		if err == nil {
@@ -114,7 +111,6 @@ func TestPlatformRunnerUsesBSSForHistoryTools(t *testing.T) {
 	if _, err := api.PlatformAPI(context.Background(), serverapi.Lookup{SessionID: "owned", UserID: "u1"}, "run-token", platformtools.NewRequest("POST", "/api/sessions/owned/rewind", nil, nil)); err == nil {
 		t.Fatal("arbitrary endpoint admitted")
 	}
-	// Internal endpoint is unreachable without service authentication.
 	response, err := http.Post(gateway.URL+"/api/internal/runner/platform-api", "application/json", strings.NewReader(`{}`))
 	if err != nil {
 		t.Fatal(err)

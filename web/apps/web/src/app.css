@@ -1,12 +1,8 @@
 @import url("/fonts/fonts.css");
 @import "tailwindcss";
-/* animate-in/animate-out/fade-in-0/zoom-in-95/slide-in-from-* 这套 shadcn 风格动效工具类
-   （Popover/DropdownMenu/Select/Tooltip/reasoning.tsx 等到处在用）之前从来没装过 tw-animate-css，
-   Tailwind 不认识这些类名，全部静默生成不出任何 CSS——写了等于没写，这些弹层这么久以来
-   开合其实都是瞬时的。见 docs/specs/260815-motion-design-unification/design.html。 */
+
 @import "tw-animate-css";
-/* 全站设计令牌与 Tailwind 主题映射的唯一来源在 @blade-hq/ui（packages/ui/src/styles/），
-   插件侧栏的 src/agent/style.css 也引同一份。 */
+
 @import "@blade-hq/ui/styles/document.css";
 @import "@blade-hq/ui/styles/theme.css";
 @import "./hover-row.css";
@@ -16,7 +12,7 @@
 @source "../../../packages/ui/src";
 
 @layer base {
-  /* Tailwind 4 preflight 将按钮光标重置为 default，这里恢复可点击控件的手型。 */
+
   button:not(:disabled),
   [role="button"]:not([aria-disabled="true"]),
   summary {
@@ -57,12 +53,7 @@
   max-height: 1080px;
 }
 
-/* ============================================================
-   Light-theme overrides for hardcoded dark utility classes.
-   Centralised here so every component gets the fix for free.
-   ============================================================ */
 
-/* --- backgrounds ------------------------------------------------ */
 [data-theme="light"] .bg-\[\#0D0D12\],
 [data-theme="light"] .bg-\[\#09090B\] {
   background-color: hsl(var(--background));
@@ -89,7 +80,7 @@
   background-color: hsl(var(--secondary));
 }
 
-/* black overlays → subtle light surfaces */
+
 [data-theme="light"] .bg-black\/20,
 [data-theme="light"] .bg-black\/25 {
   background-color: hsl(var(--muted));
@@ -110,13 +101,13 @@
   background-color: hsl(0 0% 0% / 0.55);
 }
 
-/* white-on-dark → card/muted surfaces in light */
+
 [data-theme="light"] .bg-white\/5,
 [data-theme="light"] .bg-white\/10 {
   background-color: hsl(var(--card));
 }
 
-/* sky dark tones → light sky pastels */
+
 [data-theme="light"] .bg-sky-950 {
   background-color: hsl(201 94% 94%);
 }
@@ -124,13 +115,13 @@
   background-color: hsl(201 80% 90%);
 }
 
-/* gray-900 used in some card components */
+
 [data-theme="light"] .bg-gray-900,
 [data-theme="light"] .bg-gray-900\/30 {
   background-color: hsl(var(--muted));
 }
 
-/* --- text ------------------------------------------------------- */
+
 [data-theme="light"] .text-zinc-400 {
   color: hsl(var(--muted-foreground));
 }
@@ -144,7 +135,7 @@
   color: hsl(var(--secondary-foreground));
 }
 
-/* --- borders ---------------------------------------------------- */
+
 [data-theme="light"] .border-white\/5,
 [data-theme="light"] .border-white\/8,
 [data-theme="light"] .border-white\/10,
@@ -167,7 +158,7 @@
   border-color: hsl(var(--border));
 }
 
-/* --- hover states ----------------------------------------------- */
+
 [data-theme="light"] .hover\:bg-zinc-800:hover,
 [data-theme="light"] .hover\:bg-zinc-800\/70:hover {
   background-color: hsl(var(--muted));
@@ -217,7 +208,7 @@
   color: hsl(var(--foreground));
 }
 
-/* --- fill/stroke for SVG (radar charts etc.) -------------------- */
+
 [data-theme="light"] .fill-zinc-300 {
   fill: hsl(var(--secondary-foreground));
 }
@@ -225,7 +216,7 @@
   color: hsl(var(--border));
 }
 
-/* --- chat markdown density: 收紧块间距，避免松散 ---------------- */
+
 /* 与本地 src/agent/style.css 中的同名块保持镜像（该文件只服务历史 SDK 外部接入方，
    本应用只加载 app.css，与下方 shiki 规则同一处理方式）。
    typography 插件默认 p/li/heading 外边距偏大，plain 选择器特异性高于插件的 :where()。 */
@@ -286,7 +277,7 @@
   margin-bottom: 1.2em;
 }
 
-/* --- Shiki dual-theme: switch color variables by theme ---------- */
+
 .shiki,
 .shiki span {
   color: var(--shiki-dark, inherit) !important;
@@ -298,7 +289,7 @@
   background-color: var(--shiki-light-bg, transparent) !important;
 }
 
-/* --- colored *-900 badge backgrounds → lighter pastels ---------- */
+
 [data-theme="light"] .bg-blue-900 {
   background-color: hsl(217 91% 92%);
 }
@@ -387,7 +378,7 @@
   border-color: hsl(201 94% 42% / 0.34);
 }
 
-/* --- SkillsPage tip backgrounds (dark hex → light pastels) ------ */
+
 [data-theme="light"] .bg-\[\#172554\]\/40 {
   background-color: hsl(220 80% 95%);
 }
@@ -399,7 +390,7 @@
 }
 
 
-/* --- dark-theme overrides for hardcoded light utility classes ---- */
+
 [data-theme="dark"] .bg-white,
 [data-theme="dark"] .bg-\[\#fafafa\],
 [data-theme="dark"] .bg-\[\#fbfbfc\],
@@ -553,8 +544,7 @@
 [data-theme="dark"] .ring-slate-200 {
   --tw-ring-color: hsl(var(--border));
 }
-/* Studio 的强调色历史上是一支独立的紫色渐变。全站统一到中性体系后，这里让它
-   直接指向全局主色——渐变两端取同一个值，等于纯色，调用方一行都不用改。 */
+
 .studio {
   --studio-primary: var(--primary);
   --studio-primary-hover: var(--swf-primary-hover);
@@ -575,15 +565,14 @@
 * {
   box-sizing: border-box;
   scrollbar-width: thin;
-  /* 滑块用正文色的半透明版：浅色下是暖黑、深色下是浅灰，一条规则两个主题都成立。
-     滑轨透明，避免在四层背景上各出现一条颜色对不上的槽。 */
+
   scrollbar-color: hsl(var(--foreground) / 0.2) transparent;
 }
 
 body {
   background-color: hsl(var(--background));
   color: hsl(var(--foreground));
-  /* 单一来源：字体栈只维护在 --font-sans（中文优先系统原生字体，缺失再回退本地 Noto Sans SC）。 */
+
   font-family: var(--font-sans);
   margin: 0;
   -webkit-font-smoothing: antialiased;
@@ -591,8 +580,7 @@ body {
   text-rendering: optimizeLegibility;
 }
 
-/* Tailwind v4 preflight 把 button 的 cursor 改成了 default；
-   可点击控件统一恢复手型（禁用态除外）。 */
+
 button:not(:disabled),
 [role="button"]:not([aria-disabled="true"]),
 summary,
@@ -600,7 +588,7 @@ select:not(:disabled) {
   cursor: pointer;
 }
 
-/* 文本选中高亮。只设底色不设文字色，让正文保持自己的颜色。 */
+
 ::selection {
   background-color: hsl(var(--swf-selection));
 }
@@ -609,32 +597,20 @@ select:not(:disabled) {
   background-color: hsl(var(--swf-selection));
 }
 
-/* Custom scrollbar — always visible, semi-transparent */
+
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 
-/* 队列面板（SDK 的 SessionQueuePanel）在输入框上方，比输入框窄一圈。
-   它的外层左右留白必须跟下面输入框一致，否则两边各自居中时会整体错开。
 
-   这里必须把 padding 一起写上，不能只定义变量：SDK 包里那条
-   `.blade-chat-queue { padding: … }` 在 apps/web 中**根本没有被加载**
-   （main.tsx 只 import ./app.css，SDK 样式表只有 dev 的 mcp-apps 页面引用），
-   只定义变量的话面板会完全没有左右留白、反倒在输入框两侧各突出 8px。
-
-   内置 Web 的输入框外层是 px-5（20px），SDK 默认跟随 --blade-chat-gutter
-   （1rem）——这里按内置 Web 的值写，两边才对得齐。 */
 .blade-chat-queue {
-  /* 默认跟随内置 Web 输入框外层的 px-5（20px）；软件工厂把输入框根节点改成
-     px-10! / px-2!，那里会在自己的根上重设这个变量，否则面板比输入框窄/宽一截，
-     正好在两者相接的缝上露出来。SDK 默认跟随 --blade-chat-gutter（1rem）。 */
+
   padding-left: var(--blade-chat-queue-gutter, 1.25rem);
   padding-right: var(--blade-chat-queue-gutter, 1.25rem);
 }
 
-/* 悬停才显示滚动条（侧栏历史区等）：滑轨常驻占位避免布局抖动，thumb 默认透明。
-   !important 用于压过上面按主题写的全局 thumb/track 颜色。 */
+
 .hover-scrollbar {
   scrollbar-color: transparent transparent;
 }
@@ -695,15 +671,13 @@ select:not(:disabled) {
     transition: opacity 150ms ease;
   }
 
-  /* 上下分栏时把手是一条横线：库在把手上写 aria-orientation="horizontal"（左右分栏的把手是
-     aria-orientation="vertical" 的竖线，正好是上面的默认样式）。 */
+
   .resize-line[aria-orientation="horizontal"] {
     width: auto;
     height: 1px;
   }
 
-  /* 顺序有讲究：`inset-inline` 要放在 `top` 之前，反过来写 `left: auto` 会把它撤掉，
-     粗线就缩成 0 宽看不见了。 */
+
   .resize-line[aria-orientation="horizontal"]::after {
     inset-block: auto;
     inset-inline: 0;
@@ -713,8 +687,7 @@ select:not(:disabled) {
     transform: translateY(-50%);
   }
 
-  /* 1px 宽的东西没法用鼠标瞄准。库按 resizeTargetMinimumSize 在细线两侧自己判定命中，不占 DOM；
-     手写的把手没这套机制，给它补一块 9px 宽的透明命中区。 */
+
   .resize-line:not([data-separator])::before {
     content: "";
     position: absolute;
@@ -724,9 +697,7 @@ select:not(:disabled) {
     transform: translateX(-50%);
   }
 
-  /* 鼠标进了库的命中区就是 hover 态（状态写在 data-separator 上：inactive | hover | active |
-     focus | disabled），所以这里认 data 属性而不是 `:hover`——只认 `:hover` 的话得精确压在那 1px
-     上才有反应。手写的把手用 `:hover` 和 `data-active` 兜住。 */
+
   .resize-line:hover::after,
   .resize-line:focus-visible::after,
   .resize-line[data-active="true"]::after,
@@ -801,7 +772,7 @@ html[data-panel-resize-active] body::before {
   background: hsl(var(--foreground) / 0.32);
 }
 
-/* Plan tree node entrance */
+
 @keyframes fade-in {
   from {
     opacity: 0;
@@ -813,7 +784,7 @@ html[data-panel-resize-active] body::before {
   }
 }
 
-/* Message entrance animation */
+
 @keyframes msg-in {
   from {
     opacity: 0;
@@ -829,9 +800,7 @@ html[data-panel-resize-active] body::before {
   animation: msg-in 0.15s ease-out forwards;
 }
 
-/* 首页进场编排（design.html 2.2 节）：结构性骨架（问候语大标题所在的布局位置、
-   输入框）不用这套动画，只有问候语文字本身延迟一拍淡入、场景卡片逐个错开出现——
-   复刻 Manus"新建任务"实测到的分批到位节奏，不是所有元素同帧一起渲染。 */
+
 @keyframes home-entrance {
   from {
     opacity: 0;
@@ -856,7 +825,7 @@ html[data-panel-resize-active] body::before {
   }
 }
 
-/* Running-state sweep, borrowed from deepseek-harness's ReasoningRow. */
+
 .status-sweep::after {
   content: "";
   position: absolute;
@@ -885,9 +854,6 @@ html[data-panel-resize-active] body::before {
   }
 }
 
-/* 动效 token 配套的复用工具类
-   （见 docs/specs/260815-motion-design-unification/design.html 第 4 节）。 */
-
 /* 面板宽度折叠：自研 width state 类的侧栏用 width，react-resizable-panels
    用 flex-grow（它的 flex-basis 恒为 0，实际靠 flex-grow 这个数值分配空间，
    width/flex-basis 从不变化——只挂 width 会导致 Panel 折叠时过渡完全不生效）。
@@ -911,10 +877,7 @@ html[data-panel-resize-active] body::before {
   transition-timing-function: var(--motion-ease-reflow);
 }
 
-/* 内容高度展开："从 0 到内容自身高度"场景（任务进度折叠列表、文件树浮出面板等）。
-   用 grid-template-rows 的 0fr/1fr 技巧，不用 JS 测 scrollHeight，
-   也不用去猜一个够大的 max-height 数字。grid-template-rows 同样会触发 reflow，
-   跟 .motion-panel 一样用 --motion-ease-reflow。 */
+
 .motion-reveal {
   display: grid;
   grid-template-rows: 0fr;
@@ -928,8 +891,7 @@ html[data-panel-resize-active] body::before {
   min-height: 0;
 }
 
-/* 内容高度展开的另一种载体：max-height（FileCard 这类不方便改结构用
-   grid-template-rows 的场景）。同样会触发 reflow，用 --motion-ease-reflow。 */
+
 .motion-reveal-max-height {
   overflow: hidden;
   transition: max-height var(--motion-duration-base) var(--motion-ease-reflow);
@@ -959,7 +921,7 @@ html[data-panel-resize-active] body::before {
   }
 }
 
-/* Global focus-visible ring for keyboard navigation */
+
 @layer base {
   :focus-visible {
     outline: 1px solid hsl(var(--ring));
@@ -976,7 +938,7 @@ html[data-panel-resize-active] body::before {
   margin: 0;
 }
 
-/* DOCX preview — ensure wrapper fills available width */
+
 .docx-wrapper {
   width: 100% !important;
   max-width: 100% !important;
@@ -1054,8 +1016,7 @@ html[data-panel-resize-active] body::before {
    - 按钮里的图标（lucide svg）尺寸调小（CSS 覆盖 svg 的 width/height 属性）
    规则未分层，特异性高于组件里的 text-[15px] 等 utility。 */
 .mobile-input-compact .ProseMirror {
-  /* iOS Safari zooms focused editable controls below 16px. Keep the mobile
-     composer at the platform threshold while compacting spacing around it. */
+
   font-size: 16px;
   line-height: 1.5;
 }
@@ -1082,7 +1043,7 @@ html[data-panel-resize-active] body::before {
 }
 
 @media (max-width: 1024px) {
-  /* 首页模式提示在窄屏只保留模式图标和关闭按钮，避免操作行换成两层。 */
+
   .home-input-mode-chip {
     gap: 2px;
     padding-right: 6px;
@@ -1095,7 +1056,7 @@ html[data-panel-resize-active] body::before {
     margin-left: 0;
   }
 
-  /* AskUserQuestion 有独立字号，需单独与聊天正文保持一致。 */
+
   .chat-compact .ask-user-question {
     margin-left: 0;
     max-width: 100%;
@@ -1190,7 +1151,7 @@ html[data-panel-resize-active] body::before {
     font-size: 12px;
   }
 
-  /* 软件工厂首页和项目列表：手机端使用更短的卡片和更紧凑的信息密度。 */
+
   .factory-home-section,
   .factory-projects-section {
     -webkit-text-size-adjust: 100%;
@@ -1203,7 +1164,7 @@ html[data-panel-resize-active] body::before {
   .factory-home-section .factory-home-block {
     margin-top: 48px;
   }
-  /* hero 之后的第一块单独拉开，其余内容块维持上面的常规间距 */
+
   .factory-home-section .factory-home-lead {
     margin-top: 96px;
   }
@@ -1316,7 +1277,7 @@ html[data-panel-resize-active] body::before {
     padding-top: 9px;
   }
 
-  /* 软件工厂右侧抽屉复用桌面功能，但控件密度按手机重新收紧。 */
+
   .factory-mobile-panel {
     -webkit-text-size-adjust: 100%;
     text-size-adjust: 100%;
@@ -1377,9 +1338,7 @@ html[data-panel-resize-active] body::before {
   .factory-mobile-panel .app-dev-preview-toolbar input {
     font-size: 11px;
   }
-  /* 这条规则原本只命中预览区手写的 role="tab" 文档页签。页签栏换成 Radix Tabs 后，工作区顶栏与
-     文件面板的切换也带上了 role="tab"，要排除掉；预览文档页签的关闭按钮改成与页签并排、绝对
-     定位，右内边距要给它留出原来行内时占的位置（6px 间距 + 16px 按钮 - 2px 负边距 + 8px）。 */
+
   .factory-mobile-panel [role="tab"]:not(.workspace-tab-button, .workspace-files-view-tab) {
     padding: 6px 8px;
     font-size: 11px;
@@ -1456,7 +1415,7 @@ html[data-panel-resize-active] body::before {
     grid-template-rows: minmax(150px, 32%) minmax(0, 1fr);
     gap: 6px;
   }
-  /* 没点开任何节点时只有提交图一栏，别让它被 32% 那行挤扁 */
+
   .factory-mobile-panel .factory-git-panel > :only-child {
     grid-row: 1 / -1;
   }
@@ -1464,13 +1423,13 @@ html[data-panel-resize-active] body::before {
   .factory-mobile-panel .factory-git-commit,
   .factory-mobile-panel .factory-git-detail {
     min-width: 0;
-    /* 详情宽度是拖出来的内联百分比，上下堆叠时必须压过它 */
+
     width: auto !important;
     border: 1px solid hsl(var(--border));
     border-radius: 8px;
     overflow: hidden;
   }
-  /* 上下堆叠时没有左右可拖，分隔条只会占一行 */
+
   .factory-mobile-panel .factory-git-resizer {
     display: none;
   }
@@ -1516,8 +1475,7 @@ html[data-panel-resize-active] body::before {
   .factory-mobile-panel .factory-git-commit textarea {
     min-height: 52px;
     padding: 7px 9px;
-    /* iOS focuses and zooms fields below 16px, which also shifts full-screen
-       factory drawers away from the software keyboard. */
+
     font-size: 16px;
   }
   .factory-mobile-panel .browser-mirror-tab-row {
@@ -1543,9 +1501,7 @@ html[data-panel-resize-active] body::before {
   }
 }
 
-/* 文件路径的省略号打在左边：版本记录里同一批文件的目录前缀大多相同，
-   有意义的是末尾的文件名。direction:rtl 让溢出从行首裁切，内层 dir="ltr"
-   保证路径字符本身的顺序不变；text-align:left 让不溢出的短路径仍然左对齐。 */
+
 .path-ellipsis-start {
   direction: rtl;
   text-align: left;
@@ -1555,18 +1511,11 @@ html[data-panel-resize-active] body::before {
   text-overflow: ellipsis;
 }
 
-/* 软件工厂主标题的衬线。**只给主标题一个元素用**，全产品不应有第二处。
-   衬线在这里是焦点标记，不是风格铺陈——中文衬线一旦铺到列表和正文上，
-   小字号可读性会立刻垮掉。
-   这里故意不做成 --font-serif 之类的通用令牌：有了令牌，别处迟早会用上。
-   Georgia 兜英文和数字，系统自带，不额外下载。字重锁 400，中文宋体加粗后
-   笔画交叉处会糊。 */
+
 .swf-serif {
   font-family: "Noto Serif SC Hero", Georgia, "Times New Roman", serif;
   font-weight: 400;
 }
-
-/* ------------------------------------------------------------ 消息导航轨 */
 
 /* 定位到某条发言后的短暂高亮。类名由 agent-react 的 useTurnNavigation 加上、
    到点摘掉；SDK 侧的同名规则在 agent-react/src/style.css，两边必须一起改：
@@ -1576,7 +1525,7 @@ html[data-panel-resize-active] body::before {
   border-radius: 0.5rem;
 }
 
-/* 减少动效：保留高亮但不动画，用户仍然看得见"定位到哪一条"。 */
+
 @media (prefers-reduced-motion: reduce) {
   .blade-turn-nav-flash {
     animation: none;
@@ -1592,8 +1541,6 @@ html[data-panel-resize-active] body::before {
     background-color: transparent;
   }
 }
-
-/* ------------------------------------------------------------ 桌面客户端标题栏 */
 
 /* 桌面客户端主窗口是 frame:false，自绘标题栏由 DesktopTitleBar 提供。这里只做
    顶部留白：内容整体下移一条标题栏高度，避免 h-screen/min-h-screen 根容器顶到

@@ -12,7 +12,6 @@ export function factoryChatClassNames(isMobile: boolean): ChatViewClassNames {
     return {
       ...sharedWidth,
       chatInputRoot: "px-10!",
-      // 队列面板跟着同一个 40px，否则它比输入框窄一圈，接缝上露出输入框的边。
       queuePanelRoot: "[--blade-chat-queue-gutter:2.5rem]",
     }
   }

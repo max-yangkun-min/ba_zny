@@ -28,11 +28,6 @@ func NewSessionExtraInfoHandler(database *sql.DB, driver sessions.Driver, authCl
 	reader := sessions.NewReader(database, driver)
 	mux := http.NewServeMux()
 
-	// These endpoints intentionally keep the Python route's narrow ACL: only
-	// the session owner may write, and reads are allowed to the owner or for a
-	// session explicitly marked shared.  Project membership is not part of the
-	// legacy extra-info contract, so do not use the broader generic session
-	// middleware here.
 	owned := auth.RequireAuthenticated(authClient, extraSessionACL(database, driver, true, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		handleExtraInfoUpsert(reader, w, r)
 	})))
@@ -83,8 +78,6 @@ func handleExtraInfoUpsert(reader *sessions.Reader, w http.ResponseWriter, r *ht
 		methodNotAllowed(w, http.MethodPost)
 		return
 	}
-	// FastAPI parses a JSON object into a dict. Keep a bounded body and UseNumber
-	// so large counters survive the Go/Python handoff unchanged.
 	r.Body = http.MaxBytesReader(w, r.Body, 16<<20)
 	var body json.RawMessage
 	decoder := json.NewDecoder(r.Body)
@@ -214,9 +207,6 @@ func writeExtraInfo(w http.ResponseWriter, info *sessions.ExtraInfo, sessionID a
 	_ = encoder.Encode(payload)
 }
 
-// extraInfoResponse deliberately follows the Python route's insertion order:
-// clients normally treat JSON object order as insignificant, but stable output
-// is useful for migration diffs and fixture comparisons.
 type extraInfoResponse struct {
 	SessionID any    `json:"session_id"`
 	Extra     any    `json:"extra"`
@@ -237,9 +227,6 @@ func methodNotAllowed(w http.ResponseWriter, method string) {
 	writeJSONError(w, http.StatusMethodNotAllowed, http.StatusText(http.StatusMethodNotAllowed))
 }
 
-// placeholderFor keeps the handler usable with both drivers. SQLite accepts
-// PostgreSQL-style numbered parameters, but using the native marker avoids
-// relying on that implementation detail in older SQLite builds.
 func placeholderFor(driver sessions.Driver, index int) string {
 	if driver == sessions.SQLite {
 		return "?"

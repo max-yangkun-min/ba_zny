@@ -24,11 +24,9 @@ SKILL_WS = "投标文件生成与编辑"
 
 def _make_session() -> Path:
     session = Path(tempfile.mkdtemp(prefix="path-resolve-"))
-    # 上传目录（真实名称无空格）
     up = session / "演示输入-关闭识图"
     up.mkdir(parents=True)
     (up / "招标文件-社区服务中心智能化改造项目.docx").write_bytes(b"PK\x03\x04 fake docx")
-    # 步骤 2 复制到的原始资料目录
     prep = session / SKILL_WS / "原始资料" / "招标文件"
     prep.mkdir(parents=True)
     (prep / "招标文件-社区服务中心智能化改造项目.docx").write_bytes(b"PK\x03\x04 fake docx")

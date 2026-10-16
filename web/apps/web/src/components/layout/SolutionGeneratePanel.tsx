@@ -57,16 +57,12 @@ export function SolutionGeneratePanel({
   routeSessionId?: string
 }) {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
-  // 用 ref 固定编辑会话 id:测试会话 auto-send 会改全局 activeSessionId,
-  // 导致点"重新加载测试"时传的 source_session_id 变成测试会话 id,
-  // reset 变成"测试复制到自己身上",500 或丢失编辑内容。
   const pinnedEditorId = useRef(routeSessionId ?? activeSessionId)
   const editorSessionId = routeSessionId ?? pinnedEditorId.current
   const tab = useUiStore((state) => state.activeRightTab)
   const setTab = useUiStore((state) => state.setActiveRightTab)
   const { exists: hasSolutionTest } = useCheckSolutionFile(editorSessionId)
 
-  // Check if there are planning messages
   const messages = useSessionState(editorSessionId, (state) => state.messages)
   const planMessages = useMemo(() => extractLatestPlanMessages(messages), [messages])
   const hasPlan = planMessages.length > 0
@@ -81,10 +77,8 @@ export function SolutionGeneratePanel({
 
   const tabSet = useMemo(() => new Set(tabs), [tabs])
 
-  // Compute effective tab: if current tab is valid, keep it; otherwise fall back to first
   const effectiveTab = tabSet.has(tab as TabId) ? (tab as TabId) : tabs[0] ?? "text-editor"
 
-  // Sync effective tab back to store if it changed
   useEffect(() => {
     if (effectiveTab !== tab) {
       setTab(effectiveTab as ActiveRightTab)
@@ -136,7 +130,6 @@ export function SolutionGeneratePanel({
 
 function PlanPanel({ sessionId }: { sessionId: string }) {
   const messages = useSessionState(sessionId, (state) => state.messages)
-  // 与 ChatView 一致：实时状态优先，没有会话实例时退回详情缓存里的状态。
   const liveStatus = useSessionState(sessionId, (state) => state.status)
   const sessionDetail = useSessionDetail(sessionId)
   const sessionStatus = liveStatus ?? sessionDetail?.status

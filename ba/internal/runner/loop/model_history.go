@@ -12,9 +12,6 @@ import (
 const deprecatedPrefix = "[已作废 · whatif 重跑] "
 const interruptedToolContent = `{"error": "执行已被中止（用户选择了停止）。"}`
 
-// modelHistory follows ContextBuilder.build_llm_context_entries and
-// _entries_to_messages. Keep folding before filtering child records: a
-// compaction range can start or end on a child entry.
 func modelHistory(entries []sessions.Entry) []any {
 	entries = sessions.FilterModelImages(entries)
 	deprecated := deprecatedHistoryIDs(entries)
@@ -30,8 +27,6 @@ func modelHistory(entries []sessions.Entry) []any {
 	return repairToolSequences(entriesToMessages(root, false, deprecated))
 }
 
-// Child context is separate from root context. Durable child Context records
-// precede the initial user prompt; interaction records include child answers.
 func modelChildHistory(entries []sessions.Entry, loopName string) (contextMessages, interactionMessages []any) {
 	entries = sessions.FilterModelImages(entries)
 	var contexts, interactions []sessions.Entry
@@ -229,9 +224,6 @@ func toolResultText(raw json.RawMessage, fallback any) string {
 	return result
 }
 
-// Python json.dumps keeps the insertion order from the persisted data object
-// and uses a space after each comma and colon. Preserve both in fallback
-// answers, which reach the model as a string rather than a JSON object.
 func orderedAnswerContent(raw json.RawMessage) string {
 	result, err := pycompat.DumpsOrdered(raw, "tool_call_id")
 	if err != nil {

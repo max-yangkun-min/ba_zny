@@ -102,12 +102,6 @@ export function SkillStatusBar({
   vertical?: boolean
   className?: string
   innerClassName?: string
-  /**
-   * 打开技能页。「已安装 N 个技能」是一条可点的导航，不是状态。
-   *
-   * 只有「已安装」可点：「已加载 N 个技能」是本次会话实际生效的技能，它的
-   * 详情是另一件事，两者不能因为长得像就合成同一个动作。
-   */
   onOpenSkills?: () => void
 }) {
   const { data: skillStatsData, error, loading } = useSkillStats(sessionId)
@@ -259,8 +253,6 @@ export function SkillStatusBar({
                   ) : null}
                 </div>
               ) : (
-                // 「已安装」是可点的导航：用户看到数字会想去看是哪些技能。
-                // 改的是「已加载」那一行就会变成另一个功能，所以只动这一条。
                 onOpenSkills ? (
                   <button
                     type="button"

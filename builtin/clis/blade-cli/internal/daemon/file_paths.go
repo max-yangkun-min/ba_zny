@@ -27,8 +27,6 @@ func canonicalFilePath(path string) (string, error) {
 		if !errors.Is(err, os.ErrNotExist) {
 			return "", err
 		}
-		// A dangling link still names the mutation target. Resolve it before
-		// appending missing components, just as for an existing file or parent.
 		info, inspectErr := os.Lstat(current)
 		if inspectErr != nil && !errors.Is(inspectErr, os.ErrNotExist) {
 			return "", inspectErr
@@ -49,8 +47,6 @@ func canonicalFilePath(path string) (string, error) {
 			current = target
 			continue
 		}
-		// Split without cleaning: a link target such as dir-link/../SKILL.md
-		// must resolve dir-link before interpreting its parent component.
 		parent, name := filepath.Split(current)
 		for len(parent) > len(filepath.VolumeName(parent))+1 && os.IsPathSeparator(parent[len(parent)-1]) {
 			parent = parent[:len(parent)-1]

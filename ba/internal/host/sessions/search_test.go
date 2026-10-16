@@ -172,8 +172,6 @@ func TestSearchPendingFileMarkerSurvivesMissingWorkspace(t *testing.T) {
 	}
 	root := t.TempDir()
 	writeSearchStartupStateForTest(t, root, "ready", "generation-1")
-	// The marker was durably fenced before the source workspace disappeared.
-	// There is intentionally no workspace directory to stat here.
 	if _, err := db.Exec(`INSERT INTO session_search_documents VALUES ('s1','u1','','missing','2026-01-01T00:00:00Z'); INSERT INTO session_search_file_indexes VALUES ('s1','u1','pending:missing-workspace')`); err != nil {
 		t.Fatal(err)
 	}

@@ -55,7 +55,6 @@ class _RecordingTracingProvider:
         self.chat_starts: list[dict[str, Any]] = []
         self.chat_ends: list[dict[str, Any]] = []
         self.flush_calls = 0
-        # flush() 现在跑在后台线程里，测试需要等它真正执行完。
         self._flushed = threading.Event()
 
     def on_chat_start(self, **kwargs: Any) -> None:
@@ -273,8 +272,6 @@ async def test_batch_runtime_instructions_reach_root_snapshot_and_child(monkeypa
     assert "WORKSPACE AFTER TOOL" in child_context and "WORKSPACE BEFORE TOOL" not in child_context
     assert runtime.calls == 2
     assert json.dumps(root, ensure_ascii=False) == frozen
-    # Same-run retry/freeze execution is exercised by Go
-    # TestS1CompactionReusesFrozenOnceContext and TestS1FrozenContextKeepsToolChain.
 
 
 @pytest.mark.asyncio
@@ -391,8 +388,6 @@ async def test_child_spec_builds_profile_context_once_off_thread(monkeypatch, tm
     assert all(thread != loop_thread for thread in [*reads, *builds])
     assert child["context_atoms"]
     assert "context_records" not in child and "context_messages" not in child
-    # Child max-turn/summary and pause pairing execute under the Go owner:
-    # TestChildMaxTurnsSummaryIsPersistedAndReturnedToParent, TestChildPauseRestoresFromHistory.
 
 
 @pytest.mark.asyncio
@@ -407,7 +402,6 @@ async def test_engine_preserves_runner_child_pause_result(tmp_path):
     assert result is paused
     assert result.pause_tool["tool_call_id"] == "ask-child-1"
     assert engine.session_manager.history_store(sid).entries() == []
-    # TestChildPauseRestoresFromHistory asserts actual child_pause and parent pairing.
 
 
 @pytest.mark.asyncio
@@ -420,8 +414,6 @@ async def test_engine_routes_askuser_answer_to_runner_answer_before_observation(
     runner.submit.assert_not_awaited()
     assert runner.answer.await_args.args[1] == answer
     runner.observe_end.assert_awaited_once_with(RunTicket(session_id, "test-run"), timeout=None)
-    # R1 writes the answer under the holder before resume. The facade must not
-    # independently append a second answer or reload Context.
     assert engine.session_manager.history_store(session_id).entries() == []
 
 
@@ -484,7 +476,6 @@ async def test_manual_title_during_followup_is_not_overwritten_by_generation(mon
     result = await task
     assert result["data"]["title"] == "不应写入的标题"
     assert engine.get_session(sid).intent == "手动标题"
-    # The Go finalizer's CAS checks the manual title again at commit time.
 
 
 @pytest.mark.asyncio
@@ -508,7 +499,6 @@ async def test_followup_keeps_internal_wakeups_and_cross_branch_title_lock(monke
     assert "title" not in result["data"]
     assert result["data"]["user_entry_id"] == "user"
     assert result["data"]["assistant_entry_id"] == "after"
-    # Go Consumer excludes headless RunSpec before creating this job.
 
 
 def test_internal_user_message_detection() -> None:
@@ -632,12 +622,9 @@ async def test_followup_reuses_llm_config_and_structured_tool() -> None:
 def test_final_artifacts_keep_absolute_paths_and_drop_unopenable_targets() -> None:
     artifacts = helpers_module.normalize_final_artifacts(
         [
-            # 项目会话、用户切过的目录、daemon 选的目录都不在默认工作区下，
-            # 绝对路径必须留着交给前端，按默认前缀判越界会让卡片静默消失。
             {"target": "/root/年度经营/报告.md", "label": " 年度  报告 "},
             {"target": "./看板.html", "label": "看板"},
             {"target": "https://demo.example.com/app", "label": "在线演示"},
-            # 以下都渲染不出来：越界、空 target、重复项
             {"target": "../别的会话/x.md", "label": "越界"},
             {"target": "  ", "label": "空"},
             {"target": "./看板.html", "label": "重复"},
@@ -820,7 +807,7 @@ async def test_generate_early_session_title_dedupes_concurrent_calls(
     first_task = asyncio.create_task(
         engine.generate_early_session_title(session_id, "帮我写一份季度报告")
     )
-    await entered.wait()  # 确保第一个任务已经真正开始，_pending_early_titles 已登记
+    await entered.wait()
 
     second_result = await engine.generate_early_session_title(session_id, "再帮我看看别的")
     assert second_result is None
@@ -891,18 +878,13 @@ async def test_generate_early_session_title_reserves_before_first_await(
     else:
         raise AssertionError("第一个任务没有真正进入 history_store 线程池调用")
 
-    # 第一个任务此刻卡在线程池里等 proceed；如果占位确实先于这次 await
-    # 完成，第二个调用必须在同步阶段就被拦截，根本不会碰 history_store。
-    # 用 wait_for 兜底：如果占位失效（bug 重现），第二个调用会同样卡进
-    # slow_history_store 等 proceed，不加超时会让这条测试无限挂起而不是
-    # 给出清晰的失败信息。
     second_task = asyncio.create_task(
         engine.generate_early_session_title(session_id, "再帮我看看别的")
     )
     try:
         second_result = await asyncio.wait_for(second_task, timeout=2.0)
     except TimeoutError:
-        proceed.set()  # 释放线程池，避免 worker 线程悬挂
+        proceed.set()
         pytest.fail(
             "第二次调用 2 秒内没有返回——它也进入了 history_store 的线程池调用，"
             "被同一个 proceed 卡住了，说明占位没有在第一次 await 之前生效"
@@ -910,7 +892,7 @@ async def test_generate_early_session_title_reserves_before_first_await(
 
     assert second_result is None
     assert history_store_call_count == 1
-    assert call_count == 0  # 第二个调用没有走到 LLM 那一步
+    assert call_count == 0
 
     proceed.set()
     first_result = await first_task
@@ -1021,8 +1003,6 @@ async def test_generate_early_session_title_skips_when_locked(
         llm_client=_StubLLM(),
     )
     session_id = engine.create_session("")
-    # 模拟"之前已经自动生成过一次标题、后来被用户手动清空"：清空 intent 但
-    # 保留 auto_title_generated 锁标记，尊重用户"不要再自动改标题"的意图。
     engine._session_manager.index.set_intent(session_id, "")
     history_store = engine._session_manager.history_store(session_id)
     history_store.append_annotation(
@@ -1139,7 +1119,7 @@ async def test_generate_session_title_from_message_bounds_unspaced_text() -> Non
     class RecordingLLM:
         async def complete(self, messages, *, config=None, **kwargs):
             del messages, config, kwargs
-            long_title = "帮" * 200  # 没有空格，split() 视为一个词，[:10] 不截断
+            long_title = "帮" * 200
             return {
                 "role": "assistant",
                 "content": "ignored",
@@ -1294,7 +1274,6 @@ async def test_engine_preserves_runner_chat_start_denial(tmp_path):
     _attach_runner(engine, result=denied)
     result = await engine.chat(sid, "hello")
     assert result is denied and "禁止闲聊" in result.output and result.turns_used == 0
-    # Go TestChatStartDenialOutcome proves no model call and the durable denial outcome.
 
 
 @pytest.mark.asyncio
@@ -1310,7 +1289,6 @@ async def test_runner_hook_query_uses_session_hook_authority(monkeypatch, tmp_pa
     monkeypatch.setattr(internal_runner, "discover_hook_files", discover)
     result = await internal_runner.get_hook_configs(internal_runner.RunLookup(session_id=sid, user_id=engine.get_session(sid).user_id), engine=engine)
     assert result == {"configs": configs}
-    # Go TestChildToolUsesHooks exercises these same hooks for child tools.
 
 
 @pytest.mark.asyncio
@@ -1332,9 +1310,8 @@ async def test_resolve_account_sync_token_is_independent_of_chat_turn_scope(
         execution_runtime=_FileOnlyRuntime(),
     )
     session_id = engine.create_session("intent", user_id="u1")
-    assert not engine._active_registry_tokens  # 没有任何活跃 chat 轮次
+    assert not engine._active_registry_tokens
 
-    # 未注入 resolver(Host 单独使用,没有 Server 组合层)时安静跳过,不 import Server
     assert await engine._resolve_account_sync_token(session_id) is None
 
     calls: list[str] = []
@@ -1550,7 +1527,6 @@ async def test_engine_background_callback_never_starts_a_duplicate_run(monkeypat
     engine.chat.assert_not_called()
     runner.submit.assert_not_awaited()
     assert engine._background_wakeup_tasks == {}
-    # Go background tests cover wake, lost/cancelled filtering, dedup and owned sessions.
 
 
 @pytest.mark.asyncio
@@ -1580,7 +1556,6 @@ async def test_engine_background_completion_does_not_trigger_chat_when_running(t
     await asyncio.sleep(0)
     engine.chat.assert_not_called()
     runner.submit.assert_not_awaited()
-    # Go TestBackgroundScannerSkipsOwnedSession exercises the real lock, then wake after release.
 
 
 @pytest.mark.asyncio
@@ -1598,7 +1573,6 @@ async def test_engine_skill_stats_and_session_skills_use_skill_id(
     _write_skill_doc(engine.session_manager.sandbox_skill_root(session_id), make_skill_disk_path("finance", "close"), "finance/close", "月结技能")
     builtin_ids = {meta.skill_id for meta in engine._builtin_skills}
     stats = await engine.get_skill_stats(session_id)
-    # Ordinary chat also installs its Solution-owned background task skill.
     expected_ids = {"finance/close", "background_tasks", *builtin_ids}
     assert set(stats["loaded_skill_names"]) == expected_ids
     assert stats["loaded_skill_count"] == len(expected_ids)

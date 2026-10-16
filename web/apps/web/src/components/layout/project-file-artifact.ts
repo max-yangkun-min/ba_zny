@@ -12,9 +12,6 @@ export function buildProjectFileArtifact(
     type: type ?? resolveTextPreviewType(title),
     content,
     title,
-    // Project file events and the later session artifact describe the same
-    // workspace file. Sharing its path as identity lets the persisted artifact
-    // replace the provisional streaming preview instead of opening a duplicate.
     key: filePath,
     revision,
   }

@@ -31,11 +31,6 @@ def _client() -> TestClient:
     return TestClient(BackendMarker(app))
 
 
-# --------------------------------------------------------------------------
-# 配额：多 worker 必须均分，否则部署级容量静默放大 N 倍
-# --------------------------------------------------------------------------
-
-
 def test_limits_are_unchanged_for_a_single_worker(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("BLADE_AGENT_PYTHON_WORKERS", raising=False)
     assert worker_count() == 1
@@ -52,12 +47,9 @@ def test_pool_totals_are_divided_across_workers(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "4")
     assert worker_count() == 4
     limits = scaled_limits()
-    # 池总量是部署级容量，每个进程各持一份，必须均分才不会放大 N 倍。
-    # ordinary 是部署级总量 512，同样按 worker 数均分（4 worker 下每进程 128）。
     assert limits["ordinary"].total == 128
     assert limits["auth"].total == 5
     assert limits["transport"].total == 16
-    # control 不均分，理由见 test_control_pool_is_not_divided_across_workers。
     assert limits["control"].total == 8
 
 
@@ -78,8 +70,6 @@ def test_per_user_limits_survive_the_split(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_pool_totals_never_scale_to_zero(monkeypatch: pytest.MonkeyPatch) -> None:
-    # worker 数超过某个池的容量时，整除会得到 0，那样所有请求都会被拒，
-    # 而不是被均分。每个池至少留 1。
     monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "32")
     limits = scaled_limits()
     assert limits["auth"].total == 1
@@ -89,7 +79,6 @@ def test_pool_totals_never_scale_to_zero(monkeypatch: pytest.MonkeyPatch) -> Non
 
 @pytest.mark.parametrize("raw", ["", "  ", "abc", "0", "-2"])
 def test_invalid_worker_count_falls_back_to_single(monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
-    # 非法值不能把配额压成 0；退回单 worker 语义，并对非数字值给出日志。
     monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", raw)
     assert worker_count() == 1
     assert scaled_limits()["ordinary"] == Limits(512, 32)
@@ -106,10 +95,8 @@ def test_admission_limits_env_overrides_pool_totals(
 
     assert limits["ordinary"].total == 1024
     assert limits["control"].total == 16
-    # 未列出的池不受影响。
     assert limits["auth"].total == 20
     assert limits["transport"].total == 64
-    # 每用户上限是产品决策，不能被总量覆盖改掉。
     assert limits["ordinary"].per_user == 32
     assert limits["control"].per_user == 2
 
@@ -210,8 +197,8 @@ def test_env_override_cannot_push_a_pool_below_its_per_user_cap(
 
     limits = scaled_limits()
 
-    assert limits["ordinary"].total == 33  # per_user 32
-    assert limits["control"].total == 3  # per_user 2
+    assert limits["ordinary"].total == 33
+    assert limits["control"].total == 3
 
 
 def test_raising_a_too_small_override_is_logged(
@@ -244,11 +231,6 @@ def test_no_warning_when_defaults_already_satisfy_the_invariant(
         scaled_limits()
 
     assert not caplog.records
-
-
-# --------------------------------------------------------------------------
-# X-Blade-Backend worker 标识
-# --------------------------------------------------------------------------
 
 
 def test_backend_name_is_unchanged_without_a_worker_id(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -294,13 +276,7 @@ def patch_async_client(monkeypatch: pytest.MonkeyPatch, transport: httpx.MockTra
     monkeypatch.setattr(daemon_forward.httpx, "AsyncClient", factory)
 
 
-# --------------------------------------------------------------------------
-# daemon 跨 worker 转发
-# --------------------------------------------------------------------------
-
-
 def test_forwarding_is_disabled_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    # 单实例部署不设这些变量，转发路径整个不启用。
     monkeypatch.delenv("BLADE_AGENT_DAEMON_WORKER_URL", raising=False)
     monkeypatch.delenv("BLADE_AGENT_IS_DAEMON_WORKER", raising=False)
     assert daemon_forward.daemon_worker_url() == ""
@@ -308,7 +284,6 @@ def test_forwarding_is_disabled_by_default(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_daemon_worker_does_not_forward(monkeypatch: pytest.MonkeyPatch) -> None:
-    # daemon worker 自己持有连接，转发必须关闭，否则与 online 端点形成环路。
     monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://127.0.0.1:18030")
     monkeypatch.setenv("BLADE_AGENT_IS_DAEMON_WORKER", "1")
     assert daemon_forward.is_forwarding_enabled() is False
@@ -350,7 +325,6 @@ async def test_send_request_forwards_to_the_daemon_worker(monkeypatch: pytest.Mo
 async def test_send_request_keeps_the_local_error_without_forwarding(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # 未启用转发时，异常类型与原来一致：调用方按类型决定提示文案。
     monkeypatch.delenv("BLADE_AGENT_DAEMON_WORKER_URL", raising=False)
     with pytest.raises(DaemonDisconnected):
         await DaemonRegistry().send_request("d-missing", "noop")
@@ -382,8 +356,6 @@ async def test_forwarded_timeout_becomes_a_timeout_error(monkeypatch: pytest.Mon
 async def test_unreachable_daemon_worker_is_reported_as_unavailable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # 传输层失败必须是 DaemonForwardUnavailable，不能伪装成超时或未连接：
-    # 那两类会被上层翻译成用户可见的功能性提示，而这里其实是基础设施故障。
     monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://daemon-worker")
     monkeypatch.delenv("BLADE_AGENT_IS_DAEMON_WORKER", raising=False)
 
@@ -398,7 +370,6 @@ async def test_unreachable_daemon_worker_is_reported_as_unavailable(
 
 @pytest.mark.asyncio
 async def test_is_online_async_checks_local_first(monkeypatch: pytest.MonkeyPatch) -> None:
-    # 本地命中就不该发起转发；否则每个在线判定都会多一次跨进程往返。
     monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://daemon-worker")
     monkeypatch.delenv("BLADE_AGENT_IS_DAEMON_WORKER", raising=False)
     called = False
@@ -412,19 +383,16 @@ async def test_is_online_async_checks_local_first(monkeypatch: pytest.MonkeyPatc
     patch_async_client(monkeypatch, transport)
 
     registry = DaemonRegistry()
-    registry._connections["local"] = object()  # 只验证短路，不构造完整连接
+    registry._connections["local"] = object()
     assert await registry.is_online_async("local") is True
     assert called is False
 
-    # 本地没有时才询问 daemon worker。
     assert await registry.is_online_async("remote") is False
     assert called is True
 
 
 @pytest.mark.asyncio
 async def test_online_probe_failure_reads_as_offline(monkeypatch: pytest.MonkeyPatch) -> None:
-    # 探测失败按离线处理：调用方拿到的语义是“现在不能对它发请求”，
-    # 而连接不可达确实满足这个语义。返回 True 会让后续 RPC 失败得更晚。
     monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://daemon-worker")
     monkeypatch.delenv("BLADE_AGENT_IS_DAEMON_WORKER", raising=False)
 
@@ -469,7 +437,6 @@ async def test_online_ids_async_probes_everything_in_one_request(
 async def test_online_ids_async_short_circuits_local_connections(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # 本地命中的不算转发；只剩未命中的那些才问 daemon worker。
     monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://daemon-worker")
     monkeypatch.delenv("BLADE_AGENT_IS_DAEMON_WORKER", raising=False)
     seen: list[httpx.Request] = []
@@ -480,7 +447,7 @@ async def test_online_ids_async_short_circuits_local_connections(
 
     patch_async_client(monkeypatch, httpx.MockTransport(handler))
     registry = DaemonRegistry()
-    registry._connections["local"] = object()  # 只验证短路，不构造完整连接
+    registry._connections["local"] = object()
 
     result = await registry.online_ids_async(["local", "d-2"])
 
@@ -513,13 +480,11 @@ async def test_one_user_is_bounded_by_its_own_allowance_not_the_pool(
         assert lease.admit("u1"), "配额内不应被拒"
         leases.append(lease)
 
-    # 第 per_user+1 个请求被自己的配额拦住（不是全局闸门）。
     lease = pools.begin("ordinary", route_family="agent-board")
     assert lease is not None, "总量不应在这时就拒"
     assert not lease.admit("u1"), "超过 per_user 应被单用户配额拒"
     lease.close()
 
-    # 另一个用户仍有配额。
     other = pools.begin("ordinary", route_family="agent-board")
     assert other is not None
     assert other.admit("u2")

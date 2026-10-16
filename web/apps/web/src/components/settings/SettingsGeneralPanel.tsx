@@ -54,7 +54,6 @@ export function GeneralPanel(props: GeneralPanelProps) {
     onEnterPressed,
   } = props
   const handleKey = (event: KeyboardEvent) => {
-    // Esc 由 Dialog 统一处理（保存中不关闭的判断在 SettingsDialog 的 onOpenChange 里）。
     if (event.key === "Enter") {
       event.preventDefault()
       onEnterPressed()

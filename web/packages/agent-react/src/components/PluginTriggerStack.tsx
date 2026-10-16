@@ -11,16 +11,8 @@ export interface PluginTriggerStackProps {
   className?: string
 }
 
-/** 头像堆叠里单枚的边长：与面板列表同一档（20），不喧宾夺主。 */
 const AVATAR_SIZE = 20
 
-/**
- * 插件名 → 稳定色相（0–359）。
- *
- * 没有图标 token 的插件用显示名首字占位，那个字得能区分「这是不同的插件」——所以
- * 按名字散列取色：同一个插件在任何位置、任何会话都是同一个颜色。按下标取调色板
- * 会随选中顺序变色，看着像换了个人。
- */
 function hueOf(name: string): number {
   let hash = 0
   for (const char of name) hash = (hash * 31 + char.codePointAt(0)!) % 1000003
@@ -66,7 +58,6 @@ export function PluginTriggerStack({ client, sessionId, summary, className }: Pl
     <span className={`flex items-center -space-x-1 ${className ?? ""}`}>
       {summary.visible.map((item) => {
         const label = item.displayName?.trim() || item.name
-        // 身份色按插件名定，不看位置：同一个插件在哪一行、排第几个都是同一个颜色。
         const tone = AVATAR_PALETTE[hueOf(item.name) % AVATAR_PALETTE.length]
         return item.icon ? (
           <SessionPluginIcon

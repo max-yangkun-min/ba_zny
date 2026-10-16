@@ -1,4 +1,3 @@
-// Local cross-language integration probe; not a product command.
 package main
 
 import (

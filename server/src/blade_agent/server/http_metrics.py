@@ -29,12 +29,6 @@ from .observability import (
 Scope = dict[str, Any]
 Message = dict[str, Any]
 
-# Catch-all routes match any unmatched path, so their template says nothing
-# about which interface was called: ``/api/{full_path:path}`` is the API 404
-# handler and ``/{full_path:path}`` is the SPA fallback that also swallows
-# static assets and mistyped URLs. Labelling them with their own template would
-# create one huge bucket that hides the real distribution, so they fall back to
-# the route family instead.
 _CATCH_ALL_PATHS = frozenset(
     {
         "/api/{full_path:path}",
@@ -42,17 +36,7 @@ _CATCH_ALL_PATHS = frozenset(
         "/app-proxy/{label}/{path:path}",
     }
 )
-# 注意 `/frontend_config/{file_path:path}` 不在上面：它看着像兜底，其实是固定前缀
-# 下四个真实 handler（OPTIONS/GET/PUT/DELETE）共用的模板，只匹配该前缀内的路径。
-# 归到 catch-all 会让它的请求全部变成 `unrouted:`，被面板的 EP_REAL 过滤掉，这个
-# 接口就再也拿不到逐接口可见性了。它的模板和其它保留的 `{...:path}` 路由一样有界。
 
-# Prefix for requests that never reached the router (Socket.IO polling,
-# admission rejections, unmatched paths), so they are never mistaken for a real
-# route template. Panels label interface latency and should filter these out
-# with ``endpoint!~"^unrouted:"``: a WebSocket long-poll held open for 60s is
-# transport behaviour, not interface latency, and mixing it in distorts both the
-# average and the percentiles.
 _UNROUTED_PREFIX = "unrouted:"
 
 # Socket.IO's HTTP polling lives here. It is a long-lived transport: the server
@@ -61,11 +45,6 @@ _UNROUTED_PREFIX = "unrouted:"
 # latency.
 _LONG_LIVED_PATH_PREFIXES = ("/socket.io",)
 
-# Server-sent events are the other long-lived shape. Detected by media type
-# rather than by route so a new SSE endpoint is covered without touching this
-# list: the streaming routes are ordinary APIRoutes (agent-board export,
-# solution-layout assets, env checks) and nothing in the path distinguishes
-# them from a normal JSON API.
 _STREAMING_MEDIA_TYPES = (b"text/event-stream",)
 
 
@@ -103,29 +82,6 @@ def method_label(method: str) -> str:
     return "other"
 
 
-# The status label is bounded by source, not by one global allowlist, because
-# the two sources have opposite requirements.
-#
-# Platform responses are ours: telling 401 from 404 from 422 is the whole reason
-# this metric carries a status, and a hand-written short list would silently
-# downgrade a code the moment some handler starts returning it (415, 416, 501,
-# the redirects). So platform statuses keep the registered set verbatim -- fixed
-# and enumerable, and every real status stays distinct.
-#
-# Forwarded responses are not ours. The app-proxy, skill-registry and Hub routes
-# all return an upstream status verbatim, across many methods and templates.
-# Applying the registry there would let one upstream cycle roughly 63 labels and
-# mint a full set of histogram buckets for each, on top of the ~5.2 MiB the
-# platform routes already use -- overrunning the 6 MiB the scrape-budget test
-# reserves and moving the exposition toward the gateway's 8 MiB cutoff, where
-# the whole worker's Python metrics disappear, silently.
-#
-# The exact code someone else's service returned is not something this dashboard
-# can interpret anyway; the class already answers the only question we ask of it
-# ("is the upstream failing"). So forwarded statuses collapse to their class,
-# which bounds that side to six values no matter what the upstream does.
-# 499 is nginx's "client closed request": not registered with IANA, but this
-# server returns it (see session_route_proxy), so it belongs in the platform set.
 _KNOWN_STATUSES = frozenset(int(code) for code in HTTPStatus) | {499}
 
 # The outer ASGI middleware and route handler may run in separate tasks. A
@@ -143,12 +99,8 @@ def mark_upstream_status() -> None:
         marker[0] = True
 
 
-# The complete set a collapsed status can take. Named so the scrape-budget test
-# can bound the proxied side by construction instead of restating the number.
 _STATUS_CLASSES = frozenset({"1xx", "2xx", "3xx", "4xx", "5xx", "other"})
 
-# `_PROXY_METHODS` in session_port_proxy; the count is what the budget depends
-# on, and duplicating the list here would be one more thing to keep in sync.
 _PROXY_METHOD_COUNT = 7
 
 
@@ -195,8 +147,6 @@ def endpoint_label(scope: Scope, route_family: str) -> str:
     if not path:
         return f"{_UNROUTED_PREFIX}{route_family}"
     if path in _CATCH_ALL_PATHS:
-        # A catch-all is by definition the unknown bucket; reporting its own
-        # template would imply we know which interface it was.
         return f"{_UNROUTED_PREFIX}{route_family}"
     return path
 
@@ -209,9 +159,6 @@ class HTTPMetrics:
 
     async def __call__(self, scope: Scope, receive: Any, send: Any) -> None:
         if scope["type"] != "http":
-            # Lifespan and websocket scopes pass through untouched: a websocket
-            # is long-lived, so a duration histogram would record connection
-            # lifetime rather than request latency, and there is no status code.
             await self.app(scope, receive, send)
             return
 
@@ -241,10 +188,6 @@ class HTTPMetrics:
         try:
             await self.app(scope, receive, send_with_status)
         except BaseException:
-            # A handler that raises never sends a response, so without this the
-            # request would be counted as the default 200 — hiding exactly the
-            # failures an operator is looking for. Record it as 500, then
-            # re-raise so the server's own error handling is unchanged.
             if not response_started:
                 status = 500
             raise
@@ -252,24 +195,12 @@ class HTTPMetrics:
             _upstream_status.reset(marker_token)
             observe_http_in_flight(-1)
             duration = time.monotonic() - started
-            # route 族计数器和逐接口直方图共用有界状态标签；上游透传状态只留
-            # 分级，平台自己的注册状态码仍保持精确值。
             bounded_status = status_label(status, upstream=upstream_status[0])
             observe_http_request(route, method, bounded_status, duration)
-            # 长连接（Socket.IO 轮询、SSE 流）不进逐接口指标：它们的"耗时"是
-            # 连接寿命而不是接口延迟，混进来会同时拉偏平均值和分位数。
-            #
-            # 这里只是跳过新指标，route 族与 _http_requests_total 照旧记录，
-            # 所以「谁在占用连接」仍然看得到，只是不假装那是接口延迟。
             if not long_lived:
-                # Read scope["route"] here rather than before the call: the router
-                # only populates it once a route has matched, and scope is the same
-                # object mutated in place, so the value is visible by now.
                 observe_http_endpoint(
                     endpoint_label(scope, route),
                     method,
-                    # 逐接口直方图每个组合占一整组 bucket 行，所以它才是承受不起
-                    # 不受控状态码的那一个；上游产生的状态码进一步只留分级。
                     bounded_status,
                     duration,
                 )

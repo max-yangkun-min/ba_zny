@@ -44,13 +44,8 @@ from .session_service_routes import current_service_url_from_env
 
 logger = logging.getLogger(__name__)
 
-# 接收端。nginx 对 /internal/ 一律 404（docker/runtime/nginx.conf.template），
-# 所以只有容器内到得了这里。同一个值在 http_admission 里还有一份
-# （PLATFORM_CONFIG_RELOAD_PATH），那边用它把这条路径排除出用户请求配额。
 RELOAD_PATH = "/internal/platform-config/reload"
 
-# 能被转发的配置类别。handler 会照着它去调 Engine 的 apply_*，
-# 不设白名单就等于开放了一个"让任意进程重放任意配置"的入口。
 PlatformConfigKind = Literal["model", "sandbox_limits", "web_access"]
 PLATFORM_CONFIG_KINDS: frozenset[str] = frozenset(get_args(PlatformConfigKind))
 
@@ -65,9 +60,6 @@ class PlatformConfigReloadPayload(BaseModel):
 
     kind: PlatformConfigKind
 
-# 管理员保存是低频动作，但请求还堵在这里等，所以超时要短：
-# 一个死掉的 worker 不能把管理页拖成转圈。这是**单个**目标的上限，
-# 全部目标并发投递，所以整次扇出的耗时也就是这个数量级（见 publish_reload）。
 _RELOAD_TIMEOUT_SECONDS = 5.0
 
 _DEFAULT_INTERNAL_PORT = 18020
@@ -144,7 +136,6 @@ def _deliver(client: httpx.Client, url: str, kind: PlatformConfigKind) -> None:
     try:
         response = client.post(f"{url}{RELOAD_PATH}", json={"kind": kind})
     except httpx.HTTPError as exc:
-        # 包括 worker 正在重启时的 connection refused。
         logger.warning(
             "platform config reload delivery failed: kind=%s target=%s error=%s",
             kind,
@@ -161,22 +152,6 @@ def _deliver(client: httpx.Client, url: str, kind: PlatformConfigKind) -> None:
         )
 
 
-# 每类配置一把进程内锁。**本进程里所有会改动这类配置的路径都要拿它**：收到的
-# 重载，以及管理员落在本 worker 上的保存。
-#
-# 不加锁时两条路径互相错序都会留下同一种后果——Engine 上装的比库里旧，而且没有
-# 任何后续动作会来纠正它（管理员那次保存的扇出不发给本 worker 自己）：
-#
-# - 两次重载并发：先开始的读到旧快照后卡在目录刷新上，后开始的读到新快照并先装好，
-#   等前一次回来把**旧**快照装在了新的后面。
-# - 重载撞上本地保存：重载读到旧快照卡住，其间管理员在本 worker 保存并存库了新的，
-#   重载回来又把旧的装了上去。
-#
-# 拿了锁之后，后进入的那次一定在前一次装完之后才去读库（重载的读也在锁内），
-# 读到的必然更新。
-#
-# 用 threading.Lock 是对的：保护的是**本进程**的 Engine 单例，不是跨进程共享资源。
-# 跨 worker 的一致性由这套扇出保证，本来就不靠锁。
 _RELOAD_LOCKS: dict[str, threading.Lock] = {
     kind: threading.Lock() for kind in PLATFORM_CONFIG_KINDS
 }
@@ -219,25 +194,13 @@ def _reload_model_config() -> None:
     from . import deps
     from .model_runtime import apply_runtime_model_settings
 
-    # 和 _save_and_apply() 的第一步一致。模型被运行期拒图之后会在进程内留一个
-    # text-only 标记，管理员改完配置只清掉了处理请求那个 worker 的；不在这里
-    # 一并清掉的话，其余 worker 会继续按旧结论拒图——而重新装 profile 不会顺带
-    # 清除它（apply_discovered_model_capabilities 只清"由无到有"的能力跃迁）。
     clear_model_capability_overrides()
     settings = deps.get_runtime_model_config_store().load_settings(
         deps.get_startup_model_config()
     )
-    # 和启动时同一条路径：匿名强制刷新目录。按用户令牌鉴权的 Provider 在这里
-    # 只能拿到匿名清单，这也正是启动时的情形——凭据不跨进程传，而且那种 Provider
-    # 的目录本来就按凭据指纹隔离（租户隔离不变量），把管理员那份搬给别的 worker
-    # 等于让一个人的目录变成全局目录。
     catalog = deps.get_model_catalog_service().get(settings, force_refresh=True)
     applied_default = apply_runtime_model_settings(deps.get_engine(), settings, catalog)
     if not applied_default:
-        # 目录里没有可用模型，profile 原样保留（等同重启后的结果）。这个 worker
-        # 现在可能和保存那台不一致，而且不会自愈——必须留下痕迹，不能静默。
-        # 常见原因：模型服务暂时不可达；或者 Provider 的模型清单要带用户令牌才读
-        # 得到，而这里是匿名的。
         logger.warning(
             "platform config reload applied no model profile: "
             "catalog has %d model(s), keeping the existing profiles",

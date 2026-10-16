@@ -27,7 +27,6 @@ describe("project home model", () => {
   })
 
   it("counts every change even when the server truncated the list", () => {
-    // 服务端只返回上限内的变更，统计卡要显示截断前的总数
     expect(
       buildProjectHomeStats({
         sessions: [],

@@ -1,11 +1,7 @@
 import { assertControlAllowed } from "../control.js";
-// 动作：页面导航 / 新开标签页。
-// 拆分自 background.js（见 docs/specs/260710-browser-control-optimization/background-refactor-plan.md）。
-// 需求 5（就绪判定）：以 tab.status + document.readyState 轮询就绪，替代固定 sleep。
 import { waitFor, isControllableUrl } from "../util.js";
 import { detachDebugger } from "../cdp.js";
 
-/** 导航/新标签就绪判定的默认上界（ms）。 */
 const NAV_READY_TIMEOUT_MS = 15000;
 
 /**
@@ -28,7 +24,6 @@ async function waitForTabReady(tabId, timeout = NAV_READY_TIMEOUT_MS) {
 
 export async function executeNavigate(tabId, args) {
   if (!args.url) return { error: "navigate requires url" };
-  // 先 detach debugger，导航会断开它
   await detachDebugger(tabId);
   assertControlAllowed(tabId);
   await chrome.tabs.update(tabId, { url: args.url });

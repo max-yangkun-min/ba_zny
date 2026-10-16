@@ -3,11 +3,9 @@ import { useConnectionStore, useSessionDetail, useSessionState } from "@/agent"
 import { Loader2, MessageSquare, RefreshCw } from "lucide-react"
 import { useEffect, useState } from "react"
 
-/** 项目对话还没有消息时的占位：刚建项目、首轮由服务端起时显示初始化进度。 */
 export function ProjectSessionEmptyState({ sessionId }: { sessionId: string }) {
   const connectionStatus = useConnectionStore((state) => state.status)
   const isStreaming = useSessionState(sessionId, (state) => state.isStreaming)
-  // 与 ChatView 一致：实时状态优先，没有会话实例时退回详情缓存里的状态。
   const liveStatus = useSessionState(sessionId, (state) => state.status)
   const sessionDetail = useSessionDetail(sessionId)
   const sessionStatus = liveStatus ?? sessionDetail?.status

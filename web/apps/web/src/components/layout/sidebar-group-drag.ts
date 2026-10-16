@@ -31,6 +31,5 @@ export function writeExpandedGroupIds(
   try {
     storage?.setItem(GROUP_EXPANDED_STORAGE_KEY, JSON.stringify([...groupIds]))
   } catch {
-    // Expansion state is a best-effort preference and must not affect rendering.
   }
 }

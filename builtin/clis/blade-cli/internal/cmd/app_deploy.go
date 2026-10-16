@@ -16,20 +16,10 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// deployBase 是 blade-agent server 上代理到 blade-os 上线接口的固定前缀，
-// 服务端持有 BLADE_OS_SERVICE_TOKEN，沙盒和 CLI 全程不直接碰 blade-os。
 const deployBase = "/api/deploy-to-os"
 
-// deployUpTimeout：server 端 up 的处理是同步的——打包整个项目目录（可能带
-// node_modules）、注入访问统计、落盘归档、再上传给 blade-os，这几步都在
-// 一次请求里完成才返回，大项目实测能超过默认 30s（HTTP 请求本身成功打到了
-// server、server 也确实继续处理完成，只是 CLI 这边先把连接断了，日志里能看到
-// 状态已经到了 creating，CLI 却报了超时）。跟 skill.go 里 skillUseTimeout 同一个
-// 量级，安装/编译类的慢请求都放宽到这个数量级。
 const deployUpTimeout = 10 * time.Minute
 
-// newAppDeployCmd 是 deploy.sh 的 Go 版本，子命令名与参数照抄脚本原有的
-// action/flag，SKILL.md 里的调用方式基本是无脑替换。
 func newAppDeployCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "deploy",
@@ -140,8 +130,6 @@ type appDeployUpRequest struct {
 	Compose        *appDeployComposeParams `json:"compose,omitempty"`
 }
 
-// parseEnvFlags 把 --env KEY=VALUE（可重复）解析成 map，跟 docker run -e 的
-// 写法一致，不用逗号分隔——环境变量值本身可能含逗号。
 func parseEnvFlags(pairs []string) (map[string]string, error) {
 	if len(pairs) == 0 {
 		return nil, nil
@@ -183,18 +171,9 @@ func newAppDeployUpCmd() *cobra.Command {
 			if waitTimeout < 0 {
 				return client.NewInputError("--wait-timeout 不能为负数")
 			}
-			// --container-port/--host-port 是必填的：唯一支持的上线路径是参数化
-			// 流程，服务端在打包这一步自己生成 docker-compose.yaml/meta.yaml，
-			// 不再有"不给端口对就退回手写 compose"这条旧流程可退。
 			if !cmd.Flags().Changed("container-port") || !cmd.Flags().Changed("host-port") {
 				return client.NewInputError("--container-port 和 --host-port 必须一起提供")
 			}
-			// --dockerfile "" 显式给了空字符串（常见于插值 shell 变量、变量恰好为空）
-			// 时，request 结构体的 json:"dockerfile,omitempty" 会把这个字段整个从
-			// 请求体里删掉——服务端因此认为调用方没传这个字段，悄悄套用自己的默认值
-			// deploy/Dockerfile，而不是让 DeployComposeParams.__post_init__ 里已有的
-			// "空路径不合法"校验生效。这里必须在序列化之前就把"显式给了空值"当成
-			// 错误拒绝，不能指望 omitempty 替我们处理。
 			if cmd.Flags().Changed("dockerfile") && dockerfile == "" {
 				return client.NewInputError("--dockerfile 不能是空字符串")
 			}
@@ -260,9 +239,6 @@ func newAppDeployUpCmd() *cobra.Command {
 	c.Flags().StringVar(&iconBackground, "icon-background", "", "应用图标背景色")
 	c.Flags().BoolVar(&wait, "wait", false, "提交后轮询等待上线结果")
 	c.Flags().IntVar(&waitTimeout, "wait-timeout", 180, "等待上线结果的超时时间（秒）")
-	// 服务端在打包这一刻根据这几个 flag 直接生成 deploy/docker-compose.yaml、
-	// deploy/meta.yaml，不采信项目目录里已经有的同名文件——两个端口必须一起
-	// 给（必填），其余都有默认值。
 	c.Flags().IntVar(&containerPort, "container-port", 0, "容器内进程实际监听的端口（必填，需要和 --host-port 一起给）")
 	c.Flags().IntVar(&hostPort, "host-port", 0, "要发布到宿主机的端口（必填，一般是 pick-port 探测到的空闲端口）")
 	c.Flags().StringVar(&buildContext, "build-context", "..", "Dockerfile 的 build context（相对 deploy/ 目录）")
@@ -274,10 +250,6 @@ func newAppDeployUpCmd() *cobra.Command {
 	return c
 }
 
-// waitUntilRunning 每 3 秒轮询一次部署状态：running 视为成功，error 视为终态失败
-// （返回非 nil error，让进程以非零码退出），超时不算失败，只是把最后一次已知状态
-// 打出来。GET 状态接口不会带 archive_path 字段，这里把 up 响应里的
-// archive_path 合并进最终输出，跟 deploy.sh 的 merge_archive_path 行为一致。
 func waitUntilRunning(
 	cli *client.Client,
 	sessionID string,
@@ -333,9 +305,6 @@ func newAppDeployStatusCmd() *cobra.Command {
 	}
 }
 
-// newAppDeployVerifyCmd 探活用的是 verify_url 而不是 service_url——沙盒的网络
-// 命名空间访问不了 service_url，这跟 deploy.sh 的行为保持一致。探活结果只是
-// 参考信息，不当作部署成功/失败的判据。
 func newAppDeployVerifyCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "verify",
@@ -507,12 +476,6 @@ func newAppDeployChangeIconCmd() *cobra.Command {
 	return c
 }
 
-// compileNativeModules 对应 deploy.sh 里 node-gyp 那一段：遍历 app_dir 下
-// node_modules 里带 binding.gyp 的包，若还没有编译产物（.node 文件）就尝试
-// 现场编译一次。失败只打警告，不阻断上线——跟 deploy.sh 原有行为一致。
-// 注意：deploy.sh 里 pnpm node-linker hoisted 那段扁平化逻辑没有移植过来，
-// server 端归档时已经会正确追踪符号链接（见 PR #1887 的测试证据），本地
-// 这步是纯冗余操作，偶尔还会因为无关的 lockfile 漂移在离线沙盒里误报失败。
 func compileNativeModules(appDir string) {
 	bundledNodeGyp := findBundledNodeGyp()
 	_ = filepath.WalkDir(appDir, func(path string, d fs.DirEntry, err error) error {
@@ -597,9 +560,6 @@ func runNodeGypRebuild(pkgDir, bundledNodeGyp string) error {
 	return cmd.Run()
 }
 
-// renderRawJSON 是所有 app deploy/publish 子命令的默认文本渲染：直接把响应体
-// 缩进打印出来，跟 deploy.sh/publish.sh 一直以来"原样打印 JSON"的行为保持
-// 一致；--jq 仍然可以在这之上做字段提取。
 func renderRawJSON(data any) string {
 	raw, err := json.MarshalIndent(data, "", "  ")
 	if err != nil {

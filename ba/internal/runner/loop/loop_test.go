@@ -1242,8 +1242,6 @@ func TestWorkspaceCommitFailurePairsToolBeforeFailedEnd(t *testing.T) {
 	}
 }
 
-// A post-hook denial replaces the candidate result before any record or CWD
-// mutation can reach the commit boundary.
 type deniedCDTool struct{ applied bool }
 
 func (*deniedCDTool) Call(context.Context, string, string, string, map[string]any) ToolResult {

@@ -15,7 +15,6 @@ import { queryKeys } from "@/lib/query-keys"
 export type MeasuredSize = { width: number; height: number }
 export type MeasuredMap = Record<string, MeasuredSize>
 
-// ===== Types =====
 
 export interface SolutionInfo {
   id: string
@@ -58,7 +57,6 @@ export interface ResourceInfo {
   content_truncated?: boolean
 }
 
-// 单个工具的详细信息（AST 解析得到，名字 + 描述 + 参数列表）
 export interface ToolDetail {
   name: string
   display_name: string
@@ -66,19 +64,16 @@ export interface ToolDetail {
   params: string[]
 }
 
-// 单个脚本（文件名 + 脚本类型）
 export interface ScriptInfo {
   name: string
   kind: "shell" | "python" | "other"
 }
 
-// 工作流程的单个步骤
 export interface StepInfo {
   n: number
   label: string
 }
 
-// 资源（绑定在 skill 上，作为 skill 卡的详情用）
 export interface SkillResourceInfo {
   id: string
   name: string
@@ -87,11 +82,7 @@ export interface SkillResourceInfo {
   description: string
 }
 
-// SkillNode 卡片上展示的所有字段（后端 /solution-relationship-graph 返回）
-// 卡片只用「轻量字段」（name/description + 数量徽标 + 来源），详情面板会用更多。
-// 加 `[key: string]: unknown` 让类型兼容 ReactFlow 的 `Node<T>` 约束。
 export interface SkillNodeData {
-  // 卡片字段（同时也是 SkillInfo 公共字段）
   id: string
   dir: string
   name: string
@@ -116,8 +107,7 @@ export interface SkillNodeData {
   source_label: string
   origin_skill_id: string | null
 
-  // 详情面板才用到的扩展字段（卡片上不渲染）
-  tools: string[]                    // 兼容旧字段
+  tools: string[]
   tool_details: ToolDetail[]
   scripts: ScriptInfo[]
   skill_resources: SkillResourceInfo[]
@@ -126,7 +116,6 @@ export interface SkillNodeData {
   sections: Record<string, string>
   frontmatter_keys: string[]
 
-  // BladeHub 特有字段
   latest_version: string | null
   release_version: string | null
   version_count: number
@@ -160,7 +149,6 @@ export interface GraphData {
   relationships: RelationshipInfo[]
 }
 
-// ===== Hooks =====
 
 export function useRelationshipGraph(sessionId: string | undefined) {
   return useQuery({
@@ -175,7 +163,6 @@ export function useRelationshipGraph(sessionId: string | undefined) {
   })
 }
 
-// ===== Layout helpers =====
 
 export const NODE_WIDTH = 260
 export const _COL_GAP = 80
@@ -183,7 +170,6 @@ export const _ROW_GAP = 40
 export const DEFAULT_NODE_HEIGHT = 110
 export const EDGE_STROKE_WIDTH = 1.75
 
-/** 关系图谱列配色：每列固定一组浅色底 + 强调色 */
 export type GraphPalette = {
   soft: string
   accent: string
@@ -208,7 +194,6 @@ export const GRAPH_SKILL_THEME: GraphPalette = {
   muted: "#E56500",
 }
 
-/** 资源列：淡紫丁香，与粉/青/橙三列协调 */
 export const GRAPH_RESOURCE_THEME: GraphPalette = {
   soft: "#F3E8F7",
   accent: "#BA8AD4",
@@ -230,20 +215,17 @@ export function columnCardStyle(soft: string, accent: string, borderAlpha = 0.42
   } as const
 }
 
-/**
- * 角色连线专用色板：独立于卡片列色，偏明亮柔和，白底上清晰不沉闷。
- */
 export const ROLE_EDGE_PALETTE = [
-  "#72C8E0", // 晴空蓝
-  "#BCA8EE", // 浅薰衣草
-  "#82DCA8", // 薄荷绿
-  "#F5B07A", // 浅杏橙
-  "#62D8D8", // 浅水青
-  "#EEA8C0", // 浅樱粉
-  "#92B8F5", // 天青蓝
-  "#ECC878", // 浅金杏
-  "#72DCC4", // 海沫绿
-  "#C8AAEE", // 淡紫
+  "#72C8E0",
+  "#BCA8EE",
+  "#82DCA8",
+  "#F5B07A",
+  "#62D8D8",
+  "#EEA8C0",
+  "#92B8F5",
+  "#ECC878",
+  "#72DCC4",
+  "#C8AAEE",
 ] as const
 
 export function roleEdgeColor(roleIndex: number): string {
@@ -270,7 +252,6 @@ export function shiftAlongLine(
   }
 }
 
-/** 贝塞尔连线 + 起止灰色空心圆点；线止于圆点边缘，不穿过圆心 */
 export function RoleBezierEdge({
   id,
   sourceX,
@@ -356,7 +337,6 @@ export function nodeDimensions(id: string, measured: MeasuredMap) {
   }
 }
 
-// Hook: attach a ResizeObserver to a node root element and report measured size.
 export function useNodeMeasurement<E extends HTMLElement>(
   id: string,
   onMeasured: ((id: string, size: MeasuredSize) => void) | undefined,
@@ -416,7 +396,6 @@ export function buildNodesAndEdges(
   const roleCenter = (roles.length - 1) / 2
   const skillCenter = (skills.length - 1) / 2
 
-  // Vary bezier curvature per role/skill pair so curves fan out instead of overlapping.
   function edgeCurvature(roleId: string, skillId: string) {
     const ri = roleIndexById.get(roleId) ?? 0
     const si = skillIndexById.get(skillId) ?? 0
@@ -485,19 +464,16 @@ export function buildNodesAndEdges(
       edgeCurvature(roleId, skillId),
     )
   }
-  // 每列单独配 gap：技能卡片通常短一些，给更大间距看起来更透气；
-  // 角色 / 资源卡片描述长，紧一点不显空。
   const roleGap = 54
   const skillGap = 56
   const resourceGap = 48
   const minTop = 28
 
-  // 列偏移：Solution 列 + 角色列 + 技能列 + 资源列
   const colX = [
-    startX,                                                              // Solution
-    startX + cardW + hGap,                                               // 角色
-    startX + cardW + hGap + cardW + hGap,                                // 技能
-    startX + cardW + hGap + cardW + hGap + cardW + hGap,                 // 资源
+    startX,
+    startX + cardW + hGap,
+    startX + cardW + hGap + cardW + hGap,
+    startX + cardW + hGap + cardW + hGap + cardW + hGap,
   ]
 
   function columnContentHeight(ids: string[], gap: number): number {
@@ -506,7 +482,6 @@ export function buildNodesAndEdges(
     return heights.reduce((a, b) => a + b, 0) + gap * (ids.length - 1)
   }
 
-  // 给定一组卡片 id 和 gap，返回每张卡片的 Y 坐标（从 startY 开始）。
   function columnY(ids: string[], gap: number, startY: number): number[] {
     const ys: number[] = []
     let cursor = startY
@@ -527,7 +502,6 @@ export function buildNodesAndEdges(
   const resourceH = columnContentHeight(resourceIds, resourceGap)
   const solutionH = columnContentHeight(solutionIds, 0)
 
-  // 以最高列为准垂直居中整块图谱，各列短于最高列时在块内再居中，保证四栏对齐。
   const maxColumnH = Math.max(solutionH, roleH, skillH, resourceH, DEFAULT_NODE_HEIGHT)
 
   function columnStartYInBlock(contentH: number): number {
@@ -554,7 +528,6 @@ export function buildNodesAndEdges(
     return { roleId: role.id, topPercent }
   })
 
-  // === Solution 列 ===
   nodes.push({
     id: solutionNodeId,
     type: "solutionNode",
@@ -565,7 +538,6 @@ export function buildNodesAndEdges(
     selectable: false,
   })
 
-  // === 角色列 ===
   roles.forEach((role, i) => {
     const y = roleYs[i]
     const nodeId = `role:${role.id}`
@@ -580,7 +552,6 @@ export function buildNodesAndEdges(
     })
   })
 
-  // === 技能列 ===
   skills.forEach((skill, i) => {
     const y = skillYs[i]
     const nodeId = `skill:${skill.id}`
@@ -595,7 +566,6 @@ export function buildNodesAndEdges(
     })
   })
 
-  // === 资源列 ===
   resources.forEach((resource, i) => {
     const y = resourceYs[i]
     const nodeId = `resource:${resource.id}`
@@ -610,7 +580,6 @@ export function buildNodesAndEdges(
     })
   })
 
-  // 同一角色：Solution → 角色 → 技能，全程同色 + 起止圆点
   for (const role of roles) {
     pushSolutionRoleEdge(role.id)
 

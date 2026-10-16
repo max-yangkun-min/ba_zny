@@ -1,7 +1,5 @@
 import type { RefObject } from "react"
 
-// 视觉隐藏的 textarea：承接焦点与输入法（IME）组合过程，组合结束后由 onFlush 把整段
-// 文本发往远端。定位在最近一次点击处，让候选词窗口出现在输入位置附近。
 export function ImeProxy({
   inputRef,
   composingRef,
@@ -29,12 +27,9 @@ export function ImeProxy({
         onFlush()
       }}
       onInput={() => {
-        // 组合中的中间态（isComposing 的 input 事件）不发；只有非组合插入
-        //（如 macOS 长按选音标）才在这里落地。
         if (!composingRef.current) onFlush()
       }}
       onBlur={() => {
-        // 失焦时丢弃半截组合，避免残留拼音在下次聚焦时被误发到远端。
         composingRef.current = false
         if (inputRef.current) inputRef.current.value = ""
       }}

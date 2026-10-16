@@ -157,8 +157,6 @@ func TestWorkspaceRootHandoffRestoresCommittedBoundary(t *testing.T) {
 					t.Fatalf("invalid old boundary: %+v %v", legacyBoundary, err)
 				}
 			}
-			// Fresh session configuration must not replace either the committed
-			// boundary or the original root when resuming an older boundary.
 			server.spec.CWD, server.spec.WorkspaceRoot = "/unrelated/current", "/unrelated/current"
 			opened := 0
 			next := &Engine{Redis: queue, Server: server, Model: model, Workspace: workspace, RunnerID: "runner-2", UserLimit: 2,
@@ -224,8 +222,6 @@ func omitHandoffWorkspaceRoot(t *testing.T, workspace string, logSeq uint64) {
 	found := false
 	for _, entry := range entries {
 		if entry.Kind == "step_end" && entry.LogSeq == logSeq {
-			// Emulate an older writer's shape on a real Engine handoff. Keep
-			// the frozen spec, Redis delivery, log sequence and cwd untouched.
 			delete(entry.Extra, "workspace_root")
 			found = true
 		}

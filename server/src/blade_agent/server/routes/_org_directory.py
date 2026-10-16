@@ -179,9 +179,6 @@ def provision_roster_users(
     for m in getattr(roster, "items", None) or []:
         if not m.id:
             continue
-        # 一律走 ensure_casdoor_user 解析，不要用 get_by_id(m.id) 抄近路：
-        # 本地可能存在一行 id 恰好等于这个 sub、却绑着别人的记录，抄近路会把两个人
-        # 认成同一个。权威是 oauth_accounts 上的绑定，不是主键长得像。
         try:
             display_name = (getattr(m, "display_name", None) or "").strip()
             name_fields: dict[str, Any] = {"display_name": display_name} if display_name else {}
@@ -198,7 +195,6 @@ def provision_roster_users(
         local_by_roster_id[m.id] = user.id
     org_by_id = {local_id: roster.org_id for local_id in local_by_roster_id.values()}
     if caller_id:
-        # 调用者不一定出现在自己的花名册里，但他的 org 同样以这次结果为准。
         org_by_id[caller_id] = roster.org_id
     _save_org_ids(user_db, org_by_id, deadline=deadline, cancelled=cancelled)
     return local_by_roster_id

@@ -392,7 +392,6 @@ def test_topic_database_failure_preserves_assets_and_collaborator_binding(
                 updated_at="2026-09-30T00:00:00Z",
             )
         )
-        # A real immediate/deferred FK fails at DELETE/COMMIT respectively.
         constraint = "DEFERRABLE INITIALLY DEFERRED" if deferred else ""
         session.execute(
             sa.text(

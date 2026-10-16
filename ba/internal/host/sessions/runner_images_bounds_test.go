@@ -25,8 +25,6 @@ import (
 var imageBoundsProbeID atomic.Uint64
 var errImageBoundsPixelDecode = errors.New("test pixel decoder reached")
 
-// This format declares dimensions in its header, but its pixel decoder never
-// allocates an image. A regression can safely exercise even overflowing areas.
 func imageBoundsProbe(t *testing.T, width, height int) ([]byte, *atomic.Int32) {
 	t.Helper()
 	magic := fmt.Sprintf("blade-image-bounds-%d:", imageBoundsProbeID.Add(1))
@@ -86,13 +84,11 @@ func TestPrepareRunnerImageChecksHeaderBeforePixelDecode(t *testing.T) {
 }
 
 func TestPrepareRunnerImageRejectsOversizedPNGHeader(t *testing.T) {
-	// A valid IHDR with no IDAT: even the old implementation reaches EOF
-	// before allocating pixels, so this regression is safe before the fix.
 	raw := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
 	header := make([]byte, 13)
 	binary.BigEndian.PutUint32(header, 10_001)
 	binary.BigEndian.PutUint32(header[4:], 5_000)
-	header[8], header[9] = 8, 2 // 8-bit truecolor.
+	header[8], header[9] = 8, 2
 	raw = append(raw, header...)
 	raw = binary.BigEndian.AppendUint32(raw, crc32.ChecksumIEEE(raw[12:]))
 	config, _, err := image.DecodeConfig(bytes.NewReader(raw))
@@ -150,7 +146,6 @@ func TestPrepareRunnerImageKeepsSupportedFormatsAndHistoricalFallback(t *testing
 		"gif":  func(w io.Writer) error { return gif.Encode(w, value, nil) },
 		"bmp":  func(w io.Writer) error { return bmp.Encode(w, value) },
 		"webp": func(w io.Writer) error {
-			// Reuse the existing image migration fixture's valid 8x4 WebP.
 			raw, err := base64.StdEncoding.DecodeString("UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoIAAQAAUAmJaQAA3AA/vz0AAA=")
 			if err == nil {
 				_, err = w.Write(raw)

@@ -33,20 +33,13 @@ logger = logging.getLogger(__name__)
 
 LOCAL_TZ = timezone(timedelta(hours=8))
 
-# 必须覆盖趋势页最大的时间范围（90d）。窗口外的行会被清理。
 WINDOW_DAYS = 90
-# 每个 tick 重算「今天 + 昨天」：当天在滚动，昨天兜迟到写入。
 LIVE_WINDOW_DAYS = 2
 TICK_SECONDS = 60.0
-# 全窗口对账：修正会话删除、留存清理造成的删除漂移，并清理窗口外的行。
 RECONCILE_SECONDS = 1800.0
-# 启动回填的耗时上限。超时就把剩下的交给第一轮对账，不拖住服务就绪。
 STARTUP_BUDGET_SECONDS = 20.0
-# 上面的预算是协作式的（每 4096 行检查一次），取数和落库仍可能被慢查询或锁等住。
-# 启动路径必须有一个真正的墙钟上界：容器就绪窗口只有 60 秒，超了入口脚本会杀掉所有子进程重启。
 STARTUP_DEADLINE_SECONDS = 30.0
 
-# 响应时间桶：1.02^i 毫秒的几何级数，相对误差恒为 <=2%，与量级无关。
 BIN_RATIO = 1.02
 BIN_CAP_MS = 600_000
 _LOG_RATIO = log(BIN_RATIO)
@@ -92,11 +85,6 @@ def bucket_key(day: str, bucket: str) -> str:
     return (current - timedelta(days=current.weekday())).isoformat()
 
 
-# ---------------------------------------------------------------------------
-# 响应时间直方图
-# ---------------------------------------------------------------------------
-
-
 def bin_index(duration_ms: int) -> int:
     if duration_ms <= 1:
         return 1
@@ -127,11 +115,6 @@ def percentile_from_bins(bins: dict[int, int], percentile: float) -> int | None:
 def merge_bins(target: dict[int, int], source: dict[int, int]) -> None:
     for index, count in source.items():
         target[index] = target.get(index, 0) + count
-
-
-# ---------------------------------------------------------------------------
-# 明细 → 每日聚合
-# ---------------------------------------------------------------------------
 
 
 @dataclass(slots=True)
@@ -201,11 +184,6 @@ def _aggregate_window(
     if unreadable:
         logger.warning("趋势预聚合跳过 %d 行无法解析的 finished_at", unreadable)
     return days
-
-
-# ---------------------------------------------------------------------------
-# 落库
-# ---------------------------------------------------------------------------
 
 
 def _bins_json(bins: dict[int, int]) -> str:
@@ -351,7 +329,6 @@ def _refresh(
 ) -> int:
     ordered = sorted(days)
     start = date.fromisoformat(ordered[0])
-    # 桶按北京时间切分，窗口起点要回到该日 00:00 (+08:00) 对应的 UTC 时刻。
     start_iso = _day_iso(datetime.combine(start, datetime.min.time(), tzinfo=LOCAL_TZ))
     end_iso = _day_iso(now)
     aggregates = _aggregate_window(sessionmaker, start_iso, end_iso, deadline=deadline)
@@ -406,11 +383,6 @@ async def run_rollup_loop(sessionmaker: Any, *, freshly_reconciled: bool) -> Non
             raise
         except Exception:
             logger.exception("运营中心趋势预聚合刷新失败")
-
-
-# ---------------------------------------------------------------------------
-# 读取
-# ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True, slots=True)

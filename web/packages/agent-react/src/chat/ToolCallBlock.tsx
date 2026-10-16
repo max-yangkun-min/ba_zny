@@ -48,11 +48,9 @@ function FilePathLink({ filePath, sessionId }: { filePath: string; sessionId?: s
     try {
       await openWorkspaceFile({ sessionId: resolvedSessionId, path: filePath, name: fileName })
     } catch {
-      // Silently fail -- file may not exist in sandbox
     }
   }
 
-  // 宿主不能预览工作区文件时只显示路径，不给一个点不动的按钮
   if (!openWorkspaceFile) {
     return <span className="min-w-0 truncate font-mono text-[hsl(var(--muted-foreground))]">{displayLabel}</span>
   }
@@ -209,12 +207,9 @@ export function ToolCallBlock({
   const currentSessionId = useCurrentChatSessionId()
   const resolvedSessionId = providedSessionId ?? currentSessionId ?? undefined
   const storedAnswerData = useSessionState(resolvedSessionId, (s) => s.askAnswers[toolCall.id])
-  // 会话运行状态取 AgentSession 的实时值(与旧列表里随事件更新的 status 同源)
   const liveSessionStatus = useSessionState(resolvedSessionId, (s) => s.status)
   const session = useSessionHandle(resolvedSessionId)
-  // 查看分享会话的人只读：不给作答入口（服务端也会拒绝）
   const isViewer = useSessionState(resolvedSessionId, (s) => s.viewerRole === "viewer")
-  // 没有外部作答回调时（开发者视图、侧栏里的提问卡）直接用会话作答
   const answerCallback = useMemo(
     () =>
       session && !isViewer
@@ -240,13 +235,9 @@ export function ToolCallBlock({
       ? false
       : (answered ?? (!!resolvedAnswerData && resolvedSessionStatus !== "waiting_for_input"))
   const resolvedOnAnswer = onAnswer ?? answerCallback
-  // 工作流运行:体验由 MessageList 里顶层常驻的「工作流运行块」承载(老 #1841 样式),
-  // 这里(执行过程折叠内)不再重复渲染原始工具调用。用原始 name——线上名是
-  // workflow__run(LLM 层双下划线拼接),formatToolName 认不出。
   if (isWorkflowRunToolName(toolCall.name)) {
     return null
   }
-  // Special rendering for AskUserQuestion
   if (normalizedName === "AskUserQuestion") {
     const askData =
       parseAskUserQuestion(typeof toolCall.result === "string" ? toolCall.result : null) ??
@@ -260,7 +251,6 @@ export function ToolCallBlock({
         (resolvedSessionStatus === "paused" || resolvedSessionStatus === "waiting_for_input"),
     })
     const canAnswer = questionState.awaitingAnswer && Boolean(resolvedOnAnswer)
-    // 提问工具优先走 askUserQuestion 渲染器；没配它时才回落到 toolCall 渲染器（后者拿不到作答回调）
     const customQuestion = askData
       ? customization?.renderers?.askUserQuestion?.({
           data: askData,
@@ -277,7 +267,6 @@ export function ToolCallBlock({
         : null
     if (customQuestion != null) return <>{customQuestion}</>
     if (customToolCall != null) return <>{customToolCall}</>
-    // Failed questions have no answer to collect. The developer view keeps the tool result.
     if (toolCall.status === "error") return null
     if (askData) {
       const questionBlock = (
@@ -351,7 +340,6 @@ export function ToolCallBlock({
 
   return (
     <div
-      // 子智能体（Agent）这一行是「派出去的任务」，跟普通工具行分开标注
       part={normalizedName === "Agent" ? "agent-loop" : "tool-row"}
       className={cn(
         normalizedName === "Agent" ? "blade-chat-agent-loop" : "blade-chat-tool-row",

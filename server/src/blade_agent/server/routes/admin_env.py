@@ -23,7 +23,6 @@ from .user_env import _validate_env
 
 router = APIRouter(prefix="/api/admin/env", tags=["admin-env"])
 
-# 平台 env 的只读视图，所有登录用户可读。和 admin 路由放一起，避免新建文件。
 readonly_router = APIRouter(prefix="/api/env", tags=["env"])
 
 

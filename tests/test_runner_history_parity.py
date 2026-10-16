@@ -155,9 +155,6 @@ def test_turns_locate_window_matches_python_handler(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     skills = tmp_path / "skills"
     user_id = "turns-parity-user"
-    # 一串联的根循环发言，保证投影里有多轮可以定位。
-    # 引用只属于用户发言：缺失/null 都投影为 null，显式 [] 保持为空列表。
-    # 同时在 assistant 原始消息放同名字段，确保两种实现都不会把它当作用户引用。
     asset_refs = [{"topic_id": "topic-parity", "path": "reports/季度总结.txt"}]
     entries = []
     parent = ""
@@ -198,13 +195,11 @@ def test_turns_locate_window_matches_python_handler(tmp_path: Path) -> None:
     assert len(turn_ids) >= 4
 
     repo_root = Path(__file__).resolve().parents[1]
-    # 定位到中间某一轮：窗口应包含它及其后的全部轮。
     anchor = turn_ids[1]
     cases = {
         "all": "",
         "page": "?limit=2",
         "locate": f"?from_entry_id={anchor}",
-        # limit 远小于窗口：定位窗口不吃 limit。
         "locate_ignores_limit": f"?limit=1&from_entry_id={anchor}",
     }
 
@@ -248,7 +243,6 @@ def test_turns_locate_window_matches_python_handler(tmp_path: Path) -> None:
         assert go_page == expected, f"{name}: Go 与 Python 响应不一致"
 
         if name == "locate":
-            # 锚点之后的全部轮都在窗口里，而不是只到 limit。
             assert [turn["turn_id"] for turn in go_page["turns"]] == turn_ids[1:]
             assert go_page["next_before"] == anchor
 
@@ -281,8 +275,6 @@ async def test_routed_context_raw_event_matches_history_projection(
         entries=_context_parity_entries(),
     )
 
-    # Keep the Python payload as a compatibility oracle for the generated
-    # fixture, then replace it with the response from the migrated Go handler.
     expected_history = await asyncio.to_thread(engine.get_messages, session_id)
     go_history_path = tmp_path / "go-messages.json"
     repo_root = Path(__file__).resolve().parents[1]

@@ -25,7 +25,6 @@ export function MapFrame({
     }
 
     const listener = (_event: MessageEvent) => {
-      // TODO: 后续支持地图 iframe 反向回传 host 事件。
     }
 
     window.addEventListener("message", listener)

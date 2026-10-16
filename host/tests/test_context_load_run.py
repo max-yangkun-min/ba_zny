@@ -263,7 +263,6 @@ def test_compacted_away_baseline_republishes_full_snapshot() -> None:
             "update_format": "diff",
         },
     }
-    # Visible slice no longer contains the folded entry; raw history still does.
     builder = _VisibleHistory([])
     prior = projector.prior_state(
         context_builder=builder, branch_tip=None, raw_entries=[entry]
@@ -317,8 +316,6 @@ def test_frozen_contexts_rebuild_present_values() -> None:
     assert isinstance(contexts[0].result, Present)
 
 
-
-
 @pytest.mark.process
 @pytest.mark.asyncio
 @pytest.mark.parametrize("empty", [False, True], ids=["present", "empty"])
@@ -351,8 +348,6 @@ async def test_continuation_reuses_frozen_contexts_without_loading(
     assert [entry["kind"] for entry in entries].count("context") == (0 if empty else 1)
     if not empty:
         assert next(entry for entry in entries if entry["kind"] == "context")["data"]["action"] == "published"
-
-
 
 
 @pytest.mark.parametrize("changed", [False, True], ids=["same-revision", "new-revision"])
@@ -415,7 +410,6 @@ async def test_failed_load_freezes_previous_value_for_compaction_recovery() -> N
             value=previous, content=previous.content, baseline_available=True, order=100,
         )}), system=_system(),
     )
-    # Compaction removed the visible entry. Recovery only has the frozen assembly.
     projection = ContextProjector().project(
         session_id="s1", context_builder=_VisibleHistory(),
         expected=assembly.contexts, branch_tip=None,

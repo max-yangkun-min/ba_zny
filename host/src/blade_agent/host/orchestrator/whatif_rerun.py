@@ -88,9 +88,6 @@ class WhatIfRerunService:
         txn.apply()
         return txn.prompt
 
-    # ------------------------------------------------------------------
-    # Step 1: logical deprecation of history entries
-    # ------------------------------------------------------------------
     def _mark_history_deprecated(
         self,
         session_id: str,
@@ -137,9 +134,6 @@ class WhatIfRerunService:
             return [item for item in result if isinstance(item, str)]
         return []
 
-    # ------------------------------------------------------------------
-    # Step 2: rename stale artifact directories
-    # ------------------------------------------------------------------
     def _rename_step_dirs_deprecated(
         self,
         session_id: str,
@@ -168,7 +162,6 @@ class WhatIfRerunService:
             if step_num < from_step:
                 continue
             target = entry.with_name(f"{entry.name}.deprecated_{ts}")
-            # Avoid clobbering on repeated reruns within the same second
             suffix = 0
             while target.exists():
                 suffix += 1
@@ -206,9 +199,6 @@ class WhatIfRerunService:
                 )
         return restored_any
 
-    # ------------------------------------------------------------------
-    # Step 3: compose the prompt
-    # ------------------------------------------------------------------
     @staticmethod
     def _compose_whatif_prompt(
         from_step: int,
@@ -230,9 +220,6 @@ class WhatIfRerunService:
                 lines.append(f"[步骤{step_num} · {label}]")
                 lines.append(str(snapshot))
         if user_text:
-            # 用显式标签分隔：前端解析 whatif prompt 时能准确定位 userText 起点，
-            # 不会被 snapshot 内部的 markdown 空行误导（markdown 段落之间就有空行，
-            # 不能用空行判边界）。
             lines.append("")
             lines.append("[用户输入]")
             lines.append(user_text)

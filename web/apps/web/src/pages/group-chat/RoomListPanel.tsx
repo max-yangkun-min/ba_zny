@@ -5,9 +5,6 @@ import { Loader2, Plus, Users } from "lucide-react"
 import { useState } from "react"
 import { useLocation } from "wouter"
 
-// ---------------------------------------------------------------------------
-// 左栏：房间列表
-// ---------------------------------------------------------------------------
 
 export function RoomListPanel({ currentRoomId }: { currentRoomId?: string }) {
   const [, navigate] = useLocation()
@@ -27,8 +24,6 @@ export function RoomListPanel({ currentRoomId }: { currentRoomId?: string }) {
   const rooms = data?.items ?? []
 
   return (
-    // 底色、边框、hover/active 都走 sidebar 那组 token，和 /chat 的侧栏是同一套；
-    // 写死颜色的话换主题时只有这一块不跟着变。
     <div className="flex h-full min-h-0 flex-col border-r border-sidebar-border bg-sidebar-bg text-sidebar-foreground">
       <div className="p-2">
         <form

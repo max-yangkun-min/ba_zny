@@ -91,9 +91,6 @@ class RemoteSolutionManifestError(RemoteSolutionError):
 
 
 def _service_token() -> str:
-    # 下载 blade-hub 私有 solution 用的 service token,值与 blade-os service token 同源
-    # (bh 服务端按 settings.blade_os_service_token 校验)。env 名保持历史 SKILL_REGISTRY_ /
-    # BLADE_OS_ 兼容存量部署——不引入 BLADE_HUB_SERVICE_TOKEN(bh 侧并不读这个名)。
     return (
         os.environ.get("SKILL_REGISTRY_SERVICE_TOKEN")
         or os.environ.get("BLADE_OS_SERVICE_TOKEN")
@@ -163,7 +160,7 @@ def _unpack_zip(data: bytes, dest: Path) -> None:
             continue
         target = (dest / rel).resolve()
         if dest.resolve() not in target.parents:
-            continue  # 防越界
+            continue
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(zf.read(info))
 
@@ -202,8 +199,6 @@ def ensure_solution_visible(
         raise RemoteSolutionError(f"查询 Solution 失败（HTTP {detail.status_code}）")
     if not viewer_token:
         raise SolutionNotVisibleError(f"找不到 Solution：{org}/{name}")
-    # ponytail: 已上线方案只能从全量列表里认；列表每项要读 solution.yaml，方案多了会慢，
-    # 届时让 Hub 详情接口直接认已上线方案即可去掉这段。
     offset, limit = 0, 200
     while True:
         try:
@@ -226,7 +221,6 @@ def ensure_solution_visible(
         if not isinstance(items, list):
             raise RemoteSolutionError("Blade Hub 返回的 Solution 列表格式不对")
         for item in items:
-            # Gitea 的 org / 仓库名不分大小写
             if (
                 isinstance(item, dict)
                 and str(item.get("org") or "").lower() == org.lower()
@@ -262,7 +256,6 @@ def download_and_unpack(
     url = (registry_url or normalized_registry_url()).rstrip("/")
     if not url:
         raise RemoteSolutionError("未配置 Blade Hub 服务地址，无法下载 Solution")
-    # 服务令牌能读任意私有方案：先用当前用户自己的凭证确认他看得到
     ensure_solution_visible(url, org, name, viewer_token=viewer_token)
     token = service_token if service_token is not None else _service_token()
     data = fetch_solution_archive(url, org, name, service_token=token)

@@ -52,9 +52,6 @@ class SessionExecutionRuntime(ExecutionRuntime):
         "_active_session",
         default=None,
     )
-    # 这里保留类级 ContextVar：当前架构下 Engine 只持有一个
-    # SessionExecutionRuntime 实例，工具执行链共享这一上下文语义。
-    # 如果后续需要在同一进程内并行挂多个独立 runtime，需要把它下沉为实例级状态。
 
     @contextmanager
     def activate_session(self, session_id: str):
@@ -87,7 +84,7 @@ class SessionExecutionRuntime(ExecutionRuntime):
         self._sandbox_max_pipe_capture_bytes = max(1, sandbox_max_pipe_capture_bytes)
         self._runtimes: dict[str, LocalExecutionRuntime] = {}
         self._session_locks: dict[str, threading.Lock] = {}
-        self._locks_guard = threading.Lock()  # protects _session_locks
+        self._locks_guard = threading.Lock()
         self._sandbox_agents_md_cache: dict[str, str] = {}
         self._sandbox_agents_md_inflight: dict[str, asyncio.Task[str | None]] = {}
         self._sandbox_agents_md_inflight_lock = asyncio.Lock()
@@ -112,8 +109,6 @@ class SessionExecutionRuntime(ExecutionRuntime):
         if runtime is not None:
             is_current = getattr(runtime.sandbox.provider, "binding_is_current", None)
             if callable(is_current) and not is_current():
-                # Existing operations retain their old runtime object/epoch.
-                # A new operation must resolve the current database binding.
                 stale = runtime
                 with self._lock_for(session_id):
                     if self._runtimes.get(session_id) is stale:
@@ -124,7 +119,6 @@ class SessionExecutionRuntime(ExecutionRuntime):
             return runtime
 
         with self._lock_for(session_id):
-            # Double-check after acquiring per-session lock
             runtime = self._runtimes.get(session_id)
             if runtime is not None:
                 return runtime
@@ -276,9 +270,6 @@ class SessionExecutionRuntime(ExecutionRuntime):
             return True
 
     async def sandbox_agents_md_for_session(self, session_id: str) -> str | None:
-        # 用 runtime_for_session 惰性创建（而非只读缓存的 get），否则新会话/后端重启
-        # 后的第一轮 prompt（最重要的一轮）会因 runtime 尚未创建而拿不到 AGENTS.md。
-        # Docker 的说明在服务启动期从未启动的镜像容器冷准备，聊天只读缓存。
         started = time.monotonic()
         runtime_started = time.monotonic()
         runtime = await asyncio.to_thread(self.runtime_for_session, session_id)
@@ -438,7 +429,6 @@ class SessionExecutionRuntime(ExecutionRuntime):
         self._remove_session_lock(session_id)
         if runtime is None:
             return
-        # Fire-and-forget sandbox cleanup if an event loop is running.
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
@@ -475,8 +465,6 @@ class SessionExecutionRuntime(ExecutionRuntime):
         except Exception:
             logger.warning("background has_running check failed", exc_info=True)
             return True
-        # Definite results still need their completion callback. Lost/cancelled
-        # notices survive on disk and can be read by a later runtime.
         try:
             return any(task.get("status") in WAKE_STATUSES for task in manager.take_agent_notifications())
         except Exception:
@@ -526,8 +514,6 @@ class SessionExecutionRuntime(ExecutionRuntime):
         if not session_id:
             raise ValueError("failed to resolve session_id from path")
         if session_id == "users" or session_id.startswith("persistent-"):
-            # 持久 session 的 workspace 是 user home 下的共享路径，第一段不是
-            # 真实 session_id。这里强行报错，强制调用方使用 activate_session()。
             raise ValueError(
                 "cannot resolve session_id from a persistent workspace path "
                 f"'{path}'; the caller must use activate_session() to provide "
@@ -668,8 +654,6 @@ class SessionExecutionRuntime(ExecutionRuntime):
         injections: dict[str, Any] | None = None,
         env: Mapping[str, str] | None = None,
     ) -> ToolResult:
-        # 优先通过 active session context 路由（session_id 驱动），
-        # 回退到 injections.session_dir 做路径解析（兼容旧路径）。
         active = self._active_session.get()
         if active is not None:
             return await self.runtime_for_session(active).run_skill_tool(

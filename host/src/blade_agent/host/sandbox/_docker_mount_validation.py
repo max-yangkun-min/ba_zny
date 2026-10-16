@@ -122,24 +122,18 @@ def persistent_container_mount_mismatch_detail(
                 actual,
                 mismatch.is_legacy_copy_only_skills,
             )
-    # Docker cannot remove a bind mount from an existing container. Containers
-    # created before appmirrord was removed must not keep exposing host apps.
     for destination, actual in mounts.items():
         if destination == "/opt/apps" or destination.startswith("/opt/apps/"):
             mismatches.append(PersistentMountMismatch(destination, "", actual))
             logger.info("持久沙盒容器仍有已下线的应用挂载: destination=%s", destination)
     if not mismatches:
         return None
-    # User HOME owns persistent data. Never let a simultaneous replaceable
-    # control/skills mismatch hide it and send the container down rebuild path.
     home_mismatch = next(
         (mismatch for mismatch in mismatches if mismatch.destination == CONTAINER_HOME),
         None,
     )
     if home_mismatch is not None:
         return home_mismatch
-    # A legacy skills directory is deferrable only when it is the sole drift.
-    # Never let it hide a simultaneous unsafe workspace/control mount change.
     return next(
         (mismatch for mismatch in mismatches if not mismatch.is_legacy_copy_only_skills),
         mismatches[0],

@@ -18,12 +18,8 @@ import (
 // is expected.
 const SPAFallbackPath = "/{spa_path...}"
 
-// indexPath is relative to the configured frontend directory. Only this file is
-// served from Go; every real asset keeps its current owner.
 const indexPath = "index.html"
 
-// The app shell must never be cached. A cached document pins the previous build
-// after an upgrade, and the hashed asset URLs inside it are then stale.
 const frontendHTMLCacheControl = "no-store"
 
 // FrontendHandler serves the application shell for unresolved deep links. Real
@@ -31,9 +27,6 @@ const frontendHTMLCacheControl = "no-store"
 // them from disk before this handler is ever reached.
 type FrontendHandler struct {
 	distDir string
-	// available is resolved once at assembly. A build appearing or disappearing
-	// later requires a restart, matching how the process treats its other
-	// on-disk inputs.
 	available bool
 }
 
@@ -86,21 +79,10 @@ func (h *FrontendHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Cache-Control", frontendHTMLCacheControl)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	// http.ServeContent answers If-Modified-Since from Last-Modified but has no
-	// ETag, while the Python FileResponse this replaces emitted one. A client
-	// that revalidates with If-None-Match would never be told 304 and would
-	// re-download the shell on every navigation, so set the same etag Starlette
-	// derived from the stat tuple.
 	w.Header().Set("ETag", fileETag(info))
-	// ServeContent owns Last-Modified, range handling and the conditional 304.
-	// Because the headers above are already on the ResponseWriter, a 304 keeps
-	// Cache-Control: no-store exactly like the Python response did.
 	http.ServeContent(w, r, indexPath, info.ModTime(), file)
 }
 
-// fileETag reproduces Starlette's etag format: the md5 of the name, mtime and
-// size, quoted, as 32 lowercase hex characters. Matching the format matters
-// because a client may hold an ETag from either implementation across a deploy.
 func fileETag(info os.FileInfo) string {
 	digest := md5.Sum([]byte(fmt.Sprintf("%s-%d-%d", indexPath, info.ModTime().UnixNano(), info.Size())))
 	return `"` + fmt.Sprintf("%x", digest) + `"`

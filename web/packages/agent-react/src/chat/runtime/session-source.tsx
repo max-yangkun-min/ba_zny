@@ -1,8 +1,3 @@
-/**
- * 聊天组件读会话状态的来源。组件只认 `AgentSession`，不关心实例由谁持有：
- * 内置 Web 用自己的会话登记表（含静态会话、保留区），SDK 的 ChatView / `<blade-chat>` / 插件
- * 用 `useAgentSession` 持有的那一个实例（`createSingleSessionSource`）。
- */
 import { type AgentSession, createInitialSessionState, type SessionState } from "@blade-hq/agent-client/internal"
 import {
   createContext,
@@ -48,7 +43,6 @@ export function useSessionSource(): SessionSource {
   return useContext(SessionSourceContext)
 }
 
-/** 由单个会话实例组成的来源（SDK 聊天界面用）。 */
 class SingleSessionSource implements SessionSource {
   private session: AgentSession | null = null
   private loading = false
@@ -82,7 +76,6 @@ class SingleSessionSource implements SessionSource {
     this.notify()
   }
 
-  /** 只认实时成功的根回路 update_plan：历史加载与断线补数不算「新揭示」。 */
   watchPlan(session: AgentSession): () => void {
     return session.on("toolResult", ({ toolCall, turn, source }) => {
       if (
@@ -141,7 +134,6 @@ export function useSessionState<T>(
   selector: (state: SessionState) => T,
 ): T {
   const session = useSessionHandle(sessionId)
-  // 调用方传的通常是内联函数（可能闭包了 props）：每次渲染取最新的，按「状态 + selector」缓存结果。
   const selectorRef = useRef(selector)
   selectorRef.current = selector
   const store = useMemo(() => {
@@ -153,7 +145,6 @@ export function useSessionState<T>(
       const current = selectorRef.current
       if (state !== lastState || current !== lastSelector) {
         const next = current(state)
-        // selector 换了但结果没变（常见：内联函数取同一个字段）时沿用旧值，避免多余渲染
         if (!(lastState !== null && Object.is(next, lastSelected))) lastSelected = next
         lastState = state
         lastSelector = current

@@ -36,7 +36,6 @@ describe("fixed reference candidate controller", () => {
     const listener = vi.fn()
     controller.observe(items, listener)
     expect(listener.mock.lastCall?.[0].loading[key]).toBe(true)
-    // Same shape test for all sources, with the appropriate fixed adapter result.
     slow.resolve(({ plugins: [plugin], topics: [topic], files: [file] }[key]) as never[])
     await vi.advanceTimersByTimeAsync(0)
     expect(listener.mock.lastCall?.[0].items).toEqual([plugin, topic, file])
@@ -83,7 +82,6 @@ describe("fixed reference candidate controller", () => {
     expect(currentListener.mock.lastCall?.[0].items).toEqual([newPlugin, topic, file])
     expect(currentListener).toHaveBeenCalledTimes(1)
     expect(oldListener.mock.lastCall?.[0].items).toEqual([])
-    // Even stale render.onStart cannot attach to a newer request with the same text.
     controller.observe(oldItems, oldListener)
     expect(oldListener.mock.lastCall?.[0].items).toEqual([])
     controller.cancel()
@@ -130,7 +128,6 @@ describe("reference candidate hook lifecycle", () => {
     act(() => resetInputCaches(client))
     expect(listener.mock.lastCall?.[0].items).toEqual([])
     unmount()
-    // Exercise the exposed controller directly to prove the hook removed its reset subscription.
     const afterUnmount = await result.current.query("")
     result.current.observe(afterUnmount, listener)
     listener.mockClear()

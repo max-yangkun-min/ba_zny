@@ -10,7 +10,6 @@ import (
 	textunicode "golang.org/x/text/encoding/unicode"
 )
 
-// Match Python's read_file UTF-8 errors="replace" before hashing or editing.
 func decodeFileText(data []byte) string {
 	content, _ := textunicode.UTF8.NewDecoder().String(string(data))
 	return content

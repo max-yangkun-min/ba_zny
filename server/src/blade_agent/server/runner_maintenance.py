@@ -70,8 +70,6 @@ async def session_maintenance(payload: dict[str, Any], request: Request) -> dict
         if operation == "delete":
             if sid.startswith("ops-analytics-"):
                 from blade_agent.host.operations_analytics.runtime import prepare_session_delete
-                # Live settlement and startup both enter this callback under
-                # Go's writer. Recheck here so a duplicate never repeats cleanup.
                 session = await asyncio.to_thread(engine.get_session, sid)
                 if session is None:
                     return {"deleted": False}
@@ -98,8 +96,6 @@ async def session_maintenance(payload: dict[str, Any], request: Request) -> dict
             try:
                 return await engine._prepare_checkpoint_owned(sid, payload)
             except ValueError as error:
-                # Match the public checkout contract for an unknown node or
-                # invalid position; this is not a writer ownership conflict.
                 raise HTTPException(400, str(error)) from error
             except RuntimeError as error:
                 raise HTTPException(500, str(error)) from error
@@ -107,8 +103,6 @@ async def session_maintenance(payload: dict[str, Any], request: Request) -> dict
             await engine._finalize_checkpoint_owned(sid, payload.get("cleanup") or {})
             return {"ok": True}
         if operation == "purge":
-            # Only metadata for an already deleted session may be purged. The
-            # Go writer deletes history; Python never removes its lock inode.
             if await asyncio.to_thread(engine.get_session, sid) is not None:
                 raise ValueError("Session must be deleted before purge")
             await asyncio.to_thread(engine._purge_deleted_session_files, sid, None)

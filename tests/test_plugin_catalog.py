@@ -98,9 +98,6 @@ def catalog_for(tmp_path: Path, hub: Hub, *, max_downloads: int = 4) -> PluginCa
     )
 
 
-# ------------------------------------------------------------ 目录
-
-
 @pytest.mark.asyncio
 async def test_catalog_lists_installed_plugins_with_display_metadata(tmp_path):
     packages = {
@@ -171,7 +168,6 @@ async def test_cached_packages_are_never_downloaded_twice(tmp_path):
     assert sorted(hub.downloads) == ["crm-a", "crm-b"]
 
     await catalog.list_for_user("ba-user", token="pat")
-    # 已在本机缓存里的包不再下载。
     assert sorted(hub.downloads) == ["crm-a", "crm-b"]
 
 
@@ -198,9 +194,6 @@ async def test_inline_downloads_are_bounded(tmp_path):
 
     assert sorted(hub.downloads) == [f"p{i}" for i in range(6)]
     assert hub.peak <= 2
-
-
-# ------------------------------------------------------------ 图标
 
 
 @pytest.mark.asyncio

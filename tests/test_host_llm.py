@@ -1032,7 +1032,6 @@ def test_build_request_kwargs_off_uses_dialect_off_mode_not_the_level_map() -> N
         resolve_compat(profile.model, profile.api_base, profile.backend),
     )
 
-    # OpenRouter 只有 effort 一个旋钮，因此关 = effort none（即使映射表里没有 off）。
     assert request_options["extra_body"] == {"reasoning": {"effort": "none"}}
 
 
@@ -1750,8 +1749,6 @@ async def test_complete_streams_tool_call_argument_deltas(
                 name="Write",
                 arguments="{",
             ),
-            # Some compatible providers repeat the function name on later chunks.
-            # The semantic created callback must still fire only once per index.
             _fake_tool_chunk(name="Write", arguments='"file_path":"demo.py",'),
             _fake_tool_chunk(arguments='"content":"print(1)"}'),
             _fake_tool_chunk(arguments="", finish_reason="tool_calls"),
@@ -1857,7 +1854,6 @@ async def test_complete_consumes_dict_stream_without_model_construction(
             return FakeResponse()
 
         async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
-            # Slow cleanup must not enter the shared decode duration.
             monkeypatch.setattr(llm_client, "time", SimpleNamespace(monotonic=lambda: 999.0))
 
     class FakeStreamingResponse:

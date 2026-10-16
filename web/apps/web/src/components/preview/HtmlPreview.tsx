@@ -15,9 +15,7 @@ interface Props {
   content: string
   revision?: number
   bridgeSessionId?: string
-  /** Real workspace path eligible for loading through the active session's /serve endpoint. */
   filePath?: string
-  /** Stable file identity used by element-selection context even when content is only in memory. */
   fileKey?: string
   title?: string
   onOpenApplicationPreview?: () => void
@@ -50,7 +48,6 @@ function isHtmlSelectionMessage(value: unknown): value is {
 }
 
 function buildServeUrl(sessionId: string, filePath: string): string {
-  // Proxies must not collapse an absolute path's leading slash.
   const segments = filePath.split("/").map((s) => encodeURIComponent(s)).join("/").replace(/^\//, "%2F")
   return getAuthedUrl(`/api/sessions/${sessionId}/serve/${segments}`)
 }

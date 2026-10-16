@@ -1,4 +1,3 @@
-/** Socket.IO 握手使用的 SDK 身份。Server 只校验 1.1.1 这次破坏性变更。 */
 
 declare const __BLADE_SDK_VERSION__: string | undefined
 

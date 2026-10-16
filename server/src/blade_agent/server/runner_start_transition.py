@@ -50,8 +50,6 @@ def preview_start_transition(
                 "kind": "mark_deprecated", "entry_ids": entry_ids,
                 "reason": "whatif_rerun",
             })
-        # Directory renames are performed by the same Go owner, after all
-        # admission checks. No caller-provided filesystem paths cross the API.
         result["whatif"] = {"from_step": from_step}
     return result
 

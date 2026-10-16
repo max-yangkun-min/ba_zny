@@ -9,7 +9,6 @@ import { queryKeys } from "@/lib/query-keys"
 import { useSkillLibraryStore } from "./skill-library-store"
 import { invalidateSolutionSkillLists } from "./solution-skill-list"
 
-// ===== Tab 4: BladeHub =====
 
 type BladeHubSkill = {
   id: string
@@ -22,7 +21,6 @@ export function SolutionBladeHubTab({ sessionId }: { sessionId: string }) {
   const hubUrl = usePlatformServiceUrl("hub")
   const [searchQuery, setSearchQuery] = useState("")
   const [importing, setImporting] = useState<string | null>(null)
-  // 切到其他 tab 时 BladeHubTab 会卸载，importedSkills 必须放在 store 里才能跨 tab 保留
   const importedSkills = useSkillLibraryStore(
     (s) => s.importedSkillsBySession[sessionId],
   )
@@ -32,24 +30,17 @@ export function SolutionBladeHubTab({ sessionId }: { sessionId: string }) {
   const queryClient = useQueryClient()
   const { confirm, dialog } = useConfirmDialog()
 
-  // 打开 Tab 就加载用户**已安装**的 skill（跟主页 SkillStatusBar 的数据源一致）。
-  // 不展示 hub 上所有 skill——用户没 star/install 的不能直接拿来用。
-  // 用 SDK 的 skillsApi.listInstalledRegistrySkills 跟其他地方保持一致；
-  // 后端透传 skill_registry 的 /api/me/skills（已 star 列表）。
   const { data: allSkills, isLoading, error, refetch } = useQuery({
     queryKey: queryKeys.skills.bladehubInstalled,
     queryFn: skillsApi.listInstalledRegistrySkills,
     staleTime: 30_000,
   })
 
-  // 转成展示用的轻量结构
   const displaySkills = useMemo<BladeHubSkill[]>(() => {
     return (allSkills || []).map((s) => {
       const id = s.id || s.name || ""
       return {
         id,
-        // 必须用 display_name（中文名），跟 BladeHub (skill_registry) 列表一致；
-        // 退到 name（拼音 slug）只在老版本 bh 不返回 display_name 时生效。
         name: s.display_name || s.name || id,
         description: s.description || "",
         org: s.org_display_name || (id.includes("/") ? id.split("/")[0] : "local"),
@@ -57,7 +48,6 @@ export function SolutionBladeHubTab({ sessionId }: { sessionId: string }) {
     })
   }, [allSkills])
 
-  // 搜索框当作客户端过滤
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
     if (!q) return displaySkills
@@ -71,7 +61,6 @@ export function SolutionBladeHubTab({ sessionId }: { sessionId: string }) {
   }, [displaySkills, searchQuery])
 
   const handleImport = async (skill: BladeHubSkill) => {
-    // 二次确认：避免误点导致覆盖 solution_name/skills/ 下同名目录
     const ok = await confirm({
       title: `确定把「${skill.name}」从 BladeHub 导入到当前 Solution 的 solution_name/skills/ 吗？`,
       description: (
@@ -144,7 +133,6 @@ export function SolutionBladeHubTab({ sessionId }: { sessionId: string }) {
   return (
     <div className="p-3">
       {dialog}
-      {/* 搜索 + 刷新 */}
       <div className="mb-3 flex gap-2">
         <div className="relative flex-1">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" size={14} />
@@ -166,7 +154,6 @@ export function SolutionBladeHubTab({ sessionId }: { sessionId: string }) {
         </button>
       </div>
 
-      {/* 加载 / 错误 / 列表 */}
       {isLoading ? (
         <div className="flex items-center justify-center p-8">
           <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />

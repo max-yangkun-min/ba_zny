@@ -140,7 +140,6 @@ describe("resolveThinkingOffPresentation", () => {
   it("offers off for effort-only dialects but warns thinking may still appear", () => {
     const off = resolveThinkingOffPresentation("effort_none")
 
-    // 关键区别：开关可选，但必须告诉管理员它不是真正的关闭。
     expect(off.selectable).toBe(true)
     expect(off.notice).toContain("仍可能输出思考内容")
     expect(off.requestSummary).toBe("effort: none")

@@ -65,16 +65,11 @@ export function SoftwareFactoryTemplateCenter({
     sessionId: string
     projectId: number
   } | null>(null)
-  // 置顶的项目排在最前，其余按最近更新排。
   const recentProjects = [...projects].sort((a, b) => {
     if (a.is_favorite !== b.is_favorite) return a.is_favorite ? -1 : 1
     return Date.parse(b.updated_at || b.created_at) - Date.parse(a.updated_at || a.created_at)
   })
 
-  // 首页输入框的第一句需求直接建项目，和通用首页「应用开发」模式走同一个接口：
-  // 服务端建空名项目、关联会话、起首轮，项目名随后由标题生成补上。只建普通会话的
-  // 老做法会把对话留在草稿态，而 Role Prompt 又告诉智能体「平台已经建好项目」，
-  // 于是建不建项目全看它当轮的自由发挥（#2419）。
   const ensureFactoryProject = useCallback(
     async (
       draftText: string,
@@ -98,11 +93,8 @@ export function SoftwareFactoryTemplateCenter({
       )
       const sessionId = project.initialization_session_id
       if (!sessionId) throw new Error("项目对话创建失败")
-      // 项目和首轮已经在服务端起来了，先记下目标：后面哪一步出错、用户重试时都要
-      // 落回这个项目，不能再建一个空项目。
       const target = { sessionId, projectId: project.id }
       preparedTargetRef.current = target
-      // 首轮由服务端起，历史到达前项目页要显示初始化进度而不是空状态。
       registerInitializingFactorySession(sessionId, {
         intent: "",
         biz_role_id: "default",
@@ -122,12 +114,9 @@ export function SoftwareFactoryTemplateCenter({
             .join("\n")
       try {
         const prepared = preparedTargetRef.current
-        // 上传附件时输入框已经先建好了项目，这里必须发往同一个会话；对不上就停下来，
-        // 不要再建一个项目。
         if (options?.targetSessionId && options.targetSessionId !== prepared?.sessionId) {
           throw new Error("会话准备失败")
         }
-        // 首轮需求已经随建项目请求交给服务端 bootstrap，这里不再发一遍。
         const target = prepared ?? (await ensureFactoryProject(plainText, options))
         await queryClient.invalidateQueries({ queryKey: queryKeys.agentBoard.projects })
         navigate(`/p/${target.projectId}/chat/${target.sessionId}`)
@@ -145,7 +134,6 @@ export function SoftwareFactoryTemplateCenter({
       options?: Pick<ChatSendOptions, "model" | "thinkingOverride" | "reasoningLevel">,
     ) => {
       const target = await ensureFactoryProject(draftText, options)
-      // 附件已经随建项目请求落进项目工作区，输入框不要再往会话里传一遍。
       return { sessionId: target.sessionId, pendingFilesHandled: true }
     },
     [ensureFactoryProject],
@@ -168,9 +156,6 @@ export function SoftwareFactoryTemplateCenter({
             <span className="h-1.5 w-1.5 rounded-full bg-primary" />
             由智能体驱动 · 描述即生成
           </div>
-          {/* 全产品唯一的衬线元素。字重固定 400——中文宋体一加粗，笔画交叉处
-              就糊成一团。字形由 scripts/build_serif_subset.py 按下面这句文案
-              生成，改文案必须重新跑，否则会安静地退回无衬线（有 --check 兜）。 */}
           <h1
             data-serif-title
             className="home-greeting-in swf-serif mt-4 text-[28px] font-normal leading-[1.15] text-foreground sm:mt-5 sm:text-[36px]"
@@ -201,8 +186,6 @@ export function SoftwareFactoryTemplateCenter({
         </div>
 
         <div className="mx-auto mt-4 flex max-w-[760px] flex-wrap justify-center gap-2 sm:mt-5 sm:gap-2.5">
-          {/* 文件夹和 Git 地址是同一件事的两种来源，弹窗里本来就有切换，
-              首页没必要摊成两个按钮跟提示词挤在一行。 */}
           <button
             type="button"
             onClick={() => setWorkspaceImportMode("cloud")}
@@ -383,12 +366,9 @@ export function SoftwareFactoryTemplateCenter({
 }
 
 function TemplateIllustration({ template }: { template: FactoryTemplate }) {
-  // 封面是模板自带的图片（manifest 的 media.cover），缺图时统一占位。
-  // 不再按标题关键词猜画风去拼假骨架——那是前端替模板编内容，猜错了也没人发现。
   return (
     <div className="factory-template-illustration relative flex h-[158px] items-center justify-center overflow-hidden border-b border-border bg-muted">
       {template.coverUrl ? (
-        // 截图顶部（应用名、导航、首屏）信息量最大，底部多是空白表格行——从顶部对齐裁剪。
         <img src={template.coverUrl} alt={`${template.title}封面`} className="absolute inset-0 h-full w-full object-cover object-top" />
       ) : (
         <LayoutTemplate size={28} strokeWidth={1.5} className="text-muted-foreground" aria-hidden />

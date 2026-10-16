@@ -25,8 +25,6 @@ SERVICE_NAME = os.environ.get("BLADE_OBSERVABILITY_SERVICE_NAME", "blade-agent")
 
 _registry = CollectorRegistry(auto_describe=True)
 
-# Go runner is the only producer of the historic chat/runtime metric families.
-# Python observes replay events under distinct names.
 
 _chat_active = Gauge(
     "blade_agent_replay_chat_active",
@@ -118,9 +116,6 @@ _pyroscope_enabled = Gauge(
     "Whether Pyroscope continuous profiling was configured successfully.",
     registry=_registry,
 )
-# HTTP layer. The Go gateway measures the same requests at its own boundary, so
-# these two series differ by exactly the gateway's own overhead: comparing them
-# separates "Python is slow" from "the hop to Python is slow".
 _http_requests_total = Counter(
     "blade_agent_http_requests_total",
     "Total HTTP requests served by the Python server.",
@@ -134,42 +129,10 @@ _http_request_duration = Histogram(
     buckets=(0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60),
     registry=_registry,
 )
-# Per-endpoint latency. The route-family histogram above answers "which area is
-# slow" with 20 coarse buckets; this one answers "which interface is slow" by
-# labelling with the router's own path template (e.g.
-# /api/sessions/{session_id}/messages). It is additive: the family metric keeps
-# its old labels so existing dashboards and alerts do not change meaning.
-#
-# The label is the *template*, never the raw path. A raw path carries session
-# ids, project ids and file names, so every request would mint a new series and
-# the label space would grow without bound. Status is included because a slow
-# 4xx/5xx is a different problem from a slow 200 and operators need to split
-# them without a second metric.
-#
-# Buckets are deliberately coarser than the family histogram, and the number of
-# them is a hard budget rather than a tuning preference. The Go gateway refuses
-# any Python exposition larger than maxPythonMetricsBytes (8 MiB, see
-# ba/internal/metrics/python.go) and drops the *entire* worker body when it is
-# exceeded, so an over-sized metric here would silently remove every Python
-# metric from the scrape, not just its own. Each combination costs one line per
-# bucket plus _sum/_count/_created, and with ~601 method+template pairs times
-# the status values actually observed this adds up fast: at 14 buckets the
-# exposition measured 8.4 MiB and already exceeded the cap; the current seven
-# buckets measure about 5.7 MiB. If you add buckets or labels here, re-estimate
-# before merging; the failure is silent.
-#
-# The top finite bucket only needs to cover ordinary slow requests, because
-# long-lived transports (Socket.IO polling, SSE) are excluded before they reach
-# this metric, see http_metrics. A few seconds to tens of seconds is the range
-# that matters; do not add 60/120 buckets to chase connection lifetimes that are
-# deliberately not recorded.
 _http_endpoint_duration = Histogram(
     "blade_agent_http_endpoint_duration_seconds",
     "HTTP request duration in seconds by matched route template.",
     ["endpoint", "method", "status"],
-    # Local and upstream statuses on proxy routes each need their own series.
-    # Five finite bounds retain useful latency detail while keeping the full
-    # exposition below the gateway's scrape cap (see test_http_metrics).
     buckets=(0.025, 0.1, 0.5, 2, 10),
     registry=_registry,
 )
@@ -361,7 +324,6 @@ def observe_http_in_flight(delta: int) -> None:
     if delta >= 0:
         _http_in_flight.inc()
     else:
-        # 计数器不允许为负；并发归零后多余的 dec 只可能是重复释放。
         try:
             _http_in_flight.dec()
         except ValueError:

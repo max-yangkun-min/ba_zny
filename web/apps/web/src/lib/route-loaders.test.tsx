@@ -6,14 +6,6 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { Router } from "wouter"
 import { routeElements, type RouteLoader } from "./route-loaders"
 
-/**
- * 路由注册表把页面组件交给 wouter 的 `<Route component={...} />`，而 wouter 只往
- * `component` 上注入 `{ params }`（见 wouter 源码 `h_route`：`h(component, { params })`）。
- *
- * 页面组件**不能**声明顶层 `:param` 同名 prop——那样拿到的永远是 undefined。这个
- * 坑不会报错、也不会崩，只是页面渲染成"没选中"的空态：`/group-chat/<id>` 就是
- * 这样只显示出左栏和一句提示，看起来像点进去毫无反应。这里把契约钉住。
- */
 describe("路由注册表的 params 注入契约", () => {
   let container: HTMLDivElement
   let root: Root
@@ -55,7 +47,6 @@ describe("路由注册表的 params 注入契约", () => {
 
     const last = seen.at(-1)
     expect(last?.params?.roomId).toBe("room_eb76ba598f2b4b38")
-    // 反面：顶层 roomId 拿不到值。页面组件若声明这个 prop 就会渲染成空态。
     expect(last?.roomId).toBeUndefined()
   })
 })

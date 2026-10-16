@@ -1,19 +1,6 @@
-// ============================================================
-// 推荐依据面板（A10/A11/A20 对齐，2026-10-07）
-// ------------------------------------------------------------
-// 评分契约（只改展示，不改选股逻辑/权重/窗口/命中规则）：
-//  · 六维 = 技术面/筹码面/资金面/消息面/情绪面/板块面（与策略文档 20261007 六维一致）
-//  · 维度缺数据 → 显示「数据不足」，不计分、不兌底、不猜测
-//  · 总分只基于有效维度，并注明「基于 N/6 个有效维度」
-//  · 删除旧五项固定模板（SCORE_RULES）与关键词兌底（has("板块")?18:12 等）、
-//    风险缺失给满分（risk: 10-...）的旧逻辑——全部不再存在
-//  · gap_prob 是【规则引擎估计概率】，不是总分；显示时统一标注
-//    「规则估计，未经回测校准」
-// ============================================================
 
 import type { GapPick } from "../types";
 
-/** 六维契约（与策略文档六维一致；Skill 库等引用同一份） */
 export const SIX_DIM_CONTRACT: Array<{ key: string; name: string; desc: string }> = [
   { key: "tech",      name: "技术面", desc: "趋势与价格结构（均线、位置、形态）。" },
   { key: "chip",      name: "筹码面", desc: "筹码分布与套牢/获利结构。" },
@@ -23,7 +10,6 @@ export const SIX_DIM_CONTRACT: Array<{ key: string; name: string; desc: string }
   { key: "sector",    name: "板块面", desc: "所属板块强度、资金同步与轮动位置。" },
 ];
 
-/** 从六维数据取单维分数；缺数据返回 null（不计分，显示数据不足） */
 function dimScore(pick: GapPick, key: string): { score: number | null; hits: string[] } {
   const d = (pick.six_dim ?? {})[key];
   if (!d || typeof d.score !== "number" || !isFinite(d.score)) {
@@ -40,7 +26,6 @@ export interface DimRow {
   hits: string[];
 }
 
-/** 六维行（全部维度都返回；缺数据的 score=null） */
 export function buildSixDimRows(pick: GapPick): { rows: DimRow[]; validCount: number; total: number | null } {
   const rows = SIX_DIM_CONTRACT.map((c) => {
     const { score, hits } = dimScore(pick, c.key);
@@ -54,10 +39,8 @@ export function buildSixDimRows(pick: GapPick): { rows: DimRow[]; validCount: nu
   };
 }
 
-/** 兼容旧调用点（Skills.tsx 引用 SIX_DIM 契约名）；语义=六维契约 */
 export const SCORE_RULES = SIX_DIM_CONTRACT;
 
-/** A20：生成评分冻结快照（分析保存时调用一次；复盘只读，不重算） */
 export function buildScoreSnapshot(pick: GapPick): NonNullable<GapPick["score_snapshot"]> {
   const dims: Record<string, number | null> = {};
   let valid = 0;
@@ -79,7 +62,6 @@ export function buildScoreSnapshot(pick: GapPick): NonNullable<GapPick["score_sn
   };
 }
 
-/** 推荐依据面板 */
 export default function PickDetail({ pick, onAskAI }: { pick: GapPick | null; onAskAI?: () => void }) {
   if (!pick) {
     return (
@@ -94,7 +76,6 @@ export default function PickDetail({ pick, onAskAI }: { pick: GapPick | null; on
 
   return (
     <div className="card">
-      {/* 头部 */}
       <div className="px-6 py-4 border-b border-line flex items-center justify-between">
         <h2 className="sec-title">推荐依据</h2>
         <span className="text-2xs text-ink-400 border border-line rounded px-2 py-0.5">
@@ -102,7 +83,6 @@ export default function PickDetail({ pick, onAskAI }: { pick: GapPick | null; on
         </span>
       </div>
 
-      {/* 股票 + 概率（A20：概率标注口径，绝不冒充总分） */}
       <div className="px-6 py-5 border-b border-line flex items-start justify-between gap-4">
         <div className="min-w-0">
           <div className="text-xl font-semibold text-ink-900">{pick.name}</div>
@@ -122,7 +102,6 @@ export default function PickDetail({ pick, onAskAI }: { pick: GapPick | null; on
       <div className="px-6 py-3 text-xs text-ink-500">数据来源：{pick.data_source || "数据不足"} · 源时间：{pick.data_time || "—"}
         {(pick.membership_sources || []).map((m, i) => <div key={i}>成分来源：{m.source}{m.coverage_note ? `；${m.coverage_note}` : ""} · 名单源时间：{m.source_time || "未提供"}（采集时间：{m.checked_at ? new Date(m.checked_at * 1000).toLocaleString("zh-CN") : "—"}）</div>)}
       </div>
-      {/* 六维逐条展示（A10/A11：缺失=数据不足不计分） */}
       <div className="divide-y divide-line">
         {rows.map((r, i) => (
           <div key={r.key} className="px-6 py-4">
@@ -160,7 +139,6 @@ export default function PickDetail({ pick, onAskAI }: { pick: GapPick | null; on
         ))}
       </div>
 
-      {/* 总分（A10：只基于有效维度，注明数量） */}
       <div className="px-6 py-4 bg-brand-soft border-t border-line">
         {total !== null ? (
           <div className="text-xs text-bull leading-relaxed">

@@ -43,18 +43,16 @@ def test_snapshot_then_restore_round_trips(tmp_path: Path) -> None:
 def test_snapshot_dedup_writes_one_new_blob(tmp_path: Path) -> None:
     src, root, store = _make(tmp_path)
     store.snapshot(src, "k0")
-    assert _blob_count(root) == 2  # SKILL.md(v1) + tools.py
+    assert _blob_count(root) == 2
 
     (src / "SKILL.md").write_text("v2", encoding="utf-8")
     store.snapshot(src, "k1")
-    assert _blob_count(root) == 3  # only the new v1->v2 content is added
+    assert _blob_count(root) == 3
 
 
 def test_snapshot_is_write_once_per_key(tmp_path: Path) -> None:
     src, _root, store = _make(tmp_path)
     assert store.snapshot(src, "k0") is True
-    # A key (= conversation tip) is immutable: re-snapshotting with DIFFERENT
-    # content must not overwrite it, so the historical record stays intact.
     (src / "SKILL.md").write_text("v2", encoding="utf-8")
     assert store.snapshot(src, "k0") is False
     store.restore(src, ["k0"])
@@ -62,8 +60,6 @@ def test_snapshot_is_write_once_per_key(tmp_path: Path) -> None:
 
 
 def test_overwrite_recaptures_changed_files_under_same_key(tmp_path: Path) -> None:
-    # The turn-start trigger uses overwrite=True so a manual edit between turns
-    # (same tip) is captured rather than skipped by write-once.
     src, _root, store = _make(tmp_path)
     store.snapshot(src, "k0")
     (src / "SKILL.md").write_text("edited-between-turns", encoding="utf-8")
@@ -83,7 +79,7 @@ def test_restore_deletes_files_created_after_snapshot(tmp_path: Path) -> None:
 
     assert store.restore(src, ["k0"]) is True
     assert not (src / "extra.txt").exists()
-    assert not (src / "newdir").exists()  # emptied dir is pruned
+    assert not (src / "newdir").exists()
 
 
 def test_restore_recreates_deleted_file(tmp_path: Path) -> None:
@@ -98,7 +94,6 @@ def test_restore_recreates_deleted_file(tmp_path: Path) -> None:
 def test_restore_walks_to_nearest_ancestor(tmp_path: Path) -> None:
     src, _root, store = _make(tmp_path)
     store.snapshot(src, "present")
-    # First key is missing -> falls through to the present one.
     assert store.restore(src, ["missing-1", "missing-2", "present"]) is True
 
 
@@ -110,21 +105,18 @@ def test_restore_returns_false_when_no_manifest(tmp_path: Path) -> None:
 def test_restore_raises_on_missing_blob_without_mutating(tmp_path: Path) -> None:
     src, root, store = _make(tmp_path)
     store.snapshot(src, "k0")
-    # Corrupt the store: drop a blob the manifest references.
     blob = next((root / "blobs").iterdir())
     blob.unlink()
     (src / "SKILL.md").write_text("dirty", encoding="utf-8")
 
     with pytest.raises(FileSnapshotCorruptError):
         store.restore(src, ["k0"])
-    # Validation happens before any deletion → skill_data is left untouched.
     assert (src / "SKILL.md").read_text(encoding="utf-8") == "dirty"
 
 
 def test_restore_replaces_dir_where_file_is_wanted(tmp_path: Path) -> None:
     src, _root, store = _make(tmp_path)
     store.snapshot(src, "k0")
-    # SKILL.md becomes a directory before restore.
     (src / "SKILL.md").unlink()
     (src / "SKILL.md").mkdir()
     (src / "SKILL.md" / "inner.txt").write_text("x", encoding="utf-8")
@@ -135,8 +127,6 @@ def test_restore_replaces_dir_where_file_is_wanted(tmp_path: Path) -> None:
 
 
 def test_empty_directory_survives_restore(tmp_path: Path) -> None:
-    # Skill scaffold dirs (e.g. resource/agent) start empty; a restore must not
-    # delete them just because they hold no files.
     src, _root, store = _make(tmp_path)
     (src / "resource" / "agent").mkdir(parents=True)
     (src / "resource" / "tool").mkdir()
@@ -155,10 +145,8 @@ def test_pycache_and_pyc_are_excluded(tmp_path: Path) -> None:
     (src / "stray.pyc").write_bytes(b"\x00\x01")
 
     assert store.snapshot(src, "k0") is True
-    # Only SKILL.md + sub/tools.py get blobs; the .pyc files are skipped.
     assert _blob_count(root) == 2
 
-    # Restore leaves the ignored build junk untouched (not deleted).
     assert store.restore(src, ["k0"]) is True
     assert (src / "__pycache__" / "tools.cpython-312.pyc").exists()
     assert (src / "stray.pyc").exists()
@@ -177,21 +165,20 @@ def test_executable_bit_preserved_on_restore(tmp_path: Path) -> None:
     assert store.restore(src, ["k0"]) is True
     restored = src / "scripts" / "run.sh"
     assert restored.read_text(encoding="utf-8") == "#!/bin/sh\necho hi\n"
-    assert restored.stat().st_mode & 0o111  # +x restored (not lost to the temp-file copy)
+    assert restored.stat().st_mode & 0o111
 
 
 def test_executable_bit_cleared_on_restore_when_checkpoint_not_executable(tmp_path: Path) -> None:
-    src, _root, store = _make(tmp_path)  # SKILL.md is non-executable here
+    src, _root, store = _make(tmp_path)
     store.snapshot(src, "k0")
-    (src / "SKILL.md").chmod(0o755)  # later turn adds +x, content unchanged
+    (src / "SKILL.md").chmod(0o755)
     assert store.restore(src, ["k0"]) is True
-    assert not ((src / "SKILL.md").stat().st_mode & 0o111)  # +x faithfully cleared
+    assert not ((src / "SKILL.md").stat().st_mode & 0o111)
 
 
 def test_restore_refuses_symlinked_root(tmp_path: Path) -> None:
     src, _root, store = _make(tmp_path)
     store.snapshot(src, "k0")
-    # Replace skill_data with a symlink pointing outside the workspace.
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "victim.txt").write_text("keep", encoding="utf-8")
@@ -200,17 +187,16 @@ def test_restore_refuses_symlinked_root(tmp_path: Path) -> None:
 
     with pytest.raises(FileSnapshotCorruptError):
         store.restore(src, ["k0"])
-    # The link target must be left completely untouched.
     assert (outside / "victim.txt").read_text(encoding="utf-8") == "keep"
 
 
 def test_missing_source_dir_snapshots_empty_and_restore_empties(tmp_path: Path) -> None:
     src, _root, store = _make(tmp_path)
     missing = tmp_path / "does_not_exist"
-    assert store.snapshot(missing, "empty") is True  # empty manifest written
+    assert store.snapshot(missing, "empty") is True
 
     assert store.restore(src, ["empty"]) is True
-    assert list(src.rglob("*")) == []  # reconciled to the empty snapshot
+    assert list(src.rglob("*")) == []
 
 
 def test_generated_trees_are_pruned_before_descent(
@@ -235,8 +221,6 @@ def test_generated_trees_are_pruned_before_descent(
     assert store.snapshot(src, "k0") is True
     assert _blob_count(root) == 2
 
-    # Ignored build/dependency data is outside checkpoint ownership and survives
-    # restore untouched.
     assert store.restore(src, ["k0"]) is True
     assert (src / "node_modules" / "deep" / "large.js").exists()
 
@@ -273,8 +257,6 @@ def test_ancestor_stats_skip_hashing_and_reuse_manifest_storage(
         return real_ingest(path)
 
     monkeypatch.setattr(store, "_ingest_blob", counting_ingest)
-    # This test isolates the known-stable fast path. Racy signatures are covered
-    # separately below.
     with monkeypatch.context() as stable_stats:
         stable_stats.setattr(
             file_snapshots, "_stat_signature_is_reusable", lambda *_args: True
@@ -401,7 +383,7 @@ def test_parallel_ingest_failure_does_not_publish_manifest_or_leave_temps(
     with pytest.raises(OSError, match="simulated fsync failure"):
         store.snapshot(src, "k1", base_keys=["k0"])
 
-    assert len(calls) == 2  # every submitted worker settled before cleanup
+    assert len(calls) == 2
     assert not (root / "manifests" / "k1.json").exists()
     assert list((root / "blobs").glob(".*.tmp")) == []
 

@@ -72,7 +72,6 @@ interface AssistantTiming {
 const DEFAULT_HISTORY_TURNS = 12
 const DEFAULT_MAX_TOOL_ROUNDS = 4
 
-/** 补 id 用的序号。全局递增即可，只要同一段对话里不重复。 */
 let syntheticIdSeq = 0
 
 /**
@@ -92,9 +91,7 @@ export function useLlmChat(options: LlmChatOptions): UseLlmChatResult {
   const abortRef = useRef<AbortController | null>(null)
   const activeStartedAtRef = useRef<number | null>(null)
   const assistantTimingsRef = useRef(new WeakMap<OpenAiMessage, AssistantTiming>())
-  // reset 会把对话清空；正在跑的那轮不能事后再往里补消息
   const generationRef = useRef(0)
-  // 用 ref 读：send 不该因为消息或配置变化而换引用，否则宿主的 useEffect 会连环重跑
   const historyRef = useRef<OpenAiMessage[]>([])
   const optionsRef = useRef(options)
   optionsRef.current = options
@@ -147,7 +144,6 @@ export function useLlmChat(options: LlmChatOptions): UseLlmChatResult {
     setStreamingText("")
     setStreamingCalls([])
     commit({ role: "user", content })
-    // 停止时要把已经吐出来的部分留在对话里，所以本地也累一份——state 在闭包里读不到
     let partial = ""
 
     const controller = new AbortController()
@@ -176,10 +172,6 @@ export function useLlmChat(options: LlmChatOptions): UseLlmChatResult {
           finishTiming(assistantTiming)
           return true
         }
-        // 提交过的 assistant 带着 tool_calls，就必须有对应的 role:"tool" 回复，
-        // 否则下一轮请求里是一组没人应答的工具调用，严格的 OpenAI 兼容服务直接 400，
-        // 这段对话从此就废了。提前收尾时补上说明，让模型知道没执行。
-        // 没执行成功的要标成失败，否则界面给个绿勾，等于骗人说查过了
         const bail = (reason: string) => {
           for (const call of result.toolCalls) {
             commit({ role: "tool", tool_call_id: call.id, content: JSON.stringify({ error: reason }) })
@@ -208,7 +200,6 @@ export function useLlmChat(options: LlmChatOptions): UseLlmChatResult {
             })
             output = typeof value === "string" ? value : JSON.stringify(value ?? null)
           } catch (err) {
-            // 执行失败也要回喂给模型，让它自己决定换个方式还是告诉用户
             output = JSON.stringify({ error: err instanceof Error ? err.message : String(err) })
             setFailedToolIds((prev) => [...prev, call.id])
           }
@@ -220,10 +211,7 @@ export function useLlmChat(options: LlmChatOptions): UseLlmChatResult {
       setStreamingText(null)
       setStreamingCalls([])
       if (controller.signal.aborted) {
-        // reset 也走 abort，但它是"把这段对话清空"，不能再往里补消息
         if (generation !== generationRef.current) return false
-        // 保留已经看到的内容：清成"（已停止）"等于把用户刚读到的答案抹掉，
-        // 下一轮的上下文也跟着丢了
         const timing = commitAssistant({
           role: "assistant",
           content: partial ? `${partial}（已停止）` : "（已停止）",
@@ -232,8 +220,6 @@ export function useLlmChat(options: LlmChatOptions): UseLlmChatResult {
         finishTiming(timing)
         return false
       }
-      // 和"停止"一样保留已经吐出来的部分：网关在流中途下发 error（限流、上游断连）
-      // 时把半屏答案抹掉，用户刚读的内容没了，重试时模型也看不到这段上下文
       if (partial && generation === generationRef.current) {
         const timing = commitAssistant({ role: "assistant", content: partial })
         timing.status = "failed"
@@ -272,7 +258,6 @@ interface StreamResult {
   toolCalls: OpenAiToolCall[]
 }
 
-/** 发一次请求并消费流；返回这一轮模型给出的完整内容与工具调用。 */
 async function streamOnce(
   options: LlmChatOptions,
   history: OpenAiMessage[],
@@ -341,7 +326,6 @@ async function streamOnce(
     }
     if (chunk.toolCallDeltas) {
       for (const delta of chunk.toolCallDeltas) {
-        // 工具调用按 index 分片下发：id 与函数名通常只在第一片，参数逐片拼
         const index = delta.index ?? 0
         const existing = calls[index] ?? { id: "", type: "function" as const, function: { name: "", arguments: "" } }
         calls[index] = {
@@ -358,12 +342,7 @@ async function streamOnce(
   }
   const normalized = calls
     .filter(Boolean)
-    // 流里会出现只有 arguments、没有函数名的分片；累积后如果仍然没名字，说明它不是
-    // 一次真的调用（网关分片的产物）。留着会让宿主的 onToolCall 收到空名字，
-    // 只能抛"没有这个函数"，整轮就废了。
     .filter((call) => call.function.name)
-    // 有的实现不给 id，补一个，否则回喂时对不上。序号必须跨轮唯一：
-    // 每轮都从 call_0 开始的话，工具结果和失败标记会串到上一轮的卡片上。
     .map((call) => {
       if (call.id) return call
       syntheticIdSeq += 1
@@ -372,7 +351,6 @@ async function streamOnce(
   return { content, toolCalls: normalized }
 }
 
-/** 按轮数截断历史，但不能把工具消息与它所属的助手消息切散。 */
 function trimHistory(history: OpenAiMessage[], historyTurns: number): OpenAiMessage[] {
   const userIndexes = history.reduce<number[]>((acc, msg, i) => {
     if (msg.role === "user") acc.push(i)
@@ -393,7 +371,6 @@ async function describeHttpError(response: Response): Promise<string> {
           (typeof parsed.detail === "string" ? parsed.detail : undefined))
     if (message) return `模型服务返回 ${response.status}：${message}`
   } catch {
-    // 不是 JSON 就用原文
   }
   const snippet = raw.trim().slice(0, 120)
   return snippet ? `模型服务返回 ${response.status}：${snippet}` : `模型服务返回 ${response.status}`
@@ -409,10 +386,6 @@ interface StreamChunk {
   error?: string
 }
 
-/**
- * 读 OpenAI 的流式响应。事件之间用空行分隔，`data: [DONE]` 收尾。
- * 必须按 `\n\n` 缓冲——一个事件可能横跨两个网络分片，这是实测踩过的。
- */
 async function* readSse(
   stream: ReadableStream<Uint8Array>,
   signal: AbortSignal,
@@ -424,16 +397,10 @@ async function* readSse(
     while (!signal.aborted) {
       const { done, value } = await reader.read()
       if (done) {
-        // 不少兼容网关最后一个 data: 后面不补空行、也不发 [DONE]。不收尾解析的话，
-        // 回答的最后一段会静默丢失；丢的要是工具参数的最后一片，宿主拿到的就是
-        // 截断的 JSON。
         const tail = parseSse(buffer)
         if (tail && tail !== "done") yield tail
         break
       }
-      // SSE 规范允许 CRLF；只认 \n\n 的话，用 CRLF 的服务永远解析不出事件。
-      // 归一必须在拼接之后做：网络分片可能正好切在 \r 和 \n 中间，先替换再拼会
-      // 留下一个 \n\r\n，边界就再也认不出来了。
       buffer = `${buffer}${decoder.decode(value, { stream: true })}`.replace(/\r\n/g, "\n")
       let boundary = buffer.indexOf("\n\n")
       while (boundary !== -1) {
@@ -475,7 +442,6 @@ function parseSse(raw: string): StreamChunk | "done" | null {
   return { text: delta.content, toolCallDeltas: delta.tool_calls }
 }
 
-/** OpenAI 形状 → SDK 的 ChatMessage：工具结果并进对应的 tool_calls，不单独成条。 */
 function toChatMessages(
   history: OpenAiMessage[],
   streamingText: string | null,

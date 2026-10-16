@@ -18,8 +18,6 @@ func (r *runState) runToolBatch(answer llm.Message, argumentFailures map[string]
 	childStarted := make(map[string]time.Time)
 	pausedChild := false
 	for callIndex, call := range answer.ToolCalls {
-		// Only adjacent forks run together. Earlier tool results must be in
-		// the history summary supplied to a later fork.
 		if pause == nil && terminal == nil && r.spec.ToolNames[call.Function.Name] == "fork:Agent" &&
 			(callIndex == 0 || r.spec.ToolNames[answer.ToolCalls[callIndex-1].Function.Name] != "fork:Agent") {
 			var children sync.WaitGroup

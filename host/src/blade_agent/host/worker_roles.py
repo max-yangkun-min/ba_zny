@@ -54,24 +54,11 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-# Set to "1" by the entrypoint on the daemon worker only.
 _DAEMON_WORKER_ENV = "BLADE_AGENT_IS_DAEMON_WORKER"
 
-# How long a non-owner waits for the owner's marker before preparing the shared
-# path itself. The owner starts first, so in practice the marker appears within
-# the ordinary startup time; this is a backstop, not a normal path.
-#
-# Must stay well below the entrypoint's readiness window, which is 120 polls of
-# 0.5s -- 60 seconds -- before it kills every child and restarts the container.
-# The wait happens synchronously during startup, so a worker that has not bound
-# its port by then is killed long before this timeout could fire, and the
-# fallback below would never run. Two preparations run in sequence, so the
-# budget covers both.
 DEFAULT_WAIT_SECONDS = 20.0
 _POLL_SECONDS = 0.2
 
-# Signals "the tree could not be read right now"; never equal to a real digest
-# or to the empty value used when no fingerprint was requested.
 _UNREADABLE_FINGERPRINT = "unreadable"
 
 
@@ -150,10 +137,6 @@ def _fingerprint_tree(root: Path) -> str:
             try:
                 body = path.read_bytes()
             except OSError:
-                # A concurrent republish is mid-swap. Return a sentinel rather
-                # than an empty string: "" also encodes "no fingerprint
-                # requested", and two readers sharing that value would take a
-                # half-read tree for a match and return early.
                 return _UNREADABLE_FINGERPRINT
             digest.update(path.relative_to(root).as_posix().encode("utf-8"))
             digest.update(b"\0")
@@ -261,8 +244,6 @@ def prepare_once(
         )
         return result
 
-    # A peer already prepared this in an earlier generation and the content
-    # still matches, so there is nothing to wait for.
     existing = _read_marker(marker)
     if existing is not None and _marker_satisfies(existing, fingerprint_of):
         return _result_from_marker(existing)
@@ -274,9 +255,6 @@ def prepare_once(
             return _result_from_marker(payload)
         time.sleep(_POLL_SECONDS)
 
-    # The owner is unreachable or slow. Preparing here risks the same collision
-    # this module exists to prevent, but a worker that cannot serve is worse
-    # than one that races a peer, so the timeout falls back to doing the work.
     logger.warning(
         "single-point preparation %r was not published within %.0fs; "
         "preparing it in this worker instead",

@@ -68,8 +68,6 @@ func TestPathInfoCanonicalMutationTargets(t *testing.T) {
 			if info.CanonicalPath != want || info.Exists != exists {
 				t.Fatalf("info=%v want path %q exists %v", info, want, exists)
 			}
-			// Missing parent links cannot be created by MkdirAll; identity lookup itself
-			// must still report their target without claiming the file exists.
 			if kind != "dangling parent" {
 				raw, _ = json.Marshal(writeFileParams{Path: alias, AgentAccess: true, ContentBase64: base64.StdEncoding.EncodeToString([]byte("new"))})
 				written := s.dispatch(request{Method: "write_file", Params: raw})

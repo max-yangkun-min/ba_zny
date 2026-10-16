@@ -330,14 +330,12 @@ describe("AgentSession projected paging", () => {
     await session._bootstrap()
 
     await expect(session.locateEntry("target")).resolves.toBe(true)
-    // 定位要能被中止（用户改选下一条时），所以请求带上了 AbortSignal。
     expect(fetch).toHaveBeenLastCalledWith(
       "s1",
       { fromEntryId: "target" },
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
     )
     expect(session.getState().turns.map((item) => item.turn_id)).toEqual(["target", "live"])
-    // 窗口首条就是目标：继续往上滚时接着它的 before 游标翻更早的页。
     expect(session.getState().nextBefore).toBe("target")
 
     // 定位在途（请求已经发出）时 timeline 被重写：这份响应属于旧时间线，
@@ -369,15 +367,12 @@ describe("AgentSession projected paging", () => {
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
     const signal = (fetch.mock.calls[1]?.[2] as RequestInit | undefined)?.signal
     expect(signal?.aborted).toBe(false)
-    // 用户改选了另一条发言（哪怕它已经加载、不需要请求）：先前的定位不该再落地，
-    // 也不该继续占着替换队列——排队中的新一次不然要等它跑完。
     session.cancelPendingLocate()
     expect(signal?.aborted).toBe(true)
     resolveLate(projectedPage([turn("target", 1)]))
 
     await expect(pending).resolves.toBe(false)
     expect(session.getState().turns.map((item) => item.turn_id)).toEqual(["recent"])
-    // 作废的定位在开始时把游标清成了 null：要还回去，否则向上翻页没了锚点。
     expect(session.getState().nextBefore).toBe("older-anchor")
   })
 
@@ -398,7 +393,6 @@ describe("AgentSession projected paging", () => {
     void session.locateEntry("target")
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
     const signal = (fetch.mock.calls[1]?.[2] as RequestInit | undefined)?.signal
-    // 真 fetch 收到中止会 reject；桩也照做，否则替换队列永远等在这里。
     signal?.addEventListener("abort", () => rejectStalled(new Error("aborted")))
 
     // rewind 把在途定位中止掉：它已经属于旧 timeline，不该继续占着替换队列，
@@ -443,8 +437,6 @@ describe("AgentSession projected paging", () => {
     const session = new AgentSession("s1", runtime(fetch), "connected")
     await session._bootstrap()
 
-    // 用户往上翻过（窗口首条是 older）：运行结束的对账要按窗口首条取窗口，
-    // 不能换成"最新一页"把用户正在看的那段挤掉。这是唯一一条规则，没有额外状态。
     session._handleChatEnd({ status: "completed" })
 
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
@@ -497,11 +489,9 @@ describe("AgentSession projected paging", () => {
 
     const pending = session.locateEntry("target")
     await vi.waitFor(() => expect(resolveLocate).toBeTypeOf("function"))
-    // 重连：定位既不中止也不作废（用户不是改了主意），补数排在它后面。
     void session._rejoinAfterReconnect()
     resolveLocate(targetPage)
 
-    // 定位照常落地：窗口留在 target 那一段，没有被重连作废掉。
     await expect(pending).resolves.toBe(true)
     expect(session.getState().turns.map((item) => item.turn_id)).toEqual(["target", "recent"])
   })
@@ -524,7 +514,6 @@ describe("AgentSession projected paging", () => {
     const session = new AgentSession("s1", runtime(fetch), "connected")
     await session._bootstrap()
 
-    // 定位还在途时运行结束：对账排在它后面。
     const pending = session.locateEntry("target")
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
     session._handleChatEnd({ status: "completed" })
@@ -535,7 +524,6 @@ describe("AgentSession projected paging", () => {
     })
     await expect(pending).resolves.toBe(true)
 
-    // 轮到对账时，窗口首条已经是 target：要按**它**取窗口，不能拿入队时那条旧的 older。
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3))
     expect(fetch).toHaveBeenNthCalledWith(3, "s1", { fromEntryId: "target" }, undefined)
   })
@@ -564,17 +552,14 @@ describe("AgentSession projected paging", () => {
       fetch.mock.calls.filter(([, params]) => !params?.fromEntryId).length
     expect(plainFetches()).toBe(1)
 
-    // 运行结束触发对账：按窗口首条 gone 取窗口 -> 404，正准备回落到最新一页
     session._handleChatEnd({ status: "completed" })
     await vi.waitFor(() => expect(rejectAnchor).toBeTypeOf("function"))
-    // 期间用户点了 target：它排在队列里，404 之后的回落不该再插到它后面把窗口盖回最新一页
     const pending = session.locateEntry("target")
     rejectAnchor(Object.assign(new Error("entry not found"), { status: 404 }))
     await expect(pending).resolves.toBe(true)
 
     await new Promise((resolve) => setTimeout(resolve, 10))
     expect(session.getState().turns.map((item) => item.turn_id)).toEqual(["target", "recent"])
-    // 一次"回落最新一页"都没发：那次回落被跳过，没有抢在新定位后面盖掉窗口
     expect(plainFetches()).toBe(1)
   })
 

@@ -24,16 +24,16 @@
   let botRobotHead = null;
   let botRobotBubbleTimer = null;
   let botAgentActive = false;
-  let botTaskResultText = "";        // summary shown in the panel's post-task result card
-  let botTaskResultFailed = false;   // whether the last task ended in failure/interruption
+  let botTaskResultText = "";
+  let botTaskResultFailed = false;
   let botExpanded = false;
   let botRobotPinned = false;
-  let botAskUser = null;                 // in-page confirm/clarify card (AskUserQuestion)
-  let botAskUserPending = null;          // { toolCallId, questions } currently awaiting a reply
-  let botAskUserSelections = new Map();  // qIdx -> Set(optIdx)
-  let botAskUserCustom = new Map();      // qIdx -> custom text
-  let botAskUserUsingCustom = new Set(); // qIdx using the "其他" input
-  let botAskUserAnsweredId = "";         // last answered toolCallId, to ignore stale re-relays
+  let botAskUser = null;
+  let botAskUserPending = null;
+  let botAskUserSelections = new Map();
+  let botAskUserCustom = new Map();
+  let botAskUserUsingCustom = new Set();
+  let botAskUserAnsweredId = "";
   let botMiniDockState = {
     hasAuth: false,
     connectable: false,
@@ -41,7 +41,6 @@
     connecting: false,
   };
 
-  // All page surfaces share drag, keyboard, persistence and viewport constraints.
   const movableOverlays = new Map();
   function makeOverlayMovable(node, handle, { edge = false, persist = true, onMove, onPosition } = {}) {
     const key = `blade.overlay.position.${node.id}`;
@@ -245,7 +244,6 @@
         if (botPanel) botPanel.style.display = "flex";
       } else if (!botAgentActive) showBotMiniDock();
     }
-    // Restore a still-pending confirm bubble after the page read / screenshot finishes.
     if (botAskUserPending && botAskUser) botAskUser.style.display = "flex";
   }
 
@@ -410,13 +408,9 @@
     if (botRobotBubble) botRobotBubble.style.display = "none";
   }
 
-  // Anchor the robot to the 1.0 phantom cursor tip (operation anchor). Body floats up-right of the tip.
   function anchorBotRobotToCursor(x, y) {
     if (botRobotPinned || !Number.isFinite(x) || !Number.isFinite(y)) return;
     const robot = ensureBotRobot();
-    // The phantom-cursor arrow is the bot's "left hand": the head sits to the right of the tip so the
-    // cursor lands just off the head's mid-left (a small gap keeps the arrow and head from overlapping;
-    // head is 42x34, so top-17 centers the tip vertically on the head).
     const left = Math.max(8, Math.min(window.innerWidth - 64, x + 18));
     const top = Math.max(54, Math.min(window.innerHeight - 80, y - 17));
     robot.style.right = "auto";
@@ -431,7 +425,6 @@
   function positionBotRobotBubble() {
     if (!botRobot || !botRobotBubble) return;
     const rect = botRobot.getBoundingClientRect();
-    // Use the destination while the robot is animating between browser actions.
     const left = Number.parseFloat(botRobot.style.left) || rect.left;
     const robotTop = Number.parseFloat(botRobot.style.top) || rect.top;
     const rightSpace = window.innerWidth - left - rect.width - 8;
@@ -474,7 +467,6 @@
     }
   }
 
-  // Lightweight press/work feedback while the agent drags or acts.
   function setBotRobotWorking(on) {
     if (!botRobotHead) return;
     botRobotHead.style.transform = on ? "scale(0.9) rotate(-3deg)" : "";
@@ -564,7 +556,6 @@
     return botPanel;
   }
 
-  // Post-task result card (summary only this pass; file download is a fast-follow).
   function renderBotPanelResult() {
     const card = botPanel?.querySelector(".blade-bot-result");
     const text = botPanel?.querySelector(".blade-bot-result-text");
@@ -622,9 +613,6 @@
     }
   }
 
-  // Submit a task straight from the in-page panel: it runs through the exact same backend as the
-  // side panel (same session, same engine.chat) via the browser-extension REST adapter — the bot
-  // is just the in-page skin. The full transcript stays available by expanding the full assistant.
   async function changeBrowserControl(type) {
     const buttons = botPanel.querySelectorAll(".blade-bot-control button");
     buttons.forEach((button) => { button.disabled = true; });
@@ -797,11 +785,6 @@
     if (!botAgentActive && botMiniDockState.hasAuth && botMiniDockState.connectable) showBotMiniDock();
   }
 
-  // --- Phase 6: in-page high-risk confirm / clarification bubble (AskUserQuestion) ---
-  // The agent decides risk (browser_safety_context → AskUserQuestion), the session pauses on
-  // waiting_for_input, and the background poller relays the pending question here. We render the
-  // confirm/取消 bubble in the page and answer it via bot:answerTask — same session, same
-  // askuser_answer resume the side panel uses. No side panel is opened (req 9, 方案 B).
   function ensureBotAskUser() {
     if (botAskUser) return botAskUser;
     ensureBotOverlayStyles();
@@ -940,7 +923,7 @@
 
   function showBotAskUser(toolCallId, questions) {
     if (!toolCallId || !Array.isArray(questions) || questions.length === 0) return;
-    if (toolCallId === botAskUserAnsweredId) return; // ignore stale re-relay of an answered question
+    if (toolCallId === botAskUserAnsweredId) return;
     hideBotPanel();
     hideBotRobot();
     renderBotAskUser(toolCallId, questions);
@@ -980,10 +963,6 @@
       });
     }
     const answerText = `关于需要确认的问题，用户的回答如下：\n${parts.join("\n")}`;
-    // Optimistically hide the card while the resume is in flight, but do NOT mark the question
-    // answered yet: the session stays waiting_for_input until the resume is acknowledged, so if the
-    // send fails we must be able to bring the confirm card back for a retry (a high-risk action must
-    // not be left stuck with no confirm UI). Only finalize (mark answered) once the resume succeeds.
     hideBotAskUser();
     setBotRobotBubble(cancel ? "好的，已取消这个操作" : "收到，继续处理…", 0);
     const restoreForRetry = (message) => {
@@ -1015,8 +994,6 @@
       hideBotPanel();
       hideBotMiniDock();
       hideBotRobot();
-      // 登出/失联时若正挂着确认卡片：一并清掉待答的 AskUser，避免残留卡片把回答提交到已停止/
-      // 未鉴权的会话（也让 showAllControlLayer 不再把陈旧的 pending 卡片恢复出来）。
       hideBotAskUser();
       botAskUserPending = null;
       if (botAgentActive) deactivate();
@@ -1042,8 +1019,6 @@
       hideBotPanel();
       hideBotRobot();
       showBotMiniDock(state);
-      // 仍登录但已断开（停止/解绑本 tab）时同样要清掉待答的 AskUser 确认卡片，否则卡片会残留、
-      // 还会被 SHOW_CONTROL_LAYER 恢复出来，让用户把回答提交到一个已解绑的会话。
       hideBotAskUser();
       botAskUserPending = null;
       if (botAgentActive) deactivate();
@@ -1260,9 +1235,6 @@
     showStopButton();
     if (!cursor) moveCursor(lastX ?? Math.round(window.innerWidth / 2), lastY ?? Math.round(window.innerHeight / 2));
     if (cursorStyled) cursorStyled.style.display = "";
-    // Bot works alongside the 1.0 phantom cursor: whenever the agent is acting on any auth'd
-    // controllable page (bot task, side panel task, or an agent-opened tab), the robot follows
-    // the operation anchor and its console panel steps aside.
     if (botMiniDockState.hasAuth && botMiniDockState.connectable) {
       if (!botAgentActive) botRobotPinned = false;
       botAgentActive = true;
@@ -1273,7 +1245,6 @@
     }
   }
 
-  // Work ends quietly at the compact entry; the result remains in the panel.
   function retractBotFromWork() {
     botAgentActive = false;
     botRobotPinned = false;
@@ -1282,8 +1253,6 @@
     hideBotPanel();
   }
 
-  // Tear down the 1.0 agent working layer (phantom cursor, glow border, stop button). Shared by
-  // unbind (deactivate) and task completion so the cursor/glow don't linger after the task ends.
   function hideAgentWorkingLayer() {
     isActive = false;
     clearIntent();
@@ -1297,7 +1266,6 @@
 
   function deactivate() {
     hideAgentWorkingLayer();
-    // Unbind/stop: return to the compact entry.
     retractBotFromWork();
   }
 
@@ -1315,7 +1283,6 @@
       sendResponse({ success: true });
     }
     else if (msg.type === "SET_AGENT_INTENT") {
-      // While the Bot robot is active it carries the intent in its own bubble; otherwise fall back to the cursor bubble.
       if (botAgentActive) setBotRobotBubble(msg.text, 90000, msg.state);
       else setIntent(msg.text, msg.state);
       sendResponse({ success: true });
@@ -1324,8 +1291,6 @@
     else if (msg.type === "HIDE_CONTROL_LAYER") { hideAllControlLayer(); sendResponse({ success: true }); }
     else if (msg.type === "SHOW_CONTROL_LAYER") { showAllControlLayer(); sendResponse({ success: true }); }
     else if (msg.type === "HIDE_FOR_TOOL_USE") {
-      // 覆盖层改为点击穿透（而非仅隐藏停止按钮）：桌宠/面板/气泡与目标控件重叠时，合成点击
-      // 不再误落到覆盖层，而是穿透到其下方的真实控件；同时避免每次动作隐藏再显示的闪烁。
       setToolUsePassthrough(true);
       if (stopContainer) stopContainer.style.display = "none";
       sendResponse({ success: true });
@@ -1338,14 +1303,9 @@
     else if (msg.type === "BOT_CONNECTION_STATE") { applyBotConnectionState(msg); sendResponse({ success: true }); }
     else if (msg.type === "BOT_TASK_UPDATE") {
       if (botMiniDockState.controlPaused) { sendResponse({ success: true }); return; }
-      // During active operation the intent bubbles (SET_AGENT_INTENT) drive the pet; the task
-      // result is shown when work ends (here if already idle, else buffered for deactivate()).
       if (msg.phase === "askuser") {
-        // Agent paused for a high-risk confirm / clarification: render the in-page confirm bubble.
         showBotAskUser(msg.toolCallId, msg.questions);
       } else if (msg.phase === "failed") {
-        // Backend ended in failure/interruption: settle the pet like `done`, but present a failure
-        // result card (not the success "已完成"), so the user has an error/retry path.
         hideBotAskUser();
         botAskUserPending = null;
         setBotTaskResult(msg.text || "任务未完成或被中断，可点开面板重试。", true);
@@ -1354,28 +1314,18 @@
       } else if (msg.phase === "done") {
         hideBotAskUser();
         botAskUserPending = null;
-        // Post-task summary lives in the panel's result card (user opens the panel to view it).
         if (msg.text) setBotTaskResult(msg.text);
-        // The terminal update clears work indicators and leaves results in the compact entry.
         hideAgentWorkingLayer();
         retractBotFromWork();
       } else if (msg.phase === "message" && !botAgentActive) {
-        // Option A: never surface the raw assistant narration in the pet bubble — it reads like tool
-        // logs ("我现在运行 blade browser read…"). While the task runs but the pet isn't mid
-        // browser-action, show a calm generic line; concrete per-action intent (SET_AGENT_INTENT)
-        // overrides this whenever the agent actually acts on the page. Full narration stays in the side panel.
         setBotRobotBubble("正在处理这一页…", 0);
       }
       sendResponse({ success: true });
     }
-    // 2.0: the bot (robot / mini dock) is the connected indicator — never render the 1.0 bottom pill.
-    // Pull the current connection state so a freshly bound tab shows the compact entry.
     else if (msg.type === "SHOW_STATIC_INDICATOR") { hideStaticPill(); requestBotConnectionState(); sendResponse({ success: true }); }
     else if (msg.type === "HIDE_STATIC_INDICATOR") { hideStaticPill(); sendResponse({ success: true }); }
   });
 
-  // Pull our own connection state from the background: the background push (BOT_CONNECTION_STATE)
-  // can arrive before this content script is listening, so on slow pages the entry would never show.
   function requestBotConnectionState() {
     try { chrome.runtime.sendMessage({ type: "bot:syncState" }).catch(() => {}); } catch {}
   }

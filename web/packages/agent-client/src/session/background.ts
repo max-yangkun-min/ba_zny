@@ -12,7 +12,6 @@ const BACKGROUND_STATUSES = [
 
 type BackgroundStatus = (typeof BACKGROUND_STATUSES)[number]
 
-/** Keep an unknown status honest instead of guessing success. */
 function normalizeBackgroundStatus(value: unknown): BackgroundStatus {
   return (BACKGROUND_STATUSES as readonly string[]).includes(value as string)
     ? (value as BackgroundStatus)

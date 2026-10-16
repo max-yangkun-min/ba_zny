@@ -124,8 +124,6 @@ func applyHistoryWrite(ctx context.Context, w *sessions.Writer, command Command)
 		return sessions.Entry{}, err
 	}
 	if !writeTargetPresent(entries, write) {
-		// Record rejection so a delayed command cannot become valid on another
-		// branch after a retry, and so the scanner can clear this entry safely.
 		return w.Append(ctx, sessions.Entry{Kind: "history_write_result", Extra: map[string]json.RawMessage{
 			"command_id": quoted(command.ID), "status": quoted("stale_target"),
 		}})
@@ -136,8 +134,6 @@ func applyHistoryWrite(ctx context.Context, w *sessions.Writer, command Command)
 		if entry.Kind == "" {
 			return sessions.Entry{}, errors.New("record kind is required")
 		}
-		// A delayed business record retains its original parent. Never attach it
-		// to the next run's leaf merely because it won the lock later.
 		if write.BranchTip != nil && entry.ParentID == "" && !sessions.IsDetachedAnnotation(entry.Kind) {
 			entry.ParentID = *write.BranchTip
 		}
@@ -187,9 +183,6 @@ func writeTargetPresent(entries []sessions.Entry, write HistoryWrite) bool {
 	}
 	history := sessions.HistoryFromEntries(entries)
 	if write.Record.Kind == "post_chat_followup" && write.RunID != "" {
-		// Filter runs before Submit and a busy writer may queue the command.
-		// Only the writer can atomically reject an answer superseded in either
-		// window. Other annotations (e.g. timing) may still target older runs.
 		latest := sessions.ActiveBusinessRun(history)
 		var current string
 		if latest != nil {

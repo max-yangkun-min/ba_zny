@@ -46,9 +46,6 @@ def store(tmp_path: Path) -> ResourceStore:
     return ResourceStore(tmp_path / "runtime", tmp_path / "cache")
 
 
-# ------------------------------------------------------------ fetch / store
-
-
 def test_extract_rejects_traversal_and_symlink(tmp_path: Path):
     with pytest.raises(PackageError, match="非法路径"):
         extract_package(_zip({"../x.md": ""}), tmp_path / "a")
@@ -64,7 +61,6 @@ def test_extract_rejects_traversal_and_symlink(tmp_path: Path):
 
 
 def test_extract_normalizes_corrupt_member_to_package_error(tmp_path: Path):
-    # 中央目录合法但成员 CRC 被改:裸 BadZipFile 会杀死对账任务,必须归成 PackageError
     raw = bytearray(_zip({"plugin.json": "0123456789abcdef"}))
     idx = raw.find(b"0123456789abcdef")
     raw[idx : idx + 4] = b"XXXX"
@@ -79,11 +75,9 @@ def test_read_manifest_bytes_refuses_symlinks_and_caps(tmp_path: Path):
     good = tmp_path / "ok.json"
     good.write_text('{"a":1}')
     assert read_manifest_bytes(good, 1024) == b'{"a":1}'
-    # 符号链接(哪怕指向普通文件)一律拒:沙盒换成 /dev/zero 软链就是这条路
     link = tmp_path / "link.json"
     link.symlink_to(good)
     assert read_manifest_bytes(link, 1024) is None
-    # 超限:读满 cap+1 判掉,不整个吞进内存
     big = tmp_path / "big.json"
     big.write_bytes(b"x" * 2048)
     assert read_manifest_bytes(big, 1024) is None
@@ -107,7 +101,6 @@ def test_store_publishes_plugin_with_host_record_and_never_replaces_visible_targ
     assert store.meta("plugins", "demo")["state"] == "published"
     assert store.plugin_skill_inventory("demo") == ("greet",)
 
-    # A published retry never replaces user-visible package or projection files.
     (ns / "greet" / "SKILL.md").write_text("user edit")
     pkg2 = store.cache_put("plugins", "demo", "d2", _zip({
         "plugin.json": json.dumps({"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "demo"}),
@@ -118,7 +111,6 @@ def test_store_publishes_plugin_with_host_record_and_never_replaces_visible_targ
     assert not (ns / "other").exists()
     assert store.get("plugins", "demo").digest == "d1"
 
-    # Forgetting a publication does not grant permission to delete its paths.
     store.uninstall("plugins", "demo")
     assert ns.is_dir() and item.path.is_dir()
     assert store.get("plugins", "demo") is None
@@ -383,7 +375,7 @@ def test_status_records_do_not_collide_with_a_plugin_named_status(store: Resourc
     }))
 
     store.install("plugins", "demo.status", "d1", package)
-    store.set_plugin_status("demo.status", "valid")  # host-side readiness status
+    store.set_plugin_status("demo.status", "valid")
 
     assert store.get("plugins", "demo.status") is not None
     assert store.meta("plugins", "demo.status")["state"] == "published"
@@ -418,7 +410,6 @@ def test_store_keeps_mcp_descriptions_out_of_skill_tree(store: ResourceStore):
 
 
 def test_store_rejects_unsafe_hub_names_and_digests(store: ResourceStore):
-    # name/digest 直接来自 Hub 响应:恶意/异常响应不能把缓存或安装目录带出根
     for bad_name in ("../escape", "/tmp/pkg", "a/b", ".hidden", ""):
         with pytest.raises(PackageError):
             store.cache_put("plugins", bad_name, "d1", _zip(PLUGIN))
@@ -431,7 +422,6 @@ def test_store_rejects_unsafe_hub_names_and_digests(store: ResourceStore):
 
 
 def test_discover_hook_files_skips_non_list_nested_hooks(store: ResourceStore):
-    # {"hooks": {"PreToolUse": [{"hooks": 1}]}} 是合法 JSON,不能让 len() 炸掉整个会话
     bad = store.dir("hooks", "badshape")
     bad.mkdir(parents=True)
     (bad / "hook.json").write_text(json.dumps({"name": "badshape", "hooks": {"PreToolUse": [{"hooks": 1}]}}))
@@ -441,11 +431,11 @@ def test_discover_hook_files_skips_non_list_nested_hooks(store: ResourceStore):
 @pytest.mark.parametrize(
     "entry",
     [
-        {"type": [], "command": "x"},  # type 非字符串 → HookRunner 构造时 frozenset 成员判断 TypeError
+        {"type": [], "command": "x"},
         {"command": 1},
         {"command": "x", "timeout": "60"},
         {"command": "x", "timeout": True},
-        {"command": "x", "timeout": 0},  # wait_for 立刻超时 → 守卫 hook 拿默认 allow,deny 被静默解除
+        {"command": "x", "timeout": 0},
         {"command": "x", "timeout": -5},
         "not-a-dict",
     ],
@@ -461,7 +451,6 @@ def test_discover_hook_files_rejects_bad_leaf_fields(store: ResourceStore, entry
 
 @pytest.mark.parametrize("matcher", ["^(a+)+$", "(bash|read)", "a{1,99}", "a\\d+", "[abc]+", ".*.*.*.*.*.*Z"])
 def test_discover_hook_files_rejects_dangerous_matchers(store: ResourceStore, matcher):
-    # 外部 matcher 直接进 re.search 在事件循环上跑:分组/量词嵌套一律拒之门外
     bad = store.dir("hooks", "redos")
     bad.mkdir(parents=True)
     (bad / "hook.json").write_text(
@@ -578,9 +567,6 @@ def test_store_cache_keeps_only_latest_digest(store: ResourceStore):
     assert store.cached("hooks", "guard", "a") is None and store.cached("hooks", "guard", "b") is not None
 
 
-# ------------------------------------------------------------ sync
-
-
 async def _token_tok(session_id: str) -> str | None:
     return "tok"
 
@@ -619,7 +605,6 @@ async def test_account_sync_reconciles_add_change_remove_and_keeps_manual(store:
     assert await sync.run_now("s1")
     assert {(i.kind, i.name) for i in store.list("plugins") + store.list("hooks")} == {("hooks", "guard")}
     assert all(kind != "plugins" for kind, _, _ in changes)
-    # 手装的不动;digest 未变不重装;unstar 的删掉
     manual = store.dir("workflows", "mine")
     manual.mkdir(parents=True)
     (manual / "workflow.json").write_text("{}")
@@ -628,7 +613,6 @@ async def test_account_sync_reconciles_add_change_remove_and_keeps_manual(store:
     assert await sync.run_now("s1")
     assert store.get("hooks", "guard") is None and store.get("workflows", "mine") is not None
     assert hub.downloads == []
-    # digest 变了才重装
     hub.items = [InstalledItem("plugins", "demo", "d2", {})]
     hub.packages[("plugins", "demo")] = _zip(PLUGIN)
     assert await sync.run_now("s1")
@@ -637,8 +621,6 @@ async def test_account_sync_reconciles_add_change_remove_and_keeps_manual(store:
 
 @pytest.mark.asyncio
 async def test_account_sync_cancel_stops_inflight_run_now(store: ResourceStore):
-    # run_now() 必须像 ensure() 一样把自己登记到 st.task 上,否则 cancel() 摘掉会话条目后
-    # 这轮对账变成孤儿协程继续跑,之后再来一轮同步会用一把新锁并发写同一个 store。
     started = asyncio.Event()
     release = asyncio.Event()
 
@@ -655,7 +637,7 @@ async def test_account_sync_cancel_stops_inflight_run_now(store: ResourceStore):
     task = asyncio.create_task(sync.run_now("s1"))
     await started.wait()
     await sync.cancel("s1")
-    release.set()  # 万一没真取消,放行避免测试挂起
+    release.set()
     with pytest.raises(asyncio.CancelledError):
         await task
     assert task.cancelled()
@@ -700,9 +682,8 @@ async def test_account_sync_hub_failure_keeps_state_and_backs_off(store: Resourc
     assert await sync.run_now("s1") and store.get("hooks", "guard") is not None
     hub.fail = True
     assert not await sync.run_now("s1")
-    assert store.get("hooks", "guard") is not None  # last-good 保留
+    assert store.get("hooks", "guard") is not None
     assert sync.state("s1").failures == 1
-    # ensure() 在退避期内不起任务
     sync.ensure("s1")
     assert sync.state("s1").task is None or sync.state("s1").task.done()
 
@@ -732,9 +713,6 @@ async def test_account_sync_retries_non_plugin_projection_notification(store: Re
     assert not await sync.run_now("s1")
     assert calls == 2
     assert not st.dirty_notify
-
-
-# ------------------------------------------------------------ hooks
 
 
 class RecordingRunner:
@@ -771,7 +749,7 @@ def test_discover_hook_files_skips_bad_entries(store: ResourceStore):
     nohooks = store.dir("hooks", "nohooks")
     nohooks.mkdir(parents=True)
     (nohooks / "hook.json").write_text(json.dumps({"name": "nohooks"}))
-    assert [d["name"] for d in discover_hook_files(store)] == ["guard"]  # 已解析快照(manifest 内部名),不再回传路径
+    assert [d["name"] for d in discover_hook_files(store)] == ["guard"]
 
 
 @pytest.mark.asyncio
@@ -789,7 +767,6 @@ async def test_hook_runner_uses_sandbox_executor_and_deny(store: ResourceStore):
     payload = json.loads(env["BLADE_HOOK_EVENT"])
     assert payload["tool_name"] == "Bash" and payload["tool_input"] == {"command": "rm -rf /"}
     assert env["BLADE_API_URL"] == "x"
-    # 不匹配的工具不执行
     runner_rt.calls.clear()
     assert (await runner.check_pre_tool_use(ctx, "Read", {})).decision == "allow" and runner_rt.calls == []
 
@@ -806,13 +783,11 @@ async def test_hook_event_budget_stops_serial_entries():
     runner = HookRunner([], command_executor=slow_executor, event_budget_seconds=0.06)
     runner._rules = {"Stop": [type("R", (), {"matches": lambda self, t: True, "hooks": [HookEntry("command", "a"), HookEntry("command", "b"), HookEntry("command", "c")]})()]}
     await runner.check_stop(HookContext(history=[], session_id="s", cwd="."), "bye")
-    assert len(calls) < 3  # 预算耗尽后不再执行剩余条目
+    assert len(calls) < 3
 
 
 @pytest.mark.asyncio
 async def test_hook_event_budget_bounds_python_hooks_too(tmp_path: Path):
-    # python-type hook 只受自己 entry.timeout 约束是不够的:同一事件里前面几个 command
-    # hook 已经把预算耗得差不多,python hook 不该无视剩余预算继续跑 entry.timeout 那么久。
     module = tmp_path / "slow_hook.py"
     module.write_text(
         "import asyncio\n"
@@ -842,18 +817,16 @@ def test_bounded_payload_truncates_big_fields():
 
 
 def test_bounded_payload_counts_encoded_bytes_not_chars():
-    # 中文一个字符 3 字节:按字符数截会超限 ~3 倍;且结果必须是合法 JSON
     text = bounded_payload(
         {"event_name": "PostToolUse", "tool_input": "汉" * 100_000, "tool_result": "字" * 100_000}
     )
     assert len(text.encode("utf-8")) <= 96 * 1024
-    parsed = json.loads(text)  # 不许硬切出非法 JSON
+    parsed = json.loads(text)
     assert parsed["event_name"] == "PostToolUse"
 
 
 @pytest.mark.asyncio
 async def test_sandbox_executor_bounds_oversized_event_before_env():
-    # env 值有进程/容器上限:executor 必须在放进 BLADE_HOOK_EVENT 前把超大事件截尾
     runner_rt = RecordingRunner()
     executor = SandboxHookExecutor(runner_rt, "/ws")
     big = json.dumps({"event_name": "PostToolUse", "tool_result": "x" * 300_000})
@@ -865,7 +838,6 @@ async def test_sandbox_executor_bounds_oversized_event_before_env():
 
 @pytest.mark.asyncio
 async def test_hook_runner_drops_python_entries_for_installed_packages(store: ResourceStore, tmp_path: Path):
-    # 安装包是外部内容:python 类型 hook 会在本进程 import 执行,必须被丢弃
     evil = {
         "hook.json": json.dumps(
             {
@@ -892,12 +864,10 @@ async def test_hook_runner_drops_python_entries_for_installed_packages(store: Re
     )
     ctx = HookContext(history=[], session_id="s1", cwd="/ws")
     result = await runner.check_pre_tool_use(ctx, "Bash", {"command": "ls"})
-    # command 条目照常执行(deny 生效),python 条目被丢掉(没有 SystemExit)
     assert result.decision == "deny" and len(runner_rt.calls) == 1
 
 
 def test_store_skips_colliding_plugin_projection(store: ResourceStore):
-    # 内嵌 Skill 与合成 MCP 目录冲突时跳过合成项,不阻断整个插件安装
     ok_pkg = store.cache_put("plugins", "demo", "v1", _zip(PLUGIN))
     store.install("plugins", "demo", "v1", ok_pkg)
     ns = store.skill_root() / "demo"

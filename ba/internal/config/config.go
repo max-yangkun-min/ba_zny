@@ -56,11 +56,6 @@ func Load() (Config, error) {
 	}, nil
 }
 
-// resolveFrontendDist locates the built SPA assets that the Go gateway serves
-// for unresolved deep links. It reuses FRONTEND_DIST_DIR so a deployment keeps
-// one path definition for both processes, and falls back to the repository
-// layout when the variable is unset (local development and the image, whose
-// working directory is the repository root).
 func resolveFrontendDist(root string) string {
 	configured := strings.TrimSpace(os.Getenv("FRONTEND_DIST_DIR"))
 	if configured == "" {

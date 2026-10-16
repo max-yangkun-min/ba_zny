@@ -34,7 +34,6 @@ describe("软件工厂预览未就绪状态", () => {
       />,
     )
 
-    // 这时候点也没用，聊天区已经在表达"正在处理"，不再放一个转圈的禁用按钮
     expect(html).not.toContain("<button")
     expect(html).not.toContain("启动预览")
     expect(html).toContain("页面预览未就绪")

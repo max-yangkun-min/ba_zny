@@ -86,7 +86,6 @@ export function OrderStatusCard({ card }: CardComponentProps) {
 
   return (
     <div className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 shadow-sm">
-      {/* 卡片标题 */}
       <div className="mb-4 flex items-start justify-between">
         <div>
           {card.title && (
@@ -107,7 +106,6 @@ export function OrderStatusCard({ card }: CardComponentProps) {
         </div>
       </div>
 
-      {/* 订单基本信息 */}
       <div className="mb-4 grid grid-cols-2 gap-4 rounded-md bg-[hsl(var(--muted)/0.3)] p-3">
         <div>
           <p className="text-xs text-[hsl(var(--muted-foreground))]">下单时间</p>
@@ -127,7 +125,6 @@ export function OrderStatusCard({ card }: CardComponentProps) {
         </div>
       </div>
 
-      {/* 订单状态描述 */}
       <div className="mb-4">
         <p className="text-sm text-[hsl(var(--foreground))]">{currentStatus.description}</p>
         {payload.nextAction && (
@@ -135,7 +132,6 @@ export function OrderStatusCard({ card }: CardComponentProps) {
         )}
       </div>
 
-      {/* 物流信息 */}
       {payload.logistics && (
         <div className="mb-4 border-t border-[hsl(var(--border))] pt-4">
           <h4 className="mb-3 flex items-center gap-2 text-sm font-medium">

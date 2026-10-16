@@ -1,4 +1,3 @@
-// These are the authorize paths used by blade-auth-client's two providers.
 const authorizePaths = new Set(["/oauth/authorize", "/login/oauth/authorize"])
 
 export class OAuthNavigation {
@@ -16,7 +15,6 @@ export class OAuthNavigation {
       if (!["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password) {
         return false
       }
-      // Feishu returns to the already admitted OAuth service, not directly to Blade.
       if (["open.feishu.cn", "accounts.feishu.cn"].includes(parsed.hostname)
         && parsed.pathname === "/open-apis/authen/v1/authorize") {
         return this.allowsFeishuAuthorize(parsed)

@@ -33,9 +33,6 @@ func RegisterRunnerMaintenanceHandlers(mux *http.ServeMux, c consumer.Consumer, 
 	driver := &RunnerMaintenanceDriver{activated: make(chan struct{}), ready: ready.Load, consume: func(ctx context.Context) error { return c.Run(ctx, writes.Queue) }, finalize: finalizer.Drain}
 
 	prepareSchema := func(ctx context.Context, reset bool) error {
-		// HTTP workers may reach prepare_once's timeout fallback together.
-		// Reuse the maintenance lock: PostgreSQL catalog creation is not
-		// concurrent-safe merely because the DDL says IF NOT EXISTS.
 		maintenanceMu.Lock()
 		defer maintenanceMu.Unlock()
 		if reset {
@@ -44,7 +41,6 @@ func RegisterRunnerMaintenanceHandlers(mux *http.ServeMux, c consumer.Consumer, 
 		return c.EnsureSchema(ctx)
 	}
 	register("prepare", func(ctx context.Context) error { return prepareSchema(ctx, true) })
-	// A late HTTP fallback prepares only DDL, never resets daemon recovery.
 	register("prepare-schema", func(ctx context.Context) error { return prepareSchema(ctx, false) })
 	register("activate", func(context.Context) error { ready.Store(true); driver.Activate(); return nil })
 	mux.HandleFunc("POST /api/internal/runner/maintenance/status", func(w http.ResponseWriter, r *http.Request) {
@@ -74,7 +70,6 @@ func RegisterRunnerMaintenanceHandlers(mux *http.ServeMux, c consumer.Consumer, 
 	driver.tick = func(ctx context.Context) error {
 		maintenanceMu.Lock()
 		defer maintenanceMu.Unlock()
-		// A tick queued before prepare must not reopen readiness during recovery.
 		if !ready.Load() {
 			return nil
 		}

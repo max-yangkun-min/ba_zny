@@ -596,7 +596,6 @@ def test_store_backfills_recent_legacy_snapshots_into_metrics(tmp_path: Path) ->
     raw.close()
 
     store = PayloadLogStore.for_workspace(tmp_path)
-    # 再开一次验证幂等，不能重复插入已经回填的指标。
     PayloadLogStore.for_workspace(tmp_path)
 
     now = datetime.now(timezone.utc)

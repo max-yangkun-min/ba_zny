@@ -1,7 +1,6 @@
 import type { BladeRuntime } from './blade.js';
 import type { Store } from './store.js';
 
-/** Display data is refreshed without rewriting the separately managed login token. */
 export class ProfileService {
   constructor(private store: Store, private blade: BladeRuntime) {}
   async refresh(owner: string) {

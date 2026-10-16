@@ -1,8 +1,3 @@
-/**
- * <blade-chat> 挂载式渲染器（#3061）：宿主在元素上设置 `renderers`，SDK 为区块提供 DOM 节点
- * 与数据，由宿主自己挂载内容。新增能力，不属于 contract*.spec.ts 的冻结契约；不设置时的
- * 行为由那几份门禁保证不变。
- */
 import { expect, test, type Page } from "@playwright/test"
 import { cp, mkdir, readFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
@@ -84,7 +79,6 @@ test("挂载式渲染器：命中的工具卡换成宿主内容，宿主样式�
   const card = page.locator("blade-chat .host-card").first()
   await expect(card).toBeVisible({ timeout: 10_000 })
   await expect(card).toHaveText(`宿主卡片：${target.tool_name}`)
-  // 挂载节点在元素的 light DOM 里，页面样式直接作用于它
   await expect(card).toHaveCSS("color", "rgb(1, 2, 3)")
   await expect(page.locator("blade-chat .host-card")).toHaveCount(expected)
 

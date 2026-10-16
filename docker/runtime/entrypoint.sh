@@ -11,23 +11,12 @@ readonly public_port="${BLADE_AGENT_PORT:-8020}"
 readonly internal_port="${BLADE_AGENT_INTERNAL_PORT:-18020}"
 readonly frontend_dist="${FRONTEND_DIST_DIR:-/app/web/apps/web/dist}"
 
-# 单容器内起几个 HTTP uvicorn。默认 1：不设这个变量的部署行为与原来完全一致。
 readonly python_workers_raw="${BLADE_AGENT_PYTHON_WORKERS:-1}"
 
-# Which backend answers a client route such as /chat/{id}. The Go gateway serves
-# the app shell from the same directory nginx reads, so the two always agree on
-# which build is live. The index check below already refuses to start without a
-# build, so this is a plain switch and not a conditional upstream.
 readonly spa_upstream="http://blade_agent_go"
 
-# 一个 worker 连续崩溃多少次后整体退出。达到上限时让容器重启策略接手：
-# 反复重启同一个 worker 只会在日志里刷屏，掩盖真正的启动失败。
 readonly max_worker_restarts=5
-# 重启退避上限，避免启动期 crash loop 把 CPU 打满。
 readonly max_restart_delay=30
-# worker 活过这么久就认为它这次是被成功拉起的，重启计数归零。
-# 不归零的话，一个每小时偶发退出的 worker 早晚会撞上上限，把好端端的
-# 容器整个带下去——连续崩溃和长期偶发退出的处置必须不同。
 readonly worker_healthy_seconds=60
 
 validate_port() {
@@ -47,32 +36,13 @@ if [[ ! "$python_workers_raw" =~ ^[1-9][0-9]*$ ]] || ((python_workers_raw > 16))
 fi
 readonly python_workers="$python_workers_raw"
 
-# HTTP worker 端口从内部端口起连续分配（步长 2，给 Go 端口让位）。连续而不是
-# 间隔：nginx upstream、SERVICE_URL 和这里必须一一对应，可推算的编号比手写一组
-# 值更不容易错。
-#
-# 例：internal=18020、workers=4 → HTTP 18020/18022/18024/18026。
 readonly max_http_worker_port=$((internal_port + 2 * (python_workers - 1)))
 if ((max_http_worker_port > 65535)); then
     echo "blade-agent entrypoint: worker ports overflow the valid range" >&2
     exit 64
 fi
 
-# daemon worker 放在内部端口**下方**，不排在业务端口之后。业务阶梯只向上长，
-# 所以基数下面那一个号对任意 worker 数都不会被占。
-#
-# 排在后面会被缩容咬到：8 worker 时 daemon 在 18036，缩到 4 worker 就落在
-# 18028——那正是缩容前某个业务 worker 的端口。老会话的归属行还指着 18028
-# （归属只在创建时写一次，没有失效路径，重启也不会重绑），请求于是被转发给
-# 一个活着、但没有这个会话运行态的进程。daemon worker 不设
-# BLADE_AGENT_SERVICE_URL，路由代理是关的，它会把一切当本地处理——既不再
-# 转发也不报路由错误，返回 200 和一个不对的答案（#2789）。放到下方之后，孤儿
-# 归属不会误入 daemon；启动期在开放请求前将退役的本容器归属迁到主 HTTP worker。
-#
-# 顺带：daemon 端口不再随 worker 数漂移，扩缩容时 blade-cli 的重连落点稳定。
 readonly daemon_worker_port=$((internal_port - 1))
-# 下方那个号不在 validate_port 的保护范围里，得自己挡——配错了要在启动期响一
-# 声，而不是等到 nginx 把 daemon 连接转给别人。
 if ((daemon_worker_port < 1024)); then
     echo "blade-agent entrypoint: daemon worker port $daemon_worker_port is below 1024; raise BLADE_AGENT_INTERNAL_PORT" >&2
     exit 64
@@ -113,23 +83,12 @@ export BLADE_AGENT_SPA_UPSTREAM="$spa_upstream"
 export BLADE_AGENT_PYTHON_WORKERS="$python_workers"
 export BLADE_AGENT_DAEMON_WORKER_PORT="$daemon_worker_port"
 
-# nginx 的 upstream 语法无法循环，worker 列表由这里生成。
-# 单 worker 时仍走原来的固定 upstream，不引入 hash：保持已部署实例行为不变。
 http_worker_upstreams=""
 for ((i = 0; i < python_workers; i++)); do
     http_worker_upstreams+="        server 127.0.0.1:$((internal_port + 2 * i));"$'\n'
 done
 export BLADE_AGENT_HTTP_WORKER_UPSTREAMS="${http_worker_upstreams%$'\n'}"
 
-# 单 worker 时连 daemon worker 都不拆出来：/ws/daemon 回到业务进程，
-# 跨进程转发整条链路不启用。这样「不设 BLADE_AGENT_PYTHON_WORKERS 的部署
-# 与改动前完全一致」才是真的——只挡住 hash 分流是不够的，daemon 连接被
-# 拆到另一个进程本身就会改变 DaemonRegistry 的所有进程内读取。
-#
-# BLADE_AGENT_PYTHON_UPSTREAM 是 Go 生成的路由 map 的兜底目标（模板里的
-# $blade_agent_python_upstream）。它必须跟 API 走同一个 upstream：Go 的
-# regex location 优先于 /api/ 前缀，兜底目标要是钉死在单 worker 上，创建会话
-# 就恒定落主 worker，会话归属跟着恒定集中（#2756）。
 if ((python_workers == 1)); then
     export BLADE_AGENT_API_UPSTREAM="http://blade_agent_uvicorn"
     export BLADE_AGENT_SOCKET_UPSTREAM="http://127.0.0.1:18021"
@@ -195,7 +154,6 @@ fi
 ba serve --listen 127.0.0.1:18021 "${runner_metrics_args[@]}" &
 go_pid=$!
 
-# 空表示没有独立的 daemon worker（单 worker 部署）。
 daemon_worker_pid=""
 daemon_worker_restarts=0
 daemon_worker_started_at=0
@@ -203,7 +161,6 @@ daemon_worker_started_at=0
 if ((python_workers > 1)); then
     export BLADE_AGENT_WORKER_ID="daemon"
     export BLADE_AGENT_IS_DAEMON_WORKER="1"
-    # daemon worker 自己持有连接，不转发给自己。
     unset BLADE_AGENT_DAEMON_WORKER_URL
 
     echo "blade-agent entrypoint: starting daemon uvicorn on 127.0.0.1:$daemon_worker_port" >&2
@@ -247,8 +204,6 @@ for ((i = 0; i < python_workers; i++)); do
     http_worker_pids+=($!)
 done
 
-# 等所有 uvicorn 真的接受连接再放 nginx 进来。否则启动窗口里 nginx 会把
-# 请求转给还没 bind 的 worker，用户看到一批 502。
 
 if ! wait_for_port 18021 120; then
     echo "blade-agent entrypoint: internal Go service did not become ready" >&2
@@ -259,8 +214,6 @@ fi
 readiness_ports=("${worker_ports[@]}")
 [[ -n "$daemon_worker_pid" ]] && readiness_ports+=("$daemon_worker_port")
 for port in "${readiness_ports[@]}"; do
-    # Cold recovery includes all durable histories. Match the Python peer's
-    # five-minute recovery budget, including slow PostgreSQL WAL flushes.
     if ! wait_for_port "$port" 600; then
         echo "blade-agent entrypoint: uvicorn on $port did not become reachable" >&2
         stop_children
@@ -273,14 +226,8 @@ echo "blade-agent entrypoint: starting nginx on port $public_port" >&2
 nginx -c "$nginx_config" -g 'daemon off;' &
 nginx_pid=$!
 
-# 监督循环。只处理进程退出（按用户决策，不做僵尸探针）：谁退了就带退避
-# 重启谁。nginx 或 Go 退出、或某个 worker 连续崩溃超限，整体退出让容器
-# 重启策略接手。
 set +e
 while true; do
-    # 信号处理器已经 TERM 过所有子进程，此时它们的退出是我们要求的。
-    # 不先看这个标志，下面的重启分支会把刚杀掉的 worker 原地拉起来，
-    # docker stop 于是拖到宽限期超时被 SIGKILL，而不是干净退出。
     if ((requested_exit != 0)); then
         break
     fi
@@ -289,7 +236,6 @@ while true; do
     for ((i = 0; i < python_workers; i++)); do
         pid="${http_worker_pids[i]}"
         if ! kill -0 "$pid" 2>/dev/null; then
-            # 已经回收过的 pid 不再处理（wait 会清掉它的槽位）。
             if wait "$pid" 2>/dev/null; then :; fi
             exited_pid="$pid"
             exited_index="$i"
@@ -298,7 +244,6 @@ while true; do
     done
 
     if [[ -n "$exited_pid" ]]; then
-        # 这次跑够久就算一次成功启动，计数归零：只有连续崩溃才升级处置。
         uptime=$(( $(now_seconds) - ${worker_started_at[exited_index]} ))
         if ((uptime >= worker_healthy_seconds)); then
             worker_restarts[exited_index]=0
@@ -326,7 +271,6 @@ while true; do
         new_pid=$!
         http_worker_pids[exited_index]="$new_pid"
         worker_started_at[exited_index]="$(now_seconds)"
-        # uvicorn_pids 只在 stop_children 里用，换成新 pid 才能被正确终止。
         for ((j = 0; j < ${#uvicorn_pids[@]}; j++)); do
             if [[ "${uvicorn_pids[j]}" == "$exited_pid" ]]; then
                 uvicorn_pids[j]="$new_pid"
@@ -336,9 +280,6 @@ while true; do
         continue
     fi
 
-    # daemon worker 和 HTTP worker 一样要被拉起来：它独占 daemon 的
-    # WebSocket 连接，死掉之后所有跨 worker 的 daemon RPC 都会转发到一个
-    # 不存在的端口，而这条链路上没有任何一处会报错。
     if [[ -n "$daemon_worker_pid" ]] && ! kill -0 "$daemon_worker_pid" 2>/dev/null; then
         if wait "$daemon_worker_pid" 2>/dev/null; then :; fi
         uptime=$(( $(now_seconds) - daemon_worker_started_at ))
@@ -356,8 +297,6 @@ while true; do
         echo "blade-agent entrypoint: daemon worker exited after ${uptime}s, restarting in ${delay}s (attempt $daemon_worker_restarts/$max_worker_restarts)" >&2
         sleep "$delay"
         previous_daemon_pid="$daemon_worker_pid"
-        # IS_DAEMON_WORKER=1 让它不把请求转发给自己；此时环境里已经有
-        # DAEMON_WORKER_URL（给 HTTP worker 用的），这个标志会短路掉它。
         BLADE_AGENT_WORKER_ID="daemon" \
         BLADE_AGENT_IS_DAEMON_WORKER="1" \
         uvicorn blade_agent.server.app:create_app \
@@ -400,6 +339,4 @@ set -e
 if ((requested_exit != 0)); then
     exit "$requested_exit"
 fi
-# A supervised process exiting while the supervisor was running is a failure:
-# leaving the other processes alive would produce a partially working image.
 exit 1

@@ -42,7 +42,6 @@ import {
 import { isValidJsonObject } from "./model-request-params"
 import { PanelWidthHandle, useModelPanelWidths } from "./ModelPanelWidthHandle"
 
-/** Provider 抽屉：null 是关闭；providerId 为 null 表示新建。 */
 type ProviderSheetState = { providerId: string | null } | null
 
 export function ModelConfigPanel({ active = true, compactAtAdmin = false }: { active?: boolean; compactAtAdmin?: boolean }) {
@@ -59,7 +58,6 @@ export function ModelConfigPanel({ active = true, compactAtAdmin = false }: { ac
   const [probeStartRequestId, setProbeStartRequestId] = useState(0)
   const [pendingProbeMetadata, setPendingProbeMetadata] =
     useState<ProbeDraftMetadata | null>(null)
-  // 有未保存修改时切换模型要先确认：待执行的切换动作存在这里，确认后执行。
   const [pendingDiscard, setPendingDiscard] = useState<(() => void) | null>(null)
   const { panelWidths, resizingPanel, beginPanelResize, handlePanelResizeKey } =
     useModelPanelWidths(compactAtAdmin)
@@ -68,7 +66,6 @@ export function ModelConfigPanel({ active = true, compactAtAdmin = false }: { ac
     queryKey: queryKeys.models.adminConfig,
     queryFn: modelConfigApi.getRuntimeModelConfigs,
     enabled: active,
-    // 运行中的聊天可能触发模型自动停用；模型服务页需要及时同步该状态。
     refetchInterval: active ? 3_000 : false,
     refetchIntervalInBackground: false,
   })
@@ -102,8 +99,6 @@ export function ModelConfigPanel({ active = true, compactAtAdmin = false }: { ac
       return
     }
     if (loadedSelectionRef.current === selectedId) {
-      // 运行期隔离是服务端的强制状态。保留其他未保存表单内容，只把旧的
-      // enabled=true 收敛为关闭，避免出现“开着但不可点击”。
       if (!selected.model.enabled && modelForm.enabled) {
         setModelForm((value) => ({ ...value, enabled: false }))
       }
@@ -126,8 +121,6 @@ export function ModelConfigPanel({ active = true, compactAtAdmin = false }: { ac
 
   const applyCollection = (collection: RuntimeModelConfigCollection) => {
     queryClient.setQueryData(queryKeys.models.adminConfig, collection)
-    // 管理配置和聊天模型目录来自两个接口。保存后连未挂载页面的缓存也
-    // 主动刷新，避免回到聊天页时继续使用保存前的思考档位。
     void queryClient.refetchQueries({ queryKey: queryKeys.models.catalog, type: "all" })
     void queryClient.invalidateQueries({ queryKey: queryKeys.models.dryRunAll })
   }
@@ -159,8 +152,6 @@ export function ModelConfigPanel({ active = true, compactAtAdmin = false }: { ac
         ...(patch.sendToolChoice !== undefined
           ? {
               sendToolChoice: patch.sendToolChoice,
-              // 运行时只要 tool_choice 非 omit 就会发送；探测判定不支持时
-              // 必须一并清掉，与开关行为一致。
               toolChoice: patch.sendToolChoice ? ("auto" as const) : ("omit" as const),
             }
           : {}),
@@ -267,7 +258,6 @@ export function ModelConfigPanel({ active = true, compactAtAdmin = false }: { ac
     },
   })
 
-  /** 有未保存修改时先弹确认，确认后再执行切换。 */
   const guardDiscardDraft = (action: () => void) => {
     if (!modelDirty) action()
     else setPendingDiscard(() => action)
@@ -353,13 +343,6 @@ export function ModelConfigPanel({ active = true, compactAtAdmin = false }: { ac
     selected?.model.effective_reasoning_effort_map,
     effectiveDialectOption?.reasoning_effort_map,
   )
-  // 「关」不是普通档位：能不能关、关下去发什么，由后端解析出的 off_mode 决定，
-  // 与 thinking_level_map 无关。旧逻辑按映射是否非空来过滤，导致所有方言
-  // 的「关」都被隐藏，用户只能选最低档强度，看起来就像关不掉。
-  //
-  // 优先用模型级的 effective_thinking_off_mode：Provider 覆盖了
-  // thinking_request_format 时，它会与服务级方言不同（如 DeepSeek 方言配了
-  // none 覆盖），只读方言静态值会和后端实际发出的请求不一致。
   const offPresentation = resolveThinkingOffPresentation(
     selected?.model.effective_thinking_off_mode ?? effectiveDialectOption?.thinking_off_mode,
   )
@@ -374,8 +357,6 @@ export function ModelConfigPanel({ active = true, compactAtAdmin = false }: { ac
   const savedEffectiveConfig =
     modelDirty && selected ? buildEffectiveConfig(savedModelForm, effectiveConfigContext) : null
 
-  // 未保存的新模型探测/预览时要带上 Provider 前缀路由 ID，
-  // 否则后端会把裸模型名归到默认 Provider，探错服务。
   const draftModelId = modelForm.model.trim()
   const probeModelId =
     selectedId ??

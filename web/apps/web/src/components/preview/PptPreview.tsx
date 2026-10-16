@@ -160,12 +160,6 @@ export function PptPreview({ fileUrl, sourceUrl, title, fileKey, revision }: Pro
       try {
         setIsLoading(true)
         const baseUrl = fileUrl.startsWith("http") ? fileUrl : `${getBaseUrl()}${fileUrl}`
-        // Cache-bust the preview fetch: the preview URL is a stable file path with no
-        // query, so when a file is regenerated at the same path the browser would serve
-        // the stale cached body (showing the old page count) while the download URL —
-        // which carries an auth token query — fetches fresh. revision bumps on each
-        // artifact update (see event-bridge handleArtifact), so appending it forces a
-        // re-fetch whenever the file changes.
         const resolvedUrl =
           revision != null ? `${baseUrl}${baseUrl.includes("?") ? "&" : "?"}v=${revision}` : baseUrl
         const res = await apiFetchResponse(resolvedUrl, { signal: ac.signal })

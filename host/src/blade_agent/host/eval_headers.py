@@ -40,7 +40,6 @@ def build_eval_headers(
 ) -> dict[str, str]:
     """构造评测 header；session_id 为空时返回空 dict（不拦截非评测路径）。"""
     if not session_id:
-        # 即使非评测路径，有 user_id 也要传（用于 llm-gateway 用量统计）
         if user_id:
             return {"x-user-id": user_id}
         return {}

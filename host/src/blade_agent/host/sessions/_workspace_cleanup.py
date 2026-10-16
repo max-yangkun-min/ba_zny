@@ -12,8 +12,6 @@ import sys
 def _mount_points() -> set[Path]:
     if sys.platform != "linux":
         return set()
-    # st_dev / ismount cannot detect bind mounts on the same filesystem.
-    # Failure to read the mount table must abort before deleting any files.
     lines = Path("/proc/self/mountinfo").read_text().splitlines()
     mounts = set()
     for line in lines:
@@ -31,7 +29,6 @@ def purge_workspace(root: Path) -> bool:
     Return False only when the home is absent. A retained home still counts
     as a successful purge: its personal files have been removed.
     """
-    # Resolve parent aliases, but never follow a symlink used as the home.
     root = root.parent.resolve() / root.name
     if os.name == "nt":
         return _purge_windows_workspace(root)

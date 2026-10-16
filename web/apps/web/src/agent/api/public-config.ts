@@ -50,12 +50,7 @@ export const DEFAULT_AGENT_APPEARANCE: AgentAppearance = {
 }
 
 export const publicConfigQueryKey = ["public-config", "agent"] as const
-/** 品牌配置几乎不变，拉长到 5 分钟；轮询由 `usePublicConfigAutoRefresh` 单点负责。 */
 export const PUBLIC_CONFIG_REFRESH_INTERVAL = 5 * 60_000
-/**
- * Logo / favicon 加载失败后的重试间隔。和配置刷新间隔是两件事，不要合并成一个常量：
- * 图片挂掉要尽快自愈，配置刷新可以慢。
- */
 export { PUBLIC_ASSET_RECOVERY_INTERVAL } from "@/lib/public-assets"
 
 function objectRecord(value: unknown): Record<string, unknown> {
@@ -135,8 +130,6 @@ const publicConfigQueryOptions = {
   queryFn: fetchPublicConfig,
   staleTime: PUBLIC_CONFIG_REFRESH_INTERVAL,
   retry: shouldRetryPublicConfig,
-  // 失败后不因新组件挂载而重拉：这个查询有六七处消费方，默认的 retryOnMount 会让每次
-  // 挂载都再发一轮（请求基线 S3 里 60 秒 18 次 503）。恢复只交给下面的轮询 owner。
   retryOnMount: false,
 }
 
@@ -152,7 +145,6 @@ export function usePublicConfig(): PublicConfig {
   return query.data ?? EMPTY_PUBLIC_CONFIG
 }
 
-/** 公开配置轮询的唯一 owner，只在 `App` 根组件调用一次，其余消费方走 `usePublicConfig` 读缓存。 */
 export function usePublicConfigAutoRefresh(): void {
   useQuery({
     ...publicConfigQueryOptions,

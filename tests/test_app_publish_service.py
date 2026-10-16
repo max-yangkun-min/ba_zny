@@ -44,8 +44,6 @@ from blade_agent.services.app_publish import (
 )
 from blade_agent.services.blade_os_client import BladeOsClient, BladeOsResult
 
-# 用固定值而不是 EngineConfig() 的真实默认值，避免宿主机自己环境里如果真的
-# 设了 SANDBOX_IMAGE（不少开发机会为了跑沙盒手动配这个）导致测试预期跟着漂移。
 _TEST_SANDBOX_IMAGE = "test.internal/blade-sandbox:pytest"
 
 
@@ -92,8 +90,6 @@ class _FakeEngine:
         self._session = session
         self.review_summary_calls: list[tuple[str, list[str]]] = []
         self.review_summary_result: str | None = "总结：大家反馈不错。"
-        # 模拟"这次生成耗时更久"——第一次调用会在这里挂起,直到测试代码
-        # set() 这个事件,用来构造"旧版本任务比新版本任务更晚完成"的时序。
         self.review_summary_delay: asyncio.Event | None = None
         self._review_summary_delay_used = False
 
@@ -104,7 +100,7 @@ class _FakeEngine:
 
     async def generate_market_review_summary(self, session_id: str, reviews: list[str]):
         self.review_summary_calls.append((session_id, list(reviews)))
-        result = self.review_summary_result  # 挂起前先固定住这次调用的返回值
+        result = self.review_summary_result
         if self.review_summary_delay is not None and not self._review_summary_delay_used:
             self._review_summary_delay_used = True
             await self.review_summary_delay.wait()
@@ -157,22 +153,6 @@ class _FakeDeployManager:
 
     async def list_all_os_app_ids(self):
         return {record.os_app_id for record in self.records.values() if record.os_app_id}
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 def test_generate_os_app_id_keeps_valid_short_ids_and_hashes_unsafe_ids() -> None:
@@ -285,9 +265,6 @@ async def test_blade_os_client_maps_auth_unreachable_and_filters_registry(
             open_in="newTab",
         )
 
-    # 401/403 也带上响应体原文——不止"service token 本身无效"这一种情况(市场
-    # 发布/下架这类接口同样用 403 表达业务权限拒绝,比如"不是条目归属人"),调用方
-    # 需要看到服务端给出的具体原因,不能都塞成一句不带任何细节的"鉴权失败"。
     assert result.reason == "鉴权/权限失败（HTTP 401）: no"
     assert "service authentication failed" in caplog.text
 
@@ -452,33 +429,26 @@ class _FakeBladeOsClient:
         self.install_usernames: list[str | None] = []
         self.deleted: list[str] = []
         self.registry: set[str] = set()
-        # ---- services/managed(blade-os compose 部署)——deploy skill 用 ----
-        self.uploaded: list[tuple[bytes, str, str, str | None]] = []  # (archive, name, title, username)
-        self.upload_icons: list[tuple[str | None, str | None]] = []  # (icon_name, icon_background)
-        self.upload_project_ids: list[str | None] = []  # upload_deployment() 收到的 project_id,顺序对齐 uploaded
+        self.uploaded: list[tuple[bytes, str, str, str | None]] = []
+        self.upload_icons: list[tuple[str | None, str | None]] = []
+        self.upload_project_ids: list[str | None] = []
         self.upload_ok = True
-        self.upload_service_url: str | None = None  # 测试可覆盖,模拟上传即拿到 service_url 的情况
-        self.deployments: dict[str, dict] = {}  # name -> managed_service 行(测试自己灌数据)
-        self.list_deployments_calls: list[str | None] = []  # list_deployments() 收到的 owner 参数
+        self.upload_service_url: str | None = None
+        self.deployments: dict[str, dict] = {}
+        self.list_deployments_calls: list[str | None] = []
         self.list_deployments_ok = True
         self.find_deployment_state: str | None = None
-        self.find_by_project_state: str | None = None  # 非 None 时 find_deployments_by_project 直接返回该失败态
-        self.deployment_actions: list[tuple[str, str]] = []  # (id, action)
-        self.action_usernames: list[str | None] = []  # stop/delete 各自收到的 username,跟 deployment_actions 顺序对齐
-        self.icon_changes: list[tuple[str, str, str]] = []  # (id, icon_name, icon_background)
+        self.find_by_project_state: str | None = None
+        self.deployment_actions: list[tuple[str, str]] = []
+        self.action_usernames: list[str | None] = []
+        self.icon_changes: list[tuple[str, str, str]] = []
         self.change_icon_ok = True
-        self.icon_searches: list[str | None] = []  # category
-        self.list_market_reviews_calls: list[str] = []  # listing_id
-        self.market_reviews_data: list = []  # GET .../reviews 返回裸 list[ReviewOut]
+        self.icon_searches: list[str | None] = []
+        self.list_market_reviews_calls: list[str] = []
+        self.market_reviews_data: list = []
         self.list_market_reviews_ok = True
-        self.review_summary_writes: list[tuple[str, str]] = []  # (listing_id, ai_review_summary)
+        self.review_summary_writes: list[tuple[str, str]] = []
         self.update_review_summary_ok = True
-        # 模拟"这次 PATCH 请求在途、还没收到响应"——第一次调用会在这里
-        # 挂起,直到测试代码 set() 这个事件,用来构造"两次回写并发在途"的
-        # 时序,验证 per-project 锁是否真的把它们串行化了。
-        # ``update_review_summary_entered`` 在真正进入函数体时 set,让测试
-        # 代码能精确等到"这次调用确实已经卡在 delay 上",不用靠猜次数的
-        # ``sleep(0)`` 循环。
         self.update_review_summary_delay: asyncio.Event | None = None
         self.update_review_summary_entered: asyncio.Event | None = None
         self._update_review_summary_delay_used = False
@@ -486,14 +456,13 @@ class _FakeBladeOsClient:
         self.search_icons_data: dict = {
             "results": [{"name": "calendar", "category": "办公效率", "tags": ["schedule"]}],
         }
-        # ---- market(应用市场发布/下架)----
         self.market_categories_ok = True
         self.market_categories_data: dict = {"categories": ["业务系统", "开发工具"]}
-        self.market_publishes: list[dict] = []  # publish_to_market() 收到的完整入参
+        self.market_publishes: list[dict] = []
         self.market_publish_ok = True
-        self.market_unpublishes: list[tuple[str, str | None, str | None]] = []  # (listing_id, username, reason)
+        self.market_unpublishes: list[tuple[str, str | None, str | None]] = []
         self.market_unpublish_ok = True
-        self.market_screenshots: list[tuple[str, bytes, str, str, str | None]] = []  # (listing_id, image, filename, mime, username)
+        self.market_screenshots: list[tuple[str, bytes, str, str, str | None]] = []
         self.market_screenshot_ok = True
 
     def is_configured(self) -> bool:
@@ -699,8 +668,6 @@ async def test_unpublish_is_disabled_after_container_ownership_moves_out_of_ba(t
     assert blade_os.deleted == []
 
 
-
-
 @pytest.mark.asyncio
 async def test_get_and_unpublish_reject_other_users_deploy(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
@@ -733,8 +700,6 @@ async def test_get_and_unpublish_reject_other_users_deploy(tmp_path: Path) -> No
     assert deploy_manager.undeployed == []
 
 
-
-
 def _deploy_record(os_app_id: str, *, username: str) -> DeployRecord:
     return DeployRecord(
         session_id="s1",
@@ -753,15 +718,6 @@ def _deploy_record(os_app_id: str, *, username: str) -> DeployRecord:
     )
 
 
-
-
-
-
-# ---------------------------------------------------------------------------
-# deploy skill → blade-os(services/managed/upload)
-# ---------------------------------------------------------------------------
-
-
 def _write_deploy_dir(workspace: Path) -> None:
     deploy_dir = workspace / "deploy"
     deploy_dir.mkdir(parents=True, exist_ok=True)
@@ -773,26 +729,9 @@ def _write_deploy_dir(workspace: Path) -> None:
     (workspace / "index.html").write_text("<html><body>app</body></html>", encoding="utf-8")
 
 
-# 手写 compose 的旧流程已经去掉，_build_blade_os_archive/deploy_to_blade_os 的
-# compose_params 变成必填——大部分测试只是拿它当"这次上线走的是合法参数化
-# 请求"的占位输入，不关心具体端口/Dockerfile 路径，共用这一份默认值。
-# dockerfile="Dockerfile" 而不是类型默认的 "deploy/Dockerfile"：跟
-# _write_deploy_dir() 实际把 Dockerfile 放在 workspace 根目录（不是
-# workspace/deploy/ 下）对应——build_context 默认 ".."（项目根），
-# context_dir/"Dockerfile" 才是 _write_deploy_dir() 真正写的那个文件。
 _DEFAULT_TEST_COMPOSE_PARAMS = DeployComposeParams(
     container_port=3000, host_port=25577, dockerfile="Dockerfile",
 )
-
-
-# ---------------------------------------------------------------------------
-# Dockerfile FROM/COPY--from/RUN--mount=from/# syntax= 必须是当前沙盒镜像，
-# 不允许任何第二个镜像（真实复现过 LLM 写成需要联网拉取的第三方 nginx:alpine
-# 变体，离线部署环境拉不到）。用 dockerfile-parse 解析而不是手写正则——最早
-# 手写正则实现时连续多轮 review 挖出一长串真实的语法边界 bug（stage 别名跟
-# 镜像名撞车、--platform= 前缀、tab 分隔、heredoc 正文误判、ARG 全局/stage
-# 作用域……），下面这些用例覆盖的正是那些真实踩过的坑，改用库实现后重新验证
-# 一遍确保行为不倒退。
 
 
 def _write_dockerfile(tmp_path: Path, content: str) -> Path:
@@ -803,7 +742,7 @@ def _write_dockerfile(tmp_path: Path, content: str) -> Path:
 
 def test_validate_dockerfile_base_image_accepts_sandbox_image(tmp_path: Path) -> None:
     dockerfile = _write_dockerfile(tmp_path, f"FROM {_TEST_SANDBOX_IMAGE}\nCMD [\"true\"]\n")
-    _validate_dockerfile_base_image(dockerfile)  # 不抛异常就是通过
+    _validate_dockerfile_base_image(dockerfile)
 
 
 def test_validate_dockerfile_base_image_rejects_third_party_image(tmp_path: Path) -> None:
@@ -1090,7 +1029,7 @@ def test_validate_dockerfile_base_image_mid_word_hash_is_not_a_comment(
         tmp_path,
         f"FROM {_TEST_SANDBOX_IMAGE}\nRUN echo foo#bar\nCMD [\"true\"]\n",
     )
-    _validate_dockerfile_base_image(dockerfile)  # 不抛异常就是通过
+    _validate_dockerfile_base_image(dockerfile)
 
 
 def test_validate_dockerfile_base_image_ignores_fake_heredoc_opener_inside_body(
@@ -1293,15 +1232,6 @@ def test_build_blade_os_archive_rejects_dockerfile_with_wrong_base_image(
         _build_blade_os_archive(workspace, managed_service_name="app/demo", compose_params=params)
 
 
-# ---------------------------------------------------------------------------
-# service_url host：优先用配置的公开端点，没配退 loopback。仍然不做本机网络
-# 探测（局域网出口 IP / 多实例部署 判断）——四轮 Codex review 依次证明那条路
-# 在容器化部署的各种拓扑下都会给出连不通的地址。退 loopback 不是同一类猜测：
-# 反代只从 service_url 反解端口、固定连 _PROXY_HOST，主机名不参与连接，而端口
-# 在这一刻是确定值（见 _service_url_for 文档字符串）。
-# ---------------------------------------------------------------------------
-
-
 def test_service_url_for_uses_public_endpoint_when_configured(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1405,10 +1335,6 @@ def test_build_blade_os_archive_follows_node_modules_dir_symlink(tmp_path: Path)
         names = set(zf.namelist())
         assert "app/node_modules/lodash/index.js" in names
         assert zf.read("app/node_modules/lodash/index.js") == b"module.exports = 1;"
-        # .pnpm 目录本身不整体打包(只按需跟进被引用到的那部分),不然同一份依赖会
-        # 因为"既是 .pnpm 自己一份、又是每个符号链接跟进目标各一份"被重复打进归档
-        # 好几遍,归档体积成倍膨胀(实测过一个只有 3 个依赖的最小 workspace 项目,
-        # 一个包被重复打包 5 份)。
         assert not any(n.startswith("app/node_modules/.pnpm/") for n in names)
 
 
@@ -1583,11 +1509,6 @@ def test_build_blade_os_archive_excludes_persisted_deploy_zip(tmp_path: Path) ->
         assert not any(name.endswith("demo.zip") for name in zf.namelist())
 
 
-# ---------------------------------------------------------------------------
-# 参数化上线（blade-cli 注入结构化参数，不再手写 docker-compose.yaml/meta.yaml）
-# ---------------------------------------------------------------------------
-
-
 def test_render_compose_yaml_from_params() -> None:
     params = DeployComposeParams(
         container_port=8080,
@@ -1675,8 +1596,6 @@ def test_render_compose_yaml_escapes_dollar_in_build_and_volume_fields() -> None
     service = doc["services"]["app"]
     assert service["build"]["context"] == "../back$$end"
     assert service["build"]["dockerfile"] == "Dockerfile$$x"
-    # 卷名派生自路径最后一段并做了字符净化（$ 不是合法卷名字符），跟挂载路径
-    # 本身的转义（compose 插值转义）是两回事，不能混在一起看。
     assert service["volumes"] == [{"type": "volume", "source": "data-dir", "target": "/data$$dir"}]
 
 
@@ -1772,7 +1691,7 @@ def test_build_blade_os_archive_with_compose_params_rejects_missing_dockerfile(
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     (workspace / "Dockerfile").write_text("FROM test.internal/blade-sandbox:pytest\n", encoding="utf-8")
-    params = DeployComposeParams(container_port=8080, host_port=42000)  # dockerfile 用默认值
+    params = DeployComposeParams(container_port=8080, host_port=42000)
 
     with pytest.raises(PublishError, match="Dockerfile"):
         _build_blade_os_archive(workspace, managed_service_name="app/demo", compose_params=params)
@@ -1790,7 +1709,6 @@ def test_build_blade_os_archive_resolves_dockerfile_relative_to_build_context(
     project = tmp_path / "project"
     (project / "backend").mkdir(parents=True)
     (project / "backend" / "Dockerfile").write_text("FROM test.internal/blade-sandbox:pytest\n", encoding="utf-8")
-    # 项目根目录另外放一个不相关的 Dockerfile——不能让它把校验蒙混过去。
     (project / "Dockerfile").write_text("FROM wrong-image\n", encoding="utf-8")
     params = DeployComposeParams(
         container_port=8080, host_port=42000, build_context="../backend", dockerfile="Dockerfile",
@@ -1806,8 +1724,6 @@ def test_build_blade_os_archive_resolves_dockerfile_relative_to_build_context(
 def test_build_blade_os_archive_rejects_dockerfile_outside_build_context(tmp_path: Path) -> None:
     project = tmp_path / "project"
     (project / "backend").mkdir(parents=True)
-    # backend/ 下没有 Dockerfile——真正该找的地方缺文件，不能被项目根目录下
-    # 那份不相关的 Dockerfile 掩盖过去。
     (project / "Dockerfile").write_text("FROM wrong-image\n", encoding="utf-8")
     params = DeployComposeParams(
         container_port=8080, host_port=42000, build_context="../backend", dockerfile="Dockerfile",
@@ -2006,7 +1922,6 @@ def test_build_blade_os_archive_regenerates_bin_symlinks_as_shims(tmp_path: Path
         assert shim.startswith("#!/bin/sh\n")
         assert "../vite/bin/vite.js" in shim
         assert "import('../dist/node/cli.js')" not in shim
-        # 真实文件本身仍然通过普通目录递归各自打进归档，位置没变，相对引用依然成立。
         assert zf.read("app/node_modules/vite/bin/vite.js").decode() == (
             "import('../dist/node/cli.js')\n"
         )
@@ -2034,9 +1949,7 @@ def test_build_blade_os_archive_bin_shim_does_not_force_node(tmp_path: Path) -> 
 
     with zipfile.ZipFile(io.BytesIO(archive)) as zf:
         shim = zf.read("app/node_modules/.bin/sometool").decode()
-        assert "node" not in shim.split("\n")[-2]  # exec 那一行不应该出现 node
-
-
+        assert "node" not in shim.split("\n")[-2]
 
 
 @pytest.mark.asyncio
@@ -2095,8 +2008,6 @@ async def test_deploy_to_blade_os_uploads_archive_and_returns_result(
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
 
-    # app_name 传了个跟项目名不一样的值,验证它被忽略——title 兜底用的是项目
-    # 自己的名字("项目1",见 _FakeAgentBoardStore),不是这里传的"我的应用"。
     result = await service.deploy_to_blade_os(
         session_id="s1", user_id="u1", app_name="我的应用", username="tester", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS,
     )
@@ -2104,8 +2015,6 @@ async def test_deploy_to_blade_os_uploads_archive_and_returns_result(
     expected_name = "app/app-1"
     assert result.name == expected_name
     assert result.id == f"svc-{expected_name}"
-    # 刚上传时 blade-os 还在异步构建,service_url 本来就是 None,verify_url 也该是 None
-    # (不能凭空编一个)。
     assert result.verify_url is None
     assert len(blade_os.uploaded) == 1
     archive, name, title, username = blade_os.uploaded[0]
@@ -2118,18 +2027,11 @@ async def test_deploy_to_blade_os_uploads_archive_and_returns_result(
     assert "app/deploy/docker-compose.yaml" in names
     assert "app/deploy/meta.yaml" in names
     assert "app/Dockerfile" in names
-    # meta.yaml 里被注入了身份标识——不管这份归档以后是自动上传的还是被用户下载后
-    # 手动再传一次，blade-os 都能靠这个字段认出是同一个服务，不会变成两份部署。
     assert meta_in_zip["managed_service_name"] == expected_name
-    assert meta_in_zip["install_required"] is True  # 原有字段被保留
+    assert meta_in_zip["install_required"] is True
 
-    # 项目里 deploy/meta.yaml 源文件本身不受影响，不会被这份注入逻辑污染。
     assert "managed_service_name" not in (workspace / "deploy/meta.yaml").read_text(encoding="utf-8")
 
-    # 同一份归档也落了一份在项目自己的 deploy/ 目录下，供用户在"项目文件"里下载；
-    # 项目本身被删除时这份文件自然一起消失，不需要额外清理。落盘路径按 name
-    # (blade-os 身份键)算，不按 app_name/title——项目改名后 name 不变，不会
-    # 每改一次名字就在 deploy/ 下多出一份指向旧名字的孤儿 zip。
     expected_rel = f"deploy/{_safe_app_key(expected_name)}.zip"
     assert result.archive_path == expected_rel
     persisted = workspace / expected_rel
@@ -2192,12 +2094,10 @@ async def test_deploy_to_blade_os_returns_external_url_when_domain_configured(
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
 
-    # 未配域名:external_url 为空,回退 service_url(维持旧行为)
     monkeypatch.delenv("BLADE_APP_DOMAIN", raising=False)
     no_domain = await service.deploy_to_blade_os(session_id="s1", user_id="u1", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
     assert no_domain.external_url is None
 
-    # 配了域名:带上对外地址,short_id 取自发布记录
     monkeypatch.setenv("BLADE_APP_DOMAIN", "app.localhost")
     result = await service.deploy_to_blade_os(session_id="s1", user_id="u1", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
     expected_name = "app/app-1"
@@ -2207,7 +2107,6 @@ async def test_deploy_to_blade_os_returns_external_url_when_domain_configured(
     assert result.external_url.startswith("http://")
     assert result.external_url == f"http://{row.short_id}.app.localhost"
 
-    # 重新部署,external_url 里的 short_id 不变
     again = await service.deploy_to_blade_os(session_id="s1", user_id="u1", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
     assert again.external_url == result.external_url
 
@@ -2452,7 +2351,6 @@ async def test_published_app_proxy_preserves_url_while_redeploy_is_pending(
     )
     row = analytics.get_by_service_key(service_key, "u1")
     assert row is not None and row.short_id
-    # 触发一次 redeploy：本地状态先落成 pending（网关不再当作可反代的 running）。
     analytics.update_deployment_state(service_key=service_key, owner_id="u1", status="pending")
     blade_os = _FakeBladeOsClient(configured=True)
     blade_os.deployments[service_key] = {
@@ -2530,9 +2428,6 @@ async def test_blade_os_deploy_status_activates_public_route_when_service_url_re
     )
     initial = analytics.get_by_service_key(result.name, "u1")
     assert initial is not None
-    # 首次部署、blade-os 还没回传地址：先用 _service_url_for() 算出的地址顶上
-    # （这里没配公开端点，所以是 loopback），不是空值——空值意味着整个异步构建
-    # 窗口内域名访问都是 502。下面 blade-os 回传确切地址后由状态轮询覆盖它。
     assert initial.service_url == f"http://127.0.0.1:{_DEFAULT_TEST_COMPOSE_PARAMS.host_port}/"
     assert initial.enabled is False
 
@@ -2901,10 +2796,6 @@ async def test_deploy_to_blade_os_keeps_public_route_without_public_api(
 
     row = analytics.get_by_service_key(service_key, "u1")
     assert row is not None
-    # 路由记录（analytics 行、enabled）保持存活，这是这条用例本来要测的东西。
-    # service_url 被本次算出来的地址覆盖：stored 那个 http://stored.example/
-    # 解析不出端口，跟本次 host_port 对不上，属于"指向别的落点"，不能留着——
-    # 没配公开端点已经不再意味着"算不出地址"（_service_url_for 退 loopback）。
     assert row.enabled is True
     assert row.service_url == f"http://127.0.0.1:{_DEFAULT_TEST_COMPOSE_PARAMS.host_port}/"
     items = await service.list_apps(user_id="u1")
@@ -2947,13 +2838,9 @@ async def test_deploy_to_blade_os_first_deploy_routes_without_public_endpoint(
     )
 
     expected = f"http://127.0.0.1:{_DEFAULT_TEST_COMPOSE_PARAMS.host_port}/"
-    # 归档：blade-os 只从 meta.yaml 读 service_url，不从 compose 的端口映射反推，
-    # 这个 key 缺了它就永久落 NULL。
     with zipfile.ZipFile(io.BytesIO(blade_os.uploaded[0][0])) as archive:
         uploaded_meta = yaml.safe_load(archive.read("app/deploy/meta.yaml"))
     assert uploaded_meta["service_url"] == expected
-    # analytics 行：blade-os 还在异步构建、没回传地址，本地又是首次部署，
-    # 不顶上的话整个构建窗口域名访问都是 502。
     row = analytics.get_by_service_key(result.name, "u1")
     assert row is not None
     assert row.service_url == expected
@@ -3135,7 +3022,7 @@ async def test_list_apps_hides_never_deployed_reservation(
     analytics.ensure_app(
         service_key="app/app-1", owner_id="u1", session_id="s1", app_name="x",
     )
-    blade_os = _FakeBladeOsClient(configured=True)  # 空的 deployments，blade-os 也不认识它
+    blade_os = _FakeBladeOsClient(configured=True)
     monkeypatch.setattr(deps_module, "_analytics_store", analytics)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
@@ -3167,7 +3054,7 @@ async def test_list_apps_shows_stored_state_when_refresh_unavailable_even_withou
         service_url="http://127.0.0.1:25100/", status="running",
     )
     blade_os = _FakeBladeOsClient(configured=True)
-    blade_os.list_deployments_ok = False  # 查不到 blade-os 实时状态
+    blade_os.list_deployments_ok = False
     monkeypatch.setattr(deps_module, "_analytics_store", analytics)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
@@ -3284,7 +3171,7 @@ async def test_deploy_to_blade_os_persist_failure_does_not_block_upload(
 
     result = await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="x", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
 
-    assert result.archive_path is None  # 落盘失败不影响部署本身
+    assert result.archive_path is None
     assert len(blade_os.uploaded) == 1
 
 
@@ -3351,7 +3238,7 @@ async def test_deploy_to_blade_os_requires_dockerfile(
     meta.yaml 预先存在——但 Dockerfile 还是开发者/智能体自己写的，唯一支持
     的参数化流程照样要求它真的存在，不存在就在打包这一步早失败。"""
     workspace = tmp_path / "workspace"
-    workspace.mkdir()  # 没有 deploy/ 子目录，自然也没有 deploy/Dockerfile
+    workspace.mkdir()
     monkeypatch.setattr(deps_module, "_analytics_store", AnalyticsStore(tmp_path / "analytics.db"))
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
@@ -3391,8 +3278,6 @@ async def test_get_deploy_online_summary_counts_running_deployments(tmp_path: Pa
         "app/a": {"name": "app/a", "status": "running", "project_id": "6"},
         "app/b": {"name": "app/b", "status": "running", "project_id": "12"},
         "app/c": {"name": "app/c", "status": "error", "project_id": "6"},
-        # 没打 project_id 的老部署(改动前上线的)——不出现在 online_project_ids 里，
-        # 但仍计入总的 online/total 统计，不因为缺这个字段就被漏算。
         "app/d": {"name": "app/d", "status": "running"},
     }
     service = PublishService(
@@ -3503,11 +3388,11 @@ async def test_get_blade_os_deploy_triggers_review_summary_on_new_version(tmp_pa
     }
     blade_os.market_reviews_data = [
         {"id": "r1", "comment": "很好用"}, {"id": "r2", "comment": "响应有点慢"},
-        {"id": "r3", "comment": None},  # 没写评论的评价——不该混进总结素材
+        {"id": "r3", "comment": None},
     ]
 
     await service.get_blade_os_deploy(session_id="s1", user_id="u1")
-    await asyncio.sleep(0)  # 让 asyncio.create_task 起的后台任务跑一轮
+    await asyncio.sleep(0)
 
     assert blade_os.list_market_reviews_calls == ["listing-1"]
     assert engine.review_summary_calls == [("s1", ["很好用", "响应有点慢"])]
@@ -3549,14 +3434,12 @@ async def test_review_summary_task_holds_a_strong_reference_until_done(
     await service.get_blade_os_deploy(session_id="s1", user_id="u1")
     await asyncio.sleep(0)
 
-    # 任务还卡在 LLM 调用里没跑完,PublishService 必须还留着这个强引用。
     assert len(service._background_tasks) == 1
 
     delay.set()
     await asyncio.sleep(0)
-    await asyncio.sleep(0)  # add_done_callback 是下一轮 loop tick 才调度执行,再让一次
+    await asyncio.sleep(0)
 
-    # 跑完之后 done callback 应该自己把它从集合里摘掉,不会无限增长。
     assert service._background_tasks == set()
     assert blade_os.review_summary_writes == [("listing-1", "总结：大家反馈不错。")]
 
@@ -3584,7 +3467,7 @@ async def test_get_blade_os_deploy_does_not_retrigger_on_unchanged_version(tmp_p
 
     await service.get_blade_os_deploy(session_id="s1", user_id="u1")
     await asyncio.sleep(0)
-    await service.get_blade_os_deploy(session_id="s1", user_id="u1")  # 第二次轮询,版本没变
+    await service.get_blade_os_deploy(session_id="s1", user_id="u1")
     await asyncio.sleep(0)
 
     assert len(blade_os.list_market_reviews_calls) == 1
@@ -3647,7 +3530,7 @@ async def test_get_blade_os_deploy_skips_regen_when_no_reviews(tmp_path: Path) -
 
     assert blade_os.list_market_reviews_calls == ["listing-1"]
     assert engine.review_summary_calls == []
-    assert blade_os.review_summary_writes == [("listing-1", "")]  # 显式清空,不是什么都不做
+    assert blade_os.review_summary_writes == [("listing-1", "")]
     assert store.get_last_known_market_version(1, "listing-1") == 1
 
 
@@ -3679,14 +3562,14 @@ async def test_get_blade_os_deploy_retries_clearing_summary_after_write_failure(
     await service.get_blade_os_deploy(session_id="s1", user_id="u1")
     await asyncio.sleep(0)
 
-    assert blade_os.review_summary_writes == [("listing-1", "")]  # 尝试过,但失败了
-    assert store.get_last_known_market_version(1, "listing-1") is None  # 没有被误标记成"已处理"
+    assert blade_os.review_summary_writes == [("listing-1", "")]
+    assert store.get_last_known_market_version(1, "listing-1") is None
 
     blade_os.update_review_summary_ok = True
     await service.get_blade_os_deploy(session_id="s1", user_id="u1")
     await asyncio.sleep(0)
 
-    assert len(blade_os.review_summary_writes) == 2  # 失败的一次 + 重试成功的一次
+    assert len(blade_os.review_summary_writes) == 2
     assert store.get_last_known_market_version(1, "listing-1") == 1
 
 
@@ -3722,16 +3605,14 @@ async def test_get_blade_os_deploy_retries_review_summary_after_write_failure(
     await service.get_blade_os_deploy(session_id="s1", user_id="u1")
     await asyncio.sleep(0)
 
-    # fake client 记的是"尝试过一次回写",不代表写成功——这次失败了。
     assert blade_os.review_summary_writes == [("listing-1", "总结：大家反馈不错。")]
-    assert store.get_last_known_market_version(1, "listing-1") is None  # 从没写过
+    assert store.get_last_known_market_version(1, "listing-1") is None
 
-    # 回写恢复正常后,同一个版本号(没有真的发新版本)也应该能重新触发一次。
     blade_os.update_review_summary_ok = True
     await service.get_blade_os_deploy(session_id="s1", user_id="u1")
     await asyncio.sleep(0)
 
-    assert len(blade_os.review_summary_writes) == 2  # 失败的一次 + 重试成功的一次
+    assert len(blade_os.review_summary_writes) == 2
     assert store.get_last_known_market_version(1, "listing-1") == 1
 
 
@@ -3794,23 +3675,22 @@ async def test_get_blade_os_deploy_older_task_does_not_overwrite_newer_result(
     engine.review_summary_delay = delay
     engine.review_summary_result = "v1 的旧总结"
 
-    await service.get_blade_os_deploy(session_id="s1", user_id="u1")  # 触发 version=1,卡在 LLM 调用里
+    await service.get_blade_os_deploy(session_id="s1", user_id="u1")
     await asyncio.sleep(0)
-    assert engine.review_summary_calls == [("s1", ["还行"])]  # 已经进去了,但还没返回
-    assert blade_os.review_summary_writes == []  # 还没走到回写
+    assert engine.review_summary_calls == [("s1", ["还行"])]
+    assert blade_os.review_summary_writes == []
 
     engine.review_summary_result = "v2 的新总结"
     blade_os.deployments[name]["version"] = 2
-    await service.get_blade_os_deploy(session_id="s1", user_id="u1")  # 触发 version=2,正常跑完
+    await service.get_blade_os_deploy(session_id="s1", user_id="u1")
     await asyncio.sleep(0)
 
     assert blade_os.review_summary_writes == [("listing-1", "v2 的新总结")]
     assert store.get_last_known_market_version(1, "listing-1") == 2
 
-    delay.set()  # 放开 version=1,让它跑完剩下的逻辑
+    delay.set()
     await asyncio.sleep(0)
 
-    # version=1 发现自己已经不再是当前认领者,放弃回写,marker 也没被倒退。
     assert blade_os.review_summary_writes == [("listing-1", "v2 的新总结")]
     assert store.get_last_known_market_version(1, "listing-1") == 2
 
@@ -3849,20 +3729,18 @@ async def test_get_blade_os_deploy_lock_serializes_concurrent_writes(tmp_path: P
     blade_os.update_review_summary_delay = write_delay
     engine.review_summary_result = "v1 的旧总结"
 
-    await service.get_blade_os_deploy(session_id="s1", user_id="u1")  # 触发 version=1
-    await asyncio.wait_for(entered.wait(), timeout=1)  # 精确等到它真的卡在 PATCH 请求里
-    assert blade_os.review_summary_writes == []  # 请求还没收到响应,不算数
+    await service.get_blade_os_deploy(session_id="s1", user_id="u1")
+    await asyncio.wait_for(entered.wait(), timeout=1)
+    assert blade_os.review_summary_writes == []
 
     engine.review_summary_result = "v2 的新总结"
     blade_os.deployments[name]["version"] = 2
-    await service.get_blade_os_deploy(session_id="s1", user_id="u1")  # 触发 version=2
+    await service.get_blade_os_deploy(session_id="s1", user_id="u1")
     for _ in range(10):
         await asyncio.sleep(0)
-    # version=2 应该被卡在等锁那一步(version=1 还占着),没机会写任何东西——
-    # 没有专门的"正在等锁"信号,靠这段窗口内它不可能再往前推进来验证。
     assert blade_os.review_summary_writes == []
 
-    write_delay.set()  # 放开 version=1 的 PATCH 响应
+    write_delay.set()
     for _ in range(10):
         await asyncio.sleep(0)
 
@@ -3895,9 +3773,6 @@ async def test_get_blade_os_deploy_roundtrip_and_not_found(tmp_path: Path) -> No
     }
     row = await service.get_blade_os_deploy(session_id="s1", user_id="u1")
     assert row["status"] == "running"
-    # service_url 是给宿主机浏览器用的，沙盒自己 curl 验证得用换算过的 verify_url，
-    # 不然 127.0.0.1 在沙盒自己的网络命名空间里连不到宿主机（实测踩过：被误判成部署
-    # 失败反复重新部署/重启，见 SKILL.md 的说明）。
     assert row["verify_url"] == "http://host.docker.internal:26054/"
 
     logs = await service.get_blade_os_deploy_logs(session_id="s1", user_id="u1")
@@ -4091,7 +3966,7 @@ async def test_blade_os_deploy_action_forwards_username_for_stop_and_delete(
         await service.blade_os_deploy_action(
             session_id="s1", user_id="u1", action=action, username="tester",
         )
-    assert blade_os.action_usernames == ["tester", "tester"]  # 只有 stop/delete 记录了 username
+    assert blade_os.action_usernames == ["tester", "tester"]
 
 
 @pytest.mark.asyncio
@@ -4195,11 +4070,6 @@ async def test_change_blade_os_icon_rejects_other_users_session(tmp_path: Path) 
     assert blade_os.icon_changes == []
 
 
-# ---------------------------------------------------------------------------
-# 应用市场(market)——软件工厂对话式发布(spec 260723 v4)
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.asyncio
 async def test_get_market_categories_dispatches_to_client(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
@@ -4286,7 +4156,7 @@ async def test_publish_to_market_ignores_caller_name_uses_service_title(tmp_path
     await service.publish_to_market(
         session_id="s1", user_id="u1",
         summary="卡片介绍", description="详细介绍", category="业务系统",
-        name="调用方随口起的另一个名字",  # 应该被忽略
+        name="调用方随口起的另一个名字",
     )
 
     assert blade_os.market_publishes[0]["name"] == "服务的真实标题"
@@ -4608,7 +4478,7 @@ async def test_blade_os_client_upload_and_lifecycle_http(caplog: pytest.LogCaptu
     upload_req = requests[0]
     assert upload_req.method == "POST"
     assert upload_req.headers["authorization"] == "Bearer tok"
-    assert b"zip-bytes" in upload_req.content  # multipart body 里带上了归档字节
+    assert b"zip-bytes" in upload_req.content
 
     found = await client.find_deployment("app/x")
     assert found.ok and found.data["status"] == "running"
@@ -4692,13 +4562,8 @@ async def test_blade_os_client_market_publish_lifecycle_http() -> None:
     assert screenshot.ok and screenshot.data["seq"] == 1
     screenshot_req = next(r for r in requests if r.url.path == "/api/v1/market/listings/listing-1/screenshots")
     assert screenshot_req.method == "POST"
-    assert b"fake-png-bytes" in screenshot_req.content  # multipart body 里带上了图片字节
-    assert b"tester" in screenshot_req.content  # 表单字段里带上了 username
-
-
-# ---------------------------------------------------------------------------
-# 上线判定改为 project_id——核心回归用例
-# ---------------------------------------------------------------------------
+    assert b"fake-png-bytes" in screenshot_req.content
+    assert b"tester" in screenshot_req.content
 
 
 @pytest.mark.asyncio
@@ -4735,9 +4600,9 @@ async def test_deploy_to_blade_os_reuses_existing_row_after_session_changes(
     )
     second = await service2.deploy_to_blade_os(session_id="s2", user_id="u1", app_name="x", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
 
-    assert second.name == first.name  # 落到 blade-os 同一个 name,没有产生新的一行
-    assert len(blade_os.uploaded) == 2  # 上传了两次(内容更新),但都是同一个 name
-    assert len(blade_os.deployments) == 1  # 只有一行部署记录,不是两行
+    assert second.name == first.name
+    assert len(blade_os.uploaded) == 2
+    assert len(blade_os.deployments) == 1
 
 
 @pytest.mark.asyncio
@@ -4772,9 +4637,9 @@ async def test_deploy_to_blade_os_reuses_legacy_named_row_found_by_project_id(
     )
     result = await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="x", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
 
-    assert result.name == legacy_name  # 复用旧行的 name,不是新算出来的确定性 name
-    assert blade_os.uploaded[-1][1] == legacy_name  # 上传调用本身也是用旧 name
-    assert len(blade_os.deployments) == 1  # 没有凭空多出一行
+    assert result.name == legacy_name
+    assert blade_os.uploaded[-1][1] == legacy_name
+    assert len(blade_os.deployments) == 1
 
 
 @pytest.mark.asyncio
@@ -4804,13 +4669,9 @@ async def test_deploy_to_blade_os_ignores_app_name_for_identity(
     first = await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="inspection-ticket", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
     second = await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="巡检工单管理", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
 
-    assert first.name == second.name  # 同一个项目,不管这次叫什么名字都是同一行
-    assert len(blade_os.deployments) == 1  # 没有因为改了叫法就多建一行
+    assert first.name == second.name
+    assert len(blade_os.deployments) == 1
 
-    # get_blade_os_deploy 不接受 app_name 这个参数(Codex review #1729 指出的
-    # 真问题：deploy.sh 的 up 已经不再需要 --app-name,后续 status/logs/stop/down
-    # 这些命令却还卡着必须传——直接把这个参数从接口上砍掉,不留一个没人用还
-    # 得传的死参数,查询只看 project_id)。
     row = await service.get_blade_os_deploy(session_id="s1", user_id="u1")
     assert row["id"] == first.id
 
@@ -4866,7 +4727,7 @@ async def test_deploy_to_blade_os_fails_fast_when_project_lookup_unreachable(tmp
     with pytest.raises(BladeOsUnreachableError):
         await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="x", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
 
-    assert blade_os.uploaded == []  # 没有创建任何记录
+    assert blade_os.uploaded == []
 
 
 @pytest.mark.asyncio
@@ -4893,7 +4754,7 @@ async def test_get_blade_os_deploy_raises_typed_errors_for_unreachable_and_serve
     with pytest.raises(BladeOsUpstreamError):
         await service.get_blade_os_deploy(session_id="s1", user_id="u1")
 
-    blade_os.find_by_project_state = None  # 恢复正常查询——这次是真的没有部署过
+    blade_os.find_by_project_state = None
     with pytest.raises(BladeOsDeployNotFoundError):
         await service.get_blade_os_deploy(session_id="s1", user_id="u1")
 

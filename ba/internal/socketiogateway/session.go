@@ -36,7 +36,6 @@ func (g *Gateway) sendRunner(ctx context.Context, sid, id string, events []map[s
 	}
 	p.runnerWrite.Lock()
 	defer p.runnerWrite.Unlock()
-	// Do not drain our bounded queue into Engine.IO's unbounded write buffer.
 	deadline := time.NewTimer(5 * time.Second)
 	defer deadline.Stop()
 	tick := time.NewTicker(20 * time.Millisecond)
@@ -54,8 +53,6 @@ func (g *Gateway) sendRunner(ctx context.Context, sid, id string, events []map[s
 	if delivered == nil {
 		return p.socket.Emit("turn:events", payload)
 	}
-	// One unacknowledged measurement per connection/session; other sessions
-	// and subsequent answer frames keep flowing independently.
 	if _, pending := p.deliveryPending.LoadOrStore(id, struct{}{}); pending {
 		return p.socket.Emit("turn:events", payload)
 	}
@@ -124,8 +121,6 @@ func (g *Gateway) eventWorker(ctx context.Context, sid string, p *peer, event st
 	return worker, nil
 }
 
-// Begin every owner group before returning to the next ordered socket event.
-// Result waits remain independent, so stop can interrupt a long request.
 func (g *Gateway) beginBatch(ctx context.Context, sid string, p *peer, args []any) (func() ([]any, error), error) {
 	if len(args) == 0 {
 		return nil, errors.New("missing batch")
@@ -203,7 +198,6 @@ func (g *Gateway) QuerySession(ctx context.Context, id string, query func(runner
 	return g.runner.Query(ctx, id, query)
 }
 
-// Anonymous transports cannot join account/project rooms or mix link identities.
 func anonymousEventAllowed(event string, args []any, id string) bool {
 	if event == "session:subscribe_batch" {
 		if len(args) == 0 {

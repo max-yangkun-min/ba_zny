@@ -112,7 +112,6 @@ export function PlanUpdateBlock({
 }: {
   toolCall: ToolCallInfo
   running?: boolean
-  /** 实时收到的新进度短暂展开；加载历史时保持默认收起。 */
   autoReveal?: boolean
   className?: string
 }) {

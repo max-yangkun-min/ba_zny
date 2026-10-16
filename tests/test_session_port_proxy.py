@@ -208,7 +208,6 @@ async def test_resolve_published_target_routes_by_trailing_short_id(
         lambda: SimpleNamespace(get_published_app_for_proxy=_get),
     )
 
-    # product_name 带连字符/中文转写都不影响,只取最后一段 short_id
     assert (
         await session_port_proxy._resolve_published_target("my-cool-app-k3m9x2ab")
         == ("http", 25010)
@@ -315,18 +314,11 @@ async def test_published_app_proxy_preserves_public_host(
     assert response.status_code == 200
     assert captured["label"] == "smart-terminal-l23g59ev"
     assert captured["port"] == 25010
-    # Codex review 指出：转发不能把 service_url 解析出的 scheme 丢在半路，
-    # 已发布应用是 https 时必须原样带到 _forward_http。
     assert captured["scheme"] == "https"
-    # 剥不剥 Authorization 由 gate 的判定结果决定，不能在转发这一层丢掉
     assert captured["strip_authorization"] is False
-    # 剥不剥 Authorization 由 gate 的判定结果决定，不能在转发这一层丢掉
     assert captured["strip_authorization"] is False
     assert captured["path"] == "dashboard"
     assert captured["preserve_public_host"] is True
-
-
-# --- 登录握手 / 未登录提示页 / 上游凭据剥除 ---------------------------------
 
 
 def _patch_platform_cookies(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -566,7 +558,6 @@ def test_login_challenge_shows_page_with_login_button_for_browser() -> None:
     body = resp.body.decode()
     assert "在当前浏览器访问此页面需要授权" in body
     assert "授权一次后即可访问该应用。" in body
-    # 按钮指向 SDK 登录端点,next 被 URL 编码
     assert 'id="login-link" href="/api/auth/login?next=' in body
     assert "&blade_login=1" in body
     assert "window.location.replace" not in body
@@ -669,7 +660,6 @@ def test_friendly_error_plain_text_for_non_browser() -> None:
         request, 502, "应用暂时无法访问", "服务可能还没启动。"
     )
     assert resp.status_code == 502
-    # 非浏览器不塞 HTML,给精简文本
     assert resp.body.decode() == "服务可能还没启动。"
 
 
@@ -694,7 +684,6 @@ async def test_proxy_gate_passes_through_when_authed(
     visitor, challenge = await session_port_proxy._proxy_gate(request, "http://x/dash")
     assert challenge is None
     assert visitor is not None and visitor.auth.user_id == "u1"
-    # 没带 Authorization，转发时没什么要剥的
     assert visitor.platform_bearer is False
 
 
@@ -766,9 +755,7 @@ async def test_proxy_gate_keeps_platform_bearer_working(
 
     assert challenge is None
     assert visitor is not None and visitor.auth.user_id == "pat-user"
-    # 验得过就到此为止,不该再回落一次
     assert seen == [False]
-    # 这条 Bearer 是平台自己的,转发给应用前必须剥掉
     assert visitor.platform_bearer is True
 
 
@@ -798,7 +785,6 @@ async def test_proxy_gate_falls_back_to_cookie_when_bearer_is_the_apps(
     assert challenge is None
     assert visitor is not None and visitor.auth.user_id == "cookie-user"
     assert seen == [False, True]
-    # 这条 Bearer 是应用的,原样转发,不能剥
     assert visitor.platform_bearer is False
 
 
@@ -960,7 +946,6 @@ async def test_proxy_gate_api_unauth_raises_401(
 def test_login_challenge_treats_published_domain_as_app_subdomain(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # 发布域和预览域分开配置时,发布域下的子域同样按"应用页面"处理(自动触发登录)
     monkeypatch.setenv("BLADE_APP_DOMAIN", "apps.example.com")
     monkeypatch.setenv("BLADE_PUBLISHED_APP_DOMAIN", "https://example.site")
     request = _make_request(
@@ -1000,7 +985,7 @@ async def test_platform_key_rejection_never_switches_to_cookie(
         await session_port_proxy._authenticate_app_visitor(connection)
 
     assert error.value.status_code == 401
-    assert not error.value.headers  # Explicit key failure must not clear the other identity.
+    assert not error.value.headers
     assert database.get_by_id("cookie-user") is None
 
 

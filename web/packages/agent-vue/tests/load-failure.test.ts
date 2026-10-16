@@ -39,7 +39,6 @@ it("元素已出现、会话还没连上时组件卸载，等待中的 getChat()
     renderers: unknown = null
   }
   customElements.define("blade-chat", PendingBladeChat)
-  // 会话永远不就绪：模拟元素已渲染但还在连接
   window.BladeAgent = { getChat: () => new Promise(() => {}) }
   const chat = ref<BladeChatInstance | null>(null)
   const host = document.createElement("div")

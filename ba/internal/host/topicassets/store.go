@@ -1,5 +1,3 @@
-// Package topicassets owns shared topic storage. The storage is platform-owned
-// and is never mounted into a sandbox. Schema is maintained by Python Alembic.
 package topicassets
 
 import (
@@ -56,9 +54,6 @@ type Store struct {
 
 func NewStore(db *sql.DB, postgres bool, root string) *Store {
 	resolver := workspace.NewResolver(root)
-	// Pin the configured platform workspace, then walk topics/id/files through
-	// descriptor-relative no-follow helpers. Never choose a topic path as a new
-	// trust root: its parent could otherwise already be a link.
 	resolver.SessionWorkspace = func(context.Context, string) (string, error) { return root, nil }
 	return &Store{DB: db, PostgreSQL: postgres, Files: resolver}
 }
@@ -125,8 +120,6 @@ type querier interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-// requireRole mirrors Python ChatGroupStore.require_topic_role. The member
-// row is the only authority; chat_groups.user_id is creation metadata only.
 func (s *Store) requireRole(ctx context.Context, q querier, group, user, minimum string) (string, error) {
 	if !validGroup(group) || user == "" {
 		return "", ErrNotFound
@@ -184,8 +177,6 @@ func (s *Store) lockGroup(ctx context.Context, group, user, minimum string, sess
 	if err != nil {
 		return nil, err
 	}
-	// Same row lock as Python claim_group: serializes with member removal and
-	// topic deletion across workers and machines, including on SQLite.
 	_, err = tx.ExecContext(ctx, s.query(`UPDATE chat_groups SET id=id WHERE id=?`), group)
 	if err == nil {
 		_, err = s.requireRole(ctx, tx, group, user, minimum)
@@ -226,8 +217,6 @@ func (s *Store) metadata(ctx context.Context, q querier, group, name string) (En
 }
 
 func (s *Store) List(ctx context.Context, group, user string) ([]Entry, error) {
-	// Serialize the metadata + directory snapshot with publish/delete. This
-	// also keeps internal write staging directories out of the asset tree.
 	tx, err := s.lockGroup(ctx, group, user, "viewer", nil)
 	if err != nil {
 		return nil, err
@@ -313,12 +302,9 @@ func (s *Store) Open(ctx context.Context, group, user, name string) (*os.File, E
 		f.Close()
 		return nil, e, err
 	}
-	// The opened descriptor denotes this version even if a later writer replaces
-	// it. Release the database lock before serving any bytes to the network.
 	return f, e, nil
 }
 
-// boundedReader errors before an oversized file can replace its destination.
 type boundedReader struct {
 	source    io.Reader
 	remaining int64

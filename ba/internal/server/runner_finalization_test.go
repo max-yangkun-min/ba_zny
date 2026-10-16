@@ -213,8 +213,6 @@ func TestRunnerFinalizationPythonProjectWire(t *testing.T) {
 						generated++
 						return consumer.FinalizationResult{Data: sample}, nil
 					})
-					// A stale exchange makes Filter reserialize before ApplyTx: an
-					// absent project becomes null, and a numeric ID must stay numeric.
 					filter := f.Filter
 					f.Filter = func(ctx context.Context, job consumer.Finalization, out consumer.FinalizationResult) (consumer.FinalizationResult, error) {
 						out, err := filter(ctx, job, out)
@@ -382,8 +380,6 @@ func TestRunnerStartClearsPriorFeedback(t *testing.T) {
 					t.Fatalf("finalization error=%v", err)
 				}
 				assertState("completed", compaction)
-				// Repeated consumption cannot restore old feedback or clear a
-				// completed answer's eligibility after manual compaction.
 				if err = c.Consume(ctx, "s1"); err != nil {
 					t.Fatal(err)
 				}
@@ -558,8 +554,6 @@ func TestRunnerFinalizationChecksLatestUserBeforeAssistantArrives(t *testing.T) 
 				t.Fatal(err)
 			}
 			f := NewRunnerFinalizer(c, writes, func(context.Context, consumer.Finalization) (consumer.FinalizationResult, error) {
-				// The followup request was made before the next input. Its old
-				// assistant is still the last assistant while the next LLM waits.
 				w, err := sessions.OpenWriter(c.Workspace, "s1", nil)
 				if err != nil {
 					return consumer.FinalizationResult{}, err

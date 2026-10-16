@@ -137,7 +137,6 @@ def _remove_worktree_files(worktree_root: Path, *, user_home: Path | None) -> No
     metadata = _worktree_metadata_dir(worktree_root, user_home)
     if metadata is not None and metadata.is_dir():
         shutil.rmtree(metadata, ignore_errors=True)
-    # 只删平台自己创建的任务工作区：execution_json 里的脏路径不能把用户目录带走。
     if worktree_root.is_dir() and _under_task_worktrees(worktree_root):
         shutil.rmtree(worktree_root, ignore_errors=True)
 
@@ -160,7 +159,6 @@ async def prepare_task_workspace(
             "shared_workspace", visible_project_workspace, "non_git",
             visible_project_workspace,
         )
-    # Git 报的是它自己看到的路径：在沙盒里跑就是 /root 下的。
     repo_root = _host_path(repo_text, user_home)
     try:
         relative = project_workspace.resolve().relative_to(repo_root)
@@ -325,7 +323,6 @@ def cleanup_task_workspace(
     """Remove only the temporary worktree; keep its branch for the parent agent."""
     if workspace.mode != "git_worktree" or not workspace.worktree_root:
         return
-    # 清理只删文件，不碰仓库状态，所以不需要和 worktree 创建互斥。
     _remove_worktree_files(
         _host_path(workspace.worktree_root, user_home), user_home=user_home
     )
@@ -392,8 +389,6 @@ def cleanup_orphan_task_worktrees(
     }
     cleaned = 0
     for child in parent.iterdir():
-        # sessions/ 是历史版本前台会话的独立工作区（功能已下线），
-        # 里面可能有未合并的用户修改，绝不能当孤儿删掉。
         if child.name == _SESSION_WORKTREE_DIR_NAME:
             continue
         resolved = child.resolve()

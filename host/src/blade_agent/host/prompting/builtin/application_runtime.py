@@ -22,7 +22,6 @@ from blade_agent.host.prompting.types import (
 async def load_application_runtime(context: ContextLoadContext) -> ContextResult:
     fetcher = context.services.application_runtime
     if fetcher is None:
-        # 续跑沿用上一版；新请求没带 app_context 也不等于用户删除。
         if context.previous_value is not None:
             return Present(context.previous_value)
         return Absent()

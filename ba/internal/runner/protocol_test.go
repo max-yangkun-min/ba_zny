@@ -14,7 +14,6 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 )
 
-// Compare semantic JSON, preserving false, nested schema and log_seq fields.
 func assertProtocolJSON(t *testing.T, want json.RawMessage, actual any) {
 	t.Helper()
 	encoded, err := json.Marshal(actual)
@@ -174,8 +173,6 @@ func assertProtocolRecords(t *testing.T, records []json.RawMessage) {
 		t.Fatalf("history=%v err=%v", history, err)
 	}
 	for i, entry := range history.Entries {
-		// Entry's serializer adds optional legacy defaults. Every supplied field
-		// must survive; compare without imposing JSON object key order.
 		data, err := json.Marshal(entry)
 		if err != nil {
 			t.Fatal(err)

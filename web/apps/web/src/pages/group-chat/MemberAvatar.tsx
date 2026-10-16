@@ -9,12 +9,9 @@ export function MemberAvatar({
   size = 32,
 }: {
   name: string
-  /** 图片地址。**只接受 URL**——智能体配的图标名走 `icon`。 */
   avatarUrl?: string
-  /** 智能体的预设图标名（sparkles / briefcase…）。 */
   icon?: string
   isAgent?: boolean
-  /** 干活中：头像右下角一盏呼吸灯。 */
   working?: boolean
   size?: number
 }) {
@@ -39,7 +36,6 @@ export function MemberAvatar({
       </span>
     )
   }
-  // 智能体按它配置的图标渲染；名字认不出来（老数据、手填的）退回 Bot。
   const Icon = isAgent ? resolveAgentIcon(icon) : null
   return (
     <div

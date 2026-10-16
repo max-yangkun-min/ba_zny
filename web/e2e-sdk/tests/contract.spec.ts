@@ -35,10 +35,8 @@ import { MOCK_TOKEN, startMockServer } from "../mock-server.mjs"
 
 const here = dirname(fileURLToPath(import.meta.url))
 const fixtures = join(here, "..", "fixtures")
-// 生产里 /sdk/blade-agent.js 就是 apps/web/public/sdk/blade-agent.js（Vite 把 public/ 原样拷进 dist）
 const embedArtifact = join(here, "..", "..", "apps", "web", "public", "sdk", "blade-agent.js")
 
-// 与 embed.spec.ts 的端口错开：两个文件的 beforeAll/afterAll 各管各的 server
 const BACKEND_PORT = 8641
 const OTHER_BACKEND_PORT = 8642
 const backendOrigin = `http://localhost:${BACKEND_PORT}`
@@ -59,7 +57,6 @@ test.afterAll(async () => {
   await otherBackend?.close()
 })
 
-// ------------------------------------------------------------------ 工具
 
 type ChatElement = HTMLElement & {
   __created: string[]
@@ -80,7 +77,6 @@ type ContractWindow = Window & {
   }
 }
 
-/** 预置 token（等价于登录过），聚焦被测契约；登录流程在 embed.spec.ts。 */
 async function seedToken(page: Page, ...baseUrls: string[]) {
   await seedTokenValue(page, MOCK_TOKEN as string, baseUrls)
 }
@@ -98,7 +94,6 @@ async function openContractPage(page: Page, query = "") {
   await page.goto(`${backendOrigin}/contract.html${query}`)
 }
 
-/** 页面发出的「新建会话」请求（POST /api/sessions）。 */
 function trackSessionCreates(page: Page): Request[] {
   const creates: Request[] = []
   page.on("request", (request) => {
@@ -109,7 +104,6 @@ function trackSessionCreates(page: Page): Request[] {
   return creates
 }
 
-/** 用后端 REST 直接建一个会话（模拟接入方自己管理会话 id 的场景）。 */
 async function createSessionViaRest(page: Page, origin = backendOrigin): Promise<string> {
   const response = await page.request.post(`${origin}/api/sessions`, {
     data: {},
@@ -141,7 +135,6 @@ function chatLocator(page: Page) {
   return page.locator("blade-chat").first()
 }
 
-/** 读 Shadow DOM 内某个 part 的计算样式（part 名本身就是冻结契约）。 */
 function partStyle(page: Page, part: string, property: string) {
   return page.evaluate(
     ([name, prop]) => {
@@ -154,7 +147,6 @@ function partStyle(page: Page, part: string, property: string) {
   )
 }
 
-/** 背景色的相对亮度（0 黑 ~ 1 白），用来判断深浅而不冻结具体色值。 */
 function backgroundLuminance(page: Page) {
   return page.evaluate(() => {
     const root = (window as never as ContractWindow).__chat.shadowRoot?.querySelector('[part~="root"]')
@@ -187,10 +179,8 @@ async function sendViaInput(page: Page, text: string) {
   await expect(chatLocator(page).getByText(`echo: ${text}`)).toBeVisible({ timeout: 10_000 })
 }
 
-// ------------------------------------------------------------------ 脚本地址与全局对象
 
 test("契约·脚本地址：/sdk/blade-agent.js 可加载，注册 <blade-chat> 并挂出 BladeAgent.getChat", async ({ page }) => {
-  // 构建产物落在 public/sdk/blade-agent.js，发布后即 <后端>/sdk/blade-agent.js
   await access(embedArtifact)
 
   const scriptResponse = page.waitForResponse(
@@ -207,7 +197,6 @@ test("契约·脚本地址：/sdk/blade-agent.js 可加载，注册 <blade-chat>
   expect(globals).toEqual({ defined: true, getChat: "function" })
 })
 
-// ------------------------------------------------------------------ 事件
 
 test("契约·事件 blade-agent:ready：同步加载时在 window 上派发，detail 就是 BladeAgent", async ({ page }) => {
   await openContractPage(page)
@@ -278,7 +267,6 @@ test("契约·事件 blade-session-ready：会话就绪时派发，detail.sessio
   expect(result).toEqual({ same: true, sessionIdType: "string", readyCount: 1 })
 })
 
-// ------------------------------------------------------------------ 属性
 
 test("契约·属性 session-id：初始值连接既有会话，不新建会话、不派发 blade-session-created", async ({ page }) => {
   await seedToken(page, backendOrigin)
@@ -313,7 +301,6 @@ test("契约·属性 session-id：运行时改成另一个会话，组件切过�
   await waitReadyCount(page, 1)
   await sendViaInput(page, "来自会话A")
 
-  // 切到 B：A 的消息不再显示，就绪事件带上 B，getChat 拿到 B
   await page.evaluate((id) => (window as never as ContractWindow).__chat.setAttribute("session-id", id), sessionB)
   await waitReadyCount(page, 2)
   expect(await readyIds(page)).toEqual([sessionA, sessionB])
@@ -324,7 +311,6 @@ test("契约·属性 session-id：运行时改成另一个会话，组件切过�
   })
   expect(chatId).toBe(sessionB)
 
-  // 切回 A：从后端历史恢复出之前的对话
   await page.evaluate((id) => (window as never as ContractWindow).__chat.setAttribute("session-id", id), sessionA)
   await waitReadyCount(page, 3)
   expect((await readyIds(page))[2]).toBe(sessionA)
@@ -339,7 +325,6 @@ test("契约·属性 base-url：未设置时不连接；运行时设置后开始
   await page.evaluate(() => {
     const w = window as never as ContractWindow & { __pendingChat?: Promise<string> }
     const el = w.mountChat()
-    // 接入方可能先拿 getChat 再异步决定后端地址
     w.__pendingChat = w.BladeAgent.getChat(el).then((chat) => chat.sessionId)
   })
   await page.waitForTimeout(500)
@@ -379,13 +364,11 @@ test("契约·属性 base-url：运行时换成另一个后端地址，之后的
   )
   await waitReadyCount(page, 2)
   expect(requestsToOther.length).toBeGreaterThan(0)
-  // 实时连接也换到新后端，并带着这个后端的凭据
   const newHandshakes = (await socketHandshakes(page, otherBackendOrigin)).slice(otherHandshakesBefore)
   expect(newHandshakes.length).toBeGreaterThan(0)
   expect(newHandshakes.every((handshake) => handshake.token === MOCK_TOKEN)).toBe(true)
 
   await sendViaInput(page, "换地址后发送")
-  // 消息由新后端接收；旧后端在切换之后不再收到这个会话的消息
   expect(await chatSends(page, otherBackendOrigin, sessionId)).toHaveLength(1)
   expect((await chatSends(page, backendOrigin, sessionId)).length).toBe(oldSendsBefore)
 })
@@ -407,7 +390,6 @@ test("契约·属性 model：运行时修改在建会话时取最新值，且不
   await seedToken(page, backendOrigin)
   const creates = trackSessionCreates(page)
   await openContractPage(page)
-  // 建会话前改 model：以最新值为准
   await page.evaluate(() => {
     const w = window as never as ContractWindow
     const el = w.mountChat({ model: "contract-model-old" })
@@ -418,7 +400,6 @@ test("契约·属性 model：运行时修改在建会话时取最新值，且不
   expect(creates).toHaveLength(1)
   expect(creates[0].postDataJSON()).toMatchObject({ model: "contract-model-new" })
 
-  // 已连接后再改 model：当前会话保持不变（不新建、不丢消息）
   const [sessionId] = await createdIds(page)
   await sendViaInput(page, "改模型前的消息")
   await page.evaluate(() => (window as never as ContractWindow).__chat.setAttribute("model", "contract-model-later"))
@@ -447,7 +428,6 @@ test("契约·属性 theme：dark 为深色，light 或不设为浅色，运行�
       else el.setAttribute("theme", next)
     }, value)
 
-  // 只断言深浅，不冻结具体色值（#3057 已确认默认外观会调整）
   await expect.poll(() => backgroundLuminance(page)).toBeLessThan(0.2)
   await setTheme("light")
   await expect.poll(() => backgroundLuminance(page)).toBeGreaterThan(0.6)
@@ -457,7 +437,6 @@ test("契约·属性 theme：dark 为深色，light 或不设为浅色，运行�
   await expect.poll(() => backgroundLuminance(page)).toBeGreaterThan(0.6)
 })
 
-// ------------------------------------------------------------------ getChat 返回对象
 
 test("契约·getChat()：返回对象具备 sessionId / onCommand / attach / insertText / send 五个成员", async ({ page }) => {
   await seedToken(page, backendOrigin)
@@ -519,7 +498,6 @@ test("契约·getChat().send：直接发出消息，界面显示该消息与回�
   expect(accepted).toBe(true)
   const chat = chatLocator(page)
   await expect(chat.getByText("echo: 这里适合开店吗？")).toBeVisible({ timeout: 10_000 })
-  // 用原生 querySelector 读 part：Playwright 的穿透选择器不支持 [part~=...]
   const bubbleText = await page.evaluate(
     () =>
       (window as never as ContractWindow).__chat.shadowRoot?.querySelector('[part~="user-bubble"]')
@@ -528,7 +506,6 @@ test("契约·getChat().send：直接发出消息，界面显示该消息与回�
   expect(bubbleText).toContain("这里适合开店吗？")
 })
 
-// ------------------------------------------------------------------ 样式契约
 
 test("契约·CSS 变量：在 blade-chat 元素上覆盖 --background / --primary / --user-msg-bg，浅色主题下 Shadow DOM 内随之变色", async ({ page }) => {
   await seedToken(page, backendOrigin)
@@ -557,18 +534,15 @@ test("契约·CSS 变量：在 blade-chat 元素上覆盖 --background / --prima
       })
     }, primary)
 
-  // 覆盖前：不是覆盖值（证明后面的变化来自覆盖）
   expect(await partStyle(page, "root", "background-color")).not.toBe(background)
   expect(await partStyle(page, "user-bubble", "background-color")).not.toBe(userBg)
   expect(await usesPrimary()).toBe(false)
 
-  // 运行时给元素挂上覆盖规则
   await page.evaluate(() => (window as never as ContractWindow).__chat.classList.add("brand"))
   await expect.poll(() => partStyle(page, "root", "background-color")).toBe(background)
   await expect.poll(() => partStyle(page, "user-bubble", "background-color")).toBe(userBg)
   await expect.poll(usesPrimary).toBe(true)
 
-  // 元素内联 style 同样可以覆盖
   const inlineBg = await resolveColor(page, "hsl(200 50% 92%)")
   await page.evaluate(() =>
     (window as never as ContractWindow).__chat.style.setProperty("--background", "200 50% 92%"),
@@ -579,7 +553,6 @@ test("契约·CSS 变量：在 blade-chat 元素上覆盖 --background / --prima
 test("契约·::part：页面用 blade-chat::part(...) 覆盖 user-bubble 等区块生效", async ({ page }) => {
   await seedToken(page, backendOrigin)
   await openContractPage(page)
-  // 基础对话流程里一定会出现的区块；其余 part 名见下一条的清单校验
   const parts = [
     "root",
     "messages",
@@ -611,20 +584,14 @@ test("契约·::part：页面用 blade-chat::part(...) 覆盖 user-bubble 等区
   }
 })
 
-// 原「::part 名：冻结清单里的 part 仍由组件声明」用例只检查 part 名以字面量出现在产物里，
-// 已由 contract-parts.spec.ts 取代：那里对清单里每个 part 都在真实渲染的会话状态中断言
-// 可见、语义正确且 ::part 样式生效，严格覆盖了原用例，所以删除它不算改门禁语义。
 
-// ------------------------------------------------------------------ 凭据
 
-/** 某个 mock 后端收到的某会话的 chat:send。 */
 async function chatSends(page: Page, origin: string, sessionId: string): Promise<unknown[]> {
   const response = await page.request.get(`${origin}/__mock/socket-events`)
   const events = (await response.json()) as Array<{ event: string; session_id: string | null }>
   return events.filter((entry) => entry.event === "chat:send" && entry.session_id === sessionId)
 }
 
-/** mock 记下的 Socket.IO 握手（每次连接一条，含被拒的）。 */
 async function socketHandshakes(page: Page, origin = backendOrigin): Promise<Array<{ token: string | null }>> {
   const response = await page.request.get(`${origin}/__mock/socket-handshakes`)
   return (await response.json()) as Array<{ token: string | null }>
@@ -652,7 +619,6 @@ test("契约·凭据：已登录时建会话、连接、发送都带同一个令
 
   const calls = await Promise.all(restCalls)
   expect(calls.some((call) => call.path === "POST /api/sessions")).toBe(true)
-  // mock 对缺失或错误的凭据一律回 401，这里再逐条确认头就是这个令牌
   for (const call of calls) {
     expect(call.authorization, call.path).toBe(`Bearer ${MOCK_TOKEN}`)
   }
@@ -671,7 +637,6 @@ test("契约·凭据：令牌无效时进入登录引导而不是静默成功，
   await page.evaluate((url) => (window as never as ContractWindow).mountChat({ "base-url": url }), backendOrigin)
   expect((await rejected).status()).toBe(401)
 
-  // 登录引导：出现可点的登录入口，没有输入框，也没有派发会话事件
   const chat = chatLocator(page)
   const loginButton = chat.getByRole("button").first()
   await expect(loginButton).toBeVisible({ timeout: 10_000 })
@@ -679,7 +644,6 @@ test("契约·凭据：令牌无效时进入登录引导而不是静默成功，
   expect(await createdIds(page)).toEqual([])
   expect(await readyIds(page)).toEqual([])
 
-  // 走弹窗授权拿到有效令牌后正常接通
   const popupPromise = context.waitForEvent("page")
   await loginButton.click()
   await popupPromise

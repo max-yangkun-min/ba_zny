@@ -53,9 +53,6 @@ def _instance(
     )
 
 
-# ---- 在线判定 ----
-
-
 @pytest.mark.parametrize(
     ("elapsed_seconds", "expected"),
     [
@@ -63,7 +60,7 @@ def _instance(
         (ONLINE_TTL_SECONDS - 1, True),
         (ONLINE_TTL_SECONDS, False),
         (ONLINE_TTL_SECONDS + 1, False),
-        (-5, True),  # 时钟偏差落在未来：刚写过，算在线
+        (-5, True),
     ],
     ids=["now", "just-inside", "exactly-ttl", "stale", "clock-skew"],
 )
@@ -82,9 +79,6 @@ def test_is_online_treats_naive_timestamp_as_utc() -> None:
     assert is_online(naive.isoformat(), NOW) is True
 
 
-# ---- 主目录反推 ----
-
-
 @pytest.mark.parametrize(
     ("blade_home", "expected"),
     [
@@ -100,15 +94,9 @@ def test_computer_home_derives_from_blade_home(blade_home: str | None, expected:
     assert computer_home(_instance("dmi_1", "mac", blade_home=blade_home)) == expected
 
 
-# ---- 状态合成 ----
-
-
 def test_build_views_without_primary_runtime() -> None:
     views = build_views([_instance("dmi_1", "mac")], {}, now=NOW)
     assert views[0].enabled is False
-
-
-# ---- 寻址 ----
 
 
 def test_resolve_computer_by_label_is_case_insensitive() -> None:
@@ -151,9 +139,6 @@ def test_resolve_computer_rejects_duplicate_labels() -> None:
 @pytest.mark.parametrize("ref", ["", "   ", "nope", "dmi_missing"], ids=["empty", "blank", "unknown", "unknown-id"])
 def test_resolve_computer_returns_none_when_no_match(ref: str) -> None:
     assert resolve_computer([_instance("dmi_1", "mac")], ref) is None
-
-
-# ---- 表读写 ----
 
 
 @pytest.fixture()

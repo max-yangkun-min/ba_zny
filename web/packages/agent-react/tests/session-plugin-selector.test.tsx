@@ -25,22 +25,12 @@ function configState(overrides: Partial<SessionPluginConfigState> = {}): Session
 
 const plugin: SessionPlugin = { name: "demo", installed: true, active: false, projected: false, status: "not_prepared" }
 
-/**
- * 手动控制一个 Promise 何时结束。
- *
- * 不用 `Promise.withResolvers`：本包的 tsconfig lib 还没到 es2024，
- * 类型检查过不去，而这里需要的只是"晚点再 resolve"。
- */
 function deferred<T = unknown>() {
   let resolve!: (value: T) => void
   const promise = new Promise<T>((done) => { resolve = done })
   return { promise, resolve }
 }
 
-/**
- * 按顺序记录「准备配置」与「提交激活」两个调用，用来证明启用是配置前置的：
- * 缺配置时永远不会出现 activation(true)。
- */
 function clientWith(overrides: Record<string, unknown>) {
   const prepareSessionPluginConfig = vi.fn().mockResolvedValue({
     plugin: "demo",
@@ -105,7 +95,6 @@ describe("SessionPluginSelector", () => {
     const toggle = await screen.findByRole("switch", { name: "demo 启用" })
     fireEvent.click(toggle)
 
-    // 配置还没填：一次 activation 都没发生，而且此时开关不会停在「已启用」。
     fireEvent.change(await screen.findByLabelText("访问令牌"), { target: { value: "t-1" } })
     expect(setSessionPluginActivation).not.toHaveBeenCalled()
     expect(toggle.getAttribute("aria-checked")).toBe("false")
@@ -165,7 +154,6 @@ describe("SessionPluginSelector", () => {
     await openSelector(client)
     const toggle = await screen.findByRole("switch", { name: "demo 启用" })
     fireEvent.click(toggle)
-    // 意图已经表达：开关先显示为待启用，转圈表示正在准备。
     expect(toggle.getAttribute("aria-checked")).toBe("true")
     fireEvent.click(toggle)
     expect(toggle.getAttribute("aria-checked")).toBe("false")
@@ -222,8 +210,6 @@ describe("SessionPluginSelector", () => {
     await waitFor(() => expect(setSessionPluginActivation).toHaveBeenCalledTimes(1))
     fireEvent.click(toggle)
 
-    // 更早的 activation(true) 先回来：服务端此刻停在一个用户已经放弃的状态，
-    // 必须把最新意图再提交一次。
     await act(async () => { activating.resolve({ plugin: { ...plugin, active: true } }); await activating.promise })
     await waitFor(() => expect(setSessionPluginActivation).toHaveBeenCalledTimes(3))
     expect(setSessionPluginActivation).toHaveBeenLastCalledWith("s1", "demo", false)

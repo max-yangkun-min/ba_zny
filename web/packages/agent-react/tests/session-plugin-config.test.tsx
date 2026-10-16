@@ -7,7 +7,6 @@ import { formSupport } from "../src/components/plugin-config-schema"
 
 const DIALECT = "https://json-schema.org/draft/2020-12/schema"
 
-// 插件包声明就是这份表单的输入：分支字段、只写秘密、数组与嵌套对象都在这里过一遍。
 const SCHEMA = {
   $schema: DIALECT,
   type: "object",

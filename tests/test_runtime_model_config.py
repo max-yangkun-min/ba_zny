@@ -2221,7 +2221,7 @@ def test_engine_clears_resolved_flag_for_models_removed_from_catalog(
 
     stale = engine.resolve_model_profile("startup-default")
     assert stale.model_capabilities_resolved is False
-    assert stale.supports_vision is True   # 回到环境级默认，旧结论不再一票否决
+    assert stale.supports_vision is True
 
 
 def test_engine_unknown_model_fallback_uses_env_vision_default(
@@ -2245,7 +2245,6 @@ def test_engine_unknown_model_fallback_uses_env_vision_default(
 
     )
 
-    # 目录声明默认模型为纯文本
     engine.apply_discovered_model_capabilities(
         ExtractedModels(
             ids=["startup-default"],
@@ -2256,7 +2255,7 @@ def test_engine_unknown_model_fallback_uses_env_vision_default(
     assert engine.resolve_model_profile("startup-default").supports_vision is False
 
     fallback = engine.resolve_model_profile("unknown-model")
-    assert fallback.supports_vision is True   # 回到环境级默认，而非默认模型的结论
+    assert fallback.supports_vision is True
     assert fallback.model_capabilities_resolved is False
 
 
@@ -2268,7 +2267,7 @@ def test_engine_baseline_ignores_startup_model_conclusion(
     default_profile = LLMProfile(
         model="startup-default",
         api_base="https://gateway.example/v1",
-        supports_vision=False,   # 模拟 deps 把 text-only 默认模型的结论合进了 config
+        supports_vision=False,
     )
     monkeypatch.setattr(EngineConfig, "create_profile", lambda _self: default_profile)
     monkeypatch.setattr(EngineConfig, "fast_profile", lambda _self: default_profile)
@@ -2277,7 +2276,6 @@ def test_engine_baseline_ignores_startup_model_conclusion(
     engine = Engine(
 
         workspace_path=tmp_path / "workspace",
-        # deps 会把合并前的服务级默认放进 vision_baseline
         config=EngineConfig(model="startup-default", vision_baseline=True),
 
     )

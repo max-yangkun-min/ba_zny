@@ -68,36 +68,9 @@ from ._docker_threads import docker_to_thread
 
 logger = logging.getLogger(__name__)
 
-#: How many asset archives may be built and uploaded at once.
-#:
-#: An archive is materialized as one ``bytes`` object and held until
-#: ``put_archive`` returns, so the peak is roughly twice the payload per upload
-#: in flight -- about 64 MB for the full set. Uploads are the rare path (a fresh
-#: container, or the first session of each user after an image upgrade), but that
-#: upgrade herd is exactly when many of them land together: unbounded, 64 Docker
-#: threads could each hold their own copy and take the worker well past a
-#: gigabyte.
-#:
-#: Four keeps the peak near 250 MB while still overlapping the socket writes.
-#: The herd pays some queueing -- 64 waiting uploads at ~200 ms each means about
-#: three seconds for the last one -- which is the right trade against an OOM.
-#: If that ever becomes the binding constraint, stream the tar from a spooled
-#: temporary file instead of buffering it; ``put_archive`` accepts a file object.
-#:
-#: **Awaited on the event loop, never inside a pool thread.** The first version
-#: took a ``threading.Semaphore`` from within the worker that was already
-#: running on the Docker pool, so sixty of sixty-four Docker threads would sit
-#: parked in ``acquire()`` during an upgrade herd -- container starts, readiness
-#: probes and command execution all queued behind uploads that were not even
-#: running yet. Queueing on the loop costs a coroutine instead of a thread.
 _MAX_CONCURRENT_UPLOADS = 4
 _upload_slots = asyncio.Semaphore(_MAX_CONCURRENT_UPLOADS)
 
-#: Bytes per read while hashing. Hashing used to slurp whole files, which is
-#: fine for one caller and not for sixty-four: a cold cache under the
-#: concurrency this change targets could have had every Docker-pool thread
-#: holding its own 12.7 MB copy of ``blade`` at once. Streaming caps that at
-#: one chunk per thread whatever the file size or the concurrency.
 _READ_CHUNK_BYTES = 1 << 20
 
 
@@ -144,19 +117,7 @@ class InjectionOutcome:
         return state.digest if state is not None else None
 
 
-#: ``(resolved path, size, mtime_ns) -> sha256``.
-#:
-#: Only the *host* side is cached. The container side is re-read every time --
-#: caching it would reintroduce exactly the trust this module refuses to place
-#: in a marker file.
-#:
-#: Keying on size and mtime is what makes a rebuilt binary or a freshly mounted
-#: ``dist/`` invalidate on its own; a plain path key would happily serve the old
-#: digest and suppress the upload that carries the fix.
 _digest_cache: dict[tuple[str, int, int], str] = {}
-#: One lock per key being hashed right now, so concurrent misses on the same
-#: file wait for the first hash instead of each repeating it. Different assets
-#: still hash in parallel -- the lock is per key, not global.
 _digest_inflight: dict[tuple[str, int, int], threading.Lock] = {}
 _digest_cache_lock = threading.Lock()
 
@@ -202,8 +163,6 @@ def build_asset_archive(assets: Sequence[SandboxAsset]) -> bytes:
             info = tarfile.TarInfo(asset.name)
             info.size = asset.source.stat().st_size
             info.mode = asset.mode
-            # Streamed rather than read whole: this runs on the Docker pool, and
-            # one buffered copy per concurrent upload adds up fast.
             with asset.source.open("rb") as handle:
                 tar.addfile(info, handle)
     archive.seek(0)
@@ -299,8 +258,6 @@ async def put_assets_if_changed(
         with docker_operation_source("containers.put_archive", put_operation):
             container.put_archive(dest, archive_data)
 
-    # 名额在事件循环上等，拿到了才占线程；圈住「构建 + 上传」整段，只圈构建的话
-    # 缓冲区仍然活到 put_archive 返回，峰值不受任何约束。
     async with _upload_slots:
         await call(_build_and_send)
     logger.info(

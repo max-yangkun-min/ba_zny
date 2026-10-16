@@ -17,9 +17,6 @@ const attachment = z.object({
   content: z.string().max(1024 * 1024).optional().describe('直接附上短文本文件内容'),
 }).refine(a => [a.path, a.fileId, a.content].filter(v => v !== undefined).length === 1, 'path / fileId / content 必须且只能提供一项');
 const message = z.object({ content: z.string().max(64000).default(''), attachments: z.array(attachment).max(10).default([]) });
-// Accept IM-style text/file elements too. This is the shape agents naturally
-// emit for a list of bubbles, and BA otherwise hides validation errors behind
-// the generic "插件暂时不可用" message before tools/call reaches us.
 const messageItem = z.union([z.string().min(1).max(64000), attachment, message]);
 export const mimeFor = (name: string) => ({ html: 'text/html', htm: 'text/html', md: 'text/markdown', txt: 'text/plain', json: 'application/json', pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', csv: 'text/csv' }[name.split('.').pop()!.toLowerCase()] ?? 'application/octet-stream');
 const executions = new WeakMap<Engine, Map<string, Promise<Record<string, unknown>>>>();
@@ -100,7 +97,6 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
     }
     guard(signal);
     return () => {
-      // The whole batch and its receipt commit together: retries never publish a partial duplicate.
       const messageIds = bubbles.map(bubble => engine.store.insertMessage(conversation.owner, 'assistant', bubble.content, bubble.files, { source: conversation.id }));
       engine.store.debug(conversation.owner, conversation.id, 'published_message', { messageIds, attachments: bubbles.flatMap(b => b.files.map(f => f.id)), fileReferences });
       engine.store.event(conversation.owner); return { messageId: messageIds[0], messageIds };
@@ -162,10 +158,6 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
     registerTool('append_task', { description: '为已有任务追加指令，复用其执行对话。允许给已完成或失败的任务追加，已停止任务不能追加。', inputSchema: { requestId, taskId: z.uuid(), instruction: z.string().min(1).max(64000), attachments: forwardedFiles } }, (input, signal) => result(() => execute('append_task', input, signal, () => () => ({ task: engine.delegation.append(conversation.owner, input.taskId, input.instruction, input.attachments) }))))
     registerTool('stop_task', { description: '由主助手停止指定任务，并取消该任务尚未执行的输入；停止其他任务不受影响。', inputSchema: { requestId, taskId: z.uuid() } }, (input, signal) => result(() => execute('stop_task', input, signal, () => () => ({ task: engine.delegation.stop(conversation.owner, input.taskId) }))))
 
-    // ---- behaviour rules ----
-    // Long-lived instructions the user states once ("tell me when my manager
-    // messages me"). Recording one is how the user makes it stick, so the user
-    // should never have to open settings to add a rule they just said.
     registerTool('list_rules', {
       description: '列出用户已设置的长期规则。用户提到“我之前说过”“按老规矩”之类时先查看；记录新规则前也要先查看，判断能否并入已有规则。',
       inputSchema: { requestId },
@@ -175,8 +167,6 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
       inputSchema: { requestId, text: z.string().min(1).max(500).describe('一句话描述规则本身，用用户的原意，不要加执行方案') },
     }, (input, signal) => result(() => execute('add_rule', input, signal, () => () => ({
       rule: engine.store.addRule(conversation.owner, input.text),
-      // The prompt carrying the rules is rebuilt on the next turn; say so rather
-      // than implying the change is visible right now.
       notice: '已记录，下次收到相关事件时会按这条规则处理。',
     }))));
     registerTool('update_rule', {
@@ -205,13 +195,6 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
   return tools;
 }
 
-/** Which tools each role is allowed to see.
- *
- * BA's `include_tools` is a whitelist, not a filter: a tool registered in this
- * file but missing from the list is invisible to the assistant and fails
- * silently. These lists live next to the registrations and are asserted against
- * the real endpoint by a test, so the two cannot drift apart again.
- */
 const EMAIL_TOOLS = ['get_email_identity', 'send_email', 'get_email_delivery'] as const;
 export const MAIN_TOOLS = ['send_user_message', ...EMAIL_TOOLS, 'delegate_task', 'append_task', 'stop_task', 'schedule_create', 'schedule_list', 'schedule_get', 'schedule_update', 'schedule_stop', 'schedule_start', 'schedule_renew', 'schedule_delete', 'schedule_runs', 'list_rules', 'add_rule', 'update_rule', 'delete_rule'] as const;
 export const WORKER_TOOLS = ['send_user_message', ...EMAIL_TOOLS, 'schedule_stop'] as const;

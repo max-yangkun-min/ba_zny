@@ -18,13 +18,11 @@ interface SandboxLimits {
 }
 
 interface SandboxLimitsResponse extends SandboxLimits {
-  // IO is configured by host operators; saving this form must not overwrite it.
   io_limits?: unknown
   cpu_cores_range: [number, number]
   pids_range: [number, number]
 }
 
-/** Platform sandbox limits shown only from the administrator page. */
 export function SandboxLimitsPanel() {
   const queryClient = useQueryClient()
   const [draft, setDraft] = useState<SandboxLimits | null>(null)
@@ -34,8 +32,6 @@ export function SandboxLimitsPanel() {
     queryFn: () => apiFetch<SandboxLimitsResponse>("/api/admin/sandbox-limits"),
   })
 
-  // 服务端返回的值是编辑框的初值；之后由本地草稿接管，不然每次后台刷新都会把
-  // 管理员正在输入的内容冲掉。
   useEffect(() => {
     if (limitsQuery.data && draft === null) {
       const { cpu_cores_range: _c, pids_range: _p, io_limits: _io, ...values } = limitsQuery.data

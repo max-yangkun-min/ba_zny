@@ -29,8 +29,6 @@ func TestMetadataSharesRawProjectionHistory(t *testing.T) {
 			t.Fatalf("metadata mismatch: %v %v", err, fullErr)
 		}
 	}
-	// Missing files remain placeholders. An unsafe result path can fail a
-	// projection while state continues to read raw metadata.
 	check()
 	d := filepath.Join(filepath.Dir(path), "tool-results")
 	if err := os.MkdirAll(d, 0700); err != nil {
@@ -113,7 +111,6 @@ func TestRunnerStateBeforeHistoryPreparation(t *testing.T) {
 		}
 	}
 	read(false)
-	// An existing empty history with its writer lock must still report busy.
 	if err := os.MkdirAll(filepath.Join(c.Workspace, "s1", ".blade", "history"), 0700); err != nil {
 		t.Fatal(err)
 	}

@@ -40,15 +40,12 @@ export default function UsersPage() {
   }
   const list = users.filter(u => String(u.username).toLowerCase().includes(search.toLowerCase()));
   if (!isAdmin()) return <p role="alert">仅管理员可访问用户管理。</p>;
-  // 窄屏头部：标题与新增按钮换行堆叠，按钮全宽好点按
   return <div className="space-y-5"><div className="flex flex-wrap gap-3 items-start justify-between"><div className="min-w-0"><h1 className="text-2xl font-semibold">用户管理</h1><p className="text-sm text-ink-500 mt-2">管理员创建账号；每位用户的数据独立，每日推荐默认 {defaultLimit} 次。</p></div><button className="btn-primary w-full sm:w-auto" onClick={() => { setPassword(''); setEditing({ username: '', role: 'user', daily_limit: defaultLimit, disabled: false }); }}>新增用户</button></div>
     {error && <p role="alert" className="text-brand">{error}</p>}
     <p className="text-sm text-ink-500">今日已用 / 每日额度 · {usageDate || '北京时间'} · 每日零点重置</p>
     {usageError && <p role="alert" className="text-brand">{usageError}</p>}
     <label className="block">搜索用户名<input className="input mt-2 w-full sm:max-w-md" value={search} onChange={e => setSearch(e.target.value)} placeholder="输入用户名" /></label>
-    {/* 宽屏：表格视图 */}
     <div className="card table-scroll hidden lg:block"><table className="tbl"><thead><tr><th>用户名</th><th>角色</th><th>今日推荐次数（已用 / 额度）</th><th>状态</th><th>操作</th></tr></thead><tbody>{list.map(u => <tr key={u.id}><td>{u.username}{u.id === dataClient.authStore.record?.id && '（当前账号）'}</td><td>{u.role === 'admin' ? '管理员' : '用户'}</td><td>{usageLabel(u)}</td><td>{u.disabled ? '已禁用' : '正常'}</td><td><div className="flex flex-wrap gap-3"><button className="text-brand" disabled={busy} onClick={() => { setPassword(''); setEditing({ ...u }); }}>编辑 / 重置密码</button><button disabled={busy || u.id === dataClient.authStore.record?.id} onClick={() => { if (confirm(`${u.disabled ? '启用' : '禁用'}用户「${u.username}」？`)) void action(() => dataClient.collection('users').update(u.id, { disabled: !u.disabled })); }}>{u.disabled ? '启用' : '禁用'}</button><button className="text-brand" disabled={busy || u.id === dataClient.authStore.record?.id} onClick={() => { if (confirm(`删除用户「${u.username}」？该用户的持仓、推荐及复盘数据也会永久删除，无法恢复。`)) void action(() => dataClient.collection('users').delete(u.id)); }}>删除</button></div></td></tr>)}</tbody></table>{users.length === 0 && <p className="p-5 text-ink-500">暂无账号数据。</p>}</div>
-    {/* 窄屏：卡片视图（每个用户一张卡，信息分行、操作按钮换行铺开） */}
     <div className="lg:hidden space-y-3">
       {list.map(u => (
         <div key={u.id} className="card p-4 space-y-3">

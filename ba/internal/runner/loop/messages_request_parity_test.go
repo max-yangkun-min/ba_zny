@@ -232,9 +232,6 @@ func parityHTTP(t *testing.T, name string, messages []any, imageMode string) []m
 	return request.Messages
 }
 
-// This mock models the strict OpenAI-compatible dialect covered by this fix:
-// content must be present/non-null; function calls contain only wire fields,
-// valid JSON string arguments, unique IDs, and contiguous complete results.
 func parityWireViolation(body []byte, inline bool) string {
 	var request struct {
 		Messages []map[string]any `json:"messages"`
@@ -325,9 +322,6 @@ func parityReadJSON(t *testing.T, path string, target any) {
 	}
 }
 
-// Compare all message fields, decoding arguments only to ignore JSON whitespace
-// and object key order. A repaired argument's original bytes must still match;
-// Python/Go parser-specific explanatory wording is not a wire contract.
 func paritySemanticArguments(t *testing.T, messages []map[string]any) []map[string]any {
 	t.Helper()
 	var copy []map[string]any

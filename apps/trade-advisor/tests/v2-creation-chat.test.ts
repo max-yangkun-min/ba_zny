@@ -20,7 +20,6 @@ test('Creation conversations persist real discussions, isolate owners and create
   const foreignDraft=v2.store.saveDraft(other.id,pack);assert.equal((await req('POST',url+'/messages',{content:'x',draft_id:foreignDraft.id,request_id:'foreign-draft-chat'})).statusCode,404);
   const canceled=(await req('POST',url+'/messages',{content:'Another idea',request_id:'creation-chat-cancel'})).json();await v2.engine.cancel(login.record.id,canceled.id);assert.throws(()=>v2.engine.submit(canceled,{result:{reply:'late',package:pack}}),/失效/);assert.deepEqual(v2.store.quota(login.record.id),before);
   const count=(v2.store.db.prepare('SELECT COUNT(*) n FROM v2_drafts').get() as any).n;assert.throws(()=>v2.store.tx(()=>{v2.store.saveDraft(login.record.id,pack);v2.store.tx(()=>{throw new Error('rollback fixture');});}),/rollback fixture/);assert.equal((v2.store.db.prepare('SELECT COUNT(*) n FROM v2_drafts').get() as any).n,count);
-  // Stop can arrive while the public SDK is still creating the remote session.
   const race=v2.engine.chats.send(login.record.id,chat.id,{content:'session race',request_id:'creation-chat-session-race'},'box22/test');let release!:(value:any)=>void,stops=0;
   v2.engine.client=(()=>({options:{token:"test-only"},sessions:{create:()=>new Promise(resolve=>{release=resolve;})},hub:{disposeAll(){}},socket:()=>({disconnect(){}})})) as any;
   const executing=v2.engine.execute(race);await Promise.resolve();assert(release);await v2.engine.cancel(login.record.id,race.id);release({sessionId:'fixture-session',stop:async()=>{stops++;}});await executing;

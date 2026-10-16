@@ -1,6 +1,3 @@
-// src/bg/connection.js 的行为锁定测试（background.js 模块化重构安全网）。
-// 当前覆盖 bindAck 子系统（传输层后续步骤加入后再补）。
-// 运行：node browser-extension/tests/bg-connection.test.mjs
 import assert from "node:assert/strict";
 import {
   pendingBindAcks,
@@ -27,7 +24,7 @@ await check("waitForServerBinding + resolveServerBinding 兑现", async () => {
   const p = waitForServerBinding(1, "sa");
   assert.ok(pendingBindAcks.has("1:sa"));
   resolveServerBinding(1, "sa");
-  await p; // 不抛即兑现
+  await p;
   assert.ok(!pendingBindAcks.has("1:sa"));
 });
 
@@ -52,17 +49,16 @@ await check("rejectPendingBindAcksForTab 只拒绝该 tab", async () => {
   const pB = waitForServerBinding(8, "sf");
   rejectPendingBindAcksForTab(7);
   await assert.rejects(() => pA, /已取消/);
-  assert.ok(pendingBindAcks.has("8:sf")); // 8 号不受影响
+  assert.ok(pendingBindAcks.has("8:sf"));
   resolveServerBinding(8, "sf");
   await pB;
 });
 
 await check("resolveServerBinding 对不存在的 key 是空操作", () => {
-  resolveServerBinding(999, "none"); // 不抛
+  resolveServerBinding(999, "none");
 });
 
 await check("超时后自动 reject 并清理", async () => {
-  // BIND_ACK_TIMEOUT_MS 为 10s，这里用假定时器不便；改为验证挂起项存在后手动 reject 清理
   const p = waitForServerBinding(11, "sg");
   assert.ok(pendingBindAcks.has("11:sg"));
   rejectPendingBindAcksForTab(11);

@@ -37,8 +37,6 @@ type SandboxSnapshot struct {
 	Size          int       `json:"page_size"`
 }
 
-// Owner lookup runs once per collection, never once per viewer or container.
-// Labels remain the ownership source even when the user no longer exists.
 func (s *Service) sandboxNames(ctx context.Context, containers []sandboxmetrics.Container) map[string]sandboxOwner {
 	names := map[string]sandboxOwner{}
 	ids := []string{}
@@ -106,7 +104,6 @@ func (s *Service) SandboxView(o Options) SandboxSnapshot {
 			continue
 		}
 		r := c.Sample
-		// Paused/stopped containers have no current process-resource samples.
 		if state != "running" {
 			r.CPU = nil
 			r.Memory = nil

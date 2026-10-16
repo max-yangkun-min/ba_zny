@@ -1,5 +1,3 @@
-// src/bg/indicators.js 的行为锁定测试（background.js 模块化重构安全网）。
-// 运行：node browser-extension/tests/bg-indicators.test.mjs
 import assert from "node:assert/strict";
 
 let sent = [];
@@ -61,7 +59,7 @@ await check("clearAgentIntent 正常发送", async () => {
 });
 await check("sendMessage 抛错被吞掉（不抛出）", async () => {
   throwNext = true;
-  await ind.showIndicators(1); // 不应抛
+  await ind.showIndicators(1);
   throwNext = false;
 });
 

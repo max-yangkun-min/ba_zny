@@ -67,7 +67,7 @@ async def test_real_app_rejects_before_pat_verification_and_provision(
                 "retry-after"
                 in rejected.headers["access-control-expose-headers"].lower()
             )
-            assert calls == 2  # The PAT middleware itself was never entered.
+            assert calls == 2
             version = await client.get("/api/version")
             assert version.status_code == 200
             assert "version" in version.json()

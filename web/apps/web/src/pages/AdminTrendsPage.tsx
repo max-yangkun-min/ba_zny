@@ -52,7 +52,6 @@ export function AdminTrendsPage() {
   const hasValues = (item?: Series) => item?.points.some((point) => [point.v, point.completed, point.failed, point.interrupted, point.p50, point.p95].some((value) => typeof value === "number" && value > 0)) ?? false
   const hasAnyValues = series.some(hasValues)
   const latencyPoints = chartPoints("llm_latency")
-  // 响应时间纵轴按稳健上界压缩，越界的点要在图外说清楚，否则「超出范围」和「没有数据」长得一样。
   const latencyOutliers = latencyOverflow(latencyPoints)
   const freshAt = query.data?.data_fresh_at ?? null
   const freshAge = freshAt ? Math.max(0, Math.round((Date.now() - new Date(freshAt).getTime()) / 1000)) : null

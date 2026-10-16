@@ -76,17 +76,6 @@ function resolveTextArtifactState(
   }
 }
 
-/**
- * 一个 PreviewTarget → 对应的 previewer。
- *
- * 导出是给协同空间的大屏复用的（`components/chat-room/RoomFilePreview.tsx`）：
- * PDF / Excel / Word / PPT / CSV / SQLite / 视频 / 音频 这些格式的边角已经在各自
- * previewer 里处理过了，不该再写第二套。
- *
- * 注意 `file` / `markdown` 走的 `TextArtifactView` **绑着 activeSessionId**，
- * 编辑后往会话的文件接口存盘。不属于任何会话的内容（比如群文件）不要走这两个
- * 类型，改用 MarkdownPreview / FilePreview。
- */
 function PreviewContentBody({
   target,
   textState,
@@ -230,9 +219,7 @@ export function PreviewContent(props: Parameters<typeof PreviewContentBody>[0]) 
 interface Props {
   artifacts: PreviewTarget[]
   activeIndex: number
-  /** 预览/代码切换由文件区顶栏接管（普通聊天场景）。 */
   modeControlledByTabBar?: boolean
-  /** 隐藏顶部标签栏（移动端全屏预览已有自己的标题栏，避免重复头部）。默认 false。 */
   hideTabBar?: boolean
   compactLayout?: boolean
   /** Enables Vite-entry handoff only when this session is a known app-dev project. */
@@ -319,8 +306,6 @@ export function PreviewPanel({ artifacts, activeIndex, modeControlledByTabBar, h
 
   return (
     <div className="flex h-full flex-col">
-      {/* Tab bar：可关闭的文档页签。关闭按钮不能嵌在页签按钮里（按钮套按钮），所以和页签按钮
-          并排放在同一个外层里，绝对定位到页签右侧，页签按钮右边留出它的位置。 */}
       <Tabs
         value={activeIndex >= 0 ? String(activeIndex) : ""}
         onValueChange={(value) => handleActivateArtifact(Number(value))}
@@ -366,7 +351,6 @@ export function PreviewPanel({ artifacts, activeIndex, modeControlledByTabBar, h
           <div className="px-2.5 py-2 text-xs text-muted-foreground">暂无预览</div>
         )}
       </Tabs>
-      {/* Content */}
       <div className="relative min-h-0 flex-1">
         <div className="h-full overflow-auto">
           {active ? (

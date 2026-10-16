@@ -16,21 +16,14 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// push/pull 走独立的 HTTP 通道分块传输，不经 daemon 的控制连接——那条 WebSocket
-// 是共享的，大消息会把心跳一起堵住，而且 base64 + 帧上限把单文件卡在 12 MB。
-// 这条通道上限 2 GB，断了能从已提交处续传。
 
 const (
 	transferPollInterval = 700 * time.Millisecond
 	transferPollTimeout  = 6 * time.Hour
-	// 下载 2 GB 要多久取决于链路，给足余量。共享客户端的 30 秒超时把读响应体
-	// 也算在内，用它下载大文件必然中断。
 	transferDownloadTimeout = 6 * time.Hour
 	transferMaxAttempts     = 5
 	transferRetryBase       = 500 * time.Millisecond
-	// 老 daemon 不认新 RPC 时服务端回的信号，据此回落到 base64 单文件通道。
 	transferUpgradeCode = "daemon_upgrade_required"
-	// base64 通道的读上限，回落时用它判断还够不够。
 	legacyMaxBytes = 12 * 1024 * 1024
 )
 
@@ -165,9 +158,6 @@ func runPull(cmd *cobra.Command, session, computerRef, remotePath, localPath str
 	if err := os.MkdirAll(filepath.Dir(localPath), 0o755); err != nil {
 		return client.NewInputError("建本地目录失败：%v", err)
 	}
-	// 先落到临时文件再改名：中途失败不会留下半个文件冒充成功。
-	// 名字带 transfer id：两个 pull 写同一个本地路径时，共用同名临时文件会互相
-	// 覆盖，一个 rename 之后另一个还在写已改名的 inode。
 	temp := fmt.Sprintf("%s.%s.blade-partial", localPath, created.ID)
 	if err := downloadInChunks(api, base, created, temp); err != nil {
 		os.Remove(temp)
@@ -183,8 +173,6 @@ func runPull(cmd *cobra.Command, session, computerRef, remotePath, localPath str
 		renderTransferDone("已取回", localPath, ready.Size))
 }
 
-// uploadChunks 按服务端确认的 received 续传，而不是自己记进度——
-// 断线重来时服务端那边才是权威。
 func uploadChunks(
 	api *client.Client, base string, created transferState, localPath string,
 ) error {
@@ -218,11 +206,6 @@ func uploadChunks(
 	}
 }
 
-// putChunkWithRetry 传一块并返回服务端确认的已提交位置。
-//
-// 没有这层重试的话，一次网络抖动或者 5xx 就让整个命令失败、transfer id 丢掉，
-// 重跑从 0 开始——2 GB 传到 99% 断一下就得全部重来，"可续传"只是句空话。
-// 重试之前先问服务端收到哪儿了：上一次可能已经写进去了，只是应答没回来。
 func putChunkWithRetry(
 	api *client.Client, base, transferID string, offset int64, chunk []byte,
 ) (int64, error) {
@@ -248,7 +231,6 @@ func putChunkWithRetry(
 			return state.Received, nil
 		}
 		lastErr = err
-		// 4xx 是业务性拒绝（票据、位置、超限），重试没有意义。
 		if typed := client.AsTypedError(err); typed != nil && typed.Kind == client.ErrInput {
 			return offset, err
 		}
@@ -256,10 +238,6 @@ func putChunkWithRetry(
 	return offset, lastErr
 }
 
-// downloadInChunks 分块取回内容，每块独立重试。
-//
-// 整文件一把流式拿的话，连接一断就得从头再来——而 pull 的最后一腿断掉后重跑
-// 会新建传输，让远程电脑把文件从头再传一遍。分块之后断点就在本地文件的大小上。
 func downloadInChunks(
 	api *client.Client, base string, created transferState, temp string,
 ) error {
@@ -273,7 +251,6 @@ func downloadInChunks(
 	}
 	defer handle.Close()
 
-	// 已经落盘多少就是本地的断点。
 	var offset int64
 	if info, statErr := handle.Stat(); statErr == nil {
 		offset = info.Size()
@@ -312,7 +289,6 @@ func fetchChunkWithRetry(
 			return buf.Bytes(), nil
 		}
 		lastErr = err
-		// 4xx 是业务性拒绝，重试没有意义。
 		if typed := client.AsTypedError(err); typed != nil && typed.Kind == client.ErrInput {
 			return nil, err
 		}
@@ -340,8 +316,6 @@ func waitForTransfer(
 	return transferState{}, client.NewTimeoutError("等待传输完成超时")
 }
 
-// legacyFallback 把"daemon 版本过低"翻译成一句能照做的话。
-// 小文件还能走旧的 base64 通道，大文件只能升级。
 func legacyFallback(err error, size int64) error {
 	typed := client.AsTypedError(err)
 	if typed == nil || !strings.Contains(typed.Message, transferUpgradeCode) {

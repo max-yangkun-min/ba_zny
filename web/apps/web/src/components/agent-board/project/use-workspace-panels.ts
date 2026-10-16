@@ -5,16 +5,11 @@ import { useQuery } from "@tanstack/react-query"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useLocation } from "wouter"
 
-/**
- * 项目工作台的左右面板：开合状态、窄屏降级、右侧面板页签请求，以及「打开对话时右侧
- * 默认落在预览还是文件」的一次性决策。
- */
 export function useWorkspacePanels({
   workspaceInitialTab,
   activeSessionId,
 }: {
   workspaceInitialTab?: string
-  /** 当前展示的对话（项目首页等无对话视图传 null） */
   activeSessionId: string | null
 }) {
   const [, navigate] = useLocation()
@@ -57,8 +52,6 @@ export function useWorkspacePanels({
   const [workspaceDefaultTab, setWorkspaceDefaultTab] = useState<string | undefined>(undefined)
   useEffect(() => {
     if (!workspaceInitialTab) {
-      // 路由不再指定页签了（例如从 /p/:id/git 回到普通对话）：必须把上一次的强制请求清掉。
-      // 留着它等于让一条已经不成立的「路由指定」永久压着默认落位和用户记住的页签。
       setWorkspaceTabRequest((current) =>
         current.tab === undefined ? current : { ...current, tab: undefined },
       )
@@ -69,8 +62,6 @@ export function useWorkspacePanels({
       activationId: current.activationId + 1,
     }))
   }, [workspaceInitialTab])
-  // 用户手动点右侧页签 → 写进 URL 的 right_panel 参数（replace，保留其它 query），
-  // 刷新时据此恢复；自动跳转不会触发这里，不影响 chat 动态切页签。
   const handleRightPanelTabChange = useCallback(
     (tabId: string) => {
       const params = new URLSearchParams(window.location.search)
@@ -80,7 +71,6 @@ export function useWorkspacePanels({
     [navigate],
   )
 
-  // 打开右侧「任务进度」看板（与任务进度提示条、标题旁看板任务号共用）。
   const openTaskBoard = useCallback(() => {
     setRightPanelOpen(true)
     setWorkspaceTabRequest((current) => ({

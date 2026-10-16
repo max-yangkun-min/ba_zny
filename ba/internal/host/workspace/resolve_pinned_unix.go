@@ -12,11 +12,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Resolution is deliberately done against directory descriptors rather than
-// by calling EvalSymlinks on a pathname. A session manager can keep a pinned
-// root alive while its pathname is renamed and recreated; consulting that
-// pathname would then resolve links in the replacement tree and subsequently
-// open a different object through the old descriptor.
 const (
 	maxPinnedSymlinkDepth = 40
 	maxPinnedPathParts    = 4096
@@ -27,9 +22,6 @@ func resolvePinnedReadTarget(pin *PinnedRoot, root, path string) (string, error)
 	return resolvePinnedTarget(pin, root, path, true)
 }
 
-// resolvePinnedArchiveDirectory follows links in parent components but keeps
-// the requested final component no-follow. The archive collector separately
-// rejects symlink entries below the selected directory.
 func resolvePinnedArchiveDirectory(pin *PinnedRoot, root, path string) (string, error) {
 	return resolvePinnedTarget(pin, root, path, false)
 }
@@ -39,8 +31,6 @@ func resolvePinnedTarget(pin *PinnedRoot, root, path string, followFinal bool) (
 	if err != nil {
 		return "", err
 	}
-	// A missing root is represented by a pin without a descriptor. Preserve the
-	// endpoint's ordinary not-found behavior, but never reopen the pathname.
 	if pin == nil || pin.file == nil {
 		return lexicalPath, nil
 	}
@@ -66,10 +56,6 @@ func resolvePinnedTarget(pin *PinnedRoot, root, path string, followFinal bool) (
 	}()
 
 	linkDepth := 0
-	// fromSymlink marks queue entries contributed by a symlink target. If one
-	// does not exist, the requested link is dangling and must be rejected. A
-	// later missing child appended by the caller below a resolved directory is
-	// ordinary not-found behavior.
 	for len(queue) > 0 {
 		if len(queue)+len(logical) > maxPinnedPathParts {
 			return "", ErrSymlink
@@ -99,11 +85,6 @@ func resolvePinnedTarget(pin *PinnedRoot, root, path string, followFinal bool) (
 		statErr := unix.Fstatat(int(current.Fd()), name, &stat, unix.AT_SYMLINK_NOFOLLOW)
 		if statErr != nil {
 			if errors.Is(statErr, unix.ENOENT) {
-				// Every component contributed by a symlink target is part of
-				// that link's resolution.  A missing target component is a
-				// dangling link, even when an earlier target directory exists;
-				// components appended by the caller remain ordinary not-found
-				// paths (for example, link-to-dir/missing).
 				if part.fromSymlink {
 					return "", errDanglingSymlink
 				}
@@ -129,9 +110,6 @@ func resolvePinnedTarget(pin *PinnedRoot, root, path string, followFinal bool) (
 				return "", ErrSymlink
 			}
 			if absolute {
-				// The absolute target was converted to a suffix below the captured
-				// root. Reset descriptor state; no pathname lookup establishes the
-				// new location.
 				for len(dirs) > 1 {
 					last := dirs[len(dirs)-1]
 					dirs = dirs[:len(dirs)-1]
@@ -164,9 +142,6 @@ func resolvePinnedTarget(pin *PinnedRoot, root, path string, followFinal bool) (
 	return pinnedResultPath(pin.path, logical, nil)
 }
 
-// pinnedQueuePart keeps provenance while expanding a symlink.  A plain
-// missing child requested after an in-root directory link is not itself a
-// dangling link, whereas a missing component inside the link target is.
 type pinnedQueuePart struct {
 	name        string
 	fromSymlink bool
@@ -195,8 +170,6 @@ func pinnedRelativeParts(rel string) ([]string, error) {
 		case "", ".":
 			continue
 		case "..":
-			// User supplied traversal is rejected by safeParts. This guard is
-			// for low-level callers and preserves the root descriptor invariant.
 			return nil, ErrOutsideRoot
 		default:
 			if strings.IndexByte(part, 0) >= 0 {
@@ -208,10 +181,6 @@ func pinnedRelativeParts(rel string) ([]string, error) {
 	return result, nil
 }
 
-// pinnedLinkParts parses a link target without resolving any pathname.
-// Relative targets retain `..` so the descriptor stack can enforce the root
-// boundary. Absolute targets are accepted only when their cleaned lexical
-// target lies below the canonical path captured with the pinned descriptor.
 func pinnedLinkParts(target, canonicalRoot string) ([]string, bool, error) {
 	if target == "" || len(target) > maxPinnedLinkBytes || strings.IndexByte(target, 0) >= 0 {
 		return nil, false, ErrSymlink
@@ -306,8 +275,6 @@ func mapPinnedWalkError(err error) error {
 	}
 }
 
-// openIndependentPinnedDirectory creates a fresh open file description. Dup
-// would share the directory offset of the long-lived pinned descriptor.
 func openIndependentPinnedDirectory(file *os.File, name string) (*os.File, error) {
 	if file == nil {
 		return nil, fs.ErrNotExist
@@ -320,10 +287,6 @@ func openIndependentPinnedDirectory(file *os.File, name string) (*os.File, error
 	return os.NewFile(uintptr(fd), name), nil
 }
 
-// pinSessionLocalRoot maps a shared viewer's /root namespace to the
-// session-local `.root` directory used by Python. The child is opened relative
-// to the already-pinned workspace descriptor; a missing child is created
-// through that descriptor rather than by following a mutable pathname.
 func pinSessionLocalRoot(parent *PinnedRoot) (*PinnedRoot, error) {
 	if parent == nil || parent.path == "" {
 		return nil, ErrSessionMissing
@@ -334,10 +297,6 @@ func pinSessionLocalRoot(parent *PinnedRoot) (*PinnedRoot, error) {
 	}
 	if err := rejectSymlinkAt(int(parent.file.Fd()), ".root"); err != nil {
 		if errors.Is(err, unix.ENOENT) {
-			// The local fallback is part of the already-pinned session workspace,
-			// so it may be materialized through the parent descriptor. Do not
-			// reopen the mutable workspace pathname: secureEnsureDirectory uses
-			// mkdirat/O_NOFOLLOW and rejects a concurrent symlink replacement.
 			if ensureErr := secureEnsureDirectory(parent.path, path, parent); ensureErr != nil {
 				return nil, ensureErr
 			}

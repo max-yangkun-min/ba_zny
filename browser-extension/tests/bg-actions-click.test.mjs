@@ -3,7 +3,7 @@
 // 运行：node browser-extension/tests/bg-actions-click.test.mjs
 import assert from "node:assert/strict";
 
-let scriptQueue = []; // 每次 executeScript 依次返回
+let scriptQueue = [];
 let cdpCalls = [];
 globalThis.chrome = {
   debugger: {
@@ -46,7 +46,6 @@ await check("坐标落在控制层 → 拦截，不派发点击", async () => {
 });
 
 await check("坐标点击无 expected_text → 派发 3 个鼠标事件并成功", async () => {
-  // 1) overlay 检查 ok  2) hitTestPoint 结果（无 expected_text 时不校验内容）
   scriptQueue = [
     [{ result: { ok: true } }],
     [{ result: { hit: { text: "按钮" }, clickable: { text: "按钮" } } }],
@@ -76,7 +75,6 @@ await check("rejectIfBladeOverlayAt 透传脚本结果", async () => {
 });
 
 await check("ref 点击：元素瞬时不可交互 → 轮询重试而非甩回，随后派发（治 H1）", async () => {
-  // getElementCoords 依次返回：淡入中不可命中(error) → 可交互坐标 → H5 复核坐标。
   scriptQueue = [
     [{ result: { error: "not clickable", code: "element_not_clickable" } }],
     [{ result: { x: 50, y: 60 } }],

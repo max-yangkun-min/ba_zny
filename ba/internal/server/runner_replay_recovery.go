@@ -10,9 +10,6 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/consumer"
 )
 
-// Startup repairs only unowned replay work. A surviving playback or runner
-// keeps the existing sidecar lock, and an ordinary run_start remains its own
-// authority even if the SQL replay metadata has not yet been cleared.
 func interruptIdleReplays(ctx context.Context, c consumer.Consumer) error {
 	rows, err := c.DB.QueryContext(ctx, `SELECT id,replay_state FROM sessions WHERE status='running' AND replay_state IS NOT NULL`)
 	if err != nil {

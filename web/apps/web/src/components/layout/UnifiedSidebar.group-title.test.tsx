@@ -5,12 +5,6 @@ import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-/**
- * 主题标题的点击行为：一次点击要同时开合和跳转。
- *
- * 之前标题是个 `<Link>`，点它只跳走、不会开合，想开合只能去够左边那个
- * 28px 的箭头按钮——点击面积太小，用户够不着。
- */
 
 // 侧栏主题行的「新建会话」把 use-create-session 拉进了 UnifiedSidebar 的依赖链，
 // 那条链会读系统主题偏好，而 jsdom 里没有 matchMedia。
@@ -104,8 +98,6 @@ beforeEach(() => {
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
   locationRef.value = "/chat"
   navigate.mockClear()
-  // 展开状态存在 localStorage 里（readExpandedGroupIds），不清的话上一条用例
-  // 展开过的主题会带进下一条，开局就不是"全部收起"。
   window.localStorage.clear()
   sidebarSessions.items = []
   sidebarSessions.total = null
@@ -134,7 +126,6 @@ async function renderSidebar() {
       </QueryClientProvider>,
     )
   })
-  // 主题列表来自 useQuery，要等它 resolve 后重新渲染出来才能点到标题。
   await act(async () => {
     await queryClient.refetchQueries()
     await new Promise((resolve) => setTimeout(resolve, 0))
@@ -142,25 +133,12 @@ async function renderSidebar() {
   return host
 }
 
-/**
- * 按 aria-label 找主题标题按钮。
- *
- * 每次从 `document` 现查，不用 render 时抓到的引用：主题是异步渲染出来的，
- * 抓早了会拿到一个还没长出这一行的旧快照。
- */
 function groupTitleButton(name: string) {
   return [...document.querySelectorAll("button")].find((button) =>
     button.getAttribute("aria-label")?.includes(`主题 ${name}，并查看主题详情`),
   )
 }
 
-/**
- * 读主题的展开状态。
- *
- * 用 `aria-expanded` 判断开合，不靠会话区里的文案：那块文案取决于 sessions
- * 查询是否 resolve（"加载中…" / "暂无会话" / "加载失败"），拿它当断言会把
- * 用例绑死在异步时机上。
- */
 function groupExpanded(name: string): string | null {
   const arrow = [...document.querySelectorAll("button")].find((button) =>
     button.getAttribute("aria-label")?.endsWith(`主题 ${name}`),
@@ -178,7 +156,6 @@ describe("侧栏主题标题点击", () => {
       await Promise.resolve()
     })
 
-    // 一次点击同时做两件事：开合 + 跳转。
     expect(groupExpanded("BA 开发")).toBe("true")
     expect(navigate).toHaveBeenCalledWith("/chat/groups/g1")
   })
@@ -198,9 +175,7 @@ describe("侧栏主题标题点击", () => {
     navigate.mockClear()
     await clickTitle()
 
-    // 收起
     expect(groupExpanded("BA 开发")).toBe("false")
-    // 但标题点击依然要跳转——用户点的就是"这个主题"
     expect(navigate).toHaveBeenCalledWith("/chat/groups/g1")
   })
 
@@ -217,7 +192,6 @@ describe("侧栏主题标题点击", () => {
     })
 
     expect(groupExpanded("BA 开发")).toBe("true")
-    // 箭头只负责开合，不该顺手把用户带走
     expect(navigate).not.toHaveBeenCalled()
   })
 })

@@ -691,7 +691,6 @@ def test_app_context_snapshots_remain_stable_for_background_commands(
         session_id,
     )
 
-    # Go creates this durable metadata before launching the background command.
     task_dir = engine.session_manager.runtime_state_dir(session_id) / "bg_logs" / "bg-1"
     task_dir.mkdir(parents=True)
     (task_dir / "meta.json").write_text(json.dumps({"app_resources": {
@@ -754,8 +753,6 @@ def test_app_context_snapshots_remain_stable_for_background_commands(
     )
     assert not first_file.exists()
 
-    # Independent worker preparations at one admission point must retain both
-    # snapshots, including when a peer prepares without an application context.
     from concurrent.futures import ThreadPoolExecutor
     barrier = threading.Barrier(2)
     inputs = ['{"parallel":1}', '{"parallel":2}']

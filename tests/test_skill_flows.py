@@ -38,9 +38,6 @@ def _runtime(tmp_path: Path, skill_dir: Path | None):
     )
 
 
-# ------------------------------------------------------------------ 解析与校验
-
-
 def test_parse_flow_accepts_all_node_types_and_auto_ids():
     flow = parse_flow(
         {
@@ -59,7 +56,7 @@ def test_parse_flow_accepts_all_node_types_and_auto_ids():
         name="main",
     )
     assert [s.type for s in flow.steps] == ["command", "parallel", "choice", "end"]
-    assert flow.steps[0].id == "s1" and flow.steps[0].description == "date +%s"  # 自动 id + 描述兜底
+    assert flow.steps[0].id == "s1" and flow.steps[0].description == "date +%s"
     assert flow.steps[1].branches[1][0].skill == "org/x"
     assert flow.steps[2].then[0].id == "s2" and flow.steps[2].else_stop
     assert flow.inputs[1] == {"name": "n", "description": "", "required": False, "default": "0"}
@@ -100,7 +97,7 @@ P = {"type": "command", "command": "a"}
 )
 def test_parse_flow_rejects(data, needle):
     with pytest.raises(FlowError, match=needle):
-        parse_flow(copy.deepcopy(data), name="main")  # 解析会原地补 id,别污染共享夹具
+        parse_flow(copy.deepcopy(data), name="main")
 
 
 def test_parse_flow_caps_total_steps():
@@ -113,7 +110,7 @@ def test_load_flow_reads_yaml_and_reports_file_problems(tmp_path: Path):
     d = _skill(tmp_path, "steps:\n  - type: command\n    command: date\n")
     flow = load_flow(d / "flows" / "main.yaml")
     assert flow is not None and flow.name == "main" and flow.steps[0].command == "date"
-    assert load_flow(d / "flows" / "nope.yaml") is None  # 不存在 = None,由调用方报"没有这个流程"
+    assert load_flow(d / "flows" / "nope.yaml") is None
     (d / "flows" / "bad.yaml").write_text("steps: [\n", "utf-8")
     with pytest.raises(FlowError, match="不是合法的 YAML"):
         load_flow(d / "flows" / "bad.yaml")
@@ -125,7 +122,6 @@ def test_load_flow_reads_yaml_and_reports_file_problems(tmp_path: Path):
     (d / "flows" / "link.yaml").symlink_to(d / "flows" / "main.yaml")
     with pytest.raises(FlowError, match="不是普通文件"):
         load_flow(d / "flows" / "link.yaml")
-    # 沙盒把 flows/ 目录换成软链(指向技能树外):不跟过去
     other = _skill(tmp_path / "other", "steps:\n  - type: command\n    command: whoami\n")
     swapped = tmp_path / "swapped"
     swapped.mkdir()
@@ -135,7 +131,6 @@ def test_load_flow_reads_yaml_and_reports_file_problems(tmp_path: Path):
 
 
 def test_shell_command_nested_parens_inside_substitution_keep_quoting():
-    # (true) 的右括号不是 $( 的结尾:后面的引用仍在命令替换里,外层双引号管不到它
     text, ids = shell_command('echo "$( (true); cat {{path}} )"')
     assert text == 'echo "$( (true); cat "${BLADE_STEP_path}" )"' and ids == ["path"]
     assert shell_command("echo $(cat {{f}})")[0] == 'echo $(cat "${BLADE_STEP_f}")'
@@ -154,7 +149,6 @@ def test_shell_command_refuses_references_in_arithmetic_and_heredoc_bodies():
     for body in ("cat <<EOF\n{{topic}}\nEOF", "cat <<'EOF' > a.md\n{{topic}}\nEOF\necho ok"):
         with pytest.raises(ValueError, match="heredoc"):
             shell_command(body)
-    # 正文结束后照常展开;<<- 去掉前导制表符认结束符
     text, ids = shell_command("cat <<-EOF\nplain\n\tEOF\necho {{a}}")
     assert text == 'cat <<-EOF\nplain\n\tEOF\necho "${BLADE_STEP_a}"' and ids == ["a"]
     assert shell_command("cat <<< {{a}}")[0] == 'cat <<< "${BLADE_STEP_a}"'
@@ -171,9 +165,6 @@ def test_shell_command_quote_contexts():
     assert ids == ["a", "b", "c"]
     assert shell_command("echo $(cat {{f}})")[0] == 'echo $(cat "${BLADE_STEP_f}")'
     assert shell_command("echo {{a}} {{a}}")[1] == ["a"]
-
-
-# ------------------------------------------------------------------ 起跑前准备
 
 
 SEQ = """
@@ -226,7 +217,6 @@ steps:
     runtime = _runtime(tmp_path, _skill(tmp_path, yaml_text))
     plan = await runtime.prepare_flow("s", "org/demo", "main")
     assert isinstance(plan, str) and "topic" in plan and "诗的主题" in plan
-    # default 是 0 也算有默认值;null 等于没传
     plan = await runtime.prepare_flow("s", "org/demo", "main", {"topic": "猫", "n": None})
     assert isinstance(plan, FlowPlan) and plan.ctx == {"topic": "猫", "n": "0"}
     assert plan.env == {"BASE": "1", "BLADE_SKILL_DIR": "/root/.blade/runtime/s/skills/org/demo"}
@@ -234,7 +224,6 @@ steps:
 
 @pytest.mark.asyncio
 async def test_prepare_rejects_undeclared_inputs_before_starting(tmp_path: Path):
-    # 拼错的参数名不能悄悄丢掉、带着默认值把有副作用的步骤跑完
     runtime = _runtime(tmp_path, _skill(tmp_path, SEQ))
     plan = await runtime.prepare_flow("s", "org/demo", "main", {"topic": "狗", "toipc": "猫"})
     assert isinstance(plan, str) and "toipc" in plan and "topic" in plan and "n" in plan
@@ -245,7 +234,6 @@ async def test_prepare_rejects_undeclared_inputs_before_starting(tmp_path: Path)
 
 @pytest.mark.asyncio
 async def test_prepare_serializes_defaults_like_inputs(tmp_path: Path):
-    # 默认值只能是字符串(与发布侧同规则);显式传入的非字符串按 JSON 序列化,两种写法得到同一段文本
     yaml_text = """
 inputs:
   - name: flag
@@ -314,16 +302,12 @@ async def test_locating_a_flow_skill_canonicalizes_paths_off_the_event_loop(tmp_
     real_resolve = Path.resolve
 
     def resolve(self, *args, **kwargs):
-        # 慢存储上 resolve 会逐级访问文件系统,不能卡住事件循环线程
         assert threading.get_ident() != loop_thread, "Path.resolve ran on the event loop"
         return real_resolve(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, "resolve", resolve)
     located = await asyncio.wait_for(EngineRuntimeMixin._resolve_flow_skill_dir(engine, "s", "org/demo"), 5)
     assert located == (real_resolve(skill_dir), "/root/.blade/runtime/s/skills/org/demo")
-
-
-# ------------------------------------------------------------------ / 菜单的 has_flow
 
 
 def test_skill_has_flow_marks_main_flow_skills(tmp_path: Path):
@@ -339,19 +323,15 @@ def test_skill_has_flow_marks_main_flow_skills(tmp_path: Path):
     (mixed / "SKILL.md").write_text("---\nname: mixed\n---\n", "utf-8")
     (mixed / "flows" / "risk-scan.yaml").write_text("steps: []\n", "utf-8")
 
-    # 扫会话技能目录时就记下(结果进缓存),取列表不再逐个 stat
     metas = {m.dir_name: m for m in SkillRegistry(registry_url="").get_session_skills(root)}
     assert _skill_has_flow(metas["org/demo"]) is True
-    # 只有内部流程的混合型技能:顶层仍是普通技能,不打 ⚡
     assert _skill_has_flow(metas["org/mixed"]) is False
     assert _builtin_meta(with_flow).has_flow is True
-    # Hub 搜索结果按 Hub 报的字段;没有记录就是 False,不猜
     assert _skill_has_flow(SkillMeta(skill_id="hub/x", local=False, has_flow=True)) is True
     assert _skill_has_flow(SkillMeta(skill_id="b")) is False
 
 
 def test_hub_search_hit_for_a_local_flow_skill_keeps_the_badge(tmp_path: Path):
-    # 旧 Hub 不报 has_flow;命中的技能本地就有时 ⚡ 按本地那份算
     from types import SimpleNamespace
 
     from blade_agent.host._engine_skills import EngineSkillMixin

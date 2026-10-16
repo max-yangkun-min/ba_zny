@@ -96,13 +96,11 @@ def _project_git_lock(project_id: int) -> asyncio.Lock:
     return _PROJECT_GIT_LOCKS.setdefault(project_id, asyncio.Lock())
 
 
-# 分支名一律取自 git 自己的输出，不接受前端自造的名字
 _BRANCH_LIST_ARGS = ("branch", "--format=%(refname:short)")
 _BRANCH_LIST_REMOTE_ARGS = ("branch", "-r", "--format=%(refname:short)")
 
 
 async def _project_context(project_id: int, user_id: str):
-    # 只查一次成员校验的 JOIN，再把同一行交给 project_runtime 复用。
     project = _get_project_or_404(project_id, user_id)
     runtime = await project_runtime(project_id, user_id, project=project)
     return project, runtime
@@ -119,16 +117,12 @@ def _commit_identity(user_id: str) -> tuple[str, str]:
     try:
         user = get_user_db().get_by_id(user_id)
         if user is not None:
-            # 只用认证方的显示名：username 可能是飞书 open_id 等内部标识，
-            # 不能写进永久 Git 历史（同 260729-sandbox-git-identity 设计约束）
             display_name = user.display_name
     except Exception:
-        # 用户库不可用时退回默认名，不能因此挡住提交
         logger.warning("读取用户显示名失败，Git 身份使用默认名", exc_info=True)
     return normalize_git_user_name(display_name), build_anonymous_git_email(user_id)
 
 
-# git 解析作者/提交者身份认这六个键：author.*/committer.* 优先，缺省落回 user.*
 _IDENTITY_CONFIG_KEYS = frozenset(
     {
         "user.name",
@@ -176,33 +170,19 @@ def _has_full_identity(config: dict[str, str]) -> bool:
     return all(_resolve_identity_env(config).values())
 
 
-# ── 提交历史（只读） ──────────────────────────────────────────────────────────
-
-# 单文件 diff 的截断闸：二进制早退 + 字符/行数上限，防止大文件拖崩前端。
 _DIFF_MAX_CHARS = 200_000
 _DIFF_MAX_LINES = 5_000
-# blob 尺寸预检：单行超大文件（如 minified 产物）行数极少但字节巨大，
-# 必须在物化 diff 之前拒绝，否则完整输出会先占满子进程与服务内存
 _DIFF_MAX_BLOB_BYTES = 5_000_000
 _COMMIT_FILES_LIMIT = 500
 _LOG_BODY_MAX_CHARS = 1_000
 _LOG_SUBJECT_MAX_CHARS = 500
 _AUTHOR_MAX_CHARS = 200
-# 恶意构造的八爪合并可带数千个父提交，拖垮前端泳道布局与 SVG 宽度
 _PARENTS_MAX = 32
 _SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
-# 字段用 NUL（%x00）分隔、记录用 NUL+\x1e 哨兵分隔：提交对象的任何字段
-# （author、subject、body、ref 名）都无法包含 NUL，这两个分隔符都不可伪造。
-# 早期版本字段用 \x01，author/subject 里的 \x01 会挤歪同记录的其他字段。
-# 列表不取 %b：完整 body 会被整块收集进内存，恶意仓库可用超大提交说明放大 N 倍；
-# body 只在单个 commit 的详情接口返回，且先经提交对象尺寸预检。
 _LOG_FORMAT = "%H%x00%P%x00%an%x00%at%x00%D%x00%s%x00%x1e"
 _LOG_RECORD_SEPARATOR = "\x00\x1e"
 _COMMIT_META_FORMAT = "%H%x00%P%x00%an%x00%at%x00%s%x00%b"
-# 提交对象超限时的兜底格式：subject/author 与 body 同属这个对象、同样不受控，
-# 一律不再展开，只保留定长的 sha/parents/时间戳
 _COMMIT_META_MINIMAL_FORMAT = "%H%x00%P%x00%at"
-# 提交对象（含完整提交说明）超过此尺寸时不再读取 body
 _COMMIT_OBJECT_MAX_BYTES = 100_000
 
 # 仓库自带的 external diff / textconv 是任意命令，绝不能在服务进程里执行
@@ -210,9 +190,6 @@ _DIFF_SAFETY_ARGS = ("--no-ext-diff", "--no-textconv")
 
 GitRunner = Callable[..., Awaitable[tuple[int, str]]]
 
-# 单条 git 命令允许收集的最大输出：所有历史/diff 接口的硬预算。
-# 正常路径远小于此值（diff 已有 blob 预检 + 截断闸）；恶意仓库构造的
-# 超大 subject/numstat/diff 在这里被掐断，而不是先整块进内存。
 _GIT_OUTPUT_MAX_BYTES = 10_000_000
 
 
@@ -280,11 +257,8 @@ def _validate_commit_sha(sha: str) -> str:
 
 
 def _validate_repo_relative_path(path: str) -> str:
-    # 不做 strip：首尾空白是合法文件名字符，修剪后 pathspec 会查不到文件
     value = path
     pure = PurePosixPath(value)
-    # 拒绝 ":" 开头（git pathspec magic 可穿透子目录范围限制）与 "."（空 parts，
-    # 会匹配整个目录树，绕过单文件防护）
     if (
         not value
         or not pure.parts
@@ -353,7 +327,6 @@ def _parse_decorations(decorations: str) -> list[str]:
 def _parse_log_records(output: str) -> list[dict]:
     commits: list[dict] = []
     for record in output.split(_LOG_RECORD_SEPARATOR):
-        # sha 校验避免把 stderr/警告误作提交 ID
         fields = record.strip("\r\n").split("\x00", 5)
         if len(fields) != 6 or not _SHA_RE.fullmatch(fields[0]):
             continue
@@ -406,7 +379,6 @@ def _parse_numstat(output: str) -> tuple[list[dict], int]:
 # 子命令前面。
 _NO_OPTIONAL_LOCKS = "--no-optional-locks"
 
-# 工作区整体状态：两种运行时读的是同一份东西，参数只写一份，避免只改一边。
 _STATUS_ARGS = (
     _NO_OPTIONAL_LOCKS,
     "status",
@@ -432,14 +404,12 @@ def _not_a_repo_status() -> dict:
     }
 
 
-# 未提交变更的增删行数：与提交详情的文件清单显示同一套 +x -y。
 _STATUS_NUMSTAT_ARGS = (
     "diff",
     *_DIFF_SAFETY_ARGS,
     "--numstat",
     "-z",
     "--no-renames",
-    # --relative 让路径与 status 剥掉 prefix 后的相对路径对齐
     "--relative",
     "HEAD",
     "--",
@@ -509,11 +479,8 @@ async def get_project_git_log(
         )
         resolved = resolved.strip().lower()
         if code != 0 or not _SHA_RE.fullmatch(resolved):
-            # 非 git 目录或空仓库（HEAD 未诞生）按空历史返回
             return {"commits": [], "next_cursor": None, "head": None}
         head = resolved
-    # 项目位于仓库子目录时，只展示动过本项目文件的提交（--parents 重写父指针）。
-    # 不用 --full-history：它会保留只动过邻居目录的 merge 节点，默认简化才是干净的项目视角
     _, prefix = await run("rev-parse", "--show-prefix", check=False, timeout=5)
     scope_args = ("--parents",) if prefix.strip() else ()
     path_args = ("--", ".") if prefix.strip() else ("--",)
@@ -547,8 +514,6 @@ async def get_project_git_commit(
     """Commit metadata plus its numstat file list (no diff content)."""
     sha = _validate_commit_sha(sha)
     run = await _project_git_runner(project_id, user_id)
-    # 先看提交对象尺寸（含完整提交说明）再决定展开哪些字段：
-    # 恶意仓库可以塞进超大提交说明，%s/%b 都会让完整内容先被收集进内存
     include_text = 0 < await _blob_size(run, sha) <= _COMMIT_OBJECT_MAX_BYTES
     meta_format = _COMMIT_META_FORMAT if include_text else _COMMIT_META_MINIMAL_FORMAT
     code, meta_output = await run(
@@ -571,7 +536,6 @@ async def get_project_git_commit(
     # --relative + 「-- .」把文件清单限定并归一到项目目录（项目在仓库子目录时生效）；
     # --no-renames 让重命名显示为删除+新增两条真实路径，避免 numstat 输出「old => new」展示值
     if len(parents) > 1:
-        # merge commit：numstat 对比第一父，即“这次合并带来了什么”
         numstat_args = (
             "diff",
             *_DIFF_SAFETY_ARGS,
@@ -630,12 +594,9 @@ async def get_project_git_commit_diff(
     if code != 0:
         raise HTTPException(404, "找不到这个版本")
     is_merge = len(parents_output.split()) > 1
-    # blob 尺寸预检：任一侧版本超限就拒绝物化 diff（行数预算挡不住单行超大文件）
     _, prefix = await run("rev-parse", "--show-prefix", check=False, timeout=5)
     repo_path = f"{prefix.strip()}{path}"
     base_rev = f"{sha}^1" if is_merge else f"{sha}^"
-    # 只允许单个文件：目录（tree）的 :(literal) pathspec 会递归匹配整棵子树，
-    # 让"单文件 diff"物化出整个项目的改动，绕过所有输出预算
     side_types = {
         await _object_type(run, f"{sha}:{repo_path}"),
         await _object_type(run, f"{base_rev}:{repo_path}"),
@@ -691,8 +652,6 @@ async def get_project_git_commit_diff(
             "--relative",
             sha,
         )
-    # numstat 预检：服务端自行拦下二进制与超大改动，不依赖前端调用顺序。
-    # ponytail: 行数预算挡不住单行超长文件（如 minified JS），残余部分由截断闸兜底
     _, numstat_output = await run(
         "-c",
         "core.quotepath=false",
@@ -830,8 +789,6 @@ async def get_project_git_status(
     user_id: str = Depends(get_current_user_id),
 ):
     remote_project, runtime = await _project_context(project_id, user_id)
-    # 复用上面已经查到的 project：不传的话这里会把成员校验的 JOIN 再执行一遍，
-    # 而这个接口是被前端持续轮询的。
     _, _, project_root = _resolve_project_root(project_id, user_id, remote_project)
     if not project_root.exists() or not project_root.is_dir():
         raise HTTPException(404, "项目目录不存在")
@@ -946,16 +903,12 @@ async def list_project_git_branches(
     _, remote_names_output = await run("remote", check=False, timeout=5)
     local = [name for name in local_output.splitlines() if name]
     local_set = set(local)
-    # remote 名本身可以带 "/"（如 team/foo），所以按真实 remote 列表取最长前缀，
-    # 不能想当然地按第一个 "/" 切
     remote_names = _sorted_remote_names(remote_names_output)
     remote = []
     for name in remote_output.splitlines():
         if not name:
             continue
         short = _strip_remote_prefix(name, remote_names)
-        # refs/remotes/origin/HEAD 的 short name 就是裸的 remote 名（"origin"），
-        # 它是符号引用，不是能切过去的分支
         if not short or short in local_set:
             continue
         remote.append(name)
@@ -968,7 +921,6 @@ def _strip_remote_prefix(ref: str, remote_names: list[str]) -> str:
         prefix = f"{remote_name}/"
         if ref.startswith(prefix):
             return ref[len(prefix) :]
-    # 没配 remote 却出现在 `git branch -r` 里，退回按第一个 "/" 切
     return ref.split("/", 1)[1] if "/" in ref else ""
 
 
@@ -1032,16 +984,12 @@ def _checkout_args(
         return ("checkout", branch)
     if branch not in remote:
         raise HTTPException(404, "分支不存在")
-    # 远端分支：建一条同名本地分支。branches 接口已跟本地去过重，这里再挡一次，
-    # 避免并发点击时重复创建
     short = _strip_remote_prefix(branch, remote_names)
     _reject_option_like(short)
     if not short:
         raise HTTPException(404, "分支不存在")
     if short in local:
         return ("checkout", short)
-    # 不加 --track：起点是 remote-tracking 分支时 git 本来就会自动设上游，
-    # 而 --track 在远端没配 fetch refspec 的仓库里会直接失败
     return ("checkout", "-b", short, branch)
 
 
@@ -1061,9 +1009,6 @@ async def checkout_project_branch(
     边界已有 409 守卫，这里保持一致。
     """
     branch = req.branch.strip()
-    # 必须先鉴权再查忙碌状态：反过来的话，非成员拿别人的 project_id 调进来会收到
-    # 409 而不是 404，等于泄露「这个项目存在且正在工作」；而且 list_tasks 带
-    # _archive_stale_done_tasks 这个隐式写副作用，会落到他访问不到的项目上。
     project, runtime = await _project_context(project_id, user_id)
     async with _project_git_lock(project_id):
         await _reject_busy_workspace(project_id)
@@ -1089,7 +1034,6 @@ async def checkout_project_branch(
             set(remote_output.splitlines()),
             _sorted_remote_names(remote_names_output),
         )
-        # check=True：git 拒绝时（例如本地改动会被覆盖）把它的原话抛成 400 给用户
         await _run_git(project_root, *args, timeout=30)
         _, current, _ = await _run_git(
             project_root, "branch", "--show-current", check=False, timeout=5
@@ -1126,7 +1070,6 @@ async def get_project_git_diff(
     if is_untracked:
         if not file_path.is_file():
             raise HTTPException(404, "文件不存在")
-        # 先看尺寸再读取，避免超大生成物整块进内存
         file_size = file_path.stat().st_size
         if file_size > _DIFF_MAX_BLOB_BYTES:
             return {
@@ -1143,9 +1086,6 @@ async def get_project_git_diff(
         content, truncated = _truncate_diff(raw_bytes.decode(errors="replace"))
         return {"type": "new", "content": content, "truncated": truncated}
 
-    # 尺寸预检：文件被换成超大单行内容时 numstat 只报 1 行改动，挡不住完整
-    # diff 先整块进内存。HEAD/暂存区/工作区三侧任一超限就拒绝物化 diff，
-    # 与历史版本 diff、未跟踪文件保持同一道闸。
     async def run_local(*args: str, timeout: float = 10, check: bool = True):
         code, stdout, _ = await _run_git(
             project_root, *args, timeout=timeout, check=check
@@ -1156,8 +1096,6 @@ async def get_project_git_diff(
         project_root, "rev-parse", "--show-prefix", check=False, timeout=5
     )
     repo_path = f"{prefix.strip()}{path}"
-    # 符号链接在 git 里是单个 blob（内容为目标路径），即使指向目录也允许查看；
-    # is_dir() 会跟随符号链接，必须排除
     if (file_path.is_dir() and not file_path.is_symlink()) or await _object_type(
         run_local, f"HEAD:{repo_path}"
     ) == "tree":
@@ -1250,13 +1188,6 @@ async def commit_and_push_project(
                 "同一代码仓库的其他文件夹还有待提交修改，本次不会把它们混入项目提交",
             )
 
-        # 沙盒运行时的提交在服务进程里执行：服务进程的 HOME 不是这个用户的，
-        # 全局 gitconfig 和进程环境里的 GIT_AUTHOR_*/GIT_COMMITTER_* 都属于服务
-        # 自己，绝不能拿来给用户签名。仓库自己的身份（local/worktree 作用域，
-        # 含 include 引入，user.* 或 author.*/committer.*）配齐就用它，否则用
-        # 该用户的兜底身份；两种来源都解析成四项环境变量显式注入——服务全局
-        # 若配有更具体的 author.*/committer.* 会压过仓库级 user.*，只有环境
-        # 变量能保证提交身份完全由这里决定。
         commit_env = {
             k: v
             for k, v in os.environ.items()

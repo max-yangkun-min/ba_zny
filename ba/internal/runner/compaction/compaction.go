@@ -1,5 +1,3 @@
-// Package compaction summarizes older conversation turns while the runner
-// owns the session log. The summary itself is the durable context boundary.
 package compaction
 
 import (
@@ -56,9 +54,6 @@ const summaryInstructions = `必须按以下格式输出：
 ## 关键上下文
 保留路径、函数名、错误消息、ID 和数字原文；聚合重复工具调用。`
 
-// compactionEvent pairs a transient start with a terminal event on every
-// failure exit. Successful appends publish their terminal event from the same
-// durable record used by history replay.
 type compactionEvent struct {
 	queue                             runner.Redis
 	sessionID, id, trigger, startedAt string
@@ -141,7 +136,6 @@ func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 		if trigger != "forced_retry" {
 			return "", ErrSkipped
 		}
-		// Disabling proactive work must not make provider-rejected threads unusable.
 		spec.CompactionRatio = .75
 	}
 	history, err := writer.History()
@@ -152,8 +146,6 @@ func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 		history.ActiveBranch = branchTip
 	}
 	active := history.ActiveBranchEntries()
-	// Folding moves a summary before its retained suffix. Keep active in log
-	// order so rewrites still invalidate earlier provider usage baselines.
 	planned := sessions.FoldPlanningEntries(active)
 	archivedReplacements := make(map[string]string)
 	for _, entry := range planned {
@@ -250,8 +242,6 @@ func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 	if err != nil {
 		return "", err
 	}
-	// Three recent pairs are the normal target, not a reason to end a thread.
-	// If needed, archive their large outputs too, keeping the original available.
 	if countTokens(rewritten) > historyThreshold && protected < len(conversation) {
 		archive.discard()
 		archive, rewritten, err = prepareFold(workspace, sessionID, spec, conversation, id, len(conversation))
@@ -277,8 +267,6 @@ func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 	if protected < len(conversation) && countTokens(rewritten[protected:]) <= max(1, historyThreshold-min(4096, window/8)) {
 		keep = protected
 	}
-	// Below the retention budget a manual/usage-triggered summary still folds
-	// older turns, matching the existing small-conversation behavior.
 	if keep == 0 {
 		for i := len(conversation) - 1; i > 0; i-- {
 			if conversation[i].entry.Kind == "message" && conversation[i].message["role"] == "user" {
@@ -287,8 +275,6 @@ func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 			}
 		}
 	}
-	// Provider rejection outranks the estimate. A large current user body can
-	// enter the summary too; otherwise retaining it would repeat the same error.
 	if trigger == "forced_retry" && keep < len(conversation) && countTokens(rewritten[keep:]) > window/8 {
 		keep = len(conversation)
 	}
@@ -361,7 +347,6 @@ func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 	if err != nil {
 		return summaryFailed(err)
 	}
-	// Keep an explicit original reference even if the model omits archive paths.
 	for _, file := range archive.files {
 		if file.ToolName == "conversation" {
 			summary += "\n对话原文: " + file.RelativePath
@@ -478,8 +463,6 @@ func roughTokens(entries []item) int {
 	return roughTokensWithVision(entries, true)
 }
 
-// Match Python's provider prompt_tokens baseline, then count only LLM-visible
-// messages written after that response. A context rewrite invalidates it.
 func tokensWithUsageBaseline(conversation []item, active []sessions.Entry, supportsVision bool, fixedTokens int) int {
 	for index := len(conversation) - 1; index >= 0; index-- {
 		entry := conversation[index]
@@ -555,9 +538,6 @@ func roughTokensWithVision(entries []item, supportsVision bool) int {
 	encoder := json.NewEncoder(&buffer)
 	encoder.SetEscapeHTML(false)
 	_ = encoder.Encode(messages)
-	// Python rough_estimate counts Unicode characters in the compact JSON,
-	// not UTF-8 bytes. Counting bytes triples many Chinese messages and
-	// makes compaction run much earlier than the existing runner.
 	textTokens := max(1, int(math.Floor(float64(utf8.RuneCount(buffer.Bytes())-1)/4*1.3)))
 	if !supportsVision {
 		return textTokens
@@ -625,7 +605,6 @@ func imageTokensForSize(width, height int) int {
 	return (max(1, width)+31)/32*((max(1, height)+31)/32) + 2
 }
 
-// planningActive mirrors Python's _planning_active, including nesting depth.
 func planningActive(entries []sessions.Entry) bool {
 	depth := 0
 	for _, entry := range entries {
@@ -648,7 +627,6 @@ func publish(queue runner.Redis, ctx context.Context, sessionID, kind string, va
 
 func asString(value any) string { text, _ := value.(string); return text }
 
-// Match the client's provider -> thinking params -> extra body override order.
 func outputTokenBudget(provider serverapi.Provider, extra map[string]any) int {
 	field := provider.MaxTokensField
 	if field == "" {
@@ -675,8 +653,6 @@ func outputTokenBudget(provider serverapi.Provider, extra map[string]any) int {
 	return budget
 }
 
-// serializeConversation follows the Python summarizer's tool call layout so
-// an empty assistant message still tells the summary model what it did.
 func serializeConversation(entries []item) string {
 	toolNames := make(map[string]string)
 	for _, entry := range entries {

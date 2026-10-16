@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { formatToolFileName, getSkillNameFromFilePath, getToolDisplayLabel } from "../../src/chat/display-utils"
 
-// 路径形态取自真实会话记录：绝对路径、相对路径、嵌套技能、技能编辑器工作区。
 describe("getSkillNameFromFilePath", () => {
   it.each([
     [".agent/skills/default__IT环境开通/SKILL.md", "default__IT环境开通"],
@@ -9,14 +8,12 @@ describe("getSkillNameFromFilePath", () => {
     [".agents/skills/strike/simulation/SKILL.md", "simulation"],
     ["./.claude/skills/coverage-scan/skill.md", "coverage-scan"],
     [".agent/skills/daily_report/COMMAND.md", "daily_report"],
-    // Windows 原生 daemon 的反斜杠路径
     ["C:\\Users\\alice\\project\\.agent\\skills\\expense\\SKILL.md", "expense"],
   ])("%s 取出技能名", (filePath, expected) => {
     expect(getSkillNameFromFilePath(filePath)).toBe(expected)
   })
 
   it.each([
-    // 技能编辑器的工作区，上级目录不是技能名
     "skill_data/SKILL.md",
     "/Users/me/workspace/0413-0204-manx/skill_data/SKILL.md",
     ".agent/skills/SKILL.md",

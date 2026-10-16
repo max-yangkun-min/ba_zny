@@ -45,27 +45,14 @@ async def test_restarts_process_when_binary_digest_changed() -> None:
 
     command = _command_of(calls)
     assert f'pkill -9 -f "^{BROWSERD_CONTAINER_PATH}"' in command
-    # 二进制变了，不该再靠健康检查决定是否跳过重启；nohup 之后允许出现 curl，
-    # 那是重启完再验证新进程有没有真的起来。
     before_nohup = command.split("nohup", 1)[0]
     assert "curl" not in before_nohup
-    # 不能一上来就 SIGKILL（Codex review 指出）：browserd 的
-    # recordShutdownHook（main.go）只在收到能被捕获的 SIGTERM/SIGINT 时才会
-    # 先封盘所有正在跑的 chrome record 再退出，SIGKILL 拦不住这个钩子——
-    # 录到一半的帧随临时目录一起消失，agent 拿不到任何文件。不带 -9 的
-    # pkill（SIGTERM）必须先于兜底的 pkill -9（SIGKILL）出现。
     plain_pkill = f'pkill -f "^{BROWSERD_CONTAINER_PATH}"'
     force_pkill = f'pkill -9 -f "^{BROWSERD_CONTAINER_PATH}"'
     assert command.index(plain_pkill) < command.index(force_pkill), (
         "应该先发不带 -9 的 pkill（SIGTERM）让 browserd 有机会封盘正在跑的"
         "录制，SIGKILL 只能是超时后的兜底"
     )
-    # 真实存在的坑（Codex review 指出）：SIGTERM 之后给的等待预算必须真的
-    # 盖住 record.go BROWSERD_RECORD_MAX 允许的最长单次录制（默认 10 分钟）
-    # 的 ffmpeg 封盘耗时，不能是一个"看起来够用"但没有依据的短数字——沙盒
-    # 负载高、录制时长接近上限时，finalize() 转码没跑完就被 SIGKILL 掉，
-    # 整段录制随临时目录一起消失。只解析 SIGTERM 那个 for 循环（在 SIGKILL
-    # 之前的那段命令），按 `sleep 0.2` 换算成秒数，要求至少覆盖 10 分钟。
     sigterm_wait_segment = command[: command.index(force_pkill)]
     loop_count = int(sigterm_wait_segment.rsplit("seq 1 ", 1)[1].split(")", 1)[0])
     sigterm_budget_seconds = loop_count * 0.2

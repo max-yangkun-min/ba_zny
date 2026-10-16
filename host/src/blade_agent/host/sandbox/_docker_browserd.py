@@ -34,15 +34,9 @@ logger = logging.getLogger(__name__)
 BROWSERD_CONTAINER_PATH = "/usr/local/bin/blade-browserd"
 BROWSERD_PORT = 9223
 BROWSERD_LOG_PATH = "/tmp/blade-browserd.log"
-#: 登录态持久化开启时的 Chrome profile 目录：持久沙盒把 /root 挂到按用户命名的
-#: 持久卷（即用户在 blade-os 的家目录），放这里天然按用户隔离、跨会话保留。
 BROWSERD_PROFILE_CONTAINER_PATH = "/root/.blade/browser-profile"
-#: browserd 鉴权 token 在沙盒内的落盘路径（与 browserd/auth.go 的默认值一致）。
 BROWSERD_TOKEN_CONTAINER_PATH = "/tmp/blade-browserd.token"
-#: 当前用户的 Blade Agent 浏览器登录配置。/root 来自用户持久 Home，容器重建后仍在。
 BROWSERD_AUTH_CONTAINER_PATH = "/root/.blade/browser-auth.json"
-#: 缓存命中快路径上 browserd 存活探测的结果缓存时长（秒）。探测本身只是一次
-#: 容器内 curl，但快路径每个请求都会走，不加 TTL 会把它变成高频 exec。
 BROWSERD_ALIVE_TTL_SEC = 60.0
 _browser_auth_payloads: dict[str, bytes] = {}
 
@@ -70,10 +64,6 @@ class BrowserdDormant(Exception):
     """用户的 default 容器存在但没在跑（空闲回收 / 手动停止）——浏览器已休眠。"""
 
 
-#: token 按容器 ID 记忆：browserd 首次启动时在容器内生成 token、之后复用，同一
-#: 容器生命周期内不变，读一次要一次容器内 exec，不能每个代理请求都读。容器换代
-#: ID 就换，旧条目自然失效；browserd 进程在容器内被重新拉起（可能换 token）的
-#: 路径由 forget_browserd_token 显式清掉。
 _browserd_token_memo: dict[str, str] = {}
 
 
@@ -112,16 +102,12 @@ def find_browserd_container(client: Any, session_id: str, user_id: str | None) -
     for name in browserd_container_names(session_id, user_id):
         try:
             container = client.containers.get(name)
-        except Exception as exc:  # docker.errors.NotFound；其它异常原样抛
+        except Exception as exc:
             if _is_not_found(exc):
                 continue
             raise
         if container is None:
             continue
-        # 容器名是 user_id 清洗后的产物，不同 user_id 有可能撞出同一个名字
-        # （`a/b` 与 `a-b`）；按名取到的容器必须再核对 provider 建容器时打的
-        # 属主标签，跟 provider 生命周期操作按 blade.user_id 精确过滤同一条规则。
-        # 标签为空只出现在没有 user_id 的会话级临时容器上，会话归属由路由鉴权保证。
         owner = _container_labels(container).get(LABEL_USER_ID, "")
         if user_id and owner and owner != user_id:
             logger.warning("容器 %s 属主标签 %r 与请求用户不符，忽略", name, owner)
@@ -212,9 +198,6 @@ class DockerBrowserdMixin:
             if source is None:
                 logger.warning("未找到 browserd 二进制，跳过注入（浏览器镜像不可用）")
                 return
-            # browserd 和 chrome CLI 一起走共享注入路径：一次探测覆盖两个文件，
-            # 而且自动带上 mode 判据和上传并发上界。以前这里各写一份，于是共享
-            # 路径每加一条保证，这边就漏一次（线上 review 连抓三轮）。
             assets = [SandboxAsset("blade-browserd", source, 0o755)]
             chrome = resolve_chrome_cli_script()
             if chrome is not None and Path(chrome).is_file():
@@ -231,19 +214,14 @@ class DockerBrowserdMixin:
                 put_operation="install_browserd",
                 label="browserd",
             )
-            # 重启判定要的是"这次的二进制跟容器里原来那份是不是同一个"，正是上面
-            # 那次探测已经拿到的东西——不必再读一遍。
             digest = outcome.digest(BROWSERD_CONTAINER_PATH)
             previous_digest = outcome.previous_digest(BROWSERD_CONTAINER_PATH)
             await self._refresh_browser_auth_best_effort(container, to_thread)
             await self._start_browserd_process(
                 container, to_thread, digest, previous_digest
             )
-            # browserd 可能刚被重新拉起（token 文件若不在了会重新生成）：忘掉记住
-            # 的旧 token，代理下次按需从容器里重读。
             forget_browserd_token(str(getattr(container, "id", "") or "") or None)
         except Exception:
-            # browserd 是增值功能，注入/启动失败不应阻断会话创建
             logger.warning("browserd 注入或启动失败，浏览器镜像本次不可用", exc_info=True)
 
     async def _ensure_browserd_alive(
@@ -295,7 +273,6 @@ class DockerBrowserdMixin:
                 )
             alive = getattr(result, "exit_code", None) == 0
         except Exception:
-            # 探测本身失败按「不存活」处理，交给 _ensure_browserd 兜底（它内部捕获一切异常）
             alive = False
         if not alive:
             logger.info("browserd 存活探测未通过，触发 self-heal 重新注入/启动")
@@ -322,9 +299,6 @@ class DockerBrowserdMixin:
         resolver = getattr(self, "_browser_auth_resolver", None)
         if not callable(resolver):
             return
-        # 浏览器认证解析可能有同步 IO，不能留在事件循环里。
-        # 走 sandbox_http 池而不是 Docker 池：这是对沙盒内 daemon 的网络等待，
-        # 不是 Docker API 调用，卡住时不该连带堵住容器执行。
         raw = await sandbox_support_to_thread(resolver)
         if not isinstance(raw, Mapping):
             return
@@ -400,21 +374,6 @@ class DockerBrowserdMixin:
         digest: str,
         previous_digest: str | None,
     ) -> None:
-        # 幂等启动：已在监听则退出；否则 nohup 后台起。browserd 自身惰性拉 Chrome，
-        # 空转时只是个几 MB 的 HTTP server。
-        #
-        # 真实复现过的坑：这条幂等
-        # 判断只看"端口有没有人在监听"，不看监听的是不是这次刚注入的这份二
-        # 进制——后端镜像升级后，用户的持久沙盒容器还活着，新二进制 put_archive
-        # 进去了，但旧进程仍在监听同一个端口，健康检查照样通过，新二进制永远
-        # 没有机会真正跑起来，镜像升级里对 browserd 的修复只能等进程/容器碰巧
-        # 死掉才会生效。digest 跟这次实际落盘的二进制内容摘要一起注入到容器里
-        # （见 _inject_browserd_binary），跟上一次落盘时留下的 previous_digest
-        # 一比对：不一样就说明二进制真的换了，先杀掉可能还在跑的旧进程再起
-        # 新的。这会打断用户当时正开着的浏览器镜像会话（标签页/登录态持久化
-        # 关闭时的临时状态），是刻意的取舍——新镜像带的修复要真的生效，比保留
-        # 一次镜像升级窗口期内的浏览器会话更重要；登录态持久化开启时 profile
-        # 落在挂载卷上不受影响，重启后能接着用。
         if previous_digest != digest:
             # 真实复现过的另一个坑：这整条 command 字符串是
             # 当 sh -lc 的参数传下去的，调用它的这个 sh 进程自己的完整命令行里
@@ -464,9 +423,6 @@ class DockerBrowserdMixin:
             bin=BROWSERD_CONTAINER_PATH,
             log=BROWSERD_LOG_PATH,
         )
-        # 上面等旧进程死透只是缩小竞态窗口，不是消除——新进程起来之后，用一段
-        # 短轮询把这条 shell 命令的退出码变成"新进程到底起没起来"的真实信号
-        # 。
         command += (
             "; for i in $(seq 1 20); do "
             f"curl -sf -m 1 http://127.0.0.1:{BROWSERD_PORT}/health "

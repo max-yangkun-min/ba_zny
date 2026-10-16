@@ -4,9 +4,6 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 
-# Local Redis is throwaway: a fresh password per start and no persistence, so
-# it does not depend on where WORKSPACE_PATH points. Losing queued runner work
-# on restart is the same outcome the design accepts for a Redis loss.
 redis_password="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
 redis_name="blade-agent-redis-$$"
 trap 'docker rm -f "$redis_name" >/dev/null 2>&1 || true' EXIT
@@ -43,9 +40,6 @@ fi
 # 会直接报错退出（config.py 自己也会向上找 .env，这里传只是提前给 uv 用）。
 ENV_FILE_ARGS=()
 if [ -f .env ]; then
-  # The Python process reads .env through uv, while the Go gateway and runner
-  # inherit only this shell's environment. Export the same local settings to
-  # all three processes (including BSS credentials used by the Go file routes).
   set -a
   # shellcheck disable=SC1091
   . ./.env
@@ -70,8 +64,6 @@ if [ "$public_port" = "$internal_port" ]; then
   exit 64
 fi
 
-# 禁止启用自动重载：后端运行时会写入 workspace/ 会话文件，
-# 自动重载监听到这些写入会重启进程并断开 WebSocket。
 python_pid=""
 go_pid=""
 runner_pid=""
@@ -122,7 +114,6 @@ uv run "${ENV_FILE_ARGS[@]}" uvicorn blade_agent.server.app:create_app \
   --backlog 2048 &
 python_pid=$!
 
-# Python startup prepares runner schema through this existing internal service.
 for attempt in {1..120}; do
   if (exec 3<>/dev/tcp/127.0.0.1/18021) 2>/dev/null; then
     exec 3>&- 3<&-
@@ -137,7 +128,6 @@ for attempt in {1..120}; do
 done
 
 echo "blade-agent: starting runner on 127.0.0.1:18122" >&2
-# The runner resolves WORKSPACE_PATH with the gateway's config loader.
 go run ./ba/cmd/runner &
 runner_pid=$!
 set +m

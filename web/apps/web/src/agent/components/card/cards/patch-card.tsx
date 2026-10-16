@@ -103,7 +103,6 @@ export function PatchCard({ card }: CardComponentProps) {
     )
   }
 
-  // Support both single patch and multiple patches
   const patches: PatchData[] = payload.patches || [
     {
       filePath: payload.filePath,

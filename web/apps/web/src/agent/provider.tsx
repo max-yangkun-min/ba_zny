@@ -14,7 +14,6 @@ export function BladeClientProvider({ client, children }: BladeClientProviderPro
   const instance = client ?? getBootstrappedClient()
   return (
     <BladeContext.Provider value={instance}>
-      {/* agent-react 聊天组件的客户端、宿主动作、会话来源与基础环境 */}
       <ChatHostProvider client={instance}>{children}</ChatHostProvider>
     </BladeContext.Provider>
   )

@@ -1,5 +1,3 @@
-// 分支下拉：版本记录头部那个分支名点开就是它。
-// 只在已有分支之间切，不新建、不删除；选远端分支时后端建一条同名本地分支跟踪它。
 
 import {
   Command,
@@ -22,10 +20,8 @@ export function BranchSwitcher({
   disabledReason,
 }: {
   projectId: string
-  /** 头部已经拿到的分支名，先显示它，展开时才去查完整列表 */
   branch: string
   onSwitched: () => void
-  /** 非 null 时禁止切换（例如还有任务在跑），文案作为 tooltip */
   disabledReason: string | null
 }) {
   const [open, setOpen] = useState(false)
@@ -38,15 +34,12 @@ export function BranchSwitcher({
     enabled: open,
   })
 
-  // 菜单展开之后智能体才开始工作时，触发按钮会禁用但已经展开的菜单还点得动，
-  // 于是绕过门禁直接发出 checkout。门禁一旦生效就把菜单收起来。
   useEffect(() => {
     if (disabledReason) setOpen(false)
   }, [disabledReason])
 
   const switchTo = useCallback(
     async (target: string) => {
-      // 再复查一次：从展开菜单到点中条目之间，智能体可能刚开始工作
       if (disabledReason) {
         setError(disabledReason)
         return
@@ -58,7 +51,6 @@ export function BranchSwitcher({
         setOpen(false)
         onSwitched()
       } catch (err) {
-        // git 的原话（多半是英文）留作详情，但先说清楚发生了什么、该怎么办
         setError(`切换失败，当前分支没有变。可以先提交未保存的改动，或让智能体处理。\n${formatGitError(err)}`)
       } finally {
         setSwitching(null)
@@ -68,8 +60,6 @@ export function BranchSwitcher({
   )
 
   const branches = branchesQuery.data
-  // 当前分支只认 git/status 一个来源：branches 也返一份的话，切换后两份缓存
-  // 失效时机不同，头部必然出现"已经切过去了还显示旧分支"
   const current = branch
 
   const renderItem = (name: string) => {

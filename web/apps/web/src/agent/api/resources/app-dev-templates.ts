@@ -67,9 +67,7 @@ export interface AppDevTemplateOutput {
 }
 
 export interface AppDevTemplateSummary {
-  /** BH 返回的路由键（当前形如 "owner/slug"）。详情/下载/素材接口原样用它，不要拆解或重组。 */
   id: string
-  /** 展示字段：owner 是归属空间，slug 只用于文件名、标题兜底。 */
   owner: string
   slug: string
   title: string
@@ -99,9 +97,6 @@ export interface AppDevTemplateListResponse {
   limit: number
 }
 
-/** id 和素材路径都可能是多段（如 `owner/slug`、`assets/screenshots/x.png`）：
- * 逐段 encode、保留斜杠分隔——斜杠是路由结构的一部分，整体 encodeURIComponent 会把它
- * 变成 %2F，服务端按段路由就对不上了。 */
 export function encodePathSegments(path: string): string {
   return path
     .split("/")

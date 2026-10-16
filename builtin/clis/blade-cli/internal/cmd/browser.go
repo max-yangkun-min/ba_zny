@@ -123,7 +123,6 @@ func browserFlagError(cmd *cobra.Command, err error) error {
 	return err
 }
 
-// runBrowserCommand 统一处理：取会话 → 发指令 → 返回结果（含工具级错误）。
 func runBrowserCommand(action string, args map[string]any) (*browserCommandResp, error) {
 	sessionID, err := currentSessionID()
 	if err != nil {
@@ -913,10 +912,6 @@ func validateBrowserCoordinateClick(expectedText string, allowUnknownTarget bool
 	return nil
 }
 
-// browserClickCoordinatesFromFlags 把 click --x/--y 换算为 viewport CSS pixel 坐标。
-//   - 默认：x/y 是 viewport CSS pixel（如 read 输出的 rect/point），不受历史截图状态影响。
-//   - --screenshot-coordinates：x/y 来自最近截图，按 displayed 尺寸换算为 viewport。
-//   - --from-image-*：显式启用截图坐标换算，并手动覆盖截图显示尺寸。
 func browserClickCoordinatesFromFlags(x, y, fromImageWidth, fromImageHeight int, screenshotCoordinates bool) (int, int, error) {
 	hasImageWidth := fromImageWidth > 0
 	hasImageHeight := fromImageHeight > 0
@@ -937,8 +932,6 @@ func browserClickCoordinatesFromFlags(x, y, fromImageWidth, fromImageHeight int,
 	if meta.ViewportWidth <= 0 || meta.ViewportHeight <= 0 {
 		return 0, 0, client.NewInputError("最近截图坐标元数据不完整；请重新运行 blade browser screenshot")
 	}
-	// image 尺寸 = 模型读坐标所依据的图宽高。默认取 displayed（扩展已把最长边压到 ≤1280、host 不再二次缩放）；
-	// --from-image-* 手动覆盖。
 	imageWidth, imageHeight := meta.DisplayedWidth, meta.DisplayedHeight
 	if hasImageWidth {
 		imageWidth, imageHeight = float64(fromImageWidth), float64(fromImageHeight)

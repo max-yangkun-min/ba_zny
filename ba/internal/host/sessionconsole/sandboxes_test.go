@@ -19,7 +19,6 @@ func TestSandboxInventoryIndependentOfSessionsAndRedacted(t *testing.T) {
 		id := []string{"run", "sleep", "pause", "new"}[i]
 		s.containers = append(s.containers, sandboxmetrics.Container{ID: "docker-" + id, UserID: "u", Persistent: true, Sample: sandboxmetrics.Sample{ID: id, State: state, SampledAt: now, CPU: &cpu, Memory: &mem}})
 	}
-	// No session snapshot: dormant users and sandboxes must still be present.
 	v := s.SandboxView(Options{AllUsers: true, Size: 2, Page: 1})
 	if v.Total != 4 || v.Running != 1 || v.Sleeping != 2 || v.Other != 1 || v.CPU != 2 || v.Memory != 1024 || len(v.Items) != 2 || v.Items[0].Key != "run" {
 		t.Fatalf("bad inventory: %+v", v)

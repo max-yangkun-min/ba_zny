@@ -25,46 +25,35 @@ import { SimulationEventCard } from "./cards/simulation-event-card"
 import { SurvivalEffectCard } from "./cards/survival-effect-card"
 import { TravelItineraryCard } from "./cards/travel-itinerary-card"
 
-// Kill chain
 cardRegistry.register("kill-chain-card", KillChainCard)
 
-// Shopping
 cardRegistry.register("shopping-list-card", ShoppingListCard)
 cardRegistry.register("product-recommendation-card", ProductRecommendationCard)
 cardRegistry.register("order-status-card", OrderStatusCard)
 
-// Map
 cardRegistry.register("map-card", MapCard)
 
-// Citation
 cardRegistry.register("cite-card", CitationCard)
 
-// Diff & Patch
 cardRegistry.register("diff-card", DiffCard)
 cardRegistry.register("patch-card", PatchCard)
 
-// Experience
 cardRegistry.register("experience-card-with-options", ExperienceCardWithOptions)
 
-// Simulation
 cardRegistry.register("simulation-event-card", SimulationEventCard)
 cardRegistry.register("damage-effect-card", DamageEffectCard)
 cardRegistry.register("survival-effect-card", SurvivalEffectCard)
 cardRegistry.register("comprehensive-analysis-card", ComprehensiveAnalysisCard)
 cardRegistry.register("reflection-optimization-card", ReflectionOptimizationCard)
 
-// Counter
 cardRegistry.register("counter", Counter)
 
-// Resolution
 cardRegistry.register("resolution-modifications-card", ResolutionModificationsCard)
 cardRegistry.register("execution-order-card", ExecutionOrderCard)
 cardRegistry.register("resolution-summary-card", ResolutionSummaryCard)
 
-// GIS conflict detection
 cardRegistry.register("gis-conflict-detection", ConflictDetectionCard)
 
-// Travel
 cardRegistry.register("travel-itinerary-card", TravelItineraryCard)
 cardRegistry.register("travel-plan", TravelItineraryCard)
 cardRegistry.register("destination-card", DestinationCard)

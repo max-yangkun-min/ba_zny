@@ -245,10 +245,7 @@ def test_starter_template_download_serves_bundled_zip_without_hub(
         assert "package.json" in names
         assert "src/App.tsx" in names
         entrypoint = zf.read("deploy/entrypoint.sh").decode("utf-8")
-        # PocketBase 默认不会从 --dir 外的项目目录加载用户迁移；发布入口必须
-        # 显式指向随制品上传的 pb_migrations，否则空数据目录只会建内置表。
         assert "--dir=/app/pb_data --migrationsDir=/app/pb_migrations" in entrypoint
-        # 没有顶层包装目录——跟 Hub 现在返回的结构一致，SKILL.md 里 unzip -d . 才能直接用。
         assert all(
             not n.startswith(f"{templates.BUNDLED_STARTER_TEMPLATE_SLUG}/")
             for n in names

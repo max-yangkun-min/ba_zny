@@ -105,8 +105,6 @@ func RunEndEntry(runID string, outcome RunOutcome) (Entry, error) {
 	if runID == "" || outcome.Status == "" {
 		return Entry{}, errors.New("run_end requires run ID and status")
 	}
-	// Keep in sync with the statuses the event consumer applies; an unknown
-	// status would be durable but never consumable.
 	switch outcome.Status {
 	case "completed", "failed", "interrupted", "waiting_for_input":
 	default:
@@ -116,9 +114,6 @@ func RunEndEntry(runID string, outcome RunOutcome) (Entry, error) {
 		RunID string `json:"run_id"`
 		RunOutcome
 	}{runID, outcome})
-	// Memory review's idle window starts when the run ends, not when its user
-	// input arrived. Persist that clock once so delayed finalization/restarts
-	// do not start a fresh window or immediately review a long-running task.
 	entry.Timestamp = time.Now().UTC().Format(time.RFC3339Nano)
 	return entry, err
 }
@@ -141,8 +136,6 @@ func BusinessRunStatus(entry Entry) string {
 		if !compaction {
 			var status string
 			if err := json.Unmarshal(entry.Extra["status"], &status); err != nil || status == "" {
-				// Keep malformed business controls visible so consumers reject
-				// them instead of silently treating them as compaction.
 				return "invalid"
 			}
 			return status

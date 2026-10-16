@@ -7,7 +7,6 @@ import {
 } from "@/components/browser/browser-probe"
 import { useQuery } from "@tanstack/react-query"
 
-/** 浏览器镜像是否对本会话可用，从 RightPanel 原样搬出。 */
 export function useBrowserMirrorAvailable(activeSessionId: string | null | undefined): boolean {
   // 浏览器镜像是否对本会话可用：探测 /browser/health。
   // 200 = 可用；503 = 沙盒还在起；410 = 已休眠，仍挂标签好让用户点重连。

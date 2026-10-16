@@ -46,13 +46,11 @@ async def test_port_reconcile_prepares_off_loop_and_keeps_probe_policy(
         async def probe(_command, **_kwargs):
             assert threading.get_ident() == loop_thread
             probes.append(sid)
-            # The second user must still be reconciled after another fails.
             effective_state = state if sid == "other" else "stopped"
             return effective_state, SimpleNamespace(
                 output='{"listeners": [{"port": 21001, "pid": 0, "argv": [], "cwd": ""}]}',
             )
 
-        # No run_command/ensure method: periodic probing must not start a sandbox.
         return SimpleNamespace(sandbox=SimpleNamespace(provider=SimpleNamespace(
             probe_existing_container=probe,
         )))
@@ -83,7 +81,7 @@ async def test_port_reconcile_prepares_off_loop_and_keeps_probe_policy(
     finally:
         event.remove(sql_engine, "before_cursor_execute", query)
 
-    assert len(queries) == 1  # One filtered session query; no runtime binding lookup.
+    assert len(queries) == 1
     assert len(prepared) == 2
     assert "other" in prepared
     assert len(set(prepared) & {"first", "second"}) == 1

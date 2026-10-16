@@ -38,8 +38,6 @@ class RestClient:
         return response.json()
 
     async def get_bytes(self, path: str, *, params: dict[str, Any] | None = None) -> bytes:
-        # Override Accept: the client default is application/json, but file
-        # downloads return raw bytes (text or binary).
         response = await (await self.open()).get(
             path, params=params, headers={"Accept": "*/*"}
         )

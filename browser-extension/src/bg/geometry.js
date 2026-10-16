@@ -1,9 +1,4 @@
-// 视口 / 坐标几何。
-// 拆分自 background.js（见 docs/specs/260710-browser-control-optimization/background-refactor-plan.md）。
-// 本步先播种 getViewportMetrics（observe 与 actions 共用）；
-// 更多几何/命中测试/坐标换算助手随 actions 抽离时归位。
 
-/** 通过注入脚本读取当前视口尺寸、DPR、滚动位置等。失败返回空对象。 */
 export async function getViewportMetrics(tabId) {
   try {
     const results = await chrome.scripting.executeScript({
@@ -28,7 +23,6 @@ export async function getViewportMetrics(tabId) {
   }
 }
 
-/** 在 (x,y) 处做命中测试，返回命中元素与最近可点祖先的结构化描述（含大容器判定）。 */
 export async function hitTestPoint(tabId, x, y) {
   try {
     const results = await chrome.scripting.executeScript({
@@ -103,11 +97,6 @@ export async function hitTestPoint(tabId, x, y) {
   }
 }
 
-/**
- * 计算截图的"显示尺寸"：把 viewport CSS 尺寸按最长边 ≤ maxEdge 等比缩放。
- * 这一步在扩展侧完成，使模型看到的图 = displayed 尺寸，host 不再二次缩放，
- * CLI 得以用 displayed 尺寸确定性换算截图坐标。纯函数。
- */
 export function computeDisplayedSize(viewportWidth, viewportHeight, maxEdge = 1280) {
   const w = Math.max(0, Math.round(Number(viewportWidth) || 0));
   const h = Math.max(0, Math.round(Number(viewportHeight) || 0));
@@ -121,7 +110,6 @@ export function computeDisplayedSize(viewportWidth, viewportHeight, maxEdge = 12
   };
 }
 
-/** 将坐标夹取到当前视口范围内并取整（视口尺寸未知时不设上界）。纯函数。 */
 export function normalizeViewportPoint(x, y, metrics = {}) {
   const width = Number(metrics.visual_viewport_width || metrics.viewport_width || 0);
   const height = Number(metrics.visual_viewport_height || metrics.viewport_height || 0);
@@ -133,7 +121,6 @@ export function normalizeViewportPoint(x, y, metrics = {}) {
   };
 }
 
-/** 校验坐标点击命中的元素是否与 expected_text 一致；不符/歧义/大容器时返回错误对象，符合返回 null。纯函数。 */
 export function validateCoordinateClickTarget(hitTest, expected_text) {
   const expectedText = String(expected_text || "").replace(/\s+/g, " ").trim();
   if (!expectedText) return null;

@@ -137,8 +137,6 @@ def test_stale_fingerprint_republishes(
         wait_seconds=1.0,
     )
 
-    # The owner never republishes in this test, so the waiter times out and
-    # falls back to preparing rather than hanging.
     assert calls == [1]
 
 
@@ -176,8 +174,6 @@ def test_marker_is_published_atomically(tmp_path: Path) -> None:
     assert leftovers == []
 
 
-
-
 def test_engine_fields_are_assigned_on_a_non_owner(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -209,8 +205,6 @@ def test_engine_fields_are_assigned_on_a_non_owner(
         fingerprint_of=lambda: "same",
     )
 
-    # The owner is gone; this is a fresh HTTP worker starting against the
-    # marker it left behind.
     monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://127.0.0.1:18028")
     prepared_calls: list[int] = []
 
@@ -251,7 +245,6 @@ def test_stale_marker_from_an_earlier_run_does_not_satisfy_changed_sources(
         fingerprint_of=lambda: sources_fingerprint([source]),
     )
 
-    # New image, same marker file still on the volume.
     (source / "SKILL.md").write_text("v2", encoding="utf-8")
     monkeypatch.delenv("BLADE_AGENT_IS_DAEMON_WORKER")
     monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://127.0.0.1:18028")
@@ -264,8 +257,6 @@ def test_stale_marker_from_an_earlier_run_does_not_satisfy_changed_sources(
         fingerprint_of=lambda: sources_fingerprint([source]),
         wait_seconds=0.3,
     )
-    # The non-owner must not have accepted the stale marker. With no live owner
-    # it falls through to the timeout and prepares, which is the safe answer.
     assert ran == ["prepared"]
     assert result == workspace / ".builtin-skills"
 

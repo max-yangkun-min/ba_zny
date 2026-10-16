@@ -19,7 +19,6 @@ describe("服务端换取 PAT", () => {
     expect(init.method).toBe("POST")
     // 浏览器会自动带 Origin，服务端不会；缺了后端报 missing_request_origin
     expect(init.headers).toEqual({ Origin: "http://192.168.1.9:5173" })
-    // 后端要的是蛇形 client_origin，不是 clientOrigin
     expect(JSON.parse(String(init.body))).toEqual({
       code: "one-time-code",
       state: "state-value",

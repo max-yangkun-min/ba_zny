@@ -16,9 +16,6 @@ if config.config_file_name is not None and config.attributes.get("configure_logg
     # 在进程启动早期跑一次，之后整个进程的应用日志就此静默，且无法恢复。
     fileConfig(config.config_file_name, disable_existing_loggers=False)
 
-# 两个 import 都要有：server 14 张 + host 27 张表模型都要注册进同一个 Base.metadata
-# （二者共用 blade_agent.host.db_models.Base）。只 import 一个会导致 autogenerate
-# 把另一半表当成"数据库里有、模型里没有"而生成 DROP。
 from blade_agent.host import db_models as host_db_models  # noqa: E402
 from blade_agent.server import db_models as server_db_models  # noqa: E402
 

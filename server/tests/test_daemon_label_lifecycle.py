@@ -49,7 +49,7 @@ def test_new_instance_gets_a_sanitized_label(store: DaemonStore) -> None:
     """hostname 来自 WebSocket 查询参数，是外部输入，不能原样进 label。"""
     instance = store.upsert_instance("u1", "m1", hostname="office/mac")
     assert instance.label == "office-mac"
-    assert instance.hostname == "office/mac"  # 原值仍留在 hostname 列
+    assert instance.hostname == "office/mac"
 
 
 def test_reconnect_tracks_hostname_while_the_name_is_automatic(store: DaemonStore) -> None:
@@ -66,7 +66,6 @@ def test_reconnect_does_not_clobber_a_renamed_computer(store: DaemonStore) -> No
     after = store.upsert_instance("u1", "m1", hostname="mac-studio")
     assert after.label == "老王的 Mac"
 
-    # hostname 变了也不该夺回名字的控制权
     renamed_host = store.upsert_instance("u1", "m1", hostname="mac-studio-2")
     assert renamed_host.label == "老王的 Mac"
     assert renamed_host.hostname == "mac-studio-2"
@@ -115,10 +114,8 @@ def test_instances_are_listed_in_a_stable_order(store: DaemonStore) -> None:
 
     assert [i.id for i in store.list_instances("u1")] == expected
 
-    # 让中间那台"刚刚在线"——按 last_seen_at 排的话它会跳到最前面
     store.touch_heartbeat(second.id)
     assert [i.id for i in store.list_instances("u1")] == expected
 
-    # 第一台也动一下，顺序仍然不变
     store.touch_heartbeat(first.id)
     assert [i.id for i in store.list_instances("u1")] == expected

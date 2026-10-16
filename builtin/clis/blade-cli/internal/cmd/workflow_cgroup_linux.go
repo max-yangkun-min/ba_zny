@@ -12,10 +12,6 @@ import (
 	"time"
 )
 
-// armStepContainmentPre 在启动前建好 cgroup v2 子组并返回 attach:通过 clone3 的
-// CgroupFD 让 shell **原子地**诞生在新组里——先 Start 再迁移会留一个窗口,shell
-// 抢先 fork 出 setsid 子孙的话,迁移追不上它们,cgroup.kill 就漏杀。
-// 建不了子组(权限/v1/非容器)返回 ok=false,调用方回退纯进程组语义。
 func armStepContainmentPre() (attach func(*exec.Cmd), killAll func(), dir string, ok bool) {
 	base := ownCgroupDir()
 	if base == "" {
@@ -41,7 +37,7 @@ func armStepContainmentPre() (attach func(*exec.Cmd), killAll func(), dir string
 	killAll = func() {
 		_ = syscall.Close(fd)
 		_ = os.WriteFile(filepath.Join(cg, "cgroup.kill"), []byte("1"), 0o644)
-		for i := 0; i < 100; i++ { // 组内进程死透后目录才可删
+		for i := 0; i < 100; i++ {
 			if os.Remove(cg) == nil {
 				return
 			}
@@ -57,7 +53,6 @@ func ownCgroupDir() string {
 		return ""
 	}
 	for _, line := range strings.Split(string(raw), "\n") {
-		// cgroup v2 统一层级:0::/path
 		if rest, found := strings.CutPrefix(line, "0::"); found {
 			return filepath.Join("/sys/fs/cgroup", strings.TrimSpace(rest))
 		}

@@ -1,9 +1,5 @@
 package sessions
 
-// Read-only lookups shared by the session list/detail projection.  These
-// methods intentionally remain in the host sessions package: the server
-// handler can depend on a small reader API without importing SQLAlchemy-owned
-// Agent Board or port-pool implementations.
 
 import (
 	"context"
@@ -45,10 +41,6 @@ func (r *Reader) ExecutionWorkspace(ctx context.Context, sessionID string) (stri
 	if r == nil || r.db == nil {
 		return "", nil
 	}
-	// A task may be re-run or taken over.  The task row points at the latest
-	// session, while a durable task-run row retains the execution workspace of
-	// older generations.  Prefer the current task and then fall back through
-	// the durable links; every lookup is optional for legacy databases.
 	return r.taskExecutionWorkspace(ctx, sessionID)
 }
 
@@ -94,14 +86,7 @@ func (r *Reader) ProjectWorkspace(ctx context.Context, sessionID string) (string
 	return r.ProjectRootWorkspace(ctx, sessionID)
 }
 
-// taskExecutionWorkspace looks up the execution workspace associated with a
-// session. Agent Board tables were introduced after the base sessions table,
-// so missing relations/columns intentionally mean "not linked"; unexpected
-// database failures are surfaced to the detail handler.
 func (r *Reader) taskExecutionWorkspace(ctx context.Context, sessionID string) (string, error) {
-	// A historical session may retain the same board task while a later run
-	// takes over that task. Prefer the run explicitly linked to this session so
-	// its detail page keeps pointing at its own workspace generation.
 	var sessionRunExecution sql.NullString
 	err := r.db.QueryRowContext(ctx,
 		`SELECT execution_json FROM agent_board_task_run WHERE session_id=`+r.bind(1)+` ORDER BY id DESC LIMIT 1`,
@@ -131,10 +116,6 @@ func (r *Reader) taskExecutionWorkspace(ctx context.Context, sessionID string) (
 		return "", err
 	}
 
-	// Newer schemas persist the immutable link on agent_board_session.  Read
-	// the board task id when available, then use its active/latest run.  Keep
-	// each query independent so an older schema lacking one of these columns can
-	// still resolve the project workspace below.
 	var taskID sql.NullInt64
 	err = r.db.QueryRowContext(ctx,
 		`SELECT board_task_id FROM agent_board_session WHERE session_id=`+r.bind(1),
@@ -144,14 +125,10 @@ func (r *Reader) taskExecutionWorkspace(ctx context.Context, sessionID string) (
 		return "", err
 	}
 	if !taskID.Valid {
-		// The session-specific run lookup above is the only durable link when
-		// board_task_id is absent; no task-scoped fallback is possible here.
 		return "", nil
 	}
 
 	var runExecution sql.NullString
-	// active_run_id is not present in the first task-run migration; use a
-	// correlated ordering fallback when that column is unavailable.
 	err = r.db.QueryRowContext(ctx,
 		`SELECT r.execution_json FROM agent_board_task_run r JOIN agent_board_task t ON t.id=r.task_id WHERE r.task_id=`+r.bind(1)+` ORDER BY CASE WHEN t.active_run_id=r.id THEN 0 ELSE 1 END, r.generation DESC, r.id DESC LIMIT 1`,
 		taskID.Int64,
@@ -245,8 +222,6 @@ func (r *Reader) Readable(ctx context.Context, id, userID string) (bool, error) 
 	if IsOwnerOrShared(x.UserID, x.Shared, userID) {
 		return true, nil
 	}
-	// The project creator is the owner even on a pre-backfill database where
-	// the owner member row has not been inserted yet.
 	var ownerCount int
 	err = r.db.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM agent_board_session bs JOIN agent_board_project p ON p.id=bs.project_id WHERE bs.session_id=`+r.bind(1)+` AND p.user_id=`+r.bind(2),
@@ -284,7 +259,6 @@ func (r *Reader) UserPorts(ctx context.Context, userID string) ([][2]int, error)
 		hostID, userID,
 	)
 	if err != nil && isMissingColumn(err) {
-		// Single-host legacy schemas predate host_id.
 		rows, err = r.db.QueryContext(ctx,
 			`SELECT host_port FROM sandbox_port_pool WHERE user_id=`+r.bind(1)+` ORDER BY host_port`,
 			userID,
@@ -316,10 +290,6 @@ func (r *Reader) AppDevPreview(ctx context.Context, sessionID, userID string) (s
 	if r == nil || r.db == nil {
 		return "", nil
 	}
-	// Resolve the scope before touching the lease table.  The lease table is
-	// also used by legacy/standalone databases where agent_board_session does
-	// not exist; embedding a subquery to that optional table would turn a
-	// perfectly valid session-scoped lease lookup into a SQL error.
 	scopeKind, scopeID := "session", sessionID
 	var projectID sql.NullInt64
 	err := r.db.QueryRowContext(ctx,

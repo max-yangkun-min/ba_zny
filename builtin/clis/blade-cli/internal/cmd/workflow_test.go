@@ -43,8 +43,6 @@ func TestRunWorkflowShellTimeoutKillsProcessGroup(t *testing.T) {
 }
 
 func TestRunWorkflowShellReturnsPromptlyWithBackgroundChild(t *testing.T) {
-	// `cmd &` 的后台子孙握着继承的管道写端:shell 退出必须立即判定完成并整组清场,
-	// 不能等管道 EOF 把一步拖满 timeout 再误报 124
 	start := time.Now()
 	res := runWorkflowShell(workflowShRequest{Command: "echo out; sleep 30 &", Timeout: 10})
 	if res.TimedOut || res.ExitCode != 0 || strings.TrimSpace(res.Stdout) != "out" {
@@ -82,10 +80,8 @@ func TestGroupReaperKillsSurvivorsOnParentDeath(t *testing.T) {
 	if err := proc.Start(); err != nil {
 		t.Fatal(err)
 	}
-	_ = lifeW.Close() // 只留组内子孙持有写端
+	_ = lifeW.Close()
 	go func() { _ = proc.Wait() }()
-	// Start() 返回时子进程可能还没执行完 setpgid;等组可探测再触发 EOF,
-	// 否则看门狗的 kill 撞 ESRCH 空放(生产无此竞态:看门狗只在 CLI 死亡时才触发)。
 	for i := 0; i < 200; i++ {
 		if processGroupAliveForTest(proc.Process.Pid) {
 			break
@@ -103,7 +99,7 @@ func TestGroupReaperKillsSurvivorsOnParentDeath(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = r.Close()
-	_ = w.Close() // EOF,无 done 行 → 补刀整组
+	_ = w.Close()
 	_ = reaper.Wait()
 
 	_ = lifeR.SetReadDeadline(time.Now().Add(5 * time.Second))
@@ -111,5 +107,4 @@ func TestGroupReaperKillsSurvivorsOnParentDeath(t *testing.T) {
 	if _, err := lifeR.Read(buf); err == nil || strings.Contains(err.Error(), "deadline") {
 		t.Fatalf("process group survived reaper EOF: read err=%v", err)
 	}
-	// err == io.EOF:组里最后一个持有写端的进程已死
 }

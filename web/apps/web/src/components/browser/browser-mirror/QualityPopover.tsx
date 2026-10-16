@@ -4,7 +4,6 @@ import { toolBtn } from "./browser-mirror-styles"
 import { QUALITY_OPTS, type Quality } from "./browser-mirror-utils"
 import { ConnStats } from "./ConnStats"
 
-// 连接状态 + 画质档位的常驻触发器，点开弹出四档选项和延迟/码率/fps 统计。
 export function QualityPopover({
   connected,
   quality,
@@ -31,8 +30,6 @@ export function QualityPopover({
           className="browser-mirror-tool-btn"
           style={{ ...toolBtn, display: "inline-flex", alignItems: "center", gap: 4 }}
         >
-          {/* 连上是预期状态，不带信息量，不占位置；只有断开才出现——正常时不用
-              一直提醒"你连着呢"，只在异常时才需要显式提示。 */}
           {connected ? null : (
             <>
               <span
@@ -64,9 +61,6 @@ export function QualityPopover({
             fontVariantNumeric: "tabular-nums",
           }}
         >
-          {/* 和触发器同一条原则：连上是预期状态不占位置，只有断开才出现。
-              统计数字用 marginLeft:auto 自己贴右——不靠 justify-content:space-between，
-              不然左边这个状态提示一隐藏，右边就跟着从右对齐掉回左对齐。 */}
           {connected ? null : (
             <span
               style={{
@@ -104,8 +98,6 @@ export function QualityPopover({
                   borderRadius: 6,
                   whiteSpace: "nowrap",
                   cursor: "pointer",
-                  // 选中态用描边凸起而不是实心：规范要求一屏之内实心深色块最多一个，
-                  // 那一个已经给了「发布到应用市场」（挪进 popover 也不例外）。
                   border: on ? "1px solid hsl(var(--swf-border-strong))" : "1px solid transparent",
                   background: on ? "hsl(var(--card))" : "transparent",
                   color: on ? "hsl(var(--foreground))" : "hsl(var(--muted-foreground))",

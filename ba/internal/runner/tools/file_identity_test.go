@@ -29,7 +29,6 @@ func (e *fileIdentityEnvironment) Stat(_ context.Context, name string) (executio
 	if !ok {
 		canonical = filepath.Clean(name)
 	}
-	// Canonical identity is required even before a new file exists.
 	return execution.FileInfo{CanonicalPath: canonical}, nil
 }
 func (e *fileIdentityEnvironment) ReadFile(ctx context.Context, name string, n int) ([]byte, error) {

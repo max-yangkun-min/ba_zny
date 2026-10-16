@@ -15,7 +15,6 @@ function fileTarget(key: string, content: string) {
   return { type: "markdown" as const, content, title: key.split("/").pop(), key }
 }
 
-/** 模拟 session-store 把后端给的工作目录注入进来。传 null 表示它还没到达前端。 */
 function withWorkspaceRoot(root: string | null) {
   setSessionWorkspaceRootAccessor(() => root)
 }
@@ -60,8 +59,6 @@ describe("workspace file path normalization", () => {
     expect(toSessionRelativeFilePath(SESSION_ID, "/tmp/other.md")).toBe("/tmp/other.md")
   })
 
-  // 提示词写给智能体的工作目录本来就是 $HOME/… 形态，它照抄回来的路径最常见的
-  // 就是这两种；它们不以 / 开头，曾被当成相对路径原样保留，于是各开一个页签。
   it("expands $HOME and ~ before matching the workspace", () => {
     expect(toSessionRelativeFilePath(SESSION_ID, `$HOME/智能助手工作空间/${SESSION_ID}/a.md`)).toBe(
       "a.md",
@@ -74,7 +71,6 @@ describe("workspace file path normalization", () => {
     ).toBe("a.md")
   })
 
-  // daemon 会话的目录由用户自己选、项目会话的目录用业务名称，两者都不含 session id。
   it("uses the real workspace root when the path has no session id in it", () => {
     withWorkspaceRoot("/Users/me/我的项目")
     expect(toSessionRelativeFilePath(SESSION_ID, "/Users/me/我的项目/output/report.md")).toBe(

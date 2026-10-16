@@ -1,44 +1,21 @@
-// 单文件组件，copy 走就能用：把 Blade 的 ChatView 装进自己的页面，并接好双向联动。
-// 依赖 @blade-hq/agent-client + @blade-hq/agent-react（两个包都要装），样式内置。
-//
-//   import { AssistantPane } from "./AssistantPane"
-//   const client = new BladeClient({ baseUrl })   // 单例，放独立模块
-//   <BladeProvider client={client}>
-//     <AssistantPane client={client} baseUrl={baseUrl} onSaveBaseUrl={saveBaUrl}
-//       commands={{ "order.focus": ({ orderId }) => select(orderId) }} />
-//   </BladeProvider>
-//
-// 完整接入规则（客户端单例、地址校验、模型选择、页面上下文 attachApp）以
-// connect-blade-agent-frontend 为准，本组件只做聊天接线。
 import type { AgentSession, BladeClient, SessionDefinition } from "@blade-hq/agent-client"
 import { ChatView } from "@blade-hq/agent-react"
 import { useEffect, useImperativeHandle, useMemo, useState, type Ref } from "react"
 
 export interface AssistantPaneHandle {
-  /** 把页面上选中的东西作为附件加进输入框（由用户点击触发） */
   attach(label: string, payload: unknown): Promise<void>
-  /** 会话是否已建好 */
   readonly ready: boolean
 }
 
 export interface AssistantPaneProps {
   client: BladeClient | null
-  /** 当前服务地址，用于连接前的预检和设置回显 */
   baseUrl: string
-  /** 保存新地址（通常刷新页面按新地址重建单例） */
   onSaveBaseUrl?: (value: string) => void
   onResetBaseUrl?: () => void
   title?: string
   intro?: string
   intent?: string
-  /**
-   * 建会话时一起带上的 Skill 和 Solution。这是让智能体会用你自己系统的正路：
-   * 把业务能力写成 Skill 随会话交给它，而不是把智能体搬到后端。
-   *   skills: [{ name: "myorg/order-ops", files: [{ path: "SKILL.md", content }, { path: "tools.py", content }] }]
-   * name 必须是小写的 `组织/名称` 两段式，files 必须含根目录 SKILL.md。
-   */
   session?: Pick<SessionDefinition, "skills" | "solution" | "config">
-  /** 智能体 → 页面的指令，键是技能作者和页面开发者约定的暗号 */
   commands?: Record<string, (payload: unknown) => void>
   ref?: Ref<AssistantPaneHandle>
 }
@@ -96,8 +73,6 @@ function useStyleOnce() {
   }, [])
 }
 
-// /api/version 是公开可读的，专门用来确认"这个地址是不是 Blade Agent"。
-// 不做这一步的话，地址填错时用户只会看到"登录窗口已关闭"，完全指不到问题上。
 async function assertIsBladeAgent(url: string) {
   let resp: Response
   try {
@@ -132,8 +107,6 @@ export function AssistantPane({
   const [open, setOpen] = useState(!client)
   const [draft, setDraft] = useState(baUrlOrEmpty(baseUrl))
 
-  // 必须固定住这个对象：ChatView 的注册 effect 依赖它的引用，
-  // 写成行内字面量的话父组件每次渲染都会把所有指令反注册再注册一遍。
   const stableCommands = useMemo(() => commands ?? {}, [commands])
 
   useImperativeHandle(ref, () => ({
@@ -154,12 +127,9 @@ export function AssistantPane({
     try {
       await assertIsBladeAgent(baseUrl)
       if (!client.hasToken()) await client.auth.login()
-      // 一次声明完整会话：Solution、Skill、模型一起交上去，SDK 负责准备和安装。
-      // 不要自己手写"先建会话再上传 Skill"的顺序。
       const created = await client.sessions.create({ intent, ...(definition ?? {}) })
       setSessionId(created.sessionId)
     } catch (err) {
-      // 连不上就把真实原因显示出来并留重试入口，不要退化成一个假的本地助手
       setError(err instanceof Error ? err.message : String(err))
     } finally {
       setConnecting(false)
@@ -216,7 +186,6 @@ export function AssistantPane({
 
       {sessionId ? (
         <div className="bap-slot">
-          {/* onSessionReady 只保存实例，供 attach 用 */}
           <ChatView sessionId={sessionId} onSessionReady={setSession} commands={stableCommands} />
         </div>
       ) : (

@@ -177,7 +177,6 @@ async def create_agent_record_session(
                     or bearer_token
                 )
         except SolutionNotFound:
-            # 旁路：solution 不在本地目录时回落 general_chat，仍用 prod_agent 数据。
             create_kwargs["solution_id"] = GENERAL_CHAT_SOLUTION_ID
     else:
         create_kwargs["solution_id"] = GENERAL_CHAT_SOLUTION_ID
@@ -212,8 +211,6 @@ async def create_agent_record_session(
     return session_id, route_solution_id
 
 
-# 平台自带的通用助手。它不是任何人建的 AgentBizRole，所以没有数据库记录——但每个
-# 人都该能把它拉进群，这是"群里至少有个能问的人"的兜底。
 GENERAL_BLADEAI_AGENT_ID = "bladeai-general-assistant"
 GENERAL_BLADEAI_AGENT_NAME = "bladeai通用助手"
 
@@ -240,5 +237,5 @@ def general_assistant_record(user_id: str) -> Any:
         skills_data_raw: dict[str, str] = field(default_factory=dict)
         init_script: str = ""
 
-    del user_id  # 归属由调用方在建会话时传，不塞进这条合成记录
+    del user_id
     return _GeneralAssistantRecord()

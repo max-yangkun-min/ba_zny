@@ -17,21 +17,21 @@ from blade_agent.host.network_env import (
 @pytest.mark.asyncio
 async def test_probe_both_reachable_returns_international() -> None:
     with patch("blade_agent.host.network_env._probe", new_callable=AsyncMock) as mock:
-        mock.side_effect = [True, True]  # baidu, google
+        mock.side_effect = [True, True]
         assert await probe_network() == NetworkEnv.INTERNATIONAL
 
 
 @pytest.mark.asyncio
 async def test_probe_only_baidu_returns_china() -> None:
     with patch("blade_agent.host.network_env._probe", new_callable=AsyncMock) as mock:
-        mock.side_effect = [True, False]  # baidu ok, google fail
+        mock.side_effect = [True, False]
         assert await probe_network() == NetworkEnv.CHINA
 
 
 @pytest.mark.asyncio
 async def test_probe_only_google_returns_international() -> None:
     with patch("blade_agent.host.network_env._probe", new_callable=AsyncMock) as mock:
-        mock.side_effect = [False, True]  # baidu fail, google ok
+        mock.side_effect = [False, True]
         assert await probe_network() == NetworkEnv.INTERNATIONAL
 
 
@@ -40,9 +40,6 @@ async def test_probe_both_fail_returns_offline() -> None:
     with patch("blade_agent.host.network_env._probe", new_callable=AsyncMock) as mock:
         mock.side_effect = [False, False]
         assert await probe_network() == NetworkEnv.OFFLINE
-
-
-# ---------- resolve_registry ----------
 
 
 def test_resolve_registry_china_defaults() -> None:

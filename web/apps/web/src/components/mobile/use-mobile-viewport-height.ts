@@ -31,11 +31,6 @@ export function resolveMobileViewportOffsetTop({
   return Math.max(0, Math.round(visualOffsetTop ?? 0))
 }
 
-/**
- * Keeps a full-height mobile shell inside the actually visible viewport when
- * browser chrome or the software keyboard changes its size. Pinch zoom keeps
- * the layout viewport height so user zoom remains an accessibility feature.
- */
 export function useMobileViewportHeight<T extends HTMLElement>() {
   const ref = useRef<T>(null)
 
@@ -81,9 +76,6 @@ export function useMobileViewportHeight<T extends HTMLElement>() {
       cancelAnimationFrame(animationFrame)
       window.clearTimeout(settleTimer)
       animationFrame = requestAnimationFrame(updateViewport)
-      // iOS may report one transient viewport during the keyboard animation.
-      // Re-read after it settles, then do the scroll Safari otherwise postpones
-      // until the first character is entered.
       settleTimer = window.setTimeout(() => {
         updateViewport()
         keepFocusedControlVisible()

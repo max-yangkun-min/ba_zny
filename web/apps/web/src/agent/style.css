@@ -1,29 +1,19 @@
 @import "tailwindcss";
-/* animate-in/animate-out/fade-in-0/zoom-in-95/slide-in-from-* 这套 shadcn 风格动效工具类
-   （Popover/Tooltip 等在 agent/ 下也在用）之前只有宿主应用的 app.css 装了 tw-animate-css，
-   这份 SDK 侧样式入口没装，Tailwind 不认识这些类名——同样的 ConnectButton 弹层，在
-   apps/web 里能看到开合动画，在只消费这份 style.css 的 browser-extension 里却是瞬时的。 */
+
 @import "tw-animate-css";
-/* 全站设计令牌与 Tailwind 主题映射的唯一来源在 @blade-hq/ui，宿主应用的 src/app.css 也引同一份。 */
+
 @import "@blade-hq/ui/styles/document.css";
 @import "@blade-hq/ui/styles/theme.css";
 @import "../hover-row.css";
-/* 聊天组件的 Markdown 排版与动画，和 <blade-chat> 同一份（agent-react） */
+
 @import "@blade-hq/agent-react/chat.css";
 @plugin "@tailwindcss/typography";
 @source "./**/*.{ts,tsx}";
-/* agent/ 树的 shadcn 组件来自 @blade-hq/ui。消费这份样式入口的宿主（browser-extension）
-   只扫描这里列出的目录，不带上就会静默丢掉弹层的动效与阴影类——CSS 类名生成不出来时
-   不会报错，只是弹层变成瞬时。 */
+
 @source "../../../../packages/ui/src";
 @source "../../../../packages/agent-react/src";
 
-/* ============================================================
-   Light-theme overrides for hardcoded dark utility classes.
-   Centralised here so every component gets the fix for free.
-   ============================================================ */
 
-/* --- backgrounds ------------------------------------------------ */
 [data-theme="light"] .bg-\[\#0D0D12\],
 [data-theme="light"] .bg-\[\#09090B\] {
   background-color: hsl(var(--background));
@@ -50,7 +40,7 @@
   background-color: hsl(var(--secondary));
 }
 
-/* black overlays → subtle light surfaces */
+
 [data-theme="light"] .bg-black\/20,
 [data-theme="light"] .bg-black\/25 {
   background-color: hsl(var(--muted));
@@ -71,13 +61,13 @@
   background-color: hsl(0 0% 0% / 0.55);
 }
 
-/* white-on-dark → card/muted surfaces in light */
+
 [data-theme="light"] .bg-white\/5,
 [data-theme="light"] .bg-white\/10 {
   background-color: hsl(var(--card));
 }
 
-/* sky dark tones → light sky pastels */
+
 [data-theme="light"] .bg-sky-950 {
   background-color: hsl(201 94% 94%);
 }
@@ -85,13 +75,13 @@
   background-color: hsl(201 80% 90%);
 }
 
-/* gray-900 used in some card components */
+
 [data-theme="light"] .bg-gray-900,
 [data-theme="light"] .bg-gray-900\/30 {
   background-color: hsl(var(--muted));
 }
 
-/* --- text ------------------------------------------------------- */
+
 [data-theme="light"] .text-white {
   color: hsl(var(--foreground));
 }
@@ -120,7 +110,7 @@
   color: hsl(var(--secondary-foreground));
 }
 
-/* white-with-opacity text → foreground with matching opacity */
+
 [data-theme="light"] .text-white\/40 {
   color: hsl(var(--foreground) / 0.5);
 }
@@ -137,7 +127,7 @@
   color: hsl(var(--foreground) / 0.9);
 }
 
-/* --- borders ---------------------------------------------------- */
+
 [data-theme="light"] .border-white\/5,
 [data-theme="light"] .border-white\/8,
 [data-theme="light"] .border-white\/10,
@@ -160,7 +150,7 @@
   border-color: hsl(var(--border));
 }
 
-/* --- hover states ----------------------------------------------- */
+
 [data-theme="light"] .hover\:bg-zinc-800:hover,
 [data-theme="light"] .hover\:bg-zinc-800\/70:hover {
   background-color: hsl(var(--muted));
@@ -210,7 +200,7 @@
   color: hsl(var(--foreground));
 }
 
-/* --- fill/stroke for SVG (radar charts etc.) -------------------- */
+
 [data-theme="light"] .fill-zinc-300 {
   fill: hsl(var(--secondary-foreground));
 }
@@ -218,8 +208,7 @@
   color: hsl(var(--border));
 }
 
-/* --- clickable controls: restore pointer cursor ------------------ */
-/* Tailwind v4 preflight 把 button 的 cursor 改成了 default；统一恢复手型。 */
+
 button:not(:disabled),
 [role="button"]:not([aria-disabled="true"]),
 summary,
@@ -227,7 +216,7 @@ select:not(:disabled) {
   cursor: pointer;
 }
 
-/* --- Shiki dual-theme: switch color variables by theme ---------- */
+
 .shiki,
 .shiki span {
   color: var(--shiki-dark, inherit) !important;
@@ -239,7 +228,7 @@ select:not(:disabled) {
   background-color: var(--shiki-light-bg, transparent) !important;
 }
 
-/* --- colored *-900 badge backgrounds → lighter pastels ---------- */
+
 [data-theme="light"] .bg-blue-900 {
   background-color: hsl(217 91% 92%);
 }
@@ -317,7 +306,7 @@ select:not(:disabled) {
   border-color: hsl(201 94% 42% / 0.34);
 }
 
-/* --- SkillsPage tip backgrounds (dark hex → light pastels) ------ */
+
 [data-theme="light"] .bg-\[\#172554\]\/40 {
   background-color: hsl(220 80% 95%);
 }
@@ -338,14 +327,14 @@ select:not(:disabled) {
 * {
   box-sizing: border-box;
   scrollbar-width: thin;
-  /* 滑块用正文色的半透明版：浅色下是暖黑、深色下是浅灰，一条规则两个主题都成立。 */
+
   scrollbar-color: hsl(var(--foreground) / 0.2) transparent;
 }
 
 body {
   background-color: hsl(var(--background));
   color: hsl(var(--foreground));
-  /* DM Sans 无中文字形，中文由 Noto Sans SC 承接（二者均为本地字体，由宿主应用引入）。 */
+
   font-family: "DM Sans", "Noto Sans SC", system-ui, sans-serif;
   margin: 0;
   -webkit-font-smoothing: antialiased;
@@ -353,7 +342,7 @@ body {
   text-rendering: optimizeLegibility;
 }
 
-/* 文本选中高亮。只设底色不设文字色，让正文保持自己的颜色。 */
+
 ::selection {
   background-color: hsl(var(--swf-selection));
 }
@@ -362,7 +351,7 @@ body {
   background-color: hsl(var(--swf-selection));
 }
 
-/* Custom scrollbar — always visible, semi-transparent */
+
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -381,7 +370,7 @@ body {
   background: hsl(var(--foreground) / 0.32);
 }
 
-/* Plan tree node entrance */
+
 @keyframes fade-in {
   from {
     opacity: 0;
@@ -393,7 +382,7 @@ body {
   }
 }
 
-/* Global focus-visible ring for keyboard navigation */
+
 @layer base {
   :focus-visible {
     outline: 1px solid hsl(var(--ring));
@@ -410,7 +399,7 @@ body {
   margin: 0;
 }
 
-/* DOCX preview — ensure wrapper fills available width */
+
 .docx-wrapper {
   width: 100% !important;
   max-width: 100% !important;

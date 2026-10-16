@@ -30,9 +30,6 @@ export function SidebarAction({
       </button>
     )
   }
-  // 带 trailing 的场景（比如"项目"旁边的在线服务徽标）需要一个独立可点的
-  // 子元素，跟主按钮不能互相嵌套，所以外层换成不可点的 div，两块各自是
-  // 真正的 <button>。
   return (
     <div
       className={`flex h-9 w-full items-center rounded-[8px] text-[13px] ${

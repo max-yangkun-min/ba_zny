@@ -58,7 +58,6 @@ describe("revealWorkspaceArtifact 的 silentUpdate", () => {
 
   it("silentUpdate 为真且已经打开时，只刷新内容，不重新抢页签焦点", () => {
     revealWorkspaceArtifact(makeTarget("v1"), FILE_KEY)
-    // 模拟用户手动切到别的页签。
     useUiStore.getState().setActiveRightTab("vibe-board")
 
     revealWorkspaceArtifact(makeTarget("v2"), FILE_KEY, {
@@ -71,9 +70,6 @@ describe("revealWorkspaceArtifact 的 silentUpdate", () => {
   })
 
   it("silentUpdate 为真但这个客户端本地从没见过这个文件时，仍然走完整揭示（不会真沉默丢更新）", () => {
-    // 模拟：面板中途订阅/刷新页面，流式写入已经在别处进行中，服务端
-    // content_delta 已经是 true，但这个客户端从没揭示过这个文件——不能因为
-    // "沉默"就永远不揭示它。
     revealWorkspaceArtifact(makeTarget("v1"), FILE_KEY, {
       silentUpdate: true,
     })

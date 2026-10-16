@@ -17,8 +17,6 @@ function renderChat(props: Parameters<typeof ChatView>[0], client = makeFakeClie
   )
 }
 
-// 接入方覆盖 SDK 样式只有两条路：classNames 传类，或者对自己的类名写普通 CSS。
-// 这里钉住前者的落点，以及 twMerge 带来的"后传的类胜出"。
 describe("ChatView 样式定制", () => {
   it("classNames 的键落在对应的语义锚点上", async () => {
     const { container } = renderChat({
@@ -57,7 +55,6 @@ describe("ChatView 样式定制", () => {
       { classNames: { emptyState: "my-empty" } },
       makeFakeClient({ turns: [] }),
     )
-    // 会话连上之前是历史加载占位，连上之后才是空状态
     await waitFor(() => expect(container.querySelectorAll(".blade-chat-empty.my-empty")).toHaveLength(1))
   })
 
@@ -99,7 +96,6 @@ describe("ChatView 样式定制", () => {
     await waitFor(() => expect(container.textContent).toContain("报表已经生成完毕"))
     expect(queryByTestId("custom-user")).not.toBeNull()
     expect(container.querySelector(".blade-chat-user-bubble")).toBeNull()
-    // assistantText 返回 null：正文仍由 SDK 渲染
     expect(container.querySelector(".blade-chat-assistant-text")).not.toBeNull()
     expect(container.textContent).toContain("好的，报表已经生成完毕。")
   })

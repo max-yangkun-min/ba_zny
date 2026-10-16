@@ -32,10 +32,8 @@ def test_compose_whatif_prompt_contains_instruction_and_quotes() -> None:
         ],
         "如果变成 480 呢？",
     )
-    # The "don't reuse old conclusions" instruction must be present
     assert "不要复用旧结论" in prompt
     assert "step3" in prompt
-    # Quote content gets inlined under a [引用] block
     assert "[引用]" in prompt
     assert "载弹 48 发" in prompt
     assert "如果变成 480 呢？" in prompt
@@ -45,7 +43,6 @@ def test_compose_whatif_prompt_without_quotes_or_text() -> None:
     prompt = WhatIfRerunService._compose_whatif_prompt(5, [], "")
     assert "step5" in prompt
     assert "不要复用旧结论" in prompt
-    # No [引用] block when quotes empty
     assert "[引用]" not in prompt
 
 
@@ -64,7 +61,6 @@ def test_mark_history_deprecated_passes_through(tmp_path: Path) -> None:
 
 
 def test_mark_history_deprecated_noop_when_empty() -> None:
-    # If the list is empty we must not even dereference the store hook
     session_manager = SimpleNamespace(
         history_store=lambda sid: (_ for _ in ()).throw(AssertionError("should not be called"))
     )
@@ -78,7 +74,6 @@ def test_mark_history_deprecated_skips_stores_without_hook() -> None:
 
     session_manager = SimpleNamespace(history_store=lambda sid: LegacyStore())
     service = _make_service(session_manager)
-    # Should not raise even though the store lacks mark_deprecated
     service._mark_history_deprecated("s1", ["e1"])
 
 
@@ -87,7 +82,6 @@ def test_rename_step_dirs_renames_only_from_step_onward(tmp_path: Path) -> None:
     workspace.mkdir()
     for n in (1, 2, 3, 4):
         (workspace / f"step{n}_demo").mkdir()
-    # Also include a non-step dir to confirm it's left alone
     (workspace / "other").mkdir()
 
     session_manager = SimpleNamespace(sandbox_workspace_for_session=lambda sid: workspace)
@@ -96,10 +90,8 @@ def test_rename_step_dirs_renames_only_from_step_onward(tmp_path: Path) -> None:
 
     remaining = sorted(p.name for p in workspace.iterdir() if not p.name.startswith("step"))
     assert remaining == ["other"]
-    # step1/2 untouched
     assert (workspace / "step1_demo").is_dir()
     assert (workspace / "step2_demo").is_dir()
-    # step3/4 renamed
     renamed = sorted(
         p.name for p in workspace.iterdir() if p.name.startswith("step3") or p.name.startswith("step4")
     )
@@ -112,7 +104,6 @@ def test_rename_step_dirs_handles_missing_workspace(tmp_path: Path) -> None:
     missing = tmp_path / "does-not-exist"
     session_manager = SimpleNamespace(sandbox_workspace_for_session=lambda sid: missing)
     service = _make_service(session_manager)
-    # Must be a silent no-op, not raise
     service._rename_step_dirs_deprecated("s1", from_step=1)
 
 
@@ -126,14 +117,12 @@ def test_rename_step_dirs_no_clobber_on_repeated_rerun(tmp_path: Path) -> None:
     service = _make_service(session_manager)
     service._rename_step_dirs_deprecated("s1", from_step=3)
 
-    # Recreate to simulate agent producing new step3 outputs, then rerun again
     (workspace / "step3_demo").mkdir()
     service._rename_step_dirs_deprecated("s1", from_step=3)
 
     deprecated = sorted(
         p.name for p in workspace.iterdir() if p.name.startswith("step3_demo.deprecated_")
     )
-    # Both renames must have landed; second one gets _1 suffix
     assert len(deprecated) == 2
 
 

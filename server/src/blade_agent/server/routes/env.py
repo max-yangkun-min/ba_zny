@@ -27,7 +27,6 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/env", tags=["env"])
 
-# 不在任何 BaseSettings 中、但需要展示的服务端环境变量
 _SERVER_ENV_VARS: dict[str, str] = {
     "WORKSPACE_PATH": "会话数据存储根目录",
     "SENTRY_DSN": "Sentry 错误追踪 DSN（未在设置里保存过时的启动回退）",
@@ -38,7 +37,6 @@ _SERVER_ENV_VARS: dict[str, str] = {
     "DISABLE_PASSWORD_AUTH": "是否禁用密码登录（启用后仅允许 OAuth）",
 }
 
-# 字段名或环境变量名包含这些关键词时自动脱敏
 _SENSITIVE_KEYWORDS = {"key", "secret", "token", "password"}
 
 
@@ -210,7 +208,6 @@ async def _run_checks(
             logger.exception("env check unexpected error: %s", check_id)
             return (check_id, "fail", str(exc), {}, "")
 
-    # 所有自动检查项立即进入 running
     for check_id in CHECK_ORDER:
         yield _update(check_id, "running")
 

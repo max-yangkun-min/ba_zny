@@ -1,13 +1,11 @@
 import type { ProjectTaskSummary } from "@/components/agent-board/api/types"
 import type { FactoryProject } from "@/lib/factory-projects"
 
-/** 项目的任务总数。 */
 export function countTasks(counts: ProjectTaskSummary | undefined): number {
   if (!counts) return 0
   return counts.todo + counts.running + counts.review + counts.done + counts.archive
 }
 
-/** 还没做完（不在已完成、已归档列）的任务数。 */
 export function countOpenTasks(counts: ProjectTaskSummary | undefined): number {
   if (!counts) return 0
   return counts.todo + counts.running + counts.review

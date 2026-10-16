@@ -83,7 +83,6 @@ export function DetailPanel({
     setPanelResizeDragging(false)
   }, [handlePointerMove])
 
-  // 拖拽中途卸载也要走 stopDragging：除了解绑监听器，还得释放全站拖拽遮罩计数。
   useEffect(() => stopDragging, [stopDragging])
 
   const startDragging = useCallback(
@@ -93,10 +92,7 @@ export function DetailPanel({
       startHeight.current = height
       window.addEventListener("pointermove", handlePointerMove)
       window.addEventListener("pointerup", stopDragging)
-      // 触屏/触控笔被系统手势打断时只发 pointercancel，收不到 pointerup；
-      // 不接的话遮罩计数会一直挂着，整个页面点不动。
       window.addEventListener("pointercancel", stopDragging)
-      // 手写把手不经过 ResizeHandle.tsx，要自己成对调用，接入全站拖拽遮罩（app.css）。
       setPanelResizeDragging(true)
     },
     [height, handlePointerMove, stopDragging],

@@ -21,8 +21,6 @@ def _validate_order(order: int) -> None:
 
 
 def _validate_choice(name: str, field: str, value: str, allowed: tuple[str, ...]) -> None:
-    # A caller misspelling a policy would otherwise be accepted silently and the
-    # projector would fall back to its own default, so the registry rejects it.
     if value not in allowed:
         raise ValueError(
             f"User Context {name} {field} must be one of {allowed}, got {value!r}"

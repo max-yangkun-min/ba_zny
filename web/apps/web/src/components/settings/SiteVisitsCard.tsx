@@ -10,13 +10,6 @@ import { toast } from "sonner"
 import { queryKeys } from "@/lib/query-keys"
 import { Button } from "@blade-hq/ui/composites/button"
 
-/**
- * Chat 顶部统计条的展示开关。
- *
- * 只管展示：访问记录（UV/PV）由 Go 网关照常采集，关掉不会丢数据，只是不再占
- * Chat 顶部那一行。保存后当前标签页立即生效（写回运行期特性 store），其他已经
- * 打开的页面在下次加载时生效。
- */
 export function SiteVisitsCard() {
   const queryClient = useQueryClient()
 

@@ -70,8 +70,6 @@ func RegisterRunnerHistoryHandlers(mux *http.ServeMux, writes runner.HistoryWrit
 			return
 		}
 		toolCallID, _ := request.Answer["tool_call_id"].(string)
-		// The internal service is authenticated, and still checks the bound
-		// user before writing an answer on their behalf.
 		var owner string
 		err := c.DB.QueryRowContext(r.Context(), "SELECT user_id FROM sessions WHERE id="+sqlBind(c.Postgres, 1), request.SessionID).Scan(&owner)
 		if err != nil || owner != request.UserID {
@@ -104,8 +102,6 @@ func RegisterRunnerHistoryHandlers(mux *http.ServeMux, writes runner.HistoryWrit
 			var writer *sessions.Writer
 			var err error
 			if operation == "purge" {
-				// Orphan cleanup also accepts incomplete legacy directories. Do
-				// not widen ordinary readers/writers or recreate an indexed run.
 				var found string
 				err = c.DB.QueryRowContext(r.Context(), "SELECT id FROM sessions WHERE id="+sqlBind(c.Postgres, 1), sid).Scan(&found)
 				if err == nil {
@@ -129,8 +125,6 @@ func RegisterRunnerHistoryHandlers(mux *http.ServeMux, writes runner.HistoryWrit
 					writeError(readErr)
 					return
 				}
-				// A handoff can release the writer while the business run remains
-				// open. Reject that interval as well as a physically busy writer.
 				active := sessions.ActiveBusinessRun(sessions.HistoryFromEntries(entries))
 				if active != nil && active.Kind != "run_end" {
 					writeError(sessions.ErrHistoryBusy)
@@ -216,8 +210,6 @@ func RegisterRunnerHistoryHandlers(mux *http.ServeMux, writes runner.HistoryWrit
 }
 
 func writeRunnerMaintenanceError(w http.ResponseWriter, sessionID string, err error) {
-	// Keep the cause in server diagnostics. An unclassified callback/storage
-	// failure is not an invalid user checkpoint and must not become HTTP 400.
 	log.Printf("runner maintenance failed for session %q: %v", sessionID, err)
 	status := http.StatusInternalServerError
 	var upstream *serverapi.StatusError
@@ -260,7 +252,6 @@ func awaitHistoryWrite(ctx context.Context, writes runner.HistoryWrites, sid, co
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		// A previous holder may have released the lock just after enqueueing.
 		if err := writes.DrainIdle(ctx, sid); err != nil {
 			return sessions.Entry{}, err
 		}
@@ -283,8 +274,6 @@ func awaitHistoryWrite(ctx context.Context, writes runner.HistoryWrites, sid, co
 	}
 }
 
-// An ended business run may still hold the writer for automatic compaction.
-// Preserve rewind/delete's cancellation semantics without stopping a live chat.
 func openRunnerMaintenanceWriter(ctx context.Context, writes runner.HistoryWrites, sid string, cancelCompaction bool) (*sessions.Writer, error) {
 	writer, err := writes.Open(ctx, sid)
 	if !errors.Is(err, sessions.ErrHistoryBusy) || !cancelCompaction {
@@ -325,8 +314,6 @@ func openRunnerMaintenanceWriter(ctx context.Context, writes runner.HistoryWrite
 	}
 }
 
-// Close the source before sending any response so the synchronous caller can
-// unlink its staging file. A lost caller never invalidates an already-open fd.
 func importRunnerHistory(ctx context.Context, writes runner.HistoryWrites, c consumer.Consumer, sessionID, archive string) (sessions.Entry, error) {
 	source, err := sessions.OpenHistoryImportArchive(writes.Workspace, sessionID, archive)
 	if err != nil {

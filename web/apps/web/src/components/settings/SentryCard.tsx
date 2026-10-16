@@ -12,7 +12,6 @@ import { queryKeys } from "@/lib/query-keys"
 import { Button } from "@blade-hq/ui/composites/button"
 
 interface Draft {
-  /** null 表示没动过输入框，保存时不回传，服务端保留原值。 */
   dsn: string | null
   environment: string | null
 }

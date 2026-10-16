@@ -51,9 +51,7 @@ class Compactor:
         self._token_counter = token_counter or RoughMessageTokenCounter(
             supports_vision=config.supports_vision
         )
-        # compaction_id → (UTC ISO 起点, monotonic 起点)，用于结算持久化区间。
         self._run_starts: dict[str, tuple[str, float]] = {}
-        # 归档路径先采样起点、拿到 compaction_id 之后再登记，避免两条路径分叉。
         self._run_starts_pending: float | None = None
         self._state_path = archiver.session_dir / "compaction_state.json"
 
@@ -104,8 +102,6 @@ class Compactor:
         if not self._config.enabled:
             raise CompactionSkipped("compaction disabled")
 
-        # 压缩总区间包含归档与 token 计算，起点在进入 run 时采样；用 monotonic
-        # 计时、wall clock 定位，两者同一执行边界（#2581 I2/A2）。
         run_started_at_monotonic = time.monotonic()
         run_started_at = datetime.now(timezone.utc).isoformat()
         entries = self._history_store.entries(branch_tip=branch_tip)
@@ -167,15 +163,8 @@ class Compactor:
             tokens_before = await self._count_tokens_async(messages)
             if tokens_before <= self._config.trigger_threshold:
                 raise
-            # forced_retry 意味着 LLM 已经真的报了超窗错误，这是比 token 估算
-            # 更权威的信号；tokens_before > context_window 是估算侧的兜底（LLM
-            # 客户端未把超窗错误识别成 ContextLengthExceeded 时仍能自愈）。
             must_truncate = trigger == "forced_retry" or tokens_before > self._config.context_window
             if not must_truncate:
-                # 超过触发线但切不出摘要段（所有轮次都在保留预算内，或用户轮
-                # 不足两条）。对话还能正常发出去，跳过本轮压缩等历史增长，
-                # 绝不做无摘要截断——否则配置窗口（如 ratio<0.5）或单用户轮
-                # 的长 agent 会话会把整段历史静默替换成占位符。
                 logger.warning(
                     "compaction skipped for session %s: %d tokens over trigger %d "
                     "but no valid cut point (kept_budget=%d, context_window=%d)",
@@ -186,7 +175,6 @@ class Compactor:
                     self._config.context_window,
                 )
                 raise
-            # 不截断就无法继续对话——最后手段
             logger.warning(
                 "compaction truncation fallback for session %s: %d tokens, "
                 "context window %d, trigger %s, no valid cut point",
@@ -209,8 +197,6 @@ class Compactor:
                 trigger=trigger,
                 reason="对话已超出模型上下文限制且无法切分出摘要段",
             )
-        # 注意：tokens_before 使用 cut.tokens_before（rough_estimate）以保持与 tokens_after
-        # 同尺度可比；estimate_tokens 基于 LLM 真实 usage 的基线估算更精确，但与 rough 不可直接相除
         tokens_before = cut.tokens_before
         context_keep_from_index = _history_boundary_for_cut(
             context_entries,
@@ -232,8 +218,6 @@ class Compactor:
             compaction_id=compaction_id,
             tokens_before=tokens_before,
             trigger=trigger,
-            # 起点在进入 run 时已采样：进行中的压缩在时间模式下也要有真实起点，
-            # 不能等到 end 才补上（#2581 A2）。
             started_at=run_started_at,
         )
 
@@ -277,8 +261,6 @@ class Compactor:
                     "tokens_after": tokens_after,
                     "saved_ratio": 0.0 if tokens_before <= 0 else 1 - (tokens_after / tokens_before),
                     "trigger": trigger,
-                    # 压缩总区间含归档与 token 计算，单列为"上下文压缩"，不混入
-                    # assistant 模型请求平均（#2581 A2/I8）。
                     "started_at": compaction_started_at,
                     "duration_ms": compaction_duration_ms,
                 },
@@ -333,11 +315,6 @@ class Compactor:
                 raise
             next_failures = state["consecutive_failures"] + 1
             if next_failures >= 3 and trigger == "forced_retry":
-                # 降级为截断前必须把真实异常落日志：这是唯一能看到"成功"响应
-                # 背后原因的地方（HTTP 层返回的是 200 + 占位摘要）。异常原文只
-                # 到此为止——事件和会话历史都会流向共享观看者和分享链接，而
-                # provider 异常里可能带内部地址、请求头甚至凭据。日志带上
-                # compaction_id，研发可以拿会话里的 id 反查到这条堆栈。
                 logger.exception(
                     "compaction summarize failed %d consecutive times for session %s "
                     "(compaction_id=%s), falling back to truncation",
@@ -345,7 +322,6 @@ class Compactor:
                     session_id,
                     compaction_id,
                 )
-                # Only an archive fully written before a summary failure can be reused.
                 keep_archive = summary_failed and txn is not None
                 if txn is not None and not keep_archive and not history_written:
                     self._archiver.rollback(txn)
@@ -363,8 +339,6 @@ class Compactor:
             if txn is not None and not history_written:
                 self._archiver.rollback(txn)
             self._save_state(next_failures)
-            # 同上：异常原文只进日志。这条事件会广播给共享观看者，
-            # 前端也会把 reason 当"失败原因"展示给业务用户
             logger.warning(
                 "compaction summarize failed (%d/3) for session %s (compaction_id=%s)",
                 next_failures,
@@ -398,11 +372,6 @@ class Compactor:
         prepared_txn: ArchiveTransaction | None = None,
         archived_files: list[ArchivedFile] | None = None,
     ) -> CompactionResult:
-        # summary_text 会写进会话历史并进入后续每次 LLM 请求，只放稳定的中文
-        # 说明：异常原文可能含凭据、内部地址或用户数据，只走日志和实时事件；
-        # 只有摘要阶段失败且已完整准备归档时才列出归档路径；其他截断路径的
-        # 归档目录是空的。被移除的原始 entry 仍在会话历史文件里，
-        # 只是 build_llm_context 不再把它们放进上下文。
         retained_files = archived_files or []
         summary_text = (
             f"早期对话未能生成摘要（{reason}），已从当前上下文移除；"
@@ -441,9 +410,6 @@ class Compactor:
                         "fallback_applied": True,
                         "started_at": compaction_started_at,
                         "duration_ms": compaction_duration_ms,
-                        # 只放给业务用户看的脱敏说明。这份 data 会经
-                        # /api/share/{token} 原样返回给分享链接的查看者，
-                        # 异常原文一律不进来
                         "fallback_reason": reason,
                     },
                 },
@@ -826,8 +792,6 @@ def _canonical_messages(
     builder = getattr(context_builder, "build_llm_context_from_entries", None)
     if callable(builder):
         return builder(entries, branch_tip=branch_tip)
-    # Minimal test doubles may expose only build_llm_context_entries.  Reuse
-    # the production converter itself rather than maintaining a second one.
     return ContextBuilder._repair_openai_tool_sequences(  # noqa: SLF001
         ContextBuilder._entries_to_messages(entries),  # noqa: SLF001
     )

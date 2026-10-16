@@ -10,9 +10,6 @@ import (
 	"testing"
 )
 
-// writeDist materializes a minimal build so the handler has a real file to
-// serve. Only index.html belongs to Go; assets are listed here to prove the
-// handler never serves them.
 func writeDist(t *testing.T, body string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -44,8 +41,6 @@ func TestFrontendHandlerServesAppShellForClientRoutes(t *testing.T) {
 		if !strings.Contains(recorder.Body.String(), "app") {
 			t.Fatalf("path=%q body=%q", path, recorder.Body.String())
 		}
-		// A cached app shell pins the previous build after an upgrade, and the
-		// hashed asset URLs inside it are then stale.
 		if got := recorder.Header().Get("Cache-Control"); got != "no-store" {
 			t.Fatalf("path=%q cache-control=%q", path, got)
 		}
@@ -117,9 +112,6 @@ func TestFrontendHandlerUnavailableWithoutBuild(t *testing.T) {
 // HTML looks like a successful page load to the client.
 func TestSPAFallbackExcludesDynamicPrefixes(t *testing.T) {
 	candidate := routeByName(t, "spa_fallback")
-	// /api-registry is the legacy registry prefix (#2823): no nginx config forwards
-	// it, so it lands here. It is not under "/api/" by segment, and without its own
-	// entry the client received the app shell with 200 instead of a JSON 404.
 	for _, path := range []string{"/api/typo", "/api", "/api-registry/skills/orgs", "/api-registry", "/frontend_config/settings.json", "/static/x.js"} {
 		if _, ok := matchRoute(candidate, path); ok {
 			t.Fatalf("path=%q must not be claimed by the SPA fallback", path)
@@ -188,11 +180,6 @@ func TestGeneratedNginxLocationsHaveNoCatchAll(t *testing.T) {
 	if strings.Contains(locations, "location ~ ^/.*") {
 		t.Fatalf("generated a catch-all location:\n%s", locations)
 	}
-	// Asserted per route rather than on the whole output: several routes share
-	// an upstream variable (any GET+HEAD route resolves to $ba_get_head), so a
-	// blanket substring check reports a violation for whichever unrelated route
-	// happens to use the same methods. What must never appear is a generated
-	// location for the fallback itself.
 	fallback := routeByName(t, "spa_fallback")
 	fallbackLocation, err := nginxLocationForRoute(fallback)
 	if err != nil {
@@ -209,8 +196,6 @@ func TestGeneratedNginxLocationsHaveNoCatchAll(t *testing.T) {
 	}
 }
 
-// renderNginxLocations captures the generator output so a test can assert on it
-// without spawning the CLI.
 func renderNginxLocations() (string, error) {
 	var buf strings.Builder
 	stdout := os.Stdout

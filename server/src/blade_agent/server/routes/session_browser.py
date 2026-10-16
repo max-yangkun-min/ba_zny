@@ -119,29 +119,12 @@ async def _passthrough(
         content=resp.content,
         status_code=resp.status_code,
         media_type=media,
-        # /health and /tabs expose live browser state. A cached dormant 410 can
-        # otherwise overwrite a successful reconnect without reaching the server.
         headers={"Cache-Control": "no-store"},
     )
 
 
-#: 自愈 warmup 的等待上限。_docker_browserd.py::_start_browserd_process 在
-#: browserd 二进制发生变化、且旧进程正在录屏时，会等旧进程自己退出，最长
-#: `seq 1 3000` × `sleep 0.2` = 10 分钟——这条路径可达（force=True 触发的
-#: _ensure_browserd 就是它），自愈调用方（REST /health、WS 握手/重连）如果
-#: 不设上限，一次 health 探测或已经 accept() 的 WebSocket 就可能被拖住 10
-#: 分钟，前端等不到一个能重试的错误（Codex review 指出的真实问题）。这里给
-#: 一个远小于 10 分钟、又够正常自愈（实测约 1~2 秒）完成的上限；超时按"没
-#: 自愈成功"处理，调用方原有的失败路径直接生效，不新增行为。
 _SELF_HEAL_TIMEOUT_SECONDS = 15.0
 
-#: 自愈超时后 shield 保护的后台 warmup 任务的强引用集合。asyncio 对 Task 只
-#: 持弱引用（`asyncio.all_tasks()` 内部是 WeakSet）——shield 让 wait_for 超时
-#: 不再直接 cancel 这个任务，但如果没有别的地方强引用它，函数返回后本地变量
-#: 一失效，这个仍在跑的 Task 就可能被垃圾回收提前中断，跟没 shield 之前没
-#: 区别（Codex review 指出的真实问题）；放进这个模块级集合、done 时自己摘除，
-#: 保证它能跑完，也顺手在完成时收一次可能被落下的异常，避免
-#: "Task exception was never retrieved" 警告。
 _background_heal_tasks: set[asyncio.Task[None]] = set()
 
 
@@ -175,7 +158,6 @@ async def _self_heal_browserd(session_id: str, user_id: str) -> _HealOutcome:
         async def _heal() -> None:
             from blade_agent.server.deps import get_sandbox_port_pool
 
-            # browserd 拒绝了记住的 token：先忘掉，warmup 之后代理按需从容器重读。
             forget_browserd_token()
 
             bindings = await asyncio.to_thread(
@@ -185,16 +167,6 @@ async def _self_heal_browserd(session_id: str, user_id: str) -> _HealOutcome:
                 user_id, source="browser:self-heal", port_bindings=bindings, force=True
             )
 
-        # warmup_user_sandbox 是 singleflight：同一 user 若已有 warmup 在跑（哪怕
-        # 触发方是别的请求），我们这里只是 `await existing` 挂在同一个共享 Task
-        # 上。asyncio 里 await 一个 Task 时会把它设成当前协程的 _fut_waiter——
-        # wait_for 超时会调用 cancel()，而 Task.cancel() 会连带 cancel 掉它正在
-        # 等待的 _fut_waiter，也就是那个共享 Task 本身，等于自愈超时的这一个
-        # 请求把其它所有正在等同一次 warmup 的调用方也一起打断（Codex review
-        # 指出的真实问题）。先显式 ensure_future 成一个 Task 并强引用进
-        # _background_heal_tasks（见该集合的注释），再 shield 它——wait_for 超时
-        # 只取消 shield 返回的 outer future，不传导进这个 Task，Task 本身也不会
-        # 因为无人强引用而被提前垃圾回收，共享 warmup 不受影响地跑完。
         heal_task: asyncio.Task[None] = asyncio.ensure_future(_heal())
         _background_heal_tasks.add(heal_task)
 
@@ -239,10 +211,6 @@ def _is_token_rejection(resp: Response) -> bool:
     差异比匹配某句具体中文文案更不容易随 browserd 后续改动漂移。
     """
     try:
-        # resp.body 在较新的 Starlette 里类型是 bytes | memoryview[int]，
-        # json.loads 只接受 str | bytes | bytearray——memoryview 不在这个
-        # 联合类型里，pyright 会报类型错误（CI validate-python 抓到的真实
-        # 问题）。显式转成 bytes，两种输入类型都能正确处理。
         payload = json.loads(bytes(resp.body))
     except (ValueError, TypeError):
         return True
@@ -262,17 +230,6 @@ async def _proxy_browser(
         base, headers = await _browserd_base(get_engine(), session_id, user_id)
     except ProbeError as exc:
         if heal_dormant and exc.status_code == 410:
-            # 面板打开时 WS（/stream 握手）和 REST（/tabs 首次轮询）几乎同时
-            # 发起——WS 那边已经在 ProbeError(410) 时自愈，但 REST 这边响应
-            # 通常比 Docker warmup 快得多，会先拿到这条原始 410，前端据此调用
-            # markBrowserDormant() 停掉 /tabs 轮询、顺带取消 WS 的重连定时器，
-            # 把 WS 那边刚触发、原本会成功的自愈直接掐死——用户看到的还是
-            # 只能手动点"重新连接"，WS 侧的自愈等于白做了（Codex review 指出
-            # 的真实问题）。只在 heal_dormant=True 的调用方（目前只有 /tabs
-            # 首次轮询）上做同款自愈，不下放到 _proxy_browser 的其它调用方：
-            # /health 按设计就该是不触发任何副作用的轻量探测（见 browser_health
-            # 注释），tab 操作类端点作用于已经打开的标签，不该在这里越权触发
-            # 容器级恢复。
             heal = await _self_heal_browserd(session_id, user_id)
             if heal.healed:
                 try:
@@ -295,11 +252,6 @@ async def _proxy_browser(
                 return exc.to_response()
             resp = await _passthrough(method, f"{base}{path}", request, headers)
         elif heal.timed_out:
-            # 超时不等于修复失败——后台 warmup 仍在跑（见 _HealOutcome），可能
-            # 几十秒后就自愈成功。原样把 401/403 透传给前端的话，前端既不会
-            # 保留浏览器标签也不会重试（只有 502/503 会），标签直接消失，即使
-            # 后台真的自愈成功也不会自动恢复。ProbeError(503) 是本模块对
-            # "探测型失败、稍后再试"的标准表达，前端会保留标签并继续轮询。
             return ProbeError(503, "浏览器 token 自愈进行中，请重试").to_response()
     return resp
 
@@ -308,11 +260,6 @@ async def _proxy_browser(
 async def browser_health(
     session_id: str, user_id: str = Depends(get_current_user_id)
 ) -> Response:
-    # 不带 ensure=1：前端用这个探测「要不要显示浏览器标签」，只看 HTTP 状态码
-    # （200/404/其它），不看 alive 字段——每次打开会话都会打这一枪，若带
-    # ensure=1 会连带把 Chrome 唤醒，等于把"点了浏览器才启动"变成"打开会话就启动"。
-    # 真正该唤醒 Chrome 的时机是面板实际打开后：/tabs 轮询、/stream 镜像流
-    # 两个 browserd 端点本身就无条件 ensureChrome，天然只在用户点开面板时触发。
     return await _proxy_browser(session_id, user_id, "GET", "/health")
 
 
@@ -333,18 +280,12 @@ async def wake_browser(
     engine = get_engine()
     await asyncio.to_thread(_get_owned_session, engine, session_id, user_id)
 
-    # 显式重连与 WS、/tabs 的自动恢复必须走同一条强制自愈路径。旧实现单独调用
-    # 普通 warmup，失败后还固定返回 204：容器根本没启动，前端却被告知“成功”，
-    # 随后只能再次撞上 410，用户点多少次都看不出失败发生在哪里。
     heal = await _self_heal_browserd(session_id, user_id)
     if heal.timed_out:
         return ProbeError(503, "浏览器正在恢复，请稍后重试").to_response()
     if not heal.healed:
         return ProbeError(503, "浏览器未能恢复，请稍后重试").to_response()
 
-    # warmup 成功只说明 provider 的准备流程返回了，不代表 browserd 一定可达：
-    # browserd 是增值能力，注入/启动失败会在 host 层降级为 warning。这里是用户
-    # 明确要求恢复浏览器，必须在返回成功前重新解析真实容器端点并探测服务。
     try:
         base, headers = await _browserd_base(engine, session_id, user_id)
     except ProbeError as exc:
@@ -370,7 +311,6 @@ async def wake_browser(
 
 @router.get("/api/sessions/{session_id}/browser/tabs")
 async def list_tabs(session_id: str, user_id: str = Depends(get_current_user_id)) -> Response:
-    # heal_dormant=True：跟 WS /stream 握手同一套自愈，见 _proxy_browser 的说明。
     return await _proxy_browser(
         session_id, user_id, "GET", f"/tabs?{_session_q(session_id)}", heal_dormant=True
     )
@@ -461,9 +401,6 @@ async def browser_stream(websocket: WebSocket, session_id: str) -> None:
         await websocket.close(code=1008, reason=str(exc.detail))
         return
     except ProbeError as exc:
-        # 已休眠 / 未就绪：跟 REST 端点同一套自愈——面板真正打开这一刻就是
-        # "该唤醒 Chrome"的时机（见 browser_health 顶部注释），没必要让用户
-        # 手动点一次"重新连接"才能补上这次幂等的 warmup。
         heal = await _self_heal_browserd(session_id, user_id)
         if not heal.healed:
             if heal.timed_out:
@@ -511,9 +448,6 @@ async def browser_stream(websocket: WebSocket, session_id: str) -> None:
             "browser stream 连接 browserd 失败 session=%s: %s，尝试自愈重连", session_id, exc
         )
 
-    # 客户端这端已经 accept() 过，不能像 REST 那样简单重试请求——这里在同一个
-    # 已建立的客户端连接上，用自愈后刷新的端口/token 重新连一次上游，成功则
-    # 无缝接上（前端感知不到发生过重连），失败才真正断开。
     heal = await _self_heal_browserd(session_id, user_id)
     if heal.healed:
         try:
@@ -529,8 +463,6 @@ async def browser_stream(websocket: WebSocket, session_id: str) -> None:
                 "browser stream 自愈后仍连接失败 session=%s: %s", session_id, exc
             )
     elif heal.timed_out:
-        # 同上（握手阶段那条分支）：超时不是真失败，用 1013 而不是 1011，
-        # 不消耗前端有限的重连退避额度，等真正修复完成再重连。
         await safe_close_websocket(websocket, 1013, "浏览器 token 自愈进行中，请重试")
         return
     await safe_close_websocket(websocket, 1011, "browserd 连接失败")

@@ -1,11 +1,3 @@
-// Package userprefs reads and writes the per-user preference and environment
-// bucket tables that the Python server also uses. Schema ownership stays with
-// Alembic: this package only reads and writes the existing columns and never
-// runs a migration.
-//
-// Table names follow the database, not the route names: preferences live in
-// user_preferences, while environment buckets live in user_env_bucket —
-// singular, even though the route is /api/user/env-buckets.
 package userprefs
 
 import (
@@ -155,9 +147,6 @@ func (s *Store) SetPreferenceWithToolSync(
 	return tx.Commit()
 }
 
-// syncDisabledTool applies a user-level tool preference to all of the user's
-// sessions, mirroring the Python session index: drop every existing occurrence,
-// append once when disabled, and skip the row when nothing changed.
 func (s *Store) syncDisabledTool(
 	ctx context.Context, q execer, userID, toolName string, disabled bool,
 ) error {
@@ -201,9 +190,6 @@ func (s *Store) syncDisabledTool(
 		return err
 	}
 	for _, update := range updates {
-		// Python writes json.dumps(..., ensure_ascii=False); Go's encoder keeps
-		// non-ASCII literal too, and escapes no HTML here because the value is
-		// a plain list of tool names.
 		encoded, err := json.Marshal(update.tools)
 		if err != nil {
 			return err
@@ -218,10 +204,6 @@ func (s *Store) syncDisabledTool(
 	return nil
 }
 
-// decodeStringList mirrors the session index's tolerant decode: a null, empty,
-// unparsable or non-array value yields an empty list. It keeps the same
-// string/number handling already used by sessions.Reader so both Go readers of
-// disable_tools_json agree.
 func decodeStringList(raw string) []string {
 	if raw == "" {
 		return nil
@@ -326,9 +308,6 @@ func (s *Store) DeleteEnvBucket(ctx context.Context, userID, bucket string) erro
 	return err
 }
 
-// decodeEnv reports whether the stored text was a usable JSON object. The
-// single-bucket read turns a false into an empty map while the listing drops
-// the row, which is the distinction the two Python readers make.
 func decodeEnv(raw string) (map[string]string, bool) {
 	env := map[string]string{}
 	if raw == "" {
@@ -344,9 +323,6 @@ func decodeEnv(raw string) (map[string]string, bool) {
 	return env, true
 }
 
-// stringifyEnvValue mirrors Python's str(v) coercion in get_env_bucket. Only
-// the string case is reachable through the write path; the rest exist so a
-// hand-edited row degrades instead of disappearing.
 func stringifyEnvValue(value any) string {
 	switch z := value.(type) {
 	case string:

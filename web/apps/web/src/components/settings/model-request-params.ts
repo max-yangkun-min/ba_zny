@@ -1,6 +1,5 @@
 import type { RuntimeModelDetails } from "@/agent"
 
-// 模型请求参数的表单状态与序列化。原来同文件的 ModelRequestParamsCard 组件早已没有调用方，已删除。
 
 export interface RequestParamsFormState {
   dialect: string
@@ -21,8 +20,6 @@ export const EMPTY_REQUEST_PARAMS: RequestParamsFormState = {
   maxTokensField: "",
   temperature: "",
   topP: "",
-  // 默认不显式发送 tool_choice：部分服务思考模式下会拒绝该参数，
-  // 由探测建议或管理员显式开启。
   sendToolChoice: false,
   toolChoice: "omit",
   extraBody: "",
@@ -31,7 +28,6 @@ export const EMPTY_REQUEST_PARAMS: RequestParamsFormState = {
 export function requestParamsFromModel(model: RuntimeModelDetails): RequestParamsFormState {
   return {
     dialect: model.dialect,
-    // 空串是“跟随服务默认”，与显式的 off（关闭思考）不同，往返必须保真。
     reasoningLevel: model.reasoning_level || "",
     maxTokens: model.max_tokens == null ? "" : String(model.max_tokens),
     maxTokensField: model.max_tokens_field,

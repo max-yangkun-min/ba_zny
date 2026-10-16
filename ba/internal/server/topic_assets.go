@@ -96,7 +96,6 @@ func (h *TopicAssetHandlers) serve(w http.ResponseWriter, r *http.Request) {
 			writeTopicAssetError(w, err)
 			return
 		}
-		// Session ids stay private provenance, never shared navigation targets.
 		for i := range entries {
 			entries[i].SessionID = nil
 		}
@@ -202,7 +201,6 @@ func (h *TopicAssetHandlers) read(w http.ResponseWriter, r *http.Request, group,
 	if r.URL.Query().Get("download") == "true" {
 		disposition = "attachment"
 	}
-	// Uploaded HTML/SVG must never execute with the application's origin.
 	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "private, no-store")
@@ -219,7 +217,6 @@ func (h *TopicAssetHandlers) upload(w http.ResponseWriter, r *http.Request, grou
 		writeTopicAssetError(w, err)
 		return
 	}
-	// Spool before taking the topic DB lock, so slow clients never hold it.
 	r.Body = http.MaxBytesReader(w, r.Body, topicassets.MaxFileSize+(1<<20))
 	multipart, err := r.MultipartReader()
 	if err != nil {
@@ -305,8 +302,6 @@ func (h *TopicAssetHandlers) submit(w http.ResponseWriter, r *http.Request, grou
 		}
 	}
 	resolver := h.SessionFiles
-	// Exact ownership was checked above. Use the session files API's existing
-	// authoritative runtime/Blade OS mapping, never an assumed host pathname.
 	file, info, err := resolver.OpenRegularStrict(r.Context(), user, *session, source)
 	if err != nil {
 		writeTopicAssetError(w, err)

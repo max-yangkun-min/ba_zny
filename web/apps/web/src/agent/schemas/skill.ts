@@ -5,10 +5,8 @@ export interface SkillSummary {
   description: string
   path: string
   references: string[]
-  /** Platform-provided skill; hidden outside developer view. */
   builtin?: boolean
   local: boolean
-  /** 主体是固定流程(flows/main.yaml)。旧后端不返回时为 undefined。 */
   has_flow?: boolean
 }
 
@@ -17,14 +15,11 @@ export interface SkillSearchResult {
   display_name: string
   dir_name: string
   description: string
-  /** Platform-provided skill; hidden outside developer view. */
   builtin?: boolean
   local: boolean
-  /** 本地技能恒为 true；Hub 结果为该账号是否已安装。 */
   installed: boolean
 }
 
-// 展示名规则只有一份（agent-react），输入框的技能菜单与内置 Web 页面共用
 export { skillDisplayName } from "@blade-hq/agent-react/internal"
 
 export interface SkillStats {

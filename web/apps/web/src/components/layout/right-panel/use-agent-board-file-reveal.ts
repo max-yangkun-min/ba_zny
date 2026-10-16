@@ -30,10 +30,6 @@ async function fetchAgentBoardProjectFileContent(projectId: number, filePath: st
   return data.content
 }
 
-/**
- * 订阅会话关联看板的实时事件：任务变化标记看板页签未读，文件操作在文件区展示。
- * 从 RightPanel 原样搬出。
- */
 export function useAgentBoardFileReveal(
   projectId: number | undefined,
   appDevBoardTabId: string | null,
@@ -78,7 +74,6 @@ export function useAgentBoardFileReveal(
         ? undefined
         : "file"
     const target = buildProjectFileArtifact(filePath, nextContent, Date.now(), previewType)
-    // 同一次编辑的后续片段只刷新内容，不重新切换用户选中的文件。
     revealWorkspaceArtifact(target, artifactKey, {
       silentUpdate: Boolean(event.content_delta),
     })

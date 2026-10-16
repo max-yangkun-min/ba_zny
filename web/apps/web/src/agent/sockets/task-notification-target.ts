@@ -8,7 +8,6 @@ export interface TaskNotificationTarget {
   path: string
 }
 
-/** Read authoritative ownership, including sessions absent from Web's list cache. */
 export async function resolveTaskNotificationTarget(sessionId: string): Promise<TaskNotificationTarget | null> {
   const client = getClient()
   const session = await client.sessions.getSession(sessionId)
@@ -19,7 +18,6 @@ export async function resolveTaskNotificationTarget(sessionId: string): Promise<
   }
   const id = encodeURIComponent(sessionId)
   const solutionId = session.solution_id
-  // Missing ownership/solution information must not turn into an ordinary chat link.
   if (!solutionId) return null
   let path = solutionId === "general_chat"
     ? `/chat/${id}`
@@ -31,7 +29,6 @@ export async function resolveTaskNotificationTarget(sessionId: string): Promise<
       )
       if (!project.owner_session_id) path = factoryProjectSessionPath(project.id, sessionId)
     } catch (error) {
-      // A factory conversation can exist before its project has been created.
       if (!(error instanceof BladeApiError) || error.status !== 404) throw error
     }
   }

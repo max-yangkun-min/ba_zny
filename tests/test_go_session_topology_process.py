@@ -31,7 +31,6 @@ async def test_old_session_survives_worker_topology_changes(tmp_path, replay_pub
     SessionMessageQueueStore(manager.workspace / ".sessions.db")
     service_auth.configure(manager.workspace)
     service_auth._load_or_create_key()
-    # Historical owner is deliberately unreachable throughout the test.
     import sqlite3
     with sqlite3.connect(manager.workspace / ".sessions.db") as db:
         db.execute("INSERT INTO session_service_routes(session_id,service_url,created_at,updated_at) VALUES (?,?,'now','now')", ("oldsession", "http://127.0.0.1:1"))
@@ -82,8 +81,6 @@ async def test_old_session_survives_worker_topology_changes(tmp_path, replay_pub
             config = json.loads(ready.read_text())
             for index in workers:
                 await wait_until(lambda i=index: attached(i))
-            # Two actual worker processes prepare different inputs at the same
-            # admission point; neither may remove its peer's still-eligible file.
             headers = {"Authorization": "Bearer " + service_auth._load_or_create_key().hex()}
             async def prepare_context(worker, epoch, context):
                 response = await http.post(urls[worker] + "/internal/runner/prepare-chat-input", headers=headers, json={
@@ -120,8 +117,6 @@ async def test_old_session_survives_worker_topology_changes(tmp_path, replay_pub
                     ack = await wire.call("chat:append", payload, timeout=5)
                     assert ack.get("status") != "error", ack
                 else:
-                    # Persist pending while dispatch is paused, then lose the
-                    # append ACK and retire workers before reconciling it.
                     paused = await http.post(config["socket"] + "/fixture/pause", params={"session_id": "oldsession"})
                     assert paused.status_code == 200 and paused.json()["paused"] is True
                     await wire.emit("chat:append", payload)
@@ -135,7 +130,6 @@ async def test_old_session_survives_worker_topology_changes(tmp_path, replay_pub
                     await wire.disconnect()
                     await transition()
                     await connect()
-                # Repeat the same immutable input after receipt loss.
                 repeated = await wire.call("chat:append", payload, timeout=5)
                 assert repeated.get("status") != "error", repeated
                 requests.append(request)
@@ -177,7 +171,6 @@ async def test_old_session_survives_worker_topology_changes(tmp_path, replay_pub
                 for index in range(4, 8):
                     await stop(index)
             await send("eight-to-four", active_transition=shrink_to_four)
-            # Retire the original process too, with all session data intact.
             await stop(0)
             await send("original-exited")
             await start(0)

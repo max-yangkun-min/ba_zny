@@ -1,5 +1,3 @@
-// src/bg/util.js 的行为锁定测试（background.js 模块化重构安全网）。
-// 运行：node browser-extension/tests/bg-util.test.mjs
 import assert from "node:assert/strict";
 import {
   sleep,
@@ -17,14 +15,12 @@ const check = (name, fn) => {
   console.log(`  ✓ ${name}`);
 };
 
-// sleep
 check("sleep 返回 Promise 且会 resolve", async () => {
   const p = sleep(1);
   assert.ok(p instanceof Promise);
 });
-await sleep(1); // 确认可 await 不抛
+await sleep(1);
 
-// parseFrameRef
 check("parseFrameRef 带 frame 前缀 → 拆出 frameIds", () => {
   assert.deepEqual(parseFrameRef("frame_3:ref_12"), {
     refId: "ref_12",
@@ -45,7 +41,6 @@ check("parseFrameRef 非法格式不误匹配", () => {
   });
 });
 
-// isControllableUrl
 check("isControllableUrl 普通 http/https 可控", () => {
   assert.equal(isControllableUrl("https://example.com"), true);
   assert.equal(isControllableUrl("http://localhost:5179/app"), true);
@@ -71,7 +66,6 @@ check("isControllableUrl 空值 → false", () => {
   assert.equal(isControllableUrl(undefined), false);
 });
 
-// isWaitingForFinalUrl
 check("isWaitingForFinalUrl 空/about:blank → true", () => {
   assert.equal(isWaitingForFinalUrl(""), true);
   assert.equal(isWaitingForFinalUrl(null), true);
@@ -82,7 +76,6 @@ check("isWaitingForFinalUrl 真实 URL → false", () => {
   assert.equal(isWaitingForFinalUrl("https://example.com"), false);
 });
 
-// waitFor（需求 5 统一等待原语）
 const acheck = async (name, fn) => {
   await fn();
   passed += 1;
@@ -107,7 +100,6 @@ await acheck("waitFor condition 抛错视为未达成、继续轮询", async () 
   assert.equal(r, "ok");
 });
 
-// withTimeout（需求 5 / 根因 D1）
 await acheck("withTimeout 按时完成 → 透传结果，不触发 onTimeout", async () => {
   let timedOut = false;
   const r = await withTimeout(sleep(5).then(() => "done"), 100, { onTimeout: () => { timedOut = true; } });

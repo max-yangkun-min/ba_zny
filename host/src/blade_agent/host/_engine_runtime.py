@@ -49,23 +49,13 @@ logger = logging.getLogger(__name__)
 _DEFAULT_USER_FILES_ROOT = "/opt/box/files/users"
 _SANDBOX_WARMUP_CONCURRENCY = 8
 _SANDBOX_WARMUP_READY_TTL_SECONDS = 600.0
-# 平台自己借用户沙盒时用的 session 标识：预热和仓库维护都不属于任何会话，
-# 共用一个内部 runtime 目录，避免每种用途各留一个空目录。
 _PLATFORM_SESSION_ID = ".warmup"
 
 
-# 解析失败的负缓存：blade-os 短暂不可用、或用户目录尚未挂好时，成功结果由
-# SessionManager.register_user_home() 永久缓存（见 ensure_session_user_home），
-# 但失败此前没有任何缓存 —— 会导致文件面板的每次 list/read 都重打 blade-os。
-# 这里只缓存“失败”一小段时间，成功仍交给 SessionManager 这个唯一来源。
 _USER_HOME_FAIL_TTL = 30.0
 _USER_HOME_RETRY_DELAYS = (0.2, 0.5)
 _user_home_fail_cache: dict[str, float] = {}
 _user_home_cache_lock = threading.Lock()
-# 复用同一个进程级 httpx.Client，使 TLS/SSL 上下文只构建一次，而不是每次请求都
-# 重建（文件面板每次 list/read 都会走到这里，重建 SSL 上下文在高并发下占用可观
-# CPU）。base_url/token 来自进程启动时固定的环境变量，故用不轮换的懒汉单例，
-# 避免“一个线程正在请求、另一个线程把 client 关掉替换”的并发生命周期竞态。
 _blade_os_client: Any = None
 _blade_os_client_lock = threading.Lock()
 
@@ -157,7 +147,6 @@ def _resolve_user_home_host_path(session: Any | None) -> Path | None:
         if result is None:
             _user_home_fail_cache[user_id] = now + _USER_HOME_FAIL_TTL
         else:
-            # 成功后清掉可能残留的失败标记；正结果由 SessionManager 缓存。
             _user_home_fail_cache.pop(user_id, None)
     if result is None:
         raise UserHomeUnavailableError(
@@ -179,8 +168,6 @@ class EngineRuntimeMixin:
         from .sessions.anonymous import anonymous_session_id
 
         if anonymous_session_id(user_id):
-            # Anonymous sessions intentionally have no OAuthAccount row. Their
-            # synthetic resource identity is also their isolated BSS identity.
             return user_id
         subjects = getattr(self, "_sandbox_subjects", None)
         if subjects is None:
@@ -258,7 +245,6 @@ class EngineRuntimeMixin:
         return names.get(user_id) if isinstance(names, dict) else None
 
     def _runtime_user_home(self, user_id: str) -> Path:
-        # Local path derivation must not repeatedly mkdir on every Skill read.
         if not optional_service_url("os") and not optional_service_url("sandbox"):
             return self._session_manager.local_user_home(user_id)
         return self._ensure_user_home(user_id)
@@ -270,8 +256,6 @@ class EngineRuntimeMixin:
         from .sessions.anonymous import anonymous_session_id
 
         is_anonymous = anonymous_session_id(user_id) is not None
-        # A cold synchronous caller must use the async entry before deriving paths.
-        # Never resolve Blade OS over the event loop or silently choose fallback.
         if optional_service_url("os") and not is_anonymous:
             try:
                 asyncio.get_running_loop()
@@ -286,8 +270,6 @@ class EngineRuntimeMixin:
                 raise UserHomeUnavailableError(
                     "用户云电脑需要 Blade OS 用户目录，但 BLADE_SERVICE_OS_URL 未配置"
                 )
-            # Register the mounted HOME for tool path translation without caching
-            # it as an authoritative Blade OS home in SessionManager.
             local_home = self._session_manager.local_user_home(user_id)
             local_home.mkdir(parents=True, exist_ok=True)
             register_user_home_path(local_home)
@@ -363,10 +345,6 @@ class EngineRuntimeMixin:
             )
         sandbox_user_id = self._sandbox_subject_for_user(user_id)
         client = BladeSandboxGrpcClient(target, token)
-        # image_tag 留空时 blade-sandbox 自己按 run/config.yaml 的 default_image_tag
-        # 兜底（internal/lifecycle/manager.go）——这里不能塞 self._config.sandbox_image，
-        # 那是本机 DockerSandboxProvider 用的镜像配置，跟远端 blade-sandbox 主机上
-        # 实际有哪些镜像毫无关系，塞进去只会让远端拿一个它本地没有的 tag 去建容器。
         return SandboxServiceProvider(
             client, user_id=user_id,
             sandbox_user_id=sandbox_user_id,
@@ -481,9 +459,6 @@ class EngineRuntimeMixin:
             )
             await existing
             if force and not existing_is_forced:
-                # 普通 warmup 可能已经越过调用方要修复的探活步骤，不能把等待
-                # 它结束误当成强制恢复已完成。清掉已结束的占位，再补跑一次 force；
-                # 并发 force 调用仍会在递归入口合并到同一个新任务。
                 if tasks.get(key) is existing:
                     tasks.pop(key, None)
                 await self.warmup_user_sandbox(
@@ -516,10 +491,6 @@ class EngineRuntimeMixin:
                 )
                 try:
                     await provider._ensure_container(sandbox_type, force=force)
-                    # Connection warmup must remain valid through the normal
-                    # pre-chat idle window. Tool execution still performs its
-                    # own strong ensure, so this only suppresses duplicate
-                    # best-effort warmups from reconnect/chat fallbacks.
                     ready_until[key] = (
                         time.monotonic() + _SANDBOX_WARMUP_READY_TTL_SECONDS
                     )
@@ -655,8 +626,6 @@ class EngineRuntimeMixin:
                 ),
             )
         if isinstance(runtime, SkillRunner):
-            # planning 模式专用的只读技能工具；executing 等模式由 ToolFilter 排除。
-            # SkillUseService 在 Engine.__init__ 稍后创建，这里延迟解析。
             self._tool_registry.register(
                 SkillReadToolProvider(lambda: self._skill_use_service)
             )
@@ -667,9 +636,7 @@ class EngineRuntimeMixin:
                 get_plan_tracker=self._get_plan_tracker,
             )
         )
-        # 固定流程:主智能体前台跑某个 skill 的 flows/*.yaml(子智能体看不到,见 fork._child_registry_scope)
         self._tool_registry.register(WorkflowToolProvider())
-        # 联网检索的两个工具由运行时配置决定有没有，见 apply_web_access_config()。
 
     def apply_web_access_config(self, config: WebAccessConfig) -> None:
         """按运行时配置增删联网检索工具。
@@ -716,8 +683,6 @@ class EngineRuntimeMixin:
         session = self._session_manager.index.get(session_id) if session_id else None
 
 
-        # Operations analytics uses a BSS-owned, task-scoped sandbox container.
-        # BSS removes the container after the validated job; BA never talks to Docker.
         from .operations_analytics.runtime import temporary_workspace
 
         temporary_root = temporary_workspace(self._session_manager, session_id, session)
@@ -795,7 +760,6 @@ class EngineRuntimeMixin:
             meta = _find_session_skill(self._skill_registry, root, skill_id)
             if meta is not None:
                 return meta
-            # 与 child-spec 同一份会话可用的内置技能:起跑前认的,派步骤时也认
             return next(
                 (m for m in self._builtin_skills if skill_id in m.aliases()),
                 None,
@@ -811,19 +775,16 @@ class EngineRuntimeMixin:
             if meta is None:
                 return None
         def _paths() -> tuple[Path, str] | None:
-            # 规范路径:load_flow 逐级不跟链接,事后换进来的软链读不出去。resolve 会逐级
-            # 访问文件系统,放在线程里做,慢存储上也不卡事件循环。
             host_dir = (
                 Path(meta.source_dir) if meta.source_dir else Path(meta.md_path).parent
             ).resolve()
             if getattr(meta, "source_kind", "host") == "container":
-                # 内置技能:md_path 已经是容器内路径
                 return host_dir, str(Path(meta.md_path).parent)
             state_root = self._session_manager.runtime_state_dir(session_id)
             try:
                 rel = host_dir.relative_to(state_root.resolve())
             except ValueError:
-                return None  # 不在会话运行时目录下的技能没有沙盒里的对应路径
+                return None
             return host_dir, str(
                 self._session_manager.runtime_state_display_path(session_id) / rel
             )
@@ -831,8 +792,6 @@ class EngineRuntimeMixin:
         return await asyncio.to_thread(_paths)
 
     async def _spawn_fork_agent(self, request: ForkRequest) -> ToolResult:
-        # This provider retains the tool schema for RunSpec. The runner executes
-        # child tools itself; a platform callback must not start a second loop.
         raise RuntimeError("Child agent execution belongs to the runner")
 
     def _event_handler_for_session(self, session_id: str) -> EventHandler | None:
@@ -843,17 +802,11 @@ class EngineRuntimeMixin:
 
     async def running_chat_session_ids(self) -> set[str]:
         sessions = await asyncio.to_thread(self._session_manager.index.list_all)
-        # Inventory pages use the durable consumer projection in one DB read.
-        # Control actions still read the target session's authoritative log.
         return {session.id for session in sessions if session.status == "running"}
 
     def _has_running_chat(self, session_id: str) -> bool:
-        # Synchronous business-policy reads may use the durable consumer's
-        # projection, never a worker-local observer task.
         session = self._session_manager.index.get(session_id)
         return session is not None and session.status == "running"
 
     def _on_background_task_completed(self, session_id: str, status: dict[str, Any]) -> None:
-        # The runner scans durable background notifications and owns wakeups.
-        # Retain the callback boundary for platform command providers.
         pass

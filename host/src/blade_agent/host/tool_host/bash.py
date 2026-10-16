@@ -74,17 +74,12 @@ def _resolve_cwd(
 def _coerce_description(value: Any) -> str:
     description = str(value or "").strip()
     if not description:
-        # 只报"必填"不给下一步动作时，弱一点的模型实测会在连续几次重试里持续漏填
-        # 这个字段（尤其是同一轮里紧跟着上一条已经成功的调用后再发一条），命令本身
-        # 没问题却白白重试好几次——点名具体该怎么改，帮它一次就改对。
         raise ValueError("description 参数必填：这次调用漏填了 description 字段，"
                           "补上一句话说明这条命令要做什么（command 和其它参数不用变），重新调用")
     return description
 
 
 def _contains_unquoted_background_operator(command: str) -> bool:
-    # Here-document bodies are data, not shell commands. In particular URLs and
-    # JavaScript inside them commonly contain ampersands.
     heredoc = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
     lines: list[str] = []
     delimiter: str | None = None
@@ -116,9 +111,6 @@ def _contains_unquoted_background_operator(command: str) -> bool:
             index += 1
             continue
         if char == "$" and not in_single and command[index:index + 2] == "$(":
-            # Command substitution has its own quote context. A double quote
-            # inside `$(...)` does not close a double quote around the outer
-            # argument (the old scanner misread URL query strings here).
             quote_stack.append((in_single, in_double))
             in_single = in_double = False
             index += 2
@@ -413,10 +405,7 @@ class BashToolProvider:
         if _has_mkdir_path_with_space(command):
             return json_error(_MKDIR_SPACE_ERROR)
 
-        # 前后台命令继承同一份会话环境；后台进程启动后持有当轮快照。
         if local_name == "Bash":
-            # 合并顺序：用户配置的会话 env（global 桶 + runtime_env）在下，
-            # LLM 通过 env 参数传入的值在上覆盖。宿主 os.environ 由 sandbox 层兜底。
             try:
                 with activation_scope(self._command_runner, context.session_id):
                     timeout = _coerce_timeout_ms(arguments.get("timeout"))

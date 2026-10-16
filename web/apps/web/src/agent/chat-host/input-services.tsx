@@ -38,9 +38,6 @@ function useSessionDataInvalidation() {
       filesUploaded: (sessionId: string) => {
         void queryClient.invalidateQueries({ queryKey: ["file-tree", sessionId] })
       },
-      // 插件开关会改变「本次已加载技能」，面板收起后这些查询还在缓存里：
-      // 不失效的话数字和悬停列表会最多陈旧到下一次轮询，而窗口聚焦刷新
-      // 在全站是关掉的，用户没有别的入口看到变化。
       pluginsChanged: (sessionId: string) => {
         void queryClient.invalidateQueries({ queryKey: ["session-skills", sessionId] })
         void queryClient.invalidateQueries({ queryKey: ["skill-stats", sessionId] })
@@ -66,7 +63,6 @@ const staticServices: Omit<RichInputServices, "voiceEnabled"> = {
   ConnectorAccountsSection,
 }
 
-/** 语音开关随部署配置变化（设置页可改），其余是模块常量。 */
 export function useBuiltinInputServices(): RichInputServices {
   const voiceEnabled = useRuntimeFeaturesStore((state) => state.asrEnabled)
   return useMemo(() => ({ ...staticServices, voiceEnabled }), [voiceEnabled])

@@ -60,7 +60,6 @@ export class BladeClient {
   private cookieLogoutPending = 0
   private socketInstance: TypedSocket | null = null
   private readonly socketReplacementListeners = new Set<() => void>()
-  /** login() / setToken() 热挂载的令牌，优先级高于构造参数。 */
   private runtimeToken: string | null | undefined = undefined
   readonly options: BladeClientOptions
   readonly sandbox: SandboxResource
@@ -131,8 +130,6 @@ export class BladeClient {
     const previousToken = this.resolveToken()
     this.runtimeToken = token
     const nextToken = this.resolveToken()
-    // A token getter may already return null before setToken(null) is called.
-    // Explicit clearing still closes every authenticated application channel.
     if (token === null) for (const provider of this.toolProviders) provider.dispose()
     if (previousToken !== nextToken) {
       for (const provider of this.toolProviders) {
@@ -189,8 +186,6 @@ export class BladeClient {
     if (nextBaseUrl === this.options.baseUrl) {
       return
     }
-    // 后端地址是会话身份边界，不是普通传输重连。旧 session_id、历史快照
-    // 和房间订阅都不能带到另一个后端；先在旧 socket 上释放并驱逐缓存。
     for (const provider of this.toolProviders) provider.dispose()
     this.hub.disposeAll()
     for (const client of this.anonymousClients.values()) {
@@ -203,8 +198,6 @@ export class BladeClient {
       this.socketInstance.removeAllListeners()
       this.socketInstance.disconnect()
       this.socketInstance = null
-      // 换掉 socket 实例后必须让 hub 重绑监听：监听器绑在旧实例上，
-      // 不重绑的话新连接上的事件全部收不到。
       this.hub._handleSocketReplaced()
       for (const listener of [...this.socketReplacementListeners]) {
         try {
@@ -327,8 +320,6 @@ export class BladeClient {
       && this.isSameBackendUrl(url)
     if (isLogout) this.cookieLogoutPending += 1
     try {
-      // Refresh responses write cookies in the browser. Let an existing refresh
-      // finish before logout deletes them, and block new refreshes meanwhile.
       if (isLogout) await this.refreshPromise
       const response = await (this.options.fetchImpl ?? fetch)(url.toString(), {
         method,
@@ -369,7 +360,6 @@ export class BladeClient {
     if (!this.isSameBackendUrl(url)) {
       return result
     }
-    // Diagnostic only: the server does not validate SDK identity or version.
     result.set("X-Blade-Client", `${SDK_NAME}/${SDK_VERSION}`)
     const token = this.resolveRestToken()
     if (token) {
@@ -411,13 +401,6 @@ export class BladeClient {
     return Boolean(this.resolveRestToken())
   }
 
-  /**
-   * 等一次令牌刷新，但调用方中止请求时不再等下去。
-   *
-   * 刷新本身是共享的（`refreshPromise`，别的请求也在等它），这里只是让这次已被取消的
-   * 请求尽早结束——否则它会一直挂在调用方（定位）的串行队列里，用户改选的新目标要等到
-   * 刷新结束才轮得到。
-   */
   private async tryRefreshUnlessAborted(signal?: AbortSignal | null): Promise<boolean> {
     if (!signal) return this.tryRefresh()
     if (signal.aborted) throw new DOMException("The operation was aborted.", "AbortError")
@@ -446,7 +429,6 @@ export class BladeClient {
           {
             method: "POST",
             credentials: "include",
-            // Refresh remains cookie-only; do not attach the REST bearer.
             headers: { "X-Blade-Client": `${SDK_NAME}/${SDK_VERSION}` },
           },
         )
@@ -565,7 +547,6 @@ const SANDBOX_ONLY_HOST = "host.docker.internal"
 function normalizeBaseUrl(baseUrl: string): string {
   const normalized = baseUrl.trim().replace(/\/+$/, "")
   if (typeof window === "undefined") {
-    // 沙盒里的 Node SDK 就该用 host.docker.internal，那是它唯一能连到宿主的地址。
     return normalized
   }
   if (!normalized) {

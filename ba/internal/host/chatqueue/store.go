@@ -1,5 +1,3 @@
-// Package chatqueue owns durable input receipts and queue transitions. It does
-// not assign Python workers or own runner execution leases.
 package chatqueue
 
 import (
@@ -127,7 +125,6 @@ func (s Store) snapshot(ctx context.Context, q queryer, sid string) (Snapshot, e
 	return v, rows.Err()
 }
 func (s Store) Snapshot(ctx context.Context, sid string) (Snapshot, error) {
-	// Both header and items must describe one database snapshot.
 	tx, e := s.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if e != nil {
 		return Snapshot{}, e
@@ -143,8 +140,6 @@ func (s Store) Item(ctx context.Context, sid, item string) (Item, error) {
 	return scanItem(s.DB.QueryRowContext(ctx, s.query("SELECT "+columns+" FROM queued_chat_messages WHERE session_id=? AND id=?"), sid, item))
 }
 
-// write uses the same PostgreSQL advisory key as Python's queue/deletion
-// transactions. SQLite acquires its write lock before reading any versions.
 func (s Store) write(ctx context.Context, sid string, work func(queryer) error) error {
 	conn, e := s.DB.Conn(ctx)
 	if e != nil {
@@ -163,8 +158,6 @@ func (s Store) write(ctx context.Context, sid string, work func(queryer) error) 
 		if _, e = q.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1,0))", sid); e != nil {
 			return e
 		}
-		// The history consumer locks the queue header before settling receipts.
-		// Take that same row lock before reading item versions.
 		var header string
 		if e = q.QueryRowContext(ctx, "SELECT session_id FROM session_message_queues WHERE session_id=$1 FOR UPDATE", sid).Scan(&header); e != nil && !errors.Is(e, sql.ErrNoRows) {
 			return e
@@ -244,8 +237,6 @@ func sameJSONValue(a, b any) bool {
 		if zero(left) && zero(right) {
 			return true
 		}
-		// Gateway JSON numbers are finite float64 values. Keep exact decimal
-		// comparison for money/IDs, without expanding arbitrary huge exponents.
 		for _, number := range []json.Number{left, right} {
 			value, err := strconv.ParseFloat(string(number), 64)
 			if err != nil || value == 0 {

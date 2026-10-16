@@ -127,7 +127,6 @@ def test_exhausted_block_reclaims_the_least_recently_active_port(
             candidate_ports=[port],
             listening_ports=set(),
         )
-    # 21000 后来还活动过，21001 没有：该被收走的是 21001。
     store.sync_port_observations(
         host_id="host-1",
         runtime_user_id="u1",
@@ -446,7 +445,6 @@ def test_long_running_service_is_not_reclaimed_right_after_it_stops(
         candidate_ports=[21000],
         listening_ports=set(),
     )
-    # 申请很久以前发生，但服务刚刚才停：启动保护期要按最近一次活跃时间算。
     store.sync_port_observations(
         host_id="host-1",
         runtime_user_id="u1",
@@ -610,7 +608,6 @@ def test_agent_task_saves_owner_credential_before_queuing_imported_skill(
 
     def resolve_solution(_id: str, *, viewer_token: str | None) -> tuple[SimpleNamespace, bool]:
         assert _id == solution_id
-        # 远端方案按发起人自己的 Hub 凭证判可见
         assert viewer_token == "hub-pat"
         return solution, False
 
@@ -1064,7 +1061,6 @@ def test_taken_over_human_task_keeps_both_sessions_linked(
     assert client.post(start_url, headers=_auth("u1")).status_code == 200
     assert created_sessions == ["human-session-1", "human-session-2"]
 
-    # 任务只记得最后一次接管的会话
     latest = get_agent_board_store().get_task(task.id, project.id)
     assert latest is not None
     assert latest.session_id == "human-session-2"

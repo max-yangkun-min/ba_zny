@@ -7,7 +7,6 @@ import { fetchSessionDetail } from "../runtime/session-cache"
 import type { SessionInfo } from "../schemas/session"
 import { AppEventRouter } from "./event-bridge"
 
-/** 真实 SessionHub + 假 socket：连接状态与 Hub 级事件由 Hub 转给产品事件路由。 */
 function fakeClient() {
   const handlers = new Map<string, Array<(...args: unknown[]) => void>>()
   const socket = {
@@ -20,7 +19,6 @@ function fakeClient() {
     }),
     off: vi.fn(),
     emit: vi.fn(),
-    // 连接由用例手动 fire("connect") 触发，便于控制首次连接与重连
     connect: vi.fn(),
     disconnect: vi.fn(),
     timeout: vi.fn(() => ({
@@ -151,7 +149,6 @@ describe("会话列表同步", () => {
 
   it("聊天会话页连接只失效分页缓存，不额外拉取全量会话", () => {
     const listSessions = vi.spyOn(sessionsApi, "listSessions")
-    // 列表在连接之前已经取完
     const fetchedAt = { updatedAt: Date.now() - 1_000 }
     queryClient.setQueryData(sidebarKey, pages([session({})]), fetchedAt)
     queryClient.setQueryData(drawerKey, pages([session({})]), fetchedAt)
@@ -173,16 +170,13 @@ describe("会话列表同步", () => {
     const { client, fire } = fakeClient()
     build(client)
 
-    // 本地刚建的会话：广播带完整会话对象，直接插进列表首页，不回拉
     const local = session({ id: "session-local", solution_id: "general_chat" })
     fire("session:created", { session_id: local.id, session: local })
     expect(listIds(sidebarKey)).toEqual(["session-local", "session-old"])
     expect(invalidate).not.toHaveBeenCalled()
-    // 广播先于 POST 响应到达时，随后的本地登记不再失效一次
     registerCreatedSession(local)
     expect(invalidate).not.toHaveBeenCalled()
 
-    // 载荷不带会话对象（判断不了属于哪些列表）：只刷新分页列表
     fire("session:created", { session_id: "session-remote" })
     expect(invalidate.mock.calls.map(([filters]) => filters?.queryKey)).toEqual([
       ["sessions", "home-sidebar"],
@@ -206,10 +200,8 @@ describe("会话列表同步", () => {
 
     expect(queryClient.getQueryData<SessionInfo>(detailKey(created.id))?.intent).toBe("别处新建")
     expect(listIds(sidebarKey)).toEqual(["session-in-group", "session-from-another-client"])
-    // 移动抽屉不显示分组内的会话
     expect(listIds(drawerKey)).toEqual(["session-from-another-client"])
     expect(listIds(groupKey)).toEqual(["session-in-group"])
-    // 只有分组计数需要重取
     expect(invalidate.mock.calls.map(([filters]) => filters?.queryKey)).toEqual([["chat-groups"]])
   })
 
@@ -221,7 +213,6 @@ describe("会话列表同步", () => {
     fire("connect")
     expect(queryClient.getQueryState(sidebarKey)?.isInvalidated).toBe(true)
 
-    // 列表已重新取过；断线期间又可能漏掉新会话
     queryClient.setQueryData(sidebarKey, pages([session({})]), { updatedAt: Date.now() - 1_000 })
     expect(queryClient.getQueryState(sidebarKey)?.isInvalidated).toBe(false)
     fire("disconnect")

@@ -29,9 +29,6 @@ def build_multimodal_policy(
     if profile is None:
         profile = EngineConfig().create_profile()
     requested_model = (llm_config.model or "").strip()
-    # 会话保存的是 Blade 内部路由 ID（provider::model），Provider 请求使用
-    # profile.model 中的真实模型 ID。路由已解析到对应 profile 时，不能再把
-    # 内部 ID 覆盖回 profile，否则 /models 永远匹配不到并误判为不支持图片。
     request_config = (
         replace(llm_config, model=profile.model)
         if requested_model and requested_model == profile.config_id

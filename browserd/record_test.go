@@ -62,10 +62,10 @@ func frames(sizes [][2]int, offsets ...time.Duration) []frameMeta {
 // 空闲间隙截断是省体积的主要手段，钳位错了整个成本模型就不成立。
 func TestFrameDurationsClamp(t *testing.T) {
 	got := frameDurations(frames(nil,
-		0,                      // 到下一帧 10ms → 钳到下限
-		10*time.Millisecond,    // 到下一帧 200ms → 原样
-		210*time.Millisecond,   // 到下一帧 30s（智能体在等页面）→ 钳到上限
-		30210*time.Millisecond, // 末帧
+		0,
+		10*time.Millisecond,
+		210*time.Millisecond,
+		30210*time.Millisecond,
 	))
 	want := []float64{recordMinFrameSec, 0.2, recordMaxFrameSec, recordTailFrameSec}
 	if len(got) != len(want) {
@@ -113,13 +113,10 @@ func TestSplitBySize(t *testing.T) {
 // 编码是按相同比例、不同像素尺寸分段做的，每段末帧拿固定尾帧时长。上报时长必须按同样的分段算，
 // 否则会少报（每次尺寸变化最多差 0.46 秒），用户拿到的长度对不上实际视频。
 func TestTotalVideoSecondsCountsEachSegmentTail(t *testing.T) {
-	// 3 帧：前两帧 1280x800，第三帧变成同一比例的 2560x1600 → 切成 2 段。
 	in := frames([][2]int{{1280, 800}, {1280, 800}, {2560, 1600}},
 		0, 100*time.Millisecond, 140*time.Millisecond)
 
-	// 合并算：帧0=0.1、帧1=0.04、帧2=尾帧0.5
 	merged := videoSeconds(in)
-	// 分段算：段一 帧0=0.1 + 帧1=尾帧0.5；段二 帧2=尾帧0.5
 	want := 0.1 + recordTailFrameSec + recordTailFrameSec
 	got := totalVideoSeconds(in)
 
@@ -130,7 +127,6 @@ func TestTotalVideoSecondsCountsEachSegmentTail(t *testing.T) {
 		t.Errorf("分段算应该比合并算长（少报的正是分段尾帧）：%v vs %v", got, merged)
 	}
 
-	// 单一尺寸时两者必须一致，否则常规录制的时长会被改坏。
 	same := frames(nil, 0, 100*time.Millisecond, 200*time.Millisecond)
 	if totalVideoSeconds(same) != videoSeconds(same) {
 		t.Error("只有一段时，分段算与合并算应当相等")
@@ -191,8 +187,6 @@ func TestFinalizeRecordsErrorForRecordingStatus(t *testing.T) {
 		dir:      t.TempDir(),
 		path:     filepath.Join(t.TempDir(), "clip.mp4"),
 		finished: make(chan struct{}),
-		// frames 特意留空：encodeAll 对空帧列表必然返回"没有录到任何画面"，
-		// 不需要真的调 ffmpeg 才能测到失败路径。
 	}
 	r.finalize()
 
@@ -266,7 +260,6 @@ func TestClearFinalizeErrorSkipsMismatchedValue(t *testing.T) {
 		recordingFinalizeErrMu.Unlock()
 	})
 
-	// 模拟"投递旧错误期间，一段新录制立刻失败覆盖掉了它"：
 	recordingFinalizeErrMu.Lock()
 	recordingFinalizeErrors[session] = "新错误"
 	recordingFinalizeErrMu.Unlock()
@@ -350,7 +343,6 @@ func TestForeignTab(t *testing.T) {
 	if !foreignTab("sess-A", "tab-b") {
 		t.Error("别的会话的标签必须排除——否则录屏会混进别人的页面")
 	}
-	// 判据故意宽松：只排除"证明是别人的"。
 	if foreignTab("sess-A", "tab-unclaimed") {
 		t.Error("无主标签（页面弹窗还没被收养）不该排除，否则最该录的时候停下")
 	}
@@ -371,16 +363,13 @@ func TestShouldDetachRechecksOwnership(t *testing.T) {
 	rec := &recorder{session: "sess-A"}
 	markFront("tab-new")
 
-	// 刚 markFront、还没登记归属：无主，照录。
 	if rec.shouldDetach("tab-new") {
 		t.Fatal("无主的前台标签应该继续录（判据宽松，见 foreignTab）")
 	}
-	// 另一个会话认领了它——前台 id 没变，但必须断开。
 	tabOwners.claim("tab-new", "sess-B")
 	if !rec.shouldDetach("tab-new") {
 		t.Error("标签中途被别的会话认领后必须断开，否则会一路录着别人的页面")
 	}
-	// 前台切走同样要断开。
 	rec2 := &recorder{session: "sess-A"}
 	markFront("tab-other")
 	if !rec2.shouldDetach("tab-new") {
@@ -417,8 +406,6 @@ func TestSessionHasActiveRecordingIsScoped(t *testing.T) {
 		t.Errorf("镜像心跳不应看到其他会话的录屏，实际 %v", got)
 	}
 
-	// recorder 在 ffmpeg 封盘结束前仍留在 recActive，保证并发 stop 能等到同一份结果；
-	// 但采集一停，前端状态和 Chrome 保活/前置判断都应立即结束，不能继续显示增长的计时。
 	rec.setReason("开始封盘")
 	if got := recordingStatus("sess-A")["recording"]; got != false {
 		t.Errorf("停止采集后应立即隐藏录屏状态，实际 %v", got)
@@ -442,8 +429,6 @@ func TestResolveRecordPath(t *testing.T) {
 		{name: "空路径拒绝", in: "  ", wantErr: true},
 		{name: "root 外拒绝", in: "/etc/passwd.mp4", wantErr: true},
 		{name: "越界的 .. 拒绝", in: "/root/../etc/x.mp4", wantErr: true},
-		// 补后缀必须在包含校验**之后**：反过来 "/root" 会先变成 "/root.mp4"，
-		// 那是 root 的兄弟路径，校验就形同虚设。
 		{name: "root 自身拒绝", in: "/root", wantErr: true},
 		{name: "root 的兄弟路径拒绝", in: "/rootx/a.mp4", wantErr: true},
 	}
@@ -487,7 +472,6 @@ func TestCleanRecordTmpOnlyRemovesOwnDirs(t *testing.T) {
 
 	mine := filepath.Join(dir, recordTmpPrefix+"abc123")
 	theirs := filepath.Join(dir, "chrome-cli")
-	// 同前缀但不是我们建的：光用 "rec-" 当前缀时，共享目录里这种名字会被误删。
 	lookalike := filepath.Join(dir, "rec-build-cache")
 	for _, d := range []string{mine, theirs, lookalike} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
@@ -532,7 +516,6 @@ func TestMarkFrontWakesRecorder(t *testing.T) {
 		t.Fatal("前台变了应该立刻推醒录制，而不是等下一次轮询")
 	}
 
-	// 前台没变就不推：否则每个动词都往槽里塞一次，唤醒信号失去意义。
 	markFront("tab-wake-1")
 	select {
 	case <-rec.wake:

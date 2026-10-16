@@ -62,8 +62,6 @@ export function SoftwareFactoryTemplateDetail({
   })
   const detail = detailQuery.data
   const demoVideo = detail?.media.demo_video
-  // 演示视频是少数派——绝大多数模板只有封面和截图，所以预览区以图为主，视频只是排在
-  // 第一位的一项。全都没有时才显示占位。
   const mediaItems = useMemo<TemplateMediaItem[]>(() => {
     const items: TemplateMediaItem[] = []
     const seen = new Set<string>()
@@ -87,7 +85,6 @@ export function SoftwareFactoryTemplateDetail({
     for (const screenshot of detail?.media.screenshots ?? []) {
       pushImage(screenshot.path, screenshot.title)
     }
-    // 详情接口失败时仍能显示列表页那张封面，而不是空白预览区。
     if (items.length === 0 && template.coverUrl) {
       items.push({ kind: "image", key: "summary-cover", url: template.coverUrl })
     }

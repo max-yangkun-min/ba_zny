@@ -65,12 +65,11 @@ _LOCAL_GIT_CHANGE_EVENT_KINDS = frozenset(
     }
 )
 
-# ── Download token store ───────────────────────────────────────────────────
 
-_TOKEN_TTL_SECONDS = 300  # 5 minutes
+_TOKEN_TTL_SECONDS = 300
 _token_store: dict[
     str, tuple[Path, str, float]
-] = {}  # token -> (path, filename, created_at)
+] = {}
 _token_lock = threading.Lock()
 
 
@@ -109,9 +108,6 @@ def _register_download_cleanup() -> None:
         entry[0].unlink(missing_ok=True)
 
 
-# ── Export ─────────────────────────────────────────────────────────────────
-
-
 def _count_files(directory: Path) -> int:
     if not directory.is_dir():
         return 0
@@ -119,7 +115,6 @@ def _count_files(directory: Path) -> int:
     ignored_dir_names = _casefolded_names(_EXPORT_IGNORED_DIRS)
     runtime_names = _casefolded_names(PROJECT_RUNTIME_IGNORED_NAMES)
     for root, dirnames, filenames in os.walk(directory):
-        # 在下钻前剪掉忽略目录（node_modules 等），避免遍历巨大依赖树
         dirnames[:] = [d for d in dirnames if d.casefold() not in ignored_dir_names]
         for name in filenames:
             if name.casefold() in runtime_names:
@@ -128,7 +123,6 @@ def _count_files(directory: Path) -> int:
                 if (Path(root) / name).is_file():
                     count += 1
             except OSError:
-                # 宿主无法访问的文件（如容器创建的 Linux 符号链接），统计时直接跳过
                 continue
     return count
 
@@ -187,7 +181,7 @@ def _add_dir_to_tar(
                 pruned.append(f"{arcname_prefix}/{rel_dir.as_posix()}")
             else:
                 kept.append(d)
-        dirnames[:] = kept  # 阻止 os.walk 进入忽略目录
+        dirnames[:] = kept
         for name in sorted(filenames):
             file_path = root_path / name
             rel = file_path.relative_to(source_dir)
@@ -375,7 +369,6 @@ def _export_in_thread(
         tmp.close()
 
         try:
-            # 解析并合并有嵌套关系的工作空间路径（仅去重嵌套，不去掉与项目目录重叠的）
             user_home = resolve_dir_path_fn(user_id)
             project_host_dir = _resolve_project_dir(project.workspace_path, user_home)
             ws_host_dirs: list[tuple[str, Path]] = []
@@ -396,18 +389,12 @@ def _export_in_thread(
                     if host_dir.resolve() in merged_set:
                         effective_ws.append((wp, host_dir))
 
-            # 每个实际要打包的工作空间路径分配到的归档目录名（workspace_files/<name>/，
-            # 用序号，见 _assign_workspace_dir_names 的说明）。这份映射写进
-            # manifest，导入时直接按它还原路径，不用再靠名字反猜。
-            # reserved 传项目自身目录的 basename：避免分配到的序号巧合等于它，
-            # 导致导入预览页那条兼容旧格式的 basename 启发式误判。
             project_basename = project.workspace_path.rstrip("/").rsplit("/", 1)[-1]
             workspace_dir_names = _assign_workspace_dir_names(
                 [wp for wp, _ in effective_ws],
                 reserved={project_basename},
             )
 
-            # manifest 记录用户选中的所有原始路径（导入时用于还原目录映射）
             manifest: dict[str, Any] = {
                 "version": _MANIFEST_VERSION,
                 "exported_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -514,7 +501,6 @@ def _export_in_thread(
                             f"{root_name}/sessions/{bs.session_id}/{_ARCHIVED_SKILL_SNAPSHOT_DIR}",
                         )
 
-                # 导出合并后的工作空间目录
                 if effective_ws:
                     total_wp = len(effective_ws)
                     for i, (wp, host_dir) in enumerate(effective_ws, 1):
@@ -551,7 +537,6 @@ def _export_in_thread(
                                 "导出工作空间目录 %s 失败，跳过", wp, exc_info=True
                             )
 
-                # 导出报告：留下跳过文件与剪枝目录的可追踪记录
                 _add_json_to_tar(
                     tf,
                     {
@@ -632,7 +617,6 @@ async def export_project_sse(
     )
 
     while True:
-        # Poll the queue without blocking the event loop
         item = await loop.run_in_executor(None, q.get)
         if item is _SENTINEL:
             break
@@ -672,9 +656,6 @@ def build_download_response(token: str) -> StreamingResponse:
     )
 
 
-# ── Import ─────────────────────────────────────────────────────────────────
-
-
 def preview_project_import(file: UploadFile) -> dict[str, Any]:
     content = file.file.read()
     file.file.seek(0)
@@ -693,11 +674,6 @@ def preview_project_import(file: UploadFile) -> dict[str, Any]:
         sessions = _read_tar_json(tf, f"{prefix}board_sessions.json") or []
         tasks = _read_tar_json(tf, f"{prefix}tasks.json") or []
         agent_configs = _read_tar_json(tf, f"{prefix}agent_configs.json") or []
-        # 提取 workspace_files/ 中实际存在的顶层目录名，跟 _import_from_tar
-        # 共用同一份解析逻辑（_resolve_archived_workspace_dirs）：归档里
-        # 实际有、但 manifest.workspace_paths 没登记过的孤儿目录，也会像
-        # 真正导入时一样出现在预览列表里（默认路径 /root/{dir_name}），
-        # 不会让用户在预览里看不到、导入却悄悄落地。
         ws_prefix = f"{prefix}workspace_files/"
         archived_dir_names = _archived_workspace_dir_names(tf, ws_prefix)
         resolved_dirs = _resolve_archived_workspace_dirs(manifest, archived_dir_names)
@@ -765,10 +741,8 @@ def _import_from_tar(
     workspace_dir_mapping: dict[str, str] | None = None,
     created_session_ids: list[str] | None = None,
 ) -> dict[str, Any]:
-    # Find root prefix
     prefix = _tar_strip_prefix(tf)
 
-    # Read manifest
     manifest = _read_tar_json(tf, f"{prefix}manifest.json")
     if not manifest:
         raise HTTPException(400, "归档缺少 manifest.json")
@@ -778,7 +752,6 @@ def _import_from_tar(
 
     project_meta = manifest.get("project", {})
 
-    # Read board data
     agent_configs_data = _read_tar_json(tf, f"{prefix}agent_configs.json") or []
     board_sessions_data = _read_tar_json(tf, f"{prefix}board_sessions.json") or []
     tasks_data = _read_tar_json(tf, f"{prefix}tasks.json") or []
@@ -794,8 +767,6 @@ def _import_from_tar(
         dropped_change_event_count,
     ) = _filter_importable_task_events(raw_task_events)
 
-    # Agent and task Solution references can create new sessions after import,
-    # so validate them before creating either the project row or its files.
     _preflight_reusable_solution_ids(
         agent_configs_data,
         tasks_data,
@@ -810,7 +781,6 @@ def _import_from_tar(
         archived_session_ids,
     )
 
-    # 1. Create project
     user_home = resolve_dir_path_fn(user_id)
     host_dir = _resolve_project_dir(workspace_path, user_home)
     host_dir.mkdir(parents=True, exist_ok=True)
@@ -824,13 +794,10 @@ def _import_from_tar(
     )
     new_project_id = project.id
 
-    # 2. Extract project files
     _extract_tar_dir(tf, f"{prefix}project_files/", host_dir)
-    # 3. Import agent configs (ID remap)
     old_config_to_new: dict[int, int] = {}
     for cfg in agent_configs_data:
         old_id = cfg.get("id")
-        # Skip the default agent that was already seeded
         if cfg.get("agent_key") == "default":
             existing = store.list_agent_configs(new_project_id)
             default_cfg = next((c for c in existing if c.agent_key == "default"), None)
@@ -852,13 +819,11 @@ def _import_from_tar(
         if old_id is not None:
             old_config_to_new[old_id] = new_cfg.id
 
-    # 4. Import sessions (if present in archive)
     old_session_to_new: dict[str, str] = {}
     imported_session_solution_ids: dict[str, str | None] = {}
     if archived_session_ids:
         sessions_prefix = f"{prefix}sessions/"
         for old_sid in sorted(archived_session_ids):
-            # Find metadata from board_sessions
             bs_entry = next(
                 (s for s in board_sessions_data if s.get("session_id") == old_sid),
                 None,
@@ -900,7 +865,6 @@ def _import_from_tar(
                 created_session_ids.append(new_sid)
             imported_session_solution_ids[old_sid] = imported_solution_id
 
-            # Extract session metadata (.blade/ etc.)
             session_root = engine.session_manager.session_root(new_sid)
             session_root.mkdir(parents=True, exist_ok=True)
             preserved_snapshot_paths = (f"{_ARCHIVED_SKILL_SNAPSHOT_DIR}/",)
@@ -916,7 +880,6 @@ def _import_from_tar(
                 excluded_prefixes=preserved_snapshot_paths,
             )
 
-    # 5. Import tasks (ID remap)
     old_task_to_new: dict[int, int] = {}
     imported_task_count = 0
     for t in tasks_data:
@@ -925,8 +888,6 @@ def _import_from_tar(
         old_sid = t.get("session_id")
 
         status = AgentBoardTaskStatus.from_db(t.get("status", "not_started"))
-        # Imported sessions are not executing. Unmerged local Git objects are not
-        # part of the project-files archive, so their review tasks must be redone.
         if status == AgentBoardTaskStatus.RUNNING or (
             status == AgentBoardTaskStatus.REVIEW
             and old_task_id in tasks_with_unavailable_changes
@@ -956,11 +917,6 @@ def _import_from_tar(
             old_task_to_new[old_task_id] = new_task.id
         imported_task_count += 1
 
-    # 6. Import board sessions
-    #
-    # 必须排在任务之后：看板会话链接上记着它属于哪个任务、从哪次对话发起，两个
-    # ID 在导入时都会重编号，得等 old_task_to_new 建好才能改写。这层关系导出后
-    # 无法从别处倒推（运行记录不进归档），这里丢了就永远回不来。
     imported_session_count = 0
     for bs in board_sessions_data:
         old_sid = bs.get("session_id", "")
@@ -987,12 +943,9 @@ def _import_from_tar(
                 else None
             ),
         )
-        # 导入的会话共用项目文件夹，必须清掉建会话时写入的独立 workspace 路径，
-        # 否则它会盖过项目路径，打开会话看到的是空目录。
         engine.session_manager.clear_standalone_workspace_path(new_sid)
         imported_session_count += 1
 
-    # 7. Import task events
     for evt in task_events_data:
         old_task_id = evt.get("task_id")
         if not isinstance(old_task_id, int):
@@ -1015,27 +968,10 @@ def _import_from_tar(
             created_at=evt.get("created_at"),
         )
 
-    # 8. Import workspace files (if present in archive)
     ws_prefix = f"{prefix}workspace_files/"
     archived_ws_dirs = _archived_workspace_dir_names(tf, ws_prefix)
     if archived_ws_dirs:
         mapping = workspace_dir_mapping or {}
-        # 跟 preview_project_import 共用同一份解析逻辑
-        # （_resolve_archived_workspace_dirs），保证预览界面展示的额外工作
-        # 空间目录跟真正导入时处理的完全一致，不会有预览没显示、导入却悄悄
-        # 落地的孤儿目录。
-        #
-        # 没传 workspace_dir_mapping（这个表单字段本来就是可选的，直接调
-        # API 导入时常常不传）时，新归档的 dir_name 现在是无意义的序号
-        # （"0"、"1"……），不能直接拼 /root/{dir_name} 当默认目标路径——
-        # 那样 /root/proj-a/shared 会被还原到 /root/0 这种不知所云的位置。
-        # 优先用已经精确还原出来的原始路径本身做默认值——直接落回原来的
-        # 位置最符合直觉，也不会有问题：只取 basename 的话，两个不同父目录
-        # 但 basename 相同的额外工作空间（/root/a/shared、/root/b/shared）
-        # 会被同时默认导到同一个 /root/shared，在宿主文件系统上真的撞车，
-        # 这正是当初把归档目录名从 basename 改成序号要解决的那类问题，
-        # 默认落地路径不能重蹈覆辙。一点线索都没有（老归档且反猜也没猜出来）
-        # 才退回 /root/{dir_name}。
         for dir_name, _original_ws_path, default_container_path in (
             _resolve_archived_workspace_dirs(manifest, archived_ws_dirs)
         ):
@@ -1050,9 +986,6 @@ def _import_from_tar(
         "task_count": imported_task_count,
         "dropped_change_event_count": dropped_change_event_count,
     }
-
-
-# ── Helpers ────────────────────────────────────────────────────────────────
 
 
 def _sse(event: str, data: dict[str, Any]) -> str:
@@ -1365,7 +1298,6 @@ def _extract_tar_dir(
             for excluded in excluded_prefixes
         ):
             continue
-        # Security: prevent path traversal
         target_path = (target_resolved / rel).resolve()
         if not target_path.is_relative_to(target_resolved):
             continue

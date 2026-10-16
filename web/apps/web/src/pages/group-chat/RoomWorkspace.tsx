@@ -28,19 +28,14 @@ import { RoomHeader } from "./RoomHeader"
 import { StagePane } from "./StagePane"
 import { useRoomFileTabs } from "./useRoomFileTabs"
 
-// ---------------------------------------------------------------------------
-// 页面：四栏布局
-// ---------------------------------------------------------------------------
 
 export function RoomWorkspace({ roomId }: { roomId: string }) {
   const [, navigate] = useLocation()
   const queryClient = useQueryClient()
-  // 消息由对话面板持有并回传：成员详情要按作者筛"它做过什么"，不必再拉一次。
   const [messages, setMessages] = useState<ChatRoomMessage[]>([])
   const [openedMemberId, setOpenedMemberId] = useState<string | null>(null)
   const { defaultLayout, onLayoutChanged } = useDefaultLayout({ id: "group-chat-main", storage: safeLayoutStorage })
   const isMobile = useIsMobile()
-  // 手机宽度下只常驻对话，公屏与成员文件各是一个抽屉，同一时间最多开一个。
   const [mobileSheet, setMobileSheet] = useState<"stage" | "members" | null>(null)
 
   const { data: room, isLoading } = useQuery({
@@ -49,13 +44,11 @@ export function RoomWorkspace({ roomId }: { roomId: string }) {
   })
 
   const { tabState, openFile, closeFileTab, activate } = useRoomFileTabs(roomId)
-  // 手机上查看区不常驻，打开文件时要把公屏抽屉拉出来，否则点了看不到任何变化。
   const showFile = (name: string) => {
     openFile(name)
     if (isMobile) setMobileSheet("stage")
   }
 
-  // 大屏换手只广播状态，内容各端自己拉——所以收到就重新取一次房间详情。
   useEffect(() => {
     const socket = getSocket()
     return socket.onChatRoomStage((event) => {
@@ -67,8 +60,6 @@ export function RoomWorkspace({ roomId }: { roomId: string }) {
   const share = useMutation({
     mutationFn: (fileName: string) => showOnStage(roomId, fileName),
     onSuccess: () => {
-      // 上屏之后切到公屏：既确认了"确实放上去了"，也省得还停在自己的标签里
-      // 以为没生效。
       activate(PUBLIC_TAB)
       if (isMobile) setMobileSheet("stage")
       queryClient.invalidateQueries({ queryKey: ["chat-room", roomId] })

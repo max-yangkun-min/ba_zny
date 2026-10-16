@@ -85,7 +85,6 @@ export function CardRenderer({ raw, blockPosition, isCodeFenceIncomplete }: Prop
 
   if (!trimmed) return <CardLoadingState content="" />
 
-  // If code fence is still streaming, show loading
   if (isCodeFenceIncomplete) {
     return <CardLoadingState content={trimmed} />
   }

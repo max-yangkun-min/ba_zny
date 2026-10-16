@@ -18,8 +18,6 @@ _CASES = json.loads(_FIXTURE_PATH.read_text(encoding="utf-8"))
 _YAML_ERROR_PREFIX = "SKILL.md 的 YAML frontmatter 不合法："
 
 
-
-
 @pytest.mark.parametrize("case", _CASES, ids=lambda case: case["name"])
 def test_python_skill_validator_matches_runner_fixture(case: dict[str, str]) -> None:
     feedback, error = validate_skill_md(case["content"])
@@ -30,7 +28,6 @@ def test_python_skill_validator_matches_runner_fixture(case: dict[str, str]) -> 
         assert feedback is None
         expected_error = case["error"]
         if expected_error == _YAML_ERROR_PREFIX:
-            # Parser diagnostics vary by YAML implementation and version.
             assert error is not None
             assert error.startswith(expected_error)
         else:

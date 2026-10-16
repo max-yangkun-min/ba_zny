@@ -40,24 +40,13 @@ logger = logging.getLogger(__name__)
 
 _ENGINES: dict[str, Engine] = {}
 _SESSIONMAKERS: dict[str, sessionmaker[Session]] = {}
-_PG_MIGRATED: set[str] = set()  # 已跑过 alembic 的非 sqlite URL
+_PG_MIGRATED: set[str] = set()
 _LOCK = threading.Lock()
 
-# advisory lock key 登记表 —— ba 专用，避开 bh(728312)/其它服务占用的常量。
 _PG_ALEMBIC_LOCK_KEY = 728313
-# 02(auth.py)的 ensure_admin_from_env_or_bootstrap 用它做跨进程 bootstrap 竞态保护。
 PG_ADMIN_BOOTSTRAP_LOCK_KEY = 728314
-# sandbox_port_pool 分配段用它做跨进程串行化（04-payload日志与端口池.md §2）。
 PG_PORT_POOL_LOCK_KEY = 728315
 PG_VIBE_PORT_LOCK_KEY = 728316
-# PublishService 的 AI 评价总结重算:"校验认领是否仍然有效 → PATCH 回写
-# blade-os → 落库 complete" 这段关键区间跨进程/跨实例互斥用(第二个参数
-# 传 project_id,同一个 key 配不同 project_id 天然实现按 project 分段)。
-# 会话级锁(不是 xact 版本)——这段区间横跨一次到 blade-os 的网络请求,
-# 不能包进数据库事务里；多实例部署下同一个 project 的不同协作者可能
-# 被 gateway 按 user_id 路由到不同 ba 实例,进程内锁管不到这种情况。见
-# host/src/blade_agent/host/agent_board/_project_market_version_store.py
-# 的 market_version_lock。
 PG_MARKET_REVIEW_SUMMARY_LOCK_KEY = 728317
 
 
@@ -85,7 +74,7 @@ def resolve_database_url(db_path: str | Path) -> str:
             return raw.replace("postgres://", "postgresql://", 1).replace(
                 "postgresql://", "postgresql+psycopg://", 1
             )
-        return raw  # dm+dmPython:// 等其它带 driver 的 URL 原样透传
+        return raw
     return f"sqlite:///{db_path}"
 
 
@@ -121,8 +110,6 @@ def _make_engine(url: str) -> Engine:
     if url.startswith("sqlite"):
         connect_args["check_same_thread"] = False
     else:
-        # PG60 与 Go 池20、Hub/OS 共用；8 HTTP worker + daemon 最多27条，
-        # 空闲保留18条，避免 Python 空闲池挤掉 Go 的突发复用空间。
         engine_kwargs["pool_size"] = 2
         engine_kwargs["max_overflow"] = 1
         engine_kwargs["pool_pre_ping"] = True
@@ -134,7 +121,6 @@ def _make_engine(url: str) -> Engine:
 
 
 def _alembic_dir() -> Path:
-    # host/src/blade_agent/host/db.py -> parents[3] = host/ -> 兄弟目录 server/
     server_dir = Path(__file__).resolve().parents[3].parent / "server"
     assert (server_dir / "alembic.ini").exists(), (
         f"expected server/alembic.ini at {server_dir}, layout drifted?"
@@ -215,7 +201,6 @@ def prepare_sqlite_schema(db_path: Path) -> None:
                     finally:
                         conn.exec_driver_sql("PRAGMA foreign_keys=ON")
                         conn.commit()
-                    # Diagnostic only: compatibility never fails on harmless drift.
                     context = MigrationContext.configure(
                         conn, opts={"include_object": _include_schema_object}
                     )
@@ -303,10 +288,6 @@ def _get_or_init(db_path: str | Path) -> tuple[Engine, sessionmaker[Session], st
                 prepare_sqlite_schema(Path(db_path))
             elif url not in _PG_MIGRATED:
                 if Path(db_path).exists():
-                    # 配了 PG 但老的 .sessions.db 还在——host 数据不会自动搬迁，
-                    # PG 是全新库起步，旧文件里的会话/记忆/看板等数据会变得
-                    # "看不见"（不是丢，只是这次进程不再读它）。只在每个 URL
-                    # 首次建 engine 时提醒一次，避免每个 store 构造都刷屏。
                     logger.warning(
                         "检测到 %s 已存在，但当前配置了 PostgreSQL(BLADE_AGENT_DATABASE_URL)——"
                         "该文件不会被自动迁移，PG 是全新库起步，旧数据需要另行手动迁移。",

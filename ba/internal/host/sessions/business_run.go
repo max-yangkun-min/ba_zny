@@ -42,8 +42,6 @@ func ActiveBusinessRun(history History) *Entry {
 			}
 			candidate = end
 		}
-		// Older controls cannot replace the selected result. Their frozen spec
-		// can contain large prompts, so only decode a possible replacement.
 		if latest != nil && candidate.LogSeq <= latest.LogSeq {
 			continue
 		}

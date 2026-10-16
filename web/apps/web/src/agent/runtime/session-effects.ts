@@ -1,10 +1,3 @@
-/**
- * 内置 Web 对每个 AgentSession 装一次的产品副作用：把会话的语义事件翻译成内置 Web 自己的界面动作
- * （React Query 失效、预览面板、GIS、宿主桥、面板未读、计划揭示）。
- *
- * 只订阅 AgentSession 的事件，不碰 socket：会话事件只由 SessionHub 消费一次（#3060 I5）。
- * 历史加载（REST）不触发这里的任何副作用；`turnUpdated.source` 区分实时更新与订阅时的服务端重发。
- */
 import type { AgentSession, AgentSessionEvents, TurnProjection } from "@blade-hq/agent-client/internal"
 import { isPlanUpdateTool, parsePlanUpdate } from "@blade-hq/agent-react/internal"
 import { isAgentBrowserShutdownToolCall, isAgentBrowserToolCall } from "../lib/agent-browser-command"
@@ -26,7 +19,6 @@ type WorkspaceFilesChangedEvent = {
 
 let onWorkspaceFilesChanged: ((event: WorkspaceFilesChangedEvent) => void) | null = null
 
-/** 编辑器等模块订阅「工作区文件变了」（一次只有一个订阅方）。 */
 export function setOnWorkspaceFilesChanged(fn: ((event: WorkspaceFilesChangedEvent) => void) | null) {
   onWorkspaceFilesChanged = fn
 }
@@ -38,7 +30,6 @@ function invalidate(queryKey: readonly unknown[]) {
 function invalidateSessionFiles(sessionId: string, filePaths: readonly string[] | undefined) {
   const queryClient = getSessionQueryClient()
   if (!queryClient) return
-  // 文件已知就精确失效；否则失效这个会话下所有文件查询（预览、引用、图片共用这份缓存）。
   if (filePaths?.length) {
     for (const filePath of filePaths) {
       void queryClient.invalidateQueries({ queryKey: ["session-file", sessionId, filePath] })
@@ -54,11 +45,9 @@ function invalidateSessionFiles(sessionId: string, filePaths: readonly string[] 
   })
 }
 
-/** 同一会话连续的工作区变化合并到一次处理的窗口（毫秒）。 */
 const WORKSPACE_CHANGE_DEBOUNCE_MS = 150
 
 type PendingWorkspaceChange = {
-  /** 已知的变化路径；null 表示这一批里有不知道变了什么的事件，要整体刷新。 */
   paths: Set<string> | null
   workspacePath?: string
   timer: ReturnType<typeof setTimeout>
@@ -66,7 +55,6 @@ type PendingWorkspaceChange = {
 
 const pendingWorkspaceChanges = new Map<string, PendingWorkspaceChange>()
 
-/** 工作区路径统一成「相对工作区、不带 `./` 与首尾 `/`」，根目录记作 `.`。 */
 function normalizeWorkspaceDir(path: string): string {
   const trimmed = path.replace(/^\.\//, "").replace(/^\/+/, "").replace(/\/+$/, "")
   return trimmed === "" ? "." : trimmed
@@ -78,11 +66,6 @@ function parentWorkspaceDir(path: string): string {
   return slash < 0 ? "." : normalized.slice(0, slash)
 }
 
-/**
- * 文件树按目录缓存（`["file-tree", sessionId, …, dirPath]`，最后一段是目录）。路径已知时只失效
- * 变化文件所在的目录，目录本身变化（路径以 `/` 结尾）时连同它自己；不知道变了什么时整会话失效。
- * 漏刷的兜底：一轮回复结束时文件树会整体刷新一次（FileTree 入口的 effect）。
- */
 function invalidateFileTree(sessionId: string, paths: ReadonlySet<string> | null) {
   const queryClient = getSessionQueryClient()
   if (!queryClient) return
@@ -121,13 +104,6 @@ function flushWorkspaceChange(sessionId: string) {
   onWorkspaceFilesChanged?.({ sessionId, filePath })
 }
 
-/**
- * 工作区文件变化：文件树、文件内容缓存、编辑器与页面级监听。
- *
- * 一次写文件通常会先后到达工具的 workspace_changed、文件轮询的 workspace:files_changed 与
- * artifact 三个事件。文件内容缓存按路径立即失效（预览要马上看到新内容）；文件树与页面级通知按
- * 会话合并 150ms 再处理，路径取并集，其中任一事件不知道变了什么就整体刷新。
- */
 export function notifyWorkspaceFilesChanged(
   sessionId: string,
   change: { filePath?: string; paths?: readonly string[]; workspacePath?: string } = {},
@@ -198,24 +174,20 @@ function isActiveSession(sessionId: string): boolean {
 }
 
 function buildAuthedUrl(path: string): string {
-  // 与 BladeClient.buildAuthedUrl 一致：同源地址，鉴权走 cookie / token 查询参数由 client 处理。
   return sessionAuthedUrlBuilder ? sessionAuthedUrlBuilder(path) : path
 }
 
 let sessionAuthedUrlBuilder: ((path: string) => string) | null = null
 
-/** bootstrap 时注入：把会话文件路径变成带鉴权的地址（图片、PDF 等二进制预览用）。 */
 export function setSessionAuthedUrlBuilder(builder: ((path: string) => string) | null) {
   sessionAuthedUrlBuilder = builder
 }
 
-/** 智能体产出文件：只把当前会话的产物推到预览面板（保留区里的后台会话不抢面板）。 */
 function revealArtifact(sessionId: string, event: AgentSessionEvents["artifact"]) {
   if (isHiddenPath(event.filePath) || !isActiveSession(sessionId)) return
   const relPath = toSessionRelativeFilePath(sessionId, event.filePath)
   if (event.kind === "updated" && event.oldString != null && event.newString != null) {
     if (resolveTextPreviewType(relPath) === "html") {
-      // 局部编辑只有片段，不是可渲染的文档：用户在共享预览里接受更新时再读整份文件。
       const target = buildToolUiPreviewTarget(
         { target: "preview", height: 240, sourcePath: relPath, title: event.title },
         "",
@@ -289,7 +261,6 @@ function isGisList(value: unknown, key: "goals" | "resources" | "targets"): valu
   return isRecord(value) && Array.isArray(value[key])
 }
 
-/** 智能体下发的指令：GIS 与地图指令进 GIS store，Solution 创建器走页面事件，其余交给宿主桥。 */
 function deliverCommand(sessionId: string, event: AgentSessionEvents["command"]) {
   const { action, payload, toolCallId } = event
   const gis = useGisStore.getState()
@@ -309,8 +280,6 @@ function deliverCommand(sessionId: string, event: AgentSessionEvents["command"])
     gis.pushMapCommand(sessionId, { action, payload, toolCallId: toolCallId ?? null })
     return
   }
-  // 以下交给宿主页面 / 当前页面的指令只来自当前会话：保留区里的后台会话不驱动当前页面
-  // （旧实现只有当前会话收完整事件，行为一致）。GIS 数据按会话存放，上面照常写入。
   if (!isActiveSession(sessionId)) return
   if (action.startsWith("solution.creator.")) {
     if (typeof window !== "undefined") {
@@ -331,16 +300,11 @@ function deliverCommand(sessionId: string, event: AgentSessionEvents["command"])
   postToParent(envelope)
 }
 
-/**
- * 装一个会话的副作用，返回拆除函数。每个 AgentSession 实例只装一次（session-registry 保证）。
- */
 export function installSessionEffects(session: AgentSession): () => void {
   const sessionId = session.sessionId
   const previewSignatures = new Map<string, string>()
   const browserRevealed = new Set<string>()
-  /** 已知已完成的根 update_plan：历史里与回放里的只建立基线，真正实时完成的才揭示计划。 */
   const finishedPlanToolCalls = new Set<string>()
-  /** 实时看到过流式中的 assistant 回合：它结束时刷新一次生成速度统计。 */
   const streamingAssistantTurns = new Set<string>()
   let lastMode = session.getState().mode
   let lastHistoryRevision = session.getState().historyRevision
@@ -364,15 +328,12 @@ export function installSessionEffects(session: AgentSession): () => void {
         `${target.type}:${target.content}${target.type === "resource-file" ? `:${block.tool_call_id}` : ""}`
       const appDevSession = getCachedSessionDetail(sessionId)?.solution_id === "app-dev"
       if (isAppDevApplicationPreview(ui, appDevSession)) {
-        // 按会话分的缓存照常失效；面板未读只给当前会话
         invalidate(["app-dev-preview-session", sessionId])
         invalidate(["app-dev-access-urls", sessionId])
         invalidate(["app-dev-port-inventory", sessionId])
         if (isActiveSession(sessionId)) useUiStore.getState().markRightPanelTabUnread("vibe-preview")
         continue
       }
-      // 预览面板是全局共享的：保留区里的后台会话不往当前会话的面板里推东西（不记去重，
-      // 切回来之后的下一次更新照常展示）。
       if (!isActiveSession(sessionId)) continue
       if (previewSignatures.get(target.key) === signature) continue
       previewSignatures.set(target.key, signature)
@@ -384,11 +345,8 @@ export function installSessionEffects(session: AgentSession): () => void {
     for (const toolCall of turn.tool_calls) {
       if (isRootPlanUpdateDone(turn, toolCall) && !finishedPlanToolCalls.has(toolCall.id)) {
         finishedPlanToolCalls.add(toolCall.id)
-        // 断线重连时服务端重发的缓冲是已经看过的更新：只建立基线。进入会话时首屏历史已建好基线，
-        // 订阅回放里新出现的计划（运行中刚更新的）照常展开，与旧实现一致。
         if (source !== "reconnect_replay") sessionRegistry.bumpPlanReveal(sessionId)
       }
-      // 以下都作用于全局共享的右侧面板：只处理当前会话（保留区里的后台会话仍在收完整事件）
       if (!isActiveSession(sessionId)) continue
       if (toolCall.status === "done" || toolCall.status === "error") {
         const capture = parseCaptureResult(toolCall.result)
@@ -410,11 +368,6 @@ export function installSessionEffects(session: AgentSession): () => void {
     }
   }
 
-  /**
-   * 浏览器活动只标记未读，不改变用户选中的页签。`chrome shutdown` 不触发：它的意图是关浏览器，
-   * 把面板拽回来会让「关闭」不生效。去重标记放在 shutdown 判断之后——参数流式到达，前半段可能
-   * 恰好是纯 shutdown，过早去重会让之后变成复合命令的参数永远不再被评估（流式与历史结果不同）。
-   */
   const revealBrowserPanel = (toolCall: { id: string; arguments?: string }) => {
     if (browserRevealed.has(toolCall.id)) return
     if (!isAgentBrowserToolCall(toolCall.arguments)) return
@@ -431,7 +384,6 @@ export function installSessionEffects(session: AgentSession): () => void {
         if (turn.status === "streaming") {
           if (source === "live") streamingAssistantTurns.add(turn.turn_id)
         } else if (streamingAssistantTurns.delete(turn.turn_id)) {
-          // 生成速度只在一次请求真正完成后刷新；回放到达的增量不算
           invalidate(["session-stats", sessionId])
         }
       }
@@ -441,17 +393,14 @@ export function installSessionEffects(session: AgentSession): () => void {
       notifyWorkspaceFilesChanged(sessionId, event)
       if (event.workspacePath) patchSessionCaches(sessionId, { workspace_path: event.workspacePath })
     }),
-    // artifact:* 到达时 AgentSession 已经先发了一次 workspaceChanged（带文件路径），这里只管预览面板。
     session.on("artifact", (event) => revealArtifact(sessionId, event)),
     session.on("backgroundTask", () => invalidate(["background-tasks", sessionId])),
     session.on("chatEnd", () => {
       invalidate(["context-stats", sessionId])
-      // 每轮结束都可能多出一个检查点；回溯 / 分支弹层关着时没有观察者，这里标记失效，下次打开重拉。
       invalidate(["checkpoints", sessionId])
     }),
     session.on("rewind", () => {
       invalidate(["checkpoints", sessionId])
-      // 回到早先的检查点后生效的历史变短，上下文用量跟着变；用量不轮询，只能在这里失效。
       invalidate(["context-stats", sessionId])
     }),
     session.on("replayMismatch", (event) => {
@@ -460,16 +409,13 @@ export function installSessionEffects(session: AgentSession): () => void {
     session.subscribe(() => {
       const state = session.getState()
       if (state.historyRevision !== lastHistoryRevision) {
-        // 历史窗口落地（进入会话、运行结束 / 重连对账）：里面已完成的计划只建立基线，不算实时更新。
         lastHistoryRevision = state.historyRevision
         seedPlanBaseline(state.turns)
       }
       const mode = state.mode
       if (mode === lastMode) return
       lastMode = mode
-      // 服务端模式变了：用户之前手选的「下一条消息的模式」作废，以服务端为准（后写者生效）。
       useSessionStore.getState().clearModeOverride(sessionId)
-      // 进入规划模式时把当前会话的右侧面板切到「态势」。
       if (mode === "planning" && isActiveSession(sessionId)) {
         const ui = useUiStore.getState()
         ui.setActiveRightTab("situation")

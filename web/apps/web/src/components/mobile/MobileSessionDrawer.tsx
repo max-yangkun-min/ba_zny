@@ -102,8 +102,6 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
 
   const go = (path: string) => {
     onOpenChange(false)
-    // 延后一帧再导航：先让抽屉关闭动画绘制出来。否则会话首次加载较重，
-    // 会在同一任务里阻塞主线程，抽屉迟迟不关，用户以为卡住。
     requestAnimationFrame(() => navigate(path))
   }
 
@@ -126,7 +124,6 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
     }
   }
 
-  // 窄屏没有悬停，二级菜单在这里落成缩进的一组行，动作和桌面一致。
   const openNavTab = (tab: ResolvedNavTab) => {
     if (tab.openMode === "window") {
       window.open(tab.href, "_blank", "noopener,noreferrer")
@@ -242,7 +239,6 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
                 <button type="button" onClick={() => go(`/chat/groups/${group.id}`)} className="flex min-w-0 flex-1 items-center gap-2 py-3 text-left text-[13px] text-foreground">
                   {expandedTopics.has(group.id) ? <FolderOpen size={14} className="shrink-0" /> : <Folder size={14} className="shrink-0" />}<span className="min-w-0 flex-1 truncate">{group.name}</span><span className="text-[11px] text-muted-foreground">{group.member_count} 人</span>
                 </button>
-                {/* 跟桌面侧栏主题行同一个动作：在这个主题下开一个空会话并进去。 */}
                 <button
                   type="button"
                   aria-label={`在主题 ${group.name} 中新建会话`}
@@ -251,9 +247,6 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
                   onClick={() => {
                     if (creatingGroupId) return
                     setCreatingGroupId(group.id)
-                    // 这里不用 go()：它的导航延到下一帧，而请求可能正好在这一帧
-                    // 里结束——用户刚点的目的地会排在我们后面，被我们抢走。直接
-                    // 关抽屉 + 导航，用户后来的选择永远排在后面、最终说了算。
                     void createSessionInGroupAndEnter(group.id, (sessionId) => {
                       onOpenChange(false)
                       navigate(`/chat/${sessionId}`)
@@ -276,8 +269,6 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
             {isPending && (
               <p className="px-1 py-4 text-xs text-muted-foreground">加载中…</p>
             )}
-            {/* 请求失败（重试用尽后）与"确实没有历史"要区分开：否则一次网络抖动会把
-                整个历史导航显示成"还没有对话记录"，用户会以为记录丢了。 */}
             {isError && (
               <div className="px-1 py-4 text-xs text-muted-foreground">
                 <p>加载失败，请检查网络</p>
@@ -328,7 +319,6 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
                 ))}
               </section>
             ))}
-            {/* 触底哨兵：进入视口即拉下一页，让 30 条以上的历史也能翻到 */}
             {hasNextPage && (
               <div ref={loadMoreRef} className="py-3 text-center text-xs text-muted-foreground">
                 {isFetchingNextPage ? "加载中…" : ""}

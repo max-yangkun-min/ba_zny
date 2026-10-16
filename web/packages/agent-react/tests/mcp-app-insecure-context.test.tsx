@@ -58,7 +58,6 @@ it("http 部署（非安全上下文）也能挂载卡片并接上工具回调",
   }
   render(<McpAppCard sessionId="s1" sourceId="card" client={{ sessions } as unknown as BladeClient} />)
 
-  // 修复前这里会抛 TypeError，start() 被 catch 掉，卡片只会显示错误态。
   await waitFor(() => expect(bridges[0]?.oncalltool).toBeTypeOf("function"))
   expect(sessions.getMcpApp).toHaveBeenCalled()
 })

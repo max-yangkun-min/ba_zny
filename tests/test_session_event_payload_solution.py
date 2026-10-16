@@ -34,7 +34,6 @@ async def test_socket_turn_events_payload_includes_session_id() -> None:
     bridge.on_event(Event(type="loop:turn", session_id="session-1", payload={}))
     await asyncio.sleep(_RAW_EVENT_FLUSH_INTERVAL + 0.05)
 
-    # Main room gets turn:events (raw event forwarding), not turn:start
     turn_events_emissions = [
         (event, payload, room) for event, payload, room in sio.emitted if event == "turn:events"
     ]

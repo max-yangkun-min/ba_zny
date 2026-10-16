@@ -57,9 +57,7 @@ describe("站点访问统计通道", () => {
     ])
     for (const call of calls) {
       const headers = new Headers(call.init?.headers)
-      // 登录用户的 PAT 不能进统计请求：这条链路必须与鉴权完全分离。
       expect(headers.has("authorization")).toBe(false)
-      // 匿名的访客 Cookie 是唯一的去重依据，必须随请求往返。
       expect(call.init?.credentials).toBe("include")
     }
     expect(fetchImpl).toHaveBeenCalledTimes(2)

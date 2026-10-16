@@ -52,7 +52,6 @@ def runner_read(fn: Callable[P, T]) -> Callable[P, T]:
             return fn(*args, **kwargs)
         values, lock = scope
         key = (fn, _ReadOwner(args[0]), *args[1:], *sorted(kwargs.items()))
-        # Completed reads must not wait behind an unrelated cold PG lookup.
         if key in values:
             return values[key]
         with lock:

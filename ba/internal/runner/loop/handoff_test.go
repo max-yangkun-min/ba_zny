@@ -179,13 +179,11 @@ func TestHandoffRestoresSameRunAndFrozenConfig(t *testing.T) {
 					t.Fatal("credential entered Redis payload")
 				}
 			}
-			// A fresh server config must not replace the run snapshot.
 			server.spec.Model = "changed-model"
 			server.spec.TopicAssetRefs = json.RawMessage(`[]`)
 			server.spec.TopicAssetNote = json.RawMessage(`{"refs":[],"content":"changed asset metadata"}`)
 			server.spec.MaxTurns = 100
 			server.spec.SandboxAddress, server.spec.ContainerID = "new-address", "new-container"
-			// Each preparation failure leaves the delivery, lock and lease untouched.
 			for _, path := range []string{"run-spec", "credential", "tool-env"} {
 				server.failPath = path
 				var pending *PreclaimError
@@ -205,8 +203,6 @@ func TestHandoffRestoresSameRunAndFrozenConfig(t *testing.T) {
 				writer.Close()
 			}
 			server.failPath = ""
-			// Sandbox dial errors and daemon EnsureRunning errors can have
-			// different shapes; both are retryable before claiming the run.
 			for _, failure := range []error{context.DeadlineExceeded, errors.New("daemon temporarily unavailable")} {
 				engine.NewTools = func(ctx context.Context, _ serverapi.RunSpec, _ serverapi.Credential, _ map[string]string) (Tool, error) {
 					if CWDStateFromContext(ctx) == nil || PlanMutexFromContext(ctx) == nil {
@@ -317,7 +313,6 @@ func TestHandoffRestoresSameRunAndFrozenConfig(t *testing.T) {
 			if starts != 1 || ends != 1 || !reflect.DeepEqual(indices, []int{0, 1}) || model.calls != 2 || tool.calls != 1 || server.credentials != 5 {
 				t.Fatalf("starts=%d ends=%d steps=%v models=%d tools=%d credentials=%d", starts, ends, indices, model.calls, tool.calls, server.credentials)
 			}
-			// A second copy of the handoff must only acknowledge it.
 			if err := resumed.Run(context.Background(), resume); err != nil {
 				t.Fatal(err)
 			}
@@ -347,7 +342,6 @@ func TestResumeWaitsForLiveOldLock(t *testing.T) {
 	if err := queue.Heartbeat(context.Background(), "new"); err != nil {
 		t.Fatal(err)
 	}
-	// P4's claimant registry check, rather than idle duration, prevents takeover.
 	if _, err := queue.SubmitRun(context.Background(), claim.Request); err != nil {
 		t.Fatal(err)
 	}

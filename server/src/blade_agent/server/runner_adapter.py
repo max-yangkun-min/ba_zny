@@ -34,9 +34,6 @@ class RunnerAdapter:
     async def _submit(self, request: RunnerRequest, *, owner: str | None = None,
                       expected_admission_log_seq: int | None = None) -> RunTicket:
         data = ChatInput.model_validate(request.input)
-        # Preserve the public known-busy rejection before registering an owner
-        # or delivering work. A terminal run can still hold its finalization lock;
-        # the Go queue owns the next run's lock and history-version admission.
         state = await self.state(request.session_id, branch_tip=data.branch_tip, include_pending=True)
         finishing = (data.start_reason != "manual-compaction"
                      and state.status in {"completed", "failed", "interrupted"})
@@ -79,7 +76,6 @@ class RunnerAdapter:
         return await wait_run_end(self.redis, ticket, self.history_path(ticket.session_id), timeout=timeout)
 
     async def answer(self, request: RunnerRequest, answer: dict[str, Any], *, owner: str | None = None) -> RunTicket:
-        # Go prepares the answer history; this adapter owns the subsequent delivery.
         result = await self.client.request("answer", {
             "session_id": request.session_id, "user_id": request.user_id,
             "answer": answer, "run_id": request.run_id or "",
@@ -132,8 +128,6 @@ class RunnerAdapter:
             if operation != "checkpoint":
                 raise
             from fastapi import HTTPException
-            # Internal responses can contain paths, SQL errors or callback
-            # details. Preserve the status, but expose only these public reasons.
             reasons = {
                 400: "回溯位置不存在或参数无效",
                 404: "找不到会话或回溯位置",

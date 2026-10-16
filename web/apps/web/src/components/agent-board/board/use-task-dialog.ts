@@ -29,7 +29,6 @@ import {
   taskScopeLabel,
 } from "./board-model"
 
-/** 看板任务的写操作。拖卡片换列和任务弹窗共用同一组 mutation。 */
 export function useBoardTaskMutations(projectId: string) {
   const queryClient = useQueryClient()
   const invalidateTasks = useCallback(
@@ -78,7 +77,6 @@ interface UseTaskDialogInput {
   onExternalDialogClose?: () => void
 }
 
-/** 任务详情 / 新建弹窗的全部状态与动作：表单、负责人、评论、确认完成、深链与外部驱动打开。 */
 export function useTaskDialog({
   projectId,
   isConversationBoard,
@@ -101,8 +99,6 @@ export function useTaskDialog({
   const [dialogState, setDialogState] = useState<TaskDialogState | null>(null)
   const [titleInput, setTitleInput] = useState("")
   const [descriptionInput, setDescriptionInput] = useState("")
-  // 对话自己的看板只有主人一个成员，服务端直接拒绝指派给人（400）。这里不能还
-  // 摆着一套走不通的成员选择——默认就是智能体，成员那一组也不列出来。
   const defaultAssigneeType: BoardAssigneeType = isConversationBoard ? "agent" : "user"
   const [assigneeType, setAssigneeType] = useState<BoardAssigneeType>(defaultAssigneeType)
   const [selectedHuman, setSelectedHuman] = useState("")
@@ -215,8 +211,6 @@ export function useTaskDialog({
 
   useEffect(() => {
     if (!initialTaskId || tasks.length === 0) {
-      // 只有 URL 驱动（有 routeBase）时才由 URL 决定关闭；否则弹层归点击管，
-      // 在这里强制关会把刚点开的卡片立刻关掉。
       if (routeBase && !initialTaskId && dialogState?.mode === "edit") {
         setDialogState(null)
       }
@@ -226,8 +220,6 @@ export function useTaskDialog({
     if (!task) return
     if (dialogState?.mode === "edit" && dialogState.task?.id === task.id) return
     if (!routeBase) {
-      // 无 routeBase 时这个卡片号是深链接给的一次性意图：认一次就够，否则用户
-      // 关掉弹层会被立刻重新打开。
       if (honoredInitialTaskRef.current === initialTaskId) return
       honoredInitialTaskRef.current = initialTaskId
     }
@@ -242,7 +234,6 @@ export function useTaskDialog({
     hydrateEditForm(task)
   }, [hydrateEditForm, navigate, routeBase])
 
-  // 外部驱动的 modal 弹层：任务树点任务节点时打开该任务详情弹层（复用同一套 UI）。
   useEffect(() => {
     if (externalDialogTaskId == null || tasks.length === 0) return
     const task = tasks.find((item) => item.id === externalDialogTaskId)
@@ -252,9 +243,6 @@ export function useTaskDialog({
   }, [externalDialogTaskId, tasks, dialogState, hydrateEditForm])
   useEffect(() => {
     if (!externalCreate || dialogState) return
-    // 等花名册到位再开表单。容器的默认负责人来自它自己的 default 配置，配置还没
-    // 到就开，selectedAgentId 会存成空字符串，而弹层已经开着不会再 reset，用户
-    // 只能自己去下拉里选那个唯一选项才能提交。
     if (isConversationBoard && assigneeOptions.every((item) => item.type !== "agent")) return
     openCreateDialog("todo")
   }, [assigneeOptions, externalCreate, dialogState, isConversationBoard, openCreateDialog])
@@ -270,9 +258,6 @@ export function useTaskDialog({
     }
   }, [navigate, routeBase, onExternalDialogClose])
 
-  // 「卡片后台对话」是要跳到那个会话去看的，弹层留在原地会把刚切过去的对话整个
-  // 盖住，用户以为点了没反应。跳转交给 Link，这里只负责让弹层退场；不能直接用
-  // closeTaskDetail，它在任务详情路由下会先跳回看板，多压一格历史。
   const dismissDialogForConversation = useCallback(() => {
     setDialogState(null)
     onExternalDialogClose?.()
@@ -336,7 +321,6 @@ export function useTaskDialog({
           assigneeType === "user"
             ? selectedHuman
             : (agentConfigs.find((item) => item.id === selectedAgentId)?.alias ?? ""),
-        // 用户名可能重名或改名，结构化 id 才是服务端认的那把钥匙。
         assignee_user_id: assigneeType === "user" ? (selectedAssigneeOption?.userId ?? null) : null,
         origin_session_id: externalCreate ? externalCreateOriginSessionId : currentSessionId,
         agent_config_id: assigneeType === "agent" && typeof selectedAgentId === "number" ? selectedAgentId : null,
@@ -353,8 +337,6 @@ export function useTaskDialog({
       payload: {
         title: trimmedTitle,
         description: descriptionInput.trim(),
-        // 编辑态状态只读、由智能体推进：用实时状态回写，避免编辑标题/描述时
-        // 用打开时捕获的旧 statusInput 把任务悄悄退回原泳道。改派给人仍重置为 todo。
         status: assigneeType === "user" ? "todo" : (activeTaskCurrent?.status ?? statusInput),
         assignee_type: assigneeType,
         assignee_name:
@@ -425,7 +407,6 @@ export function useTaskDialog({
     dialogState?.mode === "edit" &&
     activeTaskCurrent?.assignee_type === "agent" &&
     (activeTaskCurrent.status === "todo" || activeTaskCurrent.status === "running")
-  // 详情只读展示用任务的实时状态（智能体可能在后台推进），而非打开时捕获的 statusInput。
   const displayStatus = activeTaskCurrent?.status ?? activeStatus
 
   return {

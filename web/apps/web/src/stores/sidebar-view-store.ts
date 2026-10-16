@@ -22,7 +22,7 @@ export const useSidebarViewStore = create<{
   views: {},
   update: (userId, change) => {
     const view = { ...(get().views[userId] ?? readView(userId)), ...change }
-    try { localStorage.setItem(storageKey(userId), JSON.stringify(view)) } catch { /* Storage may be disabled. */ }
+    try { localStorage.setItem(storageKey(userId), JSON.stringify(view)) } catch {   }
     set({ views: { ...get().views, [userId]: view } })
   },
 }))

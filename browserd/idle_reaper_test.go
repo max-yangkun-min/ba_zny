@@ -27,7 +27,6 @@ func TestIdleReaperRecoversOwnedChromeAfterRestart(t *testing.T) {
 	now := time.Now()
 	idleSince := now.Add(-idleTimeout - time.Minute).UnixMilli()
 
-	// 外部进程没有归属记录：即便端口相同，也不能回收。
 	lastBusy.Store(idleSince)
 	idleReaperTick(now)
 	if err := proc.Signal(syscall.Signal(0)); err != nil {
@@ -35,7 +34,6 @@ func TestIdleReaperRecoversOwnedChromeAfterRestart(t *testing.T) {
 	}
 
 	writeChromePidFile(proc.Pid)
-	// 重启后的原有 Chrome 正被观看时，继续保留。
 	viewers.Store(1)
 	lastBusy.Store(idleSince)
 	idleReaperTick(now)

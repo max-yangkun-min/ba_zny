@@ -5,8 +5,6 @@ import asyncio
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-# See scripts/bench_auth_bridge.py and the issue #2435 design for the offline
-# cold-login/slow-auth comparison. Match the existing OAuth transport capacity.
 _AUTH_BRIDGE_CAPACITY = 20
 
 
@@ -24,8 +22,6 @@ class AuthBridgeAdmission:
         ):
             await self.app(scope, receive, send)
             return
-        # No await between checking and reserving: all requests use this app's
-        # event loop. Rejected callers never queue, verify or provision users.
         if self._in_flight >= self._capacity:
             await JSONResponse(
                 status_code=429,

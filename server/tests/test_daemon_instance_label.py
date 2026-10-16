@@ -79,7 +79,6 @@ class FakeRegistry:
         return None
 
     def is_online(self, daemon_id: str) -> bool:
-        # 多 worker 部署下本进程看不到 daemon worker 手里的连接。
         return False
 
     async def is_online_async(self, daemon_id: str) -> bool:
@@ -87,7 +86,6 @@ class FakeRegistry:
         return self.online
 
     async def online_ids_async(self, daemon_ids) -> dict[str, bool]:  # noqa: ANN001
-        # 列表走批量接口：一次问完，不逐台扇出。
         self.probed.extend(daemon_ids)
         self.batches += 1
         return {daemon_id: self.online for daemon_id in daemon_ids}

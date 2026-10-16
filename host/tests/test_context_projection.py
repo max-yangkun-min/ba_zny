@@ -147,8 +147,6 @@ def test_context_lifecycle_matrix_covers_tool_result_and_refresh(
     ]
     tip = _append_projection(store, initial.history_entries, None)
 
-    # The hook runs after a closed tool result; the next projection must not
-    # publish a duplicate while the contributor is unchanged.
     tool_id = store.append(
         {
             "kind": "tool_result",
@@ -187,8 +185,6 @@ def test_context_lifecycle_matrix_covers_tool_result_and_refresh(
     assert removed.projected[0].action == "removed"
     removed_tip = _append_projection(store, removed.history_entries, changed_tip)
 
-    # Repeated refresh/rebuild sees the tombstone as the visible state and
-    # emits no second removal.
     refreshed = projector.project(
         session_id="matrix",
         context_builder=ContextBuilder(store),
@@ -305,8 +301,6 @@ async def test_real_prompt_contributor_reports_source_changes(
     elif contributor == "skill-catalog":
         state["skills"] = []
     else:
-        # 只要会话有工作目录，这个原子就恒为 Present，构造不出 Absent。
-        # removed 转换由说明文件和技能目录两个用例覆盖。
         return
 
     removed_context = context_for(await assemble())
@@ -501,7 +495,6 @@ def test_projector_queries_visible_history_once_per_projection(tmp_path: Path) -
     )
 
     assert builder.calls == 1
-    # 原始分支历史每次投影也只读一次，与来源数量无关。
     assert builder.branch_calls == 1
 
 
@@ -626,8 +619,6 @@ def test_projector_rehydrates_only_from_visible_history_and_respects_branch_tip(
     )
     assert rehydrated.projected[0].reason == "rehydrated"
 
-    # 换个从未见过这个 session 的 projector（进程重启 / 另一个 worker 等价），
-    # 结论必须一样：恢复判定只来自历史，不来自进程内记忆。
     cold_projector = ContextProjector()
     cold = cold_projector.project(
         session_id="session-1",
@@ -732,7 +723,6 @@ async def test_rewind_reprojects_current_instruction_file_from_selected_branch(
     )
     rewound_tip = _append_projection(store, rewound_projection.history_entries, first_assistant)
 
-    # rewind 后只有沙盒说明真的换了版本，其余原子一律 retained。
     projected = {
         item.name: (item.action, item.reason)
         for item in rewound_projection.projected
@@ -757,8 +747,6 @@ async def test_rewind_reprojects_current_instruction_file_from_selected_branch(
 async def test_chat_orchestrator_opens_contexts_before_user_on_real_jsonl_chain(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, go_replay_baseline_binary: Path,
 ) -> None:
-    # Keep the ordering and trace assertions through real Python Context queries
-    # and the Go writer; the removed Python decision_trace callback is not used.
     from dataclasses import asdict
 
     registry = PromptRegistry()
@@ -790,14 +778,11 @@ async def test_chat_orchestrator_opens_contexts_before_user_on_real_jsonl_chain(
     engine = make_context_engine(tmp_path, manager, prompt_builder=prompt_builder)
     result = await run_go_context_turn(engine, go_replay_baseline_binary, "session-atomic", "hello", "done", monkeypatch)
     chain = manager.history_store("session-atomic").entries()
-    # 执行配置与系统查询各装配一次；Context 查询不再重复装配系统段落。
     assert system_render_count == 2
     assert [entry["kind"] for entry in chain] == ["context", "message", "message"]
     assert chain[1]["parent_id"] == chain[0]["id"]
     assert chain[2]["parent_id"] == chain[1]["id"]
     assert chain[2]["message"]["content"] == "done"
-    # Provider normalization merges adjacent user-role messages and omits
-    # _entry_id. Durable Context and user entries remain separate and ordered.
     assert [message["content"] for message in result["messages"]] == [
         "system", chain[0]["message"]["content"] + "\n\nhello",
     ]
@@ -1041,7 +1026,6 @@ async def test_retired_identities_are_tombstoned_once_then_stay_quiet(
     for entry in first.history_entries:
         tip = store.append(entry, branch_tip=tip)
 
-    # 再来一轮不能重复撤回。
     second = projector.project(
         session_id="legacy-session",
         context_builder=context_builder,

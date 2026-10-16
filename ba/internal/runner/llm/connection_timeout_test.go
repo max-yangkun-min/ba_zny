@@ -37,8 +37,6 @@ func TestTransportPolicyConnectionTimeoutDefaults(t *testing.T) {
 	}
 }
 
-// Accept and read ClientHello without sending a TLS response. Every connection
-// stays local, and request cancellation closes it without a network blackhole.
 func stalledTLSProvider(t *testing.T) (string, *atomic.Int32, <-chan struct{}) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -95,8 +93,6 @@ func TestTransportPolicyTLSHandshakeTimeoutRetries(t *testing.T) {
 			t.Parallel()
 			url, connections, _ := stalledTLSProvider(t)
 			client := New()
-			// Assert the production 10s policy above; scale only the transport
-			// phase here so four real retries fit inside a bounded local test.
 			client.HTTP.Transport.(*http.Transport).TLSHandshakeTimeout = 20 * time.Millisecond
 			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 			defer cancel()

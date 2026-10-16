@@ -35,9 +35,6 @@ export function sessionPluginLabel(plugin: Pick<SessionPlugin, "name" | "display
   return display || plugin.name
 }
 
-// Icons are immutable per (session, plugin, content token), so a small blob
-// cache avoids refetching them on every remount. Object URLs are deliberately
-// not cached: each mount owns and releases its own.
 const clientCaches = new WeakMap<BladeClient, Map<string, Promise<Blob | null>>>()
 const BLOB_CACHE_LIMIT = 64
 
@@ -54,7 +51,6 @@ function iconBlob(client: BladeClient, sessionId: string | null, name: string, t
     ? client.sessions.fetchSessionPluginIcon(sessionId, name)
     : client.plugins.fetchIcon(name)
   ).catch(() => {
-    // 失败不进缓存：网络抖动或插件刚准备好时，下次挂载应该能重试。
     blobCache?.delete(key)
     return null
   })
@@ -95,7 +91,6 @@ export function SessionPluginIcon({ client, sessionId, plugin, size = 20, shape 
   }
   return (
     <span className={frame} style={frameStyle} data-plugin-icon="image">
-      {/* Decorative: the plugin name next to it carries the meaning. */}
       <img src={url} alt="" aria-hidden className="h-full w-full object-cover" onError={() => setUrl(null)} />
     </span>
   )

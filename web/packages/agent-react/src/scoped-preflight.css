@@ -21,9 +21,7 @@
 @layer properties, theme, base, components, utilities, blade-chat-overrides;
 
 @layer base {
-  /* preflight 是在 html 上设 line-height 的，组件内所有排版都按它算。不补这一条，
-   * 行距会退回浏览器的 normal（约 1.2），整个聊天区比 Shadow DOM 版挤一圈。
-   * 字体不跟着设：让组件继承宿主的字体，和"宿主自己装了 Tailwind"那条路径一致。 */
+
   .blade-chat {
     line-height: 1.5;
   }

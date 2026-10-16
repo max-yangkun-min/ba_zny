@@ -35,7 +35,6 @@ function renderWithError(error: unknown) {
 beforeEach(() => {
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
   reloadSpy.mockClear()
-  // React 会把捕获到的错误打到 console.error，测试里静音
   vi.spyOn(console, "error").mockImplementation(() => {})
 })
 

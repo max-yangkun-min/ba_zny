@@ -79,8 +79,6 @@ func TestRunnerFinalizationGuardCoversEffectsTransaction(t *testing.T) {
 					if err := apply(ctx, tx, job, out); err != nil {
 						return err
 					}
-					// The real source check and SQL effects have finished. An
-					// ApplyTx-local defer would release too soon at this boundary.
 					close(reached)
 					select {
 					case <-release:
@@ -188,8 +186,6 @@ func TestRunnerFinalizationBusyGuardDefersSavedEffects(t *testing.T) {
 			if err := f.Process(ctx, "s1", "r1"); !errors.Is(err, consumer.ErrFinalizationDeferred) {
 				t.Fatalf("busy guard must defer saved effects: %v", err)
 			}
-			// The effects attempt has released its SQL locks despite the busy
-			// history owner, so event consumption cannot form a lock-order cycle.
 			if err := f.Consumer.Consume(ctx, "s1"); err != nil {
 				t.Fatal(err)
 			}
@@ -211,8 +207,6 @@ func TestRunnerFinalizationBusyGuardDefersSavedEffects(t *testing.T) {
 	}
 }
 
-// The driver barrier delays the actual rollback, not the application callback.
-// database/sql has already marked the transaction done when this is reached.
 type finalizationRollbackBarrier struct {
 	entered chan struct{}
 	release chan struct{}
@@ -292,8 +286,6 @@ func TestRunnerFinalizationGuardWaitsForCancelledDriverRollback(t *testing.T) {
 				}
 				cancel()
 				<-barrier.entered
-				// Prove the ordinary deferred Rollback cannot await the driver:
-				// the context watcher won, but has not rolled back any SQL yet.
 				if err := tx.Rollback(); !errors.Is(err, sql.ErrTxDone) {
 					return fmt.Errorf("rollback during driver barrier: %w", err)
 				}
@@ -309,8 +301,6 @@ func TestRunnerFinalizationGuardWaitsForCancelledDriverRollback(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("did not enter cancelled driver rollback")
 			}
-			// The barrier makes rollback indefinitely incomplete. A bounded
-			// negative wait detects Process incorrectly finishing cleanup early.
 			select {
 			case err := <-done:
 				release()

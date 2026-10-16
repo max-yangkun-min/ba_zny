@@ -150,7 +150,6 @@ function isKeyboardComposing(event: KeyboardEvent) {
   return event.isComposing || (event as KeyboardEvent & { keyCode?: number }).keyCode === 229
 }
 
-/** 除正文和附件外随首条消息一起发出的内容；包括插件、技能及主题资产引用。 */
 export interface HomeSendExtras {
   refs?: import("@blade-hq/agent-client").MessageRef[]
   topicAssetRefs?: TopicAssetRef[]
@@ -203,7 +202,6 @@ export function HomeInput({
       : reasoningLevels[0] || "")
   const { data: skillStats, loading: skillStatsLoading, error: skillStatsError } =
     useGlobalSkillStats()
-  // 仅在成功连接技能商店后才在输入区展示提示，未登录时不占位。
   const skillStoreConnected =
     !skillStatsLoading && !skillStatsError && skillStats.remote_connected
   const pendingPlugins = usePendingConnectorsStore((state) => state.pendingPlugins)
@@ -285,7 +283,6 @@ export function HomeInput({
         gapcursor: false,
         heading: false,
         horizontalRule: false,
-        // 输入框是纯文本输入区，关掉自动识别链接，避免点击输入的网址直接跳转
         link: false,
         listItem: false,
         orderedList: false,
@@ -392,7 +389,6 @@ export function HomeInput({
         suggestion: {
           char: "/",
           pluginKey: skillMentionSuggestionKey,
-          // 首页没有会话：空查询列本机可用技能，有查询词才搜 Blade Hub。
           items: ({ query }) =>
             getSlashSuggestions(query, {
               client,
@@ -499,7 +495,6 @@ export function HomeInput({
           const state = getEditorState()
           const editorState = editorRef.current?.view.state
 
-          // 补全菜单开着时，方向键和回车归菜单，不走历史导航和发送。
           if (
             editorState &&
             [skillMentionSuggestionKey, fileMentionSuggestionKey].some(
@@ -642,20 +637,9 @@ export function HomeInput({
     onInsertionConsumed?.()
   }, [editor, insertion, onInsertionConsumed])
 
-  // `?kb=<id>` 预填：blade-os「用智能助手问这个」会带着库 id 跳过来，输入框开门就
-  // 摆好「@库名」药丸。只有带参数时才拉列表；列表里没有就强制刷新一次（可能是刚
-  // 建/刚分享的库还在一分钟缓存外），再没有就放弃。按参数值记账，参数变了会重来。
-  // 必须放在上面「受控 value 同步」effect 之后：同一轮 commit 里先插药丸再跑同步，
-  // 同步看到的还是旧的空 value，会把刚插的药丸清掉。
   const search = useSearch()
 
 
-  // `?skill=<id>` 预填：技能页点"去使用/安装并使用"跳过来，开门就摆好「/技能名」
-  // 药丸。展示名和 installed 从 URL 带过来（列表页已经有，再发请求反而拿不到
-  // 远程技能的 display_name）；技能页只有能力中心技能，local 恒为 false，
-  // 未安装的发送时会自动生成"先安装"指令。药丸必须插在位置 0——发送时只认
-  // 开头的技能药丸。
-  // 同样必须放在「受控 value 同步」effect 之后，避免后续受控输入覆盖。
   const skillParam = new URLSearchParams(search).get("skill")
   const skillPrefillStateRef = useRef<{ param: string; done: boolean } | null>(null)
   useEffect(() => {
@@ -686,7 +670,6 @@ export function HomeInput({
       .run()
   }, [editor, skillParam, search])
 
-  // ASR 语音输入
   const viteEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {}
   const asrEnabled = useRuntimeFeaturesStore((s) => s.asrEnabled)
   const setPendingPlugins = usePendingConnectorsStore((state) => state.setPendingPlugins)
@@ -719,8 +702,6 @@ export function HomeInput({
     if (topicAssetRefs.some((ref) => ref.topic_id !== topicId)) { toast.error("引用来自其他主题，请移除后重新选择"); return }
     const text = rawText.trim()
 
-    // 模型目录没到之前不发（拿不到用户选的模型，#661）。发送按钮此时是禁用的，
-    // 但回车不经过按钮：不提示就是静默吞掉（#3103）。判定与会话输入框共用，草稿原样保留。
     const modelGate = gateSendWhileModelLoading(isModelLoading, Boolean(text) || attachments.length > 0)
     if (modelGate.blocked) {
       if (modelGate.hint) toast.info(modelGate.hint)
@@ -750,8 +731,6 @@ export function HomeInput({
       )
       if (outcome?.status === "discarded") return
       if (outcome?.status === "deferred") {
-        // 缺必填配置、用户还没填完：首条消息没有发出。输入、附件、已建好的会话都留着，
-        // 用户处理完待选项可以直接再点发送，不会再建一个会话。
         toast.info("先完成待选插件的配置，再发送")
         return
       }
@@ -778,9 +757,6 @@ export function HomeInput({
           className={`home-input-card flex w-full flex-col gap-3 rounded-[18px] border bg-background px-4 py-3 transition-[box-shadow,border-color] duration-300 ${
             isRecording
               ? "border-[hsl(var(--swf-success))]!"
-              // 全站阴影只给浮层，这里是唯一例外——常驻一圈浅蓝软光，聚焦时更明显，
-              // 见 DESIGN.md 判据二。跟 ChatInput.tsx 同一个约定，只用在这一个
-              // 容器，不要照抄到别处。
               : isEditorFocused
                 ? "border-[hsl(213_94%_60%/0.55)] shadow-[0_0_0_3px_hsl(213_94%_60%/0.16),0_8px_24px_-6px_hsl(213_94%_60%/0.3)]"
                 : "border-[hsl(213_94%_60%/0.28)] shadow-[0_0_0_2px_hsl(213_94%_60%/0.08),0_4px_14px_-6px_hsl(213_94%_60%/0.16)]"
@@ -941,7 +917,6 @@ export function HomeInput({
                         />
                       ) : null}
                       <div className="flex items-center gap-2 px-3 py-2">
-                        {/* shrink-0：ModelSelector 较宽时 flex 会把图标压成小点。 */}
                         <Sparkles size={14} className="shrink-0" aria-hidden="true" />
                         <span className="shrink-0">模型</span>
                         <ModelSelector
@@ -969,8 +944,6 @@ export function HomeInput({
               }}
               pendingPlugins={pendingPlugins}
               onPendingPluginsChange={setPendingPlugins}
-              // 软件工厂会先建项目并启动任务，没有"配置完再发首条消息"的位置：
-              // 与其静默丢掉待选项，不如在这里说清楚它这次用不上。
               pendingPluginsDisabledReason={
                 isAppDevMode ? "软件工厂会先启动项目，本次用不了待选插件" : null
               }
@@ -1025,11 +998,6 @@ export function HomeInput({
           </div>
 
           <div className="flex items-center gap-2">
-            {/* 跟 ChatInput.tsx 同一个产品行为：空着是麦克风、有内容是发送，
-                两个组件各自维护一份 UI，这里也要跟着改，不然只改一边下次又漏。
-
-                语音未配置时完全不渲染这个槽位：不留禁用图标、不留斜线、不留点击提示。
-                配置问题该由部署消化，不该让用户点一下才知道自己不能用。 */}
             {asrEnabled && (isRecording || !(editorText.trim() || attachments.length > 0)) ? (
               <button
                 type="button"

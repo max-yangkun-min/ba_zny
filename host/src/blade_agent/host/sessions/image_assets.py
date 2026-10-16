@@ -90,7 +90,6 @@ def _encode_image(raw: bytes, edge: int, budget: int) -> tuple[bytes, str, int, 
             ):
                 for quality in (85, 70, 55):
                     buffer = io.BytesIO()
-                    # Retain full color resolution for small UI text.
                     image.convert("RGB").save(
                         buffer, format="JPEG", quality=quality, subsampling=0
                     )
@@ -111,7 +110,6 @@ class ImageAssetStore:
 
     def _path(self, name: str) -> Path:
         path = self.root / name
-        # Resource references never select arbitrary filesystem paths.
         if self.root.is_symlink() or path.is_symlink():
             raise ValueError("图片资源路径无效")
         return path
@@ -149,7 +147,6 @@ class ImageAssetStore:
         with _key_locks[int(asset[:2], 16) % len(_key_locks)]:
             path = self._path(asset)
             if not path.exists():
-                # Validate before publishing new input; migration preserves original bytes.
                 with Image.open(io.BytesIO(raw)) as image:
                     image.verify()
                 atomic_write(path, raw)
@@ -218,7 +215,6 @@ class ImageAssetStore:
         if match[1] != self.session_id:
             raise ValueError("图片不属于当前会话")
         asset = match[2]
-        # Check resource availability before cache access, including after session deletion.
         if not self._path(asset).is_file():
             raise FileNotFoundError("历史图片不存在")
         key = (str(self.root.resolve()), asset)
@@ -389,8 +385,6 @@ def expose_user_images(message: dict[str, Any]) -> None:
                 in {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
             )
         )
-        # Old attachments were injected in this order. Only recover the mapping
-        # when all image attachments are accounted for; never guess a missing one.
         if len(paths) == len(images):
             for part, path in zip(images, paths, strict=True):
                 part["image_url"].setdefault("source_path", path)

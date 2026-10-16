@@ -24,9 +24,7 @@ interface Props {
   sessionId: string
   reasoning?: string
   hideAskUserQuestions?: boolean
-  /** 初始展开(工作流步骤卡默认摊开,老 #1841 体验);等待回答仍强制展开。 */
   defaultExpanded?: boolean
-  /** 自定义卡头描述渲染(工作流用它把 {{ref}} 画成引用胶囊)。 */
   renderDescription?: (description: string) => ReactNode
 }
 
@@ -263,7 +261,6 @@ export function AgentLoopBlock({
               className="flex min-w-0 flex-1 items-center gap-2 text-left focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
             >
               <span className="min-w-0 flex items-center gap-2">
-                {/* 终态图标随状态走:失败/取消不能顶着绿勾报成功 */}
                 {status === "error" ? (
                   <X size={14} className={cn("shrink-0", cardStyles.iconClass)} />
                 ) : status === "cancelled" ? (
@@ -500,10 +497,6 @@ function ChildText({
   return (
     <div className="pl-8 text-[12px] leading-6 text-[hsl(var(--foreground))]">
       <MarkdownContent
-        // 同 AssistantTurnBlock.tsx 的 AssistantText：只有真的还在实时接收
-        // 内容时才用 streaming 模式，已结束的子 Agent 回复走 static 一次性
-        // 解析，避免"疑似正在长成表格"的尾部段落因为没有更多块跟上而永久
-        // 隐藏。
         mode={isStreaming ? "streaming" : "static"}
         sessionId={sessionId}
         className="prose prose-sm prose-invert inline max-w-none [&_li>p]:inline [&_p]:mb-2 [&_p:last-child]:mb-0 [&_p:last-child]:inline"

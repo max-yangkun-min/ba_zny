@@ -421,8 +421,6 @@ class MemoryService:
             try:
                 self._client.delete(str(row["mem0_id"]))
             except Exception as exc:
-                # 向量库删不掉不该拦住用户删记忆：召回只认本地库里还活着的行，
-                # 向量残留检索不到，而报错会让用户点了删除毫无反应。
                 logger.warning("mem0 delete failed, dropping local memory anyway: %s", exc)
         return self._store.delete(memory_id, user_id=user_id)
 

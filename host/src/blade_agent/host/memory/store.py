@@ -33,7 +33,6 @@ class _Sentinel:
 
 _UNSET = _Sentinel()
 
-# 单条记忆内容的长度上限。写入侧（记忆管理智能体、REST 接口）和记忆页都按这个值校验。
 MEMORY_CONTENT_MAX_LENGTH = 1000
 
 _MEMORY_REQUEST_KEYWORDS = re.compile(
@@ -95,10 +94,6 @@ def _row_to_dict(row: Any) -> dict[str, Any]:
         "superseded_by": row[16],
         "write_reason": row[17],
     }
-    # _all_columns_effective() 额外带的第 19 列：共享行本身（作者视角）的原始
-    # disabled，供 API 层区分"我没订阅"和"作者已经禁用了"——后者不该再让非
-    # 所有者看到一个点了也没用的启停按钮（见 #1677 review）。_ALL_COLUMNS 没
-    # 这一列时（len(row) == 18）就没有这个 key，调用方按 owner-only 场景处理。
     if len(row) > 18:
         d["base_disabled"] = row[18]
     return d
@@ -195,16 +190,11 @@ class MemoryStore:
         self._db_path = db_path
         self._lock = threading.Lock()
         if conn is not None:
-            # 兼容旧测试直接摸 store._conn/_lock 做原始 SQL 断言：StaticPool 的
-            # creator 每次都返回同一个 conn 对象，跟 ORM session 操作的是同一条
-            # 连接/同一份事务状态，二者读写一致。
             self._conn = conn
             self._sessionmaker = db.sessionmaker_for_connection(conn)
         else:
             self._sessionmaker = db.get_sessionmaker(db_path)
 
-
-    # ------------------------------------------------------------------
 
     def add(
         self,
@@ -394,11 +384,6 @@ class MemoryStore:
         with self._lock, self._sessionmaker() as s:
             skill_memories: list[dict[str, Any]] = []
             if skill_name:
-                # skill_comment 是共享桶：记忆页允许任何人为自己启停别人写的技能
-                # 备注，注入这边得跟上，否则"启用"了却从没真正生效——这里放宽到
-                # 也看 skill_comment scope 的行，谁写的都可能匹配；真正"对我是否
-                # 生效"交给 effective_disabled 判断（别人写的默认对我禁用，除非
-                # 我 opt-in 过），不会变成不请自来地把所有人的技能备注都注入。
                 skill_user_condition = sa.or_(user_condition, MemoryRow.scope == "skill_comment")
                 skill_memories = self._query_with_score(
                     s,
@@ -532,9 +517,6 @@ class MemoryStore:
             s.commit()
             return db.rowcount(result) > 0
 
-    # ------------------------------------------------------------------
-    # CRUD for user-facing management
-    # ------------------------------------------------------------------
 
     def get(self, id: int, *, user_id: str | None) -> dict[str, Any] | None:
         """Get a single memory by id, scoped to user_id."""
@@ -747,8 +729,6 @@ class MemoryStore:
                 MemoryRow.user_id.is_(None) if user_id is None else MemoryRow.user_id == user_id
             )
             if shared_scopes:
-                # 角色记忆和技能记忆是公共的：谁写的都会被召回，那就得谁都能查看。
-                # 否则用户在对话里看到「参考了历史经验」，点进记忆页却是 0 条。
                 own_rows = sa.or_(own_rows, MemoryRow.scope.in_(tuple(shared_scopes)))
             conditions.append(own_rows)
         if not isinstance(skill_name, _Sentinel):

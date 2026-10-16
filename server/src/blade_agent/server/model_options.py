@@ -46,8 +46,6 @@ def build_model_options(
     modalities_by_id = input_modalities_by_id or {}
     options: list[ModelOption] = []
     for model_id in model_ids:
-        # 缺少能力字段时兼容旧服务并默认文本；显式空数组则表示没有
-        # 输入能力，不能再被伪装成文本模型。
         modalities = (
             list(modalities_by_id[model_id])
             if model_id in modalities_by_id

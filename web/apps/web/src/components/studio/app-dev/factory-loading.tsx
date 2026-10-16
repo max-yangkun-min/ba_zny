@@ -1,6 +1,5 @@
 import { CalendarClock } from "lucide-react"
 
-// 软件工厂首页各区块的加载骨架：数据回来之前不能渲染成「还没有项目 / 模板」空态。
 
 export function FactoryRecentProjectsLoading() {
   return (

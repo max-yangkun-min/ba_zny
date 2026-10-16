@@ -23,7 +23,6 @@ export interface LoginResult {
   user?: { id?: string; username?: string; display_name?: string }
 }
 
-/** 回调页 postMessage 的消息契约（对齐后端 _completion_page）。 */
 interface AuthCallbackMessage {
   type: "blade-agent:sdk-auth"
   version: number
@@ -41,7 +40,6 @@ function isAuthCallbackMessage(value: unknown): value is AuthCallbackMessage {
   )
 }
 
-/** 后端下发的是错误码，直接抛给用户看不懂；这里翻成能照着做的话。 */
 const AUTH_ERROR_HINTS: Record<string, string> = {
   pat_unavailable: "没能为你准备访问凭据。请退出后重新登录 Blade 再试一次；若仍然失败，请联系管理员。",
 }
@@ -74,7 +72,6 @@ export function writeStoredToken(baseUrl: string, token: string | null, mode: To
       localStorage.removeItem(storageKeyFor(baseUrl))
     }
   } catch {
-    // 隐私模式等场景写入失败时静默降级为内存态
   }
 }
 
@@ -119,8 +116,6 @@ export async function loginWithPopup(
     let settled = false
     let closeTimer: ReturnType<typeof globalThis.setTimeout> | undefined
 
-    // 收到合法回调之后弹窗是由回调页和 SDK 自己关掉的，不能再当成「用户放弃」，
-    // 否则换取令牌的请求稍慢一点就会被误判成失败。
     const stopCloseWatch = () => {
       globalThis.clearInterval(closeWatcher)
       if (closeTimer !== undefined) globalThis.clearTimeout(closeTimer)
@@ -139,20 +134,16 @@ export async function loginWithPopup(
     }
 
     const onMessage = (event: MessageEvent) => {
-      // 回调页部署在后端域名下，只信任来自后端 origin、且 state 匹配的消息
       if (event.origin !== expectedOrigin) return
       if (event.source !== popup) return
       if (!isAuthCallbackMessage(event.data)) return
       if (event.data.state !== state) return
       const message = event.data
       stopCloseWatch()
-      // 失败时不要关窗：授权页在那一屏上写了失败原因和下一步怎么做，关掉之后
-      // 用户手里只剩一个错误码。成功和取消照旧关掉。
       const closePopup = () => {
         try {
           popup.close()
         } catch {
-          // 跨域限制下 close 可能失败，忽略
         }
       }
       if (message.status === "denied") {
@@ -165,7 +156,6 @@ export async function loginWithPopup(
         return
       }
       closePopup()
-      // code 一次性、5 分钟有效；连同 state 与 client_origin 一起换取 PAT
       client
         .json<{
           access_token: string
@@ -187,7 +177,6 @@ export async function loginWithPopup(
 
     const closeWatcher = globalThis.setInterval(() => {
       if (!popup.closed || settled || closeTimer !== undefined) return
-      // 回调消息可能仍在路上，稍等一拍再判定为用户关窗
       closeTimer = globalThis.setTimeout(() => {
         settle(() => reject(new Error("登录窗口已关闭，未完成授权。")))
       }, 400)
@@ -198,7 +187,6 @@ export async function loginWithPopup(
     }, timeoutMs)
 
     window.addEventListener("message", onMessage)
-    // 先装监听器再导航，避免本地/沙盒自动授权过快返回时丢失回调消息。
     popup.location.replace(authorizeUrl.toString())
   })
 }

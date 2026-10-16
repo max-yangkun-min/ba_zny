@@ -23,7 +23,6 @@ func TestBSSRestoresRequestedPathAfterLoginProfile(t *testing.T) {
 	if strings.Contains(prefix, bin) || strings.Contains(prefix, "not-in-argv") || len(env) != 2 {
 		t.Fatal("environment leaked to command or caller map was changed")
 	}
-	// Simulate the observed /etc/profile PATH reset before the command body.
 	command := exec.Command("/bin/sh", "-c", "PATH=/usr/bin:/bin; "+prefix+`test -z "${BLADE_INTERNAL_EXEC_PATH+x}" && bss-path-audit`)
 	command.Env = os.Environ()
 	for key, value := range callEnv {

@@ -53,8 +53,6 @@ export function ModelSelector({
   const { models, defaultModel, isLoading, isFetching, refresh } = useModelCatalog()
   const [isOpen, setIsOpen] = useState(false)
   const [query, setQuery] = useState("")
-  // 窄屏（<768px）下候选列表不跟随触发器，而是铺满视口底部（左右、底部各留 8px）。
-  // 打开时判定一次，用一个贴着视口底边的虚拟锚点让弹层向上展开并与锚点同宽。
   const [mobileAnchor, setMobileAnchor] = useState<{
     current: { getBoundingClientRect: () => DOMRect }
   } | null>(null)
@@ -112,7 +110,6 @@ export function ModelSelector({
         {isLoading ? (
           <Loader2 size={14} className="animate-spin" aria-hidden="true" />
         ) : compact ? null : (
-          // compact 用于「+」菜单的「模型」行，行首已有图标，触发器内不再重复。
           <Sparkles size={14} aria-hidden="true" />
         )}
         <span
@@ -133,8 +130,6 @@ export function ModelSelector({
     <div className={`relative min-w-0 ${compact ? "ml-auto" : ""}`}>
       <Popover open={isOpen} onOpenChange={handleOpenChange}>
         {mobileAnchor ? <PopoverAnchor virtualRef={mobileAnchor} /> : null}
-        {/* w-full：button 的宽度按 fit-content 算，下限是 min-content，父容器的 min-w-0 压不住它，
-            长模型名会把整个触发器顶出「+」菜单。显式 100% 才会退回父容器宽度让文字截断。 */}
         <PopoverTrigger asChild>
           <button
             type="button"
@@ -143,7 +138,6 @@ export function ModelSelector({
             title={selectorTitle}
           >
             {compact ? null : <Sparkles size={14} aria-hidden="true" />}
-            {/* compact 不设 max-w：让模型名吃满「模型」标签右侧的整段空间，短名自然收缩、长名截断。 */}
             <span
               className={`min-w-0 truncate whitespace-nowrap text-xs ${compact ? "" : "max-w-[180px]"}`}
             >
@@ -162,8 +156,6 @@ export function ModelSelector({
           </button>
         </PopoverTrigger>
 
-        {/* 首选方向由 placement 决定，空间不够时 Radix 自动翻到另一侧；列表最高 220px，
-            且不超过所在一侧的可用高度减去筛选区（49px）。打开时不抢焦点，保持焦点在触发器上。 */}
         <PopoverContent
           side={mobileAnchor ? "top" : placement}
           align={mobileAnchor ? "start" : compact ? "end" : "start"}

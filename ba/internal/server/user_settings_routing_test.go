@@ -39,17 +39,11 @@ func TestUserSettingsRoutesDispatchThroughTheRouter(t *testing.T) {
 		"preferences batch": {http.MethodGet, "/api/user/preferences", "preferences|", http.StatusOK},
 		"preference read":   {http.MethodGet, "/api/user/preferences/preferred_model", "preference|preferred_model", http.StatusOK},
 		"preference write":  {http.MethodPut, "/api/user/preferences/ui.hide_todo", "preference|ui.hide_todo", http.StatusOK},
-		// The key with a literal dot is a distinct route, not the generic
-		// preference route: its value is normalized on both read and write.
 		"persistent default read":  {http.MethodGet, persistentDefaultPath, "persistent|", http.StatusOK},
 		"persistent default write": {http.MethodPut, persistentDefaultPath, "persistent|", http.StatusOK},
 		"bucket list":              {http.MethodGet, "/api/user/env-buckets", "list|", http.StatusOK},
 		"named bucket":             {http.MethodPut, "/api/user/env-buckets/global", "bucket|global", http.StatusOK},
-		// A skill id may contain a slash, so the bucket name is a catch-all.
 		"nested bucket name": {http.MethodGet, "/api/user/env-buckets/org/skill", "bucket|org/skill", http.StatusOK},
-		// Python routes the trailing-slash spelling to its {bucket:path} route
-		// with an empty name; the collection route carries the write methods in
-		// nginx so these two do not fall through to the removed Python handler.
 		"empty bucket name write":  {http.MethodPut, "/api/user/env-buckets/", "bucket|", http.StatusOK},
 		"empty bucket name delete": {http.MethodDelete, "/api/user/env-buckets/", "bucket|", http.StatusOK},
 	} {

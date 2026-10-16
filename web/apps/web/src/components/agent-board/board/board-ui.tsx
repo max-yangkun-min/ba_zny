@@ -7,8 +7,6 @@ export function EmptyTaskGuidance({
   neutral = false,
 }: {
   compact?: boolean
-  // 普通对话不是软件项目，"看板开发""提交变更"这些引导在合同审阅、公文撰写里
-  // 是无关指令。
   neutral?: boolean
 }) {
   return (

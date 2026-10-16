@@ -194,7 +194,6 @@ function PlanOptimizationSection({ plan }: { plan: PlanOptimization }) {
 
       {isOpen && (
         <div className="mt-4 space-y-4">
-          {/* Problems */}
           <div className="space-y-3">
             <div className="flex items-center gap-2 text-sm font-medium">
               <AlertCircle className="h-4 w-4 text-orange-500" />
@@ -222,7 +221,6 @@ function PlanOptimizationSection({ plan }: { plan: PlanOptimization }) {
 
           <div className="border-t border-[hsl(var(--border))]" />
 
-          {/* Improvements */}
           <div className="space-y-3">
             <div className="flex items-center gap-2 text-sm font-medium">
               <Lightbulb className="h-4 w-4 text-sky-500" />
@@ -253,7 +251,6 @@ function PlanOptimizationSection({ plan }: { plan: PlanOptimization }) {
 
           <div className="border-t border-[hsl(var(--border))]" />
 
-          {/* Before/After Comparison */}
           <div className="space-y-3">
             <div className="flex items-center gap-2 text-sm font-medium">
               <ArrowRight className="h-4 w-4 text-purple-500" />
@@ -297,7 +294,6 @@ export function ReflectionOptimizationCard({ card }: CardComponentProps) {
         </h3>
       </div>
       <div className="space-y-6 px-6 pb-6 pt-4">
-        {/* Plan optimization details */}
         <div className="space-y-3">
           {plans.map((plan, idx) => (
             <PlanOptimizationSection key={idx} plan={plan} />
@@ -306,11 +302,9 @@ export function ReflectionOptimizationCard({ card }: CardComponentProps) {
 
         <div className="my-6 border-t border-[hsl(var(--border))]" />
 
-        {/* Reflection Summary */}
         <div className="space-y-4">
           <div className="text-base font-semibold">反思总结</div>
 
-          {/* Key Findings */}
           <div className="space-y-2">
             <div className="text-sm font-medium text-[hsl(var(--muted-foreground))]">
               关键发现
@@ -327,7 +321,6 @@ export function ReflectionOptimizationCard({ card }: CardComponentProps) {
             </ul>
           </div>
 
-          {/* Optimization Strategy */}
           <div className="space-y-2">
             <div className="text-sm font-medium text-[hsl(var(--muted-foreground))]">
               优化策略
@@ -337,7 +330,6 @@ export function ReflectionOptimizationCard({ card }: CardComponentProps) {
             </div>
           </div>
 
-          {/* Next Steps */}
           <div className="space-y-2">
             <div className="text-sm font-medium text-[hsl(var(--muted-foreground))]">
               后续步骤

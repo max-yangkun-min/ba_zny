@@ -995,7 +995,6 @@ async def install_app_cli(
         work = asyncio.get_running_loop().run_in_executor(None, install)
 
         def finish(completed: asyncio.Future[AppCliAttachment]) -> None:
-            # A disconnected caller must not unlock an installation still writing.
             lock.release()
             if not completed.cancelled():
                 completed.exception()

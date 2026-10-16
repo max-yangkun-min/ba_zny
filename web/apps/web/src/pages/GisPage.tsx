@@ -17,7 +17,6 @@ type GisRouteBridgeProps = {
 
 type RouteState = "loading" | "ready" | "missing"
 
-/** 新建一个 GIS 会话并切过去（替代旧 session-store.createSession）。 */
 async function createGisSession(intent: string): Promise<string> {
   const { session_id } = await sessionsApi.createSession(intent)
   const now = new Date().toISOString()
@@ -108,14 +107,12 @@ function GisRouteBridge({ sessionId }: GisRouteBridgeProps) {
         return
       }
 
-      // 已加载的列表页或详情里有这个会话就直接用；否则读一次详情（不再拉全量会话列表）。
       let hasSession = findCachedSession(sessionId) !== undefined
 
       if (!hasSession) {
         try {
           const session = await fetchSessionDetail(sessionId)
           if (!cancelled) {
-            // 服务端读到的既有会话：不是新建，历史要正常加载并显示加载态
             registerCreatedSession(session, undefined, { fresh: false })
             hasSession = true
           }

@@ -43,7 +43,6 @@ async def wait_until(predicate, timeout_s=5.0):
     return True
 
 
-# 归属判定是 async（#2785：查库那一下不能压在事件循环上），替身也必须是 async。
 async def _owned_locally(_session_id: str) -> tuple[bool, str | None]:
     return True, None
 
@@ -442,7 +441,6 @@ async def test_chat_send_keeps_context_prompt_when_file_export_is_unavailable(
     assert written_contexts == []
     call = engine.chat_calls[0]
     assert call["display_message"] == "当前页面是什么？"
-    # 应用状态不再拼进用户消息：原话保持原样，状态走 app_runtime_note。
     assert call["message"] == "当前页面是什么？"
     note = str(call["app_runtime_note"])
     assert "<app_context>" in note
@@ -754,7 +752,6 @@ async def test_busy_chat_rejects_model_override_without_mutating_session(
         running.cancel()
 
     assert engine._session.model == "old-model"
-    # 拒绝只走 ack：另发 system:error 会把正常运行的会话标成 failed。
     assert response == {"status": "error", "message": "当前回复尚未结束，请稍后再发送"}
     assert not [data for event, data in emitted if event == "system:error"]
     assert not any(event == "session:updated" for event, _ in emitted)
@@ -1103,16 +1100,12 @@ async def test_chat_append_when_idle_starts_the_queued_message(
     assert ack["status"] == "ok"
     assert [item["content"] for item in ack["items"]] == ["补充说明"]
 
-    # 队列调度是异步的：等它领取并把这一轮跑完。断言只看可观察结果——这一条是否
-    # 真的跑了一轮、队列是否已经空掉，而不是去抓运行中途的 bg 条目。
     assert await wait_until(lambda: bool(engine.chat_calls))
     assert [call["message"] for call in engine.chat_calls] == ["补充说明"]
     assert await wait_until(lambda: not background_sessions)
-    # 已开始的条目退出队列视图，只出现在聊天记录里。
     assert queue_service.snapshot("session01").items == []
     assert not any(event == "system:error" for event, _ in emitted)
 
-    # 同一条消息用同一请求标识重发不会产生第二条。
     await call({"session_id": "session01", "message": "补充说明", "client_request_id": "req-1"})
     await call({"session_id": "session01", "message": "补充说明", "client_request_id": "req-1"})
     await wait_until(lambda: not background_sessions)
@@ -1199,7 +1192,6 @@ async def test_chat_append_with_active_chat_queues_pending_message(
     assert [
         (item.content, item.status) for item in queue_service.snapshot("session01").items
     ] == [("补充说明", "pending")]
-    # 广播给会话订阅者的权威快照里也带着这条等待消息。
     assert any(
         event == "chat:queue:updated" and data["items"] for event, data in emitted
     )
@@ -1256,7 +1248,6 @@ async def test_chat_send_while_running_queues_when_the_client_opts_in(
         monkeypatch, background_sessions={"session01": running}
     )
     queue_service = deps_module.get_session_message_queue()
-    # bg 里必须是会推进队列的那一类运行（chat:send 生命周期登记 active chat run）。
     register_active_chat_run("session01", "run_test")
 
     response = await sio.handlers["/"]["chat:send"](
@@ -1272,7 +1263,6 @@ async def test_chat_send_while_running_queues_when_the_client_opts_in(
 
     assert isinstance(response, dict)
     assert response["status"] == "queued"
-    # 服务端一并告知判定时的权威运行状态，客户端据此对齐流式标记。
     assert response["running"] is True
     assert [(item["content"], item["status"]) for item in response["items"]] == [
         ("补充说明", "pending")
@@ -1306,7 +1296,6 @@ async def test_chat_send_while_engine_owned_run_is_active_is_refused(
     assert response == {"status": "error", "message": "当前回复尚未结束，请稍后再发送"}
     assert queue_service.snapshot("session01").items == []
     assert engine.chat_calls == []
-    # 拒绝只走 ack：system:error 会被客户端当成整轮失败，把正常会话标成 failed。
     assert not [data for event, data in emitted if event == "system:error"]
 
 
@@ -1473,7 +1462,6 @@ async def test_chat_send_while_waiting_for_input_keeps_older_queue_items(
     assert isinstance(response["chat_run_id"], str)
     assert await wait_until(lambda: bool(engine.chat_calls))
     assert [call["message"] for call in engine.chat_calls] == ["选第二个"]
-    # 旧条目留在队列里等调度，没有被这条作答挤掉、也没被误消费。
     assert [(item.content, item.status) for item in queue_service.snapshot("session01").items] == [
         ("先排队的旧条目", "pending")
     ]
@@ -1546,7 +1534,6 @@ async def test_queued_messages_run_one_after_another_when_the_turn_completes(
     await wait_until(lambda: bool(engine.chat_calls))
     assert [call["message"] for call in engine.chat_calls] == ["A"]
 
-    # A 还在跑：B、C 进入队列，不打断 A。
     await sio.handlers["/"]["chat:append"]("sid-1", {"session_id": "session01", "message": "B"})
     ack = await sio.handlers["/"]["chat:append"](
         "sid-1", {"session_id": "session01", "message": "C"}
@@ -1559,15 +1546,12 @@ async def test_queued_messages_run_one_after_another_when_the_turn_completes(
     release.set()
     await running_a
 
-    # B、C 由运行收尾后的调度接续启动，可能牵涉线程池里的会话准备，用有上限的
-    # 条件轮询等它们各自跑完一轮。
     assert await wait_until(lambda: len(engine.chat_calls) >= 3)
 
     assert [call["message"] for call in engine.chat_calls] == ["A", "B", "C"]
     assert submitted_commands == [None, *queued_ids]
     assert queue_service.snapshot("session01").items == []
     assert await wait_until(lambda: not background_sessions)
-    # 正常跑完的历史条目不能在重启后重新出现在队列中。
     assert await queue_service.recover_after_restart() == 0
 
 
@@ -1874,8 +1858,6 @@ async def test_chat_send_observer_error_is_sanitized_without_fabricated_turn(
 async def test_chat_send_submits_one_runner_request_for_multiple_fork_agents(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Parallel execution is exercised by the real Go barrier test
-    # TestParallelChildrenShareOrderedHistory, rather than a Python loop fake.
     sio = BusinessSocketStub(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
 
@@ -1926,8 +1908,6 @@ async def test_chat_send_submits_one_runner_request_for_multiple_fork_agents(
     await asyncio.sleep(0)
 
     assert engine.chat_calls[0]["message"] == "用两个子智能体，一个写前端代码，一个写后端代码，写个值班系统"
-    # Go owns fork parallelism and its durable agent:start/end records. The
-    # public handler submits one run and cannot synthesize a second event stream.
     assert not any(event in {"turn:events", "agent:start", "agent:end"} for event, _ in emitted)
 
 
@@ -2151,7 +2131,6 @@ async def test_core_socket_handlers_emit_system_error_for_invalid_payload(
     result = await sio.handlers["/"][event_name]("sid-invalid", {})
 
     if event_name == "chat:stop":
-        # chat:stop returns an ack dict instead of emitting system:error
         assert result == {"status": "error", "message": "Invalid stop request"}
     else:
         assert result is None

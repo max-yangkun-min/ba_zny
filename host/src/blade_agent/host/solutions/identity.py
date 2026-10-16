@@ -67,8 +67,6 @@ class SolutionManifestIdFilter:
     solution_id: str
 
     def __post_init__(self) -> None:
-        # Reuse the persisted identity validation without pretending this query
-        # has a package source.
         SessionSolutionIdentity.from_snapshot(self.solution_id)
 
 

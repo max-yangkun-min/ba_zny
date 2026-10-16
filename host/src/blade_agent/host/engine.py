@@ -107,9 +107,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# finalize_pending_session_title 撞见早期标题调用仍在飞时，最多等它这么久
-# 再回落到自己发起标题生成——避免早期标题这次调用异常挂起（比如网络卡住、
-# LLM 没有超时保护）时把整轮结束后的收尾任务也一起拖死。
 _EARLY_TITLE_JOIN_TIMEOUT_SECONDS = 15.0
 
 
@@ -162,13 +159,10 @@ class Engine(
 
         self._workspace = Path(workspace_path).resolve()
         self._config = config
-        # Plan-progress model; apply_model_configs replaces it with the resolved one.
         self._plan_progress_profile = config.fast_profile()
         self._user_profile_provider = user_profile_provider
         self._project_title_callbacks = project_title_callbacks
         self._user_profile_subject_resolver: Callable[[str], str | None] | None = None
-        # 管理员配的沙盒资源上限。刻意不放进 _config：保存模型配置会整体替换 _config，
-        # 基线是启动时的配置，放进去会被静默改回默认值。
         self._sandbox_limits = SandboxResourceLimits()
         self._sandbox_io_limits_reader: Callable[[], SandboxIOLimits | None] | None = None
         self._event_handler = event_handler
@@ -202,9 +196,6 @@ class Engine(
         self._solution_sync_lock = threading.RLock()
         self._session_skill_mutations = SessionSkillMutationCoordinator()
         self._staged_solution_roots: dict[Path, Path] = {}
-        # session-scoped solutions:create_session(... session_solution=...) 写入,
-        # 避免 reload_solution_registry() 丢掉草稿,也不让一个用户的草稿进
-        # 全局 registry 影响其他用户。key 是 session_id(就是新建出来的那个)。
         self._session_local_solutions: dict[str, Solution] = {}
         self._solution_registry = SolutionRegistry.scan_builtin(
             skill_registry=self._skill_registry,
@@ -213,15 +204,6 @@ class Engine(
             self._solution_registry.ids(),
         )
         mark_stage("solution_registry")
-        # Shared, user-independent mounts: exactly one worker prepares each and
-        # the rest reuse its result. See host/worker_roles.py for why. The
-        # assignment is what every worker needs, so it reads the return value
-        # rather than relying on `prepare` running here -- a non-owner never
-        # runs it, and a field left unset would fail far from this line.
-        # Builtin preparation is keyed on its sources. Without that key a
-        # marker left in the workspace volume by an earlier container run would
-        # satisfy every worker on the next start, so nobody would wait while
-        # the owner rebuilt from changed sources.
         builtin_skill_sources = tuple(
             meta.source_dir
             for meta in self._builtin_skills
@@ -255,7 +237,6 @@ class Engine(
         )
         self._workspace_leases = WorkspaceLeaseRegistry()
         mark_stage("execution_runtime")
-        # 插件 / 工作流 / Hook 运行时:唯一入口对象(设计文档 §3.1)
         self._go_plugins = GoPluginPublisher(self._workspace)
         self._resources = ResourceRuntime(
             go_plugins=self._go_plugins,
@@ -313,8 +294,6 @@ class Engine(
                     workspace=self._workspace,
                 )
                 if memory_config.mode != "lexical" and memory_config.vector_configured:
-                    # Keep Chroma next to the session SQLite database lifecycle instead
-                    # of exposing another deployment knob.
                     chroma_path = self._workspace / ".memory" / "chroma"
                     memory_client = create_mem0_client(
                         MemoryEngineConfig(
@@ -379,10 +358,6 @@ class Engine(
             )
         mark_stage("skill_use_service")
         self._pending_session_titles: dict[str, dict[str, Any]] = {}
-        # 早期标题生成（消息一发出就异步跑）按 session 去重：第一轮任务在它
-        # 的标题请求完成前用户又发了第二条消息，两次请求会竞态，谁的 LLM
-        # 响应先回来谁就赢——可能永久用追问内容命名会话。同一个 session
-        # 同时只允许一个早期标题生成任务在飞。
         self._pending_early_titles: dict[str, asyncio.Event] = {}
         self._pending_memory_extractions: dict[str, dict[str, Any]] = {}
         self._memory_review_tasks: dict[tuple[str, str], asyncio.Task[None]] = {}
@@ -632,9 +607,6 @@ class Engine(
                 )
             return
         sync.ensure(session_id)
-
-
-
 
 
     def _session_skill_display_root(self, session_id: str) -> str:
@@ -893,8 +865,6 @@ class Engine(
         })
 
     async def _prepare_checkpoint_owned(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        # The Go caller holds the history writer throughout file restoration
-        # and applies the returned history change before releasing that lock.
         checkpoint_id = str(payload.get("checkpoint_id") or "")
         position = str(payload.get("position") or "before")
         mode = str(payload.get("mode") or "conversation")
@@ -936,9 +906,6 @@ class Engine(
                 "record": {"kind": "rewind_marker", "target_id": target} if mode != "code" and not linear else {}}
 
     async def _finalize_checkpoint_owned(self, session_id: str, cleanup: dict[str, Any]) -> None:
-        # Invoked only after Go commits history, while it still owns that writer.
-        # A failed atomic resnapshot leaves the previous target intact; keep all
-        # abandoned snapshots until the new target has been safely captured.
         try:
             if cleanup.get("resnapshot"):
                 await self._resnapshot_current_tip(session_id, cleanup.get("tip"), strict=True)
@@ -974,13 +941,7 @@ class Engine(
         if not user_text:
             return None
         if session_id in self._pending_early_titles:
-            # 已经有一个早期标题生成任务在飞——不要再发一次请求跟它竞态，
-            # 谁的 LLM 响应先回来谁就赢，可能永久用后一条追问命名会话。
             return None
-        # 占位必须在第一个 await 之前——检查和占位之间只要隔了一次 await，
-        # 两个几乎同时进来的任务就都能在对方占位前通过检查，这道锁形同虚设。
-        # 存 Event 而不是纯占位标记，是为了让 finalize_pending_session_title
-        # 能在这次调用还在飞的时候等它跑完，而不是直接放弃兜底（见下方）。
         pending_event = asyncio.Event()
         self._pending_early_titles[session_id] = pending_event
         try:
@@ -993,12 +954,6 @@ class Engine(
                 model=(await asyncio.to_thread(self._session_manager.get_session_config, session_id)).model
             )
             if trace_context is None:
-                # 这个时间点还没有真正的 chat_run_id（整轮任务尚未开始），
-                # 但仍需要 session_id 才能让 PayloadLoggingLLMClient 抓到
-                # 这次请求，否则完全不出现在会话的调试日志里。source 要用
-                # 调用方传入的真实来源（sdk/ui），不能都算成 ui——否则每个
-                # headless SDK 请求的早期标题调用都会在按来源过滤的日志和
-                # 评估里被错误分类。
                 trace_context = {
                     TRACE_SESSION_ID_HEADER: session_id,
                     TRACE_CHAT_RUN_ID_HEADER: f"early-title-{uuid.uuid4().hex[:12]}",
@@ -1088,14 +1043,6 @@ class Engine(
                     ),
                 }
             )
-        # needs_title 是整轮任务开始时算好存下来的快照；如果这轮任务跑得比
-        # 早期标题生成还快，此时 _pending_early_titles 里那次调用可能仍未
-        # 落地。之前的做法是看到还在飞就直接跳过——但早期标题一旦随后失败
-        # /超时/返回空，兜底已经被跳过、也没人重试，会话会永久没有标题
-        # （见 PR #1773 review 意见）。改成等它跑完（有超时兜底，避免早期
-        # 标题异常挂起时拖死这里）再看 session.intent 是否真的已经写入：
-        # 写入了就不用再生成，没写入（包括失败、超时）就照常兜底生成，
-        # 正确性优先于"少一次可能重复的 LLM 调用"。
         pending_early_title = self._pending_early_titles.get(session_id)
         if pending_early_title is not None:
             try:
@@ -1171,8 +1118,6 @@ class Engine(
         raw_artifacts = result.get("final_artifacts")
         final_artifacts = list(raw_artifacts) if isinstance(raw_artifacts, list) else []
         feedback_eligible = result.get("feedback_eligible") is True
-        # The recaption stands on its own — don't drop it just because the
-        # suggestions came back empty.
         valid_followup = bool(
             suggestions or recaption or final_artifacts or feedback_eligible
         )

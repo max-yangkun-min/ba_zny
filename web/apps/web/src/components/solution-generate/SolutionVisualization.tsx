@@ -220,8 +220,6 @@ export function SolutionVisualization({ sessionId }: SolutionVisualizationProps)
     enabled: !!sessionId,
   })
 
-  // 提前解析 solution.yaml，下面的 query 都通过 closure 用到 parsedYaml / importedSkillsFromYaml
-  // 注意：必须放在所有 query 声明之前，否则 queryFn 闭包会在 TDZ 里读到 `parsedYaml`
   let parsedYaml: SolutionYaml | null = null
   if (solutionYamlContent) {
     try {
@@ -234,9 +232,6 @@ export function SolutionVisualization({ sessionId }: SolutionVisualizationProps)
     ? parsedYaml!.imported_skills
     : []
 
-  // 获取所有角色的 AGENTS.md.j2 内容
-  // 即使 Solution 没在 solution.yaml 显式声明 roles，也要探测磁盘上有没有 roles/default/AGENTS.md.j2
-  // （兼容"老 Solution"或单角色 default 场景，不在角色定义里漏掉）
   const { data: rolesData, isLoading: rolesLoading } = useQuery({
     queryKey: queryKeys.solutionEditor.visualization(sessionId, "roles-agents"),
     queryFn: async () => {
@@ -268,8 +263,6 @@ export function SolutionVisualization({ sessionId }: SolutionVisualizationProps)
     enabled: !!sessionId && !!solutionYamlContent,
   })
 
-  // 技能概览数据：列出 solution_name/skills/ 下每个 skill 的目录 + frontmatter
-  // 用于在角色定义和 solution.yaml 之间展示「这个 Solution 提供了哪些能力」
   const { data: skillsOverview, isLoading: skillsLoading } = useQuery({
     queryKey: queryKeys.solutionEditor.visualization(sessionId, "skills-overview"),
     queryFn: async () => {
@@ -344,7 +337,6 @@ export function SolutionVisualization({ sessionId }: SolutionVisualizationProps)
   return (
     <div className="h-full min-h-0 overflow-y-auto p-4">
       <div className="mx-auto max-w-2xl space-y-4">
-        {/* Header card */}
         <div className="rounded-xl border border-border bg-card p-5 shadow-sm">
           <div className="flex items-start gap-4">
             <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-purple-500/15 text-purple-400">
@@ -375,14 +367,12 @@ export function SolutionVisualization({ sessionId }: SolutionVisualizationProps)
           </div>
         </div>
 
-        {/* 1. solution.yaml */}
         <SectionCard title="solution.yaml" icon={FileText} color="text-purple-400">
           <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded-lg bg-muted p-3 font-mono text-xs leading-5 text-foreground">
             {solutionYamlContent}
           </pre>
         </SectionCard>
 
-        {/* 2. 角色定义 — 点击展开每个角色的 AGENTS.md.j2 */}
         <SectionCard title={`角色定义 (${roles.length})`} icon={Users} color="text-blue-400">
           <div className="space-y-2">
             {roles.map((role) => {
@@ -434,7 +424,6 @@ export function SolutionVisualization({ sessionId }: SolutionVisualizationProps)
           </div>
         </SectionCard>
 
-        {/* 3. 技能概览 — 列出本 Solution 提供的所有 skill（含 name + description） */}
         <SectionCard
           title={`技能概览 (${skillsOverview?.length ?? 0})`}
           icon={Wrench}
@@ -486,7 +475,6 @@ export function SolutionVisualization({ sessionId }: SolutionVisualizationProps)
           )}
         </SectionCard>
 
-        {/* 4. 目录结构 */}
         <SectionCard title="目录结构" icon={FolderTree} color="text-emerald-400">
           <div className="rounded-lg bg-muted p-3 font-mono text-xs leading-6">
             {solutionTree.isLoading ? (

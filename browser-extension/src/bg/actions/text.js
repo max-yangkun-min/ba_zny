@@ -1,7 +1,4 @@
 import { executeScript } from "../control.js";
-// 动作：文本输入（type）与按键（key）。
-// 拆分自 background.js（见 docs/specs/260710-browser-control-optimization/background-refactor-plan.md）。
-// 需求 4（富文本光标驱动输入）与需求 9（组合键）的落点。
 import { sleep, parseFrameRef } from "../util.js";
 import { attachDebugger, cdp } from "../cdp.js";
 import { moveCursorToRef, moveCursorToFocusedElement } from "./cursor.js";
@@ -12,7 +9,7 @@ async function clearFocusedText(tabId) {
   try {
     ({ os } = await chrome.runtime.getPlatformInfo());
   } catch {}
-  const modifiers = os === "mac" ? 4 : 2; // CDP: Ctrl=2, Meta=4
+  const modifiers = os === "mac" ? 4 : 2;
   await cdp(tabId, "Input.dispatchKeyEvent", {
     type: "keyDown", key: "a", code: "KeyA", modifiers, windowsVirtualKeyCode: 65,
   });
@@ -23,9 +20,6 @@ async function clearFocusedText(tabId) {
 }
 
 export async function executeType(tabId, args) {
-  // ref 路径：光标驱动输入模型（需求 4）。输入落点 = 当前光标/聚焦处，而非在 ref 内猜节点设值。
-  // 决策逻辑（behaviorEditable / classifyTypeTarget）见 ./text-target.js，注入函数内联同一份逻辑，
-  // 由 bg-text-target.test.mjs 锁死；改动务必两处同步。
   if (args.ref_id) {
     await moveCursorToRef(tabId, args.ref_id);
     const parsed = parseFrameRef(args.ref_id);
@@ -35,7 +29,6 @@ export async function executeType(tabId, args) {
         const el = window.__piElementMap[refId]?.deref();
         if (!el) return { error: "Element " + refId + " not found", code: "element_not_found" };
 
-        // —— 与 ./text-target.js 同步的内联逻辑 ——
         const behaviorEditable = (node) => {
           if (!node || node.nodeType !== 1) return false;
           if (
@@ -71,11 +64,9 @@ export async function executeType(tabId, args) {
         const activeEditable = behaviorEditable(active);
         const inTarget = inSameRegion(el, active);
 
-        // 1) 光标已落在目标区（click(正文)→type）→ 在光标处输入
         if (activeEditable && inTarget) {
           return { success: true, useCdpInsertText: true, text, ...rectMid(active) };
         }
-        // 2) 焦点可编辑但不在目标区（想输正文却聚焦在标题）→ 焦点错位守卫
         if (activeEditable && !inTarget) {
           return {
             error: "聚焦位置不在目标区：当前光标在“" + labelOf(active) + "”，与目标 " + refId + " 不符；请先 click 目标位置再 type",
@@ -83,12 +74,10 @@ export async function executeType(tabId, args) {
             focused_label: labelOf(active),
           };
         }
-        // 3) 目标本身可编辑 → 聚焦目标后在光标处输入
         if (behaviorEditable(el)) {
           el.focus();
           return { success: true, useCdpInsertText: true, text, ...rectMid(el) };
         }
-        // 4) 兜底：目标非直接可编辑，找内部输入框（白名单降级为兜底）
         const inner = el.querySelector?.('textarea, input, [contenteditable], [role="textbox"], [role="searchbox"]');
         if (inner && behaviorEditable(inner)) {
           if (inner instanceof HTMLInputElement || inner instanceof HTMLTextAreaElement) {
@@ -117,7 +106,6 @@ export async function executeType(tabId, args) {
     if (res?.x !== undefined) await updateCursor(tabId, res.x, res.y);
     if (res?.useCdpInsertText) {
       await attachDebugger(tabId);
-      // clearFirst 走平台全选快捷键再输入，替代对目标节点 selectNodeContents（避免选错节点）
       if (args.clearFirst) {
         await clearFocusedText(tabId);
       }
@@ -126,7 +114,6 @@ export async function executeType(tabId, args) {
     return { success: true };
   }
 
-  // 无 ref_id：对当前聚焦元素直接 CDP 输入（光标落点即输入点）
   await moveCursorToFocusedElement(tabId);
   if (args.clearFirst) {
     await clearFocusedText(tabId);

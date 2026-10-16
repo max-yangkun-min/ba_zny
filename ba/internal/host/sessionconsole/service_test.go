@@ -187,7 +187,6 @@ func TestCatalogIncludesLocalSessionsWithoutLease(t *testing.T) {
 			t.Fatalf("historical record entered business collection: %+v", item)
 		}
 	}
-	// A large legacy history is still pending while Docker is unavailable.
 	historyDir := filepath.Join(workspace, "old-local", ".blade", "history")
 	if err = os.MkdirAll(historyDir, 0700); err != nil {
 		t.Fatal(err)
@@ -201,7 +200,6 @@ func TestCatalogIncludesLocalSessionsWithoutLease(t *testing.T) {
 	}
 	defer collector.store.close()
 	collector.resourcesError = true
-	// A completed call can outlive its local session directory/catalogue entry.
 	if _, err = db.Exec(`INSERT INTO llm_call_metrics VALUES('call','remote',?,600,NULL,'node',3000)`, time.Now().UTC().Format(timeFormat)); err != nil {
 		t.Fatal(err)
 	}

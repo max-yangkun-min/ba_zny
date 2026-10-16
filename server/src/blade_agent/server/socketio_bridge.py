@@ -115,7 +115,6 @@ class BusinessSocket:
         record = await self.redis.get(PREFIX + "sid:" + sid)
         if not record:
             raise KeyError(sid)
-        # Cross-worker room eviction only needs the verified user id.
         return {"user_id": json.loads(record)["user_id"]}
 
     async def save_session(self, sid: str, session: dict[str, Any], namespace=None):
@@ -182,9 +181,6 @@ class BusinessSocket:
         return bool(await self.control("connected", sid))
 
     async def evict_user(self, room: str, user_id: str, room_id: str) -> None:
-        # One ordered command reaches every gateway, even one that is paused.
-        # A resumed reader applies this before later room messages; a stream gap
-        # instead closes its transports. Receipt queries only confirm completion.
         await self.append({"op": "evict", "room": room, "user_id": user_id,
                            "args": encode([{"room_id": room_id}])})
         await self._all_gateways("barrier")
@@ -369,8 +365,6 @@ class BusinessSocket:
         async def begin(request: Request):
             body = await request.json()
             request_id = body["request_id"]
-            # The gateway may lose the acceptance response on a reused HTTP
-            # connection. Keep the original task; it has not fetched result yet.
             if request_id in self.jobs:
                 return {"accepted": True}
             if self.stopping or len(self.jobs) >= 512:
@@ -385,7 +379,6 @@ class BusinessSocket:
                 lambda done: None if done.cancelled() else done.exception()
             )
             self.jobs[request_id] = (body["sid"], task)
-            # Start registration before the next ordered audio/stop packet.
             await asyncio.sleep(0)
 
             def expire():

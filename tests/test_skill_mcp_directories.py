@@ -59,7 +59,6 @@ def test_saved_stdio_entry_follows_folder_moves_without_rebake(tmp_path):
         skill_dir=skill,
         runtime_skill_dir=str(skill),
     )
-    # Save this once, then invoke the same argv across all Folder transitions.
     argv = shlex.split(descriptor["command"])
     for folder in [
         "智能助手工作空间/s1",
@@ -204,7 +203,6 @@ async def test_hub_path_and_launcher_use_runtime_tree_outside_group_workspace(tm
     runtime = LocalExecutionRuntime(
         workspace, provider=fake_runtime_provider(workspace), runtime_state_root=root
     )
-    # Model the mapping that Docker exposes independently from the Group root.
     runtime.container_skill_location = lambda directory: (
         "session",
         "/root/.blade/runtime/s1/skills/org/demo",

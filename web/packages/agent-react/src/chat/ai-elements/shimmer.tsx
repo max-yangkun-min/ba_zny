@@ -10,10 +10,6 @@ export interface TextShimmerProps {
   spread?: number
 }
 
-/**
- * 流式等待时的扫光文字。动画是纯 CSS（`blade-shimmer-sweep`，定义在 chat.css），
- * 不引入动画库。
- */
 const ShimmerComponent = ({
   children,
   as: Component = "p",

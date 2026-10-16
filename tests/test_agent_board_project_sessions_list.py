@@ -111,7 +111,6 @@ def board(monkeypatch: pytest.MonkeyPatch) -> tuple[_Store, _UserDB]:
     linked = {
         "s-a": _Linked(user_id="u1"),
         "s-b": _Linked(user_id="u2"),
-        # 同一个 owner 出现两次：去重后仍然只查一次。
         "s-c": _Linked(user_id="u1"),
     }
     store = _Store(project, sessions)
@@ -142,7 +141,6 @@ async def test_owner_names_use_a_single_batch_query(board) -> None:
 
     result = await agent_board.list_project_sessions(320, user_id="u1")
 
-    # get_by_id 被调用会直接 AssertionError，这里只需确认批量查询的形状。
     assert user_db.batch_calls == [["u1", "u2"]]
     assert [row["owner_username"] for row in result] == ["alice", "bob", "alice"]
     assert [row["owner_display_name"] for row in result] == [

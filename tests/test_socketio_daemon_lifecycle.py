@@ -38,7 +38,7 @@ async def test_daemon_control_transactions_leave_event_loop(tmp_path, monkeypatc
     def check_commit(*_args):
         assert threading.get_ident() != loop_thread
         commits.append(threading.get_ident())
-        if len(commits) == 2:  # upsert, then heartbeat
+        if len(commits) == 2:
             loop.call_soon_threadsafe(committing.set)
             assert release.wait(2), "event loop could not release heartbeat commit"
 
@@ -60,7 +60,7 @@ async def test_daemon_control_transactions_leave_event_loop(tmp_path, monkeypatc
 
         async def send_json(self, message):
             assert threading.get_ident() == loop_thread
-            assert len(commits) == 1  # registration has committed before connected
+            assert len(commits) == 1
             self.connected = message
 
         async def receive_text(self):
@@ -206,7 +206,6 @@ async def test_capture_requires_current_owned_computer_link(tmp_path, monkeypatc
         ])
         session.commit()
     store.set_enabled("mine", "d1", "u1", True)
-    # Even a stale/corrupt link cannot authorize another owner's session.
     store.set_enabled("theirs", "d1", "u1", True)
     emit = AsyncMock()
     monkeypatch.setattr(deps, "get_session_computer_store", lambda: store)
@@ -228,7 +227,7 @@ async def test_capture_requires_current_owned_computer_link(tmp_path, monkeypatc
             await socketio_daemon._forward_capture_event(message, daemon_id=daemon, user_id=user)
         finally:
             event.remove(engine, "before_cursor_execute", on_query)
-        assert len(queries) == before + 1  # Single query per frame, no loop-thread IO.
+        assert len(queries) == before + 1
         return message
 
     for kind in ("daemon:capture_frame", "daemon:capture_stopped"):

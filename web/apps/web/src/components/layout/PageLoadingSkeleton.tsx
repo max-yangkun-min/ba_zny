@@ -1,9 +1,5 @@
 import { useIsInShell } from "./shell-context"
 
-/**
- * 页面级加载骨架。渲染在左侧栏外壳的主区里时（外壳常驻，侧栏已经在了）只画主区；
- * 外壳之外（首次进入、非外壳页）画整页，含一份侧栏占位。
- */
 export function PageLoadingSkeleton({ label }: { label: string }) {
   const inShell = useIsInShell()
   if (inShell) {

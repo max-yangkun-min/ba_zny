@@ -12,11 +12,10 @@ import (
 	"testing"
 )
 
-// fakeRelay 模拟服务端的中转端点：按 offset 顺序收，乱序拒绝。
 type fakeRelay struct {
 	mu         sync.Mutex
 	received   []byte
-	failNext   int // 接下来 N 次分块请求返回 500
+	failNext   int
 	chunkCalls int
 	completed  bool
 	failed     string
@@ -166,7 +165,6 @@ func TestTransferPullWritesFileAtomically(t *testing.T) {
 	if string(got) != "hello world!" {
 		t.Fatalf("got %q", got)
 	}
-	// 中途文件不该留下
 	if _, err := os.Stat(target + ".blade-partial"); !os.IsNotExist(err) {
 		t.Fatal("临时文件没清掉")
 	}
@@ -178,7 +176,7 @@ func TestTransferPullLeavesNoPartialFileOnFailure(t *testing.T) {
 	srv, params := newTransferFixture(t, relay)
 	target := filepath.Join(t.TempDir(), "out.bin")
 	params.Path = target
-	params.Size = 999 // 声明的比实际多，取到空内容就会失败
+	params.Size = 999
 
 	if err := srv.runTransferPull(params, target); err == nil {
 		t.Fatal("内容不完整必须报错")
@@ -268,7 +266,6 @@ func TestTransferPullUsesAPerTransferPartialName(t *testing.T) {
 	}
 }
 
-// tempName 复刻 runTransferPull 里的命名规则，供上面的用例断言。
 func tempName(p transferParams, path string) string {
 	return path + "." + p.TransferID + ".blade-partial"
 }

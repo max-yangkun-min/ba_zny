@@ -25,20 +25,13 @@ from urllib.parse import urlsplit
 
 _ENV_KEY = "BLADE_APP_DOMAIN"
 _PUBLISHED_ENV_KEY = "BLADE_PUBLISHED_APP_DOMAIN"
-# 拼进主机名标签的装饰性 product_name:只留主机名安全字符,其余(空格/中文/符号)折成连字符。
 _SLUG_UNSAFE_RE = re.compile(r"[^a-z0-9]+")
 _BARE_DOMAIN_RE = re.compile(r"[a-z0-9.-]+(:[0-9]{1,5})?")
 _MAX_SLUG_LENGTH = 30
 
-# 已发布应用地址里的 short_id:主机名安全、不暴露内部自增主键。长度和字符集定在这里,
-# 因为它同时决定了"哪个主机名算应用子域"(见 is_app_host)和发布时分配什么 ID
-# (server 的 app_analytics_store 直接用这两个常量生成与校验)。
 SHORT_ID_LENGTH = 8
 SHORT_ID_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyz"
 _SHORT_ID_RE = re.compile(r"[0-9a-z]{%d}" % SHORT_ID_LENGTH)
-# 沙盒预览主机名的最左标签:{port}-{session_id}-test。端口必须是合法端口号,和 nginx 的
-# server_name 正则、sandbox_port_from_host 的反解口径一致——只看 "-test" 结尾会把
-# agent-test 这类平台自己的测试站也吃进来。
 _SANDBOX_LABEL_RE = re.compile(r"([0-9]{1,5})-.+-test")
 
 
@@ -51,8 +44,6 @@ def _parse_domain(value: str) -> tuple[str, str] | None:
             parsed = urlsplit(value)
         except ValueError:
             return None
-        # 只接受 scheme://主机[:端口];userinfo、路径、查询串一律拒绝,不然拼出来的
-        # 子域地址会被浏览器当成"凭据@主机",落不到通配路由上
         if (
             parsed.scheme not in {"http", "https"}
             or not parsed.netloc
@@ -65,7 +56,6 @@ def _parse_domain(value: str) -> tuple[str, str] | None:
         scheme, host = parsed.scheme, parsed.netloc
     else:
         scheme, host = "http", value
-    # 主机名(可带 :端口)之外的写法不算域名。"https:/x.site" 这种写错的值不能放过
     if not _BARE_DOMAIN_RE.fullmatch(host):
         return None
     if ":" in host and not 1 <= int(host.rsplit(":", 1)[1]) <= 65535:
@@ -80,8 +70,6 @@ def _domain_config() -> tuple[str, str] | None:
 def _published_domain_config() -> tuple[str, str] | None:
     raw = os.environ.get(_PUBLISHED_ENV_KEY, "")
     if raw.strip():
-        # 显式设了就只认它:写错了(比如 scheme 拼错)宁可让发布域失效,也不能静默退回
-        # 预览域——那会把本该隔离的已发布应用又放回平台同站,而管理员毫无察觉。
         return _parse_domain(raw)
     return _domain_config()
 
@@ -155,7 +143,6 @@ def is_app_host(hostname: str) -> bool:
     host = (hostname or "").strip().lower().rstrip(".")
     if not host:
         return False
-    # nginx 也是按最左标签转发到反代路由的,这里跟它保持同一个判据。
     label = host.split(".", 1)[0]
     if not _is_app_label(label):
         return False
@@ -202,12 +189,12 @@ def sandbox_port_from_host(hostname: str) -> int | None:
     domain = app_domain()
     if domain is None:
         return None
-    domain_host = domain.split(":", 1)[0]  # 去掉可能带的 :端口,只留主机名
+    domain_host = domain.split(":", 1)[0]
     suffix = f"-test.{domain_host}"
     host = (hostname or "").strip().lower()
     if not host.endswith(suffix):
         return None
-    label = host[: -len(suffix)]  # {port}-{session_id}
+    label = host[: -len(suffix)]
     port_str = label.split("-", 1)[0]
     if not port_str.isdigit():
         return None

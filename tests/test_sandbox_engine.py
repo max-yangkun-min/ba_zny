@@ -34,8 +34,6 @@ def _bind_delete_owner(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
     from blade_agent.server.runner_adapter import RunnerAdapter
     from tests._helpers.app_runtime import bind_offline_maintenance_port
 
-    # Only the external owner transport is substituted. The helper holds the
-    # real history sidecar around the retained deletion/SQL/files callback.
     engine.set_runner(RunnerAdapter(engine, redis=None, client=None, db=None))
     bind_offline_maintenance_port(engine, monkeypatch)
 
@@ -48,16 +46,6 @@ def test_user_sandbox_fails_closed_without_bss(tmp_path: Path, monkeypatch) -> N
 
     with pytest.raises(SandboxCreateError, match="BLADE_SERVICE_SANDBOX_URL"):
         engine._create_sandbox_provider(session_id=session_id)
-
-
-# ---------------------------------------------------------------------------
-# reap_sandbox_orphans
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# delete_session_async
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -169,8 +157,6 @@ async def test_delete_session_async_concurrent_same_session(tmp_path: Path, monk
     from fastapi import HTTPException
     from blade_agent.host.sessions.image_migration import try_history_guard
 
-    # S1 maintenance is deliberately nonblocking: a second owner receives the
-    # same conflict as Go's ErrHistoryBusy, then retries after the first exits.
     maintain = engine.runner.maintain_session
     async def service_conflict(*args, **kwargs):
         try:
@@ -194,7 +180,7 @@ async def test_delete_session_async_concurrent_same_session(tmp_path: Path, monk
         with pytest.raises(HTTPException) as conflict:
             await engine.delete_session_async(session_id)
         assert conflict.value.status_code == 409
-        assert engine.get_session(session_id) is not None  # no early SQL delete
+        assert engine.get_session(session_id) is not None
         with try_history_guard(history) as acquired:
             assert not acquired
     finally:
@@ -207,18 +193,12 @@ async def test_delete_session_async_concurrent_same_session(tmp_path: Path, monk
     assert await engine.delete_session_async(session_id) is False
 
 
-# ---------------------------------------------------------------------------
-# delete_session (sync) — delegates to async cleanup
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("offline_model_metadata")
 async def test_create_session_rollback_works_under_event_loop(tmp_path: Path) -> None:
     """create_session rollback should not raise RuntimeError under a running event loop."""
     engine = _make_engine(tmp_path)
 
-    # Patch manifest creation to fail — simulates initialization error
     with patch(
         "blade_agent.host._engine_session_create.write_session_skill_sources_manifest",
         side_effect=RuntimeError("init failed"),
@@ -229,8 +209,6 @@ async def test_create_session_rollback_works_under_event_loop(tmp_path: Path) ->
                 user_id="user-1",
             )
 
-    # The partially created session should have been cleaned up
-    # (no leftover session in session manager)
     sessions = engine._session_manager.index.list_all()
     assert len(sessions) == 0
 

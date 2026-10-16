@@ -305,7 +305,6 @@ func shellQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
 }
 
-// hubTemplateID 取两段式 id；老版本 Server 只回 slug 时退回单段。
 func hubTemplateID(item hubTemplateMeta) string {
 	if id := strings.TrimSpace(item.ID); id != "" {
 		return id
@@ -313,8 +312,6 @@ func hubTemplateID(item hubTemplateMeta) string {
 	return item.Slug
 }
 
-// templatePathEscape 逐段 escape——url.PathEscape 会把 `owner/slug` 的斜杠变成
-// %2F，服务端路由认不出来，详情和下载都会 404。
 func templatePathEscape(id string) string {
 	parts := strings.Split(strings.Trim(path.Clean("/"+id), "/"), "/")
 	for i, part := range parts {

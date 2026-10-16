@@ -17,8 +17,6 @@ from blade_agent.host.llm.compat import (
 )
 
 
-
-
 @pytest.mark.parametrize(
     ("model", "api_base", "backend", "expected", "matched_by"),
     [
@@ -40,7 +38,6 @@ from blade_agent.host.llm.compat import (
             "backend",
         ),
         ("z-ai/glm-4.7", "https://proxy.internal/v1", "", "zai-glm", "model"),
-        # llm-gateway 把 DeepSeek 挂成 ds/…，靠前缀认；否则落到通用 openai，思考模式的工具续轮 400
         (
             "ds/deepseek-v4-flash",
             "http://llm-gateway:8000/v1",
@@ -65,7 +62,6 @@ def test_suggest_dialect_reports_dialect_and_evidence(
 
 
 def test_explicit_dialect_wins_over_url_guess() -> None:
-    # 中转站把 GLM 挂在一个看起来像 OpenAI 的地址下时，管理员的选择必须生效。
     resolution = resolve_dialect(
         "glm-4.7",
         "https://api.openai.com/v1",
@@ -115,7 +111,6 @@ def test_normalize_reasoning_level(level: object, expected: str | None) -> None:
 def test_reasoning_levels_map_to_provider_values() -> None:
     zai = DIALECTS["zai-glm"]
 
-    # Z.AI 把 low/medium/high 都落到 high，只有 max 独立。
     assert zai.effort_for("low") == "high"
     assert zai.effort_for("max") == "max"
     assert zai.supported_reasoning_levels() == ("low", "medium", "high", "max")
@@ -124,7 +119,6 @@ def test_reasoning_levels_map_to_provider_values() -> None:
 def test_unsupported_level_falls_back_to_nearest_supported() -> None:
     deepseek = DIALECTS["deepseek-official"]
 
-    # 官方只有 high / max；便携策略选 low 时不应直接失败。
     assert deepseek.supported_reasoning_levels() == ("high", "max")
     assert deepseek.effort_for("low") == "high"
     assert deepseek.effort_for("xhigh") == "max"
@@ -133,7 +127,6 @@ def test_unsupported_level_falls_back_to_nearest_supported() -> None:
 def test_thinking_params_without_level_keep_the_on_off_semantics() -> None:
     compat = OpenAICompat(thinking_request_format="deepseek_thinking")
 
-    # 没有明确档位时不能凭空发送 effort：代理会拒绝它不认识的取值。
     assert compat.build_thinking_params(True) == ({"thinking": {"type": "enabled"}}, {})
 
 
@@ -155,28 +148,21 @@ def test_level_off_disables_thinking_even_when_switch_is_on() -> None:
     assert kwargs == {}
 
 
-# 「关掉思考」在各方言里是两种不同的请求，配置上必须能区分开，否则界面无法
-# 告诉管理员「关」到底关掉了什么，也无法判断「关了还在思考」是不是服务端行为。
 _EXPECTED_OFF_MODE: dict[str, str] = {
-    # A 类：发送明确的关闭开关，是真关。
     "deepseek-official": "disable",
     "zai-glm": "disable",
     "together": "disable",
     "qwen-thinking": "disable",
     "dashscope-kimi": "disable",
     "sglang-qwen": "disable",
-    # B 类：接口仍开着，只要求最低强度，服务端可以合法地继续输出思考。
     "openai-reasoning": "effort_none",
     "openrouter": "effort_none",
     "minimax-m2": "effort_none",
     "kimi-k2.5": "effort_none",
-    # C 类：没有可用的开关参数，只能不表态。
     "default": "omit",
     "openai": "omit",
     "moonshot-official": "omit",
 }
-
-
 
 
 def test_effort_none_off_mode_is_reported_as_not_guaranteed() -> None:
@@ -189,7 +175,6 @@ def test_effort_none_off_mode_is_reported_as_not_guaranteed() -> None:
         {"reasoning": {"effort": "none"}},
         {},
     )
-    # B 类与 A 类发出的字段不同，这是分类的实际价值所在。
     assert compat.build_thinking_params(False) != DIALECTS[
         "deepseek-official"
     ].build_thinking_params(False)
@@ -257,7 +242,6 @@ def test_request_params_are_runtime_editable() -> None:
 
     kwargs, options = _build_request_kwargs(profile, [], None, resolution.compat)
 
-    # Z.AI 方言用 max_tokens 而不是 max_completion_tokens。
     assert kwargs["max_tokens"] == 4096
     assert kwargs["temperature"] == 0.2
     assert kwargs["top_p"] == 0.9

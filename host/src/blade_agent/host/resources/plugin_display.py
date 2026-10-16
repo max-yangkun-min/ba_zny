@@ -26,8 +26,6 @@ METADATA_NAMESPACE = AUTH_NAMESPACE
 DISPLAY_NAME_KEY = "display_name"
 ICON_KEY = "icon"
 
-#: 只收本地位图。SVG 需要单独的交付语义（不能内联执行、不能加载外部资源），
-#: 本期不承诺，声明成 SVG 时按无效图标处理并回退通用图标。
 _ICON_TYPES: tuple[tuple[bytes, str], ...] = (
     (b"\x89PNG\r\n\x1a\n", "image/png"),
     (b"\xff\xd8\xff", "image/jpeg"),

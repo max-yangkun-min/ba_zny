@@ -47,7 +47,6 @@ def _workspace_tree_fetcher(tree: str | None, scan_failed: bool) -> Any:
 
 
 async def _assemble(builder: PromptBuilder, **kwargs: Any) -> AssembledPrompt:
-    # 动态来源在 #2540 后由 ContextServices 注入；这里把旧的显式参数翻译成 fetcher。
     services = ContextServices(
         sandbox_agents_md=_constant_fetcher(kwargs.pop("sandbox_agents_md", None)),
         workspace_tree=_workspace_tree_fetcher(
@@ -205,7 +204,6 @@ async def test_one_change_publishes_only_its_own_atom(tmp_path: Path) -> None:
     present_names = [
         item.name for item in first.contexts if isinstance(item.result, Present)
     ]
-    # 基线必须让被检查的原子全部 Present，否则 retained 断言会被 Absent 掩盖。
     assert {
         "date-info",
         "runtime-web-capabilities",
@@ -353,7 +351,6 @@ async def test_tree_scan_failure_retains_instead_of_removing(tmp_path: Path) -> 
     assert tree_projected.action == "retained"
     assert projection.history_entries == ()
 
-    # 确认为空是另一回事：那时候该产出 removed，让模型知道工作区真的空了。
     emptied = await _assemble(builder, cwd="$HOME/first", workspace_tree=None)
     assert isinstance(
         _named_context(emptied, "workspace-directory-tree").result, Absent

@@ -89,11 +89,8 @@ class GrpcBrowserdController:
             previous = present.get(target)
             previous_digest = previous.digest if previous is not None else None
             await self._start_process(container_id, digest, previous_digest)
-            # browserd 可能刚被重新拉起（token 文件若不在了会重新生成）：忘掉记住
-            # 的旧 token，代理下次按需从容器里重读。
             forget_browserd_token(container_id)
         except Exception:
-            # browserd 是增值功能，注入/启动失败不应阻断会话创建
             logger.warning("browserd 注入或启动失败（gRPC），浏览器镜像本次不可用", exc_info=True)
 
     async def ensure_alive(

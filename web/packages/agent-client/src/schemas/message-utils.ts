@@ -156,8 +156,6 @@ export function transformSlashCommand(
 }
 
 const ATTACHMENT_TAG_RE = /\[附件:\s*([^\]]+)\](?:[ \t]*已上传到工作区路径:[ \t]*([^\r\n]+))?/g
-// 来自 addContext 的 context 在发送时序列化为独立 text part：`[上下文: LABEL]\nCONTENT`
-// 整块 part 匹配而非行内替换，避免破坏正文中可能出现的"[上下文:"字样
 const CONTEXT_PART_RE = /^\[上下文:\s*([^\]]+)\]\n([\s\S]*)$/
 
 export interface ParsedTextAttachment {

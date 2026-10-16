@@ -148,8 +148,6 @@ func (w *Writer) AppendImages(ctx context.Context, entry Entry) (Entry, error) {
 	return w.Append(ctx, entry)
 }
 
-// os.Root.RemoveAll is Go 1.25+. Keep the declared Go 1.24 baseline and the
-// anchored path boundary while removing owned history children recursively.
 func removeHistoryTree(root *os.Root, name string) error {
 	info, err := root.Lstat(name)
 	if errors.Is(err, os.ErrNotExist) {

@@ -14,7 +14,6 @@ export function SessionReplayBar({
 }: {
   sessionId: string
   className?: string
-  /** 宿主自己接管了「输入对不上录制内容」的处理时传入：退出要先了结那次待定的决定。 */
   onExit?: () => void
 }) {
   const { isReplay, canControl, speed, setSpeed, exitToAutonomous } = useSessionReplay(sessionId)

@@ -21,8 +21,6 @@ import blade_agent.server as server_pkg
 
 _SERVER_DIR = Path(server_pkg.__file__).parent
 
-#: 会随目录规模变慢的阻塞调用。按名字认，不看接收者类型——``Path``、``os``、
-#: ``shutil`` 各有一套，而 AST 里推不出接收者是什么。
 _BLOCKING_NAMES = frozenset(
     {
         "iterdir",
@@ -36,7 +34,6 @@ _BLOCKING_NAMES = frozenset(
     }
 )
 
-#: 把同步调用送进线程的入口。出现在这几个调用里的名字不算违规。
 _DISPATCHERS = frozenset({"to_thread", "run_in_executor", "run_in_threadpool"})
 
 
@@ -54,8 +51,6 @@ def _violations_in(tree: ast.AST, path: Path) -> list[str]:
     for node in ast.walk(tree):
         if not isinstance(node, ast.AsyncFunctionDef):
             continue
-        # 只看这个 async 函数自己的函数体。嵌套的 def / lambda 有自己的上下文，
-        # 而"抽成嵌套同步函数再 to_thread"正是推荐的修法。
         stack: list[ast.AST] = list(node.body)
         while stack:
             current = stack.pop()
@@ -184,7 +179,6 @@ def _route_blocking_calls(tree: ast.Module):
                 out.append(n)
         return out
 
-    # 同步 helper 的调用链求不动点；跨模块与 SessionManager 不扩展。
     while True:
         more = {
             k for k, f in funcs.items() if isinstance(f, ast.FunctionDef) and calls(f)

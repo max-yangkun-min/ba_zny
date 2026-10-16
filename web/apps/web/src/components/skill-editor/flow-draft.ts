@@ -1,12 +1,7 @@
 import yaml from "js-yaml"
 import { type FlowStepView, type FlowViewModel, stepLabel } from "./flow-model"
 
-/**
- * 人工编辑模式的草稿：不可变树操作、引用可达性、未填完整标记、写回 YAML 与 SKILL.md 的
- * 「执行流程」一节。纯函数，画布与表单只管渲染和事件。规则对齐 host/resources/flow.py。
- */
 
-/** 步骤所在列表：并行分支序号，或 choice 的是 / 否分支。 */
 export type BranchKey = "yes" | "no" | number
 export interface Slot {
   parentId: string | null
@@ -23,7 +18,6 @@ export function walk(steps: FlowStepView[], fn: (step: FlowStepView) => void) {
   }
 }
 
-/** 新步骤 id：s1, s2…，跳过已有 id 与输入名（同一命名空间）。 */
 export function nextId(steps: FlowStepView[], taken: Iterable<string> = []): string {
   const used = new Set(taken)
   walk(steps, (step) => used.add(step.id))
@@ -85,12 +79,10 @@ function listAt(steps: FlowStepView[], slot: Slot): FlowStepView[] {
 
 function withList(parent: FlowStepView, key: BranchKey, list: FlowStepView[]): FlowStepView {
   if (key === "yes") return { ...parent, whenYes: list }
-  // 放进「否」分支就不再是「不成立即结束」
   if (key === "no") return { ...parent, whenNo: list, elseStop: false }
   return { ...parent, branches: (parent.branches ?? []).map((branch, i) => (i === key ? list : branch)) }
 }
 
-/** 这个类型的步骤能不能放进这个列表的这个位置；不能时给原因。 */
 export function placementError(steps: FlowStepView[], slot: Slot, index: number, type: string): string | null {
   if (slot.parentId !== null && (type === "parallel" || type === "choice")) return "分支里不能再放并行组或条件"
   if (type === "end" && slot.parentId !== null && typeof slot.key === "number") return "结束节点不能放在并行分支里"
@@ -110,11 +102,9 @@ export function insertAt(steps: FlowStepView[], slot: Slot, index: number, step:
   })
 }
 
-/** 把已有步骤挪到目标位置（index 按挪动前的列表算）。不能放就原样返回。 */
 export function moveTo(steps: FlowStepView[], id: string, slot: Slot, index: number): FlowStepView[] {
   const step = findById(steps, id)
   if (!step || slot.parentId === id) return steps
-  // 不能挪进自己的分支
   if (slot.parentId !== null && findById([step], slot.parentId)) return steps
   const source = listAt(steps, slot)
   const from = source.findIndex((item) => item.id === id)
@@ -124,7 +114,6 @@ export function moveTo(steps: FlowStepView[], id: string, slot: Slot, index: num
   return insertAt(without, slot, target, step)
 }
 
-/** 把 step 包进新并行组（放在原位置），step 是第一条分支，第二条分支放 sibling。 */
 export function wrapInParallel(steps: FlowStepView[], id: string, groupId: string, sibling: FlowStepView): FlowStepView[] {
   const index = steps.findIndex((step) => step.id === id)
   const step = steps[index]
@@ -133,7 +122,6 @@ export function wrapInParallel(steps: FlowStepView[], id: string, groupId: strin
   return [...steps.slice(0, index), group, ...steps.slice(index + 1)]
 }
 
-/** 节点库「点一下」放哪：选中了并行组 / 条件就放进它的分支，选中了普通步骤就放在它后面，没选就加到末尾。 */
 export function clickTarget(steps: FlowStepView[], selectedId: string | null): { slot: Slot; index: number } {
   const selected = findById(steps, selectedId)
   if (selected?.type === "parallel") {
@@ -151,7 +139,6 @@ export function clickTarget(steps: FlowStepView[], selectedId: string | null): {
   return { slot: TOP, index: steps.at(-1)?.type === "end" ? steps.length - 1 : steps.length }
 }
 
-// ------------------------------------------------------------------ 引用
 
 export interface RefOption {
   id: string
@@ -160,7 +147,6 @@ export interface RefOption {
 
 const toRef = (step: FlowStepView): RefOption => ({ id: step.id, label: stepLabel(step) })
 
-/** 运行到 id 这一步之前一定已有值的引用：输入、已完成的前序步骤；并行组跑完后组内全部；choice 只有它自己。 */
 export function refsBefore(steps: FlowStepView[], id: string, inputs: string[] = []): RefOption[] {
   const available: RefOption[] = inputs.map((name) => ({ id: name, label: `输入 ${name}` }))
   for (const step of steps) {
@@ -178,7 +164,6 @@ export function refsBefore(steps: FlowStepView[], id: string, inputs: string[] =
   return available
 }
 
-// 与后端同一写法：{{ 与 }} 之间原样就是 id，带空格也算非法
 const REF_RE = /\{\{([^{}]*)\}\}/g
 const STEP_ID_RE = /^[a-z][a-z0-9_]{0,31}$/
 export const MAX_FLOW_STEPS = 64
@@ -193,7 +178,6 @@ function refProblems(text: string | undefined, known: Set<string>, where: string
   return problems
 }
 
-/** 会写进文件的字段：只检查这些（别的字段不写、表单也不显示，不该挡住「完成」）。 */
 function writtenTexts(step: FlowStepView): (string | undefined)[] {
   switch (step.type) {
     case "agent":
@@ -209,7 +193,6 @@ function writtenTexts(step: FlowStepView): (string | undefined)[] {
   }
 }
 
-/** 这一步还缺什么 / 引用了什么不存在的东西。空数组 = 填完整了。 */
 export function stepProblems(steps: FlowStepView[], step: FlowStepView, inputs: string[] = []): string[] {
   const problems: string[] = []
   const blank = (value?: string) => !value?.trim()
@@ -229,7 +212,6 @@ export function stepProblems(steps: FlowStepView[], step: FlowStepView, inputs: 
   return problems
 }
 
-/** 不属于某一步的问题：空流程、步骤超限、result 模板引用。 */
 export function flowLevelProblems(flow: FlowViewModel): string[] {
   const problems: string[] = []
   let total = 0
@@ -250,7 +232,6 @@ export function flowProblemCount(steps: FlowStepView[], inputs: string[] = []): 
   return count
 }
 
-/** 步骤在哪个列表的第几个（键盘操作用：在它后面加、上下移）。 */
 export function locateStep(steps: FlowStepView[], id: string): { slot: Slot; index: number; size: number } | null {
   const search = (list: FlowStepView[], slot: Slot): { slot: Slot; index: number; size: number } | null => {
     const index = list.findIndex((step) => step.id === id)
@@ -271,7 +252,6 @@ export function locateStep(steps: FlowStepView[], id: string): { slot: Slot; ind
   return search(steps, TOP)
 }
 
-/** 草稿相对原文件改了几处：增、删、字段变了、挪到别的列表各算一处；同一列表里的先后顺序变了算一处。 */
 export function countChanges(before: FlowStepView[], after: FlowStepView[]): number {
   const shape = (steps: FlowStepView[]) => {
     const own = new Map<string, string>()
@@ -280,7 +260,6 @@ export function countChanges(before: FlowStepView[], after: FlowStepView[]): num
       order.set(where, list.map((step) => step.id))
       for (const step of list) {
         const { branches, whenYes, whenNo, ...fields } = step
-        // 分支条数算在并行组自己身上：加一条空分支也是改动
         own.set(step.id, JSON.stringify([where, fields, branches?.length ?? null]))
         branches?.forEach((branch, i) => visit(branch, `${step.id}/${i}`))
         if (whenYes) visit(whenYes, `${step.id}/yes`)
@@ -295,7 +274,6 @@ export function countChanges(before: FlowStepView[], after: FlowStepView[]): num
   let count = 0
   for (const [id, value] of a.own) if (b.own.get(id) !== value) count++
   for (const id of b.own.keys()) if (!a.own.has(id)) count++
-  // 只比两边都还在这个列表里的步骤的相对顺序：挪走 / 挪来的已经在上面算过
   for (const [where, ids] of a.order) {
     const now = b.order.get(where) ?? []
     const stayed = (list: string[], other: string[]) => list.filter((id) => other.includes(id)).join(",")
@@ -304,10 +282,8 @@ export function countChanges(before: FlowStepView[], after: FlowStepView[]): num
   return count
 }
 
-// ------------------------------------------------------------------ 写回
 
 function stepToYaml(step: FlowStepView): Record<string, unknown> {
-  // 显式写出全部 id：前面插了步骤，后面的自动编号不会漂，{{id}} 引用不断
   const out: [string, unknown][] = [["id", step.id], ["type", step.type]]
   if (step.description.trim()) out.push(["description", step.description.trim()])
   const list = (steps: FlowStepView[]) => steps.map(stepToYaml)
@@ -339,7 +315,6 @@ function stepToYaml(step: FlowStepView): Record<string, unknown> {
   return Object.fromEntries(out)
 }
 
-/** 草稿 → flows/<name>.yaml。顶层除 steps 外的字段（inputs、result…）原样保留。 */
 export function toFlowYaml(flow: FlowViewModel): string {
   const doc = { ...(flow.extra ?? {}), steps: flow.steps.map(stepToYaml) }
   return yaml.dump(doc, { lineWidth: -1, noRefs: true })
@@ -347,19 +322,15 @@ export function toFlowYaml(flow: FlowViewModel): string {
 
 const MERMAID_FULL_WIDTH: Record<string, string> = {
   '"': "”", "[": "【", "]": "】", "(": "（", ")": "）", "{": "｛", "}": "｝", "|": "｜", "<": "‹", ">": "›",
-  // 开头是 / \ 会被当成梯形节点语法，带 @ 的词会被当成边 id
   "/": "／", "\\": "＼", "@": "＠",
 }
 
-/** 节点文本：不加引号（SKILL.md 校验拒英文双引号），会打断 Mermaid 语法的符号换全角。 */
 function mermaidText(text: string): string {
   return text.replace(/["[\](){}|<>/\\@]/g, (ch) => MERMAID_FULL_WIDTH[ch]).replace(/\s+/g, " ").trim()
 }
 
-/** 按步骤画「执行流程」里的 Mermaid 图（与 develop-skill 模板同一画法）。 */
 export function flowMermaid(steps: FlowStepView[]): string {
   const lines = ["flowchart TD"]
-  // 节点 id 加前缀：步骤可以叫 end，而 end 是 Mermaid 关键字
   const node = (step: FlowStepView) => `n_${step.id}`
   type Tail = { from: string; label?: string }
   const link = (tails: Tail[], to: string) => {
@@ -385,7 +356,6 @@ export function flowMermaid(steps: FlowStepView[]): string {
       const yes = draw(step.whenYes ?? [], [{ from: node(step), label: "是" }])
       let no: Tail[] = [{ from: node(step), label: "否" }]
       if (step.elseStop) {
-        // 前缀与步骤节点（n_）不同：步骤可以就叫 x_stop
         lines.push(`  stop_${step.id}([结束])`)
         link(no, `stop_${step.id}`)
         no = []
@@ -410,7 +380,6 @@ const MERMAID_FLOWCHART = /^flowchart\s+(?:TB|TD|BT|LR|RL)\b/
 const FLOW_SENTENCE =
   "本技能按固定流程执行：调用工具 `workflow:run`，skill_id 用本技能的 id，flow 用 main；不要自己拆解或复述步骤，用户提到的要求放进 inputs。"
 
-/** 每行在代码块里的位置：开头 / 里面 / 收尾 / 不在（``` 与 ~~~ 都算，收尾标记要同字符且不短于开头）。 */
 function fencedLines(lines: string[]): ("open" | "in" | "close" | null)[] {
   let fence: string | null = null
   return lines.map((line) => {
@@ -430,28 +399,19 @@ function fencedLines(lines: string[]): ("open" | "in" | "close" | null)[] {
   })
 }
 
-/**
- * 纯流程技能的 SKILL.md：只换「执行流程」一节里的 Mermaid 图，这一节的其余文字和别的章节原样保留；
- * 这一节没有图就补在节末，没有这一节就整节补在末尾。换行风格（LF / CRLF）跟原文件。
- */
 export function withFlowSection(skillMd: string, steps: FlowStepView[]): string {
   const eol = skillMd.includes("\r\n") ? "\r\n" : "\n"
   const lines = skillMd.split(/\r?\n/)
-  // frontmatter 里的多行字符串可能含「## 执行流程」或没配对的 ``` ：只看正文，代码块状态也从正文开始算
   const bodyStart = lines[0]?.trim() === "---" ? lines.findIndex((line, i) => i > 0 && line.trim() === "---") + 1 : 0
   const fenced = [...lines.slice(0, bodyStart).map(() => null), ...fencedLines(lines.slice(bodyStart))]
   const chart = ["```mermaid", ...flowMermaid(steps).split("\n"), "```"]
-  // 标题认法与后端 extract_markdown_section 相同：顶格「## 执行流程」，到下一个顶格「## 」为止
   const start = lines.findIndex((line, i) => i >= bodyStart && !fenced[i] && FLOW_HEADING.test(line))
-  // 只认顶层代码块的开头：四个反引号 / ~~~ 包着的示例里的 ```mermaid 不是真图
   if (start === -1) {
     const body = lines.join(eol).trimEnd()
     return [body, [FLOW_SECTION, "", FLOW_SENTENCE, "", ...chart].join(eol)].filter(Boolean).join(eol + eol) + eol
   }
   let end = start + 1
   while (end < lines.length && (fenced[end] || !/^## /.test(lines[end]))) end++
-  // 只换 flowchart 那块（与后端校验同一认法：首个非空行是「flowchart 方向」）；同节里别的图
-  // （如 sequenceDiagram）原样保留，都不是 flowchart 就补在节末
   for (let open = start + 1; open < end; open++) {
     if (fenced[open] !== "open" || !/^\s*(`{3,}|~{3,})\s*mermaid\b/.test(lines[open])) continue
     const opener = /^\s*(`{3,}|~{3,})/.exec(lines[open])?.[1] ?? "```"
@@ -463,7 +423,6 @@ export function withFlowSection(skillMd: string, steps: FlowStepView[]): string 
     }
     const first = lines.slice(open + 1, close).find((line) => line.trim())?.trim() ?? ""
     if (!MERMAID_FLOWCHART.test(first)) continue
-    // 没收尾的图就换到节末
     return [...lines.slice(0, open), ...chart, ...lines.slice(Math.min(close + 1, end))].join(eol)
   }
   let tail = end

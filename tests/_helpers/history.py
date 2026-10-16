@@ -9,8 +9,6 @@ def bind_offline_history(manager: SessionManager, *, maintenance_owner: Any | No
     """Explicit in-process writer for local replay fixtures, never production."""
     def write(session_id: str, operation: str, payload: dict[str, Any]) -> dict[str, Any]:
         if operation in {"delete", "purge"}:
-            # Only an explicitly provided retained owner may perform fixture
-            # maintenance. No production writer or global Engine is patched.
             assert maintenance_owner is not None, "maintenance needs an explicit fixture owner"
             assert maintenance_owner.session_manager is manager
             if operation == "delete" and manager.index.get(session_id) is None:
@@ -29,8 +27,6 @@ def bind_offline_history(manager: SessionManager, *, maintenance_owner: Any | No
                     deleted = manager.index.delete(session_id, **payload)
                 if deleted:
                     maintenance_owner._purge_deleted_session_files(session_id, runtime_state)
-                    # Like the Go owner, keep the sidecar inode and its parent
-                    # while deleting root/child logs and associated media.
                     clear_offline_history_owned(manager, session_id, history_path=history)
                 return {"deleted": deleted}
         assert operation == "write", operation
@@ -44,7 +40,6 @@ def bind_offline_history(manager: SessionManager, *, maintenance_owner: Any | No
         return {"record": record}
 
     manager.set_history_writer(write)
-
 
 
 def clear_offline_history_owned(manager: SessionManager, session_id: str, *, history_path: Path | None = None) -> None:

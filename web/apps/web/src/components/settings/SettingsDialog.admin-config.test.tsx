@@ -72,8 +72,6 @@ vi.mock("@/agent", () => {
     sessionsApi: { updateSessionMemory: vi.fn() },
     startupPreferencesApi: {
       startupPreferencesQueryKey: ["user-preferences", "startup"],
-      // 与真实实现同形：一次批量请求取回启动偏好。这里逐个转给 getUserPreference 的 mock，
-      // 任一项读失败就整批失败（批量接口的真实行为）。
       startupPreferencesQueryOptions: {
         queryKey: ["user-preferences", "startup"],
         queryFn: () => mocks.getStartupPreferences(),
@@ -180,7 +178,6 @@ describe("普通设置的配置归属", () => {
     expect(document.body.textContent).toContain("个人电脑配置")
     expect(document.body.textContent).toContain("请到 Blade OS 的沙盒管理操作")
     expect(document.body.textContent).toContain("会话控制台")
-    // 内置 Web 固定连本站后端：地址选择已下线，不允许再出现在设置里
     expect(document.body.textContent).not.toContain("Blade Agent 服务地址")
     expect(document.body.querySelector("#backend-url-input")).toBeNull()
     expect(document.body.textContent).toContain("Blade Browser Agent")

@@ -422,8 +422,6 @@ def _align_with_agent_instances(items: list[dict[str, Any]]) -> list[dict[str, A
     return aligned
 
 
-
-
 @router.get("/{provider_key}")
 def get_prod_agent(
     provider_key: str,
@@ -431,7 +429,6 @@ def get_prod_agent(
 ):
     if provider_key == GENERAL_BLADEAI_AGENT_ID:
         raise HTTPException(404, "general assistant has no detail panel")
-    # 兼容旧逻辑：abr_ 走本地模板记录查询
     if provider_key.startswith("abr_"):
         try:
             record = get_agent_biz_role_store().get(provider_key, user_id=auth.user_id)

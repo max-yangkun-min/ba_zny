@@ -155,8 +155,6 @@ def get_runtime_config() -> RuntimeConfig:
 
 @router.get("/models")
 async def get_models_config_route(request: Request) -> ModelsConfig:
-    # 按用户令牌鉴权的 Provider 目录因人而异：带上调用者的 PAT 读取
-    # 自己的目录快照；拿不到身份或令牌时退回匿名（行为同旧）。
     user_auth: tuple[str, dict[str, str]] | None = None
     authenticated = False
     try:
@@ -169,9 +167,6 @@ async def get_models_config_route(request: Request) -> ModelsConfig:
         user_auth = None
     config = await asyncio.to_thread(get_models_config, user_auth=user_auth)
     if not authenticated:
-        # 这个接口鉴权失败时会退回匿名（历史行为），但内网模型服务地址不该匿名可读。
-        # 认不出身份就只给模型列表。判据是"认没认出人"，不是"有没有缓存到 PAT"——
-        # 刚登录、PAT 还没同步过来的用户同样该拿到地址。
         _clear_direct_service(config)
     return config
 
@@ -194,8 +189,6 @@ def get_models_config(
     user_auth: tuple[str, dict[str, str]] | None = None,
 ) -> ModelsConfig:
     runtime_catalog: EffectiveModelCatalog | None = None
-    # baseUrl 给的是当前生效 Provider 的地址，判断模型在不在这个服务上要跟它比，
-    # 不能跟字面的 "default" 比——切换 Provider 之后两者不是一回事。
     service_provider_id = DEFAULT_PROVIDER_ID
     service_auth_mode: str = "current_user"
     engine = None
@@ -206,7 +199,6 @@ def get_models_config(
         backend = getattr(profile, "backend", config.llm_backend)
         configured_profiles = getattr(engine, "configured_model_profiles", None)
     except AssertionError:
-        # Unit tests and standalone callers may use this helper before app startup.
         config = EngineConfig()
         profile = None
         backend = config.llm_backend
@@ -280,14 +272,7 @@ def get_models_config(
 def _with_base_url(
     models_config: ModelsConfig, base_url: str, *, auth_mode: str = "current_user"
 ) -> ModelsConfig:
-    # 判据是"洗完还剩不剩地址"，不是"管理员填没填"：占位符没替换这类地址
-    # （`https://gw:${PORT}/v1`）洗完是空的，这时给出模型名等于告诉接入方
-    # 这些模型能直调，可它没有地址可调。
     sanitized = _without_credentials(base_url) if base_url.strip() else ""
-    # 这组字段的含义就一句话：**带你自己的 Blade PAT 能直接调这个地址**。只有
-    # current_user 满足它，所以这里是白名单不是排除法——fixed_key 要服务端保管的
-    # 密钥，PAT 调不通；none 压根不需要凭据，可接入方看到地址照样会带上 PAT，
-    # 而那个地址可能是外部服务，PAT 就进了别人的日志。两种都不给。
     if auth_mode != "current_user":
         sanitized = ""
     if not sanitized:
@@ -334,14 +319,10 @@ def _without_credentials(base_url: str) -> str:
         host = parsed.hostname or ""
         if ":" in host:
             host = f"[{host}]"
-        # port 也可能抛（端口不是数字，比如占位符没替换），所以一起放进 try 里：
-        # 漏在外面的话整个模型目录接口 500，内置 Web 的模型选择器也跟着坏掉。
         if parsed.port is not None:
             host = f"{host}:{parsed.port}"
     except ValueError:
         return ""
-    # query / fragment 一并丢掉：签名 URL、`?api_key=…` 这类把凭据带在查询串里的写法
-    # 同样不能对外给。模型服务地址本来就不需要这两段。
     return urlunsplit((parsed.scheme, host, parsed.path, "", ""))
 
 
@@ -381,10 +362,6 @@ def _build_runtime_models_config(
     profiles_by_route = {
         (profile.config_id or profile.model): profile for profile in profiles
     }
-    # Provider 显示名只用来区分「不同服务提供的同名模型」（见模型配置里该字段的说明），
-    # 所以只有重名时才往标签里拼。无脑拼上去的话，管理员没填显示名时会退化成模型服务
-    # 地址的 hostname（_provider_name），下拉里就变成 `blade-pro · 127.0.0.1` 这种
-    # 把部署细节写在用户脸上、又毫无区分作用的标签。
     ambiguous_labels = {
         label
         for label, count in Counter(
@@ -412,7 +389,6 @@ def _build_runtime_models_config(
                 thinking_request_format=profile.thinking_request_format,
                 supports_vision_override=profile.supports_vision,
                 tool_result_image_mode=profile.tool_result_image_mode,
-                # 探测出服务端强制思考时不能把「关」当作可选档位。
                 thinking_off_mode=profile.thinking_off_mode or None,
             )
             manual_reasoning_levels = bool(
@@ -429,35 +405,20 @@ def _build_runtime_models_config(
                 )
             )
             if thinking_available:
-                # 只有探测或 Provider 目录明确给出的映射才进入用户能力列表。
-                # 不再用方言的完整能力表把 xhigh 映射到 high 后冒充独立档位。
                 reasoning_levels = [
                     level
                     for level in REASONING_LEVELS
                     if level != "off"
                     and profile.reasoning_effort_map.get(level) is not None
                 ]
-                # 「关」是开关语义，不在映射表里：只要方言（或模型级探测结论）
-                # 能真正关掉思考，就应该作为选项提供给用户，否则新的开关语义
-                # 到不了普通用户，他们只能选最低档强度。
-                #
-                # 但只有「关」可选时不下发：前端 HomeInput/ChatInput 在无默认
-                # 档位时会回退到 reasoningLevels[0]，那会把「关」变成隐式默认，
-                # 让用户在不知情的情况下失去思考能力。强度档位全不可用时选择器
-                # 本身也没有意义，与「无可用档位则不展示」的既有契约一致。
                 if reasoning_levels and resolution.compat.off_supported:
                     reasoning_levels = ["off", *reasoning_levels]
             if profile.reasoning_level in reasoning_levels:
                 default_reasoning_level = profile.reasoning_level
             elif reasoning_levels:
-                # 未配置时使用中间档（medium）；模型不支持时取最近的可用档位。
-                # 「关」不参与选默认值：把「关」当默认会让用户在不知情时失去思考能力。
                 default_reasoning_level = _default_reasoning_level(
                     [level for level in reasoning_levels if level != "off"]
                 )
-            # 思考档位只决定思考下拉框里的选项，不能决定模型是否能聊天。
-            # 管理员关闭思考能力，或把全部档位设为不可用时，模型仍应保留
-            # 在文本聊天目录中，只是不向用户展示思考档位。
         options.append(
             ModelOption(
                 id=item.id,
@@ -471,13 +432,11 @@ def _build_runtime_models_config(
                 thinkingAvailable=thinking_available,
                 reasoningLevels=reasoning_levels,
                 defaultReasoningLevel=default_reasoning_level,
-                # 别的 provider 有自己的地址，它们的模型不在 baseUrl 上
                 serviceModelId=(
                     item.wire_model if item.provider_id == service_provider_id else ""
                 ),
             )
         )
-    # 同一服务内也允许配置同名模型；服务名仍不足以区分时展示路由 ID。
     label_counts = Counter(option.label for option in options)
     used_labels = set(label_counts)
     for index, option in enumerate(options):
@@ -557,8 +516,6 @@ def _build_models_config(
         profiles_by_model,
         base_profile=base_profile,
     )
-    # 聊天输入始终包含用户文本；图片专用或无输入能力的模型不能进入
-    # 用户模型列表，也不能成为默认模型。
     options = [item for item in options if "text" in item.inputModalities]
     available_ids = [item.id for item in options]
     if not available_ids:

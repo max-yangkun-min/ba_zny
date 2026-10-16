@@ -2,7 +2,6 @@ import { apiFetchResponse, getAuthedUrl } from "../api/client"
 import type { PreviewTarget } from "../stores/ui-store"
 import { getSessionWorkspaceRoot } from "./session-workspace-root"
 
-/** 沙盒里的用户家目录，与后端 `CONTAINER_AGENT_HOME` 一致。 */
 const CONTAINER_AGENT_HOME = "/root"
 
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "svg", "webp", "ico", "bmp"])
@@ -10,17 +9,13 @@ const DOCX_EXTS = new Set(["docx", "doc"])
 const EXCEL_EXTS = new Set(["xlsx", "xls", "xlsm", "xlsb"])
 const PPT_EXTS = new Set(["pptx", "ppt"])
 const CSV_EXTS = new Set(["csv"])
-// PocketBase 的 pb_data/data.db 也走这条：快速搭建默认用它，业务数据全在里面。
 const SQLITE_EXTS = new Set(["db", "sqlite", "sqlite3", "db3"])
 const MARKDOWN_EXTS = new Set(["md", "markdown"])
 const HTML_EXTS = new Set(["html", "htm"])
 
-/** 需要后端 soffice 转 PDF 才能预览的 Office 格式 */
 const OFFICE_PDF_EXTS = new Set(["vsdx", "vsd", "odt", "ods", "odp", "odg", "rtf", "wps", "wpd"])
 
-/** 用户能直接读懂的文件：文档、表格、演示、网页、图片和音视频。 */
 const USER_READABLE_EXTS = new Set([
-  // 文档
   "md",
   "markdown",
   "txt",
@@ -30,25 +25,21 @@ const USER_READABLE_EXTS = new Set([
   "rtf",
   "odt",
   "wps",
-  // 表格
   "csv",
   "xls",
   "xlsx",
   "xlsm",
   "xlsb",
   "ods",
-  // 演示（pptm 是带宏的 PowerPoint，后端同样按演示文稿预览）
   "ppt",
   "pptx",
   "pptm",
   "odp",
-  // 网页与图表
   "html",
   "htm",
   "vsd",
   "vsdx",
   "odg",
-  // 图片
   "png",
   "jpg",
   "jpeg",
@@ -57,7 +48,6 @@ const USER_READABLE_EXTS = new Set([
   "bmp",
   "svg",
   "ico",
-  // 音视频
   "mp4",
   "mov",
   "webm",
@@ -75,11 +65,6 @@ function getDisplayFileName(filePath: string, fileName?: string): string {
   return fileName?.trim() || filePath.split("/").pop() || filePath
 }
 
-/**
- * 提示词写给智能体的工作目录是 `$HOME/智能助手工作空间/<sessionId>` 形态，
- * 智能体常照抄成 `$HOME/...` 或 `~/...` 回传。先展开成真实家目录，否则它们不以
- * `/` 开头，会被当作相对路径原样保留，和同一个文件的其它写法各开一个页签。
- */
 function expandHomeAlias(filePath: string): string {
   if (filePath === "~" || filePath === "$HOME" || filePath === "${HOME}") {
     return CONTAINER_AGENT_HOME
@@ -92,12 +77,6 @@ function expandHomeAlias(filePath: string): string {
   return filePath
 }
 
-/**
- * 同一个文件会以多种形态出现：工具参数里的绝对路径
- * （`/root/智能助手工作空间/<sessionId>/output/a.md`）、家目录别名形态
- * （`$HOME/…`、`~/…`），以及后端事件里的工作区相对路径（`output/a.md`）。
- * 文件页签用路径做身份，不归一就会为同一个文件开好几个页签。
- */
 function normalizeFilePath(path: string): string {
   const absolute = path.startsWith("/")
   const parts: string[] = []
@@ -113,8 +92,6 @@ function normalizeFilePath(path: string): string {
 
 export function toSessionRelativeFilePath(sessionId: string, filePath: string): string {
   let trimmed = normalizeFilePath(expandHomeAlias(filePath.trim()))
-  // 优先用后端给的真实工作目录做锚点。daemon 会话的目录由用户自己选、项目会话的
-  // 目录用业务名称，这两种路径里根本没有 session id，靠猜是对不上的。
   const workspaceRoot = getSessionWorkspaceRoot(sessionId)
   if (workspaceRoot) {
     const root = normalizeFilePath(expandHomeAlias(workspaceRoot.trim())).replace(/\/+$/, "")
@@ -128,17 +105,11 @@ export function toSessionRelativeFilePath(sessionId: string, filePath: string): 
   }
   if (!trimmed.startsWith("/")) return trimmed
   if (!sessionId) return trimmed
-  // 工作目录还没同步到前端时的退路：默认工作区固定以 session id 结尾。
   const marker = `/${sessionId}/`
   const index = trimmed.indexOf(marker)
-  // 工作区外的文件保留绝对路径：它本来就没有相对形态，不存在重复风险。
   return index >= 0 ? trimmed.slice(index + marker.length) : trimmed
 }
 
-/**
- * 是否是非技术用户能直接阅读的文件。代码、配置、日志等只在用户主动点开时展示，
- * 智能体写入时不自动新增文件页签。
- */
 export function isUserReadableFile(filePath: string): boolean {
   return USER_READABLE_EXTS.has(getExt(filePath.split("/").pop() ?? filePath))
 }
@@ -158,7 +129,6 @@ export function getSessionSqlitePath(sessionId: string, filePath: string): strin
   return `/api/sessions/${sessionId}/sqlite/${encodeURIComponent(relPath)}`
 }
 
-/** 是否是 SQLite 数据库文件。二进制，绝不能按文本打开——那样保存会直接写坏它。 */
 export function isSqlitePreviewable(fileName: string): boolean {
   return SQLITE_EXTS.has(getExt(fileName))
 }
@@ -233,7 +203,6 @@ export function buildSessionBinaryPreviewTarget(
   const resolvedFileName = getDisplayFileName(relPath, fileName)
   const ext = getExt(resolvedFileName)
 
-  // SQLite 是二进制，不能整体读进内存渲染；交给后端只读解析出表和行。
   if (SQLITE_EXTS.has(ext)) {
     return {
       type: "sqlite",
@@ -244,7 +213,6 @@ export function buildSessionBinaryPreviewTarget(
     }
   }
 
-  // 需要后端 soffice 转 PDF 的 Office 格式（Visio 等）
   if (OFFICE_PDF_EXTS.has(ext)) {
     const pdfUrl = getAuthedUrl(getSessionPreviewPdfPath(sessionId, relPath))
     return { type: "pdf", content: pdfUrl, title: resolvedFileName, key: relPath }
@@ -253,7 +221,6 @@ export function buildSessionBinaryPreviewTarget(
   return null
 }
 
-/** 判断文件是否需要后端 soffice 转 PDF 才能预览 */
 export function isOfficePdfPreviewable(fileName: string): boolean {
   return OFFICE_PDF_EXTS.has(getExt(fileName))
 }
@@ -271,7 +238,6 @@ export async function resolveSessionFilePreviewTarget(
   filePath: string,
   fileName?: string,
 ): Promise<PreviewTarget> {
-  // 归一为工作区相对路径，绝对路径和相对路径指向同一文件时共用一个页签。
   const relPath = toSessionRelativeFilePath(sessionId, filePath)
   const resolvedFileName = getDisplayFileName(relPath, fileName)
   const binaryTarget = buildSessionBinaryPreviewTarget(sessionId, relPath, resolvedFileName)
@@ -281,9 +247,6 @@ export async function resolveSessionFilePreviewTarget(
 
   const downloadUrl = getSessionFileDownloadUrl(sessionId, relPath)
 
-  // 其余文件按后端返回的 Content-Type 分派，而不是猜扩展名：
-  // 视频/音频/压缩包等二进制文件绝不能读 body（整体读进内存会卡死页面），
-  // 改为把下载 URL 交给原生 <video>/<audio> 流式播放，或回退为下载。
   const res = await apiFetchResponse(getSessionFilePath(sessionId, relPath))
   const contentType = (res.headers.get("content-type") ?? "").toLowerCase()
 

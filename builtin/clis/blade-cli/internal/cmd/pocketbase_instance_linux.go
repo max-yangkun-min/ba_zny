@@ -17,10 +17,6 @@ func pidAlive(pid int) bool {
 	return syscall.Kill(pid, 0) == nil
 }
 
-// pbProcIsOurs 校验 pid 确实是本项目的 pocketbase 进程（防 pid 复用误判/误杀）：
-// 进程命令行须含 pocketbase 且监听记录的端口（端口每项目唯一，近乎铁证），
-// 且工作目录就是本项目目录。容器重启后 .pb/instance.json 陈旧、pid 被别的进程占用时，
-// 这里会返回 false，从而正确判定"未在跑"。
 func pbProcIsOurs(pid, port int, projectDir string) bool {
 	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
 	if err != nil {

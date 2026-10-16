@@ -24,7 +24,6 @@ import { sessionRegistry } from "../runtime/session-registry"
 import { useSessionStore } from "./session-store"
 import { useUiStore } from "./ui-store"
 
-/** 登记表里的会话实例；静态登记不经过 Hub，切换会话时不会去连 socket。 */
 function registerSession(sessionId: string) {
   const cancelPendingLocate = vi.fn()
   sessionRegistry.registerStatic(sessionId, {

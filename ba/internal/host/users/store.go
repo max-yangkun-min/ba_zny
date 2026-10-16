@@ -1,5 +1,3 @@
-// Package users maps verified external identities to stable BA users. It never
-// verifies credentials, creates schema, or calls Python/OAuth.
 package users
 
 import (
@@ -36,8 +34,6 @@ type Store struct {
 	DB         *sql.DB
 	PostgreSQL bool
 
-	// writerOnce/writer serialize this process's own write transactions on
-	// SQLite. See serializeWriter.
 	writerOnce sync.Once
 	writer     chan struct{}
 }
@@ -91,7 +87,6 @@ func ptr(v sql.NullString) *string {
 }
 func same(a, b *string) bool { return a == nil && b == nil || a != nil && b != nil && *a == *b }
 
-// Match Python str.strip, including its four extra ASCII control spaces.
 func trimProfileSpace(s string) string {
 	return strings.TrimFunc(s, func(r rune) bool { return unicode.IsSpace(r) || r >= 0x1c && r <= 0x1f })
 }
@@ -190,10 +185,6 @@ func (s *Store) Resolve(ctx context.Context, in Identity) (User, error) {
 		if attempt == 7 {
 			return User{}, ErrBusy
 		}
-		// Half the window plus jitter. Without the jitter every loser of a write
-		// race wakes at the same moment and collides again, which is what
-		// exhausts the eight attempts when twenty first-time identities arrive
-		// together on SQLite.
 		window := min(5*time.Millisecond*time.Duration(1<<attempt), 64*time.Millisecond)
 		delay := window/2 + time.Duration(mrand.Int64N(int64(window/2)+1))
 		timer := time.NewTimer(delay)

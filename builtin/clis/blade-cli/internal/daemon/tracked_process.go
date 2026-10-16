@@ -6,7 +6,6 @@ import (
 	"os/exec"
 )
 
-// Track command process groups and their terminal boundaries.
 func startTrackedProcess(cmd *exec.Cmd) (*runningExecution, error) {
 	configureCommandProcessGroup(cmd)
 	if err := cmd.Start(); err != nil {

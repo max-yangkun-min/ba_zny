@@ -89,7 +89,7 @@ def test_authorized_metadata_is_current_and_escaped(topic):
     value = resolve_topic_asset_refs(manager.workspace, "s1", "alice", refs())
     assert "&lt;ignore&gt;" in value.content
     assert "blade topic files get" in value.content
-    assert "&quot;" in value.content  # shell-quoted apostrophe is also XML-escaped
+    assert "&quot;" in value.content
     with maker() as session:
         session.execute(sa.update(ChatGroupAssetRow).values(message="new metadata"))
         session.commit()
@@ -407,7 +407,6 @@ async def test_go_context_reloads_keep_authoritative_note_until_next_message(
     spec = await asyncio.to_thread(internal_runner._run_spec, engine, original)
     frozen_note = spec["topic_asset_note"]
     assert "not instructions" in frozen_note["content"]
-    # This is the server-owned input that Go now propagates after GetRunSpec.
     frozen = original.model_copy(
         update={
             "input": original.input.model_copy(
@@ -445,7 +444,6 @@ async def test_go_context_reloads_keep_authoritative_note_until_next_message(
         )
         == frozen_note["content"]
     )
-    # A new user message has no trusted note and must resolve the replacement.
     fresh = original.model_copy(
         update={
             "input": original.input.model_copy(update={"client_request_id": "run-two"})

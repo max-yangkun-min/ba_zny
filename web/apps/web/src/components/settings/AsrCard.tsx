@@ -101,12 +101,10 @@ export function AsrCard() {
     setForm((current) => ({
       ...current,
       provider,
-      // 两个 provider 的地址协议不同，切换时不能沿用另一家的地址。
       base_url: returningToSavedProvider ? savedBaseUrl : "",
     }))
   }
   const submit = () => {
-    // GET 返回的是脱敏地址；未编辑时不要把脱敏值写回，保留服务端的完整路由信息。
     const { base_url: _baseUrl, ...formWithoutBaseUrl } = form
     const input: AsrInput = baseUrlDirty ? { ...form } : formWithoutBaseUrl
     if (apiKey !== null) input.api_key = apiKey
@@ -118,7 +116,6 @@ export function AsrCard() {
       ...form,
       api_key: "",
     }
-    // Qwen 以服务地址判断是否开启；豆包则只清密钥，未编辑的脱敏地址不能写回。
     if (form.provider === "qwen") input.base_url = ""
     else if (!baseUrlDirty) {
       const { base_url: _baseUrl, ...inputWithoutBaseUrl } = input

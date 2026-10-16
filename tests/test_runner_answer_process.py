@@ -43,8 +43,6 @@ def _answer_records(fixture):
 @pytest_asyncio.fixture
 async def answer_boundary(checkpoint_service, monkeypatch):
     fixture = checkpoint_service
-    # A current child question exercises both explicit answer and plain-text
-    # answer detection through Go's actual authoritative state endpoint.
     records = [
         {"kind": "run_start", "run_id": "waiting", "run_spec": {"branch_tip": fixture.assistant}},
         {"kind": "message", "id": "fork", "parent_id": fixture.assistant, "loop_name": "root",
@@ -71,9 +69,6 @@ async def answer_boundary(checkpoint_service, monkeypatch):
         calls.append((request.url.path.rsplit("/", 1)[-1], json.loads(request.content)))
 
     async def deliver(*args, **kwargs):
-        # Execution is intentionally held at the delivery boundary. The
-        # history append and receipt have crossed the real authenticated HTTP
-        # connection, but no runner or model is needed to test classification.
         records = _answer_records(fixture)
         assert len(records) == 1
         assert kwargs["run_id"] == records[0]["run_id"]
@@ -122,7 +117,6 @@ async def public_answer(answer_boundary, monkeypatch):
     monkeypatch.setattr(chat, "get_runtime_env_store", lambda: None)
 
     async def settle(*args, after_settle=None):
-        # The delivery spy does not register a business waiter.
         await after_settle()
 
     monkeypatch.setattr(chat, "settle_owned_run", settle)
@@ -248,8 +242,6 @@ async def test_lost_prepare_response_retries_saved_receipt_before_single_deliver
     delivery.assert_awaited_once()
     assert delivery.await_args.kwargs["input"].client_request_id == "answer-request"
 
-    # A new public run ID must not submit the already prepared run again, and
-    # even a retry proposing the opposite ownership cannot reclassify history.
     with pytest.raises(HTTPException) as caught:
         await fixture.adapter.answer(replace(request, run_id="different-request-run"), answer,
                                      owner="board:2" if owner is None else None)

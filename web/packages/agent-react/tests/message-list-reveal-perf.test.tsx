@@ -3,12 +3,8 @@ import { act, render as rtlRender } from "@testing-library/react"
 import { ChatTestProviders } from "./chat/test-harness"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-/** 组件经 Provider 读会话与环境：渲染时统一套上测试用的 Provider。 */
 const render = (ui: Parameters<typeof rtlRender>[0]) => rtlRender(ui, { wrapper: ChatTestProviders })
 
-// 用 mock 组件记录每次收到的 messages 数组引用，按 block 的第一条消息
-// entry_id 分桶——直接验证"只有正在吐字的那个 block 才会拿到新数组，
-// 更早的历史 block 引用原样不变"，这正是要修的 O(历史)-每帧重算的反面。
 const callsByFirstEntryId = new Map<string, ChatMessage[][]>()
 vi.mock("../src/chat/AssistantTurnBlock", () => ({
   AssistantTurnBlock: (props: { messages: ChatMessage[] }) => {
@@ -60,8 +56,6 @@ describe("SDK MessageList 打字机吐字与历史 block 重算解耦", () => {
       />,
     )
 
-    // 这一次 rerender 模拟服务端真的推来了新内容——messages prop 确实变了，
-    // renderBlocks 理应重算一次，这是合法的、不在测的范围内。
     act(() => {
       view.rerender(
         <MessageList
@@ -76,10 +70,6 @@ describe("SDK MessageList 打字机吐字与历史 block 重算解耦", () => {
       )
     })
 
-    // 从这里开始，真正要验证的部分：只推进 rAF 帧，全程不再碰 messages
-    // prop——真实场景里服务端大约 200ms 才推一次新内容，中间这些帧完全是
-    // useTypewriterReveal 自己的 state 在推进。旧代码的 bug 恰恰是"就算
-    // messages 没变，只要 displayedText 变了也会重新分组整份历史"。
     callsByFirstEntryId.clear()
     for (let i = 0; i < 20; i += 1) {
       act(() => vi.advanceTimersByTime(16))
@@ -97,14 +87,9 @@ describe("SDK MessageList 打字机吐字与历史 block 重算解耦", () => {
     expect(olderCalls.length).toBeGreaterThan(1)
     expect(activeCalls.length).toBeGreaterThan(1)
 
-    // 更早那轮历史内容和 messages prop 全程都没变，理应全程拿到同一个数组
-    // 引用——如果每帧都在重新分组整份历史（旧代码的 bug），这里会看到一堆
-    // 不同的引用。
     const uniqueOlderRefs = new Set(olderCalls)
     expect(uniqueOlderRefs.size).toBe(1)
 
-    // 正在吐字的这一轮，打字机每帧显示的字数都在变，理应每次都是新数组
-    // （现算现用）。
     const uniqueActiveRefs = new Set(activeCalls)
     expect(uniqueActiveRefs.size).toBeGreaterThan(1)
   })

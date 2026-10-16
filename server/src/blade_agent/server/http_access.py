@@ -56,13 +56,10 @@ class AccessWriter:
         while True:
             record = self.records.get()
             try:
-                # Only the event-loop producer updates this counter; report the
-                # cumulative value so races cannot lose increments.
                 record["dropped_total"] = self.dropped
                 sys.stdout.write(json.dumps(record, ensure_ascii=True) + "\n")
                 sys.stdout.flush()
             except Exception:
-                # Observability must never take down serving.
                 pass
 
 
@@ -88,7 +85,6 @@ class HTTPAccessLog:
         request_id = headers.get(b"x-request-id", b"").decode("latin1")
         if not _ID.fullmatch(request_id):
             request_id = uuid.uuid4().hex
-        # Share state with FastAPI and preserve correlation for internal calls.
         state = scope.setdefault("state", {})
         scope["headers"] = [
             (k, v) for k, v in scope.get("headers", []) if k.lower() != b"x-request-id"

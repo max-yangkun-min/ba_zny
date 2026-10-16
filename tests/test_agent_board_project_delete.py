@@ -332,7 +332,6 @@ def test_delete_project_removes_stale_session_state_only(tmp_path: Path) -> None
 
     assert response.status_code == 200
     assert project_dir.exists()
-    # R2 deliberately retains the stable lock inode, never orphaned data.
     remaining_files = {str(path.relative_to(session_root)) for path in session_root.rglob("*") if path.is_file()}
     assert remaining_files == {".blade/history/.session.jsonl.lock"}
     assert session_workspace.exists()

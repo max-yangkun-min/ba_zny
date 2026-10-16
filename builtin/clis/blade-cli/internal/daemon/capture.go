@@ -32,25 +32,21 @@ type captureTask struct {
 	cancel    context.CancelFunc
 }
 
-// blade 根持久化 flag（见 cmd/root.go），可出现在子命令前后，daemon 侧解析前需剥离。
 var captureRootBoolFlags = map[string]bool{"--json": true}
 var captureRootValueFlags = map[string]bool{"--jq": true, "--api-url": true, "--api-token": true}
 
-// stripRootFlags 剥离 blade 根持久化 flag，让 daemon 侧只看到子命令与其参数。
-// 智能体常用 blade --json capture ... 或 blade capture start --json ... 等写法，
-// 不剥离会导致命令识别失败或被当成未知 capture 参数拒绝。
 func stripRootFlags(fields []string) []string {
 	out := make([]string, 0, len(fields))
 	for i := 0; i < len(fields); i++ {
 		f := fields[i]
 		if name, _, ok := strings.Cut(f, "="); ok && (captureRootBoolFlags[name] || captureRootValueFlags[name]) {
-			continue // --flag=value 形式
+			continue
 		}
 		if captureRootBoolFlags[f] {
 			continue
 		}
 		if captureRootValueFlags[f] {
-			i++ // 跳过随后的值 token
+			i++
 			continue
 		}
 		out = append(out, f)
@@ -65,7 +61,6 @@ func (s *Server) isCaptureCommand(command string) bool {
 	}
 	fields = stripRootFlags(fields)
 	for _, field := range fields {
-		// These invoke the CLI client, which forwards to the selected computer.
 		if field == "--computer" || strings.HasPrefix(field, "--computer=") || field == "--help" || field == "-h" {
 			return false
 		}
@@ -265,7 +260,6 @@ func captureScreenshot(args []string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Stay below the 16 MiB WebSocket message limit after base64/JSON expansion.
 	if len(frame) > 10*1024*1024 {
 		return nil, errors.New("窗口截图超过 10 MiB，请缩小窗口后重试")
 	}

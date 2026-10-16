@@ -1,9 +1,3 @@
-/**
- * 四模式坐标与区间运算。
- *
- * 纯函数，不依赖 React 与时间来源；所有输入都来自 `records.ts` 已经校验过的
- * 值。语义见 #2581 B1。
- */
 
 import type { WaterfallLane, WaterfallRecord } from "./records"
 
@@ -24,7 +18,6 @@ export interface Span {
 export interface PlacedRecord {
   record: WaterfallRecord
   span: Span | null
-  /** 该记录落在哪个子行，避免长父区间遮死内部工具。 */
   lane: number
   laneCount: number
 }
@@ -33,14 +26,11 @@ export interface WaterfallLayout {
   mode: WaterfallMode
   placed: PlacedRecord[]
   domain: Span
-  /** 时间模式中被排除、无法定位的记录数。 */
   missingStartCount: number
-  /** 全部记录都无法定位时为 true，UI 显示"无时序数据"。 */
   hasNoTiming: boolean
   laneCounts: Record<WaterfallLane, number>
 }
 
-/** 时间域长度为 0 时给一个固定最小可见范围，但不修改任何原始时长。 */
 const MIN_DOMAIN_MS = 1
 
 interface Interval {
@@ -58,10 +48,6 @@ function intervalsFor(records: WaterfallRecord[]): Interval[] {
   return intervals
 }
 
-/**
- * 全体区间覆盖并集。去空档必须基于并集，不能逐条串联，否则 A=[0,100]、
- * B=[20,40]、C=[150,200] 会把重叠算成两段。
- */
 export function coverageUnion(intervals: { start: number; end: number }[]): Span[] {
   const sorted = [...intervals]
     .filter((item) => Number.isFinite(item.start) && Number.isFinite(item.end))
@@ -78,7 +64,6 @@ export function coverageUnion(intervals: { start: number; end: number }[]): Span
   return union
 }
 
-/** 把真实时间映射到去掉空档后的压缩时间。位于空档里的点映射到前一段末尾。 */
 export function compactTime(union: Span[], value: number): number {
   let offset = 0
   for (const span of union) {
@@ -96,7 +81,6 @@ function assignLanes(placed: { record: WaterfallRecord; span: Span | null }[]): 
   const laneEnds: Record<WaterfallLane, number[]> = { input: [], model: [], tool: [] }
   const rows = placed.map((item) => {
     const ends = laneEnds[item.record.lane]
-    // 零宽或缺失跨度的记录固定放第一行，避免它把整条泳道推高。
     let lane = 0
     if (item.span && item.span.end > item.span.start) {
       lane = ends.findIndex((end) => end <= item.span!.start)
@@ -191,7 +175,6 @@ export function computeLayout(
   }
 }
 
-/** 闭区间相交：端点相接算命中；起点模式的零宽区间只按点命中。 */
 export function spanIntersects(span: Span, range: Span): boolean {
   if (span.start === span.end) {
     return span.start >= range.start && span.start <= range.end
@@ -211,10 +194,6 @@ export function hitRecords(
   )
 }
 
-/**
- * 点击空白：取距离最近且命中的记录，返回它最小的命中区间。
- * 空数据不产生假选择。
- */
 export function nearestHit(
   layout: WaterfallLayout,
   point: number,
@@ -233,15 +212,12 @@ export function nearestHit(
 }
 
 export interface ZoomState {
-  /** 1 表示全量可见；大于 1 表示放大。 */
   scale: number
-  /** 视口左端在域内的偏移（毫秒）。 */
   offset: number
 }
 
 export const DEFAULT_ZOOM: ZoomState = { scale: 1, offset: 0 }
 
-/** 以指针为锚缩放：指针下的时间点在缩放前后保持不动。 */
 export function zoomAt(
   zoom: ZoomState,
   domain: Span,
@@ -275,7 +251,6 @@ export function panBy(zoom: ZoomState, domain: Span, deltaMs: number): ZoomState
   }
 }
 
-/** 域坐标 → 0..1 比例。 */
 export function toRatio(value: number, domain: Span): number {
   const width = domain.end - domain.start
   if (width <= 0) return 0

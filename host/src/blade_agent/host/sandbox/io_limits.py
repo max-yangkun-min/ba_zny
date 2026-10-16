@@ -20,7 +20,6 @@ IO_FIELDS = {
     "read_iops": "BlkioDeviceReadIOps",
     "write_iops": "BlkioDeviceWriteIOps",
 }
-# /info capability names differ from the HostConfig/Resources field names above.
 INFO_IO_FIELDS = {
     "read_bps": "BlkioReadBpsDevice",
     "write_bps": "BlkioWriteBpsDevice",
@@ -92,7 +91,6 @@ class DockerIOLimitsMixin:
             return "daemon_mismatch"
         if str(info.get("CgroupVersion")) != "2":
             return "unsupported_cgroup"
-        # Newer Engine versions omit these deprecated info booleans entirely.
         if any(
             info.get(info_key) is False
             and any(getattr(d, field) for d in policy.devices)
@@ -102,7 +100,6 @@ class DockerIOLimitsMixin:
         return None
 
     def _fresh_io_create_options(self, client: Any) -> dict:
-        # Non-null policies carry host device paths: never use the CPU probe's info cache.
         try:
             policy = self._current_io_policy()
             if policy is None:
@@ -156,7 +153,6 @@ class DockerIOLimitsMixin:
             endpoint = urlparse(getattr(getattr(exc, "response", None), "url", "")).path
             created = re.search(r"/containers/([0-9a-f]{64})/start$", endpoint)
             if created:
-                # run() created this exact ID, but could not start it. Never remove an existing/running sandbox.
                 candidate = client.containers.get(created[1])
                 if candidate.name != kwargs["name"] or candidate.status != "created":
                     raise
@@ -183,10 +179,6 @@ class DockerIOLimitsMixin:
 
     async def _ensure_io_limits(self, container: Any) -> None:
         try:
-            # 这个 resolver 在 server 里接的是 RuntimeSandboxLimitsStore，会同步
-            # 查一次 UserDB——是数据库工作，不是 Docker 调用。放 Docker 池会让库
-            # 延迟或连接池争用占满 64 个槽位；放默认 executor 会去挤聊天热路径那
-            # 八个线程。两边都不能放，走 support 池。
             policy = await sandbox_support_to_thread(self._current_io_policy)
             if policy is None:
                 self._record_io_status(container, "unisolated:not_configured")
@@ -222,7 +214,6 @@ class DockerIOLimitsMixin:
                 if not supports_device_update(info, api_version):
                     self._record_io_status(container, "unisolated:unsupported_update")
                     return
-                # Rate=0 explicitly clears old devices; an empty list does not reset kernel rules.
                 payload = {
                     key: [
                         {"Path": path, "Rate": desired[key].get(path, 0)}

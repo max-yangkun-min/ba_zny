@@ -8,8 +8,6 @@ import {
   AlertDialogTitle,
 } from "@blade-hq/ui/composites/alert-dialog"
 
-// 接管前的确认框：agent 这一轮还在跑时才弹（见 BrowserMirror 的 requestTakeover）。
-// 遮罩与弹窗外观沿用迁移前的样式：更深的遮罩 + 轻微模糊、z-[80]/z-[81] 压在面板之上。
 export function TakeoverConfirmDialog({
   open,
   onOpenChange,

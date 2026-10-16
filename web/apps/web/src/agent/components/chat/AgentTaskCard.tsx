@@ -21,7 +21,6 @@ const STATUS_LABELS: Record<AgentTaskStatus, string> = {
   cancelled: "已停止",
 }
 
-/** Shared child-agent boundary; activity remains visible while details are collapsed. */
 export function AgentTaskCard({ title, status, activity, children, className, recordId }: AgentTaskCardProps) {
   const waiting = status === "waiting_input"
   const [open, setOpen] = useState(waiting)

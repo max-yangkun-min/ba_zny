@@ -161,7 +161,6 @@ class EngineTokenCountMixin:
             self._tool_registry,
             mode.tool_filter,
         )
-        # 与运行期 cwd 一致：持久会话使用 user 级共享 workspace。
         session_dir = self._session_manager.sandbox_workspace_for_session(session_id)
         session_skill_root = self._session_manager.sandbox_skill_root(session_id)
         session_skills = self._skill_registry.get_session_skills(session_skill_root)

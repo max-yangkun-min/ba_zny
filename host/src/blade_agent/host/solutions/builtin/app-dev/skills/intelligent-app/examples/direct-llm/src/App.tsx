@@ -1,4 +1,3 @@
-// 示例只负责拼装：左边业务区是你自己的界面，右边直接用官方 SDK 的聊天组件。
 import { useRef, useState } from "react"
 import { LlmAssistantPane, type LlmAssistantPaneHandle } from "./components/LlmAssistantPane"
 
@@ -28,7 +27,6 @@ export function App() {
                 aria-pressed={o.id === selected}
                 onClick={() => {
                   setSelected(o.id)
-                  // 点一单就把它带进输入框，用户不用自己敲单号
                   panel.current?.prefill(`订单 ${o.id}（${o.customer}，¥${o.amount}，${o.status}）现在该怎么处理？`)
                 }}
               >
@@ -57,11 +55,8 @@ export function App() {
           settingsFields={[
             { id: "baseUrl", label: "服务地址", placeholder: "http://内网地址/v1" },
             { id: "apiKey", label: "密钥", type: "password" },
-            // 登录之后这一项会变成下拉，列出平台上能用的模型
             { id: "model", label: "模型", placeholder: "模型名称", optionsEndpoint: "/api/settings/models" },
           ]}
-          // 让模型能查你自己系统的数据：声明放这里，执行也在这里（走 OpenAI 标准的
-          // 多轮流程）。浏览器直接调应用自己的同源接口，业务数据不必绕一圈。
           tools={[
             {
               type: "function",
@@ -81,7 +76,6 @@ export function App() {
           ]}
           onToolCall={async ({ name, arguments: args }) => {
             if (name !== "query_orders") throw new Error(`没有这个函数：${name}`)
-            // 参数是模型生成的，用之前先解析好再拼查询串
             const filter = JSON.parse(args || "{}") as {
               status?: string
               owner?: string

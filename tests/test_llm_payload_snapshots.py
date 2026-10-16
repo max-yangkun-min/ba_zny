@@ -85,7 +85,6 @@ def test_first_turn_body_shape(dialect: str, api_base: str, model: str) -> None:
     assert body["model"] == model
     assert body["stream"] is True
     assert body["tools"] == TOOLS
-    # 默认不发送 tool_choice：部分服务的思考模式会直接拒绝。
     assert "tool_choice" not in body
     assert validate_invariants(prepared) == []
 
@@ -101,7 +100,6 @@ def test_tool_continuation_keeps_the_call_result_pair(
     assert [item["role"] for item in prepared] == ["user", "assistant", "tool"]
     assert prepared[1]["tool_calls"][0]["id"] == "call_abc"
     assert prepared[2]["tool_call_id"] == "call_abc"
-    # 带 tool_calls 的 assistant content 必须是空串而不是 null。
     assert prepared[1]["content"] == ""
     assert validate_invariants(prepared) == []
 
@@ -148,7 +146,6 @@ def test_deepseek_uses_the_legacy_max_tokens_field() -> None:
 def test_zai_asks_for_preserved_thinking() -> None:
     body, _ = _build("zai-glm", "https://api.z.ai/api/paas/v4", "glm-4.7", FIRST_TURN)
 
-    # clear_thinking=false 表示保留推理，而不是每轮清空。
     assert body["thinking"] == {"type": "enabled", "clear_thinking": False}
 
 
@@ -165,7 +162,6 @@ def test_openrouter_replays_reasoning_details_verbatim() -> None:
         "openrouter", "https://openrouter.ai/api/v1", "z-ai/glm-4.7", messages
     )
 
-    # 加密/签名块必须原样回传，不能由可读文本重新构造。
     assert prepared[1]["reasoning_details"] == [{"type": "reasoning.text", "text": "签名块"}]
 
 
@@ -177,7 +173,7 @@ def test_cross_dialect_handoff_stays_sendable() -> None:
 
 
 def test_interrupted_history_is_sendable_in_every_dialect() -> None:
-    interrupted = TOOL_CONTINUATION[:2]  # 工具结果丢了
+    interrupted = TOOL_CONTINUATION[:2]
 
     for dialect, api_base, model in DIALECT_CASES:
         _, prepared = _build(dialect, api_base, model, interrupted)

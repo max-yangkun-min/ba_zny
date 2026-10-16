@@ -112,7 +112,6 @@ def test_get_run_spec_excludes_credentials(monkeypatch, tmp_path) -> None:
     assert overridden["provider"]["enable_thinking"] is False
     assert overridden["provider"]["thinking_params"] == {"enable_thinking": False}
 
-    # Wake/answer requests carry only a reason, never an implicit headless reset.
     schema = {"type": "object", "properties": {"ok": {"type": "boolean"}}}
     frozen = {**overridden, "output_schema": schema, "app_runtime_note": "frozen note"}
     (tmp_path / "session.jsonl").write_text(
@@ -455,7 +454,6 @@ async def test_child_spec_loads_skill_and_child_context_without_root_spec(monkey
     with pytest.raises(HTTPException, match="not available"):
         await internal_runner.get_child_spec(request.model_copy(update={"skill_id": "missing"}), None, engine)
 
-    # 固定流程步骤绑内置技能:会话技能根里没有,正文从随包目录读(md_path 是容器内路径)
     bundled = tmp_path / "builtin" / "develop-skill"
     bundled.mkdir(parents=True)
     (bundled / "SKILL.md").write_text("Write skills", encoding="utf-8")
@@ -643,7 +641,6 @@ def test_continuation_ignores_frozen_runs_on_abandoned_answer_branch(tmp_path, e
         {"kind": "run_start", "run_id": "original", "run_spec": frozen},
         {"kind": "message", "id": "question", "parent_id": None},
         {"kind": "run_end", "run_id": "original", "status": "waiting_for_input"},
-        # TruncateTo keeps these controls even though the old answer is removed.
         {"kind": "run_start", "run_id": "discarded", "run_spec": {"branch_tip": "discarded-answer", "model": "wrong-model",
                                              "headless": False, "output_schema": None,
                                              "app_runtime_note": "discarded note"}},
@@ -681,8 +678,6 @@ def test_real_engine_query_service_survives_loop_removal(tmp_path, monkeypatch):
 
     engine = Engine( tmp_path / "workspace", EngineConfig(model="test", api_key="unused"),
                     llm_client=SimpleNamespace(default_model="default-model"), memory_client=FakeMem0Client())
-    # This test exercises the query service; persistence uses an explicit fixture
-    # port rather than re-enabling production Python history writes.
     sequence = 0
     def write(sid, operation, payload):
         nonlocal sequence
@@ -699,7 +694,6 @@ def test_real_engine_query_service_survives_loop_removal(tmp_path, monkeypatch):
     from tests._helpers.sandbox import use_bss_sandbox_for_test
     use_bss_sandbox_for_test(engine, session_id)
     lookup = internal_runner.RunLookup(session_id=session_id, user_id="alice", input=internal_runner.ChatInput(message="hello"))
-    # S1 removed the old execution object; authoritative queries still work.
     assert not hasattr(engine, "_chat_orchestrator")
     assert callable(engine.runtime_services._build_prompt)
     assert callable(engine.runtime_services._build_context_services)
@@ -870,7 +864,6 @@ async def test_runner_snapshot_threads_requests_and_workspace_updates(tmp_path):
             changed.set()
 
         await asyncio.gather(old_request(), next_request())
-        # UPDATE and its own readback are separate from the three scoped reads.
         selects = [sql for sql in reads if sql.startswith("SELECT")]
         assert len(selects) == 4
         assert manager.workspace_display_path("alice") == "/root/new"
@@ -976,7 +969,6 @@ async def test_flow_prepare_hands_go_a_validated_expanded_plan(monkeypatch) -> N
     real_wire = internal_runner._flow_step_wire
 
     def wire(step):
-        # 命令展开逐字符扫,不能在事件循环线程上做
         assert threading.get_ident() != loop_thread, "wire expansion ran on the event loop"
         return real_wire(step)
 

@@ -5,7 +5,6 @@ import { isEliteDesignSession } from "@/lib/design-sessions"
 import { ChevronRight, MessageSquare, Pencil, Trash2, WandSparkles } from "lucide-react"
 import type { FactorySessionTree, SidebarProject, SidebarSession } from "./session-tree"
 
-/** 会话行需要的侧栏状态与动作：由 SidebarImpl 组好一份，递归渲染看板对话时原样往下传。 */
 export interface SessionRowContext {
   currentProjectId: number | undefined
   activeSessionId: string | null
@@ -36,7 +35,6 @@ export function SidebarSessionRow({
   depth?: number
   ctx: SessionRowContext
 }) {
-  // 本人会话：无拥有者信息（老会话）或拥有者就是当前用户
   const isOwn = !session.owner_user_id || session.owner_user_id === ctx.currentUserId
   const active = project.id === ctx.currentProjectId && session.session_id === ctx.activeSessionId
   const boardSessions =
@@ -44,16 +42,12 @@ export function SidebarSessionRow({
   const boardSessionsExpanded = ctx.expandedSessionIds.has(session.session_id)
   return (
     <div className="flex flex-col gap-px">
-      {/* 底色挂在整行上，不是挂在文字那层。原来选中态是文字外面一个小圆角块，
-          和悬停时整行变色对不上；Manus 两种状态都是整行。 */}
       <div
         className={`hover-row group/session flex items-center rounded-[10px] ${
           active
             ? "bg-sidebar-item-active [--hover-row-surface:hsl(var(--sidebar-item-active))]"
             : "hover:bg-sidebar-item-hover hover:[--hover-row-surface:hsl(var(--sidebar-item-hover))]"
         }`}
-        // depth 0（项目自己的根会话）也要缩进一级——之前是 depth>0 才缩进，
-        // 根会话跟项目行完全对齐，看不出"这是项目底下的对话"这层嵌套关系。
         style={{ marginLeft: (depth + 1) * 14 }}
       >
         {boardSessions.length > 0 ? (
@@ -81,7 +75,6 @@ export function SidebarSessionRow({
             />
           </button>
         ) : (
-          // 没有看板对话的行也留出同宽的位置，否则同一层的会话名会错开。
           <span className="h-9 w-6 shrink-0" aria-hidden="true" />
         )}
         {ctx.editingSessionId === session.session_id ? (
@@ -164,10 +157,6 @@ export function SidebarSessionRow({
             size="sm"
             onClick={() => ctx.beginRenameSession(project.id, session)}
           />
-          {/* 专业设计任务不给删除入口：这个按钮删的是会话本身，而看板卡片还
-              指着它、还记着一次成功交付——删掉之后工作台打不开、
-              `blade elite-design export` 找不到工作区、设计过程也没了，全是
-              不可逆的。要清理请从看板上处理整张卡片。 */}
           {isEliteDesignSession(session) ? null : (
             <IconButton
               icon={Trash2}

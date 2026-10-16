@@ -74,7 +74,6 @@ def test_env_resolver_merge_precedence(tmp_path: Path) -> None:
     resolve = _make_env_resolver(db, store, _Engine())
 
     bash_scope = resolve("s1", None)
-    # compose_blade_cli_env 会额外注入 BLADE_API_URL，断言用户配置部分即可
     assert bash_scope["SHARED"] == "runtime"
     assert bash_scope["DB_HOST"] == "h"
     assert bash_scope["SEAT_IP"] == "1.2.3.4"
@@ -126,14 +125,12 @@ def test_env_resolver_platform_bucket_lowest_priority(tmp_path: Path) -> None:
     resolve = _make_env_resolver(db, store, _Engine())
 
     bash_scope = resolve("s1", None)
-    # runtime > user.global > platform.global
     assert bash_scope["SHARED"] == "runtime"
     assert bash_scope["PLATFORM_ONLY"] == "yes"
     assert bash_scope["USER_GLOBAL"] == "ug"
     assert bash_scope["SEAT_IP"] == "1.2.3.4"
 
     skill_scope = resolve("s1", "notion")
-    # runtime > user.skill > user.global > platform.global
     assert skill_scope["SHARED"] == "runtime"
     assert skill_scope["PLATFORM_ONLY"] == "yes"
     assert skill_scope["USER_GLOBAL"] == "ug"
@@ -435,7 +432,7 @@ def test_env_name_validation_rejects_invalid_names() -> None:
     from blade_agent.server.routes.user_env import _validate_env
     from fastapi import HTTPException
 
-    _validate_env({"VALID_KEY": "ok", "_X1": "ok"})  # 合法，不抛
+    _validate_env({"VALID_KEY": "ok", "_X1": "ok"})
 
     with pytest.raises(HTTPException):
         _validate_env({"BAD=KEY": "v"})

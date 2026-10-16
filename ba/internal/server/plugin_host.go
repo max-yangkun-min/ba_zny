@@ -105,8 +105,6 @@ func (h *pluginHostGateway) desired(ctx context.Context) ([]pluginhost.Desired, 
 		if conflicts[key] || item.root == nil {
 			continue
 		}
-		// Members share one process. Keep checking all digests, but only load
-		// the first valid package and global config for this organization.
 		if _, ready := next[key]; ready {
 			continue
 		}
@@ -134,8 +132,6 @@ func (h *pluginHostGateway) desired(ctx context.Context) ([]pluginhost.Desired, 
 		if e != nil {
 			continue
 		}
-		// Session/account caches are copies of the same immutable Hub package.
-		// A new cache path or file timestamp must not restart its shared process.
 		cacheKey := item.plugin + "\x00" + item.digest
 		cached, exists := h.archives[cacheKey]
 		if !exists {

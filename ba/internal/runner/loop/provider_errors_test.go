@@ -135,8 +135,6 @@ func TestImageRejectionDowngradesNextEngineRequest(t *testing.T) {
 					if wantImages.Load() {
 						expected = 1
 					}
-					// In the child case the first root request sends the image; the child
-					// rejects its tool image, then this same frozen root must omit history.
 					if source == "child" && rootCalls.Load() == 2 {
 						expected = 0
 					}
@@ -182,8 +180,6 @@ func TestImageRejectionDowngradesNextEngineRequest(t *testing.T) {
 				if err := run("text-only", json.RawMessage(`"continue"`)); err != nil {
 					t.Fatal(err)
 				}
-				// The negative observation survives a new run and client, but is isolated
-				// by model, endpoint and the server's existing reset epoch.
 				engine.Model = llm.New()
 				if err := run("text-only-new-client", json.RawMessage(`"continue"`)); err != nil {
 					t.Fatal(err)

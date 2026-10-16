@@ -59,10 +59,6 @@ def internal_websocket(uri: str, **overrides: Any):
     return websockets.connect(uri, **{"proxy": None, **overrides})
 
 
-#: 不查环境代理的 opener。``ProxyHandler({})`` 的空字典就是"一个代理都不用"，
-#: 而默认 opener 里那个 ``ProxyHandler()`` 会去读 HTTP_PROXY。
-#: 重定向处理保持 ``build_opener`` 的默认：探活看的是最终状态码，改掉会让
-#: 原本 302 到健康页的应用被判成不可达。
 _NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -75,7 +71,6 @@ def internal_urlopen(request: urllib.request.Request, *, timeout: float):
     return _NO_PROXY_OPENER.open(request, timeout=timeout)
 
 
-#: 共享的校验上下文，见 ``shared_verify_context()``。
 _SHARED_VERIFY_CONTEXT = ssl.create_default_context()
 
 
@@ -98,8 +93,6 @@ def shared_verify_context() -> ssl.SSLContext:
 
 
 def _internal_defaults(overrides: dict[str, Any]) -> dict[str, Any]:
-    # follow_redirects 一并关掉：内部端点不会重定向，跟随只会在配错时把请求
-    # 带去一个没人预期的地方，而且让失败更难看懂。
     return {
         "trust_env": False,
         "follow_redirects": False,

@@ -63,8 +63,6 @@ func TestGoMaintenanceCanCloseBeforePythonActivation(t *testing.T) {
 
 func TestConsumerContinuesAfterActivationHTTPReturns(t *testing.T) {
 	c, writes := finalizationFixture(t)
-	// Match production SQLite: the progress poll shares one connection with the
-	// consumer transaction rather than racing a separate default connection.
 	c.DB.SetMaxOpenConns(1)
 	ctx := context.Background()
 	writer, err := writes.Open(ctx, "s1")
@@ -82,8 +80,6 @@ func TestConsumerContinuesAfterActivationHTTPReturns(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	driver := RegisterRunnerMaintenanceHandlers(mux, c, writes, consumer.Finalizer{Consumer: c})
-	// Only event consumption is under test; maintenance semantics have their own
-	// writer/lease regressions and need additional business fixture columns.
 	driver.tick = func(context.Context) error { return nil }
 	driver.Start(ctx)
 	defer driver.Close()

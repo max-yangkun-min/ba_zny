@@ -1,5 +1,3 @@
-// Package license provides the machine license gate independently of Python.
-// Call Require only after identity verification, user provisioning and admission.
 package license
 
 import (
@@ -127,14 +125,11 @@ func (c *Client) Require(ctx context.Context, token string) error {
 	if !f.valid {
 		return ErrDenied
 	}
-	// Anchor grace to the actual check, never to a delayed waiter's wakeup.
 	until := f.checked.Add(cacheTTL)
 	if exp, ok := tokenExpiry(token); ok && exp.Before(until) {
 		until = exp
 	}
 	if !until.After(c.now()) {
-		// An already expired token can pass a fresh license check (identity's clock
-		// tolerance belongs to the verifier), but cannot acquire any cached grace.
 		if !f.checked.Add(cacheTTL).After(c.now()) {
 			return ErrDenied
 		}
@@ -166,8 +161,6 @@ func (c *Client) validate(ctx context.Context, f *flight) {
 			}
 			resp, err := c.http.Do(req)
 			if err == nil {
-				// Drain bounded error bodies too so outages can reuse HTTP/1
-				// connections. Oversized responses deliberately lose reuse.
 				body, err := io.ReadAll(io.LimitReader(resp.Body, 65537))
 				resp.Body.Close()
 				if resp.StatusCode >= 200 && resp.StatusCode < 300 {
@@ -204,7 +197,6 @@ func (c *Client) Close() error {
 	return nil
 }
 
-// Unverified exp can only shorten grace; it never authenticates a token.
 func tokenExpiry(token string) (time.Time, bool) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
@@ -222,7 +214,6 @@ func tokenExpiry(token string) (time.Time, bool) {
 	if json.Unmarshal(claims["exp"], &exp) != nil || string(claims["exp"]) == "null" || math.IsInf(exp, 0) || math.IsNaN(exp) {
 		return time.Time{}, false
 	}
-	// Avoid undefined float-to-int conversion for far future numeric claims.
 	if exp >= float64(math.MaxInt64) {
 		return time.Time{}, false
 	}

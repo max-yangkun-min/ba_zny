@@ -41,7 +41,6 @@ export function TravelItineraryCard({ card }: CardComponentProps) {
         <h3 className="mb-4 text-lg font-semibold text-[hsl(var(--foreground))]">{card.title}</h3>
       )}
 
-      {/* 行程概览 */}
       <div className="mb-4 flex flex-wrap gap-4 rounded-lg bg-[hsl(var(--secondary)/0.3)] p-3">
         <div className="flex items-center gap-2">
           <MapPin className="h-4 w-4 text-[hsl(var(--primary))]" />
@@ -61,7 +60,6 @@ export function TravelItineraryCard({ card }: CardComponentProps) {
         </div>
       </div>
 
-      {/* 每日行程 */}
       <div className="space-y-3">
         {payload.dailyPlan.map((day) => (
           <div

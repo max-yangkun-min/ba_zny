@@ -198,7 +198,6 @@ class Sandbox:
         return "." if not relative.parts else str(relative)
 
     def _provider_path(self, path: str) -> str:
-        # daemon provider: 路径原样透传，由 daemon 端 resolvePath 处理
         if getattr(self._provider, "passthrough_paths", False):
             return path
         if self._uses_container_paths():
@@ -260,12 +259,8 @@ class Sandbox:
         container_dir = getattr(self._provider, "CONTAINER_SESSION_DIR", None)
         if not isinstance(container_dir, str):
             return False
-        # Unix 绝对路径 (/) 或 Windows 绝对路径 (C:\) 或 daemon 远程路径
         return bool(container_dir)
 
-    # ------------------------------------------------------------------
-    # Capability 判断
-    # ------------------------------------------------------------------
 
     def supports_streaming(self) -> bool:
         """Provider 是否支持流式命令输出。"""
@@ -286,9 +281,6 @@ class Sandbox:
             return str(container_dir)
         return str(self.root)
 
-    # ------------------------------------------------------------------
-    # 生命周期
-    # ------------------------------------------------------------------
 
     async def start(self) -> None:
         await self._provider.start()
@@ -296,9 +288,6 @@ class Sandbox:
     async def stop(self) -> None:
         await self._provider.stop()
 
-    # ------------------------------------------------------------------
-    # 命令执行
-    # ------------------------------------------------------------------
 
     async def execute(
         self,
@@ -328,7 +317,6 @@ class Sandbox:
                 sandbox_type=sandbox_type,
             )
 
-        # 流式路径：直接消费 execute_stream，emit delta 并合并结果
         from blade_agent.core.events import emit
 
         provider = self._provider
@@ -373,9 +361,7 @@ class Sandbox:
             command, cwd=cwd, timeout=timeout, env=env, sandbox_type=sandbox_type,
         ):
             if chunk.kind in ("stdout", "stderr"):
-                # delta 事件始终 emit 完整数据（前端需要实时展示）
                 emit_fn(chunk.data, chunk.kind)
-                # 结果截断逻辑
                 if not truncated:
                     encoded = chunk.data.encode("utf-8", errors="replace")
                     remaining = self._max_output_bytes - total_bytes
@@ -666,9 +652,6 @@ class Sandbox:
             resolved=resolved,
         )
 
-    # ------------------------------------------------------------------
-    # Capability 委托方法
-    # ------------------------------------------------------------------
 
     async def execute_stream(
         self,

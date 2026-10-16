@@ -67,9 +67,6 @@ class FakeOidcClient:
         if token is None:
             raise CasdoorError("bad authorization code")
         refresh_token = f"refresh-for-{code}"
-        # 同步登记到 refresh 表，让走 callback → /refresh 完整链路的测试不至于
-        # 在 refresh() 那一步必然抛 invalid refresh token。测试想模拟 "refresh
-        # 也失败" 的话直接 register_code 之后手动 pop tokens_by_refresh。
         self.tokens_by_refresh[refresh_token] = token
         return TokenSet(
             access_token=token,
@@ -199,9 +196,6 @@ jwks_cache_ttl_seconds: 300
 """
 
 
-# casdoor 登录重定向/回调流程测试用：非 mock 模式。SDK 0.4.13 起 mock 登录会
-# short-circuit 直接 mint（不跳 Casdoor），所以「测真 authorize→callback 重定向」
-# 必须走 mock:false，靠 build_auth 换入的 FakeVerifier / FakeOidcClient 离线兜底。
 _AUTH_YAML_CONTENT_REALMODE = _AUTH_YAML_CONTENT.replace("mock: true", "mock: false")
 
 
@@ -357,7 +351,6 @@ def make_auth_headers(auth_harness: AuthHarness):
 
     return _make_auth_headers
 
-# Route-only suites opt in; production-wiring and process tests remain fail closed.
 from tests._helpers.app_runtime import offline_app_runtime as offline_app_runtime  # noqa: E402
 
 from tests._helpers.model_http import offline_model_http as offline_model_http  # noqa: E402

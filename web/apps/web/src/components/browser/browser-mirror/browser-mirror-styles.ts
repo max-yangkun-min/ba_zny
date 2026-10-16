@@ -22,9 +22,6 @@ export const tabBtn = (active: boolean): CSSProperties => ({
   border: `1px solid ${active ? "rgba(120,130,145,0.4)" : "transparent"}`,
 })
 
-// flexShrink:0 + whiteSpace:nowrap 兜底：这些按钮是地址栏 flex 行里的子项，
-// 容器被拖窄时默认会被压缩，中文标签又没有词边界，压到临界宽度就逐字换行
-// （曾经在这发生过，参见画质选择器改造前的版本）。
 export const toolBtn: CSSProperties = {
   height: 26,
   padding: "0 8px",

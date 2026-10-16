@@ -36,7 +36,7 @@ def test_host_digest_is_cached_but_follows_the_file(tmp_path: Path) -> None:
 def test_host_digest_matches_a_plain_sha256(tmp_path: Path) -> None:
     """分块读出来的摘要必须和一次性读一模一样。"""
     source = tmp_path / "bin"
-    payload = b"x" * (3 * (1 << 20) + 7)  # 跨多个 chunk 且不整除
+    payload = b"x" * (3 * (1 << 20) + 7)
     source.write_bytes(payload)
     assert host_asset_digest(source) == hashlib.sha256(payload).hexdigest()
 

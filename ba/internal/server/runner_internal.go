@@ -14,8 +14,6 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
 )
 
-// runnerServiceAuth is shared by all runner operations on the existing
-// loopback server. User bearer tokens never authorize this control plane.
 func runnerServiceAuth(key []byte, next http.Handler) http.Handler {
 	expected := []byte(serviceauth.Bearer(key))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -72,7 +70,6 @@ func readRunnerControlState(ctx context.Context, workspace string, readRoot func
 		if guard != nil {
 			guard.Close()
 		}
-		// A newly indexed session can precede history-directory preparation.
 		if errors.Is(guardErr, os.ErrNotExist) && len(history.Entries) == 0 {
 			guardErr = nil
 		}
@@ -95,8 +92,6 @@ func readRunnerControlState(ctx context.Context, workspace string, readRoot func
 		result.Source, result.RunID, result.Status = "replay", "replay", dbStatus
 	}
 
-	// Reuse the answer validator's branch/run-control decision. Idless
-	// child_pause records are not Python conversation DAG nodes.
 	selected := history
 	if request.BranchTip != nil {
 		found := *request.BranchTip == ""
@@ -149,7 +144,6 @@ func registerRunnerStateHandler(mux *http.ServeMux, workspace string, readRoot f
 	})
 }
 
-// Manual maintenance is independently stoppable without presenting a new chat.
 func activeManualCompaction(history sessions.History) string {
 	for i := len(history.Entries) - 1; i >= 0; i-- {
 		entry := history.Entries[i]
@@ -170,7 +164,6 @@ func activeManualCompaction(history sessions.History) string {
 	return ""
 }
 
-// replayOwnsState keeps reconnect playback and ordinary runner state consistent.
 func replayOwnsState(history sessions.History, dbStatus string, replay sql.NullString, runID, status string, seq uint64) bool {
 	var playback struct {
 		Status          string `json:"status"`
@@ -185,8 +178,6 @@ func replayOwnsState(history sessions.History, dbStatus string, replay sql.NullS
 			latestMessage = entry.LogSeq
 		}
 	}
-	// Playback writes the existing SQL running status while the same Go
-	// holder owns the log. Before its first message there is no new cursor.
 	playbackStarting := playback.Status == "replay" && dbStatus == "running" && status != "running"
 	return status != "running" && playback.SourceSessionID != "" && dbStatus != "" && (runID == "" || latestMessage > seq || playbackStarting)
 }

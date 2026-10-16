@@ -33,7 +33,6 @@ func TestEntryMapPreservesJSONBoundaries(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// Compare with the previous wire round trip, including number precision.
 			raw, err := json.Marshal(entry)
 			if err != nil {
 				t.Fatal(err)

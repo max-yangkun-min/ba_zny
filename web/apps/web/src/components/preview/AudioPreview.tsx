@@ -6,7 +6,6 @@ interface Props {
   title?: string
 }
 
-// 音频同样用原生 <audio> 流式播放，避免整文件读进内存。
 export function AudioPreview({ src, title }: Props) {
   const [error, setError] = useState(false)
 

@@ -16,9 +16,6 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/pycompat"
 )
 
-// Limits and the name pattern are copied from routes/user_env.py. A name that
-// is not a valid shell identifier would be dropped or rejected when the child
-// process environment is built, so it is refused at the boundary instead.
 var envNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 const (
@@ -123,18 +120,11 @@ func (h *UserEnvHandlers) setBucket(w http.ResponseWriter, r *http.Request, user
 	writeUserJSON(w, http.StatusOK, envBucketResponse{Bucket: bucket, Env: env})
 }
 
-// envEntry keeps the order the client sent. Validation reports the first
-// offending variable, so decoding into a map would make the reported name
-// depend on Go's randomized map iteration instead of on the request.
 type envEntry struct {
 	Name  string
 	Value string
 }
 
-// decodeEnvBody requires {"env": {...}} with string values. Python's Pydantic
-// model produces a list-shaped 422 detail for a malformed body; a string detail
-// is used here because the SDK's extractErrorDetail reads either shape and this
-// case only occurs when a client is written incorrectly.
 func decodeEnvBody(body io.Reader) ([]envEntry, error) {
 	var wrapper struct {
 		Env json.RawMessage `json:"env"`
@@ -165,8 +155,6 @@ func decodeEnvBody(body io.Reader) ([]envEntry, error) {
 		if err := decoder.Decode(&value); err != nil {
 			return nil, errEnvBodyShape
 		}
-		// A repeated key keeps its first position and its last value, which is
-		// how Python builds a dict from the same document.
 		if at, seen := index[name]; seen {
 			entries[at].Value = value
 			continue
@@ -177,9 +165,6 @@ func decodeEnvBody(body io.Reader) ([]envEntry, error) {
 	return entries, nil
 }
 
-// validateEnv returns the Python detail string for the first problem, or "".
-// Lengths count Unicode code points because Python's len() does; counting bytes
-// would reject a legitimate multi-byte value well before the documented limit.
 func validateEnv(entries []envEntry) string {
 	if len(entries) > maxEnvEntries {
 		return fmt.Sprintf("env 条目数不能超过 %d", maxEnvEntries)

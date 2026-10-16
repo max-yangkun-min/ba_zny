@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { cn } from "../src/lib/utils"
 
-// 契约：接入方的类放在最后一个参数时，稳定覆盖 SDK 自己的同类 Tailwind 类，
-// 不依赖 CSS 输出顺序。SDK 内所有 className 拼接都靠这条保证。
 describe("cn", () => {
   it("后传的同类工具类覆盖先传的", () => {
     expect(cn("p-4", "p-0")).toBe("p-0")

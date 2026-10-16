@@ -81,7 +81,6 @@ func TestDeliveryACKsAreIndependentAndBoundedPerSession(t *testing.T) {
 	if first == "" || second == "" || first == second {
 		t.Fatal("missing independent ACK IDs", first, second)
 	}
-	// Hundreds of further diagnostic candidates still send without extra ACKs.
 	for i := 0; i < 100; i++ {
 		for _, id := range []string{"s1", "s2"} {
 			if ack := send(id, true); ack != "" {
@@ -110,7 +109,6 @@ func TestDeliveryACKsAreIndependentAndBoundedPerSession(t *testing.T) {
 	if _, pending := p.deliveryPending.Load("s1"); !pending {
 		t.Fatal("second ACK cleared first session")
 	}
-	// Finishing one measurement permits another turn in that session.
 	third := send("s2", true)
 	if third == "" {
 		t.Fatal("completed session slot not released")

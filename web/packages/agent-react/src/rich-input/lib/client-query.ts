@@ -33,7 +33,6 @@ function entryFor<T>(client: BladeClient, key: string): Entry<T> {
     const created = new Map<string, Entry<unknown>>()
     cache = created
     caches.set(client, created)
-    // 换身份：丢掉上一个身份的结果，正在显示的组件按新身份重新请求
     onInputCachesReset(client, () => {
       for (const [key, entry] of created) {
         entry.request = null
@@ -69,13 +68,11 @@ export function fetchClientQuery<T>(
   if (!force && entry.snapshot.data !== undefined && Date.now() - entry.fetchedAt < staleMs) {
     return Promise.resolve(entry.snapshot.data)
   }
-  // 加载函数同步抛错时也按失败处理（统一成被拒绝的 Promise）
   const request = Promise.resolve().then(() => load(client))
   entry.request = request
   update(entry, { isFetching: true, isLoading: entry.snapshot.data === undefined })
   request.then(
     (data) => {
-      // 身份重置后作废的旧请求不写回
       if (entry.request !== request) return
       entry.request = null
       entry.fetchedAt = Date.now()
@@ -123,7 +120,6 @@ export function useClientQuery<T>(
     () => (key ? entryFor<T>(client, key).snapshot : EMPTY),
     () => (key ? entryFor<T>(client, key).snapshot : EMPTY),
   )
-  // 加载函数不必是稳定引用：登记最近一次的，请求时从登记处取
   if (key) loadersFor(client).set(key, load as (client: BladeClient) => Promise<unknown>)
   useEffect(() => {
     if (!key) return
@@ -139,7 +135,6 @@ export function useClientQuery<T>(
   return { ...snapshot, refetch }
 }
 
-// 过期后「有组件在用就重新请求」需要知道怎么请求：记下每个键最近一次用的加载函数。
 const loaderRegistry = new WeakMap<BladeClient, Map<string, (client: BladeClient) => Promise<unknown>>>()
 function loadersFor(client: BladeClient) {
   let loaders = loaderRegistry.get(client)

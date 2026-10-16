@@ -371,12 +371,12 @@ async def test_transient_initial_marker_read_keeps_only_continuation_alive(owned
     try:
         assert not await owned.manager.settle(owned.ticket, owned.owner, owned.callback, after_settle=owned.cleanup)
         await asyncio.wait_for(owned.stopped.wait(), 2)
-        assert len(reads) == 2  # Failed first read, then the retained task retried.
+        assert len(reads) == 2
         assert not owned.manager.tasks[owned.ticket].done()
         assert states(owned) == ("waiting", "running")
         assert owned.callbacks == owned.cleanups == []
         await finish(owned)
-        assert len(reads) == 3  # The only additional read belongs to the SQL CAS.
+        assert len(reads) == 3
     finally:
         sa.event.remove(owned.db, "before_cursor_execute", fail_first_read)
 

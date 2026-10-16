@@ -1,4 +1,3 @@
-// Package format 把响应数据渲染成默认文本 / JSON / jq 裁剪后的形式。
 package format
 
 import (
@@ -44,7 +43,6 @@ func renderJQ(w io.Writer, data any, expr string) error {
 	if err != nil {
 		return fmt.Errorf("invalid --jq expression: %w", err)
 	}
-	// 先把 data 走 json 一遍标准化（time.Time 等转为字符串），让 gojq 操作纯 JSON 类型。
 	raw, err := json.Marshal(data)
 	if err != nil {
 		return fmt.Errorf("encode data for --jq: %w", err)

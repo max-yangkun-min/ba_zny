@@ -1,7 +1,3 @@
-/**
- * 连接器面板里只有内置 Web 才有的两个分区（经 `RichInputServices` 注入到 agent-react 的连接器入口）：
- * 远程电脑（要能打开设置里的「设备与连接」）与外部账号（代码仓库、办公应用，打开一个新的连接会话页）。
- */
 import type { ConnectorComputerSectionProps } from "@blade-hq/agent-react/internal"
 import { FolderGit2, MessageSquare } from "lucide-react"
 import { useState } from "react"
@@ -46,7 +42,6 @@ export const OFFICE_CONNECTORS: Connector[] = [
     label: "企业微信",
     shortLabel: "企",
     color: "#07c160",
-    // 企业微信（WeCom）官方品牌图标，不使用普通微信图标
     iconUrl: "/images/connectors/wecom-official.png",
     provider: "wecom",
   },
@@ -59,7 +54,6 @@ function connectionSessionUrl(sessionId: string, provider: ConnectionProvider): 
   return url.toString()
 }
 
-/** 电脑分区：宿主上下文里没有「打开设置」时不渲染（电脑清单要配上怎么连接新电脑才完整）。 */
 export function ConnectorComputerSection({ closePanel, ...props }: ConnectorComputerSectionProps) {
   const { onConnectComputer } = useConnectorActions()
   if (!onConnectComputer) return null
@@ -67,7 +61,6 @@ export function ConnectorComputerSection({ closePanel, ...props }: ConnectorComp
     <ComputerPickerPanel
       {...props}
       onConnectComputer={() => {
-        // 关掉弹层再打开设置：否则旧 Popover 的自动焦点恢复会把焦点抢回去。
         closePanel()
         onConnectComputer()
       }}
@@ -75,7 +68,6 @@ export function ConnectorComputerSection({ closePanel, ...props }: ConnectorComp
   )
 }
 
-/** 外部账号分区：代码仓库与办公应用的「连接 / 管理」。 */
 export function ConnectorAccountsSection({ query, closePanel }: { query: string; closePanel: () => void }) {
   const [connectionError, setConnectionError] = useState<string | null>(null)
   const [openingProvider, setOpeningProvider] = useState<ConnectionProvider | null>(null)
@@ -94,9 +86,6 @@ export function ConnectorAccountsSection({ query, closePanel }: { query: string;
       const { session_id: newSessionId } = await sessionsApi.createSessionWithRequest({
         intent: "",
         solution_id: "general_chat",
-        // Connector CLIs are provisioned in the sandbox image. Keep these
-        // short-lived connection sessions there even when the user default
-        // runtime points at a daemon/native environment.
       })
       nextTab.location.replace(connectionSessionUrl(newSessionId, provider))
       closePanel()
@@ -121,10 +110,6 @@ export function ConnectorAccountsSection({ query, closePanel }: { query: string;
       : connectors
     if (visible.length === 0) return null
     return (
-      // 标题一行、入口一行，不并排：并排时上面那行是 `shrink-0`+`justify-end`，
-      // 三个入口（「连接 / 管理」81px、「敬请期待」72px）在 294px 内容宽里放不下，
-      // 溢出方向朝左，直接压在标题上——不报错，只是图标盖住「办公应用」的字。
-      // 入口行允许换行，窄面板（手机）下也只是多一行，不会再互相压。
       <div className="px-3 py-1">
         <div className="flex items-center gap-1.5 text-[10px] text-[hsl(var(--muted-foreground))]">
           <Icon size={14} aria-hidden="true" />
@@ -134,8 +119,6 @@ export function ConnectorAccountsSection({ query, closePanel }: { query: string;
           {visible.map((connector) => {
             const available = Boolean(connector.provider)
             const busy = connector.provider === openingProvider
-            // 这三个固定显示「连接 / 管理」：不显示登录状态，也不假装有开关。
-            // 账号是否已在第三方生效，平台不探测、不缓存、不承诺。
             const label = available ? "连接 / 管理" : "敬请期待"
             return (
               <button

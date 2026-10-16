@@ -24,17 +24,11 @@ export interface BladeChatInstance {
 export const BladeChat = defineComponent({
   name: "BladeChat",
   props: {
-    /** Blade Agent 后端地址（形如 `http://<主机>:8020`）。 */
     baseUrl: { type: String, required: true },
-    /** 连接既有会话；不传则自动新建，新建的 id 经 `session-created` 交还。 */
     sessionId: { type: String, default: undefined },
-    /** 自动建会话时使用的模型。 */
     model: { type: String, default: undefined },
-    /** 配色主题，默认浅色。 */
     theme: { type: String as PropType<"light" | "dark">, default: undefined },
-    /** 挂载式渲染器：用自己的 Vue 组件替换工具卡片等区块（见 `defineMountRenderer`）。 */
     renderers: { type: Object as PropType<BladeChatMountRenderers>, default: undefined },
-    /** 脚本地址，默认 `<baseUrl>/sdk/blade-agent.js`。 */
     scriptUrl: { type: String, default: undefined },
   },
   emits: {
@@ -53,7 +47,6 @@ export const BladeChat = defineComponent({
       () => props.scriptUrl ?? bladeAgentScriptUrl(props.baseUrl),
       (url, _previous, onCleanup) => {
         if (status.value === "ready") return
-        // 地址又改了：旧地址的加载结果作废，只认最新地址
         let superseded = false
         onCleanup(() => {
           superseded = true
@@ -69,7 +62,6 @@ export const BladeChat = defineComponent({
             if (superseded) return
             errorMessage.value = error.message
             status.value = "error"
-            // 等着元素出现的 getChat() 不会再等到了，一并失败
             rejectWaiters(error)
             emit("error", error)
           },
@@ -78,7 +70,6 @@ export const BladeChat = defineComponent({
       { immediate: true },
     )
 
-    // 渲染器是 JS 属性（不是 HTML 属性），元素出现后与 prop 保持同步
     watchEffect(() => {
       if (element.value) element.value.renderers = props.renderers ?? null
     })
@@ -96,13 +87,11 @@ export const BladeChat = defineComponent({
       for (const waiter of waiters) waiter.reject(error)
     }
 
-    // 组件卸载（例如切路由）时，还没拿到会话的 getChat() 都以失败结束：不管是在等元素出现，
-    // 还是元素已经出现、在等会话连上（元素断开后不会再连）
     let rejectUnmounted: (error: Error) => void = () => {}
     const unmounted = new Promise<never>((_resolve, reject) => {
       rejectUnmounted = reject
     })
-    unmounted.catch(() => {}) // 没有调用方在等时不算未处理的拒绝
+    unmounted.catch(() => {})
     onBeforeUnmount(() => {
       const error = new Error("聊天组件已卸载")
       rejectWaiters(error)
@@ -118,7 +107,6 @@ export const BladeChat = defineComponent({
       return bladeAgent.getChat(current)
     }
 
-    /** 取会话对象（等待连接就绪），与 `BladeAgent.getChat(el)` 相同。 */
     function getChat(): Promise<AgentSession> {
       return Promise.race([connectedSession(), unmounted])
     }
@@ -133,7 +121,6 @@ export const BladeChat = defineComponent({
         return h("div", { class: "blade-chat-loading", "aria-busy": "true" }, "正在加载聊天组件…")
       }
       return h("blade-chat", {
-        // 换后端就换一个新元素：旧元素记着旧后端自动建的会话，不能拿去连新后端
         key: props.baseUrl,
         ref: element,
         "base-url": props.baseUrl,

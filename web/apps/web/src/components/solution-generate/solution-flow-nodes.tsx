@@ -34,7 +34,6 @@ import {
   useNodeMeasurement,
 } from "./solution-flow-graph"
 
-// ===== Custom Node Components =====
 
 export type SolutionNodeData = {
   name: string
@@ -175,7 +174,6 @@ export function SkillNode({ id, data }: NodeProps<Node<SkillNodeData & { onMeasu
   const stepCount = data.step_count || 0
   const ref = useNodeMeasurement<HTMLDivElement>(id, data.onMeasured)
 
-  // 来源徽标样式（用 source 区分：imported / builtin / local）
   const sourceStyle: Record<string, { label: string; border: string; bg: string; color: string }> = {
     imported: {
       label: "BladeHub",
@@ -209,7 +207,6 @@ export function SkillNode({ id, data }: NodeProps<Node<SkillNodeData & { onMeasu
       }}
     >
       <GraphHandles showSource={false} />
-      {/* 第 1 行：图标 + 名称 + 来源徽标 */}
       <div className="flex items-start gap-2.5">
         <div
           className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg"
@@ -236,12 +233,10 @@ export function SkillNode({ id, data }: NodeProps<Node<SkillNodeData & { onMeasu
         </div>
       </div>
 
-      {/* 第 2 行：描述 2 行截断（无 description 时降级到 summary，再无显示占位）*/}
       <div className="mt-2 line-clamp-2 min-h-[28px] text-[10px] leading-relaxed text-muted-foreground">
         {data.description || data.summary || "暂无描述"}
       </div>
 
-      {/* 第 3 行：数量徽标（0 时隐藏，最多 6 个）*/}
       {(stepCount > 0 || toolCount > 0 || scriptCount > 0 || resourceCount > 0 ||
         (data.reference_count || 0) > 0 || (data.data_file_count || 0) > 0) && (
         <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[9px]">
@@ -314,7 +309,6 @@ export function SkillNode({ id, data }: NodeProps<Node<SkillNodeData & { onMeasu
         </div>
       )}
 
-      {/* 第 4 行：版本号（仅 BladeHub 导入且有版本时）*/}
       {data.latest_version && (
         <div
           className="mt-1.5 inline-flex items-center gap-1 text-[9px]"

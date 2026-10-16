@@ -15,18 +15,9 @@ import { extensionFolder } from "./settings"
 
 const execFileAsync = promisify(execFile)
 
-/**
- * 插件包的准备与更新。
- *
- * 下载走 Web 侧（BladeClient 带 token），主进程只接收 zip bytes，做 staging 解压 +
- * 安全校验 + 提交到固定目录 + 注入 config.js 的当前服务器地址。这样主进程无需持有
- * 用户 token 去调 /api/browser/extension.zip。
- */
 
 export interface ExtensionStatus {
-  // 文件已准备 / 更新中 / 未准备 / 失败
   state: "prepared" | "updating" | "idle" | "failed"
-  // 已准备目录的构建标识（服务端注入的 manifest 内容 hash），供「更新已生效」比对。
   buildId?: string
   detail?: string
 }
@@ -40,7 +31,6 @@ export class ExtensionManager {
     return this.status
   }
 
-  /** 应用启动时恢复固定目录中的已准备状态，避免重启后错误显示为“未准备”。 */
   async restoreStatus(): Promise<void> {
     const revision = this.serverRevision
     const buildId = await readBuildId(extensionFolder())
@@ -49,14 +39,12 @@ export class ExtensionManager {
     }
   }
 
-  /** 换服务器前使旧准备失效，并等它释放固定目录的所有权。 */
   async invalidatePreparation(): Promise<void> {
     this.serverRevision++
     await this.preparation
     this.status = { state: "idle" }
   }
 
-  /** 自动和手动入口共享同一个在途准备，失败后可以重新尝试。 */
   prepareFromZip(zipBytes: Uint8Array, serverUrl: string): Promise<void> {
     if (this.preparation) return this.preparation
     const revision = this.serverRevision
@@ -74,7 +62,6 @@ export class ExtensionManager {
       const zipPath = join(staging, "extension.zip")
       await writeFile(zipPath, zipBytes)
 
-      // 用系统内置 PowerShell 解压到 staging/extracted。
       const extracted = join(staging, "extracted")
       await execFileAsync(
         "powershell.exe",
@@ -82,24 +69,17 @@ export class ExtensionManager {
           "-NoProfile",
           "-NonInteractive",
           "-Command",
-          // PowerShell paths are single-quoted; escape embedded apostrophes so
-          // a Windows user profile such as `D:\O'Brien` cannot break the command.
           `Expand-Archive -LiteralPath '${quotePowerShellLiteral(zipPath)}' -DestinationPath '${quotePowerShellLiteral(extracted)}' -Force`,
         ],
         { windowsHide: true },
       )
 
-      // 解压产物是不可信输入：提交前先整树扫描，拒绝路径穿越/目录外写入/符号链接。
-      // 这步必须在 Expand-Archive 之后、任何提交动作之前做。
       await assertExtractedTreeSafe(extracted)
 
-      // 提交前注入 config.js 的当前服务器地址（在 staging 里改，不碰正式目录）。
       await injectServerUrl(extracted, serverUrl)
 
       if (revision !== this.serverRevision) return
       await commitExtensionDir(extracted, extensionFolder())
-      // buildId 从已提交的正式目录读，保证「更新已生效」比对的标识和实际落盘的
-      // 文件一致（staging 解压层有时会多包一层前缀目录）。
       this.status = { state: "prepared", buildId: await readBuildId(extensionFolder()) }
     } catch (error) {
       this.status = {
@@ -111,7 +91,6 @@ export class ExtensionManager {
     }
   }
 
-  /** 打开固定目录，供引导页「打开文件夹」。 */
   async openFolder(): Promise<void> {
     const error = (await shell.openPath(extensionFolder())) as unknown as string
     if (error) {
@@ -159,14 +138,12 @@ async function findBrowserExecutable(browser: "chrome" | "edge"): Promise<string
         .filter(Boolean),
     )
   } catch {
-    // 浏览器未加入 PATH 时继续检查常见安装目录。
   }
   try {
     const result = await execFileAsync("reg.exe", ["query", appPathKey, "/ve"], { windowsHide: true })
     const match = result.stdout.match(/REG_SZ\s+(.+)\s*$/im)
     if (match?.[1]) candidates.unshift(match[1].trim())
   } catch {
-    // 未注册 App Paths 时继续检查常见安装目录。
   }
   try {
     const machineKey = appPathKey.replace(/^HKCU\\/, "HKLM\\")
@@ -174,7 +151,6 @@ async function findBrowserExecutable(browser: "chrome" | "edge"): Promise<string
     const match = result.stdout.match(/REG_SZ\s+(.+)\s*$/im)
     if (match?.[1]) candidates.unshift(match[1].trim())
   } catch {
-    // 系统级 App Paths 不存在时继续检查常见安装目录。
   }
 
   const localAppData = process.env.LOCALAPPDATA
@@ -210,7 +186,6 @@ function launchBrowser(executable: string, url: string): Promise<void> {
       }
     })
     child.unref()
-    // 给 Windows 一小段时间报告“文件不存在/无法启动”，避免误报已打开。
     setTimeout(() => {
       if (!settled) {
         settled = true
@@ -224,7 +199,6 @@ function quotePowerShellLiteral(value: string): string {
   return value.replace(/'/g, "''")
 }
 
-/** 从已解包目录读取构建标识（config.js 里服务端注入的 EXTENSION_BUILD_ID）。 */
 async function readBuildId(extracted: string): Promise<string | undefined> {
   const candidates = [extracted, join(extracted, "blade-browser-extension")]
   for (const candidate of candidates) {

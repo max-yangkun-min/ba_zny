@@ -4,7 +4,6 @@ import { topicButtonClass } from "./topic-utils"
 
 const PAGE_LINES = 500
 
-/** Bound mounted rows even when a small log contains hundreds of thousands of lines. */
 export function TopicTextPreview({ text, onReference }: { text: string; onReference?: (text: string) => void }) {
   const lines = useMemo(() => text.split("\n"), [text])
   const [page, setPage] = useState(0)

@@ -11,14 +11,12 @@ describe("resolveNavTabs", () => {
   })
 
   it("defaultVisible: false 的页签未配置时不出现在导航里，管理员打开后才展示", () => {
-    // 协同还在验证阶段，默认不进导航；管理员在导航配置里打开后才出现。
     expect(NAV_TABS.find((def) => def.id === "group-chat")!.defaultVisible).toBe(false)
     expect(resolveNavTabs([]).some((tab) => tab.id === "group-chat")).toBe(false)
 
     const opened = resolveNavTabs([{ id: "group-chat", visible: true }])
     expect(opened.some((tab) => tab.id === "group-chat")).toBe(true)
 
-    // 显式隐藏与默认隐藏对配置里的其他页签没有影响。
     const openedLast = resolveNavTabs([
       { id: "group-chat", visible: true },
       { id: "skills", visible: false },
@@ -49,8 +47,6 @@ describe("resolveNavTabs", () => {
     expect(overridden.find((tab) => tab.id === "factory")!.openMode).toBe("panel")
     expect(overridden.find((tab) => tab.id === "skills")!.openMode).toBe("window")
 
-    // 认不出的 open_mode 要回落到该页签自己的默认值。拿默认是「新开标签」的
-    // factory 验：改用默认也是 panel 的页签，断言就分不清"回落默认"和"写死 panel"。
     const unknownMode = resolveNavTabs([
       { id: "factory", visible: true, open_mode: "not-a-mode" },
     ])
@@ -67,7 +63,6 @@ describe("resolveNavTabs", () => {
 
     const a = tabs.find((tab) => tab.id === "link-a")!
     expect(a.kind).toBe("link")
-    // 即使旧配置存过 open_mode: "panel"，内嵌已砍掉，一律按新开标签解析。
     expect(a.openMode).toBe("window")
     expect(a.href).toBe("http://{HOST}:30500/")
     const b = tabs.find((tab) => tab.id === "link-b")!
@@ -116,7 +111,6 @@ describe("groupNavEntries", () => {
   })
 
   it("偏好打开时两个页签收进「商店」，占第一个成员原来的位置", () => {
-    // 管理员把应用市场排到了最前面：分组跟着第一个成员走，不另起一处。
     const tabs = resolveNavTabs([{ id: "apps", visible: true }])
     const entries = groupNavEntries(tabs, true)
 
@@ -142,8 +136,6 @@ describe("groupNavEntries", () => {
   })
 
   it("管理员自定义链接页签正好叫 store 时，分组让出这个 id", () => {
-    // 链接页签的 id 由管理员配置带进来（服务端不校验未知 id），和合成的分组 id
-    // 撞上就是两个同 key 的条目。
     const tabs = resolveNavTabs([
       { id: "store", name: "内部商城", url: "https://mall.example.com/", visible: true },
     ])

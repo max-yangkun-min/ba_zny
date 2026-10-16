@@ -42,12 +42,6 @@ def _add_agent(store: ChatRoomStore, room_id: str, name: str) -> str:
     ).id
 
 
-
-
-
-
-
-
 def test_seq_is_per_room(store: ChatRoomStore) -> None:
     a = store.create_room(name="A", created_by="u_owner")
     b = store.create_room(name="B", created_by="u_owner")
@@ -83,8 +77,6 @@ def test_concurrent_appends_get_distinct_seqs(store: ChatRoomStore) -> None:
     assert sorted(results) == list(range(1, 13))
 
 
-
-
 def test_list_messages_before_returns_the_page_next_to_the_cursor(
     store: ChatRoomStore,
 ) -> None:
@@ -98,10 +90,6 @@ def test_list_messages_before_returns_the_page_next_to_the_cursor(
     page = store.list_messages(room.id, before=8, limit=3)
 
     assert [m.seq for m in page] == [5, 6, 7]
-
-
-
-
 
 
 def test_remove_member_is_idempotent(store: ChatRoomStore) -> None:
@@ -136,8 +124,6 @@ def test_agent_messages_without_any_human_count_all(store: ChatRoomStore) -> Non
     assert store.count_agent_messages_since_human(room.id) == 2
 
 
-
-
 def test_room_without_agents_is_valid(store: ChatRoomStore) -> None:
     room = store.create_room(name="纯人群", created_by="u_owner")
     _add_user(store, room.id, "u_bob", "李四")
@@ -162,30 +148,6 @@ def test_unknown_delivery_mode_is_rejected(store: ChatRoomStore) -> None:
             added_by="u_owner",
             delivery_mode="whenever",
         )
-
-
-# -- 归属：谁拉的就是谁的 ---------------------------------------------------
-
-
-
-
-
-
-
-
-# -- 重复加成员 -------------------------------------------------------------
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 def test_member_can_be_added_again_after_removal(store: ChatRoomStore) -> None:
@@ -223,13 +185,6 @@ def test_unknown_member_kind_is_rejected(store: ChatRoomStore) -> None:
             display_name="?",
             added_by="u_owner",
         )
-
-
-# -- 房间只记录发言，不暴露智能体的内部现场 ---------------------------------
-
-
-
-
 
 
 def test_public_view_keys_are_locked_down(store: ChatRoomStore) -> None:

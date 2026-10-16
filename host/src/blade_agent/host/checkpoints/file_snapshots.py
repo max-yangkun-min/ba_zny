@@ -26,8 +26,6 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
-# Manifest filenames are derived from checkpoint ids (8 hex chars) or the root
-# sentinel; sanitise anyway so an unexpected key can never escape the dir.
 _UNSAFE_KEY_RE = re.compile(r"[^A-Za-z0-9._-]")
 
 _READ_CHUNK = 1 << 16
@@ -36,9 +34,6 @@ _MAX_INGEST_WORKERS = 16
 _STAGED_BLOB_BATCH_SIZE = 128
 _RACY_STAT_WINDOW_NS = 1_000_000_000
 
-# Build/dependency artifacts that should never be snapshotted (auto-regenerated).
-# These names are pruned from os.walk *before* descent; merely filtering the
-# yielded paths would still pay the cost of traversing a huge node_modules tree.
 _IGNORE_DIR_NAMES = {
     ".blade",
     ".cache",
@@ -219,7 +214,6 @@ class FileSnapshotStore:
             if removed:
                 self._gc_unreferenced_blobs()
 
-    # -- snapshot ------------------------------------------------------------
     def snapshot(
         self,
         source_dir: Path,
@@ -261,7 +255,7 @@ class FileSnapshotStore:
         base_keys: Sequence[str],
     ) -> bool:
         if source_dir.is_symlink():
-            return False  # never follow a symlinked root out of the workspace
+            return False
 
         base_manifest: dict | None = None
         base_path: Path | None = None
@@ -307,7 +301,7 @@ class FileSnapshotStore:
                     if path.is_symlink() or _is_ignored_dir(rel):
                         continue
                     tracked_dir_names.append(name)
-                    dirs.append(rel)  # empty scaffold dirs must survive restore
+                    dirs.append(rel)
                 dir_names[:] = tracked_dir_names
 
                 for name in file_names:
@@ -368,8 +362,6 @@ class FileSnapshotStore:
         if state_matches_base and base_path is not None:
             manifest_path = self._manifest_path(key)
             if verified_racy_stats:
-                # Do not hard-link the old manifest: a fresh mtime marks these
-                # reverified signatures safe for the next incremental snapshot.
                 self._write_manifest(key, files, dirs, modes, stats)
                 return True
             if manifest_path == base_path:
@@ -425,11 +417,6 @@ class FileSnapshotStore:
                                 staged.temp_path = None
                         captured.append((rel, staged))
 
-                    # Each temp must be durable before its content hash can be
-                    # installed and later referenced by the manifest. Waiting
-                    # for every submitted future before cleanup also keeps the
-                    # failure path safe on filesystems that cannot unlink an
-                    # open file.
                     futures = [
                         executor.submit(_fsync_staged_file, path)
                         for path in staged_by_sha.values()
@@ -513,8 +500,6 @@ class FileSnapshotStore:
                         blob = self._blobs / sha
                         blob_existed = blob.exists()
                         if not blob_existed and not defer_install:
-                            # Keep the durability guarantee, but avoid closing
-                            # and reopening every staged file solely to fsync it.
                             os.fsync(tmp.fileno())
                 if not stable:
                     tmp_path.unlink(missing_ok=True)
@@ -537,7 +522,6 @@ class FileSnapshotStore:
                 raise
         raise OSError(f"file changed repeatedly while snapshotting: {path}")
 
-    # -- restore -------------------------------------------------------------
     def restore(self, source_dir: Path, keys: Sequence[str]) -> bool:
         """Reconcile ``source_dir`` to the first key in ``keys`` that has a manifest.
 
@@ -555,11 +539,6 @@ class FileSnapshotStore:
                 break
         if manifest is None:
             return False
-        # Older manifests may include dependency/build trees that are no longer
-        # checkpoint-owned. Ignore them during restore as well as new snapshots:
-        # besides avoiding expensive generated data, this prevents a symlink
-        # hidden inside an ignored tree from redirecting writes outside the
-        # workspace.
         files: dict[str, str] = {
             rel: sha
             for rel, sha in manifest["files"].items()
@@ -572,8 +551,6 @@ class FileSnapshotStore:
             rel: mode for rel, mode in manifest["modes"].items() if rel in files
         }
 
-        # Validate every referenced blob exists BEFORE mutating anything, so a
-        # missing/corrupt blob can never leave skill_data/ half-restored.
         missing = sorted(
             {sha for sha in files.values() if not (self._blobs / sha).is_file()}
         )
@@ -583,8 +560,6 @@ class FileSnapshotStore:
             )
 
         if source_dir.is_symlink():
-            # A symlinked skill_data root would let delete/write escape the
-            # session workspace through the link target — refuse outright.
             raise FileSnapshotCorruptError(
                 "skill_data root is a symlink; refusing to restore through it"
             )
@@ -592,8 +567,6 @@ class FileSnapshotStore:
         wanted_files = set(files)
         wanted_dirs = set(dirs)
 
-        # 1. Delete files that should not exist at this checkpoint. Ignored
-        # dependency/build trees are pruned before descent and left untouched.
         tracked_dirs: list[tuple[Path, str]] = []
         for root, dir_names, file_names in os.walk(
             source_dir, topdown=True, followlinks=False
@@ -620,23 +593,17 @@ class FileSnapshotStore:
                 if rel not in wanted_files:
                     path.unlink(missing_ok=True)
 
-        # 2. Recreate recorded directories (incl. empty scaffold dirs).
         for rel in dirs:
             (source_dir / rel).mkdir(parents=True, exist_ok=True)
 
-        # 3. Restore wanted files, writing only when content differs.
         for rel, sha in files.items():
             dest = source_dir / rel
             if dest.is_dir() and not dest.is_symlink():
-                shutil.rmtree(dest)  # a directory sits where a file is wanted
+                shutil.rmtree(dest)
             elif dest.is_file() and not dest.is_symlink() and _sha256_file(dest) == sha:
                 continue
             _atomic_copy_file(self._blobs / sha, dest)
 
-        # 3b. Normalize executable bits for every tracked file, both ways:
-        # _atomic_copy_file drops the source mode, and a file may have gained or
-        # lost +x since the snapshot (and an unchanged file skips the copy above).
-        # Files recorded executable get their mode; the rest have +x cleared.
         for rel in files:
             dest = source_dir / rel
             if not dest.is_file() or dest.is_symlink():
@@ -649,18 +616,15 @@ class FileSnapshotStore:
                 except OSError:
                     pass
 
-        # 4. Prune dirs that should not exist (empty + not recorded), deepest
-        # first. Recorded dirs (incl. empty ones) and ignored dirs are kept.
         for path, rel in reversed(tracked_dirs):
             if rel in wanted_dirs:
                 continue
             try:
                 path.rmdir()
             except OSError:
-                pass  # not empty — keep it
+                pass
         return True
 
-    # -- manifest io ---------------------------------------------------------
     def _load_manifest(self, key: str) -> dict | None:
         path = self._manifest_path(key)
         if not path.is_file():
@@ -709,7 +673,6 @@ class FileSnapshotStore:
                 "modes": modes,
                 "stats": stats,
             }
-        # Legacy flat {relpath: hash} manifest (pre-dirs format).
         return {
             "files": {str(k): str(v) for k, v in data.items()},
             "dirs": [],
@@ -729,13 +692,9 @@ class FileSnapshotStore:
         payload = json.dumps(
             {
                 "version": 2,
-                # Keep the v1 fields so a test deployment can be rolled back to
-                # an older image without making newly written checkpoints unreadable.
                 "files": ordered_files,
                 "dirs": sorted(dirs),
                 "modes": modes,
-                # Signatures align with the insertion order of ``files`` to
-                # avoid repeating every relative path a second time.
                 "stats": [stats[rel] for rel in ordered_files],
             },
             ensure_ascii=False,
@@ -779,8 +738,6 @@ class FileSnapshotStore:
                     seen_inodes.add(inode)
                     data = json.loads(path.read_text(encoding="utf-8"))
                 except (OSError, ValueError):
-                    # A malformed surviving manifest may still reference blobs.
-                    # Abort conservatively instead of risking data loss.
                     return
                 manifest = self._normalize_manifest(data)
                 if manifest is None:

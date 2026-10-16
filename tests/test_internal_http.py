@@ -30,9 +30,6 @@ from blade_agent.server.internal_http import (
 
 SERVER_ROOT = Path(server_package.__file__).resolve().parent.parent
 
-#: 目标在这台机器之外的模块：能力中心、模型服务、技能仓库、OAuth、ASR……
-#: 它们**应该**继续尊重部署配置的代理，所以允许自己构造客户端。
-#: 判据是"目标在不在这台机器里"，不是"这段代码在不在 server 包里"。
 OUTBOUND_MODULES = frozenset(
     {
         "server/deps.py",
@@ -50,13 +47,10 @@ OUTBOUND_MODULES = frozenset(
     }
 )
 
-#: 工厂自己当然要直接构造。
 FACTORY_MODULE = "server/internal_http.py"
 
 _RAW_HTTP_CLIENT = re.compile(r"httpx\.(Async)?Client\(")
 _RAW_WEBSOCKET = re.compile(r"websockets\.connect\(")
-# urllib 的默认 opener 也带一个读环境变量的 ProxyHandler。
-# 负向前瞻放过 internal_urlopen 自己。
 _RAW_URLOPEN = re.compile(r"(?<!internal_)\burlopen\(")
 _RAW_CLIENTS = (_RAW_HTTP_CLIENT, _RAW_WEBSOCKET, _RAW_URLOPEN)
 
@@ -116,7 +110,6 @@ def test_internal_urlopen_does_not_consult_environment_proxies(
             for handler in director.handlers
         )
 
-    # 先确认这个测试不是空转：默认 opener 确实会把 HTTP_PROXY 收进来。
     assert picks_up_a_proxy(urllib.request.build_opener()) is True
     assert picks_up_a_proxy(opener) is False
 

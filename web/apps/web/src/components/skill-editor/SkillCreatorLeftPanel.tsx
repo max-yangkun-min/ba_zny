@@ -47,14 +47,13 @@ type ResourceCategoryConfig = {
   label: string
   colorClass: string
   items: ResourceItem[]
-  apiType: string // Type to send to API: 'datasource', 'tools', 'agent'
+  apiType: string
 }
 
 function buildResourceAddedKey(resourceType: string, resourceId: string) {
   return `${resourceType}::${resourceId}`
 }
 
-/** 「技能定义 / SKILL 测试」切换项；hover 与 data-[state=on] 那几条是为了盖过 ToggleGroupItem 自带的底色。 */
 const WORKSPACE_TAB_CLASS =
   "h-auto min-w-0 gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors text-muted-foreground hover:bg-muted hover:text-foreground data-[state=on]:bg-primary data-[state=on]:text-primary-foreground data-[state=on]:hover:bg-primary data-[state=on]:hover:text-primary-foreground"
 
@@ -107,15 +106,12 @@ export function SkillCreatorLeftPanel({
   )
   const queryClient = useQueryClient()
 
-  // skill-info：判断哪些资源已加入技能、拿测试会话 ID
   const { data: skillInfo } = useSkillInfo(sessionId)
 
   const skillTestSessionId = skillInfo?.skill_test_session_id ?? null
   const activeWorkspaceTab = useSkillCreatorStore((s) => s.activeWorkspaceTab)
   const setActiveWorkspaceTab = useSkillCreatorStore((s) => s.setActiveWorkspaceTab)
   const workspaceTabSessionRef = useRef<string | null>(null)
-  // 切换 skill session 时，把工作区 tab 重置为 "definition"，避免上一会话遗留的
-  // "test" 选择直接套到新会话上、默认进入测试工作区。
   useEffect(() => {
     if (workspaceTabSessionRef.current === sessionId) return
     workspaceTabSessionRef.current = sessionId
@@ -126,7 +122,6 @@ export function SkillCreatorLeftPanel({
   const workspaceSessionId =
     effectiveWorkspaceTab === "test" && skillTestSessionId ? skillTestSessionId : sessionId
 
-  // Build a set of added resource IDs for quick lookup
   const addedResourceIds = useMemo(() => {
     const ids = new Set<string>()
     if (skillInfo?.resources) {
@@ -216,15 +211,7 @@ export function SkillCreatorLeftPanel({
   const hasAvailableResources =
     toolProviders.length > 0 || dataSources.length > 0 || agents.length > 0
 
-  // 点「可用资源」里某项的加号:不再硬触发写 resource/*.json + SKILL.md「可用资源」段,
-  // 而是直接把这个资源以一句话交给右侧智能体。关键设计:智能体只用 `blade resource get`
-  // **验证**资源、了解结构,**不能把取到的配置值(尤其密码/密钥)写进技能文件**——而是把
-  // `blade resource get <id>` 这条命令本身作为步骤写进技能流程,让运行期执行技能的智能体
-  // 再动态取配置(凭据不落盘到 skill)。资源名是不可信数据(防 prompt 注入):去控制字符/尖
-  // 括号 + 截断 + JSON 引号包裹;操作句柄只用不可变的 id。
   const handleSendResourceToAgent = (item: ResourceItem, category: ResourceCategoryConfig) => {
-    // 智能体正在回复(streaming)时起新一轮会被后端拒(「当前回复尚未结束」)，
-    // 直接提示用户等它结束再加,不做排队。
     if (getAgentSession(sessionId)?.getState().isStreaming) {
       toast.error("智能体正在回复中，请等它结束后再添加资源")
       return
@@ -268,7 +255,6 @@ export function SkillCreatorLeftPanel({
             spacing={1}
             value={effectiveWorkspaceTab}
             onValueChange={(value) => {
-              // 单选：再点一次当前项不取消选中。
               if (value) setActiveWorkspaceTab(value as WorkbenchTab)
             }}
             aria-label="工作区"

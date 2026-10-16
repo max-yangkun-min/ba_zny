@@ -23,7 +23,6 @@ class ExtractedModels:
     input_modalities_by_id: dict[str, list[str]] = field(default_factory=dict)
     context_window_by_id: dict[str, int] = field(default_factory=dict)
     tokenizer_family_by_id: dict[str, str] = field(default_factory=dict)
-    # Rich OpenAI-compatible catalogs such as llm2 expose these facts directly.
     reasoning_by_id: dict[str, bool] = field(default_factory=dict)
     reasoning_effort_map_by_id: dict[str, dict[str, str | None]] = field(
         default_factory=dict
@@ -69,16 +68,9 @@ class ExtractedModels:
 
 _text_only_overrides: set[tuple[str, str]] = set()
 _text_only_overrides_lock = threading.Lock()
-# Runner observations belong to this Python process's existing reset boundary.
-# Reads reuse the process epoch; only individual resets need a model entry.
 _vision_override_epoch = uuid.uuid4().hex
 _model_vision_override_epochs: dict[tuple[str, str], str] = {}
 
-# Capability discovery is used by several layers during one completion (model
-# selection, multimodal policy and request preparation).  Keep a short-lived
-# process-local cache so those paths share a single /models request.  Failures
-# are deliberately not cached: a transient provider outage should recover on
-# the next call.
 _CAPABILITIES_CACHE_TTL = 30.0
 _CAPABILITIES_CACHE_MAX_SIZE = 256
 _capabilities_cache: dict[
@@ -329,10 +321,6 @@ def fetch_model_capabilities(
     headers = dict(extra_headers or {})
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
-    # Include the transport function identity so test/mocking transports cannot
-    # accidentally reuse entries populated by a different provider response.
-    # In production ``httpx.get`` is stable and this remains a normal
-    # base/credentials/headers keyed cache.
     cache_key = (base, api_key, tuple(sorted(headers.items())), id(httpx.get))
     now = time.monotonic()
     with _capabilities_cache_lock:

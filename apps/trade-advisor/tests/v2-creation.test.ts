@@ -26,7 +26,6 @@ test('Creation cannot consume data, failed samples count, and cached data keeps 
     for(const code of ['600002.SH','600003.SH','600004.SH'])await assert.rejects(v2.engine.data(validation,'daily',{code}),/fixture unavailable/);
     const beforeLimit=calls;await assert.rejects(v2.engine.data(validation,'daily',{code:'600005.SH'}),/最多读取5只/);assert.equal(calls,beforeLimit);
     assert.equal(v2.store.quota(user.id).used,0);
-    // Unit catalogue verifies application default, personal override, and frozen history.
     v2.engine.client=()=>({models:{list:async()=>({default:'platform',models:[{id:'box22/model'},{id:'personal'}]})}} as any);
     v2.store.putSettings('@system',{defaultModel:'box22/model'});
     const request=()=>app.inject({method:'POST',url:'/api/strategies/generate',headers:{authorization:`Bearer ${token}`},payload:{intent:'edit',request_id:`model-fixture-${Date.now()}`}});

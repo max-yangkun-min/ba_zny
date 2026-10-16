@@ -38,8 +38,6 @@ func TestChatStartMetricsUseAcceptedHeadlessAndLogicalRun(t *testing.T) {
 			server.spec.Headless = source == "sdk"
 			server.spec.Raw, _ = json.Marshal(server.spec)
 			engine.Server = server
-			// Each root run starts a real child. Child boundaries must not
-			// increment the root chat counter, including in headless mode.
 			before := chatStartsBySource(t)
 			for index, runID := range []string{"first", "next-user-turn"} {
 				model.parentCalls, model.childCalls = 0, 0

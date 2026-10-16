@@ -64,8 +64,6 @@ func TestSessionExtraInfoHandlerPreservesBodyAndAccessRules(t *testing.T) {
 	if otherResponse.Code != http.StatusOK {
 		t.Fatalf("shared session status=%d body=%s", otherResponse.Code, otherResponse.Body.String())
 	}
-	// Extra-info keeps the Python endpoint's owner/shared ACL and must not
-	// inherit the broader project-member access used by other session APIs.
 	if _, err := db.Exec(`UPDATE sessions SET shared=0 WHERE id='s2'; CREATE TABLE agent_board_project_member (project_id INTEGER, user_id TEXT);`); err != nil {
 		t.Fatal(err)
 	}

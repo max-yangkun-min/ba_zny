@@ -79,7 +79,6 @@ export function ProdSolutionEditor({
   const prevSolutionIdRef = useRef(solution.id)
   const prevActiveTabRef = useRef(activeTab)
 
-  // 写入 dag-spec.md 到工作区
   useEffect(() => {
     if (!sessionId || specWrittenSessionRef.current === sessionId) return
     specWrittenSessionRef.current = sessionId
@@ -108,11 +107,9 @@ export function ProdSolutionEditor({
     return parts.join("\n")
   }, [architectureSessionId, solution.description, solution.name])
 
-  // 轮询读取工作区 dag.json → 同步到编辑器（与 factory 的 topics-list.json 同步机制一致）
   const syncDagFromFile = useCallback((content: string) => {
     const parsed = JSON.parse(content)
     if (!Array.isArray(parsed)) return
-    // 用户刚编辑过 5 秒内不从文件同步，避免覆盖用户修改
     if (Date.now() - lastUserEditRef.current < 5000) return
     const key = JSON.stringify(parsed)
     if (key === prevDagFileRef.current) return

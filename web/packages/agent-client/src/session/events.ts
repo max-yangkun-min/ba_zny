@@ -168,7 +168,6 @@ export class Emitter<Events> {
       try {
         ;(handler as Handler<Events[K]>)(event)
       } catch (error) {
-        // handler 异常只告警，不中断会话流
         console.warn(`[agent-client] "${String(name)}" 事件处理器抛出异常：`, error)
       }
     }

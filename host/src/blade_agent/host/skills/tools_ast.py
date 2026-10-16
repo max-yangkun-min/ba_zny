@@ -15,11 +15,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-# 给定相对技能根目录的 POSIX 文件路径（如 "scripts/step2.py"），返回文件源码；
-# 文件不存在时返回 None。host 技能用本地文件系统读，容器技能用 exec cat 预读。
 FileReader = Callable[[str], str | None]
 
-# 跟随 re-export 的最大深度，防止子模块互相 import 造成死循环。
 _MAX_FOLLOW_DEPTH = 5
 
 
@@ -32,11 +29,8 @@ class ToolAstSummary:
 
 @dataclass
 class _ModuleInfo:
-    # 本文件直接定义的 @tool：函数名 -> 摘要
     direct: dict[str, ToolAstSummary] = field(default_factory=dict)
-    # re-export 的导入：绑定名 -> (子模块里的原始名, 候选文件相对路径)
     imports: dict[str, tuple[str, list[str]]] = field(default_factory=dict)
-    # 导出顺序：优先 __all__，否则本文件 @tool + 导入名
     exported: list[str] = field(default_factory=list)
 
 
@@ -246,9 +240,6 @@ def _first_doc_sentence(value: str) -> str:
     return text[:200]
 
 
-# 由 host 在执行时注入、不应暴露给智能体的参数：
-# - 注解含 InjectedToolArg（LangChain 约定）
-# - 固定注入名（_invoke_skill_tool 的 injections）
 _INJECTED_ARG_NAMES = frozenset({"session_dir", "skill_state_dir"})
 
 

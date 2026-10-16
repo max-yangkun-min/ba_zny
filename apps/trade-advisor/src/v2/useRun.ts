@@ -11,7 +11,6 @@ export function useRun(id:string|undefined){
     async function pull(){
       let delay=2000;
       try{
-        // Read status before events so a terminal status cannot hide its final event.
         const current=await api(`/api/runs/${id}?view=summary`,'GET',undefined,controller.signal);
         const page:RunEvent[]=await api(`/api/runs/${id}/events?after=${cursor}`,'GET',undefined,controller.signal);
         if(!live)return;

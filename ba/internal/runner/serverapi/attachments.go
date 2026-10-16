@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 )
 
-// Attachments are message-scoped application data, never system instructions.
-// The frozen input also serves context reloads after compaction or recovery.
 func attachmentAtom(input json.RawMessage) Atom {
 	atom := Atom{Name: "application_attachments", Order: 57, Status: "absent", UpdateFormat: "snapshot", InjectionPolicy: "once"}
 	var value struct {

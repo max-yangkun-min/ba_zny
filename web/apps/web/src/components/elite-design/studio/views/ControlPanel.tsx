@@ -51,7 +51,6 @@ export function ControlPanel({ spec, appMode, setAppMode, tab, setTab, cfg, setC
         <span className="ctrl-title">控制台</span>
       </div>
 
-      {/* 顶级模式切换 */}
       <div className="ctrl-section">
         <div className="seg seg-full">
           <button type="button" className={appMode === 'demo' ? 'on' : ''} onClick={() => setAppMode('demo')}>演示模式</button>

@@ -23,7 +23,6 @@ const TOOL_NAME_ALIASES: Record<string, string> = {
   write: "Write",
 }
 
-/** System tool Chinese display labels */
 const TOOL_DISPLAY_LABELS: Record<string, string> = {
   Bash: "执行命令",
   BgBash: "后台执行命令",
@@ -46,7 +45,6 @@ const TOOL_DISPLAY_LABELS: Record<string, string> = {
   GetSessionHistory: "读取会话历史",
 }
 
-/** Summary format: "动词 + N + 量词" style, e.g. "读取 4 个技能" */
 const TOOL_SUMMARY_TEMPLATES: Record<string, (n: number) => string> = {
   Bash: (n) => `执行 ${n} 条命令`,
   BgBash: (n) => `启动 ${n} 个后台任务`,
@@ -128,10 +126,8 @@ function formatFileName(filePath: string): string {
   return filePath.split(/[\\/]/).pop() ?? filePath
 }
 
-/** 技能的入口文件名（registry 认这两个）。 */
 const SKILL_ENTRY_FILE_NAMES = new Set(["skill.md", "command.md"])
 
-/** 这些目录名只是容器，不是技能名。 */
 const NON_SKILL_DIR_NAMES = new Set([".", "..", ".agent", ".agents", ".claude", "skill_data", "skills"])
 
 /**
@@ -142,7 +138,6 @@ const NON_SKILL_DIR_NAMES = new Set([".", "..", ".agent", ".agents", ".claude", 
  */
 export function getSkillNameFromFilePath(filePath: string | null | undefined): string | null {
   if (!filePath) return null
-  // Windows 原生 daemon 传的是反斜杠路径（C:\\Users\\...\\skills\\<技能名>\\SKILL.md）
   const segments = filePath.split(/[\\/]+/).filter(Boolean)
   const fileName = segments.pop()
   if (!fileName || !SKILL_ENTRY_FILE_NAMES.has(fileName.toLowerCase())) return null
@@ -200,7 +195,6 @@ export function getToolDisplayLabel(toolCall: ToolCallInfo): string {
     return skillName ? `${baseLabel}「${skillName}」` : baseLabel
   }
   if (normalized === "Read") {
-    // Read 也接受 path 这个旧参数名，两个都要看
     const skillName = getSkillNameFromFilePath(
       getStringArgValue(args, "file_path") || getStringArgValue(args, "path"),
     )
@@ -259,14 +253,11 @@ export function extractToolFilePaths(toolCall: ToolCallInfo): string[] {
       }
       if (!isPlainObject(value)) return
       for (const key of PRIORITY_FILE_KEYS) collect(value[key], depth + 1, true)
-      // Do not inspect arbitrary content/description values: prose and file
-      // contents frequently contain slashes and file-like suffixes.
       for (const [key, nested] of Object.entries(value)) {
         if (!PRIORITY_FILE_KEYS.includes(key) && nested && typeof nested === "object") collect(nested, depth + 1, false)
       }
     }
     collect(argsValue)
-    // Unified diff patches may carry several paths in one string argument.
     const collectPatchHeaders = (value: unknown) => {
       if (typeof value === "string") {
         for (const match of value.matchAll(/^\*\*\*\s+(?:Update|Delete|Add) File:\s*(.+)$/gm)) {

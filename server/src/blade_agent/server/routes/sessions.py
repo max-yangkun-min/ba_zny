@@ -289,8 +289,6 @@ class ShareFileRequest(BaseModel):
 
 
 class UpdateSessionRequest(BaseModel):
-    # 旧字段名 `chat_project_id` 已清理。之前这里没有 extra=forbid，老接入方带上它
-    # 会拿到 200 但什么都没改——静默失效比报错难查，所以现在多余字段一律 422。
     model_config = {"extra": "forbid"}
     intent: str | None = None
     chat_group_id: str | None = None
@@ -408,7 +406,6 @@ async def _sandbox_listeners(session_id: str) -> tuple[PortListener, ...]:
         raise HTTPException(503, "无法读取沙盒端口监听状态")
     listeners = parse_listener_probe(result.output)
     if listeners is None:
-        # 读不出来不能当成"没有服务在监听"，否则还在跑的服务会被判定为已停止。
         raise HTTPException(503, "无法读取沙盒端口监听状态")
     return listeners
 
@@ -493,8 +490,6 @@ def _session_port_payload(
                 "port": port,
                 "state": state,
                 "listening": listening,
-                # 只对自己的端口给出命令行：快照会进提示词，没必要把同一用户
-                # 其他应用的运行细节喂给模型。
                 "command": (
                     (lease.last_command or "") if current_scope and lease else ""
                 ),
@@ -577,7 +572,6 @@ class _ResolvedSessionSolution:
     session_input: SessionSolutionInput | None
     biz_role_id: str | None
     staged_solution: Solution | None = None
-    # 判 Hub 方案可见时已经取过的当前用户凭证，导入 skill 时复用，不再取第二次
     viewer_token: str | None = None
 
 
@@ -698,7 +692,6 @@ async def _resolve_session_solution_input(
     resolve_latest = getattr(engine, "solution_for_new_session", None)
     viewer_token: str | None = None
     if callable(resolve_latest):
-        # 只有 Hub 方案要按当前用户判可见；内置方案不去取凭证
         viewer_token = (
             None if isinstance(solution_ref, BuiltinSolutionRef) else await _registry_token(auth)
         )
@@ -711,7 +704,6 @@ async def _resolve_session_solution_input(
         should_resolve_in_engine = is_builtin_solution
     else:
         solution = engine.solution_registry.get(solution_ref.name)
-        # Lightweight embedded Engines resolve the formal ref during create_session.
         should_resolve_in_engine = True
     staged_solution = (
         solution if callable(resolve_latest) and not should_resolve_in_engine else None
@@ -766,8 +758,6 @@ async def _create_off_loop(
     try:
         return await asyncio.shield(task)
     except asyncio.CancelledError:
-        # Cancelling to_thread leaves its worker running. Await it before cleanup so
-        # staged solutions are not released while the worker still uses them.
         return await asyncio.shield(task)
 
 
@@ -790,8 +780,6 @@ async def _create_sandbox_with_cleanup(
                         anonymous_id, user_id=OWNER_PREFIX + anonymous_id, delete_workspace=False,
                     ))
                 else:
-                    # Registration precedes port allocation and sandbox init.
-                    # Earlier failures own only this UUID's materialized HOME.
                     await run_async_cancellation_safe(asyncio.to_thread(
                         engine.session_manager.purge_persistent_user_workspace, user_id,
                     ))
@@ -814,8 +802,6 @@ async def _prepare_anonymous_model(engine: Any, model: str | None, auth: Authent
     profile = await asyncio.to_thread(engine.resolve_model_profile, model)
     if profile.model_auth_mode != "current_user":
         return
-    # Visitors cannot supply account credentials later. Check the same durable
-    # authority used by the runner, not the registry request/cache fallback.
     await get_registry_pat_for_user_async(auth.user_id, bearer_token=auth.token)
     from .. import deps
     store = deps._api_key_store
@@ -1072,7 +1058,6 @@ async def resume_session_rest(
             if not ready.done():
                 ready.set_exception(RuntimeError(getattr(result, "error", None) or "助手没有接受恢复请求"))
         finally:
-            # Only this observation belongs to the HTTP worker.
             if get_background_sessions().get(session_id) is asyncio.current_task():
                 get_background_sessions().pop(session_id, None)
 
@@ -1216,7 +1201,6 @@ async def refresh_session(
             raise HTTPException(404, "Session not found") from None
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
-    # Source resync is retired. Refresh discovery without mutating the snapshot.
     def read_skills():
         skill_root = engine.session_manager.sandbox_skill_root(session_id)
         engine.skill_registry.invalidate_session_skills(skill_root)
@@ -1403,8 +1387,6 @@ def _acquire_session_port_sync(
     scope_kind, scope_id = _app_dev_port_scope(session_id)
     store = get_agent_board_store()
     listening_ports = {listener.port for listener in listeners}
-    # 先按当前监听情况归还早已停掉的服务端口，再分配。否则停用的应用会一直
-    # 占着名额，直到十个端口全部用完才回收一个。调用方必须已经同步过观测结果。
     reclaimed = store.reclaim_idle_port_leases(
         host_id=get_host_id(),
         runtime_user_id=runtime_user_id,
@@ -1447,7 +1429,6 @@ def _acquire_session_port_sync(
     if (scope_kind, str(scope_id)) == (final_scope_kind, str(final_scope_id)):
         return lease
     if scope_kind == "session" and final_scope_kind == "project":
-        # 端口不变，只改归属，碰不上端口唯一约束，所以这里不需要冲突处理。
         store.transfer_session_port_leases_to_project(
             host_id=get_host_id(),
             session_id=session_id,
@@ -1511,8 +1492,6 @@ async def acquire_session_port(
             409,
             "没有可安全分配的端口；请停止不再使用的服务并归还它的端口后重试",
         ) from exc
-    # 配了对外域名就用域名地址(nginx 反代到沙盒端口);没配则维持原来「从请求头
-    # 推导的 {HOST}:port」行为,离线部署无感。
     access_url = app_domain.sandbox_port_url(lease.host_port, session_id)
     if access_url is None:
         access_host = await asyncio.to_thread(
@@ -1529,9 +1508,6 @@ async def acquire_session_port(
         session.user_id,
         lease.host_port,
     )
-    # 沙盒里服务监听的端口号和 host_port 一致，所以智能体在沙盒内自测就用回环地址。
-    # 它和给用户的访问地址是两个用途：回环地址只在沙盒里可达，对外地址由平台按当前
-    # 环境算好，智能体不该自己拼。
     local_url = f"http://127.0.0.1:{lease.host_port}"
     message = f"这个应用可以使用端口 {lease.host_port}。"
     if access_url:
@@ -1546,8 +1522,6 @@ async def acquire_session_port(
         "这个地址只在沙盒内可达，不要发给用户。"
     )
     if held:
-        # 智能体想重启已有服务时也可能来申请。把它已经持有的端口摆出来，让它
-        # 自己判断该复用哪个，而不是拿着新端口把老服务再起一份。
         running = "；".join(
             f"{item['port']}（{item['command'] or '暂无运行记录'}）" for item in held
         )
@@ -1625,9 +1599,6 @@ async def register_session_preview(
     session = await asyncio.to_thread(_get_owned_session, engine, session_id, user_id)
     preview_url = body.url.strip()
     parsed = urlparse(preview_url)
-    # blade ui 传进来的可能是 acquire 的域名 access_url(配了 BLADE_APP_DOMAIN 时)——
-    # 这种形态真正的沙盒端口在子域标签里,URL 自己的 :端口是 nginx 端口,要按标签换算。
-    # 没配域名(domain_port 为 None)时走原来的「URL 自带端口」逻辑,行为完全不变。
     domain_port = app_domain.sandbox_port_from_host(parsed.hostname or "")
     if domain_port is not None:
         if parsed.scheme not in {"http", "https"}:
@@ -1880,8 +1851,6 @@ async def delete_session_owned(
                 "默认工作文件夹不是可直接删除的普通文件夹",
             )
     workspace_deleted = False
-    # 这个对话如果有自己的任务看板，先把还在跑的智能体任务停掉。任务记录保留，
-    # 但不能让它继续往一个主人已经没了、甚至马上要被删掉的工作目录里写。
     container = (
         await asyncio.to_thread(board_store.get_by_owner_session, session_id)
         if board_store is not None
@@ -1896,14 +1865,10 @@ async def delete_session_owned(
             container.id, session_id
         )
         if stop_failures:
-            # 停不下来就整个拒绝，不只是不删目录：对话一旦没了，这个 run 的来源
-            # 会话也就没了，看板上那条正常的停止入口再也授权不了它，只能一直跑。
             raise HTTPException(
                 409,
                 "还有任务没能停下来，请先在看板上停止它再删除这个对话",
             )
-    # 关掉该会话在沙盒浏览器里的标签组：持久沙盒的 Chrome 按用户共享，删会话不清
-    # 标签的话，这些无人再可见的 tab（renderer 进程）会一直吃内存。尽力而为不阻塞。
     if expected_chat_group_id is None:
         await _close_session_browser_tabs(session_id, user_id)
     try:
@@ -1914,11 +1879,7 @@ async def delete_session_owned(
     if deleted:
         if expected_chat_group_id is not None:
             await _close_session_browser_tabs(session_id, user_id)
-        # A failed close leaves the session usable; do not revoke its runtime
-        # inputs before the database deletion has actually committed.
         get_runtime_env_store().clear(session_id)
-        # 会话没了，等待消息也不能留下：它们再也不会被执行，留着只会让队列快照
-        # 指向一个不存在的会话。
         await get_session_message_queue().delete_session_queue(session_id)
     if deleted and session.solution_id == "app-dev":
         get_agent_board_store().delete_session_port_leases(
@@ -1931,8 +1892,6 @@ async def delete_session_owned(
             if not workspace_to_delete.exists():
                 return False
             if session.chat_group_id and session.workspace_path == container_group_workspace_path(session.chat_group_id):
-                # Other sessions still use this cwd and watch this directory.
-                # Explicit file deletion clears its contents, not the group root.
                 return remove_group_workspace(workspace_to_delete, keep_root=True)
             else:
                 shutil.rmtree(workspace_to_delete)
@@ -2115,7 +2074,6 @@ def get_replay_preview(session_id: str, user_id: str = Depends(get_current_user_
     except ReplayModeError as exc:
         return unsupported(str(exc))
     except Exception:
-        # 校验本身出意外时放行，让真正创建那步把关，不要凭一次读取失败就禁掉入口。
         return {
             "session_id": session_id,
             "intent": session.intent,
@@ -2214,8 +2172,6 @@ async def compact_session(session_id: str, user_id: str = Depends(get_current_us
     try:
         return await engine.run_manual_compaction(session_id)
     except CompactionSkipped as exc:
-        # 切不出摘要段、历史太短、planning 模式等都是正常结果，不是服务端错误；
-        # 与 Socket.IO 的 chat:compact 返回同一形状
         return {"status": "skipped", "message": f"无需整理：{exc}"}
     except ManualCompactionConflictError as exc:
         raise HTTPException(exc.status_code, str(exc)) from exc
@@ -2401,8 +2357,6 @@ def probe_session_url(
     path = parsed.path or "/"
     if parsed.query:
         path = f"{path}?{parsed.query}"
-    # 探测走本机回环:沙盒端口在宿主上只有明文 HTTP,TLS 由外层网关终结。
-    # 带上公网 URL 的 https 去打 127.0.0.1 只会得到 TLS 握手错误,永远 unreachable。
     target = f"http://127.0.0.1:{port}{path}"
     requires_proxy = False
     try:

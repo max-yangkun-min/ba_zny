@@ -5,12 +5,6 @@ import { Pencil, Trash2 } from "lucide-react"
 import { useState } from "react"
 import { MemberAvatar } from "./MemberAvatar"
 
-/**
- * 成员栏里的一行。
- *
- * 群内名（对话里用的那个）在上，原始名和归属在下——改过名之后还得认得出这本来
- * 是谁、算谁的。名字一样时不重复显示。
- */
 export function MemberRow({
   member,
   isSelf,
@@ -28,7 +22,6 @@ export function MemberRow({
   renaming: boolean
   onRename: (name: string) => void
   onRemove: () => void
-  /** 点开看它在忙什么。只有智能体给这个入口——人没有"正在工作"这回事。 */
   onOpen?: () => void
 }) {
   const [editing, setEditing] = useState(false)
@@ -71,8 +64,6 @@ export function MemberRow({
             placeholder="在这个空间里显示的名字"
             className="w-full rounded-md border border-border bg-background px-2 py-1 text-sm outline-none focus:border-primary"
           />
-          {/* 编辑态仍然显示原名：改的只是这个空间里的显示名，来源不动。
-              把它藏起来会让人以为自己在改智能体本身的名字。 */}
           <div className="truncate text-xs text-muted-foreground">{subtitle}</div>
         </div>
       </li>
@@ -80,7 +71,6 @@ export function MemberRow({
   }
 
   return (
-    // 悬停才出现的改名/移除按钮浮在行尾（hover-row），不占名字的宽度。
     <li className="hover-row flex items-center gap-2 rounded-md px-2 py-1.5 [--hover-row-surface:hsl(var(--background))] hover:bg-accent hover:[--hover-row-surface:hsl(var(--accent))]">
       <MemberAvatar
         name={member.display_name}

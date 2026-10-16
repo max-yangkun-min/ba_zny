@@ -329,9 +329,6 @@ func TestSessionHandlerValidatesListParameters(t *testing.T) {
 
 func TestSessionHandlerRepeatedQueryValuesUseLastValue(t *testing.T) {
 	h := NewSessionHandler(sessionHandlerDB(t), sessionHandlerAuth(t, "u1"))
-	// Starlette resolves a repeated scalar Query parameter to its last value.
-	// The first value is intentionally invalid; accepting this request proves
-	// the Go handler does not accidentally use url.Values.Get's first value.
 	request := httptest.NewRequest(
 		http.MethodGet,
 		"/api/sessions?limit=0&limit=1&offset=-1&offset=0",
@@ -374,7 +371,6 @@ func TestSessionHandlerSearchQueryDecoding(t *testing.T) {
 
 func TestSessionHandlerChatGroupPayloadAndLegacyQuery(t *testing.T) {
 	db := sessionHandlerDB(t)
-	// u1 名下两条会话分属两个分组，用来区分"按新名过滤"和"旧名被忽略"。
 	if _, err := db.Exec(`UPDATE sessions SET chat_group_id='grp-1' WHERE id='owned'`); err != nil {
 		t.Fatal(err)
 	}
@@ -406,7 +402,6 @@ func TestSessionHandlerChatGroupPayloadAndLegacyQuery(t *testing.T) {
 	if item["chat_group_id"] != "grp-1" {
 		t.Fatalf("item=%#v", item)
 	}
-	// 旧字段名已清理：不再下发。
 	if _, exists := item["chat_project_id"]; exists {
 		t.Fatalf("legacy field still emitted: %#v", item)
 	}
@@ -416,7 +411,6 @@ func TestSessionHandlerChatGroupPayloadAndLegacyQuery(t *testing.T) {
 	if legacy.Code != http.StatusOK {
 		t.Fatalf("legacy status=%d body=%s", legacy.Code, legacy.Body.String())
 	}
-	// 旧参数名现在是未知参数、被忽略：不再过滤，所以 u1 的两条会话都返回。
 	if total := decodeSessionHandlerJSON(t, legacy)["total"]; total != float64(2) {
 		t.Fatalf("legacy total=%v body=%s", total, legacy.Body.String())
 	}

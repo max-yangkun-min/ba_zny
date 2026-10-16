@@ -64,8 +64,6 @@ _load_replay_state = _index_serialization.load_replay_state
 _load_session_env = _index_serialization.load_session_env
 _load_string_list_json = _index_serialization.load_string_list_json
 
-# _row_to_info/_row_to_share 按位置解包，列顺序必须与它们的解包顺序一致
-# （历史上就是 _SELECT_COLUMNS 字符串的顺序）。
 _SELECT_COLUMNS = (
     SessionRow.id,
     SessionRow.intent,
@@ -97,7 +95,6 @@ _SELECT_COLUMNS = (
     SessionRow.initiator,
 )
 
-# 序号块大小：见 next_sequence 落库预留策略（02 §3）。
 _SEQUENCE_BLOCK_SIZE = 512
 
 
@@ -118,7 +115,6 @@ class SessionIndex:
         self._lock = threading.Lock()
         self._plugin_mutations = SessionSkillMutationCoordinator()
         self._legacy_checker = legacy_checker
-        # session_id -> (下一个待发序号, 本区间上限)。见 next_sequence。
         self._sequence_blocks: dict[str, tuple[int, int]] = {}
         workspace.mkdir(parents=True, exist_ok=True)
         self._sessionmaker = db.get_sessionmaker(self._db_path)
@@ -139,14 +135,6 @@ class SessionIndex:
             resolver=resolver,
         )
 
-    # ------------------------------------------------------------------
-    # SQLite 存量库补列 / 数据迁移（PG 空库不需要，由 Alembic 全量建表）
-    # ------------------------------------------------------------------
-
-
-    # ------------------------------------------------------------------
-    # CRUD
-    # ------------------------------------------------------------------
 
     def create(
         self,
@@ -285,8 +273,6 @@ class SessionIndex:
         return set(_load_string_list_json(row[0]))
 
     def set_plugin_selected(self, session_id: str, name: str, active: bool) -> set[str]:
-        # Acquire a database write lock before reading: a process-local mutex
-        # alone loses updates from another worker (including SQLite workers).
         with self._lock, self._sessionmaker.begin() as s:
             db.lock_session_transaction(s, session_id)
             found = s.execute(sa.update(SessionRow).where(SessionRow.id == session_id)
@@ -307,8 +293,6 @@ class SessionIndex:
         return selected
 
     def _plugin_lock_root(self, session_id: str) -> Path:
-        # Fixed hash slots keep lock files bounded and outside deleted session
-        # directories. Collisions only serialize unrelated resource mutations.
         key = str(int.from_bytes(hashlib.sha256(session_id.encode("utf-8")).digest()[:4], "big") % 1024)
         return self._workspace / ".plugin-mutations" / key
 
@@ -671,9 +655,6 @@ class SessionIndex:
                 == session_solution_identity_to_json(source_identity)
             )
         elif isinstance(solution_filter, SolutionManifestIdFilter):
-            # The codec sorts keys, so every persisted identity starts with its
-            # manifest ID. This portable TEXT prefix query matches both formal
-            # sources and temporary snapshots without inferring source from '/'.
             identity_prefix = session_solution_identity_json_prefix(
                 solution_filter.solution_id
             )
@@ -827,9 +808,6 @@ class SessionIndex:
         stmt = stmt.limit(limit).offset(offset)
         with self._sessionmaker() as s:
             rows = s.execute(stmt).all()
-        # The console does not expose the legacy layout flag. Avoid touching
-        # session.jsonl for every returned row, even when the session manager has
-        # a filesystem-backed legacy checker installed.
         return [_row_to_info(row, legacy_checker=None) for row in rows]
 
     def count_console(
@@ -1079,9 +1057,6 @@ class SessionIndex:
             )
         return result
 
-    # ------------------------------------------------------------------
-    # 消息序号：进程内块缓存 + 落库预留改 RETURNING（用户已拍板，见 02 §3）
-    # ------------------------------------------------------------------
 
     def next_sequence(self, session_id: str) -> int:
         with self._lock:
@@ -1114,8 +1089,6 @@ class SessionIndex:
         with self._lock:
             block = self._sequence_blocks.get(session_id)
             if block is not None:
-                # block[0] 是下一个待发序号，减一即最近发出的序号；
-                # 新预留而未分发时等于预留前的 DB 值。
                 return block[0] - 1
             with self._sessionmaker() as s:
                 row = s.execute(
@@ -1302,7 +1275,6 @@ class SessionIndex:
                 )
             )
             s.commit()
-        # 正文不在库里（见 sessions/_payload_bodies.py），删行删不掉它们。
         PayloadBodyStore.for_workspace(self._workspace).purge_session(session_id)
         return db.rowcount(result) > 0
 

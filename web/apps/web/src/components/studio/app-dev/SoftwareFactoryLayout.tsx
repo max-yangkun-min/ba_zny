@@ -10,7 +10,6 @@ import { PanelLeft } from "lucide-react"
 import { type ReactNode, useEffect, useState } from "react"
 import { useLocation } from "wouter"
 
-/** 软件工厂首页 / 项目页 / 模板页的外壳：左侧工厂侧栏（手机上是抽屉）+ 右侧内容。 */
 export function SoftwareFactoryLayout({
   drafts,
   onOpenDraft,

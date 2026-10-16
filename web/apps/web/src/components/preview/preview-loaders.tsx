@@ -36,10 +36,6 @@ export const LazyPptPreview = lazy(async () => ({
   ).PptPreview,
 }))
 
-/**
- * Monaco 的加载入口。移动端预览、文本产物预览、项目页代码页签共用：Monaco 自带
- * 本地 runtime、主题和全部语言 worker，只有真的要看代码/文本时才该下载它。
- */
 export const LazyMonacoCodeView = lazy(async () => ({
   default: requireChunkModule(
     await withChunkLoadTimeout(import("./MonacoCodeView"), "MonacoCodeView"),

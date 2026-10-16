@@ -20,7 +20,6 @@ import type { Plugin } from "vite"
 const TARGET_MODULE = /[\\/]node_modules[\\/](?:oniguruma-to-es|regex)[\\/]/
 const DETECTION_CALL = /try\s*\{\s*new RegExp\(/g
 
-/** 被折叠后的形态：探测结果变成了字面量。出现即说明本插件没生效。 */
 const FOLDED_DETECTION = /\b(?:unicodeSets|flagGroups)\s*:\s*(?:!0|true)\b/
 
 export function keepRegExpFeatureDetection(code: string): string | null {
@@ -41,8 +40,6 @@ export function keepRegExpFeatureDetectionPlugin(): Plugin {
       const next = keepRegExpFeatureDetection(code)
       return next === null ? null : { code: next, map: null }
     },
-    // 依赖升级后探测的写法可能变，上面的替换会悄悄失效。与其再发一次「只在老内核上白屏」的
-    // 包，不如让构建当场失败。
     generateBundle(_options, bundle) {
       for (const [fileName, chunk] of Object.entries(bundle)) {
         if (chunk.type === "chunk" && hasFoldedRegExpDetection(chunk.code)) {

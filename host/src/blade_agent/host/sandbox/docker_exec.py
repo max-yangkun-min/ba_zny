@@ -192,8 +192,6 @@ class DockerExecMixin:
         env: Mapping[str, str] | None,
         sandbox_type: str,
     ) -> ExecuteResult | None:
-        # The resident daemon and its shared socket belong to the default
-        # sandbox. Other targets must keep their Docker container selection.
         if sandbox_type != "default":
             return None
         daemon_getter = getattr(self, "_maybe_get_daemon_client", None)
@@ -222,10 +220,6 @@ class DockerExecMixin:
                         timed_out=bool(result.get("timed_out")),
                     )
                 except SandboxDaemonPrepareFailed:
-                    # prepare_execution has not acknowledged this execution ID,
-                    # so the user command has not been dispatched. A stopped
-                    # container can leave both the health and daemon-ready
-                    # caches stale; clear them before the Docker exec fallback.
                     container = await self._ensure_container(sandbox_type)
                     container_id = str(getattr(container, "id", None) or getattr(container, "short_id", ""))
                     cache = getattr(self, "_health_cache", None)
@@ -237,10 +231,6 @@ class DockerExecMixin:
                     record_docker_client_call("daemon.execute_command.prepare_failed")
                     return None
                 except Exception as exc:
-                    # Once dispatch has started, replaying the same command through
-                    # Docker exec can duplicate side effects.  The daemon error is
-                    # also the useful diagnosis (for example, an invalid cwd);
-                    # fallback is only safe when no daemon client was acquired.
                     record_docker_client_call("daemon.execute_command.failed")
                     logging.getLogger(__name__).warning(
                         "sandbox daemon execute_command failed; command was not replayed",
@@ -316,8 +306,6 @@ class DockerExecMixin:
             except DockerExecContainerStopped as exc:
                 if attempt:
                     raise self._comm_error(f"容器恢复后仍无法执行命令: {exc}") from exc
-                # Docker 明确拒绝 exec create：命令尚未启动，可以清掉过时的健康
-                # 缓存，让下一次 ensure 重新确认状态并启动这个容器。
                 key = str(getattr(container, "id", None) or getattr(container, "short_id", ""))
                 cache = getattr(self, "_health_cache", None)
                 if cache is not None:
@@ -381,8 +369,6 @@ class DockerExecMixin:
             return True
 
         if pgid is not None:
-            # PGID 来自 wrapper 在启动用户命令前写入的 Docker 输出流，并只
-            # 保留在主机内存中。可写挂载目录里的 pgid 文件不参与目标选择。
             cancel_script = (
                 'kill -TERM "-$1" 2>/dev/null || exit 0; '
                 f"sleep {_FOREGROUND_CANCEL_GRACE_SECONDS}; "
@@ -518,8 +504,6 @@ class DockerExecMixin:
                 or terminated
                 or not execution.start_may_have_succeeded
             ):
-                # 智能体每跑一次前台工具都会走到这里，是确定的热路径：递归删除
-                # 控制目录在事件循环上做就是逐次 syscall 阻塞整个 worker。
                 await sandbox_support_to_thread(
                     shutil.rmtree, execution.execution_dir, ignore_errors=True
                 )
@@ -707,9 +691,6 @@ class DockerExecMixin:
                     )
                 loop.call_soon_threadsafe(chunk_queue.put_nowait, None)
 
-        # Do not consume Docker's blocking stream in asyncio's default pool.
-        # A long-running/silent command would otherwise occupy one of the
-        # workers shared by every other `asyncio.to_thread` Docker operation.
         consume_future = loop.run_in_executor(
             _DOCKER_STREAM_EXECUTOR,
             _consume_stream,

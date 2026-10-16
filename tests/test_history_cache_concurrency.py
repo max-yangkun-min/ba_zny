@@ -73,8 +73,6 @@ def _paused_read(manager, monkeypatch, *, loading=False):
 
 
 def _run_while_reader_paused(function, release):
-    # Completing before release proves that history I/O does not hold a global
-    # lock over unrelated reads, invalidation, or writer replacement.
     future, thread = _start(function, name="history-cache-mutator")
     try:
         return future.result(timeout=2)
@@ -139,7 +137,6 @@ def test_history_cache_does_not_publish_invalidated_inflight_load(tmp_path, monk
     manager.set_history_writer(old_writer)
     if warm:
         manager.history_store("s")
-        # Force a refresh, then invalidate the already-loaded replacement below.
         path.write_text(path.read_text() + '\n')
 
     with _paused_read(manager, monkeypatch, loading=True) as (future, release):

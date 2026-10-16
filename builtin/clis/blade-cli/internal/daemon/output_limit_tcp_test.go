@@ -15,7 +15,6 @@ import (
 
 const commandOutputLimit = 100 * 1024
 
-// Exercise kernel socket buffering as well as the actual daemon dispatcher.
 func outputLimitTCPPair(t *testing.T) (*Server, net.Conn, *bufio.Reader) {
 	t.Helper()
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -49,8 +48,6 @@ func TestTCPOutputLimitDrainsNoisyCommand(t *testing.T) {
 	if frame := readTCP(t, conn, reader); frame.ID != "prepare" || frame.OK == nil || !*frame.OK {
 		t.Fatalf("prepare: %+v", frame)
 	}
-	// Both streams must drain for the shell to write its completion marker and
-	// exit with the requested status after more than 4 MiB of combined output.
 	script := `printf stdout; printf stderr >&2
 i=0
 while [ "$i" -lt 512 ]; do
@@ -109,8 +106,6 @@ func TestTCPOutputLimitStillConfirmsNoisyCommandCancellation(t *testing.T) {
 	if frame := readTCP(t, conn, reader); frame.ID != "prepare" || frame.OK == nil || !*frame.OK {
 		t.Fatalf("prepare: %+v", frame)
 	}
-	// The marker appears only after 512 KiB have reached stdout/stderr, well
-	// beyond both the output cap and a blocked subprocess pipe's capacity.
 	script := `i=0
 while [ "$i" -lt 64 ]; do
     printf '%4096s' o

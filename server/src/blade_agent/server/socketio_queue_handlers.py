@@ -48,15 +48,11 @@ def register_queue_handlers(
     sio: BusinessSocket, *, validate_socket_payload: Any
 ) -> None:
     """注册 ``chat:queue:*`` 命令，并把服务接回 socket 层。"""
-    # 通过模块对象调用（而不是 from ... import 名字），测试才能在
-    # ``register_handlers`` 之后替换鉴权/路由实现。
     from blade_agent.server import socketio_handlers
 
     queue_service = get_session_message_queue()
 
     async def _session_has_active_run(session_id: str) -> bool:
-        # Background tasks are only observers; cross-worker runner state is
-        # authoritative even after this process loses its local observer.
         engine = socketio_handlers.get_engine()
         state = await engine.runner.state(session_id)
         return state.running or bool(state.maintenance_run_id)
@@ -80,7 +76,6 @@ def register_queue_handlers(
     queue_service.set_runner_delivery(_run_id, _send_input, _reconcile_receipts)
 
     async def _broadcast(snapshot: QueueSnapshot) -> None:
-        # 只发 owner 房间：等待消息是用户自己的草稿，共享查看者不该看到。
         await sio.emit(
             "chat:queue:updated", snapshot.to_payload(), room=snapshot.session_id
         )
@@ -90,8 +85,6 @@ def register_queue_handlers(
     async def _guard(sid: str, session_id: str) -> dict[str, Any] | None:
         """返回错误 ack 表示拒绝；None 表示可以继续。"""
         if not await socketio_handlers._require_session_owner(sio, sid, session_id):
-            # 共享查看者订阅时也会自动请求队列快照。拒绝只走 ack：额外的
-            # system:error 会把正常的只读会话误标为失败。
             return _error_ack("Access denied")
         if not await socketio_handlers._license_ok(sio, sid):
             await sio.emit(

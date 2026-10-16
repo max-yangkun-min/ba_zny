@@ -15,7 +15,6 @@ export interface BoardProject {
   name: string
   description: string
   workspace_path: string
-  /** 非空表示这是某个对话自己的任务看板：只有主人一个成员，只能派给智能体。 */
   owner_session_id?: string | null
 }
 
@@ -118,14 +117,10 @@ export const PROGRESS_STATUS_DISPLAY: Record<BoardTaskStatus, string> = {
 }
 
 export function displayAssigneeName(name: string, neutral = false): string {
-  // 「开发智能体」是软件工厂的说法。合同审阅、公文撰写这些对话里派出去的是同一个
-  // 智能体，叫它"开发"会让人以为选错了东西。
   if (name === "default" || name === "默认智能体") return neutral ? "智能体" : "开发智能体"
   return name
 }
 
-// 卡片上展示 assignee：用户任务优先显示 display_name（可中文），否则回退到
-// assignee_name(username)；智能体任务走 displayAssigneeName 的角色名映射。
 export function taskAssigneeLabel(task: BoardTask, neutral = false): string {
   if (task.assignee_type === "user" && task.assignee_display_name?.trim()) {
     return task.assignee_display_name.trim()
@@ -133,8 +128,6 @@ export function taskAssigneeLabel(task: BoardTask, neutral = false): string {
   return displayAssigneeName(task.assignee_name, neutral)
 }
 
-// 卡片标题优先展示智能体意图（session:updated 推送 + 列表接口的 session_intent），
-// 没有意图时回退到任务标题
 export function taskDisplayTitle(task: BoardTask) {
   return task.session_intent?.trim() || task.title
 }
@@ -160,8 +153,6 @@ export function displayTaskText(text: string) {
     .replace(/\bapp-dev\/default\b/g, "默认开发智能体")
 }
 
-// 彩色只表达两件事：要人处理（warning）和已完成（success）。
-// 其余状态靠中性深浅区分，不再一个状态一个色相。
 export const PROGRESS_STATUS_PILL_CLASS: Record<string, string> = {
   todo: "bg-muted text-muted-foreground ring-1 ring-border",
   running: "bg-muted text-foreground ring-1 ring-[hsl(var(--swf-border-strong))]",
@@ -171,8 +162,6 @@ export const PROGRESS_STATUS_PILL_CLASS: Record<string, string> = {
   archive: "bg-muted text-[hsl(var(--swf-disabled-foreground))] ring-1 ring-border",
 }
 
-// 徽标本身已经带各状态的配色，选中态不能再换色（会和状态语义打架），只用不透明度
-// 和外圈区分：选中实心清晰，未选中压暗。
 export const COMPACT_FILTER_SELECTED_CLASS = "opacity-100 ring-offset-1 ring-offset-card"
 export const COMPACT_FILTER_IDLE_CLASS = "opacity-55 hover:opacity-100"
 
@@ -310,15 +299,9 @@ export function getTaskConversationUrl(
   isConversationBoard: boolean,
 ) {
   if (!task.session_id) return null
-  // 专业设计任务打开的是工作台整页（原型 + 演示 + 与设计智能体对话），不是普通
-  // 聊天页。在这里就生成对的地址，别指望项目页加载完再二次跳转——那样会先开一个
-  // 错的标签页，再弹一个对的。
-  // 对话自己的看板不是软件工厂项目，那个号拼不出 `/p/{id}` 的壳（同下面那条注释）。
   if (isEliteDesignSession(task)) {
     return eliteDesignStudioPath(task.session_id, isConversationBoard ? null : projectId)
   }
-  // 对话自己的看板没有 `/p/{id}` 这个壳——那个号是任务容器，不是软件工厂项目，
-  // 项目列表里查不到，跳过去是一个不存在的页面。任务会话直接按普通对话打开。
   if (isConversationBoard) return `/chat/${task.session_id}`
   return `/p/${projectId}/chat/${task.session_id}`
 }

@@ -94,7 +94,6 @@ export function AdvancedPanel() {
 
   return (
     <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
-      {/* 工具 */}
       <div className="space-y-2">
         <div className="text-[11px] font-medium tracking-wide text-muted-foreground">
           工具
@@ -118,7 +117,6 @@ export function AdvancedPanel() {
         </div> : null}
       </div>
 
-      {/* 系统信息 */}
       <div className="space-y-2">
         <div className="flex items-center justify-between">
           <div className="text-[11px] font-medium tracking-wide text-muted-foreground">

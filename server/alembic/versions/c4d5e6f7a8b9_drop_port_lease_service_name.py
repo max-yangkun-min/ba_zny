@@ -29,10 +29,6 @@ def upgrade() -> None:
             "WHERE last_command IS NULL"
         )
     )
-    # 存量租约的 last_active_at 是空的，判定「上次见它还活着」时会回退到
-    # acquired_at——那可能是几周前。升级换镜像会重启沙盒、停掉所有服务，
-    # 于是升级后第一次申请端口就会把这个用户其它应用的端口全部收走。
-    # 回填成当前时间，让存量租约和平时一样有一个完整的空闲判定周期。
     op.execute(
         sa.text(
             "UPDATE app_dev_port_lease SET last_active_at = :now "
@@ -54,8 +50,6 @@ def downgrade() -> None:
                 server_default="",
             )
         )
-    # 一个应用现在可以持有多个端口，全填空串会撞上按 service_name 建的唯一约束，
-    # 降级就卡在「列已加、约束没建」的半途。用端口号拼出一个必定唯一的名字。
     op.execute(
         sa.text(
             "UPDATE app_dev_port_lease "

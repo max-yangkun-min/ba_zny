@@ -2,11 +2,9 @@ import type { BladeClient, MessageRef } from "@blade-hq/agent-client"
 import { onInputCachesReset } from "../../chat/runtime/input-cache-reset"
 import type { PluginSuggestionItem, PluginSuggestionError } from "../extensions/plugin-mention"
 
-// Account packages are prepared on the cold catalog path, never on each prefix.
 const accountPreparation = new WeakMap<BladeClient, { token: string | null | undefined; ready: Promise<unknown> }>()
 const registeredClients = new WeakSet<BladeClient>()
 
-// An empty field is a clear operation only when the previous turn selected items.
 export function pluginRefsForSend(refs: MessageRef[], turns: readonly { role: string; refs?: MessageRef[] | null }[] = []): MessageRef[] | undefined {
   const latest = [...turns].reverse().find((turn) => turn.role === "user")
   return refs.length || latest?.refs?.length ? refs : undefined

@@ -1,9 +1,5 @@
 package projections
 
-// Tool metadata blocks are side-channel UI projections. They are attached to
-// the owning assistant turn only; a bridge/UI event with no matching tool call
-// is ignored for bridges and gets a standalone UI turn for historical UI
-// records, matching the Python implementation.
 
 import (
 	"crypto/rand"
@@ -178,9 +174,6 @@ func ApplyHistoryToolUIEntry(projections *[]TurnProjection, entry map[string]any
 	}
 	toolCallID, ui, uiIsObject := extractUIEntry(entry)
 	if !uiIsObject {
-		// Python creates a standalone UI turn for malformed/missing metadata and
-		// stores an empty object as its content.  Keep that distinction from a
-		// JSON null so clients can safely treat the block as a descriptor.
 		ui = map[string]any{}
 	}
 	loopID := pycompat.StrOrEmpty(entry["loop_name"])
@@ -228,8 +221,5 @@ func randomSuffix() string {
 	if _, err := rand.Read(raw[:]); err != nil {
 		return "unknown"
 	}
-	// Python's uuid4().hex[:8] uses eight hexadecimal characters.  Keep the
-	// same compact fallback shape so generated turn ids remain comparable
-	// across the two projection implementations.
 	return hex.EncodeToString(raw[:])[:8]
 }

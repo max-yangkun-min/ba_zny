@@ -55,9 +55,6 @@ class BackendMarker:
         async def send_marked(message: dict[str, Any]) -> None:
             if message.get("type") == "http.response.start":
                 headers = list(message.get("headers") or [])
-                # A response proxied from another instance already carries the
-                # marker of whoever produced it; overwriting it here would name
-                # the wrong backend.
                 if not any(name.lower() == BACKEND_HEADER for name, _ in headers):
                     headers.append((BACKEND_HEADER, backend_name()))
                     message = {**message, "headers": headers}

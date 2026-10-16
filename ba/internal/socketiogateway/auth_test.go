@@ -77,7 +77,6 @@ func TestHandshakeKeepsAppOriginCookieIsolation(t *testing.T) {
 			selected := make(chan auth.Credential, 1)
 			g := &Gateway{ctx: context.Background(), authSlots: make(chan struct{}, 20), auth: func(_ context.Context, r *http.Request) (Identity, error) {
 				selected <- auth.SelectCredential(r, "blade_token", false)
-				// Stop before business setup; this test targets the real handshake headers.
 				return Identity{}, &auth.UpstreamError{Status: 401}
 			}}
 			g.io = newSocketServer()

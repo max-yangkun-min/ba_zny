@@ -95,8 +95,6 @@ _SOCKET_TRACE_ENABLED = os.environ.get("BLADE_SOCKETIO_TRACE", "1") not in {
     "false",
     "False",
 }
-# The existing background task owns replay preparation and the Go maintenance
-# response. Keep its request identity even when the user exits replay mode.
 _replay_chat_tasks: dict[asyncio.Task[Any], tuple[str, str | None]] = {}
 _queued_chat_send_tasks: dict[str, set[asyncio.Task[Any]]] = {}
 _verified_queued_chat_send_tasks: set[asyncio.Task[Any]] = set()
@@ -169,10 +167,7 @@ def _safe_error_message(error: Exception) -> str:
     return f"模型服务暂时不可用，请检查模型配置后重试。\n\n错误详情：{detail}"
 
 
-# sid -> (request_id, 当前语音识别会话)
 _asr_bridges: dict[str, tuple[str, AsrBridge]] = {}
-# sid -> request_id whose bridge.start() is still in progress. A stop can
-# cancel registration before the bridge enters _asr_bridges.
 _asr_pending: dict[str, str] = {}
 _recent_raw_terminal_events: OrderedDict[str, dict[str, Any]] = OrderedDict()
 _RECENT_RAW_TERMINAL_LIMIT = 32
@@ -208,8 +203,6 @@ async def _persist_queued_chat_interruption(
                 session_id,
                 exc_info=True,
             )
-    # Cancelling a send before admission is not a runner terminal. Both the
-    # immediate and delayed ownership checks still clear request context.
     return
 
 
@@ -218,9 +211,6 @@ def _invalidate_pending_chat_stop_verification(session_id: str) -> None:
     _pending_chat_stop_tokens.pop(session_id, None)
 
 
-# 会话结束后短暂保留最近 N 个 session 的 projection 终态重放缓存，覆盖
-# 「断线期间刚好结束」——重连订阅带 after_sequence 时可补发 chat:end 等
-# 终态事件。有界 LRU，避免无限增长。
 _recent_projection_replays: OrderedDict[str, list[tuple[str, dict[str, Any]]]] = (
     OrderedDict()
 )
@@ -247,9 +237,6 @@ async def _resolve_session_access_level(
         return "owner"
     if is_owner_or_shared(session.user_id, session.shared, user_id):
         return "viewer"
-    # Project-scoped collaboration: any member reads other members' sessions
-    # read-only. "viewer" grants subscribe/receive; it never grants chat:send,
-    # which is gated separately by _require_session_owner.
     if await asyncio.to_thread(_is_session_project_member, session_id, user_id):
         return "viewer"
     return None
@@ -289,8 +276,6 @@ async def _refresh_session_access_host(
 
 
 async def _is_session_owned_by_current_service(session_id: str) -> tuple[bool, str | None]:
-    # Ordinary session operations are owner-independent. Only a physical device
-    # connection or live replay task requires the existing connection worker.
     from .session_capabilities import retained_session_worker
     target = await asyncio.to_thread(retained_session_worker, session_id)
     return target is None, target
@@ -330,16 +315,12 @@ async def stop_session(
     ``sid`` so queued-send ownership verification remains unchanged; REST
     callers have already completed HTTP authorization.
     """
-    # Ordinary input preparation and stop now share the Go runtime, including
-    # REST callers. Replay keeps its task cancellation below.
     local_task = get_background_sessions().get(session_id)
     session = await asyncio.to_thread(get_engine().get_session, session_id)
     replay = dict(getattr(session, "replay_state", None) or {})
     if replay.get("status") != "replay" and local_task not in _replay_chat_tasks:
         return await get_runner_adapter().client.request("stop", {"session_id": session_id})
     is_rest_call = sid is None
-    # 主动停止同时暂停队列：先持久化暂停，再取消当前任务。之后的任何调度尝试
-    # （包括本轮 finally 触发的）都会看到暂停而放弃领取下一条。
     await get_session_message_queue().pause_if_active(
         session_id, reason=PAUSE_REASON_USER_STOP
     )
@@ -436,8 +417,6 @@ async def _stop_replay_chat_task(task: asyncio.Task[Any]) -> dict[str, Any]:
     run_id, request_id = _replay_chat_tasks[task]
     if not task.done() and not task.cancelling():
         task.cancel()
-    # Do not release the accepted task or its session while Go still owns the
-    # writer. A slow callback remains busy and continues cleanup after this ACK.
     done, _ = await asyncio.wait({task}, timeout=5)
     if not done:
         return {"status": "stopping", "chat_run_id": run_id}
@@ -531,8 +510,6 @@ def register_handlers(sio: BusinessSocket) -> None:
         }
 
     async def enter_status_room(sid: str, session_id: str) -> None:
-        # One mode transition replaces unsubscribe + subscribe. Keep the status
-        # room while dropping full-stream rooms; never remove it in this path.
         await sio.enter_room(sid, status_room(session_id))
         rooms = set((await sio.rooms(sid)))
         if session_id in rooms:
@@ -552,8 +529,6 @@ def register_handlers(sio: BusinessSocket) -> None:
         username = identity["username"]
         engine = get_engine()
         engine.remember_git_user_name(user_id, identity.get("name"))
-        # 透传给下游 Skill Registry 的令牌必须 user-scoped：优先取本地 key；若当前
-        # 连接令牌可被 blade-oauth 接受，则用它现签一枚用户级 v3 PAT。
         from blade_agent.host.sessions.anonymous import anonymous_session_id
 
         anonymous_id = anonymous_session_id(user_id)
@@ -570,8 +545,6 @@ def register_handlers(sio: BusinessSocket) -> None:
                 "username": username,
                 "registry_token": registry_token,
                 "access_host": access_host,
-                # 存连接令牌，供长连 socket 上的状态变更事件复查 license
-                # （证书中途过期时，缓存到期后即拦，不必等 socket 重连）。
                 "auth_token": None if anonymous_id else token,
                 "connected_at_monotonic": started,
             },
@@ -734,8 +707,6 @@ def register_handlers(sio: BusinessSocket) -> None:
     register_agent_board_socket_handlers(sio, validate_socket_payload)
     register_chat_room_socket_handlers(sio, validate_socket_payload)
     chat_send = register_chat_send_handler(sio)
-    # 队列调度用同一个 chat:send 处理器在无连接（sid=None）下启动下一轮，
-    # 运行生命周期只有这一份实现。
     get_session_message_queue().set_run_starter(chat_send)
     register_queue_handlers(sio, validate_socket_payload=validate_socket_payload)
 
@@ -813,7 +784,6 @@ def register_handlers(sio: BusinessSocket) -> None:
                     "message_id": message_id,
                 }
 
-            # Only record idempotency once we are about to schedule a background run.
             record_gis_message_id(message_id, now)
             user_text = _gis_analysis_user_message_from_payload(valid)
             task = asyncio.create_task(
@@ -873,8 +843,6 @@ def register_handlers(sio: BusinessSocket) -> None:
                 and replay_request[0] == payload.chat_run_id
             ):
                 return await _stop_replay_chat_task(task)
-            # A timed-out SDK call must never stop the next run or pause its
-            # queue. Go also retains a stop that arrives before this run.
             await get_runner_adapter().stop(
                 RunTicket(session_id, payload.chat_run_id)
             )
@@ -901,10 +869,7 @@ def register_handlers(sio: BusinessSocket) -> None:
         engine = get_engine()
 
         try:
-            # Manual compaction is owned by the Go runner. R5 projects its
-            # durable lifecycle; this handler only acknowledges submission.
             result = await engine.run_manual_compaction(session_id, wait=False)
-            # is_dataclass narrow 到 instance|type，asdict 只接受 instance
             if is_dataclass(result) and not isinstance(result, type):
                 return asdict(result)
             return result
@@ -935,7 +900,6 @@ def register_handlers(sio: BusinessSocket) -> None:
                 "code": 503,
             }
 
-    # ---- 语音识别（豆包 Seed-ASR）流式桥接 ----
 
     @sio.on("asr:start")  # type: ignore[misc]
     async def asr_start(sid: str, data: dict[str, Any] | None = None) -> None:
@@ -947,11 +911,9 @@ def register_handlers(sio: BusinessSocket) -> None:
         if not request_id:
             request_id = str(uuid.uuid4())
 
-        # provider 只由管理员运行时配置决定，不接受客户端覆盖。
         asr_settings = AsrSettingsStore(get_user_db()).load()
         provider = resolve_asr_provider(asr_settings)
 
-        # 用户反复点麦克风：把旧会话 detach 掉后台清理，不阻塞新会话握手
         existing = _asr_bridges.pop(sid, None)
         if existing is not None:
             _, old_bridge = existing
@@ -980,7 +942,6 @@ def register_handlers(sio: BusinessSocket) -> None:
             )
 
         async def on_closed() -> None:
-            # 只有当前 request_id 对应的 bridge 才从表里移除
             cur = _asr_bridges.get(sid)
             if cur is not None and cur[1] is bridge:
                 _asr_bridges.pop(sid, None)
@@ -1041,7 +1002,6 @@ def register_handlers(sio: BusinessSocket) -> None:
         elif isinstance(data, (bytes, bytearray)):
             pcm = data
         if entry is None:
-            # bridge 已不存在，前端还在推音频 → 告诉它停下来（带 request_id 避免误伤新会话）
             await sio.emit(
                 "asr:error",
                 {
@@ -1056,7 +1016,6 @@ def register_handlers(sio: BusinessSocket) -> None:
             incoming_request_id is not None
             and incoming_request_id != current_request_id
         ):
-            # 上一轮录音的延迟音频包，丢弃
             return
         if not isinstance(pcm, (bytes, bytearray)) or not pcm:
             return
@@ -1082,12 +1041,7 @@ def register_handlers(sio: BusinessSocket) -> None:
             incoming_request_id is not None
             and incoming_request_id != current_request_id
         ):
-            # 旧录音的延迟 stop，忽略以免误杀新会话
             return
-        # 不提前 pop：保留 entry 以便 stop 等待 closed 期间到达的 audio 能在
-        # bridge.send_audio 内部的 _closing 检查下静默丢弃，而不会触发
-        # asr_audio 里"bridge 不存在"的 error 分支。bridge.on_closed 回调里会
-        # 负责从 _asr_bridges 移除自己。
         try:
             await bridge.stop()
         except Exception as exc:

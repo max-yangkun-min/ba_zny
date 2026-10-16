@@ -33,7 +33,6 @@ export class HeadlessError extends Error {
 }
 
 const SYSTEM_ERROR_CHAT_END_GRACE_MS = 1_000
-// The owner proxy allows 30s per call; use the existing SDK stop ACK budget.
 const CLEANUP_ACK_TIMEOUT_MS = 35_000
 
 type AckOutcome<T = unknown> = { status: "received"; ack: T }
@@ -121,8 +120,6 @@ export class HeadlessResource {
       let started = false
       let chatRunId: string | null = null
       let systemErrorTimeout: ReturnType<typeof setTimeout> | null = null
-      // Durable catch-up may arrive before chat:send's ACK. Only its server
-      // assigned run ID decides which buffered lifecycle belongs to this call.
       const beforeAck = new Map<string, RawEvent[]>()
       const timeout = setTimeout(() => {
         fail(new HeadlessError(`headless run timed out after ${timeoutMs}ms`, { session_id, chat_run_id: chatRunId }))
@@ -151,8 +148,6 @@ export class HeadlessResource {
       }
       const cancelRun = async (deadline: number): Promise<StopDelivery> => {
         if (chatRunId === null) {
-          // Send-ACK waiting and stop delivery share one cleanup deadline.
-          // Keep the subscription so the owner proxy can finish both calls.
           const sent = await waitForCleanupAck(socket, deadline, (ack) => { void sendAck.then(ack) })
           if (sent.status !== "received") return { ...sent, phase: "send_ack", chat_run_id: null }
           const runId = acceptedRunId(sent.ack)
@@ -170,18 +165,14 @@ export class HeadlessResource {
         current?.delete(cursor)
         if (current?.size === 0) {
           this.subscriptions.delete(session_id)
-          // Unsubscribe destroys the owner proxy, including pending calls.
-          // A positive stop ACK confirms delivery, not durable termination.
           socket.emit("session:unsubscribe", { session_id })
         }
       }
       const reportDelivery = (error: unknown, delivery: StopDelivery) => {
-        // Keep the original error identity, message, and existing detail.
         let detailUpdated = true
         try {
           if (error instanceof HeadlessError && isRecord(error.detail)) error.detail.stop_delivery = delivery
         } catch {
-          // A caller may freeze the detail after receiving the initial error.
           detailUpdated = false
         }
         if (delivery.status !== "confirmed" || !detailUpdated) {
@@ -191,8 +182,6 @@ export class HeadlessResource {
         }
       }
       const cleanup = (error?: unknown): Promise<void> => {
-        // One operation owns stop delivery and final subscription release.
-        // Never retry StopRun: every invocation allocates a new command UUID.
         cleanupPromise ??= (async () => {
           clearTimeout(timeout)
           if (systemErrorTimeout) clearTimeout(systemErrorTimeout)
@@ -205,9 +194,6 @@ export class HeadlessResource {
           beforeAck.clear()
           if (error !== undefined) {
             const deadline = Date.now() + CLEANUP_ACK_TIMEOUT_MS
-            // Take ticket ownership in the ACK callback, before a same-turn
-            // peer completion can release the owner route. The stop operation
-            // exclusively releases this lease, including at the deadline.
             handleLateAck = (ack) => {
               const runId = acceptedRunId(ack)
               if (runId === null || !socket.connected || stopAttempt) return
@@ -223,7 +209,6 @@ export class HeadlessResource {
             }
             reportDelivery(error, await cancelRun(deadline))
           }
-          // A pending late attempt owns its lease even after caller timeout.
           if (!stopAttempt) releaseSubscription()
         })()
         return cleanupPromise
@@ -278,8 +263,6 @@ export class HeadlessResource {
         const runId = payload.chat_run_id
         const event = { type, payload }
         if (typeof runId !== "string" || !runId) {
-          // Pre-run validation has no run ID. Keep its first scoped error in
-          // the existing ACK buffer; only an empty ACK may consume this entry.
           if (!runId && chatRunId === null && type === "system:error"
             && payload.session_id === session_id && !beforeAck.has("")) {
             beforeAck.set("", [event])
@@ -309,8 +292,6 @@ export class HeadlessResource {
       }
       function subscribe() {
         if (settled) return
-        // Socket.IO has one subscription per session. The oldest active
-        // observer owns catch-up; each call independently deduplicates it.
         const after = Math.min(...[...subscriptions].map((item) => item.subscription().after_log_seq ?? 0))
         socket.emit("session:subscribe", {
           session_id, event_format: "raw", ...(after > 0 ? { after_log_seq: after } : {}),
@@ -336,7 +317,6 @@ export class HeadlessResource {
         },
         (response) => {
           acknowledgeSend(response)
-          // Take late-ticket ownership before another decoded event can run.
           if (settled) {
             handleLateAck?.(response)
             return
@@ -423,7 +403,6 @@ function acceptedRunId(ack: unknown): string | null {
     ? ack.chat_run_id : null
 }
 
-/** Wait only while connected: never queue a stop for an unrelated reconnect. */
 function waitForCleanupAck<T = unknown>(
   socket: ReturnType<BladeClient["socket"]>,
   deadline: number,

@@ -25,11 +25,6 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_MAX_CONCURRENT = 8
 DEFAULT_TOTAL_LOG_BUDGET_BYTES = 2 * 1024 * 1024 * 1024
-#: A directory with a pgid but no result, belonging to no loaded session, can
-#: only be verified by probing the sandbox. Rather than probe on every
-#: admission, treat it as running for this long and as abandoned afterwards.
-#: Without an upper bound these entries accumulate and permanently exhaust the
-#: allowance, because nothing else reclaims them.
 STALE_UNVERIFIED_SECONDS = 30 * 60.0
 
 
@@ -118,10 +113,6 @@ class ContainerBudget:
             snapshot = bg.derive_status(task_dir, meta=meta, probe=Probe.UNKNOWN, now=now)
             if snapshot.is_terminal:
                 continue
-            # We cannot probe another session's container state from here, so
-            # age is the only available evidence. Past the window we stop
-            # charging for it; otherwise abandoned directories would hold the
-            # allowance forever.
             if now - meta.created_at > self._stale_after:
                 logger.debug(
                     "ignoring stale unverified background task %s for budget", task_dir

@@ -17,8 +17,6 @@ func TestRunnerDeliveryTimingUsesFirstCanonicalR2Command(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Two HTTP workers may receive owner ACKs. They submit the same command
-	// while the runner owns history; the first accepted value must survive.
 	for _, duration := range []float64{12.5, 999} {
 		data, _ := json.Marshal(map[string]any{"turn_id": "r1-assistant", "first_token_delivery_ms": duration})
 		entry, err := writes.Submit(ctx, "s1", "turn_timing:r1-assistant", "AppendRecord", runner.HistoryWrite{

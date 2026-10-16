@@ -45,7 +45,6 @@ export function ImageLightbox({ open, onOpenChange, images, initialIndex = 0 }: 
     reset()
   }, [images.length, reset])
 
-  // Reset state only on closed→open transition
   const prevOpenRef = useRef(false)
   useEffect(() => {
     if (open && !prevOpenRef.current) {
@@ -56,7 +55,6 @@ export function ImageLightbox({ open, onOpenChange, images, initialIndex = 0 }: 
     prevOpenRef.current = open
   }, [open, initialIndex, reset])
 
-  // Keyboard: ESC to close, arrow keys to navigate
   useEffect(() => {
     if (!open) return
     const handleKey = (e: KeyboardEvent) => {
@@ -70,7 +68,6 @@ export function ImageLightbox({ open, onOpenChange, images, initialIndex = 0 }: 
     return () => document.removeEventListener("keydown", handleKey)
   }, [open, close, goPrev, goNext, images.length])
 
-  // Prevent body scroll when open
   useEffect(() => {
     if (!open) return
     const prev = document.body.style.overflow
@@ -115,7 +112,6 @@ export function ImageLightbox({ open, onOpenChange, images, initialIndex = 0 }: 
     reset()
   }, [reset])
 
-  // Close when clicking outside the image (on the padding area)
   const handleAreaClick = useCallback(
     (e: React.MouseEvent) => {
       if (imgRef.current && !imgRef.current.contains(e.target as Node)) {
@@ -142,7 +138,6 @@ export function ImageLightbox({ open, onOpenChange, images, initialIndex = 0 }: 
 
   if (!open) return null
 
-  // Show loading state when open but images not yet ready
   if (images.length === 0) {
     return createPortal(
       // biome-ignore lint/a11y/useKeyWithClickEvents: ESC handler is registered via useEffect
@@ -172,7 +167,6 @@ export function ImageLightbox({ open, onOpenChange, images, initialIndex = 0 }: 
       className="fixed inset-0 z-50 animate-in bg-black/80 fade-in-0 duration-(--motion-duration-fast)"
       onClick={handleAreaClick}
     >
-      {/* Top-right actions — stopPropagation prevents handleAreaClick from closing the lightbox */}
       {/* biome-ignore lint/a11y/useKeyWithClickEvents: only used to stop event propagation */}
       <div
         className="absolute right-4 top-4 z-10 flex items-center gap-1.5"
@@ -205,7 +199,6 @@ export function ImageLightbox({ open, onOpenChange, images, initialIndex = 0 }: 
         </button>
       </div>
 
-      {/* Prev arrow */}
       {showNav && currentIndex > 0 && (
         <button
           type="button"
@@ -219,7 +212,6 @@ export function ImageLightbox({ open, onOpenChange, images, initialIndex = 0 }: 
         </button>
       )}
 
-      {/* Next arrow */}
       {showNav && currentIndex < images.length - 1 && (
         <button
           type="button"
@@ -233,7 +225,6 @@ export function ImageLightbox({ open, onOpenChange, images, initialIndex = 0 }: 
         </button>
       )}
 
-      {/* Zoom controls + image counter */}
       <div className="absolute bottom-6 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-full bg-black/50 px-2 py-1">
         <button
           type="button"
@@ -269,7 +260,6 @@ export function ImageLightbox({ open, onOpenChange, images, initialIndex = 0 }: 
         )}
       </div>
 
-      {/* Image area */}
       <div
         className="flex h-full w-full items-center justify-center overflow-hidden p-12"
         style={{ cursor: scale > 1 ? "grab" : "default" }}

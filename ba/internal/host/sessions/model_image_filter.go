@@ -39,7 +39,6 @@ func FilterModelImages(entries []Entry) []Entry {
 			message, count := childImageContent(entry)
 			if count > 0 {
 				entry.Message, _ = json.Marshal(message)
-				// Newly marshalled Entry must not restore the original rawKnown message.
 				entry.rawKnown = nil
 			}
 		}

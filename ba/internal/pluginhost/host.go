@@ -229,8 +229,6 @@ func (h *Host) launch(ctx context.Context, i *instance) error {
 		return err
 	}
 	base := filepath.Join(h.Root, "data", d.Key)
-	// Only the root-owned parent is traversed with privileges. Children own their
-	// data directory and may replace home/tmp with links between restarts.
 	if err = os.MkdirAll(filepath.Dir(base), 0711); err != nil {
 		return err
 	}
@@ -240,7 +238,6 @@ func (h *Host) launch(ctx context.Context, i *instance) error {
 	if err = os.Chown(base, int(uid), int(uid)); err != nil {
 		return err
 	}
-	// The root volume is traversable; private data and control directories are not.
 	if err = os.Chmod(h.Root, 0711); err != nil {
 		return err
 	}
@@ -303,7 +300,6 @@ func (h *Host) launch(ctx context.Context, i *instance) error {
 		} else {
 			cwd = expand(cwd)
 		}
-		// The unprivileged child creates data cwd; root never follows plugin data links.
 
 		args := []string{}
 		for _, a := range def.Hosted.Args {
@@ -407,7 +403,6 @@ func (h *Host) stop(i *instance) {
 			return
 		}
 	}
-	// Kill any surviving descendants even when the direct child already exited.
 	for _, cmd := range i.cmds {
 		KillProcess(cmd)
 	}
@@ -548,7 +543,6 @@ func (h *Host) proxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	proxy := &httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) {
-		// A plugin endpoint replaces the public routing path and query in full.
 		r.Out.URL.Scheme = target.Scheme
 		r.Out.URL.Host = target.Host
 		r.Out.URL.Path = target.Path
@@ -563,7 +557,6 @@ func (h *Host) proxy(w http.ResponseWriter, r *http.Request) {
 	proxy.ServeHTTP(w, r)
 }
 
-// Only supervisor business events enter recent logs; child output may contain keys.
 func record(i *instance) {
 	i.status.Recent = append(i.status.Recent, time.Now().UTC().Format(time.RFC3339)+" "+i.status.Reason)
 	if len(i.status.Recent) > 8 {

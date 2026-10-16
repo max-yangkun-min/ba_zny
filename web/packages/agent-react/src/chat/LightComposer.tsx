@@ -77,14 +77,12 @@ export function LightComposer({
     setItems([])
   }
 
-  // 与会话双向同步：页面把业务数据（如地图选中的点位）塞进输入框，随下一条消息发给智能体
   useEffect(() => {
     if (!session) return
     const offAttach = session.on("attachRequested", ({ label, content }) => {
       setValue((prev) => `${prev ? `${prev}\n\n` : ""}[${label}]\n${content}`)
     })
     const offInsert = session.on("insertTextRequested", ({ text }) => {
-      // 另起一段的插入（跟进建议）在空输入框里不留前导空行
       setValue((prev) => (prev ? prev + text : text.replace(/^\n+/, "")))
     })
     return () => {

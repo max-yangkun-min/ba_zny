@@ -1,7 +1,5 @@
 import { type RefObject, useEffect, useRef, useState } from "react"
 
-// 画面上的输入转发：鼠标/拖选/滚轮/按键/复制粘贴/输入法组合，统一经 sendControl
-// 在手动模式下才发往远端。
 export function useStageInput({
   stageRef,
   imgRef,
@@ -28,27 +26,16 @@ export function useStageInput({
   const dragRef = useRef({ x: 0, y: 0, active: false, moved: false })
   const wheelRef = useRef({ x: 0, y: 0, dx: 0, dy: 0, m: 0, timer: 0 as ReturnType<typeof setTimeout> | 0 })
 
-  // 真正的交互事件（点击/拖选/滚轮/复制/粘贴/按键）只在手动模式（人已经显式点按钮
-  // 接管）下转发。Agent 模式时画面是只读的"空气墙"：人在上面点/敲都不会真的作用到
-  // 页面上，agent 正在操作时不会被意外打断——必须先点"手动模式"按钮才能穿透。
-  // 跟 send() 分开：level/quality/emulate/ack/ping/refresh 这类协议/会话消息不受
-  // 模式影响，任何时候都要正常收发。
   const sendControl = (o: unknown) => {
     if (!followPausedRef.current) return
     send(o)
   }
 
   const mapClientXY = (clientX: number, clientY: number) => {
-    // 以 <img> 实际渲染矩形为基准：img 在 stage 里绝对定位居中（translate 居中），
-    // stage 比 img 高/矮时两者左上角不重合，若用 stage 的 rect 当原点、又用 img 的
-    // 尺寸算留白，点击位置会产生纵向偏移。getBoundingClientRect 拿到的是 transform
-    // 之后的最终位置，正是画面元素所在矩形。img 还没挂载时退回 stage 的 rect 兜底。
     const r = imgRef.current?.getBoundingClientRect() ?? stageRef.current?.getBoundingClientRect()
     if (!r || r.width <= 0 || r.height <= 0) return { x: 0, y: 0 }
     const nw = sizeRef.current.w
     const nh = sizeRef.current.h
-    // img 是 object-fit: contain：帧宽高比与元素矩形不一致时内部仍有 letterbox，
-    // 先按 contain 规则算出内容区的缩放与留白，再归一化到远端帧坐标。
     const scale = Math.min(r.width / nw, r.height / nh)
     const dispW = nw * scale
     const dispH = nh * scale
@@ -96,7 +83,7 @@ export function useStageInput({
       finishMouseUp(e)
       return
     }
-    if (!followPausedRef.current) return // Agent 模式下画面只读，点击不转发也不接管
+    if (!followPausedRef.current) return
     const pt = mapXY(e)
     const st = stageRef.current
     if (st) {
@@ -108,11 +95,6 @@ export function useStageInput({
     dragRef.current = { x: pt.x, y: pt.y, active: true, moved: false }
     sendControl({ type: "mouse", sub, x: pt.x, y: pt.y, button: "left", buttons: 1, modifiers: mods(e) })
   }
-  // 在图片区域内按下、拖到区域外再松手时，浏览器把 mouseup 派发给光标当时所在的
-  // 元素而不是 img——只在 img 上挂 onMouseUp 完全收不到这个事件，远端页面收到
-  // mousePressed 却永远等不到配对的 mouseReleased，滑块/拖拽类组件会一直卡在
-  // "按住"状态。用 window 兜底：只在确实有一次拖拽在途（dragRef.active）时才处理，
-  // 不干扰面板之外无关的 mouseup。
   // biome-ignore lint/correctness/useExhaustiveDependencies: finishMouseUp 闭包读最新 send/mapClientXY，仅挂载一次
   useEffect(() => {
     const onWindowMouseUp = (e: MouseEvent) => {
@@ -123,7 +105,7 @@ export function useStageInput({
     return () => window.removeEventListener("mouseup", onWindowMouseUp)
   }, [])
   const onMove = (e: React.MouseEvent) => {
-    if (!followPausedRef.current) return // Agent 模式下画面只读，移动鼠标不转发
+    if (!followPausedRef.current) return
     const now = performance.now()
     if (now - lastMoveRef.current < 45) return
     lastMoveRef.current = now
@@ -152,7 +134,7 @@ export function useStageInput({
     }
   }
   const onWheel = (e: React.WheelEvent) => {
-    if (!followPausedRef.current) return // Agent 模式下画面只读，滚轮不转发
+    if (!followPausedRef.current) return
     const { x, y } = mapXY(e as unknown as React.MouseEvent)
     queueWheel(x, y, e.deltaX, e.deltaY, mods(e))
   }
@@ -168,8 +150,6 @@ export function useStageInput({
       () => sendControl({ type: "paste" }),
     )
   }
-  // 组合结束（或非组合的文本插入，如 macOS 长按选音标）后，把 textarea 里攒出的整段
-  // 文本一次发往远端。组合中的退格/选词等按键都由输入法在本地消费，不会到这里。
   const flushIme = () => {
     const ta = imeRef.current
     if (!ta || !ta.value) return

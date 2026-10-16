@@ -11,8 +11,6 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/host/platformtools"
 )
 
-// The private runner bridge must reach retained Python APIs even when the
-// production public Go listener has no development fallback.
 func newRunnerPlatformRouter(table []route, pythonBase string, sharingDisabled bool) (http.Handler, error) {
 	target, err := url.Parse(pythonBase)
 	if err != nil || target.Scheme == "" || target.Host == "" {
@@ -21,8 +19,6 @@ func newRunnerPlatformRouter(table []route, pythonBase string, sharingDisabled b
 	return routerWithSessionAdmission(table, newCORSStrippingReverseProxy(target), sharingDisabled), nil
 }
 
-// platformAPIHandler is reachable only through the signed runner channel.
-// Reuse normal routing and resource ACLs with the verified run credential.
 func platformAPIHandler(next http.Handler, identity consoleIdentity, owner func(*http.Request, string, string) bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var input platformtools.APIRequest

@@ -20,7 +20,6 @@ function computer(overrides: Partial<SessionComputer> = {}): SessionComputer {
 }
 
 describe("computerState", () => {
-  // "在线"和"本会话可用"是两件独立的事，四种组合都要有确定的说法。
   it.each([
     ["在线未启动", { online: true, enabled: false }, "idle"],
     ["离线未启动", { online: false, enabled: false }, "offline"],
@@ -46,7 +45,6 @@ describe("sortComputers", () => {
     expect(sorted.map((c) => c.id)).toEqual(["a", "b", "c"])
   })
 
-  // 这条是这个函数存在的理由：列表不能在用户眼皮底下重排。
   it("在线与可用状态怎么变，顺序都不变", () => {
     const base = [
       computer({ id: "a", label: "zeta", created_at: at(1) }),
@@ -56,13 +54,11 @@ describe("sortComputers", () => {
     const expected = ["a", "b", "c"]
     expect(sortComputers(base).map((c) => c.id)).toEqual(expected)
 
-    // 中间那台上线并被勾选——原来的排序会把它顶到最前面
     const flipped = base.map((c) =>
       c.id === "c" ? { ...c, online: true, enabled: true } : { ...c, online: false },
     )
     expect(sortComputers(flipped).map((c) => c.id)).toEqual(expected)
 
-    // 全部离线同理
     const allOffline = base.map((c) => ({ ...c, online: false, enabled: false }))
     expect(sortComputers(allOffline).map((c) => c.id)).toEqual(expected)
   })
@@ -95,7 +91,6 @@ describe("sortComputers", () => {
 })
 
 describe("computerOS", () => {
-  // os 是 daemon 上报的 runtime.GOOS，各处自己 startsWith 一遍必然分叉
   it.each([
     ["darwin", "macos"],
     ["Darwin", "macos"],

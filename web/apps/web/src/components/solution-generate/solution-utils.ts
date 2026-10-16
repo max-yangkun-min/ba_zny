@@ -134,32 +134,16 @@ export const RESOURCE_TYPE_LABELS: Record<string, string> = {
   agent: "智能体",
 }
 
-/**
- * SKILL.md frontmatter 解析结果。
- *
- * 之前前端用正则 `^description:\s*["']?([^"'\n]+?)["']?\s*$/m` 抽 description，
- * 遇到 `description: >-` block scalar 语法时只能匹配到 `>-`，导致前端展示变成 `>-`。
- * 现在统一用 js-yaml 解析，能正确处理单行 / 双引号 / `>-` block scalar / 多行缩进等。
- */
 export type SkillFrontmatter = {
   name: string
   description: string
   summary: string
 }
 
-/**
- * 从 SKILL.md 全文里抠出 frontmatter 块（--- ... ---），用 js-yaml 安全解析。
- *
- * 行为约定：
- * - frontmatter 必须用 `---` 包裹（与之前一致）
- * - 缺 `---` 或解析失败时返回空字段，不抛异常
- * - description / name / summary 缺失时返回空字符串，不返回 undefined
- */
 export function parseSkillFrontmatter(rawMarkdown: string | null | undefined): SkillFrontmatter {
   const empty: SkillFrontmatter = { name: "", description: "", summary: "" }
   if (!rawMarkdown) return empty
 
-  // 宽松匹配 frontmatter：必须有开始 `---` 行 + 结束 `---` 行
   const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(rawMarkdown)
   if (!match) return empty
 

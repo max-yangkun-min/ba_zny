@@ -81,8 +81,6 @@ func TestMutationStagingEntryDoesNotDeleteReplacement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Keep the original linked so the filesystem cannot reuse its inode for the
-	// replacement and accidentally make the identity check look equal.
 	if err := os.Rename(entryPath, entryPath+"-original"); err != nil {
 		t.Fatal(err)
 	}
@@ -127,9 +125,6 @@ func TestRemoveMutationDirectoryDoesNotDeleteReplacement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Keep the original inode linked under a second name while installing the
-	// replacement.  Otherwise a filesystem is allowed to reuse the just-freed
-	// inode number and make a real replacement look identical to the snapshot.
 	originalPath := filepath.Join(parentPath, "target-original")
 	if err := os.Rename(targetPath, originalPath); err != nil {
 		t.Fatal(err)

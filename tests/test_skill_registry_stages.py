@@ -42,9 +42,6 @@ def _write_skill(skill_dir: Path, frontmatter: str, *, with_scripts: bool = Fals
             (scripts / f"step{n}_demo.py").write_text("# stub\n", encoding="utf-8")
 
 
-# ------------------------- _parse_frontmatter 行为 ------------------------
-
-
 def test_parse_frontmatter_preserves_nested_structures() -> None:
     text = textwrap.dedent(
         """\
@@ -57,7 +54,6 @@ def test_parse_frontmatter_preserves_nested_structures() -> None:
         """
     )
     result = _parse_frontmatter(text)
-    # 保留嵌套 list 结构（不再被 str() 扁平化）
     assert isinstance(result["stages"], list)
     assert result["stages"][0]["steps"][0]["n"] == 1
 
@@ -73,9 +69,6 @@ def test_parse_frontmatter_sandbox_special_case_kept() -> None:
     result = _parse_frontmatter(text)
     assert result["sandbox.type"] == "docker"
     assert "sandbox" not in result
-
-
-# -------------------------- _extract_stages ------------------------------
 
 
 def test_extract_stages_full_parsing() -> None:
@@ -127,10 +120,10 @@ def test_extract_stages_skips_malformed_steps() -> None:
                 "name": "OK",
                 "steps": [
                     {"n": 1, "label": "good"},
-                    {"n": "bad_int"},  # n 无法转 int
+                    {"n": "bad_int"},
                     {"label": "missing_n"},
-                    {"n": 2},  # 缺 label
-                    {"n": 3, "label": "   "},  # 空白 label
+                    {"n": 2},
+                    {"n": 3, "label": "   "},
                     "not a dict",
                     {"n": 4, "label": "ok2"},
                 ],
@@ -157,9 +150,6 @@ def test_extract_stages_skips_stage_missing_id_or_name() -> None:
     stages = _extract_stages(fm)
     assert len(stages) == 1
     assert stages[0].id == "ok"
-
-
-# ------------------------ _extract_parallel_modes -------------------------
 
 
 def test_extract_parallel_modes_full_parsing() -> None:
@@ -191,20 +181,17 @@ def test_extract_parallel_modes_returns_empty_when_missing() -> None:
 def test_extract_parallel_modes_skips_mode_missing_any_field() -> None:
     fm = {
         "parallel_modes": [
-            {"id": "x", "name": "X", "prompt_hint": "hint"},  # ok
-            {"id": "no_hint", "name": "NoHint"},  # 缺 prompt_hint
-            {"name": "NoId", "prompt_hint": "h"},  # 缺 id
-            {"id": "no_name", "prompt_hint": "h"},  # 缺 name
-            {"id": "empty_hint", "name": "E", "prompt_hint": ""},  # 空白 hint
+            {"id": "x", "name": "X", "prompt_hint": "hint"},
+            {"id": "no_hint", "name": "NoHint"},
+            {"name": "NoId", "prompt_hint": "h"},
+            {"id": "no_name", "prompt_hint": "h"},
+            {"id": "empty_hint", "name": "E", "prompt_hint": ""},
             "not a dict",
         ],
     }
     modes = _extract_parallel_modes(fm)
     assert len(modes) == 1
     assert modes[0].id == "x"
-
-
-# --------- SkillRegistry._scan 全链路 + sanity check warn ---------
 
 
 def test_skill_registry_populates_stages_and_modes(tmp_path: Path) -> None:

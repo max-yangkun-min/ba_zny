@@ -33,7 +33,6 @@ const HIDDEN_SYSTEM_REMINDER_COMPONENTS: MarkdownComponents = {
  * 完整的一对直接删掉，只出现开始标签、直到字符串末尾都没等到配对结束
  * 标签的从开始标签起整段截断。这个函数从 `@blade-hq/agent-react` 导入——
  * 判定逻辑不允许两处各写一份（CLAUDE.md），SDK 侧是唯一实现。 */
-/** 默认的代码元素：宿主注入了代码高亮就用高亮结果，否则纯文本。 */
 function HighlightedCode({ className, children, "data-block-offset": _blockOffset, ...props }: ChatCodeProps) {
   const match = /language-(\S+)/.exec(className || "")
   const isInline = !className
@@ -119,9 +118,6 @@ type CitationRefProps = ComponentPropsWithRef<"span"> & {
   citations?: Record<number, CitationEntry> | null
 }
 
-/** `[n]` 角标的可交互渲染：hover 出来源预览（标题/来源库/原文摘录），有 preview_url
- * 就点击跳转原文。查不到证据（不该发生——注入时已经校验过，防的是极端情况下数据
- * 在渲染这一刻被清空）就静默退化回纯文本 `[n]`，不展示假的可点样式。 */
 function CitationRefBlock({ "data-n": dataN, citations }: CitationRefProps) {
   const overlayRoot = useOverlayRoot()
   const [snapshotOpen, setSnapshotOpen] = useState(false)
@@ -253,7 +249,6 @@ export function CodeBlockPre({ children, ...props }: PreProps) {
     URL.revokeObjectURL(url)
   }
 
-  // 无 code 子节点（如 mermaid 等特殊 pre）时保持原样，不套代码块外壳。
   if (!hasCodeNode) {
     return (
       <div className="relative">
@@ -264,7 +259,6 @@ export function CodeBlockPre({ children, ...props }: PreProps) {
     )
   }
 
-  // 原型样式：常驻头部栏（语言标签 + 复制/下载），代码区浅底。
   return (
     <div className="blade-chat-codeblock not-prose my-3 overflow-hidden rounded-xl border border-[hsl(var(--border))]">
       <div className="blade-chat-codeblock-header flex h-[34px] items-center justify-between border-b border-[hsl(var(--border))] bg-[hsl(var(--muted))/0.5] pl-3.5 pr-1.5">
@@ -301,7 +295,6 @@ export function CodeBlockPre({ children, ...props }: PreProps) {
         className={cn(
           "blade-chat-codeblock-body",
           props.className,
-          // 原型：13.5px/1.7 等宽、浅底；覆盖 prose 的继承字号与主题里手写的 pre 样式。
           "m-0! overflow-x-auto! rounded-none! border-0! bg-[hsl(var(--muted))/0.25]! px-4! py-3.5! font-mono text-[13.5px]! leading-[1.7]! [&_code]:bg-transparent! [&_code]:p-0! [&_code]:font-mono [&_code]:text-[13.5px]! [&_code]:text-[hsl(var(--foreground))]",
         )}
       >
@@ -311,8 +304,6 @@ export function CodeBlockPre({ children, ...props }: PreProps) {
   )
 }
 
-// Chat messages have no file directory. Keep their established workspace-root
-// image behavior; file previews resolve the parsed image node below instead.
 const MARKDOWN_IMAGE_PATTERN =
   /!\[((?:\\.|[^\]\\])*)\]\(\s*(?:<([^>\n]+)>|([^\s)]+))(\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)/g
 function resolveChatImages(
@@ -402,8 +393,6 @@ export function injectCitationRefs(
     if (!(n in citations)) return match
     const after = text.slice(offset + match.length)
     const adjacent = /^\[(\d{1,3})\]/.exec(after)
-    // 紧跟着的方括号如果不是另一个真实证据，就把当前这个当成引用式链接的链接文本，
-    // 原样保留——比如 [1][2] 里 2 根本不是有效引用编号时，两个都不转换。
     if (adjacent && !(Number(adjacent[1]) in citations)) return match
     return `<${CITATION_TAG} data-n="${n}"></${CITATION_TAG}>`
   })

@@ -1,12 +1,6 @@
 import type { ReactNode } from "react";
 
-// ============================================================
-// 通用 UI 组件（2026-10-07 排版优化）
-// 设计原则：清晰的字号层级 + 克制的留白 + 红黑白三色
-//   页面标题 24px / 区块标题 17px / 正文 14px / 辅助 13px / 标注 12px
-// ============================================================
 
-/** 页面头部 */
 export function Header({ title, sub, action }: { title: string; sub?: string; action?: ReactNode }) {
   return (
     <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-4 dataClient-1">
@@ -21,7 +15,6 @@ export function Header({ title, sub, action }: { title: string; sub?: string; ac
   );
 }
 
-/** 区块标题（卡片内小节） */
 export function SectionTitle({ children, extra }: { children: ReactNode; extra?: ReactNode }) {
   return (
     <div className="flex items-center justify-between gap-3 mb-3">
@@ -31,7 +24,6 @@ export function SectionTitle({ children, extra }: { children: ReactNode; extra?:
   );
 }
 
-/** 提示条 */
 export function Banner({ kind, text }: { kind: "info" | "error" | "success" | "warning"; text: string }) {
   const tone =
     kind === "error" ? "bg-red-50 text-red-700 border-red-200"
@@ -43,7 +35,6 @@ export function Banner({ kind, text }: { kind: "info" | "error" | "success" | "w
   );
 }
 
-/** 空状态 */
 export function Empty({ text, hint }: { text: string; hint?: string }) {
   return (
     <div className="py-12 text-center">
@@ -53,7 +44,6 @@ export function Empty({ text, hint }: { text: string; hint?: string }) {
   );
 }
 
-/** 数据指标（用于关键数字展示，等宽字体对齐） */
 export function Metric({ label, value, tone }: { label: string; value: ReactNode; tone?: "bull" | "bear" | "default" }) {
   const color = tone === "bull" ? "text-bull" : tone === "bear" ? "text-bear" : "text-ink-900";
   return (

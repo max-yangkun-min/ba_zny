@@ -37,7 +37,6 @@ const DRAG_TYPE = "application/x-blade-flow-step"
 
 type DragPayload = { kind: "new"; type: string } | { kind: "move"; id: string }
 
-/** 人工编辑模式下画布要的东西；对话模式为 null（只读）。 */
 interface EditCtx {
   steps: FlowStepView[]
   inputs: string[]
@@ -45,7 +44,6 @@ interface EditCtx {
 }
 const FlowEditContext = createContext<EditCtx | null>(null)
 
-/** 技能目录里有哪些流程文件：没有目录就是没有流程。 */
 export function useSkillFlowNames(sessionId: string): {
   names: string[]
   loading: boolean
@@ -53,7 +51,6 @@ export function useSkillFlowNames(sessionId: string): {
   retry: () => void
 } {
   const { data, isLoading, error, refetch } = useQuery({
-    // 与工作区文件树同一个前缀：助手改了文件，工作区事件会一并失效它
     queryKey: ["file-tree", sessionId, FLOWS_DIR],
     queryFn: async () => {
       try {
@@ -75,7 +72,6 @@ export function useSkillFlowNames(sessionId: string): {
         .sort((a, b) => (a === "main" ? -1 : b === "main" ? 1 : a.localeCompare(b))),
     [data],
   )
-  // 重试用尽仍失败：交给调用方显示，不能当成「没有流程」把固定流程技能画成普通技能
   return { names, loading: isLoading, error: data ? null : error, retry: () => void refetch() }
 }
 
@@ -84,8 +80,6 @@ function useFlow(
   name: string,
 ): { flow: FlowViewModel | null; text?: string; loading: boolean; problem?: string } {
   const path = `${FLOWS_DIR}/${name}.yaml`
-  // 内容与运行时规则的结论一起从有上限的接口取（沙盒里的文件可能被写得很大，不走通用文件读取）。
-  // key 挂在文件 key 下，文件一变一起失效
   const { data, isLoading, error } = useQuery({
     queryKey: ["session-file", sessionId, path, "check"],
     queryFn: () =>
@@ -103,11 +97,6 @@ function useFlow(
   }
 }
 
-/**
- * 「可视化」页签里的固定流程视图。对话模式：图是 flows/<name>.yaml 的只读投影，自动排布，
- * 点节点看参数，改流程跟右边助手说。人工编辑模式：画布可拖拽，右栏换成节点表单（SkillFlowEditPanel），
- * 完成时写回文件。主体是 SKILL.md 的混合型技能从顶部切到内部流程。
- */
 export function SkillFlowView({
   sessionId,
   names,
@@ -115,13 +104,9 @@ export function SkillFlowView({
 }: {
   sessionId: string
   names: string[]
-  /** 混合型：回到 SKILL.md 正文的可视化。 */
   onBack?: () => void
 }) {
-  // 切走页签再回来时回到正在人工编辑的那条流程，画布与右栏表单对得上
   const [current, setCurrent] = useState(names[0] ?? "main")
-  // 这个会话有未完成的人工编辑时，画布只显示那条流程（即使文件已被改名 / 删除），与右栏表单对得上，
-  // 直到完成或放弃
   const pendingName = useSkillCreatorStore((s) => (s.flowEdit?.sessionId === sessionId ? s.flowEdit.name : null))
   const name = pendingName ?? (names.includes(current) ? current : (names[0] ?? "main"))
   const { flow, text, loading, problem } = useFlow(sessionId, name)
@@ -131,9 +116,7 @@ export function SkillFlowView({
   const setFlowEdit = useSkillCreatorStore((s) => s.setFlowEdit)
   const updateFlowSteps = useSkillCreatorStore((s) => s.updateFlowSteps)
   const selectFlowStep = useSkillCreatorStore((s) => s.selectFlowStep)
-  // 助手这一轮还在跑时不进人工编辑：它可能正在改同一个文件，而编辑时对话框（含停止按钮）是收起的
   const streaming = useSessionState(sessionId, (state) => state.isStreaming)
-  // 对话模式只记 id，卡片内容每次从当前文件取：助手改完这一步，卡片跟着变；步骤没了卡片就关
   const [viewSelectedId, setViewSelectedId] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   useEffect(() => {
@@ -156,7 +139,6 @@ export function SkillFlowView({
       inputs: inputNames,
       drop: (slot, index, payload) => {
         if (payload.kind === "new") {
-          // 进编辑前就有的 id 也不复用：删掉的步骤可能还被 {{}} 引用着，复用会悄悄指到别的步骤
           const taken = [...inputNames]
           walk(edit.baseSteps, (step) => taken.push(step.id))
           const step = newStep(payload.type, nextId(current, taken))
@@ -298,7 +280,6 @@ function dragPayload(event: DragEvent, payload: DragPayload) {
   event.dataTransfer.effectAllowed = "move"
 }
 
-/** 节点库：拖到连线上放置；点一下（或键盘回车）放到选中步骤后面 / 选中的分组里，没选就加到末尾。 */
 function FlowPalette({
   steps,
   selectedId,
@@ -342,7 +323,6 @@ function Link() {
   return <div className="h-5 w-0.5 bg-muted-foreground/40" />
 }
 
-/** 连线：人工编辑时也是放置区。 */
 function Gap({ slot, index }: { slot: Slot; index: number }) {
   const edit = useContext(FlowEditContext)
   const [over, setOver] = useState(false)
@@ -528,7 +508,6 @@ function Branch({
   )
 }
 
-/** 对话模式下的只读参数卡：看，不改；改的入口是右边助手，或进人工编辑。 */
 function FlowNodeCard({
   sessionId,
   flowName,
@@ -540,7 +519,6 @@ function FlowNodeCard({
   flowName: string
   step: FlowStepView
   onClose: () => void
-  /** 助手还在跑时不给进入人工编辑。 */
   onEdit?: () => void
 }) {
   const setChatDraft = useSkillCreatorStore((state) => state.setChatDraft)

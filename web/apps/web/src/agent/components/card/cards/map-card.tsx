@@ -3,8 +3,6 @@ import { useMemo } from "react"
 import type { CardComponentProps } from "../../../lib/card-registry"
 import { cn } from "@/lib/utils"
 
-// TODO: Leaflet map integration can be added later for interactive map rendering.
-// This initial version renders map data (units, regions, strikes) as formatted tables.
 
 interface Unit {
   name: string
@@ -95,7 +93,6 @@ export function MapCard({ card }: CardComponentProps) {
 
   return (
     <div className="rounded-lg border border-white/10 bg-white/5">
-      {/* Header */}
       <div className="p-4 border-b border-white/10">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -113,12 +110,10 @@ export function MapCard({ card }: CardComponentProps) {
       </div>
 
       <div className="p-4 space-y-4">
-        {/* Units by side */}
         {units.length > 0 && (
           <div>
             <h4 className="text-sm font-semibold text-zinc-200 mb-2">作战单位</h4>
 
-            {/* Side summary */}
             <div className="flex gap-4 mb-3 text-sm">
               {(["blue", "red", "neutral"] as const).map((side) => {
                 const count = unitsByGroup[side]?.length || 0
@@ -134,7 +129,6 @@ export function MapCard({ card }: CardComponentProps) {
               })}
             </div>
 
-            {/* Unit table */}
             <div className="overflow-x-auto">
               <table className="w-full text-sm border-collapse">
                 <thead>
@@ -168,7 +162,6 @@ export function MapCard({ card }: CardComponentProps) {
           </div>
         )}
 
-        {/* Regions */}
         {regions.length > 0 && (
           <div>
             <h4 className="text-sm font-semibold text-zinc-200 mb-2">区域</h4>
@@ -196,7 +189,6 @@ export function MapCard({ card }: CardComponentProps) {
           </div>
         )}
 
-        {/* Strikes */}
         {strikes.length > 0 && (
           <div>
             <h4 className="text-sm font-semibold text-zinc-200 mb-2">打击线路</h4>

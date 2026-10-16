@@ -167,7 +167,6 @@ it("读取失败可重试", async () => {
 })
 
 it("持久化 running 但无实时任务的会话仍可切换", async () => {
-  // 是否禁用只看会话实时的流式状态，不看持久化的 status
   const session: SessionInfo = { id: "other-session", intent: "中断的会话", status: "running", created_at: "2026-09-18", updated_at: "2026-09-18" }
   act(() =>
     root.render(

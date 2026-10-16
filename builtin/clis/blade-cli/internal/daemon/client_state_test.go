@@ -22,13 +22,10 @@ func TestDeriveClientState(t *testing.T) {
 		alive bool
 		want  string
 	}{
-		// 进程没了就是死掉了，它自己记的状态不作数
 		{"进程已退出", daemonPIDInfo{Linked: StateRunning, LinkedAt: fresh}, false, StateDead},
 		{"刚启动还没连上", daemonPIDInfo{Linked: StateConnecting, LinkedAt: fresh}, true, StateConnecting},
 		{"连着且心跳新鲜", daemonPIDInfo{Linked: StateRunning, LinkedAt: fresh}, true, StateRunning},
-		// 卡死或悄悄掉线时说"运行中"是在骗人
 		{"心跳过期", daemonPIDInfo{Linked: StateRunning, LinkedAt: stale}, true, StateConnecting},
-		// 老版本写的 pid 文件没有这两个字段
 		{"老记录无状态字段", daemonPIDInfo{}, true, StateConnecting},
 		{"有状态无时间戳", daemonPIDInfo{Linked: StateRunning}, true, StateRunning},
 	}
@@ -102,7 +99,6 @@ func TestMarkLinkStateUpdatesTheRecord(t *testing.T) {
 	if err := writePIDFile(cfg, os.Getpid()); err != nil {
 		t.Fatal(err)
 	}
-	// 刚落地时还没连上
 	info, _ := readPIDInfo(daemonPIDPath(cfg))
 	if info.Linked != StateConnecting {
 		t.Fatalf("初始状态应为 connecting，实际 %q", info.Linked)
@@ -117,7 +113,7 @@ func TestMarkLinkStateUpdatesTheRecord(t *testing.T) {
 
 func TestMarkLinkStateIgnoresAMissingRecord(t *testing.T) {
 	cfg := ClientConfig{BladeHome: t.TempDir(), MachineID: "m1", Key: "k"}
-	markLinkState(cfg, StateRunning) // 不该 panic，也不该凭空造出记录
+	markLinkState(cfg, StateRunning)
 	if _, err := os.Stat(daemonPIDPath(cfg)); !os.IsNotExist(err) {
 		t.Fatal("不该创建记录")
 	}
@@ -128,7 +124,7 @@ func TestMarkLinkStateIgnoresAMissingRecord(t *testing.T) {
 func TestStaleRecordCannotAuthorizeSignals(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	recycled := daemonPIDInfo{
-		PID:     os.Getpid(), // 假装这个 PID 被回收给了别的程序
+		PID:     os.Getpid(),
 		AliveAt: now.Add(-aliveStaleAfter - time.Minute).Unix(),
 	}
 	if _, safe := signalTarget(recycled, now); safe {
@@ -163,7 +159,6 @@ func TestStaleStampShowsAsDead(t *testing.T) {
 		PID: os.Getpid(), Linked: StateRunning, LinkedAt: now.Unix(),
 		AliveAt: now.Add(-aliveStaleAfter - time.Minute).Unix(),
 	}
-	// 进程还在，但它已经不再刷存活戳了——卡死或者根本不是我们的进程
 	if got := deriveClientState(wedged, true, now); got != StateDead {
 		t.Fatalf("got %q, want dead", got)
 	}
@@ -190,7 +185,6 @@ func TestTouchAliveRefreshesTheStamp(t *testing.T) {
 	if err := writePIDFile(cfg, os.Getpid()); err != nil {
 		t.Fatal(err)
 	}
-	// 手动置旧，再刷新
 	info, _ := readPIDInfo(daemonPIDPath(cfg))
 	info.AliveAt = 1
 	data, _ := json.Marshal(info)
@@ -246,7 +240,6 @@ func TestWSURLCarriesTheSameHTTPBase(t *testing.T) {
 }
 
 func TestRecordIDIsStableAndDistinguishesKeys(t *testing.T) {
-	// PID 每次重启都变，machine_id 又是整机唯一的——两者都不能指代"某一个 daemon"
 	a := recordID("machine-1", "dk_aaa")
 	if a != recordID("machine-1", "dk_aaa") {
 		t.Fatal("同样的输入必须得到同样的 id")
@@ -301,7 +294,6 @@ func TestWriteRecordCreatesTheFileWhenItIsGone(t *testing.T) {
 	if got.PID != 4242 || got.Backend != "http://x" || got.Workspace != "/tmp/ws" {
 		t.Fatalf("配置没留住：%+v", got)
 	}
-	// 版本换成当前二进制的——这正是自动更新要的行为
 	if got.Version != Version || got.Commit != Commit {
 		t.Fatalf("版本应该换成当前二进制的：%+v", got)
 	}
@@ -337,7 +329,6 @@ func TestRunClientRecordsResolvedWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 复刻 RunClient 里的解析：没传就取当前目录，再转绝对路径
 	cfg := ClientConfig{BladeHome: home, MachineID: "m1", Key: "dk_a"}
 	resolved := cfg.Workspace
 	if resolved == "" {
@@ -381,7 +372,6 @@ func TestKillKeepsTheRecordForStart(t *testing.T) {
 		Backend: "http://x", Workspace: "/tmp/ws",
 		Linked: StateRunning, LinkedAt: time.Now().Unix(), AliveAt: time.Now().Unix(),
 	})
-	// 这里不真的杀自己，直接验证 markStopped 的效果
 	info, _ := readPIDInfo(path)
 	markStopped(path, info)
 
@@ -392,7 +382,6 @@ func TestKillKeepsTheRecordForStart(t *testing.T) {
 	if after.Backend != "http://x" || after.Workspace != "/tmp/ws" {
 		t.Fatalf("配置要保留下来供 start 还原：%+v", after)
 	}
-	// 清掉存活戳之后不该再被当成可发信号的目标
 	if _, safe := signalTarget(after, time.Now()); safe {
 		t.Fatal("已停止的记录不该再授权发信号")
 	}

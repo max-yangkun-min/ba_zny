@@ -76,7 +76,6 @@ export const Reasoning = memo(
 
     const startTimeRef = useRef<number | null>(null)
 
-    // Track when streaming starts and compute duration
     useEffect(() => {
       if (isStreaming) {
         if (startTimeRef.current === null) {
@@ -178,7 +177,6 @@ export type ReasoningContentProps = ComponentProps<
   children: string
 }
 
-/** 思考过程的 Markdown：宿主注入了专门的渲染（内置 Web 的数学公式、mermaid）就用它，否则用普通 Markdown。 */
 function ReasoningMarkdown({ children }: { children: string }) {
   const Injected = useChatEnvironment().ReasoningMarkdown
   if (Injected) return <Injected>{children}</Injected>

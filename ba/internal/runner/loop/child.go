@@ -17,9 +17,6 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 )
 
-// A child is one parent tool call. Its records use the parent's ordered writer,
-// so the parent cannot reach a paired step boundary before the child returns.
-// The frozen loop spec remains in the log when a child waits for input.
 type childSpec struct {
 	SessionID             string             `json:"session_id"`
 	UserID                string             `json:"user_id"`
@@ -193,8 +190,6 @@ func childAnchor(handle *runner.RunHandle, loopName string) string {
 	return ""
 }
 
-// Child source values are frozen in loop_spec. Only this loop's branch can
-// establish its baseline: a parent's published Context is never child history.
 func projectChildContext(atoms []serverapi.Atom, loopName, branchTip string, entries []sessions.Entry) ([]sessions.Entry, error) {
 	history := sessions.History{ActiveBranch: branchTip}
 	for _, entry := range entries {
@@ -202,7 +197,6 @@ func projectChildContext(atoms []serverapi.Atom, loopName, branchTip string, ent
 			history.Entries = append(history.Entries, entry)
 		}
 	}
-	// Project sorts its input; do not mutate the frozen spec.
 	records, err := contextprojection.Project(append([]serverapi.Atom(nil), atoms...), history)
 	for i := range records {
 		records[i].LoopName = loopName

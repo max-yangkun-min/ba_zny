@@ -100,8 +100,6 @@ function findOpeningTagNearText(content: string, tag: string, visibleText: strin
   const textMatches = collectMatches(new RegExp(escapeRegExp(text), "g"), normalizeText(content))
   if (textMatches.length !== 1) return null
 
-  // Use the original content index when possible. This intentionally handles the common
-  // generated/static HTML case; whitespace-normalized misses simply fall back to anchors.
   const originalIndex = content.indexOf(text)
   if (originalIndex < 0) return null
   const normalizedTag = normalizeTag(tag)

@@ -79,7 +79,6 @@ export function createReferenceCandidateController(
         request.listener?.(snapshot)
         if (!Object.values(snapshot.loading).some(Boolean)) request.finish()
       }
-      // Start together; a rejected (or synchronous-throwing) source cannot stop its peers.
       for (const key of ["plugins", "topics", "files"] as const) {
         void Promise.resolve().then(async (): Promise<ReferenceCandidateItem[]> => { if (key === "plugins") await new Promise((done) => setTimeout(done, 150)); return isCurrent(request) ? (sources[key]?.(query) ?? []) : [] }).then((items) => {
           if (!isCurrent(request)) return
@@ -95,7 +94,6 @@ export function createReferenceCandidateController(
       }
       return result
     },
-    /** Bind by result identity, never by label/query: closing and reopening @ is a new request. */
     observe(items: ReferenceCandidateItem[], listener: (snapshot: ReferenceCandidateSnapshot) => void) {
       const request = requests.get(items)
       if (!request || !isCurrent(request)) {
@@ -104,7 +102,6 @@ export function createReferenceCandidateController(
         return
       }
       request.listener = listener
-      // Also catches a source that resolved between items() returning and render.onStart.
       listener(request.snapshot)
     },
   }

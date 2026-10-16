@@ -150,9 +150,6 @@ func TestPinnedTrustedRootSurvivesWorkspacePathReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pinned.Close()
-	// Replace the canonical pathname after the authoritative manager has pinned
-	// the original object. A resolver must continue from the descriptor, never
-	// reopen the replacement and return its outside content.
 	oldOriginal := original + ".old"
 	if err := os.Rename(original, oldOriginal); err != nil {
 		t.Fatal(err)
@@ -757,8 +754,6 @@ func TestOpenRegularAllowsInRootSymlinkAndRejectsEscapingSymlinkAndFIFO(t *testi
 	if items, err := r.List(context.Background(), session, "inside-dir-link/missing"); err != nil || len(items) != 0 {
 		t.Fatalf("missing child below in-root symlink list=%v err=%v", items, err)
 	}
-	// A FIFO must never be opened for a request: opening it before checking its
-	// mode would block the HTTP worker until another process writes to it.
 	fifo := filepath.Join(root, "pipe")
 	if err := mkfifo(fifo); err != nil {
 		t.Skipf("mkfifo unavailable: %v", err)
@@ -870,8 +865,6 @@ func TestListRejectsSymlinkParentAndTreatsFileAsEmpty(t *testing.T) {
 func TestMissingWorkspaceAndMissingChildKeepNotFoundSemantics(t *testing.T) {
 	root := t.TempDir()
 	r := Resolver{Root: root}
-	// A session directory can disappear during cleanup. It must not be
-	// misclassified as an escaping symlink merely because an ancestor exists.
 	if items, err := r.List(context.Background(), "gone", "."); err != nil || len(items) != 0 {
 		t.Fatalf("missing workspace list=%v err=%v", items, err)
 	}

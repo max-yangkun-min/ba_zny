@@ -74,7 +74,6 @@ export function SolutionAppWorkspace({ sessionId, session, solution }: Props) {
       parts.push(solution.initial_message)
     }
     const initialMessage = parts.join("\n\n") || null
-    // 真正发送时才领取资格（每个新建会话一次），离开再回来不会重复发。
     if (!initialMessage || !sessionRegistry.consumeAutoStart(sessionId)) return
 
     useSessionStore.getState().setMode(sessionId, "executing")
@@ -98,7 +97,6 @@ export function SolutionAppWorkspace({ sessionId, session, solution }: Props) {
           message = parts
         }
       } catch {
-        // ignore
       }
     }
 
@@ -127,7 +125,6 @@ export function SolutionAppWorkspace({ sessionId, session, solution }: Props) {
         status={status as "running" | "idle"}
       />
       <ResizablePanelGroup orientation="horizontal" className="min-h-0 flex-1">
-        {/* Left: File Tree */}
         <ResizablePanel style={{ overflow: "hidden" }} defaultSize="15%" minSize="10%" maxSize="30%">
           <div className="flex h-full flex-col overflow-y-auto bg-background">
             <div className="border-b border-border/50 p-3">
@@ -153,7 +150,6 @@ export function SolutionAppWorkspace({ sessionId, session, solution }: Props) {
         </ResizablePanel>
         <PanelSeparator disableDoubleClick />
 
-        {/* Center: Pipeline + Meta + Preview */}
         <ResizablePanel style={{ overflow: "hidden" }} defaultSize="55%" minSize="30%">
           <div className="flex h-full flex-col overflow-hidden">
             {hasPipelineOrMeta && (
@@ -169,7 +165,6 @@ export function SolutionAppWorkspace({ sessionId, session, solution }: Props) {
         </ResizablePanel>
         <PanelSeparator disableDoubleClick />
 
-        {/* Right: Chat */}
         <ResizablePanel style={{ overflow: "hidden" }} defaultSize="30%" minSize="20%" maxSize="50%">
           <CenterPanel />
         </ResizablePanel>

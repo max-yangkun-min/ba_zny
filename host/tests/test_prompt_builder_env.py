@@ -37,7 +37,6 @@ def _build(
     web_tools: tuple[str, ...] = (),
 ) -> str:
     builder = PromptBuilder(network_env_getter=lambda: network_env)
-    # 提示词以模型实际拿到的工具列表为准，所以这里用 tools 表达有没有联网检索。
     tools = [
         ToolSpec(name=name, display_name=name, description="", parameters={})
         for name in web_tools
@@ -79,9 +78,6 @@ def _build(
     )
 
 
-# ---------- runtime-context ----------
-
-
 def test_runtime_context_offline_by_default() -> None:
     prompt = _build()
     assert "<network-reach>" in prompt
@@ -110,8 +106,6 @@ def test_runtime_context_keeps_direct_access_and_search_independent() -> None:
     assert "不能直连互联网" in offline_with_search
     assert "联网检索：可用" in offline_with_search
 
-    # 机器能直连、只是没有检索工具时，不能让智能体以为什么都查不了，
-    # 也不能建议它去用未必存在的手段（规划模式下连 Bash 都没有）。
     online_without_search = _build(network_env=NetworkEnv.INTERNATIONAL)
     assert "全球互联网" in online_without_search
     assert "没有 WebSearch / WebFetch 工具" in online_without_search
@@ -131,9 +125,6 @@ def test_runtime_context_reports_each_web_tool_separately() -> None:
 
     both = _build(web_tools=_ALL_WEB_TOOLS)
     assert "当前没有 Web" not in both
-
-
-# ---------- AGENTS.md injection ----------
 
 
 def test_agents_md_absent_emits_no_tag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -169,12 +160,9 @@ def test_agents_md_sandbox_and_home_both_apply(
 
     prompt = _build(sandbox_agents_md="SANDBOX_AGENTS_BODY")
     assert '<instruction_file scope="home"' in prompt
-    # 两者各占一个 Context 原子，平台说明不再顶掉用户的 home 说明。
     assert "HOME_AGENTS_BODY" in prompt
     assert "SANDBOX_AGENTS_BODY" in prompt
     assert "SANDBOX_AGENTS_BODY" not in prompt[prompt.index("<agent_instructions>") :]
-
-
 
 
 def test_agents_md_workspace_is_appended_with_sandbox(
@@ -189,7 +177,6 @@ def test_agents_md_workspace_is_appended_with_sandbox(
     sandbox_pos = prompt.find("SANDBOX_BODY")
     ws_pos = prompt.find("WS_BODY")
     assert '<instruction_file scope="workspace"' in prompt
-    # 沙盒说明是中变化，排在快变化的用户说明之前。
     assert 0 <= sandbox_pos < ws_pos
 
 
@@ -276,9 +263,6 @@ def test_agents_md_invalid_utf8_does_not_raise(
     with caplog.at_level("WARNING"):
         prompt = _build(user_workspace=None)
     assert "not utf-8" in prompt
-
-
-# ---------- position relative to other segments ----------
 
 
 def test_slow_changing_context_appears_before_agents_md(

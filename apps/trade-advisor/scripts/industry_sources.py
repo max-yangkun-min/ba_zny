@@ -85,7 +85,6 @@ def ths_members(node, get, force=False):
                 break
             except Exception as e:
                 error = str(e)
-                # A login redirect is not accepted as data; one bounded repeat can recover a transient challenge.
         if error:
             evidence.append({"url": url, "page": page, "error": error})
             return {
@@ -179,7 +178,6 @@ def resolve_members(node, get, sina_map, sina_members, force=False):
         for name, code in catalog.items()
         if normal(name) == normal(node["name"])
     ]
-    # Broader Sina categories only contribute stocks independently verified in actual THS pages.
     aliases = {
         "半导体": "电子器件",
         "通信设备": "电子信息",
@@ -202,7 +200,6 @@ def resolve_members(node, get, sina_map, sina_members, force=False):
         if broad:
             found = {c: n for c, n in found.items() if c in ths["members"]}
         if found:
-            # Do not throw away already verified THS members merely because the broad Sina feed lacks them.
             if broad:
                 found = {**ths["members"], **found}
             return found, dict(
@@ -217,7 +214,6 @@ def resolve_members(node, get, sina_map, sina_members, force=False):
                 if broad
                 else "新浪同名行业口径近似",
             )
-    # Real THS partial membership is preferable to an unrelated industry, with explicit coverage limits.
     if ths["members"]:
         return ths["members"], dict(
             meta,

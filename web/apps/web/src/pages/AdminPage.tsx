@@ -60,8 +60,6 @@ export function AdminPage() {
   )
 }
 
-// 每个页签按需加载：运营中心任一页签都不该下载其他页签的实现——趋势页背后的 recharts
-// 就有 300 KB。加载失败与超时走和路由 chunk 同一条路径（stale-chunk-reload），不另写一套。
 function loadSection(exportName: string, load: () => Promise<Record<string, unknown>>) {
   return lazy(() =>
     withChunkLoadTimeout(load().then(requireChunkModule), exportName).then((module) => ({
@@ -85,12 +83,9 @@ const OpsDashboardSection = loadSection("OpsDashboard", () => import("@/componen
 
 function SectionContent({ section }: { section: Section }) {
   const [shown, setShown] = useState(section)
-  // 目标页签的 chunk 就绪前继续显示已显示的那个页签，切换时不出现空白闪烁；
-  // 只有首次深链（没有旧内容）才用骨架。和路由过渡同一套行为，见 CLAUDE.md 首屏与切换连续性。
   return <Suspense fallback={shown === section ? <SectionSkeleton /> : sectionPanel(shown)}><SectionCommit section={section} onReady={setShown} /></Suspense>
 }
 
-/** 页面渲染成功（Suspense 已就绪）之后 effect 才会跑，所以这里可以把「已显示」推到目标页签。 */
 function SectionCommit({ section, onReady }: { section: Section; onReady: (section: Section) => void }) {
   useEffect(() => { onReady(section) }, [section, onReady])
   return <>{sectionPanel(section)}</>

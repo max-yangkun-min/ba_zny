@@ -161,7 +161,6 @@ class TDXProvider:
             self.market_retry.clear()
             self.daily_retry_at = 0
             self.worker.close()
-            # 新进程只写包内ini，不发付费请求；下一次取数重新初始化原生库。
             try:
                 self.runner("configure", {})
             except Exception:
@@ -180,7 +179,7 @@ class TDXProvider:
                 return now.strftime("%Y-%m-%d") in self.trade_day()
             except Exception:
                 return False
-        return False  # 生产业务必须注入实际交易日历，失败时闭合。
+        return False
 
     def test(self):
         with self.lock:
@@ -276,7 +275,6 @@ class TDXProvider:
                 raise ValueError("通达信未配置")
             if time.monotonic() < self.daily_retry_at:
                 return out
-        # Release the provider between chunks so quotes need not wait for the whole pool.
         for start in range(0, len(codes), 20):
             batch = codes[start : start + 20]
             with self.lock:
@@ -288,7 +286,6 @@ class TDXProvider:
                         {"codes": batch, "days": 60, "adjust": "front", "force": force},
                     )
                 except Exception:
-                    # Different code lists must not each retry the same failed supplier.
                     self.daily_retry_at = time.monotonic() + 60
                     break
                 out.update({code: values.get(code, []) for code in batch})

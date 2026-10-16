@@ -36,8 +36,6 @@ def offline_app_runtime(monkeypatch, offline_model_http):
         result = original_init(*args, **kwargs)
         engine = deps.get_engine()
         bind_offline_history(engine.session_manager, maintenance_owner=engine)
-        # Route units substitute execution transport only; dedicated sandbox
-        # sync tests install their real SandboxServiceProvider on this resolver.
         monkeypatch.setattr(engine.skill_use_service._kernel, "_runtime_resolver",
             lambda _sid: SimpleNamespace(sandbox=SimpleNamespace(provider=None)))
         return result
@@ -51,9 +49,6 @@ def offline_app_runtime(monkeypatch, offline_model_http):
         aclose=AsyncMock(), eval=AsyncMock(return_value="1-0"),
         scan_iter=no_gateway_instances,
     )
-    # Only opted-in route units substitute external startup. The real RunnerPort
-    # stays intact, so accidental execution is not simulated. Maintenance routes
-    # must explicitly opt in to offline_maintenance as a separate fixture.
     monkeypatch.setattr(deps, "get_runner_redis", lambda: transport)
     monkeypatch.setattr(RunnerLifecycle, "prepare", AsyncMock())
     monkeypatch.setattr(RunnerLifecycle, "start", lambda self: None)

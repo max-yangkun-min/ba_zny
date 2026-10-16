@@ -38,7 +38,6 @@ func TestSandboxCommandOutputIsBoundedAndDrained(t *testing.T) {
 						frames = append(frames, Frame{ID: id, Type: "output", Data: base64.StdEncoding.EncodeToString([]byte(strings.Repeat("s", size)))})
 						remaining -= size
 					}
-					// Ignore the requested cap to exercise the runner's independent bound.
 					result, _ := json.Marshal(map[string]any{"output": tc.final, "exit_code": 7, "timed_out": true})
 					return append(frames, Frame{ID: id, Type: "result", OK: &ok, Result: result})
 				}
@@ -57,7 +56,6 @@ func TestSandboxCommandOutputIsBoundedAndDrained(t *testing.T) {
 			if output.Len() != min(tc.streamBytes, limit) || result.Output != tc.final[:min(len(tc.final), limit)] {
 				t.Fatalf("retained stream=%d final=%d", output.Len(), len(result.Output))
 			}
-			// The connection remains usable after all excess output and the terminal frame.
 			if _, err := client.Call(context.Background(), "after", "path_info", nil, nil); err != nil {
 				t.Fatal(err)
 			}

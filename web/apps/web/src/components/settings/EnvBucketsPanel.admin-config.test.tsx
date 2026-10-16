@@ -57,7 +57,6 @@ describe("环境变量配置归属", () => {
     const platformTab = Array.from(container.querySelectorAll('[role="tab"]')).find(
       (tab) => tab.textContent === "平台默认值",
     )
-    // Radix 页签在 mousedown 时切换（真实点击先触发 mousedown）
     act(() => {
       platformTab?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
     })

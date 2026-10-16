@@ -137,9 +137,6 @@ def runtime_for(tmp_path, index, hub: Hub) -> ResourceRuntime:
     return runtime
 
 
-# ------------------------------------------------------------ 目录
-
-
 def test_catalog_route_returns_plugins_with_exactly_the_locked_shape(monkeypatch, tmp_path):
     payload = package_bytes(
         "crm-a", metadata={"display_name": "客户系统", "icon": "icon.png"}, **{"icon.png": PNG}
@@ -195,9 +192,6 @@ def test_catalog_route_without_a_registry_token_returns_an_empty_list(monkeypatc
     assert response.json()["plugins"] == []
 
 
-# ------------------------------------------------------------ 图标
-
-
 def test_icon_route_serves_bytes_and_hides_missing_icons(monkeypatch, tmp_path):
     hub = Hub({
         "crm-a": package_bytes(
@@ -224,9 +218,6 @@ def test_icon_route_serves_bytes_and_hides_missing_icons(monkeypatch, tmp_path):
     invalid = client.get("/api/plugins/not%20a%20name/icon")
     assert invalid.status_code == 404
     assert "not a name" not in invalid.text
-
-
-# ------------------------------------------------------------ prepare-config
 
 
 def test_package_route_authorizes_installation_and_prepares_cache(monkeypatch, tmp_path):

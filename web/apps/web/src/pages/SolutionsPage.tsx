@@ -191,8 +191,6 @@ export function SolutionsPage() {
                     <button
                       type="button"
                       disabled={creatingSolutionId === selectedSolution.id}
-                      // Radix 在按下时就打开菜单；这里要的是松开（click）才创建，和原生按钮一致。
-                      // 键盘 Enter/空格仍走 Radix 的 onOpenChange。
                       onPointerDown={(event) => event.preventDefault()}
                       onClick={() => void handleCreate(selectedSolution)}
                       className="inline-flex h-9 shrink-0 items-center gap-2 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:cursor-wait disabled:opacity-70"
@@ -255,7 +253,6 @@ export function SolutionsPage() {
                         }}
                         onDelete={async (deleteWorkspace) => {
                           await deleteSessionEverywhere(session.id, { deleteWorkspace })
-                          // 旧 deleteSession 删到当前会话时会切走；这里没有全量列表可选下一个，直接清空当前会话。
                           if (useSessionStore.getState().activeSessionId === session.id) {
                             useSessionStore.getState().clearActiveSession()
                           }

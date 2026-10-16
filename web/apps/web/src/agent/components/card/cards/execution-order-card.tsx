@@ -134,7 +134,6 @@ export function ExecutionOrderCard({ card }: CardComponentProps) {
         </div>
       </div>
       <div className="px-6 pb-6 pt-4">
-        {/* Tabs */}
         <div className="mb-4 grid w-full grid-cols-3 rounded-lg bg-[hsl(var(--muted))] p-1">
           {(["gantt", "timeline", "platforms"] as const).map((tab) => (
             <button

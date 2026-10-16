@@ -77,8 +77,6 @@ describe("HomeSessionItem", () => {
 
     const spinner = container.querySelector(".animate-spin")
     expect(spinner).not.toBeNull()
-    // 用 success 色而不是灰色/primary：灰色转圈会让人以为卡住了。
-    // SVG 的 className 是 SVGAnimatedString，不是普通字符串，得用 getAttribute。
     expect(spinner?.getAttribute("class")).toContain("swf-success")
     expect(container.textContent).toContain("未命名对话")
   })

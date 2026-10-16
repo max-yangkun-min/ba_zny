@@ -40,5 +40,4 @@ describe.skipIf(process.env.RECORD_MARKDOWN_DOM_BASELINE !== "1")("录制 Markdo
   }
 })
 
-// 保证目录存在，即使上面因为环境变量没打开也不影响其它测试引用这个目录。
 if (!existsSync(FIXTURE_DIR)) mkdirSync(FIXTURE_DIR, { recursive: true })

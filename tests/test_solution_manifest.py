@@ -140,7 +140,6 @@ def test_solution_manifest_loads_preview(tmp_path: Path) -> None:
 def test_removed_layout_falls_back_to_default_with_warning(
     tmp_path: Path, removed: str, caplog: pytest.LogCaptureFixture
 ) -> None:
-    # 已下线的布局不能让已有 Solution 打不开：Solution 与角色两级都回落 default 并记警告。
     solution_dir = tmp_path / "demo"
     _write_manifest(solution_dir, f"layout_type: {removed}")
     role_yaml = solution_dir / "roles" / "default" / "role.yaml"
@@ -157,7 +156,6 @@ def test_removed_layout_falls_back_to_default_with_warning(
     assert role.layout_type == "default"
     assert sum(removed in record.getMessage() for record in caplog.records) == 2
 
-    # 宽松读取（用户 Solution）走同一个回落
     lenient = load_user_solution_lenient(solution_dir)
     assert lenient is not None
     assert lenient.layout_type == "default"

@@ -171,8 +171,6 @@ func TestRunnerPurgeRechecksMissingSessionUnderHeldLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	query := maintenanceQueryFunc(func(ctx context.Context, in, out any) error {
-		// Simulate a row appearing after the handler's precheck. The retained
-		// callback rechecks ownership before any cleanup while the lock is held.
 		if writer, err := sessions.OpenPurgeWriter(c.Workspace, "s1"); !errors.Is(err, sessions.ErrHistoryBusy) {
 			if writer != nil {
 				writer.Close()

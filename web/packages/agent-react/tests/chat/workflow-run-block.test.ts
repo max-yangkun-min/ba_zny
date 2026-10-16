@@ -3,7 +3,6 @@ import { groupWorkflowEntries } from "../../src/chat/WorkflowRunBlock"
 
 describe("groupWorkflowEntries", () => {
   it("files output lines under the step they name, not the last announced one", () => {
-    // 并行:两步先后宣告,输出后到——数文件的输出不能挂到打招呼名下
     const { groups } = groupWorkflowEntries([
       { kind: "step", stepId: "day", desc: "取日期", stepKind: "step" },
       { kind: "log", text: "  └ 输出: 2026-10-01", stepId: "day" },

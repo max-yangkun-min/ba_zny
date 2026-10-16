@@ -12,24 +12,11 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
 )
 
-// The viewer of a preview page sees a sandbox subdomain, not the platform, so
-// every refusal that a browser can land on is a page rather than a JSON body.
-// Non-browser callers keep the machine-readable answer.
-//
-// Mirrors _login_challenge, _friendly_error and _preview_access_denied in
-// server/src/blade_agent/server/routes/session_port_proxy.py.
 const (
-	// sdkLoginPath is the SDK's login route; ?next= decides where it returns to.
 	sdkLoginPath = "/api/auth/login"
-	// platformLoginMarker lets an application subdomain's nginx tell a platform
-	// login apart from the application's own.
 	platformLoginMarker = "blade_login=1"
 )
 
-// writeAuthChallenge answers a request that carries no usable platform
-// identity. A browser gets a page with an authorize button; anything else keeps
-// the original status and detail, because a dependency failure or an overload
-// must not be flattened into "please log in".
 func (p *SandboxPortProxy) writeAuthChallenge(w http.ResponseWriter, r *http.Request, path string, err error) {
 	var upstream *auth.UpstreamError
 	if !errors.As(err, &upstream) || upstream.Status != http.StatusUnauthorized || !wantsHTML(r) {
@@ -43,9 +30,6 @@ func (p *SandboxPortProxy) writeAuthChallenge(w http.ResponseWriter, r *http.Req
 	_, _ = fmt.Fprint(w, loginChallengePage(login, autoLoginScript(r, next)))
 }
 
-// writeAuthorizationFailure renders the ownership refusals. A browser that is
-// logged in as the wrong user gets a page naming the owner and offering to
-// switch accounts; everything else keeps the JSON detail.
 func (p *SandboxPortProxy) writeAuthorizationFailure(
 	w http.ResponseWriter, r *http.Request, sessionID, path string, failure *proxyError,
 ) {
@@ -61,9 +45,6 @@ func (p *SandboxPortProxy) writeAuthorizationFailure(
 	writeJSONError(w, failure.status, failure.detail)
 }
 
-// ownerLabel names the user whose preview this is. It is only used in a page
-// the viewer already reached, and a missing profile degrades to "用户" rather
-// than failing the response.
 func (p *SandboxPortProxy) ownerLabel(r *http.Request, sessionID string) string {
 	var owner sql.NullString
 	if err := p.db.QueryRowContext(r.Context(),
@@ -84,9 +65,6 @@ func (p *SandboxPortProxy) ownerLabel(r *http.Request, sessionID string) string 
 	return "用户"
 }
 
-// externalURL rebuilds the address the viewer typed. nginx has already
-// rewritten the public path into /proxy/{sid}/{port}/..., so the application's
-// own path has to come from the route match rather than from the request URL.
 func externalURL(r *http.Request, path string) string {
 	scheme := r.Header.Get("X-Forwarded-Proto")
 	if scheme == "" {
@@ -99,9 +77,6 @@ func externalURL(r *http.Request, path string) string {
 	return external
 }
 
-// autoLoginScript sends an application subdomain straight to the platform login
-// once per session. The platform's own host shows the button instead: a
-// redirect loop there would be invisible to the user.
 func autoLoginScript(r *http.Request, next string) string {
 	if !auth.IsAppHostRequest(r) {
 		return ""

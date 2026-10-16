@@ -13,7 +13,6 @@ import { PlanStatusIcon } from "./PlanStatusIcon"
 
 type ViewMode = "mindmap" | "tree"
 
-/** Collect node ids up to (and including) a given depth. */
 function collectIdsToDepth(node: PlanNode, maxDepth: number, out: Set<string>) {
   if (node.depth > maxDepth) return
   out.add(node.id)
@@ -26,7 +25,6 @@ interface Props {
   active: boolean
 }
 
-/** Recursively fingerprint the full tree so key changes on any structural/label change. */
 function treeFinger(node: PlanNode): string {
   const children = node.children ?? []
   if (children.length === 0) return node.label
@@ -40,7 +38,6 @@ export function PlanTree({ root, notes, active }: Props) {
 function PlanTreeContent({ root, notes, active }: Props) {
   const [viewMode, setViewMode] = useState<ViewMode>("mindmap")
 
-  // Compute default expanded set: root + depth-1 children
   const defaultExpanded = useMemo(() => {
     const ids = new Set<string>()
     collectIdsToDepth(root, 1, ids)

@@ -39,13 +39,10 @@ import {
 import { GeneralPanel } from "./SettingsGeneralPanel"
 import { UserProfileSettingsPanel } from "./UserProfileSettingsPanel"
 
-/** 「偏好」页里三个走服务端偏好的开关（见 preferenceStateRef）。 */
 type PreferenceField = "memory" | "hideTodo" | "storeGroup" | "taskNotify" | "systemNotify"
 
 interface PreferenceFieldState {
-  /** 服务端读过一次（读成功才置位）。 */
   read: boolean
-  /** 用户在这次打开里动过。 */
   touched: boolean
 }
 
@@ -76,15 +73,12 @@ const SETTINGS_TABS: ReadonlyArray<{ value: SettingsTab; label: string; icon: Lu
   { value: "advanced", label: "关于", icon: Wrench },
 ]
 
-/** 右侧内容区：每个页签只挂载当前那一个，外层容器与原来的单个容器同样式。 */
 const TAB_CONTENT_CLASS = "flex min-h-0 flex-1 flex-col overflow-hidden"
 
 interface SettingsDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  /** 打开目标 tab；变化时切过去并聚焦该 tab。 */
   tab?: SettingsTab
-  /** 每次「连接电脑」都递增，用于在同一 tab 下也重新聚焦。 */
   focusNonce?: number
 }
 
@@ -114,14 +108,7 @@ export function SettingsDialog({
   const [isSavingConfig, setIsSavingConfig] = useState(false)
   const queryClient = useQueryClient()
   const tabTriggerRefs = useRef<Partial<Record<SettingsTab, HTMLButtonElement | null>>>({})
-  // 表单里这三个偏好各自记两件事：
-  //   read    —— 服务端读过一次（读成功才算）；
-  //   touched —— 用户在这次打开里动过。
-  // 保存时"读到过或动过"才写：读失败时界面上是默认值，写回去等于静默关掉用户的偏好。
   const preferenceStateRef = useRef<Record<PreferenceField, PreferenceFieldState>>(freshPreferenceState())
-  // 宿主（SettingsDialogHost）首次打开后一直挂着这个组件，所以标记必须按"每次打开"
-  // 归位：跨次留存的话，「改了 → 取消 → 再打开」会拿上次放弃的改动当基准——迟到的
-  // 回填被 touched 挡住、保存又把那个值写回去。in-flight 的响应同样只认本次打开。
   const preferenceOpenSessionRef = useRef(0)
   const preferenceWasOpenRef = useRef(false)
 
@@ -135,13 +122,10 @@ export function SettingsDialog({
     return state.read || state.touched
   }
 
-  // 外部入口（如「连接电脑」）指定 tab：弹窗首次打开、或已打开停在别的 tab 时，
-  // 都要切过去并把焦点落到该 tab 的按钮上，键盘用户能直接继续操作。
   // biome-ignore lint/correctness/useExhaustiveDependencies: focusNonce 是有意的重聚焦触发信号，body 内不读取
   useEffect(() => {
     if (!open || !requestedTab) return
     setTab(requestedTab)
-    // 关闭 Popover 时 radix 会把焦点还给触发按钮，晚一帧再抢回来。
     const frame = requestAnimationFrame(() => {
       tabTriggerRefs.current[requestedTab]?.focus({ preventScroll: true })
     })
@@ -162,10 +146,6 @@ export function SettingsDialog({
     setBrowserUrlDraft(browserUrl)
     setRenderModeDraft(currentRenderMode)
 
-    // 读一次服务端偏好填进表单。两件事都要防：
-    //  · 读失败（或还没回来）时不留 read 标记，保存时就不写这一项——否则会把界面上
-    //    那个默认值当成用户的设置写回去，等于静默关掉用户已经开着的偏好；
-    //  · 读比用户操作慢时，迟到的那次回填不覆盖用户刚改的值。
     const settle = (
       field: PreferenceField,
       read: Promise<string | null>,
@@ -173,17 +153,13 @@ export function SettingsDialog({
     ) => {
       void read
         .then((value) => {
-          // 这次打开已经过去了（用户关了又开）：这次响应作废。
           if (session !== preferenceOpenSessionRef.current) return
           preferenceStateRef.current[field].read = true
           if (!preferenceStateRef.current[field].touched) apply(value)
         })
         .catch(() => {
-          // 读不到就不标记 read：这一项保持"不知道"，保存时跳过。
         })
     }
-    // 四项在启动偏好的批量缓存里（冷启动已经读过），缓存新鲜时打开设置不再发请求；
-    // 批量请求失败时四项一起按"读不到"处理。memory.enabled 不在启动批量里，单独一份缓存。
     const startup = queryClient.fetchQuery(startupPreferencesApi.startupPreferencesQueryOptions)
     const startupValue = (key: string) => startup.then((values) => values[key] ?? null)
     settle(
@@ -213,11 +189,8 @@ export function SettingsDialog({
     setIsSavingConfig(true)
     try {
       await saveConfig({ browserUrl: browserUrlDraft.trim() })
-      // 显示模式只写入浏览器本地状态，不应被服务端偏好保存失败阻塞。
       setRenderMode(renderModeDraft)
 
-      // 只写"读到过的"或"用户动过的"：读失败时界面上显示的是默认值，写回去会把
-      // 用户已经开着的偏好静默关掉。
       if (shouldSavePreference("memory")) {
         const memoryValue = memoryDefaultEnabled ? "true" : "false"
         await userPreferencesApi.setUserPreference("memory.enabled", memoryValue)
@@ -293,7 +266,6 @@ export function SettingsDialog({
         className="flex h-[min(640px,calc(100vh-2rem))] w-[min(880px,calc(100vw-2rem))] flex-col gap-0 overflow-hidden p-0"
       >
         <DialogDescription className="sr-only">管理应用设置、个人资料和电脑运行环境</DialogDescription>
-        {/* Title bar */}
         <div className="flex h-12 shrink-0 items-center justify-between border-b border-border px-4">
           <DialogTitle className="font-mono text-sm font-semibold text-foreground">
             设置
@@ -309,8 +281,6 @@ export function SettingsDialog({
           </Button>
         </div>
 
-        {/* Body: left tabs + right panel。
-            方向键按竖排（sm 以上的主要布局）处理：窄屏时页签横排滚动，多为触屏，不影响点选。 */}
         <Tabs
           value={tab}
           onValueChange={(value) => setTab(value as SettingsTab)}

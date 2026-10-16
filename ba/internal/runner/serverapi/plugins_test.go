@@ -154,7 +154,6 @@ func TestLazyDefinitionsAlwaysEmitRequiredArray(t *testing.T) {
 		if err := json.Unmarshal(raw, &decoded); err != nil {
 			t.Fatalf("decode %s: %v", raw, err)
 		}
-		// required 必须存在且是 JSON 数组，既不能缺失也不能是 null。
 		if decoded.Function.Parameters.Required == nil {
 			t.Fatalf("%s: required is missing", decoded.Function.Name)
 		}

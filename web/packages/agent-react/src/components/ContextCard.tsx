@@ -33,9 +33,6 @@ export function ContextCard({ context, className }: ContextCardProps) {
         </span>
         <ChevronDown
           size={14}
-          // 180ms + cubic-bezier(0.25,0.1,0.25,1)：跟 apps/web 同名组件的
-          // --motion-duration-base / --motion-ease-enter 数值保持一致（这个包独立发布，
-          // 没有内部 app 的 CSS 变量可用，只能各自写字面量）。
           className="blade-chat-context-chevron shrink-0 text-[hsl(var(--muted-foreground))] transition-transform duration-[180ms] ease-[cubic-bezier(0.25,0.1,0.25,1)] group-open/context-card:rotate-180"
           aria-hidden="true"
         />

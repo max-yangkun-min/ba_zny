@@ -83,7 +83,6 @@ export function workflowNameFromArguments(argumentsJson: string): string {
     const name = args?.name
     return typeof name === "string" ? name : ""
   } catch {
-    // 参数流式到一半时不是完整 JSON
     return ""
   }
 }
@@ -121,7 +120,6 @@ export function applyWorkflowEvent(
   }
   const base: WorkflowRunState = current ?? { toolCallId, name: "", status: "running", entries: [] }
   if (type === "workflow:step") {
-    // 步骤落史后 runner 再发一次带终态的 workflow:step:更新已有那一步,不新开一张卡
     const settled = asText(payload.status)
     const stepId = asText(payload.step_id)
     if (stepId && isFinished(settled)) {
@@ -182,7 +180,6 @@ export function rebuildWorkflowRuns(
       const name = workflowNameFromArguments(toolCall.arguments)
       const prior = previous[toolCall.id]
       if (isFinished(toolCall.status)) {
-        // 结构化的 workflow_step 条目是真相源;没有条目(旧记录)才退回工具结果里的 [workflow] 行
         const steps = toolCall.workflow_steps ?? []
         const entries =
           steps.length > 0

@@ -49,11 +49,9 @@ def llm_visible_tool_name(runtime_name: str) -> str:
 
     provider, sep, local = runtime_name.partition(":")
     if sep and provider in BUILTIN_PROVIDERS:
-        # Builtins are exposed without namespace (historical behavior).
         return local
     if not sep:
         return _sanitize(runtime_name)
-    # Keep the namespace information, but expose a safe delimiter.
     return f"{_sanitize(provider)}__{_sanitize(local)}"
 
 
@@ -135,7 +133,6 @@ class ToolRegistry:
             runtime_name = self._runtime_name(provider_name, local_name)
             llm_base = self._llm_name(provider_name, local_name)
             llm_name = llm_base
-            # Defensive: for non-builtin providers (e.g. MCP) we may sanitize names; avoid collisions by suffix.
             if provider_name not in BUILTIN_PROVIDERS:
                 suffix = 2
                 while llm_name in self._llm_to_runtime or llm_name in pending_llm:

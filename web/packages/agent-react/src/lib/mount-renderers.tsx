@@ -27,7 +27,6 @@ function toObject<T>(renderer: MountRenderer<T>): MountRendererObject<T> {
   return typeof renderer === "function" ? { mount: renderer } : renderer
 }
 
-/** 两份数据的顶层字段逐个相同时不必通知宿主（渲染器每次都会新建数据对象）。 */
 function sameData(a: object, b: object): boolean {
   const aKeys = Object.keys(a)
   if (aKeys.length !== Object.keys(b).length) return false
@@ -51,7 +50,6 @@ export function MountSlot<T extends object>({ renderer, data }: MountSlotProps<T
     dataRef.current = data
   })
 
-  // 与外部系统（宿主挂载的 DOM）同步：挂载一次，渲染器或挂载位置变了才重挂
   useLayoutEffect(() => {
     let target: HTMLElement
     if (host) {

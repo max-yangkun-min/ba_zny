@@ -20,11 +20,6 @@ from blade_agent.host.tool_host.file_ops import _validate_skill_md
 from blade_agent.host.tool_host._plan_skill_validators import validate_mermaid_flowchart_block, validate_skill_flow
 
 
-# ---------------------------------------------------------------------------
-# Minimal fake file systems (duplicated from test_tool_providers to avoid
-# cross-module import issues with pytest collection).
-# ---------------------------------------------------------------------------
-
 class _FakeFileSystem:
     def __init__(self) -> None:
         self.read_calls: list[tuple[str, int, int | None]] = []
@@ -95,10 +90,6 @@ class _SkillEditFileSystem(_FakeFileSystem):
         return await super().edit_file(path, old, new)
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
 def _valid_skill_md() -> str:
     return (
         "---\n"
@@ -123,10 +114,6 @@ def _context(cwd: Path, mode: str = "executing") -> ToolCallContext:
 def _display_path(tmp_path: Path, relative_path: str) -> str:
     return f"/root/智能助手工作空间/{tmp_path.name}/{relative_path}"
 
-
-# ---------------------------------------------------------------------------
-# Tests
-# ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize(
     ("content", "expected_error"),
@@ -256,7 +243,6 @@ def test_app_dev_skills_stay_within_the_file_read_threshold() -> None:
 
     for path in sorted((app_dev / "skills").glob("*/SKILL.md")):
         text = path.read_text(encoding="utf-8")
-        # Read 比较的是加了行号前缀之后的输出，每行多 7 个字符。
         numbered = len(text) + 7 * len(text.splitlines())
         assert numbered < _LARGE_TEXT_THRESHOLD, f"{path} 已超标：{numbered}"
 @pytest.mark.asyncio

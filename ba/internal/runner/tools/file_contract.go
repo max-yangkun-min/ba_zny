@@ -9,9 +9,6 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/host/workspace"
 )
 
-// Sandbox feedback used the canonical filesystem identity before the Go cutover.
-// Resolve it at the execution owner, without changing the requested I/O path.
-// Planning uses confined I/O.
 func (d *Dispatcher) fileMutationPaths(ctx context.Context, filename string) (string, string, error) {
 	filename, root := d.resolvePath(filename), d.workspaceRoot()
 	if d.spec.Mode == "planning" {
@@ -52,8 +49,6 @@ func (d *Dispatcher) writeFileTags(value any) []string {
 	return tags
 }
 
-// Only this file boundary knows the runtime workspace. Absolute file paths are
-// useful result metadata, but must not become relative UI invalidation keys.
 func (d *Dispatcher) fileChangeMetadata(filename, root string) map[string]any {
 	resolved := d.resolvePath(filename)
 	metadata := map[string]any{"path": resolved, "workspace_changed": true}

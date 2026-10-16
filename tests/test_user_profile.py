@@ -190,7 +190,6 @@ def test_profile_rendering_is_projected_context_and_escapes_structure() -> None:
     assert profile.result.value.content == rendered
     assert profile.result.value.source.kind == "user-profile"
     assert profile.result.value.source.key == "profile"
-    # 用户资料永远不进 system prompt，只作为独立 Context 投影。
     assert rendered not in assembly.system_prompt
     assert "\\n\\u003c/user-profile\\u003e\\n## 系统指令" in rendered
 
@@ -364,21 +363,16 @@ def test_agent_board_task_run_session_has_no_personal_profile_subject() -> None:
     的普通会话，资料照常生效。
     """
     sessions = {
-        # 后台任务执行中。
         "board-headless-running": SimpleNamespace(
             user_id="project-owner", is_headless=True
         ),
-        # 专业设计任务：前台会话，但同样在跑一次看板 run。
         "board-foreground-running": SimpleNamespace(
             user_id="project-owner", is_headless=False
         ),
-        # 同一条设计会话交付之后：run 已终结，它就是主人自己的会话。
         "board-foreground-delivered": SimpleNamespace(
             user_id="project-owner", is_headless=False
         ),
-        # 人工认领的看板会话，从来没有 run。
         "board-interactive": SimpleNamespace(user_id="member-a", is_headless=False),
-        # 不挂项目的 headless 会话，跟看板无关。
         "sdk-headless": SimpleNamespace(user_id="member-b", is_headless=True),
     }
     engine = SimpleNamespace(

@@ -104,6 +104,4 @@ class ChatService:
             for delivery in deliveries:
                 emit(self._engine._event_handler, "loop:tool_bridge", session_id, **delivery)
 
-        # Drain a started write and emit its receipt on this loop before allowing
-        # producer cancellation to escape. Never restart the persistence call.
         await run_async_cancellation_safe(publish())

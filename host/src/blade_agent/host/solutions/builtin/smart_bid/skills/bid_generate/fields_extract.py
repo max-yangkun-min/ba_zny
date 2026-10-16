@@ -76,9 +76,6 @@ _PLACEHOLDER_FIELD_VALUES = frozenset({
 })
 
 
-# --------------------------------------------------------------------------- #
-# 输入参数归一化
-# --------------------------------------------------------------------------- #
 def _coerce_json_arg(value: Any) -> Any:
     if isinstance(value, str):
         text = value.strip()
@@ -140,18 +137,10 @@ def _normalize_field_keys(fields: dict[str, str]) -> dict[str, str]:
     return normalized
 
 
-# --------------------------------------------------------------------------- #
-# 基础正则工具
-# --------------------------------------------------------------------------- #
-
-
 def _compact_value(value: str) -> str:
     return re.sub(r"\s+", "", value).strip(" ：:|，,。；;")
 
 
-# --------------------------------------------------------------------------- #
-# 公司名字段抽取（兜底，仅基于图片文件名）
-# --------------------------------------------------------------------------- #
 def _extract_tender_fields(_tender_file: Path | None) -> dict[str, str]:
     """已废弃：招标文件字段抽取统一由 fill_plan 子智能体处理。
 
@@ -173,9 +162,6 @@ def _extract_company_fields(images: list[Path]) -> dict[str, str]:
     }
 
 
-# --------------------------------------------------------------------------- #
-# 参考 Word 字段抽取
-# --------------------------------------------------------------------------- #
 def _collect_reference_docx(session_dir: Path, tender_file: Path | None) -> list[Path]:
     upload_dir = session_dir / "上传文件"
     roots = [upload_dir] if upload_dir.is_dir() else [session_dir]
@@ -203,21 +189,6 @@ def _extract_image_insight_fields(session_dir: Path) -> dict[str, str]:
     return {str(key): str(value) for key, value in loaded.get("fields", {}).items() if str(value).strip()}
 
 
-# --------------------------------------------------------------------------- #
-# 顶层字段汇总
-#
-# 填值主路径是 fill_plan（prepare_template_fill_plan + 子智能体看原文输出 fill_plan.json，
-# 由 create_bid_docx 按 slot_id 寻址写入）。本模块 _build_bid_fields 只产出一个轻量
-# fields dict，供 create_bid_docx / inspect_bid_fill_requirements 两处使用：
-#   1. fill_plan 之后的兜底填充 _auto_fill_bid_letter（只填仍空的 slot，含用户确认的 manual 值）
-#   2. 输出文件命名 _resolve_output_filename
-# fields 来源：招标文件（已废弃空 stub）/ 图片识别 / 公司名兜底 / 用户 manual。
-# 多源对同一字段给出不同值时，关键字段（CONFLICT_PROMPT_FIELDS）留空交给填后扫描兜底询问，
-# 不在兜底里瞎猜；非关键字段静默取最长值。
-# --------------------------------------------------------------------------- #
-
-# 关键字段：多源值不一致时留空（不在兜底填充里瞎猜），交给填后扫描统一询问用户。
-# 非关键字段（注册资本/资质类别/职称/最高学历 等）冲突时静默取最长值。
 CONFLICT_PROMPT_FIELDS = frozenset({
     "投标人名称",
     "项目负责人姓名",
@@ -310,7 +281,6 @@ def _build_bid_fields(
             _, best_val = max(next(iter(groups.values())), key=lambda item: len(item[1]))
             fields[field] = best_val
             continue
-        # 多源不一致：关键字段留空交给填后扫描询问，非关键字段静默取最长
         if field not in CONFLICT_PROMPT_FIELDS:
             best_group = max(groups.values(), key=lambda items: (len(items), max(len(v) for _, v in items)))
             _, best_val = max(best_group, key=lambda item: len(item[1]))
@@ -321,9 +291,6 @@ def _build_bid_fields(
     return fields
 
 
-# --------------------------------------------------------------------------- #
-# 字段读取小工具（被 template_fill 使用）
-# --------------------------------------------------------------------------- #
 def _field_value(fields: dict[str, str], key: str) -> str:
     value = fields.get(key, "")
     return value.strip() if isinstance(value, str) else str(value).strip()
@@ -343,9 +310,6 @@ def _project_label(fields: dict[str, str]) -> str:
     return f"{project_name}{bid_section}" if project_name else bid_section
 
 
-# --------------------------------------------------------------------------- #
-# 金额数字转中文大写（公开函数，供 template_fill 使用）
-# --------------------------------------------------------------------------- #
 def money_to_chinese(value: str | int | float) -> str:
     """将金额数字转换为中文大写格式，如 123456.78 → 壹拾贰万叁仟肆佰伍拾陆元柒角捌分。"""
     _DIGITS = "零壹贰叁肆伍陆柒捌玖"
@@ -363,18 +327,15 @@ def money_to_chinese(value: str | int | float) -> str:
         return "负" + money_to_chinese(-num)
 
     integer_part = int(num)
-    # 保留两位小数
-    decimal_str = f"{num - integer_part:.2f}"[2:]  # "78"
+    decimal_str = f"{num - integer_part:.2f}"[2:]
     jiao = int(decimal_str[0]) if len(decimal_str) > 0 else 0
     fen = int(decimal_str[1]) if len(decimal_str) > 1 else 0
 
-    # 整数部分转大写
     int_str = str(integer_part)
     if int_str == "0":
         result = "零元"
     else:
         parts: list[str] = []
-        # 按4位分组，从右到左
         reversed_str = int_str[::-1]
         groups = [reversed_str[i:i+4][::-1] for i in range(0, len(reversed_str), 4)]
         zero_between = False
@@ -403,7 +364,6 @@ def money_to_chinese(value: str | int | float) -> str:
         parts.reverse()
         result = "".join(parts) + "元"
 
-    # 小数部分
     if jiao == 0 and fen == 0:
         result += "整"
     else:

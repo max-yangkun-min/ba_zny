@@ -1,12 +1,3 @@
-// Blade 浏览器助手 service worker。
-//
-// 通信层：原生 WebSocket 直连 Blade Agent server（/api/browser/ws），首条 auth 消息鉴权，
-// 心跳保活（Chrome 116+ WebSocket 消息会刷新 SW idle timer），断线指数退避重连，
-// chrome.alarms 仅作为断线后唤醒重连的兜底。
-// 执行层：沿用 pi-browser-agent 验证过的 CDP 实现（runCommand 及以下）。
-//
-// 绑定模型：bindings = { tabId -> sessionId }，本地 chrome.storage.session 为
-// 事实来源（浏览器重启即清空）；重连后通过 register 消息向 server 恢复。
 
 import { sendSocketCommand } from "./dist/socket-command.js";
 import { assertControlAllowed, setControlPaused, runWithControl, drainControl, releaseControl } from "./src/bg/control.js";
@@ -29,9 +20,6 @@ import { executeSelect, executeFill, executeChoose } from "./src/bg/actions/form
 import { executeUpload } from "./src/bg/actions/upload.js";
 import { executeEvaluate } from "./src/bg/actions/evaluate.js";
 
-// 网页内 bot 面板发起的任务与 side panel 走完全相同的后端链路（同一 session、同一
-// engine.chat），只是复用 REST 适配层 /api/browser-extension/sessions/{id}/send。
-// 首条消息由后台统一注入运行协议，网页浮层与侧栏不再各自维护一份。
 function buildBrowserRuntimeContext(sessionId) {
   return [
     "[浏览器助手运行协议]",
@@ -67,7 +55,7 @@ const RECONNECT_MAX_MS = 60000;
 const SIDE_PANEL_UNKNOWN_TAB_GRACE_MS = 250;
 
 let ws = null;
-let wsState = "disconnected"; // disconnected | connecting | connected | auth_failed
+let wsState = "disconnected";
 let authedUser = null;
 let reconnectDelay = RECONNECT_MIN_MS;
 let heartbeatTimer = null;
@@ -77,8 +65,8 @@ let reconnectTimer = null;
 // 次登录请求，避免重复弹窗和互相覆盖状态。
 let loginInFlight = null;
 
-let bindings = {}; // tabId(number) -> sessionId(string)
-let groupAssistantContexts = {}; // groupId(number|string) -> { groupId, tabIds, activeTabId, url, title, openedAt, sessionId? }
+let bindings = {};
+let groupAssistantContexts = {};
 let groupContextsLoaded = null;
 let tabToAssistantGroup = {}; // tabId(number) -> groupId(number|string)
 // Chrome emits creation, navigation and grouping events for the same tab. Process
@@ -94,7 +82,6 @@ function notifySidePanelStateChanged() {
   chrome.runtime.sendMessage({ type: "sidepanel:stateChanged" }).catch(() => null);
 }
 
-// ===== 侧边栏入口 =====
 
 if (FEATURE_FLAGS.sidePanel && chrome.sidePanel?.setPanelBehavior) {
   chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: false }).catch((error) => {
@@ -170,7 +157,6 @@ chrome.tabGroups.onRemoved?.addListener((group) => {
   }).catch(() => {});
 });
 
-// ===== 配置与本地状态 =====
 
 async function loginWithBA() {
   if (loginInFlight) return loginInFlight;
@@ -291,10 +277,6 @@ async function logoutFromBA() {
   await chrome.storage.local.remove(["apiKey", "auth"]);
   await loadGroupAssistantContexts();
   await loadBindings();
-  // 登出前记下所有正在显示 bot 的 tab（绑定 + 编组）。登出后要挨个补发"未鉴权"状态：
-  // 非活动 tab 只会收到 HIDE_AGENT_INDICATORS（deactivate 仅把宠物收回停靠姿态，不隐藏空闲的
-  // 机器人/面板），若不补发 BOT_CONNECTION_STATE(hasAuth:false)，这些页会一直残留可交互的助手，
-  // 直到该 tab 被聚焦重新同步。
   const affectedTabIds = new Set(
     [...Object.keys(bindings), ...Object.keys(tabToAssistantGroup)].map(Number),
   );
@@ -307,7 +289,6 @@ async function logoutFromBA() {
   await saveGroupAssistantContexts();
   disconnect();
   notifySidePanelStateChanged();
-  // 活动 tab 即使未绑定也可能显示"连接"迷你坞，一并纳入重新同步。
   const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   if (activeTab?.id !== undefined) affectedTabIds.add(activeTab.id);
   for (const tabId of affectedTabIds) {
@@ -359,8 +340,6 @@ async function saveBindings() {
   await chrome.storage.session.set({ bindings });
 }
 
-// Only this worker writes group state. Hydrate once: reloading on every UI sync
-// can overwrite an in-progress pause/resume with an older storage snapshot.
 function loadGroupAssistantContexts() {
   if (!groupContextsLoaded) {
     groupContextsLoaded = hydrateGroupAssistantContexts().catch((error) => {
@@ -531,7 +510,6 @@ async function getSidePanelTab(tabId, windowId) {
 
 async function getCurrentGroupAssistantContext(tabId, windowId) {
   await scopeChanges;
-  // Closing/moving a page during refresh is normal; explicit actions still report an error.
   const tab = await getSidePanelTab(tabId, windowId).catch(() => null);
   if (!tab) return null;
   await syncTabMembership(tab.id);
@@ -648,9 +626,6 @@ async function openSidePanelForGroupTab(tabId, windowId) {
 async function updateGroupAssistantSession(groupId, sessionId) {
   if (groupId === undefined || groupId === null || !sessionId) throw new Error("无法记录当前页面组会话");
   await loadGroupAssistantContexts();
-  // 先 hydrate 已存储的 bindings：MV3 worker 重启后内存 bindings 可能为空或缺其他 tab，
-  // 若不先加载就写入当前组再 saveBindings，会覆盖掉存储里其他 tab 的绑定，导致无关会话在后续
-  // register/execute 检查中凭空消失。
   await loadBindings();
   const context = groupAssistantContexts[groupId];
   if (!context) throw new Error("当前页面组未打开助手");
@@ -698,7 +673,6 @@ async function removeTabFromAssistantGroup(tabId) {
   return syncTabMembership(tabId);
 }
 
-// ===== WebSocket 连接 =====
 
 function wsEndpoint(serverUrl) {
   const url = new URL(serverUrl);
@@ -767,7 +741,6 @@ async function connect() {
     } else if (message.type === "unbound") {
       rejectPendingBindAcksForTab(message.tab_id);
       const context = await getGroupAssistantContextForTab(message.tab_id);
-      // Moving the server's active page within our own group is not membership removal.
       if (!context || context.activeTabId === message.tab_id) await removeLocalBinding(message.tab_id);
     } else if (message.type === "ping") {
       send({ type: "pong" });
@@ -780,7 +753,6 @@ async function connect() {
       authedUser = null;
       stopHeartbeat();
       if (event.code === 1008) {
-        // 鉴权失败（key 无效/已撤销）：不要静默重试，等用户重新配置
         wsState = "auth_failed";
         rejectPendingBindAcks(new Error("Blade Agent 登录已失效，请重新登录"));
       } else {
@@ -826,13 +798,11 @@ function stopHeartbeat() {
   if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
 }
 
-// 断线兜底：alarm 唤醒被回收的 SW 后尝试重连（最小周期 0.5 分钟）
 chrome.alarms.create("blade-reconnect", { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === "blade-reconnect" && wsState === "disconnected") connect();
 });
 
-// ===== 指令执行（协议 → 既有执行层的适配） =====
 
 const ACTION_TO_TOOL = { open: "new_tab", read: "read_page" };
 const executingSessions = new Map();
@@ -912,7 +882,6 @@ function inferErrorCode(error) {
   return "";
 }
 
-// ===== 绑定管理 =====
 
 async function setLocalBinding(tabId, sessionId) {
   await loadGroupAssistantContexts();
@@ -950,10 +919,6 @@ async function userUnbind(tabId) {
   const context = groupId !== undefined ? groupAssistantContexts[groupId] : null;
   const tabIds = context?.tabIds?.length ? context.tabIds : [tabId];
   setControlPaused(tabIds, true);
-  // 服务端一个 session 只绑一个 tab，且 unbind 按 tab_id 精确索引：若该 session 的活动绑定已被
-  // agent 打开的新 tab 接管（activeTabId 指向新 tab），只发 sender 的 tab_id 会在服务端 no-op，
-  // 留下 stale 绑定，而本地却清了整组。给组内每个 tab 都发 unbind（非绑定 tab 天然 no-op），
-  // 确保真正绑定的那个 tab 被解绑。
   for (const id of tabIds) {
     send({ type: "unbind", tab_id: id, group_id: groupId, reason: "stopped_by_user" });
   }
@@ -1018,7 +983,6 @@ async function bindSessionToTab(tabId, sessionId, tab = null) {
   notifySidePanelStateChanged();
 }
 
-// A pause keeps the session and group; only "end conversation" calls userUnbind.
 const controlChanges = new Map();
 
 async function pauseBrowserControl(tabId) {
@@ -1040,7 +1004,6 @@ async function pauseBrowserControl(tabId) {
     }));
     const client = await getBotBaClient();
     await client.chat.stop(sessionId);
-    // A send already in flight may arrive after the first stop. Drain it before the final stop.
     if (await drainControl(tabIds)) await client.chat.stop(sessionId);
   })();
   controlChanges.set(groupId, stopping);
@@ -1064,7 +1027,6 @@ async function resumeBrowserControl(tabId) {
   if (controlChanges.has(context.groupId)) await controlChanges.get(context.groupId);
   const resuming = (async () => {
     const client = await getBotBaClient();
-    // A stop response requests cancellation; wait for the old run to finish before reopening control.
     await client.chat.stop(context.sessionId);
     const deadline = Date.now() + 10000;
     while (["running", "executing"].includes((await client.sessions.getSession(context.sessionId))?.status)) {
@@ -1110,11 +1072,10 @@ async function resumeBrowserControl(tabId) {
   }
 }
 
-// ===== 网页内 bot 面板发起任务（复用 side panel 的 REST 链路，同一 session）=====
 
 let botBaClient = null;
 let botBaClientServerUrl = null;
-const botTaskPollers = new Map(); // sessionId -> { stopped, timer }
+const botTaskPollers = new Map();
 
 async function getBotBaClient() {
   const config = await getConfig();
@@ -1142,21 +1103,11 @@ async function getBotSessionForTab(tabId) {
   return ctx?.sessionId || null;
 }
 
-// 懒建：仅在首条任务时创建服务端 session，随后绑定到当前 tab（写入 group context 的
-// sessionId + 发 WS bind），与 1.0 side panel 的 ensureSessionForCurrentPage 同一配方。
 async function ensureBotSessionForTab(tab) {
   await loadGroupAssistantContexts();
   assertControlAllowed(tab.id);
   const existing = await getBotSessionForTab(tab.id);
   if (existing) {
-    // group context 里有 session，但它未必仍绑定到本 tab：session 可能已随 agent 打开的新 tab
-    // 迁走、收到过 unbound（removeLocalBinding 删了 binding 却留着 group context）、或重登后
-    // context 尚在而 bindings 已清空。此时直接复用会把任务发给一个服务端指向别的 tab / 无 tab
-    // 的 session，导致助手在错误页面操作、或启动协议 blade browser status/read 失败。先确认本 tab
-    // 就是该组当前的活动服务端绑定 tab，否则重绑到本 tab 再复用；重绑失败按新建失败同样回滚。
-    // 注意：不能只看 bindings[tab.id]===existing——本地 bindings 会把 session 写进组内每个 tab
-    //（updateGroupAssistantSession），session 被新 tab 接管后原 tab 仍满足该条件却已不是
-    // 服务端绑定 tab。必须用 group 的 activeTabId 精确判断（与 register 路径 L321-323 同一范式）。
     await loadBindings();
     const groupId = tabToAssistantGroup[tab.id];
     const groupCtx = groupId !== undefined ? groupAssistantContexts[groupId] : null;
@@ -1182,10 +1133,6 @@ async function ensureBotSessionForTab(tab) {
   try {
     await bindSessionToTab(tab.id, sessionId, tab);
   } catch (e) {
-    // 绑定确认超时/失败时 bindSessionToTab 已把 sessionId 急切写进 group context（也进了
-    // bindings），会被下次提交当作已有 session 复用、却从未真正在 server 绑定到该 tab（启动
-    // 协议 blade browser status/read 随即失败）。回滚这次持久化，让下次提交重建会话并重绑，
-    // 而不是复用一个未绑定的 session。
     await userUnbind(tab.id).catch(() => {});
     throw e;
   }
@@ -1215,9 +1162,6 @@ function extractLatestAssistantText(messages) {
   return "";
 }
 
-// When a bot task pauses on AskUserQuestion (high-risk confirm / clarification), the session goes
-// to waiting_for_input. Find the last AskUserQuestion tool call so the pet can render the confirm
-// bubble in-page and answer it (same session, same askuser_answer resume as the side panel).
 function findLastBotAskUser(messages) {
   const items = Array.isArray(messages)
     ? messages
@@ -1247,22 +1191,16 @@ function stopBotTaskPolling(sessionId) {
   }
 }
 
-// 轮询 /messages 拿结果文案（执行过程的机器人跟随/意图气泡另由浏览器控制 WS 驱动）。
-// “完成”用启发式判断：出现过 assistant 回复后消息列表连续数拍无变化即视为结束。
 function startBotTaskPolling(sessionId, client, preSendSerialized = null) {
   stopBotTaskPolling(sessionId);
   const state = { stopped: false, timer: null };
   botTaskPollers.set(sessionId, state);
   let deadline = Date.now() + 5 * 60 * 1000;
   let lastSerialized = "";
-  // Guards an instant false "done" from a terminal status left over from the previous task: we only
-  // trust a terminal status once we've seen the run actually go running / waiting, or new messages.
   let sawActivity = false;
   let latestText = "";
   let lastAskToolCallId = "";
   let lastAskTabId = null;
-  // Polling belongs to the conversation, not the tab that submitted it. The
-  // originating tab may leave while another member is waiting for confirmation.
   const resolveTaskUpdateTab = async () => {
     const context = await findGroupAssistantContextBySession(sessionId);
     const activeTabId = context?.activeTabId;
@@ -1282,10 +1220,6 @@ function startBotTaskPolling(sessionId, client, preSendSerialized = null) {
       const messages = await client.sessions.getMessages(sessionId);
       const serialized = JSON.stringify(messages);
       latestText = extractLatestAssistantText(messages) || latestText;
-      // The session status is authoritative for both the pause (waiting_for_input) and the end of the
-      // run — far more reliable than a "messages stopped changing for N ticks" guess, which mis-fired
-      // during mid-task lulls (long reads / model thinking) and killed the poller before the task
-      // was actually done, dropping later questions and the final result.
       const detail = await client.sessions.getSession(sessionId).catch(() => null);
       status = detail?.status || null;
       if (status === "waiting_for_input") pendingAsk = findLastBotAskUser(messages);
@@ -1298,8 +1232,6 @@ function startBotTaskPolling(sessionId, client, preSendSerialized = null) {
       if (status === "running" || status === "waiting_for_input") sawActivity = true;
     } catch {}
     if (state.stopped) return;
-    // A pending confirm/question: hand the question to the pet and extend the deadline so the task
-    // waits for the user's in-page answer instead of timing out.
     if (pendingAsk) {
       const askTarget = await resolveTaskUpdateTab();
       if (state.stopped || askTarget === null) return;
@@ -1319,14 +1251,8 @@ function startBotTaskPolling(sessionId, client, preSendSerialized = null) {
     lastAskTabId = null;
     const terminal = status === "completed" || status === "failed" || status === "interrupted";
     const stillActive = status === "running" || status === "waiting_for_input";
-    // Keep the deadline fresh while the task is progressing or the backend still reports it active,
-    // so a long (>5min) but healthy task is never mis-reported as done just because it ran past the
-    // window. The deadline is only a backstop for a genuinely stuck poller — no progress and no
-    // active status for 5 minutes (e.g. getSession keeps failing / status unknown).
     if (progressed || stillActive) deadline = Date.now() + 5 * 60 * 1000;
     if ((sawActivity && terminal) || Date.now() >= deadline) {
-      // 后端以 failed/interrupted 收尾时，不要当成成功的 "done"（那会渲染成"已完成"卡片），
-      // 而是发 "failed" 让网页内桌宠给出失败/重试提示。deadline 兜底（状态未知）仍按 done 处理。
       const failed = status === "failed" || status === "interrupted";
       await relay(failed ? "failed" : "done", latestText);
       stopBotTaskPolling(sessionId);
@@ -1334,19 +1260,11 @@ function startBotTaskPolling(sessionId, client, preSendSerialized = null) {
     }
     state.timer = setTimeout(tick, 1500);
   };
-  // Seed the baseline from the messages that already exist (a follow-up task reuses the same
-  // session): without this the poller would see the previous task's final reply as "already
-  // stable" and emit a stale "done" before the new task produces any output.
   const seedAndRun = async () => {
     try {
       const seed = await client.sessions.getMessages(sessionId);
       lastSerialized = JSON.stringify(seed);
       latestText = extractLatestAssistantText(seed) || "";
-      // 若提交前后消息已经变化，说明本次提交已被后端落库/产出——快任务甚至可能在首个 tick 前就
-      // 跑完。此时把这次 run 标记为已活动，否则紧接着的终态检查会因"没见过活动"而忽略已经是
-      // completed/failed 的状态，让网页内桌宠一直挂到 5 分钟 deadline 才收尾。提交前后无变化
-      //（send 已返回但后台 run 尚未落库）时保持 sawActivity=false，仍守住"不把上一个任务残留的
-      // 终态误判为本次完成"。
       if (preSendSerialized !== null && lastSerialized !== preSendSerialized) {
         sawActivity = true;
       }
@@ -1380,12 +1298,8 @@ async function nameTaskGroup(tabId, task) {
   notifySidePanelStateChanged();
 }
 
-// The backend routes commands to one active member. Membership stays local and
-// visible in Chrome; use the existing bind protocol whenever that member changes.
 async function publishGroupTarget(context) {
   if (!context?.sessionId || !context.tabIds.length || groupAssistantContexts[context.groupId] !== context) return;
-  // A bind cancels the server's pending command on the previous target. Return
-  // the click/open result first, then switch the target to the newly opened tab.
   if (executingSessions.has(context.sessionId)) {
     deferredGroupTargets.set(context.sessionId, context);
     return;
@@ -1405,7 +1319,6 @@ async function syncTabMembership(tabId) {
   const target = tab && groupAssistantContexts[tab.groupId];
   if (old === target) return;
   const affected = new Set([tabId, ...(old?.tabIds || []), ...(target?.tabIds || [])]);
-  // Fence and drain the departing member before it can enter a different task.
   if (old) {
     setControlPaused([tabId], true);
     delete bindings[tabId];
@@ -1459,7 +1372,6 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   queueScopeChange(() => syncTabMembership(tabId)).catch(() => {});
 });
 
-// ===== 来自内容脚本与 popup 的消息 =====
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
@@ -1512,8 +1424,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       await logoutFromBA();
       sendResponse({ success: true });
     } else if (msg.type === "bot:syncState") {
-      // The content script pulls its connection state on load (and when the legacy static indicator
-      // fires), closing the race where the background push arrives before the content script is ready.
       if (sender.tab?.id) await syncBotOverlayForTab(sender.tab.id, sender.tab);
       sendResponse({ success: true });
     } else if (msg.type === "bot:connectCurrentTab") {
@@ -1537,7 +1447,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       sendResponse({ success: true, context });
     } else if (msg.type === "bot:openFullAssistant") {
       if (!sender.tab?.id) throw new Error("无法识别当前页面");
-      // Open in the caller's window synchronously so the content-script click gesture survives.
       const opened = await openSidePanelForGroupTab(sender.tab.id, sender.tab.windowId);
       if (!opened) throw new Error("无法打开侧栏，请点击浏览器工具栏中的 Blade 图标重试");
       sendResponse({ success: true });
@@ -1551,7 +1460,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const sessionId = await ensureBotSessionForTab(tab);
       await nameTaskGroup(tab.id, task);
       const client = await getBotBaClient();
-      // 发送前抓一份消息基线，交给 poller 区分"本次提交已产出/已完成"与"上个任务残留的终态"。
       let preSend = null;
       try { preSend = JSON.stringify(await client.sessions.getMessages(sessionId)); } catch {}
       await runWithControl(tab.id, () => client.chat.send(sessionId, task, {
@@ -1562,8 +1470,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       startBotTaskPolling(sessionId, client, preSend);
       sendResponse({ success: true, sessionId });
     } else if (msg.type === "bot:answerTask") {
-      // Answer a paused AskUserQuestion (confirm/clarify) straight from the in-page bubble: same
-      // session, same askuser_answer resume the side panel uses — no side panel needed (req 9).
       if (!sender.tab?.id) throw new Error("无法识别当前页面");
       const tabId = sender.tab.id;
       await loadGroupAssistantContexts();
@@ -1643,9 +1549,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const tabIds = Object.entries(bindings)
         .filter(([, boundSessionId]) => boundSessionId === sessionId)
         .map(([tabId]) => Number(tabId));
-      // 记下所有受影响 tab（含同组），unbind 后补发未连接的 BOT_CONNECTION_STATE。userUnbind 只发
-      // HIDE_AGENT_INDICATORS/HIDE_STATIC_INDICATOR，不隐藏空闲机器人/面板（同 STOP_AGENT/登出/
-      // 换地址路径），不补发这些页会一直残留"已连接"样子的助手。
       const affectedTabIds = new Set(tabIds);
       for (const tabId of tabIds) {
         const groupId = tabToAssistantGroup[tabId];
@@ -1661,8 +1564,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       sendResponse({ success: true, tabIds });
     } else if (msg.type === "sidepanel:setServerUrl") {
       authRefreshCoordinator.invalidate();
-      // 换服务器地址会清掉 auth 与所有绑定。先记下当前绑定/编组的 tab，清完后给它们补发未鉴权的
-      // BOT_CONNECTION_STATE——否则内容脚本不会自动更新，页面会残留"已连接"样子的助手（同登出路径）。
       const affectedTabIds = await clearServerScopedSessionState();
       await chrome.storage.local.set({ serverUrl: msg.serverUrl });
       await chrome.storage.local.remove(["apiKey", "auth", "authServerUrl"]);
@@ -1674,10 +1575,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   })().catch((error) => {
     sendResponse({ success: false, error: error?.message || String(error) });
   });
-  return true; // 异步 sendResponse
+  return true;
 });
 
-// ===== 以下为沿用 pi-browser-agent 的执行层（CDP + 注入脚本） =====
 
 async function ensureTabGroup(tabId, existingGroupId = undefined, title = "浏览器任务") {
   try {
@@ -1729,6 +1629,5 @@ async function runCommand(cmd) {
   }
 }
 
-// ===== 启动 =====
 
 connect();

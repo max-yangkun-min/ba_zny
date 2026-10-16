@@ -30,8 +30,6 @@ describe("fetchAppDevBoardProject", () => {
   })
 
   it("probes with the read-only path so polling never writes", async () => {
-    // 这个查询在调用方是轮询的。不带 probe 时服务端每次都会解析运行时
-    // （沙盒要确保用户 home，daemon 要往返一次）并对齐容器的工作区。
     apiFetch.mockResolvedValue({ id: 7 })
 
     await fetchAppDevBoardProject("session-1")

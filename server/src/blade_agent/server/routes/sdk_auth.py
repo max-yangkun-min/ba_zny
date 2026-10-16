@@ -264,8 +264,6 @@ def _completion_page(
         state=state, status_value=status_value, code=code, error=error
     )
     payload_json = json.dumps(payload, ensure_ascii=True).replace("<", "\\u003c")
-    # opaque origin（file:// 本地页面）无法定向投递，只能 "*" 发给 opener；
-    # 投递物是一次性 code 而非 PAT，风险评估见 OPAQUE_CLIENT_ORIGIN 注释
     target_origin = "*" if client_origin == OPAQUE_CLIENT_ORIGIN else client_origin
     origin_json = json.dumps(target_origin, ensure_ascii=True).replace("<", "\\u003c")
     title = {
@@ -276,7 +274,6 @@ def _completion_page(
         "success": "此窗口将自动关闭。",
         "denied": "你可以关闭此窗口并返回原页面。",
     }.get(status_value, _ERROR_HINTS.get(error or "", "请返回原页面查看原因并重试。"))
-    # 失败时保留窗口：文案是用户唯一能看到的线索，自动关掉就只剩"连接未完成"四个字。
     auto_close = "window.setTimeout(() => window.close(), 350);" if status_value != "error" else ""
     return _html_response(
         f"""<!doctype html>

@@ -9,7 +9,6 @@ depends_on = None
 
 
 def upgrade() -> None:
-    # SQLite bootstrap creates current metadata before advancing the migration chain.
     if sa.inspect(op.get_bind()).has_table("plugin_configuration"):
         return
     op.create_table(
@@ -27,5 +26,4 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    # 回退镜像保留新表及凭据，避免用户重新填写。
     pass

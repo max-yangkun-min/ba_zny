@@ -16,7 +16,6 @@ import { useSyncExternalStore } from "react"
  * 因为第一次完成通知被清理掉就丢掉结果。
  */
 
-/** 分享页不依赖身份，原实现就跳过 hydrate；这里保持入口差异，只放行连接门控。 */
 const isShareEntry = location.pathname.startsWith("/share/") || location.pathname.startsWith("/anonymous/")
 
 let ready = false
@@ -45,7 +44,6 @@ export function startAppBootstrap(): void {
   started = true
 
   if (isShareEntry) {
-    // 放行门控：带持久 token 的直接访问在改造前就会连一次 socket，行为要一致。
     releaseSocketConnection()
     markReady()
     return
@@ -58,11 +56,7 @@ async function runBootstrap(): Promise<void> {
   try {
     await useAuthStore.getState().hydrateFromCookie()
   } catch {
-    // hydrateFromCookie 内部已经兜住失败（清掉身份、不抛给调用方），这里再兜一次：
-    // 身份确认失败也只能是「没登录」，绝不能变成未处理的 Promise rejection 卡住启动。
   } finally {
-    // 身份已经确定（或确定没有身份）：放行连接门控。门控打开后会按待办需求连接一次，
-    // 不会出现「构造器用旧 token 连一次、认证完成又重连一次」。
     releaseSocketConnection()
     markReady()
   }
@@ -82,7 +76,6 @@ async function runBootstrap(): Promise<void> {
   void useConfigStore.getState().hydratePersistentDefault()
 }
 
-/** 启动是否走完身份这一步。App 只订阅这个状态。 */
 export function useAppReady(): boolean {
   return useSyncExternalStore(subscribe, isReady, isReady)
 }

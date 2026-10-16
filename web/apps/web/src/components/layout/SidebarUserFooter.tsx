@@ -29,8 +29,6 @@ export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterPro
   const displayName = user?.display_name?.trim() || user?.username?.trim() || "未登录"
   const userInitial = displayName.charAt(0).toUpperCase() || "?"
   const isAdmin = Boolean(user?.is_admin)
-  // aria-label 会盖住行内文字，可见的「管理员」徽标自己要进无障碍名称，否则
-  // 屏幕阅读器用户听不出这个账号是管理员。
   const adminSuffix = isAdmin ? "（管理员）" : ""
 
   const avatar = user?.avatar_url ? (
@@ -116,7 +114,6 @@ export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterPro
           </button>
         </PopoverTrigger>
       ) : (
-        // 原型形态：头像 + 名字 + 「⋯」，整行都可点击打开账号菜单。
         <PopoverTrigger asChild>
           <button
             type="button"
@@ -125,17 +122,11 @@ export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterPro
             aria-label={`账号详情：${displayName}${adminSuffix}`}
           >
             {avatar}
-            {/* 名字和徽标同一个 flex 项：名字是 flex-1 的话徽标会被推到行尾贴着
-                「⋯」，读起来就不像在名字旁边了。名字仍 truncate，徽标不参与压缩。 */}
             <span className="flex min-w-0 flex-1 items-center gap-1.5">
               <span className="min-w-0 truncate text-[14px] font-medium text-foreground">
                 {displayName}
               </span>
               {isAdmin ? (
-                // 底色用半透明填充令牌：侧栏底在浅色下跟 --muted/--accent 几乎同值，
-                // 用实色令牌徽标会看不出来，这里用半透明填充保持对比度。
-                // 文字色比 muted-foreground 深一档：10px 小字在填充底上要过 AA，
-                // muted-foreground 实测只有 4.0:1。
                 <span className="shrink-0 rounded-full bg-[hsl(var(--swf-fill-dark))] px-1.5 py-0.5 text-[10px] font-medium leading-none text-secondary-foreground">
                   管理员
                 </span>

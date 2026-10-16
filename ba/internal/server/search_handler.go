@@ -1,7 +1,5 @@
 package server
 
-// SearchHandler exposes the read-side search contract without registering it
-// in the process router. Route ownership is the responsibility of #2221.
 
 import (
 	"context"
@@ -29,9 +27,6 @@ func NewSearchHandler(database *sql.DB, authClient *auth.Client, workspace strin
 	if len(driver) > 0 {
 		dbDriver = driver[0]
 	} else if database != nil {
-		// database/sql does not expose the registered driver name, but the
-		// concrete driver type is stable for the drivers supported by ba. This
-		// keeps the convenience constructor safe for PostgreSQL callers.
 		t := reflect.TypeOf(database.Driver())
 		pkg := ""
 		if t != nil {
@@ -163,15 +158,11 @@ func (h *SearchHandler) searchSessionPayload(ctx context.Context, s sessions.Ses
 		"pinned_at":    formatSearchAPITimePtr(s.PinnedAt), "is_example": s.IsExample,
 		"disable_tools": disableTools, "ba_version": s.BAVersion,
 		"sandbox_version": s.SandboxVersion, "chat_group_id": s.ChatGroupID,
-		// Search is owner-scoped, matching Python's list serializer semantics.
 		"viewer_role": "owner", "enable_thinking": h.readEnableThinking(s.ID),
 	}
 	if payload["workspace_path"] == nil && s.UserID != nil {
 		payload["workspace_path"] = "/root/智能助手工作空间/" + s.ID
 	}
-	// Python's session serializer includes the owner's allocated sandbox port
-	// block when one exists.  Keep the same host/container mapping on Go search
-	// results; an unavailable optional port table should not make search fail.
 	if h.reader != nil && s.UserID != nil {
 		if ports, err := h.reader.UserPorts(ctx, *s.UserID); err == nil && len(ports) > 0 {
 			items := make([]map[string]int, 0, len(ports))

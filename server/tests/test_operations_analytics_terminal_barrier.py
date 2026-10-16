@@ -37,7 +37,6 @@ async def test_owner_keeps_resources_and_batch_until_exact_durable_terminal(
         with engine.runner.db.begin() as conn:
             conn.execute(sa.text("INSERT INTO session_run_waiters VALUES(:sid,:rid,:owner,'waiting')"),
                          {**ticket, "owner": kwargs["run_owner"]})
-        # Wrong-run durable terminal and matching partial terminal prove nothing.
         history = engine.runner.history_path(sid)
         partial_end = {"kind": terminal_kind, "run_id": ticket["rid"], "status": "interrupted", "finish_reason": "interrupted", "reason": "cancelled"}
         history.write_text(json.dumps({"kind": "run_end", "run_id": "different", "status": "completed", "finish_reason": "terminal_tool"}) + "\n" + json.dumps(partial_end))
@@ -70,10 +69,9 @@ async def test_owner_keeps_resources_and_batch_until_exact_durable_terminal(
     assert not getattr(engine._execution_runtime.provider, "stopped", False)
     with engine.runner.db.connect() as conn:
         assert conn.execute(sa.text("SELECT state FROM session_run_waiters")).scalar_one() == "waiting"
-    # The captured submitted result, not later on-disk edits, must be ingested.
     (engine.created_root / "分析结果.yaml").write_text("批次: {}\n整体: {结论: replaced}\n")
     with engine.runner.history_path(ticket["sid"]).open("a") as stream:
-        stream.write("\n")  # Only now is the matching control durable/complete.
+        stream.write("\n")
     pending = list(manager.tasks.values())
     terminal_ready.set()
     assert await asyncio.wait_for(asyncio.gather(*pending), 2) == [True]

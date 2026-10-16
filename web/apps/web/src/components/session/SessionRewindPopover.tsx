@@ -6,16 +6,10 @@ import { useMemo, useRef } from "react"
 
 interface SessionRewindPopoverProps {
   sessionId: string
-  /** Composer rect from the composer menu / double-Esc gesture; null centers the popover. */
   anchorRect: DOMRect | null
   onClose: () => void
 }
 
-/**
- * 会话历史回溯入口：列出可回到的节点（分叉时多条线），点一下就把对话倒回那一步。
- * 用同一个 ["checkpoints", sessionId] 查询键，和内部的 SessionDetail 共用缓存，
- * 只是为了在没有历史时给出空状态文案。
- */
 export function SessionRewindPopover({ sessionId, anchorRect, onClose }: SessionRewindPopoverProps) {
   const contentRef = useRef<HTMLDivElement>(null)
 
@@ -26,8 +20,6 @@ export function SessionRewindPopover({ sessionId, anchorRect, onClose }: Session
 
   const hasHistory = (data?.nodes.length ?? 0) > 0
 
-  // 有输入框位置时贴在输入框上方、左对齐，宽度不小于 320；没有时以视口水平居中、
-  // 底边距视口底部 22% 的点为锚。
   const anchorRef = useMemo(() => {
     const rect = anchorRect ?? new DOMRect(window.innerWidth / 2, window.innerHeight * 0.78, 0, 0)
     return { current: { getBoundingClientRect: () => rect } }
@@ -50,7 +42,6 @@ export function SessionRewindPopover({ sessionId, anchorRect, onClose }: Session
         sideOffset={anchorRect ? 8 : 0}
         style={{ width }}
         onOpenAutoFocus={(event) => {
-          // 与原来一致：打开时聚焦弹层本身，不把焦点落到第一个节点上。
           event.preventDefault()
           contentRef.current?.focus()
         }}

@@ -246,7 +246,6 @@ def test_prompt_assembly_matches_stage7_golden(
         "solution:app-ui",
         "child-agent:skill-layer",
     ]
-    # 用户偏好改成运行期加载的 Context，不再进系统提示词。
     assert "Golden user profile." not in result.system_prompt
 
 
@@ -277,7 +276,6 @@ async def test_stage7_agents_changes_do_not_change_main_or_child_system_prompt()
             services=ContextServices(sandbox_agents_md=second_agents),
         )
         assert first.system_prompt == second.system_prompt
-        # 差异只落在 Context 里，系统提示词一个字节都不动。
         assert "first AGENTS body" in _context_content(first, "sandbox-description")
         assert "second AGENTS body" in _context_content(second, "sandbox-description")
 
@@ -301,7 +299,6 @@ async def test_stage5_moves_original_dynamic_text_into_contexts() -> None:
     skill_content = contexts["skill-catalog"].value.content
     assert isinstance(skill_content, str)
     assert '<skill id="golden-skill"' in skill_content
-    # 拆分后每段动态文本各归一个原子，不再挤在同一个 Context 里。
     for name, marker in (
         ("platform-network-reach", "<network-reach>"),
         ("runtime-web-capabilities", "<web-capabilities>"),
@@ -511,14 +508,10 @@ def test_all_registered_sections_render_from_assemble_context_only() -> None:
     rendered = [section.render(context) for section in sections]
 
     assert registry.frozen is True
-    # 旧模板 Section 已退役；用户偏好由运行期 Context 加载。
     assert len(sections) == 9
     assert len(rendered) == 9
     assert all(getattr(section.render, "__closure__", None) is None for section in sections)
     context_names = [item.name for item in registry.contexts()]
-    # 前四个是历史身份的墓碑：老会话据此撤回旧快照，新会话下它们恒为
-    # Absent、不产生任何条目。前三个是拆分前的混合快照，最后一个是聊天项目
-    # 改名分组之前的名字。见 builtin/retired_contexts.py。
     assert context_names[:4] == [
         "agent-instructions",
         "runtime-context",
@@ -554,9 +547,6 @@ def test_all_registered_sections_render_from_assemble_context_only() -> None:
         "skill-recommendations",
         "user-profile",
     ]
-    # 变化速度分组不变量：慢(100s) < 中(300s) < 快(500s)；用户偏好整轮运行固定，
-    # 单独放在 1400 号段。
-    # 新增原子选错号段会让稳定内容跟着快变化的一起挪位置，前缀缓存失效。
     bands = [
         item.order // 100
         for item in registry.contexts()[4:]

@@ -172,7 +172,6 @@ func TestInBandProviderRetryDiscardsAbandonedTools(t *testing.T) {
 				var message llm.Message
 				_ = json.Unmarshal(entry.Message, &message)
 				if message.Role == "tool" {
-					// Existing history pairing explicitly records non-execution.
 					var paired map[string]any
 					_ = json.Unmarshal(entry.Message, &paired)
 					if recovered || !message.Error || message.Content != "模型响应已中断，此工具未执行" || paired["tool_call_id"] != fmt.Sprintf("partial-call-%d", tc.wantCalls) {

@@ -4,7 +4,6 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>Blade AI</title>
-    <!-- 断网部署环境，不引用任何外部资源 -->
     <style>
       * { box-sizing: border-box; }
       body {
@@ -20,7 +19,7 @@
       button {
         display: block;
         width: 100%;
-        /* 44px 是可靠点按的下限，手机上别再小 */
+
         min-height: 48px;
         margin-bottom: 10px;
         padding: 12px 14px;
@@ -39,7 +38,7 @@
         min-width: 0;
         min-height: 48px;
         padding: 12px 14px;
-        /* 16px 以下 iOS 聚焦会自动放大页面 */
+
         font-size: 16px;
         color: #e5e5e5;
         background: #17171a;
@@ -66,7 +65,6 @@
     </div>
 
     <script>
-      // 第一项是默认线：没选过时倒计时自动进入它
       var PRESETS = [
         { name: "Day", url: "https://day.bladeai.com.cn:8020" },
         { name: "Beta", url: "http://beta.bladeai.com.cn:8020" },
@@ -75,7 +73,6 @@
       var LEGACY_DEFAULT_URL = "http://a.bladeai.com.cn:8020"
       var AUTO_JUMP_MS = 2000
 
-      // 原生摇一摇回到本页时带上 ?pick=1，此时不自动跳转，等用户选。
       var forcePick = location.search.indexOf("pick=1") >= 0
       var timer = null
 
@@ -94,7 +91,6 @@
           try {
             localStorage.setItem(STORAGE_KEY, target)
           } catch (e) {
-            // 隐私模式等场景下写不了，不影响本次跳转
           }
         }
         location.replace(target)
@@ -122,21 +118,17 @@
       } catch (e) {
         saved = null
       }
-      // 旧版会把“自动进入 Alpha”也当成用户选择持久化，导致升级后永远压过新默认值。
-      // 只迁移这一条已下线的旧默认地址，Beta 与用户自定义地址继续保留。
       if (saved === LEGACY_DEFAULT_URL) {
         saved = null
         try {
           localStorage.removeItem(STORAGE_KEY)
         } catch (e) {
-          // 隐私模式等场景下删不了，不影响本次按新默认地址进入
         }
       }
       if (saved) {
         customEl.value = saved
       }
 
-      // 没选过时也自动进默认线，别让每次装完都先答一道选择题
       var target = saved || PRESETS[0].url
       if (target && !forcePick) {
         var remain = AUTO_JUMP_MS
@@ -149,13 +141,11 @@
           remain -= 200
           if (remain <= 0) {
             clearInterval(timer)
-            // 没有显式选择时不保存默认线，让未来版本仍能切换默认地址。
             go(target, Boolean(saved))
             return
           }
           render()
         }, 200)
-        // 碰一下页面就取消自动跳转，避免想改环境却来不及点
         document.addEventListener("touchstart", function () {
           if (!timer) return
           clearInterval(timer)

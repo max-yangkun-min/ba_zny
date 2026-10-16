@@ -97,7 +97,6 @@ describe("message list block planning", () => {
       "context_group",
       "message",
     ])
-    // key 取组内第一条：流式时这一组会边到边变长，key 变了会把用户展开的面板收回去。
     expect(renderBlocks[0].key).toBe("context-1")
 
     // 流式中途每一步都必须是同一种块、同一个 key。类型或 key 变了 React 会重挂
@@ -306,7 +305,6 @@ describe("message list block planning", () => {
     const renderBlocks = blocks([
       message("user", "user-1"),
       message("assistant", "assistant-1"),
-      // 同一发言后被压缩卡切开的第二个回复块不应再指向 user-1
       message("assistant", "compact-1", "压缩", {
         kind: "compaction",
         compaction: { compaction_id: "compact-1" },
@@ -323,7 +321,6 @@ describe("message list block planning", () => {
       userEntryId: null,
     })
 
-    // 流式 pending 占位块也要指向刚发出的用户发言
     const withPending = blocks([message("user", "user-2")], true)
     expect(withPending.at(-1)).toMatchObject({
       type: "assistant_turn",
@@ -394,7 +391,6 @@ describe("15% active turn semantics", () => {
   })
 
   it("跟随流式滚动的小幅抖动不会让高亮项来回跳", () => {
-    // 停在底部时同一帧内 turn.top 会被推下去再拉回来，两个候选距离本就接近。
     const frames = [
       [
         { turnId: "turn-1", top: 120, bottom: 900 },
@@ -420,8 +416,6 @@ describe("15% active turn semantics", () => {
   })
 
   it("视口里没有任何 turn 时保持当前高亮，不回落到最后一轮", () => {
-    // 用户停在某条发言上时，流式布局抖动会让边界上的 turn 隔帧从候选集消失，
-    // 此时不能弹到 fallback（最后一轮），否则导航条两条来回闪。
     expect(
       selectActiveTurnAtViewportPosition({
         visibleTurns: [],
@@ -432,7 +426,6 @@ describe("15% active turn semantics", () => {
       }),
     ).toBe("turn-3")
 
-    // 相交集合非空但全部在视口外（测量时机差）同样保持当前高亮。
     expect(
       selectActiveTurnAtViewportPosition({
         visibleTurns: [{ turnId: "turn-3", top: 1200, bottom: 1800 }],
@@ -443,7 +436,6 @@ describe("15% active turn semantics", () => {
       }),
     ).toBe("turn-3")
 
-    // 从未高亮过（currentTurnId 为 null）才用 fallback。
     expect(
       selectActiveTurnAtViewportPosition({
         visibleTurns: [],
@@ -456,8 +448,6 @@ describe("15% active turn semantics", () => {
   })
 
   it("滚到底部时无条件高亮最后一轮，即使上一轮更贴近 15% 线", () => {
-    // 最后一轮很短时它的顶部在视口下半，上一轮顶部离 15% 线更近；
-    // 按距离规则会错选倒数第二条，atBottom 直通规则要压过它和迟滞保护。
     expect(
       selectActiveTurnAtViewportPosition({
         visibleTurns: [
@@ -472,7 +462,6 @@ describe("15% active turn semantics", () => {
       }),
     ).toBe("turn-2")
 
-    // 未到底时行为不变，仍按距离 + 迟滞选择。
     expect(
       selectActiveTurnAtViewportPosition({
         visibleTurns: [

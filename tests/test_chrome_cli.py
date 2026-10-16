@@ -18,10 +18,7 @@ from blade_agent.host.sandbox._docker_helpers import default_chrome_cli_script_p
 CHROME_CLI = default_chrome_cli_script_path()
 
 
-
-
 def test_chrome_cli_help_needs_no_playwright() -> None:
-    # help 是快路径：不 import playwright（后端开发机可能没装），必须秒回
     result = subprocess.run(
         [sys.executable, str(CHROME_CLI), "help"],
         capture_output=True,
@@ -82,15 +79,13 @@ def test_chrome_cli_daemon_socket_is_per_session() -> None:
     sock_none = _run_snippet("print(m.SOCK_PATH)", None)
     assert sock_a != sock_b
     assert "2026-0715-aaaa" in sock_a
-    assert sock_none == "/tmp/blade-chrome-cli.sock"  # 无会话环境退化为旧路径
+    assert sock_none == "/tmp/blade-chrome-cli.sock"
 
 
 def test_chrome_cli_session_query_escapes() -> None:
     """session 查询串转义特殊字符（会话号进 URL query）。"""
     out = _run_snippet("print(m._session_query())", "s p/ace&x")
     assert out == "?session=s%20p%2Face%26x"
-
-
 
 
 def test_chrome_cli_mark_creation_lease_fails_loud_on_error() -> None:
@@ -136,12 +131,9 @@ def test_chrome_cli_warm_browser_surfaces_browserd_health_error_reason() -> None
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
-            # browserd 的 writeData()（browserd/tabs.go）永远把响应包一层
-            # {"data": ...}，这里照实模拟这个信封，不能简化成扁平结构，
-            # 否则测试跟真实响应形状对不上。
             self.wfile.write(_json.dumps({"data": {"alive": False, "error": reason_text}}).encode())
 
-        def log_message(self, *args: object) -> None:  # 静音，别污染 pytest 输出
+        def log_message(self, *args: object) -> None:
             pass
 
     server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
@@ -151,8 +143,6 @@ def test_chrome_cli_warm_browser_surfaces_browserd_health_error_reason() -> None
     try:
         out = _run_snippet(
             "\n"
-            # 50 次轮询 * 0.1s 的重试间隔跟本测试要验证的行为无关，patch 掉
-            # 让测试不用真等 5 秒。
             "import time as _t; _t.sleep = lambda *_: None\n"
             "ok, reason = m.warm_browser('http://127.0.0.1:1')\n"
             "print(repr((ok, reason)))\n",
@@ -266,7 +256,7 @@ def test_chrome_cli_browser_for_clears_stale_browser_cdp_session_on_reconnect() 
         "s = m.Session()\n"
         "s._pw = FakePw()\n"
         "s.browser_for('cdp-A')\n"
-        "m._browser_cdp = 'fake-cached-session'\n"  # 模拟 _all_target_infos 已经缓存过一次
+        "m._browser_cdp = 'fake-cached-session'\n"
         "s.browser_for('cdp-B')\n"
         "print('module_browser_cdp=', m._browser_cdp)\n",
         "test-sess",
@@ -443,7 +433,6 @@ def test_chrome_cli_record_path_is_absolute_and_bypasses_daemon() -> None:
     src = Path(CHROME_CLI).read_text()
     assert "os.path.abspath(raw)" in src
     assert "/record/start" in src
-    # record 在 daemon_request_with_retry 之前分流
     assert src.index('if verb == "record":') < src.index("resp = daemon_request_with_retry(")
 
 
@@ -504,9 +493,6 @@ def test_chrome_cli_new_tab_activates_before_navigating() -> None:
     src = Path(CHROME_CLI).read_text()
     branch = src[src.index('elif verb == "new":') :]
     branch = branch[: branch.index('elif verb == "close":')]
-    # 认领已经挪进候选循环里按 claim_tab(cid) 逐个尝试（见并发多会话认领竞态的
-    # 修复），不再是循环结束后单独一行 claim_tab(new_id)，但"认领要排在前置之前"
-    # 这个不变量不变。
     assert branch.index("claim_tab(cid)") < branch.index("activate_tab_id(new_id)"), (
         "前置要排在登记归属之后，否则录制跟过来时标签还无主"
     )
@@ -831,8 +817,6 @@ def test_chrome_cli_chrome_paths_match_browserd() -> None:
         Path(__file__).parents[1] / "browserd" / "browser.go"
     ).read_text(encoding="utf-8")
 
-    # browserd 用 filepath.Join("chromium_headless_shell-*", "chrome-linux", ...) 拼，
-    # chrome CLI 用完整 glob 字符串，比不了字面量，改成比"目录段 + 文件名"这组元组。
     browserd_layouts = set(
         re.findall(
             r'filepath\.Join\(playwrightRoot, "([^"]+)", "([^"]+)", "([^"]+)"\)',
@@ -921,8 +905,6 @@ def test_chrome_cli_focus_skips_activation_during_takeover() -> None:
         "session_human_active() 检查必须排在 activate_tab_id 调用之前，"
         "不能等前置这个副作用发生了才检查"
     )
-
-
 
 
 def test_chrome_cli_contenteditable_fill_and_type_keep_human_typing_semantics() -> None:
@@ -1068,7 +1050,6 @@ def test_chrome_cli_html_serializes_shadow_dom() -> None:
     assert "shadowrootmode" in source
     assert "node.shadowRoot" in source
     assert "e => e.outerHTML" not in source
-    # <template> 的子节点挂在 content 上，漏了它会比 outerHTML 少输出内容。
     assert "node.content.childNodes" in source
 
 
@@ -1083,9 +1064,7 @@ def test_chrome_cli_select_shim_skips_multiple_select() -> None:
     assert CHROME_CLI is not None
     source = CHROME_CLI.read_text(encoding="utf-8")
     assert "select.multiple" in source
-    # openFor 本身要挡：防御性兜底，即便调用方漏判也不接管多选。
     assert "select.disabled || select.multiple" in source
-    # 两个全局监听入口都要挡，缺一个多选下拉还是会被半路接管。
     assert "if (select.multiple) return" in source
     assert "!active.multiple" in source
 
@@ -1125,12 +1104,12 @@ def test_chrome_cli_select_not_idempotent() -> None:
     source = CHROME_CLI.read_text(encoding="utf-8")
     verbs_block = source.split("\nVERBS = {", 1)[1].split("}", 1)[0]
     verbs = {v.strip(' "\n') for v in verbs_block.split(",") if v.strip(' "\n')}
-    assert "select" in verbs  # 动词本身还在，只是不该被自动重试
+    assert "select" in verbs
 
     idempotent_block = source.split("IDEMPOTENT_VERBS = {", 1)[1].split("}", 1)[0]
     idempotent_verbs = {v.strip(' "\n') for v in idempotent_block.split(",") if v.strip(' "\n')}
     assert "select" not in idempotent_verbs
-    assert "click" not in idempotent_verbs  # 对照：click 一直就不在里面
+    assert "click" not in idempotent_verbs
 
 
 def test_chrome_cli_select_snapshots_tabs_for_new_tab_detection() -> None:
@@ -1146,10 +1125,6 @@ def test_chrome_cli_select_snapshots_tabs_for_new_tab_detection() -> None:
     assert 'check_outcome(p, "select", before, pages_before, before_url, before_fp)' in branch
 
 
-
-
-
-
 def test_chrome_cli_history_navigation_does_not_depend_on_navigation_events() -> None:
     """历史前进后退不能依赖任何导航事件，且三种走法各等各的。
 
@@ -1160,35 +1135,18 @@ def test_chrome_cli_history_navigation_does_not_depend_on_navigation_events() ->
     """
     assert CHROME_CLI is not None
     text = CHROME_CLI.read_text(encoding="utf-8")
-    # 截到下一个动词分支为止，不要按固定长度切——加几行注释就会把断言切没
     segment = text.split('elif verb in ("back", "forward")')[1].split('elif verb == "close"')[0]
-    # 导航调用只接住"等事件超时"：事件不来是常态，不是失败。页面关闭、CDP 断开、
-    # 协议错误必须原样抛出——一并吞掉就会走进地址轮询、以"导航没落地"结案，真实
-    # 故障被盖掉，Session.run 那层也拿不到可诊断的原因
     probe = segment.split("no_history = go(")[1][:200]
     assert "except PlaywrightTimeoutError:" in probe
     assert "except Exception:" not in probe
-    # 判据是地址，不是返回值也不是事件
     assert "now == before_url" in segment
-    # 探测窗口只用来分辨"事件来不来"，不能拿它当等待上限
     assert "_HISTORY_PROBE_MS" in segment
-    # 探测超时（可能是 bfcache，也可能是慢导航）时，上限是调用方的 timeout
     assert "started + timeout_ms" in segment
-    # 没有可回退的历史时立即返回，不拿 timeout 干等
     assert "no_history" in segment and "deadline = started" in segment
-    # 等满了还没落地必须报失败：那是"导航发出去了但没到"，跟"没有历史"是两回事，
-    # 共用那句提示会让调用方以为已经到头、就此收手，而页面之后还会在它背后换掉
     assert "raise ChromeError(" in segment
-    # 轮询地址不能经过页面自身：导航卡住时 page.evaluate 会阻塞到它落地，
-    # deadline 插不进去，--timeout 形同虚设（实测挂 30 秒就等满 30 秒）
     assert "_all_target_infos(browser)" in segment
-    # 连"解析不出 target id"那条退路也不能碰页面自身（同 URL 的标签页会被
-    # resolve_page_ids 故意跳过，这条路真会走到）：退到本地缓存的 page.url，
-    # 不能退到 _live_url——那是页面自身的 CDP 往返，一样会被卡住的导航阻塞
     assert "_live_url(" not in segment
     assert "return p.url" in segment
-    # 轮询期间标签页没了要立刻报出来：跟"这一拍没读到"必须分开，当成"地址没变"
-    # 会一路等到 timeout 再以"导航没落地"结案，同样是把故障盖掉
     assert "_TARGET_GONE" in segment
 
 

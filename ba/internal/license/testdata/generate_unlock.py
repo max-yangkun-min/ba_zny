@@ -25,9 +25,8 @@ for name, payload, valid in [
     ("string-exp", {"exp": "4102444800"}, False),
 ]:
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    # Transport whitespace/escaped unicode are deliberately not canonical.
     transport = json.dumps(payload, indent=2, ensure_ascii=True)
-    signature = key.sign_deterministic(canonical.encode())  # SHA1, raw r||s
+    signature = key.sign_deterministic(canonical.encode())
     cases.append(dict(name=name, payload=transport, canonical=canonical,
                       token=f"bdlu2.{b64(transport.encode())}.{b64(signature)}", valid=valid))
 Path(__file__).with_name("unlock.json").write_text(json.dumps(

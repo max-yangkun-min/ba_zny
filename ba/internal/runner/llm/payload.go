@@ -63,8 +63,6 @@ func (c *Client) observeAttempt(ctx context.Context, req Request, captured attem
 	} else {
 		record.StreamDurationMS = message.StreamDurationMS
 	}
-	// A completed provider attempt is observable even after caller cancellation.
-	// The bounded, single delivery carries no run credential from its context.
 	reportCtx, cancel := context.WithTimeout(context.Background(), payloadReportTimeout)
 	defer cancel()
 	if reportErr := c.Observe(reportCtx, record); reportErr != nil {
@@ -107,7 +105,6 @@ func safePayloadError(req Request, err error) string {
 			}
 		}
 	}
-	// Error metadata is bounded; the request body stays in its separate file.
 	if len(clean) > 4096 {
 		runes := []rune(clean)
 		if len(runes) > 4096 {

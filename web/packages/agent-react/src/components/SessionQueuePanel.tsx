@@ -63,7 +63,6 @@ export interface SessionQueuePanelProps {
   mergesWithInputBelow?: boolean
 }
 
-/** 队列卡片相对输入框两侧各缩进多少。 */
 const QUEUE_INSET_CLASS = "mx-3"
 
 /**
@@ -84,12 +83,6 @@ export function isQueuePanelVisible(
   return snapshot.items.length > 0 || snapshot.paused || Boolean(notice) || editing
 }
 
-/**
- * 调用方不传宽度时的兜底：跟 SDK 输入框的 max-w-[748px] 对齐。
- *
- * 这里只兜底 SDK 场景；内置 Web 会把自己输入框的宽度显式传进来（默认
- * max-w-3xl、软件工厂 max-w-[748px]!），这样两种布局都不会错位。
- */
 const DEFAULT_CONTENT_WIDTH_CLASS = "max-w-[748px]"
 
 const ICON_BUTTON =
@@ -132,41 +125,26 @@ export function SessionQueuePanel({
   // 拖动的来源用 ref 存一份：落点判定不能依赖「dragstart 的 setState 已经重渲染过」，
   // 同一个任务里连着发 dragstart/drop（真实浏览器里也够快）时 state 还是旧值。
   const draggingRef = useRef<string | null>(null)
-  // 落点同理：松手时判定插到哪里，不能依赖 dragover 的 setState 已经重渲染过。
   const dropRef = useRef<{ id: string; edge: "before" | "after" } | null>(null)
   const requeuePending = useRef(false)
   const [requeueing, setRequeueing] = useState(false)
 
   const adjacency = useContext(QueuePanelAdjacencyContext)
-  // 显式传的值优先，其次看 context，都没有时按"紧贴"处理（与改动前一致）。
   const mergesWithInputBelow = mergesWithInputBelowProp ?? adjacency ?? true
   const items = snapshot.items
   const visible = isQueuePanelVisible(snapshot, notice, Boolean(editing))
-  // 回调走 ref：宿主若传内联箭头，每次渲染都是新引用，直接放进依赖数组会让
-  // 这个 effect 每帧先跑清理（上报 false）再跑主体（上报 true）。宿主把状态
-  // 存在 React state 里，逐帧 false→true 就是输入框上两角一闪一闪。
-  // 上报本身只跟 visible 有关，回调取最新的即可。
   const onVisibleChangeRef = useRef(onVisibleChange)
   onVisibleChangeRef.current = onVisibleChange
-  // 上报要在 early return 之前，否则"从显示变为不显示"这一步永远发不出去，
-  // 宿主会一直以为面板还在占位。
-  //
-  // 用 layout 时机而不是 passive：本轮渲染里面板已经按新状态显示出（或收起）了，
-  // 而宿主拿到的还是上一次的 `mergesWithPanelAbove`。被动 effect 在 paint 之后
-  // 才跑，那次提交会先带着旧圆角画一帧，接缝处闪一下；layout 效果在同一提交、
-  // paint 之前把新值同步给宿主，宿主紧接着重渲染，用户看不到中间态。
   useLayoutEffect(() => {
     onVisibleChangeRef.current?.(visible)
     return () => onVisibleChangeRef.current?.(false)
   }, [visible])
-  // 空队列不占位；暂停态与冲突提示即使没有条目也要让用户看见。
   if (!visible) return null
 
   const pendingIds = items.filter(canEditQueuedMessage).map((item) => item.id)
   const collapsible = items.length > 3
   const visibleItems = collapsible && collapsed ? items.slice(0, 1) : items
   const pauseLabel = queuePauseReasonLabel(snapshot.pause_reason) ?? "已暂停"
-  // 编辑器只在"这条还是当初那条"时保持打开。
   const activeEdit =
     editing &&
     (() => {
@@ -205,24 +183,14 @@ export function SessionQueuePanel({
     if (from < 0 || to < 0) return
     const next = [...pendingIds]
     next.splice(from, 1)
-    // 落点在上半还是下半，决定插到这一条前面还是后面——跟那条深色分隔线说的是同一件事。
     const target = next.indexOf(targetId)
     next.splice(edge === "after" ? target + 1 : target, 0, sourceId)
     onReorder(next)
   }
 
   return (
-    // 外层左右留白必须跟输入框一致：两边各自 mx-auto 居中，padding 不同的话
-    // 即使 max-width 相同也会整体错开，看起来就是"没对齐"。
-    // 用变量而不是写死 px：SDK 输入框用 --blade-chat-gutter（默认 1rem，
-    // 容器查询下还会变），内置 Web 输入框外层是 px-5（20px）；调用方按
-    // .blade-chat-queue 覆盖 --blade-chat-queue-gutter 即可对齐，两边共用
-    // 同一套机制。
     <section part="queue" className={cn("blade-chat-queue shrink-0 pt-2", rootClassName)} aria-label="待执行消息">
       <div className={cn("mx-auto", contentWidthClassName)}>
-        {/* 常驻的标题行去掉了：队列本身就是输入框后面那一层卡片，摆一行「待执行 · N
-            拖动左侧手柄调整顺序」只是噪声。只有暂停与折叠这两件事需要落点时，才
-            留一条极简的行。 */}
         {snapshot.paused || collapsible ? (
         <div className="flex items-center gap-2 px-0.5 text-[11px] text-[hsl(var(--muted-foreground))]">
           <span className="font-medium">待执行 · {items.length}</span>
@@ -289,10 +257,6 @@ export function SessionQueuePanel({
             </div>
           </div>
         )}
-        {/* 几条待执行消息在**同一个**框里，行间不加分隔线（只靠行距分开）；框比输入框
-            窄一圈，整块露在输入框上方、不被输入框压住。上两角跟输入框的 22px 对齐；
-            下两角只有在紧贴输入框时才切平（拼成一条完整轮廓），中间夹着别的内容时
-            也圆起来。 */}
         <ul
           className={cn(
             QUEUE_INSET_CLASS,
@@ -306,7 +270,6 @@ export function SessionQueuePanel({
             const busy = pendingItemId === item.id
             const isEditing = activeEdit?.id === item.id
             const pendingIndex = pendingIds.indexOf(item.id)
-            // 「待执行」是默认态，每行都写一遍等于没写；只有推进中/异常才值得占位。
             const statusLabel = item.status === "pending" ? null : queuedMessageStatusLabel(item.status)
             const deliverable = canDeliver && canDeliverQueuedMessage(item)
             return (
@@ -316,8 +279,6 @@ export function SessionQueuePanel({
                 onDragStart={(event) => {
                   draggingRef.current = item.id
                   setDraggingId(item.id)
-                  // 拖影只取正文那一行：整行当拖影会把 hover 出来的操作按钮一起带走，
-                  // 落到插入线旁边很难看。
                   const text = event.currentTarget.querySelector("[data-queue-text]")
                   if (text && event.dataTransfer) {
                     const rect = text.getBoundingClientRect()
@@ -338,8 +299,6 @@ export function SessionQueuePanel({
                   if (!pending) return
                   event.preventDefault()
                   if (!draggingRef.current || draggingRef.current === item.id) return
-                  // 落点在上半就插到这一条前面，下半就插到后面：深色分隔线画在同一边，
-                  // 用户不用猜松手会发生什么。
                   const rect = event.currentTarget.getBoundingClientRect()
                   const edge = event.clientY > rect.top + rect.height / 2 ? "after" : "before"
                   dropRef.current = { id: item.id, edge }
@@ -396,12 +355,9 @@ export function SessionQueuePanel({
                   </div>
                 ) : (
                   <>
-                    {/* 落点：深色横线画在要被插入的那一侧，松手就插到这里。 */}
                     {dropAt?.id === item.id ? (
                       <span
                         aria-hidden="true"
-                        // 跟左右分栏的把手用同一个颜色（app.css 的 .resize-line::after）：
-                        // 默认是 foreground/55% 的软黑，容器可以覆盖 --resize-line-hover。
                         style={{ background: "var(--resize-line-hover, hsl(var(--foreground) / 0.55))" }}
                         className={cn(
                           "pointer-events-none absolute inset-x-1 h-[2px] rounded-full",
@@ -409,8 +365,6 @@ export function SessionQueuePanel({
                         )}
                       />
                     ) : null}
-                    {/* 三条横向的拖动手柄：整行都能拖，它把「可拖动」这件事说出来；
-                        键盘上 Alt+↑/↓ 也能调，去掉上下箭头按钮不等于键盘没法改顺序。 */}
                     <button
                       type="button"
                       disabled={!pending || busy}
@@ -420,8 +374,6 @@ export function SessionQueuePanel({
                         if (!event.altKey) return
                         if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return
                         event.preventDefault()
-                        // 到头了就不发请求：老的上/下箭头在这些位置是禁用的，键盘
-                        // 路径保持同一个边界，别把「点了没用」换成「请求必然失败」。
                         const delta = event.key === "ArrowUp" ? -1 : 1
                         if (pendingIndex < 0) return
                         if (delta < 0 && pendingIndex === 0) return

@@ -1,6 +1,3 @@
-// 观察层：截图 / 操作意图 / 页面结构读取（accessibility tree 桥接）。
-// 拆分自 background.js（见 docs/specs/260710-browser-control-optimization/background-refactor-plan.md）。
-// 需求 6（语义引擎桥接）与需求 1（截图坐标元数据）的落点。
 import { sleep } from "./util.js";
 import { attachDebugger, cdp } from "./cdp.js";
 import {
@@ -13,7 +10,6 @@ import {
 } from "./indicators.js";
 import { getViewportMetrics, computeDisplayedSize } from "./geometry.js";
 
-/** base64 → Blob（不经过受 extension CSP 限制的 data: URL fetch）。 */
 function base64ToBlob(data, mime) {
   const binary = atob(data);
   const bytes = new Uint8Array(binary.length);
@@ -23,7 +19,6 @@ function base64ToBlob(data, mime) {
   return new Blob([bytes], { type: mime });
 }
 
-/** Blob → base64（分块避免超长字符串栈溢出）。 */
 async function blobToBase64(blob) {
   const bytes = new Uint8Array(await blob.arrayBuffer());
   let binary = "";
@@ -34,16 +29,10 @@ async function blobToBase64(blob) {
   return btoa(binary);
 }
 
-/**
- * 把 CDP 物理像素截图重采样到 displayed 尺寸（viewport CSS 空间、最长边 ≤ 1280）。
- * 消除"物理→viewport"与"host 1280 二次缩放"两段叠加，使坐标换算确定性。
- * 返回 { data, width, height }；无需缩放时（尺寸已一致）原样返回。
- */
 async function resampleToDisplayed(data, format, displayed) {
   const mime = format === "jpeg" ? "image/jpeg" : "image/png";
   const bitmap = await createImageBitmap(await base64ToBlob(data, mime));
   try {
-    // viewport 尺寸未知时无法算 displayed，退回物理尺寸（不缩放），保证返回图与上报尺寸一致。
     if (!(displayed.width > 0) || !(displayed.height > 0)) {
       return { data, width: bitmap.width, height: bitmap.height };
     }
@@ -79,8 +68,6 @@ export async function executeScreenshot(tabId, args = {}) {
     const dpr = Number(viewportMetrics.device_pixel_ratio || 1) || 1;
     const viewportWidth = Number(viewportMetrics.viewport_width || viewportMetrics.visual_viewport_width || 0) || 0;
     const viewportHeight = Number(viewportMetrics.viewport_height || viewportMetrics.visual_viewport_height || 0) || 0;
-    // displayed = 模型将看到的图：viewport CSS 空间、最长边 ≤ 1280。
-    // 扩展侧一次性重采样到此尺寸，host 不再二次缩放，CLI 用 displayed 尺寸确定性换算。
     const displayed = computeDisplayedSize(viewportWidth, viewportHeight, 1280);
     const resampled = await resampleToDisplayed(result.data, format, displayed);
     return {
@@ -97,7 +84,6 @@ export async function executeScreenshot(tabId, args = {}) {
       coordinate_space: "viewport_css_pixel",
     };
   } finally {
-    // 截图失败也要恢复视觉指示和停止按钮
     if (includeControlUi) await showAfterToolUse(tabId);
     else await showControlLayer(tabId);
   }

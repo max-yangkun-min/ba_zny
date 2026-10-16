@@ -44,13 +44,10 @@ def test_enumerate_template_slots_paragraph_and_table():
     from docx import Document
 
     doc = Document()
-    # 段落 1：投标人 + 下划线 slot
     p1 = doc.add_paragraph()
     p1.add_run("投标人：")
     p1.add_run("________").underline = True
-    # 段落 2：纯文本，无 slot
     doc.add_paragraph("我方已仔细研究了...")
-    # 表格：注册地址 → 空 cell
     table = doc.add_table(rows=1, cols=4)
     cells = table.rows[0].cells
     cells[0].text = "注册地址"
@@ -60,11 +57,8 @@ def test_enumerate_template_slots_paragraph_and_table():
 
     slots = enumerate_template_slots(doc)
     slot_ids = [s["slot_id"] for s in slots]
-    # 段落 1 有一个 slot
     assert any(s.startswith("p0.r") for s in slot_ids), slot_ids
-    # 表格 0 有空 cell
     assert any(s.startswith("t0.r0.c") for s in slot_ids), slot_ids
-    # 每个 slot 都有 context
     for s in slots:
         assert s.get("context"), s
 
@@ -89,9 +83,8 @@ def test_extract_reference_structure_groups_by_section():
     doc = Document()
     doc.add_paragraph("封面信息")
     doc.add_paragraph("投标人：福建省一米建设发展有限公司")
-    doc.add_paragraph("法定代表人资格证明书")  # → section pivot
+    doc.add_paragraph("法定代表人资格证明书")
     doc.add_paragraph("姓名：黄照兵")
-    # 表格落在最新 section
     table = doc.add_table(rows=1, cols=2)
     table.rows[0].cells[0].text = "身份证号码"
     table.rows[0].cells[1].text = "340824198603246413"
@@ -100,7 +93,6 @@ def test_extract_reference_structure_groups_by_section():
     section_names = [s["name"] for s in structure["sections"]]
     assert "封面" in section_names
     assert "法定代表人资格证明书" in section_names
-    # 黄照兵 在 法定代表人资格证明书 section
     legal = [s for s in structure["sections"] if s["name"] == "法定代表人资格证明书"][0]
     assert any("黄照兵" in p for p in legal["paragraphs"])
     assert legal["tables"]
@@ -211,9 +203,9 @@ def test_apply_fill_plan_invalid_slot_reports_failure():
 
     plan = {
         "entries": [
-            {"slot_id": "p99.r99", "value": "X"},  # 不存在的段落
-            {"slot_id": "t99.r0.c0", "value": "Y"},  # 不存在的表格
-            {"slot_id": "garbage", "value": "Z"},  # 解析失败
+            {"slot_id": "p99.r99", "value": "X"},
+            {"slot_id": "t99.r0.c0", "value": "Y"},
+            {"slot_id": "garbage", "value": "Z"},
         ]
     }
     result = apply_fill_plan(doc, plan)
@@ -228,7 +220,7 @@ def test_apply_fill_plan_skips_empty_value():
     p = doc.add_paragraph()
     p.add_run("投标人：")
     p.add_run("________").underline = True
-    plan = {"entries": [{"slot_id": "p0.r1", "value": ""}]}  # 空值
+    plan = {"entries": [{"slot_id": "p0.r1", "value": ""}]}
     result = apply_fill_plan(doc, plan)
     assert result["filled_count"] == 0, result
 
@@ -253,7 +245,6 @@ def test_make_fill_plan_task_writes_task_and_prompt():
     assert manifest["status"] == "ready", manifest
     assert manifest["template_slot_count"] >= 1
     assert "fork_batch" in manifest
-    # task json 落盘且含 template_slots / references
     import json as _json
 
     task = _json.loads(Path(manifest["task_file"]).read_text(encoding="utf-8"))
@@ -278,7 +269,6 @@ def test_make_fill_plan_task_includes_image_insights():
     p.add_run("________").underline = True
     tpl_doc.save(str(template))
 
-    # mock 图片识别结果落盘到 workspace/图片识别/*.md
     insights_dir = ws / "图片识别"
     insights_dir.mkdir(parents=True)
     (insights_dir / "图片识别-第01批.md").write_text(
@@ -307,7 +297,6 @@ def test_make_fill_plan_task_includes_image_insights():
     assert "image_insights" in task, task
     img = task["image_insights"]
     assert img["records"], img
-    # 聚合字段里能找到身份证号
     aggregated = img.get("aggregated_fields", {})
     assert aggregated.get("法定代表人身份证号") == "340824198603246413", aggregated
 

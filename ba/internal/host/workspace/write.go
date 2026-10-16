@@ -16,19 +16,11 @@ func validName(name string) bool {
 	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\\\x00") && !strings.Contains(name, "..")
 }
 
-// These directories are provisioned as part of a user's persistent home and
-// are not ordinary workspace entries.  The Python implementation protects
-// them from destructive operations; keep the same boundary in the Go
-// resolver without resolving the final component (which could be a link).
 var protectedUserHomeDirs = map[string]struct{}{
 	"文档": {}, "图片": {}, "视频": {}, "音乐": {}, "项目": {}, "数据集": {}, "智能助手工作空间": {},
 }
 
 var (
-	// ErrInvalidName is returned for a user-controlled single path component
-	// that cannot be used as a file name (for example a separator or `..`).
-	// Keeping it separate from ErrOutsideRoot lets HTTP callers report malformed
-	// input as 400 while retaining 403 for a genuine access-boundary violation.
 	ErrInvalidName             = errors.New("invalid workspace name")
 	ErrInvalidPath             = errors.New("invalid workspace path")
 	ErrRootOperation           = errors.New("workspace root cannot be modified")
@@ -66,22 +58,11 @@ func rejectSymlinkAncestors(root, p string) error {
 	}
 }
 
-// resolveMutationTarget keeps the root selected by ResolveForUser together
-// with the path.  In particular, /root/... requests use the authenticated
-// user's persistent home as their trusted root rather than the session
-// workspace root.
 func (r Resolver) resolveMutationTarget(ctx context.Context, userID, sessionID, rawPath string) (resolvedPath, error) {
 	target, err := r.resolveTarget(ctx, userID, sessionID, rawPath)
 	if err != nil {
 		return resolvedPath{}, err
 	}
-	// A nil descriptor is the resolver's explicit snapshot for a root that was
-	// absent when it was pinned.  Read paths may keep that snapshot and report a
-	// normal not-found result, but mutation paths must not recreate the root by
-	// reopening its mutable pathname: an untrusted process can install a
-	// symlink/junction there after pinning and redirect the write outside the
-	// selected workspace.  Session setup is responsible for provisioning roots
-	// before exposing mutation endpoints.
 	if target.pin == nil || target.pin.file == nil {
 		_ = target.pin.Close()
 		return resolvedPath{}, fs.ErrNotExist
@@ -122,11 +103,6 @@ func (r Resolver) EnsureDirectory(ctx context.Context, userID, sessionID, rawPat
 		return err
 	}
 	defer target.pin.Close()
-	// A nil descriptor is the resolver's snapshot for a root that was absent
-	// when it was pinned.  EnsureDirectory is a mutation too: allowing the
-	// descriptor-relative helper to fall back to the mutable pathname would let
-	// a later-created root (or a symlink/junction installed at that name) escape
-	// the originally selected workspace.
 	if target.pin == nil || target.pin.file == nil {
 		return fs.ErrNotExist
 	}
@@ -201,11 +177,6 @@ func (r Resolver) Rename(ctx context.Context, userID, sessionID, rawPath, newNam
 	if !validName(newName) {
 		return "", ErrInvalidName
 	}
-	// ResolveMutationTarget cleans the filesystem path before opening it. Use
-	// the same lexical normalization for the user-visible response so a
-	// trailing slash does not make filepath.Dir treat the source directory as
-	// the response parent (for example, `foo/` must return `foo_copy`, not
-	// `foo/foo_copy`).
 	displayPath := filepath.Clean(filepath.FromSlash(rawPath))
 	target, err := r.resolveMutationTarget(ctx, userID, sessionID, rawPath)
 	if err != nil {
@@ -225,9 +196,6 @@ func (r Resolver) Rename(ctx context.Context, userID, sessionID, rawPath, newNam
 }
 
 func (r Resolver) Copy(ctx context.Context, userID, sessionID, rawPath string) (string, error) {
-	// Keep the response parent in sync with the cleaned path used by the
-	// descriptor-relative copy. In particular, filepath.Dir("foo/") is
-	// "foo" even though the source entry is the root-level `foo`.
 	displayPath := filepath.Clean(filepath.FromSlash(rawPath))
 	targetInfo, err := r.resolveMutationTarget(ctx, userID, sessionID, rawPath)
 	if err != nil {
@@ -249,10 +217,6 @@ func (r Resolver) syncResourceIndex(ctx context.Context, root string, paths ...s
 	if r.SyncResourceIndex == nil || len(paths) == 0 {
 		return
 	}
-	// Index rebuilding is deliberately best effort: a stale generated README
-	// must not turn an otherwise successful file mutation into a 500.  The
-	// callback has no error return (it may bridge into another runtime), so also
-	// contain an implementation panic at this boundary.
 	defer func() { _ = recover() }()
 	r.SyncResourceIndex(ctx, root, append([]string(nil), paths...))
 }
@@ -274,10 +238,6 @@ func (r Resolver) Share(ctx context.Context, userID, sessionID, source, linkName
 		return "", "", err
 	}
 	defer sourceTarget.pin.Close()
-	// The share destination is mutated by secureShare (it may create the
-	// `.share` directory), so retain the pinned-root mutation guard here.  A
-	// source in a valid persistent /root home can otherwise make this request
-	// reopen and create a session workspace root that was absent when pinned.
 	shareTarget, err := r.resolveMutationTarget(ctx, userID, sessionID, ".share")
 	if err != nil {
 		return "", "", err
@@ -376,8 +336,6 @@ func normalizeShareFolder(raw string) (string, bool) {
 // the workspace package lets copy and upload naming share exactly one rule.
 func SplitFilename(name string) (string, string) {
 	name = filepath.Base(filepath.FromSlash(name))
-	// Python 3.12's pathlib treats a trailing dot as part of the stem and
-	// reports no suffixes (including for names made entirely of dots).
 	if strings.HasSuffix(name, ".") {
 		return name, ""
 	}

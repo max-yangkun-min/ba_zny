@@ -131,8 +131,6 @@ function AppDevProjectRedirect({
     queryFn: () => fetchAppDevBoardProject(sessionId),
     enabled: Boolean(sessionId),
     staleTime: 60_000,
-    // 还没有项目时保持轮询：智能体把草稿保存成项目后，这个页面要自动切过去，
-    // 而不是停在「尚未保存为长期项目」。
     refetchInterval: (query) => (query.state.data ? false : 15_000),
   })
   const { refetch: refetchProject } = projectQuery
@@ -142,9 +140,6 @@ function AppDevProjectRedirect({
   useEffect(() => {
     return getSocket().onSessionUpdated((event) => {
       if (event.session_id !== sessionId || event.project_id == null) return
-      // The event can race the initial 404 request. Query deduplication would
-      // otherwise let that stale response win; force a second read after the
-      // in-flight request settles.
       void refetchProject().then(() => refetchProject())
     })
   }, [refetchProject, sessionId])
@@ -158,8 +153,6 @@ function AppDevProjectRedirect({
     return <RouteLoading />
   }
 
-  // 只有后端明确回答「没有关联项目」(null) 才按草稿渲染；请求失败时不能猜，
-  // 否则已经保存进项目的对话会被当成未保存草稿。
   if (projectQuery.isError) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
@@ -184,20 +177,11 @@ function AppDevProjectRedirect({
     <>
       <AppDevRewriteMarker />
       <Redirect to={`/p/${projectQuery.data.id}/chat/${sessionId}`} />
-      {/* 重定向自己渲染不出内容；目标项目页是懒加载的，骨架留在原地，
-          否则等待它的 chunk 期间整屏空白（这一跳只有一跳，Redirect 不会重复触发）。 */}
       <RouteLoading />
     </>
   )
 }
 
-/**
- * 把草稿会话的地址改写成它的项目会话地址时，声明这一跳是应用内部的改写：
- * 中间路径不计 PV，只计最终落地的项目会话页。
- *
- * 单独做成组件是为了时序：布局 effect 按树序执行，这个标记一定早于同一层里
- * `Redirect` 真正改写地址；写在父组件的 effect 里会晚于子组件的 Redirect。
- */
 function AppDevRewriteMarker() {
   const [location] = useLocation()
   useLayoutEffect(() => {

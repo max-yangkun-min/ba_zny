@@ -1,12 +1,4 @@
 import { sendAnalysisTask } from "../agent/analysis-request";
-// 全局分析引擎（模块级单例）
-// 解决三个问题：
-//  1. 切页面分析不中断：分析不挂在组件生命周期上，模块级持有状态
-//  2. 过程可见：subscribe 实时推送（工具调用/思考/流式状态）给 UI
-//  3. 授权缓存：token 缓存，减少重复授权等待
-//
-// 注意：每次分析都会新建独立会话（不复用），避免上一轮的市场快照/推荐结果
-// 残留在多轮上下文里影响本次判断（导致多次点击结果漂移）。
 
 import { STOCK_SKILLS } from "../agent/skills";
 import { client as bladeClient, FIXED_MODEL } from "../blade";
@@ -15,15 +7,14 @@ import { dataClient } from "../data-client";
 import { applyInterpretation, authorizeInterpretation, interpretationError } from "./interpretation";
 import { reload, saveToReview } from "../store";
 
-// ---------- 状态 ----------
 export type AnalyzeStage =
-  | "idle"        // 空闲
-  | "fetching"    // 抓取实时行情
-  | "auth"        // 连接/授权 Blade Agent
-  | "creating"    // 创建会话
-  | "analyzing"   // 大模型分析中
-  | "done"        // 完成
-  | "error";      // 失败
+  | "idle"
+  | "fetching"
+  | "auth"
+  | "creating"
+  | "analyzing"
+  | "done"
+  | "error";
 
 export interface ProcessStep {
   ts: number;
@@ -34,9 +25,9 @@ export interface ProcessStep {
 export interface AnalyzeState {
   interpreting?: boolean;
   stage: AnalyzeStage;
-  steps: ProcessStep[];       // 过程日志（实时）
-  dataInfo: string;           // 行情快照摘要
-  result: any | null;         // 最终结果
+  steps: ProcessStep[];
+  dataInfo: string;
+  result: any | null;
   error: string | null;
   sessionId: string | null;
   startedAt: number | null;
@@ -49,10 +40,9 @@ let state: AnalyzeState = {
 };
 const subs = new Set<() => void>();
 let _client: any = null;
-let _session: any = null;      // 当前分析使用的会话（每次分析新建，不复用）
-let _sessionBusy = false;      // 会话是否忙（避免并发 send）
-// 同一选择条件短时间内重跑复用同一份完整数据快照，避免重复抓取造成输入漂移。
-// 超过有效期后自动重新抓取，仍保留获取最新行情的语义。
+let _session: any = null;
+let _sessionBusy = false;
+
 const ANALYSIS_SNAPSHOT_TTL_MS = 90_000;
 let _analysisSnapshot: { key: string; at: number; data: any } | null = null;
 
@@ -75,9 +65,6 @@ function addStep(text: string, kind: ProcessStep["kind"] = "info") {
   emit();
 }
 
-// ---------- 抓取实时行情（每次点击重新抓取，绕过缓存） ----------
-// 2026-08-19 升级：对所选板块【全成分】逐只分析（后端规则引擎扫描全部，预筛 shortlist 附完整技术面+尾盘），
-// 不再截断为涨幅榜前 20 + 超跌前 5 的 22 只。
 async function fetchOvernightRisk(fresh: number, opts: RequestInit) {
   const result: any = { level: "LOW", warning: "暂未从本次实时消息池发现明确的当夜重大事件；仍存在常规隔夜信息风险。", events: [], sources: [], checked_at: new Date().toISOString() };
   try {
@@ -124,7 +111,6 @@ async function fetchOvernightRisk(fresh: number, opts: RequestInit) {
 async function fetchGapData(selectedSectors: string[]) {
   const t0 = Date.now();
   const snapshotKey = JSON.stringify([...selectedSectors].sort());
-  // 首次分析或快照过期才重新抓取；同一轮所有接口共享这个 fresh 标识。
   const fresh = Date.now();
   const opts: RequestInit = { cache: "no-store" };
   const j = async (p: Promise<Response>) => {
@@ -147,17 +133,11 @@ async function fetchGapData(selectedSectors: string[]) {
   ]);
   addStep(`隔夜事件筛查完成：${overnightRisk.level} · ${overnightRisk.events?.length || 0} 条相关线索`, overnightRisk.level === "HIGH" ? "error" : "done");
 
-  // 全量板块分析：后端对选中板块全成分逐只算技术面（均线/MACD/KDJ/量比/换手/筹码/支撑压力/超跌）
-  // 规则引擎按五层逻辑硬指标评分预筛出 shortlist（附完整 tech + 尾盘分时），其余全部有评分摘要
-  // 2026-08-20 升级：后端新增确定性 decision_picks（base_gap_prob 规则裁决结果），前端直接采用，
-  //    LLM 只做 ±llm_adjust_max 的微调解释——相同数据快照下推荐结果完全一致。
   let pool: any[] = [];
   let decisionPicks: any[] = [];
   let decisionMeta: any = { enabled: false, llm_adjust_max: 3, min_gap: 80, count: 0 };
   let matchedSectors: any[] = [];
   let poolStats: any = {};
-  // 严格板块门控：没有用户选择时绝不调用空 names（后端会回退全市场），也不做全市场补充。
-  // 只有用户明确选择的板块才进入规则引擎；候选数量不足时宁可少选，不跨板块补足。
   if (!selectedSectors.length) {
     addStep("未选择板块：跳过板块分析和选股，不回退全市场", "info");
   } else {
@@ -188,14 +168,14 @@ async function fetchGapData(selectedSectors: string[]) {
         sector_mismatch_excluded: pa.sector_mismatch_excluded, sector_confirmation: pa.sector_confirmation,
         market_regime: pa.market_regime || "rotation",
         market_regime_desc: pa.market_regime_desc || "",
-        market_env_score: pa.market_env_score || null,             // 三层条件概率第一层（含北向资金+商品期货）
-        sector_rotation_score: pa.sector_rotation_score || null,    // 三层条件概率第二层（含概念板块资金流）
-        northbound_flow: pa.northbound_flow || null,                // 2026-09-11 北向资金
-        dragon_tiger: pa.dragon_tiger || null,                      // 2026-09-11 龙虎榜
-        commodities: pa.commodities || null,                        // 2026-09-11 商品期货/美债/美元
-        concept_flow: pa.concept_flow || null,                      // 2026-09-11 概念板块资金流
+        market_env_score: pa.market_env_score || null,
+        sector_rotation_score: pa.sector_rotation_score || null,
+        northbound_flow: pa.northbound_flow || null,
+        dragon_tiger: pa.dragon_tiger || null,
+        commodities: pa.commodities || null,
+        concept_flow: pa.concept_flow || null,
         analysis_date: pa.analysis_date, membership: pa.membership || [], coverage: pa.coverage,
-        rate_environment: pa.rate_environment || null,                 // 2026-09-13 v73 利率/流动性环境（压力型）
+        rate_environment: pa.rate_environment || null,
       };
       addStep(`候选分析完成：实际取得 ${pa.total} 只（${(pa.membership || []).some((m: any) => !m.complete) ? "名单部分覆盖" : "名单完整"}；北交所 ${pa.bj_excluded}，K线缺失 ${pa.kline_missing}，分析 ${pa.analyzed}）→ 预筛 ${pa.shortlist_count} 只`, "done");
     } else {
@@ -203,7 +183,6 @@ async function fetchGapData(selectedSectors: string[]) {
     }
   }
 
-  // 不再把全市场涨幅榜补入候选池：避免未选板块股票混入分析和推荐。
   const poolBrief = pool;
 
   const ms = Date.now() - t0;
@@ -223,14 +202,9 @@ async function fetchGapData(selectedSectors: string[]) {
   return snapshot;
 }
 
-// ---------- 创建独立会话（每次分析新建，隔离上下文） ----------
-// 注入的分析 Skill 优先用所选 Skill 在库里的最新版（自动复盘一键应用改进后立即生效），
-// 无记录时回退内置默认（skills.ts）。
-// skillId: 推荐页选择的 Skill 名（如 stock-gap-up）；不传时用内置 stock-gap-up
 async function buildSkillsToInject(skillId?: string | null): Promise<{ skills: any[]; injectedName: string }> {
   const skills = STOCK_SKILLS.map((s: any) => ({ ...s }));
   const chosen = skillId || SKILL_DEFAULT_NAME;
-  // 内置 skill 里找到所选 Skill 的位置，把它的 prompt 换成库里最新版
   const idx = skills.findIndex((s: any) => s.name === chosen);
   try {
     const list = await dataClient.collection("skills").getList<{ name: string; file_markdown?: string }>(1, 100, {});
@@ -239,11 +213,10 @@ async function buildSkillsToInject(skillId?: string | null): Promise<{ skills: a
       skills[idx] = { ...skills[idx], prompt: updated.file_markdown };
       addStep(`已加载 Skill 库新版「${chosen}」（含复盘校准）`, "info");
     } else if (updated && idx < 0) {
-      // 库里有但内置没有：追加为额外 skill
       skills.push({ name: chosen, description: updated.file_markdown ? `自定义分析 Skill（${chosen}）` : "", prompt: updated.file_markdown });
       addStep(`已加载 Skill 库自定义 Skill「${chosen}」`, "info");
     }
-  } catch { /* Skill 库不可用时用内置默认 */ }
+  } catch {   }
   if (chosen === SKILL_DEFAULT_NAME) {
     const idx2 = skills.findIndex((s: any) => s.name === chosen);
     if (idx2 >= 0) skills[idx2] = { ...skills[idx2], prompt: `${skills[idx2].prompt || ""}${GAP_UP_STYLE_PATCH}` };
@@ -252,7 +225,6 @@ async function buildSkillsToInject(skillId?: string | null): Promise<{ skills: a
 }
 
 async function getSession(client: any, skillId?: string | null): Promise<any> {
-  // 解读期间保留已完成的规则结果展示。
   addStep("创建 AI 会话（注入所选分析 Skill）…", "info");
   const { skills, injectedName } = await buildSkillsToInject(skillId);
   const session = await client.sessions.create({
@@ -265,16 +237,13 @@ async function getSession(client: any, skillId?: string | null): Promise<any> {
   });
   try {
     await declareSessionApp(session);
-  } catch { /* 可选 */ }
+  } catch {   }
   _session = session;
   addStep(`会话就绪 ✓（分析框架：${injectedName}）`, "done");
   return session;
 }
 
-// ---------- 订阅实时过程 ----------
-// 已处理过的消息 entry_id（避免重复记录）
 const _seenEntries = new Set<string>();
-// 上一条助手文本的长度（流式增量去重）
 let _lastTextLen = 0;
 
 function attachProcessListener(session: any) {
@@ -282,39 +251,33 @@ function attachProcessListener(session: any) {
     try {
       const st = session.getState();
       const msgs = st?.messages || [];
-      // 只处理新增的消息（按 entry_id 去重）
       for (const msg of msgs) {
         if (!msg.entry_id || _seenEntries.has(msg.entry_id)) continue;
         _seenEntries.add(msg.entry_id);
-        // 工具调用
         if (msg.tool_calls && msg.tool_calls.length > 0) {
           for (const tc of msg.tool_calls) {
             const name = tc.function?.name || tc.name || "工具";
             addStep(`⚙ 调用 ${name}`, "tool");
           }
         }
-        // 思考过程（截短，避免长推理刷屏）
         if (msg.reasoning) {
           const r = String(msg.reasoning).slice(0, 100);
           addStep(`🧠 ${r}${String(msg.reasoning).length > 100 ? "…" : ""}`, "thinking");
         }
-        // 助手完成的文本（只在消息完成时记录一次，不追流式增量）
         if (msg.role === "assistant" && msg.status !== "streaming") {
           const txt = Array.isArray(msg.content)
             ? msg.content.map((c: any) => (typeof c === "string" ? c : c?.text || "")).join("")
             : String(msg.content || "");
           if (txt.trim()) {
-            // 只记录前 150 字，避免超长输出刷屏；完整内容在结果里
             addStep(`✍ ${txt.trim().slice(0, 150)}${txt.trim().length > 150 ? "…" : ""}`, "text");
           }
         }
       }
       _lastTextLen = 0;
-    } catch { /* ignore */ }
+    } catch {   }
   });
 }
 
-// ---------- 发送并等待（带过程）----------
 async function sendAndWait(session: any, text: string): Promise<string> {
   if (typeof session.send !== "function") throw new Error("SDK 不支持直接发送");
   const ok = await sendAnalysisTask(session, text, "请解读本次规则引擎的推荐结果。");
@@ -322,7 +285,6 @@ async function sendAndWait(session: any, text: string): Promise<string> {
     const st = session.getState?.();
     throw new Error(st?.errorMessage || "消息发送失败");
   }
-  // 等待完成，最多 180s
   const t0 = Date.now();
   while (Date.now() - t0 < 180_000) {
     try {
@@ -351,29 +313,21 @@ async function sendAndWait(session: any, text: string): Promise<string> {
   throw new Error("等待 AI 回复超时（180s）");
 }
 
-// ---------- 解析结果 ----------
 function parseGapResult(resp: string | any): any {
   if (typeof resp === "object" && resp !== null) return resp;
   const text = String(resp || "");
   const m = text.match(/\{[\s\S]*\}/);
   if (m) {
-    try { return JSON.parse(m[0]); } catch { /* fallthrough */ }
+    try { return JSON.parse(m[0]); } catch {   }
   }
   return { summary: text.slice(0, 500), action: text.includes("空仓") ? "空仓" : "BUY" };
 }
 
-// ---------- 确定性校正：以规则裁决（decision_picks）为唯一基准，LLM 只做解读 ----------
-// 2026-08-20：相同数据→多次分析结果一致。选股集合+排序+gap_prob 由后端确定性计算决定；
-// LLM 输出的 picks 仅用于提取每只票的文字解读（reasons/risks/main_intent/news_lifecycle/expected_gap），
-// gap_prob 允许在 ±llm_adjust_max 内微调但**不改变排序**（排序恒以 base_gap_prob 为准）。
-// 用户确认：70%优先、最多输出3家；不足3家时从剩余候选按概率降序补齐并标记降级。仅候选池真空时输出空仓。
 function reconcilePicks(parsed: any, decisionPicks: any[], decisionMeta: any, overnightRisk?: any): any {
   if (!decisionMeta?.enabled || !Array.isArray(decisionPicks)) return parsed;
   const llmPicks = Array.isArray(parsed.picks) ? parsed.picks : [];
   const llmByCode = new Map<string, any>(llmPicks.map((p: any) => [String(p.code), p]));
   if (decisionPicks.length === 0) {
-    // 规则裁决：候选池真空（所选板块无可用非涨停股票）→ 空仓。
-    // 2026-09-16 v75：家数区间已固定为 3~5 只，弱市不再减少家数；此处仅处理真空场景。
     return {
       ...parsed,
       action: "空仓",
@@ -387,7 +341,6 @@ function reconcilePicks(parsed: any, decisionPicks: any[], decisionMeta: any, ov
   const picks = decisionPicks.map((dp: any) => {
     const lp = llmByCode.get(String(dp.code));
     const base = Number(dp.base_gap_prob);
-    // 核心概率完全采用规则引擎结果；不再允许 LLM 改写，避免相同快照出现不同概率。
     const gap = base;
     const detail = dp.base_gap_detail || {};
     const hits = (Array.isArray(detail.hits) ? detail.hits : []).map(cleanHit).filter(Boolean);
@@ -421,7 +374,7 @@ function reconcilePicks(parsed: any, decisionPicks: any[], decisionMeta: any, ov
       six_dim_reasons: Object.fromEntries(Object.entries(dp.six_dim || {}).map(([k, v]: [string, any]) => [k, v.reason || (v.score == null ? "数据不足，仅此维不计分" : (v.hits || []).join("；") || "未命中加分信号")])),
       gap_prob: gap, last_price: dp.last ?? null, change_pct: dp.pct ?? null,
       is_degraded: Boolean(dp.is_degraded),
-      score_relaxed: Boolean(dp.score_relaxed_pick || dp.score_relaxed),   // 2026-09-16 v75：因板块内放宽门槛入池
+      score_relaxed: Boolean(dp.score_relaxed_pick || dp.score_relaxed),
       same_day_surge_degraded: Boolean(dp.same_day_surge_degraded),
       expected_gap: lp?.expected_gap || "数据不足",
       main_intent: lp?.main_intent || hits[0] || "规则引擎综合信号",
@@ -431,17 +384,15 @@ function reconcilePicks(parsed: any, decisionPicks: any[], decisionMeta: any, ov
       action: "半路",
       data_source: dp.source || dp.src || "",
       data_time: dp.time || dp.source_time || dp.tech?.source_time || "",
-      six_dim: dp.six_dim || undefined,   // 六维评分（技术/筹码/资金/消息/情绪/板块，规则引擎确定性计算）
+      six_dim: dp.six_dim || undefined,
       predicted_close: dp.predicted_close || dp.base_gap_detail?.predicted_close || null,
       market_volume_ratio: dp.market_vol_ratio ?? null,
       sector_confirmation: dp.sector_confirmation || null,
-      six_dim_structure: dp.six_dim_structure || null,   // 2026-09-13 v73 六维结构（趋势/个股协同背离 + 环境暴露度）
+      six_dim_structure: dp.six_dim_structure || null,
     };
   });
-  // decision_picks 已由后端完成70%优先和家数区间（3~5只）补齐；此处不得重排或删减
   const riskWarning = ["HIGH", "MEDIUM", "UNKNOWN"].includes(String(overnightRisk?.level))
     ? String(overnightRisk.warning || "慎重买股过夜") : "";
-  // 2026-09-16 v75：仅当所选板块内确实无票可补时才少于 min_picks，必须明示。
   const minPicks = Number(decisionMeta?.min_picks ?? 3);
   const picksShort = Math.max(0, minPicks - picks.length);
   const shortWarn = picksShort > 0
@@ -482,8 +433,6 @@ function rulesResult(data: any, sectors: string[]) {
   };
 }
 
-// ---------- 主入口：一键分析 ----------
-// skillId: 推荐页选择的 Skill 名（默认 stock-gap-up 当前分析方法）
 const SKILL_DEFAULT_NAME = "stock-gap-up";
 const GAP_UP_STYLE_PATCH = `
 
@@ -496,11 +445,9 @@ const GAP_UP_STYLE_PATCH = `
 `;
 
 export async function runAnalysis(input: { selectedSectors: string[]; skillId?: string | null }): Promise<any> {
-  // 已在分析中则忽略
   if (state.interpreting || state.stage === "fetching" || state.stage === "creating" || state.stage === "analyzing" || state.stage === "auth") {
     return state.result;
   }
-  // 重置（新会话新消息，清空去重集合避免旧 entry_id 导致日志漏显示）
   _currentBatch = null;
   _seenEntries.clear();
   _lastTextLen = 0;
@@ -512,11 +459,9 @@ export async function runAnalysis(input: { selectedSectors: string[]; skillId?: 
   addStep("开始分析…", "info");
 
   try {
-    // 0) 客户端就绪
     const client = _client;
     if (!client) _client = bladeClient;
 
-    // 1) 抓实时数据
     patch({ stage: "fetching" });
     const data = await fetchGapData(input.selectedSectors);
     const m = data.market || {};
@@ -524,7 +469,6 @@ export async function runAnalysis(input: { selectedSectors: string[]; skillId?: 
     patch({ dataInfo: `涨停 ${m.limit_up_count} 家 · 情绪 ${m.level} · 趋势 ${m.index_trend} · ${ps.market_regime === "main_rise" ? "🔥主升期" : ps.market_regime === "weak" ? "⚠弱市期" : "↔震荡轮动"} · 实际取得 ${ps.total ?? "-"} 只（${(ps.membership || []).some((m: any) => !m.complete) ? "部分名单" : "完整名单"}）已分析 · 预筛 ${ps.shortlist_count ?? (data.pool || []).length} 只 · ${data.fetched_ms}ms` });
 
     let parsed: any = rulesResult(data, input.selectedSectors);
-    // 确定性校正：以 decision_picks 为唯一基准（选股/排序/概率），LLM 仅提供解读文字
     parsed = reconcilePicks(parsed, data.decisionPicks || [], data.decisionMeta || {}, data.overnight_risk);
 
     const raw = JSON.stringify(parsed);
@@ -535,13 +479,9 @@ export async function runAnalysis(input: { selectedSectors: string[]; skillId?: 
     });
     addStep("✅ 分析完成", "done");
 
-    // 分析完成自动追加写入复盘：每次分析保留独立记录，历史复盘结果不被删除。
-    // 不阻塞主流程：写入失败仅记录日志，不影响本次分析结果展示。
     try {
       const trend = parsed.market_trend || {};
       const temp = parsed.market_temp || {};
-      // A20：自动写入时同步冻结评分快照（与 PickDetail.buildScoreSnapshot 同一契约，
-      // 引擎层不引 UI 组件，内联实现；六维名与策略文档 20261007 一致）
       const DIM_KEYS = ["tech", "chip", "fund", "news", "sentiment", "sector"];
       const frozenPicks = (Array.isArray(parsed.picks) ? parsed.picks : []).map((p: any) => {
         const dims: Record<string, number | null> = {};
@@ -597,10 +537,6 @@ export async function runAnalysis(input: { selectedSectors: string[]; skillId?: 
 let _currentBatch: { input: { selectedSectors: string[]; skillId?: string | null }; data: any } | null = null;
 function buildInterpretationPrompt(data: any, input: { selectedSectors: string[] }) {
     const m = data.market || {};
-    // 4) 组装 prompt 发送
-    // 规则裁决模式：后端 decision_picks 已按 base_gap_prob 确定性排序选好
-    //    （2026-09-16 v75：最少3只、最多5只；70%优先，不足时在已选板块内放宽补齐），
-    //    LLM 的角色 = 大盘研判 + 对每只候选做微调解读（不改变选股/排序）。
     const poolAll = data.pool || [];
     const dm = data.decisionMeta || {};
     const decisionOn = !!(dm.enabled && Array.isArray(data.decisionPicks));
@@ -622,15 +558,14 @@ function buildInterpretationPrompt(data: any, input: { selectedSectors: string[]
         code: p.code, name: p.name, pct: p.pct, hybk: p.hybk || "", selected_sectors: p.selected_sectors || [],
         main_inflow: p.main_inflow, main_inflow_pct: p.main_inflow_pct,
         turnover: p.turnover, vol_ratio: p.vol_ratio, source: p.source,
-        score: p.score ?? null,        // 规则引擎评分（五层硬指标加权）
-        reasons: p.reasons || [],      // 评分理由（触发哪些指标）
-        flags: p.flags || {},          // 风险标记（高位/放量滞涨/出货/超跌）
-        base_gap_prob: p.base_gap_prob ?? null,   // 确定性窗口上涨概率（规则裁决基准）
-        tech: t || null,               // 完整技术面（均线/MACD/KDJ/量比/换手/筹码/支撑压力/超跌）
-        tail: p.tail || null,          // 尾盘分时（尾盘量能占比/尾盘涨幅/最后5分钟拉升）
+        score: p.score ?? null,
+        reasons: p.reasons || [],
+        flags: p.flags || {},
+        base_gap_prob: p.base_gap_prob ?? null,
+        tech: t || null,
+        tail: p.tail || null,
       };
     });
-    // 规则裁决候选（确定性）：供 LLM 逐只解读，禁止增删改排序
     const decisionBrief = (data.decisionPicks || []).map((p: any) => ({
       code: p.code, name: p.name, pct: p.pct, hybk: p.hybk || "", selected_sectors: p.selected_sectors || [],
       base_gap_prob: p.base_gap_prob, score: p.score ?? null,
@@ -640,10 +575,9 @@ function buildInterpretationPrompt(data: any, input: { selectedSectors: string[]
       same_day_surge_degraded: Boolean(p.same_day_surge_degraded),
       reasons: p.reasons || [], flags: p.flags || {},
       base_gap_detail: p.base_gap_detail || null,
-      six_dim: p.six_dim || null,          // 六维评分（技术/筹码/资金/消息/情绪/板块，2026-08-24）
+      six_dim: p.six_dim || null,
       tech: p.tech || null, tail: p.tail || null,
       sector_confirmation: p.sector_confirmation || null,
-      // 2026-08-21 新增：超跌多日/前日大涨兑现判断所需字段（透传 tech）
       chg_3d: p.tech?.chg_3d ?? null, chg_5d: p.tech?.chg_5d ?? null, chg_20d: p.tech?.chg_20d ?? null, prev_pct: p.tech?.prev_pct ?? null,
       consec_down_days: p.tech?.consec_down_days ?? 0,
       consec_up_days: p.tech?.consec_up_days ?? 0, consec_big_up_days: p.tech?.consec_big_up_days ?? 0,
@@ -738,7 +672,7 @@ market.regime 已给出当前市场阶段（main_rise/rotation/weak），与 mar
       selected_sectors_rule: "只分析并选取 selected_sectors 内股票；禁止分析、推荐或补入其他板块；未选择板块时 picks 必须为空。",
       exclude_st_rule: "名称含 ST 或 *ST 的股票硬排除，不进入候选池、decision_picks 或 picks。",
       matched_sectors: data.matchedSectors || [],
-      pool_stats: data.poolStats || {},   // 覆盖规模：全成分总数/剔除北交所/成功分析数/预筛数
+      pool_stats: data.poolStats || {},
       market: {
         level: m.level, limit_up_count: m.limit_up_count,
         max_boards: m.max_boards, index_trend: m.index_trend,
@@ -747,14 +681,14 @@ market.regime 已给出当前市场阶段（main_rise/rotation/weak），与 mar
         regime_desc: data.poolStats?.market_regime_desc || "",
         market_env_score: data.poolStats?.market_env_score || null,
         sector_rotation_score: data.poolStats?.sector_rotation_score || null,
-        northbound_flow: data.poolStats?.northbound_flow || null,       // 2026-09-11 北向资金
-        commodities: data.poolStats?.commodities || null,                // 2026-09-11 商品期货/美债/美元
-        dragon_tiger: data.poolStats?.dragon_tiger || null,             // 2026-09-11 龙虎榜
-        concept_flow: data.poolStats?.concept_flow || null,             // 2026-09-11 概念板块资金流
-        rate_environment: data.poolStats?.rate_environment || null,       // 2026-09-13 v73 利率/流动性环境（压力型）
+        northbound_flow: data.poolStats?.northbound_flow || null,
+        commodities: data.poolStats?.commodities || null,
+        dragon_tiger: data.poolStats?.dragon_tiger || null,
+        concept_flow: data.poolStats?.concept_flow || null,
+        rate_environment: data.poolStats?.rate_environment || null,
       },
       pool: poolBrief,
-      decision_picks: decisionBrief,      // 规则裁决结果（确定性）：LLM 只能解读，不能增删/改序
+      decision_picks: decisionBrief,
       sector_flow: (data.sector_flow || []).slice(0, 20),
       news: (data.news || []).slice(0, 10),
       overnight_risk: data.overnight_risk,
@@ -772,7 +706,6 @@ export async function interpretCurrentRecommendation(explicit = true) {
   let unsubscribe: (() => void) | undefined;
   let saving = false;
   try {
-    // 保留点击手势：授权是首次异步操作，不先读取数据或请求网络。
     if (!await authorizeInterpretation(_client || bladeClient, explicit)) return;
     _client = _client || bladeClient;
     const session = await getSession(_client, batch.input.skillId);
@@ -796,7 +729,6 @@ export async function interpretCurrentRecommendation(explicit = true) {
   }
 }
 
-// ---------- 供 UI 调用的工具 ----------
 export function resetAnalyze() {
   if (state.interpreting) return;
   _currentBatch = null;

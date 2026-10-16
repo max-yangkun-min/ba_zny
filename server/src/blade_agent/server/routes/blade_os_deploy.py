@@ -84,9 +84,6 @@ class DeployToOSRequest(BaseModel):
     # 对外访问域名里的英文短名。只影响 app-{name}-{short_id}.<domain> 的装饰段,
     # 不影响中文展示名(title)。
     url_name: str | None = None
-    # 必填:唯一支持的上线路径,不采信项目目录里可能存在的
-    # deploy/docker-compose.yaml/meta.yaml,服务端现生成。手写 compose 的旧流程
-    # 已经彻底去掉,不再是"可选,不给就退回旧流程"。
     compose: ComposeParams
 
 
@@ -96,8 +93,6 @@ class ChangeIconRequest(BaseModel):
 
 
 def _http_error(exc: PublishError) -> HTTPException:
-    # 三态区分放在字符串匹配之前:网络抖动/blade-os 自身问题不该跟"真的没有
-    # 部署记录"用同一个 404,那会诱导 agent 把连不上误判成部署失败去重新 up。
     if isinstance(exc, BladeOsUnreachableError):
         return HTTPException(status_code=503, detail=str(exc))
     if isinstance(exc, BladeOsUpstreamError):
@@ -167,7 +162,7 @@ async def allocate_deploy_port(
     if start > end:
         raise HTTPException(status_code=422, detail="start 不能大于 end")
     candidates = list(range(start, end + 1))
-    random.shuffle(candidates)  # 打乱顺序,减少并发下都挑中同一个口的概率
+    random.shuffle(candidates)
     for port in candidates:
         if _is_port_available(port):
             return {"port": port}
@@ -204,9 +199,6 @@ async def search_deploy_to_os_icons(
     之前——不然 "search-icons" 会被当成 session_id 吃掉。不像图标相关的其它端点
     (``change_deploy_to_os_icon``),这里跟具体部署会话无关,不需要归属校验。
     """
-    # 临时排查日志:确认部署流程真的走到了这个新端点,而不是 LLM 绕开
-    # search-icons 直接凭记忆传 --icon-name(跟 deploy_to_blade_os/
-    # change_blade_os_icon 里新加的"提交了什么 icon_name"日志一起看)。
     logger.info("search-icons called: category=%r", category)
     try:
         result = await service.search_icons(category=category)

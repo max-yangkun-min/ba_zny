@@ -20,7 +20,6 @@ interface EnvBucketsPanelProps {
 
 type Section = "platform" | "user"
 
-/** Ordinary settings: read-only platform defaults and editable personal overrides. */
 export function EnvBucketsPanel({ active }: EnvBucketsPanelProps) {
   const [section, setSection] = useState<Section>("user")
 
@@ -47,7 +46,6 @@ export function EnvBucketsPanel({ active }: EnvBucketsPanelProps) {
   )
 }
 
-/** Platform-wide environment variables owned by the administrator page. */
 export function PlatformEnvPanel({ active }: EnvBucketsPanelProps) {
   return (
     <div className="flex h-full flex-col">
@@ -236,9 +234,6 @@ function SkillBucketEditor() {
   })
 
   const allSkills = skillsQuery.data ?? []
-  // 只保留代码型 skill（has_tools === true）。
-  // 兼容老 bh（未返回 has_tools 字段）：此时 has_tools 为 undefined，过滤后为空——
-  // 不会误报旧版本。新版部署后自然有数据。
   const codeSkills = useMemo(
     () => allSkills.filter((s) => s.has_tools === true),
     [allSkills],

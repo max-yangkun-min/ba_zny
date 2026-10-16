@@ -1,12 +1,3 @@
-/**
- * 聊天一致性夹具（内置 Web 渲染计划）。
- *
- * 内置 Web 的会话运行时就是 agent-client 的 AgentSession（#3060），语义状态的四条路径一致性由
- * packages/agent-client/tests/chat-consistency.test.ts 负责。本文件只补内置 Web 独有的一层：
- * 同一份样本经四条路径得到的 SessionState，交给内置 Web MessageList 的分块逻辑
- * （buildMessageListBlocks / snapshotMessageListRenderPlan）后渲染计划一致；运行中与纯流式对照
- * 同样比较渲染计划。样本与编排复用 packages/agent-client/tests/fixtures/chat-consistency/。
- */
 import type { SessionState } from "@blade-hq/agent-client"
 import { describe, expect, it } from "vitest"
 import { createAgentSessionAdapter } from "../../../packages/agent-client/tests/fixtures/chat-consistency/agent-session-adapter"
@@ -57,7 +48,6 @@ function renderPlanOf(state: SessionState): unknown {
   return normalizeRenderPlan(snapshotMessageListRenderPlan(blocks))
 }
 
-/** AgentSession 适配器 + 内置 Web 渲染计划（运行时与 agent-client 一侧完全相同，只多导出渲染计划）。 */
 function createWebAdapter(): RuntimeAdapter<WebSnapshot> {
   const base = createAgentSessionAdapter()
   return {
@@ -76,17 +66,12 @@ const samples = loadSamples()
 
 type Check = "render-plan" | "checkpoint" | "checkpoint-before-end" | "stream-only"
 
-/**
- * 已知不一致：夹具如实暴露、本 PR 不修产品代码的差异（登记方式见 harness.ts 的 KnownDefect）。
- * 键：样本名 → 检查项 → 登记的缺陷。当前没有登记项。
- */
 const KNOWN_DEFECTS: Record<string, Partial<Record<Check, KnownDefect[]>>> = {}
 
 function defectsFor(sampleName: string, kind: Check): KnownDefect[] {
   return [...(KNOWN_DEFECTS[sampleName]?.[kind] ?? [])]
 }
 
-/** 运行中与纯流式对照：完整语义快照 + 渲染计划。 */
 function semanticWithRenderPlan(snapshot: WebSnapshot) {
   return { ...semanticView(snapshot), renderPlan: snapshot.renderPlan }
 }
@@ -160,7 +145,6 @@ async function streamOnlyPair(sample: ConsistencySample): Promise<ComparedPair> 
   }
 }
 
-/** 证明渲染计划比对抓得住差异：在样本上多坏一处，比对必须失败。 */
 describe("夹具能抓住差异 · 内置 Web 渲染计划", () => {
   it("丢掉用户发言：纯流式渲染计划与历史不一致", async () => {
     const toolError = samples.find((sample) => sample.name === "tool-error")

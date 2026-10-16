@@ -24,7 +24,6 @@ import {
   normalizeText,
 } from "./project-model"
 
-/** 项目里一次对话的主区：标题栏（项目名、对话名、看板任务号）+ 聊天。 */
 export function SessionPreview({
   session,
   title,
@@ -68,8 +67,6 @@ export function SessionPreview({
   const currentUserId = useAuthStore((s) => s.user?.id)
   const publicSharingEnabled = useRuntimeFeaturesStore((s) => s.publicSharingEnabled)
   const sessionId = session.session_id
-  // 只读判定按「归属」而非会话类型：只有不是本人拥有的会话才只读。多人协作里
-  // 自己的任务会话（agent_board_task）也是自己的，应可编辑，不能再一律按类型置为 viewer。
   const isOwnedByMe = !session.owner_user_id || session.owner_user_id === currentUserId
 
   const [editing, setEditing] = useState(false)
@@ -166,7 +163,6 @@ export function SessionPreview({
           : "flex h-full min-w-0 flex-col overflow-hidden rounded-[8px] border border-border bg-card"
       }
     >
-      {/* Header */}
       <div className="flex h-14 items-center justify-between gap-2 border-b border-border bg-card px-4">
         {leadingControls}
         <div className="min-w-0 flex-1">
@@ -242,7 +238,6 @@ export function SessionPreview({
         </div>
       </div>
 
-      {/* Chat */}
       <div className="min-h-0 flex-1 overflow-hidden">
         {!ready ? (
           <div className="flex h-full items-center justify-center text-xs text-muted-foreground">

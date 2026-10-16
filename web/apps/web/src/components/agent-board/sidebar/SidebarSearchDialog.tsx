@@ -13,7 +13,6 @@ interface SidebarSearchProps {
   projects: SidebarProject[]
   sessionsByProjectId: Map<number, SidebarSession[]>
   templates: TemplateSummary[]
-  /** 项目、模板或会话列表还在首次加载 */
   sourcesLoading: boolean
   currentUserId?: string
   getSessionTitle: (session: SidebarSession) => string
@@ -34,7 +33,6 @@ export function SidebarSearchDialog({
         className="top-[12vh] flex max-h-[68vh] w-full max-w-[620px] translate-y-0 flex-col gap-0 overflow-hidden p-0"
       >
         <DialogTitle className="sr-only">搜索项目、对话和模板</DialogTitle>
-        {/* 关闭时弹窗内容整体卸载，下次打开搜索词自然是空的 */}
         <SidebarSearchBody {...props} onClose={() => onOpenChange(false)} />
       </DialogContent>
     </Dialog>

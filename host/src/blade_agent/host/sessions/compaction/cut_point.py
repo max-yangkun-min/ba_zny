@@ -38,10 +38,6 @@ def find_cut_point(
     kept_ranges: list[tuple[int, int]] = []
     tokens_kept = 0
 
-    # Try the newest suffix first.  The candidate budget is the actual model
-    # visible suffix plus only the active Context entries that will be folded
-    # out and rehydrated.  Context already in the suffix is deliberately not
-    # counted a second time.
     for start, end in reversed(turns):
         candidate_ranges = [(start, end), *kept_ranges]
         candidate_start = min(item[0] for item in candidate_ranges)

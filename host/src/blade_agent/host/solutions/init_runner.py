@@ -61,7 +61,6 @@ async def run(
         return
 
     if stage_solution:
-        # 整棵方案目录的删除 + 复制，代价随方案大小增长，必须离开事件循环。
         await asyncio.to_thread(_stage_solution, solution_dir, staged_solution_dir)
     try:
         init_relative_path = init_script.relative_to(solution_dir)

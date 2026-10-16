@@ -88,7 +88,7 @@ func TestRejectionAggregationBoundsSamplesAndUsesOneTimer(t *testing.T) {
 	if budgets.logTimer != timer || len(budgets.samples) != 32 || budgets.omitted != 68 || budgets.rejected["ordinary.user"] != 1100 || budgets.samples[rejectionKey{0, "ls", "user-0"}] != 1001 {
 		t.Error("rejection aggregation is unbounded or lost counts")
 	}
-	timer.Reset(0) // Flush without any subsequent rejection or server shutdown.
+	timer.Reset(0)
 	budgets.mu.Unlock()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
@@ -208,22 +208,17 @@ func TestSandboxPortUpgradesUseTheTransportPool(t *testing.T) {
 		t.Fatalf("a preview upgrade is in group %q, want transport", groupName(group))
 	}
 
-	// Only the upgrade is a stream; the page and its assets stay ordinary, so
-	// they keep the per-user bound that protects other users from one tab.
 	plain := httptest.NewRequest(http.MethodGet, "/proxy/session-1/3000/index.html", nil)
 	if group := requestGroup(plain); group != 0 {
 		t.Fatalf("a plain preview request is in group %q, want ordinary", groupName(group))
 	}
 
-	// The header decides, not the path: an upgrade elsewhere is unaffected.
 	elsewhere := httptest.NewRequest(http.MethodGet, "/api/sessions/s1/messages", nil)
 	elsewhere.Header.Set("Upgrade", "websocket")
 	if group := requestGroup(elsewhere); group != 0 {
 		t.Fatalf("an upgrade outside the preview proxy is in group %q, want ordinary", groupName(group))
 	}
 
-	// The transport pool has no per-user cap, which is why idle sockets cannot
-	// starve their owner's ordinary requests.
 	if New().limits[2].perUser != 0 {
 		t.Fatal("the transport pool must not carry a per-user cap")
 	}

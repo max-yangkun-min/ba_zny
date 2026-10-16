@@ -13,9 +13,6 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
 )
 
-// stubResolver stands in for the local chain: it decides the identity and the
-// credential without an OAuth deployment, which is what lets these tests pin
-// the proxy's own behaviour.
 type stubResolver struct {
 	credential auth.Credential
 	err        error
@@ -37,9 +34,6 @@ func (s *stubResolver) ResolveCredential(
 	return "user-1", s.credential, nil
 }
 
-// userConfigFixture wires the handler to a fake blade-oauth. The returned
-// function reports what that upstream last saw, so a test can assert which
-// credential was forwarded.
 func userConfigFixture(
 	t *testing.T, resolver auth.IdentityResolver, upstream http.HandlerFunc,
 ) (http.Handler, *atomic.Int32, func() string) {
@@ -57,7 +51,6 @@ func userConfigFixture(
 	}))
 	t.Cleanup(server.Close)
 
-	// The bridge must never answer for this route; a call here is a failure.
 	bridge := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		t.Error("the Python bridge was consulted")
 	}))
@@ -193,8 +186,6 @@ func TestUserConfigTimeoutIsAGatewayTimeout(t *testing.T) {
 		case <-r.Context().Done():
 		}
 	})
-	// A real five second wait would be five seconds of test time; the handler's
-	// budget is bounded by the caller's context, so the caller supplies it here.
 	request := httptest.NewRequest(http.MethodGet, "/api/users/me/config/logos", nil)
 	request.SetPathValue("key", "logos")
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)

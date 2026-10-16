@@ -15,10 +15,6 @@ import {
   useDebouncedValue,
 } from "./model-config-logic"
 
-/**
- * 模型配置页右栏：保存后运行时读到的完整配置（配置 JSON），以及按当前表单构造的
- * 真实请求（请求预览，只预览不调用）。
- */
 export function ModelInspectorPanel({
   active,
   compactAtAdmin,
@@ -115,7 +111,6 @@ function JsonInspector({
       : diffLines(JSON.stringify(baseline, null, 2).split("\n"), currentText.split("\n"))
   const hasChanges = diff?.some((line) => line.type !== "same") ?? false
   return (
-    // 代码面板固定深色、不跟随主题（与设备页的终端命令块同理），slate 色是有意写死的。
     <div className="bg-slate-950 text-slate-100">
       <div className="flex items-center justify-between border-b border-slate-800 px-4 py-2.5">
         <span className="text-[9px] text-slate-400">

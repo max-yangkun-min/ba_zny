@@ -14,8 +14,6 @@ var skillMermaidBlock = regexp.MustCompile("(?s)```mermaid\\s*\\n(.*?)```")
 var skillFlowchart = regexp.MustCompile(`^flowchart\s+(?:TB|TD|BT|LR|RL)`)
 var skillQuotedNode = regexp.MustCompile(`[\[({][^\])}\n]*"[^\])}\n]*[\])}]`)
 
-// validateSkillMD mirrors tool_host._plan_skill_validators.validate_skill_md.
-// Both Write and Edit validate their candidate before any filesystem mutation.
 func validateSkillMD(content string) (string, error) {
 	content = strings.ReplaceAll(content, "\r\n", "\n")
 	lines := strings.Split(content, "\n")
@@ -42,7 +40,6 @@ func validateSkillMD(content string) (string, error) {
 	if err := checkSkillYAMLTags(&document); err != nil {
 		return "", fmt.Errorf("SKILL.md 的 YAML frontmatter 不合法：%w", err)
 	}
-	// PyYAML accepts repeated keys, with the last value taking precedence.
 	root := document.Content[0]
 	seen := map[string]bool{}
 	for i := len(root.Content) - 2; i >= 0; i -= 2 {
@@ -104,8 +101,6 @@ func (s *skillYAMLString) UnmarshalYAML(node *yaml.Node) error {
 	if node.Kind != yaml.ScalarNode || node.Tag != "!!str" {
 		return nil
 	}
-	// Preserve safe_load's YAML 1.1 booleans while keeping explicitly quoted
-	// or !!str-tagged text valid. Binary and timestamp scalars are not strings.
 	if node.Style == 0 {
 		switch strings.ToLower(node.Value) {
 		case "yes", "no", "on", "off":

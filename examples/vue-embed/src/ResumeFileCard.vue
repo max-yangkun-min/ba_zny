@@ -2,7 +2,6 @@
 import type { ToolCallInfo } from "@blade-hq/agent-client"
 import { computed } from "vue"
 
-// defineMountRenderer 把区块数据作为 data prop 传进来；工具运行中参数会逐步到齐，这里原地更新
 const props = defineProps<{ data: { toolCall: ToolCallInfo } }>()
 
 const path = computed(() => {

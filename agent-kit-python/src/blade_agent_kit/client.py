@@ -574,7 +574,6 @@ def _external_solution_ref(solution_id: str) -> dict[str, str] | None:
     parts = normalized.split("/")
     if len(parts) == 2 and all(parts):
         return {"source": "hub", "org": parts[0], "name": parts[1]}
-    # The Server adapter owns the localized, actionable validation message.
     return None
 
 

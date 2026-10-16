@@ -123,7 +123,6 @@ func TestClientErrorUsesEmptyResponseFallback(t *testing.T) {
 }
 
 func TestSnippetKeepsLongDeployLogsIntact(t *testing.T) {
-	// 部署失败携带的容器日志（数百行 traceback）必须完整保留
 	logs := strings.Repeat("File \"app.py\", line 1, in <module>\n", 200)
 	if got := snippet(logs); got != strings.TrimSpace(logs) {
 		t.Fatalf("long deploy logs should not be truncated, got %d chars", len(got))

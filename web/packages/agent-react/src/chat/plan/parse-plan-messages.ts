@@ -114,7 +114,6 @@ function isPlanningBoundaryMessage(message: ChatMessage): boolean {
  */
 export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
   const messages = Array.isArray(allMessages) ? allMessages : []
-  // Extract intent from the first ReadSkill query
   let intent = ""
   for (const msg of messages) {
     if (!msg.tool_calls) continue
@@ -212,7 +211,6 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
               description?: string
             }>
           }
-          // 歧义结果：candidates 列表作为候选技能展示
           if (Array.isArray(data.candidates)) {
             for (const r of data.candidates) {
               const skillId = getSkillId(r)
@@ -296,9 +294,6 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
           }
         } catch {}
       }
-      // Track the last pause-triggering tool across the whole phase.
-      // Multi-round planning produces multiple pauses (e.g. AskUserQuestion
-      // then ExitPlanMode); the UI needs the most recent one.
       if (PAUSE_TOOLS.has(tc.name) && tc.status === "done") {
         lastPauseTool = tc.name as PlanData["lastPauseTool"]
       }

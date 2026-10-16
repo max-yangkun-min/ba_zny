@@ -47,7 +47,6 @@ import { useCreateSession, createSessionInGroupAndEnter } from "../components/ho
 
 export function ChatGroupPage() {
   const { groupId = "" } = useParams<{ groupId: string }>()
-  // Topic-scoped drafts and previews cannot survive navigation into another topic.
   return <ChatGroupContent key={groupId} groupId={groupId} />
 }
 
@@ -107,7 +106,6 @@ function ChatGroupContent({ groupId }: { groupId: string }) {
   const group = groupQuery.data
   const sessions = sessionsQuery.data?.pages.flatMap((page) => page.items) ?? []
   const canEdit = group?.role === "owner" || group?.role === "editor"
-  // Updating or deleting a file refreshes the metadata shown in the open pane.
   const preview =
     selectedAsset && assetsQuery.data
       ? (assetsQuery.data.items.find((asset) => asset.path === selectedAsset.path && !asset.is_dir) ?? null)

@@ -92,8 +92,6 @@ def test_listing_access_returns_minimal_fields() -> None:
 def test_listing_access_rejects_unpublished() -> None:
     from blade_agent.services.app_publish import PublishError
 
-    # service token 在 blade-os 侧视同 admin，详情接口对下架条目也放行——
-    # ba 这层必须自己挡，不然治理下架形同虚设。
     client = _StubOsClient(
         {"name": "已下架", "status": "removed", "service_url": "http://127.0.0.1:9000/"}
     )

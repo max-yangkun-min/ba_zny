@@ -39,8 +39,6 @@ def test_multipart_text_and_image_separated() -> None:
 
 
 def test_non_string_non_list_yields_empty_text() -> None:
-    # 防回归：以前是 str(message)，会把 dict/list 的 Python repr 塞进 prompt。
-    # 现在这类输入显式返回 ""，调用方自行决定如何处理。
     for bad in [None, 42, {"role": "user", "content": "x"}, True]:
         text, carry = _extract_text_from_message(bad)
         assert text == ""
@@ -57,8 +55,8 @@ def test_list_with_only_non_text_parts() -> None:
 def test_text_part_with_non_string_value_is_dropped() -> None:
     message = [
         {"type": "text", "text": "ok"},
-        {"type": "text", "text": 123},  # malformed: text 不是 str → 丢弃
-        {"type": "text"},                # malformed: 无 text 字段 → 丢弃
+        {"type": "text", "text": 123},
+        {"type": "text"},
     ]
     text, carry = _extract_text_from_message(message)
     assert text == "ok"

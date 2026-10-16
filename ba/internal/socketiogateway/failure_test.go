@@ -34,7 +34,6 @@ func TestWorkerFailureDiagnosticsDoNotLogResponseOrCredentials(t *testing.T) {
 			ctx := context.Background()
 			if c.name == "timeout" {
 				var cancel context.CancelFunc
-				// A past deadline is deterministic; no wall-clock sleeps.
 				ctx, cancel = context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 				defer cancel()
 			}

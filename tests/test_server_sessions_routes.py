@@ -625,10 +625,8 @@ async def test_register_app_dev_preview_accepts_domain_access_url(
         "user-1",
     )
 
-    # 登记的是标签里的沙盒端口 21000,不是 URL 里的 nginx 端口 81
     assert captured["host_port"] == 21000
     assert captured["preview_path"] == "/app?view=compact"
-    # 预览地址回域名形态
     assert result == {
         "preview_url": "http://21000-session-1-test.app.localhost:81/app?view=compact"
     }
@@ -828,19 +826,16 @@ async def test_acquire_app_dev_port_returns_a_port_without_a_service_name(
         lambda: SimpleNamespace(get=lambda _session_id: None),
     )
 
-    # 没配对外域名、也没有 access host 时 access_url 为 None(维持旧行为)
     monkeypatch.delenv("BLADE_APP_DOMAIN", raising=False)
     result = await sessions_routes.acquire_session_port("session-1", "user-1")
 
     assert result["port"] == 21000
     assert result["held_ports"] == []
     assert result["access_url"] is None
-    # 沙盒内自测走回环地址,和给用户的对外地址是两个用途。
     assert result["local_url"] == "http://127.0.0.1:21000"
     assert "http://127.0.0.1:21000" in result["message"]
     assert "不要发给用户" in result["message"]
 
-    # 配了对外域名:access_url 用域名地址(nginx 反代到沙盒端口)
     monkeypatch.setenv("BLADE_APP_DOMAIN", "app.localhost")
     domain_result = await sessions_routes.acquire_session_port("session-1", "user-1")
     assert (
@@ -1175,8 +1170,6 @@ def _replay_preview(monkeypatch, engine, *, user_id: str, validate=lambda *_a, *
     return sessions_routes.get_replay_preview("session-1", user_id=user_id)
 
 
-# preview 是给界面提前禁用入口用的，它和 POST /replay 少查一项，
-# 用户就会遇到"按钮能点、点了报错"。以下三项都真实漏过。
 def test_replay_preview_supported_for_owner(monkeypatch) -> None:
     session = SimpleNamespace(id="session-1", user_id="user-1", shared=False, intent="pwd")
 
@@ -1225,11 +1218,6 @@ def test_replay_preview_rejects_unsupported_source(monkeypatch) -> None:
 
     assert result["supported"] is False
     assert "并行" in result["reason"]
-
-
-# ---------------------------------------------------------------------------
-# 消息导航：GET /api/sessions/{id}/turn-index 与 /turns?from_entry_id=
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio

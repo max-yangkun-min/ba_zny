@@ -3,11 +3,6 @@ import { openSessionFileInPreview } from "@/agent/lib/open-session-file"
 import { useEffect, useRef } from "react"
 import { toast } from "sonner"
 
-/**
- * Opens a file passed by the global search route after the target session is ready.
- * The URL is only a hand-off between routes; the existing preview loader remains the
- * single place that decides whether and how a file can be previewed.
- */
 export function useOpenSessionFileQuery(sessionId: string | null | undefined) {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const pushArtifact = useUiStore((state) => state.pushArtifact)
@@ -28,7 +23,6 @@ export function useOpenSessionFileQuery(sessionId: string | null | undefined) {
     if (handledRef.current === key) return
     handledRef.current = key
 
-    // Consume the hand-off before loading so a rerender or a refresh cannot open it twice.
     params.delete("file")
     params.delete("name")
     const nextQuery = params.toString()

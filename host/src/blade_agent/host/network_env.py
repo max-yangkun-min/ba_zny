@@ -14,7 +14,7 @@ import httpx
 logger = logging.getLogger(__name__)
 
 PROBE_TIMEOUT = 3.0
-PROBE_INTERVAL = 3600  # 1 hour
+PROBE_INTERVAL = 3600
 
 
 class NetworkEnv(enum.StrEnum):

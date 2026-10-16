@@ -1,4 +1,3 @@
-// Browser control is independent from the conversation and its tab group.
 const pausedTabs = new Set();
 const running = new Map();
 
@@ -31,14 +30,12 @@ export async function drainControl(tabIds) {
   return pending.length > 0;
 }
 
-// Every teardown (end, server change, tab close) releases the same local gate.
 export async function releaseControl(tabIds) {
   setControlPaused(tabIds, true);
   await drainControl(tabIds);
   setControlPaused(tabIds, false);
 }
 
-// Check again before each step of a multi-step click, fill or drag.
 export function executeScript(options) {
   assertControlAllowed(options.target.tabId);
   return chrome.scripting.executeScript(options);

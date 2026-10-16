@@ -31,11 +31,6 @@ const KIND_LABEL: Record<string, string> = {
 }
 const MAX_BRANCHES = 8
 
-/**
- * 人工编辑模式的右栏：替换对话框。改的是 store 里的草稿（画布同一份），
- * 「完成，回到对话」写回 flows/<name>.yaml（主体流程再同步 SKILL.md 的执行流程图），
- * 并往对话框预填一句「已同步画布改动」。
- */
 export function SkillFlowEditPanel({ sessionId }: { sessionId: string }) {
   const edit = useSkillCreatorStore((s) => (s.flowEdit?.sessionId === sessionId ? s.flowEdit : null))
   const setFlowEdit = useSkillCreatorStore((s) => s.setFlowEdit)
@@ -60,7 +55,6 @@ export function SkillFlowEditPanel({ sessionId }: { sessionId: string }) {
     setError(null)
     try {
       const text = toFlowYaml(edit.flow)
-      // 文件写入接口不校验流程：先按运行时规则过一遍（引号没闭合、result 引用、步骤上限…），不过就留在编辑里
       const { error: rejected } = await apiFetch<{ error: string | null }>(
         `/api/sessions/${encodeURIComponent(sessionId)}/skill-flow-check`,
         { method: "POST", body: JSON.stringify({ name: edit.name, content: text }) },
@@ -69,7 +63,6 @@ export function SkillFlowEditPanel({ sessionId }: { sessionId: string }) {
         setError(`运行时会拒绝，没有保存：${rejected}`)
         return
       }
-      // 和可视化同一个有上限的接口读现状（文件被写得很大时读不出内容，也算「被改过」）
       const onDisk = await apiFetch<{ content: string | null }>(
         `/api/sessions/${encodeURIComponent(sessionId)}/skill-flow-check?name=${encodeURIComponent(edit.name)}`,
       )
@@ -97,13 +90,10 @@ export function SkillFlowEditPanel({ sessionId }: { sessionId: string }) {
         }
       }
       void queryClient.invalidateQueries({ queryKey: ["session-file", sessionId, path] })
-      // 重建了被删 / 改名的流程：先刷新流程列表再关草稿，否则可视化按旧列表退到别的流程
       await queryClient.refetchQueries({ queryKey: ["file-tree", sessionId, FLOWS_DIR] })
       setChatDraft(sessionId, `（已同步画布改动 ${changes} 处：flows/${edit.name}.yaml${note}）`)
       const latest = useSkillCreatorStore.getState().flowEdit
-      // 只在还是同一条流程时接着编辑；保存期间已经换到别的会话 / 流程，就别动那份草稿
       if (latest && latest.sessionId === edit.sessionId && latest.name === edit.name && latest.flow !== edit.flow) {
-        // 保存那几秒里又改了：已保存的算新起点，接着编辑，不丢
         setFlowEdit({ ...latest, baseText: text, baseSteps: edit.flow.steps })
         setOverwrite(false)
         setError("保存期间又有改动，还没写回；改完再点一次「完成」。")
@@ -177,10 +167,8 @@ function StepForm({ step, steps, inputs }: { step: FlowStepView; steps: FlowStep
   const change = (patch: Partial<FlowStepView>) => updateFlowSteps((list) => mapById(list, step.id, (s) => ({ ...s, ...patch })))
   const refs = refsBefore(steps, step.id, inputs)
   const problems = stepProblems(steps, step, inputs)
-  // 与写回、后端同一判断：只有空白的命令算没有
   const conditionByPrompt = step.type === "choice" && !step.command?.trim() && step.prompt !== undefined
   const at = locateStep(steps, step.id)
-  // 同一列表里挪一格；moveTo 的 index 按挪动前算，下移要跨过下一个
   const moved = (delta: number) => {
     if (!at || at.index + delta < 0 || at.index + delta >= at.size) return steps
     return moveTo(steps, step.id, at.slot, at.index + (delta > 0 ? 2 : -1))
@@ -320,7 +308,6 @@ function StepForm({ step, steps, inputs }: { step: FlowStepView; steps: FlowStep
       ) : null}
 
       <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-        {/* 拖不了（键盘、触屏）时也能调顺序 */}
         <button type="button" disabled={!canMove(-1)} onClick={() => move(-1)} className="flex items-center gap-1 disabled:opacity-40">
           <ArrowUp size={12} /> 上移
         </button>
@@ -348,7 +335,6 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
   )
 }
 
-/** 文本框 + 可引用的前序步骤：点一下在光标处插入 {{id}}。 */
 function RefTextarea({
   value,
   refs,
@@ -398,7 +384,6 @@ function RefTextarea({
   )
 }
 
-/** 绑定技能：已安装的 Hub 技能做候选，也允许直接填 org/名字。 */
 function SkillInput({ value, onChange }: { value: string; onChange: (next: string) => void }) {
   const { data } = useQuery({
     queryKey: queryKeys.skills.bladehubInstalled,

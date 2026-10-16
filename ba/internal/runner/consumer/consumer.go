@@ -1,5 +1,3 @@
-// Package consumer applies durable runner records to the server database.
-// The internal runner service owns its durable-progress transaction.
 package consumer
 
 import (
@@ -85,8 +83,6 @@ func (c Consumer) Consume(ctx context.Context, sid string) (resultErr error) {
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	// Changed histories are re-read after locking progress in the original
-	// transaction. A readonly probe never commits business effects or a cursor.
 	tx, err := c.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -107,8 +103,6 @@ func (c Consumer) Consume(ctx context.Context, sid string) (resultErr error) {
 	if err != nil {
 		return err
 	}
-	// A truncate removes a branch in one atomic replacement. Its record is the
-	// new epoch boundary; surviving old records must not be replayed as new work.
 	var truncate uint64
 	var previous uint64
 	for _, e := range entries {
@@ -127,8 +121,6 @@ func (c Consumer) Consume(ctx context.Context, sid string) (resultErr error) {
 		if readErr != nil {
 			return readErr
 		}
-		// Retained control records still describe the current run state even when
-		// their old sequence numbers are below the new epoch boundary.
 		for _, entry := range history.Entries {
 			if entry.LogSeq >= truncate {
 				break
@@ -149,8 +141,6 @@ func (c Consumer) Consume(ctx context.Context, sid string) (resultErr error) {
 		}
 		current = int64(truncate) - 1
 	}
-	// One metadata snapshot for this transaction, shared by finalization and
-	// business projection. Catch-up can contain many old run ends.
 	var metadata sessions.History
 	var metadataErr error
 	metadataRead := false
@@ -172,8 +162,6 @@ func (c Consumer) Consume(ctx context.Context, sid string) (resultErr error) {
 		}
 		if entry.LogSeq != uint64(current)+1 {
 			if entry.LogSeq > uint64(current) && entry.LogSeq-uint64(current)-1 <= entry.SkippedLinesBefore() {
-				// Skipped physical lines can occupy cursor positions even when the
-				// next readable record has a stored sequence number.
 				current = int64(entry.LogSeq) - 1
 			} else {
 				return fmt.Errorf("%w: session %s expected %d got %d", ErrLogGap, sid, current+1, entry.LogSeq)
@@ -203,8 +191,6 @@ func (c Consumer) Consume(ctx context.Context, sid string) (resultErr error) {
 			return err
 		}
 	}
-	// One invalidation per batch, committed with the cursor. Cold recovery can
-	// contain thousands of messages whose cache is already stale.
 	if invalidateSearch {
 		if _, err = tx.ExecContext(ctx, `UPDATE session_search_documents SET history_signature='' WHERE session_id=`+c.bind(1)+` AND history_signature<>''`, sid); err != nil {
 			return err
@@ -254,7 +240,6 @@ func (c Consumer) applyState(ctx context.Context, tx *sql.Tx, sid string, e sess
 // previous complete scan. The checkpoint is the scan start, so writes during
 // this scan are considered again at the next start.
 func (c Consumer) Reconcile(ctx context.Context) error {
-	// Schema preparation belongs to the daemon worker, before scanning.
 	started := time.Now().UTC()
 	var since string
 	err := c.DB.QueryRowContext(ctx, `SELECT scanned_at FROM session_event_scan WHERE id=1`).Scan(&since)
@@ -281,15 +266,11 @@ func (c Consumer) Reconcile(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// Independent sessions retain their own progress transaction. Bound cold
-	// catch-up concurrency so thousands of histories do not serialize PG IO
-	// or exhaust the pool shared with HTTP requests.
 	var work errgroup.Group
 	work.SetLimit(8)
 	scanErrors := make([]error, len(items))
 	for i, v := range items {
 		work.Go(func() error {
-			// One unreadable session must not block recovery of the others.
 			path, err := runner.HistoryRoot(c.Workspace, v.sid)
 			if err != nil {
 				scanErrors[i] = fmt.Errorf("session %s: %w", v.sid, err)
@@ -334,7 +315,6 @@ func (c Consumer) Run(ctx context.Context, r runner.Redis) error {
 		sub := r.Client.Subscribe(ctx, "runner:events")
 		if _, err := sub.Receive(ctx); err != nil {
 			sub.Close()
-			// Keep reconciling from the log while Redis is down.
 			select {
 			case <-ctx.Done():
 				return ctx.Err()

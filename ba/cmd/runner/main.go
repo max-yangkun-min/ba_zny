@@ -1,4 +1,3 @@
-// runner is the standalone Go chat process required by the S1 deployment.
 package main
 
 import (
@@ -36,8 +35,6 @@ func main() {
 
 func run() error {
 	workspace := flag.String("workspace", "", "shared workspace path (default: same WORKSPACE_PATH resolution as the gateway)")
-	// Deployment supplies Redis in the process environment. This flag default is
-	// captured before optional workspace resolution loads the developer .env.
 	redisURL := flag.String("redis-url", os.Getenv("BLADE_RUNNER_REDIS_URL"), "internal Redis URL")
 	pluginURL := flag.String("plugin-gateway-url", "http://127.0.0.1:18021", "Go internal query and plugin gateway URL")
 	flag.String("server-url", "", "deprecated; Python workers are resolved by the Go internal gateway")
@@ -45,8 +42,6 @@ func run() error {
 	pprofListen := flag.String("pprof-listen", "127.0.0.1:18123", "internal pprof address")
 	userLimit := flag.Int("user-limit", 4, "maximum concurrent sessions per user")
 	flag.Parse()
-	// Empty uses config.Load, including process/.env precedence. An explicit CLI
-	// workspace is used as supplied; it does not use repository-relative parsing.
 	if *workspace == "" {
 		cfg, err := config.Load()
 		if err != nil {
@@ -57,7 +52,6 @@ func run() error {
 	if *redisURL == "" || *pluginURL == "" || *userLimit < 1 {
 		return fmt.Errorf("--redis-url, --plugin-gateway-url, and positive --user-limit are required")
 	}
-	// The runner may start before the server has created a fresh workspace.
 	if err := os.MkdirAll(*workspace, 0o755); err != nil {
 		return err
 	}

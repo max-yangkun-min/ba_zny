@@ -205,7 +205,6 @@ function SimulationEventCardComponent({ card }: CardComponentProps) {
         </div>
       </div>
       <div className="space-y-4 px-6 pb-6">
-        {/* Simulation Info */}
         <div className="grid grid-cols-2 gap-4 rounded-lg bg-[hsl(var(--muted))]/50 p-4">
           <div>
             <div className="text-sm text-[hsl(var(--muted-foreground))]">仿真ID</div>
@@ -217,7 +216,6 @@ function SimulationEventCardComponent({ card }: CardComponentProps) {
           </div>
         </div>
 
-        {/* Event Statistics */}
         <div className="grid grid-cols-5 gap-2 text-center">
           <div className="rounded bg-sky-950 p-2">
             <Zap className="mx-auto h-6 w-6 text-sky-700" />
@@ -246,7 +244,6 @@ function SimulationEventCardComponent({ card }: CardComponentProps) {
           </div>
         </div>
 
-        {/* Timeline Control */}
         <div className="space-y-2">
           <div className="flex items-center gap-2">
             <button
@@ -276,7 +273,6 @@ function SimulationEventCardComponent({ card }: CardComponentProps) {
           </div>
         </div>
 
-        {/* Event Timeline */}
         <div className="max-h-[500px] space-y-2 overflow-y-auto p-1">
           {visibleEvents.map((event, index) => {
             const style = eventStyles[event.type] || eventStyles.info

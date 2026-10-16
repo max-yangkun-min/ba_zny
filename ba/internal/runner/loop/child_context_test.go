@@ -205,8 +205,6 @@ func TestPausedChildLegacySpecAndFrozenEmptyResumeWithoutSources(t *testing.T) {
 							t.Fatalf("empty snapshot=%s", spec["context_atoms"])
 						}
 					} else {
-						// Reproduce the old persisted spec: redundant pre-projected payloads,
-						// no atom snapshot. Durable child Context remains the only model source.
 						delete(spec, "context_atoms")
 						spec["context_messages"] = json.RawMessage(`[{"role":"user","content":"obsolete spec payload"}]`)
 						for _, contextEntry := range entries {

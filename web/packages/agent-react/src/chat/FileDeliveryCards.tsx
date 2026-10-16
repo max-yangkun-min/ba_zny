@@ -6,7 +6,6 @@ import { extractToolFilePath, formatToolName } from "./display-utils"
 
 const AGENT_WORKSPACE_DIR_NAME = "智能助手工作空间"
 
-/** 语言/类型展示名：取扩展名的大写形式即可读（PY → Python 这类映射只做常见项）。 */
 const EXT_LABELS: Record<string, string> = {
   py: "Python",
   js: "JavaScript",
@@ -37,7 +36,6 @@ function toWorkspaceRelPath(rawPath: string, sessionId: string): string | null {
     return null
   }
   if (!relPath || relPath.startsWith("../") || relPath.includes("/../")) return null
-  // 隐藏目录（.agent 等内部文件）不作为交付物展示。
   if (relPath.split("/").some((segment) => segment.startsWith("."))) return null
   return relPath
 }
@@ -91,15 +89,11 @@ export function DeliveryCard({
   onDownloadStarted,
   onDownloadSucceeded,
 }: {
-  /** 文件路径：工作目录下的相对路径，或容器内的绝对路径。 */
   path: string
   name: string
   sessionId: string
-  /** 副标题；不传时按扩展名显示「Markdown · AI 生成」这类默认说明。 */
   description?: string
-  /** 卡片可读名称；下载文件名仍使用 name。 */
   displayName?: string
-  /** 会话总结使用正文 MEDIA 卡片的紧凑样式。 */
   compact?: boolean
   onOpen?: () => void
   onDownloadStarted?: () => void
@@ -112,14 +106,12 @@ export function DeliveryCard({
 
   const handleOpen = async () => {
     if (opening) return
-    // 宿主没有工作区预览（如 <blade-chat>）时，点卡片就是下载
     if (!host.openWorkspaceFile) {
       await handleDownload()
       return
     }
     setOpening(true)
     try {
-      // 需求 10.2：点击卡片 → 打开文件区并定位到该文件（宿主决定怎么展示，移动端全屏）。
       await host.openWorkspaceFile({ sessionId, path, name })
       onOpen?.()
     } finally {
@@ -135,7 +127,6 @@ export function DeliveryCard({
       await client.sessions.downloadFile(sessionId, path, name)
       onDownloadSucceeded?.()
     } catch {
-      // 下载失败不能误报成功，也不能影响其他交互。
     } finally {
       setDownloading(false)
     }

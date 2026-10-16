@@ -37,8 +37,6 @@ def upgrade() -> None:
         postgresql_where=sa.text("role = 'owner'"),
         sqlite_where=sa.text("role = 'owner'"),
     )
-    # db._run_alembic_upgrade holds the cross-process PG advisory migration lock.
-    # This is a one-time INSERT only; startup never rewrites creator permissions.
     op.execute("""
         INSERT INTO chat_group_member (group_id, user_id, role, added_by, added_at)
         SELECT id, user_id, 'owner', user_id, created_at FROM chat_groups

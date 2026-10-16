@@ -34,11 +34,6 @@ _CLEAN_INSTALL_ENV: dict[str, str] = {
     "all_proxy": "",
 }
 
-#: 按 (container_id, sandbox_type, cache_key) 记忆——不带 image_digest 那一维
-#: （docker 版有，这里没有）：EnsureRunningResponse 不带镜像摘要，多问一次会
-#: 多一次 gRPC 往返，换来的只是"镜像升级但 container_id 没变"这一种边缘场景
-#: 的缓存失效，而 container_id 本身在容器被 Upgrade/Restart 时就会变，
-#: 已经覆盖了"内容变了要重装"的主要场景。
 _deps_installed: set[tuple[str, str, str]] = set()
 
 

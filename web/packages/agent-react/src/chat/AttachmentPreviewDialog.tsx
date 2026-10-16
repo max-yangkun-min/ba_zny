@@ -25,7 +25,6 @@ interface Props {
    * token 靠 query 字符串携带，因此也不需要再挂 Authorization header。
    */
   url: string | null
-  /** text-like 视为"可文本预览"；其他只显示下载按钮。 */
   mode: "markdown" | "text" | "default"
 }
 

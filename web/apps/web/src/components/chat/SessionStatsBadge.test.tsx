@@ -52,7 +52,6 @@ function render({
   })
   return {
     host,
-    /** 重渲（不重挂载）：模拟 tick 之间因为消息/打字机更新而重渲。 */
     rerender() {
       act(() => root.render(element))
     },
@@ -73,7 +72,6 @@ describe("会话耗时统计详情", () => {
     const button = view.host.querySelector("button")
     expect(button?.textContent).toBe("详情")
     view.click()
-    // 详情走弹窗（portal 到 body），不再撑开输入框。
     const dialog = document.querySelector('[role="dialog"]')
     expect(dialog).not.toBeNull()
     const html = dialog!.innerHTML

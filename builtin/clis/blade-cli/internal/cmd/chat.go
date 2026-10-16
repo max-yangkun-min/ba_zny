@@ -89,7 +89,6 @@ type bladeChatSocket interface {
 	Close() error
 }
 
-// The send receipt identifies this turn; subscription history may arrive first.
 type turnChatSocket struct {
 	bladeChatSocket
 	runID string
@@ -247,8 +246,6 @@ blade chat send SESSION_ID "读取附件" --file ./input.pdf=input/input.pdf`,
 	return command
 }
 
-// runChatSend 向已有会话发送一条普通消息并等待本轮结束。
-// blade chat send 与 blade elite-design send 共用，避免两处逻辑分叉。
 func runChatSend(
 	ctx context.Context,
 	api *client.Client,
@@ -451,8 +448,6 @@ func runChatTurn(
 	return renderChatCompletion(api, sessionID, status, baseline, false)
 }
 
-// dispatchChatTurn 连接、订阅并发出一条 chat:send，返回已连接的 socket（调用方负责 Close）。
-// runChatTurn 与 elite-design 的 detached 首轮共用，避免 socket 生命周期两处分叉。
 func dispatchChatTurn(
 	ctx context.Context,
 	api *client.Client,

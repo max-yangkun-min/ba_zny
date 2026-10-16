@@ -40,7 +40,6 @@ func (s *bindingRaceServer) ResolveToolEnv(context.Context, serverapi.Lookup) (m
 	defer guard.Close()
 	preparedID := s.spec.ContainerID
 	s.preparations = append(s.preparations, "env:"+preparedID)
-	// Cleanup wins after preparation, before StartClaim owns the writer.
 
 	s.spec.ContainerID, s.spec.SandboxAddress = s.replacement.ContainerID, s.replacement.SandboxAddress
 	s.spec.Raw, err = json.Marshal(s.spec)

@@ -31,8 +31,6 @@ func VisibleContextEntries(entries []Entry) []Entry {
 			visible = []Entry{entry}
 			continue
 		}
-		// Context immediately before the surviving user request belongs to
-		// that request, even when the summary range ends on its context record.
 		start := end
 		for start >= 0 && visible[start].Kind == "context" {
 			start--
@@ -40,8 +38,6 @@ func VisibleContextEntries(entries []Entry) []Entry {
 		suffix := append([]Entry(nil), visible[end+1:]...)
 		visible = append([]Entry{entry}, append(visible[start+1:end+1], suffix...)...)
 	}
-	// Rehydrated context is durably appended after the compaction record.
-	// Present it before the current user request to preserve instruction order.
 	if len(visible) > 1 && visible[0].Kind == "compaction" {
 		user := -1
 		for i := 1; i < len(visible); i++ {
@@ -132,9 +128,6 @@ func compactionData(entry Entry) map[string]any {
 	return data
 }
 
-// isFoldingCompaction reports whether a compaction record replaces history.
-// Failed, cancelled and skipped attempts are metadata only and must not become
-// a folding boundary, or the conversation before them would be dropped.
 func isFoldingCompaction(data map[string]any) bool {
 	switch data["status"] {
 	case "failed", "interrupted", "skipped":

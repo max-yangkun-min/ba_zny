@@ -1,4 +1,3 @@
-// Package hooks runs installed command hooks inside the session environment.
 package hooks
 
 import (
@@ -102,7 +101,7 @@ func (r *Runner) Run(ctx context.Context, event Event) Result {
 			code, output, err := r.exec.ExecuteHook(callCtx, item.Command, payload, timeout)
 			cancel()
 			if err != nil {
-				continue // Hook infrastructure fails open, as in the Python runner.
+				continue
 			}
 			output = strings.TrimSpace(output)
 			if code == 2 {

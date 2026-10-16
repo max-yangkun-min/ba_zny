@@ -23,7 +23,6 @@ describe("useAgentSession", () => {
       hub: { connect: connectSpy },
     } as unknown as BladeClient
 
-    // 初始无 sessionId：自动建会话
     const { result, rerender } = renderHook(
       ({ sid }: { sid?: string }) => useAgentSession(sid),
       { wrapper: wrapper(client), initialProps: {} as { sid?: string } },
@@ -33,12 +32,10 @@ describe("useAgentSession", () => {
     const firstSession = result.current.session
     expect(firstSession?.sessionId).toBe("auto-1")
 
-    // 宿主把自动创建的 id 回填为受控 prop（Vue 写回 session-id 的等价场景）
     await act(async () => {
       rerender({ sid: "auto-1" })
     })
 
-    // 关键：仍是同一实例，没有因 prop 变化而拆掉重连
     expect(result.current.session).toBe(firstSession)
   })
 

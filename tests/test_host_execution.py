@@ -536,7 +536,7 @@ async def test_local_execution_runtime_random_bg_id(
 
     try:
         assert task_id.startswith("bg-")
-        assert len(task_id) == 11  # "bg-" + 8 hex chars
+        assert len(task_id) == 11
         assert await runtime._background_manager.get_status(task_id) is not None
     finally:
         await runtime.stop_all_backgrounds()
@@ -588,11 +588,6 @@ def test_session_execution_runtime_rejects_workspace_root_path_without_session_i
         runtime._session_id_from_path(str(workspace))
 
 
-# ---------------------------------------------------------------------------
-# Docker skill execution path tests
-# ---------------------------------------------------------------------------
-
-
 class FakeDockerProvider:
     """Fake sandbox provider that implements DepsInstallProvider for testing."""
 
@@ -627,19 +622,14 @@ class FakeDockerProvider:
                 "sandbox_type": sandbox_type,
             }
         )
-        # Simulate what the runner does inside the container:
-        # read request JSON, find the tool, invoke it, write result JSON.
-        # We map container paths back to host paths and run the runner locally.
         parts = shlex.split(command)
         container_request = parts[-1]
         host_request_path = self._root / container_request.removeprefix(
             f"{self.CONTAINER_SESSION_DIR}/"
         )
 
-        # Rewrite tool_path in request to use host path for local execution
         request_data = json.loads(host_request_path.read_text(encoding="utf-8"))
         original_tool_path = request_data["tool_path"]
-        # /opt/blade/skills/<name>/tools.py → <root>/<name>/tools.py (for tests)
         if original_tool_path.startswith("/opt/blade/skills/"):
             rel = original_tool_path.removeprefix("/opt/blade/skills/")
             request_data["tool_path"] = str(self._root / rel)
@@ -699,7 +689,6 @@ class FakeDockerProvider:
         )
 
 
-# Verify protocol compliance
 assert isinstance(FakeDockerProvider, type)
 
 
@@ -793,7 +782,6 @@ async def test_run_skill_tool_docker_mode(tmp_path: Path) -> None:
 
     assert runtime.sandbox.supports_deps_install() is True
 
-    # Create a skill with tools.py
     skill_dir = (
         runtime._runtime_state_root / "skills" / make_skill_disk_path("demo", "skill")
     )
@@ -817,7 +805,6 @@ async def test_run_skill_tool_docker_mode(tmp_path: Path) -> None:
     assert result.is_error is False
     assert result.output == "30"
 
-    # Verify sandbox.execute() was called
     assert len(provider.execute_calls) == 1
     call = provider.execute_calls[0]
     assert "python3" in call["command"]
@@ -828,7 +815,6 @@ async def test_run_skill_tool_docker_mode(tmp_path: Path) -> None:
     assert call["cwd"] == "/root/智能助手工作空间/test-session"
     assert call["sandbox_type"] == "default"
 
-    # Verify runner script was copied to workspace
     runner_copy = tmp_path / ".agent" / "runner" / "langchain_runner.py"
     assert runner_copy.exists()
 
@@ -841,7 +827,6 @@ async def test_run_skill_tool_docker_container_tool_path_builtin(
     provider = FakeDockerProvider(tmp_path)
     runtime = LocalExecutionRuntime(tmp_path, provider=provider)
 
-    # Builtins are already installed globally inside the container.
     skill_dir = Path("/root/.agents/skills/my/skill")
 
     container_path = runtime._container_tool_path(skill_dir)
@@ -875,7 +860,6 @@ async def test_run_skill_tool_docker_container_tool_path_session(
     provider = FakeDockerProvider(tmp_path)
     runtime = LocalExecutionRuntime(tmp_path, provider=provider)
 
-    # Create a session skill under workspace/.agents/skills/
     session_skill_dir = (
         tmp_path / ".agents" / "skills" / make_skill_disk_path("user", "skill")
     )
@@ -915,11 +899,6 @@ async def test_run_skill_tool_docker_sandbox_type_routing(tmp_path: Path) -> Non
     assert provider.execute_calls[0]["sandbox_type"] == "data-science"
 
 
-# ---------------------------------------------------------------------------
-# drop_session_async tests
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.asyncio
 async def test_drop_session_async_calls_sandbox_stop(tmp_path: Path) -> None:
     """drop_session_async should call sandbox.stop()."""
@@ -943,13 +922,11 @@ async def test_drop_session_async_calls_sandbox_stop(tmp_path: Path) -> None:
         session_dir_resolver=lambda sid: workspace / sid,
         sandbox_provider_factory=lambda root, sid: provider,
     )
-    # Force runtime creation
     runtime.runtime_for_session("session-a")
 
     await runtime.drop_session_async("session-a")
 
     assert stop_called is True
-    # Runtime should be removed after drop
     assert "session-a" not in runtime._runtimes
 
 
@@ -1141,7 +1118,6 @@ async def test_drop_session_async_nonexistent_session_is_noop(tmp_path: Path) ->
         sandbox_provider_factory=lambda root, _sid: fake_runtime_provider(root),
     )
 
-    # Should not raise
     await runtime.drop_session_async("nonexistent")
 
 
@@ -1159,7 +1135,6 @@ async def test_drop_session_async_concurrent_delete_no_error(tmp_path: Path) -> 
     )
     runtime.runtime_for_session("session-a")
 
-    # Concurrent drops — both should succeed without error
     await asyncio.gather(
         runtime.drop_session_async("session-a"),
         runtime.drop_session_async("session-a"),

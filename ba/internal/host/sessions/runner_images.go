@@ -40,8 +40,6 @@ func PrepareRunnerImage(workspace, sessionID string, raw []byte) (RunnerImage, e
 	if len(raw) > 10*1024*1024 {
 		return RunnerImage{}, errors.New("image exceeds 10 MB")
 	}
-	// Check the header before the decoder can allocate its pixel buffer. The
-	// compressed byte limit alone does not bound a historical image's dimensions.
 	config, format, err := image.DecodeConfig(bytes.NewReader(raw))
 	if err != nil {
 		return RunnerImage{}, err
@@ -103,8 +101,6 @@ func validRunnerImageDimensions(width, height int) bool {
 	return width > 0 && height > 0 && width <= 50_000_000/height
 }
 
-// WebP DecodeConfig can return the VP8X canvas before inspecting the actual
-// frame. Validate that frame's header too, without decoding pixels or alpha.
 func validateRunnerWebPDimensions(raw []byte, canvas image.Config) error {
 	_, chunks, err := riff.NewReader(bytes.NewReader(raw))
 	if err != nil {
@@ -162,8 +158,6 @@ func writeRunnerImageFile(root *os.Root, name string, data []byte) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	// Parallel child requests may derive the same immutable asset. Publish only
-	// a complete file, never an O_EXCL file whose bytes are still being written.
 	return atomicImageWrite(root, name, data)
 }
 

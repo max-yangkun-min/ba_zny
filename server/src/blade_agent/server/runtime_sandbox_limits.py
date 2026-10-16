@@ -22,15 +22,11 @@ logger = logging.getLogger(__name__)
 
 RUNTIME_SANDBOX_LIMITS_KEY = "sandbox.resource_limits"
 
-# Docker 的内存/磁盘写法：一个正数加可选单位，如 8g / 768m / 8G。
 _SIZE_PATTERN = re.compile(r"^\d+(\.\d+)?\s*[bkmgt]?$", re.IGNORECASE)
 
-#: 单沙盒 CPU 上限的可配区间。低于 1 核会让沙盒里的构建慢到不可用；高于 64 核
-#: 没有实际意义，宿主核数的一半仍会二次压制（见 SandboxConfig.cpu_limit_ratio）。
 MIN_CPU_CORES = 1.0
 MAX_CPU_CORES = 64.0
 
-#: PID 上限区间。太低连一次 pnpm install 都跑不完，太高等于没限制。
 MIN_PIDS_LIMIT = 128
 MAX_PIDS_LIMIT = 16384
 

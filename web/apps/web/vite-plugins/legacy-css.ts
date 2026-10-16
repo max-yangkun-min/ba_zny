@@ -50,7 +50,6 @@ export const RESET_VARIABLES: Record<string, string> = {
   [VAR_SCALE_Y]: "1",
 }
 
-/** 按顶层空白切分，括号里的空白不算：`var(--a, 1 2) 3` → [`var(--a, 1 2)`, `3`]。 */
 export function splitTopLevel(value: string): string[] {
   const parts: string[] = []
   let depth = 0
@@ -69,12 +68,6 @@ export function splitTopLevel(value: string): string[] {
   return parts
 }
 
-/**
- * 把 `scale` 的一个分量换成老 `transform` 语法接受的数字。独立 `scale` 属性接受百分比
- * （Tailwind 的 `scale-125` 发的是 `--tw-scale-x: 125%`），`transform: scale()` 在 Chromium 90 的
- * 语法里只接受数字，`scale(125%, 125%)` 整条作废。`var(--x)` 从同一条规则里的自定义属性解析；
- * 解析不了（跨规则的变量、calc 等）返回 null，这条规则就不出 scale 回退，而不是发一条无效值。
- */
 export function toScaleNumber(value: string, customProperties: Record<string, string>): string | null {
   const trimmed = value.trim()
   const viaVar = /^var\((--[\w-]+)(?:\s*,\s*(.+))?\)$/.exec(trimmed)
@@ -92,11 +85,6 @@ export interface FallbackVariables {
   [name: string]: string
 }
 
-/**
- * 一条规则里的独立 transform 属性 → 它在回退里要设置的变量。没有可设置的返回 null。
- * translate 的分量原样透传（`translate()` 接受长度、百分比和 var）；rotate 只处理单个角度；
- * scale 见 toScaleNumber。
- */
 export function toFallbackVariables(
   declarations: Record<string, string>,
   customProperties: Record<string, string> = {},
@@ -142,7 +130,6 @@ function hasResetAlready(root: Root): boolean {
   return found
 }
 
-/** 这条规则后面已经紧跟着它的回退（同一份 CSS 被处理第二次时）。 */
 function hasFallbackAlready(rule: Rule): boolean {
   const next = rule.next()
   if (!isFallbackWrapper(next)) return false

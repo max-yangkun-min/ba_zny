@@ -72,7 +72,6 @@ const UNSUPPORTED_KEYWORDS = [
   "prefixItems",
 ] as const
 
-/** Validation and presentation are separate: refuse unsupported UI instead of dropping fields. */
 function unsupportedReason(
   root: JsonSchema,
   node: JsonSchema,

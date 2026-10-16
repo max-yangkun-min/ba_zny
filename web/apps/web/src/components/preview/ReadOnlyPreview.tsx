@@ -97,7 +97,6 @@ function ReadOnlyPreviewBody({ target, className, sessionId }: Props) {
 
   return (
     <div className={`overflow-auto ${className ?? "h-full"}`}>
-      {/* 重预览器按需下载；外壳保持不动，只有内容区显示局部等待或局部失败提示 */}
       <ChunkErrorBoundary label="预览">
         <Suspense fallback={<PreviewLoading />}>{content}</Suspense>
       </ChunkErrorBoundary>

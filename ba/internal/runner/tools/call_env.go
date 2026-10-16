@@ -5,8 +5,6 @@ import (
 	"strings"
 )
 
-// commandEnv follows BashToolProvider's session -> description -> call order.
-// Each command owns a copy, including background processes that outlive a run.
 func (d *Dispatcher) commandEnv(args map[string]any) (map[string]string, error) {
 	env := make(map[string]string, len(d.env)+1)
 	for key, value := range d.env {
@@ -26,8 +24,6 @@ func (d *Dispatcher) commandEnv(args map[string]any) (map[string]string, error) 
 		if key == "" || strings.ContainsAny(key, "=\x00") {
 			return nil, fmt.Errorf("环境变量名无效")
 		}
-		// The old provider accepts JSON scalar values via Python str(), even
-		// though its advertised schema asks for strings (for example PORT: 80).
 		var text string
 		switch value := value.(type) {
 		case nil:

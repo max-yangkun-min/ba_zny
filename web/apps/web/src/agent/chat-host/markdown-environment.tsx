@@ -1,7 +1,3 @@
-/**
- * 内置 Web 的 Markdown 扩展：业务卡片代码块、shiki 代码高亮、mermaid。叠加在基础聊天环境之上，
- * 只由用到 Markdown 的 chunk 引入（聊天、预览、技能编辑等），不进首屏。
- */
 import {
   type ChatEnvironment,
   ChatEnvironmentProvider,
@@ -26,7 +22,6 @@ export function MarkdownEnvironment({ children }: { children: ReactNode }) {
   return <ChatEnvironmentProvider value={value}>{children}</ChatEnvironmentProvider>
 }
 
-/** 内置 Web 页面直接用的 Markdown：agent-react 的 MarkdownContent + 内置 Web 的扩展。 */
 export function MarkdownContent(props: MarkdownContentProps) {
   return (
     <MarkdownEnvironment>

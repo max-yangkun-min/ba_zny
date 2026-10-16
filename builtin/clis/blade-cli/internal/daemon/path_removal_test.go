@@ -126,8 +126,6 @@ func TestRemovePathKeepsChildAndSymlinkLeafSemantics(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				// Omitted Root uses the configured workspace; explicit Root uses the same
-				// selected root. Both must unlink a symlink leaf without following it.
 				request := map[string]any{"path": child}
 				if kind == "directory" || kind == "link outside" {
 					request["root"] = root
@@ -153,8 +151,6 @@ func TestRemovePathPreservesConfiguredRootSymlinkThroughParentAlias(t *testing.T
 	if runtime.GOOS == "windows" {
 		t.Skip("symlink creation requires local Windows privilege")
 	}
-	// Keep the configured root spelling canonical except for the intended leaf
-	// symlink, even when the OS temporary directory itself is an alias.
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -296,8 +292,6 @@ func TestRemovePathProtectsWindowsCasedRoots(t *testing.T) {
 				if err := os.WriteFile(sentinel, []byte("keep root"), 0600); err != nil {
 					t.Fatal(err)
 				}
-				// EvalSymlinks fixes component casing but retains a device prefix;
-				// canonicalFilePath also removes that prefix for comparison.
 				configured := prefix + filepath.Join(base, "WORKSPACE")
 				s := &Server{workspace: configured, home: home}
 				request := map[string]any{"path": "."}
@@ -308,8 +302,6 @@ func TestRemovePathProtectsWindowsCasedRoots(t *testing.T) {
 				if result.OK || !strings.Contains(result.Error, "cannot remove workspace root") {
 					t.Fatalf("cased root protection=%+v", result)
 				}
-				// A differently cased absolute request must also be rejected, even
-				// when the confined resolver rejects it before reaching the guard.
 				s.workspace = workspace
 				result = runtimeRPC(t, s, "remove_path", map[string]any{"path": filepath.Join(base, "WORKSPACE")})
 				if result.OK {

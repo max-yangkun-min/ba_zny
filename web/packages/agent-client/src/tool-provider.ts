@@ -74,7 +74,6 @@ export class ToolProvider {
   private fail(error: Error): void {
     for (const waiter of this.waiters) waiter.reject(error)
     this.waiters.clear()
-    // Application notifications cannot interrupt cleanup or reconnection.
     try { this.options.onError?.(error) } catch {}
   }
   private open(): void {

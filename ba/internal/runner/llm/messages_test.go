@@ -80,7 +80,6 @@ func TestNormalizeImagesKeepsOnlyProviderFieldsWithoutMutatingHistory(t *testing
 				if !reflect.DeepEqual(prepared, want) {
 					t.Fatalf("provider=%+v", prepared)
 				}
-				// The provider and history must not alias either level of the image part.
 				part := prepared[0].(map[string]any)["content"].([]any)[0].(map[string]any)
 				part["image_url"].(map[string]any)["detail"] = "low"
 				after, _ := json.Marshal(history)

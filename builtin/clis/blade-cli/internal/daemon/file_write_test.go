@@ -181,7 +181,7 @@ func TestStagedWriteOwnershipAbortAndExpiry(t *testing.T) {
 	now = now.Add(fileWriteIdleTimeout - time.Second)
 	requireRuntimeOK(t, stagedChunk(t, s, owner, id, 0, []byte("a")))
 	now = now.Add(2 * time.Second)
-	s.expireFileWrite(id) // a timer queued before the successful chunk must not expire it
+	s.expireFileWrite(id)
 	if s.fileWrites[id] == nil {
 		t.Fatal("chunk failed to refresh inactivity deadline")
 	}
@@ -302,7 +302,7 @@ func TestStagedWriteSourceAndDestinationErrors(t *testing.T) {
 	s, owner := stagedServer(t)
 	p := stagedParams(writeFileParams{Path: filepath.Join(s.home, "target")}, []byte("x"))
 	id := stagedBegin(t, s, owner, p)
-	s.fileWrites[id].file.Close() // deterministic disk-write failure, including partial-write cleanup
+	s.fileWrites[id].file.Close()
 	if r := stagedChunk(t, s, owner, id, 0, []byte("x")); r.OK {
 		t.Fatal("closed spool accepted chunk")
 	}
@@ -314,7 +314,7 @@ func TestStagedWriteSourceAndDestinationErrors(t *testing.T) {
 	if r := stagedRPC(t, s, owner, "commit_file_write", map[string]string{"write_id": id}); r.OK {
 		t.Fatal("closed spool committed")
 	}
-	p.Path = s.home // target open error, not a regular file
+	p.Path = s.home
 	id = stagedUpload(t, s, owner, p, []byte("x"))
 	if r := stagedRPC(t, s, owner, "commit_file_write", map[string]string{"write_id": id}); r.OK {
 		t.Fatal("directory committed")
@@ -382,7 +382,7 @@ func TestTCPStagedWriteLostCommitReplyDoesNotUndoOrReplay(t *testing.T) {
 	id := r.Result.(map[string]any)["write_id"].(string)
 	conn.watch.Store(true)
 	sendTCP(t, client, "commit", "token", "commit_file_write", map[string]string{"write_id": id})
-	<-conn.writing // local commit completed; the first reply byte is still blocked
+	<-conn.writing
 	client.Close()
 	<-done
 	if _, err := os.Stat(path); err != nil {

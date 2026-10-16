@@ -95,7 +95,6 @@ class SkillKernel:
         self._registry_token_resolver = registry_token_resolver
         self._env_resolver = env_resolver
         self._builtin_skills = list(builtin_skills or [])
-        # (session_id, cwd) → HookRunner|None:SkillStart/SkillEnd 派发点
         self._hook_runner_resolver = hook_runner_resolver
 
 
@@ -177,14 +176,12 @@ class SkillKernel:
             else None
         )
         coordinator = MemoryInjectionCoordinator(self._memory_store)
-        # Try requested name first, without auto-incrementing hit_count
         result = coordinator.inject(
             user_id=user_id,
             skill_name=skill_name,
             update_hit_count=False,
             include_general=False,
         )
-        # Fallback: try canonical name if different and no skill-specific memories
         if (
             not result["skill_memories"]
             and canonical_name
@@ -198,7 +195,6 @@ class SkillKernel:
             )
         if result["text"]:
             payload["workspace_memory"] = result["text"]
-            # Commit hit_count only once, for the final chosen result
             coordinator.commit_hit_count(result)
 
     def _match_in(
@@ -373,8 +369,6 @@ class SkillKernel:
         session_skill_root = self._session_skill_root(context, session_workspace)
         rt = self._resolve_runtime(context.session_id)
 
-        # SkillStart 必须先于依赖安装:策略 hook 要拦的调用,不能先替它联网装完
-        # requirements 再问 hook——被拒的调用不应留下任何安装副作用
         hook_runner = (
             await asyncio.to_thread(
                 self._hook_runner_resolver, context.session_id, context.cwd
@@ -395,9 +389,6 @@ class SkillKernel:
             if isinstance(start.tool_input, dict):
                 tool_args = start.tool_input
 
-        # SkillStart 已通过:此后任何出口(普通异常、CancelledError、adapter/状态目录/
-        # env 解析等准备步骤的失败)都必须配平 SkillEnd,依赖成对事件做审计/清理/
-        # 在役记账的 hook 不能被留在半开状态。
         end_balanced = False
 
         async def _balance_skill_end() -> bool:
@@ -412,7 +403,7 @@ class SkillKernel:
                 hook_runner.check_skill_end(hook_ctx, skill_name, dict(tool_args), "")
             )
             interrupted = False
-            while not fut.done():  # 取消风暴中也把这次通知发完
+            while not fut.done():
                 try:
                     await asyncio.wait({fut})
                 except asyncio.CancelledError:
@@ -466,9 +457,6 @@ class SkillKernel:
                 raise asyncio.CancelledError from exc
             raise
         if hook_runner is not None and hook_ctx is not None:
-            # 成功路径的 SkillEnd 也要取消安全:慢 hook 执行途中来一发取消,
-            # 直接 await 会把通知掐断,而 end_balanced 已置位让配平助手无从重试。
-            # drain 完再把期间到达的取消重新抛出。
             fut = asyncio.ensure_future(
                 hook_runner.check_skill_end(hook_ctx, skill_name, dict(tool_args), result.output)
             )

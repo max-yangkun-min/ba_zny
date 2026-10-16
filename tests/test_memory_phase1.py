@@ -13,11 +13,6 @@ from blade_agent.host.memory import MemoryStore, dedupe_memories
 from blade_agent.host.memory.store import _parse_dedupe_response
 
 
-# ---------------------------------------------------------------------------
-# Fixtures
-# ---------------------------------------------------------------------------
-
-
 @pytest.fixture
 def memory_store() -> MemoryStore:
     conn = sqlite3.connect(":memory:")
@@ -37,11 +32,6 @@ def _set_field(store: MemoryStore, mem_id: int, **kwargs: object) -> None:
         store._conn.commit()
 
 
-# ---------------------------------------------------------------------------
-# Task 8: Database field migration
-# ---------------------------------------------------------------------------
-
-
 class TestDatabaseMigration:
 
 
@@ -50,7 +40,6 @@ class TestDatabaseMigration:
         conn = sqlite3.connect(":memory:")
         conn.execute("PRAGMA journal_mode=WAL")
         threading.Lock()
-        # Create table WITHOUT new columns (simulating old schema)
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS memories (
@@ -71,7 +60,6 @@ class TestDatabaseMigration:
         )
         conn.commit()
 
-        # Now init MemoryStore which runs migrations
         store = MemoryStore(Path("test.db"), conn=conn)
         memories = store.list_recent(user_id="u1")
         assert len(memories) == 1
@@ -84,14 +72,8 @@ class TestDatabaseMigration:
         threading.Lock()
         store1 = MemoryStore(Path("test.db"), conn=conn)
         store1.add("feedback", "data", "s1")
-        # Second init on same connection — should not raise
         store2 = MemoryStore(Path("test.db"), conn=conn)
         assert store2.count() == 1
-
-
-# ---------------------------------------------------------------------------
-# Task 9: list_for_injection
-# ---------------------------------------------------------------------------
 
 
 class TestScoringOrder:
@@ -103,7 +85,6 @@ class TestScoringOrder:
         now = datetime.now(timezone.utc).isoformat()
         m1 = memory_store.add("feedback", "低命中", "s1", user_id="u1")
         m2 = memory_store.add("feedback", "高命中", "s2", user_id="u1")
-        # Set same created_at so only hit_count differs
         _set_field(memory_store, m1, hit_count=0, created_at=now)
         _set_field(memory_store, m2, hit_count=5, created_at=now)
 
@@ -135,25 +116,21 @@ class TestScoringOrder:
         _set_field(memory_store, m2, hit_count=100, created_at=now)
 
         _, general = memory_store.list_for_injection(user_id="u1", skill_name=None)
-        # Both should have same hit_count contribution, so scores should be very close
         score_diff = abs(general[0]["score"] - general[1]["score"])
-        assert score_diff < 0.01  # essentially equal
+        assert score_diff < 0.01
 
     def test_never_hit_uses_two_dimension_fallback(self, memory_store: MemoryStore):
         """A memory with last_hit_at=NULL uses the two-dimension fallback
         (hit_count 0.4 + freshness 0.6) and is not pushed to the bottom."""
         now = datetime.now(timezone.utc)
-        # Fresh never-hit memory
         m1 = memory_store.add("feedback", "新未命中", "s1", user_id="u1")
         _set_field(memory_store, m1, hit_count=0, created_at=now.isoformat())
 
-        # Old memory with 1 old hit
         m2 = memory_store.add("feedback", "旧已命中", "s2", user_id="u1")
         old_time = (now - timedelta(days=60)).isoformat()
         _set_field(memory_store, m2, hit_count=1, created_at=old_time, last_hit_at=old_time)
 
         _, general = memory_store.list_for_injection(user_id="u1", skill_name=None)
-        # The fresh never-hit memory should rank above the old rarely-hit one
         assert general[0]["content"] == "新未命中"
 
     def test_limit_respected(self, memory_store: MemoryStore):
@@ -167,16 +144,10 @@ class TestScoringOrder:
         assert len(general) == 3
 
 
-# ---------------------------------------------------------------------------
-# Task 10: increment_hit_count updates last_hit_at
-# ---------------------------------------------------------------------------
-
-
 class TestIncrementHitCountUpdatesLastHitAt:
     def test_first_hit_sets_last_hit_at(self, memory_store: MemoryStore):
         """After first hit, last_hit_at changes from NULL to a timestamp."""
         mid = memory_store.add("feedback", "test", "s1", user_id="u1")
-        # Verify initial state: last_hit_at should be NULL
         with memory_store._lock:
             row = memory_store._conn.execute(
                 "SELECT last_hit_at FROM memories WHERE id = ?", (mid,)
@@ -191,7 +162,6 @@ class TestIncrementHitCountUpdatesLastHitAt:
             ).fetchone()
         assert row[0] == 1
         assert row[1] is not None
-        # Should be a valid ISO timestamp
         datetime.fromisoformat(row[1])
 
     def test_multiple_hits_update_last_hit_at(self, memory_store: MemoryStore):
@@ -205,7 +175,6 @@ class TestIncrementHitCountUpdatesLastHitAt:
             ).fetchone()
         t1 = row1[0]
 
-        # Tiny delay to ensure different timestamp
         import time
         time.sleep(0.01)
 
@@ -215,12 +184,7 @@ class TestIncrementHitCountUpdatesLastHitAt:
                 "SELECT hit_count, last_hit_at FROM memories WHERE id = ?", (mid,)
             ).fetchone()
         assert row2[0] == 2
-        assert row2[1] >= t1  # later or equal
-
-
-# ---------------------------------------------------------------------------
-# Task 11: Eviction mechanism
-# ---------------------------------------------------------------------------
+        assert row2[1] >= t1
 
 
 class TestEviction:
@@ -234,14 +198,12 @@ class TestEviction:
 
     def test_evict_over_limit_trims_to_100(self, memory_store: MemoryStore):
         """When count > 100, evict deletes the lowest-scoring excess."""
-        # Temporarily lower the limit for test speed
         original_limit = MemoryStore._EVICTION_LIMIT
         MemoryStore._EVICTION_LIMIT = 10
         try:
             for i in range(15):
                 memory_store.add("feedback", f"mem{i}", f"s{i}", user_id="u1")
 
-            # add() already triggers evict, so count should already be <= 10
             memory_store.evict("u1")
             with memory_store._lock:
                 count = memory_store._conn.execute(
@@ -257,12 +219,10 @@ class TestEviction:
         original_limit = MemoryStore._EVICTION_LIMIT
         MemoryStore._EVICTION_LIMIT = 5
         try:
-            # Add 3 disabled memories
             for i in range(3):
                 mid = memory_store.add("feedback", f"disabled{i}", f"sd{i}", user_id="u1")
                 _set_field(memory_store, mid, disabled=1)
 
-            # Add 8 active memories (exceeds limit of 5)
             for i in range(8):
                 memory_store.add("feedback", f"active{i}", f"sa{i}", user_id="u1")
 
@@ -273,8 +233,8 @@ class TestEviction:
                 disabled = memory_store._conn.execute(
                     "SELECT COUNT(*) FROM memories WHERE user_id = 'u1' AND disabled = 1"
                 ).fetchone()[0]
-            assert active == 5  # trimmed to limit
-            assert disabled == 3  # untouched
+            assert active == 5
+            assert disabled == 3
         finally:
             MemoryStore._EVICTION_LIMIT = original_limit
 
@@ -296,7 +256,7 @@ class TestEviction:
                     "SELECT COUNT(*) FROM memories WHERE user_id = 'uB'"
                 ).fetchone()[0]
             assert count_a == 5
-            assert count_b == 3  # untouched
+            assert count_b == 3
         finally:
             MemoryStore._EVICTION_LIMIT = original_limit
 
@@ -304,20 +264,15 @@ class TestEviction:
         """Eviction keeps the highest-scoring memories, same order as
         list_for_injection."""
         now = datetime.now(timezone.utc)
-        # Add 5 memories (no eviction limit yet — default 100)
         ids = []
         for i in range(5):
             mid = memory_store.add("feedback", f"mem{i}", f"s{i}", user_id="u1")
             ids.append(mid)
 
-        # Give mem4 highest score (high hit_count + recent)
         _set_field(memory_store, ids[4], hit_count=5, created_at=now.isoformat())
-        # Give mem3 second highest
         _set_field(memory_store, ids[3], hit_count=3, created_at=now.isoformat())
-        # Give mem2 third highest
         _set_field(memory_store, ids[2], hit_count=2, created_at=now.isoformat())
 
-        # Now lower the limit and evict
         original_limit = MemoryStore._EVICTION_LIMIT
         MemoryStore._EVICTION_LIMIT = 3
         try:
@@ -368,11 +323,6 @@ class TestEviction:
             MemoryStore._EVICTION_LIMIT = original_limit
 
 
-# ---------------------------------------------------------------------------
-# Task 13: find_dedupe_candidates
-# ---------------------------------------------------------------------------
-
-
 class TestFindDedupeCandidates:
     def test_filters_by_user_skill_type(self, memory_store: MemoryStore):
         """Only memories matching user_id + skill_name + type are returned."""
@@ -416,11 +366,9 @@ class TestFindDedupeCandidates:
         now = datetime.now(timezone.utc)
         m1 = memory_store.add("feedback", "旧高分", "s1", user_id="u1")
         m2 = memory_store.add("feedback", "新低分", "s2", user_id="u1")
-        # m1: old but high hit_count
         _set_field(memory_store, m1,
                    created_at=(now - timedelta(days=30)).isoformat(),
                    hit_count=10)
-        # m2: new but zero hits
         _set_field(memory_store, m2,
                    created_at=now.isoformat(),
                    hit_count=0)
@@ -428,7 +376,6 @@ class TestFindDedupeCandidates:
         result = memory_store.find_dedupe_candidates(
             user_id="u1", skill_name=None, type="feedback",
         )
-        # Newest first by created_at, regardless of score
         assert result[0]["content"] == "新低分"
         assert result[1]["content"] == "旧高分"
 
@@ -454,11 +401,6 @@ class TestFindDedupeCandidates:
         assert result[0]["content"] == "匿名"
 
 
-# ---------------------------------------------------------------------------
-# Task 14: LLM dedupe
-# ---------------------------------------------------------------------------
-
-
 class TestUpdateContent:
     def test_updates_content_and_updated_at(self, memory_store: MemoryStore):
         """update_content changes content and sets updated_at."""
@@ -474,10 +416,8 @@ class TestUpdateContent:
                 (mid,),
             ).fetchone()
         assert row[0] == "合并后内容"
-        assert row[1] is not None  # updated_at set
-        # created_at preserved
+        assert row[1] is not None
         assert row[2] is not None
-        # hit_count and last_hit_at unchanged
         assert row[3] == 0
         assert row[4] is None
 

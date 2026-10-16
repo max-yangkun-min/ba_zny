@@ -425,9 +425,6 @@ class EngineSessionStateMixin:
 
     @runner_read
     def get_session_solution(self, session_id: str) -> Solution | None:
-        # Configuration commits already hold this reentrant session lock across
-        # the Solution tree, metadata and SQL publication. Keep readers on the
-        # same boundary without adding another lock or reversing lock order.
         return self.run_session_skill_mutation(
             session_id, lambda: self._read_session_solution(session_id)
         )
@@ -451,8 +448,6 @@ class EngineSessionStateMixin:
             raise CorruptedSessionError(f"会话 {session_id!r} 的运行技能不可用：{exc}") from exc
 
     def _read_session_solution(self, session_id: str) -> Solution | None:
-        # Each Python worker has its own cache. A committed configuration
-        # revision and publication generation invalidate it, including rollbacks.
         revision_path = self._session_manager.resource_meta_dir(session_id) / "session-configuration.json"
         skill_root = self._session_manager.sandbox_skill_root(session_id)
         from .solutions.home_recovery import HomeSkillRecoveryError, check_home_skill_root
@@ -491,8 +486,6 @@ class EngineSessionStateMixin:
                     snapshot,
                     skill_registry=self._skill_registry,
                     solution_ref=solution_ref,
-                    # imported skills 已在建会话时复制到会话自己的固定运行目录；
-                    # 重启恢复不能再依赖可变的全局 SkillRegistry。
                     validate_imported_skills=False,
                 )
                 if info.user_id and self._session_manager.user_home_for_user(info.user_id) is not None:
@@ -590,9 +583,6 @@ class EngineSessionStateMixin:
             )
         generation = builtin_solution_skill_generation(solution, biz_role_id)
         if read_builtin_solution_generation(skill_root) == generation:
-            # generation 相同不代表快照就是完整的：改了 role.yaml 的 local_skills
-            # 却没有 bump version 时,旧会话的快照会缺技能目录。这时重新同步一次即可
-            # 补齐,不要判定为损坏——同步只覆盖 Solution 管辖的路径,重跑是安全的。
             try:
                 validate_session_solution_skills(
                     target_root=skill_root,
@@ -781,13 +771,9 @@ class EngineSessionStateMixin:
         return bool(result.get("deleted"))
 
     async def _delete_session_owned(self, session_id: str, *, expected_chat_group_id: str | None = None) -> bool:
-        # Called only by the authenticated Go operation while its writer lock
-        # is held. This method must never submit another history operation.
         runtime_state = await asyncio.to_thread(self._session_manager.runtime_state_dir, session_id)
         group_runtime_state = None
         if expected_chat_group_id is not None:
-            # Group deletion is sandbox-only. Commit the conditional record delete
-            # before touching resources: a moved session must remain untouched.
             group_runtime_state = await asyncio.to_thread(self._session_manager.runtime_state_dir, session_id)
             await asyncio.to_thread(
                 self._session_manager.index.delete, session_id,
@@ -860,8 +846,6 @@ class EngineSessionStateMixin:
                 for child in meta.iterdir():
                     if child.name != "history":
                         manager._remove_path_best_effort(child, label="session 状态")
-        # Go clears history while retaining the lock file and its parent. A
-        # preclaimed delivery therefore cannot create a different lock inode.
         if runtime_state is not None:
             manager._remove_path_best_effort(runtime_state, label="session runtime 状态")
         from .sessions.mcp_sources import private_file_lock
@@ -884,8 +868,6 @@ class EngineSessionStateMixin:
         self._execution_runtime.drop_session(session_id)
         from .sessions.anonymous import AnonymousSessionStore
         if AnonymousSessionStore(self._workspace / ".sessions.db").creator(session_id) is not None:
-            # Failed init can already own a persistent container and ports. Keep
-            # registration until the ordinary owned delete can finish teardown.
             return
         self._session_manager.delete_session(session_id)
 

@@ -67,7 +67,6 @@ func packageJSON(root, relative string) (map[string]any, error) {
 	}
 	defer f.Close()
 	var v map[string]any
-	// Packages cap configuration declarations at 256 KiB.
 	info, err := f.Stat()
 	if err != nil || info.Size() > 256<<10 {
 		return nil, ErrContract
@@ -172,7 +171,6 @@ func LoadContract(root string) (*Contract, error) {
 	return c, nil
 }
 
-// Expand package-local references for the same offline schema in Go and the form.
 func bundle(root, file string, node, document map[string]any, depth int, budget *int) (map[string]any, error) {
 	*budget--
 	if depth > 64 || *budget < 0 {

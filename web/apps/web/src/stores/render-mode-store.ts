@@ -9,8 +9,6 @@ const isBrowser = typeof window !== "undefined"
 
 export function parseRenderMode(value: string | null | undefined): RenderMode | null {
   if (value === "lite" || value === "normal" || value === "developer") return value
-  // Keep links copied from the previous two-mode UI working. The persisted
-  // value is normalized to the new user-facing enum on the next write.
   if (value === "full") return "normal"
   return null
 }
@@ -35,7 +33,6 @@ export const useRenderModeStore = create<RenderModeState>()((set) => ({
     if (isBrowser) {
       localStorage.setItem(RENDER_MODE_STORAGE_KEY, renderMode)
 
-      // URL 中已有显示模式时同步更新，避免用户从设置切换后刷新又被旧 query 覆盖。
       const url = new URL(window.location.href)
       if (parseRenderMode(url.searchParams.get(RENDER_MODE_QUERY_KEY))) {
         url.searchParams.set(RENDER_MODE_QUERY_KEY, renderMode)

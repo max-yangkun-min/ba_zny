@@ -18,8 +18,6 @@ class ProbeError(Exception):
         self.detail = detail
 
     def to_response(self) -> JSONResponse:
-        # Probe results describe live runtime state. In particular, 410 responses are
-        # cacheable by default and must not survive after a dormant sandbox wakes up.
         return JSONResponse(
             status_code=self.status_code,
             content={"detail": self.detail},
@@ -66,7 +64,6 @@ async def pump_bidirectional(client: WebSocket, upstream) -> None:
     try:
         await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     finally:
-        # Own both tasks until they finish, including when the route is cancelled.
         for task in tasks:
             if not task.done():
                 task.cancel()

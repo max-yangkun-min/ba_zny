@@ -14,9 +14,6 @@ from blade_agent.host.orchestrator.multimodal_policy import (
 
 @pytest.fixture(autouse=True)
 def _isolate_capabilities_cache():
-    # /models 结果有 30s 的进程级缓存，这里的假响应会被缓存住并泄漏给
-    # 同 worker 里后跑的文件（test_config_models 用同一个 base_url），
-    # 前后各清一次保证双向隔离。
     model_capabilities.clear_model_capabilities_cache()
     yield
     model_capabilities.clear_model_capabilities_cache()

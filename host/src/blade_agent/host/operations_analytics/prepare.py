@@ -23,8 +23,6 @@ from ..sessions.history import FILE_REF_PREFIX, JsonlHistoryStore
 
 FILTER_SECONDS = 5 * 60
 
-# This is intentionally a broad, boring shell-tool list.  It is a heuristic,
-# not a platform CLI registry; missing a common tool merely creates a signal.
 COMMON_COMMANDS = frozenset(
     """[ awk basename bc break bzip2 cat cd chgrp chmod chown cmp comm command cp
     date dd df diff dirname du echo eval exec exit export false fg find fold
@@ -346,7 +344,6 @@ def _result_for_entry(entry: Mapping[str, Any]) -> tuple[str | None, dict[str, A
 
 def _is_failure(result: Mapping[str, Any]) -> bool:
     exit_code = result.get("exit_code")
-    # None is an unknown/background result, deliberately neither success nor failure.
     nonzero = isinstance(exit_code, int) and exit_code != 0
     timed_out = result.get("timed_out") is True
     nested_result = _mapping(result.get("result"))
@@ -423,8 +420,6 @@ def scan_session(session_id: str, session_root: Path) -> SessionScan:
         CommandStat(name, call_counts[name], failure_counts[name], len(sessions[name]), name in COMMON_COMMANDS)
         for name in sorted(call_counts)
     )
-    # Duration is defined by the history's earliest/latest timestamps, while
-    # command counts use only the effective branch after rewind.
     timestamps: list[str] = []
     try:
         for line in (session_root / ".blade" / "history" / "session.jsonl").read_text(

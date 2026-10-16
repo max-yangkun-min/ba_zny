@@ -23,17 +23,7 @@ _MAX_EVENTS_PER_MINUTE = 1_000
 _APP_ID_RE = re.compile(r"^[a-zA-Z0-9._:/-]{1,128}$")
 _SERVICE_KEY_RE = re.compile(r"^[a-zA-Z0-9._:/-]{1,200}$")
 
-# ensure_app() 的 service_url 参数专用哨兵——区分"调用方没传这个参数,保持原值
-# 不动"和"调用方显式传了 None,就是要清空它"。默认值不能直接写 None,那样这两种
-# 意图从函数签名上就分不清,`service_url or row.service_url` 这种写法会把
-# "确实该清空"的 None 悄悄兜底回旧值(Codex review 指出的真实问题:多实例部署
-# 下重新部署算不出 service_url 时传 None 想清掉过期地址,实际完全没生效,
-# 短链代理会继续转发到上一次部署的旧端口)。
 _UNSET_SERVICE_URL: Any = object()
-
-# 对外域名 {product_name}-{short_id}.<域名> 里的 short_id。长度和字符集是 app_domain 定
-# 的——它同时用这套形状判断一个主机名算不算应用子域，两边写死两份就会分叉。
-# 域名标签大小写不敏感，统一小写避免歧义。
 
 
 def _generate_short_id() -> str:
@@ -148,8 +138,6 @@ class AnalyticsStore:
                 if str(row.owner_id) != owner_id:
                     raise PermissionError("应用统计归属不匹配")
                 app_id = str(row.app_id)
-                # short_id 一旦分配就固化(对外访问地址不能因重新发布而变);老库该列为空
-                # 时补一个,补完同样固化。
                 row_short_id = getattr(row, "short_id", None)
                 short_id = str(row_short_id) if row_short_id else self._allocate_short_id(session)
                 session.execute(

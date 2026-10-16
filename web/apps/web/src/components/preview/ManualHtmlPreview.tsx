@@ -5,7 +5,6 @@ export function isHtmlFilePreview(target: PreviewTarget): boolean {
   return target.type === "html" || target.type === "resource-file"
 }
 
-/** Keep the currently viewed document until the user chooses to reload it. */
 export function ManualHtmlPreview({ target, children }: {
   target: PreviewTarget
   children: (displayed: PreviewTarget) => ReactNode

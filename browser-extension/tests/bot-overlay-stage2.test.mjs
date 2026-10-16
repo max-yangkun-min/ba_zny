@@ -98,7 +98,6 @@ assert.match(
   "connected Bot should expose a compact console panel",
 );
 
-// The lightweight panel is kept minimal: no always-on suggestions, just a post-task result card + input.
 assert.doesNotMatch(
   visualIndicator,
   /buildBotQuickTasks|blade-bot-quick-tasks/,
@@ -137,7 +136,6 @@ assert.match(
   "openSidePanelForGroupTab should open in the caller window before awaiting, to preserve the click gesture",
 );
 
-// --- phase 4: floating robot pet must be migrated from the prototype ---
 
 assert.match(
   visualIndicator,
@@ -157,7 +155,6 @@ assert.match(
   "clicking the floating robot should toggle the lightweight console panel",
 );
 
-// --- phase 5: robot follows the 1.0 phantom cursor, not the user's real mouse ---
 
 assert.match(
   visualIndicator,
@@ -171,8 +168,6 @@ assert.match(
   "the intent bubble should sit on the robot's right by default (prototype), flipping left only near the right edge",
 );
 
-// Task end: the poller's `done` is the authoritative signal (HIDE_AGENT_INDICATORS only fires on unbind),
-// so the pet must leave the operating pose and return to the quiet entry.
 assert.match(
   visualIndicator,
   /msg\.phase === "done"[\s\S]*retractBotFromWork\(\)/s,
@@ -186,7 +181,6 @@ assert.match(
   "an active robot should carry the agent intent in its own Bot-style bubble",
 );
 
-// On unbind/stop, deactivate returns to the compact entry through the shared helper.
 assert.match(
   visualIndicator,
   /function deactivate\(\)[\s\S]*retractBotFromWork\(\)/s,
@@ -198,8 +192,6 @@ assert.match(
   "retracting from work should hide the robot and restore the compact entry",
 );
 
-// the robot must not follow the user's real mouse: its only real-mouse listener is the
-// explicit drag handler, whose move callback must not re-anchor to a cursor position.
 function functionBody(source, name) {
   const start = source.indexOf(`function ${name}(`);
   assert.notEqual(start, -1, `missing function ${name}`);
@@ -212,7 +204,6 @@ assert.doesNotMatch(
   "manual overlay movement must not call anchorBotRobotToCursor",
 );
 
-// --- phase 5.5: in-page task submission reuses the side panel's REST chain + same session ---
 
 assert.match(
   visualIndicator,
@@ -240,23 +231,19 @@ assert.match(
   "bot tasks must send the same browser runtime protocol as the side panel so the agent knows to act on the page",
 );
 
-// lazy session creation on first task, mirroring 1.0's ensureSessionForCurrentPage
 assert.match(
   background,
   /async function ensureBotSessionForTab\(tab\)[\s\S]*getBotSessionForTab\(tab\.id\)[\s\S]*createBrowserExtensionSession\([\s\S]*bindSessionToTab\(tab\.id, sessionId, tab\)/s,
   "ensureBotSessionForTab should lazily create the session then bind it to the tab (same session as the side panel)",
 );
 
-// in-page submit must NOT auto-open the side panel (req 4.1)
 assert.doesNotMatch(
   messageBranch(background, "bot:submitTask"),
   /(chrome\.sidePanel\.open|openSidePanelForGroupTab)/,
   "bot:submitTask should present in-page and not auto-open the side panel",
 );
 
-// --- phase 6: page-read / screenshot must not capture the bot overlay; stop must cancel the task ---
 
-// the bot overlay ids must be excluded from the accessibility-tree read (same as the 1.0 overlay)
 for (const id of ["#blade-bot-robot", "#blade-bot-mini-dock", "#blade-bot-console-panel"]) {
   assert.ok(
     accessibilityTree.includes(id),
@@ -269,20 +256,16 @@ assert.match(
   "the bot overlay ids must sit inside the same skip-selector as the 1.0 overlay",
 );
 
-// Pause/end behavior is exercised through real background handlers in bg-control.test.mjs.
 
-// --- phase 6 (方案 B): in-page high-risk confirmation via AskUserQuestion resume, no side panel ---
 
 const baClient = await readFile(path.join(extensionDir, "ba-client.js"), "utf8");
 
-// the REST chat.send must forward askuser_answer so the paused question can be resumed in-page
 assert.match(
   baClient,
   /send\(sessionId, message, options = \{\}\)[\s\S]*askuser_answer: options\.askuserAnswer/s,
   "ba-client chat.send should forward askuser_answer to resume a paused AskUserQuestion",
 );
 
-// the poller must treat waiting_for_input as the pending-question signal and relay it to the pet
 assert.match(
   background,
   /getSession\(sessionId\)[\s\S]*waiting_for_input[\s\S]*findLastBotAskUser\(messages\)/s,
@@ -299,7 +282,6 @@ assert.match(
   "findLastBotAskUser should extract the tool_call_id and questions from the AskUserQuestion tool call",
 );
 
-// answering must reuse the same session's REST resume (askuser_answer), never open the side panel
 assert.match(
   background,
   /msg\.type === "bot:answerTask"[\s\S]*getBotSessionForTab\(tabId\)[\s\S]*client\.chat\.send\(sessionId,[\s\S]*askuserAnswer: \{\s*tool_call_id: toolCallId/s,
@@ -311,7 +293,6 @@ assert.doesNotMatch(
   "bot:answerTask should answer in-page and not open the side panel",
 );
 
-// the pet renders the confirm bubble in-page and answers it via bot:answerTask (req 9)
 assert.match(
   visualIndicator,
   /msg\.phase === "askuser"[\s\S]*showBotAskUser\(msg\.toolCallId, msg\.questions\)/s,
@@ -333,7 +314,6 @@ assert.match(
   "the confirm bubble should present the operation and a 确认/取消 choice",
 );
 
-// the confirm bubble must be hidden during page read / screenshot, like the rest of the bot overlay
 assert.match(
   visualIndicator,
   /function hideAllControlLayer\(\)[\s\S]*if \(botAskUser\) botAskUser\.style\.display = "none"/s,
@@ -344,10 +324,7 @@ assert.ok(
   "accessibility-tree should skip the confirm bubble so page reads are not polluted",
 );
 
-// --- follow-up polish (real-Chrome findings) ---
 
-// #2: the content script must pull its own connection state on load (closes the push/ready race
-// that left the collapsed bot missing on slow SPA pages), and the background must serve it.
 assert.match(
   visualIndicator,
   /function requestBotConnectionState\(\)[\s\S]*chrome\.runtime\.sendMessage\(\{ type: "bot:syncState" \}\)/s,
@@ -364,7 +341,6 @@ assert.match(
   "background should answer bot:syncState by pushing the tab's overlay connection state",
 );
 
-// #1/#3: the 1.0 static pill must never render in 2.0 — the bot is the connected indicator.
 assert.match(
   visualIndicator,
   /msg\.type === "SHOW_STATIC_INDICATOR"[\s\S]*hideStaticPill\(\); requestBotConnectionState\(\)/s,
@@ -376,23 +352,17 @@ assert.doesNotMatch(
   "SHOW_STATIC_INDICATOR must not render the legacy bottom pill",
 );
 
-// #5/#6: a follow-up task on the same session must seed the poller baseline from existing messages,
-// so it does not emit a stale "done" on the previous task's final reply before new output arrives.
 assert.match(
   background,
   /function startBotTaskPolling\([\s\S]*const seedAndRun = async \(\)[\s\S]*getMessages\(sessionId\)[\s\S]*lastSerialized = JSON\.stringify\(seed\)[\s\S]*seedAndRun\(\)/s,
   "the poller should seed its baseline from existing messages so follow-up tasks don't instantly complete",
 );
 
-// completion must be driven by the authoritative terminal session status, not a fragile
-// "messages stopped changing" guess that mis-fired on mid-task lulls and killed the poller early.
 assert.match(
   background,
   /const terminal = status === "completed" \|\| status === "failed" \|\| status === "interrupted"[\s\S]*if \(\(sawActivity && terminal\) \|\| Date\.now\(\) >= deadline\)[\s\S]*relay\(failed \? "failed" : "done"/s,
   "the poller should emit done/failed only on a terminal session status (guarded by observed activity)",
 );
-// failed/interrupted must be relayed as a failure phase, not a success "done" (else the pet shows
-// a completed result card with no error/retry path).
 assert.match(
   background,
   /const failed = status === "failed" \|\| status === "interrupted"/s,
@@ -409,16 +379,12 @@ assert.doesNotMatch(
   "the fragile stable-ticks completion heuristic must be gone",
 );
 
-// on auth/connectability loss, a pending in-page AskUser card must be torn down too, so a stale
-// confirm can't submit an answer to a stopped/unauthenticated session.
 assert.match(
   visualIndicator,
   /if \(!state\.hasAuth \|\| !state\.connectable\)[\s\S]*hideBotAskUser\(\);\s*\n\s*botAskUserPending = null/s,
   "losing auth/connectability should clear the pending AskUser card and its pending state",
 );
 
-// tool execution must make the bot overlay click-through (pass synthetic clicks to the page control
-// underneath) — the same "avoid mis-touch during tool use" idea as the stop button.
 assert.match(
   visualIndicator,
   /msg\.type === "HIDE_FOR_TOOL_USE"[\s\S]*setToolUsePassthrough\(true\)/s,
@@ -430,8 +396,6 @@ assert.match(
   "the tool-use passthrough style must neutralize the pet robot's pointer events",
 );
 
-// #4: at task end the lingering 1.0 phantom cursor / glow / stop must be torn down, and the pet
-// settles back to its dock (panel collapsed) rather than staying mid-page.
 assert.match(
   visualIndicator,
   /msg\.phase === "done"[\s\S]*hideAgentWorkingLayer\(\)[\s\S]*retractBotFromWork\(\)/s,
@@ -448,8 +412,6 @@ assert.match(
   "retracting from work should leave the panel collapsed with the compact entry visible",
 );
 
-// #7 (option A): the pet must not echo the raw assistant narration (it reads like tool logs); while
-// the task runs off-action it shows a calm generic line instead.
 assert.doesNotMatch(
   visualIndicator,
   /msg\.phase === "message"[\s\S]{0,120}setBotRobotBubble\(msg\.text/s,

@@ -103,7 +103,6 @@ export function configDraftOperations(
     if (!Object.is(before, after)) set.push({ path: pointer, value: after })
   }
   visit(initial, values, [])
-  // Children and high array indices must be removed first so sibling indices remain valid.
   const removals = [...remove].sort((a, b) => {
     const left = pointerParts(a)
     const right = pointerParts(b)

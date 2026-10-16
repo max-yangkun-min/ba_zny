@@ -3,13 +3,8 @@ import { Sheet, SheetClose, SheetContent, SheetTitle } from "@blade-hq/ui/compos
 import { X } from "lucide-react"
 import type { ReactNode } from "react"
 
-/**
- * 手机宽度下协同空间的抽屉：房间列表从左边拉出，成员与文件从右边拉出，公屏铺满全屏。
- * 外观沿用聊天页的手机抽屉（MobileSessionDrawer / MobileFileDrawer / MobileFilePreview）。
- */
 const SIDE_CLASS = {
   left: "max-w-[320px] bg-card shadow-[var(--swf-shadow-overlay)] data-[side=left]:w-[84vw] data-[side=left]:sm:max-w-[320px]",
-  // 成员行、文件行操作条的渐变面按页面背景画（hover-row），抽屉用同一底色才接得上
   right: "max-w-[360px] bg-background shadow-[var(--swf-shadow-overlay)] data-[side=right]:w-[84vw] data-[side=right]:sm:max-w-[360px]",
   full: "inset-0 bg-background shadow-none data-[side=bottom]:h-full data-[side=bottom]:border-t-0",
 } as const

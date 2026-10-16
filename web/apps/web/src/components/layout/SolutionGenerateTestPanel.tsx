@@ -36,16 +36,6 @@ type SolutionInfo = {
   solution_test_biz_role_id?: string
 }
 
-/**
- * Solution 测试面板。
- *
- * 交互核心：右侧常驻测试预览，不切换左侧/中间编辑会话。
- * - 选/换角色：只更新本地 selectedRoleId，不调后端，UI 立即响应。
- * - 「开启新对话」：创建新的 test session，携带当前 selectedRoleId。
- * - 「刷新 UI」：重新构建并刷新预览界面，不清空测试对话。
- *
- * selectedRoleId 只在「切换 Solution」或「role 列表变化导致选中项失效」时才被重置。
- */
 export function SkillTestPanel({
   editorSessionId,
 }: {
@@ -62,7 +52,6 @@ export function SkillTestPanel({
   )
   const testSessionResetVersion = useSolutionGenerateStore((s) => s.testSessionResetVersion)
 
-  // 拉 solution-info: roles + 已有 test session id
   const { data: solutionInfo } = useQuery({
     queryKey: queryKeys.sessions.solutionInfo(effectiveSessionId),
     queryFn: async () => {
@@ -76,7 +65,6 @@ export function SkillTestPanel({
   const roles: SolutionRole[] = solutionInfo?.roles ?? []
   const isMultiRole = roles.length > 1
 
-  // 当前选中的角色。始终保持,直到切换 Solution 或角色列表变化导致选项失效。
   const [selectedRoleId, setSelectedRoleId] = useState<string | null>(null)
 
   const resolveEffectiveRoleId = useCallback((preferredRoleId: string | null = selectedRoleId) => {
@@ -99,7 +87,6 @@ export function SkillTestPanel({
       setSelectedRoleId(null)
       return
     }
-    // 默认选第一个角色；若已有测试会话则优先恢复上次保存的 biz_role_id。
     if (selectedRoleId === null) {
       setSelectedRoleId(resolveEffectiveRoleId(null))
     }
@@ -108,7 +95,6 @@ export function SkillTestPanel({
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [autoStarted, setAutoStarted] = useState(false)
-  // 当前展开详情的角色 id（单选，多角色列表里只允许同时展开一个）
   const [expandedRoleId, setExpandedRoleId] = useState<string | null>(null)
 
   const currentTestSessionId = testSessionId || solutionInfo?.solution_test_session_id || null
@@ -123,16 +109,13 @@ export function SkillTestPanel({
         }).toString()}`
       : null
 
-  // ===== Actions =====
 
-  /** 选/换角色:仅本地更新,UI radio 立即反映。 */
   const handleRoleChange = (roleId: string) => {
     if (roleId === selectedRoleId) return
     setSelectedRoleId(roleId)
     setError(null)
   }
 
-  /** 开启新对话：创建一个新的测试会话，带上当前选中的角色。 */
   const handleStartNewConversation = useCallback(async () => {
     if (!effectiveSessionId) return
     const roleId = resolveEffectiveRoleId()
@@ -149,7 +132,6 @@ export function SkillTestPanel({
         },
       )) as { test_session_id: string }
       setTestSessionId(result.test_session_id)
-      // 让 solution-info 重新拉,这样"已有 test session id"会被后端填上
       queryClient.invalidateQueries({
         queryKey: queryKeys.sessions.solutionInfo(effectiveSessionId),
       })
@@ -167,7 +149,6 @@ export function SkillTestPanel({
     void handleStartNewConversation()
   }, [autoStarted, effectiveSessionId, handleStartNewConversation, hasTestSession, isLoading, resolveEffectiveRoleId])
 
-  /** 刷新 UI：重新构建动态 layout 并刷新预览查询，不重置测试对话。 */
   const handleRefreshUi = async () => {
     if (!effectiveSessionId) return
     setIsLoading(true)
@@ -215,7 +196,6 @@ export function SkillTestPanel({
     window.open(fullscreenPreviewUrl, "_blank", "noopener,noreferrer")
   }
 
-  // ===== Render =====
 
   if (!effectiveSessionId) {
     return (
@@ -225,7 +205,6 @@ export function SkillTestPanel({
     )
   }
 
-  // 初始加载时（roles 还没拉到，test session 也没创建）显示 loading
   if (isLoading && !selectedRole && isMultiRole && !hasTestSession) {
     return (
       <div className="flex h-full items-center justify-center">
@@ -294,7 +273,6 @@ export function SkillTestPanel({
 
   return (
     <div className="flex h-full flex-col gap-4 p-5">
-      {/* 状态概览 */}
       <section
         className={`rounded-xl border p-4 transition-colors ${
           isInTestMode
@@ -327,7 +305,6 @@ export function SkillTestPanel({
           </div>
         </div>
 
-        {/* 当前激活角色（如果已创建 test session 且当前选中的 role 跟后端一致） */}
         {isMultiRole && selectedRole && (
           <div className="mt-3 flex items-center gap-2 border-t border-border/60 pt-3 text-xs">
             <span className="text-muted-foreground">当前测试角色</span>
@@ -339,7 +316,6 @@ export function SkillTestPanel({
         )}
       </section>
 
-      {/* 角色选择:多角色时始终显示,单角色不显示 */}
       {isMultiRole && (
         <section className="rounded-xl border border-border bg-card p-3">
           <div className="mb-2 flex items-center justify-between">
@@ -416,7 +392,6 @@ export function SkillTestPanel({
         </section>
       )}
 
-      {/* 操作按钮 */}
       <section className="flex flex-col gap-2">
         <Button
           type="button"
@@ -448,7 +423,6 @@ export function SkillTestPanel({
         </Button>
       </section>
 
-      {/* 错误提示 */}
       {error && (
         <div className="flex items-start gap-2 rounded-lg border border-[hsl(var(--swf-danger)/0.3)] bg-[hsl(var(--swf-danger-soft))] p-3 text-xs text-[hsl(var(--swf-danger))]">
           <AlertCircle size={14} className="mt-0.5 shrink-0" />
@@ -456,7 +430,6 @@ export function SkillTestPanel({
         </div>
       )}
 
-      {/* 使用说明 */}
       <section className="mt-auto rounded-xl border border-border/60 bg-card/60 p-4">
         <h4 className="mb-2 text-[10px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">
           使用说明
@@ -484,7 +457,6 @@ export function SkillTestPanel({
   )
 }
 
-/** 角色详情面板：展开后展示该角色的完整基本信息 */
 function RoleDetailPanel({ role }: { role: SolutionRole }) {
   const localSkills = role.local_skills ?? []
   const importedSkills = role.imported_skills ?? []
@@ -496,7 +468,6 @@ function RoleDetailPanel({ role }: { role: SolutionRole }) {
 
   return (
     <div className="space-y-2.5 border-t border-border/60 bg-background/40 px-3 py-2.5 text-xs">
-      {/* ID + 名称 */}
       <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
         <Tag size={10} />
         <span className="font-mono">id</span>
@@ -505,7 +476,6 @@ function RoleDetailPanel({ role }: { role: SolutionRole }) {
         </code>
       </div>
 
-      {/* 描述 */}
       <Section icon={<FileText size={12} />} title="职责描述">
         {description ? (
           <p className="text-[11px] leading-relaxed text-foreground/85">
@@ -516,7 +486,6 @@ function RoleDetailPanel({ role }: { role: SolutionRole }) {
         )}
       </Section>
 
-      {/* 提示词摘要 */}
       <Section icon={<MessageSquare size={12} />} title="角色提示词">
         {role.has_prompt ? (
           <>
@@ -543,7 +512,6 @@ function RoleDetailPanel({ role }: { role: SolutionRole }) {
         )}
       </Section>
 
-      {/* 关联技能 */}
       {(localSkills.length > 0 || importedSkills.length > 0) && (
         <Section icon={<BookOpen size={12} />} title="关联技能">
           <div className="space-y-2">
@@ -569,7 +537,6 @@ function RoleDetailPanel({ role }: { role: SolutionRole }) {
         </Section>
       )}
 
-      {/* 初始消息 */}
       {initialMessage && (
         <Section icon={<MessageSquare size={12} />} title="初始消息">
           <div className="rounded-md border border-border/50 bg-background p-2">
@@ -603,7 +570,6 @@ function Section({
   )
 }
 
-/** 角色关联技能卡片组：每个技能一行,显示 name + description */
 function SkillCardGroup({
   icon,
   label,

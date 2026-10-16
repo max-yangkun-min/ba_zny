@@ -164,7 +164,6 @@ def test_platform_admin_claim_on_real_sdk_claims(is_admin: bool | None, expected
     claims = CasdoorClaims(sub="u1", is_admin=is_admin)
     assert claims.roles == []
     assert platform_admin_claim(claims) is expected
-    # auth_setup 会把 CasdoorClaims 摊成 dict 再传下来，两种形态结论必须一致
     assert (
         platform_admin_claim(
             {"sub": claims.sub, "role": None, "roles": claims.roles, "is_admin": claims.is_admin}
@@ -181,7 +180,6 @@ def test_api_key_request_cannot_bootstrap(user_db: UserDB) -> None:
     assert not resolve_admin(user_db, auth)
     assert user_db.list_admins() == []
 
-    # 已经是管理员的人用 API Key 访问，照样读得到
     user_db.grant_admin("u1")
     assert resolve_admin(user_db, auth)
 
@@ -197,7 +195,6 @@ def test_v3_pat_carries_bo_admin_claim(user_db: UserDB) -> None:
     )
     assert resolve_admin(user_db, admin)
 
-    # 同一条链路上，BO 说不是管理员的人也要照常被撤销
     user_db.grant_admin("ex-admin", source="oauth")
     ex_admin = AuthenticatedUser(
         user_id="ex-admin",
@@ -232,8 +229,8 @@ def test_regular_bo_user_never_bootstraps(user_db: UserDB) -> None:
 
 def test_bo_downgrade_revokes_admin(user_db: UserDB) -> None:
     """BO 后台把管理员降级成普通用户后，BA 这边跟着掉权限。"""
-    assert user_db.ensure_admin_from_env_or_bootstrap("u1")  # bootstrap
-    assert user_db.ensure_admin_from_env_or_bootstrap("u2", platform_admin=True)  # oauth
+    assert user_db.ensure_admin_from_env_or_bootstrap("u1")
+    assert user_db.ensure_admin_from_env_or_bootstrap("u2", platform_admin=True)
 
     assert not user_db.ensure_admin_from_env_or_bootstrap("u1", platform_admin=False)
     assert not user_db.ensure_admin_from_env_or_bootstrap("u2", platform_admin=False)
@@ -245,7 +242,6 @@ def test_bo_downgrade_keeps_manual_and_env_admin(user_db: UserDB) -> None:
     user_db.grant_admin("u1")
     assert user_db.ensure_admin_from_env_or_bootstrap("u1", platform_admin=False)
 
-    # 先由 BO 授予、后被运维手动确认的，来源要升级成 manual，否则 BO 降级会连它一起删
     assert user_db.ensure_admin_from_env_or_bootstrap("u3", platform_admin=True)
     user_db.grant_admin("u3")
     assert user_db.ensure_admin_from_env_or_bootstrap("u3", platform_admin=False)
@@ -301,7 +297,6 @@ def test_replay_session_preserves_source_biz_role_and_solution_snapshot(
         def __init__(self) -> None:
             self.replay_updates: list[tuple[str, dict[str, object]]] = []
             self.setup_snapshot: dict[str, object] | None = None
-            # 回放源必须是已结束的会话，validate_replay_source 会查这个状态
             self.index = SimpleNamespace(
                 get=lambda _sid: SimpleNamespace(status=SimpleNamespace(value="completed"))
             )
@@ -397,7 +392,6 @@ def test_replay_builtin_solution_preserves_source_skill_snapshot(
 
     class _SessionManager:
         def __init__(self) -> None:
-            # 回放源必须是已结束的会话，validate_replay_source 会查这个状态
             self.index = SimpleNamespace(
                 get=lambda _sid: SimpleNamespace(status=SimpleNamespace(value="completed"))
             )
@@ -955,7 +949,6 @@ def test_import_session_archive_restores_skills_without_solution(
 
         def create_session(self, intent: str, **kwargs):
             assert kwargs["solution_input"] is None
-            # 建会话时会按当前环境的 skill 源铺一遍，导入必须整根替换掉它
             (skill_root / "local" / "from-this-env").mkdir(parents=True)
             (skill_root / "local" / "from-this-env" / "SKILL.md").write_text(
                 "---\nname: local/from-this-env\n---\nbody\n", encoding="utf-8"
@@ -974,7 +967,6 @@ def test_import_session_archive_restores_skills_without_solution(
     assert (skill_root / "local" / "ping" / "SKILL.md").read_text(
         encoding="utf-8"
     ) == "---\nname: local/ping\n---\npong\n"
-    # 归档里没有的技能不能残留，否则导入结果不是导出时那套运行环境
     assert not (skill_root / "local" / "from-this-env").exists()
     assert invalidated == [skill_root]
 
@@ -1034,7 +1026,6 @@ def test_preview_detects_skills_from_runtime_snapshot(tmp_path: Path) -> None:
             "session/.blade/session-skills/local/ping/SKILL.md",
             "---\nname: local/ping\ndescription: 回复 pong\n---\npong\n",
         )
-        # 老包里的位置也要继续识别
         zf.writestr(
             "session/workspace/.agents/skills/legacy/old/SKILL.md",
             "---\nname: legacy/old\ndescription: 旧位置\n---\nbody\n",

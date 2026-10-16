@@ -13,7 +13,6 @@ describe("storeSkillCards", () => {
     expect(cards.map((card) => card.id)).toEqual(["b/two", "d/four", "a/one", "c/three"])
     expect(cards[0].installed).toBe(true)
     expect(cards[2].installed).toBe(false)
-    // 匿名降级/统计抖动时上游给不出状态——是"未知"，不能冒充"未安装"去引导重复安装。
     expect(cards[3].installed).toBeNull()
   })
 

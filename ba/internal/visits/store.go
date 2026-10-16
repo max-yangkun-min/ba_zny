@@ -12,14 +12,10 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// store owns the dedicated statistics file. It never reads or writes the
-// business database, so a broken statistics file cannot fail a session request.
 type store struct {
 	db *sql.DB
 }
 
-// statsStatements create the standalone schema. daily_stats and totals survive
-// restarts; daily_visitors only has to outlive the day it deduplicates.
 var statsStatements = []string{
 	`CREATE TABLE IF NOT EXISTS daily_stats (
 		day TEXT PRIMARY KEY,
@@ -43,8 +39,6 @@ func openStore(path string) (*store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve statistics path: %w", err)
 	}
-	// database/sql may open several physical connections; configure every one
-	// through the driver so the pragmas and the write-ahead log always apply.
 	dsnPath := filepath.ToSlash(absolute)
 	if !strings.HasPrefix(dsnPath, "/") {
 		dsnPath = "/" + dsnPath
@@ -54,8 +48,6 @@ func openStore(path string) (*store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open statistics database: %w", err)
 	}
-	// One connection is enough: a single worker writes and every read is served
-	// from the in-memory snapshot.
 	database.SetMaxOpenConns(1)
 	database.SetMaxIdleConns(1)
 	for _, statement := range statsStatements {
@@ -118,9 +110,6 @@ func (s *store) pruneVisitorsBefore(ctx context.Context, day string) error {
 	return nil
 }
 
-// commit writes every uncommitted day in one transaction. Daily page views,
-// the dedup rows and the running total either all advance or none of them do,
-// so retrying after a failure cannot double count.
 func (s *store) commit(ctx context.Context, batches []pendingDay) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -146,8 +135,6 @@ func (s *store) commit(ctx context.Context, batches []pendingDay) error {
 			}
 			inserted += affected
 		}
-		// Uniqueness is enforced by the table, so a visitor that survived an
-		// earlier flush never raises the daily UV twice.
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO daily_stats (day, pv, uv) VALUES (?, ?, ?)
 			 ON CONFLICT(day) DO UPDATE SET pv = pv + excluded.pv, uv = uv + excluded.uv`,

@@ -89,8 +89,6 @@ _VERIFY_PROVISION_REFRESH_CAPACITY = 40
 _verify_provision_inflight: dict[str, _VerifyProvisionWork] = {}
 _verify_provision_lock = threading.Lock()
 
-# Long enough that a steady-state request never reaches the user database,
-# short enough that editing a row by hand still takes effect on its own.
 _PROVISION_CACHE_TTL_SECONDS = 300.0
 _PROVISION_CACHE_MAX_ENTRIES = 4096
 
@@ -204,9 +202,6 @@ class BladeAgentProvisioner(LazyProvisioner[User]):
         fingerprint = _provision_fingerprint(claims)
         cached = self.cache.get(fingerprint)
         if cached is not None:
-            # Nothing below would have written anything for these claims, so the
-            # domain lock, the shared thread pool and the connection pool all go
-            # untouched. That is the whole point of the cache.
             return cached
         deadline = time.monotonic() + 0.5
         cancelled = threading.Event()
@@ -220,8 +215,6 @@ class BladeAgentProvisioner(LazyProvisioner[User]):
                     None, self._provision_user_sync, claims, deadline, cancelled,
                 )
                 work.add_done_callback(self._finish_provision)
-                # Keep the slot until the synchronous worker exits, including
-                # an in-progress commit. A retry then sees the stable binding.
                 user = await asyncio.shield(work)
                 self.cache.put(fingerprint, user)
                 return user
@@ -237,7 +230,6 @@ class BladeAgentProvisioner(LazyProvisioner[User]):
 
     def _finish_provision(self, work: asyncio.Future[User]) -> None:
         self._provision_lock.release()
-        # Retrieve failures even if the requesting task has been cancelled.
         if not work.cancelled():
             work.exception()
 
@@ -248,15 +240,10 @@ class BladeAgentProvisioner(LazyProvisioner[User]):
         cancelled: threading.Event | None = None,
         budget_seconds: float | None = None,
     ) -> User:
-        # 只做本地 users / oauth_accounts 表的幂等 upsert。
-        # 不再自签 blade-agent 自己的 PAT —— 用户凭证统一由 blade-oauth 签发的
-        # sk-blade-v3- PAT 提供，blade-agent 通过 blade-oauth 中心化校验即可。
-        # 唯一例外是 mock 模式：本地开发没有 blade-oauth，需要一个本地 key 供 blade deploy 使用。
         result = self._user_db.ensure_casdoor_user_with_result(
             claims.sub,
             _provision_username(claims),
             claims.picture,
-            # Missing names carry no profile update; keep names learned from BO rosters.
             **({"display_name": claims.name} if (claims.name or "").strip() else {}),
             deadline=deadline,
             cancelled=cancelled,
@@ -279,8 +266,6 @@ class BladeAgentProvisioner(LazyProvisioner[User]):
                 exc_info=True,
             )
             return
-        # 判据是"这枚 mock token 在不在"，不是"有没有 key"。同一个库跑过真实模式时会
-        # 留下随机的真 PAT，光看数量会以为已经有了，沙盒拿着它去调 mock 校验必然 401。
         if self._api_key_store.lookup_by_plaintext(plaintext) is not None:
             return
         try:
@@ -290,7 +275,6 @@ class BladeAgentProvisioner(LazyProvisioner[User]):
                 plaintext,
             )
         except (ApiKeyAlreadyExists, ApiKeyQuotaExceeded):
-            # Login must not restore a locally revoked fixed mock PAT.
             return
         except Exception:
             logger.warning(
@@ -357,9 +341,8 @@ class AuthDependencyUnavailable(AuthRefreshBusy):
 
 
 async def _preserve_auth_upstream_error(response: httpx.Response) -> None:
-    # blade-auth-client 0.4.20 still classifies PAT 429 as an invalid credential.
     if response.request.url.path.endswith("/oauth/introspect"):
-        return  # JWT offline verification keeps the SDK revocation fail-open policy.
+        return
     if response.status_code in (429, 503):
         raise AuthDependencyUnavailable(
             response.status_code, response.headers.get("retry-after"),
@@ -379,7 +362,7 @@ async def _preserve_auth_upstream_error(response: httpx.Response) -> None:
         ):
             raise AuthDependencyUnavailable(502)
         if "exp" not in payload:
-            return  # Permanent PATs need not carry an expiry.
+            return
         exp = payload["exp"]
         if (
             isinstance(exp, bool) or not isinstance(exp, (int, float))
@@ -405,17 +388,12 @@ async def _refresh_verify_and_provision(token: str) -> tuple[User, CasdoorClaims
     try:
         claims = await auth.verify(token)
     except JwksUnavailableError as exc:
-        # SDK JWKS fetch wraps response-hook errors; retain explicit overload
-        # status instead of turning it into a generic network failure.
         cause = exc.__cause__
         if isinstance(cause, AuthRefreshBusy):
             raise AuthDependencyUnavailable(
                 cause.status_code, (cause.headers or {}).get("Retry-After"),
             ) from exc
         if isinstance(cause, httpx.HTTPStatusError) and cause.response.status_code in (429, 503):
-            # 0.4.20 shares the injected client with JWKS, so overload normally
-            # arrives as the AuthRefreshBusy branch above. Keep this for
-            # transports that carry no response hook.
             raise AuthDependencyUnavailable(
                 cause.response.status_code, cause.response.headers.get("Retry-After"),
             ) from exc
@@ -436,7 +414,6 @@ async def _refresh_verify_and_provision(token: str) -> tuple[User, CasdoorClaims
 def _finalize_inflight_task(
     token: str, task: asyncio.Task[tuple[User, CasdoorClaims]],
 ) -> None:
-    # Retrieve errors without logging token-bearing upstream exception strings.
     if not task.cancelled():
         task.exception()
     with _verify_provision_lock:
@@ -612,7 +589,6 @@ def select_request_credential(
 ) -> tuple[str | None, str | None]:
     token = extract_bearer_credential(request.headers.get("authorization"))
     if token is not None:
-        # An explicitly empty Bearer must not select another cookie identity.
         if not token:
             raise HTTPException(401, "Unauthorized")
         return token, "bearer"
@@ -652,13 +628,11 @@ async def authenticate_request(
         if anonymous is not None:
             return anonymous
     api_key_user: User | None = getattr(request.state, "api_key_user", None)
-    # api key 同样来自 Authorization 头，ignore_bearer_header 一并盖住它。
     if api_key_user is not None and not ignore_bearer_header:
         require_http_user_capacity(request, api_key_user.id)
         api_key_token = getattr(request.state, "api_key_token", "")
         api_key_claims = getattr(request.state, "api_key_claims", None)
         downstream_token = api_key_token
-        # 整机 license 门：证书无效即拦（含 API key 访问路径）。
         await enforce_license(downstream_token)
         return AuthenticatedUser(
             user_id=api_key_user.id,
@@ -699,7 +673,6 @@ async def authenticate_request(
     request.state.blade_auth_user = user
     request.state.blade_auth_source = source
     require_http_user_capacity(request, user.id)
-    # 整机 license 门：证书无效即拦（cookie / header / query-token 全路径）。
     await enforce_license(token)
     return AuthenticatedUser(
         user_id=user.id,
@@ -712,5 +685,4 @@ async def authenticate_request(
 
 
 def _resolve_repo_root() -> Path:
-    # server/src/blade_agent/server/auth_setup.py → repo root
     return Path(__file__).resolve().parents[4]

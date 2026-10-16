@@ -19,8 +19,6 @@ class SecurityError(Exception):
 
 
 def authenticate(headers):
-    # Authorization 优先；X-Gapup-Auth 为备用鉴权头（部署在平台域名网关之后时，
-    # 平台网关可能改写/清理 Authorization，自定义头不受影响，作为纵深防御）。
     token = headers.get("Authorization") or headers.get("X-Gapup-Auth")
     if not token:
         raise SecurityError("请先登录")
@@ -160,7 +158,6 @@ def install(handler):
                     or isinstance(obj.get("decision_picks"), list)
                 )
             )
-            # Validate serialization before charging (matches gateway strict JSON).
             if success:
                 try:
                     json.dumps(obj, allow_nan=False)

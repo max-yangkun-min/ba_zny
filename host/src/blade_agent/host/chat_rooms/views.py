@@ -12,8 +12,6 @@ from collections.abc import Iterable, Mapping
 
 from .models import ChatRoom, ChatRoomMember, ChatRoomMessage, Mention
 
-# 作者已经不在房间里（或者数据对不上）时的兜底署名。宁可显示"已退出的成员"，
-# 也不要让一条历史消息变成无名氏——群聊里无名氏比退出成员更让人困惑。
 UNKNOWN_AUTHOR_NAME = "已退出的成员"
 
 
@@ -26,11 +24,8 @@ def build_room_view(
         "created_by": room.created_by,
         "created_at": room.created_at,
         "updated_at": room.updated_at,
-        # 没人在演示时是 null，前端据此回到"各看各的"。
         "stage": room.stage.view(),
         "agent_turn_limit": room.agent_turn_limit,
-        # 已经攒了多少条。到顶就停止自动唤醒——界面据此给出提示，而不是让人
-        # 对着一个突然不说话的协同空间猜。
         "agent_messages_since_human": agent_messages_since_human,
         "agent_paused": (
             agent_messages_since_human is not None
@@ -96,7 +91,6 @@ def _author_view(
         "display_name": member.display_name,
         "avatar_url": member.avatar_url,
         "icon": member.icon,
-        # 归属者：人是他自己，智能体是拉它进来的人。界面据此标"谁的智能体"。
         "owner_user_id": member.user_id,
         "removed": not member.is_active,
     }
@@ -163,13 +157,6 @@ def resolve_mentions(
             take(member_id)
 
     if text:
-        # 逐个 ``@`` 位置只看**一个**成员：在该位置能匹配上的最长名字。
-        #
-        # 不能对每个成员各做一次 ``in`` 查询：「日本」和「日本海军」同时在房间时，
-        # 正文里的 ``@日本海军`` 对两者都成立，两个成员都会被记成被提及（长名字
-        # 优先只决定顺序，不消费已匹配的那段），于是智能体发一条话把两个都叫醒。
-        #
-        # 按显示名长度降序试，第一个匹配上的就占掉这一段，短名字不再重叠命中。
         ordered = sorted(active, key=lambda m: len(m.display_name), reverse=True)
         index = 0
         while index < len(text):
@@ -181,7 +168,6 @@ def resolve_mentions(
                 name = member.display_name
                 if name and rest.startswith(name):
                     take(member.id)
-                    # 跳过整个 ``@名字``，后续位置不再重复匹配这一段。
                     index += 1 + len(name)
                     break
             else:

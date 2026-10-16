@@ -40,7 +40,6 @@ def _normalize(path: str) -> str:
     while len(cleaned) > 1 and cleaned.endswith("/"):
         cleaned = cleaned[:-1]
     if cleaned == "/":
-        # 根目录会匹配上任何工作目录，等于让这个应用认领所有端口。
         return ""
     return cleaned
 

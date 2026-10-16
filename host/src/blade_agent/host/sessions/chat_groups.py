@@ -97,8 +97,6 @@ def validate_group_session(
     group_id: str | None, solution_id: str | None,
     *, solution_identity: SessionSolutionIdentity | None = None,
 ) -> None:
-    # Custom assistant Solutions can collaborate in a group workspace. Built-in
-    # specialized Solutions and legacy factories retain their isolated workspace.
     source = solution_identity.source_ref if solution_identity is not None else None
     specialized_builtin = (
         isinstance(source, BuiltinSolutionRef) and source.name != GENERAL_CHAT_SOLUTION_ID
@@ -141,8 +139,6 @@ class ChatGroupStore:
             return str(marker.version) if marker else "missing"
 
     def _backfill_sqlite_owners(self) -> None:
-        # The durable marker makes creator-based migration strictly one-time.
-        # BEGIN IMMEDIATE also serializes prepare_once's timeout fallback.
         with self._sessionmaker() as session:
             session.execute(sa.text("BEGIN IMMEDIATE"))
             if session.get(SessionIndexMigrationRow, _MEMBER_MIGRATION) is None:
@@ -211,7 +207,6 @@ class ChatGroupStore:
             if row is None:
                 return None
             if user_id is None:
-                # Internal lookup only; authorization callers must supply user_id.
                 role = "owner"
             else:
                 try:
@@ -408,8 +403,6 @@ class ChatGroupStore:
                 .where(SessionRow.chat_group_id == group_id)
                 .values(chat_group_id=None)
             )
-            # Detachment and topic deletion commit together. Files are cleaned
-            # only after this succeeds, so a DB failure leaves a usable topic.
             result = session.execute(
                 sa.delete(ChatGroupRow).where(ChatGroupRow.id == group_id)
             )

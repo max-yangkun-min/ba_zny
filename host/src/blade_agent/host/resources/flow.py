@@ -23,7 +23,7 @@ FLOW_VERSION = 1
 FLOW_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 STEP_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 REF_RE = re.compile(r"\{\{([a-z][a-z0-9_]{0,31})\}\}")
-MAX_DESC = 4096  # 步骤描述进事件/历史条目/ToolResult 行,统一在解析口截断
+MAX_DESC = 4096
 
 
 class FlowError(ValueError):
@@ -72,10 +72,6 @@ def _step_desc(step: dict, sid: str) -> str:
         return _snippet(command if command.strip() else step.get("prompt") or "") or sid
     return sid
 
-
-# ------------------------------------------------------------------ 校验
-# 与 bh ``blade_hub/registry/flow.py::validate_flow_dict``(+ ``skill_flows._fill_step_ids``)
-# 逐条对应:发布侧拦下的,运行时也拦;运行时放行的,发布侧也放行。改规则两边一起改。
 
 _ANY_REF_RE = re.compile(r"\{\{([^{}]*)\}\}")
 _STEP_LISTS = ("then", "else")
@@ -159,7 +155,6 @@ def _validate_steps(steps: list, seen: set[str], *, nested: bool, in_parallel: b
         stype = step.get("type")
         extra = sorted(set(step) - _STEP_KEYS.get(stype, set(step)))
         if extra:
-            # 拼错的可选字段(如 else_stp)不能悄悄当成没写,改变执行路径
             raise FlowError(f"步骤 {sid} 有不认识的字段: {'、'.join(map(str, extra))}")
         total += 1
         if stype == "agent":
@@ -182,7 +177,6 @@ def _validate_steps(steps: list, seen: set[str], *, nested: bool, in_parallel: b
             else:
                 total += _validate_choice(step, sid, seen)
         elif stype == "end":
-            # 并行分支里结束整条流程会取消兄弟分支,语义骗人;end 之后的步骤永不可达
             _text(step, "output", sid, required=False)
             if in_parallel:
                 raise FlowError(f"步骤 {sid}: 结束节点不能放在并行分支里")
@@ -236,7 +230,6 @@ def _validate_inputs(inputs: object, step_ids: set[str]) -> list[str]:
             raise FlowError(f"输入参数 {name} 与步骤 id 重名")
         unknown = sorted(set(item) - {"name", "description", "default", "required"})
         if unknown:
-            # 拼错的字段(如 requred)不能悄悄忽略,否则必填参数变成可选
             raise FlowError(f"输入参数 {name} 有不认识的字段: {'、'.join(map(str, unknown))}(只能用 name / description / default / required)")
         for key in ("description", "default"):
             value = item.get(key)
@@ -281,7 +274,7 @@ def _check_references(steps: list, available: set[str]) -> set[str]:
         elif stype == "end":
             if (step.get("output") or "").strip():
                 _check_template(step["output"], current, f"步骤 {sid} 的 output")
-            continue  # end 不产出值,sid 不进可引用集
+            continue
         elif stype == "parallel":
             produced: set[str] = set()
             for branch in step["branches"]:
@@ -306,7 +299,7 @@ def validate_flow_dict(data: object) -> dict:
     """已反序列化的流程 → 校验过的 dict(原地补齐省略的 step id);非法抛 FlowError。"""
     if not isinstance(data, dict):
         raise FlowError("流程顶层必须是对象")
-    data.setdefault("version", FLOW_VERSION)  # YAML 写手不必抄 version;写了就按规则校验
+    data.setdefault("version", FLOW_VERSION)
     if type(data.get("version")) is not int or data["version"] != FLOW_VERSION:
         raise FlowError(f"流程的 version 必须是 {FLOW_VERSION}")
     inputs = data.get("inputs")
@@ -330,9 +323,6 @@ def validate_flow_dict(data: object) -> dict:
     if isinstance(result, str):
         _check_template(result, available, "result")
     return data
-
-
-# ------------------------------------------------------------------ 构建
 
 
 def _build(step: dict) -> FlowStep:
@@ -406,24 +396,23 @@ def shell_command(command: str) -> tuple[str, list[str]]:
     注入面在 shell 层关闭——值走 env,不进文本。
     """
     out: list[str] = []
-    stack: list[str | None] = [None]  # 每层命令替换一个引号状态
-    kinds: list[str] = [""]  # 每层是 "$(" 还是 "`"
-    depth: list[int] = [0]  # 每层 $( 里还没闭合的普通括号,如 $( (true); ... )
+    stack: list[str | None] = [None]
+    kinds: list[str] = [""]
+    depth: list[int] = [0]
     ids: list[str] = []
-    ticks = 0  # 已输出文本里的反引号计数(奇偶判断),增量维护
+    ticks = 0
 
     def _push(text: str) -> None:
         nonlocal ticks
         out.append(text)
         ticks += text.count("`")
 
-    heredocs: list[tuple[str, bool]] = []  # 本行登记、下一行起是正文的 heredoc:(结束符, 是否 <<-)
+    heredocs: list[tuple[str, bool]] = []
     i, n = 0, len(command)
     while i < n:
         ch = command[i]
         quote = stack[-1]
         if ch == "\n" and quote is None and heredocs:
-            # heredoc 正文里引号是数据不是引用:{{id}} 无法安全展开,只能拒绝
             _push(ch)
             i += 1
             for delimiter, strip_tabs in heredocs:
@@ -448,7 +437,6 @@ def shell_command(command: str) -> tuple[str, list[str]]:
                 i += m.end()
                 continue
         if quote != "'" and command.startswith("$((", i):
-            # 算术展开里加引号 dash 直接报错,不加引号值会被当算式求值:不支持引用
             depth, j = 0, i + 3
             while j < n:
                 if command[j] == "(":

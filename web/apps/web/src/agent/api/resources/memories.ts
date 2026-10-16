@@ -18,9 +18,7 @@ export interface Memory {
   last_hit_at: string | null
   disabled: boolean
   source_session: string
-  /** 角色/技能记忆所有人都能看，但只有写入者能改内容/删除。 */
   editable?: boolean
-  /** 编辑/删除之外，任何看得到这条记忆的人都能单独为自己启停（不影响别人）。 */
   can_toggle?: boolean
 }
 

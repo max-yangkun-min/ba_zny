@@ -29,7 +29,6 @@ function SaveStatusPill({
   isDirty: boolean
   errorMessage?: string | null
 }) {
-  // 状态语义：saving > error > saved > dirty > clean
   if (status === "saving") {
     return (
       <span className="inline-flex animate-pulse items-baseline gap-1.5 rounded-full border border-sky-300/60 bg-sky-100/60 px-2 py-0.5 text-[11px] font-medium text-sky-700">
@@ -134,7 +133,6 @@ const SOLUTION_DIRTY_MARK = (
   />
 )
 
-/** 方案编辑器的文本编辑：与技能编辑器共用 TextEditor，只换工具栏（保存状态、放弃编辑）与未保存标记。 */
 export function SolutionTextEditor({ sessionId, defaultFilePath }: SolutionTextEditorProps) {
   return (
     <TextEditor

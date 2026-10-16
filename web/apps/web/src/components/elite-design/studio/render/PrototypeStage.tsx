@@ -8,15 +8,10 @@ interface Props {
   screen: Screen
   state: Record<string, unknown>
   style: StyleTokens
-  /** 内置案例的额外样式（自定义类） */
   css?: string
-  /** iframe 元素 ref，供 overlay 测量其内部 data-anchor */
   stageRef: RefObject<HTMLIFrameElement | null>
-  /** 手动/自由模式：点击 iframe 内 data-anchor 的回调 */
   onAnchorClick?: (anchorId: string) => void
-  /** 原型内跨页导航：点击带 data-goto="<screenId>" 的元素 → 宿主切到该屏 */
   onGoto?: (screenId: string) => void
-  /** 键盘快捷键：焦点在原型 iframe 内时也要能触发播放控制，转发到宿主 */
   onKey?: (e: KeyboardEvent) => void
 }
 
@@ -36,9 +31,6 @@ function injectGuard(fullDoc: string): string {
   return HEAD_INJECT + fullDoc
 }
 
-// 把一屏变成一个完整的自包含 HTML 文档（srcdoc 用）：
-// - 会话产物：本身就是完整页面，直接用（注入 base + 导航守卫）。
-// - 内置案例：片段 + 模板 → 渲染后套上 prototype.css 的完整文档。
 function buildDoc(screen: Screen, state: Record<string, unknown>, style: StyleTokens, css?: string): string {
   const html = screen.html ?? ''
   if (isFullDoc(html)) return injectGuard(html)
@@ -51,12 +43,10 @@ ${css ?? ''}
 </style></head><body><div class="pt-stage" style="--pt-accent:${style.accent};font-size:${14 * style.fontScale}px">${rendered}</div></body></html>`
 }
 
-// 原型用 iframe 渲染：完整自包含 + 样式隔离 + 与"独立打开该 html"完全一致。
 export function PrototypeStage({ screen, state, style, css, stageRef, onAnchorClick, onGoto, onKey }: Props) {
   const doc = useMemo(() => buildDoc(screen, state, style, css), [screen, state, style, css])
   const localRef = useRef<HTMLIFrameElement | null>(null)
 
-  // 把键盘事件从 iframe 内文档转发出来（iframe 的 keydown 不会冒泡到父窗口）
   useEffect(() => {
     const iframe = localRef.current
     if (!iframe || !onKey) return
@@ -71,7 +61,6 @@ export function PrototypeStage({ screen, state, style, css, stageRef, onAnchorCl
     }
   }, [onKey])
 
-  // 把点击 iframe 内 data-goto（跨页导航）/ data-anchor 委托回宿主（自由模式用）
   useEffect(() => {
     const iframe = localRef.current
     if (!iframe || (!onAnchorClick && !onGoto)) return

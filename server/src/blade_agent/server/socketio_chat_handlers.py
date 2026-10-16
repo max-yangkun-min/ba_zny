@@ -263,11 +263,7 @@ def register_chat_send_handler(sio: BusinessSocket):
     async def chat_send(
         sid: str | None, data: dict[str, Any], *, queued_item: QueuedMessage | None = None,
     ) -> dict[str, Any] | None:
-        # ``sid is None`` 表示这一轮由服务端发起（会话消息队列在当前任务结束后
-        # 接续下一条等待消息）：没有连接可鉴权、可回执，鉴权在入队时已经做过。
         server_initiated = sid is None
-        # The queue passes its immutable claim in a Python-only keyword. JSON
-        # fields and connected clients can never grant claim ownership.
         queued_item = queued_item if server_initiated else None
         queue_item_id = queued_item.id if queued_item is not None else None
         started = time.monotonic()
@@ -313,7 +309,7 @@ def register_chat_send_handler(sio: BusinessSocket):
             raise ValueError("invalid queue claim")
         client_request_id = data.get("client_request_id")
         askuser_answer = data.get("askuser_answer")
-        mode = data.get("mode")  # optional: "planning" | "executing"
+        mode = data.get("mode")
         model = data.get("model")
         thinking_override = data.get("thinking_override")
         reasoning_level = data.get("reasoning_level")
@@ -322,16 +318,13 @@ def register_chat_send_handler(sio: BusinessSocket):
             mode = None
         output_schema = data.get("output_schema")
         compaction_ratio = data.get("compaction_ratio")
-        whatif = data.get("whatif")  # optional: {from_step, quotes, deprecate_entry_ids}
+        whatif = data.get("whatif")
         replay_decision = data.get("replay_decision")
-        runtime_env = data.get("runtime_env")  # optional: 会话级临时环境变量，如 {"SEAT_IP": "..."}
+        runtime_env = data.get("runtime_env")
         app_context = data.get("app_context")
         context_attachments = data.get("context_attachments", [])
         topic_asset_refs = data.get("topic_asset_refs", [])
-        # 客户端只声明"运行中就排队"；真正入队与否由下面的服务端状态判定。
         queue_when_running = bool(data.get("queue_when_running", False))
-        # chat:send 校验失败的 system:error 一律带上 session_id（即使是空串/非串原值），
-        # 让 SDK 端能按 session_id 精确路由到发起者，避免多流并发时归属不明被丢弃或广播。
         err_sid = session_id if isinstance(session_id, str) else ""
         if not session_id or message in ("", None, []):
             await _reply(sio,
@@ -348,7 +341,6 @@ def register_chat_send_handler(sio: BusinessSocket):
             session_id=session_id,
             owner_service_url=owner_service_url,
             action="local",
-            # 服务端发起的运行没有连接，日志里用 "-" 占位。
             sid=sid or "-",
         )
         is_owner = (
@@ -383,8 +375,6 @@ def register_chat_send_handler(sio: BusinessSocket):
         if not server_initiated:
             await _refresh_session_access_host(sio, sid, session_id)
 
-        # 仅校验 runtime_env，先不写入共享存储——避免一个被拒绝的 chat:send
-        # 篡改另一个正在运行的 chat 的环境变量。
         cleaned_runtime_env: dict[str, str] = {}
         if runtime_env is not None:
             coerced = _coerce_runtime_env(runtime_env)
@@ -484,9 +474,6 @@ def register_chat_send_handler(sio: BusinessSocket):
         has_resume_payload = isinstance(askuser_answer, dict) and bool(askuser_answer)
         raw_user_text, _ = _extract_text_from_message(message)
 
-        # R5: 解析 whatif 入参。真正的 history/workspace 变更会延后到 _run()
-        # 内部、且在 switch_mode 成功之后才 apply；如果后续启动失败，再走
-        # rollback，避免留下"旧尾部已被作废/改名，但 rerun 没真正起来"的脏态。
         whatif_prepare: dict[str, Any] | None = None
         if isinstance(whatif, dict):
             try:
@@ -527,9 +514,6 @@ def register_chat_send_handler(sio: BusinessSocket):
                 _untrack_pending_chat_send(session_id, request_task)
                 return {"status": "accepted"}
 
-        # Serialize the wait/check/claim sequence. Multiple clients may submit
-        # while the same previous turn is finalizing; only one may claim the
-        # session after that cleanup removes its busy entry.
         async with _chat_send_lock(session_id):
             active_task = bg.get(session_id)
             finishing = False
@@ -538,13 +522,8 @@ def register_chat_send_handler(sio: BusinessSocket):
                 try:
                     state = await engine.runner.state(session_id)
                 except Exception:
-                    # Preserve the existing busy/queue response if Go cannot
-                    # confirm that this observer's run has ended.
                     pass
                 else:
-                    # Go can publish the terminal event before its local observer
-                    # finishes cleanup. Match the run so a newly preparing task is
-                    # never mistaken for the previous completed turn.
                     finishing = (
                         state.run_id == run_id
                         and state.status in {"completed", "failed", "interrupted", "waiting_for_input"}
@@ -556,10 +535,7 @@ def register_chat_send_handler(sio: BusinessSocket):
                 except asyncio.CancelledError:
                     if request_task is not None and request_task.cancelling():
                         raise
-                    # The previous task was cancelled, but its outermost
-                    # finally still removes itself from `bg`.
                 except Exception:
-                    # A failed previous task owns the same cleanup contract.
                     pass
 
             active_task = bg.get(session_id)
@@ -592,24 +568,15 @@ def register_chat_send_handler(sio: BusinessSocket):
                 else None
             )
             if bg_active or await queue_service.is_run_active(session_id):
-                # 只有 chat:send 的运行收尾会推进队列（_handoff_to_queue）。
-                # active_chat_run_id 就是那份交接的凭据：看板引导/任务、扩展聊天、
-                # 恢复会话、GIS 这些生命周期也占会话、也可能登记 bg，但它们结束了
-                # 没人调度队列，排进去就是躺着不动。所以只给有交接的运行排队。
                 if queueable_text is not None and active_chat_run_id(session_id) is not None:
                     snapshot = await queue_service.enqueue(
                         session_id, queueable_text, client_request_id=client_request_id
                     )
                     _untrack_pending_chat_send(session_id, request_task)
-                    # running 就是这次判定用的权威运行状态，客户端据此对齐流式标记。
                     return {"status": "queued", "running": True, **snapshot.to_payload()}
                 _untrack_pending_chat_send(session_id, request_task)
                 if server_initiated:
-                    # 队列调度发起的这一轮：没有连接可回执，也不能返回错误 dict——
-                    # 那会被调度器当成启动失败并暂停队列。返回 None 即"并发争用"。
                     return
-                # 拒绝只走 ack：额外的 system:error 会被客户端当成整轮失败，
-                # 把一个正在正常运行的会话标成 failed。
                 return {"status": "error", "message": "当前回复尚未结束，请稍后再发送"}
 
             if server_initiated and queue_service.store.is_paused(session_id):
@@ -626,9 +593,6 @@ def register_chat_send_handler(sio: BusinessSocket):
                         "running": await queue_service.is_run_active(session_id),
                         **snapshot.to_payload(),
                     }
-                # 智能体在等回答时正文就是作答，不受暂停影响（设计里"提问回答除外"）；
-                # 其余带附件/引用等不能排队的提交仍然明确拒绝，不放过暂停。拒绝只走 ack，
-                # 不发 system:error——那会把一个正常会话标成 failed。
                 if not waiting_for_input:
                     _untrack_pending_chat_send(session_id, request_task)
                     return {"status": "error", "message": "队列已暂停，请将消息加入队列或继续执行"}
@@ -652,15 +616,10 @@ def register_chat_send_handler(sio: BusinessSocket):
                 except AssertionError:
                     store = None
 
-            # No await is allowed between releasing this lock and registering
-            # the new task in `bg`, so the claim remains atomic.
             if server_initiated and get_session_message_queue().store.is_paused(session_id):
                 _untrack_pending_chat_send(session_id, request_task)
                 return
 
-        # 本次 chat:send 已通过所有入口校验（含 replay 不匹配门）、确认会启动 chat：
-        # runtime_env 按本条消息为准——带了就覆盖，没带就清空。放在所有 early-return
-        # 之后，确保任何被拒绝的请求都不会篡改会话级临时变量。
         socket_trace(
             _SOCKET_TRACE_ENABLED,
             "socket trace chat_send_accepted sid=%s session=%s message_type=%s headless=%s mode=%s model_override=%s setup_ms=%.3f",
@@ -692,12 +651,9 @@ def register_chat_send_handler(sio: BusinessSocket):
                     room=shared_viewer_room(session_id),
                 )
 
-        # The ACK and all lifecycle events identify the same server-owned run.
         queue_run_id = (queued_item.execution_id if queued_item is not None else None) or new_chat_run_id()
 
         async def _run() -> None:
-            # 队列用这个标识把"立即补充"绑定到具体一轮，避免投递给旧运行的补充
-            # 被后一轮误消费。必须在 engine._chat 之前登记，补充才能找到它。
             register_active_chat_run(session_id, queue_run_id)
             run_terminal_status: str | None = None
             observed_end = False
@@ -751,11 +707,8 @@ def register_chat_send_handler(sio: BusinessSocket):
                         time.monotonic() - whatif_started
                     ) * 1000.0
 
-                # Mode/history/file transitions belong to the Go holder after
-                # real admission. Rejected submissions leave prior state intact.
 
                 replay_started = time.monotonic()
-                # 服务端发起的运行没有连接：replay 门是交互输入才会触发的检查。
                 socket_session = await sio.get_session(sid) if sid is not None else {}
                 latest_session = await asyncio.to_thread(engine.get_session, session_id)
                 latest_replay_state = dict(getattr(latest_session, "replay_state", None) or {})
@@ -780,8 +733,6 @@ def register_chat_send_handler(sio: BusinessSocket):
                             run_terminal_status = "interrupted" if replay_state.get("_interrupted") else "completed"
                             return
                 run_prestep_timing["replay_gate_ms"] = (time.monotonic() - replay_started) * 1000.0
-                # A replay which exhausted its source or was explicitly exited
-                # now submits an ordinary runner request with its own stop path.
                 replay_task = asyncio.current_task()
                 if replay_task is not None:
                     socketio_handlers._replay_chat_tasks.pop(replay_task, None)
@@ -799,8 +750,6 @@ def register_chat_send_handler(sio: BusinessSocket):
                 if isinstance(client_request_id, str):
                     chat_kwargs["client_request_id"] = client_request_id
                 if queue_item_id is not None:
-                    # Only the server's queue dispatcher can supply this ID.
-                    # Re-dispatch and late AppendInput must share one receipt.
                     chat_kwargs["input_command_id"] = queue_item_id
                 runtime_notes: list[str] = []
                 if isinstance(app_cli_command, str):
@@ -835,8 +784,6 @@ def register_chat_send_handler(sio: BusinessSocket):
                         session_id,
                         await asyncio.to_thread(referenced_app_context_snapshots, engine, session_id),
                     )
-                # 应用状态不再拼进用户消息：作为 application-runtime Context
-                # 在运行启动时加载，用户原话保持原文。
                 chat_kwargs["app_runtime_note"] = (
                     "<application_runtime>\n"
                     + "\n\n".join(runtime_notes)
@@ -897,7 +844,6 @@ def register_chat_send_handler(sio: BusinessSocket):
                 run_terminal_status = result.status
                 observed_end = True
             except asyncio.CancelledError:
-                # Observers detach; headless owners settle the run in finally.
                 raise
             except LegacySessionLayoutError as e:
                 queue_error = e
@@ -925,7 +871,6 @@ def register_chat_send_handler(sio: BusinessSocket):
                             if isinstance(queue_item_id, str):
                                 await get_session_message_queue().finish_claim(session_id, queue_item_id)
                             elif isinstance(client_request_id, str):
-                                # Preparation only reads Context; durable terminal proof permits cleanup.
                                 try:
                                     await asyncio.to_thread(
                                         engine.session_manager.write_channel_context, session_id, client_request_id, None,
@@ -940,8 +885,6 @@ def register_chat_send_handler(sio: BusinessSocket):
                             await get_session_message_queue().recover_claim(queued_item, queue_error)
 
                 if owner is not None:
-                    # The managed owner survives caller cancellation and only
-                    # releases local/queue state after durable terminal proof.
                     await settle_owned_run(
                         engine, ticket, owner, lambda conn, owner, ticket: None,
                         after_settle=cleanup,

@@ -47,8 +47,6 @@ _SERVICE_ENV_NAMES: Final[dict[ServiceName, str]] = {
     "llmGateway": "BLADE_SERVICE_LLM_GATEWAY_URL",
     "gitea": "BLADE_SERVICE_GITEA_URL",
     "tile": "BLADE_SERVICE_TILE_URL",
-    # blade-sandbox 是 gRPC 服务，target 形如 "127.0.0.1:9090"，不是 http(s):// URL——
-    # 见下面 _GRPC_SERVICE_NAMES，跳过 URL 校验，也从不进公开投影。
     "sandbox": "BLADE_SERVICE_SANDBOX_URL",
 }
 
@@ -232,7 +230,7 @@ def load_public_endpoints() -> dict[str, object]:
     services: dict[str, str] = {}
     for name in SERVICE_NAMES:
         if name in _GRPC_SERVICE_NAMES:
-            continue  # blade-sandbox 从不面向浏览器暴露，不进公开投影
+            continue
         value = optional_service_url(name)
         if value:
             services[name] = value

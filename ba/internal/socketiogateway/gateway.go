@@ -1,4 +1,3 @@
-// Package socketiogateway owns client transports, not business execution.
 package socketiogateway
 
 import (
@@ -50,10 +49,10 @@ type peer struct {
 	worker, user    string
 	identity        Identity
 	generation      atomic.Value
-	deliveryPending sync.Map // session ID -> one outstanding diagnostic ACK
+	deliveryPending sync.Map
 	runnerWrite     sync.Mutex
 	session         map[string]any
-	owners          map[string]string // owner URL -> business generation; guarded by g.mu
+	owners          map[string]string
 }
 type Gateway struct {
 	ctx         context.Context
@@ -83,8 +82,6 @@ type Gateway struct {
 	business    map[string]BusinessHandler
 }
 
-// Keep the previous AsyncServer's cross-origin SDK support. Credential
-// selection independently strips ambient application-origin cookies.
 func newSocketServer() *socket.Server {
 	opts := socket.DefaultServerOptions()
 	opts.SetPingInterval(60 * time.Second)
@@ -110,7 +107,6 @@ func New(ctx context.Context, options *redis.Options, workers []string, key []by
 	readerOptions.MinIdleConns = 0
 	g := &Gateway{ctx: ctx, cancel: cancel, redis: redis.NewClient(options), reader: redis.NewClient(&readerOptions), http: &http.Client{Transport: &http.Transport{MaxIdleConns: 64, MaxIdleConnsPerHost: 16, IdleConnTimeout: 60 * time.Second}}, auth: authenticate, roomMembers: roomMembers, key: key, workers: workers, instance: hex.EncodeToString(id), peers: map[string]*peer{}, authSlots: make(chan struct{}, 20), jobs: make(chan struct{}, 128), controls: make(chan struct{}, 8), userJobs: map[string]int{}}
 	g.io = newSocketServer()
-	// Capture the stream tail before accepting any client.
 	after, err := g.redis.Get(ctx, prefix+"tail").Result()
 	if err != nil && err != redis.Nil {
 		g.Close()
@@ -149,7 +145,6 @@ func (g *Gateway) call(ctx context.Context, worker, op string, body any, out any
 	}
 	req.Header.Set("Authorization", serviceauth.Bearer(g.key))
 	req.Header.Set("Content-Type", "application/json")
-	// Only begin is deduplicated by the worker. Other POSTs must not replay.
 	if op == "begin" {
 		if b, ok := body.(map[string]any); ok {
 			if id, ok := b["request_id"].(string); ok && id != "" {
@@ -203,7 +198,6 @@ func (g *Gateway) authenticate(s *socket.Socket, next func(*socket.ExtendedError
 	}
 	req = req.Clone(g.ctx)
 	req.Header = s.Handshake().Headers.Header().Clone()
-	// Bearer wins over auth.token, including explicitly invalid bearer values.
 	selected := auth.SelectCredential(req, "", false)
 	if selected.Source != auth.BearerSource {
 		if token, exists := s.Handshake().Auth["token"]; exists {
@@ -223,7 +217,6 @@ func (g *Gateway) authenticate(s *socket.Socket, next func(*socket.ExtendedError
 	firstWorker := int((g.nextWorker.Add(1) - 1) % uint64(len(g.workers)))
 	worker := g.workers[firstWorker]
 	p := &peer{socket: s, worker: worker, user: identity.UserID, identity: identity, owners: map[string]string{}}
-	// Bound Engine.IO's pending output while a polling or WS client is slow.
 	var pending atomic.Int64
 	size := func(frame *packet.Packet) int64 {
 		if b, ok := frame.Data.(interface{ Len() int }); ok {
@@ -479,7 +472,6 @@ func (g *Gateway) resync() {
 func (g *Gateway) Close() {
 	g.closeOnce.Do(func() {
 		g.stopping.Store(true)
-		// Existing accepted operations get their original maximum budget.
 		deadline := time.Now().Add(30 * time.Second)
 		for len(g.jobs)+len(g.controls) > 0 && time.Now().Before(deadline) {
 			time.Sleep(10 * time.Millisecond)
@@ -529,8 +521,6 @@ func (g *Gateway) admit(user, event string) (func(), bool) {
 	}, true
 }
 
-// No request bytes reached a worker when dialing failed. Other errors remain
-// uncertain and must not cause a business POST to be replayed.
 func workerDialFailed(err error) bool {
 	var op *net.OpError
 	return errors.As(err, &op) && op.Op == "dial"

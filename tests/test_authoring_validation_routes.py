@@ -276,7 +276,7 @@ def test_skill_flow_check_reports_runtime_rule_errors(tmp_path: Path) -> None:
     flows.mkdir(parents=True)
     client = _client(tmp_path)
     url = "/api/sessions/session-1/skill-flow-check"
-    assert client.get(url, params={"name": "main"}).json() == {"error": None, "content": None}  # 还没有文件
+    assert client.get(url, params={"name": "main"}).json() == {"error": None, "content": None}
     (flows / "main.yaml").write_text(
         "steps:\n  - type: agent\n    prompt: 用 {{nope}}\n", encoding="utf-8"
     )
@@ -302,8 +302,6 @@ def test_skill_flow_check_rejects_oversized_file_without_reading_it_all(tmp_path
 
 
 def test_skill_flow_check_never_follows_a_link_swapped_in_after_the_checks(tmp_path: Path, monkeypatch) -> None:
-    # 沙盒能在路由的预检之后把文件换成链接:预检看不到(这里让 is_symlink 一律说不是),
-    # 读取本身也必须不跟链接,不能把宿主上的文件内容带出去
     flows = tmp_path / "skill_data" / "flows"
     flows.mkdir(parents=True)
     outside = tmp_path / "host-secret.yaml"
@@ -315,7 +313,6 @@ def test_skill_flow_check_never_follows_a_link_swapped_in_after_the_checks(tmp_p
 
 
 def test_skill_validate_does_not_list_a_flows_dir_swapped_for_a_link(tmp_path: Path, monkeypatch) -> None:
-    # 预检之后 flows 被换成指向宿主目录的链接:不能列出、更不能把文件名带进报错
     skill = tmp_path / "skill_data"
     _write_skill(skill)
     host_dir = tmp_path / "host-dir"

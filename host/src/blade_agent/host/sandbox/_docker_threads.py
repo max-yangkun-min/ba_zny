@@ -50,17 +50,6 @@ from typing import Any, Callable, TypeVar
 
 _T = TypeVar("_T")
 
-#: Threads reserved for blocking Docker API calls.
-#:
-#: Sized for waiting, not for computing: these threads hold no GIL while the
-#: Docker daemon answers, so the useful bound is how many requests dockerd
-#: should be asked to handle at once, not how many cores exist. Sixty-four
-#: covers the container-startup bursts the pressure test drives while staying
-#: far below the point where dockerd itself becomes the queue.
-#:
-#: ``_docker_client`` passes this same number as the SDK's ``max_pool_size``.
-#: The two must stay equal: a larger pool here would only queue on urllib3
-#: connections instead, which is the same stall one layer down.
 DOCKER_API_MAX_WORKERS = 64
 
 _DOCKER_API_EXECUTOR = ThreadPoolExecutor(
@@ -69,26 +58,6 @@ _DOCKER_API_EXECUTOR = ThreadPoolExecutor(
 )
 
 
-#: Threads for the sandbox layer's blocking work that is *not* a Docker API
-#: call: the browser auth resolver, the platform IO-policy read (a synchronous
-#: ``UserDB`` query), and background-log reads (host files that may reach the
-#: container's 2 GiB budget).
-#:
-#: One pool rather than one per kind, because they share the property that
-#: matters: each can block on something outside this process, and neither of
-#: the other two pools may absorb that. The default executor is the chat hot
-#: path -- roughly eight threads on a four-core deployment, shared with history
-#: parsing, projection building and prompt assembly. The Docker pool is what
-#: starts containers and runs commands, including the recovery that would bring
-#: a wedged daemon back.
-#:
-#: That gives the layer a rule with no third case: **Docker API calls on the
-#: Docker pool, every other blocking call here on this one, nothing left on the
-#: default executor.** ``tests/test_docker_thread_pool.py`` pins it.
-#:
-#: Smaller than the Docker pool on purpose: nothing here fans out per container,
-#: so it only needs to cover concurrent users, and a tighter bound keeps a
-#: wedged dependency from parking threads.
 SANDBOX_SUPPORT_MAX_WORKERS = 32
 
 _SANDBOX_SUPPORT_EXECUTOR = ThreadPoolExecutor(

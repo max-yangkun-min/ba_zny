@@ -1,4 +1,3 @@
-/* Local interaction prototype. No API, credentials, market data or real agent execution. */
 'use strict';
 const $ = (selector, parent = document) => parent.querySelector(selector);
 const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));

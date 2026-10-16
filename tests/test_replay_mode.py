@@ -179,7 +179,6 @@ def test_validate_replay_source_rejects_running_session(tmp_path: Path) -> None:
     with pytest.raises(ReplayModeError, match="还在进行中"):
         validate_replay_source(manager, "source")
 
-    # 跑完就可以了
     manager.index.update_status("source", SessionStatus.COMPLETED)
     validate_replay_source(manager, "source")
 
@@ -309,8 +308,6 @@ async def test_run_replay_slice_writes_actual_user_and_recorded_assistant(tmp_pa
 async def test_replay_skips_context_and_first_autonomous_request_publishes_baseline(
     tmp_path: Path, monkeypatch, go_replay_baseline_binary: Path,
 ) -> None:
-    # The old Engine.chat/_QueuedLLM path executed a retired Python loop.
-    # Run real Go turns plus live Python Context queries to retain its assertions.
     skill_dir = tmp_path / "skills" / "replay-parity"
     skill_dir.mkdir(parents=True)
     (skill_dir / "SKILL.md").write_text(
@@ -378,10 +375,8 @@ async def test_replay_skips_context_and_first_autonomous_request_publishes_basel
     visible_entries = replay_history.entries()
     assert llm.complete_calls == [], "The retired Python loop must never execute"
     assert visible_entries[-1]["message"]["content"] == "自主回答"
-    # replay 本身不装配也不投影；转自主后的第一次真实 chat 才重新发布整套基线。
     history_contexts = [entry for entry in visible_entries if entry["kind"] == "context"]
     assert [entry["data"]["contribution_name"] for entry in history_contexts] == baseline_names
-    # Provider 会合并连续的 user 消息，不依赖每条 Context 恰好占一条模型消息。
     model_text = "\n".join(str(message.get("content") or "") for message in autonomous["messages"])
     positions = [model_text.index(entry["message"]["content"]) for entry in history_contexts]
     assert positions == sorted(positions)
@@ -506,7 +501,6 @@ def test_update_replay_session_preserves_engine_progress(tmp_path: Path) -> None
     merged = manager.merge_replay_state("replay", merge)
 
     assert merged["speed"] == 5
-    # 引擎推进过的进度必须原样保留
     assert merged["next_source_entry_id"] == "e2"
     assert manager.index.get("replay").replay_state["next_source_entry_id"] == "e2"
 
@@ -546,7 +540,6 @@ async def test_run_replay_slice_keeps_exit_requested_during_turn(tmp_path: Path)
         "speed": 5,
         "next_source_entry_id": first_id,
     }
-    # 这一轮开始后，用户通过 PATCH 请求了退出回放
     manager.update_replay_state("replay", {**state, "status": "autonomous", "autonomous_reason": "manual"})
 
     next_state = await run_replay_slice(

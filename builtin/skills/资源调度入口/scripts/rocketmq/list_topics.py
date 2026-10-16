@@ -37,7 +37,6 @@ def main():
         sys.exit(1)
 
     lines = [line.strip() for line in proc.stdout.strip().splitlines() if line.strip()]
-    # Filter out header lines that mqadmin may produce
     topics = [line for line in lines if not line.startswith("#") and not line.startswith("topic")]
 
     result = {"topics": topics, "count": len(topics)}

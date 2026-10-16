@@ -24,8 +24,6 @@ from blade_agent.server.auth_setup import authenticate_request
 router = APIRouter(prefix="/api/daemon", tags=["daemon"])
 
 
-# --------------- models ---------------
-
 class KeyResponse(BaseModel):
     key: str | None
 
@@ -134,18 +132,11 @@ class TerminalSessionPollResponse(BaseModel):
     exit_code: int | None = None
 
 
-# --------------- helpers ---------------
-
 async def _to_response(  # noqa: ANN001
     inst, registry: DaemonRegistry, *, online: bool | None = None
 ) -> DaemonInstanceResponse:
-    # ``online`` 必须走跨 worker 判定：多 worker 部署下连接表是进程内的，
-    # 而 /api/ 只落到 HTTP worker，daemon 连接却在 daemon worker 手里，
-    # 本地查连接表会把在线的电脑一律显示成离线（见 daemon_forward）。
-    # 列表调用方一次批量问完再传进来，避免逐台扇出。
     if online is None:
         online = await registry.is_online_async(inst.id)
-    # 下面这几个字段是连接上的实时值，转发路径拿不到，只在本地命中时采用。
     conn = registry.get(inst.id)
     return DaemonInstanceResponse(
         id=inst.id,
@@ -180,8 +171,6 @@ def _owned_online_instance(
 
 
 def _runtime_available(inst, runtime_id: str) -> bool:  # noqa: ANN001
-    # Bash is the built-in terminal fallback and does not need to be reported
-    # as an agent runtime by the daemon.
     if runtime_id in {"bash", "powershell"}:
         return True
     for runtime in inst.agent_runtimes:
@@ -201,8 +190,6 @@ def _rpc_result(response: dict) -> dict:
     result = response.get("result")
     return result if isinstance(result, dict) else {}
 
-
-# --------------- 密钥 ---------------
 
 @router.post("/key")
 async def generate_key(
@@ -248,21 +235,14 @@ async def revoke_key(
     await registry.disconnect_user_daemons(user_id, reason="daemon key revoked")
 
 
-# --------------- 实例列表 + 修改 ---------------
-
 @router.get("/instances")
 async def list_instances(
     user_id: str = Depends(deps.get_current_user_id),
     store: DaemonStore = Depends(deps.get_daemon_store),
     registry: DaemonRegistry = Depends(deps.get_daemon_registry),
 ) -> DaemonListResponse:
-    # 这两次都是同步 DB 读，而本处理器是 async def：直接调用会把阻塞 IO 压到
-    # event loop 上（改成 async 之前它是同步处理器，FastAPI 跑在线程池里）。
-    # 显式挪进线程，保持与改前相同的隔离。
     key = await asyncio.to_thread(store.get_key, user_id)
     instances = await asyncio.to_thread(store.list_instances, user_id)
-    # 一次批量问完所有电脑：逐台转发会让内部连接数随设备数扇出，而这个
-    # 接口被前端每 5 秒轮询一次。
     online = await registry.online_ids_async([inst.id for inst in instances])
     responses = [
         await _to_response(inst, registry, online=online.get(inst.id, False))
@@ -321,7 +301,6 @@ def delete_instance(
         raise HTTPException(409, "daemon 在线时不能删除，请先停止 daemon 进程")
     if not store.delete_instance(instance_id, user_id):
         raise HTTPException(404, "daemon instance not found")
-    # 会话对这台电脑的启用记录跟着一起走，别留下指向已删除电脑的行。
     computer_store.delete_by_daemon(instance_id)
 
 
@@ -352,8 +331,6 @@ async def refresh_runtime_inventory(
     return {"ok": True, "runtimes": runtimes if isinstance(runtimes, list) else []}
 
 
-# --------------- CLI terminal sessions ---------------
-
 @router.get("/instances/{instance_id}/cli-sessions")
 async def list_cli_sessions(
     instance_id: str,
@@ -378,13 +355,6 @@ async def list_cli_sessions(
     )
 
 
-# --------------- Roam ---------------
-#
-# Roam 监听 0.0.0.0：A 电脑跑 Roam，B 电脑的浏览器要能打开它，两台机器之间没有
-# 反向代理，只能让 B 直连 A 的局域网地址。所以状态查询要把 A 自己看到的局域网 IP
-# 一起带回来——daemon 的注册信息里只有 hostname，没有可路由的地址。
-# 代价是同一局域网内谁都能访问这个端口，Roam 自己的登录是唯一的门。
-
 ROAM_PORT = 13579
 
 _ROAM_LOCATE = (
@@ -397,8 +367,6 @@ _ROAM_READY_PROBE = (
     f'|| nc -z 127.0.0.1 {ROAM_PORT} >/dev/null 2>&1'
 )
 
-# 局域网地址按平台探三次：Linux 的 ip route（查路由表，不发包，断网也能出结果）、
-# macOS 的默认网卡、最后 hostname -I。三个都空就退回 127.0.0.1，本机场景仍可用。
 _ROAM_LAN_IP = (
     'LAN_IP=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n \'s/.* src \\([0-9.]*\\).*/\\1/p\')\n'
     '[ -n "$LAN_IP" ] || LAN_IP=$(ipconfig getifaddr "$(route -n get default 2>/dev/null '
@@ -416,8 +384,6 @@ _ROAM_STATUS_COMMAND = (
     + 'printf __ROAM_IP__; printf %s "$LAN_IP"; printf __ROAM_IP_END__\n'
 )
 
-# 启动后必须等到端口真的能连上才算成功：nohup 后台启动本身总是 exit 0，只看它的
-# 退出码等于永远返回"启动成功"。
 _ROAM_START_COMMAND = (
     _ROAM_LOCATE
     + '[ -x "$ROAM_BIN" ] || exit 127\n'
@@ -511,7 +477,6 @@ async def roam_status(
     registry: DaemonRegistry = Depends(deps.get_daemon_registry),
 ) -> dict:
     """Discover a native Roam binary on the selected daemon host."""
-    # 状态查询本身不该因为"没装 Roam"报错：没装也是一种状态，交给前端展示。
     result = await _roam_exec(
         instance_id, user_id, store, registry, _ROAM_STATUS_COMMAND, "查询 Roam 状态",
         timeout=15, check=False,
@@ -784,9 +749,6 @@ async def _send_terminal_stream_command(
     })
 
 
-# --------------- 升级 ---------------
-
-
 def _binary_checksum(path: Path) -> str | None:
     """服务端那份二进制的 sha256。
 
@@ -908,7 +870,6 @@ async def apply_upgrade(
                 instance_id,
                 "upgrade_apply",
                 {"checksum": checksum, "force": body.force},
-                # 下载加交接握手要一会儿，给足时间。
                 timeout=300,
             )
         )
@@ -925,8 +886,6 @@ async def apply_upgrade(
         message=str(result.get("message") or ""),
     )
 
-
-# --------------- 下载 ---------------
 
 def _cli_dist_dir() -> Path:
     return Path(__file__).resolve().parents[5] / "builtin" / "clis" / "blade-cli" / "dist"

@@ -455,7 +455,6 @@ async def test_home_read_failure_is_not_masked_by_sandbox_description(
     )
     by_name = {item.name: item.result for item in assembly.contexts}
 
-    # 只有 home 这个原子失败，其它 scope 的说明和沙盒说明都不受牵连。
     assert isinstance(by_name["agent-instructions-home"], Unavailable)
     assert isinstance(by_name["sandbox-description"], Present)
 
@@ -1379,7 +1378,6 @@ def test_shared_sandbox_instructions_use_safe_host_reader(tmp_path: Path, tempor
     assert config.workspace_root == project
     assert config.workspace_visible_root == "/root/work/project"
 
-    # A link to another user's instructions stays outside the authorized root.
     other = tmp_path / "bob"
     other.mkdir()
     (other / "AGENTS.md").write_text("private instructions")

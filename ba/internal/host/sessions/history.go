@@ -1,4 +1,3 @@
-// Package sessions contains the read side of the session history format.
 package sessions
 
 import (
@@ -125,15 +124,11 @@ func (e *Entry) UnmarshalJSON(data []byte) error {
 			return nil
 		}
 		if name == "message" {
-			// The enclosing object already validated this raw JSON. Keep the
-			// two independent copies without decoding the largest field again.
 			e.Message = append(json.RawMessage(nil), raw...)
 			e.rawKnown[name] = append(json.RawMessage(nil), raw...)
 			delete(fields, name)
 			return nil
 		}
-		// Decode into a temporary value first: encoding/json may partially
-		// mutate slices/pointers before reporting a type error.
 		tmp := reflect.New(reflect.TypeOf(dst).Elem()).Interface()
 		if err := json.Unmarshal(raw, tmp); err != nil {
 			if name == "entry_ids" {
@@ -149,8 +144,6 @@ func (e *Entry) UnmarshalJSON(data []byte) error {
 					return nil
 				}
 			}
-			// Python's Entry is deliberately schema-free. Keep a value whose
-			// shape is newer/different instead of rejecting the whole record.
 			e.Extra[name] = append(json.RawMessage(nil), raw...)
 			delete(fields, name)
 			return nil
@@ -251,8 +244,6 @@ func (e Entry) MarshalJSON() ([]byte, error) {
 		encodedKey, _ := json.Marshal(key)
 		out.Write(encodedKey)
 		out.WriteByte(':')
-		// encoding/json validates Marshaler output; expose original tokens via
-		// RawMessage but emit strict JSON for conventional marshaling.
 		out.Write(normalizeNonFinite(fields[key]))
 	}
 	out.WriteByte('}')
@@ -525,9 +516,6 @@ func validateHistorySessionID(sessionID string) error {
 type historyOpenFunc func(string) (*os.File, error)
 type historyListFunc func() ([]string, error)
 
-// readHistoryWithOpeners keeps parsing and external-file materialization
-// identical for path-based and descriptor-relative callers. The opener must
-// reject symlinks and stay rooted at the same history directory.
 func readHistoryWithOpeners(open historyOpenFunc, listSubagents historyListFunc) (History, error) {
 	return readHistoryWithOpenersWithOptions(open, listSubagents, true, nil)
 }
@@ -722,12 +710,7 @@ func ReadFrom(r io.Reader) ([]Entry, error) {
 		}
 		var entry Entry
 		lineBytes := []byte(text)
-		// Entry's decoder validates the complete object itself. Calling it
-		// directly avoids encoding/json scanning the same large line twice.
 		if err := entry.UnmarshalJSON(lineBytes); err != nil {
-			// Python's json module accepts these non-standard constants. Parse a
-			// normalized copy for typed fields, but retain the original raw value
-			// so round-tripping does not silently turn a number into a string.
 			if normalized := normalizeNonFinite(lineBytes); string(normalized) != text {
 				if entry.UnmarshalJSON(normalized) != nil {
 					if isTopLevelNonFinite(text) {
@@ -884,8 +867,6 @@ func containsNonFinite(data []byte) bool {
 	return string(normalizeNonFinite(data)) != string(data)
 }
 
-// objectFieldsRaw extracts top-level object values without validating their
-// JSON token syntax, which lets the reader preserve Python's NaN constants.
 func objectFieldsRaw(data []byte) map[string]json.RawMessage {
 	result := make(map[string]json.RawMessage)
 	i := 0
@@ -977,9 +958,6 @@ func objectFieldsRaw(data []byte) map[string]json.RawMessage {
 	return result
 }
 
-// objectFieldRange returns the byte range of a top-level object value. It
-// accepts Python's non-finite value tokens because it only needs structural
-// boundaries, and lets callers replace one field without rewriting siblings.
 func objectFieldRange(data []byte, wanted string) (int, int, bool) {
 	i := 0
 	lastStart, lastEnd := 0, 0

@@ -22,7 +22,6 @@ function subscribeRegistry(listener: () => void) {
   return sessionRegistry.subscribe(listener)
 }
 
-/** 登记表里这个会话的条目（实例 + 加载进度）；不持有。 */
 export function useSessionEntry(sessionId: string | null | undefined): SessionEntrySnapshot | undefined {
   return useSyncExternalStore(
     subscribeRegistry,
@@ -31,7 +30,6 @@ export function useSessionEntry(sessionId: string | null | undefined): SessionEn
   )
 }
 
-/** 会话实例（给动作用），不订阅状态变化；不持有。 */
 export function useSessionHandle(sessionId: string | null | undefined): AgentSession | null {
   return useSessionEntry(sessionId)?.session ?? null
 }
@@ -40,18 +38,11 @@ export function getAgentSession(sessionId: string | null | undefined): AgentSess
   return sessionRegistry.get(sessionId)
 }
 
-/**
- * 读一小块会话状态；会话还没有实例时对空状态求值。
- *
- * selector 应直接返回 SessionState 里的字段或基本值（引用在未变化时稳定）；需要派生数组 / 对象时
- * 在组件里用 useMemo 基于返回值派生，否则每次状态变化都会产生新引用、触发重渲染。
- */
 export function useSessionState<T>(
   sessionId: string | null | undefined,
   selector: (state: SessionState) => T,
 ): T {
   const session = useSessionHandle(sessionId)
-  // 调用方传的通常是内联函数（可能闭包了 props）：每次渲染取最新的，按「状态 + selector」缓存结果。
   const selectorRef = useRef(selector)
   selectorRef.current = selector
   const store = useMemo(() => {
@@ -63,7 +54,6 @@ export function useSessionState<T>(
       const current = selectorRef.current
       if (state !== lastState || current !== lastSelector) {
         const next = current(state)
-        // selector 换了但结果没变（常见：内联函数取同一个字段）时沿用旧值，避免多余渲染
         if (!(lastState !== null && Object.is(next, lastSelected))) lastSelected = next
         lastState = state
         lastSelector = current
@@ -80,16 +70,12 @@ export function useSessionState<T>(
 
 export interface UseAgentSessionResult {
   session: AgentSession | null
-  /** 会话状态快照；还没有实例时为空状态（不是 null），调用方不必到处判空。 */
   state: SessionState
-  /** 首次进入会话，历史与订阅还没就绪。 */
   bootstrapping: boolean
   error: Error | null
 }
 
-/** 持有一个会话并订阅它的完整状态。sessionId 为空时什么都不做。 */
 export function useAgentSession(sessionId: string | null | undefined): UseAgentSessionResult {
-  // 换身份 / 换后端后登记表作废了旧实例，按新的代号重新持有，界面不会停在已释放的实例上。
   const generation = useSyncExternalStore(
     subscribeRegistry,
     () => sessionRegistry.getGeneration(),
@@ -111,7 +97,6 @@ export function useAgentSession(sessionId: string | null | undefined): UseAgentS
   }
 }
 
-/** 计划实时揭示计数（CurrentPlanPanel 据此自动展开）。 */
 export function usePlanRevealRevision(sessionId: string | null | undefined): number {
   return useSyncExternalStore(
     subscribeRegistry,
@@ -120,7 +105,6 @@ export function usePlanRevealRevision(sessionId: string | null | undefined): num
   )
 }
 
-/** 首次进入会话、历史还在加载（刚创建的会话不算：它本来就没有历史）。 */
 export function useIsSessionHistoryLoading(sessionId: string | null | undefined): boolean {
   const entry = useSessionEntry(sessionId)
   const fresh = useSyncExternalStore(

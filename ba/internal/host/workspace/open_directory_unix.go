@@ -13,10 +13,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// openDirectoryNoFollow walks path from root with descriptor-relative opens.
-// Opening the final component with O_NOFOLLOW alone is insufficient: a
-// symlink in a parent component would otherwise redirect the whole walk
-// outside the session workspace.
 func openDirectoryNoFollow(root, path string, pins ...*PinnedRoot) (*os.File, error) {
 	var pin *PinnedRoot
 	if len(pins) > 0 {
@@ -51,11 +47,6 @@ func openDirectoryNoFollow(root, path string, pins ...*PinnedRoot) (*os.File, er
 	if rel == "." {
 		return current, nil
 	}
-	// os.File.Readdir on older Go versions may stat each entry through the
-	// name attached to the handle. Build that name from the pinned canonical
-	// root as we walk; joining `canonicalPath` with each component would repeat
-	// the complete target path (for example, `docs/docs`) and silently drop all
-	// entries on DT_UNKNOWN filesystems.
 	currentPath := filepath.Clean(pin.path)
 	for _, part := range strings.Split(rel, string(filepath.Separator)) {
 		if part == "" || part == "." || part == ".." {
@@ -78,9 +69,6 @@ func openDirectoryNoFollow(root, path string, pins ...*PinnedRoot) (*os.File, er
 	return current, nil
 }
 
-// relativePinnedPath maps a caller path to the canonical path captured with
-// the root descriptor. The descriptor, rather than the root pathname, is the
-// authority for all subsequent opens.
 func relativePinnedPath(pin *PinnedRoot, root, path string) (string, string, error) {
 	if pin == nil || pin.path == "" {
 		return "", "", ErrSessionMissing
@@ -99,9 +87,6 @@ func relativePinnedPath(pin *PinnedRoot, root, path string) (string, string, err
 	canonicalPath := pathAbs
 	rel, relErr := filepath.Rel(rootAbs, pathAbs)
 	if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		// A trusted root may be a symlink. In that case callers normally pass
-		// canonical paths, but accepting the original lexical path here keeps
-		// the low-level helper useful to tests and legacy callers.
 		rel, relErr = filepath.Rel(canonicalRoot, pathAbs)
 		if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			return "", "", ErrOutsideRoot
@@ -158,8 +143,6 @@ func readDirectoryInfos(directory *os.File) ([]os.FileInfo, error) {
 	for _, name := range names {
 		var stat unix.Stat_t
 		if err := unix.Fstatat(int(directory.Fd()), name, &stat, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-			// A concurrent removal between getdents and Fstatat is the same
-			// best-effort omission as os.File.Readdir's native implementation.
 			if errors.Is(err, unix.ENOENT) {
 				continue
 			}

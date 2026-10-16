@@ -143,8 +143,6 @@ def test_compaction_rejected_thinking_params_hit_provider_once(query_provider, w
     result = _wire(wire_binary, query_provider(profile, False), reject=True)
     assert len(result["requests"]) == 1
     assert "error" in result
-    # The complete Go operation also owns the old orchestrator manual-failure
-    # projection. It may persist failure metadata, never a successful summary.
     failures = [entry for entry in result["history"] if entry["kind"] == "compaction"]
     assert all(entry.get("data", {}).get("status") == "failed" and not entry.get("message") for entry in failures)
     assert failures and "provider-private" not in json.dumps(failures)

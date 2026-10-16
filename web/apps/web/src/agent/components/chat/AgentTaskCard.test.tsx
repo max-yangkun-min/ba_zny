@@ -35,7 +35,6 @@ describe("AgentTaskCard", () => {
       expect(container.textContent).toContain("确认范围")
       expect(card.querySelector(".motion-safe\\:animate-pulse")).not.toBeNull()
 
-      // 用户手动收起后，回到运行中不再自动展开
       act(() => {
         card.open = false
         card.dispatchEvent(new Event("toggle"))

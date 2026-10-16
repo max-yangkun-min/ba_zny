@@ -269,7 +269,6 @@ class AgentPlatformService:
                         MulticaUserTokenMap.user_id != user_id, MulticaUserTokenMap.email == email
                     )
                 )
-                # 原 INSERT OR REPLACE：整行覆盖，无 FK，DO UPDATE 全列 set 语义等价。
                 stmt = db.dialect_insert(s)(MulticaUserTokenMap).values(
                     user_id=user_id,
                     email=email,
@@ -613,5 +612,4 @@ class AgentPlatformService:
         return True, "ok", token_prefix
 
 
-# Backward-compatible alias
 MulticaService = AgentPlatformService

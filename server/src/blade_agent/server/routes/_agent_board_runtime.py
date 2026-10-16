@@ -67,9 +67,6 @@ def extract_task_outputs(payload_json: str) -> list[dict[str, str]]:
     return result
 
 
-# 每个 (session, task) 已同步过的历史文件签名 (mtime_ns, size)。
-# 看板列表 GET 会对每个任务调用 sync，而解析整份 session.jsonl 很贵；
-# 文件没变时直接跳过，只有历史真的追加了才重新解析。
 _synced_history_signatures: dict[tuple[str, int], tuple[int, int]] = {}
 
 
@@ -159,8 +156,6 @@ def session_display_fields(session_id: str | None) -> dict[str, str]:
         if session is not None:
             session_status = session.status.value
             session_intent = (session.intent or "").strip()
-            # 创建任务会话时写入的占位意图（见 _dispatch_agent_task），
-            # 对卡片展示没有信息量，置空让前端回退到任务标题
             if session_intent.startswith("看板任务 - "):
                 session_intent = ""
     return {"session_status": session_status, "session_intent": session_intent}

@@ -55,7 +55,6 @@ def main():
             print(json.dumps({"error": f"Failed to select folder '{args.folder}'"}, ensure_ascii=False))
             sys.exit(1)
 
-        # Build search criteria
         criteria = []
         if args.since:
             criteria.append(f'SINCE {args.since}')
@@ -71,7 +70,6 @@ def main():
             sys.exit(1)
 
         uids = data[0].split()
-        # Take the most recent N
         uids = uids[-args.limit:]
 
         emails = []
@@ -88,7 +86,6 @@ def main():
                     else:
                         continue
 
-                    # Extract UID from response
                     uid_str = uids[len(emails)].decode() if len(emails) < len(uids) else "?"
 
                     emails.append({

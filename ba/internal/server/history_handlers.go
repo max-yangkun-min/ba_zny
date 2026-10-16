@@ -1,11 +1,5 @@
 package server
 
-// Read-only session history handlers.
-//
-// This file deliberately contains no route registration.  The migration is
-// split into a code PR (#2214) and a traffic cut-over PR (#2215): callers can
-// construct these handlers in tests and in the later cut-over without making
-// the Go process own an endpoint prematurely.
 
 import (
 	"bytes"
@@ -39,16 +33,10 @@ const (
 var (
 	ErrHistorySessionID = errors.New("invalid session id")
 	ErrHistoryCursor    = errors.New("history cursor is no longer valid")
-	// Locate targets that cannot become a window. They stay separate errors
-	// because the client acts on them differently; see unlocatableEntryError.
 	ErrHistoryEntryNotFound    = errors.New("history entry not found")
 	ErrHistoryEntryNotInBranch = errors.New("history entry is not on the current branch")
 )
 
-// legacyHistoryError keeps the session identifier available for the same
-// response shape as the Python LegacySessionLayoutError handler.  The
-// wrapped sentinel is intentionally opaque to clients but lets historyError
-// distinguish an old on-disk layout from a genuinely missing session.
 type legacyHistoryError struct {
 	sessionID string
 }
@@ -109,10 +97,6 @@ func (s ProjectionStore) Entries(branchTip *string) ([]map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Keep the primary branch separate from the append-only node set. The Go
-	// projection builder needs both inputs: it performs the child-loop
-	// association itself so a rootless first record in a subagent file is not
-	// discarded before fork/rewind safety can be evaluated.
 	entries, err := entriesToMaps(primary)
 	if err != nil {
 		return nil, err
@@ -122,9 +106,6 @@ func (s ProjectionStore) Entries(branchTip *string) ([]map[string]any, error) {
 }
 
 func (s ProjectionStore) AllEntries() ([]map[string]any, error) {
-	// Annotations are metadata, not conversation nodes.  Keep them detached so
-	// a projection builder cannot accidentally fold timing/follow-up records as
-	// ordinary turns.  Consumers that need them use Annotations().
 	entries, err := entriesToMaps(s.snapshot.allNodeEntries())
 	if err != nil {
 		return nil, err
@@ -172,10 +153,6 @@ func (s HistorySnapshot) EntriesWithAnnotations() []sessions.Entry {
 }
 
 func (s HistorySnapshot) allNodeEntries() []sessions.Entry {
-	// ReadHistory returns child logs in a map. Sort keys for deterministic input,
-	// then splice each child entry immediately after its parent. A plain
-	// concatenation would move a child command behind later root entries and
-	// change the command/projection order observed by clients.
 	keys := make([]string, 0, len(s.Subagents))
 	for key := range s.Subagents {
 		keys = append(keys, key)
@@ -354,8 +331,6 @@ func (l FileHistoryLoader) load(ctx context.Context, sessionID string, includeSu
 		}
 		return HistorySnapshot{}, err
 	}
-	// Reads must not wait for the run-long writer lock or rewrite its log.
-	// Image conversion belongs to offline migration and locked imports.
 	snapshot := snapshotFromEntries(history.Entries)
 	snapshot.Subagents = cloneSubagents(history.Subagents)
 	return snapshot, nil
@@ -366,21 +341,9 @@ func (l FileHistoryLoader) WorkspaceVersion(ctx context.Context, sessionID strin
 	if err != nil {
 		return err
 	}
-	// SessionManager.assert_modern_layout() rejects an indexed session whose
-	// pre-workspace/.blade directory is still using the legacy layout.  The
-	// migrated file routes call this method before every operation, so checking
-	// only the optional version file would otherwise let a legacy directory
-	// through (a missing version file is interpreted as version zero).  Keep the
-	// missing-session distinction: an unindexed path remains a normal 404, while
-	// an indexed row whose files disappeared is reported as the legacy 410.
 	if err := l.requireModernLayout(ctx, root, sessionID); err != nil {
 		return err
 	}
-	// The session-local metadata version is normally next to the history
-	// directory.  Ownerless sessions keep their runtime state in the sibling
-	// `.runtime` directory under the session root, while older layouts used
-	// `.blade/version`; probe both before falling back to a configured
-	// user-home resolver.
 	paths := []string{
 		filepath.Join(filepath.Dir(root), "version"),
 		filepath.Join(filepath.Dir(filepath.Dir(root)), ".runtime", "version"),
@@ -542,9 +505,6 @@ func historyBuilderFactory(value any) (func() HistoryBuilder, error) {
 			return builder
 		}, nil
 	}
-	// An object may expose an explicit fresh-builder method.  Reflection keeps
-	// the adapter usable with concrete return types (`*ProjectionBuilder`) as
-	// well as the interface return type.
 	for _, methodName := range []string{"FreshHistoryBuilder", "NewHistoryBuilder", "CloneHistoryBuilder"} {
 		method := rv.MethodByName(methodName)
 		if !method.IsValid() || method.Type().NumIn() != 0 || method.Type().NumOut() != 1 || !method.Type().Out(0).Implements(historyBuilderType) {
@@ -617,17 +577,9 @@ func (p BuilderProjector) ProjectHistorySnapshot(_ context.Context, snapshot His
 	if err != nil {
 		return nil, err
 	}
-	// The snapshot's active branch is authoritative; leaving the tip implicit
-	// also lets ProjectionBuilder distinguish an ordinary reload from a rewind
-	// boundary.
 	return builder.FromHistory(store)
 }
 
-// newSnapshotProjectionStore converts an immutable sessions snapshot to the
-// request-scoped map store consumed by ProjectionBuilder. Every map is freshly
-// decoded, which both prevents reducer mutation from affecting another
-// endpoint and gives context redaction the same boundary as the generic HTTP
-// path.
 func newSnapshotProjectionStore(snapshot HistorySnapshot, includeContext bool) (snapshotProjectionInput, error) {
 	snapshot = cloneHistorySnapshot(snapshot)
 	for i, entry := range snapshot.Entries {
@@ -665,11 +617,6 @@ func redactEntryMaps(entries []map[string]any, includeContext bool) {
 	}
 }
 
-// snapshotProjectionInput deliberately exposes entries as fields rather than
-// methods. ProjectionBuilder treats this as a legacy immutable snapshot and
-// can therefore derive the active tip while preserving the compatibility rule
-// for rootless child logs on ordinary reloads. The complete AllEntries field
-// remains available for fork association and rewind filtering.
 type snapshotProjectionInput struct {
 	Entries      []map[string]any
 	Annotations  []map[string]any
@@ -686,8 +633,6 @@ func (s snapshotProjectionInput) AllEntries() []map[string]any {
 	return cloneEntryMaps(s.allEntries)
 }
 
-// mapProjectionStore is deliberately request-scoped.  The builder is free to
-// mutate maps while folding entries; cloning prevents cross-endpoint leakage.
 type mapProjectionStore struct {
 	entries     []map[string]any
 	allEntries  []map[string]any
@@ -976,11 +921,6 @@ func (h *HistoryHandler) Turns(w http.ResponseWriter, r *http.Request) {
 	before, hasBefore := optionalBeforeCursor(r)
 	var start, end int
 	if hasFromEntryID {
-		// Locate is a different window, not a page: it starts at the target and
-		// runs to the newest turn, deliberately ignoring limit. Python has always
-		// answered it that way (#2722) and clients rely on the window containing
-		// both the target and everything after it, so paginating here would leave
-		// a gap the user cannot scroll past.
 		if hasBefore {
 			writeHistoryInvalidQueryError(w, "before and from_entry_id cannot be combined")
 			return
@@ -1009,8 +949,6 @@ func (h *HistoryHandler) Turns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if mode != "planning" && mode != "executing" {
-		// Python's ModeManager only exposes these two values. Unknown persisted
-		// values fail closed to executing rather than leaking an invalid enum.
 		mode = "executing"
 	}
 	page := turns[start:end]
@@ -1033,10 +971,6 @@ func (h *HistoryHandler) load(w http.ResponseWriter, r *http.Request) (HistorySn
 	return h.loadWithLegacy(w, r, false, false)
 }
 
-// loadAllowLegacy mirrors the Python endpoint split: /messages requires a
-// modern session layout because engine.get_messages asserts it, while the
-// read-only history/turns/turn-commands paths can represent an indexed legacy
-// session as an empty store (their Python history_store access does the same).
 func (h *HistoryHandler) loadAllowLegacy(w http.ResponseWriter, r *http.Request) (HistorySnapshot, bool) {
 	return h.loadWithLegacy(w, r, true, false)
 }
@@ -1079,8 +1013,6 @@ func historyError(w http.ResponseWriter, err error) {
 		}})
 		return
 	}
-	// Locate misses have their own codes so the client can tell a stale
-	// navigation index from a bogus id.
 	if errors.Is(err, ErrHistoryEntryNotInBranch) {
 		writeHistoryJSON(w, http.StatusConflict, map[string]any{"detail": map[string]any{
 			"code": "entry_not_in_branch", "message": "Entry is not on the current branch",
@@ -1113,7 +1045,6 @@ func historyError(w http.ResponseWriter, err error) {
 		})
 		return
 	}
-	// Do not expose filesystem paths or raw parser errors to clients.
 	writeHistoryJSON(w, status, map[string]string{"detail": message})
 }
 
@@ -1129,10 +1060,6 @@ func sessionIDFromRequest(r *http.Request) string {
 		return validSessionID(id)
 	}
 
-	// httptest callers and the migration router may not populate PathValue.
-	// Parse only the canonical API prefix in that case.  Use EscapedPath so an
-	// encoded slash/backslash cannot turn one session segment into a path escape
-	// after URL decoding.
 	escapedPath := r.URL.EscapedPath()
 	const prefix = "/api/sessions/"
 	if strings.HasPrefix(escapedPath, prefix) {
@@ -1152,9 +1079,6 @@ func sessionIDFromRequest(r *http.Request) string {
 		return validSessionID(decoded)
 	}
 
-	// Keep the query fallback for older unit callers.  Production routes do not
-	// use query-token/session IDs, and auth middleware still derives identity
-	// from the bearer token rather than this value.
 	return validSessionID(r.URL.Query().Get("session_id"))
 }
 
@@ -1175,10 +1099,6 @@ func optionalBeforeCursor(r *http.Request) (*string, bool) {
 	return &value, true
 }
 
-// optionalFromEntryID reads the locate target. An empty value is still a
-// locate request: Python treats `from_entry_id=` as "locate at entry id ”",
-// which simply finds nothing, and answering the default page instead would be
-// a silent difference in meaning.
 func optionalFromEntryID(r *http.Request) (string, bool) {
 	value, present := queryValue(r, "from_entry_id")
 	if !present {
@@ -1187,8 +1107,6 @@ func optionalFromEntryID(r *http.Request) (string, bool) {
 	return value, true
 }
 
-// locateEntryStart returns the index the located window starts at, or an error
-// carrying the right status for an unlocatable target.
 func locateEntryStart(turns []projections.TurnProjection, entryID string, snapshot HistorySnapshot) (int, error) {
 	for index, turn := range turns {
 		if turn.TurnID == entryID {
@@ -1198,16 +1116,6 @@ func locateEntryStart(turns []projections.TurnProjection, entryID string, snapsh
 	return 0, unlocatableEntryError(entryID, snapshot)
 }
 
-// unlocatableEntryError distinguishes "this entry id belongs to a branch that
-// was thrown away" from "this entry id does not exist". They are different
-// things to a client: the first means the navigation index is stale (a rewind
-// or checkout moved the branch) and should be reloaded, the second means the id
-// itself is bogus. Neither may answer an empty window, which a client renders
-// as "this history really is empty".
-//
-// The check costs no extra IO: Turns already loaded the whole snapshot, and
-// allNodeEntries() covers every branch, so a miss in the projected window can
-// be classified against the entries that are already in memory.
 func unlocatableEntryError(entryID string, snapshot HistorySnapshot) error {
 	for _, entry := range snapshot.allNodeEntries() {
 		if entry.ID == entryID {
@@ -1229,9 +1137,6 @@ func queryValue(r *http.Request, key string) (string, bool) {
 	if !present || len(values) == 0 {
 		return "", present
 	}
-	// Starlette's scalar Query parameter uses the last value when a key is
-	// repeated (`?limit=1&limit=101` resolves to 101). Match that behavior so
-	// validation and pagination cannot diverge between the Python and Go paths.
 	return values[len(values)-1], true
 }
 
@@ -1254,8 +1159,6 @@ func historyRoot(workspace, sessionID string) (string, error) {
 	return filepath.Join(workspace, sessionID, ".blade", "history"), nil
 }
 
-// Recovery configuration stays in durable history, but no turn reducer uses it.
-// Copy Extra before removing it so another reader can still resume the run.
 func displayHistoryEntry(entry sessions.Entry) sessions.Entry {
 	if entry.Kind != "run_start" || entry.Extra["run_spec"] == nil {
 		return entry
@@ -1295,8 +1198,6 @@ func entryMap(entry sessions.Entry) (map[string]any, error) {
 	return value, nil
 }
 
-// stripInternalContextData removes the complete source state kept for diff
-// baselines and run recovery. It is durable history state, never client data.
 func stripInternalContextData(value map[string]any) {
 	if value["kind"] != "context" {
 		return
@@ -1486,9 +1387,6 @@ func pageBoundsWithCursor(turns []projections.TurnProjection, before *string, li
 	return start, end, nil
 }
 
-// A page may begin midway through a user exchange. Include that exchange's
-// earlier saved plugin calls so every view can resolve the same citations as live.
-// Ordinary pages keep their size; this only extends a page with omitted evidence.
 func includeLeadingPluginEvidence(turns []projections.TurnProjection, start int) int {
 	boundary := start
 	foundEvidence := false
@@ -1652,9 +1550,6 @@ func (BasicModeResolver) ResolveMode(_ context.Context, entries []map[string]any
 		data, _ := entry["data"].(map[string]any)
 		to, _ := data["to"].(string)
 		from, _ := data["from"].(string)
-		// Match host.sessions.mode_helpers: a planning transition is checked
-		// before an exit transition, and an explicit unknown target is ignored
-		// unless the source says the planning mode was exited.
 		if to == "planning" {
 			mode = "planning"
 			continue
@@ -1678,10 +1573,6 @@ func listHistory(snapshot HistorySnapshot) (map[string]any, error) {
 		}
 		ordered = append(ordered, entry)
 	}
-	// JsonlHistoryStore.list_history exposes the store-wide deprecated set,
-	// rather than the branch-scoped set used by projection rebuilds.  Keep this
-	// distinction: history visualization intentionally shows what-if markers
-	// from sibling branches too.
 	deprecated := deprecatedIDs(snapshot.Entries)
 	nodes := make([]map[string]any, 0, len(ordered))
 	var previous *historyNumber
@@ -1789,10 +1680,6 @@ func nullableString(value string) any {
 	return value
 }
 
-// historyNumber keeps token counters lossless.  Python's json loader stores
-// integer counters as arbitrary-precision ints, while encoding/json's default
-// float64 path would silently round values above 2^53.  Retaining the original
-// token and doing subtraction with big.Rat preserves the wire number.
 type historyNumber struct {
 	raw string
 	rat *big.Rat
@@ -1874,9 +1761,6 @@ func formatHistoryRat(value *big.Rat) string {
 	if value.IsInt() {
 		return value.Num().String()
 	}
-	// Token counters are normally finite decimal values.  Find the shortest
-	// exact decimal for denominators made only of factors 2 and 5; fall back to
-	// a bounded decimal for an unexpected rational input.
 	numerator := new(big.Int).Set(value.Num())
 	denominator := new(big.Int).Set(value.Denom())
 	sign := ""
@@ -1959,8 +1843,6 @@ func truncateRunes(value string, max int) string {
 	return string(runes[:max])
 }
 
-// Keep the database type visible to downstream cut-over code without making
-// the handler own database lifecycle. The ACL middleware opens and closes it.
 var _ *sql.DB
 
 func nonEmpty(value, fallback string) string {
@@ -1974,10 +1856,6 @@ func (h *HistoryHandler) projectSnapshot(ctx context.Context, snapshot HistorySn
 	var err error
 	var turns []projections.TurnProjection
 	if snapshotProjector, supportsSnapshot := h.projector.(SnapshotHistoryProjector); supportsSnapshot {
-		// The production Go builder must receive the immutable snapshot rather
-		// than the legacy pre-filtered slice. In particular, a child log can start
-		// with parent_id="" and only become attributable after the builder sees
-		// the root fork marker in AllEntries().
 		turns, err = snapshotProjector.ProjectHistorySnapshot(ctx, snapshot, includeContext)
 	} else {
 		visibleBranch := visibleEntries(snapshot.allNodeEntries(), branch)

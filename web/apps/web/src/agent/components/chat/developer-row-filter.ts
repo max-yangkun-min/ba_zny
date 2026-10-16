@@ -1,10 +1,3 @@
-/**
- * 开发者记录表的过滤判定。
- *
- * 关键顺序：先由**未过滤**的完整 turn 列表建立行与父子归属，再按瀑布选区算出
- * 命中集合保留行。先按 rootTurns 预筛再重新合并 context 会破坏归属与分组
- * （#2581 C1）。
- */
 
 import type { TurnProjection } from "../../schemas/projection"
 
@@ -13,9 +6,7 @@ export type DeveloperRow =
   | { key: string; showDivider: boolean; contextTurns?: undefined; turn: TurnProjection }
 
 export interface DeveloperRowIndex {
-  /** 行 key → 该行渲染的全部 turn（含父工具卡片内的子 loop turn）。 */
   turnIdsByRowKey: Map<string, Set<string>>
-  /** 行 key → 该行内出现的全部 tool call id。 */
   toolCallIdsByRowKey: Map<string, Set<string>>
 }
 
@@ -40,7 +31,6 @@ export function buildDeveloperRowIndex({
       rowTurnIds.add(turn.turn_id)
       for (const toolCall of turn.tool_calls) {
         rowToolCallIds.add(toolCall.id)
-        // 子 loop 的 turn 渲染在父工具卡片内部，归属同一个行。
         queue.push(...(childTurnsByToolCallId.get(toolCall.id) ?? []))
       }
     }
@@ -54,16 +44,6 @@ export interface RowFilter {
   visibleKeys: Set<string>
 }
 
-/**
- * 命中集合 → 可见行。
- *
- * 行的归属是传递的：子 loop 的 turn 渲染在父工具卡片内部，因此它所属的行同时
- * 就是渲染该记录的行——保留它属于直接命中，不是"仅作结构保留"，不需要额外的
- * 祖先标记；没有命中的行一律不保留。
- *
- * 判定用的是 `hitRecords` 给出的记录集合，不是 min/max 范围，所以 context 合并
- * 行里只有中间一条命中时，两侧空档不会被当成活跃。
- */
 export function filterDeveloperRows(
   rows: DeveloperRow[],
   index: DeveloperRowIndex,
@@ -89,9 +69,6 @@ export function filterDeveloperRows(
   return { visibleKeys }
 }
 
-/**
- * 点击深层记录：向上逐层展开被折叠的祖先 `<details>`。
- */
 export function openAncestorDetails(element: HTMLElement | null): void {
   let current: HTMLElement | null = element
   while (current) {

@@ -15,7 +15,6 @@ def test_reads_lan_address_the_daemon_reported() -> None:
 
 
 def test_falls_back_to_loopback_when_no_usable_address() -> None:
-    # 探测不到、回环地址和 0.0.0.0 都不能给 B 电脑用，退回本机场景仍然可用的地址。
     assert _roam_lan_host("__ROAM_IP____ROAM_IP_END__") == "127.0.0.1"
     assert _roam_lan_host("__ROAM_IP__127.0.0.1__ROAM_IP_END__") == "127.0.0.1"
     assert _roam_lan_host("__ROAM_IP__0.0.0.0__ROAM_IP_END__") == "127.0.0.1"

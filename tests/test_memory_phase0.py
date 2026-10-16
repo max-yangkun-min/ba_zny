@@ -12,11 +12,6 @@ from blade_agent.host.memory import (
 )
 
 
-# ---------------------------------------------------------------------------
-# Fixtures
-# ---------------------------------------------------------------------------
-
-
 @pytest.fixture
 def memory_store() -> MemoryStore:
     conn = sqlite3.connect(":memory:")
@@ -32,15 +27,11 @@ def coordinator(memory_store: MemoryStore) -> MemoryInjectionCoordinator:
 
 def _seed_memories(store: MemoryStore) -> None:
     """Seed memories for regression scenarios."""
-    # General (no skill)
     store.add("feedback", "用户偏好 pnpm", "s1", user_id="u1")
     store.add("experience", "docker 需要先 cd", "s2", user_id="u1")
-    # Skill A
     store.add("feedback", "发票要先审批", "s3", user_id="u1", skill_name="发票报销")
     store.add("experience", "发票金额要四舍五入", "s4", user_id="u1", skill_name="发票报销")
-    # Skill B (created later)
     store.add("feedback", "lint 用 ruff", "s5", user_id="u1", skill_name="代码检查")
-    # Other user
     store.add("feedback", "其他用户的记忆", "s6", user_id="u2", skill_name="发票报销")
     disabled_general = store.add("feedback", "停用通用记忆", "s7", user_id="u1")
     disabled_skill = store.add("feedback", "停用技能记忆", "s8", user_id="u1", skill_name="发票报销")
@@ -48,33 +39,24 @@ def _seed_memories(store: MemoryStore) -> None:
     store.update(disabled_skill, user_id="u1", disabled=1)
 
 
-# ---------------------------------------------------------------------------
-# 1. MemoryInjectionCoordinator
-# ---------------------------------------------------------------------------
-
-
 class TestCoordinator:
     def test_general_only(self, memory_store: MemoryStore, coordinator: MemoryInjectionCoordinator):
         _seed_memories(memory_store)
         result = coordinator.inject(user_id="u1")
 
-        # Only general memories, no skill memories
         assert len(result["skill_memories"]) == 0
         assert len(result["general_memories"]) == 2
         assert len(result["injected"]) == 2
         assert result["text"] != ""
-        # Content check
         contents = [m["content"] for m in result["injected"]]
         assert "用户偏好 pnpm" in contents
         assert "docker 需要先 cd" in contents
-        # Skill memories should NOT be included
         assert "发票要先审批" not in contents
 
     def test_skill_and_general(self, memory_store: MemoryStore, coordinator: MemoryInjectionCoordinator):
         _seed_memories(memory_store)
         result = coordinator.inject(user_id="u1", skill_name="发票报销")
 
-        # Skill memories first, then general
         assert len(result["skill_memories"]) == 2
         assert len(result["general_memories"]) == 2
         assert len(result["injected"]) == 4
@@ -82,12 +64,10 @@ class TestCoordinator:
             "用户偏好 pnpm", "docker 需要先 cd", "发票要先审批", "发票金额要四舍五入",
         }
 
-        # Order: skill memories first, then general
         skill_contents = {m["content"] for m in result["skill_memories"]}
         assert "发票要先审批" in skill_contents
         assert "发票金额要四舍五入" in skill_contents
 
-        # injected list preserves order: skill then general
         injected = result["injected"]
         skill_end = len(result["skill_memories"])
         for m in injected[:skill_end]:
@@ -99,7 +79,6 @@ class TestCoordinator:
         self, memory_store: MemoryStore, coordinator: MemoryInjectionCoordinator,
     ):
         _seed_memories(memory_store)
-        # Limit=3: 2 skill memories + 1 general (fills remaining budget)
         result = coordinator.inject(user_id="u1", skill_name="发票报销", limit=3)
         assert len(result["skill_memories"]) == 2
         assert len(result["general_memories"]) == 1
@@ -117,7 +96,6 @@ class TestCoordinator:
         result = coordinator.inject(user_id="u1", skill_name="发票报销")
         injected_ids = {m["id"] for m in result["injected"]}
 
-        # Verify hit counts incremented
         all_memories = memory_store.list_recent(user_id="u1", skill_name="发票报销")
         for m in all_memories:
             if m["id"] in injected_ids:
@@ -129,46 +107,22 @@ class TestCoordinator:
         _seed_memories(memory_store)
         result = coordinator.inject(user_id="u1", skill_name="发票报销")
         contents = {m["content"] for m in result["injected"]}
-        # Skill B memory should NOT appear
         assert "lint 用 ruff" not in contents
 
     def test_user_isolation(self, memory_store: MemoryStore, coordinator: MemoryInjectionCoordinator):
         _seed_memories(memory_store)
         result = coordinator.inject(user_id="u2", skill_name="发票报销")
         contents = {m["content"] for m in result["injected"]}
-        # u2 should see their own skill memory, not u1's
         assert "其他用户的记忆" in contents
         assert "发票要先审批" not in contents
-
-
-# ---------------------------------------------------------------------------
-# 2. Main chat: no skill → general only (simulated via Coordinator)
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# 3. Skill B memory does not override Skill A by recency
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# 4. Fork: no skill → general; with skill → skill + general
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# 8. Skill memories not crowded out by general (fix for issue #2)
-# ---------------------------------------------------------------------------
 
 
 class TestSkillMemoriesNotCrowdedOut:
     def test_many_general_memories_do_not_crowd_out_skill(self, memory_store: MemoryStore):
         """When there are many recent general memories, skill memories must
         still appear in the injection result (not truncated by SQL LIMIT)."""
-        # Add 25 general memories (more than the default limit of 20)
         for i in range(25):
             memory_store.add("feedback", f"通用记忆 {i}", f"s-gen-{i}", user_id="u1")
-        # Add 3 older skill memories
         memory_store.add("feedback", "技能记忆 1", "s-skill-1", user_id="u1", skill_name="技能X")
         memory_store.add("experience", "技能记忆 2", "s-skill-2", user_id="u1", skill_name="技能X")
         memory_store.add("feedback", "技能记忆 3", "s-skill-3", user_id="u1", skill_name="技能X")
@@ -176,50 +130,37 @@ class TestSkillMemoriesNotCrowdedOut:
         coordinator = MemoryInjectionCoordinator(memory_store)
         result = coordinator.inject(user_id="u1", skill_name="技能X", limit=20)
 
-        # All 3 skill memories must be present, not crowded out
         assert len(result["skill_memories"]) == 3
         skill_contents = {m["content"] for m in result["skill_memories"]}
         assert "技能记忆 1" in skill_contents
         assert "技能记忆 2" in skill_contents
         assert "技能记忆 3" in skill_contents
 
-        # Remaining budget filled with general
-        assert len(result["general_memories"]) == 17  # 20 - 3
+        assert len(result["general_memories"]) == 17
         assert len(result["injected"]) == 20
-
-
-# ---------------------------------------------------------------------------
-# 9. Hit count not double-incremented on canonical fallback (fix for issue #3)
-# ---------------------------------------------------------------------------
 
 
 class TestNoDoubleHitCount:
     def test_canonical_fallback_no_double_count(self, memory_store: MemoryStore):
         """When GetSkillContent falls back from requested name to canonical name,
         general memories should not have their hit_count incremented twice."""
-        # General memory
         gen_id = memory_store.add("feedback", "通用记忆", "s1", user_id="u1")
-        # Skill memory under canonical name only
         memory_store.add("feedback", "技能记忆", "s2", user_id="u1", skill_name="canonical-name")
 
         coordinator = MemoryInjectionCoordinator(memory_store)
 
-        # First inject with requested name (no skill memories found)
         result1 = coordinator.inject(
             user_id="u1", skill_name="alias-name", update_hit_count=False,
         )
         assert len(result1["skill_memories"]) == 0
 
-        # Fallback to canonical name
         result2 = coordinator.inject(
             user_id="u1", skill_name="canonical-name", update_hit_count=False,
         )
         assert len(result2["skill_memories"]) == 1
 
-        # Commit hit_count only once for the final result
         coordinator.commit_hit_count(result2)
 
-        # Verify general memory hit_count is exactly 1, not 2
         memories = memory_store.list_recent(user_id="u1")
         gen_mem = next(m for m in memories if m["id"] == gen_id)
         assert gen_mem["hit_count"] == 1

@@ -195,9 +195,6 @@ def test_subscribe_schema_rejects_oversized_room_id() -> None:
         ChatRoomSubscribe(room_id="x" * 65)
 
 
-# -- 移除成员必须同时断开实时通道 -----------------------------------------
-
-
 def test_removing_a_member_evicts_their_sockets(
     store: ChatRoomStore, sio: FakeSio
 ) -> None:
@@ -215,7 +212,6 @@ def test_removing_a_member_evicts_their_sockets(
         added_by="alice",
     )
     room_name = chat_room_socket_room(room.id)
-    # 两个人都在房间里，且 bob 开着两个标签页。
     sio.sessions["sid_bob_1"] = {"user_id": "bob"}
     sio.sessions["sid_bob_2"] = {"user_id": "bob"}
     sio.rooms[room_name] = {"sid_alice", "sid_bob_1", "sid_bob_2"}

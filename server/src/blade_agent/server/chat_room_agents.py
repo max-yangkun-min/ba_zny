@@ -34,38 +34,18 @@ from blade_agent.host.chat_rooms import (
 
 log = logging.getLogger(__name__)
 
-# 一次唤醒判断能看到的最近协同消息条数。给足上下文判断"这事跟我有没有关系"，
-# 又不至于让这次判断本身变贵——它的存在意义就是比开一整轮便宜。
 WAKE_CONTEXT_MESSAGES = 20
 
-# 一次补给智能体的协同消息条数上限。沉默很久之后突然被叫醒时，不把整个协同空间的历史
-# 一次性灌进它的上下文。
 MAX_CATCH_UP_MESSAGES = 60
 
-# 补积压时最多连续取几页。一页装不下就接着取，保证窗口从左端（游标之后第一条）
-# 开始连续覆盖——``_engage`` 会按 max(seq) 推进游标，跳过中间任何一段都是永久的。
-# 这个上限只用来防止极端积压把一轮上下文撑爆，超出部分留到下一个窗口。
 MAX_CATCH_UP_PAGES = 5
 
-# 单位时间推送上限：每个成员在一个时间窗内最多被叫醒几次。
-#
-# 连续发言上限（``room.agent_turn_limit``）拦的是「智能体自己连着说」，而人类每
-# 发一条就把它重置一次——所以光有它拦不住「人连着发 N 条 → 触发 N 次唤醒判断 +
-# N 轮完整执行」。这条是那个缺口的兵底：唤醒判断和整轮执行都要花 LLM 的钱，不能
-# 让消息频率直接决定成本。
 AGENT_WAKE_WINDOW_SECONDS = 60.0
 AGENT_WAKE_MAX_PER_WINDOW = 3
 
-# 每个成员同一时刻只有一个通知在处理。
-#
-# 为什么必须串行：``_handle_notification`` 要「先拉消息 → 跑唤醒判断（一次 LLM
-# 调用，会让出事件循环）→ 推进游标」。两个并发任务会在判断期间读到同一个
-# ``last_ingested_seq``，于是两份重叠的消息都被写进会话历史，智能体会以为同一件
-# 事被说了两遍。锁的粒度就是成员：不同成员互不影响。
 _MEMBER_LOCKS: dict[str, asyncio.Lock] = {}
 _MEMBER_LOCKS_GUARD = asyncio.Lock()
 
-# member_id -> 这个时间窗内已经被叫醒的次数、以及窗口起点（单调时钟）。
 _WAKE_RECORDS: dict[str, tuple[float, int]] = {}
 
 
@@ -115,7 +95,6 @@ _WAKE_SYSTEM_PROMPT = """你在判断一条协同消息是否需要某个成员�
 def _member_persona(member: ChatRoomMember) -> str:
     lines = [f"成员名字：{member.display_name}"]
     if member.wake_prompt.strip():
-        # 这个成员自己配置的判定规则。平台不解释它的内容，原样交给模型。
         lines.append(f"他自己写的出面规则：\n{member.wake_prompt.strip()}")
     return "\n".join(lines)
 
@@ -153,7 +132,6 @@ def _gate_allows(
     """
     if member.session_id is None:
         return False
-    # 自己说的话不会把自己叫醒。
     if message.author_member_id == member.id:
         return False
     mentioned = any(m.member_id == member.id for m in message.mentions)
@@ -161,7 +139,6 @@ def _gate_allows(
         return False
     if member.delivery_mode == "mention_only" and not mentioned:
         return False
-    # 智能体说的话只唤醒被它显式 @ 的智能体，否则 N 个智能体互相唤醒会指数爆炸。
     if author_is_agent and not mentioned:
         return False
     if agent_messages_since_human >= agent_turn_limit:
@@ -204,7 +181,6 @@ async def notify_room_agents(room_id: str, message: ChatRoomMessage) -> None:
             agent_turn_limit=limit,
         ):
             continue
-        # 单位时间推送上限。放在建任务之前，被拦掉的连唤醒判断都不会发生。
         if not _wake_allowed(member.id):
             log.info(
                 "room agent wake throttled: room=%s member=%s window=%.0fs max=%s",
@@ -242,8 +218,6 @@ async def _handle_notification(room_id: str, member_id: str) -> None:
             if member is None or not member.is_active or member.session_id is None:
                 return
 
-            # 自己拉。从上次真正读进去的位置往后——沉默期间的消息也要补齐，否则它
-            # 一张嘴就缺前因后果。
             ingested = store.builtin_ingested_seq(member_id)
             pending = _pending_since(store, room_id, ingested)
             if not pending:
@@ -317,7 +291,6 @@ async def _should_engage(
     判断失败时返回 True（叫醒）。理由：判定器是优化，不是门禁；判失败就沉默会让
     智能体看起来坏了，而失控成本已经由平台闸门兜住了。
     """
-    # 被 @ 的不用判，直接出面。
     last = views[-1]
     if any(m["member_id"] == member.id for m in last.get("mentions", [])):
         return True
@@ -383,15 +356,10 @@ async def _engage(
     assert session_id is not None
     engine = get_engine()
     members = store.list_members(room_id)
-    # 房间现场（房间标识、名单、说话方式）走 chat-room 这条 Context contribution，
-    # 不拼进用户输入——平台指令不属于用户说的话，也不该被持久化成历史。
-    # 这一轮的内容就是「谁说了什么」，由 _room_message 给出，作者边界保留。
     note = _room_note(room_id, member, members)
     text = _room_message(member, views)
     highest = max(int(v["seq"]) for v in views)
 
-    # 先推进游标再投递：投递失败重来一次会重复写进会话，而重复的协同消息在它的
-    # 上下文里比少一条更糟——它会以为同一件事被说了两遍。
     store.set_builtin_ingested_seq(member.id, highest)
 
     if (await engine.runner.state(session_id)).running:
@@ -400,8 +368,6 @@ async def _engage(
 
     class RoomStartObserver:
         def on_event(self, event: Event) -> None:
-            # Admission, rather than local task creation, lights the indicator.
-            # This local callback never forwards runner events to SocketBridge.
             if event.type == "chat:start" and event.session_id == session_id:
                 asyncio.create_task(_announce_members(room_id))
 

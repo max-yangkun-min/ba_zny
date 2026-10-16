@@ -7,8 +7,6 @@ import { MermaidDiagram } from "../MermaidDiagram"
 type CodeProps = JSX.IntrinsicElements["code"] & ExtraProps
 
 function PreviewCodeBlock({ className, children, ...props }: CodeProps) {
-  // MarkdownContent uses CardCodeBlock for code, which replaces Streamdown's built-in
-  // code renderer (and its Mermaid branch). Keep that renderer for every other language.
   if (/\blanguage-mermaid\b/.test(className ?? "")) {
     return <MermaidDiagram code={String(children ?? "").replace(/\n$/, "")} />
   }

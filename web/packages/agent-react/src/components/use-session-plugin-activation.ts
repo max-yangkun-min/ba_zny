@@ -64,15 +64,12 @@ export function useSessionPluginActivation({
   const alive = useRef(true)
   const generation = useRef(0)
   const mutationGenerations = useRef(new Map<string, number>())
-  /** 用户在这次生命周期里表达的意图：为 true 时开关立刻显示为待启用。 */
   const desiredActivations = useRef(new Map<string, boolean>())
   const pendingMutations = useRef(new Map<string, number>())
-  /** 已经真的把 activation 提交到服务端的插件：取消时必须撤回，不能只本地放弃。 */
   const submittedActivations = useRef(new Set<string>())
   const serverActive = useRef(new Set<string>())
   const lifetime = useRef(0)
   const request = useRef<AbortController | null>(null)
-  // 意图存在 ref 里（异步回调要读最新值），同时用它驱动一次渲染。
   const [desiredVersion, setDesiredVersion] = useState(0)
 
   const setDesired = useCallback((name: string, value: boolean | null) => {
@@ -90,7 +87,6 @@ export function useSessionPluginActivation({
     const merged = mergeConnectorItems(plugins, catalog)
     return merged.map((item) => {
       if (configuring?.name === item.name && configuring.pendingActivation) {
-        // 缺少必填配置：服务端没有 active=true，开关就必须还是关的。
         return { ...item, active: false }
       }
       const desired = desiredActivations.current.get(item.name)
@@ -140,10 +136,6 @@ export function useSessionPluginActivation({
     setListError(false)
     try {
       const result = await client.sessions.listSessionPlugins(sessionId, { signal: controller.signal })
-      // 列表里的 config 通常只会是 `unchecked`——服务器不为了列表去读每个用户的配置文件。
-      // 但行上要显示「配置已保存 / 还需要填写配置」和「更新」入口，靠 unchecked 判断不了，
-      // 所以这里按插件各读一次真实状态。列表已经给出结论的（哪怕结论是 not_required）不覆盖；
-      // 读不到就保持原样，不编造。
       const withConfig = await Promise.all(
         result.plugins.map(async (item) => {
           if (item.config !== undefined && item.config !== "unchecked") return item
@@ -171,13 +163,11 @@ export function useSessionPluginActivation({
     }
   }, [client, sessionId])
 
-  /** 账号级目录只补展示字段：它读不到也不影响启用与取消。 */
   const loadCatalog = useCallback(async () => {
     try {
       const { plugins: entries } = await client.plugins.catalog()
       if (alive.current) setCatalog(entries)
     } catch {
-      // 目录不可用时退回会话行自己的图标，不打扰用户。
     }
   }, [client])
 
@@ -186,11 +176,9 @@ export function useSessionPluginActivation({
     void loadCatalog()
   }, [load, loadCatalog])
 
-  /** 放弃一次意图：既不提交、也不保留，界面回到服务端事实。 */
   const abandon = useCallback((name: string) => {
     setDesired(name, null)
     pendingMutations.current.delete(name)
-    // 作废这次生命周期里的所有在飞请求：迟到的准备结果不能把插件打开。
     mutationGenerations.current.set(name, (mutationGenerations.current.get(name) ?? 0) + 1)
     markInFlight(name, false)
     void load()
@@ -204,15 +192,11 @@ export function useSessionPluginActivation({
 
   const commitActivation = useCallback(
     async (name: string, active: boolean, mutation: number, startedAt: number) => {
-      // 请求一旦发出，服务端就可能已经落库：此刻起「取消」必须再提交一次 false 撤回，
-      // 不能只清掉本地意图。
       submittedActivations.current.add(name)
       try {
         const { plugin } = await client.sessions.setSessionPluginActivation(sessionId, name, active)
         if (!alive.current || startedAt !== lifetime.current) return
         if (mutation !== mutationGenerations.current.get(name)) {
-          // 请求在服务端的落库顺序可以和响应顺序不同。旧响应发现最新意图还没落地时，
-          // 重新提交最新意图，而不是让服务端停在一个用户从未选择的状态。
           const desired = desiredActivations.current.get(name)
           if (desired !== undefined && desired !== plugin.active) {
             const next = (mutationGenerations.current.get(name) ?? 0) + 1
@@ -226,12 +210,9 @@ export function useSessionPluginActivation({
         if (active) serverActive.current.add(name)
         else serverActive.current.delete(name)
         finish(name, mutation)
-        // A following BH refresh may fail. Preserve the committed choice and
-        // preparation result while retaining the last known installation fact.
         setPlugins((current) => current.map((item) => item.name === plugin.name ? { ...item, ...plugin } : item))
         onChange?.(plugin)
         if (plugin.active && plugin.status === "required") {
-          // 服务端认为配置仍不完整：把表单摆出来，而不是假装它已经跑起来。
           setConfiguring({ name: plugin.name, pendingActivation: true })
         }
         await load()
@@ -268,13 +249,11 @@ export function useSessionPluginActivation({
       state = result.config
     } catch {
       if (!alive.current || startedAt !== lifetime.current || mutation !== mutationGenerations.current.get(name)) return
-      // 包没准备好就没有启用意图：不要留下一个下次刷新会被重新提交的选择。
       abandon(name)
       setMutationError(true)
       return
     }
     if (state.state === "required") {
-      // 保留启用意图，先让用户把必填项填完；此刻服务端没有 active=true。
       pendingMutations.current.delete(name)
       markInFlight(name, false)
       setConfiguring({ name, pendingActivation: true })
@@ -295,7 +274,6 @@ export function useSessionPluginActivation({
     generation.current++
     setLoading(false)
     if (!submittedActivations.current.has(name) && !serverActive.current.has(name)) {
-      // 只是还在准备、而且服务端本来也没启用过：撤回本地意图就够了，不写服务端。
       abandon(name)
       return
     }
@@ -331,7 +309,6 @@ export function useSessionPluginActivation({
       void load()
       return
     }
-    // 保存成功且本来就想启用：此刻才提交 activation。
     const startedAt = lifetime.current
     const mutation = (mutationGenerations.current.get(target.name) ?? 0) + 1
     mutationGenerations.current.set(target.name, mutation)
@@ -345,7 +322,6 @@ export function useSessionPluginActivation({
     const target = configuring
     if (!target) return
     setConfiguring(null)
-    // 取消配置就是放弃这次启用：插件保持关闭，不提交 activation。
     if (target.pendingActivation) abandon(target.name)
     else void load()
   }, [abandon, configuring, load])

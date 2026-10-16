@@ -48,13 +48,11 @@ function extractToolCallCommand(argumentsJson: string | null | undefined): strin
   }
 }
 
-/** 工具调用的 JSON 参数里是不是一条操作内置浏览器的命令。 */
 export function isAgentBrowserToolCall(argumentsJson: string | null | undefined): boolean {
   const command = extractToolCallCommand(argumentsJson)
   return command !== null && isAgentBrowserCommand(command)
 }
 
-/** 工具调用的 JSON 参数里是不是一条"纯 shutdown"命令，见 isAgentBrowserShutdownCommand。 */
 export function isAgentBrowserShutdownToolCall(argumentsJson: string | null | undefined): boolean {
   const command = extractToolCallCommand(argumentsJson)
   return command !== null && isAgentBrowserShutdownCommand(command)

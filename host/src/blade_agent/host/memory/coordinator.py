@@ -49,8 +49,6 @@ class MemoryInjectionCoordinator:
                 inspect results before deciding whether to commit the hit
                 (e.g. canonical-name fallback in use_skill).
         """
-        # list_for_injection handles two separate queries (skill vs general),
-        # composite scoring, disabled filtering, and budget allocation.
         skill_memories, general_memories = self._store.list_for_injection(
             user_id=user_id, skill_name=skill_name, limit=limit,
         )
@@ -60,10 +58,8 @@ class MemoryInjectionCoordinator:
 
         injected = skill_memories + general_memories
 
-        # Format text
         text = format_for_injection(injected) if injected else ""
 
-        # Update hit counts
         if injected and update_hit_count:
             self._store.increment_hit_count([int(m["id"]) for m in injected])
             logger.info(

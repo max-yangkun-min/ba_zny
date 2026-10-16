@@ -278,7 +278,6 @@ async def load_directory_tree(context: ContextLoadContext) -> ContextResult:
         scan = await fetcher(context)
     except Exception:
         return Unavailable(error_code="directory-tree-render-failed")
-    # 扫描没完成 ≠ 工作区为空：前者保留上一版可见目录树，后者才允许 removed。
     if bool(getattr(scan, "scan_failed", False)):
         return Unavailable(error_code="directory-tree-render-failed")
     from blade_agent.host.prompting.builtin.workspace import (
@@ -326,10 +325,6 @@ async def load_group_workspace(context: ContextLoadContext) -> ContextResult:
 
 
 def register_prompt_sections(registry: PromptRegistry) -> None:
-    # Order bands encode how fast each atom changes: 100s barely move within a
-    # session, 300s follow the sandbox image or an occasional switch, 500s can
-    # change on every step the agent takes. Slow ones stay at the front of the
-    # history so the provider prefix cache keeps hitting.
     registry.context(name="date-info", order=140, render=render_today)
     registry.context(name="chat-group-workspace", order=345, load=load_group_workspace, update_format="diff")
     registry.context(

@@ -38,11 +38,6 @@ from .events import EventHandler, emit
 logger = logging.getLogger(__name__)
 
 
-# ---------------------------------------------------------------------------
-# 数据类
-# ---------------------------------------------------------------------------
-
-
 @dataclass
 class HookEvent:
     """传递给 hook handler 的事件载荷。"""
@@ -134,11 +129,6 @@ class LlmRequestHook(Protocol):
         """在下一次 LLM 请求前返回新的对话。"""
 
 
-# ---------------------------------------------------------------------------
-# Hook 配置与加载
-# ---------------------------------------------------------------------------
-
-
 @dataclass
 class HookEntry:
     """一个 hook 动作。"""
@@ -159,11 +149,11 @@ class HookRule:
     def matches(self, target: str) -> bool:
         """检查此规则是否匹配目标字符串。"""
         if not self.matcher:
-            return True  # 空 matcher 匹配所有
+            return True
         try:
             return bool(re.search(self.matcher, target))
         except re.error:
-            return self.matcher in target  # 正则语法错误时回退到子串匹配
+            return self.matcher in target
 
 
 def _load_settings(path: Path) -> dict[str, Any]:
@@ -224,13 +214,6 @@ def _merge_hook_configs(
     return merged
 
 
-# ---------------------------------------------------------------------------
-# Hook 执行
-# ---------------------------------------------------------------------------
-
-
-# 外部执行器:(entry, stdin_json) -> (exit_code, stdout, stderr)。宿主注入后 command hook
-# 不再在本进程起子进程,而是在会话运行时(沙盒/daemon)里跑。
 CommandExecutor = Callable[[HookEntry, str], Awaitable[tuple[int, str, str]]]
 
 
@@ -283,17 +266,12 @@ async def _run_command_hook(
     except asyncio.CancelledError:
         raise
     except Exception as e:  # noqa: BLE001
-        # 注入的执行器在会话运行时里跑,失败类型不止 OSError(daemon 断连、
-        # 沙盒通信失败等)——hook 基础设施故障要 fail-open 成 allow,
-        # 不能把整个 chat/工具调用一起打断;取消例外,照常向上传播。
         return HookResult(decision="allow", reason=f"Hook command failed: {e}")
 
-    # exit 2 = deny, 其余 = allow
     if returncode == 2:
         return HookResult(decision="deny", reason=stderr_text or "Denied by hook")
 
     result = HookResult(decision="allow")
-    # 尝试解析 stdout 中的结构化 JSON
     if stdout_text:
         try:
             parsed = json.loads(stdout_text)
@@ -303,7 +281,7 @@ async def _run_command_hook(
                 if "tool_result" in parsed:
                     result.tool_result = parsed["tool_result"]
         except json.JSONDecodeError:
-            pass  # 非 JSON stdout 对 command hook 忽略
+            pass
     return result
 
 
@@ -352,11 +330,6 @@ async def _run_python_hook(
     return HookResult(decision="allow")
 
 
-# ---------------------------------------------------------------------------
-# HookRunner: 主入口
-# ---------------------------------------------------------------------------
-
-
 class HookRunner:
     """加载 hook 配置并将事件分发给匹配的 hook。
 
@@ -379,13 +352,9 @@ class HookRunner:
         event_budget_seconds: float | None = None,
         allowed_entry_types: frozenset[str] | None = None,
     ) -> None:
-        # settings_payloads:调用方已读入并验证过的配置快照(外部安装包必须走
-        # 这条——传路径会让本构造器二次读沙盒可写文件,产生 TOCTOU 窗口)
         configs = [_parse_hooks_config(_load_settings(p)) for p in settings_paths]
         configs += [_parse_hooks_config(d) for d in (settings_payloads or [])]
         self._rules = _merge_hook_configs(*configs)
-        # 外部安装的 hook 包只允许 command 类型(经注入的执行器在会话运行时里跑);
-        # python 类型是在本进程 import 执行的,决不能对外部内容开放——调用方按来源收紧。
         if allowed_entry_types is not None:
             for rules in self._rules.values():
                 for rule in rules:
@@ -395,7 +364,6 @@ class HookRunner:
                         rule.hooks = [e for e in rule.hooks if e.type in allowed_entry_types]
         self._llm_request_hooks = list(llm_request_hooks or [])
         self._command_executor = command_executor
-        # 每事件累计预算:多条串行 hook 合起来不能超过它(防一次工具调用等几小时)
         self._event_budget = event_budget_seconds
 
     @property
@@ -417,7 +385,6 @@ class HookRunner:
         任一 hook 返回 deny 则最终结果为 deny。
         tool_input / tool_result 以最后设置的为准。
         """
-        # 根据事件类型确定 matcher 目标
         if event.event_name in ("PreToolUse", "PostToolUse"):
             target = event.tool_name
         elif event.event_name in ("SkillStart", "SkillEnd"):
@@ -429,7 +396,6 @@ class HookRunner:
         if not entries:
             return HookResult()
 
-        # 串行执行所有匹配的 hook，后一个 hook 可以看到前一个 hook 的改动。
         merged = HookResult()
         deadline = (
             asyncio.get_running_loop().time() + self._event_budget
@@ -470,9 +436,6 @@ class HookRunner:
                 event.tool_result = result.tool_result
         return merged
 
-    # ------------------------------------------------------------------
-    # 高层便捷方法 (供 agent_loop / engine 调用，保持调用点简洁)
-    # ------------------------------------------------------------------
 
     async def check_pre_tool_use(
         self,

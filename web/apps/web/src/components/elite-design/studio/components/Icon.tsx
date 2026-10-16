@@ -1,4 +1,3 @@
-// 少量矢量图标（Lucide 风格），fill:none + currentColor。
 import type { ReactNode } from 'react'
 
 const PATHS: Record<string, ReactNode> = {

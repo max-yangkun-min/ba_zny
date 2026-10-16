@@ -70,7 +70,6 @@ class FakeDockerProvider:
                 "env": dict(env or {}),
             }
         )
-        # Rewrite container paths → host paths in the request JSON, then run locally
         parts = shlex.split(command)
         container_request = parts[-1]
         host_request_path = self._root / container_request.removeprefix(
@@ -239,8 +238,6 @@ async def test_full_chain_run_skill_tool_docker(tmp_path: Path) -> None:
     assert payload["skill_id"] == "math/calc"
     assert payload["tool_name"] == "add"
 
-    # Verify Docker path was used。解析 registry skill 前会先探测容器全局 skill
-    # （会话 → 容器 → registry 的优先级），故按 python3 取真正的 skill 执行调用。
     skill_calls = [c for c in provider.execute_calls if "python3" in c["command"]]
     assert len(skill_calls) == 1
     assert skill_calls[0]["sandbox_type"] == "default"
@@ -351,7 +348,6 @@ async def test_deps_cache_key_changes_when_requirements_edited(tmp_path: Path) -
         runtime_resolver=lambda _: runtime,
     )
 
-    # First run
     await _run_skill_tool(
         kernel,
         "deps/editable",
@@ -362,13 +358,11 @@ async def test_deps_cache_key_changes_when_requirements_edited(tmp_path: Path) -
     assert len(provider.install_calls) == 1
     key_before = provider.install_calls[0]["cache_key"]
 
-    # Edit requirements.txt
     req_path = (
         tmp_path / ".agents" / "skills" / "deps" / "editable" / "requirements.txt"
     )
     req_path.write_text("requests>=2.0\nnumpy\n", encoding="utf-8")
 
-    # Second run — cache_key should differ, triggering reinstall
     await _run_skill_tool(
         kernel,
         "deps/editable",
@@ -440,7 +434,6 @@ async def test_full_chain_session_dir_injection(tmp_path: Path) -> None:
         runtime_resolver=lambda _: runtime,
     )
 
-    # Use a subdirectory as cwd to verify it doesn't leak into session_dir
     subdir = tmp_path / "subdir"
     subdir.mkdir()
 
@@ -452,14 +445,8 @@ async def test_full_chain_session_dir_injection(tmp_path: Path) -> None:
         _context(subdir),
     )
 
-    # 真正的 skill 执行调用必须使用 container_session_dir 作为 cwd
     skill_calls = [c for c in provider.execute_calls if "python3" in c["command"]]
     assert skill_calls[0]["cwd"] == provider.CONTAINER_SESSION_DIR
-
-
-# ---------------------------------------------------------------------------
-# 本地模式测试：验证非 Docker 环境下行为正确
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -478,7 +465,6 @@ async def test_skill_lookup_independent_of_cwd_docker(tmp_path: Path) -> None:
         runtime_resolver=lambda _: runtime,
     )
 
-    # cwd is a completely unrelated directory
     unrelated = tmp_path / "somewhere" / "else"
     unrelated.mkdir(parents=True)
 
@@ -505,7 +491,6 @@ async def test_skill_lookup_independent_of_cwd_local(tmp_path: Path) -> None:
     registry = SkillRegistry(registry_url="")
     kernel = SkillKernel(registry, runtime)
 
-    # cwd 为无关目录
     unrelated = tmp_path / "random" / "path"
     unrelated.mkdir(parents=True)
 
@@ -589,7 +574,6 @@ async def test_local_mode_session_dir_is_workspace_root(tmp_path: Path) -> None:
     skills_dir = tmp_path / ".agents" / "skills"
     skill_dir = _write_skill(skills_dir, "dir_test")
 
-    # 用一个能记录 injections 的 tools.py，通过返回值验证 session_dir
     (skill_dir / "tools.py").write_text(
         "import os\n"
         "from typing import Annotated\n"
@@ -607,7 +591,6 @@ async def test_local_mode_session_dir_is_workspace_root(tmp_path: Path) -> None:
     registry = SkillRegistry(registry_url="")
     kernel = SkillKernel(registry, runtime)
 
-    # cwd 设为子目录，验证不会泄漏
     subdir = tmp_path / "deep" / "subdir"
     subdir.mkdir(parents=True)
 
@@ -621,7 +604,6 @@ async def test_local_mode_session_dir_is_workspace_root(tmp_path: Path) -> None:
 
     assert result.is_error is False
     payload = json.loads(result.output)
-    # session_dir 应该是 workspace_root（tmp_path），而不是 subdir
     assert payload["result"] == str(tmp_path)
 
 

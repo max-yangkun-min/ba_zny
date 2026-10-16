@@ -43,11 +43,6 @@ from blade_agent.host.skills.use_service import _SKILL_RESULTS_CACHE_REL
 
 from ._session_office_preview import _CACHE_REL as _OFFICE_PREVIEW_CACHE_REL
 
-# 沙盒里 .blade/ 下已知会被平台自己写缓存/临时产物的子路径（可重新生成，
-# 不是用户数据），物理上却落在沙盒顶层——导出时既不占体积、也不该被下面的
-# 保留名撞名检测当成用户内容误伤。踩过两次同一类问题（Office 转 PDF 预览
-# 缓存、超长技能结果落盘缓存）后收成一个列表，以后再出现新的平台缓存子目录，
-# 加一行就够，不用再重新发现"这里也要排除"。
 _PLATFORM_BLADE_CACHE_RELS = (
     _OFFICE_PREVIEW_CACHE_REL,
     _SKILL_RESULTS_CACHE_REL,
@@ -60,14 +55,8 @@ _EXPORT_IGNORED_DIRS = {"node_modules", ".venv", "__pycache__"}
 _ARCHIVED_SKILL_SNAPSHOT_DIR = ".blade/session-skills"
 _SKILL_FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---", re.DOTALL)
 
-# 归档根目录下这些名字被平台保留：.blade/ 装运行期元数据，session_metadata.json
-# 是导出时另外写的清单文件。会话工作区顶层如果自己就有同名文件/目录，会跟
-# 平台写入的内容撞在同一个归档路径下，导入时没法区分，只能整体按平台内容
-# 处理——用户那部分就从工作区里消失了。
 _RESERVED_SANDBOX_TOP_LEVEL_NAMES = frozenset({".blade", "session_metadata.json"})
 
-# 这些扩展名的内容本身已是压缩格式，再做 DEFLATE 几乎不省体积却很烧 CPU
-# （比如 844MB 的 mp4 不能重新压缩），打包时直接 ZIP_STORED 存储。
 _STORED_EXTENSIONS = {
     ".mp4",
     ".webm",
@@ -115,10 +104,10 @@ class _ZipStreamBuffer:
         self._chunks.append(bytes(data))
         return len(data)
 
-    def flush(self) -> None:  # zipfile 关闭时会调用
+    def flush(self) -> None:
         pass
 
-    def close(self) -> None:  # 满足 zipfile 的 _ZipWritable 协议；字节由 drain 取走
+    def close(self) -> None:
         pass
 
     def drain(self) -> bytes:
@@ -231,9 +220,6 @@ def _prepare_session_export(
             for export_root in export_roots
         ]
 
-        # 排除沙盒里已知的平台缓存子目录（_PLATFORM_BLADE_CACHE_RELS），既不占
-        # 导出体积，也不能让下面的保留名撞名检测把它们当成用户内容误伤——不然
-        # 用过对应功能（Office 预览、超长技能结果）的会话就会被挡在导出门外。
         sandbox_export_root, sandbox_files = files_by_root[0]
         platform_cache_parts_list = [
             Path(rel).parts for rel in _PLATFORM_BLADE_CACHE_RELS
@@ -251,10 +237,6 @@ def _prepare_session_export(
         ]
         files_by_root[0] = (sandbox_export_root, sandbox_files)
 
-        # 会话工作区顶层如果自己有文件/目录跟平台保留名（.blade、
-        # session_metadata.json）撞名，导入时没法区分哪些字节是用户文件、哪些是
-        # 平台内容，只能整体按平台内容处理。宁可导出直接报错，也不要静默把用户
-        # 文件路由错地方或者被平台自己写的同名条目覆盖掉。
         for file_path in sandbox_files:
             top_level_name = file_path.relative_to(
                 sandbox_export_root.source
@@ -313,7 +295,6 @@ def _iter_session_export_zip(
                         raise RuntimeError(
                             f"会话运行快照文件无法读取：{file_path}"
                         ) from exc
-                    # 文件在打包期间被会话改动删除/锁定——跳过，导出不应整体失败
                     continue
                 try:
                     zinfo = zipfile.ZipInfo.from_file(
@@ -350,7 +331,6 @@ def _iter_session_export_zip(
             f"{root_name}/session_metadata.json",
             json.dumps(metadata, ensure_ascii=False, indent=2),
         )
-    # ZipFile 关闭时写出中央目录，最后一并产出
     yield buf.drain()
 
 
@@ -367,9 +347,6 @@ def build_session_export_response(
     session_root = engine.get_session_sandbox(session_id)
     session_metadata_root = engine.session_manager.blade_meta_dir(session_id)
     session_info = engine.get_session(session_id)
-    # 只有项目会话才需要（也才值得）调用 get_session_solution_snapshot()——它在
-    # 快照缺失/损坏时会直接抛 CorruptedSessionError。草稿和普通对话不应该被这个
-    # 硬失败挡住：不调用它，快照就不会被拿来校验，下面直接退回尽力打包现有内容。
     solution_snapshot = (
         engine.get_session_solution_snapshot(session_id)
         if is_project_session
@@ -378,15 +355,6 @@ def build_session_export_response(
     )
     root_name = session_id
 
-    # 标记当前导出用的是"工作区内容直接放在归档根下"的布局（不嵌套 workspace/
-    # 子目录）。导入时靠这个字段而不是内容形状来判断要不要展平——项目本身如果
-    # 恰好有个叫 workspace 的顶层目录，光看形状会被误判成旧版嵌套归档。
-    #
-    # solution_snapshot_required=False 表示这份归档没有强制验证过完整技能
-    # 快照（草稿/普通对话的尽力打包）。导入时如果技能快照确实缺失，不能按
-    # "归档已损坏"报错拒绝导入——那样会让本该总是能导入成功的轻量导出，
-    # 变成导出时不报错、导入时才报错。老归档没有这个字段，默认按 True（严格）
-    # 处理，行为不变。
     metadata: dict[str, Any] = {
         "archive_layout": "flat",
         "solution_snapshot_required": is_project_session,
@@ -396,10 +364,6 @@ def build_session_export_response(
         metadata["solution_id"] = session_info.solution_id
         metadata["biz_role_id"] = getattr(session_info, "biz_role_id", None)
 
-    # 收集文件列表 + 校验（保留名撞名等）必须在构造 StreamingResponse 之前、以
-    # 普通函数身份提前跑完，这样校验失败能正常抛 HTTPException 返回给客户端；
-    # 放进生成器里会导致 200 响应头已经发出去之后才报错，客户端只看到下载
-    # 中断，看不到报错原因。
     files_by_root, explicit_sources = _prepare_session_export(
         session_root,
         root_name,
@@ -450,8 +414,6 @@ def preview_session_import(file: UploadFile) -> dict[str, Any]:
         "user_messages": user_messages,
         "turn_count": len(user_messages),
         "skills": skills,
-        # Decode compatibility only: archived config is ordinary retained data.
-        # Never surface it as an executable scenario.
         "scenario": None,
     }
 
@@ -536,10 +498,6 @@ def _import_session_zip_file(
 
     metadata = _read_session_export_metadata(zf, strip_prefix)
 
-    # `archive_layout == "flat"` 是本次归档由当前代码导出的明确标记——这种情况下
-    # 内容形状判断完全不需要，直接信它就是新布局，避免项目本身真的有个叫
-    # workspace/ 的顶层目录时被形状判断误认成旧版嵌套（导入时被错误展平/丢文件）。
-    # 老归档没有这个字段（导出时代码还没写这个标记），才退回按内容形状猜测。
     legacy_nested_workspace = not _archive_layout_is_flat(
         metadata
     ) and _archive_has_legacy_nested_workspace(all_names, strip_prefix)
@@ -634,7 +592,6 @@ def _import_session_zip_file(
             biz_role_id=imported_biz_role_id,
             solution_input=restored_solution_input,
             defer_solution_init=restored_solution_input is not None,
-            # 请求者的 Hub 凭证：Hub 方案按他判可见，新用户还没存过 PAT 时也不会被误拒
             registry_token=registry_token,
         )
         if (
@@ -642,13 +599,6 @@ def _import_session_zip_file(
             and imported_solution_id is None
             and archived_skill_snapshot_dir.is_dir()
         ):
-            # 没有 Solution 的会话走不到 CreateFromSessionSnapshot 那条恢复路径，
-            # 归档里的会话 Skill（含上传的技能）要在这里铺回技能根目录，
-            # 否则导出再导入会静默丢掉它们。
-            # 选定了 Solution 时不能铺：create_session 刚按该 Solution 装好技能，
-            # 归档里的旧技能会把用户选的这一套覆盖掉。
-            # 整根替换而不是合并：create_session 已经按当前环境的 skill 源铺过一遍，
-            # 合并会留下归档里没有的技能，导入结果就不是导出时那套运行环境了。
             restored_skill_root = engine.session_manager.sandbox_skill_root(session_id)
             if restored_skill_root.exists():
                 shutil.rmtree(restored_skill_root)
@@ -688,29 +638,13 @@ def _import_session_zip_file(
                 rel == ".blade/session-setup.json"
                 or rel.startswith(".blade/session-solution/")
             ):
-                # create_session() 已经为这个会话正确初始化过 Solution 元数据了
-                # （不管是原样恢复归档快照，还是因为快照不完整/非强制而退回全新
-                # 初始化）。这里不能再把归档里的原始 session-setup.json/
-                # session-solution/ 覆盖上去——否则元数据会声称在跑归档里的旧
-                # Solution，实际跑的却是 create_session 刚建好的全新技能快照，
-                # 两者对不上。
                 continue
             if _EXPORT_IGNORED_DIRS.intersection(Path(rel).parts):
                 continue
             if legacy_nested_workspace and (
                 rel == ".runtime" or rel.startswith(".runtime/")
             ):
-                # 更早期版本遗留的运行期状态目录（早于 .blade 元数据路由改造），
-                # 纯临时/可重建数据，现在没有对应的恢复位置——跳过，不写进新会话。
-                # 不跳过的话会被下面 else 分支盲目按 "workspace/" 前缀切片，切出
-                # 乱码路径。只在判定为旧版嵌套归档时才跳过：新版扁平归档里没有
-                # 平台会往 .runtime/ 写东西，用户工作区如果自己就有一个叫
-                # .runtime 的文件/目录，那是真实用户内容，必须正常导入，不能丢。
                 continue
-            # `.blade/` 归档的是运行期元数据（历史记录、Solution 快照等），
-            # 目标是 blade_meta_dir()，不是这次会话的沙盒工作区——两者是完全
-            # 不同的目录树，混进沙盒会既污染用户工作区文件，又让真正该落到
-            # blade_meta_dir() 的内容（比如会话历史）读不到。
             if rel == ".blade" or rel.startswith(".blade/"):
                 blade_rel = rel[len(".blade/") :]
                 if not blade_rel:
@@ -720,8 +654,6 @@ def _import_session_zip_file(
                 target = _resolve_import_target(session_metadata_root, blade_rel)
                 if blade_rel.startswith("history/"):
                     history_rel = blade_rel[len("history/"):]
-                    # Never replace a live sidecar, including one hidden in
-                    # an imported subdirectory. The Go writer owns this lock.
                     if any(part.startswith(".") and part.endswith(".lock") for part in Path(history_rel).parts):
                         continue
                     if history_rel == "session.jsonl":
@@ -737,8 +669,6 @@ def _import_session_zip_file(
             else:
                 workspace_rel = rel
                 if legacy_nested_workspace:
-                    # 旧版导出把内容嵌套在 workspace/ 下，这里展平回沙盒根目录，
-                    # 让新旧两种归档导入后落在同一个位置。
                     if workspace_rel == "workspace":
                         continue
                     workspace_rel = workspace_rel[len("workspace/") :]
@@ -842,9 +772,6 @@ def _load_archived_session_solution(
             return engine.solution_registry.get(ref.name)
         if _archived_solution_requires_snapshot(solution_id, setup_snapshot):
             if not required:
-                # 草稿/普通对话导出本来就不保证 Solution 快照完整（尽力打包）。
-                # 就算归档声明的是非内置 Solution，缺快照也不该在这里硬失败——
-                # 交给调用方按"没有归档 Solution"处理。
                 return None
             raise HTTPException(
                 400,
@@ -901,14 +828,7 @@ def _load_archived_session_solution(
         )
     except (KeyError, OSError, SolutionLoadError, SolutionNotFound, ValueError):
         if not required:
-            # 快照目录存在，但草稿/普通对话的尽力打包导出会跳过读不到/损坏的
-            # 文件，这种"目录在但内容不完整"很正常。非强制模式下加载失败不该
-            # 硬拒整个导入，按"没有归档 Solution"处理，交给调用方走全新初始化。
             return None
-        # required=True（项目会话、老归档）时原样抛出，不包装成新的错误消息——
-        # 调用方（比如项目导入的 _load_project_session_solution_input）自己会
-        # 捕获这些异常类型并转成各自场景下更贴切的提示，这里改了消息就等于
-        # 绕开了那层包装。
         raise
 
 
@@ -941,9 +861,6 @@ def _build_archived_session_input(
         return None
     if not archived_skill_snapshot_dir.is_dir():
         if not required:
-            # 草稿/普通对话导出本来就不强制要求完整技能快照（尽力打包）。
-            # 缺快照时原样恢复不了，就当没有归档 Solution 处理——create_session
-            # 会按 solution_id 走它自己的正常初始化，用户不会看到导入报错。
             return None
         raise HTTPException(
             400,
@@ -951,13 +868,6 @@ def _build_archived_session_input(
             "请从原会话重新导出，或在导入时选择 Hub 最新方案。",
         )
     if not required:
-        # 目录存在不等于内容完整——尽力打包导出会跳过读不到/损坏的技能文件，
-        # 产出一个"目录在但缺文件"的快照目录。create_session() 自己也会校验，
-        # 但那时已经把这份不完整快照复制进了新会话才失败，为时已晚；这里提前
-        # 校验一遍，非强制模式下发现不完整就当没有归档 Solution 处理。
-        # 只在非强制模式下做这层校验：required=True 时这里维持原样不校验，
-        # 校验交给 create_session() 自己完成——它读的是真实加载出来的 Solution，
-        # 而不是本函数收到的这份（部分调用方在测试里会传轻量替身）。
         try:
             validate_session_solution_skills(
                 target_root=archived_skill_snapshot_dir,
@@ -1149,8 +1059,6 @@ def _extract_user_messages_from_zip(zf: zipfile.ZipFile, prefix: str) -> list[st
     return messages
 
 
-# 会话 Skill 归档在 `.blade/session-skills/`；`workspace/.agents/skills/` 是
-# 早期版本的位置，导出的老包里仍可能存在。
 _ARCHIVED_SKILL_PREFIXES = (
     f"{_ARCHIVED_SKILL_SNAPSHOT_DIR}/",
     "workspace/.agents/skills/",

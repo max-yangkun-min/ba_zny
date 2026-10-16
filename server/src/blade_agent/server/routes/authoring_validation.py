@@ -136,8 +136,6 @@ def _read_flow(flow_file: Path) -> tuple[str | None, str | None]:
     from blade_agent.host.resources.fetch import read_manifest_nofollow
 
     cap = LIMITS.flow_file_bytes
-    # 沙盒可在检查之后把 skill_data / flows / 文件换成链接:逐级 O_NOFOLLOW 打开、有上限地读,
-    # 与运行时 load_flow 同一条路
     raw = read_manifest_nofollow(flow_file, cap)
     if raw is None:
         return None, f"{flow_file.name} 不是普通文件、路径里有链接或超过 {cap // 1024} KiB"
@@ -169,7 +167,7 @@ def _flows_dir_error(flows_dir: Path) -> str | None:
                 child = os.open(part, flags, dir_fd=fd)
             except OSError as exc:
                 if exc.errno == errno.ENOENT:
-                    return None  # 没有 flows/,不是流程技能
+                    return None
                 if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
                     return "flows 路径里不能有链接,flows 必须是目录"
                 raise

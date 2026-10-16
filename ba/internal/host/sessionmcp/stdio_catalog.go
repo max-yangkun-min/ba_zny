@@ -15,8 +15,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// Catalog identity depends on the installed package, not configuration revisions.
-// Keep definitions outside the immutable package and user-writable projections.
 func (s *Store) catalogPath(id Identity, admitted Admission) string {
 	owner := sha256.Sum256([]byte(id.UserID))
 	version := sha256.Sum256([]byte(admitted.ID + "\x00" + admitted.Digest))
@@ -75,7 +73,6 @@ func (d *Dispatcher) PreparePluginCatalog(ctx context.Context, id Identity, plug
 	if !ok || !validPackageName(plugin) {
 		return errors.New("插件工具目录暂不可用")
 	}
-	// Account catalogs survive session deletion and are reusable in other sessions.
 	id.SessionID = "user:" + id.UserID
 	org, installed, err := store.owner(ctx, id)
 	if err != nil {

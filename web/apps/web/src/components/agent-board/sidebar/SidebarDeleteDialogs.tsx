@@ -7,10 +7,6 @@ import {
 import { Loader2, Trash2 } from "lucide-react"
 import type { ReactNode } from "react"
 
-/**
- * 侧栏删除确认的共同外观：删除进行中不能关（Esc、取消都不生效），确认按钮显示进度。
- * 删的是草稿会话还是整个项目由调用方给文案。
- */
 function SidebarDeleteDialog({
   open,
   pending,

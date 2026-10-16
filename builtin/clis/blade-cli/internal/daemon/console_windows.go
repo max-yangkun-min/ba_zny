@@ -23,8 +23,6 @@ func hideConsole(cmd *exec.Cmd) *exec.Cmd {
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
-	// 合并而不是覆盖：调用方可能已经设过 CreationFlags（进程组、挂起启动等），
-	// 直接赋值会把它们抹掉。
 	cmd.SysProcAttr.HideWindow = true
 	return cmd
 }

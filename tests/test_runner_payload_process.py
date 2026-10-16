@@ -74,8 +74,6 @@ async def test_runner_attempts_are_readable_in_debug_and_metrics(tmp_path, monke
                     pytest.fail(stdout.decode() + stderr.decode())
                 await asyncio.sleep(0.02)
         completed = json.loads(ready.read_text())
-        # The HTTP ACK means enqueued; query only after the existing worker has
-        # actually completed its DB transaction and private body-file writes.
         await store.close_session("s1")
         with store._sessionmaker() as connection:
             metrics = connection.execute(sa.select(LlmCallMetric.__table__)).mappings().all()
@@ -91,7 +89,7 @@ async def test_runner_attempts_are_readable_in_debug_and_metrics(tmp_path, monke
         async with httpx.AsyncClient(base_url=url) as client:
             listing = await client.get("/api/sessions/s1/payloads")
             assert listing.status_code == 200, listing.text
-            assert len(listing.json()) == 5  # latest root/child and three failure loops
+            assert len(listing.json()) == 5
             details = []
             for item in listing.json():
                 response = await client.get(f"/api/sessions/s1/payloads/{item['id']}")

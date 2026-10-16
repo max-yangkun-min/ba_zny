@@ -24,7 +24,6 @@ interface InternalCreateSessionRequest {
   enable_thinking?: boolean
   solution_id: string
   chat_group_id?: string
-  // 普通首页会话必须显式固定到沙盒。用户在“设备与连接”中设置的
 }
 
 interface CreateProjectResponse {
@@ -40,18 +39,11 @@ export interface CreateSessionParams {
   thinkingEnabled: boolean | undefined
   reasoningLevel: string | undefined
   onUploadProgress?: (progress: number) => void
-  /** 输入框里 @ 的知识库 id，随首条消息发给后端做预检索。 */
   refs?: import("@blade-hq/agent-client").MessageRef[]
   topicAssetRefs?: TopicAssetRef[]
   chatGroupId?: string
 }
 
-/**
- * 一次「发送」的结果。
- *
- * `deferred` 表示会话已经建好、但首条消息被暂停了（缺必填配置且用户还没填完）：
- * 调用方必须保留草稿，绝不能清空输入或再建第二个会话。
- */
 export type CreateSessionOutcome =
   | { status: "sent"; sessionId: string }
   | { status: "deferred"; sessionId: string }
@@ -80,7 +72,6 @@ function ensureCreateIdentity(identity: CreateIdentity): void {
   if (!isCurrentCreateIdentity(identity)) throw new CreateIdentityChanged()
 }
 
-/** 暂存一次已经建好的会话与上传结果，重试时不重复建会话、不重复上传。 */
 interface StagedSend {
   key: string
   sessionId: string
@@ -97,13 +88,6 @@ function createBladeFrontendSession(request: InternalCreateSessionRequest) {
   return sessionsApi.createSessionWithRequest(request)
 }
 
-/**
- * 在指定分组下开一个还没有首条消息的会话，返回会话 id。
- *
- * 侧栏分组行的「新建会话」走这条路：用户先落在新会话里，再决定说什么。建会话的
- * 请求字段跟发送那条路共用 `createBladeFrontendSession`，两处不会在 Solution、
- * 分组归属上分叉。
- */
 export async function createSessionInGroup(groupId: string): Promise<string | null> {
   const identity = captureCreateIdentity()
   if (!identity) return null
@@ -129,14 +113,6 @@ export async function createSessionInGroup(groupId: string): Promise<string | nu
   return sessionId
 }
 
-/**
- * 建一个分组会话并进入它。
- *
- * 「进入」这一步由调用方给（桌面侧栏要顺手展开分组、移动端抽屉要先关抽屉），
- * 但**要不要**进入只在这一处判断：请求在飞的这段时间里用户可能已经从别的入口
- * 走掉了，换路由会把发起它的那份侧栏/抽屉整个换掉，这时候再导航就是把人从他
- * 刚去的地方拽回来。
- */
 export async function createSessionInGroupAndEnter(
   groupId: string,
   enter: (sessionId: string) => void,
@@ -152,8 +128,6 @@ export function useCreateSession() {
   const setMode = useSessionStore((state) => state.setMode)
   const [, navigate] = useLocation()
 
-  // 一次「会话已建好、首条消息还没发出」的暂存：配置取消后用户再点发送，
-  // 复用同一个会话与同一批上传结果，而不是又建一个会话、又传一遍文件。
   const staged = useRef<StagedSend | null>(null)
 
   return useCallback(
@@ -189,7 +163,6 @@ export function useCreateSession() {
         let bootstrapStarted = false
 
         if (reusable) {
-          // 上一次卡在配置上的草稿：会话与上传都已经就绪，只补做未完成的部分。
           sessionId = reusable.sessionId
           sessionPath = reusable.sessionPath
         } else if (isAppDevMode) {
@@ -233,8 +206,6 @@ export function useCreateSession() {
             enable_thinking: thinkingEnabled,
             solution_id: GENERAL_CHAT_SOLUTION_ID,
             chat_group_id: chatGroupId,
-            // 即使用户已连接本机，普通新建会话仍使用云端沙盒。
-            // 远程机器通过会话内“电脑”连接器单独授权，不改变会话运行时。
           })
           ensureCreateIdentity(identity)
           sessionId = result.session_id
@@ -295,11 +266,6 @@ export function useCreateSession() {
           ensureCreateIdentity(identity)
         }
 
-        // 首条消息前的最后一道关卡：待选插件先把配置准备好。缺必填项时这里会停下
-        // 来等用户填，填完才提交激活——绝不先发消息再补配置，也不先写 active=true。
-        // 草稿与编排都在 store 里（本 hook 在页面组件顶层被调用，拿不到只向下传的
-        // context）。**必须在发送这一刻读**，不能在渲染期抓一份快照：页面组件并不
-        // 订阅这个 store，用户「选插件 → 打字 → 发送」之间不一定有一次重渲染。
         const connectors = usePendingConnectorsStore.getState()
         const pendingPluginsToApply = bootstrapStarted ? [] : [...connectors.pendingPlugins]
         for (const ref of refs ?? []) {
@@ -310,15 +276,11 @@ export function useCreateSession() {
           const ready = await connectors.prepareForFirstMessage(sessionId, pendingPluginsToApply)
           ensureCreateIdentity(identity)
           if (!ready) {
-            // 保留草稿与已建好的会话，不发送首条消息；用户可以在连接器里移除待选项
-            // 后直接再点发送，那时不会重复建会话。
             return { status: "deferred" as const, sessionId }
           }
         }
 
         if (bootstrapStarted) {
-          // 软件工厂入口会在建项目时就把任务启动起来，没有"配置完再发首条消息"的位置。
-          // 待选项在那边一律不可选（面板给出说明），所以这里不会静默丢东西。
           staged.current = null
           navigate(sessionPath)
           return { status: "sent" as const, sessionId }
@@ -332,7 +294,6 @@ export function useCreateSession() {
           connectors.setPendingPlugins([])
         }
         ensureCreateIdentity(identity)
-        // Keep the staged session and reference identities until the server accepts the first send.
         const accepted = await sendSessionMessage(sessionId, message, mode, undefined, {
           model: model || undefined,
           thinkingOverride: thinkingEnabled,

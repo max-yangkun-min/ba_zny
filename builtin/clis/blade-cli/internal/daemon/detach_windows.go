@@ -14,14 +14,6 @@ import (
 // 的就是「关掉 PowerShell，连接程序就没了」。
 const detachedProcess = 0x00000008
 
-// configureDetachedProcess 让 daemon 脱离启动它的那个窗口活下去。
-//
-// 没有控制台不影响它干活：自己的输出走日志文件，命令执行走管道，终端会话由 ConPTY
-// 自带伪控制台。再加 createNewProcessGroup 是为了 Ctrl+C——那个信号只发给发起它的
-// 进程组，daemon 不该跟着退出。
-//
-// 这里只解决「窗口关了还在」。注销或重启电脑之后自动回来是另一件事，需要用户会话级
-// 的自启（计划任务 / LaunchAgent / systemd --user），本函数不负责。
 func configureDetachedProcess(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		CreationFlags: detachedProcess | createNewProcessGroup,

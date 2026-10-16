@@ -35,7 +35,6 @@ describe("前端配置只认仍在使用中的字段", () => {
 
     await expect(readConfig()).resolves.toEqual({ browserUrl: "https://preview.example" })
 
-    // 回写本地缓存时也不能把它带回来
     expect(JSON.parse(window.localStorage.getItem(LOCAL_STORAGE_KEY) ?? "{}")).toEqual({
       browserUrl: "https://preview.example",
     })

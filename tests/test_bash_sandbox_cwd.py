@@ -173,7 +173,6 @@ async def test_bash_tool_provider_accepts_root_workspace_absolute_cwd_input(
         )
     ]
     assert payload["cwd"] == f"{DISPLAY_ROOT}/sub"
-    # 未报越界错误即说明入参被正确映射到宿主 session_dir
     assert payload["exit_code"] == 0
 
 
@@ -223,7 +222,6 @@ async def test_session_home_maps_tools_and_context_to_mounted_workspace(
         from blade_agent.host.sessions.chat_groups import ChatGroupStore
 
         group_id = ChatGroupStore(tmp_path / "workspace").create("user-1", "分析").id
-    # Restoring a session must prepare the same mapping as creating one.
     manager.create_session("session-1", "分析", user_id="user-1", chat_group_id=group_id)
     provider = SandboxServiceProvider(
         object(), user_id="user-1", session_id="session-1",

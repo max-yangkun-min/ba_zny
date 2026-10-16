@@ -89,8 +89,6 @@ func openStore(workspace, node string) (*store, error) {
 		db.Close()
 		return nil, e
 	}
-	// Rebuild the disposable read model once when moving from observation-only
-	// counters to lifetime history. The node lock excludes other collectors.
 	if _, e = db.Exec(`BEGIN;
 DELETE FROM cursors WHERE NOT EXISTS (SELECT 1 FROM settings WHERE key='lifetime_v1');
 DELETE FROM gaps WHERE NOT EXISTS (SELECT 1 FROM settings WHERE key='lifetime_v1');
@@ -143,8 +141,6 @@ func tailHash(f *os.File, offset int64) string {
 	return hash(string(b))
 }
 
-// consume commits facts and the byte cursor atomically. A bounded reader never
-// loads external messages, subagent history, or a workspace directory tree.
 func (s *store) consume(ctx context.Context, item Session, budget int64) (used int64, incomplete bool, err error) {
 	s.pending[item.ID] = true
 	if filepath.Base(item.ID) != item.ID || strings.ContainsAny(item.ID, `/\`) {
@@ -224,7 +220,6 @@ func (s *store) consume(ctx context.Context, item Session, budget int64) (used i
 			continue
 		}
 		at := parseTime(r.At)
-		// Ownership is established by the local catalog. Legacy metadata lacks node_id.
 		if r.Data.Node != "" && r.Data.Node != s.node {
 			continue
 		}
@@ -244,8 +239,6 @@ func (s *store) consume(ctx context.Context, item Session, budget int64) (used i
 			origin := ""
 			switch r.Data.Reason {
 			case "":
-				// Older run_timing did not distinguish user turns from continuations.
-				// Keep this explicitly approximate count separate from exact turns.
 				if r.Data.Status == "completed" && r.Data.Run != "" {
 					if _, e = tx.ExecContext(ctx, `INSERT OR IGNORE INTO facts VALUES(?,?,?,?)`, item.ID, "estimated_turn", r.Data.Run, at.UTC().Format(timeFormat)); e != nil {
 						return used, true, e
@@ -260,7 +253,6 @@ func (s *store) consume(ctx context.Context, item Session, budget int64) (used i
 					return used, true, e
 				}
 			default:
-				// Automatic runs do not own a pending user interaction.
 				continue
 			}
 			if r.Data.Status == "paused" && origin != "" {
@@ -402,8 +394,6 @@ func (s *store) close() {
 	}
 }
 
-// Retain file identities while their session exists in the shared catalog. Deleted
-// sessions become anonymous daily totals, never a permanent local identity list.
 func (s *store) maintain(ctx context.Context, items []Session, now time.Time) error {
 	if now.Before(s.nextMaintenance) {
 		return nil

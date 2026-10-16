@@ -19,8 +19,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// 每个项目在自己目录下起一份 PocketBase：动态端口、独立 pb_data，一个沙盒可并存多份。
-// 状态放项目内 .pb/（已 gitignore），凭据只留本地不进制品。
 
 const (
 	pbStateDirName   = ".pb"
@@ -88,12 +86,9 @@ func readPBSuperuser(projectDir string) (*pbSuperuserCreds, error) {
 
 func writePBSuperuser(projectDir string, s *pbSuperuserCreds) error {
 	data, _ := json.Marshal(s)
-	// 0600：凭据只有本人可读
 	return os.WriteFile(filepath.Join(pbStateDir(projectDir), "superuser.json"), data, 0o600)
 }
 
-// instanceRunning 读本项目实例状态，并确认它确实还在跑（经 pid + 进程校验）。
-// 返回 (实例状态, 是否真在跑)。陈旧记录返回 (inst, false)。
 func instanceRunning(projectDir string) (*pbInstanceState, bool) {
 	inst, err := readPBInstance(projectDir)
 	if err != nil {
@@ -127,7 +122,6 @@ func newPBServeCommand(projectDir string, port int) *exec.Cmd {
 	return cmd
 }
 
-// 把 pb_data/ 和 .pb/ 加进项目 .gitignore（避免运行数据、凭据进 git）。
 func ensurePBGitignore(projectDir string) error {
 	path := filepath.Join(projectDir, ".gitignore")
 	existing, err := os.ReadFile(path)
@@ -161,7 +155,6 @@ func ensurePBGitignore(projectDir string) error {
 
 func pbBaseURL(port int) string { return fmt.Sprintf("http://127.0.0.1:%d", port) }
 
-// --- 跨项目实例注册表：一个沙盒里所有 start 过的项目登记在此，供 ls / stop --all 总览 ---
 
 func pbRegistryPath() string {
 	home, err := os.UserHomeDir()
@@ -248,9 +241,6 @@ func pbRegisterProject(dir string) error {
 	return writePBRegistryUnlocked(append(projects, dir))
 }
 
-// acquirePBInstanceLock serializes start and stop for one project. State checks
-// must happen after this lock is held; otherwise overlapping lifecycle commands
-// can run two processes against the same SQLite-backed pb_data directory.
 func acquirePBInstanceLock(projectDir string) (*os.File, error) {
 	stateDir := pbStateDir(projectDir)
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
@@ -276,8 +266,6 @@ func releasePBInstanceLock(lock *os.File) {
 	_ = lock.Close()
 }
 
-// startPBInstance 幂等启动当前项目的 PocketBase：已在跑则复用，否则挑端口、建超管、后台起。
-// 返回 (实例, 超管凭据, 是否本次新起)。
 func startPBInstance(projectDir string, port int) (*pbInstanceState, *pbSuperuserCreds, bool, error) {
 	lock, err := acquirePBInstanceLock(projectDir)
 	if err != nil {
@@ -288,7 +276,6 @@ func startPBInstance(projectDir string, port int) (*pbInstanceState, *pbSuperuse
 	if err := pbRegisterProject(projectDir); err != nil {
 		return nil, nil, false, fmt.Errorf("登记 PocketBase 项目失败：%w", err)
 	}
-	// 必须在项目锁内重查；等待锁期间，另一个 start 可能已经完成启动。
 	if inst, ok := instanceRunning(projectDir); ok {
 		su, err := readPBSuperuser(projectDir)
 		if err != nil {
@@ -316,9 +303,6 @@ func startPBInstance(projectDir string, port int) (*pbInstanceState, *pbSuperuse
 		return nil, nil, false, fmt.Errorf("写入 .gitignore 安全规则失败：%w", err)
 	}
 
-	// 超管：复用已存凭据（无则新生成），并**每次都 upsert** 到 pb_data。
-	// 关键：pb_data 可能被重置而 .pb/superuser.json 还在——只读到缓存不重建的话，
-	// 新库里没有管理员、后续鉴权全失败。upsert 幂等，重建/更新都安全。
 	su, err := readPBSuperuser(projectDir)
 	if err != nil {
 		su = &pbSuperuserCreds{Identity: pbSuperuserEmail, Password: randomHex(16)}
@@ -342,21 +326,17 @@ func startPBInstance(projectDir string, port int) (*pbInstanceState, *pbSuperuse
 
 	logFile, _ := os.OpenFile(filepath.Join(pbStateDir(projectDir), "pocketbase.log"),
 		os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-	// 子进程先原子发布自己的 PID/端口，再 exec PocketBase。即使 CLI 在
-	// cmd.Start 后立刻退出，也不会留下已打开 pb_data 却没有状态记录的孤儿。
 	cmd := newPBServeCommand(projectDir, port)
 	if logFile != nil {
 		cmd.Stdout = logFile
 		cmd.Stderr = logFile
 	}
-	// 独立会话，脱离 CLI 生命周期，命令返回后仍在跑
 	if err := cmd.Start(); err != nil {
 		return nil, nil, false, fmt.Errorf("启动 PocketBase 失败：%v", err)
 	}
 	inst := &pbInstanceState{Port: port, PID: cmd.Process.Pid}
 	_ = cmd.Process.Release()
 
-	// 等健康：起不来（端口被别的进程抢了/绑定失败）就报错，别谎报成功
 	pb, _ := pbclient.New(pbBaseURL(port))
 	healthy := false
 	for i := 0; i < 40; i++ {
@@ -405,7 +385,6 @@ func terminatePBProcess(inst *pbInstanceState, projectDir string) error {
 		return nil
 	}
 
-	// 生命周期命令必须守住单进程不变量；优雅退出超时后终止已确认属于本项目的进程。
 	if pbProcIsOurs(inst.PID, inst.Port, projectDir) {
 		signalPBProcess(inst.PID, true)
 	}
@@ -424,7 +403,6 @@ func stopPBInstance(projectDir string) (bool, error) {
 
 	inst, ok := instanceRunning(projectDir)
 	if !ok {
-		// 未在跑或记录陈旧（pid 已被别的进程占用）——只清记录，绝不 kill，避免误杀无关进程
 		_ = os.Remove(filepath.Join(pbStateDir(projectDir), "instance.json"))
 		return false, nil
 	}
@@ -456,7 +434,6 @@ func stopAllPBInstances(projects []string) ([]string, []pbStopFailure) {
 	return stopped, failures
 }
 
-// --- commands ---
 
 func cwdProject() (string, error) {
 	dir, err := os.Getwd()
@@ -583,7 +560,6 @@ func newPbStopCmd() *cobra.Command {
 	return c
 }
 
-// newPbListCmd 列出本沙盒所有项目的 PocketBase 实例（跨项目总览），顺带清理僵尸登记。
 func newPbListCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:     "ls",
@@ -614,9 +590,8 @@ func newPbListCmd() *cobra.Command {
 				inst, ok := instanceRunning(dir)
 				if inst == nil {
 					if _, err := os.Stat(pbStateDir(dir)); os.IsNotExist(err) {
-						continue // 项目状态目录确实已删除，从登记里清掉
+						continue
 					}
-					// 启动中可能已登记但尚未写 instance.json；保留，避免并发 ls 丢登记。
 					keep = append(keep, dir)
 					rows = append(rows, row{Project: dir})
 					continue

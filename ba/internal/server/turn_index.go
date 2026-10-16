@@ -23,8 +23,6 @@ func (h *HistoryHandler) TurnIndexHandler() http.Handler {
 	return h.readable(http.HandlerFunc(h.TurnIndex))
 }
 func (h *HistoryHandler) TurnIndex(w http.ResponseWriter, r *http.Request) {
-	// The file loader takes the same immutable branch snapshot as Turns, without
-	// expanding assistant/tool results. Test loaders keep the ordinary interface.
 	loader := h.loader
 	if indexLoader, ok := loader.(interface {
 		LoadTurnIndex(context.Context, string) (HistorySnapshot, error)

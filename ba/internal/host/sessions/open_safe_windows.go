@@ -69,16 +69,9 @@ func windowsHandlePath(file *os.File) (string, error) {
 		}
 		buffer = make([]uint16, n+1)
 	}
-	// Keep the extended-length prefix for subsequent filesystem operations.
-	// Comparison helpers normalize it on their private copies, but stripping it
-	// here would change Win32 parsing for paths containing trailing dots/spaces
-	// or reserved names.
 	return filepath.Clean(windows.UTF16ToString(buffer[:n])), nil
 }
 
-// openWindowsDirectoryUnder opens path and proves that the resulting handle
-// still resolves below the already-open parent. The caller separately keeps
-// the parent identity and checks it before/after each child operation.
 func openWindowsDirectoryUnder(path, parentFinalPath string) (*os.File, string, windowsFileIdentity, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -134,10 +127,6 @@ func openWindowsFileUnder(rootFinalPath, relative string) (*os.File, error) {
 		return closeOnError(err)
 	}
 	expectedPath := filepath.Join(rootFinalPath, filepath.Clean(relative))
-	// Reparse points must not redirect even to another location inside the
-	// history root. Comparing with the exact lexical target closes that race;
-	// the broader containment check is retained for clarity and defense in
-	// depth should path normalization ever change.
 	if !sameWindowsPath(rootFinalPath, finalPath) || !windowsPathsEqual(expectedPath, finalPath) {
 		return closeOnError(ErrPathChanged)
 	}

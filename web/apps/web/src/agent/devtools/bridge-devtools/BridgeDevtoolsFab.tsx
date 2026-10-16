@@ -34,7 +34,6 @@ function loadFabPos(): FabSavedPos | null {
       return { x: parsed.x, y: parsed.y }
     }
   } catch {
-    /* ignore */
   }
   return null
 }
@@ -44,7 +43,6 @@ function saveFabPos(pos: FabSavedPos) {
   try {
     window.localStorage.setItem(FAB_POS_STORAGE, JSON.stringify(pos))
   } catch {
-    /* ignore */
   }
 }
 
@@ -85,9 +83,6 @@ const ALL_DIRECTIONS: BridgeEventDirection[] = [
 ]
 
 function safeStringify(value: unknown, indent?: number) {
-  // 通过 postMessage 结构化克隆进来的 payload 可能带 BigInt、cyclic、
-  // 或其它 JSON.stringify 处理不了的值，必须包一层 fallback，否则
-  // 任何搜索/展开/导出都会把 devtools 自己炸掉。
   const seen = new WeakSet<object>()
   try {
     return JSON.stringify(
@@ -191,7 +186,6 @@ export function BridgeDevtoolsFab() {
   const y = useMotionValue(initialPos.y)
   const btnRef = useRef<HTMLButtonElement | null>(null)
 
-  // Measure rendered button width — needed for edge snapping math.
   useEffect(() => {
     const el = btnRef.current
     if (!el) return
@@ -202,8 +196,6 @@ export function BridgeDevtoolsFab() {
     return () => ro.disconnect()
   }, [])
 
-  // Drive the visible/hidden animation imperatively against the motion value.
-  // Recompute edgeX each tick so width measurement / viewport resize stay correct.
   const visible = open || hover || dragging
   useEffect(() => {
     if (dragging) return
@@ -213,7 +205,6 @@ export function BridgeDevtoolsFab() {
     return () => ctrl.stop()
   }, [visible, snapped.x, btnW, dragging, x])
 
-  // Re-snap to nearest edge on viewport resize.
   useEffect(() => {
     const onResize = () => {
       const newX = snapXToEdge(snapped.x, btnW)
@@ -561,7 +552,6 @@ function ManualSendBar({
     }
 
     if (effectiveSide === "agent") {
-      // 模拟 host → agent：直接 dispatch 到 window，parent-bridge 监听器会收到
       window.postMessage(
         {
           __bladeBridge: true,
@@ -575,7 +565,6 @@ function ManualSendBar({
       return
     }
 
-    // host 侧：发送给某个 iframe
     const target = tab !== "host" && tab !== "agent" ? tab : targetKey
     const entry = iframes.find((f) => f.key === target)
     if (!entry) {

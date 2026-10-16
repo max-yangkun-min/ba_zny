@@ -1,5 +1,3 @@
-// 请求基线的纯函数部分：路径归一化、分组、Markdown 汇总与对比。
-// 写成 .mjs 是为了让 Playwright 用例和 scripts/ 下的 node 脚本共用同一份逻辑。
 
 /** @typedef {"api" | "socketio" | "document" | "static" | "external" | "other"} Category */
 
@@ -7,7 +5,6 @@ const SESSION_ID = /^\d{4}-\d{4}-\d{4}-[a-z0-9]{8}$/i
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const NUMERIC = /^\d+$/
 const HEX = /^[0-9a-f]{12,}$/i
-// 长随机串（token、短链 id 等）：够长且同时含字母和数字
 const OPAQUE = /^(?=.*\d)(?=.*[a-z])[a-z0-9_-]{20,}$/i
 // 构建产物文件名里的内容哈希（Vite 默认 8 位）：index-B3kd9_aZ.js → index-[hash].js
 const ASSET_HASH = /[-.]([A-Za-z0-9_-]{8})(\.[a-z0-9]+)$/
@@ -17,7 +14,6 @@ export function normalizeSegment(segment) {
   try {
     decoded = decodeURIComponent(segment)
   } catch {
-    // 保留原样
   }
   if (SESSION_ID.test(decoded) || UUID.test(decoded) || NUMERIC.test(decoded)) return ":id"
   if (HEX.test(decoded) || OPAQUE.test(decoded)) return ":id"
@@ -37,10 +33,6 @@ function normalizeAssetPath(pathname) {
   )
 }
 
-/**
- * 把一个请求归到「类别 + 方法 + 路径模板」。
- * socket.io 的 HTTP 请求按握手 / 长轮询 / 发送单独分类，不和业务接口混在一起。
- */
 export function classifyRequest({ method, url, resourceType, baseOrigin }) {
   const parsed = new URL(url)
   const queryKeys = [...new Set([...parsed.searchParams.keys()])].sort()
@@ -71,10 +63,6 @@ export function classifyRequest({ method, url, resourceType, baseOrigin }) {
   return { category: "other", key: `${method} ${normalizeAssetPath(normalizePath(path))}`, queryKeys }
 }
 
-/**
- * 不带查询参数的调用在 queryKeys 里记成这个标记：带参与不带参混用的接口，
- * 去掉不带参的那种调用时对比才能看出来。
- */
 export const NO_QUERY = "(无)"
 
 /**
@@ -124,8 +112,6 @@ export function groupRequests(records, baseOrigin) {
   return { totals, groups: sorted }
 }
 
-// ---------------------------------------------------------------------------
-// Markdown
 
 export function formatBytes(bytes) {
   if (bytes == null) return "-"
@@ -153,14 +139,7 @@ const CATEGORY_LABEL = {
   other: "其他",
 }
 
-// ---------------------------------------------------------------------------
-// 场景来源
-//
-// 过滤重跑（例如只跑 S1–S3）会读回旧 JSON、只替换选中的场景，所以来源必须跟着场景走：
-// 每个场景自带 source（前端 commit、生成时间、后端版本、公开配置状态），顶层 meta.lastRun
-// 只说明「最后一次写这个文件的运行」跑了哪些场景。
 
-/** 场景来源；兼容早期格式（来源只写在顶层 meta，场景上只有 backendVersion）。 */
 export function scenarioSource(report, id) {
   const scenario = report.scenarios[id]
   if (!scenario) return null
@@ -174,7 +153,6 @@ export function scenarioSource(report, id) {
   }
 }
 
-/** 这个场景是不是最后一次写文件的那次运行产出的。 */
 export function fromLastRun(report, id) {
   const scenarios = report.meta.lastRun?.scenarios
   return Array.isArray(scenarios) ? scenarios.includes(id) : null
@@ -317,8 +295,6 @@ export function reportMarkdown(report) {
   return lines.join("\n")
 }
 
-// ---------------------------------------------------------------------------
-// 对比
 
 function signed(n) {
   return n > 0 ? `+${n}` : String(n)
@@ -332,12 +308,7 @@ function signedBytes(n) {
   return `${n > 0 ? "+" : "-"}${formatBytes(Math.abs(n))}`
 }
 
-/**
- * 分组记录里只随时序抖动、不代表行为的字段：默认不参与比较（每次运行都不同，参与了就等于不过滤），
- * `--all` 时才比较并展示。其余字段——包括以后在 groupRequests 里新增的——一律参与比较。
- */
 const TIMING_FIELDS = new Set(["firstMs", "lastMs"])
-/** 在表里有独立列的字段，不再重复写进「其他变化」。 */
 const COLUMN_FIELDS = new Set(["count", "bytes"])
 
 function formatStatuses(statuses) {
@@ -345,7 +316,6 @@ function formatStatuses(statuses) {
   return entries.length ? entries.map(([status, n]) => `${status}×${n}`).join(", ") : "无"
 }
 
-/** 比较用的规范形式：数组当集合（排序），对象按键排序，其余原样。 */
 function canonicalValue(value) {
   if (value === undefined) return undefined
   if (Array.isArray(value)) return JSON.stringify([...value].map(String).sort())
@@ -368,23 +338,16 @@ function describeFieldChange(field, before, after) {
   return `${field} ${JSON.stringify(before ?? null)} → ${JSON.stringify(after ?? null)}`
 }
 
-/** 早期报告不记录无参调用：和它对比时两边都去掉 NO_QUERY，只比带参数的组合。 */
 function withoutNoQuery(group) {
   return group && Array.isArray(group.queryKeys)
     ? { ...group, queryKeys: group.queryKeys.filter((k) => k !== NO_QUERY) }
     : group
 }
 
-/** 这个场景的报告是否记录了无参调用（source.recordsNoQuery，新录制的场景都有）。 */
 export function recordsNoQuery(report, id) {
   return scenarioSource(report, id)?.recordsNoQuery === true
 }
 
-/**
- * 同一接口前后两次分组记录的差异：逐字段比较 groupRequests 记下的全部字段。
- * 返回 { changed, notes }：changed 表示任一参与比较的字段不同，notes 是「其他变化」的说明。
- * `ignoreNoQuery`：有一边是不记录无参调用的早期报告时为 true。
- */
 export function diffGroup(rawBefore, rawAfter, { includeTiming = false, ignoreNoQuery = false } = {}) {
   if (!rawBefore || !rawAfter) {
     return { changed: true, notes: [rawBefore ? "只在前一份出现" : "只在后一份出现"] }
@@ -404,10 +367,7 @@ export function diffGroup(rawBefore, rawAfter, { includeTiming = false, ignoreNo
   return { changed, notes }
 }
 
-// ---------------------------------------------------------------------------
-// WebSocket 一侧：同样逐字段比较录制器记下的全部字段
 
-/** 录制器 websocket 统计里的数值字段及其展示方式。 */
 const WS_NUMBER_FIELDS = {
   connections: { label: "新建连接", format: String },
   framesReceived: { label: "收帧", format: String },
@@ -415,7 +375,6 @@ const WS_NUMBER_FIELDS = {
   bytesReceived: { label: "收字节", format: formatBytes },
   bytesSent: { label: "发字节", format: formatBytes },
 }
-/** 按 socket.io 事件名分桶的字段：{ 事件名: { count, bytes } }。 */
 const WS_BUCKET_FIELDS = { events: "收", sentEvents: "发" }
 
 function describeBucketChanges(direction, before = {}, after = {}) {
@@ -426,7 +385,6 @@ function describeBucketChanges(direction, before = {}, after = {}) {
     const a = after[name] ?? { count: 0, bytes: 0 }
     if (b.count !== a.count) notes.push(`${direction} ${name} ${b.count}→${a.count}`)
     if (b.bytes !== a.bytes) notes.push(`${direction} ${name} 字节 ${formatBytes(b.bytes)}→${formatBytes(a.bytes)}`)
-    // 分桶里以后新增的字段也参与比较
     for (const field of new Set([...Object.keys(b), ...Object.keys(a)])) {
       if (field === "count" || field === "bytes") continue
       if (canonicalValue(b[field]) !== canonicalValue(a[field])) {

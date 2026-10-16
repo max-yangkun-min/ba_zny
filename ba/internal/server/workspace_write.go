@@ -31,9 +31,6 @@ type WorkspaceWriteHandlers struct {
 	DaemonSession         func(context.Context, string, string) (DaemonFileDelegate, bool, error)
 }
 
-// uploadPart is a streamed multipart file.  Unlike multipart.FileHeader, it
-// never asks net/http to spool an unbounded part before the handler can apply
-// the per-file limit.
 type uploadPart struct {
 	Filename  string
 	Size      int64
@@ -42,18 +39,12 @@ type uploadPart struct {
 	Oversized bool
 }
 
-// Index refers to the file's position in the multipart request, so duplicate
-// filenames can still be matched to the right attachment by the caller.
 type uploadFileResult struct {
 	Index int    `json:"index"`
 	Path  string `json:"path,omitempty"`
 	Error string `json:"error,omitempty"`
 }
 
-// uploadSpool is private to one request. Keeping only path names in
-// uploadPart avoids retaining one descriptor per accepted multipart file while
-// a trailing paths field is still being parsed. The directory is removed once
-// the handler has finished consuming every part.
 type uploadSpool struct {
 	dir  string
 	once sync.Once
@@ -87,20 +78,12 @@ func (p *uploadPart) closeAndRemove() {
 
 const (
 	maxUploadMultipartField = 16 << 20
-	// Keep multipart requests bounded independently of the per-file limit. A
-	// two-gigabyte batch still permits a couple of ordinary 1 GB uploads while
-	// preventing a request containing many individually valid parts from
-	// filling the host's temporary filesystem.
 	maxUploadMultipartFiles       = 10_000
 	maxUploadMultipartBytes int64 = 2 << 30
 )
 
 var (
 	errUploadMultipartLimit = errors.New("upload multipart limits exceeded")
-	// errUploadFileTooLarge is returned as soon as the bounded prefix proves a
-	// part exceeds its per-file limit. We deliberately do not drain the rest
-	// of that part: a client can otherwise keep a request open indefinitely
-	// after the handler already knows it must reject it.
 	errUploadFileTooLarge = errors.New("uploaded file exceeds its size limit")
 	errMultipartRawLimit  = errors.New("multipart raw part exceeds its limit")
 	errMultipartBodyLimit = errors.New("multipart decoded part exceeds its limit")
@@ -108,9 +91,6 @@ var (
 
 const maxInt64 = int64(^uint64(0) >> 1)
 
-// multipartCountingReader counts bytes read from the raw part. The source is
-// already bounded to limit+1, so callers can reject an overflow without ever
-// draining an attacker-controlled remainder.
 type multipartCountingReader struct {
 	source io.Reader
 	read   int64
@@ -144,9 +124,6 @@ func copyMultipartPart(dst io.Writer, part *multipart.Part, rawLimit, decodedLim
 	}
 	decodedBytes, err = io.Copy(dst, body)
 	rawBytes = raw.read
-	// A quoted-printable decoder may translate a raw-limit truncation into a
-	// syntax error (for example when the cap cuts through an escape). The raw
-	// counter is authoritative for the request limit, so report that first.
 	if rawLimit >= 0 && rawBytes > rawLimit {
 		return rawBytes, decodedBytes, errMultipartRawLimit
 	}
@@ -197,12 +174,6 @@ func abortUploadRequest(r *http.Request) {
 	r.Close = true
 }
 
-// readUploadMultipart consumes one request part at a time. File bytes are
-// copied only up to maxPerFile+1; if that bounded prefix proves the part is
-// oversized, the request is aborted instead of draining an attacker-controlled
-// body. Accepted files are kept in private spools until the optional paths
-// field has been seen (browser FormData commonly appends paths after all
-// files), then the caller publishes each one atomically.
 func readUploadMultipart(r *http.Request, maxPerFile int64) ([]*uploadPart, []string, bool, error) {
 	return readUploadMultipartWithLimits(
 		r,
@@ -212,9 +183,6 @@ func readUploadMultipart(r *http.Request, maxPerFile int64) ([]*uploadPart, []st
 	)
 }
 
-// readUploadMultipartWithLimits is split out so bounded tests can exercise the
-// aggregate guards without constructing gigabyte-sized request bodies. The
-// production wrapper above keeps the original two-argument helper contract.
 func readUploadMultipartWithLimits(
 	r *http.Request,
 	maxPerFile int64,
@@ -250,19 +218,12 @@ func readUploadMultipartWithLimitsInDir(
 	pathsProvided := false
 	keepSpool := false
 	defer func() {
-		// Successful requests retain the spool until the caller has published or
-		// delegated every file. Every parse error, including a future early
-		// return added to this function, releases it here.
 		if !keepSpool {
 			spool.cleanup()
 		}
 	}()
 	cleanup := spool.cleanup
 	for {
-		// Apply byte limits to the raw wire representation. NextPart silently
-		// decodes quoted-printable bodies before the limit reader sees them, so a
-		// sender could otherwise stream arbitrarily many encoded bytes without
-		// advancing the accounting counters.
 		part, nextErr := reader.NextRawPart()
 		if errors.Is(nextErr, io.EOF) {
 			break
@@ -274,10 +235,6 @@ func readUploadMultipartWithLimitsInDir(
 		field := part.FormName()
 		switch field {
 		case "paths":
-			// Keep the first value, matching ParseMultipartForm's existing
-			// pathsRaw[0] behavior, while still consuming duplicate fields. The
-			// explicit decoder preserves the old quoted-printable semantics while
-			// copyMultipartPart enforces the raw wire-byte cap.
 			var value bytes.Buffer
 			_, _, readErr := copyMultipartPart(&value, part, maxUploadMultipartField, maxUploadMultipartField)
 			if readErr != nil {
@@ -333,8 +290,6 @@ func readUploadMultipartWithLimitsInDir(
 			fileCount++
 			parts = append(parts, &uploadPart{Filename: fileName, Size: decodedWritten, Path: filePath, spool: spool})
 		default:
-			// Unknown fields are ignored after consuming the part, matching
-			// ParseMultipartForm's behavior for fields this endpoint does not use.
 			_, _, drainErr := copyMultipartPart(io.Discard, part, maxUploadMultipartField, maxUploadMultipartField)
 			if drainErr != nil {
 				abortUploadRequest(r)
@@ -427,10 +382,6 @@ func (h *WorkspaceWriteHandlers) UploadHandler() http.Handler {
 
 func writePath(r *http.Request, key string) (string, string) {
 	sessionID, path := routeValues(r, key)
-	// The compatibility parser in routeValues cannot see the operation suffix
-	// when a handler is invoked directly (without PathValue fields). The
-	// production route matcher captures only {file_path} before /rename or
-	// /copy, so mirror that shape for direct httptest/custom-router callers.
 	if key == "file_path" && r.Method == http.MethodPost {
 		for _, suffix := range []string{"/rename", "/copy"} {
 			if strings.HasSuffix(path, suffix) {
@@ -442,10 +393,6 @@ func writePath(r *http.Request, key string) (string, string) {
 	return sessionID, path
 }
 
-// normalizeUploadPath validates a path after its separator policy has been
-// applied by the caller. Explicit `paths` metadata is normalized as a
-// cross-platform client value; a multipart filename without metadata keeps a
-// literal backslash on Unix, where it is a legal filename character.
 func normalizeUploadPath(raw string) (string, bool) {
 	normalized := strings.TrimSpace(raw)
 	if normalized == "" || strings.IndexByte(normalized, 0) >= 0 || strings.HasPrefix(normalized, "/") || isWindowsAbsoluteUploadPath(normalized) {
@@ -468,27 +415,15 @@ func normalizeUploadPath(raw string) (string, bool) {
 	return filepath.ToSlash(filepath.Join(parts...)), true
 }
 
-// normalizeUploadRelativePath mirrors the Python upload contract for the
-// client-provided `paths` field. That field is a logical slash-separated path
-// even when the server itself runs on Unix, so accept either separator while
-// still rejecting absolute paths and traversal components.
 func normalizeUploadRelativePath(raw string) (string, bool) {
 	return normalizeUploadPath(strings.ReplaceAll(raw, `\`, "/"))
 }
 
-// normalizeUploadFilename mirrors Path(filename).name for a multipart
-// filename, but intentionally does not trim whitespace: spaces at either end
-// are valid Unix filename bytes and are preserved by the Python endpoint. The
-// multipart package has already applied filepath.Base; calling it again keeps
-// this helper safe for direct callers and for custom multipart parsers.
 func normalizeUploadFilename(raw string) (string, bool) {
 	if raw == "" || strings.IndexByte(raw, 0) >= 0 {
 		return "", false
 	}
 	name := filepath.Base(raw)
-	// filepath.Base("dir/.") is ".", whereas pathlib.Path("dir/.").name
-	// resolves the redundant component and returns "dir". Preserve the useful
-	// basename behavior without ever accepting a final dot component itself.
 	if name == "." && raw != "." {
 		name = filepath.Base(filepath.Clean(raw))
 	}
@@ -509,16 +444,8 @@ func isWindowsAbsoluteUploadPath(path string) bool {
 	return len(path) >= 3 && ((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')) && path[1] == ':' && path[2] == '/'
 }
 
-// uploadRelativeName applies one metadata policy to both local and daemon
-// uploads. An explicit paths entry may contain nested directories; when it is
-// absent, only the multipart filename's basename is accepted, matching the
-// Python endpoint and preventing a client-supplied filename directory from
-// changing the upload root.
 func uploadRelativeName(header *uploadPart, uploadPaths []string, index int) (string, bool) {
 	raw := header.Filename
-	// Match Python's truthiness check. A whitespace-only explicit path is
-	// metadata supplied by the client and must be rejected, not treated as an
-	// omitted paths entry.
 	if index >= 0 && index < len(uploadPaths) && uploadPaths[index] != "" {
 		raw = uploadPaths[index]
 		normalized, ok := normalizeUploadRelativePath(raw)
@@ -542,18 +469,10 @@ func uploadFailureName(header *uploadPart, uploadPaths []string, index int) stri
 
 var uploadFilenameIndexPattern = regexp.MustCompile(`^(.+?)_([0-9]+)$`)
 
-// splitUploadFilename mirrors pathlib.Path.suffixes used by the Python
-// endpoint. In particular, all suffixes are retained ("archive.tar.gz"),
-// while dotfiles such as ".env" have no suffix.
 func splitUploadFilename(name string) (string, string) {
 	return workspace.SplitFilename(name)
 }
 
-// uploadCandidate returns the first free path using the same numbering rule
-// as _deduplicate_filename. The existence callback intentionally uses Lstat
-// so a symlink also occupies a candidate name. Resolver errors are returned
-// immediately rather than being mistaken for occupied names (which would
-// make an unavailable /root namespace spin through all 10,000 candidates).
 func uploadCandidate(name string, exists func(string) (bool, error)) (string, bool, error) {
 	name = filepath.Clean(filepath.FromSlash(name))
 	occupied, err := exists(name)
@@ -588,10 +507,6 @@ func uploadCandidate(name string, exists func(string) (bool, error)) (string, bo
 	return "", false, nil
 }
 
-// uploadTargetPath combines the route directory and a normalized per-file
-// relative path. Both inputs have already passed resolver/metadata validation;
-// keeping this in one helper avoids accidentally dropping nested `paths`
-// components or treating an absolute /root alias as a new filesystem root.
 func uploadTargetPath(directory, relative string) string {
 	if directory == "" || directory == "." {
 		return filepath.ToSlash(filepath.Clean(filepath.FromSlash(relative)))
@@ -609,9 +524,6 @@ func (h *WorkspaceWriteHandlers) createLocalUpload(
 		return h.Resolver.EntryExists(r.Context(), userID, sessionID, candidate)
 	}
 	candidate := baseName
-	// The existence probe is only a naming hint. CreateFileReader performs an
-	// atomic exclusive commit, so retry when another request wins the same
-	// candidate between the probe and commit.
 	for attempt := 0; attempt <= 10_000; attempt++ {
 		selected, found, err := uploadCandidate(candidate, exists)
 		if err != nil {
@@ -625,9 +537,6 @@ func (h *WorkspaceWriteHandlers) createLocalUpload(
 		}
 		err = h.Resolver.CreateFileReader(r.Context(), userID, sessionID, selected, spool)
 		if err == nil {
-			// Tagging is optional metadata. A filesystem without xattrs (or a
-			// transient metadata race) must not turn a committed upload into a
-			// reported failure.
 			_ = h.Resolver.SetFileTagsForUser(r.Context(), userID, sessionID, selected, []string{"用户上传"})
 			return filepath.ToSlash(selected), selected != baseName, nil
 		}
@@ -885,11 +794,6 @@ func (h *WorkspaceWriteHandlers) upload(w http.ResponseWriter, r *http.Request) 
 			failed = append(failed, name)
 			results = append(results, uploadFileResult{Index: i, Error: "write_failed"})
 		} else {
-			// Python reports the normalized path relative to the requested upload
-			// directory for a fresh name. Once de-duplication chooses another
-			// candidate it reports the actual workspace-visible candidate (which
-			// may include the upload directory or /root namespace). Keep both
-			// cases aligned so clients attach the bytes they just uploaded.
 			responsePath := name
 			if deduplicated {
 				responsePath = selected
@@ -931,10 +835,6 @@ func (h *WorkspaceWriteHandlers) uploadToDaemon(w http.ResponseWriter, r *http.R
 			results = append(results, uploadFileResult{Index: i, Error: "read_failed"})
 			continue
 		}
-		// Process one daemon upload at a time. Keeping a single spool and
-		// descriptor live avoids letting a multipart request with many files
-		// exhaust the server's descriptor limit; it also mirrors Python's
-		// per-file daemon upload/error semantics.
 		result, uploadErr := delegate.Upload(r.Context(), path, []DaemonUpload{{
 			Filename:     header.Filename,
 			RelativePath: name,

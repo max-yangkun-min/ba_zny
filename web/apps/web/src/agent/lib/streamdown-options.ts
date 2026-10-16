@@ -1,6 +1,5 @@
 import { defaultRemarkPlugins, type StreamdownProps } from "streamdown"
 
-// Keep the remaining Streamdown surfaces consistent with the shared Markdown parser.
 const remarkPlugins: NonNullable<StreamdownProps["remarkPlugins"]> = [
   ...Object.values(defaultRemarkPlugins),
   function disableStrikethrough() {

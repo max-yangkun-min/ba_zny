@@ -3,10 +3,6 @@ import { projectHistory, type RawHistoryEntry } from "../src/shared/projection/h
 import { workflowEntriesFromSteps } from "../src/shared/projection/workflow"
 import { applyWorkflowEvent, rebuildWorkflowRuns, workflowNameFromArguments } from "../src/session/workflow"
 
-/**
- * 固定流程(workflow:run)解释执行时每步落一条 workflow_step 条目:刷新后时间线从这里
- * 重建,而不是从工具结果里的 [workflow] 行——取消的运行只有一句取消结果,没有这些行。
- */
 const step = (stepId: string, status: string, extra: Record<string, unknown> = {}): RawHistoryEntry => ({
   id: `ws-${stepId}-${status}`,
   kind: "workflow_step",
@@ -64,7 +60,6 @@ describe("workflow_step history", () => {
   it("rebuilds a cancelled run's timeline from steps, not from the tool result text", () => {
     const turns = projectHistory(cancelledRun())
     const call = turns.flatMap((turn) => turn.tool_calls).find((tc) => tc.id === "call_wf")
-    // 投影把工具状态定为终态后,运行按步骤条目重建;有 cancelled 步骤就显示「已取消」
     const finished = turns.map((turn) => ({
       ...turn,
       tool_calls: turn.tool_calls.map((tc) => (tc.id === "call_wf" ? { ...tc, status: "error" as const } : tc)),
@@ -108,7 +103,6 @@ describe("workflow_step history", () => {
 
 describe("workflow_step ordering", () => {
   it("replays the live order from seq / log_seq, not the persistence order", () => {
-    // 落盘顺序:分支里的命令先完成、容器最后;直播顺序:容器 → a → b → a 的输出 → b 的输出
     const persisted = [
       { step_id: "b", desc: "B", step_kind: "step", status: "done", output: "2", seq: 3, log_seq: 4 },
       { step_id: "a", desc: "A", step_kind: "step", status: "done", output: "1", seq: 2, log_seq: 5 },
@@ -118,7 +112,6 @@ describe("workflow_step ordering", () => {
       { kind: "step", stepId: "fan", desc: "并行", stepKind: "parallel", status: "done" },
       { kind: "step", stepId: "a", desc: "A", stepKind: "step", status: "done" },
       { kind: "step", stepId: "b", desc: "B", stepKind: "step", status: "done" },
-      // 输出行带所属步骤:b 先完成,它的输出排在 a 前面,但仍归 b
       { kind: "log", text: "  └ 输出: 2", stepId: "b" },
       { kind: "log", text: "  └ 输出: 1", stepId: "a" },
     ])

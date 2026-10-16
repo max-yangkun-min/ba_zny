@@ -145,16 +145,12 @@ def _background_task_status(payload: dict[str, Any]) -> str:
     return "done"
 
 
-# Five visible updates per second keep text perceptibly streaming while avoiding
-# tiny Socket.IO packets that dominate event-loop scheduling under concurrency.
 _RAW_EVENT_FLUSH_INTERVAL = 0.2
 # Keep raw Socket.IO messages well below common Engine.IO / WebSocket frame
 # limits. Large text tool results are streamed in smaller deltas, and batches
 # are capped independently so several normal events cannot form one huge frame.
 _RAW_SOCKET_PAYLOAD_LIMIT = 512 * 1024
 _TOOL_RESULT_CHUNK_BYTES = 256 * 1024
-# session -> agent-board project 的归属在会话生命周期内基本不变，但存在
-# 会话运行中被挂到项目上的场景，所以缓存带 TTL 而不是永久缓存。
 _AGENT_BOARD_PROJECT_CACHE_TTL_SECONDS = 30.0
 
 
@@ -167,11 +163,6 @@ class _OrderedEmitChain:
         self.tail: asyncio.Task[None] | None = None
 
 
-# A bridge is normally created once per chat run, so keeping the tail on the
-# bridge itself does not serialize a delayed terminal event with the next run's
-# newly-created bridge.  Key the chain by the actual Socket.IO server and
-# session; WeakKeyDictionary lets test/embedded servers be collected without a
-# process-lifetime session leak.
 _ORDERED_EMIT_CHAINS: weakref.WeakKeyDictionary[
     Any, weakref.WeakValueDictionary[str, _OrderedEmitChain]
 ] = weakref.WeakKeyDictionary()
@@ -184,9 +175,6 @@ def _ordered_emit_chain_for(sio: Any, session_id: str) -> _OrderedEmitChain:
             chains = weakref.WeakValueDictionary()
             _ORDERED_EMIT_CHAINS[sio] = chains
     except TypeError:
-        # Socket.IO servers are weak-referenceable in production. Keep a
-        # clear failure for an incompatible test double instead of silently
-        # returning to per-bridge ordering, which would reintroduce the race.
         raise TypeError("Socket.IO server must be weak-referenceable") from None
     return chains.setdefault(session_id, _OrderedEmitChain())
 
@@ -235,8 +223,6 @@ async def broadcast_session_created(
             room=user_room(user_id),
         )
     except Exception:
-        # Session creation is already durable. Realtime notification failure
-        # must not turn the creating request into an error.
         logger.warning(
             "failed to broadcast session creation: user=%s session=%s",
             user_id,
@@ -329,10 +315,6 @@ class SocketBridge(EventHandler):
         self._on_background_completed = on_background_completed
         self._persist_turn_timing = persist_turn_timing
         self.chat_started = False
-        # Which run's `chat:end` we have already forwarded. A plain boolean
-        # latched forever, so when a background completion reused this handler
-        # to start a second run, that run's `chat:end` was dropped and the UI
-        # stayed stuck on "running".
         self._ended_chat_run_id: str | None = None
         self._ended_without_run_id = False
         self.last_chat_end_payload: dict[str, Any] | None = None
@@ -340,15 +322,10 @@ class SocketBridge(EventHandler):
         self._agent_board_tool_call_arguments: dict[str, list[str]] = {}
         self._agent_board_partial_emit_at: dict[str, float] = {}
         self._agent_board_project_cache: dict[str, tuple[float, Any]] = {}
-        # raw event 通道：main room 直接转发原始事件，不走 projection builder
         self._event_buffer: list[dict[str, Any]] = []
         self._pending_raw_events: list[dict[str, Any]] = []
         self._raw_event_flush_handle: asyncio.TimerHandle | None = None
         self._raw_emit_lock = asyncio.Lock()
-        # Every event visible to a session room shares one FIFO chain.  The
-        # chain is looked up lazily because a new SocketBridge is created for
-        # each run; the registry then keeps a delayed terminal ordered with
-        # the next run's newly-created bridge.
         self._ordered_emit_chain = _ordered_emit_chain_for(sio, session_id)
         self._raw_stream_sequence = 0
         self._partial_content_by_loop: dict[str, str] = {}
@@ -393,8 +370,6 @@ class SocketBridge(EventHandler):
         run_id = str(event.payload.get("chat_run_id") or "").strip()
         if run_id:
             return self._ended_chat_run_id == run_id
-        # No run id: fall back to the old single-shot guard rather than
-        # forwarding an unbounded number of terminal events.
         return self._ended_without_run_id
 
     def _mark_chat_ended(self, event: Event) -> None:
@@ -423,13 +398,10 @@ class SocketBridge(EventHandler):
         if event.type == "llm:content:delta":
             observe_stream_delta(session_id, event.payload)
         if event.type == "user:message":
-            # main room: forward as raw event
             self._forward_raw_event(event)
             return
         if event.type == "chat:start":
             self.chat_started = True
-            # A new run reopens the gate: this handler is reused across runs
-            # when a background completion wakes the session.
             self._reset_chat_end_guard()
             self._partial_content_by_loop.clear()
             self._response_done_loops.clear()
@@ -480,16 +452,12 @@ class SocketBridge(EventHandler):
                 if event.session_id
                 else dict(event.payload)
             )
-            # raw subscribers must receive the final event batch before the typed
-            # chat:end that closes their iterator.  The raw flush/terminal task
-            # is added to the same FIFO chain below.
             if event.type != "chat:end":
                 self._schedule_ordered_emit(
                     lambda: self._emit_control_event(event.type, payload),
                     name=f"control:{event.type}",
                 )
 
-        # main room: 转发原始事件，不走 projection builder
         if event.type == "chat:end":
             self._forward_incomplete_content()
         self._forward_raw_event(event)
@@ -515,7 +483,6 @@ class SocketBridge(EventHandler):
             name=f"workspace-watcher-rebind:{session_id}",
         )
 
-    # --- Raw event forwarding (main room) ---
 
     def _track_response_content(self, event: Event) -> None:
         loop_name = str(event.payload.get("loop_name") or "root")
@@ -677,8 +644,6 @@ class SocketBridge(EventHandler):
             return
         for wire in self._to_wire_events(event):
             self._queue_wire_event(wire)
-        # 原始事件统一进入短批次。过去非 delta 事件会立即冲刷，
-        # 高频 tool-call 参数片段因此退化为“一事件一 emit”。
         self._schedule_raw_event_flush()
 
     def _to_wire_events(self, event: Event) -> list[dict[str, Any]]:
@@ -779,11 +744,6 @@ class SocketBridge(EventHandler):
                 payload["entry"] = safe_entry
             return {"type": event.type, "payload": payload}
         if event.type == "llm:content:delta":
-            # Keep the BA-side observation clock beside the exact text delivered
-            # to SDK consumers.  Durations (rather than absolute timestamps) are
-            # compared, so the load-test container does not need a synchronized
-            # monotonic clock.  A private field avoids presenting this as product
-            # data while still making per-chat stream fidelity measurable.
             payload = dict(event.payload)
             payload["_ba_observed_monotonic_ns"] = time.monotonic_ns()
             return {"type": event.type, "payload": payload}
@@ -849,8 +809,6 @@ class SocketBridge(EventHandler):
                     payload,
                     room=shared_viewer_room(self.session_id),
                 )
-            # Status subscribers do not consume turn projections. Deliver only
-            # task endings, without forwarding token/tool streams or replay.
             if event_type in {"agent:end", "bg:tasks_completed"} and not (
                 event_type == "agent:end" and payload.get("run_status") in {"paused", "cancelled", "interrupted"}
             ):
@@ -895,8 +853,6 @@ class SocketBridge(EventHandler):
         previous = chain.tail
 
         async def run() -> None:
-            # Keep the registry entry alive until this operation completes,
-            # even if the run's bridge is removed from the active map first.
             _ = chain
             if previous is not None:
                 try:
@@ -904,8 +860,6 @@ class SocketBridge(EventHandler):
                 except asyncio.CancelledError:
                     raise
                 except Exception:
-                    # The previous operation already logged its own failure;
-                    # preserve FIFO progress for this operation.
                     pass
             try:
                 await operation()
@@ -920,10 +874,6 @@ class SocketBridge(EventHandler):
         def clear_tail(done: asyncio.Task[None]) -> None:
             if chain.tail is done:
                 chain.tail = None
-                # Keep the chain in the weak registry while this bridge is
-                # still alive: a late event from the old run must share it
-                # with a newly-created bridge. Once all bridges release it,
-                # WeakValueDictionary removes the session entry.
 
         task.add_done_callback(clear_tail)
         return task
@@ -940,7 +890,6 @@ class SocketBridge(EventHandler):
         """
         if not events:
             return []
-        # Reserve the timestamp bytes in the frame limit before serialization.
         server_time = datetime.now(timezone.utc).isoformat()
         envelope = len(
             json.dumps(
@@ -952,9 +901,7 @@ class SocketBridge(EventHandler):
         used = envelope
         for event in events:
             size = len(json.dumps(event, separators=(",", ":")).encode("utf-8"))
-            # 批次里每多一个事件，JSON 数组就多一个分隔逗号
             extra = size + (1 if batch else 0)
-            # batch 为空时无条件收下：单个事件本身超限也必须独占一帧，不能被丢弃
             if batch and used + extra > _RAW_SOCKET_PAYLOAD_LIMIT:
                 frames.append(({"session_id": self.session_id, "events": batch, "server_time": server_time}, used))
                 batch = [event]
@@ -1078,9 +1025,6 @@ class SocketBridge(EventHandler):
                     except asyncio.CancelledError:
                         raise
                     except Exception:
-                        # The scheduling helper is best-effort. If the marker
-                        # could not be persisted, still deliver the terminal
-                        # event; startup reconciliation will retry it.
                         logger.debug(
                             "search index invalidation did not complete before chat:end",
                             exc_info=True,
@@ -1120,9 +1064,6 @@ class SocketBridge(EventHandler):
         self, sid: str, room: str, *, stream_tokens: bool = True
     ) -> bool:
         """Replay the active turn before atomically joining its live room."""
-        # Let a flush task that was already scheduled enter the lock first. Any
-        # events still pending once we own the lock are covered by the replay
-        # snapshot and must not be broadcast again after this socket joins.
         await asyncio.sleep(0)
         tail = self._ordered_emit_tail
         if tail is not None:
@@ -1131,8 +1072,6 @@ class SocketBridge(EventHandler):
             except asyncio.CancelledError:
                 raise
             except Exception:
-                # Ordered tasks log failures and continue the chain; replay
-                # should still be allowed to join the live room.
                 pass
         async with self._raw_emit_lock:
             if not await self.sio.is_connected(sid, "/"):
@@ -1157,8 +1096,6 @@ class SocketBridge(EventHandler):
             ]
             if room == shared_viewer_room(self.session_id):
                 replay_events = self._viewer_safe_events(replay_events)
-            # A long active run can contain many token events. Preparing its
-            # replay must not monopolize the worker's event loop.
             frames = await asyncio.to_thread(self._raw_event_frames, replay_events)
             for event_payload, _ in frames:
                 if not await self.sio.is_connected(sid, "/"):
@@ -1279,9 +1216,6 @@ class SocketBridge(EventHandler):
             return []
         self._agent_board_file_op_offsets[key] = len(content)
         payload["content_preview"] = content[previous_len:]
-        # 偏移为 0 时这一片就是完整内容，语义是"替换"而不是"追加"，与 is_final 那条
-        # 路径保持一致。断流重试清空偏移后，前端可能还留着上一次尝试的同 key 预览，
-        # 只有替换语义才能盖掉它；固定发 True 会让两次内容拼在一起。
         payload["content_delta"] = previous_len > 0
         payload["is_final"] = False
         return [payload]
@@ -1377,8 +1311,6 @@ def _event_with_tool_arguments(event: Event, arguments: str) -> Event:
 
 
 def _tool_call_delta_key(payload: dict[str, Any], session_id: str) -> str:
-    # 注意 index=0 是最常见的第一个 tool call，不能用 `or ""` 把它折叠成空串，
-    # 否则与 response:done 清理时的 f"{session_id}:{index}" 键对不上，累积器泄漏。
     index = payload.get("index")
     return f"{session_id}:{'' if index is None else index}"
 

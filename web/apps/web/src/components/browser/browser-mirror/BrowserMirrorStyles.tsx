@@ -1,4 +1,3 @@
-// 镜像面板专用的全局样式：点击涟漪、工具栏按钮 hover、接管悬浮球。原样随面板一起渲染。
 export function BrowserMirrorStyles() {
   return (
     <style>{`

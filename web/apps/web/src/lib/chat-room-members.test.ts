@@ -42,7 +42,6 @@ describe("canRemoveMember", () => {
   })
 
   it("房主的智能体照样能被移除", () => {
-    // 限制只针对房主本人那一行，不是他名下的一切。
     expect(canRemoveMember(agent(OWNER), OWNER, OWNER)).toBe(true)
   })
 
@@ -65,7 +64,6 @@ describe("memberSubtitle", () => {
   })
 
   it("智能体没改名时仍然显示原名", () => {
-    // 恒定显示：不写原名的话，看名单的人分不清是"没改过"还是"这行漏渲染了"。
     expect(
       memberSubtitle({
         kind: "agent",
@@ -99,7 +97,6 @@ describe("memberSubtitle", () => {
   })
 
   it("原名缺失时退回群内名，不留空", () => {
-    // 老数据没有 source_name；留空会让那一行看起来缺了半截。
     expect(
       memberSubtitle({
         kind: "agent",

@@ -1,10 +1,6 @@
 import { apiFetchResponse } from "@/agent"
 import { AGENT_BOARD_API } from "@/components/agent-board/api/base"
 
-/**
- * 软件工厂项目的列表数据层，软件工厂首页（AppDevPage）与导航「项目」页共用。
- * 解析、slug 推导这类判定逻辑只允许存在这一份；样式和排版各页自理。
- */
 export interface FactoryProject {
   id: number
   name: string
@@ -70,13 +66,11 @@ export function formatProjectTime(iso: string): string {
   return new Date(time).toLocaleDateString("zh-CN")
 }
 
-/** slug 不是后端字段，由工作区路径末段推导。 */
 export function projectSlug(project: Pick<FactoryProject, "id" | "workspace_path">): string {
   const folder = project.workspace_path.split("/").filter(Boolean).at(-1)
   return folder || `project-${project.id}`
 }
 
-/** 搜索匹配用的文本。工厂首页与项目页共用，匹配范围只在这里改。 */
 export function projectSearchText(
   project: Pick<FactoryProject, "id" | "name" | "description" | "workspace_path">,
 ): string {

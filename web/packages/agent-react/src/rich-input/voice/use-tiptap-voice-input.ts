@@ -68,9 +68,6 @@ export function useTiptapVoiceInput(
   const { editorRef, workletUrl, onError } = options
   const useVoiceInput = options.useVoiceInput ?? useNoVoiceInput
   const partialRangeRef = useRef<{ from: number; to: number } | null>(null)
-  // 最近一次 partial 的字符数：豆包 result_type=single 模式下每段话 VAD 结束后
-  // 累积器会归零，下一段 partial 从空开始增长。只要新 partial 比上一次短，就
-  // 说明跨过了句子边界：把之前的内容冻结在原位，为新句子开新 range。
   const lastPartialLenRef = useRef(0)
 
   const handlePartial = useEffectEvent((text: string) => {
@@ -127,14 +124,12 @@ export function useTiptapVoiceInput(
 
   const isRecording = voice.status === "recording"
 
-  // 录音中锁定编辑器
   useEffect(() => {
     const ed = editorRef.current
     if (!ed) return
     ed.setEditable(!isRecording)
   }, [isRecording, editorRef])
 
-  // 回到 idle/error 时清掉 range 游标
   useEffect(() => {
     if (voice.status === "idle" || voice.status === "error") {
       partialRangeRef.current = null

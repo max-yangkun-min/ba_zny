@@ -1,4 +1,3 @@
-// history_guard probes the production sidecar lock from another process.
 package main
 
 import (

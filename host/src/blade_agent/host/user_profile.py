@@ -47,8 +47,6 @@ def _serialize_profile_value(value: Any) -> str | None:
             return None
     else:
         return None
-    # JSON quoting keeps every value on one physical prompt line. Escaping the
-    # markup delimiters prevents profile text from closing the fixed data block.
     serialized = json.dumps(normalized, ensure_ascii=False)
     serialized = "".join(
         json.dumps(char, ensure_ascii=True)[1:-1]
@@ -153,14 +151,9 @@ class UserProfileProvider:
             try:
                 rendered = render_user_profile(self._reader(user_id))
             except Exception:
-                # Do not include the profile object or database exception parameters.
                 logger.warning("user profile read failed for user %s", user_id)
                 rendered = ""
             with self._lock:
-                # A save/clear may invalidate while the database read is in flight.
-                # Retry once against the new generation instead of returning the
-                # stale value. Repeated invalidation fails open after the bounded
-                # retry, so an old profile is never sent to the model.
                 if self._generations.get(user_id, 0) == generation:
                     if self._ttl_seconds > 0:
                         self._cache[user_id] = (

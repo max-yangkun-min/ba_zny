@@ -19,7 +19,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-# One card's model context is a small note, not a document upload.
 MAX_CONTEXT_BYTES = 64 * 1024
 MAX_SOURCES = 64
 _SOURCE_ID = re.compile(r"[0-9a-f]{32}")
@@ -166,9 +165,6 @@ class MCPAppContextStore:
         encoded = content.encode("utf-8")
         if len(encoded) > MAX_CONTEXT_BYTES:
             raise MCPAppContextError("应用上下文内容过大")
-        # The archived card is the only authority for which plugin/server this
-        # source_id belongs to. A missing/foreign card is a client error, never
-        # a server failure.
         try:
             card = self._card(session_id, source_id)
         except MCPAppContextError:

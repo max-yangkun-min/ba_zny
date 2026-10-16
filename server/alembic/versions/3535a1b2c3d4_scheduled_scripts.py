@@ -11,7 +11,6 @@ depends_on = None
 
 def upgrade() -> None:
     inspector = sa.inspect(op.get_bind())
-    # Current SQLite bootstrap no longer creates the retired schedule tables.
     if not {"scheduled_tasks", "scheduled_task_runs"} & set(inspector.get_table_names()):
         return
     task_columns = {column["name"] for column in inspector.get_columns("scheduled_tasks")}
@@ -25,7 +24,6 @@ def upgrade() -> None:
     ):
         if column.name not in task_columns:
             op.add_column("scheduled_tasks", column)
-    # Alembic owns this one-time shared write. Only retire rows that still run.
     op.execute(sa.text("UPDATE scheduled_tasks SET enabled=false,next_run_at=NULL WHERE enabled=true AND script IS NULL"))
     for column in (
         sa.Column("script_output", sa.Text(), nullable=False, server_default=""),
@@ -50,7 +48,6 @@ def upgrade() -> None:
           AND NOT EXISTS (SELECT 1 FROM scheduled_task_sessions st WHERE st.session_id=r.session_id)
         GROUP BY r.session_id,r.task_id
     """))
-
 
 
 def downgrade() -> None:

@@ -207,7 +207,6 @@ async def resolve_member_ids(
             ),
         )
     if not roster.org_id:
-        # 调用者未归属组织：没有组织边界就没有"可以邀请谁"的依据。
         return []
 
     user_db = get_user_db()
@@ -216,7 +215,6 @@ async def resolve_member_ids(
             user_db, roster, caller_id=actor_id, deadline=deadline, cancelled=cancelled,
         ),
     )
-    # 候选人可能是花名册 id，也可能是界面早先拿到的本地 id，两种都认。
     allowed = set(local_by_roster_id.values())
     result: list[str] = []
     for uid in dict.fromkeys(candidate_ids):
@@ -233,9 +231,6 @@ def _ensure_user_sandbox_ports(session_id: str, workspace: Path) -> None:
     session = get_engine().session_manager.index.get(session_id)
     if session is not None:
         get_sandbox_port_pool().ensure_user_block(session.user_id)
-
-
-# ── helpers ─────────────────────────────────────────────────────────────────
 
 
 def _resolve_user_home(user_id: str) -> Path:
@@ -435,13 +430,11 @@ async def _run_git(
         await proc.communicate()
         raise HTTPException(504, "Git 操作超时") from exc
 
-    # Porcelain status uses a leading space to represent an unchanged index.
-    # Preserve leading whitespace and remove only line endings.
     stdout = stdout_bytes.decode(errors="replace").rstrip("\r\n")
     stderr = stderr_bytes.decode(errors="replace").strip()
     if check and proc.returncode != 0:
         raise HTTPException(400, stderr or stdout or f"Git 命令失败: {proc.returncode}")
-    assert proc.returncode is not None  # always set after communicate()
+    assert proc.returncode is not None
     return proc.returncode, stdout, stderr
 
 
@@ -457,12 +450,6 @@ async def _is_git_worktree(project_root: Path) -> bool:
     return code == 0 and output.strip() == "true"
 
 
-# 变更列表一次最多返回多少条。工作区里有没进 `.gitignore` 的 node_modules 或
-# 构建产物时，`status --untracked-files=all` 会展开成几十万条记录。代价不在 git
-# 本身，而在同步序列化：实测 24 万条要 1.30s 的 jsonable_encoder + json.dumps，
-# body 54MB。这段是跑在事件循环线程上的，三个项目各轮询 1/s 就足以让循环饱和，
-# 于是别的接口也跟着 hang。变更面板是个不做虚拟化的普通列表，本来也渲染不了这
-# 个量级，所以在服务端就截断，只把总数带回去让前端如实显示。
 STATUS_CHANGES_LIMIT = 500
 
 
@@ -529,13 +516,8 @@ def _parse_porcelain_status(
     return changes, total
 
 
-# ── directory browsing ──────────────────────────────────────────────────────
-
-
 def _join_runtime_path(runtime: ProjectRuntime, parent: str, child: str) -> str:
     return str(PurePosixPath(parent) / child)
-
-
 
 
 @router.get("/ls/{workspace_path:path}")
@@ -590,9 +572,6 @@ async def check_path(
         "exists": resolved.exists(),
         "is_dir": resolved.is_dir() if resolved.exists() else False,
     }
-
-
-# ── project CRUD ────────────────────────────────────────────────────────────
 
 
 class CreateProjectRequest(BaseModel):
@@ -669,7 +648,6 @@ async def list_assignable_users(
     user_id = auth_user.user_id
 
     if auth.config.oauth.mock:
-        # Both reconciliation and local reads stay off the event loop.
         def mock_members(deadline: float, cancelled: threading.Event):
             sync_mock_org_ids(user_db, auth, deadline=deadline, cancelled=cancelled)
             check_org_work(deadline, cancelled)
@@ -679,18 +657,13 @@ async def list_assignable_users(
             return same_org_users(user_db, my_org) if my_org.strip() else []
         return await run_org_work(user_db, mock_members)
 
-    # 真实：用调用者令牌查 bo「我同组织的人」，顺手把 org 落库。
     roster = await fetch_bo_roster(auth, auth_user.token)
     if roster is not None and roster.org_id:
-        # 补建本地身份，否则这里列得出来的人，加成员时会因为本地无行报「用户不存在」。
         local_by_roster_id = await run_org_work(
             user_db, lambda deadline, cancelled: provision_roster_users(
                 user_db, roster, caller_id=user_id, deadline=deadline, cancelled=cancelled,
             ),
         )
-        # 暴露**本地 id**：成员接口存的、比较的都是本地 id。花名册 id 通常与之相等，
-        # 但这个 casdoor sub 若早已绑定到别的本地 id，返回花名册 id 会让界面选得中、
-        # 加不进。补建失败的人直接不列——列出来也加不进去。
         return [
             {
                 "id": local_by_roster_id[m.id],
@@ -701,7 +674,6 @@ async def list_assignable_users(
             for m in roster.items
             if m.id in local_by_roster_id
         ]
-    # 取不到 bo 组织时同样返回空，不回落成全量。
     return []
 
 
@@ -729,7 +701,7 @@ def _member_view(member, user_db) -> dict[str, object]:  # noqa: ANN001
 
 @router.get("/projects/{project_id}/members")
 def list_members(project_id: int, user_id: str = Depends(get_current_user_id)):
-    _get_project_or_404(project_id, user_id)  # member read gate
+    _get_project_or_404(project_id, user_id)
     store = get_agent_board_store()
     user_db = get_user_db()
     return [_member_view(m, user_db) for m in store.list_members(project_id)]
@@ -744,15 +716,10 @@ async def add_member(
     user_id = auth_user.user_id
     project = await asyncio.to_thread(
         _get_project_or_404, project_id, user_id
-    )  # any member may add (全员平权)
+    )
     if project.owner_session_id:
-        # 对话的任务容器不是共享项目，它借的是这个对话自己的工作区。放人进来等于
-        # 把一段私人对话的工作区暴露给别人——成员位是跨用户隔离的门禁，不能从这
-        # 里绕过去。要协作就正经建项目。
         raise HTTPException(400, "对话的任务看板不能添加成员")
     user_db = get_user_db()
-    # 解析按花名册来，顺带把没登录过的同事补建成本地用户，所以这个入口不依赖
-    # 前端先调过 assignable-users。解析结果是本地 id——请求里给的可能是花名册 id。
     resolved = await resolve_member_ids([req.user_id], auth_user)
 
     def write_add_member():
@@ -822,7 +789,6 @@ def _ensure_session_board_project(session_id: str, user_id: str) -> AgentBoardPr
         raise HTTPException(404, "会话不存在")
 
     store = get_agent_board_store()
-    # 成员感知：会话所属项目，只要请求者是项目成员即可（不限创建者）
     project = store.get_by_session(session_id)
     if project is not None and store.is_member(project.id, user_id):
         return project
@@ -883,19 +849,13 @@ async def get_session_task_container(
     if probe:
         return asdict(existing) if existing is not None and not blocked else None
     if existing is None and not create:
-        # 界面用的只读探测：看板页签只该出现在真的派过任务的对话上，不能因为谁
-        # 打开了一次右侧面板就给每个对话建一条容器。
         raise HTTPException(404, "当前对话还没有任务看板")
     if existing is None and (session.solution_id or "").strip() == APP_DEV_SOLUTION_ID:
-        # 软件工厂的对话必须先有真正的项目（工作区保存、Git、发布都挂在项目上）。
-        # 给它建一个私有容器会绕过那条流程，所以这里维持原来的 404。
         raise HTTPException(404, "当前会话尚未创建项目")
 
     runtime = await session_runtime(session_id, user_id)
     workspace_path = engine.session_manager.workspace_display_path(session_id)
     _reject_platform_state_workspace(runtime, workspace_path)
-    # 建好之后每次也要对一遍：对话可以自己换工作目录（cd），容器必须跟着走，
-    # 否则之后派的任务会悄悄跑在换目录之前的那个文件夹里。
     container = await asyncio.to_thread(
         lambda: store.get_or_create_session_container(
             session_id,
@@ -1046,9 +1006,6 @@ async def create_project(
                 rollback_project_directory(resolved, created=created_project_dir)
             raise
 
-    # A cancelled request must wait for the worker before deleting its result.
-    # The worker owns local writes and their compensation; it cannot be stopped
-    # by cancelling the asyncio waiter.
     persistence = asyncio.create_task(asyncio.to_thread(persist_project))
     try:
         try:
@@ -1057,7 +1014,7 @@ async def create_project(
             try:
                 project, _, _ = await persistence
             except Exception:
-                pass  # The worker already compensated its failed writes.
+                pass
             else:
                 await asyncio.to_thread(store.delete_for_user, project.id, user_id)
                 if resolved is not None:
@@ -1077,7 +1034,6 @@ async def create_project(
         raise
     try:
 
-        # 模板/zip 是显式导入，直接解压到 Project.workspace_path。
         initialization_session_id = await _start_project_bootstrap(
             project,
             user_id,
@@ -1518,9 +1474,6 @@ async def delete_project(project_id: int, user_id: str = Depends(get_current_use
     return await asyncio.to_thread(finish_delete_project)
 
 
-# ── project sessions ────────────────────────────────────────────────────────
-
-
 @router.get("/drafts")
 def list_factory_drafts(user_id: str = Depends(get_current_user_id)):
     engine = get_engine()
@@ -1541,9 +1494,6 @@ def list_factory_drafts(user_id: str = Depends(get_current_user_id)):
         }
         for session in sessions
         if not session.is_headless
-        # 只要会话挂在任意项目下就不是草稿。多人协作里成员会在别人拥有的项目里
-        # 开会话，这里必须用 get_by_session（不限 owner），否则成员自己的项目会话
-        # 会被误判成草稿、同时出现在项目列表和草稿区。
         and store.get_by_session(session.id) is None
     ]
 
@@ -1560,10 +1510,6 @@ class RegisterSessionRequest(BaseModel):
 async def list_project_sessions(
     project_id: int, user_id: str = Depends(get_current_user_id)
 ):
-    # 整段搬进线程：成员校验、会话列表、每条会话的运行态查询和 owner 名字全是
-    # 同步查库，留在事件循环上会把该 worker 的并发度压成 1——实测生产上串行
-    # 47ms 的请求，6 个并发（侧栏按项目数扇出就是这个形态）各自涨到 300ms+，
-    # 期间该 worker 的其他请求、WebSocket 推送和 agent 调度一起停摆。
     return await asyncio.to_thread(_collect_project_sessions, project_id, user_id)
 
 
@@ -1578,8 +1524,6 @@ def _collect_project_sessions(project_id: int, user_id: str) -> list[dict]:
         session.session_id: engine.session_manager.index.get(session.session_id)
         for session in sessions
     }
-    # owner 名字一次查完，和同文件的 list_projects 保持同一种写法。逐个
-    # get_by_id 在多人协作项目里是 N+1，而 get_by_ids 本来就有。
     owners_by_id = user_db.get_by_ids(
         {
             linked.user_id
@@ -1601,14 +1545,9 @@ def _collect_project_sessions(project_id: int, user_id: str) -> list[dict]:
                     session.session_id
                 )
             except Exception:
-                # A malformed task/workspace binding must not hide every
-                # conversation in the project list.
                 workspace_path = project.workspace_path
         else:
             workspace_path = None
-        # Project conversations run in the project's shared workspace.  Keep
-        # the effective session path in the list response so clients that build
-        # file references do not fall back to the standalone session directory.
         data["workspace_path"] = workspace_path
         data["workspace_mode"] = (
             "git_worktree"
@@ -1619,10 +1558,6 @@ def _collect_project_sessions(project_id: int, user_id: str) -> list[dict]:
             else "shared_workspace"
         )
         data["is_headless"] = bool(linked_session.is_headless) if linked_session else False
-        # board_task_id / board_task_origin_session_id 直接来自会话链接行，是建会话
-        # 那一刻记下来的。侧栏靠 origin 把看板对话挂到发起它的那次对话下面，而这个
-        # 关系不能从任务反查：任务上的 session_id 会被返工和接管覆盖成最新一次，
-        # origin_session_id 会在改派给人时被清空，两者都会让历史会话掉出这棵树。
         owner_id = linked_session.user_id if linked_session else None
         data["owner_user_id"] = owner_id
         owner = owners_by_id.get(owner_id) if owner_id is not None else None
@@ -1751,13 +1686,10 @@ async def remove_project_session(
         lambda: not store.remove_session(project_id, session_id)
     ):
         raise HTTPException(404, "会话不存在")
-    # 删除对话本身，项目文件夹里的文件保持不变。
     try:
         await engine.delete_session_async(session_id)
     except Exception as exc:
         logger.exception("failed to delete project conversation: %s", session_id)
-        # 会话没删掉就把它放回项目里，否则它会变成一个指向已删工作区、
-        # 在产品里既打不开也重试不了的孤儿草稿。
         with suppress(Exception):
             await asyncio.to_thread(
                 store.add_session,
@@ -1776,9 +1708,6 @@ async def remove_project_session(
             engine.rebind_session_workspace(session_id)
         raise HTTPException(500, "删除对话失败") from exc
     return {"ok": True}
-
-
-# ── board task execution ──────────────────────────────────────────────────
 
 
 async def _proxy_to_session_owner(request: Request, session_id: str):
@@ -1844,9 +1773,6 @@ def _agent_config_solution(
     if solution_id and not biz_role_id:
         biz_role_id = assignee_name or APP_DEV_DEFAULT_ROLE_ID
     return solution_id, biz_role_id
-
-
-# ── board tasks ────────────────────────────────────────────────────────────
 
 
 @router.get("/projects/{project_id}/board-tasks/{task_id}/events")
@@ -2191,9 +2117,6 @@ async def _ensure_board_task_skill_credentials(
     except SolutionNotFound:
         if "/" not in solution_id:
             return
-        # 与创建会话使用同一解析入口，远端 Solution 不进入全局注册表。
-        # 任务以项目 owner 的身份执行，按 owner 判可见：看不到的方案在这里就拒，
-        # 不能等到后台建会话时才失败。
         owner_bearer = auth.token if auth.user_id == project.user_id else None
         viewer_token = await get_registry_pat_for_user_async(
             project.user_id, bearer_token=owner_bearer
@@ -2240,7 +2163,7 @@ async def start_board_task(
     session pointer alone drives the session↔task link.
     """
     user_id = auth_user.user_id
-    project = await asyncio.to_thread(_get_project_or_404, project_id, user_id)  # member gate only
+    project = await asyncio.to_thread(_get_project_or_404, project_id, user_id)
     store = get_agent_board_store()
     task = await asyncio.to_thread(store.get_task, task_id, project_id)
     if not task:
@@ -2269,8 +2192,6 @@ async def start_board_task(
     try:
         session_id = await asyncio.to_thread(
             engine.create_session,
-            # 人认领的会话默认标题直接用任务标题（不加"看板任务 -"前缀）；
-            # 侧栏已有 #任务id 的 label 标识它来自看板。
             intent=task.title,
             user_id=user_id,
             solution_id=solution_id,
@@ -2414,7 +2335,6 @@ async def create_board_task(
     try:
         task = await asyncio.shield(persistence)
     except asyncio.CancelledError:
-        # Finish the committed write and schedule its run on this loop.
         task = await asyncio.shield(persistence)
     if task.assignee_type == "agent":
         try:
@@ -2677,7 +2597,6 @@ async def update_board_task(
     try:
         task = await asyncio.shield(persistence)
     except asyncio.CancelledError:
-        # Finish the committed write and schedule its run on this loop.
         task = await asyncio.shield(persistence)
     if not task:
         raise HTTPException(404, "任务不存在")
@@ -2687,8 +2606,6 @@ async def update_board_task(
         except RuntimeError as exc:
             raise HTTPException(409, str(exc)) from exc
     await emit_board_task_changed(project_id, task, "updated")
-    # 人工/CLI 把任务状态更新到 review/done 时，通知来源对话（主对话）——
-    # 补齐智能体 headless 完成才通知的空白，让人认领的任务完成也能回传。
     if (
         task.status in (AgentBoardTaskStatus.REVIEW, AgentBoardTaskStatus.DONE)
         and current_task.status != task.status
@@ -2698,9 +2615,6 @@ async def update_board_task(
             name=f"board-notify:{task.id}",
         )
     return _task_payload(task)
-
-
-# ── agent configs ──────────────────────────────────────────────────────────
 
 
 class CreateAgentConfigRequest(BaseModel):
@@ -2809,9 +2723,6 @@ async def list_project_published_apps(
         return {"items": []}
     items = await service.list_apps(user_id=user_id, session_ids=session_ids)
     return {"items": items}
-
-
-# ── Project Export / Import ────────────────────────────────────────────────
 
 
 @router.get("/projects/{project_id}/workspace-dirs")

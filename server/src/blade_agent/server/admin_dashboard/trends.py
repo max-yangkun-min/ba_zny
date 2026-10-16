@@ -52,7 +52,6 @@ def _bucket_expression(column: Any, bucket: str, dialect: str = "sqlite") -> Any
         return sa.func.date(local)
     if bucket == "month":
         return sa.func.strftime("%Y-%m", local)
-    # Monday of the local week avoids the `%Y-W00` cross-year split.
     weekday = sa.cast(sa.func.strftime("%w", local), sa.Integer)
     monday_offset = (weekday + 6) % 7
     return sa.func.date(local, "-" + sa.cast(monday_offset, sa.Text) + " days")
@@ -155,9 +154,6 @@ def _unit(metric: str) -> str:
 
 def collect_trends(sessionmaker: Any, range_name: str, bucket: str, metrics: list[str], now: datetime | None = None) -> dict[str, Any]:
     now = now or datetime.now(timezone.utc)
-    # 范围按北京时间整日对齐。预聚合是日粒度的：若用「now 减去 N 天」那个瞬时点当起点，
-    # 首桶只能算到半天，而会话指标按瞬时点过滤、LLM 指标按整日读，同一张图上两条曲线覆盖的
-    # 区间还不一样。对齐到首日 00:00 (+08:00) 后，所有序列覆盖同一段区间，首桶也是一个完整自然日。
     start_day = rollup.today_local(now) - timedelta(days=RANGES[range_name])
     start = datetime.combine(start_day, datetime.min.time(), tzinfo=LOCAL_TZ)
     start_iso, end_iso = _iso(start), _iso(now)

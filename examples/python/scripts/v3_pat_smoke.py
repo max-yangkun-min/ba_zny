@@ -84,7 +84,6 @@ async def main() -> None:
                     status = event.status or "ok"
             print(f"[5] 对话 check 完成 status={status}")
         except Exception as exc:  # noqa: BLE001
-            # chat 通道（含 socket.io 鉴权）已建立；这里的失败是下游 LLM 不可用。
             status = f"LLM 不可用: {exc}"
             print(f"[5] 对话 check：鉴权与会话通道 OK，但下游 LLM 调用失败 -> {exc}")
 

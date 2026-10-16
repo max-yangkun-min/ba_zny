@@ -49,7 +49,6 @@ def test_body_lands_in_a_file_and_never_in_the_row(store, tmp_path):
 
     row = _row(store, "p1")
     assert row is not None
-    # 正文不进库——它每轮重写全量消息历史，是把主库 WAL 顶爆的那部分。
     assert row[0] is None
     assert (row[1], row[2]) == (3, 2)
 
@@ -68,7 +67,6 @@ def test_body_files_sit_outside_every_session_directory(store, tmp_path):
 
 def test_list_reads_counts_from_columns_without_touching_bodies(store, tmp_path):
     store._apply("completed", (_record("s1", "p1", 4, 1), None, 5, None))
-    # 删掉正文文件：列表仍要给出正确计数，证明它没有回头读正文。
     (tmp_path / ".payloads" / "s1" / "p1.json").unlink()
 
     listed = store.list_payloads("s1")
@@ -143,7 +141,6 @@ def test_path_segments_that_could_escape_the_root_are_rejected(tmp_path):
 
 
 def test_writes_are_atomic_and_leave_no_temporary_files(store, tmp_path):
-    # 每个 loop 各一行，三份正文并存；同一个 loop 的话唯一约束只留最后一份。
     for index in range(3):
         record = _record("s1", f"p{index}", 1, 0)
         store._apply(

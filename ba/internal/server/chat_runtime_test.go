@@ -277,8 +277,6 @@ func TestGoRawSendAdmissionFailureReportsItsRequestWithoutPythonObserver(t *test
 	}
 }
 
-// Hold only run publication; Stop commands must still reach Redis while a
-// retried answer uses its original persisted identity.
 type answerResumeSubmissionGate struct {
 	answerDeliveryFailure
 	started chan struct{}

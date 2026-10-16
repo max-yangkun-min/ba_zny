@@ -12,24 +12,22 @@ let viewportMetrics = {
   visual_viewport_height: 937,
 };
 
-// observe.js 间接 import cdp.js（顶层注册 chrome.debugger.onDetach），需先注入 chrome mock。
 globalThis.chrome = {
   debugger: {
     onDetach: { addListener() {} },
     attach: async () => {},
     detach: async () => {},
     sendCommand: async (_t, method) => {
-      if (method === "Page.captureScreenshot") return { data: "ZmFrZQ==" }; // "fake"
+      if (method === "Page.captureScreenshot") return { data: "ZmFrZQ==" };
       return {};
     },
   },
   scripting: {
-    executeScript: async () => [{ result: viewportMetrics }], // getViewportMetrics
+    executeScript: async () => [{ result: viewportMetrics }],
   },
-  tabs: { sendMessage: async () => {} }, // indicators
+  tabs: { sendMessage: async () => {} },
 };
 
-// 物理截图位图 = viewport × dpr = 2822 × 1874。
 globalThis.createImageBitmap = async (blob) => {
   assert.equal(blob.type, "image/png");
   return { width: 2822, height: 1874, close() {} };
@@ -68,17 +66,13 @@ const check = async (name, fn) => {
 
 await check("viewport 超 1280：响应带 displayed 尺寸且最长边 ≤ 1280", async () => {
   const r = await executeScreenshot(1, {});
-  // displayed = computeDisplayedSize(1411, 937) = 1280 × 850
   assert.equal(r.displayed_width, 1280);
   assert.equal(r.displayed_height, 850);
   assert.ok(Math.max(r.displayed_width, r.displayed_height) <= 1280);
-  // 坐标空间字段不变（契约稳定）
   assert.equal(r.coordinate_space, "viewport_css_pixel");
   assert.equal(r.viewport_width, 1411);
   assert.equal(r.viewport_height, 937);
-  // 物理尺寸仍保留（screenshot_* = viewport × dpr）
   assert.equal(r.screenshot_width, 2822);
-  // 实际重采样到 displayed 尺寸（消除第二段未知缩放）
   assert.deepEqual(capturedDrawSize, { w: 1280, h: 850 });
 });
 

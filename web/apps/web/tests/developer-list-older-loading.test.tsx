@@ -3,9 +3,6 @@ import { describe, expect, it } from "vitest"
 import { DeveloperMessageList } from "../src/agent/components/chat/DeveloperMessageList"
 
 describe("开发者视图的往前翻页反馈", () => {
-  // `loadOlderHistory` 只把 store 里的标志置位，本身不触发任何渲染。顶部没有
-  // 反馈时用户看到的是"滚到顶了但列表不动"，像是卡住。store 里
-  // `historyLoadingOlder` 一直在维护，前端却一处都没消费。
   const base = {
     sessionId: "s1",
     turns: [],

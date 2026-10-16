@@ -192,8 +192,6 @@ func (c *chatRuntime) send(ctx context.Context, id socketiogateway.Identity, sid
 		}
 		return nil, err
 	}
-	// Pending child questions use the same R2 writer and answer admission receipt
-	// as REST/headless callers; no Python conversation cache owns this decision.
 	history, err := c.history(ctx, sid)
 	if err != nil {
 		return nil, err
@@ -222,9 +220,6 @@ func (c *chatRuntime) send(ctx context.Context, id socketiogateway.Identity, sid
 		if err != nil {
 			return nil, err
 		}
-		// The answer ledger owns this ID, including retries after an uncertain
-		// Redis delivery. Track it in the preparation itself so stop and cleanup
-		// cannot keep using the throwaway ID generated for this attempt.
 		rid = answer.RunID
 		c.mu.Lock()
 		pending.run, pending.sending = rid, true
@@ -263,8 +258,6 @@ func queueableChatInput(payload map[string]json.RawMessage) (string, bool) {
 	if json.Unmarshal(payload["message"], &message) != nil || strings.TrimSpace(message) == "" {
 		return "", false
 	}
-	// Busy sends cannot bypass the same shared option contract used by
-	// PreparedSend. Unsupported rich fields below remain ineligible for queueing.
 	options := map[string]json.RawMessage{}
 	for _, key := range []string{"mode", "model", "thinking_override", "reasoning_level"} {
 		if value, ok := payload[key]; ok {
@@ -377,7 +370,6 @@ func (c *chatRuntime) compact(ctx context.Context, user, sid, rid string, pendin
 	if state.Status == "running" || state.MaintenanceRunID != "" || state.Busy {
 		return map[string]any{"status": "error", "message": "会话正在执行其他操作，请稍后重试", "code": 409}, nil
 	}
-	// Preparation validates deployment/session compaction policy, with no delivery.
 	var prepared struct {
 		Input   runner.ChatInput `json:"input"`
 		Status  string           `json:"status"`

@@ -520,7 +520,6 @@ def test_persist_runtime_entry_chains_tool_ui_after_tool_message(
         current_branch_tip_ref=branch_tip_ref,
     )
 
-    # entries() 沿 branch_tip 回溯：tool_ui 在链中，tool_message 不被跳过
     chain_ids = [entry["id"] for entry in store.entries(branch_tip=next_assistant_id)]
     assert chain_ids == [assistant_id, tool_id, tool_ui_id, next_assistant_id]
 
@@ -756,10 +755,9 @@ def test_load_skips_corrupted_jsonl_lines(tmp_path: Path) -> None:
     session_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     store = JsonlHistoryStore(session_root, local_writes=True)
-    # load 成功，不抛异常
     assert store.session_header() is not None
     assert "m2" in store._by_id
-    assert "m1" not in store._by_id  # 损坏行被跳过
+    assert "m1" not in store._by_id
 
 
 def test_load_all_corrupted_returns_empty(tmp_path: Path) -> None:
@@ -812,8 +810,6 @@ def test_history_store_cache_invalidates_on_same_size_rewrite(tmp_path: Path) ->
     store_before = manager.history_store(session_id)
     assert store_before.entries()[-1]["message"]["content"] == "AAA"
 
-    # 把 mtime 钉回原值：这样 size 与 mtime 都与缓存里的一模一样，
-    # 只有内容摘要能区分——正是 CI 上 size+mtime 签名漏判的那种改写。
     session_file.write_text(second)
     os.utime(session_file, ns=(stamp, stamp))
     assert session_file.stat().st_size == len(first.encode())
@@ -823,7 +819,6 @@ def test_history_store_cache_invalidates_on_same_size_rewrite(tmp_path: Path) ->
     assert store_after is not store_before
     assert store_after.entries()[-1]["message"]["content"] == "BBB"
 
-    # 内容没变时必须继续命中缓存，不能每次都重建。
     assert manager.history_store(session_id) is store_after
 
 

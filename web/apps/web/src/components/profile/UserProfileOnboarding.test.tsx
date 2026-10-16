@@ -94,16 +94,10 @@ describe("首次认证后的资料引导", () => {
     await renderGate()
 
     expect(document.body.textContent).toContain("普通 Web 主应用")
-    // 用 [inert] 直接定位背景包裹层，而不是按文本内容找第一个匹配的 div——
-    // 弹窗迁移到 Portal 后，document.body 里 container 自身也是一个 div，
-    // 且它唯一的内容就是这段文本，会在按文本查找时抢在真正的背景包裹层前面
-    // 被 Array.prototype.find 命中（container 在文档顺序上更靠前）。
     const background = container.querySelector<HTMLElement>("[inert]")
     expect(background?.textContent).toBe("普通 Web 主应用")
     expect(background?.hasAttribute("inert")).toBe(true)
     expect(background?.getAttribute("aria-hidden")).toBe("true")
-    // 定高样式现在挂在 Dialog 组件的 DialogContent 外壳上（data-slot="dialog-content"），
-    // 不再是 form 自己——form 只是 h-full 撑满外壳，样式责任分层更清楚了。
     const dialogContent = document.body.querySelector<HTMLElement>('[data-slot="dialog-content"]')
     expect(dialogContent).not.toBeNull()
     expect(dialogContent?.className).toContain("h-[min(620px,calc(100dvh-1rem))]")
@@ -126,10 +120,8 @@ describe("首次认证后的资料引导", () => {
     const [message, options] = toastApi.mock.lastCall ?? []
     expect(message).toContain("不影响继续使用")
     expect(options?.action?.label).toBe("重试")
-    // 它是失败时唯一的重试入口，不能被用户关掉
     expect(options?.dismissible).toBe(false)
 
-    // 点「重试」重新读取资料，且提示不随点击收起（失败时还要留着）
     const preventDefault = vi.fn()
     profileApi.getUserProfile.mockClear()
     await act(async () => {

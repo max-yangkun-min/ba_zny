@@ -89,8 +89,6 @@ _SESSION_COLUMNS = (
     AgentBoardSessionRow.board_task_origin_session_id,
 )
 
-# Project columns but with the per-viewer favorite flag taken from the member
-# row instead of the (legacy, per-project) project column.
 _PROJECT_COLUMNS_MEMBER_FAV = (
     *_PROJECT_COLUMNS[:9],
     AgentBoardProjectMemberRow.is_favorite,
@@ -178,25 +176,13 @@ class AgentBoardStore(
     def __init__(self, db_path: Path, conn: sqlite3.Connection | None = None) -> None:
         self._db_path = db_path
         self._lock = threading.RLock()
-        # ProjectMarketVersionStoreMixin.market_version_lock 的 SQLite 模式
-        # 进程内锁 fallback——只在这个后端本身就是单机单进程时才用得上。
         self._market_version_local_locks: dict[int, asyncio.Lock] = {}
-        # PG 模式下 market_version_lock 用的专用 NullPool engine(懒初始化,
-        # 缓存复用)——advisory lock 要独占一个连接横跨一次网络请求,不能
-        # 借共享应用连接池的配额,见该方法的文档字符串。
         self._market_version_lock_engine: sa.Engine | None = None
 
         if conn is not None:
             self._sessionmaker = db.sessionmaker_for_connection(conn)
         else:
             self._sessionmaker = db.get_sessionmaker(db_path)
-        # These rewrite rows in tables shared by every user, so they are
-        # single-point work: with several workers each process ran them at the
-        # same time and PostgreSQL deadlocked them against each other, which
-        # killed the worker before it could bind its port.
-        #
-        # The key is the database rather than a path, but the rule from
-        # host/worker_roles.py is the same one.
         prepare_once(
             workspace_root=self._db_path.parent,
             key="agent-board-backfills",
@@ -319,7 +305,6 @@ class AgentBoardStore(
     def close(self) -> None:
         """兼容旧调用点的 no-op：连接生命周期由共享 engine 注册表管理。"""
 
-    # ── CRUD ────────────────────────────────────────────────────────────────
 
     def list_for_user(self, user_id: str) -> list[AgentBoardProject]:
         with self._sessionmaker() as s:
@@ -412,16 +397,9 @@ class AgentBoardStore(
                         owner_session_id=session_id,
                     )
                 except IntegrityError:
-                    # 这把锁只在本进程内有效。多 worker 部署里两个首次请求可能
-                    # 同时看到"还没有容器"，输的那个撞上 owner_session_id 唯一
-                    # 索引——首次使用仍应是幂等的，读回赢家建好的那条即可。
                     container = self.get_by_owner_session(session_id)
                     if container is None:
                         raise
-            # 每条返回路径都要对一遍 default 配置，不能只在新建那次对。create()
-            # 自己已经提交了一条 app-dev 的 seed 配置，改成对话的 Solution 是另一
-            # 个事务：中间挂掉、或者撞索引的那个请求先返回，之后 `--agent default`
-            # 排出来的就还是 app-dev 的 run。
             container = (
                 self._align_container_workspace(
                     container, workspace_path
@@ -518,7 +496,6 @@ class AgentBoardStore(
             ).first()
         return _row_to_project(row) if row else None
 
-    # ── Members ─────────────────────────────────────────────────────────────
 
     def list_for_member(self, user_id: str) -> list[AgentBoardProject]:
         """Projects the user participates in (as owner or member)."""
@@ -531,7 +508,6 @@ class AgentBoardStore(
                 )
                 .where(
                     AgentBoardProjectMemberRow.user_id == user_id,
-                    # 任务容器不是软件工厂项目，不进项目列表。
                     AgentBoardProjectRow.owner_session_id.is_(None),
                 )
                 .order_by(AgentBoardProjectRow.created_at.desc())
@@ -555,8 +531,6 @@ class AgentBoardStore(
             ).first()
         return _row_to_project(row) if row else None
 
-    # is_member / is_owner / list_members / add_member / remove_member and the
-    # pending-member stash live in MemberStoreMixin (_member_store.py).
 
     def create(
         self,
@@ -735,7 +709,6 @@ class AgentBoardStore(
             s.commit()
         return _row_to_project(row) if row else None
 
-    # ── Sessions ────────────────────────────────────────────────────────────
 
     def list_sessions(self, project_id: int) -> list[AgentBoardSession]:
         with self._sessionmaker() as s:
@@ -789,9 +762,6 @@ class AgentBoardStore(
             s.commit()
         return db.rowcount(result) > 0
 
-    # Agent configs live in AgentConfigStoreMixin (_agent_config_store.py).
-
-    # ── Board Tasks ────────────────────────────────────────────────────────
 
     def _archive_stale_done_tasks(self, project_id: int, s: Session) -> None:
         now = datetime.now(timezone.utc)
@@ -821,7 +791,6 @@ class AgentBoardStore(
         )
 
     def list_tasks(self, project_id: int) -> list[AgentBoardTask]:
-        # _archive_stale_done_tasks 是隐式写副作用：按写方法对待（保留锁 + 可写事务）。
         with self._lock, self._sessionmaker() as s:
             self._archive_stale_done_tasks(project_id, s)
             rows = s.execute(
@@ -1012,5 +981,3 @@ class AgentBoardStore(
         )
         with self._sessionmaker() as s:
             return bool(s.scalar(sa.select(sa.or_(current, historical_run, linked))))
-
-    # Task events live in TaskEventStoreMixin (_task_event_store.py).

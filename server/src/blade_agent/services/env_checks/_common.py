@@ -8,10 +8,8 @@ import httpx
 
 from blade_agent.host.llm.config import EngineConfig, get_ssl_verify
 
-# 检查结果: (status, message, config_dict, recommendation)
 CheckResult = tuple[str, str, dict[str, object], str]
 
-# Tool Call 检查用的简单 tool schema
 SIMPLE_TOOL = [
     {
         "type": "function",
@@ -33,7 +31,6 @@ CHECK_MESSAGES = [
     {"role": "user", "content": "What is the weather in Beijing?"},
 ]
 
-# 10x10 纯红色 PNG，用于多模态检测
 TINY_RED_PNG_B64 = (
     "iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAIAAAACUFjqAAAAEklEQVR4nGP8z4AP"
     "MOGVHbHSAEEsAROxCnMTAAAAAElFTkSuQmCC"

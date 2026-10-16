@@ -75,9 +75,6 @@ class FakeSandboxRuntimeProvider(LocalSandboxProvider):
     async def probe_background_identities(
         self, specs: Mapping[int, str], *, sandbox_type: str = "default"
     ) -> dict[int, Probe]:
-        # CI checkout paths can exceed ps's default output width. This test
-        # adapter must inspect the real nonce, rather than mistake truncation
-        # for a different process. Signalling and completion stay real.
         del sandbox_type
         if not specs:
             return {}
@@ -113,14 +110,6 @@ class FakeSandboxRuntimeProvider(LocalSandboxProvider):
             }
 
         return await asyncio.to_thread(probe)
-
-    # Background execution and signalling are inherited from LocalSandboxProvider.
-    #
-    # This fake deliberately does NOT shortcut the lifecycle: signalling a task
-    # does not mark it terminal, and status always comes from the control
-    # directory. The previous fake moved tasks to a terminal state on stop,
-    # which hid every real split-brain between "we asked it to stop" and "it
-    # actually stopped".
 
 
 def fake_runtime_provider(root: Path) -> FakeSandboxRuntimeProvider:

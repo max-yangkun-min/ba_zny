@@ -18,10 +18,6 @@ import (
 
 func sqliteStore(t *testing.T) *Store {
 	t.Helper()
-	// Same connection settings the server uses; see db.SQLiteDSN. The write
-	// transaction sets busy_timeout=0 for itself either way, so the contention
-	// these tests exercise is unchanged — what changes is that a commit no
-	// longer costs an extra fsync that production does not pay.
 	dsn, err := badb.SQLiteDSN(filepath.Join(t.TempDir(), "users.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -46,7 +42,6 @@ func textPtr(v string) *string { return &v }
 func TestStableBindingProfilesAndReadOnlyFastPath(t *testing.T) {
 	s := sqliteStore(t)
 	ctx := context.Background()
-	// An existing BA ID is never hijacked just because it equals a new subject.
 	if _, err := s.DB.Exec(`INSERT INTO users(id,username,created_at) VALUES('subject','alice','2026-01-01')`); err != nil {
 		t.Fatal(err)
 	}
@@ -230,11 +225,6 @@ func TestConcurrentFirstLandingsStayWithinTheRetryBudget(t *testing.T) {
 	seen := map[string]bool{}
 	for i, err := range errs {
 		if err != nil {
-			// ErrBusy has two causes and the store cannot tell them apart for
-			// the caller: the eight attempts ran out (roughly 130ms of backoff)
-			// or the 500ms budget expired. The elapsed time separates them, and
-			// a failure here is rare enough that the next one has to be
-			// diagnosable from the log alone.
 			t.Fatalf("landing %d failed after %s: %v", i, elapsed[i].Round(time.Millisecond), err)
 		}
 		if seen[ids[i]] {

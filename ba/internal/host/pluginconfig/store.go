@@ -155,7 +155,6 @@ func (s *Store) Read(ctx context.Context, id Identity, plugin, scope string, c *
 	return state, nil
 }
 
-// Union branch declarations when redacting: even an inactive branch must not echo a secret.
 func expandedSchemas(schema any) []map[string]any {
 	node, ok := schema.(map[string]any)
 	if !ok {
@@ -279,7 +278,6 @@ func (s *Store) Update(ctx context.Context, id Identity, plugin, scope string, c
 	if err != nil {
 		return nil, err
 	}
-	// Revision CAS protects both omitted-field preservation and expired-status reset.
 	result, err := s.DB.ExecContext(ctx, `INSERT INTO plugin_configuration(org_id,owner_id,plugin_id,scope,ciphertext,revision,status) VALUES($1,$2,$3,$4,$5,1,'ready') ON CONFLICT(org_id,owner_id,plugin_id,scope) DO UPDATE SET ciphertext=excluded.ciphertext,revision=plugin_configuration.revision+1,status='ready' WHERE plugin_configuration.revision=$6`, id.OrgID, owner, plugin, scope, encrypted, previous.Revision)
 	if err != nil {
 		return nil, err

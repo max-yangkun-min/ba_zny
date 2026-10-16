@@ -74,7 +74,6 @@ def _parse_channel_context(value: Any) -> ChannelContext | None:
     try:
         return ChannelContext.model_validate(context)
     except ValidationError:
-        # A snapshot saved by an older adapter/server version: drop it instead of failing the run.
         logger.warning("Ignoring channel context with an outdated shape")
         return None
 
@@ -133,10 +132,8 @@ class SessionManager:
         self._mode_manager = mode_manager or ModeManager()
         self._default_model = default_model
         self._history_writer: HistoryWrite | None = None
-        # user_id → 用户文件目录的 host 路径（由 engine 注册，server 端路径解析使用）
         self._user_home_paths: dict[str, Path] = {}
         self._user_home_resolver: Callable[[str], Path] | None = None
-        # LRU cache: session_id → (store, stat 签名, 内容摘要, JSONL 字节数)
         self._history_cache: OrderedDict[
             str, tuple[JsonlHistoryStore, str, str, int]
         ] = (
@@ -145,8 +142,6 @@ class SessionManager:
         self._history_cache_lock = threading.Lock()
         self._history_cache_generation = 0
         self._history_cache_max = 32
-        # 线上历史反序列化后约占文件体积的 3.14 倍。限制文件总量至
-        # 80 MB，使缓存常驻内存通常落在约 250 MB 内；单个超大历史不缓存。
         self._history_cache_budget_bytes = 80_000_000
         self._project_workspace_resolver: Callable[[str], str | None] | None = None
         self._port_inventory_resolver: (
@@ -282,9 +277,6 @@ class SessionManager:
             try:
                 self.write_session_setup_snapshot(session_id, setup)
             except OSError:
-                # DB identity remains sufficient for runtime recovery. A
-                # read-only legacy setup file must not block the whole Server
-                # from completing the one-time index migration.
                 logger.warning(
                     "failed to rewrite legacy Solution setup for session %s",
                     session_id,
@@ -435,7 +427,7 @@ class SessionManager:
         return self._persistent_workspace_path(session_id, session)
 
     def group_workspace(self, user_id: str, group_id: str) -> Path:
-        container_group_workspace_path(group_id)  # Validate before joining a host path.
+        container_group_workspace_path(group_id)
         home = self.resolve_user_home(user_id)
         parent = home / "Groups"
         path = parent / group_id
@@ -766,7 +758,6 @@ class SessionManager:
         except FileNotFoundError:
             return None
         if isinstance(value, dict) and value.get("queued") is True:
-            # A claimed queue item may return to pending after a server restart.
             return _parse_channel_context(value)
         claimed = path.with_name(f".channel-context.{uuid4().hex}.json")
         try:
@@ -812,12 +803,7 @@ class SessionManager:
 
     def history_store(self, session_id: str) -> JsonlHistoryStore:
         session_file = self.history_dir(session_id) / "session.jsonl"
-        # 缓存命中要同时确认 stat 与内容：只用文件大小会漏掉同尺寸改写，只用
-        # size+mtime 也会在同一时间戳粒度内漏掉（truncate、导入覆盖、原地改写）。
-        # 摘要在确认命中时才计算，因此追加写入这类未命中路径不会多读文件（#2581 D）。
         while True:
-            # Only process-local cache bookkeeping is locked; history I/O must
-            # not block other sessions, invalidation, or writer replacement.
             with self._history_cache_lock:
                 cached = self._history_cache.get(session_id)
                 generation = self._history_cache_generation
@@ -838,8 +824,6 @@ class SessionManager:
                         self._history_cache.move_to_end(session_id)
                         return store
 
-            # 摘要和 store 自己的读取前签名都不能领先于快照；并发写入时允许多一次
-            # 未命中，不能用加载后的 stat 把陈旧内容标成新快照。
             loaded_digest = history_content_digest(session_file)
             store = JsonlHistoryStore(
                 self.session_root(session_id),
@@ -854,8 +838,6 @@ class SessionManager:
                 else 0
             )
             with self._history_cache_lock:
-                # Invalidation can happen during a miss too. Never republish a
-                # snapshot (or writer binding) loaded before that invalidation.
                 if generation != self._history_cache_generation:
                     continue
                 self._history_cache[session_id] = (
@@ -890,8 +872,6 @@ class SessionManager:
         stage = self.blade_meta_dir(session_id) / f".history-import-{uuid4().hex}.zip"
         created = False
         try:
-            # One source descriptor stays readable if the RPC loses its caller.
-            # Never expose a caller-selected path or a large JSON byte payload.
             fd = os.open(stage, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             created = True
             with os.fdopen(fd, "wb") as output, zipfile.ZipFile(output, "w") as archive:
@@ -1005,9 +985,6 @@ class SessionManager:
         sandbox_version: str | None = None,
         chat_group_id: str | None = None,
     ) -> tuple[SessionInfo, JsonlHistoryStore]:
-        # SessionIndex needs the two top-level directories to exist when it
-        # computes the legacy flag. Runtime state, however, depends on the
-        # persisted user_id and must therefore be created after the row.
         self.user_workspace(session_id).mkdir(parents=True, exist_ok=True)
         self.blade_meta_dir(session_id).mkdir(parents=True, exist_ok=True)
         info = self._index.create(
@@ -1186,7 +1163,6 @@ class SessionManager:
     @runner_read
     def get_session_config(self, session_id: str) -> SessionConfig:
         header = self.history_store(session_id).session_header() or {}
-        # Index model (user's latest selection) takes precedence over header
         index_info = self._index.get(session_id)
         index_model = getattr(index_info, "model", None) if index_info else None
         header_model = header.get("model")

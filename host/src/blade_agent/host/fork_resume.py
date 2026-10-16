@@ -30,7 +30,6 @@ class ForkResumeMixin:
         runtime_env: dict[str, str] | None = None, run_owner: str | None = None,
         run_id: str | None = None, run_timeout: float | None = None,
     ) -> RunResult:
-        # Capacity belongs to the runner lease, not to this observer's lifetime.
         session = await asyncio.to_thread(self._get_existing_modern_session, session_id)
         await self.ensure_user_home_async(session.user_id)
         session_model = getattr(session, "model", None)
@@ -86,8 +85,6 @@ class ForkResumeMixin:
                 try:
                     await run_async_cancellation_safe(self.runner.stop(RunTicket(session_id, run_id)))
                 except asyncio.CancelledError:
-                    # Repeated cancellation has drained the bounded stop unit;
-                    # retain the original timeout/cancellation below.
                     pass
                 except Exception as stop_error:
                     error.add_note(f"StopRun failed: {type(stop_error).__name__}")

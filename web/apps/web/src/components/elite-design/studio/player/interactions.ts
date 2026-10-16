@@ -2,13 +2,10 @@ import type { ProductSpec, Mutation } from '@/components/elite-design/studio/spe
 
 export interface Interaction {
   mutate?: Mutation[]
-  next?: string // 目标 screenId
+  next?: string
 }
-// screenId -> anchorId -> Interaction
 export type InteractionMap = Record<string, Record<string, Interaction>>
 
-// 从用户故事投影出"点击行为"：某屏某锚点点了会改哪些数据、会跳到哪一屏。
-// 这让原型在手动模式下能真正被点——交互是"故事在交互层的投影"。
 export function buildInteractionMap(spec: ProductSpec): InteractionMap {
   const map: InteractionMap = {}
   for (const story of spec.userStories) {

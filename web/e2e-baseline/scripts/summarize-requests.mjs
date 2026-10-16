@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// 由请求基线 JSON 重新生成易读的 Markdown 汇总（用例跑完会自动生成，这里用于手工重建）。
-// 用法：node scripts/summarize-requests.mjs <requests.json> [--out requests.md]
 import { readFile, writeFile } from "node:fs/promises"
 import { reportMarkdown } from "../lib/report.mjs"
 

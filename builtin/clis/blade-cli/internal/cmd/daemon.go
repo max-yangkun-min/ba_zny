@@ -14,7 +14,6 @@ import (
 )
 
 func newDaemonCmd() *cobra.Command {
-	// 保留直接 `blade daemon --sock` 调用的向后兼容（沙盒内使用）
 	var sockPath string
 	var workspace string
 	var home string
@@ -28,11 +27,7 @@ func newDaemonCmd() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			// 向后兼容：直接带 --sock 或 --tcp 时走 listen 模式。
-			// 沙盒 runner daemon 只用 TCP，不带 --sock。
 			if sockPath != "" || tcpListen != "" {
-				// The TCP token belongs to the daemon, never to commands or terminals
-				// spawned by it (including paths that inherit the process environment).
 				token := takeSandboxDaemonToken()
 				return daemon.Run(context.Background(), daemon.Config{
 					SockPath:  sockPath,
@@ -130,8 +125,6 @@ func newDaemonConnectCmd() *cobra.Command {
 	cmd.Flags().StringVar(&key, "key", "", "daemon 连接密钥 (dk_xxx)")
 	cmd.Flags().StringVar(&workspace, "workspace", "", "工作区根目录，默认当前目录")
 	cmd.Flags().BoolVarP(&detach, "detach", "d", false, "后台运行")
-	// 桌面客户端托管模式：只接管自己托管的实例，拒绝原地自升级。供客户端主进程
-	// 使用，不是给终端用户的命令。
 	cmd.Flags().BoolVar(&managed, "managed", false, "作为桌面客户端托管的实例运行")
 	cmd.Flags().IntVar(&managedParentPID, "managed-parent-pid", 0, "桌面客户端主进程 PID")
 	_ = cmd.MarkFlagRequired("backend")
@@ -154,9 +147,6 @@ func newDaemonListCmd() *cobra.Command {
 				fmt.Println("没有 daemon client 记录")
 				return nil
 			}
-			// 中文按两格显示宽度算，%-8s 数的是字节，直接用会把列排歪。
-			// machine_id 放倒数第二：它定宽，让变长的 workspace 收尾，不撑歪前面的列。
-			// 它是和设置页 / /api/daemon/instances 对上号的唯一依据，不能省。
 			fmt.Printf("%-10s  %-8s  %s  %-30s  %-22s  %-38s  %s\n",
 				"ID", "PID", padRight("状态", 6), "BACKEND", "VERSION",
 				"MACHINE_ID", "WORKSPACE")
@@ -179,7 +169,6 @@ func newDaemonListCmd() *cobra.Command {
 	}
 }
 
-// daemonStateLabel 把内部状态翻成给人看的话。
 func daemonStateLabel(state string) string {
 	switch state {
 	case daemon.StateRunning:
@@ -189,7 +178,6 @@ func daemonStateLabel(state string) string {
 	case daemon.StateStopped:
 		return "已停止"
 	default:
-		// 连不上后端就是连接中——它一直在重试。
 		return "连接中"
 	}
 }
@@ -212,8 +200,6 @@ func newDaemonStartCmd() *cobra.Command {
 				return client.NewInputError(
 					"找不到 %s，用 blade daemon list 看 ID", args[0])
 			}
-			// stopped 和 dead 都是"没在跑"，都可以 start。区别只在前者是我们
-			// 主动停的、后者是它自己没的。
 			if record.State != daemon.StateDead && record.State != daemon.StateStopped {
 				return client.NewInputError(
 					"%s 还在运行（%s）。要换二进制请用 blade daemon restart",
@@ -353,7 +339,6 @@ func renderUpgradeCheck(cmd *cobra.Command, check upgradeCheck) {
 	}
 }
 
-// resolveInstanceID 把 machine-id 或实例 id 解析成服务端认得的实例 id。
 func resolveInstanceID(api *client.Client, ref string) (string, error) {
 	var listed struct {
 		Instances []struct {

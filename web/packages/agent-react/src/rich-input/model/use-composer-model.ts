@@ -1,8 +1,3 @@
-/**
- * 输入框的模型选择：选择器里的选择先作为「下一条消息的模型草稿」（按会话存在输入框通道里），
- * 发送被服务端接受、`session:updated` 带回同一个模型后，由会话保存的模型接管。还没有会话时
- * （首页、新建、插件侧栏的第一条消息）草稿只在这个输入框里。
- */
 import { useEffect, useRef, useState } from "react"
 import { composerChannels, useComposerChannels } from "../../chat/runtime/composer-channels"
 import { useChatEnvironment, useChatSessionDetail } from "../../chat/runtime/environment"
@@ -49,7 +44,6 @@ export function useComposerModel(activeSessionId: string | null): ComposerModelS
   const newSessionModelSelectionRef = useRef<ExplicitModelSelection | null>(null)
   const { setPreferredModel } = useModelPreferences()
   const { models: modelCatalog } = useModelCatalog()
-  // 会话保存的模型：宿主注入了会话详情就用它（内置 Web 与进入会话时的请求共用缓存），否则自己请求
   const useSessionModel = useChatEnvironment().useSessionDetail ? useInjectedSessionModel : useClientSessionModel
   const activeSessionModel = useSessionModel(activeSessionId)
   const sharedModelDraft = useComposerChannels((state) =>
@@ -84,7 +78,6 @@ export function useComposerModel(activeSessionId: string | null): ComposerModelS
   }, [activeSessionId, sharedModelDraft, isLoading, modelCatalog])
   useEffect(() => {
     if (!activeSessionId || sharedModelDraft !== activeSessionModel) return
-    // session:updated confirmed the choice; the persisted model now owns it.
     composerChannels.clearModelDraft(activeSessionId)
   }, [activeSessionId, activeSessionModel, sharedModelDraft])
 
@@ -124,7 +117,6 @@ export function useComposerModel(activeSessionId: string | null): ComposerModelS
             : null
           : newSessionModelSelectionRef.current,
       )
-      // 已有会话且没选过：沿用会话保存的模型；选了但目录里已经没有：用当前解析出的模型
       const sendModel =
         activeSessionId && !latestSharedModelDraft
           ? null

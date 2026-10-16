@@ -1,7 +1,6 @@
 import { Home } from "lucide-react"
 import { Link } from "wouter"
 
-/** 应用内导航保留当前部署的域名、端口及 Router base。 */
 export function AssistantHomeLink() {
   return (
     <Link

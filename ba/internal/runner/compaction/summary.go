@@ -8,23 +8,16 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/llm"
 )
 
-// summarize only splits after a provider rejects the input. This uses the
-// actual model limit rather than trusting a text estimate or a stale window.
-// Partial summaries never enter the session history.
 func summarize(ctx context.Context, model Model, request llm.Request, text, instructions string, window, depth int) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	if depth > 0 {
-		// Leave room for input and for merging two partial summaries. Preserve all
-		// other frozen provider settings, including the output field name.
 		output := max(1, min(4096, window/8))
 		if request.MaxTokens != nil && *request.MaxTokens > 0 {
 			output = min(output, *request.MaxTokens)
 		}
 		request.MaxTokens = &output
-		// The generic client applies ExtraBody last. Clamp request-local
-		// output overrides too, without mutating administrator settings.
 		extra := make(map[string]any, len(request.ExtraBody))
 		for key, value := range request.ExtraBody {
 			if key == "max_tokens" || key == "max_completion_tokens" {
@@ -58,8 +51,6 @@ func summarize(ctx context.Context, model Model, request llm.Request, text, inst
 		}
 		if errors.Is(err, llm.ErrContextLengthExceeded) {
 			runes := []rune(text)
-			// Bound failed recovery when the provider cannot even accept the fixed
-			// prompt, or reports overflow for every request.
 			if depth >= 8 || len(runes) < 1024 {
 				return "", err
 			}

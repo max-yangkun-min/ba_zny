@@ -46,8 +46,6 @@ func call(t *testing.T, handler http.Handler, method, target, body string, value
 	return response
 }
 
-// rejectingAuthClient stands in for an upstream that refuses the credential,
-// so the handlers can be checked for writing nothing when identity fails.
 func rejectingAuthClient(t *testing.T) *auth.Client {
 	t.Helper()
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -197,8 +195,6 @@ func TestEnvBucketRoutes(t *testing.T) {
 		t.Fatalf("put status=%d body=%s", put.Code, put.Body.String())
 	}
 
-	// A bucket name may contain a slash: the route uses a catch-all wildcard to
-	// match Starlette's path converter.
 	nested := call(t, bucket, http.MethodPut, "/api/user/env-buckets/org/skill",
 		`{"env":{"A":"1"}}`, map[string]string{"bucket": "org/skill"})
 	if nested.Code != http.StatusOK || !strings.Contains(nested.Body.String(), `"bucket":"org/skill"`) {

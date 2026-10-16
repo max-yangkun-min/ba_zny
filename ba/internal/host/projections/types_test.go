@@ -33,8 +33,6 @@ func TestStateSnapshotTypical(t *testing.T) {
 	started := time.Date(2026, 9, 4, 1, 2, 3, 123456789, time.UTC)
 	s := NewTurnState("turn-1", "root", nil, 8192, nil, started)
 	s.Blocks = append(s.Blocks, ContentBlock{Type: ContentText, Content: "hello", ToolCallID: nil, DeliveryID: nil, ToolName: nil, DisplayName: nil})
-	// The model span comes from the persisted payload, not from the turn's
-	// UI lifecycle (finished_at is later than the provider response).
 	modelStart := "2026-09-04T01:02:03.500000+00:00"
 	duration := 1500
 	s.ModelStartedAt = &modelStart
@@ -186,8 +184,6 @@ func TestContentDefaultAndConstructedOpenFloatUsePythonForms(t *testing.T) {
 func TestSnapshotDurationOnlyComesFromModelTiming(t *testing.T) {
 	started := time.Date(2026, 9, 4, 1, 2, 3, 0, time.UTC)
 	s := NewTurnState("t", "root", nil, 0, nil, started)
-	// Without a payload the model span is unknown; the old
-	// `finishedAt - StartedAt` derivation would have reported 1001ms here.
 	got, err := s.Snapshot(1, StatusStreaming, started.Add(1_001_000*time.Microsecond))
 	if err != nil {
 		t.Fatal(err)
@@ -195,7 +191,6 @@ func TestSnapshotDurationOnlyComesFromModelTiming(t *testing.T) {
 	if got.DurationMS != nil {
 		t.Fatalf("duration must be null when unmeasured, got %d", *got.DurationMS)
 	}
-	// A real measurement of zero is still a valid observed value.
 	zero := 0
 	s.ModelDurationMS = &zero
 	got, err = s.Snapshot(2, StatusStreaming, time.Time{})

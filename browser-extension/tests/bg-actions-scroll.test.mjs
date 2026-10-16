@@ -1,5 +1,3 @@
-// src/bg/actions/scroll.js 的行为锁定测试（background.js 模块化重构安全网）。
-// 运行：node browser-extension/tests/bg-actions-scroll.test.mjs
 import assert from "node:assert/strict";
 
 let scriptCalls = [];
@@ -45,7 +43,6 @@ await check("有 ref → 注入 scrollIntoView，成功返回", async () => {
   scriptResult = [{ result: { success: true } }];
   const r = await executeScroll(1, { ref_id: "ref_3" });
   assert.deepEqual(r, { success: true });
-  // 最后一次注入脚本传的是裸 ref
   assert.deepEqual(scriptCalls.at(-1).args, ["ref_3"]);
 });
 

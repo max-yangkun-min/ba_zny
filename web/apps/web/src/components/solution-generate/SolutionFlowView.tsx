@@ -32,7 +32,6 @@ import {
 import { type DetailItem, DetailPanel } from "./SolutionFlowDetailPanel"
 import { ResourceNode, RoleNode, SkillNode, SolutionNode } from "./solution-flow-nodes"
 
-// ===== Main FlowView =====
 
 type FlowViewProps = {
   sessionId: string
@@ -44,14 +43,10 @@ export function SolutionFlowView({ sessionId }: FlowViewProps) {
   const [detailItem, setDetailItem] = useState<DetailItem | null>(null)
   const closeDetail = useCallback(() => setDetailItem(null), [])
 
-  // 列布局常量（同时被 buildNodesAndEdges 和 ColumnHeaders 使用，保持对齐）
   const CARD_W = NODE_WIDTH
   const COL_HGAP = 80
   const COL_START_X = 40
 
-  // Measured sizes from each node's ResizeObserver. Populated after first paint, then
-  // drives the per-row Y coordinates so long descriptions / extra stat chips never
-  // overlap the next card down.
   const [measured, setMeasured] = useState<MeasuredMap>({})
   const reportMeasuredRef = useRef<(id: string, size: MeasuredSize) => void>(() => {})
   useEffect(() => {
@@ -97,7 +92,6 @@ export function SolutionFlowView({ sessionId }: FlowViewProps) {
     )
   }, [data, measured, viewportH, CARD_W])
 
-  // Esc 键关闭详情面板
   useEffect(() => {
     if (!detailItem) return
     const onKey = (e: KeyboardEvent) => {
@@ -180,7 +174,6 @@ export function SolutionFlowView({ sessionId }: FlowViewProps) {
             onPaneClick={handlePaneClick}
           />
 
-          {/* Legend */}
           <div className="pointer-events-none absolute left-3 top-3 z-10 min-w-[220px] rounded-lg border border-border/60 bg-background/90 px-4 py-2.5 text-[10px] leading-relaxed text-muted-foreground shadow-sm backdrop-blur-sm">
             <div className="mb-1.5 text-[9px] font-semibold uppercase tracking-[0.12em] text-foreground/60">图例</div>
             <div className="flex flex-col gap-1">
@@ -202,10 +195,8 @@ export function SolutionFlowView({ sessionId }: FlowViewProps) {
             )}
           </div>
 
-          {/* Detail Panel */}
           <DetailPanel item={detailItem} onClose={() => setDetailItem(null)} />
 
-          {/* Click hint */}
           {!detailItem && (
             <div className="pointer-events-none absolute bottom-3 left-1/2 z-10 -translate-x-1/2 rounded-full border border-border/50 bg-background/80 px-3 py-1 text-[9px] text-muted-foreground/70 shadow-sm backdrop-blur-sm">
               点击卡片查看详情 · 按 <kbd className="rounded bg-muted px-1 font-mono text-[9px]">Esc</kbd> 关闭
@@ -217,9 +208,6 @@ export function SolutionFlowView({ sessionId }: FlowViewProps) {
   )
 }
 
-// Inner component that mounts inside ReactFlowProvider. 使用 ResizeObserver
-// 直接监听容器 DOM，按节点实测宽高和当前位置算出能装下整图的 viewport。
-// 用 debounce 防止节点高度逐个上报时反复触发 fit 动画叠加造成抖動。
 function FlowCanvas({
   nodes,
   edges,
@@ -272,7 +260,6 @@ function FlowCanvas({
       const x = (w - graphW * finalZoom) / 2 - minX * finalZoom
       const y = (h - graphH * finalZoom) / 2 - minY * finalZoom
 
-      // key 同时包含布局位置：节点高度一个个上报时位置会变，等位置稳定再 fit
       const positionsKey = nodes
         .map((n) => `${n.position.x.toFixed(0)},${n.position.y.toFixed(0)}`)
         .join("|")
@@ -283,16 +270,13 @@ function FlowCanvas({
       setViewport({ x, y, zoom: finalZoom }, { duration: 300 })
     }
 
-    // debounce：等测量稳定后再 fit，避免节点高度逐个上报时反复 fit 造成抖动
     let timer: ReturnType<typeof setTimeout> | undefined
     const debouncedFit = () => {
       if (timer) clearTimeout(timer)
       timer = setTimeout(fit, 120)
     }
 
-    // 首帧后立即 fit（不 debounce），保证进入 TAB 立刻有一次 fit
     const initialTimer = setTimeout(fit, 50)
-    // 后续测量变化 / 容器 resize 都走 debounced
     const ro = new ResizeObserver(debouncedFit)
     ro.observe(el)
 

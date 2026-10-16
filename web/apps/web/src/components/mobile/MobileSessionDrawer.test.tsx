@@ -5,11 +5,6 @@ import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-/**
- * 移动端抽屉的主题行也有「在此主题新建会话」：桌面侧栏有的动作，窄屏下不能没有。
- * 「进入」那一步的判断在共享 helper 里（见 use-create-session 的测试），这里测的
- * 是抽屉这一侧的接线——建会话用点中的主题、关抽屉、跳到新会话。
- */
 
 // use-create-session 的依赖链会读系统主题偏好，jsdom 里没有 matchMedia。
 vi.hoisted(() => {
@@ -85,8 +80,6 @@ beforeEach(() => {
   createSessionInGroupAndEnter.mockImplementation(async (_groupId, enter) => {
     enter("s-new")
   })
-  // 抽屉的 go() 会等一帧再导航（让关闭动画先画出来）。这里只记下来不执行：
-  // 「新建会话」这条路不该依赖这一帧，而点主题名那条要能验证它确实延后了。
   queuedFrames.length = 0
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
     queuedFrames.push(callback)
@@ -158,8 +151,6 @@ describe("移动端抽屉的主题行", () => {
 
     expect(createSessionInGroupAndEnter).toHaveBeenCalledWith("g1", expect.any(Function))
     expect(onOpenChange).toHaveBeenCalledWith(false)
-    // 不等下一帧：用户在这条路径上刚点的目的地要排在我们后面，
-    // 否则请求在这一帧里结束就会把他从他选的地方拽走。
     expect(navigate).toHaveBeenCalledWith("/chat/s-new")
     expect(queuedFrames).toHaveLength(0)
   })

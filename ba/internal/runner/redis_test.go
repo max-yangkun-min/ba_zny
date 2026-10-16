@@ -81,9 +81,6 @@ func TestRunClaimRecoveryAndCommandAck(t *testing.T) {
 	if err = handle.writer.Close(); err != nil {
 		t.Fatal(err)
 	}
-	// A fresh duplicate start after run_start is only acknowledged: the run
-	// may still be live or handing off. Crashes are left to reclaim and the
-	// server's orphan detection.
 	if err = r.Client.Del(ctx, leaseKey("s1")).Err(); err != nil {
 		t.Fatal(err)
 	}
@@ -126,8 +123,6 @@ func TestLeaseExpiresAndRebuilds(t *testing.T) {
 	if err := r.Client.Del(ctx, leaseKey("s1")).Err(); err != nil {
 		t.Fatal(err)
 	}
-	// The writer still holds its file lock during a Redis restart. Reacquiring
-	// the vanished lease must not double count the same session.
 	if err := lease.Renew(ctx, 1); err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +149,6 @@ func TestClaimStaleWithoutRunStart(t *testing.T) {
 	if err != nil || len(first) != 1 {
 		t.Fatalf("first claim: %v %d", err, len(first))
 	}
-	// A live claimant may be waiting for a handoff lock; idle time alone must not reclaim it.
 	if err = r.Heartbeat(ctx, "runner-a"); err != nil {
 		t.Fatal(err)
 	}

@@ -505,8 +505,6 @@ func TestSingleTurnCanSummarizeWhenArchiveDoesNotFit(t *testing.T) {
 		}
 		parent = entry.id
 	}
-	// The replacement preview alone is larger than this threshold, so the
-	// single-turn conversation cannot be made small enough by archiving.
 	artifacts := t.TempDir()
 	spec := serverapi.RunSpec{CompactionRatio: 0.75, Provider: serverapi.Provider{ContextWindow: 100},
 		ArtifactsDir: artifacts, ArtifactsDisplay: ".agent/artifacts"}

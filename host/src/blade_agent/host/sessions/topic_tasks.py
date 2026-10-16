@@ -207,8 +207,6 @@ class TopicTaskStore:
             session.commit()
 
     def reset_failed_start(self, group_id: str, task_id: str) -> None:
-        # Internal rollback only, even if the initiating member was just removed.
-        # Never retry execution or infer task completion from an agent result.
         with self._sessionmaker() as session:
             lock_topic(session, group_id)
             session.execute(

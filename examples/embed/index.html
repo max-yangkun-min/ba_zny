@@ -40,7 +40,6 @@
       <code>&lt;blade-chat&gt;</code> 标签即可。
     </p>
 
-    <!-- 监听器必须放在主脚本前，才能捕获地址错误、网络/CORS 失败和定义超时。 -->
     <script>
       (() => {
         let errorMessage = ""
@@ -60,28 +59,18 @@
         window.addEventListener("blade-agent:ready", () => { window.clearTimeout(timer); window.removeEventListener("error", onScriptError, true); clear() }, { once: true })
       })()
     </script>
-    <!-- 换成你部署的 Blade 前端地址，产物由前端静态托管 -->
     <script src="http://127.0.0.1:5927/sdk/blade-agent.js"></script>
 
-    <!-- base-url 填 Blade Agent 后端地址（形如 http://<主机>:8020）；
-         session-id 可选：不传自动新建会话，传了则接续既有会话 -->
     <blade-chat id="chat" base-url="http://127.0.0.1:8020"></blade-chat>
 
     <script>
-      // 可选进阶：页面协作。BladeAgent.getChat() 拿到与 npm SDK 同构的会话对象，
-      // 可以监听智能体发来的指令、把页面上的数据作为附件塞进输入框。
       BladeAgent.getChat(document.getElementById("chat")).then((chat) => {
-        // 想接续会话时，把 chat.sessionId 存起来（localStorage / 你的后端），
-        // 下次页面加载时写到 <blade-chat session-id="..."> 上即可。
         console.log("会话已就绪:", chat.sessionId)
 
-        // 智能体 → 页面：action 是技能作者与页面开发者约定的暗号
         chat.onCommand("map.highlight", (payload) => {
           console.log("收到智能体指令 map.highlight:", payload)
         })
 
-        // 页面 → 智能体：把业务数据作为附件放进聊天输入框
-        // chat.attach("选中点位", { lng: 116.4, lat: 39.9 })
       })
     </script>
   </body>

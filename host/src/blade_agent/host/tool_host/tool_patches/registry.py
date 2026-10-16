@@ -11,9 +11,8 @@ from dataclasses import dataclass
 
 from .qwen_35_cjk_path_spacing import fix_path, fix_quoted_paths
 
-# patch 函数签名
-BashPatch = Callable[[str, str | None], str]  # (command, cwd) -> command
-PathPatch = Callable[[str, str | None], str]  # (path, cwd) -> path
+BashPatch = Callable[[str, str | None], str]
+PathPatch = Callable[[str, str | None], str]
 
 BASH_PATCH_FUNCTIONS: dict[str, BashPatch] = {
     "qwen_35_cjk_path_spacing": fix_quoted_paths,
@@ -23,8 +22,6 @@ PATH_PATCH_FUNCTIONS: dict[str, PathPatch] = {
     "qwen_35_cjk_path_spacing": fix_path,
 }
 
-# 显式模型 -> patch 配置。
-# 匹配规则：把真实模型名转成小写后，只要包含 models 中任意小写字符串就命中。
 MODEL_PATCH_CONFIG: list[dict[str, object]] = [
     {
         "description": "qwen3.5 在中英文混合路径中插入多余空格",

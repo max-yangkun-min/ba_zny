@@ -50,11 +50,6 @@ CSS_REFERENCE_ATTRS = {
     "marker-end",
     "cursor",
 }
-# Attributes that load a resource. The explicit set covers the current HTML and
-# SVG vocabulary (including legacy ``background``/``lowsrc`` and responsive
-# ``srcset``/``imagesrcset``); the predicate below also catches any future
-# name that ends in a URL-ish suffix, so an unlisted resource attribute cannot
-# slip past a fail-closed check.
 REFERENCE_ATTRS = {
     "src",
     "href",
@@ -78,19 +73,12 @@ REFERENCE_ATTRS = {
 
 
 def is_reference_attr(name: str, value: str = "") -> bool:
-    # XML namespace declarations are URIs by syntax but never fetched.
     if name == "xmlns" or name.startswith("xmlns:"):
         return False
     if name in REFERENCE_ATTRS:
         return True
-    # ``imagesrcset``/``xlink:href`` and friends: any unrecognized attribute
-    # whose name carries a URL-bearing word is treated as a reference.
     if any(word in name for word in ("src", "href", "poster", "background")):
         return True
-    # Fail-closed safety net: an otherwise unknown attribute whose value is an
-    # absolute URL (``https:``, ``//host``, ...) is a network reference whatever
-    # its name. This catches attributes like ``ping`` without maintaining a
-    # full list; fragment (#id) and data: values are handled by the caller.
     first = value.strip().split("\n", 1)[0].strip()
     lowered = first.casefold()
     return lowered.startswith(("http://", "https://", "//"))
@@ -98,15 +86,12 @@ VIEWBOX_TOLERANCE = 2.0
 SVG_NUMBER = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
 SVG_NUMBER_RE = re.compile(SVG_NUMBER)
 SVG_PLAIN_NUMBER_RE = re.compile(rf"^\s*{SVG_NUMBER}\s*$")
-# A viewBox is exactly four numbers separated by whitespace and/or commas,
-# matching export_svg.py's grammar so both agree on what is exportable.
 _VIEWBOX_SEP = r"(?:[ \t\r\n]*,[ \t\r\n]*|[ \t\r\n]+)"
 VIEWBOX_RE = re.compile(
     rf"^\s*({SVG_NUMBER})(?:{_VIEWBOX_SEP})({SVG_NUMBER})"
     rf"(?:{_VIEWBOX_SEP})({SVG_NUMBER})(?:{_VIEWBOX_SEP})({SVG_NUMBER})\s*$"
 )
 TRANSLATE_RE = re.compile(rf"^\s*translate\(\s*({SVG_NUMBER})(?:[\s,]+({SVG_NUMBER}))?\s*\)\s*$")
-# Their children are not painted where they are declared, or use another coordinate system.
 UNPAINTED_TAGS = {
     "defs",
     "symbol",
@@ -117,7 +102,6 @@ UNPAINTED_TAGS = {
     "foreignobject",
     "svg",
 }
-# CSS that can move, hide or clip an element, so its painted position is not its attributes.
 UNSTATIC_CSS_PROPERTIES = {
     "transform",
     "translate",
@@ -195,18 +179,10 @@ class DiagramParser(HTMLParser):
         if tag in {"base", "embed", "object", "iframe"}:
             self.unsafe.append(f"<{tag}> is not allowed in a diagram file")
         if tag == "meta" and data.get("http-equiv", "").casefold() == "refresh":
-            # A meta refresh navigates the preview away from the diagram and can
-            # point at an external URL.
             self.unsafe.append("<meta http-equiv=\"refresh\"> is not allowed in a diagram file")
         if tag in {"set", "animate", "animatetransform", "animatemotion", "animatecolor"}:
-            # SMIL can rewrite a resource URL at render time, so a safe literal
-            # attribute value can still trigger a network request: a static
-            # attribute scan alone is not enough.
             target = data.get("attributename", data.get("attributeName", "")).casefold()
             if is_reference_attr(target) or target in CSS_REFERENCE_ATTRS:
-                # ``values`` is a semicolon-separated list; ``to``/``from``/``by``
-                # are single values. A ``data:`` URL may itself contain ``;``,
-                # so only split ``values`` and keep data URLs whole.
                 candidates: list[str] = []
                 for key in ("to", "from", "by"):
                     if data.get(key, "").strip():
@@ -216,9 +192,6 @@ class DiagramParser(HTMLParser):
                         candidates.append(part.strip())
                 for value in candidates:
                     if target in CSS_REFERENCE_ATTRS:
-                        # Paint servers and filters resolve ``url(...)`` at
-                        # render time; reuse the CSS URL checks by feeding the
-                        # animated value through the CSS reference sink.
                         self.css_attributes.append(value)
                     elif reference_error(tag, "", "src", value):
                         self.unsafe.append(
@@ -358,11 +331,6 @@ def painted_points(tag: str, attrs: dict[str, str]) -> list[tuple[float, float]]
         numbers = [float(value) for value in SVG_NUMBER_RE.findall(attrs.get("points", ""))]
         return list(zip(numbers[0::2], numbers[1::2]))
     if tag == "text":
-        # Only the anchor point is known here. Glyph extents depend on the
-        # resolved font, which this checker does not measure, so a label whose
-        # anchor is inside the viewBox but whose text overflows an edge is not
-        # reported: text fitting is the author's job (see the character-width
-        # budget in references/primitives-core.md).
         x, y = svg_length(attrs, "x"), svg_length(attrs, "y")
         return [] if x is None or y is None else [(x, y)]
     return []
@@ -512,12 +480,6 @@ def is_approved_google_fonts_stylesheet(value: str) -> bool:
     )
 
 
-# Navigation links do not affect how the file renders, so a relative href on
-# them is not a self-containment problem. Every other element that carries a
-# reference attribute (src/href/xlink:href/poster/srcset/imagesrcset/...) loads a resource:
-# failure to enumerate them all (``image``, ``feimage``, ``use``, ``textPath``,
-# ``mpath``, ``pattern``, ...) would let a relative asset slip through, so this
-# is a small denylist rather than an allowlist.
 NAVIGATION_TAGS = {"a", "area"}
 
 
@@ -554,8 +516,6 @@ def _srcset_candidates(value: str) -> list[str]:
             pos += 1
             continue
         if value[pos:pos + 5].casefold() == "data:":
-            # A data URL has no whitespace before its payload and may hold
-            # commas, so it extends to the next whitespace or comma-then-space.
             while pos < length and not value[pos].isspace():
                 if value[pos] == "," and value[pos + 1:pos + 2].isspace():
                     break
@@ -576,16 +536,12 @@ def _append_srcset_url(candidates: list[str], part: str) -> None:
 
 def reference_error(tag: str, rel: str, attr: str, value: str) -> str | None:
     if attr in {"srcset", "imagesrcset"}:
-        # Each candidate can be selected independently: an embedded data URL
-        # first does not make a later remote/relative candidate unreachable.
         for candidate in _srcset_candidates(value):
             finding = reference_error(tag, rel, "src", candidate)
             if finding:
                 return finding
         return None
     if attr in {"ping", "attributionsrc"}:
-        # These are whitespace-separated URL lists; a fragment or empty entry is
-        # fine, anything remote/relative is not.
         for candidate in value.split():
             finding = reference_error(tag, rel, "src", candidate)
             if finding:
@@ -603,10 +559,6 @@ def reference_error(tag: str, rel: str, attr: str, value: str) -> str | None:
     if not remote:
         if lowered.startswith("data:") and not lowered.startswith("data:image/"):
             return f"non-image data URL on <{tag}>: {stripped[:80]}"
-        # A self-contained diagram must not rely on adjacent files: a relative
-        # resource URL renders fine locally but silently 404s when the file is
-        # previewed, moved, or downloaded. Fragment refs (#id) and data: image
-        # URLs are same-document and already handled above.
         if _loads_relative_resource(tag, lowered):
             return f"relative external resource on <{tag}>: {stripped[:80]}"
         return None
@@ -633,7 +585,6 @@ def normalize_css_escapes(source: str) -> str:
 
 
 def check_css_references(parser: DiagramParser, errors: list[str]) -> None:
-    # Match the repository linter's fail-closed treatment of CSS loader syntax.
     source = normalize_css_escapes("\n".join(parser.styles + parser.css_attributes))
     found_loader = False
     if CSS_IMPORT_RE.search(source):

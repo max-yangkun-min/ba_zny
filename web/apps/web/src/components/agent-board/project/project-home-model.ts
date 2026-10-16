@@ -3,7 +3,6 @@ export interface ProjectHomeStatsInput {
   tasks: Array<{ status: string }>
   publishedApps: Array<{ status: string }>
   gitChanges: Array<unknown>
-  /** 服务端截断前的变更总数。缺省时退回列表长度（旧响应没有这个字段）。 */
   gitChangeTotal?: number
 }
 

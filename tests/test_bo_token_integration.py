@@ -23,7 +23,6 @@ pytestmark = pytest.mark.e2e
 
 BO_URL = "http://127.0.0.1:19000"
 CONFIG = Path(__file__).resolve().parents[1] / "configs" / "oauth_config.v2.yaml"
-# bo 里已注册的 client（conf/blade_oauth_init.json）
 CLIENT_ID = "blade-agent"
 CLIENT_SECRET = "blade-agent-secret"
 SCOPE = "agent.run"
@@ -51,7 +50,6 @@ async def test_bo_token_is_accepted_by_blade_agent_sdk(
     if not _bo_up():
         pytest.skip(f"bo 未运行({BO_URL})，跳过 token 互通集成测试")
 
-    # 1) 从 bo 现签一个 service token（模拟 blade-agent 自身/上游签发的真令牌）
     resp = httpx.post(
         f"{BO_URL}/oauth/token",
         data={
@@ -66,14 +64,12 @@ async def test_bo_token_is_accepted_by_blade_agent_sdk(
     token = resp.json()["access_token"]
     assert token
 
-    # 2) 用 blade-agent 自己的非 mock 配置构造 SDK 门面
     monkeypatch.setenv("OAUTH_CONFIG_YAML_PATH", str(CONFIG))
     monkeypatch.setenv("BLADE_SERVICE_OAUTH_URL", BO_URL)
     config = load_auth_config()
     assert config.oauth.mock is False
     auth = BladeAuth(config, provisioner=_DummyProvisioner())
 
-    # 3) 走 blade-agent 业务实际的验签入口
     claims = await auth.verify(token)
 
     print(

@@ -1,4 +1,3 @@
-/** 思考档位的业务中文名。API 仍发送英文档位值，这里只负责展示。 */
 const REASONING_LEVEL_LABELS: Record<string, string> = {
   off: "关",
   minimal: "极低",

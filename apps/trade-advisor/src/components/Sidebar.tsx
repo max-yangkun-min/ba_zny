@@ -1,10 +1,3 @@
-// ============================================================
-// 侧边栏（参考稿：一路长红 风格）
-// - 顶部品牌区：红色方形 logo + 中英名称
-// - 菜单分组：投资工作台 / 数据连接
-// - 选中态：浅红底 + 红字
-// - 底部：我的工作空间
-// ============================================================
 
 import { isAdmin } from "../security";
 import { NavLink } from "react-router-dom";
@@ -15,7 +8,6 @@ export default function Sidebar({ onAssistantClick }: { onAssistantClick?: () =>
 
   return (
     <aside className="w-[248px] shrink-0 bg-canvas-side border-r border-line flex flex-col">
-      {/* 品牌区 */}
       <div className="px-6 pt-7 dataClient-6">
         <div className="flex items-center gap-2.5">
           <div className="w-9 h-9 rounded bg-brand flex items-center justify-center shrink-0">
@@ -28,7 +20,6 @@ export default function Sidebar({ onAssistantClick }: { onAssistantClick?: () =>
         </div>
       </div>
 
-      {/* 菜单 */}
       <nav className="flex-1 overflow-y-auto px-3">
         <Group title="投资工作台">
           <Item to="/recommend" label="隔日上涨推荐" />
@@ -43,7 +34,6 @@ export default function Sidebar({ onAssistantClick }: { onAssistantClick?: () =>
         </Group>}
       </nav>
 
-      {/* 底部：工作空间 */}
       <div className="px-3 dataClient-4 pt-3 border-t border-line">
         <button
           className="w-full flex items-center gap-3 px-3 py-2.5 rounded hover:bg-canvas-soft transition-colors text-left"

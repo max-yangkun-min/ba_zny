@@ -36,7 +36,6 @@ function MindMapSubtree({
 
   return (
     <div className="flex items-center">
-      {/* Node bubble */}
       <div
         role={hasChildren ? "button" : undefined}
         tabIndex={hasChildren ? 0 : undefined}
@@ -83,16 +82,13 @@ function MindMapSubtree({
         </span>
       </div>
 
-      {/* Connector + Children */}
       {visibleChildren.length > 0 && (
         <>
-          {/* Horizontal line from node to vertical rail */}
           <div className="h-px w-6 shrink-0 bg-[hsl(var(--border))]" />
 
           <VerticalRail count={visibleChildren.length}>
             {visibleChildren.map((child) => (
               <div key={child.id} className="flex items-center">
-                {/* Horizontal branch line */}
                 <div className="h-px w-4 shrink-0 bg-[hsl(var(--border))]" />
                 <MindMapSubtree node={child} expandedIds={expandedIds} onToggle={onToggle} />
               </div>
@@ -104,13 +100,6 @@ function MindMapSubtree({
   )
 }
 
-/**
- * Draws a vertical rail from the center of the first child to the center
- * of the last child. Uses absolute-positioned segments per row:
- *   - first: top 50% → bottom 0
- *   - middle: top 0 → bottom 0
- *   - last: top 0 → bottom 50%
- */
 function VerticalRail({ count, children }: { count: number; children: ReactNode[] }) {
   if (count <= 1) {
     return <div className="flex flex-col">{children}</div>

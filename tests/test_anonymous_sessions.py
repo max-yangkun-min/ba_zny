@@ -143,7 +143,7 @@ def test_creation_requires_account_and_allocates_distinct_owners(tmp_path, monke
     engine = Engine()
     monkeypatch.setattr(deps, "_api_key_store", SimpleNamespace(first_active_v3_plaintext=lambda _: "creator-pat"))
     client = _client(engine, monkeypatch)
-    client.app.dependency_overrides.clear()  # Real account credential selection/provisioning.
+    client.app.dependency_overrides.clear()
     monkeypatch.setattr(deps, "get_engine", lambda: engine)
     store = AnonymousSessionStore(tmp_path / ".sessions.db")
     with client:

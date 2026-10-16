@@ -6,7 +6,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// 全局 flag 值，被子命令读取。
 var (
 	flagJSON   bool
 	flagJQ     string

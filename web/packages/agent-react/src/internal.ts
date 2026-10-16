@@ -1,8 +1,4 @@
-// 第一方内部入口（`@blade-hq/agent-react/internal`）：内置 Web、浏览器插件用的聊天内部块、
-// 判定逻辑与连接器组件。包含公开入口的全部内容；不进 public-api.md、README 不写，
-// 版本之间不做任何兼容保证。
 export * from "./index"
-// 迁入的聊天组件、会话来源、聊天环境与宿主桥接（内置 Web、插件共用同一份）
 export * from "./chat"
 export { useBladeHost, useOptionalBladeClient } from "./context"
 export { MountHostContext, MountSlot, mountRenderersToReact } from "./lib/mount-renderers"
@@ -25,7 +21,6 @@ export type {
 } from "./hooks/use-turn-navigation"
 export type { UseLlmChatResult } from "./hooks/use-llm-chat"
 
-// ============================== 连接器与插件 ==============================
 export { ConnectorPanel } from "./components/ConnectorPanel"
 export type { ConnectorPanelProps } from "./components/ConnectorPanel"
 export { PluginConnectorList } from "./components/PluginConnectorList"

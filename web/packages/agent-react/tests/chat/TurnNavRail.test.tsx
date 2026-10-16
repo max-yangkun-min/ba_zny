@@ -59,7 +59,6 @@ describe("TurnNavRail 活动刻度", () => {
     expect(rail).toBeTruthy()
     const scrollTo = stubLayout(rail as HTMLElement, 600)
 
-    // 全量目录到位：更早的条目插到前面，活动刻度被挤到下面（活动项 id 没变）。
     act(() => {
       view.root.render(
         createElement(StrictMode, null, createElement(TurnNavRail, {
@@ -70,7 +69,6 @@ describe("TurnNavRail 活动刻度", () => {
       )
     })
 
-    // 只盯着 activeTurnId 的话这里不会重算，刻度会一直停在视口外。
     expect(scrollTo).toHaveBeenCalled()
   })
 

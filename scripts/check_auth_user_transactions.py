@@ -45,7 +45,6 @@ def worker() -> None:
             print(json.dumps({"user": {"ID": user.id, "Username": user.username,
                                        "AvatarURL": user.avatar_url, "DisplayName": user.display_name}}), flush=True)
         except Exception as exc:
-            # Never print a database URL, query parameters, or credentials.
             print(json.dumps({"error": type(exc).__name__}), flush=True)
     engine.dispose()
 
@@ -155,8 +154,6 @@ def run(go_worker: Path, url: str, schema: str | None) -> dict[str, Any]:
             if concurrent_restore:
                 assert {item["user"]["ID"] for index, item in enumerate(answers) if index % 2 == 0} == {"reserved-ba-id"}
             else:
-                # Restore the original only after both languages have resolved
-                # the new identity: users was absent during its ID allocation.
                 for proc in processes:
                     proc.stdin.write(json.dumps({"Provider": "casdoor", "Subject": "original-sub", "Username": "original"}) + "\n")
                     proc.stdin.flush()
@@ -168,12 +165,10 @@ def run(go_worker: Path, url: str, schema: str | None) -> dict[str, Any]:
                 assert bindings["reserved-ba-id"] in new_ids
                 assert conn.scalar(sa.select(sa.func.count()).select_from(AuthUser)) == 2
             results["reserved_id_race" if concurrent_restore else "reserved_id"] = {"calls": 8 if concurrent_restore else 16, "passed": True}
-        # Restore a known profile before the unchanged-read probe.
         for proc in processes:
             proc.stdin.write(json.dumps({"Provider": "casdoor", "Subject": "subject", "Username": "alice", "SyncDisplayName": True}) + "\n")
             proc.stdin.flush()
         assert all("error" not in item for item in read_all(processes, json_output=True))
-        # A writer lock must not obstruct identical profile reads.
         with engine.connect() as lock:
             if schema:
                 lock.exec_driver_sql("LOCK TABLE users, oauth_accounts IN SHARE MODE")
@@ -186,7 +181,6 @@ def run(go_worker: Path, url: str, schema: str | None) -> dict[str, Any]:
             assert all("error" not in item for item in answers), ("read_only", answers)
             lock.rollback()
         results["read_only"] = {"calls": 16, "locked_read_calls": 8, "passed": True}
-        # A failure after users INSERT must roll back both languages entirely.
         with engine.begin() as conn:
             conn.execute(sa.delete(OAuthAccount))
             conn.execute(sa.delete(AuthUser))

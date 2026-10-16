@@ -24,9 +24,6 @@ vi.hoisted(() => {
   }
 })
 
-// Monaco 被真的 import 进来会拖起整棵重库依赖（含语言 worker），这条边界靠产物门禁
-// 守；这里守的是另一半：按需加载的包装在打开后要落到正确的文件上，等待期间有局部
-// 提示而不是空白主体。
 vi.mock("@/components/preview/MonacoCodeView", () => ({
   MonacoCodeView: ({ filePath }: { filePath: string }) => <p>MONACO:{filePath}</p>,
 }))
@@ -62,7 +59,6 @@ function render() {
 }
 
 async function flushLazy() {
-  // 异步 act 会等 React 处理完 lazy 模块 resolve 后的重渲染
   await act(async () => {})
 }
 
@@ -90,14 +86,12 @@ describe("移动端文件预览的按需加载", () => {
   it("打开代码文件时先给局部等待，模块就绪后落到正确的文件上", async () => {
     uiState.open = true
     render()
-    // 模块还没到：外壳（标题、关闭按钮）已在，内容区不是空白
     expect(document.body.textContent).toContain("正在加载预览")
 
     await flushLazy()
 
     expect(document.body.textContent).toContain("MONACO:a.py")
     expect(document.body.textContent).not.toContain("正在加载预览")
-    // 外壳没有被整页替换
     expect(document.body.querySelector("button[aria-label='关闭']")).not.toBeNull()
   })
 

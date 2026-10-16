@@ -160,7 +160,6 @@ func TestFinalizationConsumptionDoesNotReopenOldExternalResults(t *testing.T) {
 }
 
 func TestSQLiteSlowGenerationReleasesSingleConnection(t *testing.T) {
-	// fixture uses the production SQLiteDSN and one pooled connection.
 	c, _ := fixture(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -204,8 +203,6 @@ func TestGenerationDoesNotOverwriteNewPhase(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := Finalizer{Consumer: c, Generate: func(ctx context.Context, job Finalization) (FinalizationResult, error) {
-		// Another pure generator won, committed followup and advanced the task
-		// while this model request was in flight.
 		job.Task = "memory"
 		payload, _ := json.Marshal(job)
 		_, err := c.DB.ExecContext(ctx, `UPDATE session_pending_finalization SET payload=?,result=''`, string(payload))

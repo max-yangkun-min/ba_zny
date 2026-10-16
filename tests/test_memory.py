@@ -10,15 +10,6 @@ from blade_agent.host.memory import (
 from blade_agent.host.memory.store import _parse_extraction_response
 
 
-# ---------------------------------------------------------------------------
-# MemoryStore
-# ---------------------------------------------------------------------------
-
-
-
-
-
-
 class TestMemoryRequestDetection:
     def test_detects_explicit_memory_request_for_immediate_review(self):
         messages = [
@@ -26,11 +17,6 @@ class TestMemoryRequestDetection:
             {"role": "assistant", "content": "好的"},
         ]
         assert has_explicit_memory_request(messages) is True
-
-
-# ---------------------------------------------------------------------------
-# format_for_injection
-# ---------------------------------------------------------------------------
 
 
 class TestFormatForInjection:
@@ -63,11 +49,6 @@ class TestFormatForInjection:
 
     def test_empty_memories(self):
         assert format_for_injection([]) == ""
-
-
-# ---------------------------------------------------------------------------
-# _parse_extraction_response
-# ---------------------------------------------------------------------------
 
 
 class TestParseExtractionResponse:
@@ -111,8 +92,3 @@ class TestParseExtractionResponse:
         result = _parse_extraction_response(raw)
         assert len(result) == 1
         assert result[0]["content"] == "valid"
-
-
-# ---------------------------------------------------------------------------
-# Skill-level isolation
-# ---------------------------------------------------------------------------

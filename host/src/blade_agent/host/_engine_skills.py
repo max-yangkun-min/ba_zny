@@ -25,7 +25,6 @@ logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
 
 
-
 def _skill_has_flow(meta: SkillMeta) -> bool:
     """主体是固定流程(flows/main.yaml)。扫目录时就记在 meta 上(会话目录有缓存),
     Hub 搜索结果按 Hub 报的字段——这里不碰文件系统,/ 菜单的请求在事件循环上。"""
@@ -98,8 +97,6 @@ class EngineSkillMixin:
         try:
             yield
         finally:
-            # Only restore if we still own the entry (same identity).
-            # Protects against overlapping chats clearing each other's token.
             if self._active_registry_tokens.get(session_id) is token:
                 if previous is None:
                     self._active_registry_tokens.pop(session_id, None)
@@ -133,17 +130,11 @@ class EngineSkillMixin:
                 meta.description,
             )
         ]
-        # Hub 命中的技能只要本地已经有，就按本地可用标记。判断依据是全部本地
-        # 技能而不是这次匹配上的那些：本地那份的描述可能比 Hub 旧，命中 Hub 描述
-        # 却没命中本地描述时它不在 local_matches 里，照样不该让智能体去装一个
-        # 手边就有的技能。这里保留 Hub 的标题和描述（可能更新），只纠正可用性
-        # ——换成丢弃 Hub 那份，用户就会搜不到本地描述没覆盖到的那些词。
         hub_matches = [
             replace(
                 meta,
                 local=True,
                 source_kind=local_by_id[meta.skill_id].source_kind,
-                # ⚡ 按本地那份算:旧 Hub 不报 has_flow,本地扫描时已记下
                 has_flow=local_by_id[meta.skill_id].has_flow,
             )
             if meta.skill_id in local_by_id
@@ -205,7 +196,6 @@ class EngineSkillMixin:
         for meta in self._builtin_skills:
             if skill_name in meta.aliases():
                 return self._skill_detail(meta, builtin_skill_content(meta))
-        # 本地没有 = 没装：远程拉取时 installed_only 决定拿真内容还是「未安装」提示。
         content = self._skill_registry.fetch_remote_content(
             skill_name,
             registry_token=registry_token,
@@ -239,8 +229,6 @@ class EngineSkillMixin:
                 self._session_manager.sandbox_skill_root(session_id)
             ),
         )
-        # 并入进程启动时索引的只读内置 skill，与智能体 <available_skills> 一致；
-        # 平台 ID 是保留命名空间，不能被会话下载内容覆盖。
         seen = {s.skill_id for s in self._builtin_skills}
         loaded = list(self._builtin_skills) + [
             skill for skill in session_skills if skill.skill_id not in seen
@@ -343,8 +331,6 @@ class EngineSkillMixin:
             "description": meta.description,
             "local": meta.local,
             "builtin": meta.source_kind == "container",
-            # 本地技能天然可用；Hub 结果按 Hub 报的安装状态。前端据此决定是
-            # 直接使用，还是先让智能体 install / use。
             "installed": True if meta.local else bool(meta.installed),
             "has_flow": _skill_has_flow(meta),
         }
@@ -365,7 +351,6 @@ class EngineSkillMixin:
             "display_name": meta.display_name or meta._parsed_name or "",
             "dir_name": meta.dir_name,
             "description": meta.description,
-            # Global catalog entries have no session runtime path yet.
             "path": path or "",
             "references": self._extract_skill_references(content),
             "local": meta.local,

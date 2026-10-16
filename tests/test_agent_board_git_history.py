@@ -74,8 +74,6 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "_resolve_project_relative_path",
         lambda _pid, path, _uid: (project, tmp_path, project_root / path),
     )
-    # checkout 的守卫要查「项目里有没有智能体在跑」；默认给一个都不在跑的桩，
-    # 需要验证守卫本身的用例再用 _stub_busy_signals 覆盖
     _stub_busy_signals(monkeypatch)
     return project_root
 
@@ -109,7 +107,6 @@ async def test_git_log_snapshot_head_survives_new_commits(repo: Path) -> None:
     page1 = await git_routes.get_project_git_log(1, cursor=0, limit=2, user_id="u1")
     assert page1["head"] == shas[3]
 
-    # 浏览期间智能体又提交了：带 head 快照翻页不受影响
     _commit(repo, "a.txt", "new", "新提交")
     page2 = await git_routes.get_project_git_log(
         1, cursor=2, limit=2, user_id="u1", head=page1["head"]
@@ -120,7 +117,6 @@ async def test_git_log_snapshot_head_survives_new_commits(repo: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_git_log_empty_and_non_git(repo: Path) -> None:
-    # 空仓库（HEAD 未诞生）
     result = await git_routes.get_project_git_log(1, cursor=0, limit=10, user_id="u1")
     assert result == {"commits": [], "next_cursor": None, "head": None}
 
@@ -169,7 +165,6 @@ async def test_commit_detail_root_and_merge(repo: Path) -> None:
 
     merge = await git_routes.get_project_git_commit(1, merge_sha, user_id="u1")
     assert len(merge["parents"]) == 2
-    # merge 对比第一父：应看到分支带来的文件
     assert [f["path"] for f in merge["files"]] == ["feature.txt"]
 
 
@@ -181,7 +176,6 @@ async def test_renamed_file_shows_real_paths(repo: Path) -> None:
     _git(repo, "commit", "-m", "重命名")
     sha = _git(repo, "rev-parse", "HEAD")
 
-    # 重命名按删除+新增两条真实路径展示，可直接用于拉取 diff
     detail = await git_routes.get_project_git_commit(1, sha, user_id="u1")
     paths = sorted(f["path"] for f in detail["files"])
     assert paths == ["new.txt", "old.txt"]
@@ -203,7 +197,6 @@ async def test_commit_diff_and_truncation(repo: Path) -> None:
     assert "-old" in result["content"]
     assert "+new" in result["content"]
 
-    # 超大改动被 numstat 预检直接拦下，不再拉取完整 diff
     big = "\n".join(f"line {i}" for i in range(9000)) + "\n"
     big_sha = _commit(repo, "big.txt", big, "大文件")
     truncated = await git_routes.get_project_git_commit_diff(
@@ -212,7 +205,6 @@ async def test_commit_diff_and_truncation(repo: Path) -> None:
     assert truncated["truncated"] is True
     assert "超出可展示范围" in truncated["content"]
 
-    # 二进制文件由服务端自行判定，不依赖前端先查文件清单
     (repo / "b.bin").write_bytes(bytes(range(256)))
     _git(repo, "add", "b.bin")
     _git(repo, "commit", "-m", "二进制")
@@ -258,7 +250,6 @@ async def test_subdirectory_project_sees_scoped_history(
         lambda *_args: (project, tmp_path, project_root),
     )
 
-    # 只动过邻居目录的分支 + merge：不应出现在本项目的历史里
     _git(repository, "checkout", "-b", "sibling-only")
     (sibling / "b2.txt").write_text("b2\n", encoding="utf-8")
     _git(repository, "add", "-A")
@@ -266,11 +257,9 @@ async def test_subdirectory_project_sees_scoped_history(
     _git(repository, "checkout", "main")
     _git(repository, "merge", "--no-ff", "-m", "合并邻居分支", "sibling-only")
 
-    # 历史只包含动过本项目目录的提交
     log = await git_routes.get_project_git_log(1, cursor=0, limit=10, user_id="u1")
     assert [c["subject"] for c in log["commits"]] == ["项目 a 的提交"]
 
-    # 文件清单与 diff 的路径是项目相对路径
     detail = await git_routes.get_project_git_commit(1, a_sha, user_id="u1")
     assert [f["path"] for f in detail["files"]] == ["a.txt"]
     diff = await git_routes.get_project_git_commit_diff(
@@ -291,7 +280,6 @@ async def test_commit_endpoints_reject_bad_input(repo: Path) -> None:
     assert exc.value.status_code == 404
 
     sha = _git(repo, "rev-parse", "HEAD")
-    # pathspec magic（如 :(top)）可穿透子目录项目的范围限制，必须拒绝
     for bad_path in ("../outside.txt", "/etc/passwd", "", ":(top)apps/b/x.txt", ":/x"):
         with pytest.raises(HTTPException) as exc:
             await git_routes.get_project_git_commit_diff(
@@ -315,7 +303,6 @@ async def test_uncommitted_diff_gets_truncation_gate(repo: Path) -> None:
 async def test_uncommitted_diff_rejects_oversized_untracked_file(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # 超大未跟踪文件先看尺寸，不整块读进内存
     monkeypatch.setattr(git_routes, "_DIFF_MAX_BLOB_BYTES", 1000)
     _commit(repo, "a.txt", "base\n", "基线")
     (repo / "bundle.js").write_text("x" * 5000, encoding="utf-8")
@@ -327,11 +314,9 @@ async def test_uncommitted_diff_rejects_oversized_untracked_file(
 @pytest.mark.asyncio
 async def test_uncommitted_diff_detects_binary(repo: Path) -> None:
     _commit(repo, "a.txt", "base\n", "基线")
-    # 未跟踪的二进制文件
     (repo / "photo.bin").write_bytes(b"\x00\x01" * 100)
     untracked = await git_routes.get_project_git_diff(1, path="photo.bin", user_id="u1")
     assert untracked["type"] == "binary"
-    # 已跟踪的二进制文件被修改
     (repo / "logo.bin").write_bytes(bytes(range(256)))
     _git(repo, "add", "logo.bin")
     _git(repo, "commit", "-m", "二进制基线")
@@ -344,7 +329,6 @@ async def test_uncommitted_diff_detects_binary(repo: Path) -> None:
 async def test_commit_diff_rejects_oversized_blob(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # 单行超大文件：行数极少但字节巨大，必须被 blob 尺寸预检拦下
     monkeypatch.setattr(git_routes, "_DIFF_MAX_BLOB_BYTES", 1000)
     sha = _commit(repo, "bundle.js", "x" * 5000 + "\n", "单行大文件")
     result = await git_routes.get_project_git_commit_diff(
@@ -358,7 +342,6 @@ async def test_commit_diff_rejects_oversized_blob(
 async def test_uncommitted_diff_rejects_oversized_tracked_file(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # 已跟踪文件被换成超大单行内容：numstat 只报 1 行，必须靠尺寸预检拦下
     monkeypatch.setattr(git_routes, "_DIFF_MAX_BLOB_BYTES", 1000)
     _commit(repo, "bundle.js", "small\n", "基线")
     (repo / "bundle.js").write_text("x" * 5000, encoding="utf-8")
@@ -366,7 +349,6 @@ async def test_uncommitted_diff_rejects_oversized_tracked_file(
     assert result["truncated"] is True
     assert "超出可展示范围" in result["content"]
 
-    # 超大内容只进了暂存区、工作区已还原：--cached 回退路径同样要被拦下
     _git(repo, "add", "bundle.js")
     (repo / "bundle.js").write_text("small\n", encoding="utf-8")
     staged = await git_routes.get_project_git_diff(1, path="bundle.js", user_id="u1")
@@ -376,8 +358,6 @@ async def test_uncommitted_diff_rejects_oversized_tracked_file(
 
 @pytest.mark.asyncio
 async def test_commit_files_with_special_chars_roundtrip(repo: Path) -> None:
-    # 文件名含制表符/引号时，非 -z 的 numstat 会输出带引号的展示形式，
-    # 拿它当 pathspec 查 diff 会查空；-z 输出真实路径才能闭环
     name = 'tab\tand"quote.txt'
     sha = _commit(repo, name, "content\n", "特殊文件名")
     detail = await git_routes.get_project_git_commit(1, sha, user_id="u1")
@@ -389,7 +369,6 @@ async def test_commit_files_with_special_chars_roundtrip(repo: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_diff_endpoints_reject_directory_path(repo: Path) -> None:
-    # 目录的 :(literal) pathspec 会递归匹配整棵子树，绕过单文件输出预算
     (repo / "pkg").mkdir()
     (repo / "pkg" / "a.txt").write_text("one\n", encoding="utf-8")
     (repo / "pkg" / "b.txt").write_text("two\n", encoding="utf-8")
@@ -415,7 +394,6 @@ async def test_diff_endpoints_reject_directory_path(repo: Path) -> None:
 async def test_commit_detail_omits_oversized_body(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # 超大提交说明不整块读进内存：详情省略 body，列表本就不取 %b
     monkeypatch.setattr(git_routes, "_COMMIT_OBJECT_MAX_BYTES", 500)
     (repo / "a.txt").write_text("one\n", encoding="utf-8")
     _git(repo, "add", ".")
@@ -423,7 +401,6 @@ async def test_commit_detail_omits_oversized_body(
     sha = _git(repo, "rev-parse", "HEAD")
 
     detail = await git_routes.get_project_git_commit(1, sha, user_id="u1")
-    # subject/author 与 body 同属超限的提交对象，一律不展开
     assert detail["subject"] == "(提交说明过长，已省略)"
     assert detail["body"] == "(提交说明过长，已省略)"
     assert detail["sha"] == sha
@@ -434,7 +411,6 @@ async def test_commit_detail_omits_oversized_body(
 
 @pytest.mark.asyncio
 async def test_diff_keeps_leading_and_trailing_space_in_path(repo: Path) -> None:
-    # 首尾空格是合法文件名字符，校验不得 strip
     name = " padded.txt "
     sha = _commit(repo, name, "content\n", "空白文件名")
     diff = await git_routes.get_project_git_commit_diff(1, sha, path=name, user_id="u1")
@@ -444,7 +420,6 @@ async def test_diff_keeps_leading_and_trailing_space_in_path(repo: Path) -> None
 
 @pytest.mark.asyncio
 async def test_log_record_separator_survives_forged_subject(repo: Path) -> None:
-    # subject 里塞入 \x01/\x02 不能伪造出"另一条提交"：记录分隔符是 NUL
     real = _commit(repo, "a.txt", "one\n", "正常提交")
     forged_subject = "标题\x02" + "f" * 40 + "\x01\x01evil\x011700000000\x01\x01伪造行"
     top = _commit(repo, "b.txt", "two\n", forged_subject)
@@ -459,7 +434,6 @@ async def test_log_record_separator_survives_forged_subject(repo: Path) -> None:
 async def test_local_runner_kills_oversized_git_output(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # 运行器级硬预算：超出即 413，而不是整块收集后再截断
     monkeypatch.setattr(git_routes, "_GIT_OUTPUT_MAX_BYTES", 10_000)
     monkeypatch.setattr(git_routes, "_DIFF_MAX_BLOB_BYTES", 10_000_000)
     monkeypatch.setattr(git_routes, "_DIFF_MAX_LINES", 10_000_000)
@@ -474,7 +448,6 @@ async def test_local_runner_kills_oversized_git_output(
 
 @pytest.mark.asyncio
 async def test_log_fields_survive_control_chars_in_author(repo: Path) -> None:
-    # author/subject 里的 \x01 不能挤歪同记录的其他字段：字段分隔符是 NUL
     (repo / "a.txt").write_text("one\n", encoding="utf-8")
     _git(repo, "add", ".")
     subprocess.run(
@@ -509,7 +482,6 @@ async def test_log_fields_survive_control_chars_in_author(repo: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_diff_ignores_repository_textconv(repo: Path) -> None:
-    # 仓库自带的 textconv/external diff 是任意命令，绝不能在服务进程里执行
     marker = repo / "textconv-executed"
     sha = _commit(repo, "data.bin", "v1\n", "基线")
     (repo / ".gitattributes").write_text("*.bin diff=evil\n", encoding="utf-8")
@@ -558,7 +530,6 @@ async def test_author_name_is_truncated(repo: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_diff_allows_symlink_to_directory(repo: Path) -> None:
-    # 指向目录的符号链接在 git 里是单个 blob，不能按目录拒绝
     (repo / "docs").mkdir()
     (repo / "docs" / "a.txt").write_text("one\n", encoding="utf-8")
     (repo / "link").symlink_to("docs")
@@ -587,7 +558,6 @@ async def test_status_carries_line_counts(repo: Path) -> None:
     assert by_path["a.txt"]["additions"] == 2
     assert by_path["a.txt"]["deletions"] == 0
     assert by_path["a.txt"]["binary"] is False
-    # 未跟踪文件不在 git diff 里，留 None 而不是 +0 -0
     assert by_path["new.txt"]["additions"] is None
     assert by_path["b.bin"]["binary"] is True
 
@@ -612,7 +582,6 @@ async def test_status_truncates_long_change_list_but_reports_total(
     assert status["total_count"] == 11
     assert status["truncated"] is True
     assert len(status["changes"]) == 3
-    # git 先输出已跟踪的变更，所以截断丢的只会是未跟踪文件；行数统计仍然照跑
     assert status["changes"][0]["path"] == "tracked.txt"
     assert status["changes"][0]["additions"] == 1
 
@@ -712,7 +681,6 @@ async def test_branches_lists_local_and_dedupes_remote(repo: Path) -> None:
     """远端分支已有同名本地分支的不再列出，选它等于选本地那条。"""
     _commit(repo, "a.txt", "one\n", "第一版")
     _git(repo, "branch", "feature")
-    # 造一个假 origin：release 没有本地同名分支，feature 有
     _git(repo, "update-ref", "refs/remotes/origin/release", "HEAD")
     _git(repo, "update-ref", "refs/remotes/origin/feature", "HEAD")
     _git(
@@ -722,8 +690,6 @@ async def test_branches_lists_local_and_dedupes_remote(repo: Path) -> None:
     result = await git_routes.list_project_git_branches(1, user_id="u1")
 
     assert sorted(result["local"]) == ["feature", "main"]
-    # origin/feature 与本地 feature 重名被去掉；origin/HEAD 的 short name 是裸
-    # 的 "origin"，同样不是能切过去的分支
     assert result["remote"] == ["origin/release"]
 
 
@@ -806,7 +772,6 @@ async def test_checkout_rejects_branch_named_like_option(repo: Path) -> None:
         )
 
     assert excinfo.value.status_code == 422
-    # 关键断言：工作区改动必须还在
     assert (repo / "a.txt").read_text(encoding="utf-8") == "还没提交的重要改动\n"
 
 
@@ -823,7 +788,6 @@ async def test_branches_keeps_same_name_from_different_remotes(repo: Path) -> No
     result = await git_routes.list_project_git_branches(1, user_id="u1")
 
     assert sorted(result["remote"]) == ["origin/release", "upstream/release"]
-    # origin/main 与本地 main 重名，仍然去掉
     assert "origin/main" not in result["remote"]
 
 
@@ -840,7 +804,6 @@ async def test_branches_handles_remote_name_with_slash(repo: Path) -> None:
     await git_routes.checkout_project_branch(
         1, git_routes.CheckoutBranchRequest(branch="team/foo/release"), user_id="u1"
     )
-    # 本地分支名是 release，不是被切错的 foo/release
     assert _git(repo, "branch", "--show-current") == "release"
 
 
@@ -960,7 +923,6 @@ async def test_checkout_authorizes_before_touching_busy_state(
         )
 
     assert excinfo.value.status_code == 404
-    # 鉴权失败时一次都不该碰到任务表
     assert touched == []
 
 
@@ -984,7 +946,6 @@ async def test_git_writes_serialize_per_project(
     real_run_git = git_routes._run_git
 
     async def slow_run_git(project_root, *args, **kwargs):
-        # commit 真正落盘之前让出控制权，给 checkout 抢跑的机会
         if args[:1] == ("commit",):
             entered_commit.set()
             await asyncio.sleep(0.05)
@@ -1007,11 +968,7 @@ async def test_git_writes_serialize_per_project(
 
     await asyncio.gather(do_commit(), do_checkout())
 
-    # 锁生效时 checkout 只能排在 commit 之后
     assert order == ["commit", "checkout"]
-
-
-# ── 面板提交的 Git 身份兜底 ──────────────────────────────────────────────────
 
 
 def _stub_user_db(monkeypatch, display_name="张三"):
@@ -1100,7 +1057,6 @@ async def test_commit_strips_service_git_env(
         1, git_routes.CommitProjectRequest(message="面板提交"), user_id="u1"
     )
 
-    # 仓库级身份完整：既不被服务环境变量覆盖，也不被注入身份覆盖
     assert _git(repo, "log", "-1", "--format=%an <%ae>") == "Tester <test@example.com>"
 
 
@@ -1222,6 +1178,5 @@ async def test_commit_parses_multiline_identity_value(
     )
 
     author = _git(repo, "log", "-1", "--format=%an")
-    # git 会自行净化换行；关键是不能被行解析截成只剩 "Line1"
     assert author != "Line1"
     assert "Line2" in author

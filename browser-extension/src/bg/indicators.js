@@ -1,6 +1,3 @@
-// 控制层 / 光标指示器：向 content script（visual-indicator.js）发消息控制页面上的
-// 停止按钮、幻影光标、操作意图气泡等视觉元素。均为 chrome.tabs.sendMessage 薄封装。
-// 拆分自 background.js（见 docs/specs/260710-browser-control-optimization/background-refactor-plan.md）。
 
 async function post(tabId, message) {
   try {

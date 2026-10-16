@@ -22,9 +22,7 @@ export function MobileHomePage({ lite = false }: { lite?: boolean }) {
 
   return (
     <MobileShell title={branding.productName}>
-      {/* 移动端顶栏放不下三项统计，改为标题栏下一行紧凑统计行（见 SiteVisitsBadge）。 */}
       <SiteVisitsBadge className="shrink-0 justify-end px-4 pt-1" />
-      {/* [&_h1]:text-[22px]：缩小桌面版 GreetingHeader 的 30px 标题以适配窄屏 */}
       <div className="flex min-h-0 flex-1 flex-col justify-center gap-5 overflow-y-auto px-4 py-6 [&_h1]:text-[22px]">
         <GreetingHeader />
         <CreateAnonymousSessionButton />
@@ -36,8 +34,6 @@ export function MobileHomePage({ lite = false }: { lite?: boolean }) {
           />
         ) : null}
       </div>
-      {/* 与网页版一致：使用桌面 HomeInput（语音、加号菜单上传、选模型、规划/思考、技能引用）。
-          创建失败时 HomeInput 内部会 toast 并保留草稿。 */}
       <div className="ba-mobile-home-input mobile-input-compact border-t border-border bg-background px-3 pt-1.5 pb-[calc(env(safe-area-inset-bottom)+6px)]">
         <HomeInput
           lite={lite}

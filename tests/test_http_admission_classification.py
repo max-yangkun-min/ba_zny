@@ -101,14 +101,14 @@ async def test_options_use_control_with_real_dispatch_shape_and_nested_wrappers(
                 assert await invoke(outer, "OPTIONS", path) == 200
                 assert calls[-1] == {
                     "control": 1
-                }  # Neither skipped nor double charged.
+                }
                 assert sum(pools.active.values()) == 0
             for path in ("/api/auth/me", "/socket.io/"):
                 before = len(calls)
                 assert await invoke(outer, "GET", path) == 429
                 assert len(calls) == before
             assert await invoke(outer, "GET", "/api/internal/whoami") == 200
-            assert calls[-1] == {}  # GET still belongs exclusively to the B1 bridge.
+            assert calls[-1] == {}
             held = pools.begin("control", "other")
             assert held is not None
             try:
@@ -150,7 +150,7 @@ async def test_existing_cors_can_answer_preflight_without_entering_busy_business
                 ),
             )
             == 200
-        )  # Preserve CORSMiddleware's own preflight response, not a new policy.
+        )
         assert pools._rejections == {"control.global": 1}
         assert sum(pools.active.values()) == 0
     finally:

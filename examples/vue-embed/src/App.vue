@@ -7,10 +7,8 @@ import ResumeFileCard from "./ResumeFileCard.vue"
 import { skillFiles, solutionFiles } from "./resume-assets"
 
 const session = shallowRef<AgentSession | null>(null)
-// 会话状态快照：驱动顶部状态提示
 const sessionState = useAgentSession(session)
 const replying = computed(() => sessionState.value?.isStreaming ?? false)
-// 写简历文件的工具卡换成自己的 Vue 组件，其余工具卡照旧
 const renderers = {
   toolCall: defineMountRenderer<{ toolCall: ToolCallInfo }>(ResumeFileCard, {
     match: ({ toolCall }) => toolCall.name === "Write",

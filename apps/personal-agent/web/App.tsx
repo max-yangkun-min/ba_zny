@@ -159,7 +159,6 @@ function Workspace({ user }: { user: Profile }) {
       onError: err => { setConnection('error'); if (err.data?.code === 'UNAUTHORIZED') void client.invalidateQueries({ queryKey: ['profile'] }); },
     });
     return () => subscription.unsubscribe();
-    // The initial cursor is captured once. tRPC tracks the live reconnect cursor thereafter.
   }, [!!data, client]);
   useEffect(() => {
     if (!data || mode !== 'normal') return;
@@ -196,7 +195,6 @@ function Workspace({ user }: { user: Profile }) {
     mutationFn: (draft: SendDraft) => api.send.mutate({ requestId: draft.requestId, content: draft.content, attachments: draft.attachments.map(file => file.id), replyTo: draft.quote?.id }),
     onSuccess: async () => {
       sendRequest.current = null;
-      // Keep the optimistic message until the snapshot contains the durable row.
       await client.invalidateQueries({ queryKey: ['snapshot'] });
     },
     onError: (e, draft) => {
@@ -233,7 +231,6 @@ function Workspace({ user }: { user: Profile }) {
     nearBottom.current = true; setMode('normal');
     setOptimistic({ id: sendRequest.current!.id, sequence: (data?.messages.at(-1)?.sequence ?? 0) + 1, role: 'user', content: text, attachments: files, replyTo: quote?.id ?? null, createdAt: new Date().toISOString(), delivery: 'pending' });
     requestAnimationFrame(() => { if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight; });
-    // Clear the composer in this input event, before waiting for delivery.
     setText(''); setFiles([]); setQuote(null); setError('');
     textarea.current?.focus();
     send.mutate({ requestId: sendRequest.current!.id, content: text, attachments: files, quote });
@@ -286,8 +283,6 @@ function Workspace({ user }: { user: Profile }) {
     (connection === 'pending' && main?.status === 'running' && main.activity?.phase === 'working')
   );
   const workingConversations = data?.conversations.filter(c => c.activity?.phase === 'working' && (!c.taskId || activeTasks.some(t => t.id === c.taskId && t.status === 'running'))) ?? [];
-  // Tasks already follow latest progress time. Prefer a worker's concrete action
-  // over the main conversation's generic thinking state.
   const workers = activeTasks.filter(t => t.status === 'running').map(t => workingConversations.find(c => c.taskId === t.id)).filter(c => c !== undefined);
   const focused = workers.find(c => c.activity?.detail) ?? workers[0] ?? workingConversations.find(c => c.id === main?.id);
   const reconnecting = connection !== 'pending' || focused?.activity?.phase === 'reconnecting' || data?.conversations.some(c => c.activity?.phase === 'reconnecting' && (c.status === 'running' || activeTasks.some(t => t.id === c.taskId && t.status === 'running')));
@@ -300,8 +295,6 @@ function Workspace({ user }: { user: Profile }) {
   const busy = working || activeTasks.length > 0;
   useEffect(() => {
     if (!data) return;
-    // Celebrate actual completion, never old tasks on the initial page load,
-    // a disconnect, or the main assistant merely handing work to a task.
     if (previousWork.current === true && !busy && !reconnecting &&
         (previousTasks.current.length
           ? previousTasks.current.every(id => data.tasks.find(task => task.id === id)?.status === 'succeeded')
@@ -406,7 +399,6 @@ function Modal({ title, children, onClose, wide, className = '', titleAction, di
   };
   useEffect(() => {
     if (!closing) return;
-    // Complete even if motion is disabled or the tab is hidden during the exit.
     const media = window.matchMedia('(prefers-reduced-motion: reduce)');
     const finish = () => { if (media.matches || document.hidden) onClose(); };
     media.addEventListener('change', finish); document.addEventListener('visibilitychange', finish);

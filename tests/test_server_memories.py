@@ -91,7 +91,7 @@ class TestListMemories:
         store.add("feedback", "u2的记忆", "s9", user_id="u2")
 
         resp = client.get("/api/memories", headers=_auth("u1"))
-        assert resp.json()["total"] == 3  # only u1's
+        assert resp.json()["total"] == 3
 
     def test_list_unauthenticated(self, tmp_path: Path):
         client = _make_client(tmp_path)
@@ -486,7 +486,6 @@ class TestSharedMemoryUserOverride:
         assert body["can_toggle"] is True
         assert body["disabled"] is True
 
-        # 写入者本人默认启用。
         owner_body = client.get(f"/api/memories/{mid}", headers=_auth("u2")).json()
         assert owner_body["disabled"] is False
 
@@ -501,14 +500,12 @@ class TestSharedMemoryUserOverride:
         assert resp.status_code == 200
         assert resp.json()["disabled"] is False
 
-        # 对写入者（所有者）本人和其他没手动开过的用户毫无影响。
         owner_view = client.get(f"/api/memories/{mid}", headers=_auth("u2")).json()
         assert owner_view["disabled"] is False
 
         other_view = client.get(f"/api/memories/{mid}", headers=_auth("u3")).json()
         assert other_view["disabled"] is True
 
-        # 覆盖是可逆的，且仍然只影响自己。
         resp2 = client.patch(
             f"/api/memories/{mid}", json={"disabled": True}, headers=_auth("u1")
         )
@@ -543,18 +540,15 @@ class TestSharedMemoryUserOverride:
         store = get_engine().memory_store
         mid = self._seed_shared(store)
 
-        # 作者禁用前：非所有者能看到启停按钮。
         before = client.get(f"/api/memories/{mid}", headers=_auth("u1")).json()
         assert before["can_toggle"] is True
 
-        # 作者禁用共享行本身。
         client.patch(f"/api/memories/{mid}", json={"disabled": True}, headers=_auth("u2"))
 
         after = client.get(f"/api/memories/{mid}", headers=_auth("u1")).json()
         assert after["can_toggle"] is False
         assert after["disabled"] is True
 
-        # 所有者自己的按钮不受影响，一直能操作。
         owner_view = client.get(f"/api/memories/{mid}", headers=_auth("u2")).json()
         assert owner_view["can_toggle"] is True
 
@@ -573,12 +567,9 @@ class TestSharedMemoryUserOverride:
         assert resp.status_code == 200
         assert resp.json()["count"] == 2
 
-        # 自己的记忆真的被 enable 了（所有者写路径）。
         assert store.get(own_id, user_id="u1")["disabled"] is False
-        # 共享记忆本身没被改，只有 u1 的覆盖生效（opt-in）。
         assert store.get(shared_id, user_id="u2")["disabled"] is False
         assert client.get(f"/api/memories/{shared_id}", headers=_auth("u1")).json()["disabled"] is False
-        # 没手动开过的第三个用户仍是默认禁用。
         assert client.get(f"/api/memories/{shared_id}", headers=_auth("u3")).json()["disabled"] is True
 
 

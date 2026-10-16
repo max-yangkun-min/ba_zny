@@ -59,8 +59,6 @@ async def record_llm_attempt(
     try:
         raw = await request.body()
     except ClientDisconnect:
-        # The runner's best-effort deadline may end before the body arrives.
-        # A partial observation cannot be validated or stored.
         return {"accepted": False}
     return await enqueue_attempt(raw, engine)
 
@@ -90,7 +88,6 @@ def _read_owned_session(engine: Any, session_id: str, user_id: str) -> Any:
     return session
 
 
-# These fields describe one input, not the configuration of a continuation.
 _RUN_INPUT_FIELDS = {"message", "display_message", "client_request_id", "branch_tip", "start_reason", "context_attachments", "refs", "plugin_context", "topic_asset_refs", "mode_override", "whatif", "command_id"}
 
 
@@ -133,8 +130,6 @@ def _branch_run_spec(entries: list[dict[str, Any]], branch_tip: str | None) -> d
         elif kind in {"step_start", "step_end"}:
             if current is not None and entry.get("run_id") == starts[current].get("run_id"):
                 if kind == "step_start" and current not in stepped:
-                    # Admission can drain a queued branch change after RunSpec
-                    # was frozen; the first step records the actual start tip.
                     anchors[current] = entry.get("branch_tip")
                     stepped.add(current)
                 elif entry.get("branch_tip") != anchors[current]:
@@ -172,7 +167,6 @@ def _read_run_input(engine: Any, encoded: str) -> ChatInput:
     supplied = lookup.input.model_dump(exclude_unset=True) if lookup.input else {}
     values: dict[str, Any] = {"headless": bool(getattr(session, "is_headless", False))}
     if supplied.get("message") is None or supplied.get("start_reason", "user") != "user" or "refs" not in supplied:
-        # Read the branch snapshot once, on the existing worker-thread query path.
         path = engine.session_manager.history_dir(lookup.session_id) / "session.jsonl"
         branch_tip = supplied.get("branch_tip")
         if branch_tip is None:
@@ -184,11 +178,11 @@ def _read_run_input(engine: Any, encoded: str) -> ChatInput:
                     try:
                         entry = json.loads(line)
                     except json.JSONDecodeError:
-                        continue  # Same tolerance as the history reader for a partial row.
+                        continue
                     if isinstance(entry, dict):
                         entries.append(entry)
         except FileNotFoundError:
-            pass  # A first run has no frozen configuration yet.
+            pass
         frozen = _branch_run_spec(entries, branch_tip)
         continuation = supplied.get("message") is None or supplied.get("start_reason", "user") != "user"
         if "refs" in frozen:
@@ -306,7 +300,6 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
         "tool_names": {item["function"]["name"]: tool_registry.resolve_from_llm(item["function"]["name"])
                        for item in tool_schemas},
 
-        # Prepare returns cold execution inputs; no query wakes or creates containers.
         "sandbox_address": None,
         "container_id": None,
         "bg_host_root": str(manager.bg_logs_dir(lookup.session_id)),
@@ -315,8 +308,6 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
             else str(manager.runtime_state_display_path(lookup.session_id) / "bg_logs")
         ),
         "cwd": workspace.tool_cwd,
-        # Go file tools need the concrete home to expand model-supplied $HOME paths.
-        # Sandbox workspaces always run under /root.
         "runtime_home": workspace.runtime_home or (
             "/root"
         ),
@@ -361,8 +352,6 @@ def _runner_provider(profile: LLMProfile) -> dict[str, Any]:
     try:
         decision = _reasoning_decision(profile, compat)
     except LLMError as error:
-        # This local compiler only rejects unsupported reasoning selections.
-        # A client error settles the delivery instead of retrying it as an outage.
         raise HTTPException(422, str(error)) from error
     if decision.wire_value is not None:
         thinking_extra, thinking_kwargs = compat.build_thinking_params(
@@ -375,8 +364,6 @@ def _runner_provider(profile: LLMProfile) -> dict[str, Any]:
     tool_choice = profile.tool_choice or "omit"
     if tool_choice == "omit" and profile.send_tool_choice:
         tool_choice = "auto"
-    # URL, headers and free-form body fields can contain secrets; keep them
-    # in GetCredential, never in the durable provider policy.
     return {
         "model": profile.model,
         "model_auth_mode": profile.model_auth_mode,
@@ -402,8 +389,6 @@ def _runner_provider(profile: LLMProfile) -> dict[str, Any]:
 
 
 def _runner_reasoning_fallbacks(profile: LLMProfile, compat: OpenAICompat) -> list[dict[str, Any]]:
-    # Freeze bounded request alternatives using the same dialect compiler as
-    # the Python client. Go selects only values explicitly advertised by a 400.
     requested = normalize_reasoning_level(profile.reasoning_level) or "medium"
     if not profile.enable_thinking or requested == "off":
         return []
@@ -634,7 +619,6 @@ async def get_execution_binding(lookup: RunLookup, _service: None = None, engine
 
 async def _registry_token(lookup: RunLookup) -> str | None:
     def read() -> str | None:
-        # Query the shared authority on this worker, never the connection cache.
         store = deps._api_key_store
         return store.first_active_v3_plaintext(lookup.user_id) if store is not None else None
     return (await asyncio.to_thread(read)) or lookup.registry_token
@@ -682,12 +666,10 @@ async def get_child_spec(
             meta = next((item for item in skill_registry.get_session_skills(root)
                          if lookup.skill_id in item.aliases()), None) if skill_registry else None
             if meta is None:
-                # 固定流程起跑前认内置技能,派步骤子智能体时也要认,口径一致
                 builtins = runtime_services._builtin_skills
                 meta = next((item for item in builtins or () if lookup.skill_id in item.aliases()), None)
             if meta is None:
                 raise HTTPException(404, f"skill '{lookup.skill_id}' is not available in this solution")
-            # 内置技能的 md_path 是容器内路径,正文读它随包带的宿主目录
             body_path = (Path(meta.source_dir) / "SKILL.md"
                          if getattr(meta, "source_kind", "host") == "container" and meta.source_dir
                          else Path(meta.md_path))
@@ -715,8 +697,6 @@ async def get_child_spec(
         assembly, _ = await _assemble_context(
             engine, lookup, prompt, lookup.prompt, lookup.loop_name, None, "child-start"
         )
-        # Freeze domain values, including explicit Absent/Unavailable states. The
-        # paired Go runner owns projection and derives messages from durable records.
         return {"system_prompt": assembly.system_prompt, "tools": tools,
                 "tool_names": tool_names, "context_loop_name": lookup.loop_name,
                 "context_atoms": [_serialize_atom(item) for item in assembly.contexts]}
@@ -770,7 +750,6 @@ async def prepare_workflow(
         raise HTTPException(422, plan)
     return {
         "label": plan.label,
-        # 命令展开逐字符扫,大流程能扫上百万次:放线程里,不卡事件循环
         "steps": await asyncio.to_thread(lambda: [_flow_step_wire(step) for step in plan.flow.steps]),
         "ctx": plan.ctx,
         "note": plan.note,
@@ -876,7 +855,6 @@ async def call_platform_tool(
                    "请先调用加载工具来激活工具，然后再重试。")
         return {"result": {"output": json.dumps({"error": message}, ensure_ascii=False),
                            "is_error": True}, "append_records": []}
-    # Execution-environment tools must never fall back to Python/Docker exec.
     local = payload.name.rsplit(":", 1)[-1]
     if not payload.name.startswith("mcp_") and local in {"Bash", "BgBash", "Read", "Write", "Edit", "Ls", "Grep"}:
         raise HTTPException(400, "工具必须由执行环境处理")
@@ -889,8 +867,6 @@ async def call_platform_tool(
         mode=payload.effective_mode or await asyncio.to_thread(engine.session_manager.get_mode, payload.session_id),
     )
     registry_token = await _registry_token(payload)
-    # Shared tool services read this request's identity, including explicit None,
-    # rather than the Socket.IO connection worker's per-session dictionary.
     history_dir = await asyncio.to_thread(engine.session_manager.history_dir, payload.session_id)
     with (scoped_run_registry_token(payload.session_id, registry_token),
           capture_pending_history_records(history_path=history_dir / "session.jsonl") as pending_records):
@@ -1033,8 +1009,6 @@ async def convert_rich_file(
                 }
         return {"content": content, "metadata": metadata}
 
-    # Register resources in the worker before returning them. Cancellation even
-    # during creation waits for that worker, then closes the same ExitStack.
     resources = ExitStack()
     try:
         def open_input():
@@ -1081,7 +1055,6 @@ async def prepare_run(
     _service: None = Depends(service_auth.require_service_auth),
     engine: Any = Depends(deps.get_engine),
 ) -> dict[str, Any]:
-    # Synchronization precedes the read snapshot; continuations do not resync.
     if lookup.section in {"all", "spec"} and not lookup.resume:
         await asyncio.to_thread(_owned_session, engine, lookup)
         token = await _registry_token(lookup)
@@ -1154,8 +1127,6 @@ async def _sandbox_execution_provider(lookup: RunLookup, engine: Any):
 
     account = lookup.session_id == "user:" + lookup.user_id
     if account:
-        # Only the authenticated Go plugin owner sends this account identity.
-        # Installation discovery has no conversation or user configuration.
         await engine.ensure_user_home_async(lookup.user_id)
         provider = await asyncio.to_thread(
             engine._build_sandbox_service_provider, lookup.user_id

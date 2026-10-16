@@ -5,20 +5,15 @@
    注入的内容会出现在这里的 diff 里。本项目的 token 是 HSL 三元组（hsl(var(--x)) 引用），
    CLI 默认注入的 oklch 整色值与之冲突，出现时要改写进 tokens.css，不能原样留下。 */
 
-/* CLI 生成的组件用 data-open: / data-closed: 等变体，这些变体定义在 shadcn 包的这份样式里；
-   不引它，Radix 弹层的开合动效与选中态样式会静默失效。 */
+
 @import "shadcn/tailwind.css";
 
-/* dark: 跟 data-theme 走，不跟系统偏好：用户在产品里选的主题才算数。 */
+
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
-/* Register CSS variables as Tailwind theme values (v4)
-   so classes like bg-background, text-muted-foreground work
-   in streamdown, ai-elements, and other third-party components */
+
 @theme inline {
-  /* 本地字体（见 public/fonts/fonts.css）。DM Sans 无中文字形，西文用它；
-     中文优先用系统原生字体（Windows 雅黑 / macOS 苹方，带平台级 hinting，小字号更清晰），
-     系统缺失时再回退到本地 Noto Sans SC（离线兜底）。 */
+
   --font-sans: "DM Sans", "PingFang SC", "Microsoft YaHei", "Hiragino Sans GB", "Noto Sans SC", system-ui, sans-serif;
   --font-mono: "Geist Mono", ui-monospace, monospace;
 
@@ -61,8 +56,7 @@
   --color-sidebar-item-hover: hsl(var(--sidebar-item-hover));
   --color-sidebar-item-active: hsl(var(--sidebar-item-active));
   --color-header-bg: hsl(var(--header-bg));
-  /* 状态语义色与两个交互色（取值见 tokens.css 的 --swf-*）。-soft 自带透明度，
-     是给状态标签、提示条当底色用的，不要再叠 /alpha 修饰。 */
+
   --color-swf-success: hsl(var(--swf-success));
   --color-swf-success-soft: hsl(var(--swf-success-soft));
   --color-swf-warning: hsl(var(--swf-warning));

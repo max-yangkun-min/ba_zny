@@ -61,7 +61,6 @@ class _StagedMemory:
 
     def _add(self, action: str, kwargs: dict[str, Any]) -> int:
         self.operations.append({"action": action, **kwargs})
-        # Model-visible temporary IDs are local to this generated result.
         return -len(self.operations)
 
     def add_memory(self, **kwargs: Any) -> int:
@@ -107,8 +106,6 @@ class _MemoryManager(MemoryManagerAgent):
     def overlay(self, payload: dict[str, Any], params: dict[str, Any]) -> dict[str, Any]:
         if not payload.get("ok"):
             return payload
-        # A later search in the same manager run sees its earlier staged writes,
-        # just as it would after the existing service committed those writes.
         items = {item["memory_id"]: item for item in payload.get("items", ())}
         for index, op in enumerate(self.staged.operations, 1):
             if op["action"] == "replace":
@@ -127,7 +124,6 @@ class _MemoryManager(MemoryManagerAgent):
         query, topic = str(params.get("query") or "").lower(), params.get("topic")
         matching = [item for item in candidates if (not query or query in item["content"].lower())
                     and (not topic or topic == item.get("topic"))]
-        # Reuse the existing search's broad fallback when no exact match remains.
         payload = dict(payload)
         payload["items"] = (matching or candidates)[:int(params.get("limit") or 8)]
         return payload
@@ -204,8 +200,6 @@ async def generate_finalization(engine: Any, job: dict[str, Any]) -> dict[str, A
     if job.get("task") != "memory":
         result["next_task"] = "memory"
         return result
-    # The existing pending-memory policy starts its idle window at run end.
-    # Keep that recorded time across retries, rather than restarting the clock.
     def memory_decision():
         pending = {"messages": messages, "last_user_message_at": end.get("timestamp"),
                    "force_review": has_explicit_memory_request([
@@ -310,9 +304,6 @@ async def drain_memory_indexes(db: Any, service: Any) -> int:
                         conn.execute(sa.text("DELETE FROM session_memory_index_pending WHERE memory_id=:id"), {"id": memory_id})
                         count += 1
                         continue
-                    # Keep cleanup in the existing queue, even if either canonical
-                    # row is removed before a retry. Commit the new index mapping
-                    # and this exact old vector ID before deleting anything outside SQL.
                     conn.execute(sa.text("UPDATE session_memory_index_pending SET payload=:payload WHERE memory_id=:id"),
                                  {"id": memory_id, "payload": json.dumps({"delete_mem0_id": old})})
             with db.begin() as conn:

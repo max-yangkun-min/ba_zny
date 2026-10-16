@@ -15,10 +15,8 @@ function displayName(u: PickableUser): string {
 
 interface MemberPickerProps {
   users: PickableUser[]
-  /** Selected collaborator user ids (excludes the current user / creator). */
   value: string[]
   onChange: (next: string[]) => void
-  /** Current user id — shown as a fixed "我" chip and never selectable. */
   currentUserId?: string
   disabled?: boolean
 }
@@ -48,11 +46,6 @@ function Avatar({ user, size = 18 }: { user: PickableUser; size?: number }) {
   )
 }
 
-/**
- * 创建软件工厂项目时选择协作成员。复用可删除 chip + 弹层多选的模式：
- * 已选成员在输入框上方以 chip 展示，可逐个移除；点击"加协作者"打开搜索
- * 多选弹层。当前用户以固定"我"chip 展示，不可移除。
- */
 export function MemberPicker({
   users,
   value,

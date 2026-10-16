@@ -146,7 +146,6 @@ export function useProjectUpload() {
     if (folderInputRef.current) folderInputRef.current.value = ""
   }, [])
 
-  /** 提交前再校验一遍：还在选择/解析文件，或文件超限时不提交，并把原因写到对应位置。 */
   const checkBeforeSubmit = useCallback((): boolean => {
     if (isCheckingUpload) {
       setSubmitError("正在选择或检查文件，请稍候")

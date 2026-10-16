@@ -24,7 +24,6 @@ const RIGHT_PANEL_ID = "skill-test-right"
 export function SkillTestPage() {
   const [, setLocation] = useLocation()
 
-  // Get parameters from URL query params
   const params = new URLSearchParams(window.location.search)
   const sourceSessionId = params.get("source_session_id")
   const testSessionId = params.get("session_id")
@@ -47,7 +46,6 @@ export function SkillTestPage() {
     )
   }
 
-  // Get skill info from source session
   const { data: skillInfo } = useQuery({
     queryKey: queryKeys.sessions.skillInfo(sourceSessionId),
     queryFn: async () => {
@@ -71,7 +69,6 @@ export function SkillTestPage() {
   const rightPanelCollapsed = useUiStore((s) => s.rightPanelCollapsed)
   const setRightPanelCollapsed = useUiStore((s) => s.setRightPanelCollapsed)
   const [isRightPanelResizing, setIsRightPanelResizing] = useState(false)
-  // 面板常驻挂载，用折叠代替条件卸载才有过渡可言——跟 AppShell.tsx 右侧面板同一个修法。
   const rightPanel = useCollapsiblePanel({
     panelId: RIGHT_PANEL_ID,
     open: !rightPanelCollapsed,
@@ -92,7 +89,6 @@ export function SkillTestPage() {
           body: JSON.stringify({ source_session_id: sourceSessionId }),
         }
       )
-      // Refresh the page to reload the test session
       window.location.reload()
     } catch (error) {
       console.error("Failed to reset test session:", error)
@@ -100,7 +96,6 @@ export function SkillTestPage() {
     }
   }
 
-  // In embed mode, only show center panel
   if (embedMode) {
     return (
       <div className="flex h-screen flex-col bg-background">
@@ -230,7 +225,6 @@ function SkillTestLeftPanel({
 }) {
   return (
     <div className="flex h-full flex-col bg-card">
-      {/* 工作区 */}
       <div className="border-b px-3 py-3">
         <div className="text-[10px] font-medium tracking-[0.18em] text-muted-foreground uppercase">
           工作区
@@ -240,7 +234,6 @@ function SkillTestLeftPanel({
         <FileTree sessionId={testSessionId} />
       </div>
 
-      {/* SKILL 区 */}
       <div className="border-t border-b px-3 py-3">
         <div className="text-[10px] font-medium tracking-[0.18em] text-muted-foreground uppercase">
           SKILL定义

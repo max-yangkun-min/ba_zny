@@ -159,8 +159,6 @@ async def test_log_wait_does_not_block_event_loop(monkeypatch, tmp_path):
     task = asyncio.create_task(wait_run_end(SimpleNamespace(eval=AsyncMock()), RunTicket("s1", "r1"), tmp_path / "log"))
     try:
         assert await asyncio.to_thread(entered.wait, 1)
-        # Reaching this point while the log reader remains blocked proves that
-        # a synchronous filesystem read cannot occupy the coroutine thread.
         assert not task.done()
     finally:
         release.set()

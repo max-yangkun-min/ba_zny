@@ -71,7 +71,6 @@ func TestCredentialSources(t *testing.T) {
 	}
 	t.Setenv("BLADE_APP_DOMAIN", "apps.example.test")
 	r := httptest.NewRequest("GET", "http://platform.example.test/api/sessions", nil)
-	// 应用子域的形态:沙盒预览 {port}-{session_id}-test.<域>
 	r.Header.Set("Origin", "https://3000-s1-test.apps.example.test")
 	r.AddCookie(&http.Cookie{Name: "blade_token", Value: "ambient"})
 	if got := SelectCredential(r, "blade_token", false); got.Source != "" {
@@ -277,8 +276,6 @@ func TestCredentialCancellationAndSharing(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("request did not start")
 	}
-	// Launch many followers so sharing is exercised without relying on one
-	// goroutine having reached an internal SDK waiter counter at an exact instant.
 	var followers sync.WaitGroup
 	followers.Add(16)
 	successes := make(chan error, 16)
@@ -419,8 +416,6 @@ func TestPythonMockJWT(t *testing.T) {
 }
 
 func TestDuplicateCookieUsesPythonIdentity(t *testing.T) {
-	// Domain and Path attributes are absent from the Cookie request header;
-	// both a parent-domain and a host-only cookie may have the same name.
 	for _, tc := range []struct {
 		name, header, token string
 		source              CredentialSource

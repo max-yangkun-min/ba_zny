@@ -10,14 +10,10 @@ import (
 	"time"
 )
 
-// testClock is the aggregator's clock in unit tests: scheduling a retry must
-// never depend on the machine's wall clock.
 type testClock struct{ at time.Time }
 
 func (c *testClock) now() time.Time { return c.at }
 
-// at reads as a local instant in the reporting zone so the tests state the
-// reporting day directly.
 func at(t *testing.T, value string) time.Time {
 	t.Helper()
 	parsed, err := time.ParseInLocation("2006-01-02 15:04:05", value, shanghai)
@@ -27,7 +23,6 @@ func at(t *testing.T, value string) time.Time {
 	return parsed
 }
 
-// visitorHex builds an id of exactly the shape the handler issues.
 func visitorHex(seed int) string {
 	return fmt.Sprintf("%0*x", visitorIDHexLen, seed)
 }
@@ -41,8 +36,6 @@ func testPath(t *testing.T) string {
 	return filepath.Join(t.TempDir(), FileName)
 }
 
-// newTestAggregator opens a temporary statistics file. The store is closed by
-// the caller when the test restarts the aggregator on purpose.
 func newTestAggregator(t *testing.T, path string, clock *testClock) *aggregator {
 	t.Helper()
 	aggregator, err := newAggregator(path, testLog(), clock.now)
@@ -89,7 +82,6 @@ func TestAggregatorCountsViewsAndDeduplicatesVisitors(t *testing.T) {
 	aggregator := newTestAggregator(t, testPath(t), clock)
 	defer func() { _ = aggregator.store.close() }()
 
-	// The same cookie visiting three times, plus a second browser.
 	for i := 0; i < 3; i++ {
 		aggregator.apply(visitEvent{visitorID: visitorHex(1), receivedAt: clock.at})
 	}
@@ -115,7 +107,6 @@ func TestAggregatorCountsViewsAndDeduplicatesVisitors(t *testing.T) {
 		t.Fatalf("stored total=%d, want 4", total)
 	}
 
-	// A new cookie raises the visitor count once and the view count by one.
 	aggregator.apply(visitEvent{visitorID: visitorHex(3), receivedAt: clock.at})
 	aggregator.publish(clock.at)
 	snapshot = aggregator.project(clock.at)
@@ -145,7 +136,6 @@ func TestAggregatorContinuesAfterRestartWithoutCountingVisitorsTwice(t *testing.
 		t.Fatalf("a same-day restart must not lose or recompute counters: %+v", snapshot)
 	}
 
-	// A returning cookie must not count as a new visitor after the restart.
 	second.apply(visitEvent{visitorID: visitorHex(1), receivedAt: clock.at})
 	second.apply(visitEvent{visitorID: visitorHex(3), receivedAt: clock.at})
 	second.flushForced(clock.at)
@@ -172,8 +162,6 @@ func TestAggregatorRollsOverAtTheReportingMidnight(t *testing.T) {
 		t.Fatalf("unexpected last day of traffic: %+v", snapshot)
 	}
 
-	// Reading after midnight without any traffic must not keep showing
-	// yesterday, and the running total must not move.
 	clock.at = at(t, "2026-09-11 00:00:03")
 	snapshot := aggregator.project(clock.at)
 	if snapshot.Date != "2026-09-11" {
@@ -200,8 +188,6 @@ func TestAggregatorRollsOverAtTheReportingMidnight(t *testing.T) {
 	if pv, uv := storedDay(t, aggregator, "2026-09-11"); pv != 1 || uv != 1 {
 		t.Fatalf("the new day must have its own row: pv=%d uv=%d", pv, uv)
 	}
-	// Visitor detail exists to deduplicate one day and is dropped once that day
-	// is committed and the boundary has moved on.
 	if visitors := storedVisitors(t, aggregator, "2026-09-10"); visitors != 0 {
 		t.Fatalf("visitor rows of the closed day must be pruned, got %d", visitors)
 	}
@@ -220,8 +206,6 @@ func TestAggregatorDropsViewsWhoseDayAlreadyClosed(t *testing.T) {
 
 	clock.at = at(t, "2026-09-11 00:00:05")
 	aggregator.apply(visitEvent{visitorID: visitorHex(2), receivedAt: clock.at})
-	// A view enqueued just before midnight can be dequeued just after it. It
-	// belongs to the closed day and must not be counted on the new one.
 	aggregator.apply(visitEvent{visitorID: visitorHex(1), receivedAt: at(t, "2026-09-10 23:59:59.900")})
 	aggregator.publish(clock.at)
 
@@ -243,8 +227,6 @@ func TestAggregatorRetriesAFailedCommitWithoutDoubleCounting(t *testing.T) {
 	aggregator.apply(visitEvent{visitorID: visitorHex(1), receivedAt: clock.at})
 	aggregator.apply(visitEvent{visitorID: visitorHex(2), receivedAt: clock.at})
 
-	// Break the summary table so the commit fails after the visitor rows were
-	// already written inside the same transaction.
 	if _, err := aggregator.store.db.Exec(`DROP TABLE daily_stats`); err != nil {
 		t.Fatalf("drop daily_stats: %v", err)
 	}
@@ -321,7 +303,6 @@ func TestServiceFlushesQueuedViewsOnClose(t *testing.T) {
 	}
 	service.Close()
 
-	// A normal stop commits the queue, so the counters survive the restart.
 	reopened, err := Open(Options{Workspace: workspace, Logger: log.New(io.Discard, "", 0)})
 	if err != nil {
 		t.Fatalf("reopen service: %v", err)
@@ -368,8 +349,6 @@ func TestServiceRejectsViewsAfterCloseAndWhileTheQueueIsFull(t *testing.T) {
 	aggregator := newTestAggregator(t, testPath(t), clock)
 	defer func() { _ = aggregator.store.close() }()
 
-	// No worker is started, so the queue can be filled deterministically: a
-	// full queue has to drop the view instead of blocking the request.
 	service := &Service{
 		aggregator: aggregator,
 		events:     make(chan visitEvent, 1),

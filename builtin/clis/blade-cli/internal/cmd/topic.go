@@ -54,8 +54,6 @@ func newTopicFilesGetCmd() *cobra.Command {
 		if err = os.MkdirAll(filepath.Dir(target), 0755); err != nil {
 			return err
 		}
-		// Failed downloads never truncate a local draft, even on auth failures or
-		// interrupted transfers. Rename the complete copy in the destination dir.
 		file, err := os.CreateTemp(filepath.Dir(target), ".blade-topic-*")
 		if err != nil {
 			return err
@@ -110,7 +108,6 @@ func newTopicFilesPutCmd() *cobra.Command {
 		var response struct {
 			File topicAsset `json:"file"`
 		}
-		// Send a bounded stream; server validates the full target and current role.
 		err = cli.PostMultipartReader("/api/topic-agent/files", map[string]string{"session_id": session, "path": target}, map[string]string{"message": message}, "file", info.Name(), io.LimitReader(file, topicFileLimit+1), &response, topicFileTimeout)
 		if err != nil {
 			return err

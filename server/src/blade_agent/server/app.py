@@ -163,17 +163,10 @@ class _CorsOptions(TypedDict):
     expose_headers: list[str]
 
 
-# "proxy" is here because the sandbox port proxy moved to Go: without it a
-# request that reaches uvicorn directly would be answered with the app shell
-# instead of a 404, which reads as "the preview works" while nothing is
-# proxied. The list stays narrower than the Go router's because nginx has an
-# explicit prefix location for every other dynamic path.
 _SPA_EXCLUDED_PREFIXES = {"api", "frontend_config", "static", "proxy", "socket.io"}
 _FRONTEND_HTML_CACHE_CONTROL = "no-store"
 _FRONTEND_ASSET_CACHE_CONTROL = "public, max-age=31536000, immutable"
-# 非 hash 命名的前端静态文件（fonts/、images/、tailwindcss.js 等）：短缓存 + ETag 复验
 _FRONTEND_STATIC_CACHE_CONTROL = "public, max-age=3600"
-# 内置静态资源（swagger 等）仅随版本升级变化：缓存一天，过期后靠 ETag 复验
 _BUILTIN_STATIC_CACHE_CONTROL = "public, max-age=86400"
 SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7
 SESSION_ASSET_CLEANUP_INTERVAL_SECONDS = 3600.0
@@ -205,9 +198,6 @@ def _resolve_repo_root() -> Path:
 def _resolve_repo_relative_path(
     configured: str | None, *, default_relative: str
 ) -> Path:
-    # Python startup owns these paths. WORKSPACE_PATH follows Go config.Load's
-    # unset/empty and repository-relative rules; Path.resolve also follows
-    # symlinks, while Go's filepath.Abs/Clean keeps their spelling.
     repo_root = _resolve_repo_root()
     if configured:
         path = Path(configured).expanduser()
@@ -276,7 +266,6 @@ def _configure_server_file_logging(log_path: Path | None = None) -> Path:
     )
 
     root_logger = logging.getLogger()
-    # NOTSET(0) 时 ``level > INFO`` 为假，会导致 root 仍为 WARNING，blade_agent 的 INFO 进不了 FileHandler
     if root_logger.level == logging.NOTSET or root_logger.level > logging.INFO:
         root_logger.setLevel(logging.INFO)
 
@@ -296,7 +285,6 @@ def _configure_server_file_logging(log_path: Path | None = None) -> Path:
             target_logger.addHandler(file_handler)
         _apply_formatter_to_stream_handlers(target_logger, formatter)
 
-    # 宿主包显式 INFO，避免中间层 logger 级别过高拦住子记录（尤其 MCP / 工具链）
     logging.getLogger("blade_agent").setLevel(logging.INFO)
     _ensure_blade_agent_console_mirror(formatter)
 
@@ -320,7 +308,6 @@ async def _run_startup_archive_tmp_cleanup() -> None:
         )
 
 
-#: 中转文件的清扫间隔。闲置判定本身是 30 分钟，扫得比它勤一点就够。
 TRANSFER_SWEEP_INTERVAL_SECONDS = 10 * 60
 
 
@@ -418,16 +405,11 @@ async def _run_startup_operations_analytics_session_cleanup() -> None:
                     ),
                     {"sid": session_id},
                 ).all()
-            # Settled already proves either a durable terminal or definitive
-            # no-delivery. The latter correctly has no run terminal to reread.
-            # The Go deletion writer still excludes any active execution.
             return all(state == "settled" for _run_id, state in rows)
 
         owned = get_owned_run_settlements(engine.runner)
         for info in stale:
             try:
-                # The winner owns any in-process cleanup. Surviving metadata
-                # discovers a crash after its SQL commit, never an active run.
                 if any(ticket.session_id == info.id for ticket in owned.tasks):
                     continue
                 if not await asyncio.to_thread(cleanup_ready, info.id):
@@ -538,7 +520,6 @@ def _resolve_frontend_dist_dir() -> Path:
     return repo_root / "web" / "apps" / "web" / "dist"
 
 
-# 只借用 StaticFiles 的条件请求判断逻辑（If-None-Match / If-Modified-Since），不用于实际 serving
 _conditional_request_checker = StaticFiles(check_dir=False)
 
 
@@ -594,7 +575,6 @@ def _serve_frontend(
 
         if candidate.is_file():
             if candidate.suffix == ".html":
-                # 直接访问 /index.html 等路径时也必须走 no-cache，否则发版后用户拿到旧 app shell
                 cache_control = _FRONTEND_HTML_CACHE_CONTROL
             elif "assets" in relative.parts:
                 cache_control = _FRONTEND_ASSET_CACHE_CONTROL
@@ -647,18 +627,15 @@ def create_app(
     validate_retired_skill_sources()
     mark_startup_stage("resolve_paths")
 
-    # 启动期 eager 读一次 yaml，发现配置错误就早失败（而不是第一个请求打进来才炸）
     load_auth_config()
     validate_service_endpoints_at_startup()
     mark_startup_stage("load_auth_config")
-    # Initialize shared deps
     init_deps(workspace, memory_client=memory_client)
     mark_startup_stage("init_deps")
     auth = get_auth()
     session_secret = resolve_session_secret(auth.config)
     mark_startup_stage("auth_setup")
 
-    # Socket.IO server
     sio = BusinessSocket()
     set_socketio_server(sio)
     register_handlers(sio)
@@ -692,8 +669,6 @@ def create_app(
         if os.environ.get("GITHUB_ACTIONS") == "true":
             logger.warning("skip BSS preflight in GitHub Actions type-generation job")
         else:
-            # BA does not inspect or pull user sandbox images. BSS owns their
-            # runtime image and reports failures when a session requests one.
             logger.info("skip local sandbox preflight: user sandboxes are owned by BSS")
         mark_lifespan_stage("sandbox_preflight")
 
@@ -714,8 +689,6 @@ def create_app(
         mark_lifespan_stage("tokenizer_warmup")
 
         try:
-            # User role lists prepare builtin roles on demand.
-            # Startup only prepares the shared catalog, independent of user count.
             await asyncio.to_thread(prod_agent_roles.prepare_builtin_solutions)
         except Exception:
             logger.warning(
@@ -739,13 +712,10 @@ def create_app(
         from .deps import get_runner_adapter, get_runner_redis
         from .runner_lifecycle import RunnerLifecycle
 
-        # Redis is mandatory for the atomic switch. No Python fallback exists.
         get_runner_redis()
         runner_lifecycle = RunnerLifecycle(get_runner_adapter())
         await runner_lifecycle.prepare()
         mark_lifespan_stage("runner_recovery")
-        # 队列恢复：保留等待消息与暂停状态，不自动续跑。重启前无法确认是否已被
-        # 智能体接收的补充条目退回等待，由用户决定是否继续。
         try:
             from blade_agent.host.worker_roles import is_multi_worker, is_daemon_worker
             restored = 0
@@ -760,14 +730,10 @@ def create_app(
                 "startup session queue recovery failed (non-fatal)", exc_info=True
             )
         mark_lifespan_stage("session_queue_recovery")
-        # 运营中心趋势预聚合：启动时回填一次（有时间上限），随后交给后台循环。
-        # 多 worker 下只有 daemon worker 汇总，其余 worker 各算一遍没有意义。
         trends_rollup_task: asyncio.Task[None] | None = None
         if admin_trends_rollup.should_run_here():
             trends_sessionmaker = engine.session_manager.index._sessionmaker
             try:
-                # 墙钟上界：协作式的时间预算挡不住被锁或慢查询拖住的取数，而启动被拖住
-                # 会让入口脚本判定就绪失败、重启容器。超时就交给第一轮对账。
                 trends_reconciled = await asyncio.wait_for(
                     asyncio.to_thread(
                         admin_trends_rollup.reconcile_window,
@@ -789,8 +755,6 @@ def create_app(
                 ),
                 name="admin-trends-rollup",
             )
-        # Recovery jobs may execute sandbox commands immediately. Establish the
-        # process-wide registry snapshot before any background task can run.
         await engine._network_monitor.start()
         api_key_buffer = get_api_key_last_used_buffer()
         flush_task = asyncio.create_task(
@@ -863,13 +827,9 @@ def create_app(
             yield
         finally:
             await sio.close()
-            # Stop producers before draining owners, while runner maintenance
-            # and transports can still stop runs and publish terminal records.
             operations_analytics_scheduler.stop()
             await _cancel_and_await(session_reaper_task)
             await _cancel_and_await(operations_analytics_task)
-            # Prevent startup recovery from registering a new chat while the
-            # ordinary chat registry is being drained.
             await _cancel_and_await(startup_agent_board_recovery_task)
             await _cancel_and_await(startup_operations_analytics_session_cleanup_task)
             publisher = getattr(engine, "_go_plugins", None)
@@ -894,7 +854,6 @@ def create_app(
             await _cancel_and_await(analytics_cleanup_task)
             await _cancel_and_await(asset_cleanup_task)
             await _cancel_and_await(transfer_sweeper_task)
-            # 在途传输的临时文件跟着进程一起走，不留到下次启动。
             try:
                 get_computer_transfer_store().discard_all()
             except (AssertionError, Exception):  # noqa: BLE001
@@ -907,7 +866,6 @@ def create_app(
             await close_license_client()
             await close_auth()
             engine._network_monitor.stop()
-            # 关停前最后 flush 一次，避免丢失最近 5 秒内的 last_used 更新
             try:
                 from .api_key_middleware import flush_buffer_once
 
@@ -924,8 +882,6 @@ def create_app(
                 await session_port_proxy.close_proxy_client()
             except Exception:
                 logger.debug("session port proxy close failed", exc_info=True)
-            # 释放 auth/api_keys/prod_solution/workspace_assistant/multica
-            # 这 6 个 ORM store 共享的连接池(PG 模式下必须显式 dispose,否则连接不释放)。
             try:
                 from .db import dispose_all as dispose_db_engines
 
@@ -933,7 +889,6 @@ def create_app(
             except Exception:
                 logger.debug("db engine dispose failed", exc_info=True)
 
-    # FastAPI app — disable default /docs (CDN); use routes/swagger + local /static
     app = FastAPI(
         title="Agent Server", docs_url=None, redoc_url=None, lifespan=_lifespan
     )
@@ -949,13 +904,8 @@ def create_app(
         默认 JSON 展示给插件用户既不友好，也无法提示正确的恢复动作。
         API 请求仍保持 JSON 语义，普通浏览器导航则返回中文重试页面。
         """
-        # blade-auth-client 在不同版本中曾返回 ``Invalid state``、
-        # ``invalid_state`` 或带额外上下文的同类错误；这些都属于同一个
-        # 一次性 OAuth 回调失效场景，不能把内部英文原样泄露给用户。
         if _is_invalid_oauth_state_detail(exc.detail):
             accepts = request.headers.get("accept", "")
-            # 网关转发时可能会去掉 `/api/auth` 前缀，回调路径只要以
-            # `/callback` 结尾即可按浏览器页面处理。
             is_oauth_callback = request.url.path.endswith("/callback")
             if "text/html" in accepts or is_oauth_callback:
                 return HTMLResponse(
@@ -1003,18 +953,13 @@ def create_app(
         same_site="lax",
         max_age=SESSION_MAX_AGE_SECONDS,
     )
-    # API key middleware：在 SessionMiddleware 之后注册（add_middleware 倒序应用，
-    # 实际执行顺序是 API key → Session）；让 Bearer 鉴权先于 cookie 跑。
     app.add_middleware(
         ApiKeyAuthMiddleware,
         store=get_api_key_store(),
         user_db=get_user_db(),
         buffer=get_api_key_last_used_buffer(),
     )
-    # Last registered runs first: whoami must reserve capacity before PAT
-    # middleware can verify/provision. This pool is not used by business routes.
     app.add_middleware(AuthBridgeAdmission)
-    # The existing CORS policy must also cover early API-key admission errors.
     cors_options: _CorsOptions = {
         "allow_origins": ["*"],
         "allow_credentials": True,
@@ -1041,8 +986,6 @@ def create_app(
 
         api_key_user: UserModel | None = getattr(request.state, "api_key_user", None)
         if api_key_user is not None:
-            # 和其他管理员入口共用同一个 resolver：env 白名单、v3 PAT 带出的 BO
-            # 表态都要照常生效，只有 bootstrap 兜底被 via_api_key 关掉。
             api_key_claims = getattr(request.state, "api_key_claims", None)
             claims_map = api_key_claims if isinstance(api_key_claims, dict) else {}
             is_admin = resolve_admin(
@@ -1064,7 +1007,6 @@ def create_app(
                 "auth_type": "api_key",
                 "is_admin": is_admin,
             }
-        # Cookie / SDK 请求沿统一认证链路解析身份。
         from .auth_setup import authenticate_request
 
         try:
@@ -1090,8 +1032,6 @@ def create_app(
                 "is_admin": is_admin,
             }
         except HTTPException as exc:
-            # license 门等显式 HTTPException（如 403 证书无效）须原样透传，
-            # 否则被下面的兜底吞成 401，前端只见"未登录"而看不到证书提示。
             return JSONResponse(
                 status_code=exc.status_code,
                 content={"detail": exc.detail},
@@ -1102,7 +1042,6 @@ def create_app(
                 status_code=500, content={"detail": "Internal Server Error"}
             )
 
-    # REST routes
     app.include_router(config.router)
     app.include_router(endpoints.router)
     app.include_router(health.router)
@@ -1131,9 +1070,6 @@ def create_app(
     app.include_router(session_configuration_router)
     app.include_router(chat_groups.router)
     app.include_router(sessions_files.router)
-    # The migrated handlers run in the Go gateway. Keep their FastAPI
-    # declarations only for the published OpenAPI contract; the stubs fail
-    # closed if a direct Python request reaches them.
     app.include_router(go_schema.router)
     app.include_router(go_schema.user_settings_router)
     app.include_router(go_schema.public_config_router)
@@ -1144,8 +1080,6 @@ def create_app(
     app.include_router(authoring_validation.router)
     app.include_router(session_assets.router)
     app.include_router(session_browser.router)
-    # Legacy cluster workers still run Python directly.  The standard runtime
-    # nginx routes these paths to Go before reaching this fallback.
     app.include_router(resources.router)
     app.include_router(session_port_proxy.router)
     app.include_router(user_preferences.router)
@@ -1177,7 +1111,6 @@ def create_app(
     app.include_router(payload_logs.router)
     app.include_router(stats.router)
     app.include_router(observability.router)
-    # Static /api/published-apps/analytics must precede dynamic /{session_id}.
     app.include_router(app_analytics.router)
     app.include_router(published_apps.router)
     app.include_router(blade_os_deploy.router)
@@ -1194,8 +1127,6 @@ def create_app(
     app.include_router(agent_board_file_ops.router)
     app.include_router(agent_board_git.router)
     app.include_router(registry.router)
-    # Production nginx intercepts GET /api/search and sends it to Go. Keep the
-    # Python route for the documented direct-uvicorn development topology.
     app.include_router(swagger.router)
     app.include_router(self_test.router)
     app.include_router(frontend_config.router)
@@ -1203,7 +1134,6 @@ def create_app(
     app.include_router(system_info.router)
     app.include_router(browser_routes.router)
 
-    # 纯 WebSocket 端点：daemon connect
     @app.websocket("/ws/daemon")
     async def ws_daemon(websocket: WebSocket) -> None:
         await daemon_websocket_handler(
@@ -1212,10 +1142,6 @@ def create_app(
             daemon_store=get_daemon_store(),
         )
 
-    # 单容器多 uvicorn 时，其他 worker 通过这两个端点和 daemon worker 通信。
-    # daemon RPC 从业务逻辑内部发起，不是独立 URL，nginx 无法按路径分流，
-    # 所以转发必须在应用层做。两个端点都只在容器内可达：nginx 对
-    # /internal/ 直接 404（见 docker/runtime/nginx.conf.template）。
     @app.post("/internal/daemon/rpc", include_in_schema=False)
     async def internal_daemon_rpc(payload: dict) -> JSONResponse:
         registry = get_daemon_registry()
@@ -1246,14 +1172,10 @@ def create_app(
 
     @app.get("/internal/daemon/online", include_in_schema=False)
     async def internal_daemon_online(daemon_id: str) -> JSONResponse:
-        # 这里故意用同步的本地判定：本进程就是 daemon worker，转发已关闭，
-        # 不需要也不能再转一次（那会形成环路）。
         return JSONResponse({"online": get_daemon_registry().is_online(daemon_id)})
 
     @app.get("/internal/daemon/online-batch", include_in_schema=False)
     async def internal_daemon_online_batch(daemon_ids: str) -> JSONResponse:
-        # 列表页要一次判定多台电脑，而又每 5 秒轮询一次。逐台转发会让内部
-        # 连接数随设备数无界扇出，这里一次问完。
         registry = get_daemon_registry()
         ids = [item for item in daemon_ids.split(",") if item]
         return JSONResponse({"online": {i: registry.is_online(i) for i in ids}})
@@ -1308,10 +1230,6 @@ def create_app(
         async def serve_frontend_path(request: Request, full_path: str) -> Response:
             return _serve_frontend(frontend_dist_dir, full_path, request.headers)
 
-        # HEAD is registered alongside GET: a page probe that receives 405 while
-        # GET returns 200 reads as an outage, and the root document already
-        # answers HEAD through its own route. Starlette's FileResponse drops the
-        # body for HEAD, so this returns the same headers with no content.
         app.add_api_route(
             "/", serve_frontend_root, methods=["GET", "HEAD"], include_in_schema=False
         )

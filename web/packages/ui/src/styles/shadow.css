@@ -1,9 +1,4 @@
-/* <blade-chat> Shadow DOM 的 token 挂载点。取值见 tokens.css。
- *
- * 只挂在 :host 上，**不在 Shadow DOM 内部元素上重新声明**：宿主在 blade-chat 元素上写的
- * `--primary: …` 这类覆盖靠继承穿进 Shadow DOM，内部元素一旦重新声明同名变量，覆盖就
- * 静默失效（#3059 之前深色主题就是这样：深色值挂在内部聊天根节点上）。深色由元素的
- * theme 属性决定，页面上的 data-theme 在 Shadow DOM 里匹配不到。 */
+
 @import "./tokens.css";
 
 :host {

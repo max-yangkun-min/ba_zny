@@ -1,16 +1,3 @@
-/**
- * 聊天一致性夹具（AgentSession 一侧）。同一份协议样本（socket 帧 + REST /turns 响应）分别经：
- *   - 实时：进入会话后按序收到全部帧；
- *   - 历史：会话结束后才进入，只靠 REST 历史物化；
- *   - 断线重连：运行中断开、丢掉中间若干帧，重连后按运行时现有的重新订阅 + 历史对账恢复；
- *   - 回放：运行中途进入，服务端先以 replayed=true 重发当前运行的事件缓冲，再接着实时推送；
- * 四条路径的最终语义状态（messages / askAnswers / agentLoops / activeCompaction / isStreaming / queue）必须一致。
- * 另外两项更严格的对照：
- *   - 运行中：断线重连 / 回放衔接完成后，与一直在线的客户端在同一时刻（最后一轮收尾前）看到的内容一致；
- *   - 纯流式：进入会话后 REST 全部失败，只靠流式投影的结果与历史物化一致（仓库硬规则「流式与历史必须
- *     产生相同结果」；四条路径在 chat:end 后都会用 REST 对账，这一项不被对账掩盖）。
- * 样本、假服务端与编排见 tests/fixtures/chat-consistency/。
- */
 import { describe, expect, it } from "vitest"
 import { createInitialSessionState, upsertTurn } from "../src/session/state"
 import type { TurnProjection } from "../src/schemas/projection"
@@ -82,11 +69,6 @@ it.each([
 
 type Check = "converged" | "checkpoint" | "checkpoint-before-end" | "stream-only"
 
-/**
- * 已知不一致：夹具如实暴露、本 PR 不修产品代码的差异。每项登记是一个只抹掉那一处差异的归一化
- * （见 harness.ts 的 KnownDefect），其余字段照常用 it 严格比对；同时断言这处差异仍然存在，
- * 缺陷修好时测试会失败并提示删掉登记。键：样本名 → 检查项 → 登记的缺陷。
- */
 const KNOWN_DEFECTS: Record<string, Partial<Record<Check, KnownDefect[]>>> = {
 }
 
@@ -182,8 +164,6 @@ describe("聊天一致性夹具 · AgentSession", () => {
       expectConsistent(await checkpointPairs(sample, lastRunCheckpoint(sample)), defectsFor(name, "checkpoint"))
     })
 
-    // AgentSession 在收尾批次里的原始 chat:end 上就会拉历史对账，上一项对它而言已是对账之后；
-    // 这一项停在收尾批次之前，两侧都还没对账。
     it("运行中：断线重连 / 回放与一直在线的中间态一致（收尾批次之前）", async () => {
       expectConsistent(
         await checkpointPairs(sample, lastRunCheckpoint(sample) - 1),
@@ -218,11 +198,6 @@ async function streamOnlyPair(sample: ConsistencySample): Promise<ComparedPair> 
   }
 }
 
-/**
- * 证明夹具抓得住差异：不改产品代码，只破坏输入样本，对应的比对必须失败。
- * （四条路径在运行结束后都会用 REST 对账，所以「流式投影算错」要靠纯流式对照抓，
- * 「历史与回放合并出错」要靠运行中对照抓。）
- */
 describe("夹具能抓住差异（对样本做破坏）", () => {
   const toolSuccess = samples.find((sample) => sample.name === "tool-success")
   if (!toolSuccess) throw new Error("缺少 tool-success 样本")
@@ -245,13 +220,11 @@ describe("夹具能抓住差异（对样本做破坏）", () => {
   it("进入会话时历史多出一条回合：回放路径的运行中状态与一直在线的不一致", async () => {
     const joinAt = toolSuccess.paths.replay_join_at
     if (joinAt === undefined) throw new Error("tool-success 缺少 replay_join_at")
-    // 停在最后一轮收尾批次之前：收尾批次会让回放客户端重新对齐，这里要证明的是运行中途的差异能被抓到。
     const stopAt = lastRunCheckpoint(toolSuccess) - 1
     const broken = injectPhantomTurnBefore(toolSuccess, joinAt)
     const live = await runPath(broken, "live", createAgentSessionAdapter, { stopAt })
     const replay = await runPath(broken, "replay", createAgentSessionAdapter, { stopAt })
     expect(replay.messages).not.toEqual(live.messages)
-    // 未破坏的样本在同一时刻是一致的：差异确实来自这次破坏。
     const cleanLive = await runPath(toolSuccess, "live", createAgentSessionAdapter, { stopAt })
     const cleanReplay = await runPath(toolSuccess, "replay", createAgentSessionAdapter, { stopAt })
     expect(cleanReplay.messages).toEqual(cleanLive.messages)
@@ -261,9 +234,7 @@ describe("夹具能抓住差异（对样本做破坏）", () => {
     const toolError = samples.find((sample) => sample.name === "tool-error")
     if (!toolError) throw new Error("缺少 tool-error 样本")
     const defects = defectsFor("tool-error", "stream-only")
-    // 原样本已经严格一致；丢掉用户发言后仍须报错。
     expectConsistent([await streamOnlyPair(toolError)], defects)
-    // 再丢一条 user:message：纯流式少了用户发言，这不是登记过的差异，必须失败。
     const broken = dropRawEvent(toolError, (event) => event.type === "user:message")
     const pair = await streamOnlyPair(broken)
     expect(() => expectConsistent([pair], defects)).toThrow(/stream-only vs history/)
@@ -271,7 +242,6 @@ describe("夹具能抓住差异（对样本做破坏）", () => {
 
   it("登记的缺陷不再出现时提示删除登记（不会变成永久豁免）", async () => {
     const pair = await streamOnlyPair(toolSuccess)
-    // 用测试内的假登记，不依赖任何真实缺陷：真实缺陷修好、登记删掉后这条用例照样成立
     const unused: KnownDefect = {
       issue: "#0 测试用假登记",
       reason: "tool-success 样本本来就一致，这项登记不可能是必要的。",
@@ -294,13 +264,10 @@ describe("夹具能抓住差异（对样本做破坏）", () => {
       { label: "replay vs history", actual: replayView, expected: history },
       { label: "replay vs live", actual: replayView, expected: live },
     ]
-    // 历史侧和流式侧的终态应严格一致。
     expectConsistent(pairs(replay), defects)
-    // 回放路径的终态被改成 failed：两侧都有值，必须失败。
     expect(() => expectConsistent(pairs({ ...replay, status: "failed" }), defects)).toThrow(
       /replay vs history[\s\S]*status/,
     )
-    // 重连后的 running 残留和真正运行中的 running 都必须失败。
     expect(() =>
       expectConsistent(
         [

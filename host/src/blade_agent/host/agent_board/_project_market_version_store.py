@@ -70,7 +70,7 @@ class ProjectMarketVersionStoreMixin:
                 sa.select(_Row).where(_Row.project_id == project_id)
             ).scalar_one_or_none()
         if row is None or row.listing_id != listing_id:
-            return None  # 没记录过,或者记录的是另一个(已经被替换掉的)listing
+            return None
         return int(row.last_known_version) if row.last_known_version is not None else None
 
     def try_claim_market_version(
@@ -127,20 +127,8 @@ class ProjectMarketVersionStoreMixin:
                     session.commit()
                     return token
                 except sa.exc.IntegrityError:
-                    # 两个进程/实例同时判断出"这一行还不存在"、都尝试插入——
-                    # 主键约束会让其中一次提交失败,不该让这个冲突变成一次
-                    # 未处理异常往上传(get_blade_os_deploy 是状态轮询接口,
-                    # 不该因为这个直接 500)。但也不能就此直接放弃返回 None:
-                    # 谁的 insert 先提交成功纯粹是偶然的时序,跟版本号大小
-                    # 无关——如果这次(版本号更大)恰好后到达,直接放弃会让
-                    # 更新的版本永远不会被处理。回滚后不 return,往下走
-                    # "行已存在"的条件 UPDATE 分支,用真正的版本号比较去
-                    # 决定这次能不能顶替刚插入的那一行。
                     session.rollback()
 
-            # listing 不一致(含记录的是 None,理论上不会发生,因为上面刚
-            # 处理完 row 不存在的情况,这里是防御性覆盖)——全新序列,无
-            # 条件重置整行状态。
             result = session.execute(
                 sa.update(_Row)
                 .where(_Row.project_id == project_id)
@@ -159,9 +147,6 @@ class ProjectMarketVersionStoreMixin:
                 return token
             session.rollback()
 
-            # 同一 listing——严格递增比较,整个条件判断 + 写入是同一条
-            # UPDATE 语句,数据库对目标行求值 WHERE 子句期间天然持有行锁,
-            # 跨进程/跨实例并发的多次这样的 UPDATE 会被数据库串行化。
             result = session.execute(
                 sa.update(_Row)
                 .where(_Row.project_id == project_id)

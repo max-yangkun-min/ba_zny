@@ -22,7 +22,6 @@ afterEach(() => {
 })
 
 describe("startup preferences", () => {
-  // 冷启动时多个消费方几乎同时读不同的 key：必须合成一次批量请求，后到的复用缓存。
   it("shares one batch request between readers", async () => {
     const queryClient = new QueryClient()
     ;(globalThis as { __agentQueryClient?: QueryClient }).__agentQueryClient = queryClient

@@ -158,8 +158,6 @@ class ThinkingProbeMixin:
                 *(probe_candidate(candidate) for candidate in remaining)
             )
         )
-        # Wait for the concurrent batch to drain, then retry throttled/transient
-        # candidates one by one so limited gateways are not throttled again.
         await self._backoff_before_retry(result[2] for result in candidate_results)
         for index, result in enumerate(candidate_results):
             if reasoning_level_call_is_retryable(result[2]):
@@ -492,8 +490,6 @@ class ThinkingProbeMixin:
         results = list(
             await asyncio.gather(*(probe_level(level) for level in REASONING_LEVELS))
         )
-        # Retry transient failures only after the concurrent first pass has drained;
-        # otherwise a low-capacity gateway can throttle the immediate retry too.
         await self._backoff_before_retry(
             call for _level, _value, _attempt, call in results if call is not None
         )
@@ -518,8 +514,6 @@ class ThinkingProbeMixin:
     def _verified_reasoning_suggestions(
         level_map: dict[str, str | None],
     ) -> dict[str, Any]:
-        # 思考档位探测只判断思考选项。模型是否能用于聊天由基础流式
-        # 回复探针单独决定，不能因为没有验证出档位就禁用整个模型。
         return {"supports_reasoning": True, "reasoning_effort_map": level_map}
 
     async def _probe_thinking_off(
@@ -548,8 +542,6 @@ class ThinkingProbeMixin:
                     conclusion="该模型必须开启思考，已建议移除关闭选项",
                     detail=message,
                     response=call.summary(),
-                    # 不能只写 ``off: None``：关闭通路已改为开关语义，该键不再被
-                    # 查表。把结论落在 off_mode 上，请求编译才能真正不发关闭参数。
                     suggests={
                         "thinking_off_mode": "unsupported",
                         "reasoning_effort_map": {"off": None},
@@ -571,9 +563,6 @@ class ThinkingProbeMixin:
                 conclusion="发送了关闭参数，模型仍在输出推理",
                 detail="代理层可能忽略了该参数，关闭思考的设置不会真正生效。",
                 response=call.summary(),
-                # 服务接受了关闭参数但仍输出推理，等于关闭不可用。不落结论
-                # 的话，请求编译会继续用方言的 disable/effort_none，并因此
-                # 向用户提供「关」这个实际上无效的选项。
                 suggests={"thinking_off_mode": "unsupported"},
             )
         return ProbeResult(

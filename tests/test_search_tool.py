@@ -116,7 +116,6 @@ async def test_web_search_maps_filters_and_returns_results(
     assert factory.calls[0]["url"] == "https://api.exa.ai/search"
     assert body["numResults"] == 3
     assert body["includeDomains"] == ["chinatax.gov.cn"]
-    # 只写日期时补成 Exa 要的 ISO 8601，否则过滤条件会被整条忽略。
     assert body["startPublishedDate"] == "2026-01-01T00:00:00.000Z"
     assert factory.client_kwargs[0]["headers"]["x-api-key"] == "exa-key"
 
@@ -138,7 +137,6 @@ async def test_web_search_reports_auth_failure(
     )
 
     assert result.is_error is True
-    # 分类要落到 auth，不能表现成"网上没有结果"。
     assert "auth" in json.loads(result.output)["error"]
 
 
@@ -212,7 +210,6 @@ async def test_web_fetch_tells_agent_when_content_is_cached(
     )
 
     assert result.is_error is False
-    # 内容可能是旧的这件事必须让智能体看见，否则它无从判断要不要重取。
     assert "缓存" in result.output
     assert factory.calls[0]["body"]["livecrawl"] == "fallback"
 
@@ -375,7 +372,6 @@ async def test_running_session_reports_disabled_web_access(
 
     assert result.is_error is True
     assert "不可用" in json.loads(result.output)["error"]
-    # 工具已经复制进这次运行的工具表里撤不掉，只能靠这句话让它别再调。
     assert "不要重复调用" in json.loads(result.output)["error"]
 
 
@@ -389,7 +385,6 @@ def test_web_tools_appear_and_disappear_with_config(tmp_path: Path) -> None:
     assert "webfetch" in engine.tool_registry.provider_names()
     assert engine.web_access_enabled is True
 
-    # 重复应用同一份配置不应该抛 ToolConflictError。
     engine.apply_web_access_config(WebAccessConfig(api_key="exa-key"))
     assert "search" in engine.tool_registry.provider_names()
 

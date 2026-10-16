@@ -16,7 +16,6 @@ const resourceGroupStyles: Record<
     iconBgClass: string
     iconTextClass: string
     iconAccentClass: string
-    /** 选中分组的样式；hover / data-[state=on] 两份是为了盖过 ToggleGroupItem 自带的 hover 与选中底色。 */
     tabActiveClass: string
   }
 > = {
@@ -153,7 +152,6 @@ export function SkillExistingResources({ sessionId }: { sessionId: string }) {
               spacing={1}
               value={currentGroup.key}
               onValueChange={(value) => {
-                // 单选分组：再点一次当前项不取消选中。
                 if (value) setActiveGroup(value as ResourceGroupKey)
               }}
               aria-label="引用资源分组"

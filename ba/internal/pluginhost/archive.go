@@ -114,7 +114,6 @@ func Unpack(reader io.Reader, expected, destination string) error {
 			return closeErr
 		}
 	}
-	// Consume tar padding, included in the transfer checksum.
 	if _, err = io.Copy(io.Discard, io.TeeReader(limited, h)); err != nil {
 		return err
 	}

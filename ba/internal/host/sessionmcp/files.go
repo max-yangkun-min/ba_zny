@@ -28,7 +28,6 @@ type FileAccess interface {
 	Begin(context.Context, Identity, Admission, FileRequest) (FileCall, error)
 }
 
-// The output descriptor is inserted here, never accepted from the plugin.
 func trustedFileResult(result *mcp.CallToolResult, metadata map[string]any) {
 	if metadata != nil {
 		result.Meta = mcp.Meta{Namespace + "file_result": metadata}

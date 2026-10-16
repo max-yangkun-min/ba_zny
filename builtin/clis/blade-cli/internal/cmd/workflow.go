@@ -16,10 +16,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// blade workflow sh —— 工作流编译产物里 wf.sh() 的传输层。
-// stdin 读 {"command","env","timeout"},在独立进程组里跑 /bin/sh -c,双通道各截尾 128 KiB,
-// 超时/取消杀整个进程组。stdout 输出 JSON {stdout,stderr,exit_code,timed_out,...}。
-// 步骤输出经 env 传值(BLADE_STEP_*),shell 不会再解析其内容。
 
 const workflowShOutputCap = 128 * 1024
 
@@ -38,7 +34,6 @@ type workflowShResult struct {
 	StderrTruncated bool   `json:"stderr_truncated"`
 }
 
-// cappedBuffer 只保留前 cap 字节,后面继续 drain 丢弃(不撑内存)。
 type cappedBuffer struct {
 	buf       bytes.Buffer
 	cap       int
@@ -133,7 +128,6 @@ func runWorkflowShell(req workflowShRequest) workflowShResult {
 
 	if err := proc.Start(); err != nil {
 		if cgOK {
-			// 内核不支持 CLONE_INTO_CGROUP 等:降级重试一次,不带收容
 			cgKill()
 			cgOK, cgDir = false, ""
 			proc = exec.Command("/bin/sh", "-c", req.Command)
@@ -155,15 +149,12 @@ func runWorkflowShell(req workflowShRequest) workflowShResult {
 			return workflowShResult{Stderr: err.Error(), ExitCode: 127}
 		}
 	}
-	_ = outW.Close() // 写端只留给子进程组
+	_ = outW.Close()
 	_ = errW.Close()
 	var drain sync.WaitGroup
 	drain.Add(2)
 	go func() { defer drain.Done(); _, _ = io.Copy(stdout, outR); _ = outR.Close() }()
 	go func() { defer drain.Done(); _, _ = io.Copy(stderr, errR); _ = errR.Close() }()
-	// 看门狗兜底:CLI 自己被杀(含 SIGKILL,Pdeathsig 只打到直接子进程,组里的
-	// 管道/后台子孙够不着)时,靠管道 EOF 触发整组补刀。正常/超时路径会先发
-	// "done" 行,看门狗读到即安静退出,不会误杀复用了同 pgid 的新进程。
 	disarm := armGroupReaper(proc.Process.Pid, cgDir)
 	defer disarm()
 	done := make(chan error, 1)
@@ -173,8 +164,6 @@ func runWorkflowShell(req workflowShRequest) workflowShResult {
 	select {
 	case err := <-done:
 		result.ExitCode = exitCodeOf(err)
-		// 正常结束也整组清场:`cmd &` 留下的后台子孙不许在步骤"已完成"之后
-		// 继续改工作区——disarm 会让看门狗放行,清场必须发生在它之前
 		killProcessGroup(proc)
 	case <-ctx.Done():
 		killProcessGroup(proc)
@@ -183,11 +172,8 @@ func runWorkflowShell(req workflowShRequest) workflowShResult {
 		result.ExitCode = 124
 	}
 	if cgOK {
-		cgKill() // cgroup.kill:连 setsid 逃逸的子孙一起清
+		cgKill()
 	}
-	// 组已死,管道通常立即 EOF;但 setsid(2) 逃逸出组的子孙杀不到(另一会话)
-	// 且可能仍握着写端——有界等待,超时就关读端强制拷贝协程退出,步骤照常返回。
-	// 逃逸进程无法在 CLI 层可移植地清理,由会话沙盒容器兜底(随会话销毁)。
 	drained := make(chan struct{})
 	go func() { drain.Wait(); close(drained) }()
 	select {

@@ -93,8 +93,6 @@ if TYPE_CHECKING:
 
     from blade_agent.core.events import EventHandler
 logger = logging.getLogger(__name__)
-# Docker 调用一律走专用线程池，不占默认 executor（聊天热路径也在那上面）。
-# 名字保留为 _to_thread：测试按这个名字 monkeypatch。见 _docker_threads。
 _to_thread = docker_to_thread
 
 
@@ -324,15 +322,8 @@ class DockerSandboxProvider(
         self.CONTAINER_SESSION_DIR = self._container_workspace_path()
         self._max_output_bytes = max_output_bytes
         self._config = config or SandboxConfig(image=image)
-        # Engine/session APIs require a real user_id. Keep a deterministic
-        # low-level fallback for isolated provider tests and embedders that
-        # construct the provider directly.
         self._user_id = user_id or f"session-{self._session_id}"
         self._git_user_name = git_user_name
-        # Temporary callers (for example operations analytics) explicitly opt
-        # out of the durable per-user container lifecycle.  Keep the flag on
-        # the provider so the normal create/stop paths apply the matching
-        # resource limits, names and cleanup semantics.
         self._is_persistent = bool(is_persistent)
         self._port_bindings = normalize_port_bindings(port_bindings)
         self._port_bindings_resolver = port_bindings_resolver
@@ -341,20 +332,16 @@ class DockerSandboxProvider(
         self._daemon_token_resolver = daemon_token_resolver
         self._history_paths_for_user = history_paths_for_user
         self._session_version_recorder = session_version_recorder
-        # Record the image selected for this session's first container-ready
-        # event only. Later ensure/rebuild calls belong to the runtime-version
-        # lifecycle and must not rewrite the creation-time session snapshot.
         self._session_version_recorded = False
         self._id = f"docker-{uuid.uuid4().hex[:12]}"
 
-        # 容器池
         self._containers: dict[str, docker.models.containers.Container] = {}
         self._container_locks: dict[str, asyncio.Lock] = {}
-        self._container_ids: dict[str, str] = {}  # sandbox_type → 当前容器 id
+        self._container_ids: dict[str, str] = {}
         self._deps_installed: set[tuple[str, str, str, str]] = (
             set()
-        )  # (container_id, image_digest, sandbox_type, cache_key)
-        self._image_digests: dict[str, str] = {}  # sandbox_type → image digest
+        )
+        self._image_digests: dict[str, str] = {}
         self._background_run_nonces: dict[str, str] = {}
         self._last_known_background_status: dict[str, dict[str, Any] | None] = {}
         self._bg_streams: dict[str, Any] = {}
@@ -459,9 +446,6 @@ class DockerSandboxProvider(
             return
         raise ValueError("工作目录不能位于全局内置技能目录")
 
-    # ------------------------------------------------------------------
-    # Docker client（延迟初始化）
-    # ------------------------------------------------------------------
 
     def _get_client(self) -> Any:
         if self._docker_client is None:
@@ -477,9 +461,6 @@ class DockerSandboxProvider(
                 raise SandboxCommError(f"无法连接 Docker daemon: {exc}") from exc
         return self._docker_client
 
-    # ------------------------------------------------------------------
-    # SandboxProvider Protocol
-    # ------------------------------------------------------------------
 
     @property
     def id(self) -> str:
@@ -506,7 +487,6 @@ class DockerSandboxProvider(
 
     async def start(self) -> None:
         """Provider 级准备。不预创建容器，保持懒创建语义。"""
-        # 懒创建：容器仅在首次 _ensure_container 时创建
 
     async def stop(self) -> None:
         """停止并移除该 session 的所有容器。
@@ -518,7 +498,6 @@ class DockerSandboxProvider(
 
         try:
             if not self._is_persistent:
-                # A different HTTP worker may have created this batch's sandbox.
                 client = await _to_thread(self._get_client)
                 containers = await _to_thread(client.containers.list, all=True, filters={"label": [
                     f"{LABEL_SESSION}={self._session_id}", f"{LABEL_PERSISTENT}=false",
@@ -531,8 +510,6 @@ class DockerSandboxProvider(
                 container = self._containers[sandbox_type]
                 try:
                     if self._is_persistent:
-                        # 持久容器不 stop / 不 rm —— 只是当前 provider 实例不再持有引用。
-                        # reap_orphans 根据心跳 idle > timeout 决定何时 stop；reset_user_computer 决定何时 rm。
                         await self._persist_heartbeat(container)
                         del self._containers[sandbox_type]
                         self._container_ids.pop(sandbox_type, None)
@@ -542,14 +519,13 @@ class DockerSandboxProvider(
                     try:
                         await _to_thread(container.remove, force=True)
                     except docker.errors.NotFound:
-                        pass  # Another cleanup worker already removed this exact container.
+                        pass
                     logger.info(
                         "已停止容器: id=%s, session=%s, type=%s",
                         container.short_id,
                         self._session_id,
                         sandbox_type,
                     )
-                    # 删除成功，清理该类型的状态
                     del self._containers[sandbox_type]
                     self._container_ids.pop(sandbox_type, None)
                     self._container_locks.pop(sandbox_type, None)
@@ -567,7 +543,6 @@ class DockerSandboxProvider(
                     )
         finally:
             await self._close_daemon_clients()
-            # Docker client is process-shared; do not close it per provider.
 
     async def disconnect(self) -> None:
         """Release provider resources without closing the process-shared client."""
@@ -596,9 +571,6 @@ class DockerSandboxProvider(
                or mounts.get(path, {}).get("RW") is not True for path, source in expected.items()):
             raise SandboxCreateError("临时分析沙盒工作区挂载不匹配")
 
-    # ------------------------------------------------------------------
-    # 容器生命周期
-    # ------------------------------------------------------------------
 
     async def _ensure_container(
         self,
@@ -660,29 +632,17 @@ class DockerSandboxProvider(
             container = self._containers.get(sandbox_type)
             if container is not None and await self._is_healthy(container):
                 await self._ensure_persistent_resource_limits(container)
-                # 缓存命中快路径原本完全跳过 _ensure_browserd：功能开关后打开的
-                # 存量沙盒拿不到注入、browserd 被 OOM 杀掉后也无人自愈。这里做
-                # 带 TTL 的轻量存活确认，掉了才走一次幂等的 _ensure_browserd。
-                # force=True（浏览器自愈）时绕开这层 TTL——已经实测到 token 被拒，
-                # "刚探活过"不代表 token 还有效，见 _ensure_browserd_alive 的 force 说明。
                 await self._ensure_browserd_alive(container, sandbox_type, force=force)
                 self._record_session_container_version(container)
                 return container
 
             client = self._get_client()
-            # 复用路径下面会把没在跑的容器 start() 起来——之后 container.status 恒为
-            # running，不能拿来判断"这个容器本来是不是活跃的"。这里在 start() 之前
-            # 就把原始状态存下来，port-rebuild 判定要用这份快照，不能用 start 后的值。
             container_was_running = False
             try:
                 container = await _to_thread(client.containers.get, name)
                 if not self._is_persistent:
                     await _to_thread(self._validate_temporary_container, container, sandbox_type)
                 container_was_running = container.status == "running"
-                # Keep the historical module-level predicate as the first gate:
-                # embedders and tests monkeypatch it to disable mount validation.
-                # Once it reports a mismatch, collect the structured reason used
-                # to distinguish legacy skills from unsafe mount drift.
                 mount_mismatch = (
                     persistent_container_mount_mismatch_detail(
                         self, container, sandbox_type, SandboxCreateError
@@ -693,12 +653,6 @@ class DockerSandboxProvider(
                     else None
                 )
                 if mount_mismatch is not None:
-                    # Containers created before builtin skills became a read-only
-                    # bind mount have the skills directory in their writable layer.
-                    # Keep a running legacy container alive and migrate it after it
-                    # reaches a safe (stopped) window.  The directory is still a
-                    # valid, writable skill root, and killing it here would also
-                    # kill unrelated foreground/background work.
                     raise_on_persistent_home_mount_mismatch(
                         mount_mismatch,
                         container,
@@ -770,15 +724,6 @@ class DockerSandboxProvider(
                 and not container_was_running
                 and (needs_browserd_rebuild or needs_runner_rebuild)
             ):
-                # 复用的持久容器缺对应端口映射。端口映射只能在创建时定，原地 self-heal
-                # 补不上（落盘步骤会因无映射而空转，代理永远 503）。重建一次容器——卷挂载的
-                # /root 用户数据随卷保留，等同一次冷启动；重建后新容器带映射，后续复用不再触发。
-                # 只在容器「本来就没在跑」（container_was_running，start() 之前的快照，
-                # 不能用 start 后恒为 running 的 container.status）时才重建：如果它本来
-                # 就在运行，里面可能有用户正在跑的 dev server/后台进程，
-                # _remove_stale_persistent_container 是 force=True 强杀，为了补一个端口
-                # 映射把这些活活杀掉不划算——宁可这次复用先不带 browser 镜像
-                # （下次容器自然重启/停止后再补），也不能强杀活跃容器。
                 old_id = container.id or container.short_id or name
                 missing = [
                     label
@@ -802,23 +747,17 @@ class DockerSandboxProvider(
             if not created_and_initialized:
                 await self._ensure_persistent_resource_limits(container)
                 await self._install_sandbox_cli_assets(container)
-                # 复用已存在的持久容器时刷新全局 agent home；新建路径已在
-                # _create_container 中完成全部初始化，不再重复 put_archive/exec。
                 await install_agent_home(
                     container,
                     user_id=self._user_id,
                     user_name=self._git_user_name,
                 )
                 await self._ensure_daemon_started(container)
-                # 持久沙盒跨会话/跨后端重启复用：browserd 进程会随容器重启/OOM 丢失，
-                # 这里 self-heal 重新注入+启动（幂等）。容器带 9223 映射（新建的、或上面
-                # 刚重建的），代理能连到。
                 await self._ensure_browserd(container, sandbox_type)
             container_id: str = container.id or container.short_id or ""
             self._containers[sandbox_type] = container
             self._container_ids[sandbox_type] = container_id
             await _to_thread(self._cache_image_digest, sandbox_type, container)
-            # ensure 时刷一次心跳，让 reap 看到真实活跃时间。
             await self._persist_heartbeat(container)
 
             from blade_agent.core.events import emit
@@ -893,7 +832,6 @@ class DockerSandboxProvider(
         mem_bytes = int(parse_bytes(mem_limit))
         resources: dict[str, int] = {
             "Memory": mem_bytes,
-            # 与 Memory 相等即禁用 swap，见 docker_container_create 里 memswap_limit 的说明。
             "MemorySwap": mem_bytes,
             "PidsLimit": self._config.pids_limit,
         }
@@ -993,8 +931,6 @@ class DockerSandboxProvider(
     async def _replace_stale_persistent_container(
         self, container: Any, sandbox_type: str, container_id: str, name: str,
     ) -> tuple[Any, bool]:
-        # The user lifecycle lock is already held by ensure. Keep every session
-        # guard until both removal and replacement initialization actually end.
         async with idle_user_histories(self._user_id, self._history_paths_for_user) as idle:
             if not idle:
                 raise SandboxCreateError("会话仍在使用电脑，暂时无法重建运行环境")
@@ -1033,8 +969,6 @@ class DockerSandboxProvider(
 
         async with (nullcontext() if port_locked else user_port_lifecycle_lock(self._port_lock_root, self._user_id)):
             if self._port_bindings_resolver is not None:
-                # The provider may outlive a released block. Reserve and publish
-                # under the same cross-worker user lock, for every sandbox type.
                 bindings = await run_async_cancellation_safe(
                     sandbox_support_to_thread(self._port_bindings_resolver)
                 )
@@ -1158,7 +1092,6 @@ class DockerSandboxProvider(
         host_cores = int(info.get("NCPU") or 0)
         if host_cores <= 0:
             return None
-        # 单核宿主上 ratio 会算出小于 1 核，沙盒里的构建会慢到不可用，兜底给满 1 核。
         cores = max(min(host_cores * ratio, max_cores), 1.0)
         return int(cores * 1_000_000_000)
 
@@ -1243,9 +1176,6 @@ class DockerSandboxProvider(
     def _sandbox_error(self, message: str) -> SandboxError:
         return SandboxError(message)
 
-    # ------------------------------------------------------------------
-    # 孤儿容器回收
-    # ------------------------------------------------------------------
 
     @staticmethod
     async def reap_orphans(

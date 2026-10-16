@@ -1,4 +1,3 @@
-// Package serviceauth shares one workspace key between the server and runner.
 package serviceauth
 
 import (

@@ -39,9 +39,6 @@ def fill_plan_dir(workspace: Path) -> Path:
     return workspace / FILL_PLAN_DIRNAME
 
 
-# --------------------------------------------------------------------------- #
-# 模板空位枚举
-# --------------------------------------------------------------------------- #
 def _track_section(text: str, current: str) -> str:
     for needle, label in _SECTION_PATTERNS:
         if needle in text:
@@ -157,9 +154,6 @@ def enumerate_template_slots(doc: Any) -> list[dict[str, Any]]:
     return slots
 
 
-# --------------------------------------------------------------------------- #
-# 图片插入锚点枚举（供子智能体决定每张图片插在哪——正文章节标题，排除目录页）
-# --------------------------------------------------------------------------- #
 _W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 _HEADING_NUM_RE = re.compile(r"^[（(]?\s*[0-9一二三四五六七八九十]+\s*[）)]?\s*[、.．:：]")
 _ANCHOR_KEYWORDS = (
@@ -188,7 +182,7 @@ def _toc_paragraph_indices(paragraphs: list[Any]) -> set[int]:
                 continue
             if head.startswith("目录"):
                 toc.update(page)
-            break  # 只看每页首个非空段落
+            break
     return toc
 
 
@@ -226,9 +220,6 @@ def enumerate_image_anchors(doc: Any) -> list[dict[str, Any]]:
     return anchors
 
 
-# --------------------------------------------------------------------------- #
-# 参考 Word 结构化抽取（只走结构，不做 label 推断）
-# --------------------------------------------------------------------------- #
 def extract_reference_structure(doc: Any) -> dict[str, Any]:
     """把 docx 拆成 section 列表，每个 section 含段落和表格的纯文本。
 
@@ -270,13 +261,9 @@ def extract_reference_structure(doc: Any) -> dict[str, Any]:
             if rows:
                 current_section["tables"].append({"rows": rows})
 
-    # 清空白 section
     return {"sections": [s for s in sections if s["paragraphs"] or s["tables"]]}
 
 
-# --------------------------------------------------------------------------- #
-# 子智能体 prompt
-# --------------------------------------------------------------------------- #
 def build_fill_plan_prompt(*, task_file: Path, output_file: Path) -> str:
     return f"""⛔⛔ 任务边界（最高优先级，先读这一段再做事）⛔⛔
 你是一个**一次性微任务**子智能体，本次生命周期**只做一件事，做完立刻终止**：
@@ -355,9 +342,6 @@ def build_fill_plan_prompt(*, task_file: Path, output_file: Path) -> str:
 """
 
 
-# --------------------------------------------------------------------------- #
-# 应用 fill_plan
-# --------------------------------------------------------------------------- #
 def _parse_slot_id(slot_id: str) -> dict[str, Any] | None:
     """解析 slot_id；兼容子智能体用 `_` 或 `.` 分隔的两种写法。
 
@@ -366,7 +350,6 @@ def _parse_slot_id(slot_id: str) -> dict[str, Any] | None:
     """
     if not slot_id:
         return None
-    # 把下划线统一成点号再解析
     normalized = slot_id.replace("_r", ".r").replace("_c", ".c")
     if normalized.startswith("p") and ".r" in normalized:
         try:
@@ -466,8 +449,6 @@ def _collapse_contiguous_slot_runs(paragraph: Any, filled_run: Any) -> None:
                 run.text = ""
                 run.underline = False
             elif (run.text or "") == "":
-                # 跨过 Word 在拆分空白时插入的空 run（无文字、无下划线），继续找后续同空白占位。
-                # 真正的字段边界一定带可见 label 文字（"招标人："/"："），会在 else 分支停下。
                 continue
             else:
                 break
@@ -492,7 +473,6 @@ def _apply_to_paragraph(doc: Any, p_idx: int, r_idx: int, value: str, label: str
     run.text = value
     run.underline = True
     _clear_matching_hint_runs(paragraph, label)
-    # 清掉同一空白被 Word 拆出的相邻占位 run，避免同值写两遍。
     _collapse_contiguous_slot_runs(paragraph, run)
     return True
 
@@ -511,14 +491,12 @@ def _apply_to_cell(doc: Any, t_idx: int, r_idx: int, c_idx: int, value: str) -> 
     if c_idx >= len(cells):
         return False
     cell = cells[c_idx]
-    # 1) 优先替换 cell 内仍是 slot 的 run
     for paragraph in cell.paragraphs:
         for run in paragraph.runs:
             if _run_is_unfilled_slot(run):
                 run.text = value
                 run.underline = True
                 return True
-    # 2) cell 整体空 → 写入
     if not _cell_text(cell):
         paragraph = cell.paragraphs[0] if cell.paragraphs else cell.add_paragraph()
         format_source = None
@@ -560,14 +538,11 @@ def _unwrap_plan(plan: Any) -> list[dict[str, Any]]:
         return [e for e in plan if isinstance(e, dict)]
     if not isinstance(plan, dict):
         return []
-    # 1) 任何含 entry list 的 key（fill_slots / entries / slots / items / fills / x_slots / ...）
     for value in plan.values():
         if isinstance(value, list) and value:
-            # 至少 3 个元素 + 大多数像 entry → 取它
             entry_like = [x for x in value if _looks_like_entry(x)]
             if entry_like and len(entry_like) >= max(1, len(value) // 2):
                 return entry_like
-    # 2) 递归 wrapper
     for value in plan.values():
         if isinstance(value, (dict, list)):
             inner = _unwrap_plan(value)
@@ -644,7 +619,6 @@ def apply_fill_plan(doc: Any, plan: Any) -> dict[str, Any]:
             or ""
         )
 
-        # —— 优先用 section + label 反查（同字段多处都填）——
         applied_ids: list[str] = []
         for cand_id in _lookup_slot_ids_by_label(label_to_slot, section, label):
             parsed = _parse_slot_id(cand_id)
@@ -654,7 +628,6 @@ def apply_fill_plan(doc: Any, plan: Any) -> dict[str, Any]:
                 applied_ids.append(cand_id)
                 schema_fallback_count += 1
 
-        # 反查没填上 → 再试子智能体给的原 slot_id
         if not applied_ids:
             raw_slot_id = str(entry.get("slot_id", "") or "")
             parsed = _parse_slot_id(raw_slot_id) if raw_slot_id else None
@@ -684,9 +657,6 @@ def apply_fill_plan(doc: Any, plan: Any) -> dict[str, Any]:
     }
 
 
-# --------------------------------------------------------------------------- #
-# 子智能体 schema 兜底：section + label → slot_id
-# --------------------------------------------------------------------------- #
 def _normalize_label_key(text: str) -> str:
     import re
 
@@ -804,15 +774,12 @@ def _lookup_slot_ids_by_label(
     key = _normalize_label_key(label)
     if not key:
         return []
-    # 1) 精确 section + label
     hit = index.get((section, key))
     if hit:
         return list(hit)
-    # 2) 跨 section 同 label
     hit = index.get(("", key))
     if hit:
         return list(hit)
-    # 3) 模糊：label 包含/被包含
     if len(key) >= 3:
         collected: list[str] = []
         seen: set[str] = set()
@@ -830,9 +797,6 @@ def _lookup_slot_ids_by_label(
     return []
 
 
-# --------------------------------------------------------------------------- #
-# 任务装配（主进程调用）
-# --------------------------------------------------------------------------- #
 def _extract_image_reference_payload(workspace: Path) -> dict[str, Any]:
     """把图片识别结果包装成子智能体可读的"另一类 reference"。
 
@@ -849,7 +813,6 @@ def _extract_image_reference_payload(workspace: Path) -> dict[str, Any]:
         return {"records": [], "fields": {}}
     records: list[dict[str, Any]] = []
     for rec in loaded.get("records", []):
-        # 只保留对填值有用的关键 key，避免 token 爆炸
         records.append(
             {
                 "title": rec.get("title", ""),
@@ -896,9 +859,6 @@ def make_fill_plan_task(
     template_slots = enumerate_template_slots(template_doc)
     image_anchors = enumerate_image_anchors(template_doc)
 
-    # 模板没有任何可填空位（典型：用户传进来的是已完成排版的成稿）。
-    # 不再死锁/退给用户手填——直接写一个空 fill_plan.json，让 create_bid_docx
-    # 走"只追加资质图片到附件区"的降级路径（图片插入仍可用）。
     if not template_slots:
         empty_plan = {
             "entries": [],
@@ -926,8 +886,6 @@ def make_fill_plan_task(
             ),
         }
 
-    # 参考资料来源：优先用步骤 2.5 整理好的"文档资料"（紧凑事实 facts+notes，替代直接读原始 Word）；
-    # 没有整理结果（document_records 为空）时回退到直接读参考 Word + 招标文件原文。
     references_payload: list[dict[str, Any]] = []
     organized_docs = (
         document_records.get("documents") if isinstance(document_records, dict) else None

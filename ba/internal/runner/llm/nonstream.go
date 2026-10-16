@@ -46,8 +46,6 @@ func readCompletion(reader io.Reader, req Request, started time.Time, onDelta fu
 		return Message{}, errors.New("LLM JSON completion has no choices")
 	}
 	if streaming {
-		// Keep usage/summary for this real attempt, without publishing a
-		// response that will be replaced by the non-stream request.
 		onDelta = nil
 	}
 	stream := newStreamAccumulator(req.Model, started, onDelta, requestMessages(req))
@@ -57,7 +55,6 @@ func readCompletion(reader io.Reader, req Request, started time.Time, onDelta fu
 		captured.finishReason = choice.FinishReason
 		stream.message.FinishReason = choice.FinishReason
 		message := choice.Message
-		// Match the streaming boundary: reasoning alone is not a usable answer.
 		if message.Content != "" || len(message.ToolCalls) > 0 {
 			stream.appendReasoning(message.values(), message.ReasoningDetails)
 			if message.Content != "" {

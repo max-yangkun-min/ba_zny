@@ -56,8 +56,6 @@ _PROBE_TOOL = {
         },
     },
 }
-# 64×64 不透明红色色块。单色三选一只验证模型是否真的读取了图片，避免把
-# 分区识别、顺序表达等额外能力混入图片输入兼容性检测。
 _VISION_PROBE_PNG = (
     "data:image/png;base64,"
     "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAS0lEQVR42u3PQQkAAAgAsetfWiP4"
@@ -204,10 +202,7 @@ class ModelProbeRunner(ThinkingProbeMixin):
         self._max_tokens = max_tokens
         self._max_output_tokens = max_output_tokens
         self._retry_backoff = retry_backoff
-        # 回复上限字段名会被探测更新；一经确认，后续所有探针共用，
-        # 避免在只认 max_completion_tokens 的后端上产生连环误判。
         self._max_tokens_field = "max_tokens"
-        # 规则表的猜测：先试它，猜对就用它。它可能猜错，所以仍要实证验证。
         self._dialect_hint = dialect_hint or suggest_dialect(model, base_url).dialect
         self._strict: bool | None = None
         self._on_progress = on_progress
@@ -328,7 +323,6 @@ class ModelProbeRunner(ThinkingProbeMixin):
         if isawaitable(emitted):
             await emitted
 
-    # --- transport -------------------------------------------------------
 
     def _record_exchange(
         self,
@@ -373,7 +367,7 @@ class ModelProbeRunner(ThinkingProbeMixin):
                 content=json.dumps(body, ensure_ascii=False),
                 headers=headers,
             )
-        except Exception as exc:  # 网络问题与协议问题要分开报告
+        except Exception as exc:
             logger.debug("probe request failed", exc_info=True)
             self._record_exchange(
                 method="POST",
@@ -386,8 +380,6 @@ class ModelProbeRunner(ThinkingProbeMixin):
             return _Call(status_code=None, body=None, error=str(exc))
         if body.get("stream") is True and 200 <= response.status_code < 300:
             events, done = _parse_sse_events(response.text)
-            # 与真实聊天保持一致：SSE [DONE] 只表示传输结束，不能替代
-            # 模型的 finish_reason。缺少 finish_reason 时运行时会拒绝该回复。
             stream_finished = bool(events) and any(
                 choice.get("finish_reason")
                 for event in events
@@ -395,7 +387,6 @@ class ModelProbeRunner(ThinkingProbeMixin):
                 if isinstance(choice, dict)
             )
             stream_has_output = _stream_has_usable_output(events)
-            # 只有结束原因而没有文本或工具调用，对用户仍然是空响应。
             stream_valid = stream_finished and stream_has_output
             error = ""
             if not events:
@@ -488,7 +479,6 @@ class ModelProbeRunner(ThinkingProbeMixin):
         retry_body = {**body, **self._limit(_BASIC_COMPLETION_RETRY_TOKENS)}
         return await self._post(client, retry_body), True
 
-    # --- probes ----------------------------------------------------------
 
     async def _probe_connectivity(self, client: httpx.AsyncClient) -> ProbeResult:
         headers = dict(self._headers)
@@ -531,7 +521,6 @@ class ModelProbeRunner(ThinkingProbeMixin):
                 detail=f"HTTP {response.status_code}",
             )
         if response.status_code >= 400:
-            # 部分服务不开放模型列表，但补全接口可用，不能据此判定失败。
             return ProbeResult(
                 id="connectivity",
                 title="连通与鉴权",
@@ -559,8 +548,6 @@ class ModelProbeRunner(ThinkingProbeMixin):
                         backend,
                     )
                     if backend_match.matched_by == "backend":
-                        # /models 的服务端指纹比模型名或旧配置更可靠。这里只调整
-                        # 探测顺序，最终仍以开启/关闭后的真实响应为准。
                         self._dialect_hint = backend_match.dialect
         return ProbeResult(
             id="connectivity",
@@ -639,7 +626,6 @@ class ModelProbeRunner(ThinkingProbeMixin):
             )
         if call.ok and call.stream_valid is False:
             return _empty_stream_probe_result(call)
-        # 区分“stream_options 不被接受”与“流式本身不可用”。
         plain_body = {**self._base_body(), "stream": True}
         plain_stream = await self._post(client, plain_body)
         plain_stream, plain_retried_for_length = await self._retry_short_reasoning_stream(
@@ -666,8 +652,6 @@ class ModelProbeRunner(ThinkingProbeMixin):
             )
         if plain_stream.ok and plain_stream.stream_valid is False:
             return _empty_stream_probe_result(plain_stream)
-        # 换回复上限字段名再试流式：只认 max_completion_tokens 的后端
-        # 会把带 max_tokens 的请求整个拒掉，不能据此判定补全不可用。
         self._max_tokens_field = "max_completion_tokens"
         alternate_body = {**self._base_body(), "stream": True}
         retried = await self._post(client, alternate_body)
@@ -697,8 +681,6 @@ class ModelProbeRunner(ThinkingProbeMixin):
         if retried.ok and retried.stream_valid is False:
             return _empty_stream_probe_result(retried)
         self._max_tokens_field = "max_tokens"
-        # 非流式兜底只用于区分错误原因：它能通过说明服务只支持非流式，
-        # 而聊天必须流式，这种服务同样不可用。
         fallback = await self._post(client, self._base_body())
         if fallback.ok:
             return ProbeResult(
@@ -822,8 +804,6 @@ class ModelProbeRunner(ThinkingProbeMixin):
     def _verified_reasoning_suggestions(
         level_map: dict[str, str | None],
     ) -> dict[str, Any]:
-        # 思考档位只决定用户可选的思考强度。模型能否聊天由基础
-        # 流式回复探针判断，不能因为没有档位就禁用整个模型。
         return {"supports_reasoning": True, "reasoning_effort_map": level_map}
 
     async def _probe_tool_continuation(
@@ -916,7 +896,6 @@ class ModelProbeRunner(ThinkingProbeMixin):
             ),
             response=plain.summary(),
             suggests={
-                # plain 请求没带推理也通过了，因此回放不是必须的。
                 "requires_reasoning_replay": False,
                 "requires_assistant_content_for_tool_calls": not null_ok,
             },

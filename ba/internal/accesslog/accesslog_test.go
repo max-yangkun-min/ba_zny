@@ -58,7 +58,6 @@ func TestStreaming(t *testing.T) {
 	}
 }
 func TestQueueDoesNotBlock(t *testing.T) {
-	// No writer is started in unit tests: filling the queue models blocked stdout.
 	for len(records) < cap(records) {
 		records <- map[string]any{}
 	}

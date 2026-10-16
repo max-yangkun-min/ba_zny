@@ -22,10 +22,6 @@ const EMPTY_VALUE = "__empty__"
 const toItemValue = (value: string) => (value === "" ? EMPTY_VALUE : value)
 const fromItemValue = (value: string) => (value === EMPTY_VALUE ? "" : value)
 
-/**
- * 设置与管理页面的下拉选择，替换原生 `<select>`。触发器外观由 className 给出
- * （沿用原来 select 上的尺寸、边框、字号类）；选项字号跟随触发器。
- */
 export function OptionSelect<T extends string>({
   value,
   options,
@@ -56,8 +52,6 @@ export function OptionSelect<T extends string>({
       <SelectTrigger
         id={id}
         aria-label={ariaLabel}
-        // 不带 data-size：CLI 生成的触发器按 data-size 写死高度（h-8 / h-7），属性选择器的
-        // 优先级比调用方的 h-10 高，会把原来 select 的高度盖掉。高度交给 className。
         size={null as unknown as "default"}
         className={cn("dark:bg-transparent dark:hover:bg-transparent", className)}
       >

@@ -85,8 +85,6 @@ def normalize_provider_error(
     elif isinstance(exc, (httpx.RequestError, APIConnectionError)):
         category, retryable = "connection", True
     elif status_code == 400:
-        # Keep provider-specific bad-request subclasses and legacy callers intact;
-        # only errors with a recognized category are normalized here.
         return None
     elif status_code is None and not isinstance(exc, LLMError):
         return None
@@ -176,7 +174,6 @@ def _message_indicates_context_overflow(message: str) -> bool:
     )
 
 
-# 400 报错 → 可能相关的探针项。把排查从翻日志变成看结论。
 _PROBE_HINTS: tuple[tuple[tuple[str, ...], str], ...] = (
     (("max_completion_tokens", "max_tokens"), "max_tokens 字段名（探针「max_tokens 字段名」）"),
     (("tool_choice",), "tool_choice 是否被接受（探针「工具调用」）"),

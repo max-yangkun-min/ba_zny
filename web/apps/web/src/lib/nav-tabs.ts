@@ -23,14 +23,6 @@ import { useNavStoreGroupPreference } from "@/agent/hooks/use-nav-store-group"
 import { resolveAppUrl } from "@/lib/published-apps"
 import { useRenderModeStore } from "@/stores/render-mode-store"
 
-/**
- * 可配置导航页签的唯一注册表。
- *
- * 页签在这里声明（路由、默认名称、默认图标），管理员配置只存差量
- * （显隐/改名/换图标/排序），由服务端 `/api/config` 的 navTabs 下发。
- * 三个渲染入口（UnifiedSidebar 的 rail 与展开态、移动端抽屉）和管理员
- * 面板都必须从这里取页签，不要再各自写死导航项。
- */
 export type NavTabOpenMode = "panel" | "window"
 
 export interface NavTabDef {
@@ -38,16 +30,10 @@ export interface NavTabDef {
   defaultName: string
   defaultIcon: LucideIcon
   href: string
-  /** 精确匹配的高亮路径（wouter location）。 */
   matchPaths: string[]
-  /** 管理员配置里展示的一句话介绍，说明这个页签是干什么的。 */
   description: string
-  /** 全屏形态、会离开聊天布局的页面默认 window。管理员可改。 */
   defaultOpenMode?: NavTabOpenMode
-  /** 默认是否展示。未配置过的页签（升级后新增、还没被管理员碰过）用它做默认。
-   * 缺省为 true——新页签默认出现在导航里，由管理员决定要不要收起来。 */
   defaultVisible?: boolean
-  /** 页签依赖的平台能力。所在部署没接入时页签不渲染（管理员配置里会标注）。 */
   requires?: "hub"
 }
 
@@ -85,12 +71,10 @@ export const NAV_TABS: NavTabDef[] = [
     href: "/group-chat",
     matchPaths: ["/group-chat"],
     description: "多人与多个智能体在同一个空间里协作的群聊",
-    // 还在验证阶段，默认不出现在导航里；管理员在导航配置里打开后才展示。
     defaultVisible: false,
   },
 ]
 
-/** 管理员可选的图标集。配置里存名字，认不出的名字回落到页签默认图标。 */
 export const NAV_TAB_ICONS: Record<string, LucideIcon> = {
   code: Code2,
   calendar: CalendarClock,
@@ -116,24 +100,15 @@ export interface ResolvedNavTab {
   Icon: LucideIcon
   href: string
   matchPaths: string[]
-  /** panel=右侧切换（前端路由），window=新开浏览器标签。 */
   openMode: NavTabOpenMode
-  /** link = 管理员自定义的链接页签。 */
   kind: "builtin" | "link"
-  /** 链接页签的原始地址（可含 {HOST}）。 */
   url?: string
 }
 
-/**
- * 「商店」分组：用户偏好打开后（`ui.nav_store_group`），这三个页签收进一个二级
- * 菜单。分组名是固定的——它是用户偏好不是管理员配置，管理员仍然逐个配置这三个
- * 页签自己的显隐、改名和图标，分组只是把它们换一种排布。
- */
 export const NAV_STORE_GROUP_ID = "store"
 export const NAV_STORE_GROUP_NAME = "商店"
 export const NAV_STORE_GROUP_TAB_IDS: readonly string[] = ["skills", "apps"]
 
-/** 收拢了若干页签的「商店」分组。 */
 export interface NavStoreGroup {
   kind: "store"
   id: string
@@ -142,16 +117,8 @@ export interface NavStoreGroup {
   tabs: ResolvedNavTab[]
 }
 
-/** 导航里的一个条目：普通页签，或「商店」分组。 */
 export type NavEntry = ResolvedNavTab | NavStoreGroup
 
-/**
- * 应用「商店」分组偏好。顺序仍以传入的页签顺序为准：分组占它第一个成员原来的
- * 位置，其余成员从列表里摘掉。
- *
- * 成员不足两个就不分组——未接入能力中心（hub）时技能和知识库整个不渲染，只剩
- * 应用市场一个，二级菜单在这里只是让用户多点一次。
- */
 export function groupNavEntries(
   tabs: ResolvedNavTab[],
   groupIntoStore: boolean,
@@ -188,8 +155,6 @@ export function groupNavEntries(
   return entries
 }
 
-/** 产品层面的页签总数上限（管理面板执行）。服务端硬上限（nav_config.MAX_NAV_TABS=64）
- * 故意更宽：面板保存总会带上全部内置行，两端同值会让满配配置永远保存不进去。 */
 export const MAX_NAV_TABS = 32
 
 /** 该地址解析后是否与当前站点同源。同源地址不允许做链接页签：内嵌时 sandbox
@@ -261,11 +226,6 @@ function capabilityMet(def: NavTabDef, capabilities: NavCapabilities): boolean {
   return true
 }
 
-/**
- * 把管理员配置合并到注册表：顺序以配置为准，配置里没有的页签
- * （升级后新增的）按注册表顺序补在后面、默认展示。依赖未接入平台能力
- * （如能力中心）的页签整体不渲染——展示一个必然打不开的页面更糟。
- */
 export function resolveNavTabs(
   configured: NavTabSetting[],
   capabilities: NavCapabilities = { hubEnabled: true },
@@ -277,7 +237,6 @@ export function resolveNavTabs(
     if (seen.has(setting.id)) continue
     const def = defs.get(setting.id)
     if (!def) {
-      // 注册表里没有的 id：带合法 url 的是管理员自定义链接页签，其余忽略。
       const link = resolveLink(setting)
       if (link) {
         seen.add(setting.id)
@@ -297,8 +256,6 @@ export function resolveNavTabs(
   return result
 }
 
-/** 当前应展示的导航页签。lite 模式下只保留对话，跟改动前的桌面行为一致。
- *  不对外暴露：渲染入口一律走 useNavEntries，免得有人绕过「商店」分组直接取页签。 */
 function useNavTabs(): ResolvedNavTab[] {
   const configured = useRuntimeFeaturesStore((state) => state.navTabs)
   const hubEnabled = useRuntimeFeaturesStore((state) => state.hubEnabled)
@@ -309,8 +266,6 @@ function useNavTabs(): ResolvedNavTab[] {
   )
 }
 
-/** 当前应展示的导航条目：普通页签，或（偏好打开时）收拢了技能 / 知识库 /
- *  应用市场的「商店」分组。三个渲染入口都用它取导航，不要各自再判一次偏好。 */
 export function useNavEntries(): NavEntry[] {
   const tabs = useNavTabs()
   const { data: groupIntoStore = false } = useNavStoreGroupPreference()

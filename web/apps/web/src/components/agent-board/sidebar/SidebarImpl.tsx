@@ -78,26 +78,10 @@ export interface FactoryWorkspaceSidebarProps {
   onSelectSession: (projectId: number, sessionId: string) => void
   onRenameSession: (projectId: number, sessionId: string, title: string) => Promise<void>
   onRemoveSession: (projectId: number, sessionId: string) => void
-  /** 这份实例是悬浮展开覆盖层（而不是真正受控的展开态）：真实的折叠/展开
-   * 状态其实还是收起，点"折叠侧边栏"按钮实际触发的是 onToggle——对悬浮层
-   * 来说这个 toggle 会把真实状态翻成展开（等于把悬浮"钉"住），跟按钮上写的
-   * "折叠"正好相反，所以这份实例要把文案换成如实描述这个动作的"固定展开"。 */
   isHoverPeekOverlay?: boolean
-  /** 真正的收窄实例专用：悬浮覆盖层正显示着。真实 resize 把手为了在悬浮态
-   * 也能被点到而层级设得比悬浮层高（见 SidebarResizeHandle 里 z-50 的
-   * 说明），代价是它会一直盖在悬浮层内容上方——悬浮展开的是一整块连续的
-   * 面板，中间凭空多一条可 hover 出高亮的竖线（本该只在收窄边缘出现）会
-   * 很突兀。悬浮层已经在显示、且有"固定展开"按钮可以真的展开，这时候不
-   * 需要把手也能交互，收起来时才重新露出。 */
   peekOverlayVisible?: boolean
 }
 
-/** "浏览结构"状态：置顶筛选、主列表/看板对话展开、草稿区展开——用户在一份
- * 展示态里做的这些选择，悬浮预览应该原样反映，不能悬浮一下就重置。真正
- * 临时的交互态（搜索框内容、正在改名/改标题、正在建/删的确认框）不在这份
- * 里——那些是某次具体操作的中间状态，两份展示之间没必要共享，也不该共享。
- * 由外层 FactoryWorkspaceSidebar 统一持有、传给两份 Impl 实例共用，实现
- * "收起态的 rail 和悬浮展开的覆盖层看到的是同一份浏览进度"。 */
 export interface FactoryWorkspaceSidebarBrowseState {
   pinnedOnly: boolean
   setPinnedOnly: (updater: boolean | ((current: boolean) => boolean)) => void
@@ -156,8 +140,6 @@ export function FactoryWorkspaceSidebarImpl({
   const softwareFactoryScene = useConfiguredScene(SOFTWARE_FACTORY_SCENE)
   const queryClient = useQueryClient()
   const isMobile = useMediaQuery("(max-width: 1024px)")
-  // 会话标题从已加载的会话缓存里取（不再有全量会话列表）。智能体自动命名等 session:updated
-  // 事件由产品事件路由先写进缓存，这里只在收到标题变化时重渲染一次，让侧栏读到新标题。
   const [, bumpTitleRevision] = useReducer((revision: number) => revision + 1, 0)
   useEffect(
     () =>
@@ -168,12 +150,6 @@ export function FactoryWorkspaceSidebarImpl({
   )
   const clearActiveSession = useSessionStore((state) => state.clearActiveSession)
   const currentUserId = useAuthStore((state) => state.user?.id)
-  // 专业设计任务点开的是工作台整页（原型 + 演示 + 与设计智能体对话），不是普通
-  // 聊天页——它和别的看板任务会话不一样，用户本来就要进去干活。
-  //
-  // 侧栏里**每一处**点开会话的地方都要走这里（主列表行、折叠态历史弹层、搜索结果），
-  // 它是 onSelectSession 的唯一调用点。绕过去的那处会先跳到项目聊天页、再被页面
-  // 二次弹到工作台，留下一个多余的中间页——搜索结果就这么漏过一次。
   const openSessionRow = useCallback(
     (projectId: number, session: SidebarSession) => {
       if (isEliteDesignSession(session)) {
@@ -184,10 +160,7 @@ export function FactoryWorkspaceSidebarImpl({
     },
     [navigate, onSelectSession],
   )
-  // 折叠态历史项目弹层的开合（只用点击，见 SidebarHistoryPopover）。
   const [historyOpen, setHistoryOpen] = useState(false)
-  // 只喂这个弹层里每个项目自己的展开/收起（跟主列表的 mainListExpandOverride
-  // 是两份独立状态，语义不同：这份记「被折叠的」，默认全展开）。
   const [collapsedProjectIds, setCollapsedProjectIds] = useState<Set<number>>(() => new Set())
   // 记「用户手动切换过的项目」，默认展开态不查这份 Set，直接算
   // project.id === currentProject?.id——不依赖任何异步到达的集合，天然绕开了
@@ -205,7 +178,6 @@ export function FactoryWorkspaceSidebarImpl({
   const [deletingProject, setDeletingProject] = useState<SidebarProject | null>(null)
   const [deletingDraft, setDeletingDraft] = useState<SidebarSession | null>(null)
 
-  // 与工厂首页/项目页共用项目列表缓存，必须用同一个规范化 fetch（失败抛错，消费方 `?? []` 兜底）。
   const projectsQuery = useQuery({
     queryKey: queryKeys.agentBoard.projects,
     queryFn: fetchFactoryProjects,
@@ -253,9 +225,6 @@ export function FactoryWorkspaceSidebarImpl({
       queryKey: queryKeys.agentBoard.projectSessions(project.id),
       queryFn: () => fetchProjectSessions(project.id),
       staleTime: 30_000,
-      // 主列表默认只有当前项目展开，其余项目收起时不用拉会话列表——展开了
-      // 才拉，跟主列表的默认折叠态保持一致，顺带省掉一堆没人看的请求。
-      // historyOpen 覆盖折叠态历史项目弹层，跟主列表展开状态无关。
       enabled:
         searchOpen ||
         historyOpen ||
@@ -290,8 +259,6 @@ export function FactoryWorkspaceSidebarImpl({
     return result
   }, [sessionsByProjectId])
 
-  // 看板对话默认收起：平时只看自己开的对话。选中的正好是某条看板对话时（比如
-  // 从看板卡片点进来），把它的祖先展开，否则侧栏里看不到自己现在停在哪。
   useEffect(() => {
     if (!activeSessionId) return
     let ancestors: string[] = []
@@ -313,7 +280,6 @@ export function FactoryWorkspaceSidebarImpl({
     return intent || session.label || "未命名"
   }
 
-  // 置顶的项目排在最前；开着「置顶」筛选时只留置顶项目。
   const visibleProjects = (pinnedOnly ? projects.filter((project) => project.is_favorite) : projects)
     .slice()
     .sort((a, b) => (a.is_favorite === b.is_favorite ? 0 : a.is_favorite ? -1 : 1))
@@ -345,7 +311,6 @@ export function FactoryWorkspaceSidebarImpl({
     try {
       await onCreateConversation(projectId)
     } catch (error) {
-      // 建对话失败时必须让用户看到，否则点击后没有任何反馈。
       toast.error(error instanceof Error ? error.message : "新建对话失败，请重试")
     } finally {
       setCreatingProjectId(null)
@@ -379,7 +344,6 @@ export function FactoryWorkspaceSidebarImpl({
         predicate: (query) => isFactoryProjectQuery(query.queryKey, project.id),
       })
       void queryClient.invalidateQueries({ queryKey: queryKeys.agentBoard.projects })
-      // 项目下的会话随项目一起删掉了：让已加载的会话列表重新取。
       invalidateSessionLists()
       if (currentProject?.id === project.id) {
         clearActiveSession()
@@ -395,8 +359,6 @@ export function FactoryWorkspaceSidebarImpl({
     },
   })
 
-  // 草稿没有项目记录，删的是会话本身；deleteWorkspace 一起清掉它的工作目录，
-  // 否则草稿删完只是从列表消失，文件还留在磁盘上。
   const deleteDraftMutation = useMutation({
     mutationFn: (draft: SidebarSession) =>
       deleteSessionEverywhere(draft.session_id, { deleteWorkspace: true }),
@@ -456,10 +418,6 @@ export function FactoryWorkspaceSidebarImpl({
           collapsed ? "h-12 justify-center" : "h-14 px-3"
         }`}
       >
-        {/* 折叠时这个位置只放得下一个控件，所以让它一物两用：静止显示 Logo，
-            鼠标进入整条细长条（或键盘聚焦到它）时换成折叠图标，点击即展开。
-            触发范围取整条侧栏而不是 Logo 本身，省得为了展开还要瞄准那 32 像素。
-            展开态恢复成"回首页"。 */}
         <button
           type="button"
           onClick={() => (collapsed ? onToggle() : navigate("/projects"))}

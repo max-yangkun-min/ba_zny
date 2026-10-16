@@ -14,7 +14,6 @@ depends_on = None
 
 
 def upgrade() -> None:
-    # Historical ownership cannot be reconstructed from the current lease.
     op.add_column("llm_call_metrics", sa.Column("node_id", sa.Text(), nullable=True))
 
 

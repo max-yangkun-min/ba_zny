@@ -137,12 +137,10 @@ export function ApiKeysPanel({ active }: ApiKeysPanelProps) {
 
   const keys: ApiKeyPublic[] = listQuery.data ?? []
   const isCreating = createMutation.isPending
-  // 只读行（GIT_ACCESS_TOKEN）不算"用户的 key"，不参与"至少保留一个"判断
   const isLastKey = keys.filter((k) => !k.readonly).length <= 1
 
   return (
     <div className="flex h-full flex-col">
-      {/* 顶部说明 + 创建按钮 */}
       <div className="flex items-start justify-between gap-4 border-b border-border px-5 py-4">
         <div className="space-y-1">
           <div className="text-sm font-semibold text-foreground">API Keys</div>
@@ -171,7 +169,6 @@ export function ApiKeysPanel({ active }: ApiKeysPanelProps) {
       </div>
 
       <div className="flex-1 overflow-y-auto">
-        {/* 一次性密钥展示横幅（创建成功后） */}
         {revealed && (
           <div className="border-b border-swf-warning/30 bg-swf-warning-soft px-5 py-4">
             <div className="mb-2 flex items-start justify-between gap-2">
@@ -217,7 +214,6 @@ export function ApiKeysPanel({ active }: ApiKeysPanelProps) {
           </div>
         )}
 
-        {/* 创建表单（inline，列表保持可见） */}
         {creating && (
           <div className="border-b border-border bg-card px-5 py-4">
             <div className="space-y-2">
@@ -276,7 +272,6 @@ export function ApiKeysPanel({ active }: ApiKeysPanelProps) {
           </div>
         )}
 
-        {/* 列表 / 空状态 */}
         {listQuery.isLoading ? (
           <div className="flex items-center justify-center gap-2 py-12 text-xs text-muted-foreground">
             <Loader2 className="h-3 w-3 animate-spin" />
@@ -423,7 +418,6 @@ export function ApiKeysPanel({ active }: ApiKeysPanelProps) {
                             >
                               {rowCopiedId === key.id ? <Check size={12} /> : <Copy size={12} />}
                             </Button>
-                            {/* 只读行（GIT_ACCESS_TOKEN，由 bo 经纪人管理）不给改名/撤销 */}
                             {!key.readonly && (
                               <>
                                 <Button

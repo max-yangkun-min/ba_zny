@@ -45,8 +45,6 @@ def default_blade_cli_binary_path(*, build_if_missing: bool = False) -> Path | N
         candidate = dist_dir / "blade"
         if candidate.is_file() and is_linux_elf_for_current_arch(candidate):
             if build_if_missing and blade_cli_binary_is_stale(candidate, cli_dir):
-                # 编不出来（镜像里没有 Go、源码只读等）时保留已有的二进制：
-                # 返回 None 会让沙盒直接没有 blade，比用一个可能偏旧的还糟。
                 return build_default_blade_cli_binary(cli_dir, candidate) or candidate
             return candidate
         if build_if_missing and (cli_dir / "go.mod").is_file():
@@ -64,7 +62,6 @@ def default_browserd_binary_path(*, build_if_missing: bool = False) -> Path | No
         candidate = browserd_dir / "dist" / "blade-browserd"
         if candidate.is_file() and is_linux_elf_for_current_arch(candidate):
             if build_if_missing and blade_cli_binary_is_stale(candidate, browserd_dir):
-                # 同上：编不出来时保留已有二进制，别让浏览器镜像整个失效
                 return build_default_go_binary(browserd_dir, candidate) or candidate
             return candidate
         if build_if_missing and (browserd_dir / "go.mod").is_file():
@@ -214,7 +211,6 @@ def build_default_go_binary(module_dir: Path, output_path: Path) -> Path | None:
     return None
 
 
-# 兼容旧名（blade CLI 构建）——现为通用 Go 构建的薄封装。
 def build_default_blade_cli_binary(cli_dir: Path, output_path: Path) -> Path | None:
     return build_default_go_binary(cli_dir, output_path)
 

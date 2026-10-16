@@ -19,14 +19,11 @@ export interface SpecLoaderOptions<T> {
   load: (signal: AbortSignal) => Promise<T | null>
   onChange: (spec: T) => void
   timeoutMs: number
-  /** 还没拿到过完整结果时的重试间隔，用完即停；拿到一次完整结果后不再重试。 */
   retryDelaysMs?: readonly number[]
-  /** 结果是否完整（例如每屏的 HTML 都拉到了）；不传则非 null 即完整。 */
   isComplete?: (spec: T) => boolean
 }
 
 export interface SpecLoader {
-  /** 立即加载（在途时合并为结束后补跑一次）。 */
   run: () => void
   dispose: () => void
 }
@@ -76,7 +73,6 @@ export function createSpecLoader<T>({
         }
         if (isComplete(next)) {
           hadComplete = true
-          // 事件先一步拿到完整结果：已排上的重试不必再跑。
           clearTimeout(retryTimer)
           retryTimer = undefined
         } else if (!rerun) scheduleRetry()
@@ -109,7 +105,6 @@ export function createSpecLoader<T>({
   }
 }
 
-/** 工作区文件变更是否可能影响原型：没带路径（整体变更）或路径在 product-spec/ 下。 */
 export function isSpecFileChange(filePath: string | undefined): boolean {
   if (!filePath) return true
   const normalized = filePath.replace(/\\/g, "/")

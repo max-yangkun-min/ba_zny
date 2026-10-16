@@ -10,9 +10,6 @@ import (
 	"github.com/blade-hq/blade-agent/daemonrpc"
 )
 
-// Attachment markers are external input. Reuse the daemon's project-confined
-// reader so canonical targets, including symlinks, remain under the workspace.
-// Explicit agent Read calls keep their separate, unrestricted tool semantics.
 func workspaceReadParams(path, root string, maxBytes int) (daemonrpc.ReadFileParams, error) {
 	if strings.TrimSpace(root) == "" {
 		return daemonrpc.ReadFileParams{}, errors.New("attachment workspace root is unavailable")

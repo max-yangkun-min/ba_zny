@@ -599,7 +599,6 @@ async def _worker_chat_existing(
             nonlocal events_total, turn_patches, tool_patches, error
             first_event_seen = False
             first_token_seen = False
-            # Content deltas identify their loop; loop:turn owns the turn ID.
             turn_ids_by_loop: dict[str, str | None] = {}
             terminal_status: str | None = None
             try:
@@ -637,7 +636,6 @@ async def _worker_chat_existing(
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                # The SDK yields SystemError, then raises when the stream is advanced.
                 if terminal_status == "system_error":
                     return terminal_status, True
                 error = str(exc)
@@ -662,8 +660,6 @@ async def _worker_chat_existing(
                 if measured_chat:
                     chats_completed += 1
             else:
-                # A failed chat usually means a model or config problem; retrying
-                # would turn it into an uncontrolled load and skew the result.
                 status = chat_status
                 break
 
@@ -778,7 +774,6 @@ def _build_round_payload(
         "session_created_count": sum(1 for item in workers if item.session_created),
         "session_created_ratio": round(sum(1 for item in workers if item.session_created) / len(workers), 6),
         "events_nonzero_count": sum(1 for item in active_workers if item.events_total > 0),
-        # Idle workers never chat, so coverage is measured over active workers only.
         "events_nonzero_ratio": round(
             sum(1 for item in active_workers if item.events_total > 0) / max(len(active_workers), 1), 6
         ),

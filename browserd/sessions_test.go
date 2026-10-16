@@ -30,7 +30,6 @@ func TestOwnerRegistryClaimAndGuard(t *testing.T) {
 	if got := r.ownerOf("tab-unknown"); got != "" {
 		t.Fatalf("ownerOf(unknown) = %q, want empty", got)
 	}
-	// 空参数不登记
 	r.claim("", "sess-1")
 	r.claim("tab-c", "")
 	if got := r.ownerOf("tab-c"); got != "" {
@@ -41,7 +40,6 @@ func TestOwnerRegistryClaimAndGuard(t *testing.T) {
 func TestOwnerRegistryPersistAcrossRestart(t *testing.T) {
 	r := newTestRegistry(t)
 	r.claim("tab-a", "sess-1")
-	// 模拟 browserd 重启：重新从盘上加载
 	r2 := loadOwners()
 	if got := r2.ownerOf("tab-a"); got != "sess-1" {
 		t.Fatalf("重启后 ownerOf(tab-a) = %q, want sess-1", got)
@@ -59,7 +57,6 @@ func TestOwnerRegistryRestoresUsedTimestampAcrossRestart(t *testing.T) {
 	r := newTestRegistry(t)
 	r.claim("tab-a", "sess-1")
 
-	// 模拟 browserd 重启：重新从盘上加载。
 	r2 := loadOwners()
 	if got := r2.lastUsed("tab-a"); got == 0 {
 		t.Fatal("重启后恢复的标签 lastUsed 不该是零值，否则会被 shouldHibernate 永久豁免冻结")
@@ -77,7 +74,6 @@ func TestOwnerRegistryPrune(t *testing.T) {
 	if got := r.ownerOf("tab-b"); got != "sess-1" {
 		t.Fatalf("prune 不应误删存活 tab, got %q", got)
 	}
-	// prune 结果也应落盘
 	r2 := loadOwners()
 	if got := r2.ownerOf("tab-a"); got != "" {
 		t.Fatalf("prune 后重载 tab-a 应无主, got %q", got)
@@ -86,7 +82,6 @@ func TestOwnerRegistryPrune(t *testing.T) {
 
 func TestTabsOwnedByOtherSessionIgnoresUnownedTabs(t *testing.T) {
 	r := newTestRegistry(t)
-	// browserd 自带的导航主页这类无主标签不该让"关闭 Chrome"永远被挡住。
 	pages := []target{{ID: "home-tab"}}
 	if tabsOwnedByOtherSession(pages, r, "sess-1") {
 		t.Fatal("无主标签不该算别的会话拥有")
@@ -189,8 +184,6 @@ func TestOtherSessionOwnsTabsRespectsCreationLease(t *testing.T) {
 		chromePidFile = oldPidFile
 		tabOwners = oldOwners
 	})
-	// /json 正常答一个空列表（不是查询失败）：这样才能确认拦住 sess-A 的确实是
-	// 创建租约本身，而不是无关的"CDP 查不清楚"fail-closed 路径。
 	mux := http.NewServeMux()
 	mux.HandleFunc("/json", func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode([]target{})
@@ -205,7 +198,7 @@ func TestOtherSessionOwnsTabsRespectsCreationLease(t *testing.T) {
 	if err != nil {
 		t.Fatalf("解析假 CDP 端口失败: %v", err)
 	}
-	proc := spawnFakeChrome(t, port) // chromeMightBeRunning() 得判真，租约检查才会被走到
+	proc := spawnFakeChrome(t, port)
 	writeChromePidFile(proc.Pid)
 
 	markCreationLease("sess-B", time.Now().Add(5*time.Second).UnixMilli())
@@ -228,8 +221,6 @@ func TestOtherSessionOwnsTabsBoundedWhenCDPWedged(t *testing.T) {
 	oldCDPBase, oldPidFile := CDPBase, chromePidFile
 	t.Cleanup(func() { CDPBase = oldCDPBase; chromePidFile = oldPidFile })
 
-	// accept 连接但永远不回包，模拟"CDP 卡死"（区别于连接被拒绝那种毫秒级快速
-	// 失败），只有这种失效模式才会真的把 cdpHTTP 的全局超时吃满。
 	block := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		<-block
@@ -240,7 +231,7 @@ func TestOtherSessionOwnsTabsBoundedWhenCDPWedged(t *testing.T) {
 	chromePidFile = filepath.Join(t.TempDir(), "chrome.pid")
 
 	proc := spawnFakeChrome(t, cdpPort())
-	writeChromePidFile(proc.Pid) // chromeMightBeRunning() 得判真，才会真的走到查询这一步
+	writeChromePidFile(proc.Pid)
 
 	start := time.Now()
 	if !otherSessionOwnsTabs("sess-A") {

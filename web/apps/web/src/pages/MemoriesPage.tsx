@@ -42,9 +42,7 @@ const SCOPE_LABELS: Record<string, string> = {
 
 const PAGE_SIZE = 20
 
-/** Use "" as "all skills" sentinel in the filter select. */
 const SKILL_FILTER_ALL = ""
-/** Use a special value for "general only" (skill_name IS NULL). */
 const SKILL_FILTER_GENERAL = "__general__"
 
 function formatDateTime(value: string | null) {
@@ -62,7 +60,6 @@ export function MemoriesPage() {
   const [, navigate] = useLocation()
   const queryClient = useQueryClient()
 
-  // 记忆页从对话和软件工厂都进得来，返回按钮要回到来处；直接输网址打开时才兜底去对话。
   const goBack = () => {
     if (window.history.length > 1) {
       window.history.back()
@@ -71,7 +68,6 @@ export function MemoriesPage() {
     navigate("/chat")
   }
 
-  // Filters
   const [keyword, setKeyword] = useState("")
   const [typeFilter, setTypeFilter] = useState("")
   const [scopeFilter, setScopeFilter] = useState("")
@@ -79,24 +75,19 @@ export function MemoriesPage() {
   const [statusFilter, setStatusFilter] = useState("")
   const [page, setPage] = useState(0)
 
-  // Selection
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set())
   const [expandedIds, setExpandedIds] = useState<Set<number>>(new Set())
 
-  // Create dialog
   const [createOpen, setCreateOpen] = useState(false)
 
-  // 删除是不可逆的，先确认再执行；失败也要说清楚，否则用户只会看到"点了没反应"。
   const [pendingDelete, setPendingDelete] = useState<PendingMemoryDelete | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
 
-  // Edit state
   const [editingId, setEditingId] = useState<number | null>(null)
   const [editContent, setEditContent] = useState("")
   const [editType, setEditType] = useState<"feedback" | "experience">("feedback")
   const [editSkillName, setEditSkillName] = useState("")
 
-  // Fetch all memories (no filter) to extract unique skill names for the filter dropdown
   const { data: allData } = useQuery({
     queryKey: ["memories", "all-skills"],
     queryFn: () => memoriesApi.listMemories({ limit: 100 }),
@@ -150,7 +141,6 @@ export function MemoriesPage() {
   }
 
   const failWith = (prefix: string) => (err: Error) => {
-    // 先收起确认弹窗，否则它会盖住页面顶部的失败提示。
     setPendingDelete(null)
     setActionError(`${prefix}：${err.message || "请稍后重试"}`)
   }
@@ -253,10 +243,7 @@ export function MemoriesPage() {
     })
   }
 
-  // 只读的共享记忆不参与批量操作：选中了也删不掉，只会让"删除 N 条"和实际结果对不上。
   const editableItems = items.filter((m) => m.editable !== false)
-  // "自己 vs 他人"分类：editable 恰好就是"我是不是这条记忆的写入者"，两者天然
-  // 等价，不用另外算一遍。
   const myItems = editableItems
   const otherItems = items.filter((m) => m.editable === false)
 
@@ -292,7 +279,6 @@ export function MemoriesPage() {
   return (
     <div className="min-h-screen bg-background text-foreground">
       <div className="mx-auto max-w-[960px] px-6 py-8">
-        {/* Header */}
         <div className="mb-6 flex items-center gap-3">
           <button
             type="button"
@@ -342,7 +328,6 @@ export function MemoriesPage() {
 
         {!memoryDisabled && (
           <>
-            {/* Filters */}
             <div className="mb-5 flex flex-wrap items-center gap-2.5">
               <div className="relative min-w-[260px] flex-1">
                 <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
@@ -380,7 +365,6 @@ export function MemoriesPage() {
                 <SelectItem value="biz_role">角色共享</SelectItem>
                 <SelectItem value="skill_comment">技能备注</SelectItem>
               </FilterSelect>
-              {/* SKILL_FILTER_ALL 是 ""，FilterSelect 负责把它和下拉里的 FILTER_ALL 互相映射。 */}
               <FilterSelect
                 value={skillFilter}
                 onValueChange={(value) => {
@@ -409,7 +393,6 @@ export function MemoriesPage() {
               </FilterSelect>
             </div>
 
-            {/* Batch actions */}
             {selectedIds.size > 0 && (
               <div className="mb-4 flex items-center gap-2 rounded-lg border border-border/80 bg-card px-4 py-2">
                 <span className="text-sm text-muted-foreground">已选 {selectedIds.size} 条</span>
@@ -442,7 +425,6 @@ export function MemoriesPage() {
               </div>
             )}
 
-            {/* List */}
             {isLoading ? (
               <div className="flex items-center justify-center py-20">
                 <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
@@ -463,16 +445,10 @@ export function MemoriesPage() {
                   />
                   <span>全选当前页</span>
                 </div>
-                {/* 自己的记忆排前面，角色共享的排后面，用小标题分开显示。 */}
                 {[...myItems, ...otherItems].map((mem, index, grouped) => {
                   const isEditing = editingId === mem.id
                   const isExpanded = expandedIds.has(mem.id)
-                  // 角色/技能记忆所有人都能查看，但只有写入者能改内容/删除；别人看到
-                  // 编辑/删除按钮点下去只会失败，不如不显示。
                   const canEdit = mem.editable !== false
-                  // 启停不一样：任何看得到这条记忆的人都能单独为自己启停（不影响
-                  // 别人），不受 canEdit 限制——这是共享记忆场景下唯一非所有者也
-                  // 能操作的动作。
                   const canToggle = mem.can_toggle !== false
                   const showGroupHeader =
                     index === 0 || grouped[index - 1].editable !== mem.editable
@@ -649,7 +625,6 @@ export function MemoriesPage() {
               </div>
             )}
 
-            {/* Pagination */}
             {totalPages > 1 && (
               <div className="mt-4 flex items-center justify-center gap-2">
                 <button

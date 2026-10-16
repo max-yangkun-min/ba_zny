@@ -1,9 +1,3 @@
-/**
- * 瀑布记录映射：把投影 turn 列表拍平成三条泳道上的纯记录。
- *
- * 这一层不做任何坐标计算，只负责「有哪些记录、谁属于谁、真实起止是什么」。
- * 坐标与压缩在 `coordinates.ts`，两者都不依赖 React，便于单独回归（#2581 B1）。
- */
 
 import type { TurnProjection } from "../../../schemas/projection"
 import { formatToolName } from "@blade-hq/agent-react/internal"
@@ -44,33 +38,25 @@ export function subagentRecordId(
 }
 
 export interface WaterfallRecord {
-  /** 稳定复合 ID：分页 prepend 后仍能保持选中，不能靠数组下标。 */
   id: string
   lane: WaterfallLane
   kind: WaterfallKind
   label: string
-  /** 真实起点（毫秒）。null 表示缺失，时间模式不画它。 */
   startMs: number | null
-  /** 真实时长（毫秒）。null 表示未知或纯点记录，不用 0 冒充。 */
   durationMs: number | null
-  /** 稳定展示顺序，等宽模式直接用它。 */
   ordinal: number
-  /** 关联的投影记录，供交互定位。 */
   turnId: string
   loopId: string
   toolCallId: string | null
   status: string | null
-  /** 模型记录的有效首 token 拆分；只有两段都有效时才有值。 */
   firstTokenMs: number | null
   streamDurationMs: number | null
-  /** 用于 tooltip 的补充信息。 */
   detail: string | null
 }
 
 function parseInstant(value: string | null | undefined): number | null {
   if (typeof value !== "string" || !value) return null
   const parsed = Date.parse(value)
-  // NaN、无效 ISO 一律当缺失，不能让一个坏值污染整个时间域。
   if (!Number.isFinite(parsed)) return null
   return parsed
 }
@@ -80,9 +66,6 @@ function nonNegative(value: number | null | undefined): number | null {
   return value
 }
 
-/**
- * 三泳道记录。用户与 context 以真实事件发生时间为点，不虚构时长。
- */
 export function buildWaterfallRecords(
   turns: TurnProjection[],
   options: { toolLabel?: (name: string) => string } = {},
@@ -127,7 +110,6 @@ export function buildWaterfallRecords(
         kind: "context",
         label: turn.context_name || turn.context_kind || "上下文",
         startMs,
-        // context 是输入点，没有跨度。
         durationMs: null,
         turnId,
         loopId,
@@ -196,7 +178,6 @@ export function buildWaterfallRecords(
       loopId,
       toolCallId: null,
       status: turn.status ?? null,
-      // 只有两段都有效才是可用拆分样本；否则显示未拆分的已知总区间。
       firstTokenMs:
         firstTokenMs !== null && streamDurationMs !== null ? firstTokenMs : null,
       streamDurationMs:
@@ -222,7 +203,6 @@ export function buildWaterfallRecords(
         detail: toolCall.display_name || null,
       })
 
-      // 子运行外层区间：只展示，不参与模型/工具样本累加。
       for (const [index, run] of (toolCall.subagent_runs ?? []).entries()) {
         push({
           id: subagentRecordId(turnId, toolCall.id, run.run_id || String(index)),

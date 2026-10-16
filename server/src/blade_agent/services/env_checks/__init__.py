@@ -21,7 +21,6 @@ from . import (
 
 __all__ = ["CHECK_SPECS", "CheckResult", "make_runners"]
 
-# (check_id, display_name, related_env_vars)
 CHECK_SPECS: list[tuple[str, str, list[str]]] = [
     ("model_api", "模型:API可用性", ["BASE_URL", "API_KEY", "MODEL_ID"]),
     ("tool_call", "模型:支持基础工具调用", ["BASE_URL", "API_KEY", "MODEL_ID"]),
@@ -37,7 +36,6 @@ CHECK_SPECS: list[tuple[str, str, list[str]]] = [
     ("sandbox_registries", "沙盒:自定义依赖源检查", ["SANDBOX_PIP_INDEX_URL", "SANDBOX_NPM_CONFIG_REGISTRY"]),
 ]
 
-# 默认批量环境检查顺序（手动项不放入此列表）
 CHECK_ORDER = [
     "model_api",
     "tool_call",

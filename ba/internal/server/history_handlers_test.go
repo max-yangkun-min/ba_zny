@@ -248,7 +248,6 @@ func TestTurnsLocateWindowRunsFromTargetToNewest(t *testing.T) {
 		t.Fatal(err)
 	}
 	recorder := httptest.NewRecorder()
-	// limit 远小于锚点到末尾的轮数：定位窗口不吃 limit，必须全部返回。
 	handler.Turns(recorder, requestForHistory("/api/sessions/s1/turns?limit=1&from_entry_id=turn-2"))
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
@@ -257,7 +256,6 @@ func TestTurnsLocateWindowRunsFromTargetToNewest(t *testing.T) {
 	if got := turnIDs(t, page); !reflect.DeepEqual(got, []string{"turn-2", "turn-3", "turn-4"}) {
 		t.Fatalf("locate window=%v want turn-2..turn-4", got)
 	}
-	// next_before 是锚点本身，所以接下来向上翻页和普通窗口走同一条路。
 	if next := page["next_before"]; next != "turn-2" {
 		t.Fatalf("next_before=%v want the anchor itself", next)
 	}
@@ -316,7 +314,6 @@ func TestTurnsLocateOnDiscardedBranchReturnsConflict(t *testing.T) {
 		Entries: []sessions.Entry{
 			historyEntry("turn-0", "", "message", "root", `{"role":"user","content":"zero"}`),
 			historyEntry("turn-1", "turn-0", "message", "root", `{"role":"assistant","content":"one"}`),
-			// 已被 rewind 掉、不在当前分支上的发言仍存在于历史里。
 			historyEntry("turn-9", "turn-0", "message", "root", `{"role":"user","content":"gone"}`),
 		},
 		ActiveBranch: "turn-1",
@@ -452,8 +449,6 @@ func TestTurnsUsesRealBuilderAndPreservesClientRequestID(t *testing.T) {
 
 func TestTurnsBuilderKeepsRootlessAssociatedChildFromSubagentLog(t *testing.T) {
 	root := historyEntry("root", "", "message", "root", `{"role":"assistant","tool_calls":[{"id":"fork-1","function":{"name":"Agent","arguments":"{}"}}]}`)
-	// Older subagent files can contain neither a parent_id nor the fork marker;
-	// their ownership is represented only by the Subagents collection.
 	child := historyEntry("child", "", "message", "agent:child", `{"role":"assistant","content":"child result"}`)
 	projector, err := NewBuilderProjectorFactory(func() *projections.ProjectionBuilder {
 		return projections.NewBuilder(projections.BuilderOptions{})
@@ -1157,7 +1152,6 @@ func TestTurnsRetainsPluginEvidenceAcrossPageBoundary(t *testing.T) {
 	if len(oldPage["turns"].([]any)) != 1 || oldPage["next_before"] != nil {
 		t.Fatalf("cursor duplicated or skipped older speech: %#v", oldPage)
 	}
-	// A new user exchange must not pull in the previous exchange's evidence.
 	turns = append(turns, projections.TurnProjection{ID: "next-user", TurnID: "next-user", Role: projections.RoleUser, Blocks: []projections.ContentBlock{{Type: projections.ContentText, Content: "new question"}}})
 	if start := includeLeadingPluginEvidence(turns, len(turns)-1); start != len(turns)-1 {
 		t.Fatalf("new exchange start=%d", start)

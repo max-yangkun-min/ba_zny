@@ -119,7 +119,6 @@ def _authorized_topic(session: Any, session_id: str, user_id: str | None) -> Any
 
 
 def _entry(row: Any, *, command: bool) -> str:
-    # Metadata is data, never executable prompt markup. Quote paths for Bash too.
     value = (
         f'<asset path="{escape(row.path, quote=True)}" '
         f'submitted_by="{escape(row.submitted_by, quote=True)}" '

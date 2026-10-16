@@ -17,11 +17,6 @@ from blade_agent.host.skills.registry_url import normalized_registry_url
 HUB_TEMPLATE_TIMEOUT = 30.0
 MAX_TEMPLATE_ZIP_SIZE = 150 * 1024 * 1024
 
-# 软件工厂新建项目默认起步用的骨架——不是 Hub 模板市场里任选的一个模板，是每个
-# 新项目都会走的核心路径，不能像其他模板那样必须转发 Blade Hub 才能拿到：Hub
-# 不在线/拉不到（尤其是离线部署，永远拉不到）时，之前的退化是"当空目录起步"，
-# 等于骨架形同虚设。随代码一起打包在本地（跟 builtin/clis、builtin/skills 一样是
-# 平台自带资产，不是 server 自己的运行时状态），跟 Hub 是否可达无关。
 BUNDLED_STARTER_TEMPLATE_OWNER = "software-factory"
 BUNDLED_STARTER_TEMPLATE_SLUG = "software-factory-starter"
 

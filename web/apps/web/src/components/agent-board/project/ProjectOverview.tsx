@@ -91,9 +91,7 @@ export function ProjectOverview({
     isGit: gitStatus?.is_git,
     hasRemote: gitStatus?.has_project_repo,
   })
-  // 「项目对话」显示项目里全部对话数量（与左侧列表一致，含各成员的对话）。
   const conversationCount = sessions.length
-  // 「继续最近一次对话」跳到「我的」最近一次对话，而不是项目里别人的最近对话。
   const myLatestSession = [...sessions]
     .filter((s) => s.owner_user_id === currentUserId)
     .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0]

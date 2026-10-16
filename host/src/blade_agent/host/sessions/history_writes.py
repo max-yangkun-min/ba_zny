@@ -8,7 +8,6 @@ from contextvars import ContextVar
 from typing import Any
 from pathlib import Path
 
-# Server injects transport; host never imports the server or its HTTP client.
 HistoryWrite = Callable[[str, str, dict[str, Any]], dict[str, Any]]
 
 

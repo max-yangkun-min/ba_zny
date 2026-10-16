@@ -1,9 +1,8 @@
-/** This application's business API; BA requests always use BladeClient. */
 type RecordData = Record<string, any>;
 const KEY = 'trade-advisor:login';
 const listeners = new Set<() => void>();
 let stored: {token: string; record: RecordData} | null = null;
-try { stored = JSON.parse(sessionStorage.getItem(KEY) || 'null'); } catch { /* Login remains available. */ }
+try { stored = JSON.parse(sessionStorage.getItem(KEY) || 'null'); } catch {   }
 const authStore = {
   get token() { return stored?.token || ''; },
   get record() { return stored?.record || null; },
@@ -22,7 +21,6 @@ async function send(path: string, options: {method?: string; body?: unknown;sign
   if (!response.ok) throw new Error(result.error || '请求失败');
   return result;
 }
-// Store strategy Markdown directly in SQLite; no file-storage service is needed.
 function bodyOf(body: RecordData) {
   const {file: _file, passwordConfirm: _confirm, ...data} = body;
   return data;

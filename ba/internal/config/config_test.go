@@ -198,8 +198,6 @@ func TestLoadResolvesFrontendDist(t *testing.T) {
 		t.Fatalf("default frontend dist=%q, want %q", cfg.FrontendDist, want)
 	}
 
-	// A relative override resolves against the repository root, matching how the
-	// workspace and skill paths are handled.
 	t.Setenv("FRONTEND_DIST_DIR", "custom/dist")
 	cfg, err = Load()
 	if err != nil {
@@ -209,7 +207,6 @@ func TestLoadResolvesFrontendDist(t *testing.T) {
 		t.Fatalf("relative frontend dist=%q, want %q", cfg.FrontendDist, want)
 	}
 
-	// An absolute override is taken as written, so the image value survives.
 	t.Setenv("FRONTEND_DIST_DIR", "/app/web/apps/web/dist")
 	cfg, err = Load()
 	if err != nil {
@@ -219,7 +216,6 @@ func TestLoadResolvesFrontendDist(t *testing.T) {
 		t.Fatalf("absolute frontend dist=%q", cfg.FrontendDist)
 	}
 
-	// Blank means unset; a stray empty variable must not resolve to the repo root.
 	t.Setenv("FRONTEND_DIST_DIR", "   ")
 	cfg, err = Load()
 	if err != nil {

@@ -182,24 +182,13 @@ class Unavailable:
 ContextResult: TypeAlias = Present | Absent | Unavailable
 ContextAction: TypeAlias = Literal["published", "retained", "removed"]
 
-# Registration vocabulary. The registry validates against these tuples, so a
-# misspelled value is rejected instead of silently falling back to the default.
 UpdateFormat: TypeAlias = Literal["snapshot", "diff"]
 UPDATE_FORMATS: tuple[UpdateFormat, ...] = ("snapshot", "diff")
 
-# How often one source may be injected again:
-#   refresh - re-project whenever this run's complete state differs from the
-#             state the model can still see.
-#   once    - publish the first successful state per source identity and stay
-#             quiet until that entry leaves the visible history or the source is
-#             explicitly removed.
 InjectionPolicy: TypeAlias = Literal["refresh", "once"]
 INJECTION_POLICIES: tuple[InjectionPolicy, ...] = ("refresh", "once")
 UnavailableRetention: TypeAlias = Literal["baseline", "visible"]
 
-# Machine-readable reason kept in history metadata and traces for every
-# projection decision. Published reasons explain why the model is being handed
-# the source again; the rest explain why nothing new was written.
 ContextUpdateReason: TypeAlias = Literal[
     "initial",
     "changed",

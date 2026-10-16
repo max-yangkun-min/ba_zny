@@ -95,8 +95,6 @@ def register_chat_room_socket_handlers(
             return {"ok": False, "room_id": payload.room_id}
         room = chat_room_socket_room(payload.room_id)
         await sio.enter_room(sid, room)
-        # 订阅时回执当前 latest_seq：客户端据此决定要不要补拉订阅之前漏掉的部分，
-        # 和智能体成员用的是同一条兜底路径。
         return {
             "ok": True,
             "room_id": payload.room_id,

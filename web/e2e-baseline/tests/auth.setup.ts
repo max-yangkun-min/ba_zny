@@ -22,7 +22,6 @@ import {
  * preview 通过 vite proxy 把 /api 转发到同一个后端，cookie 原样带过去即可生效。
  * cookie 不区分端口，所以只需改域名。
  */
-/** 用账号密码走一遍真实登录，把 cookie 改挂到被测前端的域名下，存成 storageState。 */
 async function loginAndSave(browser: Browser, user: string, pass: string, statePath: string) {
   await mkdir(dirname(statePath), { recursive: true })
   const context = await browser.newContext()
@@ -40,7 +39,6 @@ async function loginAndSave(browser: Browser, user: string, pass: string, stateP
     await passwordInput.fill(pass)
     await passwordInput.press("Enter")
     const rejected = page.getByText("登录信息未加密")
-    // 两个等待谁先到都行，输的那个超时后被吞掉，不留未处理的拒绝
     await Promise.race([
       page.waitForURL((url) => url.origin === loginOrigin, { timeout: 30_000 }).catch(() => undefined),
       rejected.waitFor({ timeout: 30_000 }).catch(() => undefined),
@@ -58,7 +56,6 @@ async function loginAndSave(browser: Browser, user: string, pass: string, stateP
   const cookies = (await context.cookies(loginUrl)).map((cookie) => ({
     ...cookie,
     domain: targetHost,
-    // 本地 preview 是 http，secure cookie 会被浏览器丢掉
     secure: new URL(baseUrl).protocol === "https:" ? cookie.secure : false,
   }))
   await writeFile(statePath, JSON.stringify({ cookies, origins: [] }, null, 2))
@@ -85,7 +82,6 @@ setup("登录并保存登录态", async ({ browser }) => {
   await expectLoggedIn(storageStatePath)
 })
 
-/** 录会话样本用的合成账号（S4 用它）。没配置时跳过，S4 会在写样本前明确失败。 */
 setup("登录合成账号", async ({ browser }) => {
   if (!sampleAccount || !samplePassword) {
     setup.skip(true, "没有配置 BASELINE_SAMPLE_ACCOUNT / BASELINE_SAMPLE_PASSWORD")

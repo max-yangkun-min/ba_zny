@@ -16,9 +16,6 @@ from blade_agent.server.routes import config
 @pytest.fixture(autouse=True)
 def configure_models_test_engine(monkeypatch: pytest.MonkeyPatch) -> None:
     config._clear_model_capability_overrides_for_tests()
-    # /models 结果有 30s 的进程级缓存。同 worker 里先跑的其他文件（如
-    # test_multimodal_policy 用同一个 http://model.test/v1）会把结果缓存住，
-    # 不清掉的话本文件对 httpx.get 的 monkeypatch 根本不会被调用。
     model_capabilities.clear_model_capabilities_cache()
     monkeypatch.setattr(
         config.deps,
@@ -164,7 +161,6 @@ def test_models_config_excludes_models_without_text_input(monkeypatch) -> None:
 
 
 def test_models_config_reads_openrouter_input_modalities(monkeypatch) -> None:
-    # 图片专用模型即使是服务默认，也不能成为文本聊天的默认模型。
     monkeypatch.setenv("MODEL_ID", "image-model")
     monkeypatch.setenv("BASE_URL", "http://model.test/v1")
 
@@ -686,10 +682,7 @@ def test_runtime_model_uses_explicit_dialect_for_thinking_levels() -> None:
     option = result.models[0]
 
     assert option.thinkingAvailable is True
-    # 「关」现在由 off_mode 提供（openai-reasoning 为 effort_none），不再靠
-    # 映射表里的 off 键；它排在档位之前。
     assert option.reasoningLevels == ["off", "xhigh", "max"]
-    # 未配置时选择距离 medium 最近的可用档位，避免 fallback 到不支持的 minimal。
     assert option.defaultReasoningLevel == "xhigh"
 
 
@@ -711,7 +704,6 @@ def test_explicit_reasoning_map_overrides_disabled_effort_capability() -> None:
     result = config._build_runtime_models_config(route_id, catalog, (profile,))
 
     assert result.models[0].thinkingAvailable is True
-    # openrouter 方言的关是 effort_none，因此「关」可选；强度档位仍只来自映射。
     assert result.models[0].reasoningLevels == ["off", "low", "max"]
 
 
@@ -739,7 +731,6 @@ def test_manual_reasoning_map_enables_levels_after_no_thinking_detection() -> No
 @pytest.mark.parametrize(
     ("level_map", "off_mode_setting", "expected"),
     [
-        # 「关」由 off_mode 提供，不再靠映射里的 off 键。
         (
             {
                 "minimal": None,
@@ -752,7 +743,6 @@ def test_manual_reasoning_map_enables_levels_after_no_thinking_detection() -> No
             "",
             ["off", "low", "high"],
         ),
-        # 服务端强制思考（off_mode=unsupported）时不得提供「关」。
         (
             {
                 "minimal": None,
@@ -809,9 +799,6 @@ def test_model_with_all_reasoning_levels_disabled_remains_available() -> None:
 
     assert len(result.models) == 1
     assert result.models[0].id == route_id
-    # 所有强度档位都不可用时不下发「关」：前端在没有默认档位时会回退到
-    # reasoningLevels[0]，那会把「关」变成隐式默认，让用户在不知情时
-    # 失去思考能力。选择器隐藏，与「无可用档位则不展示」的契约一致。
     assert result.models[0].reasoningLevels == []
     assert result.models[0].defaultReasoningLevel == ""
     assert result.default == route_id
@@ -864,7 +851,7 @@ async def test_models_route_hides_gateway_address_from_anonymous_callers(
     result = await config.get_models_config_route(cast(Request, object()))
 
     assert result.baseUrl == ""
-    assert result.models  # 模型列表照给，只藏地址
+    assert result.models
 
 
 @pytest.mark.usefixtures("offline_model_metadata")
@@ -875,9 +862,6 @@ def test_models_config_drops_query_secrets_from_base_url(monkeypatch, offline_mo
     metadata_requests = []
 
     def unavailable_catalog(request: httpx.Request) -> httpx.Response:
-        # Appending /models to this deliberately malformed service URL keeps
-        # the path at /v1. Declare that exact negative metadata response instead
-        # of asking DNS or weakening the public URL sanitization assertion.
         assert request.method == "GET"
         assert request.url.host == "models.example.com"
         assert request.url.path == "/v1"
@@ -941,7 +925,6 @@ def test_extra_provider_models_do_not_claim_the_platform_service_name() -> None:
     by_id = {option.id: option for option in result.models}
     assert by_id["provider-abc123::deepseek-v4-flash"].serviceModelId == ""
     assert by_id["blade/qwen/qwen3.7-plus"].serviceModelId == "blade/qwen/qwen3.7-plus"
-    # 平台默认模型来自额外 provider 时，直连场景退到第一个真能调的模型
     assert result.default == "provider-abc123::deepseek-v4-flash"
     assert result.defaultServiceModel == "blade/qwen/qwen3.7-plus"
 
@@ -1126,7 +1109,7 @@ def test_only_pat_callable_services_are_advertised_for_direct_calls(
 
     assert result.baseUrl == ""
     assert result.defaultServiceModel == ""
-    assert result.models  # 模型列表照给，能不能选走的是建会话那条路
+    assert result.models
     assert all(option.serviceModelId == "" for option in result.models)
 
 

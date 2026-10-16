@@ -33,8 +33,6 @@ func (d *Dispatcher) platformRun(ctx context.Context, domain, tool string, args 
 		return toolError(err.Error())
 	}
 	if domain == "project" {
-		// from-session has already persisted the workspace_change. Refresh the
-		// runtime selection without appending a second copy of that fact.
 		var project struct {
 			WorkspacePath string `json:"workspace_path"`
 		}
@@ -288,7 +286,6 @@ func (d *Dispatcher) platformUI(ctx context.Context, args map[string]any) loop.T
 				return toolError("HTML 必须是当前工作区文件")
 			}
 		} else {
-			// Inline output is bounded; file previews only validate the file identity.
 			data, err := d.execution.ReadWorkspaceFile(ctx, resolved, d.workspaceRoot(), 200*1024)
 			if err != nil {
 				return environmentError(err)

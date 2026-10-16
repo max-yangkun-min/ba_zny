@@ -8,7 +8,6 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 )
 
-// Existing fixtures keep their per-field overrides while exercising the bundled admission.
 func fixturePreparedRun(ctx context.Context, s fixturePreparation, lookup serverapi.Lookup) (serverapi.PreparedRun, error) {
 	var v serverapi.PreparedRun
 	var err error

@@ -57,11 +57,6 @@ ROOM_NAME_MAX_LENGTH = 64
 MENTIONS_MAX = 32
 
 
-# ---------------------------------------------------------------------------
-# Request models
-# ---------------------------------------------------------------------------
-
-
 class CreateRoomRequest(BaseModel):
     name: str = Field(min_length=1, max_length=ROOM_NAME_MAX_LENGTH)
 
@@ -106,16 +101,10 @@ class AddAgentMemberRequest(BaseModel):
 
     agent_ref: str = Field(min_length=1, max_length=128)
     # 在这个群里叫什么。留空就用它自己的名字。
-    #
     # 同一个智能体在不同协同空间里可以有不同昵称，而且昵称是**加入时的快照**——
     # 来源改名不影响已经发出去的消息署名。所以这是成员行上的字段，不是回头去改来源。
     nickname: str = Field(default="", max_length=40)
     delivery_mode: Literal["duty", "mention_only", "muted"] = "duty"
-
-
-# ---------------------------------------------------------------------------
-# Shared helpers
-# ---------------------------------------------------------------------------
 
 
 def _require_member(room_id: str, user_id: str) -> ChatRoomMember:
@@ -167,10 +156,7 @@ async def _member_payloads(members: list[ChatRoomMember]) -> list[dict[str, Any]
         view = member.public_view()
         owner_name = owners.get(member.user_id, member.user_id)
         view["owner_display_name"] = owner_name
-        # 原始名：智能体用加入时的来源快照；人用他账号上的当前名字——账号改了名，
-        # 成员栏里就该跟着变，而不是留着一个join 那天的旧值。
         view["source_name"] = member.source_name if member.is_agent else owner_name
-        # 它这会儿在不在干活。只是个状态，不暴露会话本身——协同空间只记录发言。
         view["working"] = is_working
         payloads.append(view)
     return payloads
@@ -182,7 +168,6 @@ async def _is_working(engine: Any, member: ChatRoomMember) -> bool:
     try:
         return (await engine.runner.state(member.session_id)).running
     except Exception:
-        # 状态取不到就当空闲：显示一个不会灭的指示灯比不显示更糟。
         log.warning("room member busy check failed: %s", member.id, exc_info=True)
         return False
 
@@ -211,11 +196,6 @@ def _messages_payload(room_id: str, messages: list[Any]) -> list[dict[str, Any]]
     return build_room_message_views(
         messages, members=store.list_members(room_id, include_removed=True)
     )
-
-
-# ---------------------------------------------------------------------------
-# Rooms
-# ---------------------------------------------------------------------------
 
 
 @router.get("")
@@ -303,11 +283,6 @@ def delete_room(
     return {"deleted": deleted}
 
 
-# ---------------------------------------------------------------------------
-# Members
-# ---------------------------------------------------------------------------
-
-
 @router.get("/{room_id}/members")
 async def list_members(
     room_id: str,
@@ -329,9 +304,6 @@ async def add_user_member(
 ) -> dict[str, Any]:
     user_id = auth_user.user_id
     await asyncio.to_thread(_require_member, room_id, user_id)
-    # 必须走 resolve_member_ids，和 agent_board 加成员同一个收口：它以当前 bo 花名册
-    # 为准，拒掉跨组织与不存在的人。前端 /assignable-users 的过滤是界面便利，不
-    # 是安全边界——直接发请求就能绕过，所以判定必须在服务端。
     resolved = await resolve_member_ids([payload.user_id], auth_user)
 
     def write_add_user_member():
@@ -369,10 +341,7 @@ def list_agent_candidates(
     候选范围在服务端定死，不靠前端过滤——把别人的智能体拉进群等于替别人花钱。
     """
     _require_member(room_id, user_id)
-    # 不过滤已经在房间里的：同一款智能体可以拉多个，起不同名字就行——两个"财务
-    # 顾问"分别盯不同的事，是正常用法。
     items: list[dict[str, Any]] = [
-        # 通用助手不是任何人建的，但人人可用——总该有个能问的。放最前面。
         {
             "agent_ref": GENERAL_BLADEAI_AGENT_ID,
             "name": GENERAL_BLADEAI_AGENT_NAME,
@@ -402,11 +371,9 @@ async def add_agent_member(
         user_id = auth.user_id
         _require_member(room_id, user_id)
         if payload.agent_ref == GENERAL_BLADEAI_AGENT_ID:
-            # 通用助手没有数据库记录，用一条等价的合成记录走完全相同的建会话路径。
             record = general_assistant_record(user_id)
         else:
             try:
-                # 按 (record_id, user_id) 取——不是自己的直接 KeyError，归属在这里就卡死了。
                 record = get_agent_biz_role_store().get(
                     payload.agent_ref, user_id=user_id
                 )
@@ -417,8 +384,6 @@ async def add_agent_member(
         display_name = (
             payload.nickname.strip() or record.name.strip() or payload.agent_ref
         )
-        # 先查名字再建会话。反过来的话，撞 409 时会留下一个谁也用不到的孤儿会话，
-        # 而且它还占着沙盒资源。
         if store.name_taken(room_id, display_name):
             raise HTTPException(
                 409, f"「{display_name}」这个名字已经有人用了，换一个再拉进来"
@@ -429,10 +394,6 @@ async def add_agent_member(
         load_add_agent_member
     )
 
-    # **不要在这里加 except Exception。** 建会话会抛 UserHomeUnavailableError 这类
-    # 带明确原因的异常，app.py 有对应的处理器把原文和正确的状态码返给调用方
-    # （例如"用户文件目录尚未就绪"→503）。裹一层笼统的 500 只会把可诊断的信息
-    # 吞掉，让人对着"建立运行现场失败"猜半天。
     session_id, _ = await create_agent_record_session(
         engine=get_engine(), record=record, user_id=user_id, bearer_token=auth.token
     )
@@ -444,11 +405,8 @@ async def add_agent_member(
                 kind="agent",
                 user_id=user_id,
                 agent_ref=payload.agent_ref,
-                # 展示名与头像是加入时的快照：来源改名后历史消息的署名不该跟着变。
                 display_name=display_name,
-                # 改了群内名之后还得认得出这本来是哪一个智能体。
                 source_name=record.name.strip() or payload.agent_ref,
-                # record.icon 是图标名不是图片地址，所以进 icon 而不是 avatar_url。
                 avatar_url="",
                 icon=(record.icon or "").strip(),
                 added_by=user_id,
@@ -457,8 +415,6 @@ async def add_agent_member(
             )
         )
     except ChatRoomMemberExists as exc:
-        # 上面查过重了，走到这里说明有并发的同一次加入；两次都建了会话，
-        # 但只有一个成员行——这是可接受的，不值得为它加分布式锁。
         raise HTTPException(409, "这个智能体已经在房间里了") from exc
     await _broadcast_members_changed(room_id)
     return (await _member_payloads([member]))[0]
@@ -485,8 +441,6 @@ async def remove_member(
     member_id: str,
     user_id: str = Depends(get_current_user_id),
 ) -> dict[str, Any]:
-    # 同步数据库操作丢线程：跟 send_message 同样的理由——这些调用会持 RLock 做
-    # 查询和 commit，直接跑会把事件循环上的 Socket.IO 一起堵住。
     target, room = await asyncio.to_thread(
         _load_removal_target, room_id, member_id, user_id
     )
@@ -494,8 +448,6 @@ async def remove_member(
         raise HTTPException(404, "Member not found")
     if not _can_manage_member(target, room, user_id):
         raise HTTPException(403, "只有本人或创建者可以移除该成员")
-    # 创建者走了这个协同空间就没人能删了（删除是创建者独有的），所以他的成员行
-    # 不能被移除——包括他自己。要清理就直接删掉整个协同空间。
     if target.kind == "user" and target.user_id == room.created_by:
         raise HTTPException(403, "创建者不能退出自己的协同空间，可以直接删除它")
     removed = await asyncio.to_thread(get_chat_room_store().remove_member, member_id)
@@ -506,16 +458,9 @@ async def remove_member(
             try:
                 await evict_user_from_room(room_id, target.user_id)
             except Exception as exc:
-                # Go checks committed membership at join and room delivery, so
-                # an unavailable eviction receipt cannot retain data access.
                 raise HTTPException(503, "成员已移除，连接正在恢复，请稍后刷新。") from exc
         await _broadcast_members_changed(room_id)
     return {"removed": removed}
-
-
-# ---------------------------------------------------------------------------
-# Messages
-# ---------------------------------------------------------------------------
 
 
 @router.get("/{room_id}/messages")
@@ -616,14 +561,6 @@ async def _broadcast_message(room_id: str, view: dict[str, Any]) -> None:
         log.warning("broadcast room message failed: room=%s", room_id, exc_info=True)
 
 
-# ---------------------------------------------------------------------------
-# 群文件
-#
-# 文件归群，不归任何人的工作区。智能体要用是 `blade room files get` 拉进自己的
-# 工作区处理、再 put 回来——房间共享存储**不挂载**进任何沙盒。
-# ---------------------------------------------------------------------------
-
-
 @router.get("/{room_id}/files")
 def list_room_files(
     room_id: str,
@@ -677,9 +614,6 @@ async def upload_room_file(
 def download_room_file(
     room_id: str,
     name: str,
-    # 下载是大屏和预览器自己发起的子资源请求（<img src> / <video src> / <a download>），
-    # 加不上 Authorization 头，只靠 \`getAuthedUrl()\` 拼在 query 上的 token。
-    # 用普通依赖会忽略那个 token，退回 cookie 身份——bearer 部署下就 403/404。
     user_id: str = Depends(get_current_user_id_with_query_token),
 ) -> FileResponse:
     _require_member(room_id, user_id)
@@ -721,20 +655,11 @@ async def delete_room_file(
     return {"deleted": deleted}
 
 
-# ---------------------------------------------------------------------------
-# 共享大屏
-#
-# 抢是抢得动的——直接覆盖，不等当前演示者同意。但**每次换手都在消息流里落一条
-# 通知**：谁抢的、放了什么，群里看得见、可回溯。这就是"打招呼"。
-# ---------------------------------------------------------------------------
-
-
 async def set_room_stage(
     room_id: str, member: ChatRoomMember, file_name: str
 ) -> dict[str, Any]:
     store = get_chat_room_store()
     if file_name:
-        # 放一个不存在的文件上屏，大屏会一直指着空的，比什么都不显示更困惑。
         try:
             get_chat_room_file_store().path_of(room_id, file_name)
         except ChatRoomFileError as exc:

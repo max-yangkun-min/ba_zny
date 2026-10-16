@@ -90,8 +90,6 @@ async def create_topic_task(
     body: TopicTaskCreate,
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
-    # A disconnected browser must not cancel a task between persistence and
-    # submission. The server owns this bounded admission operation.
     pending = asyncio.create_task(_create_topic_task(group_id, body, auth))
     pending.add_done_callback(
         lambda done: done.exception() if not done.cancelled() else None

@@ -3,7 +3,6 @@
 // 这里的名字不进 public-api.md、README 不写，版本之间不做任何兼容保证。
 export * from "./index"
 
-// ============================== 客户端 ==============================
 export { isEntryGoneError } from "./resources/sessions"
 export { PollingBackoff } from "./polling-backoff"
 export {
@@ -17,7 +16,6 @@ export type {
   PlatformServiceName,
 } from "./platform-endpoints"
 
-// ============================== 实时会话 ==============================
 export { SessionHub } from "./session/hub"
 export type { SessionConnectOptions, SessionHubEvents, SessionHubOptions } from "./session/hub"
 export { sessionStatusFromChatEnd } from "./session/agent-session"
@@ -44,8 +42,6 @@ export {
   reconcileOptimisticUserTurns,
   toReplaySnapshot,
 } from "./session/state"
-// 会话消息队列（issue #2529）：快照合并规则与文案由这一个模块定义，
-// SDK 状态机、agent-react 与内置 Web 共用同一份判定。
 export {
   EMPTY_SESSION_QUEUE,
   canCancelQueuedMessage,
@@ -61,11 +57,9 @@ export type { QueueAck } from "./session/queue"
 export { prependOlder, replaceWindow } from "./session/history-page"
 export type { LiveRevisionState } from "./session/history-page"
 
-// ============================== 页面协作（iframe 父页面桥接） ==============================
 export type { CommandEnvelope, InboundAction, InboundEnvelope } from "./commands/protocol"
 export { isCommandEnvelope, isInboundEnvelope } from "./commands/protocol"
 
-// ============================== 资源 ==============================
 export {
   computerDaemonVersion,
   computerOS,
@@ -111,7 +105,6 @@ export type {
   ShareLinkResult,
 } from "./resources/sessions"
 
-// ============================== 协议类型 ==============================
 export type {
   ArchivedFileInfo,
   ArchivedToolCallInfo,
@@ -165,8 +158,6 @@ export type {
   TurnProjection,
 } from "./schemas/projection"
 export { latestPostChatFollowup } from "./schemas/projection-utils"
-// MCP App 卡片（tool_ui）共享判定：SDK UI 与 apps/web 用同一份实例、可见性、
-// 身份和终态规则；样式与侧栏状态容器各自实现。
 export {
   buildToolUiCardKey,
   collectInlineToolUiCards,
@@ -201,7 +192,6 @@ export { Task, TaskStatus } from "./schemas/task"
 export type { BackgroundTask, BackgroundTaskStopResult } from "./schemas/background"
 export type * from "./types/sdk-profile"
 
-// ============================== 低层通道 ==============================
 export {
   acceptedPostChatFollowupCompletesLatestRun,
   acknowledgeTurnEvents,

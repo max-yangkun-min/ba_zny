@@ -79,7 +79,6 @@ export function FileReadRenderer({ toolCall }: ToolRendererProps) {
   const displayName = filePath ? formatToolFileName(filePath) : fileName
   const description = getStringValue(args, "description")
 
-  // 提取文本和图片
   const resultText = getResultText(toolCall.result)
   const images = getResultImages(toolCall.result)
   const imageUrls = images.map((image) => image.url)

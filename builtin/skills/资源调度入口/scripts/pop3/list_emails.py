@@ -6,7 +6,6 @@ import email
 import email.header
 import json
 import poplib
-import sys
 
 
 def connect(config):
@@ -48,12 +47,10 @@ def main():
     pop = connect(config)
     try:
         count, _ = pop.stat()
-        # List from most recent, going backwards
         start = max(1, count - args.limit + 1)
 
         emails = []
         for i in range(count, start - 1, -1):
-            # Fetch only headers (top 0 lines of body)
             resp, header_lines, _ = pop.top(i, 0)
             raw = b"\r\n".join(header_lines)
             msg = email.message_from_bytes(raw)

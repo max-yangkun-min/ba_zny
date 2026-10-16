@@ -13,8 +13,6 @@ import (
 	"github.com/blade-hq/blade-agent/daemonrpc"
 )
 
-// This owner exists only on the sandbox TCP channel. Desktop/Unix RPC gains
-// no plugin behavior. Closing the connection kills every owned process group.
 type mcpStdioOwner struct {
 	mu        sync.Mutex
 	processes map[string]*stdioProcess
@@ -81,7 +79,6 @@ func (o *mcpStdioOwner) handle(method string, raw json.RawMessage, emit func([]b
 			input.Close()
 			return errorResponse(err)
 		}
-		// Plugin stderr never enters protocol/model output or platform logs.
 		command.Stderr = io.Discard
 		o.mu.Lock()
 		if o.closed || o.processes[params.ID] != nil {
@@ -102,7 +99,7 @@ func (o *mcpStdioOwner) handle(method string, raw json.RawMessage, emit func([]b
 		}
 		o.processes[params.ID] = process
 		o.mu.Unlock()
-		emit(nil) // Ready acknowledgement before the first protocol write.
+		emit(nil)
 		if err := resumeCommandProcess(command); err != nil {
 			_ = signalCommandProcessGroup(command, process.group, true)
 		}

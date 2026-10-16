@@ -1,4 +1,3 @@
-// Package apprpc routes application tool calls over outbound WebSockets.
 package apprpc
 
 import (
@@ -76,8 +75,6 @@ func (g *Gateway) Call(ctx context.Context, user, provider, capability, method s
 	if user == "" || !ValidProvider(provider) || capability == "" {
 		return ErrOffline
 	}
-	// Callers own their budget. Only unbounded contexts use the existing
-	// plugin-tool default; a transport must not shorten an explicit deadline.
 	if _, bounded := ctx.Deadline(); !bounded {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 25*time.Second)
@@ -179,13 +176,10 @@ var renew = redis.NewScript(`if redis.call('GET',KEYS[1])==ARGV[1] then return r
 var release = redis.NewScript(`if redis.call('GET',KEYS[1])==ARGV[1] then return redis.call('DEL',KEYS[1]) else return 0 end`)
 
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// Providers authenticate explicitly; ambient browser cookies never grant tool ownership.
 	if r.Header.Get("Origin") != "" {
 		http.Error(w, "应用连接仅供后端使用", 403)
 		return
 	}
-	// Native WebSocket clients send credentials in the handshake protocol header.
-	// Only the fixed protocol is negotiated; the credential is never echoed.
 	var token string
 	for _, protocol := range websocket.Subprotocols(r) {
 		if strings.HasPrefix(protocol, "blade-bearer.") && len(protocol) <= 16384 {
@@ -285,7 +279,6 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}()
-	// Install cancellation before starting execution, so a subsequent notice cannot race it.
 	cancels := map[string]context.CancelFunc{}
 	var relayMu sync.Mutex
 	slots := make(chan struct{}, 32)

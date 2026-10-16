@@ -31,7 +31,6 @@ var apiPaths = map[string][]string{
 }
 
 func AllowedAPI(method, path string) bool {
-	// No encoded delimiters, dot segments, queries or external addresses.
 	if !strings.HasPrefix(path, "/api/") || strings.ContainsAny(path, "%?#\\") {
 		return false
 	}

@@ -61,9 +61,6 @@ func firstPinned(pins []*PinnedRoot) *PinnedRoot {
 	return pins[0]
 }
 
-// mapWindowsMutationError converts native status/DOS errors to stable package
-// sentinels. In particular, callers can retry ErrExist without treating a
-// reparse-point rejection as a missing file.
 func mapWindowsMutationError(err error) error {
 	if err == nil {
 		return nil
@@ -112,9 +109,6 @@ func validWindowsMutationComponent(name string) bool {
 	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\\\x00")
 }
 
-// mutationRelativeParts computes components only. It never resolves or
-// touches the filesystem; the handle walk below performs the authoritative
-// lookup and mutation.
 func mutationRelativeParts(root, path string, pin *PinnedRoot) ([]string, error) {
 	rootAbs, err := filepath.Abs(root)
 	if err != nil {
@@ -167,9 +161,6 @@ func windowsMutationPathOptions(root, path string, _ bool, _ bool, allowRoot boo
 	return filepath.Clean(abs), nil
 }
 
-// Reopening pin.path here would recreate the junction race. The only check
-// needed by mutation code is that the already-open root is not itself a
-// reparse point.
 func verifyWindowsMutationRoot(pin *PinnedRoot) error {
 	if pin == nil || pin.file == nil {
 		return nil
@@ -177,9 +168,6 @@ func verifyWindowsMutationRoot(pin *PinnedRoot) error {
 	return rejectWindowsReparse(pin.file)
 }
 
-// ntOpenRelative opens one child with RootDirectory set to a directory handle.
-// Ordinary operations set OBJ_DONT_REPARSE. Deletion may open the final
-// reparse point itself, but it still never traverses a pathname ancestor.
 func ntOpenRelative(parent *os.File, name string, access, disposition, options uint32, allowFinalReparse bool) (*os.File, error) {
 	if parent == nil || !validWindowsMutationComponent(name) {
 		return nil, ErrOutsideRoot
@@ -197,9 +185,6 @@ func ntOpenRelative(parent *os.File, name string, access, disposition, options u
 		// flags different (and filesystem-dependent) meanings.
 		options |= windows.FILE_OPEN_REPARSE_POINT
 	} else {
-		// For every read/create/rename path, reject a reparse point before it
-		// can be returned as a usable handle.  RootDirectory already pins the
-		// parent, so this also covers the final component without following it.
 		attributes |= windows.OBJ_DONT_REPARSE
 	}
 	oa := &windows.OBJECT_ATTRIBUTES{
@@ -292,8 +277,6 @@ func openWindowsRootWithAccess(root string, access uint32, pins ...*PinnedRoot) 
 	}
 	defer cleanup()
 	if pin == nil || pin.file == nil {
-		// Reopening a missing root by pathname would reintroduce the exact race
-		// this backend prevents. Session setup must provision roots first.
 		return nil, fs.ErrNotExist
 	}
 	if err := verifyWindowsMutationRoot(pin); err != nil {
@@ -489,9 +472,6 @@ func isWindowsReparseHandle(file *os.File) (bool, error) {
 	return info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0, nil
 }
 
-// deleteWindowsHandle recursively deletes the object represented by file.
-// It never consults the object's old pathname, so rollback cannot delete a
-// replacement that won that pathname race.
 func deleteWindowsHandle(file *os.File) error {
 	reparse, err := isWindowsReparseHandle(file)
 	if err != nil {
@@ -548,10 +528,6 @@ func openAndDeleteWindowsChild(parent *os.File, name string) error {
 	return closeErr
 }
 
-// discardWindowsHandle removes an object that this operation owns (typically
-// a private staging or backup entry) and then closes its handle.  Cleanup is
-// deliberately identity-based: callers must pass the handle they created or
-// moved, never reconstruct a pathname that another writer may have reused.
 func discardWindowsHandle(file *os.File) {
 	if file == nil {
 		return
@@ -560,10 +536,6 @@ func discardWindowsHandle(file *os.File) {
 	_ = file.Close()
 }
 
-// secureWriteFileMode stages bytes under a private name and publishes the
-// completed handle with a relative rename. Readers therefore never observe a
-// partially streamed upload, and a junction replacement cannot redirect the
-// write between validation and publication.
 func secureWriteFileMode(root, path string, content io.Reader, replace bool, pins ...*PinnedRoot) error {
 	parent, name, err := openMutationParent(root, path, true, pins...)
 	if err != nil {
@@ -669,9 +641,6 @@ func secureRename(root, path, newName string, pins ...*PinnedRoot) error {
 	return renameMutationHandle(source, parent, newName, false)
 }
 
-// stageWindowsEntry copies one selected source object into an unused child
-// name and returns its open handle. Any failure deletes the object through the
-// handle, never by its mutable pathname.
 func stageWindowsEntry(source *os.File, destination *os.File, name string, share bool) (*os.File, error) {
 	if source == nil || destination == nil || !validWindowsMutationComponent(name) {
 		return nil, ErrOutsideRoot
@@ -749,9 +718,6 @@ func stageWindowsDirectory(source, destination *os.File, name string, share bool
 		}
 		child, _, openErr := openReadEntry(source, childName, false)
 		if share && (errors.Is(openErr, ErrSymlink) || errors.Is(openErr, ErrUnsupported)) {
-			// Reparse points and other unsupported entries are intentionally
-			// omitted from a share.  Opening with OBJ_DONT_REPARSE makes this
-			// decision before any target can be followed.
 			continue
 		}
 		if errors.Is(openErr, fs.ErrNotExist) {
@@ -770,10 +736,6 @@ func stageWindowsDirectory(source, destination *os.File, name string, share bool
 		}
 		_ = childStage.Close()
 	}
-	// The Python workspace tree helpers create destination directories with
-	// their normal writable mode and copy metadata only for regular files.
-	// Keep that behavior here; applying the source directory's read-only bit
-	// would make a copied tree unexpectedly immutable.
 	keep = true
 	return staged, nil
 }
@@ -842,12 +804,6 @@ func secureCopy(root, path string, pins ...*PinnedRoot) (string, error) {
 	}
 	defer parent.Close()
 
-	// Materialize the source exactly once.  Apart from avoiding repeated I/O
-	// when the usual _copy name is occupied, this is required for directories:
-	// Readdirnames advances the source handle and a second recursive copy would
-	// otherwise see EOF and publish an empty tree.  A no-replace rename can try
-	// as many candidate names as necessary while the staged handle remains
-	// private and complete.
 	var stage *os.File
 	for attempt := 0; attempt < 128; attempt++ {
 		stageName := windowsMutationTempName("blade-copy")
@@ -937,9 +893,6 @@ func secureShare(sourceRoot, sourcePath, destinationRoot, destinationDir, target
 	return filepath.Join(destinationDir, targetName), nil
 }
 
-// publishWindowsStage commits a complete staged object under targetName.
-// Existing targets are moved to a private backup by their own handle first;
-// cleanup/rollback therefore remains identity-based even if names race.
 func publishWindowsStage(parent *os.File, stage *os.File, targetName string) error {
 	for attempt := 0; attempt < 128; attempt++ {
 		if err := renameMutationHandle(stage, parent, targetName, false); err == nil {
@@ -970,22 +923,11 @@ func publishWindowsStage(parent *os.File, stage *os.File, targetName string) err
 			return err
 		}
 		if err := renameMutationHandle(stage, parent, targetName, false); err != nil {
-			// Restore only by the old object handle. If another creator occupied
-			// targetName, rename-no-replace leaves that creator untouched.
 			restoreErr := renameMutationHandle(old, parent, targetName, false)
 			if restoreErr != nil {
 				if errors.Is(restoreErr, os.ErrExist) {
-					// A concurrent publisher owns targetName now. The old share
-					// is no longer the visible value, so it is safe to discard
-					// this operation's private backup by handle. Never remove
-					// targetName: it belongs to the concurrent publisher.
 					discardWindowsHandle(old)
 				} else {
-					// The old object is still the one moved to backupName. Keep
-					// that backup rather than deleting the only surviving copy
-					// after a transient restore failure (for example, sharing
-					// violation or a full volume). Closing the handle leaves the
-					// hidden backup recoverable and does not risk another name.
 					_ = old.Close()
 					return fmt.Errorf("%w (previous share restore failed: %v)", err, restoreErr)
 				}

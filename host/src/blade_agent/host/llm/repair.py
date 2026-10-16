@@ -20,7 +20,6 @@ from .compat import DEFAULT_COMPAT, OpenAICompat
 
 logger = logging.getLogger(__name__)
 
-# 工具调用被中断时补给模型的占位结果。文本对模型可读，便于它自行决定重试。
 SYNTHETIC_TOOL_RESULT = (
     "工具没有返回结果（上一轮被中断、取消或未获批准）。"
     "如果这一步仍然必要，请重新调用；否则请继续当前任务。"
@@ -121,7 +120,6 @@ def repair_messages(
     empty_stage = "input" if not messages else "first_repair" if not repaired else None
 
     if validate_invariants(repaired, compat):
-        # 不该走到这里。宁可丢一轮，也要保证下一轮发得出去。
         truncated, truncate_repairs = _truncate_to_safe_boundary(repaired)
         repairs.extend(truncate_repairs)
         repaired = _repair_once(truncated, compat, repairs)
@@ -201,9 +199,6 @@ def _normalize_tool_calls(
             index += 1
             continue
 
-        # 原始 id → 本轮内按出现顺序的最终 id 队列。改名只作用于紧随本轮的
-        # 工具结果：结果与调用的配对本就以相邻为准（_match_tool_results），
-        # 跨轮的全局映射会把后一轮的真实结果错改成前一轮被中断调用的 id。
         renames: dict[str, deque[str]] = {}
         calls: list[dict[str, Any]] = []
         source_entry_ids = _source_entry_ids(message)
@@ -294,7 +289,6 @@ def _repair_arguments(
     try:
         json.loads(arguments)
     except json.JSONDecodeError as exc:
-        # 半截 JSON 常见于流被中断。保留原文让模型能自行判断该重试什么。
         payload["arguments"] = json.dumps(
             {
                 "error": (
@@ -343,7 +337,6 @@ def _match_tool_results(
         role = message.get("role")
 
         if role == "tool":
-            # 前面没有发起调用的 assistant：无法凭空造出来，只能丢弃。
             repairs.append(
                 Repair(
                     "orphan_tool_result_dropped",

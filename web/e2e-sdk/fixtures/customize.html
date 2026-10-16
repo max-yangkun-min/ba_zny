@@ -7,7 +7,7 @@
     body { margin: 0; font-family: sans-serif; }
     blade-chat { display: block; height: 480px; border: 1px solid #ccc; }
 
-    /* 第 4 层定制：::part() 从 Shadow DOM 外面选。part 名与语义锚点同名去前缀。 */
+
     blade-chat::part(assistant-text) { font-size: 30px; }
     blade-chat::part(input-toolbar) { gap: 20px; }
   </style>
@@ -21,7 +21,6 @@
     window.addChat = () => {
       const el = document.createElement("blade-chat")
       el.setAttribute("base-url", backend)
-      // 内嵌 <style>：会被注入 Shadow DOM 尾部，用 .blade-chat-* 锚点写普通 CSS。
       const style = document.createElement("style")
       style.textContent = `
         .blade-chat-assistant-text { color: rgb(0, 128, 0); }

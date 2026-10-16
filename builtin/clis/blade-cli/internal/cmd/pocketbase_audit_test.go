@@ -15,7 +15,6 @@ import (
 
 func rule(s string) pbclient.Rule { return &s }
 
-// ownerScoped is a well-formed personal-data business collection (should be clean).
 func ownerScoped(name string) pbclient.Collection {
 	return pbclient.Collection{
 		Name:       name,
@@ -77,7 +76,6 @@ func TestRenderPbAuditExplainsStaticGateBoundary(t *testing.T) {
 }
 
 func TestAudit_NullRulesAreLockedAndSafe(t *testing.T) {
-	// nil rules = locked (superuser only). Safe deny, must NOT be flagged.
 	c := pbclient.Collection{Name: "secret", Type: "base"}
 	r := auditCollections([]pbclient.Collection{c}, nil)
 	if r.Blocked || len(r.Findings) != 0 {
@@ -87,7 +85,7 @@ func TestAudit_NullRulesAreLockedAndSafe(t *testing.T) {
 
 func TestAudit_PublicReadIsBlocked(t *testing.T) {
 	c := ownerScoped("notes")
-	c.ListRule = rule("") // public read
+	c.ListRule = rule("")
 	r := auditCollections([]pbclient.Collection{c}, nil)
 	if !r.Blocked || !hasFinding(r, "notes", "block") {
 		t.Fatalf("public read should block, got %+v", r)
@@ -96,7 +94,7 @@ func TestAudit_PublicReadIsBlocked(t *testing.T) {
 
 func TestAudit_PublicWriteIsBlocked(t *testing.T) {
 	c := ownerScoped("notes")
-	c.CreateRule = rule("") // public write
+	c.CreateRule = rule("")
 	r := auditCollections([]pbclient.Collection{c}, nil)
 	if !r.Blocked {
 		t.Fatalf("public write should block, got %+v", r)
@@ -133,14 +131,13 @@ func TestAudit_PublicSubmitIntentAllowsCreateButNotRead(t *testing.T) {
 	c := pbclient.Collection{
 		Name:       "feedback",
 		Type:       "base",
-		CreateRule: rule(""), // anonymous create — allowed only with --public
-		ListRule:   rule(""), // but public read must still block
+		CreateRule: rule(""),
+		ListRule:   rule(""),
 	}
 	r := auditCollections([]pbclient.Collection{c}, []string{"feedback"})
 	if !r.Blocked {
 		t.Fatalf("public read must still block even for public-submit form, got %+v", r)
 	}
-	// the create finding should be a warn (allowed), not a block
 	for _, f := range r.Findings {
 		if f.Rule == "create" && f.Severity == "block" {
 			t.Fatalf("declared public-submit create should be warn, not block: %+v", f)
@@ -152,8 +149,7 @@ func TestAudit_PublicSubmitCleanWhenReadLocked(t *testing.T) {
 	c := pbclient.Collection{
 		Name:       "feedback",
 		Type:       "base",
-		CreateRule: rule(""), // anonymous create, declared
-		// list/view/update/delete nil = locked (safe)
+		CreateRule: rule(""),
 	}
 	r := auditCollections([]pbclient.Collection{c}, []string{"feedback"})
 	if r.Blocked {
@@ -163,7 +159,7 @@ func TestAudit_PublicSubmitCleanWhenReadLocked(t *testing.T) {
 
 func TestAudit_AnyAuthReadIsBlocked(t *testing.T) {
 	c := ownerScoped("notes")
-	c.ListRule = rule(`@request.auth.id != ""`) // any logged-in user, no owner scope
+	c.ListRule = rule(`@request.auth.id != ""`)
 	r := auditCollections([]pbclient.Collection{c}, nil)
 	if !r.Blocked || !hasFinding(r, "notes", "block") {
 		t.Fatalf("any-auth read should block, got %+v", r)
@@ -174,7 +170,7 @@ func TestAudit_AuthPublicRegistrationBlocked(t *testing.T) {
 	c := pbclient.Collection{
 		Name:       "appusers",
 		Type:       "auth",
-		CreateRule: rule(""), // public registration
+		CreateRule: rule(""),
 	}
 	r := auditCollections([]pbclient.Collection{c}, nil)
 	if !r.Blocked {
@@ -186,8 +182,8 @@ func TestAudit_AuthBroadManageRuleBlocked(t *testing.T) {
 	c := pbclient.Collection{
 		Name:       "appusers",
 		Type:       "auth",
-		CreateRule: rule(`@request.auth.is_app_admin = true`), // admin-only create (ok)
-		ManageRule: rule(`@request.auth.id != ""`),            // any user can manage accounts (bad)
+		CreateRule: rule(`@request.auth.is_app_admin = true`),
+		ManageRule: rule(`@request.auth.id != ""`),
 	}
 	r := auditCollections([]pbclient.Collection{c}, nil)
 	if !r.Blocked || !hasFinding(r, "appusers", "block") {
@@ -196,7 +192,6 @@ func TestAudit_AuthBroadManageRuleBlocked(t *testing.T) {
 }
 
 func TestAudit_SystemCollectionsSkipped(t *testing.T) {
-	// system 表(如 _superusers)整体跳过；view 表的读规则仍要查(见 TestAudit_ViewPublicReadBlocked)
 	cols := []pbclient.Collection{
 		{Name: "_superusers", Type: "auth", System: true, CreateRule: rule("")},
 	}
@@ -387,7 +382,6 @@ func TestPocketBasePublicFlagAttestsRateLimiting(t *testing.T) {
 }
 
 func TestAudit_AuthAnyAuthReadBlocked(t *testing.T) {
-	// 账号表"任何登录用户可读"→ 泄露他人账号,应 block(修 Codex P1)
 	c := pbclient.Collection{Name: "appusers", Type: "auth", ListRule: rule(`@request.auth.id != ""`)}
 	r := auditCollections([]pbclient.Collection{c}, nil)
 	if !r.Blocked || !hasFinding(r, "appusers", "block") {
@@ -396,7 +390,6 @@ func TestAudit_AuthAnyAuthReadBlocked(t *testing.T) {
 }
 
 func TestAudit_SensitiveFieldAnyAuthReadBlocked(t *testing.T) {
-	// 带 api_key 的业务表 + 宽读规则 → 泄露密钥,应 block(修 Codex P1)
 	c := pbclient.Collection{Name: "keys", Type: "base",
 		Fields:   []pbclient.Field{{Name: "api_key", Type: "text"}, {Name: "owner", Type: "text"}},
 		ListRule: rule(`@request.auth.id != ""`)}
@@ -407,7 +400,6 @@ func TestAudit_SensitiveFieldAnyAuthReadBlocked(t *testing.T) {
 }
 
 func TestAudit_PlainAnyAuthReadBlocked(t *testing.T) {
-	// 普通业务表 + 宽读同样会跨用户泄露，必须 block。
 	c := pbclient.Collection{Name: "posts", Type: "base",
 		Fields:   []pbclient.Field{{Name: "title", Type: "text"}},
 		ListRule: rule(`@request.auth.id != ""`)}
@@ -418,7 +410,6 @@ func TestAudit_PlainAnyAuthReadBlocked(t *testing.T) {
 }
 
 func TestAudit_ViewPublicReadBlocked(t *testing.T) {
-	// view 表也有读规则:公开可读的 view 应被拦(修 Codex:view 不能整体跳过)
 	c := pbclient.Collection{Name: "report", Type: "view", ListRule: rule("")}
 	r := auditCollections([]pbclient.Collection{c}, nil)
 	if !r.Blocked {
@@ -427,7 +418,6 @@ func TestAudit_ViewPublicReadBlocked(t *testing.T) {
 }
 
 func TestAudit_UnprotectedFileOnPrivateBlocked(t *testing.T) {
-	// 私有(owner 限定)记录却有未保护文件字段 → 文件可被 URL 直接下载,应 block
 	c := pbclient.Collection{Name: "orders", Type: "base",
 		Fields:   []pbclient.Field{{Name: "receipt", Type: "file", Protected: false}},
 		ListRule: rule(`owner = @request.auth.id`), ViewRule: rule(`owner = @request.auth.id`)}
@@ -451,7 +441,6 @@ func TestAudit_ProtectedFileClean(t *testing.T) {
 }
 
 func TestAudit_AuthPublicRegistrationNotBypassedByPublicFlag(t *testing.T) {
-	// 对 auth 表传 --public 不该放行公开注册(--public 只针对表单提交)
 	c := pbclient.Collection{Name: "users", Type: "auth", CreateRule: rule("")}
 	r := auditCollections([]pbclient.Collection{c}, []string{"users"})
 	if !r.Blocked {

@@ -141,7 +141,6 @@ function parseAgentDescription(argumentsJson: string): string {
   }
 }
 
-/** 与 react 端 display-utils.formatToolName 保持一致：去掉 provider 前缀（如 "fork:Agent" → "Agent"）。 */
 function normalizedToolName(name: string): string {
   const separatorIndex = name.lastIndexOf(":")
   return separatorIndex >= 0 ? name.slice(separatorIndex + 1) : name
@@ -445,7 +444,6 @@ function cachedProjectionToMessage(turn: TurnProjection): ChatMessage | null {
   return message
 }
 
-/** 工作流步骤子回路的 agent:start 通知里带的步骤描述（只在实时投影里有，不落盘）。 */
 function workflowLoopNotificationDescription(loopTurns: TurnProjection[]): string | null {
   for (const turn of loopTurns) {
     for (const block of turn.blocks) {
@@ -478,12 +476,9 @@ function rebuildAgentLoops(
     .filter((message) => message.role === "assistant" && (message.loop_name ?? "root") === "root")
     .flatMap((message) => message.tool_calls ?? [])
   const agentToolCalls = rootToolCalls.filter((toolCall) => normalizedToolName(toolCall.name) === "Agent")
-  // 工作流步骤 fork 的 parent_fork_tool_call_id 指向 workflow:run 工具调用（不是 Agent 工具），
-  // 单独认出、合成条目。用原始工具名判断：归一化会把 "workflow:run" 变成 "run"。
   const workflowRunToolCallIds = new Set(
     rootToolCalls.filter((toolCall) => isWorkflowRunToolName(toolCall.name)).map((toolCall) => toolCall.id),
   )
-  /** 每次工作流运行已经见过几个步骤子回路：按首次出现的顺序对上第 n 个子智能体步骤。 */
   const workflowLoopCounts = new Map<string, number>()
 
   const loops: Record<string, AgentLoopInfo> = {}
@@ -499,8 +494,6 @@ function rebuildAgentLoops(
     if (parentToolCallId && workflowRunToolCallIds.has(parentToolCallId)) {
       const index = workflowLoopCounts.get(parentToolCallId) ?? 0
       workflowLoopCounts.set(parentToolCallId, index + 1)
-      // 标题：实时通知里的步骤描述 → 同一运行第 n 个子智能体步骤的描述（历史只有这一份）→ 通用标题。
-      // 合成的 toolCallId 用回路名；不消耗真 Agent 工具调用池。
       loops[loopName] = {
         toolCallId: loopName,
         description:
@@ -600,13 +593,6 @@ export function reconcileHistoricalUserTurns(
   currentTurns: TurnProjection[],
   incomingTurns: TurnProjection[],
 ): TurnProjection[] {
-  // keepUnclaimedOptimistic=true：这批全量快照可能是在本地刚发出一条新
-  // 乐观发言之前就拍下的，还不知道它的存在。只按 incomingTurns 重建整个
-  // 列表会把这条还没被任何一批快照/事件认领过的本地发言直接丢掉，直到
-  // 下一次增量事件到达才重新出现——这段"消失又出现"的窗口期会让消费方
-  // （比如 MessageList.tsx 的"新发言顶置"）把"最新用户发言"短暂退回上一条，
-  // 误判成锚点回滚而提前释放顶置。没被这批快照认领的本地乐观发言应该原样
-  // 保留在结果里，等真正的确认/回滚事件到达时再处理。
   return reconcileUserTurns(currentTurns, incomingTurns, false, true)
 }
 
@@ -706,9 +692,6 @@ export function preserveLocalTurnMetadata(
   }
 }
 
-/** Preserve render identity only for the same authoritative turn. Bulk history
- * replacement must not infer that an unrelated historical user confirms a
- * retained optimistic user turn. */
 function preserveClientRenderIds(
   currentTurns: TurnProjection[],
   incomingTurns: TurnProjection[],
@@ -769,7 +752,6 @@ export function withTurns(state: SessionState, turns: TurnProjection[]): Session
     return renderId ? { ...message, render_id: renderId } : message
   })
   const latestTurn = orderedTurns[orderedTurns.length - 1]
-  // 与实时 system:error 同一转换（内存超限换成友好说明），否则刷新后文案不同、对账还会多出一条
   const historyError =
     latestTurn?.status === "failed" && latestTurn.error_message ? userFacingErrorText(latestTurn.error_message) : null
   const errorMessages = historyError
@@ -806,8 +788,6 @@ export function withTurns(state: SessionState, turns: TurnProjection[]): Session
     activeCompaction,
     askAnswers,
     mode: latestMode ?? state.mode,
-    // 历史恢复时 chat:end(paused) 可能已不在 socket replay 缓存中；
-    // awaiting_answer 是投影里的持久权威状态，必须据此恢复问答交互。
     status: isWaitingForInput ? "waiting_for_input" : state.status,
   }
 }
@@ -837,9 +817,6 @@ export function addUserMessage(
     id: turnId,
     sequence: Math.max(0, ...state.turns.map((turn) => turn.sequence)) + 1,
     turn_id: turnId,
-    // 乐观态就自赋，跟服务端确认后 reconcileUserTurns 补上的
-    // client_render_id（= 乐观 turn 自己的 turn_id）保持同一个值，
-    // 消费方才能拿它当"确认前后不变"的稳定标识使用。
     client_render_id: turnId,
     ...(refs ? { refs } : {}),
     ...(contextAttachments?.length ? { context_attachments: contextAttachments } : {}),
@@ -869,13 +846,6 @@ export function upsertTurn(state: SessionState, turn: TurnProjection): SessionSt
   } else {
     existing.push(nextTurn)
   }
-  // 传 { ...state, turns: existing } 而不是原始 state：上面已经把这条乐观
-  // turn 从 existing 里认领/替换掉了，但 state.turns 本身还留着旧的那条。
-  // withTurns 内部会用 reconcileHistoricalUserTurns 把"没被这批 incoming
-  // 认领的本地乐观 turn"保留下来（针对真正的全量快照场景，见该函数注释）；
-  // 如果这里传原始 state，它会把 state.turns 里这条已经被上面处理过、但
-  // 这次传的 incoming（existing）里已查不到匹配 client_request_id 的旧乐观
-  // turn 误判成"还没被认领"，重新拼回去，造成同一条发言重复两份。
   return withTurns({ ...state, turns: existing }, existing)
 }
 
@@ -901,7 +871,6 @@ export function addErrorMessage(state: SessionState, content: string): SessionSt
   if (state.messages.some((message) =>
     message.role === "error" && message.entry_id === entry_id && message.content === content
   )) return state
-  // 同一锚点只保留最新一条错误：与历史一致（每个失败回合只有一条说明），也避免重复的渲染 key
   const others = entry_id
     ? state.messages.filter((message) => !(message.role === "error" && message.entry_id === entry_id))
     : state.messages

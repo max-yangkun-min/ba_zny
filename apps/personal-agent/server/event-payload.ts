@@ -1,10 +1,4 @@
-/** The event payload accepted by the push endpoint, and its normalization.
- *
- * Kept separate from the route so the shape is documented in one place and the
- * route only has to apply it.
- */
 
-/** One normalized event, as stored and later handed to the assistant. */
 export interface InboundEvent {
   eventUid: string;
   deliveryId: string | null;
@@ -23,9 +17,7 @@ export interface InboundEvent {
   raw: unknown;
 }
 
-/** The body shape accepted on the push endpoint, before validation. */
 export interface EventPayload {
-  /** Caller-supplied source name; half of the replay key. */
   source?: string;
   event_uid?: string;
   delivery_id?: string | null;
@@ -44,13 +36,6 @@ export interface EventPayload {
   raw?: unknown;
 }
 
-/** Normalize one validated payload, or return null when it carries no message.
- *
- * `event_uid` is an internal dedupe key, not a caller-facing identity: the push
- * endpoint derives it from the caller's own `source` + `message_id`. Namespacing
- * by source matters because two callers numbering from 1 is normal, and only the
- * pair identifies a message.
- */
 export function toInboundEvent(input: EventPayload): InboundEvent | null {
   if (!input.message_id) return null;
   const source = input.source?.trim();

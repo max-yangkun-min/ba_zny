@@ -20,10 +20,6 @@ PATCH_FUNCTIONS: dict[str, ResponsePatch] = {
 }
 
 
-# 显式模型 -> patch 配置。
-# 写法类似 JSON，便于以后把它移动到配置文件或环境配置中。
-# 匹配规则：把真实模型名转成小写后，只要包含 models 中任意小写字符串就命中。
-# 例如 model == "qwen3.5/proxy" 会命中配置项 "qwen3.5"。
 MODEL_RESPONSE_PATCH_CONFIG: list[dict[str, object]] = [
     {
         "description": "qwen3.5 会把 tool_call XML 错误输出到 content/reasoning",

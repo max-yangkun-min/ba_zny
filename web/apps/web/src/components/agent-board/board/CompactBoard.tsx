@@ -17,10 +17,6 @@ import {
 } from "./board-model"
 import { AssigneeAvatar, EmptyTaskGuidance } from "./board-ui"
 
-/**
- * 右侧「任务进度」紧凑视图。默认只列当前对话衍生的任务，全貌从「全部任务」进项目看板；
- * mineOnly（「指派给我」）忽略对话作用域，列出全项目里指派给我的任务。
- */
 export function CompactBoard({
   projectId,
   boardColumns,
@@ -47,15 +43,13 @@ export function CompactBoard({
   onStartTask: (task: BoardTask) => void
 }) {
   const [, navigate] = useLocation()
-  // 「任务进度」顶上那排状态徽标同时是筛选器：null = 全部。
   const [compactStatusFilter, setCompactStatusFilter] = useState<BoardTaskStatus | null>(null)
   const compactColumns = boardColumns.map((column) => ({
     ...column,
     items: mineOnly
       ? column.items.filter((item) => item.assignee_user_id === currentUserId)
-      : // 对话自己的看板整块就属于这个对话，不再按来源会话过滤：任务派出去的
-        // 任务，origin 是那个子任务会话而不是对话本身，按来源筛会把它藏起来，
-        // 而容器又没有「全部任务」可去，用户就再也看不到那条嵌套任务了。
+      :
+
         isConversationBoard
         ? column.items
         : currentSessionId
@@ -99,8 +93,6 @@ export function CompactBoard({
               <Plus size={12} />
               新建任务
             </button>
-          {/* 对话自己的看板没有「全部任务」可去：`/p/{id}` 是软件工厂的全屏页，
-              不认这块看板，跳过去只会 404。这里本来就已经是它的全部任务。 */}
           {isConversationBoard ? null : (
             <button
               type="button"
@@ -130,7 +122,6 @@ export function CompactBoard({
               <button
                 key={column.key}
                 type="button"
-                // 再点一次取消筛选，不用绕回「全部」。
                 onClick={() => setCompactStatusFilter(selected ? null : column.key)}
                 aria-pressed={selected}
                 className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-semibold transition-opacity ${PROGRESS_STATUS_PILL_CLASS[column.key]} ${selected ? COMPACT_FILTER_SELECTED_CLASS : COMPACT_FILTER_IDLE_CLASS}`}
@@ -148,8 +139,6 @@ export function CompactBoard({
           compactStatusFilter === null ? (
             <EmptyTaskGuidance compact neutral={isConversationBoard} />
           ) : (
-            // 筛出来是空的，不能拿"还没有任务"的引导糊弄——这里有任务，只是不在
-            // 这个状态下。
             <div className="grid h-full place-items-center px-6 text-center text-[11px] text-muted-foreground">
               这个状态下没有任务
             </div>

@@ -1,4 +1,3 @@
-// 用户明确要求时，在当前绑定网页的主执行上下文运行 JavaScript。
 import { cdp } from "../cdp.js";
 
 export const EVALUATE_TIMEOUT_MS = 10_000;

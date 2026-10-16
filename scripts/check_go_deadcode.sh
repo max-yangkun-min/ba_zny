@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Run from a Go module. Only functions unreachable in every configuration fail.
 set -euo pipefail
 if (($# == 0)); then
   echo 'usage: check_go_deadcode.sh GOOS:tags ...' >&2
@@ -12,7 +11,6 @@ for config in "$@"; do
   platform=${config%%:*}
   tags=${config#*:}
   args=(-f '{{range .Funcs}}{{printf "%s.%s\n" $.Path .Name}}{{end}}')
-  # CLI test sources use Unix-only process APIs.
   if [[ "$platform" != windows ]]; then args+=(-test); fi
   if [[ -n "$tags" ]]; then args+=(-tags "$tags"); fi
   GOOS="$platform" deadcode "${args[@]}" ./... > "$scratch/raw"

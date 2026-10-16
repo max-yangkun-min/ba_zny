@@ -97,7 +97,7 @@ func (s *Store) SessionTools(ctx context.Context, id Identity) (SessionToolDefin
 		}
 		if len(result.Tools) >= 32 || budget+len(definition) > 65536 {
 			continue
-		} // Overflow remains available via lazy_tool_search/run.
+		}
 		result.Tools = append(result.Tools, definition)
 		result.ToolNames[name] = runtime
 		budget += len(definition)
@@ -105,7 +105,6 @@ func (s *Store) SessionTools(ctx context.Context, id Identity) (SessionToolDefin
 	return result, nil
 }
 
-// sessionCatalog applies session selection rules to eager schemas.
 func (s *Store) sessionCatalog(ctx context.Context, id Identity, sources []sessionSource) (map[string][]*mcp.Tool, error) {
 	if len(sources) == 0 {
 		return nil, nil
@@ -151,8 +150,6 @@ func (s *Store) sessionCatalog(ctx context.Context, id Identity, sources []sessi
 
 var sessionToolNameChars = regexp.MustCompile(`[^A-Za-z0-9_-]`)
 
-// Allocate names against the full map: a generated suffix can also match a
-// different tool's original name after normalization or truncation.
 func sessionToolName(source, tool string, used map[string]string) string {
 	base := sessionToolNameChars.ReplaceAllString("mcp_"+source+"__"+tool, "_")
 	if len(base) > 64 {
@@ -193,7 +190,6 @@ func externalSchemaRef(value any) bool {
 	return false
 }
 
-// sessionDisabledTools is shared by catalog projection and fresh execution admission.
 func (s *Store) sessionDisabledTools(ctx context.Context, id Identity) ([]string, error) {
 	var disabledJSON sql.NullString
 	if err := s.DB.QueryRowContext(ctx, `SELECT disable_tools_json FROM sessions WHERE id=`+s.bind(1), id.SessionID).Scan(&disabledJSON); err != nil {

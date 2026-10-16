@@ -23,10 +23,6 @@ logger = logging.getLogger(__name__)
 SKILL_ID_FILENAME = ".skill_id"
 _DISK_SEP = "____"
 
-# ---------------------------------------------------------------------------
-# Filename helpers
-# ---------------------------------------------------------------------------
-
 
 def _sanitize_filename(name: str) -> str:
     """Make a resource name safe for use as a filename component."""
@@ -61,17 +57,11 @@ _TYPE_DISPLAY: dict[str, str] = {
     "agent": "智能体",
 }
 
-# Mapping from JSON `type` field → resources dict key
 _TYPE_TO_CATEGORY: dict[str, str] = {
     "datasource": "datasource",
     "tools": "tools",
     "agent": "agent",
 }
-
-
-# ---------------------------------------------------------------------------
-# SkillInfo reader
-# ---------------------------------------------------------------------------
 
 
 class SkillInfo:
@@ -95,7 +85,6 @@ class SkillInfo:
             logger.warning("No resource directory found: %s", resource_dir)
             return self.resources
 
-        # Try flat format first (new)
         flat_files = [
             f for f in sorted(resource_dir.glob("*.json"))
             if not f.name.endswith(".openapi.json")
@@ -103,7 +92,6 @@ class SkillInfo:
         if flat_files:
             self._process_flat_resources(flat_files)
         else:
-            # Legacy fallback: subdirectory-based layout
             self._process_subdir_resources(resource_dir, "datasource", "datasource")
             self._process_subdir_resources(resource_dir, "tool", "tools")
             self._process_subdir_resources(resource_dir, "agent", "agent")
@@ -140,10 +128,6 @@ class SkillInfo:
                 logger.error("Failed to parse JSON from %s: %s", json_file.name, exc)
             except Exception as exc:
                 logger.error("Error processing %s: %s", json_file.name, exc)
-
-# ---------------------------------------------------------------------------
-# SKILL.md parsing
-# ---------------------------------------------------------------------------
 
 
 def parse_skill_markdown(skill_file_path: str | Path) -> dict[str, str | None]:
@@ -205,11 +189,6 @@ def get_skill_info(skill_path: str | Path) -> dict[str, Any]:
     return SkillInfo().get_skill_info(skill_path)
 
 
-# ---------------------------------------------------------------------------
-# Tools extraction from tools.py
-# ---------------------------------------------------------------------------
-
-
 def _load_tools_by_skill(skill_data_path: Path) -> list[dict[str, Any]]:
     tools_py = find_tools_py([skill_data_path.parent], skill_data_path.name)
     if tools_py is None:
@@ -251,11 +230,6 @@ def get_skill_metadata_with_resources(skill_data_path: str | Path) -> dict[str, 
         "resources": resources,
         "tools_by_skill": _load_tools_by_skill(skill_data_path),
     }
-
-
-# ---------------------------------------------------------------------------
-# README.md generation
-# ---------------------------------------------------------------------------
 
 
 def _generate_readme(resource_dir: Path) -> None:
@@ -319,9 +293,6 @@ def _generate_readme(resource_dir: Path) -> None:
     _update_skill_md_resources(resource_dir.parent, entries)
 
 
-# Managed-block markers in SKILL.md. Keep them on dedicated lines so users
-# can spot the auto-managed region; content between is rewritten on every
-# resource add/delete.
 _SKILL_MD_BLOCK_BEGIN = "<!-- skill-resources:begin -->"
 _SKILL_MD_BLOCK_END = "<!-- skill-resources:end -->"
 
@@ -374,8 +345,6 @@ def _update_skill_md_resources(
     if not entries:
         if not has_block:
             return
-        # Strip block plus the blank line immediately before it (if any) so we
-        # don't leave a dangling gap when the section is removed.
         prefix = original[:begin].rstrip("\n")
         suffix = original[end_idx:].lstrip("\n")
         new_content = prefix + ("\n\n" if suffix else "\n") + suffix if prefix else suffix
@@ -393,11 +362,6 @@ def _update_skill_md_resources(
 
     if new_content != original:
         skill_md.write_text(new_content, encoding="utf-8")
-
-
-# ---------------------------------------------------------------------------
-# Add resource
-# ---------------------------------------------------------------------------
 
 
 def add_skill_resource(
@@ -446,7 +410,6 @@ def add_skill_resource(
             "already_exists": True,
         }
 
-    # --- Fetch plaintext config from registry (avoids masked passwords) ---
     resource_id = resource_data.get("id")
     registry_detail = _fetch_resource_detail(
         resource_id,
@@ -454,7 +417,6 @@ def add_skill_resource(
         registry_token=registry_token,
     )
 
-    # Build the pure-config payload to write to disk (no metadata)
     config_payload = _build_config_payload(resource_data, registry_detail)
 
     try:
@@ -475,13 +437,11 @@ def add_skill_resource(
         "skill_downloaded": False,
     }
 
-    # --- Fetch & save OpenAPI spec for HTTP resources ---
     if subtype == "http":
         result["openapi_saved"] = _save_openapi_spec(
             registry_detail, resource_dir, prefix, safe_name,
         )
 
-    # --- Download associated skill ---
     official_skill_id = resource_data.get("official_skill_id")
     if official_skill_id and skill_registry and sandbox_path:
         result["skill_downloaded"] = _download_associated_skill(
@@ -489,7 +449,6 @@ def add_skill_resource(
             registry_token=registry_token,
         )
 
-    # --- Regenerate README ---
     try:
         _generate_readme(resource_dir)
     except Exception as exc:
@@ -542,7 +501,6 @@ def _build_config_payload(
     else:
         config = dict(resource_data.get("config", {}))
 
-    # _ prefixed metadata for system use (README / categorization / skill cleanup)
     config["_type"] = resource_data.get("type", "")
     config["_subtype"] = resource_data.get("subtype", "")
     config["_driver"] = resource_data.get("driver", "")
@@ -614,11 +572,6 @@ def _download_associated_skill(
         return False
 
 
-# ---------------------------------------------------------------------------
-# Delete resource
-# ---------------------------------------------------------------------------
-
-
 def delete_skill_resource(
     skill_data_path: str | Path,
     resource_type: str,
@@ -645,7 +598,6 @@ def delete_skill_resource(
     filename = f"{prefix}{_DISK_SEP}{safe_name}.json"
     resource_file = resource_dir / filename
 
-    # Fallback: try legacy subdirectory path if flat file not found
     if not resource_file.exists():
         type_mapping = {
             "datasource": "datasource",
@@ -653,7 +605,6 @@ def delete_skill_resource(
             "agent": "agent",
         }
         legacy_subdir = type_mapping.get(resource_type, resource_type)
-        # Try with name first, then with id
         for suffix in (safe_name, _sanitize_filename(resource_id) if resource_id else ""):
             if not suffix:
                 continue
@@ -671,7 +622,6 @@ def delete_skill_resource(
             "not_found": True,
         }
 
-    # Read _skill from JSON before deletion (for skill cleanup)
     official_skill_id = None
     try:
         data = json.loads(resource_file.read_text(encoding="utf-8"))
@@ -679,7 +629,6 @@ def delete_skill_resource(
     except Exception:
         pass
 
-    # Delete config file
     try:
         resource_file.unlink()
     except Exception as exc:
@@ -691,7 +640,6 @@ def delete_skill_resource(
             "filepath": str(resource_file),
         }
 
-    # Delete companion .openapi.json
     openapi_file = resource_file.parent / (resource_file.name.removesuffix(".json") + ".openapi.json")
     if openapi_file.exists():
         try:
@@ -700,11 +648,9 @@ def delete_skill_resource(
         except Exception as exc:
             logger.warning("Failed to delete OpenAPI spec %s: %s", openapi_file.name, exc)
 
-    # Clean up associated skill if no other resource references it
     if official_skill_id and sandbox_path:
         _maybe_remove_skill(official_skill_id, resource_dir, sandbox_path)
 
-    # Regenerate README
     try:
         _generate_readme(resource_dir)
     except Exception as exc:
@@ -730,7 +676,7 @@ def _maybe_remove_skill(
         try:
             data = json.loads(cf.read_text(encoding="utf-8"))
             if data.get("_skill") == official_skill_id:
-                return  # Still referenced by another resource
+                return
         except Exception:
             continue
 

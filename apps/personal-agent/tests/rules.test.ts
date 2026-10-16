@@ -1,9 +1,3 @@
-/** Checks for user-taught behaviour rules.
- *
- * The interesting properties are the ones that fail quietly: rendering an empty
- * section when the user never set a rule, leaking one user's rules into another
- * owner's prompt, and emitting markdown that would break the list it lives in.
- */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -32,7 +26,6 @@ test('规则可增删改查', () => {
 
     assert.equal(store.deleteRule('u1', added.id), true);
     assert.equal(store.rules('u1').length, 0);
-    // 删除不存在的规则返回 false，让调用方能报错而不是静默成功
     assert.equal(store.deleteRule('u1', added.id), false);
   } finally { store.close(); cleanup(); }
 });

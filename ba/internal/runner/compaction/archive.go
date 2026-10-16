@@ -39,9 +39,6 @@ type archivePlan struct {
 	display  string
 }
 
-// prepareArchive writes large tool outputs to a temporary directory. Callers
-// commit it immediately before the corresponding durable history entry, or
-// discard it on any failed summary or cancellation.
 func prepareArchive(workspace, sessionID string, spec serverapi.RunSpec, conversation []item, id string, includeAll bool) (*archivePlan, []item, error) {
 	return prepareArchiveRange(workspace, sessionID, spec, conversation, id, includeAll, len(conversation), false)
 }
@@ -184,7 +181,6 @@ func prepareArchiveRange(workspace, sessionID string, spec serverapi.RunSpec, co
 		}
 		replacement := "[已归档工具结果]\n工具: " + name + "\n" + sourceLine + "预览: " + preview + "\n说明: 这是压缩后的工具结果。优先基于预览继续工作；如需更多细节，请读取原始业务文件，需要时可读取归档文件: " + relative
 		if fold {
-			// Keep a small orientation hint, with an accessible original for detail.
 			if len(chars) > 120 {
 				preview = string(chars[:120]) + "..."
 			}
@@ -233,7 +229,6 @@ func archiveJSON(value any, pretty bool) ([]byte, error) {
 	if pretty {
 		return result, nil
 	}
-	// Python json.dumps uses ", " and ": " separators by default.
 	spaced := make([]byte, 0, len(result)+16)
 	inString, escaped := false, false
 	for _, char := range result {
@@ -266,8 +261,6 @@ func (p *archivePlan) commit() error {
 	return nil
 }
 
-// A failed summary can still hand off a readable original instead of leaving
-// an oversized thread stuck. This uses the same transaction as tool archives.
 func (p *archivePlan) saveConversation(entries []item) error {
 	root := filepath.Dir(p.finalDir)
 	if p.tempDir == "" {

@@ -38,7 +38,6 @@ let server: {
   unblockSockets: () => void
 }
 
-/** README「part 清单」：冻结，只允许新增。 */
 const FROZEN_PARTS = [
   "root", "banner", "error-bar", "replay-bar", "mcp-app",
   "messages", "messages-scroll", "messages-content", "empty", "scroll-bottom",
@@ -51,7 +50,6 @@ const FROZEN_PARTS = [
 ] as const
 type PartName = (typeof FROZEN_PARTS)[number]
 
-/** 每个场景负责验证的 part；下面的完整性用例要求并集覆盖整份清单。 */
 const SCENARIO_PARTS: Record<string, PartName[]> = {
   basic: [
     "root", "messages", "messages-scroll", "messages-content", "empty",
@@ -82,7 +80,6 @@ test.afterAll(async () => {
   await server?.close()
 })
 
-// ------------------------------------------------------------------ 工具
 
 type ChatWindow = Window & {
   __chat: HTMLElement & { __ready: unknown[] }
@@ -109,7 +106,6 @@ function toolCalls(sample: Sample, toolName: string): any[] {
   return finalTurns(sample).flatMap((turn) => turn.tool_calls).filter((call) => call.tool_name === toolName)
 }
 
-/** 打开页面：预置令牌，并给每个冻结 part 写一条 ::part 样式。 */
 async function openPage(page: Page) {
   await page.addInitScript(
     ([key, value]) => localStorage.setItem(key, value),
@@ -141,12 +137,10 @@ async function mountSample(page: Page, sessionId: string) {
 interface PartSnapshot {
   text: string
   outline: string
-  /** 祖先元素上的 part 名（用于断言嵌套关系，如 ask-option 在 ask-card 里）。 */
   ancestors: string[]
   tag: string
 }
 
-/** 取 Shadow DOM 里带该 part 的可见元素（尺寸非零、未隐藏）。 */
 function visibleParts(page: Page, part: string): Promise<PartSnapshot[]> {
   return page.evaluate((name) => {
     const shadow = (window as never as ChatWindow).__chat.shadowRoot
@@ -173,10 +167,6 @@ function visibleParts(page: Page, part: string): Promise<PartSnapshot[]> {
   }, part)
 }
 
-/**
- * 断言某个 part：至少一个可见元素，::part 样式生效，且满足语义条件。
- * `matches` 返回 true 的元素才算数，所以「挂到别的元素上」会被语义条件挡住。
- */
 async function expectPart(
   page: Page,
   part: PartName,
@@ -203,7 +193,6 @@ const inside = (part: PartName) => (node: PartSnapshot) => node.ancestors.includ
 const both = (...checks: Array<(node: PartSnapshot) => boolean>) => (node: PartSnapshot) =>
   checks.every((check) => check(node))
 
-/** 点开某个 part 元素里的第一个按钮（展开折叠内容用）。 */
 async function clickInside(page: Page, part: PartName, selector = "button, summary") {
   await page.evaluate(
     ([name, sel]) => {
@@ -216,7 +205,6 @@ async function clickInside(page: Page, part: PartName, selector = "button, summa
   )
 }
 
-// ------------------------------------------------------------------ 用例
 
 test("契约·::part 清单：每个冻结的 part 都有一个真实渲染场景负责验证", () => {
   const covered = new Set(Object.values(SCENARIO_PARTS).flat())
@@ -279,7 +267,6 @@ test("契约·::part 计划：plan 面板与其中的 plan-block 列出计划步
 
 test("契约·::part 队列：运行中排队的消息出现在 queue 面板里", async ({ page }) => {
   const sample = await loadSample("queue")
-  // 服务端发到第一轮运行中、队列里有一条待发消息的那一刻
   const frames = sample.frames.findIndex((frame: { event: string }) => frame.event === "chat:end")
   const queued = sample.frames
     .slice(0, frames)
@@ -299,7 +286,6 @@ test("契约·::part 子智能体：agent-loop 显示派出去的任务", async 
   const sample = await loadSample("subagent")
   const [agent] = toolCalls(sample, "Agent")
   const description: string = JSON.parse(agent.arguments).description
-  // 子智能体开始执行、尚未结束的那一刻
   const frames = sample.frames.findIndex((frame: { event: string; data: { events?: Array<{ type: string }> } }) =>
     frame.data.events?.some((event) => event.type === "agent:end"),
   )
@@ -329,7 +315,6 @@ test("契约·::part 思考：生成中的 thinking 区块展开后是模型的�
   const reasoning: string = finalTurns(sample)
     .flatMap((turn) => turn.blocks)
     .find((block: { type: string }) => block.type === "thinking").content
-  // 思考已经开始、正文还没出来的那一刻
   const frames = sample.frames.findIndex((frame: { data: { events?: Array<{ type: string }> } }) =>
     frame.data.events?.some((event) => event.type === "llm:content:delta"),
   )
@@ -352,7 +337,6 @@ test("契约·::part 出错：运行出错时 error-bar 与消息流里的 error
   await mountSample(page, sessionId)
   expect(await visibleParts(page, "error-bar")).toEqual([])
 
-  // 服务端实时推送 system:error
   advanceSampleSession(sessionId, errorFrame + 1)
   await expectPart(page, "error-bar", both(inside("root"), containsAll(reason)))
   await expectPart(page, "error-row", both(inside("messages-content"), containsAll(reason)))
@@ -364,7 +348,6 @@ test("契约·::part 回放条、记忆引用、本轮小结、MCP 应用卡", a
   const suggestion = "再写一版更轻松的"
   const memoryPreview = "上次例会开场白偏好简短"
   const plugin = "销售看板"
-  // 字段形状按 agent-client 的 McpAppData / ToolUiCard / PostChatFollowup / MemoryRef 类型
   const app = {
     sourceId: "contract-app",
     resourceUri: "ui://sales/chart",
@@ -406,7 +389,6 @@ test("契约·::part 回放条、记忆引用、本轮小结、MCP 应用卡", a
   await openPage(page)
   await mountSample(page, sessionId)
 
-  // 回放条：带倍速切换按钮
   await expectPart(page, "replay-bar", inside("root"))
   const speedButtons = await page.evaluate(() => {
     const bar = (window as never as ChatWindow).__chat.shadowRoot?.querySelector('[part~="replay-bar"]')
@@ -446,7 +428,6 @@ test("契约·::part 附件与滚动：file-card 是消息里的文件，scroll-
   ).toBe(true)
   await expectPart(page, "file-card", both(inside("user-row"), containsAll("报价单.pdf")))
 
-  // 每条等 mock 的回复收尾（chat:end 在回复出现后 50ms）再发下一条，运行中发送会被拒
   const settle = async (reply: string) => {
     await expect(page.locator("blade-chat").getByText(reply)).toBeVisible({ timeout: 10_000 })
     await page.waitForTimeout(300)
@@ -456,15 +437,12 @@ test("契约·::part 附件与滚动：file-card 是消息里的文件，scroll-
     expect(await send(`第${index}条 ${"很长的内容 ".repeat(80)}`)).toBe(true)
     await settle(`echo: 第${index}条`)
   }
-  // 发送后消息会顶到可视区上方，不一定停在底部，所以这里不假设按钮此刻不存在；
-  // 往上滚一段后按钮一定出现，点它回到底部后按钮消失。
   const box = await page.locator("blade-chat").boundingBox()
   if (!box) throw new Error("blade-chat 没有尺寸")
   await page.mouse.move(box.x + box.width / 2, box.y + 60)
   await page.mouse.wheel(0, -4000)
   await expectPart(page, "scroll-bottom", inside("messages"))
 
-  // 点一下回到底部，按钮随之消失
   await clickInside(page, "scroll-bottom")
   await expect.poll(async () => (await visibleParts(page, "scroll-bottom")).length).toBe(0)
 })
@@ -475,7 +453,6 @@ test("契约·::part 断线：连接中断一段时间后出现 banner", async (
   expect(await visibleParts(page, "banner")).toEqual([])
   try {
     server.blockSockets()
-    // 组件对短暂断线有 3 秒容错，之后才提示
     await expectPart(page, "banner", inside("root"))
   } finally {
     server.unblockSockets()

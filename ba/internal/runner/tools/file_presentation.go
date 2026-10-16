@@ -18,8 +18,6 @@ func (d *Dispatcher) artifactFilePath(filename, root string) string {
 	if relative, ok := d.fileChangeMetadata(filename, root)["changed_paths"].([]string); ok && len(relative) > 0 {
 		return relative[0]
 	}
-	// Only the sandbox workspace and home are mapped to the file panel.
-	// Files outside their workspace and container-only files have no preview.
 	resolved := d.resolvePath(filename)
 
 	home := d.spec.RuntimeHome
@@ -60,7 +58,6 @@ func (d *Dispatcher) fileArtifact(filename, root, content string) map[string]any
 	return map[string]any{"file_path": filePath, "content_type": contentType, "title": title, "content": content}
 }
 
-// Keep supported preview types independent of the runner image's MIME database.
 var artifactContentTypes = map[string]string{
 	".md": "text/markdown", ".markdown": "text/markdown", ".txt": "text/plain",
 	".csv": "text/csv", ".tsv": "text/tab-separated-values",

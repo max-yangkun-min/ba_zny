@@ -44,8 +44,6 @@ class ChatInput(BaseModel):
 
     @model_serializer(mode="wrap")
     def _serialize_declared_input(self, serializer: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        # Match Go's optional raw-message fields: absent stays absent, while
-        # explicitly supplied empty selections and null notes survive.
         data = serializer(self)
         for name in ("context_attachments", "refs", "plugin_context", "topic_asset_refs", "topic_asset_note", "command_id", "mode_override", "whatif"):
             if name not in self.model_fields_set:
@@ -118,7 +116,6 @@ STOP_DELIVERY_TIMEOUT = 5.0
 
 
 async def stop_run(transport: Any, ticket: RunTicket) -> None:
-    # StopRun must never cancel a later run of the same session.
     payload = json.dumps({"id": uuid.uuid4().hex, "kind": "StopRun",
                           "payload": {"run_id": ticket.run_id}})
     async with asyncio.timeout(STOP_DELIVERY_TIMEOUT):
@@ -183,8 +180,6 @@ class _LogTail:
     def terminal(self) -> RunResult | None:
         try:
             with self.path.open("rb") as stream:
-                # Rewind atomically replaces the log, possibly with a file as
-                # long as the old offset. Stat this fd, not the replaceable path.
                 stat = os.fstat(stream.fileno())
                 identity = (stat.st_dev, stat.st_ino)
                 if self.file_identity != identity or stat.st_size < self.offset:
@@ -193,7 +188,7 @@ class _LogTail:
                 stream.seek(self.offset)
                 while line := stream.readline():
                     if not line.endswith(b"\n"):
-                        break  # Retry a partially flushed record from its start.
+                        break
                     self.offset = stream.tell()
                     try:
                         record = json.loads(line)

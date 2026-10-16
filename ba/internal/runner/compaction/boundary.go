@@ -1,7 +1,5 @@
 package compaction
 
-// recentToolBoundary protects at least three tool pairs. An assistant's
-// parallel batch is indivisible, and an unfinished batch is always protected.
 func recentToolBoundary(entries []item) int {
 	boundary, pairs := len(entries), 0
 	results := map[string]int{}
@@ -35,8 +33,6 @@ func recentToolBoundary(entries []item) int {
 	return boundary
 }
 
-// summaryBoundary can split inside a user turn, but never inside a call batch.
-// A single oversized message is summarized too: user-turn count is not a cap.
 func summaryBoundary(entries []item, budget, protected int, count func([]item) int) int {
 	if protected < len(entries) && count(entries[protected:]) <= budget {
 		return protected

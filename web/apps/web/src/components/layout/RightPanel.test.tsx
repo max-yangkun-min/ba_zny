@@ -77,14 +77,12 @@ const { RightPanel } = await import("./RightPanel")
 let container: HTMLDivElement
 let root: Root
 let queryClient: QueryClient
-// Match the application root provider. These panel tests use sessions without topics.
 const bladeClient = new BladeClient({
   baseUrl: "https://blade.test",
   token: "test-token",
   fetchImpl: async (input) => Response.json(String(input).endsWith("/api/chat-groups") ? [] : { runtime_type: "sandbox", chat_group_id: null }),
 })
 
-// 会话运行状态来自 AgentSession：用只读的静态会话灌历史与流式标记（不连 socket、不发请求）。
 const seededTurns = new Map<string, TurnProjection[]>()
 const seededStreaming = new Map<string, boolean>()
 

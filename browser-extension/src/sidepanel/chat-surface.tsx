@@ -18,7 +18,6 @@ import { ChatInput, type ChatSendOptions } from "@blade-hq/agent-react/rich-inpu
 import { type ReactNode, useEffect, useMemo, useState } from "react"
 import { toast } from "sonner"
 
-/** 成果里的本机地址是沙盒里的服务：在会话的沙盒浏览器里打开，其余链接照常在新标签打开。 */
 function buildHost(client: BladeClient): BladeHost {
   return {
     async openPreview({ sessionId, url }) {
@@ -55,10 +54,6 @@ export function ChatSurfaceProvider({ client, children }: { client: BladeClient;
   )
 }
 
-/**
- * 后端地址变了（设置里改了连接地址）：client 会释放旧后端的全部会话并换掉底层连接，聊天区要按新后端
- * 重新连接这个会话，不能留着已释放的实例。
- */
 function useBackendEpoch(client: BladeClient): number {
   const [epoch, setEpoch] = useState(0)
   useEffect(() => client.onSocketReplaced(() => setEpoch((current) => current + 1)), [client])
@@ -82,18 +77,14 @@ function ExtensionChatSession({
   onCommand,
 }: ExtensionChatProps) {
   const { session, state, error } = useAgentSession(sessionId)
-  // 回放会话里发的话对不上录制内容时由用户决定：不接的话会静默转成真实运行，可能直接操作网页。
-  // 与内置 Web 同一个问法（确认框是同步的，回放条的退出不会遇到待定的决定）
   useEffect(() => {
     if (!session) return
     return session.on("replayMismatch", (event) => {
       event.respond(window.confirm("即将转入自主模式，是否继续？") ? "continue_replay" : "keep_replay")
     })
   }, [session])
-  // 下一条消息的模式（规划 / 执行）：用户切过就用用户选的，否则跟会话当前的模式
   const [modeOverride, setModeOverride] = useState<"planning" | "executing" | null>(null)
   const sessionMode = state?.mode ?? null
-  // 服务端的模式变了（比如确认计划后转入执行）：以服务端为准，丢掉用户上次的切换
   useEffect(() => {
     setModeOverride(null)
   }, [sessionMode])
@@ -120,7 +111,6 @@ function ExtensionChatSession({
   )
 }
 
-/** 还没有会话时的输入框：第一条消息由侧栏建会话、绑定网页后发出。 */
 export function ExtensionComposer({
   isBusy,
   onSubmit,

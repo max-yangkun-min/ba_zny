@@ -118,8 +118,6 @@ def _profile_write_failed() -> HTTPException:
 
 
 def _require_web_user(auth: AuthenticatedUser = Depends(deps.get_current_auth)) -> str:
-    # Sandboxes authenticate with a user PAT. Profiles are private Web settings,
-    # so a PAT must not turn project code into a profile read/write capability.
     if auth.via_api_key:
         raise HTTPException(403, "User profiles are only available in the Web app")
     return auth.user_id

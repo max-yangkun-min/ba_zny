@@ -1,12 +1,6 @@
 import { cn } from "@/lib/utils"
 import { BrandLogoImages, useBrandLogoState } from "../layout/BrandLogos"
 
-/**
- * 首页问候语上方的品牌标识。判定逻辑（有没有配置自定义/co-branding Logo）
- * 复用 useBrandLogoState，不在这里另写一份——和 SidebarBrandMark 是同一份
- * 判定逻辑的两处消费方。默认 Logo 用图标 + 双语文字的组合；配置了自定义名称时，
- * 即使同时配置了自定义或联合品牌 Logo，也保留动态文字。
- */
 export function HomeBrandMark({ className }: { className?: string }) {
   const logoState = useBrandLogoState()
   const { branding, usesImageLayout, usesTextIdentity, primaryLogoUrl, onUrlError } = logoState

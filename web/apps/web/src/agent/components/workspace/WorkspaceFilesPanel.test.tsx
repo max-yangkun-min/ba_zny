@@ -37,7 +37,6 @@ it("toggles hidden files in root and expanded directories without mixing cached 
       : entries
   })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } } })
-  // The real app provides the SDK client at its root; this session is not linked to a topic.
   const bladeClient = new BladeClient({
     baseUrl: "https://blade.test",
     token: "test-token",
@@ -67,7 +66,6 @@ it("toggles hidden files in root and expanded directories without mixing cached 
       container.querySelector<HTMLButtonElement>('[aria-label="显示隐藏文件"]')!.click()
     })
     await settle(() => expect(listDir).toHaveBeenCalledWith("hidden-files", "src", true))
-    // 请求发出不等于结果已渲染：慢机器上两层目录的结果可能还差一次提交，等渲染到位再断言
     await settle(() => expect(container.textContent?.match(/\.env/g)).toHaveLength(2))
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[aria-label="隐藏隐藏文件"]')!.click()

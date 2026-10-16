@@ -9,7 +9,6 @@
 </head>
 <body>
   <h1>本地文件页面嵌入</h1>
-  <!-- 真实用户的裸 HTML 会硬编码后端绝对地址；测试用 ?backend= 注入 -->
   <script>
     const backend = new URLSearchParams(location.search).get("backend")
     document.write(`<script src="${backend}/sdk/blade-agent.js"><\/script>`)

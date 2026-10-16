@@ -50,7 +50,6 @@ def test_run_spec_rejects_unsupported_reasoning_without_masking_server_errors(
         })
         assert rejected.status_code == 422
         assert detail in rejected.json()["detail"]
-        # A rejected override must not poison the next supported request.
         assert client.post("/internal/runner/prepare", json=body, headers=headers).status_code == 200
         def unavailable_dialect(*_args, **_kw):
             raise LLMError("unrelated server failure")

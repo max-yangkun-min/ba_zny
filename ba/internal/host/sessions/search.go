@@ -1,8 +1,5 @@
 package sessions
 
-// Read-only search over rebuildable session projections. GET requests never
-// rebuild or mutate the derived tables; stale conversation rows use a bounded
-// JSONL scan instead.
 
 import (
 	"bufio"
@@ -109,9 +106,6 @@ func MakeSearchSnippet(text, query string) string {
 func lowerRunesWithMap(in []rune) ([]rune, []int) {
 	lower := []rune(searchLower(string(in)))
 	mapping := make([]int, 0, len(in))
-	// Use the whole-string transform for contextual mappings (Greek final
-	// sigma), while per-rune transforms provide expansion lengths for the
-	// reverse offset map (e.g. U+0130 -> i + combining dot).
 	for i, r := range in {
 		count := len([]rune(searchLower(string(r))))
 		for j := 0; j < count; j++ {
@@ -266,10 +260,6 @@ func (r *Reader) filterStaleSearchSessions(ctx context.Context, rows []staleSear
 	return out, nil
 }
 
-// searchSessionAllowed keeps global search limited to local, ordinary
-// sessions. The optional tables are absent in old databases, in which case
-// their predicates are simply unavailable rather than making title search
-// fail.
 func (r *Reader) searchSessionAllowed(ctx context.Context, sessionID string) (bool, error) {
 	var marker string
 	err := r.db.QueryRowContext(ctx, `SELECT session_id FROM agent_board_session WHERE session_id=`+r.bind(1)+` LIMIT 1`, sessionID).Scan(&marker)
@@ -333,9 +323,6 @@ func (r *Reader) searchConversationRows(ctx context.Context, workspace, userID, 
 		}
 		return nil, nil, err
 	}
-	// Keep the connection leased by rows from escaping on any early return.
-	// SQLite production runs with a single connection, so a Scan/finish error
-	// must not strand that connection and make the next search wait forever.
 	defer rows.Close()
 	out := []conversationSearchRow{}
 	seen := map[string]bool{}
@@ -363,9 +350,6 @@ func (r *Reader) searchConversationRows(ctx context.Context, workspace, userID, 
 		rows.Close()
 		return nil, nil, err
 	}
-	// SQLite is configured with a single connection in production. Close the
-	// result set before querying the stale signatures below, otherwise the
-	// nested query would wait forever for the only connection.
 	if err := rows.Close(); err != nil {
 		return nil, nil, err
 	}
@@ -474,18 +458,10 @@ func (r *Reader) staleSearchSessions(ctx context.Context, userID, workspace stri
 }
 
 func (r *Reader) fileIndexing(ctx context.Context, workspace, userID string) (bool, error) {
-	// Python startup reconciliation runs in a different process from this Go
-	// reader.  A durable ready generation is required before marker rows can be
-	// interpreted; otherwise an old ready marker may race the first startup
-	// scan and make stale file rows look complete.
 	startupGeneration, startupReady := readSearchStartupState(workspace)
 	if !startupReady {
 		return true, nil
 	}
-	// An empty marker is used by older writers; current Python writers persist a
-	// ``pending:<generation>`` marker before enqueueing.  A pending generation is
-	// authoritative even if its source disappears; legacy empty/missing markers
-	// still require the historical workspace probe below.
 	q := `SELECT s.id,i.indexed_at FROM sessions s LEFT JOIN session_search_file_indexes i ON i.session_id=s.id WHERE s.user_id=` + r.bind(1) + ` AND (i.session_id IS NULL OR i.indexed_at='' OR i.indexed_at LIKE 'pending:%') ORDER BY s.updated_at DESC,s.id`
 	rows, err := r.db.QueryContext(ctx, q, userID)
 	if err != nil {
@@ -528,9 +504,6 @@ func (r *Reader) fileIndexing(ctx context.Context, workspace, userID string) (bo
 			continue
 		}
 		if candidate.pending {
-			// A pending generation is the durable source of truth.  It remains
-			// incomplete even when the workspace disappears or becomes unreadable
-			// after fencing, so do not make the status depend on a filesystem probe.
 			return true, nil
 		}
 		session, err := r.Get(ctx, id)
@@ -542,20 +515,10 @@ func (r *Reader) fileIndexing(ctx context.Context, workspace, userID string) (bo
 			var resolveErr error
 			resolvedSession, resolveErr = ResolveSessionOwner(ctx, *session, r.userIDResolver)
 			if resolveErr != nil {
-				// Search status is a best-effort projection.  Python's
-				// indexing_for_user keeps the endpoint available and reports
-				// indexing=true when its durable marker cannot be inspected.  A
-				// transient Blade OS identity lookup has the same meaning: keep the
-				// already indexed conversation/file rows visible, but never claim
-				// that the file projection is complete.
 				return true, nil
 			}
 		}
 		if r.userHomeProductionOnly && sessionWorkspaceUsesUserHome(resolvedSession.WorkspacePath) {
-			// A successful identity lookup is not enough: the authoritative
-			// mount may still be absent or unsafe. Keep the status conservative
-			// until the home becomes available instead of treating stale rows as
-			// fully indexed.
 			if _, ok := resolveSessionUserHomeAtProductionRoot(resolvedSession, searchUserFilesRoot); !ok {
 				return true, nil
 			}
@@ -567,10 +530,6 @@ func (r *Reader) fileIndexing(ctx context.Context, workspace, userID string) (bo
 		if root, ok := resolveSessionWorkspaceWithProductionRootMode(
 			workspace, resolvedSession, productionRoot, r.userHomeProductionOnly,
 		); ok {
-			// The configured workspace root is authoritative and may be a
-			// trusted symlink (the file handlers pin the same root). Follow
-			// that root here; descendant symlinks are not inspected by this
-			// status-only probe.
 			info, statErr := os.Stat(root)
 			if statErr == nil && info.IsDir() {
 				if !searchStartupStateStillReady(workspace, startupGeneration) {
@@ -611,9 +570,6 @@ func historyPath(workspace string, s Session) string {
 func historySignatureMatches(path, indexed string) bool {
 	st, err := os.Stat(path)
 	if err != nil {
-		// Python treats transient stat/permission failures as inconclusive and
-		// keeps the existing projection. Only a confirmed missing source can be
-		// classified from the signature alone.
 		if errors.Is(err, os.ErrNotExist) {
 			return indexed == "missing"
 		}
@@ -667,9 +623,6 @@ func parseInt64(value string) (int64, error) {
 
 func (r *Reader) searchStaleConversations(ctx context.Context, workspace string, stale []staleSearchSession, q string) ([]conversationSearchRow, bool) {
 	out := []conversationSearchRow{}
-	// Title matches are already represented by SQL and are not candidates for
-	// the expensive history scan. Excluding them before applying the cap keeps
-	// fallback coverage identical to Python.
 	nonTitle := stale[:0]
 	for _, candidate := range stale {
 		if !containsSearch(candidate.session.Intent, q) {
@@ -712,8 +665,6 @@ func scanHistoryForQuery(ctx context.Context, workspace, sessionID, q string) (s
 		default:
 		}
 		line := scanner.Bytes()
-		// Scanner strips the newline; count the delimiter as Python's
-		// line-oriented byte reader does so the fallback remains bounded.
 		read += int64(len(line)) + 1
 		if read > SearchHistoryByteBudget {
 			return "", false

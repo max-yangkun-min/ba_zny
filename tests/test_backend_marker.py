@@ -15,7 +15,6 @@ def _client() -> TestClient:
 
     @app.get("/api/proxied")
     def proxied() -> Response:
-        # Stands in for a response this instance relayed from another backend.
         return Response(status_code=200, headers={"X-Blade-Backend": "go"})
 
     return TestClient(BackendMarker(app))

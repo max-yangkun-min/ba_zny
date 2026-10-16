@@ -15,9 +15,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-# 单次返回的行数上限。预览是"扫一眼数据对不对"，不是导出。
 MAX_ROWS = 200
-# 单个单元格的展示长度上限，避免一个大 JSON 字段把整个响应撑爆。
 MAX_CELL_CHARS = 500
 # JS 的 Number.MAX_SAFE_INTEGER。
 MAX_SAFE_INTEGER = 2**53 - 1
@@ -25,7 +23,6 @@ MAX_SAFE_INTEGER = 2**53 - 1
 # 查询（无界递归 CTE 视图就是），没有这道闸，一次预览就会把处理它的线程永久占住。
 # 实测 30 万行全表扫描的视图 COUNT 只要 0.01 秒，正常预览碰不到这个上限。
 QUERY_TIME_BUDGET_SECONDS = 5.0
-# 每执行这么多条 VM 指令回头看一眼时间。取小值，检查本身几乎不花钱。
 _PROGRESS_CHECK_INTERVAL = 10_000
 
 
@@ -62,7 +59,6 @@ def _cell(value: Any) -> Any:
         # 预览里就会看到一个和数据库里不一样的数。转成字符串原样显示。
         return str(value)
     if isinstance(value, float) and not math.isfinite(value):
-        # inf / nan 不是合法 JSON，直接返回会让整个响应 500。
         return str(value)
     return value
 
@@ -86,8 +82,6 @@ def list_tables(path: Path) -> list[dict[str, Any]]:
                     f"SELECT COUNT(*) FROM {_quote_identifier(name)}"  # noqa: S608
                 ).fetchone()[0]
             except sqlite3.DatabaseError:
-                # 视图可能依赖缺失的表，或者慢到超出时间预算——读不出行数不该让整个
-                # 清单失败，留空即可。
                 count = None
             tables.append({"name": name, "type": kind, "row_count": count})
         return tables

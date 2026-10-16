@@ -1,18 +1,3 @@
-// Package diag reports internal errors that the HTTP layer flattens into a
-// bare 5xx response.
-//
-// Several handlers answer an internal failure with a fixed body such as
-// {"detail":"Internal Server Error"} and drop the original error. That keeps
-// the wire contract stable, but it also means a running container leaves no
-// trace of what actually failed, so a production fault cannot be diagnosed
-// without shipping a new build.
-//
-// The failing paths are hot: a single wedged dependency can push hundreds of
-// identical failures per minute. Logging every one would bury the container
-// log, while plain sampling can drop the first sighting of a brand new error —
-// which is the one worth having. So each distinct (event, error) pair is
-// logged in full the first time it appears, and later repeats are counted and
-// summarised once per flush window.
 package diag
 
 import (
@@ -26,18 +11,10 @@ import (
 	"time"
 )
 
-// flushInterval bounds how often repeat counts reach the log. It matches the
-// admission reporter so operators see one cadence across the Go gateway.
 const flushInterval = 10 * time.Second
 
-// maxTrackedKeys caps the distinct-error table. Error strings can embed
-// variable data, so an unbounded map would be a slow leak on a long-running
-// process. Past the cap new keys are still logged — they simply lose their
-// "seen before" memory and may be logged again after a flush.
 const maxTrackedKeys = 512
 
-// maxErrorLen truncates pathological error strings (a driver may embed a whole
-// statement) so one entry cannot dominate the log line.
 const maxErrorLen = 512
 
 // Fields carries the request context an operator needs to locate a failure:
@@ -99,8 +76,6 @@ func (rp *reporter) report(event string, err error, fields Fields, now func() ti
 	first := !rp.seen[k]
 	if first {
 		if len(rp.seen) >= maxTrackedKeys {
-			// Drop the memory rather than the log line: a new error still gets
-			// reported in full, it just may repeat after the next flush.
 			rp.seen = make(map[key]bool)
 		}
 		rp.seen[k] = true
@@ -146,7 +121,6 @@ func (rp *reporter) flush() {
 	if len(repeats) == 0 {
 		return
 	}
-	// Deterministic order keeps successive windows comparable by eye.
 	sort.Slice(repeats, func(i, j int) bool {
 		if repeats[i].Count != repeats[j].Count {
 			return repeats[i].Count > repeats[j].Count
@@ -161,8 +135,6 @@ func (rp *reporter) flush() {
 	log.Printf("go_internal_error_repeats %s", encoded)
 }
 
-// errorType records the concrete type behind the message so two failures that
-// render the same text but come from different layers stay distinguishable.
 func errorType(err error) string {
 	return strings.TrimPrefix(fmt.Sprintf("%T", err), "*")
 }

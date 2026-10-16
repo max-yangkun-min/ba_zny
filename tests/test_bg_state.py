@@ -70,9 +70,6 @@ def derive(task_dir: Path, probe: Probe, now: float = 1010.0):
     return bg.derive_status(task_dir, meta=meta, probe=probe, now=now)
 
 
-# --- live states -------------------------------------------------------------
-
-
 def test_no_pgid_within_grace_is_starting(tmp_path: Path) -> None:
     task_dir = make_task(tmp_path)
     assert derive(task_dir, Probe.UNKNOWN, now=1005.0).status is BgStatus.STARTING
@@ -127,9 +124,6 @@ def test_probe_mismatch_with_stop_request_is_cancelled(tmp_path: Path) -> None:
     assert derive(task_dir, Probe.MISMATCH).status is BgStatus.CANCELLED
 
 
-# --- terminal classification -------------------------------------------------
-
-
 def test_exit_zero_wins_over_stop_request(tmp_path: Path) -> None:
     """A command that trapped SIGTERM and exited cleanly succeeded."""
     task_dir = make_task(tmp_path)
@@ -171,9 +165,6 @@ def test_signal_forwarded_without_stop_request_is_failed(tmp_path: Path) -> None
     assert derive(task_dir, Probe.MISMATCH).status is BgStatus.FAILED
 
 
-# --- synthesized results -----------------------------------------------------
-
-
 def test_synthesized_lost_survives_restart(tmp_path: Path) -> None:
     task_dir = make_task(tmp_path)
     (task_dir / bg.PGID_FILE).write_text("4242", encoding="utf-8")
@@ -181,7 +172,6 @@ def test_synthesized_lost_survives_restart(tmp_path: Path) -> None:
         task_dir / bg.SYNTHESIZED_RESULT_FILE,
         bg.build_synthesized_result(reason="wrapper_gone", ended_at=1050.0),
     )
-    # A fresh scan with no probe information at all still sees the terminal state.
     assert derive(task_dir, Probe.UNKNOWN, now=99999.0).status is BgStatus.LOST
 
 
@@ -214,9 +204,6 @@ def test_synthesized_with_stop_request_is_cancelled(tmp_path: Path) -> None:
     assert derive(task_dir, Probe.UNKNOWN).status is BgStatus.CANCELLED
 
 
-# --- corrupt / partial input -------------------------------------------------
-
-
 @pytest.mark.parametrize(
     ("payload", "case"),
     [("", "empty"), ("{", "truncated"), ("not json", "garbage"), ("[]", "wrong_type")],
@@ -226,7 +213,6 @@ def test_corrupt_result_is_ignored_not_fatal(tmp_path: Path, payload: str, case:
     task_dir = make_task(tmp_path)
     (task_dir / bg.PGID_FILE).write_text("4242", encoding="utf-8")
     (task_dir / bg.RESULT_FILE).write_text(payload, encoding="utf-8")
-    # Falls through to the live path rather than raising.
     assert derive(task_dir, Probe.MATCH).status is BgStatus.RUNNING
 
 
@@ -252,9 +238,6 @@ def test_invalid_pgid_is_rejected(tmp_path: Path, raw: str) -> None:
     assert bg.read_pgid(task_dir) is None
 
 
-# --- atomic write ------------------------------------------------------------
-
-
 def test_atomic_write_leaves_no_temp_files(tmp_path: Path) -> None:
     target = tmp_path / "meta.json"
     bg.atomic_write_json(target, {"id": "bg-1"})
@@ -275,32 +258,18 @@ def test_identity_pattern_includes_nonce(tmp_path: Path) -> None:
     assert bg.identity_pattern(meta) == f"bg-1234 {NONCE}"
 
 
-# --- the full derivation matrix ----------------------------------------------
-#
-# The cases above document *why* each rule exists. This table exists to prove
-# the rules are total: every combination of (result, pgid, probe, stop_request)
-# has exactly one defined outcome, so a future change cannot quietly leave a
-# combination unhandled.
-
-# result: none | ok | nonzero | signalled | synth
-# pgid:   absent | present
-# probe:  match | mismatch | unknown
-# stop:   no | yes
 MATRIX = [
-    # no result, no pgid — start window then start failure, regardless of probe
     ("none", False, Probe.MATCH, False, 1005.0, BgStatus.STARTING),
     ("none", False, Probe.MISMATCH, False, 1005.0, BgStatus.STARTING),
     ("none", False, Probe.UNKNOWN, True, 1005.0, BgStatus.STARTING),
     ("none", False, Probe.MATCH, False, 1100.0, BgStatus.FAILED),
     ("none", False, Probe.MISMATCH, True, 1100.0, BgStatus.FAILED),
-    # no result, pgid present — the probe decides, stop_request colours it
     ("none", True, Probe.MATCH, False, 1010.0, BgStatus.RUNNING),
     ("none", True, Probe.MATCH, True, 1010.0, BgStatus.CANCELLING),
     ("none", True, Probe.UNKNOWN, False, 1010.0, BgStatus.RUNNING),
     ("none", True, Probe.UNKNOWN, True, 1010.0, BgStatus.CANCELLING),
     ("none", True, Probe.MISMATCH, False, 1010.0, BgStatus.LOST),
     ("none", True, Probe.MISMATCH, True, 1010.0, BgStatus.CANCELLED),
-    # a real result always wins over every live signal
     ("ok", True, Probe.MATCH, False, 1010.0, BgStatus.SUCCEEDED),
     ("ok", True, Probe.MATCH, True, 1010.0, BgStatus.SUCCEEDED),
     ("ok", False, Probe.UNKNOWN, True, 1010.0, BgStatus.SUCCEEDED),
@@ -308,7 +277,6 @@ MATRIX = [
     ("nonzero", True, Probe.MISMATCH, True, 1010.0, BgStatus.FAILED),
     ("signalled", True, Probe.MATCH, True, 1010.0, BgStatus.CANCELLED),
     ("signalled", True, Probe.MATCH, False, 1010.0, BgStatus.FAILED),
-    # synthesized results are terminal too, and keep their recorded verdict
     ("synth", True, Probe.MATCH, False, 1010.0, BgStatus.LOST),
     ("synth", True, Probe.UNKNOWN, True, 1010.0, BgStatus.CANCELLED),
 ]

@@ -1,8 +1,3 @@
-// Package pbclient is a thin REST client for a per-app PocketBase backend.
-//
-// It talks directly to a PocketBase instance (not the Blade server): the base URL
-// comes from POCKETBASE_URL (resolved per project by the platform) or an explicit
-// override. Used by the `blade db` command group.
 package pbclient
 
 import (
@@ -89,7 +84,6 @@ func (c *Client) AuthSuperuser(identity, password string) error {
 	return nil
 }
 
-// collectionsPage is the paginated shape returned by GET /api/collections.
 type collectionsPage struct {
 	Page       int          `json:"page"`
 	PerPage    int          `json:"perPage"`

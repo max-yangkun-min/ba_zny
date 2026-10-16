@@ -49,7 +49,6 @@ describe("ConnectionBanner", () => {
     renderBanner("connected")
     expect(container.textContent).toBe("")
 
-    // 连上过之后再断开：文案是「恢复连接」
     renderBanner("disconnected")
     advance(3_000)
     expect(container.textContent).toContain("正在恢复连接…")

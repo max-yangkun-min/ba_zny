@@ -1,5 +1,3 @@
-// 提交历史泳道布局：按 topo 序流式扫描，把每个提交放进一条泳道（列），
-// 并给出该行需要绘制的连线段。纯函数、支持分页续算（把上一页的 state 传回来）。
 
 export interface GraphCommit {
   sha: string
@@ -7,24 +5,16 @@ export interface GraphCommit {
 }
 
 export interface GraphRowLayout {
-  /** 节点所在列 */
   lane: number
-  /** 上半行需要画竖线的列（不含节点列与汇入曲线列） */
   passLanesTop: number[]
-  /** 下半行需要画竖线的列（不含节点列） */
   passLanesBottom: number[]
-  /** 上半行从这些列画曲线汇入节点（等待此提交的其他泳道） */
   mergeFrom: number[]
-  /** 下半行从节点画曲线分出到这些列（merge commit 的其他父提交） */
   forkTo: number[]
-  /** 节点上方是否有线（有泳道在等它） */
   hasIncoming: boolean
-  /** 节点下方是否有线（有父提交） */
   hasParent: boolean
 }
 
 export interface LaneState {
-  /** 每条泳道正在等待的父提交 sha；null 表示空闲槽位 */
   lanes: (string | null)[]
 }
 
@@ -73,7 +63,6 @@ export function layoutGraphRows(
       if (target !== lane) forkTo.push(target)
     }
 
-    // forkTo 目标列由分叉曲线绘制，不再叠加竖线，避免半行悬空线段
     const passLanesBottom: number[] = []
     for (let i = 0; i < lanes.length; i++) {
       if (i !== lane && lanes[i] !== null && !forkTo.includes(i)) {

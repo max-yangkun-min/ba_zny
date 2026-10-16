@@ -14,14 +14,11 @@ import (
 
 const htmlTailwindScript = `<script src="/tailwindcss.js"></script>`
 
-// RenderHtml is a pure formatter. ToolNames controls availability, as for the
-// other local builtins; rendering must not depend on the Python callback.
 func renderHTML(args map[string]any) loop.ToolResult {
 	html, ok := args["html"].(string)
 	if !ok || trimHTMLSpace(html) == "" {
 		return htmlRenderError("html 参数必填")
 	}
-	// The Python limit counts UTF-8 bytes before trimming or injecting Tailwind.
 	if len(html) > 200*1024 {
 		return htmlRenderError("html 不能超过 200KB")
 	}
@@ -86,7 +83,6 @@ func htmlHeight(value any) (int, string) {
 		if v == "" {
 			return 360, ""
 		}
-		// Python int accepts Unicode decimal digits and digit separators.
 		v = strings.Map(func(r rune) rune {
 			for _, span := range unicode.Digit.R16 {
 				if uint32(r) >= uint32(span.Lo) && uint32(r) <= uint32(span.Hi) && (uint32(r)-uint32(span.Lo))%uint32(span.Stride) == 0 {
@@ -103,7 +99,6 @@ func htmlHeight(value any) (int, string) {
 		if !htmlInteger.MatchString(v) {
 			return 0, "height 必须是整数"
 		}
-		// Overflow remains above/below the allowed range, as with Python ints.
 		number, _ = strconv.ParseFloat(strings.ReplaceAll(v, "_", ""), 64)
 	case float64:
 		number = math.Trunc(v)
@@ -129,8 +124,6 @@ func injectHTMLTailwind(html string) string {
 	if strings.Contains(html, htmlTailwindScript) {
 		return html
 	}
-	// Keep the old substring injection (including <header>), not an HTML
-	// parser/sanitizer. Python lower expands U+0130, and slices by characters.
 	lower := strings.ToLower(strings.ReplaceAll(html, "İ", "i\u0307"))
 	if start := strings.Index(lower, "<head"); start >= 0 {
 		if end := strings.IndexByte(lower[start:], '>'); end >= 0 {

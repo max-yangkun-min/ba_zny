@@ -105,7 +105,6 @@ def _parse_dt(raw: str | None) -> datetime | None:
     return None if raw is None else datetime.fromisoformat(raw)
 
 
-# 与 _row_to_record 的位置一一对应，select 时必须按此顺序取列。
 _RECORD_COLUMNS = (
     UserApiKey.id,
     UserApiKey.user_id,
@@ -149,7 +148,6 @@ class ApiKeyStore:
     def _session(self) -> Session:
         return self._sessionmaker()
 
-    # ---------- mutating ----------
 
     def create_with_plaintext(
         self,
@@ -363,12 +361,10 @@ class ApiKeyStore:
             if db.rowcount(result) == 0:
                 raise ApiKeyNotFound(key_id)
             row = s.execute(sa.select(*_RECORD_COLUMNS).where(UserApiKey.id == key_id)).first()
-        assert row is not None  # 刚 update 成功
+        assert row is not None
         return _row_to_record(row)
 
     def revoke(self, user_id: str, key_id: str) -> None:
-        # 新模型下用户可合法地 0 个 key（身份令牌由 blade-oauth v3 PAT 提供），
-        # 故允许吊销最后一个本地 key——否则泄露的唯一 key 无法吊销。
         now = _now().isoformat()
         with self._lock, self._session() as s:
             managed = s.execute(
@@ -509,9 +505,6 @@ class ApiKeyStore:
                 )
             if existing is not None:
                 record = _row_to_record(existing)
-                # 恢复这行，但不改它的归属：用户手动建、又自己在界面上吊销掉的 key
-                # 一旦被标成 managed 就受 ApiKeyReadOnly 保护，他此后再也删不掉。
-                # 保持原样既解开了死锁，也不夺走他对自己那把钥匙的控制权。
                 s.execute(
                     sa.update(UserApiKey)
                     .where(UserApiKey.id == record.id, UserApiKey.user_id == user_id)
@@ -558,7 +551,6 @@ class ApiKeyStore:
             ])
             s.commit()
 
-    # ---------- reading ----------
 
     def list_active(self, user_id: str) -> list[ApiKeyRecord]:
         with self._session() as s:

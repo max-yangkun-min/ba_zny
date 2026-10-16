@@ -1,7 +1,3 @@
-/**
- * 聊天面板的动作与交互态：发送（等待回答时自动当作作答）、停止（带「停止中」）、等待消息队列命令
- * （冲突提示与进行中的条目）。全部直接作用在会话实例上。
- */
 import type { MessageContent, QueueOperationResult } from "@blade-hq/agent-client/internal"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { type ChatSendExtras, sendToSession } from "./actions"
@@ -23,7 +19,6 @@ export function useChatActions(sessionId: string) {
       askuserAnswer?: Record<string, unknown>,
       options?: ChatSendExtras,
     ): Promise<boolean> =>
-      // 等会话就绪再发：等待回答时要按最新状态把输入当作作答
       source.whenReady
         ? source.whenReady(sessionId, (ready) => sendToSession(ready, msg, targetMode, askuserAnswer, options))
         : session
@@ -32,10 +27,6 @@ export function useChatActions(sessionId: string) {
     [session, sessionId, source],
   )
 
-  /**
-   * 队列命令的统一入口：冲突时用服务端快照刷新（ack 已带，会话实例已装入；缺失时再拉一次），
-   * 并把可展示的原因写进 `queueNotice`。返回是否成功——提交方据此决定要不要保留用户草稿。
-   */
   const withQueue = useCallback(
     async (
       itemId: string | null,
@@ -109,7 +100,6 @@ export function useChatActions(sessionId: string) {
     if (previousSessionIdRef.current !== sessionId) {
       previousSessionIdRef.current = sessionId
       setIsStopping(false)
-      // 提示与进行中条目都属于上一个会话的队列，换会话即失效。
       setQueueNotice(null)
       setPendingQueueItemId(null)
       return

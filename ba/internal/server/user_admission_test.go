@@ -92,9 +92,9 @@ func testNativeUserAdmission(t *testing.T, remote bool) {
 		t.Helper()
 		r, _ := http.NewRequest("GET", server.URL+"/api/sessions/owned/work", nil)
 		r.Header.Set("Authorization", token)
-		r.Header.Set("X-User-ID", "other") // Caller-supplied identity cannot escape the quota.
+		r.Header.Set("X-User-ID", "other")
 		r.Header.Set("Connection", "Upgrade")
-		r.Header.Set("Upgrade", "websocket") // Nor can a non-stream route change its pool.
+		r.Header.Set("Upgrade", "websocket")
 		response, err := server.Client().Do(r)
 		if err != nil {
 			t.Fatal(err)
@@ -121,7 +121,6 @@ func testNativeUserAdmission(t *testing.T, remote bool) {
 			t.Fatal("cancelled server request did not release its lifecycle")
 		}
 	}
-	// A successful new request proves both global and per-user reservations released.
 	if status := request("Bearer flood"); status != 204 {
 		t.Fatalf("cancelled work retained capacity: status=%d", status)
 	}

@@ -26,9 +26,6 @@ from blade_agent.server.deps import get_user_db
 pytestmark = pytest.mark.usefixtures("offline_app_runtime")
 
 
-# -- 文件名规范化 -----------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
@@ -68,9 +65,6 @@ def test_long_name_keeps_its_extension() -> None:
     name = safe_file_name("x" * 300 + ".pdf")
     assert name.endswith(".pdf")
     assert len(name) <= 120
-
-
-# -- 存储 -------------------------------------------------------------------
 
 
 def test_oversized_upload_leaves_nothing_behind(
@@ -125,10 +119,8 @@ def test_concurrent_uploads_of_the_same_name_do_not_collide(tmp_path: Path) -> N
         thread.join()
 
     assert errors == []
-    # 最终内容必须是某一整份，不能是几次写入交错的产物。
     final = store.path_of("room_1", "same.bin").read_bytes()
     assert final in bodies
-    # 临时文件不能留在房间里。
     assert [p.name for p in store.room_dir("room_1").iterdir() if ".part" in p.name] == []
 
 
@@ -150,9 +142,6 @@ def test_purge_room_removes_everything(tmp_path: Path) -> None:
     assert store.list("room_1") == []
 
 
-# -- REST -------------------------------------------------------------------
-
-
 @pytest.fixture
 def client(tmp_path: Path) -> TestClient:
     workspace = tmp_path / "workspace"
@@ -166,8 +155,6 @@ def _auth(user_id: str) -> dict[str, str]:
     db = get_user_db()
     if db.get_by_id(user_id) is None:
         db.ensure_casdoor_user(user_id, f"user-{user_id}")
-    # 邀请要过 ``resolve_member_ids`` 的同组织校验，测试用户得有归属组织，
-    # 否则加人一律 403。
     db.set_org_ids({user_id: "test-org"})
     token = get_current_auth_harness().issue_token(
         sub=user_id, preferred_username=f"user-{user_id}"
@@ -340,9 +327,6 @@ def test_existing_sqlite_db_gets_the_attachment_column(tmp_path: Path) -> None:
 
     assert message.seq == 1
     assert store.list_messages(room.id, after=0)[0].text == "能发出去"
-
-
-# -- 共享大屏 ---------------------------------------------------------------
 
 
 def test_stage_starts_empty(client: TestClient) -> None:

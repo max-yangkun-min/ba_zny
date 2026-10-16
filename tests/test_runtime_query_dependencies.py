@@ -59,7 +59,6 @@ def test_project_title_callback_preserves_names_and_uses_cas(tmp_path, name):
         assert callbacks.update_if_empty("session", "Generated") is None
         assert store.get_by_session("session").name == name
     else:
-        # The name may change after needs_title, including in another worker.
         other = AgentBoardStore(tmp_path / ".sessions.db")
         other.update_name_if_matches(project.id, "user", expected_name="", name="User raced")
         assert callbacks.update_if_empty("session", "Generated") is None

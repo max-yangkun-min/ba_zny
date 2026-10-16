@@ -8,7 +8,6 @@ import (
 	"unicode"
 )
 
-// Both foreground and background commands consume the same input policy.
 func (d *Dispatcher) bashInput(ctx context.Context, args map[string]any) (string, string, map[string]string, error) {
 	command := textArg(args, "command")
 	if command == "" {
@@ -36,7 +35,6 @@ func (d *Dispatcher) bashInput(ctx context.Context, args map[string]any) (string
 			return "", "", nil, err
 		}
 	}
-	// Older persisted specs predate this field; keep the old enabled default.
 	if (d.spec.EnforceNoSpacePaths == nil || *d.spec.EnforceNoSpacePaths) && mkdirPathWithSpace(command) {
 		return "", "", nil, fmt.Errorf("该平台禁止文件目录包含空格。")
 	}
@@ -46,7 +44,7 @@ func (d *Dispatcher) bashInput(ctx context.Context, args map[string]any) (string
 func mkdirPathWithSpace(command string) bool {
 	words, err := shellWords(command, false, false)
 	if err != nil {
-		return false // Match the old bounded guard; the shell reports syntax errors.
+		return false
 	}
 	control := func(word string) bool {
 		return word == ";" || word == "&&" || word == "||" || word == "|"

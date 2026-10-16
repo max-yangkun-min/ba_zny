@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """列举本地目录中的文件（支持 glob 模式匹配）。"""
-import argparse, json, os, glob as globmod
-from pathlib import Path
+import argparse
+import json
+import os
+import glob as globmod
 from datetime import datetime
 
 
@@ -35,8 +37,6 @@ def main():
         full_pattern = os.path.join(search_path, args.pattern)
         matches = globmod.glob(full_pattern)
 
-    # 每条 match 单独再校验——glob 出来的可能是 symlink，指向 base_path
-    # 之外。os.path.isfile() 跟随 symlink，仅看过 search_path 校验不够。
     base_real = os.path.realpath(base_path)
 
     def _under_base(fp: str) -> bool:

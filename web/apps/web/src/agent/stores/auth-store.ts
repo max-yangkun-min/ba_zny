@@ -96,7 +96,6 @@ function connectDesktopAfterAuth(get: () => AuthState, userId: string): void {
     return !state.loggingOut && state.authEpoch === epoch && state.user?.id === userId
       && Boolean(state.token || state.socketAuthToken)
   }).catch((error) => {
-    // Connection failure must not clear an already confirmed Web identity.
     console.warn("Blade 本机连接失败", error)
   })
 }
@@ -116,8 +115,6 @@ function finishAuth(
     authEpoch: get().authEpoch + (get().user?.id === payload.user.id ? 0 : 1),
   })
   agentSocket?.reconnect()
-  // 桌面客户端：身份确认成功后自动连接本机。这里不根据持久化的 user 直接启动，
-  // 只在服务端确认（getMe 成功）之后才请求主进程连本机。
   connectDesktopAfterAuth(get, payload.user.id)
   prepareExtensionAfterAuth(payload.user.id)
 }
@@ -137,7 +134,6 @@ function finishCookieHydration(
     authEpoch: get().authEpoch + (get().user?.id === payload.user.id ? 0 : 1),
   })
   agentSocket?.reconnect()
-  // cookie/SSO 恢复同样只有确认成功后才连本机。
   connectDesktopAfterAuth(get, payload.user.id)
   prepareExtensionAfterAuth(payload.user.id)
 }
@@ -159,7 +155,6 @@ function isCredentialRejected(error: unknown): boolean {
 function finishLocalLogout(set: (partial: Partial<AuthState>) => void) {
   extensionPreparedFor = null
   set({ token: null, socketAuthToken: null, user: null, loading: false, error: null, loggingOut: false })
-  // 旧 mutation 无法取消；更换 client 后，它们的回调只能写入已脱离 Provider 的旧缓存。
   replaceAuthenticatedQueryClient()
 }
 
@@ -181,8 +176,6 @@ export const useAuthStore = create<AuthState>()(
         agentSocket?.disconnect()
         useSessionStore.getState().reset()
         clearAuthenticatedQueryCache()
-        // 桌面客户端：先尽力断开客户端自己托管的 daemon，再完成退出。
-        // 断开必须有超时，不能因为 daemon 卡死而让用户一直保持登录态。
         void (async () => {
           try {
             await Promise.race([
@@ -190,15 +183,12 @@ export const useAuthStore = create<AuthState>()(
               new Promise<void>((resolve) => window.setTimeout(resolve, 5000)),
             ])
           } catch {
-            // 即使断开请求失败，也继续清理 Web 登录态；主进程退出时会再次回收。
           }
           try {
-            // Do not show a logged-out page until the server confirms cookie deletion.
             const result = await authApi.logout()
             const landing = new URL("/login?logged_out=1", window.location.origin)
             const logoutUrl = result.logout_url ? new URL(result.logout_url, window.location.origin) : null
             if (logoutUrl) logoutUrl.searchParams.set("redirect", landing.toString())
-            // Set the explicit logout marker before rendering LoginPage.
             window.history.replaceState(window.history.state, "", landing.toString())
             finishLocalLogout(set)
             if (logoutUrl) window.location.href = logoutUrl.toString()
@@ -228,14 +218,11 @@ export const useAuthStore = create<AuthState>()(
           }
           set({ token: null, socketAuthToken: null, user: null, error: null, authEpoch: get().authEpoch + 1 })
           useSessionStore.getState().reset()
-          // 凭据失效：停止使用旧身份，断开本机连接。
           void disconnectMachineForAuth()
         }
       },
 
       hydrateFromCookie: async () => {
-        // Another tab can deliver a late Cookie response. An explicit logout
-        // landing must wait for user-initiated login, even during revocation propagation.
         if (window.location.pathname === "/login"
           && new URLSearchParams(window.location.search).get("logged_out") === "1") {
           set({ authEpoch: get().authEpoch + 1 })

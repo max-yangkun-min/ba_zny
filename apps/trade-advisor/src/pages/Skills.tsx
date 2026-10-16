@@ -1,11 +1,5 @@
 import { isAdmin } from "../security";
 import ModalShell from "../components/ModalShell";
-// ============================================================
-// Skill 库（参考稿 10/11/12）
-// - 三张卡片：推荐策略（隔日精选）/ 监控策略（冲高风险识别）/ 研究工作流（公开策略研究）
-// - 统一分析输出表（规则与版本 / 可核验证据 / 判断结果 / 得分 / 异常处理）
-// - 编辑 Skill 弹窗 + 参考来源弹窗
-// ============================================================
 
 import { useState, useMemo, useEffect } from "react";
 import { Header } from "../components/ui";
@@ -29,7 +23,6 @@ export default function SkillsPage() {
   const editingRecord = loadedSkill(skills.find((s) => s.id === editing?.id), loading, error);
   const [saveError, setSaveError] = useState("");
 
-  // Reconcile an already-open editor only when the loaded record changes.
   useEffect(() => {
     if (editingRecord) setEditing({ ...editingRecord });
   }, [editingRecord]);
@@ -39,7 +32,6 @@ export default function SkillsPage() {
     if (ready && isAdmin()) { setSaveError(""); setEditing({ ...ready }); }
   };
 
-  // 其他自定义 Skill（非内置三项）
   const customSkills = useMemo(
     () => skills.filter((s) => !["stock-gap-up"].includes(s.name)),
     [skills]
@@ -80,9 +72,7 @@ export default function SkillsPage() {
       {loading && <p role="status" className="text-xs text-ink-500">Skill 加载中，加载完成后可查看、编辑和保存。</p>}
       {error && <p role="alert" className="text-xs text-bull">Skill 加载失败：{error}，暂不可编辑。</p>}
       {!loading && !error && !gapSkill && <p role="status" className="text-xs text-ink-500">等待默认 Skill 记录就绪，暂不可编辑。</p>}
-      {/* 三张卡片 */}
       <div className="grid md:grid-cols-3 gap-6">
-        {/* 推荐策略 */}
         <StrategyCard
           tag="推荐策略"
           title="隔日精选"
@@ -109,7 +99,6 @@ export default function SkillsPage() {
           }
         />
 
-        {/* 监控策略 */}
         <StrategyCard
           tag="监控策略"
           title="冲高风险识别"
@@ -120,7 +109,6 @@ export default function SkillsPage() {
           right={<span className="text-2xs text-ink-400">仅生成提示</span>}
         />
 
-        {/* 研究工作流 */}
         <StrategyCard
           tag="研究工作流"
           title="公开策略研究"
@@ -132,7 +120,6 @@ export default function SkillsPage() {
         />
       </div>
 
-      {/* 自定义 Skill（若有） */}
       {customSkills.length > 0 && (
         <div className="card">
           <div className="px-6 py-4 border-b border-line">
@@ -179,7 +166,6 @@ export default function SkillsPage() {
         </div>
       )}
 
-      {/* 统一分析输出 */}
       <div className="card">
         <div className="px-6 py-4 border-b border-line flex items-center justify-between">
           <h2 className="sec-title">统一分析输出</h2>
@@ -230,7 +216,6 @@ export default function SkillsPage() {
   );
 }
 
-/* ---------------- 策略卡片 ---------------- */
 function StrategyCard({
   tag, title, desc, meta, primary, onPrimary, right, disabled = false,
 }: {
@@ -251,7 +236,6 @@ function StrategyCard({
   );
 }
 
-/* ---------------- 编辑弹窗（参考稿 11） ---------------- */
 function EditModal({
   initial, busy, ready, saveError, onClose, onSave,
 }: {
@@ -351,7 +335,6 @@ function EditModal({
   );
 }
 
-/* ---------------- 参考来源弹窗（参考稿 12） ---------------- */
 function RefModal({ onClose }: { onClose: () => void }) {
   return (
     <ModalShell onClose={onClose} label="Skill 对话框" className="max-w-xl">

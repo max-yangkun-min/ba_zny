@@ -84,7 +84,7 @@ describe("MarkdownRenderer 冒烟测试", () => {
 
     rerender(<MarkdownRenderer mode="streaming">{"这是 **一段还没闭合的加粗**，闭合了"}</MarkdownRenderer>)
     const resolvedStrong = container.querySelector("strong")
-    expect(resolvedStrong).toBe(pendingStrong) // 同一个 DOM 节点，没有被卸载重建
+    expect(resolvedStrong).toBe(pendingStrong)
     expect(resolvedStrong?.getAttribute("data-markdown-pending")).toBeNull()
     expect(resolvedStrong?.textContent).toBe("一段还没闭合的加粗")
   })
@@ -103,7 +103,6 @@ describe("MarkdownRenderer 冒烟测试", () => {
     const { container, rerender } = render(
       <MarkdownRenderer mode="streaming">{"| 步骤 | 描述 |"}</MarkdownRenderer>,
     )
-    // 分隔行还没写完：不该看到字面的竖线文字。
     expect(container.textContent).not.toContain("步骤")
     expect(container.querySelector("table")).toBeNull()
 
@@ -112,7 +111,6 @@ describe("MarkdownRenderer 冒烟测试", () => {
         {"| 步骤 | 描述 |\n| --- | --- |\n| 1 | 宝玉梦醒 |\n"}
       </MarkdownRenderer>,
     )
-    // 分隔行写完，确定是表格了：正常显示。
     expect(container.querySelector("table")).not.toBeNull()
     expect(container.textContent).toContain("步骤")
     expect(container.textContent).toContain("宝玉梦醒")
@@ -127,7 +125,6 @@ describe("MarkdownRenderer 冒烟测试", () => {
         {"| 这不是表格\n\n第二段\n\n第三段"}
       </MarkdownRenderer>,
     )
-    // 后面追加了两个新块，第一段确定冻结成普通段落——原样显示，不再憋着。
     expect(container.querySelector("table")).toBeNull()
     expect(container.textContent).toContain("这不是表格")
   })
@@ -341,20 +338,17 @@ describe("MarkdownRenderer 冒烟测试", () => {
     expect(container.querySelector(".footnotes")).not.toBeNull()
     expect(container.querySelector("sup a")?.textContent).toBe("1")
 
-    // 追加更多段落，让引用所在的段落先跨过冻结边界。
     const step2 = `${step1}\n\n第二段。`
     rerender(<MarkdownRenderer mode="streaming">{step2}</MarkdownRenderer>)
     expect(container.querySelector(".footnotes")).not.toBeNull()
     expect(container.querySelector("sup a")?.textContent).toBe("1")
 
-    // 再追加，让脚注定义本身也跨过冻结边界。
     const step3 = `${step2}\n\n第三段。`
     rerender(<MarkdownRenderer mode="streaming">{step3}</MarkdownRenderer>)
     expect(container.querySelector(".footnotes")).not.toBeNull()
     expect(container.querySelector("sup a")?.textContent).toBe("1")
     expect(container.querySelectorAll("li a")).toHaveLength(1)
 
-    // 两处都已经冻结之后继续追加，脚注区应该继续稳定存在。
     const step4 = `${step3}\n\n第四段。`
     rerender(<MarkdownRenderer mode="streaming">{step4}</MarkdownRenderer>)
     expect(container.querySelector(".footnotes")).not.toBeNull()

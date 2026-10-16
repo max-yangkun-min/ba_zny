@@ -54,8 +54,6 @@ func reasoningFallback(options []ReasoningFallback, err error) (map[string]any, 
 			value = reasoningLeadingConjunction.ReplaceAllString(value, "")
 			for i := range options {
 				option := &options[i]
-				// Portable names are case insensitive; custom wire values are
-				// exact. Preserve the advertised spelling in the retry body.
 				standard := strings.Contains("|minimal|low|medium|high|xhigh|max|", "|"+option.Value+"|")
 				if value != option.Value && !(standard && strings.EqualFold(value, option.Value)) {
 					continue
@@ -73,8 +71,6 @@ func reasoningFallback(options []ReasoningFallback, err error) (map[string]any, 
 	for key, value := range best.ThinkingParams {
 		params[key] = value
 	}
-	// These are the effort fields emitted by the existing Python dialect
-	// compiler. No other thinking switches or administrator overrides change.
 	if params["reasoning_effort"] == best.Value {
 		params["reasoning_effort"] = advertised
 	}

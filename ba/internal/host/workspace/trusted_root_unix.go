@@ -11,11 +11,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// openPinnedRootPlatform opens a directory and records the object represented
-// by its descriptor.  The no-follow mode is used for roots obtained from the
-// legacy string callbacks: a root symlink is only accepted through the
-// explicit OpenTrustedRoot API, where the session manager can pin it before
-// exposing the writable sandbox.
 var errPinnedRootChanged = errors.New("workspace root changed while pinning")
 
 func openPinnedRootPlatform(path string, followRootSymlink bool) (*PinnedRoot, error) {
@@ -31,9 +26,6 @@ func openPinnedRootPlatform(path string, followRootSymlink bool) (*PinnedRoot, e
 	fd, err := unix.Open(abs, flags, 0)
 	if err != nil {
 		if !followRootSymlink && errors.Is(err, unix.ENOENT) {
-			// Keep a non-nil pin for a missing root.  Callers must not fall back
-			// to opening this path later, because an attacker could create a
-			// symlink (for example to /etc) in the meantime.
 			canonical, canonicalErr := canonicalParentPath(abs)
 			if canonicalErr != nil {
 				canonical = abs
@@ -103,10 +95,6 @@ func canonicalParentPath(path string) (string, error) {
 	return filepath.Clean(filepath.Join(parent, filepath.Base(path))), nil
 }
 
-// canonicalPinnedPath records the target path only after checking that the
-// opened descriptor still denotes the object reached through the pathname.
-// Subsequent operations use the descriptor, so a later rename/replacement of
-// the pathname cannot redirect them.
 func canonicalTrustedPath(path string, opened os.FileInfo) (string, error) {
 	canonical, err := filepath.EvalSymlinks(path)
 	if err != nil {
@@ -131,9 +119,6 @@ func dupRootFile(file *os.File) (*os.File, error) {
 	if file == nil {
 		return nil, fs.ErrNotExist
 	}
-	// Dup would share the directory open-file description (and therefore its
-	// Readdir offset) with the pinned root. Reopen `.` relative to the pin so
-	// each operation gets an independent enumeration cursor.
 	fd, err := unix.Openat(int(file.Fd()), ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err

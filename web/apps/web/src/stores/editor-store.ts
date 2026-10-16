@@ -148,7 +148,6 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       const key = `${sessionId}:${filePath}`
       const { [key]: _, ...rest } = state.openedFiles
 
-      // If closing the active file, find another file in the same session to activate
       let newActiveFile = state.activeFile
       if (state.activeFile === key) {
         const remainingFiles = Object.entries(rest).filter(([k]) =>
@@ -245,8 +244,6 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       if (!existingFile || existingFile.content !== source) {
         return state
       }
-      // Rich text initialization can rewrite Markdown spacing. Keep the source
-      // text in sync; only normalize the baseline when there are no unsaved edits.
       const baseline = existingFile.isDirty ? existingFile.baseline : content
       const comparison = existingFile.conflictBaseline ?? baseline
       return {

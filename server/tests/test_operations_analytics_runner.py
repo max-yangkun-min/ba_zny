@@ -329,8 +329,6 @@ async def test_runner_session_creation_obeys_real_sync_runner_transport_guard(tm
     original = engine._session_manager.create_session
 
     def create(session_id, intent, **kwargs):
-        # Exercise the actual event-loop guard that failed on box, with an
-        # in-process HTTP transport rather than any real credentials/network.
         client.request_sync("history/append", {"session_id": session_id})
         original(session_id, intent, **kwargs)
 

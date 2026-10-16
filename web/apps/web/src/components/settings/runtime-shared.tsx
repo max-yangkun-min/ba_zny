@@ -7,7 +7,6 @@ import {
   TooltipTrigger,
 } from "@blade-hq/ui/composites/tooltip"
 
-// 「设备与连接」各部分共用的类型、小组件和打开终端 / Roam 的入口。
 
 export interface DaemonInstance {
   id: string
@@ -64,10 +63,6 @@ export function RuntimeListLoading() {
   )
 }
 
-/**
- * 「目录」旁边那个问号。两张卡片共用：同一个字段的解释只写一份，
- * 不会改了一处漏另一处。
- */
 export function BladeHomeHint() {
   return (
     <TooltipProvider>
@@ -148,8 +143,6 @@ function isWindows(os: string | null | undefined) {
   return /^windows/i.test(os?.trim() || "")
 }
 
-// Roam 的安装、启动和状态探测都是 POSIX shell 命令，在 Windows 电脑上跑的是
-// PowerShell，三个操作都会失败。做出来之前不在界面上给入口，别让用户点了才发现。
 export function supportsRoam(os: string | null | undefined) {
   return !isWindows(os)
 }
