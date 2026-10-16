@@ -14,6 +14,7 @@ export class BladeRuntime {
   configurationError(conversationId: string) { return this.configurationFailures.get(conversationId)?.message; }
   retryConfiguration(conversationId: string) { this.configurationFailures.delete(conversationId); }
   private configurationSyncs = new Map<string, Promise<boolean>>();
+  private baseSolutionFiles?: { path: string; content: string }[];
   private groups = new Map<string, Promise<string>>();
   constructor(private store: Store, private config: Config, private observe: (conversation: ConversationRow, session: AgentSession) => void, private tools?: (conversation: ConversationRow) => ProviderTool[]) {}
   client(owner: string) {
@@ -103,7 +104,8 @@ export class BladeRuntime {
         else throw new Error(`方案不支持符号链接：${path}`);
       }
     };
-    visit('');
+    if (!this.baseSolutionFiles) { visit(''); this.baseSolutionFiles = files.slice(); }
+    else files.push(...this.baseSolutionFiles);
     if (rules !== undefined) {
       const content = '# 用户设置的规则\n\n用户当次要求优先；以下是当前完整规则，替换此前版本。\n' + (rules.content || '当前没有规则。');
       files.push({ path: 'AGENTS.md.j2', content: `{# rules revision ${rules.revision} #}\n{{ ${JSON.stringify(content)} }}` });
@@ -198,6 +200,13 @@ export class BladeRuntime {
     this.providers.get(conversationId)?.dispose();
     this.providers.delete(conversationId);
   }
+  releaseSession(conversationId: string, session: AgentSession) {
+    this.releaseProvider(conversationId);
+    this.sessions.delete(conversationId);
+    this.configured.delete(conversationId);
+    this.configurationFailures.delete(conversationId);
+    session.dispose();
+  }
   async retire(conversation: ConversationRow) {
     this.releaseProvider(conversation.id);
     const connected = this.sessions.get(conversation.id);
@@ -237,7 +246,7 @@ export class BladeRuntime {
   async upload(conversation: ConversationRow, fileId: string) {
     const file = this.store.file(conversation.owner, fileId); if (!file) throw new Error('附件不存在');
     const name = `${file.id}-${file.name.replace(/[^\p{L}\p{N}._-]/gu, '_')}`;
-    const result = await this.client(conversation.owner).sessions.uploadFiles(conversation.ba_id!, 'uploads', [new File([new Uint8Array(this.store.fileBytes(fileId))], name, { type: file.mime })]);
+    const result = await this.client(conversation.owner).sessions.uploadFiles(conversation.ba_id!, 'uploads', [new File([new Uint8Array(await this.store.fileBytes(fileId))], name, { type: file.mime })]);
     if (result.failed.length || !result.uploaded.length) throw new Error('附件传给执行会话失败');
     const uploaded = result.results[0]?.path ?? name;
     return uploaded.startsWith('/') || uploaded.startsWith('uploads/') ? uploaded : `uploads/${uploaded}`;

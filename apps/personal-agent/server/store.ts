@@ -1,6 +1,7 @@
 import { type Config } from './config.js';
-import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync, readFileSync, writeFileSync, existsSync, chmodSync, rmSync } from 'node:fs';
+import { DatabaseSync, type StatementSync } from 'node:sqlite';
+import { mkdirSync, readFileSync, writeFileSync, existsSync, chmodSync, createReadStream } from 'node:fs';
+import { readFile, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID, createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -54,6 +55,7 @@ export interface CommandRow {
 }
 export class Store {
   readonly db: DatabaseSync;
+  private statements = new Map<string, StatementSync>();
   readonly changes = new EventEmitter();
   readonly filesDir: string;
   private key: Buffer;
@@ -114,6 +116,10 @@ export class Store {
       CREATE TABLE IF NOT EXISTS commands(
         id TEXT PRIMARY KEY, owner TEXT NOT NULL, conversation_id TEXT NOT NULL REFERENCES conversations(id),
         kind TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', error TEXT, created_at TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS commands_pending ON commands(conversation_id) WHERE status IN ('pending','uncertain');
+      CREATE INDEX IF NOT EXISTS tasks_active ON tasks(status,id);
+      CREATE INDEX IF NOT EXISTS conversations_active ON conversations(id) WHERE ba_id IS NOT NULL AND status IN ('running','waiting_for_input');
+      CREATE INDEX IF NOT EXISTS tasks_owner_updated ON tasks(owner,updated_at DESC,created_at DESC,id DESC);
       CREATE TABLE IF NOT EXISTS tool_receipts(
         conversation_id TEXT NOT NULL, request_id TEXT NOT NULL, name TEXT NOT NULL, digest TEXT NOT NULL, result TEXT NOT NULL,
         PRIMARY KEY(conversation_id, request_id));
@@ -167,9 +173,14 @@ export class Store {
     `);
     this.changes.setMaxListeners(0);
   }
-  run(sql: string, ...values: (string | number | null)[]) { return this.db.prepare(sql).run(...values); }
-  get<T>(sql: string, ...values: (string | number | null)[]): T | undefined { return this.db.prepare(sql).get(...values) as T | undefined; }
-  all<T>(sql: string, ...values: (string | number | null)[]): T[] { return this.db.prepare(sql).all(...values) as T[]; }
+  private statement(sql: string) {
+    let statement = this.statements.get(sql);
+    if (!statement) { statement = this.db.prepare(sql); this.statements.set(sql, statement); }
+    return statement;
+  }
+  run(sql: string, ...values: (string | number | null)[]) { return this.statement(sql).run(...values); }
+  get<T>(sql: string, ...values: (string | number | null)[]): T | undefined { return this.statement(sql).get(...values) as T | undefined; }
+  all<T>(sql: string, ...values: (string | number | null)[]): T[] { return this.statement(sql).all(...values) as T[]; }
   transaction<T>(fn: () => T): T {
     this.db.exec('BEGIN IMMEDIATE');
     try { const value = fn(); this.db.exec('COMMIT'); return value; }
@@ -215,17 +226,17 @@ export class Store {
   main(owner: string) {
     return this.get<ConversationRow>('SELECT * FROM conversations WHERE owner=? AND task_id IS NULL', owner) ?? this.createConversation(owner, '我的助手');
   }
-  reset(owner: string) {
+  async reset(owner: string) {
     const files = this.all<{ id: string }>('SELECT id FROM files WHERE owner=?', owner);
     const main = this.transaction(() => {
       this.run('DELETE FROM tool_receipts WHERE conversation_id IN (SELECT id FROM conversations WHERE owner=?)', owner);
       for (const table of ['schedule_runs', 'schedules', 'commands', 'debug', 'messages', 'tasks', 'conversations', 'files']) this.run(`DELETE FROM ${table} WHERE owner=?`, owner);
       return this.main(owner);
     });
-    for (const file of files) {
-      try { rmSync(join(this.filesDir, file.id), { force: true }); }
+    await Promise.all(files.map(async file => {
+      try { await rm(join(this.filesDir, file.id), { force: true }); }
       catch { this.debug(owner, main.id, 'error', { message: '旧附件文件清理失败，附件访问权限已撤销', fileId: file.id }); }
-    }
+    }));
     return main;
   }
   conversation(conversationId: string) { return this.get<ConversationRow>('SELECT * FROM conversations WHERE id=?', conversationId); }
@@ -270,20 +281,37 @@ export class Store {
     const last = items.at(-1);
     return { items, nextCursor: rows.length > limit && last ? { sequence: last.sequence, id: last.id } : null };
   }
-  saveFile(owner: string, name: string, mime: string, bytes: Buffer): Attachment {
-    const fileId = id(); writeFileSync(join(this.filesDir, fileId), bytes, { mode: 0o600, flag: 'wx' });
-    this.run('INSERT INTO files VALUES(?,?,?,?,?)', fileId, owner, name, mime, bytes.length);
-    return { id: fileId, name, mime, size: bytes.length };
+  async saveFile(owner: string, name: string, mime: string, bytes: Buffer, conversationId: string): Promise<Attachment> {
+    const fileId = id(); const path = join(this.filesDir, fileId);
+    await writeFile(path, bytes, { mode: 0o600, flag: 'wx' });
+    try {
+      // A reset may have removed the owning conversation during the write.
+      if (this.conversation(conversationId)?.owner !== owner) throw new Error('助手已重置');
+      this.run('INSERT INTO files VALUES(?,?,?,?,?)', fileId, owner, name, mime, bytes.length);
+      return { id: fileId, name, mime, size: bytes.length };
+    } catch (error) { await rm(path, { force: true }); throw error; }
   }
-  fileBytes(fileId: string) { return readFileSync(join(this.filesDir, fileId)); }
+  fileBytes(fileId: string) { return readFile(join(this.filesDir, fileId)); }
+  fileStream(fileId: string) { return createReadStream(join(this.filesDir, fileId)); }
+  debugMessages(owner: string, conversationId: string, messages: { identity: string; kind: string; data: unknown }[]) {
+    if (!messages.length) return;
+    this.transaction(() => {
+      let changed = false;
+      for (const message of messages) changed = this.writeDebug(owner, conversationId, message.kind, message.data, message.identity) || changed;
+      if (changed) this.event(owner, 'debug');
+    });
+  }
   debug(owner: string, conversationId: string, kind: string, data: unknown, identity?: string) {
+    if (this.writeDebug(owner, conversationId, kind, data, identity)) this.event(owner, 'debug');
+  }
+  private writeDebug(owner: string, conversationId: string, kind: string, data: unknown, identity?: string) {
     const json = JSON.stringify(data);
     if (identity) {
       const previous = this.get<{ data: string }>('SELECT data FROM debug WHERE conversation_id=? AND identity=?', conversationId, identity);
-      if (previous?.data === json) return;
+      if (previous?.data === json) return false;
       this.run('INSERT INTO debug(owner,conversation_id,kind,data,created_at,identity) VALUES(?,?,?,?,?,?) ON CONFLICT(conversation_id,identity) DO UPDATE SET data=excluded.data', owner, conversationId, kind, json, now(), identity);
     } else this.run('INSERT INTO debug(owner,conversation_id,kind,data,created_at,identity) VALUES(?,?,?,?,?,?)', owner, conversationId, kind, json, now(), null);
-    this.event(owner, 'debug');
+    return true;
   }
   debugEntries(owner: string, conversationId: string, before = Number.MAX_SAFE_INTEGER): DebugEntry[] {
     return this.all<any>('SELECT * FROM debug WHERE owner=? AND conversation_id=? AND id<? ORDER BY id DESC LIMIT 100', owner, conversationId, before).reverse().map(r => ({ id: r.id, conversationId: r.conversation_id, kind: r.kind, data: JSON.parse(r.data), createdAt: r.created_at }));
@@ -292,7 +320,7 @@ export class Store {
     const conversations = this.all<ConversationRow>('SELECT * FROM conversations WHERE owner=? ORDER BY created_at', owner).map<Conversation>(r => ({ id: r.id, taskId: r.task_id, title: r.title, status: r.status, error: r.error, baUrl: r.ba_id ? `${this.config.baUrl}/chat/${encodeURIComponent(r.ba_id)}` : null }));
     return { messages: this.messages(owner), tasks: this.tasks(owner), conversations, cursor: this.cursor(owner) };
   }
-  close() { this.db.close(); }
+  close() { this.statements.clear(); this.db.close(); }
 
   pushEvent(event: InboundEvent, owner: string, source: string): { inserted: boolean; id: number } {
     const seen = this.get<{ id: number }>(

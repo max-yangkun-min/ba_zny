@@ -57,7 +57,7 @@ test('管理员配置加密且不回显，撤权拒绝修改；身份隔离并�
     assert.ok(!s.store.get<{ value: string }>('SELECT value FROM email_settings')!.value.includes('private-test-key'));
     const alice = await s.caller('alice').email.identity();
     assert.notEqual(alice.address, (await s.caller('bob').email.identity()).address);
-    s.store.reset('alice');
+    await s.store.reset('alice');
     s.restart();
     assert.equal((await s.email.identity('alice')).address, alice.address);
     assert.deepEqual(s.email.configuration(), saved);
@@ -75,7 +75,7 @@ test('主助手与任务共用 PA 身份，附件按用户隔离，声明覆盖�
     const worker = s.tools('alice', 'task-one');
     const bob = s.tools('bob');
     assert.deepEqual((await main.call('get_email_identity', {})).value, (await worker.call('get_email_identity', {})).value);
-    const file = s.store.saveFile('alice', 'report.txt', 'text/plain', Buffer.from('report'));
+    const file = await s.store.saveFile('alice', 'report.txt', 'text/plain', Buffer.from('report'), s.store.main('alice').id);
     const args = { ...input, attachments: [{ name: 'report.txt', fileId: file.id }] };
     assert.equal((await main.call('send_email', args, 'forged-session')).isError, true);
     assert.equal((await bob.call('send_email', args)).isError, true);
@@ -93,7 +93,7 @@ test('主助手与任务共用 PA 身份，附件按用户隔离，声明覆盖�
     assert.equal((await main.call('get_email_delivery', { requestId: input.requestId })).value!.status, 'delivered');
     await assert.rejects(s.email.delivery('bob', input.requestId), /找不到/);
     assert.equal((await main.call('send_email', { ...args, subject: '不同邮件' })).isError, true);
-    s.store.reset('alice');
+    await s.store.reset('alice');
     assert.equal((await worker.call('send_email', { ...args, requestId: 'stale-email' })).isError, true);
   } finally { s.close(); }
 });

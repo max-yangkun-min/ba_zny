@@ -131,7 +131,7 @@ for (const action of ['reset', 'stop'] as const) test(`首次目录读取期间 
     const processing = (s.engine as any).process(main);
     await reading;
     if (task) s.store.setTask('alice', task.id, 'stopping');
-    else s.store.reset('alice');
+    else await s.store.reset('alice');
     resolve(catalog);
     await processing;
     assert.equal(prepared, false);

@@ -89,7 +89,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
         } else {
           const bytes = file.path ? await engine.blade.file(current, file.path, signal) : Buffer.from(file.content!, 'utf8');
           guard(signal);
-          stored = engine.store.saveFile(conversation.owner, basename(file.name).replace(/[\r\n\x00]/g, '_'), file.mime ?? mimeFor(file.name), bytes);
+          stored = await engine.store.saveFile(conversation.owner, basename(file.name).replace(/[\r\n\x00]/g, '_'), file.mime ?? mimeFor(file.name), bytes, conversation.id);
         }
         bubbles.push({ content: '', files: [stored] });
         if (file.path && current.ba_id) fileReferences.push({ name: stored.name, session_id: current.ba_id, path: file.path });
@@ -117,7 +117,7 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
       if (file.fileId) {
         const owned = engine.store.file(conversation.owner, file.fileId);
         if (!owned) throw new Error('附件不存在或不属于当前用户');
-        bytes = engine.store.fileBytes(owned.id);
+        bytes = await engine.store.fileBytes(owned.id);
       } else {
         bytes = file.path ? await engine.blade.file(current, file.path, signal) : Buffer.from(file.content!, 'utf8');
       }

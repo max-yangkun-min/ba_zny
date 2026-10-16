@@ -54,7 +54,7 @@ test('旧会话完整升级且并发、同版本与重启不重复提交，绑�
     const engine = new Engine(s.store, s.config);
     engine.wake = () => {};
     const task = engine.delegation.delegate('alice', { title: '保留任务', instruction: '执行' });
-    const file = s.store.saveFile('alice', 'keep.txt', 'text/plain', Buffer.from('keep'));
+    const file = await s.store.saveFile('alice', 'keep.txt', 'text/plain', Buffer.from('keep'), s.store.main('alice').id);
     assert.deepEqual(await Promise.all([s.runtime.ensureConfiguration(s.conversation), s.runtime.ensureConfiguration(s.conversation)]), [true, true]);
     assert.equal(s.requests.length, 1);
     const request = s.requests[0];
@@ -70,7 +70,7 @@ test('旧会话完整升级且并发、同版本与重启不重复提交，绑�
     assert.equal(s.store.conversation(s.conversation.id)!.ba_id, 'existing-ba');
     assert.equal(s.store.messages('alice')[0].id, message);
     assert.equal(s.store.task('alice', task.id)!.id, task.id);
-    assert.equal(s.store.fileBytes(file.id).toString(), 'keep');
+    assert.equal((await s.store.fileBytes(file.id)).toString(), 'keep');
   } finally { s.close(); }
 });
 

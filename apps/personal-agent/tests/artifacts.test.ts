@@ -21,12 +21,12 @@ function setup() {
 test('生成内容按最近交付排序，同一消息的多文件稳定分页，重复交付去重且不受聊天窗口限制', async () => {
   const s = setup();
   try {
-    const files = ['report.html', 'report.html', 'chart.png'].map(name => s.store.saveFile('alice', name, 'text/html', Buffer.from('test')));
+    const files = await Promise.all(['report.html', 'report.html', 'chart.png'].map(name => s.store.saveFile('alice', name, 'text/html', Buffer.from('test'), s.store.main('alice').id)));
     s.store.insertMessage('alice', 'assistant', '交付', files);
     s.store.insertMessage('alice', 'assistant', '再次交付', [files[1]]);
-    const upload = s.store.saveFile('alice', 'upload.txt', 'text/plain', Buffer.from('upload'));
+    const upload = await s.store.saveFile('alice', 'upload.txt', 'text/plain', Buffer.from('upload'), s.store.main('alice').id);
     s.store.insertMessage('alice', 'user', '输入', [upload]);
-    s.store.saveFile('alice', 'not-delivered.txt', 'text/plain', Buffer.from('not delivered'));
+    await s.store.saveFile('alice', 'not-delivered.txt', 'text/plain', Buffer.from('not delivered'), s.store.main('alice').id);
     for (let i = 0; i < 105; i++) s.store.insertMessage('alice', 'user', `后续消息 ${i}`, []);
     assert.equal(s.store.messages('alice').some(message => message.role === 'assistant'), false);
     const found: string[] = [];
@@ -45,14 +45,14 @@ test('生成内容按最近交付排序，同一消息的多文件稳定分页�
 test('生成内容鉴权同时隔离消息与文件 owner，重置后清空自身列表', async () => {
   const s = setup();
   try {
-    const a = s.store.saveFile('alice', 'alice.html', 'text/html', Buffer.from('alice'));
-    const b = s.store.saveFile('bob', 'bob.html', 'text/html', Buffer.from('bob'));
+    const a = await s.store.saveFile('alice', 'alice.html', 'text/html', Buffer.from('alice'), s.store.main('alice').id);
+    const b = await s.store.saveFile('bob', 'bob.html', 'text/html', Buffer.from('bob'), s.store.main('bob').id);
     s.store.insertMessage('alice', 'assistant', '交付', [a, b]);
     s.store.insertMessage('bob', 'assistant', '交付', [b, a]);
     await assert.rejects(s.caller().artifacts({ limit: 6 }), { code: 'UNAUTHORIZED' });
     assert.deepEqual((await s.caller('alice').artifacts({ limit: 6 })).items.map(file => file.id), [a.id]);
     assert.deepEqual((await s.caller('bob').artifacts({ limit: 6 })).items.map(file => file.id), [b.id]);
-    s.store.reset('alice');
+    await s.store.reset('alice');
     assert.deepEqual((await s.caller('alice').artifacts({ limit: 6 })).items, []);
     assert.equal((await s.caller('bob').artifacts({ limit: 6 })).items.length, 1);
   } finally { s.close(); }

@@ -42,11 +42,11 @@ export class Engine {
     const conversations = this.store.all<ConversationRow>('SELECT * FROM conversations WHERE owner=?', owner);
     let cleared = false;
     try {
-      const main = this.store.reset(owner);
+      const main = await this.store.reset(owner);
       cleared = true;
       for (const conversation of conversations) {
-        clearTimeout(this.syncTimers.get(conversation.id));
-        this.syncTimers.delete(conversation.id); this.activities.delete(conversation.id);
+        this.observations.get(conversation.id)?.dispose();
+        this.activities.delete(conversation.id);
       }
       const stopped = await Promise.allSettled(conversations.map(c => this.blade.retire(c)));
       for (const result of stopped) if (result.status === 'rejected') this.store.debug(owner, main.id, 'error', { message: `旧会话停止失败：${this.safeError(result.reason)}` });
@@ -60,6 +60,7 @@ export class Engine {
   }
   private timer?: NodeJS.Timeout;
   private closed = false;
+  private observations = new Map<string, { flush: () => void; dispose: () => void }>();
   private syncTimers = new Map<string, NodeJS.Timeout>();
   constructor(readonly store: Store, readonly config: Config) {
     this.blade = new BladeRuntime(store, config, (c, s) => this.observe(c, s), c => conversationTools(this, c));
@@ -75,10 +76,11 @@ export class Engine {
     this.deliverPushes();
     const conversations = this.store.all<ConversationRow>(`SELECT c.* FROM conversations c WHERE
       (c.ba_id IS NOT NULL AND c.status IN ('running','waiting_for_input'))
-      OR EXISTS(SELECT 1 FROM commands q WHERE q.conversation_id=c.id AND q.status IN ('pending','uncertain'))
-      OR EXISTS(SELECT 1 FROM tasks t WHERE t.id=c.task_id AND t.status IN ('running','waiting','stopping'))`);
+      UNION SELECT c.* FROM commands q JOIN conversations c ON c.id=q.conversation_id WHERE q.status IN ('pending','uncertain')
+      UNION SELECT c.* FROM tasks t JOIN conversations c ON c.task_id=t.id WHERE t.status IN ('running','waiting','stopping')`);
+    const selected = new Set(conversations.map(c => c.id));
     for (const main of this.store.all<ConversationRow>('SELECT * FROM conversations WHERE task_id IS NULL AND ba_id IS NOT NULL')) {
-      if (this.blade.needsConfigurationSync(main.id) && !conversations.some(c => c.id === main.id)) conversations.push(main);
+      if (this.blade.needsConfigurationSync(main.id) && !selected.has(main.id)) conversations.push(main);
     }
     for (const conversation of conversations) if (!this.resetting.has(conversation.owner) && !this.busy.has(conversation.id)) {
       this.busy.add(conversation.id);
@@ -124,6 +126,7 @@ export class Engine {
           const cancelled = await session.cancelQueuedMessage(item.id, item.version); if (!cancelled.ok) throw new Error('停止待执行输入失败');
         }
         if (state.isStreaming || state.status === 'running' || state.status === 'waiting_for_input') await session.stop();
+        this.releaseConversation(conversation, session);
       }
       if (!this.store.conversation(conversation.id)) return;
       this.store.run("UPDATE commands SET status='cancelled' WHERE conversation_id=? AND status IN ('pending','uncertain')", conversation.id);
@@ -204,37 +207,61 @@ export class Engine {
     this.store.event(command.owner);
   }
   private observe(conversation: ConversationRow, session: AgentSession) {
+    this.observations.get(conversation.id)?.dispose();
+    // SDK messages are immutable. Do not serialize/read unchanged history on each token.
+    const persisted = new WeakSet<ReturnType<AgentSession['getState']>['messages'][number]>();
+    let status = conversation.status; let error = conversation.error;
+    const flush = () => {
+      if (this.closed || !this.store.conversation(conversation.id)) return;
+      const state = session.getState();
+      const activity = describeActivity(state);
+      const previous = this.activities.get(conversation.id);
+      let changed = false;
+      if (!previous || previous.phase !== activity.phase || previous.description !== activity.description || previous.detail !== activity.detail || previous.animation !== activity.animation) {
+        this.activities.set(conversation.id, { ...activity, updatedAt: Date.now() });
+        if (conversation.task_id && previous && activity.detail && previous.detail !== activity.detail) {
+          this.store.run("UPDATE tasks SET updated_at=? WHERE owner=? AND id=? AND status='running'", new Date().toISOString(), conversation.owner, conversation.task_id);
+        }
+        changed = true;
+      }
+      const nextStatus = state.isStreaming ? 'running' : state.status ?? 'created';
+      if (status !== nextStatus || error !== state.errorMessage) {
+        this.store.run('UPDATE conversations SET status=?,error=? WHERE id=?', nextStatus, state.errorMessage, conversation.id);
+        status = nextStatus; error = state.errorMessage; changed = true;
+      }
+      if (changed) this.store.event(conversation.owner);
+      const messages = state.messages.filter(message => message.entry_id && !persisted.has(message));
+      this.store.debugMessages(conversation.owner, conversation.id, messages.map(message => ({
+        identity: message.entry_id!, kind: message.role,
+        data: {
+          content: message.content, status: message.status, contextAttachments: message.context_attachments,
+          tools: message.tool_calls?.map(tool => ({ id: tool.id, name: tool.name, arguments: tool.arguments, result: tool.result, status: tool.status })),
+        },
+      })));
+      for (const message of messages) persisted.add(message);
+    };
     const update = () => {
-      if (!this.store.conversation(conversation.id)) return;
       if (this.syncTimers.has(conversation.id) || this.closed) return;
       this.syncTimers.set(conversation.id, setTimeout(() => {
-        if (!this.store.conversation(conversation.id)) return;
         this.syncTimers.delete(conversation.id);
-        const state = session.getState();
-        const activity = describeActivity(state);
-        const previous = this.activities.get(conversation.id);
-        if (!previous || previous.phase !== activity.phase || previous.description !== activity.description || previous.detail !== activity.detail || previous.animation !== activity.animation) {
-          this.activities.set(conversation.id, { ...activity, updatedAt: Date.now() });
-          if (conversation.task_id && previous && activity.detail && previous.detail !== activity.detail) {
-            this.store.run("UPDATE tasks SET updated_at=? WHERE owner=? AND id=? AND status='running'", new Date().toISOString(), conversation.owner, conversation.task_id);
-          }
-          this.store.event(conversation.owner);
-        }
-        this.store.run('UPDATE conversations SET status=?,error=? WHERE id=?', state.isStreaming ? 'running' : state.status ?? 'created', state.errorMessage, conversation.id);
-        for (const message of state.messages) {
-          if (!message.entry_id) continue;
-          this.store.debug(conversation.owner, conversation.id, message.role, {
-            content: message.content, status: message.status, contextAttachments: message.context_attachments,
-            tools: message.tool_calls?.map(tool => ({ id: tool.id, name: tool.name, arguments: tool.arguments, result: tool.result, status: tool.status })),
-          }, message.entry_id);
-        }
-        this.reconcile(conversation, session);
+        flush();
+        if (!this.busy.has(conversation.id)) this.reconcile(conversation, session);
       }, 500));
     };
-    session.subscribe(update);
-    session.on('chatEnd', update);
-    session.on('error', error => { if (this.store.conversation(conversation.id)) this.store.debug(conversation.owner, conversation.id, 'error', { message: this.safeError(new Error(error.message)) }); });
+    const unsubscribe = session.subscribe(update);
+    const offEnd = session.on('chatEnd', update);
+    const offError = session.on('error', error => { if (this.store.conversation(conversation.id)) this.store.debug(conversation.owner, conversation.id, 'error', { message: this.safeError(new Error(error.message)) }); });
+    this.observations.set(conversation.id, { flush, dispose: () => {
+      clearTimeout(this.syncTimers.get(conversation.id)); this.syncTimers.delete(conversation.id);
+      unsubscribe?.(); offEnd?.(); offError?.(); this.observations.delete(conversation.id);
+    } });
     update();
+  }
+  private releaseConversation(conversation: ConversationRow, session: AgentSession) {
+    const observer = this.observations.get(conversation.id);
+    observer?.flush(); observer?.dispose();
+    this.activities.delete(conversation.id);
+    this.blade.releaseSession(conversation.id, session);
   }
   private reconcile(conversation: ConversationRow, session: AgentSession) {
     if (!conversation.task_id || !this.store.conversation(conversation.id)) return;
@@ -254,7 +281,7 @@ export class Engine {
     if (state.status === 'waiting_for_input') { if (task.status !== 'waiting') this.store.setTask(conversation.owner, task.id, 'waiting'); return; }
     const status = state.status === 'completed' ? 'succeeded' : state.status === 'failed' ? 'failed' : state.status === 'interrupted' ? 'stopped' : null;
     if (!status || state.isStreaming) return;
-    if (task.status === status) { this.blade.releaseProvider(conversation.id); return; }
+    if (task.status === status) { this.releaseConversation(conversation, session); return; }
     this.store.transaction(() => {
       this.store.setTask(conversation.owner, task.id, status, status === 'failed' ? state.errorMessage : null);
       const generations = this.store.get<{ generation: number; reported_generation: number }>('SELECT generation,reported_generation FROM tasks WHERE id=?', task.id)!;
@@ -279,12 +306,12 @@ export class Engine {
         });
       }
     });
-    this.blade.releaseProvider(conversation.id);
+    this.releaseConversation(conversation, session);
     this.wake();
   }
   safeError(error: unknown) {
     const message = error instanceof Error ? error.message : '连接失败';
     return message.replace(/Bearer\s+\S+|sk-[\w-]+/gi, '[凭据已隐藏]').slice(0, 500);
   }
-  close() { this.closed = true; this.schedules.close(); clearInterval(this.timer); for (const timer of this.syncTimers.values()) clearTimeout(timer); this.blade.dispose(); }
+  close() { this.closed = true; this.schedules.close(); clearInterval(this.timer); for (const observer of this.observations.values()) observer.dispose(); this.blade.dispose(); }
 }

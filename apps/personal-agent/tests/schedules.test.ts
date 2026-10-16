@@ -45,7 +45,7 @@ test('定时 worker 用原会话级 RPC 交付文字和实际执行会话附件�
   const payload={requestId:'schedule-publish-001',messages:[{content:'报表整理好了'},{attachments:[{name:'发票报表.txt',path:'/root/invoices/report.txt'}]}]};
   assert.equal((await send.handler(payload,context)).isError,undefined);
   assert.equal((await send.handler(payload,context)).isError,undefined);
-  const messages=s.store.messages('alice');assert.equal(messages.length,2);assert.equal(messages[0].content,'报表整理好了');assert.equal(s.store.fileBytes(messages[1].attachments[0].id).toString(),'报表内容');assert.equal(s.store.messages('bob').length,0);
+  const messages=s.store.messages('alice');assert.equal(messages.length,2);assert.equal(messages[0].content,'报表整理好了');assert.equal((await s.store.fileBytes(messages[1].attachments[0].id)).toString(),'报表内容');assert.equal(s.store.messages('bob').length,0);
   assert.deepEqual(s.fileReads,['/api/sessions/scheduled-worker-ba/files/%2Froot%2Finvoices%2Freport.txt']);
   const stop=tools.find(tool=>tool.name==='schedule_stop')!;
   assert.equal((await stop.handler({requestId:'stop-schedule-001'},context)).isError,undefined);assert.equal(s.engine.schedules.get('alice',schedule.id).enabled,0);
@@ -70,6 +70,6 @@ test('重叠执行独立启动，停止不打断已领取的检查，重置不�
  const pending:Array<(result:SandboxScriptResult)=>void>=[];const s=setup(()=>new Promise(resolve=>pending.push(resolve)));try{
   const task=s.engine.schedules.create('alice',input,now);await s.engine.schedules.tick(due);await s.engine.schedules.tick(new Date(+due+1800000));assert.equal(pending.length,2);
   s.engine.schedules.update('alice',task.id,{action:'stop'},due);pending[0]({output:'完成',exit_code:1,timed_out:false,error:null});pending[1]({output:'完成',exit_code:0,timed_out:false,error:null});await s.engine.schedules.wait();assert.equal(s.store.tasks('alice').length,1);
-  const other=s.engine.schedules.create('bob',input,now);await s.engine.schedules.tick(due);s.store.reset('bob');pending[2]({output:'旧结果',exit_code:1,timed_out:false,error:null});await s.engine.schedules.wait();assert.equal(s.store.tasks('bob').length,0);assert.throws(()=>s.engine.schedules.get('bob',other.id));
+  const other=s.engine.schedules.create('bob',input,now);await s.engine.schedules.tick(due);await s.store.reset('bob');pending[2]({output:'旧结果',exit_code:1,timed_out:false,error:null});await s.engine.schedules.wait();assert.equal(s.store.tasks('bob').length,0);assert.throws(()=>s.engine.schedules.get('bob',other.id));
  }finally{s.close();}
 });

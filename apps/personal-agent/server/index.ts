@@ -32,15 +32,21 @@ export async function createApp(config = loadConfig()) {
   app.get('/api/health', () => ({ ok: true }));
   app.post('/api/files', async (request, reply) => {
     const owner = store.authenticate(request.cookies.pa_session); if (!owner) return reply.code(401).send({ error: '请先登录' });
+    if (engine.isResetting(owner)) return reply.code(409).send({ error: '助手正在重置，请稍后上传附件' });
+    const conversationId = store.main(owner).id;
     const file = await request.file(); if (!file) return reply.code(400).send({ error: '请选择文件' });
     const bytes = await file.toBuffer();
     const name = file.filename.replace(/[/\\\r\n\x00]/g, '_').slice(0, 200) || '附件';
-    return store.saveFile(owner, name, mimeFor(name), bytes);
+    try { return await store.saveFile(owner, name, mimeFor(name), bytes, conversationId); }
+    catch (error) {
+      if (!store.conversation(conversationId)) return reply.code(409).send({ error: '助手已重置，请重新上传附件' });
+      throw error;
+    }
   });
   app.get<{ Params: { id: string } }>('/api/files/:id', async (request, reply) => {
     const owner = store.authenticate(request.cookies.pa_session); if (!owner) return reply.code(401).send({ error: '请先登录' });
     const file = store.file(owner, request.params.id); if (!file) return reply.code(404).send({ error: '文件不存在' });
-    return reply.type('application/octet-stream').header('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(file.name)}`).header('Content-Security-Policy', "sandbox; default-src 'none'").send(store.fileBytes(file.id));
+    return reply.type('application/octet-stream').header('Content-Length', file.size).header('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(file.name)}`).header('Content-Security-Policy', "sandbox; default-src 'none'").send(store.fileStream(file.id));
   });
   await app.register(fastifyTRPCPlugin, { prefix: '/api/trpc', trpcOptions: { router: createRouter(engine), createContext: ({ req }: CreateFastifyContextOptions) => context(req, engine), onError: ({ error }: { error: TRPCError }) => { if (error.code === 'INTERNAL_SERVER_ERROR') app.log.error({ message: engine.safeError(error) }, 'API error'); } } });
   if (existsSync(resolve('dist/web/index.html'))) {

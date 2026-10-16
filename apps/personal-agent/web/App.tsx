@@ -135,6 +135,16 @@ function Workspace({ user }: { user: Profile }) {
   const debug = useQuery({ queryKey: ['debug', selectedConversation], queryFn: () => api.debug.query({ conversationId: selectedConversation }), enabled: mode === 'debug' && !!selectedConversation });
   useEffect(() => {
     if (!data) return;
+    const pending = new Set<string>();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const invalidate = (key: string) => {
+      pending.add(key);
+      timer ??= setTimeout(() => {
+        timer = undefined;
+        for (const queryKey of pending) void client.invalidateQueries({ queryKey: [queryKey] });
+        pending.clear();
+      }, 200);
+    };
     const subscription = api.changes.subscribe({ lastEventId: String(data.cursor) }, {
       onData: event => {
         if (event.data.kind === 'reset') {
@@ -144,21 +154,21 @@ function Workspace({ user }: { user: Profile }) {
           setConversationId(''); setSelectedTask(null); setOptimistic(null); setPreview(null); setFullArtifact(null); setQuote(null);
           setOlder([]); setDebugOlder([]); setFiles([]); setText(''); setError(''); setUnread(0);
           setHasOlder(true); setHasDebugOlder(true); lastSequence.current = 0; sendRequest.current = null;
-          void client.invalidateQueries({ queryKey: ['channelEvents'] });
-          void client.invalidateQueries({ queryKey: ['artifacts'] });
+          invalidate('channelEvents');
+          invalidate('artifacts');
           client.removeQueries({ queryKey: ['debug'] }); client.removeQueries({ queryKey: ['taskProgress'] });
           client.removeQueries({ queryKey: ['schedules'] }); setShowSchedules(false);
-          void client.invalidateQueries({ queryKey: ['snapshot'] }); return;
+          invalidate('snapshot'); return;
         }
-        if (event.data.kind === 'rules') void client.invalidateQueries({ queryKey: ['rules'] });
-        if (event.data.kind === 'channel') void client.invalidateQueries({ queryKey: ['channelEvents'] });
-        if (event.data.kind === 'state') { void client.invalidateQueries({ queryKey: ['snapshot'] }); void client.invalidateQueries({ queryKey: ['artifacts'] }); }
-        if (event.data.kind === 'debug') { void client.invalidateQueries({ queryKey: ['debug'] }); void client.invalidateQueries({ queryKey: ['taskProgress'] }); void client.invalidateQueries({ queryKey: ['snapshot'] }); }
+        if (event.data.kind === 'rules') invalidate('rules');
+        if (event.data.kind === 'channel') invalidate('channelEvents');
+        if (event.data.kind === 'state') { invalidate('snapshot'); invalidate('artifacts'); }
+        if (event.data.kind === 'debug') { invalidate('debug'); invalidate('taskProgress'); }
       },
       onConnectionStateChange: state => setConnection(state.state),
       onError: err => { setConnection('error'); if (err.data?.code === 'UNAUTHORIZED') void client.invalidateQueries({ queryKey: ['profile'] }); },
     });
-    return () => subscription.unsubscribe();
+    return () => { clearTimeout(timer); subscription.unsubscribe(); };
   }, [!!data, client]);
   useEffect(() => {
     if (!data || mode !== 'normal') return;
