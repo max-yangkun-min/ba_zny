@@ -1,0 +1,54 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "erpnext",
+  "version": "0.1.0",
+  "description": "连接 ERPNext，查询采购订单并创建待办。",
+  "extensions": {
+    "cn.com.bladeai.agent": {
+      "display_name": "ERPNext",
+      "config": {
+        "schema": "config.schema.json",
+        "fields": {
+          "base_url": {
+            "scope": "personal",
+            "secret": false
+          },
+          "username": {
+            "scope": "personal",
+            "secret": false
+          },
+          "password": {
+            "scope": "personal",
+            "secret": true
+          }
+        }
+      },
+      "connector": {
+        "lifecycle": {
+          "connect": {
+            "server": "erp",
+            "tool": "connection_connect"
+          },
+          "verify": {
+            "server": "erp",
+            "tool": "connection_verify"
+          },
+          "disconnect": {
+            "server": "erp",
+            "tool": "connection_disconnect"
+          }
+        },
+        "operations": [
+          {
+            "server": "erp",
+            "tool": "purchase_orders_list"
+          },
+          {
+            "server": "erp",
+            "tool": "todo_create"
+          }
+        ]
+      }
+    }
+  }
+}

@@ -45,6 +45,7 @@ type Package struct {
 	Evidence          []EntityTool
 	Servers           map[string]ServerDefinition
 	Errors            map[string]string
+	Connector         *ConnectorDefinition
 }
 
 func readPackageJSON(root *os.Root, name string, out any) error {
@@ -66,6 +67,20 @@ func validPackageName(name string) bool {
 // LoadPackage reads only the server-owned immutable cache. Broken server
 // entries stay local errors; unknown extension namespaces have no semantics.
 func LoadPackage(path, expected string) (*Package, error) {
+	return loadPackage(path, expected, false)
+}
+
+// LoadConnectorPackage opts into connector semantics only for independent local
+// sources. Store plugins keep ignoring the newly introduced extension contract.
+func LoadConnectorPackage(path, expected string) (*Package, error) {
+	pkg, err := loadPackage(path, expected, true)
+	if err == nil && pkg.Connector == nil {
+		return nil, errors.New("连接器包缺少连接声明")
+	}
+	return pkg, err
+}
+
+func loadPackage(path, expected string, connector bool) (*Package, error) {
 	root, err := os.OpenRoot(path)
 	if err != nil {
 		return nil, err
@@ -106,6 +121,12 @@ func LoadPackage(path, expected string) (*Package, error) {
 	blade, _ := extensions["cn.com.bladeai.agent"].(map[string]any)
 	out.DisplayName, _ = blade["display_name"].(string)
 	out.Icon, _ = blade["icon"].(string)
+	if raw, exists := blade["connector"]; connector && exists {
+		out.Connector, err = parseConnector(raw)
+		if err != nil {
+			return nil, err
+		}
+	}
 	out.Mentions = entityTool(blade["mentions"])
 	out.Context = entityTool(blade["context"])
 	if presentation, ok := blade["result_presentation"].(map[string]any); ok {
@@ -117,6 +138,9 @@ func LoadPackage(path, expected string) (*Package, error) {
 	}
 	var data map[string]json.RawMessage
 	if err := readPackageJSON(root, "mcp.json", &data); errors.Is(err, os.ErrNotExist) {
+		if out.Connector != nil {
+			return nil, errors.New("连接器缺少 mcp.json 执行入口")
+		}
 		return out, nil
 	} else if err != nil {
 		return nil, err
@@ -179,6 +203,11 @@ func LoadPackage(path, expected string) (*Package, error) {
 			}
 		}
 		out.Servers[name] = server
+	}
+	if out.Connector != nil {
+		if err := out.Connector.validate(out.Servers); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
 }

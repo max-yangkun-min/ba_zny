@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "base_url": {"type": "string", "title": "ERPNext 站点地址", "format": "uri"},
+    "username": {"type": "string", "title": "登录邮箱", "minLength": 1},
+    "password": {"type": "string", "title": "密码", "minLength": 1, "writeOnly": true}
+  },
+  "required": ["base_url", "username", "password"],
+  "additionalProperties": false
+}

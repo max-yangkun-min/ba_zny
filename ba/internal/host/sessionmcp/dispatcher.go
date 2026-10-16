@@ -24,11 +24,12 @@ type Identity struct {
 type Purpose string
 
 const (
-	AgentPurpose    Purpose = "agent"
-	CatalogPurpose  Purpose = "catalog"
-	WebPurpose      Purpose = "web"
-	EntityPurpose   Purpose = "entity"
-	ResourcePurpose Purpose = "resource"
+	AgentPurpose      Purpose = "agent"
+	CatalogPurpose    Purpose = "catalog"
+	WebPurpose        Purpose = "web"
+	EntityPurpose     Purpose = "entity"
+	ResourcePurpose   Purpose = "resource"
+	ConnectionPurpose Purpose = "connection"
 )
 
 // Admission is a fresh authoritative read for this invocation. It must not

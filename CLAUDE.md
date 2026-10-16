@@ -28,7 +28,7 @@ apps/personal-agent 是独立个人助手应用，服务/数据/镜像独立；�
 
 三个 Python 模块通过 namespace package `blade_agent` 共享命名空间——`blade_agent/` 目录下**没有** `__init__.py`，这是故意的，不要补。
 
-内置资源统一放仓库根目录的 `builtin/`（`builtin/skills/`、`builtin/clis/`、`builtin/templates/`）。内置插件机制已整体删除（#2641），插件来源只有商店一条，不要重建内置插件或内置来源分支。
+内置资源统一放仓库根目录的 `builtin/`（`builtin/skills/`、`builtin/clis/`、`builtin/templates/`）。内置插件机制已整体删除（#2641），普通插件来源只有商店一条。连接器使用独立的 builtin/connectors/ 与用户 .blade/connectors/ 来源，不写插件安装表。
 
 - **目标用户是财务、法务、市场、产品经理等非技术人员**。UI、功能命名、提示文案一律用业务语言，不要技术术语和开发者视角。
 - **支持两类部署环境：离线断网的计划部署，以及可访问公网的联网部署。** 产品核心运行链路不得默认依赖公网；需要联网的能力（例如用户行为埋点）应支持按部署环境启用或关闭，且不能影响离线部署。
