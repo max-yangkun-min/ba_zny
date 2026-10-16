@@ -4,10 +4,7 @@
 
 ## 前置条件
 
-- Docker（OrbStack 或 Docker Desktop）
-- Python >= 3.12 + UV
-- Node.js >= 20 + pnpm
-- Go >= 1.23（启动脚本会编译 CLI 并启动 Go 网关）
+依赖安装见[开发指南](DEVELOPMENT.md#前置条件与边界)。以下说明 Mock 鉴权与跨服务工作区的联调配置。
 
 ## 服务启动顺序
 
@@ -109,13 +106,7 @@ ln -s <主仓库>/configs <worktree>/configs
 
 Vite dev server (5927) 仅用于开发。blade-os 桌面打开 blade-agent 时访问的是 8020 端口，需要 `cd web && pnpm build` 构建静态产物。
 
-## 端口速查
+## 连接地址
 
-| 端口 | 服务 |
-|------|------|
-| 80 | Blade OS（桌面入口） |
-| 8020 | Blade Agent（API + Web） |
-| 5927 | Vite Dev Server（开发用） |
-| 8010 | Skill Registry |
-| 21000-21008 | 沙盒端口映射 |
-| 25001-25010 | 部署应用端口映射 |
+BA 的开发端口以 [start_server.sh](../start_server.sh) 为准；其他服务地址按其部署配置填写。
+沙盒与发布应用的访问地址由当前服务分配。

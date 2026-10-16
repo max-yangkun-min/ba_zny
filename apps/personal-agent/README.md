@@ -6,7 +6,7 @@
 
 ## 本地运行
 
-需要 Node 22.13+（部署使用 Node 24）。
+Node 要求见 [package.json](package.json)，容器运行版本见 [Dockerfile](Dockerfile)。
 
 ```sh
 # 从 BA 仓库根目录进入现有 workspace（pnpm 10.33.0）
@@ -19,18 +19,10 @@ pnpm --filter @agent/personal-agent dev
 
 本地 PA 主动建立到 BA 的 WebSocket 工具连接，BA 经该连接调用消息发布和任务工具；无需公网回调、`mcpUrl` 或开放入站端口。BA 必须包含应用工具 RPC 功能（#3511），旧预览版本不能直接接入。
 
-登录、页面访问地址由 `publicUrl` 指定，BA 服务地址由 `baUrl` 指定，数据保存在本地 `data`：
+本地配置从 [deploy/config.preview.json](deploy/config.preview.json) 起步；
+字段、默认值和校验见 [server/config.ts](server/config.ts)。
 
-```json
-{
-  "port": 3100,
-  "publicUrl": "http://localhost:5173",
-  "baUrl": "https://agent.preview.bladeai.com.cn",
-  "dataDir": "./data"
-}
-```
-
-`baUrl` 是 BA 连接位置的唯一来源：SDK 客户端、SDK 授权页地址与前端会话直达链接都用它，因此必须填浏览器和后端都能访问的 BA 根地址（不带 `/api`）。它可以指向本地或另一台机器的 BA（后端走 HTTP 即 `ws`，HTTPS 即 `wss`）；不配置时使用上面的预览环境默认值。
+`baUrl` 是 BA 连接位置的唯一来源：SDK 客户端、SDK 授权页地址与前端会话直达链接都用它，因此必须填浏览器和后端都能访问的 BA 根地址（不带 `/api`）。它可以指向本地或另一台机器的 BA（后端走 HTTP 即 `ws`，HTTPS 即 `wss`）；默认值以 `server/config.ts` 为准。
 
 数据按 BA 隔离：`dataDir` 下再按 BA 的 host 分一层目录（如 `data/agent.preview.bladeai.com.cn/`、`data/localhost:8020/`），每个 BA 拥有自己独立的账号、会话、文件与加密密钥，目录内的 `endpoint` 文件记录完整地址。因此把 `baUrl` 改到另一个 BA 后，PA 在那台服务上从空白开始，需要重新登录；切回去时原 BA 的数据仍然完好，不需要手动清理。
 
@@ -113,14 +105,9 @@ Debug 的 `configuration_applied` 记录确认版本，`configuration_error` 记
 
 ## 独立镜像发布
 
-PA 使用独立年月版本，Git tag 与部署镜像 tag 均为 `pa-vYYMM.MINOR.PATCH`，例如 `pa-v2610.0.0`，预发布可用 `pa-v2610.0.0-beta.0` / `pa-v2610.0.0-rc.0`。PA 和 BA 的版本与发布节奏各自独立。通过 GitHub Release（beta/rc 用 Pre-release）创建 tag，触发 `personal-agent-image-release.yml`，从固定 SHA 构建 PA 与 workspace SDK，发布 amd64/arm64：
-
-- `ghcr.io/blade-hq/personal-agent:pa-v2610.0.0`
-- `registry.cn-beijing.aliyuncs.com/bladeai/personal-agent:pa-v2610.0.0`
-
-以上是标签示例，不代表已经发布。镜像内部 SDK 来自同一源码提交，PA 发布不发布 BA、runner 或 npm/PyPI SDK。OCI 标签记录 PA 版本和完整源码 SHA。创建 PA Release 使用 `--latest=false`，保留仓库 BA 的 Latest Release 标记；实际发版按根 `.claude/skills/release/SKILL.md` 确认准确 tag/source SHA。
-
-日常分支验证在 Actions 手动运行同一 workflow，输入分支和 amd64/arm64/both（默认 amd64）；部署 tag 为 `dev-<分支 slug>-<短 SHA>`。正式 Release 固定双架构，不使用 latest 等浮动部署标签。两仓库使用现有 GitHub token / Aliyun registry secrets，不增加应用环境变量；ACR 需允许现有账号向 personal-agent 仓库推送。流水线不部署服务或迁移 data/config。
+PA 与 BA 独立发布，镜像携带同一源码提交的 workspace SDK。完整规则见根 [release Skill](../../.claude/skills/release/SKILL.md)，
+可用输入与镜像目标以
+[personal-agent-image-release.yml](../../.github/workflows/personal-agent-image-release.yml) 为准。
 
 ## 应用工具 RPC（2026-10-13）
 

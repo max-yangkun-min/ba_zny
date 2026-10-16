@@ -22,7 +22,5 @@ Go 侧 `testkit.Normalize` 递归排序对象 key，保留数组顺序，并保�
 因此 Go 投影类型不使用 `omitempty`；可选标量和对象使用指针以保留 `null`，
 `blocks`、`tool_calls`、`suggestions`、`final_artifacts` 等默认列表保持为空数组。
 
-状态枚举值为：turn `streaming`、`completed`、`paused`、`failed`、`interrupted`；
-tool call `pending`、`done`、`error`、`cancelled`、`awaiting_answer`；context action
-`published`、`retained`、`removed`；compaction trigger `auto`、`manual`、`forced_retry`。
-Go 读取仍保留未知字符串以便转发，但状态转换入口必须通过 `Validate*` 显式拒绝未知值。
+具体字段与枚举以 [Go 投影类型](../host/projections/types.go)及其契约测试为准，
+修改序列化时，通过真实 API 输出验证 Python 与 Go 的 JSON 语义一致。

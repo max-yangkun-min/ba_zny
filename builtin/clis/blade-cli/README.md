@@ -2,13 +2,9 @@
 
 Blade Agent 的命令行工具，agent-friendly 设计。
 
-## 命令组
+## 能力边界
 
-| 命令组 | 功能 |
-|--------|------|
-| `blade chat` | 创建会话、发送普通消息、等待或停止运行 |
-| `blade session` | 会话文件：上传、查看 tree、下载文件或目录 |
-| `blade version` | 显示版本 |
+命令与参数以 `blade --help` 和各子命令帮助为准，注册入口见 [root.go](internal/cmd/root.go)。
 
 记忆、历史查询、看板、协同消息与文件列表、端口、项目创建、后台任务查询/停止及 UI 展示已迁移到 Go lazy 工具。智能体通过 `lazy_tool_search` 查看参数、`lazy_tool_run` 调用；对应旧 CLI 命令已删除。session、room、topic 的文件传输仍使用 CLI。
 
@@ -20,7 +16,7 @@ make build              # 当前平台，输出 dist/blade
 make build-all          # 本机架构的 Linux 沙盒二进制，输出 dist/blade
 ```
 
-依赖：Go 1.22+。无 CGO。
+Go 版本与依赖见 [go.mod](go.mod)，构建目标见 [Makefile](Makefile)。
 
 ## 使用
 

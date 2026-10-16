@@ -83,30 +83,33 @@
 
 `--swf-*` 前缀来自 software factory——那套令牌最早只服务软件工厂。现在它们是全站令牌，前缀已经名不副实，但改名会产生几百处纯机械 diff、淹没真正的改动，所以留着。**新令牌不要再沿用这个前缀**，直接用语义名。
 
-### 颜色速查表
+### 颜色语义与使用入口
 
-| 用途 | 浅色 | 深色 | Tailwind 写法 |
-| --- | --- | --- | --- |
-| 侧栏底 | `#f0f0f0` | `#1f1f1f` | `bg-sidebar-bg` |
-| 页面底 | `#f7f7f7` | `#1a1a1a` | `bg-background` |
-| 卡片 | `#fafafa` | `#1c1c1c` | `bg-card` |
-| 浮层（菜单 / 弹窗） | `#ffffff` | `#242424` | `bg-popover` |
-| 只读 / 代码 / 占位 | `#f0f0ef` | `#1c1c1c` | `bg-muted` |
-| 正文 | `#34322d` | `#dadada` | `text-foreground` |
-| 次要文字 | `#5e5e5b` | `#acacac` | `text-secondary-foreground` |
-| 三级文字 / 图标 | `#6b6a66` | `#8a8a8a` | `text-muted-foreground` |
-| 禁用文字 | `#b9b9b7` | `#5f5f5f` | `text-[hsl(var(--swf-disabled-foreground))]` |
-| 常规边框 | 黑 6% | 白 6% | `border-[hsl(var(--swf-line-main))]` |
-| 强调边框 | 黑 14% | 白 12% | `border-[hsl(var(--swf-line-dark))]` |
-| 分隔线 | 黑 4% | 白 3% | `border-[hsl(var(--swf-line-light))]` |
-| 悬停底 | 暖黑 4% | 白 4% | `hover:bg-[hsl(var(--swf-fill-light))]` |
-| 选中底 | 暖黑 6% | 白 6% | `bg-[hsl(var(--swf-fill-main))]` |
-| 按下 / 最深填充 | 暖黑 8% | 白 8% | `active:bg-[hsl(var(--swf-fill-dark))]` |
-| 主按钮 | `#1a1a19` / 白字 | `#f2f2f2` / 黑字 | `bg-primary text-primary-foreground` |
-| 头像 / Logo | 品牌蓝 | 品牌蓝（提亮） | `bg-[hsl(var(--brand))]` |
-| 链接文字 | `#005fb3` | `#489ce6` | `text-[hsl(var(--swf-link-text))]` |
-| 链接图标 / 进度 | `#0081f2` | `#1a93fe` | `text-[hsl(var(--swf-link))]` |
-| 文本选中底 | `#b8d3f8` | `#6580a5` | `::selection`，已全局挂好 |
+当前浅色/深色数值统一见 [tokens.css](web/packages/ui/src/styles/tokens.css)。
+下表说明令牌的用途和写法。
+
+| 用途 | Tailwind 写法 |
+| --- | --- |
+| 侧栏底 | `bg-sidebar-bg` |
+| 页面底 | `bg-background` |
+| 卡片 | `bg-card` |
+| 浮层（菜单 / 弹窗） | `bg-popover` |
+| 只读 / 代码 / 占位 | `bg-muted` |
+| 正文 | `text-foreground` |
+| 次要文字 | `text-secondary-foreground` |
+| 三级文字 / 图标 | `text-muted-foreground` |
+| 禁用文字 | `text-[hsl(var(--swf-disabled-foreground))]` |
+| 常规边框 | `border-[hsl(var(--swf-line-main))]` |
+| 强调边框 | `border-[hsl(var(--swf-line-dark))]` |
+| 分隔线 | `border-[hsl(var(--swf-line-light))]` |
+| 悬停底 | `hover:bg-[hsl(var(--swf-fill-light))]` |
+| 选中底 | `bg-[hsl(var(--swf-fill-main))]` |
+| 按下 / 最深填充 | `active:bg-[hsl(var(--swf-fill-dark))]` |
+| 主按钮 | `bg-primary text-primary-foreground` |
+| 头像 / Logo | `bg-[hsl(var(--brand))]` |
+| 链接文字 | `text-[hsl(var(--swf-link-text))]` |
+| 链接图标 / 进度 | `text-[hsl(var(--swf-link))]` |
+| 文本选中底 | `::selection`，已全局挂好 |
 
 **四层背景**：侧栏 → 页面底 → 卡片 → 浮层。浅色下侧栏比页面底**深**，深色下侧栏比页面底**浅**——方向相反，但"侧栏永远比主区更靠前"这个关系不变。不要把侧栏和页面底设成同一个值，那样整个左边会和内容区糊在一起。
 
@@ -114,11 +117,11 @@
 
 > 实色的 `--border` / `--accent` / `--swf-surface-active` 仍然保留，是给既有代码兜底的：代码里有大量 `hsl(var(--border)/0.5)` 这类 alpha 修饰。**被 `/alpha` 修饰过的令牌自身不能带 alpha**，否则拼成 `hsl(0 0% 0% / 0.06 / 0.5)`，语法错误后整条声明失效，边框会安静地消失。新代码一律用 `--swf-fill-*` / `--swf-line-*`。
 
-**实心语义按钮的前景色**：用 `--swf-on-semantic`，不要写 `text-white`。浅色下 success / warning / danger 三种底都是深色（配白字 5.65~5.74:1，配深字只有 3.0），深色下三种底都偏亮（配深字 6.23~10.65:1）——所以同一个主题内三者取值一致，一个令牌就够。改语义色亮度时必须回头重算这一项，两者是联动的。
+**实心语义按钮的前景色**：用 `--swf-on-semantic`，不要写 `text-white`。浅色下 success / warning / danger 三种底都是深色，深色下三种底都偏亮——所以同一个主题内三者取值一致，一个令牌就够。改语义色亮度时必须回头重算这一项，两者是联动的。
 
 > **`text-white` 是个陷阱。** 它在深色底上没问题，但令牌化时如果底色被换成了 `bg-muted`（浅底），白字就彻底看不见了，而且不会有任何报错。看到 `text-white` 就要回头确认它的底色是不是还是深的。
 
-**文字色使用限制**：`muted-foreground` 浅色下在页面底上 5.12:1、在 `muted` 底上 4.77:1，都过 AA；仍建议只用于辅助说明、时间戳、路径这类信息，关键次要信息（项目描述、任务副标题）用 `secondary-foreground`（6.12:1）。`swf-disabled-foreground` 不足 3:1，**只能用于禁用态**，不得承载任何用户需要读到的信息。
+**文字色使用限制**：`muted-foreground` 用于辅助说明、时间戳、路径这类信息，关键次要信息（项目描述、任务副标题）用 `secondary-foreground`。`swf-disabled-foreground` **只能用于禁用态**，不得承载任何用户需要读到的信息。
 
 > 同理，**不要用 `opacity-70` 去表达"已完成 / 已回答"**。历史消息、已回答的选择题仍然是用户要读的内容，压透明度只会让它变得难读。用中性文字色区分"选了/没选"，不要用透明度区分"能改/不能改"。
 
@@ -151,7 +154,7 @@
 - **字重锁 400**。中文宋体一加粗，笔画交叉处就糊成一团，在非整数缩放比例下尤其明显。
 - 英文和数字走 Georgia 兜底，系统自带，不额外下载。
 
-**字体是按文案子集化的，5.7KB。** 完整的思源宋体有 24MB，为二十几个字全量引入不合理。代价是这个子集**只含那几句文案的字形**：
+**字体按文案子集化。** 为少量固定标题全量引入中文字体，会增加无用的首屏下载。代价是这个子集**只含那几句文案的字形**：
 
 > 改了标题文案而没重新生成字体，浏览器会安静地退回无衬线——不报错、不打日志，标题就是不再是衬线了。
 
@@ -437,7 +440,10 @@ EOF
 
 优先换用 `IconButton`（见 §5.2），它把容器与图标尺寸绑成了三组固定搭配。确实不能换的（`<summary>`、Radix 触发器），把图标调到相邻偶数即可：`9→10`、`11→12`、`13→14`、`15→16`、`17→18`。
 
-## 附录 B：Manus 实测令牌对照
+## 附录 B：制定规范时的 Manus 实测记录
+
+以下参考样本与对比结果记录了制定规范时的取舍。
+当前数值查 `tokens.css`，修改后的对比度需要重新验证。
 
 来源：`files.manuscdn.com/webapp/_next/static/chunks/*.css`（2026-08-05 抓取），共提取到 118 个令牌，下面是与本规范相关的部分。**中性色、背景分层、填充描边、图标按钮全部照 Manus 原值取**；只有对比度不达标的几项按无障碍调整，见末尾。
 

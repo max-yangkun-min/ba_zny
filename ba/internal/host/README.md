@@ -1,3 +1,6 @@
-# host
+# Go host
 
-该目录对应现有 Python `host` 层，承载执行、会话、LLM、技能、工具与编排实现。当前仅作为 Go 迁移骨架，具体实现由后续迁移 issue 添加。
+Go host 承接会话与历史的领域能力，runner 负责主执行循环。
+
+切分原因见[运行时拆分决策](../../../docs/specs/260929-agent-runtime-split/design.md)。
+当前实现从本目录源码查起，公开入口边界见 [server 的说明](../server/README.md)。

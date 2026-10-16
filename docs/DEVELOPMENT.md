@@ -2,23 +2,17 @@
 
 本文档说明如何在本地启动 Blade Agent 全套服务进行开发。
 
-## 包结构
+## 前置条件与边界
 
-UV workspace monorepo，5 个 Python 包通过 namespace package `blade_agent` 共享命名空间：
+安装 [pyproject.toml](../pyproject.toml) 指定的 Python/UV。Web 还需要 Node.js：
+本地使用 [Web CI](../.github/workflows/ci.yml) 的 `env.NODE_VERSION` 指定的运行版本，
+pnpm 使用 [web/package.json](../web/package.json) 的 `packageManager` 指定的版本。
+Go 使用
+[Go 网关模块](../ba/go.mod)和[内置 CLI 模块](../builtin/clis/blade-cli/go.mod)要求的 Go。
 
-| 包目录 | 包名 | 职责 |
-|--------|------|------|
-| `core/` | `blade-agent-core` | 协议定义 + `agent_loop` 纯函数（无上游依赖） |
-| `host/` | `blade-agent-host` | 所有具体实现（execution、sessions、llm、skills、tool_host、orchestrator、projections） |
-| `server/` | `blade-agent-server` | 传输层 + 投影层（FastAPI + Socket.IO），依赖 host |
-| `web/` | — | React 19 前端（pnpm monorepo） |
-| `cli/` | Go module | Blade CLI，供 Blade Agent 智能体在沙盒内调用 |
-
-## 前置条件
-
-- Python >= 3.12 + [UV](https://docs.astral.sh/uv/)
-- Node.js >= 20 + pnpm
-- Go >= 1.23（启动脚本会编译 CLI 并启动 Go 网关）
+架构与模块边界见[仓库指引](../AGENTS.md)，开发进程和端口以
+[start_server.sh](../start_server.sh) 为准，前端代理以
+[Vite 配置](../web/apps/web/vite.config.ts) 为准。
 
 ## 启动顺序
 
@@ -26,7 +20,7 @@ UV workspace monorepo，5 个 Python 包通过 namespace package `blade_agent` �
 1. Casdoor  ──→  2. Skill Registry  ──→  3. Blade Agent 后端  ──→  4. Web 前端
 ```
 
-后端本身启动时不连接 Skill Registry，但 Agent 运行时需要调用 Registry 的技能搜索/加载接口，因此 Registry 需要先启动。
+统一登录需要可达的 OAuth 服务。联调 Hub 技能与资源时先启动 Hub。隔离网络的依赖边界见[离线部署指南](DEPLOYMENT-offline.md)。
 
 ---
 
@@ -36,8 +30,7 @@ UV workspace monorepo，5 个 Python 包通过 namespace package `blade_agent` �
 
 - Blade Agent callback（须与 Casdoor 应用配置一致）: `http://localhost:8020/api/auth/oauth/casdoor/callback`
 - Skill Registry callback: `http://localhost:8010/api/auth/oauth/casdoor/callback`
-- 业务组织 `blade-hq` 预置用户: **`osadmin` / `osadmin123`**（应用登录页使用）
-- Casdoor 管理控制台（built-in 组织）: **`admin` / `superadmin123`**（见 blade-oauth README）
+- 初始账号与凭据从当前 blade-oauth 部署说明和本地凭据文件获取。
 
 ```bash
 cd /path/to/blade-oauth
@@ -83,7 +76,7 @@ curl http://localhost:8010/api/skills/search?q=test
 ## 第三步：启动 Blade Agent 后端
 
 ```bash
-cd /Users/4paradigm/github/blade-agent
+cd /path/to/blade-agent
 
 # 安装依赖
 uv sync
@@ -113,7 +106,7 @@ BLADE_AUTH_SESSION_SECRET=change-me-to-a-random-secret
 ./start_server.sh
 ```
 
-不要使用 `--reload` 启动 Blade Agent 后端。后端运行时会写入 `workspace/` 会话文件；reload 监听到这些文件变化会重启进程，断开 WebSocket，导致发送消息停在中间态。
+必须通过启动脚本进入完整开发拓扑。禁止 `--reload` 的原因及清理进程的边界见[仓库指引](../AGENTS.md#开发命令)。
 
 ---
 
@@ -131,7 +124,7 @@ pnpm dev
 
 ## 验证
 
-打开 `http://localhost:5927`，使用 **`osadmin` / `osadmin123`**（blade-oauth 预置的 blade-hq 用户）登录，发送消息并确认 Agent 正常响应。随后打开 Skill Registry 前端（如 `http://localhost:6173`），应能复用同一套 Casdoor 登录态。
+打开 `http://localhost:5927`，使用当前 OAuth 部署提供的账号登录，发送消息并确认 Agent 正常响应。随后打开 Skill Registry 前端（如 `http://localhost:6173`），应能复用同一套 Casdoor 登录态。
 
 ## 在手机上访问开发环境
 

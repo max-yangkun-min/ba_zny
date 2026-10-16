@@ -17,34 +17,19 @@ make build-all     # CGO_ENABLED=0 Linux 静态二进制 → dist/blade-browserd
 与 `builtin/clis/blade-cli/dist/blade` 同机制：产物进后端镜像，沙盒创建时由后端注入并启动。
 不占沙盒端口池、不映射宿主端口——仅容器网络内可达，鉴权由后端代理负责。
 
-## 配置（环境变量，均有默认值）
+## 配置来源
 
-| 变量 | 默认 | 说明 |
-|---|---|---|
-| `BROWSERD_ADDR` | `:9223` | HTTP/WS 监听地址 |
-| `BLADE_CHROME_CDP` | `http://127.0.0.1:9222` | Chrome 调试地址（附着优先，没有则拉起） |
-| `CHROME_BIN` | 自动探测 | 优先沙盒预装 Playwright 的 headless_shell |
-| `BROWSERD_PROFILE` | `/tmp/blade-chrome` | user-data-dir。登录态持久化开启时后端注入 `/root/.blade/browser-profile`（持久沙盒的 /root 挂用户持久卷，跨会话保留） |
-| `BROWSERD_PROFILE_TTL` | `168h` | profile 有效期，从**首次创建**起算（登录态第二天在、明年不在），超龄整目录清除重建；`0` = 永不过期（不推荐） |
-| `BROWSERD_WINDOW` | `1280,800` | 初始窗口尺寸 |
-| `BROWSERD_SCALE` | `1` | 渲染密度（dpr）；高清档由前端 emulate 消息按需覆盖 |
-| `BROWSERD_IDLE_TIMEOUT` | `10m` | 无观看端且无 CDP 客户端持续此时长后回收 Chrome；`0` 关闭 |
-| `BROWSERD_MAX_TABS` | `10` | **每会话**标签上限（超限自动关该会话最久未用的） |
-| `BROWSERD_MAX_TABS_TOTAL` | `30` | 全局标签兜底上限（优先关无主 tab，再关全局最久未用的）；`0` 不限 |
-| `BROWSERD_TAB_SESSIONS_FILE` | `/tmp/blade-browserd-tab-sessions.json` | tab↔会话归属表落盘路径（browserd 重启恢复用） |
-| `BROWSERD_RECORD_ROOT` | `/root` | 录屏输出必须落在这个目录内（沙盒内用户的持久卷 = 租户边界） |
-| `BROWSERD_RECORD_TMP` | `/tmp/blade-browserd-record` | 录屏中间帧目录（容器可写层）；启动时只清扫本组件建的 `rec-*` 子目录 |
-| `BROWSERD_RECORD_MAX` | `10m` | 单次录制时长上限，到点自动封盘 |
-| `BROWSERD_RECORD_IDLE` | `60s` | 连续无新帧此时长后自动封盘 |
+环境变量与默认值从 [main.go](main.go)、[browser.go](browser.go)、[profile.go](profile.go)
+和 [record.go](record.go) 查询。
 
-## 登录态持久化（WP4）
+## 登录态持久化的取舍
 
 - 拉起 Chrome 前 `prepareProfile()`（profile.go）整备目录：TTL 超龄整目录清除重建
   （目录内 `.blade-profile-stamp` 记首次创建时刻）+ 清残留 Singleton 锁；
 - 持久目录不可用或用它启动即崩 → 自动回退临时目录，浏览器保持可用，
   `/health` 的 `profile_warning` 字段回显粘性警告（`profile` 字段=实际在用目录）；
 - 安全：profile 含各站 cookie（等价代登录态），按用户持久卷天然隔离，
-  随用户 HOME 卷生命周期回收；TTL 是从登录起算的硬上限。
+  随用户 HOME 卷生命周期回收；TTL 是从 profile 首次创建起算的硬上限。
 
 ## Blade Agent 登录态注入（browser.go 的 syncBrowserAuth）
 
@@ -76,30 +61,8 @@ REST 响应统一 `{"data": ...}` / `{"error": {"message": ...}}`。
 会话，带 `?session=` 的请求只看到/只操作该会话的 tab，跨会话操作返回 403。
 无 `?session=` 保持全量视图（调试/兼容）。
 
-```
-GET    /health?ensure=1        存活状态（ensure=1 顺带预热 Chrome）
-GET    /tabs?session=          列标签页（带 session 只列该会话的；不带列全部并附归属字段）
-POST   /tabs?session=          新建 {"url": "..."}，登记归属，响应带新 tab id
-POST   /tabs/{id}/claim?session=   把已存在 tab 登记给会话（chrome CLI 自建 page 后注册）
-DELETE /tabs/{id}?session=     关闭（tab 操作均可带 session 做归属守卫）
-POST   /tabs/{id}/activate|reload|back|forward|navigate
-GET    /stream?target=&session=&control=1&auto=1   镜像 WebSocket
-POST   /record/start?session=  开始录屏 {"path": "<绝对路径>", "target": "<tab id>"}
-POST   /record/stop?session=   结束录屏 → {path, bytes, duration_ms, frames, stop_reason}
-GET    /record?session=        录屏状态
-POST   /manual-control/start?session=&controller=   标记会话进入人工驾驶状态，体面收尾该会话的录屏
-POST   /manual-control/stop?session=&controller=    标记会话结束人工驾驶状态（controller 标识发起方，同一会话多客户端各自独立计数，全退出才真正解除）
-GET    /manual-control/status?session=  查询会话是否处于人工驾驶（无标签可查时用，如 chrome new）
-/cdp/*                         DevTools(F12) 反向代理
-```
-
-`/stream` 带 `session` 时：target 缺省取该会话第一个 tab（一个没有则自动新建并
-归属该会话）；活跃标签跟随、windowOpen 新页收养也都只在会话内生效。
-
-`/stream` 协议（见 screencast.go 头注释）：下行二进制帧
-`[w:u16][h:u16][seq:u16][jpeg]` + JSON 控制消息（level/error/copied/newtab/pong）；
-上行 JSON：`ack` / `input`(mouse/key/wheel/select/paste/copy) / `nav` / `refresh` /
-`emulate` / `quality` / `ping`。
+路由注册以 [main.go](main.go) 为准，镜像帧与控制消息协议以
+[screencast.go](screencast.go) 的协议注释为准。
 
 ## 录屏（record.go）
 
@@ -116,10 +79,9 @@ GET    /manual-control/status?session=  查询会话是否处于人工驾驶（�
   录制参数也必须与观看端的自适应画质阶梯解耦。两路 screencast 是 CDP session 级的，
   参数互不干扰；镜像连接只在现有心跳中附带本会话的录屏状态，供前端显示。
 - **省体积靠空闲间隙截断，不牺牲文字可读性**。CDP screencast 是变化驱动的，页面不动就不
-  产帧；编码时按帧的实际到达间隔给时长并钳到 0.5s 上限，等页面加载的那些秒被折叠掉。
-  JPEG 最长边采到 2560，成品按首帧比例缩到最长边 1280，绝不补黑边或裁剪；为了满足
-  yuv420p，输出边长最多向下调整一个像素。JPEG 质量 85、H.264 CRF 22。比例意外变化时
-  在异常帧写入前自动封盘。
+  产帧；编码时按帧的实际到达间隔给时长并限制空闲间隙，等页面加载的那些秒被折叠掉。
+  输出保留首帧比例，避免补黑边或裁剪掩盖实际页面。具体编码参数、尺寸与封盘条件见
+  [record.go](record.go)。
 
 不提供崩溃恢复：进程被 SIGKILL 时那次录制的帧留在 `/tmp`，新进程启动时直接清掉
 （没人会去手工拼一堆 jpg，真实动作就是重录）。SIGTERM/SIGINT 会先封盘再退出——但

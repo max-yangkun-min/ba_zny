@@ -24,8 +24,8 @@ pnpm --dir web run examples:pack
 产物输出到 `examples/react-sdk-example/vendor/`：
 
 ```text
-blade-hq-agent-client-1.1.1.tgz
-blade-hq-agent-react-1.1.1.tgz
+blade-hq-agent-client-<版本>.tgz
+blade-hq-agent-react-<版本>.tgz
 ```
 
 脚本 [`scripts/examples-pack.mjs`](../scripts/examples-pack.mjs) 会构建两个包、生成发布形态的 package.json（改写 `workspace:*` 依赖）后打包。
@@ -52,4 +52,5 @@ SDK 完整 API 文档随包附带（各包 `README.md` 与 `public-api.md`），
 - `web/packages/agent-client/README.md`
 - `web/packages/agent-react/README.md`
 
-> Git Release Tag 同时决定镜像和 SDK 包版本；Server 1.1.1 及以上需要 `@blade-hq/agent-client` 1.1.1 及以上。旧包 `@blade-hq/agent-kit` 已废弃。
+选择 SDK 版本与接入方法见 [agent-client 指南](../web/packages/agent-client/README.md#版本)。
+发布规则见 [release Skill](../.claude/skills/release/SKILL.md)。

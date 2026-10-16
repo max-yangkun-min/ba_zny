@@ -619,11 +619,12 @@ await client.headless.run("统计上月订单量", { schema })
 
 ## 版本
 
-Git Release Tag 是唯一版本来源：发布 `v1.2.0` 时，镜像和两个 NPM 包均为
-`1.2.0`，SDK 在 Socket.IO 握手中也声明 `1.2.0`。应用代码不需要处理版本。
+接入目标环境前读取公开的 `GET /api/version`，按返回版本安装并钉住 SDK；
+NPM 的默认分发版本可能落后于目标 Server。
 
-只有一个兼容性断点：Server `1.1.1` 及以上要求
-`@blade-hq/agent-client` `1.1.1` 及以上；未声明 SDK 身份或版本的旧客户端也会被拒绝。
+Server 不因 SDK 身份或版本拒绝 Socket.IO 连接。该兼容边界统一见
+[仓库指引](../../../AGENTS.md#兼容性)。
+发布规则见 [release Skill](../../../.claude/skills/release/SKILL.md)。
 
 ## 自己渲染消息
 

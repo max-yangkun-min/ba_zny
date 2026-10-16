@@ -80,28 +80,19 @@ blade-agent-diagnostics-*.tar.gz
   manifest.json
 ```
 
-## 关键指标
+## 指标定义与解读
 
-- `blade_agent_chat_active`
-- `blade_agent_chat_started_total`
-- `blade_agent_chat_completed_total`
-- `blade_agent_chat_duration_seconds`
-- `blade_agent_stage_duration_seconds`
-- `blade_agent_llm_delta_chars_total`
-- `blade_agent_stream_first_delta_seconds`
-- `blade_agent_socket_payload_bytes`
-- `blade_agent_frontend_latency_seconds`
-- `blade_agent_event_loop_lag_seconds`
-- `blade_agent_pyroscope_enabled`
-- `blade_agent_http_request_duration_seconds`（按 route 族，20 个粗分组）
-- `blade_agent_http_endpoint_duration_seconds`（按路由模板，逐接口）
+指标名、标签和桶定义以 [Python HTTP metrics](../server/src/blade_agent/server/http_metrics.py)、
+[Python observability](../server/src/blade_agent/server/observability.py)、
+[Go metrics](../ba/internal/metrics/) 与 [runner observability](../ba/internal/runner/observability/)
+为准。当前实例的 `/metrics` 提供实际暴露内容。以下说明各指标的统计口径及解读方法。
 
 ### HTTP 两层粒度的区别
 
 同一批 HTTP 请求由两个指标记，不是重复：
 
 - `blade_agent_http_request_duration_seconds{route,method}`：`route` 是**路由族**
-  （`sessions` / `agent-board` / `observability` …，共 20 个），回答「哪个区域慢」。
+  （例如 `sessions` / `agent-board` / `observability`），回答「哪个区域慢」。
   它是 Go 网关 `blade_agent_go_http_request_duration_seconds` 的对照物，但**两边只在
   一部分族上取值相同**（见下）。
 - `blade_agent_http_endpoint_duration_seconds{endpoint,method,status}`：`endpoint` 是
