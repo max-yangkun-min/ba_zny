@@ -720,7 +720,7 @@ func Run(args []string) error {
 		oauthConfig = oauth
 	}
 	nodeID := sandboxports.ResolveHostID()
-	sandboxTelemetry, telemetryErr := sandboxmetrics.NewBSS(nodeID)
+	sandboxTelemetry, telemetryErr := sandboxmetrics.NewBSS()
 	var consoleSampler sessionconsole.Sampler
 	if telemetryErr == nil {
 		consoleSampler = sandboxTelemetry
@@ -728,15 +728,7 @@ func Run(args []string) error {
 	} else {
 		log.Printf("session console BSS telemetry unavailable: %v", telemetryErr)
 	}
-	consoleService, consoleErr := sessionconsole.New(database, configuration.Workspace, nodeID, consoleSampler)
-	if consoleErr == nil {
-		consoleCtx, cancelConsole := context.WithCancel(ctx)
-		go consoleService.Run(consoleCtx)
-		defer func() { cancelConsole(); consoleService.Wait() }()
-	} else {
-		log.Printf("session console unavailable: %v", consoleErr)
-	}
-	consoleHandler := &sessionConsoleHandler{service: consoleService, database: database, identity: consoleAuth}
+	consoleHandler := &sessionConsoleHandler{database: database, identity: consoleAuth}
 	secretsDir, controlDir := pluginconfig.SecretsDir, pluginconfig.ControlDir
 	if runtime.GOOS == "darwin" {
 		// Native development has no /app volume; keep its keys in this workspace.
@@ -1186,6 +1178,16 @@ func Run(args []string) error {
 	runnerQueue := runner.NewRedisClient(*redisOptions)
 	defer runnerQueue.Client.Close()
 	defer socketGateway.Close()
+	consoleService, consoleErr := sessionconsole.New(database, configuration.Workspace, nodeID, consoleSampler, runnerQueue)
+	if consoleErr == nil {
+		consoleCtx, cancelConsole := context.WithCancel(ctx)
+		go consoleService.Run(consoleCtx)
+		defer func() { cancelConsole(); consoleService.Wait() }()
+	} else {
+		log.Printf("session console unavailable: %v", consoleErr)
+	}
+	consoleHandler.service = consoleService
+
 	runnerWrites := runner.HistoryWrites{Workspace: configuration.Workspace, Queue: runnerQueue}
 	timingSlots := make(chan struct{}, 128)
 	socketGateway.ConfigureSession(func(id string) runnerstream.Source {

@@ -432,6 +432,54 @@ func (r Redis) LeaseOwner(ctx context.Context, sid string) (string, error) {
 	return value, err
 }
 
+// ActiveSessions observes the current owner and its heartbeat without renewing either.
+func (r Redis) ActiveSessions(ctx context.Context, ids []string) (map[string]bool, error) {
+	active := map[string]bool{}
+	if len(ids) == 0 {
+		return active, nil
+	}
+	keys := make([]string, len(ids))
+	for i, id := range ids {
+		keys[i] = leaseKey(id)
+	}
+	values, err := r.Client.MGet(ctx, keys...).Result()
+	if err != nil {
+		return nil, err
+	}
+	owners := map[string][]string{}
+	for i, value := range values {
+		raw, ok := value.(string)
+		if !ok {
+			continue
+		}
+		owner, user, ok := strings.Cut(raw, "|")
+		if ok && owner != "" && user != "" {
+			owners[owner] = append(owners[owner], ids[i])
+		}
+	}
+	keys = keys[:0]
+	names := []string{}
+	for name := range owners {
+		names = append(names, name)
+		keys = append(keys, runnerKey(name))
+	}
+	if len(keys) == 0 {
+		return active, nil
+	}
+	beats, err := r.Client.MGet(ctx, keys...).Result()
+	if err != nil {
+		return nil, err
+	}
+	for i, beat := range beats {
+		if beat != nil {
+			for _, id := range owners[names[i]] {
+				active[id] = true
+			}
+		}
+	}
+	return active, nil
+}
+
 // RunHandle holds the sidecar lock until Close. Redis outages do not prevent
 // its writer from making progress; Renew can rebuild the lease later.
 type RunHandle struct {
@@ -442,8 +490,8 @@ type RunHandle struct {
 	writer       *sessions.Writer
 	lease        Lease
 	runID        string
-	claimID string
-	rewound bool
+	claimID      string
+	rewound      bool
 }
 
 // Rewound reports whether a rewind moved the conversation during this run.

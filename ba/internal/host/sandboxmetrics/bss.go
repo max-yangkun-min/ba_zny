@@ -18,10 +18,9 @@ import (
 type BSSClient struct {
 	conn  *grpc.ClientConn
 	token string
-	node  string
 }
 
-func NewBSS(node string) (*BSSClient, error) {
+func NewBSS() (*BSSClient, error) {
 	target := strings.TrimSpace(os.Getenv("BLADE_SERVICE_SANDBOX_URL"))
 	token := strings.TrimSpace(os.Getenv("BLADE_SANDBOX_SERVICE_TOKEN"))
 	if target == "" || token == "" {
@@ -31,7 +30,7 @@ func NewBSS(node string) (*BSSClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &BSSClient{conn: conn, token: token, node: node}, nil
+	return &BSSClient{conn: conn, token: token}, nil
 }
 
 func (c *BSSClient) Close() { _ = c.conn.Close() }
@@ -40,7 +39,7 @@ func (c *BSSClient) Collect(ctx context.Context) ([]Container, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+c.token)
-	resp, err := bsspb.NewTelemetryServiceClient(c.conn).ListSandboxes(ctx, &bsspb.ListSandboxesRequest{HostId: c.node, Limit: 1000})
+	resp, err := bsspb.NewTelemetryServiceClient(c.conn).ListSandboxes(ctx, &bsspb.ListSandboxesRequest{Limit: 1000})
 	if err != nil {
 		return nil, err
 	}

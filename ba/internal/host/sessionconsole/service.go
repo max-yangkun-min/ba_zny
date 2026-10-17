@@ -14,6 +14,9 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/host/sandboxmetrics"
 )
 
+type Activity interface {
+	ActiveSessions(context.Context, []string) (map[string]bool, error)
+}
 type Sampler interface {
 	Collect(context.Context) ([]sandboxmetrics.Container, error)
 }
@@ -26,6 +29,7 @@ type Service struct {
 	database       *sql.DB
 	store          *store
 	sampler        Sampler
+	activity       Activity
 	node           string
 	mu             sync.RWMutex
 	snapshot       Snapshot
@@ -40,12 +44,12 @@ type Point struct {
 	Memory *uint64   `json:"memory_bytes"`
 }
 
-func New(database *sql.DB, workspace, node string, sampler Sampler) (*Service, error) {
+func New(database *sql.DB, workspace, node string, sampler Sampler, activity Activity) (*Service, error) {
 	st, e := openStore(workspace, node)
 	if e != nil {
 		return nil, e
 	}
-	return &Service{database: database, store: st, scanGaps: map[string]bool{}, sampler: sampler, node: node, history: map[string][]Point{}, done: make(chan struct{}), snapshot: Snapshot{Node: node, Started: st.started, Status: "starting", Items: []Session{}, Resources: map[string]sandboxmetrics.Sample{}}}, nil
+	return &Service{database: database, store: st, scanGaps: map[string]bool{}, sampler: sampler, activity: activity, node: node, history: map[string][]Point{}, done: make(chan struct{}), snapshot: Snapshot{Node: node, Started: st.started, Status: "starting", Items: []Session{}, Resources: map[string]sandboxmetrics.Sample{}}}, nil
 }
 func (s *Service) Run(ctx context.Context) {
 	defer close(s.done)
@@ -77,7 +81,7 @@ func (s *Service) catalog(ctx context.Context, now time.Time) ([]Session, error)
 		}
 	}
 
-	rows, e := s.database.QueryContext(ctx, `SELECT s.id,COALESCE(s.user_id,''),COALESCE(s.intent,''),s.status,s.created_at,s.updated_at,COALESCE(s.model,''),COALESCE(s.solution_id,''),COALESCE(u.username,''),COALESCE(u.display_name,''),COALESCE(l.status,''),COALESCE(l.expires_at,''),COALESCE(l.started_at,''),CASE WHEN b.board_task_id IS NOT NULL THEN 'board_task' WHEN COALESCE(b.session_type,'')<>'' THEN 'board_conversation' ELSE 'chat' END FROM sessions s LEFT JOIN session_activity_lease l ON l.session_id=s.id LEFT JOIN users u ON u.id=s.user_id LEFT JOIN agent_board_session b ON b.session_id=s.id WHERE (substr(l.owner_id,1,$1)=$2 OR l.session_id IS NULL) ORDER BY s.created_at,s.id`, len(s.node)+1, s.node+":")
+	rows, e := s.database.QueryContext(ctx, `SELECT s.id,COALESCE(s.user_id,''),COALESCE(s.intent,''),s.status,s.created_at,s.updated_at,COALESCE(s.model,''),COALESCE(s.solution_id,''),COALESCE(u.username,''),COALESCE(u.display_name,''),CASE WHEN b.board_task_id IS NOT NULL THEN 'board_task' WHEN COALESCE(b.session_type,'')<>'' THEN 'board_conversation' ELSE 'chat' END FROM sessions s LEFT JOIN users u ON u.id=s.user_id LEFT JOIN agent_board_session b ON b.session_id=s.id ORDER BY s.created_at,s.id`)
 	if e != nil {
 		return nil, e
 	}
@@ -85,27 +89,40 @@ func (s *Service) catalog(ctx context.Context, now time.Time) ([]Session, error)
 	out := []Session{}
 	for rows.Next() {
 		var v Session
-		var status, lease, expiry, started string
-		if e = rows.Scan(&v.ID, &v.UserID, &v.Intent, &status, &v.Created, &v.Updated, &v.Model, &v.Solution, &v.Username, &v.DisplayName, &lease, &expiry, &started, &v.Source); e != nil {
+		var status string
+		if e = rows.Scan(&v.ID, &v.UserID, &v.Intent, &status, &v.Created, &v.Updated, &v.Model, &v.Solution, &v.Username, &v.DisplayName, &v.Source); e != nil {
 			return nil, e
 		}
-		v.observed = lease != ""
-		if !v.observed && !local[v.ID] {
+		if !local[v.ID] {
 			continue
 		}
 		v.Key = hash(s.node + "\x00" + v.ID)
 		v.Number = "会话 " + v.Key[:6]
 		v.Status = status
-		v.State = RunState(status, lease, expiry, now)
+		v.State = RunState(status, false)
 		v.Resources = []string{}
-		if v.State == "live" {
-			v.Elapsed = now.Sub(parseTime(started)).Seconds()
-			if v.Elapsed < 0 {
-				v.Elapsed = 0
-			}
-		}
 		out = append(out, v)
 	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	ids := make([]string, len(out))
+	for i := range out {
+		ids[i] = out[i].ID
+	}
+	if s.activity != nil {
+		active, err := s.activity.ActiveSessions(ctx, ids)
+		if err != nil {
+			return nil, err
+		}
+		for i := range out {
+			out[i].State = RunState(out[i].Status, active[out[i].ID])
+			if out[i].State == "live" {
+				out[i].Elapsed = max(0, now.Sub(parseTime(out[i].Updated)).Seconds())
+			}
+		}
+	}
+
 	sort.Slice(out, func(i, j int) bool {
 		if (out[i].State == "live") != (out[j].State == "live") {
 			return out[i].State == "live"

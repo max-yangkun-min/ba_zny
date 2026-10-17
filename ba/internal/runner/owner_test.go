@@ -349,3 +349,59 @@ func TestResumeStopsWhenDrainedRewindRemovesHandoffTip(t *testing.T) {
 		t.Fatalf("last=%+v", last)
 	}
 }
+
+func TestAppendEndCarriesConsoleFactWithoutExtraHistoryWrite(t *testing.T) {
+	for _, tc := range []struct {
+		name, status, reason, scope, want string
+		headless, compact                 bool
+	}{
+		{name: "user", status: "completed", reason: "user", scope: "chat", want: "completed"},
+		{name: "waiting", status: "waiting_for_input", reason: "user", scope: "chat", want: "paused"},
+		{name: "headless", status: "completed", reason: "user", scope: "internal", want: "completed", headless: true},
+		{name: "compaction", status: "completed", reason: "manual-compaction", scope: "internal", want: "completed", compact: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			queue, done := redisFixture(t)
+			defer done()
+			root, _ := historyFixture(t)
+			sid := "s1"
+			ctx := context.Background()
+			spec, _ := json.Marshal(map[string]any{"start_reason": tc.reason, "headless": tc.headless})
+			if _, err := queue.SubmitRun(ctx, RunRequest{SessionID: sid, RunID: "console-run", UserID: "u1", Kind: "start"}); err != nil {
+				t.Fatal(err)
+			}
+			claims, err := queue.ClaimNew(ctx, "console-owner", 1)
+			if err != nil || len(claims) != 1 {
+				t.Fatalf("claim: %v %+v", err, claims)
+			}
+			h, err := queue.StartClaim(ctx, root, "console-owner", 1, claims[0], spec)
+			if err != nil || h == nil {
+				t.Fatalf("start: %v", err)
+			}
+			defer h.Close(ctx)
+			if err = h.AppendEnd(context.Background(), sessions.RunOutcome{Status: tc.status, CompactionRun: tc.compact}); err != nil {
+				t.Fatal(err)
+			}
+			entries, err := h.Entries()
+			if err != nil {
+				t.Fatal(err)
+			}
+			last := entries[len(entries)-1]
+			if last.Kind != "run_end" {
+				t.Fatal("observation added another durable write")
+			}
+			var fact struct{ Run, Scope, Status, Reason string }
+			var raw map[string]string
+			if err = json.Unmarshal(last.Extra["data"], &raw); err != nil {
+				t.Fatal(err)
+			}
+			if raw["node_id"] != "" || raw["timestamp"] != last.Timestamp {
+				t.Fatalf("runner-local hostname or missing timestamp: %+v", raw)
+			}
+			fact.Run, fact.Scope, fact.Status, fact.Reason = raw["run_id"], raw["scope"], raw["status"], raw["start_reason"]
+			if fact.Run != "console-run" || fact.Scope != tc.scope || fact.Status != tc.want || fact.Reason != tc.reason {
+				t.Fatalf("wrong console fact %+v", fact)
+			}
+		})
+	}
+}

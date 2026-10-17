@@ -261,3 +261,34 @@ func TestClaimStaleLooksPastLiveEntries(t *testing.T) {
 		t.Fatalf("reclaim behind a live entry: %+v", reclaimed)
 	}
 }
+
+func TestActiveSessionsUsesLeaseAndHeartbeatWithoutRenewal(t *testing.T) {
+	r, done := redisFixture(t)
+	defer done()
+	ctx := context.Background()
+	for id, owner := range map[string]string{"live": "up|u", "dead": "gone|u", "invalid": "broken", "shared": "up|u"} {
+		if err := r.Client.Set(ctx, leaseKey(id), owner, time.Minute).Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.Heartbeat(ctx, "up"); err != nil {
+		t.Fatal(err)
+	}
+	before := r.Client.PTTL(ctx, leaseKey("live")).Val()
+	active, err := r.ActiveSessions(ctx, []string{"live", "shared", "dead", "missing", "invalid"})
+	if err != nil || len(active) != 2 || !active["live"] || !active["shared"] {
+		t.Fatalf("wrong active sessions %v %v", active, err)
+	}
+	if after := r.Client.PTTL(ctx, leaseKey("live")).Val(); after > before {
+		t.Fatal("observation renewed lease")
+	}
+	r.Client.Del(ctx, runnerKey("up"))
+	active, err = r.ActiveSessions(ctx, []string{"live"})
+	if err != nil || len(active) != 0 {
+		t.Fatalf("expired heartbeat considered active %v %v", active, err)
+	}
+	r.Client.Close()
+	if _, err = r.ActiveSessions(ctx, []string{"live"}); err == nil {
+		t.Fatal("Redis failure became idle")
+	}
+}

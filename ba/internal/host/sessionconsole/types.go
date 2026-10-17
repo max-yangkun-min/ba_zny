@@ -44,7 +44,6 @@ func (c *Counts) setDecodeRate() {
 }
 
 type Session struct {
-	observed    bool
 	ID          string   `json:"id,omitempty"`
 	Key         string   `json:"key"`
 	Number      string   `json:"number"`
@@ -94,8 +93,8 @@ func parseTime(s string) time.Time { t, _ := time.Parse(time.RFC3339Nano, s); re
 func Day(t time.Time) string {
 	return t.In(time.FixedZone("Asia/Shanghai", 8*3600)).Format("2006-01-02")
 }
-func RunState(status, lease string, expiry string, now time.Time) string {
-	if lease == "running" && parseTime(expiry).After(now) {
+func RunState(status string, active bool) string {
+	if active {
 		return "live"
 	}
 	if status == "created" || status == "running" {

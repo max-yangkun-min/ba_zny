@@ -163,7 +163,7 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 		}
 	}
 	_ = r.AckRun(ctx, claim.ID)
-	var frozen json.RawMessage
+	frozen := spec
 	for _, entry := range entries {
 		var id string
 		_ = json.Unmarshal(entry.Extra["run_id"], &id)
@@ -396,6 +396,22 @@ func (h *RunHandle) AppendEnd(ctx context.Context, outcome sessions.RunOutcome) 
 	if err != nil {
 		return err
 	}
+	var spec struct {
+		StartReason string `json:"start_reason"`
+		Headless    bool   `json:"headless"`
+	}
+	_ = json.Unmarshal(h.RunSpec, &spec)
+	scope := "chat"
+	if spec.Headless || outcome.CompactionRun {
+		scope = "internal"
+	}
+	state := outcome.Status
+	if state == "waiting_for_input" {
+		state = "paused"
+	}
+	data, _ := json.Marshal(map[string]any{"timestamp": record.Timestamp, "run_id": h.runID,
+		"scope": scope, "start_reason": spec.StartReason, "status": state})
+	record.Extra["data"] = data
 	_, err = h.Append(ctx, record)
 	return err
 }

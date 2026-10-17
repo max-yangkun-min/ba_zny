@@ -119,6 +119,7 @@ type record struct {
 	Kind string `json:"kind"`
 	At   string `json:"timestamp"`
 	Data struct {
+		At        string                          `json:"timestamp"`
 		Model     string                          `json:"model"`
 		Reasoning string                          `json:"reasoning_level"`
 		Node      string                          `json:"node_id"`
@@ -129,6 +130,39 @@ type record struct {
 		Cwd       string                          `json:"console_cwd"`
 		Artifacts []struct{ Kind, Target string } `json:"final_artifacts"`
 	} `json:"data"`
+}
+
+// Runner entries put compact data and kind before potentially large output.
+// Read only the bounded first fragment; never buffer an entire final answer.
+func runEndPrefix(prefix []byte) (record, bool) {
+	var r record
+	d := json.NewDecoder(bytes.NewReader(prefix))
+	if token, err := d.Token(); err != nil || token != json.Delim('{') {
+		return r, false
+	}
+	for d.More() {
+		key, err := d.Token()
+		if err != nil {
+			return r, false
+		}
+		switch key {
+		case "data":
+			err = d.Decode(&r.Data)
+		case "kind":
+			err = d.Decode(&r.Kind)
+		default:
+			var ignored json.RawMessage
+			err = d.Decode(&ignored)
+		}
+		if err != nil {
+			return r, false
+		}
+		if r.Kind == "run_end" && r.Data.At != "" && r.Data.Run != "" {
+			r.At = r.Data.At
+			return r, true
+		}
+	}
+	return r, false
 }
 
 func tailHash(f *os.File, offset int64) string {
@@ -188,15 +222,24 @@ func (s *store) consume(ctx context.Context, item Session, budget int64) (used i
 	reader := bufio.NewReaderSize(io.LimitReader(f, budget), 64<<10)
 	for used < budget {
 		line, e := reader.ReadSlice('\n')
-		annotation := bytes.Contains(line, []byte(`"console_selection"`)) || bytes.Contains(line, []byte(`"run_timing"`)) || bytes.Contains(line, []byte(`"post_chat_followup"`))
+		size := int64(len(line))
+		summaryPrefix := false
+		annotation := bytes.Contains(line, []byte(`"console_selection"`)) || bytes.Contains(line, []byte(`"run_timing"`)) || bytes.Contains(line, []byte(`"run_end"`)) || bytes.Contains(line, []byte(`"post_chat_followup"`))
 		if errors.Is(e, bufio.ErrBufferFull) {
 			if !skipping && annotation {
-				incomplete = true
+				if projected, ok := runEndPrefix(line); ok {
+					line, _ = json.Marshal(projected)
+					e, summaryPrefix = nil, true
+				} else {
+					incomplete = true
+				}
 			}
 			skipping = true
-			used += int64(len(line))
-			offset += int64(len(line))
-			continue
+			if !summaryPrefix {
+				used += size
+				offset += size
+				continue
+			}
 		}
 		if e != nil {
 			if skipping {
@@ -205,9 +248,9 @@ func (s *store) consume(ctx context.Context, item Session, budget int64) (used i
 			}
 			break
 		}
-		used += int64(len(line))
-		offset += int64(len(line))
-		if skipping {
+		used += size
+		offset += size
+		if skipping && !summaryPrefix {
 			skipping = false
 			continue
 		}
@@ -232,7 +275,7 @@ func (s *store) consume(ctx context.Context, item Session, budget int64) (used i
 				return used, true, e
 			}
 			continue
-		case "run_timing":
+		case "run_timing", "run_end":
 			if r.Data.Scope != "chat" {
 				continue
 			}

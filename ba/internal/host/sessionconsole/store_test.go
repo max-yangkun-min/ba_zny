@@ -94,14 +94,13 @@ func TestFileIdentityAndLeaseStates(t *testing.T) {
 	if _, ok := fileIdentity("a.txt", ""); ok {
 		t.Fatal("guessed unknown cwd")
 	}
-	now := time.Now()
-	if RunState("running", "released", now.Add(time.Minute).Format(time.RFC3339Nano), now) != "stale" {
+	if RunState("running", false) != "stale" {
 		t.Fatal("released lease considered live")
 	}
-	if RunState("waiting_for_input", "running", now.Add(time.Minute).Format(time.RFC3339Nano), now) != "live" {
+	if RunState("waiting_for_input", true) != "live" {
 		t.Fatal("active child resume appears waiting")
 	}
-	if RunState("running", "running", now.Add(time.Minute).Format(time.RFC3339Nano), now) != "live" {
+	if RunState("running", true) != "live" {
 		t.Fatal("active lease lost")
 	}
 }
@@ -360,5 +359,71 @@ func TestDecodeRateUsesMatchingSuccessfulSamples(t *testing.T) {
 	view := service.View(Options{AllUsers: true, State: "all"})
 	if view.Totals.Rate == nil || *view.Totals.Rate != 250 || view.Totals.DecodeSamples != 2 {
 		t.Fatalf("expected duration-weighted 250, got %+v", view.Totals)
+	}
+}
+
+func TestRunnerEndFactsCountOnceAndExcludeInternalRuns(t *testing.T) {
+	root := t.TempDir()
+	st, err := openStore(root, "node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.close()
+	sid := "modern"
+	dir := filepath.Join(root, sid, ".blade", "history")
+	os.MkdirAll(dir, 0700)
+	now := time.Now().UTC()
+	var content []byte
+	for _, x := range []struct{ run, scope, reason, status string }{{"user", "chat", "user", "completed"}, {"user", "chat", "user", "completed"}, {"internal", "internal", "user", "completed"}, {"wait", "chat", "user", "paused"}, {"answer", "chat", "ask-user-resume", "completed"}} {
+		line, _ := json.Marshal(map[string]any{"kind": "run_end", "timestamp": now.Format(time.RFC3339Nano), "data": map[string]any{"node_id": "node", "run_id": x.run, "scope": x.scope, "start_reason": x.reason, "status": x.status}})
+		content = append(content, line...)
+		content = append(content, '\n')
+	}
+	os.WriteFile(filepath.Join(dir, "session.jsonl"), content, 0600)
+	if _, gap, err := st.consume(context.Background(), Session{ID: sid}, 1<<20); err != nil || gap {
+		t.Fatalf("consume %v %v", gap, err)
+	}
+	counts, err := st.counts(context.Background(), now)
+	if err != nil || counts[sid].Turns != 2 {
+		t.Fatalf("wrong turns %+v %v", counts, err)
+	}
+}
+
+func TestOversizedRunEndKeepsCompactSummaryAcrossCursorBatches(t *testing.T) {
+	root := t.TempDir()
+	s, err := openStore(root, "gateway-host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.close()
+	dir := filepath.Join(root, "s", ".blade", "history")
+	if err = os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	// Same canonical key order as the runner writer; output spans many budgets.
+	entry := map[string]any{"kind": "run_end", "timestamp": now.Format(time.RFC3339Nano), "output": strings.Repeat("large answer ", 100000), "data": map[string]string{"timestamp": now.Format(time.RFC3339Nano), "run_id": "long", "scope": "chat", "start_reason": "user", "status": "completed"}}
+	line, _ := json.Marshal(entry)
+	if err = os.WriteFile(filepath.Join(dir, "session.jsonl"), append(line, '\n'), 0600); err != nil {
+		t.Fatal(err)
+	}
+	item := Session{ID: "s"}
+	for i := 0; i < 30; i++ {
+		if _, _, err = s.consume(context.Background(), item, 128<<10); err != nil {
+			t.Fatal(err)
+		}
+		if !s.pending["s"] {
+			break
+		}
+	}
+	if s.pending["s"] {
+		t.Fatal("cursor did not finish")
+	}
+	if _, gap, err := s.consume(context.Background(), item, 128<<10); err != nil || gap {
+		t.Fatalf("gap=%v err=%v", gap, err)
+	}
+	counts, err := s.counts(context.Background(), now)
+	if err != nil || counts["s"].Turns != 1 || counts["s"].Estimated != 0 {
+		t.Fatalf("counts=%+v err=%v", counts, err)
 	}
 }

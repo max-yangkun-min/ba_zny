@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sandboxmetrics"
 	"os"
@@ -155,7 +156,6 @@ func TestCatalogIncludesLocalSessionsWithoutLease(t *testing.T) {
 	db.SetMaxOpenConns(1)
 	for _, q := range []string{
 		`CREATE TABLE sessions(id TEXT,user_id TEXT,intent TEXT,status TEXT,created_at TEXT,updated_at TEXT,model TEXT,solution_id TEXT)`,
-		`CREATE TABLE session_activity_lease(session_id TEXT,owner_id TEXT,status TEXT,expires_at TEXT,started_at TEXT)`,
 		`CREATE TABLE users(id TEXT,username TEXT,display_name TEXT)`,
 		`CREATE TABLE agent_board_session(session_id TEXT,board_task_id TEXT,session_type TEXT)`,
 		`CREATE TABLE llm_call_metrics(id TEXT,session_id TEXT,finished_at TEXT,completion_tokens INTEGER,error TEXT,node_id TEXT,stream_duration_ms INTEGER)`,
@@ -173,8 +173,12 @@ func TestCatalogIncludesLocalSessionsWithoutLease(t *testing.T) {
 			}
 		}
 	}
-	db.Exec(`INSERT INTO session_activity_lease VALUES('live','node:worker','idle','','')`)
-	s := &Service{database: db, node: "node", store: &store{workspace: workspace}}
+	s := &Service{database: db, node: "node", store: &store{workspace: workspace}, activity: activityFunc(func(_ context.Context, ids []string) (map[string]bool, error) {
+		if len(ids) != 2 {
+			t.Fatalf("non-local sessions queried: %v", ids)
+		}
+		return map[string]bool{"live": true}, nil
+	})}
 	items, err := s.catalog(context.Background(), time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -183,10 +187,15 @@ func TestCatalogIncludesLocalSessionsWithoutLease(t *testing.T) {
 		t.Fatalf("catalog lost local history or leaked remote: %+v", items)
 	}
 	for _, item := range items {
-		if item.observed != (item.ID == "live") {
-			t.Fatalf("historical record entered business collection: %+v", item)
+		if (item.State == "live") != (item.ID == "live") {
+			t.Fatalf("runner activity lost: %+v", item)
 		}
 	}
+	s.activity = activityFunc(func(context.Context, []string) (map[string]bool, error) { return nil, errors.New("Redis unavailable") })
+	if _, err = s.catalog(context.Background(), time.Now()); err == nil {
+		t.Fatal("activity failure became idle")
+	}
+
 	historyDir := filepath.Join(workspace, "old-local", ".blade", "history")
 	if err = os.MkdirAll(historyDir, 0700); err != nil {
 		t.Fatal(err)
@@ -194,7 +203,7 @@ func TestCatalogIncludesLocalSessionsWithoutLease(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(historyDir, "session.jsonl"), make([]byte, 2<<20), 0600); err != nil {
 		t.Fatal(err)
 	}
-	collector, err := New(db, workspace, "node", nil)
+	collector, err := New(db, workspace, "node", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,4 +221,10 @@ func TestCatalogIncludesLocalSessionsWithoutLease(t *testing.T) {
 		t.Fatalf("backfill hid Docker failure: %+v", view)
 	}
 
+}
+
+type activityFunc func(context.Context, []string) (map[string]bool, error)
+
+func (f activityFunc) ActiveSessions(ctx context.Context, ids []string) (map[string]bool, error) {
+	return f(ctx, ids)
 }
