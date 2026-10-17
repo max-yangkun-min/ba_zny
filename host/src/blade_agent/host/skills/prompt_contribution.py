@@ -154,7 +154,9 @@ def render_skill_catalog(
     context: AssembleContext,
 ) -> Present | Absent | Unavailable:
     try:
-        content = _render_catalog_text(context)
+        content = _render_catalog_text(replace(
+            context, skills=tuple(skill for skill in context.skills if skill.skill_id != "资源调度入口"),
+        ))
     except Exception:
         logger.exception("failed to render skill catalog")
         return Unavailable(error_code="skill-catalog-render-failed")

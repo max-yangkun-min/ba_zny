@@ -35,6 +35,7 @@ def build_prompt_registry(
     from blade_agent.host.prompting.builtin.connected_computers import (
         register_prompt_sections as register_connected_computers_sections,
     )
+    from blade_agent.host.prompting.builtin.connectors import register_prompt_sections as register_connector_sections
 
     from blade_agent.host.prompting.builtin.platform import (
         register_prompt_sections as register_platform_sections,
@@ -80,6 +81,7 @@ def build_prompt_registry(
     register_runtime_sections(registry)
     register_topic_assets(registry)
     register_connected_computers_sections(registry)
+    register_connector_sections(registry)
     register_sandbox_description_sections(registry)
     register_retired_context_sections(registry)
     register_application_runtime_sections(registry)

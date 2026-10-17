@@ -22,10 +22,12 @@ async def test_child_context_requery_retains_existing_per_retrieval_hit_count(mo
     monkeypatch.setattr(internal_runner.ContextProjector, "prior_state", lambda self, **kwargs: SimpleNamespace(values={}))
     monkeypatch.setattr(internal_runner, "_registry_token", AsyncMock(return_value=None))
     recalled = []
+    connector_fetcher = AsyncMock(return_value=[])
     async def assemble(prompt, load):
+        assert load.services.connected_connectors is connector_fetcher
         recalled.append(await load.services.memory_recall(load))
         return SimpleNamespace(contexts=())
-    runtime = SimpleNamespace(_memory_store=store, _build_context_services=lambda **kwargs: ContextServices(),
+    runtime = SimpleNamespace(_memory_store=store, _build_context_services=lambda **kwargs: ContextServices(connected_connectors=connector_fetcher),
                               _complete_prompt_assembly=assemble)
     manager = SimpleNamespace(history_store=lambda _: object())
     engine = SimpleNamespace(runtime_services=runtime, session_manager=manager,

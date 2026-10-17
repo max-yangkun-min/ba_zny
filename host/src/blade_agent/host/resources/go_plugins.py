@@ -22,7 +22,7 @@ class GoPluginPublisher:
         key = await asyncio.to_thread((self._workspace / ".runner-service-key").read_bytes)
         if len(key) != 32:
             raise ValueError("插件服务身份不可用")
-        timeout = 30 if operation in {"publish", "list", "search-catalog", "session-tools"} else 150
+        timeout = 30 if operation in {"publish", "list", "search-catalog", "session-tools", "connector-catalog"} else 150
         async with httpx2.AsyncClient(timeout=timeout, trust_env=False) as client:
             response = await client.post(
                 f"http://127.0.0.1:18021/api/internal/runner/plugins/{operation}",

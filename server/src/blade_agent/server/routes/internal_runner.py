@@ -555,6 +555,7 @@ async def _assemble_context(
             group_instruction=services.group_instruction,
             topic_assets=services.topic_assets,
             topic_asset_references=services.topic_asset_references,
+            connected_connectors=services.connected_connectors,
         )
     load = ContextLoadContext(
         snapshot=snapshot,

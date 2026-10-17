@@ -11,6 +11,7 @@ from blade_agent.core.runtime.types import ToolSpec
 from blade_agent.host.orchestrator import PromptBuilder
 from blade_agent.host.orchestrator.runtime_services import WorkspaceTreeScan
 from blade_agent.host.prompting.builtin.platform import build_agent_identity
+from blade_agent.host.prompting.builtin.connectors import render_connector_guidance
 from blade_agent.host.prompting.builtin.workspace import build_cwd_info
 from blade_agent.host.prompting.types import (
     Absent,
@@ -102,6 +103,7 @@ def test_prompt_builder_builds_prompt_in_fixed_order() -> None:
                 )
             ]
         ),
+        render_connector_guidance(result.assemble_context),
     ]
     assert result.system_prompt == "\n\n".join(expected_system_parts)
     assert "memory" not in result.system_prompt

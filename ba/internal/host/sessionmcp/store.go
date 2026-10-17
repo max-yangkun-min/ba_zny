@@ -116,6 +116,9 @@ func (s *Store) List(ctx context.Context, id Identity) ([]Entry, error) {
 	}
 	entries := []Entry{}
 	for _, plugin := range selected {
+		if IsLocalConnector(plugin) && id.SessionID != "user:"+id.UserID {
+			continue // Chat connector visibility follows account connection state.
+		}
 		sources, err := s.pluginSources(ctx, id, plugin, org, AgentPurpose)
 		if err != nil {
 			entries = append(entries, Entry{ID: "plugin:" + plugin, Description: plugin, Status: "暂时不可用"})
@@ -128,6 +131,11 @@ func (s *Store) List(ctx context.Context, id Identity) ([]Entry, error) {
 	if id.SessionID == "user:"+id.UserID {
 		return entries, nil
 	}
+	connectors, err := s.connectedConnectors(ctx, id, org, selected)
+	if err != nil {
+		return nil, err
+	}
+	entries = append(entries, connectors...)
 	unlock, err := s.lockSessionMCP(id)
 	if err != nil {
 		return nil, err
@@ -216,8 +224,14 @@ func (s *Store) Admit(ctx context.Context, id Identity, source string, purpose P
 	// Account connector login precedes chat activation. Its lifecycle may run
 	// in an owned browser session without a chat selection; pluginSources still
 	// resolves the package from this user's catalog and validates the runtime.
-	if !enabled && !(purpose == ConnectionPurpose && IsLocalConnector(plugin)) {
+	automaticConnector := IsLocalConnector(plugin) && (purpose == AgentPurpose || purpose == CatalogPurpose)
+	if !enabled && !automaticConnector && !(purpose == ConnectionPurpose && IsLocalConnector(plugin)) {
 		return Admission{}, domainError("此插件尚未启用")
+	}
+	if automaticConnector && purpose == CatalogPurpose && id.SessionID != "user:"+id.UserID {
+		if err := s.connectedCatalog(ctx, id, plugin, org); err != nil {
+			return Admission{}, err
+		}
 	}
 	sources, err := s.pluginSources(ctx, id, plugin, org, purpose)
 	if err != nil {
@@ -290,6 +304,12 @@ func (s *Store) pluginSources(ctx context.Context, id Identity, plugin, org stri
 	if err != nil {
 		return nil, domainError("插件包暂时不可用")
 	}
+	return s.pluginSourcesFromPackage(ctx, id, plugin, org, purpose, root, digest, pkg)
+}
+
+// Catalog scans reuse an already verified snapshot and their shared IO budget.
+func (s *Store) pluginSourcesFromPackage(ctx context.Context, id Identity, plugin, org string, purpose Purpose, root, digest string, pkg *Package) ([]Admission, error) {
+	var err error
 	catalog := purpose == CatalogPurpose
 	if s.Config == nil && !catalog {
 		return nil, domainError("插件配置服务暂时不可用")

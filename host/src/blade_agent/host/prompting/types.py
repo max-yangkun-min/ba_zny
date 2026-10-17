@@ -95,6 +95,7 @@ class ContextServices:
     # Recall and runtime sources that used to be prefixed onto the user message.
     memory_recall: ContextFetcher | None = None
     skill_recommendations: ContextFetcher | None = None
+    connected_connectors: ContextFetcher | None = None
     application_runtime: ContextFetcher | None = None
     mcp_app_context: ContextFetcher | None = None
     # 协同空间房间现场（房间标识、成员名单、说话方式）。内置智能体被房间叫醒时由

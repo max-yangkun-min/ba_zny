@@ -49,6 +49,19 @@ func TestSandboxConnectorsWithoutHub(t *testing.T) {
 	if err := os.CopyFS(filepath.Join(home, ".blade/connectors/erpnext"), os.DirFS("../../../builtin/connectors/erpnext")); err != nil {
 		t.Fatal(err)
 	}
+	personalManifest := filepath.Join(home, ".blade/connectors/erpnext/plugin.json")
+	personalRaw, _ := os.ReadFile(personalManifest)
+	var personalPackage map[string]any
+	if err := json.Unmarshal(personalRaw, &personalPackage); err != nil {
+		t.Fatal(err)
+	}
+	personalExtension := personalPackage["extensions"].(map[string]any)["cn.com.bladeai.agent"].(map[string]any)
+	personalExtension["mentions"] = map[string]string{"server": "erp", "tool": "purchase_orders_list"}
+	personalExtension["context"] = map[string]string{"server": "erp", "tool": "purchase_orders_list"}
+	personalRaw, _ = json.Marshal(personalPackage)
+	if err := os.WriteFile(personalManifest, personalRaw, 0600); err != nil {
+		t.Fatal(err)
+	}
 	store := &sessionmcp.Store{DB: db, Workspace: base, Config: pluginConfigurationProvider{config}, Connections: config,
 		Local: &sessionmcp.LocalConnectors{BuiltinRoot: "../../../builtin/connectors", CacheRoot: filepath.Join(base, "cache"), UserHome: func(_ context.Context, user string) (string, error) { return filepath.Join(base, "users", user), nil }},
 	}
@@ -138,9 +151,19 @@ func TestSandboxConnectorsWithoutHub(t *testing.T) {
 		t.Fatal("listing started execution")
 	}
 	call("POST", "/activation", name, "one", `{"active":true}`, 409)
+	if entries, err := store.ConnectedConnectors(ctx, sessionmcp.Identity{UserID: "alice", SessionID: "one"}); err != nil || len(entries) != 0 {
+		t.Fatal("unconnected connector visible", entries, err)
+	}
 	call("PUT", "/connection", name, "", `{"set":[{"path":"/base_url","value":"https://erp.example"},{"path":"/username","value":"alice"},{"path":"/password","value":"private-test-value"}],"remove":[]}`, 200)
 	for _, session := range []string{"one", "two"} {
-		call("POST", "/activation", name, session, `{"active":true}`, 200)
+		var selection string
+		if err := db.QueryRow(`SELECT plugin_selection FROM sessions WHERE id=?`, session).Scan(&selection); err != nil || selection != "[]" {
+			t.Fatal("new conversation must have no selection", selection, err)
+		}
+		entries, err := store.ConnectedConnectors(ctx, sessionmcp.Identity{UserID: "alice", SessionID: session})
+		if err != nil || len(entries) != 1 || entries[0].ID != "plugin:"+name+"/erp" || entries[0].Entities {
+			t.Fatal("connected context", entries, err)
+		}
 		before := connections
 		catalog, err := dispatcher.SearchCatalog(ctx, sessionmcp.Identity{UserID: "alice", SessionID: session})
 		if err != nil || len(catalog) != 1 || len(catalog[0].Tools) != 2 || connections != before {
@@ -206,9 +229,33 @@ func TestSandboxConnectorsWithoutHub(t *testing.T) {
 	call("GET", "/api/connectors?session_id=foreign", "", "", "", 403)
 	call("POST", "/activation", name, "foreign", `{"active":false}`, 403)
 	call("POST", "/activation", name, "foreign", `{"active":true}`, 403)
+	if entries, err := store.ConnectedConnectors(ctx, sessionmcp.Identity{UserID: "bob", SessionID: "foreign"}); err != nil || len(entries) != 0 {
+		t.Fatal("another user's connection visible", entries, err)
+	}
+	if _, err := store.ConnectedConnectors(ctx, sessionmcp.Identity{UserID: "bob", SessionID: "one"}); err == nil {
+		t.Fatal("foreign conversation accepted")
+	}
+	call("POST", "/activation", name, "one", `{"active":true}`, 200)
+	if entries, err := store.ConnectedConnectors(ctx, sessionmcp.Identity{UserID: "alice", SessionID: "one"}); err != nil || len(entries) != 1 || !entries[0].Entities {
+		t.Fatal("selected connector entity declaration lost", entries, err)
+	}
 	call("POST", "/activation", name, "one", `{"active":false}`, 200)
-	if _, err := store.Admit(ctx, sessionmcp.Identity{UserID: "alice", SessionID: "one"}, "plugin:"+name+"/erp", sessionmcp.AgentPurpose); err == nil {
-		t.Fatal("deselected connector admitted")
+	if _, err := store.Admit(ctx, sessionmcp.Identity{UserID: "alice", SessionID: "one"}, "plugin:"+name+"/erp", sessionmcp.AgentPurpose); err != nil {
+		t.Fatal("connected connector required selection", err)
+	}
+	// A saved configuration revision invalidates the account connection even
+	// when the package and cached tool schemas are unchanged.
+	if _, err := db.Exec(`UPDATE plugin_configuration SET revision=revision+1 WHERE owner_id='alice' AND plugin_id=?`, name); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := store.ConnectedConnectors(ctx, sessionmcp.Identity{UserID: "alice", SessionID: "two"}); err != nil || len(entries) != 0 {
+		t.Fatal("changed config remained in context", entries, err)
+	}
+	if _, err := store.Admit(ctx, sessionmcp.Identity{UserID: "alice", SessionID: "two"}, "plugin:"+name+"/erp", sessionmcp.AgentPurpose); err == nil {
+		t.Fatal("changed config admitted")
+	}
+	if _, err := db.Exec(`UPDATE plugin_configuration SET revision=revision-1 WHERE owner_id='alice' AND plugin_id=?`, name); err != nil {
+		t.Fatal(err)
 	}
 	file := filepath.Join(home, ".blade/connectors/erpnext/server.py")
 	data, _ := os.ReadFile(file)
@@ -223,6 +270,9 @@ func TestSandboxConnectorsWithoutHub(t *testing.T) {
 	if _, err := store.Admit(ctx, sessionmcp.Identity{UserID: "alice", SessionID: "two"}, "plugin:"+name+"/erp", sessionmcp.AgentPurpose); err == nil {
 		t.Fatal("changed code admitted with old credentials")
 	}
+	if entries, err := store.ConnectedConnectors(ctx, sessionmcp.Identity{UserID: "alice", SessionID: "two"}); err != nil || len(entries) != 0 {
+		t.Fatal("changed code remained in context", entries, err)
+	}
 	if warmups != 0 {
 		t.Fatal("unexpected runtime preparation", warmups)
 	}
@@ -230,6 +280,12 @@ func TestSandboxConnectorsWithoutHub(t *testing.T) {
 	cleared := call("DELETE", "/connection", name, "", "", 200)
 	if logouts != 1 || !strings.Contains(cleared.Body.String(), `"status":"disconnected"`) {
 		t.Fatal("logout did not preserve local revocation", logouts)
+	}
+	if _, err := store.Admit(ctx, sessionmcp.Identity{UserID: "alice", SessionID: "one"}, "plugin:"+name+"/erp", sessionmcp.AgentPurpose); err == nil {
+		t.Fatal("disconnected connector admitted")
+	}
+	if _, _, err := store.CachedTools(ctx, sessionmcp.Identity{UserID: "alice", SessionID: "one"}, "plugin:"+name+"/erp"); err == nil {
+		t.Fatal("disconnected connector catalog admitted")
 	}
 	// Public packages may omit config entirely or explicitly declare no fields.
 	publicRoot := filepath.Join(home, ".blade/connectors/public")
@@ -357,7 +413,10 @@ func TestSandboxConnectorsWithoutHub(t *testing.T) {
 	if err := db.QueryRow(`SELECT plugin_selection FROM sessions WHERE id='one'`).Scan(&selection); err != nil || selection != "[]" {
 		t.Fatal("connecting changed chat activation", selection, err)
 	}
-	for _, purpose := range []sessionmcp.Purpose{sessionmcp.AgentPurpose, sessionmcp.WebPurpose, sessionmcp.ResourcePurpose, sessionmcp.EntityPurpose} {
+	if _, err := store.Admit(ctx, sessionmcp.Identity{UserID: "alice", SessionID: "one"}, "plugin:"+publicName+"/erp", sessionmcp.AgentPurpose); err != nil {
+		t.Fatal("browser connector required selection", err)
+	}
+	for _, purpose := range []sessionmcp.Purpose{sessionmcp.WebPurpose, sessionmcp.ResourcePurpose, sessionmcp.EntityPurpose} {
 		if _, err := store.Admit(ctx, sessionmcp.Identity{UserID: "alice", SessionID: "one"}, "plugin:"+publicName+"/erp", purpose); err == nil {
 			t.Fatal("connection bypassed business activation", purpose)
 		}
@@ -456,6 +515,15 @@ func TestSandboxConnectorsWithoutHub(t *testing.T) {
 	call("DELETE", "/api/connectors/"+publicName, publicName, "", "", 200)
 	if logouts != beforeLogouts+1 {
 		t.Fatal("CRUD delete skipped remote disconnect", logouts, beforeLogouts)
+	}
+
+	// Reject an oversized account catalog before resolving thousands of paths.
+	if _, err := db.Exec(`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<4096)
+		INSERT INTO connector_connection SELECT 'alice','connector.personal.budget-'||i,'company','digest',0,1,'connected','','','' FROM n`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ConnectedConnectors(ctx, sessionmcp.Identity{UserID: "alice", SessionID: "two"}); err == nil {
+		t.Fatal("unbounded connected catalog accepted")
 	}
 
 }

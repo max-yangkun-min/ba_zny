@@ -142,6 +142,10 @@ func connectorRootEntries(ctx context.Context, directory *os.File, budget *conne
 }
 
 func (c *LocalConnectors) Resolve(ctx context.Context, user, name string) (LocalConnector, error) {
+	return c.resolveWithBudget(ctx, user, name, newConnectorBudget())
+}
+
+func (c *LocalConnectors) resolveWithBudget(ctx context.Context, user, name string, budget *connectorBudget) (LocalConnector, error) {
 	source, slug, ok := strings.Cut(strings.TrimPrefix(name, localConnectorPrefix), ".")
 	if !IsLocalConnector(name) || !ok || !validPackageName(slug) {
 		return LocalConnector{}, domainError("连接器名称无效")
@@ -151,7 +155,7 @@ func (c *LocalConnectors) Resolve(ctx context.Context, user, name string) (Local
 		return LocalConnector{}, err
 	}
 	defer root.Close()
-	return c.snapshot(ctx, root, user, source, slug)
+	return c.snapshotWithBudget(ctx, root, user, source, slug, budget)
 }
 
 func (c *LocalConnectors) snapshot(ctx context.Context, parent *os.Root, user, source, slug string) (LocalConnector, error) {

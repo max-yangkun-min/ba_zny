@@ -241,6 +241,7 @@ def test_prompt_assembly_matches_stage7_golden(
                 "solution:night-build-safety",
         "mode:current",
         "tools:guidance",
+        "connectors:guidance",
         "compaction:archive-guidance",
         "headless:contract",
         "solution:app-ui",
@@ -508,8 +509,9 @@ def test_all_registered_sections_render_from_assemble_context_only() -> None:
     rendered = [section.render(context) for section in sections]
 
     assert registry.frozen is True
-    assert len(sections) == 9
-    assert len(rendered) == 9
+    # 旧模板 Section 已退役；连接器添加一个独立指引。
+    assert len(sections) == 10
+    assert len(rendered) == 10
     assert all(getattr(section.render, "__closure__", None) is None for section in sections)
     context_names = [item.name for item in registry.contexts()]
     assert context_names[:4] == [
@@ -542,6 +544,7 @@ def test_all_registered_sections_render_from_assemble_context_only() -> None:
         "agent-instructions-chat-group",
         "skill-catalog",
         "skill-references",
+        "connector-catalog",
         "workspace-directory-tree",
         "memory",
         "skill-recommendations",
