@@ -2580,7 +2580,8 @@ class PublishService:
             "deployment_source": "blade_os",
             "deployment_present": deployment_present,
             "url": (
-                str(managed.get("service_url") or "") if deployment_present else ""
+                str(managed.get("public_url") or managed.get("service_url") or "")
+                if deployment_present else ""
             ),
             "host_port": 0,
             "app_port": 0,

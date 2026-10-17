@@ -2510,8 +2510,9 @@ async def test_deploy_to_blade_os_injects_stable_analytics_identity(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("public_url", [None, "", "https://qa-1234abcd.apps.example.com/"], ids=["no-domain", "empty-domain", "public-domain"])
 async def test_list_apps_refreshes_blade_os_status_and_service_url(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, public_url: str | None,
 ) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
@@ -2524,7 +2525,7 @@ async def test_list_apps_refreshes_blade_os_status_and_service_url(
     blade_os = _FakeBladeOsClient(configured=True)
     blade_os.deployments[service_key] = {
         "id": "svc-1", "name": service_key, "status": "running",
-        "service_url": "http://127.0.0.1:26054/", "created_at": 1234,
+        "service_url": "http://127.0.0.1:26054/", "public_url": public_url, "created_at": 1234,
     }
     monkeypatch.setattr(deps_module, "_analytics_store", analytics)
     service = PublishService(
@@ -2539,7 +2540,7 @@ async def test_list_apps_refreshes_blade_os_status_and_service_url(
     assert items[0]["analytics_app_id"] == app_id
     assert items[0]["deployment_source"] == "blade_os"
     assert items[0]["deployment_present"] is True
-    assert items[0]["url"] == "http://127.0.0.1:26054/"
+    assert items[0]["url"] == (public_url or "http://127.0.0.1:26054/")
     assert items[0]["status"] == "running"
 
 
