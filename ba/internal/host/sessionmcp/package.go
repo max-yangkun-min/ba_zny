@@ -39,14 +39,15 @@ type HostedCommand struct {
 	CWD     string   `json:"cwd,omitempty"`
 }
 type Package struct {
-	Name, Description string
-	DisplayName, Icon string
-	Mentions, Context *EntityTool
-	Evidence          []EntityTool
-	Servers           map[string]ServerDefinition
-	Errors            map[string]string
-	Connector         *ConnectorDefinition
-	RemoteEndpoint    string
+	Name, Description   string
+	DisplayName, Icon   string
+	Mentions, Context   *EntityTool
+	Evidence            []EntityTool
+	Servers             map[string]ServerDefinition
+	Errors              map[string]string
+	Connector           *ConnectorDefinition
+	RemoteEndpoint      string
+	AuthorizationDigest string
 }
 
 func readPackageJSON(root *os.Root, name string, out any) error {
@@ -77,6 +78,9 @@ func LoadConnectorPackage(path, expected string) (*Package, error) {
 	pkg, err := loadPackage(path, expected, true)
 	if err == nil && pkg.Connector == nil {
 		return nil, errors.New("连接器包缺少连接声明")
+	}
+	if err == nil {
+		pkg.AuthorizationDigest, err = connectorAuthorizationDigest(path, pkg)
 	}
 	return pkg, err
 }

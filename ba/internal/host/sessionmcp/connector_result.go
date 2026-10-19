@@ -63,9 +63,9 @@ func (s *Store) RecordConnectionResult(ctx context.Context, id Identity, admitte
 	state, exists := result.Meta[Namespace+"connection_state"]
 	delete(result.Meta, Namespace+"connection_state")
 	if IsLocalConnector(admitted.Plugin) {
-		_, digest, _, err := s.PackageFor(ctx, id.UserID, org, admitted.Plugin)
-		if err != nil || digest != admitted.Digest {
-			return domainError("连接器包已变化，请重新连接；已提交的操作勿直接重复执行")
+		_, _, pkg, err := s.PackageFor(ctx, id.UserID, org, admitted.Plugin)
+		if err != nil || !s.Local.ConnectionMatches(id.UserID, admitted.Plugin, admitted.ConnectionDigest, pkg) {
+			return domainError("连接器服务地址或授权配置已变化，请重新连接；已提交的操作勿直接重复执行")
 		}
 	}
 	if result.IsError {
@@ -105,7 +105,7 @@ func (s *Store) RecordConnectionResult(ctx context.Context, id Identity, admitte
 	if err != nil {
 		return domainError("连接器配置版本无效")
 	}
-	current := &pluginconfig.Connection{Revision: admitted.ConnectionRevision, Digest: admitted.Digest, ConfigRevision: revision, State: admitted.ConnectionState, Status: "connected"}
+	current := &pluginconfig.Connection{Revision: admitted.ConnectionRevision, Digest: admitted.ConnectionDigest, ConfigRevision: revision, State: admitted.ConnectionState, Status: "connected"}
 	if purpose != ConnectionPurpose {
 		stored, readErr := s.Connections.ReadConnection(ctx, identity, admitted.Plugin)
 		if readErr != nil {

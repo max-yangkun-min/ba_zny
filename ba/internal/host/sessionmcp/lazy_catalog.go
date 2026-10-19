@@ -3,6 +3,7 @@ package sessionmcp
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -11,7 +12,8 @@ import (
 )
 
 // SearchCatalog is called once by each executing tool dispatcher.
-// Stdio schemas are collected during installation; search never connects them.
+// Stdio schemas are collected during installation. Connected local connectors
+// refresh a missing version after code edits without asking for another login.
 func (d *Dispatcher) SearchCatalog(ctx context.Context, identity Identity) ([]lazytools.Source, error) {
 	entries, err := d.List(ctx, identity)
 	if err != nil {
@@ -32,6 +34,16 @@ func (d *Dispatcher) SearchCatalog(ctx context.Context, identity Identity) ([]la
 				cached, handled, err := cold.CachedTools(discovery, identity, entry.ID)
 				if err != nil {
 					return err
+				}
+				plugin, _, _ := strings.Cut(strings.TrimPrefix(entry.ID, "plugin:"), "/")
+				if handled && cached == nil && entry.Status == "可用" && ValidConnectorName(plugin) {
+					if err := d.PreparePluginCatalog(discovery, identity, plugin); err != nil {
+						return fmt.Errorf("%s 工具目录更新失败: %w", entry.ID, err)
+					}
+					cached, handled, err = cold.CachedTools(discovery, identity, entry.ID)
+					if err != nil {
+						return err
+					}
 				}
 				if handled {
 					if cached == nil {

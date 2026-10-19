@@ -61,6 +61,7 @@ type Admission struct {
 	Sensitive           []string
 	Connector           *ConnectorDefinition
 	ConnectionState     map[string]any
+	ConnectionDigest    string
 	ConnectionRevision  int64
 	RemoteNetworkPolicy map[string]any
 }

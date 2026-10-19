@@ -10,7 +10,7 @@ python3 <本技能目录>/scripts/save-connector.py connectors/<name>
 
 脚本先快速检查包，再通过当前用户的 Go 运行时校验暂存包，验证通过才替换已有包并保留备份，然后用环境中的 `BLADE_API_URL` 和 `BLADE_API_TOKEN` 请求 `GET /api/connectors`。返回 `discovered: true` 才证明 BA 已发现；无身份或目录接口失败时保留包，报告具体阻碍，不能冒充可用。不要把 Token 写进命令参数或输出。BA 不接受符号链接；包内只放普通运行文件和目录，单文件最多32 MiB、包文件内容合计最多48 MiB（运行归档另留空间），不能夹带凭据、浏览器 profile、日志或报告。
 
-同名更新保留旧包到 `$HOME/.blade/connector-backups/`；BA 检测到内容变化后会要求重新连接。最终包的 manifest name 仍是 `<name>`；API 标识使用 `connector.personal.<name>`。
+同名更新保留旧包到 `$HOME/.blade/connector-backups/`；BA 在名称、描述或代码变化时保留连接；服务地址、网页登录声明或授权字段配置变化时才要求重新授权。最终包的 manifest name 仍是 `<name>`；API 标识使用 `connector.personal.<name>`。
 
 ## 连接与认证
 

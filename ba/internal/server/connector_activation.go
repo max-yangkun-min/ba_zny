@@ -60,13 +60,13 @@ func (h *connectorHandler) activate(w http.ResponseWriter, r *http.Request, id p
 		return
 	}
 	if input.Active {
-		root, digest, pkg, err := h.packageFor(r, id, name)
+		root, _, pkg, err := h.packageFor(r, id, name)
 		if err != nil || pkg.Connector == nil {
 			writeJSONError(w, 422, "连接器包暂时不可用")
 			return
 		}
 		connection, err := h.config.store.ReadConnection(r.Context(), id, name)
-		if err != nil || connection.Status != "connected" || connection.Digest != digest {
+		if err != nil || connection.Status != "connected" || !h.store.Local.ConnectionMatches(id.UserID, name, connection.Digest, pkg) {
 			writeJSONError(w, 409, "请先连接并验证账号")
 			return
 		}

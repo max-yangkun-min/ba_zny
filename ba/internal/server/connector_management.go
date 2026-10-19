@@ -237,15 +237,6 @@ func (h *connectorHandler) manage(w http.ResponseWriter, r *http.Request, id plu
 			configFailure(w, err)
 			return
 		}
-	} else if !creating {
-		connection, err := h.config.store.ReadConnection(r.Context(), id, name)
-		if err == nil {
-			err = h.config.store.ExpireConnection(r.Context(), id, name, connection.Revision)
-		}
-		if err != nil {
-			configFailure(w, err)
-			return
-		}
 	}
 	if !creating {
 		// Rename the old directory out of discovery before publishing the complete package.

@@ -95,7 +95,7 @@ func (h *connectorHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.disconnect(w, r, id, name)
 		return
 	}
-	root, digest, pkg, err := h.packageFor(r, id, name)
+	root, _, pkg, err := h.packageFor(r, id, name)
 	if err != nil {
 		writeJSONError(w, 422, "连接器尚未准备好，请刷新列表后重试")
 		return
@@ -153,13 +153,13 @@ func (h *connectorHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			revision, _ = strconv.ParseInt(*state.Revision, 10, 64)
 		}
-		if _, err := h.config.store.BeginConnection(ctx, id, name, digest, revision); err != nil {
+		if _, err := h.config.store.BeginConnection(ctx, id, name, pkg.AuthorizationDigest, revision); err != nil {
 			configFailure(w, err)
 			return
 		}
 		tool = pkg.Connector.Lifecycle.Connect
 	} else if r.Method != http.MethodPost {
-		h.view(w, r, id, name, root, digest, contract, pkg)
+		h.view(w, r, id, name, root, contract, pkg)
 		return
 	}
 	// Local connectors bypass Hub installation. Prepare their immutable tool
@@ -195,7 +195,7 @@ func (h *connectorHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeUserJSON(w, 422, map[string]any{"detail": failure.Message})
 		return
 	}
-	h.view(w, r, id, name, root, digest, contract, pkg)
+	h.view(w, r, id, name, root, contract, pkg)
 }
 
 func (h *connectorHandler) disconnect(w http.ResponseWriter, r *http.Request, id pluginconfig.Identity, name string) {
@@ -204,11 +204,11 @@ func (h *connectorHandler) disconnect(w http.ResponseWriter, r *http.Request, id
 		configFailure(w, err)
 		return
 	}
-	root, digest, pkg, packageErr := h.packageFor(r, id, name)
+	root, _, pkg, packageErr := h.packageFor(r, id, name)
 
 	if packageErr == nil {
 		if contract, err := pluginconfig.LoadConnectorContract(root); err == nil {
-			h.view(w, r, id, name, root, digest, contract, pkg)
+			h.view(w, r, id, name, root, contract, pkg)
 			return
 		}
 	}
@@ -222,7 +222,7 @@ func (h *connectorHandler) disconnect(w http.ResponseWriter, r *http.Request, id
 	writeUserJSON(w, 200, map[string]any{"name": name, "config": config, "connection": connection})
 }
 
-func (h *connectorHandler) view(w http.ResponseWriter, r *http.Request, id pluginconfig.Identity, name, root, digest string, contract *pluginconfig.Contract, pkg *sessionmcp.Package) {
+func (h *connectorHandler) view(w http.ResponseWriter, r *http.Request, id pluginconfig.Identity, name, root string, contract *pluginconfig.Contract, pkg *sessionmcp.Package) {
 	config, err := h.config.store.Read(r.Context(), id, name, "personal", contract)
 	if err != nil {
 		configFailure(w, err)
@@ -233,7 +233,7 @@ func (h *connectorHandler) view(w http.ResponseWriter, r *http.Request, id plugi
 		configFailure(w, err)
 		return
 	}
-	if !connectionMatches(connection, config, digest) {
+	if !h.connectionMatches(id, name, connection, config, pkg) {
 		connection.Status, connection.AccountLabel = "disconnected", ""
 	}
 	if config.Schema == nil {
@@ -242,12 +242,12 @@ func (h *connectorHandler) view(w http.ResponseWriter, r *http.Request, id plugi
 	writeUserJSON(w, 200, map[string]any{"name": name, "config": config, "connection": connection, "authorization": pkg.Connector.Authorization, "display_name": pkg.DisplayName, "url": remoteConnectorURL(root), "description": pkg.Description})
 }
 
-func connectionMatches(connection *pluginconfig.Connection, config *pluginconfig.State, digest string) bool {
+func (h *connectorHandler) connectionMatches(id pluginconfig.Identity, name string, connection *pluginconfig.Connection, config *pluginconfig.State, pkg *sessionmcp.Package) bool {
 	revision := "0"
 	if config.Revision != nil {
 		revision = *config.Revision
 	}
-	return strconv.FormatInt(connection.ConfigRevision, 10) == revision && connection.Digest == digest
+	return strconv.FormatInt(connection.ConfigRevision, 10) == revision && h.store.Local.ConnectionMatches(id.UserID, name, connection.Digest, pkg)
 }
 
 func (h *connectorHandler) list(w http.ResponseWriter, r *http.Request, id pluginconfig.Identity) {
@@ -285,7 +285,7 @@ func (h *connectorHandler) list(w http.ResponseWriter, r *http.Request, id plugi
 			configFailure(w, err)
 			return
 		}
-		if !connectionMatches(connection, config, item.Digest) {
+		if !h.connectionMatches(id, item.Name, connection, config, item.Package) {
 			connection.Status, connection.AccountLabel = "disconnected", ""
 		}
 		items = append(items, map[string]any{"name": item.Name, "display_name": item.Package.DisplayName, "description": item.Package.Description, "source": item.Source, "connection": connection, "operations": len(item.Package.Connector.Operations), "active": selected[item.Name], "available": true, "authorization": item.Package.Connector.Authorization})
@@ -319,12 +319,12 @@ func (h *connectorHandler) list(w http.ResponseWriter, r *http.Request, id plugi
 func (h *connectorHandler) revoke(r *http.Request, id pluginconfig.Identity, name string) error {
 	ctx := r.Context()
 	identity := sessionmcp.Identity{UserID: id.UserID, SessionID: "user:" + id.UserID}
-	_, digest, pkg, packageErr := h.packageFor(r, id, name)
+	_, _, pkg, packageErr := h.packageFor(r, id, name)
 	var logout *sessionmcp.Admission
 	if packageErr == nil && pkg.Connector.Lifecycle.Disconnect != nil {
 		hook := pkg.Connector.Lifecycle.Disconnect
 		connection, err := h.config.store.ReadConnection(ctx, id, name)
-		if err == nil && connection.Status == "connected" && connection.Digest == digest {
+		if err == nil && connection.Status == "connected" && h.store.Local.ConnectionMatches(id.UserID, name, connection.Digest, pkg) {
 			admitted, err := h.store.Admit(ctx, identity, "plugin:"+name+"/"+hook.Server, sessionmcp.ConnectionPurpose)
 			if err == nil {
 				logout = &admitted

@@ -73,11 +73,11 @@ func TestSandboxConnectorsWithoutHub(t *testing.T) {
 			t.Error("catalog discovery consumed account credentials or connection state")
 		}
 		server := mcp.NewServer(&mcp.Implementation{Name: "ERP", Version: "1"}, nil)
-		for _, name := range []string{"connection_connect", "connection_verify", "connection_disconnect", "purchase_orders_list", "todo_create"} {
+		for _, name := range []string{"connection_connect", "connection_verify", "connection_disconnect", "purchase_orders_list", "todo_create", "__blade_connect", "__blade_verify"} {
 			server.AddTool(&mcp.Tool{Name: name, InputSchema: map[string]any{"type": "object"}}, func(_ context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 
 				credentials := request.Params.Meta[sessionmcp.Namespace+"credentials"].(map[string]any)
-				if admitted.Plugin != "connector.personal.public" && credentials["password"] != "private-test-value" || request.Params.Meta[sessionmcp.Namespace+"user"] != "alice" {
+				if admitted.Plugin != "connector.personal.public" && admitted.Server != "remote" && credentials["password"] != "private-test-value" || request.Params.Meta[sessionmcp.Namespace+"user"] != "alice" {
 					t.Error("wrong credential owner")
 				}
 				if request.Params.Name == "connection_disconnect" {
@@ -257,21 +257,78 @@ func TestSandboxConnectorsWithoutHub(t *testing.T) {
 	if _, err := db.Exec(`UPDATE plugin_configuration SET revision=revision-1 WHERE owner_id='alice' AND plugin_id=?`, name); err != nil {
 		t.Fatal(err)
 	}
+	// Simulate a connection created before authorization and code digests split.
+	_, originalDigest, _, err := store.PackageFor(ctx, "alice", "company", name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE connector_connection SET package_digest=? WHERE owner_id='alice' AND connector_id=?`, originalDigest, name); err != nil {
+		t.Fatal(err)
+	}
+	// Code changes preserve the private session, including an obtained result
+	// from the previous executable snapshot. Tools still use the new snapshot.
+	beforeEdit, err := store.Admit(ctx, sessionmcp.Identity{UserID: "alice", SessionID: "two"}, "plugin:"+name+"/erp", sessionmcp.AgentPurpose)
+	if err != nil {
+		t.Fatal(err)
+	}
 	file := filepath.Join(home, ".blade/connectors/erpnext/server.py")
 	data, _ := os.ReadFile(file)
 	if err := os.WriteFile(file, append(data, '\n'), 0600); err != nil {
 		t.Fatal(err)
 	}
+	completed = &mcp.CallToolResult{Meta: mcp.Meta{sessionmcp.Namespace + "connection_state": map[string]any{"cookie": "sid=private-cookie", "calls": float64(4)}}}
+	if err := store.RecordConnectionResult(ctx, sessionmcp.Identity{UserID: "alice", SessionID: "two"}, beforeEdit, sessionmcp.AgentPurpose, completed); err != nil {
+		t.Fatal("code edit discarded session state", err)
+	}
 	view := call("GET", "/connection", name, "", "", 200)
+	if !strings.Contains(view.Body.String(), `"status":"connected"`) {
+		t.Fatal("code edit disconnected account", view.Body.String())
+	}
+	listing = call("GET", "/api/connectors", "", "", "", 200)
+	if !strings.Contains(listing.Body.String(), `"status":"connected"`) {
+		t.Fatal("list disconnected account", listing.Body.String())
+	}
+	fresh, err := store.Admit(ctx, sessionmcp.Identity{UserID: "alice", SessionID: "two"}, "plugin:"+name+"/erp", sessionmcp.AgentPurpose)
+	if err != nil || fresh.Digest == beforeEdit.Digest || fresh.ConnectionState["cookie"] != "sid=private-cookie" {
+		t.Fatal("new code did not reuse session", fresh, err)
+	}
+	if entries, err := store.ConnectedConnectors(ctx, sessionmcp.Identity{UserID: "alice", SessionID: "two"}); err != nil || len(entries) != 1 {
+		t.Fatal("code edit removed context", entries, err)
+	}
+	catalogAfterEdit, err := dispatcher.SearchCatalog(ctx, sessionmcp.Identity{UserID: "alice", SessionID: "two"})
+	if err != nil || len(catalogAfterEdit) != 1 || len(catalogAfterEdit[0].Tools) != 2 {
+		t.Fatal("code edit lost tool catalog", catalogAfterEdit, err)
+	}
+	beforeSearch := connections
+	if _, err := dispatcher.SearchCatalog(ctx, sessionmcp.Identity{UserID: "alice", SessionID: "two"}); err != nil || connections != beforeSearch {
+		t.Fatal("repeated search restarted stdio", err)
+	}
+	if _, err := db.Exec(`INSERT INTO sessions VALUES('after-edit','alice','[]')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dispatcher.AdmitAndDispatch(ctx, sessionmcp.Identity{UserID: "alice", SessionID: "after-edit"}, "plugin:"+name+"/erp", "purchase_orders_list", map[string]any{}, sessionmcp.AgentPurpose); err != nil {
+		t.Fatal("code edit broke business call", err)
+	}
+	call("POST", "/activation", name, "one", `{"active":true}`, 200)
+	// A package-level authorization contract change still requires login.
+	schemaPath := filepath.Join(home, ".blade/connectors/erpnext/config.schema.json")
+	schema, _ := os.ReadFile(schemaPath)
+	if err := os.WriteFile(schemaPath, []byte(strings.Replace(string(schema), `"minLength": 1`, `"minLength": 2`, 1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	view = call("GET", "/connection", name, "", "", 200)
 	if !strings.Contains(view.Body.String(), `"status":"disconnected"`) {
-		t.Fatal("old connection survived changed code")
+		t.Fatal("changed auth contract retained connection")
 	}
-	call("POST", "/activation", name, "one", `{"active":true}`, 409)
 	if _, err := store.Admit(ctx, sessionmcp.Identity{UserID: "alice", SessionID: "two"}, "plugin:"+name+"/erp", sessionmcp.AgentPurpose); err == nil {
-		t.Fatal("changed code admitted with old credentials")
+		t.Fatal("changed auth contract admitted")
 	}
-	if entries, err := store.ConnectedConnectors(ctx, sessionmcp.Identity{UserID: "alice", SessionID: "two"}); err != nil || len(entries) != 0 {
-		t.Fatal("changed code remained in context", entries, err)
+	completed = &mcp.CallToolResult{Meta: mcp.Meta{sessionmcp.Namespace + "connection_state": map[string]any{"cookie": "sid=old-cookie"}}}
+	if err := store.RecordConnectionResult(ctx, sessionmcp.Identity{UserID: "alice", SessionID: "two"}, fresh, sessionmcp.AgentPurpose, completed); err == nil {
+		t.Fatal("old auth result accepted")
+	}
+	if err := os.WriteFile(schemaPath, schema, 0600); err != nil {
+		t.Fatal(err)
 	}
 	if warmups != 0 {
 		t.Fatal("unexpected runtime preparation", warmups)
@@ -452,8 +509,12 @@ func TestSandboxConnectorsWithoutHub(t *testing.T) {
 		}
 		return nil
 	})
-	call("GET", "/connection", saved.Name, "", "", 200)
+	call("PUT", "/connection", saved.Name, "", `{ "set":[], "remove":[] }`, 200)
 	call("PATCH", "/api/connectors/"+saved.Name, saved.Name, "", `{"display_name":"新客户服务","description":"新版查询","url":"https://crm.example/mcp"}`, 200)
+	view = call("GET", "/connection", saved.Name, "", "", 200)
+	if !strings.Contains(view.Body.String(), `"status":"connected"`) {
+		t.Fatal("same endpoint edit disconnected account")
+	}
 	_, _, remotePackage, err := store.PackageFor(ctx, "alice", "company", saved.Name)
 	if err != nil || remotePackage.DisplayName != "新客户服务" || len(remotePackage.Connector.Operations) != 1 {
 		t.Fatal("remote package not discovered", remotePackage, err)
@@ -461,10 +522,16 @@ func TestSandboxConnectorsWithoutHub(t *testing.T) {
 	if _, _, _, err := store.PackageFor(ctx, "bob", "company", saved.Name); err == nil {
 		t.Fatal("another user can read the connector")
 	}
+	call("PUT", "/connection", name, "", `{"set":[{"path":"/base_url","value":"https://erp.example"},{"path":"/username","value":"alice"},{"path":"/password","value":"private-test-value"}],"remove":[]}`, 200)
 	call("PATCH", "/api/connectors/"+name, name, "", `{"display_name":"我的 ERP","description":"说明已更新"}`, 200)
 	view = call("GET", "/connection", name, "", "", 200)
-	if !strings.Contains(view.Body.String(), "我的 ERP") || !strings.Contains(view.Body.String(), `"status":"disconnected"`) {
-		t.Fatal("editing did not invalidate old connection", view.Body.String())
+	if !strings.Contains(view.Body.String(), "我的 ERP") || !strings.Contains(view.Body.String(), `"status":"connected"`) {
+		t.Fatal("metadata edit disconnected account", view.Body.String())
+	}
+	call("PATCH", "/api/connectors/"+saved.Name, saved.Name, "", `{"display_name":"新客户服务","bearer_token":"changed-test-only"}`, 200)
+	view = call("GET", "/connection", saved.Name, "", "", 200)
+	if !strings.Contains(view.Body.String(), `"status":"disconnected"`) {
+		t.Fatal("changed token retained connection")
 	}
 	// Changing the endpoint without a replacement credential cannot send or
 	// retain the credential belonging to the previous endpoint.

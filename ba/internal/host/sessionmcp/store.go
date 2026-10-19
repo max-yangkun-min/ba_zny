@@ -337,7 +337,7 @@ func (s *Store) pluginSourcesFromPackage(ctx context.Context, id Identity, plugi
 		if err != nil {
 			return nil, domainError("连接器状态暂时不可用")
 		}
-		if connection.Status != "connected" || connection.Digest != digest || connection.ConfigRevision != config.PersonalRevision {
+		if connection.Status != "connected" || !s.Local.ConnectionMatches(id.UserID, plugin, connection.Digest, pkg) || connection.ConfigRevision != config.PersonalRevision {
 			status = "未登录"
 			connection.State = map[string]any{}
 		}
@@ -379,6 +379,7 @@ func (s *Store) pluginSourcesFromPackage(ctx context.Context, id Identity, plugi
 			admitted.IncludeTools = pkg.Connector.tools(server, AgentPurpose)
 		}
 		if connection != nil {
+			admitted.ConnectionDigest = connection.Digest
 			admitted.ConnectionRevision = connection.Revision
 			admitted.ConnectionState = connection.State
 			admitted.Sensitive = append(admitted.Sensitive, connectionSecrets(connection.State)...)
