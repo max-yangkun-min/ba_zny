@@ -1268,11 +1268,150 @@ def test_agent_created_project_copies_files_and_switches_same_session(
         engine.session_manager.workspace_display_path("s1")
         == "/root/projects/readable-project"
     )
-    assert any(
+    # The workspace_change record is handed back to the runner, which owns the
+    # branch tip and appends it; the endpoint must not write it itself (that was
+    # the stale_target deadlock).
+    assert not any(
         entry["kind"] == "workspace_change"
         for entry in engine.session_manager.history_store("s1").entries()
     )
+    assert project["workspace_change"]["to"] == "/root/projects/readable-project"
+    assert project["workspace_change"]["from"] == "/root/智能助手工作空间/s1"
     assert "_copy_workspace_tree" in threaded_calls
+
+
+def test_plain_conversation_needs_consent_before_creating_a_project(
+    tmp_path: Path,
+) -> None:
+    client = _client(tmp_path)
+    headers = _auth()
+    engine = get_engine()
+    user_home = engine.session_manager.local_user_home("u1")
+    source = user_home / "智能助手工作空间" / "s1"
+    source.mkdir(parents=True)
+    (source / "draft.md").write_text("draft", encoding="utf-8")
+    engine.session_manager.index.create(
+        session_id="s1",
+        intent="普通对话",
+        user_id="u1",
+        is_persistent=True,
+        solution_id="general_chat",
+        workspace_path="/root/智能助手工作空间/s1",
+    )
+
+    response = client.post(
+        "/api/agent-board/projects/from-session",
+        headers=headers,
+        json={"session_id": "s1", "path": "/root/projects/plain-app", "name": "普通应用"},
+    )
+
+    assert response.status_code == 409
+    body = response.json()["detail"]
+    assert body["code"] == "solution_upgrade_required"
+    # Nothing is created or moved before the user agrees.
+    assert get_agent_board_store().get_by_session("s1") is None
+    assert engine.session_manager.index.get("s1").solution_id == "general_chat"  # type: ignore[union-attr]
+    assert engine.session_manager.index.get("s1").workspace_path == "/root/智能助手工作空间/s1"  # type: ignore[union-attr]
+    assert not (user_home / "projects" / "plain-app").exists()
+
+
+def test_plain_conversation_upgrades_after_consent(
+    tmp_path: Path,
+) -> None:
+    client = _client(tmp_path)
+    headers = _auth()
+    engine = get_engine()
+    user_home = engine.session_manager.local_user_home("u1")
+    source = user_home / "智能助手工作空间" / "s1"
+    source.mkdir(parents=True)
+    (source / "draft.md").write_text("draft", encoding="utf-8")
+    engine.session_manager.index.create(
+        session_id="s1",
+        intent="普通对话",
+        user_id="u1",
+        is_persistent=True,
+        solution_id="general_chat",
+        workspace_path="/root/智能助手工作空间/s1",
+    )
+
+    response = client.post(
+        "/api/agent-board/projects/from-session",
+        headers=headers,
+        json={
+            "session_id": "s1",
+            "path": "/root/projects/plain-app",
+            "name": "普通应用",
+            "upgrade_solution": True,
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    project = response.json()
+    assert get_agent_board_store().get_by_session("s1") is not None
+    # The conversation is upgraded in place: same id and history, new identity.
+    upgraded = engine.session_manager.index.get("s1")
+    assert upgraded is not None
+    assert upgraded.solution_id == "app-dev"
+    assert upgraded.biz_role_id == "default"
+    # The project link must not keep the pre-upgrade identity.
+    linked = next(
+        session
+        for session in get_agent_board_store().list_sessions(project["id"])
+        if session.session_id == "s1"
+    )
+    assert linked.solution_id == "app-dev"
+    assert linked.biz_role_id == "default"
+    assert project["workspace_change"]["to"] == "/root/projects/plain-app"
+
+
+def test_failed_plain_conversation_upgrade_restores_the_original_solution(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "server"
+    skills = tmp_path / "skills"
+    workspace.mkdir()
+    skills.mkdir()
+    client = TestClient(create_app(workspace=workspace), raise_server_exceptions=False)
+    headers = _auth()
+    engine = get_engine()
+    user_home = engine.session_manager.local_user_home("u1")
+    source = user_home / "智能助手工作空间" / "s1"
+    source.mkdir(parents=True)
+    (source / "draft.md").write_text("draft", encoding="utf-8")
+    engine.session_manager.index.create(
+        session_id="s1",
+        intent="普通对话",
+        user_id="u1",
+        is_persistent=True,
+        solution_id="general_chat",
+        workspace_path="/root/智能助手工作空间/s1",
+    )
+    store = get_agent_board_store()
+
+    def fail_transfer(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(store, "transfer_session_port_leases_to_project", fail_transfer)
+
+    response = client.post(
+        "/api/agent-board/projects/from-session",
+        headers=headers,
+        json={
+            "session_id": "s1",
+            "path": "/root/projects/plain-app",
+            "upgrade_solution": True,
+        },
+    )
+
+    assert response.status_code == 500
+    # The upgrade is rolled back together with the project.
+    restored = engine.session_manager.index.get("s1")
+    assert restored is not None
+    assert restored.solution_id == "general_chat"
+    assert restored.workspace_path == "/root/智能助手工作空间/s1"
+    assert store.get_by_session("s1") is None
+    assert not (user_home / "projects" / "plain-app").exists()
 
 
 def test_agent_created_project_rejects_same_local_path(
@@ -1332,7 +1471,7 @@ def test_project_creation_rejects_target_inside_current_workspace(
     response = client.post(
         "/api/agent-board/projects/from-session",
         headers=headers,
-        json={"session_id": "s1", "path": "/root/projects/new-app"},
+        json={"session_id": "s1", "path": "/root/projects/new-app", "upgrade_solution": True},
     )
 
     assert response.status_code == 422
@@ -1358,7 +1497,7 @@ def test_project_creation_rejects_platform_state_directory(
     response = client.post(
         "/api/agent-board/projects/from-session",
         headers=headers,
-        json={"session_id": "s1", "path": "/root/.blade/not-a-project"},
+        json={"session_id": "s1", "path": "/root/.blade/not-a-project", "upgrade_solution": True},
     )
 
     assert response.status_code == 422
@@ -1386,7 +1525,7 @@ def test_project_creation_rejects_global_builtin_skills_directory(
     response = client.post(
         "/api/agent-board/projects/from-session",
         headers=_auth(),
-        json={"session_id": "s1", "path": "/root/.agents/skills/broken"},
+        json={"session_id": "s1", "path": "/root/.agents/skills/broken", "upgrade_solution": True},
     )
 
     assert response.status_code == 422

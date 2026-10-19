@@ -1,6 +1,7 @@
 import {
   fetchSessionDetail,
   findCachedSession,
+  getSocket,
   sendSessionMessage,
   useConnectionStore,
   useSessionStore,
@@ -63,6 +64,15 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true }: 
     let cancelled = false
     setIsReady(false)
 
+    const routeSolutionSession = (solutionId: string | null | undefined) => {
+      if (!redirectSolutionSessions || !solutionId || isGeneralChatSolutionId(solutionId)) {
+        return false
+      }
+      markHopNavigation(location)
+      navigate(`/sol/${solutionRouteSegment(solutionId)}/sess/${sessionId}${window.location.search}`)
+      return true
+    }
+
     const syncSession = async () => {
       const sessionStore = useSessionStore.getState()
 
@@ -71,15 +81,6 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true }: 
           setIsReady(true)
         }
         return
-      }
-
-      const routeSolutionSession = (solutionId: string | null | undefined) => {
-        if (!redirectSolutionSessions || !solutionId || isGeneralChatSolutionId(solutionId)) {
-          return false
-        }
-        markHopNavigation(location)
-        navigate(`/sol/${solutionRouteSegment(solutionId)}/sess/${sessionId}${window.location.search}`)
-        return true
       }
 
       const existingSession = findCachedSession(sessionId)
@@ -133,6 +134,25 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true }: 
       cancelled = true
     }
   }, [location, navigate, redirectSolutionSessions, sessionId])
+
+  // A plain conversation can be upgraded in place (for example when the user
+  // agrees to save it as a software-factory project). The server reports the
+  // new project on `session:updated`; re-read the session so its new Solution
+  // takes over the route instead of staying in the ordinary chat shell.
+  useEffect(() => {
+    return getSocket().onSessionUpdated((data) => {
+      if (data.session_id !== sessionId || data.project_id == null) return
+      void fetchSessionDetail(sessionId).then((sessionDetail) => {
+        if (!sessionDetail) return
+        const solutionId = sessionDetail.solution_id
+        if (!solutionId || isGeneralChatSolutionId(solutionId)) return
+        markHopNavigation(location)
+        navigate(
+          `/sol/${solutionRouteSegment(solutionId)}/sess/${sessionId}${window.location.search}`,
+        )
+      })
+    })
+  }, [location, navigate, sessionId])
 
   useEffect(() => {
     if (renderMode === "lite") return

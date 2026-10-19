@@ -479,6 +479,7 @@ async def test_cd_record_is_returned_then_committed_after_append(monkeypatch) ->
         session_manager=SimpleNamespace(
             read_mcp_sources=lambda *_args, **_kw: [],
             history_dir=lambda _: Path("/workspace/.blade/history"),
+            project_workspace_path=lambda _sid: None,
             update_workspace_path=lambda _sid, path: updated.append(path),
             mode_manager=SimpleNamespace(get_spec=lambda _: SimpleNamespace(tool_filter=object())),
             get_mode=lambda _, **_kw: "executing",
@@ -500,6 +501,46 @@ async def test_cd_record_is_returned_then_committed_after_append(monkeypatch) ->
         internal_runner.WorkspaceCommit(session_id="s1", user_id="alice", record_id="record-1"), None, engine,
     )
     assert updated == ["/workspace/project"]
+
+
+@pytest.mark.asyncio
+async def test_project_creation_commit_accepts_the_linked_project_workspace() -> None:
+    """Creating a project links the session first, then the runner confirms the
+    same workspace. There is no standalone path to update, and it must not fail.
+    """
+    change = {"from": "/workspace", "to": "/workspace/project"}
+    updated = []
+    engine = SimpleNamespace(
+        get_session=lambda _: SimpleNamespace(user_id="alice"),
+        get_messages=lambda _: [{"id": "record-1", "kind": "workspace_change", "data": change}],
+        session_manager=SimpleNamespace(
+            project_workspace_path=lambda _sid: "/workspace/project",
+            update_workspace_path=lambda _sid, path: updated.append(path),
+        ),
+    )
+    result = await internal_runner.commit_workspace_change(
+        internal_runner.WorkspaceCommit(session_id="s1", user_id="alice", record_id="record-1"), None, engine,
+    )
+    assert result == {"ok": True}
+    assert updated == []
+
+
+@pytest.mark.asyncio
+async def test_project_creation_commit_rejects_a_different_project_workspace() -> None:
+    change = {"from": "/workspace", "to": "/workspace/other"}
+    engine = SimpleNamespace(
+        get_session=lambda _: SimpleNamespace(user_id="alice"),
+        get_messages=lambda _: [{"id": "record-1", "kind": "workspace_change", "data": change}],
+        session_manager=SimpleNamespace(
+            project_workspace_path=lambda _sid: "/workspace/project",
+            update_workspace_path=lambda _sid, path: None,
+        ),
+    )
+    with pytest.raises(internal_runner.HTTPException) as raised:
+        await internal_runner.commit_workspace_change(
+            internal_runner.WorkspaceCommit(session_id="s1", user_id="alice", record_id="record-1"), None, engine,
+        )
+    assert raised.value.status_code == 409
 
 
 @pytest.mark.asyncio

@@ -30,6 +30,7 @@ const mocks = vi.hoisted(() => {
 vi.mock("@/agent", () => ({
   apiFetchText: vi.fn(),
   fetchSessionDetail: vi.fn(),
+  getSocket: () => ({ onSessionUpdated: () => () => {} }),
   findCachedSession: (sessionId: string) => (sessionId === mocks.session.id ? mocks.session : undefined),
   sendSessionMessage: vi.fn(),
   useConnectionStore: (selector: (state: { status: string }) => unknown) =>

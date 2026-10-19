@@ -14,6 +14,7 @@ from contextlib import suppress
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, UploadFile
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
@@ -30,7 +31,12 @@ from blade_agent.host.agent_board.task_workspace import (
     TaskWorkspace,
     cleanup_task_workspace,
 )
-from blade_agent.host.solutions import BuiltinSolutionRef, SolutionNotFound, SolutionSourceFilter
+from blade_agent.host.solutions import (
+    BuiltinSolutionRef,
+    SessionSolutionIdentity,
+    SolutionNotFound,
+    SolutionSourceFilter,
+)
 from blade_agent.server.socket_schemas import SkillRef
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.bridge import (
@@ -117,6 +123,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/agent-board", tags=["agent-board"])
 APP_DEV_SOLUTION_ID = "app-dev"
 APP_DEV_DEFAULT_ROLE_ID = "default"
+SOLUTION_UPGRADE_REQUIRED_CODE = "solution_upgrade_required"
 
 
 def _parse_member_ids_form(raw: object) -> list[str]:
@@ -593,6 +600,7 @@ class CreateProjectFromSessionRequest(BaseModel):
     session_id: str
     path: str
     name: str = ""
+    upgrade_solution: bool = False
 
 
 class ImportLocalProjectRequest(BaseModel):
@@ -1165,6 +1173,62 @@ async def _notify_workspace_change(session_id: str, data: dict[str, object]) -> 
         await rebind_active_workspace_watcher(session_id, workspace)
 
 
+def _capture_previous_session_solution(engine: Any, session_id: str, session: Any) -> Any | None:
+    """Read the Solution a session runs *before* an in-place upgrade.
+
+    The snapshot must be captured up front: after the rebind the registry would
+    only return the ``app-dev`` package, which does not match the previous
+    identity and would fail identity validation on rollback.
+    """
+    previous = getattr(session, "solution_identity", None)
+    if previous is None:
+        return None
+    source_ref = getattr(previous, "source_ref", None)
+    if isinstance(source_ref, BuiltinSolutionRef):
+        return engine.solution_registry.get(source_ref.name)
+    return engine.get_session_solution(session_id)
+
+
+def _upgrade_session_to_app_dev(engine: Any, session_id: str) -> None:
+    """Bind a plain conversation to the builtin software-factory Solution.
+
+    Only the platform's own ``app-dev`` package may be selected here; callers
+    cannot ask for an arbitrary Solution. The session id, history and workspace
+    stay untouched.
+    """
+    identity = SessionSolutionIdentity.from_source_ref(
+        BuiltinSolutionRef(APP_DEV_SOLUTION_ID)
+    )
+    solution = engine.solution_registry.get(APP_DEV_SOLUTION_ID)
+    engine.replace_session_solution_snapshot(
+        session_id,
+        solution,
+        solution_identity=identity,
+        biz_role_id=APP_DEV_DEFAULT_ROLE_ID,
+        preserve_user_skills=True,
+    )
+
+
+def _restore_session_solution(
+    engine: Any,
+    session_id: str,
+    session: Any,
+    *,
+    previous_solution: Any | None,
+) -> None:
+    """Restore the session's previous Solution after a failed upgrade."""
+    previous = getattr(session, "solution_identity", None)
+    if previous is None or previous_solution is None:
+        return
+    engine.replace_session_solution_snapshot(
+        session_id,
+        previous_solution,
+        solution_identity=previous,
+        biz_role_id=getattr(session, "biz_role_id", None),
+        preserve_user_skills=True,
+    )
+
+
 @router.post("/projects/from-session")
 async def create_project_from_session(
     req: CreateProjectFromSessionRequest,
@@ -1183,6 +1247,22 @@ async def create_project_from_session(
         lambda: store.get_by_session(req.session_id) is not None
     ):
         raise HTTPException(409, "当前会话已经属于项目")
+    current_solution_id = (session.solution_id or "").strip()
+    is_app_dev_session = current_solution_id == APP_DEV_SOLUTION_ID
+    # A plain conversation has neither the software-factory identity, skills nor
+    # UI. Creating the project must not silently change what the conversation is,
+    # so it needs the user's explicit consent to upgrade the session first.
+    if not is_app_dev_session and not req.upgrade_solution:
+        raise HTTPException(
+            409,
+            {
+                "code": SOLUTION_UPGRADE_REQUIRED_CODE,
+                "detail": (
+                    "当前会话还不是软件工厂会话，创建项目会把它升级为软件工厂会话。"
+                    "请先用 AskUserQuestion 征得用户同意，再带 upgrade_solution=true 重试。"
+                ),
+            },
+        )
     runtime = await session_runtime(req.session_id, user_id)
     from_path = manager.workspace_display_path(req.session_id)
     old_workspace_path = session.workspace_path
@@ -1228,9 +1308,18 @@ async def create_project_from_session(
             auth_user,
         )
         project_name = req.name.strip() or session.intent.strip()
+        should_upgrade_solution = not is_app_dev_session
+        # Capture the pre-upgrade Solution now: after the rebind the registry would
+        # only return the app-dev package and rollback could not restore the old one.
+        previous_solution = (
+            _capture_previous_session_solution(engine, req.session_id, session)
+            if should_upgrade_solution
+            else None
+        )
 
         def persist_session_project():
             project = None
+            upgraded = False
             try:
                 project = store.create(
                     user_id=user_id,
@@ -1240,25 +1329,40 @@ async def create_project_from_session(
                     create_mode="local",
                     member_user_ids=pending_members,
                 )
+                # The link row must record the identity the conversation has once
+                # this request finishes, not the pre-upgrade one, otherwise project
+                # session lists and exports keep reporting the old Solution.
+                link_solution_id = (
+                    APP_DEV_SOLUTION_ID if should_upgrade_solution else (session.solution_id or "")
+                )
+                link_biz_role_id = (
+                    APP_DEV_DEFAULT_ROLE_ID
+                    if should_upgrade_solution
+                    else (session.biz_role_id or "")
+                )
                 store.add_session(
                     project_id=project.id,
                     session_id=req.session_id,
                     session_type="conversation",
                     label=project_name,
-                    solution_id=session.solution_id or "",
-                    biz_role_id=session.biz_role_id or "",
+                    solution_id=link_solution_id,
+                    biz_role_id=link_biz_role_id,
                 )
                 store.clear_pending_members(req.session_id)
                 manager.clear_standalone_workspace_path(req.session_id)
+                if should_upgrade_solution:
+                    _upgrade_session_to_app_dev(engine, req.session_id)
+                    upgraded = True
                 change = _workspace_change_entry(
                     from_path=from_path,
                     to_path=normalized_target,
                     project=project,
                     files_copied=files_copied,
                 )
-                manager.history_store(req.session_id).append(
-                    {"kind": "workspace_change", "loop_name": "root", "data": change}
-                )
+                # The runner owns this session's history and appends the
+                # workspace_change record with its own branch tip. Writing it
+                # here would use a stale branch tip and be rejected as
+                # stale_target while the runner waits for this tool call.
                 store.transfer_session_port_leases_to_project(
                     host_id=get_host_id(),
                     session_id=req.session_id,
@@ -1267,6 +1371,13 @@ async def create_project_from_session(
                 )
                 return project, change
             except BaseException:
+                if upgraded:
+                    _restore_session_solution(
+                        engine,
+                        req.session_id,
+                        session,
+                        previous_solution=previous_solution,
+                    )
                 if project is not None:
                     store.delete_for_user(project.id, user_id)
                 manager.index.update_workspace_path(req.session_id, old_workspace_path)
@@ -1296,7 +1407,7 @@ async def create_project_from_session(
             req.session_id,
             project.id,
         )
-    return {**asdict(project), "files_copied": files_copied}
+    return {**asdict(project), "files_copied": files_copied, "workspace_change": change}
 
 
 async def _create_imported_project(

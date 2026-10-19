@@ -419,7 +419,7 @@ def test_create_project_from_session_keeps_pending_members_when_create_fails(
     response = client.post(
         "/api/agent-board/projects/from-session",
         headers=_auth("alice"),
-        json={"session_id": session_id, "path": "/root/hero-project"},
+        json={"session_id": session_id, "path": "/root/hero-project", "upgrade_solution": True},
     )
 
     assert response.status_code == 500

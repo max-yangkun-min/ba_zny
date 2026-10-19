@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/platformtools"
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/loop"
 )
 
@@ -33,18 +34,36 @@ func (d *Dispatcher) platformRun(ctx context.Context, domain, tool string, args 
 		return toolError(err.Error())
 	}
 	if domain == "project" {
+		// The runner owns this session's history: it appends the workspace_change
+		// record with its own branch tip and commits it. The server must not write
+		// the record itself, otherwise its stale branch tip is rejected as
+		// stale_target while the runner is busy waiting for this very tool call.
 		var project struct {
-			WorkspacePath string `json:"workspace_path"`
+			WorkspacePath   string         `json:"workspace_path"`
+			WorkspaceChange map[string]any `json:"workspace_change"`
 		}
 		if json.Unmarshal(value, &project) != nil || project.WorkspacePath == "" {
 			return toolError("项目已创建，但工作目录暂时无法确认；请先检查项目状态")
 		}
-		if d.cwdState != nil {
-			d.cwdState.CommitWorkspace(project.WorkspacePath)
-		} else {
-			d.spec.CWD, d.spec.WorkspaceRoot = project.WorkspacePath, project.WorkspacePath
+		if project.WorkspaceChange == nil {
+			return toolError("项目已创建，但工作目录变更记录缺失；请先检查项目状态")
 		}
-		return loop.ToolResult{Output: string(value), Metadata: map[string]any{"workspace_changed": true}}
+		data, err := json.Marshal(project.WorkspaceChange)
+		if err != nil {
+			return toolError("项目已创建，但工作目录变更记录无效；请先检查项目状态")
+		}
+		return loop.ToolResult{
+			Output: string(value),
+			Metadata: map[string]any{
+				"workspace_changed": true,
+				"workspace_change":  project.WorkspaceChange,
+			},
+			AppendRecords: []sessions.Entry{{
+				Kind:     "workspace_change",
+				LoopName: "root",
+				Extra:    map[string]json.RawMessage{"data": data},
+			}},
+		}
 	}
 	return loop.ToolResult{Output: string(value)}
 }
@@ -220,7 +239,7 @@ func (d *Dispatcher) runPlatform(ctx context.Context, domain, tool string, args 
 	case "project":
 		endpoint = "/api/agent-board/projects/from-session"
 		method = "POST"
-		b := selected(args, "path", "name")
+		b := selected(args, "path", "name", "upgrade_solution")
 		b["session_id"] = sid
 		body = b
 	case "background":

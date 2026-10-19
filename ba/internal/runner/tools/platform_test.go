@@ -91,7 +91,7 @@ func TestPlatformOperationsKeepCLIRequestSemantics(t *testing.T) {
 						body = json.RawMessage(`[]`)
 					}
 					if tc.domain == "project" {
-						body = json.RawMessage(`{"workspace_path":"/root/new"}`)
+						body = json.RawMessage(`{"workspace_path":"/root/new","workspace_change":{"from":"/root/old","to":"/root/new","copy_current_files":true,"source":"cli:blade","project_id":7,"project_name":"项目","files_copied":3}}`)
 					}
 				} else if !strings.HasSuffix(input.Path, "/task-container") {
 					t.Errorf("unexpected endpoint %s, want %s", input.Path, tc.path)
@@ -107,8 +107,10 @@ func TestPlatformOperationsKeepCLIRequestSemantics(t *testing.T) {
 			if result.IsError || count == 0 || exec.command.Text != "" {
 				t.Fatalf("result=%+v count=%d command=%s", result, count, exec.command.Text)
 			}
-			if tc.domain == "project" && (d.cwd() != "/root/new" || d.workspaceRoot() != "/root/new" || len(result.AppendRecords) > 0) {
-				t.Fatalf("project selection=%+v", result)
+			// A project switch must not change the runner CWD before the workspace_change
+			// record is durable; the record is handed back for the runner to append.
+			if tc.domain == "project" && (d.cwd() != "/root/old" || d.workspaceRoot() != "/root/old" || len(result.AppendRecords) != 1 || result.AppendRecords[0].Kind != "workspace_change") {
+				t.Fatalf("project selection=%+v cwd=%s root=%s", result, d.cwd(), d.workspaceRoot())
 			}
 		})
 	}

@@ -265,6 +265,11 @@ _runner_redis: Any = None
 _pat_sync_locks_guard = threading.Lock()
 _pat_sync_locks: dict[str, threading.Lock] = {}
 _PAT_SYNC_TTL_SECONDS = 300.0
+
+# Upper bound for one history write round trip to the runner. The runner serves
+# these writes in the same process that may be waiting for the caller's tool
+# call, so an unbounded wait could stall both sides until the run is interrupted.
+HISTORY_WRITE_TIMEOUT_SECONDS = 60.0
 _pat_synced_at: dict[str, float] = {}
 _pat_synced_tokens: dict[str, str] = {}
 
@@ -547,7 +552,9 @@ def init_deps(
         lambda sid, operation, payload: _runner_internal_client.request_sync(
             "history/" + operation,
             {"session_id": sid, **payload},
-            timeout=None,
+            # A bounded wait keeps a failed write from hanging the request while
+            # the runner is busy with the caller's own tool call.
+            timeout=HISTORY_WRITE_TIMEOUT_SECONDS,
         )
     )
     engine._runner_daemon_token_resolver = lambda container_id: derive_daemon_token(

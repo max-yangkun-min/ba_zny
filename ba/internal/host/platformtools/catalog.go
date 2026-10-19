@@ -100,7 +100,7 @@ var Catalog = []Domain{
 		tool("acquire", "Allocate a stable port for one service", map[string]any{}),
 		tool("release", "Release a port no longer used by this application", map[string]any{"port": num("Port", 1)}, "port"),
 	}},
-	{"project", "Save current work as an application project", []Tool{tool("create", "Register an existing directory or copy current work to a new directory, then switch the current workspace", map[string]any{"path": str("Explicit project path using a business name"), "name": str("Project name")}, "path")}},
+	{"project", "Save current work as an application project", []Tool{tool("create", "Create a project in a new directory that does not exist yet, then switch the current workspace. A plain conversation must confirm with the user first and pass upgrade_solution=true", props(map[string]any{"upgrade_solution": boolean("Set true only after the user agreed to upgrade this conversation into a software-factory session")}, map[string]any{"path": str("Explicit project path using a business name; the directory must not exist yet"), "name": str("Project name")}), "path")}},
 	{"background", "Observe and stop background commands created by BgBash", []Tool{
 		tool("list", "List this conversation's background commands", map[string]any{}),
 		tool("status", "Read background command status", bgID, "task_id"),

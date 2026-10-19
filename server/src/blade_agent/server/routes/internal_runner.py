@@ -964,6 +964,14 @@ async def commit_workspace_change(
         target = change.get("to") if isinstance(change, dict) else None
         if not isinstance(target, str) or not target:
             raise HTTPException(409, "工作目录变更记录不存在")
+        # Creating a project from a conversation links the session first, then the
+        # runner confirms this very record. The project already owns that
+        # workspace, so there is no standalone path to update.
+        project_path = engine.session_manager.project_workspace_path(payload.session_id)
+        if project_path is not None:
+            if project_path != target:
+                raise HTTPException(409, "当前会话已属于项目，不能切换项目工作目录")
+            return {"ok": True}
         engine.session_manager.update_workspace_path(payload.session_id, target)
         return {"ok": True}
     return await asyncio.to_thread(commit)
