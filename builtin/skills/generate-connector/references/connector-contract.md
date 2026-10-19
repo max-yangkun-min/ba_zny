@@ -84,9 +84,13 @@ Cookie、Token 等只走私有 metadata；structuredContent/content 为模型可
 
 ## 两种形态的运行方式
 
-### MCP + API
+### MCP + API / CLI
 
 `server.py` 从 metadata 的 `credentials` 读用户配置，直接向目标系统发 HTTP 请求。需要登录换 token 的，connect 时登录并把 token 放进 `connection_state`，业务调用复用；token 失效时返回 login_required。只用 Python 标准库和沙盒已预装的库；缺少依赖时在报告中说明，不在运行时安装，也不把第三方库打进包。
+
+复用已验证的现成 CLI 时，先满足 SKILL.md 对官方或用户明确信任实现的要求；非官方 CLI 的接口线索不自动授权向该实现传凭据。`server.py` 从同一私有 metadata 取得配置，通过环境、stdin 等私有通道调用 CLI，不能把凭据放在参数或模型可见输出里。返回结构化业务数据并遵守本文的 content 明细及错误分类要求；CLI 帮助可用不等于认证和业务可用。OpenCLI 的范围仍见 [opencli.md](opencli.md)。
+
+CLI 依赖须在沙盒重建后仍可用：使用镜像预装的 CLI / 运行库，或在持久化 `$HOME` 下隔离安装固定版本，记录来源、版本与安装位置。仅在系统层运行 apt 或全局包管理器安装不能作为交付；持久目录里的脚本、软链或虚拟环境也不能依赖仅临时装在系统层的运行库。生成时在最终环境准备并实测，保存的连接器按运行时 `$HOME` 解析持久位置，启动时校验所需命令和依赖；缺失或版本不适用时明确报依赖错误，不自动下载安装。最终包不引用探索临时目录，也不将 Node 运行库打包。无法满足这些条件时报告缺口，改选已验证的 API 等路径。
 
 ### MCP + 浏览器
 
