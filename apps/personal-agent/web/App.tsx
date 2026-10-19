@@ -1,5 +1,4 @@
 import { htmlPreviewDocument } from './file-preview';
-import { RecentArtifact } from './ArtifactIcon';
 import { Schedules } from "./Schedules";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, lazy, Suspense } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -52,7 +51,6 @@ function Workspace({ user }: { user: Profile }) {
   const touch = useMedia('(pointer: coarse)');
   const narrow = useMedia('(max-width:700px)');
   const [page, setPage] = useState<'chat' | 'artifacts'>('chat');
-  const recentArtifacts = useQuery({ queryKey: ['artifacts', 'recent'], queryFn: () => api.artifacts.query({ limit: 6 }) });
   const [mode, setMode] = useState<'normal' | 'debug' | 'events'>('normal');
   const [connection, setConnection] = useState('connecting');
   const [conversationId, setConversationId] = useState('');
@@ -365,8 +363,6 @@ function Workspace({ user }: { user: Profile }) {
         <IconButton title="聊天" active={page === 'chat'} onClick={openChat}><MessageCircle size={22} /></IconButton>
         <IconButton title="生成内容" active={page === 'artifacts'} onClick={() => { setPage('artifacts'); setFullArtifact(null); }}><Shapes size={22} /></IconButton>
         <IconButton title="定时任务" onClick={() => setShowSchedules(true)}><Clock3 size={22} /></IconButton>
-        {!!recentArtifacts.data?.items.length && <div className="rail-recent" role="group" aria-label="最近生成内容">{recentArtifacts.data.items.map(file => <RecentArtifact key={file.id} file={file} active={fullArtifact?.id === file.id} onOpen={() => setFullArtifact(file)} />)}</div>}
-        {recentArtifacts.isError && <button className="icon-button" title="重新加载最近生成内容" aria-label="重新加载最近生成内容" onClick={() => { void recentArtifacts.refetch(); }}><FileText size={20} /></button>}
       </div>
       <div className="rail-bottom"><IconButton title="设置" onClick={() => setShowSettings(true)}><Settings size={22} /></IconButton><button className="user-avatar" title={user.name} aria-label="打开账号设置" onClick={() => setShowSettings(true)}>{user.name.slice(0, 1)}</button></div>
     </nav>
