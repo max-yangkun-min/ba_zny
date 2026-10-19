@@ -13,6 +13,7 @@ import { MAIN_TOOLS, conversationTools } from '../server/tools.js';
 import { Store, type ConversationRow } from '../server/store.js';
 import { Engine } from '../server/engine.js';
 import { testConfig, TEST_BA_URL } from './support.js';
+import { cleanupExpiredAuthorizations } from '../server/connector-authorization.js';
 
 process.argv.push('--no-listen');
 const { createApp } = await import('../server/index.js');
@@ -757,4 +758,200 @@ for (const stage of ['body', 'write'] as const) test(`浏览器附件上传在 $
     const file = await retried.json() as { id: string };
     assert.equal((await s.store.fileBytes(file.id)).toString(), 'new bytes');
   } finally { release(); upload.destroy(); await s.close(); }
+});
+
+test('连接器列表使用当前用户的 BA 身份，只返回展示信息；未登录不能读取', async () => {
+  const s = await setup();
+  try {
+    const owners: string[] = [];
+    s.engine.blade.client = ((owner: string) => ({ json: async (method: string, path: string) => {
+      owners.push(owner); assert.equal(method, 'GET'); assert.equal(path, '/api/connectors');
+      return { connectors: [{ name: `connector.personal.${owner}`, display_name: owner, available: false, description: '测试连接器', source: 'personal', operations: 2, connection: { status: 'connected', account_label: owner, verified_at: '', state: { token: 'must-stay-in-ba' } }, authorization: { secret: 'must-stay-in-ba' }, config: { token: 'must-stay-in-ba' } }] };
+    } })) as unknown as typeof s.engine.blade.client;
+    const response = await s.client.connectors.query();
+    assert.deepEqual(owners, ['alice']);
+    assert.equal(response.connectors[0].connection.account_label, 'alice');
+    assert.equal(response.connectors[0].available, false);
+    assert.equal(JSON.stringify(response).includes('must-stay-in-ba'), false);
+    assert.equal('manageUrl' in response, false);
+    const bob = createTRPCClient<AppRouter>({ links: [httpBatchLink({ url: `${s.address}/api/trpc`, headers: { Cookie: `pa_session=${s.store.login('bob')}` } })] });
+    assert.equal((await bob.connectors.query()).connectors[0].name, 'connector.personal.bob');
+    const anonymous = createTRPCClient<AppRouter>({ links: [httpBatchLink({ url: `${s.address}/api/trpc` })] });
+    await assert.rejects(anonymous.connectors.query(), /请先登录/);
+    assert.deepEqual(owners, ['alice', 'bob']);
+  } finally { await s.close(); }
+});
+
+test('连接器上游失败或契约不兼容时返回可重试错误，不泄露上游内容', async () => {
+  const s = await setup();
+  try {
+    s.engine.blade.client = (() => ({ json: async () => { throw new Error('remote-secret'); } })) as unknown as typeof s.engine.blade.client;
+    await assert.rejects(s.client.connectors.query(), error => error instanceof Error && error.message.includes('暂时无法读取') && !error.message.includes('remote-secret'));
+    s.engine.blade.client = (() => ({ json: async () => ({ unexpected: 'remote-secret' }) })) as unknown as typeof s.engine.blade.client;
+    await assert.rejects(s.client.connectors.query(), /暂时无法读取/);
+    s.engine.blade.client = (() => ({ json: async () => ({ connectors: [] }) })) as unknown as typeof s.engine.blade.client;
+    assert.deepEqual((await s.client.connectors.query()).connectors, []);
+  } finally { await s.close(); }
+});
+
+function connectionFixture(name = 'connector.personal.example', status = 'disconnected') {
+  return { name, authorization: null as null | { type: 'browser'; url: string }, connection: { status, account_label: '', verified_at: '' }, config: { state: 'ready', schema: { type: 'object', properties: { host: { type: 'string' }, password: { type: 'string', writeOnly: true }, token: { type: 'string', writeOnly: true } } }, values: { host: 'https://example.test', password: 'never-return-password', token: 'never-return-token' }, write_only: ['/password'], revision: '4' } };
+}
+
+test('连接器详情剔除已保存秘密，连接与断开使用当前用户身份并转发修订号', async () => {
+  const s = await setup();
+  try {
+    const calls: { owner: string; method: string; path: string; body: unknown }[] = [];
+    let status = 'disconnected';
+    s.engine.blade.client = ((owner: string) => ({ json: async (method: string, path: string, body: unknown) => {
+      calls.push({ owner, method, path, body });
+      if (method === 'PUT') status = 'connected';
+      if (method === 'DELETE') status = 'disconnected';
+      return connectionFixture('connector.personal.example', status);
+    } })) as unknown as typeof s.engine.blade.client;
+    const detail = await s.client.connector.query({ name: 'connector.personal.example' });
+    assert.deepEqual(detail.config.values, { host: 'https://example.test' });
+    assert.equal(JSON.stringify(detail).includes('never-return'), false);
+    assert.deepEqual(await s.client.connectConnector.mutate({ name: 'connector.personal.example', expected_revision: '4', set: [{ path: '/password', value: 'new-fixture-secret' }], remove: [] }), { connected: true });
+    assert.deepEqual(calls.find(c => c.method === 'PUT')?.body, { expected_revision: '4', set: [{ path: '/password', value: 'new-fixture-secret' }], remove: [] });
+    assert.deepEqual(await s.client.disconnectConnector.mutate({ name: 'connector.personal.example' }), { disconnected: true });
+    assert.equal(calls.every(c => c.owner === 'alice' && c.path === '/api/connectors/connector.personal.example/connection'), true);
+    assert.equal(s.store.token('alice'), 'test-alice-secret');
+    const anon = createTRPCClient<AppRouter>({ links: [httpBatchLink({ url: `${s.address}/api/trpc`, headers: { Origin: 'http://localhost:5173' } })] });
+    await assert.rejects(anon.disconnectConnector.mutate({ name: 'connector.personal.example' }), /请先登录/);
+    await assert.rejects(s.client.connector.query({ name: '../another-api' }));
+    assert.equal(calls.length, 4);
+  } finally { await s.close(); }
+});
+
+test('网页登录只返回受信任的 BA 入口，不允许用普通表单伪造网页登录会话', async () => {
+  const s = await setup();
+  try {
+    const methods: string[] = [];
+    s.engine.blade.client = (() => ({ json: async (method: string) => {
+      methods.push(method); const view = connectionFixture();
+      view.authorization = { type: 'browser', url: 'https://untrusted.example/never-forward' };
+      return view;
+    } })) as unknown as typeof s.engine.blade.client;
+    const view = await s.client.connector.query({ name: 'connector.personal.example' });
+    assert.equal(view.browserAuthorization, true);
+    assert.equal('browserAuthUrl' in view, false);
+    assert.equal(JSON.stringify(view).includes('untrusted.example'), false);
+    await assert.rejects(s.client.connectConnector.mutate({ name: 'connector.personal.example', expected_revision: '4', set: [] }), /登录窗口/);
+    assert.equal(methods.includes('PUT'), false);
+  } finally { await s.close(); }
+});
+
+test('连接修订冲突、未确认连接和断开失败保留可重试错误且不泄露上游内容', async () => {
+  const s = await setup();
+  try {
+    s.engine.blade.client = (() => ({ json: async (method: string) => {
+      if (method === 'GET') return connectionFixture();
+      throw Object.assign(new Error('upstream-secret'), { status: 409 });
+    } })) as unknown as typeof s.engine.blade.client;
+    await assert.rejects(s.client.connectConnector.mutate({ name: 'connector.personal.example', expected_revision: '3', set: [] }), error => error instanceof Error && error.message.includes('配置已更新') && !error.message.includes('upstream-secret'));
+    await assert.rejects(s.client.disconnectConnector.mutate({ name: 'connector.personal.example' }), /断开结果尚未确认/);
+    s.engine.blade.client = (() => ({ json: async () => connectionFixture() })) as unknown as typeof s.engine.blade.client;
+    await assert.rejects(s.client.connectConnector.mutate({ name: 'connector.personal.example', expected_revision: '4', set: [] }), /连接未确认/);
+  } finally { await s.close(); }
+});
+
+test('网页登录由 PA 服务端身份创建，会话凭据不交给前端；拒绝跨账号、错连接器、过期与重复提交', async () => {
+  const s = await setup();
+  try {
+    const calls: { owner: string; method: string; body?: any }[] = [];
+    s.engine.blade.client = ((owner: string) => ({
+      sessions: { createSessionWithRequest: async () => ({ session_id: 'server-held-browser-session' }), deleteSession: async () => ({ deleted: true }) },
+      connectors: { read: async () => { const view = connectionFixture(); view.authorization = { type: 'browser', url: 'https://login.example.test/' }; return view; }, startBrowserAuthorization: async () => {
+        calls.push({ owner, method: 'start' });
+        const view = connectionFixture(); view.authorization = { type: 'browser', url: 'https://login.example.test/' };
+        return { session_id: 'server-held-browser-session', view };
+      } },
+      json: async (method: string, path: string, body?: unknown) => {
+        calls.push({ owner, method, body });
+        if (path.endsWith('/browser/tabs')) return { data: [{ id: 'login-tab', url: 'https://login.example.test/' }] };
+        const view = connectionFixture('connector.personal.example', method === 'PUT' ? 'connected' : 'disconnected');
+        view.authorization = { type: 'browser', url: 'https://login.example.test/' }; return view;
+      },
+    })) as unknown as typeof s.engine.blade.client;
+    const start = await s.client.startConnectorAuthorization.mutate({ name: 'connector.personal.example' });
+    assert.equal(calls[0].owner, 'alice');
+    assert.equal(start.browser.conversationId, start.authorizationId);
+    assert.equal(JSON.stringify(start).includes('server-held-browser-session'), false);
+    assert.equal(JSON.stringify(start).includes('test-alice-secret'), false);
+    assert.equal(JSON.stringify(start).includes('never-return-password'), false);
+    const input = { name: 'connector.personal.example', authorizationId: start.authorizationId, expected_revision: '4', set: [] };
+    const bob = createTRPCClient<AppRouter>({ links: [httpBatchLink({ url: `${s.address}/api/trpc`, headers: { Cookie: `pa_session=${s.store.login('bob')}`, Origin: 'http://localhost:5173' } })] });
+    await assert.rejects(bob.connectConnector.mutate(input), /登录窗口/);
+    await assert.rejects(s.client.connectConnector.mutate({ ...input, name: 'connector.personal.other' }), /登录窗口/);
+    s.store.run('UPDATE connector_authorizations SET expires=0 WHERE id=?', start.authorizationId);
+    await assert.rejects(s.client.connectConnector.mutate(input), /登录窗口/);
+    s.store.run('UPDATE connector_authorizations SET expires=? WHERE id=?', Date.now() + 60_000, start.authorizationId);
+    assert.equal(calls.filter(c => c.method === 'PUT').length, 0);
+    assert.deepEqual(await s.client.connectConnector.mutate(input), { connected: true });
+    assert.equal(calls.find(c => c.method === 'PUT')!.body.session_id, 'server-held-browser-session');
+    await assert.rejects(s.client.connectConnector.mutate(input), /登录窗口/);
+    await s.client.startConnectorAuthorization.mutate({ name: 'connector.personal.example' });
+    await s.store.reset('alice');
+    await cleanupExpiredAuthorizations(s.engine);
+    assert.equal(s.store.get<any>('SELECT count(*) n FROM connector_authorizations')!.n, 0);
+  } finally { await s.close(); }
+});
+
+test('取消与过期认证清理 BA 会话，失败保留重试；成功认证由连接器持有至断开时清理', async () => {
+  const s = await setup();
+  try {
+    let sequence = 0; const deleted: string[] = []; let failDelete = false;
+    s.engine.blade.client = (() => ({
+      sessions: {
+        createSessionWithRequest: async () => ({ session_id: `login-${++sequence}` }),
+        deleteSession: async (id: string) => { if (failDelete) throw new Error('temporary remote-secret'); deleted.push(id); return { deleted: true }; },
+      },
+      connectors: {
+        read: async () => ({ ...connectionFixture(), authorization: { type: 'browser', url: 'https://login.example.test/' } }),
+        startBrowserAuthorization: async (_name: string, id: string) => ({ session_id: id, view: { ...connectionFixture(), authorization: { type: 'browser', url: 'https://login.example.test/' } } }),
+      },
+      json: async (method: string, path: string) => path.endsWith('/browser/tabs') ? { data: [{ id: 'tab', url: 'https://login.example.test/' }] } : ({ ...connectionFixture('connector.personal.example', method === 'PUT' ? 'connected' : 'disconnected'), authorization: { type: 'browser', url: 'https://login.example.test/' } }),
+    })) as unknown as typeof s.engine.blade.client;
+    const begin = () => s.client.startConnectorAuthorization.mutate({ name: 'connector.personal.example' });
+    const first = await begin();
+    failDelete = true;
+    await assert.rejects(s.client.cancelConnectorAuthorization.mutate({ authorizationId: first.authorizationId }), /尚未关闭/);
+    assert.ok(s.store.get('SELECT 1 FROM connector_authorizations WHERE id=?', first.authorizationId));
+    failDelete = false;
+    await s.client.cancelConnectorAuthorization.mutate({ authorizationId: first.authorizationId });
+    assert.deepEqual(deleted, ['login-1']);
+    const second = await begin();
+    s.store.run('UPDATE connector_authorizations SET expires=0 WHERE id=?', second.authorizationId);
+    await cleanupExpiredAuthorizations(s.engine);
+    assert.ok(deleted.includes('login-2'));
+    const third = await begin();
+    await s.client.connectConnector.mutate({ name: 'connector.personal.example', authorizationId: third.authorizationId, expected_revision: '4', set: [] });
+    assert.equal(s.store.get<any>('SELECT ba_id FROM connector_browser_sessions WHERE owner=?', 'alice')!.ba_id, 'login-3');
+    await cleanupExpiredAuthorizations(s.engine);
+    assert.equal(deleted.includes('login-3'), false, '不能删除连接器后续业务仍需复用的登录会话');
+    await s.client.disconnectConnector.mutate({ name: 'connector.personal.example' });
+    await cleanupExpiredAuthorizations(s.engine);
+    assert.ok(deleted.includes('login-3'));
+    assert.equal(s.store.get<any>('SELECT count(*) n FROM connector_browser_sessions')!.n, 0);
+  } finally { await s.close(); }
+});
+
+test('列表刷新回收外部断开的登录会话，保留已连接和其他用户的浏览器', async () => {
+  const s = await setup();
+  try {
+    for (const [owner, name, ba] of [['alice', 'connected', 'keep'], ['alice', 'removed', 'remove'], ['bob', 'removed', 'other']]) {
+      s.store.run('INSERT INTO connector_browser_sessions(owner,name,ba_id) VALUES(?,?,?)', owner, `connector.personal.${name}`, ba);
+    }
+    const deleted: string[] = [];
+    s.engine.blade.client = (() => ({
+      json: async () => ({ connectors: [{ name: 'connector.personal.connected', display_name: '连接中', source: 'personal', operations: 1, connection: { status: 'connected' } }] }),
+      sessions: { deleteSession: async (id: string) => { deleted.push(id); } },
+    })) as unknown as typeof s.engine.blade.client;
+    await s.client.connectors.query();
+    const { cleanupExpiredAuthorizations } = await import('../server/connector-authorization.js');
+    await cleanupExpiredAuthorizations(s.engine);
+    assert.deepEqual(deleted, ['remove']);
+    assert.deepEqual(s.store.all<{ ba_id: string }>('SELECT ba_id FROM connector_browser_sessions ORDER BY ba_id').map(r => r.ba_id), ['keep', 'other']);
+  } finally { await s.close(); }
 });

@@ -1,3 +1,4 @@
+import { hasBrowserToolUse } from './browser-use.js';
 import { WorkStore } from './work-store.js';
 import { type Config } from './config.js';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
@@ -134,6 +135,19 @@ export class Store {
       CREATE INDEX IF NOT EXISTS message_owner ON messages(owner, sequence);
       CREATE INDEX IF NOT EXISTS debug_conversation ON debug(owner, conversation_id, id);
       CREATE INDEX IF NOT EXISTS event_owner ON events(owner, sequence);
+      CREATE TABLE IF NOT EXISTS browser_eligibility(
+        conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+        used INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS connector_browser_sessions(
+        owner TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        name TEXT NOT NULL, ba_id TEXT NOT NULL, PRIMARY KEY(owner,name));
+      CREATE TABLE IF NOT EXISTS connector_authorizations(
+        id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        name TEXT NOT NULL, ba_id TEXT NOT NULL, expires INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS browser_cards(
+        conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+        message_id TEXT UNIQUE NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+        tab_id TEXT NOT NULL, title TEXT NOT NULL, host TEXT NOT NULL, preview BLOB);
       CREATE INDEX IF NOT EXISTS event_owner_kind ON events(owner, kind, sequence);
       -- Pushed events. The caller supplies source and message_id, which
       -- together identify a message; push_dedupe marks the row as pushed so
@@ -239,7 +253,8 @@ export class Store {
     const files = this.all<{ id: string }>('SELECT id FROM files WHERE owner=?', owner);
     const main = this.transaction(() => {
       this.run('DELETE FROM tool_receipts WHERE conversation_id IN (SELECT id FROM conversations WHERE owner=?)', owner);
-      for (const table of ['display_state', 'work_activities', 'work_records', 'schedule_runs', 'schedules', 'commands', 'debug', 'messages', 'tasks', 'conversations', 'files']) this.run(`DELETE FROM ${table} WHERE owner=?`, owner);
+      this.run('UPDATE connector_authorizations SET expires=0 WHERE owner=?', owner);
+      for (const table of [ 'display_state', 'work_activities', 'work_records', 'schedule_runs', 'schedules', 'commands', 'debug', 'messages', 'tasks', 'conversations', 'files']) this.run(`DELETE FROM ${table} WHERE owner=?`, owner);
       return this.main(owner);
     });
     await Promise.all(files.map(async file => {
@@ -256,8 +271,19 @@ export class Store {
   }
   cursor(owner: string) { return this.get<{ n: number }>('SELECT coalesce(max(sequence),0) n FROM events WHERE owner=?', owner)!.n; }
   messages(owner: string, before?: number, limit = 100): UserMessage[] {
-    const rows = this.all<any>('SELECT * FROM messages WHERE owner=? AND sequence<? ORDER BY sequence DESC LIMIT ?', owner, before ?? Number.MAX_SAFE_INTEGER, limit);
-    return rows.reverse().map(r => ({ id: r.id, sequence: r.sequence, role: r.role, content: r.content, attachments: JSON.parse(r.attachments), createdAt: r.created_at, replyTo: r.reply_to, delivery: r.delivery }));
+    const rows = this.all<any>('SELECT m.*,b.conversation_id,b.tab_id,b.title browser_title,b.host browser_host,c.status browser_status FROM messages m LEFT JOIN browser_cards b ON b.message_id=m.id LEFT JOIN conversations c ON c.id=b.conversation_id WHERE m.owner=? AND m.sequence<? ORDER BY m.sequence DESC LIMIT ?', owner, before ?? Number.MAX_SAFE_INTEGER, limit);
+    return rows.reverse().map(r => ({ id: r.id, sequence: r.sequence, role: r.role, content: r.content, attachments: JSON.parse(r.attachments), createdAt: r.created_at, replyTo: r.reply_to, delivery: r.delivery, ...(r.conversation_id ? { browser: { conversationId: r.conversation_id, tabId: r.tab_id, title: r.browser_title, host: r.browser_host, status: r.browser_status } } : {}) }));
+  }
+  browserCandidates(owner: string): ConversationRow[] {
+    // Backfill old persisted tool records once, never scrape all history on each poll.
+    const unseen = this.all<{ id: string }>('SELECT c.id FROM conversations c LEFT JOIN browser_eligibility b ON b.conversation_id=c.id WHERE c.owner=? AND c.ba_id IS NOT NULL AND b.conversation_id IS NULL', owner);
+    this.transaction(() => {
+      for (const c of unseen) {
+        const used = this.all<{ data: string }>('SELECT data FROM debug WHERE conversation_id=?', c.id).some(row => hasBrowserToolUse(JSON.parse(row.data)));
+        this.run('INSERT OR IGNORE INTO browser_eligibility(conversation_id,used) VALUES(?,?)', c.id, Number(used));
+      }
+    });
+    return this.all<ConversationRow>('SELECT c.* FROM conversations c JOIN browser_eligibility e ON e.conversation_id=c.id AND e.used=1 WHERE c.owner=? AND c.ba_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM browser_cards b WHERE b.conversation_id=c.id) ORDER BY c.created_at DESC', owner);
   }
   message(owner: string, messageId: string) { return this.get<any>('SELECT * FROM messages WHERE owner=? AND id=?', owner, messageId); }
   insertMessage(owner: string, role: 'user' | 'assistant', content: string, attachments: Attachment[], options: { messageId?: string; source?: string; dedupe?: string; replyTo?: string } = {}) {
@@ -333,6 +359,7 @@ export class Store {
   }
   private writeDebug(owner: string, conversationId: string, kind: string, data: unknown, identity?: string) {
     const json = JSON.stringify(data);
+    if (hasBrowserToolUse(data)) this.run('INSERT INTO browser_eligibility(conversation_id,used) VALUES(?,1) ON CONFLICT(conversation_id) DO UPDATE SET used=1', conversationId);
     if (identity) {
       const previous = this.get<{ data: string }>('SELECT data FROM debug WHERE conversation_id=? AND identity=?', conversationId, identity);
       if (previous?.data === json) return false;

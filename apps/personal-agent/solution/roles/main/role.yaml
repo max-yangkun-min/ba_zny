@@ -9,3 +9,4 @@ local_skills:
   - scheduled-work
   - external-events
   - user-rules
+  - browser-handoff

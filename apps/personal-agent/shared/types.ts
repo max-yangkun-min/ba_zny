@@ -5,7 +5,9 @@ export type DeliveryStatus = 'pending' | 'sent' | 'failed' | 'uncertain';
 export interface Attachment { id: string; name: string; mime: string; size: number }
 export interface Artifact extends Attachment { sequence: number; createdAt: string }
 export type ArtifactCursor = Pick<Artifact, 'createdAt' | 'sequence' | 'id'>;
+export interface BrowserCard { conversationId: string; tabId: string; title: string; host: string; status: string }
 export interface UserMessage {
+  browser?: BrowserCard;
   id: string;
   sequence: number;
   role: 'user' | 'assistant';

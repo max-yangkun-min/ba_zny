@@ -8,8 +8,10 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { SettingsPanel } from './SettingsPanel'
 import { api, login, request } from './api';
+import { BrowserCard, BrowserPanel, releaseReloadedBrowserControls } from './Browser';
+import { createRequestId } from './request-id';
 import { Avatar, type AvatarState } from './Avatar';
-import { CHANNEL_STATUS_LABELS, TASK_LABELS, type Attachment, type DebugEntry, type Profile, type Task, type WorkSummary, type UserMessage } from '../shared/types';
+import { CHANNEL_STATUS_LABELS, TASK_LABELS, type BrowserCard as BrowserCardData, type Attachment, type DebugEntry, type Profile, type Task, type WorkSummary, type UserMessage } from '../shared/types';
 
 const Artifacts = lazy(() => import('./Artifacts'));
 
@@ -44,6 +46,7 @@ export function App() {
 }
 
 function Workspace({ user }: { user: Profile }) {
+  useEffect(() => { releaseReloadedBrowserControls(); }, []);
   const client = useQueryClient();
   const snapshot = useQuery({ queryKey: ['snapshot'], queryFn: () => api.snapshot.query() });
   const touch = useMedia('(pointer: coarse)');
@@ -73,8 +76,18 @@ function Workspace({ user }: { user: Profile }) {
   const [resetError, setResetError] = useState('');
   const reset = useMutation({ mutationFn: () => api.reset.mutate({ conversationId: snapshot.data!.conversations.find(c => !c.taskId)!.id }), onSuccess: () => setConfirmReset(false), onError: e => setResetError(e.message) });
   const [preview, setPreview] = useState<Attachment | null>(null);
+  const [browser, setBrowser] = useState<BrowserCardData | null>(null);
+  useEffect(() => {
+    let cancelled = false; let timer: ReturnType<typeof setTimeout>;
+    const scan = async () => {
+      try { const result = await request<{ changed: boolean }>('/api/browser/cards'); if (!cancelled && result.changed) void client.invalidateQueries({ queryKey: ['snapshot'] }); } catch { /* Retry discovery independently of turn completion. */ }
+      if (!cancelled) timer = setTimeout(() => { void scan(); }, 5000);
+    };
+    void scan(); return () => { cancelled = true; clearTimeout(timer); };
+  }, [client]);
   const [fullArtifact, setFullArtifact] = useState<Attachment | null>(null);
-  const panelOpen = page === 'chat' && showRight && !fullArtifact;
+  const browserOpen = page === 'chat' && !!browser && !fullArtifact;
+  const panelOpen = page === 'chat' && showRight && !fullArtifact && !browserOpen;
   const openChat = () => {
     setPage('chat'); setFullArtifact(null); setMode('normal');
     if (narrow) setShowRight(false);
@@ -162,7 +175,7 @@ function Workspace({ user }: { user: Profile }) {
           viewVersion.current++; uploadController.current?.abort(); setUploading(false); setUploadLabel('');
           if (inputFile.current) inputFile.current.value = '';
           setLoadingOlder(false); setLoadingDebugOlder(false); positions.current.clear();
-          setConversationId(''); setSelectedTask(null); setSelectedWork(null); setOptimistic(null); setPreview(null); setFullArtifact(null); setQuote(null);
+          setConversationId(''); setSelectedTask(null); setSelectedWork(null); setOptimistic(null); setPreview(null); setFullArtifact(null); setBrowser(null); setQuote(null);
           setOlder([]); setDebugOlder([]); setFiles([]); setText(''); setError(''); setUnread(0);
           setHasOlder(true); setHasDebugOlder(true); lastSequence.current = 0; sendRequest.current = null;
           invalidate('channelEvents');
@@ -248,7 +261,9 @@ function Workspace({ user }: { user: Profile }) {
     if (!snapshot.data || reset.isPending || send.isPending || uploading || (!text.trim() && !files.length)) return;
     const value = { content: text, attachments: files.map(f => f.id), replyTo: quote?.id };
     const serialized = JSON.stringify(value);
-    if (sendRequest.current?.payload !== serialized) sendRequest.current = { id: crypto.randomUUID(), payload: serialized };
+    try {
+      if (sendRequest.current?.payload !== serialized) sendRequest.current = { id: createRequestId(), payload: serialized };
+    } catch { setError('无法准备消息，请刷新页面后重试。'); return; }
     nearBottom.current = true; setMode('normal');
     setOptimistic({ id: sendRequest.current!.id, sequence: (data?.messages.at(-1)?.sequence ?? 0) + 1, role: 'user', content: text, attachments: files, replyTo: quote?.id ?? null, createdAt: new Date().toISOString(), delivery: 'pending' });
     requestAnimationFrame(() => { if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight; });
@@ -339,7 +354,7 @@ function Workspace({ user }: { user: Profile }) {
     ? focused?.activity?.animation === 'working' ? 'working' : 'thinking'
     : activeTasks.some(task => task.status === 'queued') ? 'thinking' : celebrating ? 'done' : 'idle';
   const otherCount = Math.max(0, activeTasks.length - (focused?.taskId ? 1 : 0));
-  return <div className={`workspace ${panelOpen ? 'panel-open' : 'panel-closed'} ${page === 'chat' && data && !messages.length ? 'empty-chat' : ''}`}>
+  return <div className={`workspace ${browserOpen ? 'browser-open' : panelOpen ? 'panel-open' : 'panel-closed'} ${page === 'chat' && data && !messages.length ? 'empty-chat' : ''}`}>
     {page === 'chat' && !fullArtifact && <button ref={activityToggle} aria-expanded={showRight} className={`assistant-profile ${showRight ? 'docked' : 'floating'}`} aria-label={showRight ? '收起活动面板' : '展开活动面板'} onClick={() => setShowRight(v => !v)}>
       <Avatar state={avatarState} /><h2>我的助手</h2><div className="connection-label" role="status">{working ? <WorkingDots /> : <span className={reconnecting ? 'offline-dot' : 'online-dot'} />}<span className="assistant-action" title={statusText}>{showRight ? statusText : reconnecting ? '正在重新连接' : focused?.activity?.description || statusText}</span></div>
       {otherCount > 0 && <small>另有 {otherCount} 项任务进行中</small>}
@@ -362,6 +377,10 @@ function Workspace({ user }: { user: Profile }) {
           {!!messages.length && hasOlder && (older.length || (data?.messages.length ?? 0) === 100) && <button className="load-older" disabled={loadingOlder} onClick={() => { void loadOlder(); }}>{loadingOlder ? '加载中' : '查看更早消息'}</button>}
           {!messages.length && <div className="empty conversation-empty"><h2>我能帮你做什么？</h2><p>交代任务、补充想法，或发一份文件。</p></div>}
           {messages.map((message, i) => {
+            if (message.browser) return <div key={message.id} id={`message-${message.id}`} tabIndex={-1} className="message-group assistant">
+              {(i === 0 || date(messages[i - 1].createdAt) !== date(message.createdAt)) && <div className="time-divider">{date(message.createdAt)}</div>}
+              <BrowserCard browser={message.browser} onOpen={() => { setShowRight(false); setBrowser(message.browser!); }} />
+            </div>;
             const actions = <div className="message-actions">{message.role === 'assistant' && <>
               <button title="引用回复" aria-label="引用回复" disabled={send.isPending} onClick={() => { setQuote(message); textarea.current?.focus(); }}><Reply size={18} /></button>
               {message.content && <button title={copiedMessage === message.id ? '已复制' : '复制消息'} aria-label={copiedMessage === message.id ? '已复制' : '复制消息'} onClick={() => { void copyMessage(message); }}>{copiedMessage === message.id ? <Check size={18} /> : <Copy size={18} />}</button>}
@@ -391,6 +410,7 @@ function Workspace({ user }: { user: Profile }) {
       const running = task.status === 'running' && !reconnecting && activity?.phase !== 'reconnecting';
       return <button className={`activity ${selectedTask?.id === task.id || selectedWork?.id === task.id ? 'selected' : ''}`} key={task.id} onClick={() => task.work ? setSelectedWork(task.work) : openTask(task)}><div className="activity-icon">{running ? <WorkingDots /> : task.status === 'succeeded' ? <Check size={17} /> : ['stopped', 'failed'].includes(task.status) ? <CircleDot size={16} /> : <Clock3 size={17} />}</div><div><strong title={task.title}>{task.title}</strong><p>{task.status === 'running' ? reconnecting || activity?.phase === 'reconnecting' ? '正在重新连接' : activity?.detail || activity?.description || '正在处理' : TASK_LABELS[task.status]}</p><time dateTime={task.updatedAt} title={new Date(task.updatedAt).toLocaleString('zh-CN')}>{time(task.updatedAt)}</time></div></button>;
     })}</section>)}<div className="right-footer">一个会话，持续跟进。</div></div></aside>}
+    {browserOpen && <BrowserPanel key={browser!.conversationId} browser={browser!} onClose={() => setBrowser(null)} />}
     {showSchedules && <Modal title="定时任务" wide onClose={()=>setShowSchedules(false)}><Schedules onArrange={text=>{setShowSchedules(false);setText(text);}} /></Modal>}
     {showSettings && <Modal title="设置" wide onClose={() => setShowSettings(false)}><SettingsPanel accountId={user.id} accountName={user.name} onError={setError} onReset={() => { setShowSettings(false); setResetError(''); setConfirmReset(true); }} onLogout={() => loggingOut.mutate()} logoutBusy={loggingOut.isPending} logoutError={loggingOut.error?.message} isAdmin={user.isAdmin} resetBusy={loggingOut.isPending || send.isPending || uploading || !main} /></Modal>}
     {confirmReset && <Modal title="重置助手？" dismissible={!reset.isPending} onClose={() => { if (!reset.isPending) setConfirmReset(false); }}><p className="reset-description">将清空消息、附件、任务、定时安排及全部执行记录，停止当前任务和后续定时触发，并重新开始对话。此操作无法撤销。</p>{resetError && <p className="error" role="alert">{resetError}</p>}<div className="reset-actions"><button className="secondary-button" data-autofocus disabled={reset.isPending} onClick={() => setConfirmReset(false)}>取消</button><button className="danger-button" disabled={reset.isPending} onClick={() => reset.mutate()}>{reset.isPending ? <><LoaderCircle className="spin" size={14} />正在重置</> : '确认重置'}</button></div></Modal>}

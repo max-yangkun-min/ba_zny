@@ -9,6 +9,7 @@ export const time = (value: string) => new Date(value).toLocaleString('zh-CN', {
 export async function request<T>(path: string, options?: RequestInit): Promise<T> {
   if (options?.method === 'POST' && options.body === undefined) options = { ...options, headers: { 'Content-Type': 'application/json', ...options.headers }, body: '{}' };
   const response = await fetch(path, options);
+  if (response.status === 204) return undefined as T;
   const body = await response.json();
   if (!response.ok) throw new Error(body.error ?? body.message ?? '请求未完成，请重试');
   return body as T;

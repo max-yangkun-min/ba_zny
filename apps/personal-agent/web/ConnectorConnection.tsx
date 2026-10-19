@@ -1,0 +1,102 @@
+import { useEffect, useRef, useState } from 'react';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { LoaderCircle, X } from 'lucide-react';
+import { api } from './api';
+import { BrowserPanel } from './Browser';
+
+type View = Awaited<ReturnType<typeof api.connector.query>>;
+type Property = { type?: string | string[]; title?: string; description?: string; writeOnly?: boolean; enum?: unknown[]; default?: unknown; const?: unknown; properties?: unknown; items?: unknown; [key: string]: unknown };
+const pointer = (key: string) => '/' + key.replace(/~/g, '~0').replace(/\//g, '~1');
+const fieldType = (field: Property) => Array.isArray(field.type) ? field.type.find(t => t !== 'null') : field.type;
+
+export function ConnectorConnection({ name, label, onChanged }: { name: string; label: string; onChanged: () => Promise<unknown> }) {
+  const view = useQuery({ queryKey: ['connector', name], queryFn: () => api.connector.query({ name }), retry: false, staleTime: 0 });
+  const [showForm, setShowForm] = useState(false);
+  const [confirmDisconnect, setConfirmDisconnect] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [authorization, setAuthorization] = useState<Awaited<ReturnType<typeof api.startConnectorAuthorization.mutate>> | null>(null);
+  useEffect(() => {
+    if (!authorization) return;
+    return () => { void api.cancelConnectorAuthorization.mutate({ authorizationId: authorization.authorizationId }).catch(() => undefined); };
+  }, [authorization?.authorizationId]);
+  const startAuthorization = useMutation({ mutationFn: () => api.startConnectorAuthorization.mutate({ name }), onSuccess: setAuthorization, onError: e => setNotice(e.message) });
+  const disconnect = useMutation({ mutationFn: () => api.disconnectConnector.mutate({ name }), onSuccess: () => { setConfirmDisconnect(false); setNotice('已断开连接'); }, onError: e => setNotice(e.message), onSettled: async () => { await Promise.all([view.refetch(), onChanged()]); } });
+  if (view.isPending) return <p className="settings-footnote" role="status">正在读取连接方式…</p>;
+  if (!view.data) return <div className="connector-manage"><p className="error" role="alert">{view.error?.message}</p><button className="secondary-button" onClick={() => { void view.refetch(); }}>重新加载</button></div>;
+  const connected = view.data.connection.status === 'connected';
+  return <div className="connector-manage">
+    {notice && <p role="status">{notice}</p>}
+    {connected ? confirmDisconnect ? <div className="connector-disconnect-confirm"><p>断开后，所有使用此连接的会话都将无法继续访问该账号。</p><div><button className="secondary-button" disabled={disconnect.isPending} onClick={() => setConfirmDisconnect(false)}>取消</button><button className="settings-danger" disabled={disconnect.isPending} onClick={() => { setNotice(''); disconnect.mutate(); }}>{disconnect.isPending ? '正在断开…' : '确认断开'}</button></div></div> : <><button className="settings-danger" onClick={() => { setNotice(''); setConfirmDisconnect(true); }}>断开连接</button><p className="connector-action-note">断开后，助手将无法通过此连接访问你的账号。</p></> : <>
+      <button className="settings-primary" disabled={startAuthorization.isPending} onClick={() => {
+        setNotice('');
+        if (view.data.browserAuthorization) startAuthorization.mutate();
+        else setShowForm(true);
+      }}>{startAuthorization.isPending ? <><LoaderCircle size={16} className="spin" />正在准备登录页面</> : view.data.browserAuthorization ? '连接账号' : '连接'}</button>
+    </>}
+    {authorization && <ConnectionForm key={authorization.authorizationId} name={name} label={label} view={authorization.view} authorization={authorization} onClose={async () => { await api.cancelConnectorAuthorization.mutate({ authorizationId: authorization.authorizationId }); setAuthorization(null); }} onReload={async () => { await Promise.all([view.refetch(), onChanged()]); }} onConnected={() => { setAuthorization(null); setNotice('已连接'); }} />}
+    {showForm && <ConnectionForm name={name} label={label} view={view.data} onClose={() => setShowForm(false)} onReload={async () => { await Promise.all([view.refetch(), onChanged()]); }} onConnected={() => { setShowForm(false); setNotice('已连接'); }} />}
+  </div>;
+}
+
+function ConnectionForm({ name, label, view, authorization, onClose, onReload, onConnected }: { authorization?: Awaited<ReturnType<typeof api.startConnectorAuthorization.mutate>>; name: string; label: string; view: View; onClose: () => void | Promise<void>; onReload: () => Promise<void>; onConnected: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const control = useRef<{ release: () => Promise<void> } | null>(null);
+  const [draft, setDraft] = useState<Record<string, string>>({});
+  const [error, setError] = useState('');
+  const connect = useMutation({ mutationFn: (input: Parameters<typeof api.connectConnector.mutate>[0]) => api.connectConnector.mutate(input) });
+  useEffect(() => { const el = dialog.current; el?.showModal(); return () => el?.close(); }, []);
+  const close = async () => {
+    try { if (authorization) await control.current?.release(); await onClose(); }
+    catch { setError('登录窗口尚未关闭，请重试。'); }
+  };
+  const schema = view.config.schema ?? { type: 'object', properties: {} };
+  const properties = schema.properties && typeof schema.properties === 'object' && !Array.isArray(schema.properties) ? schema.properties as Record<string, Property> : {};
+  const fields = Object.entries(properties);
+  const required = Array.isArray(schema.required) ? schema.required as string[] : [];
+  // Do not silently drop composite schemas or interpret ambiguous secret structures.
+  const unsupported = ['oneOf', 'anyOf', 'allOf', '$ref', 'if', 'dependentSchemas', 'patternProperties'].some(k => k in schema) || fields.some(([, f]) => !f || typeof f !== 'object' || ['oneOf', 'anyOf', 'allOf', '$ref', 'if'].some(k => k in f) || (f.const === undefined && !['string', 'number', 'integer', 'boolean', 'object', 'array'].includes(fieldType(f) ?? '')) || (f.writeOnly && fieldType(f) !== 'string'));
+  const fieldValue = (key: string, field: Property) => {
+    if (Object.hasOwn(draft, key)) return draft[key];
+    if (field.writeOnly) return '';
+    const value = view.config.values[key] ?? field.default;
+    if (value === undefined || value === null) return fieldType(field) === 'boolean' ? 'false' : '';
+    return field.enum ? JSON.stringify(value) : ['object', 'array'].includes(fieldType(field) ?? '') ? JSON.stringify(value, null, 2) : String(value);
+  };
+  const change = (key: string, value: string) => setDraft(old => ({ ...old, [key]: value }));
+  return <dialog ref={dialog} className={`modal connector-form-dialog ${authorization ? 'connector-browser-dialog' : ''}`} aria-label={`连接 ${label}`} onClick={e => e.stopPropagation()} onCancel={e => { e.preventDefault(); e.stopPropagation(); if (!connect.isPending) void close(); }}>
+    <header><h2>连接 {label}</h2><button aria-label="关闭连接表单" disabled={connect.isPending} onClick={() => { void close(); }}><X size={18} /></button></header>
+    {authorization && <><p className="connector-action-note">在浏览器中完成登录或扫码，完成后点击“我已完成登录”。</p><BrowserPanel browser={authorization.browser} controlRef={control} onClose={() => { if (!connect.isPending) void close(); }} /></>}
+    {unsupported || view.config.state === 'error' ? <><p role="alert">此连接器的配置暂时无法在这里编辑，请联系管理员检查连接器配置。</p></> : <form onSubmit={async e => {
+      e.preventDefault(); setError('');
+      const set: { path: string; value: any }[] = []; const remove: string[] = [];
+      try {
+        for (const [key, field] of fields) {
+          if (!Object.hasOwn(draft, key) && (Object.hasOwn(view.config.values, key) || field.writeOnly || field.default === undefined && field.const === undefined && !(fieldType(field) === 'boolean' && required.includes(key)))) continue;
+          const value = field.const ?? fieldValue(key, field);
+          if (field.writeOnly && value === '') continue; // Keep BA's saved secret.
+          const kind = fieldType(field);
+          if (value === '' && kind !== 'string') { if (Object.hasOwn(view.config.values, key)) remove.push(pointer(key)); continue; }
+          const parsed = field.const !== undefined ? field.const : field.enum || kind === 'object' || kind === 'array' ? JSON.parse(String(value)) : kind === 'boolean' ? value === 'true' : kind === 'number' || kind === 'integer' ? Number(value) : value;
+          set.push({ path: pointer(key), value: parsed });
+        }
+        if (authorization) await control.current?.release();
+        await connect.mutateAsync({ ...(authorization ? { authorizationId: authorization.authorizationId } : {}), name, expected_revision: view.config.revision, set, remove });
+        await onReload(); onConnected();
+      } catch (failure) { setError(failure instanceof SyntaxError ? '请检查 JSON 字段格式。' : failure instanceof Error ? failure.message : '连接未完成，请重试'); await onReload(); }
+    }}>
+      <p className="connector-form-intro">{fields.length ? '填写账号信息，验证通过后连接。已保存的密码或密钥留空即可保持不变。' : '无需填写账号，点击下方按钮验证连接。'}</p>
+      {fields.map(([key, field]) => {
+        if (field.const !== undefined) return null;
+        const id = `connector-field-${key}`; const kind = fieldType(field); const value = fieldValue(key, field);
+        const saved = view.config.write_only.includes(pointer(key));
+        const needed = required.includes(key) && !(field.writeOnly && saved);
+        return <div className="connector-form-field" key={key}><label htmlFor={id}>{field.title || key}{needed && <span> *</span>}</label>
+          {kind === 'boolean' && !field.enum ? <input id={id} type="checkbox" checked={value === 'true'} disabled={connect.isPending} onChange={e => change(key, String(e.target.checked))} /> : field.enum && !field.writeOnly ? <select id={id} value={value} required={needed} disabled={connect.isPending} onChange={e => change(key, e.target.value)}><option value="">请选择</option>{field.enum.map((option, i) => <option key={i} value={JSON.stringify(option)}>{String(option)}</option>)}</select> : kind === 'object' || kind === 'array' ? <textarea id={id} value={value} required={needed} disabled={connect.isPending} placeholder={kind === 'array' ? 'JSON 数组，例如 []' : 'JSON 对象，例如 {}'} onChange={e => change(key, e.target.value)} /> : <input id={id} type={field.writeOnly ? 'password' : kind === 'number' || kind === 'integer' ? 'number' : 'text'} step={kind === 'integer' ? 1 : 'any'} autoComplete={field.writeOnly ? 'new-password' : 'off'} value={value} required={needed} disabled={connect.isPending} placeholder={saved ? '已保存，留空保持不变' : ''} onChange={e => change(key, e.target.value)} />}
+          {field.description && <p>{field.description}</p>}
+        </div>;
+      })}
+      {error && <p className="error" role="alert">{error}</p>}
+      <div className="reset-actions"><button type="button" className="secondary-button" disabled={connect.isPending} onClick={() => { void close(); }}>取消</button><button className="settings-primary" disabled={connect.isPending}>{connect.isPending ? '正在连接并验证…' : authorization ? '我已完成登录' : '连接并验证'}</button></div>
+    </form>}
+  </dialog>;
+}

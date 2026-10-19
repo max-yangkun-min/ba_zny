@@ -1,0 +1,180 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import Fastify from 'fastify';
+import cookie from '@fastify/cookie';
+import { WebSocketServer, WebSocket } from 'ws';
+import { once } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { registerBrowser } from '../server/browser.js';
+import { Store } from '../server/store.js';
+import type { Engine } from '../server/engine.js';
+import { testConfig } from './support.js';
+
+async function setup() {
+  const directory = mkdtempSync(join(tmpdir(), 'pa-browser-'));
+  const store = new Store(directory, testConfig({ dataDir: directory }));
+  for (const owner of ['alice', 'bob']) store.saveUser({ id: owner, name: owner, avatar: null }, 'not-forwarded-to-browser');
+  const conversation = store.createConversation('alice', '连接豆瓣');
+  store.run('UPDATE conversations SET ba_id=? WHERE id=?', 'ba-worker', conversation.id);
+  store.debug('alice', conversation.id, 'assistant', { tools: [{ name: 'builtin:Bash', arguments: { command: 'chrome new https://accounts.douban.com/passport/login' } }] }, 'browser-use');
+  const foreign = store.createConversation('bob', '其他人的任务');
+  store.run('UPDATE conversations SET ba_id=? WHERE id=?', 'ba-other', foreign.id);
+  const app = Fastify(); await app.register(cookie);
+  const origin = 'http://pa.test'; const session = store.login('alice');
+  const calls: { method: string; path: string; body?: string }[] = [];
+  let businessTabs = true;
+  let businessUrl = 'https://accounts.douban.com/passport/login';
+  let failure = false;
+  const received: string[] = [];
+  const frame = Buffer.from([0, 5, 32, 3, 7, 0, 255, 216, 255, 217]);
+  const upstream = new WebSocketServer({ port: 0 }); await once(upstream, 'listening');
+  const upstreamAddress = upstream.address() as { port: number };
+  upstream.on('connection', ws => {
+    ws.send(frame);
+    ws.on('message', data => { received.push(data.toString()); ws.send(JSON.stringify({ type: 'echo', data: JSON.parse(data.toString()) })); });
+  });
+  const engine = { store, blade: { client: () => ({
+    buildAuthedUrl: (path: string) => `http://127.0.0.1:${upstreamAddress.port}${path}&token=server-only-secret`,
+    fetch: async (method: string, path: string, init?: RequestInit) => {
+      calls.push({ method, path, body: init?.body as string | undefined });
+      if (failure) return new Response("temporary unavailable", { status: 503 });
+      return Response.json(path.endsWith('/health') ? { data: { alive: true } } : path.endsWith('/tabs') ? { data: businessTabs ? [{ id: 'tab-1', title: '豆瓣登录', url: businessUrl }] : [] } : { data: { ok: true } });
+    },
+  }) } } as unknown as Engine;
+  await registerBrowser(app, engine, testConfig({ publicUrl: origin, dataDir: directory }));
+  const address = await app.listen({ host: '127.0.0.1', port: 0 });
+  const headers = { cookie: `pa_session=${session}`, origin };
+  return { setBusinessUrl: (value: string) => { businessUrl = value; }, setFailure: (value: boolean) => { failure = value; }, setBusinessTabs: (value: boolean) => { businessTabs = value; }, app, store, calls, received, frame, conversation, foreign, headers, address, close: async () => { for (const ws of upstream.clients) ws.terminate(); await app.close(); await new Promise<void>(resolve => upstream.close(() => resolve())); store.close(); rmSync(directory, { recursive: true, force: true }); } };
+}
+
+test('实际浏览器页面生成持久卡片，重复发现不重复发布；缩略图使用同一会话真实帧，刷新和重置正确', async () => {
+  const s = await setup();
+  try {
+    const scan = () => s.app.inject({ url: '/api/browser/cards', headers: s.headers });
+    assert.equal((await scan()).json().changed, true);
+    assert.equal((await scan()).json().changed, false);
+    const messages = s.store.messages('alice'); assert.equal(messages.length, 1);
+    assert.equal(messages[0].browser?.conversationId, s.conversation.id);
+    assert.equal(messages[0].browser?.host, 'accounts.douban.com');
+    assert.equal(JSON.stringify(messages).includes('server-only-secret'), false);
+    assert.equal(s.store.messages('bob').length, 0);
+    const preview = await s.app.inject({ url: `/api/browser/${s.conversation.id}/preview`, headers: s.headers });
+    assert.equal(preview.statusCode, 200); assert.equal(preview.headers['content-type'], 'image/jpeg');
+    assert.deepEqual(preview.rawPayload, s.frame.subarray(6));
+    const again = await s.app.inject({ url: `/api/browser/${s.conversation.id}/preview`, headers: s.headers });
+    assert.deepEqual(again.rawPayload, preview.rawPayload);
+    await s.store.reset('alice'); assert.equal(s.store.messages('alice').length, 0);
+    assert.equal(s.store.get('SELECT 1 FROM browser_cards WHERE conversation_id=?', s.conversation.id), undefined);
+  } finally { await s.close(); }
+});
+
+test('浏览器 HTTP/WS 按 PA 登录身份与会话归属鉴权，拒绝跨用户、任意路径与跨站接管', async () => {
+  const s = await setup();
+  try {
+    assert.equal((await s.app.inject({ url: `/api/browser/${s.conversation.id}/tabs` })).statusCode, 401);
+    assert.equal((await s.app.inject({ url: `/api/browser/${s.foreign.id}/tabs`, headers: s.headers })).statusCode, 404);
+    assert.equal((await s.app.inject({ url: `/api/browser/${s.conversation.id}/cdp/json`, headers: s.headers })).statusCode, 404);
+    await assert.rejects(s.app.injectWS(`/api/browser/${s.foreign.id}/stream`, { headers: s.headers }));
+    await assert.rejects(s.app.injectWS(`/api/browser/${s.conversation.id}/stream`, { headers: { ...s.headers, origin: 'http://other.test' } }));
+    const response = await s.app.inject({ method: 'POST', url: `/api/browser/${s.conversation.id}/manual-control/start?controller=pa-test`, headers: s.headers, payload: {} });
+    assert.equal(response.statusCode, 200);
+    assert.equal(s.calls.at(-1)?.path, '/api/sessions/ba-worker/browser/manual-control/start?controller=pa-test');
+  } finally { await s.close(); }
+});
+
+test('实时画面和人工输入双向走同一执行会话，接管与交还保留 controller，不向前端泄漏令牌', async () => {
+  const s = await setup();
+  let ws: WebSocket | undefined;
+  try {
+    const received: { data: Buffer; binary: boolean }[] = [];
+    ws = await s.app.injectWS(`/api/browser/${s.conversation.id}/stream?target=tab-1`, { headers: s.headers }, { onInit: ws => ws.on('message', (data, binary) => received.push({ data: Buffer.from(data as Buffer), binary })) });
+    // Await the upstream's frame, not merely the PA-side WebSocket handshake.
+    await new Promise<void>((resolve, reject) => { const timeout = setTimeout(() => reject(new Error('frame timeout')), 1500); const check = () => { if (received.some(x => x.binary)) { clearTimeout(timeout); resolve(); } else setImmediate(check); }; check(); });
+    assert.deepEqual(received.find(x => x.binary)?.data, s.frame);
+    assert.equal(received.filter(x => !x.binary).some(x => x.data.includes('server-only-secret')), false);
+    ws.send(JSON.stringify({ type: 'key', sub: 'char', text: '中文输入' }));
+    await once(ws, 'message'); assert.ok(s.received.some(x => x.includes('中文输入')));
+    await s.app.inject({ method: 'POST', url: `/api/browser/${s.conversation.id}/manual-control/stop?controller=pa-test`, headers: s.headers, payload: {} });
+    assert.equal(s.calls.at(-1)?.path, '/api/sessions/ba-worker/browser/manual-control/stop?controller=pa-test');
+  } finally { ws?.terminate(); await s.close(); }
+});
+
+
+test('运行时尚无网页的执行记录原位更新并结束，下一次扫描仍能发现浏览器卡片', async () => {
+  const s = await setup();
+  try {
+    s.setBusinessTabs(false);
+    s.store.run("UPDATE conversations SET status='running' WHERE id=?", s.conversation.id);
+    s.store.debug('alice', s.conversation.id, 'assistant', { status: 'pending' }, 'same-entry');
+    const before = s.store.get<{ n: number }>('SELECT max(id) n FROM debug')!.n;
+    assert.equal((await s.app.inject({ url: '/api/browser/cards', headers: s.headers })).json().changed, false);
+    s.store.debug('alice', s.conversation.id, 'assistant', { status: 'done', result: 'page opened' }, 'same-entry');
+    s.store.run("UPDATE conversations SET status='completed' WHERE id=?", s.conversation.id);
+    assert.equal(s.store.get<{ n: number }>('SELECT max(id) n FROM debug')!.n, before);
+    s.setBusinessTabs(true);
+    assert.equal((await s.app.inject({ url: '/api/browser/cards', headers: s.headers })).json().changed, true);
+    assert.equal(s.store.messages('alice').filter(message => message.browser).length, 1);
+    s.calls.length = 0;
+    await s.app.inject({ url: '/api/browser/cards', headers: s.headers });
+    assert.equal(s.calls.length, 0, '已持久化的卡片无需反复探测页面');
+  } finally { await s.close(); }
+});
+
+
+test('已结束任务的临时探测失败后，即使没有新事件也会继续发现浏览器', async () => {
+  const s = await setup();
+  try {
+    s.store.run("UPDATE conversations SET status='completed' WHERE id=?", s.conversation.id);
+    s.setFailure(true);
+    const cursor = s.store.cursor('alice');
+    assert.equal((await s.app.inject({ url: '/api/browser/cards', headers: s.headers })).json().changed, false);
+    s.setFailure(false);
+    assert.equal(s.store.cursor('alice'), cursor);
+    assert.equal((await s.app.inject({ url: '/api/browser/cards', headers: s.headers })).json().changed, true);
+  } finally { await s.close(); }
+});
+
+test('休眠浏览器仍通过可恢复的标签路由被发现，网页登录代理也隔离用户和过期授权', async () => {
+  const s = await setup();
+  try {
+    assert.equal((await s.app.inject({ url: '/api/browser/cards', headers: s.headers })).json().changed, true);
+    assert.equal(s.calls.some(call => call.path.endsWith('/health')), false);
+    s.store.run('INSERT INTO connector_authorizations(id,owner,name,ba_id,expires) VALUES(?,?,?,?,?)', 'login-window', 'alice', 'connector.personal.example', 'ba-login-alice', Date.now() + 60000);
+    const request = () => s.app.inject({ url: '/api/browser/login-window/tabs', headers: s.headers });
+    assert.equal((await request()).statusCode, 200);
+    assert.equal(s.calls.at(-1)?.path, '/api/sessions/ba-login-alice/browser/tabs');
+    const bobHeaders = { ...s.headers, cookie: `pa_session=${s.store.login('bob')}` };
+    assert.equal((await s.app.inject({ url: '/api/browser/login-window/tabs', headers: bobHeaders })).statusCode, 404);
+    s.store.run('UPDATE connector_authorizations SET expires=0 WHERE id=?', 'login-window');
+    assert.equal((await request()).statusCode, 404);
+  } finally { await s.close(); }
+});
+
+test('普通历史会话不探测或唤醒浏览器；闭页后保存的实际浏览器工具记录仍可发现且支持原位更新', async () => {
+  const s = await setup();
+  try {
+    const c = s.store.createConversation('alice', '普通聊天', null, 'worker');
+    s.store.run('UPDATE conversations SET ba_id=? WHERE id=?', 'ba-ordinary', c.id);
+    s.store.debug('alice', c.id, 'assistant', { tools: [{ name: 'builtin:Bash', arguments: { command: 'printf hello' } }] }, 'same-tool');
+    const scan = () => s.app.inject({ url: '/api/browser/cards', headers: s.headers });
+    await scan(); await scan();
+    assert.equal(s.calls.some(call => call.path.includes('ba-ordinary')), false);
+    s.store.debug('alice', c.id, 'assistant', { tools: [{ name: 'builtin:Bash', arguments: { command: 'chrome new https://example.com' } }] }, 'same-tool');
+    s.store.run("UPDATE conversations SET status='completed' WHERE id=?", c.id);
+    assert.equal((await scan()).json().changed, true);
+    assert.equal(s.store.messages('alice').some(message => message.browser?.conversationId === c.id), true);
+  } finally { await s.close(); }
+});
+
+for (const [url, expected] of [['http://localhost:5173/home', true], ['http://127.0.0.1:9223/home?welcome=1', false], ['http://localhost:9223/home#start', false]] as const) {
+  test(`浏览器首页过滤 ${url}`, async () => {
+    const s = await setup();
+    try {
+      s.setBusinessUrl(url);
+      const response = await s.app.inject({ url: '/api/browser/cards', headers: s.headers });
+      assert.equal(response.json().changed, expected);
+    } finally { await s.close(); }
+  });
+}

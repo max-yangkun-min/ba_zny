@@ -3,6 +3,8 @@ import type { FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { Store, id } from './store.js';
 import type { Engine } from './engine.js';
+import { cancelAuthorization, cleanupExpiredAuthorizations, queueBrowserCleanup, reconcileBrowserSessions } from './connector-authorization.js';
+import { connectorCatalog, connectorName, connectorUpdate, connectionPath, projectConnection } from './connectors.js';
 import { ScheduleError } from './schedules.js';
 import { availableModels, REASONING_LEVELS } from './model-settings.js';
 
@@ -25,6 +27,79 @@ function scheduleResult<T>(action: () => T): T {
 }
 export function createRouter(engine: Engine) {
   return t.router({
+    cancelConnectorAuthorization: authenticated.input(z.object({ authorizationId: z.uuid() })).mutation(async ({ ctx, input }) => {
+      try { await cancelAuthorization(engine, ctx.owner, input.authorizationId); return { ok: true }; }
+      catch { throw new TRPCError({ code: 'BAD_GATEWAY', message: '登录窗口尚未关闭，请重试。' }); }
+    }),
+    startConnectorAuthorization: authenticated.input(z.object({ name: connectorName })).mutation(async ({ ctx, input }) => {
+      try {
+        const client = engine.blade.client(ctx.owner);
+        // The SDK runs on the server with this PA user's identity; browser cookies are irrelevant.
+        const initial = await client.connectors.read(input.name);
+        if (initial.authorization?.type !== 'browser') throw new Error('not a browser connector');
+        const { session_id } = await client.sessions.createSessionWithRequest({ intent: `PA 连接 ${initial.display_name || '应用账号'}`, memory_enabled: false });
+        const authorizationId = id();
+        engine.store.run('INSERT INTO connector_authorizations(id,owner,name,ba_id,expires) VALUES(?,?,?,?,?)', authorizationId, ctx.owner, input.name, session_id, Date.now() + 15 * 60_000);
+        try {
+        const { view } = await client.connectors.startBrowserAuthorization(input.name, session_id);
+        const tabs = await client.json<{ data?: { id: string; url: string }[] }>('GET', `/api/sessions/${encodeURIComponent(session_id)}/browser/tabs`);
+        const tab = tabs.data?.find(tab => tab.url === view.authorization?.url) ?? tabs.data?.find(tab => /^https?:/.test(tab.url));
+        if (!tab) throw new Error('browser not ready');
+        void cleanupExpiredAuthorizations(engine);
+        return { authorizationId, view: projectConnection(view), browser: { conversationId: authorizationId, tabId: tab.id, title: `连接 ${view.display_name || '应用账号'}`, host: new URL(tab.url).hostname, status: 'waiting' } };
+        } catch (error) { engine.store.run('UPDATE connector_authorizations SET expires=0 WHERE id=?', authorizationId); void cleanupExpiredAuthorizations(engine); throw error; }
+      } catch { throw new TRPCError({ code: 'BAD_GATEWAY', message: '登录页面尚未准备好，请重试。' }); }
+    }),
+    connector: authenticated.input(z.object({ name: connectorName })).query(async ({ ctx, input }) => {
+      try { return projectConnection(await engine.blade.client(ctx.owner).json<unknown>('GET', connectionPath(input.name))); }
+      catch { throw new TRPCError({ code: 'BAD_GATEWAY', message: '无法读取连接信息，请刷新后重试。' }); }
+    }),
+    connectConnector: authenticated.input(connectorUpdate).mutation(async ({ ctx, input }) => {
+      try {
+        const client = engine.blade.client(ctx.owner);
+        const current = projectConnection(await client.json<unknown>('GET', connectionPath(input.name)));
+        const authorization = input.authorizationId ? engine.store.get<{ ba_id: string }>('SELECT ba_id FROM connector_authorizations WHERE id=? AND owner=? AND name=? AND expires>?', input.authorizationId, ctx.owner, input.name, Date.now()) : undefined;
+        if (current.browserAuthorization && !authorization) throw new TRPCError({ code: 'BAD_REQUEST', message: '请在登录窗口中完成网页登录。' });
+        if (input.authorizationId && !authorization) throw new TRPCError({ code: 'BAD_REQUEST', message: '登录窗口已过期，请重新连接。' });
+        const result = projectConnection(await client.json<unknown>('PUT', connectionPath(input.name), { expected_revision: input.expected_revision, set: input.set, remove: input.remove, ...(authorization ? { session_id: authorization.ba_id } : {}) }));
+        if (result.connection.status !== 'connected') throw new Error('unconfirmed');
+        if (authorization) engine.store.transaction(() => {
+          const previous = engine.store.get<{ ba_id: string }>('SELECT ba_id FROM connector_browser_sessions WHERE owner=? AND name=?', ctx.owner, input.name);
+          // A connected connector may retain this browser session in private state.
+          // Keep exactly one managed session per connection, until disconnect/replacement.
+          engine.store.run('INSERT INTO connector_browser_sessions(owner,name,ba_id) VALUES(?,?,?) ON CONFLICT(owner,name) DO UPDATE SET ba_id=excluded.ba_id', ctx.owner, input.name, authorization.ba_id);
+          engine.store.run('DELETE FROM connector_authorizations WHERE id=?', input.authorizationId!);
+          if (previous && previous.ba_id !== authorization.ba_id) queueBrowserCleanup(engine.store, ctx.owner, input.name, previous.ba_id);
+        });
+        return { connected: true };
+      } catch (error) {
+        if (error instanceof TRPCError) throw error;
+        const conflict = typeof error === 'object' && error !== null && 'status' in error && error.status === 409;
+        throw new TRPCError({ code: conflict ? 'CONFLICT' : 'BAD_GATEWAY', message: conflict ? '配置已更新，请检查最新表单后重新连接。' : '连接未确认，请检查填写信息后重试。' });
+      }
+    }),
+    disconnectConnector: authenticated.input(z.object({ name: connectorName })).mutation(async ({ ctx, input }) => {
+      try {
+        const result = await engine.blade.client(ctx.owner).json<{ connection: { status: string } }>('DELETE', connectionPath(input.name));
+        if (result.connection.status !== 'disconnected') throw new Error('unconfirmed');
+        engine.store.transaction(() => {
+          const browser = engine.store.get<{ ba_id: string }>('SELECT ba_id FROM connector_browser_sessions WHERE owner=? AND name=?', ctx.owner, input.name);
+          if (browser) { queueBrowserCleanup(engine.store, ctx.owner, input.name, browser.ba_id); engine.store.run('DELETE FROM connector_browser_sessions WHERE owner=? AND name=?', ctx.owner, input.name); }
+        });
+        void cleanupExpiredAuthorizations(engine);
+        return { disconnected: true };
+      } catch { throw new TRPCError({ code: 'BAD_GATEWAY', message: '断开结果尚未确认，请刷新连接状态后重试。' }); }
+    }),
+    connectors: authenticated.query(async ({ ctx }) => {
+      try {
+        const response = await engine.blade.client(ctx.owner).json<unknown>('GET', '/api/connectors');
+        const catalog = connectorCatalog.parse(response);
+        reconcileBrowserSessions(engine.store, ctx.owner, catalog.connectors);
+        return catalog;
+      } catch {
+        throw new TRPCError({ code: 'BAD_GATEWAY', message: '暂时无法读取连接器，请稍后刷新重试。' });
+      }
+    }),
     email: t.router({
       identity: authenticated.query(async ({ ctx }) => ({ ...await engine.email.identity(ctx.owner), enabled: engine.email.configuration().enabled })),
       settings: administrator.query(() => engine.email.configuration()),

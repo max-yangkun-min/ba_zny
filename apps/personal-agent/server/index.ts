@@ -13,6 +13,7 @@ import { context, createRouter } from './router.js';
 import { registerAuth } from './auth.js';
 import { mimeFor } from './tools.js';
 import { registerPush } from './push.js';
+import { registerBrowser } from './browser.js';
 
 export async function createApp(config = loadConfig()) {
   const store = new Store(config.dataDir, config); const engine = new Engine(store, config);
@@ -27,6 +28,7 @@ export async function createApp(config = loadConfig()) {
     const serverToServer = request.url.startsWith('/api/push/');
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method) && !serverToServer && request.headers.origin !== config.publicUrl) return reply.code(403).send({ error: '请求来源不匹配' });
   });
+  await registerBrowser(app, engine, config);
   registerAuth(app, config, engine);
   registerPush(app, engine);
   app.get('/api/health', () => ({ ok: true }));
