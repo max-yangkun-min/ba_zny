@@ -90,6 +90,29 @@ export function createRouter(engine: Engine) {
         return { disconnected: true };
       } catch { throw new TRPCError({ code: 'BAD_GATEWAY', message: '断开结果尚未确认，请刷新连接状态后重试。' }); }
     }),
+    deleteConnector: authenticated.input(z.object({ name: connectorName })).mutation(async ({ ctx, input }) => {
+      if (!input.name.startsWith('connector.personal.')) throw new TRPCError({ code: 'FORBIDDEN', message: '内置连接器不能删除。' });
+      try {
+        const client = engine.blade.client(ctx.owner);
+        const catalog = connectorCatalog.parse(await client.connectors.list());
+        const connector = catalog.connectors.find(item => item.name === input.name);
+        if (!connector) throw new TRPCError({ code: 'NOT_FOUND', message: '连接器不存在，请刷新列表。' });
+        if (connector.source !== 'personal') throw new TRPCError({ code: 'FORBIDDEN', message: '只能删除自己的个人连接器。' });
+        if (connector.connection.status !== 'disconnected') throw new TRPCError({ code: 'CONFLICT', message: '请先断开连接，再删除连接器。' });
+        const result = await client.connectors.delete(input.name);
+        if (result.name !== input.name) throw new Error('unconfirmed');
+        engine.store.transaction(() => {
+          const browser = engine.store.get<{ ba_id: string }>('SELECT ba_id FROM connector_browser_sessions WHERE owner=? AND name=?', ctx.owner, input.name);
+          if (browser) { queueBrowserCleanup(engine.store, ctx.owner, input.name, browser.ba_id); engine.store.run('DELETE FROM connector_browser_sessions WHERE owner=? AND name=?', ctx.owner, input.name); }
+          engine.store.run('UPDATE connector_authorizations SET expires=0 WHERE owner=? AND name=?', ctx.owner, input.name);
+        });
+        void cleanupExpiredAuthorizations(engine);
+        return { deleted: true };
+      } catch (error) {
+        if (error instanceof TRPCError) throw error;
+        throw new TRPCError({ code: 'BAD_GATEWAY', message: '删除结果尚未确认，请刷新连接器列表后重试。' });
+      }
+    }),
     connectors: authenticated.query(async ({ ctx }) => {
       try {
         const response = await engine.blade.client(ctx.owner).json<unknown>('GET', '/api/connectors');

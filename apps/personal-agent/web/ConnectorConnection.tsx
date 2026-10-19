@@ -26,13 +26,14 @@ export function ConnectorConnection({ name, label, onChanged }: { name: string; 
   const connected = view.data.connection.status === 'connected';
   return <div className="connector-manage">
     {notice && <p role="status">{notice}</p>}
-    {connected ? confirmDisconnect ? <div className="connector-disconnect-confirm"><p>断开后，所有使用此连接的会话都将无法继续访问该账号。</p><div><button className="secondary-button" disabled={disconnect.isPending} onClick={() => setConfirmDisconnect(false)}>取消</button><button className="settings-danger" disabled={disconnect.isPending} onClick={() => { setNotice(''); disconnect.mutate(); }}>{disconnect.isPending ? '正在断开…' : '确认断开'}</button></div></div> : <><button className="settings-danger" onClick={() => { setNotice(''); setConfirmDisconnect(true); }}>断开连接</button><p className="connector-action-note">断开后，助手将无法通过此连接访问你的账号。</p></> : <>
-      <button className="settings-primary" disabled={startAuthorization.isPending} onClick={() => {
+    {!connected && <>
+      <button className="settings-primary" disabled={startAuthorization.isPending || disconnect.isPending} onClick={() => {
         setNotice('');
         if (view.data.browserAuthorization) startAuthorization.mutate();
         else setShowForm(true);
       }}>{startAuthorization.isPending ? <><LoaderCircle size={16} className="spin" />正在准备登录页面</> : view.data.browserAuthorization ? '连接账号' : '连接'}</button>
     </>}
+    {view.data.connection.status !== 'disconnected' && (confirmDisconnect ? <div className="connector-disconnect-confirm"><p>断开后，所有使用此连接的会话都将无法继续访问该账号。</p><div><button className="secondary-button" disabled={disconnect.isPending} onClick={() => setConfirmDisconnect(false)}>取消</button><button className="settings-danger" disabled={disconnect.isPending} onClick={() => { setNotice(''); disconnect.mutate(); }}>{disconnect.isPending ? '正在断开…' : '确认断开'}</button></div></div> : <><button className="settings-danger" disabled={startAuthorization.isPending} onClick={() => { setNotice(''); setConfirmDisconnect(true); }}>断开连接</button><p className="connector-action-note">断开后，助手将无法通过此连接访问你的账号。</p></>)}
     {authorization && <ConnectionForm key={authorization.authorizationId} name={name} label={label} view={authorization.view} authorization={authorization} onClose={async () => { await api.cancelConnectorAuthorization.mutate({ authorizationId: authorization.authorizationId }); setAuthorization(null); }} onReload={async () => { await Promise.all([view.refetch(), onChanged()]); }} onConnected={() => { setAuthorization(null); setNotice('已连接'); }} />}
     {showForm && <ConnectionForm name={name} label={label} view={view.data} onClose={() => setShowForm(false)} onReload={async () => { await Promise.all([view.refetch(), onChanged()]); }} onConnected={() => { setShowForm(false); setNotice('已连接'); }} />}
   </div>;

@@ -798,6 +798,83 @@ function connectionFixture(name = 'connector.personal.example', status = 'discon
   return { name, authorization: null as null | { type: 'browser'; url: string }, connection: { status, account_label: '', verified_at: '' }, config: { state: 'ready', schema: { type: 'object', properties: { host: { type: 'string' }, password: { type: 'string', writeOnly: true }, token: { type: 'string', writeOnly: true } } }, values: { host: 'https://example.test', password: 'never-return-password', token: 'never-return-token' }, write_only: ['/password'], revision: '4' } };
 }
 
+test('删除连接器要求先断开，使用当前用户 SDK；内置、匿名及其他用户的条目不能删除', async () => {
+  const s = await setup();
+  try {
+    const name = 'connector.personal.example';
+    const catalogs = new Map(['alice', 'bob'].map(owner => [owner, [{ name, source: 'personal', display_name: owner, operations: 1, connection: { status: 'connected' } }]]));
+    const deleted: string[] = [];
+    s.engine.blade.client = ((owner: string) => ({ connectors: {
+      list: async () => ({ connectors: catalogs.get(owner)! }),
+      delete: async (target: string) => { deleted.push(owner); catalogs.set(owner, catalogs.get(owner)!.filter(item => item.name !== target)); return { name: target }; },
+    } })) as unknown as typeof s.engine.blade.client;
+    await assert.rejects(s.client.deleteConnector.mutate({ name }), /先断开连接/);
+    assert.deepEqual(deleted, []);
+    catalogs.get('alice')![0].connection.status = 'disconnected';
+    await assert.rejects(s.client.deleteConnector.mutate({ name: 'connector.builtin.erpnext' }), /内置连接器不能删除/);
+    await assert.rejects(s.client.deleteConnector.mutate({ name: 'connector.personal.bob-only' }), /连接器不存在/);
+    await assert.rejects(s.client.deleteConnector.mutate({ name: '../another-api' }));
+    const anonymous = createTRPCClient<AppRouter>({ links: [httpBatchLink({ url: `${s.address}/api/trpc`, headers: { Origin: 'http://localhost:5173' } })] });
+    await assert.rejects(anonymous.deleteConnector.mutate({ name }), /请先登录/);
+    assert.deepEqual(deleted, []);
+    assert.deepEqual(await s.client.deleteConnector.mutate({ name }), { deleted: true });
+    assert.deepEqual(deleted, ['alice']);
+    assert.equal(catalogs.get('alice')!.length, 0);
+    assert.equal(catalogs.get('bob')!.length, 1);
+    assert.equal(s.store.token('alice'), 'test-alice-secret');
+  } finally { await s.close(); }
+});
+
+test('删除失败不报告成功或清理授权；上游错误内容不返回给用户', async () => {
+  const s = await setup();
+  try {
+    const name = 'connector.personal.example';
+    let status = 'auth_required';
+    let source = 'personal';
+    let deletes = 0;
+    s.engine.blade.client = (() => ({ connectors: {
+      list: async () => ({ connectors: [{ name, source, display_name: 'example', available: false, operations: 0, connection: { status } }] }),
+      delete: async () => { deletes++; throw new Error('upstream-credential-must-not-leak'); },
+    } })) as unknown as typeof s.engine.blade.client;
+    await assert.rejects(s.client.deleteConnector.mutate({ name }), /先断开连接/);
+    status = 'disconnected'; source = 'builtin';
+    await assert.rejects(s.client.deleteConnector.mutate({ name }), /只能删除自己的个人连接器/);
+    assert.equal(deletes, 0);
+    source = 'personal';
+    s.store.run('INSERT INTO connector_authorizations(id,owner,name,ba_id,expires) VALUES(?,?,?,?,?)', 'kept-auth', 'alice', name, 'kept-session', Date.now() + 60_000);
+    await assert.rejects(s.client.deleteConnector.mutate({ name }), error => error instanceof Error && error.message.includes('删除结果尚未确认') && !error.message.includes('upstream-credential'));
+    assert.equal(deletes, 1);
+    assert.ok(s.store.get('SELECT id FROM connector_authorizations WHERE id=?', 'kept-auth'));
+  } finally { await s.close(); }
+});
+
+test('删除不可用个人连接器后只回收该用户对应的授权浏览器', async () => {
+  const s = await setup();
+  try {
+    const name = 'connector.personal.example';
+    const removed: { owner: string; session: string }[] = [];
+    for (const owner of ['alice', 'bob']) {
+      s.store.run('INSERT INTO connector_browser_sessions(owner,name,ba_id) VALUES(?,?,?)', owner, name, `${owner}-managed`);
+      s.store.run('INSERT INTO connector_authorizations(id,owner,name,ba_id,expires) VALUES(?,?,?,?,?)', `${owner}-auth`, owner, name, `${owner}-pending`, Date.now() + 60_000);
+    }
+    s.engine.blade.client = ((owner: string) => ({
+      connectors: {
+        list: async () => ({ connectors: [{ name, source: 'personal', display_name: 'example', available: false, operations: 0, connection: { status: 'disconnected' } }] }),
+        delete: async () => ({ name }),
+      },
+      sessions: { deleteSession: async (session: string) => { removed.push({ owner, session }); } },
+    })) as unknown as typeof s.engine.blade.client;
+    assert.deepEqual(await s.client.deleteConnector.mutate({ name }), { deleted: true });
+    await cleanupExpiredAuthorizations(s.engine);
+    assert.equal(s.store.get('SELECT ba_id FROM connector_browser_sessions WHERE owner=? AND name=?', 'alice', name), undefined);
+    assert.ok(s.store.get('SELECT ba_id FROM connector_browser_sessions WHERE owner=? AND name=?', 'bob', name));
+    assert.ok(s.store.get('SELECT id FROM connector_authorizations WHERE id=?', 'bob-auth'));
+    assert.ok(removed.some(item => item.session === 'alice-managed'));
+    assert.ok(removed.some(item => item.session === 'alice-pending'));
+    assert.ok(removed.every(item => item.owner === 'alice'));
+  } finally { await s.close(); }
+});
+
 test('连接器详情剔除已保存秘密，连接与断开使用当前用户身份并转发修订号', async () => {
   const s = await setup();
   try {
