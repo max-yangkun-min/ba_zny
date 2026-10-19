@@ -28,6 +28,7 @@ from blade_agent.host.sessions import PayloadLogStore
 from blade_agent.host.sessions.manager import SessionManager
 from blade_agent.host.memory import Mem0Client
 from blade_agent.host.sandbox.docker_utils import rewrite_loopback_proxy
+from blade_agent.host.service_endpoints import public_service_url
 from blade_agent.host.agent_board import AgentBoardStore
 from blade_agent.host.chat_rooms import ChatRoomFileStore, ChatRoomStore
 from blade_agent.services.app_publish import PublishService
@@ -1116,20 +1117,21 @@ def compose_blade_cli_env(
 
     URL 决策顺序：
     1. ``BLADE_PUBLIC_API_URL`` 覆盖（生产反向代理场景）
-    2. 否则默认 ``http://127.0.0.1:8020``，沙盒启用时复用 docker_utils 的
-       loopback 改写（→ ``host.docker.internal``），使容器内可达宿主后端
+    2. 否则使用 endpoints.json 中的公开 Agent 地址（跨机 BSS 沙盒可达）
+    3. 本地开发未配置公开地址时回退到 ``http://127.0.0.1:8020``
+
+    loopback 地址仅用于同机开发，交给 docker_utils 改写为
+    ``host.docker.internal``；公开域名保持原样。
 
     Token 优先取该用户最近同步的系统 PAT，其次取最新的手动 PAT。
     无可用 token 时只设 URL，由 CLI 自身报错给出修复指引。
     """
     env: dict[str, str] = {}
 
-    override = os.environ.get("BLADE_PUBLIC_API_URL", "").strip()
-    if override:
-        env["BLADE_API_URL"] = override
-    else:
-        base = _DEFAULT_LOOPBACK_API_URL
-        env["BLADE_API_URL"] = rewrite_loopback_proxy(base)
+    base = os.environ.get("BLADE_PUBLIC_API_URL", "").strip()
+    if not base:
+        base = public_service_url("agent") or _DEFAULT_LOOPBACK_API_URL
+    env["BLADE_API_URL"] = rewrite_loopback_proxy(base)
 
     store = _api_key_store
     from blade_agent.host.sessions.anonymous import anonymous_session_id, session_token
