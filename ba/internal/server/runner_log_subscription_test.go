@@ -184,7 +184,8 @@ func TestRunnerLogReplayIncludesSubagentTurns(t *testing.T) {
 }
 
 // A retry after a partial delivery resumes from the last delivered cursor and
-// must not lose the snapshots of records that were already acknowledged.
+// must not lose or duplicate snapshots: each one stays on the record that
+// produced it.
 func TestRunnerLogReplayPartialDeliveryKeepsSnapshots(t *testing.T) {
 	root, _ := replayFile(t, `{"kind":"message","id":"u1","log_seq":1,"loop_name":"root","message":{"role":"user","content":"hello"}}
 {"kind":"message","id":"a1","parent_id":"u1","log_seq":2,"loop_name":"root","message":{"role":"assistant","content":"done"}}
@@ -195,8 +196,55 @@ func TestRunnerLogReplayPartialDeliveryKeepsSnapshots(t *testing.T) {
 	if err != nil || len(records) != 3 {
 		t.Fatalf("records=%v err=%v", records, err)
 	}
-	if got := len(replayTurns(records[:1])); got != 2 {
-		t.Fatalf("first envelope snapshots=%d, want 2", got)
+	first := replayTurns(records[:1])
+	if len(first) != 1 || first[0].TurnID != "u1" {
+		t.Fatalf("first record snapshots=%v", first)
+	}
+	resumed, err := reader.Read(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remaining := replayTurns(resumed)
+	if len(remaining) != 1 || remaining[0].TurnID != "a1" {
+		t.Fatalf("cursor retry snapshots=%v", remaining)
+	}
+	repeated, err := reader.Read(context.Background(), 3)
+	if err != nil || len(repeated) != 0 {
+		t.Fatalf("cursor after delivery replayed=%v err=%v", repeated, err)
+	}
+}
+
+// A full replay must not concentrate every turn snapshot in one log record;
+// the public edge rejects a turn:events frame over its message limit.
+func TestRunnerLogReplayDistributesSnapshots(t *testing.T) {
+	var data string
+	seq := 0
+	for i := 1; i <= 40; i++ {
+		seq++
+		data += fmt.Sprintf(`{"kind":"run_start","log_seq":%d,"run_id":"r%d","run_spec":{}}`+"\n", seq, i)
+		parent := ""
+		if i > 1 {
+			parent = fmt.Sprintf("a%d", i-1)
+		}
+		seq++
+		data += fmt.Sprintf(`{"kind":"message","id":"u%d","parent_id":"%s","log_seq":%d,"loop_name":"root","message":{"role":"user","content":"question %d"}}`+"\n", i, parent, seq, i)
+		seq++
+		data += fmt.Sprintf(`{"kind":"message","id":"a%d","parent_id":"u%d","log_seq":%d,"loop_name":"root","message":{"role":"assistant","content":"answer %d"}}`+"\n", i, i, seq, i)
+		seq++
+		data += fmt.Sprintf(`{"kind":"run_end","log_seq":%d,"run_id":"r%d","status":"completed"}`+"\n", seq, i)
+	}
+	root, _ := replayFile(t, data)
+	records, err := (&RunnerLogReader{Workspace: root, SessionID: "s1"}).Read(context.Background(), 0)
+	if err != nil || len(records) != 160 {
+		t.Fatalf("records=%d err=%v", len(records), err)
+	}
+	for _, record := range records {
+		if got := len(replayTurns([]map[string]any{record})); got > 1 {
+			t.Fatalf("record %v holds %d snapshots", record["log_seq"], got)
+		}
+	}
+	if got := len(replayTurns(records)); got != 80 {
+		t.Fatalf("snapshots=%d, want 80", got)
 	}
 }
 
@@ -472,5 +520,49 @@ func TestRunnerFileNotificationFollowsToolSnapshot(t *testing.T) {
 	}
 	if !seenNotification {
 		t.Fatal("file mutation did not refresh the client")
+	}
+}
+
+// A tool result mutates the assistant turn created by an earlier record. A new
+// reader resuming between the two must still receive the updated snapshot,
+// otherwise the stream disagrees with REST history.
+func TestRunnerLogFreshResumeKeepsMutatedSnapshot(t *testing.T) {
+	root, _ := replayFile(t, `{"kind":"message","id":"a1","log_seq":1,"loop_name":"root","message":{"role":"assistant","content":"write","tool_calls":[{"id":"call","type":"function","function":{"name":"Write","arguments":"{}"}}]}}
+{"kind":"message","id":"t1","parent_id":"a1","log_seq":2,"loop_name":"root","message":{"role":"tool","tool_call_id":"call","name":"Write","content":"written"}}
+`)
+	records, err := (&RunnerLogReader{Workspace: root, SessionID: "s1"}).Read(context.Background(), 1)
+	if err != nil || len(records) != 1 || records[0]["log_seq"] != uint64(2) {
+		t.Fatalf("records=%v err=%v", records, err)
+	}
+	turns := replayTurns(records)
+	if len(turns) != 1 || turns[0].TurnID != "a1" || len(turns[0].ToolCalls) != 1 || turns[0].ToolCalls[0].Result != "written" {
+		t.Fatalf("cursor lost the updated snapshot: %#v", turns)
+	}
+}
+
+// The same rule applies to a live batch that holds both the turn and the tool
+// result that changes it.
+func TestRunnerLogLiveBatchKeepsSnapshotPastCursor(t *testing.T) {
+	root, path := replayFile(t, `{"kind":"message","id":"u1","log_seq":1,"loop_name":"root","message":{"role":"user","content":"go"}}
+`)
+	reader := &RunnerLogReader{Workspace: root, SessionID: "s1"}
+	if _, err := reader.Read(context.Background(), 0); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = file.WriteString(`{"kind":"message","id":"a1","parent_id":"u1","log_seq":2,"loop_name":"root","message":{"role":"assistant","content":"write","tool_calls":[{"id":"call","type":"function","function":{"name":"Write","arguments":"{}"}}]}}
+{"kind":"message","id":"t1","parent_id":"a1","log_seq":3,"loop_name":"root","message":{"role":"tool","tool_call_id":"call","name":"Write","content":"written"}}
+`)
+	_ = file.Close()
+	records, err := reader.Read(context.Background(), 2)
+	if err != nil || len(records) != 1 || records[0]["log_seq"] != uint64(3) {
+		t.Fatalf("records=%v err=%v", records, err)
+	}
+	turns := replayTurns(records)
+	if len(turns) != 1 || turns[0].TurnID != "a1" || len(turns[0].ToolCalls) != 1 || turns[0].ToolCalls[0].Result != "written" {
+		t.Fatalf("live batch lost the updated snapshot: %#v", turns)
 	}
 }

@@ -136,6 +136,7 @@ func (r *RunnerLogReader) ReadCached(ctx context.Context, after uint64) ([]map[s
 	first := sort.Search(len(p.records), func(i int) bool { return p.records[i]["log_seq"].(uint64) > after })
 	pending := make([]map[string]any, 0, len(p.records)-first)
 	snapshots := map[string]projections.TurnProjection{}
+	snapshotRecord := map[string]int{}
 	for _, record := range p.records[first:] {
 		copy := make(map[string]any, len(record))
 		for k, v := range record {
@@ -146,6 +147,7 @@ func (r *RunnerLogReader) ReadCached(ctx context.Context, after uint64) ([]map[s
 			if event["type"] == "turn:snapshot" {
 				turn := event["payload"].(map[string]any)["turn"].(projections.TurnProjection)
 				snapshots[turn.TurnID] = turn
+				snapshotRecord[turn.TurnID] = len(pending)
 			} else {
 				events = append(events, event)
 			}
@@ -166,23 +168,49 @@ func (r *RunnerLogReader) ReadCached(ctx context.Context, after uint64) ([]map[s
 		if err != nil {
 			return nil, err
 		}
+		at := map[string]projections.TurnProjection{}
 		for _, turn := range baseline {
-			if current, ok := snapshots[turn.TurnID]; ok && reflect.DeepEqual(turn, current) {
-				delete(snapshots, turn.TurnID)
+			at[turn.TurnID] = turn
+		}
+		for _, turn := range p.reducer.Turns() {
+			current, collected := snapshots[turn.TurnID]
+			if !collected {
+				current = turn
 			}
+			if previous, ok := at[turn.TurnID]; ok && reflect.DeepEqual(previous, current) {
+				delete(snapshots, turn.TurnID)
+				continue
+			}
+			if collected || len(pending) == 0 {
+				continue
+			}
+			// The turn changed after the cursor, but its snapshot rides on a
+			// record the cursor already passed (a tool result mutates a turn
+			// whose own record is older). Deliver the final state with the
+			// first pending record so the client does not advance past it.
+			snapshots[turn.TurnID] = turn
+			snapshotRecord[turn.TurnID] = 0
 		}
 	}
-	if len(pending) > 0 {
+	// Snapshots stay on individual records, not one envelope. A record is
+	// delivered as one log:record, so a retry from a cursor at or after that
+	// record already has the snapshot, and a retry from an earlier cursor
+	// collects it again. Hoisting every snapshot into a single record made one
+	// long replay grow with the whole session.
+	if len(snapshots) > 0 && len(pending) > 0 {
 		turns := make([]projections.TurnProjection, 0, len(snapshots))
 		for _, turn := range snapshots {
 			turns = append(turns, turn)
 		}
 		sort.Slice(turns, func(i, j int) bool { return turns[i].Sequence < turns[j].Sequence })
-		events := make([]map[string]any, 0, len(turns))
+		byRecord := map[int][]map[string]any{}
 		for _, turn := range turns {
-			events = append(events, map[string]any{"type": "turn:snapshot", "payload": map[string]any{"turn": turn}})
+			index := snapshotRecord[turn.TurnID]
+			byRecord[index] = append(byRecord[index], map[string]any{"type": "turn:snapshot", "payload": map[string]any{"turn": turn}})
 		}
-		pending[0]["events"] = append(events, pending[0]["events"].([]map[string]any)...)
+		for index, events := range byRecord {
+			pending[index]["events"] = append(events, pending[index]["events"].([]map[string]any)...)
+		}
 	}
 	return pending, nil
 }
@@ -356,8 +384,37 @@ func (r *RunnerLogReader) updateProjection(ctx context.Context, p *durableProjec
 		for _, turn := range p.reducer.Changed() {
 			events = append(events, map[string]any{"type": "turn:snapshot", "payload": map[string]any{"turn": turn}})
 		}
-		last := records[len(records)-1]
-		last["events"] = append(events, last["events"].([]map[string]any)...)
+		if initial {
+			// The first projection is one big batch. Spread snapshots over
+			// the records that created the turns so a full replay does not
+			// turn one record into the whole session's payload. A client
+			// starts from log_seq 0 and receives every record, so no record
+			// is skipped on the way.
+			byID := make(map[string]int, len(records))
+			for i, record := range records {
+				if id, _ := record["id"].(string); id != "" {
+					byID[id] = i
+				}
+			}
+			attached := map[int][]map[string]any{}
+			for _, event := range events {
+				turn := event["payload"].(map[string]any)["turn"].(projections.TurnProjection)
+				index, ok := byID[turn.TurnID]
+				if !ok {
+					index = len(records) - 1
+				}
+				attached[index] = append(attached[index], event)
+			}
+			for index, events := range attached {
+				records[index]["events"] = append(events, records[index]["events"].([]map[string]any)...)
+			}
+		} else {
+			// A live batch may hold both a turn and the tool result that
+			// changes it. Ride on the last record so a client resuming
+			// anywhere inside the batch still receives the final state.
+			last := records[len(records)-1]
+			last["events"] = append(events, last["events"].([]map[string]any)...)
+		}
 	}
 	p.records = append(p.records, records...)
 	p.processed = len(r.entries)

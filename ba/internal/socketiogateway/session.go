@@ -2,6 +2,7 @@ package socketiogateway
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/redis/go-redis/v9"
@@ -27,6 +28,36 @@ func (g *Gateway) ConfigureSession(options runnerstream.Factory, access runnerst
 		}
 	})
 }
+// The public edge closes the whole WebSocket with 1009 (message too big) when
+// one frame crosses its message limit; a long session replay used to be a
+// single turn:events frame. Split at event boundaries with room for the
+// envelope. An individual event over the bound still travels alone because a
+// log record cannot be split without breaking cursor semantics.
+const maxRunnerMessageBytes = 512 << 10
+
+func splitRunnerEvents(events []map[string]any) [][]map[string]any {
+	if len(events) == 0 {
+		return [][]map[string]any{events}
+	}
+	frames := make([][]map[string]any, 0, 1)
+	current := make([]map[string]any, 0, len(events))
+	size := 0
+	for _, event := range events {
+		encoded, err := json.Marshal(event)
+		if err != nil {
+			return [][]map[string]any{events}
+		}
+		if len(current) > 0 && size+len(encoded) > maxRunnerMessageBytes {
+			frames = append(frames, current)
+			current = make([]map[string]any, 0, len(events))
+			size = 0
+		}
+		current = append(current, event)
+		size += len(encoded)
+	}
+	return append(frames, current)
+}
+
 func (g *Gateway) sendRunner(ctx context.Context, sid, id string, events []map[string]any, replayed bool, delivered func(bool), access runnerstream.Access) error {
 	g.mu.RLock()
 	p := g.peers[sid]
@@ -49,36 +80,47 @@ func (g *Gateway) sendRunner(ctx context.Context, sid, id string, events []map[s
 		case <-tick.C:
 		}
 	}
-	payload := map[string]any{"session_id": id, "events": events, "replayed": replayed, "server_time": time.Now().UTC().Format(time.RFC3339Nano)}
-	if delivered == nil {
-		return p.emit("turn:events", payload)
-	}
-	if _, pending := p.deliveryPending.LoadOrStore(id, struct{}{}); pending {
-		return p.emit("turn:events", payload)
-	}
-	err := p.emitAck(30*time.Second, "turn:events", payload, socket.Ack(func(values []any, err error) {
-		p.deliveryPending.Delete(id)
-		if err != nil {
-			return
+	frames := splitRunnerEvents(events)
+	for index, frame := range frames {
+		payload := map[string]any{"session_id": id, "events": frame, "replayed": replayed, "server_time": time.Now().UTC().Format(time.RFC3339Nano)}
+		final := index == len(frames)-1
+		if delivered == nil || !final {
+			if err := p.emit("turn:events", payload); err != nil {
+				return err
+			}
+			continue
 		}
-		if len(values) > 0 {
-			if result, ok := values[0].(map[string]any); ok && result["delivered"] == false {
+		if _, pending := p.deliveryPending.LoadOrStore(id, struct{}{}); pending {
+			if err := p.emit("turn:events", payload); err != nil {
+				return err
+			}
+			continue
+		}
+		err := p.emitAck(30*time.Second, "turn:events", payload, socket.Ack(func(values []any, err error) {
+			p.deliveryPending.Delete(id)
+			if err != nil {
 				return
 			}
-		}
-		go func() {
-			ctx, cancel := context.WithTimeout(g.ctx, 5*time.Second)
-			defer cancel()
-			level, err := access(ctx, p.user, id)
-			if err == nil && level == "owner" {
-				delivered(true)
+			if len(values) > 0 {
+				if result, ok := values[0].(map[string]any); ok && result["delivered"] == false {
+					return
+				}
 			}
-		}()
-	}))
-	if err != nil {
-		p.deliveryPending.Delete(id)
+			go func() {
+				ctx, cancel := context.WithTimeout(g.ctx, 5*time.Second)
+				defer cancel()
+				level, err := access(ctx, p.user, id)
+				if err == nil && level == "owner" {
+					delivered(true)
+				}
+			}()
+		}))
+		if err != nil {
+			p.deliveryPending.Delete(id)
+			return err
+		}
 	}
-	return err
+	return nil
 }
 
 func sessionID(event string, args []any) string {

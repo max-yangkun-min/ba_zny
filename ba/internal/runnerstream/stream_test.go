@@ -3,6 +3,7 @@ package runnerstream
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -491,5 +492,120 @@ func TestBeginSubscribeKeepsUnsubscribeOrder(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestReconnectResumesAfterDeliveredCursor(t *testing.T) {
+	mini := miniredis.RunT(t)
+	ctx := context.Background()
+	source := &testSource{records: []Wire{
+		{"kind": "message", "log_seq": uint64(1), "events": []Wire{{"type": "turn:snapshot", "payload": Wire{"turn": "t1"}}}},
+		{"kind": "message", "log_seq": uint64(2), "events": []Wire{{"type": "turn:snapshot", "payload": Wire{"turn": "t2"}}}},
+		{"kind": "message", "log_seq": uint64(3), "events": []Wire{{"type": "turn:snapshot", "payload": Wire{"turn": "t3"}}}},
+	}}
+	delivered := make(chan []Wire, 16)
+	m := New(ctx, &redis.Options{Addr: mini.Addr()}, func(string) Source { return source }, func(context.Context, string, string) (string, error) { return "owner", nil }, func(_ context.Context, _, _ string, events []Wire, _ bool, _ func(bool)) error {
+		delivered <- events
+		return nil
+	}, func(string) {})
+	defer m.Close()
+	if err := m.Subscribe(ctx, "a", "u", "s1", Scope{Context: true}, 2); err != nil {
+		t.Fatal(err)
+	}
+	events := receive(t, delivered)
+	if len(events) != 2 || events[0]["type"] != "log:retract" {
+		t.Fatalf("events=%v", events)
+	}
+	if record := events[1]; record["type"] != "log:record" || number(record["log_seq"]) != 3 {
+		t.Fatalf("replay resent delivered history: %v", record)
+	}
+}
+
+func TestInitialReplayDoesNotTripSlowSubscriberBudget(t *testing.T) {
+	mini := miniredis.RunT(t)
+	ctx := context.Background()
+	source := &testSource{records: []Wire{{"kind": "message", "log_seq": uint64(1), "events": []Wire{{"type": "turn:snapshot", "payload": Wire{"turn": strings.Repeat("x", 9<<20)}}}}}}
+	delivered := make(chan []Wire, 4)
+	dropped := make(chan string, 4)
+	m := New(ctx, &redis.Options{Addr: mini.Addr()}, func(string) Source { return source }, func(context.Context, string, string) (string, error) { return "owner", nil }, func(_ context.Context, _, _ string, events []Wire, _ bool, _ func(bool)) error {
+		delivered <- events
+		return nil
+	}, func(sid string) { dropped <- sid })
+	defer m.Close()
+	if err := m.Subscribe(ctx, "a", "u", "s1", Scope{Context: true}, 0); err != nil {
+		t.Fatal(err)
+	}
+	receive(t, delivered)
+	select {
+	case sid := <-dropped:
+		t.Fatalf("replay dropped subscriber %s", sid)
+	default:
+	}
+}
+
+type closedSource struct {
+	testSource
+	closed uint64
+}
+
+func (s *closedSource) Closed() uint64 { return s.closed }
+
+func TestResumedSubscriptionSkipsSettledDeltas(t *testing.T) {
+	mini := miniredis.RunT(t)
+	ctx := context.Background()
+	opts := &redis.Options{Addr: mini.Addr()}
+	r := redis.NewClient(opts)
+	defer r.Close()
+	raw, _ := json.Marshal(Wire{"session_id": "s1", "kind": "llm_delta", "step_log_seq": 1, "delta_seq": 5, "payload": Wire{"content": "stale"}})
+	if err := r.XAdd(ctx, &redis.XAddArgs{Stream: key("s1"), Values: map[string]any{"payload": string(raw)}}).Err(); err != nil {
+		t.Fatal(err)
+	}
+	source := &closedSource{testSource: testSource{records: []Wire{{"kind": "message", "log_seq": uint64(3), "events": []Wire{}}}}, closed: 2}
+	delivered := make(chan []Wire, 16)
+	m := New(ctx, opts, func(string) Source { return source }, func(context.Context, string, string) (string, error) { return "owner", nil }, func(_ context.Context, _, _ string, events []Wire, _ bool, _ func(bool)) error {
+		delivered <- events
+		return nil
+	}, func(string) {})
+	defer m.Close()
+	if err := m.Subscribe(ctx, "a", "u", "s1", Scope{Context: true, Tokens: true}, 2); err != nil {
+		t.Fatal(err)
+	}
+	retracts := 0
+	for _, event := range receive(t, delivered) {
+		if event["type"] == "log:retract" {
+			retracts++
+		}
+	}
+	if retracts != 1 {
+		t.Fatalf("settled delta rebuilt the overlay: %d retracts", retracts)
+	}
+}
+
+func TestReplayBytesDoNotCountAgainstLiveBudget(t *testing.T) {
+	dropped := make(chan string, 1)
+	m := &Manager{drop: func(sid string) { dropped <- sid }}
+	sub := &subscription{sid: "a", queue: make(chan batch, 4), consumed: make(chan int64, 4), replayed: true}
+	s := &session{manager: m, subs: map[string]*subscription{"a": sub}}
+	replay := []Wire{{"type": "log:record", "payload": Wire{"blob": strings.Repeat("x", 9<<20)}}}
+	if err := s.enqueue(sub, replay); err != nil {
+		t.Fatal(err)
+	}
+	if sub.bytes != 0 {
+		t.Fatalf("replay counted %d bytes against the live budget", sub.bytes)
+	}
+	sub.replayed = false
+	if err := s.enqueue(sub, []Wire{{"type": "log:delta"}}); err != nil {
+		t.Fatalf("live event dropped while replay is in flight: %v", err)
+	}
+	select {
+	case sid := <-dropped:
+		t.Fatalf("dropped %s", sid)
+	default:
+	}
+	if len(sub.queue) != 2 {
+		t.Fatalf("queued %d batches, want 2", len(sub.queue))
+	}
+	if sub.bytes <= 0 {
+		t.Fatal("live bytes were not accounted")
 	}
 }

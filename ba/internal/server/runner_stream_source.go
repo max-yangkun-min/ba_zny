@@ -97,6 +97,10 @@ func (s *runnerStreamSource) Refresh(ctx context.Context) (bool, error) {
 	}
 	return replaced || changed, nil
 }
+// Closed reports the newest durable step/run boundary. A subscription that
+// resumes from a cursor uses it to skip transient deltas it has already passed.
+func (s *runnerStreamSource) Closed() uint64 { return s.reader.closed }
+
 func (s *runnerStreamSource) Read(ctx context.Context, after uint64, scope runnerstream.Scope) ([]map[string]any, error) {
 	key := streamProjectionKey{after, scope}
 	if records, ok := s.cache[key]; ok {

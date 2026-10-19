@@ -355,10 +355,12 @@ func (s *session) sender(ctx context.Context, sub *subscription) {
 			return
 		}
 		sentAt = time.Now()
-		select {
-		case sub.consumed <- b.size:
-		case <-ctx.Done():
-			return
+		if !b.replayed {
+			select {
+			case sub.consumed <- b.size:
+			case <-ctx.Done():
+				return
+			}
 		}
 	}
 }
@@ -380,10 +382,15 @@ drained:
 		return err
 	}
 	size := int64(len(raw))
-	sub.bytes += size
-	if sub.bytes > 8<<20 {
-		s.manager.drop(sub.sid)
-		return errors.New("slow subscriber")
+	// Replay is a finite, expected burst; the budget only protects the live
+	// stream. Counting replay bytes would drop the subscription while its
+	// first projection is still being sent, so reconnect could never settle.
+	if !sub.replayed {
+		sub.bytes += size
+		if sub.bytes > 8<<20 {
+			s.manager.drop(sub.sid)
+			return errors.New("slow subscriber")
+		}
 	}
 	if sub.collect != nil {
 		sub.collect.events = append(sub.collect.events, events...)
@@ -482,7 +489,7 @@ func (s *session) project(sub *subscription, refresh bool) error {
 	if initial {
 		tail, err := s.readStream(ctx, "tail", "")
 		if err != nil {
-			return s.catchup(ctx, sub, false)
+			return s.catchup(ctx, sub)
 		}
 		sub.position = "0-0"
 		if len(tail) > 0 {
@@ -502,14 +509,14 @@ func (s *session) project(sub *subscription, refresh bool) error {
 		rows, err = s.readStream(ctx, "bootstrap", sub.position)
 		if err != nil {
 			sub.position = ""
-			return s.catchup(ctx, sub, false)
+			return s.catchup(ctx, sub)
 		}
 	} else {
 		if sub.position != "0-0" {
 			last, err := s.readStream(ctx, "boundary", sub.position)
 			if err != nil {
 				sub.position = ""
-				return s.catchup(ctx, sub, false)
+				return s.catchup(ctx, sub)
 			}
 			if len(last) == 0 {
 				sub.position = ""
@@ -520,10 +527,10 @@ func (s *session) project(sub *subscription, refresh bool) error {
 		rows, err = s.readStream(ctx, "next", sub.position)
 		if err != nil && err != redis.Nil {
 			sub.position = ""
-			return s.catchup(ctx, sub, false)
+			return s.catchup(ctx, sub)
 		}
 	}
-	if err := s.catchup(ctx, sub, initial); err != nil {
+	if err := s.catchup(ctx, sub); err != nil {
 		return err
 	}
 	for _, row := range rows {
@@ -608,12 +615,18 @@ func (s *session) project(sub *subscription, refresh bool) error {
 	}
 	return nil
 }
-func (s *session) catchup(ctx context.Context, sub *subscription, rebuild bool) error {
-	after := sub.cursor
-	if rebuild {
-		after = 0
+func (s *session) catchup(ctx context.Context, sub *subscription) error {
+	// Resume from the subscription cursor. The client's LogCursor already
+	// applied every record at or below it, so rebuilding from log_seq 0 only
+	// replays the whole session on every reconnect. A retry after a partial
+	// delivery still collects snapshots from the records it missed because
+	// each snapshot stays on the record that produced it.
+	if closed, ok := s.source.(interface{ Closed() uint64 }); ok {
+		if seq := closed.Closed(); seq > sub.closed {
+			sub.closed = seq
+		}
 	}
-	records, err := s.source.Read(ctx, after, sub.scope)
+	records, err := s.source.Read(ctx, sub.cursor, sub.scope)
 	if err != nil {
 		return err
 	}
@@ -621,14 +634,6 @@ func (s *session) catchup(ctx context.Context, sub *subscription, rebuild bool) 
 	for _, r := range records {
 		seq := number(r["log_seq"])
 		if seq <= sub.cursor {
-			if rebuild {
-				wires, _ := r["events"].([]map[string]any)
-				for _, w := range wires {
-					if w["type"] == "turn:snapshot" {
-						events = append(events, w)
-					}
-				}
-			}
 			continue
 		}
 		payload := Wire{"events": r["events"], "kind": r["kind"]}
