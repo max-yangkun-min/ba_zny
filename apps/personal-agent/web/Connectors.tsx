@@ -12,7 +12,7 @@ const sourceLabel = (source: string) => ({ personal: '个人连接器', builtin:
 
 function ConnectorIcon({ connector, large = false }: { connector: Connector; large?: boolean }) {
   const hue = [...connector.name].reduce((n, c) => n + c.charCodeAt(0), 0) % 360;
-  return <span className={`connector-icon ${large ? 'large' : ''}`} style={{ background: `hsl(${hue} 24% 27%)`, color: `hsl(${hue} 65% 85%)` }} aria-hidden="true">{(connector.display_name || connector.name).slice(0, 1).toUpperCase()}</span>;
+  return <span className={`connector-icon ${large ? 'large' : ''}`} style={{ background: `hsl(${hue} 60% 92%)`, color: `hsl(${hue} 50% 34%)` }} aria-hidden="true">{(connector.display_name || connector.name).slice(0, 1).toUpperCase()}</span>;
 }
 
 export function Connectors() {
@@ -38,7 +38,7 @@ export function Connectors() {
         {selected.connection.verified_at && <div className="settings-row"><strong>最近验证</strong><span>{Number.isNaN(Date.parse(selected.connection.verified_at)) ? '暂无验证时间' : new Date(selected.connection.verified_at).toLocaleString('zh-CN')}</span></div>}
       </div>{!selected.available ? <p role="status">此连接器暂不可用，请联系管理员检查。</p> : <ConnectorConnection key={selected.name} name={selected.name} label={selected.display_name || selected.name} onChanged={() => catalog.refetch()} />}
     </> : <>
-      <header className="settings-heading"><h2>连接器</h2><p>连接你使用的应用与服务。</p></header>
+      <p className="settings-hint">连接你使用的应用与服务。</p>
       <div className="connector-toolbar"><label className="connector-search"><Search size={19} /><input aria-label="搜索连接器" placeholder="搜索连接器" value={query} onChange={e => setQuery(e.target.value)} />{query && <button aria-label="清除搜索" onClick={() => setQuery('')}><X size={16} /></button>}</label><button className="connector-refresh" aria-label="刷新连接器" disabled={catalog.isFetching} onClick={() => { void catalog.refetch(); }}><RefreshCw size={18} className={catalog.isFetching ? 'spin' : ''} /></button></div>
       <div className="connector-filters" aria-label="连接器筛选"><button aria-pressed={filter === 'all'} className={filter === 'all' ? 'selected' : ''} onClick={() => setFilter('all')}>全部{catalog.data && <span>{all.length}</span>}</button><button aria-pressed={filter === 'connected'} className={filter === 'connected' ? 'selected' : ''} onClick={() => setFilter('connected')}>已连接{catalog.data && <span>{connectedCount}</span>}</button></div>
       {catalog.isPending ? <div className="connector-empty" role="status"><LoaderCircle className="spin" size={24} /><p>正在读取连接器…</p></div> : catalog.error ? <div className="connector-empty" role="alert"><Link2 size={28} /><h3>连接器暂时无法加载</h3><p>{catalog.error.message}</p><button className="secondary-button" onClick={() => { void catalog.refetch(); }}>重新加载</button></div> : <>

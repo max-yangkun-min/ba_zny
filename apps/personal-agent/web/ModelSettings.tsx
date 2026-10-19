@@ -22,7 +22,8 @@ export function ModelSettings() {
   if (query.isPending) return <p className="muted">正在加载模型设置…</p>;
   if (query.error) return <div className="model-settings"><p className="error">{query.error.message}</p><button type="button" className="secondary-button" onClick={() => { void query.refetch(); }}>重新加载</button></div>;
   return <section className="model-settings" aria-label="统一模型设置">
-    <h3>统一模型设置</h3><p className="muted">仅管理员可修改，所有用户的助手和任务使用同一配置。</p>
+    <h3 className="settings-group-title">统一模型设置</h3><p className="settings-hint">仅管理员可修改，所有用户的助手和任务使用同一配置。</p>
+    <div className="settings-form-card">
     <label>模型<select value={value.model} disabled={save.isPending} onChange={event => {
       const next = models.find(model => model.id === event.target.value)!;
       setDraft({ model: next.id, reasoningLevel: (next.defaultReasoningLevel || next.reasoningLevels?.find(level => level !== 'off') || null) as Settings['reasoningLevel'] });
@@ -35,5 +36,6 @@ export function ModelSettings() {
     {save.error && <p className="error" role="alert">{save.error.message}</p>}
     {saved && <p role="status">已保存</p>}
     <button type="button" className="secondary-button" disabled={save.isPending || !model || !changed} onClick={() => save.mutate()}>{save.isPending ? '正在保存…' : '保存配置'}</button>
+    </div>
   </section>;
 }

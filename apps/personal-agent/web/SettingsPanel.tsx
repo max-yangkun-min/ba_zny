@@ -3,8 +3,14 @@ import { ModelSettings } from './ModelSettings';
 import { EmailSettings } from './EmailSettings';
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, Copy, LoaderCircle, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { Check, Copy, Grid2X2, ListChecks, LoaderCircle, LogOut, Mail, Plus, Radio, RefreshCw, Settings, Trash2 } from 'lucide-react';
 import { api, request, time } from './api';
+import './settings.css';
+
+const sections = [
+  ['assistant', '通用', Settings], ['connectors', '连接器', Grid2X2],
+  ['rules', '规则', ListChecks], ['push', '推送接口', Radio], ['email', '邮件', Mail],
+] as const;
 
 export function SettingsPanel({ accountId, accountName, onError, onLogout, onReset, resetBusy, logoutBusy, logoutError, isAdmin }: {
   accountId: string;
@@ -22,35 +28,39 @@ export function SettingsPanel({ accountId, accountName, onError, onLogout, onRes
   const [section, setSection] = useState<'assistant' | 'rules' | 'push' | 'email' | 'connectors'>('assistant');
   return <div className="settings-shell">
     <nav className="settings-rail" aria-label="设置分组">
-      {([['assistant', '助手'], ['connectors', '连接器'], ['rules', '规则'], ['push', '推送接口'], ['email', '邮件']] as const).map(([key, label]) =>
-        <button key={key} className={section === key ? 'active' : ''} onClick={() => setSection(key)}>{label}</button>)}
+      {sections.map(([key, label, Icon]) =>
+        <button key={key} aria-current={section === key ? 'page' : undefined} className={section === key ? 'active' : ''} onClick={() => setSection(key)}><Icon size={20} aria-hidden="true" />{label}</button>)}
+      <button className="settings-logout" disabled={logoutBusy} onClick={onLogout}><LogOut size={20} aria-hidden="true" />{logoutBusy ? '正在退出…' : '退出登录'}</button>
     </nav>
-    <div className="settings-pane">
+    <div className="settings-main">
+      <header className="settings-page-heading"><h2 id="settings-page-title">{sections.find(([key]) => key === section)![1]}</h2></header>
+      <div className="settings-pane" key={section} role="region" aria-labelledby="settings-page-title" tabIndex={0}>
       {(error || logoutError) && <p className="error" role="alert">{error || logoutError}</p>}
       {section === 'assistant'
-        ? <AssistantPane accountName={accountName} onLogout={onLogout} onReset={onReset} resetBusy={resetBusy} logoutBusy={logoutBusy} isAdmin={isAdmin} />
+        ? <AssistantPane accountName={accountName} onReset={onReset} resetBusy={resetBusy} isAdmin={isAdmin} />
         : section === 'connectors' ? <Connectors />
         : section === 'email' ? <EmailSettings owner={accountId} isAdmin={isAdmin === true} />
         : section === 'rules'
           ? <RulesPane onError={reportError} />
           : <PushPane onError={reportError} />}
+      </div>
     </div>
   </div>;
 }
 
-function AssistantPane({ accountName, onLogout, onReset, resetBusy, logoutBusy, isAdmin }: {
-  accountName: string; onLogout: () => void; onReset: () => void; resetBusy: boolean; logoutBusy: boolean; isAdmin?: boolean;
+function AssistantPane({ accountName, onReset, resetBusy, isAdmin }: {
+  accountName: string; onReset: () => void; resetBusy: boolean; isAdmin?: boolean;
 }) {
   return <section className="settings-section assistant-pane">
-    <h3>助手</h3>
     <div className="settings-profile">
       <div className="user-avatar">{accountName.slice(0, 1)}</div>
       <div><strong>{accountName}</strong><p>已连接 Blade 账号</p></div>
+      <Check size={18} aria-label="已连接" />
     </div>
     {isAdmin && <ModelSettings />}
-    <div className="settings-actions">
+    <h3 className="settings-group-title">助手管理</h3>
+    <div className="settings-actions settings-surface">
       <button className="secondary-button" disabled={resetBusy} onClick={onReset}>重置助手</button>
-      <button className="secondary-button" disabled={logoutBusy} onClick={onLogout}>{logoutBusy ? '正在退出…' : '退出登录'}</button>
     </div>
   </section>;
 }
@@ -82,7 +92,6 @@ function RulesPane({ onError }: { onError: (message: string) => void }) {
   const items = rules.data?.rules ?? [];
 
   return <section className="settings-section rules-pane">
-    <h3>规则</h3>
     <p className="settings-hint">你希望助手长期遵守的事情。在对话里直接说“以后遇到……就……”也会记在这里，无需手动填写。</p>
 
     <div className="rules-create">
@@ -96,7 +105,7 @@ function RulesPane({ onError }: { onError: (message: string) => void }) {
 
     {rules.isPending ? <p className="muted">正在读取…</p>
       : rules.error ? <p className="error">读取失败，请重试</p>
-      : !items.length ? <p className="muted">还没有规则。告诉助手你的习惯，它会记下来。</p>
+      : !items.length ? <div className="settings-empty"><ListChecks size={32} aria-hidden="true" /><p>还没有规则。告诉助手你的习惯，它会记下来。</p></div>
       : <ul className="rules-list">{items.map(rule => <li key={rule.id}>
         {editing?.id === rule.id
           ? <>
@@ -173,7 +182,6 @@ function PushPane({ onError }: { onError: (message: string) => void }) {
   const items = tokens.data?.tokens ?? [];
 
   return <section className="settings-section push-pane">
-    <h3>推送接口</h3>
     <p className="settings-hint">把外部系统的事件推给助手。每一条推送都会记到「事件」列表里；助手默认不会因此打扰你，只有紧急事态才会通知。</p>
 
     <div className="push-create">
