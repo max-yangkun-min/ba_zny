@@ -29,10 +29,15 @@ async function setup() {
   let failure = false;
   const received: string[] = [];
   const frame = Buffer.from([0, 5, 32, 3, 7, 0, 255, 216, 255, 217]);
+  let currentFrame: Buffer = frame;
+  let beforeFrame = () => {};
+  let failFrame = false;
   const upstream = new WebSocketServer({ port: 0 }); await once(upstream, 'listening');
   const upstreamAddress = upstream.address() as { port: number };
   upstream.on('connection', ws => {
-    ws.send(frame);
+    if (failFrame) { ws.close(); return; }
+    beforeFrame();
+    ws.send(currentFrame);
     ws.on('message', data => { received.push(data.toString()); ws.send(JSON.stringify({ type: 'echo', data: JSON.parse(data.toString()) })); });
   });
   const engine = { store, blade: { client: () => ({
@@ -46,7 +51,7 @@ async function setup() {
   await registerBrowser(app, engine, testConfig({ publicUrl: origin, dataDir: directory }));
   const address = await app.listen({ host: '127.0.0.1', port: 0 });
   const headers = { cookie: `pa_session=${session}`, origin };
-  return { setBusinessUrl: (value: string) => { businessUrl = value; }, setFailure: (value: boolean) => { failure = value; }, setBusinessTabs: (value: boolean) => { businessTabs = value; }, app, store, calls, received, frame, conversation, foreign, headers, address, close: async () => { for (const ws of upstream.clients) ws.terminate(); await app.close(); await new Promise<void>(resolve => upstream.close(() => resolve())); store.close(); rmSync(directory, { recursive: true, force: true }); } };
+  return { failFrame: (value: boolean) => { failFrame = value; }, beforeFrame: (action: () => void) => { beforeFrame = action; }, setFrame: (value: Buffer) => { currentFrame = value; }, setBusinessUrl: (value: string) => { businessUrl = value; }, setFailure: (value: boolean) => { failure = value; }, setBusinessTabs: (value: boolean) => { businessTabs = value; }, app, store, calls, received, frame, conversation, foreign, headers, address, close: async () => { for (const ws of upstream.clients) ws.terminate(); await app.close(); await new Promise<void>(resolve => upstream.close(() => resolve())); store.close(); rmSync(directory, { recursive: true, force: true }); } };
 }
 
 test('实际浏览器页面生成持久卡片，重复发现不重复发布；缩略图使用同一会话真实帧，刷新和重置正确', async () => {
@@ -178,3 +183,58 @@ for (const [url, expected] of [['http://localhost:5173/home', true], ['http://12
     } finally { await s.close(); }
   });
 }
+
+test('加载中的预览在任务完成后更新，旧缓存可恢复，状态不变时复用快照', async () => {
+  const s = await setup();
+  try {
+    await s.app.inject({ url: '/api/browser/cards', headers: s.headers });
+    s.store.db.prepare('UPDATE browser_cards SET preview=? WHERE conversation_id=?').run(s.frame.subarray(6), s.conversation.id);
+    s.store.run("UPDATE conversations SET status='running' WHERE id=?", s.conversation.id);
+    const loading = Buffer.concat([s.frame, Buffer.from([1])]); s.setFrame(loading);
+    const before = await s.app.inject({ url: `/api/browser/${s.conversation.id}/preview?status=completed`, headers: s.headers });
+    assert.deepEqual(before.rawPayload, loading.subarray(6), '缓存以服务端状态为准，不信任查询参数');
+    s.store.run("UPDATE conversations SET status='completed' WHERE id=?", s.conversation.id);
+    const complete = Buffer.concat([s.frame, Buffer.from([2])]); s.setFrame(complete);
+    const after = await s.app.inject({ url: `/api/browser/${s.conversation.id}/preview?status=completed`, headers: s.headers });
+    assert.deepEqual(after.rawPayload, complete.subarray(6));
+    s.setFrame(Buffer.concat([s.frame, Buffer.from([3])]));
+    const repeat = await s.app.inject({ url: `/api/browser/${s.conversation.id}/preview?status=completed`, headers: s.headers });
+    assert.deepEqual(repeat.rawPayload, after.rawPayload, '浏览历史不持续建立实时流');
+    s.store.command('alice', s.conversation.id, 'user', { content: '下一轮' });
+    s.store.run("UPDATE conversations SET status='running' WHERE id=?", s.conversation.id);
+    s.store.run("UPDATE conversations SET status='completed' WHERE id=?", s.conversation.id);
+    const reopened = await s.app.inject({ url: `/api/browser/${s.conversation.id}/preview?status=completed`, headers: s.headers });
+    assert.deepEqual(reopened.rawPayload, Buffer.concat([s.frame.subarray(6), Buffer.from([3])]), '关闭期间完成的新一轮也刷新预览');
+  } finally { await s.close(); }
+});
+
+test('新执行开始后，旧请求不能覆盖新修订的预览缓存', async () => {
+  const s = await setup();
+  try {
+    await s.app.inject({ url: '/api/browser/cards', headers: s.headers });
+    s.store.run("UPDATE conversations SET status='completed' WHERE id=?", s.conversation.id);
+    s.beforeFrame(() => { s.beforeFrame(() => {}); s.store.command('alice', s.conversation.id, 'user', { content: '下一轮' }); });
+    await s.app.inject({ url: `/api/browser/${s.conversation.id}/preview`, headers: s.headers });
+    assert.equal(s.store.get<{ preview_status: string | null }>('SELECT preview_status FROM browser_cards WHERE conversation_id=?', s.conversation.id)!.preview_status, null);
+    assert.equal(s.store.messages('alice')[0].browser!.previewRevision, 1);
+    const fresh = Buffer.concat([s.frame, Buffer.from([4])]); s.setFrame(fresh);
+    const response = await s.app.inject({ url: `/api/browser/${s.conversation.id}/preview`, headers: s.headers });
+    assert.deepEqual(response.rawPayload, fresh.subarray(6));
+  } finally { await s.close(); }
+});
+
+test('浏览器休眠时保留旧图且不标记刷新成功，恢复后可更新', async () => {
+  const s = await setup();
+  try {
+    await s.app.inject({ url: '/api/browser/cards', headers: s.headers });
+    const first = await s.app.inject({ url: `/api/browser/${s.conversation.id}/preview`, headers: s.headers });
+    s.store.run('UPDATE browser_cards SET preview_status=NULL WHERE conversation_id=?', s.conversation.id);
+    s.failFrame(true);
+    const stale = await s.app.inject({ url: `/api/browser/${s.conversation.id}/preview`, headers: s.headers });
+    assert.equal(stale.statusCode, 200); assert.deepEqual(stale.rawPayload, first.rawPayload);
+    assert.equal(s.store.get<{ preview_status: string | null }>('SELECT preview_status FROM browser_cards WHERE conversation_id=?', s.conversation.id)!.preview_status, null);
+    s.failFrame(false); const fresh = Buffer.concat([s.frame, Buffer.from([5])]); s.setFrame(fresh);
+    const recovered = await s.app.inject({ url: `/api/browser/${s.conversation.id}/preview`, headers: s.headers });
+    assert.deepEqual(recovered.rawPayload, fresh.subarray(6));
+  } finally { await s.close(); }
+});

@@ -7,10 +7,11 @@ import './browser.css';
 
 export function BrowserCard({ browser, onOpen }: { browser: BrowserCardData; onOpen: () => void }) {
   const [failed, setFailed] = useState(false);
+  useEffect(() => setFailed(false), [browser.conversationId, browser.status, browser.previewRevision]);
   return <article className="message browser-message"><section className="browser-card" aria-label="浏览器卡片">
     <div className="browser-card-heading"><span className="browser-card-icon"><Globe2 size={23} /></span><div><strong>浏览器</strong><p>已打开 · {browser.title}</p></div></div>
     <button className="browser-card-preview" onClick={onOpen} aria-label="展开浏览器预览">
-      {!failed ? <img src={`/api/browser/${browser.conversationId}/preview`} alt={`${browser.host} 的真实页面预览`} onError={() => setFailed(true)} /> : <span><Globe2 size={30} />{browser.host}<small>点击查看实时页面</small></span>}
+      {!failed ? <img src={`/api/browser/${browser.conversationId}/preview?status=${encodeURIComponent(browser.status)}&revision=${browser.previewRevision ?? 0}`} alt={`${browser.host} 的真实页面预览`} onError={() => setFailed(true)} /> : <span><Globe2 size={30} />{browser.host}<small>点击查看实时页面</small></span>}
     </button>
     <button className="browser-card-open" onClick={onOpen}>打开预览</button>
   </section></article>;

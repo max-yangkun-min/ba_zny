@@ -69,15 +69,19 @@ export async function registerBrowser(app: FastifyInstance, engine: Engine, conf
   });
   app.get<{ Params: { conversationId: string } }>('/api/browser/:conversationId/preview', { preValidation: authorize }, async (request, reply) => {
     const c = owned(request)!;
-    const card = engine.store.get<{ preview: Uint8Array | null; tab_id: string }>('SELECT preview,tab_id FROM browser_cards WHERE conversation_id=?', c.id);
+    const card = engine.store.get<{ preview: Uint8Array | null; preview_status: string | null; preview_revision: number; tab_id: string }>('SELECT preview,preview_status,preview_revision,tab_id FROM browser_cards WHERE conversation_id=?', c.id);
     if (!card) return reply.code(404).send({ error: '网页预览尚未准备好' });
-    if (card.preview) return reply.type('image/jpeg').send(Buffer.from(card.preview));
+    const status = engine.store.conversation(c.id)!.status;
+    if (card.preview && card.preview_status === status) return reply.type('image/jpeg').send(Buffer.from(card.preview));
     try {
       const url = engine.blade.client(c.owner).buildAuthedUrl(`/api/sessions/${encodeURIComponent(c.ba_id!)}/browser/stream?control=0&q=55&target=${encodeURIComponent(card.tab_id)}`);
       const frame = await firstBrowserFrame(url);
-      engine.store.db.prepare('UPDATE browser_cards SET preview=? WHERE conversation_id=?').run(frame, c.id);
+      engine.store.db.prepare('UPDATE browser_cards SET preview=?,preview_status=? WHERE conversation_id=? AND preview_revision=? AND EXISTS(SELECT 1 FROM conversations WHERE id=? AND status=?)').run(frame, status, c.id, card.preview_revision, c.id, status);
       return reply.type('image/jpeg').send(frame);
-    } catch { return reply.code(502).send({ error: '网页画面暂未准备好，请打开预览重试' }); }
+    } catch {
+      if (card.preview) return reply.type('image/jpeg').send(Buffer.from(card.preview));
+      return reply.code(502).send({ error: '网页画面暂未准备好，请打开预览重试' });
+    }
   });
   app.get<{ Params: { conversationId: string }; Querystring: { target?: string } }>('/api/browser/:conversationId/stream', { websocket: true, preValidation: authorize }, (socket, request) => {
     const conversation = owned(request)!;
@@ -124,7 +128,7 @@ export async function registerBrowser(app: FastifyInstance, engine: Engine, conf
   });
 }
 
-/** A card keeps its first real frame; scrolling history never opens a live control stream. */
+/** Capture on status changes; history otherwise reuses its frame without a live control stream. */
 function firstBrowserFrame(url: string): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const socket = new WebSocket(url.replace(/^http/, 'ws'), { handshakeTimeout: 15000, maxPayload: 16 * 1024 * 1024 });

@@ -188,6 +188,9 @@ export class Store {
       -- Retired workspace metadata must not keep foreign keys to active conversations.
       DROP TABLE IF EXISTS workspace_bindings;
     `);
+    const previewColumns = this.db.prepare('PRAGMA table_info(browser_cards)').all() as { name: string }[];
+    if (!previewColumns.some(c => c.name === 'preview_status')) this.db.exec('ALTER TABLE browser_cards ADD COLUMN preview_status TEXT');
+    if (!previewColumns.some(c => c.name === 'preview_revision')) this.db.exec('ALTER TABLE browser_cards ADD COLUMN preview_revision INTEGER NOT NULL DEFAULT 0');
     const columns = this.db.prepare('PRAGMA table_info(conversations)').all() as { name: string }[];
     if (!columns.some(c => c.name === 'role')) {
       this.db.exec("ALTER TABLE conversations ADD COLUMN role TEXT NOT NULL DEFAULT 'main'; UPDATE conversations SET role='worker' WHERE task_id IS NOT NULL;");
@@ -271,8 +274,8 @@ export class Store {
   }
   cursor(owner: string) { return this.get<{ n: number }>('SELECT coalesce(max(sequence),0) n FROM events WHERE owner=?', owner)!.n; }
   messages(owner: string, before?: number, limit = 100): UserMessage[] {
-    const rows = this.all<any>('SELECT m.*,b.conversation_id,b.tab_id,b.title browser_title,b.host browser_host,c.status browser_status FROM messages m LEFT JOIN browser_cards b ON b.message_id=m.id LEFT JOIN conversations c ON c.id=b.conversation_id WHERE m.owner=? AND m.sequence<? ORDER BY m.sequence DESC LIMIT ?', owner, before ?? Number.MAX_SAFE_INTEGER, limit);
-    return rows.reverse().map(r => ({ id: r.id, sequence: r.sequence, role: r.role, content: r.content, attachments: JSON.parse(r.attachments), createdAt: r.created_at, replyTo: r.reply_to, delivery: r.delivery, ...(r.conversation_id ? { browser: { conversationId: r.conversation_id, tabId: r.tab_id, title: r.browser_title, host: r.browser_host, status: r.browser_status } } : {}) }));
+    const rows = this.all<any>('SELECT m.*,b.conversation_id,b.tab_id,b.title browser_title,b.host browser_host,c.status browser_status,b.preview_revision FROM messages m LEFT JOIN browser_cards b ON b.message_id=m.id LEFT JOIN conversations c ON c.id=b.conversation_id WHERE m.owner=? AND m.sequence<? ORDER BY m.sequence DESC LIMIT ?', owner, before ?? Number.MAX_SAFE_INTEGER, limit);
+    return rows.reverse().map(r => ({ id: r.id, sequence: r.sequence, role: r.role, content: r.content, attachments: JSON.parse(r.attachments), createdAt: r.created_at, replyTo: r.reply_to, delivery: r.delivery, ...(r.conversation_id ? { browser: { conversationId: r.conversation_id, tabId: r.tab_id, title: r.browser_title, host: r.browser_host, status: r.browser_status, previewRevision: r.preview_revision } } : {}) }));
   }
   browserCandidates(owner: string): ConversationRow[] {
     // Backfill old persisted tool records once, never scrape all history on each poll.
@@ -294,6 +297,8 @@ export class Store {
     return messageId;
   }
   command(owner: string, conversationId: string, kind: CommandRow['kind'], payload: unknown) {
+    // A whole later run may finish while PA is closed. Invalidate before enqueueing, preserving the old bytes.
+    this.run('UPDATE browser_cards SET preview_status=NULL,preview_revision=preview_revision+1 WHERE conversation_id=?', conversationId);
     const commandId = id(); this.run('INSERT INTO commands(id,owner,conversation_id,kind,payload,created_at) VALUES(?,?,?,?,?,?)', commandId, owner, conversationId, kind, JSON.stringify(payload), now()); return commandId;
   }
   task(owner: string, taskId: string): Task | undefined {
