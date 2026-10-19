@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"strings"
@@ -54,6 +55,8 @@ type peer struct {
 	runnerWrite     sync.Mutex
 	session         map[string]any
 	owners          map[string]string
+	lifetime        time.Time
+	counters        *transportCounters
 }
 type Gateway struct {
 	ctx          context.Context
@@ -232,7 +235,7 @@ func (g *Gateway) authenticate(s *socket.Socket, next func(*socket.ExtendedError
 			pending.Add(-size(frame))
 		}
 	})
-	p := &peer{socket: s}
+	p := &peer{socket: s, lifetime: time.Now(), counters: &transportCounters{}}
 	if err := g.attachPeer(req, identity, p, sid); err != nil {
 		fail(err)
 		return
@@ -312,7 +315,72 @@ func (g *Gateway) connection(a ...any) {
 		})
 	}
 	s.On("disconnect", func(...any) { g.detachPeer(sid, p) })
+	// Transport teardown carries the reason the client never reports back. The
+	// engine socket outlives the namespace socket, so the listener must read the
+	// shared counters instead of the namespace events.
+	s.Conn().On("close", func(args ...any) {
+		reason, description := "", any(nil)
+		if len(args) > 0 {
+			reason = fmt.Sprint(args[0])
+		}
+		if len(args) > 1 {
+			description = args[1]
+		}
+		logSocketClosed(sid, p, reason, description)
+	})
+	s.Conn().On("packetCreate", func(args ...any) {
+		if len(args) == 0 {
+			return
+		}
+		if frame, ok := args[0].(*packet.Packet); ok {
+			size := frameSize(frame)
+			p.counters.observeCreated(size)
+			if size > maxLoggedFrame {
+				log.Printf("socket_large_frame sid=%q user=%q direction=%q bytes=%d", sid, p.user, "outbound", size)
+			}
+		}
+	})
+	s.Conn().On("packet", func(args ...any) {
+		if len(args) == 0 {
+			return
+		}
+		if frame, ok := args[0].(*packet.Packet); ok {
+			size := int(frameSize(frame))
+			p.counters.observeInbound(size)
+			if int64(size) > maxLoggedFrame {
+				log.Printf("socket_large_frame sid=%q user=%q direction=%q bytes=%d", sid, p.user, "inbound", size)
+			}
+		}
+	})
+	s.Conn().On("flush", func(args ...any) {
+		if len(args) == 0 {
+			return
+		}
+		frames, ok := args[0].([]*packet.Packet)
+		if !ok {
+			return
+		}
+		var total int64
+		for _, frame := range frames {
+			total += frameSize(frame)
+		}
+		p.counters.observeFlushed(total)
+	})
 }
+
+// frameSize includes the engine.io type byte so a logged size matches the
+// websocket payload. The gateway's read limit is inbound only (it rejects client
+// frames above 1 MB), so callers must keep the direction explicit.
+func frameSize(frame *packet.Packet) int64 {
+	if frame == nil {
+		return 0
+	}
+	if b, ok := frame.Data.(interface{ Len() int }); ok {
+		return int64(b.Len()) + 1
+	}
+	return 1
+}
+
 func (g *Gateway) dispatch(p *peer, sid, event string, args []any, ack socket.Ack) {
 	started := time.Now()
 	stage := "stopping"
