@@ -75,7 +75,8 @@ vi.mock("../layout/SidebarUserFooter", () => ({ SidebarUserFooter: () => null })
 vi.mock("../home/HomeSessionItem", () => ({ HomeSessionItem: () => null }))
 vi.mock("../layout/BrandLogos", () => ({ BrandLogos: () => null }))
 vi.mock("../chat-groups/create-chat-group", () => ({ CreateChatGroupDialog: () => null }))
-vi.mock("../session/session-list-utils", () => ({
+vi.mock("../session/session-list-utils", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../session/session-list-utils")>()),
   filterSessionsBySelectedSolution: (sessions: unknown[]) => sessions,
   groupSessionsByTime: () => [],
   withCurrentSession: (sessions: unknown[]) => sessions,

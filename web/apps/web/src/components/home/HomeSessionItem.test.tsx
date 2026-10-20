@@ -39,7 +39,11 @@ function baseSession(overrides: Partial<SessionInfo>): SessionInfo {
   }
 }
 
-function render(session: SessionInfo, isActive = false) {
+function render(
+  session: SessionInfo,
+  isActive = false,
+  props: { personalAgentRole?: "main" | "worker" | "display" | null; showInitiator?: boolean } = {},
+) {
   act(() => {
     root.render(
       <HomeSessionItem
@@ -48,6 +52,8 @@ function render(session: SessionInfo, isActive = false) {
         isEditing={false}
         titleDraft=""
         titleSaving={false}
+        personalAgentRole={props.personalAgentRole ?? null}
+        showInitiator={props.showInitiator ?? false}
         onNavigate={() => {}}
         onBeginEdit={() => {}}
         onCancelEdit={() => {}}
@@ -168,5 +174,110 @@ describe("HomeSessionItem", () => {
     expect(actions).not.toBeNull()
     expect(actions?.getAttribute("data-visible")).toBeNull()
     expect(actions?.classList.contains("opacity-100")).toBe(false)
+  })
+
+  it("个人助手会话的标题不暴露内部会话 ID，只显示后面的标题", () => {
+    render(
+      baseSession({
+        intent: "personal-agent:99655a62-7ad8-490c-b9ef-68107483b942 我的助手",
+        initiator: "sdk",
+        solution_id: "personal-assistant",
+        biz_role_id: "main",
+      }),
+    )
+
+    expect(container.textContent).toContain("我的助手")
+    expect(container.textContent).not.toContain("99655a62")
+    expect(container.textContent).not.toContain("personal-agent:")
+  })
+
+  it("initiator 是 ui 的历史个人助手会话同样去掉内部 ID", () => {
+    // 真实数据：PA 早期会话的 initiator 是 ui 而不是 sdk（2026-1014-1032-hpne0yl4）。
+    render(
+      baseSession({
+        intent: "personal-agent:2732cf7c-c4d0-4634-ac40-11257a4f8e90 我的助手",
+        initiator: "ui",
+        solution_id: "personal-assistant",
+        biz_role_id: "main",
+      }),
+    )
+
+    expect(container.textContent).toContain("我的助手")
+    expect(container.textContent).not.toContain("2732cf7c")
+    expect(container.textContent).not.toContain("personal-agent:")
+  })
+
+  it("标题里带中点等字符的个人助手会话也能正常取出标题", () => {
+    render(
+      baseSession({
+        intent: "personal-agent:0f35f39c-b1d5-46a7-b885-1ff5d8b43975 feishu · oc_dbb09b245",
+        initiator: "ui",
+        solution_id: "personal-assistant",
+        biz_role_id: "main",
+      }),
+    )
+
+    expect(container.textContent).toContain("feishu · oc_dbb09b245")
+    expect(container.textContent).not.toContain("0f35f39c")
+  })
+
+  it("initiator 是 ui 的个人助手会话也显示主会话标签", () => {
+    render(
+      baseSession({
+        intent: "personal-agent:2732cf7c-c4d0-4634-ac40-11257a4f8e90 我的助手",
+        initiator: "ui",
+        solution_id: "personal-assistant",
+        biz_role_id: "main",
+      }),
+      false,
+      { personalAgentRole: "main", showInitiator: true },
+    )
+
+    expect(container.textContent).toContain("主会话")
+    expect(container.textContent).not.toContain("SDK")
+  })
+
+  it("主题内按角色显示业务语言标签，取代原来的 SDK 标签", () => {
+    render(
+      baseSession({
+        intent: "personal-agent:99655a62-7ad8-490c-b9ef-68107483b942 我的助手",
+        initiator: "sdk",
+        solution_id: "personal-assistant",
+        biz_role_id: "worker",
+      }),
+      false,
+      { personalAgentRole: "worker", showInitiator: true },
+    )
+
+    expect(container.textContent).toContain("派遣任务")
+    expect(container.textContent).not.toContain("SDK")
+    expect(container.textContent).not.toContain("worker")
+  })
+
+  it("非个人助手的 SDK 会话仍显示 SDK 标签", () => {
+    render(
+      baseSession({ intent: "自动化会话", initiator: "sdk", solution_id: "general_chat" }),
+      false,
+      { showInitiator: true },
+    )
+
+    expect(container.textContent).toContain("SDK")
+  })
+
+  it("角色标签不影响状态图标：running 仍转圈", () => {
+    render(
+      baseSession({
+        intent: "personal-agent:99655a62-7ad8-490c-b9ef-68107483b942 我的助手",
+        initiator: "sdk",
+        solution_id: "personal-assistant",
+        biz_role_id: "main",
+        status: "running",
+      }),
+      false,
+      { personalAgentRole: "main", showInitiator: true },
+    )
+
+    expect(container.querySelector(".animate-spin")).not.toBeNull()
+    expect(container.textContent).toContain("主会话")
   })
 })

@@ -36,8 +36,12 @@ import { toast } from "sonner"
 import { SidebarBrandMark } from "../layout/SidebarBrandMark"
 import {
   filterSessionsBySelectedSolution,
+  getPersonalAgentRole,
+  getSessionTitleWithoutInternalId,
   groupSessionsByTime,
+  sortPersonalAgentSessions,
   withCurrentSession,
+  withPersonalAgentIntentPrefix,
 } from "../session/session-list-utils"
 import { SessionSearchDialog } from "../session/SessionSearchDialog"
 import { useSessionImport } from "../session/useSessionImport"
@@ -94,10 +98,10 @@ function GroupSidebarItem({ group, expanded, onToggle, onDropSession, creatingGr
     },
     enabled: expanded,
   })
-  const sessions = withCurrentSession(
+  const sessions = sortPersonalAgentSessions(withCurrentSession(
     sessionsQuery.data?.pages.flatMap((page) => page.items) ?? [],
     currentSession?.chat_group_id === group.id ? currentSession : undefined,
-  ).filter((session) => !session.is_pinned && (showSdk || session.initiator !== "sdk"))
+  ).filter((session) => !session.is_pinned && (showSdk || session.initiator !== "sdk")))
   return (
     <div>
       <div
@@ -296,7 +300,8 @@ export function UnifiedSidebar({
 
   function beginEditTitle(session: SessionInfo) {
     setEditingSessionId(session.id)
-    setTitleDraft(session.intent?.trim() ?? "")
+    // 编辑框从显示标题开始，不能把 intent 里的 `personal-agent:<id>` 前缀暴露给用户。
+    setTitleDraft(getSessionTitleWithoutInternalId(session, ""))
   }
 
   function cancelEditTitle() {
@@ -307,13 +312,17 @@ export function UnifiedSidebar({
   async function saveTitle(session: SessionInfo) {
     const next = titleDraft.trim()
     if (titleSaving) return
-    if (next === (session.intent ?? "").trim()) {
+    // 比较用显示标题，保存的是重建回前缀的 intent，否则个人助手会话会丢掉角色。
+    const currentTitle = getSessionTitleWithoutInternalId(session, "")
+    if (next === currentTitle) {
       cancelEditTitle()
       return
     }
     setTitleSaving(true)
     try {
-      const updated = await sessionsApi.updateSession(session.id, { intent: next })
+      const updated = await sessionsApi.updateSession(session.id, {
+        intent: withPersonalAgentIntentPrefix(session, next),
+      })
       patchSessionCaches(session.id, {
         intent: updated.intent,
         updated_at: updated.updated_at,
@@ -388,6 +397,32 @@ export function UnifiedSidebar({
     />
   }
 
+  /** 主题内的个人助手会话额外区分主助手/分工角色，图标和标题都按主题语境渲染。 */
+  function renderTopicSession(session: SessionInfo) {
+    return <HomeSessionItem
+      compact
+      showInitiator
+      topicLabel={chatGroupsData?.find((group) => group.id === session.chat_group_id)?.name ?? "未关联主题"}
+      key={session.id}
+      session={session}
+      personalAgentRole={getPersonalAgentRole(session)}
+      isActive={location === `/chat/${session.id}`}
+      isEditing={editingSessionId === session.id}
+      titleDraft={titleDraft}
+      titleSaving={titleSaving}
+      onNavigate={() => { setHistoryOpen(false); void navigate(`/chat/${session.id}`) }}
+      onBeginEdit={() => beginEditTitle(session)}
+      onCancelEdit={cancelEditTitle}
+      onDraftChange={setTitleDraft}
+      onSaveTitle={() => saveTitle(session)}
+      onTogglePin={() => handleTogglePin(session)}
+      onConfirmDelete={(deleteWorkspace) => handleConfirmDelete(session, deleteWorkspace)}
+      moveOptions={chatGroups}
+      currentGroupId={session.chat_group_id}
+      onMove={(groupId) => handleMoveSession(session, groupId)}
+    />
+  }
+
   async function handleConfirmDelete(
     session: SessionInfo,
     deleteWorkspace: boolean,
@@ -441,7 +476,7 @@ export function UnifiedSidebar({
             onCreateSession={() => handleCreateSessionInGroup(group.id)}
             active={location === `/chat/groups/${group.id}`}
             showSdk={view.showSdk}
-            renderSession={renderGroupSession}
+            renderSession={renderTopicSession}
           />)}
         </div> : <p className="px-2 text-[12px] text-muted-foreground">暂无主题</p>}
             </div> : null}

@@ -17,6 +17,81 @@ export interface SessionGroupView {
 
 export const GENERAL_CHAT_SOLUTION_ID = "general_chat"
 
+export const PERSONAL_ASSISTANT_SOLUTION_ID = "personal-assistant"
+/** 个人助手创建会话时把 `personal-agent:<会话 ID> <标题>` 写进 intent。 */
+export const PERSONAL_AGENT_INTENT_PREFIX = "personal-agent:"
+
+/**
+ * 个人助手会话的 intent 形如 `personal-agent:<uuid> 我的助手`，直接展示会把内部
+ * 会话 ID 暴露给用户。这里只取 ID 后面的标题部分；没有标题时返回空串，
+ * 不是个人助手会话时返回 null。
+ */
+export function getPersonalAgentIntentTitle(intent: string | null | undefined) {
+  const normalized = intent?.trim()
+  if (!normalized?.startsWith(PERSONAL_AGENT_INTENT_PREFIX)) return null
+  const rest = normalized.slice(PERSONAL_AGENT_INTENT_PREFIX.length).trim()
+  const separator = rest.indexOf(" ")
+  // 有分隔符才说明后面跟了标题；只剩 ID 时返回空串表示「没有标题」。
+  return separator < 0 ? "" : rest.slice(separator + 1).trim()
+}
+
+/**
+ * 同时看 Solution 和 intent 前缀，避免把标题恰好以 `personal-agent:` 开头的
+ * 普通会话当成个人助手会话改写。
+ */
+export function isPersonalAgentSession(
+  session: Pick<SessionInfo, "intent" | "solution_id">,
+) {
+  return (
+    session.solution_id?.trim() === PERSONAL_ASSISTANT_SOLUTION_ID &&
+    getPersonalAgentIntentTitle(session.intent) !== null
+  )
+}
+
+export function getSessionTitleWithoutInternalId(
+  session: Pick<SessionInfo, "intent" | "solution_id">,
+  fallback = "未命名对话",
+) {
+  // 标题裁剪只看 intent 形态：只要是 `personal-agent:<uuid> title`，就不能把
+  // 内部 ID 露给用户，哪怕这条数据没带 solution_id。角色识别才要求 Solution。
+  const title = getPersonalAgentIntentTitle(session.intent)
+  if (title !== null) return title || fallback
+  return session.intent?.trim() || fallback
+}
+
+/**
+ * 把用户编辑后的标题写回 intent 时保留 `personal-agent:<id>` 前缀，否则角色标签和
+ * 主助手置顶都会因为认不出这条会话而失效。
+ */
+export function withPersonalAgentIntentPrefix(
+  session: Pick<SessionInfo, "intent" | "solution_id">,
+  title: string,
+) {
+  const nextTitle = title.trim()
+  if (getPersonalAgentIntentTitle(session.intent) === null) return nextTitle
+  const identity = session.intent.trim().slice(PERSONAL_AGENT_INTENT_PREFIX.length)
+  const sessionKey = identity.split(" ")[0]?.trim()
+  if (!sessionKey) return nextTitle
+  return `${PERSONAL_AGENT_INTENT_PREFIX}${sessionKey} ${nextTitle}`.trim()
+}
+
+/** 个人助手会话的角色；非个人助手会话返回 null。 */
+export type PersonalAgentRole = "main" | "worker" | "display"
+
+export function getPersonalAgentRole(
+  session: Pick<SessionInfo, "intent" | "solution_id" | "biz_role_id">,
+): PersonalAgentRole | null {
+  if (!isPersonalAgentSession(session)) return null
+  const role = session.biz_role_id?.trim()
+  return role === "main" || role === "worker" || role === "display" ? role : null
+}
+
+/** 主助手固定排第一，其余保持调用方给的顺序（服务端已按更新时间倒序）。 */
+export function sortPersonalAgentSessions(sessions: SessionInfo[]) {
+  const isMain = (session: SessionInfo) => getPersonalAgentRole(session) === "main"
+  return [...sessions].sort((left, right) => Number(isMain(right)) - Number(isMain(left)))
+}
+
 export type SessionSolutionSelection =
   | {
       kind: "published"

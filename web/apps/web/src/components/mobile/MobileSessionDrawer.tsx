@@ -27,7 +27,9 @@ import { useLocation } from "wouter"
 import {
   filterSessionsBySelectedSolution,
   getSessionRoute,
+  getSessionTitleWithoutInternalId,
   groupSessionsByTime,
+  sortPersonalAgentSessions,
   withCurrentSession,
 } from "../session/session-list-utils"
 import { useSettingsDialog } from "../settings/settings-dialog-store"
@@ -293,7 +295,7 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
                 </h2>
                 {group.sessions.map((session) => (
                   <div key={session.id} className="flex min-h-11 items-center gap-1 rounded-lg px-2 active:bg-accent">
-                    <button type="button" onClick={() => go(getSessionRoute(session))} className="min-w-0 flex-1 truncate text-left text-[13px] text-foreground"><span className="block truncate">{session.intent?.trim() || "新会话"}</span><span className="block truncate text-[11px] text-muted-foreground">{chatGroups.find((topic) => topic.id === session.chat_group_id)?.name ?? "未关联主题"}</span></button>
+                    <button type="button" onClick={() => go(getSessionRoute(session))} className="min-w-0 flex-1 truncate text-left text-[13px] text-foreground"><span className="block truncate">{getSessionTitleWithoutInternalId(session, "新会话")}</span><span className="block truncate text-[11px] text-muted-foreground">{chatGroups.find((topic) => topic.id === session.chat_group_id)?.name ?? "未关联主题"}</span></button>
                     <DropdownMenu>
                       <DropdownMenuTrigger
                         aria-label="移动对话"
@@ -347,7 +349,7 @@ function MobileTopicSessions({ groupId, userId, showSdk, onNavigate }: { groupId
     enabled: Boolean(userId),
   })
   return <div className="ml-6 border-l border-border pl-2 text-xs">
-    {query.isPending ? <p className="py-2 text-muted-foreground">加载会话中…</p> : query.isError ? <button type="button" className="py-2" onClick={() => void query.refetch()}>加载失败，重试</button> : query.data.pages.flatMap((page) => page.items).filter((session) => showSdk || session.initiator !== "sdk").map((session) => <button key={session.id} type="button" className="block w-full truncate rounded px-2 py-2 text-left active:bg-accent" onClick={() => onNavigate(getSessionRoute(session))}>{session.intent?.trim() || "新会话"}</button>)}
+    {query.isPending ? <p className="py-2 text-muted-foreground">加载会话中…</p> : query.isError ? <button type="button" className="py-2" onClick={() => void query.refetch()}>加载失败，重试</button> : sortPersonalAgentSessions(query.data.pages.flatMap((page) => page.items).filter((session) => showSdk || session.initiator !== "sdk")).map((session) => <button key={session.id} type="button" className="block w-full truncate rounded px-2 py-2 text-left active:bg-accent" onClick={() => onNavigate(getSessionRoute(session))}>{getSessionTitleWithoutInternalId(session, "新会话")}</button>)}
     {query.data?.pages[0].total === 0 ? <p className="py-2 text-muted-foreground">暂无会话</p> : null}
     {query.hasNextPage ? <button type="button" className="py-2" disabled={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>{query.isFetchingNextPage ? "加载中…" : "加载更多"}</button> : null}
   </div>

@@ -27,12 +27,23 @@ import {
   getStatusMeta,
   isDefaultSessionWorkspace,
 } from "../session/session-utils"
+import { getSessionTitleWithoutInternalId, type PersonalAgentRole } from "../session/session-list-utils"
 import { StatusBadge } from "../common/StatusBadge"
 import { HighlightedText } from "./HighlightedText"
 import { SESSION_DRAG_TYPE } from "../layout/sidebar-group-drag"
 
 const SIDEBAR_HISTORY_ITEM_TEXT_CLASS = "text-[14px]"
 const SIDEBAR_SECONDARY_TEXT_CLASS = "text-[12px]"
+
+/**
+ * 个人助手会话在原来「SDK」标签的位置显示角色。用业务语言而不是
+ * main / worker / display：看到这个标签的是非技术用户。
+ */
+const PERSONAL_AGENT_ROLE_LABELS = {
+  main: "主会话",
+  worker: "派遣任务",
+  display: "整理",
+} as const
 
 function focusInputOnMount(element: HTMLInputElement | null) {
   element?.focus()
@@ -44,6 +55,8 @@ export interface HomeSessionItemProps {
   isEditing: boolean
   titleDraft: string
   titleSaving: boolean
+  /** 个人助手角色，用于区分主助手和分工会话的图标。 */
+  personalAgentRole?: PersonalAgentRole | null
   compact?: boolean
   showInitiator?: boolean
   topicLabel?: string
@@ -67,6 +80,7 @@ export function HomeSessionItem({
   isEditing,
   titleDraft,
   titleSaving,
+  personalAgentRole = null,
   highlightQuery = "",
   showInitiator = false,
   topicLabel,
@@ -88,7 +102,10 @@ export function HomeSessionItem({
   const [moveOpen, setMoveOpen] = useState(false)
   const [moving, setMoving] = useState(false)
 
-  const label = getSessionLabel(session)
+  // 只看 intent 是否带 personal-agent 前缀：PA 会话的 initiator 可能是 ui 或 sdk，
+  // 不能靠它判断，否则历史会话会继续把内部 ID 显给用户。
+  const label = getSessionTitleWithoutInternalId(session, getSessionLabel(session))
+  const roleLabel = personalAgentRole ? PERSONAL_AGENT_ROLE_LABELS[personalAgentRole] : null
   const statusMeta = getStatusMeta(session.status)
   const relativeTime = formatRelativeTime(getSessionTimestamp(session))
   const isPinned = Boolean(session.is_pinned)
@@ -231,7 +248,11 @@ export function HomeSessionItem({
             >
               <HighlightedText text={label} query={highlightQuery} />
             </span>
-            {showInitiator && session.initiator === "sdk" ? <span className="shrink-0 rounded bg-sidebar-item-active px-1 text-[10px] text-muted-foreground">SDK</span> : null}
+            {showInitiator && (roleLabel || session.initiator === "sdk") ? (
+              <span className="shrink-0 rounded bg-sidebar-item-active px-1 text-[10px] text-muted-foreground">
+                {roleLabel ?? "SDK"}
+              </span>
+            ) : null}
             {!session.is_persistent ? (
               <span
                 className="inline-flex shrink-0 items-center rounded-full border border-muted-foreground/25 px-1.5 py-0.5 text-[9px] font-medium text-muted-foreground"

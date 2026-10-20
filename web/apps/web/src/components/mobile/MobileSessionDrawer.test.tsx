@@ -48,7 +48,8 @@ vi.mock("@/agent", () => ({
   sessionsApi: { listSessionsPaginated: async (params: { chat_group_id?: string }) => ({ items: params.chat_group_id === "g1" ? [
     { id: "topic-ui", intent: "主题 UI 会话", chat_group_id: "g1", initiator: "ui" },
     { id: "topic-sdk", intent: "主题 SDK 会话", chat_group_id: "g1", initiator: "sdk" },
-  ] : [], total: params.chat_group_id === "g1" ? 2 : 0 }) },
+    { id: "topic-pa", intent: "personal-agent:99655a62-7ad8-490c-b9ef-68107483b942 我的助手", chat_group_id: "g1", initiator: "ui", solution_id: "personal-assistant", biz_role_id: "main" },
+  ] : [], total: params.chat_group_id === "g1" ? 3 : 0 }) },
   chatGroupsApi: { listChatGroups: async () => groups },
   reconcileSidebarSessionPage: (page: unknown) => page,
 }))
@@ -179,6 +180,10 @@ it("移动端文件夹沿用桌面的 SDK 显示偏好", async () => {
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
   expect(document.body.textContent).toContain("主题 UI 会话")
   expect(document.body.textContent).not.toContain("主题 SDK 会话")
+  // 主题会话列表和下面的最近列表都要隐藏个人助手的内部 ID，不能只修一处。
+  expect(document.body.textContent).toContain("我的助手")
+  expect(document.body.textContent).not.toContain("personal-agent:")
+  expect(document.body.textContent).not.toContain("99655a62")
   act(() => useSidebarViewStore.getState().update("user-1", { showSdk: true }))
   expect(button("在主题 SDK 文件夹 中新建会话")).toBeDefined()
   expect(document.body.textContent).toContain("主题 SDK 会话")

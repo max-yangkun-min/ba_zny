@@ -246,6 +246,27 @@ it("统一列表过滤 SDK 并在不同显示方式中保留主题与置顶会�
   expect(host!.querySelector('[aria-label="对话列表设置"] svg')).not.toBeNull()
 })
 
+it("个人助手主题里主助手固定排第一，其余按更新时间倒序", async () => {
+  const base: import("@/agent").SessionInfo = { status: "completed", solution_id: "personal-assistant", initiator: "sdk", chat_group_id: "g1", id: "", intent: "", created_at: "", updated_at: "" }
+  sidebarSessions.items = [
+    { ...base, id: "worker-new", intent: "personal-agent:99655a62-7ad8-490c-b9ef-68107483b942 新任务", biz_role_id: "worker", created_at: "2026-09-24T00:00:00Z", updated_at: "2026-09-24T00:00:00Z" },
+    { ...base, id: "main", intent: "personal-agent:99655a62-7ad8-490c-b9ef-68107483b942 我的助手", biz_role_id: "main", created_at: "2026-09-20T00:00:00Z", updated_at: "2026-09-20T00:00:00Z" },
+    { ...base, id: "worker-old", intent: "personal-agent:99655a62-7ad8-490c-b9ef-68107483b942 旧任务", biz_role_id: "worker", created_at: "2026-09-22T00:00:00Z", updated_at: "2026-09-22T00:00:00Z" },
+  ]
+  act(() => useSidebarViewStore.getState().update("user-1", { showSdk: true }))
+  await renderSidebar()
+  await act(async () => {
+    groupTitleButton("BA 开发")?.click()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+
+  const topicIds = () => [...host!.querySelectorAll('[data-session-id]')]
+    .map((node) => node.getAttribute("data-session-id"))
+  // 会话会在主题内和「最近」里各渲染一次；前三个是主题内的顺序。
+  expect(topicIds().slice(0, 3)).toEqual(["main", "worker-new", "worker-old"])
+})
+
 it("悬浮侧栏收回时关闭列表菜单和子菜单，重新展开不恢复旧菜单", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   host = document.createElement("div")

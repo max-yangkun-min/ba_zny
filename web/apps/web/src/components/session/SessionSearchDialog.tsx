@@ -11,6 +11,7 @@ import { useLocation } from "wouter"
 import { HighlightedText } from "../home/HighlightedText"
 import { getSessionFileRoute, getSessionRoute } from "./session-list-utils"
 import { formatRelativeTime, getSessionLabel, getSessionTimestamp } from "./session-utils"
+import { getSessionTitleWithoutInternalId } from "./session-list-utils"
 
 const SEARCH_PAGE_SIZE = 50
 
@@ -140,7 +141,7 @@ export function SessionSearchDialog({ open, onClose }: SessionSearchDialogProps)
                       />
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-[14px] text-foreground">
-                          <HighlightedText text={getSessionLabel(item.session)} query={trimmedQuery} />
+                          <HighlightedText text={getSessionTitleWithoutInternalId(item.session, getSessionLabel(item.session))} query={trimmedQuery} />
                         </span>
                         {item.snippet ? (
                           <span className="mt-0.5 block line-clamp-1 break-all text-[12px] text-muted-foreground">
