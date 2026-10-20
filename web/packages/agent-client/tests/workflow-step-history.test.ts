@@ -94,6 +94,13 @@ describe("workflow_step history", () => {
     ])
   })
 
+  it("counts output length in code points like the Go runner", () => {
+    const emoji = "😀".repeat(301)
+    expect(
+      workflowEntriesFromSteps([{ step_id: "a", desc: "d", step_kind: "step", status: "done", output: emoji }])[1],
+    ).toEqual({ kind: "log", text: `  └ 输出: ${"😀".repeat(300)}…(共301字)`, stepId: "a" })
+  })
+
   it("titles the run from skill_id / flow arguments", () => {
     expect(workflowNameFromArguments('{"skill_id":"org/x"}')).toBe("技能「org/x」")
     expect(workflowNameFromArguments('{"skill_id":"org/x","flow":"risk-scan"}')).toBe("技能「org/x」 · 流程 risk-scan")

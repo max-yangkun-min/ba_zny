@@ -154,6 +154,35 @@ def test_shell_command_refuses_references_in_arithmetic_and_heredoc_bodies():
     assert shell_command("cat <<< {{a}}")[0] == 'cat <<< "${BLADE_STEP_a}"'
 
 
+def test_shell_command_recognizes_quoted_heredoc_delimiters():
+    for opener in ("<<'END-MARK'", '<<"END-MARK"', "<<\\END-MARK", "<<END-MARK"):
+        body = f"cat {opener}\nit's\nEND-MARK\necho {{{{a}}}}"
+        text, ids = shell_command(body)
+        assert text.endswith('echo "${BLADE_STEP_a}"') and ids == ["a"], opener
+        with pytest.raises(ValueError, match="heredoc"):
+            shell_command(f"cat {opener}\n{{{{a}}}}\nEND-MARK")
+
+
+def test_shell_command_after_arithmetic_still_tracks_substitutions():
+    assert shell_command("(( x = 1 << 2 ))\necho {{a}}")[1] == ["a"]
+    text, ids = shell_command("echo $(( 1 + 2 )) $(echo {{a}})")
+    assert text == 'echo $(( 1 + 2 )) $(echo "${BLADE_STEP_a}")' and ids == ["a"]
+
+
+def test_parse_flow_rejects_misspelled_top_level_fields():
+    with pytest.raises(FlowError, match="reslt"):
+        parse_flow({"steps": [{"type": "command", "command": "date"}], "reslt": "x"}, name="main")
+    # YAML 键可以是数字:混合类型也得报成 FlowError,不能排序时 TypeError
+    with pytest.raises(FlowError, match="reslt"):
+        parse_flow({"steps": [{"type": "command", "command": "date"}], 1: "x", "reslt": "x"}, name="main")
+    with pytest.raises(FlowError, match="promt"):
+        parse_flow({"steps": [{"type": "command", "command": "date", 1: "x", "promt": "y"}]}, name="main")
+    with pytest.raises(FlowError, match="type 未知"):
+        parse_flow({"steps": [{"type": [], "command": "date"}]}, name="main")
+    with pytest.raises(FlowError, match="requred"):
+        parse_flow({"inputs": [{"name": "a", 1: "x", "requred": True}], "steps": [{"type": "command", "command": "date"}]}, name="main")
+
+
 def test_parse_flow_rejects_misspelled_input_fields():
     with pytest.raises(FlowError, match="requred"):
         parse_flow({"inputs": [{"name": "topic", "requred": True}], "steps": [{"type": "command", "command": "date"}]}, name="main")
@@ -271,6 +300,14 @@ async def test_bound_skill_the_caller_cannot_see_fails_before_starting(tmp_path:
 async def test_prepare_caps_input_size(tmp_path: Path):
     runtime = _runtime(tmp_path, _skill(tmp_path, SEQ))
     plan = await runtime.prepare_flow("s", "org/demo", "main", {"topic": "x" * (LIMITS.workflow_env_value_bytes + 1)})
+    assert isinstance(plan, str) and "过大" in plan
+
+
+@pytest.mark.asyncio
+async def test_prepare_caps_default_input_size(tmp_path: Path):
+    big = "猫" * (LIMITS.workflow_env_value_bytes // 3 + 1)
+    runtime = _runtime(tmp_path, _skill(tmp_path, SEQ.replace("default: 猫", f"default: {big}")))
+    plan = await runtime.prepare_flow("s", "org/demo", "main")
     assert isinstance(plan, str) and "过大" in plan
 
 

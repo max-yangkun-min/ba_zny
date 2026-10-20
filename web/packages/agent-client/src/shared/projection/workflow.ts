@@ -28,8 +28,9 @@ export function workflowEntriesFromSteps(
     const logKey = ordered && typeof step.log_seq === "number" ? step.log_seq : base + 0.5
     const output = step.output ?? ""
     if (step.status === "done" && stepKind === "step") {
-      const shown =
-        output.length <= 300 ? output : `${output.slice(0, 300)}…(共${output.length}字)`
+      // 按码点计数,与 Go shownOutput 的 rune 截断一致(emoji 不算两个字)
+      const chars = Array.from(output)
+      const shown = chars.length <= 300 ? output : `${chars.slice(0, 300).join("")}…(共${chars.length}字)`
       items.push({ key: logKey, entry: { kind: "log", text: `  └ 输出: ${shown || "(空)"}`, stepId: step.step_id } })
     }
     if (step.status === "error" && output) {

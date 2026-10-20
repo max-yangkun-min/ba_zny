@@ -837,12 +837,12 @@ class ResourceRuntime:
         if missing:
             listing = "、".join(f"{item['name']}({item.get('description') or '无说明'})" for item in missing)
             return f"{label}的流程缺少必填输入: {listing}。请通过 inputs 参数提供后重试。"
-        for key, value in provided.items():
-            if len(value.encode("utf-8")) > LIMITS.workflow_env_value_bytes:
-                return f"输入 {key} 过大(上限 {LIMITS.workflow_env_value_bytes} 字节)"
         ctx = {
             item["name"]: provided.get(item["name"], item.get("default") or "") for item in flow.inputs
         }
+        for key, value in ctx.items():  # 默认值同样经 env 传给命令,一起查
+            if len(value.encode("utf-8")) > LIMITS.workflow_env_value_bytes:
+                return f"输入 {key} 过大(上限 {LIMITS.workflow_env_value_bytes} 字节)"
         unprovided = [item for item in flow.inputs if item["name"] not in provided]
         note = (
             "提示: 本次未提供参数 "

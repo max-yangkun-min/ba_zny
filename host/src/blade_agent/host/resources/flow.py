@@ -130,6 +130,7 @@ def _fill_step_ids(steps: object, reserved: set[str]) -> None:
         step["id"] = candidate
 
 
+_TOP_KEYS = {"version", "inputs", "steps", "result"}
 _COMMON_KEYS = {"id", "type", "description"}
 _STEP_KEYS = {
     "agent": _COMMON_KEYS | {"prompt", "skill"},
@@ -153,7 +154,7 @@ def _validate_steps(steps: list, seen: set[str], *, nested: bool, in_parallel: b
         seen.add(sid)
         _text(step, "description", sid, required=False)
         stype = step.get("type")
-        extra = sorted(set(step) - _STEP_KEYS.get(stype, set(step)))
+        extra = sorted(map(str, set(step) - _STEP_KEYS.get(stype if isinstance(stype, str) else "", set(step))))
         if extra:
             raise FlowError(f"步骤 {sid} 有不认识的字段: {'、'.join(map(str, extra))}")
         total += 1
@@ -228,7 +229,7 @@ def _validate_inputs(inputs: object, step_ids: set[str]) -> list[str]:
             raise FlowError(f"输入参数名重复: {name}")
         if name in step_ids:
             raise FlowError(f"输入参数 {name} 与步骤 id 重名")
-        unknown = sorted(set(item) - {"name", "description", "default", "required"})
+        unknown = sorted(map(str, set(item) - {"name", "description", "default", "required"}))
         if unknown:
             raise FlowError(f"输入参数 {name} 有不认识的字段: {'、'.join(map(str, unknown))}(只能用 name / description / default / required)")
         for key in ("description", "default"):
@@ -299,6 +300,9 @@ def validate_flow_dict(data: object) -> dict:
     """已反序列化的流程 → 校验过的 dict(原地补齐省略的 step id);非法抛 FlowError。"""
     if not isinstance(data, dict):
         raise FlowError("流程顶层必须是对象")
+    unknown = sorted(map(str, set(data) - _TOP_KEYS))
+    if unknown:
+        raise FlowError(f"流程顶层有不认识的字段: {'、'.join(map(str, unknown))}(只能用 version / inputs / steps / result)")
     data.setdefault("version", FLOW_VERSION)
     if type(data.get("version")) is not int or data["version"] != FLOW_VERSION:
         raise FlowError(f"流程的 version 必须是 {FLOW_VERSION}")
@@ -389,6 +393,11 @@ def load_flow(path: Path) -> Flow | None:
     return parse_flow(data, name=name)
 
 
+# 结束标记:'WORD' / "WORD" / \\WORD / WORD,取 bash 去引号后的字面量;
+# 不加引号的必须字母/下划线开头,否则 (( 1 << 2 )) 的移位会被认成 heredoc
+_HEREDOC_RE = re.compile(r"""<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([A-Za-z_][A-Za-z0-9_.-]*))""")
+
+
 def shell_command(command: str) -> tuple[str, list[str]]:
     """``{{id}}`` → ``${BLADE_STEP_id}`` 变量展开;返回 (命令文本, 引用 id 列表)。
 
@@ -430,20 +439,20 @@ def shell_command(command: str) -> tuple[str, list[str]]:
             heredocs = []
             continue
         if quote is None and command.startswith("<<", i) and not command.startswith("<<<", i):
-            m = re.match(r"<<(-?)[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2", command[i:])
+            m = _HEREDOC_RE.match(command, i)
             if m:
-                heredocs.append((m.group(3), m.group(1) == "-"))
+                heredocs.append((m.group(2) or m.group(3) or m.group(4), m.group(1) == "-"))
                 _push(m.group(0))
-                i += m.end()
+                i = m.end()
                 continue
         if quote != "'" and command.startswith("$((", i):
-            depth, j = 0, i + 3
+            parens, j = 0, i + 3
             while j < n:
                 if command[j] == "(":
-                    depth += 1
+                    parens += 1
                 elif command[j] == ")":
-                    if depth:
-                        depth -= 1
+                    if parens:
+                        parens -= 1
                     elif command.startswith("))", j):
                         break
                 j += 1
