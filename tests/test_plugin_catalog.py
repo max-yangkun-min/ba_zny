@@ -80,7 +80,7 @@ class Hub:
         return [
             InstalledItem("plugins", name, digest_of(payload), {})
             for name, payload in self.packages.items()
-        ] + [InstalledItem("workflows", "flow", "d9", {})]
+        ] + [InstalledItem("hooks", "guard", "d9", {})]
 
     async def download(self, kind: str, name: str) -> bytes:
         self.downloads.append(name)

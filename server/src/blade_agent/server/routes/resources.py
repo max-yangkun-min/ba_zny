@@ -90,16 +90,6 @@ async def call_mcp_app(
     return {"response": result.response, "replayed": result.replayed}
 
 
-@router.get("/api/sessions/{session_id}/workflows")
-async def list_session_workflows(session_id: str, auth: AuthenticatedUser = Depends(get_current_auth)):
-    engine = get_engine()
-    await asyncio.to_thread(_get_owned_session, engine, session_id, auth.user_id)
-    resources = engine.resources
-    resources.sync.ensure(session_id)
-    workflows = await asyncio.to_thread(resources.list_workflows, session_id)
-    return {"workflows": workflows, "sync_version": resources.sync.version(session_id)}
-
-
 @router.get("/api/sessions/{session_id}/plugins")
 async def list_session_plugins(session_id: str, auth: AuthenticatedUser = Depends(get_current_auth)):
     engine = get_engine()
@@ -218,13 +208,6 @@ async def get_session_plugin_icon(
     )
 
 
-@router.get("/api/workflows")
-async def list_installed_workflows(auth: AuthenticatedUser = Depends(get_current_auth)):
-    """首页 / 菜单(无会话)。工作流已并入 skill,同会话路由一样按空列表兼容,随后拆除。"""
-    del auth
-    return {"workflows": []}
-
-
 @router.get("/api/registry/installed")
 async def registry_installed(auth: AuthenticatedUser = Depends(get_current_auth)):
     return await _proxy("registry/installed", registry_token=await _registry_token(auth))
@@ -233,13 +216,6 @@ async def registry_installed(auth: AuthenticatedUser = Depends(get_current_auth)
 @router.get("/api/registry/installed/skills")
 async def registry_installed_skills(auth: AuthenticatedUser = Depends(get_current_auth)):
     return await _proxy("registry/installed/skills", registry_token=await _registry_token(auth))
-
-
-@router.post("/api/workflows:publish")
-async def publish_workflow(auth: AuthenticatedUser = Depends(get_current_auth)):
-    """独立工作流已并入技能(flows/*.yaml)。路由随后拆除;先如实拒绝,免得发布出 workflow:run 跑不了的东西。"""
-    del auth
-    raise HTTPException(410, "独立工作流已并入技能:在技能目录里写 flows/main.yaml(见内置技能 develop-skill)")
 
 
 class MCPAppContextUpdateRequest(BaseModel):

@@ -38,7 +38,6 @@ PLUGIN = {
     "mcp.json": json.dumps({"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": {"time": {"type": "stdio", "command": "uvx", "args": ["mcp-server-time"]}}}),
 }
 HOOK = {"hook.json": json.dumps({"name": "guard", "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"command": "exit 2"}]}]}})}
-WORKFLOW = {"workflow.json": json.dumps({"name": "flow", "display_name": "演示"}), "main.py": "print('x')"}
 
 
 @pytest.fixture
@@ -508,19 +507,27 @@ def test_session_scoped_plugin_cache_retains_its_staging_digest(tmp_path: Path):
     assert first.cached("plugins", "demo", "d1") is None
 
 
-def test_shared_workflow_cache_snapshot_survives_another_session_digest(tmp_path: Path):
+def test_cleanup_stray_removes_legacy_workflow_dirs(store: ResourceStore):
+    for base in (store.root, store.meta_root, store.cache_root):
+        (base / "workflows" / "flow" / ".run-abc").mkdir(parents=True)
+    assert store.cleanup_stray() == 3
+    assert not any((base / "workflows").exists() for base in (store.root, store.meta_root, store.cache_root))
+    assert store.cleanup_stray() == 0
+
+
+def test_shared_hook_cache_snapshot_survives_another_session_digest(tmp_path: Path):
     shared_cache = tmp_path / "server-cache" / "user"
     first = ResourceStore(tmp_path / "runtime-1", shared_cache, tmp_path / "meta-1")
     second = ResourceStore(tmp_path / "runtime-2", shared_cache, tmp_path / "meta-2")
 
-    snapshot = first.cache_put_snapshot("workflows", "flow", "d1", _zip(WORKFLOW))
+    snapshot = first.cache_put_snapshot("hooks", "guard", "d1", _zip(HOOK))
 
-    second.cache_put("workflows", "flow", "d2", _zip(WORKFLOW))
-    assert first.cached("workflows", "flow", "d1") is None
+    second.cache_put("hooks", "guard", "d2", _zip(HOOK))
+    assert first.cached("hooks", "guard", "d1") is None
 
-    first.install("workflows", "flow", "d1", snapshot)
+    first.install("hooks", "guard", "d1", snapshot)
     first.discard_cache_snapshot(snapshot)
-    assert (first.dir("workflows", "flow") / "workflow.json").is_file()
+    assert (first.dir("hooks", "guard") / "hook.json").is_file()
 
 
 def test_projection_inventory_excludes_sanitized_skill_mcp_descriptor(store: ResourceStore):
@@ -605,13 +612,13 @@ async def test_account_sync_reconciles_add_change_remove_and_keeps_manual(store:
     assert await sync.run_now("s1")
     assert {(i.kind, i.name) for i in store.list("plugins") + store.list("hooks")} == {("hooks", "guard")}
     assert all(kind != "plugins" for kind, _, _ in changes)
-    manual = store.dir("workflows", "mine")
+    manual = store.dir("hooks", "mine")
     manual.mkdir(parents=True)
-    (manual / "workflow.json").write_text("{}")
+    (manual / "hook.json").write_text("{}")
     hub.items = [InstalledItem("plugins", "demo", "d1", {})]
     hub.downloads.clear()
     assert await sync.run_now("s1")
-    assert store.get("hooks", "guard") is None and store.get("workflows", "mine") is not None
+    assert store.get("hooks", "guard") is None and store.get("hooks", "mine") is not None
     assert hub.downloads == []
     hub.items = [InstalledItem("plugins", "demo", "d2", {})]
     hub.packages[("plugins", "demo")] = _zip(PLUGIN)
@@ -650,8 +657,8 @@ async def test_account_sync_cancel_stops_inflight_run_now(store: ResourceStore):
 async def test_account_sync_cancellation_reaps_private_cache_snapshot(store: ResourceStore, monkeypatch):
     import threading
 
-    store.cache_put("workflows", "flow", "d1", _zip(WORKFLOW))
-    hub = FakeHub([InstalledItem("workflows", "flow", "d1", {})], {})
+    store.cache_put("hooks", "guard", "d1", _zip(HOOK))
+    hub = FakeHub([InstalledItem("hooks", "guard", "d1", {})], {})
     started = threading.Event()
     release = threading.Event()
     original = store.cache_snapshot
@@ -672,7 +679,7 @@ async def test_account_sync_cancellation_reaps_private_cache_snapshot(store: Res
     with pytest.raises(asyncio.CancelledError):
         await task
     staging = store.meta_root / "cache-staging"
-    assert not list(staging.rglob("workflow.json"))
+    assert not list(staging.rglob("hook.json"))
 
 
 @pytest.mark.asyncio
@@ -696,8 +703,8 @@ async def test_account_sync_no_token_is_noop(store: ResourceStore):
 
 @pytest.mark.asyncio
 async def test_account_sync_retries_non_plugin_projection_notification(store: ResourceStore):
-    pkg = store.cache_put("workflows", "flow", "d", _zip(WORKFLOW))
-    store.install("workflows", "flow", "d", pkg)
+    pkg = store.cache_put("hooks", "guard", "d", _zip(HOOK))
+    store.install("hooks", "guard", "d", pkg)
     calls = 0
 
     async def flaky(*args):
@@ -708,8 +715,8 @@ async def test_account_sync_retries_non_plugin_projection_notification(store: Re
 
     sync = AccountSync(lambda sid: store, _token_none, on_change=flaky)
     st = sync.state("s1")
-    await sync._notify("s1", "workflows", "flow", "installed", st)
-    assert st.dirty_notify == {("workflows", "flow"): "installed"}
+    await sync._notify("s1", "hooks", "guard", "installed", st)
+    assert st.dirty_notify == {("hooks", "guard"): "installed"}
     assert not await sync.run_now("s1")
     assert calls == 2
     assert not st.dirty_notify

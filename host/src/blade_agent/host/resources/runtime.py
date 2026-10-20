@@ -13,7 +13,6 @@ import logging
 import os
 import shutil
 import stat
-import time
 from dataclasses import dataclass
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -80,22 +79,10 @@ _PLUGIN_ACTIVATION_NEEDS_CONFIG = "plugin_activation_needs_config"
 _PLUGIN_CONFIG_REQUIRED_STATUS = "config-required"
 _PLUGIN_CONFIG_REQUIRED_REASON = "插件需要先填写配置"
 _PUBLIC_PLUGIN_STATUS = {_PLUGIN_CONFIG_REQUIRED_STATUS: "required"}
-_GO_SNAPSHOT_MAX_AGE = 24 * 60 * 60
 
 
 def _public_plugin_status(stored: str) -> str:
     return _PUBLIC_PLUGIN_STATUS.get(stored, stored)
-
-
-def _orphan_snapshot(path: Path, active: set[str], now: float) -> bool:
-    if not path.is_dir() or not path.name.startswith(".run-") or path.name in active:
-        return False
-    if not path.name.startswith(".run-go-"):
-        return True
-    try:
-        return now - path.stat().st_ctime > _GO_SNAPSHOT_MAX_AGE
-    except OSError:
-        return False
 
 
 class InvalidPluginListError(HubError):
@@ -179,7 +166,6 @@ class ResourceRuntime:
 
         self.sync = AccountSync(
             self.store_for, token_for, on_change=_changed,
-            pre_reconcile=self.reap_orphan_snapshots,
             on_snapshot=self._publish_plugin_snapshot,
         )
 
@@ -727,30 +713,6 @@ class ResourceRuntime:
         finally:
             for descriptor in reversed(descriptors):
                 os.close(descriptor)
-
-    async def reap_orphan_snapshots(self, session_id: str) -> None:
-        """回收崩溃遗留的 .run-* 快照；Go 快照满 24 小时后才回收。
-
-        由每轮对账在 Hub 请求前调用——仅"被查看/保留"从不再跑工作流的会话,
-        崩一次的残留也会在下一次同步时清掉,不必等下一次运行。
-        """
-        async with self.sync.state(session_id).store_lock:
-            active: set[str] = set()
-
-            def _reap() -> None:
-                base = self.store_for(session_id).root / "workflows"
-                if not base.is_dir():
-                    return
-                now = time.time()
-                for p in base.iterdir():
-                    if _orphan_snapshot(p, active, now):
-                        shutil.rmtree(p, ignore_errors=True)
-
-            await asyncio.to_thread(_reap)
-
-    def list_workflows(self, session_id: str) -> list[dict[str, Any]]:
-        return []
-
 
     def hook_runner_for(
         self,

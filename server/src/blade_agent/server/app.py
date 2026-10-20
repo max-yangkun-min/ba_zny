@@ -338,28 +338,6 @@ async def _run_transfer_sweeper(interval_seconds: int) -> None:
             logger.debug("transfer sweep failed (non-fatal)", exc_info=True)
 
 
-async def _run_startup_workflow_snapshot_reap() -> None:
-    """启动清扫所有会话的孤儿 .run-* 运行快照(可达 200MiB/个)。
-
-    对账触发的回收只覆盖之后还有活动的会话;运行中崩掉、此后只被保留/查看的
-    会话得靠这里,不然一会话一残留累积到显式删除才释放。
-    """
-    try:
-        engine = get_engine()
-        for info in engine.session_manager.index.list_all():
-            try:
-                await engine.resources.reap_orphan_snapshots(info.session_id)
-            except Exception:  # noqa: BLE001 — 单会话失败不拦其余
-                logger.debug(
-                    "workflow snapshot reap failed: %s", info.session_id, exc_info=True
-                )
-        logger.info("startup background workflow snapshot reap finished")
-    except Exception:
-        logger.debug(
-            "workflow snapshot reap in background failed (non-fatal)", exc_info=True
-        )
-
-
 async def _run_startup_agent_board_recovery() -> None:
     from blade_agent.host.worker_roles import is_multi_worker, is_daemon_worker
     if is_multi_worker() and not is_daemon_worker():
@@ -773,9 +751,6 @@ def create_app(
         startup_archive_tmp_cleanup_task = asyncio.create_task(
             _run_startup_archive_tmp_cleanup()
         )
-        startup_workflow_snapshot_reap_task = asyncio.create_task(
-            _run_startup_workflow_snapshot_reap()
-        )
         transfer_sweeper_task = asyncio.create_task(
             _run_transfer_sweeper(TRANSFER_SWEEP_INTERVAL_SECONDS)
         )
@@ -850,7 +825,6 @@ def create_app(
             await _cancel_and_await(published_app_reconcile_task)
             await _cancel_and_await(app_dev_port_reconcile_task)
             await _cancel_and_await(startup_archive_tmp_cleanup_task)
-            await _cancel_and_await(startup_workflow_snapshot_reap_task)
             await _cancel_and_await(analytics_cleanup_task)
             await _cancel_and_await(asset_cleanup_task)
             await _cancel_and_await(transfer_sweeper_task)

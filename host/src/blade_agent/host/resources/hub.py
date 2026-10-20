@@ -16,7 +16,7 @@ from blade_agent.host.skills.registry_url import normalized_registry_url
 
 from .limits import LIMITS
 
-KINDS = ("plugins", "workflows", "hooks")
+KINDS = ("plugins", "hooks")
 
 
 class HubError(RuntimeError):

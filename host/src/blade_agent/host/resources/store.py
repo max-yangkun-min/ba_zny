@@ -1,8 +1,8 @@
-"""会话资源仓:三类资源是同一个 store 的三种目录(设计 §3.1、§3.3)。
+"""会话资源仓:两类资源(插件、Hook)是同一个 store 的两种目录(设计 §3.1、§3.3)。
 
 布局(host 侧,``runtime_state_dir(session)`` 下,沙盒挂载为 ``/root/.blade/runtime/<sid>``):
 
-    plugins/<name>/      workflows/<name>/      hooks/<name>/
+    plugins/<name>/      hooks/<name>/
       .resource.json   {"kind","name","digest","source":"account"|"manual"}
     skills/<plugin>/<skill>/        ← 插件 Skill 投影
 
@@ -35,7 +35,7 @@ from ..session_skill_mutation import SessionSkillMutationCoordinator
 
 logger = logging.getLogger(__name__)
 
-KINDS = ("plugins", "workflows", "hooks")
+KINDS = ("plugins", "hooks")
 
 _SAFE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
@@ -689,7 +689,12 @@ class ResourceStore:
 
     def cleanup_stray(self) -> int:
         n = 0
-        for base in (self.root / "workflows", self.root / "hooks"):
+        # 独立工作流(v2)已并入技能 flows/*.yaml:旧安装、运行快照与缓存整目录清掉
+        for legacy in (self.root / "workflows", self.meta_root / "workflows", self.cache_root / "workflows"):
+            if legacy.is_dir():
+                shutil.rmtree(legacy, ignore_errors=True)
+                n += 1
+        for base in (self.root / "hooks",):
             if not base.is_dir():
                 continue
             for path in base.iterdir():

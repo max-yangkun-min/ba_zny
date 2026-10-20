@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 import time
 from collections.abc import Awaitable, Callable
@@ -48,14 +47,12 @@ class AccountSync:
         *,
         on_change: Materialized | None = None,
         client_factory: Callable[[str], HubClient] = HubClient,
-        pre_reconcile: Callable[[str], Awaitable[None]] | None = None,
         on_snapshot: Callable[[str, list[InstalledItem], HubClient], Awaitable[None]] | None = None,
     ) -> None:
         self._store_for = store_for
         self._token_for = token_for
         self._on_change = on_change
         self._client_factory = client_factory
-        self._pre_reconcile = pre_reconcile
         self._on_snapshot = on_snapshot
         self._sessions: dict[str, _SessionSync] = {}
         self._blocked: set[str] = set()
@@ -175,9 +172,6 @@ class AccountSync:
             if action == "session-reconciled" or (action in {"removed", "deactivated"} and cur is None) or (action in {"installed", "installed-new", "activated", "deactivated"} and cur is not None):
                 await self._notify(session_id, k, n, action, st)
 
-        if self._pre_reconcile is not None:
-            with contextlib.suppress(Exception):
-                await self._pre_reconcile(session_id)
         await self._store_io(st, store.cleanup_stray)
         token = await self._token_for(session_id)
         if not token:
@@ -203,7 +197,7 @@ class AccountSync:
                 logger.warning("插件安装授权同步失败，下轮重试：session=%s", session_id)
                 snapshot_ok = False
 
-        for kind in ("workflows", "hooks"):
+        for kind in ("hooks",):
             want = by_kind[kind]
             have = {i.name: i for i in store.list(kind)}
             for name, cur in have.items():

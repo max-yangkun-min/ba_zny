@@ -109,7 +109,6 @@ def test_only_plugin_cache_is_session_scoped(tmp_path, index):
     second = runtime.store_for("s2")
 
     assert first._cache_dir("plugins", "demo", "d1") != second._cache_dir("plugins", "demo", "d1")
-    assert first._cache_dir("workflows", "flow", "d1") == second._cache_dir("workflows", "flow", "d1")
     assert first._cache_dir("hooks", "hook", "d1") == second._cache_dir("hooks", "hook", "d1")
 
 

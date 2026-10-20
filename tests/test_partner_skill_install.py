@@ -210,7 +210,7 @@ async def test_resource_change_publishes_session_skill_files(tmp_path: Path, mon
     path = root / "resource-audit" / "SKILL.md"
     path.parent.mkdir()
     path.write_text("resource skill published")
-    await engine.resources._on_change(sid, "workflows", "audit", "installed-new")
+    await engine.resources._on_change(sid, "hooks", "audit", "installed-new")
     with tarfile.open(fileobj=io.BytesIO(rpc.push_session_skills.await_args.args[2])) as archive:
         assert archive.extractfile("resource-audit/SKILL.md").read() == b"resource skill published"
 

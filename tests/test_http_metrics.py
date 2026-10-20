@@ -193,7 +193,7 @@ async def test_endpoint_metric_stays_within_the_gateway_scrape_cap():
     forwarding = {
         (path, method)
         for path, method in route_methods
-        if path.startswith(("/app-proxy", "/api-registry", "/api/registry", "/api/workflows"))
+        if path.startswith(("/app-proxy", "/api-registry", "/api/registry"))
     }
     statuses_per_endpoint = 6
     platform_combinations = (len(route_methods) - len(forwarding)) * statuses_per_endpoint
