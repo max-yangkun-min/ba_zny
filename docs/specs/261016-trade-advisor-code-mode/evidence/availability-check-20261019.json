@@ -1,0 +1,105 @@
+{
+  "at": "2026-10-19T08:09:12.491Z",
+  "origin": "http://192.168.130.216:21031",
+  "scope": "read-only anonymous HTTP and real Chromium desktop/mobile; no production login or state changes",
+  "http": [
+    {
+      "path": "/api/health",
+      "status": 200,
+      "ms": 49,
+      "body": {
+        "ok": true
+      }
+    },
+    {
+      "path": "/deployment.json",
+      "status": 200,
+      "ms": 16,
+      "body": {
+        "source": "caac41c72dbf4ba448b31ab0af4e26d227820005",
+        "builtOn": "dev16",
+        "deployedAt": "2026-10-19T07:01:05.535768+00:00"
+      }
+    },
+    {
+      "path": "/api/app/bootstrap-status",
+      "status": 200,
+      "ms": 9,
+      "body": {
+        "required": false
+      }
+    },
+    {
+      "path": "/api/workspace/strategies",
+      "status": 401,
+      "ms": 15,
+      "body": {
+        "error": "请先登录，或账号已禁用"
+      }
+    },
+    {
+      "path": "/api/workspace/research",
+      "status": 401,
+      "ms": 15,
+      "body": {
+        "error": "请先登录，或账号已禁用"
+      }
+    },
+    {
+      "path": "/api/market/capabilities",
+      "status": 401,
+      "ms": 14,
+      "body": {
+        "error": "请先登录，或账号已禁用"
+      }
+    },
+    {
+      "path": "/assets/index-PnAmaS2k.js",
+      "status": 200,
+      "bytes": 250346
+    },
+    {
+      "path": "/assets/jsx-runtime-D3jfb0Ew.js",
+      "status": 200,
+      "bytes": 8901
+    },
+    {
+      "path": "/assets/index-BTTT-xYi.css",
+      "status": 200,
+      "bytes": 82620
+    }
+  ],
+  "browser": {
+    "checkedAt": "2026-10-19T08:08:04.270Z",
+    "origin": "http://192.168.130.216:21031",
+    "scope": "anonymous real browser; no login or model calls",
+    "cases": [
+      {
+        "name": "desktop",
+        "status": 200,
+        "title": "一路长红",
+        "loginVisible": true,
+        "inputCount": 2,
+        "horizontalOverflow": false,
+        "pageErrors": [],
+        "failedRequests": [],
+        "body": "一路长红\n\n登录策略工作台\n\n用户名\n密码\n登录\n\n不开放注册，请联系管理员创建账号或重置密码。",
+        "protectedDeepLinkShowsLogin": true,
+        "refreshShowsLogin": true
+      },
+      {
+        "name": "mobile",
+        "status": 200,
+        "title": "一路长红",
+        "loginVisible": true,
+        "inputCount": 2,
+        "horizontalOverflow": false,
+        "pageErrors": [],
+        "failedRequests": [],
+        "body": "一路长红\n\n登录策略工作台\n\n用户名\n密码\n登录\n\n不开放注册，请联系管理员创建账号或重置密码。",
+        "protectedDeepLinkShowsLogin": true,
+        "refreshShowsLogin": true
+      }
+    ]
+  }
+}

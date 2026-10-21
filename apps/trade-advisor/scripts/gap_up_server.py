@@ -120,6 +120,24 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(body, dict):
                 self._json({"error": "body 必须为 JSON 对象"}, 400)
                 return
+            if path == "/api/market/query":
+                from market_data import query
+
+                try:
+                    self._json(query(body))
+                except ValueError as e:
+                    from historical_data import (
+                        SecurityDirectoryPending,
+                        SecurityDirectoryUnavailable,
+                    )
+
+                    details = {"error": str(e)}
+                    if isinstance(
+                        e, (SecurityDirectoryPending, SecurityDirectoryUnavailable)
+                    ):
+                        details["code"] = e.code
+                    self._json(details, 422)
+                return
             if path == "/api/gap-up/v2/history/query":
                 if self.user["role"] != "admin":
                     self._json({"error": "仅管理员可预取历史资料"}, 403)
@@ -290,9 +308,7 @@ class Handler(BaseHTTPRequestHandler):
                         self._analysis_quota,
                         self._quota_run,
                     )
-                    self._quota_run = (
-                        None
-                    )
+                    self._quota_run = None
                     self._json({"job_id": job_id, "status": "running"}, 202)
                     return
                 out = cached(

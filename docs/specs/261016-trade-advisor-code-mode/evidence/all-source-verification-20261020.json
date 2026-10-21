@@ -1,0 +1,879 @@
+{
+  "createdAt": "2026-10-20T03:15:41.396Z",
+  "finishedAt": "2026-10-20T03:16:05.943Z",
+  "mode": "isolated-real-http-real-providers",
+  "checks": [
+    {
+      "key": "securities",
+      "source": "baostock",
+      "status": "available",
+      "connection": "response",
+      "fields": {
+        "rate": 100,
+        "rows": 1,
+        "valid": 3,
+        "total": 3,
+        "missing": []
+      },
+      "business": "available",
+      "historical": {
+        "status": "unverified",
+        "declaredVerified": false,
+        "reason": "本次仅核验所选样本，未独立核对完整历史区间、当时成员及资料首次可得时间。"
+      },
+      "checked_at": "2026-10-20T03:15:45.889Z",
+      "datasetId": "cb3698b2-428e-4460-b0fe-df45820ca567",
+      "cache": "miss",
+      "providerRequests": 1,
+      "latency_ms": 3188,
+      "returned": 1,
+      "marketTime": null,
+      "fetchedAt": "2026-10-20T03:15:45.876012+00:00",
+      "request": {
+        "capability": "securities",
+        "source": "baostock",
+        "params": {
+          "search": "600000",
+          "limit": 2
+        }
+      },
+      "reason": ""
+    },
+    {
+      "key": "quotes",
+      "source": "tdx",
+      "status": "available",
+      "connection": "response",
+      "fields": {
+        "rate": 100,
+        "rows": 1,
+        "valid": 8,
+        "total": 8,
+        "missing": []
+      },
+      "business": "available",
+      "historical": {
+        "status": "unverified",
+        "declaredVerified": false,
+        "reason": "本次仅核验所选样本，未独立核对完整历史区间、当时成员及资料首次可得时间。"
+      },
+      "checked_at": "2026-10-20T03:15:46.289Z",
+      "datasetId": "374b46ab-58d1-4fee-8a38-e7418f4bad82",
+      "cache": "miss",
+      "providerRequests": 1,
+      "latency_ms": 340,
+      "returned": 1,
+      "marketTime": "2026-10-20T11:15:43+08:00",
+      "fetchedAt": "2026-10-20T03:15:46.278438+00:00",
+      "request": {
+        "capability": "quotes",
+        "source": "tdx",
+        "params": {
+          "codes": [
+            "600000.SH"
+          ]
+        }
+      },
+      "reason": ""
+    },
+    {
+      "key": "daily",
+      "source": "tdx",
+      "status": "available",
+      "connection": "response",
+      "fields": {
+        "rate": 100,
+        "rows": 6,
+        "valid": 48,
+        "total": 48,
+        "missing": []
+      },
+      "business": "available",
+      "historical": {
+        "status": "unverified",
+        "declaredVerified": false,
+        "reason": "本次仅核验所选样本，未独立核对完整历史区间、当时成员及资料首次可得时间。"
+      },
+      "checked_at": "2026-10-20T03:15:46.398Z",
+      "datasetId": "5ba30a1c-3a08-495a-8bac-4fc28ac54b6e",
+      "cache": "miss",
+      "providerRequests": 1,
+      "latency_ms": 63,
+      "returned": 6,
+      "marketTime": "2025-08-08",
+      "fetchedAt": "2026-10-20T03:15:46.392950+00:00",
+      "request": {
+        "capability": "daily",
+        "source": "tdx",
+        "params": {
+          "start": "2025-08-01",
+          "end": "2025-08-08",
+          "codes": [
+            "600000.SH"
+          ],
+          "days": 300
+        }
+      },
+      "reason": ""
+    },
+    {
+      "key": "daily",
+      "source": "baostock",
+      "status": "available",
+      "connection": "response",
+      "fields": {
+        "rate": 100,
+        "rows": 6,
+        "valid": 48,
+        "total": 48,
+        "missing": []
+      },
+      "business": "available",
+      "historical": {
+        "status": "unverified",
+        "declaredVerified": false,
+        "reason": "本次仅核验所选样本，未独立核对完整历史区间、当时成员及资料首次可得时间。"
+      },
+      "checked_at": "2026-10-20T03:15:48.151Z",
+      "datasetId": "b85c4838-66f0-4ecb-8340-87de5013b881",
+      "cache": "miss",
+      "providerRequests": 1,
+      "latency_ms": 1707,
+      "returned": 6,
+      "marketTime": "2025-08-08",
+      "fetchedAt": "2026-10-20T03:15:48.139542+00:00",
+      "request": {
+        "capability": "daily",
+        "source": "baostock",
+        "params": {
+          "start": "2025-08-01",
+          "end": "2025-08-08",
+          "codes": [
+            "600000.SH"
+          ]
+        }
+      },
+      "reason": ""
+    },
+    {
+      "key": "daily",
+      "source": "tencent",
+      "status": "partial",
+      "connection": "response",
+      "fields": {
+        "rate": 75,
+        "rows": 6,
+        "valid": 36,
+        "total": 48,
+        "missing": [
+          {
+            "field": "volume",
+            "count": 6
+          },
+          {
+            "field": "amount",
+            "count": 6
+          }
+        ]
+      },
+      "business": "limited",
+      "historical": {
+        "status": "unverified",
+        "declaredVerified": false,
+        "reason": "本次仅核验所选样本，未独立核对完整历史区间、当时成员及资料首次可得时间。"
+      },
+      "checked_at": "2026-10-20T03:15:53.275Z",
+      "datasetId": "e847b160-c994-4187-8370-e41e832edd81",
+      "cache": "miss",
+      "providerRequests": 1,
+      "latency_ms": 5085,
+      "returned": 6,
+      "marketTime": "2025-08-08",
+      "fetchedAt": "2026-10-20T03:15:53.263984+00:00",
+      "request": {
+        "capability": "daily",
+        "source": "tencent",
+        "params": {
+          "start": "2025-08-01",
+          "end": "2025-08-08",
+          "codes": [
+            "600000.SH"
+          ]
+        }
+      },
+      "reason": "腾讯资料用于价格交叉校验，量额字段及其单位尚未核验"
+    },
+    {
+      "key": "minute",
+      "source": "tdx",
+      "status": "available",
+      "connection": "response",
+      "fields": {
+        "rate": 100,
+        "rows": 240,
+        "valid": 1920,
+        "total": 1920,
+        "missing": []
+      },
+      "business": "available",
+      "historical": {
+        "status": "unverified",
+        "declaredVerified": false,
+        "reason": "本次仅核验所选样本，未独立核对完整历史区间、当时成员及资料首次可得时间。"
+      },
+      "checked_at": "2026-10-20T03:15:53.437Z",
+      "datasetId": "9a622bb1-f14f-4387-9462-e86b1db87e9b",
+      "cache": "miss",
+      "providerRequests": 1,
+      "latency_ms": 119,
+      "returned": 240,
+      "marketTime": "2026-10-19T15:00:00+08:00",
+      "fetchedAt": "2026-10-20T03:15:53.422501+00:00",
+      "request": {
+        "capability": "minute",
+        "source": "tdx",
+        "params": {
+          "date": "2026-10-19",
+          "code": "600000.SH"
+        }
+      },
+      "reason": ""
+    },
+    {
+      "key": "calendar",
+      "source": "tdx",
+      "status": "available",
+      "connection": "response",
+      "fields": {
+        "rate": 100,
+        "rows": 6,
+        "valid": 6,
+        "total": 6,
+        "missing": []
+      },
+      "business": "available",
+      "historical": {
+        "status": "unverified",
+        "declaredVerified": false,
+        "reason": "本次仅核验所选样本，未独立核对完整历史区间、当时成员及资料首次可得时间。"
+      },
+      "checked_at": "2026-10-20T03:15:53.557Z",
+      "datasetId": "58446dc0-f523-40c5-8ffa-aeb7abbd89b2",
+      "cache": "miss",
+      "providerRequests": 1,
+      "latency_ms": 76,
+      "returned": 6,
+      "marketTime": "2026-10-19",
+      "fetchedAt": "2026-10-20T03:15:53.545066+00:00",
+      "request": {
+        "capability": "calendar",
+        "source": "tdx",
+        "params": {
+          "start": "2026-10-12",
+          "end": "2026-10-19"
+        }
+      },
+      "reason": ""
+    },
+    {
+      "key": "calendar",
+      "source": "baostock",
+      "status": "available",
+      "connection": "response",
+      "fields": {
+        "rate": 100,
+        "rows": 6,
+        "valid": 6,
+        "total": 6,
+        "missing": []
+      },
+      "business": "available",
+      "historical": {
+        "status": "unverified",
+        "declaredVerified": false,
+        "reason": "本次仅核验所选样本，未独立核对完整历史区间、当时成员及资料首次可得时间。"
+      },
+      "checked_at": "2026-10-20T03:15:56.423Z",
+      "datasetId": "7dc86601-be0f-4098-a4c2-4ec94e57ddba",
+      "cache": "miss",
+      "providerRequests": 1,
+      "latency_ms": 2830,
+      "returned": 6,
+      "marketTime": "2026-10-19",
+      "fetchedAt": "2026-10-20T03:15:56.411527+00:00",
+      "request": {
+        "capability": "calendar",
+        "source": "baostock",
+        "params": {
+          "start": "2026-10-12",
+          "end": "2026-10-19"
+        }
+      },
+      "reason": ""
+    },
+    {
+      "key": "industries",
+      "source": "tdx",
+      "status": "available",
+      "connection": "response",
+      "fields": {
+        "rate": 100,
+        "rows": 128,
+        "valid": 384,
+        "total": 384,
+        "missing": []
+      },
+      "business": "available",
+      "historical": {
+        "status": "unverified",
+        "declaredVerified": false,
+        "reason": "本次仅核验所选样本，未独立核对完整历史区间、当时成员及资料首次可得时间。"
+      },
+      "checked_at": "2026-10-20T03:15:56.565Z",
+      "datasetId": "fa297c2f-1915-40b2-906e-2c14217cb339",
+      "cache": "miss",
+      "providerRequests": 1,
+      "latency_ms": 102,
+      "returned": 128,
+      "marketTime": null,
+      "fetchedAt": "2026-10-20T03:15:56.558581+00:00",
+      "request": {
+        "capability": "industries",
+        "source": "tdx",
+        "params": {}
+      },
+      "reason": ""
+    },
+    {
+      "key": "industries",
+      "source": "sw",
+      "status": "partial",
+      "connection": "response",
+      "fields": {
+        "rate": 100,
+        "rows": 497,
+        "valid": 1491,
+        "total": 1491,
+        "missing": []
+      },
+      "business": "limited",
+      "historical": {
+        "status": "unverified",
+        "declaredVerified": false,
+        "reason": "本次仅核验所选样本，未独立核对完整历史区间、当时成员及资料首次可得时间。"
+      },
+      "checked_at": "2026-10-20T03:15:58.913Z",
+      "datasetId": "81b88170-a0b4-4c7c-abf7-80bf1c3c5ea9",
+      "cache": "miss",
+      "providerRequests": 1,
+      "latency_ms": 2304,
+      "returned": 497,
+      "marketTime": null,
+      "fetchedAt": "2026-10-20T03:15:58.769861+00:00",
+      "request": {
+        "capability": "industries",
+        "source": "sw",
+        "params": {}
+      },
+      "reason": "当前申万目录转载；分类版本和历史可得时点未独立核验"
+    },
+    {
+      "key": "members",
+      "source": "tdx",
+      "status": "available",
+      "connection": "response",
+      "fields": {
+        "rate": 100,
+        "rows": 66,
+        "valid": 330,
+        "total": 330,
+        "missing": []
+      },
+      "business": "available",
+      "historical": {
+        "status": "unverified",
+        "declaredVerified": false,
+        "reason": "本次仅核验所选样本，未独立核对完整历史区间、当时成员及资料首次可得时间。"
+      },
+      "checked_at": "2026-10-20T03:15:59.117Z",
+      "datasetId": "43fb26ba-6c7e-4bac-a80e-b6b864107051",
+      "cache": "miss",
+      "providerRequests": 1,
+      "latency_ms": 144,
+      "returned": 66,
+      "marketTime": null,
+      "fetchedAt": "2026-10-20T03:15:59.109755+00:00",
+      "request": {
+        "capability": "members",
+        "source": "tdx",
+        "params": {
+          "names": [
+            "IT设备"
+          ]
+        }
+      },
+      "reason": ""
+    },
+    {
+      "key": "members",
+      "source": "sw",
+      "status": "partial",
+      "connection": "response",
+      "fields": {
+        "rate": 100,
+        "rows": 8,
+        "valid": 40,
+        "total": 40,
+        "missing": []
+      },
+      "business": "limited",
+      "historical": {
+        "status": "unverified",
+        "declaredVerified": false,
+        "reason": "本次仅核验所选样本，未独立核对完整历史区间、当时成员及资料首次可得时间。"
+      },
+      "checked_at": "2026-10-20T03:16:01.785Z",
+      "datasetId": "45586151-4d3c-4d9e-8184-74c8ae44b4eb",
+      "cache": "miss",
+      "providerRequests": 1,
+      "latency_ms": 2616,
+      "returned": 8,
+      "marketTime": null,
+      "fetchedAt": "2026-10-20T03:16:01.756114+00:00",
+      "request": {
+        "capability": "members",
+        "source": "sw",
+        "params": {
+          "names": [
+            "850111.SI"
+          ]
+        }
+      },
+      "reason": "当前成分转载，不含历史生效/退出与首次可得证明"
+    },
+    {
+      "key": "announcements",
+      "source": "cninfo",
+      "status": "available",
+      "connection": "response",
+      "fields": {
+        "rate": 100,
+        "rows": 8,
+        "valid": 40,
+        "total": 40,
+        "missing": []
+      },
+      "business": "available",
+      "historical": {
+        "status": "unverified",
+        "declaredVerified": false,
+        "reason": "本次仅核验所选样本，未独立核对完整历史区间、当时成员及资料首次可得时间。"
+      },
+      "checked_at": "2026-10-20T03:16:02.367Z",
+      "datasetId": "94809b0b-5433-42f6-8977-bbce74250af1",
+      "cache": "miss",
+      "providerRequests": 1,
+      "latency_ms": 536,
+      "returned": 8,
+      "marketTime": "2025-08-28",
+      "fetchedAt": "2026-10-20T03:16:02.336479+00:00",
+      "request": {
+        "capability": "announcements",
+        "source": "cninfo",
+        "params": {
+          "start": "2025-08-01",
+          "end": "2025-08-31",
+          "code": "600000.SH"
+        }
+      },
+      "reason": ""
+    },
+    {
+      "key": "announcements",
+      "source": "tdx",
+      "status": "unavailable",
+      "connection": "not_connected",
+      "fields": {
+        "rate": null,
+        "rows": 0,
+        "valid": 0,
+        "total": 0,
+        "missing": []
+      },
+      "business": "not_connected",
+      "historical": {
+        "status": "unverified",
+        "declaredVerified": false,
+        "reason": "本次仅核验所选样本，未独立核对完整历史区间、当时成员及资料首次可得时间。"
+      },
+      "checked_at": "2026-10-20T03:16:02.415Z",
+      "datasetId": "21d93faa-7279-4807-b35a-23696a045332",
+      "cache": "miss",
+      "providerRequests": 0,
+      "latency_ms": 4,
+      "returned": 0,
+      "marketTime": null,
+      "fetchedAt": null,
+      "request": {
+        "capability": "announcements",
+        "source": "tdx",
+        "params": {
+          "start": "2025-08-01",
+          "end": "2025-08-31",
+          "code": "600000.SH"
+        }
+      },
+      "reason": "所选来源尚未接通"
+    },
+    {
+      "key": "news",
+      "source": "sse",
+      "status": "partial",
+      "connection": "response",
+      "fields": {
+        "rate": 100,
+        "rows": 15,
+        "valid": 60,
+        "total": 60,
+        "missing": []
+      },
+      "business": "limited",
+      "historical": {
+        "status": "unverified",
+        "declaredVerified": false,
+        "reason": "本次仅核验所选样本，未独立核对完整历史区间、当时成员及资料首次可得时间。"
+      },
+      "checked_at": "2026-10-20T03:16:03.084Z",
+      "datasetId": "7aba8d0b-7c47-4925-96ca-9b377128665f",
+      "cache": "miss",
+      "providerRequests": 1,
+      "latency_ms": 628,
+      "returned": 15,
+      "marketTime": "2026-10-19",
+      "fetchedAt": "2026-10-20T03:16:03.062466+00:00",
+      "request": {
+        "capability": "news",
+        "source": "sse",
+        "params": {
+          "start": "2026-01-01",
+          "end": "2026-10-19"
+        }
+      },
+      "reason": "仅上交所热点动态当前列表；未遍历历史分页、全文或核验首次公开时间；有证券筛选时仅匹配标题代码"
+    },
+    {
+      "key": "news",
+      "source": "tdx",
+      "status": "unavailable",
+      "connection": "not_connected",
+      "fields": {
+        "rate": null,
+        "rows": 0,
+        "valid": 0,
+        "total": 0,
+        "missing": []
+      },
+      "business": "not_connected",
+      "historical": {
+        "status": "unverified",
+        "declaredVerified": false,
+        "reason": "本次仅核验所选样本，未独立核对完整历史区间、当时成员及资料首次可得时间。"
+      },
+      "checked_at": "2026-10-20T03:16:03.146Z",
+      "datasetId": "c14ace28-2594-4cd0-b5b2-9de0842787ce",
+      "cache": "miss",
+      "providerRequests": 0,
+      "latency_ms": 3,
+      "returned": 0,
+      "marketTime": null,
+      "fetchedAt": null,
+      "request": {
+        "capability": "news",
+        "source": "tdx",
+        "params": {
+          "start": "2025-08-01",
+          "end": "2025-08-31",
+          "code": "600000.SH"
+        }
+      },
+      "reason": "所选来源尚未接通"
+    },
+    {
+      "key": "financials",
+      "source": "cninfo",
+      "status": "partial",
+      "connection": "response",
+      "fields": {
+        "rate": 100,
+        "rows": 2,
+        "valid": 12,
+        "total": 12,
+        "missing": []
+      },
+      "business": "limited",
+      "historical": {
+        "status": "unverified",
+        "declaredVerified": false,
+        "reason": "本次仅核验所选样本，未独立核对完整历史区间、当时成员及资料首次可得时间。"
+      },
+      "checked_at": "2026-10-20T03:16:03.629Z",
+      "datasetId": "17a300ae-d34e-4237-8995-60af22050fba",
+      "cache": "miss",
+      "providerRequests": 1,
+      "latency_ms": 447,
+      "returned": 2,
+      "marketTime": "2025-08-28",
+      "fetchedAt": "2026-10-20T03:16:03.615348+00:00",
+      "request": {
+        "capability": "financials",
+        "source": "cninfo",
+        "params": {
+          "start": "2025-08-01",
+          "end": "2025-08-31",
+          "code": "600000.SH"
+        }
+      },
+      "reason": "本能力提供定期报告原文索引，未解析财务指标、全部更正关系或核验首次公开时点；巨潮当前返回报告索引，不代表已取得完整财务数值。"
+    },
+    {
+      "key": "financials",
+      "source": "baostock",
+      "status": "partial",
+      "connection": "response",
+      "fields": {
+        "rate": 100,
+        "rows": 1,
+        "valid": 4,
+        "total": 4,
+        "missing": []
+      },
+      "business": "limited",
+      "historical": {
+        "status": "unverified",
+        "declaredVerified": false,
+        "reason": "本次仅核验所选样本，未独立核对完整历史区间、当时成员及资料首次可得时间。"
+      },
+      "checked_at": "2026-10-20T03:16:04.526Z",
+      "datasetId": "fc99853c-7466-413d-9476-8e14977c56dd",
+      "cache": "miss",
+      "providerRequests": 1,
+      "latency_ms": 857,
+      "returned": 1,
+      "marketTime": "2025-08-28",
+      "fetchedAt": "2026-10-20T03:16:04.514396+00:00",
+      "request": {
+        "capability": "financials",
+        "source": "baostock",
+        "params": {
+          "start": "2025-08-01",
+          "end": "2025-08-31",
+          "code": "600000.SH"
+        }
+      },
+      "reason": "季度盈利指标为当前供应商版本；未证明更正前原值及首次公开时间，不用于严格历史准入；金额/比率以 raw 字段定义为准"
+    },
+    {
+      "key": "corporate_actions",
+      "source": "cninfo",
+      "status": "unavailable",
+      "connection": "response",
+      "fields": {
+        "rate": null,
+        "rows": 0,
+        "valid": 0,
+        "total": 0,
+        "missing": []
+      },
+      "business": "insufficient",
+      "historical": {
+        "status": "unverified",
+        "declaredVerified": false,
+        "reason": "本次仅核验所选样本，未独立核对完整历史区间、当时成员及资料首次可得时间。"
+      },
+      "checked_at": "2026-10-20T03:16:05.799Z",
+      "datasetId": "6f1a75ab-1b26-4a8c-b145-4c3a4edd32c1",
+      "cache": "miss",
+      "providerRequests": 1,
+      "latency_ms": 1230,
+      "returned": 0,
+      "marketTime": null,
+      "fetchedAt": "2026-10-20T03:16:05.787601+00:00",
+      "request": {
+        "capability": "corporate_actions",
+        "source": "cninfo",
+        "params": {
+          "start": "2025-08-01",
+          "end": "2025-08-08",
+          "code": "600000.SH"
+        }
+      },
+      "reason": "巨潮分红补充资料；尚未核验全部配股、拆股及资料完整性；公司行动需另核对类型、数值含义和付款/股份到账日期；字段存在不等于权益记账已准入。"
+    },
+    {
+      "key": "corporate_actions",
+      "source": "tdx",
+      "status": "unavailable",
+      "connection": "response",
+      "fields": {
+        "rate": null,
+        "rows": 0,
+        "valid": 0,
+        "total": 0,
+        "missing": []
+      },
+      "business": "insufficient",
+      "historical": {
+        "status": "unverified",
+        "declaredVerified": false,
+        "reason": "本次仅核验所选样本，未独立核对完整历史区间、当时成员及资料首次可得时间。"
+      },
+      "checked_at": "2026-10-20T03:16:05.901Z",
+      "datasetId": "4d1b024d-80f0-4547-99f8-58df8f361aa8",
+      "cache": "miss",
+      "providerRequests": 1,
+      "latency_ms": 67,
+      "returned": 0,
+      "marketTime": null,
+      "fetchedAt": "2026-10-20T03:16:05.889118+00:00",
+      "request": {
+        "capability": "corporate_actions",
+        "source": "tdx",
+        "params": {
+          "start": "2025-08-01",
+          "end": "2025-08-08",
+          "code": "600000.SH"
+        }
+      },
+      "reason": "来源原始除权记录；四项原始数值语义、公告/支付/到账时间及完整覆盖未核验，不能据此准入权益记账；公司行动需另核对类型、数值含义和付款/股份到账日期；字段存在不等于权益记账已准入。"
+    }
+  ],
+  "priceCrossCheck": [
+    {
+      "baseline": "baostock",
+      "compared": "tdx",
+      "matchedDates": 6,
+      "ohlcValues": 24,
+      "maxAbsoluteDifference": 0,
+      "allWithinOneCent": true
+    },
+    {
+      "baseline": "baostock",
+      "compared": "tencent",
+      "matchedDates": 6,
+      "ohlcValues": 24,
+      "maxAbsoluteDifference": 0,
+      "allWithinOneCent": true
+    }
+  ],
+  "isolation": [
+    {
+      "capability": "securities",
+      "source": "baostock",
+      "foreignDatasetStatus": 404
+    },
+    {
+      "capability": "quotes",
+      "source": "tdx",
+      "foreignDatasetStatus": 404
+    },
+    {
+      "capability": "daily",
+      "source": "tdx",
+      "foreignDatasetStatus": 404
+    },
+    {
+      "capability": "daily",
+      "source": "baostock",
+      "foreignDatasetStatus": 404
+    },
+    {
+      "capability": "daily",
+      "source": "tencent",
+      "foreignDatasetStatus": 404
+    },
+    {
+      "capability": "minute",
+      "source": "tdx",
+      "foreignDatasetStatus": 404
+    },
+    {
+      "capability": "calendar",
+      "source": "tdx",
+      "foreignDatasetStatus": 404
+    },
+    {
+      "capability": "calendar",
+      "source": "baostock",
+      "foreignDatasetStatus": 404
+    },
+    {
+      "capability": "industries",
+      "source": "tdx",
+      "foreignDatasetStatus": 404
+    },
+    {
+      "capability": "industries",
+      "source": "sw",
+      "foreignDatasetStatus": 404
+    },
+    {
+      "capability": "members",
+      "source": "tdx",
+      "foreignDatasetStatus": 404
+    },
+    {
+      "capability": "members",
+      "source": "sw",
+      "foreignDatasetStatus": 404
+    },
+    {
+      "capability": "announcements",
+      "source": "cninfo",
+      "foreignDatasetStatus": 404
+    },
+    {
+      "capability": "announcements",
+      "source": "tdx",
+      "foreignDatasetStatus": 404
+    },
+    {
+      "capability": "news",
+      "source": "sse",
+      "foreignDatasetStatus": 404
+    },
+    {
+      "capability": "news",
+      "source": "tdx",
+      "foreignDatasetStatus": 404
+    },
+    {
+      "capability": "financials",
+      "source": "cninfo",
+      "foreignDatasetStatus": 404
+    },
+    {
+      "capability": "financials",
+      "source": "baostock",
+      "foreignDatasetStatus": 404
+    },
+    {
+      "capability": "corporate_actions",
+      "source": "cninfo",
+      "foreignDatasetStatus": 404
+    },
+    {
+      "capability": "corporate_actions",
+      "source": "tdx",
+      "foreignDatasetStatus": 404
+    }
+  ],
+  "cacheVerified": true,
+  "sdkInvocationsAcknowledged": 19,
+  "quota": {
+    "pending": 0,
+    "used": 0
+  },
+  "modelCalls": 0,
+  "productionUsersChanged": false,
+  "productionJobsCreated": false
+}

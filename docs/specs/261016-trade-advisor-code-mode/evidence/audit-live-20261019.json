@@ -1,0 +1,55 @@
+{
+  "checked_at": "2026-10-19T07:37:16.808657+00:00",
+  "deployment": {
+    "source": "caac41c72dbf4ba448b31ab0af4e26d227820005",
+    "builtOn": "dev16",
+    "deployedAt": "2026-10-19T07:01:05.535768+00:00"
+  },
+  "users": 1,
+  "ba_binding_count": 1,
+  "published_versions": 0,
+  "strategy_sources": {
+    "private": 1
+  },
+  "run_states": {
+    "creation:failed": 1
+  },
+  "counts": {
+    "research_runs": 1,
+    "research_messages": 0,
+    "research_artifacts": 0,
+    "research_backtest_preflights": 0,
+    "research_backtests": 0,
+    "research_observations": 0,
+    "research_observation_ticks": 0,
+    "research_notifications": 0
+  },
+  "ba_origins": [
+    "http://192.168.130.216:8020"
+  ],
+  "mcp_source_id_lengths": [
+    38
+  ],
+  "run_failures": [
+    {
+      "kind": "creation",
+      "status": "failed",
+      "error": "会话创建失败：会话创建失败；临时 Solution 已清理：String should match pattern '^[a-zA-Z][a-zA-Z0-9_-]{0,31}$'"
+    }
+  ],
+  "verification": {
+    "node_tests": {
+      "pass": 73,
+      "fail": 0,
+      "skipped": 0,
+      "where": "Windows local source"
+    },
+    "typecheck": "passed Windows local source",
+    "python_tests": {
+      "pass": 76,
+      "fail": 0,
+      "where": "dev16 deployed source"
+    },
+    "scope": "read-only live database and public deployment metadata; no model, market, login, account or application-state writes"
+  }
+}

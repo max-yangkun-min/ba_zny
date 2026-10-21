@@ -8,6 +8,23 @@ from pathlib import Path
 import sys
 from tdx_provider import code_of, number, parse_funds, source_time
 
+SDK_INVOCATIONS = {}
+
+
+class CountedSDK:
+    def __init__(self, sdk):
+        self.sdk = sdk
+
+    def __getattr__(self, name):
+        value = getattr(self.sdk, name)
+        if not callable(value):
+            return value
+
+        def call(*args, **kwargs):
+            SDK_INVOCATIONS[name] = SDK_INVOCATIONS.get(name, 0) + 1
+            return value(*args, **kwargs)
+        return call
+
 
 def execute(req):
     spec = importlib.util.find_spec("tdxaidata")
@@ -29,6 +46,7 @@ def execute(req):
     if req["key"] == "configure":
         return {"configured": True}
     from tdxaidata import tqs
+    tqs = CountedSDK(tqs)
 
     key, p = req["key"], req["params"]
     from tdx_market import CAPABILITIES, execute as market_execute
@@ -236,9 +254,11 @@ if __name__ == "__main__":
     os.close(null)
     with os.fdopen(saved, "w", encoding="utf-8") as out:
         for req in requests:
+            SDK_INVOCATIONS.clear()
             try:
-                encoded = json.dumps({"data": execute(req)}, ensure_ascii=False, allow_nan=False)
+                data = execute(req)
+                encoded = json.dumps({"data": data, "sdk_invocations": SDK_INVOCATIONS}, ensure_ascii=False, allow_nan=False)
             except Exception:
-                encoded = json.dumps({"error": "通达信连接失败或数据不足"}, ensure_ascii=False)
+                encoded = json.dumps({"error": "通达信连接失败或数据不足", "sdk_invocations": SDK_INVOCATIONS}, ensure_ascii=False)
             out.write(encoded + "\n")
             out.flush()

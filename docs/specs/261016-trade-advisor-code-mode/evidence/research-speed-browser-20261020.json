@@ -1,0 +1,11 @@
+{
+  "scope": "actual isolated app, controlled BA boundary with 2000 projections; no real model/market or production credentials",
+  "passed": true,
+  "checks": [
+    "question visible after burst",
+    "answer continues same run",
+    "final conclusion visible",
+    "reload preserves conclusion and answer"
+  ],
+  "pageErrors": []
+}

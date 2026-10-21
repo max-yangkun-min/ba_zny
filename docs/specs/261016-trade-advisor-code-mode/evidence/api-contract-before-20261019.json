@@ -1,0 +1,948 @@
+{
+  "createdAt": "2026-10-19T09:49:08.648Z",
+  "mode": "isolated-real-application-controlled-upstreams",
+  "productionChanged": false,
+  "modelCalls": 0,
+  "routeCount": 110,
+  "results": [
+    {
+      "method": "GET",
+      "path": "/api/settings",
+      "anonymous": 401,
+      "authenticated": 200,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "anonymous": 401,
+      "authenticated": 200,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/settings/password",
+      "anonymous": 401,
+      "authenticated": 400,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings/system",
+      "anonymous": 401,
+      "authenticated": 200,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/strategies",
+      "anonymous": 401,
+      "authenticated": 200,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/strategies/drafts",
+      "anonymous": 401,
+      "authenticated": 200,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/strategies/drafts",
+      "anonymous": 401,
+      "authenticated": 400,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/strategies/drafts/:id",
+      "anonymous": 401,
+      "authenticated": 404,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/strategies/drafts/:id",
+      "anonymous": 401,
+      "authenticated": 404,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/strategies/drafts/:id/publish",
+      "anonymous": 401,
+      "authenticated": 404,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/strategies/versions/:id",
+      "anonymous": 401,
+      "authenticated": 404,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/strategies/versions/:id/copy",
+      "anonymous": 401,
+      "authenticated": 404,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/strategies/validate",
+      "anonymous": 401,
+      "authenticated": 500,
+      "authGuard": "passed",
+      "serverError": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/strategies/generate",
+      "anonymous": 401,
+      "authenticated": 400,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/subscriptions",
+      "anonymous": 401,
+      "authenticated": 200,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/subscriptions",
+      "anonymous": 401,
+      "authenticated": 500,
+      "authGuard": "passed",
+      "serverError": true
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/subscriptions/:id",
+      "anonymous": 401,
+      "authenticated": 404,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/integrations/ba",
+      "anonymous": 401,
+      "authenticated": 200,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/integrations/ba/models",
+      "anonymous": 401,
+      "authenticated": 409,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/integrations/ba/start",
+      "anonymous": 401,
+      "authenticated": 200,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/integrations/ba/complete",
+      "anonymous": 401,
+      "authenticated": 400,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/integrations/tdx/probes",
+      "anonymous": 401,
+      "authenticated": 200,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/integrations/tdx/probes",
+      "anonymous": 401,
+      "authenticated": 400,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/creation-chats",
+      "anonymous": 401,
+      "authenticated": 200,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/creation-chats",
+      "anonymous": 401,
+      "authenticated": 200,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/creation-chats/:id",
+      "anonymous": 401,
+      "authenticated": 404,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/creation-chats/:id/messages",
+      "anonymous": 401,
+      "authenticated": 404,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/runs",
+      "anonymous": 401,
+      "authenticated": 200,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/runs",
+      "anonymous": 401,
+      "authenticated": 500,
+      "authGuard": "passed",
+      "serverError": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/runs/:id",
+      "anonymous": 401,
+      "authenticated": 404,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/runs/:id/events",
+      "anonymous": 401,
+      "authenticated": 404,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/runs/:id/questions",
+      "anonymous": 401,
+      "authenticated": 404,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/runs/:id/answer",
+      "anonymous": 401,
+      "authenticated": 404,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/runs/:id/cancel",
+      "anonymous": 401,
+      "authenticated": 404,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/runs/:id/retry",
+      "anonymous": 401,
+      "authenticated": 404,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/reviews",
+      "anonymous": 401,
+      "authenticated": 200,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/reviews",
+      "anonymous": 401,
+      "authenticated": 500,
+      "authGuard": "passed",
+      "serverError": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/reviews/analyses",
+      "anonymous": 401,
+      "authenticated": 200,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/reviews/analyze",
+      "anonymous": 401,
+      "authenticated": 500,
+      "authGuard": "passed",
+      "serverError": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/records/:name",
+      "anonymous": 401,
+      "authenticated": 200,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/records/:name",
+      "anonymous": 401,
+      "authenticated": 400,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/records/:name/:id",
+      "anonymous": 401,
+      "authenticated": 404,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/records/:name/:id",
+      "anonymous": 401,
+      "authenticated": 404,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/backtests",
+      "anonymous": 401,
+      "authenticated": 200,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/backtests",
+      "anonymous": 401,
+      "authenticated": 422,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/backtests/capabilities",
+      "anonymous": 401,
+      "authenticated": 200,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/backtests/data",
+      "anonymous": 401,
+      "authenticated": 503,
+      "authGuard": "passed",
+      "serverError": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/backtests/data-check",
+      "anonymous": 401,
+      "authenticated": 400,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/backtests/snapshot",
+      "anonymous": 401,
+      "authenticated": 400,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/notifications",
+      "anonymous": 401,
+      "authenticated": 200,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/notifications/retry/:id",
+      "anonymous": 401,
+      "authenticated": 404,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/notifications/:id",
+      "anonymous": 401,
+      "authenticated": 404,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/quota",
+      "anonymous": 401,
+      "authenticated": 200,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/quota/usage",
+      "anonymous": 401,
+      "authenticated": 200,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/mcp",
+      "anonymous": 401,
+      "authenticated": 401,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/mcp",
+      "anonymous": 401,
+      "authenticated": 401,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/mcp",
+      "anonymous": 401,
+      "authenticated": 401,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/market/capabilities",
+      "anonymous": 401,
+      "authenticated": 200,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/market/query",
+      "anonymous": 401,
+      "authenticated": 422,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/market/batch",
+      "anonymous": 401,
+      "authenticated": 422,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/market/datasets/:id",
+      "anonymous": 401,
+      "authenticated": 404,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspace/strategies",
+      "anonymous": 401,
+      "authenticated": 200,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspace/strategies",
+      "anonymous": 401,
+      "authenticated": 422,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspace/strategies/import-legacy",
+      "anonymous": 401,
+      "authenticated": 422,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspace/strategies/:id",
+      "anonymous": 401,
+      "authenticated": 404,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/workspace/strategies/:id",
+      "anonymous": 401,
+      "authenticated": 422,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspace/strategies/:id/revisions",
+      "anonymous": 401,
+      "authenticated": 404,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspace/strategies/:id/compare/:other",
+      "anonymous": 401,
+      "authenticated": 404,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspace/strategies/:id/copy",
+      "anonymous": 401,
+      "authenticated": 422,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspace/strategies/:id/edit",
+      "anonymous": 401,
+      "authenticated": 422,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspace/strategies/:id/publish",
+      "anonymous": 401,
+      "authenticated": 500,
+      "authGuard": "passed",
+      "serverError": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspace/strategies/:id/trial",
+      "anonymous": 401,
+      "authenticated": 409,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspace/strategies/:id/trials",
+      "anonymous": 401,
+      "authenticated": 404,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspace/research",
+      "anonymous": 401,
+      "authenticated": 200,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspace/research",
+      "anonymous": 401,
+      "authenticated": 409,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspace/research/:id",
+      "anonymous": 401,
+      "authenticated": 404,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspace/research/:id/messages",
+      "anonymous": 401,
+      "authenticated": 404,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspace/research/:id/files/:fileId",
+      "anonymous": 401,
+      "authenticated": 404,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspace/research/:id/artifacts/:artifactId/:revision",
+      "anonymous": 401,
+      "authenticated": 404,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspace/research/:id/artifacts/:artifactId/:revision/download",
+      "anonymous": 401,
+      "authenticated": 404,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspace/research/:id/cancel",
+      "anonymous": 401,
+      "authenticated": 404,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspace/research/:id/events",
+      "anonymous": 401,
+      "authenticated": 404,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspace/research/:id/execution",
+      "anonymous": 401,
+      "authenticated": 404,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspace/reviews",
+      "anonymous": 401,
+      "authenticated": 422,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspace/backtests",
+      "anonymous": 401,
+      "authenticated": 200,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspace/backtests",
+      "anonymous": 401,
+      "authenticated": 422,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspace/backtests/preflight",
+      "anonymous": 401,
+      "authenticated": 422,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspace/backtests/:id",
+      "anonymous": 401,
+      "authenticated": 404,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspace/backtests/:id/cancel",
+      "anonymous": 401,
+      "authenticated": 404,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspace/trades",
+      "anonymous": 401,
+      "authenticated": 200,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspace/trades/preview",
+      "anonymous": 401,
+      "authenticated": 422,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspace/trades/confirm",
+      "anonymous": 401,
+      "authenticated": 422,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspace/observations",
+      "anonymous": 401,
+      "authenticated": 200,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspace/observations",
+      "anonymous": 401,
+      "authenticated": 422,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspace/observations/deliveries/:id/retry",
+      "anonymous": 401,
+      "authenticated": 404,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspace/observations/executions/:id/retry",
+      "anonymous": 401,
+      "authenticated": 422,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/workspace/observations/:id",
+      "anonymous": 401,
+      "authenticated": 422,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspace/observations/:id/history",
+      "anonymous": 401,
+      "authenticated": 404,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspace/notifications",
+      "anonymous": 401,
+      "authenticated": 200,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspace/notifications/:id/read",
+      "anonymous": 401,
+      "authenticated": 404,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspace/conversations",
+      "anonymous": 401,
+      "authenticated": 200,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspace/conversations",
+      "anonymous": 401,
+      "authenticated": 422,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspace/conversations/:id",
+      "anonymous": 401,
+      "authenticated": 404,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspace/conversations/:id/messages",
+      "anonymous": 401,
+      "authenticated": 404,
+      "authGuard": "passed",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/health",
+      "anonymous": 200,
+      "authenticated": 200,
+      "authGuard": "public-by-design",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/app/bootstrap",
+      "anonymous": 403,
+      "authenticated": 403,
+      "authGuard": "public-by-design",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/app/bootstrap-status",
+      "anonymous": 200,
+      "authenticated": 200,
+      "authGuard": "public-by-design",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/login",
+      "anonymous": 401,
+      "authenticated": 401,
+      "authGuard": "public-by-design",
+      "serverError": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/logout",
+      "anonymous": 200,
+      "authenticated": null,
+      "authGuard": "public-by-design",
+      "serverError": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/auth/me",
+      "anonymous": 401,
+      "authenticated": 200,
+      "authGuard": "passed",
+      "serverError": false
+    }
+  ],
+  "serverErrors": [
+    {
+      "method": "POST",
+      "path": "/api/strategies/validate",
+      "anonymous": 401,
+      "authenticated": 500,
+      "authGuard": "passed",
+      "serverError": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/subscriptions",
+      "anonymous": 401,
+      "authenticated": 500,
+      "authGuard": "passed",
+      "serverError": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/runs",
+      "anonymous": 401,
+      "authenticated": 500,
+      "authGuard": "passed",
+      "serverError": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/reviews",
+      "anonymous": 401,
+      "authenticated": 500,
+      "authGuard": "passed",
+      "serverError": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/reviews/analyze",
+      "anonymous": 401,
+      "authenticated": 500,
+      "authGuard": "passed",
+      "serverError": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/backtests/data",
+      "anonymous": 401,
+      "authenticated": 503,
+      "authGuard": "passed",
+      "serverError": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspace/strategies/:id/publish",
+      "anonymous": 401,
+      "authenticated": 500,
+      "authGuard": "passed",
+      "serverError": true
+    }
+  ],
+  "authReview": []
+}

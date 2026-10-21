@@ -1,0 +1,23 @@
+import {useEffect,useState} from 'react';
+import {api} from '../v2/api';
+import {Modal,Notice,IndustrySelection} from '../v2/components';
+type Row={code:string;name:string;parent_code?:string;parentCode?:string};
+export function IndustryPicker({source,value,onChange,label,valueField='code',allowPartial=false,showSelection=false}:{source:'tdx'|'sw';value:string[];onChange:(next:string[])=>void;label:string;valueField?:'code'|'name';allowPartial?:boolean;showSelection?:boolean}){
+  const [open,setOpen]=useState(false),[rows,setRows]=useState<Row[]>([]),[query,setQuery]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[reload,setReload]=useState(0),[warning,setWarning]=useState('');
+  useEffect(()=>{if(!open)return;const controller=new AbortController();setBusy(true);setError('');setWarning('');setRows([]);
+    api('/api/market/query','POST',{source,capability:'industries',params:{}},controller.signal).then(result=>{if(controller.signal.aborted)return;if((result.status!=='available'&&!(allowPartial&&result.status==='partial'))||!result.rows?.length)throw new Error(result.missing?.[0]?.reason||'行业目录未完整加载，请重试');setRows(result.rows);if(result.status==='partial')setWarning(result.missing?.map((m:any)=>m.reason).join('；')||'当前目录有覆盖限制，请核对本次回测口径。');}).catch(e=>{if(!controller.signal.aborted)setError(e.message||'目录加载失败');}).finally(()=>{if(!controller.signal.aborted)setBusy(false);});return()=>controller.abort();
+  },[open,source,reload,allowPartial]);
+  const key=(row:Row)=>row[valueField],available=new Set(rows.map(key)),stale=rows.length?value.filter(v=>!available.has(v)):[];
+  const visible=rows.filter(r=>r.name.includes(query)||r.code.toLowerCase().includes(query.toLowerCase()));
+  const toggle=(items:Row[])=>{const keys=items.map(key);onChange(keys.every(k=>value.includes(k))?value.filter(k=>!keys.includes(k)):[...new Set([...value,...keys])]);};
+  const selectedLabels=value.map(v=>{const row=rows.find(r=>key(r)===v);return row?row.name+(valueField==='code'?' · '+row.code:''):v;});
+  return <><button type="button" className="button scope-control" onClick={()=>setOpen(true)}>{label}：{value.length?`已选 ${value.length} 个行业`:'请选择'} ⌄</button>{showSelection&&value.length>0&&<IndustrySelection names={selectedLabels} onRemove={name=>onChange(value.filter((_,i)=>i!==selectedLabels.indexOf(name)))} onClear={()=>onChange([])}/>} {open&&<Modal className="industry-picker-modal" title={(source==='sw'?'申万':'通达信')+'行业目录'} onClose={()=>setOpen(false)}>
+    <p className="industry-hint">选择本次研究关注的行业。分类体系独立保存，历史范围以回测确认口径为准。</p>
+    <div className="industry-toolbar"><label className="field">搜索行业名称或代码<input value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')e.preventDefault();}} placeholder="输入行业名称或代码"/></label><div className="actions"><button type="button" className="button" disabled={busy||!visible.length} aria-pressed={!!visible.length&&visible.every(r=>value.includes(key(r)))} onClick={()=>toggle(visible)}>{visible.length&&visible.every(r=>value.includes(key(r)))?'取消当前结果':'全选当前结果'}</button><button type="button" className="button" disabled={busy} onClick={()=>setReload(n=>n+1)}>重新加载</button></div></div>
+    <IndustrySelection names={selectedLabels} onRemove={name=>onChange(value.filter((_,i)=>i!==selectedLabels.indexOf(name)))} onClear={()=>onChange([])}/>
+    {warning&&<Notice>{warning}</Notice>}{error&&<Notice error>{error}</Notice>}{stale.length>0&&<Notice error>当前目录未找到：{stale.join('、')}。<button type="button" className="text-button" onClick={()=>onChange(value.filter(v=>available.has(v)))}>清理失效选择</button></Notice>}
+    <p role="status" className="industry-count"><span>{busy?'正在读取真实目录…':`${rows.length} 个目录项目 · 显示 ${visible.length} 个`}</span><span>点击卡片勾选 · 支持多选</span></p>
+    <div className="industry-tree-scroll industry-options">{visible.map(row=><label key={row.code}><input type="checkbox" checked={value.includes(key(row))} onChange={()=>toggle([row])}/><span className="industry-option-text">{row.name}<small>{row.code}{row.parent_code||row.parentCode?' · 上级 '+(row.parent_code||row.parentCode):''}</small></span></label>)}{!busy&&!error&&!visible.length&&<p className="industry-picker-empty">没有匹配的行业，试试其他关键词。</p>}</div>
+    <div className="industry-picker-footer"><p>已选择 {value.length} 个行业<br/>{source==='sw'?'申万':'通达信'}分类 · 保留原始行业代码</p><button type="button" className="button primary" disabled={busy||!!error||!!stale.length} onClick={()=>setOpen(false)}>应用选择</button></div>
+  </Modal>}</>;
+}

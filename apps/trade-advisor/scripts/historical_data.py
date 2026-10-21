@@ -16,6 +16,18 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 TZ = dt.timezone(dt.timedelta(hours=8))
 LOCK = threading.Lock()
+SECURITY_LOCK = threading.Lock()
+SECURITY_STATE_LOCK = threading.Lock()
+SECURITY_PENDING = False
+SECURITY_FAILED_AT = 0.0
+
+
+class SecurityDirectoryPending(ValueError):
+    code = "security_directory_warming"
+
+
+class SecurityDirectoryUnavailable(ValueError):
+    code = "security_directory_unavailable"
 
 
 @contextmanager
@@ -57,12 +69,36 @@ def params(value, code=True):
     return p
 
 
-def query(key, value):
-    if key not in ["daily", "calendar", "tencent", "actions"]:
+def _query(key, value, timeout=75):
+    if key not in [
+        "daily",
+        "calendar",
+        "tencent",
+        "actions",
+        "securities", "security",
+        "announcements",
+        "financials",
+        "sw_industries", "sw_members", "news_sse", "finance_metrics",
+    ]:
         raise ValueError("未接入的历史数据能力")
-    p = params(value, key != "calendar")
+    if key in {"securities", "sw_industries"}:
+        p = {}
+    elif key == "security":
+        code = value.get("code")
+        if not isinstance(code, str) or not re.fullmatch(r"\d{6}\.(SH|SZ)", code):
+            raise ValueError("证券身份查询须为明确的沪深代码")
+        p = {"code": code}
+    elif key == "sw_members":
+        names = value.get("names")
+        if not isinstance(names, list) or not 1 <= len(names) <= 3 or any(not isinstance(n, str) or not n or len(n) > 100 for n in names):
+            raise ValueError("申万每批请选择1至3个独立目录行业")
+        p = {"names": sorted(set(names))}
+    else:
+        p = params(value, key not in {"calendar", "news_sse"})
+        if key == "news_sse" and value.get("code"):
+            p["code"] = params(value)["code"]
     cache_key = json.dumps([key, p], sort_keys=True)
-    with LOCK:
+    with SECURITY_LOCK if key == "securities" else LOCK:
         with database() as c:
             old = c.execute(
                 "SELECT body FROM evidence WHERE cache_key=? AND expires>? ORDER BY id DESC LIMIT 1",
@@ -78,7 +114,7 @@ def query(key, value):
                 capture_output=True,
                 text=True,
                 encoding="utf8",
-                timeout=75,
+                timeout=max(1, min(120 if key == "securities" else 75, timeout)),
                 check=True,
             )
             response = json.loads(r.stdout)
@@ -120,6 +156,46 @@ def query(key, value):
                 (cache_key, json.dumps(result), fetched, time.time() + 86400),
             )
         return result
+
+
+def query(key, value, timeout=75):
+    """The full identity directory may take over a minute: warm once off-request."""
+    if key != "securities":
+        return _query(key, value, timeout)
+    global SECURITY_PENDING, SECURITY_FAILED_AT
+    cache_key = json.dumps(["securities", {}], sort_keys=True)
+    with database() as c:
+        old = c.execute(
+            "SELECT body FROM evidence WHERE cache_key=? AND expires>? ORDER BY id DESC LIMIT 1",
+            (cache_key, time.time()),
+        ).fetchone()
+    if old:
+        return {**json.loads(old[0]), "reused": True}
+
+    def warm():
+        global SECURITY_PENDING, SECURITY_FAILED_AT
+        try:
+            _query("securities", {}, timeout=120)
+        except Exception:
+            with SECURITY_STATE_LOCK:
+                SECURITY_FAILED_AT = time.monotonic()
+        finally:
+            with SECURITY_STATE_LOCK:
+                SECURITY_PENDING = False
+
+    with SECURITY_STATE_LOCK:
+        if SECURITY_FAILED_AT and time.monotonic() - SECURITY_FAILED_AT < 60:
+            raise SecurityDirectoryUnavailable(
+                "证券目录加载失败，稍后重试；未改用其他分类或消耗通达信额度"
+            )
+        if not SECURITY_PENDING:
+            SECURITY_PENDING = True
+            threading.Thread(
+                target=warm, daemon=True, name="security-directory"
+            ).start()
+    raise SecurityDirectoryPending(
+        "证券目录正在后台加载，首次可能需要约两分钟；请稍后重新检索"
+    )
 
 
 def save_members(data, known_at):

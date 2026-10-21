@@ -1,0 +1,29 @@
+﻿{
+    "source":  "read-only replay of production saved records in isolated actual app",
+    "jobId":  "42a023ce-55ee-4a53-9968-64422a64980f",
+    "sourceSnapshotSha256":  "a9329edfc755e803cd695debfe97135fa7e33f077a024477e7a17172bd810b6d",
+    "researchIds":  {
+                        "2026-10-14":  "2e7cd7c7-0c9b-4440-9619-d309970f9185",
+                        "2026-10-15":  "cd5222f0-cf40-46f2-834c-3a10c0a621f7",
+                        "2026-10-16":  "fb9336a1-5661-4fc4-8be5-588fc255ce57"
+                    },
+    "orders":  0,
+    "days":  3,
+    "desktop":  {
+                    "width":  1440,
+                    "charts":  6
+                },
+    "mobile":  {
+                   "width":  390,
+                   "noHorizontalOverflow":  true
+               },
+    "historicalDate":  "2026-10-15",
+    "businessMessages":  3,
+    "completedEventRequestsIn6500ms":  1,
+    "exportMatchesJob":  true,
+    "pageErrors":  [
+
+                   ],
+    "sourceCommit":  "841e18362a4aa0a02f27861ca9068eef9d240e5f",
+    "scope":  "只读生产存档在隔离实际应用重放；完成任务展开记录后6.5秒仅1次事件请求；原结果导出与生产存档完全相等，未调用模型或行情"
+}

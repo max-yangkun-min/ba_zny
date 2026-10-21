@@ -1,0 +1,149 @@
+{
+  "sourceCommit": "c4878348c1930d88c7ab11c98df374ad407554ec",
+  "at": "2026-10-19T15:11:36.255Z",
+  "kind": "real BA + real BaoStock + Python stdio MCP + formal app delivery",
+  "productionWrites": false,
+  "browserVerified": false,
+  "tdxCalls": 0,
+  "researchId": "2c37023b-d7f6-4bff-85c7-d3ea1061ab27",
+  "sessionId": "2026-1019-1511-ivqq08bj",
+  "model": "upstream/deepseek-4.1-flash",
+  "status": "completed",
+  "outcome": "no_recommendation",
+  "strategyHash": "748be35f9a694844d21601245cce48f4367133522a78530f616fe8a2469d0d32",
+  "created": "2026-10-19T15:11:37.368Z",
+  "finished": "2026-10-19T15:13:39.841Z",
+  "dataset": {
+    "id": "64873ed3-79b9-4119-9bc1-15783fead8f2",
+    "capability": "daily",
+    "source": "BaoStock",
+    "status": "available",
+    "provenance": {
+      "provider": "baostock",
+      "marketTime": "2025-08-08",
+      "fetchedAt": "2026-10-19T15:13:06.627683+00:00",
+      "retrievedAt": "2026-10-19T15:13:06.646Z",
+      "availableAt": null,
+      "availableAtEvidence": null,
+      "classification": null,
+      "classificationVersion": null,
+      "adjustment": "none",
+      "units": {
+        "price": "CNY",
+        "volume": "share",
+        "amount": "CNY"
+      },
+      "request": {
+        "capability": "daily",
+        "source": "baostock",
+        "params": {
+          "start": "2025-04-01",
+          "end": "2025-08-08",
+          "codes": [
+            "600000.SH"
+          ]
+        }
+      }
+    },
+    "coverage": {
+      "returned": 89,
+      "historicalPointInTimeVerified": false
+    },
+    "missing": [],
+    "access": {
+      "cache": "miss",
+      "providerRequests": 1,
+      "sdkInvocations": 0,
+      "elapsedMs": 2051
+    }
+  },
+  "rawDatasetBytes": 16610,
+  "rawRowsBytes": 15884,
+  "programs": [
+    {
+      "sha256": "f5f12534064c1041d4c30a817ffb48b7119b438b11a926e99792db4579a05844",
+      "status": "completed",
+      "calls": [
+        {
+          "audit": "/root/智能助手工作空间/2026-1019-1511-ivqq08bj/.blade/code-mode/6a4af1569be92dd51a108e85c27cffc5/1.json",
+          "duration_ms": 24140,
+          "id": "1",
+          "status": "completed",
+          "tool": "platform:code/attach_skill"
+        }
+      ],
+      "diagnostics": [],
+      "explicitOutputBytes": [
+        1426
+      ]
+    },
+    {
+      "sha256": "6a2b67783324ddacb64d434c1f859faece59f906f2d8fca0ad4b6e6340b7170b",
+      "status": "completed",
+      "calls": [
+        {
+          "audit": "/root/智能助手工作空间/2026-1019-1511-ivqq08bj/.blade/code-mode/413d796002a37f468bd4d02b539a3113/1.json",
+          "duration_ms": 2105,
+          "id": "1",
+          "status": "completed",
+          "tool": "session:ta_LDcCO9f2S_-Fx9PqEGGrJw/market_daily"
+        },
+        {
+          "audit": "/root/智能助手工作空间/2026-1019-1511-ivqq08bj/.blade/code-mode/413d796002a37f468bd4d02b539a3113/2.json",
+          "duration_ms": 975,
+          "id": "2",
+          "status": "completed",
+          "tool": "skill:selected-strategy-097a5d72a1bdbdd0/analyze"
+        },
+        {
+          "audit": "/root/智能助手工作空间/2026-1019-1511-ivqq08bj/.blade/code-mode/413d796002a37f468bd4d02b539a3113/3.json",
+          "duration_ms": 39,
+          "id": "3",
+          "status": "completed",
+          "tool": "session:ta_LDcCO9f2S_-Fx9PqEGGrJw/save_artifact"
+        },
+        {
+          "audit": "/root/智能助手工作空间/2026-1019-1511-ivqq08bj/.blade/code-mode/413d796002a37f468bd4d02b539a3113/4.json",
+          "duration_ms": 36,
+          "id": "4",
+          "status": "completed",
+          "tool": "session:ta_LDcCO9f2S_-Fx9PqEGGrJw/save_artifact"
+        }
+      ],
+      "diagnostics": [],
+      "explicitOutputs": [
+        "{\"datasetId\":\"64873ed3-79b9-4119-9bc1-15783fead8f2\",\"status\":\"available\",\"rows\":89,\"codes\":[\"600000.SH\"],\"firstDate\":\"2025-04-01\",\"lastDate\":\"2025-08-08\",\"fetchMs\":2118,\"pyMs\":986,\"action\":\"observe\",\"features\":{\"ma20\":13.392,\"ma60\":13.1068,\"distancePct\":5.8094,\"volumeRatio\":1.2471},\"reason\":\"当前未同时满足均线趋势、距离和缩量\",\"coverage\":{\"historicalPointInTimeVerified\":false,\"returned\":89},\"missing\":[]}",
+        "{\"tableArtifact\":{\"id\":\"26460f66-6082-454c-802a-b110f3842228\",\"revision\":1},\"reportArtifact\":{\"id\":\"85a1c2ae-8ab2-4ac4-b1f8-9b2a46341979\",\"revision\":1}}"
+      ],
+      "explicitOutputBytes": [
+        424,
+        152
+      ]
+    }
+  ],
+  "artifacts": [
+    {
+      "id": "26460f66-6082-454c-802a-b110f3842228",
+      "revision": 1,
+      "kind": "table",
+      "title": "趋势回踩观察候选表 600000.SH 2025-04-01~2025-08-08",
+      "datasetIds": [
+        "64873ed3-79b9-4119-9bc1-15783fead8f2"
+      ]
+    },
+    {
+      "id": "85a1c2ae-8ab2-4ac4-b1f8-9b2a46341979",
+      "revision": 1,
+      "kind": "markdown",
+      "title": "趋势回踩观察研究报告 600000.SH",
+      "datasetIds": [
+        "64873ed3-79b9-4119-9bc1-15783fead8f2"
+      ]
+    }
+  ],
+  "limitations": [
+    "single security historical price sample, not PIT backtest",
+    "no browser desktop/mobile acceptance",
+    "real creation, observation and model backtest tracked separately"
+  ]
+}

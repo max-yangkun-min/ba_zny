@@ -1,0 +1,35 @@
+{
+  "scope": "Isolated actual production app with controlled research/history/review-start responses; no model or market calls",
+  "cases": [
+    {
+      "viewport": "desktop",
+      "passed": true,
+      "checks": [
+        "responsive layout",
+        "original summary collapses and expands without content loss",
+        "confirmation required and reset by date/source change",
+        "history status and report links",
+        "visible start failure and retry",
+        "selected source/date/model and idempotent request retained",
+        "empty source/history",
+        "no overflow"
+      ]
+    },
+    {
+      "viewport": "mobile",
+      "passed": true,
+      "checks": [
+        "responsive layout",
+        "original summary collapses and expands without content loss",
+        "confirmation required and reset by date/source change",
+        "history status and report links",
+        "visible start failure and retry",
+        "selected source/date/model and idempotent request retained",
+        "empty source/history",
+        "no overflow"
+      ]
+    }
+  ],
+  "errors": [],
+  "passed": true
+}

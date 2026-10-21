@@ -1,0 +1,69 @@
+{
+  "scope": "Real BA model with saved real market replay in private copy",
+  "productionWrites": false,
+  "upstreamRequests": 0,
+  "tdxRequests": 0,
+  "pointInTimeValidation": false,
+  "runs": [
+    {
+      "id": "3998164f-44cf-4424-8acb-663a8a2c0c3e",
+      "kind": "backtest",
+      "status": "completed",
+      "sessionId": "2026-1021-0319-7ij2h3u8",
+      "strategy": "趋势回踩观察",
+      "version": 4,
+      "started": "2026-10-21T03:19:17.100Z",
+      "updated": "2026-10-21T03:24:15.199Z",
+      "error": null,
+      "messages": 3,
+      "artifacts": [
+        {
+          "id": "e417a306-ae9f-4f2b-97d5-42a7c4a784db",
+          "revision": 1
+        },
+        {
+          "id": "df3a4b59-40d1-4c0e-9c14-bf14231c7c13",
+          "revision": 1
+        }
+      ],
+      "outcome": "no_recommendation",
+      "elapsedSeconds": 298.099
+    },
+    {
+      "id": "a25ebc3d-54e3-4e0a-81bd-0fa97e7069e7",
+      "kind": "review",
+      "status": "completed",
+      "sessionId": "2026-1021-0319-50ljfyz1",
+      "strategy": "趋势回踩观察",
+      "version": 3,
+      "started": "2026-10-21T03:19:17.090Z",
+      "updated": "2026-10-21T03:29:13.401Z",
+      "error": null,
+      "messages": 2,
+      "artifacts": [
+        {
+          "id": "4ff5f162-9f62-4e4a-9228-0ec12ce25ec7",
+          "revision": 2
+        },
+        {
+          "id": "fd02e463-0830-4377-96e4-e8631a785c96",
+          "revision": 1
+        },
+        {
+          "id": "1e08fa7a-e41f-4055-b434-17df289ca096",
+          "revision": 1
+        },
+        {
+          "id": "68313285-6e49-4a00-a9e6-465322781a06",
+          "revision": 1
+        },
+        {
+          "id": "5c23bd15-195a-450c-b851-f055a515d98b",
+          "revision": 1
+        }
+      ],
+      "outcome": "analysis",
+      "elapsedSeconds": 596.311
+    }
+  ]
+}

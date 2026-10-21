@@ -1,0 +1,5 @@
+import type {Assumptions} from './v2.js';
+export type BacktestRequest={mode?:'strict-pit'|'snapshot-price';versionId:string;input:Record<string,unknown>;start:string;end:string;frequency?:'daily'|'weekly'|'monthly';scope:{classification:'sw'|'tdx';version:string;industries:string[]};model:string;assumptions:Assumptions;initialCapital:number;slippageBps:number;signal:{title:string;codeField:string;actionField:string}};
+export type CoverageIssue={capability:string;reason:string;date?:string;code?:string};
+export type BacktestPreflight={status?:'preparing'|'ready'|'blocked'|'failed';warnings?:string[];progress?:string;id:string;ready:boolean;request:BacktestRequest;strategyHash:string;datasetIds:string[];days:string[];issues:CoverageIssue[];created:string;expires:string};
+export type BacktestJob={id:string;status:'queued'|'running'|'completed'|'failed'|'canceled';preflightId:string;request:BacktestRequest;strategyHash:string;datasetIds:string[];days:string[];researchIds:Record<string,string>;completedDays:number;result:Record<string,any>|null;error:string|null;created:string;updated:string};

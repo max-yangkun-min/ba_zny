@@ -1,0 +1,41 @@
+{
+  "scope": "Isolated actual production UI with controlled research, artifact and progress responses; no actual model or market calls",
+  "cases": [
+    {
+      "viewport": "desktop",
+      "passed": true,
+      "checks": [
+        "original conclusion and inputs expand without loss",
+        "history folds and keyboard opens, status filters and full failure reason",
+        "confirmation resets and retry preserves request identity",
+        "review report first, original and artifacts and sources independently fold",
+        "closed artifact body unmounts",
+        "progress open when active and folded for saved report",
+        "journal folded and preserves messages",
+        "reload retains saved data and closed sections",
+        "missing data no invented return or charts",
+        "normal research remains unchanged",
+        "empty states and no overflow"
+      ]
+    },
+    {
+      "viewport": "mobile",
+      "passed": true,
+      "checks": [
+        "original conclusion and inputs expand without loss",
+        "history folds and keyboard opens, status filters and full failure reason",
+        "confirmation resets and retry preserves request identity",
+        "review report first, original and artifacts and sources independently fold",
+        "closed artifact body unmounts",
+        "progress open when active and folded for saved report",
+        "journal folded and preserves messages",
+        "reload retains saved data and closed sections",
+        "missing data no invented return or charts",
+        "normal research remains unchanged",
+        "empty states and no overflow"
+      ]
+    }
+  ],
+  "errors": [],
+  "passed": true
+}

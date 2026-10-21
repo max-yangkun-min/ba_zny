@@ -1,8 +1,16 @@
-import {useState} from 'react';
+import {useEffect,useState} from 'react';
 import {api,rid,useResource} from './api';
 import {Notice} from './components';
-export default function DataHealth(){
-  const tasks=useResource<any[]>('/api/integrations/tdx/probes',3000),[error,setError]=useState(''),[busy,setBusy]=useState(false);
-  const current=tasks.data?.[0],active=current&&['queued','running'].includes(current.status);
-  return <section className="panel"><div className="panel-head"><h2>通达信能力核验</h2><button className="button primary" disabled={busy||active} onClick={async()=>{setError('');setBusy(true);try{await api('/api/integrations/tdx/probes','POST',{request_id:rid()});await tasks.reload();}catch(e){setError((e as Error).message);}finally{setBusy(false);}}}>{busy||active?'正在逐接口探测…':'探测六项能力'}</button></div><div className="panel-body"><p className="form-help">报价、日K、交易日历、行业目录、行业成分与公司行动分别检查。表内成功率仅表示此次样本，不表示历史能力完整。</p>{(error||tasks.error||current?.error)&&<Notice error>{error||tasks.error||current.error}</Notice>}{current?.result?<><div className="table-scroll"><table><thead><tr><th>能力</th><th>结果</th><th>成功率</th><th>延迟</th><th>字段完整率</th><th>探测时间</th></tr></thead><tbody>{current.result.checks.map((r:any)=><tr key={r.key}><td>{r.key}</td><td>{r.status==='available'?'可用':'不足'}<small>{r.reason}</small></td><td>{r.success_rate}%</td><td>{r.latency_ms}ms</td><td>{r.field_completeness===null?'未核实':`${r.field_completeness}%`}</td><td>{new Date(r.checked_at).toLocaleString('zh-CN')}</td></tr>)}</tbody></table></div><Notice>{current.result.note}</Notice><details><summary>查看样本覆盖与缺失原因</summary><pre>{JSON.stringify(current.result.checks,null,2)}</pre></details></>:<p>{active?'探测已在服务器运行，离开此页面不会终止。':'尚未执行新版能力探测。已保存 Token 不等于各接口均可用。'}</p>}</div></section>;
+import {VerificationTable} from '../market/Verification';
+export default function DataHealth({inline=false,onUpdate}:{inline?:boolean;onUpdate?:()=>Promise<void>}={}){
+ const tasks=useResource<any[]>('/api/market/health',3000),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+ const current=tasks.data?.[0],active=current&&['queued','running'].includes(current.status),result=current?.result;
+ useEffect(()=>{if(current)void onUpdate?.();},[current?.id,current?.status,result?.completed,onUpdate]);
+ const start=async()=>{setError('');setBusy(true);try{await api('/api/market/health','POST',{requestId:rid()});await tasks.reload();}catch(e){setError((e as Error).message);}finally{setBusy(false);}};
+ if(inline)return <div className="market-health-actions"><button className="button primary" disabled={busy||active||tasks.loading} onClick={()=>void start()}>{busy||active?'正在逐项核验…':'开始核验全部来源'}</button>{result?.format===2&&<div className="health-progress" role="status"><progress max={result.total} value={result.completed}/><span>{result.completed} / {result.total} 项{active?' · 核验中':' · 已记录'}</span></div>}{(error||tasks.error||current?.error)&&<Notice error>{error||tasks.error||current.error}</Notice>}<p className="form-help">发起真实样本查询并保存本人结果；逐项完成后自动更新下表。复用有效缓存，不调用模型、不扣推荐额度。</p></div>;
+ return <section className="panel"><div className="panel-head"><h2>全部数据能力核验</h2><button className="button primary" disabled={busy||active} onClick={()=>void start()}>{busy||active?'正在逐项核验…':'核验全部20项来源'}</button></div><div className="panel-body">
+ <p className="form-help">分别检查接口响应、基础字段完整性、业务用途和历史覆盖。使用有限样本、串行请求与已有缓存，不调用模型，不占推荐额度。</p>
+ {(error||tasks.error||current?.error)&&<Notice error>{error||tasks.error||current.error}</Notice>}
+ {result?.format===2?<><div className="health-progress"><progress max={result.total} value={result.completed}/><span>{result.completed} / {result.total} 项{active?' · 核验中':' · 已记录'}</span></div><VerificationTable checks={result.checks}/><Notice>{result.note}</Notice></>:result?<Notice>此为旧版探测记录，仅保存接口样本结果，未区分四个核验维度。请重新核验全部来源。<details><summary>查看旧记录</summary><pre>{JSON.stringify(result,null,2)}</pre></details></Notice>:<p>{active?'核验正在服务器运行，离开页面不会终止。':'尚未执行新版核验。保存授权或接好适配器不代表数据已可用于业务。'}</p>}
+ </div></section>;
 }

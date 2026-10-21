@@ -1,0 +1,35 @@
+{
+  "scope": "Isolated actual app and private draft files; existing builtin copied for layout, no model/market calls or published versions",
+  "cases": [
+    {
+      "viewport": "desktop",
+      "passed": true,
+      "checks": [
+        "empty conversation guidance without invented messages",
+        "starter fills input without sending",
+        "responsive columns and no overflow",
+        "real package preview",
+        "accordion file editing",
+        "dirty state disables confirmation",
+        "actual file save and revision feedback",
+        "explicit publication confirmation and reload reset"
+      ]
+    },
+    {
+      "viewport": "mobile",
+      "passed": true,
+      "checks": [
+        "empty conversation guidance without invented messages",
+        "starter fills input without sending",
+        "responsive columns and no overflow",
+        "real package preview",
+        "accordion file editing",
+        "dirty state disables confirmation",
+        "actual file save and revision feedback",
+        "explicit publication confirmation and reload reset"
+      ]
+    }
+  ],
+  "errors": [],
+  "passed": true
+}

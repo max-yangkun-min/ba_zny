@@ -1,6 +1,7 @@
 import { randomBytes,randomUUID,createHash,createCipheriv,createDecipheriv } from 'node:crypto';
 import {existsSync,readFileSync,writeFileSync,chmodSync} from 'node:fs';
 import {join} from 'node:path';
+import {ResearchQuota} from './research/quota.js';
 import {ApiError,Store,type User} from './store.js';
 import {DEFAULT_ASSUMPTIONS,DATA_CAPABILITIES,type Job,type JobKind,type StrategyPackage,type StrategyVersion,type Strategy,type Scope,type Subscription,type Assumptions} from '../shared/v2.js';
 const now=()=>new Date().toISOString();
@@ -18,11 +19,11 @@ export function checkScope(s:any): Scope {
   if(!s||!['all','industry'].includes(s.mode)||!Array.isArray(s.industries)||s.industries.length>100||!s.industries.every((n:any)=>typeof n==='string'&&n.length>0&&n.length<100)||s.mode==='industry'&&!s.industries.length)throw new ApiError('请选择有效的研究范围');
   return {mode:s.mode,industries:s.mode==='all'?[]:[...new Set<string>(s.industries)]};
 }
-export function checkAssumptions(a:any): Assumptions {
-  if(!a||!['open','close'].includes(a.entry)||!Number.isInteger(a.holdDays)||a.holdDays<1||a.holdDays>120||!Number.isFinite(a.position)||a.position<=0||a.position>100||!Number.isFinite(a.cost)||a.cost<0||a.cost>5||!['000300.SH','000905.SH'].includes(a.benchmark)||a.adjustment!=='point-in-time')throw new ApiError('执行假设无效');return {...a};
-}
+export {checkAssumptions} from './evaluation/policy.js';
+import {checkAssumptions} from './evaluation/policy.js';
 export class V2Store {
   key:Buffer;
+  private researchQuota:ResearchQuota;
   private transactionDepth=0;
   constructor(public legacy:Store,public directory:string){
     const keyFile=join(directory,'v2-encryption.key');if(!existsSync(keyFile))writeFileSync(keyFile,randomBytes(32),{mode:0o600,flag:'wx'});this.key=readFileSync(keyFile);chmodSync(keyFile,0o600);
@@ -64,7 +65,7 @@ export class V2Store {
         DELETE FROM v2_versions WHERE strategy_id IN (SELECT id FROM v2_strategies WHERE owner=OLD.id);
         DELETE FROM v2_strategies WHERE owner=OLD.id;
       END;`);
-    this.seed();
+    this.researchQuota=new ResearchQuota(legacy);this.seed();
   }
   get db(){return this.legacy.db;}
   tx<T>(fn:()=>T):T {const nested=this.transactionDepth>0,savepoint='tx_'+randomUUID().replaceAll('-','');this.db.exec(nested?`SAVEPOINT ${savepoint}`:'BEGIN IMMEDIATE');this.transactionDepth++;try{const v=fn();this.db.exec(nested?`RELEASE ${savepoint}`:'COMMIT');return v;}catch(e){this.db.exec(nested?`ROLLBACK TO ${savepoint}`:'ROLLBACK');if(nested)this.db.exec(`RELEASE ${savepoint}`);throw e;}finally{this.transactionDepth--;}}
@@ -72,10 +73,10 @@ export class V2Store {
   decrypt(value:string){const b=Buffer.from(value,'base64'),c=createDecipheriv('aes-256-gcm',this.key,b.subarray(0,12));c.setAuthTag(b.subarray(12,28));return Buffer.concat([c.update(b.subarray(28)),c.final()]).toString('utf8');}
   actor(owner:string){const u=this.legacy.user(owner);if(!u||u.disabled)throw new ApiError('账号已失效',401);return u;}
   epoch(owner:string){const row=this.db.prepare('SELECT salt,password_hash FROM users WHERE id=?').get(owner) as any;return row?hash(row.salt+row.password_hash):'';}
-  requireJob(owner:string,id:string):Job {this.actor(owner);const row=this.db.prepare('SELECT * FROM v2_jobs WHERE id=? AND owner=?').get(id,owner) as any;if(!row)throw new ApiError('任务不存在',404);return this.jobRow(row);}
+  requireJob(owner:string,id:string):Job {this.actor(owner);if(typeof id!=='string'||!id.trim())throw new ApiError('请提供有效的任务 ID',422);const row=this.db.prepare('SELECT * FROM v2_jobs WHERE id=? AND owner=?').get(id,owner) as any;if(!row)throw new ApiError('任务不存在',404);return this.jobRow(row);}
   jobRow(row:any):Job {return {...row,input:json(row.input),result:row.result?json(row.result):null,notified:!!row.notified};}
   jobs(owner:string,kind?:string){return (this.db.prepare('SELECT * FROM v2_jobs WHERE owner=? ORDER BY created DESC LIMIT 150').all(owner) as any[]).filter(r=>!kind||r.kind===kind).map(r=>this.jobRow(r));}
-  version(owner:string,id:string):StrategyVersion {const r=this.db.prepare('SELECT v.* FROM v2_versions v JOIN v2_strategies s ON s.id=v.strategy_id WHERE v.id=? AND (s.owner=? OR s.owner IS NULL)').get(id,owner) as any;if(!r)throw new ApiError('策略版本不存在',404);return {...r,package:json(r.body),validated:!!r.validated};}
+  version(owner:string,id:string):StrategyVersion {if(typeof id!=='string'||!id.trim())throw new ApiError('请提供有效的策略版本 ID',422);const r=this.db.prepare('SELECT v.* FROM v2_versions v JOIN v2_strategies s ON s.id=v.strategy_id WHERE v.id=? AND (s.owner=? OR s.owner IS NULL)').get(id,owner) as any;if(!r)throw new ApiError('策略版本不存在',404);return {...r,package:json(r.body),validated:!!r.validated};}
   strategies(owner:string):Strategy[]{return (this.db.prepare('SELECT * FROM v2_strategies WHERE owner=? OR owner IS NULL ORDER BY created DESC').all(owner) as any[]).map(s=>({...s,latest:this.version(owner,(this.db.prepare('SELECT id FROM v2_versions WHERE strategy_id=? ORDER BY number DESC LIMIT 1').get(s.id) as any).id)}));}
   draft(owner:string,id:string){this.actor(owner);const d=this.db.prepare('SELECT * FROM v2_drafts WHERE id=? AND owner=?').get(id,owner) as any;if(!d)throw new ApiError('草稿不存在',404);return {...d,package:json(d.body)};}
   saveDraft(owner:string,p:StrategyPackage,strategyId?:string,id?:string){this.actor(owner);p=checkPackage(p);if(strategyId){const s=this.strategies(owner).find(s=>s.id===strategyId);if(!s||s.owner!==owner)throw new ApiError('内置策略请先创建私有副本',403);}if(id)this.draft(owner,id);const draftId=id||randomUUID();this.db.prepare('INSERT INTO v2_drafts VALUES(?,?,?,?,NULL,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body,validation_id=NULL,updated=excluded.updated').run(draftId,owner,strategyId||null,JSON.stringify(p),now());return this.draft(owner,draftId);}
@@ -84,8 +85,8 @@ export class V2Store {
   authorizationEpoch(owner:string){const b=this.binding(owner);return hash(b.url+':'+b.token);}
   settings(owner:string){const r=this.db.prepare('SELECT body FROM v2_settings WHERE owner=?').get(owner) as any;return r?json(r.body):{};}
   putSettings(owner:string,body:any){this.db.prepare('INSERT INTO v2_settings VALUES(?,?) ON CONFLICT(owner) DO UPDATE SET body=excluded.body').run(owner,JSON.stringify(body));return body;}
-  global(){return {publicUrl:'http://192.168.130.216:21031',baUrl:'https://agent.bladeai.com.cn',concurrency:2,timeout:600,defaultLimit:20,defaultModel:'',...this.settings('@system')};}
-  quota(owner:string,includeDisabled=false){const user=includeDisabled?this.legacy.user(owner):this.actor(owner);if(!user)throw new ApiError('账号不存在',404);const day=new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'});const r=this.db.prepare("SELECT COALESCE(SUM(state='done'),0) used,COALESCE(SUM(state='pending'),0) pending FROM v2_quota WHERE owner=? AND day=?").get(owner,day) as any;return {...r,day,limit:user.daily_limit,remaining:Math.max(0,user.daily_limit-r.used-r.pending)};}
+  global(){return {publicUrl:'http://192.168.130.216:21031',baUrl:'http://192.168.130.216:8020',concurrency:2,timeout:600,defaultLimit:20,defaultModel:'',...this.settings('@system')};}
+  quota(owner:string,includeDisabled=false){if(!includeDisabled)this.actor(owner);return this.researchQuota.snapshot(owner);}
   createJob(owner:string,kind:JobKind,input:any,requestId:string,model:string|null){this.actor(owner);if(kind!=='probe')input={...input,authorization_epoch:this.authorizationEpoch(owner)};if(!/^[a-zA-Z0-9_.:-]{8,160}$/.test(requestId))throw new ApiError('请求标识无效');return this.tx(()=>{const old=this.db.prepare('SELECT * FROM v2_jobs WHERE owner=? AND request_id=?').get(owner,requestId) as any;if(old){if(old.kind!==kind||old.input!==JSON.stringify(input))throw new ApiError('请求标识已用于其他操作',409);return this.jobRow(old);}const q=this.quota(owner);if(kind==='recommend'&&q.remaining<1)throw new ApiError('今日推荐额度已用完',429);const id=randomUUID(),date=now();this.db.prepare('INSERT INTO v2_jobs(id,owner,kind,status,input,model,created,updated,epoch,request_id) VALUES(?,?,?,\'queued\',?,?,?,?,?,?)').run(id,owner,kind,JSON.stringify(input),model,date,date,this.epoch(owner),requestId);if(kind==='recommend')this.db.prepare('INSERT INTO v2_quota VALUES(?,?,?,\'pending\')').run(id,owner,q.day);this.event(id,'queued','运行请求已接收');return this.requireJob(owner,id);});}
   event(id:string,stage:string,message:string){this.db.prepare('INSERT INTO v2_events(job_id,stage,message,created) VALUES(?,?,?,?)').run(id,stage,message.slice(0,2000),now());}
   events(owner:string,id:string,after=0){this.requireJob(owner,id);return this.db.prepare('SELECT * FROM v2_events WHERE job_id=? AND sequence>? ORDER BY sequence LIMIT 500').all(id,after);}

@@ -1,0 +1,95 @@
+{
+  "format": 1,
+  "name": "趋势回踩观察",
+  "description": "用均线趋势、回踩距离和成交量判断，计算方法全部保存在本策略包。",
+  "conditions": [
+    "沪深证券，至少60根真实日K",
+    "数据不足或失效时不推荐"
+  ],
+  "dataRequirements": [
+    "行业当前成员或用户指定证券",
+    "未复权日K与成交额，保留实际时点"
+  ],
+  "flow": [
+    "确认冻结输入与能力覆盖",
+    "批量获取日K，在程序中按证券分组",
+    "调用包内Python analyze，按回踩距离排列候选",
+    "提交候选表、条件与风险报告"
+  ],
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "scope": {
+        "type": "object",
+        "title": "研究行业",
+        "x-market-classification": "tdx",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "all",
+              "industry"
+            ],
+            "default": "industry"
+          },
+          "industries": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": []
+          }
+        },
+        "required": [
+          "mode",
+          "industries"
+        ],
+        "additionalProperties": false
+      },
+      "securities": {
+        "type": "array",
+        "title": "指定证券（可选）",
+        "x-market-capability": "securities",
+        "items": {
+          "type": "string",
+          "pattern": "^\\d{6}\\.(SH|SZ|BJ)$"
+        },
+        "default": []
+      },
+      "asOf": {
+        "type": "string",
+        "format": "date",
+        "title": "资料截止日期",
+        "description": "留空时使用当前可得资料，历史日期须通过时点准入"
+      },
+      "maxCandidates": {
+        "type": "integer",
+        "title": "最多候选数",
+        "minimum": 1,
+        "maximum": 30,
+        "default": 10,
+        "x-signal-limit": "buy"
+      },
+      "pullbackPct": {
+        "type": "number",
+        "title": "距MA20最高距离（%）",
+        "default": 5,
+        "minimum": 0,
+        "maximum": 20
+      },
+      "volumeRatio": {
+        "type": "number",
+        "title": "近5日/近20日均量上限",
+        "default": 0.8,
+        "minimum": 0.1,
+        "maximum": 2
+      }
+    },
+    "additionalProperties": false
+  },
+  "deliveries": [
+    "table",
+    "markdown"
+  ],
+  "recommendedTime": "14:30"
+}

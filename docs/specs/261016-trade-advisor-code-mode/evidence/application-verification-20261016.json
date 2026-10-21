@@ -1,0 +1,30 @@
+{
+    "at":  "2026-10-16T19:30:03.1595875+08:00",
+    "scope":  "Actual application services and SQLite; controlled external BA and historical fixtures. Not real model or browser acceptance.",
+    "node":  {
+                 "command":  "pnpm exec tsx --test tests/*.test.ts",
+                 "durationMs":  12953.159,
+                 "failed":  0,
+                 "passed":  73
+             },
+    "python":  {
+                   "passed":  76,
+                   "host":  "dev16",
+                   "archiveSHA256":  "d4a38688ff72cb81f70eb7bd718c35e97aa6a863a11a3184aeab74f16ad631a2",
+                   "failed":  0,
+                   "directory":  "/opt/blade-code-mode/trade-python-verify-d4a38688",
+                   "command":  "/opt/trade-advisor/venv/bin/python -m unittest discover -s tests -p test_*.py",
+                   "seconds":  2.829
+               },
+    "typecheck":  "passed",
+    "build":  "passed",
+    "retainedLogicTests":  "passed",
+    "freeProviderProbeSHA256":  "4a04c27094b4310e910452b5dc49493ac02e2b0008d44d90628ff974f25533a5",
+    "notVerified":  [
+                        "New desktop and mobile pages in shared browser",
+                        "Real authorized BA model and application Python MCP chain",
+                        "Historical source PIT admission and full five-year coverage",
+                        "New application deployment and rollback",
+                        "Legacy migration, actual trade ledger and strategy comparison"
+                    ]
+}

@@ -1,0 +1,16 @@
+﻿{
+    "sourceCommit":  "4baea626ed7b7675c6f6bb0c967ad8ea0ff48d7a",
+    "scope":  "Controlled BA boundary, actual app storage/runtime; no real model or market calls",
+    "fullNodeTests":  115,
+    "targetedRuntimeAndQuestions":  13,
+    "finalRuntimeTests":  9,
+    "projectionBurst":  {
+                            "updates":  2000,
+                            "dispatchMs":  2.6018,
+                            "captures":  2,
+                            "nativeQuestionPreserved":  true,
+                            "terminalImmediate":  true
+                        },
+    "modelChanged":  false,
+    "totalModelSpeedupMeasured":  false
+}

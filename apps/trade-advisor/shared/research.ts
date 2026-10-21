@@ -1,0 +1,16 @@
+import type {Json} from './market.js';
+export type StrategyFile={path:string;content:string};
+export type StrategyManifest={format:1;name:string;description:string;conditions:string[];dataRequirements:string[];flow:string[];inputSchema:Record<string,Json>;deliveries:('table'|'chart'|'markdown'|'file')[];recommendedTime?:string};
+export type StrategySnapshot={id:string;strategyId:string;revision:string;version:number|null;hash:string;created:string;manifest:StrategyManifest;files:StrategyFile[];source:'builtin'|'private'|'legacy'};
+export type ArtifactBlock={type:'markdown';text:string}|{type:'table';columns:{key:string;label:string}[];rows:Record<string,Json>[]}|
+  {type:'file';fileId:string;name:string;size:number;sha256:string;mime:string}|
+  {type:'chart';chart:'line'|'bar';x:string;series:{key:string;label:string}[];rows:Record<string,Json>[]}|
+  {type:'artifact';artifactId:string;revision:number}|{type:'choices';question:string;multiple:boolean;options:string[]};
+export type ResearchMessage={id:string;sequence:number;kind:'progress'|'finding'|'question'|'delivery'|'reply'|'user';text:string;blocks:ArtifactBlock[];created:string};
+export type ObservationOrigin={originalResearchId:string;objects:string[];conditions:string;goal:string};
+export type RunContext={explanation?:{originalResearchId:string;question:string};creationOrigin?:{originalResearchId:string};observation?:ObservationOrigin;history?:{backtestUniverse?:{classification:string;industries:string[];codes:string[]};dataMode?:'snapshot-price';cutoff:string;datasetIds:string[];decisionTable?:{title:string;codeField:string;actionField:string}};reuse?:{reuseSessionId:string;previousProviderId:string};review?:{originalResearchId:string;asOf:string}};
+export type ArtifactRevision={id:string;revision:number;kind:'table'|'chart'|'markdown'|'file';title:string;content:ArtifactBlock;datasetIds:string[];created:string};
+export type Research={signalLimits?:{action:string;limit:number;parameter:string}[];id:string;kind:'research'|'creation'|'review'|'explanation'|'trial'|'backtest';status:'queued'|'running'|'completed'|'failed'|'canceled';strategyVersionId:string|null;strategyName:string;strategyVersion:number|null;strategyRevision:string;strategyHash:string;input:Record<string,Json>;model:string;sessionId:string|null;explanation?:{originalResearchId:string;question:string};creationOrigin?:{originalResearchId:string};backtestUniverse?:{classification:string;industries:string[];codes:string[]};dataMode?:'snapshot-price';cutoff?:string;datasetIds?:string[];review?:{originalResearchId:string;asOf:string};observation?:ObservationOrigin;decisionTable?:{title:string;codeField:string;actionField:string};delivery:{decisionArtifact?:{id:string;revision:number};summary:string;artifacts:{id:string;revision:number}[];datasetIds:string[];outcome:'recommendations'|'no_recommendation'|'insufficient_data'|'analysis'|'strategy_updated'|'discussion'}|null;created:string;started:string|null;updated:string;error:string|null};
+
+export type QuestionAnswer={selections:Record<string,number[]>;custom:Record<string,string>};
+export type ResearchQuestion={toolCallId:string;state:'pending'|'sending'|'unknown'|'answered';questions:{question:string;options:{label:string;description:string}[];multiSelect:boolean}[];answer:QuestionAnswer|null};

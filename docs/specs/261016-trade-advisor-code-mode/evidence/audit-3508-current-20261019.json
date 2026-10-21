@@ -1,0 +1,76 @@
+{
+  "source": "authenticated gh issue view",
+  "issues": [
+    {
+      "number": 3508,
+      "title": "refactor(trade-advisor): 基于 BA Code Mode 重建策略研究工作台",
+      "updatedAt": "2026-10-16T04:04:37Z",
+      "state": "OPEN",
+      "url": "https://github.com/blade-hq/blade-agent/issues/3508"
+    },
+    {
+      "number": 3661,
+      "title": "feat(trade-advisor): 建设策略共享的市场数据与证据能力",
+      "updatedAt": "2026-10-16T03:58:50Z",
+      "state": "OPEN",
+      "url": "https://github.com/blade-hq/blade-agent/issues/3661"
+    },
+    {
+      "number": 3662,
+      "title": "feat(trade-advisor): 以 Skill 文件包实现自然语言策略创作与版本管理",
+      "updatedAt": "2026-10-16T04:04:40Z",
+      "state": "OPEN",
+      "url": "https://github.com/blade-hq/blade-agent/issues/3662"
+    },
+    {
+      "number": 3663,
+      "title": "feat(trade-advisor): 通过 Code Mode 实现选择确认式策略运行与脚本计算",
+      "updatedAt": "2026-10-16T04:04:44Z",
+      "state": "OPEN",
+      "url": "https://github.com/blade-hq/blade-agent/issues/3663"
+    },
+    {
+      "number": 3664,
+      "title": "feat(trade-advisor): 构建会话可视化创作与选择确认式策略工作台",
+      "updatedAt": "2026-10-16T04:04:48Z",
+      "state": "OPEN",
+      "url": "https://github.com/blade-hq/blade-agent/issues/3664"
+    },
+    {
+      "number": 3665,
+      "title": "feat(trade-advisor): 实现选择确认式条件观察、后台研究与结果推送",
+      "updatedAt": "2026-10-16T04:04:52Z",
+      "state": "OPEN",
+      "url": "https://github.com/blade-hq/blade-agent/issues/3665"
+    },
+    {
+      "number": 3666,
+      "title": "feat(trade-advisor): 贯通历史回测、研究复盘与策略迭代并完成整体验收",
+      "updatedAt": "2026-10-16T04:04:56Z",
+      "state": "OPEN",
+      "url": "https://github.com/blade-hq/blade-agent/issues/3666"
+    }
+  ],
+  "deployment": {
+    "source": "5537bb24902b833ac80f0b4a31bce2ede228ddec",
+    "deployedAt": "2026-10-19T10:34:46.395491+00:00"
+  },
+  "productionReadOnlyAt": "2026-10-19T10:38:25.627545+00:00",
+  "modelCalls": 0,
+  "providerCalls": 0,
+  "productionChanged": false,
+  "counts": {
+    "research": {
+      "completed": 1,
+      "failed": 3
+    },
+    "creation": {
+      "failed": 1
+    },
+    "strategyPackages": 4,
+    "backtestPreflights": 0,
+    "backtests": 0,
+    "observations": 0,
+    "notifications": 0
+  }
+}

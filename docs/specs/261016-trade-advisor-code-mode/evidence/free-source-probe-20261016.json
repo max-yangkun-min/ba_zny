@@ -1,0 +1,89 @@
+{
+  "at": "2026-10-16T11:25:00.474775+00:00",
+  "scope": "Isolated free-provider verification. No model, no TDX calls, no production database writes. Not PIT admission.",
+  "results": [
+    {
+      "source": "baostock",
+      "capability": "calendar",
+      "rows": 2,
+      "fields": [
+        "date"
+      ],
+      "fetchedAt": "2026-10-16T11:24:40.541050+00:00",
+      "missing": [],
+      "pointInTimeVerified": false,
+      "sdkInvocations": 0,
+      "seconds": 2.755
+    },
+    {
+      "source": "baostock",
+      "capability": "daily",
+      "rows": 2,
+      "fields": [
+        "amount",
+        "close",
+        "code",
+        "date",
+        "high",
+        "isST",
+        "low",
+        "open",
+        "preclose",
+        "tradestatus",
+        "volume"
+      ],
+      "fetchedAt": "2026-10-16T11:24:52.283614+00:00",
+      "missing": [
+        {
+          "code": "600000.SH",
+          "reason": "该免费来源读取失败或请求区间资料不足"
+        }
+      ],
+      "pointInTimeVerified": false,
+      "sdkInvocations": 0,
+      "seconds": 11.742
+    },
+    {
+      "source": "tencent",
+      "capability": "daily",
+      "rows": 2,
+      "fields": [
+        "amount",
+        "close",
+        "code",
+        "date",
+        "high",
+        "low",
+        "open",
+        "raw",
+        "volume"
+      ],
+      "fetchedAt": "2026-10-16T11:24:57.906038+00:00",
+      "missing": [
+        {
+          "code": "600000.SH",
+          "reason": "腾讯资料用于价格交叉校验，量额字段及其单位尚未核验"
+        }
+      ],
+      "pointInTimeVerified": false,
+      "sdkInvocations": 0,
+      "seconds": 5.628
+    },
+    {
+      "source": "cninfo",
+      "capability": "corporate_actions",
+      "rows": 0,
+      "fields": [],
+      "fetchedAt": "2026-10-16T11:25:00.467787+00:00",
+      "missing": [
+        {
+          "code": "600000.SH",
+          "reason": "巨潮分红补充资料；尚未核验全部配股、拆股及资料完整性"
+        }
+      ],
+      "pointInTimeVerified": false,
+      "sdkInvocations": 0,
+      "seconds": 2.557
+    }
+  ]
+}

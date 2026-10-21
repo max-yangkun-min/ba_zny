@@ -1,0 +1,9 @@
+# Extend the exact BA sandbox used by the deployment; do not replace its daemon.
+ARG SANDBOX_IMAGE=registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:v2610.0.0-beta.49
+FROM ${SANDBOX_IMAGE}
+USER root
+COPY apps/trade-advisor/builtin/strategies/_common/python/pyproject.toml /tmp/trade-strategy-runtime.toml
+RUN python3 -m venv /opt/trade-advisor/strategy-python && \
+    /opt/trade-advisor/strategy-python/bin/python -c "import pathlib,subprocess,sys,tomllib; deps=tomllib.loads(pathlib.Path('/tmp/trade-strategy-runtime.toml').read_text())['project']['dependencies']; subprocess.run([sys.executable,'-m','pip','install','--no-cache-dir',*deps],check=True)" && \
+    /opt/trade-advisor/strategy-python/bin/python -c "from mcp.server.fastmcp import FastMCP" && \
+    rm /tmp/trade-strategy-runtime.toml

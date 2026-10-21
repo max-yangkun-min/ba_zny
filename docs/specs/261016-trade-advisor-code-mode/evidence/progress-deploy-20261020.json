@@ -1,0 +1,19 @@
+{
+  "source": "f28b45d5c216e4bc9bfa46847953b258f188ba0f",
+  "previous": "/opt/trade-advisor/releases/20261020-042101e/apps/trade-advisor",
+  "candidate": "/opt/trade-advisor/releases/20261020-f28b45d/apps/trade-advisor",
+  "backup": "/opt/trade-advisor/backups/trade-f28b45d-20261020T015018Z",
+  "startedAt": "20261020T015018Z",
+  "restoreRehearsalPassed": true,
+  "status": "deployed",
+  "finishedAt": "2026-10-20T01:50:39.831996+00:00",
+  "health": true,
+  "httpChecks": {
+    "/api/health": 200,
+    "/deployment.json": 200,
+    "/backtest": 200,
+    "/workspace/backtests/progress-check": 200,
+    "/api/workspace/research/progress-check/progress": 401
+  },
+  "browserScope": "Isolated controlled actual desktop/mobile app; no production-user browser claim"
+}

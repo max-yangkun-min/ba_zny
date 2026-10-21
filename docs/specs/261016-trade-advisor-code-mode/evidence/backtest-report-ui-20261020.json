@@ -1,0 +1,31 @@
+﻿{
+    "source":  "read-only replay of production saved records in isolated actual app",
+    "jobId":  "42a023ce-55ee-4a53-9968-64422a64980f",
+    "sourceSnapshotSha256":  "a9329edfc755e803cd695debfe97135fa7e33f077a024477e7a17172bd810b6d",
+    "researchIds":  {
+                        "2026-10-14":  "2e7cd7c7-0c9b-4440-9619-d309970f9185",
+                        "2026-10-15":  "cd5222f0-cf40-46f2-834c-3a10c0a621f7",
+                        "2026-10-16":  "fb9336a1-5661-4fc4-8be5-588fc255ce57"
+                    },
+    "orders":  0,
+    "days":  3,
+    "desktop":  {
+                    "width":  1440,
+                    "charts":  6
+                },
+    "mobile":  {
+                   "width":  390,
+                   "noHorizontalOverflow":  true
+               },
+    "historicalDate":  "2026-10-15",
+    "businessMessages":  3,
+    "exportMatchesJob":  true,
+    "pageErrors":  [
+
+                   ],
+    "sourceCommit":  "8383206d12f13775e2fdd74295347eddb393b162",
+    "executionEventsChecked":  62,
+    "rawDatasetExpanded":  true,
+    "exportDeepEqualSavedJob":  true,
+    "scope":  "真实生产存档在隔离实际应用只读重放；未调用模型、行情或使用生产用户授权；不代表新研究端到端验收"
+}

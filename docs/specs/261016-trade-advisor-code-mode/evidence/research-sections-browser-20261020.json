@@ -1,0 +1,39 @@
+{
+  "scope": "Isolated actual production UI with controlled research, artifact and progress responses; no actual model or market calls",
+  "cases": [
+    {
+      "viewport": "desktop",
+      "passed": true,
+      "checks": [
+        "formal result and journal explained separately",
+        "result open and completed journal closed by default",
+        "independent collapse and keyboard operation",
+        "original summaries and delivery messages preserved",
+        "inner progress timeline remains readable",
+        "reload preserves actual content and defaults",
+        "review report and artifact collapse independently",
+        "active journal opens, manual collapse survives polling",
+        "failed run has no invented conclusion",
+        "no overflow or JS error"
+      ]
+    },
+    {
+      "viewport": "mobile",
+      "passed": true,
+      "checks": [
+        "formal result and journal explained separately",
+        "result open and completed journal closed by default",
+        "independent collapse and keyboard operation",
+        "original summaries and delivery messages preserved",
+        "inner progress timeline remains readable",
+        "reload preserves actual content and defaults",
+        "review report and artifact collapse independently",
+        "active journal opens, manual collapse survives polling",
+        "failed run has no invented conclusion",
+        "no overflow or JS error"
+      ]
+    }
+  ],
+  "errors": [],
+  "passed": true
+}

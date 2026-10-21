@@ -1,0 +1,25 @@
+{
+  "type": "table",
+  "columns": [
+    {
+      "key": "code",
+      "label": "证券"
+    },
+    {
+      "key": "action",
+      "label": "研究判断"
+    },
+    {
+      "key": "reason",
+      "label": "判断依据"
+    }
+  ],
+  "rows": [
+    {
+      "code": "示例证券（非推荐）",
+      "action": "observe",
+      "reason": "结构样例；不是实测或历史收益"
+    }
+  ]
+}
+

@@ -1,0 +1,39 @@
+{
+  "scope": "isolated actual app production build; controlled directory and schema only for UI interaction; no market or model calls",
+  "cases": [
+    {
+      "viewport": "desktop",
+      "passed": true,
+      "cards": 128,
+      "columns": 4,
+      "checks": [
+        "card selection and mixed group state",
+        "chips/remove",
+        "search and empty state",
+        "clear and disabled apply",
+        "applied range preserved",
+        "shared schema picker selection",
+        "footer visible",
+        "no page horizontal overflow"
+      ]
+    },
+    {
+      "viewport": "mobile",
+      "passed": true,
+      "cards": 128,
+      "columns": 2,
+      "checks": [
+        "card selection and mixed group state",
+        "chips/remove",
+        "search and empty state",
+        "clear and disabled apply",
+        "applied range preserved",
+        "shared schema picker selection",
+        "footer visible",
+        "no page horizontal overflow"
+      ]
+    }
+  ],
+  "errors": [],
+  "passed": true
+}

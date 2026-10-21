@@ -1,0 +1,33 @@
+{
+  "scope": "Actual isolated app and HTTP health service, replayed saved real provider rows; controlled first start failure; no upstream/model calls",
+  "cases": [
+    {
+      "viewport": "desktop",
+      "passed": true,
+      "checks": [
+        "refresh gives visible receipt and does not start checks",
+        "ordinary query updates catalog",
+        "start failure visible and retry enabled",
+        "start on same page runs real health HTTP",
+        "progress and all 20 rows update without manual refresh",
+        "reload retains result",
+        "no overflow"
+      ]
+    },
+    {
+      "viewport": "mobile",
+      "passed": true,
+      "checks": [
+        "refresh gives visible receipt and does not start checks",
+        "ordinary query updates catalog",
+        "start failure visible and retry enabled",
+        "start on same page runs real health HTTP",
+        "progress and all 20 rows update without manual refresh",
+        "reload retains result",
+        "no overflow"
+      ]
+    }
+  ],
+  "errors": [],
+  "passed": true
+}

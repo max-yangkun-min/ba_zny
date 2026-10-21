@@ -1,0 +1,114 @@
+{
+  "fetchedAt": "2026-10-19T09:07:37.879003+00:00",
+  "range": {
+    "code": "600000.SH",
+    "start": "2025-08-01",
+    "end": "2025-08-31"
+  },
+  "reports": [
+    {
+      "capability": "announcements",
+      "source": "巨潮资讯",
+      "count": 8,
+      "samples": [
+        {
+          "id": "1224414250",
+          "code": "600000.SH",
+          "name": "浦发银行",
+          "title": "上海浦东发展银行股份有限公司2025年半年度业绩快报公告",
+          "url": "https://static.cninfo.com.cn/finalpage/2025-08-07/1224414250.PDF",
+          "publicationDate": "2025-08-07",
+          "publishedAt": null,
+          "publicationPrecision": "day",
+          "firstPublishedAt": null,
+          "reportPeriod": null,
+          "isRevision": false,
+          "documentKind": "announcement_index",
+          "receiptSha256": "d84548bf48d1287e58e42b52967b88356a1d11ad69d87a69470009683614dbe1"
+        },
+        {
+          "id": "1224519055",
+          "code": "600000.SH",
+          "name": "浦发银行",
+          "title": "上海浦东发展银行股份有限公司关于召开2025年半年度业绩说明会的公告",
+          "url": "https://static.cninfo.com.cn/finalpage/2025-08-20/1224519055.PDF",
+          "publicationDate": "2025-08-20",
+          "publishedAt": null,
+          "publicationPrecision": "day",
+          "firstPublishedAt": null,
+          "reportPeriod": null,
+          "isRevision": false,
+          "documentKind": "announcement_index",
+          "receiptSha256": "d84548bf48d1287e58e42b52967b88356a1d11ad69d87a69470009683614dbe1"
+        }
+      ],
+      "rawReceipts": [
+        {
+          "url": "https://www.cninfo.com.cn/new/information/topSearch/query",
+          "sha256": "4a9f5fb5abeb8c49bd5fac22592cc87f9404a85c36b456c77e47158aa6fe9630"
+        },
+        {
+          "url": "https://www.cninfo.com.cn/new/hisAnnouncement/query",
+          "sha256": "d84548bf48d1287e58e42b52967b88356a1d11ad69d87a69470009683614dbe1"
+        }
+      ],
+      "missing": [],
+      "historicalPointInTimeVerified": false
+    },
+    {
+      "capability": "financials",
+      "source": "巨潮资讯",
+      "count": 2,
+      "samples": [
+        {
+          "id": "1224598139",
+          "code": "600000.SH",
+          "name": "浦发银行",
+          "title": "上海浦东发展银行股份有限公司2025年半年度报告",
+          "url": "https://static.cninfo.com.cn/finalpage/2025-08-28/1224598139.PDF",
+          "publicationDate": "2025-08-28",
+          "publishedAt": null,
+          "publicationPrecision": "day",
+          "firstPublishedAt": null,
+          "reportPeriod": "2025-06-30",
+          "isRevision": false,
+          "documentKind": "periodic_report_index",
+          "receiptSha256": "d84548bf48d1287e58e42b52967b88356a1d11ad69d87a69470009683614dbe1"
+        },
+        {
+          "id": "1224598138",
+          "code": "600000.SH",
+          "name": "浦发银行",
+          "title": "上海浦东发展银行股份有限公司2025年半年度报告摘要",
+          "url": "https://static.cninfo.com.cn/finalpage/2025-08-28/1224598138.PDF",
+          "publicationDate": "2025-08-28",
+          "publishedAt": null,
+          "publicationPrecision": "day",
+          "firstPublishedAt": null,
+          "reportPeriod": "2025-06-30",
+          "isRevision": false,
+          "documentKind": "periodic_report_index",
+          "receiptSha256": "d84548bf48d1287e58e42b52967b88356a1d11ad69d87a69470009683614dbe1"
+        }
+      ],
+      "rawReceipts": [
+        {
+          "url": "https://www.cninfo.com.cn/new/information/topSearch/query",
+          "sha256": "4a9f5fb5abeb8c49bd5fac22592cc87f9404a85c36b456c77e47158aa6fe9630"
+        },
+        {
+          "url": "https://www.cninfo.com.cn/new/hisAnnouncement/query",
+          "sha256": "d84548bf48d1287e58e42b52967b88356a1d11ad69d87a69470009683614dbe1"
+        }
+      ],
+      "missing": [
+        {
+          "code": "600000.SH",
+          "reason": "本能力提供定期报告原文索引，未解析财务指标、全部更正关系或核验首次公开时点"
+        }
+      ],
+      "historicalPointInTimeVerified": false
+    }
+  ],
+  "note": "真实公开查询；当前索引不能证明首次精确公开时点或完整历史修订链；不作历史回测准入"
+}

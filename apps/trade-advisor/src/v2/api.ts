@@ -8,9 +8,9 @@ export function useResource<T=any>(path:string,interval=0){
   useEffect(()=>{let live=true;async function fetchData(){try{const r=await api(path);if(live){setData(r);setError('');}}catch(e){if(live)setError(e instanceof Error?e.message:'读取失败');}finally{if(live)setLoading(false);}}setData(null);setLoading(true);void fetchData();const timer=interval?setInterval(()=>void fetchData(),interval):null;return()=>{live=false;if(timer)clearInterval(timer);};},[path,interval]);
   return {data,error,loading,reload:load};
 }
-export async function connectBA(){
+export async function connectBA(baUrl?:string){
   const popup=window.open('about:blank','trade-advisor-authorization','popup=yes,width=520,height=720');if(!popup)throw new Error('请允许本站打开授权弹窗');
-  let pending:any;try{pending=await api('/api/integrations/ba/start','POST',{});}catch(e){popup.close();throw e;}
+  let pending:any;try{if(baUrl!==undefined)await api('/api/settings','PATCH',{baUrl});pending=await api('/api/integrations/ba/start','POST',{});}catch(e){popup.close();throw e;}
   return new Promise<void>((resolve,reject)=>{
     const cleanup=()=>{removeEventListener('message',message);clearInterval(watch);clearTimeout(timeout);};
     const message=async(event:MessageEvent)=>{if(event.origin!==pending.origin||event.source!==popup||event.data?.type!=='blade-agent:sdk-auth'||event.data.state!==pending.state)return;cleanup();if(event.data.status!=='success'){reject(new Error('授权未完成，请重新连接'));return;}try{await api('/api/integrations/ba/complete','POST',{state:pending.state,code:event.data.code});popup.close();resolve();}catch(e){reject(e);}};

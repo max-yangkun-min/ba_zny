@@ -5,7 +5,7 @@ export type StrategyPackage = {
 };
 export type StrategyVersion = {id: string; strategy_id: string; number: number; hash: string; package: StrategyPackage; created: string; validated: boolean};
 export type Strategy = {id: string; owner: string | null; source: 'builtin' | 'private'; name: string; latest: StrategyVersion; created: string};
-export type Assumptions = {entry: 'open' | 'close'; holdDays: number; position: number; cost: number; benchmark: string; adjustment: 'point-in-time'};
+export type Assumptions = {entry: 'open' | 'close'; holdDays: number; position: number; cost: number; benchmark: string; adjustment: 'point-in-time' | 'none'};
 export const DEFAULT_ASSUMPTIONS: Assumptions = {entry:'open',holdDays:5,position:10,cost:0.2,benchmark:'000300.SH',adjustment:'point-in-time'};
 export type JobKind = 'recommend' | 'generate' | 'validate' | 'backtest' | 'review' | 'review_analysis' | 'probe';
 export type JobStatus = 'queued' | 'running' | 'completed' | 'failed' | 'canceled';

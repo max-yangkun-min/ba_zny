@@ -1,0 +1,31 @@
+{
+  "scope": "Isolated actual app production build; frontend visibility only, no model or market calls",
+  "cases": [
+    {
+      "viewport": "desktop",
+      "passed": true,
+      "checks": [
+        "navigation hidden",
+        "notification entry hidden",
+        "direct URLs redirect to workbench",
+        "notification preferences hidden",
+        "remaining settings available",
+        "no page overflow"
+      ]
+    },
+    {
+      "viewport": "mobile",
+      "passed": true,
+      "checks": [
+        "navigation hidden",
+        "notification entry hidden",
+        "direct URLs redirect to workbench",
+        "notification preferences hidden",
+        "remaining settings available",
+        "no page overflow"
+      ]
+    }
+  ],
+  "errors": [],
+  "passed": true
+}

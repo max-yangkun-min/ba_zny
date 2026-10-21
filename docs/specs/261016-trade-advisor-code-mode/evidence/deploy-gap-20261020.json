@@ -1,0 +1,19 @@
+{
+  "source": "bb8f992fb0518529ab2261ae7466e68857794594",
+  "previous": "/opt/trade-advisor/releases/20261019-5537bb2/apps/trade-advisor",
+  "candidate": "/opt/trade-advisor/releases/20261019-bb8f992/apps/trade-advisor",
+  "backup": "/opt/trade-advisor/backups/trade-bb8f992-20261019T160405Z",
+  "startedAt": "20261019T160405Z",
+  "restoreRehearsalPassed": true,
+  "status": "deployed",
+  "finishedAt": "2026-10-19T16:04:26.282003+00:00",
+  "health": true,
+  "checkedDeepLinks": [
+    "/review",
+    "/backtest",
+    "/push",
+    "/workspace/create",
+    "/"
+  ],
+  "browserVerified": false
+}

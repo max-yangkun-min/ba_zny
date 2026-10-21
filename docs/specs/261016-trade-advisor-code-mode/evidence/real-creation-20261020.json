@@ -1,0 +1,50 @@
+{
+  "sourceCommit": "bb8f992fb0518529ab2261ae7466e68857794594",
+  "passed": true,
+  "productionWrites": false,
+  "browserVerified": false,
+  "realModel": true,
+  "draftId": "6f0cf37c-a7f5-4bf7-a030-fcd68d91a4ad",
+  "conversationId": "7216cd5f-d9f1-48d5-8790-73c0235adc21",
+  "firstDelivery": {
+    "researchId": "fb8aac50-9176-48c2-b524-d2d4c02e2f07",
+    "sessionId": "2026-1019-1552-ajl3sieu",
+    "status": "completed"
+  },
+  "finalDelivery": {
+    "researchId": "ed9c177d-a899-4d77-a9c7-670921b89b35",
+    "sessionId": "2026-1019-1604-amyllnlf",
+    "status": "completed",
+    "outcome": "strategy_updated"
+  },
+  "versions": [
+    {
+      "id": "1c5ff2cf-68de-4531-b5df-fc2babcc7c71",
+      "version": 1,
+      "hash": "8237d7c751c2f5de0d914946cc7ab572298c6c5aa0db19e2053c346ae0165c42",
+      "windowDefault": 20
+    },
+    {
+      "id": "cdc95a06-8ce3-47dc-ae0a-10c09c0985c5",
+      "version": 2,
+      "hash": "eace54f0a92f50c37660681898a76438e09cad22203be4b93fdcd9e082704dfd",
+      "windowDefault": 10
+    },
+    {
+      "id": "fb5cbc43-7b85-4cc2-8cea-3fee2a2036c5",
+      "version": 3,
+      "hash": "eace54f0a92f50c37660681898a76438e09cad22203be4b93fdcd9e082704dfd",
+      "windowDefault": 10
+    }
+  ],
+  "originalUnchanged": true,
+  "recommendationQuotaUsedDelta": 0,
+  "nativeQuestionAnswers": 0,
+  "limitations": [
+    "Initial draft was created by real model on c487834. First attempt waited for native confirmation and timed out.",
+    "First publication formally delivered on bb8f992; iteration saved and published window10, then repeated invalid BA fields and timed out.",
+    "Fresh continuation verified actual files/versions and formally delivered; cancellation records preserved.",
+    "Not a single uninterrupted browser conversation; native answer path has controlled tests, not this real run.",
+    "Model called publish twice with different request IDs, creating v2/v3 with identical content hash; no historical revision was overwritten."
+  ]
+}

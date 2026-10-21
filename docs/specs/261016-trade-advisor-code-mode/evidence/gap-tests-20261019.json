@@ -1,0 +1,47 @@
+{
+  "date": "2026-10-19",
+  "node": {
+    "passed": 103,
+    "failed": 0,
+    "realModel": false
+  },
+  "typecheck": "passed",
+  "build": "passed",
+  "api": {
+    "routes": 117,
+    "authReview": [],
+    "expectedUnavailable": [
+      {
+        "method": "GET",
+        "path": "/api/backtests/data",
+        "anonymous": 401,
+        "authenticated": 503,
+        "authGuard": "passed",
+        "serverError": true
+      }
+    ],
+    "sourceCommit": "bb8f992"
+  },
+  "realBrowserVerified": false,
+  "productionDeployment": {
+    "source": "042101ef587fc7a741ee2578e8e8936d1be6eed3",
+    "restoreRehearsal": "passed",
+    "evidence": "deploy-signal-limit-20261020.json"
+  },
+  "realBackendEvidence": {
+    "researchPipeline": "passed on c487834, 89 BaoStock daily bars + Python MCP + formal delivery",
+    "observation": "passed on c487834, actual clock, one notification, quota +1",
+    "observationProcessRestart": "passed, no duplicate run/quota/notice",
+    "creation": "passed via actual file creation, immutable publication and continuation delivery; iteration timeout preserved, not an uninterrupted browser flow",
+    "modelBacktest": "passed on 042101e: one final buy, two fills, independent Decimal cash check; snapshot-price only, prior semantic failure preserved"
+  },
+  "linuxNode": {
+    "passed": 103,
+    "failed": 0
+  },
+  "remaining": [
+    "real desktop/mobile browser flow and two-account page isolation",
+    "native AskUserQuestion real answer receipt flow",
+    "strict point-in-time historical industry/data coverage"
+  ]
+}

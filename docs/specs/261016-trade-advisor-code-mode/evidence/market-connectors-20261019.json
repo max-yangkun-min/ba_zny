@@ -1,0 +1,1175 @@
+{
+  "coldHttpProbe": {
+    "createdAt": "2026-10-19T10:08:06.886Z",
+    "mode": "isolated-real-http-real-providers",
+    "productionUsersChanged": false,
+    "productionJobsCreated": false,
+    "modelCalls": 0,
+    "queries": [
+      {
+        "query": {
+          "capability": "securities",
+          "source": "baostock",
+          "params": {
+            "search": "600000",
+            "limit": 2
+          }
+        },
+        "datasetId": "f74245ee-d113-4a66-bc68-04e71609899e",
+        "httpStatus": 200,
+        "status": "available",
+        "rows": 1,
+        "elapsedMs": 1841,
+        "source": "BaoStock",
+        "provenance": {
+          "provider": "baostock",
+          "marketTime": null,
+          "fetchedAt": "2026-10-19T10:08:09.483494+00:00",
+          "retrievedAt": "2026-10-19T10:08:09.492Z",
+          "availableAt": null,
+          "availableAtEvidence": null,
+          "classification": null,
+          "classificationVersion": null,
+          "adjustment": null,
+          "units": {},
+          "request": {
+            "capability": "securities",
+            "source": "baostock",
+            "params": {
+              "search": "600000",
+              "limit": 2
+            }
+          }
+        },
+        "missing": [],
+        "error": null,
+        "sdkInvocationsAcknowledged": 0,
+        "fieldNames": [
+          "code",
+          "name",
+          "listedAt",
+          "delistedAt",
+          "status"
+        ],
+        "sample": [
+          {
+            "code": "600000.SH",
+            "name": "浦发银行",
+            "listedAt": "1999-11-10",
+            "delistedAt": null,
+            "status": "1"
+          }
+        ],
+        "cacheVerified": true
+      },
+      {
+        "query": {
+          "capability": "industries",
+          "source": "sw",
+          "params": {}
+        },
+        "datasetId": "edfe1dba-d308-4931-be0e-a808a702a7f9",
+        "httpStatus": 200,
+        "status": "partial",
+        "rows": 497,
+        "elapsedMs": 2134,
+        "source": "申万分类 / 乐咕乐股",
+        "provenance": {
+          "provider": "sw",
+          "marketTime": null,
+          "fetchedAt": "2026-10-19T10:08:11.585403+00:00",
+          "retrievedAt": "2026-10-19T10:08:11.642Z",
+          "availableAt": null,
+          "availableAtEvidence": null,
+          "classification": "sw",
+          "classificationVersion": null,
+          "adjustment": null,
+          "units": {},
+          "request": {
+            "capability": "industries",
+            "source": "sw",
+            "params": {}
+          }
+        },
+        "missing": [
+          {
+            "reason": "当前申万目录转载；分类版本和历史可得时点未独立核验"
+          }
+        ],
+        "error": null,
+        "sdkInvocationsAcknowledged": 0,
+        "fieldNames": [
+          "code",
+          "name",
+          "level",
+          "classification",
+          "classificationVersion"
+        ],
+        "sample": [
+          {
+            "code": "801010.SI",
+            "name": "农林牧渔",
+            "level": 1,
+            "classification": "sw",
+            "classificationVersion": null
+          }
+        ],
+        "cacheVerified": true
+      },
+      {
+        "query": {
+          "capability": "members",
+          "source": "sw",
+          "params": {
+            "names": [
+              "850111.SI"
+            ]
+          }
+        },
+        "datasetId": "acf2b11d-c6f8-4167-9778-3e435d3e7618",
+        "httpStatus": 200,
+        "status": "unavailable",
+        "rows": 0,
+        "elapsedMs": 4041,
+        "source": "sw",
+        "provenance": {
+          "provider": "sw",
+          "marketTime": null,
+          "fetchedAt": null,
+          "retrievedAt": "2026-10-19T10:08:15.672Z",
+          "availableAt": null,
+          "availableAtEvidence": null,
+          "classification": null,
+          "classificationVersion": null,
+          "adjustment": null,
+          "units": {},
+          "request": {
+            "capability": "members",
+            "source": "sw",
+            "params": {
+              "names": [
+                "850111.SI"
+              ]
+            }
+          }
+        },
+        "missing": [
+          {
+            "reason": "来源调用失败或数据契约不足；本次不自动重复请求，请检查能力健康状态"
+          }
+        ],
+        "error": null,
+        "sdkInvocationsAcknowledged": 0,
+        "fieldNames": [],
+        "sample": [],
+        "cacheVerified": true
+      },
+      {
+        "query": {
+          "capability": "news",
+          "source": "sse",
+          "params": {
+            "start": "2026-01-01",
+            "end": "2026-10-19"
+          }
+        },
+        "datasetId": "a7a7cb6d-90c2-497e-a982-02a7805abe30",
+        "httpStatus": 200,
+        "status": "partial",
+        "rows": 15,
+        "elapsedMs": 1034,
+        "source": "上海证券交易所",
+        "provenance": {
+          "provider": "sse",
+          "marketTime": "2026-09-24",
+          "fetchedAt": "2026-10-19T10:08:16.372616+00:00",
+          "retrievedAt": "2026-10-19T10:08:16.772Z",
+          "availableAt": null,
+          "availableAtEvidence": null,
+          "classification": null,
+          "classificationVersion": null,
+          "adjustment": null,
+          "units": {},
+          "request": {
+            "capability": "news",
+            "source": "sse",
+            "params": {
+              "start": "2026-01-01",
+              "end": "2026-10-19"
+            }
+          }
+        },
+        "missing": [
+          {
+            "code": null,
+            "reason": "仅上交所热点动态当前列表；未遍历历史分页、全文或核验首次公开时间；有证券筛选时仅匹配标题代码"
+          }
+        ],
+        "error": null,
+        "sdkInvocationsAcknowledged": 0,
+        "fieldNames": [
+          "id",
+          "title",
+          "url",
+          "publicationDate",
+          "publishedAt",
+          "firstPublishedAt",
+          "scope",
+          "source",
+          "code"
+        ],
+        "sample": [
+          {
+            "id": "d2ec881c49e9f121226050e990f4c5318eb0d1c5b1b0c3da2a71cb0d201145ec",
+            "title": "吸引境外中长期资金入市 上交所举办“国际投资者赴境内调研上市公司”活动",
+            "url": "https://www.sse.com.cn/aboutus/mediacenter/hotandd/c/c_20260924_10833301.shtml",
+            "publicationDate": "2026-09-24",
+            "publishedAt": null,
+            "firstPublishedAt": null,
+            "scope": "market",
+            "source": "上海证券交易所",
+            "code": null
+          }
+        ],
+        "cacheVerified": true
+      },
+      {
+        "query": {
+          "capability": "financials",
+          "source": "baostock",
+          "params": {
+            "code": "600000.SH",
+            "start": "2025-08-01",
+            "end": "2025-08-31"
+          }
+        },
+        "datasetId": "597755ff-ab78-4a15-9090-75e74d57dbbd",
+        "httpStatus": 200,
+        "status": "partial",
+        "rows": 1,
+        "elapsedMs": 2169,
+        "source": "BaoStock",
+        "provenance": {
+          "provider": "baostock",
+          "marketTime": "2025-08-28",
+          "fetchedAt": "2026-10-19T10:08:18.944954+00:00",
+          "retrievedAt": "2026-10-19T10:08:18.960Z",
+          "availableAt": null,
+          "availableAtEvidence": null,
+          "classification": null,
+          "classificationVersion": null,
+          "adjustment": null,
+          "units": {},
+          "request": {
+            "capability": "financials",
+            "source": "baostock",
+            "params": {
+              "start": "2025-08-01",
+              "end": "2025-08-31",
+              "code": "600000.SH"
+            }
+          }
+        },
+        "missing": [
+          {
+            "code": "600000.SH",
+            "reason": "季度盈利指标为当前供应商版本；未证明更正前原值及首次公开时间，不用于严格历史准入；金额/比率以 raw 字段定义为准"
+          }
+        ],
+        "error": null,
+        "sdkInvocationsAcknowledged": 0,
+        "fieldNames": [
+          "code",
+          "reportPeriod",
+          "publicationDate",
+          "firstPublishedAt",
+          "metrics",
+          "raw"
+        ],
+        "sample": [
+          {
+            "code": "600000.SH",
+            "reportPeriod": "2025-06-30",
+            "publicationDate": "2025-08-28",
+            "firstPublishedAt": null,
+            "metrics": {
+              "roeAvg": 0.038893,
+              "npMargin": 0.330105,
+              "netProfit": 29894000000,
+              "epsTTM": 1.586215,
+              "MBRevenue": 149538000000,
+              "totalShare": 30264499183,
+              "liqaShare": 30264499183
+            },
+            "raw": {
+              "code": "sh.600000",
+              "pubDate": "2025-08-28",
+              "statDate": "2025-06-30",
+              "roeAvg": "0.038893",
+              "npMargin": "0.330105",
+              "gpMargin": "",
+              "netProfit": "29894000000.000000",
+              "epsTTM": "1.586215",
+              "MBRevenue": "149538000000.000000",
+              "totalShare": "30264499183.00",
+              "liqaShare": "30264499183.00"
+            }
+          }
+        ],
+        "cacheVerified": true
+      }
+    ],
+    "isolation": [
+      {
+        "capability": "securities",
+        "source": "baostock",
+        "foreignDatasetStatus": 404
+      },
+      {
+        "capability": "industries",
+        "source": "sw",
+        "foreignDatasetStatus": 404
+      },
+      {
+        "capability": "members",
+        "source": "sw",
+        "foreignDatasetStatus": 404
+      },
+      {
+        "capability": "news",
+        "source": "sse",
+        "foreignDatasetStatus": 404
+      },
+      {
+        "capability": "financials",
+        "source": "baostock",
+        "foreignDatasetStatus": 404
+      }
+    ],
+    "catalog": [
+      {
+        "capability": "securities",
+        "name": "证券检索与身份",
+        "sources": [
+          {
+            "id": "baostock",
+            "name": "BaoStock",
+            "state": "requires_verification",
+            "historicalPointInTimeVerified": false,
+            "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+          }
+        ]
+      },
+      {
+        "capability": "quotes",
+        "name": "证券报价",
+        "sources": [
+          {
+            "id": "tdx",
+            "name": "通达信",
+            "state": "requires_verification",
+            "historicalPointInTimeVerified": false,
+            "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+          }
+        ]
+      },
+      {
+        "capability": "daily",
+        "name": "历史日K",
+        "sources": [
+          {
+            "id": "tdx",
+            "name": "通达信",
+            "state": "requires_verification",
+            "historicalPointInTimeVerified": false,
+            "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+          },
+          {
+            "id": "baostock",
+            "name": "BaoStock",
+            "state": "requires_verification",
+            "historicalPointInTimeVerified": false,
+            "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+          },
+          {
+            "id": "tencent",
+            "name": "腾讯",
+            "state": "requires_verification",
+            "historicalPointInTimeVerified": false,
+            "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+          }
+        ]
+      },
+      {
+        "capability": "minute",
+        "name": "分钟行情",
+        "sources": [
+          {
+            "id": "tdx",
+            "name": "通达信",
+            "state": "requires_verification",
+            "historicalPointInTimeVerified": false,
+            "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+          }
+        ]
+      },
+      {
+        "capability": "calendar",
+        "name": "交易日历",
+        "sources": [
+          {
+            "id": "tdx",
+            "name": "通达信",
+            "state": "requires_verification",
+            "historicalPointInTimeVerified": false,
+            "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+          },
+          {
+            "id": "baostock",
+            "name": "BaoStock",
+            "state": "requires_verification",
+            "historicalPointInTimeVerified": false,
+            "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+          }
+        ]
+      },
+      {
+        "capability": "industries",
+        "name": "行业目录",
+        "sources": [
+          {
+            "id": "tdx",
+            "name": "通达信",
+            "state": "requires_verification",
+            "historicalPointInTimeVerified": false,
+            "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+          },
+          {
+            "id": "sw",
+            "name": "申万",
+            "state": "requires_verification",
+            "historicalPointInTimeVerified": false,
+            "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+          }
+        ]
+      },
+      {
+        "capability": "members",
+        "name": "行业成员",
+        "sources": [
+          {
+            "id": "tdx",
+            "name": "通达信",
+            "state": "requires_verification",
+            "historicalPointInTimeVerified": false,
+            "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+          },
+          {
+            "id": "sw",
+            "name": "申万",
+            "state": "requires_verification",
+            "historicalPointInTimeVerified": false,
+            "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+          }
+        ]
+      },
+      {
+        "capability": "announcements",
+        "name": "公司公告",
+        "sources": [
+          {
+            "id": "cninfo",
+            "name": "巨潮资讯",
+            "state": "requires_verification",
+            "historicalPointInTimeVerified": false,
+            "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+          },
+          {
+            "id": "tdx",
+            "name": "通达信",
+            "state": "not_connected",
+            "historicalPointInTimeVerified": false,
+            "reason": "该能力的来源尚未接通，不以其他分类或来源替代"
+          }
+        ]
+      },
+      {
+        "capability": "news",
+        "name": "新闻资讯",
+        "sources": [
+          {
+            "id": "sse",
+            "name": "上交所公开新闻",
+            "state": "requires_verification",
+            "historicalPointInTimeVerified": false,
+            "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+          },
+          {
+            "id": "tdx",
+            "name": "通达信",
+            "state": "not_connected",
+            "historicalPointInTimeVerified": false,
+            "reason": "该能力的来源尚未接通，不以其他分类或来源替代"
+          }
+        ]
+      },
+      {
+        "capability": "financials",
+        "name": "财务资料",
+        "sources": [
+          {
+            "id": "cninfo",
+            "name": "巨潮资讯",
+            "state": "requires_verification",
+            "historicalPointInTimeVerified": false,
+            "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+          },
+          {
+            "id": "baostock",
+            "name": "BaoStock",
+            "state": "requires_verification",
+            "historicalPointInTimeVerified": false,
+            "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+          }
+        ]
+      },
+      {
+        "capability": "corporate_actions",
+        "name": "公司行动",
+        "sources": [
+          {
+            "id": "cninfo",
+            "name": "巨潮资讯",
+            "state": "requires_verification",
+            "historicalPointInTimeVerified": false,
+            "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+          },
+          {
+            "id": "tdx",
+            "name": "通达信",
+            "state": "requires_verification",
+            "historicalPointInTimeVerified": false,
+            "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+          }
+        ]
+      }
+    ],
+    "priceCrossCheck": [],
+    "finishedAt": "2026-10-19T10:08:19.000Z",
+    "sdkInvocationsAcknowledged": 0,
+    "quota": {
+      "pending": 0,
+      "used": 0
+    }
+  },
+  "fixedHttpProbe": {
+    "createdAt": "2026-10-19T10:11:39.768Z",
+    "mode": "isolated-real-http-real-providers",
+    "productionUsersChanged": false,
+    "productionJobsCreated": false,
+    "modelCalls": 0,
+    "queries": [
+      {
+        "query": {
+          "capability": "securities",
+          "source": "baostock",
+          "params": {
+            "search": "600000",
+            "limit": 2
+          }
+        },
+        "datasetId": "1d3e69af-016b-401c-bdc0-27a29bb2215d",
+        "httpStatus": 200,
+        "status": "available",
+        "rows": 1,
+        "elapsedMs": 149,
+        "source": "BaoStock",
+        "provenance": {
+          "provider": "baostock",
+          "marketTime": null,
+          "fetchedAt": "2026-10-19T10:08:09.483494+00:00",
+          "retrievedAt": "2026-10-19T10:11:41.123Z",
+          "availableAt": null,
+          "availableAtEvidence": null,
+          "classification": null,
+          "classificationVersion": null,
+          "adjustment": null,
+          "units": {},
+          "request": {
+            "capability": "securities",
+            "source": "baostock",
+            "params": {
+              "search": "600000",
+              "limit": 2
+            }
+          }
+        },
+        "missing": [],
+        "error": null,
+        "sdkInvocationsAcknowledged": 0,
+        "fieldNames": [
+          "code",
+          "name",
+          "listedAt",
+          "delistedAt",
+          "status"
+        ],
+        "sample": [
+          {
+            "code": "600000.SH",
+            "name": "浦发银行",
+            "listedAt": "1999-11-10",
+            "delistedAt": null,
+            "status": "1"
+          }
+        ],
+        "cacheVerified": true
+      },
+      {
+        "query": {
+          "capability": "industries",
+          "source": "sw",
+          "params": {}
+        },
+        "datasetId": "692f12d9-db75-4239-9ae9-5aa8577afb86",
+        "httpStatus": 200,
+        "status": "partial",
+        "rows": 497,
+        "elapsedMs": 63,
+        "source": "申万分类 / 乐咕乐股",
+        "provenance": {
+          "provider": "sw",
+          "marketTime": null,
+          "fetchedAt": "2026-10-19T10:08:11.585403+00:00",
+          "retrievedAt": "2026-10-19T10:11:41.212Z",
+          "availableAt": null,
+          "availableAtEvidence": null,
+          "classification": "sw",
+          "classificationVersion": null,
+          "adjustment": null,
+          "units": {},
+          "request": {
+            "capability": "industries",
+            "source": "sw",
+            "params": {}
+          }
+        },
+        "missing": [
+          {
+            "reason": "当前申万目录转载；分类版本和历史可得时点未独立核验"
+          }
+        ],
+        "error": null,
+        "sdkInvocationsAcknowledged": 0,
+        "fieldNames": [
+          "code",
+          "name",
+          "level",
+          "classification",
+          "classificationVersion"
+        ],
+        "sample": [
+          {
+            "code": "801010.SI",
+            "name": "农林牧渔",
+            "level": 1,
+            "classification": "sw",
+            "classificationVersion": null
+          }
+        ],
+        "cacheVerified": true
+      },
+      {
+        "query": {
+          "capability": "members",
+          "source": "sw",
+          "params": {
+            "names": [
+              "850111.SI"
+            ]
+          }
+        },
+        "datasetId": "df01427e-41e0-4ba4-b318-7a096a17ea3e",
+        "httpStatus": 200,
+        "status": "partial",
+        "rows": 8,
+        "elapsedMs": 74,
+        "source": "申万分类 / 乐咕乐股",
+        "provenance": {
+          "provider": "sw",
+          "marketTime": null,
+          "fetchedAt": "2026-10-19T10:10:10.666272+00:00",
+          "retrievedAt": "2026-10-19T10:11:41.286Z",
+          "availableAt": null,
+          "availableAtEvidence": null,
+          "classification": "sw",
+          "classificationVersion": null,
+          "adjustment": null,
+          "units": {},
+          "request": {
+            "capability": "members",
+            "source": "sw",
+            "params": {
+              "names": [
+                "850111.SI"
+              ]
+            }
+          }
+        },
+        "missing": [
+          {
+            "reason": "当前成分转载，不含历史生效/退出与首次可得证明"
+          }
+        ],
+        "error": null,
+        "sdkInvocationsAcknowledged": 0,
+        "fieldNames": [
+          "industry_code",
+          "industry_name",
+          "classification",
+          "code",
+          "name"
+        ],
+        "sample": [
+          {
+            "industry_code": "850111.SI",
+            "industry_name": "种子",
+            "classification": "sw",
+            "code": "600313.SH",
+            "name": "农发种业"
+          }
+        ],
+        "cacheVerified": true
+      },
+      {
+        "query": {
+          "capability": "news",
+          "source": "sse",
+          "params": {
+            "start": "2026-01-01",
+            "end": "2026-10-19"
+          }
+        },
+        "datasetId": "b26e34e5-406f-41f8-bc1c-0e6de6150035",
+        "httpStatus": 200,
+        "status": "partial",
+        "rows": 15,
+        "elapsedMs": 38,
+        "source": "上海证券交易所",
+        "provenance": {
+          "provider": "sse",
+          "marketTime": "2026-09-24",
+          "fetchedAt": "2026-10-19T10:08:16.372616+00:00",
+          "retrievedAt": "2026-10-19T10:11:41.351Z",
+          "availableAt": null,
+          "availableAtEvidence": null,
+          "classification": null,
+          "classificationVersion": null,
+          "adjustment": null,
+          "units": {},
+          "request": {
+            "capability": "news",
+            "source": "sse",
+            "params": {
+              "start": "2026-01-01",
+              "end": "2026-10-19"
+            }
+          }
+        },
+        "missing": [
+          {
+            "code": null,
+            "reason": "仅上交所热点动态当前列表；未遍历历史分页、全文或核验首次公开时间；有证券筛选时仅匹配标题代码"
+          }
+        ],
+        "error": null,
+        "sdkInvocationsAcknowledged": 0,
+        "fieldNames": [
+          "id",
+          "title",
+          "url",
+          "publicationDate",
+          "publishedAt",
+          "firstPublishedAt",
+          "scope",
+          "source",
+          "code"
+        ],
+        "sample": [
+          {
+            "id": "d2ec881c49e9f121226050e990f4c5318eb0d1c5b1b0c3da2a71cb0d201145ec",
+            "title": "吸引境外中长期资金入市 上交所举办“国际投资者赴境内调研上市公司”活动",
+            "url": "https://www.sse.com.cn/aboutus/mediacenter/hotandd/c/c_20260924_10833301.shtml",
+            "publicationDate": "2026-09-24",
+            "publishedAt": null,
+            "firstPublishedAt": null,
+            "scope": "market",
+            "source": "上海证券交易所",
+            "code": null
+          }
+        ],
+        "cacheVerified": true
+      },
+      {
+        "query": {
+          "capability": "financials",
+          "source": "baostock",
+          "params": {
+            "code": "600000.SH",
+            "start": "2025-08-01",
+            "end": "2025-08-31"
+          }
+        },
+        "datasetId": "03a0796c-c1b5-4547-9b85-ecfddc4f8b5a",
+        "httpStatus": 200,
+        "status": "partial",
+        "rows": 1,
+        "elapsedMs": 37,
+        "source": "BaoStock",
+        "provenance": {
+          "provider": "baostock",
+          "marketTime": "2025-08-28",
+          "fetchedAt": "2026-10-19T10:08:18.944954+00:00",
+          "retrievedAt": "2026-10-19T10:11:41.401Z",
+          "availableAt": null,
+          "availableAtEvidence": null,
+          "classification": null,
+          "classificationVersion": null,
+          "adjustment": null,
+          "units": {},
+          "request": {
+            "capability": "financials",
+            "source": "baostock",
+            "params": {
+              "start": "2025-08-01",
+              "end": "2025-08-31",
+              "code": "600000.SH"
+            }
+          }
+        },
+        "missing": [
+          {
+            "code": "600000.SH",
+            "reason": "季度盈利指标为当前供应商版本；未证明更正前原值及首次公开时间，不用于严格历史准入；金额/比率以 raw 字段定义为准"
+          }
+        ],
+        "error": null,
+        "sdkInvocationsAcknowledged": 0,
+        "fieldNames": [
+          "code",
+          "reportPeriod",
+          "publicationDate",
+          "firstPublishedAt",
+          "metrics",
+          "raw"
+        ],
+        "sample": [
+          {
+            "code": "600000.SH",
+            "reportPeriod": "2025-06-30",
+            "publicationDate": "2025-08-28",
+            "firstPublishedAt": null,
+            "metrics": {
+              "roeAvg": 0.038893,
+              "npMargin": 0.330105,
+              "netProfit": 29894000000,
+              "epsTTM": 1.586215,
+              "MBRevenue": 149538000000,
+              "totalShare": 30264499183,
+              "liqaShare": 30264499183
+            },
+            "raw": {
+              "code": "sh.600000",
+              "pubDate": "2025-08-28",
+              "statDate": "2025-06-30",
+              "roeAvg": "0.038893",
+              "npMargin": "0.330105",
+              "gpMargin": "",
+              "netProfit": "29894000000.000000",
+              "epsTTM": "1.586215",
+              "MBRevenue": "149538000000.000000",
+              "totalShare": "30264499183.00",
+              "liqaShare": "30264499183.00"
+            }
+          }
+        ],
+        "cacheVerified": true
+      }
+    ],
+    "isolation": [
+      {
+        "capability": "securities",
+        "source": "baostock",
+        "foreignDatasetStatus": 404
+      },
+      {
+        "capability": "industries",
+        "source": "sw",
+        "foreignDatasetStatus": 404
+      },
+      {
+        "capability": "members",
+        "source": "sw",
+        "foreignDatasetStatus": 404
+      },
+      {
+        "capability": "news",
+        "source": "sse",
+        "foreignDatasetStatus": 404
+      },
+      {
+        "capability": "financials",
+        "source": "baostock",
+        "foreignDatasetStatus": 404
+      }
+    ],
+    "catalog": [
+      {
+        "capability": "securities",
+        "name": "证券检索与身份",
+        "sources": [
+          {
+            "id": "baostock",
+            "name": "BaoStock",
+            "state": "requires_verification",
+            "historicalPointInTimeVerified": false,
+            "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+          }
+        ]
+      },
+      {
+        "capability": "quotes",
+        "name": "证券报价",
+        "sources": [
+          {
+            "id": "tdx",
+            "name": "通达信",
+            "state": "requires_verification",
+            "historicalPointInTimeVerified": false,
+            "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+          }
+        ]
+      },
+      {
+        "capability": "daily",
+        "name": "历史日K",
+        "sources": [
+          {
+            "id": "tdx",
+            "name": "通达信",
+            "state": "requires_verification",
+            "historicalPointInTimeVerified": false,
+            "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+          },
+          {
+            "id": "baostock",
+            "name": "BaoStock",
+            "state": "requires_verification",
+            "historicalPointInTimeVerified": false,
+            "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+          },
+          {
+            "id": "tencent",
+            "name": "腾讯",
+            "state": "requires_verification",
+            "historicalPointInTimeVerified": false,
+            "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+          }
+        ]
+      },
+      {
+        "capability": "minute",
+        "name": "分钟行情",
+        "sources": [
+          {
+            "id": "tdx",
+            "name": "通达信",
+            "state": "requires_verification",
+            "historicalPointInTimeVerified": false,
+            "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+          }
+        ]
+      },
+      {
+        "capability": "calendar",
+        "name": "交易日历",
+        "sources": [
+          {
+            "id": "tdx",
+            "name": "通达信",
+            "state": "requires_verification",
+            "historicalPointInTimeVerified": false,
+            "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+          },
+          {
+            "id": "baostock",
+            "name": "BaoStock",
+            "state": "requires_verification",
+            "historicalPointInTimeVerified": false,
+            "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+          }
+        ]
+      },
+      {
+        "capability": "industries",
+        "name": "行业目录",
+        "sources": [
+          {
+            "id": "tdx",
+            "name": "通达信",
+            "state": "requires_verification",
+            "historicalPointInTimeVerified": false,
+            "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+          },
+          {
+            "id": "sw",
+            "name": "申万",
+            "state": "requires_verification",
+            "historicalPointInTimeVerified": false,
+            "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+          }
+        ]
+      },
+      {
+        "capability": "members",
+        "name": "行业成员",
+        "sources": [
+          {
+            "id": "tdx",
+            "name": "通达信",
+            "state": "requires_verification",
+            "historicalPointInTimeVerified": false,
+            "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+          },
+          {
+            "id": "sw",
+            "name": "申万",
+            "state": "requires_verification",
+            "historicalPointInTimeVerified": false,
+            "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+          }
+        ]
+      },
+      {
+        "capability": "announcements",
+        "name": "公司公告",
+        "sources": [
+          {
+            "id": "cninfo",
+            "name": "巨潮资讯",
+            "state": "requires_verification",
+            "historicalPointInTimeVerified": false,
+            "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+          },
+          {
+            "id": "tdx",
+            "name": "通达信",
+            "state": "not_connected",
+            "historicalPointInTimeVerified": false,
+            "reason": "该能力的来源尚未接通，不以其他分类或来源替代"
+          }
+        ]
+      },
+      {
+        "capability": "news",
+        "name": "新闻资讯",
+        "sources": [
+          {
+            "id": "sse",
+            "name": "上交所公开新闻",
+            "state": "requires_verification",
+            "historicalPointInTimeVerified": false,
+            "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+          },
+          {
+            "id": "tdx",
+            "name": "通达信",
+            "state": "not_connected",
+            "historicalPointInTimeVerified": false,
+            "reason": "该能力的来源尚未接通，不以其他分类或来源替代"
+          }
+        ]
+      },
+      {
+        "capability": "financials",
+        "name": "财务资料",
+        "sources": [
+          {
+            "id": "cninfo",
+            "name": "巨潮资讯",
+            "state": "requires_verification",
+            "historicalPointInTimeVerified": false,
+            "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+          },
+          {
+            "id": "baostock",
+            "name": "BaoStock",
+            "state": "requires_verification",
+            "historicalPointInTimeVerified": false,
+            "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+          }
+        ]
+      },
+      {
+        "capability": "corporate_actions",
+        "name": "公司行动",
+        "sources": [
+          {
+            "id": "cninfo",
+            "name": "巨潮资讯",
+            "state": "requires_verification",
+            "historicalPointInTimeVerified": false,
+            "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+          },
+          {
+            "id": "tdx",
+            "name": "通达信",
+            "state": "requires_verification",
+            "historicalPointInTimeVerified": false,
+            "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+          }
+        ]
+      }
+    ],
+    "priceCrossCheck": [],
+    "finishedAt": "2026-10-19T10:11:41.431Z",
+    "sdkInvocationsAcknowledged": 0,
+    "quota": {
+      "pending": 0,
+      "used": 0
+    }
+  },
+  "corporateActionYearSample": {
+    "rows": [
+      {
+        "code": "600000.SH",
+        "announced_at": "2025-07-10",
+        "ex_date": "2025-07-16",
+        "record_date": "2025-07-15",
+        "pay_date": "2025-07-16",
+        "shares_available_date": null,
+        "cash_per_10": 4.1,
+        "bonus_per_10": null,
+        "transfer_per_10": null,
+        "description": "10派4.1元(含税)"
+      }
+    ],
+    "source": "巨潮资讯",
+    "marketTime": "2025-07-16",
+    "fetchedAt": "2026-10-19T10:12:19.945830+00:00",
+    "adjustment": null,
+    "classification": null,
+    "classificationVersion": null,
+    "availableAt": null,
+    "availableAtEvidence": null,
+    "pointInTimeVerified": false,
+    "missing": [
+      {
+        "code": "600000.SH",
+        "reason": "巨潮分红补充资料；尚未核验全部配股、拆股及资料完整性"
+      }
+    ],
+    "sdkInvocations": 0
+  },
+  "note": "Isolated databases and real providers; no production changes; partial sources do not establish historical PIT."
+}

@@ -1,0 +1,1444 @@
+{
+  "createdAt": "2026-10-19T09:54:50.446Z",
+  "mode": "isolated-real-http-real-providers",
+  "productionUsersChanged": false,
+  "productionJobsCreated": false,
+  "modelCalls": 0,
+  "queries": [
+    {
+      "query": {
+        "capability": "securities",
+        "source": "baostock",
+        "params": {
+          "search": "600000",
+          "limit": 2
+        }
+      },
+      "httpStatus": 200,
+      "status": "unavailable",
+      "rows": 0,
+      "elapsedMs": 179,
+      "source": "baostock",
+      "provenance": {
+        "provider": "baostock",
+        "marketTime": null,
+        "fetchedAt": null,
+        "retrievedAt": "2026-10-19T09:54:51.332Z",
+        "availableAt": null,
+        "availableAtEvidence": null,
+        "classification": null,
+        "classificationVersion": null,
+        "adjustment": null,
+        "units": {},
+        "request": {
+          "capability": "securities",
+          "source": "baostock",
+          "params": {
+            "search": "600000",
+            "limit": 2
+          }
+        }
+      },
+      "missing": [
+        {
+          "reason": "证券目录正在后台加载，首次可能需要约两分钟，请稍后重新检索"
+        }
+      ],
+      "error": null,
+      "sdkInvocationsAcknowledged": 0,
+      "fieldNames": [],
+      "sample": [],
+      "cacheVerified": true
+    },
+    {
+      "query": {
+        "capability": "quotes",
+        "source": "tdx",
+        "params": {
+          "codes": [
+            "600000.SH"
+          ]
+        }
+      },
+      "httpStatus": 200,
+      "status": "available",
+      "rows": 1,
+      "elapsedMs": 550,
+      "source": "通达信",
+      "provenance": {
+        "provider": "tdx",
+        "marketTime": "2026-10-19T15:30:06+08:00",
+        "fetchedAt": "2026-10-19T09:54:51.856132+00:00",
+        "retrievedAt": "2026-10-19T09:54:51.867Z",
+        "availableAt": null,
+        "availableAtEvidence": null,
+        "classification": null,
+        "classificationVersion": null,
+        "adjustment": null,
+        "units": {
+          "price": "CNY",
+          "volume": "share",
+          "amount": "CNY"
+        },
+        "request": {
+          "capability": "quotes",
+          "source": "tdx",
+          "params": {
+            "codes": [
+              "600000.SH"
+            ]
+          }
+        }
+      },
+      "missing": [],
+      "error": null,
+      "sdkInvocationsAcknowledged": 3,
+      "fieldNames": [
+        "symbol",
+        "code",
+        "name",
+        "last",
+        "prev_close",
+        "open",
+        "high",
+        "low",
+        "volume",
+        "amount",
+        "change_pct",
+        "time",
+        "source",
+        "src",
+        "turnover",
+        "vol_ratio",
+        "mktcap_bn"
+      ],
+      "sample": [
+        {
+          "symbol": "600000",
+          "code": "600000.SH",
+          "name": "浦发银行",
+          "last": 9.78,
+          "prev_close": 9.73,
+          "open": 9.72,
+          "high": 9.84,
+          "low": 9.65,
+          "volume": 54074600,
+          "amount": 528825899.99999994,
+          "change_pct": 0.5138746145940232,
+          "time": "20261019153006",
+          "source": "通达信",
+          "src": "tdx",
+          "turnover": 0.16,
+          "vol_ratio": 0.76,
+          "mktcap_bn": 325.731
+        }
+      ],
+      "cacheVerified": true
+    },
+    {
+      "query": {
+        "capability": "daily",
+        "source": "tdx",
+        "params": {
+          "codes": [
+            "600000.SH"
+          ],
+          "start": "2025-08-01",
+          "end": "2025-08-08",
+          "days": 300
+        }
+      },
+      "httpStatus": 200,
+      "status": "available",
+      "rows": 6,
+      "elapsedMs": 120,
+      "source": "通达信",
+      "provenance": {
+        "provider": "tdx",
+        "marketTime": "2025-08-08",
+        "fetchedAt": "2026-10-19T09:54:52.020915+00:00",
+        "retrievedAt": "2026-10-19T09:54:52.026Z",
+        "availableAt": null,
+        "availableAtEvidence": null,
+        "classification": null,
+        "classificationVersion": null,
+        "adjustment": "none",
+        "units": {
+          "price": "CNY",
+          "volume": "share",
+          "amount": "CNY"
+        },
+        "request": {
+          "capability": "daily",
+          "source": "tdx",
+          "params": {
+            "start": "2025-08-01",
+            "end": "2025-08-08",
+            "codes": [
+              "600000.SH"
+            ],
+            "days": 300
+          }
+        }
+      },
+      "missing": [],
+      "error": null,
+      "sdkInvocationsAcknowledged": 4,
+      "fieldNames": [
+        "date",
+        "source",
+        "src",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "amount",
+        "code"
+      ],
+      "sample": [
+        {
+          "date": "2025-08-01",
+          "source": "通达信",
+          "src": "tdx",
+          "open": 12.82,
+          "high": 12.98,
+          "low": 12.58,
+          "close": 12.92,
+          "volume": 79386104,
+          "amount": 1018578900,
+          "code": "600000.SH"
+        }
+      ],
+      "cacheVerified": true
+    },
+    {
+      "query": {
+        "capability": "daily",
+        "source": "baostock",
+        "params": {
+          "codes": [
+            "600000.SH"
+          ],
+          "start": "2025-08-01",
+          "end": "2025-08-08"
+        }
+      },
+      "httpStatus": 200,
+      "status": "available",
+      "rows": 6,
+      "elapsedMs": 4473,
+      "source": "BaoStock",
+      "provenance": {
+        "provider": "baostock",
+        "marketTime": "2025-08-08",
+        "fetchedAt": "2026-10-19T09:54:56.505199+00:00",
+        "retrievedAt": "2026-10-19T09:54:56.517Z",
+        "availableAt": null,
+        "availableAtEvidence": null,
+        "classification": null,
+        "classificationVersion": null,
+        "adjustment": "none",
+        "units": {
+          "price": "CNY",
+          "volume": "share",
+          "amount": "CNY"
+        },
+        "request": {
+          "capability": "daily",
+          "source": "baostock",
+          "params": {
+            "start": "2025-08-01",
+            "end": "2025-08-08",
+            "codes": [
+              "600000.SH"
+            ]
+          }
+        }
+      },
+      "missing": [],
+      "error": null,
+      "sdkInvocationsAcknowledged": 0,
+      "fieldNames": [
+        "date",
+        "tradestatus",
+        "isST",
+        "open",
+        "high",
+        "low",
+        "close",
+        "preclose",
+        "volume",
+        "amount",
+        "code"
+      ],
+      "sample": [
+        {
+          "date": "2025-08-01",
+          "tradestatus": "1",
+          "isST": "0",
+          "open": 12.82,
+          "high": 12.98,
+          "low": 12.58,
+          "close": 12.92,
+          "preclose": 12.81,
+          "volume": 79386102,
+          "amount": 1018578952.15,
+          "code": "600000.SH"
+        }
+      ],
+      "cacheVerified": true
+    },
+    {
+      "query": {
+        "capability": "daily",
+        "source": "tencent",
+        "params": {
+          "codes": [
+            "600000.SH"
+          ],
+          "start": "2025-08-01",
+          "end": "2025-08-08"
+        }
+      },
+      "httpStatus": 200,
+      "status": "partial",
+      "rows": 6,
+      "elapsedMs": 8147,
+      "source": "腾讯证券",
+      "provenance": {
+        "provider": "tencent",
+        "marketTime": "2025-08-08",
+        "fetchedAt": "2026-10-19T09:55:04.684586+00:00",
+        "retrievedAt": "2026-10-19T09:55:04.692Z",
+        "availableAt": null,
+        "availableAtEvidence": null,
+        "classification": null,
+        "classificationVersion": null,
+        "adjustment": "none",
+        "units": {
+          "price": "CNY"
+        },
+        "request": {
+          "capability": "daily",
+          "source": "tencent",
+          "params": {
+            "start": "2025-08-01",
+            "end": "2025-08-08",
+            "codes": [
+              "600000.SH"
+            ]
+          }
+        }
+      },
+      "missing": [
+        {
+          "code": "600000.SH",
+          "reason": "腾讯资料用于价格交叉校验，量额字段及其单位尚未核验"
+        }
+      ],
+      "error": null,
+      "sdkInvocationsAcknowledged": 0,
+      "fieldNames": [
+        "code",
+        "date",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "amount",
+        "raw"
+      ],
+      "sample": [
+        {
+          "code": "600000.SH",
+          "date": "2025-08-01",
+          "open": 12.82,
+          "high": 12.98,
+          "low": 12.58,
+          "close": 12.92,
+          "volume": null,
+          "amount": null,
+          "raw": {
+            "date": "2025-08-01",
+            "open": 12.82,
+            "close": 12.92,
+            "high": 12.98,
+            "low": 12.58,
+            "volume": 79386100,
+            "turnover": 0.0026,
+            "amount": 1018579000
+          }
+        }
+      ],
+      "cacheVerified": true
+    },
+    {
+      "query": {
+        "capability": "minute",
+        "source": "tdx",
+        "params": {
+          "code": "600000.SH",
+          "date": "2026-10-19"
+        }
+      },
+      "httpStatus": 200,
+      "status": "available",
+      "rows": 240,
+      "elapsedMs": 146,
+      "source": "通达信",
+      "provenance": {
+        "provider": "tdx",
+        "marketTime": "2026-10-19T15:00:00+08:00",
+        "fetchedAt": "2026-10-19T09:55:04.826684+00:00",
+        "retrievedAt": "2026-10-19T09:55:04.840Z",
+        "availableAt": null,
+        "availableAtEvidence": null,
+        "classification": null,
+        "classificationVersion": null,
+        "adjustment": "none",
+        "units": {
+          "price": "CNY",
+          "volume": "share",
+          "amount": "CNY"
+        },
+        "request": {
+          "capability": "minute",
+          "source": "tdx",
+          "params": {
+            "date": "2026-10-19",
+            "code": "600000.SH"
+          }
+        }
+      },
+      "missing": [],
+      "error": null,
+      "sdkInvocationsAcknowledged": 4,
+      "fieldNames": [
+        "date",
+        "source",
+        "src",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "amount",
+        "day",
+        "code"
+      ],
+      "sample": [
+        {
+          "date": "2026-10-19",
+          "source": "通达信",
+          "src": "tdx",
+          "open": 9.72,
+          "high": 9.73,
+          "low": 9.65,
+          "close": 9.73,
+          "volume": 1896100,
+          "amount": 18389200,
+          "day": "2026-10-19 09:31:00",
+          "code": "600000.SH"
+        }
+      ],
+      "cacheVerified": true
+    },
+    {
+      "query": {
+        "capability": "calendar",
+        "source": "tdx",
+        "params": {
+          "start": "2026-10-12",
+          "end": "2026-10-19"
+        }
+      },
+      "httpStatus": 200,
+      "status": "available",
+      "rows": 6,
+      "elapsedMs": 154,
+      "source": "通达信",
+      "provenance": {
+        "provider": "tdx",
+        "marketTime": "2026-10-19",
+        "fetchedAt": "2026-10-19T09:55:04.972930+00:00",
+        "retrievedAt": "2026-10-19T09:55:05.029Z",
+        "availableAt": null,
+        "availableAtEvidence": null,
+        "classification": null,
+        "classificationVersion": null,
+        "adjustment": null,
+        "units": {},
+        "request": {
+          "capability": "calendar",
+          "source": "tdx",
+          "params": {
+            "start": "2026-10-12",
+            "end": "2026-10-19"
+          }
+        }
+      },
+      "missing": [],
+      "error": null,
+      "sdkInvocationsAcknowledged": 1,
+      "fieldNames": [
+        "date"
+      ],
+      "sample": [
+        {
+          "date": "2026-10-12"
+        }
+      ],
+      "cacheVerified": true
+    },
+    {
+      "query": {
+        "capability": "calendar",
+        "source": "baostock",
+        "params": {
+          "start": "2026-10-12",
+          "end": "2026-10-19"
+        }
+      },
+      "httpStatus": 200,
+      "status": "available",
+      "rows": 6,
+      "elapsedMs": 2833,
+      "source": "BaoStock",
+      "provenance": {
+        "provider": "baostock",
+        "marketTime": "2026-10-19",
+        "fetchedAt": "2026-10-19T09:55:07.860149+00:00",
+        "retrievedAt": "2026-10-19T09:55:07.868Z",
+        "availableAt": null,
+        "availableAtEvidence": null,
+        "classification": null,
+        "classificationVersion": null,
+        "adjustment": null,
+        "units": {},
+        "request": {
+          "capability": "calendar",
+          "source": "baostock",
+          "params": {
+            "start": "2026-10-12",
+            "end": "2026-10-19"
+          }
+        }
+      },
+      "missing": [],
+      "error": null,
+      "sdkInvocationsAcknowledged": 0,
+      "fieldNames": [
+        "date"
+      ],
+      "sample": [
+        {
+          "date": "2026-10-12"
+        }
+      ],
+      "cacheVerified": true
+    },
+    {
+      "query": {
+        "capability": "industries",
+        "source": "tdx",
+        "params": {}
+      },
+      "httpStatus": 200,
+      "status": "available",
+      "rows": 128,
+      "elapsedMs": 225,
+      "source": "通达信",
+      "provenance": {
+        "provider": "tdx",
+        "marketTime": null,
+        "fetchedAt": "2026-10-19T09:55:08.080673+00:00",
+        "retrievedAt": "2026-10-19T09:55:08.087Z",
+        "availableAt": null,
+        "availableAtEvidence": null,
+        "classification": "tdx",
+        "classificationVersion": null,
+        "adjustment": null,
+        "units": {},
+        "request": {
+          "capability": "industries",
+          "source": "tdx",
+          "params": {}
+        }
+      },
+      "missing": [],
+      "error": null,
+      "sdkInvocationsAcknowledged": 1,
+      "fieldNames": [
+        "code",
+        "name",
+        "classification"
+      ],
+      "sample": [
+        {
+          "code": "881002.SH",
+          "name": "煤炭开采",
+          "classification": "tdx"
+        }
+      ],
+      "cacheVerified": true
+    },
+    {
+      "query": {
+        "capability": "industries",
+        "source": "sw",
+        "params": {}
+      },
+      "httpStatus": 200,
+      "status": "unavailable",
+      "rows": 0,
+      "elapsedMs": 100,
+      "source": "sw",
+      "provenance": {
+        "provider": "sw",
+        "marketTime": null,
+        "fetchedAt": null,
+        "retrievedAt": "2026-10-19T09:55:08.227Z",
+        "availableAt": null,
+        "availableAtEvidence": null,
+        "classification": null,
+        "classificationVersion": null,
+        "adjustment": null,
+        "units": {},
+        "request": {
+          "capability": "industries",
+          "source": "sw",
+          "params": {}
+        }
+      },
+      "missing": [
+        {
+          "reason": "所选来源尚未接通"
+        }
+      ],
+      "error": null,
+      "sdkInvocationsAcknowledged": 0,
+      "fieldNames": [],
+      "sample": [],
+      "cacheVerified": true
+    },
+    {
+      "query": {
+        "capability": "members",
+        "source": "tdx",
+        "params": {
+          "names": [
+            "IT设备"
+          ]
+        }
+      },
+      "httpStatus": 200,
+      "status": "available",
+      "rows": 66,
+      "elapsedMs": 277,
+      "source": "通达信",
+      "provenance": {
+        "provider": "tdx",
+        "marketTime": null,
+        "fetchedAt": "2026-10-19T09:55:08.476584+00:00",
+        "retrievedAt": "2026-10-19T09:55:08.546Z",
+        "availableAt": null,
+        "availableAtEvidence": null,
+        "classification": "tdx",
+        "classificationVersion": null,
+        "adjustment": null,
+        "units": {},
+        "request": {
+          "capability": "members",
+          "source": "tdx",
+          "params": {
+            "names": [
+              "IT设备"
+            ]
+          }
+        }
+      },
+      "missing": [],
+      "error": null,
+      "sdkInvocationsAcknowledged": 2,
+      "fieldNames": [
+        "industry_code",
+        "industry_name",
+        "classification",
+        "code",
+        "name"
+      ],
+      "sample": [
+        {
+          "industry_code": "881352.SH",
+          "industry_name": "IT设备",
+          "classification": "tdx",
+          "code": "000066.SZ",
+          "name": "中国长城"
+        }
+      ],
+      "cacheVerified": true
+    },
+    {
+      "query": {
+        "capability": "members",
+        "source": "sw",
+        "params": {
+          "names": [
+            "IT设备"
+          ]
+        }
+      },
+      "httpStatus": 200,
+      "status": "unavailable",
+      "rows": 0,
+      "elapsedMs": 27,
+      "source": "sw",
+      "provenance": {
+        "provider": "sw",
+        "marketTime": null,
+        "fetchedAt": null,
+        "retrievedAt": "2026-10-19T09:55:08.602Z",
+        "availableAt": null,
+        "availableAtEvidence": null,
+        "classification": null,
+        "classificationVersion": null,
+        "adjustment": null,
+        "units": {},
+        "request": {
+          "capability": "members",
+          "source": "sw",
+          "params": {
+            "names": [
+              "IT设备"
+            ]
+          }
+        }
+      },
+      "missing": [
+        {
+          "reason": "所选来源尚未接通"
+        }
+      ],
+      "error": null,
+      "sdkInvocationsAcknowledged": 0,
+      "fieldNames": [],
+      "sample": [],
+      "cacheVerified": true
+    },
+    {
+      "query": {
+        "capability": "announcements",
+        "source": "cninfo",
+        "params": {
+          "code": "600000.SH",
+          "start": "2025-08-01",
+          "end": "2025-08-31"
+        }
+      },
+      "httpStatus": 200,
+      "status": "available",
+      "rows": 8,
+      "elapsedMs": 1530,
+      "source": "巨潮资讯",
+      "provenance": {
+        "provider": "cninfo",
+        "marketTime": "2025-08-28",
+        "fetchedAt": "2026-10-19T09:55:10.139760+00:00",
+        "retrievedAt": "2026-10-19T09:55:10.147Z",
+        "availableAt": null,
+        "availableAtEvidence": null,
+        "classification": null,
+        "classificationVersion": null,
+        "adjustment": null,
+        "units": {},
+        "request": {
+          "capability": "announcements",
+          "source": "cninfo",
+          "params": {
+            "start": "2025-08-01",
+            "end": "2025-08-31",
+            "code": "600000.SH"
+          }
+        }
+      },
+      "missing": [],
+      "error": null,
+      "sdkInvocationsAcknowledged": 0,
+      "fieldNames": [
+        "id",
+        "code",
+        "name",
+        "title",
+        "url",
+        "publicationDate",
+        "publishedAt",
+        "publicationPrecision",
+        "firstPublishedAt",
+        "reportPeriod",
+        "isRevision",
+        "documentKind",
+        "receiptSha256",
+        "observedAt"
+      ],
+      "sample": [
+        {
+          "id": "1224414250",
+          "code": "600000.SH",
+          "name": "浦发银行",
+          "title": "上海浦东发展银行股份有限公司2025年半年度业绩快报公告",
+          "url": "https://static.cninfo.com.cn/finalpage/2025-08-07/1224414250.PDF",
+          "publicationDate": "2025-08-07",
+          "publishedAt": null,
+          "publicationPrecision": "day",
+          "firstPublishedAt": null,
+          "reportPeriod": null,
+          "isRevision": false,
+          "documentKind": "announcement_index",
+          "receiptSha256": "d84548bf48d1287e58e42b52967b88356a1d11ad69d87a69470009683614dbe1",
+          "observedAt": "2026-10-19T09:55:10.139760+00:00"
+        }
+      ],
+      "cacheVerified": true
+    },
+    {
+      "query": {
+        "capability": "announcements",
+        "source": "tdx",
+        "params": {
+          "code": "600000.SH",
+          "start": "2025-08-01",
+          "end": "2025-08-31"
+        }
+      },
+      "httpStatus": 200,
+      "status": "unavailable",
+      "rows": 0,
+      "elapsedMs": 13,
+      "source": "tdx",
+      "provenance": {
+        "provider": "tdx",
+        "marketTime": null,
+        "fetchedAt": null,
+        "retrievedAt": "2026-10-19T09:55:10.229Z",
+        "availableAt": null,
+        "availableAtEvidence": null,
+        "classification": null,
+        "classificationVersion": null,
+        "adjustment": null,
+        "units": {},
+        "request": {
+          "capability": "announcements",
+          "source": "tdx",
+          "params": {
+            "start": "2025-08-01",
+            "end": "2025-08-31",
+            "code": "600000.SH"
+          }
+        }
+      },
+      "missing": [
+        {
+          "reason": "所选来源尚未接通"
+        }
+      ],
+      "error": null,
+      "sdkInvocationsAcknowledged": 0,
+      "fieldNames": [],
+      "sample": [],
+      "cacheVerified": true
+    },
+    {
+      "query": {
+        "capability": "news",
+        "source": "tdx",
+        "params": {
+          "code": "600000.SH",
+          "start": "2025-08-01",
+          "end": "2025-08-31"
+        }
+      },
+      "httpStatus": 200,
+      "status": "unavailable",
+      "rows": 0,
+      "elapsedMs": 25,
+      "source": "tdx",
+      "provenance": {
+        "provider": "tdx",
+        "marketTime": null,
+        "fetchedAt": null,
+        "retrievedAt": "2026-10-19T09:55:10.280Z",
+        "availableAt": null,
+        "availableAtEvidence": null,
+        "classification": null,
+        "classificationVersion": null,
+        "adjustment": null,
+        "units": {},
+        "request": {
+          "capability": "news",
+          "source": "tdx",
+          "params": {
+            "start": "2025-08-01",
+            "end": "2025-08-31",
+            "code": "600000.SH"
+          }
+        }
+      },
+      "missing": [
+        {
+          "reason": "所选来源尚未接通"
+        }
+      ],
+      "error": null,
+      "sdkInvocationsAcknowledged": 0,
+      "fieldNames": [],
+      "sample": [],
+      "cacheVerified": true
+    },
+    {
+      "query": {
+        "capability": "financials",
+        "source": "cninfo",
+        "params": {
+          "code": "600000.SH",
+          "start": "2025-08-01",
+          "end": "2025-08-31"
+        }
+      },
+      "httpStatus": 200,
+      "status": "partial",
+      "rows": 2,
+      "elapsedMs": 1559,
+      "source": "巨潮资讯",
+      "provenance": {
+        "provider": "cninfo",
+        "marketTime": "2025-08-28",
+        "fetchedAt": "2026-10-19T09:55:11.791250+00:00",
+        "retrievedAt": "2026-10-19T09:55:11.854Z",
+        "availableAt": null,
+        "availableAtEvidence": null,
+        "classification": null,
+        "classificationVersion": null,
+        "adjustment": null,
+        "units": {},
+        "request": {
+          "capability": "financials",
+          "source": "cninfo",
+          "params": {
+            "start": "2025-08-01",
+            "end": "2025-08-31",
+            "code": "600000.SH"
+          }
+        }
+      },
+      "missing": [
+        {
+          "code": "600000.SH",
+          "reason": "本能力提供定期报告原文索引，未解析财务指标、全部更正关系或核验首次公开时点"
+        }
+      ],
+      "error": null,
+      "sdkInvocationsAcknowledged": 0,
+      "fieldNames": [
+        "id",
+        "code",
+        "name",
+        "title",
+        "url",
+        "publicationDate",
+        "publishedAt",
+        "publicationPrecision",
+        "firstPublishedAt",
+        "reportPeriod",
+        "isRevision",
+        "documentKind",
+        "receiptSha256",
+        "observedAt"
+      ],
+      "sample": [
+        {
+          "id": "1224598139",
+          "code": "600000.SH",
+          "name": "浦发银行",
+          "title": "上海浦东发展银行股份有限公司2025年半年度报告",
+          "url": "https://static.cninfo.com.cn/finalpage/2025-08-28/1224598139.PDF",
+          "publicationDate": "2025-08-28",
+          "publishedAt": null,
+          "publicationPrecision": "day",
+          "firstPublishedAt": null,
+          "reportPeriod": "2025-06-30",
+          "isRevision": false,
+          "documentKind": "periodic_report_index",
+          "receiptSha256": "d84548bf48d1287e58e42b52967b88356a1d11ad69d87a69470009683614dbe1",
+          "observedAt": "2026-10-19T09:55:11.791250+00:00"
+        }
+      ],
+      "cacheVerified": true
+    },
+    {
+      "query": {
+        "capability": "corporate_actions",
+        "source": "cninfo",
+        "params": {
+          "code": "600000.SH",
+          "start": "2025-08-01",
+          "end": "2025-08-08"
+        }
+      },
+      "httpStatus": 200,
+      "status": "unavailable",
+      "rows": 0,
+      "elapsedMs": 2113,
+      "source": "巨潮资讯",
+      "provenance": {
+        "provider": "cninfo",
+        "marketTime": null,
+        "fetchedAt": "2026-10-19T09:55:13.971294+00:00",
+        "retrievedAt": "2026-10-19T09:55:13.983Z",
+        "availableAt": null,
+        "availableAtEvidence": null,
+        "classification": null,
+        "classificationVersion": null,
+        "adjustment": null,
+        "units": {},
+        "request": {
+          "capability": "corporate_actions",
+          "source": "cninfo",
+          "params": {
+            "start": "2025-08-01",
+            "end": "2025-08-08",
+            "code": "600000.SH"
+          }
+        }
+      },
+      "missing": [
+        {
+          "code": "600000.SH",
+          "reason": "巨潮分红补充资料；尚未核验全部配股、拆股及资料完整性"
+        }
+      ],
+      "error": null,
+      "sdkInvocationsAcknowledged": 0,
+      "fieldNames": [],
+      "sample": [],
+      "cacheVerified": true
+    },
+    {
+      "query": {
+        "capability": "corporate_actions",
+        "source": "tdx",
+        "params": {
+          "code": "600000.SH",
+          "start": "2025-08-01",
+          "end": "2025-08-08"
+        }
+      },
+      "httpStatus": 200,
+      "status": "available",
+      "rows": 1,
+      "elapsedMs": 119,
+      "source": "通达信",
+      "provenance": {
+        "provider": "tdx",
+        "marketTime": null,
+        "fetchedAt": "2026-10-19T09:55:14.114992+00:00",
+        "retrievedAt": "2026-10-19T09:55:14.121Z",
+        "availableAt": null,
+        "availableAtEvidence": null,
+        "classification": null,
+        "classificationVersion": null,
+        "adjustment": null,
+        "units": {},
+        "request": {
+          "capability": "corporate_actions",
+          "source": "tdx",
+          "params": {
+            "start": "2025-08-01",
+            "end": "2025-08-08",
+            "code": "600000.SH"
+          }
+        }
+      },
+      "missing": [],
+      "error": null,
+      "sdkInvocationsAcknowledged": 4,
+      "fieldNames": [
+        "code",
+        "raw"
+      ],
+      "sample": [
+        {
+          "code": "600000.SH",
+          "raw": {
+            "events": [],
+            "verified": true,
+            "start": "2025-08-01",
+            "end": "2025-08-08"
+          }
+        }
+      ],
+      "cacheVerified": true
+    },
+    {
+      "query": {
+        "capability": "securities",
+        "source": "baostock",
+        "params": {
+          "search": "600000",
+          "limit": 2
+        }
+      },
+      "httpStatus": 200,
+      "status": "unavailable",
+      "rows": 0,
+      "elapsedMs": 57,
+      "source": "baostock",
+      "provenance": {
+        "provider": "baostock",
+        "marketTime": null,
+        "fetchedAt": null,
+        "retrievedAt": "2026-10-19T09:56:56.195Z",
+        "availableAt": null,
+        "availableAtEvidence": null,
+        "classification": null,
+        "classificationVersion": null,
+        "adjustment": null,
+        "units": {},
+        "request": {
+          "capability": "securities",
+          "source": "baostock",
+          "params": {
+            "search": "600000",
+            "limit": 2
+          }
+        }
+      },
+      "missing": [
+        {
+          "reason": "证券目录正在后台加载，首次可能需要约两分钟，请稍后重新检索"
+        }
+      ],
+      "error": null,
+      "sdkInvocationsAcknowledged": 0,
+      "fieldNames": [],
+      "sample": [],
+      "cacheVerified": true
+    }
+  ],
+  "isolation": [
+    {
+      "capability": "securities",
+      "source": "baostock",
+      "foreignDatasetStatus": 404
+    },
+    {
+      "capability": "quotes",
+      "source": "tdx",
+      "foreignDatasetStatus": 404
+    },
+    {
+      "capability": "daily",
+      "source": "tdx",
+      "foreignDatasetStatus": 404
+    },
+    {
+      "capability": "daily",
+      "source": "baostock",
+      "foreignDatasetStatus": 404
+    },
+    {
+      "capability": "daily",
+      "source": "tencent",
+      "foreignDatasetStatus": 404
+    },
+    {
+      "capability": "minute",
+      "source": "tdx",
+      "foreignDatasetStatus": 404
+    },
+    {
+      "capability": "calendar",
+      "source": "tdx",
+      "foreignDatasetStatus": 404
+    },
+    {
+      "capability": "calendar",
+      "source": "baostock",
+      "foreignDatasetStatus": 404
+    },
+    {
+      "capability": "industries",
+      "source": "tdx",
+      "foreignDatasetStatus": 404
+    },
+    {
+      "capability": "industries",
+      "source": "sw",
+      "foreignDatasetStatus": 404
+    },
+    {
+      "capability": "members",
+      "source": "tdx",
+      "foreignDatasetStatus": 404
+    },
+    {
+      "capability": "members",
+      "source": "sw",
+      "foreignDatasetStatus": 404
+    },
+    {
+      "capability": "announcements",
+      "source": "cninfo",
+      "foreignDatasetStatus": 404
+    },
+    {
+      "capability": "announcements",
+      "source": "tdx",
+      "foreignDatasetStatus": 404
+    },
+    {
+      "capability": "news",
+      "source": "tdx",
+      "foreignDatasetStatus": 404
+    },
+    {
+      "capability": "financials",
+      "source": "cninfo",
+      "foreignDatasetStatus": 404
+    },
+    {
+      "capability": "corporate_actions",
+      "source": "cninfo",
+      "foreignDatasetStatus": 404
+    },
+    {
+      "capability": "corporate_actions",
+      "source": "tdx",
+      "foreignDatasetStatus": 404
+    },
+    {
+      "capability": "securities",
+      "source": "baostock",
+      "foreignDatasetStatus": 404
+    }
+  ],
+  "catalog": [
+    {
+      "capability": "securities",
+      "name": "证券检索与身份",
+      "sources": [
+        {
+          "id": "baostock",
+          "name": "BaoStock",
+          "state": "requires_verification",
+          "historicalPointInTimeVerified": false,
+          "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+        }
+      ]
+    },
+    {
+      "capability": "quotes",
+      "name": "证券报价",
+      "sources": [
+        {
+          "id": "tdx",
+          "name": "通达信",
+          "state": "requires_verification",
+          "historicalPointInTimeVerified": false,
+          "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+        }
+      ]
+    },
+    {
+      "capability": "daily",
+      "name": "历史日K",
+      "sources": [
+        {
+          "id": "tdx",
+          "name": "通达信",
+          "state": "requires_verification",
+          "historicalPointInTimeVerified": false,
+          "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+        },
+        {
+          "id": "baostock",
+          "name": "BaoStock",
+          "state": "requires_verification",
+          "historicalPointInTimeVerified": false,
+          "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+        },
+        {
+          "id": "tencent",
+          "name": "腾讯",
+          "state": "requires_verification",
+          "historicalPointInTimeVerified": false,
+          "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+        }
+      ]
+    },
+    {
+      "capability": "minute",
+      "name": "分钟行情",
+      "sources": [
+        {
+          "id": "tdx",
+          "name": "通达信",
+          "state": "requires_verification",
+          "historicalPointInTimeVerified": false,
+          "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+        }
+      ]
+    },
+    {
+      "capability": "calendar",
+      "name": "交易日历",
+      "sources": [
+        {
+          "id": "tdx",
+          "name": "通达信",
+          "state": "requires_verification",
+          "historicalPointInTimeVerified": false,
+          "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+        },
+        {
+          "id": "baostock",
+          "name": "BaoStock",
+          "state": "requires_verification",
+          "historicalPointInTimeVerified": false,
+          "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+        }
+      ]
+    },
+    {
+      "capability": "industries",
+      "name": "行业目录",
+      "sources": [
+        {
+          "id": "tdx",
+          "name": "通达信",
+          "state": "requires_verification",
+          "historicalPointInTimeVerified": false,
+          "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+        },
+        {
+          "id": "sw",
+          "name": "申万",
+          "state": "not_connected",
+          "historicalPointInTimeVerified": false,
+          "reason": "该能力的来源尚未接通，不以其他分类或来源替代"
+        }
+      ]
+    },
+    {
+      "capability": "members",
+      "name": "行业成员",
+      "sources": [
+        {
+          "id": "tdx",
+          "name": "通达信",
+          "state": "requires_verification",
+          "historicalPointInTimeVerified": false,
+          "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+        },
+        {
+          "id": "sw",
+          "name": "申万",
+          "state": "not_connected",
+          "historicalPointInTimeVerified": false,
+          "reason": "该能力的来源尚未接通，不以其他分类或来源替代"
+        }
+      ]
+    },
+    {
+      "capability": "announcements",
+      "name": "公司公告",
+      "sources": [
+        {
+          "id": "cninfo",
+          "name": "巨潮资讯",
+          "state": "requires_verification",
+          "historicalPointInTimeVerified": false,
+          "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+        },
+        {
+          "id": "tdx",
+          "name": "通达信",
+          "state": "not_connected",
+          "historicalPointInTimeVerified": false,
+          "reason": "该能力的来源尚未接通，不以其他分类或来源替代"
+        }
+      ]
+    },
+    {
+      "capability": "news",
+      "name": "新闻资讯",
+      "sources": [
+        {
+          "id": "tdx",
+          "name": "通达信",
+          "state": "not_connected",
+          "historicalPointInTimeVerified": false,
+          "reason": "该能力的来源尚未接通，不以其他分类或来源替代"
+        }
+      ]
+    },
+    {
+      "capability": "financials",
+      "name": "财务资料",
+      "sources": [
+        {
+          "id": "cninfo",
+          "name": "巨潮资讯",
+          "state": "requires_verification",
+          "historicalPointInTimeVerified": false,
+          "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+        }
+      ]
+    },
+    {
+      "capability": "corporate_actions",
+      "name": "公司行动",
+      "sources": [
+        {
+          "id": "cninfo",
+          "name": "巨潮资讯",
+          "state": "requires_verification",
+          "historicalPointInTimeVerified": false,
+          "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+        },
+        {
+          "id": "tdx",
+          "name": "通达信",
+          "state": "requires_verification",
+          "historicalPointInTimeVerified": false,
+          "reason": "已配置适配入口；实际可用性以本次查询与证据为准"
+        }
+      ]
+    }
+  ],
+  "finishedAt": "2026-10-19T09:56:56.261Z",
+  "sdkInvocationsAcknowledged": 19,
+  "quota": {
+    "pending": 0,
+    "used": 0
+  },
+  "priceCrossCheck": [
+    {
+      "baseline": "baostock",
+      "compared": "tdx",
+      "matchedDates": 6,
+      "ohlcValues": 24,
+      "maxAbsoluteDifference": 0.0,
+      "allWithinOneCent": true
+    },
+    {
+      "baseline": "baostock",
+      "compared": "tencent",
+      "matchedDates": 6,
+      "ohlcValues": 24,
+      "maxAbsoluteDifference": 0.0,
+      "allWithinOneCent": true
+    }
+  ]
+}

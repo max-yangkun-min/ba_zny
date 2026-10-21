@@ -1,0 +1,93 @@
+{
+  "format": 1,
+  "name": "事件与公告研究",
+  "description": "围绕公开公告、财务与新闻证据形成定性判断，不用固定评分代替事件分析。",
+  "conditions": [
+    "所需原始公开资料实际可访问",
+    "区分事实、推断和待验证条件"
+  ],
+  "dataRequirements": [
+    "公开公告及公开时间",
+    "财务报告期、首次公开和更正版本",
+    "真实报价及独立新闻（按需）"
+  ],
+  "flow": [
+    "确认对象、主题与截点",
+    "按能力目录取得公告/财务/新闻和行情",
+    "比较事件事实、预期与风险",
+    "形成事件表、依据和后续观察计划"
+  ],
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "scope": {
+        "type": "object",
+        "title": "研究行业",
+        "x-market-classification": "tdx",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "all",
+              "industry"
+            ],
+            "default": "industry"
+          },
+          "industries": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": []
+          }
+        },
+        "required": [
+          "mode",
+          "industries"
+        ],
+        "additionalProperties": false
+      },
+      "securities": {
+        "type": "array",
+        "title": "指定证券（可选）",
+        "x-market-capability": "securities",
+        "items": {
+          "type": "string",
+          "pattern": "^\\d{6}\\.(SH|SZ|BJ)$"
+        },
+        "default": []
+      },
+      "asOf": {
+        "type": "string",
+        "format": "date",
+        "title": "资料截止日期",
+        "description": "留空时使用当前可得资料，历史日期须通过时点准入"
+      },
+      "maxCandidates": {
+        "type": "integer",
+        "title": "最多候选数",
+        "minimum": 1,
+        "maximum": 30,
+        "default": 10
+      },
+      "topic": {
+        "type": "string",
+        "title": "研究事件或主题",
+        "default": "业绩变化、重大经营事件及风险",
+        "minLength": 1
+      },
+      "lookbackDays": {
+        "type": "integer",
+        "title": "资料回看天数",
+        "default": 30,
+        "minimum": 1,
+        "maximum": 365
+      }
+    },
+    "additionalProperties": false
+  },
+  "deliveries": [
+    "table",
+    "markdown"
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "scope": "Actual app, isolated account and database; saved real provider rows replayed for UI, no new upstream/model calls",
+  "cases": [
+    {
+      "viewport": "desktop",
+      "passed": true,
+      "checks": [
+        "all 20 sources through actual health HTTP",
+        "four distinct dimensions",
+        "empty corporate actions connected but insufficient",
+        "Tencent 75% and missing field counts",
+        "progress and persisted reload",
+        "catalog consumes owner verification",
+        "no page overflow"
+      ]
+    },
+    {
+      "viewport": "mobile",
+      "passed": true,
+      "checks": [
+        "all 20 sources through actual health HTTP",
+        "four distinct dimensions",
+        "empty corporate actions connected but insufficient",
+        "Tencent 75% and missing field counts",
+        "progress and persisted reload",
+        "catalog consumes owner verification",
+        "no page overflow"
+      ]
+    }
+  ],
+  "errors": [],
+  "passed": true
+}

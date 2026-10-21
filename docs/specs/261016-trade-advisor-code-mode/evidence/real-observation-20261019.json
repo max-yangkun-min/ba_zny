@@ -1,0 +1,49 @@
+{
+  "source": "c487834",
+  "productionWrites": false,
+  "browserVerified": false,
+  "realModel": true,
+  "clock": "actual server clock; no injected test clock",
+  "passed": true,
+  "originalResearchId": "2c37023b-d7f6-4bff-85c7-d3ea1061ab27",
+  "observationId": "d76c1484-60cc-4696-a6dd-15652ef5fbf9",
+  "researchId": "793d00e3-9b85-41db-8ce8-d006b4c6538d",
+  "sessionId": "2026-1019-1521-hgal1gk4",
+  "status": "completed",
+  "outcome": "no_recommendation",
+  "notificationCount": 1,
+  "notificationIds": [
+    "48004227-1f35-4f3b-a8f3-de3481dc50cb"
+  ],
+  "quotaUsedDelta": 1,
+  "restart": {
+    "passed": true,
+    "source": "c487834",
+    "realProcessRestart": true,
+    "modelsAllowed": false,
+    "before": {
+      "runs": 7,
+      "notifications": 1,
+      "quota": {
+        "day": "2026-10-19",
+        "limit": 20,
+        "used": 2,
+        "pending": 0,
+        "remaining": 18
+      }
+    },
+    "after": {
+      "runs": 7,
+      "notifications": 1,
+      "quota": {
+        "day": "2026-10-19",
+        "limit": 20,
+        "used": 2,
+        "pending": 0,
+        "remaining": 18
+      }
+    },
+    "at": "2026-10-19T15:43:15.500Z"
+  },
+  "scope": "BaoStock 600000.SH historical sample 2025-08-08 to 2025-08-11; no current-market claim; isolated private database and same sole authorized owner"
+}

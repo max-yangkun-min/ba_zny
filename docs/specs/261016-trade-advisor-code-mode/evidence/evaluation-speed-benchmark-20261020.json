@@ -1,0 +1,25 @@
+{
+  "source": "production saved frozen datasets, isolated actual service; includes evidence persistence and auth",
+  "snapshotJob": "42a023ce-55ee-4a53-9968-64422a64980f",
+  "frozenDatasets": 8,
+  "upstreamRequests": 0,
+  "modelCalls": 0,
+  "equalRows": true,
+  "runs": {
+    "before": {
+      "queries": 30,
+      "totalMs": 1275.2005000000006,
+      "medianMs": 41.014999999999986,
+      "minMs": 28.875,
+      "maxMs": 67.90340000000015
+    },
+    "after": {
+      "queries": 30,
+      "totalMs": 375.5619000000013,
+      "medianMs": 11.61220000000003,
+      "minMs": 4.1293000000000575,
+      "maxMs": 36.364500000000135
+    }
+  },
+  "speedup": 3.3954469289882607
+}

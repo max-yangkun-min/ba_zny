@@ -1,0 +1,39 @@
+{
+  "scope": "Isolated actual production UI with controlled research, artifact and progress responses; no actual model or market calls",
+  "cases": [
+    {
+      "viewport": "desktop",
+      "passed": true,
+      "checks": [
+        "backtest and review navigation restored and deep refresh",
+        "review confirmation remains required",
+        "real-budget UI with no completion percentage",
+        "review progress fold and unfold",
+        "backtest measured 1/3, current date, task budget and reload",
+        "queue does not consume countdown",
+        "failed task retains progress and reason",
+        "review result entry restored",
+        "trades and push remain hidden",
+        "no overflow or JS errors"
+      ]
+    },
+    {
+      "viewport": "mobile",
+      "passed": true,
+      "checks": [
+        "backtest and review navigation restored and deep refresh",
+        "review confirmation remains required",
+        "real-budget UI with no completion percentage",
+        "review progress fold and unfold",
+        "backtest measured 1/3, current date, task budget and reload",
+        "queue does not consume countdown",
+        "failed task retains progress and reason",
+        "review result entry restored",
+        "trades and push remain hidden",
+        "no overflow or JS errors"
+      ]
+    }
+  ],
+  "errors": [],
+  "passed": true
+}

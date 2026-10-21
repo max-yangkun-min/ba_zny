@@ -87,6 +87,7 @@ class TDXProvider:
         self.runner = runner or self._run
         self.worker = SDKProcess([sys.executable, str(Path(__file__).with_name("tdx_worker.py")), "--serve"])
         self.cache = {}
+        self.sdk_invocations = 0
         self.retry_at = 0
         self.market_retry = {}
         self.daily_retry_at = 0
@@ -355,6 +356,7 @@ class TDXProvider:
     def _run(self, key, params):
         req = {"key": key, "params": params, "config": str(self.config)}
         data = self.worker.call(req)
+        self.sdk_invocations += sum(data.get("sdk_invocations", {}).values())
         if data.get("error"):
             self.worker.close()
             raise ValueError("通达信返回数据不足")

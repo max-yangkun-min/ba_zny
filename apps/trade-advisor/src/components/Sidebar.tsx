@@ -24,7 +24,6 @@ export default function Sidebar({ onAssistantClick }: { onAssistantClick?: () =>
         <Group title="投资工作台">
           <Item to="/recommend" label="隔日上涨推荐" />
           <Item to="/holdings" label="持仓监控" />
-          <Item to="/review" label="推荐复盘" />
           <Item to="/skills" label="Skill 库" badge={skills.length} />
         </Group>
 

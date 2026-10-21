@@ -1,0 +1,56 @@
+{
+  "at": "2026-10-16T10:07:01.702Z",
+  "scope": "Isolated actual application and database; controlled research data, no BA or market calls",
+  "cases": [
+    {
+      "name": "desktop",
+      "passed": true,
+      "checks": [
+        "actual login",
+        "deep link",
+        "immutable delivered revision",
+        "105-row pagination",
+        "205 messages across API pages",
+        "process collapse",
+        "chart and Markdown",
+        "reload",
+        "no horizontal overflow",
+        "reader excluded from workbench requests"
+      ]
+    },
+    {
+      "name": "desktop-ownership",
+      "passed": true,
+      "checks": [
+        "other user sees missing research",
+        "no foreign result content"
+      ]
+    },
+    {
+      "name": "mobile",
+      "passed": true,
+      "checks": [
+        "actual login",
+        "deep link",
+        "immutable delivered revision",
+        "105-row pagination",
+        "205 messages across API pages",
+        "process collapse",
+        "chart and Markdown",
+        "reload",
+        "no horizontal overflow",
+        "reader excluded from workbench requests"
+      ]
+    },
+    {
+      "name": "mobile-ownership",
+      "passed": true,
+      "checks": [
+        "other user sees missing research",
+        "no foreign result content"
+      ]
+    }
+  ],
+  "errors": [],
+  "passed": true
+}

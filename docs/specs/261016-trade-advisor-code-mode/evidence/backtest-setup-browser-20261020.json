@@ -1,0 +1,37 @@
+{
+  "scope": "Isolated actual app production build; controlled directory and preflight HTTP responses, no market/model calls",
+  "cases": [
+    {
+      "viewport": "desktop",
+      "passed": true,
+      "checks": [
+        "grouped responsive form",
+        "empty range blocked",
+        "directory failure and retry",
+        "SW partial warning retained",
+        "search/check/chips",
+        "source switch clears old codes",
+        "preflight preserves assumptions and original industry code",
+        "selection change clears stale preflight",
+        "no page overflow"
+      ]
+    },
+    {
+      "viewport": "mobile",
+      "passed": true,
+      "checks": [
+        "grouped responsive form",
+        "empty range blocked",
+        "directory failure and retry",
+        "SW partial warning retained",
+        "search/check/chips",
+        "source switch clears old codes",
+        "preflight preserves assumptions and original industry code",
+        "selection change clears stale preflight",
+        "no page overflow"
+      ]
+    }
+  ],
+  "errors": [],
+  "passed": true
+}

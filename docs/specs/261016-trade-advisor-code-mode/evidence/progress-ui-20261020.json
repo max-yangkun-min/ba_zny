@@ -1,0 +1,74 @@
+{
+  "at": "2026-10-20T01:45:52.142Z",
+  "scope": "Actual isolated application and production build, controlled lifecycle records; no BA model or market calls; not production-user acceptance",
+  "cases": [
+    {
+      "viewport": "desktop",
+      "passed": true,
+      "checks": [
+        "actual login and app APIs",
+        "0/3 plus current child activity",
+        "process collapse",
+        "2/3 updates and survives reload",
+        "100% analysis remains accounting, not completed",
+        "cancel retains measured progress",
+        "research uses indeterminate bar",
+        "no horizontal overflow"
+      ]
+    },
+    {
+      "viewport": "mobile",
+      "passed": true,
+      "checks": [
+        "actual login and app APIs",
+        "0/3 plus current child activity",
+        "process collapse",
+        "2/3 updates and survives reload",
+        "100% analysis remains accounting, not completed",
+        "cancel retains measured progress",
+        "research uses indeterminate bar",
+        "no horizontal overflow"
+      ]
+    }
+  ],
+  "errors": [],
+  "passed": true,
+  "sourceCommit": "f28b45d5c216e4bc9bfa46847953b258f188ba0f",
+  "nodeTests": {
+    "passed": 106,
+    "failed": 0
+  },
+  "typecheck": "passed",
+  "build": "passed",
+  "apiAudit": {
+    "routes": 118,
+    "authReview": [],
+    "serverErrors": [
+      {
+        "method": "GET",
+        "path": "/api/backtests/data",
+        "anonymous": 401,
+        "authenticated": 503,
+        "authGuard": "passed",
+        "serverError": true
+      }
+    ]
+  },
+  "screenshots": [
+    {
+      "viewport": "desktop",
+      "path": "progress-desktop-20261020.png",
+      "sha256": "c3262f2a7fd8416a0fda22b1b6150ea709813c9e62d1062c4f5cc83198a3a7fa"
+    },
+    {
+      "viewport": "mobile",
+      "path": "progress-mobile-20261020.png",
+      "sha256": "842294c1209f5cbd34b6b4c8bcc9871aa18acda2e05cc719d20ef26bbe3a967f"
+    }
+  ],
+  "linuxVerification": {
+    "targetedTestsPassed": 4,
+    "failed": 0,
+    "build": "passed"
+  }
+}

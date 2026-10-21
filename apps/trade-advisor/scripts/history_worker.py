@@ -10,14 +10,26 @@ import sys
 
 def fetch(key, p):
     socket.setdefaulttimeout(20)
-    if key in {"daily", "calendar"}:
+    if key in {"announcements", "financials"}:
+        from cninfo_documents import fetch_documents
+
+        return fetch_documents(key, p)
+    if key in {"sw_industries", "sw_members", "news_sse"}:
+        from public_research import sw_directory, sw_members, exchange_news
+        return sw_directory() if key == "sw_industries" else sw_members(p) if key == "sw_members" else exchange_news(p)
+    if key in {"daily", "calendar", "securities", "security", "finance_metrics"}:
         import baostock as bs
 
         login = bs.login()
         if login.error_code != "0":
             raise ValueError("BaoStock连接失败")
         try:
-            if key == "calendar":
+            if key == "finance_metrics":
+                from public_research import financial_metrics
+                return financial_metrics(bs, p)
+            if key in {"securities", "security"}:
+                rs = bs.query_stock_basic(**({"code": p["code"][-2:].lower() + "." + p["code"][:6]} if key == "security" else {}))
+            elif key == "calendar":
                 rs = bs.query_trade_dates(start_date=p["start"], end_date=p["end"])
             else:
                 market = p["code"].split(".")[-1].lower()
@@ -34,6 +46,22 @@ def fetch(key, p):
                 rows.append(dict(zip(rs.fields, rs.get_row_data())))
             if rs.error_code != "0":
                 raise ValueError("BaoStock查询失败")
+            if key in {"securities", "security"}:
+                return {
+                    "data": [
+                        {
+                            "code": r["code"][3:] + "." + r["code"][:2].upper(),
+                            "name": r["code_name"],
+                            "listedAt": r.get("ipoDate") or None,
+                            "delistedAt": r.get("outDate") or None,
+                            "status": r.get("status", ""),
+                        }
+                        for r in rows
+                        if r.get("type") == "1"
+                        and r.get("code", "").startswith(("sh.", "sz."))
+                    ],
+                    "source": "BaoStock",
+                }
             if key == "calendar":
                 return {
                     "data": sorted(
@@ -64,6 +92,12 @@ def fetch(key, p):
                     b[f] is not None and b[f] > 0
                     for f in ["open", "high", "low", "close"]
                 ):
+                    if row.get("tradestatus") == "0":
+                        # Keep the actual non-trading row. Do not fill prices or drop
+                        # the security from the historical universe.
+                        b["missing_reason"] = "来源标记未交易，价格缺失"
+                        bars.append(b)
+                        continue
                     raise ValueError("历史价格缺失，不能填充")
                 if (
                     b["volume"] is None

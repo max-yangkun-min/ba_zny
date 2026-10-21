@@ -1,0 +1,336 @@
+{
+  "sourceCommit": "042101ef587fc7a741ee2578e8e8936d1be6eed3",
+  "passed": true,
+  "productionWrites": false,
+  "browserVerified": false,
+  "realModel": true,
+  "mode": "snapshot-price",
+  "request": {
+    "mode": "snapshot-price",
+    "versionId": "builtin-trend-pullback-8a2773ef151ad7bd65c3d548a527dff349e96521406104c04faa46854e91e6f0",
+    "input": {
+      "maxCandidates": 1,
+      "pullbackPct": 20,
+      "volumeRatio": 2
+    },
+    "start": "2025-08-01",
+    "end": "2025-08-08",
+    "frequency": "monthly",
+    "scope": {
+      "classification": "sw",
+      "version": "current-snapshot",
+      "industries": [
+        "850111.SI"
+      ]
+    },
+    "model": "deepseek-4.1-flash",
+    "assumptions": {
+      "entry": "open",
+      "holdDays": 5,
+      "position": 10,
+      "cost": 0.2,
+      "benchmark": "000300.SH",
+      "adjustment": "none"
+    },
+    "initialCapital": 1000000,
+    "slippageBps": 0,
+    "signal": {
+      "title": "历史决策",
+      "codeField": "code",
+      "actionField": "action"
+    }
+  },
+  "jobId": "aa2a7f36-6a6e-440c-85be-2cc1cd35dab0",
+  "status": "completed",
+  "completedDecisions": 1,
+  "manager": {
+    "researchId": "bad0dc9e-6493-45f3-8671-09e9b62f3ff0",
+    "sessionId": "2026-1019-1612-98qrlj0b"
+  },
+  "historicalResearch": {
+    "id": "57c6c38e-2d73-4704-b2ed-5745d7c12672",
+    "sessionId": "2026-1019-1613-czwhqjvo",
+    "status": "completed",
+    "strategyHash": "8a2773ef151ad7bd65c3d548a527dff349e96521406104c04faa46854e91e6f0",
+    "signalLimits": [
+      {
+        "action": "buy",
+        "limit": 1,
+        "parameter": "maxCandidates"
+      }
+    ],
+    "decisionArtifact": {
+      "id": "2eec70d4-c222-4d2e-a9ef-32a04072c0f8",
+      "revision": 1
+    },
+    "finalBuyCodes": [
+      "600354.SH"
+    ],
+    "allSignalActions": [
+      {
+        "code": "600354.SH",
+        "action": "buy"
+      },
+      {
+        "code": "002041.SZ",
+        "action": "observe"
+      },
+      {
+        "code": "000713.SZ",
+        "action": "observe"
+      },
+      {
+        "code": "300189.SZ",
+        "action": "observe"
+      },
+      {
+        "code": "600313.SH",
+        "action": "observe"
+      },
+      {
+        "code": "600371.SH",
+        "action": "observe"
+      },
+      {
+        "code": "300087.SZ",
+        "action": "observe"
+      },
+      {
+        "code": "000998.SZ",
+        "action": "observe"
+      }
+    ],
+    "datasetIds": [
+      "74fd36fb-2cbe-49a2-ab57-c1c10f1ecd68",
+      "f0bbd995-284a-4aa3-9467-29b33f35aac1",
+      "20651082-2a9c-4314-8426-3d6bbb4fb0eb",
+      "556a5252-2f2a-4226-bd15-1f6dedfe937e",
+      "6a81f703-e73e-402e-a325-81712faaf72f",
+      "81695c7f-b30a-4f20-aaec-a9ff681b9687"
+    ],
+    "artifacts": [
+      {
+        "id": "2eec70d4-c222-4d2e-a9ef-32a04072c0f8",
+        "revision": 1
+      },
+      {
+        "id": "84fab53e-bfce-4417-bdb3-48c0707ea9f8",
+        "revision": 1
+      },
+      {
+        "id": "13e6b709-03de-4142-8668-7bf6307dfe54",
+        "revision": 1
+      },
+      {
+        "id": "6c3361d0-3d14-427e-b26c-6ed3c44fcad5",
+        "revision": 1
+      }
+    ]
+  },
+  "result": {
+    "start": "2025-08-01",
+    "end": "2025-08-08",
+    "decision_dates": [
+      "2025-08-01"
+    ],
+    "orders": [
+      {
+        "id": "2025-08-04:buy:open:0:600354.SH",
+        "code": "600354",
+        "date": "2025-08-04",
+        "side": "buy",
+        "status": "filled",
+        "reference": "open",
+        "price": 6.54,
+        "units": 15275.2446330428,
+        "fee": 99.90009990008548,
+        "amount": 100000
+      },
+      {
+        "id": "2025-08-08:sell:close:0:600354.SH",
+        "code": "600354",
+        "date": "2025-08-08",
+        "side": "sell",
+        "status": "filled",
+        "reference": "close",
+        "price": 6.91,
+        "units": 15275.2446330428,
+        "fee": 105.55194041432574,
+        "amount": 105446.38847391141,
+        "cash_dividends": 0,
+        "total_proceeds": 105446.38847391141,
+        "return_pct": 5.446388473911412
+      }
+    ],
+    "curve": [
+      {
+        "date": "2025-08-01",
+        "cash": 1000000,
+        "receivables": 0,
+        "holding_value": 0,
+        "nav": 1,
+        "positions": [],
+        "orders": [],
+        "events": [],
+        "limitations": [],
+        "benchmark": 1
+      },
+      {
+        "date": "2025-08-04",
+        "cash": 900000,
+        "receivables": 0,
+        "holding_value": 101274.87191707376,
+        "nav": 1.0012748719170736,
+        "positions": [
+          {
+            "code": "600354.SH",
+            "units": 15275.2446330428,
+            "entry_day": "2025-08-04",
+            "holding_days": 1,
+            "last_price": 6.63,
+            "cost": 100000,
+            "income": 0,
+            "exit_pending": false,
+            "value": 101274.87191707376
+          }
+        ],
+        "orders": [
+          {
+            "id": "2025-08-04:buy:open:0:600354.SH",
+            "code": "600354.SH",
+            "date": "2025-08-04",
+            "side": "buy",
+            "status": "filled",
+            "reference": "open",
+            "price": 6.54,
+            "units": 15275.2446330428,
+            "fee": 99.90009990008548,
+            "amount": 100000
+          }
+        ],
+        "events": [],
+        "limitations": [],
+        "benchmark": 1.0038900068425372
+      },
+      {
+        "date": "2025-08-05",
+        "cash": 900000,
+        "receivables": 0,
+        "holding_value": 102038.63414872589,
+        "nav": 1.002038634148726,
+        "positions": [
+          {
+            "code": "600354.SH",
+            "units": 15275.2446330428,
+            "entry_day": "2025-08-04",
+            "holding_days": 2,
+            "last_price": 6.68,
+            "cost": 100000,
+            "income": 0,
+            "exit_pending": false,
+            "value": 102038.63414872589
+          }
+        ],
+        "orders": [],
+        "events": [],
+        "limitations": [],
+        "benchmark": 1.0119660306719087
+      },
+      {
+        "date": "2025-08-06",
+        "cash": 900000,
+        "receivables": 0,
+        "holding_value": 103107.9012730389,
+        "nav": 1.0031079012730388,
+        "positions": [
+          {
+            "code": "600354.SH",
+            "units": 15275.2446330428,
+            "entry_day": "2025-08-04",
+            "holding_days": 3,
+            "last_price": 6.75,
+            "cost": 100000,
+            "income": 0,
+            "exit_pending": false,
+            "value": 103107.9012730389
+          }
+        ],
+        "orders": [],
+        "events": [],
+        "limitations": [],
+        "benchmark": 1.0144408461347507
+      },
+      {
+        "date": "2025-08-07",
+        "cash": 900000,
+        "receivables": 0,
+        "holding_value": 106926.71243129959,
+        "nav": 1.0069267124312997,
+        "positions": [
+          {
+            "code": "600354.SH",
+            "units": 15275.2446330428,
+            "entry_day": "2025-08-04",
+            "holding_days": 4,
+            "last_price": 7,
+            "cost": 100000,
+            "income": 0,
+            "exit_pending": false,
+            "value": 106926.71243129959
+          }
+        ],
+        "orders": [],
+        "events": [],
+        "limitations": [],
+        "benchmark": 1.0147320473164434
+      },
+      {
+        "date": "2025-08-08",
+        "cash": 1005446.3884739114,
+        "receivables": 0,
+        "holding_value": 0,
+        "nav": 1.0054463884739115,
+        "positions": [],
+        "orders": [
+          {
+            "id": "2025-08-08:sell:close:0:600354.SH",
+            "code": "600354.SH",
+            "date": "2025-08-08",
+            "side": "sell",
+            "status": "filled",
+            "reference": "close",
+            "price": 6.91,
+            "units": 15275.2446330428,
+            "fee": 105.55194041432574,
+            "amount": 105446.38847391141,
+            "cash_dividends": 0,
+            "total_proceeds": 105446.38847391141,
+            "return_pct": 5.446388473911412
+          }
+        ],
+        "events": [],
+        "limitations": [],
+        "benchmark": 1.0123401186398202
+      }
+    ],
+    "cash": 1005446.3884739114,
+    "nav": 1.0054463884739115,
+    "return_pct": 0.5446388473911545,
+    "fees": 205.45204031441122,
+    "max_drawdown_pct": 0.1470140715418955,
+    "benchmark_return_pct": 1.2340118639820208,
+    "limitations": [
+      "当前行业成分固定回看，未重建历史纳入、退出及退市全集，存在前视及幸存者偏差。",
+      "使用供应商当前提供的未复权历史价格；不计分红、送转、配股及公司行动，价格跨除权日可能失真。",
+      "未核验历史涨跌停价格时按当日价格区间和成交量模拟，不保证真实订单可成交。",
+      "财务和外部资料可能为更正后的版本；只限制资料中的日期，不证明历史首次可得。"
+    ]
+  },
+  "independentDecimalCashCheck": {
+    "passed": true,
+    "cash": "1005446.388473911409691226205"
+  },
+  "strategyUnchanged": true,
+  "recommendationQuotaUsedDelta": 0,
+  "scope": "SW 850111.SI current eight members, historical BaoStock unadjusted prices; not point-in-time industry backtest; no corporate actions; bar-only fill assumptions"
+}

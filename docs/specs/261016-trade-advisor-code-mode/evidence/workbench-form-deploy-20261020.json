@@ -1,0 +1,18 @@
+{
+  "source": "90e406cc702f547f3816889501802658a18f60e7",
+  "previous": "/opt/trade-advisor/releases/20261020-f28b45d/apps/trade-advisor",
+  "candidate": "/opt/trade-advisor/releases/20261020-90e406c/apps/trade-advisor",
+  "backup": "/opt/trade-advisor/backups/trade-90e406c-20261020T015750Z",
+  "startedAt": "20261020T015750Z",
+  "restoreRehearsalPassed": true,
+  "status": "deployed",
+  "finishedAt": "2026-10-20T01:58:01.399068+00:00",
+  "health": true,
+  "httpChecks": {
+    "/api/health": 200,
+    "/deployment.json": 200,
+    "/": 200
+  },
+  "diskFreeMiB": 836,
+  "firstAttempt": "Stopped before release switch: ENOSPC during restore-test copy; previous version restarted. Disposable restore copies removed; original backups preserved. Retry full backup and restore rehearsal passed."
+}

@@ -1,0 +1,35 @@
+{
+  "at": "2026-10-20T01:54:23.189Z",
+  "scope": "Real isolated app and production build; controlled industry/security responses for UI testing, no market/model calls or production-user authentication",
+  "cases": [
+    {
+      "viewport": "desktop",
+      "passed": true,
+      "checks": [
+        "consistent grid and controls",
+        "industry selection",
+        "security search/add chip",
+        "numeric parameters preserved in confirmation",
+        "no horizontal overflow",
+        "desktop two columns/mobile one column"
+      ]
+    },
+    {
+      "viewport": "mobile",
+      "passed": true,
+      "checks": [
+        "consistent grid and controls",
+        "industry selection",
+        "security search/add chip",
+        "numeric parameters preserved in confirmation",
+        "no horizontal overflow",
+        "desktop two columns/mobile one column"
+      ]
+    }
+  ],
+  "errors": [],
+  "passed": true,
+  "sourceCommit": "90e406cc702f547f3816889501802658a18f60e7",
+  "typecheck": "passed",
+  "build": "passed"
+}

@@ -1,0 +1,50 @@
+{
+  "scope": "Actual isolated application, persistence, tools, cancellation and question routes; controlled BA boundary, no actual model or upstream market calls",
+  "cases": [
+    {
+      "viewport": "desktop",
+      "passed": true,
+      "checks": [
+        "natural-language send and Ctrl+Enter",
+        "business progress in chat",
+        "real execution record inline",
+        "native question survives reload and resumes same turn",
+        "two iterations update actual draft files",
+        "cancel retains composed next message and continues",
+        "four turns persisted with progress and confirmation history",
+        "manual scroll and return to latest",
+        "no overflow"
+      ]
+    },
+    {
+      "viewport": "mobile",
+      "passed": true,
+      "checks": [
+        "natural-language send and Ctrl+Enter",
+        "business progress in chat",
+        "real execution record inline",
+        "native question survives reload and resumes same turn",
+        "two iterations update actual draft files",
+        "cancel retains composed next message and continues",
+        "four turns persisted with progress and confirmation history",
+        "manual scroll and return to latest",
+        "no overflow"
+      ]
+    }
+  ],
+  "errors": [],
+  "backend": {
+    "errors": [],
+    "creates": 4,
+    "stops": 2,
+    "turns": {
+      "desktop": 4,
+      "mobile": 4
+    },
+    "quota": {
+      "used": 0,
+      "pending": 0
+    }
+  },
+  "passed": true
+}

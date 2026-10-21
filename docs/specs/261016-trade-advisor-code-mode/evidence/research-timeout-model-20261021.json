@@ -1,0 +1,130 @@
+{
+  "scope": "real BA model + saved real market replay in private copy",
+  "productionWrites": false,
+  "upstreamRequests": 0,
+  "tdxRequests": 0,
+  "sourceCommit": "4ded3e7bcf2f6f698b0c8d158749fac7f41faef9",
+  "rebasedCommit": "4def24cf12f462d1c9285716c1074e9cfd23d17e",
+  "reportSha256": "3a4cc11fcce7a40da2bf162267cb0308194d6003d33faea9b8d4a7b9a850ca2f",
+  "runs": [
+    {
+      "strategy": "Gap Up 跳空研究",
+      "status": "completed",
+      "researchId": "a0119073-57e9-45c0-9364-37bffd5d8058",
+      "sessionId": "2026-1020-0705-udg2jl4w",
+      "elapsedSeconds": 228.87,
+      "messages": 3,
+      "outcome": "no_recommendation",
+      "artifacts": [
+        {
+          "id": "266c7df3-4b38-411a-b3ea-38bee15e5bfd",
+          "revision": 1
+        },
+        {
+          "id": "48e2720a-fd7b-4801-9106-7a32619bb9d6",
+          "revision": 1
+        }
+      ],
+      "datasetCount": 4,
+      "badWrapperArgs": 0,
+      "programToolCounts": {
+        "read_research_context": 3,
+        "attach_skill": 2,
+        "market_industries": 1,
+        "market_members": 1,
+        "writeFile": 5,
+        "market_calendar": 1,
+        "readFile": 9,
+        "market_daily": 13,
+        "analyze_many": 1,
+        "market_corporate_actions": 2,
+        "save_artifact": 2,
+        "submit_research": 1
+      },
+      "recoverableErrors": [
+        "ToolError: 历史截点须包含日期、时间和时区"
+      ],
+      "historySha256": "f084744eb2658cefd2f3e92b6ce3d112873bd74fdae75e0738f3c3cdcc2cae53"
+    },
+    {
+      "strategy": "趋势回踩观察",
+      "status": "completed",
+      "researchId": "bfe06059-4a45-4666-bedf-d0a25e219d71",
+      "sessionId": "2026-1020-0705-aczmj8dv",
+      "elapsedSeconds": 189.96,
+      "messages": 3,
+      "outcome": "recommendations",
+      "artifacts": [
+        {
+          "id": "8e43287b-69b9-438f-8d1f-ebb96de5861e",
+          "revision": 1
+        },
+        {
+          "id": "9bcb176b-1c35-4e2f-9db0-533a5a324bcb",
+          "revision": 1
+        }
+      ],
+      "datasetCount": 2,
+      "badWrapperArgs": 0,
+      "programToolCounts": {
+        "read_research_context": 1,
+        "market_members": 6,
+        "attach_skill": 1,
+        "market_daily": 35,
+        "writeFile": 8,
+        "analyze_many": 2,
+        "market_securities": 6,
+        "readFile": 9,
+        "send_user_message": 2,
+        "save_artifact": 2,
+        "submit_research": 1
+      },
+      "recoverableErrors": [
+        "ToolError: 历史截点须包含日期、时间和时区",
+        "ToolError: Content must be UTF-8 text of at most 1 MiB"
+      ],
+      "historySha256": "c5f0d6cb3a761fd809f7f1c39f2eef03439b4da7aa1e6983cbf004bdfd78e3ec"
+    },
+    {
+      "strategy": "事件与公告研究",
+      "status": "completed",
+      "researchId": "d66edb12-facf-422d-a733-79e8b05bf92d",
+      "sessionId": "2026-1020-0708-kbi8n292",
+      "elapsedSeconds": 412.15,
+      "messages": 3,
+      "outcome": "recommendations",
+      "artifacts": [
+        {
+          "id": "cbd4f927-e5cf-4362-8939-8b0889b67595",
+          "revision": 1
+        },
+        {
+          "id": "72dbaffc-b5f3-4cd1-b415-a1ad9550b035",
+          "revision": 1
+        }
+      ],
+      "datasetCount": 7,
+      "badWrapperArgs": 3,
+      "programToolCounts": {
+        "read_research_context": 4,
+        "send_user_message": 4,
+        "market_members": 2,
+        "writeFile": 9,
+        "readFile": 17,
+        "market_quotes": 1,
+        "market_daily": 1,
+        "market_announcements": 67,
+        "market_financials": 21,
+        "market_news": 1,
+        "save_artifact": 2,
+        "submit_research": 1
+      },
+      "recoverableErrors": [
+        "ToolError: 写入需要有效请求标识",
+        "不支持的参数: description",
+        "不支持的参数: description"
+      ],
+      "historySha256": "c8517a3ff6d2815cbc8427df23b6e48d4c0cf5b0e26c69b150132ab47a3cefd8"
+    }
+  ]
+}

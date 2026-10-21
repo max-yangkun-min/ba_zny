@@ -1,0 +1,24 @@
+{
+  "source": "bb8f992",
+  "engineCompleted": true,
+  "businessAcceptancePassed": false,
+  "issue": "maxCandidates=1 but final action table contains two buy rows; selected text was not an executable decision field",
+  "jobId": "f610300a-dfe0-4724-94db-7243108992d9",
+  "researchId": "dd244b46-5270-4143-bc2c-15ab46752525",
+  "sessionId": "2026-1019-1605-r4wwtaom",
+  "decisionArtifact": {
+    "id": "93fd8475-223c-4d76-bbca-e9e45c5284f6",
+    "revision": 1
+  },
+  "actualBuyCodes": [
+    "600354",
+    "002041"
+  ],
+  "fixedInput": {
+    "maxCandidates": 1,
+    "pullbackPct": 20,
+    "volumeRatio": 2
+  },
+  "productionWrites": false,
+  "browserVerified": false
+}
