@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 from html import escape
 
 from blade_agent.host.prompting.registry import PromptRegistry
@@ -30,15 +29,6 @@ _COMPACTION_ARCHIVE_HINT = """\
 
 def render_base_prompt(context: AssembleContext) -> str | None:
     return context.base_prompt
-
-
-@dataclass(frozen=True, slots=True)
-class AgentIdentityRenderer:
-    agent_name: str
-    agent_identity: str
-
-    def __call__(self, _context: AssembleContext) -> str:
-        return build_agent_identity(self.agent_name, self.agent_identity)
 
 
 def build_agent_identity(agent_name: str, agent_identity: str = "") -> str:
@@ -172,14 +162,27 @@ def register_prompt_sections(
         order=130,
         render=render_online_services,
     )
-    registry.section(
-        name="agent:identity",
-        order=200,
-        render=AgentIdentityRenderer(
-            agent_name=agent_name,
-            agent_identity=agent_identity,
-        ),
-    )
+    async def load_identity(context: ContextLoadContext) -> ContextResult:
+        if context.loop_name != "root" and context.previous_value is not None:
+            return Present(context.previous_value)
+        behavior = {}
+        if context.services.agent_customization is not None:
+            values = await context.services.agent_customization(context)
+            if isinstance(values, dict) and isinstance(values.get("behavior"), dict):
+                behavior = values["behavior"]
+        name = behavior.get("name", agent_name)
+        instructions = behavior.get("instructions", agent_identity)
+        if not isinstance(name, str) or not name.strip():
+            name = agent_name
+        if not isinstance(instructions, str):
+            instructions = agent_identity
+        return Present(ContextValue(
+            content=build_agent_identity(name, instructions),
+            source=ContextSource(kind="agent-identity", form="snapshot", key="identity"),
+            display={"title": "智能体身份与工作要求"},
+        ))
+
+    registry.context(name="agent-identity", order=150, load=load_identity)
     registry.section(
         name="compaction:archive-guidance",
         order=700,

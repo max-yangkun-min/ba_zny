@@ -141,6 +141,7 @@ class RuntimeQueryServices:
         pending_plugin_config_resolver: Callable[[str], set[str]] | None = None,
         skill_registry: SkillRegistry | None = None,
         user_profile_resolver: Callable[[str], str] | None = None,
+        agent_customization_resolver: Callable[[], dict[str, Any]] | None = None,
         instruction_runtime_resolver: Callable[[str], ExecutionRuntime | None] | None = None,
         group_instruction_resolver: Callable[[str], tuple[str, str] | None] | None = None,
         connected_computers_resolver: Callable[[str], str | None] | None = None,
@@ -163,6 +164,7 @@ class RuntimeQueryServices:
         self._pending_plugin_config_resolver = pending_plugin_config_resolver
         self._skill_registry = skill_registry
         self._user_profile_resolver = user_profile_resolver
+        self._agent_customization_resolver = agent_customization_resolver
         self._instruction_runtime_resolver = instruction_runtime_resolver
         self._group_instruction_resolver = group_instruction_resolver
         self._connected_computers_resolver = connected_computers_resolver
@@ -220,6 +222,11 @@ class RuntimeQueryServices:
                 return ""
             return await asyncio.to_thread(self._user_profile_resolver, session_id)
 
+        async def load_customization(_ctx: ContextLoadContext) -> dict[str, Any]:
+            if self._agent_customization_resolver is None:
+                return {}
+            return await asyncio.to_thread(self._agent_customization_resolver)
+
         async def load_env_keys(_ctx: ContextLoadContext) -> list[str]:
             return await asyncio.to_thread(self._resolve_env_keys, session_id)
 
@@ -262,6 +269,7 @@ class RuntimeQueryServices:
             topic_asset_references=load_asset_refs,
             group_workspace=load_group_workspace,
             user_profile=load_profile,
+            agent_customization=load_customization,
             environment_keys=load_env_keys,
             connected_connectors=load_connectors,
             workspace_tree=load_tree,

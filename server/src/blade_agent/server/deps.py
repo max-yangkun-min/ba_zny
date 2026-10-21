@@ -46,7 +46,8 @@ from .daemon_registry import DaemonRegistry
 from .computer_transfer_store import ComputerTransferStore
 from .session_computer_store import SessionComputerStore, build_views
 from .auth import PLATFORM_USER_ID, AuthenticatedUser, UserDB
-from .auth_setup import authenticate_request, init_auth
+from .customization import CustomizationSource
+from .auth_setup import authenticate_request, init_auth, get_auth
 from .operations_analytics_scheduler import OperationsAnalyticsScheduler
 from .operations_analytics_runner import OperationsAnalyticsRunner
 from blade_agent.host.operations_analytics import OperationsAnalyticsStore
@@ -112,6 +113,7 @@ _DEFAULT_LOOPBACK_API_URL = "http://127.0.0.1:8020"
 _engine: Engine | None = None
 _user_db: UserDB | None = None
 _user_profile_provider: UserProfileProvider | None = None
+_customization_source = CustomizationSource(lambda: get_auth().config.oauth.service_key)
 _agent_board_store: AgentBoardStore | None = None
 _chat_room_store: ChatRoomStore | None = None
 _chat_room_file_store: ChatRoomFileStore | None = None
@@ -466,6 +468,7 @@ def init_deps(
         user_db.get_user_profile,
         ttl_seconds=0,
     )
+    user_profile_provider.set_customization_reader(lambda: _customization_source.values(runtime=True))
     startup_config = EngineConfig()
     runtime_model_config_store = RuntimeModelSettingsStore(user_db)
     model_settings = runtime_model_config_store.load_settings(startup_config)
@@ -775,6 +778,10 @@ def get_engine() -> Engine:
 def get_user_db() -> UserDB:
     assert _user_db is not None, "UserDB not initialized"
     return _user_db
+
+
+def get_customization_source() -> CustomizationSource:
+    return _customization_source
 
 
 def get_user_profile_provider() -> UserProfileProvider:

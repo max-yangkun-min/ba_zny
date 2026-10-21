@@ -88,6 +88,14 @@ afterEach(() => {
 })
 
 describe("首次认证后的资料引导", () => {
+  it("关闭首次展示时进入主界面，资料问卷定义仍保留供设置页使用", async () => {
+    profileApi.getUserProfile.mockResolvedValue({ ...emptyProfile, questionnaire: { revision: "hidden", definition: { enabled: false, title: "欢迎", description: "", questions: [] } } })
+    await renderGate()
+    expect(document.body.textContent).toContain("普通 Web 主应用")
+    expect(document.body.querySelector('form[aria-label="完善我的资料"]')).toBeNull()
+    expect(container.querySelector("[inert]")).toBeNull()
+  })
+
   it("在主界面上方显示定高弹窗，并锁定背景滚动", async () => {
     profileApi.getUserProfile.mockResolvedValue(emptyProfile)
 

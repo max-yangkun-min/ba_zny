@@ -193,6 +193,8 @@ var routes = []route{
 		nginxMethods: []string{http.MethodGet, http.MethodPut, http.MethodDelete}},
 	{name: "user_env_bucket", path: envBucketPath, methods: []string{http.MethodGet, http.MethodPut, http.MethodDelete}},
 	{name: "user_config", path: userConfigPath, methods: []string{http.MethodGet}},
+	{name: "effective_config", path: effectiveConfigPath, methods: []string{http.MethodGet}},
+	{name: "effective_config_asset", path: effectiveConfigAssetPath, methods: []string{http.MethodGet}},
 	{name: "public_config", path: publicConfigPath, methods: []string{http.MethodGet}},
 	{name: "agent_board_task_summary", path: boardTaskSummaryPath, methods: []string{http.MethodGet}},
 	{name: "public_config_asset", path: publicConfigAssetPath, methods: []string{http.MethodGet}},
@@ -1137,6 +1139,10 @@ func Run(args []string) error {
 			activeRoutes[i].handler = userConfigHandler.Handler()
 		case boardTaskSummaryPath:
 			activeRoutes[i].handler = boardTaskSummaryHandler.Handler()
+		case effectiveConfigPath:
+			activeRoutes[i].handler = userConfigHandler.ManifestHandler()
+		case effectiveConfigAssetPath:
+			activeRoutes[i].handler = userConfigHandler.AssetHandler(publicConfigHandler)
 		case publicConfigPath:
 			activeRoutes[i].handler = publicConfigHandler.ConfigHandler()
 		case publicConfigAssetPath:

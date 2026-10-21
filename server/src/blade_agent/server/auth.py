@@ -211,6 +211,7 @@ class OAuthProvisionResult:
 
 @dataclass(frozen=True)
 class UserProfileRecord:
+    questionnaire_response: dict[str, Any] | None = None
     work_identity: list[str] = field(default_factory=list)
     primary_goal: list[str] = field(default_factory=list)
     coding_experience: str | None = None
@@ -441,11 +442,13 @@ class UserDB:
                     UserProfile.response_effort,
                     UserProfile.onboarding_handled,
                     UserProfile.updated_at,
+                    UserProfile.questionnaire_response,
                 ).where(UserProfile.user_id == user_id)
             ).first()
             if row is None:
                 return UserProfileRecord()
             return UserProfileRecord(
+                questionnaire_response=json.loads(row[7]) if row[7] else None,
                 work_identity=self._decode_profile_choices(row[0]),
                 primary_goal=self._decode_profile_choices(row[1]),
                 coding_experience=None if row[2] is None else str(row[2]),
@@ -511,6 +514,7 @@ class UserDB:
         response_effort: int = 5,
     ) -> UserProfileRecord:
         values = {
+            "questionnaire_response": None,
             "work_identity": self._encode_profile_choices(work_identity or []),
             "primary_goal": self._encode_profile_choices(primary_goal or []),
             "coding_experience": coding_experience,
@@ -526,6 +530,13 @@ class UserDB:
                 insert_values=values,
                 update_values=values,
             )
+            s.commit()
+        return self.get_user_profile(user_id)
+
+    def save_questionnaire_response(self, user_id: str, snapshot: dict[str, Any]) -> UserProfileRecord:
+        values = {"questionnaire_response": json.dumps(snapshot, ensure_ascii=False), "onboarding_handled": True, "updated_at": datetime.now(timezone.utc)}
+        with self._session() as s:
+            self._upsert_user_profile(s, user_id, insert_values=values, update_values=values)
             s.commit()
         return self.get_user_profile(user_id)
 
@@ -546,6 +557,7 @@ class UserDB:
         now = datetime.now(timezone.utc)
         with self._session() as s:
             values = {
+                "questionnaire_response": None,
                 "work_identity": None,
                 "primary_goal": None,
                 "coding_experience": None,

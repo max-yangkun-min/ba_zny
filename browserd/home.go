@@ -1,9 +1,27 @@
 package main
 
 import (
+	"encoding/base64"
+	"encoding/json"
+	"html/template"
 	"net/http"
+	"regexp"
 	"strings"
+	"sync/atomic"
+	"time"
 )
+
+type homeConfig struct {
+	Title      string `json:"title"`
+	Message    string `json:"message"`
+	FontSize   int    `json:"font_size"`
+	Background string `json:"background"`
+	Color      string `json:"color"`
+}
+
+var currentHome atomic.Pointer[homeConfig]
+var homeColor = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
+var homeTemplate = template.Must(template.New("home").Parse(`<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>{{.Title}}</title></head><body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:{{.Background}};color:{{.Color}};font:{{.FontSize}}px/1.5 sans-serif;white-space:pre-wrap"><div>{{.Message}}</div></body></html>`))
 
 func homeURL() string {
 	port := addr
@@ -15,10 +33,63 @@ func homeURL() string {
 	}
 	return "http://127.0.0.1:" + port + "/home"
 }
+func isHomeURL(u string) bool {
+	return u == homeURL()
+}
 
+// Only called inside the authenticated middleware. No browser-supplied HTML or CSS is accepted.
+func withHomeConfig(next http.Handler, refresh func()) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw := r.Header.Get("X-Blade-Browser-Home")
+		if raw == "reset" {
+			if currentHome.Swap(nil) != nil {
+				refresh()
+			}
+		}
+		if len(raw) > 0 && len(raw) <= 16384 && raw != "reset" {
+			if body, err := base64.StdEncoding.DecodeString(raw); err == nil {
+				var cfg homeConfig
+				if json.Unmarshal(body, &cfg) == nil && cfg.Title != "" && len([]rune(cfg.Title)) <= 200 && len([]rune(cfg.Message)) <= 2000 && cfg.FontSize >= 12 && cfg.FontSize <= 72 && homeColor.MatchString(cfg.Background) && homeColor.MatchString(cfg.Color) {
+					previous := currentHome.Swap(&cfg)
+					if previous == nil || *previous != cfg {
+						refresh()
+					}
+				}
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
 func Home(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write([]byte(homeHTML))
+	w.Header().Set("Cache-Control", "no-store")
+	cfg := currentHome.Load()
+	if cfg == nil {
+		_, _ = w.Write([]byte(homeHTML))
+		return
+	}
+	_ = homeTemplate.Execute(w, cfg)
+}
+
+// Configuration changes refresh only our initial page, never a business page.
+func reloadHomeTabs() {
+	go func() {
+		pages, ok := listPagesOKBounded(500 * time.Millisecond)
+		if !ok {
+			return
+		}
+		for _, page := range pages {
+			if !isHomeURL(page.URL) {
+				continue
+			}
+			_ = withTab(page.ID, func(c *cdp) error {
+				expected, _ := json.Marshal(homeURL())
+				_, err := c.call("Runtime.evaluate", map[string]any{"expression": "if (location.href === " + string(expected) + ") location.reload()"})
+				return err
+			})
+		}
+
+	}()
 }
 
 const homeHTML = `<!doctype html>

@@ -10,7 +10,6 @@ from types import SimpleNamespace
 from blade_agent.core.runtime.types import ToolSpec
 from blade_agent.host.orchestrator import PromptBuilder
 from blade_agent.host.orchestrator.runtime_services import WorkspaceTreeScan
-from blade_agent.host.prompting.builtin.platform import build_agent_identity
 from blade_agent.host.prompting.builtin.connectors import render_connector_guidance
 from blade_agent.host.prompting.builtin.workspace import build_cwd_info
 from blade_agent.host.prompting.types import (
@@ -91,7 +90,6 @@ def test_prompt_builder_builds_prompt_in_fixed_order() -> None:
 
     expected_system_parts = [
         "base",
-        build_agent_identity("Blade Agent"),
         MODES[ModeId.PLANNING].prompt.strip(),
         build_tool_guidance(
             [

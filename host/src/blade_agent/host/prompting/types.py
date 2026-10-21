@@ -83,6 +83,7 @@ class ContextServices:
     the loader must answer ``Unavailable`` instead of guessing.
     """
 
+    agent_customization: ContextFetcher | None = None
     user_profile: ContextFetcher | None = None
     environment_keys: ContextFetcher | None = None
     workspace_tree: ContextFetcher | None = None

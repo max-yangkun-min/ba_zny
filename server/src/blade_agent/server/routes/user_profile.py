@@ -10,7 +10,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.exc import SQLAlchemyError
 
 from blade_agent.host.user_profile import UserProfileProvider
+from blade_agent.host.questionnaire import Questionnaire
 from blade_agent.server import deps
+from blade_agent.server.customization import CustomizationSource, CustomizationUnavailable
 from blade_agent.server.auth import AuthenticatedUser, UserDB, UserProfileRecord
 
 router = APIRouter(prefix="/api/users/me/profile", tags=["user-profile"])
@@ -22,6 +24,8 @@ _MULTI_PROFILE_FIELDS = ("work_identity", "primary_goal")
 
 
 class UserProfileResponse(BaseModel):
+    questionnaire: dict[str, object] | None = None
+    questionnaire_response: dict[str, object] | None = None
     work_identity: list[str] = Field(default_factory=list)
     primary_goal: list[str] = Field(default_factory=list)
     coding_experience: str | None = None
@@ -33,6 +37,9 @@ class UserProfileResponse(BaseModel):
 
 class SaveUserProfileRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+    questionnaire_revision: str | None = Field(default=None, max_length=24)
+    answers: dict[str, object] | None = Field(default=None, max_length=20)
 
     work_identity: list[str] = Field(
         default_factory=list, max_length=PROFILE_CHOICE_MAX_ITEMS
@@ -99,8 +106,17 @@ def _serialize_updated_at(value: datetime | None) -> datetime | None:
     return value.astimezone(timezone.utc)
 
 
-def _as_response(record: UserProfileRecord) -> UserProfileResponse:
+def _as_response(
+    record: UserProfileRecord, questionnaire: Questionnaire | None = None
+) -> UserProfileResponse:
     return UserProfileResponse(
+        questionnaire={
+            "revision": questionnaire.revision,
+            "definition": questionnaire.model_dump(),
+        }
+        if questionnaire
+        else None,
+        questionnaire_response=record.questionnaire_response,
         work_identity=record.work_identity,
         primary_goal=record.primary_goal,
         coding_experience=record.coding_experience,
@@ -127,8 +143,9 @@ def _require_web_user(auth: AuthenticatedUser = Depends(deps.get_current_auth)) 
 def get_my_profile(
     user_id: str = Depends(_require_web_user),
     user_db: UserDB = Depends(deps.get_user_db),
+    source: CustomizationSource = Depends(deps.get_customization_source),
 ) -> UserProfileResponse:
-    return _as_response(user_db.get_user_profile(user_id))
+    return _as_response(user_db.get_user_profile(user_id), source.questionnaire())
 
 
 @router.put("")
@@ -136,32 +153,57 @@ def save_my_profile(
     body: SaveUserProfileRequest,
     user_id: str = Depends(_require_web_user),
     user_db: UserDB = Depends(deps.get_user_db),
+    source: CustomizationSource = Depends(deps.get_customization_source),
     provider: UserProfileProvider = Depends(deps.get_user_profile_provider),
 ) -> UserProfileResponse:
     try:
-        record = user_db.save_user_profile(user_id, **body.model_dump())
+        try:
+            questionnaire = source.questionnaire(force=True)
+        except CustomizationUnavailable:
+            raise HTTPException(503, "问卷暂时无法读取，请稍后重试") from None
+        if body.answers is not None:
+            if questionnaire is None:
+                raise HTTPException(409, "问卷已更新，请刷新后重新填写；已保存的资料仍然保留")
+            if body.questionnaire_revision != questionnaire.revision:
+                raise HTTPException(
+                    409, "问卷已更新，请刷新后重新填写；已保存的资料仍然保留"
+                )
+            try:
+                snapshot = questionnaire.snapshot(body.answers)
+            except ValueError as exc:
+                raise HTTPException(422, "答案与当前问卷不一致，请检查后重试") from exc
+            record = user_db.save_questionnaire_response(user_id, snapshot)
+        else:
+            if questionnaire is not None:
+                raise HTTPException(409, "问卷已更新，请刷新后重新填写；已保存的资料仍然保留")
+            record = user_db.save_user_profile(
+                user_id,
+                **body.model_dump(exclude={"answers", "questionnaire_revision"}),
+            )
     except SQLAlchemyError:
         raise _profile_write_failed() from None
     provider.invalidate(user_id)
-    return _as_response(record)
+    return _as_response(record, source.questionnaire())
 
 
 @router.post("/skip")
 def skip_my_profile(
     user_id: str = Depends(_require_web_user),
     user_db: UserDB = Depends(deps.get_user_db),
+    source: CustomizationSource = Depends(deps.get_customization_source),
 ) -> UserProfileResponse:
     try:
         record = user_db.skip_user_profile(user_id)
     except SQLAlchemyError:
         raise _profile_write_failed() from None
-    return _as_response(record)
+    return _as_response(record, source.questionnaire())
 
 
 @router.post("/clear")
 def clear_my_profile(
     user_id: str = Depends(_require_web_user),
     user_db: UserDB = Depends(deps.get_user_db),
+    source: CustomizationSource = Depends(deps.get_customization_source),
     provider: UserProfileProvider = Depends(deps.get_user_profile_provider),
 ) -> UserProfileResponse:
     try:
@@ -169,4 +211,4 @@ def clear_my_profile(
     except SQLAlchemyError:
         raise _profile_write_failed() from None
     provider.invalidate(user_id)
-    return _as_response(record)
+    return _as_response(record, source.questionnaire())

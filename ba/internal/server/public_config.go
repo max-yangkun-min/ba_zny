@@ -88,6 +88,9 @@ func (h *PublicConfigHandler) ConfigHandler() http.Handler {
 }
 
 func (h *PublicConfigHandler) AssetHandler() http.Handler {
+	return h.assetHandler(func(r *http.Request) (bladeauth.PublicConfig, error) { return h.publicConfig(r.Context()) }, false)
+}
+func (h *PublicConfigHandler) assetHandler(resolve func(*http.Request) (bladeauth.PublicConfig, error), private bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			methodNotAllowed(w, r.Method)
@@ -111,7 +114,7 @@ func (h *PublicConfigHandler) AssetHandler() http.Handler {
 			writeJSONError(w, http.StatusNotFound, "Public config asset is not configured")
 			return
 		}
-		config, err := h.publicConfig(r.Context())
+		config, err := resolve(r)
 		if err != nil {
 			if errors.Is(err, errPublicConfigRefreshInProgress) {
 				w.Header().Set("Retry-After", "1")
@@ -159,7 +162,11 @@ func (h *PublicConfigHandler) AssetHandler() http.Handler {
 			w.Header().Set("ETag", etag)
 		}
 		if requestedVersion != "" {
-			w.Header().Set("Cache-Control", publicConfigAssetCacheControl)
+			if private {
+				w.Header().Set("Cache-Control", "private, no-store")
+			} else {
+				w.Header().Set("Cache-Control", publicConfigAssetCacheControl)
+			}
 		}
 		w.Header().Set("Content-Type", contentType)
 		w.Header().Set("Content-Length", fmt.Sprintf("%d", meta.Size))

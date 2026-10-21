@@ -504,6 +504,9 @@ async def _assemble_context(
             ContextProjector().prior_state,
             context_builder=builder, branch_tip=None, loop_name="root",
         )
+        root_identity = root_prior.values.get("agent-identity")
+        if root_identity is not None:
+            prior = PriorContextState(values={"agent-identity": root_identity})
         root_assets = root_prior.values.get("topic-asset-references")
         topic_asset_note = (TopicAssetSelection.from_dict({"refs": root_assets.value.source.data.get("refs"), "content": root_assets.value.content})
                             if root_assets and root_assets.value else TopicAssetSelection())
@@ -551,6 +554,7 @@ async def _assemble_context(
             memory_recall=(child_memory if memory_store is not None
                            and bool(getattr(session, "memory_enabled", True)) else None),
             user_profile=services.user_profile,
+            agent_customization=services.agent_customization,
             sandbox_agents_md=services.sandbox_agents_md,
             group_instruction=services.group_instruction,
             topic_assets=services.topic_assets,

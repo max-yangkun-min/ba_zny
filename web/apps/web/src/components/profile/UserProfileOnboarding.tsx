@@ -45,7 +45,7 @@ export function UserProfileGate({
     )
   }
 
-  if (profileQuery.data.onboarding_handled) {
+  if (profileQuery.data.onboarding_handled || profileQuery.data.questionnaire?.definition.enabled === false) {
     return children
   }
 
@@ -111,7 +111,7 @@ function UserProfileOnboarding({
       setError(null)
       queryClient.setQueryData(queryKey, savedProfile)
     },
-    onError: () => setError(profileActionError("资料保存失败")),
+    onError: (error) => setError(profileActionError("资料保存失败", error)),
   })
 
   const skipMutation = useMutation({

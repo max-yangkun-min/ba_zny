@@ -56,9 +56,9 @@ export function UserProfileSettingsPanel({ userId }: { userId: string }) {
       return userProfileApi.saveUserProfile(serializeUserProfileForm(formValue))
     },
     onSuccess: (profile) => applySavedProfile(profile, "资料已保存"),
-    onError: () => {
+    onError: (error) => {
       setSuccess(null)
-      setError(profileActionError("资料保存失败"))
+      setError(profileActionError("资料保存失败", error))
     },
   })
 
@@ -103,6 +103,7 @@ export function UserProfileSettingsPanel({ userId }: { userId: string }) {
 
   const busy = saveMutation.isPending || clearMutation.isPending
   const hasProfile =
+    Boolean(profileQuery.data.questionnaire_response && Object.keys(profileQuery.data.questionnaire_response.answers).length) ||
     profileQuery.data.work_identity.length > 0 ||
     profileQuery.data.primary_goal.length > 0 ||
     Boolean(profileQuery.data.coding_experience) ||

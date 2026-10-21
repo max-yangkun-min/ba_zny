@@ -107,6 +107,7 @@ class UserProfile(Base):
     __tablename__ = "user_profiles"
 
     user_id = sa.Column(sa.Text, primary_key=True)
+    questionnaire_response = sa.Column(sa.Text, nullable=True)
     work_identity = sa.Column(sa.Text, nullable=True)
     primary_goal = sa.Column(sa.Text, nullable=True)
     coding_experience = sa.Column(sa.Text, nullable=True)

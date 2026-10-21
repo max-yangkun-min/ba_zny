@@ -1,5 +1,7 @@
-import { useQuery } from "@tanstack/react-query"
-import { apiFetch } from "./client"
+import { useQuery, useQueries } from "@tanstack/react-query"
+import { apiFetch, apiFetchResponse } from "./client"
+import { useEffect, useState } from "react"
+import { useAuthStore } from "../stores/auth-store"
 
 interface PublicConfigResponse {
   version?: unknown
@@ -155,4 +157,41 @@ export function usePublicConfigAutoRefresh(): void {
 
 export function useAgentAppearance(): AgentAppearance {
   return selectAgentAppearance(usePublicConfig())
+}
+
+export function useEffectivePublicConfig(): PublicConfig {
+  const userId = useAuthStore((state) => state.user?.id)
+  const query = useQuery({ queryKey: ["effective-config", userId], queryFn: async () => normalizePublicConfig(await apiFetch<PublicConfigResponse>("/api/config/effective")), enabled: Boolean(userId), staleTime: PUBLIC_CONFIG_REFRESH_INTERVAL, retry: shouldRetryPublicConfig })
+  return query.data ?? EMPTY_PUBLIC_CONFIG
+}
+export function selectCoBrandingUrls(config: PublicConfig): string[] {
+  const refs = Array.isArray(config.values.logos) ? config.values.logos : []
+  return refs.flatMap((key) => typeof key === "string" && config.assets[key]?.url ? [config.assets[key].url!] : [])
+}
+
+function combineImageBlobs(results: ReadonlyArray<{ data?: Blob }>): Blob[] {
+  return results.flatMap((query) => query.data ? [query.data] : [])
+}
+
+/** Images need BladeClient too: an img element cannot carry the user's bearer token. */
+export function useCoBrandingUrls(config: PublicConfig): string[] {
+  const userId = useAuthStore((state) => state.user?.id)
+  const urls = selectCoBrandingUrls(config)
+  const blobs = useQueries({ combine: combineImageBlobs, queries: urls.map((url) => ({
+    queryKey: ["co-brand-image", userId, url],
+    queryFn: async () => {
+      const response = await apiFetchResponse(url)
+      if (!response.ok || !response.headers.get("content-type")?.startsWith("image/")) throw new Error("品牌图片暂不可用")
+      return response.blob()
+    },
+    enabled: Boolean(userId), staleTime: PUBLIC_CONFIG_REFRESH_INTERVAL, retry: 2,
+  })) })
+  const identity = `${userId}:${urls.join("|")}`
+  const [images, setImages] = useState<{ identity: string; urls: string[] }>({ identity: "", urls: [] })
+  useEffect(() => {
+    const objectUrls = blobs.map((blob) => URL.createObjectURL(blob))
+    setImages({ identity, urls: objectUrls })
+    return () => { for (const url of objectUrls) URL.revokeObjectURL(url) }
+  }, [identity, blobs])
+  return images.identity === identity ? images.urls : []
 }

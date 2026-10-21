@@ -102,11 +102,16 @@ def _response_effort_guidance(profile: Any) -> tuple[str, ...]:
 def render_user_profile(profile: Any) -> str:
     """Render profile fields as a bounded, explicitly non-instructional block."""
     lines: list[str] = []
-    for field, label in _PROFILE_FIELDS:
+    snapshot = _read_field(profile, "questionnaire_response")
+    if isinstance(snapshot, dict) and snapshot:
+        from .questionnaire import render_questionnaire_response
+        lines.extend(render_questionnaire_response(snapshot))
+    for field, label in (() if snapshot else _PROFILE_FIELDS):
         serialized = _serialize_profile_value(_read_field(profile, field))
         if serialized is not None:
             lines.append(f"- {label}：{serialized}")
-    lines.extend(_response_effort_guidance(profile))
+    if not snapshot:
+        lines.extend(_response_effort_guidance(profile))
     return "\n".join(
         (
             USER_PROFILE_START,
@@ -131,12 +136,19 @@ class UserProfileProvider:
         ttl_seconds: float = DEFAULT_PROFILE_CACHE_TTL_SECONDS,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
+        self._customization_reader: Callable[[], dict[str, Any]] | None = None
         self._reader = reader
         self._ttl_seconds = max(0.0, ttl_seconds)
         self._clock = clock
         self._cache: dict[str, tuple[float, str]] = {}
         self._generations: dict[str, int] = {}
         self._lock = threading.Lock()
+
+    def set_customization_reader(self, reader: Callable[[], dict[str, Any]]) -> None:
+        self._customization_reader = reader
+
+    def resolve_customization(self) -> dict[str, Any]:
+        return self._customization_reader() if self._customization_reader is not None else {}
 
     def resolve(self, user_id: str | None) -> str:
         if not user_id:

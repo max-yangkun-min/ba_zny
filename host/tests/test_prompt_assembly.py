@@ -17,6 +17,7 @@ from blade_agent.host.prompting.assembler import (
     load_context_for_snapshot,
 )
 from blade_agent.host.prompting.bootstrap import build_prompt_registry
+from blade_agent.host.prompting.builtin.platform import build_agent_identity
 from blade_agent.host.prompting.registry import PromptRegistry
 from blade_agent.host.prompting.types import (
     Absent,
@@ -230,6 +231,8 @@ def test_prompt_assembly_matches_stage7_golden(
         snapshot_name
     ]
 
+    # Identity now belongs to a refreshed Context; preserve the rest of the historical golden.
+    expected = expected.replace("\n\n" + build_agent_identity("Golden Agent", "Golden identity."), "")
     result = builder.build_prompt(**common, **resolved)  # type: ignore[arg-type]
 
     assert result.system_prompt == expected
@@ -237,7 +240,6 @@ def test_prompt_assembly_matches_stage7_golden(
     assert result.assembly.system_prompt == expected
     assert [trace.name for trace in result.assembly.trace.system_sections] == [
         "platform:base",
-        "agent:identity",
                 "solution:night-build-safety",
         "mode:current",
         "tools:guidance",
@@ -509,9 +511,9 @@ def test_all_registered_sections_render_from_assemble_context_only() -> None:
     rendered = [section.render(context) for section in sections]
 
     assert registry.frozen is True
-    # 旧模板 Section 已退役；连接器添加一个独立指引。
-    assert len(sections) == 10
-    assert len(rendered) == 10
+    # 身份和用户偏好都通过运行期 Context 注入，固定 System Section 共9项。
+    assert len(sections) == 9
+    assert len(rendered) == 9
     assert all(getattr(section.render, "__closure__", None) is None for section in sections)
     context_names = [item.name for item in registry.contexts()]
     assert context_names[:4] == [
@@ -525,6 +527,7 @@ def test_all_registered_sections_render_from_assemble_context_only() -> None:
         "platform-network-reach",
         "platform-online-services",
         "date-info",
+        "agent-identity",
         "sandbox-description",
         "runtime-web-capabilities",
         "runtime-environment-variables",
@@ -693,3 +696,22 @@ async def test_assembler_runs_sync_context_renderer_off_event_loop() -> None:
     )
 
     assert isinstance(assembly.contexts[0].result, Absent)
+
+
+@pytest.mark.asyncio
+async def test_child_identity_reuses_parent_snapshot_after_configuration_changes():
+    from blade_agent.host.prompting.builtin.platform import register_prompt_sections
+    from blade_agent.host.prompting.types import PriorContext
+    registry = PromptRegistry()
+    register_prompt_sections(registry, agent_name="默认名称", agent_identity="默认说明")
+    identity = next(item for item in registry.contexts() if item.name == "agent-identity")
+    parent = ContextValue(content="本次执行的旧身份和工作要求", source=ContextSource(kind="agent-identity", form="snapshot", key="identity"), display={})
+    async def current(_ctx):
+        return {"behavior": {"name": "管理员刚改的新名称", "instructions": "新的业务说明"}}
+    load = ContextLoadContext(snapshot=None, session_id="s1", user_id="u1", loop_name="agent:child", start_reason="child-start", previous_value=parent, prior={"agent-identity": PriorContext(value=parent)}, services=ContextServices(agent_customization=current))
+    child = await identity.load(load)
+    assert child.value == parent
+    from dataclasses import replace
+    next_root = await identity.load(replace(load, loop_name="root", previous_value=None, prior={}))
+    assert "管理员刚改的新名称" in next_root.value.content
+    assert "新的业务说明" in next_root.value.content

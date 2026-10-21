@@ -1,18 +1,14 @@
-import { apiFetch, resolveEffectiveTheme, useAuthStore, useUiStore } from "@/agent"
+import { resolveEffectiveTheme, useUiStore } from "@/agent"
 import {
   type AgentAppearance,
   DEFAULT_AGENT_APPEARANCE,
   useAgentAppearance,
+  useEffectivePublicConfig,
+  useCoBrandingUrls,
 } from "@/agent/api/public-config"
 import { PUBLIC_ASSET_RECOVERY_INTERVAL } from "@/lib/public-assets"
 import { cn } from "@/lib/utils"
-import { useQuery } from "@tanstack/react-query"
-import { useEffect, useMemo, useRef, useState } from "react"
-
-interface UserConfigValue {
-  key: string
-  value: unknown
-}
+import { useEffect, useRef, useState } from "react"
 
 interface BrandLogosProps {
   className?: string
@@ -95,7 +91,6 @@ export function resolveBrandLogoState({
 }
 
 export function useBrandLogoState({ compact = false }: { compact?: boolean } = {}) {
-  const userId = useAuthStore((state) => state.user?.id)
   const branding = useAgentAppearance()
   const theme = useUiStore((state) => state.theme)
   const effectiveTheme = resolveEffectiveTheme(theme)
@@ -103,19 +98,7 @@ export function useBrandLogoState({ compact = false }: { compact?: boolean } = {
     configIdentity: "",
     urls: new Set(),
   }))
-  const query = useQuery({
-    queryKey: ["user-config", userId, "logos"],
-    queryFn: () => apiFetch<UserConfigValue>("/api/users/me/config/logos?optional=true"),
-    enabled: Boolean(userId),
-    retry: (failureCount, error) => {
-      const status = (error as { status?: number })?.status
-      if (typeof status === "number" && status >= 400 && status < 500) return false
-      return failureCount < 2
-    },
-    retryDelay: (attempt) => Math.min(1000 * 2 ** attempt, 5000),
-    staleTime: 5 * 60 * 1000,
-  })
-  const configuredUrls = useMemo(() => parseLogoUrls(query.data?.value), [query.data?.value])
+  const configuredUrls = useCoBrandingUrls(useEffectivePublicConfig())
   const combinedUrls = [...new Set([branding.logoUrl, ...configuredUrls])]
   const configIdentity = combinedUrls.join("\n")
   const failedUrls = failed.configIdentity === configIdentity ? failed.urls : new Set<string>()

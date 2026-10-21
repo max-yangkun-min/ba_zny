@@ -1,6 +1,12 @@
+export interface ProfileQuestion { id: string; kind: "single" | "multiple" | "text" | "scale"; title: string; options: string[]; prompt_label: string; prompt_hint: string; help_text?: string; allow_other: boolean }
+export interface QuestionnaireDefinition { enabled: boolean; title: string; description: string; questions: ProfileQuestion[] }
+export interface ActiveQuestionnaire { revision: string; definition: QuestionnaireDefinition }
+export interface QuestionnaireResponse extends ActiveQuestionnaire { answers: Record<string, string | string[] | number> }
 import { apiFetch } from "./client"
 
 export interface UserProfile {
+  questionnaire?: ActiveQuestionnaire | null
+  questionnaire_response?: QuestionnaireResponse | null
   work_identity: string[]
   primary_goal: string[]
   coding_experience: string | null
@@ -10,7 +16,7 @@ export interface UserProfile {
   updated_at: string | null
 }
 
-export type SaveUserProfile = Partial<
+export type SaveUserProfile = { questionnaire_revision?: string; answers?: Record<string, string | string[] | number> } & Partial<
   Pick<
     UserProfile,
     | "work_identity"

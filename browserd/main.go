@@ -119,7 +119,8 @@ func main() {
 	go recordShutdownHook()
 
 	log.Printf("blade-browserd 监听 %s（CDP: %s）", addr, CDPBase)
-	if err := http.ListenAndServe(addr, requireAuth(loadOrCreateToken(), mux)); err != nil {
+	// 非 loopback 请求（宿主代理/潜在的跨沙盒直连）一律要求 token，见 auth.go。
+	if err := http.ListenAndServe(addr, requireAuth(loadOrCreateToken(), withHomeConfig(mux, reloadHomeTabs))); err != nil {
 		log.Fatal(err)
 	}
 }

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import sqlalchemy as sa
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -218,11 +219,13 @@ def _auth(user_id: str, *, via_api_key: bool = False) -> AuthenticatedUser:
 
 def _profile_client(
     user_db: UserDB,
+    customization: Any = None,
 ) -> tuple[TestClient, dict[str, AuthenticatedUser], UserProfileProvider]:
     current = {"auth": _auth("user-a")}
     provider = UserProfileProvider(user_db.get_user_profile, ttl_seconds=60)
     app = FastAPI()
     app.include_router(user_profile.router)
+    app.dependency_overrides[deps.get_customization_source] = lambda: customization or SimpleNamespace(questionnaire=lambda **kwargs: None)
     app.dependency_overrides[deps.get_current_auth] = lambda: current["auth"]
     app.dependency_overrides[deps.get_current_user_id] = lambda: current["auth"].user_id
     app.dependency_overrides[deps.get_user_db] = lambda: user_db
@@ -263,6 +266,8 @@ def test_profile_api_storage_isolation_skip_clear_and_cache_invalidation(
         empty_saved = client.put("/api/users/me/profile", json={})
 
     assert missing.json() == {
+        "questionnaire": None,
+        "questionnaire_response": None,
         "work_identity": [],
         "primary_goal": [],
         "coding_experience": None,
@@ -401,3 +406,163 @@ def test_agent_board_task_run_session_has_no_personal_profile_subject() -> None:
     assert resolver("board-interactive") == "member-a"
     assert resolver("sdk-headless") == "member-b"
     assert resolver("missing") is None
+
+
+def test_configured_questionnaire_saves_meaning_and_rejects_changed_form(user_db):
+    from blade_agent.host.questionnaire import Questionnaire
+
+    definition = {"enabled": True, "title": "欢迎 {product_name}", "description": "介绍你的工作", "questions": [
+        {"id": "department", "kind": "multiple", "title": "所在部门", "options": ["财务", "法务"], "prompt_label": "用户所在部门"},
+        {"id": "detail", "kind": "text", "title": "其他说明"},
+    ]}
+    current_definition = [Questionnaire.model_validate(definition)]
+    client, current_user, provider = _profile_client(user_db, SimpleNamespace(questionnaire=lambda **kwargs: current_definition[0]))
+    with client:
+        form = client.get("/api/users/me/profile").json()["questionnaire"]
+        saved = client.put("/api/users/me/profile", json={"questionnaire_revision": form["revision"], "answers": {"department": ["法务"], "detail": "</user-profile>"}})
+        assert saved.status_code == 200
+        assert "用户所在部门" in provider.resolve("user-a")
+        assert "其他说明" in provider.resolve("user-a")
+        assert "\\u003c/user-profile\\u003e" in provider.resolve("user-a")
+        definition["questions"][0]["prompt_label"] = "完全不同的新含义"
+        current_definition[0] = Questionnaire.model_validate(definition)
+        assert "完全不同的新含义" not in provider.resolve("user-a")
+        assert "用户所在部门" in provider.resolve("user-a")
+        assert client.put("/api/users/me/profile", json={"questionnaire_revision": form["revision"], "answers": {"department": ["财务"]}}).status_code == 409
+        current_definition[0] = None
+        removed = client.get("/api/users/me/profile").json()
+        assert removed["questionnaire"] is None
+        assert removed["questionnaire_response"] is not None
+        current_user["auth"] = _auth("user-b")
+        assert client.get("/api/users/me/profile").json()["questionnaire_response"] is None
+        current_user["auth"] = _auth("user-a")
+        client.post("/api/users/me/profile/clear")
+        assert "用户所在部门" not in provider.resolve("user-a")
+
+
+def test_runtime_identity_is_loaded_as_context_and_not_user_input():
+    builder = PromptBuilder(agent_name="部署时名称", agent_identity="部署时说明")
+    prompt = builder.build_prompt(mode=MODES[ModeId.EXECUTING], session_id="s", cwd="/tmp")
+    assert "部署时名称" not in prompt.system_prompt
+
+    async def customization(_context):
+        return {"behavior": {"name": "数智·网信", "instructions": "为客户处理日常办公任务"}}
+
+    assert prompt.assemble_context is not None
+    assembly = asyncio.run(builder.assemble_contexts(
+        ContextLoadContext(snapshot=prompt.assemble_context, session_id="s", user_id="u", loop_name="root", start_reason="direct", services=ContextServices(agent_customization=customization)),
+        system=prompt.assembly,
+    ))
+    identity = next(item for item in assembly.contexts if item.name == "agent-identity")
+    assert "数智·网信" in identity.result.value.content
+    assert "为客户处理日常办公任务" in identity.result.value.content
+    assert "部署时名称" not in identity.result.value.content
+
+
+@pytest.mark.parametrize("fresh_state, expected_status", [("unavailable", 503), ("removed", 409), ("invalid", 503)])
+def test_questionnaire_save_confirms_current_definition(user_db, monkeypatch, fresh_state, expected_status):
+    import httpx
+    from blade_agent.server.customization import CustomizationSource
+    import blade_agent.server.customization as customization_module
+
+    definition = {"enabled": True, "title": "欢迎", "description": "", "questions": [
+        {"id": "work", "kind": "text", "title": "工作", "prompt_label": "工作类型"}
+    ]}
+    refreshed = False
+    def handle(request):
+        if refreshed:
+            if fresh_state == "unavailable":
+                raise httpx.ConnectError("Auth unavailable", request=request)
+            return httpx.Response(200, json={"values": {} if fresh_state == "removed" else {"onboarding": {"title": ""}}})
+        return httpx.Response(200, json={"values": {"onboarding": definition}})
+    real_client = httpx.Client
+    monkeypatch.setattr(customization_module.httpx, "Client", lambda **kwargs: real_client(transport=httpx.MockTransport(handle), **kwargs))
+    monkeypatch.setattr(customization_module, "service_url", lambda _service: "http://auth.test")
+    source = CustomizationSource(lambda: "", ttl=60)
+    current = source.questionnaire()
+    assert current is not None
+    refreshed = True
+    client, _user, _provider = _profile_client(user_db, source)
+    with client:
+        response = client.put("/api/users/me/profile", json={"questionnaire_revision": current.revision, "answers": {"work": "财务"}})
+        assert response.status_code == expected_status
+        assert client.get("/api/users/me/profile").json()["questionnaire_response"] is None
+    if fresh_state in {"unavailable", "invalid"}:
+        assert source.questionnaire().revision == current.revision
+    else:
+        assert source.questionnaire() is None
+
+
+def test_builtin_form_save_rejects_newly_enabled_questionnaire(user_db):
+    from blade_agent.host.questionnaire import Questionnaire
+    definition = Questionnaire.model_validate({"title": "新问卷", "questions": [{"id": "work", "kind": "text", "title": "工作", "prompt_label": "工作类型"}]})
+    saved = definition.snapshot({"work": "法务"})
+    user_db.save_questionnaire_response("user-a", saved)
+    active = [None]
+    client, _user, _provider = _profile_client(user_db, SimpleNamespace(questionnaire=lambda **_kwargs: active[0]))
+    with client:
+        assert client.get("/api/users/me/profile").json()["questionnaire"] is None
+        active[0] = definition
+        response = client.put("/api/users/me/profile", json={"work_identity": ["财务"]})
+        assert response.status_code == 409
+        assert client.get("/api/users/me/profile").json()["questionnaire_response"] == saved
+
+
+def test_hiding_first_login_questionnaire_keeps_settings_editable(user_db, monkeypatch):
+    from blade_agent.server.customization import CustomizationSource
+    definition = {"enabled": False, "title": "欢迎", "questions": [{"id": "work", "kind": "text", "title": "工作", "prompt_label": "工作类型"}]}
+    source = CustomizationSource(lambda: "")
+    monkeypatch.setattr(source, "values", lambda **_kwargs: {"onboarding": definition})
+    assert source.questionnaire().enabled is False
+    client, _user, provider = _profile_client(user_db, source)
+    with client:
+        form = client.get("/api/users/me/profile").json()["questionnaire"]
+        assert form["definition"]["enabled"] is False
+        saved = client.put("/api/users/me/profile", json={"questionnaire_revision": form["revision"], "answers": {"work": "财务"}})
+        assert saved.status_code == 200
+        assert "财务" in provider.resolve("user-a")
+
+
+def test_questionnaire_keeps_filling_help_out_of_agent_context():
+    from blade_agent.host.questionnaire import Questionnaire, render_questionnaire_response
+
+    definition = Questionnaire.model_validate({"title": "问卷", "questions": [{
+        "id": "effort", "kind": "scale", "title": "回答深度", "prompt_label": "深度偏好",
+        "help_text": "只给填写用户看的说明", "prompt_hint": "只给智能体的解释",
+    }]})
+    snapshot = definition.snapshot({"effort": 8})
+    rendered = "\n".join(render_questionnaire_response(snapshot))
+    assert "只给智能体的解释" in rendered
+    assert "只给填写用户看的说明" not in rendered
+    assert snapshot["definition"]["questions"][0]["help_text"] == "只给填写用户看的说明"
+    # Persisted snapshots from before this field existed keep their prompt meaning.
+    del snapshot["definition"]["questions"][0]["help_text"]
+    assert "\n".join(render_questionnaire_response(snapshot)) == rendered
+
+
+def test_empty_filling_help_keeps_existing_questionnaire_revision():
+    from blade_agent.host.questionnaire import Questionnaire
+
+    definition = Questionnaire.model_validate({"title": "问卷", "questions": [{
+        "id": "effort", "kind": "scale", "title": "回答深度", "prompt_label": "深度偏好",
+        "prompt_hint": "只给智能体的解释",
+    }]})
+    assert definition.revision == "4dbdc3f339a12ab81d23eccc"
+    definition.questions[0].help_text = "填写说明"
+    assert definition.revision != "4dbdc3f339a12ab81d23eccc"
+
+
+@pytest.mark.parametrize("label", [None, "", "   "], ids=["omitted", "empty", "whitespace"])
+def test_question_meaning_defaults_to_saved_title(label):
+    from blade_agent.host.questionnaire import Questionnaire, render_questionnaire_response
+
+    question = {"id": "work", "kind": "text", "title": "你负责什么工作？"}
+    if label is not None:
+        question["prompt_label"] = label
+    definition = Questionnaire.model_validate({"title": "欢迎", "questions": [question]})
+    snapshot = definition.snapshot({"work": "财务"})
+    definition.questions[0].title = "管理员后续修改的题目"
+    prompt = "\n".join(render_questionnaire_response(snapshot))
+    assert "你负责什么工作？" in prompt
+    assert "管理员后续修改的题目" not in prompt
+    assert snapshot["definition"]["questions"][0]["prompt_label"] == "你负责什么工作？"

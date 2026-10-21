@@ -464,6 +464,10 @@ class Engine(
             user_profile_resolver=lambda session_id: resolve_user_profile_prompt(
                 self._user_profile_provider, self._resolve_user_profile_subject, session_id
             ),
+            agent_customization_resolver=(
+                self._user_profile_provider.resolve_customization
+                if self._user_profile_provider is not None else None
+            ),
             instruction_runtime_resolver=self._instruction_runtime_for_session,
             group_instruction_resolver=self._group_instruction_for_session,
             connected_computers_resolver=getattr(self, "_connected_computers_resolver", None),

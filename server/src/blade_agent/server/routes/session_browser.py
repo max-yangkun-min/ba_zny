@@ -18,6 +18,7 @@ CDP 与 browserd 端口不暴露给浏览器。
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 from typing import NamedTuple
@@ -101,6 +102,14 @@ async def _browserd_base(engine, session_id: str, user_id: str) -> tuple[str, di
     if endpoint is None:
         raise ProbeError(503, "浏览器镜像尚未就绪（沙盒未创建或 browserd 未启动）")
     headers = {"X-Browserd-Token": endpoint.token} if endpoint.token else {}
+    from blade_agent.server.deps import get_customization_source
+    values = await asyncio.to_thread(get_customization_source().values)
+    headers["X-Blade-Browser-Home"] = "reset"
+    home = values.get("browser_home")
+    if isinstance(home, dict):
+        encoded = base64.b64encode(json.dumps(home, ensure_ascii=False).encode()).decode()
+        if len(encoded) <= 16384:
+            headers["X-Blade-Browser-Home"] = encoded
     headers.update(mirror_auth_headers())
     return mirror_base("browser", engine._sandbox_subject_for_user(user_id)), headers
 

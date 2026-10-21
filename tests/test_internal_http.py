@@ -34,6 +34,7 @@ OUTBOUND_MODULES = frozenset(
     {
         "server/deps.py",
         "server/auth_setup.py",
+        "server/customization.py",  # Auth is a separately configured service.
         "server/asr/qwen.py",
         "server/asr/volcengine.py",
         "server/routes/registry.py",

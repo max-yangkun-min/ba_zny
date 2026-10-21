@@ -1,6 +1,8 @@
 import type { SaveUserProfile, UserProfile } from "@/agent"
 import { Button } from "@blade-hq/ui/composites/button"
 import { useId } from "react"
+import type { ActiveQuestionnaire, QuestionnaireResponse } from "@/agent/api/user-profile"
+import { ConfiguredProfileForm, PreviousProfileAnswers, type QuestionnaireAnswers } from "./ConfiguredProfileForm"
 
 export const PROFILE_FIELD_MAX_LENGTH = 200
 export const DEFAULT_RESPONSE_EFFORT = 5
@@ -32,6 +34,9 @@ export const RESULT_PREFERENCE_OPTIONS = [
 ] as const
 
 export interface UserProfileFormValue {
+  questionnaire?: ActiveQuestionnaire | null
+  answers?: QuestionnaireAnswers
+  previous?: QuestionnaireResponse | Record<string, unknown> | null
   work_identity: string[]
   primary_goal: string[]
   coding_experience: string
@@ -42,6 +47,8 @@ export interface UserProfileFormValue {
 export function createUserProfileFormValue(
   profile?: Pick<
     UserProfile,
+    | "questionnaire"
+    | "questionnaire_response"
     | "work_identity"
     | "primary_goal"
     | "coding_experience"
@@ -49,7 +56,19 @@ export function createUserProfileFormValue(
     | "response_effort"
   > | null,
 ): UserProfileFormValue {
+  const questionnaire = profile?.questionnaire
+  const previous = profile?.questionnaire_response
+  const previousMatches = Boolean(previous && questionnaire && previous.revision === questionnaire.revision)
+  const answers = previousMatches ? { ...previous!.answers } : {}
+  if (!previousMatches) for (const question of questionnaire?.definition.questions ?? []) {
+    if (question.kind === "scale") answers[question.id] = 5
+  }
+  const legacy = profile && (profile.work_identity.length || profile.primary_goal.length || profile.coding_experience || profile.result_preference)
+    ? { "工作类型": profile.work_identity, "主要工作内容": profile.primary_goal, "写代码情况": profile.coding_experience, "结果偏好": profile.result_preference, "回答速度与质量偏好": profile.response_effort } : null
   return {
+    questionnaire,
+    answers,
+    previous: previous?.revision !== questionnaire?.revision ? previous || legacy : null,
     work_identity: normalizeChoiceList(profile?.work_identity),
     primary_goal: normalizeChoiceList(profile?.primary_goal),
     coding_experience: profile?.coding_experience ?? "",
@@ -59,6 +78,7 @@ export function createUserProfileFormValue(
 }
 
 export function serializeUserProfileForm(value: UserProfileFormValue): SaveUserProfile {
+  if (value.questionnaire) return { questionnaire_revision: value.questionnaire.revision, answers: value.answers ?? {} }
   return {
     work_identity: normalizeChoiceList(value.work_identity),
     primary_goal: normalizeChoiceList(value.primary_goal),
@@ -98,6 +118,7 @@ export function UserProfileForm({
   disabled = false,
 }: UserProfileFormProps) {
   const formId = useId()
+  if (value.questionnaire) return <ConfiguredProfileForm definition={value.questionnaire.definition} answers={value.answers ?? {}} productName={productName} disabled={disabled} previous={value.previous} onChange={(answers) => onChange({ ...value, answers })} />
 
   const update = (patch: Partial<UserProfileFormValue>) => {
     onChange({ ...value, ...patch })
@@ -116,6 +137,7 @@ export function UserProfileForm({
         </p>
       </header>
 
+      <PreviousProfileAnswers previous={value.previous} />
       <MultiChoiceQuestion
         name={`${formId}-work-identity`}
         legend="你主要从事哪类工作？"

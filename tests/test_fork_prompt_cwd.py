@@ -74,8 +74,10 @@ async def test_spawn_fork_agent_resolves_solution_from_session_snapshot(monkeypa
 
 async def test_spawn_fork_agent_injects_workspace_info_and_keeps_child_context_on_user_workspace(monkeypatch, tmp_path, go_replay_baseline_binary):
     manager = _manager(tmp_path)
+    identity = "本次执行的父级身份：数智·网信"
     assets = "Frozen topic asset metadata with blade topic files get report.txt"
     for name, order, content, key, data in (
+        ("agent-identity", 150, identity, "identity", {}),
         ("topic-asset-references", 369, assets, "message-selection", {"refs": [{"topic_id": "topic", "path": "report.txt"}], "replace_contribution": True}),
     ):
         projection = ContextProjector().project(
@@ -97,6 +99,7 @@ async def test_spawn_fork_agent_injects_workspace_info_and_keeps_child_context_o
     assert "<workspace-info>" in text
     assert "当前工作目录: $HOME/智能助手工作空间/session-1" in text
     assert "Docker 沙盒" in text
+    assert identity in text
     assert assets in text
     assert text.index("<workspace-info>") < text.index("# 你的任务")
     assert child["solution"].id == "general_chat"

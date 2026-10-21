@@ -386,7 +386,8 @@ async def test_child_spec_loads_skill_and_child_context_without_root_spec(monkey
     )
     monkeypatch.setattr(internal_runner, "build_mode_tool_registry", lambda *_args, **_kw: registry)
     monkeypatch.setattr(internal_runner, "_run_spec", lambda *_args: pytest.fail("built root run spec"))
-    monkeypatch.setattr(internal_runner.ContextProjector, "prior_state", lambda self, **_kw: SimpleNamespace(values={}))
+    parent_identity = SimpleNamespace(value=ContextValue(content="frozen parent identity", source=ContextSource(kind="agent-identity", form="snapshot", key="identity"), display={}))
+    monkeypatch.setattr(internal_runner.ContextProjector, "prior_state", lambda self, **_kw: SimpleNamespace(values={"agent-identity": parent_identity}))
     monkeypatch.setattr(internal_runner.ContextProjector, "project",
                         lambda self, **_kw: pytest.fail("Python must not project child Context"))
 
@@ -403,9 +404,11 @@ async def test_child_spec_loads_skill_and_child_context_without_root_spec(monkey
 
     async def assemble(prompt, load):
         assert load.loop_name == "agent:one"
+        assert load.prior["agent-identity"] is parent_identity
         assert load.services.memory_recall is None
         assert load.services.user_profile is not None
         assert load.services.sandbox_agents_md is not None
+        assert await load.services.agent_customization(load) == {"behavior": {"name": "数智·网信"}}
         return SimpleNamespace(system_prompt=prompt.system_prompt, contexts=(
             AssembledContext("child-memory", 1, Present(ContextValue(
                 content="child memory", source=ContextSource(kind="memory", key="child", form="snapshot"),
@@ -415,6 +418,7 @@ async def test_child_spec_loads_skill_and_child_context_without_root_spec(monkey
 
     services = ContextServices(
         user_profile=lambda _ctx: None,
+        agent_customization=AsyncMock(return_value={"behavior": {"name": "数智·网信"}}),
         sandbox_agents_md=lambda _ctx: None,
     )
     orchestrator = SimpleNamespace(
@@ -738,6 +742,20 @@ def test_real_engine_query_service_survives_loop_removal(tmp_path, monkeypatch):
     assert not hasattr(engine, "_chat_orchestrator")
     assert callable(engine.runtime_services._build_prompt)
     assert callable(engine.runtime_services._build_context_services)
+    from blade_agent.host.user_profile import UserProfileProvider
+    provider = UserProfileProvider(lambda _user_id: {})
+    import threading
+    caller = threading.get_ident()
+    def read_customization():
+        assert threading.get_ident() != caller
+        return {"behavior": {"name": "数智·网信", "instructions": "协助网信工作"}}
+    provider.set_customization_reader(read_customization)
+    engine._user_profile_provider = provider
+    services = engine.runtime_services._build_context_services(session_id=session_id, user_workspace=tmp_path)
+    assert asyncio.run(services.agent_customization(None))["behavior"]["name"] == "数智·网信"
+    engine._user_profile_provider = None
+    services = engine.runtime_services._build_context_services(session_id=session_id, user_workspace=tmp_path)
+    assert asyncio.run(services.agent_customization(None)) == {}
     from sqlalchemy import event
     from blade_agent.host import db
     from blade_agent.host.runner_reads import runner_read_scope

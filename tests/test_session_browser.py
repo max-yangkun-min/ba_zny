@@ -18,6 +18,12 @@ from blade_agent.host.sandbox._docker_browserd import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _offline_customization(monkeypatch):
+    from blade_agent.server import deps
+    monkeypatch.setattr(deps, "get_customization_source", lambda: SimpleNamespace(values=lambda: {}))
+
+
 def _stub_resolver(monkeypatch, outcome):
     """替换 BSS provider 的浏览器状态查询，并短路会话归属检查。"""
     import blade_agent.server.routes.session_browser as mod
@@ -404,6 +410,7 @@ def test_browserd_base_attaches_token_header(monkeypatch) -> None:
     assert base.endswith("/api/mirror/browser/oauth-user-1")
     assert headers["Authorization"] == "Bearer service-secret"
     assert "X-Browserd-Token" not in headers
+    assert headers["X-Blade-Browser-Home"] == "reset"
     _, engine = _stub_resolver(monkeypatch, BrowserdEndpoint("cid-1", 49155, "sekret"))
     _, headers = asyncio.run(_browserd_base(engine, "sid-1", "user-1"))
     assert headers["X-Browserd-Token"] == "sekret"
@@ -442,6 +449,7 @@ async def test_browserd_base_uses_bss_provider_when_enabled(monkeypatch) -> None
     assert headers == {
         "X-Browserd-Token": "token",
         "Authorization": "Bearer service-secret",
+        "X-Blade-Browser-Home": "reset",
     }
     assert calls == ["resolve", "disconnect"]
 @pytest.mark.asyncio
@@ -1301,3 +1309,16 @@ async def test_passthrough_success_is_not_cacheable(monkeypatch) -> None:
 
     assert response.status_code == 200
     assert response.headers["cache-control"] == "no-store"
+
+
+def test_browser_proxy_attaches_configured_home_payload(monkeypatch):
+    import base64
+    import json
+    from blade_agent.server import deps
+    from blade_agent.server.routes.session_browser import _browserd_base
+    home = {"title": "数智·网信", "message": "等待页面渲染中...", "font_size": 48, "background": "#ffffff", "color": "#123456"}
+    monkeypatch.setattr(deps, "get_customization_source", lambda: SimpleNamespace(values=lambda: {"browser_home": home}))
+    _, engine = _stub_resolver(monkeypatch, BrowserdEndpoint("cid-1", 49155, "sekret"))
+    _, headers = asyncio.run(_browserd_base(engine, "sid-1", "user-1"))
+    assert headers["X-Browserd-Token"] == "sekret"
+    assert json.loads(base64.b64decode(headers["X-Blade-Browser-Home"])) == home

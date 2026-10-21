@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
+	bladeauth "github.com/blade-hq/blade-oauth/sdk/go"
 )
 
 type stubResolver struct {
@@ -87,7 +88,7 @@ func respondJSON(body string) http.HandlerFunc {
 func TestUserConfigReturnsOneKey(t *testing.T) {
 	resolver := &stubResolver{credential: auth.Credential{Token: "sk-blade-v3-abc", Source: auth.BearerSource}}
 	handler, calls, _ := userConfigFixture(t, resolver,
-		respondJSON(`{"logos": {"light": "a.png"}, "empty": null}`))
+		respondJSON(`{"version":1,"values":{"logos": {"light": "a.png"}, "empty": null},"assets":{}}`))
 
 	for name, tc := range map[string]struct {
 		key      string
@@ -116,7 +117,7 @@ func TestUserConfigReturnsOneKey(t *testing.T) {
 
 func TestOptionalLogoConfigDoesNotReportMissingAsError(t *testing.T) {
 	resolver := &stubResolver{credential: auth.Credential{Token: "token", Source: auth.BearerSource}}
-	handler, _, _ := userConfigFixture(t, resolver, respondJSON(`{}`))
+	handler, _, _ := userConfigFixture(t, resolver, respondJSON(`{"version":1,"values":{},"assets":{}}`))
 	request := httptest.NewRequest(http.MethodGet, "/api/users/me/config/logos?optional=true", nil)
 	request.SetPathValue("key", "logos")
 	response := httptest.NewRecorder()
@@ -239,7 +240,7 @@ func TestUserConfigForwardsTheSelectedCredential(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			handler, _, seen := userConfigFixture(t, &stubResolver{credential: credential},
-				respondJSON(`{"logos": 1}`))
+				respondJSON(`{"version":1,"values":{"logos": 1},"assets":{}}`))
 			if code := getUserConfig(t, handler, "logos").Code; code != http.StatusOK {
 				t.Fatalf("status = %d", code)
 			}
@@ -258,7 +259,7 @@ func TestUserConfigAuthenticationFailure(t *testing.T) {
 		Header: http.Header{"Retry-After": []string{"3"}},
 		Detail: "too busy",
 	}}
-	handler, calls, _ := userConfigFixture(t, resolver, respondJSON(`{}`))
+	handler, calls, _ := userConfigFixture(t, resolver, respondJSON(`{"version":1,"values":{},"assets":{}}`))
 	response := getUserConfig(t, handler, "logos")
 	if response.Code != http.StatusTooManyRequests || response.Header().Get("Retry-After") != "3" {
 		t.Fatalf("status = %d headers = %v", response.Code, response.Header())
@@ -325,12 +326,52 @@ func TestUserConfigWithoutAnEndpoint(t *testing.T) {
 func TestUserConfigRejectsOtherMethods(t *testing.T) {
 	handler, _, _ := userConfigFixture(t,
 		&stubResolver{credential: auth.Credential{Token: "sk-blade-v3-abc", Source: auth.BearerSource}},
-		respondJSON(`{"logos": 1}`))
+		respondJSON(`{"version":1,"values":{"logos": 1},"assets":{}}`))
 	request := httptest.NewRequest(http.MethodPut, "/api/users/me/config/logos", nil)
 	request.SetPathValue("key", "logos")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("status = %d, want 405", response.Code)
+	}
+}
+
+func TestEffectiveConfigKeepsAssetReferencesUserScoped(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("service") != "agent" {
+			t.Error("missing service namespace")
+		}
+		id := "logo-a"
+		if r.Header.Get("Authorization") == "Bearer token-b" {
+			id = "logo-b"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"version": 1, "values": map[string]any{"logos": []string{"logos.0"}}, "assets": map[string]any{"logos.0": map[string]string{"id": id}}})
+	}))
+	defer upstream.Close()
+	resolver := &stubResolver{credential: auth.Credential{Token: "token-a", Source: auth.BearerSource}}
+	client, err := auth.NewClient("http://unused.invalid", upstream.Client(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.UseIdentityResolver(resolver)
+	handler := NewUserConfigHandler(client, upstream.URL)
+	assets := &fakePublicConfigAssets{body: []byte("png"), meta: bladeauth.AssetMeta{Size: 3, ContentType: "image/png"}}
+	assetHandler := handler.AssetHandler(NewPublicConfigHandler(assets))
+	for _, entry := range []struct{ token, id string }{{"token-a", "logo-a"}, {"token-b", "logo-b"}} {
+		resolver.credential.Token = entry.token
+		response := httptest.NewRecorder()
+		handler.ManifestHandler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, effectiveConfigPath, nil))
+		if response.Code != 200 || !strings.Contains(response.Body.String(), "/api/config/effective/assets/logos.0?v="+entry.id) {
+			t.Fatal(response.Body.String())
+		}
+		bad := publicConfigAssetRequest(assetHandler, "logos.0", "?v=another-user-logo")
+		if bad.Code != 404 {
+			t.Fatal(bad.Code)
+		}
+		good := publicConfigAssetRequest(assetHandler, "logos.0", "?v="+entry.id)
+		if good.Code != 200 || assets.openedID != entry.id || good.Header().Get("Cache-Control") != "private, no-store" {
+			t.Fatalf("asset %s: %d %s", entry.id, good.Code, good.Body.String())
+		}
 	}
 }

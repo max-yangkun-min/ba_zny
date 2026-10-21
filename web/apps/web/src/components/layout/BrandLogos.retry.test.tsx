@@ -37,6 +37,8 @@ vi.mock("@/agent/api/public-config", () => ({
   },
   PUBLIC_ASSET_RECOVERY_INTERVAL: 30_000,
   useAgentAppearance: () => mocks.appearance,
+  useEffectivePublicConfig: () => ({ values: {}, assets: {} }),
+  useCoBrandingUrls: () => [],
 }))
 
 vi.mock("@tanstack/react-query", () => ({

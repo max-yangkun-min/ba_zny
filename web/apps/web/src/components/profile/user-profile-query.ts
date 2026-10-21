@@ -18,6 +18,8 @@ export function userProfileQueryOptions(userId: string) {
   }
 }
 
-export function profileActionError(fallback: string): string {
+export function profileActionError(fallback: string, error?: unknown): string {
+  if ((error as { status?: number })?.status === 422) return "答案与当前问卷不一致，请检查后重试。"
+  if ((error as { status?: number })?.status === 409) return "问卷已更新，请刷新页面后重新填写；之前保存的资料仍然保留。"
   return `${fallback}，请检查网络后重试。`
 }
