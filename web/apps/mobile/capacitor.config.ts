@@ -24,12 +24,25 @@ const config: CapacitorConfig = {
     allowNavigation: [
       "*.bladeai.com.cn",
       "bladeai.com.cn",
+      // 逐个列出实际会跳转到的固定服务主机：Capacitor 的主机掩码对
+      // `*.bladeai.com.cn` 只能覆盖一级子域，oauth / agent.preview 这类
+      // 多层子域会漏匹配，导航被外抛到系统浏览器，登录态随之丢失。
+      "oauth.bladeai.com.cn",
+      "agent.bladeai.com.cn",
+      "agent.preview.bladeai.com.cn",
+      "oauth.preview.bladeai.com.cn",
+      "day.bladeai.com.cn",
+      "beta.bladeai.com.cn",
       "open.feishu.cn",
       "accounts.feishu.cn",
       "open.larksuite.com",
       "accounts.larksuite.com",
+      // 内网地址：Capacitor 的 HostMask 对通配符匹配的是主机名，纯 IP 未必能命中，
+      // 所以常用开发机地址单独列出，避免 OAuth 站内跳转被外抛到系统浏览器。
+      "192.168.120.73",
       "192.168.*",
       "10.*",
+      "localhost",
     ],
     cleartext: true,
   },

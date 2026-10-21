@@ -263,7 +263,7 @@ export function SettingsDialog({
     >
       <DialogContent
         showCloseButton={false}
-        className="flex h-[min(640px,calc(100vh-2rem))] w-[min(880px,calc(100vw-2rem))] flex-col gap-0 overflow-hidden p-0"
+        className="settings-scroll-quiet flex h-[min(640px,calc(100vh-2rem))] w-[min(880px,calc(100vw-2rem))] flex-col gap-0 overflow-hidden p-0"
       >
         <DialogDescription className="sr-only">管理应用设置、个人资料和电脑运行环境</DialogDescription>
         <div className="flex h-12 shrink-0 items-center justify-between border-b border-border px-4">

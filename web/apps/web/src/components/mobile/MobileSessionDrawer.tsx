@@ -9,7 +9,7 @@ import {
 } from "@/agent"
 import { useQueryClient } from "@tanstack/react-query"
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query"
-import { ChevronDown, ChevronRight, Folder, FolderOpen, Loader2, MessageSquarePlus, Plus, Settings, ShieldCheck, X } from "lucide-react"
+import { ChevronDown, ChevronRight, Folder, FolderOpen, Loader2, LogIn, LogOut, MessageSquarePlus, Plus, Settings, ShieldCheck, X } from "lucide-react"
 import { queryKeys } from "@/lib/query-keys"
 import { useNavEntries, type ResolvedNavTab } from "@/lib/nav-tabs"
 import { useEffect, useMemo, useState } from "react"
@@ -45,10 +45,39 @@ interface MobileSessionDrawerProps {
   onOpenChange: (open: boolean) => void
 }
 
+/**
+ * 抽屉标题栏里的当前用户标识。
+ *
+ * 抽屉最宽 320px，标题和两个图标已占去大半，所以名字限制最大宽度并省略，
+ * 没有头像时退化为首字母圆形色块。
+ */
+function UserBadge({ user }: { user: { display_name?: string | null; username?: string; avatar_url?: string | null } | null }) {
+  const name = user ? user.display_name || user.username || "未知用户" : "未登录"
+  const initial = user ? name.trim().slice(0, 1).toUpperCase() : "?" 
+
+  return (
+    <div className="flex min-w-0 items-center gap-1.5">
+      {user?.avatar_url ? (
+        <img
+          src={user.avatar_url}
+          alt={name}
+          className="h-6 w-6 shrink-0 rounded-full object-cover"
+        />
+      ) : (
+        <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-primary/10 text-[11px] font-medium text-primary">
+          {initial}
+        </span>
+      )}
+      <span className="max-w-[64px] truncate text-[11px] text-muted-foreground">{name}</span>
+    </div>
+  )
+}
+
 export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerProps) {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const currentSession = useSessionDetail(activeSessionId)
   const user = useAuthStore((state) => state.user)
+  const logout = useAuthStore((state) => state.logout)
   const savedView = useSidebarViewStore((state) => state.views[user?.id ?? "anonymous"])
   const showSdk = (savedView ?? getSidebarView(user?.id ?? "anonymous")).showSdk
   const navEntries = useNavEntries()
@@ -152,6 +181,27 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
           <div className="flex items-center justify-between border-b border-border px-3 py-2">
             <span className="text-[13px] font-medium text-foreground">历史对话</span>
             <div className="flex items-center">
+              {/* 匿名会话下 user 为空，但仍要占住这个位置：给出「未登录」占位，
+                  让用户知道自己当前身份，且随时能登录取回个人数据。 */}
+              <div className="mr-1 flex items-center gap-1.5">
+                <UserBadge user={user} />
+                <button
+                  type="button"
+                  aria-label={user ? "切换用户" : "登录"}
+                  title={user ? "切换用户" : "登录"}
+                  onClick={() => {
+                    onOpenChange(false)
+                    if (user) {
+                      logout()
+                    } else {
+                      navigate("/login")
+                    }
+                  }}
+                  className="grid h-9 w-9 place-items-center rounded-lg text-muted-foreground active:bg-accent"
+                >
+                  {user ? <LogOut size={15} /> : <LogIn size={15} />}
+                </button>
+              </div>
               <button
                 type="button"
                 aria-label="设置"

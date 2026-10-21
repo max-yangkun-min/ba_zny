@@ -627,6 +627,23 @@ select:not(:disabled) {
   background: hsl(var(--foreground) / 0.2) !important;
 }
 
+/* 移动端设置面板：隐藏滚动条但保留滚动能力。
+   设置页在手机上分栏改成横向 Tab + 纵向长列表，滚动条既占宽度又不好看；
+   桌面端仍保留，因为需要滚动条提示当前位置。 */
+@media (max-width: 639px) {
+  .settings-scroll-quiet,
+  .settings-scroll-quiet * {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  .settings-scroll-quiet::-webkit-scrollbar,
+  .settings-scroll-quiet *::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+}
+
 /* 能拖动宽度（或高度）的把手。
 
    静止时只是一条 1px 细线，鼠标靠近才加粗成 3px 并且颜色变深——常驻粗线会让整个界面显得笨重。

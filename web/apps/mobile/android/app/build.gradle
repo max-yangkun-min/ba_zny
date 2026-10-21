@@ -30,6 +30,23 @@ android {
             }
         }
     }
+    // 两个发行版并行产出：
+    // - prod 保持原有 applicationId 与名称，是真正发出去的包，能覆盖升级已安装用户；
+    // - dev  加 .dev 后缀，可与正式包同时装在一台手机上，方便对照测试。
+    // 注意 flavor 一旦声明，Gradle 只产出具名变体（prodDev/prodRelease/devDebug...），
+    // 因此必须保留一个无后缀的 prod，否则 assembleRelease 的产物会丢掉正式包身份。
+    flavorDimensions "edition"
+    productFlavors {
+        prod {
+            dimension "edition"
+        }
+        dev {
+            dimension "edition"
+            applicationIdSuffix ".dev"
+            resValue "string", "app_name", "Blade AI Dev"
+            resValue "string", "title_activity_main", "Blade AI Dev"
+        }
+    }
     buildTypes {
         release {
             // 没配凭据的环境（如 CI）仍能构建出 unsigned 包，不至于直接失败
