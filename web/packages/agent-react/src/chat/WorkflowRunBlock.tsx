@@ -5,6 +5,8 @@ import type { AgentLoopInfo, WorkflowRunEntry } from "@blade-hq/agent-client"
 import { useSessionState } from "./runtime/session-source"
 import type { ChatMessage, ToolCallInfo } from "@blade-hq/agent-client/internal"
 import { AgentLoopBlock } from "./AgentLoopBlock"
+import { useSessionSkills } from "../rich-input/services"
+import type { InputSessionSkill } from "./runtime/input-services"
 
 interface Props {
   toolCall: ToolCallInfo
@@ -12,6 +14,19 @@ interface Props {
 }
 
 const EMPTY_ENTRIES: WorkflowRunEntry[] = []
+const NO_SKILLS: InputSessionSkill[] = []
+
+/** 标题里的技能 id 换成会话技能列表里的中文名;查不到(未加载/已卸载)就保留 id。 */
+export function workflowTitle(name: string, argumentsJson: string, skills: readonly Pick<InputSessionSkill, "skill_id" | "display_name">[]): string {
+  let skillId = ""
+  try {
+    const raw = JSON.parse(argumentsJson)?.skill_id
+    skillId = typeof raw === "string" ? raw.trim() : ""
+  } catch {
+  }
+  const displayName = skillId ? skills.find((skill) => skill.skill_id === skillId)?.display_name?.trim() : ""
+  return displayName ? name.replace(`「${skillId}」`, () => `「${displayName}」`) : name
+}
 
 function synthToolCall(loopName: string, info: AgentLoopInfo, desc?: string): ToolCallInfo {
   return {
@@ -234,7 +249,11 @@ export function WorkflowRunBlock({ toolCall, sessionId }: Props) {
   const status = run?.status ?? "running"
   const running = status === "running"
   const stepCount = groups.length || stepLoops.length
-  const title = run?.name || "技能"
+  // 技能列表接口只对会话主人开放:分享页(share:<token>)和只读查看者不查,标题保留 id
+  const viewerRole = useSessionState(sessionId, (state) => state.viewerRole)
+  const canListSkills = !sessionId.startsWith("share:") && viewerRole !== "viewer"
+  const { data: sessionSkills = NO_SKILLS } = useSessionSkills(canListSkills ? sessionId : null)
+  const title = workflowTitle(run?.name || "技能", toolCall.arguments, sessionSkills)
 
   const statusSummary = running
     ? `进行中 · ${stepCount} 步`

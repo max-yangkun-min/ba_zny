@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { groupWorkflowEntries } from "../../src/chat/WorkflowRunBlock"
+import { groupWorkflowEntries, workflowTitle } from "../../src/chat/WorkflowRunBlock"
 
 describe("groupWorkflowEntries", () => {
   it("files output lines under the step they name, not the last announced one", () => {
@@ -27,5 +27,24 @@ describe("groupWorkflowEntries", () => {
       { kind: "log", text: "x" },
     ])
     expect(groups[0].logs).toEqual(["x"])
+  })
+})
+
+describe("workflowTitle", () => {
+  const skills = [{ skill_id: "org/weekly", display_name: "周报助手" }, { skill_id: "org/bare" }]
+  it("swaps the skill id for its display name, keeping the flow suffix", () => {
+    expect(workflowTitle("技能「org/weekly」 · 流程 scan", '{"skill_id":"org/weekly","flow":"scan"}', skills)).toBe(
+      "技能「周报助手」 · 流程 scan",
+    )
+  })
+  it("keeps the id when the skill has no display name or is not loaded", () => {
+    expect(workflowTitle("技能「org/bare」", '{"skill_id":"org/bare"}', skills)).toBe("技能「org/bare」")
+    expect(workflowTitle("技能「org/x」", '{"skill_id":"org/x"}', skills)).toBe("技能「org/x」")
+    expect(workflowTitle("技能", "not json", skills)).toBe("技能")
+  })
+  it("inserts display names literally, without $ replacement patterns", () => {
+    expect(workflowTitle("技能「org/d」", '{"skill_id":"org/d"}', [{ skill_id: "org/d", display_name: "a$$b$&" }])).toBe(
+      "技能「a$$b$&」",
+    )
   })
 })
