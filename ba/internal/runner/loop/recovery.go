@@ -84,19 +84,10 @@ func (r *runState) recoverRun() (bool, error) {
 	}
 	action := runner.RecoveryIntent(r.history)
 	if stopped || action == runner.RecoveryStop {
-		r.stopRequested.Store(true)
-		finished := r.handle
-		r.handle = nil
-		return true, r.endOwned(r.ctx, finished, sessions.RunOutcome{Status: "interrupted", FinishReason: "user_stop"})
+		action = runner.RecoveryStop
 	}
-	if action == runner.RecoveryWait {
-		if err := r.recoverChildren(false); err != nil {
-			return true, err
-		}
-		pause := runner.RecoveryPause(r.history)
-		finished := r.handle
-		r.handle = nil
-		return true, r.endOwned(r.ctx, finished, pausedOutcome(pause))
+	if finished, err := r.finishRecoveredControl(action); finished || err != nil {
+		return finished, err
 	}
 	r.restoreRecoveredTerminal()
 	if err := r.recoverChildren(r.pendingTerminal == nil); err != nil {
@@ -113,6 +104,25 @@ func (r *runState) recoverRun() (bool, error) {
 	r.history, err = r.handle.History()
 	r.spec.BranchTip = r.history.ActiveBranch
 	return false, err
+}
+
+func (r *runState) finishRecoveredControl(action runner.RecoveryAction) (bool, error) {
+	var outcome sessions.RunOutcome
+	switch action {
+	case runner.RecoveryStop:
+		r.stopRequested.Store(true)
+		outcome = sessions.RunOutcome{Status: "interrupted", FinishReason: "user_stop"}
+	case runner.RecoveryWait:
+		if err := r.recoverChildren(false); err != nil {
+			return true, err
+		}
+		outcome = pausedOutcome(runner.RecoveryPause(r.history))
+	default:
+		return false, nil
+	}
+	finished := r.handle
+	r.handle = nil
+	return true, r.endOwned(r.ctx, finished, outcome)
 }
 
 func (r *runState) restoreRecoveredTerminal() {

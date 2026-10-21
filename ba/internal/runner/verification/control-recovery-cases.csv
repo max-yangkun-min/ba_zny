@@ -1,0 +1,10 @@
+stop,queued
+stop,recorded
+stop,acknowledged
+stop,ended
+wait_root,recorded
+wait_root,ended
+wait_child,recorded
+wait_child,ended
+stop_wait_root,queued
+stop_wait_child,queued

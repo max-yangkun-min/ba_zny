@@ -533,7 +533,7 @@ func readHistoryWithOpenersWithOptions(open historyOpenFunc, listSubagents histo
 			return History{}, err
 		}
 		var readErr error
-		entries, readErr = ReadFrom(file)
+		entries, readErr = readFrom(file, true)
 		closeErr := file.Close()
 		if readErr != nil {
 			return History{}, readErr
@@ -689,12 +689,23 @@ func ReadSafe(root, relative string) ([]Entry, error) {
 }
 
 func ReadFrom(r io.Reader) ([]Entry, error) {
+	return readFrom(r, false)
+}
+
+func readFrom(r io.Reader, liveRoot bool) ([]Entry, error) {
 	b, err := io.ReadAll(r)
 	if err != nil {
 		return nil, err
 	}
 	if !utf8.Valid(b) {
-		return nil, errors.New("session history is not valid UTF-8")
+		// A killed append can leave half a multibyte character after the last
+		// complete line. Let live readers reach the durable prefix; the writer
+		// repairs that suffix under its file lock. Committed corruption is fatal.
+		cut := bytes.LastIndexByte(b, '\n') + 1
+		if !liveRoot || cut == len(b) || !utf8.Valid(b[:cut]) {
+			return nil, errors.New("session history is not valid UTF-8")
+		}
+		b = b[:cut]
 	}
 	entries := make([]Entry, 0)
 	var skipped uint64

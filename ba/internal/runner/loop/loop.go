@@ -244,6 +244,9 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 	var finishTrace func(map[string]any)
 	r.ctx, finishTrace = e.Tracing.Start(r.ctx, "chat.start", "chat.end", r.claim.Request.SessionID, r.claim.Request.RunID, nil)
 	defer func() { finishTrace(map[string]any{"status": r.runStatus}) }()
+	if finished, err := r.finishControlRecovery(); finished || err != nil {
+		return err
+	}
 	if err := r.prepareRuntime(); err != nil {
 		return err
 	}
