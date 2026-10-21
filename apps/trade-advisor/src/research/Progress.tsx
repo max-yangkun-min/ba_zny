@@ -10,7 +10,7 @@ function Budget({run}:{run:ResearchActivity['run']}){
  useEffect(()=>{setNow(Date.now());if(run.status!=='running')return;const timer=setInterval(()=>setNow(Date.now()),1000);return()=>clearInterval(timer);},[run.id,run.status]);
  const budget=researchBudget(run,now);if(!budget)return null;
  const duration=(seconds:number)=>`${Math.floor(seconds/60)}分${Math.ceil(seconds%60)}秒`;
- return <div className={'task-budget '+(run.status==='running'&&budget.remaining<=60?'is-near-limit':'')} aria-label="本次分析时限"><strong>{budget.waiting?'等待执行，时限尚未开始':run.status==='running'?`本次分析剩余 ${duration(budget.remaining)}`:'本次分析已结束'}</strong><span>冻结时限 {duration(budget.limit)} · {budget.waiting?'排队不占分析时间':'已用 '+duration(budget.elapsed)}</span><p>这是本次分析的运行时限，不是预计完成时间。资料不足或未完成会保留原因；超时停止，不自动重复运行。</p></div>;
+ return <div className={'task-budget '+(run.status==='running'&&budget.remaining<=60?'is-near-limit':'')} aria-label="本次分析时限"><strong>{budget.waiting?'等待执行，时限尚未开始':run.status==='running'?`本次分析剩余 ${duration(budget.remaining)}`:'本次分析已结束'}</strong><span>分析时限 {duration(budget.limit)} · {budget.waiting?'排队不占分析时间':'已用 '+duration(budget.elapsed)}</span></div>;
 }
 function Elapsed({start,end,active}:{start:string;end:string;active:boolean}){
   const [now,setNow]=useState(Date.now());
@@ -18,7 +18,7 @@ function Elapsed({start,end,active}:{start:string;end:string;active:boolean}){
   const seconds=Math.max(0,Math.floor(((active?now:Date.parse(end))-Date.parse(start))/1000));
   return <span>已用 {Math.floor(seconds/60)} 分 {seconds%60} 秒</span>;
 }
-export function ResearchProgress({id,link=false,compact=false}:{id:string;link?:boolean;compact?:boolean}){
+export function ResearchProgress({id,link=false,compact=false,disclosure=false}:{id:string;link?:boolean;compact?:boolean;disclosure?:boolean}){
   const [data,setData]=useState<ResearchActivity|null>(null),[error,setError]=useState('');
   useEffect(()=>{const abort=new AbortController();let timer:ReturnType<typeof setTimeout>;
     setData(null);setError('');
@@ -26,16 +26,17 @@ export function ResearchProgress({id,link=false,compact=false}:{id:string;link?:
     void load();return()=>{abort.abort();clearTimeout(timer);};
   },[id]);
   if(!data)return <div className="task-activity" role="status">{error||'正在读取分析进度…'}</div>;
-  const active=['queued','running'].includes(data.run.status),event=data.events.at(-1),message=data.messages.at(-1);
+  const active=['queued','running'].includes(data.run.status),event=data.events.at(-1),message=data.messages.at(-1),lastIntent=[...data.events].reverse().find(e=>e.kind==='tool'&&typeof e.data?.intent==='string')?.data?.intent,visibleEvents=data.events.filter(e=>e.kind!=='tool'||typeof e.data?.intent==='string');
+  if(disclosure)return <details className="creation-tool-disclosure"><summary>{String(lastIntent||(active?'正在思考…':'执行记录'))}</summary><ol>{visibleEvents.map(e=><li key={e.sequence}><time>{time(e.created)}</time><span>{e.text}</span></li>)}</ol><Link to={'/workspace/research/'+id}>查看完整记录 ↗</Link></details>;
   return <section className={'task-activity is-'+data.run.status} aria-label="分析进度">
     <div className="task-progress-heading"><strong><span className={active?'task-dot active':'task-dot'}/>{researchStage(data)}</strong><Elapsed start={data.run.started||data.run.created} end={data.run.updated} active={active}/></div>
     {active&&<div className="task-indeterminate" role="progressbar" aria-label="模型分析进行中，尚无可测量的百分比"><span/></div>}
     <Budget run={data.run}/>
-    {!compact&&<p className="task-progress-description" aria-live="polite">{data.run.error||message?.text||event?.text||'任务已接收，等待真实执行记录。'}</p>}
-    {event&&<p className="task-last-event"><time>{time(event.created)}</time><span>{event.text}</span></p>}
+    {!compact&&<p className="task-progress-description" aria-live="polite">{data.run.error||message?.text||event?.text||'任务已接收，正在准备分析。'}</p>}
+    {event&&<p className="task-last-event"><time>{time(event.created)}</time><span>{String(lastIntent||event.text)}</span></p>}
     {error&&<p role="alert" className="notice red">进度连接中断，正在重试；任务仍在后台执行。{error}</p>}
-    {link&&<Link className="task-detail-link" to={'/workspace/research/'+id}>查看当前分析、产物与完整记录 ↗</Link>}
-    {data.events.length>0&&<details className="task-recent-events"><summary>最近执行过程 · {data.events.length} 条</summary><ol>{data.events.map(e=><li key={e.sequence}><time>{time(e.created)}</time><span>{e.text}</span></li>)}</ol></details>}
+    {link&&<Link className="task-detail-link" to={'/workspace/research/'+id}>查看操作建议与分析记录 ↗</Link>}
+    {data.events.length>0&&<details className="task-recent-events"><summary>{String(lastIntent||'执行记录')}</summary><ol>{visibleEvents.map(e=><li key={e.sequence}><time>{time(e.created)}</time><span>{e.text}</span></li>)}</ol></details>}
   </section>;
 }
 export function BacktestProgress({job}:{job:BacktestJob}){

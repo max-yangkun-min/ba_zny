@@ -1,6 +1,7 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import "tailwindcss";
+@import "tw-animate-css";
+@source "../index.html";
+@source "./";
 
 
 .blade-chat-messages-scroll {
@@ -42,7 +43,7 @@
   .card-pad { @apply p-6; }
 
 
-  .btn { @apply inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded text-sm font-medium transition-colors whitespace-nowrap; }
+
   .btn-primary { @apply btn bg-brand text-white hover:bg-brand-dark; }
   .btn-ghost { @apply btn text-ink-700 hover:bg-canvas-soft; }
   .btn-line { @apply btn border border-ink-200 text-ink-700 bg-white hover:bg-canvas-soft hover:border-ink-300; }
@@ -56,7 +57,7 @@
   .label { @apply text-xs text-ink-500 mb-1.5 block; }
 
 
-  .chip { @apply inline-flex items-center gap-1 px-2 py-0.5 rounded text-2xs border; }
+
   .chip-bull { @apply chip bg-brand-soft text-bull border-brand/25; }
   .chip-bear { @apply chip bg-green-50 text-bear border-green-200; }
   .chip-neutral { @apply chip bg-canvas-soft text-ink-600 border-line; }
@@ -91,7 +92,7 @@
   .side-item-active { @apply bg-brand-soft text-brand font-medium; }
 
 
-  .tab { @apply px-3 py-1.5 text-sm rounded cursor-pointer; }
+
   .tab-active { @apply tab bg-canvas-soft text-ink-900 font-medium; }
   .tab-idle { @apply tab text-ink-500 hover:text-ink-800; }
   .safe-area-bottom { padding-bottom: env(safe-area-inset-bottom, 0px); }
@@ -124,20 +125,6 @@
 .blade-resizer:focus-visible::after { opacity: 0.6; background: #2563EB; }
 
 
-button, a, input, select { min-height: 40px; }
-button { min-width: 40px; }
-a { display: inline-flex; align-items: center; }
-button, input, select { max-width: 100%; }
-@media (max-width: 1023px) {
-  main > header { padding-left: 12px !important; padding-right: 12px !important; }
-  main > div > .max-w-\[1400px\] { padding: 20px 12px !important; }
-  footer { flex-wrap: wrap; gap: 12px; padding: 16px 12px 90px !important; }
-  .card { max-width: 100%; min-width: 0; overflow: visible; }
-  .tbl { font-size: 12px; }
-  .tbl td, .tbl th { padding: 10px 8px !important; }
-  .grid > * { min-width: 0; }
-}
-
 input[type="checkbox"] { min-width: 16px; width: 16px; min-height: 16px; }
 
 
@@ -166,7 +153,7 @@ button:focus-visible, a:focus-visible, tr[tabindex]:focus-visible, .table-scroll
   .card > .flex.justify-between { flex-wrap: wrap; gap: 12px; }
   .market-overview { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
   .market-overview > div { min-width: 0; }
-  button, [role="button"], .input, select { min-height: 44px; }
+
   button { min-width: 44px; }
   input:not([type="checkbox"]):not([type="radio"]), select, textarea { font-size: 16px !important; }
   .btn { white-space: normal; line-height: 1.4; }
@@ -214,3 +201,47 @@ body, #root { height: auto; min-height: 100%; overflow: visible; }
 .review-stock ul { padding-left:20px; line-height:1.9; color:#625451; }
 .review-stock .mini-metrics { flex-wrap:wrap; }
 @media(max-width:640px) { .review-stock { padding:16px; } .review-stock .section-heading { flex-wrap:wrap; gap:12px; } }
+
+@layer base {
+  :root {
+    --background: 0 0% 100%; --foreground: 0 0% 3.9%;
+    --card: 0 0% 100%; --card-foreground: 0 0% 3.9%;
+    --popover: 0 0% 100%; --popover-foreground: 0 0% 3.9%;
+    --primary: 350 85% 42%; --primary-foreground: 0 0% 98%;
+    --secondary: 0 0% 96.1%; --secondary-foreground: 0 0% 9%;
+    --muted: 0 0% 96.1%; --muted-foreground: 0 0% 45.1%;
+    --accent: 0 0% 96.1%; --accent-foreground: 0 0% 9%;
+    --destructive: 0 84.2% 60.2%; --destructive-foreground: 0 0% 98%;
+    --border: 0 0% 89.8%; --input: 0 0% 89.8%; --ring: 350 85% 42%;
+    --radius: 0.5rem;
+  }
+  * { @apply border-border; }
+  html { font-size:16px; }
+  body { @apply bg-background font-sans text-sm text-foreground; letter-spacing:normal; }
+}
+
+@utility btn { @apply inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded text-sm font-medium transition-colors whitespace-nowrap; }
+@utility chip { @apply inline-flex items-center gap-1 px-2 py-0.5 rounded text-2xs border; }
+@utility tab { @apply px-3 py-1.5 text-sm rounded cursor-pointer; }
+
+@theme inline {
+  --font-sans: "PingFang SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "SFMono-Regular", Consolas, monospace;
+  --color-background: hsl(var(--background)); --color-foreground: hsl(var(--foreground));
+  --color-card: hsl(var(--card)); --color-card-foreground: hsl(var(--card-foreground));
+  --color-popover: hsl(var(--popover)); --color-popover-foreground: hsl(var(--popover-foreground));
+  --color-primary: hsl(var(--primary)); --color-primary-foreground: hsl(var(--primary-foreground));
+  --color-secondary: hsl(var(--secondary)); --color-secondary-foreground: hsl(var(--secondary-foreground));
+  --color-muted: hsl(var(--muted)); --color-muted-foreground: hsl(var(--muted-foreground));
+  --color-accent: hsl(var(--accent)); --color-accent-foreground: hsl(var(--accent-foreground));
+  --color-destructive: hsl(var(--destructive)); --color-destructive-foreground: hsl(var(--destructive-foreground));
+  --color-border: hsl(var(--border)); --color-input: hsl(var(--input)); --color-ring: hsl(var(--ring));
+  --radius-sm: calc(var(--radius) - 4px); --radius-md: calc(var(--radius) - 2px); --radius-lg: var(--radius); --radius-xl: calc(var(--radius) + 4px);
+  --text-2xs: 0.75rem; --text-2xs--line-height: 1.5;
+  --color-ink-900:#171717; --color-ink-800:#262626; --color-ink-700:#404040; --color-ink-600:#525252; --color-ink-500:#737373; --color-ink-400:#a3a3a3; --color-ink-300:#d4d4d4; --color-ink-200:#e5e5e5; --color-ink-100:#f5f5f5;
+  --color-canvas:#fff; --color-canvas-card:#fff; --color-canvas-soft:#f5f5f5; --color-canvas-sunk:#fafafa; --color-canvas-side:#fafafa;
+  --color-brand:hsl(var(--primary)); --color-brand-soft:#fdf0f2; --color-brand-dark:#a00d25; --color-brand-line:#f3d3d8;
+  --color-line:hsl(var(--border)); --color-bull:hsl(var(--primary)); --color-bear:#0e8a43;
+  --color-accent-soft:#fdf0f2; --color-accent-dark:#a00d25;
+  --shadow-soft:0 1px 2px rgb(0 0 0 / 3%); --shadow-card:0 1px 3px rgb(0 0 0 / 5%); --shadow-pop:0 4px 16px rgb(0 0 0 / 8%); --shadow-ring:0 0 0 3px rgb(200 16 46 / 10%);
+}

@@ -1,0 +1,90 @@
+@reference "../index.css";
+/* Layout only. Controls use the stock shadcn/ui variants and theme tokens. */
+.trade-app { @apply min-h-dvh bg-background text-foreground; }
+.trade-app > .shell { margin-left: 0; }
+.trade-header { @apply h-16 gap-8 border-b bg-background px-6; }
+.trade-brand { @apply flex shrink-0 items-center gap-2 text-base font-semibold text-foreground; }
+.trade-brand-mark { @apply grid h-8 w-8 place-items-center rounded-md bg-primary text-base text-primary-foreground; }
+.trade-brand small { @apply mt-0.5 block text-[10px] font-normal tracking-widest text-muted-foreground; }
+.trade-navigation { @apply flex flex-1 flex-row items-center gap-1; }
+.trade-navigation .nav-button { @apply w-auto rounded-md px-3 py-2 text-sm font-medium text-muted-foreground shadow-none; }
+.trade-navigation .nav-button.active { @apply bg-secondary text-secondary-foreground shadow-none; }
+.trade-navigation .nav-button:hover { @apply bg-accent text-accent-foreground; }
+.trade-header .top-actions { @apply shrink-0 gap-4; }
+.trade-app main { @apply mx-auto max-w-[1360px] px-6 py-6; }
+.trade-app .footer { @apply mx-auto max-w-[1360px] px-6 py-4 text-xs text-muted-foreground; }
+.strategy-workbench { @apply grid grid-cols-[200px_minmax(0,1fr)] items-start gap-6; }
+.strategy-navigation { @apply sticky top-6 min-h-[calc(100dvh-150px)] border-r pr-4; }
+.strategy-navigation h2 { @apply px-3 pb-5 text-sm font-semibold; }
+.strategy-choice { @apply mb-1 w-full justify-between gap-2 font-normal; }
+.strategy-choice > span { @apply min-w-0 truncate; }
+.strategy-choice > small { @apply shrink-0 text-xs text-muted-foreground; }
+.strategy-choice-group h3 { @apply px-3 pb-2 pt-5 text-xs font-medium text-muted-foreground; }
+.strategy-navigation > a, .strategy-navigation > [data-create-strategy] { @apply mt-5; }
+.strategy-workspace { @apply min-w-0; }
+.strategy-overview { @apply mb-6 border-b pb-5; }
+.strategy-overview-top { @apply flex items-center justify-between gap-4; }
+.strategy-overview-top > div:first-child { @apply flex flex-wrap items-center gap-3; }
+.strategy-overview h1 { @apply text-xl font-semibold leading-7 tracking-tight; }
+.strategy-origin { @apply text-xs text-muted-foreground; }
+.strategy-overview p { @apply mt-2 text-sm leading-6 text-muted-foreground; }
+.strategy-workspace .section-heading { @apply mb-4 gap-4; }
+.strategy-workspace .section-heading h2 { @apply shrink-0 flex-nowrap gap-2 whitespace-nowrap border-0 p-0 text-sm font-semibold; }
+.strategy-workspace .section-heading > input { @apply w-full max-w-xs; }
+.strategy-workspace .section-heading h2 small { @apply text-xs font-normal text-muted-foreground; }
+.recommendation-card { @apply mb-4 rounded-lg border bg-card p-5 text-card-foreground shadow-sm; }
+.recommendation-card > header { @apply flex items-center justify-between gap-4; }
+.recommendation-card > header h3 { @apply text-sm font-medium; }
+.recommendation-card time { @apply text-xs text-muted-foreground; }
+.result-conclusion { @apply my-4 whitespace-pre-wrap break-words text-sm font-medium leading-6; }
+.recommendation-card > footer { @apply mt-4 flex items-center justify-between gap-4 border-t pt-4; }
+.recommendation-card > footer > span { @apply text-xs leading-5 text-muted-foreground; }
+.recommendation-empty { @apply mt-4 rounded-lg border border-dashed px-6 py-12 text-center; }
+.recommendation-empty h3 { @apply text-sm font-medium; }
+.recommendation-empty p { @apply mb-5 mt-2 text-sm text-muted-foreground; }
+.workbench-activity { @apply mt-6 border-t pt-4 text-sm text-muted-foreground; }
+.workbench-activity > summary { @apply mb-3 cursor-pointer; }
+.recommendation-fields { @apply m-0 min-w-0 space-y-5 border-0 p-0; }
+.recommendation-fields .field, .trade-dialog .field { @apply gap-2 text-sm font-medium text-foreground; }
+.trade-dialog > .panel-body { @apply min-h-0 overflow-y-auto p-6; }
+.trade-dialog.industry-picker-modal { height: min(800px, 90dvh); }
+.workbench-modal-actions { @apply sticky -bottom-6 z-10 -mx-6 -mb-6 mt-6 flex flex-wrap items-center justify-end gap-2 border-t bg-background px-6 py-4; }
+.workbench-modal-actions > .form-help { @apply mr-auto; }
+.workbench-result-modal { @apply max-w-5xl; }
+.workbench-result-modal .research-artifact { @apply mt-5; }
+.workbench-result-modal .result-conclusion { @apply mt-0; }
+.trade-app .form-help, .trade-dialog .form-help { @apply text-xs leading-5 text-muted-foreground; }
+.trade-app .research-artifact > header h3 { @apply text-sm font-medium; }
+@media (max-width: 1000px) {
+  .trade-header { @apply gap-4 px-4; }
+  .trade-navigation .nav-button { @apply px-2; }
+  .strategy-workbench { @apply grid-cols-[175px_minmax(0,1fr)] gap-5; }
+  .strategy-overview-top { @apply flex-wrap items-start; }
+  .recommendation-card > footer { @apply flex-wrap; }
+  .recommendation-card > footer .actions { @apply ml-auto; }
+}
+@media (max-width: 680px) {
+  .trade-header { @apply grid h-auto grid-cols-[1fr_auto] gap-3 px-4 pt-4; }
+  .trade-navigation { @apply col-span-2 row-start-2 overflow-x-auto pb-3; }
+  .trade-navigation .nav-button { @apply whitespace-nowrap text-xs; }
+  .trade-app main { @apply px-4 py-5; }
+  .strategy-workbench { @apply grid-cols-1 gap-5; }
+  .strategy-navigation { @apply static flex min-h-0 items-center gap-1 overflow-x-auto border-b border-r-0 pb-3 pr-0; }
+  .strategy-navigation h2, .strategy-choice-group h3 { @apply hidden; }
+  .strategy-choice-group { display: contents; }
+  .strategy-choice { @apply m-0 w-auto shrink-0 whitespace-nowrap; }
+  .strategy-navigation > a { @apply m-0 w-auto shrink-0; }
+  .strategy-overview-top .actions { @apply w-full justify-between; }
+  .strategy-workspace .section-heading { @apply flex-wrap; }
+  .strategy-workspace .section-heading > input { @apply w-full max-w-none; }
+  .recommendation-card { @apply p-4; }
+  .recommendation-card > header { @apply items-start; }
+  .trade-header .top-actions { @apply gap-3; }
+}
+
+/* Keep the creator shell stable while its lazy page loads. */
+.trade-app.creation-layout { height:100dvh; min-height:0; overflow:hidden; }
+.trade-app.creation-layout > .shell { height:100%; padding:0; display:flex; flex-direction:column; }
+.creation-layout .trade-header { flex-shrink:0; }
+.trade-app.creation-layout main#content { flex:1; min-height:0; min-width:0; width:100%; max-width:none; padding:0; margin:0; overflow:hidden; }
+.creation-layout .footer { display:none; }

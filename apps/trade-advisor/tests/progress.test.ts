@@ -32,3 +32,14 @@ test('progress renders accessible measured bar, accounting activity and saved pa
   const accounting=renderToStaticMarkup(createElement(BacktestProgress,{job:{...job,completedDays:3}}));assert.match(accounting,/收益核算进行中/);assert.match(accounting,/核算成交与组合收益/);
   const canceled=renderToStaticMarkup(createElement(BacktestProgress,{job:{...job,status:'canceled',completedDays:1}}));assert.match(canceled,/33%/);assert.match(canceled,/本次任务已停止/);
 });
+
+// Actual BA calls carry JSON arguments; display the intent rather than generic tool labels.
+test('tool activity prefers call description and preserves completion or error state',async()=>{
+ const {toolActivityText,toolIntent}=await import('../server/ba/tool-activity');
+ assert.equal(toolActivityText({name:'Bash',display_name:'执行命令',arguments:JSON.stringify({description:'检查均线策略需要的数据',command:'private command'})},'start'),'检查均线策略需要的数据 · 执行中');
+ assert.equal(toolActivityText({name:'Bash',arguments:{description:'验证策略文件'},status:'done'},'result'),'验证策略文件 · 已完成');
+ assert.equal(toolIntent({name:'lazy_tool_run',arguments:{tool:'save_strategy',arguments:{description:'保存双均线策略草稿'}}}),'保存双均线策略草稿');
+ assert.equal(toolIntent({name:'lazy_tool_run',arguments:{tool:'save_strategy',arguments:{}}}),null);
+ assert.equal(toolActivityText({name:'Bash',arguments:'{"description":',status:'error'},'result'),'Bash · 执行失败');
+ assert.equal(toolActivityText({name:'Bash',arguments:{description:42},status:'cancelled'},'result'),'Bash · 已取消');
+});

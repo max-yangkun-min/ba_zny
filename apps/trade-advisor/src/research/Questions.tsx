@@ -1,3 +1,4 @@
+import './questions.css';
 import {useState} from 'react';
 import type {ResearchQuestion,QuestionAnswer} from '../../shared/research';
 import {ArtifactContent} from '../artifacts/Renderer';

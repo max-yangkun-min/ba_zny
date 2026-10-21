@@ -1,0 +1,6 @@
+/* Shared by the creation conversation and research detail. */
+.research-question > fieldset { display:flex; flex-direction:column; gap:24px; }
+.research-question > fieldset > div { display:flex; flex-direction:column; gap:12px; min-width:0; }
+.research-question > fieldset > div > .research-choices { margin:0; }
+.research-question > fieldset > div > .field { gap:8px; }
+.research-question > button { margin-top:16px; }

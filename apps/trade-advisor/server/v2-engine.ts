@@ -1,3 +1,4 @@
+import {questionAnswerText} from './research/questions.js';
 import {BladeClient,type AgentSession} from '@blade-hq/agent-client';
 import {createHash,randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
@@ -159,7 +160,7 @@ export class V2Engine {
     const pending=session.getState().messages.flatMap(message=>message.tool_calls||[]).find(tool=>tool.id===body.question_id&&tool.status==='awaiting_answer');
     if(!pending)throw new ApiError('该问题已关闭或智能体状态正在更新，请刷新后重试',409);
     this.store.db.prepare('UPDATE v2_questions SET answered=1,request_id=? WHERE job_id=? AND tool_id=?').run(body.request_id,id,body.question_id);
-    try{const accepted=await session.send('已补充任务信息，请依据冻结范围继续。',{askUserAnswer:{tool_call_id:body.question_id,selections,custom}});if(!accepted){this.store.db.prepare('UPDATE v2_questions SET answered=0 WHERE job_id=? AND tool_id=?').run(id,body.question_id);throw new ApiError('回答发送尚未确认，请查看运行反馈后重试',502);}this.store.event(id,'answer','用户补充已提交，智能体继续执行');return {accepted:true};}catch(error){this.store.db.prepare('UPDATE v2_questions SET answered=0 WHERE job_id=? AND tool_id=?').run(id,body.question_id);throw error;}
+    try{const text=questionAnswerText(questions,{selections,custom});const accepted=await session.send(text,{askUserAnswer:{tool_call_id:body.question_id,selections,custom,answer:text}});if(!accepted){this.store.db.prepare('UPDATE v2_questions SET answered=0 WHERE job_id=? AND tool_id=?').run(id,body.question_id);throw new ApiError('回答发送尚未确认，请查看运行反馈后重试',502);}this.store.event(id,'answer','用户补充已提交，智能体继续执行');return {accepted:true};}catch(error){this.store.db.prepare('UPDATE v2_questions SET answered=0 WHERE job_id=? AND tool_id=?').run(id,body.question_id);throw error;}
   }
   submit(job:Job,input:any){this.guard(job);const result=input.result;
     if(job.kind==='generate'&&job.input.conversation_id)return this.chats.submit(job,result);

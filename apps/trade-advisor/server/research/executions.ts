@@ -28,6 +28,6 @@ export class Executions {
     this.store.db.prepare('INSERT OR IGNORE INTO research_execution_events VALUES(?,?,?,?)').run(id,sequence,key,JSON.stringify({sequence,kind,text,data,created:new Date().toISOString()}));
   }
   events(id:string,after=0){if(!Number.isSafeInteger(after)||after<0)throw new ApiError('事件序号无效',422);return this.store.db.prepare('SELECT body FROM research_execution_events WHERE research_id=? AND sequence>? ORDER BY sequence LIMIT 200').all(id,after).map((r:any)=>JSON.parse(r.body));}
-  recent(id:string){return this.store.db.prepare('SELECT body FROM research_execution_events WHERE research_id=? ORDER BY sequence DESC LIMIT 8').all(id).map((r:any)=>JSON.parse(r.body)).reverse();}
+  recent(id:string){return this.store.db.prepare(`SELECT body FROM research_execution_events WHERE research_id=? AND (sequence IN (SELECT sequence FROM research_execution_events WHERE research_id=? ORDER BY sequence DESC LIMIT 8) OR sequence=(SELECT MAX(sequence) FROM research_execution_events WHERE research_id=? AND json_extract(body,'$.data.intent') IS NOT NULL)) ORDER BY sequence DESC`).all(id,id,id).map((r:any)=>JSON.parse(r.body)).reverse();}
   workerId(){return randomUUID();}
 }
