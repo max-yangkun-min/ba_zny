@@ -16,7 +16,7 @@ import (
 )
 
 // RegisterRunnerMaintenanceHandlers retains one maintenance instance, including
-// the two-minute orphan observations, across HTTP and service-owned ticks.
+// successful recovery sends and orphan observations, across HTTP and service-owned ticks.
 func RegisterRunnerMaintenanceHandlers(mux *http.ServeMux, c consumer.Consumer, writes runner.HistoryWrites, finalizer *consumer.Finalizer) *RunnerMaintenanceDriver {
 	maintenance := &RunnerMaintenance{Consumer: c, Writes: writes}
 	var maintenanceMu sync.Mutex

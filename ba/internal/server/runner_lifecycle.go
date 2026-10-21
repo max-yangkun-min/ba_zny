@@ -43,9 +43,12 @@ func WithIdleRunnerSessions(workspace string, sessionIDs []string, action func()
 }
 
 type orphanObservation struct {
-	runID string
-	since time.Time
+	runID  string
+	logSeq uint64
+	since  time.Time
 }
+
+const orphanRetryInterval = 2 * time.Minute
 
 // RunnerMaintenance is owned by the daemon worker, called explicitly by S1.
 // It starts no goroutines and never uses Redis leases to decide ownership.
@@ -129,19 +132,25 @@ func (m *RunnerMaintenance) DetectOrphans(ctx context.Context, now time.Time) (i
 				return nil
 			}
 			observed, ok := m.absent[sid]
-			if !ok || observed.runID != rid {
-				m.absent[sid] = orphanObservation{rid, now}
-				return nil
-			}
-			if now.Sub(observed.since) < 2*time.Minute {
-				return nil
-			}
-			if _, err := runner.RecoveryRequest(history); err == nil {
+			if request, err := runner.RecoveryRequest(history); err == nil {
+				// The file lock proves no execution owns this history. Queue the
+				// first recovery now; observations only coalesce successful sends
+				// of the same prefix, never delay new progress or failed sends.
+				if ok && observed.runID == rid && observed.logSeq == request.HandoffLogSeq && now.Sub(observed.since) < orphanRetryInterval {
+					return nil
+				}
 				if err := m.Writes.Queue.SubmitRecovery(ctx, history); err != nil {
 					return err
 				}
-				delete(m.absent, sid)
+				m.absent[sid] = orphanObservation{runID: rid, logSeq: request.HandoffLogSeq, since: now}
 				count++
+				return nil
+			}
+			if !ok || observed.runID != rid {
+				m.absent[sid] = orphanObservation{runID: rid, since: now}
+				return nil
+			}
+			if now.Sub(observed.since) < orphanRetryInterval {
 				return nil
 			}
 			hintID := "orphan:" + rid
