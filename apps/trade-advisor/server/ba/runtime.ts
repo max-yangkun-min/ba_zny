@@ -30,7 +30,7 @@ export class ResearchRuntime {
   private client(owner:string){if(this.clientFactory)return this.clientFactory(owner);const authorization=this.auth.authorizationEpoch(owner),old=this.clients.get(owner);if(old?.authorization===authorization)return old.client;
     old?.client.hub.disposeAll();old?.client.hub.disconnect();const client=userClient(this.auth,owner);this.clients.set(owner,{authorization,client});return client;
   }
-  async enqueue(owner:string,input:{versionId:string;input:Record<string,unknown>;model?:string;requestId:string;kind?:'research'|'trial'|'backtest'|'review'|'explanation'|'creation'},guard:()=>void=()=>{this.auth.actor(owner);},context:RunContext={}){
+  async enqueue(owner:string,input:{versionId:string;strategyRevision?:string;input:Record<string,unknown>;model?:string;requestId:string;kind?:'research'|'trial'|'backtest'|'review'|'explanation'|'creation'},guard:()=>void=()=>{this.auth.actor(owner);},context:RunContext={}){
     guard();const authorization=this.auth.authorizationEpoch(owner),epoch=this.auth.epoch(owner),catalog=await this.client(owner).models.list();guard();
     if(authorization!==this.auth.authorizationEpoch(owner)||epoch!==this.auth.epoch(owner))throw new ApiError('授权已变化，请重新确认运行',409);
     const requested=input.model||this.auth.settings(owner).model||this.auth.global().defaultModel||catalog.default||'';

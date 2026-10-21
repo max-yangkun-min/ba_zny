@@ -4,7 +4,7 @@ import type {BacktestJob} from '../../shared/evaluation';
 import type {Research,ResearchMessage,ArtifactBlock} from '../../shared/research';
 import {backtestReport} from '../../shared/backtest-report';
 import {ArtifactContent,ArtifactReference,DataChart,DataTable,DatasetEvidence} from '../artifacts/Renderer';
-import {ExecutionEvents} from '../research/ResearchDetail';
+import {ExecutionEvents} from '../research/ExecutionEvents';
 import {ResearchProgress} from '../research/Progress';
 import {api,useResource} from '../v2/api';
 import './backtest-report.css';

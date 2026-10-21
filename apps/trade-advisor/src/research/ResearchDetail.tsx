@@ -1,88 +1,100 @@
-import '../research/progress.css';
-import {ResearchProgress} from './Progress';
-import {ResearchQuestionPanel} from './Questions';
-import {useEffect,useState} from 'react';
-import {Link,useParams,useNavigate} from 'react-router-dom';
-import type {Research,ResearchMessage} from '../../shared/research';
-import {dataClient} from '../data-client';
+import {useEffect,useLayoutEffect,useRef,useState} from 'react';
+import {Link,useNavigate,useParams} from 'react-router-dom';
+import type {Research,ResearchMessage,ResearchQuestion,StrategySnapshot} from '../../shared/research';
 import {ArtifactContent,ArtifactReference} from '../artifacts/Renderer';
 import {api,rid,useResource} from '../v2/api';
-import './research.css';
-import ReviewReport from '../evaluation/ReviewReport';
+import {Modal,Notice} from '../v2/components';
+import {Button} from '../components/ui/button';
+import {Textarea} from '../components/ui/textarea';
+import {InputForm} from '../strategies/InputForm';
 import {LoadedDecision} from '../workspace/DecisionPreview';
+import ReviewReport from '../evaluation/ReviewReport';
+import {ResearchQuestions} from './Questions';
+import {ResearchProgress} from './Progress';
+import {ExecutionEvents} from './ExecutionEvents';
+import {canDiscuss,canRepeat,isActive,resultHeading} from './studio-model';
+import './progress.css';
+import './research.css';
+import './studio.css';
 
 const statuses={queued:'排队中',running:'研究中',completed:'已完成',failed:'未完成',canceled:'已取消'};
-const kinds={progress:'研究进展',finding:'阶段发现',question:'待确认',delivery:'交付说明',reply:'研究说明',user:'补充信息'};
-const clock=(date:string)=>new Date(date).toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false});
-const dateTime=(date:string)=>new Date(date).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false});
-
-export default function ResearchDetail(){
-  const nav=useNavigate(),{id=''}=useParams(),[run,setRun]=useState<Research|null>(null),[messages,setMessages]=useState<ResearchMessage[]>([]),[error,setError]=useState(''),[tick,setTick]=useState(Date.now());
-  const [canceling,setCanceling]=useState(false),[action,setAction]=useState(''),[showExplain,setShowExplain]=useState(false),[question,setQuestion]=useState('请解释本次判断的主要依据、成立条件和资料缺口。'),[actionError,setActionError]=useState('');
-  async function followup(kind:'explain'|'improve'){if(action)return;setAction(kind);setActionError('');try{const result=await api('/api/workspace/research/'+encodeURIComponent(id)+'/'+kind,'POST',{requestId:rid(),...(kind==='explain'?{question}:{})});nav(kind==='explain'?'/workspace/research/'+result.id:'/workspace/create/'+result.id);}catch(e){setActionError(e instanceof Error?e.message:'操作未完成');}finally{setAction('');}}
-  useEffect(()=>{
-    const controller=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined;let after=0;
-    setRun(null);setMessages([]);setError('');
-    async function load(){try{
-      const current:Research=await dataClient.send('/api/workspace/research/'+encodeURIComponent(id),{signal:controller.signal});
-      if(controller.signal.aborted)return;setRun(current);
-      let batch:ResearchMessage[];do{
-        batch=await dataClient.send(`/api/workspace/research/${encodeURIComponent(id)}/messages?after=${after}`,{signal:controller.signal});
-        if(controller.signal.aborted)return;if(batch.length){after=batch.at(-1)!.sequence;setMessages(previous=>[...previous,...batch]);}
-      }while(batch.length===200);
-      setError('');if(['queued','running'].includes(current.status))timer=setTimeout(()=>void load(),2000);
-    }catch(e){if(!controller.signal.aborted){setError(e instanceof Error?e.message:'读取失败');timer=setTimeout(()=>void load(),5000);}}}
-    void load();return()=>{controller.abort();clearTimeout(timer);};
-  },[id]);
-  const active=run?.status==='running'||run?.status==='queued';
-  useEffect(()=>{if(!active)return;const timer=setInterval(()=>setTick(Date.now()),1000);return()=>clearInterval(timer);},[active]);
-  const elapsed=run?.started?Math.max(0,Math.floor(((active?tick:Date.parse(run.updated))-Date.parse(run.started))/1000)):0;
-  const progress=messages.filter(m=>m.kind==='progress'),findings=messages.filter(m=>m.kind!=='progress'),latest=messages.at(-1);
-  async function cancel(){setCanceling(true);try{setRun(await api('/api/workspace/research/'+encodeURIComponent(id)+'/cancel','POST',{}));}catch(e){setError(e instanceof Error?e.message:'取消失败');}finally{setCanceling(false);}}
-  return <div className="research-detail">
-    <header className="page-heading research-heading"><div><span className="eyebrow">BLADE / TRADE ADVISOR</span><h1>{run?.kind==='review'?'研究复盘报告':'推荐详情'}</h1><p>{run?.kind==='review'?'对照原判断，先看结论，再核对条件变化、评估产物与证据。':'查看操作建议与判断条件。'}</p></div><Link className="button" to="/">返回工作台 ↗</Link></header>
-    {error&&<p className="notice red" role="alert">{error} · 正在尝试恢复连接</p>}
-    {!run&&!error&&<div className="research-loading" role="status"><span className="research-pulse"/>正在恢复研究记录…</div>}
-    {run&&<>
-      {run.explanation&&<p className="notice">解释问题：{run.explanation.question} · <Link to={'/workspace/research/'+run.explanation.originalResearchId}>查看原判断与固定证据 ↗</Link></p>}
-      {run.review&&<p className="notice">复盘评估日：{run.review.asOf} · <Link to={'/workspace/research/'+run.review.originalResearchId}>查看原判断与证据 ↗</Link></p>}
-      {run.kind==='review'&&run.delivery&&run.review?<ReviewReport key={"review-report:"+id} run={run}/>:run.delivery&&<details key={'delivery:'+id} className="research-delivery research-disclosure is-delivery" open><summary className="research-disclosure-heading"><span className="research-disclosure-mark" aria-hidden="true">✓</span><div><span className="research-section-kicker">RESEARCH RESULT</span><h2>操作建议</h2><p>操作建议、行动条件与分析依据</p></div><span className="research-count">{run.delivery.outcome==='insufficient_data'?'资料不足':active?'生成中':'结果已保存'} · {run.delivery.artifacts.length} 份产物</span><span className="research-fold-label" aria-hidden="true"/></summary><div className="research-disclosure-body"><p className="research-conclusion">{run.delivery.summary}</p>{run.delivery.outcome==='insufficient_data'&&<p className="notice">资料不足，暂无法形成操作建议。</p>}{run.delivery.outcome==='no_recommendation'&&<p className="notice">本次没有符合策略条件的推荐。</p>}{[...(run.delivery.decisionArtifact?[run.delivery.decisionArtifact]:[]),...run.delivery.artifacts.filter(a=>a.id!==run.delivery?.decisionArtifact?.id||a.revision!==run.delivery.decisionArtifact.revision)].map(a=>a.id===run.delivery?.decisionArtifact?.id&&a.revision===run.delivery.decisionArtifact.revision?<LoadedDecision key={`${a.id}:${a.revision}`} run={run} id={a.id} revision={a.revision}/>:<ArtifactReference key={`${a.id}:${a.revision}`} researchId={id} id={a.id} revision={a.revision}/>)}
-        {run.kind==='research'&&run.status==='completed'&&<div className="research-result-actions"><button className="button" disabled={!!action} aria-expanded={showExplain} onClick={()=>setShowExplain(v=>!v)}>解释此结果</button><button className="button" disabled={!!action} onClick={()=>void followup('improve')}>{action==='improve'?'正在创建草稿…':'据此改进策略 ↗'}</button></div>}
-        {run.kind==='research'&&run.status==='completed'&&showExplain&&<div className="panel-body"><label className="field">你想了解什么？<textarea rows={3} value={question} onChange={e=>setQuestion(e.target.value)} maxLength={4000}/></label><p className="form-help"></p><button className="button primary" disabled={!!action||!question.trim()} onClick={()=>void followup('explain')}>{action==='explain'?'正在启动…':'开始解释'}</button></div>}{actionError&&<p role="alert" className="notice red">{actionError}</p>}
-      </div></details>}
-      <section className={'research-overview is-'+run.status} aria-label="本次研究概览">
-        <div className="research-overview-top"><div className="research-overview-title"><span className="research-status-symbol" aria-hidden="true">{active?'↗':run.status==='completed'?'✓':run.status==='failed'?'!':'−'}</span><div><span className="research-type">{run.kind==='explanation'?'结果解释':run.kind==='review'?'推荐复盘':run.kind==='trial'?'策略试跑':run.kind==='creation'?'策略创作':'策略研究'}</span><h2>{run.strategyName}</h2></div></div><span className={'research-status is-'+run.status} role="status"><span/>{statuses[run.status]}</span></div>
-        <dl className="research-metadata"><div><dt>运行用时</dt><dd className="research-elapsed">{Math.floor(elapsed/60)}<small>分</small>{elapsed%60}<small>秒</small></dd></div><div><dt>策略版本</dt><dd>{run.strategyVersion===null?'草稿修订':'v'+run.strategyVersion}</dd></div><div><dt>分析模型</dt><dd>{run.model}</dd></div><div><dt>{active?'开始时间':'最后更新'}</dt><dd>{dateTime(active?run.started||run.created:run.updated)}<small>北京时间</small></dd></div></dl>
-        <div className="research-overview-footer"><p>{active?'任务在后台执行，离开页面后可返回继续查看。':run.status==='canceled'?'本次执行已取消。':run.status==='failed'?'本次执行未完成。':run.kind==='creation'?'本轮创作已结束。':run.kind==='trial'?'本次试跑已结束。':run.kind==='research'&&run.delivery?'研究结果已保存。':'本次执行已结束。'}</p>{active&&<button className="button research-cancel" disabled={canceling} onClick={()=>void cancel()}>{canceling?'正在取消…':'取消本次研究'}</button>}</div>
-      </section>
-      {run.kind==='review'?<details key={id} className="review-fold review-execution" open={active}><summary><span>复盘执行过程<small>{active?'后台运行中，可折叠后继续浏览':'本次执行记录已保存，按需查看'}</small></span><em>{active?'正在执行':'展开记录'}</em></summary><div className="review-fold-body"><ResearchProgress id={id} compact/></div></details>:<details className="research-process" open={active}><summary>生成进度</summary><ResearchProgress key={id} id={id}/></details>}
-      <ResearchQuestionPanel researchId={id} active={active}/><div className="spacer"/>
-      {run.error&&<div className="research-error" role="alert"><span aria-hidden="true">!</span><div><strong>本次研究未完成</strong><p>{run.error}</p></div></div>}
-      {active&&<section className="research-live" aria-label="最新研究进展"><span className="research-pulse" aria-hidden="true"/><div><div className="research-live-label"><strong>{latest?kinds[latest.kind]:run.status==='queued'?'等待后台执行':'正在研究'}</strong>{latest&&<time dateTime={latest.created}>{clock(latest.created)}</time>}</div><p aria-live="polite">{latest?.text||'正在生成推荐，完成后将展示操作建议。'}</p></div></section>}
-      <details key={'journal:'+id} className="research-findings research-disclosure is-journal" open={active}><summary className="research-disclosure-heading"><span className="research-disclosure-mark" aria-hidden="true">≋</span><div><span className="research-section-kicker">RESEARCH JOURNAL</span><h2>研究过程与阶段发现</h2><p>查看分析过程与补充信息</p></div><span className="research-count">{messages.length} 条记录</span><span className="research-fold-label" aria-hidden="true"/></summary><div className="research-disclosure-body">
-
-        {findings.map(m=><MessageCard key={m.id} researchId={id} message={m}/>)}
-        {!messages.length&&<p className="research-empty">{active?'等待第一条研究进展，后续消息会自动出现在这里。':'本次没有保存业务消息。'}</p>}
-        <details className="research-process"><summary><span className="research-disclosure-icon" aria-hidden="true">↗</span><span>运行过程<small>查看各阶段进展</small></span><span className="research-count">{progress.length} 条</span></summary>
-          {progress.length?<ol className="research-timeline">{progress.map(m=><li key={m.id}><time dateTime={m.created}>{clock(m.created)}</time><div className="research-timeline-body"><MessageBody researchId={id} message={m}/></div></li>)}</ol>:<p className="research-empty">暂无阶段进展记录。</p>}
-        </details>
-      </div></details>
-      <div className="research-records"><ExecutionEvents key={id} id={id} active={["queued","running"].includes(run.status)}/><details className="research-process"><summary><span className="research-disclosure-icon" aria-hidden="true">≡</span><span>输入与版本依据<small>查看本次使用的参数和策略</small></span></summary><pre className="research-input">{JSON.stringify({strategyVersionId:run.strategyVersionId,revision:run.strategyRevision,hash:run.strategyHash,input:run.input,model:run.model},null,2)}</pre></details></div>
+const date=(value:string)=>new Date(value).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false});
+function useRecord(id:string){
+ const [run,setRun]=useState<Research|null>(null),[messages,setMessages]=useState<ResearchMessage[]>([]),[error,setError]=useState('');
+ useEffect(()=>{const controller=new AbortController();let timer:ReturnType<typeof setTimeout>,after=0;setRun(null);setMessages([]);setError('');
+  async function load(){try{const current=await api('/api/workspace/research/'+encodeURIComponent(id),'GET',undefined,controller.signal) as Research;if(controller.signal.aborted)return;setRun(current);
+   let batch:ResearchMessage[];do{batch=await api(`/api/workspace/research/${encodeURIComponent(id)}/messages?after=${after}`,'GET',undefined,controller.signal);if(controller.signal.aborted)return;if(batch.length){after=batch.at(-1)!.sequence;setMessages(old=>[...old,...batch]);}}while(batch.length===200);
+   setError('');if(isActive(current))timer=setTimeout(()=>void load(),2000);
+  }catch(e){if(!controller.signal.aborted){setError(e instanceof Error?e.message:'读取失败');timer=setTimeout(()=>void load(),5000);}}}void load();return()=>{controller.abort();clearTimeout(timer);};
+ },[id]);return {run,messages,error,setRun};
+}
+export default function ResearchDetail(){const {id=''}=useParams();return <ResearchStudio key={id} id={id}/>;}
+function ResearchStudio({id}:{id:string}){
+ const nav=useNavigate(),record=useRecord(id),{run,messages}=record;
+ const discussions=useResource<Research[]>('/api/workspace/research/'+encodeURIComponent(id)+'/discussions',2000);
+ const activeDiscussion=discussions.data?.find(isActive),target=activeDiscussion||run;
+ const questions=useResource<ResearchQuestion[]>('/api/workspace/research/'+encodeURIComponent(target?.id||id)+'/questions',target&&isActive(target)?2000:0);
+ const pending=(target&&isActive(target)?questions.data||[]:[]).filter(q=>q.state==='pending'),replyTarget=pending.length===1&&pending[0].questions.length===1?pending[0]:null;
+ const active=!!target&&isActive(target),[tab,setTab]=useState<'result'|'settings'>('result'),[pane,setPane]=useState<'chat'|'result'>('chat'),[message,setMessage]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[retry,setRetry]=useState(false),[adjust,setAdjust]=useState(false),[follow,setFollow]=useState(false);
+ const log=useRef<HTMLDivElement>(null),content=useRef<HTMLDivElement>(null),requests=useRef(new Map<string,string>()),requestKey=useRef<{text:string;id:string}|null>(null);
+ useLayoutEffect(()=>{if(!follow||!log.current||!content.current||pending.length)return;const bottom=()=>{if(log.current)log.current.scrollTop=log.current.scrollHeight;};bottom();const observer=new ResizeObserver(bottom);observer.observe(content.current);observer.observe(log.current);return()=>observer.disconnect();},[follow,pending.length,messages.length,discussions.data?.length]);
+ async function send(text=message){if(!run||busy||!text.trim()||active&&!replyTarget)return;setBusy(true);setError('');setFollow(true);try{
+  if(replyTarget&&target){const key=target.id+':'+replyTarget.toolCallId;if(!requests.current.has(key))requests.current.set(key,rid());const answer=await api('/api/workspace/research/'+target.id+'/answers','POST',{toolCallId:replyTarget.toolCallId,selections:{0:[]},custom:{0:text},requestId:requests.current.get(key)});if(answer.state!=='answered')throw new Error('回答回执正在核对，请等待更新。');await questions.reload();}
+  else{if(requestKey.current?.text!==text)requestKey.current={text,id:rid()};await api('/api/workspace/research/'+id+'/explain','POST',{question:text,requestId:requestKey.current.id});requestKey.current=null;await discussions.reload();}
+  setMessage('');
+ }catch(e){setError(e instanceof Error?e.message:'发送失败');}finally{setBusy(false);}}
+ async function stop(){if(!target||busy)return;setBusy(true);setError('');try{const next=await api('/api/workspace/research/'+target.id+'/cancel','POST',{});if(target.id===id)record.setRun(next);await discussions.reload();}catch(e){setError(e instanceof Error?e.message:'停止失败');}finally{setBusy(false);}}
+ const pendingKey=pending.map(q=>q.toolCallId).join(':');
+ useEffect(()=>{if(pendingKey){setFollow(false);const question=log.current?.querySelector('.research-question');if(log.current&&question)log.current.scrollTop+=question.getBoundingClientRect().top-log.current.getBoundingClientRect().top-16;}},[pendingKey]);
+ return <div className={'research-studio research-pane-'+pane}>
+  <nav className="research-pane-switch" aria-label="研究面板"><Button variant={pane==='chat'?'secondary':'ghost'} size="sm" onClick={()=>setPane('chat')}>研究对话</Button><Button variant={pane==='result'?'secondary':'ghost'} size="sm" onClick={()=>setPane('result')}>研究成果</Button></nav>
+  <section className="research-chat" aria-label="研究对话"><header className="research-studio-toolbar"><div className="research-studio-identity"><Button asChild variant="ghost" size="icon"><Link to="/" aria-label="返回策略工作台">‹</Link></Button><h1>研究对话</h1></div><span className="research-studio-status" role="status">{pending.length&&active?'等待你的回答':target?statuses[target.status]:'读取中…'}</span></header>
+   <div className="research-transcript"><div className="research-chat-log" ref={log} role="log" aria-label="研究消息" tabIndex={0} onScroll={e=>{const el=e.currentTarget;setFollow(el.scrollHeight-el.scrollTop-el.clientHeight<80);}}><div ref={content} className="research-chat-content">
+    {record.error&&<Notice error>{record.error}</Notice>}{!run&&!record.error&&<p role="status">正在读取研究记录…</p>}
+    {run&&<><div className="research-context-date">{date(run.created)} · 发起研究</div><div className="research-request"><strong>{run.strategyName}</strong><span>{run.explanation?.question||'按本次设置执行策略研究'}</span><Button variant="ghost" size="sm" onClick={()=>{setTab('settings');setPane('result');}}>查看本次设置 ↗</Button></div><ResearchProgress id={id} disclosure/>
+    {messages.map(m=><Message key={m.id} id={id} message={m}/>)}
+    {target?.id===id&&active?<ResearchQuestions researchId={id} questions={questions.data||[]} active onUpdated={()=>void questions.reload()}/>:<PastQuestions id={id}/>}
+    {!isActive(run)&&<div className="research-ending"><small>{date(run.updated)} · 本轮{statuses[run.status]}</small>{run.error&&<p>{run.error}</p>}<button className="research-result-link" onClick={()=>{setTab('result');setPane('result');}}><span><strong>{resultHeading(run)}</strong><small>查看结论与本次成果</small></span><span aria-hidden="true">↗</span></button></div>}
+    {discussions.data?.map(turn=><DiscussionTurn key={turn.id} run={turn} questions={target?.id===turn.id?questions.data||[]:[]} onUpdated={()=>void questions.reload()}/>)}
+    {discussions.error&&<Notice error>{discussions.error}</Notice>}
     </>}
-  </div>;
+   </div></div>{!follow&&!!discussions.data?.length&&<button className="research-follow" onClick={()=>setFollow(true)}>回到最新对话 ↓</button>}</div>
+   <footer className="research-composer">
+    {run&&!active&&canDiscuss(run)&&<div className="research-prompts"><Button variant="outline" size="sm" disabled={busy} onClick={()=>void send(run.delivery?'请解释本次结论的主要依据和成立条件。':'为什么没有生成结果？')}>{run.delivery?'解释判断依据':'为什么没有生成结果？'}</Button><Button variant="outline" size="sm" disabled={busy} onClick={()=>void send('根据本次记录，下一步该怎么做？')}>下一步该怎么做？</Button></div>}
+    {active&&<div className="research-composer-state"><span>{pending.length?'请回答问题后继续研究':'正在研究，进展会显示在对话中'}</span><Button variant="ghost" size="sm" disabled={busy} onClick={()=>void stop()}>停止本轮</Button></div>}
+    {(error||questions.error)&&<Notice error>{error||questions.error}</Notice>}
+    <label className="sr-only" htmlFor="research-message">研究问题或补充回答</label><Textarea id="research-message" rows={3} maxLength={4000} value={message} onChange={e=>setMessage(e.target.value)} disabled={!run||active&&!replyTarget||!active&&!canDiscuss(run)} placeholder={active?(replyTarget?'补充回答，继续当前研究…':pending.length?'请在问题卡片中逐项回答':'研究进行中…'):'询问本次结果，或继续讨论判断依据…'} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void send();}}}/>
+    <div className="research-composer-actions"><span>Enter 发送 · Shift + Enter 换行</span><Button size="sm" disabled={busy||!message.trim()||!run||active&&!replyTarget||!active&&!canDiscuss(run)} onClick={()=>void send()}>{busy?'发送中…':replyTarget?'发送回答':'发送'}</Button></div>
+   </footer>
+  </section>
+  <section className="research-result-pane" aria-label="研究成果"><header className="research-studio-toolbar"><div className="research-studio-identity"><h2>{run?.strategyName||'研究成果'}</h2><span>{run?date(run.created).split(' ')[0]:''}</span></div>{run&&canRepeat(run)&&<Button onClick={()=>{setAdjust(false);setRetry(true);}}>重新研究</Button>}</header>
+   <div className="research-result-tabs" role="tablist" aria-label="研究视图">{(['result','settings'] as const).map(key=><button key={key} role="tab" id={'research-tab-'+key} aria-controls={'research-panel-'+key} aria-selected={tab===key} onClick={()=>setTab(key)}>{key==='result'?'研究结果':'本次设置'}</button>)}</div>
+   <div className="research-result-scroll">{run?<article className="research-paper" role="tabpanel" id={'research-panel-'+tab} aria-labelledby={'research-tab-'+tab}>{tab==='result'?<Result run={run} lastMessage={messages.filter(m=>m.kind!=='user').at(-1)?.text} onAdjust={()=>{setAdjust(true);setRetry(true);}} onAsk={()=>{setPane('chat');document.getElementById('research-message')?.focus();}}/>:<Settings run={run}/>}</article>:<p role="status">{record.error||'正在读取成果…'}</p>}</div>
+  </section>
+  {retry&&run&&<RepeatDialog run={run} adjust={adjust} onClose={()=>setRetry(false)} onStarted={next=>nav('/workspace/research/'+next)}/>}
+ </div>;
 }
-
-function MessageBody({researchId,message}:{researchId:string;message:ResearchMessage}){
-  return <><p className="research-message-text">{message.text}</p>{message.blocks.length>0&&<div className="research-message-blocks">{message.blocks.map((block,index)=><ArtifactContent key={index} researchId={researchId} content={block}/>)}</div>}</>;
+function Message({id,message}:{id:string;message:ResearchMessage}){return <article className={'research-chat-message '+(message.kind==='user'?'user':'assistant')}><p>{message.text}</p>{message.blocks.map((block,i)=><ArtifactContent key={i} researchId={id} content={block}/>)}</article>;}
+function PastQuestions({id}:{id:string}){const data=useResource<ResearchQuestion[]>('/api/workspace/research/'+id+'/questions');return data.data?.length?<details className="research-past-questions"><summary>本轮确认记录 · 已结束</summary>{data.data.map(q=><div key={q.toolCallId}>{q.questions.map((item,i)=><p key={i}><strong>{item.question}</strong><br/>{q.state==='answered'?[...(q.answer?.selections[i]||[]).map(n=>item.options[n]?.label),q.answer?.custom[i]].filter(Boolean).join('；'):q.state==='pending'?'本轮结束前未收到确认。':'回答回执未确认。'}</p>)}</div>)}</details>:null;}
+function DiscussionTurn({run,questions,onUpdated}:{run:Research;questions:ResearchQuestion[];onUpdated:()=>void}){
+ const data=useRecord(run.id);return <section className="research-discussion-turn" aria-label="后续讨论"><div className="research-chat-message user">{run.explanation?.question}</div><ResearchProgress id={run.id} disclosure/>{data.messages.map(m=><Message key={m.id} id={run.id} message={m}/>)}{isActive(run)?<ResearchQuestions researchId={run.id} questions={questions} active onUpdated={onUpdated}/>:<PastQuestions id={run.id}/>}{run.delivery&&<><p className="research-discussion-conclusion">{run.delivery.summary}</p>{run.delivery.artifacts.map(a=><ArtifactReference key={a.id+':'+a.revision} researchId={run.id} id={a.id} revision={a.revision}/>)}</>}{(run.error||data.error)&&<p role="alert" className="research-discussion-error">{run.error||data.error}</p>}</section>;
 }
-function MessageCard({researchId,message}:{researchId:string;message:ResearchMessage}){
-  return <article className={'research-message kind-'+message.kind}><header><strong><span aria-hidden="true"/>{kinds[message.kind]}</strong><time dateTime={message.created}>{clock(message.created)}</time></header><MessageBody researchId={researchId} message={message}/></article>;
+function Result({run,lastMessage,onAdjust,onAsk}:{run:Research;lastMessage?:string;onAdjust:()=>void;onAsk:()=>void}){
+ const delivery=run.delivery,active=isActive(run);return <><div className="research-paper-eyebrow"><span>{run.kind==='review'?'研究复盘':run.kind==='explanation'?'结果解释':'研究结果'}</span><span className="research-paper-badge">{statuses[run.status]}</span></div><h1>{resultHeading(run)}</h1>
+ {run.explanation&&<p className="research-original-link">解释问题：{run.explanation.question} · <Link to={'/workspace/research/'+run.explanation.originalResearchId}>查看原研究 ↗</Link></p>}
+ {run.review&&<p className="research-original-link">评估日：{run.review.asOf} · <Link to={'/workspace/research/'+run.review.originalResearchId}>查看原研究 ↗</Link></p>}
+ {delivery?<>{run.kind==='review'&&run.review?<ReviewReport run={run}/>:<><p className="research-paper-lead">{delivery.summary}</p>{delivery.outcome==='insufficient_data'&&<p className="research-result-note">资料不足，尚不能形成完整操作建议。</p>}{[...(delivery.decisionArtifact?[delivery.decisionArtifact]:[]),...delivery.artifacts.filter(a=>a.id!==delivery.decisionArtifact?.id||a.revision!==delivery.decisionArtifact.revision)].map(a=>a.id===delivery.decisionArtifact?.id&&a.revision===delivery.decisionArtifact.revision?<LoadedDecision key={a.id+':'+a.revision} run={run} id={a.id} revision={a.revision}/>:<ArtifactReference key={a.id+':'+a.revision} researchId={run.id} id={a.id} revision={a.revision}/>)}</>}</>:<><p className="research-paper-lead">{active?'研究进展与需要确认的问题会显示在左侧，正式结论保存在这里。':run.error||'本轮已经结束，尚未保存正式研究结论。'}</p><div className="research-result-note"><strong>{active?'等待研究成果':'当前如何操作'}</strong><p>{active?'尚未生成正式结果。':'本次没有可供执行的正式建议。请先查看结束原因，再决定是否重新研究。'}</p></div></>}
+ {!delivery&&lastMessage&&<section className="research-last-finding"><h3>本轮最后进展</h3><p>{lastMessage}</p></section>}
+ <section className="research-next"><h3>{active?'本轮研究':'下一步'}</h3><div className="research-paper-actions">{canRepeat(run)&&<Button variant="outline" onClick={onAdjust}>调整设置后重新研究</Button>}{canDiscuss(run)&&<Button variant="ghost" onClick={onAsk}>询问结果原因 ↗</Button>}{active&&<p>可以在左侧查看最新进展或停止本轮研究。</p>}</div></section>
+ <details className="research-paper-details"><summary>查看执行详情与结束原因</summary><dl><dt>开始时间</dt><dd>{date(run.started||run.created)}</dd><dt>最后更新</dt><dd>{date(run.updated)}</dd><dt>分析模型</dt><dd>{run.model}</dd><dt>状态</dt><dd>{statuses[run.status]}</dd></dl>{run.error&&<p>{run.error}</p>}<ExecutionEvents id={run.id} active={active}/></details><footer className="research-paper-footer">{date(run.updated)} · 北京时间</footer></>;
 }
-export function ExecutionEvents({id,active=true}:{id:string;active?:boolean}){
-  const [open,setOpen]=useState(false);
-  return <details className="research-process" onToggle={e=>setOpen(e.currentTarget.open)}><summary><span className="research-disclosure-icon" aria-hidden="true">≋</span><span>取数与计算记录<small>需要时展开查看执行明细</small></span></summary>{open&&<EventPage id={id} active={active}/>}</details>;
+function Settings({run}:{run:Research}){
+ const pack=useResource<StrategySnapshot>('/api/workspace/strategies/'+encodeURIComponent(run.strategyVersionId||'')+'?revision='+encodeURIComponent(run.strategyRevision));
+ return <><div className="research-paper-eyebrow">本次研究使用的设置</div><h1>{run.strategyName}</h1><p className="research-paper-lead">{run.strategyVersion===null?'草稿修订':'策略版本 v'+run.strategyVersion}</p>{pack.error&&<Notice error>{pack.error}</Notice>}{pack.data?<fieldset disabled className="research-settings"><InputForm schema={pack.data.manifest.inputSchema} value={run.input} onChange={()=>{}}/></fieldset>:<p role="status">正在读取本次设置…</p>}<details className="research-paper-details"><summary>输入与版本依据</summary><pre>{JSON.stringify({strategyVersionId:run.strategyVersionId,revision:run.strategyRevision,hash:run.strategyHash,input:run.input,model:run.model},null,2)}</pre></details></>;
 }
-function EventPage({id,active}:{id:string;active:boolean}){
-  const [cursors,setCursors]=useState([0]),after=cursors.at(-1)!,events=useResource<any[]>('/api/workspace/research/'+encodeURIComponent(id)+'/events?after='+after,active?3000:0);
-  return <div className="research-event-page">{events.error&&<p role="alert">{events.error}</p>}<p className="form-help">第 {cursors.length} 页 · 每页最多 200 条记录 · 北京时间</p><ol className="research-timeline research-event-list">{events.data?.map(event=><li key={event.sequence}><time dateTime={event.created}>{clock(event.created)}</time><p>{event.text}</p></li>)}</ol>{events.data?.length===0&&<p className="research-empty">当前没有执行记录。</p>}<div className="research-pagination"><button className="button" disabled={cursors.length===1||events.loading} onClick={()=>setCursors(old=>old.slice(0,-1))}>上一页记录</button><span>第 {cursors.length} 页</span><button className="button" disabled={events.data?.length!==200||events.loading} onClick={()=>setCursors(old=>[...old,events.data!.at(-1).sequence])}>加载后续记录</button></div></div>;
+function RepeatDialog({run,adjust,onClose,onStarted}:{run:Research;adjust:boolean;onClose:()=>void;onStarted:(id:string)=>void}){
+ const [input,setInput]=useState<Record<string,any>>(structuredClone(run.input)),[busy,setBusy]=useState(false),[error,setError]=useState(''),request=useRef<{body:string;id:string}|null>(null);
+ const pack=useResource<StrategySnapshot>('/api/workspace/strategies/'+encodeURIComponent(run.strategyVersionId!)+'?revision='+encodeURIComponent(run.strategyRevision));
+ async function submit(){if(busy)return;setBusy(true);setError('');try{const body=JSON.stringify(input);if(request.current?.body!==body)request.current={body,id:rid()};const next=await api('/api/workspace/research/'+run.id+'/retry','POST',{input,requestId:request.current.id});onStarted(next.id);}catch(e){setError(e instanceof Error?e.message:'研究启动失败');}finally{setBusy(false);}}
+ return <Modal title={adjust?'调整本次研究设置':'重新研究'} onClose={()=>{if(!busy)onClose();}}><form className="research-repeat-form" onSubmit={e=>{e.preventDefault();void submit();}}><p>{adjust?'使用调整后的设置发起新一次研究。':'沿用本次策略修订和参数，开始新的研究。'}</p>{pack.data?<fieldset disabled={busy||!adjust}><InputForm schema={pack.data.manifest.inputSchema} value={input} onChange={setInput}/></fieldset>:<p role="status">正在读取本次设置…</p>}{(error||pack.error)&&<Notice error>{error||pack.error}</Notice>}<div className="research-paper-actions"><Button variant="outline" type="button" disabled={busy} onClick={onClose}>取消</Button><Button type="submit" disabled={busy||!pack.data}>{busy?'启动中…':'开始新研究'}</Button></div></form></Modal>;
 }

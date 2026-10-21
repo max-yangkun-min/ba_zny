@@ -19,8 +19,14 @@ export class ResearchFollowups {
   async explain(owner:string,id:string,b:any,guard:()=>void){
     guard();this.request(b,['question','model','requestId']);
     if(typeof b.question!=='string'||!b.question.trim()||b.question.length>4000)throw new ApiError('请输入需要解释的问题',422);
-    const original=this.original(owner,id);
-    return this.runtime.enqueue(owner,{versionId:original.strategyVersionId!,input:original.input,model:b.model,kind:'explanation',requestId:b.requestId},guard,{explanation:{originalResearchId:id,question:b.question}});
+    const original=this.research.get(owner,id);
+    if(['queued','running'].includes(original.status)||original.kind==='creation'||!original.strategyVersionId)throw new ApiError('请等待本轮研究结束后再追问',422);
+    return this.runtime.enqueue(owner,{versionId:original.strategyVersionId,strategyRevision:original.strategyRevision,input:original.input,model:b.model,kind:'explanation',requestId:b.requestId},guard,{explanation:{originalResearchId:id,question:b.question}});
+  }
+  async retry(owner:string,id:string,b:any,guard:()=>void){
+    guard();this.request(b,['input','model','requestId']);const original=this.research.get(owner,id);
+    if(!['research','trial'].includes(original.kind)||['queued','running'].includes(original.status)||!original.strategyVersionId)throw new ApiError('请选择已结束的研究或试跑',422);
+    return this.runtime.enqueue(owner,{versionId:original.strategyVersionId,strategyRevision:original.strategyRevision,input:b.input===undefined?original.input:b.input,model:b.model||original.model,kind:original.kind as 'research'|'trial',requestId:b.requestId},guard,original.observation?{observation:original.observation}:{});
   }
   async review(owner:string,b:any,guard:()=>void){
     guard();this.request(b,['originalResearchId','asOf','model','requestId']);

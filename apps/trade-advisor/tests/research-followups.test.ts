@@ -79,3 +79,42 @@ test('version comparison separates draft revisions and refuses performance attri
     await assert.rejects(f.strategies.compare(f.other.id,f.version.id,version.id),/不存在/);
   }finally{await f.close();}
 });
+
+test('failed trials can be repeated or discussed using their frozen revision without changing the original',async()=>{
+ const f=await setup();try{
+  const draft=await f.strategies.editVersion(f.owner.id,f.version.id,'studio-draft');
+  const trial=await f.research.create(f.owner.id,{versionId:draft.id,input:{window:20},model:'deepseek-4.1-flash',kind:'trial',requestId:'studio-original'});
+  f.research.bind(f.owner.id,trial.id,'studio-original-session');
+  f.research.message({owner:f.owner.id,researchId:trial.id,sessionId:'studio-original-session',assertActive:()=>{}},{requestId:'studio-progress',kind:'progress',text:'行情资料未能取得',blocks:[]});
+  f.research.terminate(f.owner.id,trial.id,'failed','本轮已超时');const before=f.research.get(f.owner.id,trial.id);
+  await f.strategies.save(f.owner.id,{id:draft.id,expectedRevision:draft.revision,files:draft.files.map(file=>file.path==='SKILL.md'?{...file,content:file.content+'\n另一套方法'}:file)});
+  const url='/api/workspace/research/'+trial.id;
+  assert.equal((await f.request(url+'/retry',{requestId:'foreign-retry'},f.otherLogin.token)).status,404);
+  assert.equal((await f.request(url+'/explain',{question:'为什么没有结果？',requestId:'foreign-discussion'},f.otherLogin.token)).status,404);
+  assert.equal((await f.request(url+'/retry',{input:{window:'wrong'},requestId:'invalid-studio-input'})).status,422);
+  const repeated=await f.request(url+'/retry',{input:{window:30},requestId:'studio-retry'});assert.equal(repeated.status,202);assert.equal(repeated.body.kind,'trial');assert.equal(repeated.body.strategyHash,draft.hash);assert.equal(repeated.body.strategyRevision,draft.revision);assert.deepEqual(repeated.body.input,{window:30});
+  assert.equal((await f.request(url+'/retry',{input:{window:30},requestId:'studio-retry'})).body.id,repeated.body.id);
+  const explained=await f.request(url+'/explain',{question:'为什么没有结果？',requestId:'studio-explanation'});assert.equal(explained.status,202);assert.equal(explained.body.strategyRevision,draft.revision);assert.deepEqual(explained.body.input,before.input);
+  const list=await f.app.inject({method:'GET',url:url+'/discussions',headers:{authorization:'Bearer '+f.login.token}});assert.equal(list.statusCode,200);assert.equal(list.json()[0].id,explained.body.id);
+  assert.equal((await f.app.inject({method:'GET',url:url+'/discussions',headers:{authorization:'Bearer '+f.otherLogin.token}})).statusCode,404);
+  f.runtime.pump();await until(()=>!!f.research.get(f.owner.id,explained.body.id).sessionId);
+  const context=(await f.remote.call(f.research.get(f.owner.id,explained.body.id).sessionId!,'read_original_research',{})).structuredContent as any;
+  assert.equal(context.original.status,'failed');assert.equal(context.original.delivery,null);assert.equal(context.original.error,'本轮已超时');assert.equal(context.messages[0].text,'行情资料未能取得');assert.deepEqual(context.artifacts,[]);
+  assert.deepEqual(f.research.get(f.owner.id,trial.id),before);
+ }finally{await f.close();}
+});
+
+test('continuous questions freeze prior discussions and observation repeats retain the selected conditions',async()=>{
+ const f=await setup();try{
+  const url='/api/workspace/research/'+f.original.id,first=await f.request(url+'/explain',{question:'主要依据是什么？',requestId:'history-first'});
+  f.research.bind(f.owner.id,first.body.id,'history-session');
+  const actor={owner:f.owner.id,researchId:first.body.id,sessionId:'history-session',assertActive:()=>{}};
+  f.research.message(actor,{requestId:'history-reply',kind:'reply',text:'依据一是趋势，依据二是量能。',blocks:[]});f.research.submit(actor,{requestId:'history-submit',summary:'说明了趋势和量能。',outcome:'analysis',artifacts:[],datasetIds:[]});f.research.finish(f.owner.id,first.body.id);
+  const second=await f.request(url+'/explain',{question:'展开第二个依据。',requestId:'history-second'});assert.deepEqual(second.body.explanation.discussionIds,[first.body.id]);
+  const replay=await f.request(url+'/explain',{question:'主要依据是什么？',requestId:'history-first'});assert.equal(replay.status,202);assert.equal(replay.body.id,first.body.id);assert.deepEqual(replay.body.explanation.discussionIds,[]);
+  f.runtime.pump();await until(()=>!!f.research.get(f.owner.id,second.body.id).sessionId);const context=(await f.remote.call(f.research.get(f.owner.id,second.body.id).sessionId!,'read_original_research',{})).structuredContent as any;assert.equal(context.discussions[0].messages[0].text,'依据一是趋势，依据二是量能。');assert.equal(context.original.id,f.original.id);
+  const observation={originalResearchId:f.original.id,objects:['000001'],conditions:'价格站稳',goal:'核对条件是否成立'};
+  const observed=await f.research.create(f.owner.id,{versionId:f.version.id,input:{window:20},model:'deepseek-4.1-flash',requestId:'history-observation'},undefined,undefined,{observation});f.research.terminate(f.owner.id,observed.id,'failed','资料不足');
+  const repeated=await f.request('/api/workspace/research/'+observed.id+'/retry',{requestId:'history-observation-retry'});assert.equal(repeated.status,202);assert.deepEqual(repeated.body.observation,observation);
+ }finally{await f.close();}
+});

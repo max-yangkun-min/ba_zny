@@ -88,3 +88,10 @@
 .creation-layout .trade-header { flex-shrink:0; }
 .trade-app.creation-layout main#content { flex:1; min-height:0; min-width:0; width:100%; max-width:none; padding:0; margin:0; overflow:hidden; }
 .creation-layout .footer { display:none; }
+
+/* Research deep links retain the same constrained shell while the page loads. */
+.trade-app.research-layout { height:100dvh; min-height:0; overflow:hidden; }
+.trade-app.research-layout > .shell { height:100%; padding:0; display:flex; flex-direction:column; }
+.research-layout .trade-header { flex-shrink:0; }
+.trade-app.research-layout main#content { flex:1; min-height:0; min-width:0; width:100%; max-width:none; padding:0; margin:0; overflow:hidden; }
+.research-layout .footer { display:none; }
