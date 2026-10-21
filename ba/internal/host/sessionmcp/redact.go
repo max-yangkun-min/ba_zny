@@ -140,5 +140,9 @@ func redactToolDefinition(tool *mcp.Tool, secrets []string) {
 	if json.Unmarshal(raw, &schema) == nil {
 		tool.InputSchema = redactValue(schema, secrets)
 	}
+	raw, _ = json.Marshal(tool.OutputSchema)
+	if json.Unmarshal(raw, &schema) == nil {
+		tool.OutputSchema = redactValue(schema, secrets)
+	}
 	tool.Meta = safeToolMeta(mcp.Meta(redactValue(map[string]any(tool.Meta), secrets).(map[string]any)))
 }

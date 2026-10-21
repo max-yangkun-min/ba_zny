@@ -26,16 +26,18 @@ type StdioCommand struct {
 	Env            map[string]string
 }
 type stdioPipe struct {
-	client  *Client
-	id      string
-	reader  *io.PipeReader
-	writer  *io.PipeWriter
-	once    sync.Once
-	writeMu sync.Mutex
-	scanner *bufio.Scanner
-	pending []byte
-	ready   chan struct{}
-	done    chan struct{}
+	client   *Client
+	id       string
+	reader   *io.PipeReader
+	writer   *io.PipeWriter
+	once     sync.Once
+	closeErr error
+	openErr  error
+	writeMu  sync.Mutex
+	scanner  *bufio.Scanner
+	pending  []byte
+	ready    chan struct{}
+	done     chan struct{}
 }
 
 func (p *stdioPipe) Read(data []byte) (int, error) {
@@ -93,16 +95,29 @@ func (p *stdioPipe) Close() error {
 		_ = p.writer.Close()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_, _ = p.client.Call(ctx, "mcp-close-"+newID(), daemonrpc.MethodMCPClose, daemonrpc.MCPWriteParams{ID: p.id}, nil)
+		select {
+		case <-p.done:
+			if errors.Is(p.openErr, ErrDisconnected) {
+				p.closeErr = p.openErr
+			}
+			_ = p.client.Close()
+			return
+		case <-p.ready:
+		case <-ctx.Done():
+			p.closeErr = ctx.Err()
+			_ = p.client.Close()
+			return
+		}
+		_, p.closeErr = p.client.Call(ctx, "mcp-close-"+newID(), daemonrpc.MethodMCPClose, daemonrpc.MCPWriteParams{ID: p.id}, nil)
 		_ = p.client.Close()
 	})
-	return nil
+	return p.closeErr
 }
 
-// ConnectSandboxMCP owns the sandbox process and its protocol connection.
+// OpenSandboxStdio owns the sandbox process and its protocol connection.
 // A dedicated daemon channel makes disconnect cleanup deterministic and
 // leaves ordinary commands and other plugins untouched.
-func ConnectSandboxMCP(ctx context.Context, address, token string, command StdioCommand) (*mcp.ClientSession, error) {
+func OpenSandboxStdio(ctx context.Context, address, token string, command StdioCommand) (io.ReadWriteCloser, error) {
 	client, err := Dial(ctx, address, token)
 	if err != nil {
 		return nil, err
@@ -132,11 +147,20 @@ func ConnectSandboxMCP(ctx context.Context, address, token string, command Stdio
 				_, _ = writer.Write(data)
 			}
 		})
+		pipe.openErr = err
 		if err == nil {
 			err = io.EOF
 		}
 		_ = writer.CloseWithError(err)
 	}()
+	return pipe, nil
+}
+
+func ConnectSandboxMCP(ctx context.Context, address, token string, command StdioCommand) (*mcp.ClientSession, error) {
+	pipe, err := OpenSandboxStdio(ctx, address, token, command)
+	if err != nil {
+		return nil, err
+	}
 	protocolClient := command.ProtocolClient
 	if protocolClient == nil {
 		protocolClient = mcp.NewClient(&mcp.Implementation{Name: "blade-agent", Version: "1"}, nil)

@@ -96,8 +96,9 @@ function declarationDependencies(pkgDir, pkg) {
     jsx: ts.JsxEmit.ReactJSX, types: [], noEmit: true,
   })
   const dependencies = new Set()
+  const distPrefix = join(pkgDir, "dist").replaceAll("\\", "/") + "/"
   for (const source of program.getSourceFiles()) {
-    if (!source.fileName.startsWith(join(pkgDir, "dist") + "/")) continue
+    if (!source.fileName.replaceAll("\\", "/").startsWith(distPrefix)) continue
     for (const { fileName } of ts.preProcessFile(source.text, true, true).importedFiles) {
       if (fileName.startsWith(".") || fileName.startsWith("node:")) continue
       const name = fileName.split("/").slice(0, fileName.startsWith("@") ? 2 : 1).join("/")

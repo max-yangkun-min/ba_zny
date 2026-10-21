@@ -67,7 +67,7 @@ func TestPluginCatalogUsesGoAndRootChildShareFixedTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(root.Tools) != 2 || len(child.Tools) != 2 {
+	if len(root.Tools) != 3 || len(child.Tools) != 3 {
 		t.Fatal("fixed tools absent in a run path")
 	}
 
@@ -138,7 +138,7 @@ func TestLazyDefinitionsAlwaysEmitRequiredArray(t *testing.T) {
 	if len(tools) == 0 {
 		t.Fatal("executing mode must expose lazy tools")
 	}
-	if len(names) != 2 || names["lazy_tool_search"] != "lazy:search" || names["lazy_tool_run"] != "lazy:run" {
+	if len(names) != 3 || names["code_mode_run"] != "code:run" || names["lazy_tool_search"] != "lazy:search" || names["lazy_tool_run"] != "lazy:run" {
 		t.Fatalf("unexpected lazy entries: %v", names)
 	}
 	for _, raw := range tools {
@@ -168,7 +168,7 @@ func TestLazyDefinitionsAlwaysEmitRequiredArray(t *testing.T) {
 
 func TestDynamicToolDefinitionsRespectSessionDisabledNames(t *testing.T) {
 	tools, names := lazyDefinitions("executing")
-	filterDisabledTools([]string{"lazy:run", "lazy:search"}, &tools, names)
+	filterDisabledTools([]string{"lazy:run", "lazy:search", "code:run"}, &tools, names)
 	if len(tools) != 0 || len(names) != 0 {
 		t.Fatalf("disabled lazy definitions survived: %s %+v", tools, names)
 	}

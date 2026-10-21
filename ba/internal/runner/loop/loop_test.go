@@ -240,11 +240,17 @@ func (toolOnlyModel) Complete(context.Context, llm.Request, func(llm.DeltaEvent)
 	return llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{call}}, nil
 }
 
-type blockingTool struct{ entered chan struct{} }
+type blockingTool struct {
+	entered chan struct{}
+	stopped *ToolResult
+}
 
 func (t *blockingTool) Call(ctx context.Context, _, _, _ string, _ map[string]any) ToolResult {
 	close(t.entered)
 	<-ctx.Done()
+	if t.stopped != nil {
+		return *t.stopped
+	}
 	return ToolResult{Output: ctx.Err().Error(), IsError: true}
 }
 func (*blockingTool) Close() error { return nil }
@@ -534,6 +540,15 @@ func TestStopRunCancelsInflightLLMAndPairsStep(t *testing.T) {
 }
 
 func TestStopRunPairsInflightToolAsStopped(t *testing.T) {
+	testStoppedToolHistory(t, false)
+}
+
+func TestStopRunPreservesConfirmedCodeModeAudit(t *testing.T) {
+	testStoppedToolHistory(t, true)
+}
+
+func testStoppedToolHistory(t *testing.T, codeMode bool) {
+	t.Helper()
 	ctx := context.Background()
 	redisServer, err := miniredis.Run()
 	if err != nil {
@@ -562,6 +577,20 @@ func TestStopRunPairsInflightToolAsStopped(t *testing.T) {
 		t.Fatalf("claims=%v err=%v", claims, err)
 	}
 	tool := &blockingTool{entered: make(chan struct{})}
+	want := "已停止"
+	if codeMode {
+		want = `{"status":"interrupted","outputs":[{"saved":true}],"calls":[{"id":"1","tool":"platform:files/writeFile","status":"completed","audit":".blade/code-mode/stop/1.json"},{"id":"2","tool":"skill:example/wait","status":"interrupted","audit":".blade/code-mode/stop/2.json"}]}`
+		var body any
+		if err := json.Unmarshal([]byte(want), &body); err != nil {
+			t.Fatal(err)
+		}
+		canonical, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want = string(canonical)
+		tool.stopped = &ToolResult{Output: want, IsError: true, Canceled: true}
+	}
 	engine := Engine{Redis: queue, Server: fakeServer{spec: serverapi.RunSpec{SessionID: "s1", UserID: "alice",
 		Provider: serverapi.Provider{Model: "test"}, Message: json.RawMessage(`"hello"`), MaxTurns: 2,
 		ToolNames: map[string]string{"Bash": "builtin:Bash"}, Raw: json.RawMessage(`{"session_id":"s1","user_id":"alice"}`)}},
@@ -602,7 +631,7 @@ func TestStopRunPairsInflightToolAsStopped(t *testing.T) {
 			}
 		}
 	}
-	if toolContent != "已停止" || counts["step_start"] != 1 || counts["step_end"] != 1 || counts["run_end"] != 1 {
+	if toolContent != want || counts["step_start"] != 1 || counts["step_end"] != 1 || counts["run_end"] != 1 {
 		t.Fatalf("stopped tool result=%q records=%v", toolContent, counts)
 	}
 }

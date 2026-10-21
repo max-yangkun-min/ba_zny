@@ -39,6 +39,10 @@ describe("formatToolFileName", () => {
 })
 
 describe("getToolDisplayLabel", () => {
+  it.each(["code_mode_run", "code:run", "code__run"])("%s 在缺少服务端标签时显示程序执行", name => {
+    expect(getToolDisplayLabel({id:"code",name,arguments:'{"code":"text(1)"}'})).toBe("执行程序")
+    expect(getToolDisplayLabel({id:"code",name,display_name:name,arguments:'{"code":"text(1)"}'})).toBe("执行程序")
+  })
   const readCall = (args: Record<string, unknown>) => ({
     id: "call_1",
     name: "Read",

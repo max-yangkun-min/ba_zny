@@ -65,7 +65,7 @@ func (d *Dispatcher) SearchCatalog(ctx context.Context, identity Identity) ([]la
 				}
 			}
 			for _, tool := range tools {
-				sources[index].Tools = append(sources[index].Tools, lazytools.Tool{Tool: lazytools.ID(entry.ID, tool.Name), Description: tool.Description, InputSchema: tool.InputSchema})
+				sources[index].Tools = append(sources[index].Tools, lazytools.Tool{Tool: lazytools.ID(entry.ID, tool.Name), Description: tool.Description, InputSchema: tool.InputSchema, OutputSchema: tool.OutputSchema})
 			}
 			return nil
 		})

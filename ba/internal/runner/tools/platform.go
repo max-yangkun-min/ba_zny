@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/platformtools"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
@@ -25,6 +26,34 @@ func jsonResult(value any) loop.ToolResult {
 func (d *Dispatcher) platformRun(ctx context.Context, domain, tool string, args map[string]any) loop.ToolResult {
 	if err := platformtools.Validate(domain, tool, args); err != nil {
 		return toolError("平台工具参数无效: " + err.Error())
+	}
+	if domain == "code" {
+		return d.attachSkill(ctx, textArg(args, "skill_path"))
+	}
+	if domain == "files" {
+		if err := d.execution.EnsureRunning(ctx); err != nil {
+			return toolError(err.Error())
+		}
+		name := d.resolvePath(textArg(args, "path"))
+		const limit = 1 << 20
+		if tool == "readFile" {
+			data, err := d.execution.ReadFile(ctx, name, limit+1)
+			if err != nil {
+				return toolError(err.Error())
+			}
+			if len(data) > limit || !utf8.Valid(data) {
+				return toolError("File must be UTF-8 text of at most 1 MiB; use a Skill MCP for large datasets")
+			}
+			return jsonResult(map[string]any{"path": name, "content": string(data)})
+		}
+		data := []byte(textArg(args, "content"))
+		if len(data) > limit || !utf8.Valid(data) {
+			return toolError("Content must be UTF-8 text of at most 1 MiB")
+		}
+		if err := d.writeBytes(ctx, name, data); err != nil {
+			return toolError(err.Error())
+		}
+		return jsonResult(map[string]any{"path": name, "bytes_written": len(data)})
 	}
 	if domain == "ui" {
 		return d.platformUI(ctx, args)

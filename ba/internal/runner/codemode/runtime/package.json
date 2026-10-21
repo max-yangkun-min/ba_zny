@@ -1,0 +1,11 @@
+{
+  "name": "blade-code-mode-runtime",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "typescript": "5.9.3"
+  },
+  "scripts": {
+    "test": "node --test runtime.test.mjs"
+  }
+}

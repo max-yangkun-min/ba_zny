@@ -3,15 +3,17 @@ package platformtools
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 
 	"github.com/google/jsonschema-go/jsonschema"
 )
 
 type Tool struct {
-	Name        string         `json:"name"`
-	Description string         `json:"description"`
-	InputSchema map[string]any `json:"inputSchema"`
-	validator   *jsonschema.Resolved
+	Name         string         `json:"name"`
+	Description  string         `json:"description"`
+	InputSchema  map[string]any `json:"inputSchema"`
+	OutputSchema any            `json:"outputSchema,omitempty"`
+	validator    *jsonschema.Resolved
 }
 type Domain struct {
 	Name        string `json:"name"`
@@ -65,6 +67,13 @@ var historical = map[string]any{"session_id": str("Historical session ID")}
 var dates = map[string]any{"from": str("First activity date (updated_at), YYYY-MM-DD"), "to": str("Last activity date (updated_at), YYYY-MM-DD")}
 var bgID = map[string]any{"task_id": str("Background command ID returned by BgBash")}
 var Catalog = []Domain{
+	{"files", "Read and write UTF-8 text in the current user's sandbox", []Tool{
+		fileTool("readFile", "Read a complete UTF-8 text file, at most 1 MiB; use a Skill MCP for larger datasets", map[string]any{"path": str("Sandbox file path")}, map[string]any{"path": str("Resolved sandbox path"), "content": map[string]any{"type": "string"}}, "path"),
+		fileTool("writeFile", "Write UTF-8 text, at most 1 MiB, using current session file permissions", map[string]any{"path": str("Sandbox file path"), "content": map[string]any{"type": "string"}}, map[string]any{"path": str("Resolved sandbox path"), "bytes_written": num("UTF-8 bytes written", 0)}, "path", "content"),
+	}},
+	{"code", "Code Mode: bind Skill Python stdio MCP packages for typed program calls", []Tool{
+		tool("attach_skill", "Bind a Skill package from its absolute sandbox directory. Read its mcp.json, prepare dependencies using its declared launch command and discover real input/output schemas. Returned tools are searchable and callable through code_mode_run or lazy_tool_run. Only stdio packages are supported here.", map[string]any{"skill_path": str("Absolute sandbox directory containing SKILL.md and mcp.json")}, "skill_path"),
+	}},
 	{"memory", "Search, read and save user preferences and experience", []Tool{
 		tool("search", "Search enabled memories; disabled/unsubscribed shared memories are excluded by default", props(page, memoryFilters, map[string]any{"query": str("Keywords"), "include_disabled": boolean("Include disabled/unsubscribed memories")}), "query"),
 		tool("list", "List memories for audit; disabled status must be respected", props(page, memoryFilters)),
@@ -108,6 +117,17 @@ var Catalog = []Domain{
 		tool("stop", "Stop a background command", bgID, "task_id"),
 	}},
 	{"ui", "Show a page or workspace HTML in the conversation or preview pane", []Tool{tool("show", "Display exactly one URL or workspace HTML file; URL defaults to preview, HTML defaults to inline", map[string]any{"url": str("HTTP(S) URL"), "html_path": str("Workspace HTML file"), "target": choice("inline", "preview"), "title": str("Display title"), "height": num("Inline height; default 240", 1)})}},
+}
+
+func fileTool(name, description string, input, output map[string]any, required ...string) Tool {
+	t := tool(name, description, input, required...)
+	keys := []string{}
+	for key := range output {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	t.OutputSchema = map[string]any{"type": "object", "properties": output, "required": keys, "additionalProperties": false}
+	return t
 }
 
 func Inspect(domain string) (Domain, error) {

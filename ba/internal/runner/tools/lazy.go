@@ -38,14 +38,23 @@ func (d *Dispatcher) lazyCall(ctx context.Context, name string, input map[string
 
 		d.lazyMu.Lock()
 		defer d.lazyMu.Unlock()
-		if d.lazySources == nil {
+		if !d.lazyReady {
 			sources, err := d.api.LazyTools(ctx, lookup, d.spec.ToolNames)
 			if err != nil {
 				return toolError(err.Error())
 			}
-			d.lazySources = sources
+			d.lazySources = append(d.lazySources, sources...)
+			d.lazyReady = true
 		}
 		matches := lazytools.Search(d.lazySources, query, limit)
+		if d.discovered == nil {
+			d.discovered = map[string]lazytools.Tool{}
+		}
+		for i, tool := range matches {
+			matches[i] = lazytools.Binding(tool)
+			d.discovered[tool.Tool] = matches[i]
+		}
+
 		unavailable := []map[string]string{}
 		for _, source := range d.lazySources {
 			if source.Status != "可用" {
@@ -63,24 +72,31 @@ func (d *Dispatcher) lazyCall(ctx context.Context, name string, input map[string
 			return toolError("请仅传入 tool，以及调用时的 arguments 和可选 files")
 		}
 	}
-	id := textArg(input, "tool")
+	return d.runLazy(ctx, textArg(input, "tool"), input["arguments"], input["files"], false)
+}
+
+// runLazy is the single source resolution and dispatch path for both modes.
+func (d *Dispatcher) runLazy(ctx context.Context, id string, arguments any, files any, program bool) loop.ToolResult {
 	source, tool, err := lazytools.Parse(id)
 	if err != nil {
 		return toolError(err.Error())
 	}
-	if name := lazytools.EagerNames(d.spec.ToolNames)[id]; name != "" {
+	if name := lazytools.EagerNames(d.spec.ToolNames)[id]; name != "" && !program {
 		return toolError("该工具已直接提供，请使用 " + name + " 调用")
 	}
-	if _, ok := input["arguments"].(map[string]any); !ok {
+	if _, ok := arguments.(map[string]any); !ok {
 		return toolError("arguments 必须是对象")
 	}
 	if strings.HasPrefix(source, "platform:") {
 
-		if _, exists := input["files"]; exists {
+		if files != nil {
 			return toolError("平台工具不使用 files，请按工具参数传递文件")
 		}
 		domain := strings.TrimPrefix(source, "platform:")
-		return d.platformRun(ctx, domain, tool, input["arguments"].(map[string]any))
+		return d.platformRun(ctx, domain, tool, arguments.(map[string]any))
+	}
+	if strings.HasPrefix(source, "skill:") {
+		return d.callSkill(ctx, source, tool, arguments.(map[string]any), program)
 	}
 	if !strings.HasPrefix(source, "plugin:") && !strings.HasPrefix(source, "session:") {
 		return toolError("未知工具来源")
@@ -88,9 +104,16 @@ func (d *Dispatcher) lazyCall(ctx context.Context, name string, input map[string
 	if d.api == nil {
 		return toolError("插件服务暂不可用")
 	}
-	args := map[string]any{"source": source, "tool": tool, "arguments": input["arguments"]}
-	if files, exists := input["files"]; exists {
+	args := map[string]any{"source": source, "tool": tool, "arguments": arguments}
+	if files != nil {
 		args["files"] = files
+	}
+	if program {
+		result, err := d.api.RunProgramTool(ctx, d.lookup, source, tool, arguments.(map[string]any))
+		if err != nil {
+			return toolError(err.Error())
+		}
+		return loop.ToolResult{Output: result.Output, ProgramValue: result.ProgramValue, IsError: result.IsError, Evidence: result.Evidence, Metadata: result.Metadata}
 	}
 	return d.pluginRun(ctx, args)
 }

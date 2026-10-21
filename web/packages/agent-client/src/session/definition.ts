@@ -1,3 +1,5 @@
+import type { McpSourceConfig } from "../resources/sessions"
+
 export type TextFile = {
   path: string
   content: string
@@ -22,6 +24,8 @@ export interface SkillDefinition {
 }
 
 export interface SessionConfig {
+  /** Application tools bound at session creation, before any execution. */
+  mcpSources?: McpSourceConfig[]
   /** Server 模型目录中的 model ID。 */
   model?: string
   enableThinking?: boolean

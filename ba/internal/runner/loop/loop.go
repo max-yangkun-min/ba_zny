@@ -40,6 +40,7 @@ type Model interface {
 }
 
 type ToolResult struct {
+	ProgramValue       json.RawMessage
 	Evidence           []sessionmcp.Evidence
 	PluginPresentation *sessionmcp.Presentation
 	Output             string
@@ -49,8 +50,11 @@ type ToolResult struct {
 	Truncated          bool
 	AppendRecords      []sessions.Entry
 	Interrupted        bool
-	Pause              map[string]any
-	Terminal           map[string]any
+	// Canceled confirms that execution stopped and Output retains its audit.
+	// Interrupted instead means that execution state could not be confirmed.
+	Canceled bool
+	Pause    map[string]any
+	Terminal map[string]any
 }
 
 type Tool interface {
@@ -137,7 +141,7 @@ func callWithHooks(ctx context.Context, hookRunner *hooks.Runner, sessionID, nam
 		return ToolResult{Output: before.Reason, IsError: true}, args
 	}
 	result = run(args)
-	if ctx.Err() != nil && !result.Interrupted {
+	if ctx.Err() != nil && !result.Interrupted && !result.Canceled {
 		return ToolResult{Output: "已停止", IsError: true}, args
 	}
 	if ctx.Err() == nil {

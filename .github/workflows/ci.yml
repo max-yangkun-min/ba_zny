@@ -390,6 +390,16 @@ jobs:
           go-version-file: ba/go.mod
           cache-dependency-path: ba/go.mod
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Prepare and verify Code Mode runtime
+        working-directory: ba/internal/runner/codemode/runtime
+        run: |
+          npm ci --ignore-scripts --bin-links=false --no-audit --no-fund
+          npm test
+
       - name: Test and lint
         working-directory: ba
         run: make test lint

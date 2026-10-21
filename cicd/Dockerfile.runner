@@ -1,4 +1,11 @@
 ARG GOLANG_IMAGE=golang:1.26-alpine
+ARG NODE_IMAGE=node:24-slim
+
+FROM ${NODE_IMAGE} AS code-mode-runtime
+WORKDIR /opt/blade/code-mode
+COPY ba/internal/runner/codemode/runtime/package*.json ./
+RUN npm ci --ignore-scripts --bin-links=false --no-audit --no-fund
+COPY ba/internal/runner/codemode/runtime/runtime.mjs ./
 
 FROM ${GOLANG_IMAGE} AS build
 RUN apk add --no-cache git openssh-client
@@ -16,6 +23,7 @@ RUN GOFLAGS= CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/runner ./
 FROM alpine:3.21
 RUN apk add --no-cache ca-certificates tzdata
 COPY --from=build /out/runner /usr/local/bin/runner
+COPY --from=code-mode-runtime /opt/blade/code-mode /opt/blade/code-mode
 WORKDIR /app
 EXPOSE 18122
 ENTRYPOINT ["/usr/local/bin/runner"]

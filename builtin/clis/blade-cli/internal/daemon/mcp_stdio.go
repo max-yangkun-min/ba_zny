@@ -129,6 +129,9 @@ func (o *mcpStdioOwner) handle(method string, raw json.RawMessage, emit func([]b
 		process := o.processes[params.ID]
 		o.mu.Unlock()
 		if process == nil {
+			if method == daemonrpc.MethodMCPClose {
+				return response{OK: true, Result: map[string]bool{"closed": true}}
+			}
 			return errorResponse(errors.New("插件连接已关闭"))
 		}
 		if method == daemonrpc.MethodMCPClose {

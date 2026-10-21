@@ -55,6 +55,26 @@ it("disconnect aborts active work and reconnect never replays it", async () => {
   expect(handler).toHaveBeenCalledTimes(1); expect(next.sent).toHaveLength(1)
   s.provider.dispose(); await vi.advanceTimersByTimeAsync(30_000); expect(Socket.instances).toHaveLength(2)
 })
+
+it("publishes the declared structured output contract for Code Mode discovery", async () => {
+  vi.stubGlobal("WebSocket", Socket)
+  const outputSchema = { type: "object", properties: { count: { type: "integer" } }, required: ["count"] }
+  const client = new BladeClient({ baseUrl: "http://ba.internal:8020", token: "owner-token", tokenStorage: "memory" })
+  const provider = client.connectToolProvider({ providerId: "market", capability: "source-secret-123456", tools: [{
+    name: "daily", inputSchema: { type: "object" }, outputSchema,
+    handler: async () => ({ content: [], structuredContent: { count: 1 } }),
+  }] })
+  try {
+    const socket = Socket.instances[0]!
+    socket.open(); socket.receive({ id: "register", result: { registered: true } })
+    await provider.ready()
+    socket.receive({ id: "list", method: "tools/list", params: {} })
+    expect(socket.sent.at(-1)?.result?.tools?.[0]?.outputSchema).toEqual(outputSchema)
+    socket.receive({ id: "call", method: "tools/call", params: { name: "daily", arguments: {}, sessionId: "research" } })
+    await vi.waitFor(() => expect(socket.sent.at(-1)?.id).toBe("call"))
+    expect(socket.sent.at(-1)?.result).toEqual({ content: [], structuredContent: { count: 1 } })
+  } finally { provider.dispose() }
+})
 it("cancellation reaches handler and backend identity changes dispose providers", async () => {
   let signal: AbortSignal | undefined
   const handler = vi.fn((_args: Record<string, unknown>, context: { sessionId: string; signal: AbortSignal }) => new Promise<ProviderToolResult>(resolve => { signal = context.signal; signal!.addEventListener("abort", () => resolve({ content: [] })) }))

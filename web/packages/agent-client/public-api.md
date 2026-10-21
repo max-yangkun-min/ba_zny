@@ -758,6 +758,7 @@ description: string | undefined
 handler: (arguments_: Record<string, unknown>, context: { sessionId: string; signal: AbortSignal; }) => Promise<ProviderToolResult>
 inputSchema: Record<string, unknown>
 name: string
+outputSchema: Record<string, unknown> | undefined
 ```
 
 ## `ProviderToolResult` (interface)
@@ -931,6 +932,7 @@ compactionRatio: number | undefined
 disableTools: string[] | undefined
 enableThinking: boolean | undefined
 env: Record<string, string> | undefined
+mcpSources: McpSourceConfig[] | undefined
 memoryEnabled: boolean | undefined
 model: string | undefined
 ```

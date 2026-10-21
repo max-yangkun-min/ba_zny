@@ -5,6 +5,7 @@ const TOOL_NAME_ALIASES: Record<string, string> = {
   ask_user_question: "AskUserQuestion",
   bash: "Bash",
   bg_bash: "BgBash",
+  code_mode_run: "CodeMode",
   edit: "Edit",
   exit_plan_mode: "ExitPlanMode",
   file_edit: "Edit",
@@ -26,6 +27,7 @@ const TOOL_NAME_ALIASES: Record<string, string> = {
 const TOOL_DISPLAY_LABELS: Record<string, string> = {
   Bash: "执行命令",
   BgBash: "后台执行命令",
+  CodeMode: "执行程序",
   Read: "读取文件",
   Write: "写入文件",
   Edit: "编辑文件",
@@ -48,6 +50,7 @@ const TOOL_DISPLAY_LABELS: Record<string, string> = {
 const TOOL_SUMMARY_TEMPLATES: Record<string, (n: number) => string> = {
   Bash: (n) => `执行 ${n} 条命令`,
   BgBash: (n) => `启动 ${n} 个后台任务`,
+  CodeMode: (n) => `执行 ${n} 次程序`,
   Read: (n) => `读取 ${n} 个文件`,
   Write: (n) => `写入 ${n} 个文件`,
   Edit: (n) => `编辑 ${n} 个文件`,
@@ -159,6 +162,7 @@ function isInternalStatusFile(filePath: string): boolean {
 export function formatToolName(name: string): string {
   const trimmed = name.trim()
   if (!trimmed) return name
+  if (trimmed === "code:run" || trimmed === "code__run") return "CodeMode"
 
   const stripped =
     trimmed.split(":").pop()?.split("/").pop()?.split(".").pop()?.trim() || trimmed
@@ -179,7 +183,8 @@ export function getToolDisplayLabel(toolCall: ToolCallInfo): string {
   const normalized = formatToolName(toolCall.name)
   const args = safeParseJson(toolCall.arguments) as Record<string, unknown> | null
   const displayName = toolCall.display_name?.trim() ?? ""
-  const baseLabel = displayName || TOOL_DISPLAY_LABELS[normalized] || normalized
+  const explicitLabel = displayName === toolCall.name ? "" : displayName
+  const baseLabel = explicitLabel || TOOL_DISPLAY_LABELS[normalized] || displayName || normalized
   const metaDisplayName = getStringArgValue(args, "_meta_display_name")
   if (metaDisplayName) {
     return metaDisplayName

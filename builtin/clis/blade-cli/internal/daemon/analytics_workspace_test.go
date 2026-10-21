@@ -9,6 +9,7 @@ import (
 )
 
 // The production TCP handler and Bash execute for real over the in-memory wire.
+// Skip host login profiles: this test covers workspace handling, not shell setup.
 // Container/provider selection is covered by the independent-Engine regression.
 func TestTCPAnalyticsResultRequiresPreparedWorkspace(t *testing.T) {
 	s, conn, reader := tcpPair(t)
@@ -25,7 +26,7 @@ func TestTCPAnalyticsResultRequiresPreparedWorkspace(t *testing.T) {
 		}
 		sendTCP(t, conn, "command", "sandbox-secret", "execute_command", map[string]any{
 			"execution_id": "analytics", "cwd": cwd,
-			"command": "printf '会话: []\\n' > 分析结果.yaml", "timeout_sec": 3,
+			"argv": []string{"bash", "--noprofile", "--norc", "-c", "printf '会话: []\\n' > 分析结果.yaml"}, "timeout_sec": 3,
 		})
 		for {
 			frame := readTCP(t, conn, reader)
@@ -37,6 +38,12 @@ func TestTCPAnalyticsResultRequiresPreparedWorkspace(t *testing.T) {
 			}
 			if !prepared && frame.Code != "not_found" {
 				t.Fatalf("missing cwd must fail before shell runs: %+v", frame)
+			}
+			if prepared {
+				result, ok := frame.Result.(map[string]any)
+				if !ok || result["exit_code"] != float64(0) {
+					t.Fatalf("command did not succeed: %+v", frame)
+				}
 			}
 			break
 		}

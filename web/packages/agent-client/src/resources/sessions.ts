@@ -630,6 +630,7 @@ export class SessionsResource {
         compaction_ratio: config?.compactionRatio,
         env: config?.env,
         disable_tools: config?.disableTools,
+        mcp_sources: config?.mcpSources,
       })
       session_id = created.session_id
     } catch (error) {

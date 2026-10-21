@@ -6,12 +6,16 @@ import (
 	"strings"
 )
 
-const Introduction = "以下来源提供按需工具。使用 lazy_tool_search 搜索所需能力，获取工具的完整标识、说明和调用参数，再通过 lazy_tool_run 调用。"
+const Introduction = "以下来源提供按需工具。使用 lazy_tool_search 搜索所需能力，获取工具的完整标识、说明和调用参数，再通过 lazy_tool_run 调用，或用 code_mode_run 编写程序，通过搜索返回的 codeName 批量调用并计算；程序只将 text 显式输出送回模型。"
 
 type Tool struct {
-	Tool        string `json:"tool"`
-	Description string `json:"description"`
-	InputSchema any    `json:"inputSchema,omitempty"`
+	Tool         string `json:"tool"`
+	Description  string `json:"description"`
+	InputSchema  any    `json:"inputSchema,omitempty"`
+	OutputSchema any    `json:"outputSchema,omitempty"`
+	DirectName   string `json:"directName,omitempty"`
+	CodeName     string `json:"codeName,omitempty"`
+	Declaration  string `json:"declaration,omitempty"`
 }
 type Source struct {
 	ID          string `json:"id"`

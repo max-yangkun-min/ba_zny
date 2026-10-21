@@ -30,7 +30,7 @@ function fixture(t, modern) {
     }))
     if (modern) {
       mkdirSync(join(pkg, "node_modules"), { recursive: true })
-      symlinkSync(realpathSync(join(toolingRoot, "web/packages/agent-react/node_modules/typescript")), join(pkg, "node_modules/typescript"), "dir")
+      symlinkSync(realpathSync(join(toolingRoot, "web/packages/agent-react/node_modules/typescript")), join(pkg, "node_modules/typescript"), process.platform === "win32" ? "junction" : "dir")
     }
   }
   if (modern) {

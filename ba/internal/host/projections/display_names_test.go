@@ -5,6 +5,9 @@ import "testing"
 func TestDefaultToolDisplayNameMatchesBuiltinAndRuntimeSpellings(t *testing.T) {
 	tests := map[string]string{
 		"Bash":                    "执行命令",
+		"code_mode_run":           "执行程序",
+		"code:run":                "执行程序",
+		"code__run":               "执行程序",
 		"bash:Bash":               "执行命令",
 		"builtin:AskUserQuestion": "向用户提问",
 		"file_ops:Read":           "读取文件",

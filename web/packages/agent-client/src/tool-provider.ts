@@ -5,6 +5,7 @@ export interface ProviderTool {
   name: string
   description?: string
   inputSchema: Record<string, unknown>
+  outputSchema?: Record<string, unknown>
   handler: (arguments_: Record<string, unknown>, context: { sessionId: string; signal: AbortSignal }) => Promise<ProviderToolResult>
 }
 export interface ProviderToolResult {
@@ -132,7 +133,7 @@ export class ToolProvider {
     let response: Wire = { jsonrpc: "2.0", id: message.id }
     try {
       if (message.method === "tools/list") {
-        response.result = { tools: this.options.tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) }
+        response.result = { tools: this.options.tools.map(({ name, description, inputSchema, outputSchema }) => ({ name, description, inputSchema, ...(outputSchema ? { outputSchema } : {}) })) }
       } else if (message.method === "tools/call") {
         const params = message.params
         const tool = this.options.tools.find(t => t.name === params?.name)

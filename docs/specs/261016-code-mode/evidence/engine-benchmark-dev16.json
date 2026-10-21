@@ -1,0 +1,45 @@
+{
+  "goja": {
+    "parse_bridge_compute_ms": [
+      123.877903,
+      97.986208,
+      86.799052,
+      88.831005,
+      83.132417
+    ],
+    "result": {
+      "analyzed": 10000,
+      "selected": 100,
+      "total": 9900
+    },
+    "setup_ms": 41.502819,
+    "startup_ms": 21.863375
+  },
+  "json_bytes": 319010,
+  "node": {
+    "compiler_load_ms": 355.724334,
+    "parse_bridge_compute_ms": [
+      11.577660999999992,
+      5.538126999999989,
+      5.915214000000006,
+      6.218028999999987,
+      5.483269000000007
+    ],
+    "result": {
+      "analyzed": 10000,
+      "selected": 100,
+      "total": 9900
+    },
+    "setup_ms": 0.4685660000000098,
+    "startup_ms": 1.344350999999989,
+    "strict_check_transpile_ms": [
+      555.5062360000002,
+      236.8219079999999,
+      166.082224
+    ],
+    "version": "v24.20.0"
+  },
+  "node_process_wall_ms": 1619.258492,
+  "rows": 10000,
+  "scope": "in-process JSON/Promise bridge comparison; no sandbox, RPC, Python or network; strict compiler cost only on Node"
+}

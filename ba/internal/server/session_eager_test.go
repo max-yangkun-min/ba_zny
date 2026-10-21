@@ -118,7 +118,7 @@ func TestSessionEagerToolsReachModelAndCallMCP(t *testing.T) {
 		if session == "worker" {
 			want = 1
 		}
-		if len(spec.Tools) != want+2 {
+		if len(spec.Tools) != want+3 {
 			t.Fatalf("%s tool list: %s", session, spec.Tools)
 		}
 		child, err := client.GetChildSpec(ctx, lookup, "agent:one", "hello", "")
@@ -140,7 +140,7 @@ func TestSessionEagerToolsReachModelAndCallMCP(t *testing.T) {
 			if strings.Contains(string(bodyJSON), secret) {
 				t.Error("credential leaked into actual model request")
 			}
-			if len(body.Tools) != want+2 {
+			if len(body.Tools) != want+3 {
 				t.Errorf("actual model tool list: %s", body.Tools)
 			}
 			name := ""
@@ -238,7 +238,7 @@ func TestSessionEagerToolsReachModelAndCallMCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	child, err := client.GetChildSpec(ctx, lazyLookup, "agent:one", "hello", "")
-	if err != nil || len(lazy.Spec.Tools) != 2 || len(child.Tools) != 2 {
+	if err != nil || len(lazy.Spec.Tools) != 3 || len(child.Tools) != 3 {
 		t.Fatalf("lazy schema entered function list: %v", err)
 	}
 	for _, atoms := range [][]serverapi.Atom{lazy.Atoms, child.ContextAtoms} {
@@ -288,10 +288,14 @@ func TestSessionEagerToolsReachModelAndCallMCP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	foundDirect := false
 	for _, tool := range direct {
 		if tool.Tool == "session:personal-assistant/tool_39" {
-			t.Fatal("active eager tool reappeared in lazy search")
+			foundDirect = tool.DirectName != ""
 		}
+	}
+	if !foundDirect {
+		t.Fatal("active eager tool missing its direct-call name in program discovery")
 	}
 
 	prioritized := false

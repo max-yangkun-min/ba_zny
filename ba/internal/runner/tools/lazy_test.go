@@ -80,8 +80,8 @@ func TestLazySearchReturnsGlobalMatchesAndPropagatesDiscoveryFailure(t *testing.
 	}
 	d = &Dispatcher{api: api, lookup: d.lookup, spec: serverapi.RunSpec{Mode: "executing", ToolNames: map[string]string{"mcp_finance__lookup": "mcp_finance:lookup"}}}
 	result = d.Call(context.Background(), "root", "lazy:search", "exclude-eager", map[string]any{"query": "customer records"})
-	if result.IsError || json.Unmarshal([]byte(result.Output), &output) != nil || len(output.Tools) != 1 || output.Tools[0].Tool != "plugin:crm/server/lookup" {
-		t.Fatalf("active eager tool remained searchable: %+v", result)
+	if result.IsError || json.Unmarshal([]byte(result.Output), &output) != nil || len(output.Tools) != 2 {
+		t.Fatalf("eager tool missing from program discovery: %+v", result)
 	}
 
 	result = d.Call(context.Background(), "root", "lazy:search", "platform", map[string]any{"query": "platform history", "limit": float64(1)})

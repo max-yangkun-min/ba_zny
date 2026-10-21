@@ -42,6 +42,12 @@ func (c *Client) RunPlugin(ctx context.Context, lookup Lookup, args map[string]a
 	return result, err
 }
 
+func (c *Client) RunProgramTool(ctx context.Context, lookup Lookup, source, tool string, arguments map[string]any) (sessionmcp.Result, error) {
+	var result sessionmcp.Result
+	err := c.plugin(ctx, lookup, "code-run", source, tool, arguments, &result)
+	return result, err
+}
+
 func (c *Client) installSessionTools(ctx context.Context, lookup Lookup, mode string, tools *[]json.RawMessage, names *map[string]string) error {
 	if mode != "executing" {
 		return nil
@@ -71,7 +77,7 @@ func platformSources(schemas bool) []lazytools.Source {
 		source := lazytools.Source{ID: "platform:" + domain.Name, Description: domain.Description, Status: "可用"}
 		if schemas {
 			for _, tool := range domain.Tools {
-				source.Tools = append(source.Tools, lazytools.Tool{Tool: lazytools.ID(source.ID, tool.Name), Description: tool.Description, InputSchema: tool.InputSchema})
+				source.Tools = append(source.Tools, lazytools.Tool{Tool: lazytools.ID(source.ID, tool.Name), Description: tool.Description, InputSchema: tool.InputSchema, OutputSchema: tool.OutputSchema})
 			}
 		}
 		sources = append(sources, source)
@@ -85,14 +91,11 @@ func (c *Client) LazyTools(ctx context.Context, lookup Lookup, active map[string
 	}
 	sources = append(sources, platformSources(true)...)
 	eager := lazytools.EagerNames(active)
-	for index := range sources {
-		selected := []lazytools.Tool{}
-		for _, tool := range sources[index].Tools {
-			if eager[tool.Tool] == "" {
-				selected = append(selected, tool)
-			}
+	for i := range sources {
+		for j := range sources[i].Tools {
+			tool := &sources[i].Tools[j]
+			tool.DirectName = eager[tool.Tool]
 		}
-		sources[index].Tools = selected
 	}
 	return sources, nil
 }
@@ -117,7 +120,7 @@ func lazyDefinitions(mode string) ([]json.RawMessage, map[string]string) {
 		properties        map[string]any
 		required          []string
 	}{
-		{"search", "Search tools from all available sources by capability, returning matching tool identifiers, descriptions and full inputSchema. Use lazy_tool_run to call a match. Query can include a source name; search is global.", map[string]any{"query": map[string]any{"type": "string"}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 32, "default": 8}}, []string{"query"}},
+		{"search", "Search tools from all available sources by capability, returning matching tool identifiers, descriptions, inputSchema/outputSchema and codeName/declaration for TypeScript programs. Use lazy_tool_run to call a match, or code_mode_run to process data with the returned program bindings. Query can include a source name; search is global.", map[string]any{"query": map[string]any{"type": "string"}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 32, "default": 8}}, []string{"query"}},
 		{"run", "Call a tool by the full identifier returned by lazy_tool_search. Current user and session are supplied by the platform. Cite only the supplied evidence labels [n] in your answer; keep their numbers unchanged, including when forwarding a child answer. Arguments contain business parameters only. For plugin tools supporting file transfer, use files.read for session-relative input paths and files.write for an output filename.", map[string]any{"tool": map[string]any{"type": "string"}, "arguments": map[string]any{"type": "object"}, "files": map[string]any{"type": "object", "properties": map[string]any{"read": map[string]any{"type": "array", "maxItems": 8, "items": map[string]any{"type": "string"}}, "write": map[string]any{"type": "string"}}, "additionalProperties": false}}, []string{"tool", "arguments"}},
 	}
 	names := map[string]string{}
@@ -134,6 +137,11 @@ func lazyDefinitions(mode string) ([]json.RawMessage, map[string]string) {
 		tools = append(tools, encoded)
 		names[llmName] = "lazy:" + definition.name
 	}
+	code, _ := json.Marshal(map[string]any{"type": "function", "function": map[string]any{
+		"name": "code_mode_run", "description": "Run TypeScript in the sandbox. For a Skill stdio MCP package, first discover attach_skill and pass its sandbox skill_path to bind it. Discover tools with lazy_tool_search and use their exact codeName/declaration in ba.platform, ba.userSkills or ba.lazytools namespace functions. Code is checked with TypeScript strict before any tool runs. Use await, loops and functions to process full tool data; only text(value) and artifact(path) are returned to the model. Every tool Promise must be awaited. Missing output schemas return any; tools with output schemas retain precise types. Default call: {code: \"const result = await ba.lazytools.<namespace>.<method>({...}); text(result);\"}. On precheck_error, fix the reported line/column/contract; optionally explicitly set force:true to attempt execution without precheck blocking. Force never skips real tool validation or permissions. Runtime is limited to five minutes; explicit output to 64 KiB, JSON tool data to 3 MiB (use sandbox file paths for larger tables). Fresh variables each run. Static, dynamic and nested imports or exports are prohibited, including with force. External libraries run through Skill stdio MCP; use discovered platform file tools for file IO.",
+		"parameters": map[string]any{"type": "object", "properties": map[string]any{"code": map[string]any{"type": "string"}, "force": map[string]any{"type": "boolean"}}, "required": []string{"code"}, "additionalProperties": false}}})
+	tools = append(tools, code)
+	names["code_mode_run"] = "code:run"
 	return tools, names
 }
 func installLazyDefinitions(mode string, tools *[]json.RawMessage, names *map[string]string) {

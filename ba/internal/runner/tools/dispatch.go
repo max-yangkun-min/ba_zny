@@ -28,6 +28,11 @@ import (
 type Dispatcher struct {
 	lazyMu       sync.Mutex
 	lazySources  []lazytools.Source
+	lazyReady    bool
+	discovered   map[string]lazytools.Tool
+	skillMu      sync.Mutex
+	skillMCP     map[string]*skillConnection
+	key          []byte
 	planMu       sync.Mutex
 	sharedPlanMu *sync.Mutex
 	cwdState     *loop.CWDState
@@ -46,7 +51,7 @@ func New(ctx context.Context, spec serverapi.RunSpec, _ serverapi.Credential, en
 	if mu == nil {
 		mu = new(sync.Mutex)
 	}
-	d := &Dispatcher{sharedPlanMu: mu, cwdState: loop.CWDStateFromContext(ctx), spec: spec, lookup: serverapi.Lookup{SessionID: spec.SessionID, UserID: spec.UserID, EffectiveMode: spec.Mode}, api: api, env: env, workspace: workspace}
+	d := &Dispatcher{key: key, sharedPlanMu: mu, cwdState: loop.CWDStateFromContext(ctx), spec: spec, lookup: serverapi.Lookup{SessionID: spec.SessionID, UserID: spec.UserID, EffectiveMode: spec.Mode}, api: api, env: env, workspace: workspace}
 	var err error
 	d.execution, err = execution.Open(ctx, spec, api, key)
 	if err != nil {
@@ -91,10 +96,11 @@ func (d *Dispatcher) ApplyCommitted(result loop.ToolResult) {
 }
 
 func (d *Dispatcher) Close() error {
+	err := d.closeSkillMCP()
 	if d.execution != nil {
-		return d.execution.Close()
+		return errors.Join(err, d.execution.Close())
 	}
-	return nil
+	return err
 }
 
 func (d *Dispatcher) ExecuteHook(ctx context.Context, command, payload string, timeout time.Duration) (int, string, error) {
@@ -125,7 +131,7 @@ func (d *Dispatcher) Call(ctx context.Context, loopName, name, callID string, ar
 	started := time.Now()
 	result := d.call(ctx, loopName, name, callID, args)
 	status := "ok"
-	if result.Interrupted {
+	if result.Interrupted || result.Canceled {
 		status = "interrupted"
 	} else if result.IsError {
 		status = "error"
@@ -150,6 +156,9 @@ func (d *Dispatcher) call(ctx context.Context, loopName, name, callID string, ar
 		}
 	}
 
+	if name == "code:run" {
+		return d.codeMode(ctx, args)
+	}
 	if strings.HasPrefix(name, "lazy:") {
 		return d.lazyCall(ctx, name, args)
 	}

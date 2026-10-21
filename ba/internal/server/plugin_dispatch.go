@@ -125,6 +125,12 @@ func (h *pluginDispatchHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 		output, err = h.Dispatcher.List(ctx, identity)
 	case "inspect":
 		output, err = h.Dispatcher.Inspect(ctx, identity, input.Source, purpose)
+	case "code-run":
+		if h.Identity != nil {
+			writeJSONError(w, 404, "插件操作不存在")
+			return
+		}
+		output, err = h.Dispatcher.RunProgram(ctx, identity, input.Source, input.Tool, input.Arguments)
 	case "run":
 		output, err = h.Dispatcher.Run(ctx, identity, input.Source, input.Tool, input.Arguments, purpose, h.Store.Workspace)
 	case "app-inspect":

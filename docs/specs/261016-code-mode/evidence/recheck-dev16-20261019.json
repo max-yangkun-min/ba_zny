@@ -1,0 +1,97 @@
+{
+  "checkedAt": "2026-10-19T07:16:37.849739+00:00",
+  "issue": "https://github.com/blade-hq/blade-agent/issues/3660",
+  "issueUpdatedAt": "2026-10-16T06:59:12Z",
+  "implementation": "61a7d87a26e30ab4b750038ef1f038b6c2875b73",
+  "baVersion": "2610.0.0-dev.61a7d87",
+  "containers": [
+    "box-ba blade-agent:code-mode-61a7d87-dev16",
+    "box-ba-runner blade-agent:code-mode-61a7d87-dev16"
+  ],
+  "normalizedSourceMatches": {
+    "ba/internal/runner/codemode/run.go": true,
+    "ba/internal/runner/codemode/runtime/runtime.mjs": true,
+    "ba/internal/runner/tools/code_mode.go": true,
+    "ba/internal/runner/tools/code_skill.go": true,
+    "ba/internal/runner/tools/lazy.go": true,
+    "ba/internal/host/lazytools/typescript.go": true,
+    "ba/internal/host/sessionmcp/result.go": true,
+    "ba/internal/runner/loop/loop.go": true
+  },
+  "runtimeLineEndingNote": "Git blob LF; source checkout and deployed runtime CRLF. Normalized content matches.",
+  "localNodeRuntimeTestsPassed": 26,
+  "freshLinuxCoreLog": "/opt/blade-code-mode/recheck-3660-20261019-core.log",
+  "freshLinuxCoreResult": [
+    "ok  \tgithub.com/blade-hq/blade-agent/ba/internal/runner/codemode\t12.840s",
+    "ok  \tgithub.com/blade-hq/blade-agent/ba/internal/host/lazytools\t0.021s",
+    "ok  \tgithub.com/blade-hq/blade-agent/ba/internal/host/sessionmcp\t2.010s",
+    "ok  \tgithub.com/blade-hq/blade-agent/ba/internal/runner/serverapi\t3.605s"
+  ],
+  "sandboxLog": "/opt/blade-code-mode/recheck-3660-20261019.log",
+  "sandboxTestPassed": true,
+  "cancellationAuditTestPassed": true,
+  "controlledInputBytes": 319010,
+  "modelFacingResultBytes": 1298,
+  "programElapsed": "6.648959458s",
+  "outputs": [
+    {
+      "analyzed": 10000,
+      "fileSelected": 100,
+      "processReused": true,
+      "saved": 100,
+      "selected": 100
+    }
+  ],
+  "toolCalls": [
+    {
+      "id": "1",
+      "tool": "skill:skill-a46f4fa5d49ea7bd/process_probe",
+      "status": "completed",
+      "duration_ms": 4897
+    },
+    {
+      "id": "2",
+      "tool": "session:market/daily",
+      "status": "completed",
+      "duration_ms": 42
+    },
+    {
+      "id": "3",
+      "tool": "skill:skill-a46f4fa5d49ea7bd/screen",
+      "status": "completed",
+      "duration_ms": 235
+    },
+    {
+      "id": "4",
+      "tool": "skill:skill-a46f4fa5d49ea7bd/screen_file",
+      "status": "completed",
+      "duration_ms": 237
+    },
+    {
+      "id": "5",
+      "tool": "platform:files/writeFile",
+      "status": "completed",
+      "duration_ms": 0
+    },
+    {
+      "id": "6",
+      "tool": "platform:files/readFile",
+      "status": "completed",
+      "duration_ms": 0
+    },
+    {
+      "id": "7",
+      "tool": "skill:skill-a46f4fa5d49ea7bd/process_probe",
+      "status": "completed",
+      "duration_ms": 3
+    }
+  ],
+  "initialFilteredRunNote": "Host Node absent in initial PATH, so local runtime-backed tests skipped there; reran four full core packages with explicit Node PATH, all passed. serverapi had no matches in initial filter.",
+  "remainingEvidenceGaps": [
+    "Real agent autonomously fixes reported code and retries without user intervention",
+    "One real model session joins execution, cancellation, stream and refreshed history",
+    "Separate JSON serialization and file IO timing"
+  ],
+  "formalPRSubmitted": false,
+  "productionCodeChangedDuringAudit": false
+}

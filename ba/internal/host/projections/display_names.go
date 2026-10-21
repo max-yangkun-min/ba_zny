@@ -28,6 +28,8 @@ var defaultToolDisplayNames = map[string]string{
 	"lazy_tool_list":          "查看可用工具",
 	"lazy_tool_inspect":       "查看工具参数",
 	"lazy_tool_run":           "使用工具",
+	"code_mode_run":           "执行程序",
+	"code:run":                "执行程序",
 	"platform:inspect":        "查看平台能力",
 	"lazy:search":             "查找可用工具",
 	"lazy:list":               "查看可用工具",
@@ -55,6 +57,7 @@ var defaultToolDisplayNames = map[string]string{
 }
 
 var knownToolDisplayProviders = map[string]struct{}{
+	"code":      {},
 	"bash":      {},
 	"builtin":   {},
 	"file_ops":  {},

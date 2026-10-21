@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	_ "image/gif"
@@ -24,12 +25,13 @@ type Presentation struct {
 	UI          map[string]any `json:"ui,omitempty"`
 }
 type Result struct {
-	Evidence     []Evidence     `json:"evidence,omitempty"`
-	Presentation *Presentation  `json:"presentation,omitempty"`
-	Output       string         `json:"output"`
-	IsError      bool           `json:"is_error"`
-	ExtraContent []any          `json:"extra_content,omitempty"`
-	Metadata     map[string]any `json:"metadata,omitempty"`
+	ProgramValue json.RawMessage `json:"program_value,omitempty"`
+	Evidence     []Evidence      `json:"evidence,omitempty"`
+	Presentation *Presentation   `json:"presentation,omitempty"`
+	Output       string          `json:"output"`
+	IsError      bool            `json:"is_error"`
+	ExtraContent []any           `json:"extra_content,omitempty"`
+	Metadata     map[string]any  `json:"metadata,omitempty"`
 }
 
 func resultError(text string) Result { return Result{Output: text, IsError: true} }
@@ -145,4 +147,41 @@ func NormalizeResult(result *mcp.CallToolResult) Result {
 		}
 	}
 	return out
+}
+
+// NormalizeProgramResult keeps full tool data out of the model-facing summary.
+func NormalizeProgramResult(remote *mcp.CallToolResult) (Result, error) {
+	if remote == nil {
+		return Result{}, errors.New("MCP 工具未返回结果")
+	}
+	if remote.IsError {
+		return NormalizeResult(remote), nil
+	}
+	// Normalize only the model-facing summary and trusted metadata. Applying
+	// the ordinary text budget to structured-only replies would lose evidence.
+	result := NormalizeResult(&mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "结构化结果已交给程序"}}, Meta: remote.Meta})
+	value := remote.StructuredContent
+	if value == nil {
+		texts := []string{}
+		for _, content := range remote.Content {
+			if t, ok := content.(*mcp.TextContent); ok {
+				texts = append(texts, t.Text)
+			}
+		}
+		text := strings.Join(texts, "\n")
+		if json.Unmarshal([]byte(text), &value) != nil {
+			value = map[string]any{"content": remote.Content}
+		}
+	}
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return Result{}, err
+	}
+	if len(encoded) > 3<<20 {
+		return Result{}, errors.New("程序结果超过 3 MiB，请让工具返回沙盒文件引用")
+	}
+	result.ProgramValue = encoded
+	result.Output = "结构化结果已交给程序"
+	result.IsError = false
+	return result, nil
 }

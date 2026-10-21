@@ -15,6 +15,16 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// RunProgram uses the same admission and runtime validation as ordinary calls,
+// but preserves structured data rather than applying the model text budget.
+func (d *Dispatcher) RunProgram(ctx context.Context, identity Identity, source, name string, args map[string]any) (Result, error) {
+	remote, err := d.AdmitAndDispatch(ctx, identity, source, name, args, AgentPurpose)
+	if err != nil {
+		return Result{}, err
+	}
+	return NormalizeProgramResult(remote)
+}
+
 // Run retains only gateway-derived identity and an archived, same-source App.
 // Result metadata is never interpreted as credentials or a dispatch target.
 func (d *Dispatcher) Run(ctx context.Context, identity Identity, source, name string, args map[string]any, purpose Purpose, workspace string) (Result, error) {

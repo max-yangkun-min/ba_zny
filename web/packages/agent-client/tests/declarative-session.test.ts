@@ -133,6 +133,7 @@ describe("声明式会话", () => {
           session_solution_asset_id: "asset-1",
           biz_role_id: "resume-writer",
           model: "qwen3.5-122b-int4",
+          mcp_sources: [{ id: "research", url: "blade-rpc://research", bearer_token: "test-scoped-capability", exposure: "lazy" }],
         })
         return Response.json({ session_id: "session-1" })
       }
@@ -166,7 +167,7 @@ describe("声明式会话", () => {
           files: [{ path: "SKILL.md", content: "# 简历" }],
         },
       ],
-      config: { model: "qwen3.5-122b-int4" },
+      config: { model: "qwen3.5-122b-int4", mcpSources: [{ id: "research", url: "blade-rpc://research", bearer_token: "test-scoped-capability", exposure: "lazy" }] },
     })
 
     expect(result).toBe(connected)

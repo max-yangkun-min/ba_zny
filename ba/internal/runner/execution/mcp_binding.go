@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/runner/bsspb"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -22,6 +23,19 @@ import (
 // sandbox. BSS owns container discovery and Docker port binding; BA supplies
 // its container-scoped daemon credential through BSS's authenticated exec API.
 func RunningSandboxMCPBinding(ctx context.Context, user string, key []byte) (address, token string, err error) {
+	return sandboxStdioBinding(ctx, serverapi.RunSpec{UserID: user}, key)
+}
+
+// CodeModeBinding resolves the same persistent or temporary sandbox as the runner.
+func CodeModeBinding(ctx context.Context, spec serverapi.RunSpec, key []byte) (string, string, error) {
+	if spec.SandboxServiceSpec == nil && spec.SandboxAddress != "" && spec.ContainerID != "" {
+		token, err := serviceauth.DaemonToken(key, spec.ContainerID)
+		return spec.SandboxAddress, token, err
+	}
+	return sandboxStdioBinding(ctx, spec, key)
+}
+
+func sandboxStdioBinding(ctx context.Context, spec serverapi.RunSpec, key []byte) (address, token string, err error) {
 	target := strings.TrimSpace(os.Getenv("BLADE_SERVICE_SANDBOX_URL"))
 	serviceToken := strings.TrimSpace(os.Getenv("BLADE_SANDBOX_SERVICE_TOKEN"))
 	if target == "" || serviceToken == "" {
@@ -34,7 +48,19 @@ func RunningSandboxMCPBinding(ctx context.Context, user string, key []byte) (add
 	defer conn.Close()
 	callCtx, cancel := context.WithTimeout(metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+serviceToken), 15*time.Second)
 	defer cancel()
-	resp, err := bsspb.NewLifecycleServiceClient(conn).EnsureRunning(callCtx, &bsspb.EnsureRunningRequest{UserId: user})
+	lifecycle := bsspb.NewLifecycleServiceClient(conn)
+	var resp *bsspb.EnsureRunningResponse
+	if ss := spec.SandboxServiceSpec; ss != nil && ss.TemporaryTaskID != "" {
+		resp, err = lifecycle.EnsureTemporary(callCtx, &bsspb.EnsureTemporaryRequest{UserId: ss.UserID, TaskId: ss.TemporaryTaskID, ImageTag: ss.ImageTag})
+	} else {
+		request := &bsspb.EnsureRunningRequest{UserId: spec.UserID}
+		if ss := spec.SandboxServiceSpec; ss != nil {
+			request.UserId = ss.UserID
+			request.ImageTag = ss.ImageTag
+			request.SandboxType = ss.SandboxType
+		}
+		resp, err = lifecycle.EnsureRunning(callCtx, request)
+	}
 	if err != nil {
 		return "", "", err
 	}
