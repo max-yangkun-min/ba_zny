@@ -55,10 +55,10 @@ func TestEvidenceParallelCallsRestoreAndModelView(t *testing.T) {
 	if len(saved) != 1 || saved[0].N != 41 {
 		t.Fatalf("restored labels=%#v", saved)
 	}
-	for _, errorResult := range []ToolResult{{IsError: true, Evidence: result.Evidence}, {Interrupted: true, Evidence: result.Evidence}} {
+	for _, errorResult := range []ToolResult{{IsError: true, Evidence: result.Evidence}, {Interrupted: true, Evidence: result.Evidence}, {Canceled: true, Evidence: result.Evidence}} {
 		m := map[string]any{"content": "error"}
 		attachEvidence(restored, m, errorResult, "root", "tip")
-		if m["content"] != "error" {
+		if m["content"] != "error" || m["_evidence"] != nil || m["_runtime_content"] != nil {
 			t.Fatal("failed call has evidence")
 		}
 	}
@@ -66,7 +66,46 @@ func TestEvidenceParallelCallsRestoreAndModelView(t *testing.T) {
 	cancel()
 	m := map[string]any{"content": "stopped"}
 	attachEvidence(cancelled, m, result, "root", "tip")
-	if m["content"] != "stopped" {
+	if m["content"] != "stopped" || m["_evidence"] != nil || m["_runtime_content"] != nil {
 		t.Fatal("cancelled call has evidence")
+	}
+}
+
+func TestCompletedEvidenceSurvivesProgramFailureAndCancellation(t *testing.T) {
+	for _, loopName := range []string{"root", "agent:research"} {
+		for _, status := range []string{"error", "cancelled", "unconfirmed"} {
+			t.Run(loopName+"/"+status, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(withEvidenceCounter(context.Background(), nil))
+				defer cancel()
+				result := ToolResult{Output: "program failed", IsError: true,
+					Evidence:          []sessionmcp.Evidence{{ID: "failed-call"}},
+					CompletedEvidence: []sessionmcp.Evidence{{ID: "completed-call", Title: "Policy", Text: "saved paragraph"}},
+				}
+				if status == "cancelled" {
+					result.Canceled = true
+					cancel()
+				}
+				if status == "unconfirmed" {
+					result.Interrupted = true
+				}
+				message := map[string]any{"role": "tool", "tool_call_id": "program", "content": result.Output, "_error": true}
+				attachEvidence(ctx, message, result, loopName, "tip")
+				saved, ok := message["_evidence"].([]savedEvidence)
+				if !ok || len(saved) != 1 || saved[0].ID != "completed-call" || saved[0].N != 1 || saved[0].Loop != loopName {
+					t.Fatalf("evidence = %#v", saved)
+				}
+				raw, _ := json.Marshal(message)
+				entries := []sessions.Entry{{Kind: "message", LoopName: loopName, Message: raw}}
+				if got := modelMessage(message)["content"].(string); !strings.Contains(got, "[1] Policy") || strings.Contains(got, "failed-call") {
+					t.Fatalf("model content = %s", got)
+				}
+				restored := withEvidenceCounter(context.Background(), entries)
+				next := map[string]any{"content": "next"}
+				attachEvidence(restored, next, ToolResult{CompletedEvidence: result.CompletedEvidence}, loopName, "new-tip")
+				if got := next["_evidence"].([]savedEvidence)[0].N; got != 2 {
+					t.Fatalf("restored label = %d", got)
+				}
+			})
+		}
 	}
 }

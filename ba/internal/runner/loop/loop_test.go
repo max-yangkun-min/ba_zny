@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessionmcp"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/hooks"
@@ -589,7 +590,7 @@ func testStoppedToolHistory(t *testing.T, codeMode bool) {
 			t.Fatal(err)
 		}
 		want = string(canonical)
-		tool.stopped = &ToolResult{Output: want, IsError: true, Canceled: true}
+		tool.stopped = &ToolResult{Output: want, IsError: true, Canceled: true, CompletedEvidence: []sessionmcp.Evidence{{ID: "saved", Title: "Policy", Text: "saved paragraph"}}}
 	}
 	engine := Engine{Redis: queue, Server: fakeServer{spec: serverapi.RunSpec{SessionID: "s1", UserID: "alice",
 		Provider: serverapi.Provider{Model: "test"}, Message: json.RawMessage(`"hello"`), MaxTurns: 2,
@@ -628,6 +629,15 @@ func testStoppedToolHistory(t *testing.T, codeMode bool) {
 			_ = json.Unmarshal(entry.Message, &message)
 			if message["role"] == "tool" {
 				toolContent, _ = message["content"].(string)
+				if codeMode {
+					var saved []savedEvidence
+					_ = json.Unmarshal(entry.Message, &struct {
+						Evidence *[]savedEvidence `json:"_evidence"`
+					}{&saved})
+					if len(saved) != 1 || saved[0].ID != "saved" || !strings.Contains(message["_runtime_content"].(string), "[1] Policy") || message["_error"] != true {
+						t.Fatalf("stopped program evidence lost: %s", entry.Message)
+					}
+				}
 			}
 		}
 	}

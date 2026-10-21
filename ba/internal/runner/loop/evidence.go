@@ -40,13 +40,20 @@ func withEvidenceCounter(ctx context.Context, entries []sessions.Entry) context.
 
 func attachEvidence(ctx context.Context, message map[string]any, result ToolResult, loop, branch string) {
 	counter, _ := ctx.Value(evidenceCounterKey{}).(*atomic.Int64)
-	if counter == nil || ctx.Err() != nil || result.IsError || result.Interrupted || len(result.Evidence) == 0 {
+	if counter == nil {
+		return
+	}
+	evidence := result.CompletedEvidence
+	if ctx.Err() == nil && !result.IsError && !result.Interrupted && !result.Canceled {
+		evidence = append(append([]sessionmcp.Evidence(nil), evidence...), result.Evidence...)
+	}
+	if len(evidence) == 0 {
 		return
 	}
 	var saved []savedEvidence
 	var labels strings.Builder
 	labels.WriteString("\n\nEvidence snapshots (cite the exact [n] labels):\n")
-	for _, item := range result.Evidence {
+	for _, item := range evidence {
 		evidence := savedEvidence{Evidence: item, N: counter.Add(1), ToolCallID: fmt.Sprint(message["tool_call_id"]), Loop: loop, Branch: branch}
 		saved = append(saved, evidence)
 		fmt.Fprintf(&labels, "[%d] %s\n%s\n", evidence.N, item.Title, clipText(item.Text, 2000))

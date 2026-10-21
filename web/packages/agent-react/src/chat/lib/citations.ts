@@ -24,10 +24,11 @@ function sameEvidence(a: CitationEntry, b: CitationEntry): boolean {
 export function buildCitationsFromToolCalls(
   toolCalls: ToolCallInfo[] | null | undefined,
 ): Record<number, CitationEntry> {
-  const successfulCalls = (toolCalls ?? []).filter((call) => call.status === "done")
+  // The runner has already filtered evidence from completed nested calls.
+  const finishedCalls = (toolCalls ?? []).filter((call) => call.status === "done" || call.status === "error")
   const merged = new Map<number, CitationEntry>()
   const ambiguous = new Set<number>()
-  for (const call of successfulCalls) {
+  for (const call of finishedCalls) {
     const hits = parsePluginEvidence(call)
     if (!hits) continue
     for (const hit of hits) {

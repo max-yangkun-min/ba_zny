@@ -8,7 +8,7 @@ import (
 
 func TestEvidenceMatchesLiveHistoryAndReplay(t *testing.T) {
 	evidence := []any{map[string]any{"n": 1, "tool_call_id": "call", "id": "same", "text": "old paragraph", "digest": "old-package", "loop": "root"}}
-	for _, toolName := range []string{"plugin_run", "lazy_tool_run"} {
+	for _, toolName := range []string{"plugin_run", "lazy_tool_run", "code_mode_run"} {
 		for _, failed := range []bool{false, true} {
 			history := NewBuilder(BuilderOptions{})
 			turns, err := history.buildTurnsFromEntries([]map[string]any{
@@ -26,12 +26,11 @@ func TestEvidenceMatchesLiveHistoryAndReplay(t *testing.T) {
 			if !reflect.DeepEqual(turn.ToolCalls[0].Evidence, turns[0].ToolCalls[0].Evidence) {
 				t.Fatalf("live/replay/history differ: %v %v", turn.ToolCalls, turns[0].ToolCalls)
 			}
-			if failed {
-				if turn.ToolCalls[0].Evidence != nil {
-					t.Fatal("failed result has evidence")
-				}
-			} else if !reflect.DeepEqual(turn.ToolCalls[0].Evidence, evidence) {
-				t.Fatal("snapshot lost")
+			if !reflect.DeepEqual(turn.ToolCalls[0].Evidence, evidence) {
+				t.Fatal("confirmed snapshot lost")
+			}
+			if failed && turn.ToolCalls[0].Status != ToolError {
+				t.Fatal("evidence changed the failed result status")
 			}
 		}
 	}

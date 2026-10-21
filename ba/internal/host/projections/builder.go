@@ -2227,7 +2227,8 @@ func eventHasExplicitZone(event Event) bool {
 func applyToolEvidence(calls []ToolCallProjection, id string, evidence any, status ToolCallStatus) {
 	for i := range calls {
 		if calls[i].ID == id {
-			if status == ToolDone && calls[i].Status == ToolDone {
+			// Evidence is filtered by the runner; completed nested calls survive an enclosing error.
+			if (status == ToolDone || status == ToolError) && (calls[i].Status == ToolDone || calls[i].Status == ToolError) {
 				calls[i].Evidence = evidence
 			}
 			return

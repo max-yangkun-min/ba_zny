@@ -311,7 +311,7 @@ func (e *Engine) continueChild(ctx context.Context, handle *runner.RunHandle, to
 			if name == "builtin:BgBash" && !result.IsError && !result.Interrupted {
 				e.publishBackgroundStarted(ctx, frozen.SessionID, loopName, arguments, result)
 			}
-			if result.Interrupted {
+			if result.Interrupted && len(result.CompletedEvidence) == 0 {
 				return result
 			}
 			if result.Pause != nil {
@@ -333,7 +333,13 @@ func (e *Engine) continueChild(ctx context.Context, handle *runner.RunHandle, to
 				}
 				return ToolResult{Pause: pause}
 			}
-			branchTip, err = commitToolRecords(ctx, handle, tool, e.Server,
+			resultCtx := ctx
+			if ctx.Err() != nil && len(result.CompletedEvidence) > 0 {
+				var cancel context.CancelFunc
+				resultCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+				defer cancel()
+			}
+			branchTip, err = commitToolRecords(resultCtx, handle, tool, e.Server,
 				serverapi.Lookup{SessionID: frozen.SessionID, UserID: frozen.UserID}, loopName, branchTip, &result)
 			if err != nil {
 				return ToolResult{Interrupted: true}
@@ -344,17 +350,20 @@ func (e *Engine) continueChild(ctx context.Context, handle *runner.RunHandle, to
 			}
 			message := map[string]any{"role": "tool", "tool_call_id": call.ID, "name": name, "content": content,
 				"_error": result.IsError, "_parent_fork_tool_call_id": callID}
-			attachEvidence(ctx, message, result, loopName, branchTip)
+			attachEvidence(resultCtx, message, result, loopName, branchTip)
 			applyWorkspaceMetadata(message, result.Metadata)
 			presentation := normalizeToolPresentation(message)
 			presentation = append(presentation, trustedPluginPresentation(message, result.PluginPresentation)...)
-			entry, err := appendLoopMessage(ctx, handle, loopName, branchTip, message)
+			entry, err := appendLoopMessage(resultCtx, handle, loopName, branchTip, message)
 			if err != nil {
 				return ToolResult{Interrupted: true}
 			}
 			branchTip = entry.ID
-			branchTip, err = appendToolPresentation(ctx, handle, loopName, branchTip, presentation)
+			branchTip, err = appendToolPresentation(resultCtx, handle, loopName, branchTip, presentation)
 			if err != nil {
+				return ToolResult{Interrupted: true}
+			}
+			if result.Interrupted {
 				return ToolResult{Interrupted: true}
 			}
 			messages = append(messages, modelMessage(message))

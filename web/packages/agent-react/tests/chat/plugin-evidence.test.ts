@@ -17,11 +17,16 @@ describe("saved plugin evidence", () => {
     expect(live[1]).toMatchObject({ text: "600元", toolCallId: "root", snapshot: true, previewUrl: null })
     expect(live[2]).toMatchObject({ text: "800元", toolCallId: "child" })
   })
-  it("rejects failed, cancelled, pending and mismatched call identities", () => {
-    for (const status of ["error", "cancelled", "pending"] as const) {
+  it("rejects cancelled, pending and mismatched call identities", () => {
+    for (const status of ["cancelled", "pending"] as const) {
       expect(buildCitationsFromToolCalls([call("a", 1, "text", status)])).toEqual({})
     }
     expect(buildCitationsFromToolCalls([{ ...call("a", 1, "text"), id: "different" }])).toEqual({})
+  })
+  it("keeps confirmed nested citations when the program ends with an error", () => {
+    const program = { ...call("program", 1, "saved paragraph", "error"), name: "code_mode_run" }
+    expect(buildCitationsFromToolCalls([program])[1]).toMatchObject({ text: "saved paragraph", toolCallId: "program" })
+    expect(buildCitationsFromToolCalls(JSON.parse(JSON.stringify([program])))).toEqual(buildCitationsFromToolCalls([program]))
   })
   it("preserves the original child call in a replay's recorded parent result", () => {
     const parent = call("fork", 1, "child paragraph")

@@ -304,10 +304,10 @@ func (r *runState) closeTools(ctx context.Context, owned *runner.RunHandle) erro
 		if task.outcome != nil {
 			// A previous commit failed. Preserve its output, but never replay
 			// append records or workspace changes that may already be applied.
-			result = ToolResult{Output: "工具结果未能完整保存。\n" + result.Output, IsError: true}
+			result = ToolResult{Output: "工具结果未能完整保存。\n" + result.Output, IsError: true, CompletedEvidence: result.CompletedEvidence}
 		}
 		if out.panicValue != nil || out.result.Interrupted {
-			result = ToolResult{Output: "工具执行结果未确认", IsError: true}
+			result = ToolResult{Output: "工具执行结果未确认", IsError: true, CompletedEvidence: result.CompletedEvidence}
 		}
 		task.outcome = out
 		writeErr = errors.Join(writeErr, r.recordTool(ctx, owned, task, result, false))

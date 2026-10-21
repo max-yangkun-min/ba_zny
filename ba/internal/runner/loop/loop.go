@@ -40,8 +40,10 @@ type Model interface {
 }
 
 type ToolResult struct {
-	ProgramValue       json.RawMessage
-	Evidence           []sessionmcp.Evidence
+	ProgramValue json.RawMessage
+	Evidence     []sessionmcp.Evidence
+	// CompletedEvidence belongs to successful nested calls, even if the enclosing tool fails or stops.
+	CompletedEvidence  []sessionmcp.Evidence
 	PluginPresentation *sessionmcp.Presentation
 	Output             string
 	IsError            bool
@@ -142,12 +144,12 @@ func callWithHooks(ctx context.Context, hookRunner *hooks.Runner, sessionID, nam
 	}
 	result = run(args)
 	if ctx.Err() != nil && !result.Interrupted && !result.Canceled {
-		return ToolResult{Output: "已停止", IsError: true}, args
+		return ToolResult{Output: "已停止", IsError: true, CompletedEvidence: result.CompletedEvidence}, args
 	}
 	if ctx.Err() == nil {
 		after := hookRunner.Run(ctx, hooks.Event{Name: "PostToolUse", SessionID: sessionID, ToolName: name, ToolInput: args, ToolResult: result.Output})
 		if after.Decision == "deny" {
-			result = ToolResult{Output: after.Reason, IsError: true, Interrupted: result.Interrupted}
+			result = ToolResult{Output: after.Reason, IsError: true, Interrupted: result.Interrupted, CompletedEvidence: result.CompletedEvidence}
 		} else if after.ToolResult != nil {
 			result.Output = *after.ToolResult
 		}

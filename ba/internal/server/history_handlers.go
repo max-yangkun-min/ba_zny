@@ -1,6 +1,5 @@
 package server
 
-
 import (
 	"bytes"
 	"context"
@@ -31,8 +30,8 @@ const (
 )
 
 var (
-	ErrHistorySessionID = errors.New("invalid session id")
-	ErrHistoryCursor    = errors.New("history cursor is no longer valid")
+	ErrHistorySessionID        = errors.New("invalid session id")
+	ErrHistoryCursor           = errors.New("history cursor is no longer valid")
 	ErrHistoryEntryNotFound    = errors.New("history entry not found")
 	ErrHistoryEntryNotInBranch = errors.New("history entry is not on the current branch")
 )
@@ -1394,7 +1393,7 @@ func includeLeadingPluginEvidence(turns []projections.TurnProjection, start int)
 		turn := turns[i]
 		if i < start {
 			for _, call := range turn.ToolCalls {
-				if evidence, ok := call.Evidence.([]any); call.Status == projections.ToolDone && ok && len(evidence) > 0 {
+				if evidence, ok := call.Evidence.([]any); (call.Status == projections.ToolDone || call.Status == projections.ToolError) && ok && len(evidence) > 0 {
 					foundEvidence = true
 				}
 			}

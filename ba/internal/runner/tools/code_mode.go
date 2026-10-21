@@ -104,13 +104,13 @@ func (d *Dispatcher) codeMode(ctx context.Context, args map[string]any) (output 
 	}
 	auditDir := path.Join(runCWD, ".blade/code-mode", hex.EncodeToString(id[:]))
 	var evidenceMu sync.Mutex
-	var evidenceResult loop.ToolResult
 	evidenceByCall := map[string][]sessionmcp.Evidence{}
 	result := codemode.Run(ctx, pipe, codemode.Input{Code: code, Force: force, Tools: tools, Declarations: codemode.Declarations(tools), CWD: runCWD, AuditDir: auditDir}, func(ctx context.Context, call codemode.Call) (any, error) {
 		called := d.runLazy(ctx, call.Tool, call.Arguments, nil, true)
 		evidenceMu.Lock()
-		evidenceResult.Evidence = append(evidenceResult.Evidence, called.Evidence...)
-		evidenceByCall[call.ID] = called.Evidence
+		if !called.IsError && !called.Interrupted && !called.Canceled {
+			evidenceByCall[call.ID] = called.Evidence
+		}
 		evidenceMu.Unlock()
 		if called.IsError || called.Interrupted {
 			if ctx.Err() != nil {
@@ -145,11 +145,22 @@ func (d *Dispatcher) codeMode(ctx context.Context, args map[string]any) (output 
 	output = jsonResult(result)
 	output.IsError = result.Status != "completed"
 	evidenceMu.Lock()
-	output.Evidence = append([]sessionmcp.Evidence(nil), evidenceResult.Evidence...)
+	output.CompletedEvidence = completedCallEvidence(result.Calls, evidenceByCall)
 	evidenceMu.Unlock()
 	output.Interrupted = result.Status == "stop_unconfirmed"
 	output.Canceled = result.Status == "interrupted"
 	// Existing tool-result persistence and projections carry this exact body to
 	// streaming, history and all SDK hosts. Raw tool arrays stay in audit files.
 	return output
+}
+
+// Only calls with a confirmed successful result contribute citations.
+func completedCallEvidence(calls []codemode.Record, byCall map[string][]sessionmcp.Evidence) []sessionmcp.Evidence {
+	var evidence []sessionmcp.Evidence
+	for _, call := range calls {
+		if call.Status == "completed" {
+			evidence = append(evidence, byCall[call.ID]...)
+		}
+	}
+	return evidence
 }

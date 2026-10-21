@@ -1125,36 +1125,40 @@ func TestReadableRouteCapturesOwnerForContextRedaction(t *testing.T) {
 }
 
 func TestTurnsRetainsPluginEvidenceAcrossPageBoundary(t *testing.T) {
-	turns := []projections.TurnProjection{
-		{ID: "older-user", TurnID: "older-user", Role: projections.RoleUser, Blocks: []projections.ContentBlock{{Type: projections.ContentText, Content: "old question"}}},
-		{ID: "user", TurnID: "user", Role: projections.RoleUser, Blocks: []projections.ContentBlock{{Type: projections.ContentText, Content: "research policy"}}},
-		{ID: "search", TurnID: "search", Role: projections.RoleAssistant, ToolCalls: []projections.ToolCallProjection{{ID: "call", Status: projections.ToolDone, Evidence: []any{map[string]any{"n": 1, "text": "600 per night"}}}}},
-		{ID: "background", TurnID: "background", Role: projections.RoleUser, Blocks: []projections.ContentBlock{{Type: projections.ContentText, Content: []any{map[string]any{"type": "text", "text": "<system-notification>done</system-notification>"}}}}},
-	}
-	for i := 0; i < 45; i++ {
-		id := fmt.Sprintf("model-%d", i)
-		turns = append(turns, projections.TurnProjection{ID: id, TurnID: id, Role: projections.RoleAssistant})
-	}
-	handler, err := NewHistoryHandler(staticHistoryLoader{snapshot: HistorySnapshot{}}, &recordingProjector{turns: turns})
-	if err != nil {
-		t.Fatal(err)
-	}
-	latest := httptest.NewRecorder()
-	handler.Turns(latest, requestForHistory("/api/sessions/s1/turns?limit=40"))
-	page := decodeResponse(t, latest).(map[string]any)
-	items := page["turns"].([]any)
-	if len(items) != len(turns)-1 || items[0].(map[string]any)["turn_id"] != "user" || page["next_before"] != "user" {
-		t.Fatalf("evidence exchange was split: %#v", page)
-	}
-	older := httptest.NewRecorder()
-	handler.Turns(older, requestForHistory("/api/sessions/s1/turns?limit=40&before=user"))
-	oldPage := decodeResponse(t, older).(map[string]any)
-	if len(oldPage["turns"].([]any)) != 1 || oldPage["next_before"] != nil {
-		t.Fatalf("cursor duplicated or skipped older speech: %#v", oldPage)
-	}
-	turns = append(turns, projections.TurnProjection{ID: "next-user", TurnID: "next-user", Role: projections.RoleUser, Blocks: []projections.ContentBlock{{Type: projections.ContentText, Content: "new question"}}})
-	if start := includeLeadingPluginEvidence(turns, len(turns)-1); start != len(turns)-1 {
-		t.Fatalf("new exchange start=%d", start)
+	for _, status := range []projections.ToolCallStatus{projections.ToolDone, projections.ToolError} {
+		t.Run(string(status), func(t *testing.T) {
+			turns := []projections.TurnProjection{
+				{ID: "older-user", TurnID: "older-user", Role: projections.RoleUser, Blocks: []projections.ContentBlock{{Type: projections.ContentText, Content: "old question"}}},
+				{ID: "user", TurnID: "user", Role: projections.RoleUser, Blocks: []projections.ContentBlock{{Type: projections.ContentText, Content: "research policy"}}},
+				{ID: "search", TurnID: "search", Role: projections.RoleAssistant, ToolCalls: []projections.ToolCallProjection{{ID: "call", Status: status, Evidence: []any{map[string]any{"n": 1, "text": "600 per night"}}}}},
+				{ID: "background", TurnID: "background", Role: projections.RoleUser, Blocks: []projections.ContentBlock{{Type: projections.ContentText, Content: []any{map[string]any{"type": "text", "text": "<system-notification>done</system-notification>"}}}}},
+			}
+			for i := 0; i < 45; i++ {
+				id := fmt.Sprintf("model-%d", i)
+				turns = append(turns, projections.TurnProjection{ID: id, TurnID: id, Role: projections.RoleAssistant})
+			}
+			handler, err := NewHistoryHandler(staticHistoryLoader{snapshot: HistorySnapshot{}}, &recordingProjector{turns: turns})
+			if err != nil {
+				t.Fatal(err)
+			}
+			latest := httptest.NewRecorder()
+			handler.Turns(latest, requestForHistory("/api/sessions/s1/turns?limit=40"))
+			page := decodeResponse(t, latest).(map[string]any)
+			items := page["turns"].([]any)
+			if len(items) != len(turns)-1 || items[0].(map[string]any)["turn_id"] != "user" || page["next_before"] != "user" {
+				t.Fatalf("evidence exchange was split: %#v", page)
+			}
+			older := httptest.NewRecorder()
+			handler.Turns(older, requestForHistory("/api/sessions/s1/turns?limit=40&before=user"))
+			oldPage := decodeResponse(t, older).(map[string]any)
+			if len(oldPage["turns"].([]any)) != 1 || oldPage["next_before"] != nil {
+				t.Fatalf("cursor duplicated or skipped older speech: %#v", oldPage)
+			}
+			turns = append(turns, projections.TurnProjection{ID: "next-user", TurnID: "next-user", Role: projections.RoleUser, Blocks: []projections.ContentBlock{{Type: projections.ContentText, Content: "new question"}}})
+			if start := includeLeadingPluginEvidence(turns, len(turns)-1); start != len(turns)-1 {
+				t.Fatalf("new exchange start=%d", start)
+			}
+		})
 	}
 }
 

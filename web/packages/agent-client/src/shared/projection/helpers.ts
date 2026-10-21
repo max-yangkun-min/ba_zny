@@ -776,5 +776,5 @@ export function normalizeChildPause(
 /** Copy only the trusted protocol field, never evidence embedded in output. */
 export function attachToolEvidence(call: ToolCallProjection | undefined, evidence: unknown): void {
   if (!call) return
-  call.evidence = call.status === "done" && Array.isArray(evidence) ? evidence as ToolEvidence[] : undefined
+  call.evidence = (call.status === "done" || call.status === "error") && Array.isArray(evidence) ? evidence as ToolEvidence[] : undefined
 }
