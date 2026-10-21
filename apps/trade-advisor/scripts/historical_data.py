@@ -12,10 +12,13 @@ import subprocess
 import sys
 import threading
 import time
+import weakref
 
 ROOT = Path(__file__).resolve().parents[1]
 TZ = dt.timezone(dt.timedelta(hours=8))
-LOCK = threading.Lock()
+QUERY_LOCKS_LOCK = threading.Lock()
+QUERY_LOCKS = weakref.WeakValueDictionary()
+QUERY_SLOTS = threading.BoundedSemaphore(3)
 SECURITY_LOCK = threading.Lock()
 SECURITY_STATE_LOCK = threading.Lock()
 SECURITY_PENDING = False
@@ -69,6 +72,18 @@ def params(value, code=True):
     return p
 
 
+@contextmanager
+def query_lock(key):
+    # Keep a strong reference while held or awaited; discard idle keys automatically.
+    with QUERY_LOCKS_LOCK:
+        lock = QUERY_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            QUERY_LOCKS[key] = lock
+    with lock:
+        yield
+
+
 def _query(key, value, timeout=75):
     if key not in [
         "daily",
@@ -98,7 +113,7 @@ def _query(key, value, timeout=75):
         if key == "news_sse" and value.get("code"):
             p["code"] = params(value)["code"]
     cache_key = json.dumps([key, p], sort_keys=True)
-    with SECURITY_LOCK if key == "securities" else LOCK:
+    with SECURITY_LOCK if key == "securities" else query_lock(cache_key):
         with database() as c:
             old = c.execute(
                 "SELECT body FROM evidence WHERE cache_key=? AND expires>? ORDER BY id DESC LIMIT 1",
@@ -108,15 +123,16 @@ def _query(key, value, timeout=75):
             return {**json.loads(old[0]), "reused": True}
         python = os.environ.get("TRADE_HISTORY_PYTHON", sys.executable)
         try:
-            r = subprocess.run(
-                [python, str(Path(__file__).with_name("history_worker.py"))],
-                input=json.dumps({"key": key, "params": p}),
-                capture_output=True,
-                text=True,
-                encoding="utf8",
-                timeout=max(1, min(120 if key == "securities" else 75, timeout)),
-                check=True,
-            )
+            with QUERY_SLOTS:
+                r = subprocess.run(
+                    [python, str(Path(__file__).with_name("history_worker.py"))],
+                    input=json.dumps({"key": key, "params": p}),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf8",
+                    timeout=max(1, min(120 if key == "securities" else 75, timeout)),
+                    check=True,
+                )
             response = json.loads(r.stdout)
         except Exception:
             raise ValueError(

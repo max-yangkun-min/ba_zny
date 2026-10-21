@@ -78,6 +78,28 @@ class MarketBoundaryTests(unittest.TestCase):
             sdk.fail()
         self.assertEqual(SDK_INVOCATIONS, {"read": 1, "fail": 1})
 
+    def test_daily_timeout_is_missing_with_unknown_sdk_count_and_cached_rows_keep_time(self):
+        from tdx_provider import TDXProvider
+        provider = TDXProvider(config="/nonexistent/tdx.json")
+        provider._config = {"token": "fixture"}
+        self.addCleanup(provider.worker.shutdown)
+        with patch.object(market_data, "TDX", provider), patch.object(provider.worker, "call", side_effect=ValueError("timeout")) as call:
+            result = market_data.query({"source": "tdx", "capability": "daily", "params": {"codes": ["600000.SH", "600001.SH"], "days": 60}})
+            self.assertEqual(result["rows"], [])
+            self.assertEqual(len(result["missing"]), 2)
+            self.assertIsNone(result["sdkInvocations"])
+            self.assertEqual(call.call_count, 1)
+        provider.daily_retry_at = 0
+        provider.market_retry.clear()
+        provider.runner = lambda key, params: [{"date": "2026-10-20", "close": 10}]
+        with patch.object(market_data, "TDX", provider):
+            with patch("time.time", return_value=1000):
+                first = market_data.query({"source": "tdx", "capability": "daily", "params": {"codes": ["600000.SH"], "days": 60}})
+            with patch("time.time", return_value=1010):
+                second = market_data.query({"source": "tdx", "capability": "daily", "params": {"codes": ["600000.SH", "600001.SH"], "days": 60}})
+            self.assertEqual(first["fetchedAt"], second["fetchedAt"])
+            self.assertEqual(len(second["rows"]), 2)
+
     def test_partial_batch_normalizes_identity_and_does_not_hide_missing(self):
         class TDX:
             lock = threading.RLock()

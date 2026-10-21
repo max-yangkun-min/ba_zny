@@ -73,6 +73,30 @@ test('upstream failure is not retried or presented as successful zero data',asyn
   try{const first=await service.query(f.a,query),second=await service.query(f.a,query);assert.equal(calls,1);assert.equal(first.status,'unavailable');assert.equal(first.access.sdkInvocations,null);assert.equal(second.access.providerRequests,0);assert.equal(second.access.sdkInvocations,0);assert(!JSON.stringify(first).includes('sensitive-provider-detail'));}finally{await service.close();await f.cleanup();}
 });
 
+test('free providers run in three shared slots and coalesce identical requests',async()=>{
+  const f=await setup();let release!:()=>void,started!:()=>void,calls=0,active=0,maximum=0;
+  const held=new Promise<void>(r=>release=r),entered=new Promise<void>(r=>started=r);
+  const provider:MarketProvider={id:'baostock',capabilities:['daily'],query:async()=>{calls++;maximum=Math.max(maximum,++active);if(active===3)started();await held;active--;return {...response(),source:'BaoStock'};}};
+  const service=new MarketService(f.store,f.dir,[provider]);
+  const daily=(code:string)=>({capability:'daily',source:'baostock',params:{codes:[code],start:'2025-01-01',end:'2025-01-03'}});
+  const pending=['600000','600001','600002','600003','600004','600000'].map(code=>service.query(f.a,daily(code)));
+  try{
+    await entered;assert.equal(calls,3);assert.equal(maximum,3);release();
+    const results=await Promise.all(pending);assert.equal(calls,5);assert.equal(maximum,3);
+    assert.equal(results[5].access.cache,'coalesced');assert.equal(results[5].access.providerRequests,0);
+  }finally{release();await Promise.allSettled(pending);await service.close();await f.cleanup();}
+});
+
+test('failed source requests stay cached through the provider cooldown then recover',async()=>{
+  const f=await setup();let calls=0,time=1000;
+  const service=new MarketService(f.store,f.dir,[{id:'tdx',capabilities:['quotes'],query:async()=>{if(++calls===1)throw new Error('offline');return response();}}],()=>time);
+  try{
+    assert.equal((await service.query(f.a,query)).status,'unavailable');
+    time+=16000;assert.equal((await service.query(f.a,query)).access.providerRequests,0);
+    time+=44001;assert.equal((await service.query(f.a,query)).status,'available');assert.equal(calls,2);
+  }finally{await service.close();await f.cleanup();}
+});
+
 test('a slow source does not block another source, while calls to the same SDK remain serial',async()=>{
   const f=await setup();let release!:()=>void,started!:()=>void;const held=new Promise<void>(r=>release=r),entered=new Promise<void>(r=>started=r);let calls=0,concurrent=0,max=0;
   const service=new MarketService(f.store,f.dir,[{id:'tdx',capabilities:['quotes'],query:async()=>{calls++;max=Math.max(max,++concurrent);started();await held;concurrent--;return response();}},{id:'baostock',capabilities:['calendar'],query:async()=>({...response(),rows:[{date:'2025-01-02'}],source:'BaoStock'})}]);

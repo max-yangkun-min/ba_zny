@@ -13,7 +13,7 @@ type Cached={result:ProviderResult|null;reason:string|null;sdkInvocations:number
 export type MarketActor={owner:string;credential:string;assertActive:()=>void;dataMode?:'snapshot-price';cutoff?:string;datasetIds?:string[];reviewDate?:string};
 export class MarketService {
   private inflight=new Map<string,Promise<Cached>>();
-  private gates=new Map<string,Promise<void>>();
+  private gates=new Map<string,{active:number;waiting:Array<()=>void>}>();
   private evidenceCache=new Map<string,{signature:string;data:MarketDataset;bytes:number}>();
   private evidenceBytes=0;
   private revision=0;
@@ -28,19 +28,27 @@ export class MarketService {
   invalidate(){this.revision++;this.store.db.exec('DELETE FROM research_market_cache');}
   async close(){this.closed=true;await Promise.allSettled([...this.inflight.values()]);this.evidenceCache.clear();this.evidenceBytes=0;}
   private active(actor:MarketActor){if(this.closed)throw new ApiError('市场服务正在关闭',503);actor.assertActive();const u=this.store.user(actor.owner);if(!u||u.disabled)throw new ApiError('账号已失效',401);}
+  private async acquire(source:MarketQuery['source']){
+    const key=source==='tdx'?'tdx':'public',limit=key==='tdx'?1:3;
+    let gate=this.gates.get(key);
+    if(!gate){gate={active:0,waiting:[]};this.gates.set(key,gate);}
+    if(gate.active>=limit)await new Promise<void>(resolve=>gate!.waiting.push(resolve));
+    else gate.active++;
+    return ()=>{const next=gate!.waiting.shift();if(next)next();else if(--gate!.active===0)this.gates.delete(key);};
+  }
   private async load(query:MarketQuery,credential:string):Promise<Cached>{
     const provider=this.providers.find(p=>p.id===query.source&&p.capabilities.includes(query.capability));
     if(!provider)return {result:null,reason:'所选来源尚未接通',sdkInvocations:0,providerRequests:0};
     if(query.asOf)return {result:null,reason:'所选来源尚未通过历史可得时点核验，本次不发起上游请求',sdkInvocations:0,providerRequests:0};
-    // Keep each SDK serial, without making unrelated sources wait for it.
-    const previous=this.gates.get(query.source)||Promise.resolve();let release!:()=>void;const gate=new Promise<void>(r=>release=r);this.gates.set(query.source,gate);await previous;
+    // Native TDX stays serial; isolated free-provider processes share three slots.
+    const release=await this.acquire(query.source);
     try{
       if(this.closed)return {result:null,reason:'市场服务正在关闭',sdkInvocations:0,providerRequests:0};
       const result=await provider.query(query,credential);
       if(Buffer.byteLength(JSON.stringify(result))>15*1024*1024)throw new ApiError('来源结果过大，请缩小查询范围',413);
       return {result,reason:null,sdkInvocations:result.sdkInvocations,providerRequests:1};
     }catch(error){return {result:null,reason:error instanceof ProviderUnavailable?error.message:'来源调用失败或数据契约不足；本次不自动重复请求，请检查能力健康状态',sdkInvocations:error instanceof ProviderUnavailable?0:null,providerRequests:1};}
-    finally{release();if(this.gates.get(query.source)===gate)this.gates.delete(query.source);}
+    finally{release();}
   }
   async query(actor:MarketActor,input:unknown):Promise<MarketDataset>{
     this.active(actor);const query=marketQuery(input),began=this.clock();
@@ -63,7 +71,7 @@ export class MarketService {
       if(!pending){
         if(this.inflight.size>=100)throw new ApiError('取数队列已满，请稍后重试',429);
         const revision=this.revision;
-        pending=this.load(query,actor.credential).then(result=>{if(!this.closed&&this.revision===revision){const ttl=!result.result?15000:query.capability==='quotes'?15000:['calendar','industries'].includes(query.capability)?86400000:60000;this.store.db.prepare('INSERT OR REPLACE INTO research_market_cache VALUES(?,?,?)').run(key,JSON.stringify(result),this.clock()+ttl);}return result;}).finally(()=>this.inflight.delete(key));
+        pending=this.load(query,actor.credential).then(result=>{if(!this.closed&&this.revision===revision){const ttl=!result.result?60000:query.capability==='quotes'?15000:['calendar','industries'].includes(query.capability)?86400000:60000;this.store.db.prepare('INSERT OR REPLACE INTO research_market_cache VALUES(?,?,?)').run(key,JSON.stringify(result),this.clock()+ttl);}return result;}).finally(()=>this.inflight.delete(key));
         this.inflight.set(key,pending);
       }
       cached=await pending;

@@ -40,7 +40,7 @@ class RecommendationPerfTests(unittest.TestCase):
                 provider.daily_batch(["000001"], True)
                 self.assertEqual(runner.call_count, 1)
             runner.side_effect = None
-            runner.return_value = {"000001": [{"close": 10}]}
+            runner.return_value = [{"close": 10}]
             with patch("tdx_provider.time.monotonic", return_value=161):
                 self.assertEqual(provider.daily_batch(["000001"], True)["000001"], [{"close": 10}])
             self.assertEqual(runner.call_count, 2)
@@ -49,13 +49,13 @@ class RecommendationPerfTests(unittest.TestCase):
         codes = [str(600000 + i) for i in range(45)]
         first = {c: [{"close": 10}] for c in codes[:20]}
         with tempfile.TemporaryDirectory() as directory:
-            runner = Mock(side_effect=[first, TimeoutError("failed")])
+            runner = Mock(side_effect=[*first.values(), TimeoutError("failed")])
             provider = self.provider(directory, runner)
             result = provider.daily_batch(codes + codes, True)
             self.assertEqual(len(result), 45)
             self.assertTrue(all(result[c] for c in codes[:20]))
             self.assertTrue(all(not result[c] for c in codes[20:]))
-            self.assertEqual(runner.call_count, 2)
+            self.assertEqual(runner.call_count, 21)
 
     def test_all_missing_history_fails_real_analysis_and_refunds_quota(self):
         members = [{

@@ -4,6 +4,9 @@ import json
 import tempfile
 import sys
 import unittest
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -19,6 +22,40 @@ class HistoricalDataTests(unittest.TestCase):
     def tearDown(self):
         self.root.stop()
         self.tmp.cleanup()
+
+    def test_same_query_coalesces_while_independent_queries_run_in_three_slots(self):
+        release, started = threading.Event(), threading.Event()
+        lock = threading.Lock()
+        active, maximum, calls = 0, 0, []
+        def run(*args, **kwargs):
+            nonlocal active, maximum
+            code = json.loads(kwargs["input"])["params"]["code"]
+            with lock:
+                calls.append(code)
+                active += 1
+                maximum = max(maximum, active)
+                if active == 3:
+                    started.set()
+            self.assertTrue(release.wait(5))
+            with lock:
+                active -= 1
+            return SimpleNamespace(stdout=json.dumps({"ok": True, "result": {"source": "fixture", "data": [{"date": "2024-01-02", "close": 10}]}}))
+        params = {"start": "2024-01-02", "end": "2024-01-08"}
+        # Create tables before concurrency, as normal gateway startup does.
+        with h.database():
+            pass
+        with patch.object(h.subprocess, "run", side_effect=run), ThreadPoolExecutor(max_workers=6) as pool:
+            futures = [pool.submit(h.query, "daily", {**params, "code": code}) for code in ["600000.SH", "600000.SH", "600001.SH", "600002.SH", "600003.SH", "600004.SH"]]
+            try:
+                self.assertTrue(started.wait(5), "independent queries were serialized")
+                self.assertEqual(maximum, 3)
+            finally:
+                release.set()
+            results = [f.result(timeout=5) for f in futures]
+        self.assertEqual(len(calls), 5)
+        self.assertEqual(maximum, 3)
+        self.assertEqual(results[0]["sha256"], results[1]["sha256"])
+        self.assertEqual(results[0]["fetched_at"], results[1]["fetched_at"])
 
     def test_cache_preserves_source_timestamp_and_original_versions(self):
         p = {"code": "600000.SH", "start": "2024-01-02", "end": "2024-01-08"}

@@ -37,9 +37,11 @@ def query(body):
     if capability == "daily":
         params["adjust"] = "none"
     with TDX.lock:
+        unknown_before = getattr(TDX, "unknown_invocations", 0)
         before = TDX.sdk_invocations
         raw = TDX.fetch(key, params)
-        invocations = TDX.sdk_invocations - before
+        invocations = (TDX.sdk_invocations - before
+                       if getattr(TDX, "unknown_invocations", 0) == unknown_before else None)
         now = time.time()
         if key == "quotes":
             stamps = [TDX.cache.get(("quote", market_code(code)), (None, now))[1]
@@ -67,7 +69,7 @@ def query(body):
                     and (not params.get("end") or b["date"] <= params["end"])]
             rows.extend({**bar, "code": code} for bar in bars)
             if not bars:
-                missing.append({"code": code, "reason": "请求区间无可用日K"})
+                missing.append({"code": code, "reason": "来源未返回请求区间日K（无数据、失败退避或本批取数超时）"})
     elif capability == "industries":
         rows = [{**node, "classification": "tdx"} for node in (raw or {}).get("nodes", [])
                 if str(node.get("code", "")).startswith("881")]

@@ -24,6 +24,75 @@ class MarketTests(unittest.TestCase):
             "Amount": [1.01, 2],
         }
 
+    def provider(self, runner):
+        provider = TDXProvider(config="/nonexistent/tdx.json", runner=runner)
+        provider._config = {"token": "fixture"}
+        self.addCleanup(provider.worker.shutdown)
+        return provider
+
+    def test_overlapping_daily_batches_reuse_symbols_and_original_time(self):
+        calls = []
+        def run(key, params):
+            calls.append((key, dict(params)))
+            return [{"date": "2026-10-20", "close": 10}]
+        provider = self.provider(run)
+        base = {"days": 60, "adjust": "none"}
+        with patch("tdx_provider.time.time", return_value=1000):
+            first = provider.fetch("daily_batch", {**base, "codes": ["600000", "600001"]})
+        with patch("tdx_provider.time.time", return_value=1010):
+            second = provider.fetch("daily_batch", {**base, "codes": ["600001.SH", "600002.SH"]})
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(first["600001"], second["600001"])
+            self.assertEqual(provider.cache[provider._market_key("daily_batch", {**base, "codes": ["600001.SH", "600002.SH"]})][1], 1000)
+            provider.fetch("daily", {**base, "code": "600001.SH"})
+            self.assertEqual(len(calls), 3)
+            provider.fetch("daily_batch", {**base, "adjust": "front", "codes": ["600001"]})
+            provider.fetch("daily_batch", {**base, "start": "2026-10-01", "codes": ["600001"]})
+            provider.fetch("daily_batch", {**base, "force": True, "codes": ["600001"]})
+            self.assertEqual(len(calls), 6)
+
+    def test_daily_partial_failure_backoff_and_recovery(self):
+        run = Mock(side_effect=[[{"close": 10}], ValueError("unavailable"), [{"close": 11}]])
+        provider = self.provider(run)
+        params = {"codes": ["600000", "600001"], "days": 60}
+        with patch("tdx_provider.time.time", return_value=1000):
+            first = provider.fetch("daily_batch", params)
+            second = provider.fetch("daily_batch", {**params, "force": True})
+        # Force never bypasses the failed symbol's cooldown. The successful symbol is refreshed.
+        self.assertEqual(first["600000"], [{"close": 10}])
+        self.assertEqual(first["600001"], [])
+        self.assertEqual(second["600001"], [])
+        self.assertEqual(run.call_count, 3)
+        run.side_effect = None
+        run.return_value = [{"close": 12}]
+        with patch("tdx_provider.time.time", return_value=1061):
+            recovered = provider.fetch("daily_batch", params)
+        self.assertEqual(recovered["600001"], [{"close": 12}])
+        self.assertEqual(run.call_count, 4)
+
+    def test_daily_batch_budget_retains_completed_symbols_without_more_calls(self):
+        now = [0]
+        def run(key, params):
+            now[0] += 21
+            return [{"close": 10}]
+        runner = Mock(side_effect=run)
+        provider = self.provider(runner)
+        with patch("tdx_provider.time.monotonic", side_effect=lambda: now[0]):
+            values = provider.fetch("daily_batch", {"codes": ["600000", "600001"]})
+        self.assertEqual(runner.call_count, 1)
+        self.assertEqual(values["600000"], [{"close": 10}])
+        self.assertEqual(values["600001"], [])
+        self.assertIsNone(provider._deadline)
+
+    def test_daily_worker_timeout_uses_remaining_budget_and_reports_unknown_count(self):
+        provider = self.provider(None)
+        with patch("tdx_provider.time.monotonic", side_effect=[0, 0, 1, 2, 21, 21]), patch.object(provider.worker, "call", side_effect=ValueError("timeout")) as call:
+            values = provider.fetch("daily_batch", {"codes": ["600000", "600001"]})
+        self.assertEqual(call.call_count, 1)
+        self.assertEqual(call.call_args.kwargs["timeout"], 18)
+        self.assertEqual(provider.unknown_invocations, 1)
+        self.assertEqual(values, {"600000": [], "600001": []})
+
     def test_units_and_required_bar_fields(self):
         bars = parse_bars(self.bars(), True)
         self.assertEqual(bars[0]["day"], "2026-10-08 09:31:00")

@@ -70,6 +70,10 @@ def parse_funds(more, snaps):
     return out
 
 
+class TDXConnectionError(ValueError):
+    """Worker transport failed; do not restart it once for every remaining symbol."""
+
+
 class TDXProvider:
     name = "通达信"
     capabilities = CAPABILITIES | {
@@ -88,6 +92,8 @@ class TDXProvider:
         self.worker = SDKProcess([sys.executable, str(Path(__file__).with_name("tdx_worker.py")), "--serve"])
         self.cache = {}
         self.sdk_invocations = 0
+        self.unknown_invocations = 0
+        self._deadline = None
         self.retry_at = 0
         self.market_retry = {}
         self.daily_retry_at = 0
@@ -286,15 +292,50 @@ class TDXProvider:
                         "daily_batch",
                         {"codes": batch, "days": 60, "adjust": "front", "force": force},
                     )
+                    if not any(values.values()):
+                        raise ValueError("本批日K全部缺失")
                 except Exception:
                     self.daily_retry_at = time.monotonic() + 60
                     break
                 out.update({code: values.get(code, []) for code in batch})
         return out
 
+    @staticmethod
+    def _market_key(key, params):
+        return ("market", key, json.dumps(
+            {k: v for k, v in params.items() if k != "force"}, sort_keys=True
+        ))
+
+    def _daily_batch(self, params):
+        codes = list(dict.fromkeys(market_code(c) for c in params.get("codes", [])))
+        previous = self._deadline
+        self._deadline = time.monotonic() + 20
+        result, stamps = {}, []
+        try:
+            for code in codes:
+                single = {k: v for k, v in params.items() if k != "codes"}
+                single["code"] = code
+                # Cache hits remain readable even after the upstream time budget expires.
+                try:
+                    bars = self._market_fetch("daily", single)
+                    result[code[:6]] = bars
+                    stamps.append(self.cache[self._market_key("daily", single)][1])
+                except ValueError:
+                    result[code[:6]] = []
+            self.cache[self._market_key("daily_batch", params)] = (
+                result, min(stamps) if stamps else time.time()
+            )
+            return result
+        finally:
+            self._deadline = previous
+
     def _market_fetch(self, key, params):
         if not self.available():
             raise ValueError("请先配置通达信 Token")
+        if key == "daily_batch":
+            return self._daily_batch(params)
+        if key == "daily":
+            params = {**params, "code": market_code(params["code"])}
         now = time.time()
         force = bool(params.get("force"))
         if key in ("quote", "quotes"):
@@ -330,32 +371,39 @@ class TDXProvider:
             if not result:
                 raise ValueError("通达信未返回有效报价")
             return result.get(codes[0][:6]) if key == "quote" else result
-        cache_key = (
-            "market",
-            key,
-            json.dumps(
-                {k: v for k, v in params.items() if k != "force"}, sort_keys=True
-            ),
-        )
+        cache_key = self._market_key(key, params)
         value, at = self.cache.get(cache_key, (None, 0))
         ttl = 30 if key in ("minute", "gainers") else 300
         if value is not None and not force and now - at < ttl:
             return value
         if now < self.market_retry.get(cache_key, 0):
             raise ValueError("通达信取数重试等待中")
+        if key == "daily" and time.monotonic() < self.daily_retry_at:
+            raise ValueError("通达信日K连接重试等待中")
+        if self._deadline is not None and time.monotonic() >= self._deadline:
+            raise ValueError("通达信批次取数时间已用完")
         try:
             value = self.runner(key, params)
             if not value:
                 raise ValueError("无数据")
             self.cache[cache_key] = (value, time.time())
             return value
-        except Exception:
+        except Exception as error:
             self.market_retry[cache_key] = now + 60
+            if key == "daily" and (isinstance(error, TDXConnectionError) or not isinstance(error, ValueError)):
+                self.daily_retry_at = time.monotonic() + 60
             raise ValueError("通达信" + key + "数据不足或连接失败") from None
 
     def _run(self, key, params):
         req = {"key": key, "params": params, "config": str(self.config)}
-        data = self.worker.call(req)
+        timeout = 20 if self._deadline is None else self._deadline - time.monotonic()
+        if timeout <= 0:
+            raise ValueError("通达信批次取数时间已用完")
+        try:
+            data = self.worker.call(req, timeout=timeout)
+        except Exception:
+            self.unknown_invocations += 1
+            raise TDXConnectionError("通达信SDK调用失败或超时") from None
         self.sdk_invocations += sum(data.get("sdk_invocations", {}).values())
         if data.get("error"):
             self.worker.close()
