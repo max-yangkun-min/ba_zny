@@ -1,3 +1,4 @@
+import {seedAdmin,seedUser,login as fixtureLogin} from './identity.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
@@ -28,7 +29,7 @@ test('security lookup keeps the source explicit and rejects malformed queries be
   assert.throws(()=>marketQuery({capability:'securities',source:'baostock',params:{search:'浦发',owner:'other'}}),/不接受/);
 });
 const response=():ProviderResult=>({rows:[{code:'600000.SH',last:10}],source:'通达信',marketTime:'2026-10-16T10:00:00+08:00',fetchedAt:'2026-10-16T02:00:01Z',adjustment:null,classification:null,classificationVersion:null,availableAt:null,availableAtEvidence:null,pointInTimeVerified:false,missing:[],sdkInvocations:3});
-async function setup(){const dir=await mkdtemp(join(tmpdir(),'research-market-')),store=new Store(dir);await store.bootstrap({username:'admin',password:'test-password-123',secret:await readFile(store.secretFile,'utf8')});const auth=await store.login('admin','test-password-123');const user=await store.createUser(auth.record,{username:'second',password:'second-password-123'}),other=await store.login(user.username,'second-password-123');const actor=(a:typeof auth):MarketActor=>({owner:a.record.id,credential:a.token,assertActive:()=>{store.authenticate(a.token);}});return {dir,store,a:actor(auth),b:actor(other),cleanup:async()=>{store.close();await rm(dir,{recursive:true,force:true});}};}
+async function setup(){const dir=await mkdtemp(join(tmpdir(),'research-market-')),store=new Store(dir);seedAdmin(store);const auth=await fixtureLogin(store,'admin');const user=await seedUser(store,'second','user'),other=await fixtureLogin(store,user.username);const actor=(a:typeof auth):MarketActor=>({owner:a.record.id,credential:a.token,assertActive:()=>{store.authenticate(a.token);}});return {dir,store,a:actor(auth),b:actor(other),cleanup:async()=>{store.close();await rm(dir,{recursive:true,force:true});}};}
 
 test('market coalesces public requests, preserves source time and isolates durable evidence',async()=>{
   const f=await setup();let calls=0;const provider:MarketProvider={id:'tdx',capabilities:['quotes'],query:async()=>{calls++;await new Promise(r=>setTimeout(r,15));return response();}};

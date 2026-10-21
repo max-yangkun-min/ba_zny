@@ -8,3 +8,5 @@ __pycache__/
 public/agent-chat.css
 
 .pb/
+
+config.local.json

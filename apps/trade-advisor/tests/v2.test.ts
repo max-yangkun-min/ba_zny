@@ -1,3 +1,4 @@
+import {seedAdmin,seedUser,login as fixtureLogin} from './identity.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
@@ -12,10 +13,10 @@ test('V2 owner boundaries, quota reservation, cancellation, immutable versions a
   const dir=mkdtempSync(join(tmpdir(),'trade-v2-'));
   let old=new Store(dir),s=new V2Store(old,dir);
   try{
-    await old.bootstrap({username:'admin',password:'test-password-123',secret:readFileSync(old.secretFile,'utf8')});
-    const admin=(await old.login('admin','test-password-123')).record;
-    const a=await old.createUser(admin,{username:'first',password:'first-password-123',daily_limit:1});
-    const b=await old.createUser(admin,{username:'second',password:'second-password-123'});
+    seedAdmin(old);
+    const admin=(await fixtureLogin(old,'admin')).record;
+    const a=await seedUser(old,'first','user',1);
+    const b=await seedUser(old,'second','user');
     assert.equal(b.daily_limit,20);
     const secret='private-test-credential';
     old.db.prepare('INSERT INTO v2_bindings VALUES(?,?,?,?,NULL,?)').run(a.id,'https://example.invalid',s.encrypt(secret),'account',s.epoch(a.id));
@@ -46,7 +47,7 @@ test('V2 owner boundaries, quota reservation, cancellation, immutable versions a
     assert.equal(s.version(a.id,original.id).hash,original.hash);
     const validation=s.createJob(a.id,'validate',{},'validate-0001','model');
     const cap=s.capability(validation.id);
-    await old.updateUser(admin,a.id,{password:'changed-password-123'});
+    old.revokeLogins(a.id);
     assert.throws(()=>s.resolveCapability(cap),/无效/);
     s.finish(validation.id,'completed',{validated:true},null);
     assert.equal(s.requireJob(a.id,validation.id).status,'failed');

@@ -1,5 +1,6 @@
+import {auditIdentities} from './identity.js';
 /** Isolated HTTP contract audit. Never use a production data directory. */
-import {mkdtemp,readFile,writeFile,rm} from 'node:fs/promises';
+import {mkdtemp,writeFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createApp} from '../../server/index.js';
@@ -11,8 +12,7 @@ const originalFetch=globalThis.fetch;
 globalThis.fetch=async()=>new Response(JSON.stringify({error:'Controlled upstream unavailable; no network requests made'}),{status:503,headers:{'Content-Type':'application/json'}});
 const state=await createApp(directory,{startWorkers:false,marketProviders:[]});
 try{
-  await state.store.bootstrap({username:'audit_admin',password:'isolated-audit-password-123',secret:await readFile(state.store.secretFile,'utf8')});
-  const login=await state.store.login('audit_admin','isolated-audit-password-123');
+  const {login}=auditIdentities(state.store,'audit_admin');
   const tree=state.app.printRoutes({commonPrefix:false});
   const routes: {method:string;path:string}[]=[];
   const parents:string[]=[];
@@ -29,12 +29,12 @@ try{
   const results=[];
   for(const route of routes){
     const url=route.path.replace(/:name\b/g,'holdings').replace(/:[A-Za-z_]+/g,'missing-audit-object').replace('*','missing-audit-route');
-    const payload=['POST','PATCH','PUT'].includes(route.method)?route.path==='/api/auth/login'?{username:'unknown_audit_user',password:'invalid-audit-password'}:{}:undefined;
+    const payload=['POST','PATCH','PUT'].includes(route.method)?{}:undefined;
     const anonymous=await state.app.inject({method:route.method as any,url,payload});
     let authenticated:number|null=null;
     if(route.path!=='/api/auth/logout')authenticated=(await state.app.inject({method:route.method as any,url,payload,headers:{authorization:'Bearer '+login.token}})).statusCode;
-    const publicPaths=['/api/health','/api/app/bootstrap-status','/api/app/bootstrap','/api/auth/login','/api/auth/logout'];
-    results.push({...route,anonymous:anonymous.statusCode,authenticated,authGuard:route.path==='/api/mcp'&&anonymous.statusCode===410?'retired-by-design':publicPaths.includes(route.path)?'public-by-design':anonymous.statusCode===401||anonymous.statusCode===403?'passed':'needs-review',serverError:anonymous.statusCode>=500||authenticated!==null&&authenticated>=500});
+    const publicPaths=['/api/health','/api/auth/start','/api/auth/complete','/api/auth/logout'];
+    results.push({...route,anonymous:anonymous.statusCode,authenticated,authGuard:anonymous.statusCode===410?'retired-by-design':publicPaths.includes(route.path)?'public-by-design':anonymous.statusCode===401||anonymous.statusCode===403?'passed':'needs-review',serverError:anonymous.statusCode>=500||authenticated!==null&&authenticated>=500});
   }
   const report={createdAt:new Date().toISOString(),mode:'isolated-real-application-controlled-upstreams',productionChanged:false,modelCalls:0,routeCount:routes.length,results,serverErrors:results.filter(r=>r.serverError),authReview:results.filter(r=>r.authGuard==='needs-review'),routeTree:tree};
   await writeFile(reportFile,JSON.stringify(report,null,2),{mode:0o600});

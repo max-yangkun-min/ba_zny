@@ -1,3 +1,4 @@
+import {seedAdmin,seedUser,login as fixtureLogin} from './identity.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,readFile,rm} from 'node:fs/promises';
@@ -13,7 +14,7 @@ test('market health uses validated shared queries, persists partial source cover
     return {source:'controlled-source',rows:q.capability==='industries'?[{code:'controlled',name:'受控行业'}]:q.capability==='corporate_actions'?[]:[{code:'600000.SH',date:'2026-10-19'}],marketTime:'2026-10-19',fetchedAt:new Date().toISOString(),adjustment:null,classification:null,classificationVersion:null,availableAt:null,availableAtEvidence:null,pointInTimeVerified:false,missing:q.capability==='corporate_actions'?[{reason:'受控来源未覆盖公司行动'}]:[],sdkInvocations:1};
   }}]});
   try{
-    await f.store.bootstrap({username:'admin',password:'test-password-123',secret:await readFile(f.store.secretFile,'utf8')});const admin=await f.store.login('admin','test-password-123');await f.store.createUser(admin.record,{username:'other',password:'test-password-123'});const other=await f.store.login('other','test-password-123');
+    seedAdmin(f.store);const admin=await fixtureLogin(f.store,'admin');await seedUser(f.store,'other','user');const other=await fixtureLogin(f.store,'other');
     const request=(method:any,token:string,payload?:any)=>f.app.inject({method,url:'/api/market/health',headers:{authorization:'Bearer '+token},payload});
     assert.equal((await request('POST',other.token,{requestId:'forbidden-health'})).statusCode,403);assert.equal((await request('POST','invalid',{requestId:'invalid-health'})).statusCode,401);
     for(const requestId of [undefined,null,{},42,''])assert.equal((await request('POST',admin.token,{requestId})).statusCode,422);

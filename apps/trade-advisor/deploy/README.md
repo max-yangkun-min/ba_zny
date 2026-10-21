@@ -1,3 +1,30 @@
+# 独立公网部署
+
+新部署位于 gpu11 `/opt/trade-advisor`，与旧 dev16、PA 和 BA 的目录、容器、数据分离。产品入口 `https://trade.bladeai.com.cn`，后端和浏览器授权固定使用 `https://agent.preview.bladeai.com.cn`。
+
+从仓库根构建 `docker build -f apps/trade-advisor/deploy/Dockerfile -t trade-advisor:local .`。镜像构建同一 checkout 的 SDK、应用与 Python 环境，不在运行时下载依赖。Dockerfile 专用 ignore 排除本机数据、依赖和配置。通过 `deploy/compose.yaml` 启动，仅向 gpu11 本机发布 21031，行情网关 8767 不发布。
+
+部署前复制 `deploy/config.production.example.json` 为应用根的 `config.local.json`，配置 `adminUserIds` 为管理员在预览认证服务中的稳定 ID（不是用户名）；密码、授权 token 不写入配置。`publicUrl` 控制请求来源和 Secure Cookie，必须与真实浏览器入口一致，`baUrl` 同时用于授权与后台 SDK。新建 `data` 并允许运行用户 uid=1000 读写；不要直接挂载旧密码登录数据库，也不要删除旧部署。
+
+```sh
+# 在 apps/trade-advisor 下操作
+mkdir -p data
+# 配置与 data 保留在独立部署目录，生产构建不包含它们
+# 镜像 user node 的 uid 为 1000
+sudo chown 1000:1000 data
+docker compose -f deploy/compose.yaml up -d --build
+docker compose -f deploy/compose.yaml ps
+curl -fsS http://127.0.0.1:21031/api/health
+```
+
+Node 和 Python 的私有数据均为容器 `/app/data`，配置保持 `dataDir=/app/data`。裸机运行时使用工作目录下的 `data` 软链接确保两者指向同一持久目录，不把两套数据分别初始化。
+
+公网反代由 blade-hq/blade-edge 的 `39/conf.d/trade-advisor.conf` 管理。确认新应用健康后安装路由，执行 nginx 校验再 reload；DNS、150 和证书无需修改。退出只撤销当前应用会话，不取消后台研究；禁用账号会撤销登录与任务能力。管理员 ID 配置改变后重启服务，已有登录的角色也同步更新。
+
+备份必须一起保存整个 data（SQLite、加密 key、策略与文件）。更新镜像前备份，回退时镜像与数据使用同一批备份；不要运行 compose down -v 或清空 data。新建部署没有自动迁移旧密码账号的逻辑。
+
+上线检查包括：公网 TLS、深链、匿名 API 401、登录/取消/重试、管理员身份、普通用户隔离、退出与刷新、真实策略研究。健康检查不能替代真实授权和研究验收。市场授权由应用管理员配置，缺少授权必须明确失败，不能用模拟行情替代。
+
 # 计算策略的离线运行环境
 
 计算策略随包提供 Python stdio MCP 入口和依赖声明，运行时不联网安装依赖。

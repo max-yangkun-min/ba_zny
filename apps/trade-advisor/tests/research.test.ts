@@ -1,3 +1,4 @@
+import {seedAdmin,seedUser,login as fixtureLogin} from './identity.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,readFile,rm} from 'node:fs/promises';
@@ -13,8 +14,8 @@ import {createRequire} from 'node:module';
 
 async function setup(){
   const directory=await mkdtemp(join(tmpdir(),'research-')),store=new Store(directory);
-  await store.bootstrap({username:'admin',password:'test-password-123',secret:await readFile(store.secretFile,'utf8')});
-  const {record:a}=await store.login('admin','test-password-123'),b=await store.createUser(a,{username:'second',password:'second-password-123'});
+  seedAdmin(store);
+  const {record:a}=await fixtureLogin(store,'admin'),b=await seedUser(store,'second','user');
   const strategies=new StrategyService(store,directory),service=new ResearchService(store,strategies);
   const files=[{path:'SKILL.md',content:'# 研究\n依据证据定性判断。'},{path:'strategy.json',content:JSON.stringify({format:1,name:'定性研究',description:'纯定性',conditions:[],dataRequirements:[],flow:[],inputSchema:{type:'object',properties:{window:{type:'integer',minimum:1,default:20}},additionalProperties:false},deliveries:['markdown']})}];
   const draft=await strategies.save(a.id,{files,requestId:'draft-first'}),version=await strategies.publish(a.id,draft.id,draft.revision,'publish-first');

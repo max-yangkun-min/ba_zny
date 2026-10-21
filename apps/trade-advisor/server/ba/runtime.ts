@@ -1,6 +1,7 @@
+import {userClient} from './client.js';
 import {ResearchQuestions} from '../research/questions.js';
 import {projectionObserver} from './observer.js';
-import {BladeClient,type AgentSession} from '@blade-hq/agent-client';
+import {type BladeClient,type AgentSession} from '@blade-hq/agent-client';
 import type {Store} from '../store.js';
 import type {RunContext} from '../../shared/research.js';
 import {ApiError} from '../store.js';
@@ -26,12 +27,12 @@ export class ResearchRuntime {
   private working=new Map<string,Promise<void>>();private active=new Map<string,Connection>();private clients=new Map<string,{authorization:string;client:BladeClient}>();private closed=false;
   constructor(private store:Store,private auth:V2Store,private research:ResearchService,private strategies:StrategyService,private market:MarketService,private clientFactory?:(owner:string)=>BladeClient){this.questions=new ResearchQuestions(store,research);this.journal=new Executions(store,auth);this.worker=this.journal.workerId();}
   private client(owner:string){if(this.clientFactory)return this.clientFactory(owner);const authorization=this.auth.authorizationEpoch(owner),old=this.clients.get(owner);if(old?.authorization===authorization)return old.client;
-    old?.client.hub.disposeAll();old?.client.hub.disconnect();const binding=this.auth.binding(owner),client=new BladeClient({baseUrl:binding.url,token:this.auth.decrypt(binding.token),tokenStorage:'memory',fetchImpl:(input,init)=>fetch(input,{...init,signal:init?.signal?AbortSignal.any([init.signal,AbortSignal.timeout(30000)]):AbortSignal.timeout(30000)})});this.clients.set(owner,{authorization,client});return client;
+    old?.client.hub.disposeAll();old?.client.hub.disconnect();const client=userClient(this.auth,owner);this.clients.set(owner,{authorization,client});return client;
   }
   async enqueue(owner:string,input:{versionId:string;input:Record<string,unknown>;model?:string;requestId:string;kind?:'research'|'trial'|'backtest'|'review'|'explanation'|'creation'},guard:()=>void=()=>{this.auth.actor(owner);},context:RunContext={}){
     guard();const authorization=this.auth.authorizationEpoch(owner),epoch=this.auth.epoch(owner),catalog=await this.client(owner).models.list();guard();
     if(authorization!==this.auth.authorizationEpoch(owner)||epoch!==this.auth.epoch(owner))throw new ApiError('授权已变化，请重新确认运行',409);
-    const requested=input.model||this.auth.settings(owner).model||this.auth.global().defaultModel||'deepseek-4.1-flash';
+    const requested=input.model||this.auth.settings(owner).model||this.auth.global().defaultModel||catalog.default||'';
     const model=resolveModel(catalog,requested);
     const result=await this.research.create(owner,{...input,model},()=>{guard();if(authorization!==this.auth.authorizationEpoch(owner)||epoch!==this.auth.epoch(owner))throw new ApiError('授权已变化',401);},r=>{const execution=this.journal.create(owner,r);if(context.reuse)this.journal.save({...execution,...context.reuse});this.journal.event(r.id,'queued','queued','运行已接收，等待后台执行');},context);this.wake();return result;
   }

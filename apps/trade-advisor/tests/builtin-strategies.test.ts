@@ -1,3 +1,4 @@
+import {seedAdmin,seedUser,login as fixtureLogin} from './identity.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,readFile,rm} from 'node:fs/promises';
@@ -11,8 +12,8 @@ import {validateSchema} from '../server/strategies/schema.js';
 test('three real builtin packages are shared immutable publications and copy to a private draft',async()=>{
   const directory=await mkdtemp(join(tmpdir(),'builtin-strategies-')),store=new Store(directory);
   try{
-    await store.bootstrap({username:'admin',password:'test-password-123',secret:await readFile(store.secretFile,'utf8')});
-    const owner=(await store.login('admin','test-password-123')).record,other=await store.createUser(owner,{username:'other',password:'test-password-123'});
+    seedAdmin(store);
+    const owner=(await fixtureLogin(store,'admin')).record,other=await seedUser(store,'other','user');
     const service=new StrategyService(store,directory);await installBuiltinStrategies(service);await installBuiltinStrategies(service);
     const list=service.list(owner.id);assert.equal(list.length,3);assert(list.every(p=>p.source==='builtin'&&p.version===1));
     for(const p of list){assert.deepEqual((await validateSchema(p.manifest.inputSchema,{securities:['600000.SH','300130.SZ']})).securities,['600000.SH','300130.SZ']);await assert.rejects(validateSchema(p.manifest.inputSchema,{securities:['invalid']}),/契约校验失败/);}

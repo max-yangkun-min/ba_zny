@@ -1,3 +1,4 @@
+import {seedAdmin,seedUser,login as fixtureLogin} from './identity.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,readFile,rm} from 'node:fs/promises';
@@ -16,7 +17,7 @@ import type {MarketQuery} from '../shared/market.js';
 const days=['2026-09-01','2026-09-02','2026-09-03','2026-09-04'];
 const code='600000.SH';
 async function until(check:()=>boolean){for(let i=0;i<200;i++){if(check())return;await new Promise(r=>setTimeout(r,30));}assert.fail('Evaluation did not reach expected state');}
-async function setup(verified=true){const directory=await mkdtemp(join(tmpdir(),'evaluation-service-')),store=new Store(directory);await store.bootstrap({username:'admin',password:'test-password-123',secret:await readFile(store.secretFile,'utf8')});const owner=(await store.login('admin','test-password-123')).record,other=await store.createUser(owner,{username:'other',password:'test-password-123'}),auth=new V2Store(store,directory);
+async function setup(verified=true){const directory=await mkdtemp(join(tmpdir(),'evaluation-service-')),store=new Store(directory);seedAdmin(store);const owner=(await fixtureLogin(store,'admin')).record,other=await seedUser(store,'other','user'),auth=new V2Store(store,directory);
   store.db.prepare('INSERT INTO v2_bindings VALUES(?,?,?,?,NULL,?)').run(owner.id,'https://controlled.invalid',auth.encrypt('controlled-token'),'controlled-user',auth.epoch(owner.id));
   let upstream=0;
   const provider=(id:MarketProvider['id'],capabilities:MarketProvider['capabilities']):MarketProvider=>({id,capabilities,query:async(q:MarketQuery):Promise<ProviderResult>=>{

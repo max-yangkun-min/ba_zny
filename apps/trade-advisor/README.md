@@ -16,7 +16,7 @@ pnpm install --frozen-lockfile
 pnpm --filter @agent/trade-advisor dev
 ```
 
-打开 http://127.0.0.1:21030。开发命令同时启动 Node（21031）、Python 行情网关（8767）和 Vite。首次启动在 `apps/trade-advisor/data/bootstrap.secret` 生成初始化凭证，在页面填入该凭证创建首个管理员。应用登录后在「配置中心 → 智能体连接」单独授权 BA，默认连接 https://agent.bladeai.com.cn。当前授权回调入口按生产地址 http://192.168.130.216:21031 配置，真实授权验收请使用该入口。
+打开 http://127.0.0.1:21030。开发命令同时启动 Node（21031）、Python 行情网关（8767）和 Vite。点击“登录一路长红”打开统一登录窗口，完成后返回工作台。应用后端固定连接 `https://agent.preview.bladeai.com.cn`，凭据加密保存在私有数据目录，浏览器仅持有 HttpOnly 应用 Cookie；无需单独配置连接或应用密码。管理员按部署配置中的稳定用户 ID 指定，首个登录用户不会自动成为管理员。开发时复制 `deploy/config.production.example.json` 到 `config.local.json`，将 `publicUrl` 改为实际浏览器入口（默认开发地址 `http://127.0.0.1:21030`），`dataDir` 改为 `./data`。
 
 ```bash
 # 从仓库 web 目录运行
@@ -26,21 +26,21 @@ pnpm --filter @agent/trade-advisor build
 pnpm --filter @agent/trade-advisor start
 ```
 
-构建输出在 `dist/web` 与 `dist/server`。`start` 启动 Node 与 Python，Node 在 http://127.0.0.1:21031 同时提供页面、业务 API、CLI 静态资源与深链。`preview` 仅用于验证生产前端，需要已启动的 Node 后端。本期不提供镜像或发版流程。
+构建输出在 `dist/web` 与 `dist/server`。`start` 启动 Node 与 Python，Node 在 http://127.0.0.1:21031 同时提供页面、业务 API、CLI 静态资源与深链。`preview` 仅用于验证生产前端，需要已启动的 Node 后端。独立容器部署见 [部署说明](deploy/README.md)，不与 BA/PA 共用发布或数据目录。
 
 `dev` 和 `build` 从当前安装的 `@blade-hq/agent-react` 发布包复制完整聊天样式到 `public/agent-chat.css`，不需要构建仓库内的 SDK。
 
-`deploy/trade-advisor.service` 提供独立 Linux 服务配置示例：运行账号为 `trade-advisor`，运行目录为 `/opt/trade-advisor/current`，持久数据为 `/opt/trade-advisor/data`（在运行目录建立 `data` 软链接）。调整 Node/Python 路径后安装服务文件。首次初始化凭证在持久目录 `bootstrap.secret`，不要写入日志或提交。示例显式使用北京时间，SDK 库目录需允许运行账号写入其私有 ini。Python 与 SDK 依赖应装在本应用独立虚拟环境，避免影响其他服务。
+`deploy/trade-advisor.service` 保留 Linux systemd 运行示例。新公网部署使用独立容器、配置和全新 data 目录，不搬迁旧试运行账号与交易数据。Node 与 Python 行情服务必须指向同一 `data/`；裸机部署时持久目录在运行目录用 `data` 软链接接入。
 
 ## 所有权与数据
 
-- `server/`：Fastify 登录与业务 API，SQLite 用户、会话与业务记录存储；密码异步 scrypt，业务记录 owner 由服务端写入。
+- `server/`：Fastify 登录与业务 API，SQLite 用户、会话与业务记录存储；统一授权建立应用会话，业务记录 owner 由服务端写入。
 - `data/`：`trade-advisor.sqlite`、规则、额度 SQLite、行情缓存与通达信私有配置，禁止入库。
 - `scripts/`：独立 Python 行情、分析任务与额度服务；只监听本机，由 Node 转发；Python 通过本机 Node `/api/auth/me` 核验当前用户。
 - `src/data-client.ts`：应用业务 API 客户端。BA 接口只通过 `BladeClient`。
 - `public/agent/gap_up_cli.py`：安装到 BA 沙盒的业务 CLI。策略 Markdown 直接存 SQLite，不需要文件存储服务。
 
-真实 BA 沙盒必须能访问应用地址，`127.0.0.1` 不能作为远端沙盒的业务地址。V2 通过公开 SDK 服务端保存用户各自的加密授权；安装到沙盒的 `trade-advisor` CLI 只使用当前任务的受限凭据，不使用全权应用登录凭据或通达信 Token。默认业务地址 http://192.168.130.216:21031；沙盒不可达则明确阻断，不自动新增公网入口。行情依赖外部来源；网络或授权不可用时会显式失败。
+真实 BA 沙盒必须能访问应用地址，`127.0.0.1` 不能作为远端沙盒的业务地址。应用通过公开 SDK 在服务端保存用户各自的加密授权；研究工具只使用当前任务的受限凭据，不使用全权应用登录凭据或通达信 Token。公网产品入口为 https://trade.bladeai.com.cn；当前研究通过应用后端的工具连接接入 BA，普通用户不需要管理沙盒或连接地址。行情依赖外部来源；网络或授权不可用时会显式失败。
 
 正式需求、结构与逐功能验收见 [V2 记录](../../docs/specs/261014-trade-advisor-v2/acceptance.md)。旧业务表保留隔离，不自动转为新版策略或推荐。回测的历史成分、复权和执行能力尚未闭环，当前明确失败，不能据此认定回测已实现。
 

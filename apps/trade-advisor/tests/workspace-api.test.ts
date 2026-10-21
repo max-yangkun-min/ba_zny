@@ -1,3 +1,4 @@
+import {seedAdmin,seedUser,login as fixtureLogin} from './identity.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,readFile,rm} from 'node:fs/promises';
@@ -9,8 +10,8 @@ test('workspace routes derive ownership from login, preserve versions and enforc
   const dir=await mkdtemp(join(tmpdir(),'workspace-api-')),f=await createApp(dir);
   const request=async(method:any,url:string,payload:any,token:string)=>{const r=await f.app.inject({method,url,payload,headers:{authorization:'Bearer '+token}});return {status:r.statusCode,body:r.json()};};
   try{
-    await f.store.bootstrap({username:'admin',password:'test-password-123',secret:await readFile(f.store.secretFile,'utf8')});
-    const a=await f.store.login('admin','test-password-123');await f.store.createUser(a.record,{username:'second',password:'second-password-123'});const b=await f.store.login('second','second-password-123');
+    seedAdmin(f.store);
+    const a=await fixtureLogin(f.store,'admin');await seedUser(f.store,'second','user');const b=await fixtureLogin(f.store,'second');
     assert.equal((await request('GET','/api/workspace/strategies',undefined,'invalid')).status,401);
     const files=[{path:'SKILL.md',content:'# 研究\n用可获得资料回答问题。'},{path:'strategy.json',content:JSON.stringify({format:1,name:'研究',description:'只做定性研究',conditions:[],dataRequirements:[],flow:[],inputSchema:{type:'object'},deliveries:['markdown']})}];
     assert.equal((await request('POST','/api/workspace/strategies',{files,owner:b.record.id,requestId:'foreign-owner'},a.token)).status,422);
@@ -37,25 +38,7 @@ test('workspace routes derive ownership from login, preserve versions and enforc
     f.store.logout(a.token);assert.equal((await request('GET','/api/workspace/strategies/'+saved.body.id,undefined,a.token)).status,401);
     assert.equal((await request('GET','/api/workspace/research/'+research.id+'/messages',undefined,a.token)).status,401);
     // Newly added evidence must not prevent the existing account-deletion operation.
-    const fresh=await f.store.login('admin','test-password-123');const ordinary=await f.strategies.save(b.record.id,{files});assert.ok(ordinary.id);
+    const fresh=await fixtureLogin(f.store,'admin');const ordinary=await f.strategies.save(b.record.id,{files});assert.ok(ordinary.id);
     f.store.deleteUser(fresh.record,b.record.id);assert.equal(f.store.user(b.record.id),null);
-  }finally{await f.app.close();await rm(dir,{recursive:true,force:true});}
-});
-
-test('changing BA address invalidates a pending authorization before exchanging its code',async()=>{
-  const dir=await mkdtemp(join(tmpdir(),'workspace-authorization-')),f=await createApp(dir);
-  try{
-    await f.store.bootstrap({username:'admin',password:'test-password-123',secret:await readFile(f.store.secretFile,'utf8')});
-    const login=await f.store.login('admin','test-password-123'),headers={authorization:'Bearer '+login.token};
-    await f.app.inject({method:'PATCH',url:'/api/settings',headers,payload:{baUrl:'https://example.invalid'}});
-    const started=await f.app.inject({method:'POST',url:'/api/integrations/ba/start',headers,payload:{}});assert.equal(started.statusCode,200);
-    const cookie=String(started.headers['set-cookie']).split(';')[0];
-    await f.app.inject({method:'PATCH',url:'/api/settings',headers,payload:{baUrl:'http://192.168.130.216:8020'}});
-    const original=globalThis.fetch;let calls=0;
-    try{
-      globalThis.fetch=async()=>{calls++;throw new Error('Must not exchange stale authorization');};
-      const completed=await f.app.inject({method:'POST',url:'/api/integrations/ba/complete',headers:{...headers,cookie},payload:{state:started.json().state,code:'stale-code'}});
-      assert.equal(completed.statusCode,400);assert.equal(calls,0);assert.equal((f.store.db.prepare('SELECT count(*) n FROM v2_bindings').get() as any).n,0);
-    }finally{globalThis.fetch=original;}
   }finally{await f.app.close();await rm(dir,{recursive:true,force:true});}
 });

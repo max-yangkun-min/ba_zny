@@ -16,8 +16,6 @@ export function currentUserId(): string {
 
 export function sessionEnv(): Record<string, string> {
   const env: Record<string, string> = { GAPUP_DATA_BASE: location.origin };
-  const token = dataClient.authStore.token;
-  if (token) env.GAPUP_APP_TOKEN = token;
   return env;
 }
 

@@ -1,3 +1,4 @@
+import {seedAdmin,seedUser,login as fixtureLogin} from './identity.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
@@ -11,7 +12,7 @@ const files=(name='观察策略')=>[
   {path:'SKILL.md',content:'# '+name+'\n结合证据进行定性研究，缺少资料时说明原因。'},
   {path:'strategy.json',content:JSON.stringify({format:1,name,description:'定性分析，不要求固定计算脚本',conditions:[],dataRequirements:[],flow:['读取输入','形成研究报告'],inputSchema:{type:'object',properties:{window:{type:'integer',minimum:1,default:20}},additionalProperties:false},deliveries:['markdown']})},
 ];
-async function setup(){const directory=await mkdtemp(join(tmpdir(),'strategy-packages-')),store=new Store(directory);await store.bootstrap({username:'admin',password:'test-password-123',secret:await readFile(store.secretFile,'utf8')});const a=await store.login('admin','test-password-123');const b=await store.createUser(a.record,{username:'second',password:'second-password-123'});return {directory,store,a,b,service:new StrategyService(store,directory),close:async()=>{store.close();await rm(directory,{recursive:true,force:true});}};}
+async function setup(){const directory=await mkdtemp(join(tmpdir(),'strategy-packages-')),store=new Store(directory);seedAdmin(store);const a=await fixtureLogin(store,'admin');const b=await seedUser(store,'second','user');return {directory,store,a,b,service:new StrategyService(store,directory),close:async()=>{store.close();await rm(directory,{recursive:true,force:true});}};}
 
 test('file packages support qualitative strategies, immutable publication, revisions and owner isolation',async()=>{
   const f=await setup();try{

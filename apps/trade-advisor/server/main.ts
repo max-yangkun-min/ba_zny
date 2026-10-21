@@ -1,11 +1,13 @@
 import {resolve} from 'node:path';
 import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
+import {loadConfig} from './config.js';
 import {createApp} from './index.js';
 export {createApp} from './index.js';
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const {app} = await createApp();
+  const config=loadConfig();
+  const {app} = await createApp(config.dataDir,{config});
   const python = spawn(process.env.TRADE_ADVISOR_PYTHON || 'python3',['scripts/gap_up_server.py','8767'],{stdio:'inherit'});
   let closing = false;
   const close = async () => {if (closing) return;closing=true;python.kill();await app.close();};

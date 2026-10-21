@@ -1,3 +1,4 @@
+import {seedAdmin,seedUser,login as fixtureLogin} from './identity.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,readFile,rm} from 'node:fs/promises';
@@ -9,7 +10,7 @@ const buy={code:'600000.SH',executedAt:'2025-09-01T09:35:00+08:00',side:'buy',qu
 test('actual trades preview first, import atomically, deduplicate across retries and keep owner ledgers separate after reopen',async()=>{
   const dir=await mkdtemp(join(tmpdir(),'actual-trades-'));let store=new Store(dir);
   try{
-    await store.bootstrap({username:'admin',password:'test-password-123',secret:await readFile(store.secretFile,'utf8')});const a=(await store.login('admin','test-password-123')).record,b=await store.createUser(a,{username:'other',password:'test-password-123'});let ledger=new ActualTrades(store);
+    seedAdmin(store);const a=(await fixtureLogin(store,'admin')).record,b=await seedUser(store,'other','user');let ledger=new ActualTrades(store);
     const p=ledger.preview(a.id,{trades:[buy,buy]});assert.equal(p.trades.length,1);assert.equal(p.duplicates,1);assert.equal(ledger.ledger(a.id).trades.length,0);
     assert.throws(()=>ledger.confirm(b.id,p.id,'foreign-preview'),/不存在/);assert.equal(ledger.confirm(a.id,p.id,'confirm-first').inserted,1);assert.equal(ledger.confirm(a.id,p.id,'confirm-first').inserted,1);
     assert.equal(ledger.confirm(a.id,p.id,'confirm-retry').inserted,0);assert.equal(ledger.ledger(a.id).fees,5);

@@ -1,3 +1,4 @@
+import {seedAdmin,seedUser,login as fixtureLogin} from './identity.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,readFile,rm} from 'node:fs/promises';
@@ -13,8 +14,8 @@ test('file tool captures only its bound session, pins bytes across retries, enfo
   const client=remote.client();client.responseFromInit=async(path)=>{reads++;lastPath=path;return new Response(body);};
   const {app,store,strategies,research,runtime}=await createApp(directory,{clientFactory:()=>client,marketProviders:[],startWorkers:false});
   try{
-    await store.bootstrap({username:'admin',password:'test-password-123',secret:await readFile(store.secretFile,'utf8')});
-    const a=await store.login('admin','test-password-123');await store.createUser(a.record,{username:'other',password:'test-password-123'});const b=await store.login('other','test-password-123');
+    seedAdmin(store);
+    const a=await fixtureLogin(store,'admin');await seedUser(store,'other','user');const b=await fixtureLogin(store,'other');
     // The controlled client owns no credentials; only the app's authenticated actor is exercised.
     const draft=await strategies.save(a.record.id,{files:[{path:'SKILL.md',content:'# 文件研究'},{path:'strategy.json',content:JSON.stringify({format:1,name:'文件研究',description:'受控测试',conditions:[],dataRequirements:[],flow:[],inputSchema:{type:'object'},deliveries:['file']})}]});
     const run=await research.create(a.record.id,{versionId:draft.id,input:{},model:'deepseek-4.1-flash',kind:'trial',requestId:'create-file-trial'});

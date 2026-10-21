@@ -1,3 +1,4 @@
+import {seedAdmin,seedUser,login as fixtureLogin} from './identity.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,readFile,rm} from 'node:fs/promises';
@@ -9,8 +10,8 @@ test('missing and non-string object IDs or publish request IDs fail before SQLit
   const directory=await mkdtemp(join(tmpdir(),'invalid-api-'));
   const state=await createApp(directory,{startWorkers:false,marketProviders:[],clientFactory:()=>{throw new Error('Unexpected model access');}});
   try{
-    await state.store.bootstrap({username:'admin',password:'test-password-123',secret:await readFile(state.store.secretFile,'utf8')});
-    const user=await state.store.login('admin','test-password-123');
+    seedAdmin(state.store);
+    const user=await fixtureLogin(state.store,'admin');
     const headers={authorization:'Bearer '+user.token};
     for(const [url,key] of [['/api/strategies/validate','version_id'],['/api/subscriptions','version_id'],['/api/runs','version_id'],['/api/reviews','recommendation_id'],['/api/reviews/analyze','recommendation_id'],['/api/workspace/strategies/missing/publish','requestId']]){
       for(const invalid of [undefined,null,{},42,'']){

@@ -1,3 +1,4 @@
+import {seedAdmin,seedUser,login as fixtureLogin} from './identity.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,readFile,rm} from 'node:fs/promises';
@@ -11,7 +12,7 @@ import {MarketService} from '../server/market/service.js';
 import {ResearchRuntime} from '../server/ba/runtime.js';
 import {ControlledBA} from './helpers/research-ba.js';
 async function until(check:()=>boolean){for(let i=0;i<100;i++){if(check())return;await new Promise(r=>setTimeout(r,30));}assert.fail('Background condition not reached');}
-async function setup(limit=20){const directory=await mkdtemp(join(tmpdir(),'research-runtime-')),store=new Store(directory);await store.bootstrap({username:'admin',password:'test-password-123',secret:await readFile(store.secretFile,'utf8')});const admin=(await store.login('admin','test-password-123')).record,owner=await store.createUser(admin,{username:'researcher',password:'test-password-123',daily_limit:limit});const auth=new V2Store(store,directory);
+async function setup(limit=20){const directory=await mkdtemp(join(tmpdir(),'research-runtime-')),store=new Store(directory);seedAdmin(store);const admin=(await fixtureLogin(store,'admin')).record,owner=await seedUser(store,'researcher','user',limit);const auth=new V2Store(store,directory);
   store.db.prepare('INSERT INTO v2_bindings VALUES(?,?,?,?,NULL,?)').run(owner.id,'https://ba.invalid',auth.encrypt('controlled-account-token'),'controlled-ba-user',auth.epoch(owner.id));
   const strategies=new StrategyService(store,directory),research=new ResearchService(store,strategies),market=new MarketService(store,directory,[]),remote=new ControlledBA();
   const draft=await strategies.save(owner.id,{files:[{path:'SKILL.md',content:'# 受控策略\n不调用行情'},{path:'strategy.json',content:JSON.stringify({format:1,name:'受控策略',description:'运行恢复验证',conditions:[],dataRequirements:[],flow:[],inputSchema:{type:'object'},deliveries:['markdown']})}]});const version=await strategies.publish(owner.id,draft.id,draft.revision,'publish-fixture');
@@ -92,7 +93,7 @@ test('restart resumes the same session and accepted unknown-ack request without 
 });
 test('disabled account stops background work and refunds; unknown session creation never auto-duplicates',async()=>{
   const f=await setup();try{const runtime=f.runtime(),r=await runtime.enqueue(f.owner.id,f.input('disable-first'));runtime.pump();await until(()=>f.remote.uniqueExecutions===1);await f.store.updateUser(f.admin,f.owner.id,{disabled:true});await until(()=>{const row=f.store.db.prepare('SELECT body FROM research_runs WHERE id=?').get(r.id) as any;return JSON.parse(row.body).status==='failed';});assert.equal(f.auth.quota(f.owner.id,true).pending,0);assert.equal(f.auth.quota(f.owner.id,true).used,0);
-    await f.store.updateUser(f.admin,f.owner.id,{disabled:false});const next=await runtime.enqueue(f.owner.id,f.input('ambiguous-create'));const e=runtime.journal.get(next.id);runtime.journal.save({...e,phase:'creating'});runtime.pump();await until(()=>f.research.get(f.owner.id,next.id).status==='failed');assert.equal(f.remote.creates,1);assert.match(f.research.get(f.owner.id,next.id).error!,/不重复创建/);
+    await f.store.updateUser(f.admin,f.owner.id,{disabled:false});/* A fresh unified login rebinds the authorization after re-enabling. */f.auth.db.prepare('UPDATE v2_bindings SET epoch=? WHERE owner=?').run(f.auth.epoch(f.owner.id),f.owner.id);const next=await runtime.enqueue(f.owner.id,f.input('ambiguous-create'));const e=runtime.journal.get(next.id);runtime.journal.save({...e,phase:'creating'});runtime.pump();await until(()=>f.research.get(f.owner.id,next.id).status==='failed');assert.equal(f.remote.creates,1);assert.match(f.research.get(f.owner.id,next.id).error!,/不重复创建/);
   }finally{await f.close();}
 });
 
@@ -102,4 +103,17 @@ test('explicit cancellation waits for the BA stop acknowledgement before disposi
     f.remote.stopGate=new Promise<void>(resolve=>{release=resolve;});runtime.cancel(f.owner.id,run.id);let closed=false;const closing=runtime.close().then(()=>{closed=true;});await until(()=>f.remote.stops===1);await new Promise(r=>setTimeout(r,20));assert.equal(closed,false);
     release();await closing;assert.equal(runtime.journal.get(run.id).stop?.confirmed,true);assert.equal(f.remote.stops,1);assert.equal(f.auth.quota(f.owner.id).pending,0);
   }finally{release();await f.close();}
+});
+
+test('unconfigured research freezes the live catalog default instead of an obsolete model name',async()=>{
+ const f=await setup();try{
+  const client=f.remote.client();client.models.list=async()=>({default:'live-provider/current-model',models:[{id:'live-provider/current-model',label:'Current'}]});
+  const runtime=new ResearchRuntime(f.store,f.auth,f.research,f.strategies,f.market,()=>client);
+  try{
+   const run=await runtime.enqueue(f.owner.id,f.input('live-default-model'));
+   assert.equal(f.research.get(f.owner.id,run.id).model,'live-provider/current-model');
+   await assert.rejects(()=>runtime.enqueue(f.owner.id,{...f.input('unavailable-explicit-model'),model:'old/model'}),/无法使用/);
+   runtime.cancel(f.owner.id,run.id);
+  }finally{await runtime.close();}
+ }finally{await f.close();}
 });

@@ -1,6 +1,6 @@
+import {auditIdentities} from './identity.js';
 /** Explicit small-sample real-source audit. No models, production users or jobs. */
 import {spawn} from 'node:child_process';
-import {randomBytes} from 'node:crypto';
 import {open,readFile,writeFile} from 'node:fs/promises';
 import {resolve,join} from 'node:path';
 import {createApp} from '../../server/index.js';
@@ -19,9 +19,7 @@ const state=await createApp(directory,{startWorkers:false,marketProviders:provid
 let child:ReturnType<typeof spawn>|undefined;const log=await open(reportFile+'.gateway.log','w',0o600);
 const report:any={createdAt:new Date().toISOString(),mode:'isolated-real-http-real-providers',productionUsersChanged:false,productionJobsCreated:false,modelCalls:0,queries:[],isolation:[]};
 try{
-  if(!state.store.needsBootstrap())throw new Error('Audit data directory must start with a fresh app database');
-  const password=randomBytes(24).toString('base64url');await state.store.bootstrap({username:'data_audit',password,secret:await readFile(state.store.secretFile,'utf8')});
-  const login=await state.store.login('data_audit',password);const second=await state.store.createUser(login.record,{username:'audit_other',password});const other=await state.store.login(second.username,password);
+  const identities=auditIdentities(state.store,'data_audit','audit_other'),login=identities.login,other=identities.other!;
   const appOrigin=await state.app.listen({host:'127.0.0.1',port:0});
   const ready=join(directory,'gateway-ready.json');
   child=spawn(process.env.TRADE_ADVISOR_PYTHON||'python3',[resolve('scripts/acceptance/data-live-gateway.py')],{env:{...process.env,TRADE_AUDIT_AUTH_ORIGIN:appOrigin,TRADE_AUDIT_READY_FILE:ready,GAPUP_QUOTA_DB:join(directory,'audit-quota.sqlite')},stdio:['ignore',log.fd,log.fd]});

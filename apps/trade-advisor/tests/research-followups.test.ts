@@ -1,3 +1,4 @@
+import {seedAdmin,seedUser,login as fixtureLogin} from './identity.js';
 import AjvModule from 'ajv';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -9,8 +10,8 @@ import {ControlledBA} from './helpers/research-ba.js';
 async function until(check:()=>boolean){for(let i=0;i<150;i++){if(check())return;await new Promise(r=>setTimeout(r,30));}assert.fail('Run did not reach expected state');}
 async function setup(){
   const directory=await mkdtemp(join(tmpdir(),'research-followups-')),remote=new ControlledBA(),f=await createApp(directory,{startWorkers:false,clientFactory:()=>remote.client(),marketProviders:[]});
-  await f.store.bootstrap({username:'admin',password:'test-password-123',secret:await readFile(f.store.secretFile,'utf8')});
-  const login=await f.store.login('admin','test-password-123'),owner=login.record,other=await f.store.createUser(owner,{username:'other',password:'test-password-123'}),otherLogin=await f.store.login('other','test-password-123');
+  seedAdmin(f.store);
+  const login=await fixtureLogin(f.store,'admin'),owner=login.record,other=await seedUser(f.store,'other','user'),otherLogin=await fixtureLogin(f.store,'other');
   for(const user of [owner,other])f.store.db.prepare('INSERT INTO v2_bindings VALUES(?,?,?,?,NULL,?)').run(user.id,'https://controlled.invalid',f.v2.store.encrypt('controlled-token'),'controlled-user',f.v2.store.epoch(user.id));
   const draft=await f.strategies.save(owner.id,{files:[{path:'SKILL.md',content:'# 研究\n受控测试，不声称真实行情'},{path:'strategy.json',content:JSON.stringify({format:1,name:'受控方法',description:'验证迭代关系',conditions:[],dataRequirements:[],flow:[],inputSchema:{type:'object',properties:{window:{type:'integer'}},additionalProperties:false},deliveries:['markdown']})}]});
   const version=await f.strategies.publish(owner.id,draft.id,draft.revision,'publish-fixture'),original=await f.research.create(owner.id,{versionId:version.id,input:{window:20},model:'deepseek-4.1-flash',requestId:'original-fixture'});

@@ -1,3 +1,4 @@
+import {seedAdmin,seedUser,login as fixtureLogin} from './identity.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,readFile,rm} from 'node:fs/promises';
@@ -8,7 +9,7 @@ import {ControlledBA} from './helpers/research-ba.js';
 async function until(check:()=>boolean){for(let i=0;i<150;i++){if(check())return;await new Promise(r=>setTimeout(r,30));}assert.fail('Question condition not reached');}
 async function setup(){
   const directory=await mkdtemp(join(tmpdir(),'research-questions-')),remote=new ControlledBA();let current=await createApp(directory,{startWorkers:false,clientFactory:()=>remote.client(),marketProviders:[]});
-  await current.store.bootstrap({username:'admin',password:'test-password-123',secret:await readFile(current.store.secretFile,'utf8')});const login=await current.store.login('admin','test-password-123');await current.store.createUser(login.record,{username:'other',password:'test-password-123'});const other=await current.store.login('other','test-password-123'),owner=login.record.id;
+  seedAdmin(current.store);const login=await fixtureLogin(current.store,'admin');await seedUser(current.store,'other','user');const other=await fixtureLogin(current.store,'other'),owner=login.record.id;
   current.store.db.prepare('INSERT INTO v2_bindings VALUES(?,?,?,?,NULL,?)').run(owner,'https://controlled.invalid',current.v2.store.encrypt('controlled-token'),'controlled-user',current.v2.store.epoch(owner));
   const conversation=await current.conversations.open(owner,{intent:'请先确认我的趋势口径',requestId:'question-conversation'}),run=await current.conversations.send(owner,conversation.id,{message:'请先问我口径，再继续创作',requestId:'question-first-turn'});
   current.runtime.pump();await until(()=>remote.uniqueExecutions===1);const session=current.research.get(owner,run.id).sessionId!;

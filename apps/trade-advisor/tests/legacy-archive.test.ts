@@ -1,3 +1,4 @@
+import {seedAdmin,seedUser,login as fixtureLogin} from './identity.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,readFile,rm} from 'node:fs/promises';
@@ -8,7 +9,7 @@ import {createApp} from '../server/index.js';
 test('legacy writes and MCP are retired while owned records, accounts and configuration remain readable',async()=>{
   const directory=await mkdtemp(join(tmpdir(),'legacy-archive-')),f=await createApp(directory,{startWorkers:false,marketProviders:[]});
   try{
-    await f.store.bootstrap({username:'admin',password:'test-password-123',secret:await readFile(f.store.secretFile,'utf8')});const a=await f.store.login('admin','test-password-123');await f.store.createUser(a.record,{username:'other',password:'test-password-123'});const b=await f.store.login('other','test-password-123');
+    seedAdmin(f.store);const a=await fixtureLogin(f.store,'admin');await seedUser(f.store,'other','user');const b=await fixtureLogin(f.store,'other');
     f.store.db.prepare('INSERT INTO v2_bindings VALUES(?,?,?,?,NULL,?)').run(a.record.id,'https://controlled.invalid',f.v2.store.encrypt('controlled-token'),'controlled-user',f.v2.store.epoch(a.record.id));
     const version=f.v2.store.version(a.record.id,'builtin-trend-v1'),job=f.v2.store.createJob(a.record.id,'recommend',{package:version.package,scope:{mode:'all',industries:[]}},'archived-run','controlled');f.v2.store.finish(job.id,'failed',null,'旧错误记录');
     const request=(method:any,url:string,token=a.token,payload?:any)=>f.app.inject({method,url,headers:{authorization:'Bearer '+token},payload});
@@ -24,7 +25,7 @@ test('legacy writes and MCP are retired while owned records, accounts and config
 test('restart archives old pending jobs and releases reservations without altering completed historical results',async()=>{
   const directory=await mkdtemp(join(tmpdir(),'legacy-retirement-'));let f=await createApp(directory,{startWorkers:false,marketProviders:[]});
   try{
-    await f.store.bootstrap({username:'admin',password:'test-password-123',secret:await readFile(f.store.secretFile,'utf8')});const {record:owner}=await f.store.login('admin','test-password-123');
+    seedAdmin(f.store);const {record:owner}=await fixtureLogin(f.store,'admin');
     f.store.db.prepare('INSERT INTO v2_bindings VALUES(?,?,?,?,NULL,?)').run(owner.id,'https://controlled.invalid',f.v2.store.encrypt('controlled-token'),'controlled-user',f.v2.store.epoch(owner.id));
     const pending=f.v2.store.createJob(owner.id,'recommend',{},'legacy-pending','controlled'),finished=f.v2.store.createJob(owner.id,'probe',{},'legacy-finished',null);f.v2.store.finish(finished.id,'completed',{source:'controlled archival fixture'},null);const before=f.v2.store.requireJob(owner.id,finished.id);
     assert.equal(f.v2.store.quota(owner.id).pending,1);await f.app.close();f=await createApp(directory,{startWorkers:false,marketProviders:[]});assert.equal(f.v2.store.requireJob(owner.id,pending.id).status,'canceled');assert.equal(f.v2.store.quota(owner.id).pending,0);assert.deepEqual(f.v2.store.requireJob(owner.id,finished.id),before);

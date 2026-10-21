@@ -1,3 +1,4 @@
+import {seedAdmin,seedUser,login as fixtureLogin} from './identity.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,readFile,rm} from 'node:fs/promises';
@@ -26,8 +27,8 @@ async function waitForRun(read:()=>ReturnType<ResearchService['get']>,ready:(run
 
 test('all builtin research sessions expose the frozen budget and preserve capability limits without sample payloads',async()=>{
  const directory=await mkdtemp(join(tmpdir(),'research-budget-')),store=new Store(directory);
- await store.bootstrap({username:'admin',password:'test-password-123',secret:await readFile(store.secretFile,'utf8')});
- const owner=(await store.login('admin','test-password-123')).record,auth=new V2Store(store,directory);
+ seedAdmin(store);
+ const owner=(await fixtureLogin(store,'admin')).record,auth=new V2Store(store,directory);
  store.db.prepare('INSERT INTO v2_bindings VALUES(?,?,?,?,NULL,?)').run(owner.id,'https://controlled.invalid',auth.encrypt('controlled-token'),'controlled-user',auth.epoch(owner.id));
  const strategies=new StrategyService(store,directory),research=new ResearchService(store,strategies),market=new MarketService(store,directory,[]),remote=new ControlledBA(),runtime=new ResearchRuntime(store,auth,research,strategies,market,()=>remote.client());
  try{

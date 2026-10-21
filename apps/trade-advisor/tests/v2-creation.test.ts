@@ -1,3 +1,4 @@
+import {seedAdmin,seedUser,login as fixtureLogin} from './identity.js';
 import {V2Engine} from '../server/v2-engine.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,8 +11,8 @@ test('Creation cannot consume data, failed samples count, and cached data keeps 
   const directory=mkdtempSync(join(tmpdir(),'trade-creation-')),{app,store,v2}=await createApp(directory);const engine=new V2Engine(v2.store);engine.closed=true;
   const originalFetch=globalThis.fetch;
   try{
-    await store.bootstrap({username:'admin',password:'test-password-123',secret:readFileSync(store.secretFile,'utf8')});
-    const {token,record:user}=await store.login('admin','test-password-123');
+    seedAdmin(store);
+    const {token,record:user}=await fixtureLogin(store,'admin');
     v2.store.db.prepare('INSERT INTO v2_bindings VALUES(?,?,?,?,NULL,?)').run(user.id,'https://example.invalid',v2.store.encrypt('test-only-secret'),user.id,v2.store.epoch(user.id));
     const version=v2.store.version(user.id,'builtin-trend-v1');
     const creation=v2.store.createJob(user.id,'generate',{intent:'edit',package:version.package},'creation-no-data-fixture','model');

@@ -13,7 +13,7 @@ const hash=(bytes:Uint8Array|string)=>createHash('sha256').update(bytes).digest(
 export class ArtifactFiles{
   private root:string;
   constructor(private store:Store){
-    this.root=join(dirname(store.secretFile),'artifact-files');
+    this.root=join(store.directory,'artifact-files');
     store.db.exec(`CREATE TABLE IF NOT EXISTS research_files(id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,research_id TEXT NOT NULL,session_id TEXT NOT NULL,body TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS research_file_captures(owner TEXT NOT NULL,research_id TEXT NOT NULL,request_id TEXT NOT NULL,path TEXT NOT NULL,file_id TEXT NOT NULL REFERENCES research_files(id),PRIMARY KEY(owner,research_id,request_id));`);
   }

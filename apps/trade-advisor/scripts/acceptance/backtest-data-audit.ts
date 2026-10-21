@@ -1,6 +1,6 @@
+import {auditIdentities} from './identity.js';
 /** Real providers, isolated identity, deterministic ledger; does not invoke BA. */
 import {spawn} from 'node:child_process';
-import {randomBytes} from 'node:crypto';
 import {open,readFile,writeFile,mkdir} from 'node:fs/promises';
 import {resolve,join} from 'node:path';
 import {createApp} from '../../server/index.js';
@@ -14,9 +14,7 @@ const providers=[{id:'sw' as const,capabilities:['industries','members'] as cons
 const state=await createApp(directory,{startWorkers:false,marketProviders:providers,clientFactory:()=>{throw new Error('Model access disabled');}});
 const log=await open(reportFile+'.gateway.log','w',0o600);let child:ReturnType<typeof spawn>|undefined;
 try{
-  if(!state.store.needsBootstrap())throw new Error('Requires a fresh test database');
-  const password=randomBytes(24).toString('base64url');await state.store.bootstrap({username:'backtest_audit',password,secret:await readFile(state.store.secretFile,'utf8')});
-  const user=await state.store.login('backtest_audit',password);await state.store.createUser(user.record,{username:'other_audit',password});const other=await state.store.login('other_audit',password);
+  const identities=auditIdentities(state.store,'backtest_audit','other_audit'),user=identities.login,other=identities.other!;
   const appOrigin=await state.app.listen({host:'127.0.0.1',port:0}),ready=join(directory,'gateway-ready.json');
   child=spawn(process.env.TRADE_ADVISOR_PYTHON||'python3',[resolve('scripts/acceptance/data-live-gateway.py')],{env:{...process.env,TRADE_AUDIT_AUTH_ORIGIN:appOrigin,TRADE_AUDIT_READY_FILE:ready,GAPUP_QUOTA_DB:join(directory,'quota.sqlite')},stdio:['ignore',log.fd,log.fd]});
   for(let i=0;i<150;i++){try{origin='http://127.0.0.1:'+JSON.parse(await readFile(ready,'utf8')).port;break;}catch{if(child.exitCode!==null)throw new Error('Gateway exited');await new Promise(r=>setTimeout(r,100));}}

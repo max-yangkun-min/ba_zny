@@ -1,3 +1,4 @@
+import {seedAdmin,seedUser,login as fixtureLogin} from './identity.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,readFile,rm} from 'node:fs/promises';
@@ -11,8 +12,8 @@ import {LegacyStrategyImport} from '../server/strategies/legacy.js';
 test('explicit legacy import is an idempotent private draft with preserved source and no inherited validation',async()=>{
   const directory=await mkdtemp(join(tmpdir(),'strategy-import-')),store=new Store(directory);
   try{
-    await store.bootstrap({username:'admin',password:'test-password-123',secret:await readFile(store.secretFile,'utf8')});
-    const owner=(await store.login('admin','test-password-123')).record,other=await store.createUser(owner,{username:'other',password:'test-password-123'});
+    seedAdmin(store);
+    const owner=(await fixtureLogin(store,'admin')).record,other=await seedUser(store,'other','user');
     const legacy=new V2Store(store,directory),strategies=new StrategyService(store,directory),imports=new LegacyStrategyImport(store,legacy,strategies),version=legacy.strategies(owner.id)[0].latest;
     const count=(store.db.prepare('SELECT COUNT(*) n FROM v2_versions').get() as any).n;
     const [a,b]=await Promise.all([imports.import(owner.id,version.id,'import-original-a',()=>{}),imports.import(owner.id,version.id,'import-original-b',()=>{})]);
@@ -31,7 +32,7 @@ test('explicit legacy import is an idempotent private draft with preserved sourc
 test('iterating a private published version preserves its strategy family and shows immutable file changes',async()=>{
   const directory=await mkdtemp(join(tmpdir(),'strategy-diff-')),store=new Store(directory);
   try{
-    await store.bootstrap({username:'admin',password:'test-password-123',secret:await readFile(store.secretFile,'utf8')});const owner=(await store.login('admin','test-password-123')).record,other=await store.createUser(owner,{username:'other',password:'test-password-123'});
+    seedAdmin(store);const owner=(await fixtureLogin(store,'admin')).record,other=await seedUser(store,'other','user');
     const strategies=new StrategyService(store,directory),files=[{path:'SKILL.md',content:'# 方法一'},{path:'strategy.json',content:JSON.stringify({format:1,name:'研究',description:'方法比较',conditions:[],flow:[],dataRequirements:[],deliveries:['markdown'],inputSchema:{type:'object'}})}];
     const draft=await strategies.save(owner.id,{files}),first=await strategies.publish(owner.id,draft.id,draft.revision,'publish-diff-first'),edit=await strategies.editVersion(owner.id,first.id,'edit-diff-version');
     assert.equal(edit.strategyId,first.strategyId);assert.equal(edit.version,null);

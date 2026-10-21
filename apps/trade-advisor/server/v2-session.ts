@@ -8,16 +8,13 @@ export function turnNeedsInput(status:string,state:{status:string|null;messages:
 
 export function executionFailure(error:unknown,phase:string,credential=''){
   if(error instanceof ApiError)return error.message;
-  let detail=error instanceof Error?error.message:'未知错误';
-  if(credential)detail=detail.replaceAll(credential,'[隐藏]');
-  detail=detail.replace(/TDX-[^\s"<>]+|Bearer\s+[^\s"<>]+/g,'[隐藏]').replace(/\/app\/workspace\/[^\s：]+/g,'声明文件');
-  const stage=error instanceof SessionSetupError?({solution:'会话声明准备',session:'会话创建',skill:'策略安装',connection:'智能体连接'}[error.stage]):phase;
-  return `${stage}失败：${detail.slice(0,800)}`;
+  const stage=error instanceof SessionSetupError?({solution:'研究准备',session:'研究启动',skill:'策略准备',connection:'研究服务连接'}[error.stage]):phase;
+  return `${stage}失败：研究服务暂不可用，请稍后重试；如仍失败，请联系管理员。`;
 }
 
 export function runtimeFailure(message:string|null,credential=''){
   if(!message)return null;
-  if(message.includes('AccountOverdueError'))return '模型服务账户余额不足，暂时无法开始分析。请联系模型服务维护人员，或在配置中心选择可用模型后重试。失败任务不扣推荐额度。';
+  if(message.includes('AccountOverdueError'))return '模型服务账户余额不足，暂时无法开始分析。请联系模型服务维护人员，或请管理员调整分析模型后重试。失败任务不扣推荐额度。';
   return executionFailure(new Error(message),'智能体运行',credential);
 }
 

@@ -1,9 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync, chmodSync, existsSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
+import { mkdirSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
-import { randomBytes, randomUUID, createHash, scrypt, timingSafeEqual } from 'node:crypto';
-import { promisify } from 'node:util';
-const derive = promisify(scrypt);
+import { randomBytes, randomUUID, createHash } from 'node:crypto';
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 export class ApiError extends Error { constructor(message: string, public statusCode = 400) { super(message); } }
 export type User = {id: string; username: string; role: 'admin' | 'user'; daily_limit: number; disabled: boolean};
@@ -12,22 +10,18 @@ const collections = new Set(['skills','recommendations','review_results','auto_r
 
 export class Store {
   db: DatabaseSync;
-  secretFile: string;
-  constructor(directory: string) {
+  constructor(readonly directory: string) {
     mkdirSync(directory, {recursive: true, mode: 0o700});
     this.db = new DatabaseSync(join(directory, 'trade-advisor.sqlite'));
     chmodSync(join(directory, 'trade-advisor.sqlite'), 0o600);
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
-      CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL, role TEXT NOT NULL,
-        daily_limit INTEGER NOT NULL, disabled INTEGER NOT NULL, salt TEXT NOT NULL, password_hash TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, username TEXT NOT NULL, role TEXT NOT NULL,
+        daily_limit INTEGER NOT NULL, disabled INTEGER NOT NULL, auth_epoch TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS logins(token_hash TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS records(id TEXT PRIMARY KEY, collection TEXT NOT NULL, owner TEXT REFERENCES users(id) ON DELETE CASCADE, body TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS records_owner_collection ON records(owner,collection);`);
-    this.secretFile = join(directory, 'bootstrap.secret');
-    if (this.needsBootstrap() && !existsSync(this.secretFile)) writeFileSync(this.secretFile, randomBytes(32).toString('hex'), {mode: 0o600});
   }
   close() { this.db.close(); }
-  needsBootstrap() { return (this.db.prepare('SELECT COUNT(*) AS n FROM users').get() as any).n === 0; }
   user(id: string): User | null {
     const row = this.db.prepare('SELECT id,username,role,daily_limit,disabled FROM users WHERE id=?').get(id) as any;
     return row ? {...row, disabled: !!row.disabled} : null;
@@ -38,86 +32,43 @@ export class Store {
     if (!user || user.disabled) throw new ApiError('请先登录，或账号已禁用', 401);
     return user;
   }
-  async login(username: string, password: string) {
-    const row = this.db.prepare('SELECT * FROM users WHERE username=?').get(username) as any;
-    const hash = await derive(password, row?.salt || 'invalid-login', 64) as Buffer;
-    if (!row || row.disabled || !timingSafeEqual(hash, Buffer.from(row.password_hash, 'hex'))) throw new ApiError('用户名或密码错误', 401);
+  provisionUser(profile: {id:string; username:string}, role: User['role'], defaultLimit: number) {
+    const old = this.user(profile.id);
+    if (old?.disabled) throw new ApiError('账号已禁用，请联系管理员', 403);
+    this.db.prepare(`INSERT INTO users VALUES(?,?,?,?,0,?) ON CONFLICT(id) DO UPDATE SET username=excluded.username,role=excluded.role`)
+      .run(profile.id, profile.username, role, defaultLimit, randomBytes(32).toString('hex'));
+    return this.user(profile.id)!;
+  }
+  createLogin(owner: string) {
+    const user = this.user(owner);
+    if (!user || user.disabled) throw new ApiError('请重新登录', 401);
     const token = randomBytes(32).toString('base64url');
     this.db.prepare('DELETE FROM logins WHERE expires<=?').run(Date.now());
-    this.db.prepare('INSERT INTO logins VALUES (?,?,?)').run(digest(token), row.id, Date.now() + 7 * 86400000);
-    return {token, record: this.user(row.id)!};
+    this.db.prepare('INSERT INTO logins VALUES (?,?,?)').run(digest(token), owner, Date.now() + 30 * 86400000);
+    return {token, record:user};
   }
   logout(token: string) { this.db.prepare('DELETE FROM logins WHERE token_hash=?').run(digest(token)); }
-  private admin(user: User) { if (user.role !== 'admin') throw new ApiError('仅管理员可操作', 403); }
-  private async userValues(body: Data) {
-    if (!/^[a-zA-Z0-9_.-]{3,64}$/.test(body.username) || !['admin','user'].includes(body.role)
-      || !Number.isInteger(body.daily_limit) || body.daily_limit < 0 || body.daily_limit > 10000 || typeof body.disabled !== 'boolean') throw new ApiError('用户信息格式错误');
-    if (body.password !== undefined && (typeof body.password !== 'string' || body.password.length < 12 || body.password.length > 1024)) throw new ApiError('密码须为12至1024位');
-    const salt = randomBytes(16).toString('hex');
-    const hash = body.password === undefined ? null : (await derive(body.password, salt, 64) as Buffer).toString('hex');
-    return {salt, hash};
+  revokeLogins(owner:string) {
+    this.db.prepare('DELETE FROM logins WHERE owner=?').run(owner);
+    this.db.prepare('UPDATE users SET auth_epoch=? WHERE id=?').run(randomBytes(32).toString('hex'),owner);
   }
-  async bootstrap(body: Data) {
-    if (!this.needsBootstrap()) throw new ApiError('初始化入口已关闭', 403);
-    if (!existsSync(this.secretFile) || body.secret !== readFileSync(this.secretFile,'utf8')) throw new ApiError('初始化凭证错误', 403);
-    const user: Data = {...body, role:'admin', daily_limit:20, disabled:false};
-    if (!user.password) throw new ApiError('请设置密码');
-    const credentials = await this.userValues(user);
-    if (!this.needsBootstrap()) throw new ApiError('初始化入口已关闭', 403);
-    this.insertUser(user, credentials);
-    unlinkSync(this.secretFile);
-    return {ok:true};
-  }
-  private insertUser(body: Data, credentials: {salt: string; hash: string | null}) {
-    const id = randomUUID();
-    this.db.prepare('INSERT INTO users VALUES (?,?,?,?,?,?,?)').run(id,body.username,body.role,body.daily_limit,+body.disabled,credentials.salt,credentials.hash!);
-    return this.user(id)!;
-  }
-  async createUser(actor: User, body: Data) {
-    this.admin(actor);let defaultLimit=20;
-    if(this.db.prepare("SELECT 1 FROM sqlite_master WHERE name='v2_settings'").get()){const row=this.db.prepare('SELECT body FROM v2_settings WHERE owner=?').get('@system') as any;const configured=row?JSON.parse(row.body).defaultLimit:20;if(Number.isInteger(configured)&&configured>=0&&configured<=10000)defaultLimit=configured;}
-    const data: Data = {role:'user', daily_limit:defaultLimit, disabled:false, ...body};
-    if (!data.password) throw new ApiError('请设置密码');
-    const credentials = await this.userValues(data);
-    this.admin(this.authenticateActor(actor));
-    return this.insertUser(data, credentials);
-  }
-  private authenticateActor(actor: User) {
-    const current = this.user(actor.id);
-    if (!current || current.disabled) throw new ApiError('账号已失效',401);
-    return current;
-  }
-  async updateUser(actor: User, id: string, body: Data) {
+  private admin(user: User) { if (this.user(user.id)?.role !== 'admin' || this.user(user.id)?.disabled) throw new ApiError('仅管理员可操作', 403); }
+  updateUser(actor: User, id: string, body: Data) {
     this.admin(actor);
     const old = this.user(id); if (!old) throw new ApiError('用户不存在',404);
-    const next = {...old,...body,id}; const credentials = await this.userValues(next);
-    this.admin(this.authenticateActor(actor));
-    if (actor.id === id && (next.disabled || next.role !== old.role)) throw new ApiError('禁止禁用或降级自己',403);
+    if (!body || typeof body !== 'object' || Object.keys(body).some(k => !['daily_limit','disabled'].includes(k))) throw new ApiError('只能修改推荐额度与启用状态');
+    const next = {...old,...body};
+    if (!Number.isInteger(next.daily_limit) || next.daily_limit < 0 || next.daily_limit > 10000 || typeof next.disabled !== 'boolean') throw new ApiError('用户信息格式错误');
+    if (actor.id === id && next.disabled) throw new ApiError('禁止禁用自己',403);
     this.keepAdmin(id,next);
-    this.db.prepare('UPDATE users SET username=?,role=?,daily_limit=?,disabled=? WHERE id=?').run(next.username,next.role,next.daily_limit,+next.disabled,id);
-    if (credentials.hash) {
-      this.db.prepare('UPDATE users SET salt=?,password_hash=? WHERE id=?').run(credentials.salt,credentials.hash,id);
-      this.db.prepare('DELETE FROM logins WHERE owner=?').run(id);
-    }
+    this.db.prepare('UPDATE users SET daily_limit=?,disabled=? WHERE id=?').run(next.daily_limit,+next.disabled,id);
+    if (next.disabled && !old.disabled) this.revokeLogins(id);
     return this.user(id)!;
   }
   private keepAdmin(id: string, next?: User) {
     const old = this.user(id);
     if (old?.role === 'admin' && !old.disabled && (!next || next.disabled || next.role !== 'admin')
       && (this.db.prepare("SELECT COUNT(*) AS n FROM users WHERE role='admin' AND disabled=0").get() as any).n <= 1) throw new ApiError('必须保留至少一个有效管理员',403);
-  }
-  async changePassword(actor:User,current:string,password:string){
-    if(typeof current!=='string'||current.length>1024)throw new ApiError('当前密码无效');
-    const row=this.db.prepare('SELECT salt,password_hash FROM users WHERE id=?').get(actor.id) as any;
-    const derived=await derive(current,row.salt,64) as Buffer;
-    if(!timingSafeEqual(derived,Buffer.from(row.password_hash,'hex')))throw new ApiError('当前密码错误',403);
-    const credentials=await this.userValues({...actor,password});
-    this.authenticateActor(actor);
-    const latest=this.db.prepare('SELECT password_hash FROM users WHERE id=?').get(actor.id) as any;
-    if(latest.password_hash!==row.password_hash)throw new ApiError('密码已变化，请重新登录',409);
-    this.db.exec('BEGIN IMMEDIATE');
-    try{this.db.prepare('UPDATE users SET salt=?,password_hash=? WHERE id=?').run(credentials.salt,credentials.hash,actor.id);this.db.prepare('DELETE FROM logins WHERE owner=?').run(actor.id);this.db.exec('COMMIT');}catch(error){this.db.exec('ROLLBACK');throw error;}
-    return {changed:true};
   }
   deleteUser(actor: User, id: string) {
     this.admin(actor); if (actor.id === id) throw new ApiError('禁止删除自己',403);

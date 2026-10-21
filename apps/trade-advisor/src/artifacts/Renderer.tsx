@@ -34,7 +34,7 @@ export function ArtifactContent({researchId,content,onChoice}:{researchId:string
 function FileDownload({researchId,content}:{researchId:string;content:Extract<ArtifactBlock,{type:'file'}>}){
   const [busy,setBusy]=useState(false),[error,setError]=useState('');
   async function download(){setBusy(true);setError('');try{
-    const response=await fetch(`/api/workspace/research/${encodeURIComponent(researchId)}/files/${encodeURIComponent(content.fileId)}`,{headers:{Authorization:'Bearer '+dataClient.authStore.token}});
+    const response=await fetch(`/api/workspace/research/${encodeURIComponent(researchId)}/files/${encodeURIComponent(content.fileId)}`);
     if(!response.ok)throw new Error((await response.json()).error||'下载失败');
     const url=URL.createObjectURL(await response.blob()),a=document.createElement('a');a.href=url;a.download=content.name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
   }catch(e){setError(e instanceof Error?e.message:'下载失败');}finally{setBusy(false);}}

@@ -21,14 +21,18 @@ import {registerConversations} from './app/conversations.js';
 import type {MarketProvider} from '../providers/gateway.js';
 import {installBuiltinStrategies} from './strategies/builtin.js';
 import {LegacyStrategyImport} from './strategies/legacy.js';
+import {defaultConfig,type Config} from './config.js';
+import {registerAuth} from './auth.js';
 import {registerTrades} from './app/trades.js';
 
-export async function createApp(directory = resolve('data'),options:{clientFactory?:(owner:string)=>BladeClient;marketProviders?:MarketProvider[];clock?:()=>Date;startWorkers?:boolean}={}) {
+export async function createApp(directory = resolve('data'),options:{clientFactory?:(owner:string)=>BladeClient;marketProviders?:MarketProvider[];clock?:()=>Date;startWorkers?:boolean;config?:Config}={}) {
+  const config=options.config||{...defaultConfig,dataDir:directory};
   const store = new Store(directory);
   const app = Fastify({logger:{redact:['req.headers.authorization','req.headers.cookie']},bodyLimit:2*1024*1024});
   await app.register(cookie);
   const tokenOf = (req: any) => (req.headers.authorization || req.headers['x-gapup-auth'])?.replace(/^Bearer /,'') || req.cookies.ta_session || '';
   const v2=registerV2(app,store,directory,tokenOf);
+  registerAuth(app,config,store,v2.store);
   const market=registerMarket(app,store,directory,tokenOf,options.marketProviders);
   const strategies=registerStrategies(app,store,directory,tokenOf);
   await installBuiltinStrategies(strategies);
@@ -54,7 +58,7 @@ export async function createApp(directory = resolve('data'),options:{clientFacto
   app.addHook('onRequest',async (req,reply) => {
     reply.header('X-Content-Type-Options','nosniff');
     if (req.url.startsWith('/api/')) reply.header('Cache-Control','no-store');
-    if (!['GET','HEAD','OPTIONS'].includes(req.method) && req.headers.origin && new URL(req.headers.origin).host !== req.headers.host) throw new ApiError('请求来源不匹配',403);
+    if (!['GET','HEAD','OPTIONS'].includes(req.method) && req.headers.origin && req.headers.origin !== config.publicUrl) throw new ApiError('请求来源不匹配',403);
   });
   app.setErrorHandler((error, _req, reply) => {
     const status = error instanceof ApiError ? error.statusCode : (error as any).errstr === 'constraint failed' ? 400 : (error as any).statusCode || 500;
@@ -62,23 +66,9 @@ export async function createApp(directory = resolve('data'),options:{clientFacto
     reply.code(status).send({error:error instanceof ApiError?error.message:status>=500?'服务暂不可用':'请求数据无效'});
   });
   app.get('/api/health',() => ({ok:true}));
-  app.get('/api/app/bootstrap-status',() => ({required:store.needsBootstrap()}));
-  app.post('/api/app/bootstrap',req => store.bootstrap(req.body as any));
-  app.post('/api/auth/login',async (req,reply) => {
-    const {username,password} = req.body as any;
-    if (typeof username !== 'string' || typeof password !== 'string' || password.length > 1024) throw new ApiError('登录信息无效');
-    const auth = await store.login(username,password);
-    reply.setCookie('ta_session',auth.token,{httpOnly:true,sameSite:'strict',secure:req.protocol === 'https',path:'/',maxAge:7*86400});
-    return auth;
-  });
   app.get('/api/auth/me',req => {const token=tokenOf(req);try{return {record:store.authenticate(token)};}catch{try{return {record:runtime.journal.marketIdentity(token)};}catch{try{return {record:observations.identity(token)};}catch{throw new ApiError('登录或工具凭据已失效',401);}}}});
-  app.post('/api/auth/logout',(req,reply) => {store.logout(tokenOf(req));reply.clearCookie('ta_session',{path:'/'});return {ok:true};});
   app.get<{Params:{name:string};Querystring:{sort?:string;filter?:string}}>('/api/records/:name',req => store.list(store.authenticate(tokenOf(req)),req.params.name,req.query.sort,req.query.filter));
-  app.post<{Params:{name:string}}>('/api/records/:name',req => {
-    const actor = store.authenticate(tokenOf(req));
-    if(req.params.name!=='users')throw new ApiError('旧版业务已归档，请使用新版工作台',410);
-    return req.params.name === 'users' ? store.createUser(actor,req.body as any) : store.save(actor,req.params.name,req.body as any);
-  });
+  app.post('/api/records/:name',()=>{throw new ApiError('旧版写入入口已关闭，账号通过统一登录加入',410);});
   app.patch<{Params:{name:string;id:string}}>('/api/records/:name/:id',req => {
     const actor = store.authenticate(tokenOf(req));
     if(req.params.name!=='users')throw new ApiError('旧版业务已归档，请使用新版工作台',410);

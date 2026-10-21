@@ -20,8 +20,8 @@ test('Declared session includes required layouts and execution mode without rewr
 test('SDK setup failure reports the actual stage and hides credentials and internal asset paths',()=>{
   const error=new SessionSetupError('Solution 准备失败：/app/workspace/session-assets/solutions/private/file.yaml 缺少 layout_type secret-pat','solution');
   const message=executionFailure(error,'unknown','secret-pat');
-  assert.match(message,/会话声明准备失败/);
-  assert.match(message,/layout_type/);
+  assert.match(message,/研究准备失败/);
+  assert.doesNotMatch(message,/layout_type|Solution|BA/);
   assert.doesNotMatch(message,/secret-pat|\/app\/workspace/);
 });
 test('Paused turns and pending questions are not mistaken for completed or failed tasks',()=>{

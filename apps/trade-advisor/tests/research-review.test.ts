@@ -1,3 +1,4 @@
+import {seedAdmin,seedUser,login as fixtureLogin} from './identity.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,readFile,rm} from 'node:fs/promises';
@@ -9,7 +10,7 @@ async function until(check:()=>boolean){for(let i=0;i<100;i++){if(check())return
 test('review HTTP and tools keep the original judgment, reject other owners, use no quota and save a separate report',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'research-review-')),remote=new ControlledBA(),f=await createApp(dir,{clientFactory:()=>remote.client(),marketProviders:[],startWorkers:false});
  try{
-  await f.store.bootstrap({username:'admin',password:'test-password-123',secret:await readFile(f.store.secretFile,'utf8')});const a=await f.store.login('admin','test-password-123');await f.store.createUser(a.record,{username:'other',password:'test-password-123'});const b=await f.store.login('other','test-password-123');
+  seedAdmin(f.store);const a=await fixtureLogin(f.store,'admin');await seedUser(f.store,'other','user');const b=await fixtureLogin(f.store,'other');
   f.store.db.prepare('INSERT INTO v2_bindings VALUES(?,?,?,?,NULL,?)').run(a.record.id,'https://controlled.invalid',f.v2.store.encrypt('controlled-token'),'controlled',f.v2.store.epoch(a.record.id));
   const draft=await f.strategies.save(a.record.id,{files:[{path:'SKILL.md',content:'# 受控策略\n使用真实证据。'},{path:'strategy.json',content:JSON.stringify({format:1,name:'复盘测试',description:'领域测试',conditions:[],dataRequirements:[],flow:[],inputSchema:{type:'object'},deliveries:['markdown']})}]});const version=await f.strategies.publish(a.record.id,draft.id,draft.revision,'review-publish');
   const original=await f.research.create(a.record.id,{versionId:version.id,input:{scope:'原始范围'},model:'deepseek-4.1-flash',requestId:'review-original'});f.research.bind(a.record.id,original.id,'original-session');const actor={owner:a.record.id,researchId:original.id,sessionId:'original-session',assertActive:()=>{}};

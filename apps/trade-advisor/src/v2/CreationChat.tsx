@@ -16,7 +16,7 @@ const statuses:Record<string,string>={queued:'已排队',running:'正在思考�
 type Props={draftId?:string;disabled:boolean;saveDraft:()=>Promise<any>;onDraft:(draft:any)=>void;onBusy:(busy:boolean)=>void};
 
 export default function CreationChat({disabled,saveDraft,onDraft,onBusy}:Props){
-  const nav=useNavigate(),[search]=useSearchParams(),chatId=search.get('chat'),list=useResource<any[]>('/api/creation-chats',10000),catalog=useResource<any>('/api/integrations/ba/models'),settings=useResource<any>('/api/settings');
+  const nav=useNavigate(),[search]=useSearchParams(),chatId=search.get('chat'),list=useResource<any[]>('/api/creation-chats',10000),catalog=useResource<any>('/api/models'),settings=useResource<any>('/api/settings');
   const [selectedModel,setSelectedModel]=useState('');
   const [chat,setChat]=useState<Chat|null>(null),[content,setContent]=useState(''),[pending,setPending]=useState(false),[loading,setLoading]=useState(false),[syncing,setSyncing]=useState(false),[error,setError]=useState(''),[fetchError,setFetchError]=useState(''),[stopping,setStopping]=useState(false);
   const epoch=useRef(0),appliedDraft=useRef(''),sending=useRef(false),request=useRef<{key:string;id:string}|null>(null),composer=useRef<HTMLTextAreaElement>(null),onDraftRef=useRef(onDraft),navRef=useRef(nav),transcript=useRef<HTMLDivElement>(null);
