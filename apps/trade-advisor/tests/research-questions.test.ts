@@ -51,6 +51,6 @@ test('unknown answer receipts never resend automatically or trust optimistic SDK
 
 test('a canceled clarification starts a fresh BA session for the next creation turn',async()=>{
   const f=await setup();try{
-    f.app.runtime.cancel(f.owner,f.run.id);const next=await f.app.conversations.send(f.owner,f.conversation.id,{message:'取消之前的问题，采用均线排列继续',requestId:'after-canceled-question'});f.app.runtime.pump();await until(()=>f.remote.creates===2);assert.notEqual(f.app.research.get(f.owner,next.id).sessionId,f.session);assert.equal(f.app.runtime.questions.list(f.owner,next.id).length,0);f.app.runtime.cancel(f.owner,next.id);
+    f.app.runtime.cancel(f.owner,f.run.id);const next=await f.app.conversations.send(f.owner,f.conversation.id,{message:'趋势口径如何确定？：均线排列；请保留数据不足说明',requestId:'after-canceled-question'});f.app.runtime.pump();await until(()=>f.remote.creates===2);assert.notEqual(f.app.research.get(f.owner,next.id).sessionId,f.session);assert.equal(next.input.message,'趋势口径如何确定？：均线排列；请保留数据不足说明');assert.equal(next.strategyVersionId,f.app.conversations.get(f.owner,f.conversation.id).draftId);assert.equal(f.app.research.get(f.owner,f.run.id).status,'canceled');assert.equal(f.app.runtime.questions.list(f.owner,next.id).length,0);f.app.runtime.cancel(f.owner,next.id);
   }finally{await f.close();}
 });
