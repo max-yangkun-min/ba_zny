@@ -1,5 +1,6 @@
 import { MarkdownContent, skillDisplayName } from "@/agent"
 import { useQuery } from "@tanstack/react-query"
+import { createContext, useContext } from "react"
 import {
   AlertTriangle,
   CheckCircle2,
@@ -14,12 +15,50 @@ import {
   Target,
   Info,
   ChevronRight,
+  Zap,
 } from "lucide-react"
 import { MermaidDiagram } from "../MermaidDiagram"
 import { sessionFileTextQueryOptions } from "@/lib/session-file-query"
 import { useSkillInfo } from "../skill-editor/skill-info-query"
 
 const SKILL_MD_PATH = "skill_data/SKILL.md"
+
+/** 混合型:正文步骤里写了「运行流程 `x`」且 flows/x.yaml 存在,该步画实线 ⚡,点开进流程。 */
+export const SkillFlowRefsContext = createContext<{ names: string[]; open: (name: string) => void } | null>(null)
+
+const FLOW_REF_RE = /运行流程\s*`([a-z0-9][a-z0-9_-]{0,63})`/
+
+export function referencedFlow(text: string, names: readonly string[]): string | null {
+  const name = FLOW_REF_RE.exec(text)?.[1]
+  return name && names.includes(name) ? name : null
+}
+
+/** 正文步骤:虚线 = 给模型的建议;引用了内部流程的一步是实线 ⚡。 */
+function StepChip({ label, text }: { label: string; text: string }) {
+  const refs = useContext(SkillFlowRefsContext)
+  const flow = refs ? referencedFlow(text, refs.names) : null
+  if (flow && refs) {
+    return (
+      <button
+        type="button"
+        onClick={() => refs.open(flow)}
+        title={`固定步骤 ${flow}(点开查看)`}
+        className="nodrag nopan flex items-center gap-1 rounded-md border border-amber-500/70 bg-amber-500/10 px-2 py-1 text-xs font-medium text-amber-600 hover:bg-amber-500/20"
+      >
+        <Zap size={12} />
+        {label}
+      </button>
+    )
+  }
+  return (
+    <div
+      className="rounded-md border border-dashed border-muted-foreground/50 px-2 py-1 text-xs text-muted-foreground"
+      title={`${text}\n灵活处理:按说明完成,需要时会问你`}
+    >
+      {label}
+    </div>
+  )
+}
 
 interface SkillVisualizationProps {
   sessionId: string
@@ -300,25 +339,101 @@ function ContentLines({ lines, category }: { lines: string[]; category: SectionC
   )
 }
 
+type OutlineStep = { label: string; text: string }
+
+function subsectionSteps(subsections: SubSection[]): OutlineStep[] {
+  return subsections.map((sub) => {
+    let label = sub.title
+    const colonIdx = Math.max(label.indexOf("："), label.indexOf(":"))
+    if (colonIdx > 0) label = label.slice(colonIdx + 1).trim()
+    if (label.length > 10) label = `${label.slice(0, 10)}...`
+    return { label, text: [sub.title, ...sub.content].join("\n") }
+  })
+}
+
+export function numberedSteps(lines: string[]): OutlineStep[] {
+  // 编号项连同其后的子项(- / *)一起算一步(「运行流程 `x`」可能写在子项里);缩进已被剥掉,普通段落不算,免得列表后的说明串进最后一步
+  const items: { line: string; body: string[] }[] = []
+  let inFence = false
+  for (const l of lines) {
+    if (l.startsWith("```")) inFence = !inFence
+    else if (inFence) continue
+    else if (/^\d+\.\s/.test(l)) items.push({ line: l, body: [l] })
+    else if (/^[-*]\s/.test(l)) items.at(-1)?.body.push(l)
+  }
+  return items
+    .map(({ line, body }) => {
+      const text = line.replace(/^\d+\.\s*/, "").replace(/\*\*/g, "").trim()
+      let label = text.includes("：")
+        ? text.split("：")[0]
+        : text.includes(":")
+          ? text.split(":")[0]
+          : text.slice(0, 12)
+      if (label.length > 10) label = `${label.slice(0, 10)}...`
+      return { label, text: body.join("\n") }
+    })
+}
+
+function StepRow({ steps }: { steps: OutlineStep[] }) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <div className="rounded-full bg-purple-500/30 px-3 py-1 text-xs text-purple-300">
+        开始
+      </div>
+      {steps.map((step, i) => (
+        <div key={i} className="flex items-center gap-2">
+          <ChevronRight size={14} className="text-muted-foreground opacity-60" />
+          <StepChip label={step.label} text={step.text} />
+        </div>
+      ))}
+      <ChevronRight size={14} className="text-muted-foreground opacity-60" />
+      <div className="rounded-full bg-emerald-500/30 px-3 py-1 text-xs text-emerald-300">
+        完成
+      </div>
+    </div>
+  )
+}
+
 function SectionContent({ section, category }: { section: SkillSection; category: SectionCategory }) {
   const { content, subsections, rawContent } = section
 
   if (/^```mermaid\s*$/m.test(rawContent)) {
     const parts = rawContent.split(/```mermaid\s*\n([\s\S]*?)```/)
+    // 规范的「执行流程」一定带 Mermaid 图:图下面照样给出步骤大纲,否则 ⚡ 节点无处可画
+    const outline =
+      category === "steps" ? (subsections.length > 0 ? subsectionSteps(subsections) : numberedSteps(content)) : []
+    if (outline.length === 0) {
+      return (
+        <div className="space-y-2">
+          {parts.map((part, i) =>
+            i % 2 === 1 ? (
+              <MermaidDiagram key={i} code={part.trim()} />
+            ) : part.trim() ? (
+              <MarkdownContent key={i} className="prose prose-sm prose-invert max-w-none text-xs text-muted-foreground">
+                {part.trim()}
+              </MarkdownContent>
+            ) : null,
+          )}
+        </div>
+      )
+    }
+    // 有大纲时步骤原文与大纲重复,默认收起
+    const prose = parts.filter((part, i) => i % 2 === 0 && part.trim()).map((part, i) => (
+      <MarkdownContent key={i} className="prose prose-sm prose-invert max-w-none text-xs text-muted-foreground">
+        {part.trim()}
+      </MarkdownContent>
+    ))
+    const diagrams = parts.filter((_, i) => i % 2 === 1).map((code, i) => <MermaidDiagram key={i} code={code.trim()} />)
     return (
       <div className="space-y-2">
-        {parts.map((part, i) =>
-          i % 2 === 1 ? (
-            <MermaidDiagram key={i} code={part.trim()} />
-          ) : part.trim() ? (
-            <MarkdownContent
-              key={i}
-              className="prose prose-sm prose-invert max-w-none text-xs text-muted-foreground"
-            >
-              {part.trim()}
-            </MarkdownContent>
-          ) : null,
-        )}
+        {diagrams}
+        <StepRow steps={outline} />
+        {prose.length > 0 ? (
+          <details className="text-xs text-muted-foreground">
+            <summary className="cursor-pointer select-none">查看步骤原文</summary>
+            <div className="mt-2 space-y-2">{prose}</div>
+          </details>
+        ) : null}
       </div>
     )
   }
@@ -330,36 +445,7 @@ function SectionContent({ section, category }: { section: SkillSection; category
           {content.length > 0 && (
             <ContentLines lines={content} category={category} />
           )}
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="rounded-full bg-purple-500/30 px-3 py-1 text-xs text-purple-300">
-              开始
-            </div>
-            {subsections.map((sub, i) => {
-              let stepName = sub.title
-              const colonIdx = Math.max(stepName.indexOf("："), stepName.indexOf(":"))
-              if (colonIdx > 0) {
-                stepName = stepName.slice(colonIdx + 1).trim()
-              }
-              if (stepName.length > 10) {
-                stepName = `${stepName.slice(0, 10)}...`
-              }
-              return (
-                <div key={i} className="flex items-center gap-2">
-                  <ChevronRight size={14} className="text-muted-foreground opacity-60" />
-                  <div
-                    className="rounded-md border border-blue-500/50 bg-blue-500/10 px-2 py-1 text-xs text-blue-300"
-                    title={sub.title}
-                  >
-                    {stepName}
-                  </div>
-                </div>
-              )
-            })}
-            <ChevronRight size={14} className="text-muted-foreground opacity-60" />
-            <div className="rounded-full bg-emerald-500/30 px-3 py-1 text-xs text-emerald-300">
-              完成
-            </div>
-          </div>
+          <StepRow steps={subsectionSteps(subsections)} />
         </div>
       )
     }
@@ -413,37 +499,7 @@ function SectionContent({ section, category }: { section: SkillSection; category
   const hasNumberedItems = content.some((l) => /^\d+\.\s/.test(l))
 
   if (category === "steps" && hasNumberedItems) {
-    const numberedItems = content.filter((l) => /^\d+\.\s/.test(l))
-    return (
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="rounded-full bg-purple-500/30 px-3 py-1 text-xs text-purple-300">
-          开始
-        </div>
-        {numberedItems.map((line, i) => {
-          const text = line.replace(/^\d+\.\s*/, "").replace(/\*\*/g, "").trim()
-          let stepName = text.includes("：")
-            ? text.split("：")[0]
-            : text.includes(":")
-              ? text.split(":")[0]
-              : text.slice(0, 12)
-          if (stepName.length > 10) {
-            stepName = `${stepName.slice(0, 10)}...`
-          }
-          return (
-            <div key={i} className="flex items-center gap-2">
-              <ChevronRight size={14} className="text-muted-foreground opacity-60" />
-              <div className="rounded-md border border-blue-500/50 bg-blue-500/10 px-2 py-1 text-xs text-blue-300">
-                {stepName}
-              </div>
-            </div>
-          )
-        })}
-        <ChevronRight size={14} className="text-muted-foreground opacity-60" />
-        <div className="rounded-full bg-emerald-500/30 px-3 py-1 text-xs text-emerald-300">
-          完成
-        </div>
-      </div>
-    )
+    return <StepRow steps={numberedSteps(content)} />
   }
 
   if (category === "tools") {
