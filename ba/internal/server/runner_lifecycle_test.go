@@ -136,3 +136,44 @@ func TestRunnerMaintenanceSkipsHistoriesWithoutPendingCommands(t *testing.T) {
 		}
 	}
 }
+
+func TestRunnerOrphanSubmitsDurableRecoveryWithoutInterruptingTask(t *testing.T) {
+	c, writes := finalizationFixture(t)
+	ctx := context.Background()
+	writer, err := writes.Open(ctx, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, _ := sessions.RunStartEntry("recoverable", json.RawMessage(`{"branch_tip":""}`))
+	start.Extra["recovery_request"], _ = json.Marshal(runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "recoverable", Kind: "start"})
+	if _, err = writer.Append(ctx, start); err != nil {
+		t.Fatal(err)
+	}
+	if err = writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err = c.Consume(ctx, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	maintenance := RunnerMaintenance{Consumer: c, Writes: writes}
+	now := time.Now()
+	if count, err := maintenance.DetectOrphans(ctx, now); err != nil || count != 0 {
+		t.Fatalf("initial scan: %d %v", count, err)
+	}
+	if count, err := maintenance.DetectOrphans(ctx, now.Add(2*time.Minute)); err != nil || count != 1 {
+		t.Fatalf("recovery scan: %d %v", count, err)
+	}
+	pending := pendingQueueRuns(t, writes.Queue)
+	if len(pending) != 1 || pending[0].Kind != "recover" || pending[0].RunID != "recoverable" {
+		t.Fatalf("recovery not queued: %+v", pending)
+	}
+	history, err := sessions.ReadRootHistoryAt(c.Workspace, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range history.Entries {
+		if entry.Kind == "run_end" {
+			t.Fatal("recovery prematurely interrupted business waiter")
+		}
+	}
+}

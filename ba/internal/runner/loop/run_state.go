@@ -25,6 +25,8 @@ type steerNotice struct {
 }
 
 type runState struct {
+	recovering                    bool
+	modelFailed                   bool
 	activeTools                   map[*scheduledTool]bool
 	steers                        chan steerNotice
 	consumedSteers                map[string]bool
@@ -33,6 +35,7 @@ type runState struct {
 	pendingTools                  []*scheduledTool
 	toolWake                      chan struct{}
 
+	model                                                                          *liveModel
 	configurationStamp                                                             sessions.ConfigurationStamp
 	prepared                                                                       serverapi.PreparedRun
 	review                                                                         *planReviewer
@@ -136,8 +139,16 @@ func (r *runState) compact(tip, trigger string) (string, error) {
 
 	r.compacting.Store(true)
 	defer r.compacting.Store(false)
+	spec, credential := r.spec, r.credentials
+	if r.model != nil {
+		config, _, err := r.model.snapshot(r.workCtx)
+		if err != nil {
+			return "", err
+		}
+		spec.Model, spec.Provider, credential = config.Selection, config.Provider, config.Credential
+	}
 	return compaction.Run(r.workCtx, e.Workspace, r.lookup.SessionID, tip,
-		trigger, r.spec, r.credentials, e.Model, r.handle, e.Redis)
+		trigger, spec, credential, modelForContext(r.workCtx, e.Model), r.handle, e.Redis)
 }
 
 func (r *runState) drainInputs() (int, bool, error) {

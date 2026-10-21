@@ -1188,3 +1188,43 @@ async def render_system_sections(lookup: SystemSectionsRequest, _service: Any = 
     with runner_read_scope():
         value = await asyncio.to_thread(_read_render_system_sections, lookup, engine)
         return {"system_prompt": value}
+
+
+class ModelSelection(RunLookup):
+    model: str = Field(min_length=1)
+
+
+@router.post("/select-model")
+async def select_model(
+    lookup: ModelSelection,
+    _service: None = Depends(service_auth.require_service_auth),
+    engine: Any = Depends(deps.get_engine),
+) -> dict[str, str]:
+    def select() -> dict[str, str]:
+        _owned_session(engine, lookup)
+        try:
+            model = deps.validate_model_selection(lookup.model, lookup.user_id)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
+        engine.update_session_model(lookup.session_id, model)
+        return {"model": model}
+    return await run_sync_cancellation_safe(select)
+
+
+@router.post("/model-config")
+async def model_config(
+    lookup: RunLookup,
+    _service: None = Depends(service_auth.require_service_auth),
+    engine: Any = Depends(deps.get_engine),
+) -> dict[str, Any]:
+    def resolve() -> dict[str, Any]:
+        session = _owned_session(engine, lookup)
+        input = lookup.input or ChatInput()
+        config = engine.session_manager.get_session_config(lookup.session_id)
+        selected = input.model_override or session.model or engine.runtime_services.config.default_model
+        profile = _runner_request_profile(engine.resolve_model_profile(selected), lookup)
+        thinking = input.thinking_override if input.thinking_override is not None else config.enable_thinking
+        profile = profile.with_request(LLMRequestConfig(enable_thinking=thinking, reasoning_level=input.reasoning_level_override))
+        effective = lookup.model_copy(update={"input": input.model_copy(update={"model_override": selected})})
+        return {"selection": selected, "provider": _runner_provider(profile), "credential": _read_get_credential(effective, engine)}
+    return await asyncio.to_thread(resolve)

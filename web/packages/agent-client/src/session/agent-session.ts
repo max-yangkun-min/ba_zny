@@ -678,6 +678,21 @@ export class AgentSession {
     return attachment
   }
 
+  /** 立即为整个会话切换模型，并接续因模型故障停下的任务。 */
+  async selectModel(model: string): Promise<boolean> {
+    try {
+      await this.ensureJoined()
+      const response = await this.runtime.emitWithAck("chat:model", { session_id: this.sessionId, model }, 30_000)
+      if (response?.status !== "ok") throw new Error(typeof response?.message === "string" ? response.message : "模型切换失败")
+      return true
+    } catch (error) {
+      const failure = describeSessionError(error, "模型切换失败，请重试")
+      this.update((state) => addErrorMessage(state, failure.message))
+      this.emitter.emit("error", { message: failure.message })
+      return false
+    }
+  }
+
   /** Prepare a durable text input without sending any network request. */
   prepareSend(content: string, options: PreparedSendOptions = {}): PreparedSend {
     if (!content.trim()) throw new Error("消息不能为空")

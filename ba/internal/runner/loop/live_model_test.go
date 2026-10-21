@@ -1,0 +1,229 @@
+package loop
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/blade-hq/blade-agent/ba/internal/runner/llm"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
+)
+
+type liveSourceFixture struct {
+	childServer
+	mu          sync.Mutex
+	choice      string
+	queries     []string
+	unavailable bool
+}
+
+func (s *liveSourceFixture) ModelChoice(context.Context, serverapi.Lookup) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.unavailable {
+		return "", errors.New("server restarting")
+	}
+	return s.choice, nil
+}
+func (s *liveSourceFixture) ResolveModel(_ context.Context, l serverapi.Lookup) (serverapi.ModelConfig, error) {
+	var in struct {
+		Model string `json:"model_override"`
+	}
+	_ = json.Unmarshal(l.Input, &in)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.queries = append(s.queries, in.Model)
+	return serverapi.ModelConfig{Selection: in.Model, Provider: serverapi.Provider{Model: in.Model, ContextWindow: 4096}, Credential: serverapi.Credential{LLMAPIBase: "http://new", LLMAPIKey: "new-key"}}, nil
+}
+
+type liveCallFixture struct {
+	entered     chan string
+	oldReturned chan struct{}
+}
+
+func (m liveCallFixture) Complete(ctx context.Context, r llm.Request, _ func(llm.DeltaEvent)) (llm.Message, error) {
+	m.entered <- r.Model
+	if r.Model == "old" {
+		<-ctx.Done()
+		if m.oldReturned != nil {
+			<-m.oldReturned
+		}
+		return llm.Message{Content: "stale answer"}, nil
+	}
+	return llm.Message{Content: "new answer"}, nil
+}
+
+func TestLiveSelectionCancelsAllModelCallsWithoutCancelingTools(t *testing.T) {
+	s := &liveSourceFixture{choice: "old"}
+	m := newLiveModel(liveCallFixture{entered: make(chan string, 4)}, s, serverapi.Lookup{}, serverapi.RunSpec{Model: "old", Provider: serverapi.Provider{Model: "old"}}, serverapi.Credential{})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	base := m.base.(liveCallFixture)
+	done := make(chan error, 2)
+	for range 2 {
+		go func() {
+			msg, err := m.Complete(ctx, llm.Request{}, nil)
+			if err == nil && msg.Content != "new answer" {
+				err = errors.New("stale model result committed")
+			}
+			done <- err
+		}()
+	}
+	for range 2 {
+		select {
+		case model := <-base.entered:
+			if model != "old" {
+				t.Fatal(model)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	s.mu.Lock()
+	s.choice = "new"
+	s.mu.Unlock()
+	if err := m.refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	if ctx.Err() != nil {
+		t.Fatal("model selection canceled the tool context")
+	}
+}
+
+func TestLiveSelectionDiscardsLateOldSuccessAndKeepsLastConfigDuringRestart(t *testing.T) {
+	s := &liveSourceFixture{choice: "old"}
+	release := make(chan struct{})
+	calls := liveCallFixture{entered: make(chan string, 4), oldReturned: release}
+	m := newLiveModel(calls, s, serverapi.Lookup{}, serverapi.RunSpec{Model: "old", Provider: serverapi.Provider{Model: "old"}}, serverapi.Credential{})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	done := make(chan llm.Message, 1)
+	go func() { msg, _ := m.Complete(ctx, llm.Request{}, nil); done <- msg }()
+	<-calls.entered
+	s.mu.Lock()
+	s.choice = "new"
+	s.mu.Unlock()
+	_ = m.refresh(ctx)
+	close(release)
+	select {
+	case msg := <-done:
+		if msg.Content != "new answer" {
+			t.Fatalf("old result escaped: %+v", msg)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	s.mu.Lock()
+	s.unavailable = true
+	s.mu.Unlock()
+	config, _, err := m.snapshot(ctx)
+	if err != nil || config.Provider.Model != "new" {
+		t.Fatalf("server restart killed live config: %+v %v", config, err)
+	}
+}
+
+func TestLiveSelectionCachesOnlyMatchingHistoryProjection(t *testing.T) {
+	source := &liveSourceFixture{choice: "new"}
+	summaries := 0
+	base := steerTestModel(func(_ context.Context, req llm.Request, _ func(llm.DeltaEvent)) (llm.Message, error) {
+		if req.Model != "new" {
+			t.Error("unavailable model was used for fitting")
+		}
+		if len(req.Messages) > 1 {
+			message, _ := req.Messages[1].(map[string]any)
+			text, _ := message["content"].(string)
+			if strings.HasPrefix(text, "<conversation>") {
+				summaries++
+				return llm.Message{Content: "preserved task and evidence"}, nil
+			}
+		}
+		return llm.Message{Content: "new answer"}, nil
+	})
+	live := newLiveModel(base, source, serverapi.Lookup{}, serverapi.RunSpec{Model: "old", Provider: serverapi.Provider{Model: "old", ContextWindow: 200000}}, serverapi.Credential{})
+	ctx := llm.WithCallIdentity(context.Background(), llm.CallIdentity{LoopName: "root"})
+	request := llm.Request{Messages: []any{map[string]any{"role": "user", "content": strings.Repeat("long source ", 10000)}, map[string]any{"role": "user", "content": "current task"}}}
+	if _, err := live.Complete(ctx, request, nil); err != nil {
+		t.Fatal(err)
+	}
+	first := summaries
+	if first == 0 {
+		t.Fatal("large source was not fitted")
+	}
+	request.Messages = append(request.Messages, map[string]any{"role": "assistant", "content": "done"}, map[string]any{"role": "user", "content": "continue"})
+	if _, err := live.Complete(ctx, request, nil); err != nil {
+		t.Fatal(err)
+	}
+	if summaries != first {
+		t.Fatal("unchanged history was summarized again")
+	}
+	request.Messages[0] = map[string]any{"role": "user", "content": strings.Repeat("different branch ", 10000)}
+	if _, err := live.Complete(ctx, request, nil); err != nil {
+		t.Fatal(err)
+	}
+	if summaries == first {
+		t.Fatal("projection from another branch was reused")
+	}
+}
+
+func TestLiveSelectionDuringSummaryRestartsWithNewCredentials(t *testing.T) {
+	source := &liveSourceFixture{choice: "old"}
+	entered := make(chan struct{})
+	oldCalls, newCalls := 0, 0
+	base := steerTestModel(func(ctx context.Context, req llm.Request, _ func(llm.DeltaEvent)) (llm.Message, error) {
+		if req.Model == "old" {
+			oldCalls++
+			close(entered)
+			<-ctx.Done()
+			return llm.Message{Content: "late old summary"}, nil
+		}
+		newCalls++
+		if req.Model != "new" || req.URL != "http://new" || req.APIKey != "new-key" {
+			t.Error("summary retained unavailable provider credentials")
+		}
+		return llm.Message{Content: "new summary and answer"}, nil
+	})
+	live := newLiveModel(base, source, serverapi.Lookup{}, serverapi.RunSpec{Model: "old", Provider: serverapi.Provider{Model: "old", ContextWindow: 2048}}, serverapi.Credential{LLMAPIBase: "http://old", LLMAPIKey: "old-key"})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := live.Complete(ctx, llm.Request{Messages: []any{map[string]any{"role": "user", "content": strings.Repeat("large source ", 10000)}}}, nil)
+		result <- err
+	}()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal("summary did not start")
+	}
+	source.mu.Lock()
+	source.choice = "new"
+	source.mu.Unlock()
+	if err := live.refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("old summary prevented switching")
+	}
+	if oldCalls != 1 || newCalls < 2 {
+		t.Fatalf("old=%d new=%d", oldCalls, newCalls)
+	}
+}

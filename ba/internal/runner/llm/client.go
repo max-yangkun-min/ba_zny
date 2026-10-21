@@ -97,9 +97,11 @@ type Request struct {
 }
 
 type Client struct {
-	HTTP        *http.Client
-	IdleTimeout time.Duration
-	Observe     func(context.Context, Attempt) error
+	HTTP            *http.Client
+	IdleTimeout     time.Duration
+	FinishGrace     time.Duration
+	ProgressTimeout time.Duration
+	Observe         func(context.Context, Attempt) error
 
 	insecureHTTPOnce  sync.Once
 	insecureHTTP      *http.Client
@@ -372,8 +374,13 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 	defer cancel()
 	timeout, timeoutErr := c.inactivityTimeout(req.RequestTimeout)
 	var mu sync.Mutex
-	stalled, completed := false, false
+	stalled, completed, semanticStream, finishing := false, false, false, false
 	deadline := time.Now().Add(timeout)
+	progressTimeout := c.ProgressTimeout
+	if progressTimeout <= 0 {
+		progressTimeout = 5 * time.Minute
+	}
+	semanticDeadline := time.Now().Add(progressTimeout)
 	var timer *time.Timer
 	mu.Lock()
 	timer = time.AfterFunc(timeout, func() {
@@ -382,11 +389,18 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 		if completed || stalled {
 			return
 		}
-		if remaining := time.Until(deadline); remaining > 0 {
+		next := deadline
+		if semanticStream && !finishing && semanticDeadline.Before(next) {
+			next = semanticDeadline
+		}
+		if remaining := time.Until(next); remaining > 0 {
 			timer.Reset(remaining)
 			return
 		}
 		stalled = true
+		if semanticStream && !finishing && !time.Now().Before(semanticDeadline) {
+			timeoutErr = ErrIdle
+		}
 		cancel()
 	})
 	mu.Unlock()
@@ -397,18 +411,26 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 		timer.Stop()
 		if ctx.Err() != nil {
 			resultErr = ctx.Err()
-		} else if stalled {
+		} else if stalled && !finishing {
 			resultErr = timeoutErr
 		}
 	}()
-	progress := func() {
+	activity := func(semantic bool) {
 		mu.Lock()
 		defer mu.Unlock()
-		if !stalled && !completed {
+		if !stalled && !completed && !finishing {
 			deadline = time.Now().Add(timeout)
-			timer.Reset(timeout)
+			if semantic {
+				semanticDeadline = time.Now().Add(progressTimeout)
+			}
+			next := deadline
+			if semanticStream && semanticDeadline.Before(next) {
+				next = semanticDeadline
+			}
+			timer.Reset(time.Until(next))
 		}
 	}
+	progress := func() { activity(false) }
 	streamCtx = httptrace.WithClientTrace(streamCtx, &httptrace.ClientTrace{
 		WroteRequest: func(info httptrace.WroteRequestInfo) {
 			if info.Err == nil {
@@ -459,6 +481,9 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 		message := strings.TrimSpace(string(body))
 		return Message{}, providerResponseError(req, response.StatusCode, message)
 	}
+	mu.Lock()
+	semanticStream = streaming
+	mu.Unlock()
 	reader := bufio.NewReader(response.Body)
 	for {
 		first, peekErr := reader.Peek(1)
@@ -469,6 +494,10 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 	}
 	first, _ := reader.Peek(1)
 	if !streaming || (len(first) == 1 && first[0] == '{') {
+		mu.Lock()
+		semanticStream = false
+		mu.Unlock()
+		progress()
 		message, completionErr := readCompletion(reader, req, started, onDelta, captured, streaming)
 		return message, completionErr
 	}
@@ -523,8 +552,29 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 		if frame.Choices[0].FinishReason != "" {
 			captured.finishReason = frame.Choices[0].FinishReason
 			stream.message.FinishReason = frame.Choices[0].FinishReason
+			mu.Lock()
+			if !finishing {
+				finishing = true
+				grace := c.FinishGrace
+				if grace <= 0 {
+					grace = 250 * time.Millisecond
+				}
+				deadline = time.Now().Add(grace)
+				timer.Reset(grace)
+			}
+			mu.Unlock()
 		}
 		delta := frame.Choices[0].Delta
+		meaningful := delta.Content != "" || len(delta.ReasoningDetails) > 0
+		for _, value := range delta.values() {
+			meaningful = meaningful || value != ""
+		}
+		for _, part := range delta.ToolCalls {
+			meaningful = meaningful || part.ID != "" || part.Function.Name != "" || part.Function.Arguments != ""
+		}
+		if meaningful {
+			activity(true)
+		}
 		stream.appendReasoning(delta.values(), delta.ReasoningDetails)
 		if delta.Content != "" {
 			observability.LLMDelta(len([]rune(delta.Content)))
@@ -535,6 +585,12 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 		}
 	}
 	message, _ := stream.finish(time.Now())
+	mu.Lock()
+	tailExpired := finishing && stalled
+	mu.Unlock()
+	if tailExpired && ctx.Err() == nil {
+		return stream.finish(time.Now())
+	}
 	if err = scanner.Err(); err != nil {
 		return message, err
 	}

@@ -299,6 +299,10 @@ def test_runner_routes_require_service_key_and_owned_session(tmp_path) -> None:
     key = service_auth._load_or_create_key().hex()
     result = client.post("/internal/runner/prepare", json=body, headers={"Authorization": f"Bearer {key}"})
     assert result.status_code == 404
+    for route in ("select-model", "model-config"):
+        payload = {**body, "model": "new"} if route == "select-model" else body
+        assert client.post(f"/internal/runner/{route}", json=payload).status_code == 401
+        assert client.post(f"/internal/runner/{route}", json=payload, headers={"Authorization": f"Bearer {key}"}).status_code == 404
 
 
 @pytest.mark.asyncio
@@ -1080,3 +1084,45 @@ async def test_run_spec_stays_cold_until_explicit_sandbox_preparation(tmp_path, 
     result = await internal_runner.prepare_sandbox(lookup, None, engine)
     assert result == {"container_id": "sandbox-1"}
     assert calls == ["ensure", "wrapper"]
+
+
+@pytest.mark.usefixtures("offline_model_metadata")
+def test_model_selection_resolves_only_new_credentials_off_event_loop(monkeypatch) -> None:
+    import threading
+
+    caller = threading.get_ident()
+    visited: list[tuple[str, int]] = []
+
+    def profile(model: str) -> LLMProfile:
+        visited.append((model, threading.get_ident()))
+        assert model == "new-model", "switching must never require the unavailable old provider"
+        return LLMProfile(model=model, api_base="http://new-model", api_key="test-key", context_window=4096)
+
+    engine = SimpleNamespace(
+        get_session=lambda _: SimpleNamespace(user_id="alice", model="old-unavailable"),
+        session_manager=SimpleNamespace(get_session_config=lambda _: SimpleNamespace(enable_thinking=False)),
+        resolve_model_profile=profile,
+        runtime_services=SimpleNamespace(config=SimpleNamespace(default_model="old-unavailable")),
+    )
+    lookup = internal_runner.RunLookup(session_id="s1", user_id="alice", input=internal_runner.ChatInput(model_override="new-model"))
+    monkeypatch.setattr(internal_runner, "_read_get_credential", lambda lookup, engine: {"llm_api_base": "http://new-model", "llm_api_key": "test-key"})
+    result = asyncio.run(internal_runner.model_config(lookup, engine=engine))
+    assert result["selection"] == result["provider"]["model"] == "new-model"
+    assert result["provider"]["context_window"] == 4096
+    assert visited and all(thread != caller for _, thread in visited)
+
+
+def test_model_selection_validates_ownership_and_does_not_request_old_provider(monkeypatch) -> None:
+    saved: list[tuple[str, str]] = []
+    engine = SimpleNamespace(
+        get_session=lambda _: SimpleNamespace(user_id="alice", model="old-unavailable"),
+        update_session_model=lambda sid, model: saved.append((sid, model)),
+    )
+    monkeypatch.setattr(deps, "validate_model_selection", lambda model, user: model)
+    lookup = internal_runner.ModelSelection(session_id="s1", user_id="alice", model="new-model")
+    assert asyncio.run(internal_runner.select_model(lookup, engine=engine)) == {"model": "new-model"}
+    assert saved == [("s1", "new-model")]
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(internal_runner.select_model(lookup.model_copy(update={"user_id": "other"}), engine=engine))
+    assert error.value.status_code == 404
+    assert len(saved) == 1

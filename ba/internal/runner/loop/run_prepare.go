@@ -17,6 +17,19 @@ import (
 
 func (r *runState) prepareRuntime() error {
 	e := r.e
+	if r.claim.Request.Kind == "recover" || r.claim.Reclaimed {
+		history, err := sessions.ReadRootHistoryAt(e.Workspace, r.claim.Request.SessionID)
+		if err == nil {
+			request, recoveryErr := runner.RecoveryRequest(history)
+			if recoveryErr == nil && request.RunID == r.claim.Request.RunID && request.UserID == r.claim.Request.UserID {
+				if r.claim.Request.Kind == "recover" {
+					request.HandoffLogSeq = r.claim.Request.HandoffLogSeq
+				}
+				r.claim.Request = request
+			}
+		}
+	}
+	r.recovering = r.claim.Request.Kind == "recover"
 	r.lookup = serverapi.Lookup{SessionID: r.claim.Request.SessionID, UserID: r.claim.Request.UserID, Resume: r.claim.Request.Kind == "resume"}
 	if r.claim.Request.RuntimeEnv != "" {
 		var err error
@@ -37,6 +50,18 @@ func (r *runState) prepareRuntime() error {
 			return &PermanentError{Err: err}
 		}
 		r.lookup.Input = encoded
+	}
+	if r.recovering || r.claim.Request.Kind == "resume" {
+		if source, ok := e.Server.(modelSource); ok {
+			choice, err := source.ModelChoice(r.ctx, r.lookup)
+			if err != nil {
+				return &PreclaimError{Err: err}
+			}
+			var input runner.ChatInput
+			_ = json.Unmarshal(r.lookup.Input, &input)
+			input.ModelOverride = choice
+			r.lookup.Input, _ = json.Marshal(input)
+		}
 	}
 	r.stopRenew = func() {}
 	r.started = false
@@ -84,6 +109,15 @@ func (r *runState) prepareSpec() (bool, error) {
 		}
 		input.Message, input.DisplayMessage = nil, nil
 		input.ModelOverride, input.BranchTip = r.spec.Model, r.spec.BranchTip
+		if source, ok := e.Server.(modelSource); ok {
+			choice, choiceErr := source.ModelChoice(r.ctx, r.lookup)
+			if choiceErr != nil {
+				return true, choiceErr
+			}
+			if choice != "" {
+				input.ModelOverride = choice
+			}
+		}
 		r.lookup.Input, err = json.Marshal(input)
 		if err != nil {
 			return true, err
@@ -101,6 +135,9 @@ func (r *runState) prepareSpec() (bool, error) {
 		r.spec.BgWrapperPath = fresh.BgWrapperPath
 		r.spec.SandboxAddress, r.spec.ContainerID = fresh.SandboxAddress, fresh.ContainerID
 		r.spec.SandboxServiceSpec = fresh.SandboxServiceSpec
+		if _, ok := e.Server.(modelSource); ok {
+			r.spec.Model, r.spec.Provider = fresh.Model, fresh.Provider
+		}
 	} else {
 		r.lookup.RuntimeEnv = r.runtimeEnv
 		r.prepared, err = e.Server.PrepareRun(r.ctx, r.lookup)
@@ -205,7 +242,7 @@ func (r *runState) admit() error {
 	}) {
 		return fmt.Errorf("run branch tip %q no longer exists", r.spec.BranchTip)
 	}
-	if !r.resuming {
+	if !r.resuming && !r.recovering {
 		if err := applyStartTransition(r.ctx, r.handle, e.Server, &r.lookup, &r.spec); err != nil {
 			return err
 		}

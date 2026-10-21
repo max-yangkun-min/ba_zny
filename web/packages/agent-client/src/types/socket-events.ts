@@ -232,6 +232,18 @@ export namespace ChatCompactPayloadSchema {
 }
 export type ChatCompactPayload = ChatCompactPayloadSchema.ChatCompactPayload
 
+export namespace ChatModelPayloadSchema {
+  export type SessionId = string
+  export type Model = string
+
+  export interface ChatModelPayload {
+  session_id: SessionId
+  model: Model
+  [k: string]: unknown
+  }
+}
+export type ChatModelPayload = ChatModelPayloadSchema.ChatModelPayload
+
 export namespace ChatQueueListPayloadSchema {
   export type SessionId = string
 
@@ -752,6 +764,20 @@ export namespace ChatCompactAckSchema {
 }
 export type ChatCompactAck = ChatCompactAckSchema.ChatCompactAck
 
+export namespace ChatModelAckSchema {
+  export type Status = string
+  export type Model = (string | null)
+  export type Message = (string | null)
+
+  export interface ChatModelAck {
+  status: Status
+  model?: Model
+  message?: Message
+  [k: string]: unknown
+  }
+}
+export type ChatModelAck = ChatModelAckSchema.ChatModelAck
+
 export namespace ChatQueueAckSchema {
   export type SessionId = string
   export type Revision = number
@@ -837,6 +863,7 @@ export interface ClientToServerEvents {
   "chat:append": (payload: ChatAppendPayload, ack: (response: ChatQueueAck) => void) => void
   "chat:queue:request": (payload: ChatQueueRequestPayload, ack: (response: ChatDeliveryAck) => void) => void
   "chat:compact": (payload: ChatCompactPayload, ack: (response: ChatCompactAck) => void) => void
+  "chat:model": (payload: ChatModelPayload, ack: (response: ChatModelAck) => void) => void
   "chat:queue:list": (payload: ChatQueueListPayload, ack: (response: ChatQueueAck) => void) => void
   "chat:queue:update": (payload: ChatQueueUpdatePayload, ack: (response: ChatQueueAck) => void) => void
   "chat:queue:reorder": (payload: ChatQueueReorderPayload, ack: (response: ChatQueueAck) => void) => void

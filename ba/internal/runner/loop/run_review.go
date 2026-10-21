@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/plan"
@@ -42,7 +43,9 @@ func (r *runState) startReview() *planReviewer {
 			if reviewCtx.Err() != nil {
 				return
 			}
-			record, err := plan.Review(reviewCtx, files, e.Model, r.spec, r.credentials, request.conversation, request.trigger)
+			callCtx, callCancel := context.WithTimeout(reviewCtx, 30*time.Second)
+			record, err := plan.Review(callCtx, files, e.Model, r.spec, r.credentials, request.conversation, request.trigger)
+			callCancel()
 			if err != nil {
 				if e.Logger != nil {
 					e.Logger.Warn("plan review failed", "session_id", r.lookup.SessionID, "error_type", fmt.Sprintf("%T", err))
@@ -119,6 +122,7 @@ func (p *planReviewer) finalize() error {
 func (p *planReviewer) join(runErr error) {
 	r := p.r
 	if runErr != nil && r.handle != nil && !p.closed {
+		p.cancel()
 		_ = p.finalize()
 	}
 	p.cancel()

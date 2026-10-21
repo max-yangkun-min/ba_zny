@@ -739,6 +739,8 @@ chat.renderers = {
 
 ## 附录：公开类型索引
 
+已有会话可调用 `await session.selectModel("模型标识")` 立即切换模型，无须额外发送消息。父子任务后续模型调用沿用会话当前选择；正在调用的旧模型会取消，正在执行的业务工具保留。返回 `false` 表示选择失败，并通过会话的错误事件反馈原因。因模型调用失败停止的任务会接续执行；主动停止或等待用户回答的任务保持原状态。
+
 完整签名见 [public-api.md](./public-api.md)（由 `scripts/public-api-report.mjs` 生成并在 CI 校验）。
 
 - **客户端与登录**：`BladeClient`、`BladeClientOptions`、`UploadProgress`、`BladeApiError`、`LoginOptions`、`LoginResult`、`TokenStorageMode`、`AuthResource`、`ExchangeCodeParams`、`ExchangeCodeResult`、`ProvidersResponse`、`UserInfo`

@@ -136,6 +136,10 @@ func (r *runState) startReadyTools() {
 }
 
 func (r *runState) awaitTool(task *scheduledTool) (toolOutcome, bool) {
+	var stopped <-chan struct{}
+	if r.workCtx != nil {
+		stopped = r.workCtx.Done()
+	}
 	for {
 		// Fast batches must observe input even when each result is immediately ready.
 		for draining := true; draining; {
@@ -164,6 +168,11 @@ func (r *runState) awaitTool(task *scheduledTool) (toolOutcome, bool) {
 				timer.Stop()
 			}
 			return out, true
+		case <-stopped:
+			if timer != nil {
+				timer.Stop()
+			}
+			return toolOutcome{}, false
 		case notice := <-r.steers:
 			if timer != nil {
 				timer.Stop()
@@ -225,6 +234,9 @@ func (r *runState) runToolBatch(answer llm.Message, failures map[string]ToolResu
 		yieldRemaining = yieldRemaining || !r.steerDeadline.IsZero()
 		if !completed {
 			r.pendingTools = append(r.pendingTools, task)
+			if r.workCtx.Err() != nil {
+				return pause, terminal, false, nil
+			}
 			placeholder := ToolResult{Output: `{"_tool_pending":true,"message":"工具仍在执行，完成后会自动提供结果，请先处理用户的新消息。"}`}
 			if err := r.recordTool(r.ctx, r.handle, task, placeholder, true); err != nil {
 				return pause, terminal, true, err
@@ -282,23 +294,63 @@ func (r *runState) joinTools() {
 	r.startReadyTools()
 	for task := range r.activeTools {
 		if task.outcome == nil {
-			<-task.done
+			select {
+			case <-task.done:
+			default:
+			}
 		}
 		delete(r.activeTools, task)
 	}
 	r.pendingTools = nil
 }
 
+// Cleanup must not retain a runner slot after its history owner is released.
+func (r *runState) closeEnvironment() {
+	if r.tool == nil {
+		return
+	}
+	tool := r.tool
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer func() { _ = recover() }()
+		_ = tool.Close()
+	}()
+	grace := r.e.ToolStopGrace
+	if grace <= 0 {
+		grace = 5 * time.Second
+	}
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+		if r.e.Logger != nil {
+			r.e.Logger.Warn("tool environment cleanup timed out", "session_id", r.lookup.SessionID)
+		}
+	}
+}
+
 // Finish deferred result rows before releasing the run's history owner.
 func (r *runState) closeTools(ctx context.Context, owned *runner.RunHandle) error {
 	r.cancelWork()
 	r.startReadyTools()
+	grace := r.e.ToolStopGrace
+	if grace <= 0 {
+		grace = 5 * time.Second
+	}
+	joinCtx, cancel := context.WithTimeout(ctx, grace)
+	defer cancel()
 	var writeErr error
 	for task := range r.activeTools {
 		out := task.outcome
 		if out == nil {
-			received := <-task.done
-			out = &received
+			select {
+			case received := <-task.done:
+				out = &received
+			case <-joinCtx.Done():
+				out = &toolOutcome{result: ToolResult{Output: unknownToolOutcome, IsError: true, Interrupted: true}}
+			}
 		}
 		result := out.result
 		if task.outcome != nil {
@@ -307,7 +359,7 @@ func (r *runState) closeTools(ctx context.Context, owned *runner.RunHandle) erro
 			result = ToolResult{Output: "工具结果未能完整保存。\n" + result.Output, IsError: true, CompletedEvidence: result.CompletedEvidence}
 		}
 		if out.panicValue != nil || out.result.Interrupted {
-			result = ToolResult{Output: "工具执行结果未确认", IsError: true, CompletedEvidence: result.CompletedEvidence}
+			result = ToolResult{Output: unknownToolOutcome, IsError: true, Interrupted: true, CompletedEvidence: result.CompletedEvidence}
 		}
 		task.outcome = out
 		writeErr = errors.Join(writeErr, r.recordTool(ctx, owned, task, result, false))
@@ -385,12 +437,21 @@ func (r *runState) recordTool(ctx context.Context, owned *runner.RunHandle, task
 	if pending {
 		message["_tool_pending"] = true
 	}
+	if result.Pause != nil {
+		message["_pause_tool_data"] = result.Pause
+	}
+	if result.Terminal != nil {
+		message["_terminal_result"] = result.Terminal
+	}
 	if name != "" && !toolStarted.IsZero() {
 		message["_duration_ms"] = time.Since(toolStarted).Milliseconds()
 		message["_started_at"] = toolStarted.UTC().Format("2006-01-02T15:04:05.000000+00:00")
 	}
 	if result.IsError {
 		message["_error"] = true
+	}
+	if result.Interrupted {
+		message["_result_unknown"] = true
 	}
 	if origin, ok := result.Metadata["skill_origin"].(map[string]any); ok {
 		message["_skill_origin"] = origin

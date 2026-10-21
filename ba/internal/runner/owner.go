@@ -15,7 +15,7 @@ import (
 // delivery belongs to a lost runner, while a new resume is a planned handoff.
 // A nil handle means the delivery was already finished or was interrupted.
 func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit int, claim PendingRun, spec json.RawMessage, prepare ...func(context.Context, []sessions.Entry) error) (*RunHandle, error) {
-	if claim.Request.RunID == "" || claim.Request.UserID == "" || (claim.Request.Kind != "start" && claim.Request.Kind != "resume") {
+	if claim.Request.RunID == "" || claim.Request.UserID == "" || (claim.Request.Kind != "start" && claim.Request.Kind != "resume" && claim.Request.Kind != "recover") {
 		return nil, errors.New("run identifiers and start or resume kind are required")
 	}
 	writer, err := (HistoryWrites{Workspace: workspace, Queue: r}).Open(ctx, claim.Request.SessionID)
@@ -65,7 +65,7 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 		writer.Close()
 		return nil, err
 	}
-	if claim.Request.NotificationID != "" && started {
+	if claim.Request.NotificationID != "" && started && claim.Request.Kind != "recover" {
 		_, appendErr := appendBackgroundInput(ctx, writer, workspace, claim.Request)
 		if appendErr != nil {
 			return nil, r.failStartedBackground(ctx, writer, claim)
@@ -80,6 +80,17 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 	case "start":
 		duplicate = started && !claim.Reclaimed
 		interrupt = started && claim.Reclaimed
+	case "recover":
+		var high uint64
+		for _, entry := range entries {
+			high = max(high, entry.LogSeq)
+		}
+		latest := sessions.ActiveBusinessRun(sessions.HistoryFromEntries(entries))
+		var active string
+		if latest != nil {
+			_ = json.Unmarshal(latest.Extra["run_id"], &active)
+		}
+		duplicate = ended || !started || latest == nil || latest.Kind != "run_start" || active != claim.Request.RunID || high != claim.Request.HandoffLogSeq
 	case "resume":
 		kind, seq := lastControl(entries, claim.Request.RunID)
 		atHandoff := kind == "step_end" && seq == claim.Request.HandoffLogSeq
@@ -153,6 +164,7 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 		}
 	}
 	if claim.Request.Kind == "start" {
+		record.Extra["recovery_request"], _ = json.Marshal(claim.Request)
 		if _, err = writer.AppendImages(ctx, record); err != nil {
 			return nil, err
 		}
@@ -160,6 +172,11 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 			if _, err = appendBackgroundInput(ctx, writer, workspace, claim.Request); err != nil {
 				return nil, r.failStartedBackground(ctx, writer, claim)
 			}
+		}
+	}
+	if claim.Request.Kind == "recover" {
+		if _, err := writer.Append(ctx, sessions.Entry{Kind: "run_recovered", Extra: map[string]json.RawMessage{"run_id": quoted(claim.Request.RunID)}}); err != nil {
+			return nil, err
 		}
 	}
 	_ = r.AckRun(ctx, claim.ID)
@@ -172,7 +189,7 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 		}
 	}
 	transferred = true
-	return &RunHandle{writer: writer, lease: lease, RunSpec: frozen, ResumeFrom: step, runID: claim.Request.RunID, claimID: claim.ID}, nil
+	return &RunHandle{writer: writer, lease: lease, RunSpec: frozen, ResumeFrom: step, runID: claim.Request.RunID, claimID: claim.ID, Recovering: claim.Request.Kind == "recover"}, nil
 }
 
 // ReadResume reads the planned boundary without taking ownership. StartClaim
@@ -340,7 +357,7 @@ func lastControl(entries []sessions.Entry, id string) (string, uint64) {
 	var kind string
 	var seq uint64
 	for _, e := range entries {
-		if e.Kind != "step_start" && e.Kind != "step_end" && e.Kind != "run_end" {
+		if e.Kind != "step_start" && e.Kind != "step_end" && e.Kind != "run_end" && e.Kind != "run_recovered" {
 			continue
 		}
 		var runID string

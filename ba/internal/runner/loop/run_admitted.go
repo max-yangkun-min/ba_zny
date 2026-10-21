@@ -32,12 +32,18 @@ func (r *runState) startWatchers() {
 	r.steers = make(chan steerNotice, 128)
 	r.consumedSteers = map[string]bool{}
 	r.toolWake = make(chan struct{}, 1)
+	r.model = newLiveModel(r.e.Model, r.e.Server, r.lookup, r.spec, r.credentials)
+	r.ctx = context.WithValue(r.ctx, liveModelKey{}, r.model)
+	r.ctx = context.WithValue(r.ctx, hookConfigKey{}, r.prepared.Configs)
 	r.workCtx, r.cancelWork = context.WithCancel(r.ctx)
 	r.watchCtx, r.cancelWatch = context.WithCancel(r.ctx)
 	r.watchDone = make(chan struct{})
 	r.activeHandle = r.handle
+	modelDone := make(chan struct{})
+	go func() { defer close(modelDone); r.model.watch(r.watchCtx) }()
 	go func() {
 		defer close(r.watchDone)
+		defer func() { <-modelDone }()
 		r.observedStop = r.activeHandle.WatchStop(r.watchCtx, r.claim.Request.RunID, r.compacting.Load, func() { r.stopRequested.Store(true); r.cancelWork() }, func(id string) {
 			select {
 			case r.steers <- steerNotice{id: id, at: time.Now()}:
@@ -113,7 +119,6 @@ func (r *runState) resumeOrPause() (bool, error) {
 	}
 	hookConfigs := r.prepared.Configs
 	r.hookRunner = hooks.New(hookConfigs, hookExecutor)
-	r.workCtx = context.WithValue(r.workCtx, hookConfigKey{}, hookConfigs)
 	if r.spec.BranchTip != "" {
 		r.history.ActiveBranch = r.spec.BranchTip
 	}
@@ -131,6 +136,7 @@ func (r *runState) resumeOrPause() (bool, error) {
 	}(); resumed {
 		r.childContinuation = true
 		if resumeErr != nil {
+			r.modelFailed, r.runStatus = true, "failed"
 			return true, resumeErr
 		}
 		if result.Interrupted {
@@ -163,6 +169,23 @@ func (r *runState) resumeOrPause() (bool, error) {
 			r.runStatus = "waiting_for_input"
 		}
 		return true, err
+	}
+	if r.childContinuation {
+		// A recovered run may have paused while its sibling was still active.
+		// Resume that sibling only after every outstanding question is answered.
+		if err := r.recoverChildren(true); err != nil {
+			return true, err
+		}
+		if r.pendingPause != nil {
+			finished := r.handle
+			r.handle = nil
+			return true, r.endOwned(r.ctx, finished, pausedOutcome(r.pendingPause))
+		}
+		r.history, err = r.handle.History()
+		if err != nil {
+			return true, err
+		}
+		r.spec.BranchTip = r.history.ActiveBranch
 	}
 	if r.spec.BranchTip != "" {
 		r.history.ActiveBranch = r.spec.BranchTip
@@ -214,6 +237,14 @@ func (r *runState) writeTurnInput() (bool, error) {
 	}
 	if input := r.chatInput; input != nil && len(input.Message) > 0 && string(input.Message) != "null" {
 		alreadyWritten := false
+		for _, entry := range r.history.Entries {
+			var id string
+			_ = json.Unmarshal(entry.Extra["input_run_id"], &id)
+			if id == r.claim.Request.RunID {
+				alreadyWritten = true
+				break
+			}
+		}
 		if input.ClientRequestID != "" {
 			for _, entry := range r.history.ActiveBranchEntries() {
 				var id string
@@ -296,6 +327,10 @@ func (r *runState) writeTurnInput() (bool, error) {
 				}
 				entry.Extra["command_id"], _ = json.Marshal(input.CommandID)
 			}
+			if entry.Extra == nil {
+				entry.Extra = map[string]json.RawMessage{}
+			}
+			entry.Extra["input_run_id"], _ = json.Marshal(r.claim.Request.RunID)
 			written, err := r.handle.Append(r.ctx, entry)
 			if err != nil {
 				return true, err
@@ -316,7 +351,7 @@ func (r *runState) writeTurnInput() (bool, error) {
 		}
 		r.messages = append(r.messages, map[string]any{"role": "user", "content": content})
 	}
-	if !r.resuming && !r.childContinuation && ((len(r.spec.Message) != 0 && string(r.spec.Message) != "null") || r.claim.Request.NotificationID != "") {
+	if !r.resuming && !r.recovering && !r.childContinuation && ((len(r.spec.Message) != 0 && string(r.spec.Message) != "null") || r.claim.Request.NotificationID != "") {
 		var content any
 		activeEntries := r.history.ActiveBranchEntries()
 		for index := len(activeEntries) - 1; index >= 0; index-- {

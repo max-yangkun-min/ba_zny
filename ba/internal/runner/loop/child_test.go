@@ -1145,8 +1145,8 @@ func TestChildPauseRestoresFromHistory(t *testing.T) {
 	if answers != 1 || endings != 1 || parentResults != 1 || model.childCalls != 2 || model.parentCalls != 2 {
 		t.Fatalf("answers=%d endings=%d parentResults=%d model=%+v", answers, endings, parentResults, model)
 	}
-	if len(server.models) < 3 || server.models[len(server.models)-1] != "test" {
-		t.Fatalf("child resumed with a credential for another model: %v", server.models)
+	if len(server.models) != 2 {
+		t.Fatalf("child should share the current parent credential: %v", server.models)
 	}
 	var timings []struct{ RunID, Status string }
 	for _, entry := range entries {

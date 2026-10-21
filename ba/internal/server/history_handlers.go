@@ -1159,12 +1159,12 @@ func historyRoot(workspace, sessionID string) (string, error) {
 }
 
 func displayHistoryEntry(entry sessions.Entry) sessions.Entry {
-	if entry.Kind != "run_start" || entry.Extra["run_spec"] == nil {
+	if entry.Kind != "run_start" {
 		return entry
 	}
 	extra := make(map[string]json.RawMessage, len(entry.Extra))
 	for key, value := range entry.Extra {
-		if key != "run_spec" {
+		if key != "run_spec" && key != "recovery_request" {
 			extra[key] = value
 		}
 	}

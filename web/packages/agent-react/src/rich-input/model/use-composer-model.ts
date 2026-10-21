@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react"
 import { composerChannels, useComposerChannels } from "../../chat/runtime/composer-channels"
 import { useChatEnvironment, useChatSessionDetail } from "../../chat/runtime/environment"
+import { useSessionHandle, useSessionSource } from "../../chat/runtime/session-source"
 import { useClientSessionModel } from "../lib/session-data"
 import { useModelCatalog, useModelPreferences } from "../services"
 import {
@@ -46,6 +47,10 @@ export function useComposerModel(activeSessionId: string | null): ComposerModelS
   const { models: modelCatalog } = useModelCatalog()
   const useSessionModel = useChatEnvironment().useSessionDetail ? useInjectedSessionModel : useClientSessionModel
   const activeSessionModel = useSessionModel(activeSessionId)
+  const session = useSessionHandle(activeSessionId)
+  const source = useSessionSource()
+  const [selectingSession, setSelectingSession] = useState<string | null>(null)
+  const selectingRef = useRef<string | null>(null)
   const sharedModelDraft = useComposerChannels((state) =>
     activeSessionId ? state.modelDrafts[activeSessionId] : undefined,
   )
@@ -88,7 +93,7 @@ export function useComposerModel(activeSessionId: string | null): ComposerModelS
   return {
     selectedModel,
     hasAvailableModel,
-    isLoading,
+    isLoading: isLoading || (!!activeSessionId && (selectingSession === activeSessionId || !session)),
     availabilityMessage: modelAvailabilityMessage,
     thinkingAvailable,
     reasoningLevels,
@@ -96,7 +101,24 @@ export function useComposerModel(activeSessionId: string | null): ComposerModelS
     setReasoningLevel: setReasoningLevelPreference,
     selectModel(model) {
       if (activeSessionId) {
+        if (selectingRef.current === activeSessionId) return
+        selectingRef.current = activeSessionId
+        setSelectingSession(activeSessionId)
         composerChannels.setModelDraft(activeSessionId, model)
+        const select = (ready: NonNullable<typeof session>) => ready.selectModel(model)
+        const pending = source.whenReady
+          ? source.whenReady(activeSessionId, select)
+          : session ? select(session) : Promise.resolve(false)
+        void pending.catch(() => false).then((ok) => {
+          if (!ok && composerChannels.getState().modelDrafts[activeSessionId] === model) {
+            composerChannels.clearModelDraft(activeSessionId)
+          }
+        }).finally(() => {
+          if (selectingRef.current === activeSessionId) {
+            selectingRef.current = null
+            setSelectingSession(null)
+          }
+        })
       } else {
         const selection = { sessionId: activeSessionId, model }
         newSessionModelSelectionRef.current = selection

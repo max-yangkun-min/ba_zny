@@ -152,7 +152,7 @@ func Test400KCompactionUsesRuntimeBodyAndSplitsWithoutOldModel(t *testing.T) {
 	if _, err := Run(context.Background(), root, "s1", parent, "auto", serverapi.RunSpec{CompactionRatio: .75, Provider: serverapi.Provider{Model: "400k-only", ContextWindow: 400000}}, serverapi.Credential{}, m, w, runner.Redis{}); err != nil {
 		t.Fatal(err)
 	}
-	if m.overflows == 0 || !m.sawRuntime {
+	if m.overflows != 0 || !m.sawRuntime {
 		t.Fatalf("runtime lost: %+v", m)
 	}
 	h, _ := w.History()
@@ -192,7 +192,7 @@ func TestCompactionSummarizesStandaloneAnswers(t *testing.T) {
 			if _, err := Run(context.Background(), root, "s1", parent, "auto", serverapi.RunSpec{CompactionRatio: .75, Provider: serverapi.Provider{ContextWindow: 400000}}, serverapi.Credential{}, model, w, runner.Redis{}); err != nil {
 				t.Fatal(err)
 			}
-			raw, _ := json.Marshal(model.request.Messages)
+			raw, _ := json.Marshal(model.requests)
 			if !strings.Contains(string(raw), "ANSWER_MARKER") {
 				t.Fatal("standalone answer missing from summary input")
 			}
@@ -226,7 +226,7 @@ func TestCompactionUsesFinalPlanAndOriginalPrePlanningHistory(t *testing.T) {
 	if _, err := Run(context.Background(), root, "s1", parent, "auto", serverapi.RunSpec{CompactionRatio: .75, Provider: serverapi.Provider{ContextWindow: 400000}}, serverapi.Credential{}, model, w, runner.Redis{}); err != nil {
 		t.Fatal(err)
 	}
-	raw, _ := json.Marshal(model.request.Messages)
+	raw, _ := json.Marshal(model.requests)
 	if !strings.Contains(string(raw), "OLD_HISTORY_MARKER") || strings.Contains(string(raw), "INTERIM_PLANNING_SECRET") {
 		t.Fatal("planning/compaction order differs from normal requests")
 	}

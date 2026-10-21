@@ -260,7 +260,10 @@ func (e *Engine) continueChild(ctx context.Context, handle *runner.RunHandle, to
 			return ToolResult{Output: "子智能体消息准备失败", IsError: true}
 		}
 		tools := decodeModelTools(childTools)
-		answer, err := e.Model.Complete(ctx, frozen.Provider.Request(llm.Request{
+		callCtx := context.WithValue(ctx, modelMessagesKey{}, modelMessages(func(p serverapi.Provider, c serverapi.Credential) ([]any, error) {
+			return prepareConversation(frozen.SystemPrompt, messages, p, c.LLMAPIBase, e.Workspace, frozen.SessionID, imageCache)
+		}))
+		answer, err := modelForContext(ctx, e.Model).Complete(callCtx, frozen.Provider.Request(llm.Request{
 			URL: credential.LLMAPIBase, APIKey: credential.LLMAPIKey,
 			Messages: conversation, Tools: tools, Headers: credential.LLMHeaders,
 			PayloadImageRefs: payloadImageRefs(frozen.SessionID, imageCache),

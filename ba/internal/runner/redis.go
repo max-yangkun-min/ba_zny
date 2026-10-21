@@ -185,7 +185,7 @@ func (r Redis) Init(ctx context.Context) error {
 	return nil
 }
 func (r Redis) SubmitRun(ctx context.Context, req RunRequest) (string, error) {
-	if req.SessionID == "" || req.RunID == "" || req.UserID == "" || (req.Kind != "start" && req.Kind != "resume") {
+	if req.SessionID == "" || req.RunID == "" || req.UserID == "" || (req.Kind != "start" && req.Kind != "resume" && req.Kind != "recover") {
 		return "", errors.New("run identifiers and start or resume kind are required")
 	}
 	return boundedAdd(ctx, r.Client, pendingRuns, maxPendingRuns, req)
@@ -485,6 +485,7 @@ func (r Redis) ActiveSessions(ctx context.Context, ids []string) (map[string]boo
 type RunHandle struct {
 	// PrepareInput resolves uploaded image markers through the current execution CWD.
 	PrepareInput func(context.Context, any) (any, error)
+	Recovering   bool
 	ResumeFrom   *sessions.StepBoundary
 	RunSpec      json.RawMessage
 	writer       *sessions.Writer

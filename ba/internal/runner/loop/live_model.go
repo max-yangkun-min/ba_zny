@@ -1,0 +1,238 @@
+package loop
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"sync"
+	"time"
+
+	"github.com/blade-hq/blade-agent/ba/internal/runner/compaction"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/llm"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
+)
+
+type modelSource interface {
+	ModelChoice(context.Context, serverapi.Lookup) (string, error)
+	ResolveModel(context.Context, serverapi.Lookup) (serverapi.ModelConfig, error)
+}
+
+type liveModelKey struct{}
+type modelMessagesKey struct{}
+type modelMessages func(serverapi.Provider, serverapi.Credential) ([]any, error)
+
+// One view belongs to the entire run, including all child loops. Changing it
+// cancels model requests, never the tools that share their parent context.
+type modelProjection struct {
+	count     int
+	digest    [32]byte
+	messages  []any
+	maxTokens *int
+}
+
+type liveModel struct {
+	base        Model
+	source      modelSource
+	lookup      serverapi.Lookup
+	mu          sync.Mutex
+	refreshMu   sync.Mutex
+	choice      string
+	config      serverapi.ModelConfig
+	changed     chan struct{}
+	projections map[string]modelProjection
+}
+
+func newLiveModel(base Model, server Server, lookup serverapi.Lookup, spec serverapi.RunSpec, credential serverapi.Credential) *liveModel {
+	source, _ := server.(modelSource)
+	return &liveModel{base: base, source: source, lookup: lookup, choice: spec.Model,
+		config: serverapi.ModelConfig{Selection: spec.Model, Provider: spec.Provider, Credential: credential}, changed: make(chan struct{}), projections: map[string]modelProjection{}}
+}
+
+func (m *liveModel) refresh(ctx context.Context) error {
+	if m.source == nil {
+		return nil
+	}
+	m.refreshMu.Lock()
+	defer m.refreshMu.Unlock()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	choice, err := m.source.ModelChoice(ctx, m.lookup)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if choice != "" && choice != m.choice {
+		m.choice = choice
+		close(m.changed)
+		m.changed = make(chan struct{})
+	}
+	return nil
+}
+
+func (m *liveModel) snapshot(ctx context.Context) (serverapi.ModelConfig, <-chan struct{}, error) {
+	_ = m.refresh(ctx)
+	if ctx.Err() != nil {
+		return serverapi.ModelConfig{}, nil, ctx.Err()
+	}
+	for {
+		m.mu.Lock()
+		choice, config, changed := m.choice, m.config, m.changed
+		m.mu.Unlock()
+		if choice == config.Selection {
+			return config, changed, nil
+		}
+		lookup := m.lookup
+		var input map[string]json.RawMessage
+		_ = json.Unmarshal(lookup.Input, &input)
+		if input == nil {
+			input = map[string]json.RawMessage{}
+		}
+		input["model_override"], _ = json.Marshal(choice)
+		lookup.Input, _ = json.Marshal(input)
+		fresh, err := m.source.ResolveModel(ctx, lookup)
+		if err != nil {
+			return fresh, changed, err
+		}
+		m.mu.Lock()
+		if m.choice == choice {
+			fresh.Selection = choice
+			m.config = fresh
+			m.mu.Unlock()
+			return fresh, changed, nil
+		}
+		m.mu.Unlock()
+	}
+}
+
+func (m *liveModel) watch(ctx context.Context) {
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			_ = m.refresh(ctx)
+		}
+	}
+}
+
+var errModelChanged = errors.New("the user selected another model")
+
+func (m *liveModel) Complete(ctx context.Context, original llm.Request, onDelta func(llm.DeltaEvent)) (llm.Message, error) {
+	if m.source == nil {
+		return m.base.Complete(ctx, original, onDelta)
+	}
+	for {
+		config, changed, err := m.snapshot(ctx)
+		if err != nil {
+			return llm.Message{}, err
+		}
+		request := config.Provider.Request(original)
+		request.URL, request.APIKey = config.Credential.LLMAPIBase, config.Credential.LLMAPIKey
+		request.Headers, request.ExtraBody = config.Credential.LLMHeaders, config.Credential.LLMExtraBody
+		if build, ok := ctx.Value(modelMessagesKey{}).(modelMessages); ok {
+			request.Messages, err = build(config.Provider, config.Credential)
+			if err != nil {
+				return llm.Message{}, err
+			}
+		}
+		identity := llm.CallIdentityFromContext(ctx)
+		if identity.CallRole == "compaction" {
+			if original.MaxTokens != nil && (request.MaxTokens == nil || *original.MaxTokens < *request.MaxTokens) {
+				request.MaxTokens = original.MaxTokens
+			}
+			request.ToolChoice = ""
+			request.ExtraBody = make(map[string]any, len(config.Credential.LLMExtraBody))
+			for key, value := range config.Credential.LLMExtraBody {
+				if key != "tool_choice" && key != "messages" && key != "tools" {
+					request.ExtraBody[key] = value
+				}
+			}
+			if request.MaxTokens != nil {
+				for _, key := range []string{"max_tokens", "max_completion_tokens"} {
+					if _, exists := request.ExtraBody[key]; exists {
+						request.ExtraBody[key] = *request.MaxTokens
+					}
+				}
+			}
+		}
+		message, callErr, cause := func() (message llm.Message, callErr error, cause error) {
+			callCtx, cancel := context.WithCancelCause(ctx)
+			done := make(chan struct{})
+			watchDone := make(chan struct{})
+			go func() {
+				defer close(watchDone)
+				select {
+				case <-changed:
+					cancel(errModelChanged)
+				case <-done:
+				case <-callCtx.Done():
+				}
+			}()
+			defer func() {
+				close(done)
+				<-watchDone
+				cause = context.Cause(callCtx)
+				cancel(nil)
+			}()
+			projectionKey := config.Selection + "|" + identity.LoopName + "|" + identity.CallRole
+			sourceMessages := request.Messages
+			if identity.CallRole != "compaction" {
+				m.mu.Lock()
+				cached, exists := m.projections[projectionKey]
+				m.mu.Unlock()
+				if exists && cached.count <= len(sourceMessages) {
+					prefix, _ := json.Marshal(sourceMessages[:cached.count])
+					if sha256.Sum256(prefix) == cached.digest {
+						request.Messages = append(append([]any(nil), cached.messages...), sourceMessages[cached.count:]...)
+						if request.MaxTokens == nil {
+							request.MaxTokens = cached.maxTokens
+						}
+					}
+				}
+			}
+			request, err = compaction.FitRequest(callCtx, request, config.Provider.ContextWindow, m.base)
+			callErr = err
+			if callErr == nil {
+				message, callErr = m.base.Complete(callCtx, request, onDelta)
+			}
+			if callErr == nil && identity.CallRole != "compaction" {
+				encoded, _ := json.Marshal(sourceMessages)
+				m.mu.Lock()
+				if m.projections == nil {
+					m.projections = map[string]modelProjection{}
+				}
+				m.projections[projectionKey] = modelProjection{count: len(sourceMessages), digest: sha256.Sum256(encoded), messages: request.Messages, maxTokens: request.MaxTokens}
+				m.mu.Unlock()
+			}
+			return
+		}()
+		if ctx.Err() != nil {
+			return message, ctx.Err()
+		}
+		_ = m.refresh(ctx)
+		select {
+		case <-changed:
+			cause = errModelChanged
+		default:
+		}
+		if errors.Is(cause, errModelChanged) {
+			if onDelta != nil {
+				onDelta(llm.DeltaEvent{Reset: true})
+			}
+			continue
+		}
+		return message, callErr
+	}
+}
+
+func modelForContext(ctx context.Context, fallback Model) Model {
+	if live, ok := ctx.Value(liveModelKey{}).(*liveModel); ok {
+		return live
+	}
+	return fallback
+}

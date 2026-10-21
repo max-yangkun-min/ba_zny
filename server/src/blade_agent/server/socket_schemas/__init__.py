@@ -141,6 +141,11 @@ class ChatCompact(BaseModel):
     session_id: str = Field(min_length=1)
 
 
+class ChatModel(BaseModel):
+    session_id: str = Field(min_length=1)
+    model: str = Field(min_length=1)
+
+
 class SessionSubscribe(BaseModel):
     session_id: str = Field(min_length=1)
     mode: Literal["full", "status"] = "full"
@@ -358,6 +363,12 @@ class ChatCompactAck(_AllowExtraModel):
     code: str | int | None = None
 
 
+class ChatModelAck(_AllowExtraModel):
+    status: str
+    model: str | None = None
+    message: str | None = None
+
+
 class ChatSendAck(_AllowExtraModel):
     status: str
     chat_run_id: str | None = None
@@ -402,6 +413,7 @@ CLIENT_TO_SERVER: dict[str, type[BaseModel] | None] = {
     "chat:append": ChatAppend,
     "chat:queue:request": ChatQueueRequest,
     "chat:compact": ChatCompact,
+    "chat:model": ChatModel,
     "chat:queue:list": ChatQueueList,
     "chat:queue:update": ChatQueueUpdate,
     "chat:queue:reorder": ChatQueueReorder,
@@ -455,6 +467,7 @@ ACK_EVENTS: dict[str, type[BaseModel] | None] = {
     "chat:send": ChatSendAck,
     "chat:stop": ChatStopAck,
     "chat:compact": ChatCompactAck,
+    "chat:model": ChatModelAck,
     "chat:append": ChatQueueAck,
     "chat:queue:request": ChatDeliveryAck,
     "chat:queue:list": ChatQueueAck,

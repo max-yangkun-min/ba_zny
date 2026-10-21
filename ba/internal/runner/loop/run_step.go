@@ -15,11 +15,30 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/hooks"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/llm"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/observability"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 )
 
 func (r *runState) prepareSteps() {
 	r.lastTurnID = ""
 	r.firstIndex = 0
+	if r.recovering {
+		if step, _ := r.recoveryStep(); step != nil {
+			r.firstIndex, r.lastTurnID = step.StepIndex, step.TurnID
+			if step.TurnLimit > 0 {
+				r.maxTurns = step.TurnLimit
+			}
+			for _, entry := range r.history.Entries {
+				if entry.ID != step.TurnID {
+					continue
+				}
+				var message map[string]any
+				if json.Unmarshal(entry.Message, &message) == nil && message["role"] == "assistant" && !truthy(message["_error"]) {
+					r.firstIndex++
+					break
+				}
+			}
+		}
+	}
 	if r.resuming {
 		state := r.handle.ResumeFrom
 		r.lastTurnID = state.TurnID
@@ -90,12 +109,7 @@ func (r *runState) runStep(index int) (bool, error) {
 		return true, r.endRun(pausedOutcome(r.pendingPause))
 	}
 	if r.pendingTerminal != nil {
-		structured, _ := json.Marshal(r.pendingTerminal)
-		status := "completed"
-		if message, _ := r.pendingTerminal["err_msg"].(string); strings.TrimSpace(message) != "" {
-			status = "failed"
-		}
-		return true, r.finishAndCompact(sessions.RunOutcome{Status: status, FinishReason: "terminal_tool", StructuredResult: structured})
+		return true, r.finishTerminal(r.pendingTerminal)
 	}
 	stepStarted := time.Now()
 	if r.resuming || index > r.firstIndex {
@@ -216,16 +230,8 @@ func (r *runState) runStep(index int) (bool, error) {
 		return false, nil
 	}
 	if terminal != nil {
-		structured, err := json.Marshal(terminal)
-		if err != nil {
-			return true, err
-		}
-		status := "completed"
-		if message, _ := terminal["err_msg"].(string); strings.TrimSpace(message) != "" {
-			status = "failed"
-		}
 		observability.Step("terminal_tool", time.Since(stepStarted))
-		return true, r.finishAndCompact(sessions.RunOutcome{Status: status, FinishReason: "terminal_tool", StructuredResult: structured})
+		return true, r.finishTerminal(terminal)
 	}
 	if pause != nil {
 		pauseData, err := json.Marshal(pause)
@@ -294,6 +300,18 @@ func (r *runState) runStep(index int) (bool, error) {
 	return false, nil
 }
 
+func (r *runState) finishTerminal(terminal map[string]any) error {
+	structured, err := json.Marshal(terminal)
+	if err != nil {
+		return err
+	}
+	status := "completed"
+	if message, _ := terminal["err_msg"].(string); strings.TrimSpace(message) != "" {
+		status = "failed"
+	}
+	return r.finishAndCompact(sessions.RunOutcome{Status: status, FinishReason: "terminal_tool", StructuredResult: structured})
+}
+
 func (r *runState) completeModel(start sessions.Entry, boundary sessions.StepBoundary) (llm.Message, bool, error) {
 	e := r.e
 
@@ -326,6 +344,9 @@ func (r *runState) completeModel(start sessions.Entry, boundary sessions.StepBou
 		_ = e.Redis.Publish(llmCtx, runner.Event{SessionID: r.lookup.SessionID,
 			Kind: "llm_delta", StepLogSeq: start.LogSeq, DeltaSeq: deltaSeq, Payload: payload})
 	}
+	llmCtx = context.WithValue(llmCtx, modelMessagesKey{}, modelMessages(func(p serverapi.Provider, c serverapi.Credential) ([]any, error) {
+		return prepareConversation(r.prompt, r.messages, p, c.LLMAPIBase, e.Workspace, r.lookup.SessionID, r.imageCache)
+	}))
 	answer, err := r.sample(llmCtx, request, onDelta)
 	overflowFailure := ""
 	traceClosed := false
@@ -351,6 +372,9 @@ func (r *runState) completeModel(start sessions.Entry, boundary sessions.StepBou
 			llmCtx, finishLLM = e.Tracing.Start(r.workCtx, "llm.request", "llm.response", r.lookup.SessionID, r.claim.Request.RunID,
 				map[string]any{"model": r.spec.Provider.Model, "message_count": len(retry), "tool_count": len(tools)})
 			traceClosed = false
+			llmCtx = context.WithValue(llmCtx, modelMessagesKey{}, modelMessages(func(p serverapi.Provider, c serverapi.Credential) ([]any, error) {
+				return prepareConversation(r.prompt, r.messages, p, c.LLMAPIBase, e.Workspace, r.lookup.SessionID, r.imageCache)
+			}))
 			answer, err = r.sample(llmCtx, request, onDelta)
 			if errors.Is(err, llm.ErrContextLengthExceeded) {
 				overflowFailure = "当前模型暂时未能继续处理，请重试；已有对话仍保留"
@@ -376,6 +400,7 @@ func (r *runState) completeModel(start sessions.Entry, boundary sessions.StepBou
 	}
 	if err != nil {
 		if r.workCtx.Err() == nil {
+			r.modelFailed = true
 			r.runStatus = "failed"
 		}
 		if !traceClosed {

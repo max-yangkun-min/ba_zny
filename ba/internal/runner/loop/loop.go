@@ -210,17 +210,18 @@ func commitToolRecords(ctx context.Context, handle *runner.RunHandle, tool Tool,
 }
 
 type Engine struct {
-	Redis      runner.Redis
-	Server     Server
-	Model      Model
-	NewTools   ToolFactory
-	Workspace  string
-	RunnerID   string
-	UserLimit  int
-	Logger     *slog.Logger
-	Tracing    *observability.Tracing
-	ServiceKey []byte
-	draining   atomic.Bool
+	Redis         runner.Redis
+	Server        Server
+	Model         Model
+	NewTools      ToolFactory
+	Workspace     string
+	RunnerID      string
+	UserLimit     int
+	ToolStopGrace time.Duration
+	Logger        *slog.Logger
+	Tracing       *observability.Tracing
+	ServiceKey    []byte
+	draining      atomic.Bool
 }
 
 // PreclaimError leaves the Redis delivery pending without taking ownership.
@@ -252,9 +253,7 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 			r.cancelWork()
 		}
 		r.joinTools()
-		if r.tool != nil {
-			_ = r.tool.Close()
-		}
+		r.closeEnvironment()
 	}()
 	defer func() {
 		defer func() { r.stopRenew() }()
@@ -268,7 +267,11 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		if runErr != nil && r.handle != nil {
 			endCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			outcome := sessions.RunOutcome{Status: r.runStatus, FinishReason: "runner_error", Error: llm.SafeProviderErrorMessage(runErr)}
+			reason := "runner_error"
+			if r.runStatus == "failed" && r.modelFailed {
+				reason = "model_error"
+			}
+			outcome := sessions.RunOutcome{Status: r.runStatus, FinishReason: reason, Error: llm.SafeProviderErrorMessage(runErr)}
 			outcome.CompactionRun = r.claim.Request.Input != nil && r.claim.Request.Input.StartReason == "manual-compaction"
 			if r.headless {
 				outcome.Status = "failed"
@@ -296,7 +299,7 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 	}
 	r.startWatchers()
 	runStarted := time.Now()
-	observability.RunStart(r.spec.Headless, r.resuming)
+	observability.RunStart(r.spec.Headless, r.resuming || r.recovering)
 	defer func() {
 		status := r.runStatus
 		if runErr != nil && r.headless {
@@ -306,6 +309,9 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 	}()
 	r.startRenewal()
 	if finished, err := r.runManualCompaction(); finished || err != nil {
+		return err
+	}
+	if finished, err := r.recoverRun(); finished || err != nil {
 		return err
 	}
 	if finished, err := r.resumeOrPause(); finished || err != nil {
@@ -318,6 +324,12 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 	defer func() { r.review.join(runErr) }()
 
 	r.prepareSteps()
+	if r.pendingTerminal != nil {
+		return r.finishTerminal(r.pendingTerminal)
+	}
+	if r.recoveredAnswer() {
+		return r.finishAndCompact(sessions.RunOutcome{Status: "completed", FinishReason: "completed"})
+	}
 	for index := r.firstIndex; index < r.maxTurns; index++ {
 		if finished, err := r.runStep(index); finished || err != nil {
 			return err

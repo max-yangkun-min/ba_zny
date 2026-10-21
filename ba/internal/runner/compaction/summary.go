@@ -9,6 +9,9 @@ import (
 )
 
 func summarize(ctx context.Context, model Model, request llm.Request, text, instructions string, window, depth int) (string, error) {
+	identity := llm.CallIdentityFromContext(ctx)
+	identity.CallRole = "compaction"
+	ctx = llm.WithCallIdentity(ctx, identity)
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -36,6 +39,9 @@ func summarize(ctx context.Context, model Model, request llm.Request, text, inst
 		}
 		request.ExtraBody = extra
 	}
+	if summaryNeedsSplit(request, text, instructions, window) {
+		return splitSummary(ctx, model, request, text, instructions, window, depth)
+	}
 	messages, err := llm.NormalizeMessages([]any{
 		map[string]any{"role": "system", "content": summarySystem},
 		map[string]any{"role": "user", "content": "<conversation>\n" + text + "\n</conversation>\n\n" + instructions},
@@ -50,24 +56,7 @@ func summarize(ctx context.Context, model Model, request llm.Request, text, inst
 			return "", ctx.Err()
 		}
 		if errors.Is(err, llm.ErrContextLengthExceeded) {
-			runes := []rune(text)
-			if depth >= 8 || len(runes) < 1024 {
-				return "", err
-			}
-			midpoint := len(runes) / 2
-			left, splitErr := summarize(ctx, model, request, string(runes[:midpoint]), instructions, window, depth+1)
-			if splitErr != nil {
-				return "", splitErr
-			}
-			right, splitErr := summarize(ctx, model, request, string(runes[midpoint:]), instructions, window, depth+1)
-			if splitErr != nil {
-				return "", splitErr
-			}
-			merged := "[早期对话摘要]\n" + left + "\n[后续对话摘要]\n" + right
-			if len([]rune(merged)) >= len(runes) {
-				return "", err
-			}
-			return summarize(ctx, model, request, merged, instructions, window, depth+1)
+			return splitSummary(ctx, model, request, text, instructions, window, depth)
 		}
 		if err != nil {
 			return "", err

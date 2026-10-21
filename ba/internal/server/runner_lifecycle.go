@@ -136,6 +136,14 @@ func (m *RunnerMaintenance) DetectOrphans(ctx context.Context, now time.Time) (i
 			if now.Sub(observed.since) < 2*time.Minute {
 				return nil
 			}
+			if _, err := runner.RecoveryRequest(history); err == nil {
+				if err := m.Writes.Queue.SubmitRecovery(ctx, history); err != nil {
+					return err
+				}
+				delete(m.absent, sid)
+				count++
+				return nil
+			}
 			hintID := "orphan:" + rid
 			exists := false
 			for _, e := range history.Entries {

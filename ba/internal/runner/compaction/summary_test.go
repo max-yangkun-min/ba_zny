@@ -100,8 +100,8 @@ func TestCompactionAfterSwitchToSmallerModel(t *testing.T) {
 				if extra["max_tokens"] != float64(10000) || extra["max_completion_tokens"] != 20000 {
 					t.Fatal("administrator extra-body mutated")
 				}
-				if model.overflows == 0 {
-					t.Fatal("fixture never exceeded smaller model window")
+				if model.overflows != 0 {
+					t.Fatal("proactive splitting still sent an oversized summary request")
 				}
 				history, err := w.History()
 				if err != nil {

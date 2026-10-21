@@ -98,9 +98,15 @@ func (e *Engine) resumeChild(ctx context.Context, handle *runner.RunHandle, tool
 		return "", ToolResult{Pause: pause.PauseToolData}, true, nil
 	}
 	modelInput, _ := json.Marshal(map[string]any{"model_override": frozen.Provider.Model})
-	credential, err := e.Server.GetCredential(ctx, serverapi.Lookup{
-		SessionID: frozen.SessionID, UserID: frozen.UserID, Input: modelInput,
-	})
+	var credential serverapi.Credential
+	var err error
+	if live, ok := ctx.Value(liveModelKey{}).(*liveModel); ok {
+		config, _, resolveErr := live.snapshot(ctx)
+		credential, err = config.Credential, resolveErr
+		frozen.Provider = config.Provider
+	} else {
+		credential, err = e.Server.GetCredential(ctx, serverapi.Lookup{SessionID: frozen.SessionID, UserID: frozen.UserID, Input: modelInput})
+	}
 	if err != nil {
 		return "", ToolResult{}, true, err
 	}

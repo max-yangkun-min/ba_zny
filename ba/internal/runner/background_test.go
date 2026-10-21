@@ -736,3 +736,49 @@ func TestBackgroundNotifiedStatError(t *testing.T) {
 		}
 	}
 }
+
+func TestBackgroundWakeCrashCanRecoverWithoutDuplicatingNotification(t *testing.T) {
+	workspace, queue, _ := backgroundFixture(t)
+	ctx := context.Background()
+	if err := queue.ScanBackground(ctx, workspace); err != nil {
+		t.Fatal(err)
+	}
+	claims, err := queue.ClaimNew(ctx, "lost-wake", 1)
+	if err != nil || len(claims) != 1 {
+		t.Fatalf("claim: %v %v", claims, err)
+	}
+	owned, err := queue.StartClaim(ctx, workspace, "lost-wake", 2, claims[0], json.RawMessage(`{"model":"test"}`))
+	if err != nil || owned == nil {
+		t.Fatalf("start: %v", err)
+	}
+	if err = owned.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	history, err := sessions.ReadRootHistoryAt(workspace, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = queue.SubmitRecovery(ctx, history); err != nil {
+		t.Fatal(err)
+	}
+	claims, err = queue.ClaimNew(ctx, "new-wake", 1)
+	if err != nil || len(claims) != 1 {
+		t.Fatalf("recovery claim: %v %v", claims, err)
+	}
+	recovered, err := queue.StartClaim(ctx, workspace, "new-wake", 2, claims[0], json.RawMessage(`{"model":"test"}`))
+	if err != nil || recovered == nil {
+		t.Fatalf("wake was acknowledged without recovery: %v", err)
+	}
+	defer recovered.Close(ctx)
+	fresh, err := recovered.History()
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := map[string]int{}
+	for _, entry := range fresh.Entries {
+		counts[entry.Kind]++
+	}
+	if counts["run_start"] != 1 || counts["run_recovered"] != 1 || len(fresh.Entries) != len(history.Entries)+1 {
+		t.Fatalf("notification was duplicated: %v", counts)
+	}
+}

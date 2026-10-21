@@ -30,7 +30,7 @@ import (
 const prefix = "blade:socket:"
 const lease = 30 * time.Second
 
-var Events = []string{"chat:send", "chat:stop", "chat:compact", "chat:append", "chat:queue:list", "chat:queue:request", "chat:queue:update", "chat:queue:reorder", "chat:queue:cancel", "chat:queue:deliver", "chat:queue:resume", "session:subscribe", "session:subscribe_batch", "session:unsubscribe", "gis.event.analysis.request", "asr:start", "asr:audio", "asr:stop", "room:subscribe", "room:unsubscribe", "room:heartbeat", "agent-board:project:subscribe", "agent-board:project:unsubscribe"}
+var Events = []string{"chat:send", "chat:stop", "chat:compact", "chat:model", "chat:append", "chat:queue:list", "chat:queue:request", "chat:queue:update", "chat:queue:reorder", "chat:queue:cancel", "chat:queue:deliver", "chat:queue:resume", "session:subscribe", "session:subscribe_batch", "session:unsubscribe", "gis.event.analysis.request", "asr:start", "asr:audio", "asr:stop", "room:subscribe", "room:unsubscribe", "room:heartbeat", "agent-board:project:subscribe", "agent-board:project:unsubscribe"}
 
 type Identity struct {
 	SocketID      string          `json:"-"`

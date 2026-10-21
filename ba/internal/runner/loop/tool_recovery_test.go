@@ -78,7 +78,7 @@ func TestToolPanicSettlesOriginalAndDependentCalls(t *testing.T) {
 			if tool.calls.Load() != 1 {
 				t.Fatalf("dependent executed: %d", tool.calls.Load())
 			}
-			assertRecoveredTool(t, ctx, queue, workspace, "held", "工具执行结果未确认")
+			assertRecoveredTool(t, ctx, queue, workspace, "held", unknownToolOutcome)
 			owner, err := queue.LeaseOwner(ctx, "s1")
 			if err != nil || owner != "" {
 				t.Fatalf("owner=%q err=%v", owner, err)

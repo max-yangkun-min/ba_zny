@@ -96,6 +96,7 @@ refreshRunningState: () => Promise<void>
 reloadHistory: () => Promise<boolean>
 reorderQueuedMessages: (expectedRevision: number, orderedIds: string[]) => Promise<QueueOperationResult>
 resumeQueue: () => Promise<QueueOperationResult>
+selectModel: (model: string) => Promise<boolean>
 send: (content: MessageContent, options?: SendOptions) => Promise<boolean>
 sendPrepared: (request: PreparedSend) => Promise<DeliveryReceipt>
 sessionId: string

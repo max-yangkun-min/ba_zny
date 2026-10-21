@@ -23,8 +23,9 @@ import (
 )
 
 type summaryModel struct {
-	calls   int
-	request llm.Request
+	calls    int
+	request  llm.Request
+	requests []llm.Request
 }
 
 type failingSummaryModel struct{}
@@ -43,6 +44,7 @@ func (m *blockingSummaryModel) Complete(ctx context.Context, _ llm.Request, _ fu
 
 func (m *summaryModel) Complete(_ context.Context, request llm.Request, _ func(llm.DeltaEvent)) (llm.Message, error) {
 	m.request = request
+	m.requests = append(m.requests, request)
 	m.calls++
 	return llm.Message{Role: "assistant", Content: "## 用户目标\n继续完成任务"}, nil
 }

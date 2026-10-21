@@ -104,7 +104,7 @@ func TestS1PreRequestCompactionPolicy(t *testing.T) {
 			}
 			first, _ := json.Marshal(model.requests[0].Messages)
 			if mode != "disabled" {
-				if model.summaries != 1 || !strings.Contains(string(first), "compaction-summary") || strings.Contains(string(first), "old content") {
+				if model.summaries < 1 || !strings.Contains(string(first), "compaction-summary") || strings.Contains(string(first), "old content") {
 					t.Fatalf("pre-request compaction lost: calls=%d messages=%s", model.summaries, first)
 				}
 			} else if model.summaries != 0 || !strings.Contains(string(first), "old content") {
@@ -364,7 +364,7 @@ func Test400KRunnerContinuesSingleUserTextHistory(t *testing.T) {
 				t.Fatal(err)
 			}
 			status := s1ChatStatus(t, s1ChatRecords(t, workspace))
-			if status != "completed" || model.summaries < 2 || model.overflows == 0 || model.chats == 0 {
+			if status != "completed" || model.summaries < 2 || model.overflows != 0 || model.chats == 0 {
 				t.Fatalf("continuation failed: status=%s model=%+v", status, model)
 			}
 		})

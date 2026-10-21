@@ -2353,6 +2353,7 @@ export function ChatInput({
                         <Sparkles size={14} className="shrink-0" aria-hidden="true" />
                         <span className="shrink-0">模型</span>
                         <ModelSelector
+                          disabled={isModelLoading}
                           value={selectedModel}
                           onValueChange={model.selectModel}
                           compact

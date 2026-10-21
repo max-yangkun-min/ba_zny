@@ -1,0 +1,8 @@
+false,false,false,none
+false,false,true,none
+false,true,false,none
+false,true,true,none
+true,false,false,continue
+true,false,true,wait
+true,true,false,stop
+true,true,true,stop

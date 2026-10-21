@@ -26,13 +26,14 @@ type preparingChat struct {
 }
 
 type chatRuntime struct {
-	business  queueBusiness
-	queue     runner.Redis
-	key       []byte
-	prepare   func(context.Context, any, any) error
-	history   func(context.Context, string) (sessions.History, error)
-	mu        sync.Mutex
-	preparing map[*preparingChat]struct{}
+	business         queueBusiness
+	queue            runner.Redis
+	key              []byte
+	prepare          func(context.Context, any, any) error
+	selectModelInput func(context.Context, any, any) error
+	history          func(context.Context, string) (sessions.History, error)
+	mu               sync.Mutex
+	preparing        map[*preparingChat]struct{}
 }
 
 func chatRunID() (string, error) {
@@ -68,7 +69,7 @@ func (c *chatRuntime) retained(ctx context.Context, sid string) (bool, error) {
 }
 
 func (c *chatRuntime) handlers() map[string]socketiogateway.BusinessHandler {
-	result := map[string]socketiogateway.BusinessHandler{}
+	result := map[string]socketiogateway.BusinessHandler{"chat:model": c.selectModel}
 	for _, event := range []string{"chat:send", "chat:stop", "chat:compact"} {
 		result[event] = func(ctx context.Context, id socketiogateway.Identity, args []any) (any, error) {
 			invalid := map[string]any{"status": "error", "message": "Invalid payload"}

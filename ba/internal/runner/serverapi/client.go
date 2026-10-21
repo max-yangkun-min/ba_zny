@@ -630,6 +630,8 @@ func redactCredential(value, token string) string {
 // SnapshotSkillFiles preserves the server-owned skill-editor snapshot service.
 // It is best effort at the caller; a failed HTTP connection is never retried.
 func (c *Client) SnapshotSkillFiles(ctx context.Context, lookup Lookup, key *string) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	var result struct{}
 	return c.SessionMaintenance(ctx, map[string]any{"operation": "snapshot", "session_id": lookup.SessionID, "user_id": lookup.UserID, "key": key}, &result)
 }

@@ -1254,13 +1254,14 @@ func Run(args []string) error {
 			return runnerQueue.Client.Publish(ctx, "runner:queue-pending", sid).Err()
 		},
 	}
-	runtime := &chatRuntime{business: queueBusiness, queue: runnerQueue, key: serviceKey, prepare: runnerQuery.PrepareChatInput, history: readRoot}
+	runtime := &chatRuntime{business: queueBusiness, queue: runnerQueue, key: serviceKey, prepare: runnerQuery.PrepareChatInput, selectModelInput: runnerQuery.SelectModel, history: readRoot}
 	handlers := queueBusiness.handlers()
 	for event, handler := range runtime.handlers() {
 		handlers[event] = handler
 	}
 	socketGateway.ConfigureBusiness(handlers)
 	runtime.registerInternal(runnerMux)
+	registerRunnerModelChoice(runnerMux, database, driver == sessions.PostgreSQL)
 	dispatcher := &queueDispatcher{business: queueBusiness, history: readRoot, prepare: runnerQuery.PrepareQueueInput, queue: runnerQueue, key: serviceKey, ready: maintenanceDriver.ready}
 	maintenanceDriver.dispatch = dispatcher.run
 	maintenanceDriver.Start(ctx)

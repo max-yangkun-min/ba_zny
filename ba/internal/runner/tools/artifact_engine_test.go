@@ -23,6 +23,13 @@ type artifactEngineServer struct {
 	spec serverapi.RunSpec
 }
 
+func (s artifactEngineServer) ModelChoice(context.Context, serverapi.Lookup) (string, error) {
+	return s.spec.Model, nil
+}
+func (s artifactEngineServer) ResolveModel(context.Context, serverapi.Lookup) (serverapi.ModelConfig, error) {
+	return serverapi.ModelConfig{Selection: s.spec.Model, Provider: s.spec.Provider}, nil
+}
+
 func (s artifactEngineServer) GetRunSpec(context.Context, serverapi.Lookup) (serverapi.RunSpec, error) {
 	return s.spec, nil
 }
