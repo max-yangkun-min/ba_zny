@@ -644,6 +644,9 @@ def create_app(
             )
 
         engine = get_engine()
+        set_event_loop = getattr(engine, "set_event_loop", None)
+        if callable(set_event_loop):
+            set_event_loop(asyncio.get_running_loop())
         if os.environ.get("GITHUB_ACTIONS") == "true":
             logger.warning("skip BSS preflight in GitHub Actions type-generation job")
         else:

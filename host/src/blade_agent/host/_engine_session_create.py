@@ -41,6 +41,7 @@ from .solutions import (
     materialize_solution_skills,
     validate_session_solution_skills,
 )
+from .solutions.init_runner import _stage_solution as stage_solution_files
 from .solutions.session_input import _validate_solution_identity
 
 _SESSION_ID_CREATE_RETRIES = 5
@@ -59,6 +60,10 @@ def _sandbox_image_tag(image: object) -> str | None:
 
 
 class EngineSessionCreateMixin:
+    def set_event_loop(self, loop: asyncio.AbstractEventLoop) -> None:
+        """Record the server loop that owns sandbox asyncio locks."""
+        self._event_loop = loop
+
     def set_ba_version_resolver(self, resolver: Callable[[], str | None]) -> None:
         self._ba_version_resolver = resolver
 
@@ -738,6 +743,43 @@ class EngineSessionCreateMixin:
             },
         )
 
+    def _prepare_solution_init(
+        self, session_id: str, solution: Any, biz_role_id: str | None
+    ) -> dict[str, Any] | None:
+        """Resolve init paths and build the session runtime (sync DB/FS work)."""
+        role = solution.role(biz_role_id)
+        init_script = role.setup_dir / "init" / "run.sh"
+        if not init_script.is_file():
+            return None
+        workspace_context = self._workspace_context_for_session(session_id)
+        staged_solution_dir = self._session_manager.runtime_state_dir(session_id) / "solution"
+        runtime_path = getattr(self._execution_runtime, "runtime_path_for_session", None)
+        return {
+            "init_script": init_script,
+            "workspace_dir": workspace_context.host_path,
+            "solution_dir": solution.source_dir,
+            "staged_solution_dir": staged_solution_dir,
+            "staged_solution_runtime_dir": (
+                runtime_path(session_id, staged_solution_dir)
+                if callable(runtime_path)
+                else str(staged_solution_dir)
+            ),
+            "cwd": workspace_context.tool_cwd,
+        }
+
+    async def _run_prepared_solution_init(
+        self, session_id: str, init_call: dict[str, Any], *, stage_solution: bool
+    ) -> None:
+        runtime = self._execution_runtime
+        activate = getattr(runtime, "activate_session", None)
+        scope = activate(session_id) if callable(activate) else contextlib.nullcontext()
+        with scope:
+            await run_solution_init(
+                **init_call,
+                command_runner=runtime,
+                stage_solution=stage_solution,
+            )
+
     async def _run_solution_init_async(
         self,
         session_id: str,
@@ -746,36 +788,14 @@ class EngineSessionCreateMixin:
         *,
         stage_solution: bool = True,
     ) -> None:
-        role = solution.role(biz_role_id)
-        workspace_context = await asyncio.to_thread(self._workspace_context_for_session, session_id)
-        workspace_dir = workspace_context.host_path
-        init_script = role.setup_dir / "init" / "run.sh"
-        if not init_script.is_file():
+        init_call = await asyncio.to_thread(
+            self._prepare_solution_init, session_id, solution, biz_role_id
+        )
+        if init_call is None:
             return
-
-        runtime = self._execution_runtime
-        staged_solution_dir = (
-            await asyncio.to_thread(self._session_manager.runtime_state_dir, session_id) / "solution"
+        await self._run_prepared_solution_init(
+            session_id, init_call, stage_solution=stage_solution
         )
-        runtime_path = getattr(runtime, "runtime_path_for_session", None)
-        staged_solution_runtime_dir = (
-            runtime_path(session_id, staged_solution_dir)
-            if callable(runtime_path)
-            else str(staged_solution_dir)
-        )
-        activate = getattr(runtime, "activate_session", None)
-        scope = activate(session_id) if callable(activate) else contextlib.nullcontext()
-        with scope:
-            await run_solution_init(
-                init_script=init_script,
-                workspace_dir=workspace_dir,
-                solution_dir=solution.source_dir,
-                staged_solution_dir=staged_solution_dir,
-                staged_solution_runtime_dir=staged_solution_runtime_dir,
-                command_runner=runtime,
-                cwd=workspace_context.tool_cwd,
-                stage_solution=stage_solution,
-            )
 
     async def run_deferred_solution_init(self, session_id: str) -> None:
         solution = await asyncio.to_thread(self.get_session_solution, session_id)
@@ -800,17 +820,22 @@ class EngineSessionCreateMixin:
     def _run_solution_init(
         self, session_id: str, solution: Any, biz_role_id: str | None
     ) -> None:
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            server_loop = getattr(self, "_event_loop", None)
+            if server_loop is not None and server_loop.is_running():
+                self._run_solution_init_on_server_loop(
+                    server_loop, session_id, solution, biz_role_id
+                )
+                return
+            asyncio.run(self._run_solution_init_async(session_id, solution, biz_role_id))
+            return
         coro = self._run_solution_init_async(
             session_id,
             solution,
             biz_role_id,
         )
-
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            asyncio.run(coro)
-            return
         import threading
 
         error: BaseException | None = None
@@ -827,3 +852,27 @@ class EngineSessionCreateMixin:
         thread.join()
         if error is not None:
             raise error
+
+    def _run_solution_init_on_server_loop(
+        self,
+        server_loop: asyncio.AbstractEventLoop,
+        session_id: str,
+        solution: Any,
+        biz_role_id: str | None,
+    ) -> None:
+        # Sandbox lifecycle locks are asyncio primitives shared by every session
+        # of a user. Waiting on one from a throwaway asyncio.run() loop binds it
+        # to that loop, and later contended use on the server loop then fails
+        # with "is bound to a different event loop" until the process restarts.
+        # Sync DB/FS work stays on this worker thread; only the sandbox command
+        # goes to the server loop, so it neither blocks the loop nor waits for
+        # default-pool threads that blocked creators may be holding.
+        init_call = self._prepare_solution_init(session_id, solution, biz_role_id)
+        if init_call is None:
+            return
+        stage_solution_files(init_call["solution_dir"], init_call["staged_solution_dir"])
+        # The task inherits this thread's contextvars, as asyncio.run() did.
+        asyncio.run_coroutine_threadsafe(
+            self._run_prepared_solution_init(session_id, init_call, stage_solution=False),
+            server_loop,
+        ).result()
