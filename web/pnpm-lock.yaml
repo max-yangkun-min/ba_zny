@@ -37,6 +37,9 @@ importers:
       '@blade-hq/agent-client':
         specifier: workspace:*
         version: link:../../web/packages/agent-client
+      '@blade-hq/ui':
+        specifier: workspace:*
+        version: link:../../web/packages/ui
       '@fastify/cookie':
         specifier: ^11.1.3
         version: 11.1.3

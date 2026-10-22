@@ -1,9 +1,11 @@
+import { ChatMenu, type ChatMode } from './ChatMenu';
+import { useDialogBackdrop } from './dialog-backdrop';
 import { htmlPreviewDocument } from './file-preview';
 import { RecentArtifact } from './ArtifactIcon';
 import { Schedules } from "./Schedules";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, lazy, Suspense } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { MessageCircle, Settings, ArrowUp, Plus, X, FileText, ArrowUpRight, Download, Check, Clock3, ChevronDown, LoaderCircle, Reply, Copy, PanelRight, CircleDot, Shapes, MoreHorizontal } from 'lucide-react';
+import { MessageCircle, Settings, ArrowUp, Plus, X, FileText, ArrowUpRight, Download, Check, Clock3, ChevronDown, LoaderCircle, Reply, Copy, PanelRight, CircleDot, Shapes } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { SettingsPanel } from './SettingsPanel'
@@ -53,7 +55,7 @@ function Workspace({ user }: { user: Profile }) {
   const narrow = useMedia('(max-width:700px)');
   const [page, setPage] = useState<'chat' | 'artifacts'>('chat');
   const recentArtifacts = useQuery({ queryKey: ['artifacts', 'recent'], queryFn: () => api.artifacts.query({ limit: 6 }) });
-  const [mode, setMode] = useState<'normal' | 'debug' | 'events'>('normal');
+  const [mode, setMode] = useState<ChatMode>('normal');
   const [connection, setConnection] = useState('connecting');
   const [conversationId, setConversationId] = useState('');
   const [selectedTask, setSelectedTask] = useState<Task | null>(null);
@@ -318,7 +320,7 @@ function Workspace({ user }: { user: Profile }) {
   const lastMessage = messages.at(-1);
   const showThinking = lastMessage?.role === 'user' && (
     lastMessage.delivery === 'pending' ||
-    (connection === 'pending' && main?.status === 'running' && main.activity?.phase === 'working')
+    (connection === 'pending' && main?.activity?.phase === 'working')
   );
   const workingConversations = data?.conversations.filter(c => c.activity?.phase === 'working' && (!c.taskId || activeTasks.some(t => t.id === c.taskId && t.status === 'running'))) ?? [];
   const workers = activeTasks.filter(t => t.status === 'running').map(t => workingConversations.find(c => c.taskId === t.id)).filter(c => c !== undefined);
@@ -370,7 +372,7 @@ function Workspace({ user }: { user: Profile }) {
       </div>
       <div className="rail-bottom"><IconButton title="设置" onClick={() => setShowSettings(true)}><Settings size={22} /></IconButton><button className="user-avatar" title={user.name} aria-label="打开账号设置" onClick={() => setShowSettings(true)}>{user.name.slice(0, 1)}</button></div>
     </nav>
-    <main hidden={page !== 'chat' || !!fullArtifact} className="chat"><header className="chat-header"><div className="header-actions"><details className="chat-menu"><summary role="button" aria-label="更多聊天选项" title="更多"><MoreHorizontal size={21} /></summary><div className="chat-menu-panel">{([['normal', '常规聊天'], ['debug', 'Debug'], ['events', `事件${pendingEvents > 0 ? ` ${pendingEvents}` : ''}`]] as const).map(([value, label]) => <button key={value} className={mode === value ? 'selected' : ''} aria-label={label} aria-pressed={mode === value} onClick={event => { setMode(value); event.currentTarget.closest('details')?.removeAttribute('open'); }}>{label}</button>)}{main?.baUrl && <a className="task-ba-link chat-ba-link" href={main.baUrl} target="_blank" rel="noopener noreferrer" aria-label="在 BA 中打开主对话" title="在 BA 中打开主对话"><ArrowUpRight size={17} /><span>在 BA 中查看</span></a>}</div></details><button className="mobile-activity" aria-expanded={showRight} aria-controls="activity-panel" aria-label="查看活动" onClick={() => setShowRight(v => !v)}><PanelRight size={19} /></button></div></header>
+    <main hidden={page !== 'chat' || !!fullArtifact} className="chat"><header className="chat-header"><div className="header-actions"><ChatMenu mode={mode} onModeChange={setMode} pendingEvents={pendingEvents} baUrl={main?.baUrl} /><button className="mobile-activity" aria-expanded={showRight} aria-controls="activity-panel" aria-label="查看活动" onClick={() => setShowRight(v => !v)}><PanelRight size={19} /></button></div></header>
       <div className="conversation" ref={scroll} onScroll={() => { const el = scroll.current!; nearBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 110; positions.current.set(currentView.current, el.scrollTop); }}>
         {data?.conversations.filter(c => c.configurationError).map(c => <div className="error" role="alert" key={c.id}><p>{c.taskId ? `${c.title}：` : ''}{mode === 'debug' ? c.configurationError : '助手无法处理新消息。消息已保留，请联系管理员处理。'}</p></div>)}
         {snapshot.isPending ? <div className="empty"><LoaderCircle className="spin" size={24} /><p>正在加载消息</p></div> : snapshot.error && !data && mode === 'normal' ? <div className="empty"><p>消息加载失败</p><button disabled={snapshot.isFetching} onClick={() => { void snapshot.refetch(); }}>{snapshot.isFetching ? '正在加载…' : '重新加载'}</button></div> : mode === 'normal' ? <div className="message-list">{snapshot.error && <RefreshWarning pending={snapshot.isFetching} onRetry={() => { void snapshot.refetch(); }}>消息暂未更新，已保留当前内容。</RefreshWarning>}
@@ -446,7 +448,7 @@ function TaskProgress({ task, baUrl, onClose }: { task: Task; baUrl?: string | n
 const DEBUG_LABELS: Record<string, string> = { user: '用户输入', assistant: '智能体输出', tool: '工具结果', error: '运行错误', delegated: '任务委派', appended: '追加指令', stopped: '任务已停止', published_message: '发布用户消息', connection_error: '连接信息', delivery_uncertain: '发送确认' };
 function formatSize(size: number) { return size < 1024 ? `${size} B` : size < 1024 * 1024 ? `${(size / 1024).toFixed(1)} KB` : `${(size / 1024 / 1024).toFixed(1)} MB`; }
 function Modal({ title, children, onClose, wide, className = '', titleAction, dismissible = true }: { title: string; children: ReactNode; onClose: () => void; wide?: boolean; className?: string; titleAction?: ReactNode; dismissible?: boolean }) {
-  const dialog = useRef<HTMLDialogElement>(null); const label = useId(); const backdropStart = useRef(false);
+  const dialog = useRef<HTMLDialogElement>(null); const label = useId();
   const [closing, setClosing] = useState(false);
   const close = () => {
     if (!dismissible || closing) return;
@@ -465,8 +467,8 @@ function Modal({ title, children, onClose, wide, className = '', titleAction, di
     el.showModal(); (el.querySelector<HTMLElement>('[data-autofocus]') ?? el.querySelector<HTMLElement>('[aria-label="关闭"]'))?.focus();
     return () => { el.close(); if (opener?.isConnected && !opener.closest('[inert]')) opener.focus({ preventScroll: true }); };
   }, []);
-  const outside = (e: { clientX: number; clientY: number }) => { const r = dialog.current!.getBoundingClientRect(); return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom; };
-  return <dialog ref={dialog} aria-labelledby={label} inert={closing} className={`modal ${wide ? 'wide' : ''} ${className} ${closing ? 'closing' : ''}`} onAnimationEnd={e => { if (e.target === e.currentTarget && e.animationName === 'modal-disappear') onClose(); }} onCancel={e => { e.preventDefault(); close(); }} onPointerDown={e => { backdropStart.current = e.target === e.currentTarget && outside(e); }} onClick={e => { if (backdropStart.current && e.target === e.currentTarget && outside(e)) close(); }}><header><div className="modal-title"><h2 id={label} title={title}>{title}</h2>{titleAction}</div><button onClick={close} disabled={!dismissible} aria-label="关闭"><X size={19} /></button></header>{children}</dialog>;
+  const backdrop = useDialogBackdrop(close);
+  return <dialog ref={dialog} aria-labelledby={label} inert={closing} className={`modal ${wide ? 'wide' : ''} ${className} ${closing ? 'closing' : ''}`} onAnimationEnd={e => { if (e.target === e.currentTarget && e.animationName === 'modal-disappear') onClose(); }} onCancel={e => { e.preventDefault(); close(); }} {...backdrop}><header><div className="modal-title"><h2 id={label} title={title}>{title}</h2>{titleAction}</div><button onClick={close} disabled={!dismissible} aria-label="关闭"><X size={19} /></button></header>{children}</dialog>;
 }
 function FilePreview({ file, onClose, fullscreen = false }: { file: Attachment; onClose: () => void; fullscreen?: boolean }) {
   const [attempt, setAttempt] = useState(0);

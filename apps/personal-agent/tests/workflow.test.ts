@@ -1032,3 +1032,30 @@ test('列表刷新回收外部断开的登录会话，保留已连接和其他�
     assert.deepEqual(s.store.all<{ ba_id: string }>('SELECT ba_id FROM connector_browser_sessions ORDER BY ba_id').map(r => r.ba_id), ['keep', 'other']);
   } finally { await s.close(); }
 });
+
+test('消息已接收尚在队列时，sent 快照已包含 working，避免处理提示闪断', async () => {
+  const s = await setup();
+  try {
+    const main = s.store.main('alice');
+    const state = { connection: 'connected', status: 'completed', isStreaming: false, errorMessage: null, messages: [], queue: { session_id: 'main', revision: 1, paused: false, pause_reason: null, items: [] as any[] } };
+    const session = {
+      getState: () => state,
+      subscribe: () => () => {}, on: () => () => {},
+      sendPrepared: async () => {
+        state.queue.items = [{ id: 'accepted', status: 'pending' }];
+        return { status: 'accepted', queueStatus: 'pending' };
+      },
+    };
+    (s.engine as any).observe(main, session);
+    const messageId = s.store.insertMessage('alice', 'user', '帮我查资料', []);
+    const id = s.store.command('alice', main.id, 'user', { content: '帮我查资料', messageId });
+    const command = s.store.get<any>('SELECT * FROM commands WHERE id=?', id)!;
+    const snapshots: ReturnType<Engine['snapshot']>[] = [];
+    const event = s.store.event.bind(s.store);
+    s.store.event = (...args) => { snapshots.push(s.engine.snapshot('alice')); return event(...args); };
+    await (s.engine as any).deliverPrepared(command, session, { sessionId: 'main', requestId: 'input', content: '帮我查资料', options: {} });
+    const sent = snapshots.filter(snapshot => snapshot.messages.find(message => message.id === messageId)?.delivery === 'sent');
+    assert.ok(sent.length > 0);
+    assert.ok(sent.every(snapshot => snapshot.conversations.find(conversation => conversation.id === main.id)?.activity?.phase === 'working'));
+  } finally { await s.close(); }
+});

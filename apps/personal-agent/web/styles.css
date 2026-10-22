@@ -1,4 +1,6 @@
 @import "tailwindcss";
+@source "../../../web/packages/ui/src/components/dropdown-menu.tsx";
+@source "../../../web/packages/ui/src/components/tooltip.tsx";
 @theme { --color-canvas:#111213; --color-panel:#161719; --color-card:#202123; --color-line:#28292c; --color-copy:#dedee2; --color-muted:#8a8c94; --color-accent:#b2c5e7; }
 @layer base {
   :root { color-scheme:dark; }
@@ -258,16 +260,14 @@ select:focus-visible { outline:2px solid #92b3fa; outline-offset:2px; }
 .empty-chat .assistant-profile.floating { top:var(--welcome-top); }
 .empty-chat .conversation { padding-top:0; }
 .empty-chat.panel-closed .conversation-empty { padding-top:calc(var(--welcome-top) + 204px); }
-.chat-menu { position:relative; }
-.chat-menu summary { display:grid; place-items:center; width:32px; height:32px; list-style:none; cursor:pointer; border-radius:50%; color:#96979c; }
-.chat-menu summary::-webkit-details-marker { display:none; }
-.chat-menu summary:hover,.chat-menu[open] summary { background:#ffffff0a; color:#dedee2; }
-.chat-menu summary:focus-visible { outline:2px solid #92b3fa; outline-offset:3px; }
-.chat-menu-panel { position:absolute; top:42px; right:0; width:156px; display:grid; gap:4px; padding:6px; border:1px solid #ffffff10; border-radius:14px; background:#202123; box-shadow:0 12px 32px #0005; }
-.chat-menu-panel button { padding:8px 12px; border-radius:9px; color:#a3a4aa; text-align:left; font-size:14px; }
-.chat-menu-panel button:hover,.chat-menu-panel button.selected { background:#ffffff09; color:#eeeef0; }
-
-.chat-menu-panel .chat-ba-link { display:flex; align-items:center; justify-content:flex-start; gap:8px; width:auto; height:auto; padding:8px 12px; border-radius:9px; opacity:1; font-size:13px; line-height:24px; white-space:nowrap; }
+.chat-menu-trigger { display:grid; place-items:center; width:32px; height:32px; cursor:pointer; border-radius:50%; color:#96979c; }
+.chat-menu-trigger:hover,.chat-menu-trigger[data-state="open"] { background:#ffffff0a; color:#dedee2; }
+.chat-menu-trigger:focus-visible { outline:2px solid #92b3fa; outline-offset:3px; }
+.chat-menu-panel { z-index:50; width:180px; max-width:calc(100vw - 16px); padding:6px; border:1px solid #ffffff10; border-radius:14px; background:#202123; color:#a3a4aa; box-shadow:0 12px 32px #0005; }
+.chat-menu-panel [role^="menuitem"] { padding:8px 12px; border-radius:9px; font-size:14px; outline:none; cursor:pointer; }
+.chat-menu-panel [role="menuitemradio"] { padding-right:30px; }
+.chat-menu-panel [role^="menuitem"][data-highlighted],.chat-menu-panel [data-state="checked"] { background:#ffffff09; color:#eeeef0; }
+.chat-menu-panel .chat-ba-link { display:flex; align-items:center; gap:8px; font-size:13px; line-height:24px; white-space:nowrap; }
 
 
 .assistant-profile.floating .assistant-action { display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
@@ -288,7 +288,9 @@ select:focus-visible { outline:2px solid #92b3fa; outline-offset:2px; }
 .recent-artifact[aria-pressed="true"] { filter:brightness(1.2); }
 @media(max-width:640px) { .file-preview-actions{gap:8px}.file-preview-actions>span{display:none}.artifact-fullscreen>header{padding:10px 14px;gap:10px}.artifact-fullscreen h2{font-size:14px} }
 
-.artifact-name-tooltip { position:fixed; z-index:100; transform:translateY(-50%); max-width:min(320px,calc(100vw - 84px)); max-height:40dvh; overflow:hidden; padding:8px 12px; border:1px solid #45474e; border-radius:9px; background:#292b30; color:#ededee; font-size:13px; line-height:1.5; overflow-wrap:anywhere; box-shadow:0 4px 16px #0004; pointer-events:none; }
+.artifact-name-tooltip { z-index:100; max-width:min(320px,var(--radix-tooltip-content-available-width)); max-height:40dvh; overflow:hidden; padding:8px 12px; border:1px solid #45474e; border-radius:9px; background:#292b30; color:#ededee; font-size:13px; line-height:1.5; overflow-wrap:anywhere; box-shadow:0 4px 16px #0004; pointer-events:none; }
+
+.artifact-name-tooltip > svg { display:none; }
 
 .modal.work-progress-modal { width:min(1080px,calc(100vw - 32px)); max-height:85dvh; overflow:hidden; }
 .work-progress-modal[open] { display:flex; flex-direction:column; }

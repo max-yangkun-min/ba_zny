@@ -1,9 +1,11 @@
 import type { SessionState } from '@blade-hq/agent-client';
 import type { AssistantActivity } from '../shared/types.js';
 
-export function describeActivity(state: Pick<SessionState, 'status' | 'connection' | 'isStreaming' | 'messages'>): Omit<AssistantActivity, 'updatedAt'> {
+export function describeActivity(state: Pick<SessionState, 'status' | 'connection' | 'isStreaming' | 'messages' | 'queue'>): Omit<AssistantActivity, 'updatedAt'> {
   if (state.connection !== 'connected') return { phase: 'reconnecting', description: '正在重新连接' };
   if (state.status === 'waiting_for_input') return { phase: 'waiting', description: '等待补充信息' };
+  const queued = !state.queue.paused && state.queue.items.some(item => item.status === 'pending' || item.status === 'delivering');
+  if (queued && state.status !== 'running' && !state.isStreaming) return { phase: 'working', description: '正在准备处理', animation: 'thinking' };
   if (state.status !== 'running' && !state.isStreaming) return { phase: 'idle', description: '' };
   const latest = state.messages.at(-1);
   const turnStart = state.messages.findLastIndex(message => message.role === 'user');

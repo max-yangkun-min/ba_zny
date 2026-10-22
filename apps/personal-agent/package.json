@@ -16,6 +16,7 @@
   },
   "dependencies": {
     "@blade-hq/agent-client": "workspace:*",
+    "@blade-hq/ui": "workspace:*",
     "@fastify/cookie": "^11.1.3",
     "@fastify/multipart": "^9.4.0",
     "@fastify/static": "^10.1.5",

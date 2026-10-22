@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@blade-hq/ui/components/tooltip';
 import type { Attachment } from '../shared/types';
 import { useArtifactPreview } from './artifact-preview';
 import { artifactSymbol } from './artifact-symbol';
@@ -33,24 +33,8 @@ export function ArtifactIcon({ file, size = 22, round = false }: { file: Attachm
 
 
 export function RecentArtifact({ file, active, onOpen }: { file: Attachment; active: boolean; onOpen: () => void }) {
-  const [position, setPosition] = useState<{ left: number; top: number } | null>(null);
-  const show = (button: HTMLButtonElement) => {
-    const rect = button.getBoundingClientRect();
-    setPosition({ left: rect.right + 12, top: rect.top + rect.height / 2 });
-  };
-  useEffect(() => {
-    if (!position) return;
-    const hide = () => setPosition(null);
-    window.addEventListener('resize', hide);
-    window.addEventListener('scroll', hide, true);
-    return () => { window.removeEventListener('resize', hide); window.removeEventListener('scroll', hide, true); };
-  }, [position]);
-  return <>
-    <button className="recent-artifact" aria-label={`打开 ${file.name}`} aria-pressed={active}
-      onMouseEnter={event => show(event.currentTarget)} onMouseLeave={() => setPosition(null)}
-      onFocus={event => show(event.currentTarget)} onBlur={() => setPosition(null)}
-      onKeyDown={event => { if (event.key === 'Escape') setPosition(null); }}
-      onClick={() => { setPosition(null); onOpen(); }}><ArtifactIcon file={file} size={40} round /></button>
-    {position && createPortal(<div role="tooltip" className="artifact-name-tooltip" style={position}>{file.name}</div>, document.body)}
-  </>;
+  return <TooltipProvider><Tooltip>
+    <TooltipTrigger asChild><button className="recent-artifact" aria-label={`打开 ${file.name}`} aria-pressed={active} onClick={onOpen}><ArtifactIcon file={file} size={40} round /></button></TooltipTrigger>
+    <TooltipContent className="artifact-name-tooltip" side="right" sideOffset={12}>{file.name}</TooltipContent>
+  </Tooltip></TooltipProvider>;
 }

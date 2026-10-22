@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { LoaderCircle, X } from 'lucide-react';
+import { useDialogBackdrop } from './dialog-backdrop';
 import { api } from './api';
 import { BrowserPanel } from './Browser';
 
@@ -50,6 +51,7 @@ function ConnectionForm({ name, label, view, authorization, onClose, onReload, o
     try { if (authorization) await control.current?.release(); await onClose(); }
     catch { setError('登录窗口尚未关闭，请重试。'); }
   };
+  const backdrop = useDialogBackdrop(() => { if (!connect.isPending) void close(); });
   const schema = view.config.schema ?? { type: 'object', properties: {} };
   const properties = schema.properties && typeof schema.properties === 'object' && !Array.isArray(schema.properties) ? schema.properties as Record<string, Property> : {};
   const fields = Object.entries(properties);
@@ -64,7 +66,7 @@ function ConnectionForm({ name, label, view, authorization, onClose, onReload, o
     return field.enum ? JSON.stringify(value) : ['object', 'array'].includes(fieldType(field) ?? '') ? JSON.stringify(value, null, 2) : String(value);
   };
   const change = (key: string, value: string) => setDraft(old => ({ ...old, [key]: value }));
-  return <dialog ref={dialog} className={`modal connector-form-dialog ${authorization ? 'connector-browser-dialog' : ''}`} aria-label={`连接 ${label}`} onClick={e => e.stopPropagation()} onCancel={e => { e.preventDefault(); e.stopPropagation(); if (!connect.isPending) void close(); }}>
+  return <dialog ref={dialog} className={`modal connector-form-dialog ${authorization ? 'connector-browser-dialog' : ''}`} aria-label={`连接 ${label}`} {...backdrop} onCancel={e => { e.preventDefault(); e.stopPropagation(); if (!connect.isPending) void close(); }}>
     <header><h2>连接 {label}</h2><button aria-label="关闭连接表单" disabled={connect.isPending} onClick={() => { void close(); }}><X size={18} /></button></header>
     {authorization && <><p className="connector-action-note">在浏览器中完成登录或扫码，完成后点击“我已完成登录”。</p><BrowserPanel browser={authorization.browser} controlRef={control} onClose={() => { if (!connect.isPending) void close(); }} /></>}
     {unsupported || view.config.state === 'error' ? <><p role="alert">此连接器的配置暂时无法在这里编辑，请联系管理员检查连接器配置。</p></> : <form onSubmit={async e => {

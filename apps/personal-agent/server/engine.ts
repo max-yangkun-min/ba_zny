@@ -197,6 +197,8 @@ export class Engine {
       this.store.event(command.owner);
       throw new Error(receipt.message ?? '消息接收结果待确认，将使用同一请求 ID 重试');
     }
+    // Publish the accepted queue/activity before clearing the message delivery indicator.
+    this.observations.get(command.conversation_id)?.flush();
     this.markSent(command);
     const queue = session.getState().queue;
     if (command.kind !== 'result' && queue.paused && receipt.queueStatus === 'pending') {
