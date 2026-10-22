@@ -20,10 +20,30 @@ STREAM = PREFIX + "out"
 TAIL = PREFIX + "tail"
 LEASE_SECONDS = 30
 log = logging.getLogger(__name__)
+# Keep identical to socketiogateway/business.go::appendBusinessRecord. This
+# cache is disposable; prev/tail detects gaps without replaying side effects.
+_RELAY_MAX_BYTES = 64 << 20
+_RELAY_MAX_RECORDS = 4096
+_RELAY_IDLE_SECONDS = 60
 _APPEND = """
 local prev = redis.call('GET', KEYS[2]) or '0-0'
-local id = redis.call('XADD', KEYS[1], 'MAXLEN', '~', 100000, '*', 'prev', prev, 'record', ARGV[1])
+local last = redis.call('ZREVRANGE', KEYS[3], 0, 0, 'WITHSCORES')
+local offset = 0
+if #last == 0 then
+    redis.call('XTRIM', KEYS[1], 'MAXLEN', '=', 0)
+else
+    offset = tonumber(last[2])
+end
+local id = redis.call('XADD', KEYS[1], 'MAXLEN', ARGV[2], '*', 'prev', prev, 'record', ARGV[4])
+offset = offset + string.len(ARGV[4]) + 256
+redis.call('ZADD', KEYS[3], offset, id)
+redis.call('ZREMRANGEBYRANK', KEYS[3], 0, -tonumber(ARGV[2]) - 1)
+local first = redis.call('ZRANGEBYSCORE', KEYS[3], offset - tonumber(ARGV[1]), '+inf', 'WITHSCORES', 'LIMIT', 0, 1)
+redis.call('XTRIM', KEYS[1], 'MINID', '=', first[1])
+redis.call('ZREMRANGEBYSCORE', KEYS[3], '-inf', '(' .. first[2])
 redis.call('SET', KEYS[2], id)
+redis.call('EXPIRE', KEYS[1], ARGV[3])
+redis.call('EXPIRE', KEYS[3], ARGV[3])
 return id
 """
 
@@ -123,7 +143,9 @@ class BusinessSocket:
 
     async def append(self, record: dict[str, Any]):
         return await self.redis.eval(
-            _APPEND, 2, STREAM, TAIL, json.dumps(record, separators=(",", ":"))
+            _APPEND, 3, STREAM, TAIL, STREAM + ":retention",
+            _RELAY_MAX_BYTES, _RELAY_MAX_RECORDS, _RELAY_IDLE_SECONDS,
+            json.dumps(record, separators=(",", ":")),
         )
 
     @staticmethod

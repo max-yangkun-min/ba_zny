@@ -246,19 +246,24 @@ func (d *queueDispatcher) publish(ctx context.Context, user string, item chatque
 		return nil
 	}
 	var status *serverapi.StatusError
-	definitePreparation := errors.As(err, &status) && status.Code >= 400 && status.Code < 500
+	definitePreparation := errors.As(err, &status) && status.Code >= 400 && status.Code < 500 && status.Code != 408 && status.Code != 429
 	rejected := !uncertain && ((!delivered && definitePreparation) || errors.Is(err, runner.ErrQueueFull))
 	message := "暂时无法确认消息是否已送达，正在重试"
-	if rejected {
+	if rejected || definitePreparation {
 		message = "消息未能开始，请稍后重试"
 	}
 	recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if _, changed, recoveryErr := q.store.RecoverAttempt(recovery, item, message, rejected); recoveryErr != nil {
 		return errors.Join(err, recoveryErr)
-	} else if changed && rejected {
+	} else if changed && (rejected || definitePreparation) {
+		// Recovery cannot prove an earlier enqueue failed, so keep its execution
+		// ID. A definite preparation error still needs user action: retrying it
+		// every scan only grows revisions and broadcasts unchanged queue bodies.
 		reason := "run_failed"
-		_, _ = q.store.Pause(recovery, item.SessionID, true, &reason, false)
+		if _, pauseErr := q.store.Pause(recovery, item.SessionID, true, &reason, false); pauseErr != nil {
+			return errors.Join(err, pauseErr)
+		}
 	}
 	_ = d.broadcast(recovery, item.SessionID)
 	return err

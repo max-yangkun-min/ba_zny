@@ -20,12 +20,35 @@ func (g *Gateway) ConfigureBusiness(handlers map[string]BusinessHandler) {
 	g.business = handlers
 }
 
+// Keep this script identical to socketio_bridge.py::_APPEND. The index stores
+// cumulative byte offsets, so retention never scans or decodes message bodies.
+// Missing accounting starts a fresh relay cache; lagging readers detect the
+// gap through the existing prev/tail chain and refresh authoritative state.
 var appendBusinessRecord = redis.NewScript(`
 local prev = redis.call('GET', KEYS[2]) or '0-0'
-local id = redis.call('XADD', KEYS[1], 'MAXLEN', '~', 100000, '*', 'prev', prev, 'record', ARGV[1])
+local last = redis.call('ZREVRANGE', KEYS[3], 0, 0, 'WITHSCORES')
+local offset = 0
+if #last == 0 then
+    redis.call('XTRIM', KEYS[1], 'MAXLEN', '=', 0)
+else
+    offset = tonumber(last[2])
+end
+local id = redis.call('XADD', KEYS[1], 'MAXLEN', ARGV[2], '*', 'prev', prev, 'record', ARGV[4])
+offset = offset + string.len(ARGV[4]) + 256
+redis.call('ZADD', KEYS[3], offset, id)
+redis.call('ZREMRANGEBYRANK', KEYS[3], 0, -tonumber(ARGV[2]) - 1)
+local first = redis.call('ZRANGEBYSCORE', KEYS[3], offset - tonumber(ARGV[1]), '+inf', 'WITHSCORES', 'LIMIT', 0, 1)
+redis.call('XTRIM', KEYS[1], 'MINID', '=', first[1])
+redis.call('ZREMRANGEBYSCORE', KEYS[3], '-inf', '(' .. first[2])
 redis.call('SET', KEYS[2], id)
+redis.call('EXPIRE', KEYS[1], ARGV[3])
+redis.call('EXPIRE', KEYS[3], ARGV[3])
 return id
 `)
+
+const relayMaxBytes = 64 << 20
+const relayMaxRecords = 4096
+const relayIdleSeconds = 60
 
 // EmitRoom uses the existing ordered relay so every gateway replica receives
 // the committed change and applies its normal room membership checks.
@@ -34,7 +57,7 @@ func (g *Gateway) EmitRoom(ctx context.Context, event, room string, payload any)
 	if e != nil {
 		return e
 	}
-	return appendBusinessRecord.Run(ctx, g.redis, []string{prefix + "out", prefix + "tail"}, string(raw)).Err()
+	return appendBusinessRecord.Run(ctx, g.redis, []string{prefix + "out", prefix + "tail", prefix + "out:retention"}, relayMaxBytes, relayMaxRecords, relayIdleSeconds, string(raw)).Err()
 }
 
 // PendingBusiness begins under ordered event delivery, then waits independently
