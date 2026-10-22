@@ -140,7 +140,7 @@ func TestRunnerQueueFailurePausesOnlyActiveItems(t *testing.T) {
 				if err = c.DB.QueryRow(`SELECT paused FROM session_message_queues WHERE session_id='s1'`).Scan(&paused); err != nil {
 					t.Fatal(err)
 				}
-				if want := status != "" && status != "consumed"; paused != want {
+				if want := outcome == "failed" && status != "" && status != "consumed"; paused != want {
 					t.Fatalf("paused=%v want=%v", paused, want)
 				}
 			})

@@ -373,19 +373,12 @@ func (c *chatRuntime) stop(ctx context.Context, sid, requested string) (any, err
 	if requested != "" {
 		targets[requested] = true
 	} else {
-		reason := "user_stop"
-		snapshot, err := c.business.store.Pause(ctx, sid, true, &reason, true)
-		if err != nil {
-			return nil, err
-		}
-		if c.business.broadcast != nil {
-			_ = c.business.broadcast(ctx, "chat:queue:updated", sid, snapshot)
-		}
 		attempts, err := c.business.store.Attempts(ctx, sid)
 		if err != nil {
 			return nil, err
 		}
 		for _, item := range attempts {
+			// A claimed input is the current run even before run_start is written.
 			if item.ExecutionID != nil {
 				targets[*item.ExecutionID] = true
 			}

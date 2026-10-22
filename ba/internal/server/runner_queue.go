@@ -110,11 +110,8 @@ func WithRunnerQueueSettlement(c consumer.Consumer, broadcast ...func(context.Co
 			}
 			changed, _ = result.RowsAffected()
 			status := sessions.BusinessRunStatus(entry)
-			if status == "interrupted" || status == "failed" {
+			if status == "failed" {
 				reason := "run_failed"
-				if status == "interrupted" {
-					reason = "user_stop"
-				}
 				_, err = tx.ExecContext(ctx, "UPDATE session_message_queues SET paused="+b(1)+",pause_reason="+b(2)+",revision=revision+1,updated_at="+b(3)+" WHERE session_id="+b(4)+" AND EXISTS (SELECT 1 FROM queued_chat_messages WHERE session_id="+b(5)+" AND status IN ('pending','delivering','claimed'))", true, reason, now, sid, sid)
 				return err
 			}

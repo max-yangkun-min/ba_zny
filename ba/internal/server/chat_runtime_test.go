@@ -137,8 +137,8 @@ func TestGoTargetedStopDoesNotPauseOrStopTheNextRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	snapshot, err = c.business.store.Snapshot(ctx, "s1")
-	if err != nil || !snapshot.Paused {
-		t.Fatalf("normal stop did not pause: %+v %v", snapshot, err)
+	if err != nil || snapshot.Paused {
+		t.Fatalf("normal stop paused pending input: %+v %v", snapshot, err)
 	}
 }
 
