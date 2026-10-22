@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 import json
 import logging
 import os
@@ -13,10 +14,12 @@ import tarfile
 import tempfile
 import threading
 import time
-from collections.abc import AsyncIterator
+import zlib
+from collections.abc import AsyncIterator, Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass
 from io import BytesIO
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from fastapi import HTTPException, UploadFile
@@ -67,9 +70,130 @@ _LOCAL_GIT_CHANGE_EVENT_KINDS = frozenset(
 
 
 _TOKEN_TTL_SECONDS = 300
-_token_store: dict[
-    str, tuple[Path, str, float]
-] = {}
+_MAX_ARCHIVE_BYTES = 2 * 1024**3
+_MAX_EXPANDED_BYTES = 8 * 1024**3
+_MAX_ARCHIVE_MEMBERS = 100_000
+_MAX_METADATA_BYTES = 16 * 1024**2
+
+
+def _export_dir() -> Path:
+    return Path(tempfile.gettempdir()) / "blade-project-exports"
+
+
+def _try_lock_export(file) -> bool:
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except (BlockingIOError, PermissionError):
+        return False
+    return True
+
+
+def sweep_project_exports() -> None:
+    """Only the daemon worker sweeps this shared directory."""
+    cutoff = time.time() - _TOKEN_TTL_SECONDS
+    for path in _export_dir().glob("blade_export_*"):
+        try:
+            if path.stat().st_mtime >= cutoff:
+                continue
+            if path.suffix == ".partial":
+                with path.open("r+b") as file:
+                    if not _try_lock_export(file):
+                        continue
+                    if os.fstat(file.fileno()).st_mtime >= cutoff:
+                        continue
+            elif path.suffixes[-2:] != [".tar", ".gz"]:
+                continue
+            path.unlink(missing_ok=True)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            logger.warning("无法回收过期项目导出包：%s", path, exc_info=True)
+
+
+class _ProjectTarInfo(tarfile.TarInfo):
+    def _proc_gnusparse_00(self, *args):
+        # GNU sparse maps are parsed before a member reaches the size guard.
+        raise HTTPException(400, "项目归档不支持稀疏文件")
+
+    _proc_gnusparse_01 = _proc_gnusparse_00
+    _proc_gnusparse_10 = _proc_gnusparse_00
+
+    def _proc_member(self, tf):
+        # Bound raw headers too, before tarfile reads hidden PAX/GNU bodies.
+        if self.size < 0:
+            raise HTTPException(400, "归档文件大小无效")
+        tf._project_member_count = getattr(tf, "_project_member_count", 0) + 1
+        if (
+            tf._project_member_count > _MAX_ARCHIVE_MEMBERS
+            or tf.fileobj.tell() + self.size > _MAX_EXPANDED_BYTES
+        ):
+            raise HTTPException(413, "归档解压规模超过上限")
+        if self.type == tarfile.GNUTYPE_SPARSE:
+            raise HTTPException(400, "项目归档不支持稀疏文件")
+        if (
+            self.type
+            in {
+                tarfile.XHDTYPE,
+                tarfile.XGLTYPE,
+                tarfile.GNUTYPE_LONGNAME,
+                tarfile.GNUTYPE_LONGLINK,
+            }
+            and self.size > _MAX_METADATA_BYTES
+        ):
+            raise HTTPException(413, "归档元数据过大")
+        return super()._proc_member(tf)  # type: ignore[attr-defined]  # stdlib hook missing from stubs
+
+
+@contextmanager
+def _open_project_archive(file: UploadFile) -> Iterator[tarfile.TarFile]:
+    stream = file.file
+    stream.seek(0, os.SEEK_END)
+    if stream.tell() > _MAX_ARCHIVE_BYTES:
+        stream.seek(0)
+        raise HTTPException(413, "项目归档超过 2 GB 上限")
+    stream.seek(0)
+    try:
+        with tarfile.open(fileobj=stream, mode="r:gz", tarinfo=_ProjectTarInfo) as tf:
+            for member in tf:
+                if member.size < 0:
+                    raise HTTPException(400, "归档文件大小无效")
+                if member.offset_data + member.size > _MAX_EXPANDED_BYTES:
+                    raise HTTPException(413, "归档解压规模超过上限")
+                if member.issparse() or not (
+                    member.isfile()
+                    or member.isdir()
+                    or member.issym()
+                    or member.islnk()
+                ):
+                    raise HTTPException(400, "项目归档包含不支持的文件类型")
+                if (
+                    member.name.startswith("/")
+                    or ".." in PurePosixPath(member.name).parts
+                ):
+                    raise HTTPException(400, "归档包含越界路径")
+            yield tf
+    except (
+        tarfile.TarError,
+        gzip.BadGzipFile,
+        zlib.error,
+        EOFError,
+        UnicodeError,
+        ValueError,
+        RecursionError,
+    ) as exc:
+        raise HTTPException(400, "无效的项目归档") from exc
+    finally:
+        stream.seek(0)
+
+
+_token_store: dict[str, tuple[Path, str, float]] = {}
 _token_lock = threading.Lock()
 
 
@@ -272,11 +396,7 @@ def _resolve_archived_workspace_dirs(
     result: list[tuple[str, str, str]] = []
     for dir_name in sorted(archived_dir_names):
         original_ws_path = archived_path_by_dir_name.get(dir_name) or next(
-            (
-                p
-                for p in manifest_workspace_paths
-                if p.rsplit("/", 1)[-1] == dir_name
-            ),
+            (p for p in manifest_workspace_paths if p.rsplit("/", 1)[-1] == dir_name),
             "",
         )
         if original_ws_path == original_project_dir or (
@@ -362,13 +482,18 @@ def _export_in_thread(
             _sse("progress", {"step": "board_data", "message": "正在导出看板数据..."})
         )
 
+        _export_dir().mkdir(parents=True, exist_ok=True)
         tmp = tempfile.NamedTemporaryFile(
-            suffix=".tar.gz", delete=False, prefix="blade_export_"
+            suffix=".partial",
+            delete=False,
+            prefix=f"blade_export_{os.getpid()}_",
+            dir=_export_dir(),
         )
         tmp_path = Path(tmp.name)
-        tmp.close()
 
         try:
+            if not _try_lock_export(tmp):
+                raise RuntimeError("无法锁定项目导出文件")
             user_home = resolve_dir_path_fn(user_id)
             project_host_dir = _resolve_project_dir(project.workspace_path, user_home)
             ws_host_dirs: list[tuple[str, Path]] = []
@@ -412,7 +537,7 @@ def _export_in_thread(
             all_skipped: list[dict[str, Any]] = []
             all_pruned: list[str] = []
 
-            with tarfile.open(tmp_path, "w:gz") as tf:
+            with tarfile.open(fileobj=tmp, mode="w:gz") as tf:
                 _add_json_to_tar(tf, manifest, f"{root_name}/manifest.json")
                 _add_json_to_tar(
                     tf,
@@ -562,7 +687,13 @@ def _export_in_thread(
                 )
 
             filename = f"{project.name}.tar.gz"
+            tmp.flush()
             size_bytes = tmp_path.stat().st_size
+            published = tmp_path.with_suffix(".tar.gz")
+            os.utime(tmp_path, None)
+            tmp.close()
+            os.replace(tmp_path, published)
+            tmp_path = published
             token = _register_download(tmp_path, filename)
             queue.put(
                 _sse(
@@ -577,8 +708,11 @@ def _export_in_thread(
             )
 
         except Exception:
+            tmp.close()
             tmp_path.unlink(missing_ok=True)
             raise
+        finally:
+            tmp.close()
 
     except Exception as exc:
         logger.exception("项目导出失败")
@@ -657,14 +791,7 @@ def build_download_response(token: str) -> StreamingResponse:
 
 
 def preview_project_import(file: UploadFile) -> dict[str, Any]:
-    content = file.file.read()
-    file.file.seek(0)
-    try:
-        tf = tarfile.open(fileobj=BytesIO(content), mode="r:gz")
-    except (tarfile.TarError, EOFError) as exc:
-        raise HTTPException(400, f"无效的归档文件: {exc}") from exc
-
-    try:
+    with _open_project_archive(file) as tf:
         prefix = _tar_strip_prefix(tf)
         manifest = _read_tar_json(tf, f"{prefix}manifest.json")
         if not manifest:
@@ -682,8 +809,6 @@ def preview_project_import(file: UploadFile) -> dict[str, Any]:
             original_path or default_path
             for _, original_path, default_path in resolved_dirs
         ]
-    finally:
-        tf.close()
 
     return {
         "project_name": project_meta.get("name", ""),
@@ -710,13 +835,7 @@ def import_project(
     workspace_dir_mapping: dict[str, str] | None = None,
     created_session_ids: list[str] | None = None,
 ) -> dict[str, Any]:
-    content = file.file.read()
-    try:
-        tf = tarfile.open(fileobj=BytesIO(content), mode="r:gz")
-    except (tarfile.TarError, EOFError) as exc:
-        raise HTTPException(400, f"无效的归档文件: {exc}") from exc
-
-    try:
+    with _open_project_archive(file) as tf:
         return _import_from_tar(
             engine,
             store,
@@ -727,8 +846,6 @@ def import_project(
             workspace_dir_mapping,
             created_session_ids,
         )
-    finally:
-        tf.close()
 
 
 def _import_from_tar(
@@ -740,6 +857,51 @@ def _import_from_tar(
     resolve_dir_path_fn,
     workspace_dir_mapping: dict[str, str] | None = None,
     created_session_ids: list[str] | None = None,
+) -> dict[str, Any]:
+    backup_dir = Path(tempfile.mkdtemp(prefix="blade-project-rollback-"))
+    rollback = ExitStack()
+    cleanup = True
+    try:
+        try:
+            result = _restore_project_from_tar(
+                engine,
+                store,
+                tf,
+                workspace_path,
+                user_id,
+                resolve_dir_path_fn,
+                workspace_dir_mapping,
+                created_session_ids,
+                rollback,
+                backup_dir,
+            )
+        except BaseException:
+            try:
+                rollback.close()
+            except BaseException:
+                cleanup = False
+                logger.exception("项目导入回滚失败，原文件备份保留在 %s", backup_dir)
+                raise
+            raise
+        else:
+            rollback.pop_all()
+            return result
+    finally:
+        if cleanup:
+            shutil.rmtree(backup_dir, ignore_errors=True)
+
+
+def _restore_project_from_tar(
+    engine,
+    store,
+    tf,
+    workspace_path,
+    user_id,
+    resolve_dir_path_fn,
+    workspace_dir_mapping,
+    created_session_ids,
+    rollback,
+    backup_dir,
 ) -> dict[str, Any]:
     prefix = _tar_strip_prefix(tf)
 
@@ -783,8 +945,16 @@ def _import_from_tar(
 
     user_home = resolve_dir_path_fn(user_id)
     host_dir = _resolve_project_dir(workspace_path, user_home)
-    host_dir.mkdir(parents=True, exist_ok=True)
+    extra_dirs = []
+    for dir_name, _, default_path in _resolve_archived_workspace_dirs(
+        manifest, _archived_workspace_dir_names(tf, f"{prefix}workspace_files/")
+    ):
+        target = _resolve_project_dir(
+            (workspace_dir_mapping or {}).get(dir_name, default_path), user_home
+        )
+        extra_dirs.append((dir_name, target))
 
+    _mkdir_import_dir(host_dir, rollback)
     project = store.create(
         user_id=user_id,
         name=project_meta.get("name", "导入的项目"),
@@ -793,8 +963,15 @@ def _import_from_tar(
         create_mode=project_meta.get("create_mode", "blank"),
     )
     new_project_id = project.id
+    rollback.callback(lambda: store.delete_for_user(new_project_id, user_id))
 
-    _extract_tar_dir(tf, f"{prefix}project_files/", host_dir)
+    _extract_tar_dir(
+        tf,
+        f"{prefix}project_files/",
+        host_dir,
+        rollback=rollback,
+        backup_dir=backup_dir,
+    )
     old_config_to_new: dict[int, int] = {}
     for cfg in agent_configs_data:
         old_id = cfg.get("id")
@@ -860,6 +1037,9 @@ def _import_from_tar(
                     solution_input=archived_solution_input,
                     defer_solution_init=archived_solution_input is not None,
                 )
+            rollback.callback(
+                lambda sid=new_sid: engine.session_manager.delete_session(sid)
+            )
             old_session_to_new[old_sid] = new_sid
             if created_session_ids is not None:
                 created_session_ids.append(new_sid)
@@ -878,6 +1058,8 @@ def _import_from_tar(
                 archived_session_prefix,
                 session_root,
                 excluded_prefixes=preserved_snapshot_paths,
+                rollback=rollback,
+                backup_dir=backup_dir,
             )
 
     old_task_to_new: dict[int, int] = {}
@@ -968,17 +1150,15 @@ def _import_from_tar(
             created_at=evt.get("created_at"),
         )
 
-    ws_prefix = f"{prefix}workspace_files/"
-    archived_ws_dirs = _archived_workspace_dir_names(tf, ws_prefix)
-    if archived_ws_dirs:
-        mapping = workspace_dir_mapping or {}
-        for dir_name, _original_ws_path, default_container_path in (
-            _resolve_archived_workspace_dirs(manifest, archived_ws_dirs)
-        ):
-            target_container_path = mapping.get(dir_name, default_container_path)
-            target_host_dir = _resolve_project_dir(target_container_path, user_home)
-            target_host_dir.mkdir(parents=True, exist_ok=True)
-            _extract_tar_dir(tf, f"{ws_prefix}{dir_name}/", target_host_dir)
+    for dir_name, target in extra_dirs:
+        _mkdir_import_dir(target, rollback)
+        _extract_tar_dir(
+            tf,
+            f"{prefix}workspace_files/{dir_name}/",
+            target,
+            rollback=rollback,
+            backup_dir=backup_dir,
+        )
 
     return {
         "project_id": new_project_id,
@@ -1049,9 +1229,50 @@ def _read_tar_json(tf: tarfile.TarFile, name: str) -> Any:
         f = tf.extractfile(member)
         if f is None:
             return None
-        return json.loads(f.read().decode("utf-8"))
-    except (KeyError, json.JSONDecodeError):
+        with f:
+            if member.size > _MAX_METADATA_BYTES:
+                raise HTTPException(413, "归档 JSON 元数据过大")
+            raw = f.read(_MAX_METADATA_BYTES + 1)
+            if len(raw) > _MAX_METADATA_BYTES:
+                raise HTTPException(413, "归档 JSON 元数据过大")
+            value = json.loads(raw.decode("utf-8"))
+        leaf = PurePosixPath(name).name
+        if leaf in {
+            "board_sessions.json",
+            "tasks.json",
+            "agent_configs.json",
+            "task_events.json",
+        }:
+            valid = isinstance(value, list) and all(
+                isinstance(item, dict) for item in value
+            )
+        else:
+            valid = isinstance(value, dict)
+        if not valid:
+            raise HTTPException(400, f"归档元数据结构无效：{leaf}")
+        if leaf == "manifest.json" and isinstance(value, dict):
+            project = value.get("project", {})
+            if not isinstance(project, dict) or any(
+                not isinstance(project.get(key, ""), str)
+                for key in ("name", "description", "workspace_path", "create_mode")
+            ):
+                raise HTTPException(400, "归档项目信息无效")
+            paths = value.get("workspace_paths", [])
+            names = value.get("workspace_dir_names", {})
+            if not isinstance(paths, list) or not all(
+                isinstance(path, str) for path in paths
+            ):
+                raise HTTPException(400, "归档目录列表无效")
+            if not isinstance(names, dict) or not all(
+                isinstance(path, str) and isinstance(directory, str)
+                for path, directory in names.items()
+            ):
+                raise HTTPException(400, "归档目录映射无效")
+        return value
+    except KeyError:
         return None
+    except (json.JSONDecodeError, UnicodeError) as exc:
+        raise HTTPException(400, f"归档元数据无效：{name}") from exc
 
 
 def _collect_archived_solution_id_migrations(
@@ -1284,6 +1505,8 @@ def _extract_tar_dir(
     target_dir: Path,
     *,
     excluded_prefixes: tuple[str, ...] = (),
+    rollback: ExitStack | None = None,
+    backup_dir: Path | None = None,
 ) -> None:
     """Extract files under a prefix in the tar to target_dir."""
     target_resolved = target_dir.resolve()
@@ -1301,9 +1524,37 @@ def _extract_tar_dir(
         target_path = (target_resolved / rel).resolve()
         if not target_path.is_relative_to(target_resolved):
             continue
-        target_path.parent.mkdir(parents=True, exist_ok=True)
+        if rollback is not None:
+            _mkdir_import_dir(target_path.parent, rollback)
+            if target_path.exists():
+                assert backup_dir is not None
+                with tempfile.NamedTemporaryFile(
+                    dir=backup_dir, delete=False
+                ) as backup:
+                    saved_path = Path(backup.name)
+                shutil.copy2(target_path, saved_path)
+                rollback.callback(shutil.copy2, saved_path, target_path)
+            else:
+                rollback.callback(target_path.unlink, missing_ok=True)
+        else:
+            target_path.parent.mkdir(parents=True, exist_ok=True)
         src = tf.extractfile(member)
         if src is None:
             continue
-        with open(target_path, "wb") as dst:
+        with src, open(target_path, "wb") as dst:
             shutil.copyfileobj(src, dst)
+
+
+def _mkdir_import_dir(path: Path, rollback: ExitStack) -> None:
+    if path.exists():
+        if not path.is_dir():
+            raise HTTPException(400, f"目标不是目录：{path.name}")
+        return
+    _mkdir_import_dir(path.parent, rollback)
+    try:
+        path.mkdir()
+    except FileExistsError:
+        if not path.is_dir():
+            raise
+    else:
+        rollback.callback(path.rmdir)

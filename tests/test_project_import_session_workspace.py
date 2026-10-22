@@ -132,9 +132,11 @@ def test_imported_sessions_use_project_workspace(tmp_path: Path, monkeypatch) ->
     workspace = engine.session_manager.sandbox_workspace_for_session(session_id)
     assert (workspace / "app.txt").read_text(encoding="utf-8") == "restored\n"
     skill_root = engine.session_manager.sandbox_skill_root(session_id)
-    assert (skill_root / "local" / "ping" / "SKILL.md").read_text(
-        encoding="utf-8"
-    ).startswith("---\nname: local/ping")
+    assert (
+        (skill_root / "local" / "ping" / "SKILL.md")
+        .read_text(encoding="utf-8")
+        .startswith("---\nname: local/ping")
+    )
     assert "local/ping" in [
         item.skill_id for item in engine.skill_registry.get_session_skills(skill_root)
     ]
@@ -199,13 +201,10 @@ def _build_board_hierarchy_archive() -> bytes:
         _add_json(tar, "export/task_events.json", [])
         _add_file(tar, "export/project_files/app.txt", "restored\n")
         for session_id in ("old-origin", "old-board"):
-            _add_file(
-                tar, f"export/sessions/{session_id}/.blade/history.jsonl", ""
-            )
+            _add_file(tar, f"export/sessions/{session_id}/.blade/history.jsonl", "")
             _add_file(
                 tar,
-                f"export/sessions/{session_id}"
-                "/.blade/session-skills/.sources.json",
+                f"export/sessions/{session_id}/.blade/session-skills/.sources.json",
                 "[]",
             )
     return buffer.getvalue()
@@ -245,3 +244,108 @@ def test_import_remaps_board_session_hierarchy(tmp_path: Path) -> None:
     assert board.board_task_id != 41
     assert origin.board_task_id is None
     assert origin.board_task_origin_session_id is None
+
+
+def test_project_preview_requires_login(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    files = {"file": ("project.tar.gz", _build_archive(), "application/gzip")}
+    assert (
+        client.post("/api/agent-board/projects/import/preview", files=files).status_code
+        == 401
+    )
+    response = client.post(
+        "/api/agent-board/projects/import/preview",
+        headers=_auth(),
+        files=files,
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["project_name"] == "导入项目"
+
+
+def test_failed_project_import_removes_sessions_and_restores_files(
+    tmp_path: Path, monkeypatch
+) -> None:
+    client = _make_client(tmp_path)
+    headers = _auth()
+    engine = get_engine()
+    store = get_agent_board_store()
+    user_home = engine._ensure_user_home("u1")
+    target = user_home / "imported-app"
+    target.mkdir()
+    (target / "app.txt").write_text("original", encoding="utf-8")
+    prior_sessions = {s.id for s in engine.list_sessions(user_id="u1")}
+    prior_projects = {p.id for p in store.list_for_user("u1")}
+
+    def fail_link(**kwargs):
+        raise RuntimeError("injected link failure")
+
+    monkeypatch.setattr(store, "add_session", fail_link)
+    with pytest.raises(RuntimeError, match="injected link failure"):
+        client.post(
+            "/api/agent-board/projects/import",
+            headers=headers,
+            files={"file": ("project.tar.gz", _build_archive(), "application/gzip")},
+            data={"workspace_path": "/root/imported-app"},
+        )
+    assert {p.id for p in store.list_for_user("u1")} == prior_projects
+    assert {s.id for s in engine.list_sessions(user_id="u1")} == prior_sessions
+    assert (target / "app.txt").read_text(encoding="utf-8") == "original"
+    assert list(target.iterdir()) == [target / "app.txt"]
+
+
+@pytest.mark.asyncio
+async def test_project_archive_routes_wait_for_threads_on_cancel(monkeypatch) -> None:
+    import asyncio
+    import threading
+    from types import SimpleNamespace
+
+    from starlette.datastructures import FormData, UploadFile
+
+    for route in ("preview", "import"):
+        entered = threading.Event()
+        release = threading.Event()
+        finished = threading.Event()
+        loop = asyncio.get_running_loop()
+        ready = asyncio.Event()
+
+        def work(*args, **kwargs):
+            entered.set()
+            loop.call_soon_threadsafe(ready.set)
+            assert release.wait(5)
+            finished.set()
+            return {}
+
+        async def ensure_home(*args):
+            return None
+
+        async def form():
+            return FormData()
+
+        monkeypatch.setattr(
+            agent_board,
+            "get_engine",
+            lambda: SimpleNamespace(ensure_user_home_async=ensure_home),
+        )
+        monkeypatch.setattr(agent_board, "get_agent_board_store", lambda: None)
+        monkeypatch.setattr(agent_board, "preview_project_import", work)
+        monkeypatch.setattr(agent_board, "import_project", work)
+        upload = UploadFile(io.BytesIO(b"upload"))
+        if route == "preview":
+            call = agent_board.preview_import(upload, "u1")
+        else:
+            call = agent_board.do_import_project(
+                upload, SimpleNamespace(form=form), SimpleNamespace(), "u1"
+            )
+        task = asyncio.create_task(call)
+        try:
+            await asyncio.wait_for(ready.wait(), 5)
+            assert entered.is_set()
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+            assert not upload.file.closed
+        finally:
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        assert finished.is_set()

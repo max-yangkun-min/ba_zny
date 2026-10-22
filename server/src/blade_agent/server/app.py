@@ -308,6 +308,20 @@ async def _run_startup_archive_tmp_cleanup() -> None:
         )
 
 
+async def _run_project_export_sweeper() -> None:
+    from blade_agent.host.worker_roles import is_multi_worker, is_daemon_worker
+    from .routes._project_import_export import sweep_project_exports
+
+    if is_multi_worker() and not is_daemon_worker():
+        return
+    while True:
+        try:
+            await asyncio.to_thread(sweep_project_exports)
+        except Exception:
+            logger.warning("project export cleanup failed", exc_info=True)
+        await asyncio.sleep(60)
+
+
 TRANSFER_SWEEP_INTERVAL_SECONDS = 10 * 60
 
 
@@ -754,6 +768,7 @@ def create_app(
         startup_archive_tmp_cleanup_task = asyncio.create_task(
             _run_startup_archive_tmp_cleanup()
         )
+        project_export_sweeper_task = asyncio.create_task(_run_project_export_sweeper())
         transfer_sweeper_task = asyncio.create_task(
             _run_transfer_sweeper(TRANSFER_SWEEP_INTERVAL_SECONDS)
         )
@@ -828,6 +843,7 @@ def create_app(
             await _cancel_and_await(published_app_reconcile_task)
             await _cancel_and_await(app_dev_port_reconcile_task)
             await _cancel_and_await(startup_archive_tmp_cleanup_task)
+            await _cancel_and_await(project_export_sweeper_task)
             await _cancel_and_await(analytics_cleanup_task)
             await _cancel_and_await(asset_cleanup_task)
             await _cancel_and_await(transfer_sweeper_task)

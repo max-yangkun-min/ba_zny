@@ -22,6 +22,7 @@ from sqlalchemy.exc import IntegrityError
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from blade_agent.host.db import get_host_id
+from blade_agent.host._async_io import run_sync_cancellation_safe
 from blade_agent.host.agent_board.models import (
     AgentBoardProject,
     AgentBoardTask,
@@ -2923,8 +2924,10 @@ async def check_path_exists(
 
 
 @router.post("/projects/import/preview")
-async def preview_import(file: UploadFile):
-    return preview_project_import(file)
+async def preview_import(
+    file: UploadFile, user_id: str = Depends(get_current_user_id),
+):
+    return await run_sync_cancellation_safe(preview_project_import, file)
 
 
 @router.post("/projects/import")
@@ -2937,10 +2940,13 @@ async def do_import_project(
     form = await request.form()
     workspace_path = str(form.get("workspace_path", "/root"))
     raw = str(form.get("workspace_dir_mapping", ""))
-    ws_mapping = json.loads(raw) if raw else None
+    try:
+        ws_mapping = TypeAdapter(dict[str, str]).validate_json(raw, strict=True) if raw else None
+    except ValidationError as exc:
+        raise HTTPException(400, "目录映射必须是路径名称到目标路径的对象") from exc
     created_session_ids: list[str] = []
     await get_engine().ensure_user_home_async(user_id)
-    result = import_project(
+    result = await run_sync_cancellation_safe(import_project,
         engine=get_engine(),
         store=get_agent_board_store(),
         file=file,
