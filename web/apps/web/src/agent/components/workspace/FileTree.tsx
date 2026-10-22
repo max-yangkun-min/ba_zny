@@ -199,7 +199,7 @@ export function FileTree({
 
   return (
     <>
-    {topicSubmitPath && topicId ? <TopicAssetSubmitDialog key={`${sessionId}:${topicSubmitPath}`} sessionId={sessionId} topicId={topicId} path={topicSubmitPath} onClose={() => setTopicSubmitPath(null)} onSubmitted={() => { toast.success("已提交到主题资产"); void queryClient.invalidateQueries({ queryKey: topicAssetsKey(topicId) }) }} /> : null}
+    {topicSubmitPath && topicId ? <TopicAssetSubmitDialog key={`${sessionId}:${topicSubmitPath}`} sessionId={sessionId} topicId={topicId} path={topicSubmitPath} onClose={() => setTopicSubmitPath(null)} onSubmitted={() => { toast.success("已提交到工作空间资产"); void queryClient.invalidateQueries({ queryKey: topicAssetsKey(topicId) }) }} /> : null}
     <AIFileTree
       expanded={expandedDirs}
       onExpandedChange={handleExpandedChange}

@@ -25,7 +25,7 @@ export const TopicAssetMention = Mention.extend({
         class: "file-mention-pill topic-asset-mention-pill",
         "data-topic-id": node.attrs.topic_id,
         "data-path": node.attrs.path,
-        title: `主题资产：${node.attrs.path}`,
+        title: `工作空间资产：${node.attrs.path}`,
       }, `@${node.attrs.path}`],
     }
   },

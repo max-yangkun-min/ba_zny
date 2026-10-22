@@ -172,7 +172,7 @@ export function TopicAssets({
     ))
   }
   return (
-    <section className="space-y-3 rounded-xl border border-border bg-card p-4" aria-label="主题资产" style={{ "--hover-row-surface": "hsl(var(--card))" } as React.CSSProperties}>
+    <section className="space-y-3 rounded-xl border border-border bg-card p-4" aria-label="工作空间资产" style={{ "--hover-row-surface": "hsl(var(--card))" } as React.CSSProperties}>
       <div className="flex items-center justify-between gap-2">
         <h2 className="flex items-center gap-2 font-semibold">
           <FolderOpen size={17} />
@@ -309,7 +309,7 @@ export function TopicAssetUploadDialog({
       <DialogContent>
         <form onSubmit={submit} className="space-y-4">
           <DialogHeader>
-            <DialogTitle>上传到主题资产</DialogTitle>
+            <DialogTitle>上传到工作空间资产</DialogTitle>
             <DialogDescription>单个文件最多 100MB。同名文件会覆盖，所有协作者都能查看。</DialogDescription>
           </DialogHeader>
           <label className="block space-y-1.5 text-sm">

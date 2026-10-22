@@ -28,7 +28,7 @@ class TopicTaskStore:
     @staticmethod
     def _validate_owner(session, group_id: str, owner_user_id: str) -> None:
         if session.get(ChatGroupMemberRow, (group_id, owner_user_id)) is None:
-            raise TopicAccessError(422, "负责人必须是主题现有成员，请重新选择")
+            raise TopicAccessError(422, "负责人必须是工作空间现有成员，请重新选择")
 
     @staticmethod
     def _find(session, group_id: str, task_id: str) -> ChatGroupTaskRow:
@@ -196,7 +196,7 @@ class TopicTaskStore:
                 or str(conversation.user_id) != user_id
                 or str(conversation.chat_group_id) != group_id
             ):
-                raise TopicAccessError(409, "助手会话已不属于此主题")
+                raise TopicAccessError(409, "助手会话已不属于此工作空间")
             session.execute(
                 sa.update(ChatGroupTaskRow)
                 .where(

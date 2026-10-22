@@ -93,7 +93,7 @@ afterEach(() => {
   container.remove()
 })
 
-describe("主题权限和失败交互", () => {
+describe("工作空间权限和失败交互", () => {
   it("任务标题只统计未完成项，完成状态仍保留在各任务右侧", async () => {
     mocks.listTasks.mockResolvedValue([
       task,
@@ -166,7 +166,7 @@ describe("主题权限和失败交互", () => {
     expect(onClose).toHaveBeenCalledOnce()
   })
 
-  it("主题查询在应用默认禁止聚焦刷新时仍能读取协作者更新", async () => {
+  it("工作空间查询在应用默认禁止聚焦刷新时仍能读取协作者更新", async () => {
     await render(<TopicTasks groupId="topic" memberRole="viewer" />)
     expect(document.body.textContent).toContain("写报告")
     mocks.listTasks.mockResolvedValue([{ ...task, title: "协作者更新后的报告" }])

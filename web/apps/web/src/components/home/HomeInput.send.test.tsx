@@ -158,7 +158,7 @@ it("the home composer sends selected topic pills once and allows removing them",
   const onSend = vi.fn<OnSend>(async () => undefined)
   const element = await renderInput(onSend)
   await vi.waitFor(() => expect(container.querySelector('option[value="g1"]')).not.toBeNull())
-  const select = container.querySelector<HTMLSelectElement>('[aria-label="选择主题"]')!
+  const select = container.querySelector<HTMLSelectElement>('[aria-label="选择工作空间"]')!
   act(() => { select.value = "g1"; select.dispatchEvent(new Event("change", { bubbles: true })) })
   const editor = (element as HTMLElement & { editor: Editor }).editor
   const ref = { topic_id: "g1", path: "报告.md" }
@@ -175,12 +175,12 @@ it("the home composer sends selected topic pills once and allows removing them",
   expect(element.querySelector(".topic-asset-mention-pill")).toBeNull()
 })
 
-it("主题页插入资产时保留草稿和原药丸，固定主题发送且不重复插入", async () => {
+it("工作空间页插入资产时保留草稿和原药丸，固定工作空间发送且不重复插入", async () => {
   const onSend = vi.fn<OnSend>(async () => undefined)
   const ref = { topic_id: "g1", path: "报告.md" }
   const consume = vi.fn()
   const element = await renderInput(onSend, { fixedTopicId: "g1", insertion: { asset: ref }, onInsertionConsumed: consume })
-  expect(container.querySelector('[aria-label="选择主题"]')).toBeNull()
+  expect(container.querySelector('[aria-label="选择工作空间"]')).toBeNull()
   expect(element.textContent).toContain("帮我整理本周的报销单")
   expect(element.querySelectorAll(".topic-asset-mention-pill")).toHaveLength(1)
   expect(consume).toHaveBeenCalledTimes(1)
@@ -202,7 +202,7 @@ it("home @ queries the shared fixed sources and retains mixed candidate identiti
   vi.spyOn(testClient.chatGroups, "listAssets").mockResolvedValue({ items: [{ path: "report.md", is_dir: false }] } as Awaited<ReturnType<typeof testClient.chatGroups.listAssets>>)
   const element = await renderInput(vi.fn<OnSend>(async () => undefined))
   await vi.waitFor(() => expect(container.querySelector('option[value="g1"]')).not.toBeNull())
-  const select = container.querySelector<HTMLSelectElement>('[aria-label="选择主题"]')!
+  const select = container.querySelector<HTMLSelectElement>('[aria-label="选择工作空间"]')!
   act(() => { select.value = "g1"; select.dispatchEvent(new Event("change", { bubbles: true })) })
   const editor = (element as HTMLElement & { editor: Editor }).editor
   const suggestion = editor.extensionManager.extensions.find((extension) => extension.name === "fileMention")!.options.suggestion

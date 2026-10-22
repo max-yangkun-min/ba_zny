@@ -138,7 +138,7 @@ function ChatGroupContent({ groupId }: { groupId: string }) {
       await queryClient.invalidateQueries({ queryKey: ["sessions"] })
       navigate("/chat")
     } catch (error) {
-      toast.error(`删除主题失败：${error instanceof Error ? error.message : "请先停止运行中的对话后重试"}`)
+      toast.error(`删除工作空间失败：${error instanceof Error ? error.message : "请先停止运行中的对话后重试"}`)
     } finally {
       setDeleting(false)
     }
@@ -192,13 +192,13 @@ function ChatGroupContent({ groupId }: { groupId: string }) {
   if (groupQuery.isPending)
     return (
       <div className="grid h-full place-items-center">
-        <Loader2 className="animate-spin" aria-label="加载主题中" />
+        <Loader2 className="animate-spin" aria-label="加载工作空间中" />
       </div>
     )
   if (groupQuery.isError)
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3">
-        <p>主题加载失败，请检查网络</p>
+        <p>工作空间加载失败，请检查网络</p>
         <Button className={topicButtonClass} onClick={() => void groupQuery.refetch()}>
           重试
         </Button>
@@ -207,7 +207,7 @@ function ChatGroupContent({ groupId }: { groupId: string }) {
   if (!group)
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3">
-        <p>主题不存在或你已不再是协作者</p>
+        <p>工作空间不存在或你已不再是协作者</p>
         <Button className={topicButtonClass} onClick={() => navigate("/chat")}>
           返回对话
         </Button>
@@ -237,7 +237,7 @@ function ChatGroupContent({ groupId }: { groupId: string }) {
                     ref={(element) => {
                       element?.focus()
                     }}
-                    aria-label="主题名称"
+                    aria-label="工作空间名称"
                     maxLength={80}
                     required
                     value={name}
@@ -265,8 +265,8 @@ function ChatGroupContent({ groupId }: { groupId: string }) {
                   </div>
                   {canEdit ? (
                     <Button
-                      aria-label="编辑主题名称"
-                      title="编辑主题名称"
+                      aria-label="编辑工作空间名称"
+                      title="编辑工作空间名称"
                       className="rounded p-2 text-muted-foreground hover:bg-accent"
                       onClick={() => {
                         setName(group.name)
@@ -281,7 +281,7 @@ function ChatGroupContent({ groupId }: { groupId: string }) {
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button
-                    aria-label="主题更多操作"
+                    aria-label="工作空间更多操作"
                     className="rounded p-2 text-muted-foreground hover:bg-accent"
                   >
                     <MoreHorizontal size={18} />
@@ -297,24 +297,24 @@ function ChatGroupContent({ groupId }: { groupId: string }) {
                       }}
                     >
                       <Trash2 size={15} />
-                      删除主题
+                      删除工作空间
                     </DropdownMenuItem>
                   ) : (
                     <DropdownMenuItem onSelect={() => setLeaveOpen(true)}>
                       <LogOut size={15} />
-                      退出主题
+                      退出工作空间
                     </DropdownMenuItem>
                   )}
                 </DropdownMenuContent>
               </DropdownMenu>
             </header>
-            <section className="hover-row space-y-3 [--hover-row-surface:hsl(var(--background))]" aria-label="主题介绍">
+            <section className="hover-row space-y-3 [--hover-row-surface:hsl(var(--background))]" aria-label="工作空间介绍">
               {group.instructions && !editingIntro ? <TopicAddToChat onAdd={() => addText(group.instructions!)} /> : null}
               <h2 className="text-base font-semibold">介绍</h2>
               {canEdit && editingIntro ? (
                 <div className="space-y-2">
                   <textarea
-                    aria-label="主题介绍"
+                    aria-label="工作空间介绍"
                     maxLength={2000}
                     rows={8}
                     value={intro}
@@ -348,7 +348,7 @@ function ChatGroupContent({ groupId }: { groupId: string }) {
                 </div>
               ) : (
                 <p className="py-3 text-sm text-muted-foreground">
-                  {canEdit ? "介绍这个主题的目标、背景和工作要求" : "还没有主题介绍"}
+                  {canEdit ? "介绍这个工作空间的目标、背景和工作要求" : "还没有工作空间介绍"}
                 </p>
               )}
               {!(canEdit && editingIntro) ? (
@@ -443,7 +443,7 @@ function ChatGroupContent({ groupId }: { groupId: string }) {
                 onClick={() => void newConversation()}
               >
                 {creating ? <Loader2 size={15} className="animate-spin" /> : <MessageSquarePlus size={15} />}
-                在本主题下新建对话
+                在本工作空间下新建对话
               </Button>
             </section>
             <div className="sticky bottom-0 z-10 bg-background pt-4">
@@ -483,9 +483,9 @@ function ChatGroupContent({ groupId }: { groupId: string }) {
       >
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>删除主题“{group.name}”？</DialogTitle>
+            <DialogTitle>删除工作空间“{group.name}”？</DialogTitle>
             <DialogDescription>
-              主题、共享资产、任务及你在此主题下的对话将被删除，无法恢复。其他协作者的对话会保留并解除关联。
+              工作空间、共享资产、任务及你在此工作空间下的对话将被删除，无法恢复。其他协作者的对话会保留并解除关联。
             </DialogDescription>
           </DialogHeader>
           <label className="flex items-start gap-2 text-sm">
@@ -495,7 +495,7 @@ function ChatGroupContent({ groupId }: { groupId: string }) {
               disabled={deleting}
               onChange={(event) => setDeleteWorkspace(event.target.checked)}
             />
-            <span>同时删除我在此主题下的私人工作文件。默认保留。</span>
+            <span>同时删除我在此工作空间下的私人工作文件。默认保留。</span>
           </label>
           <DialogFooter>
             <Button className={topicButtonClass} disabled={deleting} onClick={() => setDeleteOpen(false)}>
@@ -506,7 +506,7 @@ function ChatGroupContent({ groupId }: { groupId: string }) {
               disabled={deleting}
               onClick={() => void deleteGroup()}
             >
-              {deleting ? "删除中…" : "删除主题"}
+              {deleting ? "删除中…" : "删除工作空间"}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -519,9 +519,9 @@ function ChatGroupContent({ groupId }: { groupId: string }) {
       >
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>退出主题“{group.name}”？</DialogTitle>
+            <DialogTitle>退出工作空间“{group.name}”？</DialogTitle>
             <DialogDescription>
-              你的对话和私人工作文件会保留，对话将解除主题关联。退出后无法访问共享介绍、任务和资产。
+              你的对话和私人工作文件会保留，对话将解除工作空间关联。退出后无法访问共享介绍、任务和资产。
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -529,7 +529,7 @@ function ChatGroupContent({ groupId }: { groupId: string }) {
               取消
             </Button>
             <Button className={topicButtonClass} disabled={leaving} onClick={() => void leaveGroup()}>
-              {leaving ? "退出中…" : "退出主题"}
+              {leaving ? "退出中…" : "退出工作空间"}
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -61,7 +61,7 @@ def test_group_creation_rejects_specialized_builtin_solutions(tmp_path):
         {"solution_ref": BuiltinSolutionRef("app-dev")},
         {"solution_ref": BuiltinSolutionRef("skill_editor")},
     ):
-        with pytest.raises(ValueError, match="不能加入主题"):
+        with pytest.raises(ValueError, match="不能加入工作空间"):
             index.create("s1", "标题", user_id="user-a", chat_group_id=group.id, **options)
         assert index.get("s1") is None
 

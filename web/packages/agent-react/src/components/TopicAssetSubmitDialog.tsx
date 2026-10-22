@@ -40,8 +40,8 @@ export function TopicAssetSubmitDialog({ sessionId, topicId, path, onClose, onSu
       client.sessions.getSession(sessionId), client.chatGroups.list(), client.chatGroups.listAssets(topicId),
     ])
     const role = groups.find((item) => item.id === topicId)?.role
-    if (session.chat_group_id !== topicId || session.viewer_role === "viewer") throw new Error("这个会话不能提交到该主题")
-    if (role !== "owner" && role !== "editor") throw new Error("你在这个主题没有提交权限")
+    if (session.chat_group_id !== topicId || session.viewer_role === "viewer") throw new Error("这个会话不能提交到该工作空间")
+    if (role !== "owner" && role !== "editor") throw new Error("你在这个工作空间没有提交权限")
     const folders = new Set<string>()
     for (const asset of result.items) {
       if (asset.is_dir) folders.add(asset.path)
@@ -70,7 +70,7 @@ export function TopicAssetSubmitDialog({ sessionId, topicId, path, onClose, onSu
   return <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose() }}>
     <DialogContent className="max-w-md">
       <DialogTitle>提交到资产</DialogTitle>
-      <DialogDescription>将文件复制到主题供成员使用，工作区原文件会保留。同名资产会被替换。</DialogDescription>
+      <DialogDescription>将文件复制到工作空间供成员使用，工作区原文件会保留。同名资产会被替换。</DialogDescription>
       <form onSubmit={(event) => { event.preventDefault(); void submit() }} className="flex flex-col gap-4">
         <p className="break-all text-sm text-secondary-foreground">{path}</p>
         <label className="flex flex-col gap-1 text-sm">目标文件夹

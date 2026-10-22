@@ -61,8 +61,8 @@ describe("explicit topic asset references", () => {
 
   it("renders the same display identity on an ordinary historical user message", () => {
     const html = renderToStaticMarkup(<ChatTestProviders><UserMessageBubble message={{ role: "user", content: "请总结", topic_asset_refs: [reference] }} /></ChatTestProviders>)
-    expect(html).toContain("引用的主题资产")
-    expect(html).toContain("主题资产 · ")
+    expect(html).toContain("引用的工作空间资产")
+    expect(html).toContain("工作空间资产 · ")
     expect(html).toContain("报告/季度计划.md")
   })
 })

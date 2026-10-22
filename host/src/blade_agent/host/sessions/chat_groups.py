@@ -57,9 +57,9 @@ def require_topic_role(
         )
     ).scalar_one_or_none()
     if role not in _ROLE_LEVEL:
-        raise TopicAccessError(404, "主题不存在")
+        raise TopicAccessError(404, "工作空间不存在")
     if _ROLE_LEVEL[role] < _ROLE_LEVEL[minimum]:
-        raise TopicAccessError(403, "没有操作此主题的权限")
+        raise TopicAccessError(403, "没有操作此工作空间的权限")
     return cast(TopicRole, role)
 
 
@@ -104,7 +104,7 @@ def validate_group_session(
         else solution_id in BUILTIN_SOLUTION_IDS - {GENERAL_CHAT_SOLUTION_ID}
     )
     if group_id is not None and specialized_builtin:
-        raise ValueError("工厂/Solution 会话不能加入主题")
+        raise ValueError("工厂/Solution 会话不能加入工作空间")
 
 
 def _group(row: ChatGroupRow, count: int, role: str, members: int) -> ChatGroup:
@@ -341,7 +341,7 @@ class ChatGroupStore:
             if row is None:
                 raise TopicAccessError(404, "成员不存在")
             if str(row.role) == "owner":
-                raise TopicAccessError(409, "不能修改主题所有者的角色")
+                raise TopicAccessError(409, "不能修改工作空间所有者的角色")
             session.execute(
                 sa.update(ChatGroupMemberRow)
                 .where(
@@ -365,7 +365,7 @@ class ChatGroupStore:
             if row is None:
                 raise TopicAccessError(404, "成员不存在")
             if str(row.role) == "owner":
-                raise TopicAccessError(409, "主题所有者不能退出，请删除主题")
+                raise TopicAccessError(409, "工作空间所有者不能退出，请删除工作空间")
             session.execute(
                 sa.update(SessionRow)
                 .where(
@@ -397,7 +397,7 @@ class ChatGroupStore:
                 ).first()
                 is not None
             ):
-                raise ValueError("主题中出现了新的对话，请重试删除。")
+                raise ValueError("工作空间中出现了新的对话，请重试删除。")
             session.execute(
                 sa.update(SessionRow)
                 .where(SessionRow.chat_group_id == group_id)

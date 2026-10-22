@@ -86,10 +86,10 @@ export function UserMessageBubble({ message, className }: UserMessageProps) {
   const trimmedClean = cleanText.trim()
   const pluginPills = message.refs?.length ? <div className="flex flex-wrap justify-end gap-1.5" aria-label="消息引用">{message.refs.map((ref) => <span key={ref.provider === "skill" ? `skill:${ref.id}` : `${ref.plugin}:${ref.server}:${ref.id}`} className="max-w-full truncate rounded-full border border-border bg-muted px-2.5 py-1 text-xs">{ref.provider === "skill" ? `技能 · ${ref.label}` : ref.label}</span>)}</div> : null
   const topicAssetPills = message.topic_asset_refs?.length ? (
-    <div className="flex max-w-full flex-wrap justify-end gap-1.5" aria-label="引用的主题资产">
+    <div className="flex max-w-full flex-wrap justify-end gap-1.5" aria-label="引用的工作空间资产">
       {message.topic_asset_refs.map((ref) => (
         <span key={`${ref.topic_id}:${ref.path}`} title={ref.path} className="max-w-full truncate rounded-full border border-border bg-muted px-2.5 py-1 text-xs text-foreground">
-          主题资产 · {ref.path}
+          工作空间资产 · {ref.path}
         </span>
       ))}
     </div>

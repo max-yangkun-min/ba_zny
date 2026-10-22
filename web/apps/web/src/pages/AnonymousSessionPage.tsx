@@ -28,7 +28,7 @@ function AnonymousSessionChat({ sessionId }: { sessionId: string }) {
     <BladeProvider client={client} host={host}>
       <main className="flex h-dvh flex-col bg-background text-foreground">
         <header className="flex shrink-0 flex-wrap items-center gap-3 border-b border-border px-4 py-3">
-          <div className="min-w-0 flex-1"><h1 className="text-sm font-medium">匿名会话</h1><p className="text-xs text-muted-foreground">拥有链接的人可以查看和继续聊天。请妥善保管链接。</p></div>
+          <div className="min-w-0 flex-1"><h1 className="text-sm font-medium">匿名对话</h1><p className="text-xs text-muted-foreground">不进入历史列表，请及时下载产物并保存链接。拥有链接的人可以继续聊天；满额时最早的已停止对话会被自动清理。</p></div>
           <label className="cursor-pointer rounded-md border border-border px-3 py-1.5 text-sm">
             {uploading ? "正在上传…" : "上传文件"}
             <input type="file" multiple className="sr-only" disabled={uploading} onChange={async (event) => {

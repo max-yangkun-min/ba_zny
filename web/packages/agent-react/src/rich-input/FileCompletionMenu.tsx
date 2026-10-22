@@ -372,7 +372,7 @@ const FileCompletionMenuContent = forwardRef<
       ))}
       {topicItems.length > 0 || topicError ? (
         <>
-          <div className="px-3 pt-1 pb-0.5 text-xs font-medium text-muted-foreground">主题资产</div>
+          <div className="px-3 pt-1 pb-0.5 text-xs font-medium text-muted-foreground">工作空间资产</div>
           {topicError ? <output className="block px-3 py-2 text-xs text-muted-foreground">{topicError}</output> : null}
           {topicItems.map((item, topicIndex) => {
             const index = pluginItems.length + topicIndex

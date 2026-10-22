@@ -115,7 +115,7 @@ class RunnerAdapter:
     async def append_input(self, ticket: RunTicket, message: Any, *, command_id: str | None = None, topic_asset_refs: Any = UNSET) -> None:
         payload: dict[str, Any] = {"run_id": ticket.run_id, "message": message}
         if topic_asset_refs is not UNSET:
-            raise ValueError("主题资产引用必须作为新消息发送，不能改为立即补充")
+            raise ValueError("工作空间资产引用必须作为新消息发送，不能改为立即补充")
         command = {"id": command_id or uuid.uuid4().hex, "kind": "AppendInput", "payload": payload}
         accepted = await self.redis.eval(_ADD_COMMAND, 1, f"sess:{{{ticket.session_id}}}:cmd", json.dumps(command, ensure_ascii=False))
         if accepted is None:

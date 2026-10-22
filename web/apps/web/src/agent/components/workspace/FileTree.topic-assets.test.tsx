@@ -29,7 +29,7 @@ vi.mock("./file-tree/FileNode", () => ({
 import { FileTree } from "./FileTree"
 import { TopicAssets } from "@/components/chat-groups/TopicAssets"
 
-it("文件树提交成功后使真实主题资产缓存失效，30 秒内返回主题会重新读取", async () => {
+it("文件树提交成功后使真实工作空间资产缓存失效，30 秒内返回工作空间会重新读取", async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000, refetchOnWindowFocus: false } } })
   client.setQueryData(topicAssetsKey("other-topic"), { group_id: "other-topic", items: [] })

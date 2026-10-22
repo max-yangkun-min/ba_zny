@@ -392,3 +392,81 @@ def test_anonymous_app_dev_is_rejected_before_creation():
     assert error.value.status_code == 422
     assert "软件工厂" in error.value.detail
     _validate_anonymous_solution(_ResolvedSessionSolution(None, None))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("running_count", [0, 2, 6], ids=["oldest-idle", "skip-running", "all-running"])
+async def test_anonymous_quota_recycles_only_oldest_idle(tmp_path, monkeypatch, running_count):
+    import threading
+    from unittest.mock import AsyncMock
+    from fastapi import HTTPException
+    from blade_agent.server.routes import sessions as routes
+
+    index = SessionIndex(tmp_path)
+    store = AnonymousSessionStore(tmp_path / ".sessions.db")
+    ids = [str(uuid4()) for _ in range(6)]
+    for sid in ids:
+        index.create(sid, "anonymous", user_id=OWNER_PREFIX + sid)
+        store.register(sid, "creator")
+    ordered = [item["id"] for item in reversed(store.list_for_creator("creator"))]
+    loop_thread = threading.get_ident()
+    original_list = AnonymousSessionStore.list_for_creator
+
+    def off_loop_list(self, creator):
+        assert threading.get_ident() != loop_thread
+        return original_list(self, creator)
+
+    monkeypatch.setattr(AnonymousSessionStore, "list_for_creator", off_loop_list)
+    state = AsyncMock(side_effect=lambda sid: SimpleNamespace(running=sid in ordered[:running_count], busy=False))
+    engine = SimpleNamespace(_workspace=tmp_path, runner=SimpleNamespace(state=state))
+    delete = AsyncMock(return_value={"deleted": True})
+    monkeypatch.setattr(routes, "delete_session_owned", delete)
+    if running_count == 6:
+        with pytest.raises(HTTPException, match="当前都在运行"):
+            await routes._make_anonymous_session_room(engine, "creator")
+        delete.assert_not_awaited()
+    else:
+        await routes._make_anonymous_session_room(engine, "creator")
+        sid = ordered[running_count]
+        delete.assert_awaited_once_with(sid, user_id=OWNER_PREFIX + sid, delete_workspace=False, require_idle=True)
+
+
+@pytest.mark.asyncio
+async def test_anonymous_quota_does_not_hide_cleanup_failure(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+    from fastapi import HTTPException
+    from blade_agent.server.routes import sessions as routes
+
+    index = SessionIndex(tmp_path)
+    store = AnonymousSessionStore(tmp_path / ".sessions.db")
+    for _ in range(6):
+        sid = str(uuid4())
+        index.create(sid, "anonymous", user_id=OWNER_PREFIX + sid)
+        store.register(sid, "creator")
+    engine = SimpleNamespace(_workspace=tmp_path, runner=SimpleNamespace(state=AsyncMock(return_value=SimpleNamespace(running=False, busy=False))))
+    delete = AsyncMock(side_effect=HTTPException(409, "cleanup failed"))
+    monkeypatch.setattr(routes, "delete_session_owned", delete)
+    with pytest.raises(HTTPException, match="cleanup failed"):
+        await routes._make_anonymous_session_room(engine, "creator")
+    assert delete.await_count == 1
+    assert len(store.list_for_creator("creator")) == 6
+
+
+@pytest.mark.asyncio
+async def test_idle_quota_delete_keeps_tabs_if_session_resumed(anonymous, monkeypatch):
+    from unittest.mock import AsyncMock
+    from fastapi import HTTPException
+    from blade_agent.server.routes import sessions as routes
+
+    sid, owner, _, index, engine = anonymous
+    engine.get_session = index.get
+    engine.delete_session_async = AsyncMock(side_effect=ValueError("匿名对话正在运行，请稍后重试"))
+    monkeypatch.setattr(routes, "get_engine", lambda: engine)
+    monkeypatch.setattr(routes, "get_agent_board_store_optional", lambda: None)
+    close_tabs = AsyncMock()
+    monkeypatch.setattr(routes, "_close_session_browser_tabs", close_tabs)
+    with pytest.raises(HTTPException, match="正在运行"):
+        await routes.delete_session_owned(sid, user_id=owner, delete_workspace=False, require_idle=True)
+    close_tabs.assert_not_awaited()
+    engine.delete_session_async.assert_awaited_once_with(sid, require_idle=True)
+    assert index.get(sid) is not None

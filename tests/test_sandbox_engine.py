@@ -270,3 +270,20 @@ async def test_delete_waits_off_loop_for_plugin_writer_and_finishes_cleanup(tmp_
     assert index.get(session_id) is None
     assert not store.root.exists()
     assert not store.meta_root.exists()
+
+
+@pytest.mark.asyncio
+async def test_idle_only_delete_never_stops_running_session(tmp_path):
+    from types import SimpleNamespace
+    from blade_agent.host.runner_port import RunState
+
+    engine = _make_engine(tmp_path)
+    runner = SimpleNamespace(
+        state=AsyncMock(return_value=RunState(session_id="s", run_id="r", status="running")),
+        stop=AsyncMock(), maintain_session=AsyncMock(),
+    )
+    engine.set_runner(runner)
+    with pytest.raises(ValueError, match="正在运行"):
+        await engine.delete_session_async("s", require_idle=True)
+    runner.stop.assert_not_awaited()
+    runner.maintain_session.assert_not_awaited()

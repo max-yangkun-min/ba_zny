@@ -6,7 +6,7 @@ import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 
-// use-create-session 的依赖链会读系统主题偏好，jsdom 里没有 matchMedia。
+// use-create-session 的依赖链会读系统工作空间偏好，jsdom 里没有 matchMedia。
 vi.hoisted(() => {
   Object.defineProperty(window, "matchMedia", {
     configurable: true,
@@ -126,13 +126,13 @@ async function renderSidebar() {
 
 function newSessionButton(name: string) {
   return [...document.querySelectorAll("button")].find(
-    (button) => button.getAttribute("aria-label") === `在主题 ${name} 中新建会话`,
+    (button) => button.getAttribute("aria-label") === `在工作空间 ${name} 中新建会话`,
   )
 }
 
 function groupExpanded(name: string): string | null {
   const arrow = [...document.querySelectorAll("button")].find((button) =>
-    button.getAttribute("aria-label")?.endsWith(`主题 ${name}`),
+    button.getAttribute("aria-label")?.endsWith(`工作空间 ${name}`),
   )
   return arrow?.getAttribute("aria-expanded") ?? null
 }
@@ -144,8 +144,8 @@ async function clickNewSession(name: string) {
   })
 }
 
-describe("侧栏主题行新建会话", () => {
-  it("在该主题下建会话并进入它", async () => {
+describe("侧栏工作空间行新建会话", () => {
+  it("在该工作空间下建会话并进入它", async () => {
     await renderSidebar()
 
     await clickNewSession("BA 开发")
@@ -166,7 +166,7 @@ describe("侧栏主题行新建会话", () => {
     expect(newSessionButton("BA 开发")?.hasAttribute("disabled")).toBe(false)
   })
 
-  it("一次只放一行出去：建会话期间其它主题的按钮一起禁用", async () => {
+  it("一次只放一行出去：建会话期间其它工作空间的按钮一起禁用", async () => {
     let finishCreate: (() => void) | undefined
     createSessionInGroupAndEnter.mockImplementation(async (_groupId, enter) => {
       await new Promise<void>((resolve) => {

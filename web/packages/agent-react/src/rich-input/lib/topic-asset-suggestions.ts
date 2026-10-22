@@ -9,7 +9,7 @@ export async function getTopicAssetSuggestionItems(client: BladeClient, topicId:
     const result = await client.chatGroups.listAssets(topicId)
     return result.items.filter((asset) => !asset.is_dir && asset.path.toLowerCase().includes(query.toLowerCase())).map((asset) => ({ kind: "topicAsset", topic_id: topicId, path: asset.path, name: asset.path }))
   } catch {
-    return [{ kind: "topicAssetError", message: "主题资产暂时无法加载，请重新输入 @ 重试" }]
+    return [{ kind: "topicAssetError", message: "工作空间资产暂时无法加载，请重新输入 @ 重试" }]
   }
 }
 

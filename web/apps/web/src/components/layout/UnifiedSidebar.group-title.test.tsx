@@ -6,8 +6,8 @@ import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 
-// 侧栏主题行的「新建会话」把 use-create-session 拉进了 UnifiedSidebar 的依赖链，
-// 那条链会读系统主题偏好，而 jsdom 里没有 matchMedia。
+// 侧栏工作空间行的「新建会话」把 use-create-session 拉进了 UnifiedSidebar 的依赖链，
+// 那条链会读系统工作空间偏好，而 jsdom 里没有 matchMedia。
 vi.hoisted(() => {
   Object.defineProperty(window, "matchMedia", {
     configurable: true,
@@ -135,19 +135,19 @@ async function renderSidebar() {
 
 function groupTitleButton(name: string) {
   return [...document.querySelectorAll("button")].find((button) =>
-    button.getAttribute("aria-label")?.includes(`主题 ${name}，并查看主题详情`),
+    button.getAttribute("aria-label")?.includes(`工作空间 ${name}，并查看工作空间详情`),
   )
 }
 
 function groupExpanded(name: string): string | null {
   const arrow = [...document.querySelectorAll("button")].find((button) =>
-    button.getAttribute("aria-label")?.endsWith(`主题 ${name}`),
+    button.getAttribute("aria-label")?.endsWith(`工作空间 ${name}`),
   )
   return arrow?.getAttribute("aria-expanded") ?? null
 }
 
-describe("侧栏主题标题点击", () => {
-  it("点标题既展开主题又跳转到主题详情", async () => {
+describe("侧栏工作空间标题点击", () => {
+  it("点标题既展开工作空间又跳转到工作空间详情", async () => {
     await renderSidebar()
     expect(groupExpanded("BA 开发")).toBe("false")
 
@@ -160,7 +160,7 @@ describe("侧栏主题标题点击", () => {
     expect(navigate).toHaveBeenCalledWith("/chat/groups/g1")
   })
 
-  it("再点一次收起主题，但仍会跳转到主题详情", async () => {
+  it("再点一次收起工作空间，但仍会跳转到工作空间详情", async () => {
     await renderSidebar()
     const clickTitle = async () => {
       await act(async () => {
@@ -182,7 +182,7 @@ describe("侧栏主题标题点击", () => {
   it("折叠箭头仍然只开合、不跳转", async () => {
     await renderSidebar()
     const arrow = [...document.querySelectorAll("button")].find((button) =>
-      button.getAttribute("aria-label") === "展开主题 BA 开发",
+      button.getAttribute("aria-label") === "展开工作空间 BA 开发",
     )
     expect(arrow).toBeTruthy()
 
@@ -196,7 +196,7 @@ describe("侧栏主题标题点击", () => {
   })
 })
 
-it("整块主题收起后保留最近会话和各主题的展开状态", async () => {
+it("整块工作空间收起后保留最近会话和各工作空间的展开状态", async () => {
   sidebarSessions.items = [{
     id: "recent", intent: "最近会话", status: "completed", solution_id: "general_chat",
     created_at: "2026-09-22T00:00:00Z", updated_at: "2026-09-22T00:00:00Z",
@@ -208,13 +208,13 @@ it("整块主题收起后保留最近会话和各主题的展开状态", async (
   })
   expect(groupExpanded("BA 开发")).toBe("true")
 
-  act(() => host!.querySelector<HTMLButtonElement>('[aria-label="收起主题列表"]')?.click())
-  expect(host!.querySelector('[aria-label="展开主题列表"]')?.getAttribute("aria-expanded")).toBe("false")
+  act(() => host!.querySelector<HTMLButtonElement>('[aria-label="收起工作空间列表"]')?.click())
+  expect(host!.querySelector('[aria-label="展开工作空间列表"]')?.getAttribute("aria-expanded")).toBe("false")
   expect(groupTitleButton("BA 开发")).toBeUndefined()
   expect(host!.textContent).toContain("最近会话")
   expect(JSON.parse(localStorage.getItem("blade-sidebar-view:user-1") ?? "{}").groupsCollapsed).toBe(true)
 
-  act(() => host!.querySelector<HTMLButtonElement>('[aria-label="展开主题列表"]')?.click())
+  act(() => host!.querySelector<HTMLButtonElement>('[aria-label="展开工作空间列表"]')?.click())
   expect(groupExpanded("BA 开发")).toBe("true")
 })
 
@@ -240,12 +240,12 @@ it("直达旧会话时直接显示当前会话，不等侧栏翻到它所在的�
 })
 
 
-it("统一列表过滤 SDK 并在不同显示方式中保留主题与置顶会话", async () => {
+it("统一列表过滤 SDK 并在不同显示方式中保留工作空间与置顶会话", async () => {
   const base = { status: "completed" as const, created_at: "2026-09-18T00:00:00Z", updated_at: "2026-09-18T00:00:00Z", solution_id: "general_chat" }
   sidebarSessions.items = [
     { ...base, id: "pin", intent: "置顶任务", is_pinned: true, chat_group_id: "g1" },
-    { ...base, id: "group-ui", intent: "主题任务", chat_group_id: "g1", initiator: "ui" },
-    { ...base, id: "group-sdk", intent: "SDK 主题任务", chat_group_id: "g1", initiator: "sdk" },
+    { ...base, id: "group-ui", intent: "工作空间任务", chat_group_id: "g1", initiator: "ui" },
+    { ...base, id: "group-sdk", intent: "SDK 工作空间任务", chat_group_id: "g1", initiator: "sdk" },
     { ...base, id: "recent", intent: "最近任务" },
     { ...base, id: "sdk", intent: "SDK 任务", initiator: "sdk" },
   ]
@@ -268,7 +268,7 @@ it("统一列表过滤 SDK 并在不同显示方式中保留主题与置顶会�
   expect(host!.querySelector('[aria-label="对话列表设置"] svg')).not.toBeNull()
 })
 
-it("个人助手主题里主助手固定排第一，其余按更新时间倒序", async () => {
+it("个人助手工作空间里主助手固定排第一，其余按更新时间倒序", async () => {
   const base: import("@/agent").SessionInfo = { status: "completed", solution_id: "personal-assistant", initiator: "sdk", chat_group_id: "g1", id: "", intent: "", created_at: "", updated_at: "" }
   sidebarSessions.items = [
     { ...base, id: "worker-new", intent: "personal-agent:99655a62-7ad8-490c-b9ef-68107483b942 新任务", biz_role_id: "worker", created_at: "2026-09-24T00:00:00Z", updated_at: "2026-09-24T00:00:00Z" },
@@ -285,7 +285,7 @@ it("个人助手主题里主助手固定排第一，其余按更新时间倒序"
 
   const topicIds = () => [...host!.querySelectorAll('[data-session-id]')]
     .map((node) => node.getAttribute("data-session-id"))
-  // 会话会在主题内和「最近」里各渲染一次；前三个是主题内的顺序。
+  // 会话会在工作空间内和「最近」里各渲染一次；前三个是工作空间内的顺序。
   expect(topicIds().slice(0, 3)).toEqual(["main", "worker-new", "worker-old"])
 })
 

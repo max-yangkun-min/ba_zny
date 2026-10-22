@@ -73,7 +73,7 @@ class AnonymousSessionStore:
                 session.execute(sa.text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
             count = session.scalar(sa.select(sa.func.count()).select_from(AnonymousSessionRow).where(AnonymousSessionRow.created_by == created_by))
             if count >= MAX_ANONYMOUS_SESSIONS:
-                raise AnonymousSessionLimitError("每个账号最多保留 6 个匿名会话，请先删除不再需要的匿名会话")
+                raise AnonymousSessionLimitError("匿名对话已达上限，请稍后重试；系统会清理最早的已停止对话")
             session.add(AnonymousSessionRow(session_id=session_id, created_by=created_by))
 
     def creator(self, session_id: str) -> str | None:

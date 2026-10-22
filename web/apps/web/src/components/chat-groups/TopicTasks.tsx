@@ -55,7 +55,7 @@ export function TopicTasks({ groupId, memberRole, onReference }: { groupId: stri
     onError: (error) => toast.error(error instanceof Error ? error.message : "任务更新失败，请重试"),
   })
   return (
-    <section className="space-y-4" aria-label="主题任务">
+    <section className="space-y-4" aria-label="工作空间任务">
       <div className="flex items-center justify-between gap-2">
         <h2 className="flex items-center gap-2 text-base font-semibold">
           <ClipboardList size={18} />
@@ -184,7 +184,7 @@ export function TopicTasks({ groupId, memberRole, onReference }: { groupId: stri
         <DialogContent>
           <DialogHeader>
             <DialogTitle>删除任务？</DialogTitle>
-            <DialogDescription>“{deleting?.title}”将从主题任务列表中删除。</DialogDescription>
+            <DialogDescription>“{deleting?.title}”将从工作空间任务列表中删除。</DialogDescription>
           </DialogHeader>
           <DialogFooter>
             <Button
@@ -277,7 +277,7 @@ export function TopicTaskDialog({
         <form onSubmit={submit} className="space-y-4">
           <DialogHeader>
             <DialogTitle>{task ? "编辑任务" : "添加任务"}</DialogTitle>
-            <DialogDescription>负责人只能选择主题协作者。</DialogDescription>
+            <DialogDescription>负责人只能选择工作空间协作者。</DialogDescription>
           </DialogHeader>
           <label className="block space-y-1.5 text-sm">
             任务

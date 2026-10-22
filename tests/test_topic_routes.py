@@ -313,7 +313,7 @@ def test_topic_asset_cleanup_failure_keeps_committed_deletion(
     assert manager.index.get(sid).chat_group_id is None
     assert client.get(f"/api/sessions/{sid}/stats", headers=_auth("b")).status_code == 200
     assert (files / "report.txt").read_text() == "shared"
-    assert "主题已删除，资产目录清理失败，需人工清理" in caplog.text
+    assert "工作空间已删除，资产目录清理失败，需人工清理" in caplog.text
     assert str(files.parent) in caplog.text
     assert client.get(url + "/members", headers=_auth("b")).status_code == 404
 

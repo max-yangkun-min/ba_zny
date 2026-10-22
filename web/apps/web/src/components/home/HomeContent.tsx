@@ -1,4 +1,3 @@
-import type { ReactNode } from "react"
 import { useEffect, useState } from "react"
 import { GreetingHeader } from "./GreetingHeader"
 import { HomeInput, type HomeAttachment, type HomeSendExtras } from "./HomeInput"
@@ -6,7 +5,6 @@ import type { CreateSessionOutcome } from "./use-create-session"
 import { QuickScenarioCards } from "./QuickScenarioCards"
 
 interface HomeContentProps {
-  launcher?: ReactNode
   lite?: boolean
   onSendMessage: (
     text: string,
@@ -21,7 +19,7 @@ interface HomeContentProps {
   ) => Promise<CreateSessionOutcome | undefined> | undefined
 }
 
-export function HomeContent({ launcher, lite = false, onSendMessage }: HomeContentProps) {
+export function HomeContent({ lite = false, onSendMessage }: HomeContentProps) {
   const [draft, setDraft] = useState("")
   const [isAppDevMode, setIsAppDevMode] = useState(false)
 
@@ -31,7 +29,7 @@ export function HomeContent({ launcher, lite = false, onSendMessage }: HomeConte
   }, [lite])
 
   return (
-    <div className="flex w-full max-w-[680px] flex-col gap-5">
+    <div className="flex w-full max-w-[810px] flex-col gap-7">
       <GreetingHeader />
       <HomeInput
         lite={lite}
@@ -41,7 +39,6 @@ export function HomeContent({ launcher, lite = false, onSendMessage }: HomeConte
         isAppDevMode={isAppDevMode}
         onClearAppDevMode={() => setIsAppDevMode(false)}
       />
-      {launcher}
       {!lite ? <QuickScenarioCards
           onSelectScenarioPrompt={(prompt) => {
             setDraft(prompt)

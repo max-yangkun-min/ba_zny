@@ -56,7 +56,7 @@ export function CreateChatGroupDialog({
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : "请稍后再试"
-      toast.error(`创建主题失败：${message}`)
+      toast.error(`创建工作空间失败：${message}`)
     } finally {
       setCreating(false)
     }
@@ -67,7 +67,7 @@ export function CreateChatGroupDialog({
       <DialogContent className="w-full max-w-lg gap-0 p-0">
         <form onSubmit={submit}>
           <DialogHeader className="border-b border-border px-5 py-4">
-            <DialogTitle>新建主题</DialogTitle>
+            <DialogTitle>新建工作空间</DialogTitle>
             <DialogDescription>
               共享介绍、任务和资产，各自的对话只有自己可见。
             </DialogDescription>
@@ -75,7 +75,7 @@ export function CreateChatGroupDialog({
           <div className="space-y-4 px-5 py-5">
             <label className="block space-y-1.5">
               <span className="text-sm font-medium text-foreground">
-                主题名称
+                工作空间名称
               </span>
               <input
                 value={name}
@@ -88,7 +88,7 @@ export function CreateChatGroupDialog({
             </label>
             <label className="block space-y-1.5">
               <span className="text-sm font-medium text-foreground">
-                主题介绍 <span className="font-normal text-muted-foreground">（可选）</span>
+                工作空间介绍 <span className="font-normal text-muted-foreground">（可选）</span>
               </span>
               <textarea
                 value={instructions}
@@ -96,11 +96,11 @@ export function CreateChatGroupDialog({
                 disabled={creating}
                 maxLength={2000}
                 rows={5}
-                placeholder="介绍主题的目标、背景和工作要求"
+                placeholder="介绍工作空间的目标、背景和工作要求"
                 className="w-full resize-y rounded-md border border-border bg-transparent px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
               />
               <span className="block text-xs leading-5 text-muted-foreground">
-                主题介绍会提供给协作者在该主题下的助手对话作为上下文。
+                工作空间介绍会提供给协作者在该工作空间下的助手对话作为上下文。
               </span>
             </label>
           </div>
@@ -119,7 +119,7 @@ export function CreateChatGroupDialog({
               className="inline-flex items-center justify-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {creating ? <Loader2 size={15} className="animate-spin" /> : null}
-              {creating ? "创建中…" : "创建主题"}
+              {creating ? "创建中…" : "创建工作空间"}
             </Button>
           </DialogFooter>
         </form>

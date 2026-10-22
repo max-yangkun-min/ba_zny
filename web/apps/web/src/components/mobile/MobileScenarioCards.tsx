@@ -20,6 +20,7 @@ export function MobileScenarioCards({
           {label}
         </button>
       ))}
+      <a href="/solutions" className="inline-flex min-h-11 items-center whitespace-nowrap px-2 text-xs text-muted-foreground hover:text-foreground">更多场景 →</a>
     </div>
   )
 }

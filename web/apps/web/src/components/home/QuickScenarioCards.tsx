@@ -68,8 +68,6 @@ export function QuickScenarioCards({
             <span className="text-[12px] font-medium text-secondary-foreground">软件工厂</span>
           </button>
 
-        </div>
-        <div className="flex items-center gap-1">
           <a
             href="/solutions"
             onClick={(event) => {
@@ -80,6 +78,7 @@ export function QuickScenarioCards({
           >
             更多场景 →
           </a>
+        </div>
           {hiddenBuiltins.length > 0 ? (
             <button
               type="button"
@@ -89,9 +88,7 @@ export function QuickScenarioCards({
               恢复默认场景（{hiddenBuiltins.length}）
             </button>
           ) : null}
-        </div>
       </div>
-
     </>
   )
 }

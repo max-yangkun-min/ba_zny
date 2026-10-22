@@ -810,6 +810,31 @@ async def _prepare_anonymous_model(engine: Any, model: str | None, auth: Authent
         raise HTTPException(422, "当前账号没有可用访问令牌，暂时无法创建匿名会话，请先在设置页面生成访问令牌")
 
 
+async def _make_anonymous_session_room(engine: Any, creator_id: str) -> None:
+    from blade_agent.host.sessions.anonymous import AnonymousSessionStore, MAX_ANONYMOUS_SESSIONS, OWNER_PREFIX
+    from blade_agent.host._async_io import run_async_cancellation_safe
+
+    sessions = await asyncio.to_thread(
+        lambda: AnonymousSessionStore(engine._workspace / ".sessions.db").list_for_creator(creator_id),
+    )
+    if len(sessions) < MAX_ANONYMOUS_SESSIONS:
+        return
+    for session in reversed(sessions):
+        state = await engine.runner.state(session["id"])
+        if state.running or state.busy:
+            continue
+        # Never stop a live run to make room. The engine rechecks before entering
+        # the runner's history-locked delete; concurrent admission can reject it.
+        result = await run_async_cancellation_safe(delete_session_owned(
+            session["id"], user_id=OWNER_PREFIX + session["id"], delete_workspace=False,
+            require_idle=True,
+        ))
+        if not result["deleted"]:
+            raise HTTPException(409, "旧匿名对话清理未完成，请稍后重试")
+        return
+    raise HTTPException(409, "匿名对话已达上限，当前都在运行，请先停止一个后重试")
+
+
 @router.post("")
 async def create_session(
     body: CreateSessionRequest,
@@ -897,6 +922,8 @@ async def create_session(
             )
             return created_session_id
 
+        if anonymous_id:
+            await _make_anonymous_session_room(engine, creator_id)
         session_id = await _create_sandbox_with_cleanup(engine, create_sandbox, anonymous_id, user_id)
     except RemoteSolutionManifestError as exc:
         log.warning(
@@ -1807,6 +1834,7 @@ async def delete_session(
 async def delete_session_owned(
     session_id: str, *, delete_workspace: bool, user_id: str,
     expected_chat_group_id: str | None = None,
+    require_idle: bool = False,
 ):
     engine = get_engine()
     session = await asyncio.to_thread(engine.get_session, session_id)
@@ -1869,15 +1897,19 @@ async def delete_session_owned(
                 409,
                 "还有任务没能停下来，请先在看板上停止它再删除这个对话",
             )
-    if expected_chat_group_id is None:
+    if expected_chat_group_id is None and not require_idle:
         await _close_session_browser_tabs(session_id, user_id)
     try:
-        condition = ({"expected_chat_group_id": expected_chat_group_id} if expected_chat_group_id is not None else {})
+        condition: dict[str, Any] = ({"expected_chat_group_id": expected_chat_group_id} if expected_chat_group_id is not None else {})
+        if require_idle:
+            condition["require_idle"] = True
         deleted = await engine.delete_session_async(session_id, **condition)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
     if deleted:
-        if expected_chat_group_id is not None:
+        # Idle-only cleanup must not close tabs before the engine can reject a
+        # session that resumed after quota candidate selection.
+        if expected_chat_group_id is not None or require_idle:
             await _close_session_browser_tabs(session_id, user_id)
         get_runtime_env_store().clear(session_id)
         await get_session_message_queue().delete_session_queue(session_id)

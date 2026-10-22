@@ -271,7 +271,7 @@ export function HomeSessionItem({
           <HoverRowActions className="gap-0.5 rounded-md" visible={pinning || deleteOpen}>
             {onReference ? <TopicAddButton onAdd={onReference} /> : null}
             {session.viewer_role !== "viewer" ? <SessionBranchesButton session={session} sessionId={session.id} onCheckout={onNavigate} /> : null}
-            {onMove ? <Popover open={moveOpen} onOpenChange={setMoveOpen}><PopoverTrigger asChild><button type="button" onClick={(event) => event.stopPropagation()} disabled={moving} className="rounded-md p-1 text-muted-foreground hover:bg-accent" aria-label="移动对话" title="移动对话"><FolderInput size={14} /></button></PopoverTrigger><PopoverContent align="end" sideOffset={6} className="w-48 p-1"><p className="px-2 py-1 text-xs text-muted-foreground">移动到主题</p>{currentGroupId ? <button type="button" className="w-full rounded px-2 py-1.5 text-left text-sm hover:bg-accent" onClick={async () => { setMoving(true); try { await onMove(null); setMoveOpen(false) } catch (error) { toast.error(`移动失败：${error instanceof Error ? error.message : "请稍后再试"}`) } finally { setMoving(false) } }}>移出主题</button> : null}{moveOptions.filter((item) => item.id !== currentGroupId).map((item) => <button key={item.id} type="button" className="w-full truncate rounded px-2 py-1.5 text-left text-sm hover:bg-accent" onClick={async () => { setMoving(true); try { await onMove(item.id); setMoveOpen(false) } catch (error) { toast.error(`移动失败：${error instanceof Error ? error.message : "请稍后再试"}`) } finally { setMoving(false) } }}>{item.name}</button>)}</PopoverContent></Popover> : null}
+            {onMove ? <Popover open={moveOpen} onOpenChange={setMoveOpen}><PopoverTrigger asChild><button type="button" onClick={(event) => event.stopPropagation()} disabled={moving} className="rounded-md p-1 text-muted-foreground hover:bg-accent" aria-label="移动对话" title="移动对话"><FolderInput size={14} /></button></PopoverTrigger><PopoverContent align="end" sideOffset={6} className="w-48 p-1"><p className="px-2 py-1 text-xs text-muted-foreground">移动到工作空间</p>{currentGroupId ? <button type="button" className="w-full rounded px-2 py-1.5 text-left text-sm hover:bg-accent" onClick={async () => { setMoving(true); try { await onMove(null); setMoveOpen(false) } catch (error) { toast.error(`移动失败：${error instanceof Error ? error.message : "请稍后再试"}`) } finally { setMoving(false) } }}>移出工作空间</button> : null}{moveOptions.filter((item) => item.id !== currentGroupId).map((item) => <button key={item.id} type="button" className="w-full truncate rounded px-2 py-1.5 text-left text-sm hover:bg-accent" onClick={async () => { setMoving(true); try { await onMove(item.id); setMoveOpen(false) } catch (error) { toast.error(`移动失败：${error instanceof Error ? error.message : "请稍后再试"}`) } finally { setMoving(false) } }}>{item.name}</button>)}</PopoverContent></Popover> : null}
             <button
               type="button"
               onClick={(event) => void handleTogglePin(event)}
@@ -337,7 +337,7 @@ export function HomeSessionItem({
                       onChange={(event) => setDeleteWorkspace(event.target.checked)}
                       className="mt-0.5"
                     />
-                    <span>{session.chat_group_id ? "同时删除工作文件；如果使用此主题的私人工作目录，你的其他会话也会失去这些文件" : "同时删除这个会话在“智能助手工作空间”中的文件"}</span>
+                    <span>{session.chat_group_id ? "同时删除工作文件；如果使用此工作空间的私人工作目录，你的其他会话也会失去这些文件" : "同时删除这个会话在“智能助手工作空间”中的文件"}</span>
                   </label>
                 ) : null}
                 {deleteError ? (

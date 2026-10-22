@@ -29,7 +29,6 @@ import {
   type VoiceInputError,
   type SkillCompletionMenuRef,
   type SkillSuggestionItem,
-  useGlobalSkillStats,
   useInputHistory,
   useModelConfig,
   usePreferredModel,
@@ -53,6 +52,8 @@ import {
   ArrowUp,
   Code2,
   FolderUp,
+  Folder,
+  Settings2,
   Lightbulb,
   Mic,
   Paperclip,
@@ -67,10 +68,13 @@ import { toast } from "sonner"
 import {
   ComposerAttachmentViewport,
   ConnectButton,
+  InputActionSubmenu,
+  SkillActionMenu,
   gateSendWhileModelLoading,
   useReferenceCandidates,
   useDismissSkillSuggestionsOnModeChange,
 } from "@blade-hq/agent-react/rich-input"
+import { CreateAnonymousSessionButton } from "./CreateAnonymousSessionButton"
 import { usePendingConnectorsStore } from "./pending-connectors"
 import type { CreateSessionOutcome } from "./use-create-session"
 import { useLocation, useSearch } from "wouter"
@@ -200,10 +204,6 @@ export function HomeInput({
     (reasoningLevels.includes(defaultReasoningLevel)
       ? defaultReasoningLevel
       : reasoningLevels[0] || "")
-  const { data: skillStats, loading: skillStatsLoading, error: skillStatsError } =
-    useGlobalSkillStats()
-  const skillStoreConnected =
-    !skillStatsLoading && !skillStatsError && skillStats.remote_connected
   const pendingPlugins = usePendingConnectorsStore((state) => state.pendingPlugins)
   const referenceCandidates = useReferenceCandidates(
     () => [client, client.token, usePendingConnectorsStore.getState().pendingPlugins, topicId],
@@ -488,7 +488,7 @@ export function HomeInput({
       attributes: {
         "aria-label": "输入任务",
         class:
-          "min-h-[40px] max-h-[200px] w-full overflow-y-auto text-[15px] leading-[1.55] text-foreground outline-none [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_p.is-editor-empty:first-child::before]:pointer-events-none [&_p.is-editor-empty:first-child::before]:float-left [&_p.is-editor-empty:first-child::before]:h-0 [&_p.is-editor-empty:first-child::before]:content-[attr(data-placeholder)] [&_p.is-editor-empty:first-child::before]:text-muted-foreground/60 [&_.file-mention-pill]:inline-flex [&_.file-mention-pill]:items-center [&_.file-mention-pill]:rounded-full [&_.file-mention-pill]:bg-accent [&_.file-mention-pill]:px-2 [&_.file-mention-pill]:py-0.5 [&_.file-mention-pill]:font-medium [&_.file-mention-pill]:text-primary [&_.file-mention-pill]:select-none [&_.file-mention-pill]:whitespace-nowrap [&_.skill-mention-pill]:inline-flex [&_.skill-mention-pill]:items-center [&_.skill-mention-pill]:rounded-full [&_.skill-mention-pill]:bg-muted [&_.skill-mention-pill]:px-2 [&_.skill-mention-pill]:py-0.5 [&_.skill-mention-pill]:font-medium [&_.skill-mention-pill]:text-muted-foreground [&_.skill-mention-pill]:select-none [&_.skill-mention-pill]:whitespace-nowrap",
+          "min-h-[100px] max-h-[240px] w-full overflow-y-auto text-[15px] leading-[1.55] text-foreground outline-none [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_p.is-editor-empty:first-child::before]:pointer-events-none [&_p.is-editor-empty:first-child::before]:float-left [&_p.is-editor-empty:first-child::before]:h-0 [&_p.is-editor-empty:first-child::before]:content-[attr(data-placeholder)] [&_p.is-editor-empty:first-child::before]:text-muted-foreground/60 [&_.file-mention-pill]:inline-flex [&_.file-mention-pill]:items-center [&_.file-mention-pill]:rounded-full [&_.file-mention-pill]:bg-accent [&_.file-mention-pill]:px-2 [&_.file-mention-pill]:py-0.5 [&_.file-mention-pill]:font-medium [&_.file-mention-pill]:text-primary [&_.file-mention-pill]:select-none [&_.file-mention-pill]:whitespace-nowrap [&_.skill-mention-pill]:inline-flex [&_.skill-mention-pill]:items-center [&_.skill-mention-pill]:rounded-full [&_.skill-mention-pill]:bg-muted [&_.skill-mention-pill]:px-2 [&_.skill-mention-pill]:py-0.5 [&_.skill-mention-pill]:font-medium [&_.skill-mention-pill]:text-muted-foreground [&_.skill-mention-pill]:select-none [&_.skill-mention-pill]:whitespace-nowrap",
       },
       handleDOMEvents: {
         keydown: (_view, event) => {
@@ -676,7 +676,10 @@ export function HomeInput({
   const pendingComputers = usePendingConnectorsStore((state) => state.pendingComputers)
   const setPendingComputers = usePendingConnectorsStore((state) => state.setPendingComputers)
   const [, navigate] = useLocation()
-  const [connectMenuOpen, setConnectMenuOpen] = useState(false)
+  const [actionSubmenu, setActionSubmenu] = useState<string | null>(null)
+  const setSubmenuOpen = (name: string, open: boolean) => {
+    setActionSubmenu((current) => open ? name : current === name ? null : current)
+  }
   const voice = useTiptapVoiceInput({
     editorRef,
     workletUrl: `${viteEnv.BASE_URL ?? "/"}asr/pcm-worklet.js`,
@@ -698,8 +701,8 @@ export function HomeInput({
     const refs = collectMessageMentions(json)
     if (refs.length > 20) { toast.error("每条消息最多选择 20 个引用"); return }
     const topicAssetRefs = collectTopicAssetMentions(json)
-    if (topicAssetRefs.length > 20) { toast.error("每条消息最多引用 20 个主题资产"); return }
-    if (topicAssetRefs.some((ref) => ref.topic_id !== topicId)) { toast.error("引用来自其他主题，请移除后重新选择"); return }
+    if (topicAssetRefs.length > 20) { toast.error("每条消息最多引用 20 个工作空间资产"); return }
+    if (topicAssetRefs.some((ref) => ref.topic_id !== topicId)) { toast.error("引用来自其他工作空间，请移除后重新选择"); return }
     const text = rawText.trim()
 
     const modelGate = gateSendWhileModelLoading(isModelLoading, Boolean(text) || attachments.length > 0)
@@ -754,12 +757,12 @@ export function HomeInput({
     <>
       <div className="flex w-full flex-col gap-3">
         <div
-          className={`home-input-card flex w-full flex-col gap-3 rounded-[18px] border bg-background px-4 py-3 transition-[box-shadow,border-color] duration-300 ${
+          className={`home-input-card flex w-full flex-col gap-3 rounded-[22px] border bg-background px-5 pt-5 pb-0 transition-[box-shadow,border-color] duration-300 ${
             isRecording
               ? "border-[hsl(var(--swf-success))]!"
               : isEditorFocused
                 ? "border-[hsl(213_94%_60%/0.55)] shadow-[0_0_0_3px_hsl(213_94%_60%/0.16),0_8px_24px_-6px_hsl(213_94%_60%/0.3)]"
-                : "border-[hsl(213_94%_60%/0.28)] shadow-[0_0_0_2px_hsl(213_94%_60%/0.08),0_4px_14px_-6px_hsl(213_94%_60%/0.16)]"
+                : "border-border shadow-[0_4px_24px_-8px_hsl(var(--foreground)/0.08)]"
           }`}
         >
         {!isModelLoading && !hasAvailableModel ? (
@@ -813,17 +816,9 @@ export function HomeInput({
           </div>
         )}
 
-        {!isAppDevMode && fixedTopicId === undefined ? <div className="mb-2 flex items-center gap-2 text-xs text-muted-foreground">
-          <label htmlFor="home-topic-select">主题</label>
-          <select id="home-topic-select" aria-label="选择主题" value={selectedTopicId} disabled={isSubmitting || topics.isLoading} onChange={(event) => setSelectedTopicId(event.target.value)} className="max-w-60 rounded-md border border-border bg-background px-2 py-1 text-foreground">
-            <option value="">不关联主题</option>
-            {topics.data?.map((topic) => <option key={topic.id} value={topic.id}>{topic.name}</option>)}
-          </select>
-          {topics.isError ? <button type="button" className="underline" onClick={() => void topics.refetch()}>主题加载失败，重试</button> : null}
-        </div> : null}
         <EditorContent editor={editor} className="w-full bg-transparent" />
 
-        <div className="flex items-center justify-between gap-4">
+        <div className="flex items-center justify-between gap-4 pb-3">
           <div className="flex items-center gap-1.5">
             <input
               ref={fileInputRef}
@@ -858,7 +853,7 @@ export function HomeInput({
               // biome-ignore lint/suspicious/noExplicitAny: webkitdirectory is a non-standard HTML attribute
               {...({ webkitdirectory: "" } as any)}
             />
-            <PopoverPrimitive.Root open={actionMenuOpen} onOpenChange={setActionMenuOpen}>
+            <PopoverPrimitive.Root open={actionMenuOpen} onOpenChange={(open) => { setActionMenuOpen(open); if (!open) setActionSubmenu(null) }}>
               <PopoverPrimitive.Trigger asChild>
                 <button
                   type="button"
@@ -874,34 +869,37 @@ export function HomeInput({
                   side="top"
                   align="start"
                   sideOffset={8}
-                  className="z-30 w-[min(380px,calc(100vw-2rem))] origin-(--radix-popover-content-transform-origin) overflow-visible rounded-lg border border-border bg-popover py-1 text-xs text-popover-foreground shadow-[var(--swf-shadow-overlay)] outline-none data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95"
+                  onCloseAutoFocus={(event) => { event.preventDefault(); editorRef.current?.commands.focus() }}
+                  className="z-30 w-[min(240px,calc(100vw-2rem))] origin-(--radix-popover-content-transform-origin) overflow-visible rounded-lg border border-border bg-popover py-1 text-xs text-popover-foreground shadow-[var(--swf-shadow-overlay)] outline-none data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95"
                 >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActionMenuOpen(false)
-                      fileInputRef.current?.click()
-                    }}
-                    disabled={isSubmitting}
-                    className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    <Paperclip size={14} aria-hidden="true" />
-                    上传文件
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActionMenuOpen(false)
-                      folderInputRef.current?.click()
-                    }}
-                    disabled={isSubmitting}
-                    className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    <FolderUp size={14} aria-hidden="true" />
-                    上传文件夹
-                  </button>
+                  <InputActionSubmenu label="添加文件" icon={<Paperclip size={16} aria-hidden="true" />} open={actionSubmenu === "files"} onOpenChange={(open) => setSubmenuOpen("files", open)} disabled={isSubmitting}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActionMenuOpen(false)
+                        fileInputRef.current?.click()
+                      }}
+                      disabled={isSubmitting}
+                      className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <Paperclip size={14} aria-hidden="true" />
+                      上传文件
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActionMenuOpen(false)
+                        folderInputRef.current?.click()
+                      }}
+                      disabled={isSubmitting}
+                      className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <FolderUp size={14} aria-hidden="true" />
+                      上传文件夹
+                    </button>
+                  </InputActionSubmenu>
                   {!lite ? (
-                    <>
+                    <InputActionSubmenu label="模式" icon={<Settings2 size={16} aria-hidden="true" />} open={actionSubmenu === "mode"} onOpenChange={(open) => setSubmenuOpen("mode", open)} disabled={isSubmitting}>
                       <PlanningToggle
                         enabled={isPlanningMode}
                         onChange={(next) => setIsPlanningMode(next)}
@@ -929,27 +927,39 @@ export function HomeInput({
                           placement="top"
                         />
                       </div>
-                    </>
+                    </InputActionSubmenu>
                   ) : null}
+                  {!lite ? <SkillActionMenu open={actionSubmenu === "skills"} onOpenChange={(open) => setSubmenuOpen("skills", open)} renderMode={useRenderModeStore.getState().renderMode} disabled={isSubmitting}
+                    onManage={() => { setActionMenuOpen(false); navigate("/skills") }}
+                    onSelect={(item) => {
+                      if (item.type !== "skill") return
+                      setActionMenuOpen(false)
+                      editorRef.current?.chain().insertContent([
+                        { type: "skillMention", attrs: { skillId: item.skillId, displayName: skillDisplayName(item), description: item.description, local: item.local !== false, installed: item.installed !== false } },
+                        { type: "text", text: " " },
+                      ]).run()
+                    }} /> : null}
+                  <ConnectButton
+                    variant="submenu"
+                    sessionId={null}
+                    open={actionSubmenu === "connectors"}
+                    onOpenChange={(open) => {
+                      setSubmenuOpen("connectors", open)
+                    }}
+                    pendingPlugins={pendingPlugins}
+                    onPendingPluginsChange={setPendingPlugins}
+                    pendingPluginsDisabledReason={
+                      isAppDevMode ? "软件工厂会先启动项目，本次用不了待选插件" : null
+                    }
+                    pendingComputers={pendingComputers}
+                    onPendingComputersChange={setPendingComputers}
+                  />
+                  {fixedTopicId === undefined ? <><div className="my-1 border-t border-border" /><CreateAnonymousSessionButton /></> : null}
+
                 </PopoverPrimitive.Content>
               </PopoverPrimitive.Portal>
             </PopoverPrimitive.Root>
 
-            <ConnectButton
-              sessionId={null}
-              open={connectMenuOpen}
-              onOpenChange={(open) => {
-                setConnectMenuOpen(open)
-                if (open) setActionMenuOpen(false)
-              }}
-              pendingPlugins={pendingPlugins}
-              onPendingPluginsChange={setPendingPlugins}
-              pendingPluginsDisabledReason={
-                isAppDevMode ? "软件工厂会先启动项目，本次用不了待选插件" : null
-              }
-              pendingComputers={pendingComputers}
-              onPendingComputersChange={setPendingComputers}
-            />
 
             {!lite && isPlanningMode && (
               <div className="home-input-status-chip home-input-mode-chip flex items-center gap-1 rounded-lg bg-[#F97316]/12 px-2.5 text-xs font-medium text-[#c2560f] dark:text-[#f9a24a]">
@@ -967,17 +977,6 @@ export function HomeInput({
               </div>
             )}
 
-            {!lite && skillStoreConnected ? (
-              <button
-                type="button"
-                onClick={() => navigate("/skills")}
-                title="查看已安装的技能"
-                className="hidden h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-border px-3 text-xs text-muted-foreground transition-colors hover:border-ring hover:text-foreground sm:inline-flex"
-              >
-                <span className="inline-block h-1.5 w-1.5 rounded-full bg-[hsl(var(--swf-success))]" />
-                已安装 {skillStats.installed_skill_count} 个技能
-              </button>
-            ) : null}
 
             {!lite && isAppDevMode && (
               <div className="flex items-center gap-1 rounded-lg bg-muted px-2.5 py-[5px] text-xs font-medium text-muted-foreground">
@@ -1035,6 +1034,14 @@ export function HomeInput({
             )}
           </div>
         </div>
+        {!isAppDevMode && fixedTopicId === undefined ? <div className="-mx-5 flex flex-wrap items-center gap-2 rounded-b-[22px] border-t border-border/60 bg-muted/15 px-5 py-2.5 text-xs text-muted-foreground">
+          <Folder size={14} aria-hidden="true" /><label htmlFor="home-topic-select">工作空间</label>
+          <select id="home-topic-select" aria-label="选择工作空间" value={selectedTopicId} disabled={isSubmitting || topics.isLoading} onChange={(event) => setSelectedTopicId(event.target.value)} className="min-w-0 max-w-60 rounded-md bg-transparent py-1 text-foreground">
+            <option value="">不选择工作空间</option>
+            {topics.data?.map((topic) => <option key={topic.id} value={topic.id}>{topic.name}</option>)}
+          </select>
+          {topics.isError ? <button type="button" className="underline" onClick={() => void topics.refetch()}>工作空间加载失败，重试</button> : null}
+        </div> : null}
         </div>
       </div>
       <FileSizeLimitDialog

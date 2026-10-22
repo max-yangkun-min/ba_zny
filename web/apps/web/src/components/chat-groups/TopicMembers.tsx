@@ -109,7 +109,7 @@ export function TopicMembersDialog({
     >
       <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>主题协作者</DialogTitle>
+          <DialogTitle>工作空间协作者</DialogTitle>
           <DialogDescription>共享介绍、任务和资产。每个人的对话只有自己可见。</DialogDescription>
         </DialogHeader>
         {members.isPending ? (
@@ -169,7 +169,7 @@ export function TopicMembersDialog({
         )}
         {removing ? (
           <div className="space-y-3 rounded-md border border-border p-3" role="alert">
-            <p className="text-sm">移除 {memberName(removing)}？对方的对话会保留并解除主题关联。</p>
+            <p className="text-sm">移除 {memberName(removing)}？对方的对话会保留并解除工作空间关联。</p>
             <div className="flex justify-end gap-2">
               <Button
                 className={topicButtonClass}

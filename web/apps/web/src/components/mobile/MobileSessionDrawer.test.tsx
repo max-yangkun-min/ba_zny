@@ -6,7 +6,7 @@ import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 
-// use-create-session 的依赖链会读系统主题偏好，jsdom 里没有 matchMedia。
+// use-create-session 的依赖链会读系统工作空间偏好，jsdom 里没有 matchMedia。
 vi.hoisted(() => {
   Object.defineProperty(window, "matchMedia", {
     configurable: true,
@@ -46,8 +46,8 @@ vi.mock("@/agent", () => ({
   useSessionDetail: () => undefined,
   patchSessionCaches: vi.fn(),
   sessionsApi: { listSessionsPaginated: async (params: { chat_group_id?: string }) => ({ items: params.chat_group_id === "g1" ? [
-    { id: "topic-ui", intent: "主题 UI 会话", chat_group_id: "g1", initiator: "ui" },
-    { id: "topic-sdk", intent: "主题 SDK 会话", chat_group_id: "g1", initiator: "sdk" },
+    { id: "topic-ui", intent: "工作空间 UI 会话", chat_group_id: "g1", initiator: "ui" },
+    { id: "topic-sdk", intent: "工作空间 SDK 会话", chat_group_id: "g1", initiator: "sdk" },
     { id: "topic-pa", intent: "personal-agent:99655a62-7ad8-490c-b9ef-68107483b942 我的助手", chat_group_id: "g1", initiator: "ui", solution_id: "personal-assistant", biz_role_id: "main" },
   ] : [], total: params.chat_group_id === "g1" ? 3 : 0 }) },
   chatGroupsApi: { listChatGroups: async () => groups },
@@ -121,8 +121,8 @@ function button(label: string) {
   )
 }
 
-describe("移动端抽屉的主题行", () => {
-  it("点主题名：先关抽屉，导航延到下一帧", async () => {
+describe("移动端抽屉的工作空间行", () => {
+  it("点工作空间名：先关抽屉，导航延到下一帧", async () => {
     await renderDrawer()
 
     await act(async () => {
@@ -142,11 +142,11 @@ describe("移动端抽屉的主题行", () => {
     expect(navigate).toHaveBeenCalledWith("/chat/groups/g1")
   })
 
-  it("点新建会话：在该主题下建会话、关抽屉、进入它", async () => {
+  it("点新建会话：在该工作空间下建会话、关抽屉、进入它", async () => {
     await renderDrawer()
 
     await act(async () => {
-      button("在主题 BA 开发 中新建会话")?.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+      button("在工作空间 BA 开发 中新建会话")?.dispatchEvent(new MouseEvent("click", { bubbles: true }))
       await Promise.resolve()
     })
 
@@ -161,33 +161,33 @@ describe("移动端抽屉的主题行", () => {
     await renderDrawer()
 
     await act(async () => {
-      button("在主题 BA 开发 中新建会话")?.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+      button("在工作空间 BA 开发 中新建会话")?.dispatchEvent(new MouseEvent("click", { bubbles: true }))
       await Promise.resolve()
     })
 
     expect(navigate).not.toHaveBeenCalled()
     expect(onOpenChange).not.toHaveBeenCalled()
-    expect(button("在主题 BA 开发 中新建会话")?.hasAttribute("disabled")).toBe(false)
+    expect(button("在工作空间 BA 开发 中新建会话")?.hasAttribute("disabled")).toBe(false)
   })
 })
 
 
 it("移动端文件夹沿用桌面的 SDK 显示偏好", async () => {
   await renderDrawer()
-  expect(button("在主题 SDK 文件夹 中新建会话")).toBeUndefined()
-  expect(button("在主题 BA 开发 中新建会话")).toBeDefined()
-  await act(async () => { button("展开主题 BA 开发")?.click(); await new Promise((resolve) => setTimeout(resolve, 0)) })
+  expect(button("在工作空间 SDK 文件夹 中新建会话")).toBeUndefined()
+  expect(button("在工作空间 BA 开发 中新建会话")).toBeDefined()
+  await act(async () => { button("展开工作空间 BA 开发")?.click(); await new Promise((resolve) => setTimeout(resolve, 0)) })
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
-  expect(document.body.textContent).toContain("主题 UI 会话")
-  expect(document.body.textContent).not.toContain("主题 SDK 会话")
-  // 主题会话列表和下面的最近列表都要隐藏个人助手的内部 ID，不能只修一处。
+  expect(document.body.textContent).toContain("工作空间 UI 会话")
+  expect(document.body.textContent).not.toContain("工作空间 SDK 会话")
+  // 工作空间会话列表和下面的最近列表都要隐藏个人助手的内部 ID，不能只修一处。
   expect(document.body.textContent).toContain("我的助手")
   expect(document.body.textContent).not.toContain("personal-agent:")
   expect(document.body.textContent).not.toContain("99655a62")
   act(() => useSidebarViewStore.getState().update("user-1", { showSdk: true }))
-  expect(button("在主题 SDK 文件夹 中新建会话")).toBeDefined()
-  expect(document.body.textContent).toContain("主题 SDK 会话")
+  expect(button("在工作空间 SDK 文件夹 中新建会话")).toBeDefined()
+  expect(document.body.textContent).toContain("工作空间 SDK 会话")
   act(() => useSidebarViewStore.getState().update("user-1", { showSdk: false }))
-  expect(button("在主题 SDK 文件夹 中新建会话")).toBeUndefined()
-  expect(document.body.textContent).not.toContain("主题 SDK 会话")
+  expect(button("在工作空间 SDK 文件夹 中新建会话")).toBeUndefined()
+  expect(document.body.textContent).not.toContain("工作空间 SDK 会话")
 })

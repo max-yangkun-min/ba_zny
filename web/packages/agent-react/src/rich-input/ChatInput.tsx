@@ -1061,7 +1061,7 @@ export function ChatInput({
       const detail = await client.sessions.getSession(activeSessionId)
       return getTopicAssetSuggestionItems(client, detail.chat_group_id, query)
     } catch {
-      return [{ kind: "topicAssetError" as const, message: "主题资产暂时无法加载，请重新输入 @ 重试" }]
+      return [{ kind: "topicAssetError" as const, message: "工作空间资产暂时无法加载，请重新输入 @ 重试" }]
     }
   })
   const getSessionId = useEffectEvent(() => activeSessionId)
@@ -1687,7 +1687,7 @@ export function ChatInput({
       if (refs.length > 20) { notifyChat(environment, "error", "每条消息最多选择 20 个引用"); return }
       const topicAssetRefs = collectTopicAssetMentions(json)
       if (topicAssetRefs.length > 20) {
-        notifyChat(environment, "error", "每条消息最多引用 20 个主题资产")
+        notifyChat(environment, "error", "每条消息最多引用 20 个工作空间资产")
         return
       }
       const text = rawText

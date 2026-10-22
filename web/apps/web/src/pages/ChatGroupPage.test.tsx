@@ -23,7 +23,7 @@ vi.mock("../components/chat-groups/TopicMembers", () => ({ TopicMembers: () => <
 vi.mock("../components/chat-groups/TopicAssets", () => ({ TopicAssets: ({ onOpen }: { onOpen: (asset: unknown) => void }) => <button type="button" onClick={() => onOpen({ path: "report.md" })}>打开资产</button>, TopicAssetPreview: ({ onReference }: { onReference: () => void }) => <button type="button" onClick={onReference}>在对话中引用</button> }))
 vi.mock("../components/home/HomeInput", () => ({ HomeInput: ({ insertion, onInsertionConsumed }: { insertion: unknown; onInsertionConsumed: () => void }) => {
   useEffect(() => { if (insertion) { mocks.insert(insertion); onInsertionConsumed() } }, [insertion, onInsertionConsumed])
-  return <div>主题输入框</div>
+  return <div>工作空间输入框</div>
 } }))
 vi.mock("../components/chat-groups/TopicAddToChat", () => ({ TopicAddToChat: ({ onAdd }: { onAdd: () => void }) => <button type="button" onClick={onAdd}>添加到对话</button> }))
 import { ChatGroupPage } from "./ChatGroupPage"
@@ -39,7 +39,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   mocks.identity = { user: { id: "me" }, authEpoch: 1, loggingOut: false }
   mocks.activeId = "own-two"
-  mocks.listChatGroups.mockResolvedValue([{ id: "topic", name: "测试主题", instructions: "", role: "owner", member_count: 3 }])
+  mocks.listChatGroups.mockResolvedValue([{ id: "topic", name: "测试工作空间", instructions: "", role: "owner", member_count: 3 }])
   mocks.listAssets.mockResolvedValue({ group_id: "topic", items: [{ path: "report.md", is_dir: false }] })
   mocks.listSessionsPaginated.mockResolvedValue({ items: sessions, total: 2 })
   mocks.create.mockResolvedValue("new-own-session")
@@ -51,13 +51,13 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); queryClient.clear(); container.remove() })
 async function render() { await act(async () => { root.render(<QueryClientProvider client={queryClient}><ChatGroupPage /></QueryClientProvider>) }); await flush(); await flush() }
 
-describe("主题资产预览引用目标", () => {
+describe("工作空间资产预览引用目标", () => {
   it("介绍正文后同排放展开、上下文说明和编辑，私人对话列表后放新建入口", async () => {
-    mocks.listChatGroups.mockResolvedValue([{ id: "topic", name: "测试主题", instructions: "共同完成这个主题", role: "owner", member_count: 3 }])
+    mocks.listChatGroups.mockResolvedValue([{ id: "topic", name: "测试工作空间", instructions: "共同完成这个工作空间", role: "owner", member_count: 3 }])
     await render()
-    const intro = container.querySelector('section[aria-label="主题介绍"]')!
+    const intro = container.querySelector('section[aria-label="工作空间介绍"]')!
     const expand = [...intro.querySelectorAll("button")].find((button) => button.textContent === "展开全文")!
-    const body = [...intro.querySelectorAll("p")].find((node) => node.textContent === "共同完成这个主题")!
+    const body = [...intro.querySelectorAll("p")].find((node) => node.textContent === "共同完成这个工作空间")!
     expect(body.compareDocumentPosition(expand) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
     expect(expand.parentElement?.textContent).toContain("会提供给助手作为上下文")
     expect(expand.parentElement?.textContent).toContain("编辑")
@@ -66,11 +66,11 @@ describe("主题资产预览引用目标", () => {
     expect(expand.getAttribute("aria-expanded")).toBe("true")
     const conversations = container.querySelector('section[aria-label="我的对话"]')!
     const lastSession = [...conversations.querySelectorAll("p")].find((node) => node.textContent === "own-two")!
-    const create = [...conversations.querySelectorAll("button")].find((button) => button.textContent === "在本主题下新建对话")!
+    const create = [...conversations.querySelectorAll("button")].find((button) => button.textContent === "在本工作空间下新建对话")!
     expect(lastSession.compareDocumentPosition(create) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
   })
 
-  it("资产添加到当前主题输入框，不打开旧会话或新建会话", async () => {
+  it("资产添加到当前工作空间输入框，不打开旧会话或新建会话", async () => {
     await render()
     await click("打开资产")
     await click("在对话中引用")
@@ -89,12 +89,12 @@ describe("主题资产预览引用目标", () => {
     expect(mocks.navigate).not.toHaveBeenCalled()
   })
   it("介绍可直接加入输入草稿", async () => {
-    mocks.listChatGroups.mockResolvedValue([{ id: "topic", name: "测试主题", instructions: "共同完成这个主题", role: "owner", member_count: 3 }])
+    mocks.listChatGroups.mockResolvedValue([{ id: "topic", name: "测试工作空间", instructions: "共同完成这个工作空间", role: "owner", member_count: 3 }])
     await render()
     await click("添加到对话")
-    expect(mocks.insert).toHaveBeenCalledWith({ text: "共同完成这个主题" })
+    expect(mocks.insert).toHaveBeenCalledWith({ text: "共同完成这个工作空间" })
     const mainColumn = container.querySelector('section[aria-label="我的对话"]')!.parentElement!
-    expect(mainColumn.textContent).toContain("主题输入框")
+    expect(mainColumn.textContent).toContain("工作空间输入框")
     expect(mainColumn.textContent).not.toContain("共享任务")
     expect(container.querySelector("aside")?.textContent).toContain("共享任务")
   })

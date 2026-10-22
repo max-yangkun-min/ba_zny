@@ -40,7 +40,7 @@ async def load_topic_assets(context: ContextLoadContext):
             source=ContextSource(
                 kind="topic-assets", form="diff", key="chat-group-assets"
             ),
-            display={"title": "主题资产"},
+            display={"title": "工作空间资产"},
         )
     )
 
@@ -69,7 +69,7 @@ async def load_topic_asset_references(context: ContextLoadContext):
                     "replace_contribution": True,
                 },
             ),
-            display={"title": "本条消息引用的主题资产"},
+            display={"title": "本条消息引用的工作空间资产"},
         )
     )
 
@@ -101,7 +101,7 @@ def clear_failed_selection(assembly: AssembledPrompt) -> AssembledPrompt:
                             key="message-selection",
                             data={"refs": [], "replace_contribution": True},
                         ),
-                        display={"title": "本条消息引用的主题资产"},
+                        display={"title": "本条消息引用的工作空间资产"},
                     )
                 ),
             )

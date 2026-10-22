@@ -23,6 +23,7 @@ import {
   MessageSquarePlus,
   PanelLeft,
   Pin,
+  Plus,
   Search,
   ShieldCheck,
   Folder,
@@ -132,7 +133,7 @@ function GroupSidebarItem({ group, expanded, onToggle, onDropSession, creatingGr
             .finally(() => setLoading(false))
         }}
       >
-        <button type="button" onClick={onToggle} aria-label={expanded ? `收起主题 ${group.name}` : `展开主题 ${group.name}`} aria-expanded={expanded} className="grid h-8 w-7 shrink-0 place-items-center rounded-md hover:bg-sidebar-item-active">
+        <button type="button" onClick={onToggle} aria-label={expanded ? `收起工作空间 ${group.name}` : `展开工作空间 ${group.name}`} aria-expanded={expanded} className="grid h-8 w-7 shrink-0 place-items-center rounded-md hover:bg-sidebar-item-active">
           <ChevronRight size={13} className={cn("transition-transform", expanded && "rotate-90")} />
         </button>
         <button
@@ -141,7 +142,7 @@ function GroupSidebarItem({ group, expanded, onToggle, onDropSession, creatingGr
             onToggle()
             void navigate(`/chat/groups/${group.id}`)
           }}
-          aria-label={`${expanded ? "收起" : "展开"}主题 ${group.name}，并查看主题详情`}
+          aria-label={`${expanded ? "收起" : "展开"}工作空间 ${group.name}，并查看工作空间详情`}
           className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-1 text-left hover:bg-sidebar-item-active"
         >
           {expanded ? <FolderOpen size={15} className="shrink-0" /> : <Folder size={15} className="shrink-0" />}
@@ -159,8 +160,8 @@ function GroupSidebarItem({ group, expanded, onToggle, onDropSession, creatingGr
               )
             }}
             className="grid h-7 w-7 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-item-active hover:text-foreground disabled:opacity-60"
-            title="在此主题新建会话"
-            aria-label={`在主题 ${group.name} 中新建会话`}
+            title="在此工作空间新建会话"
+            aria-label={`在工作空间 ${group.name} 中新建会话`}
           >
             {creating ? <Loader2 size={14} className="animate-spin" /> : <MessageSquarePlus size={14} />}
           </button>
@@ -281,7 +282,7 @@ export function UnifiedSidebar({
       if (view.display === "time") return buckets
       const pinned = buckets.filter((group) => group.key === "pinned")
       const recent = buckets.filter((group) => group.key !== "pinned").flatMap((group) => group.sessions)
-      return [...pinned, ...(recent.length ? [{ key: "recent", label: view.display === "groups" ? "最近" : "", sessions: recent }] : [])]
+      return [...pinned, ...(recent.length ? [{ key: "recent", label: view.display === "groups" ? "最近对话" : "", sessions: recent }] : [])]
     },
     [sessions, view.display],
   )
@@ -377,7 +378,7 @@ export function UnifiedSidebar({
     return <HomeSessionItem
       compact
       showInitiator
-      topicLabel={chatGroupsData?.find((group) => group.id === displaySession.chat_group_id)?.name ?? "未关联主题"}
+      topicLabel={chatGroupsData?.find((group) => group.id === displaySession.chat_group_id)?.name ?? "未归属工作空间"}
       key={session.id}
       session={displaySession}
       isActive={location === `/chat/${session.id}`}
@@ -397,12 +398,12 @@ export function UnifiedSidebar({
     />
   }
 
-  /** 主题内的个人助手会话额外区分主助手/分工角色，图标和标题都按主题语境渲染。 */
+  /** 工作空间内的个人助手会话额外区分主助手/分工角色，图标和标题都按工作空间语境渲染。 */
   function renderTopicSession(session: SessionInfo) {
     return <HomeSessionItem
       compact
       showInitiator
-      topicLabel={chatGroupsData?.find((group) => group.id === session.chat_group_id)?.name ?? "未关联主题"}
+      topicLabel={chatGroupsData?.find((group) => group.id === session.chat_group_id)?.name ?? "未归属工作空间"}
       key={session.id}
       session={session}
       personalAgentRole={getPersonalAgentRole(session)}
@@ -446,15 +447,17 @@ export function UnifiedSidebar({
   const conversationList = (
       <section className="group/history flex min-h-0 flex-1 flex-col">
         <div className="flex h-9 shrink-0 items-center justify-between px-2 text-[14px] font-medium text-sidebar-foreground">
-          <span>最近</span>
-          {isVisible ? <SidebarViewMenu view={view} onChange={updateView}
+          {view.display === "groups" ? <button type="button" aria-expanded={!view.groupsCollapsed} aria-label={view.groupsCollapsed ? "展开工作空间列表" : "收起工作空间列表"} onClick={() => updateView({ groupsCollapsed: !view.groupsCollapsed })} className="flex items-center gap-1 text-muted-foreground hover:text-sidebar-foreground"><ChevronRight size={12} aria-hidden="true" className={cn("transition-transform", !view.groupsCollapsed && "rotate-90")} />工作空间</button> : <span>最近对话</span>}
+          {isVisible ? <div className="flex items-center gap-0.5">
+            {view.display === "groups" ? <button type="button" aria-label="新建工作空间" title="新建工作空间" onClick={() => setCreateGroupOpen(true)} className="rounded-md p-1.5 text-muted-foreground hover:bg-sidebar-item-hover hover:text-sidebar-foreground"><Plus size={14} aria-hidden="true" /></button> : null}
+            <SidebarViewMenu view={view} onChange={updateView}
             allExpanded={!view.groupsCollapsed && chatGroups.length > 0 && chatGroups.every((group) => expandedGroupIds.has(group.id))}
             onToggleGroups={() => {
               const allExpanded = !view.groupsCollapsed && chatGroups.length > 0 && chatGroups.every((group) => expandedGroupIds.has(group.id))
               if (view.groupsCollapsed) updateView({ groupsCollapsed: false })
               setExpandedGroupIds(allExpanded ? new Set() : new Set(chatGroups.map((group) => group.id)))
             }}
-            onCreateGroup={() => setCreateGroupOpen(true)} /> : null}
+            onCreateGroup={() => setCreateGroupOpen(true)} /></div> : null}
         </div>
         <div ref={setScrollRoot} className="hover-scrollbar min-h-0 flex-1 overflow-y-auto pr-1">
           {view.display === "groups" ? <>
@@ -463,13 +466,8 @@ export function UnifiedSidebar({
               {group.sessions.map(renderGroupSession)}
             </div>)}
             {chatGroupsPending || chatGroupsError || chatGroups.length > 0 ? <div className="mb-2 @max-[176px]:hidden">
-              <button type="button" aria-expanded={!view.groupsCollapsed} aria-label={view.groupsCollapsed ? "展开主题列表" : "收起主题列表"}
-                onClick={() => updateView({ groupsCollapsed: !view.groupsCollapsed })}
-                className="flex w-full items-center gap-1 rounded-md px-2 pb-1 text-left text-[11px] font-normal text-muted-foreground hover:text-sidebar-foreground">
-                <ChevronRight size={12} aria-hidden="true" className={cn("transition-transform", !view.groupsCollapsed && "rotate-90")} />
-                主题
-              </button>
-        {!view.groupsCollapsed ? (chatGroupsPending ? <p className="px-2 text-[12px] text-muted-foreground">加载主题中…</p> : chatGroupsError ? <div className="px-2 text-[12px] text-muted-foreground"><p>主题加载失败</p><button type="button" onClick={() => void refetchChatGroups()} className="mt-1 rounded border border-border px-2 py-1">重试</button></div> : chatGroups.length ? <div className="space-y-0.5">
+
+        {!view.groupsCollapsed ? (chatGroupsPending ? <p className="px-2 text-[12px] text-muted-foreground">加载工作空间中…</p> : chatGroupsError ? <div className="px-2 text-[12px] text-muted-foreground"><p>工作空间加载失败</p><button type="button" onClick={() => void refetchChatGroups()} className="mt-1 rounded border border-border px-2 py-1">重试</button></div> : chatGroups.length ? <div className="space-y-0.5">
           {chatGroups.map((group) => <GroupSidebarItem
             key={group.id}
             group={group}
@@ -487,7 +485,7 @@ export function UnifiedSidebar({
             showSdk={view.showSdk}
             renderSession={renderTopicSession}
           />)}
-        </div> : <p className="px-2 text-[12px] text-muted-foreground">暂无主题</p>) : null}
+        </div> : <p className="px-2 text-[12px] text-muted-foreground">暂无工作空间</p>) : null}
             </div> : null}
           </> : null}
           {isPending ? (
@@ -742,6 +740,18 @@ export function UnifiedSidebar({
             </Link>
           ),
         )}
+
+      </nav>
+
+      <CreateChatGroupDialog
+        open={createGroupOpen}
+        onOpenChange={setCreateGroupOpen}
+        onCreated={() => queryClient.invalidateQueries({ queryKey: ["chat-groups"] })}
+      />
+
+      {conversationList}
+
+      <div className="mt-2 shrink-0 pt-2">
         {isAdmin ? (
           <a
             href="/admin"
@@ -756,17 +766,6 @@ export function UnifiedSidebar({
             </span>
           </a>
         ) : null}
-      </nav>
-
-      <CreateChatGroupDialog
-        open={createGroupOpen}
-        onOpenChange={setCreateGroupOpen}
-        onCreated={() => queryClient.invalidateQueries({ queryKey: ["chat-groups"] })}
-      />
-
-      {conversationList}
-
-      <div className="mt-2 pt-2">
         <SidebarUserFooter />
       </div>
 

@@ -50,7 +50,7 @@ class ChatGroupCreate(BaseModel):
     @field_validator("name")
     @classmethod
     def validate_name(cls, value: str) -> str:
-        return _validate_text(value, field="主题名称", limit=80)
+        return _validate_text(value, field="工作空间名称", limit=80)
 
     @field_validator("instructions")
     @classmethod
@@ -59,10 +59,10 @@ class ChatGroupCreate(BaseModel):
             (ord(char) < 32 or ord(char) == 127) and char not in "\n\r\t"
             for char in value
         ):
-            raise ValueError("主题介绍含有不支持的控制字符")
+            raise ValueError("工作空间介绍含有不支持的控制字符")
         text = value.strip()
         if len(text) > 2000:
-            raise ValueError("主题介绍不能超过 2000 个字符")
+            raise ValueError("工作空间介绍不能超过 2000 个字符")
         return text
 
 
@@ -75,7 +75,7 @@ class ChatGroupUpdate(BaseModel):
     @classmethod
     def validate_name(cls, value: str | None) -> str | None:
         return (
-            None if value is None else _validate_text(value, field="主题名称", limit=80)
+            None if value is None else _validate_text(value, field="工作空间名称", limit=80)
         )
 
     @field_validator("instructions")
@@ -87,10 +87,10 @@ class ChatGroupUpdate(BaseModel):
             (ord(char) < 32 or ord(char) == 127) and char not in "\n\r\t"
             for char in value
         ):
-            raise ValueError("主题介绍含有不支持的控制字符")
+            raise ValueError("工作空间介绍含有不支持的控制字符")
         text = value.strip()
         if len(text) > 2000:
-            raise ValueError("主题介绍不能超过 2000 个字符")
+            raise ValueError("工作空间介绍不能超过 2000 个字符")
         return text
 
 
@@ -161,7 +161,7 @@ def update_chat_group(
         instructions=body.instructions,
     )
     if group is None:
-        raise HTTPException(404, "主题不存在")
+        raise HTTPException(404, "工作空间不存在")
     return _serialize(group)
 
 
@@ -211,7 +211,7 @@ async def _delete_chat_group_locked(
     )
     live_ids = set(await engine.running_chat_session_ids())
     if any(s.status.value == "running" or s.id in live_ids for s in sessions):
-        raise HTTPException(409, "主题中有对话正在运行，请先停止后再删除。")
+        raise HTTPException(409, "工作空间中有对话正在运行，请先停止后再删除。")
     group_workspace = None
     if delete_workspace:
         await engine.ensure_user_home_async(user_id)
@@ -238,7 +238,7 @@ async def _delete_chat_group_locked(
             )
         except Exception as exc:
             raise HTTPException(
-                502, "会话关联的远程电脑清理失败，请重试删除主题"
+                502, "会话关联的远程电脑清理失败，请重试删除工作空间"
             ) from exc
         deleted_sessions += int(result["deleted"])
     try:
@@ -251,14 +251,14 @@ async def _delete_chat_group_locked(
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
     if not deleted:
-        raise HTTPException(409, "主题删除未完成，请重试。")
+        raise HTTPException(409, "工作空间删除未完成，请重试。")
     try:
         await asyncio.to_thread(
             _remove_topic_assets, engine.session_manager.workspace, group_id
         )
     except (OSError, HTTPException):
         log.warning(
-            "主题已删除，资产目录清理失败，需人工清理: %s",
+            "工作空间已删除，资产目录清理失败，需人工清理: %s",
             engine.session_manager.workspace / "topics" / group_id,
             exc_info=True,
         )
@@ -274,7 +274,7 @@ def _topic_asset_path(workspace: Path, group_id: str) -> Path:
     root = workspace / "topics"
     target = root / group_id
     if root.is_symlink() or target.is_symlink():
-        raise HTTPException(409, "主题资产目录不能是软链接")
+        raise HTTPException(409, "工作空间资产目录不能是软链接")
     return target
 
 

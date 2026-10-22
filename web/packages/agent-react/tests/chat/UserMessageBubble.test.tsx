@@ -60,7 +60,7 @@ describe("UserMessageBubble 引用重跑消息", () => {
     expect(html).not.toContain("[引用]")
   })
 
-  it.each(["streaming", "completed"] as const)("%s 重跑消息仍显示本轮明确引用的主题资产", (status) => {
+  it.each(["streaming", "completed"] as const)("%s 重跑消息仍显示本轮明确引用的工作空间资产", (status) => {
     const content = [
       "以下消息和 step 产物标记为 deprecated_by_rerun，请基于最新用户假设从 step2 开始完整重新推演，不要复用旧结论。",
       "",
@@ -73,9 +73,9 @@ describe("UserMessageBubble 引用重跑消息", () => {
     } as UserChatMessage} />)
     expect(html).toContain("重跑自 step 2")
     expect(html).toContain("参考最新报告重新执行")
-    expect(html).toContain("引用的主题资产")
-    expect(html).toContain("主题资产 · 报告/本周.md")
-    expect(html.match(/aria-label="引用的主题资产"/g)).toHaveLength(1)
+    expect(html).toContain("引用的工作空间资产")
+    expect(html).toContain("工作空间资产 · 报告/本周.md")
+    expect(html.match(/aria-label="引用的工作空间资产"/g)).toHaveLength(1)
   })
 
   it("兼容没有用户输入标签的历史引用消息", () => {

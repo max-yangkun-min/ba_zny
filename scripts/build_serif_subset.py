@@ -1,6 +1,6 @@
-"""Build (or verify) the serif subset used by the two hero titles.
+"""Build (or verify) the serif subset used by serif hero titles.
 
-Serif is a focus marker, not a style — only the two首页 hero titles use it
+Serif is a focus marker, not a style — the software factory hero title uses it
 (见仓库根 DESIGN.md §3). Shipping a full Chinese serif face (~24MB) for a few
 dozen glyphs makes no sense, so this script subsets Noto Serif SC down to
 exactly the characters those titles use, and can verify the shipped subset
@@ -17,8 +17,8 @@ quietly stops being serif. `--check` turns that into a hard failure.
 Regenerating needs network access (it downloads the upstream font) and
 fonttools, both of which are only needed when the title copy changes.
 
-Adding a third serif element means adding a source below. Before you do:
-DESIGN.md says serif belongs to hero titles only — a third one usually means
+Adding another serif element means adding a source below. Before you do:
+DESIGN.md says serif belongs to hero titles only — another one usually means
 the rule is being bent, not that the script needs extending.
 """
 
@@ -38,24 +38,13 @@ FONT_URL = "https://github.com/google/fonts/raw/main/ofl/notoserifsc/NotoSerifSC
 
 TITLE_MARKER = "data-serif-title"
 
-GREETING_ARRAY = re.compile(
-    r"const GREETING_MESSAGES\s*=\s*\[(?P<body>.*?)\]", re.DOTALL
-)
-
 SOURCES: tuple[tuple[str, Path, re.Pattern[str]], ...] = (
     (
         "软件工厂首页",
         WEB_SRC / "components/studio/app-dev/SoftwareFactoryTemplateCenter.tsx",
         re.compile(rf"{TITLE_MARKER}[^>]*>\s*(?P<text>[^<]+?)\s*<", re.MULTILINE),
     ),
-    (
-        "智能助手首页问候语",
-        WEB_SRC / "components/home/GreetingHeader.tsx",
-        GREETING_ARRAY,
-    ),
 )
-
-STRING_LITERAL = re.compile(r'"([^"]*)"')
 
 
 def read_title_texts() -> list[tuple[str, str]]:
@@ -66,13 +55,9 @@ def read_title_texts() -> list[tuple[str, str]]:
         if not match:
             raise SystemExit(
                 f"在 {path} 里找不到 {label} 的衬线文案。\n"
-                f"衬线文案必须保持脚本能扫到的形式（{TITLE_MARKER} 标记，"
-                f"或 GREETING_MESSAGES 数组），否则字体子集会漏字形。"
+                f"衬线文案必须保持脚本能扫到的形式（{TITLE_MARKER} 标记），否则字体子集会漏字形。"
             )
-        if "body" in match.groupdict():
-            found += [(label, s) for s in STRING_LITERAL.findall(match.group("body"))]
-        else:
-            found.append((label, match.group("text")))
+        found.append((label, match.group("text")))
     return found
 
 

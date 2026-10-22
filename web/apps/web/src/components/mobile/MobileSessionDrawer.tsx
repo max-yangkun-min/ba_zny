@@ -281,20 +281,20 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
           ) : null}
 
           <div className="mt-3 max-h-48 overflow-y-auto px-3">
-            <div className="flex items-center justify-between px-1 pb-1 text-xs font-medium text-muted-foreground"><span>主题</span><button type="button" aria-label="新建主题" title="新建主题" className="rounded p-1" onClick={() => setCreateGroupOpen(true)}><Plus size={14} /></button></div>
-            {groupsPending ? <p className="px-1 py-1 text-xs text-muted-foreground">加载主题中…</p> : groupsError ? (
-              <div className="px-1 py-1 text-xs text-muted-foreground"><p>主题加载失败</p><button type="button" onClick={() => void refetchGroups()} className="mt-1 rounded-md border border-border px-2 py-1 text-foreground">重试</button></div>
+            <div className="flex items-center justify-between px-1 pb-1 text-xs font-medium text-muted-foreground"><span>工作空间</span><button type="button" aria-label="新建工作空间" title="新建工作空间" className="rounded p-1" onClick={() => setCreateGroupOpen(true)}><Plus size={14} /></button></div>
+            {groupsPending ? <p className="px-1 py-1 text-xs text-muted-foreground">加载工作空间中…</p> : groupsError ? (
+              <div className="px-1 py-1 text-xs text-muted-foreground"><p>工作空间加载失败</p><button type="button" onClick={() => void refetchGroups()} className="mt-1 rounded-md border border-border px-2 py-1 text-foreground">重试</button></div>
             ) : chatGroups.length ? chatGroups.map((group) => (
               <div key={group.id}>
               <div className="flex min-h-11 items-center gap-1 rounded-lg px-2 active:bg-accent">
-                <button type="button" aria-label={`${expandedTopics.has(group.id) ? "收起" : "展开"}主题 ${group.name}`} aria-expanded={expandedTopics.has(group.id)} className="rounded p-1" onClick={() => setExpandedTopics((current) => { const next = new Set(current); if (next.has(group.id)) next.delete(group.id); else next.add(group.id); return next })}><ChevronRight size={14} className={expandedTopics.has(group.id) ? "rotate-90" : ""} /></button>
+                <button type="button" aria-label={`${expandedTopics.has(group.id) ? "收起" : "展开"}工作空间 ${group.name}`} aria-expanded={expandedTopics.has(group.id)} className="rounded p-1" onClick={() => setExpandedTopics((current) => { const next = new Set(current); if (next.has(group.id)) next.delete(group.id); else next.add(group.id); return next })}><ChevronRight size={14} className={expandedTopics.has(group.id) ? "rotate-90" : ""} /></button>
                 <button type="button" onClick={() => go(`/chat/groups/${group.id}`)} className="flex min-w-0 flex-1 items-center gap-2 py-3 text-left text-[13px] text-foreground">
                   {expandedTopics.has(group.id) ? <FolderOpen size={14} className="shrink-0" /> : <Folder size={14} className="shrink-0" />}<span className="min-w-0 flex-1 truncate">{group.name}</span><span className="text-[11px] text-muted-foreground">{group.member_count} 人</span>
                 </button>
                 <button
                   type="button"
-                  aria-label={`在主题 ${group.name} 中新建会话`}
-                  title="在此主题新建会话"
+                  aria-label={`在工作空间 ${group.name} 中新建会话`}
+                  title="在此工作空间新建会话"
                   disabled={creatingGroupId !== null}
                   onClick={() => {
                     if (creatingGroupId) return
@@ -313,7 +313,7 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
               </div>
               {expandedTopics.has(group.id) ? <MobileTopicSessions groupId={group.id} userId={user?.id || ""} showSdk={showSdk} onNavigate={go} /> : null}
               </div>
-            )) : <p className="px-1 py-1 text-xs text-muted-foreground">暂无主题</p>}
+            )) : <p className="px-1 py-1 text-xs text-muted-foreground">暂无工作空间</p>}
           </div>
 
           <div ref={setScrollRoot} className="mt-3 min-h-0 flex-1 overflow-y-auto px-3 pb-3">
@@ -345,7 +345,7 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
                 </h2>
                 {group.sessions.map((session) => (
                   <div key={session.id} className="flex min-h-11 items-center gap-1 rounded-lg px-2 active:bg-accent">
-                    <button type="button" onClick={() => go(getSessionRoute(session))} className="min-w-0 flex-1 truncate text-left text-[13px] text-foreground"><span className="block truncate">{getSessionTitleWithoutInternalId(session, "新会话")}</span><span className="block truncate text-[11px] text-muted-foreground">{chatGroups.find((topic) => topic.id === session.chat_group_id)?.name ?? "未关联主题"}</span></button>
+                    <button type="button" onClick={() => go(getSessionRoute(session))} className="min-w-0 flex-1 truncate text-left text-[13px] text-foreground"><span className="block truncate">{getSessionTitleWithoutInternalId(session, "新会话")}</span><span className="block truncate text-[11px] text-muted-foreground">{chatGroups.find((topic) => topic.id === session.chat_group_id)?.name ?? "未归属工作空间"}</span></button>
                     <DropdownMenu>
                       <DropdownMenuTrigger
                         aria-label="移动对话"
