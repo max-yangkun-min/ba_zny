@@ -28,3 +28,29 @@ test('market health uses validated shared queries, persists partial source cover
     assert.equal(check.datasetId,ordinary.json().id);assert.equal(check.connection,'cached_response');assert.equal(check.fields.rate,12.5);assert.equal(check.business,'limited');assert.notEqual(check.datasetId,f.market.catalog(admin.record.id).find(c=>c.capability==='quotes')?.sources[0].verification?.datasetId);
   }finally{await f.app.close();await rm(directory,{recursive:true,force:true});}
 });
+
+test('health starts independent checks immediately and waits only for the matching directory or calendar',async()=>{
+  const {Store}=await import('../server/store.js');const {MarketHealth}=await import('../server/market/health.js');
+  const directory=await mkdtemp(join(tmpdir(),'health-dependencies-')),store=new Store(directory);seedAdmin(store);const auth=await fixtureLogin(store,'admin');
+  const deferred=()=>{let resolve!:()=>void;const promise=new Promise<void>(r=>resolve=r);return {promise,resolve};};
+  const tdx=deferred(),sw=deferred(),calendar=deferred(),daily=deferred(),tdxMembers=deferred(),swMembers=deferred(),minute=deferred();const calls:string[]=[];
+  const planned=[['industries','tdx'],['industries','sw'],['calendar','tdx'],['daily','baostock'],['members','tdx'],['members','sw'],['minute','tdx']];
+  const market={catalog:()=>planned.map(([capability,id])=>({capability,sources:[{id,state:'requires_verification'}]})),query:async(_actor:any,q:any)=>{
+    calls.push(q.capability+':'+q.source);
+    if(q.capability==='industries')await (q.source==='tdx'?tdx:sw).promise;
+    if(q.capability==='calendar')await calendar.promise;
+    if(q.capability==='daily')daily.resolve();
+    if(q.capability==='members'){assert.deepEqual(q.params.names,[q.source==='tdx'?'受控行业':'850111.SI']);(q.source==='tdx'?tdxMembers:swMembers).resolve();}
+    if(q.capability==='minute'){assert(q.params.date);minute.resolve();}
+    return {id:'fixture',capability:q.capability,source:q.source,status:'available',rows:q.capability==='industries'?[{code:'850111.SI',name:'受控行业',level:3}]:[{date:'2025-01-02'}],missing:[],coverage:{historicalPointInTimeVerified:false},access:{cache:'miss',providerRequests:1,latencyMs:1},provenance:{request:q,fetchedAt:'2026-10-20T00:00:00Z'}};
+  }};
+  const health=new MarketHealth(store,market as any);
+  try{
+    health.start({owner:auth.record.id,credential:auth.token,assertActive:()=>{}},'independent-health-check');
+    await daily.promise;assert(!calls.includes('members:tdx'));assert(!calls.includes('members:sw'));assert(!calls.includes('minute:tdx'));
+    tdx.resolve();await tdxMembers.promise;assert(!calls.includes('members:sw'));assert(!calls.includes('minute:tdx'));
+    calendar.resolve();await minute.promise;sw.resolve();await swMembers.promise;
+    await new Promise<void>(resolve=>setImmediate(resolve));
+    const report=health.list(auth.record.id)[0];assert.equal(report.status,'completed');assert.equal(report.result.completed,7);assert.equal(calls.length,7);
+  }finally{tdx.resolve();sw.resolve();calendar.resolve();await health.close();store.close();await rm(directory,{recursive:true,force:true});}
+});

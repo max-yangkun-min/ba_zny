@@ -1,5 +1,7 @@
 import sys
 import unittest
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -68,6 +70,33 @@ class PublicResearchTests(unittest.TestCase):
             self.assertTrue(result["missing"])
             with self.assertRaises(ValueError):
                 public.sw_members({"names": ["IT设备"]})
+
+    def test_sw_pages_start_together_and_keep_industry_ownership(self):
+        try:
+            import pandas as pd
+        except ImportError:
+            self.skipTest("Requires provider environment with pandas")
+        release, started = threading.Event(), threading.Event()
+        lock, calls = threading.Lock(), []
+        directory = {"data": [{"code": "850111.SI", "name": "种子"}, {"code": "850112.SI", "name": "其他"}], "receipts": [], "source": "fixture"}
+        def get(url):
+            with lock:
+                calls.append(url)
+                if len(calls) == 2:
+                    started.set()
+            self.assertTrue(release.wait(5))
+            return ("600000.SH" if url.endswith("850111.SI") else "000001.SZ").encode()
+        def table(text, **kwargs):
+            return [pd.DataFrame([{"股票代码": text.read(), "股票简称": "fixture"}])]
+        with patch.object(public, "sw_directory", return_value=directory), patch.object(public, "get", side_effect=get), patch.object(pd, "read_html", side_effect=table), ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(public.sw_members, {"names": ["850111.SI", "850112.SI"]})
+            try:
+                self.assertTrue(started.wait(5), "independent industry pages were serialized")
+            finally:
+                release.set()
+            data = result.result(timeout=5)
+        self.assertEqual([(r["industry_code"], r["code"]) for r in data["data"]], [("850111.SI", "600000.SH"), ("850112.SI", "000001.SZ")])
+        self.assertEqual(len(data["receipts"]), 2)
 
     def test_news_bounds_deduplicates_and_never_relabels_unrelated_market_news(self):
         # Dependencies are in the dedicated provider environment, not the app runtime.

@@ -1,11 +1,15 @@
 """Market provider boundary. No strategy rules or model calls live here."""
 import datetime as dt
+from concurrent.futures import ThreadPoolExecutor
 import json
 import re
 import time
 from tdx_provider import TDX
 from tdx_market import market_code
 
+
+# Shared across HTTP batches; queued tasks check the batch deadline before fetching.
+PUBLIC_QUERIES = ThreadPoolExecutor(max_workers=3, thread_name_prefix="market-query")
 
 def _stamp(value):
     if not value:
@@ -148,17 +152,22 @@ def public_query(body):
         raise ValueError("免费历史源每批最多10只证券，请拆分查询；不会退回通达信取数")
     started = time.monotonic()
     label = {"baostock": "BaoStock", "tencent": "腾讯证券", "cninfo": "巨潮资讯", "sse": "上海证券交易所"}[source]
-    for code in codes:
-        if time.monotonic() - started > 70:
-            missing.append({"code": code, "reason": "本批历史取数达到时间限制"})
-            continue
+    def fetch(code):
+        remaining = 70 - (time.monotonic() - started)
+        if remaining <= 0:
+            raise ValueError("本批历史取数达到时间限制")
         p = {k: params[k] for k in ("start", "end") if k in params}
         if code:
             p["code"] = code
         elif key == "news_sse" and params.get("code"):
             p["code"] = params["code"]
+        return history(key, p, timeout=min(20, remaining))
+
+    # Submit all independent work first, then assemble in the requested order.
+    pending = [(code, PUBLIC_QUERIES.submit(fetch, code)) for code in codes]
+    for code, future in pending:
         try:
-            receipt = history(key, p, timeout=max(1, min(20, 70 - (time.monotonic() - started))))
+            receipt = future.result()
             stamps.append(receipt["fetched_at"])
             data = receipt["data"]
             if key == "calendar":

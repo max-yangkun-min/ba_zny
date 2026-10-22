@@ -28,28 +28,29 @@ export class MarketHealth {
       const blank=(capability:MarketQuery['capability'],source:MarketQuery['source'],connection:CapabilityCheck['connection'],reason:string):CapabilityCheck=>({key:capability,source,status:'unavailable',connection,fields:{rate:null,rows:0,valid:0,total:0,missing:[]},business:connection==='not_connected'?'not_connected':'insufficient',historical:{status:'unverified',declaredVerified:false,reason:'未取得独立的历史区间覆盖和首次可得证据。'},checked_at:new Date().toISOString(),latency_ms:null,providerRequests:0,returned:0,marketTime:null,fetchedAt:null,reason});
       const query=async(q:MarketQuery)=>{guard();try{const d=await this.market.query({...actor,assertActive:guard},q);record(assessDataset(d));return d;}catch(e){guard();record(blank(q.capability,q.source,'unconfirmed',e instanceof ApiError?e.message:'请求未完成，未取得可核验样本'));return null;}};
       save();
-      const directories=new Map<string,Awaited<ReturnType<typeof query>>>();
-      for(const source of ['tdx','sw'] as const){if(planned.some(p=>p.capability==='industries'&&p.source===source&&p.connected))directories.set(source,await query({source,capability:'industries',params:{}}));else record(blank('industries',source,'not_connected','该来源的行业目录尚未接通，未发起上游请求。'));}
-      const calendar=planned.some(p=>p.capability==='calendar'&&p.source==='tdx'&&p.connected)?await query({source:'tdx',capability:'calendar',params:{start,end}}):null;
+      const directories=new Map<string,ReturnType<typeof query>>();
+      for(const source of ['tdx','sw'] as const){if(planned.some(p=>p.capability==='industries'&&p.source===source&&p.connected))directories.set(source,query({source,capability:'industries',params:{}}));else record(blank('industries',source,'not_connected','该来源的行业目录尚未接通，未发起上游请求。'));}
+      const calendar=planned.some(p=>p.capability==='calendar'&&p.source==='tdx'&&p.connected)?query({source:'tdx',capability:'calendar',params:{start,end}}):null;
       if(!calendar&&!checks.some(c=>c.key==='calendar'&&c.source==='tdx'))record(blank('calendar','tdx','not_connected','该来源尚未接通。'));
-      const previousDay=calendar?.rows.map(r=>String(r.date)).filter(d=>/^\d{4}-\d{2}-\d{2}$/.test(d)&&d<end).sort().at(-1);
-      for(const item of planned){
-        guard();if(checks.some(c=>c.key===item.capability&&c.source===item.source))continue;
-        if(!item.connected){record(blank(item.capability,item.source,'not_connected','该能力未配置适配入口，未发起上游请求。'));continue;}
+      const work=planned.map(async item=>{
+        guard();if(item.capability==='industries'||item.capability==='calendar'&&item.source==='tdx')return;
+        if(!item.connected){record(blank(item.capability,item.source,'not_connected','该能力未配置适配入口，未发起上游请求。'));return;}
         let params:MarketQuery['params']={};
         switch(item.capability){
           case 'securities':params={search:'600000',limit:2};break;
           case 'quotes':params={codes:['600000.SH']};break;
           case 'daily':params={codes:['600000.SH'],start:'2025-08-01',end:'2025-08-08',...(item.source==='tdx'?{days:1000}:{})};break;
           case 'calendar':params={start,end};break;
-          case 'minute':if(!previousDay){record(blank(item.capability,item.source,'not_requested','交易日历未提供可用的已结束交易日，未猜测分钟行情日期。'));continue;}params={code:'600000.SH',date:previousDay};break;
-          case 'members':{const directory=directories.get(item.source),industry=directory?.rows.find(r=>typeof r.code==='string'&&typeof r.name==='string'&&(item.source!=='sw'||r.level===3))||directory?.rows.find(r=>typeof r.code==='string'&&typeof r.name==='string');if(!industry){record(blank(item.capability,item.source,'not_requested','对应分类目录不可用，未猜测行业或跨分类替代。'));continue;}params={names:[item.source==='sw'?industry.code:industry.name]};break;}
+          case 'minute':{const days=await calendar,previousDay=days?.rows.map(r=>String(r.date)).filter(d=>/^\d{4}-\d{2}-\d{2}$/.test(d)&&d<end).sort().at(-1);if(!previousDay){record(blank(item.capability,item.source,'not_requested','交易日历未提供可用的已结束交易日，未猜测分钟行情日期。'));return;}params={code:'600000.SH',date:previousDay};break;}
+          case 'members':{const directory=await directories.get(item.source),industry=directory?.rows.find(r=>typeof r.code==='string'&&typeof r.name==='string'&&(item.source!=='sw'||r.level===3))||directory?.rows.find(r=>typeof r.code==='string'&&typeof r.name==='string');if(!industry){record(blank(item.capability,item.source,'not_requested','对应分类目录不可用，未猜测行业或跨分类替代。'));return;}params={names:[item.source==='sw'?industry.code:industry.name]};break;}
           case 'news':params={start:new Date(Date.parse(end)-365*86400000).toISOString().slice(0,10),end};break;
           case 'corporate_actions':params={code:'600000.SH',start:'2025-01-01',end:'2025-12-31'};break;
           default:params={code:'600000.SH',start:'2025-08-01',end:'2025-08-31'};
         }
         await query({capability:item.capability,source:item.source,params});
-      }
+      });
+      const settled=await Promise.allSettled([...directories.values(),calendar,...work]);
+      const failed=settled.find(r=>r.status==='rejected');if(failed?.status==='rejected')throw failed.reason;
       guard();body.status='completed';save();
     }catch(e){body.status='failed';body.error=e instanceof ApiError?e.message:'数据探测未完成，请检查连接与授权';}
     finally{this.store.db.prepare('UPDATE research_market_health SET body=? WHERE id=?').run(JSON.stringify(body),body.id);}})();

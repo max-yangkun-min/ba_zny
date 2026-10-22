@@ -23,6 +23,21 @@ class HistoricalDataTests(unittest.TestCase):
         self.root.stop()
         self.tmp.cleanup()
 
+    def test_process_slot_wait_uses_the_request_deadline_without_late_subprocess(self):
+        class Slots:
+            def acquire(self, timeout):
+                self.timeout = timeout
+                return True
+            def release(self):
+                self.released = True
+        slots = Slots()
+        with patch.object(h, "QUERY_SLOTS", slots), patch.object(h.time, "monotonic", side_effect=[0, 1, 2, 21]), patch.object(h.subprocess, "run") as run:
+            with self.assertRaises(ValueError):
+                h.query("daily", {"code": "600000.SH", "start": "2024-01-02", "end": "2024-01-08"}, timeout=20)
+        self.assertEqual(slots.timeout, 18)
+        self.assertTrue(slots.released)
+        run.assert_not_called()
+
     def test_same_query_coalesces_while_independent_queries_run_in_three_slots(self):
         release, started = threading.Event(), threading.Event()
         lock = threading.Lock()

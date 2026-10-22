@@ -1,5 +1,6 @@
 """Bounded public research adapters. Observed data never proves historical PIT."""
 import datetime as dt
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import math
 import re
@@ -49,13 +50,18 @@ def sw_members(params):
     from io import StringIO
     directory = sw_directory()
     rows, receipts = [], directory["receipts"]
+    nodes = []
     for selected in params["names"]:
         matches = [r for r in directory["data"] if selected in (r["code"], r["name"])]
         if len(matches) != 1:
             raise ValueError("请从申万独立目录选择唯一行业代码")
         node = matches[0]
         url = "https://legulegu.com/stockdata/index-composition?industryCode=" + node["code"]
-        raw = get(url)
+        nodes.append((node, url))
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        pending = [(node, url, pool.submit(get, url)) for node, url in nodes]
+        pages = [(node, url, future.result()) for node, url, future in pending]
+    for node, url, raw in pages:
         table = pd.read_html(StringIO(raw.decode("utf-8")), converters={"股票代码": str})[0]
         for item in table.to_dict("records"):
             code = str(item.get("股票代码", "")).strip().upper()

@@ -1,5 +1,6 @@
 import datetime as dt
 import threading
+from concurrent.futures import ThreadPoolExecutor
 import unittest
 from unittest.mock import patch
 import sys
@@ -11,6 +12,68 @@ from tdx_worker import CountedSDK, SDK_INVOCATIONS
 
 
 class MarketBoundaryTests(unittest.TestCase):
+    def test_public_batches_share_three_workers_and_keep_order_partial_failures_and_time(self):
+        release, started = threading.Event(), threading.Event()
+        lock = threading.Lock()
+        active, maximum, calls = 0, 0, []
+        def history(key, params, timeout):
+            nonlocal active, maximum
+            code = params["code"]
+            with lock:
+                active += 1
+                maximum = max(maximum, active)
+                calls.append(code)
+                if active == 3:
+                    started.set()
+            try:
+                self.assertTrue(release.wait(5))
+                if code == "600001.SH":
+                    raise ValueError("fixture missing")
+                return {"data": [{"date": "2026-10-20", "close": 10}], "fetched_at": "2026-10-20T00:00:00Z"}
+            finally:
+                with lock:
+                    active -= 1
+        def query(codes):
+            return market_data.query({"source": "baostock", "capability": "daily", "params": {"codes": codes, "start": "2026-10-19", "end": "2026-10-20"}})
+        with patch("historical_data.query", side_effect=history), ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(query, ["600000.SH", "600001.SH", "600002.SH", "600003.SH"])
+            second = pool.submit(query, ["600004.SH", "600005.SH"])
+            try:
+                self.assertTrue(started.wait(5), "same-batch requests were serialized")
+                self.assertEqual(maximum, 3)
+            finally:
+                release.set()
+            a, b = first.result(timeout=5), second.result(timeout=5)
+        self.assertEqual(maximum, 3)
+        self.assertEqual(len(calls), 6)
+        self.assertEqual([r["code"] for r in a["rows"]], ["600000.SH", "600002.SH", "600003.SH"])
+        self.assertEqual([r["code"] for r in b["rows"]], ["600004.SH", "600005.SH"])
+        self.assertEqual(a["missing"][0]["code"], "600001.SH")
+        self.assertEqual(a["fetchedAt"], "2026-10-20T00:00:00Z")
+
+    def test_expired_queued_batch_never_fetches_remaining_symbols(self):
+        release, started = threading.Event(), threading.Event()
+        lock = threading.Lock()
+        now, calls = [0], []
+        def history(key, params, timeout):
+            with lock:
+                calls.append(params["code"])
+                if len(calls) == 3:
+                    started.set()
+            self.assertTrue(release.wait(5))
+            return {"data": [{"date": "2026-10-20", "close": 10}], "fetched_at": "original"}
+        with patch("historical_data.query", side_effect=history), patch("market_data.time.monotonic", side_effect=lambda: now[0]), ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(market_data.query, {"source": "baostock", "capability": "daily", "params": {"codes": [f"60000{i}.SH" for i in range(6)]}})
+            try:
+                self.assertTrue(started.wait(5))
+                now[0] = 71
+            finally:
+                release.set()
+            result = future.result(timeout=5)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(len(result["rows"]), 3)
+        self.assertEqual(len(result["missing"]), 3)
+
     def test_security_search_uses_a_cached_public_directory_without_tdx_or_historical_claims(self):
         receipt = {"fetched_at": "2026-10-19T01:00:00Z", "data": [{"code": "600000.SH", "name": "浦发银行", "listedAt": "1999-11-10", "delistedAt": None, "status": "1"}, {"code": "000001.SZ", "name": "平安银行", "listedAt": "1991-04-03", "delistedAt": None, "status": "1"}]}
         with patch("historical_data.query", return_value=receipt) as history, patch.object(market_data.TDX, "fetch") as tdx:
