@@ -1,3 +1,6 @@
+import {EmailService} from './email.js';
+import {emailTools} from './email-tools.js';
+import {registerEmail} from './app/email.js';
 import Fastify from 'fastify';
 import cookie from '@fastify/cookie';
 import staticFiles from '@fastify/static';
@@ -33,6 +36,8 @@ export async function createApp(directory = resolve('data'),options:{clientFacto
   const tokenOf = (req: any) => (req.headers.authorization || req.headers['x-gapup-auth'])?.replace(/^Bearer /,'') || req.cookies.ta_session || '';
   const v2=registerV2(app,store,directory,tokenOf);
   registerAuth(app,config,store,v2.store);
+  const email=new EmailService(v2.store);
+  registerEmail(app,store,email,tokenOf);
   const market=registerMarket(app,store,directory,tokenOf,options.marketProviders);
   const strategies=registerStrategies(app,store,directory,tokenOf);
   await installBuiltinStrategies(strategies);
@@ -53,7 +58,7 @@ export async function createApp(directory = resolve('data'),options:{clientFacto
   registerConversations(app,store,conversations,tokenOf);
   const followups=new ResearchFollowups(research,runtime,strategies,conversations);
   registerResearchExecution(app,store,research,runtime,tokenOf,followups);
-  runtime.setApplicationTools((actor,credential)=>domainTools(observations,evaluation,actor,credential,followups));
+  runtime.setApplicationTools((actor,credential,client)=>[...domainTools(observations,evaluation,actor,credential,followups),...emailTools(email,research,actor,client)]);
   if(options.startWorkers!==false)app.addHook('onReady',()=>observations.start());
   app.addHook('onRequest',async (req,reply) => {
     reply.header('X-Content-Type-Options','nosniff');
@@ -92,5 +97,5 @@ export async function createApp(directory = resolve('data'),options:{clientFacto
       ? reply.code(404).send({error:'接口或资源不存在'}) : reply.sendFile('index.html'));
   }
   app.addHook('onClose',async () => {await observations.close();await evaluation.close();await runtime.close();await market.close();store.close();});
-  return {app,store,v2,market,strategies,research,runtime,evaluation,observations,conversations};
+  return {app,store,v2,market,strategies,research,runtime,evaluation,observations,conversations,email};
 }

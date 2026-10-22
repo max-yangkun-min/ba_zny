@@ -19,8 +19,8 @@ import type {ResearchActor} from '../research/service.js';
 
 type Connection=Awaited<ReturnType<typeof createResearchSession>>;
 export class ResearchRuntime {
-  private applicationTools?: (actor:(sessionId:string)=>ResearchActor,credential:string)=>AppTool[];
-  setApplicationTools(factory:(actor:(sessionId:string)=>ResearchActor,credential:string)=>AppTool[]){this.applicationTools=factory;}
+  private applicationTools?: (actor:(sessionId:string)=>ResearchActor,credential:string,client:BladeClient)=>AppTool[];
+  setApplicationTools(factory:(actor:(sessionId:string)=>ResearchActor,credential:string,client:BladeClient)=>AppTool[]){this.applicationTools=factory;}
   readonly questions:ResearchQuestions;
   readonly journal:Executions;private worker:string;private timer:ReturnType<typeof setInterval>|null=null;
   private wakeScheduled=false;
