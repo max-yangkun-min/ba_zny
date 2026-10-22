@@ -1,9 +1,9 @@
 import { ChatMenu, type ChatMode } from './ChatMenu';
-import { useDialogBackdrop } from './dialog-backdrop';
+import { Modal } from './Modal';
 import { htmlPreviewDocument } from './file-preview';
 import { RecentArtifact } from './ArtifactIcon';
 import { Schedules } from "./Schedules";
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, lazy, Suspense } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, lazy, Suspense } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { MessageCircle, Settings, ArrowUp, Plus, X, FileText, ArrowUpRight, Download, Check, Clock3, ChevronDown, LoaderCircle, Reply, Copy, PanelRight, CircleDot, Shapes } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
@@ -447,29 +447,6 @@ function TaskProgress({ task, baUrl, onClose }: { task: Task; baUrl?: string | n
 
 const DEBUG_LABELS: Record<string, string> = { user: '用户输入', assistant: '智能体输出', tool: '工具结果', error: '运行错误', delegated: '任务委派', appended: '追加指令', stopped: '任务已停止', published_message: '发布用户消息', connection_error: '连接信息', delivery_uncertain: '发送确认' };
 function formatSize(size: number) { return size < 1024 ? `${size} B` : size < 1024 * 1024 ? `${(size / 1024).toFixed(1)} KB` : `${(size / 1024 / 1024).toFixed(1)} MB`; }
-function Modal({ title, children, onClose, wide, className = '', titleAction, dismissible = true }: { title: string; children: ReactNode; onClose: () => void; wide?: boolean; className?: string; titleAction?: ReactNode; dismissible?: boolean }) {
-  const dialog = useRef<HTMLDialogElement>(null); const label = useId();
-  const [closing, setClosing] = useState(false);
-  const close = () => {
-    if (!dismissible || closing) return;
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches || document.hidden) onClose();
-    else setClosing(true);
-  };
-  useEffect(() => {
-    if (!closing) return;
-    const media = window.matchMedia('(prefers-reduced-motion: reduce)');
-    const finish = () => { if (media.matches || document.hidden) onClose(); };
-    media.addEventListener('change', finish); document.addEventListener('visibilitychange', finish);
-    return () => { media.removeEventListener('change', finish); document.removeEventListener('visibilitychange', finish); };
-  }, [closing, onClose]);
-  useEffect(() => {
-    const el = dialog.current!; const opener = document.activeElement as HTMLElement | null;
-    el.showModal(); (el.querySelector<HTMLElement>('[data-autofocus]') ?? el.querySelector<HTMLElement>('[aria-label="关闭"]'))?.focus();
-    return () => { el.close(); if (opener?.isConnected && !opener.closest('[inert]')) opener.focus({ preventScroll: true }); };
-  }, []);
-  const backdrop = useDialogBackdrop(close);
-  return <dialog ref={dialog} aria-labelledby={label} inert={closing} className={`modal ${wide ? 'wide' : ''} ${className} ${closing ? 'closing' : ''}`} onAnimationEnd={e => { if (e.target === e.currentTarget && e.animationName === 'modal-disappear') onClose(); }} onCancel={e => { e.preventDefault(); close(); }} {...backdrop}><header><div className="modal-title"><h2 id={label} title={title}>{title}</h2>{titleAction}</div><button onClick={close} disabled={!dismissible} aria-label="关闭"><X size={19} /></button></header>{children}</dialog>;
-}
 function FilePreview({ file, onClose, fullscreen = false }: { file: Attachment; onClose: () => void; fullscreen?: boolean }) {
   const [attempt, setAttempt] = useState(0);
   const [content, setContent] = useState(''); const [blobUrl, setBlobUrl] = useState(''); const [error, setError] = useState('');

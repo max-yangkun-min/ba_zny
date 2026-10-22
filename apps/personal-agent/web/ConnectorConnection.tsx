@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { LoaderCircle, X } from 'lucide-react';
-import { useDialogBackdrop } from './dialog-backdrop';
+import { LoaderCircle } from 'lucide-react';
+import { Modal } from './Modal';
 import { api } from './api';
 import { BrowserPanel } from './Browser';
 
@@ -41,17 +41,14 @@ export function ConnectorConnection({ name, label, onChanged }: { name: string; 
 }
 
 function ConnectionForm({ name, label, view, authorization, onClose, onReload, onConnected }: { authorization?: Awaited<ReturnType<typeof api.startConnectorAuthorization.mutate>>; name: string; label: string; view: View; onClose: () => void | Promise<void>; onReload: () => Promise<void>; onConnected: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const control = useRef<{ release: () => Promise<void> } | null>(null);
   const [draft, setDraft] = useState<Record<string, string>>({});
   const [error, setError] = useState('');
   const connect = useMutation({ mutationFn: (input: Parameters<typeof api.connectConnector.mutate>[0]) => api.connectConnector.mutate(input) });
-  useEffect(() => { const el = dialog.current; el?.showModal(); return () => el?.close(); }, []);
   const close = async () => {
     try { if (authorization) await control.current?.release(); await onClose(); }
     catch { setError('登录窗口尚未关闭，请重试。'); }
   };
-  const backdrop = useDialogBackdrop(() => { if (!connect.isPending) void close(); });
   const schema = view.config.schema ?? { type: 'object', properties: {} };
   const properties = schema.properties && typeof schema.properties === 'object' && !Array.isArray(schema.properties) ? schema.properties as Record<string, Property> : {};
   const fields = Object.entries(properties);
@@ -66,8 +63,7 @@ function ConnectionForm({ name, label, view, authorization, onClose, onReload, o
     return field.enum ? JSON.stringify(value) : ['object', 'array'].includes(fieldType(field) ?? '') ? JSON.stringify(value, null, 2) : String(value);
   };
   const change = (key: string, value: string) => setDraft(old => ({ ...old, [key]: value }));
-  return <dialog ref={dialog} className={`modal connector-form-dialog ${authorization ? 'connector-browser-dialog' : ''}`} aria-label={`连接 ${label}`} {...backdrop} onCancel={e => { e.preventDefault(); e.stopPropagation(); if (!connect.isPending) void close(); }}>
-    <header><h2>连接 {label}</h2><button aria-label="关闭连接表单" disabled={connect.isPending} onClick={() => { void close(); }}><X size={18} /></button></header>
+  return <Modal title={`连接 ${label}`} className={`connector-form-dialog ${authorization ? 'connector-browser-dialog' : ''}`} dismissible={!connect.isPending} onClose={close}>
     {authorization && <><p className="connector-action-note">在浏览器中完成登录或扫码，完成后点击“我已完成登录”。</p><BrowserPanel browser={authorization.browser} controlRef={control} onClose={() => { if (!connect.isPending) void close(); }} /></>}
     {unsupported || view.config.state === 'error' ? <><p role="alert">此连接器的配置暂时无法在这里编辑，请联系管理员检查连接器配置。</p></> : <form onSubmit={async e => {
       e.preventDefault(); setError('');
@@ -101,5 +97,5 @@ function ConnectionForm({ name, label, view, authorization, onClose, onReload, o
       {error && <p className="error" role="alert">{error}</p>}
       <div className="reset-actions"><button type="button" className="secondary-button" disabled={connect.isPending} onClick={() => { void close(); }}>取消</button><button className="settings-primary" disabled={connect.isPending}>{connect.isPending ? '正在连接并验证…' : authorization ? '我已完成登录' : '连接并验证'}</button></div>
     </form>}
-  </dialog>;
+  </Modal>;
 }

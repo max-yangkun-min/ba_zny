@@ -1,6 +1,7 @@
 @import "tailwindcss";
 @source "../../../web/packages/ui/src/components/dropdown-menu.tsx";
 @source "../../../web/packages/ui/src/components/tooltip.tsx";
+@source "../../../web/packages/ui/src/components/dialog.tsx";
 @theme { --color-canvas:#111213; --color-panel:#161719; --color-card:#202123; --color-line:#28292c; --color-copy:#dedee2; --color-muted:#8a8c94; --color-accent:#b2c5e7; }
 @layer base {
   :root { color-scheme:dark; }
@@ -137,9 +138,8 @@
   .login-screen { @apply grid min-h-dvh place-items-center px-6 py-12; background:radial-gradient(ellipse at 50% 28%,#282c34 0, #191a1c 60%); }
   .login-panel { @apply w-full max-w-[380px] text-center; } .login-eyebrow { @apply mt-7 text-xs tracking-widest text-muted; } .login-panel h1 { @apply mt-4 mb-5 text-[32px] font-medium leading-[1.55] tracking-tight text-[#eceef2]; } .login-panel p { @apply text-xs text-[#989da7]; } .login-panel > small { @apply mt-5 block text-[10px] text-[#6d7380]; }
   .login-button { @apply mx-auto mt-8 flex w-[220px] items-center justify-center gap-2 rounded-xl bg-accent px-4 py-3 text-[13px] font-medium text-[#202634] transition-colors hover:bg-[#c5d4ed] disabled:opacity-60; }
-  .modal { @apply fixed inset-0 m-auto max-h-[90dvh] w-[min(440px,calc(100vw-32px))] overflow-auto rounded-2xl border border-[#454b57] bg-[#25272d] p-6 text-copy shadow-2xl; } .modal[open] { animation:modal-appear .18s cubic-bezier(.2,.7,.2,1); } .modal::backdrop { background:#0008; backdrop-filter:blur(2px); animation:backdrop-appear .18s ease-out; }
-  .modal.closing { animation:modal-disappear .12s ease-in forwards; }
-  .modal.closing::backdrop { animation:backdrop-disappear .12s ease-in forwards; } .modal.wide { @apply w-[min(1000px,calc(100vw-32px))]; } .modal > header { @apply mb-5 flex items-center justify-between gap-3 border-b border-[#ffffff08] pb-4; } .modal h2 { @apply truncate text-[15px] font-medium leading-6; } .modal > header button { @apply shrink-0 text-muted; }
+  .modal { @apply fixed inset-0 m-auto max-h-[90dvh] w-[min(440px,calc(100vw-32px))] overflow-auto rounded-2xl border border-[#454b57] bg-[#25272d] p-6 text-copy shadow-2xl; } .modal[data-state="open"] { animation:modal-appear .18s cubic-bezier(.2,.7,.2,1); }
+  .modal.wide { @apply w-[min(1000px,calc(100vw-32px))]; } .modal > header { @apply mb-5 flex items-center justify-between gap-3 border-b border-[#ffffff08] pb-4; } .modal h2 { @apply truncate text-[15px] font-medium leading-6; } .modal > header button { @apply shrink-0 text-muted; }
   .reset-description { @apply mb-6 text-base leading-6 text-muted; }
   .reset-actions { @apply mt-5 flex justify-end gap-3; }
   .danger-button { @apply inline-flex items-center justify-center gap-2 rounded-lg bg-[#b84b4b] px-3 py-[6px] text-xs text-white hover:bg-[#c95757] disabled:opacity-50; }
@@ -214,9 +214,7 @@ select:focus-visible { outline:2px solid #92b3fa; outline-offset:2px; }
 .pending-files button:hover { background:#ffffff10; }
 .send-button > svg:not(.spin) { animation:send-icon-appear .14s ease-out; }
 @keyframes send-icon-appear { from { opacity:.4; scale:.8; } to { opacity:1; scale:1; } }
-@keyframes modal-disappear { to { opacity:0; transform:translateY(4px) scale(.99); } }
 @keyframes backdrop-appear { from { opacity:0; } to { opacity:1; } }
-@keyframes backdrop-disappear { to { opacity:0; } }
 
 .schedule-list{display:grid;gap:16px;min-width:0}.schedule-card{padding:16px;border:1px solid var(--color-line,#303135);border-radius:14px;min-width:0}.schedule-title{display:grid;gap:6px;width:100%;text-align:left;overflow-wrap:anywhere}.schedule-title span,.schedule-title small{color:var(--color-muted,#8a8c94)}.schedule-actions{display:flex;flex-wrap:wrap;gap:12px;margin:12px 0}.schedule-actions button{padding:6px 10px;border:1px solid var(--color-line,#303135);border-radius:8px}.schedule-details{display:grid;gap:12px;border-top:1px solid var(--color-line,#303135);padding-top:14px;margin-top:14px}.schedule-details pre{max-height:260px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}.schedule-details summary{cursor:pointer}.schedule-list button:disabled{opacity:.45;cursor:default}
 
@@ -290,10 +288,9 @@ select:focus-visible { outline:2px solid #92b3fa; outline-offset:2px; }
 
 .artifact-name-tooltip { z-index:100; max-width:min(320px,var(--radix-tooltip-content-available-width)); max-height:40dvh; overflow:hidden; padding:8px 12px; border:1px solid #45474e; border-radius:9px; background:#292b30; color:#ededee; font-size:13px; line-height:1.5; overflow-wrap:anywhere; box-shadow:0 4px 16px #0004; pointer-events:none; }
 
-.artifact-name-tooltip > svg { display:none; }
 
 .modal.work-progress-modal { width:min(1080px,calc(100vw - 32px)); max-height:85dvh; overflow:hidden; }
-.work-progress-modal[open] { display:flex; flex-direction:column; }
+.modal.work-progress-modal[data-slot="dialog-content"] { display:flex; flex-direction:column; }
 .work-progress-modal > header,.work-progress-modal > .task-progress-status { flex-shrink:0; }
 .work-progress-grid { display:grid; grid-template-columns:280px minmax(0,1fr); grid-template-rows:minmax(0,1fr); gap:28px; min-height:0; max-height:65dvh; overflow:hidden; }
 .work-progress-grid h3 { font-size:12px; color:#a9afb9; margin-bottom:20px; }
@@ -308,3 +305,10 @@ select:focus-visible { outline:2px solid #92b3fa; outline-offset:2px; }
 .work-files small { display:block; margin-top:5px; font-size:11px; color:#969eac; }
 .work-source { display:block; margin-top:10px; font-size:12px; text-align:left; }
 @media(max-width:700px) { .work-progress-grid { grid-template-columns:1fr; grid-template-rows:minmax(0,1fr) minmax(0,2fr); }.work-steps { border-right:0; border-bottom:1px solid #34363e; padding-right:0; padding-bottom:16px; } }
+
+/* Keep PA layout and colors; Radix owns focus, dismissal and modal stacking. */
+:where(.modal[data-slot="dialog-content"]) { width:min(440px,calc(100vw - 32px)); inset:0; margin:auto; height:fit-content; max-width:none; display:block; gap:0; --settings-surface:var(--color-card); --settings-line:var(--color-line); --settings-input:var(--color-canvas); --settings-danger:#f0a0a6; translate:none; outline:none; }
+[data-slot="dialog-overlay"] { background:#0008; backdrop-filter:blur(2px); animation:backdrop-appear .18s ease-out; }
+
+.modal.wide { width:min(1000px,calc(100vw - 32px)); }
+.modal.task-progress-modal { width:min(840px,calc(100vw - 32px)); }

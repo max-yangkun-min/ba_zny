@@ -35,6 +35,6 @@ export function ArtifactIcon({ file, size = 22, round = false }: { file: Attachm
 export function RecentArtifact({ file, active, onOpen }: { file: Attachment; active: boolean; onOpen: () => void }) {
   return <TooltipProvider><Tooltip>
     <TooltipTrigger asChild><button className="recent-artifact" aria-label={`打开 ${file.name}`} aria-pressed={active} onClick={onOpen}><ArtifactIcon file={file} size={40} round /></button></TooltipTrigger>
-    <TooltipContent className="artifact-name-tooltip" side="right" sideOffset={12}>{file.name}</TooltipContent>
+    <TooltipContent className="artifact-name-tooltip" side="right" sideOffset={12} showArrow={false}>{file.name}</TooltipContent>
   </Tooltip></TooltipProvider>;
 }

@@ -9,8 +9,7 @@
   overflow:hidden; border:0; border-radius:40px; background:var(--color-panel); color:var(--color-copy);
   color-scheme:inherit; box-shadow:0 24px 80px #0003; text-align:left;
 }
-.modal.settings-dialog[open] { display:grid; }
-.settings-dialog::backdrop { background:#0003; backdrop-filter:blur(4px); }
+.modal.settings-dialog[data-state="open"] { display:grid; }
 .settings-dialog > header { grid-area:1 / 1; margin:0; padding:24px 28px; border:0; border-right:1px solid var(--settings-line); }
 .settings-dialog h2 { font-size:22px; font-weight:650; line-height:1.3; letter-spacing:-.02em; }
 .modal.settings-dialog > header button { position:absolute; right:18px; top:18px; z-index:2; width:36px; height:36px; min-width:36px; min-height:36px; border-radius:50%; background:var(--settings-input); color:var(--color-copy); box-shadow:0 3px 18px #0001; }
@@ -98,3 +97,6 @@
   .rules-create,.push-create { flex-wrap:wrap; }
   .rules-create input,.push-create input { flex-basis:180px; }
 }
+
+.modal.settings-dialog[data-slot="dialog-content"] { display:grid; height:min(840px,calc(100dvh - 64px)); }
+@media(max-width:640px) { .modal.settings-dialog[data-slot="dialog-content"] { height:calc(100dvh - 16px); } }
