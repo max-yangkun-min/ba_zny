@@ -261,7 +261,7 @@ test('暂停的 BA 队列在新输入入队后恢复；内部任务回执不会�
   const s = await setup();
   try {
     const main = s.store.main('alice'); let resumed = 0;
-    const state = { queue: { paused: true, items: [] as { status: string; content: string }[] } };
+    const state = { messages: [], queue: { paused: true, items: [] as { status: string; content: string }[] } };
     const session = { getState: () => state, prepareSend: (content: string, options: object) => ({ sessionId: "main", requestId: crypto.randomUUID(), content, options }), sendPrepared: async (request: any) => { state.queue.items.push({ status: 'pending', content: request.content }); return { status: "accepted", requestId: request.requestId, queueStatus: "pending" }; }, resumeQueue: async () => { resumed++; state.queue.paused = false; return { ok: true }; } };
     s.engine.blade.connect = (async () => session) as any;
     s.engine.blade.ensureConfiguration = async () => true;
@@ -625,7 +625,7 @@ test('SDK 请求在网络发送前持久化；回执丢失后复用快照，不�
     const commandId = s.store.command('alice', main.id, 'result', { content: '任务已完成', contextAttachments: attachments });
     let prepareCount = 0; let sent = 0; const requests: any[] = [];
     const session = {
-      getState: () => ({ queue: { paused: false, items: [] } }),
+      getState: () => ({ messages: [], queue: { paused: false, items: [] } }),
       prepareSend: (content: string, options: object) => { prepareCount++; return { sessionId: 'ba-main', requestId: crypto.randomUUID(), content, options }; },
       sendPrepared: async (request: any) => {
         const saved = JSON.parse(s.store.get<any>('SELECT payload FROM commands WHERE id=?', commandId)!.payload);
@@ -662,7 +662,7 @@ test('BA 已接收的消息在恢复队列失败与重连后保持 sent，不重
     const session = {
       prepareSend: (content: string, options: object) => ({ sessionId: 'main', requestId: 'same-request', content, options }),
       sendPrepared: async (request: any) => { sends++; return { status: 'accepted', requestId: request.requestId, queueStatus: 'pending' }; },
-      getState: () => ({ queue: { paused: true, pauseReason: 'run_failed', items: [{ status: 'pending' }] } }),
+      getState: () => ({ messages: [], queue: { paused: true, pauseReason: 'run_failed', items: [{ status: 'pending' }] } }),
       resumeQueue: async () => ({ ok: false, message: '队列恢复失败' }),
     };
     s.engine.blade.connect = (async () => session) as any;
@@ -695,7 +695,7 @@ test('超限内部回执明确失败并保留完整快照，不无限重试或�
     const snapshots = commands.map(id => s.store.get<any>('SELECT payload FROM commands WHERE id=?', id)!.payload);
     let prepares = 0; let sends = 0;
     const session = {
-      getState: () => ({ queue: { paused: false, items: [] } }),
+      getState: () => ({ messages: [], queue: { paused: false, items: [] } }),
       prepareSend: (content: string, options: any) => {
         prepares++;
         return AgentSession.prototype.prepareSend.call({ sessionId: 'ba-main' } as any, content, options);
@@ -1058,5 +1058,59 @@ test('消息已接收尚在队列时，sent 快照已包含 working，避免处�
     const sent = snapshots.filter(snapshot => snapshot.messages.find(message => message.id === messageId)?.delivery === 'sent');
     assert.ok(sent.length > 0);
     assert.ok(sent.every(snapshot => snapshot.conversations.find(conversation => conversation.id === main.id)?.activity?.phase === 'working'));
+  } finally { await s.close(); }
+});
+
+
+test('主会话接收确认到执行快照之间保持处理指示，权威状态接管后不再重亮', async () => {
+  const s = await setup();
+  try {
+    const main = s.store.main('alice');
+    const state = { status: 'completed', connection: 'connected', isStreaming: false, errorMessage: null,
+      queue: { paused: false, items: [] }, messages: [] as any[] };
+    let prepared: any;
+    let end: () => void = () => {};
+    const session = { getState: () => state, subscribe: () => () => {},
+      on: (name: string, callback: () => void) => { if (name === 'chatEnd') end = callback; return () => {}; },
+      prepareSend: (content: string, options: object) => prepared = { sessionId: 'ba-main', requestId: crypto.randomUUID(), content, options },
+      sendPrepared: async () => ({ status: 'accepted', queueStatus: 'consumed' }),
+    };
+    s.engine.blade.connect = (async () => session) as any;
+    s.engine.blade.ensureConfiguration = async () => true;
+    (s.engine as any).observe(main, session);
+    const flush = () => (s.engine as any).observations.get(main.id).flush();
+    const activity = () => s.engine.snapshot('alice').conversations.find(c => c.id === main.id)!;
+    const stages: boolean[] = [];
+    s.store.changes.on('alice', () => {
+      const snap = s.engine.snapshot('alice'); const message = snap.messages.at(-1);
+      if (message?.role === 'user') stages.push(message.delivery === 'pending' ||
+        activity().activity?.phase === 'working');
+    });
+    await s.client.send.mutate({ requestId: crypto.randomUUID(), content: '刷新后发送', attachments: [] });
+    await (s.engine as any).process(main);
+    assert.equal(s.store.messages('alice').at(-1)!.delivery, 'sent');
+    flush(); // A stale completed snapshot must not clear the handoff.
+    assert.equal(activity().activity?.phase, 'working');
+    assert.ok(stages.length > 1 && stages.every(Boolean));
+    state.status = 'running'; state.isStreaming = true; flush();
+    state.status = 'waiting_for_input'; state.isStreaming = false; flush();
+    assert.equal(activity().activity?.phase, 'waiting');
+    for (const status of ['completed', 'failed', 'interrupted']) {
+      state.status = status; flush();
+      assert.equal(activity().activity?.phase, 'idle');
+    }
+    // Fast execution may arrive as a completed snapshot without an observed running event.
+    s.store.command('alice', main.id, 'user', { content: '快速完成' });
+    await (s.engine as any).process(main);
+    assert.equal(activity().activity?.phase, 'working');
+    state.messages.push({ role: 'user', client_request_id: prepared.requestId });
+    state.status = 'completed'; flush();
+    assert.equal(activity().activity?.phase, 'idle');
+    state.messages = []; flush(); // Compaction cannot resurrect a settled handoff.
+    assert.equal(activity().activity?.phase, 'idle');
+    s.store.command('alice', main.id, 'user', { content: '执行前失败' });
+    await (s.engine as any).process(main);
+    end(); state.status = 'failed'; flush();
+    assert.equal(activity().activity?.phase, 'idle');
   } finally { await s.close(); }
 });

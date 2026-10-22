@@ -22,6 +22,8 @@ export class Engine {
   readonly email: EmailService;
   readonly profiles: ProfileService;
   private activities = new Map<string, AssistantActivity>();
+  // Bridge accepted main input to its first authoritative execution snapshot.
+  private startingInputs = new Map<string, string>();
   snapshot(owner: string) {
     const snapshot = this.store.snapshot(owner);
     snapshot.conversations = snapshot.conversations.map(c => ({ ...c, activity: this.activities.get(c.id), configurationError: this.blade.configurationError(c.id) }));
@@ -49,6 +51,7 @@ export class Engine {
       for (const conversation of conversations) {
         this.observations.get(conversation.id)?.dispose();
         this.activities.delete(conversation.id);
+        this.startingInputs.delete(conversation.id);
       }
       const stopped = await Promise.allSettled(conversations.map(c => this.blade.retire(c)));
       for (const result of stopped) if (result.status === 'rejected') this.store.debug(owner, main.id, 'error', { message: `旧会话停止失败：${this.safeError(result.reason)}` });
@@ -197,15 +200,20 @@ export class Engine {
       this.store.event(command.owner);
       throw new Error(receipt.message ?? '消息接收结果待确认，将使用同一请求 ID 重试');
     }
-    // Publish the accepted queue/activity before clearing the message delivery indicator.
-    this.observations.get(command.conversation_id)?.flush();
+    const conversation = this.store.conversation(command.conversation_id)!;
+    const state = session.getState();
+    if (conversation.role === 'main' && !state.isStreaming && state.status !== 'running' &&
+        !state.messages.some(message => message.client_request_id === request.requestId)) {
+      this.startingInputs.set(conversation.id, request.requestId);
+    }
+    // Publish the handoff before delivery=sent removes the UI's sending indicator.
+    this.observations.get(conversation.id)?.flush();
     this.markSent(command);
     const queue = session.getState().queue;
     if (command.kind !== 'result' && queue.paused && receipt.queueStatus === 'pending') {
       const resumed = await session.resumeQueue();
       if (!resumed.ok) throw new Error(resumed.message ?? '等待队列暂未恢复');
     }
-    const conversation = this.store.conversation(command.conversation_id);
     if (conversation?.task_id) this.store.setTask(command.owner, conversation.task_id, 'running');
   }
   private markSent(command: CommandRow) {
@@ -223,7 +231,15 @@ export class Engine {
     const flush = () => {
       if (this.closed || !this.store.conversation(conversation.id)) return;
       const state = session.getState();
-      const activity = describeActivity(state);
+      const startingInput = this.startingInputs.get(conversation.id);
+      if (startingInput && (state.isStreaming || state.status === 'running' ||
+          state.messages.some(message => message.client_request_id === startingInput))) {
+        this.startingInputs.delete(conversation.id);
+      }
+      const starting = this.startingInputs.has(conversation.id);
+      const activity = starting && state.connection === 'connected' && !state.queue.paused
+        ? { phase: 'working' as const, description: '正在准备处理', animation: 'thinking' as const }
+        : describeActivity(state);
       const previous = this.activities.get(conversation.id);
       let changed = false;
       if (!previous || previous.phase !== activity.phase || previous.description !== activity.description || previous.detail !== activity.detail || previous.animation !== activity.animation) {
@@ -259,7 +275,7 @@ export class Engine {
       }, 500));
     };
     const unsubscribe = session.subscribe(update);
-    const offEnd = session.on('chatEnd', update);
+    const offEnd = session.on('chatEnd', () => { this.startingInputs.delete(conversation.id); update(); });
     const offError = session.on('error', error => { if (this.store.conversation(conversation.id)) this.store.debug(conversation.owner, conversation.id, 'error', { message: this.safeError(new Error(error.message)) }); });
     this.observations.set(conversation.id, { flush, dispose: () => {
       clearTimeout(this.syncTimers.get(conversation.id)); this.syncTimers.delete(conversation.id);
@@ -271,6 +287,7 @@ export class Engine {
     const observer = this.observations.get(conversation.id);
     observer?.flush(); observer?.dispose();
     this.activities.delete(conversation.id);
+    this.startingInputs.delete(conversation.id);
     this.blade.releaseSession(conversation.id, session);
   }
   private reconcile(conversation: ConversationRow, session: AgentSession) {
