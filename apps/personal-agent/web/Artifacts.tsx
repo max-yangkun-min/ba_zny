@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useInfiniteQuery } from '@tanstack/react-query';
 import { LoaderCircle, Shapes } from 'lucide-react';
 import { api } from './api';
+import { Markdown } from './Markdown';
 import { ArtifactIcon } from './ArtifactIcon';
 import { useArtifactPreview } from './artifact-preview';
 import type { Artifact, ArtifactCursor, Attachment } from '../shared/types';
@@ -23,8 +24,8 @@ function Thumbnail({ file }: { file: Artifact }) {
     const url = URL.createObjectURL(thumbnail.data.image); setImageUrl(url);
     return () => URL.revokeObjectURL(url);
   }, [thumbnail.data]);
-  return <div ref={element} className="artifact-thumbnail" aria-hidden="true">
-    {imageUrl ? <img src={imageUrl} alt="" /> : thumbnail.data?.html ? <iframe title={`${file.name} 缩略图`} tabIndex={-1} sandbox="" referrerPolicy="no-referrer" srcDoc={thumbnail.data.html} /> : <ArtifactIcon file={file} size={52} />}
+  return <div ref={element} className="artifact-thumbnail" aria-hidden="true" inert>
+    {imageUrl ? <img src={imageUrl} alt="" /> : thumbnail.data?.html ? <iframe title={`${file.name} 缩略图`} tabIndex={-1} sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={thumbnail.data.html} /> : thumbnail.data?.markdown !== undefined ? <div className="markdown preview-markdown artifact-markdown"><Markdown>{thumbnail.data.markdown}</Markdown></div> : <ArtifactIcon file={file} size={52} />}
   </div>;
 }
 function Card({ file, onOpen }: { file: Artifact; onOpen: (file: Attachment) => void }) {

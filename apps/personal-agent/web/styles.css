@@ -312,3 +312,25 @@ select:focus-visible { outline:2px solid #92b3fa; outline-offset:2px; }
 
 .modal.wide { width:min(1000px,calc(100vw - 32px)); }
 .modal.task-progress-modal { width:min(840px,calc(100vw - 32px)); }
+
+/* Documents need a reading column; chat messages keep their compact spacing. */
+.preview-markdown { width:100%; max-width:860px; margin:0 auto; padding:clamp(24px,5vw,64px); font-size:16px; line-height:1.85; color:#d5d7dc; }
+.preview-markdown > :first-child { margin-top:0; }
+.preview-markdown p { white-space:normal; margin:0 0 1em; }
+.preview-markdown h1,.preview-markdown h2,.preview-markdown h3,.preview-markdown h4,.preview-markdown h5,.preview-markdown h6 { color:#f0f1f3; font-weight:650; line-height:1.4; margin:1.7em 0 .7em; }
+.preview-markdown h1 { font-size:2em; letter-spacing:-.025em; }
+.preview-markdown h2 { font-size:1.5em; padding-bottom:.4em; border-bottom:1px solid #ffffff12; }
+.preview-markdown h3 { font-size:1.2em; }
+.preview-markdown ul,.preview-markdown ol { margin:1em 0; padding-left:1.6em; }
+.preview-markdown li + li { margin-top:.4em; }
+.preview-markdown li > p { margin:.4em 0; }
+.preview-markdown blockquote { margin:1.4em 0; padding:12px 20px; border-left:3px solid #7f9cca; border-radius:0 8px 8px 0; background:#ffffff04; }
+.preview-markdown blockquote > :last-child { margin-bottom:0; }
+.preview-markdown pre { margin:1.4em 0; padding:20px; font-size:.85em; line-height:1.7; border:1px solid #ffffff0c; }
+.preview-markdown table { margin:1.4em 0; font-size:.9em; line-height:1.6; }
+.preview-markdown th,.preview-markdown td { padding:10px 14px; border-color:#ffffff18; }
+.preview-markdown th { background:#ffffff08; font-weight:600; }
+.preview-markdown tr:nth-child(even) { background:#ffffff03; }
+.preview-markdown hr { border:0; border-top:1px solid #ffffff18; margin:2em 0; }
+.artifact-thumbnail > img { position:absolute; inset:0; object-position:center; }
+.artifact-thumbnail .artifact-markdown { position:absolute; inset:0; width:200%; max-width:none; height:200%; margin:0; padding:40px; overflow:hidden; transform:scale(.5); transform-origin:top left; background:#191b1f; text-align:left; }
