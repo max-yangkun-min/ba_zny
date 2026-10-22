@@ -448,8 +448,12 @@ export function UnifiedSidebar({
         <div className="flex h-9 shrink-0 items-center justify-between px-2 text-[14px] font-medium text-sidebar-foreground">
           <span>最近</span>
           {isVisible ? <SidebarViewMenu view={view} onChange={updateView}
-            allExpanded={chatGroups.length > 0 && chatGroups.every((group) => expandedGroupIds.has(group.id))}
-            onToggleGroups={() => setExpandedGroupIds(chatGroups.every((group) => expandedGroupIds.has(group.id)) ? new Set() : new Set(chatGroups.map((group) => group.id)))}
+            allExpanded={!view.groupsCollapsed && chatGroups.length > 0 && chatGroups.every((group) => expandedGroupIds.has(group.id))}
+            onToggleGroups={() => {
+              const allExpanded = !view.groupsCollapsed && chatGroups.length > 0 && chatGroups.every((group) => expandedGroupIds.has(group.id))
+              if (view.groupsCollapsed) updateView({ groupsCollapsed: false })
+              setExpandedGroupIds(allExpanded ? new Set() : new Set(chatGroups.map((group) => group.id)))
+            }}
             onCreateGroup={() => setCreateGroupOpen(true)} /> : null}
         </div>
         <div ref={setScrollRoot} className="hover-scrollbar min-h-0 flex-1 overflow-y-auto pr-1">
@@ -459,8 +463,13 @@ export function UnifiedSidebar({
               {group.sessions.map(renderGroupSession)}
             </div>)}
             {chatGroupsPending || chatGroupsError || chatGroups.length > 0 ? <div className="mb-2 @max-[176px]:hidden">
-              <div className="px-2 pb-1 text-[11px] font-normal text-muted-foreground">主题</div>
-        {chatGroupsPending ? <p className="px-2 text-[12px] text-muted-foreground">加载主题中…</p> : chatGroupsError ? <div className="px-2 text-[12px] text-muted-foreground"><p>主题加载失败</p><button type="button" onClick={() => void refetchChatGroups()} className="mt-1 rounded border border-border px-2 py-1">重试</button></div> : chatGroups.length ? <div className="space-y-0.5">
+              <button type="button" aria-expanded={!view.groupsCollapsed} aria-label={view.groupsCollapsed ? "展开主题列表" : "收起主题列表"}
+                onClick={() => updateView({ groupsCollapsed: !view.groupsCollapsed })}
+                className="flex w-full items-center gap-1 rounded-md px-2 pb-1 text-left text-[11px] font-normal text-muted-foreground hover:text-sidebar-foreground">
+                <ChevronRight size={12} aria-hidden="true" className={cn("transition-transform", !view.groupsCollapsed && "rotate-90")} />
+                主题
+              </button>
+        {!view.groupsCollapsed ? (chatGroupsPending ? <p className="px-2 text-[12px] text-muted-foreground">加载主题中…</p> : chatGroupsError ? <div className="px-2 text-[12px] text-muted-foreground"><p>主题加载失败</p><button type="button" onClick={() => void refetchChatGroups()} className="mt-1 rounded border border-border px-2 py-1">重试</button></div> : chatGroups.length ? <div className="space-y-0.5">
           {chatGroups.map((group) => <GroupSidebarItem
             key={group.id}
             group={group}
@@ -478,7 +487,7 @@ export function UnifiedSidebar({
             showSdk={view.showSdk}
             renderSession={renderTopicSession}
           />)}
-        </div> : <p className="px-2 text-[12px] text-muted-foreground">暂无主题</p>}
+        </div> : <p className="px-2 text-[12px] text-muted-foreground">暂无主题</p>) : null}
             </div> : null}
           </> : null}
           {isPending ? (

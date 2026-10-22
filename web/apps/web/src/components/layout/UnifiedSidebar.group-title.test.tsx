@@ -196,6 +196,28 @@ describe("侧栏主题标题点击", () => {
   })
 })
 
+it("整块主题收起后保留最近会话和各主题的展开状态", async () => {
+  sidebarSessions.items = [{
+    id: "recent", intent: "最近会话", status: "completed", solution_id: "general_chat",
+    created_at: "2026-09-22T00:00:00Z", updated_at: "2026-09-22T00:00:00Z",
+  }]
+  await renderSidebar()
+  await act(async () => {
+    groupTitleButton("BA 开发")?.click()
+    await Promise.resolve()
+  })
+  expect(groupExpanded("BA 开发")).toBe("true")
+
+  act(() => host!.querySelector<HTMLButtonElement>('[aria-label="收起主题列表"]')?.click())
+  expect(host!.querySelector('[aria-label="展开主题列表"]')?.getAttribute("aria-expanded")).toBe("false")
+  expect(groupTitleButton("BA 开发")).toBeUndefined()
+  expect(host!.textContent).toContain("最近会话")
+  expect(JSON.parse(localStorage.getItem("blade-sidebar-view:user-1") ?? "{}").groupsCollapsed).toBe(true)
+
+  act(() => host!.querySelector<HTMLButtonElement>('[aria-label="展开主题列表"]')?.click())
+  expect(groupExpanded("BA 开发")).toBe("true")
+})
+
 it("直达旧会话时直接显示当前会话，不等侧栏翻到它所在的分页", async () => {
   const base = { status: "completed" as const, solution_id: "general_chat" }
   sidebarSessions.items = [{

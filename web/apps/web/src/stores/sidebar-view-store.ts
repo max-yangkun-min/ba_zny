@@ -1,8 +1,8 @@
 import { create } from "zustand"
 
 export type SidebarDisplay = "groups" | "time" | "flat"
-export interface SidebarView { display: SidebarDisplay; showSdk: boolean }
-const DEFAULT_VIEW: SidebarView = { display: "groups", showSdk: false }
+export interface SidebarView { display: SidebarDisplay; showSdk: boolean; groupsCollapsed: boolean }
+const DEFAULT_VIEW: SidebarView = { display: "groups", showSdk: false, groupsCollapsed: false }
 const storageKey = (userId: string) => `blade-sidebar-view:${userId}`
 
 function readView(userId: string): SidebarView {
@@ -11,6 +11,7 @@ function readView(userId: string): SidebarView {
     return {
       display: ["groups", "time", "flat"].includes(saved?.display) ? saved.display : "groups",
       showSdk: saved?.showSdk === true,
+      groupsCollapsed: saved?.groupsCollapsed === true,
     }
   } catch { return DEFAULT_VIEW }
 }

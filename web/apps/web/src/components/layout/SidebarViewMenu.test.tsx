@@ -15,7 +15,7 @@ it("滑杆菜单通过子菜单切换 SDK 筛选和显示方式", async () => {
   })
   const text = (value: string) => [...document.querySelectorAll("[role^=menuitem]")].find((el) => el.textContent?.startsWith(value))!
   try {
-    await act(async () => root.render(<SidebarViewMenu view={{ display: "groups", showSdk: false }} onChange={onChange} allExpanded={false} onToggleGroups={vi.fn()} onCreateGroup={vi.fn()} />))
+    await act(async () => root.render(<SidebarViewMenu view={{ display: "groups", showSdk: false, groupsCollapsed: false }} onChange={onChange} allExpanded={false} onToggleGroups={vi.fn()} onCreateGroup={vi.fn()} />))
     const trigger = host.querySelector("button")!
     await key(trigger, "ArrowDown")
     await key(text("会话筛选"), "ArrowRight")
