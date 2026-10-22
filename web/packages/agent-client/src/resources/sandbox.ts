@@ -7,7 +7,10 @@ export interface SandboxScriptRequest {
   timeout?: number
 }
 export interface SandboxScriptResult {
+  /** Combined stdout and stderr for diagnostics. */
   output: string
+  stdout: string
+  stdout_truncated: boolean
   exit_code: number | null
   timed_out: boolean
   error: string | null

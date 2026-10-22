@@ -10,7 +10,7 @@ import { conversationTools } from '../server/tools.js';
 import { testConfig } from './support.js';
 
 const now=new Date('2026-10-15T00:00:00Z');const due=new Date(+now+1800000);
-const input={title:'整理新增发票',description:'有新增才处理',script:'exit 1',instruction:'整理后把报表发给我',workdir:'/root/invoices',cron:'*/30 * * * *',timezone:'Asia/Shanghai'};
+const input={title:'整理新增发票',description:'有新增才处理',script:'echo 新增发票',instruction:'整理后把报表发给我',workdir:'/root/invoices',cron:'*/30 * * * *',timezone:'Asia/Shanghai'};
 function setup(execute:()=>Promise<SandboxScriptResult>) {
  const directory=mkdtempSync(join(tmpdir(),'pa-schedules-'));const store=new Store(directory,{baUrl:'http://ba.test'});
  for(const id of ['alice','bob'])store.saveUser({id,name:id,avatar:null},'test-token');
@@ -20,12 +20,19 @@ function setup(execute:()=>Promise<SandboxScriptResult>) {
  return {store,engine,fileReads,close:()=>{engine.close();store.close();rmSync(directory,{recursive:true,force:true});}};
 }
 for(const [label,result,wake] of [
- ['quiet',{output:'无新增',exit_code:0,timed_out:false,error:null},false],
- ['nonzero',{output:'有新增',exit_code:3,timed_out:false,error:null},true],
- ['timeout',{output:'部分输出',exit_code:null,timed_out:true,error:null},true],
- ['launch-error',{output:'',exit_code:null,timed_out:false,error:'无法启动'},true],
+ ['skip-marker',{output:'SKIPP_THIS_RUN',stdout:'SKIPP_THIS_RUN',exit_code:0,timed_out:false,error:null},false],
+ ['skip-crlf',{output:'日志',stdout:'检查中\n  SKIPP_THIS_RUN \r\n',exit_code:0,timed_out:false,error:null},false],
+ ['success',{output:'无新增',stdout:'无新增',exit_code:0,timed_out:false,error:null},true],
+ ['empty',{output:'',stdout:'',exit_code:0,timed_out:false,error:null},true],
+ ['embedded-marker',{output:'说明 SKIPP_THIS_RUN',stdout:'说明 SKIPP_THIS_RUN',exit_code:0,timed_out:false,error:null},true],
+ ['stderr-marker',{output:'SKIPP_THIS_RUN',stdout:'',exit_code:0,timed_out:false,error:null},true],
+ ['nonzero-marker',{output:'SKIPP_THIS_RUN',stdout:'SKIPP_THIS_RUN',exit_code:3,timed_out:false,error:null},true],
+ ['timeout-marker',{output:'SKIPP_THIS_RUN',stdout:'SKIPP_THIS_RUN',exit_code:null,timed_out:true,error:null},true],
+ ['launch-error',{output:'',stdout:'',exit_code:null,timed_out:false,error:'无法启动'},true],
+ ['partial-marker',{output:'SKIPP_THIS_RUN',stdout:'SKIPP_THIS_RUN',stdout_truncated:true,exit_code:0,timed_out:false,error:null},true],
+ ['complete-marker-before-truncation',{output:'SKIPP_THIS_RUN',stdout:'SKIPP_THIS_RUN\n更多',stdout_truncated:true,exit_code:0,timed_out:false,error:null},false],
 ] as const)test(`脚本 ${label} 决定是否创建既有 PA worker`,async()=>{
- const s=setup(async()=>result);try{
+ const s=setup(async()=>({stdout_truncated:false,...result}));try{
   const schedule=s.engine.schedules.create('alice',input,now);
   await s.engine.schedules.tick(due);await s.engine.schedules.wait();
   const runs=s.engine.schedules.runs('alice',schedule.id);assert.equal(runs.length,1);assert.equal(!!runs[0].task_id,wake);
@@ -36,7 +43,7 @@ for(const [label,result,wake] of [
 });
 
 test('定时 worker 用原会话级 RPC 交付文字和实际执行会话附件，并停止单次安排',async()=>{
- const s=setup(async()=>({output:'新增发票',exit_code:1,timed_out:false,error:null}));try{
+ const s=setup(async()=>({output:'新增发票',stdout:'新增发票',stdout_truncated:false,exit_code:1,timed_out:false,error:null}));try{
   const schedule=s.engine.schedules.create('alice',input,now);await s.engine.schedules.tick(due);await s.engine.schedules.wait();
   const run=s.engine.schedules.runs('alice',schedule.id)[0];const conversation=s.store.get<{id:string}>('SELECT id FROM conversations WHERE task_id=?',run.task_id!)!;
   s.store.run('UPDATE conversations SET ba_id=? WHERE id=?','scheduled-worker-ba',conversation.id);
@@ -69,7 +76,31 @@ test('周期、七天有效期、续开与用户隔离',()=>{
 test('重叠执行独立启动，停止不打断已领取的检查，重置不产生新 worker',async()=>{
  const pending:Array<(result:SandboxScriptResult)=>void>=[];const s=setup(()=>new Promise(resolve=>pending.push(resolve)));try{
   const task=s.engine.schedules.create('alice',input,now);await s.engine.schedules.tick(due);await s.engine.schedules.tick(new Date(+due+1800000));assert.equal(pending.length,2);
-  s.engine.schedules.update('alice',task.id,{action:'stop'},due);pending[0]({output:'完成',exit_code:1,timed_out:false,error:null});pending[1]({output:'完成',exit_code:0,timed_out:false,error:null});await s.engine.schedules.wait();assert.equal(s.store.tasks('alice').length,1);
-  const other=s.engine.schedules.create('bob',input,now);await s.engine.schedules.tick(due);await s.store.reset('bob');pending[2]({output:'旧结果',exit_code:1,timed_out:false,error:null});await s.engine.schedules.wait();assert.equal(s.store.tasks('bob').length,0);assert.throws(()=>s.engine.schedules.get('bob',other.id));
+  s.engine.schedules.update('alice',task.id,{action:'stop'},due);pending[0]({output:'完成',stdout:'完成',stdout_truncated:false,exit_code:1,timed_out:false,error:null});pending[1]({output:'SKIPP_THIS_RUN',stdout:'SKIPP_THIS_RUN',stdout_truncated:false,exit_code:0,timed_out:false,error:null});await s.engine.schedules.wait();assert.equal(s.store.tasks('alice').length,1);
+  const other=s.engine.schedules.create('bob',input,now);await s.engine.schedules.tick(due);await s.store.reset('bob');pending[2]({output:'旧结果',stdout:'旧结果',stdout_truncated:false,exit_code:1,timed_out:false,error:null});await s.engine.schedules.wait();assert.equal(s.store.tasks('bob').length,0);assert.throws(()=>s.engine.schedules.get('bob',other.id));
+ }finally{s.close();}
+});
+
+ test('纯定时任务省略脚本与目录，到点直接委派且不执行沙盒',async()=>{
+ const s=setup(async()=>{throw new Error('无脚本不应调用沙盒');});try{
+  const {script,workdir,...plain}=input;
+  const schedule=s.engine.schedules.create('alice',plain,now);
+  assert.equal(schedule.script,'');assert.equal(schedule.workdir,'/root');
+  await s.engine.schedules.tick(due);await s.engine.schedules.wait();
+  const run=s.engine.schedules.run('alice',s.engine.schedules.runs('alice',schedule.id)[0].id);
+  assert.ok(run.task_id);assert.equal(run.error,null);assert.equal(run.exit_code,0);
+ }finally{s.close();}
+});
+
+ test('修改工具只更新显式提供的字段，不把创建默认值覆盖进已有安排',async()=>{
+ const s=setup(async()=>{throw new Error('unused');});try{
+  const schedule=s.engine.schedules.create('alice',{...input,description:'保留描述',timezone:'Asia/Tokyo'},now);
+  const main=s.store.main('alice');s.store.run('UPDATE conversations SET ba_id=? WHERE id=?','main-ba',main.id);
+  const update=conversationTools(s.engine,s.store.conversation(main.id)!).find(tool=>tool.name==='schedule_update')!;
+  const response=await update.handler({requestId:'schedule-title-only',id:schedule.id,title:'新标题'},{sessionId:'main-ba',signal:new AbortController().signal});
+  assert.equal(response.isError,undefined);
+  const saved=s.engine.schedules.get('alice',schedule.id);
+  assert.equal(saved.script,input.script);assert.equal(saved.workdir,input.workdir);
+  assert.equal(saved.timezone,'Asia/Tokyo');assert.equal(saved.description,'保留描述');assert.equal(saved.title,'新标题');
  }finally{s.close();}
 });

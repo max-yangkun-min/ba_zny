@@ -1,4 +1,4 @@
-import { scheduleInput } from "./schedules.js";
+import { scheduleInput, scheduleUpdateInput } from "./schedules.js";
 import { getTextContent, type ProviderTool, type ProviderToolResult } from '@blade-hq/agent-client';
 import { z } from 'zod';
 import { basename } from 'node:path';
@@ -211,12 +211,12 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
     return { schedule: engine.schedules.update(conversation.owner,scheduleId,{action:'stop'}) };
   })));
   if (!conversation.task_id) {
-    registerTool('schedule_create', { description: '创建七天内的定时安排。先在用户沙盒执行 Bash 检查，退出 0 静默，其余创建 PA 执行任务并通过 mcp_personal-assistant__send_user_message 交付。间隔最小半小时。反馈首次执行和到期时间。', inputSchema:{requestId,...scheduleInput.shape} }, (input,signal) => result(() => execute('schedule_create',input,signal,() => () => ({schedule:engine.schedules.create(conversation.owner,input)}))));
+    registerTool('schedule_create', { description: '仅在用户明确要求或已有授权时创建定时安排，时间与工作目录由你根据业务目标填写，不让用户回答技术问题。普通定时工作省略 script，到点直接启动执行助手；条件检查才提供 Bash 脚本，成功且 stdout 单独一行输出 SKIPP_THIS_RUN 才跳过，其余情况（含退出0、失败、超时）均交给助手。创建后有效七天，间隔至少半小时，告知首次执行与到期时间。instruction 写工作与交付要求，执行助手通过 mcp_personal-assistant__send_user_message 交付；只执行一次时要求交付后调用 schedule_stop，不承诺严格只启动一次。', inputSchema:{requestId,...scheduleInput.shape} }, (input,signal) => result(() => execute('schedule_create',input,signal,() => () => ({schedule:engine.schedules.create(conversation.owner,input)}))));
     registerTool('schedule_list', {description:'查看本人定时任务摘要，含停止、到期与删除记录；完整脚本用 schedule_get。',inputSchema:{}},async () => result(async () => ({schedules:engine.schedules.list(conversation.owner)})));
     registerTool('schedule_get', {description:'读取本人定时安排的脚本和执行说明。',inputSchema:{id:z.uuid()}},async input => result(async () => ({schedule:engine.schedules.get(conversation.owner,input.id)})));
-    registerTool('schedule_update', {description:'修改定时安排，不延长到期时间。',inputSchema:{requestId,id:z.uuid(),...scheduleInput.partial().shape}},(input,signal) => result(() => execute('schedule_update',input,signal,() => () => ({schedule:engine.schedules.update(conversation.owner,input.id,input)}))));
+    registerTool('schedule_update', {description:'修改定时安排，不延长到期时间。script 设为空字符串可移除检查，恢复到点直接执行；需要跳过时遵循 script 参数的 SKIPP_THIS_RUN 规则。',inputSchema:{requestId,id:z.uuid(),...scheduleUpdateInput.shape}},(input,signal) => result(() => execute('schedule_update',input,signal,() => () => ({schedule:engine.schedules.update(conversation.owner,input.id,input)}))));
     for (const action of ['start','renew','delete'] as const) registerTool(`schedule_${action}`, {
-      description: action==='renew'?'仅在用户明确要求后续开七天。':action==='start'?'恢复尚未到期的定时安排，不续期。':'删除定时安排，保留历史，不打断当前执行。',inputSchema:{requestId,id:z.uuid()},
+      description: action==='renew'?'只有用户明确要求继续时才续开七天，不主动续期。':action==='start'?'恢复尚未到期的定时安排，不续期。':'删除定时安排，保留历史，不打断当前执行。',inputSchema:{requestId,id:z.uuid()},
     },(input,signal) => result(() => execute(`schedule_${action}`,input,signal,() => () => ({schedule:engine.schedules.update(conversation.owner,input.id,{action})}))));
     registerTool('schedule_runs',{description:'分页读取执行摘要；runId 单独读取脚本快照和原始输出。',inputSchema:{id:z.uuid(),offset:z.number().int().min(0).default(0),runId:z.uuid().optional()}},async input => result(async () => {
       const run = input.runId ? engine.schedules.run(conversation.owner,input.runId) : null;

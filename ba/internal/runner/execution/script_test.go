@@ -23,7 +23,7 @@ type deadlineScript struct {
 	bsspb.UnimplementedExecServiceServer
 }
 
-func (*deadlineScript) RunCommand(context.Context, *bsspb.RunCommandRequest) (*bsspb.RunCommandResponse, error) {
+func (*deadlineScript) Start(context.Context, *bsspb.StartRequest) (*bsspb.StartResponse, error) {
 	return nil, status.Error(codes.DeadlineExceeded, "sandbox deadline")
 }
 

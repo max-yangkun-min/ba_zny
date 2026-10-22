@@ -186,7 +186,7 @@ func (s *sandboxServiceEnvironment) Execute(ctx context.Context, cmd Command, ou
 		exit := int(resp.GetExitCode())
 		return CommandResult{ExitCode: &exit, Output: resp.GetOutput(), TimedOut: resp.GetTimedOut()}, nil
 	}
-	return s.executeStreaming(ctx, conn, token, containerID, cwd, cmd, output)
+	return s.executeStreaming(ctx, conn, token, containerID, cwd, cmd, output, nil)
 }
 
 func bssCallEnvironment(env map[string]string) (string, map[string]string) {
@@ -203,7 +203,7 @@ func bssCallEnvironment(env map[string]string) (string, map[string]string) {
 	return `export PATH="$` + key + `"; unset ` + key + `; `, copy
 }
 
-func (s *sandboxServiceEnvironment) executeStreaming(ctx context.Context, conn *grpc.ClientConn, token, containerID, cwd string, cmd Command, output func([]byte)) (CommandResult, error) {
+func (s *sandboxServiceEnvironment) executeStreaming(ctx context.Context, conn *grpc.ClientConn, token, containerID, cwd string, cmd Command, output func([]byte), stdout func([]byte)) (CommandResult, error) {
 	script, err := shellCommand(cwd, cmd.Text, cmd.Env)
 	if err != nil {
 		return CommandResult{}, err
@@ -266,6 +266,9 @@ func (s *sandboxServiceEnvironment) executeStreaming(ctx context.Context, conn *
 				return CommandResult{}, stopErr
 			}
 			return CommandResult{}, stopErr
+		}
+		if stdout != nil {
+			stdout(chunk.GetStdout())
 		}
 		data := append(append([]byte(nil), chunk.GetStdout()...), chunk.GetStderr()...)
 		if len(data) > 0 {

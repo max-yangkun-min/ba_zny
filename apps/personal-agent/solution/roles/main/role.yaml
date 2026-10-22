@@ -6,7 +6,6 @@ layout_type: default
 initial_mode: executing
 local_skills:
   - email
-  - scheduled-work
   - external-events
   - user-rules
   - browser-handoff

@@ -5,13 +5,21 @@ import type { SandboxScriptResult } from '@blade-hq/agent-client';
 import type { DelegationPort } from './delegation.js';
 
 const WEEK = 7 * 86400000;
-export const scheduleInput = z.object({
-  title: z.string().trim().min(1).max(200), description: z.string().max(4000).default(''),
-  script: z.string().min(1).max(200000), instruction: z.string().min(1).max(64000),
-  workdir: z.string().startsWith('/').max(2048), cron: z.string().max(100), timezone: z.string().default('Asia/Shanghai'),
+const scheduleFields = z.object({
+  title: z.string().trim().min(1).max(200), description: z.string().max(4000),
+  script: z.string().max(200000).describe('可选 Bash 检查脚本。不填则到点直接启动助手。成功时仅 stdout 单独一行输出 SKIPP_THIS_RUN 才跳过；其余结果交给助手处理。'), instruction: z.string().min(1).max(64000).describe('执行助手要完成的业务工作与交付要求。只执行一次时，要求交付后调用 schedule_stop。'),
+  workdir: z.string().startsWith('/').max(2048).describe('检查脚本在用户沙盒内运行的绝对目录，默认 /root。'), cron: z.string().max(100), timezone: z.string(),
 });
-export type ScheduleInput = z.infer<typeof scheduleInput>;
-interface Schedule extends ScheduleInput { id: string; owner: string; enabled: number; deleted: number; expires_at: string; next_at: string | null; created_at: string; updated_at: string }
+export const scheduleInput = scheduleFields.extend({
+  description: scheduleFields.shape.description.default(''),
+  script: scheduleFields.shape.script.default(''),
+  workdir: scheduleFields.shape.workdir.default('/root'),
+  timezone: scheduleFields.shape.timezone.default('Asia/Shanghai'),
+});
+export const scheduleUpdateInput = scheduleFields.partial();
+export type ScheduleInput = z.input<typeof scheduleInput>;
+type ParsedScheduleInput = z.output<typeof scheduleInput>;
+interface Schedule extends ParsedScheduleInput { id: string; owner: string; enabled: number; deleted: number; expires_at: string; next_at: string | null; created_at: string; updated_at: string }
 export class ScheduleError extends Error {
   constructor(readonly code: 'NOT_FOUND' | 'BAD_REQUEST', message: string) { super(message); }
 }
@@ -28,7 +36,7 @@ function nextTime(cron: string, timezone: string, from: Date, expires: string): 
   const next = dates.next().toDate().toISOString();
   return next < expires ? next : null;
 }
-function validateTimes(input: Pick<ScheduleInput, 'cron' | 'timezone'>, now: Date, expires: string) {
+function validateTimes(input: Pick<ParsedScheduleInput, 'cron' | 'timezone'>, now: Date, expires: string) {
   const dates = iterator(input.cron, input.timezone, now, expires);
   let first: string | null = null; let previous: number | undefined;
   while (dates.hasNext()) {
@@ -98,11 +106,14 @@ export class Schedules {
   private async runCheck(schedule: Schedule, runId: string) {
     try {
       let result: SandboxScriptResult;
-      try { result = await this.execute(schedule.owner,schedule.script,schedule.workdir); }
-      catch (error) { result = { output:'',exit_code:null,timed_out:false,error:error instanceof Error ? error.message : '脚本无法启动' }; }
+      try { result = schedule.script.trim() ? await this.execute(schedule.owner,schedule.script,schedule.workdir) : { output:'',stdout:'',stdout_truncated:false,exit_code:0,timed_out:false,error:null }; }
+      catch (error) { result = { output:'',stdout:'',stdout_truncated:false,exit_code:null,timed_out:false,error:error instanceof Error ? error.message : '脚本无法启动' }; }
       if (this.closed || !this.store.get('SELECT id FROM schedule_runs WHERE owner=? AND id=?',schedule.owner,runId)) return;
       this.store.transaction(() => {
-        const quiet = result.exit_code === 0 && !result.timed_out && !result.error;
+        // A truncated final line is not proof of an exact marker line.
+        const lines = (result.stdout ?? '').split('\n');
+        if (result.stdout_truncated) lines.pop();
+        const quiet = result.exit_code === 0 && !result.timed_out && !result.error && lines.some(line => line.trim() === 'SKIPP_THIS_RUN');
         this.store.run('UPDATE schedule_runs SET output=?,exit_code=?,timed_out=?,error=?,status=? WHERE id=?',result.output,result.exit_code,result.timed_out ? 1 : 0,result.error,quiet ? 'quiet' : 'dispatched',runId);
         if (!quiet) {
           const task = this.delegation.delegate(schedule.owner, { title:schedule.title,instruction:schedule.instruction,contextAttachments:[{

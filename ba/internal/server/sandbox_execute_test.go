@@ -23,13 +23,13 @@ func TestSandboxExecutionUsesAuthenticatedOwner(t *testing.T) {
 	}
 	calls := 0
 	expectedScript := "exit 3"
-	handler := auth.RequireAuthenticated(client, SandboxExecuteHandler(func(_ context.Context, user string) (string, error) { return "sandbox-" + user, nil }, func(_ context.Context, user, script, cwd string, timeout time.Duration) (execution.CommandResult, error) {
+	handler := auth.RequireAuthenticated(client, SandboxExecuteHandler(func(_ context.Context, user string) (string, error) { return "sandbox-" + user, nil }, func(_ context.Context, user, script, cwd string, timeout time.Duration) (execution.ScriptResult, error) {
 		calls++
 		if user != "sandbox-alice" || script != expectedScript || cwd != "/root/work" || timeout != 120*time.Second {
 			t.Fatalf("wrong execution identity or command: %q %q %q %s", user, script, cwd, timeout)
 		}
 		code := 3
-		return execution.CommandResult{ExitCode: &code, Output: "facts"}, nil
+		return execution.ScriptResult{CommandResult: execution.CommandResult{ExitCode: &code, Output: "facts"}, Stdout: "stdout facts"}, nil
 	}))
 	bodies := []string{`{"script":"exit 3","cwd":"/root/work"}`, `{"script":"exit 3","cwd":"/root/work","user_id":"bob"}`}
 	for _, script := range []string{strings.Repeat("中", 200000), strings.Repeat("\x01", 200000)} {
@@ -57,6 +57,16 @@ func TestSandboxExecutionUsesAuthenticatedOwner(t *testing.T) {
 		}
 		if response.Code != want {
 			t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+		}
+		if want == 200 {
+			var result struct {
+				Output          string `json:"output"`
+				Stdout          string `json:"stdout"`
+				StdoutTruncated bool   `json:"stdout_truncated"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil || result.Output != "facts" || result.Stdout != "stdout facts" || result.StdoutTruncated {
+				t.Fatalf("script streams missing: body=%s error=%v", response.Body.String(), err)
+			}
 		}
 	}
 	if calls != 3 {

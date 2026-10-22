@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-type sandboxExecuteFunc func(context.Context, string, string, string, time.Duration) (execution.CommandResult, error)
+type sandboxExecuteFunc func(context.Context, string, string, string, time.Duration) (execution.ScriptResult, error)
 
 // SandboxExecuteHandler only targets the authenticated user's BSS sandbox.
 func SandboxExecuteHandler(resolve func(context.Context, string) (string, error), execute sandboxExecuteFunc) http.Handler {
@@ -48,10 +48,12 @@ func SandboxExecuteHandler(resolve func(context.Context, string) (string, error)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(struct {
-			Output   string  `json:"output"`
-			ExitCode *int    `json:"exit_code"`
-			TimedOut bool    `json:"timed_out"`
-			Error    *string `json:"error"`
-		}{result.Output, result.ExitCode, result.TimedOut, executionError})
+			Output          string  `json:"output"`
+			Stdout          string  `json:"stdout"`
+			StdoutTruncated bool    `json:"stdout_truncated"`
+			ExitCode        *int    `json:"exit_code"`
+			TimedOut        bool    `json:"timed_out"`
+			Error           *string `json:"error"`
+		}{result.Output, result.Stdout, result.StdoutTruncated, result.ExitCode, result.TimedOut, executionError})
 	})
 }

@@ -876,6 +876,8 @@ timeout: number | undefined
 error: string | null
 exit_code: number | null
 output: string
+stdout: string
+stdout_truncated: boolean
 timed_out: boolean
 ```
 
