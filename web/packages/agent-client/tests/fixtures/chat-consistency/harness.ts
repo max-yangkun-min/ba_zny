@@ -508,6 +508,7 @@ export function normalizeMessages(messages: readonly ChatMessage[]): Record<stri
 }
 
 export const SESSION_STATE_EXCLUDED = {
+  lastRun: "BA 执行结果回执，独立于聊天投影；这些历史帧样本不含完整执行记录，实时与持久化补发一致性由 queue.test.ts 验证。",
   sessionId: "会话标识：每次运行都换新 id（withFreshSessionId），不是会话内容。",
   turns: "原始投影列表：带投影序号 sequence 与流式合成的标记 id，用户看到的内容由 messages（它的物化结果）比对。",
   connection: "Socket 连接状态：同一 client 下所有会话共享，断线路径本来就经历过不同的连接状态，不是会话语义。",

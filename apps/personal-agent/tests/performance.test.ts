@@ -25,7 +25,7 @@ function sessionState(): SessionState {
 function fakeSession(state: SessionState) {
   let disposed = 0;
   let listeners = 0;
-  const session = { getState: () => state, dispose: () => { disposed++; },
+  const session = { getState: () => state, getDelivery: async () => ({ status: 'accepted', queueStatus: 'consumed', executionId: 'worker-run' }), dispose: () => { disposed++; },
     subscribe: () => { listeners++; return () => { listeners--; }; },
     on: () => { listeners++; return () => { listeners--; }; },
   } as unknown as AgentSession;
@@ -74,6 +74,7 @@ test('终态回执落库后释放 SDK 会话和观察者，追加沿用 BA ID �
     s.engine.blade.client = () => ({ hub: { connect: async (id: string, options: { setup: (s: AgentSession) => void }) => {
       opened.push(id);
       const state = sessionState(); state.status = 'completed'; state.isStreaming = false;
+      state.lastRun = { runId: 'worker-run', status: 'completed', result: { result: `result-${opened.length}`, err_msg: '' } };
       state.messages = [{ role: 'user', content: 'run', client_request_id: 'work' }, { role: 'assistant', entry_id: 'result', content: `result-${opened.length}`, status: 'completed' }] as SessionState['messages'];
       const fake = fakeSession(state); fakes.push(fake); options.setup(fake.session); return fake.session;
     } } }) as unknown as BladeClient;
@@ -85,7 +86,7 @@ test('终态回执落库后释放 SDK 会话和观察者，追加沿用 BA ID �
         s.store.run("UPDATE commands SET status='sent',payload=? WHERE conversation_id=?", JSON.stringify({ content: 'run', prepared: { requestId: 'work' } }), conversation.id);
         const session = await s.engine.blade.connect(conversation.id);
         // biome-ignore lint/complexity/useLiteralKeys: Inspect lifecycle ownership without adding product APIs for tests.
-        s.engine['reconcile'](s.store.conversation(conversation.id)!, session);
+        await s.engine['reconcile'](s.store.conversation(conversation.id)!, session);
         assert.equal(s.store.task('alice', task.id)!.status, 'succeeded');
         // biome-ignore lint/complexity/useLiteralKeys: Inspect lifecycle ownership without adding product APIs for tests.
         assert.equal(s.engine.blade['sessions'].size, 0);

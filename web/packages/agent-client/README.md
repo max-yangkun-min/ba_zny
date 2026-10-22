@@ -845,6 +845,8 @@ const delivery = await session.getDelivery(request.requestId)
 
 此接口复用后端持久化投递：空闲时自动开始，默认在运行中等待，暂停时保留。设置 `queueWhenRunning: false` 时补充当前运行，PA 使用此模式。可靠请求不能编辑，但可以立即补充、取消、重排和继续。支持普通文本、模式、模型、思考与推理强度；AskUser 作答、多模态、whatif 和 replay 继续使用 `send()`。需要支持 `prepared_options` 及 `chat:queue:request` 的 BA；旧服务的普通队列确认不算可靠请求回执。
 
+`PreparedSendOptions.headless: true` 让可靠输入使用 BA 的 `submit_result` 交付契约，运行中追加仍遵循 `queueWhenRunning`。`session.getState().lastRun` 保留最近 BA 执行终态（`runId`、`status`、原始 `result`），实时与重连日志补发一致，不依赖消息分页。调用方应通过 `getDelivery(requestId).executionId` 关联本轮执行，不能把上一轮终态当成本轮结果。
+
 公开类型：`PreparedSend` 是可持久化的请求快照，`PreparedSendOptions` 是普通输入的执行参数，`DeliveryReceipt` 是接受或查询结果。
 
 匿名客户端不能读取 owner-only `configuration`，详情不返回 `env`。持链接者可以在共享沙盒执行代码，因此显式提供的环境变量会对该会话参与者可见；不要用它保存创建者的私人凭据。第一版不支持匿名 `app-dev`（软件工厂），也不提供同源 HTML 应用展示；文件可以下载查看。

@@ -430,7 +430,7 @@ it("prepared send persists its ID across a lost acknowledgement and exposes auth
     return { status: "accepted", item_id: "item-1", queue_status: "consumed", execution_id: "run-1" }
   }) })
   const session = new AgentSession("s1", runtime, "connected")
-  const options = { mode: "executing" as const, model: "chosen", queueWhenRunning: false, contextAttachments: [{ id: "receipt-1", label: "报告", content: "完整结果", data: { status: "succeeded" } }] }
+  const options = { mode: "executing" as const, model: "chosen", headless: true, queueWhenRunning: false, contextAttachments: [{ id: "receipt-1", label: "报告", content: "完整结果", data: { status: "succeeded" } }] }
   const request = session.prepareSend("hello", options)
   options.model = "changed"
   options.contextAttachments[0].content = "后续变化"
@@ -440,7 +440,7 @@ it("prepared send persists its ID across a lost acknowledgement and exposes auth
   expect(await session.sendPrepared(saved)).toMatchObject({ status: "accepted", requestId: request.requestId, executionId: "run-1" })
   const sends = calls.filter(c => c.event === "chat:append")
   expect(sends[0].data).toEqual(sends[1].data)
-  expect(sends[0].data).toMatchObject({ message: "hello", prepared_options: { model: "chosen", queue_when_running: false, context_attachments: [{ content: "完整结果" }] }, client_request_id: request.requestId })
+  expect(sends[0].data).toMatchObject({ message: "hello", prepared_options: { model: "chosen", headless: true, queue_when_running: false, context_attachments: [{ content: "完整结果" }] }, client_request_id: request.requestId })
 })
 
 it("historical and streaming messages preserve the same structured request ID", async () => {
@@ -453,4 +453,25 @@ it("historical and streaming messages preserve the same structured request ID", 
   for (const turns of [history, live]) {
     expect(withTurns(createInitialSessionState("s1"), turns).messages[0]).toMatchObject({ content: "hello", client_request_id: "request-1", context_attachments: attachments })
   }
+})
+
+
+it("keeps the BA submitted result independently of the message window for live and reconnect delivery", () => {
+  const result = { result: "verified artifact", description: "done", err_msg: "" }
+  const payload = { status: "completed", chat_run_id: "run-long", result }
+  const live = new AgentSession("s1", makeRuntime(), "connected")
+  const restored = new AgentSession("s1", makeRuntime(), "connected")
+  live._handleChatEnd(payload)
+  const end = { type: "log:record", log_seq: 100, payload: { kind: "run_end", events: [{ type: "chat:end", payload }] } }
+  restored._handleTurnEvents([end], true)
+  expect(restored.getState().messages).toEqual([])
+  expect(restored.getState().lastRun).toEqual(live.getState().lastRun)
+  expect(restored.getState().lastRun).toEqual({ runId: "run-long", status: "completed", result })
+  restored._handleTurnEvents([end], true)
+  expect(restored.getState().lastRun?.result).toEqual(result)
+  restored._handleChatEnd({ status: "interrupted", queued: true, chat_run_id: "cancelled-input" })
+  expect(restored.getState().lastRun?.runId).toBe("run-long")
+  restored._handleTurnEvents([{ type: "log:retract", payload: {} }])
+  expect(restored.getState().lastRun).toBeNull()
+  live.dispose(); restored.dispose()
 })

@@ -9,6 +9,7 @@ import (
 )
 
 type preparedQueueOptions struct {
+	Headless         *bool                    `json:"headless"`
 	QueueWhenRunning *bool                    `json:"queue_when_running"`
 	Mode             *string                  `json:"mode"`
 	Model            *string                  `json:"model"`
@@ -73,7 +74,7 @@ func normalizePreparedOptions(raw json.RawMessage) (json.RawMessage, error) {
 	if v, exists := values["context_attachments"]; exists && v == nil {
 		return nil, invalid
 	}
-	for _, field := range []string{"mode", "model", "thinking_override", "reasoning_level", "queue_when_running"} {
+	for _, field := range []string{"mode", "model", "thinking_override", "reasoning_level", "queue_when_running", "headless"} {
 		if values[field] == nil {
 			delete(values, field)
 		}

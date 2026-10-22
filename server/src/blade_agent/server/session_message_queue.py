@@ -392,7 +392,7 @@ class SessionMessageQueueStore:
                 raise RuntimeError("prepared input has no queue item")
             return {
                 "status": "accepted", "request_id": request_id, "item_id": item.id,
-                "queue_status": item.status, "execution_id": item.execution_id,
+                "queue_status": item.status, "execution_id": item.target_run_id or item.execution_id,
                 "options": json.loads(str(receipt.payload))["options"],
             }
 

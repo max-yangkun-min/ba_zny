@@ -37,7 +37,7 @@ pnpm --filter @agent/personal-agent dev
 - 常规模式只显示用户消息、send_user_message 发布的消息与附件，不显示署名、任务来源或 BA 普通输出。
 - Debug 只读展示已暴露的对话、工具调用、结果、任务状态与错误，并提供对应 BA 会话的直达链接。BA 主侧栏筛选 default 模板，自定义 Solution 会话不会出现在该列表。
 - 主智能体拥有委派、追加、停止、消息发布及 schedule_* 定时管理工具；执行对话拥有 send_user_message 和停止当前定时安排的 schedule_stop。 两种角色均提供邮件工具 get_email_identity、send_email、get_email_delivery。
-- 每个执行会话禁用 fork:Agent、workflow:run 和 AskUserQuestion；澄清也通过消息工具发布。
+- 每个执行会话禁用 fork:Agent、workflow:run 和 AskUserQuestion。worker 使用 BA headless 执行，不直接提问；缺少信息时通过 submit_result 交回原因，由主助手澄清。
 - 消息与附件发布独立于任务完成；消息不能编辑或撤回。用户没有停止任务接口。
 - 任务失败只进入内部记录，不自动发布失败通知。正常 BA 终态作为 naive 任务状态，结束摘要作为内部回执返回主智能体。
 - 本地工具效果与幂等回执在同一数据库事务提交，requestId 重试不重复发布或委派；外部邮件先保存不可变请求，再使用 Resend 幂等键发送。
@@ -48,7 +48,7 @@ pnpm --filter @agent/personal-agent dev
 
 替换 `server/delegation.ts` 中的 `DelegationPort` 实现即可接同事的任务系统。接口是 owner 范围内的 delegate/get/append/stop；delegate/append 可携带应用附件 ID，执行前上传到该用户的共享工作空间，可直接转交共享目录中的文件路径。前端没有任务控制 API。
 
-NaiveDelegation 为每个任务创建独立 BA 执行会话。追加指令复用该会话，完成或失败后可继续追加；停止是最终状态，取消待执行输入，禁止后续发布。`Engine` 承担执行、观察状态、恢复连接和投递主助手内部回执；正式实现替换时，需要一起移交这些职责。
+NaiveDelegation 为每个任务创建独立 BA 执行会话。追加指令复用该会话，完成或失败后可继续追加；停止是最终状态，取消待执行输入，禁止后续发布。worker 必须通过 BA 的 `submit_result` 提交结果，普通回复不算交付。`Engine` 按可靠投递回执关联本轮 BA 执行，消费 BA 持久化的执行终态和提交结果，不扫描聊天消息窗口；重启后由 SDK 补发执行记录恢复，并按 generation 去重投递主助手内部回执。`Engine` 承担执行、观察状态、恢复连接和投递主助手内部回执；正式实现替换时，需要一起移交这些职责。
 
 SDK 在发送回执丢失时无法提供完全一致的发送结果。应用先查询 BA 历史与队列对账，无法确认的输入标记为 uncertain，不盲目重发，避免重复执行。BA 会话创建返回后即保存 ID；创建请求本身的回执丢失仍可能留下孤立会话，这是 naive 实现的边界。
 

@@ -14,7 +14,8 @@ from blade_agent.server.routes import app_cli
 
 
 @pytest.mark.asyncio
-async def test_queue_preparation_preserves_context_and_does_not_deliver(monkeypatch, tmp_path):
+@pytest.mark.parametrize("headless", [False, True])
+async def test_queue_preparation_preserves_context_and_does_not_deliver(monkeypatch, tmp_path, headless):
     event_thread = threading.get_ident()
     session = SimpleNamespace(user_id="u", model=None, shared=False)
     def get_session(sid):
@@ -40,12 +41,13 @@ async def test_queue_preparation_preserves_context_and_does_not_deliver(monkeypa
     task_dir = state / "bg_logs" / "bg-keep"
     task_dir.mkdir(parents=True)
     (task_dir / "meta.json").write_text(json.dumps({"app_resources": {"context_snapshot_id": retained_id}}))
-    lookup = QueueInputLookup(session_id="s1", user_id="u", command_id="queue-1", client_request_id="request-1", message="你好", options={"thinking_override": False, "context_attachments": [{"id": "a", "label": "a", "content": "facts", "data": {"n": 9007199254740993}}]})
+    lookup = QueueInputLookup(session_id="s1", user_id="u", command_id="queue-1", client_request_id="request-1", message="你好", options={"headless": headless, "thinking_override": False, "context_attachments": [{"id": "a", "label": "a", "content": "facts", "data": {"n": 9007199254740993}}]})
     result = await prepare_queue_input(lookup)
     assert (state / "app-cli" / "contexts" / f"{retained_id}.json").exists()
     assert not (state / "app-cli" / "contexts" / f"{stale_id}.json").exists()
     assert result["input"]["command_id"] == "queue-1"
     assert result["input"]["client_request_id"] == "request-1"
+    assert result["input"]["headless"] is headless
     assert result["input"]["thinking_override"] is False
     assert result["input"]["context_attachments"][0]["data"]["n"] == 9007199254740993
     assert result["runtime_env"] == {"APP_TOKEN": "private"}

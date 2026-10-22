@@ -739,6 +739,7 @@ sessionId: string
 
 ```ts
 contextAttachments: ContextAttachment[] | undefined
+headless: boolean | undefined
 mode: "planning" | "executing" | undefined
 model: string | undefined
 queueWhenRunning: boolean | undefined
@@ -1150,6 +1151,7 @@ connection: ConnectionStatus
 errorMessage: string | null
 historyRevision: number
 isStreaming: boolean
+lastRun: { runId: string; status: string; result: unknown; } | null
 loadingOlder: boolean
 messages: ChatMessage[]
 mode: "planning" | "executing" | null

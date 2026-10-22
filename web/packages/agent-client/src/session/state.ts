@@ -56,6 +56,8 @@ export interface SessionState {
   isStreaming: boolean
   /** 会话状态（running / completed / failed / waiting_for_input / interrupted …）。 */
   status: SessionStatus | null
+  /** Latest BA execution terminal, restored from durable lifecycle events independently of message paging. */
+  lastRun: { runId: string; status: string; result: unknown } | null
   /** 当前模式（planning / executing），来自 mode_change 事件。 */
   mode: "planning" | "executing" | null
   /** Socket.IO 连接状态（同一 client 下所有会话共享）。 */
@@ -118,6 +120,7 @@ export function createInitialSessionState(sessionId: string): SessionState {
     mode: null,
     connection: "disconnected",
     errorMessage: null,
+    lastRun: null,
     askAnswers: {},
     agentLoops: {},
     activeCompaction: null,

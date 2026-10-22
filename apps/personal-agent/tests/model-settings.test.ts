@@ -98,7 +98,7 @@ test('主助手、worker、追加和内部回执统一使用运行时配置，�
       for (const conversation of s.store.all<any>('SELECT * FROM conversations WHERE owner=?', owner)) await (s.engine as any).process(conversation);
     }
     assert.equal(requests.length, 8);
-    for (const request of requests) assert.deepEqual(request.options, { mode: 'executing', queueWhenRunning: false, model: 'smart', thinkingOverride: true, reasoningLevel: 'high' });
+    for (const request of requests) assert.deepEqual(request.options, { ...(s.store.conversation(request.sessionId)?.task_id ? { headless: true } : {}), mode: 'executing', queueWhenRunning: false, model: 'smart', thinkingOverride: true, reasoningLevel: 'high' });
     const main = s.store.main('alice');
     s.store.command('alice', main.id, 'user', { content: '重试消息' });
     lost = true;

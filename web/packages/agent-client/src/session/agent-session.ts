@@ -106,6 +106,8 @@ export interface SessionDetailSnapshot {
 
 /** 服务端 chat:end 载荷里 AgentSession 关心的字段。 */
 export interface ChatEndPayload {
+  chat_run_id?: string
+  result?: unknown
   status?: string
   /** 排队中断：服务端取消了排队中的发送，`cancelled_client_request_ids` 是被取消的请求。 */
   queued?: boolean
@@ -157,6 +159,8 @@ export interface PreparedSend {
 }
 
 export interface PreparedSendOptions {
+  /** Require BA submit_result for this execution. */
+  headless?: boolean
   /** false 时补充当前运行；省略或 true 时等待下一轮。 */
   queueWhenRunning?: boolean
   contextAttachments?: ContextAttachment[]
@@ -698,7 +702,7 @@ export class AgentSession {
   /** Prepare a durable text input without sending any network request. */
   prepareSend(content: string, options: PreparedSendOptions = {}): PreparedSend {
     if (!content.trim()) throw new Error("消息不能为空")
-    if (Object.keys(options).some(key => !["mode", "model", "thinkingOverride", "reasoningLevel", "contextAttachments", "queueWhenRunning"].includes(key))) {
+    if (Object.keys(options).some(key => !["mode", "model", "thinkingOverride", "reasoningLevel", "contextAttachments", "queueWhenRunning", "headless"].includes(key))) {
       throw new Error("可靠文本发送不支持这些参数，请使用 send()")
     }
     const snapshot = JSON.parse(JSON.stringify(options)) as PreparedSendOptions
@@ -715,6 +719,7 @@ export class AgentSession {
         session_id: this.sessionId, client_request_id: request.requestId, message: request.content,
         prepared_options: {
           mode: request.options.mode, model: request.options.model,
+          ...(request.options.headless !== undefined ? { headless: request.options.headless } : {}),
           ...(request.options.queueWhenRunning !== undefined ? { queue_when_running: request.options.queueWhenRunning } : {}),
           thinking_override: request.options.thinkingOverride, reasoning_level: request.options.reasoningLevel,
           ...(request.options.contextAttachments ? { context_attachments: request.options.contextAttachments } : {}),
@@ -1460,11 +1465,13 @@ export class AgentSession {
     if (delivery.reload) {
       this.activeReplayPlaybackId = null
       this.projectionBuilder.reset()
+      this.update((state) => ({ ...state, lastRun: null }))
       this.pendingTurnPatches.clear()
       this.epochReloadRequested += 1
     }
     this.runEpochReload()
     for (const event of events) {
+      if (event.type === "chat:end") this.recordRunResult(event.payload)
       const playbackId = typeof event.payload.playback_id === "string" ? event.payload.playback_id : null
       if (event.type === "chat:start") this.activeReplayPlaybackId = null
       if (event.type === "replay:start" && playbackId) {
@@ -1572,6 +1579,15 @@ export class AgentSession {
     }))
   }
 
+  private recordRunResult(payload: ChatEndPayload): void {
+    const runId = payload.chat_run_id
+    if (payload.queued || typeof runId !== "string" || !runId) return
+    this.update((state) => ({
+      ...state,
+      lastRun: { runId, status: payload.status ?? "completed", result: payload.result },
+    }))
+  }
+
   _handleChatEnd(payload: ChatEndPayload = {}): boolean {
     const status = payload.status ?? "completed"
     if (payload.queued === true) {
@@ -1587,6 +1603,7 @@ export class AgentSession {
         return false
       }
     }
+    this.recordRunResult(payload)
     this.pendingChatRequestId = null
     this.noteLiveStatus()
     this.flushPatches()

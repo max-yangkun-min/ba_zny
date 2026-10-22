@@ -1,4 +1,4 @@
-import { BladeApplicationClient, BladeClient, type AgentSession, type ToolProvider, type ProviderTool, type UpdateSessionConfigurationRequest, getTextContent } from '@blade-hq/agent-client';
+import { BladeApplicationClient, BladeClient, type AgentSession, type ToolProvider, type ProviderTool, type UpdateSessionConfigurationRequest } from '@blade-hq/agent-client';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DISABLED_TOOLS, type Config } from './config.js';
@@ -254,11 +254,6 @@ export class BladeRuntime {
     if (result.failed.length || !result.uploaded.length) throw new Error('附件传给执行会话失败');
     const uploaded = result.results[0]?.path ?? name;
     return uploaded.startsWith('/') || uploaded.startsWith('uploads/') ? uploaded : `uploads/${uploaded}`;
-  }
-  finalResult(session: AgentSession, full = false) {
-    const last = [...session.getState().messages].reverse().find(m => m.role === 'assistant');
-    const text = last ? getTextContent(last.content) : '';
-    return full ? text : text.slice(0, 16000);
   }
   dispose() { for (const provider of this.providers.values()) provider.dispose(); this.providers.clear(); for (const client of this.clients.values()) { client.hub.disposeAll(); client.socket().disconnect(); } this.application.dispose(); this.clients.clear(); this.sessions.clear(); this.configured.clear(); this.configurationFailures.clear(); }
 }

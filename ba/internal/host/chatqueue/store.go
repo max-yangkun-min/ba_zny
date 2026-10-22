@@ -332,7 +332,7 @@ func (s Store) Enqueue(ctx context.Context, sid, content string, request *string
 func (s Store) Prepared(ctx context.Context, sid, request string) (Receipt, error) {
 	v := Receipt{Status: "not_found", RequestID: request}
 	var payload string
-	e := s.DB.QueryRowContext(ctx, s.query("SELECT p.item_id,p.payload,q.status,q.execution_id FROM prepared_chat_requests p LEFT JOIN queued_chat_messages q ON q.id=p.item_id AND q.session_id=p.session_id WHERE p.session_id=? AND p.client_request_id=?"), sid, request).Scan(&v.ItemID, &payload, &v.QueueStatus, &v.ExecutionID)
+	e := s.DB.QueryRowContext(ctx, s.query("SELECT p.item_id,p.payload,q.status,COALESCE(q.target_run_id,q.execution_id) FROM prepared_chat_requests p LEFT JOIN queued_chat_messages q ON q.id=p.item_id AND q.session_id=p.session_id WHERE p.session_id=? AND p.client_request_id=?"), sid, request).Scan(&v.ItemID, &payload, &v.QueueStatus, &v.ExecutionID)
 	if errors.Is(e, sql.ErrNoRows) {
 		return v, nil
 	}

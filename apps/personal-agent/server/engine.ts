@@ -176,7 +176,7 @@ export class Engine {
       if (!await this.blade.ensureConfiguration(conversation)) break;
       if (waitingForUser()) continue;
       try {
-        payload.prepared = session.prepareSend(content, { mode: 'executing', queueWhenRunning: false, ...modelOptions, ...(payload.contextAttachments ? { contextAttachments: payload.contextAttachments } : {}) });
+        payload.prepared = session.prepareSend(content, { mode: 'executing', queueWhenRunning: false, ...(conversation.task_id ? { headless: true } : {}), ...modelOptions, ...(payload.contextAttachments ? { contextAttachments: payload.contextAttachments } : {}) });
       } catch (error) {
         if (command.kind !== 'result') throw error;
         const message = `内部回执未发送：${this.safeError(error)}`;
@@ -187,7 +187,7 @@ export class Engine {
       this.store.run('UPDATE commands SET payload=? WHERE id=?', JSON.stringify(payload), command.id);
       await this.deliverPrepared(command, session, payload.prepared);
     }
-    this.reconcile(conversation, session);
+    await this.reconcile(conversation, session);
   }
   private async deliverPrepared(command: CommandRow, session: AgentSession, request: PreparedSend) {
     this.store.run("UPDATE commands SET status='uncertain',error=NULL WHERE id=?", command.id);
@@ -271,7 +271,7 @@ export class Engine {
       this.syncTimers.set(conversation.id, setTimeout(() => {
         this.syncTimers.delete(conversation.id);
         flush();
-        if (!this.busy.has(conversation.id)) this.reconcile(conversation, session);
+        if (conversation.task_id && !this.busy.has(conversation.id) && !session.getState().isStreaming) this.wake();
       }, 500));
     };
     const unsubscribe = session.subscribe(update);
@@ -290,33 +290,47 @@ export class Engine {
     this.startingInputs.delete(conversation.id);
     this.blade.releaseSession(conversation.id, session);
   }
-  private reconcile(conversation: ConversationRow, session: AgentSession) {
+  private async reconcile(conversation: ConversationRow, session: AgentSession) {
     if (!conversation.task_id || !this.store.conversation(conversation.id)) return;
+    const currentTask = this.store.task(conversation.owner, conversation.task_id);
+    if (!currentTask || currentTask.status === 'stopping' || currentTask.status === 'stopped') return;
+    const initial = session.getState();
+    if (initial.isStreaming || !['completed', 'failed', 'interrupted', 'waiting_for_input'].includes(initial.status ?? '')) return;
+    const instruction = this.store.get<CommandRow>("SELECT * FROM commands WHERE conversation_id=? AND kind='instruction' ORDER BY rowid DESC LIMIT 1", conversation.id);
+    const payload = instruction ? JSON.parse(instruction.payload) as { prepared?: PreparedSend } : undefined;
+    if (!payload?.prepared || instruction?.status !== 'sent') return;
+    if (initial.queue.items.some(i => i.status === 'pending' || i.status === 'delivering' || i.status === 'claimed') ||
+        this.store.get<{ n: number }>("SELECT count(*) n FROM commands WHERE conversation_id=? AND status IN ('pending','uncertain')", conversation.id)!.n) return;
+    const delivery = await session.getDelivery(payload.prepared.requestId);
+    // Delivery lookup can overlap a stop, reset or a new instruction.
+    if (this.closed || !this.store.conversation(conversation.id)) return;
+    const latest = this.store.get<{ id: string }>("SELECT id FROM commands WHERE conversation_id=? AND kind='instruction' ORDER BY rowid DESC LIMIT 1", conversation.id);
+    if (latest?.id !== instruction.id) return;
     const task = this.store.task(conversation.owner, conversation.task_id)!;
     if (task.status === 'stopping' || task.status === 'stopped') return;
     const pending = this.store.get<{ n: number }>("SELECT count(*) n FROM commands WHERE conversation_id=? AND status IN ('pending','uncertain')", conversation.id)!.n;
     const state = session.getState();
-    if (pending || state.queue.items.some(i => i.status === 'pending' || i.status === 'delivering' || i.status === 'claimed')) return;
-    const instruction = this.store.get<CommandRow>("SELECT * FROM commands WHERE conversation_id=? AND kind='instruction' ORDER BY rowid DESC LIMIT 1", conversation.id);
-    if (instruction) {
-      const payload = JSON.parse(instruction.payload) as { prepared?: PreparedSend };
-      const inputIndex = state.messages.findLastIndex(m => m.role === 'user' && !!payload.prepared && m.client_request_id === payload.prepared.requestId);
-      if (inputIndex < 0) return;
-      const replies = state.messages.slice(inputIndex + 1).filter(m => m.role === 'assistant');
-      if (state.status === 'completed' && (!replies.length || replies.some(m => m.tool_calls?.some(t => t.status === 'pending' || t.status === 'awaiting_answer')))) return;
-    }
+    if (pending || state.isStreaming || delivery.status !== 'accepted' || delivery.queueStatus !== 'consumed' ||
+        state.queue.items.some(i => i.status === 'pending' || i.status === 'delivering' || i.status === 'claimed')) return;
+    const run = state.lastRun;
+    if (!run || run.runId !== delivery.executionId) return;
     if (state.status === 'waiting_for_input') { if (task.status !== 'waiting') this.store.setTask(conversation.owner, task.id, 'waiting'); return; }
-    const status = state.status === 'completed' ? 'succeeded' : state.status === 'failed' ? 'failed' : state.status === 'interrupted' ? 'stopped' : null;
-    if (!status || state.isStreaming) return;
+    const submitted = run.result && typeof run.result === 'object' ? run.result as { result?: unknown; err_msg?: unknown } : undefined;
+    const result = typeof submitted?.result === 'string' ? submitted.result : '';
+    const error = typeof submitted?.err_msg === 'string' && submitted.err_msg.trim()
+      ? submitted.err_msg : state.status === 'failed' ? state.errorMessage || '任务执行失败'
+      : typeof submitted?.err_msg !== 'string' || typeof submitted.result !== 'string' ? '任务未通过 submit_result 提交结果' : null;
+    const status = state.status === 'completed' && run.status === 'completed' ? error ? 'failed' : 'succeeded'
+      : state.status === 'failed' && run.status === 'failed' ? 'failed'
+      : state.status === 'interrupted' && run.status === 'interrupted' ? 'stopped' : null;
+    if (!status) return;
     if (task.status === status) { this.releaseConversation(conversation, session); return; }
     this.store.transaction(() => {
-      this.store.setTask(conversation.owner, task.id, status, status === 'failed' ? state.errorMessage : null);
+      this.store.setTask(conversation.owner, task.id, status, status === 'failed' ? error : null);
       const generations = this.store.get<{ generation: number; reported_generation: number }>('SELECT generation,reported_generation FROM tasks WHERE id=?', task.id)!;
       if (generations.generation > generations.reported_generation) {
         this.store.run('UPDATE tasks SET reported_generation=generation WHERE id=?', task.id);
         const statusLabel = status === 'succeeded' ? '已完成' : status === 'failed' ? '未完成' : '已停止';
-        const result = this.blade.finalResult(session, true);
-        const error = status === 'failed' ? state.errorMessage : null;
         const published = this.store.all<{ id: string; content: string; attachments: string }>('SELECT id,content,attachments FROM messages WHERE owner=? AND source=? ORDER BY sequence', conversation.owner, conversation.id);
         const publications = published.map(message => ({ messageId: message.id, content: message.content, attachments: JSON.parse(message.attachments) }));
         const fileRefs = this.store.all<{ data: string }>("SELECT data FROM debug WHERE owner=? AND conversation_id=? AND kind='published_message' ORDER BY id", conversation.owner, conversation.id).flatMap(row => JSON.parse(row.data).fileReferences ?? []);
@@ -327,8 +341,8 @@ export class Engine {
           content: `任务${statusLabel}`,
           contextAttachments: [{
             id: `${task.id}:${generations.generation}`, label: `${status === 'succeeded' ? '✓ ' : ''}${task.title}`,
-            content: `状态：${statusLabel}\n\n${result || error || '暂无结果摘要'}\n\n已发布消息：${published.length} 条${artifactNames.length ? `\n已发布文件：${artifactNames.join('、')}${files.length > 20 ? '\n其余文件请在用户时间线查看。' : ''}` : ''}`,
-            data: { taskId: task.id, status, error, published: publications, artifacts: files }, files: files.slice(0, 20),
+            content: `状态：${statusLabel}\n\n${result || '暂无结果摘要'}${status === 'failed' && error ? `\n\n未完成原因：${error}` : ''}\n\n已发布消息：${published.length} 条${artifactNames.length ? `\n已发布文件：${artifactNames.join('、')}${files.length > 20 ? '\n其余文件请在用户时间线查看。' : ''}` : ''}`,
+            data: { taskId: task.id, status, error: status === 'failed' ? error : null, published: publications, artifacts: files }, files: files.slice(0, 20),
           }],
         });
       }

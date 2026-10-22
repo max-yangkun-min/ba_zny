@@ -83,3 +83,15 @@ func TestTextContextPreparedOptionsPreserveProjectionFormat(t *testing.T) {
 		t.Fatal("invalid projection format accepted")
 	}
 }
+
+func TestPreparedHeadlessInput(t *testing.T) {
+	for _, raw := range []string{`{"headless":true,"queue_when_running":false}`, `{"headless":false}`} {
+		got, err := normalizePreparedOptions(json.RawMessage(raw))
+		if err != nil || !strings.Contains(string(got), `"headless":`) {
+			t.Fatalf("headless option lost: %s %v", got, err)
+		}
+	}
+	if _, err := normalizePreparedOptions(json.RawMessage(`{"headless":"true"}`)); err == nil {
+		t.Fatal("non-boolean headless accepted")
+	}
+}

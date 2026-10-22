@@ -153,7 +153,7 @@ func TestPreparedInputCannotBeEditedButCanBeSupplemented(t *testing.T) {
 		t.Fatal(e)
 	}
 	r, e := s.Prepared(ctx, "s1", "r1")
-	if e != nil || r.Status != "accepted" || r.QueueStatus != Delivering {
+	if e != nil || r.Status != "accepted" || r.QueueStatus != Delivering || r.ExecutionID == nil || *r.ExecutionID != "run1" {
 		t.Fatalf("delivery lost receipt: %+v %v", r, e)
 	}
 }
