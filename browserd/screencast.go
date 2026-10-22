@@ -453,6 +453,8 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 	conn.send("Page.enable", nil)
+	// Headless Chrome can keep an activated page hidden, freezing its live frames.
+	conn.send("Emulation.setFocusEmulationEnabled", map[string]any{"enabled": true})
 
 	conn.send("Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": cursorScript})
 	conn.send("Runtime.evaluate", map[string]any{"expression": cursorScript})

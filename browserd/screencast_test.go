@@ -175,6 +175,25 @@ func TestStreamActivatesTargetBeforeScreencast(t *testing.T) {
 	if _, _, err := front.ReadMessage(); err != nil {
 		t.Fatalf("镜像初始化未完成: %v", err)
 	}
+	// HTTP activation alone leaves headless-shell pages hidden (#3882).
+	visible := false
+initializing:
+	for {
+		select {
+		case method := <-page.methods:
+			if method == "Emulation.setFocusEmulationEnabled" {
+				visible = true
+			}
+			if method == "Page.startScreencast" {
+				if !visible {
+					t.Fatal("镜像启动前没有恢复 headless 页面的可见性")
+				}
+				break initializing
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("镜像没有启动 screencast")
+		}
+	}
 	_ = front.Close()
 	select {
 	case <-page.disconnected:
