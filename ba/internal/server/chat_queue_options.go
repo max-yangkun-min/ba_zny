@@ -9,11 +9,12 @@ import (
 )
 
 type preparedQueueOptions struct {
-	Mode        *string                  `json:"mode"`
-	Model       *string                  `json:"model"`
-	Thinking    *bool                    `json:"thinking_override"`
-	Reasoning   *string                  `json:"reasoning_level"`
-	Attachments []queueContextAttachment `json:"context_attachments"`
+	QueueWhenRunning *bool                    `json:"queue_when_running"`
+	Mode             *string                  `json:"mode"`
+	Model            *string                  `json:"model"`
+	Thinking         *bool                    `json:"thinking_override"`
+	Reasoning        *string                  `json:"reasoning_level"`
+	Attachments      []queueContextAttachment `json:"context_attachments"`
 }
 type queueContextAttachment struct {
 	UpdateFormat *string            `json:"update_format"`
@@ -72,7 +73,7 @@ func normalizePreparedOptions(raw json.RawMessage) (json.RawMessage, error) {
 	if v, exists := values["context_attachments"]; exists && v == nil {
 		return nil, invalid
 	}
-	for _, field := range []string{"mode", "model", "thinking_override", "reasoning_level"} {
+	for _, field := range []string{"mode", "model", "thinking_override", "reasoning_level", "queue_when_running"} {
 		if values[field] == nil {
 			delete(values, field)
 		}

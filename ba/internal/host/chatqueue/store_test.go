@@ -133,7 +133,7 @@ func TestUncertainAttemptRetriesSameIdentityOnlyOnce(t *testing.T) {
 		t.Fatalf("old compensation won: %v %v", changed, e)
 	}
 }
-func TestPreparedInputCannotBeEditedOrSupplemented(t *testing.T) {
+func TestPreparedInputCannotBeEditedButCanBeSupplemented(t *testing.T) {
 	s := queueFixture(t)
 	ctx := context.Background()
 	v, e := s.Enqueue(ctx, "s1", "work", ptr("r1"), json.RawMessage(`{}`))
@@ -143,19 +143,18 @@ func TestPreparedInputCannotBeEditedOrSupplemented(t *testing.T) {
 	i := v.Items[0]
 	for _, action := range []func() error{
 		func() error { _, e := s.Update(ctx, "s1", i.ID, "changed", i.Version); return e },
-		func() error { _, e := s.Deliver(ctx, "s1", i.ID, i.Version, ptr("run1")); return e },
 	} {
 		var conflict *Conflict
 		if e = action(); !errors.As(e, &conflict) {
 			t.Fatalf("immutable input mutated: %v", e)
 		}
 	}
-	if _, e = s.Cancel(ctx, "s1", i.ID, &i.Version); e != nil {
+	if _, e = s.Deliver(ctx, "s1", i.ID, i.Version, ptr("run1")); e != nil {
 		t.Fatal(e)
 	}
 	r, e := s.Prepared(ctx, "s1", "r1")
-	if e != nil || r.Status != "accepted" || r.QueueStatus != Cancelled {
-		t.Fatalf("cancel lost receipt: %+v %v", r, e)
+	if e != nil || r.Status != "accepted" || r.QueueStatus != Delivering {
+		t.Fatalf("delivery lost receipt: %+v %v", r, e)
 	}
 }
 func TestQueueMutationChecksVersionsAndPreservesOtherSessions(t *testing.T) {

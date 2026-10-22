@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
+	contextprojection "github.com/blade-hq/blade-agent/ba/internal/runner/context"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 )
 
 // ApplyCommands reads this handle's stream, appends resulting records, then
@@ -102,6 +104,7 @@ func (h *RunHandle) DrainRunCommands(ctx context.Context, runID, parentID string
 			ClientRequestID string          `json:"client_request_id"`
 			Message         json.RawMessage `json:"message"`
 			TopicAssetRefs  json.RawMessage `json:"topic_asset_refs"`
+			Attachments     json.RawMessage `json:"context_attachments"`
 		}
 		if err := json.Unmarshal(command.Payload, &payload); err != nil {
 			return written, stopped, err
@@ -160,7 +163,29 @@ func (h *RunHandle) DrainRunCommands(ctx context.Context, runID, parentID string
 				wrapped = append(wrapped, parts...)
 				content = append(wrapped, map[string]any{"type": "text", "text": "</user-supplement>"})
 			}
-			message, _ := json.Marshal(map[string]any{"role": "user", "content": content, "_display_content": display})
+			input := map[string]any{"role": "user", "content": content, "_display_content": display, "client_request_id": payload.ClientRequestID}
+			if len(payload.Attachments) > 0 {
+				input["context_attachments"] = payload.Attachments
+			}
+			message, _ := json.Marshal(input)
+			atoms := serverapi.ApplicationAttachmentAtoms(message)
+			if len(atoms) > 0 {
+				history := sessions.HistoryFromEntries(entries)
+				history.ActiveBranch = parentID
+				contexts, err := contextprojection.Project(atoms, history)
+				if err != nil {
+					return written, stopped, err
+				}
+				for _, contextEntry := range contexts {
+					contextEntry.ParentID = parentID
+					entry, err := h.Append(ctx, contextEntry)
+					if err != nil {
+						return written, stopped, err
+					}
+					written = append(written, entry)
+					parentID = entry.ID
+				}
+			}
 			record = sessions.Entry{Kind: "message", ID: "supplement-" + command.ID, ParentID: parentID,
 				LoopName: "root", Timestamp: time.Now().UTC().Format("2006-01-02T15:04:05.000000+00:00"), Message: message}
 		case "StopRun", "CancelCompaction":

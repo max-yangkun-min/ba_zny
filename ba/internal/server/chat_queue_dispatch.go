@@ -91,6 +91,35 @@ func (d *queueDispatcher) dispatch(ctx context.Context, sid string, active *sync
 		return err
 	}
 	initialRevision := snapshot.Revision
+	if !snapshot.Paused && state.Status == "running" && state.Source == "runner" && state.RunID != "" {
+		for _, item := range snapshot.Items {
+			if item.Status != chatqueue.Pending || item.RequestID == nil {
+				continue
+			}
+			receipt, err := q.store.Prepared(ctx, sid, *item.RequestID)
+			if err != nil {
+				return err
+			}
+			var options preparedQueueOptions
+			if len(receipt.Options) == 0 {
+				continue
+			}
+			if err := json.Unmarshal(receipt.Options, &options); err != nil {
+				return err
+			}
+			if options.QueueWhenRunning != nil && !*options.QueueWhenRunning {
+				if _, err := q.deliver(ctx, sid, item.ID, item.Version); err != nil {
+					return err
+				}
+				d.sent.Store(queueAttemptKey{sid, item.ID}, item.Version+1)
+			}
+		}
+		// Include newly delivered attempts in retry tracking below.
+		attempts, err = q.store.Attempts(ctx, sid)
+		if err != nil {
+			return err
+		}
+	}
 	for _, item := range attempts {
 		key := queueAttemptKey{sid, item.ID}
 		active.Store(key, true)
@@ -210,11 +239,10 @@ func (d *queueDispatcher) publish(ctx context.Context, user string, item chatque
 	var err error
 	delivered := false
 	if item.Status == chatqueue.Delivering {
-		values := map[string]string{"run_id": *item.RunID, "message": item.Content}
-		if item.RequestID != nil {
-			values["client_request_id"] = *item.RequestID
+		payload, payloadErr := q.supplementPayload(ctx, item)
+		if payloadErr != nil {
+			return payloadErr
 		}
-		payload, _ := json.Marshal(values)
 		err = q.command(ctx, item.SessionID, runner.Command{ID: item.ID, Kind: "AppendInput", Payload: payload})
 		delivered = true
 	} else {

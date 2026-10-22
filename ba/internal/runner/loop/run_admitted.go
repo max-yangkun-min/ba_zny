@@ -221,6 +221,16 @@ func (r *runState) writeTurnInput() (bool, error) {
 		}
 		r.atoms, r.spec.SystemPrompt = fresh.Atoms, fresh.Spec.SystemPrompt
 	}
+	// Recovery starts with the frozen run input. Reapply supplements already
+	// committed by this run before projecting or rehydrating its context.
+	for _, entry := range r.history.ActiveBranchEntries() {
+		var runID, commandID string
+		_ = json.Unmarshal(entry.Extra["run_id"], &runID)
+		_ = json.Unmarshal(entry.Extra["command_id"], &commandID)
+		if entry.Kind == "message" && runID == r.claim.Request.RunID && commandID != "" {
+			r.rememberSupplementAttachments(entry)
+		}
+	}
 	contextRecords, err := contextprojection.Project(r.atoms, r.history)
 	if err != nil {
 		return true, err

@@ -173,7 +173,7 @@ export class Engine {
       if (!await this.blade.ensureConfiguration(conversation)) break;
       if (waitingForUser()) continue;
       try {
-        payload.prepared = session.prepareSend(content, { mode: 'executing', ...modelOptions, ...(payload.contextAttachments ? { contextAttachments: payload.contextAttachments } : {}) });
+        payload.prepared = session.prepareSend(content, { mode: 'executing', queueWhenRunning: false, ...modelOptions, ...(payload.contextAttachments ? { contextAttachments: payload.contextAttachments } : {}) });
       } catch (error) {
         if (command.kind !== 'result') throw error;
         const message = `内部回执未发送：${this.safeError(error)}`;

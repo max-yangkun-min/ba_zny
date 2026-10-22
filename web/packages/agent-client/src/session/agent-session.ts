@@ -157,6 +157,8 @@ export interface PreparedSend {
 }
 
 export interface PreparedSendOptions {
+  /** false 时补充当前运行；省略或 true 时等待下一轮。 */
+  queueWhenRunning?: boolean
   contextAttachments?: ContextAttachment[]
   mode?: "planning" | "executing"
   model?: string
@@ -696,7 +698,7 @@ export class AgentSession {
   /** Prepare a durable text input without sending any network request. */
   prepareSend(content: string, options: PreparedSendOptions = {}): PreparedSend {
     if (!content.trim()) throw new Error("消息不能为空")
-    if (Object.keys(options).some(key => !["mode", "model", "thinkingOverride", "reasoningLevel", "contextAttachments"].includes(key))) {
+    if (Object.keys(options).some(key => !["mode", "model", "thinkingOverride", "reasoningLevel", "contextAttachments", "queueWhenRunning"].includes(key))) {
       throw new Error("可靠文本发送不支持这些参数，请使用 send()")
     }
     const snapshot = JSON.parse(JSON.stringify(options)) as PreparedSendOptions
@@ -704,7 +706,7 @@ export class AgentSession {
     return { sessionId: this.sessionId, requestId: createClientRequestId(), content, options: snapshot }
   }
 
-  /** Durably enqueue an ordinary text input. Retries must reuse the saved request. */
+  /** Durably send a text input with its saved delivery intent. Retries must reuse the saved request. */
   async sendPrepared(request: PreparedSend): Promise<DeliveryReceipt> {
     if (request.sessionId !== this.sessionId) throw new Error("发送请求不属于当前会话")
     try {
@@ -713,6 +715,7 @@ export class AgentSession {
         session_id: this.sessionId, client_request_id: request.requestId, message: request.content,
         prepared_options: {
           mode: request.options.mode, model: request.options.model,
+          ...(request.options.queueWhenRunning !== undefined ? { queue_when_running: request.options.queueWhenRunning } : {}),
           thinking_override: request.options.thinkingOverride, reasoning_level: request.options.reasoningLevel,
           ...(request.options.contextAttachments ? { context_attachments: request.options.contextAttachments } : {}),
         },

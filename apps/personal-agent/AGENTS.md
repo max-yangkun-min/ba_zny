@@ -1,6 +1,6 @@
 # Personal Agent
 
-PA 是 BA 的独立产品应用：React UI、Node 服务、SQLite、solution 与镜像都由本目录拥有。PA 用户时间线只有用户输入和 `send_user_message` 发布内容；BA 普通输出只进 Debug。消息发布、委派与投递幂等由 PA 持久化，不把 BA 会话历史当作用户时间线。
+PA 是 BA 的独立产品应用：React UI、Node 服务、SQLite、solution 与镜像都由本目录拥有。PA 用户时间线只有用户输入和 `send_user_message` 发布内容；BA 普通输出只进 Debug。消息发布、委派与投递幂等由 PA 持久化，不把 BA 会话历史当作用户时间线。PA 发送到 BA 的消息一律作为 steer：运行中补充当前执行，空闲时启动，不等待当前任务完成。可靠投递的持久化不能改变这一产品语义。
 
 后端通过 `@blade-hq/agent-client` 使用公开 BA API，workspace 直接消费本仓库 SDK。查 SDK 方法沿 `web/packages/agent-client/src/resources/` 和 `src/session/`；继续追查 BA 路由/runner 时看仓库根 AGENTS.md 与对应 `ba/internal/server`、`ba/internal/runner`、`server/src/blade_agent/server/routes`、`host/src/blade_agent/host`。通用能力在 BA/SDK 实现，PA 只接产品语义；不要直接导入 BA 内部代码或恢复 vendored SDK。
 

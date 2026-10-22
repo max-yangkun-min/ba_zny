@@ -122,7 +122,7 @@ func TestSteerYieldsAnyToolAndDeliversLateResult(t *testing.T) {
 			case <-ctx.Done():
 				t.Fatal("tool not started")
 			}
-			payload := json.RawMessage(`{"run_id":"steering","message":"new-direction"}`)
+			payload := json.RawMessage(`{"run_id":"steering","client_request_id":"request-steer","message":"new-direction","context_attachments":[{"id":"report","label":"报告","content":"steer-report-facts","update_format":"diff"}]}`)
 			if _, err := queue.SendCommand(ctx, "s1", runner.Command{ID: "steer", Kind: "AppendInput", Payload: payload}); err != nil {
 				t.Fatal(err)
 			}
@@ -133,7 +133,7 @@ func TestSteerYieldsAnyToolAndDeliversLateResult(t *testing.T) {
 				t.Fatal("tool blocked steering")
 			}
 			wire, _ := json.Marshal(followup.Messages)
-			if !strings.Contains(string(wire), "new-direction") || strings.Contains(string(wire), "late-real-result") {
+			if !strings.Contains(string(wire), "new-direction") || !strings.Contains(string(wire), "steer-report-facts") || strings.Contains(string(wire), "late-real-result") {
 				t.Fatalf("wrong early continuation: %s", wire)
 			}
 			if name == "batch" && tool.calls.Load() != 1 {
@@ -725,5 +725,28 @@ func TestSteerFastResultDeliversInputBeforeControlOrTurnLimit(t *testing.T) {
 				t.Fatal("run stuck")
 			}
 		})
+	}
+}
+
+func TestSteerAttachmentsSurviveForcedCompaction(t *testing.T) {
+	engine, queue, _, _ := childRunFixture(t, false)
+	service := engine.Server.(childServer)
+	service.spec.CompactionRatio = 0.75
+	service.spec.Provider.ContextWindow = 128000
+	engine.Server = service
+	model := &overflowThenSummaryModel{}
+	engine.Model = model
+	ctx := context.Background()
+	claim := claimChildRun(t, queue, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "steer-compact", Kind: "start", Input: &runner.ChatInput{Message: json.RawMessage(`"start work"`)}})
+	_, err := queue.SendCommand(ctx, "s1", runner.Command{ID: "report-input", Kind: "AppendInput", Payload: json.RawMessage(`{"run_id":"steer-compact","client_request_id":"report-request","message":"use latest report","context_attachments":[{"id":"report","label":"报告","content":"latest-steer-report","update_format":"diff"}]}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.Run(ctx, claim); err != nil {
+		t.Fatal(err)
+	}
+	retry, _ := json.Marshal(model.retry)
+	if model.summaryCalls != 1 || model.chatCalls != 2 || !strings.Contains(string(retry), "latest-steer-report") {
+		t.Fatalf("attachment lost after compaction: summaries=%d chats=%d retry=%s", model.summaryCalls, model.chatCalls, retry)
 	}
 }

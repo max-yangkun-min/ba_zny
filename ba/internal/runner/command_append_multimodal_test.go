@@ -141,3 +141,44 @@ func TestDrainRunCommandsWrapsWholePreparedSupplement(t *testing.T) {
 		})
 	}
 }
+
+func TestPreparedSupplementProjectsAttachmentsAndDeduplicatesReceipt(t *testing.T) {
+	ctx := context.Background()
+	r, done := redisFixture(t)
+	defer done()
+	workspace, _ := historyFixture(t)
+	if _, err := r.SubmitRun(ctx, RunRequest{SessionID: "s1", RunID: "r1", UserID: "u1", Kind: "start"}); err != nil {
+		t.Fatal(err)
+	}
+	claims, err := r.ClaimNew(ctx, "owner", 1)
+	if err != nil || len(claims) != 1 {
+		t.Fatalf("claims=%v err=%v", claims, err)
+	}
+	h, err := r.StartClaim(ctx, workspace, "owner", 1, claims[0], json.RawMessage(`{"model":"test"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close(ctx)
+	cmd := Command{ID: "prepared", Kind: "AppendInput", Payload: json.RawMessage(`{"run_id":"r1","client_request_id":"request","message":"use report","context_attachments":[{"id":"report","label":"报告","content":"完整结果","update_format":"diff"}]}`)}
+	if _, err := r.SendCommand(ctx, "s1", cmd); err != nil {
+		t.Fatal(err)
+	}
+	entries, stopped, err := h.DrainRunCommands(ctx, "r1", "", false)
+	if err != nil || stopped || len(entries) != 2 || entries[0].Kind != "context" || entries[1].Kind != "message" || entries[1].ParentID != entries[0].ID {
+		t.Fatalf("context/user ordering: %+v %v", entries, err)
+	}
+	if !bytes.Contains(entries[0].Message, []byte("完整结果")) || !bytes.Contains(entries[1].Message, []byte("context_attachments")) {
+		t.Fatal("attachments lost")
+	}
+	var request string
+	_ = json.Unmarshal(entries[1].Extra["client_request_id"], &request)
+	if request != "request" {
+		t.Fatal("request identity lost")
+	}
+	if _, err := r.SendCommand(ctx, "s1", cmd); err != nil {
+		t.Fatal(err)
+	}
+	if again, _, err := h.DrainRunCommands(ctx, "r1", entries[1].ID, false); err != nil || len(again) != 0 {
+		t.Fatalf("duplicate=%+v %v", again, err)
+	}
+}

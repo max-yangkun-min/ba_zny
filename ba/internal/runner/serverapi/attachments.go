@@ -6,6 +6,15 @@ import (
 	"encoding/json"
 )
 
+// ApplicationAttachmentAtoms is shared by initial inputs and steer inputs.
+func ApplicationAttachmentAtoms(input json.RawMessage) []Atom {
+	atoms := textAttachmentAtoms(input)
+	if atom := attachmentAtom(input); atom.Status == "present" {
+		atoms = append(atoms, atom)
+	}
+	return atoms
+}
+
 func attachmentAtom(input json.RawMessage) Atom {
 	atom := Atom{Name: "application_attachments", Order: 57, Status: "absent", UpdateFormat: "snapshot", InjectionPolicy: "once"}
 	var value struct {

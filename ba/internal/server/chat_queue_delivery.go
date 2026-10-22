@@ -50,11 +50,7 @@ func (q queueBusiness) deliver(ctx context.Context, sid, id string, version int6
 	}
 	item.Status, item.RunID, item.Error = chatqueue.Delivering, &state.RunID, nil
 	item.Version++
-	values := map[string]string{"run_id": state.RunID, "message": item.Content}
-	if item.RequestID != nil {
-		values["client_request_id"] = *item.RequestID
-	}
-	payload, err := json.Marshal(values)
+	payload, err := q.supplementPayload(deliveryCtx, item)
 	if err == nil {
 		err = q.command(deliveryCtx, sid, runner.Command{ID: item.ID, Kind: "AppendInput", Payload: payload})
 	}
@@ -85,4 +81,28 @@ func (q queueBusiness) deliver(ctx context.Context, sid, id string, version int6
 		return q.store.ReleaseDeliveries(deliveryCtx, sid, &state.RunID)
 	}
 	return q.store.Snapshot(deliveryCtx, sid)
+}
+
+// Build both initial deliveries and retries from the same immutable request.
+func (q queueBusiness) supplementPayload(ctx context.Context, item chatqueue.Item) (json.RawMessage, error) {
+	values := map[string]any{"run_id": *item.RunID, "message": item.Content}
+	if item.RequestID != nil {
+		values["client_request_id"] = *item.RequestID
+		receipt, err := q.store.Prepared(ctx, item.SessionID, *item.RequestID)
+		if err != nil {
+			return nil, err
+		}
+		var options struct {
+			Attachments json.RawMessage `json:"context_attachments"`
+		}
+		if len(receipt.Options) > 0 {
+			if err := json.Unmarshal(receipt.Options, &options); err != nil {
+				return nil, err
+			}
+		}
+		if len(options.Attachments) > 0 {
+			values["context_attachments"] = options.Attachments
+		}
+	}
+	return json.Marshal(values)
 }

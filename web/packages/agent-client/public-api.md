@@ -741,6 +741,7 @@ sessionId: string
 contextAttachments: ContextAttachment[] | undefined
 mode: "planning" | "executing" | undefined
 model: string | undefined
+queueWhenRunning: boolean | undefined
 reasoningLevel: "max" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | undefined
 thinkingOverride: boolean | undefined
 ```

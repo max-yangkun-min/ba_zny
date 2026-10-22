@@ -380,3 +380,79 @@ func TestQueueDispatchRecoveredDeliveryExecutesOnlyOnceInRealGoLoop(t *testing.T
 		t.Fatalf("receipt not settled: %+v %v", snapshot, err)
 	}
 }
+
+func TestPreparedSteerDispatchesDuringRunAndRecoversWithSameIdentity(t *testing.T) {
+	for _, tc := range []struct{ steer, paused bool }{{false, false}, {true, false}, {true, true}} {
+		t.Run(fmt.Sprintf("steer=%t/paused=%t", tc.steer, tc.paused), func(t *testing.T) {
+			d, _ := dispatchFixture(t)
+			ctx := context.Background()
+			d.business.control = func(context.Context, string) (runnerControlState, error) {
+				return runnerControlState{Status: "running", Source: "runner", RunID: "current"}, nil
+			}
+			request := "request-steer"
+			options, err := normalizePreparedOptions(json.RawMessage(fmt.Sprintf(`{"queue_when_running":%t,"context_attachments":[{"id":"receipt","label":"报告","content":"完整结果"}]}`, !tc.steer)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			snapshot, err := d.business.store.Enqueue(ctx, "s1", "strong password and domain", &request, options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			item := snapshot.Items[0]
+			if tc.paused {
+				if _, err := d.business.store.Pause(ctx, "s1", true, nil, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			commands := []runner.Command{}
+			d.business.command = func(_ context.Context, sid string, command runner.Command) error {
+				commands = append(commands, command)
+				return nil
+			}
+			if err := d.scan(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if len(pendingQueueRuns(t, d.queue)) != 0 {
+				t.Fatal("started a second run")
+			}
+			if !tc.steer || tc.paused {
+				if len(commands) != 0 {
+					t.Fatal("explicit or paused queue was steered")
+				}
+				if tc.paused {
+					if _, err := d.business.deliver(ctx, "s1", item.ID, item.Version); err != nil || len(commands) != 1 {
+						t.Fatalf("explicit delivery blocked by pause: commands=%v err=%v", commands, err)
+					}
+				}
+				return
+			}
+			if len(commands) != 1 {
+				t.Fatalf("commands=%+v", commands)
+			}
+			var payload struct {
+				RunID       string           `json:"run_id"`
+				RequestID   string           `json:"client_request_id"`
+				Attachments []map[string]any `json:"context_attachments"`
+			}
+			if err := json.Unmarshal(commands[0].Payload, &payload); err != nil {
+				t.Fatal(err)
+			}
+			if commands[0].ID != item.ID || commands[0].Kind != "AppendInput" || payload.RunID != "current" || payload.RequestID != request || len(payload.Attachments) != 1 || payload.Attachments[0]["content"] != "完整结果" {
+				t.Fatalf("lost steer payload: %+v %+v", commands[0], payload)
+			}
+			if err := d.scan(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if len(commands) != 1 {
+				t.Fatal("live dispatcher resent input")
+			}
+			restarted := &queueDispatcher{business: d.business, queue: d.queue, key: d.key, history: d.history, prepare: d.prepare}
+			if err := restarted.scan(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if len(commands) != 2 || commands[1].ID != commands[0].ID || string(commands[1].Payload) != string(commands[0].Payload) {
+				t.Fatalf("recovery replaced the durable input: %+v", commands)
+			}
+		})
+	}
+}

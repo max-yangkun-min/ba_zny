@@ -105,6 +105,7 @@ class ChatSend(MessageContext):
 
 class PreparedSendOptions(MessageContext):
     model_config = ConfigDict(extra="forbid")
+    queue_when_running: bool | None = None
     mode: Literal["planning", "executing"] | None = None
     model: str | None = None
     thinking_override: bool | None = None

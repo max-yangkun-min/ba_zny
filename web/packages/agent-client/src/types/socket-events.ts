@@ -175,6 +175,7 @@ export namespace ChatAppendPayloadSchema {
   export type Name = string
   export type SessionId1 = (string | null)
   export type Path = (string | null)
+  export type QueueWhenRunning = (boolean | null)
   export type Mode = (("planning" | "executing") | null)
   export type Model = (string | null)
   export type ThinkingOverride = (boolean | null)
@@ -189,6 +190,7 @@ export namespace ChatAppendPayloadSchema {
   }
   export interface PreparedSendOptions {
   context_attachments?: ContextAttachments
+  queue_when_running?: QueueWhenRunning
   mode?: Mode
   model?: Model
   thinking_override?: ThinkingOverride

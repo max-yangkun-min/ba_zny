@@ -430,7 +430,7 @@ it("prepared send persists its ID across a lost acknowledgement and exposes auth
     return { status: "accepted", item_id: "item-1", queue_status: "consumed", execution_id: "run-1" }
   }) })
   const session = new AgentSession("s1", runtime, "connected")
-  const options = { mode: "executing" as const, model: "chosen", contextAttachments: [{ id: "receipt-1", label: "报告", content: "完整结果", data: { status: "succeeded" } }] }
+  const options = { mode: "executing" as const, model: "chosen", queueWhenRunning: false, contextAttachments: [{ id: "receipt-1", label: "报告", content: "完整结果", data: { status: "succeeded" } }] }
   const request = session.prepareSend("hello", options)
   options.model = "changed"
   options.contextAttachments[0].content = "后续变化"
@@ -440,7 +440,7 @@ it("prepared send persists its ID across a lost acknowledgement and exposes auth
   expect(await session.sendPrepared(saved)).toMatchObject({ status: "accepted", requestId: request.requestId, executionId: "run-1" })
   const sends = calls.filter(c => c.event === "chat:append")
   expect(sends[0].data).toEqual(sends[1].data)
-  expect(sends[0].data).toMatchObject({ message: "hello", prepared_options: { model: "chosen", context_attachments: [{ content: "完整结果" }] }, client_request_id: request.requestId })
+  expect(sends[0].data).toMatchObject({ message: "hello", prepared_options: { model: "chosen", queue_when_running: false, context_attachments: [{ content: "完整结果" }] }, client_request_id: request.requestId })
 })
 
 it("historical and streaming messages preserve the same structured request ID", async () => {

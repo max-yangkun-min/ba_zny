@@ -163,6 +163,7 @@ func (r *runState) drainInputs() (int, bool, error) {
 				r.consumedSteers = map[string]bool{}
 			}
 			r.consumedSteers[commandID] = true
+			r.rememberSupplementAttachments(entry)
 		}
 		r.branchTip = entry.ID
 		var message map[string]any
@@ -183,6 +184,22 @@ func (r *runState) drainInputs() (int, bool, error) {
 		return len(entries), r.workCtx.Err() != nil, nil
 	}
 	return len(entries), stopped || r.workCtx.Err() != nil, nil
+}
+
+func (r *runState) rememberSupplementAttachments(entry sessions.Entry) {
+	for _, atom := range serverapi.ApplicationAttachmentAtoms(entry.Message) {
+		replaced := false
+		for i := range r.atoms {
+			if r.atoms[i].Name == atom.Name {
+				r.atoms[i] = atom
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			r.atoms = append(r.atoms, atom)
+		}
+	}
 }
 
 func (r *runState) rehydrateAfterCompaction(compactTip string) error {

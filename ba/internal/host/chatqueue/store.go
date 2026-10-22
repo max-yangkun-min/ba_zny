@@ -504,16 +504,9 @@ func (s Store) Claim(ctx context.Context, sid string) (*Item, error) {
 }
 func (s Store) Deliver(ctx context.Context, sid, item string, version int64, run *string) (Snapshot, error) {
 	return s.mutate(ctx, sid, func(q queryer, at string) error {
-		i, e := s.pending(ctx, q, sid, item, &version, "立即补充")
+		_, e := s.pending(ctx, q, sid, item, &version, "立即补充")
 		if e != nil {
 			return e
-		}
-		fixed, e := s.immutable(ctx, q, i)
-		if e != nil {
-			return e
-		}
-		if fixed {
-			return s.conflict(ctx, q, sid, "已保存的发送请求应作为独立输入执行")
 		}
 		if _, e = q.ExecContext(ctx, s.query("UPDATE queued_chat_messages SET status='delivering',target_run_id=?,error=NULL,version=version+1,updated_at=? WHERE id=? AND session_id=?"), run, at, item, sid); e != nil {
 			return e
