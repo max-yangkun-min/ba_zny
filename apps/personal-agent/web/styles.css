@@ -290,10 +290,12 @@ select:focus-visible { outline:2px solid #92b3fa; outline-offset:2px; }
 
 .artifact-name-tooltip { position:fixed; z-index:100; transform:translateY(-50%); max-width:min(320px,calc(100vw - 84px)); max-height:40dvh; overflow:hidden; padding:8px 12px; border:1px solid #45474e; border-radius:9px; background:#292b30; color:#ededee; font-size:13px; line-height:1.5; overflow-wrap:anywhere; box-shadow:0 4px 16px #0004; pointer-events:none; }
 
-.modal.work-progress-modal { width:min(1080px,calc(100vw - 32px)); }
-.work-progress-grid { display:grid; grid-template-columns:280px minmax(0,1fr); gap:28px; max-height:65vh; }
+.modal.work-progress-modal { width:min(1080px,calc(100vw - 32px)); max-height:85dvh; overflow:hidden; }
+.work-progress-modal[open] { display:flex; flex-direction:column; }
+.work-progress-modal > header,.work-progress-modal > .task-progress-status { flex-shrink:0; }
+.work-progress-grid { display:grid; grid-template-columns:280px minmax(0,1fr); grid-template-rows:minmax(0,1fr); gap:28px; min-height:0; max-height:65dvh; overflow:hidden; }
 .work-progress-grid h3 { font-size:12px; color:#a9afb9; margin-bottom:20px; }
-.work-steps,.work-result { min-width:0; overflow:auto; }
+.work-steps,.work-result { min-width:0; min-height:0; overflow:auto; overscroll-behavior:contain; }
 .work-steps { border-right:1px solid #34363e; padding-right:22px; }
 .work-steps .task-progress-list { max-height:none; }
 .work-files { display:grid; gap:10px; margin-bottom:24px; }
@@ -303,4 +305,4 @@ select:focus-visible { outline:2px solid #92b3fa; outline-offset:2px; }
 .work-files strong { display:block; font-size:13px; overflow-wrap:anywhere; }
 .work-files small { display:block; margin-top:5px; font-size:11px; color:#969eac; }
 .work-source { display:block; margin-top:10px; font-size:12px; text-align:left; }
-@media(max-width:700px) { .work-progress-grid { grid-template-columns:1fr; max-height:65vh; overflow:auto; }.work-steps { border-right:0; border-bottom:1px solid #34363e; padding-bottom:16px; }.work-steps,.work-result { overflow:visible; } }
+@media(max-width:700px) { .work-progress-grid { grid-template-columns:1fr; grid-template-rows:minmax(0,1fr) minmax(0,2fr); }.work-steps { border-right:0; border-bottom:1px solid #34363e; padding-right:0; padding-bottom:16px; } }
