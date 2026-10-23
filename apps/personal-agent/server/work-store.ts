@@ -2,6 +2,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import type { Store } from './store.js';
 import type { WorkActivity, WorkStep, TaskStatus } from '../shared/types.js';
 
+export const DISPLAY_RECORD_FILTER = "kind<>'proactive' AND NOT (kind='step' AND coalesce(json_extract(data,'$.actor'),'')='proactive')";
 export interface WorkRecord { sequence: number; kind: 'message' | 'step' | 'task' | 'goal' | 'proactive'; step_ref?: number; at: string; data: string }
 export interface DisplayState { owner: string; conversation_id: string | null; cursor: number; batch_id: string | null; through: number; started_at: number; command_id: string | null }
 export interface ActivityInput { id?: string; title: string; markdown: string; status: TaskStatus; taskIds: string[]; messageSequences: number[]; stepIds: number[]; fileIds: string[] }
@@ -29,7 +30,7 @@ export class WorkStore {
   }
   steps(owner: string, conversationId: string, tools: { id: string; arguments: unknown; status: string }[]) {
     const conversation = this.store.conversation(conversationId);
-    if (!conversation || conversation.role === 'display') return;
+    if (!conversation || !['main', 'worker'].includes(conversation.role)) return;
     for (const tool of tools) {
       let args = tool.arguments;
       if (typeof args === 'string') { try { args = JSON.parse(args); } catch { continue; } }
@@ -43,7 +44,7 @@ export class WorkStore {
     return this.store.get<DisplayState>('SELECT * FROM display_state WHERE owner=?', owner)!;
   }
   records(owner: string, after: number, through = Number.MAX_SAFE_INTEGER, limit = 200): WorkRecord[] {
-    return this.store.all<WorkRecord>('SELECT r.sequence,r.kind,r.at,r.data,(SELECT sequence FROM work_records first WHERE first.owner=r.owner AND first.source=r.source ORDER BY sequence LIMIT 1) AS step_ref FROM work_records r WHERE r.owner=? AND r.sequence>? AND r.sequence<=? ORDER BY r.sequence LIMIT ?', owner, after, through, limit);
+    return this.store.all<WorkRecord>(`SELECT r.sequence,r.kind,r.at,r.data,(SELECT sequence FROM work_records first WHERE first.owner=r.owner AND first.source=r.source ORDER BY sequence LIMIT 1) AS step_ref FROM work_records r WHERE r.owner=? AND r.sequence>? AND r.sequence<=? AND ${DISPLAY_RECORD_FILTER} ORDER BY r.sequence LIMIT ?`, owner, after, through, limit);
   }
   activity(owner: string, id: string): WorkActivity | undefined {
     const r = this.store.get<{ id: string; title: string; markdown: string; status: TaskStatus; refs: string; created_at: string; updated_at: string }>('SELECT * FROM work_activities WHERE owner=? AND id=?', owner, id);

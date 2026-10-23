@@ -3,9 +3,9 @@ import { useConnectionRecovery } from './useConnectionRecovery';
 import { Modal } from './Modal';
 import { htmlPreviewDocument } from './file-preview';
 import { RecentArtifact } from './ArtifactIcon';
-import { Goals } from './Goals';
+
 import { Schedules } from "./Schedules";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, lazy, Suspense } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useTransition, type ReactNode, lazy, Suspense } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { MessageCircle, Settings, ArrowUp, Plus, X, FileText, ArrowUpRight, Download, Check, Clock3, ChevronDown, LoaderCircle, Reply, Copy, PanelRight, CircleDot, Shapes } from 'lucide-react';
 import { Markdown } from './Markdown';
@@ -17,6 +17,7 @@ import { createRequestId } from './request-id';
 import { Avatar, type AvatarState } from './Avatar';
 import { CHANNEL_STATUS_LABELS, TASK_LABELS, type BrowserCard as BrowserCardData, type Attachment, type DebugEntry, type Profile, type Task, type WorkSummary, type UserMessage } from '../shared/types';
 
+const Goals = lazy(() => import('./Goals'));
 const Artifacts = lazy(() => import('./Artifacts'));
 
 type SendDraft = { requestId: string; content: string; attachments: Attachment[]; quote: UserMessage | null };
@@ -55,7 +56,9 @@ function Workspace({ user }: { user: Profile }) {
   const snapshot = useQuery({ queryKey: ['snapshot'], queryFn: () => api.snapshot.query() });
   const touch = useMedia('(pointer: coarse)');
   const narrow = useMedia('(max-width:700px)');
-  const [page, setPage] = useState<'chat' | 'artifacts'>('chat');
+  useEffect(() => { void api.proactive.initialize.mutate({ timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }).catch(() => {}); }, [user.id]);
+  const [page, setPage] = useState<'chat' | 'artifacts' | 'goals'>('chat');
+  const [goalsPending, startGoalTransition] = useTransition();
   const recentArtifacts = useQuery({ queryKey: ['artifacts', 'recent'], queryFn: () => api.artifacts.query({ limit: 6 }) });
   const [mode, setMode] = useState<ChatMode>('normal');
   const [connection, setConnection] = useState('connecting');
@@ -75,7 +78,7 @@ function Workspace({ user }: { user: Profile }) {
   const channelEvents = useQuery({ queryKey: ['channelEvents'], queryFn: () => api.channelEvents.query(), enabled: mode === 'events' });
   const [optimistic, setOptimistic] = useState<UserMessage | null>(null);
   const [showSettings, setShowSettings] = useState(false);
-  const [showGoals, setShowGoals] = useState(false);
+
   const [showSchedules,setShowSchedules] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetError, setResetError] = useState('');
@@ -187,7 +190,7 @@ function Workspace({ user }: { user: Profile }) {
           invalidate('artifacts');
           client.removeQueries({ queryKey: ['debug'] }); client.removeQueries({ queryKey: ['taskProgress'] });
           client.removeQueries({ queryKey: ['schedules'] }); setShowSchedules(false);
-          client.removeQueries({ queryKey: ['goals'] }); setShowGoals(false);
+          client.removeQueries({ queryKey: ['goals'] }); setPage('chat');
           invalidate('snapshot'); return;
         }
         if (event.data.kind === 'goals') invalidate('goals');
@@ -361,7 +364,7 @@ function Workspace({ user }: { user: Profile }) {
     ? focused?.activity?.animation === 'working' ? 'working' : 'thinking'
     : activeTasks.some(task => task.status === 'queued') ? 'thinking' : celebrating ? 'done' : 'idle';
   const otherCount = Math.max(0, activeTasks.length - (focused?.taskId ? 1 : 0));
-  return <div className={`workspace ${browserOpen ? 'browser-open' : panelOpen ? 'panel-open' : 'panel-closed'} ${page === 'chat' && data && !messages.length ? 'empty-chat' : ''}`}>
+  return <Suspense fallback={<div className="loading-screen" role="status">正在加载…</div>}><div className={`workspace ${browserOpen ? 'browser-open' : panelOpen ? 'panel-open' : 'panel-closed'} ${page === 'chat' && data && !messages.length ? 'empty-chat' : ''}`}>
     {page === 'chat' && !fullArtifact && <button ref={activityToggle} aria-expanded={showRight} className={`assistant-profile ${showRight ? 'docked' : 'floating'}`} aria-label={showRight ? '收起活动面板' : '展开活动面板'} onClick={() => setShowRight(v => !v)}>
       <Avatar state={avatarState} /><h2>我的助手</h2><div className="connection-label" role="status">{working ? <WorkingDots /> : <span className={reconnecting ? 'offline-dot' : 'online-dot'} />}<span className="assistant-action" title={statusText}>{showRight ? statusText : reconnecting ? '正在重新连接' : focused?.activity?.description || statusText}</span></div>
       {otherCount > 0 && <small>另有 {otherCount} 项任务进行中</small>}
@@ -371,7 +374,7 @@ function Workspace({ user }: { user: Profile }) {
       <div className="rail-main">
         <IconButton title="聊天" active={page === 'chat'} onClick={openChat}><MessageCircle size={22} /></IconButton>
         <IconButton title="生成内容" active={page === 'artifacts'} onClick={() => { setPage('artifacts'); setFullArtifact(null); }}><Shapes size={22} /></IconButton>
-        <IconButton title="目标" onClick={() => setShowGoals(true)}><CircleDot size={22} /></IconButton>
+        <IconButton title={goalsPending ? '正在加载目标' : '目标'} active={page === 'goals'} onClick={() => startGoalTransition(() => { setPage('goals'); setFullArtifact(null); })}>{goalsPending ? <LoaderCircle className="spin" size={22} /> : <CircleDot size={22} />}</IconButton>
         <IconButton title="定时任务" onClick={() => setShowSchedules(true)}><Clock3 size={22} /></IconButton>
         {!!recentArtifacts.data?.items.length && <div className="rail-recent" role="group" aria-label="最近生成内容">{recentArtifacts.data.items.map(file => <RecentArtifact key={file.id} file={file} active={fullArtifact?.id === file.id} onOpen={() => setFullArtifact(file)} />)}</div>}
         {recentArtifacts.isError && <button className="icon-button" title="重新加载最近生成内容" aria-label="重新加载最近生成内容" onClick={() => { void recentArtifacts.refetch(); }}><FileText size={20} /></button>}
@@ -419,7 +422,7 @@ function Workspace({ user }: { user: Profile }) {
       return <button className={`activity ${selectedTask?.id === task.id || selectedWork?.id === task.id ? 'selected' : ''}`} key={task.id} onClick={() => task.work ? setSelectedWork(task.work) : openTask(task)}><div className="activity-icon">{running ? <WorkingDots /> : task.status === 'succeeded' ? <Check size={17} /> : ['stopped', 'failed'].includes(task.status) ? <CircleDot size={16} /> : <Clock3 size={17} />}</div><div><strong title={task.title}>{task.title}</strong><p>{task.status === 'running' ? reconnecting || activity?.phase === 'reconnecting' ? '正在重新连接' : activity?.detail || activity?.description || '正在处理' : TASK_LABELS[task.status]}</p><time dateTime={task.updatedAt} title={new Date(task.updatedAt).toLocaleString('zh-CN')}>{time(task.updatedAt)}</time></div></button>;
     })}</section>)}<div className="right-footer">一个会话，持续跟进。</div></div></aside>}
     {browserOpen && <BrowserPanel key={browser!.conversationId} browser={browser!} onClose={() => setBrowser(null)} />}
-    {showGoals && <Modal title="我的目标" wide onClose={() => setShowGoals(false)}><Goals onTask={task => { setShowGoals(false); openTask(task); }} onPreview={file => { setShowGoals(false); setPreview(file); }} onArrange={text => { setShowGoals(false); openChat(); setText(text); textarea.current?.focus(); }} /></Modal>}
+    {page === 'goals' && !fullArtifact && <Goals onTask={openTask} onPreview={setPreview} onArrange={text => { openChat(); setText(text); textarea.current?.focus(); }} />}
     {showSchedules && <Modal title="定时任务" wide onClose={()=>setShowSchedules(false)}><Schedules onArrange={text=>{setShowSchedules(false);setText(text);}} /></Modal>}
     {showSettings && <Modal title="设置" wide className="settings-dialog" onClose={() => setShowSettings(false)}><SettingsPanel accountId={user.id} accountName={user.name} onError={setError} onReset={() => { setShowSettings(false); setResetError(''); setConfirmReset(true); }} onLogout={() => loggingOut.mutate()} logoutBusy={loggingOut.isPending} logoutError={loggingOut.error?.message} isAdmin={user.isAdmin} resetBusy={loggingOut.isPending || send.isPending || uploading || !main} /></Modal>}
     {confirmReset && <Modal title="重置助手？" dismissible={!reset.isPending} onClose={() => { if (!reset.isPending) setConfirmReset(false); }}><p className="reset-description">将清空消息、附件、目标、任务、定时安排及全部执行记录，停止当前任务和后续定时触发，并重新开始对话。此操作无法撤销。</p>{resetError && <p className="error" role="alert">{resetError}</p>}<div className="reset-actions"><button className="secondary-button" data-autofocus disabled={reset.isPending} onClick={() => setConfirmReset(false)}>取消</button><button className="danger-button" disabled={reset.isPending} onClick={() => reset.mutate()}>{reset.isPending ? <><LoaderCircle className="spin" size={14} />正在重置</> : '确认重置'}</button></div></Modal>}
@@ -427,7 +430,7 @@ function Workspace({ user }: { user: Profile }) {
     {preview && <FilePreview key={preview.id} file={preview} onClose={() => setPreview(null)} />}
     {selectedWork && <WorkProgress work={data?.works.find(w => w.id === selectedWork.id) ?? selectedWork} onClose={() => setSelectedWork(null)} onPreview={setPreview} onTask={openTask} />}
     {selectedTask && <TaskProgress task={data?.tasks.find(t => t.id === selectedTask.id) ?? selectedTask} baUrl={data?.conversations.find(c => c.taskId === selectedTask.id)?.baUrl} onClose={() => setSelectedTask(null)} />}
-  </div>;
+  </div></Suspense>;
 }
 
 function WorkingDots() { return <span className="working-dots" aria-hidden="true"><i /><i /><i /></span>; }

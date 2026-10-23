@@ -100,3 +100,7 @@
 
 .modal.settings-dialog[data-slot="dialog-content"] { display:grid; height:min(840px,calc(100dvh - 64px)); }
 @media(max-width:640px) { .modal.settings-dialog[data-slot="dialog-content"] { height:calc(100dvh - 16px); } }
+
+.proactive-hours{display:flex;align-items:center;gap:10px}.proactive-hours input{width:100px}.assistant-pane .settings-form-card + .settings-form-card{margin-top:16px}
+
+.settings-dialog .proactive-settings input[type=time]{width:65%;min-height:42px;padding:8px 12px;border:0;border-radius:12px;background:var(--settings-input);color:inherit;font-size:14px}.settings-dialog .proactive-hours{width:65%}.settings-dialog .proactive-hours input{width:100px;padding:8px 12px;border:0;border-radius:12px;background:var(--settings-input);color:inherit;font-size:14px}@media(max-width:700px){.settings-dialog .proactive-settings input[type=time],.settings-dialog .proactive-hours{width:100%}}

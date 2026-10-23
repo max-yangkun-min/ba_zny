@@ -22,6 +22,7 @@ function setup() {
   store.saveModelSettings({ model: 'test', reasoningLevel: null, thinking: false });
   const engine = new Engine(store, config);
   engine.wake = () => {};
+  for (const owner of ['alice', 'bob']) engine.proactive.settings.save(owner, { timeZone: 'UTC', quietStart: '00:00', quietEnd: '00:00' });
   const main = store.main('alice');
   store.run('UPDATE conversations SET ba_id=? WHERE id=?', 'main-ba', main.id);
   return { directory, config, store, engine, main, close() { engine.close(); store.close(); rmSync(directory, { recursive: true, force: true }); } };
@@ -89,7 +90,7 @@ test('目标工具按用户和角色隔离，写入/内部投递幂等，重置�
   } finally { s.close(); }
 });
 
-test('无目标且无新增交互或不活跃时跳过；七天边界、半小时、忙碌与漏过周期合并', () => {
+test('无目标且无新增交互或不活跃时跳过；七天边界、两小时、忙碌与漏过周期合并', () => {
   const s = setup();
   try {
     const at = Date.now();
@@ -175,7 +176,7 @@ test('长交互和大量目标按预算提供预览，不跳过下一批消息�
     assert.equal(result.isError, undefined);
     assert.ok(result.content.some(c => c.type === 'text' && c.text.includes('汉'.repeat(63900))));
     s.store.work.steps('alice', conversation.id, [{ id: 'self', arguments: { description: '寻找机会' }, status: 'done' }]);
-    assert.equal(s.store.work.records('alice', 0).filter(r => r.kind === 'step').length, 1);
+    assert.equal(s.store.work.records('alice', 0).filter(r => r.kind === 'step').length, 0);
   } finally { s.close(); }
 });
 
@@ -356,7 +357,7 @@ test('无目标但新增用户交互仍可发现目标；读完后跳过空检�
   } finally { s.close(); }
 });
 
-test('display 接收 main、worker、proactive 和目标变更事实，统一更新后不会自我唤醒', async () => {
+test('display 只整理 main/worker 与目标变更，不消费 proactive 步骤或内部建议且无反馈循环', async () => {
   const s = setup();
   try {
     const goal = input(s);
@@ -371,21 +372,21 @@ test('display 接收 main、worker、proactive 和目标变更事实，统一更
     s.store.run('UPDATE conversations SET ba_id=? WHERE id=?', 'proactive-ba', proactive.id);
     s.store.work.steps('alice', proactive.id, [{ id: 'research', arguments: { description: '主动助理核实新案例' }, status: 'done' }]);
     s.store.run("UPDATE conversations SET status='running' WHERE id=?", proactive.id);
-    s.engine.display.tick('alice', Date.now() + 10_000);
-    assert.equal(s.store.work.state('alice').batch_id, null);
+    assert.equal(s.store.work.records('alice', 0).filter(record => record.kind === 'step').length, 2);
     const suggestion = conversationTools(s.engine, proactive).find(tool => tool.name === 'send_to_main')!;
     const request = { requestId: 'proactive-fact-source', goalId: goal.id, content: '发现可用于分享的新案例，建议补充材料。' };
     const context = { sessionId: 'proactive-ba', signal: new AbortController().signal };
     assert.equal((await suggestion.handler(request, context)).isError, undefined);
     assert.equal((await suggestion.handler(request, context)).isError, undefined);
-    assert.equal(s.store.work.records('alice', 0).filter(record => record.kind === 'proactive').length, 1);
+    assert.equal(s.store.work.records('alice', 0).filter(record => record.kind === 'proactive').length, 0);
     assert.equal(s.engine.goals.timeline('alice', goal.id).items.filter(entry => entry.kind === 'activity').length, 0);
-    s.engine.display.tick('alice', Date.now() + 10_000);
+    s.engine.display.tick('alice', Date.now() + 100_000);
     const state = s.store.work.state('alice');
     const payload = JSON.parse(s.store.get<{ payload: string }>('SELECT payload FROM commands WHERE id=?', state.command_id!)!.payload);
     snapshotContextAttachments(payload.contextAttachments);
     const text = payload.contextAttachments.map((item: { content: string }) => item.content).join('\n');
-    for (const fact of [goal.title, '主助手梳理需求', '主助手直接完成分析', '执行助手制作材料', '材料已经完成', '主动助理核实新案例', request.content]) assert.ok(text.includes(fact), fact);
+    for (const fact of [goal.title, '主助手梳理需求', '主助手直接完成分析', '执行助手制作材料', '材料已经完成']) assert.ok(text.includes(fact), fact);
+    assert.ok(!text.includes('主动助理核实新案例')); assert.ok(!text.includes(request.content));
     const display = s.store.conversation(state.conversation_id!)!;
     s.store.run('UPDATE conversations SET ba_id=? WHERE id=?', 'display-ba', display.id);
     const tools = conversationTools(s.engine, display), displayContext = { ...context, sessionId: 'display-ba' };
@@ -393,7 +394,7 @@ test('display 接收 main、worker、proactive 和目标变更事实，统一更
     assert.equal((await read.handler({ kind: 'goals', query: '分享' }, displayContext)).isError, undefined);
     const other = s.store.createConversation('bob', '其他会话');
     assert.equal((await read.handler({ kind: 'conversation', id: other.id }, displayContext)).isError, true);
-    const result = await tools.find(tool => tool.name === 'update_work_activities')!.handler({ requestId: 'display-all-roles', batchId: state.batch_id, updates: [], goalUpdates: [{ id: goal.id, summary: '已梳理需求并完成分享材料，同时发现可补充的新案例。', taskIds: [task.id] }] }, displayContext);
+    const result = await tools.find(tool => tool.name === 'update_work_activities')!.handler({ requestId: 'display-all-roles', batchId: state.batch_id, updates: [], goalUpdates: [{ id: goal.id, summary: '分享材料已有两个真实案例，还缺一个失败恢复案例。', taskIds: [task.id] }] }, displayContext);
     assert.equal(result.isError, undefined);
     assert.equal(s.engine.goals.timeline('alice', goal.id).items[0].actor, 'display');
     const count = s.store.work.records('alice', 0).length;
@@ -431,5 +432,100 @@ test('目标目录与大工作目录/长交互同时注入仍符合 Context 字�
     const result = JSON.parse(text.text);
     assert.equal(result.goals.length, 10);
     assert.equal(result.goals[0].title, '目'.repeat(200));
+  } finally { s.close(); }
+});
+
+test('现状摘要与时间线/批次原子保存，来源与目标定义不变，依据隔离且成果不受翻页限制', async () => {
+  const s = setup();
+  try {
+    const goal = input(s), other = input(s, 'bob');
+    const file = await s.store.saveFile('alice', '方案.txt', 'text/plain', Buffer.from('正文'), s.main.id);
+    const visual = { origin: 'ai' as const, actor: 'display' as const, conversationId: null };
+    s.engine.goals.log('alice', goal.id, { summary: '第一版方案', fileIds: [file.id] }, visual);
+    for (let i = 0; i < 21; i++) s.engine.goals.log('alice', goal.id, { summary: `事实 ${i}` }, visual);
+    assert.equal(s.engine.goals.timeline('alice', goal.id).items.flatMap(e => e.files).length, 0);
+    assert.deepEqual(s.engine.goals.artifacts('alice', goal.id).map(f => f.id), [file.id]);
+    assert.throws(() => s.engine.goals.artifacts('bob', goal.id), /目标不存在/);
+    s.engine.display.tick('alice', Date.now() + 100_000);
+    const state = s.store.work.state('alice'), conversation = s.store.conversation(state.conversation_id!)!;
+    s.store.run('UPDATE conversations SET ba_id=? WHERE id=?', 'summary-ba', conversation.id);
+    const tool = conversationTools(s.engine, conversation).find(t => t.name === 'update_work_activities')!;
+    const context = { sessionId: 'summary-ba', signal: new AbortController().signal };
+    const args = { requestId: 'goal-summary', batchId: state.batch_id, updates: [], goalUpdates: [{ id: goal.id, summary: '三项材料已有两项，失败恢复尚待实测。', currentSummary: '还缺失败恢复的实测记录。', fileIds: [file.id] }] };
+    const before = s.engine.goals.get('alice', goal.id), count = s.engine.goals.timeline('alice', goal.id, undefined, 50).items.length;
+    const wrongSequence = s.engine.goals.timeline('bob', other.id).items[0].sequence;
+    assert.equal((await tool.handler({ ...args, goalSummaries: [{ id: goal.id, summary: '不属于本目标的依据', eventSequence: wrongSequence }] }, context)).isError, true);
+    assert.equal(s.engine.goals.get('alice', goal.id).summary, null);
+    assert.equal(s.store.work.state('alice').batch_id, state.batch_id);
+    assert.equal(s.engine.goals.timeline('alice', goal.id, undefined, 50).items.length, count);
+    const result = await tool.handler(args, context); assert.equal(result.isError, undefined);
+    assert.deepEqual(await tool.handler(args, context), result);
+    const saved = s.engine.goals.get('alice', goal.id);
+    assert.equal(saved.summary, args.goalUpdates[0].currentSummary); assert.equal(saved.updated_at, before.updated_at); assert.equal(saved.last_modified_origin, 'user');
+    assert.equal(saved.summary_event_sequence, s.engine.goals.timeline('alice', goal.id).items[0].sequence);
+    assert.equal(s.store.work.state('alice').cursor, state.through);
+    s.engine.goals.update('alice', goal.id, { description: '用户重新调整了重点' }, userSource, '用户改了目标说明');
+    assert.equal(s.engine.goals.get('alice', goal.id).summary, saved.summary);
+    s.engine.display.tick('alice', Date.now() + 200_000);
+    const next = s.store.work.state('alice');
+    const countAfter = s.engine.goals.timeline('alice', goal.id, undefined, 50).items.length;
+    const summaryOnly = { requestId: 'summary-only', batchId: next.batch_id, updates: [], goalSummaries: [{ id: goal.id, summary: '仍缺实测，范围改为只验证恢复流程。', eventSequence: saved.summary_event_sequence }] };
+    assert.equal((await tool.handler(summaryOnly, context)).isError, undefined);
+    assert.equal(s.engine.goals.timeline('alice', goal.id, undefined, 50).items.length, countAfter);
+    await s.store.reset('alice');
+    assert.equal(s.engine.goals.list('alice', true).length, 0);
+    assert.equal(s.store.all('SELECT sequence FROM goal_events WHERE owner=?', 'alice').length, 0);
+    assert.equal(s.engine.goals.get('bob', other.id).id, other.id);
+  } finally { s.close(); }
+});
+
+test('免打扰按用户时区与跨午夜边界计算，白天恢复只执行一次，管理员配置隔离并持久化', async () => {
+  const s = setup();
+  try {
+    const settings = s.engine.proactive.settings;
+    settings.save('alice', { timeZone: 'Asia/Shanghai' });
+    const allowed = (value: string) => settings.allowed('alice', Date.parse(value));
+    assert.equal(allowed('2026-10-23T15:59:00Z'), true);
+    assert.equal(allowed('2026-10-23T16:00:00Z'), false);
+    assert.equal(allowed('2026-10-23T23:59:00Z'), false);
+    assert.equal(allowed('2026-10-24T00:00:00Z'), true);
+    settings.save('alice', { timeZone: 'America/New_York', quietStart: '22:00', quietEnd: '07:00' });
+    assert.equal(allowed('2026-10-24T01:59:00Z'), true); assert.equal(allowed('2026-10-24T02:00:00Z'), false);
+    assert.equal(allowed('2026-10-24T11:00:00Z'), true);
+    assert.throws(() => settings.save('alice', { timeZone: 'not/a-zone' }));
+    settings.save('alice', { timeZone: 'Asia/Shanghai' });
+    const at = Date.parse('2026-10-23T14:00:00Z'); input(s, 'alice', at);
+    s.engine.proactive.tick('alice', at); s.engine.proactive.tick('alice', at + PROACTIVE_INTERVAL);
+    assert.equal(state(s).command_id, null);
+    s.engine.proactive.tick('alice', Date.parse('2026-10-24T00:00:00Z'));
+    const command = state(s).command_id; assert.ok(command);
+    s.engine.proactive.tick('alice', Date.parse('2026-10-24T00:01:00Z')); assert.equal(state(s).command_id, command);
+    s.engine.blade.client = owner => ({ auth: { getMe: async () => ({ is_admin: owner === 'alice' }) } }) as any;
+    const router = createRouter(s.engine), caller = (owner?: string) => router.createCaller({ owner, engine: s.engine });
+    await assert.rejects(caller('bob').proactive.configure({ intervalMinutes: 60 }));
+    await assert.rejects(caller().proactive.save({ timeZone: 'UTC' }));
+    assert.equal((await caller('alice').proactive.configure({ intervalMinutes: 240 })).intervalMinutes, 240);
+    const previous = settings.preferences('alice');
+    await caller('alice').proactive.initialize({ timeZone: 'UTC' }); assert.deepEqual(settings.preferences('alice'), previous);
+    await caller('bob').proactive.save({ timeZone: 'UTC', quietStart: '23:00', quietEnd: '06:00' }); assert.deepEqual(settings.preferences('alice'), previous);
+    const reopened = new Store(s.directory, s.config); try { assert.equal(reopened.get<any>('SELECT interval_minutes FROM proactive_settings').interval_minutes, 240); assert.ok(reopened.get('SELECT owner FROM proactive_preferences WHERE owner=?', 'alice')); } finally { reopened.close(); }
+  } finally { s.close(); }
+});
+
+
+test('冻结批次只剩被排除的内部探索时推进游标，不调用 display 或制造成果', () => {
+  const s = setup();
+  try {
+    const goal = input(s);
+    s.store.work.record('bob', 'proactive:old', 'proactive', { content: '内部建议' });
+    s.store.work.record('bob', 'tool:old', 'step', { actor: 'proactive', description: '内部探索' });
+    const through = s.store.get<{ n: number }>('SELECT max(sequence) n FROM work_records WHERE owner=?', 'bob')!.n;
+    s.store.work.state('bob');
+    s.store.run('UPDATE display_state SET batch_id=?,through=?,started_at=0 WHERE owner=?', goal.id, through, 'bob');
+    s.engine.display.tick('bob');
+    assert.equal(s.store.work.state('bob').cursor, through);
+    assert.equal(s.store.work.state('bob').batch_id, null);
+    assert.equal(s.store.work.summaries('bob').length, 0);
+    assert.equal(s.store.all('SELECT id FROM commands WHERE owner=?', 'bob').length, 0);
   } finally { s.close(); }
 });

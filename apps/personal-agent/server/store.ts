@@ -110,6 +110,8 @@ export class Store {
         after_snapshot TEXT, refs TEXT NOT NULL, created_at TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS goal_event_history ON goal_events(owner,goal_id,sequence DESC);
       CREATE INDEX IF NOT EXISTS goal_event_changes ON goal_events(owner,goal_id,sequence DESC) WHERE kind='change';
+      CREATE TABLE IF NOT EXISTS proactive_settings(id INTEGER PRIMARY KEY CHECK(id=1), interval_minutes INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS proactive_preferences(owner TEXT PRIMARY KEY REFERENCES users(id), value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS proactive_state(
         owner TEXT PRIMARY KEY REFERENCES users(id), conversation_id TEXT,
         cursor INTEGER NOT NULL DEFAULT 0, through INTEGER NOT NULL DEFAULT 0,
@@ -213,6 +215,15 @@ export class Store {
     }
     this.db.exec("DROP INDEX IF EXISTS one_main; CREATE UNIQUE INDEX one_main ON conversations(owner) WHERE role='main'; CREATE UNIQUE INDEX IF NOT EXISTS one_display ON conversations(owner) WHERE role='display';");
     this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS one_proactive ON conversations(owner) WHERE role='proactive';");
+    const goalColumns = this.db.prepare('PRAGMA table_info(goals)').all() as { name: string }[];
+    if (!goalColumns.some(c => c.name === 'summary')) this.db.exec('ALTER TABLE goals ADD COLUMN summary TEXT; ALTER TABLE goals ADD COLUMN summary_updated_at TEXT; ALTER TABLE goals ADD COLUMN summary_event_sequence INTEGER REFERENCES goal_events(sequence) ON DELETE SET NULL;');
+    if (!this.get('SELECT id FROM proactive_settings WHERE id=1')) {
+      this.transaction(() => {
+        this.run('INSERT INTO proactive_settings VALUES(1,120)');
+        // Existing schedules were anchored to the former 30-minute default.
+        this.run('UPDATE proactive_state SET next_at=next_at+?', 90 * 60_000);
+      });
+    }
     this.work = new WorkStore(this);
     this.changes.setMaxListeners(0);
   }

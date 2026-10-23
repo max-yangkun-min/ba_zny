@@ -1,17 +1,16 @@
 import type { ContextAttachment } from '@blade-hq/agent-client';
 import type { Engine } from './engine.js';
 import { id } from './store.js';
-import type { WorkRecord } from './work-store.js';
+import { DISPLAY_RECORD_FILTER, type WorkRecord } from './work-store.js';
 
 /** One linear product timeline; worker observations never consume message numbers. */
 export function renderWorkRecords(records: WorkRecord[]): string {
   return records.map(record => {
     const v = JSON.parse(record.data);
     if (record.kind === 'message') return `## M${v.sequence} ${v.role === 'user' ? 'User' : 'Assistant'} · ${record.at}${v.replyTo ? ` · 引用 M${v.replyTo}` : ''}\n${v.content}${v.attachments?.length ? '\n附件：\n' + v.attachments.map((f: { id: string; name: string }) => `- ${f.id} | ${f.name}`).join('\n') : ''}`;
-    if (record.kind === 'goal') return `### Goal ${v.goalId} · ${record.at}\n${v.title} | ${v.status} | ${v.origin}\n${v.summary}`;
-    if (record.kind === 'proactive') return `### Proactive · ${record.at}\nGoal ${v.goalId}\n${v.content}`;
+    if (record.kind === 'goal') return `### Goal ${v.goalId} · ${record.at}\n${v.title} | ${v.status} | ${v.origin}\n${v.summary}\n变更前：${JSON.stringify(v.before)}\n变更后：${JSON.stringify(v.after)}`;
     if (record.kind === 'task') return `### Task ${v.taskId} · ${record.at}\n${v.title} | ${v.status}`;
-    return `### ${v.taskId ? `Worker · ${v.taskId}` : v.actor === 'proactive' ? `Proactive · ${v.conversationId}` : 'Execution'} · ${record.at}\n- S${record.step_ref ?? record.sequence} [${v.status}] ${v.description}`;
+    return `### ${v.taskId ? `Worker · ${v.taskId}` : 'Execution'} · ${record.at}\n- S${record.step_ref ?? record.sequence} [${v.status}] ${v.description}`;
   }).join('\n\n');
 }
 
@@ -21,17 +20,21 @@ export class DisplayCoordinator {
     const { store } = this.engine;
     if (this.engine.isResetting(owner)) return;
     const state = store.work.state(owner);
-    const first = store.get<{ at: string }>('SELECT at FROM work_records WHERE owner=? AND sequence>? ORDER BY sequence LIMIT 1', owner, state.cursor);
-    if (!first) return;
     let conversation = state.conversation_id ? store.conversation(state.conversation_id) : undefined;
     if (conversation && ['running', 'waiting_for_input'].includes(conversation.status)) return;
     if (state.command_id && store.get<{ status: string }>('SELECT status FROM commands WHERE id=?', state.command_id)?.status !== 'sent') return;
     if (at - state.started_at < (state.batch_id ? 60_000 : 5_000)) return;
+    const first = store.get<{ at: string }>(`SELECT at FROM work_records WHERE owner=? AND sequence>? AND sequence<=? AND ${DISPLAY_RECORD_FILTER} ORDER BY sequence LIMIT 1`, owner, state.cursor, state.batch_id ? state.through : Number.MAX_SAFE_INTEGER);
+    if (!first) {
+      // A persisted batch may contain only exploration records excluded from display.
+      if (state.batch_id) store.transaction(() => store.work.commit(owner, state.batch_id!, []));
+      return;
+    }
     const main = store.main(owner);
     const mainBusy = main.status === 'running' || !!store.get("SELECT id FROM commands WHERE conversation_id=? AND status IN ('pending','uncertain')", main.id);
-    const last = store.get<{ at: string; kind: string; terminal: number }>("SELECT at,kind,CASE WHEN kind='task' AND json_extract(data,'$.status') IN ('succeeded','failed','stopped','waiting') THEN 1 ELSE 0 END AS terminal FROM work_records WHERE owner=? AND sequence>? ORDER BY sequence DESC LIMIT 1", owner, state.cursor)!;
-    const backgroundBusy = !!store.get("SELECT id FROM tasks WHERE owner=? AND status IN ('queued','running','stopping') UNION ALL SELECT id FROM conversations WHERE owner=? AND role='proactive' AND status IN ('running','waiting_for_input') LIMIT 1", owner, owner);
-    const ready = last.terminal || last.kind === 'proactive' || (!mainBusy && last.kind === 'message');
+    const last = store.get<{ at: string; kind: string; terminal: number }>(`SELECT at,kind,CASE WHEN kind='task' AND json_extract(data,'$.status') IN ('succeeded','failed','stopped','waiting') THEN 1 ELSE 0 END AS terminal FROM work_records WHERE owner=? AND sequence>? AND ${DISPLAY_RECORD_FILTER} ORDER BY sequence DESC LIMIT 1`, owner, state.cursor)!;
+    const backgroundBusy = !!store.get("SELECT id FROM tasks WHERE owner=? AND status IN ('queued','running','stopping') LIMIT 1", owner);
+    const ready = last.terminal || (!mainBusy && last.kind === 'message');
     if ((mainBusy || backgroundBusy) && !ready) {
       if (at - Math.max(state.started_at, Date.parse(first.at)) < 90_000) return;
     } else if (at - Date.parse(last.at) < 5_000) return;

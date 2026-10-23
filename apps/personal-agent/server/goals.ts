@@ -23,6 +23,7 @@ export const goalActivityInput = z.object({
 export interface Goal extends z.output<typeof goalInput> {
   id: string; created_at: string; updated_at: string;
   last_modified_origin: 'user' | 'ai' | null;
+  summary: string | null; summary_updated_at: string | null; summary_event_sequence: number | null;
 }
 export interface GoalSource {
   origin: 'user' | 'ai'; actor: 'main' | 'proactive' | 'display'; conversationId: string | null;
@@ -33,7 +34,7 @@ export interface GoalEvent {
   before: z.output<typeof goalFields> | null; after: z.output<typeof goalFields> | null;
   tasks: Task[]; files: Attachment[]; messages: { sequence: number; preview: string }[];
 }
-const selectGoals = `SELECT g.id,g.title,g.description,g.deadline,g.status,g.created_at,g.updated_at,
+const selectGoals = `SELECT g.id,g.title,g.description,g.deadline,g.status,g.created_at,g.updated_at,g.summary,g.summary_updated_at,g.summary_event_sequence,
   (SELECT origin FROM goal_events e WHERE e.owner=g.owner AND e.goal_id=g.id AND e.kind='change' ORDER BY sequence DESC LIMIT 1) last_modified_origin FROM goals g`;
 
 export class Goals {
@@ -72,12 +73,24 @@ export class Goals {
     for (const fileId of input.fileIds) if (!this.store.file(owner, fileId)) throw new Error('关联文件不存在');
     return this.record(owner, goalId, 'activity', source, input.summary, null, null, { taskIds: input.taskIds, messageSequences: input.messageSequences, fileIds: input.fileIds });
   }
+  summarize(owner: string, goalId: string, summary: string, sequence: number) {
+    this.get(owner, goalId);
+    const text = z.string().trim().min(1).max(1000).parse(summary);
+    if (!this.store.get('SELECT sequence FROM goal_events WHERE owner=? AND goal_id=? AND sequence=?', owner, goalId, sequence)) throw new Error('摘要依据不属于当前目标');
+    this.store.run('UPDATE goals SET summary=?,summary_updated_at=?,summary_event_sequence=? WHERE owner=? AND id=? AND (summary IS NOT ? OR summary_event_sequence IS NOT ?)', text, now(), sequence, owner, goalId, text, sequence);
+    this.store.event(owner, 'goals');
+  }
+  artifacts(owner: string, goalId: string): Attachment[] {
+    this.get(owner, goalId);
+    const rows = this.store.all<{ file_id: string }>(`SELECT DISTINCT r.value file_id FROM goal_events e,json_each(e.refs,'$.fileIds') r WHERE e.owner=? AND e.goal_id=? ORDER BY e.sequence DESC`, owner, goalId);
+    return rows.flatMap(row => this.store.file(owner, row.file_id) ?? []);
+  }
   private record(owner: string, goalId: string, kind: GoalEvent['kind'], source: GoalSource, summary: string, before: GoalEvent['before'], after: GoalEvent['after'], references = { taskIds: [] as string[], messageSequences: [] as number[], fileIds: [] as string[] }) {
     const text = z.string().trim().min(1).max(4000).parse(summary);
     const origin = source.actor === 'main' ? source.origin : 'ai';
     const result = this.store.run('INSERT INTO goal_events(owner,goal_id,kind,origin,actor,conversation_id,summary,before_snapshot,after_snapshot,refs,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)', owner, goalId, kind, origin, source.actor, source.conversationId, text, before ? JSON.stringify(before) : null, after ? JSON.stringify(after) : null, JSON.stringify(references), now());
     const sequence = Number(result.lastInsertRowid);
-    if (kind === 'change') this.store.work.record(owner, `goal:${goalId}`, 'goal', { goalId, title: after!.title, status: after!.status, origin, summary: text, eventSequence: sequence });
+    if (kind === 'change') this.store.work.record(owner, `goal:${goalId}`, 'goal', { goalId, title: after!.title, status: after!.status, origin, summary: text, before, after, eventSequence: sequence });
     this.store.event(owner, 'goals');
     return { sequence };
   }

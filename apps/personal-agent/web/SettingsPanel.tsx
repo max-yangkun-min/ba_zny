@@ -1,3 +1,4 @@
+import { ProactiveSettings } from './ProactiveSettings';
 import { Connectors } from './Connectors';
 import { ModelSettings } from './ModelSettings';
 import { EmailSettings } from './EmailSettings';
@@ -58,6 +59,7 @@ function AssistantPane({ accountName, onReset, resetBusy, isAdmin }: {
       <Check size={18} aria-label="已连接" />
     </div>
     {isAdmin && <ModelSettings />}
+    <ProactiveSettings isAdmin={isAdmin === true} />
     <h3 className="settings-group-title">助手管理</h3>
     <div className="settings-actions settings-surface">
       <button className="secondary-button" disabled={resetBusy} onClick={onReset}>重置助手</button>
