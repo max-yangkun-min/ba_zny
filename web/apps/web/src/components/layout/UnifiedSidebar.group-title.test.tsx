@@ -249,17 +249,20 @@ it("统一列表过滤 SDK 并在不同显示方式中保留工作空间与置�
     { ...base, id: "recent", intent: "最近任务" },
     { ...base, id: "sdk", intent: "SDK 任务", initiator: "sdk" },
   ]
+  currentSessionState.sessions = [sidebarSessions.items[1]]
+  currentSessionState.activeSessionId = "group-ui"
+  locationRef.value = "/chat/group-ui"
   await renderSidebar()
   const ids = () => [...host!.querySelectorAll("[data-session-id]")].map((node) => node.getAttribute("data-session-id"))
-  expect(ids()).toEqual(["pin", "group-ui", "recent"])
+  expect(ids()).toEqual(["pin", "recent"])
   await act(async () => {
     groupTitleButton("BA 开发")?.click()
     await new Promise((resolve) => setTimeout(resolve, 0))
   })
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
-  expect(ids()).toEqual(["pin", "group-ui", "group-ui", "recent"])
+  expect(ids()).toEqual(["pin", "group-ui", "recent"])
   act(() => useSidebarViewStore.getState().update("user-1", { showSdk: true }))
-  expect(ids()).toEqual(["pin", "group-ui", "group-sdk", "group-ui", "group-sdk", "recent", "sdk"])
+  expect(ids()).toEqual(["pin", "group-ui", "group-sdk", "recent", "sdk"])
   act(() => useSidebarViewStore.getState().update("user-1", { display: "flat" }))
   expect(ids()).toEqual(["pin", "group-ui", "group-sdk", "recent", "sdk"])
   expect(groupTitleButton("BA 开发")).toBeUndefined()
@@ -285,8 +288,7 @@ it("个人助手工作空间里主助手固定排第一，其余按更新时间�
 
   const topicIds = () => [...host!.querySelectorAll('[data-session-id]')]
     .map((node) => node.getAttribute("data-session-id"))
-  // 会话会在工作空间内和「最近」里各渲染一次；前三个是工作空间内的顺序。
-  expect(topicIds().slice(0, 3)).toEqual(["main", "worker-new", "worker-old"])
+  expect(topicIds()).toEqual(["main", "worker-new", "worker-old"])
 })
 
 it("悬浮侧栏收回时关闭列表菜单和子菜单，重新展开不恢复旧菜单", async () => {

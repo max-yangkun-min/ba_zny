@@ -282,6 +282,7 @@ export function UnifiedSidebar({
       if (view.display === "time") return buckets
       const pinned = buckets.filter((group) => group.key === "pinned")
       const recent = buckets.filter((group) => group.key !== "pinned").flatMap((group) => group.sessions)
+        .filter((session) => view.display !== "groups" || !session.chat_group_id)
       return [...pinned, ...(recent.length ? [{ key: "recent", label: view.display === "groups" ? "最近对话" : "", sessions: recent }] : [])]
     },
     [sessions, view.display],
@@ -507,7 +508,7 @@ export function UnifiedSidebar({
             <div className="space-y-2">
               {visibleSessionCount === 0 ? (
                 <div className={`px-2 py-2 text-muted-foreground ${SIDEBAR_PRIMARY_TEXT_CLASS}`}>
-                  {view.display === "groups" ? "暂无会话" : "当前筛选下暂无会话"}
+                  {view.display === "groups" ? "暂无未归属工作空间的会话" : "当前筛选下暂无会话"}
                 </div>
               ) : (
                 <>
@@ -532,7 +533,7 @@ export function UnifiedSidebar({
               ) : null}
             </div>
           ) : (
-            <div className={`px-2 py-2 text-muted-foreground ${SIDEBAR_PRIMARY_TEXT_CLASS}`}>{view.display === "groups" ? "暂无会话" : "当前筛选下暂无会话"}</div>
+            <div className={`px-2 py-2 text-muted-foreground ${SIDEBAR_PRIMARY_TEXT_CLASS}`}>{view.display === "groups" ? "暂无未归属工作空间的会话" : "当前筛选下暂无会话"}</div>
           )}
         </div>
       </section>
