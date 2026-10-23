@@ -11,6 +11,7 @@ import { Store } from './store.js';
 import { Engine } from './engine.js';
 import { context, createRouter } from './router.js';
 import { registerAuth } from './auth.js';
+import { registerDesktop } from './desktop.js';
 import { mimeFor } from './tools.js';
 import { registerPush } from './push.js';
 import { registerBrowser } from './browser.js';
@@ -31,6 +32,7 @@ export async function createApp(config = loadConfig()) {
   });
   await registerBrowser(app, engine, config);
   registerAuth(app, config, engine);
+  registerDesktop(app, config, engine);
   registerPush(app, engine);
   registerAndroid(app, config, store);
   app.get('/api/health', () => ({ ok: true }));

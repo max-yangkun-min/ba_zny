@@ -64,7 +64,8 @@ export function RuntimePanel({ children }: { children?: ReactNode }) {
   const [computerOrder, setComputerOrder] = useState<string[]>([])
   const localStatus = desktopStatusQuery.data
   const localConnectionStatus = localStatus?.state === "failed" ? "连接失败"
-    : localStatus?.state === "connecting" ? "连接已启动"
+    : localStatus?.state === "connected" ? "已连接"
+      : localStatus?.state === "connecting" ? "连接已启动"
       : localStatus?.state === "disconnected" || localStatus?.state === "idle" ? "已断开" : "查询中…"
   const [selectedComputerId, setSelectedComputerId] = useState("sandbox")
 

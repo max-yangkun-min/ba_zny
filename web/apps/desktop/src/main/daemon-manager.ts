@@ -10,7 +10,7 @@ export interface MachineIdentity {
 }
 
 export interface MachineStatus {
-  state: "idle" | "connecting" | "disconnected" | "failed"
+  state: "idle" | "connecting" | "connected" | "disconnected" | "failed"
   pid: number | null
   detail?: string
 }
@@ -114,13 +114,23 @@ export class DaemonManager {
       ["daemon", "connect", "--backend", serverUrl, "--key", identity.daemonKey, "--managed", "--managed-parent-pid", String(process.pid)],
       {
         cwd,
+        windowsHide: true,
         stdio: ["ignore", "ignore", "pipe"],
       },
     )
     this.child = child
     this.status = { state: "connecting", pid: child.pid ?? null }
     let failureDetail: string | undefined
+    let pendingLine = ""
     child.stderr?.on("data", (chunk: Buffer | string) => {
+      if (this.child !== child) return
+      pendingLine += String(chunk)
+      const lines = pendingLine.split(/\r?\n/)
+      pendingLine = lines.pop()!.slice(-4096)
+      for (const line of lines) {
+        if (line === "connected") this.status = { state: "connected", pid: child.pid ?? null }
+        if (line.startsWith("connection error:")) this.status = { state: "connecting", pid: child.pid ?? null, detail: "连接已中断，正在自动重连" }
+      }
       const text = String(chunk)
       if (text.includes("非托管 daemon") || text.includes("已有同服务器、同账号")) {
         failureDetail = "检测到已有独立启动的本机连接，未接管该进程；如需使用桌面托管，请先关闭独立连接。"

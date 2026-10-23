@@ -1,3 +1,4 @@
+import { desktop } from './Desktop';
 import { ChatMenu, type ChatMode } from './ChatMenu';
 import { useConnectionRecovery } from './useConnectionRecovery';
 import { Modal } from './Modal';
@@ -42,6 +43,9 @@ export function App() {
   const client = useQueryClient();
   const profile = useQuery({ queryKey: ['profile'], queryFn: () => request<{ user: Profile | null }>('/api/auth/me'), retry: false });
   const user = profile.data?.user;
+  useEffect(() => {
+    if (desktop && profile.isSuccess) void desktop.authChanged().catch(() => undefined);
+  }, [user?.id, profile.isSuccess]);
   const [loginError, setLoginError] = useState('');
   const logging = useMutation({ mutationFn: login, onSuccess: () => { setLoginError(''); void client.invalidateQueries({ queryKey: ['profile'] }); }, onError: e => setLoginError(e.message) });
   if (profile.isPending) return <div className="loading-screen"><LoaderCircle className="spin" /><span>正在连接</span></div>;
@@ -309,6 +313,7 @@ function Workspace({ user }: { user: Profile }) {
     target.focus({ preventScroll: true }); target.scrollIntoView({ block: 'center', behavior: motion() });
   }
   async function logout() {
+    await desktop?.forget();
     await request('/api/auth/logout', { method: 'POST' });
     await client.cancelQueries();
     client.removeQueries({ predicate: query => query.queryKey[0] !== 'profile' });

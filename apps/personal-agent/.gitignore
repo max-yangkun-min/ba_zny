@@ -1,6 +1,7 @@
 node_modules/
 dist/
 data/
+desktop-updates/
 android-release/
 config.local.json
 *.log

@@ -1,0 +1,19 @@
+import { contextBridge, ipcRenderer } from 'electron';
+
+// No raw IPC, credentials, filesystem, arbitrary URLs or command execution.
+contextBridge.exposeInMainWorld('personalAgentDesktop', {
+  status: () => ipcRenderer.invoke('pa:status'),
+  pair: () => ipcRenderer.invoke('pa:pair'),
+  pause: () => ipcRenderer.invoke('pa:pause'),
+  forget: () => ipcRenderer.invoke('pa:forget'),
+  authChanged: () => ipcRenderer.invoke('pa:auth-changed'),
+  openSettings: () => ipcRenderer.invoke('pa:open-settings'),
+  setServer: (url: string) => ipcRenderer.invoke('pa:set-server', url),
+  setAutoStart: (enabled: boolean) => ipcRenderer.invoke('pa:set-autostart', enabled),
+  setAutoConnect: (enabled: boolean) => ipcRenderer.invoke('pa:set-auto-connect', enabled),
+  setAutoUpdate: (enabled: boolean) => ipcRenderer.invoke('pa:set-auto-update', enabled),
+  checkUpdate: () => ipcRenderer.invoke('pa:check-update'),
+  installUpdate: () => ipcRenderer.invoke('pa:install-update'),
+  openAssistant: () => ipcRenderer.invoke('pa:open-assistant'),
+  retry: () => ipcRenderer.invoke('pa:retry'),
+});

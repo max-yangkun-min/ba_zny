@@ -5,9 +5,15 @@ name: desktop-windows
 
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Personal Agent 安装包版本（例如 0.2.0；留空使用 CI 预发布版本）'
+        required: false
+        type: string
   pull_request:
     paths:
       - 'web/apps/desktop/**'
+      - 'apps/personal-agent/desktop/**'
       - 'web/package.json'
       - 'web/tsconfig.base.json'
       - 'web/scripts/install-git-hooks.cjs'
@@ -86,7 +92,7 @@ jobs:
 
       - name: Install dependencies
         working-directory: web
-        run: pnpm --fail-if-no-match --filter @agent/desktop... install --frozen-lockfile
+        run: pnpm --fail-if-no-match --filter @agent/desktop... --filter @agent/personal-agent-desktop... install --frozen-lockfile
 
       - name: Typecheck desktop
         working-directory: web
@@ -107,4 +113,29 @@ jobs:
         with:
           name: blade-windows-x64
           path: web/apps/desktop/release/*.exe
+          if-no-files-found: error
+
+      - name: Typecheck Personal Agent desktop
+        working-directory: web
+        run: pnpm --filter @agent/personal-agent-desktop typecheck
+
+      - name: Test Personal Agent desktop
+        working-directory: web
+        run: pnpm --filter @agent/personal-agent-desktop test
+
+      - name: Build Personal Agent installer
+        working-directory: apps/personal-agent/desktop
+        env:
+          BLADE_DAEMON_BIN: ${{ github.workspace }}/builtin/clis/blade-cli/dist/blade.exe
+          PA_DESKTOP_VERSION: ${{ inputs.version || format('0.0.0-ci.{0}', github.run_number) }}
+        run: pnpm run pack
+
+      - name: Upload Personal Agent installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: personal-agent-windows-x64
+          path: |
+            apps/personal-agent/desktop/release/latest.yml
+            apps/personal-agent/desktop/release/*.exe
+            apps/personal-agent/desktop/release/*.blockmap
           if-no-files-found: error

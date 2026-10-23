@@ -18,5 +18,9 @@
     "electron-builder": "^26.15.3",
     "typescript": "^5.9.3",
     "vitest": "3.2.4"
+  },
+  "exports": {
+    "./daemon-manager": "./src/main/daemon-manager.ts",
+    "./oauth-navigation": "./src/main/oauth-navigation.ts"
   }
 }

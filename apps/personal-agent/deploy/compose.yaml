@@ -10,6 +10,8 @@ services:
       - "127.0.0.1:3100:3100"
     volumes:
       - ../data:/app/data
+      # Keep desktop update manifests/installers independently deployable.
+      - ../desktop-updates:/app/data/desktop-updates:ro
       - ../config.local.json:/app/config.local.json:ro
       - ../android-release:/app/android-release:ro
     healthcheck:

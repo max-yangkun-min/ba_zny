@@ -23,7 +23,7 @@ export interface MachineIdentity {
 }
 
 export interface MachineStatus {
-  state: "idle" | "connecting" | "disconnected" | "failed"
+  state: "idle" | "connecting" | "connected" | "disconnected" | "failed"
   pid: number | null
   detail?: string
 }

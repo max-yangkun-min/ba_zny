@@ -24,3 +24,6 @@
 **/*.jks
 **/*.keystore
 **/*.log
+
+# Desktop build tools are not part of the cloud service image.
+apps/personal-agent/desktop

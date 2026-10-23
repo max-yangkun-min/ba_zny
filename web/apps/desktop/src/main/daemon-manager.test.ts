@@ -48,4 +48,20 @@ describe("managed daemon startup", () => {
     expect(manager.getStatus()).toMatchObject({ state: "connecting", pid: 4321 })
   })
 
+  it("reports a real connection and returns to connecting after network loss", async () => {
+    const child = Object.assign(new EventEmitter(), { stderr: new EventEmitter(), pid: 1234 })
+    mocks.spawn.mockReturnValue(child)
+    const manager = new DaemonManager()
+    await manager.connect("https://blade.example", { userId: "test", daemonKey: "key" })
+    child.stderr.emit("data", "connec")
+    expect(manager.getStatus().state).toBe("connecting")
+    child.stderr.emit("data", "ted\n")
+    expect(manager.getStatus().state).toBe("connected")
+    child.stderr.emit("data", "connection error: read EOF, reconnecting in 1s\n")
+    expect(manager.getStatus().state).toBe("connecting")
+    child.stderr.emit("data", "connected\n")
+    expect(manager.getStatus().state).toBe("connected")
+    expect(mocks.spawn.mock.calls[0][2].windowsHide).toBe(true)
+  })
+
 })

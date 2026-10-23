@@ -1,5 +1,7 @@
 # 个人助手
 
+未保存模型设置时，默认优先使用模型目录中的 `deepseek-4.1-flash`，思考强度沿用该模型的默认配置；不可用时沿用 BA 默认模型。管理员已保存的模型选择不会被覆盖。
+
 Android 客户端的构建、安装、通知范围与侧载发布准备见 [Android 使用说明](android/README.md)。
 
 本应用已迁入 BA monorepo 的 `apps/personal-agent`，后续开发在此进行。导入来源：[blade-hq/personal-agent](https://github.com/blade-hq/personal-agent/tree/2637ee4962e86720368cab934fbc4bd2c80381f9)，commit `2637ee4962e86720368cab934fbc4bd2c80381f9`（含 PA #5）；历史提交保留在源仓库，不做双向同步。迁移设计见 [spec](../../docs/specs/261012-personal-agent-monorepo/design.md)。
@@ -154,3 +156,28 @@ PA 尚未上线，本期不做旧 HTTP 回调任务的向前兼容；HTTP MCP �
 主助手或任务实际打开网页后，聊天中会出现持久化的浏览器卡片。打开预览可在右侧查看同一个执行会话的实时浏览器，展开画面，点击“控制浏览器”完成扫码或输入，再“结束控制”交回助手。不会新开另一个浏览器会话，也不把 BA 凭据发到前端。
 
 本功能从独立 PA 仓库 #6/#8（a89d61aa542b4c362116eb5ad91b5e34335a4b9c）同步，保留主仓现有的应用工具 RPC、工作动态、产物、邮件与定时任务。后续统一在本目录开发和构建。
+
+## Windows 桌面客户端
+
+`desktop/` 是连接**已部署 PA 服务**的独立 Windows x64 客户端，保留本应用聊天 UI；本机不运行 PA 服务、不保存 PA 云端业务数据库。与 Blade 客户端使用独立安装目录、cookie 与设置。服务端也需更新到包含 `/api/desktop/config` 与 `/api/desktop/pair` 的版本。
+
+安装 `Personal-Agent-<版本>-x64-Setup.exe` 后客户端直接打开默认 PA 服务页面；首次登录 Blade 账号后自动完成本机配对，无需点击连接、复制命令或密钥。默认自动检查并下载更新，默认注册 Windows 登录启动；登录 Windows 后客户端只在托盘后台运行，不打断当前工作。
+
+在「客户端设置」中仍可修改 PA 服务地址、暂停本机连接，或关闭自动更新、自动连接和开机启动；这些偏好会保留。关闭窗口只收起界面；从托盘选择「退出」才退出客户端并停止其托管连接。
+
+退出 PA 登录或切换账号/服务时清理本机配对。独立 CLI 启动的连接不会被接管；客户端提示冲突时，先手动关闭独立连接再重试。卸载删除程序和开机启动项，保留用户设置及文件，不删除云端数据。
+
+构建（仓库 `web/`）：
+
+```sh
+pnpm --filter @agent/personal-agent-desktop... install --frozen-lockfile
+pnpm --filter @agent/personal-agent-desktop test
+pnpm --filter @agent/personal-agent-desktop build
+# 先从同一 checkout 构建 Windows daemon；或设置 BLADE_DAEMON_BIN 指向它
+# 在 builtin/clis/blade-cli 目录：CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o dist/blade.exe .
+pnpm --filter @agent/personal-agent-desktop run pack
+```
+
+产物在 `desktop/release/`；`desktop-windows` workflow 会把 `latest.yml`、安装包和 blockmap 一并上传到 `personal-agent-windows-x64` artifact，并在手动触发时用 `version` 输入写入安装包版本；未填写时使用唯一的 CI 预发布版本。发布系统将 Windows 安装包登记到 `https://dl.bladeai.com.cn/api/latest` 返回的版本和下载地址，客户端启动时及之后每 6 小时检查一次；下载完成后提示用户退出并安装。本期是未签名内部安装包，正式签名发行另行配置。Windows 安装、登录配对、托盘、更新与开机启动应按 [验收记录](../../docs/specs/261022-personal-agent-windows/tasks.md) 在实机验证。
+
+桌面图标统一来自 PA 的 `public/avatars/idle.png`。更换头像后，在 `desktop/` 运行 `uv run --no-project --with pillow python scripts/generate-icon.py` 更新已提交的多尺寸 Windows ICO，再构建客户端。安装包、卸载程序、应用与托盘使用同一 PA 图标；保留 EXE 图标和产品信息写入，仅关闭代码签名。

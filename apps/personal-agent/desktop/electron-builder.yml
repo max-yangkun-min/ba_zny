@@ -1,0 +1,44 @@
+appId: com.bladeai.personal-agent
+productName: Personal Agent
+artifactName: Personal-Agent-${version}-${arch}-Setup.${ext}
+# Builder emits latest.yml and blockmaps for publishing; runtime update metadata
+# comes from the central release API in src/updates.ts.
+publish:
+  provider: generic
+  url: https://localhost/api/desktop/updates/
+directories:
+  output: release
+  buildResources: assets
+files:
+  - dist/**
+  - package.json
+extraResources:
+  - from: resources/daemon
+    to: daemon
+    filter: [blade.exe]
+win:
+  icon: assets/icon.ico
+  executableName: PersonalAgent
+  target:
+    - target: nsis
+      arch: [x64]
+  # Unsigned internal build; signing and public release are separate work.
+  signExecutable: false
+  verifyUpdateCodeSignature: false
+  # Keep executable icon/metadata editing enabled even for unsigned builds.
+  signAndEditExecutable: true
+nsis:
+  installerIcon: assets/icon.ico
+  uninstallerIcon: assets/icon.ico
+  installerHeaderIcon: assets/icon.ico
+  installerSidebar: assets/installerSidebar.bmp
+  uninstallerSidebar: assets/installerSidebar.bmp
+  shortcutName: Personal Agent
+  uninstallDisplayName: Personal Agent
+  include: installer.nsh
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  deleteAppDataOnUninstall: false

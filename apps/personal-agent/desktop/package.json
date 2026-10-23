@@ -1,0 +1,25 @@
+{
+  "name": "@agent/personal-agent-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Personal Agent Windows 客户端",
+  "main": "dist/main.cjs",
+  "scripts": {
+    "build": "tsc --noEmit && node scripts/build.mjs",
+    "start": "pnpm build && electron .",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:controls": "pnpm build && electron tests/update-controls.cjs",
+    "pack": "node scripts/pack.mjs"
+  },
+  "devDependencies": {
+    "@agent/desktop": "workspace:*",
+    "@types/node": "^25.6.0",
+    "electron": "^33.4.11",
+    "electron-builder": "^26.15.3",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.3",
+    "vitest": "3.2.4"
+  },
+  "dependencies": {}
+}

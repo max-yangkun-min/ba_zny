@@ -32,6 +32,25 @@ function setup() {
     close: () => { store.close(); rmSync(directory, { recursive: true, force: true }); } };
 }
 
+test('首次初始化优先 DeepSeek 4.1 Flash，保留完整供应商 ID 与真实思考配置', async () => {
+  const s = setup();
+  try {
+    const flash = { id: 'provider::deepseek-4.1-flash', label: 'DeepSeek 4.1 Flash', thinkingAvailable: true, reasoningLevels: ['off', 'high'], defaultReasoningLevel: 'high' };
+    const settings = await s.engine.modelSettings.initialize('alice', { ...catalog, models: [...catalog.models, flash] });
+    assert.deepEqual(settings, { model: flash.id, thinking: true, reasoningLevel: 'high' });
+    assert.deepEqual(await s.engine.modelSettings.sendOptions('bob'), { model: flash.id, thinkingOverride: true, reasoningLevel: 'high' });
+  } finally { s.close(); }
+});
+
+test('默认 Flash 不可用时沿用服务默认，不覆盖已保存的管理员选择', async () => {
+  const s = setup();
+  try {
+    assert.equal((await s.engine.modelSettings.initialize('alice', { ...catalog, models: [...catalog.models, { id: 'deepseek-4.1-flash', label: 'Flash' }], unavailableModelIds: ['deepseek-4.1-flash'] }))?.model, 'fast');
+    await s.engine.modelSettings.save('admin', 'smart', 'low');
+    assert.equal((await s.engine.modelSettings.initialize('alice', { ...catalog, models: [...catalog.models, { id: 'deepseek-4.1-flash', label: 'Flash' }] }))?.model, 'smart');
+  } finally { s.close(); }
+});
+
 test('只有当前 BA 管理员可读取和修改统一配置，普通用户及撤权后拒绝写入', async () => {
   const s = setup();
   try {

@@ -5,7 +5,7 @@ interface DesktopBridgeLike {
   getServer(): Promise<{ url: string; source: "user" | "default" }>
   connectMachine(identity: { userId: string; daemonKey: string }): Promise<void>
   disconnectMachine(): Promise<void>
-  getMachineStatus(): Promise<{ state: "idle" | "connecting" | "disconnected" | "failed"; pid: number | null; detail?: string }>
+  getMachineStatus(): Promise<{ state: "idle" | "connecting" | "connected" | "disconnected" | "failed"; pid: number | null; detail?: string }>
   prepareExtension(zipBytes: Uint8Array): Promise<void>
   getExtensionStatus(): Promise<{ state: string; buildId?: string; detail?: string }>
   openExtensionFolder(): Promise<void>
@@ -20,7 +20,7 @@ interface DesktopBridgeLike {
 }
 
 export async function getDesktopMachineStatus(): Promise<{
-  state: "idle" | "connecting" | "disconnected" | "failed"
+  state: "idle" | "connecting" | "connected" | "disconnected" | "failed"
   pid: number | null
   detail?: string
 } | null> {

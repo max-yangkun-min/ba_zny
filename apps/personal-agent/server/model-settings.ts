@@ -5,6 +5,7 @@ import type { BladeRuntime } from './blade.js';
 import type { Store } from './store.js';
 
 export const REASONING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+const DEFAULT_MODEL = 'deepseek-4.1-flash';
 
 /**
  * A refused credential, as opposed to a request that simply did not get through.
@@ -65,7 +66,13 @@ export class ModelSettingsService {
     const saved = this.store.modelSettings();
     if (saved) return saved;
     catalog ??= await this.catalog(owner);
-    const model = availableModels(catalog).find(model => model.id === catalog.default);
+    const models = availableModels(catalog);
+    const matches = models.filter(model => model.id.split('::').at(-1)?.split('/').at(-1) === DEFAULT_MODEL);
+    // Keep the catalog's default provider when several providers offer Flash.
+    const model = models.find(model => model.id === DEFAULT_MODEL)
+      ?? matches.find(model => model.id === catalog.default)
+      ?? (matches.length === 1 ? matches[0] : undefined)
+      ?? models.find(model => model.id === catalog.default);
     if (!model) return this.store.modelSettings();
     const level = model.defaultReasoningLevel || model.reasoningLevels?.find(level => level !== 'off') || null;
     this.store.saveModelSettings(settingsFor(model, level), true);
