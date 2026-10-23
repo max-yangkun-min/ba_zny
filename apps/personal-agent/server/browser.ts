@@ -90,7 +90,10 @@ export async function registerBrowser(app: FastifyInstance, engine: Engine, conf
     const url = engine.blade.client(conversation.owner).buildAuthedUrl(`/api/sessions/${encodeURIComponent(conversation.ba_id!)}/browser/stream?${query}`);
     const upstream = new WebSocket(url.replace(/^http/, 'ws'), { handshakeTimeout: 20000, maxPayload: 16 * 1024 * 1024 });
     // Attach synchronously. Input begins only after the upstream-ready signal.
-    socket.on('message', (data, binary) => { if (upstream.readyState === WebSocket.OPEN) upstream.send(data, { binary }); });
+    // Explicit types: importing `ws` directly pulls in @types/ws's ESM declarations,
+    // whose global `WebSocket` namespace overlaps @fastify/websocket's, so the handler
+    // params no longer infer here.
+    socket.on('message', (data: WebSocket.RawData, binary: boolean) => { if (upstream.readyState === WebSocket.OPEN) upstream.send(data, { binary }); });
     upstream.on('open', () => { if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'pa:ready' })); else upstream.close(); });
     upstream.on('message', (data, binary) => {
       if (socket.readyState !== WebSocket.OPEN) return;

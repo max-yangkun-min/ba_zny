@@ -94,11 +94,12 @@ test('实时画面和人工输入双向走同一执行会话，接管与交还�
   let ws: WebSocket | undefined;
   try {
     const received: { data: Buffer; binary: boolean }[] = [];
-    ws = await s.app.injectWS(`/api/browser/${s.conversation.id}/stream?target=tab-1`, { headers: s.headers }, { onInit: ws => ws.on('message', (data, binary) => received.push({ data: Buffer.from(data as Buffer), binary })) });
+    ws = await s.app.injectWS(`/api/browser/${s.conversation.id}/stream?target=tab-1`, { headers: s.headers }, { onInit: ws => ws.on('message', (data: WebSocket.RawData, binary: boolean) => received.push({ data: Buffer.from(data as Buffer), binary })) });
     // Await the upstream's frame, not merely the PA-side WebSocket handshake.
     await new Promise<void>((resolve, reject) => { const timeout = setTimeout(() => reject(new Error('frame timeout')), 1500); const check = () => { if (received.some(x => x.binary)) { clearTimeout(timeout); resolve(); } else setImmediate(check); }; check(); });
     assert.deepEqual(received.find(x => x.binary)?.data, s.frame);
     assert.equal(received.filter(x => !x.binary).some(x => x.data.includes('server-only-secret')), false);
+    assert.ok(ws);
     ws.send(JSON.stringify({ type: 'key', sub: 'char', text: '中文输入' }));
     await once(ws, 'message'); assert.ok(s.received.some(x => x.includes('中文输入')));
     await s.app.inject({ method: 'POST', url: `/api/browser/${s.conversation.id}/manual-control/stop?controller=pa-test`, headers: s.headers, payload: {} });
