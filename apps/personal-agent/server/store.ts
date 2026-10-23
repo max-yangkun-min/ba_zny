@@ -23,7 +23,7 @@ function checkRulesSize(rules: Pick<Rule, 'text'>[]) {
 export const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 export interface ConversationRow {
   id: string; owner: string; task_id: string | null; title: string; ba_id: string | null;
-  role: 'main' | 'worker' | 'display';
+  role: 'main' | 'worker' | 'display' | 'proactive';
   status: string; error: string | null; capability_hash: string; capability: string; created_at: string;
 }
 export interface Rule {
@@ -98,6 +98,22 @@ export class Store {
         id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES users(id), title TEXT NOT NULL, instruction TEXT NOT NULL,
         status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, error TEXT,
         generation INTEGER NOT NULL DEFAULT 1, reported_generation INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS goals(
+        id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES users(id), title TEXT NOT NULL,
+        description TEXT NOT NULL, deadline TEXT, status TEXT NOT NULL,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS goal_owner ON goals(owner,status);
+      CREATE TABLE IF NOT EXISTS goal_events(
+        sequence INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL REFERENCES users(id),
+        goal_id TEXT NOT NULL REFERENCES goals(id), kind TEXT NOT NULL, origin TEXT NOT NULL,
+        actor TEXT NOT NULL, conversation_id TEXT, summary TEXT NOT NULL, before_snapshot TEXT,
+        after_snapshot TEXT, refs TEXT NOT NULL, created_at TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS goal_event_history ON goal_events(owner,goal_id,sequence DESC);
+      CREATE INDEX IF NOT EXISTS goal_event_changes ON goal_events(owner,goal_id,sequence DESC) WHERE kind='change';
+      CREATE TABLE IF NOT EXISTS proactive_state(
+        owner TEXT PRIMARY KEY REFERENCES users(id), conversation_id TEXT,
+        cursor INTEGER NOT NULL DEFAULT 0, through INTEGER NOT NULL DEFAULT 0,
+        command_id TEXT, next_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS schedules(
         id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES users(id), title TEXT NOT NULL,
         description TEXT NOT NULL, script TEXT NOT NULL, instruction TEXT NOT NULL, workdir TEXT NOT NULL,
@@ -196,6 +212,7 @@ export class Store {
       this.db.exec("ALTER TABLE conversations ADD COLUMN role TEXT NOT NULL DEFAULT 'main'; UPDATE conversations SET role='worker' WHERE task_id IS NOT NULL;");
     }
     this.db.exec("DROP INDEX IF EXISTS one_main; CREATE UNIQUE INDEX one_main ON conversations(owner) WHERE role='main'; CREATE UNIQUE INDEX IF NOT EXISTS one_display ON conversations(owner) WHERE role='display';");
+    this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS one_proactive ON conversations(owner) WHERE role='proactive';");
     this.work = new WorkStore(this);
     this.changes.setMaxListeners(0);
   }
@@ -257,7 +274,7 @@ export class Store {
     const main = this.transaction(() => {
       this.run('DELETE FROM tool_receipts WHERE conversation_id IN (SELECT id FROM conversations WHERE owner=?)', owner);
       this.run('UPDATE connector_authorizations SET expires=0 WHERE owner=?', owner);
-      for (const table of [ 'display_state', 'work_activities', 'work_records', 'schedule_runs', 'schedules', 'commands', 'debug', 'messages', 'tasks', 'conversations', 'files']) this.run(`DELETE FROM ${table} WHERE owner=?`, owner);
+      for (const table of [ 'proactive_state', 'goal_events', 'goals', 'display_state', 'work_activities', 'work_records', 'schedule_runs', 'schedules', 'commands', 'debug', 'messages', 'tasks', 'conversations', 'files']) this.run(`DELETE FROM ${table} WHERE owner=?`, owner);
       return this.main(owner);
     });
     await Promise.all(files.map(async file => {
@@ -279,14 +296,14 @@ export class Store {
   }
   browserCandidates(owner: string): ConversationRow[] {
     // Backfill old persisted tool records once, never scrape all history on each poll.
-    const unseen = this.all<{ id: string }>('SELECT c.id FROM conversations c LEFT JOIN browser_eligibility b ON b.conversation_id=c.id WHERE c.owner=? AND c.ba_id IS NOT NULL AND b.conversation_id IS NULL', owner);
+    const unseen = this.all<{ id: string }>("SELECT c.id FROM conversations c LEFT JOIN browser_eligibility b ON b.conversation_id=c.id WHERE c.owner=? AND c.role IN ('main','worker') AND c.ba_id IS NOT NULL AND b.conversation_id IS NULL", owner);
     this.transaction(() => {
       for (const c of unseen) {
         const used = this.all<{ data: string }>('SELECT data FROM debug WHERE conversation_id=?', c.id).some(row => hasBrowserToolUse(JSON.parse(row.data)));
         this.run('INSERT OR IGNORE INTO browser_eligibility(conversation_id,used) VALUES(?,?)', c.id, Number(used));
       }
     });
-    return this.all<ConversationRow>('SELECT c.* FROM conversations c JOIN browser_eligibility e ON e.conversation_id=c.id AND e.used=1 WHERE c.owner=? AND c.ba_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM browser_cards b WHERE b.conversation_id=c.id) ORDER BY c.created_at DESC', owner);
+    return this.all<ConversationRow>("SELECT c.* FROM conversations c JOIN browser_eligibility e ON e.conversation_id=c.id AND e.used=1 WHERE c.owner=? AND c.role IN ('main','worker') AND c.ba_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM browser_cards b WHERE b.conversation_id=c.id) ORDER BY c.created_at DESC", owner);
   }
   message(owner: string, messageId: string) { return this.get<any>('SELECT * FROM messages WHERE owner=? AND id=?', owner, messageId); }
   insertMessage(owner: string, role: 'user' | 'assistant', content: string, attachments: Attachment[], options: { messageId?: string; source?: string; dedupe?: string; replyTo?: string } = {}) {
@@ -376,7 +393,7 @@ export class Store {
     return this.all<any>('SELECT * FROM debug WHERE owner=? AND conversation_id=? AND id<? ORDER BY id DESC LIMIT 100', owner, conversationId, before).reverse().map(r => ({ id: r.id, conversationId: r.conversation_id, kind: r.kind, data: JSON.parse(r.data), createdAt: r.created_at }));
   }
   snapshot(owner: string): Snapshot {
-    const conversations = this.all<ConversationRow>("SELECT * FROM conversations WHERE owner=? AND role<>'display' ORDER BY created_at", owner).map<Conversation>(r => ({ id: r.id, taskId: r.task_id, title: r.title, status: r.status, error: r.error, baUrl: r.ba_id ? `${this.config.baUrl}/chat/${encodeURIComponent(r.ba_id)}` : null }));
+    const conversations = this.all<ConversationRow>("SELECT * FROM conversations WHERE owner=? AND role IN ('main','worker') ORDER BY created_at", owner).map<Conversation>(r => ({ id: r.id, taskId: r.task_id, title: r.title, status: r.status, error: r.error, baUrl: r.ba_id ? `${this.config.baUrl}/chat/${encodeURIComponent(r.ba_id)}` : null }));
     return { messages: this.messages(owner), tasks: this.tasks(owner), works: this.work.summaries(owner), conversations, cursor: this.cursor(owner) };
   }
   close() { this.statements.clear(); this.db.close(); }

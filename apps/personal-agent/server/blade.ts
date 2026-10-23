@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DISABLED_TOOLS, type Config } from './config.js';
 import { Store, hash, type ConversationRow } from './store.js';
-import { MAIN_TOOLS, WORKER_TOOLS, DISPLAY_TOOLS } from './tools.js';
+import { MAIN_TOOLS, WORKER_TOOLS, DISPLAY_TOOLS, PROACTIVE_TOOLS } from './tools.js';
 
 export class BladeRuntime {
   private application: BladeApplicationClient;
@@ -120,12 +120,18 @@ export class BladeRuntime {
     return client.json<{ asset_id: string }>('POST', '/api/session-assets/solutions', { files: this.solutionFiles(rules) });
   }
   private settings(conversation: ConversationRow) {
+    const tools = conversation.role === 'display' ? [...DISPLAY_TOOLS] : conversation.role === 'proactive' ? [...PROACTIVE_TOOLS] : conversation.task_id ? [...WORKER_TOOLS] : [...MAIN_TOOLS];
+    const hasGoals = conversation.role === 'main' || conversation.role === 'proactive';
     return {
       biz_role_id: conversation.role,
       memory_enabled: false,
       skip_confirmations: true,
       disable_tools: conversation.role === 'display' ? [...DISABLED_TOOLS, 'bash:Bash', 'bash:BgBash', 'file_ops:Write', 'file_ops:Edit', 'builtin:RenderHtml', 'search:WebSearch', 'webfetch:WebFetch', 'workspace:CD', 'builtin:ExitPlanMode', 'builtin:update_plan', 'lazy:search', 'lazy:run'] : DISABLED_TOOLS,
-      mcp_sources: [{ id: 'personal-assistant', url: `blade-rpc://${conversation.id}`, bearer_token: this.store.decrypt(conversation.capability), exposure: 'eager' as const, include_tools: conversation.role === 'display' ? [...DISPLAY_TOOLS] : conversation.task_id ? [...WORKER_TOOLS] : [...MAIN_TOOLS] }],
+      mcp_sources: [{ id: 'personal-assistant', url: `blade-rpc://${conversation.id}`, bearer_token: this.store.decrypt(conversation.capability),
+        description: '个人助手的消息、任务、定时安排与长期目标管理',
+        exposure: hasGoals ? 'lazy' as const : 'eager' as const, include_tools: tools,
+        ...(hasGoals ? { eager_tools: tools.filter(name => !name.startsWith('goal_')) } : {}),
+      }],
     };
   }
   configurationVersion(conversation: ConversationRow, rules = this.rulesState(conversation)) {

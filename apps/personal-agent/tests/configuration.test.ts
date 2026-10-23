@@ -60,6 +60,8 @@ test('旧会话完整升级且并发、同版本与重启不重复提交，绑�
     const request = s.requests[0];
     assert.equal(request.biz_role_id, 'main');
     assert.deepEqual(request.mcp_sources[0].include_tools, [...MAIN_TOOLS]);
+    assert.equal(request.mcp_sources[0].exposure, 'lazy');
+    assert.deepEqual(request.mcp_sources[0].eager_tools, MAIN_TOOLS.filter(name => !name.startsWith('goal_')));
     assert.equal(request.memory_enabled, false); assert.equal(request.skip_confirmations, true);
     assert.deepEqual(request.disable_tools, ['fork:Agent', 'workflow:run', 'builtin:AskUserQuestion']);
     assert.ok(s.assets[0].files.some((f: any) => f.path === 'roles/worker/AGENTS.md.j2'));
@@ -275,3 +277,19 @@ test(`已识别的 ${kind} 错误停止方案重试，手动恢复沿用原 prep
   } finally { await engine.drain(); engine.close(); s.close(); }
 });
 }
+
+test('主动会话使用独立角色与业务工具，通用工具和连接器沿用主助手能力', async () => {
+  const s = setup();
+  try {
+    const conversation = s.store.createConversation('alice', '主动助理', null, 'proactive');
+    s.store.run('UPDATE conversations SET ba_id=? WHERE id=?', 'proactive-ba', conversation.id);
+    assert.equal(await s.runtime.ensureConfiguration(s.store.conversation(conversation.id)!), true);
+    const request = s.requests.at(-1);
+    assert.equal(request.biz_role_id, 'proactive');
+    assert.deepEqual(request.disable_tools, ['fork:Agent', 'workflow:run', 'builtin:AskUserQuestion']);
+    assert.deepEqual(request.mcp_sources[0].include_tools, ['query_work_records', 'goal_list', 'goal_get', 'goal_create', 'goal_update', 'goal_delete', 'goal_timeline', 'send_to_main']);
+    assert.equal(request.mcp_sources[0].exposure, 'lazy');
+    assert.deepEqual(request.mcp_sources[0].eager_tools, ['query_work_records', 'send_to_main']);
+    assert.ok(s.assets.at(-1).files.some((file: any) => file.path === 'roles/proactive/AGENTS.md.j2'));
+  } finally { s.close(); }
+});

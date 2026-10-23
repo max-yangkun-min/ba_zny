@@ -334,3 +334,8 @@ select:focus-visible { outline:2px solid #92b3fa; outline-offset:2px; }
 .preview-markdown hr { border:0; border-top:1px solid #ffffff18; margin:2em 0; }
 .artifact-thumbnail > img { position:absolute; inset:0; object-position:center; }
 .artifact-thumbnail .artifact-markdown { position:absolute; inset:0; width:200%; max-width:none; height:200%; margin:0; padding:40px; overflow:hidden; transform:scale(.5); transform-origin:top left; background:#191b1f; text-align:left; }
+
+.goal-event { display:grid; gap:8px; min-width:0; font-size:13px; line-height:1.7; overflow-wrap:anywhere; }
+.goal-event + .goal-event { border-top:1px solid var(--color-line,#303135); padding-top:14px; }
+.goal-event small { color:var(--color-muted,#8a8c94); }
+.goal-event blockquote { border-left:2px solid var(--color-line,#303135); padding-left:10px; color:var(--color-muted,#8a8c94); white-space:pre-wrap; }

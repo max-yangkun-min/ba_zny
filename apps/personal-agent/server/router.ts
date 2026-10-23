@@ -131,6 +131,10 @@ export function createRouter(engine: Engine) {
         catch { throw new TRPCError({ code: 'BAD_REQUEST', message: '配置未保存，启用邮件发送前请填写服务密钥' }); }
       }),
     }),
+    goals: t.router({
+      list: authenticated.input(z.object({ includeArchived: z.boolean().default(false) }).default({ includeArchived: false })).query(({ ctx, input }) => engine.goals.list(ctx.owner, input.includeArchived)),
+      timeline: authenticated.input(z.object({ id: z.uuid(), before: z.number().int().positive().optional() })).query(({ ctx, input }) => engine.goals.timeline(ctx.owner, input.id, input.before)),
+    }),
     schedules: t.router({
       list: authenticated.query(({ctx}) => ctx.engine.schedules.list(ctx.owner)),
       get: authenticated.input(z.object({id:z.uuid()})).query(({ctx,input}) => scheduleResult(() => ctx.engine.schedules.get(ctx.owner,input.id))),

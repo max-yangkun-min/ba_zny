@@ -1,4 +1,6 @@
+import { Proactive } from './proactive.js';
 import { DisplayCoordinator } from './display.js';
+import { Goals } from './goals.js';
 import { Schedules } from "./schedules.js";
 import type { AgentSession, PreparedSend, ContextAttachment } from '@blade-hq/agent-client';
 import { planPushes } from './push-delivery.js';
@@ -15,6 +17,8 @@ import { EmailService } from './email.js';
 
 export class Engine {
   readonly schedules: Schedules;
+  readonly goals: Goals;
+  readonly proactive: Proactive;
   readonly display: DisplayCoordinator;
   readonly blade: BladeRuntime;
   readonly delegation: DelegationPort;
@@ -68,6 +72,8 @@ export class Engine {
   private observations = new Map<string, { flush: () => void; dispose: () => void }>();
   private syncTimers = new Map<string, NodeJS.Timeout>();
   constructor(readonly store: Store, readonly config: Config) {
+    this.goals = new Goals(store);
+    this.proactive = new Proactive(store, this.goals);
     this.display = new DisplayCoordinator(this);
     this.blade = new BladeRuntime(store, config, (c, s) => this.observe(c, s), c => conversationTools(this, c));
     this.modelSettings = new ModelSettingsService(store, this.blade);
@@ -81,13 +87,14 @@ export class Engine {
     if (this.closed) return;
     this.deliverPushes();
     for (const user of this.store.all<{ id: string }>('SELECT id FROM users')) if (!this.resetting.has(user.id)) {
-      try { this.display.tick(user.id); }
-      catch (error) { console.error('PA display preparation failed:', this.safeError(error)); }
+      try { this.display.tick(user.id); this.proactive.tick(user.id); }
+      catch (error) { console.error('PA background preparation failed:', this.safeError(error)); }
     }
     const conversations = this.store.all<ConversationRow>(`SELECT c.* FROM conversations c WHERE
       (c.ba_id IS NOT NULL AND c.status IN ('running','waiting_for_input'))
       UNION SELECT c.* FROM commands q JOIN conversations c ON c.id=q.conversation_id WHERE q.status IN ('pending','uncertain')
-      UNION SELECT c.* FROM tasks t JOIN conversations c ON c.task_id=t.id WHERE t.status IN ('running','waiting','stopping')`);
+      UNION SELECT c.* FROM tasks t JOIN conversations c ON c.task_id=t.id WHERE t.status IN ('running','waiting','stopping')
+      UNION SELECT c.* FROM proactive_state p JOIN conversations c ON c.id=p.conversation_id WHERE p.command_id IS NOT NULL`);
     const selected = new Set(conversations.map(c => c.id));
     for (const main of this.store.all<ConversationRow>("SELECT * FROM conversations WHERE role='main' AND ba_id IS NOT NULL")) {
       if (this.blade.needsConfigurationSync(main.id) && !selected.has(main.id)) conversations.push(main);
@@ -127,6 +134,10 @@ export class Engine {
     await Promise.allSettled([...this.inFlight]);
   }
   private async process(conversation: ConversationRow) {
+    if (conversation.role === 'proactive') {
+      this.proactive.cancelPending(conversation);
+      if (!this.store.get('SELECT owner FROM proactive_state WHERE conversation_id=? AND command_id IS NOT NULL', conversation.id)) return;
+    }
     let task = conversation.task_id ? this.store.task(conversation.owner, conversation.task_id) : undefined;
     if (task?.status === 'stopping') {
       if (conversation.ba_id) {
@@ -190,6 +201,11 @@ export class Engine {
     await this.reconcile(conversation, session);
   }
   private async deliverPrepared(command: CommandRow, session: AgentSession, request: PreparedSend) {
+    const source = this.store.conversation(command.conversation_id);
+    if (source?.role === 'proactive') {
+      this.proactive.cancelPending(source);
+      if (this.store.get<{ status: string }>('SELECT status FROM commands WHERE id=?', command.id)?.status === 'cancelled') return;
+    }
     this.store.run("UPDATE commands SET status='uncertain',error=NULL WHERE id=?", command.id);
     const receipt = await session.sendPrepared(request);
     if (!this.store.conversation(command.conversation_id)) return;
@@ -291,6 +307,10 @@ export class Engine {
     this.blade.releaseSession(conversation.id, session);
   }
   private async reconcile(conversation: ConversationRow, session: AgentSession) {
+    if (conversation.role === 'proactive') {
+      if (await this.proactive.settle(conversation, session)) this.releaseConversation(conversation, session);
+      return;
+    }
     if (!conversation.task_id || !this.store.conversation(conversation.id)) return;
     const currentTask = this.store.task(conversation.owner, conversation.task_id);
     if (!currentTask || currentTask.status === 'stopping' || currentTask.status === 'stopped') return;

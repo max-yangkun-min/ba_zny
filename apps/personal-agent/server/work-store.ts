@@ -2,7 +2,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import type { Store } from './store.js';
 import type { WorkActivity, WorkStep, TaskStatus } from '../shared/types.js';
 
-export interface WorkRecord { sequence: number; kind: 'message' | 'step' | 'task'; step_ref?: number; at: string; data: string }
+export interface WorkRecord { sequence: number; kind: 'message' | 'step' | 'task' | 'goal' | 'proactive'; step_ref?: number; at: string; data: string }
 export interface DisplayState { owner: string; conversation_id: string | null; cursor: number; batch_id: string | null; through: number; started_at: number; command_id: string | null }
 export interface ActivityInput { id?: string; title: string; markdown: string; status: TaskStatus; taskIds: string[]; messageSequences: number[]; stepIds: number[]; fileIds: string[] }
 
@@ -35,7 +35,7 @@ export class WorkStore {
       if (typeof args === 'string') { try { args = JSON.parse(args); } catch { continue; } }
       const description = (args as { description?: unknown } | null)?.description;
       if (typeof description !== 'string' || !description.trim()) continue;
-      this.record(owner, `tool:${conversationId}:${tool.id}`, 'step', { description, status: tool.status, taskId: conversation.task_id });
+      this.record(owner, `tool:${conversationId}:${tool.id}`, 'step', { description, status: tool.status, taskId: conversation.task_id, actor: conversation.role, conversationId });
     }
   }
   state(owner: string): DisplayState {

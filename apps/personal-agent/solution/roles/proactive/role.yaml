@@ -1,0 +1,6 @@
+id: proactive
+name: 主动助理
+version: 0.1.0
+description: 结合用户目标和近期交互发现值得推进的机会
+layout_type: default
+initial_mode: executing
