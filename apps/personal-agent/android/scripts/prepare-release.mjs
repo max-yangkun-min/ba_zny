@@ -1,0 +1,34 @@
+import { parseArgs } from 'node:util';
+import { execFileSync } from 'node:child_process';
+import { mkdir, readFile, stat, copyFile, writeFile, rename, constants } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { join, resolve } from 'node:path';
+
+const { values } = parseArgs({ options: { apk: { type: 'string' }, notes: { type: 'string' }, output: { type: 'string' }, 'build-tools': { type: 'string' }, 'certificate-sha256': { type: 'string' } } });
+for (const key of ['apk', 'notes', 'output', 'build-tools', 'certificate-sha256']) if (!values[key]) throw new Error(`Missing --${key}`);
+const apk = resolve(values.apk);
+const tools = resolve(values['build-tools']);
+const badging = execFileSync(join(tools, 'aapt'), ['dump', 'badging', apk], { encoding: 'utf8' });
+const identity = badging.match(/package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'/);
+if (!identity || identity[1] !== 'cn.com.bladeai.personalagent') throw new Error('Only the official PA applicationId can be published; debug packages are test-only');
+const signature = execFileSync(join(tools, 'apksigner'), ['verify', '--print-certs', apk], { encoding: 'utf8' });
+const expectedCertificate = values['certificate-sha256'].replace(/:/g, '').toLowerCase();
+if (!/^[a-f0-9]{64}$/.test(expectedCertificate) || !signature.includes(`certificate SHA-256 digest: ${expectedCertificate}`)) throw new Error('APK is not signed with the expected team certificate');
+const versionCode = Number(identity[2]);
+const versionName = identity[3];
+if (!Number.isSafeInteger(versionCode) || versionCode < 1 || !/^[A-Za-z0-9._-]+$/.test(versionName)) throw new Error('Invalid APK version');
+const output = resolve(values.output);
+const filename = `Personal-Agent-${versionName}-${versionCode}.apk`;
+const notes = (await readFile(values.notes, 'utf8')).trim();
+if (!notes || notes.length > 10000) throw new Error('Release notes must contain 1–10000 characters');
+const hash = createHash('sha256');
+for await (const chunk of createReadStream(apk)) hash.update(chunk);
+const manifest = { versionCode, versionName, publishedAt: new Date().toISOString(), notes, filename, size: (await stat(apk)).size, sha256: hash.digest('hex') };
+await mkdir(output, { recursive: true });
+// Publishing must never replace bytes at an already distributed versioned URL.
+await copyFile(apk, join(output, filename), constants.COPYFILE_EXCL);
+const temporary = join(output, `.latest-${process.pid}.json`);
+await writeFile(temporary, JSON.stringify(manifest, null, 2) + '\n', { flag: 'wx' });
+await rename(temporary, join(output, 'latest.json'));
+console.log(`Prepared ${filename}. Copy the versioned APK before atomically publishing latest.json on the official server.`);

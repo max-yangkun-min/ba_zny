@@ -1,4 +1,6 @@
 @import "tailwindcss";
+
+.offline-banner { position:fixed; z-index:100; top:0; left:0; right:0; padding:8px 16px; background:#fff0cd; color:#604000; text-align:center; font-size:13px; }
 @source "../../../web/packages/ui/src/components/dropdown-menu.tsx";
 @source "../../../web/packages/ui/src/components/tooltip.tsx";
 @source "../../../web/packages/ui/src/components/dialog.tsx";

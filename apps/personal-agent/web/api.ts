@@ -1,14 +1,23 @@
 import { createTRPCClient, httpBatchLink, httpSubscriptionLink, splitLink } from '@trpc/client';
 import type { AppRouter } from '../server/router';
 
+let identityGeneration = 0;
+const sessionFetch: typeof fetch = async (input, init) => {
+  const generation = identityGeneration;
+  const response = await fetch(input, init);
+  // A delayed request from before login/logout must not clear the new identity.
+  if (response.ok && (input === '/api/auth/complete' || input === '/api/auth/logout')) identityGeneration++;
+  if (response.status === 401 && generation === identityGeneration) window.dispatchEvent(new Event('pa:unauthorized'));
+  return response;
+};
 export const api = createTRPCClient<AppRouter>({
-  links: [splitLink({ condition: op => op.type === 'subscription', true: httpSubscriptionLink({ url: '/api/trpc' }), false: httpBatchLink({ url: '/api/trpc' }) })],
+  links: [splitLink({ condition: op => op.type === 'subscription', true: httpSubscriptionLink({ url: '/api/trpc' }), false: httpBatchLink({ url: '/api/trpc', fetch: sessionFetch }) })],
 });
 
 export const time = (value: string) => new Date(value).toLocaleString('zh-CN', { hour12: false });
 export async function request<T>(path: string, options?: RequestInit): Promise<T> {
   if (options?.method === 'POST' && options.body === undefined) options = { ...options, headers: { 'Content-Type': 'application/json', ...options.headers }, body: '{}' };
-  const response = await fetch(path, options);
+  const response = await sessionFetch(path, options);
   if (response.status === 204) return undefined as T;
   const body = await response.json();
   if (!response.ok) throw new Error(body.error ?? body.message ?? '请求未完成，请重试');

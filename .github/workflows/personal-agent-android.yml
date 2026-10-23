@@ -1,0 +1,115 @@
+name: personal-agent-android
+
+on:
+  pull_request:
+    paths:
+      - 'apps/personal-agent/android/**'
+      - '!apps/personal-agent/android/**/*.md'
+      - '.github/workflows/personal-agent-android.yml'
+  workflow_dispatch:
+    inputs:
+      pa_url:
+        description: 'PA HTTPS 地址（构建配置，产品内不可修改）'
+        default: 'https://pa.preview.bladeai.com.cn'
+        required: true
+      version_name:
+        description: 'Android 版本号'
+        default: '0.1.0'
+        required: true
+      version_code:
+        description: '递增构建号'
+        default: '1'
+        required: true
+      official:
+        description: '同时构建正式签名 APK（需要团队签名 secrets；不发布或部署）'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+concurrency:
+  group: pa-android-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build and verify test APK
+        working-directory: apps/personal-agent/android
+        env:
+          PA_URL: ${{ inputs.pa_url || 'https://pa.preview.bladeai.com.cn' }}
+          PA_VERSION_NAME: ${{ inputs.version_name || '0.1.0' }}
+          PA_VERSION_CODE: ${{ inputs.version_code || '1' }}
+        run: ./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug --no-daemon -PpaUrl="$PA_URL" -PpaVersionName="$PA_VERSION_NAME" -PpaVersionCode="$PA_VERSION_CODE"
+      - name: Build official APK
+        if: github.event_name == 'workflow_dispatch' && inputs.official
+        working-directory: apps/personal-agent/android
+        env:
+          PA_KEYSTORE: ${{ secrets.PA_ANDROID_KEYSTORE_BASE64 }}
+          PA_STORE_PASSWORD: ${{ secrets.PA_ANDROID_STORE_PASSWORD }}
+          PA_KEY_ALIAS: ${{ secrets.PA_ANDROID_KEY_ALIAS }}
+          PA_KEY_PASSWORD: ${{ secrets.PA_ANDROID_KEY_PASSWORD }}
+          PA_URL: ${{ inputs.pa_url }}
+          PA_VERSION_NAME: ${{ inputs.version_name }}
+          PA_VERSION_CODE: ${{ inputs.version_code }}
+        run: |
+          set -euo pipefail
+          test -n "$PA_KEYSTORE" && test -n "$PA_STORE_PASSWORD" && test -n "$PA_KEY_ALIAS" && test -n "$PA_KEY_PASSWORD"
+          keyfile="$RUNNER_TEMP/pa-android.jks"
+          trap 'rm -f "$keyfile"' EXIT
+          printf '%s' "$PA_KEYSTORE" | base64 --decode > "$keyfile"
+          chmod 600 "$keyfile"
+          ORG_GRADLE_PROJECT_paKeystore="$keyfile" \
+          ORG_GRADLE_PROJECT_paStorePassword="$PA_STORE_PASSWORD" \
+          ORG_GRADLE_PROJECT_paKeyAlias="$PA_KEY_ALIAS" \
+          ORG_GRADLE_PROJECT_paKeyPassword="$PA_KEY_PASSWORD" \
+          ./gradlew :app:assembleRelease --no-daemon -PpaUrl="$PA_URL" -PpaVersionName="$PA_VERSION_NAME" -PpaVersionCode="$PA_VERSION_CODE"
+      - name: Enable emulator acceleration
+        run: |
+          # This Kotlin/WebView app needs no NDK or .NET SDK. Leave room for
+          # Android 35's userdata image on the hosted runner.
+          sudo rm -rf /usr/local/lib/android/sdk/ndk /usr/share/dotnet
+          df -h /home/runner
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Verify login popup and attachment selection in Android WebView
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          PA_URL: ${{ inputs.pa_url || 'https://pa.preview.bladeai.com.cn' }}
+          PA_VERSION_NAME: ${{ inputs.version_name || '0.1.0' }}
+          PA_VERSION_CODE: ${{ inputs.version_code || '1' }}
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          working-directory: apps/personal-agent/android
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -memory 2048
+          script: |
+            adb shell svc wifi disable
+            adb shell svc data disable
+            ./gradlew :app:connectedDebugAndroidTest --no-daemon -PpaUrl="$PA_URL" -PpaVersionName="$PA_VERSION_NAME" -PpaVersionCode="$PA_VERSION_CODE"; result=$?; adb logcat -d > app/build/reports/emulator-logcat.txt; exit "$result"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: personal-agent-android
+          path: apps/personal-agent/android/app/build/outputs/apk/**/*.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: personal-agent-android-test-reports
+          path: |
+            apps/personal-agent/android/app/build/reports/
+            apps/personal-agent/android/app/build/outputs/androidTest-results/

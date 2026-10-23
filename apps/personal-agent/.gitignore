@@ -1,6 +1,7 @@
 node_modules/
 dist/
 data/
+android-release/
 config.local.json
 *.log
 .DS_Store

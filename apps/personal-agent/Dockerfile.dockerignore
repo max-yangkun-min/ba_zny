@@ -16,4 +16,11 @@
 **/dist
 **/data
 **/config.local.json
+**/android-release
+**/.gradle
+**/.kotlin
+**/build
+**/local.properties
+**/*.jks
+**/*.keystore
 **/*.log

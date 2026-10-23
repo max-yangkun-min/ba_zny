@@ -14,6 +14,7 @@ import { registerAuth } from './auth.js';
 import { mimeFor } from './tools.js';
 import { registerPush } from './push.js';
 import { registerBrowser } from './browser.js';
+import { registerAndroid } from './android.js';
 
 export async function createApp(config = loadConfig()) {
   const store = new Store(config.dataDir, config); const engine = new Engine(store, config);
@@ -31,6 +32,7 @@ export async function createApp(config = loadConfig()) {
   await registerBrowser(app, engine, config);
   registerAuth(app, config, engine);
   registerPush(app, engine);
+  registerAndroid(app, config, store);
   app.get('/api/health', () => ({ ok: true }));
   app.post('/api/files', async (request, reply) => {
     const owner = store.authenticate(request.cookies.pa_session); if (!owner) return reply.code(401).send({ error: '请先登录' });

@@ -1,5 +1,7 @@
 # 个人助手
 
+Android 客户端的构建、安装、通知范围与侧载发布准备见 [Android 使用说明](android/README.md)。
+
 本应用已迁入 BA monorepo 的 `apps/personal-agent`，后续开发在此进行。导入来源：[blade-hq/personal-agent](https://github.com/blade-hq/personal-agent/tree/2637ee4962e86720368cab934fbc4bd2c80381f9)，commit `2637ee4962e86720368cab934fbc4bd2c80381f9`（含 PA #5）；历史提交保留在源仓库，不做双向同步。迁移设计见 [spec](../../docs/specs/261012-personal-agent-monorepo/design.md)。
 
 单用户会话的个人助手：前端 React + Vite + Tailwind，后端 TypeScript + Fastify + tRPC HTTP/SSE；仅后端通过 Blade Node SDK 接入 `https://agent.preview.bladeai.com.cn`。

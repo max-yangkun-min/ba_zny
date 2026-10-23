@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths:
       - 'apps/personal-agent/**'
+      - '!apps/personal-agent/android/**'
       - 'ba/**'
       - 'go.work'
       - 'go.work.sum'

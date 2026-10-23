@@ -1,4 +1,5 @@
 import { ChatMenu, type ChatMode } from './ChatMenu';
+import { useConnectionRecovery } from './useConnectionRecovery';
 import { Modal } from './Modal';
 import { htmlPreviewDocument } from './file-preview';
 import { RecentArtifact } from './ArtifactIcon';
@@ -36,6 +37,7 @@ function RefreshWarning({ pending, onRetry, children }: { pending: boolean; onRe
 }
 
 export function App() {
+  const offline = useConnectionRecovery();
   const client = useQueryClient();
   const profile = useQuery({ queryKey: ['profile'], queryFn: () => request<{ user: Profile | null }>('/api/auth/me'), retry: false });
   const user = profile.data?.user;
@@ -44,7 +46,7 @@ export function App() {
   if (profile.isPending) return <div className="loading-screen"><LoaderCircle className="spin" /><span>正在连接</span></div>;
   if (profile.error && !profile.data) return <div className="loading-screen" role="alert"><span>连接未完成，请重试</span><button className="secondary-button" disabled={profile.isFetching} onClick={() => { void profile.refetch(); }}>{profile.isFetching ? '正在连接…' : '重新连接'}</button></div>;
   if (!user) return <div className="login-screen"><div className="login-panel"><Avatar /><div className="login-eyebrow">你的个人助手</div><h1>交代一件事，<br />接着做你的事。</h1><p>消息、任务进展和文件，都会留在这里。</p><button className="login-button" disabled={logging.isPending} onClick={() => logging.mutate()}>{logging.isPending ? <LoaderCircle className="spin" size={17} /> : <ArrowUpRight size={17} />}{logging.isPending ? '等待登录' : '登录并开始'}</button>{(loginError || profile.error) && <p className="error" role="alert">{loginError || '连接未完成，请刷新重试'}</p>}<small>使用 Blade 账号登录</small></div></div>;
-  return <Workspace key={user.id} user={user} />;
+  return <>{offline && <div className="offline-banner" role="status">网络已断开，输入已保留。恢复网络后会重新连接。</div>}<Workspace key={user.id} user={user} /></>;
 }
 
 function Workspace({ user }: { user: Profile }) {
