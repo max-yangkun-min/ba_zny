@@ -22,6 +22,7 @@ import { UserProfileGate } from "./components/profile/UserProfileOnboarding"
 import { useAgentAppearance, usePublicConfigAutoRefresh } from "./agent/api/public-config"
 import { getSolutionSessionRoute } from "./components/session/session-list-utils"
 import { SettingsDialogHost } from "./components/settings/SettingsDialogHost"
+import { NetworkStatusBanner } from "./components/layout/NetworkStatusBanner"
 import {
   adminPageRoute,
   anonymousSessionPageRoute,
@@ -150,6 +151,7 @@ export function App() {
     <BrandingThemeProvider>
       <ConnectorActionsProvider value={connectorActions}>
         <WeChatBrowserGuide />
+        <NetworkStatusBanner />
         <DesktopTitleBar />
         {appReady ? (
           <RouteTransition loaders={routeLoaders}>

@@ -1,17 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!--
-  默认禁止明文流量，只对后端域名单独放行。
-
-  不使用全局 android:usesCleartextTraffic，避免把整台设备上本 App 的所有请求都降级。
-  networkSecurityConfig 的优先级高于 usesCleartextTraffic，以本文件为准。
-
-  服务端切 HTTPS 后这段仍需保留：届时 http 会 301 到 https，跳转前的第一跳仍是明文。
--->
+<!-- User-selected private deployments can use HTTP and cannot be enumerated as domain rules. -->
 <network-security-config>
-    <base-config cleartextTrafficPermitted="false" />
-    <domain-config cleartextTrafficPermitted="true">
-        <!-- 含子域：alpha(a)、beta 及以后的交付线共用一条规则，
-             加环境不必再改壳、重新发包 -->
-        <domain includeSubdomains="true">bladeai.com.cn</domain>
-    </domain-config>
+    <base-config cleartextTrafficPermitted="true" />
 </network-security-config>

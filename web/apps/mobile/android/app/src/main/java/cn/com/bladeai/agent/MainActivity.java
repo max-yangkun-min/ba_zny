@@ -36,6 +36,9 @@ public class MainActivity extends BridgeActivity implements SensorEventListener 
 
     private static final long SHAKE_COOLDOWN_MS = 1500;
 
+    /** debug 包直接打开本地聊天页；release 包仍由引导页进入正式环境。 */
+    private static final String LOCAL_DEBUG_CHAT_URL = "http://192.168.130.248:8020/chat";
+
     /** OAuth 登录页 URL 特征。自定义环境的 OAuth 也走同一套路由。 */
     private static final String LOGIN_URL_MARK = "/oauth/authorize";
 
@@ -52,6 +55,14 @@ public class MainActivity extends BridgeActivity implements SensorEventListener 
         super.onCreate(savedInstanceState);
         sensorManager = (SensorManager) getSystemService(SENSOR_SERVICE);
         installServerSwitchButton();
+        openLocalDebugEnvironment();
+    }
+
+    private void openLocalDebugEnvironment() {
+        if (!BuildConfig.DEBUG || getBridge() == null || getBridge().getWebView() == null) {
+            return;
+        }
+        getBridge().getWebView().loadUrl(LOCAL_DEBUG_CHAT_URL);
     }
 
     /**
@@ -164,6 +175,24 @@ public class MainActivity extends BridgeActivity implements SensorEventListener 
         if (sensorManager != null) {
             sensorManager.unregisterListener(this);
         }
+    }
+
+    /**
+     * 把系统返回键交给 WebView 处理，保证 OAuth 跳转和对话页内的导航可以回退。
+     * 只有已经没有网页历史时才退出 App。
+     *
+     * Capacitor 的默认实现会直接结束 Activity；远程页面因此会在用户登录时按一次
+     * 返回键就退出，手机端的行为和普通浏览器不一致。
+     */
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        WebView webView = getBridge() == null ? null : getBridge().getWebView();
+        if (webView != null && webView.canGoBack()) {
+            webView.goBack();
+            return;
+        }
+        super.onBackPressed();
     }
 
     @Override

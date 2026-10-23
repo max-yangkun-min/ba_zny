@@ -1,7 +1,7 @@
 import { authApi, useAuthStore } from "@/agent"
 import { Button } from "@blade-hq/ui/composites/button"
 import { Zap } from "lucide-react"
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 
 const OAUTH_PROVIDER_LABELS: Record<string, string> = {
   casdoor: "统一登录",
@@ -58,42 +58,44 @@ export function LoginPage() {
   const [providersLoading, setProvidersLoading] = useState(true)
   const [providersError, setProvidersError] = useState<string | null>(null)
   const loading = useAuthStore((s) => s.loading)
+  const mountedRef = useRef(false)
 
-  useEffect(() => {
-    let cancelled = false
+  const loadProviders = useCallback(async () => {
+    setProvidersLoading(true)
+    setProvidersError(null)
+    try {
+      const result = await authApi.getProviders()
+      if (!mountedRef.current) return
+      setProviders(result.providers)
 
-    void authApi
-      .getProviders()
-      .then((result) => {
-        if (cancelled) return
-        setProviders(result.providers)
-
-        if (result.providers.length === 1
-          && new URLSearchParams(window.location.search).get("logged_out") !== "1") {
-          const provider = result.providers[0]
-          const authorizeUrl = resolveAuthorizeUrl(provider)
-          const next = getRequestedNextTarget()
-          if (next) {
-            authorizeUrl.searchParams.set("next", next)
-          }
-          window.location.href = authorizeUrl.toString()
+      if (result.providers.length === 1
+        && new URLSearchParams(window.location.search).get("logged_out") !== "1") {
+        const provider = result.providers[0]
+        const authorizeUrl = resolveAuthorizeUrl(provider)
+        const next = getRequestedNextTarget()
+        if (next) {
+          authorizeUrl.searchParams.set("next", next)
         }
-      })
-      .catch((fetchError: Error) => {
-        if (cancelled) return
-        setProviders([])
-        setProvidersError(fetchError.message)
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setProvidersLoading(false)
-        }
-      })
-
-    return () => {
-      cancelled = true
+        window.location.href = authorizeUrl.toString()
+      }
+    } catch (fetchError) {
+      if (!mountedRef.current) return
+      setProviders([])
+      setProvidersError(fetchError instanceof Error && fetchError.message
+        ? `无法连接登录服务：${fetchError.message}`
+        : "无法连接登录服务，请检查网络后重试")
+    } finally {
+      if (mountedRef.current) setProvidersLoading(false)
     }
   }, [])
+
+  useEffect(() => {
+    mountedRef.current = true
+    void loadProviders()
+    return () => {
+      mountedRef.current = false
+    }
+  }, [loadProviders])
 
   const handleOAuthLogin = useCallback((provider: { name: string; authorize_url: string }) => {
     const authorizeUrl = resolveAuthorizeUrl(provider)
@@ -131,9 +133,17 @@ export function LoginPage() {
           )}
 
           {providersError && (
-            <p className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">
-              {providersError}
-            </p>
+            <div className="space-y-3 rounded-lg bg-destructive/10 px-3 py-3 text-sm text-destructive">
+              <p>{providersError}</p>
+              <Button
+                type="button"
+                onClick={() => void loadProviders()}
+                disabled={providersLoading}
+                className="w-full border border-destructive/30 bg-transparent text-destructive hover:bg-destructive/10"
+              >
+                {providersLoading ? "正在重试…" : "重新尝试"}
+              </Button>
+            </div>
           )}
 
           {!providersLoading && providers.length === 0 && (

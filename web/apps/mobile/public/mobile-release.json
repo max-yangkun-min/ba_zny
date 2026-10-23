@@ -1,0 +1,9 @@
+{
+  "version": "0.1.0",
+  "apk": "/downloads/blade-ai-android-v0.1.0.apk",
+  "publishedAt": "2026-10-23",
+  "releaseNotes": [
+    "首个 Android 内测版本",
+    "支持统一登录、会话历史和文字聊天"
+  ]
+}

@@ -48,15 +48,17 @@
       .row button { width: auto; flex: 0 0 auto; margin-bottom: 0; }
       .hint { margin-top: 20px; color: #6b6b6b; font-size: 12px; line-height: 1.7; }
       #countdown { color: #8b8b8b; font-size: 13px; margin-bottom: 16px; min-height: 20px; }
+      #status { margin: 0 0 16px; padding: 10px 12px; border: 1px solid #8b3030; border-radius: 8px; color: #ffb4b4; background: #32191b; font-size: 13px; line-height: 1.5; }
     </style>
   </head>
   <body>
     <h1>选择环境</h1>
     <div class="sub">摇一摇可以随时回到这里</div>
     <div id="countdown"></div>
+    <div id="status" role="alert" hidden></div>
     <div id="presets"></div>
     <div class="row">
-      <input id="custom" type="url" inputmode="url" placeholder="http://192.168.1.10:8020" />
+      <input id="custom" type="url" inputmode="url" placeholder="http://192.168.130.248:8020/chat" />
       <button id="go">前往</button>
     </div>
     <div class="hint">
@@ -70,14 +72,26 @@
         { name: "Beta", url: "http://beta.bladeai.com.cn:8020" },
         { name: "Agent", url: "https://agent.bladeai.com.cn" },
         { name: "Agent Preview", url: "https://agent.preview.bladeai.com.cn" },
-        { name: "开发环境", url: "http://192.168.120.73:8020" },
+        { name: "本地测试", url: "http://192.168.130.248:8020/chat" },
       ]
       var STORAGE_KEY = "blade.shell.target"
       var LEGACY_DEFAULT_URL = "http://a.bladeai.com.cn:8020"
       var AUTO_JUMP_MS = 2000
 
       var forcePick = location.search.indexOf("pick=1") >= 0
+      var requestedEnvironment = new URLSearchParams(location.search).get("env")
       var timer = null
+      var statusEl = document.getElementById("status")
+
+      function showStatus(message) {
+        statusEl.textContent = message
+        statusEl.hidden = false
+      }
+
+      function clearStatus() {
+        statusEl.textContent = ""
+        statusEl.hidden = true
+      }
 
       function normalize(url) {
         var value = (url || "").trim()
@@ -89,6 +103,11 @@
       function go(url, persist) {
         var target = normalize(url)
         if (!target) return
+        if (navigator.onLine === false) {
+          showStatus("当前没有网络连接，请恢复网络后点击环境重新进入。")
+          return
+        }
+        clearStatus()
         if (timer) clearInterval(timer)
         if (persist !== false) {
           try {
@@ -115,6 +134,15 @@
         if (event.key === "Enter") go(customEl.value)
       }
 
+      window.addEventListener("offline", function () {
+        if (timer) {
+          clearInterval(timer)
+          timer = null
+        }
+        showStatus("当前没有网络连接，请恢复网络后点击环境重新进入。")
+      })
+      window.addEventListener("online", clearStatus)
+
       var saved = null
       try {
         saved = localStorage.getItem(STORAGE_KEY)
@@ -132,7 +160,10 @@
         customEl.value = saved
       }
 
-      var target = saved || PRESETS[0].url
+      var localPreset = PRESETS.find(function (item) { return item.url === "http://192.168.130.248:8020/chat" })
+      var target = requestedEnvironment === "local" && localPreset
+        ? localPreset.url
+        : (saved || PRESETS[0].url)
       if (target && !forcePick) {
         var remain = AUTO_JUMP_MS
         var countdownEl = document.getElementById("countdown")
@@ -144,7 +175,7 @@
           remain -= 200
           if (remain <= 0) {
             clearInterval(timer)
-            go(target, Boolean(saved))
+            go(target, requestedEnvironment === "local" ? false : Boolean(saved))
             return
           }
           render()
