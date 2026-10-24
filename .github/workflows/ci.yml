@@ -294,6 +294,7 @@ jobs:
             # IIFE 与 React 18 的实际输入：SDK、共享 UI、构建配置及锁文件。
             # 新增 SDK workspace 依赖时须同步此列表；宿主页面不参与 IIFE 构建。
             sdk_embed:
+              - 'builtin/clis/chrome-cli/**'
               - 'web/packages/agent-client/**'
               - 'web/packages/agent-react/**'
               - 'web/packages/ui/**'

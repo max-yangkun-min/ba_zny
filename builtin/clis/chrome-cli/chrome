@@ -235,8 +235,10 @@ _SELECT_SHIM_JS = r"""(() => {
     const rect = select.getBoundingClientRect();
     const popup = document.createElement('div');
     popup.className = POPUP_CLASS;
+    popup.setAttribute('popover', 'manual');
     popup.style.cssText = [
       'position:fixed', 'left:' + rect.left + 'px', 'top:' + rect.bottom + 'px',
+      'margin:0', 'right:auto', 'bottom:auto',
       'min-width:' + rect.width + 'px', 'max-height:280px', 'overflow-y:auto',
       'background:#fff', 'border:1px solid #767676', 'box-shadow:0 2px 8px rgba(0,0,0,.2)',
       'z-index:2147483000', 'font:13px/1.4 -apple-system,system-ui,sans-serif',
@@ -279,7 +281,10 @@ _SELECT_SHIM_JS = r"""(() => {
       });
       popup.appendChild(item);
     });
-    document.body.appendChild(popup);
+    // Stay inside the modal's non-inert subtree, then use the browser top layer
+    // so transformed or overflow-clipped dialog content cannot cover the list.
+    (select.closest('dialog') || document.body).appendChild(popup);
+    popup.showPopover?.();
   }
 
   document.addEventListener('mousedown', (e) => {
