@@ -1,5 +1,4 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, session, shell, Tray } from 'electron';
-import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { mkdirSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -176,9 +175,9 @@ async function quit(uninstall = false, installUpdate = false) {
   await daemon.shutdown(); stopped = true;
   if (installUpdate) {
     const installer = updates.install();
-    // Start the detached NSIS installer before Electron exits so Windows does
-    // not tear down the launch while the client is closing its daemon.
-    spawn(installer, [], { detached: true, stdio: 'ignore', windowsHide: false }).unref();
+    // Launch through Windows before exiting so launch failures can be shown.
+    const launchError = await shell.openPath(installer);
+    if (launchError) await dialog.showMessageBox({ type: 'error', message: '无法启动更新安装程序', detail: launchError });
     app.quit();
   } else app.quit();
 }
@@ -200,6 +199,7 @@ else {
     if (process.argv.includes('--prepare-uninstall')) { await quit(true); return; }
     try {
       updates = new Updates(app.getVersion(), {
+        product: 'pa',
         downloadDir: process.platform === 'win32' && app.isPackaged ? join(app.getPath('userData'), 'updates') : undefined,
         onReady: release => {
           if (quitting) return;
@@ -218,7 +218,7 @@ else {
     } catch {
       // A missing or invalid updater feed must not prevent the PA page and
       // status IPC from starting.
-      updates = new Updates(app.getVersion());
+      updates = new Updates(app.getVersion(), { product: 'pa' });
       error = '自动更新暂不可用，个人助手仍可正常使用';
     }
     if (process.platform === 'win32' && app.isPackaged && !settings.autoStartConfigured) {

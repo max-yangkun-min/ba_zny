@@ -53,3 +53,7 @@ PA 服务工作目录下的 `android-release/` 由部署卷只读提供：先上
 GitHub `personal-agent-android` workflow 仅在 Android 代码或自身工作流变更的 PR 验证 debug 和原生测试；文档改动不运行。纯 Android 改动不触发 PA 的 Node/Docker 回归，网页、服务与 SDK 构建/回归沿用既有 `Personal Agent` workflow。手动开启 official 构建需配置 `PA_ANDROID_KEYSTORE_BASE64`、`PA_ANDROID_STORE_PASSWORD`、`PA_ANDROID_KEY_ALIAS`、`PA_ANDROID_KEY_PASSWORD` 四个 secrets。仅产出构建 artifact，不创建 Release、不发布网站、不部署。
 
 完整的 App 内下载/安装、强制更新和跨版本升级回归属于后续阶段。
+
+## 中央发行渠道
+
+客户端“检查更新”和下载入口现在使用 `https://dl.bladeai.com.cn/api/pa/android/latest.json` 与[中央下载页](https://dl.bladeai.com.cn/#pa-android)，无需 PA 服务挂载发行包。上面的同源发行目录仅供已有私有部署端点使用。Android 独立版本和 versionCode 维护在本目录 package.json；不跟随 PA 服务或 Windows。中央发布及签名校验见[客户端分发](../../../scripts/client-distribution/README.md)。

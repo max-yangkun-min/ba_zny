@@ -9,7 +9,11 @@ class HttpError(val status: Int) : Exception("HTTP $status")
 object PaHttp {
     fun get(path: String, cookie: String? = null): JSONObject {
         require(path.startsWith("/") && !path.startsWith("//"))
-        val connection = URL(BuildConfig.PA_URL + path).openConnection() as HttpURLConnection
+        return read(BuildConfig.PA_URL + path, cookie)
+    }
+    fun release(): JSONObject = read("https://dl.bladeai.com.cn/api/pa/android/latest.json", null)
+    private fun read(url: String, cookie: String?): JSONObject {
+        val connection = URL(url).openConnection() as HttpURLConnection
         connection.connectTimeout = 10000
         connection.readTimeout = 15000
         // Native requests never send session cookies across redirects.

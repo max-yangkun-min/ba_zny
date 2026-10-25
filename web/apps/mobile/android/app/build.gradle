@@ -1,5 +1,7 @@
 apply plugin: 'com.android.application'
 
+def clientVersion = new groovy.json.JsonSlurper().parse(file('../../package.json'))
+
 android {
     buildFeatures {
         buildConfig = true
@@ -11,8 +13,8 @@ android {
         applicationId "cn.com.bladeai.agent"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "0.1.0"
+        versionCode = (project.findProperty("bladeVersionCode") ?: clientVersion.versionCode).toInteger()
+        versionName = project.findProperty("bladeVersionName") ?: clientVersion.version
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

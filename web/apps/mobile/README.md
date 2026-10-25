@@ -25,7 +25,7 @@ debug 包启动后会自动进入 `http://192.168.130.248:8020/chat`，网络配
 
 ## 官方下载页
 
-`public/download.html` 是下载页模板，`public/mobile-release.json` 是当前版本、APK 路径和更新说明的单一来源。部署到团队公网域名时需要把 APK 放在 JSON 约定的路径，并同步上传这两个文件。页面包含 Android 首次侧载时的“允许安装未知应用”说明，用户不需要应用商店即可完成首次安装。
+`public/download.html` 指向 [中央下载页](https://dl.bladeai.com.cn/#ba-android)。原生“检查更新”入口读取 BA Android 专属清单，用 versionCode 判断更新；下载后由系统确认覆盖安装。版本与构建号维护在本目录 package.json，独立于 BA 服务和其他客户端。发布步骤见[客户端分发](../../../scripts/client-distribution/README.md)。
 
 ## 第一阶段手工验收
 
@@ -39,4 +39,4 @@ debug 包启动后会自动进入 `http://192.168.130.248:8020/chat`，网络配
 
 release 和 debug 都支持用户在原生壳引导页选择的私有 HTTP 服务。交付地址可能是局域网 IP 或自定义域名，无法预先列成 Android 的 domain-config，因此共同使用允许明文的 network security config；它只允许请求原本使用 HTTP 的地址，不会把 HTTPS 地址降级。证书校验和 WebView 的混合内容限制保持系统默认。`allowNavigation` 继续控制留在 WebView 内的目标，不增加任意公网导航白名单。
 
-本次不新增或扩展 CI workflow。Web 改动沿用现有 `validate-web`；Android 在本地同步 Capacitor 后验证 `assembleProdRelease`、`assembleDevDebug`、`lintProdRelease` 和 APK 内实际网络策略。官方 APK 签名、部署与真实账号登录不在构建验证中完成。
+`client-distribution` workflow 同步 Capacitor 并验证 BA Android 构建与 lint；本地可验证 `assembleProdRelease`、`assembleDevDebug`、`lintProdRelease` 和 APK 内实际网络策略。官方 APK 签名、部署与真实账号登录不在构建验证中完成。

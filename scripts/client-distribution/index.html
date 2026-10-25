@@ -1,0 +1,23 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Blade 客户端下载</title>
+<style>body{font:17px/1.65 system-ui,sans-serif;max-width:850px;margin:40px auto;padding:0 24px;color:#202634;background:#f5f6fa}section{background:white;padding:24px;border:1px solid #dce0ea;border-radius:12px;margin:20px 0}h1{font-size:30px}h2{font-size:22px}a{display:inline-block;padding:10px 18px;background:#263c66;color:white;border-radius:8px;text-decoration:none}pre{white-space:pre-wrap;font:inherit}small{display:block;overflow-wrap:anywhere}</style>
+<h1>Blade 客户端下载</h1><p>选择你使用的产品和设备。客户端版本独立于网页和服务版本。</p><main></main>
+<h2>安装与更新</h2><p>Windows：下载后运行安装程序；更新时先退出客户端，再覆盖安装，保留设置和登录信息。当前 Windows 包是未签名内部试用包，请确认来源后再运行。</p><p>Android：用手机浏览器下载 APK，按系统提示允许当前浏览器安装应用，再返回继续安装。更新时覆盖安装，保留数据；签名不同导致安装失败时，请联系管理员，勿先卸载丢失数据。</p>
+<script>
+for (const [product, name] of [['ba', 'Blade Agent'], ['pa', '个人助手']]) {
+  for (const [platform, label] of [['windows-x64', 'Windows x64'], ['android', 'Android']]) {
+    const section = document.createElement('section'); section.id = `${product}-${platform}`;
+    const heading = document.createElement('h2'); heading.textContent = `${name} · ${label}`; section.append(heading);
+    const state = document.createElement('p'); state.setAttribute('role', 'status'); state.textContent = '正在读取版本…'; section.append(state); document.querySelector('main').append(section);
+    fetch(`/api/${product}/${platform}/latest.json`, { cache: 'no-store' }).then(async response => {
+      if (!response.ok) throw new Error('暂无可下载版本，请稍后重试。');
+      const release = await response.json();
+      const url = new URL(release.url);
+      if (release.product !== product || release.platform !== platform || url.origin !== location.origin || !url.pathname.startsWith(`/downloads/${product}/${platform}/`)) throw new Error('版本信息异常，请稍后重试。');
+      state.textContent = `版本 ${release.version} · ${(release.size / 1048576).toFixed(1)} MB`;
+      const link = document.createElement('a'); link.href = url.href; link.textContent = '下载安装包'; section.append(link);
+      const notes = document.createElement('pre'); notes.textContent = release.notes; section.append(notes);
+      const checksum = document.createElement('small'); checksum.textContent = `SHA-256：${release.sha256}`; section.append(checksum);
+    }).catch(error => { state.textContent = error.message; });
+  }
+}
+</script></html>

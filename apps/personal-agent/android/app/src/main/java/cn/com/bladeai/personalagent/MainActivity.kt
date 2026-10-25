@@ -224,7 +224,7 @@ class MainActivity : Activity() {
     private fun settings() {
         val items = arrayOf("当前版本 ${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}）", "检查更新", "官方下载与安装说明", "消息通知", "重新连接")
         AlertDialog.Builder(this).setTitle("个人助手 · 设置").setItems(items) { _, which ->
-            when (which) { 1 -> checkUpdate(); 2 -> external(BuildConfig.PA_URL + "/download/android"); 3 -> notificationSettings(); 4 -> load() }
+            when (which) { 1 -> checkUpdate(); 2 -> external("https://dl.bladeai.com.cn/#pa-android"); 3 -> notificationSettings(); 4 -> load() }
         }.setNegativeButton("关闭", null).show()
     }
     private fun checkUpdate() {
@@ -232,7 +232,8 @@ class MainActivity : Activity() {
         updateBusy = true; toast("正在检查更新…")
         io.execute {
             val release = runCatching {
-                val json = PaHttp.get("/api/android/release")
+                val json = PaHttp.release()
+                require(json.getString("product") == "pa" && json.getString("platform") == "android")
                 ReleaseInfo(json.getLong("versionCode"), json.getString("versionName"), json.getString("notes"))
             }
             handler.post {
@@ -242,7 +243,7 @@ class MainActivity : Activity() {
                     val newer = info.isNewerThan(BuildConfig.VERSION_CODE.toLong())
                     AlertDialog.Builder(this).setTitle(if (newer) "发现新版本 ${info.name}" else "当前已是最新版本")
                         .setMessage("已安装：${BuildConfig.VERSION_NAME}\n官方版本：${info.name}\n\n${info.notes}")
-                        .setPositiveButton(if (newer) "前往官方下载" else "查看下载页") { _, _ -> external(BuildConfig.PA_URL + "/download/android") }
+                        .setPositiveButton(if (newer) "前往官方下载" else "查看下载页") { _, _ -> external("https://dl.bladeai.com.cn/#pa-android") }
                         .setNegativeButton("稍后", null).show()
                 }.onFailure { AlertDialog.Builder(this).setTitle("检查更新未完成").setMessage("暂时无法读取官方版本，请检查网络后重试。")
                     .setPositiveButton("重试") { _, _ -> checkUpdate() }.setNegativeButton("关闭", null).show() }

@@ -1,8 +1,8 @@
 {
   "name": "@agent/mobile",
-  "version": "0.1.0",
+  "version": "0.2.1",
   "private": true,
-  "description": "Blade AI 手机客户端外壳（Capacitor）",
+  "description": "Blade AI \u624b\u673a\u5ba2\u6237\u7aef\u5916\u58f3\uff08Capacitor\uff09",
   "scripts": {
     "sync": "cap sync",
     "open:android": "cap open android",
@@ -16,5 +16,6 @@
   },
   "devDependencies": {
     "@capacitor/cli": "^7.0.0"
-  }
+  },
+  "versionCode": 3
 }

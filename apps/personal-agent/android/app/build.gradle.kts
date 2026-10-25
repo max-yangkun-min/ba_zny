@@ -1,10 +1,12 @@
 import java.net.URI
+import groovy.json.JsonSlurper
 
 plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
 
 val paUrl = providers.gradleProperty("paUrl").getOrElse("https://pa.preview.bladeai.com.cn")
 val endpoint = URI(paUrl)
 require(endpoint.scheme == "https" && endpoint.host != null && endpoint.rawUserInfo == null && endpoint.rawQuery == null && endpoint.rawFragment == null && endpoint.path.orEmpty().trim('/').isEmpty()) { "paUrl must be an HTTPS origin" }
+val clientVersion = JsonSlurper().parse(file("../package.json")) as Map<*, *>
 val signingPath = providers.gradleProperty("paKeystore").orNull
 
 android {
@@ -14,8 +16,8 @@ android {
         applicationId = "cn.com.bladeai.personalagent"
         minSdk = 26
         targetSdk = 35
-        versionCode = providers.gradleProperty("paVersionCode").getOrElse("1").toInt()
-        versionName = providers.gradleProperty("paVersionName").getOrElse("0.1.0")
+        versionCode = providers.gradleProperty("paVersionCode").getOrElse(clientVersion["versionCode"].toString()).toInt()
+        versionName = providers.gradleProperty("paVersionName").getOrElse(clientVersion["version"].toString())
         require(versionCode!! > 0)
         buildConfigField("String", "PA_URL", "\"${endpoint.toASCIIString().trimEnd('/')}\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

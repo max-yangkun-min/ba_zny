@@ -35,6 +35,10 @@ export interface ExtensionStatus {
 }
 
 export interface DesktopBridge {
+  setAutoUpdate(enabled: boolean): Promise<void>
+  getUpdate(): Promise<{ enabled: boolean; state: string; version: string; nextVersion?: string; percent?: number; detail?: string }>
+  checkUpdate(): Promise<void>
+  installUpdate(): Promise<void>
   nativeFrame: boolean
   getServer(): Promise<{ url: string; source: "user" | "default" }>
   setServer(url: string): Promise<SetServerResult>
@@ -58,6 +62,10 @@ export interface DesktopBridge {
 
 const bridge: DesktopBridge = {
   nativeFrame: true,
+  setAutoUpdate: enabled => ipcRenderer.invoke('desktop:set-auto-update', enabled),
+  getUpdate: () => ipcRenderer.invoke('desktop:get-update'),
+  checkUpdate: () => ipcRenderer.invoke('desktop:check-update'),
+  installUpdate: () => ipcRenderer.invoke('desktop:install-update'),
   getServer: () => ipcRenderer.invoke("desktop:get-server"),
   setServer: (url: string) => ipcRenderer.invoke("desktop:set-server", url),
   retryLoad: () => ipcRenderer.invoke("desktop:retry-load"),

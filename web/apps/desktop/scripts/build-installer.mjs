@@ -45,7 +45,7 @@ if (!found) {
   process.exit(1)
 }
 
-run(pnpm, [...pnpmArgs, "exec", "electron-builder", "--config", "electron-builder.yml", "--win"])
+run(pnpm, [...pnpmArgs, "exec", "electron-builder", "--config", "electron-builder.yml", "--win", "--publish", "never"])
 
 rmSync(join(root, "resources"), { recursive: true, force: true })
 

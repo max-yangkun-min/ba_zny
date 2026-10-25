@@ -5,6 +5,7 @@
 
 appId: com.bladeai.desktop
 productName: Blade
+artifactName: Blade-${version}-${arch}-Setup.${ext}
 directories:
   output: release
   buildResources: assets

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,9 +8,9 @@ import { Updates } from './updates';
 async function fixture(release: unknown = { version: '0.2.0', url: 'https://dl.bladeai.com.cn/Personal-Agent-0.2.0-x64-Setup.exe' }) {
   const directory = await mkdtemp(join(tmpdir(), 'personal-agent-updates-'));
   const fetcher = vi.fn(async (url: string) => url.endsWith('/api/latest')
-    ? new Response(JSON.stringify(release), { status: 200, headers: { 'content-type': 'application/json' } })
+    ? new Response(JSON.stringify({ product: 'pa', platform: 'windows-x64', sha256: createHash('sha256').update('installer-bytes').digest('hex'), size: 15, ...(release as object) }), { status: 200, headers: { 'content-type': 'application/json' } })
     : new Response('installer-bytes', { status: 200, headers: { 'content-length': '15' } }));
-  const service = new Updates('0.1.0', { endpoint: 'https://dl.bladeai.com.cn/api/latest', downloadDir: directory, fetcher });
+  const service = new Updates('0.1.0', { product: 'pa', endpoint: 'https://dl.bladeai.com.cn/api/latest', downloadDir: directory, fetcher });
   return { service, fetcher, directory };
 }
 
@@ -33,7 +34,7 @@ describe('desktop update lifecycle', () => {
 
   it('orders numeric prerelease identifiers semantically', async () => {
     const f = await fixture({ version: '0.1.0-beta.10', url: 'https://dl.bladeai.com.cn/Personal-Agent-0.1.0-beta.10-x64-Setup.exe' });
-    const current = new Updates('0.1.0-beta.2', { endpoint: 'https://dl.bladeai.com.cn/api/latest', downloadDir: f.directory, fetcher: f.fetcher });
+    const current = new Updates('0.1.0-beta.2', { product: 'pa', endpoint: 'https://dl.bladeai.com.cn/api/latest', downloadDir: f.directory, fetcher: f.fetcher });
     await current.check();
     expect(current.status()).toMatchObject({ state: 'ready', nextVersion: '0.1.0-beta.10' });
     await rm(f.directory, { recursive: true, force: true });
@@ -59,7 +60,7 @@ describe('desktop update lifecycle', () => {
   it('rejects installer responses redirected to a non-HTTPS URL', async () => {
     const f = await fixture();
     f.fetcher.mockImplementation(async (url: string, init?: RequestInit) => {
-      if (url.endsWith('/api/latest')) return new Response(JSON.stringify({ version: '0.2.0', url: 'https://dl.bladeai.com.cn/Personal-Agent-0.2.0-x64-Setup.exe' }), { status: 200 });
+      if (url.endsWith('/api/latest')) return new Response(JSON.stringify({ product: 'pa', platform: 'windows-x64', size: 15, sha256: createHash('sha256').update('installer-bytes').digest('hex'), version: '0.2.0', url: 'https://dl.bladeai.com.cn/Personal-Agent-0.2.0-x64-Setup.exe' }), { status: 200 });
       expect(init?.redirect).toBe('error');
       const response = new Response('installer-bytes', { status: 200 });
       Object.defineProperty(response, 'url', { value: 'http://mirror.example/update.exe' });
@@ -70,4 +71,33 @@ describe('desktop update lifecycle', () => {
     expect(f.service.status().detail).toContain('重定向到不安全地址');
     await rm(f.directory, { recursive: true, force: true });
   });
+  it.each([
+    { product: 'ba' }, { platform: 'android' }, { sha256: '0'.repeat(64) }, { size: 16 },
+  ])('refuses a wrong product/platform or corrupt installer: %j', async metadata => {
+    const f = await fixture({ version: '0.2.0', url: 'https://dl.bladeai.com.cn/update.exe', ...metadata });
+    await f.service.check();
+    expect(f.service.status().state).toBe('error');
+    expect(() => f.service.install()).toThrow();
+    await rm(f.directory, { recursive: true, force: true });
+  });
+
+  it('cancels an active response stream and removes the partial installer', async () => {
+    const f = await fixture();
+    let downloading!: () => void;
+    const started = new Promise<void>(resolve => { downloading = resolve; });
+    f.fetcher.mockImplementation(async url => {
+      if (url.endsWith('/api/latest')) return new Response(JSON.stringify({ product: 'pa', platform: 'windows-x64', version: '0.2.0', url: 'https://dl.bladeai.com.cn/update.exe', size: 15, sha256: '0'.repeat(64) }));
+      return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode('MZ')); downloading(); } }));
+    });
+    const checking = f.service.check();
+    await started;
+    f.service.configure(false);
+    await checking;
+    expect(f.service.status().state).toBe('idle');
+    expect(() => f.service.install()).toThrow();
+    const { readdir } = await import('node:fs/promises');
+    expect(await readdir(f.directory)).toEqual([]);
+    await rm(f.directory, { recursive: true, force: true });
+  });
+
 });

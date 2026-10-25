@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""Prepare verified client bundles locally; publish them over SSH on the download host."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+from datetime import datetime, timezone
+
+ORIGIN = 'https://dl.bladeai.com.cn'
+REPO = Path(__file__).resolve().parents[2]
+PACKAGES = {
+    ('ba', 'windows-x64'): 'web/apps/desktop/package.json',
+    ('pa', 'windows-x64'): 'apps/personal-agent/desktop/package.json',
+    ('ba', 'android'): 'web/apps/mobile/package.json',
+    ('pa', 'android'): 'apps/personal-agent/android/package.json',
+}
+
+
+def digest(path):
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def version(value):
+    if not re.fullmatch(r'\d+\.\d+\.\d+', value):
+        raise ValueError('Only stable client versions may be recommended')
+    return tuple(map(int, value.split('.')))
+
+
+def validate(meta, package):
+    product, platform = meta['product'], meta['platform']
+    if (product, platform) not in PACKAGES:
+        raise ValueError('Unknown client')
+    version(meta['version'])
+    if not re.fullmatch(r'[a-f0-9]{40}', meta['source']):
+        raise ValueError('Expected full source commit SHA')
+    extension = '.exe' if platform == 'windows-x64' else '.apk'
+    expected = f"{product}-{platform}-{meta['version']}{extension}"
+    if meta['filename'] != expected or meta['url'] != f'{ORIGIN}/downloads/{product}/{platform}/{expected}':
+        raise ValueError('Package identity or URL mismatch')
+    if meta['size'] <= 0 or meta['size'] != package.stat().st_size or meta['sha256'] != digest(package):
+        raise ValueError('Package integrity mismatch')
+    if platform == 'windows-x64':
+        if not re.fullmatch(r'[a-f0-9]{64}', meta['daemonSha256']):
+            raise ValueError('Missing bundled daemon fingerprint')
+        with package.open('rb') as stream:
+            if stream.read(2) != b'MZ':
+                raise ValueError('Not a Windows executable')
+    else:
+        if type(meta['versionCode']) is not int or meta['versionCode'] <= 0 or meta['versionName'] != meta['version']:
+            raise ValueError('Invalid Android version')
+        if not re.fullmatch(r'[a-f0-9]{64}', meta['certificateSha256']):
+            raise ValueError('Missing Android signing certificate')
+
+
+def prepare(args):
+    identity = json.loads((REPO / PACKAGES[args.product, args.platform]).read_text(encoding="utf-8"))
+    release_version = identity['version']
+    version(release_version)
+    extension = '.exe' if args.platform == 'windows-x64' else '.apk'
+    filename = f'{args.product}-{args.platform}-{release_version}{extension}'
+    meta = dict(product=args.product, platform=args.platform, version=release_version,
+                filename=filename, url=f'{ORIGIN}/downloads/{args.product}/{args.platform}/{filename}',
+                source=args.source, size=args.file.stat().st_size, sha256=digest(args.file),
+                publishedAt=datetime.now(timezone.utc).isoformat(), notes=args.notes.read_text(encoding="utf-8").strip())
+    if not 0 < len(meta['notes']) <= 10000:
+        raise ValueError('Release notes must contain 1–10000 characters')
+    if args.platform == 'windows-x64':
+        if not args.daemon:
+            raise ValueError('--daemon is required')
+        # Builder names encode the version read from this client's package.json.
+        prefix = 'Blade' if args.product == 'ba' else 'Personal-Agent'
+        if args.file.name != f'{prefix}-{release_version}-x64-Setup.exe':
+            raise ValueError('Installer name does not match this client version')
+        meta.update(daemonSha256=digest(args.daemon), signing='unsigned-internal')
+    else:
+        if not args.tools or not args.certificate:
+            raise ValueError('--tools and --certificate are required for Android')
+        badging = subprocess.check_output([str(args.tools / 'aapt'), 'dump', 'badging', str(args.file)], text=True)
+        match = re.search(r"package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'", badging)
+        app_id = 'cn.com.bladeai.agent' if args.product == 'ba' else 'cn.com.bladeai.personalagent'
+        if not match or match.groups() != (app_id, str(identity['versionCode']), release_version):
+            raise ValueError('APK identity/version mismatch; debug packages cannot be published')
+        certificate = args.certificate.replace(':', '').lower()
+        signature = subprocess.check_output([str(args.tools / 'apksigner'), 'verify', '--print-certs', str(args.file)], text=True)
+        if f'certificate SHA-256 digest: {certificate}' not in signature:
+            raise ValueError('APK certificate mismatch')
+        meta.update(versionCode=identity['versionCode'], versionName=release_version,
+                    certificateSha256=certificate, signing='android-release')
+    validate(meta, args.file)
+    args.output.mkdir(parents=True, exist_ok=False)
+    shutil.copyfile(args.file, args.output / filename)
+    (args.output / 'release.json').write_text(json.dumps(meta, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+
+
+def publish(bundle, root):
+    import fcntl
+    meta = json.loads((bundle / 'release.json').read_text(encoding="utf-8"))
+    package = bundle / meta['filename']
+    validate(meta, package)
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / '.publish.lock').open('w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        latest = root / 'api' / meta['product'] / meta['platform'] / 'latest.json'
+        if latest.exists():
+            previous = json.loads(latest.read_text(encoding="utf-8"))
+            if version(meta['version']) <= version(previous['version']):
+                raise ValueError('Client version must increase; published versions are immutable')
+            if meta['platform'] == 'android':
+                if meta['versionCode'] <= previous['versionCode'] or meta['certificateSha256'] != previous['certificateSha256']:
+                    raise ValueError('Android build number must increase and signing identity must stay unchanged')
+        destination = root / 'downloads' / meta['product'] / meta['platform'] / meta['filename']
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        # Publish complete bytes with an exclusive hard link; never expose a partial package.
+        with tempfile.NamedTemporaryFile(dir=destination.parent) as temporary:
+            with package.open('rb') as stream:
+                shutil.copyfileobj(stream, temporary)
+            temporary.flush()
+            os.fsync(temporary.fileno())
+            os.chmod(temporary.name, 0o644)
+            try:
+                os.link(temporary.name, destination)
+            except FileExistsError:
+                # Retry after interruption between publishing bytes and metadata.
+                if destination.stat().st_size != meta['size'] or digest(destination) != meta['sha256']:
+                    raise ValueError('Published package bytes cannot be replaced')
+        latest.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=latest.parent, delete=False) as temporary:
+            json.dump(meta, temporary, ensure_ascii=False, indent=2)
+            temporary.write('\n')
+            temporary.flush()
+            os.fsync(temporary.fileno())
+            os.chmod(temporary.name, 0o644)
+        os.replace(temporary.name, latest)
+    return meta
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest='command', required=True)
+    build = commands.add_parser('prepare')
+    build.add_argument('--product', choices=['ba', 'pa'], required=True)
+    build.add_argument('--platform', choices=['windows-x64', 'android'], required=True)
+    for field in ['file', 'output', 'notes']:
+        build.add_argument('--' + field, type=Path, required=True)
+    build.add_argument('--source', required=True)
+    build.add_argument('--daemon', type=Path)
+    build.add_argument('--tools', type=Path)
+    build.add_argument('--certificate')
+    deploy = commands.add_parser('publish')
+    deploy.add_argument('bundle', type=Path)
+    deploy.add_argument('--root', type=Path, default=Path('/srv/blade-downloads'))
+    args = parser.parse_args()
+    if args.command == 'prepare':
+        prepare(args)
+    else:
+        print(json.dumps(publish(args.bundle, args.root), ensure_ascii=False))

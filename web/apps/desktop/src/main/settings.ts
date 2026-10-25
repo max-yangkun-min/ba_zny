@@ -7,6 +7,7 @@ export const DEFAULT_SERVER_URL = "https://agent.bladeai.com.cn"
 const SETTINGS_FILE = "settings.json"
 
 export interface DesktopSettings {
+  autoUpdate?: boolean
   serverUrl: string
 }
 
@@ -42,14 +43,14 @@ export function loadSettings(): DesktopSettings {
     const raw = readFileSync(path, "utf8")
     const parsed = JSON.parse(raw) as Partial<DesktopSettings>
     const url = typeof parsed.serverUrl === "string" ? normalizeServerUrl(parsed.serverUrl) : null
-    return { serverUrl: url ?? fallback.serverUrl }
+    return { serverUrl: url ?? fallback.serverUrl, ...(typeof parsed.autoUpdate === "boolean" ? { autoUpdate: parsed.autoUpdate } : {}) }
   } catch {
     return fallback
   }
 }
 
 export function saveSettings(settings: DesktopSettings): void {
-  writeFileSync(settingsPath(), `${JSON.stringify({ serverUrl: settings.serverUrl }, null, 2)}\n`, "utf8")
+  writeFileSync(settingsPath(), `${JSON.stringify({ serverUrl: settings.serverUrl, autoUpdate: settings.autoUpdate }, null, 2)}\n`, "utf8")
 }
 
 export function extensionFolder(): string {

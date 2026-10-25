@@ -1,8 +1,8 @@
 {
   "name": "@agent/personal-agent-desktop",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "Personal Agent Windows 客户端",
+  "description": "Personal Agent Windows \u5ba2\u6237\u7aef",
   "main": "dist/main.cjs",
   "scripts": {
     "build": "tsc --noEmit && node scripts/build.mjs",

@@ -178,6 +178,6 @@ pnpm --filter @agent/personal-agent-desktop build
 pnpm --filter @agent/personal-agent-desktop run pack
 ```
 
-产物在 `desktop/release/`；`desktop-windows` workflow 会把 `latest.yml`、安装包和 blockmap 一并上传到 `personal-agent-windows-x64` artifact，并在手动触发时用 `version` 输入写入安装包版本；未填写时使用唯一的 CI 预发布版本。发布系统将 Windows 安装包登记到 `https://dl.bladeai.com.cn/api/latest` 返回的版本和下载地址，客户端启动时及之后每 6 小时检查一次；下载完成后提示用户退出并安装。本期是未签名内部安装包，正式签名发行另行配置。Windows 安装、登录配对、托盘、更新与开机启动应按 [验收记录](../../docs/specs/261022-personal-agent-windows/tasks.md) 在实机验证。
+产物在 `desktop/release/`；`desktop-windows` workflow 生成两个独立版本的 Windows 包及可发布 bundle。PA Windows 版本维护在 `desktop/package.json`，每 6 小时从 `https://dl.bladeai.com.cn/api/pa/windows-x64/latest.json` 检查一次，校验大小与 SHA-256 后提示用户退出安装。发布步骤见[客户端分发](../../scripts/client-distribution/README.md)。当前为未签名内部试用包，Windows 真机验收继续见[验收记录](../../docs/specs/261022-personal-agent-windows/tasks.md)。
 
 桌面图标统一来自 PA 的 `public/avatars/idle.png`。更换头像后，在 `desktop/` 运行 `uv run --no-project --with pillow python scripts/generate-icon.py` 更新已提交的多尺寸 Windows ICO，再构建客户端。安装包、卸载程序、应用与托盘使用同一 PA 图标；保留 EXE 图标和产品信息写入，仅关闭代码签名。

@@ -49,13 +49,84 @@ public class MainActivity extends BridgeActivity implements SensorEventListener 
     private long lastShakeAt = 0;
 
     private TextView switchServerButton;
+    private boolean updateBusy;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         sensorManager = (SensorManager) getSystemService(SENSOR_SERVICE);
         installServerSwitchButton();
+        installUpdateButton();
         openLocalDebugEnvironment();
+    }
+
+    private void installUpdateButton() {
+        WebView webView = getBridge().getWebView();
+        CoordinatorLayout.LayoutParams webParams = (CoordinatorLayout.LayoutParams) webView.getLayoutParams();
+        webParams.topMargin = dp(48);
+        webView.setLayoutParams(webParams);
+        TextView button = new TextView(this);
+        button.setText("Blade AI · " + BuildConfig.VERSION_NAME + "  检查更新");
+        button.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
+        button.setTextSize(14);
+        button.setTextColor(Color.WHITE);
+        button.setBackgroundColor(Color.parseColor("#263C66"));
+        button.setPadding(dp(12), dp(10), dp(12), dp(10));
+        button.setContentDescription("检查 Blade Android 客户端更新，当前版本 " + BuildConfig.VERSION_NAME);
+        CoordinatorLayout.LayoutParams params = new CoordinatorLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
+        params.gravity = Gravity.TOP;
+        button.setOnClickListener(v -> checkUpdate());
+        ((ViewGroup) getBridge().getWebView().getParent()).addView(button, params);
+    }
+
+    private void checkUpdate() {
+        if (updateBusy) return;
+        updateBusy = true;
+        new Thread(() -> {
+            String title;
+            String message;
+            java.net.HttpURLConnection connection = null;
+            try {
+                connection = (java.net.HttpURLConnection) new java.net.URL(
+                        "https://dl.bladeai.com.cn/api/ba/android/latest.json").openConnection();
+                connection.setConnectTimeout(10000);
+                connection.setReadTimeout(15000);
+                connection.setInstanceFollowRedirects(false);
+                if (connection.getResponseCode() != 200) throw new java.io.IOException("No release");
+                StringBuilder body = new StringBuilder();
+                try (java.io.Reader reader = new java.io.InputStreamReader(connection.getInputStream(), java.nio.charset.StandardCharsets.UTF_8)) {
+                    char[] buffer = new char[4096];
+                    int count;
+                    while ((count = reader.read(buffer)) != -1) {
+                        body.append(buffer, 0, count);
+                        if (body.length() > 100000) throw new java.io.IOException("Response too large");
+                    }
+                }
+                org.json.JSONObject release = new org.json.JSONObject(body.toString());
+                if (!"ba".equals(release.getString("product")) || !"android".equals(release.getString("platform"))) {
+                    throw new java.io.IOException("Wrong application");
+                }
+                title = release.getLong("versionCode") > BuildConfig.VERSION_CODE
+                        ? "发现新版本 " + release.getString("versionName") : "当前已是最新版本";
+                message = "已安装：" + BuildConfig.VERSION_NAME + "\n\n" + release.getString("notes");
+            } catch (Exception error) {
+                title = "检查更新未完成";
+                message = "暂时无法读取官方版本，请检查网络后重试。";
+            } finally {
+                if (connection != null) connection.disconnect();
+            }
+            final String resultTitle = title;
+            final String resultMessage = message;
+            runOnUiThread(() -> {
+                updateBusy = false;
+                if (isFinishing() || isDestroyed()) return;
+                new android.app.AlertDialog.Builder(this).setTitle(resultTitle).setMessage(resultMessage)
+                        .setPositiveButton("官方下载", (dialog, which) -> startActivity(new android.content.Intent(
+                                android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://dl.bladeai.com.cn/#ba-android"))))
+                        .setNegativeButton("关闭", null).show();
+            });
+        }, "blade-update").start();
     }
 
     private void openLocalDebugEnvironment() {

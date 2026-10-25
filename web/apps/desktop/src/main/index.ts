@@ -1,4 +1,5 @@
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, Notification, Tray } from "electron"
+import { app, dialog, shell, BrowserWindow, ipcMain, Menu, nativeImage, Notification, Tray } from "electron"
+import { Updates } from "./updates"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { DaemonManager, type MachineIdentity } from "./daemon-manager"
@@ -24,6 +25,8 @@ let tray: Tray | null = null
 let serverState: ServerState = { url: loadSettings().serverUrl, source: "default" }
 let quitting = false
 let daemonShutdownComplete = false
+let updates: Updates | undefined
+let updateTimer: ReturnType<typeof setInterval> | undefined
 let trayNoticeShown = false
 // OAuth must stay in the Electron window so the callback returns to the
 // authenticated Web session.  Keep this allow-list narrow: an origin is
@@ -159,7 +162,7 @@ function createSettingsWindow(): BrowserWindow {
   }
   const win = new BrowserWindow({
     width: 520,
-    height: 360,
+    height: 560,
     resizable: false,
     minimizable: false,
     maximizable: false,
@@ -188,7 +191,7 @@ async function applyServer(next: string): Promise<{ ok: boolean; url: string | n
   await extensionManager.invalidatePreparation()
   await daemonManager.shutdown()
   serverState = { url: normalized, source: "user" }
-  saveSettings({ serverUrl: normalized })
+  saveSettings({ ...loadSettings(), serverUrl: normalized })
   loadMainWindow()
   return { ok: true, url: normalized }
 }
@@ -259,6 +262,8 @@ function quit(): void {
     return
   }
   quitting = true
+  clearInterval(updateTimer)
+  updates?.stop()
   void daemonManager.shutdown().finally(() => {
     daemonShutdownComplete = true
     app.quit()
@@ -321,6 +326,36 @@ if (!gotLock) {
       source: loaded.serverUrl === DEFAULT_SERVER_URL ? "default" : "user",
     }
 
+    updates = new Updates(app.getVersion(), {
+      product: 'ba',
+      downloadDir: process.platform === 'win32' && app.isPackaged ? join(app.getPath('userData'), 'updates') : undefined,
+      onReady: () => {
+        void dialog.showMessageBox({ type: 'info', title: 'Blade 更新已就绪', message: '新版本已下载，可在设置中退出并安装。' })
+      },
+    })
+    updates.configure(loadSettings().autoUpdate !== false)
+    ipcMain.handle('desktop:set-auto-update', (event, enabled: boolean) => {
+      if (!assertLocalPage(event) || typeof enabled !== 'boolean') throw new Error('无权执行此操作')
+      saveSettings({ ...loadSettings(), autoUpdate: enabled })
+      updates!.configure(enabled)
+      if (enabled) void updates!.check()
+    })
+    ipcMain.handle('desktop:get-update', event => {
+      if (!assertLocalPage(event)) throw new Error('无权执行此操作')
+      return updates!.status()
+    })
+    ipcMain.handle('desktop:check-update', event => {
+      if (!assertLocalPage(event)) throw new Error('无权执行此操作')
+      void updates!.check(true)
+    })
+    ipcMain.handle('desktop:install-update', async event => {
+      if (!assertLocalPage(event)) throw new Error('无权执行此操作')
+      const installer = updates!.install()
+      await daemonManager.shutdown()
+      const error = await shell.openPath(installer)
+      if (error) throw new Error(error)
+      quit()
+    })
     ipcMain.handle("desktop:get-server", (event) => {
       if (!assertLocalPage(event) && !assertBladePage(event)) {
         throw new Error("无权执行此操作")
@@ -447,6 +482,8 @@ if (!gotLock) {
     createApplicationMenu()
     void extensionManager.restoreStatus()
     showMainWindow()
+    void updates.check()
+    updateTimer = setInterval(() => { void updates?.check() }, 6 * 60 * 60 * 1000)
 
     app.on("activate", () => {
       showMainWindow()

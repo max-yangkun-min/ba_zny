@@ -1,8 +1,8 @@
 {
   "name": "@agent/desktop",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "Blade Windows 桌面客户端（Electron 壳 + 内置 daemon）",
+  "description": "Blade Windows \u684c\u9762\u5ba2\u6237\u7aef\uff08Electron \u58f3 + \u5185\u7f6e daemon\uff09",
   "main": "dist/main/index.js",
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/copy-renderer.mjs",
@@ -22,6 +22,7 @@
   },
   "exports": {
     "./daemon-manager": "./src/main/daemon-manager.ts",
-    "./oauth-navigation": "./src/main/oauth-navigation.ts"
+    "./oauth-navigation": "./src/main/oauth-navigation.ts",
+    "./updates": "./src/main/updates.ts"
   }
 }

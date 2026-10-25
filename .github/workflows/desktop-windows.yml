@@ -5,13 +5,9 @@ name: desktop-windows
 
 on:
   workflow_dispatch:
-    inputs:
-      version:
-        description: 'Personal Agent 安装包版本（例如 0.2.0；留空使用 CI 预发布版本）'
-        required: false
-        type: string
   pull_request:
     paths:
+      - 'scripts/client-distribution/**'
       - 'web/apps/desktop/**'
       - 'apps/personal-agent/desktop/**'
       - 'web/package.json'
@@ -131,7 +127,6 @@ jobs:
         working-directory: apps/personal-agent/desktop
         env:
           BLADE_DAEMON_BIN: ${{ github.workspace }}/builtin/clis/blade-cli/dist/blade.exe
-          PA_DESKTOP_VERSION: ${{ inputs.version || format('0.0.0-ci.{0}', github.run_number) }}
         run: pnpm run pack
 
       - name: Upload Personal Agent installer
@@ -143,4 +138,24 @@ jobs:
             !apps/personal-agent/desktop/release/builder-*.yml
             apps/personal-agent/desktop/release/*.exe
             apps/personal-agent/desktop/release/*.blockmap
+          if-no-files-found: error
+
+      - name: Verify Windows installation and replacement preserve settings
+        timeout-minutes: 8
+        shell: pwsh
+        run: ./scripts/client-distribution/check-windows-install.ps1
+
+      - name: Prepare independent client release bundles
+        shell: bash
+        run: |
+          git log -1 --pretty=%s > "$RUNNER_TEMP/client-notes.txt"
+          python scripts/client-distribution/release.py prepare --product ba --platform windows-x64 --file web/apps/desktop/release/Blade-$(node -p "require('./web/apps/desktop/package.json').version")-x64-Setup.exe --daemon builtin/clis/blade-cli/dist/blade.exe --source "$GITHUB_SHA" --notes "$RUNNER_TEMP/client-notes.txt" --output "$RUNNER_TEMP/ba-windows"
+          python scripts/client-distribution/release.py prepare --product pa --platform windows-x64 --file apps/personal-agent/desktop/release/Personal-Agent-$(node -p "require('./apps/personal-agent/desktop/package.json').version")-x64-Setup.exe --daemon builtin/clis/blade-cli/dist/blade.exe --source "$GITHUB_SHA" --notes "$RUNNER_TEMP/client-notes.txt" --output "$RUNNER_TEMP/pa-windows"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: client-release-bundles-windows
+          path: |
+            ${{ runner.temp }}/ba-windows
+            ${{ runner.temp }}/pa-windows
           if-no-files-found: error
