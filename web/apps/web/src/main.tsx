@@ -28,7 +28,7 @@ import { startAppBootstrap } from "./lib/bootstrap-app"
 import { registerStaleChunkReload } from "./lib/stale-chunk-reload"
 import { APP_VERSION } from "./lib/app-version"
 import { setupNativeShell } from "./lib/native-shell"
-import { isDesktopClient } from "./agent/lib/desktop-bridge"
+import { isDesktopClient, usesCustomTitleBar } from "./agent/lib/desktop-bridge"
 import { initializePlatformEndpoints } from "./lib/platform-endpoints"
 import { queryKeys } from "./lib/query-keys"
 import { useRenderModeStore } from "./stores/render-mode-store"
@@ -38,9 +38,9 @@ registerStaleChunkReload()
 // 原生壳内：长时间后台后回前台重载，避免一直挂在旧版前端。浏览器里是空操作
 setupNativeShell()
 
-// 桌面客户端内给 <html> 加 data-desktop：app.css 据此给自绘标题栏让出顶部留白。
+// Only frameless hosts need space for the Web title bar.
 // 在首次渲染前同步判定，避免普通浏览器/桌面客户端两种形态之间出现一帧闪烁。
-if (isDesktopClient()) {
+if (usesCustomTitleBar()) {
   document.documentElement.setAttribute("data-desktop", "")
 }
 

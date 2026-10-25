@@ -1,7 +1,7 @@
 appId: com.bladeai.personal-agent
 productName: Personal Agent
 artifactName: Personal-Agent-${version}-${arch}-Setup.${ext}
-# Builder emits latest.yml and blockmaps for publishing; runtime update metadata
+# Builder emits channel metadata and blockmaps for publishing; runtime update metadata
 # comes from the central release API in src/updates.ts.
 publish:
   provider: generic

@@ -35,6 +35,7 @@ export interface ExtensionStatus {
 }
 
 export interface DesktopBridge {
+  nativeFrame: boolean
   getServer(): Promise<{ url: string; source: "user" | "default" }>
   setServer(url: string): Promise<SetServerResult>
   retryLoad(): Promise<void>
@@ -56,6 +57,7 @@ export interface DesktopBridge {
 }
 
 const bridge: DesktopBridge = {
+  nativeFrame: true,
   getServer: () => ipcRenderer.invoke("desktop:get-server"),
   setServer: (url: string) => ipcRenderer.invoke("desktop:set-server", url),
   retryLoad: () => ipcRenderer.invoke("desktop:retry-load"),

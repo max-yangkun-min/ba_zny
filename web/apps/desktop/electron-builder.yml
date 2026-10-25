@@ -21,16 +21,14 @@ extraResources:
       - "blade.exe"
 
 win:
-  # 内部测试包不做 Windows 代码签名；显式关闭所有签名路径，避免构建时
-  # 下载 winCodeSign 工具，也避免离线构建被卡住。
+  # Internal builds skip signing; resource editing still needs preloaded build tools.
   signExecutable: false
   target:
     - target: nsis
       arch:
         - x64
-  # 无签名：内部试用包。显式关掉签名，否则 electron-builder 默认会拉 winCodeSign
-  # 尝试 signtool（离线环境直接卡死在下载）。
-  signAndEditExecutable: false
+  # Keep icon/version resource editing while code signing stays disabled.
+  signAndEditExecutable: true
   # 覆盖升级保留服务器设置与插件路径：设置与插件在 LOCALAPPDATA，不在安装目录，
   # NSIS 覆盖安装替换程序文件、不碰用户数据。
 
@@ -43,5 +41,5 @@ nsis:
   # 卸载只移除程序文件；用户工作文件、独立 CLI 与浏览器扩展由用户另行处理。
   deleteAppDataOnUninstall: false
 
-# 无签名：不做 code signing。signAndEditExecutable: false 已在上方显式关闭。
+# 内部试用包不做代码签名，但保留图标与版本资源编辑。
 # 交付记录须明确「未签名试用包」，不得描述为已完成正式发行签名。

@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 const { apiFetch } = vi.hoisted(() => ({ apiFetch: vi.fn() }))
 vi.mock("../api/client", () => ({ apiFetch, apiFetchResponse: vi.fn() }))
-import { connectMachineAfterAuth } from "./desktop-bridge"
+import { connectMachineAfterAuth, usesCustomTitleBar, isDesktopClient } from "./desktop-bridge"
 
 afterEach(() => { Reflect.deleteProperty(window, "desktop"); apiFetch.mockReset() })
 
@@ -32,4 +32,13 @@ describe("desktop identity confirmation", () => {
     await connectMachineAfterAuth("old-user", () => false)
     expect(apiFetch).not.toHaveBeenCalled()
   })
+})
+
+it("reserves a Web title bar only when the desktop host has no native frame", () => {
+  expect(usesCustomTitleBar()).toBe(false)
+  Reflect.set(window, "desktop", { nativeFrame: true })
+  expect(isDesktopClient()).toBe(true)
+  expect(usesCustomTitleBar()).toBe(false)
+  Reflect.set(window, "desktop", { nativeFrame: false })
+  expect(usesCustomTitleBar()).toBe(true)
 })

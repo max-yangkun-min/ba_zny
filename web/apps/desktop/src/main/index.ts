@@ -96,7 +96,8 @@ function createMainWindow(): BrowserWindow {
     width: 1280,
     height: 800,
     icon: iconPath(),
-    frame: false,
+    // System controls remain available on OAuth and offline pages.
+    frame: true,
     webPreferences: {
       preload: preloadPath(),
       nodeIntegration: false,
@@ -227,6 +228,7 @@ function createApplicationMenu(): void {
       label: "Blade",
       submenu: [
         { label: "服务器设置", click: () => createSettingsWindow() },
+        { label: "返回登录页", click: () => { void mainWindow?.loadURL(new URL("/login?logged_out=1", serverState.url).href) } },
         { type: "separator" },
         { label: "退出", click: () => quit() },
       ],

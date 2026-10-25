@@ -78,6 +78,10 @@ jobs:
           cli_ldflags="-s -w -X github.com/so2liu/blade-agent/cli/internal/cmd.Version=${cli_version} -X github.com/so2liu/blade-agent/cli/internal/daemon.Version=${cli_version} -X github.com/so2liu/blade-agent/cli/internal/cmd.Commit=${{ github.sha }} -X github.com/so2liu/blade-agent/cli/internal/daemon.Commit=${{ github.sha }}"
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "${cli_ldflags}" -o dist/blade.exe .
 
+      - name: Verify managed daemon ownership on Windows
+        working-directory: builtin/clis/blade-cli
+        run: go test ./internal/daemon -run TestManagedClientSingletonOwnership -count=1
+
       - name: Install pnpm
         uses: pnpm/action-setup@v4
         with:
@@ -135,7 +139,8 @@ jobs:
         with:
           name: personal-agent-windows-x64
           path: |
-            apps/personal-agent/desktop/release/latest.yml
+            apps/personal-agent/desktop/release/*.yml
+            !apps/personal-agent/desktop/release/builder-*.yml
             apps/personal-agent/desktop/release/*.exe
             apps/personal-agent/desktop/release/*.blockmap
           if-no-files-found: error

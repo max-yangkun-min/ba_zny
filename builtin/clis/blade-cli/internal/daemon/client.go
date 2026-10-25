@@ -800,13 +800,14 @@ func stopExistingClient(cfg ClientConfig) error {
 		}
 		return nil
 	}
-	if cfg.Managed && !info.Managed {
+	target, safe := signalTarget(info, time.Now())
+	if cfg.Managed && !info.Managed && safe {
 		return fmt.Errorf(
 			"本机已有同服务器、同账号的非托管 daemon 在运行（pid=%d），请先用 blade daemon kill 停掉它",
 			info.PID,
 		)
 	}
-	if target, safe := signalTarget(info, time.Now()); safe {
+	if safe {
 		terminateProcess(target)
 	}
 	_ = os.Remove(path)

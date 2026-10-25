@@ -2,6 +2,7 @@
 import { apiFetch, apiFetchResponse } from "../api/client"
 
 interface DesktopBridgeLike {
+  nativeFrame: boolean
   getServer(): Promise<{ url: string; source: "user" | "default" }>
   connectMachine(identity: { userId: string; daemonKey: string }): Promise<void>
   disconnectMachine(): Promise<void>
@@ -40,6 +41,11 @@ export async function getDesktopServer(): Promise<{ url: string; source: "user" 
 
 export function isDesktopClient(): boolean {
   return bridge() !== null
+}
+
+export function usesCustomTitleBar(): boolean {
+  const desktop = bridge()
+  return desktop !== null && !desktop.nativeFrame
 }
 
 export async function connectMachineAfterAuth(userId: string, isCurrentIdentity: () => boolean): Promise<void> {

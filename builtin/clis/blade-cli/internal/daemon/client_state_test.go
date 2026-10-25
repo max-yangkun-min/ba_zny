@@ -2,8 +2,10 @@ package daemon
 
 import (
 	"encoding/json"
+	"io"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -384,5 +386,65 @@ func TestKillKeepsTheRecordForStart(t *testing.T) {
 	}
 	if _, safe := signalTarget(after, time.Now()); safe {
 		t.Fatal("已停止的记录不该再授权发信号")
+	}
+}
+
+// The helper owns no sockets or files and exits as soon as its stdin closes.
+func TestDaemonSingletonChild(t *testing.T) {
+	if len(os.Args) > 1 && os.Args[len(os.Args)-1] == "hold-singleton" {
+		_, _ = io.Copy(io.Discard, os.Stdin)
+	}
+}
+
+func TestManagedClientSingletonOwnership(t *testing.T) {
+	for _, mode := range []string{"live", "legacy", "dead", "stale", "stopped"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv(daemonHandoverEnv, "")
+			child := exec.Command(os.Args[0], "-test.run=^TestDaemonSingletonChild$", "--", "hold-singleton")
+			input, err := child.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := child.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = input.Close(); _ = child.Process.Kill(); _ = child.Wait() })
+			pid := child.Process.Pid
+			info := daemonPIDInfo{PID: pid, MachineID: "singleton", Key: "k", AliveAt: time.Now().Unix()}
+			switch mode {
+			case "legacy":
+				info.AliveAt = 0
+			case "dead":
+				_ = child.Process.Kill()
+				_ = child.Wait()
+			case "stale":
+				info.AliveAt = time.Now().Add(-aliveStaleAfter - time.Second).Unix()
+			case "stopped":
+				info.Linked = StateStopped
+			}
+			cfg := ClientConfig{BladeHome: t.TempDir(), MachineID: "singleton", Key: "k", Managed: true}
+			path := writeTestPID(t, cfg.BladeHome, info)
+			err = claimClientSingleton(cfg)
+			if mode == "live" || mode == "legacy" {
+				if err == nil {
+					t.Fatal("a live independent daemon must retain ownership")
+				}
+				got, ok := readPIDInfo(path)
+				if !ok || got.PID != pid || got.Managed {
+					t.Fatal("independent record changed")
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, ok := readPIDInfo(path)
+				if !ok || got.PID != os.Getpid() || !got.Managed {
+					t.Fatal("stale record prevented managed ownership")
+				}
+			}
+			if mode != "dead" && !processAlive(pid) {
+				t.Fatal("an unrelated process was stopped")
+			}
+		})
 	}
 }

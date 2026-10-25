@@ -3,7 +3,7 @@ import { Minus, Square, Copy, X } from "lucide-react"
 import {
   closeWindow,
   getDesktopServer,
-  isDesktopClient,
+  usesCustomTitleBar,
   isWindowMaximized,
   minimizeWindow,
   onWindowMaximizedChanged,
@@ -14,7 +14,7 @@ import { BrandLogos } from "@/components/layout/BrandLogos"
 /**
  * 桌面客户端（Electron）的自绘标题栏。
  *
- * 主窗口是 frame:false，系统边框被去掉；这里提供拖拽区 + 最小化/最大化/关闭。
+ * 无系统边框的宿主由这里提供拖拽区及窗口按钮；系统边框宿主不重复渲染。
  * 只挂在桌面客户端内（`window.desktop` 存在），普通浏览器里渲染 null——这条
  * 判断在主进程 preload 侧同样兜底：窗口控制 IPC 只对 Blade 顶层页面放行。
  *
@@ -23,7 +23,7 @@ import { BrandLogos } from "@/components/layout/BrandLogos"
  * 覆盖登录页/设置弹窗等没有 GlobalHeader 的页面，保证这些页面仍能拖动窗口。
  */
 export function DesktopTitleBar() {
-  const [enabled] = useState(() => isDesktopClient())
+  const [enabled] = useState(() => usesCustomTitleBar())
   const [maximized, setMaximized] = useState(false)
   const [serverHost, setServerHost] = useState<string | null>(null)
 
