@@ -86,9 +86,12 @@ def _issue_sdk_pat(client: TestClient) -> str:
 
 @pytest.mark.parametrize("display_name", [None, "刘扬"])
 def test_sdk_authorization_flow_issues_and_consumes_code(
-    sdk_client: TestClient, display_name,
+    sdk_client: TestClient,
+    display_name,
 ) -> None:
-    deps.get_user_db().ensure_casdoor_user("sdk-user", "SDK User", display_name=display_name)
+    deps.get_user_db().ensure_casdoor_user(
+        "sdk-user", "SDK User", display_name=display_name
+    )
     expected_name = display_name or "SDK User"
     authorize = sdk_client.get(
         "/api/auth/sdk/authorize",
@@ -129,7 +132,10 @@ def test_sdk_authorization_flow_issues_and_consumes_code(
     assert payload["access_token"].startswith("sk-blade-v3-")
     assert payload["user"]["id"] == "sdk-user"
     assert payload["user"]["display_name"] == expected_name
-    extension = sdk_client.post("/api/auth/extension/refresh", headers={"Authorization": f"Bearer {payload['access_token']}"})
+    extension = sdk_client.post(
+        "/api/auth/extension/refresh",
+        headers={"Authorization": f"Bearer {payload['access_token']}"},
+    )
     assert extension.status_code == 200
     assert extension.json()["user"]["display_name"] == expected_name
 
@@ -578,3 +584,133 @@ def test_failed_authorization_page_keeps_window_open_and_explains_why(
     assert "重新登录 Blade" in failed.text
     assert "window.close()" not in failed.text
     assert "window.opener.postMessage" in failed.text
+
+
+def _android_code(client, app="ba", verifier="a" * 43, origin=CLIENT_ORIGIN):
+    import html
+    from urllib.parse import parse_qs, urlsplit
+    from blade_agent.server.routes.sdk_auth import _verifier_challenge
+
+    values = {
+        "client_origin": origin,
+        "state": STATE,
+        "android_app": app,
+        "code_challenge": _verifier_challenge(verifier),
+    }
+    page = client.get("/api/auth/sdk/authorize", params=values)
+    assert page.status_code == 200
+    result = client.post(
+        "/api/auth/sdk/authorize",
+        data={
+            **values,
+            "confirmation_token": _confirmation_token(page.text),
+            "decision": "allow",
+        },
+    )
+    assert result.status_code == 200
+    link = html.unescape(re.search(r'href="(https://dl[^\"]+)"', result.text).group(1))
+    assert urlsplit(link).path == f"/auth/{app}/android"
+    assert "access_token" not in link and verifier not in link
+    return parse_qs(urlsplit(link).fragment)["code"][0]
+
+
+def test_android_pkce_cookie_session_and_replay(sdk_client):
+    origin = str(sdk_client.base_url).rstrip("/")
+    code = _android_code(sdk_client, origin=origin)
+    body = {
+        "code": code,
+        "state": STATE,
+        "client_origin": origin,
+        "android_app": "ba",
+        "code_verifier": "a" * 43,
+    }
+    # Wrong proof or product must not consume a legitimate code.
+    for changed in [
+        {"code_verifier": "b" * 43},
+        {"android_app": "pa"},
+        {"state": "other-state-123456789"},
+    ]:
+        rejected = sdk_client.post(
+            "/api/auth/sdk/token",
+            json={**body, **changed},
+            headers=_exchange_headers(origin),
+        )
+        assert rejected.status_code == 400
+    sdk_client.cookies.clear()
+    completed = sdk_client.post(
+        "/api/auth/sdk/android-session", json=body, headers=_exchange_headers(origin)
+    )
+    assert completed.status_code == 200, completed.text
+    assert completed.json() == {"ok": True}
+    assert "HttpOnly" in completed.headers["set-cookie"]
+    profile = sdk_client.get("/api/auth/me")
+    assert profile.status_code == 200, profile.text
+    assert profile.json()["id"] == "sdk-user"
+    assert (
+        sdk_client.post(
+            "/api/auth/sdk/android-session",
+            json=body,
+            headers=_exchange_headers(origin),
+        ).status_code
+        == 400
+    )
+
+
+def test_android_proof_cannot_be_removed_to_use_regular_sdk(sdk_client):
+    code = _android_code(sdk_client, "pa")
+    body = {"code": code, "state": STATE, "client_origin": CLIENT_ORIGIN}
+    assert (
+        sdk_client.post(
+            "/api/auth/sdk/token", json=body, headers=_exchange_headers()
+        ).status_code
+        == 400
+    )
+    from blade_agent.server.routes.sdk_auth import _bound_state, _verifier_challenge
+
+    # Public challenge/state cannot be repackaged into a regular SDK state to bypass PKCE.
+    downgrade = {
+        **body,
+        "state": _bound_state(STATE, "pa", _verifier_challenge("a" * 43)),
+    }
+    assert (
+        sdk_client.post(
+            "/api/auth/sdk/token", json=downgrade, headers=_exchange_headers()
+        ).status_code
+        == 400
+    )
+    body.update(android_app="pa", code_verifier="a" * 43)
+    assert (
+        sdk_client.post(
+            "/api/auth/sdk/android-session", json=body, headers=_exchange_headers()
+        ).status_code
+        == 400
+    )
+    assert (
+        sdk_client.post(
+            "/api/auth/sdk/token", json=body, headers=_exchange_headers()
+        ).status_code
+        == 200
+    )
+
+
+def test_android_session_rejects_other_origin_without_consuming_code(sdk_client):
+    code = _android_code(sdk_client)
+    body = {
+        "code": code,
+        "state": STATE,
+        "client_origin": CLIENT_ORIGIN,
+        "android_app": "ba",
+        "code_verifier": "a" * 43,
+    }
+    response = sdk_client.post(
+        "/api/auth/sdk/android-session", json=body, headers=_exchange_headers()
+    )
+    assert response.status_code == 403
+    assert "set-cookie" not in response.headers
+    # An SDK client can still consume its own grant, but cannot install a BA cookie.
+    assert (
+        sdk_client.post(
+            "/api/auth/sdk/token", json=body, headers=_exchange_headers()
+        ).status_code
+        == 200
+    )

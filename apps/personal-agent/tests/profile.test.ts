@@ -108,3 +108,23 @@ test('后台新邮件和身份查询主动刷新名称；未知投递重试冻�
     assert.equal(s.store.get('SELECT * FROM email_deliveries WHERE request_id=?', 'cancelled'), undefined);
   } finally { await s.close(); }
 });
+
+test('安卓浏览器回传保留 PA 的 state/cookie 校验并把 PKCE 交给公开 SDK', async context => {
+  const s = await setup();
+  try {
+    let exchange: Record<string, unknown> | undefined;
+    context.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
+      exchange = JSON.parse(String(init.body));
+      return Response.json({ access_token: 'android-login-token', user: { id: 'alice', username: 'alice', display_name: 'Alice', avatar_url: null } });
+    });
+    const start = await s.app.inject({ method: 'POST', url: '/api/auth/start' });
+    const payload = { state: start.json().state, code: 'one-time-android-code', code_verifier: 'a'.repeat(43) };
+    assert.equal((await s.app.inject({ method: 'POST', url: '/api/auth/complete', payload })).statusCode, 400);
+    assert.equal(exchange, undefined);
+    const response = await s.app.inject({ method: 'POST', url: '/api/auth/complete', cookies: { pa_auth: start.cookies[0].value }, payload });
+    assert.equal(response.statusCode, 200);
+    assert.deepEqual(exchange, { code: payload.code, state: payload.state, client_origin: 'http://localhost:3100', code_verifier: payload.code_verifier, android_app: 'pa' });
+    assert.ok(response.cookies.some(cookie => cookie.name === 'pa_session' && cookie.httpOnly));
+    assert.equal((await s.app.inject({ method: 'POST', url: '/api/auth/complete', cookies: { pa_auth: start.cookies[0].value }, payload })).statusCode, 400);
+  } finally { await s.close(); }
+});

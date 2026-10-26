@@ -10,6 +10,8 @@ val clientVersion = JsonSlurper().parse(file("../package.json")) as Map<*, *>
 val signingPath = providers.gradleProperty("paKeystore").orNull
 
 android {
+    sourceSets.getByName("androidTest").java.srcDir("../../../../android/shared/src/androidTest/java")
+    sourceSets.getByName("main").java.srcDir("../../../../android/shared/src/main/java")
     namespace = "cn.com.bladeai.personalagent"
     compileSdk = 35
     defaultConfig {

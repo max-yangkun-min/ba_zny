@@ -3,6 +3,10 @@ apply plugin: 'com.android.application'
 def clientVersion = new groovy.json.JsonSlurper().parse(file('../../package.json'))
 
 android {
+    sourceSets {
+        main.java.srcDirs += "../../../../../android/shared/src/main/java"
+        androidTest.java.srcDirs += "../../../../../android/shared/src/androidTest/java"
+    }
     buildFeatures {
         buildConfig = true
     }

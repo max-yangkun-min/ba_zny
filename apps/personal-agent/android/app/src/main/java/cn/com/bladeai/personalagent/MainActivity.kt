@@ -1,5 +1,6 @@
 package cn.com.bladeai.personalagent
 
+import cn.com.bladeai.mobile.BrowserLogin
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
@@ -33,6 +34,7 @@ class MainActivity : Activity() {
     private var popup: WebView? = null
     private var popupStatus: TextView? = null
     private var chooser: ValueCallback<Array<Uri>>? = null
+    private lateinit var browserLogin: BrowserLogin
     private var updateBusy = false
     private var resumed = false
     private var failed = false
@@ -66,6 +68,8 @@ class MainActivity : Activity() {
         content.addView(web, FrameLayout.LayoutParams(-1, -1))
         notifications = AppNotifications(this, io, handler)
         if (Build.VERSION.SDK_INT >= 33) onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { goBack() }
+        browserLogin = BrowserLogin(this, "pa") { notifications.reset(); closePopup(); load() }
+        browserLogin.handle(intent)
         load()
     }
 
@@ -89,6 +93,11 @@ class MainActivity : Activity() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 if (!request.isForMainFrame) return false
                 val url = request.url.toString()
+                if (login && request.url.path == "/api/auth/sdk/authorize"
+                    && navigation.isPA(request.url.getQueryParameter("client_origin"))) {
+                    browserLogin.begin(request.url, BuildConfig.PA_URL + "/api/auth/complete")
+                    return true
+                }
                 if (login) return !navigation.isHttps(url)
                 if (navigation.isPA(url)) return false
                 if (request.hasGesture() && navigation.isHttps(url)) external(url)
@@ -138,7 +147,7 @@ class MainActivity : Activity() {
                 val panel = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.WHITE) }
                 popupStatus = TextView(this@MainActivity).apply { text = "正在打开登录…"; setPadding(dp(12), dp(8), dp(12), dp(8)) }
                 panel.addView(popupStatus)
-                panel.addView(Button(this@MainActivity).apply { text = "取消登录 / 返回助手"; setOnClickListener { closePopup() } })
+                panel.addView(Button(this@MainActivity).apply { text = "取消登录 / 返回助手"; setOnClickListener { browserLogin.cancel(); closePopup() } })
                 panel.addView(child, LinearLayout.LayoutParams(-1, 0, 1f))
                 content.addView(panel, FrameLayout.LayoutParams(-1, -1))
                 (resultMsg.obj as WebView.WebViewTransport).webView = child
@@ -198,13 +207,14 @@ class MainActivity : Activity() {
     }
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent); setIntent(intent)
+        if (::browserLogin.isInitialized && browserLogin.handle(intent)) return
         closePopup()
         if (failed) load() else notifyResume()
     }
     @Deprecated("Handled by OnBackInvokedCallback on Android 13+")
     override fun onBackPressed() { goBack() }
     private fun goBack() {
-        when { popup != null -> closePopup(); web.canGoBack() -> web.goBack(); else -> moveTaskToBack(true) }
+        when { popup != null -> { browserLogin.cancel(); closePopup() }; web.canGoBack() -> web.goBack(); else -> moveTaskToBack(true) }
     }
     @Deprecated("Platform file picker callback")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {

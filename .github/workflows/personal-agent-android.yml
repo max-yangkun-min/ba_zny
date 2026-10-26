@@ -3,6 +3,7 @@ name: personal-agent-android
 on:
   pull_request:
     paths:
+      - 'android/shared/**'
       - 'apps/personal-agent/android/**'
       - 'scripts/client-distribution/**'
       - '!apps/personal-agent/android/**/*.md'

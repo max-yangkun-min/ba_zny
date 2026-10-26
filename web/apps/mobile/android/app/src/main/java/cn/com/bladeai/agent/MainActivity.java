@@ -9,6 +9,11 @@ import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.os.Bundle;
+import android.content.Intent;
+import android.net.Uri;
+import android.webkit.WebResourceRequest;
+import com.getcapacitor.BridgeWebViewClient;
+import cn.com.bladeai.mobile.BrowserLogin;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -20,7 +25,7 @@ import android.widget.TextView;
 import com.getcapacitor.BridgeActivity;
 
 /**
- * 手机壳的原生能力层，只做两件事：
+ * 手机壳负责环境切换、客户端更新与浏览器登录回传。环境切换保留两种入口：
  *
  * 1. 摇一摇回到本地引导页，用于切换后端环境。
  * 2. 登录页右下角浮出「切换服务器」入口，点一下同样回到引导页。
@@ -50,14 +55,59 @@ public class MainActivity extends BridgeActivity implements SensorEventListener 
 
     private TextView switchServerButton;
     private boolean updateBusy;
+    private BrowserLogin browserLogin;
+    private String loginServer;
+    private boolean pickingServer = true;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         sensorManager = (SensorManager) getSystemService(SENSOR_SERVICE);
+        browserLogin = new BrowserLogin(this, "ba", origin -> getBridge().getWebView().loadUrl(origin + "/"));
+        loginServer = getPreferences(MODE_PRIVATE).getString("login-server", null);
+        getBridge().setWebViewClient(new BridgeWebViewClient(getBridge()) {
+            @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) {
+                super.onPageStarted(view, url, icon);
+                try {
+                    String origin = BrowserLogin.origin(Uri.parse(url));
+                    if (origin.equals(BrowserLogin.origin(Uri.parse(getBridge().getLocalUrl())))) pickingServer = true;
+                    else if (pickingServer) {
+                        loginServer = origin; pickingServer = false;
+                        getPreferences(MODE_PRIVATE).edit().putString("login-server", origin).apply();
+                    }
+                } catch (IllegalArgumentException ignored) { }
+            }
+            @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                if (request.isForMainFrame() && beginBrowserLogin(request.getUrl(), request.hasGesture())) return true;
+                return super.shouldOverrideUrlLoading(view, request);
+            }
+            @Override public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                // Allow retries on WebViews without the gesture-aware callback.
+                return beginBrowserLogin(Uri.parse(url), true) || super.shouldOverrideUrlLoading(view, url);
+            }
+        });
+        browserLogin.handle(getIntent());
         installServerSwitchButton();
         installUpdateButton();
         openLocalDebugEnvironment();
+    }
+
+    private boolean beginBrowserLogin(Uri url, boolean gesture) {
+        try {
+            if (!"/api/auth/login".equals(url.getPath()) || !BrowserLogin.origin(url).equals(loginServer)) return false;
+            if (!browserLogin.hasPending() || gesture) {
+                Uri authorize = Uri.parse(loginServer + "/api/auth/sdk/authorize").buildUpon()
+                        .appendQueryParameter("client_origin", loginServer).appendQueryParameter("state", BrowserLogin.random()).build();
+                browserLogin.begin(authorize, loginServer + "/api/auth/sdk/android-session");
+            }
+            return true;
+        } catch (IllegalArgumentException error) { return false; }
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (browserLogin != null) browserLogin.handle(intent);
     }
 
     private void installUpdateButton() {
@@ -217,6 +267,8 @@ public class MainActivity extends BridgeActivity implements SensorEventListener 
     }
 
     private void openEnvironmentPicker() {
+        browserLogin.cancel();
+        pickingServer = true;
         String target = getBridge().getLocalUrl() + "/index.html?pick=1";
         getBridge().getWebView().loadUrl(target);
         if (switchServerButton != null) {
@@ -258,6 +310,7 @@ public class MainActivity extends BridgeActivity implements SensorEventListener 
     @Override
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
+        browserLogin.cancel();
         WebView webView = getBridge() == null ? null : getBridge().getWebView();
         if (webView != null && webView.canGoBack()) {
             webView.goBack();

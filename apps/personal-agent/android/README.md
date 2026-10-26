@@ -57,3 +57,9 @@ GitHub `personal-agent-android` workflow 仅在 Android 代码或自身工作流
 ## 中央发行渠道
 
 客户端“检查更新”和下载入口现在使用 `https://dl.bladeai.com.cn/api/pa/android/latest.json` 与[中央下载页](https://dl.bladeai.com.cn/#pa-android)，无需 PA 服务挂载发行包。上面的同源发行目录仅供已有私有部署端点使用。Android 独立版本和 versionCode 维护在本目录 package.json；不跟随 PA 服务或 Windows。中央发布及签名校验见[客户端分发](../../../scripts/client-distribution/README.md)。
+
+## 浏览器授权返回
+
+登录会在系统浏览器中完成，授权后点击“返回个人助手”，App 再通过自己的服务建立会话。新版需要 BA 的 Android PKCE 授权能力和 PA 的新版 `/api/auth/complete` 一起部署；不复制浏览器 cookie，不把访问令牌放进链接。App 被回收后可在五分钟内继续返回，旧请求或其它产品的链接不会登录。
+
+原生交接由 `android/shared/` 与 BA 共用。release 仍为 HTTPS-only；debug 仅为本地 instrumentation fixture 允许 loopback HTTP。

@@ -92,4 +92,34 @@ class WebViewHostTest {
             }
         } finally { instrumentation.removeMonitor(monitor) }
     }
+    @Test fun sdkAuthorizationOpensBrowserWithProofForThisApp() {
+        val opened = AtomicReference<Intent>()
+        val captured = java.util.concurrent.CountDownLatch(1)
+        val monitor = object : Instrumentation.ActivityMonitor() {
+            override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
+                if (intent.action != Intent.ACTION_VIEW || intent.data?.path != "/api/auth/sdk/authorize") return null
+                opened.set(intent); captured.countDown()
+                return Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
+            }
+        }
+        instrumentation.addMonitor(monitor)
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                val authorize = "https://ba.example.test/api/auth/sdk/authorize?client_origin=${Uri.encode(BuildConfig.PA_URL)}&state=original-pa-request-state"
+                page(scenario, """<button onclick="window.open('$authorize','login')">浏览器登录</button>""")
+                click("浏览器登录")
+                assertTrue(captured.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                assertEquals("pa", opened.get().data!!.getQueryParameter("android_app"))
+                assertEquals("original-pa-request-state", opened.get().data!!.getQueryParameter("state"))
+                assertNotNull(opened.get().data!!.getQueryParameter("code_challenge"))
+                click("取消登录 / 返回助手")
+                assertTrue(device.wait(Until.gone(By.text("取消登录 / 返回助手")), 5000))
+                assertFalse(instrumentation.targetContext.getSharedPreferences("browser-login", Activity.MODE_PRIVATE).contains("pending"))
+            }
+        } finally {
+            instrumentation.removeMonitor(monitor)
+            instrumentation.targetContext.getSharedPreferences("browser-login", Activity.MODE_PRIVATE).edit().clear().commit()
+        }
+    }
+
 }

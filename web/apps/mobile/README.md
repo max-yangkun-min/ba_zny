@@ -40,3 +40,9 @@ debug 包启动后会自动进入 `http://192.168.130.248:8020/chat`，网络配
 release 和 debug 都支持用户在原生壳引导页选择的私有 HTTP 服务。交付地址可能是局域网 IP 或自定义域名，无法预先列成 Android 的 domain-config，因此共同使用允许明文的 network security config；它只允许请求原本使用 HTTP 的地址，不会把 HTTPS 地址降级。证书校验和 WebView 的混合内容限制保持系统默认。`allowNavigation` 继续控制留在 WebView 内的目标，不增加任意公网导航白名单。
 
 `client-distribution` workflow 同步 Capacitor 并验证 BA Android 构建与 lint；本地可验证 `assembleProdRelease`、`assembleDevDebug`、`lintProdRelease` 和 APK 内实际网络策略。官方 APK 签名、部署与真实账号登录不在构建验证中完成。
+
+## 浏览器登录回传
+
+Android 登录在系统浏览器完成飞书等授权后，点击“返回 Blade Agent”唤回 App；返回按钮指定 App 包名，不依赖域名自动验证；页面另有 HTTPS 应用链接入口。App 通过仅保存在本机的 S256 PKCE 凭据换取自身 HttpOnly 登录 cookie，浏览器 cookie 不需要同步。五分钟内从浏览器返回支持 App 进程重建。
+
+BA 服务须同时具备 `/api/auth/sdk/android-session` 与 Android PKCE 授权能力。源码与两端共用原生交接见 `android/shared/`；域名关联和回调页见 `scripts/client-distribution/`。实现与验收见 [设计](../../../docs/specs/261026-android-browser-login/design.md)。

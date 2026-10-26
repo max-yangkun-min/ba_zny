@@ -512,8 +512,10 @@ status: "unknown" | "accepted" | "not_found" | "rejected"
 ## `ExchangeCodeParams` (interface)
 
 ```ts
+androidApp: "ba" | "pa" | undefined
 clientOrigin: string
 code: string
+codeVerifier: string | undefined
 state: string
 ```
 

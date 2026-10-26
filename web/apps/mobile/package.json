@@ -1,6 +1,6 @@
 {
   "name": "@agent/mobile",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "description": "Blade AI \u624b\u673a\u5ba2\u6237\u7aef\u5916\u58f3\uff08Capacitor\uff09",
   "scripts": {
@@ -17,5 +17,5 @@
   "devDependencies": {
     "@capacitor/cli": "^7.0.0"
   },
-  "versionCode": 3
+  "versionCode": 4
 }

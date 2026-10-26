@@ -16,6 +16,8 @@ from .db_models import SdkAuthorizationToken
 
 CONFIRMATION_KIND = "confirmation"
 AUTHORIZATION_CODE_KIND = "authorization_code"
+ANDROID_CONFIRMATION_KIND = "android_confirmation"
+ANDROID_CODE_KIND = "android_authorization_code"
 DEFAULT_TTL_SECONDS = 5 * 60
 _CLEANUP_BATCH_SIZE = 100
 
@@ -52,7 +54,12 @@ class SdkAuthorizationStore:
         state: str,
         ttl_seconds: int = DEFAULT_TTL_SECONDS,
     ) -> str:
-        if kind not in {CONFIRMATION_KIND, AUTHORIZATION_CODE_KIND}:
+        if kind not in {
+            CONFIRMATION_KIND,
+            AUTHORIZATION_CODE_KIND,
+            ANDROID_CONFIRMATION_KIND,
+            ANDROID_CODE_KIND,
+        }:
             raise ValueError("unsupported sdk authorization token kind")
         now = _now()
         plaintext = secrets.token_urlsafe(32)

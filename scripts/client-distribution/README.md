@@ -38,3 +38,7 @@ curl --fail https://dl.bladeai.com.cn/api/ba/android/latest.json
 Windows 自动检查、下载并提示用户安装；设置中也可手动检查。旧 BA Windows 从未有更新器，第一次需手动覆盖安装本版，之后可在线更新。Android 从客户端原生入口检查版本，前往中央下载页，由系统确认并覆盖安装，不静默安装。
 
 验证：`python3 scripts/client-distribution/test_release.py`，两个 Windows 包的 typecheck/test/build，两个 Android 包的 Gradle 构建、测试与 lint。真机安装、OAuth、daemon 配对及覆盖升级仍需真实设备，不以构建或单测冒充。
+
+## Android 登录返回域名
+
+将 `.well-known/assetlinks.json` 部署到下载根目录的同名路径，将 `android-login.html` 放在根目录，并更新本目录 nginx 配置。关联使用已发布 Android 团队证书，BA/PA 仅接收各自 `/auth/{ba|pa}/android` 路径。域名未关联时，回调页提供指定包名的私有 Intent 链接；后端完成页另有私有 scheme 备用入口，适用于私有部署无法访问中央站点的情况。所有入口仍依赖 App 本机的 PKCE verifier，不接收任意服务器地址或访问令牌。

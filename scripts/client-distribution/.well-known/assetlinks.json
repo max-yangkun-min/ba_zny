@@ -1,0 +1,4 @@
+[
+  {"relation":["delegate_permission/common.handle_all_urls"],"target":{"namespace":"android_app","package_name":"cn.com.bladeai.agent","sha256_cert_fingerprints":["5D:23:64:C1:48:CE:9B:FE:5F:6E:3A:83:1C:DA:15:A7:24:68:34:ED:3C:EB:F5:57:53:E8:08:A7:36:92:41:14"]}},
+  {"relation":["delegate_permission/common.handle_all_urls"],"target":{"namespace":"android_app","package_name":"cn.com.bladeai.personalagent","sha256_cert_fingerprints":["5D:23:64:C1:48:CE:9B:FE:5F:6E:3A:83:1C:DA:15:A7:24:68:34:ED:3C:EB:F5:57:53:E8:08:A7:36:92:41:14"]}}
+]

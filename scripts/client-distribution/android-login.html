@@ -1,0 +1,17 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>返回 App 完成登录</title>
+<style>body{font:18px/1.7 system-ui,sans-serif;max-width:600px;margin:64px auto;padding:0 24px}a{display:inline-block;padding:12px 24px;background:#263c66;color:white;border-radius:8px;text-decoration:none}</style>
+<h1>返回 App 完成登录</h1><p id="message">请点击下方按钮回到发起登录的 App。若未安装，请先安装客户端，再从 App 重新登录。</p><a id="open" hidden>打开 App</a>
+<script>
+const product = location.pathname === '/auth/ba/android' ? 'ba' : location.pathname === '/auth/pa/android' ? 'pa' : null;
+const values = new URLSearchParams(location.hash.slice(1));
+const state = values.get('state');
+if (product && state && state.length >= 16 && state.length <= 512) {
+  const app = product === 'ba' ? 'cn.com.bladeai.agent' : 'cn.com.bladeai.personalagent';
+  const payload = new URLSearchParams();
+  for (const key of ['state', 'status', 'code', 'error']) if (values.has(key)) payload.set(key, values.get(key));
+  const link = document.getElementById('open');
+  link.href = `intent://oauth/callback?${payload}#Intent;scheme=${app};package=${app};end`;
+  link.textContent = product === 'ba' ? '打开 Blade Agent' : '打开个人助手';
+  link.hidden = false;
+} else document.getElementById('message').textContent = '登录链接无效，请从 App 重新发起登录。';
+</script></html>

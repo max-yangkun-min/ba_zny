@@ -2,6 +2,7 @@ name: client-distribution
 on:
   pull_request:
     paths:
+      - 'android/shared/**'
       - 'scripts/client-distribution/**'
       - 'web/apps/mobile/**'
       - '.github/workflows/client-distribution.yml'
