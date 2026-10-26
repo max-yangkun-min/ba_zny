@@ -71,7 +71,7 @@ export class WorkStore {
       const latest = this.store.get<WorkRecord>('SELECT sequence,kind,at,data FROM work_records WHERE owner=? AND source=? ORDER BY sequence DESC LIMIT 1', owner, row.source)!;
       const first = this.store.get<{ sequence: number; at: string }>('SELECT sequence,at FROM work_records WHERE owner=? AND source=? ORDER BY sequence LIMIT 1', owner, row.source)!;
       const data = JSON.parse(latest.data);
-      steps.set(row.source, { id: first.sequence, description: data.description, completed: ['done', 'error', 'cancelled'].includes(data.status), createdAt: first.at });
+      steps.set(row.source, { id: first.sequence, taskId: data.taskId, conversationId: data.conversationId, toolId: row.source.slice(`tool:${data.conversationId}:`.length), description: data.description, completed: ['done', 'error', 'cancelled'].includes(data.status), createdAt: first.at });
     }
     return [...steps.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id - b.id);
   }

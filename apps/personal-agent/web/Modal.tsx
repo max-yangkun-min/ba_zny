@@ -10,7 +10,7 @@ export function Modal({ title, children, onClose, wide, className = '', titleAct
   const [opener] = useState(() => document.activeElement as HTMLElement | null);
   const content = useRef<HTMLDivElement>(null);
   return <Dialog open onOpenChange={open => { if (!open && dismissible) void onClose(); }}>
-    <DialogContent ref={content} className={`modal ${wide ? 'wide' : ''} ${className}`} showCloseButton={false} aria-describedby={undefined}
+    <DialogContent ref={content} className={`modal ring-0 ${wide ? 'wide' : ''} ${className}`} showCloseButton={false} aria-describedby={undefined}
       onOpenAutoFocus={event => {
         const target = content.current?.querySelector<HTMLElement>('[data-autofocus]') ?? content.current?.querySelector<HTMLElement>('[aria-label="关闭"]');
         if (target) { event.preventDefault(); target.focus(); }

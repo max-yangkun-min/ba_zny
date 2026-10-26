@@ -40,6 +40,21 @@ test('工具 description 的状态原地变化产生增量，token 更新不重�
   } finally { s.close(); }
 });
 
+test('同名主助手和子智能体步骤按真实来源分组，保留精确调用 ID', () => {
+  const s = setup();
+  try {
+    const main = s.store.main('alice');
+    const worker = s.store.createConversation('alice', '报告', 'task-report');
+    for (const conversation of [main, worker]) s.store.work.steps('alice', conversation.id, [{ id: `call:${conversation.id}`, arguments: { description: '查询资料' }, status: 'done' }]);
+    const ids = s.store.work.records('alice', 0).filter(record => record.kind === 'step').map(record => record.sequence);
+    const steps = s.store.work.progress('alice', ids);
+    assert.equal(steps.length, 2);
+    assert.deepEqual(steps.filter(step => !step.taskId).map(step => step.conversationId), [main.id]);
+    assert.equal(steps.find(step => step.taskId === 'task-report')?.toolId, `call:${worker.id}`);
+    assert.throws(() => s.store.work.progress('bob', ids), /步骤引用不存在/);
+  } finally { s.close(); }
+});
+
 test('对话按时间穿插 Worker 摘要，只有真实消息使用 M 编号，不含 Debug/会话映射/内部任务提示词', () => {
   const s = setup();
   try {
