@@ -567,17 +567,18 @@ class EngineRuntimeMixin:
         session_id: str,
         model: str | None = None,
     ) -> Any:
+        from .llm.session_client import SessionScopedLLMClient
         from .sessions.image_assets import ImageAssetLLMClient, ImageAssetStore
         image_llm = ImageAssetLLMClient(
             self._llm, ImageAssetStore(self._session_manager.session_root(session_id)),
         )
         if model is None:
             model = self._session_manager.get_session_config(session_id).model
-        if not self.resolve_model_config(model).gateway_mode:
-            return image_llm
-        if self._session_api_key_resolver is None:
-            return image_llm
-        from .llm.session_client import SessionScopedLLMClient
+        if (
+            not self.resolve_model_config(model).gateway_mode
+            or self._session_api_key_resolver is None
+        ):
+            return SessionScopedLLMClient(image_llm, "", model=model)
 
         api_key = self._resolve_session_api_key(session_id)
         if not api_key:
@@ -595,6 +596,7 @@ class EngineRuntimeMixin:
             image_llm,
             api_key,
             user_id=user_id,
+            model=model,
         )
 
     def _resolve_user_home_host_path(self, session: Any | None) -> Path | None:

@@ -2164,7 +2164,9 @@ def test_fixed_key_model_does_not_use_session_pat(
     bind_offline_history(engine.session_manager)
     session_id = engine.create_session("direct", model="direct")
 
-    assert engine._get_session_llm(session_id)._inner is engine._llm
+    client = engine._get_session_llm(session_id)
+    assert client.default_model == "direct"
+    assert client.session_api_key == ""
 
 
 @pytest.mark.asyncio

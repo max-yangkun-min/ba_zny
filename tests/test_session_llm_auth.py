@@ -17,6 +17,11 @@ class RecordingLLM:
 
     def __init__(self) -> None:
         self.configs: list[LLMRequestConfig] = []
+        self.history_config: LLMRequestConfig | None = None
+
+    def prepare_history(self, messages, *, config=None):
+        self.history_config = config
+        return messages
 
     async def complete(self, messages, *, config=None, **kwargs):
         del messages, kwargs
@@ -27,7 +32,9 @@ class RecordingLLM:
 @pytest.mark.asyncio
 async def test_all_session_llm_tasks_use_pat_and_user_id() -> None:
     inner = RecordingLLM()
-    llm = SessionScopedLLMClient(inner, "user-pat", user_id="user-123")
+    llm = SessionScopedLLMClient(
+        inner, "user-pat", user_id="user-123", model="provider::session-model",
+    )
 
     await llm.complete(
         [{"role": "user", "content": "普通对话"}],
@@ -66,6 +73,8 @@ async def test_all_session_llm_tasks_use_pat_and_user_id() -> None:
     )
 
     assert len(inner.configs) == 4
+    assert llm.default_model == "provider::session-model"
+    assert all(config.model == "provider::session-model" for config in inner.configs)
     assert all(config.api_key == "user-pat" for config in inner.configs)
     assert all(
         config.extra_headers["X-User-ID"] == "user-123"
@@ -73,6 +82,37 @@ async def test_all_session_llm_tasks_use_pat_and_user_id() -> None:
     )
     assert "x-user-id" not in inner.configs[0].extra_headers
     assert inner.configs[0].extra_headers["X-Trace-ID"] == "trace-1"
+    history = [{"role": "user", "content": "准备历史"}]
+    assert llm.prepare_history(history, config=LLMRequestConfig(model="stale-model")) is history
+    assert inner.history_config.model == "provider::session-model"
+    assert inner.history_config.api_key == "user-pat"
+    assert inner.history_config.extra_headers["X-User-ID"] == "user-123"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("api_key", ["", "user-pat"], ids=["provider-key", "user-pat"])
+async def test_session_auth_error_only_relabels_user_pat(api_key):
+    import httpx
+    from openai import AuthenticationError
+
+    error = AuthenticationError(
+        "provider rejected credentials",
+        response=httpx.Response(401, request=httpx.Request("POST", "https://model.example")),
+        body=None,
+    )
+
+    class RejectedLLM:
+        async def complete(self, *args, **kwargs):
+            raise error
+
+    client = SessionScopedLLMClient(RejectedLLM(), api_key, model="selected")
+    if api_key:
+        with pytest.raises(RuntimeError, match="访问令牌无效或已过期"):
+            await client.complete([])
+    else:
+        with pytest.raises(AuthenticationError) as raised:
+            await client.complete([])
+        assert raised.value is error
 
 
 @pytest.mark.asyncio

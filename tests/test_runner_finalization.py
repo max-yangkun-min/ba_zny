@@ -14,6 +14,66 @@ from blade_agent.host.agent_board.models import AgentBoardProject
 from blade_agent.host.memory import should_start_memory_review
 
 
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_model_http")
+@pytest.mark.parametrize("default_auth", ["current_user", "fixed_key"])
+@pytest.mark.parametrize("session_auth", ["current_user", "fixed_key", "none"])
+async def test_memory_finalization_keeps_session_model_and_identity(
+    tmp_path, monkeypatch, default_auth, session_auth,
+):
+    from blade_agent.host import Engine
+    from blade_agent.host.llm import EngineConfig
+    from blade_agent.host.llm.client import OpenAICompatLLMClient, _validate_current_user_auth
+    from tests._helpers.history import bind_offline_history
+
+    default = EngineConfig(
+        model="default", api_key="default-key" if default_auth == "fixed_key" else "",
+        model_auth_mode=default_auth, base_url="https://default.example/v1",
+    )
+    selected = EngineConfig(
+        model="selected", model_config_id="provider::selected",
+        api_key="provider-key" if session_auth == "fixed_key" else "",
+        model_auth_mode=session_auth, base_url="https://selected.example/v1",
+    )
+    engine = Engine(workspace_path=tmp_path / "workspace", config=default)
+    engine.apply_model_configs((default, selected), default_model="default")
+    bind_offline_history(engine.session_manager)
+    engine._memory_store = SimpleNamespace()
+    event_thread = threading.get_ident()
+    owners = {}
+    calls = []
+
+    def resolve_pat(sid):
+        assert threading.get_ident() != event_thread
+        assert session_auth == "current_user"
+        return f"pat-{owners[sid]}"
+
+    async def complete(client, messages, *, config=None, **kwargs):
+        profile = client._resolve_profile(config)
+        _validate_current_user_auth(profile)
+        calls.append(profile)
+        return {"role": "assistant", "content": "[]"}
+
+    engine.set_session_api_key_resolver(resolve_pat)
+    monkeypatch.setattr(OpenAICompatLLMClient, "complete", complete)
+    for owner in ("alice", "bob"):
+        sid = engine.create_session("记忆验证", user_id=owner, model="provider::selected")
+        owners[sid] = owner
+        source = job(task="memory", age=20)
+        source["session_id"] = sid
+        # Both the manager and extraction paths use the shared session client.
+        for service in (object(), None):
+            engine._memory_service = service
+            await finalization.generate_finalization(engine, source)
+            profile = calls[-1]
+            assert (profile.api_base, profile.model) == (selected.base_url, "selected")
+            assert profile.model_auth_mode == session_auth
+            assert profile.api_key == (f"pat-{owner}" if session_auth == "current_user" else selected.api_key)
+            if session_auth == "current_user":
+                assert profile.extra_headers["X-User-ID"] == owner
+    assert len(calls) == 4
+
+
 def fixture_engine(*, memory=False, llm=None):
     session = SimpleNamespace(intent="", solution_id=None, biz_role_id=None, user_id="u", memory_enabled=memory)
     return SimpleNamespace(get_session=lambda sid: session, _get_session_llm=lambda *args: llm,
