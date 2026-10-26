@@ -55,16 +55,16 @@
 .connector-settings .connector-detail-heading p { max-width:450px; color:var(--color-muted); font-size:13px; line-height:1.9; margin:0 0 12px; overflow-wrap:anywhere; }
 .connector-settings .connector-manage { margin-top:26px; text-align:center; }
 .connector-settings .connector-manage p { margin:0 0 16px; color:var(--color-muted); font-size:12px; }
-:is(.connector-settings,.connector-form-dialog) .settings-primary { display:inline-flex; align-items:center; justify-content:center; gap:7px; min-width:180px; padding:11px 20px; border-radius:24px; background:var(--color-accent); color:var(--color-canvas); font-size:13px; font-weight:500; }
-:is(.connector-settings,.connector-form-dialog) .settings-primary:hover { background:color-mix(in srgb,var(--color-accent) 85%,var(--color-copy)); }
+:is(.connector-settings,.connector-form-dialog,.connector-authorization-card) .settings-primary { display:inline-flex; align-items:center; justify-content:center; gap:7px; min-width:180px; padding:11px 20px; border-radius:24px; background:var(--color-accent); color:var(--color-canvas); font-size:13px; font-weight:500; }
+:is(.connector-settings,.connector-form-dialog,.connector-authorization-card) .settings-primary:hover { background:color-mix(in srgb,var(--color-accent) 85%,var(--color-copy)); }
 .connector-settings .connector-manage-link { display:flex; align-items:center; justify-content:center; gap:5px; width:fit-content; margin:20px auto 0; color:var(--color-accent); font-size:12px; }
 :is(.connector-settings,.connector-form-dialog) .connector-action-note { margin-top:13px !important; }
 .connector-settings .connector-disconnect-confirm { padding:18px; border-radius:16px; background:var(--settings-surface); }
 .connector-settings .connector-disconnect-confirm > div { display:flex; gap:10px; justify-content:center; }
 .connector-settings .connector-waiting { margin-top:18px; padding:16px; border-radius:15px; background:var(--settings-surface); }
 .connector-settings .connector-waiting button + button { margin-left:8px; }
-:is(.connector-settings,.connector-form-dialog) .settings-primary:disabled { opacity:.6; }
-.connector-form-dialog { width:min(520px,calc(100vw - 32px)); text-align:left; }
+:is(.connector-settings,.connector-form-dialog,.connector-authorization-card) .settings-primary:disabled { opacity:.6; }
+.connector-form-dialog { --settings-line:var(--color-line); --settings-input:var(--color-canvas); --settings-danger:#f0a0a6; width:min(520px,calc(100vw - 32px)); text-align:left; }
 .connector-form-dialog h2 { padding-right:10px; }
 .connector-form-dialog .settings-primary { min-width:unset; padding:8px 16px; font-size:12px; }
 .connector-form-intro { margin-bottom:22px; color:var(--color-muted); font-size:12px; line-height:1.8; }

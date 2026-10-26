@@ -15,6 +15,7 @@ import { artifactKind } from './artifact-preview';
 import { SettingsPanel } from './SettingsPanel'
 import { api, login, request } from './api';
 import { BrowserCard, BrowserPanel, releaseReloadedBrowserControls } from './Browser';
+import { ConnectorAuthorizationCard } from './ConnectorAuthorizationCard';
 import { createRequestId } from './request-id';
 import { Avatar, type AvatarState } from './Avatar';
 import { ConfirmationCard } from './ConfirmationCard';
@@ -400,6 +401,7 @@ function Workspace({ user }: { user: Profile }) {
             ['安排提醒', '我想安排一个工作日的提醒，帮我确定一下提醒内容和时间。'],
           ].map(([label, prompt]) => <button key={label} onClick={() => { setText(prompt); textarea.current?.focus(); }}><span>{label}</span><ArrowUpRight size={15} /></button>)}</div></div>}
           {messages.map((message, i) => {
+            if (message.connector) return <div key={message.id} id={`message-${message.id}`} className="message-group assistant"><ConnectorAuthorizationCard messageId={message.id} card={message.connector} /></div>;
             if (message.browser) return <div key={message.id} id={`message-${message.id}`} tabIndex={-1} className="message-group assistant">
               {(i === 0 || date(messages[i - 1].createdAt) !== date(message.createdAt)) && <div className="time-divider">{date(message.createdAt)}</div>}
               <BrowserCard browser={message.browser} onOpen={() => { setShowRight(false); setBrowser(message.browser!); }} />

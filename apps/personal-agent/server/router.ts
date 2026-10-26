@@ -1,3 +1,4 @@
+import { readConnectorCard, completeConnectorCard } from './connector-cards.js';
 import { initTRPC, TRPCError, tracked } from '@trpc/server';
 import type { FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -36,6 +37,8 @@ function questionResult<T>(action: () => T): T {
 }
 export function createRouter(engine: Engine) {
   return t.router({
+    connectorCard: authenticated.input(z.object({ messageId: z.uuid() })).query(({ ctx, input }) => readConnectorCard(engine, ctx.owner, input.messageId)),
+    completeConnectorCard: authenticated.input(z.object({ messageId: z.uuid() })).mutation(({ ctx, input }) => completeConnectorCard(engine, ctx.owner, input.messageId)),
     cancelConnectorAuthorization: authenticated.input(z.object({ authorizationId: z.uuid() })).mutation(async ({ ctx, input }) => {
       try { await cancelAuthorization(engine, ctx.owner, input.authorizationId); return { ok: true }; }
       catch { throw new TRPCError({ code: 'BAD_GATEWAY', message: '登录窗口尚未关闭，请重试。' }); }

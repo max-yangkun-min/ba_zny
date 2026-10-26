@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { LoaderCircle } from 'lucide-react';
 import { Modal } from './Modal';
+import './connectors.css';
 import { api } from './api';
 import { BrowserPanel } from './Browser';
 
@@ -10,7 +11,7 @@ type Property = { type?: string | string[]; title?: string; description?: string
 const pointer = (key: string) => '/' + key.replace(/~/g, '~0').replace(/\//g, '~1');
 const fieldType = (field: Property) => Array.isArray(field.type) ? field.type.find(t => t !== 'null') : field.type;
 
-export function ConnectorConnection({ name, label, onChanged }: { name: string; label: string; onChanged: () => Promise<unknown> }) {
+export function ConnectorConnection({ name, label, onChanged, request = false, onRequestClose }: { name: string; label: string; request?: boolean; onRequestClose?: () => void; onChanged: () => Promise<unknown> }) {
   const view = useQuery({ queryKey: ['connector', name], queryFn: () => api.connector.query({ name }), retry: false, staleTime: 0 });
   const [showForm, setShowForm] = useState(false);
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
@@ -21,6 +22,14 @@ export function ConnectorConnection({ name, label, onChanged }: { name: string; 
     return () => { void api.cancelConnectorAuthorization.mutate({ authorizationId: authorization.authorizationId }).catch(() => undefined); };
   }, [authorization?.authorizationId]);
   const startAuthorization = useMutation({ mutationFn: () => api.startConnectorAuthorization.mutate({ name }), onSuccess: setAuthorization, onError: e => setNotice(e.message) });
+  const openedRequest = useRef(false);
+  useEffect(() => {
+    if (!request || !view.data || openedRequest.current) return;
+    openedRequest.current = true;
+    if (view.data.connection.status === 'connected' || ('deviceAuthorization' in view.data && view.data.deviceAuthorization)) return;
+    if (view.data.browserAuthorization) startAuthorization.mutate();
+    else setShowForm(true);
+  }, [request, view.data?.name]);
   const disconnect = useMutation({ mutationFn: () => api.disconnectConnector.mutate({ name }), onSuccess: () => { setConfirmDisconnect(false); setNotice('已断开连接'); }, onError: e => setNotice(e.message), onSettled: async () => { await Promise.all([view.refetch(), onChanged()]); } });
   if (view.isPending) return <p className="settings-footnote" role="status">正在读取连接方式…</p>;
   if (!view.data) return <div className="connector-manage"><p className="error" role="alert">{view.error?.message}</p><button className="secondary-button" onClick={() => { void view.refetch(); }}>重新加载</button></div>;
@@ -34,9 +43,10 @@ export function ConnectorConnection({ name, label, onChanged }: { name: string; 
         else setShowForm(true);
       }}>{startAuthorization.isPending ? <><LoaderCircle size={16} className="spin" />正在准备登录页面</> : view.data.browserAuthorization ? '连接账号' : '连接'}</button>
     </>}
-    {view.data.connection.status !== 'disconnected' && (confirmDisconnect ? <div className="connector-disconnect-confirm"><p>断开后，所有使用此连接的会话都将无法继续访问该账号。</p><div><button className="secondary-button" disabled={disconnect.isPending} onClick={() => setConfirmDisconnect(false)}>取消</button><button className="settings-danger" disabled={disconnect.isPending} onClick={() => { setNotice(''); disconnect.mutate(); }}>{disconnect.isPending ? '正在断开…' : '确认断开'}</button></div></div> : <><button className="settings-danger" disabled={startAuthorization.isPending} onClick={() => { setNotice(''); setConfirmDisconnect(true); }}>断开连接</button><p className="connector-action-note">断开后，助手将无法通过此连接访问你的账号。</p></>)}
-    {authorization && <ConnectionForm key={authorization.authorizationId} name={name} label={label} view={authorization.view} authorization={authorization} onClose={async () => { await api.cancelConnectorAuthorization.mutate({ authorizationId: authorization.authorizationId }); setAuthorization(null); }} onReload={async () => { await Promise.all([view.refetch(), onChanged()]); }} onConnected={() => { setAuthorization(null); setNotice('已连接'); }} />}
-    {showForm && <ConnectionForm name={name} label={label} view={view.data} onClose={() => setShowForm(false)} onReload={async () => { await Promise.all([view.refetch(), onChanged()]); }} onConnected={() => { setShowForm(false); setNotice('已连接'); }} />}
+    {request && connected && <button className="settings-primary" onClick={() => { void onChanged(); }}>继续任务</button>}
+    {!request && view.data.connection.status !== 'disconnected' && (confirmDisconnect ? <div className="connector-disconnect-confirm"><p>断开后，所有使用此连接的会话都将无法继续访问该账号。</p><div><button className="secondary-button" disabled={disconnect.isPending} onClick={() => setConfirmDisconnect(false)}>取消</button><button className="settings-danger" disabled={disconnect.isPending} onClick={() => { setNotice(''); disconnect.mutate(); }}>{disconnect.isPending ? '正在断开…' : '确认断开'}</button></div></div> : <><button className="settings-danger" disabled={startAuthorization.isPending} onClick={() => { setNotice(''); setConfirmDisconnect(true); }}>断开连接</button><p className="connector-action-note">断开后，助手将无法通过此连接访问你的账号。</p></>)}
+    {authorization && <ConnectionForm key={authorization.authorizationId} name={name} label={label} view={authorization.view} authorization={authorization} onClose={async () => { await api.cancelConnectorAuthorization.mutate({ authorizationId: authorization.authorizationId }); setAuthorization(null); onRequestClose?.(); }} onReload={async () => { await Promise.all([view.refetch(), onChanged()]); }} onConnected={() => { setAuthorization(null); setNotice('已连接'); }} />}
+    {showForm && <ConnectionForm name={name} label={label} view={view.data} onClose={() => { setShowForm(false); onRequestClose?.(); }} onReload={async () => { await Promise.all([view.refetch(), onChanged()]); }} onConnected={() => { setShowForm(false); setNotice('已连接'); }} />}
   </div>;
 }
 

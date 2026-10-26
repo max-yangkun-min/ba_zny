@@ -6,6 +6,7 @@ export interface Attachment { id: string; name: string; mime: string; size: numb
 export interface Artifact extends Attachment { sequence: number; createdAt: string }
 export type ArtifactCursor = Pick<Artifact, 'createdAt' | 'sequence' | 'id'>;
 export interface BrowserCard { conversationId: string; tabId: string; title: string; host: string; status: string; previewRevision?: number }
+export interface ConnectorCard { name: string; label: string; completed: boolean }
 export interface ConfirmationOption { value: string; label: string; description?: string }
 export interface ConfirmationDefinition { title: string; options: ConfirmationOption[] }
 export interface ConfirmationResponse { value: string; label: string; messageId: string; respondedAt: string }
@@ -16,6 +17,7 @@ export interface AskUserQuestionCard extends AskUserQuestionData {
   answer: AskUserAnswerData | null;
 }
 export interface UserMessage {
+  connector?: ConnectorCard;
   browser?: BrowserCard;
   confirmation?: ConfirmationCard;
   askUserQuestion?: AskUserQuestionCard;

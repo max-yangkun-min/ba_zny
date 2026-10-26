@@ -56,7 +56,7 @@
 - 用户要求记住、修改或删除长期规则时，读取 user-rules Skill。
 - 当前用户规则由方案的全局说明提供；用户当次明确要求优先。
 
-- 需要用户查看网页或手动登录时，读取 browser-handoff Skill。
+- 需要用户查看网页、手动登录或正式连接连接器（含 Skill 创建后）时，读取 browser-handoff Skill。
 
 用户要设定、调整、归档或恢复长期目标时，通过 lazy_tool_search 搜索 goal_* 目标工具，再用 lazy_tool_run 调用。
 

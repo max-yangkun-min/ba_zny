@@ -1,3 +1,4 @@
+import { connectorCatalog, connectorName } from './connectors.js';
 import { goalUpdateInput, goalInput, goalOrigin, goalActivityInput } from './goals.js';
 import { scheduleInput, scheduleUpdateInput } from "./schedules.js";
 import { getTextContent, type ProviderTool, type ProviderToolResult } from '@blade-hq/agent-client';
@@ -193,6 +194,28 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
     })));
     return tools;
   }
+  registerTool('list_connectors', {
+    description: '列出当前用户可用的连接器及连接状态。需要已有应用能力或生成连接器后调用；不返回账号凭据。',
+    inputSchema: {},
+  }, (_input, signal) => result(async () => {
+    guard(signal);
+    const catalog = connectorCatalog.parse(await engine.blade.client(conversation.owner).connectors.list({ signal }));
+    return { connectors: catalog.connectors.map(({ name, display_name, description, available, connection }) => ({ name, display_name, description, available, status: connection.status })) };
+  }));
+  registerTool('request_connector_connection', {
+    description: '在用户聊天中发布连接器授权卡片。连接器已保存或需要正式连接时调用，name 来自 list_connectors。用户点击卡片填写表单、扫码或授权；成功后自动启用连接器并通知当前任务继续。不要收集密码、发送 BA 登录链接、直接调用连接接口或要求用户去设置页。此工具只发布卡片，不代表已连接。',
+    inputSchema: { requestId, name: connectorName },
+  }, (input, signal) => result(() => execute('request_connector_connection', input, signal, async () => {
+    const catalog = connectorCatalog.parse(await engine.blade.client(conversation.owner).connectors.list({ signal }));
+    const connector = catalog.connectors.find(item => item.name === input.name && item.available);
+    if (!connector) throw new Error('连接器尚未保存或已不可用，请先创建并确认发现。');
+    return () => {
+      const messageId = engine.store.insertMessage(conversation.owner, 'assistant', '', [], { source: conversation.id });
+      engine.store.run('INSERT INTO connector_cards(message_id,conversation_id,name,label) VALUES(?,?,?,?)', messageId, conversation.id, connector.name, connector.display_name);
+      engine.store.event(conversation.owner);
+      return { messageId, status: 'awaiting_user' };
+    };
+  })));
   registerTool('send_user_message', {
     description: '用户只能看到本工具发布的消息和附件，看不到任何普通 assistant 回复、思考、工具结果或内部回执。所有给用户的内容，包括问候、确认、澄清、进度、答案和最终交付，都必须通过本工具发送，普通回复不能替代。向用户发布不可编辑或撤回的消息。messages 按顺序分别显示正文和文件。示例：{"requestId":"deliver-001","messages":[{"content":"做好了，见附件"},{"attachments":[{"name":"汇报.html","path":"汇报.html"}]}]}。也接受 messages 中的纯字符串和直接文件对象。文件由本服务通过当前会话身份读取 path，调用 lazy_tool_run 时不要传 files/read/write（该会话 MCP 来源不使用 BA 插件文件授权）。与顶层 content/attachments 二选一。发布不表示任务完成，用户回复始终交给主助手。',
     inputSchema: { requestId, content: z.string().max(64000).default(''), attachments: z.array(attachment).max(10).default([]), messages: z.array(messageItem).min(1).max(20).optional().describe('按顺序发布的消息列表：{content,attachments}，也可使用纯字符串或{name,path}文件对象；与顶层 content/attachments 二选一') },
@@ -318,9 +341,10 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
   return tools;
 }
 
+const CONNECTOR_TOOLS = ['list_connectors', 'request_connector_connection'] as const;
 const EMAIL_TOOLS = ['get_email_identity', 'send_email', 'get_email_delivery'] as const;
-export const MAIN_TOOLS = ['query_work_records', 'goal_list', 'goal_get', 'goal_create', 'goal_update', 'goal_delete', 'goal_timeline', 'send_user_message', ...EMAIL_TOOLS, 'delegate_task', 'append_task', 'stop_task', 'schedule_create', 'schedule_list', 'schedule_get', 'schedule_update', 'schedule_stop', 'schedule_start', 'schedule_renew', 'schedule_delete', 'schedule_runs', 'list_rules', 'add_rule', 'update_rule', 'delete_rule'] as const;
-export const WORKER_TOOLS = ['send_user_message', ...EMAIL_TOOLS, 'schedule_stop'] as const;
+export const MAIN_TOOLS = ['query_work_records', 'goal_list', 'goal_get', 'goal_create', 'goal_update', 'goal_delete', 'goal_timeline', 'send_user_message', ...CONNECTOR_TOOLS, ...EMAIL_TOOLS, 'delegate_task', 'append_task', 'stop_task', 'schedule_create', 'schedule_list', 'schedule_get', 'schedule_update', 'schedule_stop', 'schedule_start', 'schedule_renew', 'schedule_delete', 'schedule_runs', 'list_rules', 'add_rule', 'update_rule', 'delete_rule'] as const;
+export const WORKER_TOOLS = ['send_user_message', ...CONNECTOR_TOOLS, ...EMAIL_TOOLS, 'schedule_stop'] as const;
 
 export const DISPLAY_TOOLS = ['query_work_records', 'update_work_activities'] as const;
 
