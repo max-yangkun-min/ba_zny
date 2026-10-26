@@ -695,11 +695,16 @@ func Run(args []string) error {
 	var socketAuth socketiogateway.Authenticate
 	var socketBusinessLicense func(context.Context, socketiogateway.Identity) error
 	if useLocalAuthChain {
-		chain, oauth, closeChain, chainErr := buildLocalAuthChain(ctx, configuration.RepoRoot, database, driver)
+		chain, oauth, closeChain, chainErr := buildLocalAuthChain(ctx, configuration.RepoRoot, database, driver,
+			db.Options{Workspace: configuration.Workspace, DatabaseURL: configuration.DatabaseURL})
 		if chainErr != nil {
 			return chainErr
 		}
 		defer closeChain()
+		if chain.users.DB != database {
+			go diag.WatchDBPool(ctx, chain.users.DB, "identity")
+			go metrics.WatchDBPool(ctx, chain.users.DB, "identity")
+		}
 		authClient.UseIdentityResolver(chain)
 		socketBusinessLicense = func(ctx context.Context, identity socketiogateway.Identity) error {
 			token := identity.Token

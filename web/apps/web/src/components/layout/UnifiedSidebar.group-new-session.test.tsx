@@ -25,6 +25,7 @@ vi.hoisted(() => {
 
 const navigate = vi.hoisted(() => vi.fn())
 const locationRef = vi.hoisted(() => ({ value: "/chat" }))
+const listSessions = vi.hoisted(() => vi.fn(async () => ({ items: [], total: 0 })))
 const createSessionInGroupAndEnter = vi.hoisted(() =>
   vi.fn(async (_groupId: string, enter: (sessionId: string) => void) => {
     enter("s-new")
@@ -56,7 +57,7 @@ vi.mock("@/agent", () => ({
   pinSessionEverywhere: vi.fn(),
   deleteSessionEverywhere: vi.fn(),
   sessionsApi: {
-    listSessionsPaginated: async () => ({ items: [], total: 0 }),
+    listSessionsPaginated: listSessions,
   },
   chatGroupsApi: { listChatGroups: async () => groups },
   reconcileSidebarSessionPage: (page: unknown) => page,
@@ -91,6 +92,7 @@ beforeEach(() => {
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
   locationRef.value = "/chat"
   navigate.mockClear()
+  listSessions.mockReset().mockResolvedValue({ items: [], total: 0 })
   createSessionInGroupAndEnter.mockReset()
   createSessionInGroupAndEnter.mockImplementation(async (_groupId, enter) => {
     enter("s-new")
@@ -145,6 +147,26 @@ async function clickNewSession(name: string) {
 }
 
 describe("侧栏工作空间行新建会话", () => {
+  it("历史和展开工作空间加载失败后可点击重试恢复", async () => {
+    listSessions.mockRejectedValue({ status: 403 })
+    const element = await renderSidebar()
+    await act(async () => {
+      element.querySelector<HTMLButtonElement>('[aria-label="展开工作空间 BA 开发"]')!.click()
+    })
+    await act(async () => {
+      await vi.waitFor(() => expect([...element.querySelectorAll("button")].filter((button) => button.textContent === "重试")).toHaveLength(2))
+    })
+    listSessions.mockResolvedValue({ items: [], total: 0 })
+    await act(async () => {
+      for (const button of element.querySelectorAll("button")) {
+        if (button.textContent === "重试") button.click()
+      }
+    })
+    await act(async () => {
+      await vi.waitFor(() => expect(element.textContent).not.toContain("加载失败"))
+    })
+  })
+
   it("在该工作空间下建会话并进入它", async () => {
     await renderSidebar()
 

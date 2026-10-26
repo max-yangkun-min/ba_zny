@@ -1,3 +1,4 @@
+import { sessionListQueryOptions } from "@/lib/session-list-query"
 import { HoverRowActions } from "@/components/common/HoverRowActions"
 import { cn, isMacPlatform } from "@/lib/utils"
 import {
@@ -88,6 +89,7 @@ function GroupSidebarItem({ group, expanded, onToggle, onDropSession, creatingGr
   const createDisabled = creatingGroupId !== null
   const [, navigate] = useLocation()
   const sessionsQuery = useInfiniteQuery({
+    ...sessionListQueryOptions,
     queryKey: queryKeys.chatGroups.sidebarSessions(group.id),
     queryFn: async ({ pageParam }) => reconcileSidebarSessionPage(
       sessionsApi.listSessionsPaginated({ limit: 20, offset: pageParam, chat_group_id: group.id }),
@@ -169,7 +171,7 @@ function GroupSidebarItem({ group, expanded, onToggle, onDropSession, creatingGr
       </div>
       {expanded ? <div className="ml-5 mt-0.5 space-y-0.5 border-l border-sidebar-border pl-1">
         {sessionsQuery.isPending ? <div className="px-2 py-1 text-[11px] text-muted-foreground">加载中…</div> : null}
-        {sessionsQuery.isError ? <div className="px-2 py-1 text-[11px] text-muted-foreground">加载失败</div> : null}
+        {sessionsQuery.isError ? <div className="px-2 py-1 text-[11px] text-muted-foreground">加载失败，<button type="button" className="underline disabled:opacity-50" disabled={sessionsQuery.isFetching} onClick={() => void sessionsQuery.refetch()}>{sessionsQuery.isFetching ? "重试中…" : "重试"}</button></div> : null}
         {sessions.map(renderSession)}
         {sessionsQuery.hasNextPage ? <button type="button" className="px-2 py-1 text-[11px] text-muted-foreground" onClick={() => void sessionsQuery.fetchNextPage()}>加载更多</button> : null}
         {!sessionsQuery.isPending && !sessionsQuery.isError && sessions.length === 0 ? <div className="px-2 py-1 text-[11px] text-muted-foreground">暂无会话</div> : null}
@@ -235,8 +237,9 @@ export function UnifiedSidebar({
     rootMargin: "120px 0px",
   })
 
-  const { data, isError, isFetchingNextPage, isPending, hasNextPage, fetchNextPage } =
+  const { data, isError, isFetching, refetch, isFetchingNextPage, isPending, hasNextPage, fetchNextPage } =
     useInfiniteQuery({
+      ...sessionListQueryOptions,
       queryKey: ["sessions", "home-sidebar", user?.id ?? "anonymous", "general_chat", "all-groups"],
       queryFn: async ({ pageParam }) =>
         reconcileSidebarSessionPage(sessionsApi.listSessionsPaginated({
@@ -503,7 +506,7 @@ export function UnifiedSidebar({
               ))}
             </div>
           ) : isError ? (
-            <div className={`px-2 py-2 text-muted-foreground ${SIDEBAR_PRIMARY_TEXT_CLASS}`}>历史记录加载失败</div>
+            <div className={`px-2 py-2 text-muted-foreground ${SIDEBAR_PRIMARY_TEXT_CLASS}`}>历史记录加载失败，<button type="button" className="underline disabled:opacity-50" disabled={isFetching} onClick={() => void refetch()}>{isFetching ? "重试中…" : "重试"}</button></div>
           ) : allLoadedSessions.length > 0 ? (
             <div className="space-y-2">
               {visibleSessionCount === 0 ? (

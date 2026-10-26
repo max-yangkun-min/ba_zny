@@ -1,3 +1,4 @@
+import { sessionListQueryOptions } from "@/lib/session-list-query"
 import {
   chatGroupsApi,
   patchSessionCaches,
@@ -100,6 +101,7 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
 
   const { data, isPending, isError, refetch, hasNextPage, isFetchingNextPage, fetchNextPage } =
     useInfiniteQuery({
+    ...sessionListQueryOptions,
     queryKey: ["sessions", "mobile-drawer", user?.id ?? "anonymous", "all-topics"],
     queryFn: async ({ pageParam }) =>
       reconcileSidebarSessionPage(sessionsApi.listSessionsPaginated({
@@ -393,6 +395,7 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
 
 function MobileTopicSessions({ groupId, userId, showSdk, onNavigate }: { groupId: string; userId: string; showSdk: boolean; onNavigate: (path: string) => void }) {
   const query = useInfiniteQuery({
+    ...sessionListQueryOptions,
     queryKey: [...queryKeys.chatGroups.sessions(groupId), "mobile", userId],
     queryFn: ({ pageParam }) => reconcileSidebarSessionPage(sessionsApi.listSessionsPaginated({ chat_group_id: groupId, limit: 30, offset: pageParam })),
     initialPageParam: 0,

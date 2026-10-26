@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	bladeauth "github.com/blade-hq/blade-oauth/sdk/go"
 
@@ -27,7 +28,7 @@ import (
 
 func authChainStore(t *testing.T) *users.Store {
 	t.Helper()
-	dsn, err := db.SQLiteDSN(filepath.Join(t.TempDir(), "users.db"))
+	dsn, err := db.SQLiteDSN(filepath.Join(t.TempDir(), ".sessions.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -475,7 +476,16 @@ cookie:
 	t.Setenv("OAUTH_CONFIG_YAML_DEFAULT_PATH", "")
 
 	store := authChainStore(t)
-	chain, oauth, closeChain, err := buildLocalAuthChain(context.Background(), root, store.DB, sessions.SQLite)
+	var seq int
+	var name, path string
+	if err := store.DB.QueryRow("PRAGMA database_list").Scan(&seq, &name, &path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB.Exec(`CREATE TABLE alembic_version(version_num TEXT); INSERT INTO alembic_version VALUES('` + db.RequiredRevision + `')`); err != nil {
+		t.Fatal(err)
+	}
+	store.DB.SetMaxOpenConns(1)
+	chain, oauth, closeChain, err := buildLocalAuthChain(context.Background(), root, store.DB, sessions.SQLite, db.Options{Workspace: filepath.Dir(path)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -500,6 +510,22 @@ cookie:
 	}
 	if _, err := chain.ResolveUserID(context.Background(), bearer(bladeauth.PATPrefix+"unknown"), false); err == nil {
 		t.Fatal("an unconfigured mock identity was accepted")
+	}
+	// A busy business pool must not prevent an existing user from authenticating.
+	conn, err := store.DB.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := store.Resolve(ctx, identityFromClaims(&bladeauth.Claims{Sub: "-1", Name: "First"})); !errors.Is(err, users.ErrBusy) {
+		t.Fatalf("shared pool did not reproduce the busy identity lookup: %v", err)
+	}
+	ctx, cancel = context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if id, err := chain.ResolveUserID(ctx, bearer(bladeauth.PATPrefix+"-1"), false); err != nil || id != userID {
+		t.Fatalf("isolated identity pool failed while business pool was held: id=%q err=%v", id, err)
 	}
 }
 

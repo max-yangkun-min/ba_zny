@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/accesslog"
 	"github.com/blade-hq/blade-agent/ba/internal/admission"
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
+	"github.com/blade-hq/blade-agent/ba/internal/db"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/host/users"
 	"github.com/blade-hq/blade-agent/ba/internal/license"
@@ -99,6 +101,9 @@ func (c *localAuthChain) resolveVerified(
 
 	user, err := c.users.Resolve(ctx, identityFromClaims(verified.Claims))
 	if err != nil {
+		stats := c.users.DB.Stats()
+		slog.Warn("user identity database resolution failed", "request_id", r.Header.Get("X-Request-ID"), "error", err,
+			"pool_in_use", stats.InUse, "pool_wait_count", stats.WaitCount, "pool_wait_ms", stats.WaitDuration.Milliseconds())
 		return "", credential, nil, userResolutionError(err)
 	}
 
@@ -144,8 +149,8 @@ func (c *localAuthChain) checkLocalRevocation(ctx context.Context, token string)
 
 func identityFromClaims(claims *bladeauth.Claims) users.Identity {
 	identity := users.Identity{
-		Provider: casdoorProvider,
-		Username: firstNonEmpty(claims.PreferredUsername, claims.Name, claims.Email, claims.Sub),
+		Provider:        casdoorProvider,
+		Username:        firstNonEmpty(claims.PreferredUsername, claims.Name, claims.Email, claims.Sub),
 		DisplayName:     &claims.Name,
 		SyncDisplayName: true,
 	}
@@ -209,7 +214,7 @@ func (c *localAuthChain) licenseError(ctx context.Context, token string) error {
 }
 
 func buildLocalAuthChain(
-	ctx context.Context, repoRoot string, database *sql.DB, driver sessions.Driver,
+	ctx context.Context, repoRoot string, database *sql.DB, driver sessions.Driver, databaseOptions db.Options,
 ) (*localAuthChain, bladeauth.Config, func(), error) {
 	oauth, err := auth.LoadConfig(repoRoot)
 	if err != nil {
@@ -219,16 +224,28 @@ func buildLocalAuthChain(
 	if err != nil {
 		return nil, oauth, nil, fmt.Errorf("configure credential verification: %w", err)
 	}
+	identityDB := database
+	if driver == sessions.SQLite {
+		// Business queries must not consume the identity lookup's 500ms budget waiting for the only connection.
+		identityDB, err = db.Open(ctx, databaseOptions)
+		if err != nil {
+			verifier.Close()
+			return nil, oauth, nil, fmt.Errorf("open identity database: %w", err)
+		}
+	}
 	verifier.Start(ctx)
 	licenses := license.New("", "")
 	chain := newLocalAuthChain(
 		verifier,
-		&users.Store{DB: database, PostgreSQL: driver == sessions.PostgreSQL},
+		&users.Store{DB: identityDB, PostgreSQL: driver == sessions.PostgreSQL},
 		licenses,
 		oauth.Cookie.CookieName(),
 	)
 	return chain, oauth, func() {
 		verifier.Close()
 		_ = licenses.Close()
+		if identityDB != database {
+			_ = identityDB.Close()
+		}
 	}, nil
 }

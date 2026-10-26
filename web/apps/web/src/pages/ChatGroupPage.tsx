@@ -1,3 +1,4 @@
+import { sessionListQueryOptions } from "@/lib/session-list-query"
 import {
   chatGroupsApi,
   deleteSessionEverywhere,
@@ -62,6 +63,7 @@ function ChatGroupContent({ groupId }: { groupId: string }) {
     enabled: Boolean(groupId),
   })
   const sessionsQuery = useInfiniteQuery({
+    ...sessionListQueryOptions,
     queryKey: ["chat-groups", "sessions", groupId],
     refetchOnWindowFocus: true,
     queryFn: ({ pageParam }) =>
