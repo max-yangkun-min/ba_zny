@@ -44,3 +44,44 @@ async def test_projection_subscription_is_rejected(runner_socket):
     result = await f.sio.handlers["/"]["session:subscribe"]("owner", {"session_id": "session01", "event_format": "projection"})
     assert result is None
     f.sio.control.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("batch", [False, True])
+async def test_subscription_registers_stream_before_slow_workspace(
+    runner_socket, monkeypatch, tmp_path, batch,
+):
+    import asyncio
+    import threading
+    from blade_agent.server import workspace_watchers
+
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = threading.Event()
+
+    def workspace(_session_id):
+        loop.call_soon_threadsafe(started.set)
+        assert release.wait(5), "workspace initialization blocked stream subscription"
+        return tmp_path
+
+    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: SimpleNamespace(
+        get_session=lambda sid: SimpleNamespace(user_id="user-1", shared=False),
+        get_session_sandbox=workspace,
+    ))
+    sio = runner_socket.sio
+    event = "session:subscribe_batch" if batch else "session:subscribe"
+    item = {"session_id": "session01"}
+    payload = {"sessions": [item]} if batch else item
+    task = asyncio.create_task(sio.handlers["/"][event]("owner", payload))
+    registry = workspace_watchers._active_registry
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        result = await asyncio.wait_for(asyncio.shield(task), 3)
+        entry = result["results"][0] if batch else result
+        assert entry["ok"]
+        sio.control.assert_awaited_once()
+        assert not release.is_set()
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+        await registry.disconnect("owner")

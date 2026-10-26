@@ -478,15 +478,6 @@ def register_handlers(sio: BusinessSocket) -> None:
             )
             await sio.enter_room(sid, room)
             await _refresh_session_access_host(sio, sid, session_id)
-            engine = get_engine()
-            session = await asyncio.to_thread(engine.get_session, session_id)
-            if session is not None:
-                await asyncio.to_thread(ensure_session_user_home, engine, session)
-            workspace_path = await asyncio.to_thread(
-                engine.get_session_sandbox, session_id
-            )
-            if (isinstance(workspace_path, Path)):
-                await workspace_watchers.subscribe(sid, session_id, workspace_path)
         if log_subscription_generations.get(key) is not generation:
             return {
                 "ok": False,
@@ -502,6 +493,18 @@ def register_handlers(sio: BusinessSocket) -> None:
             mode=item.mode,
             stream_tokens=item.internal_stream_tokens,
         )
+        if log_subscription_generations.get(key) is generation:
+            if item.mode == "full":
+                async def resolve_workspace() -> Path | None:
+                    engine = get_engine()
+                    session = await asyncio.to_thread(engine.get_session, session_id)
+                    if session is not None:
+                        await asyncio.to_thread(ensure_session_user_home, engine, session)
+                    return await asyncio.to_thread(engine.get_session_sandbox, session_id)
+
+                workspace_watchers.subscribe_deferred(sid, session_id, resolve_workspace)
+            else:
+                await workspace_watchers.unsubscribe(sid, session_id)
         return {
             "ok": True,
             "session_id": session_id,

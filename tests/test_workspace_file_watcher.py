@@ -110,3 +110,24 @@ def test_changed_snapshot_paths_reports_each_kind_and_gives_up_when_too_many() -
     assert changed_snapshot_paths(current, current) == []
     many = {f"f{i}.txt": 1 for i in range(MAX_REPORTED_CHANGES + 1)}
     assert changed_snapshot_paths({}, many) is None
+
+
+@pytest.mark.asyncio
+async def test_subscription_root_probe_does_not_block_event_loop(tmp_path, monkeypatch):
+    caller_thread = threading.get_ident()
+    checked = []
+    original = FileWatcher._visible_root_is_empty
+
+    def probe(path):
+        checked.append(threading.get_ident())
+        return original(path)
+
+    monkeypatch.setattr(FileWatcher, "_visible_root_is_empty", staticmethod(probe))
+    watcher = FileWatcher(
+        "session", tmp_path, lambda _session_id: asyncio.sleep(0), offload_root_probe=True,
+    )
+    try:
+        await watcher.start()
+        assert checked and all(t != caller_thread for t in checked)
+    finally:
+        await watcher.stop()

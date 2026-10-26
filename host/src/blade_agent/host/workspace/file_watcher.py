@@ -116,6 +116,7 @@ class FileWatcher:
         on_change: Callable[[str, list[str] | None], Awaitable[None]],
         *,
         poll_interval: float | None = None,
+        offload_root_probe: bool = False,
     ) -> None:
         self.session_id = session_id
         self.workspace_path = workspace_path
@@ -124,13 +125,19 @@ class FileWatcher:
         self._task: asyncio.Task | None = None
         self._last_snapshot: dict[str, int] | None = None
         self._running = False
+        self._offload_root_probe = offload_root_probe
 
     async def start(self) -> None:
         """Start monitoring as background task."""
         if self._task is not None:
             return
 
-        if self._visible_root_is_empty(self.workspace_path):
+        # Direct callers retain the empty-workspace fast path even when the
+        # default executor is busy. Server subscriptions opt out of any sync IO.
+        empty = (await asyncio.to_thread(self._visible_root_is_empty, self.workspace_path)
+                 if self._offload_root_probe
+                 else self._visible_root_is_empty(self.workspace_path))
+        if empty:
             self._last_snapshot = {}
         else:
             self._last_snapshot = await asyncio.to_thread(
