@@ -110,6 +110,15 @@ describe("logout", () => {
     unsubscribe()
   })
 
+  it.each(["checkAuth", "hydrateFromCookie"] as const)("%s 在身份验证成功但未返回凭据时保留已验证的 token", async (action) => {
+    getMeApi.mockResolvedValue({ token: null, id: "user-a", username: "user-a", avatar_url: null })
+
+    await useAuthStore.getState()[action]()
+
+    expect(useAuthStore.getState().token).toBe("user-a-token")
+    expect(useAuthStore.getState().user?.id).toBe("user-a")
+  })
+
   it("登出后迟到的身份检查不能恢复旧账号", async () => {
     let resolveMe: (value: unknown) => void
     getMeApi.mockImplementation(() => new Promise((resolve) => { resolveMe = resolve }))

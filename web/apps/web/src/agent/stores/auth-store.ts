@@ -107,7 +107,7 @@ function finishAuth(
 ) {
   if (get().loggingOut) return
   set({
-    token: payload.token,
+    token: payload.token || get().token,
     socketAuthToken: null,
     user: payload.user,
     loading: false,
