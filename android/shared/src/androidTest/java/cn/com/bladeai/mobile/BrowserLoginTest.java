@@ -95,9 +95,7 @@ public class BrowserLoginTest {
                 Intent returned;
                 if (https) returned = new Intent(Intent.ACTION_VIEW, base.buildUpon().encodedFragment(payload).build());
                 else {
-                    try { returned = Intent.parseUri("intent://oauth/callback?" + payload + "#Intent;scheme=" + appId + ";package=" + appId + ";end", Intent.URI_INTENT_SCHEME); }
-                    catch (java.net.URISyntaxException error) { throw new AssertionError(error); }
-                    assertEquals(appId, returned.getPackage());
+                    returned = new Intent(Intent.ACTION_VIEW, Uri.parse(appId + "://oauth/callback?" + payload));
                 }
                 login.get().handle(returned);
             });

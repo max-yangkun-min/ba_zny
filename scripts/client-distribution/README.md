@@ -41,4 +41,4 @@ Windows 自动检查、下载并提示用户安装；设置中也可手动检查
 
 ## Android 登录返回域名
 
-将 `.well-known/assetlinks.json` 部署到下载根目录的同名路径，将 `android-login.html` 放在根目录，并更新本目录 nginx 配置。关联使用已发布 Android 团队证书，BA/PA 仅接收各自 `/auth/{ba|pa}/android` 路径。域名未关联时，回调页提供指定包名的私有 Intent 链接；后端完成页另有私有 scheme 备用入口，适用于私有部署无法访问中央站点的情况。所有入口仍依赖 App 本机的 PKCE verifier，不接收任意服务器地址或访问令牌。
+将 `.well-known/assetlinks.json` 部署到下载根目录的同名路径，将 `android-login.html` 放在根目录，并更新本目录 nginx 配置。关联使用已发布 Android 团队证书，BA/PA 仅接收各自 `/auth/{ba|pa}/android` 路径。完成页及中央回调页使用 App 私有 scheme 返回，HTTPS 应用链接作为第二入口；不使用指定包名的 Intent 链接，避免 Jelly 因包可见性误跳应用商店。所有入口仍依赖 App 本机的 PKCE verifier，不接收任意服务器地址或访问令牌。

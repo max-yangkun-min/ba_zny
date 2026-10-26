@@ -608,10 +608,17 @@ def _android_code(client, app="ba", verifier="a" * 43, origin=CLIENT_ORIGIN):
         },
     )
     assert result.status_code == 200
+    app_id = "cn.com.bladeai.agent" if app == "ba" else "cn.com.bladeai.personalagent"
+    private_link = html.unescape(re.search(r'href="(cn\.com\.bladeai\.[^\"]+)"', result.text).group(1))
+    private_url = urlsplit(private_link)
+    assert (private_url.scheme, private_url.netloc, private_url.path) == (app_id, "oauth", "/callback")
+    assert parse_qs(private_url.query)["state"] == [STATE]
+    assert "intent://" not in result.text
     link = html.unescape(re.search(r'href="(https://dl[^\"]+)"', result.text).group(1))
     assert urlsplit(link).path == f"/auth/{app}/android"
     assert "access_token" not in link and verifier not in link
-    return parse_qs(urlsplit(link).fragment)["code"][0]
+    assert parse_qs(private_url.query) == parse_qs(urlsplit(link).fragment)
+    return parse_qs(private_url.query)["code"][0]
 
 
 def test_android_pkce_cookie_session_and_replay(sdk_client):

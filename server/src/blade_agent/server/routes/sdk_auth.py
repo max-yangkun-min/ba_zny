@@ -336,7 +336,8 @@ def _completion_page(
             if android_app == "ba"
             else "cn.com.bladeai.personalagent"
         )
-        private_callback = f"intent://oauth/callback?{urlencode(payload)}#Intent;scheme={app_id};package={app_id};end"
+        # Jelly redirects package-pinned intents to the store when package visibility hides the app.
+        private_callback = f"{app_id}://oauth/callback?{urlencode(payload)}"
         return _html_response(
             f'<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
             f'<title>{title}</title><h1>{title}</h1><p>请返回 App 完成登录。</p><a href="{escape(private_callback, quote=True)}">返回 {"Blade Agent" if android_app == "ba" else "个人助手"}</a><p><a href="{escape(callback, quote=True)}">无法打开？使用应用链接</a></p></html>',

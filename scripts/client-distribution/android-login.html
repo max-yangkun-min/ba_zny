@@ -10,7 +10,7 @@ if (product && state && state.length >= 16 && state.length <= 512) {
   const payload = new URLSearchParams();
   for (const key of ['state', 'status', 'code', 'error']) if (values.has(key)) payload.set(key, values.get(key));
   const link = document.getElementById('open');
-  link.href = `intent://oauth/callback?${payload}#Intent;scheme=${app};package=${app};end`;
+  link.href = `${app}://oauth/callback?${payload}`;
   link.textContent = product === 'ba' ? '打开 Blade Agent' : '打开个人助手';
   link.hidden = false;
 } else document.getElementById('message').textContent = '登录链接无效，请从 App 重新发起登录。';
