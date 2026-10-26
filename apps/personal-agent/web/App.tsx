@@ -203,6 +203,7 @@ function Workspace({ user }: { user: Profile }) {
         }
         if (event.data.kind === 'goals') invalidate('goals');
         if (event.data.kind === 'rules') invalidate('rules');
+        if (event.data.kind === 'push') invalidate('pushTokens');
         if (event.data.kind === 'channel') invalidate('channelEvents');
         if (event.data.kind === 'state') { invalidate('snapshot'); invalidate('question'); invalidate('artifacts'); invalidate('workDetail'); invalidate('workDebugEntries'); }
         if (event.data.kind === 'debug') { invalidate('debug'); invalidate('taskProgress'); invalidate('workDetail'); invalidate('workDebugEntries'); }

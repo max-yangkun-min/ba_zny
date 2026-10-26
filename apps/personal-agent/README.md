@@ -50,6 +50,7 @@ pnpm --filter @agent/personal-agent dev
 - Debug 只读展示已暴露的对话、工具调用、结果、任务状态与错误，并提供对应 BA 会话的直达链接。BA 主侧栏筛选 default 模板，自定义 Solution 会话不会出现在该列表。
 - 主智能体拥有委派、追加、停止、消息发布及 schedule_* 定时管理工具；执行对话拥有 send_user_message 和停止当前定时安排的 schedule_stop。 两种角色均提供邮件工具 get_email_identity、send_email、get_email_delivery。
 - 各角色禁用 fork:Agent、workflow:run。配置层向 main 开放 AskUserQuestion，是否调用沿用现有助手策略；worker 使用 BA headless 执行，不直接提问，缺少信息时通过 submit_result 交回原因，由主助手澄清。proactive 和 display 不向用户提问，无人值守的定时任务继续遵守不提问约定。
+- 主助手另有 list_push_endpoints / create_push_endpoint，可按需给出推送地址或新建一个。停用、重置、删除地址会让已接入的外部系统立刻失效，只在设置的「推送」里由用户操作，不提供对应工具。每个用户首次登录时自动得到一个「默认推送」地址；已有地址的用户不补，删除或停用后也不会被重新创建，重置助手不影响地址。
 - 消息与附件发布独立于任务完成；消息不能编辑或撤回。用户没有停止任务接口。
 - 任务失败只进入内部记录，不自动发布失败通知。正常 BA 终态作为 naive 任务状态，结束摘要作为内部回执返回主智能体。
 - 本地工具效果与幂等回执在同一数据库事务提交，requestId 重试不重复发布或委派；外部邮件先保存不可变请求，再使用 Resend 幂等键发送。

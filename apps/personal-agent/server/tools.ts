@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { basename } from 'node:path';
 import { createHash } from 'node:crypto';
 import type { Engine } from './engine.js';
+import { pushUrl } from './router.js';
 import type { ActivityInput } from './work-store.js';
 import type { Attachment } from '../shared/types.js';
 import type { ConversationRow } from './store.js';
@@ -330,6 +331,42 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
       if (!engine.store.deleteRule(conversation.owner, input.ruleId)) throw new Error('规则不存在');
       return { deleted: true };
     })))
+    registerTool('list_push_endpoints', {
+      description: '查看用户已有的外部推送地址，用于把地址交给外部系统、网页钩子或脚本推送事件。用户没有主动问推送时不要提起这件事。',
+      inputSchema: {},
+    }, (input, signal) => result(async () => {
+      guard(signal);
+      const endpoints = engine.store.pushTokens(conversation.owner).map(item => ({
+        label: item.label, enabled: item.enabled, lastUsedAt: item.lastUsedAt,
+        url: item.token ? pushUrl(engine, item.token) : '',
+      }));
+      return { endpoints };
+    }));
+    registerTool('create_push_endpoint', {
+      description: '新建一个推送地址。只在用户明确要接一个新的外部来源、且已有地址不合适时使用；默认地址已经能接收任何来源。新建前先确认名称，不要让用户回答技术问题。',
+      inputSchema: { requestId, label: z.string().trim().max(60).default('').describe('便于用户辨认的名称，例如来源系统名') },
+    }, (input, signal) => result(async () => {
+      // The address is a bearer credential, so it must stay out of the places
+      // the generic execute() path writes: tool_receipts is plaintext, and
+      // push_tokens.token_secret is encrypted. The receipt keeps only the token
+      // id and a retry reads the URL back from the encrypted column.
+      guard(signal);
+      const digest = createHash('sha256').update(JSON.stringify({ name: 'create_push_endpoint', input })).digest('hex');
+      const cached = engine.store.get<{ digest: string; result: string }>('SELECT digest,result FROM tool_receipts WHERE conversation_id=? AND request_id=?', conversation.id, input.requestId);
+      if (cached) {
+        if (cached.digest !== digest) throw new Error('requestId 已用于另一动作');
+        const token = engine.store.pushTokens(conversation.owner).find(item => item.id === JSON.parse(cached.result).tokenId);
+        if (!token) throw new Error('推送地址已被删除');
+        return { endpoint: { label: token.label, url: pushUrl(engine, token.token) } };
+      }
+      guard(signal);
+      const created = engine.store.transaction(() => {
+        const token = engine.store.createPushToken(conversation.owner, input.label);
+        engine.store.run('INSERT INTO tool_receipts VALUES(?,?,?,?,?)', conversation.id, input.requestId, 'create_push_endpoint', digest, JSON.stringify({ tokenId: token.id }));
+        return token;
+      });
+      return { endpoint: { label: created.label, url: pushUrl(engine, created.token) } };
+    }));
   }
   // A tool registered but not named here exists, is never listed by BA, and
   // therefore fails silently — exactly how the rule tools once shipped
@@ -343,7 +380,11 @@ export function conversationTools(engine: Engine, conversation: ConversationRow)
 
 const CONNECTOR_TOOLS = ['list_connectors', 'request_connector_connection'] as const;
 const EMAIL_TOOLS = ['get_email_identity', 'send_email', 'get_email_delivery'] as const;
-export const MAIN_TOOLS = ['query_work_records', 'goal_list', 'goal_get', 'goal_create', 'goal_update', 'goal_delete', 'goal_timeline', 'send_user_message', ...CONNECTOR_TOOLS, ...EMAIL_TOOLS, 'delegate_task', 'append_task', 'stop_task', 'schedule_create', 'schedule_list', 'schedule_get', 'schedule_update', 'schedule_stop', 'schedule_start', 'schedule_renew', 'schedule_delete', 'schedule_runs', 'list_rules', 'add_rule', 'update_rule', 'delete_rule'] as const;
+const PUSH_TOOLS = ['list_push_endpoints', 'create_push_endpoint'] as const;
+// No tool rotates, disables or deletes an address: each of those invalidates a
+// URL an external system is already calling, so those live only in the settings
+// page, where the user sees the consequence firsthand.
+export const MAIN_TOOLS = ['query_work_records', 'goal_list', 'goal_get', 'goal_create', 'goal_update', 'goal_delete', 'goal_timeline', 'send_user_message', ...CONNECTOR_TOOLS, ...EMAIL_TOOLS, 'delegate_task', 'append_task', 'stop_task', 'schedule_create', 'schedule_list', 'schedule_get', 'schedule_update', 'schedule_stop', 'schedule_start', 'schedule_renew', 'schedule_delete', 'schedule_runs', 'list_rules', 'add_rule', 'update_rule', 'delete_rule', ...PUSH_TOOLS] as const;
 export const WORKER_TOOLS = ['send_user_message', ...CONNECTOR_TOOLS, ...EMAIL_TOOLS, 'schedule_stop'] as const;
 
 export const DISPLAY_TOOLS = ['query_work_records', 'update_work_activities'] as const;

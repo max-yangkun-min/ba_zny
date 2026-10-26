@@ -49,7 +49,7 @@ export function registerAuth(app: FastifyInstance, config: Config, engine: Engin
       engine.blade.updateToken(granted.user.id);
       await engine.profiles.refresh(granted.user.id);
       reply.setCookie('pa_session', engine.store.login(granted.user.id), { ...cookie, maxAge: 30 * 86400 });
-      engine.store.main(granted.user.id); engine.wake(); return { ok: true };
+      engine.store.main(granted.user.id); engine.store.ensureDefaultPushToken(granted.user.id); engine.wake(); return { ok: true };
     } catch (error) { return reply.code(502).send({ error: engine.safeError(error) }); }
   });
   app.post('/api/auth/logout', async (request, reply) => {

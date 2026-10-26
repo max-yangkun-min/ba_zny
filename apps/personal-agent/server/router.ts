@@ -311,7 +311,9 @@ export function createRouter(engine: Engine) {
 }
 export type AppRouter = ReturnType<typeof createRouter>;
 
-function pushUrl(engine: Engine, token: string): string {
+/** The URL an external system posts events to. Shared with the assistant tools
+ * so the address shown in settings and the one handed out in chat never differ. */
+export function pushUrl(engine: Engine, token: string): string {
   return `${engine.config.publicUrl}/api/push/${token}`;
 }
 

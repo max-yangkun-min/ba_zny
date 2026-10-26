@@ -5,12 +5,18 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AgentSession } from '@blade-hq/agent-client';
 import type { Engine } from '../server/engine.js';
-import { Store, hash } from '../server/store.js';
+import { Store, DEFAULT_PUSH_LABEL, hash } from '../server/store.js';
 
 process.argv.push('--no-listen');
 const { createApp } = await import('../server/index.js');
 
 /** A bare store, for the token-management behaviour that needs no HTTP. */
+/** Rewrites push_default_grants back to the previous release's shape, so the
+ * next open runs the real migration instead of the tests faking it. */
+function demoteGrantsSchema(store: Store) {
+  store.db.exec('DROP TABLE push_default_grants; CREATE TABLE push_default_grants(owner TEXT PRIMARY KEY REFERENCES users(id), granted_at TEXT NOT NULL);');
+}
+
 import { testConfig, TEST_BA_URL } from './support.js';
 
 async function makeStore() {
@@ -428,4 +434,132 @@ test('oversized event data and raw are rejected before persistence', async () =>
     }
     assert.equal(store.channelEvents('u1').length, 0);
   } finally { await cleanup(); }
+});
+
+
+test('a new user starts with one enabled default endpoint', async () => {
+  const { store, cleanup } = await makeStore();
+  try {
+    assert.equal(store.pushTokens('u1').length, 0);
+    store.ensureDefaultPushToken('u1');
+    const [endpoint] = store.pushTokens('u1');
+    assert.equal(endpoint.label, DEFAULT_PUSH_LABEL);
+    assert.equal(endpoint.enabled, true);
+    assert.equal(store.pushTokenOwner(endpoint.token)?.owner, 'u1');
+  } finally { cleanup(); }
+});
+
+test('the default endpoint is added once, never reset, and a deleted or disabled one stays that way', async () => {
+  const { store, cleanup } = await makeStore();
+  try {
+    const own = store.createPushToken('u1', '自己的');
+    store.ensureDefaultPushToken('u1');
+    assert.deepEqual(store.pushTokens('u1').map(token => token.label), ['自己的']);
+
+    store.saveUser({ id: 'u2', name: '用户二', avatar: null }, 'ba-u2');
+    store.ensureDefaultPushToken('u1');
+    assert.deepEqual(store.pushTokens('u1').map(token => token.label), ['自己的'], '已有地址的用户不补默认地址');
+    store.ensureDefaultPushToken('u2');
+    const [defaultEndpoint] = store.pushTokens('u2');
+    store.enablePushToken('u2', defaultEndpoint.id, false);
+    store.ensureDefaultPushToken('u2');
+    assert.equal(store.pushTokens('u2')[0].enabled, false);
+
+    assert.equal(store.deletePushToken('u2', defaultEndpoint.id), true);
+    assert.equal(store.pushTokens('u2').length, 0, 'delete 先于 ensure 生效');
+    store.ensureDefaultPushToken('u2');
+    assert.equal(store.pushTokens('u2').length, 0, '删光后再次登录不会补回默认地址');
+
+    // Resetting the assistant keeps addresses: external systems already hold
+    // them, so re-creating one would silently break every wired webhook.
+    store.createPushToken('u2', '接好的');
+    await store.reset('u2');
+    assert.deepEqual(store.pushTokens('u2').map(token => token.label), ['接好的']);
+    assert.equal(own.label, '自己的');
+  } finally { cleanup(); }
+});
+
+test('a user who already had an address is recorded as granted without gaining a default', async () => {
+  const { store, cleanup } = await makeStore();
+  try {
+    const own = store.createPushToken('u1', '自己的');
+    store.saveUser({ id: 'u2', name: '用户二', avatar: null }, 'ba-u2');
+    const legacy = store.createPushToken('u2', '旧版本建的');
+    store.ensureDefaultPushToken('u2');
+    assert.deepEqual(store.pushTokens('u2').map(token => token.label), ['旧版本建的']);
+    store.deletePushToken('u2', legacy.id);
+    store.ensureDefaultPushToken('u2');
+    assert.equal(store.pushTokens('u2').length, 0, '删掉旧地址后不会被补一条默认地址');
+    assert.equal(own.label, '自己的');
+  } finally { cleanup(); }
+});
+
+test('upgrading an existing database does not backfill a default endpoint', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'pa-push-upgrade-'));
+  try {
+    // A database from the previous release: no created_at column on
+    // push_default_grants, two accounts, one with an address and one that never
+    // created any.
+    const before = new Store(directory, { baUrl: TEST_BA_URL });
+    before.saveUser({ id: 'with-token', name: '有地址', avatar: null }, 'ba-1');
+    before.saveUser({ id: 'no-token', name: '没地址', avatar: null }, 'ba-2');
+    before.createPushToken('with-token', '旧的');
+    demoteGrantsSchema(before);
+    before.close();
+
+    const upgraded = new Store(directory, { baUrl: TEST_BA_URL });
+    try {
+      upgraded.ensureDefaultPushToken('with-token');
+      upgraded.ensureDefaultPushToken('no-token');
+      assert.deepEqual(upgraded.pushTokens('with-token').map(token => token.label), ['旧的']);
+      assert.equal(upgraded.pushTokens('no-token').length, 0, '老用户不补默认地址');
+
+      // The grant recorded at migration keeps holding: deleting the old address
+      // still does not bring a default back on the next login.
+      upgraded.deletePushToken('with-token', upgraded.pushTokens('with-token')[0].id);
+      upgraded.ensureDefaultPushToken('with-token');
+      assert.equal(upgraded.pushTokens('with-token').length, 0);
+
+      // Someone signing in for the first time after the upgrade does get one.
+      upgraded.saveUser({ id: 'new-user', name: '新用户', avatar: null }, 'ba-3');
+      upgraded.ensureDefaultPushToken('new-user');
+      assert.deepEqual(upgraded.pushTokens('new-user').map(token => token.label), [DEFAULT_PUSH_LABEL]);
+    } finally { upgraded.close(); }
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('a login interrupted before granting still gets its default endpoint after restart', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'pa-push-crash-'));
+  try {
+    // The grants schema already exists here, so later starts must not treat
+    // existing users as "pre-feature": saveUser ran, ensureDefaultPushToken
+    // did not, and that user is still due their address.
+    const first = new Store(directory, { baUrl: TEST_BA_URL });
+    first.saveUser({ id: 'interrupted', name: '中断登录', avatar: null }, 'ba-1');
+    first.close();
+
+    const restarted = new Store(directory, { baUrl: TEST_BA_URL });
+    try {
+      restarted.ensureDefaultPushToken('interrupted');
+      assert.deepEqual(restarted.pushTokens('interrupted').map(token => token.label), [DEFAULT_PUSH_LABEL]);
+    } finally { restarted.close(); }
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('a user that existed before the grants schema is backed off exactly once', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'pa-push-once-'));
+  try {
+    const before = new Store(directory, { baUrl: TEST_BA_URL });
+    before.saveUser({ id: 'old', name: '老用户', avatar: null }, 'ba-1');
+    demoteGrantsSchema(before);
+    before.close();
+
+    const upgraded = new Store(directory, { baUrl: TEST_BA_URL });
+    upgraded.ensureDefaultPushToken('old');
+    assert.equal(upgraded.pushTokens('old').length, 0, '升级时不补默认地址');
+    // A later sign-in must not be mistaken for the migration window either.
+    upgraded.ensureDefaultPushToken('old');
+    assert.equal(upgraded.pushTokens('old').length, 0);
+    upgraded.close();
+  } finally { rmSync(directory, { recursive: true, force: true }); }
 });

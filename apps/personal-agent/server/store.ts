@@ -13,6 +13,9 @@ import type { InboundEvent } from './event-payload.js';
 
 export const id = () => randomUUID();
 export const now = () => new Date().toISOString();
+/** Label of the address every user starts with. Shared with the settings page
+ * and the assistant tools so all three name it the same way. */
+export const DEFAULT_PUSH_LABEL = '默认推送';
 
 const renderRules = (rules: Pick<Rule, 'text'>[]) => rules.map(rule => rule.text.split('\n')
   .map((line, index) => index === 0 ? `- ${line}` : `  ${line}`).join('\n')).join('\n');
@@ -211,6 +214,12 @@ export class Store {
         token_secret TEXT, label TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1,
         created_at TEXT NOT NULL, last_used_at TEXT);
       CREATE INDEX IF NOT EXISTS push_token_owner ON push_tokens(owner);
+      -- Whether this user already got their starting push address. A row means
+      -- "done, never again"; the tokens themselves cannot say that, because a
+      -- user who deleted their only address has none left and would otherwise
+      -- look like a new user on every later login.
+      CREATE TABLE IF NOT EXISTS push_default_grants(owner TEXT PRIMARY KEY REFERENCES users(id), granted_at TEXT NOT NULL,
+        created_at TEXT);
       -- Behaviour rules the user teaches the assistant. Kept per owner and
       -- sent with each main turn as a context snapshot.
       CREATE TABLE IF NOT EXISTS rules(
@@ -228,6 +237,18 @@ export class Store {
       this.db.exec("ALTER TABLE conversations ADD COLUMN role TEXT NOT NULL DEFAULT 'main'; UPDATE conversations SET role='worker' WHERE task_id IS NOT NULL;");
     }
     this.db.exec("DROP INDEX IF EXISTS one_main; CREATE UNIQUE INDEX one_main ON conversations(owner) WHERE role='main'; CREATE UNIQUE INDEX IF NOT EXISTS one_display ON conversations(owner) WHERE role='display';");
+    // Accounts that already exist are not new users, so record them as handled
+    // without giving them a default address. This runs exactly once, on the
+    // start that first adds the created_at column, which is the schema marker —
+    // running it on every start would also catch a user whose login was
+    // interrupted after saveUser but before ensureDefaultPushToken, and that
+    // user would then never get the address they were promised.
+    const grantColumns = this.db.prepare('PRAGMA table_info(push_default_grants)').all() as { name: string }[];
+    if (!grantColumns.some(c => c.name === 'created_at')) {
+      this.db.exec(`ALTER TABLE push_default_grants ADD COLUMN created_at TEXT;
+        INSERT OR IGNORE INTO push_default_grants(owner, granted_at)
+          SELECT id, 'pre-feature' FROM users;`);
+    }
     this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS one_proactive ON conversations(owner) WHERE role='proactive';");
     const goalColumns = this.db.prepare('PRAGMA table_info(goals)').all() as { name: string }[];
     if (!goalColumns.some(c => c.name === 'summary')) this.db.exec('ALTER TABLE goals ADD COLUMN summary TEXT; ALTER TABLE goals ADD COLUMN summary_updated_at TEXT; ALTER TABLE goals ADD COLUMN summary_event_sequence INTEGER REFERENCES goal_events(sequence) ON DELETE SET NULL;');
@@ -509,7 +530,32 @@ export class Store {
     const createdAt = now();
     this.run('INSERT INTO push_tokens(id,owner,token_hash,token_secret,label,enabled,created_at) VALUES(?,?,?,?,?,1,?)',
       tokenId, owner, hash(token), this.encrypt(token), label.slice(0, 60), createdAt);
+    // Tells an open settings page to reload its list, whichever path created
+    // the address: the settings mutation or the assistant's tool.
+    this.event(owner, 'push');
     return { id: tokenId, token, label, createdAt };
+  }
+  /** Every user gets one usable address when first signing in, so a webhook can
+   * be wired up before anyone opens the settings page.
+   *
+   * This runs on every successful login, so it must be idempotent across later
+   * logins, not just within one: `push_default_grants` records that a user has
+   * been through this once, and after that the answer is always no. Only the
+   * grant decides. The tokens cannot stand in for it, because a user who deleted
+   * their only address has none left and would look new every time they sign in;
+   * an existing address likewise keeps the list as it is. Deleting the grant
+   * would make the next login mint a new default, which is the escape hatch if
+   * this ever needs redoing. */
+  ensureDefaultPushToken(owner: string) {
+    this.transaction(() => {
+      if (this.get('SELECT owner FROM push_default_grants WHERE owner=?', owner)) return;
+      // A user who already has an address is not new either, even if they were
+      // created before this table existed. Record them without adding one, so
+      // deleting that address later still does not bring a default back.
+      if (!this.get('SELECT id FROM push_tokens WHERE owner=? LIMIT 1', owner)) this.createPushToken(owner, DEFAULT_PUSH_LABEL);
+      const at = now();
+      this.run('INSERT INTO push_default_grants VALUES(?,?,?)', owner, at, at);
+    });
   }
   rotatePushToken(owner: string, tokenId: string): { token: string } | undefined {
     const token = randomBytes(32).toString('base64url');
