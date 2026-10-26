@@ -19,7 +19,7 @@ export interface SessionComputer {
   last_seen_at?: string | null
   /** 这台电脑此刻连着后端。由服务端读心跳时间判定，不做实时探测。 */
   online: boolean
-  /** 这次会话已经启动了它。和 `online` 互相独立。 */
+  /** 本次会话可用，默认启用，明确停用后为 false。和 `online` 互相独立。 */
   enabled: boolean
 }
 

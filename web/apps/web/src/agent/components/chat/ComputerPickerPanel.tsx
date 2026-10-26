@@ -44,7 +44,7 @@ function asSessionComputer(computer: AccountComputer): SessionComputer {
     created_at: computer.created_at,
     last_seen_at: computer.last_seen_at ?? null,
     online: computer.online,
-    enabled: false,
+    enabled: true,
   }
 }
 
@@ -52,14 +52,14 @@ export function ComputerPickerPanel({
   sessionId,
   onConnectComputer,
   query = "",
-  pendingSelection,
-  onPendingSelectionChange,
+  excludedSelection,
+  onExcludedSelectionChange,
 }: {
   sessionId: string | null
   onConnectComputer: () => void
   query?: string
-  pendingSelection?: string[]
-  onPendingSelectionChange?: (ids: string[]) => void
+  excludedSelection?: string[]
+  onExcludedSelectionChange?: (ids: string[]) => void
 }) {
   const queryClient = useQueryClient()
 
@@ -135,7 +135,7 @@ export function ComputerPickerPanel({
     <div className="py-0.5">
       {visible.length > 0 ? (
         <div className="px-3 pb-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
-          {sessionId ? "勾选本次对话可以使用的电脑" : "勾选后，这段对话可以使用这些电脑（发送时生效）"}
+          {sessionId ? "勾选本次对话可以使用的电脑" : "默认可用，取消勾选的电脑不会参与这段对话（发送时生效）"}
         </div>
       ) : null}
       {visible.length === 0 ? (
@@ -147,7 +147,7 @@ export function ComputerPickerPanel({
       {visible.map((computer) => {
         const state = computerState(computer)
         const version = computerDaemonVersion(computer)
-        const checked = sessionId ? computer.enabled : (pendingSelection ?? []).includes(computer.id)
+        const checked = sessionId ? computer.enabled : !(excludedSelection ?? []).includes(computer.id)
         const hint = STATE_HINT[state]
         return (
           <label
@@ -161,11 +161,11 @@ export function ComputerPickerPanel({
               aria-label={`${computer.label} 本次对话可用`}
               onChange={(event) => {
                 if (!sessionId) {
-                  const current = pendingSelection ?? []
-                  onPendingSelectionChange?.(
+                  const current = excludedSelection ?? []
+                  onExcludedSelectionChange?.(
                     event.target.checked
-                      ? [...current, computer.id]
-                      : current.filter((id) => id !== computer.id),
+                      ? current.filter((id) => id !== computer.id)
+                      : [...current, computer.id],
                   )
                   return
                 }

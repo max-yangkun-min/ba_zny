@@ -349,6 +349,7 @@ async def _start_project_bootstrap(
     initial_mode: str = "executing",
     reasoning_level: str | None = None,
     registry_token: str | None = None,
+    excluded_computers: list[str] | None = None,
 ) -> str:
     return await start_project_bootstrap(
         project,
@@ -372,6 +373,7 @@ async def _start_project_bootstrap(
         initial_mode=initial_mode,
         reasoning_level=reasoning_level,
         registry_token=registry_token,
+        excluded_computers=excluded_computers,
     )
 
 
@@ -587,6 +589,7 @@ async def check_path(
 
 
 class CreateProjectRequest(BaseModel):
+    excluded_computers: list[str] = Field(default_factory=list)
     description: str = ""
     create_mode: str  # "blank" | "local"
     source_path: str = ""  # local 模式的一次性复制来源
@@ -935,7 +938,12 @@ async def create_project(
             refs = TypeAdapter(list[SkillRef]).validate_json(str(form.get("refs") or "[]"))
         except ValidationError as exc:
             raise HTTPException(422, "技能引用格式无效") from exc
+        try:
+            excluded_computers = TypeAdapter(list[str]).validate_json(str(form.get("excluded_computers") or "[]"))
+        except ValidationError as exc:
+            raise HTTPException(422, "电脑选择格式无效") from exc
         req = CreateProjectRequest(
+            excluded_computers=excluded_computers,
             refs=refs,
             description=str(form.get("description") or ""),
             create_mode=str(form.get("create_mode") or "blank"),
@@ -1061,6 +1069,7 @@ async def create_project(
                 else ProjectBootstrapOrigin.NEW
             ),
             template_name=req.template_name,
+            excluded_computers=req.excluded_computers,
             original_requirement=req.original_requirement,
             refs=[ref.model_dump() for ref in req.refs],
             initial_mode=req.initial_mode,

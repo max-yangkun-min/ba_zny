@@ -674,8 +674,8 @@ export function HomeInput({
   const viteEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {}
   const asrEnabled = useRuntimeFeaturesStore((s) => s.asrEnabled)
   const setPendingPlugins = usePendingConnectorsStore((state) => state.setPendingPlugins)
-  const pendingComputers = usePendingConnectorsStore((state) => state.pendingComputers)
-  const setPendingComputers = usePendingConnectorsStore((state) => state.setPendingComputers)
+  const excludedComputers = usePendingConnectorsStore((state) => state.excludedComputers)
+  const setExcludedComputers = usePendingConnectorsStore((state) => state.setExcludedComputers)
   const [, navigate] = useLocation()
   const [actionSubmenu, setActionSubmenu] = useState<string | null>(null)
   const setSubmenuOpen = (name: string, open: boolean) => {
@@ -952,8 +952,8 @@ export function HomeInput({
                     pendingPluginsDisabledReason={
                       isAppDevMode ? "软件工厂会先启动项目，本次用不了待选插件" : null
                     }
-                    pendingComputers={pendingComputers}
-                    onPendingComputersChange={setPendingComputers}
+                    excludedComputers={excludedComputers}
+                    onExcludedComputersChange={setExcludedComputers}
                   />
                   {fixedTopicId === undefined ? <><div className="my-1 border-t border-border" /><CreateAnonymousSessionButton /></> : null}
 

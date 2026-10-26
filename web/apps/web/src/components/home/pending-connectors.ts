@@ -1,3 +1,4 @@
+import { BladeApiError } from "@blade-hq/agent-client"
 import { isLocalConnectorName } from "@blade-hq/agent-client/internal"
 import { getClient } from "@/agent/api/client"
 import type { SessionPluginConfigState } from "@blade-hq/agent-client/internal"
@@ -30,13 +31,13 @@ export interface ConfiguringPlugin {
 
 interface PendingConnectorsState {
   pendingPlugins: PluginConnectorSelection[]
-  pendingComputers: string[]
+  excludedComputers: string[]
   configuring: ConfiguringPlugin | null
   setPendingPlugins: (next: PluginConnectorSelection[]) => void
-  setPendingComputers: (next: string[]) => void
+  setExcludedComputers: (next: string[]) => void
   prepareForFirstMessage: (sessionId: string, plugins: PluginConnectorSelection[]) => Promise<boolean>
   activateForFirstMessage: (sessionId: string, names: string[]) => Promise<string[]>
-  applyPendingComputers: (sessionId: string) => Promise<void>
+  applyExcludedComputers: (sessionId: string) => Promise<void>
 }
 
 let settleConfig: ((configured: boolean) => void) | null = null
@@ -69,11 +70,11 @@ export const usePendingConnectorsStore = create<PendingConnectorsState>()(
   persist(
     (set, get) => ({
       pendingPlugins: [],
-  pendingComputers: [],
+  excludedComputers: [],
   configuring: null,
 
   setPendingPlugins: (next) => set({ pendingPlugins: next }),
-  setPendingComputers: (next) => set({ pendingComputers: next }),
+  setExcludedComputers: (next) => set({ excludedComputers: next }),
 
   prepareForFirstMessage: async (sessionId, plugins) => {
     for (const plugin of plugins) {
@@ -122,13 +123,18 @@ export const usePendingConnectorsStore = create<PendingConnectorsState>()(
     return activated
   },
 
-  applyPendingComputers: async (sessionId) => {
+  applyExcludedComputers: async (sessionId) => {
+    const excluded = get().excludedComputers
+    const { computers } = await getClient().computers.list(sessionId)
     await Promise.all(
-      get().pendingComputers.map(async (id) => {
+      computers.map(async ({ id, enabled }) => {
+        const selected = !excluded.includes(id)
+        if (enabled === selected) return
         try {
-          await getClient().computers.setEnabled(sessionId, id, true)
-        } catch {
-          toast.error("有一台电脑没能加入这次对话，可在连接器里重试")
+          await getClient().computers.setEnabled(sessionId, id, selected)
+        } catch (error) {
+          if (error instanceof BladeApiError && error.status === 404) return
+          throw new Error("有一台电脑的对话设置未生效，请重试")
         }
       }),
     )
@@ -139,14 +145,14 @@ export const usePendingConnectorsStore = create<PendingConnectorsState>()(
     storage: createJSONStorage(() => localStorage),
     partialize: (state) => ({
       pendingPlugins: state.pendingPlugins,
-      pendingComputers: state.pendingComputers,
+      excludedComputers: state.excludedComputers,
     }),
     merge: (persisted, current) => {
       const saved = persisted as Partial<PendingConnectorsState> | undefined
       return {
         ...current,
         pendingPlugins: sanitizeSelections(saved?.pendingPlugins),
-        pendingComputers: sanitizeComputers(saved?.pendingComputers),
+        excludedComputers: sanitizeComputers(saved?.excludedComputers),
       }
     },
   },

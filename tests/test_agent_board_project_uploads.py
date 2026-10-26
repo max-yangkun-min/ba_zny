@@ -140,6 +140,7 @@ def test_create_project_route_keeps_uploaded_relative_path(
 ) -> None:
     client = _make_client(tmp_path)
     bootstrap_uploads: list[str] = []
+    bootstrap_exclusions: list[str] = []
     bootstrap_origins: list[ProjectBootstrapOrigin] = []
 
     async def fake_start_bootstrap(
@@ -163,6 +164,7 @@ def test_create_project_route_keeps_uploaded_relative_path(
             template_name,
             original_requirement,
         )
+        bootstrap_exclusions.extend(_kwargs.get("excluded_computers") or [])
         bootstrap_uploads.extend(uploaded_files or [])
         bootstrap_origins.append(origin)
         return "bootstrap-session"
@@ -180,6 +182,7 @@ def test_create_project_route_keeps_uploaded_relative_path(
         "/api/agent-board/projects",
         headers=_auth(),
         data={
+            "excluded_computers": json.dumps(["computer-a"]),
             "name": "客户端不能指定首名",
             "description": "",
             "create_mode": "blank",
@@ -194,6 +197,7 @@ def test_create_project_route_keeps_uploaded_relative_path(
     assert (
         user_home / relative_root / "docs" / "需求说明.md"
     ).read_text() == "# 需求\n"
+    assert bootstrap_exclusions == ["computer-a"]
     assert bootstrap_uploads == ["docs/需求说明.md"]
     assert bootstrap_origins == [ProjectBootstrapOrigin.NEW]
     assert response.json()["name"] == ""

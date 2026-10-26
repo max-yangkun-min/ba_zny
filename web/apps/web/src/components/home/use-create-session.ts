@@ -172,6 +172,7 @@ export function useCreateSession() {
           form.set("description", "")
           form.set("original_requirement", finalText)
           form.set("refs", JSON.stringify(refs ?? []))
+          form.set("excluded_computers", JSON.stringify(usePendingConnectorsStore.getState().excludedComputers))
           form.set("initial_mode", mode)
           if (reasoningLevel) form.set("reasoning_level", reasoningLevel)
           form.set("model", model || "")
@@ -262,11 +263,13 @@ export function useCreateSession() {
 
         if (!reusable) {
           staged.current = { key, sessionId, sessionPath, uploadedFilePaths, identity }
-          await usePendingConnectorsStore.getState().applyPendingComputers(sessionId)
-          ensureCreateIdentity(identity)
         }
 
         const connectors = usePendingConnectorsStore.getState()
+        if (!bootstrapStarted && (reusable || connectors.excludedComputers.length > 0)) {
+          await connectors.applyExcludedComputers(sessionId)
+        }
+        ensureCreateIdentity(identity)
         const pendingPluginsToApply = bootstrapStarted ? [] : [...connectors.pendingPlugins]
         for (const ref of refs ?? []) {
           if (ref.provider !== "plugin") continue

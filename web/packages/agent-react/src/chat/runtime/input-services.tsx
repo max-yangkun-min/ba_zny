@@ -88,8 +88,8 @@ export interface InputDataState<T> {
 export interface ConnectorComputerSectionProps {
   sessionId: string | null
   query: string
-  pendingSelection?: string[]
-  onPendingSelectionChange?: (ids: string[]) => void
+  excludedSelection?: string[]
+  onExcludedSelectionChange?: (ids: string[]) => void
   /** 收起连接器面板（打开设置之类的动作前调用）。 */
   closePanel: () => void
 }

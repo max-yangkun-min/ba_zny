@@ -17,6 +17,8 @@ from ..deps import (
     get_agent_board_store,
     get_background_sessions,
     get_engine,
+    get_daemon_store,
+    get_session_computer_store,
     get_socketio_server,
 )
 from ._agent_board_messages import ProjectBootstrapOrigin, build_project_initial_message
@@ -67,6 +69,7 @@ async def start_project_bootstrap(
     initial_mode: str = "executing",
     reasoning_level: str | None = None,
     registry_token: str | None = None,
+    excluded_computers: list[str] | None = None,
 ) -> str:
     engine = get_engine()
     store = get_agent_board_store()
@@ -83,6 +86,12 @@ async def start_project_bootstrap(
         materialize_workspace=materialize_workspace,
     )
     try:
+        if excluded_computers:
+            def disable_computers() -> None:
+                for computer in get_daemon_store().list_instances(user_id):
+                    if computer.id in excluded_computers:
+                        get_session_computer_store().set_enabled(session_id, computer.id, user_id, False)
+            await asyncio.to_thread(disable_computers)
         store.add_session(
             project_id=project.id,
             session_id=session_id,

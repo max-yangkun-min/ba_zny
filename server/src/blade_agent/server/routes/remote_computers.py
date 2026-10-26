@@ -4,7 +4,7 @@
 
 - 列表与详情**一律查库**，不做实时探测——电脑离线时也要能照常返回，
   否则智能体连"它离线了"这个结论都拿不到。
-- 执行与文件操作走 daemon 的 WebSocket RPC，要求电脑在线，且必须先被本会话启动。
+- 执行与文件操作走 daemon 的 WebSocket RPC，要求电脑在线，且未被本会话停用。
 
 复用 daemon 现成的 RPC，不新增任何 daemon 协议。
 """
@@ -311,7 +311,7 @@ def _operable(
     daemon_store: DaemonStore,
     computer_store: SessionComputerStore,
 ) -> DaemonInstance:
-    """能对这台电脑动手的三个前提：会话是本人的、电脑已启动、电脑在线。"""
+    """能对这台电脑动手的三个前提：会话是本人的、电脑未停用、电脑在线。"""
     _get_owned_session(engine, session_id, user_id)
     instances = daemon_store.list_instances(user_id)
     instance = _resolve_or_404(instances, computer_ref)

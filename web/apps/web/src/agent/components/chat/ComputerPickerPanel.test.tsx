@@ -12,7 +12,7 @@ vi.mock("../../api/client", () => ({
 }))
 import { ComputerPickerPanel } from "./ComputerPickerPanel"
 
-it("requires an explicit selection even with one online account computer in desktop", async () => {
+it("enables account computers by default and records explicit exclusions", async () => {
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true)
   Reflect.set(window, "desktop", {})
   const container = document.createElement("div")
@@ -23,7 +23,7 @@ it("requires an explicit selection even with one online account computer in desk
   try {
     await act(async () => {
       root.render(<QueryClientProvider client={queryClient}>
-        <ComputerPickerPanel sessionId={null} pendingSelection={[]} onPendingSelectionChange={onChange} onConnectComputer={() => {}} />
+        <ComputerPickerPanel sessionId={null} excludedSelection={[]} onExcludedSelectionChange={onChange} onConnectComputer={() => {}} />
       </QueryClientProvider>)
     })
     await vi.waitFor(async () => {
@@ -32,7 +32,7 @@ it("requires an explicit selection even with one online account computer in desk
     })
     expect(onChange).not.toHaveBeenCalled()
     const checkbox = container.querySelector("input") as HTMLInputElement
-    expect(checkbox.checked).toBe(false)
+    expect(checkbox.checked).toBe(true)
     await act(async () => checkbox.click())
     expect(onChange).toHaveBeenCalledWith(["remote"])
   } finally {

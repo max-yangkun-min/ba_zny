@@ -431,24 +431,23 @@ const body = { model: defaultServiceModel, messages, stream: true }
 ### 远程电脑：client.computers
 
 一个会话除了自己的运行时，还可以操作用户接入的其他电脑（`blade daemon connect` 接进来的机器）。
-**默认一台都不能用**，要先为这次会话启动它。
+**用户接入的电脑默认在本次会话可用**，可以按会话停用。
 
 ```ts
 const { computers } = await client.computers.list(sessionId)
 // SessionComputerList → { computers: SessionComputer[] }
 // SessionComputer: { id, label, os, arch, home, workspace, allowed_paths,
-//                    online, enabled, is_primary, last_seen_at, ... }
+//                    online, enabled, last_seen_at, ... }
 
 await client.computers.setEnabled(sessionId, computer.id, true)   // 启动
 await client.computers.setEnabled(sessionId, computer.id, false)  // 停用
 ```
 
-`online` 和 `enabled` 是**两件独立的事**：前者指那台电脑此刻连着后端，后者指这次会话已经启动了它。
+`online` 和 `enabled` 是**两件独立的事**：前者指那台电脑此刻连着后端，后者指这次会话允许使用它（默认启用，显式停用优先）。
 离线的电脑也能先启动，等它连上就直接可用。`online` 由服务端读心跳时间判定，不做实时探测，
 所以电脑离线时列表照样返回它——你拿得到「它离线了」这个结论。
 
-`is_primary` 表示这次会话本身就跑在这台电脑上。这种电脑恒为可用，也不能停用——
-那是会话自己的工作目录所在。
+智能体与会话工作目录始终在沙盒，远程电脑只提供命令、文件与画面能力。
 
 `ComputersResource` 是 `client.computers` 的类型。
 

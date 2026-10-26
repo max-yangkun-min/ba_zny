@@ -19,7 +19,7 @@ func newCaptureCmd() *cobra.Command {
 	var computer, session string
 	c := &cobra.Command{
 		Use: "capture", Short: "查看用户电脑上的应用窗口",
-		Long: `从沙盒查看已接入电脑上的应用窗口。先用 blade remote-computer start <电脑> 为本会话启用电脑。
+		Long: `从沙盒查看已接入电脑上的应用窗口。用户接入的电脑默认在本会话可用；已停用的电脑需经用户同意后重新启用。
 
 示例：
   blade capture --computer mac-studio list

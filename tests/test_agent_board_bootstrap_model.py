@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -28,6 +28,7 @@ async def test_bootstrap_observer_cancel_preserves_actual_run(
 
     background_sessions: dict[str, asyncio.Task[None]] = {}
     submitted = []
+    set_enabled = Mock()
     refs = [{"provider": "skill", "id": "develop-skill", "label": "开发技能"}]
     status_updates: list[tuple[str, object]] = []
 
@@ -47,6 +48,7 @@ async def test_bootstrap_observer_cancel_preserves_actual_run(
 
         @staticmethod
         async def chat(*_args: object, **_kwargs: object) -> None:
+            set_enabled.assert_called_once_with("bootstrap-session", "mine", "u1", False)
             submitted.append(_kwargs)
             await asyncio.Event().wait()
 
@@ -61,6 +63,8 @@ async def test_bootstrap_observer_cancel_preserves_actual_run(
 
     sio = SimpleNamespace(emit=AsyncMock())
     monkeypatch.setattr(bootstrap, "get_engine", lambda: FakeEngine())
+    monkeypatch.setattr(bootstrap, "get_daemon_store", lambda: SimpleNamespace(list_instances=lambda user: [SimpleNamespace(id="mine")]))
+    monkeypatch.setattr(bootstrap, "get_session_computer_store", lambda: SimpleNamespace(set_enabled=set_enabled))
     monkeypatch.setattr(bootstrap, "get_agent_board_store", lambda: FakeStore())
     monkeypatch.setattr(bootstrap, "get_background_sessions", lambda: background_sessions)
     monkeypatch.setattr(bootstrap, "get_socketio_server", lambda: sio)
@@ -88,6 +92,7 @@ async def test_bootstrap_observer_cancel_preserves_actual_run(
         resolve_dir_path=lambda _path, root: root,
         get_user_home=lambda _user_id: Path("/root"),
         refs=refs,
+        excluded_computers=["mine", "deleted-or-foreign"],
     )
     task = background_sessions["bootstrap-session"]
     await asyncio.sleep(0)

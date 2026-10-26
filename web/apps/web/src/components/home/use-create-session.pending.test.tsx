@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { act } from "react"
+import { BladeApiError } from "@blade-hq/agent-client"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -32,6 +33,7 @@ const prepareSessionPluginConfig = vi.hoisted(() => vi.fn())
 const readConnector = vi.hoisted(() => vi.fn())
 const setSessionPluginActivation = vi.hoisted(() => vi.fn())
 const setEnabled = vi.hoisted(() => vi.fn())
+const listComputers = vi.hoisted(() => vi.fn())
 const sessionStore = vi.hoisted(() => ({
   setMode: vi.fn(),
 }))
@@ -66,7 +68,7 @@ vi.mock("@/agent/api/client", () => ({
   getClient: () => ({
     connectors: { read: readConnector },
     sessions: { prepareSessionPluginConfig, setSessionPluginActivation },
-    computers: { setEnabled },
+    computers: { setEnabled, list: listComputers },
   }),
 }))
 
@@ -101,9 +103,10 @@ beforeEach(() => {
   window.history.replaceState({}, "", "/chat")
   usePendingConnectorsStore.setState({
     pendingPlugins: [],
-    pendingComputers: [],
+    excludedComputers: [],
     configuring: null,
   })
+  listComputers.mockResolvedValue({ computers: [{ id: "dmi_a", enabled: true }, { id: "dmi_b", enabled: true }] })
   socketSend.mockResolvedValue(true)
   apiFetch.mockResolvedValue({ session_id: "s-new" })
   createSessionWithRequest.mockImplementation((request) => apiFetch("/api/sessions", {
@@ -364,9 +367,9 @@ describe("首页待选插件在首条消息前落地", () => {
     expect(socketSend).not.toHaveBeenCalled()
   })
 
-  it("首页待选电脑在首条消息前按现有接口登记", async () => {
-    usePendingConnectorsStore.setState({ pendingComputers: ["dmi_a", "dmi_b"] })
-    expect(usePendingConnectorsStore.getState().pendingComputers).toEqual(["dmi_a", "dmi_b"])
+  it("首页取消勾选的电脑在首条消息前停用", async () => {
+    usePendingConnectorsStore.setState({ excludedComputers: ["dmi_a", "dmi_b"] })
+    expect(usePendingConnectorsStore.getState().excludedComputers).toEqual(["dmi_a", "dmi_b"])
 
     let outcome: unknown
     let failure: unknown
@@ -379,11 +382,53 @@ describe("首页待选插件在首条消息前落地", () => {
     })
     expect(outcome).toEqual({ status: "sent", sessionId: "s-new" })
     expect(failure).toBeUndefined()
-    expect(setEnabled).toHaveBeenCalledWith("s-new", "dmi_a", true)
-
-    expect(setEnabled).toHaveBeenCalledWith("s-new", "dmi_a", true)
-    expect(setEnabled).toHaveBeenCalledWith("s-new", "dmi_b", true)
+    expect(setEnabled).toHaveBeenCalledWith("s-new", "dmi_a", false)
+    expect(setEnabled).toHaveBeenCalledWith("s-new", "dmi_b", false)
     expect(socketSend).toHaveBeenCalledTimes(1)
+  })
+
+  it("电脑停用失败时不发送，重试会再次应用排除项", async () => {
+    usePendingConnectorsStore.setState({ excludedComputers: ["dmi_a"] })
+    setEnabled.mockRejectedValueOnce(new Error("offline"))
+    await act(async () => {
+      await expect(createSession(baseParams())).rejects.toThrow("未生效")
+    })
+    expect(socketSend).not.toHaveBeenCalled()
+    await act(async () => { await createSession(baseParams()) })
+    expect(setEnabled).toHaveBeenCalledTimes(2)
+    expect(socketSend).toHaveBeenCalledTimes(1)
+  })
+
+  it("部分停用失败后重新勾选的电脑在重试时恢复可用", async () => {
+    usePendingConnectorsStore.setState({ excludedComputers: ["dmi_a", "dmi_b"] })
+    setEnabled.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error("offline"))
+    await act(async () => {
+      await expect(createSession(baseParams())).rejects.toThrow("未生效")
+    })
+    usePendingConnectorsStore.setState({ excludedComputers: ["dmi_b"] })
+    listComputers.mockResolvedValue({ computers: [{ id: "dmi_a", enabled: false }, { id: "dmi_b", enabled: true }] })
+    await act(async () => { await createSession(baseParams()) })
+    expect(setEnabled).toHaveBeenCalledWith("s-new", "dmi_a", true)
+    expect(setEnabled).toHaveBeenLastCalledWith("s-new", "dmi_b", false)
+    expect(socketSend).toHaveBeenCalledTimes(1)
+  })
+
+  it("已删除的电脑不阻止首条消息发送", async () => {
+    usePendingConnectorsStore.setState({ excludedComputers: ["deleted"] })
+    listComputers.mockResolvedValueOnce({ computers: [{ id: "deleted", enabled: true }] })
+    setEnabled.mockRejectedValueOnce(new BladeApiError(new Response(null, { status: 404 }), "找不到电脑"))
+    await act(async () => { await createSession(baseParams()) })
+    expect(socketSend).toHaveBeenCalledTimes(1)
+  })
+
+  it("软件工厂创建时提交电脑排除项，交由后端在自动首条消息前停用", async () => {
+    usePendingConnectorsStore.setState({ excludedComputers: ["dmi_a"] })
+    apiFetch.mockResolvedValue({ initialization_session_id: "bootstrap" })
+    await act(async () => { await createSession({ ...baseParams(), isAppDevMode: true }) })
+    const form = apiFetch.mock.calls[0][1].body as FormData
+    expect(form.get("excluded_computers")).toBe('["dmi_a"]')
+    expect(setEnabled).not.toHaveBeenCalled()
+    expect(socketSend).not.toHaveBeenCalled()
   })
 
   it("没有待选时不碰任何插件接口", async () => {
@@ -393,6 +438,7 @@ describe("首页待选插件在首条消息前落地", () => {
 
     expect(prepareSessionPluginConfig).not.toHaveBeenCalled()
     expect(setSessionPluginActivation).not.toHaveBeenCalled()
+    expect(setEnabled).not.toHaveBeenCalled()
     expect(socketSend).toHaveBeenCalledTimes(1)
   })
 })

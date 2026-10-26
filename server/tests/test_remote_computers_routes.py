@@ -125,7 +125,7 @@ def test_list_returns_every_computer_with_two_independent_columns(tmp_path: Path
     by_id = {c["id"]: c for c in body["computers"]}
 
     assert len(by_id) == 2
-    assert (by_id["dmi_1"]["online"], by_id["dmi_1"]["enabled"]) == (True, False)
+    assert (by_id["dmi_1"]["online"], by_id["dmi_1"]["enabled"]) == (True, True)
     assert (by_id["dmi_2"]["online"], by_id["dmi_2"]["enabled"]) == (False, True)
 
 
@@ -247,10 +247,12 @@ def test_enabled_is_scoped_to_one_session(tmp_path: Path) -> None:
         instances=[_instance("dmi_1", "mac")],
         sessions={"s1": FakeSession("s1", "u1"), "s2": FakeSession("s2", "u1")},
     )
-    harness.client.put("/api/sessions/s1/computers/mac/enabled", json={"enabled": True})
+    harness.client.put("/api/sessions/s1/computers/mac/enabled", json={"enabled": False})
 
+    own = harness.client.get("/api/sessions/s1/computers").json()["computers"][0]
+    assert own["enabled"] is False
     other = harness.client.get("/api/sessions/s2/computers").json()["computers"][0]
-    assert other["enabled"] is False
+    assert other["enabled"] is True
 
 
 def test_cannot_enable_a_computer_on_someone_elses_session(tmp_path: Path) -> None:
@@ -312,8 +314,8 @@ def _ops_harness(
     )
     harness = _harness(tmp_path, instances=[instance])
     harness.client.app.dependency_overrides[deps.get_daemon_registry] = lambda: registry
-    if enabled:
-        harness.store.set_enabled("s1", "dmi_1", "u1", True)
+    if not enabled:
+        harness.store.set_enabled("s1", "dmi_1", "u1", False)
     return harness
 
 
@@ -368,8 +370,8 @@ def test_paths_understand_home_shorthands(tmp_path: Path, path: str, expected: s
     assert body["path"] == expected
 
 
-def test_exec_rejects_an_unstarted_computer(tmp_path: Path) -> None:
-    """没 start 就能操作的话，用户在界面上取消勾选等于没收回任何权限。"""
+def test_exec_rejects_an_explicitly_disabled_computer(tmp_path: Path) -> None:
+    """停用后仍能操作的话，用户在界面上取消勾选等于没收回任何权限。"""
     registry = FakeRegistry()
     harness = _ops_harness(tmp_path, registry=registry, enabled=False)
     response = harness.client.post(

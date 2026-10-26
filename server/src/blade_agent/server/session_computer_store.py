@@ -21,7 +21,7 @@ from blade_agent.host import db
 from blade_agent.host.db_models import SessionRow
 
 from .daemon_store import DaemonInstance
-from .db_models import SessionComputerRow
+from .db_models import DaemonInstanceRow, SessionComputerRow
 
 ONLINE_TTL_SECONDS = 90
 
@@ -113,7 +113,7 @@ def build_views(
     *,
     now: datetime | None = None,
 ) -> list[SessionComputerView]:
-    """Combine registered computers with explicit session links."""
+    """Registered computers are enabled unless explicitly stopped for this session."""
     moment = now or _now()
     views: list[SessionComputerView] = []
     for inst in instances:
@@ -133,7 +133,7 @@ def build_views(
                 created_at=inst.created_at,
                 last_seen_at=inst.last_seen_at,
                 online=is_online(inst.last_seen_at, moment),
-                enabled=links.get(inst.id, False),
+                enabled=links.get(inst.id, True),
             )
         )
     return views
@@ -215,7 +215,7 @@ class SessionComputerStore:
                     SessionComputerRow.daemon_id == daemon_id,
                 )
             ).first()
-        return bool(row[0]) if row is not None else False
+        return bool(row[0]) if row is not None else True
 
     def allows_session_event(self, session_id: str, daemon_id: str, user_id: str) -> bool:
         """Authorize pushed computer data against a live, owned session in one query."""
@@ -223,12 +223,15 @@ class SessionComputerStore:
             return s.scalar(
                 sa.select(
                     sa.exists().where(
-                        SessionComputerRow.session_id == session_id,
-                        SessionComputerRow.daemon_id == daemon_id,
-                        SessionComputerRow.user_id == user_id,
-                        SessionComputerRow.enabled.is_(True),
-                        SessionRow.id == SessionComputerRow.session_id,
+                        SessionRow.id == session_id,
                         SessionRow.user_id == user_id,
+                        DaemonInstanceRow.id == daemon_id,
+                        DaemonInstanceRow.user_id == SessionRow.user_id,
+                        ~sa.exists().where(
+                            SessionComputerRow.session_id == session_id,
+                            SessionComputerRow.daemon_id == daemon_id,
+                            SessionComputerRow.enabled.is_(False),
+                        ),
                     )
                 )
             ) is True

@@ -184,7 +184,7 @@ async def test_overlapping_daemon_handshakes_keep_arrival_order(monkeypatch) -> 
 
 
 @pytest.mark.asyncio
-async def test_capture_requires_current_owned_computer_link(tmp_path, monkeypatch) -> None:
+async def test_capture_requires_current_owned_computer(tmp_path, monkeypatch) -> None:
     """A pushed image cannot bypass disabled links, tenant isolation or deleted sessions."""
     import threading
     from unittest.mock import AsyncMock
@@ -196,6 +196,7 @@ async def test_capture_requires_current_owned_computer_link(tmp_path, monkeypatc
     from blade_agent.host.db_models import SessionRow
     from blade_agent.server import deps, socketio_daemon
     from blade_agent.server.session_computer_store import SessionComputerStore
+    from blade_agent.server.daemon_store import DaemonStore
 
     path = tmp_path / "capture.db"
     store = SessionComputerStore(path)
@@ -205,8 +206,9 @@ async def test_capture_requires_current_owned_computer_link(tmp_path, monkeypatc
             SessionRow(id="theirs", intent="test", user_id="u2", created_at="now", updated_at="now"),
         ])
         session.commit()
-    store.set_enabled("mine", "d1", "u1", True)
-    store.set_enabled("theirs", "d1", "u1", True)
+    daemon = DaemonStore(path).upsert_instance("u1", "machine-1", hostname="mac")
+    daemon_id = daemon.id
+    store.set_enabled("theirs", daemon_id, "u1", True)
     emit = AsyncMock()
     monkeypatch.setattr(deps, "get_session_computer_store", lambda: store)
     monkeypatch.setattr(deps, "get_socketio_server", lambda: SimpleNamespace(emit=emit))
@@ -219,7 +221,7 @@ async def test_capture_requires_current_owned_computer_link(tmp_path, monkeypatc
 
     engine = db.get_engine(path)
 
-    async def forward(sid="mine", daemon="d1", user="u1", kind="daemon:capture_frame"):
+    async def forward(sid="mine", daemon=daemon_id, user="u1", kind="daemon:capture_frame"):
         message = {"type": kind, "session_id": sid, "stream_id": "cap_test", "data_base64": "frame"}
         event.listen(engine, "before_cursor_execute", on_query)
         before = len(queries)
@@ -237,9 +239,9 @@ async def test_capture_requires_current_owned_computer_link(tmp_path, monkeypatc
     await forward(daemon="unlinked")
     await forward(user="u2")
     await forward(sid="theirs")
-    store.set_enabled("mine", "d1", "u1", False)
+    store.set_enabled("mine", daemon_id, "u1", False)
     await forward()
-    store.set_enabled("mine", "d1", "u1", True)
+    store.set_enabled("mine", daemon_id, "u1", True)
     with store._session() as session:
         session.execute(sa.delete(SessionRow).where(SessionRow.id == "mine"))
         session.commit()

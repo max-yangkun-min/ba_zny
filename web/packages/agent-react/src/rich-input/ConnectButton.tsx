@@ -28,8 +28,8 @@ export function ConnectButton({
   pendingPlugins,
   onPendingPluginsChange,
   pendingPluginsDisabledReason,
-  pendingComputers,
-  onPendingComputersChange,
+  excludedComputers,
+  onExcludedComputersChange,
   pendingPhones,
   onPendingPhonesChange,
   onPluginsChanged,
@@ -43,8 +43,8 @@ export function ConnectButton({
   pendingPlugins?: PluginConnectorSelection[]
   onPendingPluginsChange?: (next: PluginConnectorSelection[]) => void
   pendingPluginsDisabledReason?: string | null
-  pendingComputers?: string[]
-  onPendingComputersChange?: (ids: string[]) => void
+  excludedComputers?: string[]
+  onExcludedComputersChange?: (ids: string[]) => void
   pendingPhones?: string[]
   onPendingPhonesChange?: (ids: string[]) => void
   onPluginsChanged?: () => void
@@ -91,8 +91,8 @@ export function ConnectButton({
         <ConnectorComputerSection
           sessionId={sessionId}
           query={query}
-          pendingSelection={pendingComputers}
-          onPendingSelectionChange={onPendingComputersChange}
+          excludedSelection={excludedComputers}
+          onExcludedSelectionChange={onExcludedComputersChange}
           closePanel={() => setOpen(false)}
         />
       ) : undefined}

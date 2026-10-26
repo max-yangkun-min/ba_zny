@@ -94,9 +94,10 @@ def test_computer_home_derives_from_blade_home(blade_home: str | None, expected:
     assert computer_home(_instance("dmi_1", "mac", blade_home=blade_home)) == expected
 
 
-def test_build_views_without_primary_runtime() -> None:
+def test_build_views_enables_computers_by_default() -> None:
     views = build_views([_instance("dmi_1", "mac")], {}, now=NOW)
-    assert views[0].enabled is False
+    assert views[0].enabled is True
+    assert build_views([_instance("dmi_1", "mac")], {"dmi_1": False}, now=NOW)[0].enabled is False
 
 
 def test_resolve_computer_by_label_is_case_insensitive() -> None:
